@@ -28,6 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import mgmt_client as mc  # noqa: E402
+from honey_ssh import HoneySession  # noqa: E402
 
 RESULTS = []
 
@@ -45,9 +46,10 @@ def free_port():
         return sk.getsockname()[1]
 
 
-def qemu_args(work, com2, ssh_port):
+def qemu_args(work, com2, ssh_port, op_console=False):
+    # COM1: un archivo (se lee el log) o, para manejar la sotShell como operador, un socket
     a = ["qemu-system-x86_64", "-m", "4096", "-display", "none", "-monitor", "none",
-         "-serial", f"file:{work}/com1.log"]
+         "-serial", (f"unix:{work}/com1.sock,server=on,wait=off" if op_console else f"file:{work}/com1.log")]
     if com2:
         a += ["-serial", f"file:{work}/com2.ndjson"]
     a += ["-enable-kvm", "-cpu", "host",
@@ -84,11 +86,88 @@ def body_ok(r, id_):
     return r is not None and r.get(1) == mc.T_RSP and r.get(2) == id_ and r.get(4) == mc.OK and 5 in r
 
 
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def operator_sotctl():
+    """El OPERADOR, en la consola de la sotShell (COM1), escribe `sotctl process`: mgmtd tiene que figurar en la lista, con el mismo pid que dice el canal.
+
+    Es el camino real de `sotctl process` (sotShell -> orch -> truth-core -> procd), no el del canal: lo unico en comun es la tabla de procd, que es
+    justo lo que se anuncio.  Con COM2 presente el arranque es el de operador (login), asi que este arranque difiere del de las demas pruebas.
+    """
+    import socket
+    work = tempfile.mkdtemp(prefix="mgmt-gate-op.")
+    proc = None
+    try:
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", f"{ROOT}/build/images/sotfs.img", "-F", "raw", f"{work}/overlay.qcow2"], check=True)
+        proc = subprocess.Popen(qemu_args(work, True, free_port(), op_console=True), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        end = time.time() + 120
+        while not os.path.exists(f"{work}/com1.sock") and time.time() < end:
+            time.sleep(0.5)
+        con = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        con.connect(f"{work}/com1.sock")
+        con.setblocking(False)
+        buf = bytearray()
+
+        def pump(secs):
+            t_end = time.time() + secs
+            while time.time() < t_end:
+                try:
+                    d = con.recv(65536)
+                    if d: buf.extend(d)
+                    elif d == b"": return
+                except BlockingIOError:
+                    time.sleep(0.1)
+
+        def text():
+            return ANSI.sub("", buf.decode("utf-8", "replace")).replace("\r", "")
+
+        def wait_for(pat, secs):
+            t_end = time.time() + secs
+            while time.time() < t_end:
+                pump(0.5)
+                if re.search(pat, text()): return True
+            return False
+
+        ok = wait_for(r"Contrasena", 300)
+        check("[operador] la consola de la sotShell llega al login", ok)
+        if not ok:
+            return
+        time.sleep(2)
+        con.sendall((os.environ.get("SOTOS_OP_PW", "sotdeception") + "\r").encode())
+        pump(4)
+        for _ in range(6):                                      # features -> services -> family -> persona -> confirm
+            con.sendall(b"\r"); pump(2)
+        mark = len(buf)
+        con.sendall(b"sotctl process\r")
+        got = wait_for(r"live sotboxes", 45)
+        out = ANSI.sub("", bytes(buf[mark:]).decode("utf-8", "replace")).replace("\r", "")
+        check("[operador] `sotctl process` responde en la sotShell", got, out[-300:] if not got else "")
+        m = re.search(r"\[sotctl\]\s+(\d+)\s+(\d+)\s+t(\d)\s+(\d+)\s+mgmtd\b", out)
+        check("[operador] `sotctl process` LISTA a mgmtd (sesion 0 = de sistema)", m is not None and m.group(4) == "0", (m.group(0) if m else out[-400:]))
+        # y el canal dice lo mismo: el mismo pid, porque las dos vistas leen la misma tabla
+        link2 = mc.Link(f"{work}/ctl.sock")
+        link2.hello()
+        i, r = link2.request(mc.OP["PROCESSES"])
+        rows = (r.get(5, {}) if r else {}).get(2, [])
+        mg = [x for x in rows if x.get(5) == "mgmtd"]
+        check("[operador] el pid de mgmtd en `sotctl process` es el mismo que informa el canal", bool(m) and len(mg) == 1 and str(mg[0].get(0)) == m.group(1),
+              f"sotctl={m.group(1) if m else None} canal={[x.get(0) for x in mg]}")
+        link2.close()
+        con.close()
+    finally:
+        if proc and proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--timeout", type=int, default=240)
     ap.add_argument("--com2", action="store_true", help="con COM2: arranque de operador (login) en vez de demo con guion")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--skip-operator", action="store_true", help="no arrancar la segunda VM (la sotShell como operador)")
     args = ap.parse_args()
 
     for p in ("build/images/kernel-x86_64-pc99", "build/images/sotfs.img", "build/images/sotOs-root-image-x86_64-pc99"):
@@ -172,6 +251,9 @@ def main():
         i, r = link.request(mc.OP["PROCESSES"])
         rows = (r.get(5, {}) if r else {}).get(2, [])
         check("PROCESSES: cada fila trae pid, ppid, estado, tier, sesión y comm", all(set(x.keys()) == {0, 1, 2, 3, 4, 5} for x in rows), f"{rows[:2]}")
+        mg_rows = [x for x in rows if x.get(5) == "mgmtd"]
+        check("PROCESSES lista a mgmtd (el operador puede auditar al agente), con sesion 0 = de sistema", len(mg_rows) == 1 and mg_rows[0].get(4) == 0, f"{mg_rows}")
+        mgmtd_pid = mg_rows[0].get(0) if mg_rows else None
 
         # --- la cadena de engaño de daVE: lo que mintio el sistema hasta ahora (acumulado de las cajas que terminaron) ---
         i, r = link.request(mc.OP["CHAIN_DAVE"])
@@ -209,36 +291,10 @@ def main():
         check("STOS: estadísticas del servidor STO", body_ok(r, i) and isinstance(sb.get(0), dict) and sb[0].get(3) == 64, f"{sb.get(0)}")
 
         # --- una sesion de atacante VIVA: orch esta en su bucle de faltas y mgmtd tiene que seguir contestando ---
-        ask = os.path.join(work, "ask.sh")
-        open(ask, "w").write("#!/bin/sh\necho hunter2\n"); os.chmod(ask, 0o755)
-        env = dict(os.environ, SSH_ASKPASS=ask, SSH_ASKPASS_REQUIRE="force", DISPLAY="x")
-        sshp, got = None, b""
-        for attempt in range(8):
-            sshp = subprocess.Popen(["ssh", "-tt", "-p", str(ssh_port), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-                                     "-o", "PreferredAuthentications=password", "-o", "PubkeyAuthentication=no", "-o", "LogLevel=ERROR",
-                                     "-o", "ConnectTimeout=6", "root@127.0.0.1"],
-                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, start_new_session=True)
-            os.set_blocking(sshp.stdout.fileno(), False)
-            t_end = time.time() + 25
-            sent = False
-            got = b""
-            while time.time() < t_end and sshp.poll() is None:
-                try:
-                    d = sshp.stdout.read(4096)
-                    if d: got += d
-                except (BlockingIOError, OSError):
-                    pass
-                if not sent and b"#" in got + b"" or (not sent and len(got) > 20):
-                    time.sleep(1.0); sshp.stdin.write(b"echo MGMT-GATE-$((40+2))\r"); sshp.stdin.flush(); sent = True
-                if b"MGMT-GATE-42" in got:
-                    break
-                time.sleep(0.3)
-            if b"MGMT-GATE-42" in got:
-                break
-            try: os.killpg(sshp.pid, signal.SIGKILL)
-            except ProcessLookupError: pass
-            sshp.wait(); time.sleep(3); sshp = None
-        check("sesion de atacante abierta por SSH (honey)", sshp is not None and b"MGMT-GATE-42" in got, got[-200:] if not sshp else "")
+        hs = HoneySession(ssh_port)
+        opened = hs.open()
+        sshp = hs if opened else None
+        check("sesion de atacante abierta por SSH (honey)", opened)
         if sshp is not None:
             time.sleep(1.5)
             i, r = link.request(mc.OP["SESSIONS"])
@@ -253,15 +309,15 @@ def main():
             i, r = link.request(mc.OP["CHAIN"])
             cr = (r.get(5, {}) if r else {}).get(2, [])
             check("CHAIN durante el ataque: functor por sotbox vivo", len(cr) >= 1 and all(x.get(4) in (0, 1, 2, 3) for x in cr), f"{cr[:2]}")
+            ps_out = sshp.run("ps")
+            check("el atacante NO ve a mgmtd en su `ps` (aunque el operador si lo ve en `sotctl process`)", "mgmtd" not in ps_out, ps_out[:120])
             n_ok = 0
             for _ in range(10):
                 i, r = link.request(mc.OP["HEALTH"], timeout=3)
                 n_ok += 1 if body_ok(r, i) else 0
                 time.sleep(0.2)
             check("10 HEALTH seguidos con el atacante vivo", n_ok == 10, f"{n_ok}/10")
-            try: os.killpg(sshp.pid, signal.SIGKILL)
-            except ProcessLookupError: pass
-            sshp.wait()
+            sshp.close()
 
         # --- lectura por capacidad: las CONTROL de sotabi vuelven DENIED, lo inexistente BADOP ---
         denied = {}
@@ -330,6 +386,10 @@ def main():
             print(f"[mgmt-gate] --keep: {work}")
         else:
             shutil.rmtree(work, ignore_errors=True)
+
+    if not args.skip_operator:
+        print("== arranque de OPERADOR (COM2 presente: login en la sotShell)", flush=True)
+        operator_sotctl()
 
     bad = [n for n, ok in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(bad)}/{len(RESULTS)} comprobaciones" + (f" · FALLARON: {bad}" if bad else ""))

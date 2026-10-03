@@ -423,6 +423,9 @@ void orch_fault_loop(sot_cap_t shared_ep) {
          * olvidarse de uno significa eventos que pierden su conexion EN SILENCIO.  Es un store a un array por
          * falta, que al lado de una falta no se mide. */
         sottrace_set_slot_conn(st->slot_index, (uint16_t)st->cow_session);
+        /* ...y la PERSONALIDAD: una celda NT es daVE (Windows), el resto lucAs.  Por falta, por la misma razon que la conexion: una celda se reusa y su
+         * ABI puede cambiar, y los eventos de un PE (el sondeo CPUID/RDTSC, por ejemplo) no pueden salir diciendo que son Linux. */
+        sottrace_set_slot_os(st->slot_index, LUCAS_ABI_IS_NT(st->abi) ? SOTGUARD_OS_WINDOWS : SOTGUARD_OS_LINUX);
         int result = lucas_handle_one_fault(st, &fault);
         /* SONDEO DEL ENTORNO · de a saltos, no en cada falta: leerlo siempre agregaria una syscall por falta.  Los
          * contadores son acumulativos, asi que saltear no pierde preguntas, solo demora el aviso -- y una rafaga de

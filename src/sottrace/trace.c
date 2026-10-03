@@ -71,6 +71,7 @@ static uint64_t g_conn_chain_breaks;            /* cadenas cortadas por colision
  * `conn_id`, asi que sin esto los eventos que importan (archivos, syscalls, el canario) saldrian sin conexion y la
  * cadena solo tendria los de red.  Lo setea orch desde `cow_session`, que ES el conn_id de la sesion SSH. */
 static uint16_t g_slot_conn[SOTTRACE_NRINGS];
+static uint8_t  g_slot_os[SOTTRACE_NRINGS];      /* SOTGUARD_OS_*: 0 = Linux · lo sella stamp_causal, junto con la conexion */
 
 /* Map any slot to a valid ring index; out-of-range → system ring. */
 static int ring_of(int slot) {
@@ -223,6 +224,8 @@ void sottrace_forensic_integrity(int ring_idx, uint64_t *emitted,
 static void stamp_causal(int ring_idx, sotguard_event_t *ev) {
     if (ev->conn_id == 0 && ring_idx >= 0 && ring_idx < SOTTRACE_NRINGS)
         ev->conn_id = g_slot_conn[ring_idx];
+    if (ev->os == SOTGUARD_OS_LINUX && ring_idx >= 0 && ring_idx < SOTTRACE_NRINGS)
+        ev->os = g_slot_os[ring_idx];          /* la personalidad la pone la CELDA, no el emisor; ANTES del fold, que cubre todo el evento */
     /* ATOMICO · si dos hilos emiten a la vez, un `++` comun les puede dar el MISMO id y el grafo se corrompe en
      * silencio (dos eventos distintos con un solo nodo).  Cuesta un `lock xadd`.  No se pudo demostrar que orch
      * emita desde un solo hilo (sotnet_poll se llama desde el loop principal y desde fault_loop.c), asi que no se
@@ -243,6 +246,12 @@ static void stamp_causal(int ring_idx, sotguard_event_t *ev) {
         g_conn_last[i].conn = ev->conn_id;
     }
     g_conn_last[i].last = ev->id;
+}
+
+void sottrace_set_slot_os(int slot, unsigned os) {
+    int r = ring_of(slot);
+    if (r >= 0 && r < SOTTRACE_NRINGS)
+        g_slot_os[r] = (uint8_t)(os <= SOTGUARD_OS_MACOS ? os : SOTGUARD_OS_LINUX);
 }
 
 void sottrace_set_slot_conn(int slot, uint16_t conn_id) {
@@ -857,9 +866,12 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
           "\"activity_id\":%u,\"activity_name\":\"%s\","
           "\"category_uid\":%u,\"type_uid\":%u,\"severity_id\":%u,"
           OCSF_METADATA ","
-          "\"actor\":{\"process\":{\"pid\":%u}}",
+          "\"actor\":{\"process\":{\"pid\":%u}},"
+          /* La personalidad es el SO que la celda afirma ser, en el campo estandar de OCSF (`device.os.type_id`): Windows 100, Linux 200, macOS 300. */
+          "\"device\":{\"os\":{\"type_id\":%u}}",
           cls, cname, act, aname, cls / 1000, cls * 100 + act, sev,
-          (unsigned long long)e->id, e->pid);
+          (unsigned long long)e->id, e->pid,
+          e->os == SOTGUARD_OS_WINDOWS ? 100u : e->os == SOTGUARD_OS_MACOS ? 300u : 200u);
 
     switch (e->type) {
         case SG_EV_FS_OPEN: case SG_EV_FS_READ: case SG_EV_FS_WRITE:

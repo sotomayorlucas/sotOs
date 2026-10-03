@@ -172,7 +172,7 @@ int main(void) {
     FILE *jf = fopen("/tmp/sottrace_json_sample.ndjson", "w");
     int json_ok = (jf != NULL);
     for (size_t i = 0; jf && i < sizeof(jev) / sizeof(jev[0]); ++i) {
-        char jl[512];
+        char jl[SOTTRACE_JSON_LINE_MAX];   /* el tamaño REAL del drenaje: con 512 una linea ya no entraba al sumar `device` */
         sottrace_format_json(jl, sizeof jl, &jev[i]);
         size_t jlen = strlen(jl);
         /* NDJSON invariants the parser downstream cannot recover from */
@@ -183,7 +183,7 @@ int main(void) {
     if (jf) fclose(jf);
     /* the honeytoken read must carry its OCSF class and the vendor flag */
     {
-        char jl[512];
+        char jl[SOTTRACE_JSON_LINE_MAX];   /* el tamaño REAL del drenaje: con 512 una linea ya no entraba al sumar `device` */
         sottrace_format_json(jl, sizeof jl, &jev[0]);
         json_ok = json_ok && strstr(jl, "\"class_uid\":1001") != NULL
                           && strstr(jl, "\"type_uid\":100102") != NULL
@@ -308,14 +308,59 @@ int main(void) {
         g_trace_json = 0;
     }
 
-    int ok = loss_ok && dash_ok && lifecycle_ok && backpressure_ok && json_ok && causal_ok && worst_ok;
+    /* ── LA PERSONALIDAD · daVE entra al pipe como Windows ───────────────────────────────────────────────────────────
+     *
+     * El SO que la celda afirma ser sale como OCSF `device.os.type_id` (Windows 100 · Linux 200).  Lo sella sottrace al PUBLICAR segun la celda --no el
+     * emisor--, asi que un evento de una caja NT no puede salir como Linux por un olvido.  Y cada evento es de UNA personalidad: la etiqueta de una celda
+     * no se filtra a las otras. */
+    int os_ok = 1;
+    {
+        sottrace_set_slot_os(5, SOTGUARD_OS_WINDOWS);
+        trace_emit_exit(5, 710051, 1, 0, 0);                 /* celda 5: etiquetada Windows */
+        trace_emit_exit(6, 710061, 1, 0, 0);                 /* celda 6: nadie la etiqueto */
+        sotguard_event_t pv[4]; uint32_t ptotal = 0;
+        sottrace_peek_recent(pv, 4, &ptotal);
+        const sotguard_event_t *win = NULL, *lin = NULL;
+        for (int i = 0; i < 4; ++i) { if (pv[i].pid == 710051) win = &pv[i]; if (pv[i].pid == 710061) lin = &pv[i]; }
+        if (!(win && lin)) fprintf(stderr, "sottrace_unit: personalidad · no aparecieron los eventos de prueba (win=%p lin=%p)\n", (const void *)win, (const void *)lin);
+        os_ok &= (win && win->os == SOTGUARD_OS_WINDOWS) && (lin && lin->os == SOTGUARD_OS_LINUX);
+        char wl[SOTTRACE_JSON_LINE_MAX], ll[SOTTRACE_JSON_LINE_MAX];
+        if (win && lin) { sottrace_format_json(wl, sizeof wl, win); sottrace_format_json(ll, sizeof ll, lin); }
+        else { wl[0] = ll[0] = '\0'; }
+        if (!strstr(wl, "\"device\":{\"os\":{\"type_id\":100}}")) fprintf(stderr, "sottrace_unit: personalidad · la linea de la celda Windows no trae type_id 100: %.200s\n", wl);
+        if (!strstr(ll, "\"device\":{\"os\":{\"type_id\":200}}")) fprintf(stderr, "sottrace_unit: personalidad · la linea de la celda Linux no trae type_id 200: %.200s\n", ll);
+        os_ok &= strstr(wl, "\"device\":{\"os\":{\"type_id\":100}}") != NULL;
+        os_ok &= strstr(ll, "\"device\":{\"os\":{\"type_id\":200}}") != NULL;
+        /* re-etiquetar la celda (se reusa con otro ABI): los eventos NUEVOS cambian, los viejos no */
+        sottrace_set_slot_os(5, SOTGUARD_OS_LINUX);
+        trace_emit_exit(5, 710052, 1, 0, 0);
+        sotguard_event_t pv2[4];
+        sottrace_peek_recent(pv2, 4, &ptotal);
+        for (int i = 0; i < 4; ++i) {
+            if (pv2[i].pid == 710052) os_ok &= pv2[i].os == SOTGUARD_OS_LINUX;
+            if (pv2[i].pid == 710051) os_ok &= pv2[i].os == SOTGUARD_OS_WINDOWS;     /* el viejo sigue siendo Windows */
+        }
+        sottrace_set_slot_os(5, 99);                      /* un valor fuera de rango cae a Linux, no a un valor sin definir */
+        trace_emit_exit(5, 710053, 1, 0, 0);
+        sotguard_event_t pv3[4];
+        sottrace_peek_recent(pv3, 4, &ptotal);
+        for (int i = 0; i < 4; ++i) if (pv3[i].pid == 710053) os_ok &= pv3[i].os == SOTGUARD_OS_LINUX;
+        /* las dos lineas tambien van al archivo que valida tools/sottrace_schema.py: el valor 100 tiene que pasar el esquema */
+        FILE *wf = fopen("/tmp/sottrace_json_all.ndjson", "ab");
+        if (wf && win && lin) { fprintf(wf, "%s\n%s\n", wl, ll); }
+        if (wf) fclose(wf);
+        fprintf(stderr, "sottrace_unit: personalidad (Windows 100 / Linux 200 / re-etiquetado / fuera de rango) %s\n", os_ok ? "ok" : "<-- FALLA");
+    }
+
+    int ok = loss_ok && dash_ok && lifecycle_ok && backpressure_ok && json_ok && causal_ok && worst_ok && os_ok;
     /* final status to stderr (stdout was redirected to the capture file) */
     fprintf(stderr, "sottrace_unit %s\n",
             ok ? "OK (publish/peek/overflow/loss-report/dashboard verified)"
+               : (!os_ok ? "FAIL (la personalidad: un evento de una celda Windows no sale como Windows, o la etiqueta se filtra)"
                : (!worst_ok ? "FAIL (una linea NDJSON se trunca, tiene saltos de linea o no entra en el buffer)"
                : (!causal_ok ? "FAIL (la cadena causal por conexion)"
                : (!loss_ok ? "FAIL (drain did not report loss)"
                             : (!backpressure_ok ? "FAIL (critical event lost under backpressure)"
-                                                : "FAIL (dashboard format)")))));
+                                                : "FAIL (dashboard format)"))))));
     return ok ? 0 : 1;
 }

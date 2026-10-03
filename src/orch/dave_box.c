@@ -47,6 +47,7 @@
 #include "../../dave/nt/native/ntdll_native_blob.h"
 #include "../../dave/telemetry/detect.h"
 #include "../../dave/deception/policy.h"
+#include <sottrace/trace.h>   /* sottrace_set_slot_os */
 #include <mgmt/ro_wire.h>      /* RO_DAVE_* · la cadena de engaño vista por mgmtd (solo lectura) */
 #include "../../dave/nt_table.h"
 
@@ -1954,6 +1955,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * faults (la puerta es `int 0x2E`, no `syscall`) tanto como
      * `lucas_client_resume` (que pone la bandera antes del Resume). */
     st->abi  = b->is_pe32 ? LUCAS_ABI_NT32 : LUCAS_ABI_NT;
+    sottrace_set_slot_os(st->slot_index, SOTGUARD_OS_WINDOWS);   /* desde ya: los eventos de arranque de la caja tampoco son Linux */
     printf("[dave] caja lista · entry=0x%lx rsp=0x%lx consola=handle %u\n",
            (unsigned long)st->entry_point, (unsigned long)st->stack_top,
            (unsigned)h);

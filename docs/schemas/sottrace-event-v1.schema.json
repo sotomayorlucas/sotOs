@@ -2,7 +2,7 @@
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "https://sotos.invalid/schemas/sottrace-event-v1.schema.json",
  "title": "sottrace event v1",
- "description": "GENERADO por tools/sottrace_schema.py -- no editar a mano.  `guestLine` es lo que emite el invitado por COM2; `hostEnvelope` es lo que agrega el daemon del host para escribir su registro. Version del contrato 1.0: un campo o tipo ADITIVO sube el menor y los consumidores DEBEN ignorar lo que no conozcan; renombrar, quitar, cambiar el tipo o el sentido sube el mayor.",
+ "description": "GENERADO por tools/sottrace_schema.py -- no editar a mano.  `guestLine` es lo que emite el invitado por COM2; `hostEnvelope` es lo que agrega el daemon del host para escribir su registro. Version del contrato 1.1: un campo o tipo ADITIVO sube el menor y los consumidores DEBEN ignorar lo que no conozcan; renombrar, quitar, cambiar el tipo o el sentido sube el mayor.",
  "$ref": "#/$defs/guestLine",
  "$defs": {
   "u64": {
@@ -83,6 +83,32 @@
        "type": "integer",
        "minimum": 0,
        "maximum": 4294967295
+      }
+     }
+    }
+   }
+  },
+  "device": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "os"
+   ],
+   "properties": {
+    "os": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "type_id"
+     ],
+     "properties": {
+      "type_id": {
+       "enum": [
+        100,
+        200,
+        300
+       ],
+       "description": "OCSF os_type_id: 100 Windows (daVE) · 200 Linux (lucAs) · 300 macOS"
       }
      }
     }
@@ -673,7 +699,8 @@
        "file",
        "count",
        "action_id",
-       "action"
+       "action",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -742,6 +769,9 @@
        },
        "action": {
         "const": "Allowed"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -782,7 +812,8 @@
        "file",
        "count",
        "action_id",
-       "action"
+       "action",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -851,6 +882,9 @@
        },
        "action": {
         "const": "Allowed"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -891,7 +925,8 @@
        "file",
        "count",
        "action_id",
-       "action"
+       "action",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -960,6 +995,9 @@
        },
        "action": {
         "const": "Allowed"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -999,7 +1037,8 @@
        "unmapped",
        "dst_endpoint",
        "connection_info",
-       "traffic"
+       "traffic",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -1078,6 +1117,9 @@
        },
        "traffic": {
         "$ref": "#/$defs/traffic_out"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -1117,7 +1159,8 @@
        "unmapped",
        "dst_endpoint",
        "connection_info",
-       "traffic"
+       "traffic",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -1196,6 +1239,9 @@
        },
        "traffic": {
         "$ref": "#/$defs/traffic_out"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -1235,7 +1281,8 @@
        "unmapped",
        "dst_endpoint",
        "connection_info",
-       "traffic"
+       "traffic",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -1314,6 +1361,9 @@
        },
        "traffic": {
         "$ref": "#/$defs/traffic_out"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -1352,7 +1402,8 @@
        "actor",
        "unmapped",
        "query",
-       "answers"
+       "answers",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -1415,6 +1466,9 @@
        },
        "answers": {
         "$ref": "#/$defs/answers"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -1451,7 +1505,8 @@
        "severity_id",
        "metadata",
        "actor",
-       "unmapped"
+       "unmapped",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -1508,6 +1563,9 @@
           "$ref": "#/$defs/u64"
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -1544,7 +1602,8 @@
        "severity_id",
        "metadata",
        "actor",
-       "unmapped"
+       "unmapped",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -1601,6 +1660,9 @@
           "$ref": "#/$defs/u64"
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -1637,7 +1699,8 @@
        "severity_id",
        "metadata",
        "actor",
-       "unmapped"
+       "unmapped",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -1694,6 +1757,9 @@
           "$ref": "#/$defs/u64"
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -1730,7 +1796,8 @@
        "severity_id",
        "metadata",
        "actor",
-       "unmapped"
+       "unmapped",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -1787,6 +1854,9 @@
           "$ref": "#/$defs/u64"
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -1827,7 +1897,8 @@
        "file",
        "count",
        "action_id",
-       "action"
+       "action",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -1900,6 +1971,9 @@
        },
        "action": {
         "const": "Allowed"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -1937,7 +2011,8 @@
        "metadata",
        "actor",
        "unmapped",
-       "syscall"
+       "syscall",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -1997,6 +2072,9 @@
        },
        "syscall": {
         "$ref": "#/$defs/syscall_enter"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -2034,7 +2112,8 @@
        "metadata",
        "actor",
        "unmapped",
-       "syscall"
+       "syscall",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -2094,6 +2173,9 @@
        },
        "syscall": {
         "$ref": "#/$defs/syscall_exit"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -2131,7 +2213,8 @@
        "metadata",
        "actor",
        "unmapped",
-       "finding_info"
+       "finding_info",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -2223,6 +2306,9 @@
           }
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -2262,7 +2348,8 @@
        "unmapped",
        "src_endpoint",
        "dst_endpoint",
-       "connection_info"
+       "connection_info",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -2341,6 +2428,9 @@
           "const": "Inbound"
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -2378,7 +2468,8 @@
        "metadata",
        "actor",
        "unmapped",
-       "traffic"
+       "traffic",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -2438,6 +2529,9 @@
        },
        "traffic": {
         "$ref": "#/$defs/traffic_close"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -2478,7 +2572,8 @@
        "file",
        "count",
        "action_id",
-       "action"
+       "action",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -2547,6 +2642,9 @@
        },
        "action": {
         "const": "Denied"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -2583,7 +2681,8 @@
        "severity_id",
        "metadata",
        "actor",
-       "unmapped"
+       "unmapped",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -2640,6 +2739,9 @@
           "$ref": "#/$defs/u64"
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -2676,7 +2778,8 @@
        "severity_id",
        "metadata",
        "actor",
-       "unmapped"
+       "unmapped",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -2733,6 +2836,9 @@
           "$ref": "#/$defs/u64"
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -2769,7 +2875,8 @@
        "severity_id",
        "metadata",
        "actor",
-       "unmapped"
+       "unmapped",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -2826,6 +2933,9 @@
           "$ref": "#/$defs/u64"
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -2863,7 +2973,8 @@
        "metadata",
        "actor",
        "unmapped",
-       "finding_info"
+       "finding_info",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -2942,6 +3053,9 @@
           }
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -2982,7 +3096,8 @@
        "file",
        "count",
        "action_id",
-       "action"
+       "action",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -3055,6 +3170,9 @@
        },
        "action": {
         "const": "Allowed"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -3095,7 +3213,8 @@
        "file",
        "count",
        "action_id",
-       "action"
+       "action",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -3164,6 +3283,9 @@
        },
        "action": {
         "const": "Allowed"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -3200,7 +3322,8 @@
        "severity_id",
        "metadata",
        "actor",
-       "unmapped"
+       "unmapped",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -3269,6 +3392,9 @@
           "maximum": 4294967295
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -3306,7 +3432,8 @@
        "metadata",
        "actor",
        "unmapped",
-       "cadence"
+       "cadence",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -3366,6 +3493,9 @@
        },
        "cadence": {
         "$ref": "#/$defs/cadence"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -3403,7 +3533,8 @@
        "metadata",
        "actor",
        "unmapped",
-       "finding_info"
+       "finding_info",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -3491,6 +3622,9 @@
           }
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -3527,7 +3661,8 @@
        "severity_id",
        "metadata",
        "actor",
-       "unmapped"
+       "unmapped",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -3584,6 +3719,9 @@
           "$ref": "#/$defs/u64"
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -3620,7 +3758,8 @@
        "severity_id",
        "metadata",
        "actor",
-       "unmapped"
+       "unmapped",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -3677,6 +3816,9 @@
           "$ref": "#/$defs/u64"
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }
@@ -3714,7 +3856,8 @@
        "metadata",
        "actor",
        "unmapped",
-       "finding_info"
+       "finding_info",
+       "device"
       ],
       "properties": {
        "class_uid": {
@@ -3805,6 +3948,9 @@
           }
          }
         }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
        }
       }
      }

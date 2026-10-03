@@ -338,6 +338,11 @@ def main():
     st, j = api.call("GET", "/api/v1/guest/reap")
     check("ni una «lectura» con el nombre de una operacion CONTROL de sotabi", st == 404, st)
 
+    # console.view = la sotShell (decision del 2026-10-03), tambien como TEXTO para un agente: el login de la consola real, rotulado como no confiable
+    st, ct = api.call("GET", "/api/v1/console/text?lines=60")
+    check("console.view como texto plano: la sotShell real (se lee el login del operador), rotulada como NO confiable",
+          st == 200 and ct and ct.get("untrusted") is True and any("Contrasena" in l for l in ct.get("lines", [])), (st, str((ct or {}).get("lines"))[:160]))
+    check("...sin ningun caracter de control ni escape en el texto", all(not any(ord(c) < 32 or ord(c) == 127 for c in l) for l in (ct or {}).get("lines", [])))
     check("el servidor avisa que la entrada esta apagada", con.hello and con.hello.get("input_enabled") is False, con.hello)
 
     # El login TERMINA de dibujarse despues de que aparece «Contrasena»: medir en ese instante mide el dibujo, no la
@@ -439,6 +444,11 @@ def main():
         check("kill detiene la VM", st == 200 and j["stopped"] is True, (st, j))
     s = api.wait_state("stopped", 15)
     check("la VM queda detenida y se sabe que lo pidio el operador", s["state"] == "stopped" and s["last_exit"]["requested"] is True, s["last_exit"])
+    # `kill` devuelve cuando QEMU recibio SIGKILL, no cuando el daemon (su padre) lo COSECHO: mientras es un zombie, kill(pid, 0) todavia contesta.  Bajo
+    # carga (el barrido corre tres QEMU a la vez) esa ventana se vio una vez en el barrido; se espera hasta 5 s a que desaparezca.
+    t_gone = time.time() + 5
+    while alive(pid1) and time.time() < t_gone:
+        time.sleep(0.1)
     check("QEMU ya no existe", not alive(pid1))
     con.close()
     d2.stop()

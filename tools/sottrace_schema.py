@@ -33,7 +33,7 @@ EVENT_H = ROOT / "include" / "sotguard" / "event.h"
 DOC_PATH = ROOT / "docs" / "management-plane.md"
 DOC_BEGIN, DOC_END = "<!-- kinds:begin (generado por tools/sottrace_schema.py · no editar) -->", "<!-- kinds:end -->"
 
-SCHEMA_VERSION = "1.0"          # menor: campo/tipo nuevo ADITIVO · mayor: renombrar, quitar, cambiar el tipo o el sentido
+SCHEMA_VERSION = "1.1"          # menor: campo/tipo nuevo ADITIVO · mayor: renombrar, quitar, cambiar el tipo o el sentido
 
 CLASS_NAMES = {0: "Base Event", 1001: "File System Activity", 1007: "Process Activity",
                2004: "Detection Finding", 4001: "Network Activity", 4003: "DNS Activity"}
@@ -114,6 +114,9 @@ def defs():
             "product": obj({"name": {"const": "sotOS"}, "vendor_name": {"const": "BASE4"},
                             "feature": obj({"name": {"const": "sottrace"}})})}),
         "actor": obj({"process": obj({"pid": U32})}),
+        # La PERSONALIDAD (1.1): el SO que la celda que origino el evento afirma ser, en el campo estandar de OCSF.  Windows = daVE, Linux = lucAs.
+        "device": obj({"os": obj({"type_id": {"enum": [100, 200, 300],
+                                              "description": "OCSF os_type_id: 100 Windows (daVE) · 200 Linux (lucAs) · 300 macOS"}})}),
         "file": obj({"type_id": {"const": 1}, "path": PATH}),
         "endpoint_ip_port": obj({"ip": IPV4, "port": PORT}),
         "endpoint_port": obj({"port": PORT}),
@@ -179,6 +182,8 @@ def kind_branch(kind, name, cls, act, sevs, body, extras):
             props["syscall"] = ref("syscall_exit")
         elif base == "cadence":
             props["cadence"] = ref("cadence")
+    if kind != 0:                                       # los avisos del canal no los origina ninguna celda: no tienen personalidad
+        props["device"] = ref("device")
     cond = {"required": ["unmapped"], "properties": {"unmapped": {"required": ["sot_kind"],
                                                                   "properties": {"sot_kind": {"const": kind}}}}}
     if kind == 0:                                       # los avisos comparten sot_kind: los separa la actividad

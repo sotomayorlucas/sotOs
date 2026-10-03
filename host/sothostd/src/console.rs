@@ -84,6 +84,12 @@ impl Console {
         (snap, rx)
     }
 
+    /// La consola como TEXTO: las ultimas `lines` lineas y cuantas habia en total.  Ver `textview` (y su advertencia: es dato no confiable).
+    pub fn text_tail(&self, lines: usize) -> (Vec<String>, usize) {
+        let snap: Vec<u8> = self.ring.lock().unwrap().iter().copied().collect();
+        crate::textview::tail(&snap, lines)
+    }
+
     fn push(&self, out: Vec<u8>) {
         if out.is_empty() {
             return;

@@ -105,6 +105,12 @@ Lo que decide cómo es:
 - **El costo en tiempo se midió y apareció un defecto del kernel.** Cronometrando con el reloj del host una carga de syscalls dentro de la persona, 6 arranques con el canal contra 6 sin él, el canal costaba **+4,5 %** (≈ 1 µs por syscall). No era el sondeo ni los despertares de `mgmtd`: `schedule()` recorría los 64 bloques de control **en cada cambio de contexto mientras cualquier hilo durmiera**. Guardar una cota del primer despertar lo llevó a **0,989** (p = 0,58), indistinguible, y acelera también el arranque sin canal. Un costo que aparece cuando un hilo duerme es una señal que el guest puede medir.
 - **El tiempo es el del host**: dos lecturas de `HEALTH` con 3 s de por medio dieron 3001 ms en el host y 3001 ms en el guest.
 
+Tres decisiones de Lucas (2026-10-03) quedaron implementadas:
+
+- **daVE entra al pipe como una personalidad de Windows.** Cada evento de una celda lleva `device.os.type_id` (el campo estándar de OCSF: 100 Windows, 200 Linux), sellado por sottrace al publicar según el ABI de la celda, no por el emisor. Medido en una VM real: el sondeo CPUID/RDTSC sale con 200 desde una sonda Linux y con 100 desde `cpuevade.exe`, un PE real, y los 355 eventos validan contra el contrato 1.1. Lo que falta: el plano de procedencia propio de daVE sigue sin salir como NDJSON (Fase 3).
+- **`console.view` muestra la sotShell**, más simple para una persona y para un agente; hay una vista de texto plano (`/api/v1/console/text`) rotulada `untrusted` porque mezcla lo que eligió el atacante con la salida del sistema.
+- **`mgmtd` figura en `sotctl process`**: se anuncia a procd con sesión 0. Probado escribiendo `sotctl process` en la sotShell de una VM real (mismo pid que el canal); el atacante sigue sin verlo (`sotctl` no existe en su shell y su `ps` filtra por sesión).
+
 Dicho tal cual: `OVERLAY`/`ANOMALY`/`TRACE`/`WAL` **no están** (sotabi las rinde como texto con bytes del atacante adentro; hay que escribir lectores estructurados), `mgmtd` no aparece en `sotctl process` (los nativos no están en procd), si orch no sondea `mgmtd` espera (y muere en silencio), y solo se midió el costo de tiempo en la persona Linux (no con un PE de daVE).
 
 ## Plano de gestión: el daemon del host (Fase 1)

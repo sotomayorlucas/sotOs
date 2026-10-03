@@ -27,7 +27,13 @@
 #include <orch/proto.h>      /* BADGE_SOTSHELL_OPERATOR */
 #include <sotcron/proto.h>   /*  · PR 9 · BADGE_SOTCRON_OPERATOR */
 #include <mgmt/ro_wire.h>     /* MGMT_BADGE_ORCH / MGMT_BADGE_STO · el agente de gestion */
+#include <procd/proc.h>      /* proc_tier_t · el anuncio de mgmtd a procd */
+#include <lucas/pledge.h>     /* PLEDGE_ALL */
 #include <sot/io.h>
+
+/* procd_client.c · anuncia un proceso a procd (la tabla que lee `sotctl process`) */
+extern int orch_procd_spawn(uint64_t elf_offset, uint32_t elf_size, int argc, const char *const argv[], proc_tier_t initial_tier,
+                            uint64_t pledge, uint32_t caller_slot, const char *comm, uint32_t *out_slot, uint32_t *out_synthetic_pid);
 
 /* From spawn.c / bootstrap.c */
 extern int          orch_env_init(void);
@@ -499,6 +505,19 @@ int orch_spawn_mgmtd(const void *elf_bytes, unsigned long elf_size, sot_cap_t st
     }
     printf("[orch] spawn_native(%s) OK · ep=%lu uart=%lu sto=%lu (solo lectura)\n", name,
            (unsigned long)ep_child, (unsigned long)uart_child, (unsigned long)sto_child);
+    /* El operador tiene que poder AUDITAR al agente: `sotctl process` lee la tabla de procd, y los procesos nativos no se anuncian solos (solo orch
+     * los sotboxes y sotinit las unidades), asi que sin esto mgmtd corria sin figurar en ninguna lista.  Se anuncia con sesion 0 (de sistema): el filtro
+     * por sesion del atacante (`truth_list_session_processes`: cow_session == 0 => 0 filas) lo sigue escondiendo de lucAs, y daVE contesta
+     * SystemProcessInformation con UN proceso, el propio.  Es solo contabilidad: la fila no le da ni le quita nada a mgmtd. */
+    {
+        const char *pargv[2] = { name, NULL };
+        uint32_t pslot = 0, ppid = 0;
+        int prc = orch_procd_spawn(0, 0, 1, pargv, PROC_TIER_0, PLEDGE_ALL, 0, "mgmtd", &pslot, &ppid);
+        if (prc < 0)
+            printf("[orch] mgmtd: procd no lo anuncio (rc=%d) · corre, pero `sotctl process` no lo lista\n", prc);
+        else
+            printf("[orch] mgmtd: anunciado a procd · slot=%u synthetic_pid=%u (sesion 0: el operador lo ve, el atacante no)\n", pslot, ppid);
+    }
     if (out_ep) *out_ep = (sot_cap_t)ep_slot;
     return 0;
 }

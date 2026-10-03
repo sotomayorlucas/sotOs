@@ -11,4 +11,5 @@ pub mod ctl_proto;
 pub mod console;
 pub mod qmp;
 pub mod sanitize;
+pub mod textview;
 pub mod vm;

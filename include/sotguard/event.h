@@ -143,9 +143,17 @@ typedef enum {
     SOTGUARD_KIND_PACKAGE_INSTALL             = 0xC3, /* apk add into the per-session upper (contained) */
 } sotguard_kind_t;
 
+/* LA PERSONALIDAD que origino el evento: el sistema operativo que la CELDA dice ser (no el del sensor).  0 es Linux a proposito: todo emisor que no
+ * lo diga -- y todo evento puesto en cero -- es lucAs, que es lo que era cada evento hasta que daVE entro al pipe.  Sale como OCSF `device.os.type_id`
+ * (Windows 100 · Linux 200 · macOS 300).  Lo sella sottrace al publicar, segun la celda (`sottrace_set_slot_os`): el emisor no tiene que acordarse. */
+#define SOTGUARD_OS_LINUX   0
+#define SOTGUARD_OS_WINDOWS 1
+#define SOTGUARD_OS_MACOS   2
+
 typedef struct {
     uint32_t pid;
-    uint16_t type;          /* sotguard_event_type_t */
+    uint8_t  type;          /* sotguard_event_type_t (todos los valores caben en 8 bits) */
+    uint8_t  os;            /* SOTGUARD_OS_*: la personalidad de la celda que lo origino */
     uint16_t conn_id;
     uint64_t timestamp;     /* monotonic counter · not wall-clock */
     /* ── CAUSALIDAD · el id propio y el del evento que lo PRECEDE en su conexion ─────────────────────────────────
@@ -193,6 +201,7 @@ typedef struct {
     } detail;
 } sotguard_event_t;
 
+_Static_assert(offsetof(sotguard_event_t, conn_id) == 6, "`os` entra en el hueco de `type`: la cabecera no crece");
 _Static_assert(sizeof(sotguard_event_t) == 112,
     "sotguard_event_t must stay 112B (32B header + 80B fs/dns union arm); "
     "the sottrace syscall arm is 72B and must NOT grow the union.  Era 96B antes de los campos de causalidad "

@@ -23,7 +23,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-TIMEOUT="${1:-140}"
+TIMEOUT="${1:-175}"
 OP_PW="${SOTOS_OP_PW:-sotdeception}"
 LOG=/tmp/sottrace-json-gate.log          # COM1 · operator console
 COM2LOG=/tmp/sottrace-json-gate.com2.log # COM2 · the audit channel, drain-only
@@ -63,6 +63,9 @@ KNOCK=$!
   # 0x80000002..4).  El kernel lo cuenta por hilo, orch lo muestrea y sale como hallazgo OCSF 2004: es la cadena
   # entera, de la instruccion del invitado al NDJSON.
   printf 'sandbox-tells\r';         sleep 12
+  # LA PERSONALIDAD · daVE entra al pipe como Windows.  La misma pregunta (CPUID/RDTSC) hecha desde una caja NT, con un PE real: el hallazgo tiene
+  # que salir con device.os.type_id = 100, y el de arriba (lucAs) con 200.
+  printf 'dave cpuevade.exe\r';      sleep 18
   sleep 20                                      # let the SSH knocks land
 ) | timeout "$TIMEOUT" qemu-system-x86_64 \
     -m 4096 -display none -serial stdio -serial "file:$COM2LOG" \
@@ -127,6 +130,7 @@ if [ "$n" -ge 1 ]; then
 import json, sys
 ok = bad = 0
 kinds = set()
+alllines = []
 probes = []
 byid = {}
 links = []
@@ -142,6 +146,7 @@ for line in open(sys.argv[1], errors="replace"):
             print(f"       malformed: {line[:110]}")
         continue
     ok += 1
+    alllines.append(o)
     kinds.add(o.get("class_uid"))
     if o.get("class_uid", 0) * 100 + o.get("activity_id", 0) != o.get("type_uid"):
         print(f"FAIL · type_uid mismatch: {line[:110]}"); bad += 1
@@ -197,6 +202,25 @@ else:
               f"cpuid={p0['unmapped']['probe_cpuid']} rdtsc={p0['unmapped'].get('probe_rdtsc')}")
     else:
         print(f"FAIL · el evento de sondeo no tiene la forma esperada: {json.dumps(p0)[:200]}"); bad += 1
+# LA PERSONALIDAD · todo evento de una celda trae `device.os.type_id`, y el export tiene las DOS: Linux (lucAs) y Windows (daVE).  Los avisos del canal
+# (sot_kind 0) no los origina ninguna celda y no la llevan.
+os_por_probe = {}
+for o in alllines:
+    k = o.get("unmapped", {}).get("sot_kind")
+    t = o.get("device", {}).get("os", {}).get("type_id")
+    if k == 0:
+        if "device" in o:
+            print("FAIL · un aviso del canal (sot_kind 0) trae `device`: no lo origino ninguna celda"); bad += 1
+        continue
+    if t not in (100, 200, 300):
+        print(f"FAIL · evento sin `device.os.type_id` valido: {json.dumps(o)[:160]}"); bad += 1
+        continue
+    if k == 30:
+        os_por_probe[t] = os_por_probe.get(t, 0) + 1
+if os_por_probe.get(200, 0) and os_por_probe.get(100, 0):
+    print(f"PASS · el sondeo del entorno sale de las DOS personalidades: Linux (lucAs) x{os_por_probe[200]} y Windows (daVE, un PE real) x{os_por_probe[100]}")
+else:
+    print(f"FAIL · el sondeo del entorno deberia venir de lucAs (200) Y de daVE (100): {os_por_probe}"); bad += 1
 sys.exit(0 if ok and not bad else 1)
 PY
     [ $? -eq 0 ] || fail=1

@@ -205,6 +205,10 @@ void trace_emit_exit (int slot, uint32_t synthetic_pid, uint32_t sysno,
  * porque una cadena cortada en silencio hace que el grafo mienta: si esto no es 0, hay eventos cuyo padre existe y
  * no se registro. */
 void sottrace_set_slot_conn(int slot, uint16_t conn_id);
+
+/* Y la PERSONALIDAD de la celda (SOTGUARD_OS_*): lucAs (Linux) o daVE (Windows).  Desde ahi sottrace sella `os` en cada evento que la celda publica, y
+ * el serializador lo escribe como `device.os.type_id`.  Una celda que nadie etiqueto es Linux. */
+void sottrace_set_slot_os(int slot, unsigned os);
 uint64_t sottrace_conn_chain_breaks(void);
 
 void trace_emit_tier (int slot, uint32_t synthetic_pid, uint32_t old_tier,
