@@ -94,8 +94,11 @@ def zircolite_config(workdir):
 
 # ── lint de reglas ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def lint(rules_dir):
+def lint(rules_dir, oracles=None, logsource_ok=None):
+    """`oracles`: {nombre: oraculo} contra el que se exige tener uno (por defecto, el de las reglas escritas a mano); `logsource_ok`: predicado sobre el logsource (por defecto, solo `sotos`)."""
     import yaml
+    oracles = oracle.RULES if oracles is None else oracles
+    logsource_ok = logsource_ok or (lambda ls: (ls or {}).get("product") == "sotos")
     ids, bad = set(), []
     for f in sorted(rules_dir.glob("*.yml")):
         r = yaml.safe_load(f.read_text(encoding="utf-8"))
@@ -104,8 +107,8 @@ def lint(rules_dir):
         if r.get("id") in ids: why.append("id repetido")
         ids.add(r.get("id"))
         if r.get("level") not in ("informational", "low", "medium", "high", "critical"): why.append("level invalido")
-        if (r.get("logsource") or {}).get("product") != "sotos": why.append("logsource.product != sotos")
-        if f.stem not in oracle.RULES: why.append("no tiene oraculo en host/siem/oracle.py")
+        if not logsource_ok(r.get("logsource")): why.append("logsource no permitido")
+        if f.stem not in oracles: why.append("no tiene oraculo")
         det = r.get("detection") or {}
         if "condition" not in det: why.append("sin condition")
         for name, sel in det.items():

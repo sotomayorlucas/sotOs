@@ -21,6 +21,15 @@ def _u(e):
     return e.get("unmapped", {})
 
 
+# Los archivos de credenciales que las personas PLANTAN (src/lucas/backends_static.c): las lecturas de /etc/passwd, /etc/group y /etc/resolv.conf son ruido (la shell las hace en cada comando).
+CREDENTIAL_PATHS = ("/etc/shadow", "/root/.aws/credentials", "/home/admin/.pgpass", "/home/admin/.ssh/id_rsa", "/home/builder/.ssh/id_rsa", "/home/dbadmin/.pgpass",
+                    "/home/deploy/.ssh/id_rsa", "/home/deploy/Documents/credentials.txt", "/home/jenkins/.netrc")
+
+
+def _egress(e):
+    return _u(e).get("sot_kind") == 4 and _u(e).get("conn_id", 0) != 0 and e.get("dst_endpoint", {}).get("port") != 53
+
+
 RULES = {
     "sotos-phantom-fork": {
         "match": lambda e: _u(e).get("sot_kind") == 31 and _u(e).get("synth") is True,
@@ -29,6 +38,22 @@ RULES = {
     "sotos-env-probe-timing": {
         "match": lambda e: _u(e).get("sot_kind") == 30 and _u(e).get("probe_rdtsc", 0) >= PROBE_TIMING_MIN_RDTSC,
         "near_miss": lambda e: _u(e).get("sot_kind") == 30 and _u(e).get("probe_rdtsc", 0) < PROBE_TIMING_MIN_RDTSC,
+    },
+    "sotos-egress-attempt": {
+        "match": _egress,
+        "near_miss": lambda e: _u(e).get("sot_kind") == 4 and not _egress(e),       # la consulta DNS al resolvedor y lo que no es de una sesion
+    },
+    "sotos-persistence-install": {
+        "match": lambda e: _u(e).get("sot_kind") == 23,
+        "near_miss": lambda e: _u(e).get("sot_kind") == 18,                       # una escritura DESCARTADA que no es persistencia (p. ej. el historial de la shell)
+    },
+    "sotos-lateral-pivot": {
+        "match": lambda e: _u(e).get("sot_kind") == 27,
+        "near_miss": lambda e: _u(e).get("sot_kind") == 16,                         # una conexion ENTRANTE (el login del atacante): mismo mundo de red, no es un pivote
+    },
+    "sotos-honeytoken-credential-read": {
+        "match": lambda e: _u(e).get("sot_kind") == 12 and e.get("file", {}).get("path") in CREDENTIAL_PATHS,
+        "near_miss": lambda e: _u(e).get("sot_kind") == 12 and e.get("file", {}).get("path") not in CREDENTIAL_PATHS,   # /etc/passwd: ruido de la shell
     },
 }
 

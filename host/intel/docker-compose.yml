@@ -1,0 +1,127 @@
+# sotOs · Fase 5 · la plataforma de inteligencia: MISP (la eleccion de Lucas, 2026-10-03).
+#
+# Es el compose oficial de MISP/misp-docker recortado a lo que hace falta (sin el correo, sin guard, sin OIDC/LDAP/AAD), con las VERSIONES FIJADAS (un gate que depende de `latest`
+# no es reproducible) y solo en loopback.  Se maneja con `mispctl.py`: genera las credenciales y el certificado en ~/.local/state/sotos-intel (0600), fuera del repositorio.
+# MISP no es un SOC ni el SIEM: guarda los IoC y las tecnicas que sotOs extrae de las sesiones de atacante, como STIX 2.1.
+name: ${SOTOS_INTEL_PROJECT:-sotos-intel}
+
+services:
+  redis:
+    image: valkey/valkey:7.2
+    restart: unless-stopped
+    command: ["sh", "-c", "exec valkey-server --requirepass \"$$REDIS_PASSWORD\" --save \"\""]
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?corre `mispctl.py init`}
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  db:
+    image: mariadb:10.11                           # el oficial usa MariaDB: soporta ARM y trae las collations que MISP espera
+    restart: unless-stopped
+    environment:
+      - MYSQL_USER=misp
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:?corre `mispctl.py init`}
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:?corre `mispctl.py init`}
+      - MYSQL_DATABASE=misp
+    command: "--innodb-buffer-pool-size=256M --innodb-log-file-size=100M --innodb-change-buffering=none"     # el oficial usa 2048M/600M: un laboratorio no los necesita
+    mem_limit: 1g
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin --user=$$MYSQL_USER --password=$$MYSQL_PASSWORD status"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 20s
+
+  misp-modules:
+    image: ghcr.io/misp/misp-docker/misp-modules:v3.0.10
+    restart: unless-stopped
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "/bin/bash -c '</dev/tcp/localhost/6666'"]
+      interval: 3s
+      timeout: 2s
+      retries: 40
+      start_period: 10s
+
+  misp-core:
+    image: ghcr.io/misp/misp-docker/misp-core:v2.5.48
+    restart: unless-stopped
+    cap_add:
+      - AUDIT_WRITE
+    depends_on:
+      redis: {condition: service_healthy}
+      db: {condition: service_healthy}
+      misp-modules: {condition: service_healthy}
+    mem_limit: 3g
+    environment:
+      - BASE_URL=${MISP_BASE_URL:-https://localhost:18443}
+      - ADMIN_EMAIL=admin@sotos.lab
+      - ADMIN_ORG=sotOs
+      - ADMIN_PASSWORD=${MISP_ADMIN_PASSWORD:?corre `mispctl.py init`}
+      - ADMIN_KEY=${MISP_ADMIN_KEY:?corre `mispctl.py init`}
+      - DISABLE_PRINTING_PLAINTEXT_CREDENTIALS=true
+      - MYSQL_HOST=db
+      - MYSQL_USER=misp
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:?corre `mispctl.py init`}
+      - MYSQL_DATABASE=misp
+      - REDIS_HOST=redis
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?corre `mispctl.py init`}
+      - NUM_WORKERS_DEFAULT=2
+      - NUM_WORKERS_PRIO=2
+      - NUM_WORKERS_EMAIL=1
+      - NUM_WORKERS_UPDATE=1
+      - NUM_WORKERS_CACHE=1
+      - PHP_MEMORY_LIMIT=1024M
+      - PHP_SESSION_COOKIE_SECURE=true
+      - DISABLE_IPV6=true
+      - ENCRYPTION_KEY=${MISP_ENCRYPTION_KEY:?corre `mispctl.py init`}
+    volumes:
+      - misp_configs:/var/www/MISP/app/Config
+      - misp_files:/var/www/MISP/app/files
+      - misp_logs:/var/www/MISP/app/tmp/logs
+      - misp_gnupg:/var/www/MISP/.gnupg
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/9002'"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 60s
+
+  misp-nginx:
+    image: ghcr.io/misp/misp-docker/misp-nginx:v2.5.48
+    restart: unless-stopped
+    depends_on:
+      misp-core: {condition: service_healthy}
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:${SOTOS_INTEL_PORT:-18443}:8443"          # solo loopback; sin HTTP
+    volumes:
+      - ${SOTOS_INTEL_SSL_DIR:?corre `mispctl.py init`}:/etc/nginx/certs:ro
+    tmpfs:
+      - /etc/nginx/conf.d:mode=0755,uid=101,gid=101
+      - /var/cache/nginx:mode=0755,uid=101,gid=101
+      - /tmp:mode=1777
+    user: nginx
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      - BASE_URL=${MISP_BASE_URL:-https://localhost:18443}
+      - DISABLE_IPV6=true
+      - FASTCGI_LISTEN=misp-core:9002
+      - FASTCGI_LISTEN_STATUS=misp-core:9003
+
+volumes:
+  mysql_data:
+  misp_configs:
+  misp_files:
+  misp_logs:
+  misp_gnupg:

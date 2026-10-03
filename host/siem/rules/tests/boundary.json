@@ -2,24 +2,166 @@
   {
     "id": "7d0b3a52-6a43-4d0e-9b6f-5c1e7a3f0a01",
     "true_positive": [
-      { "sot_kind": 31, "synth": true }
+      {
+        "sot_kind": 31,
+        "synth": true
+      }
     ],
     "true_negative": [
-      { "sot_kind": 31, "synth": false },
-      { "sot_kind": 30, "synth": true },
-      { "sot_kind": 31 }
+      {
+        "sot_kind": 31,
+        "synth": false
+      },
+      {
+        "sot_kind": 30,
+        "synth": true
+      },
+      {
+        "sot_kind": 31
+      }
     ]
   },
   {
     "id": "3b6f1c9e-2e5a-4f7c-8d41-9a0c5e7d1b02",
     "true_positive": [
-      { "sot_kind": 30, "probe_timing": true, "probe_rdtsc": 256, "probe_cpuid": 69 },
-      { "sot_kind": 30, "probe_timing": true, "probe_rdtsc": 2, "probe_cpuid": 0 }
+      {
+        "sot_kind": 30,
+        "probe_timing": true,
+        "probe_rdtsc": 256,
+        "probe_cpuid": 69
+      },
+      {
+        "sot_kind": 30,
+        "probe_timing": true,
+        "probe_rdtsc": 2,
+        "probe_cpuid": 0
+      }
     ],
     "true_negative": [
-      { "sot_kind": 30, "probe_timing": false, "probe_rdtsc": 0, "probe_cpuid": 5 },
-      { "sot_kind": 30, "probe_timing": false, "probe_rdtsc": 1, "probe_cpuid": 3 },
-      { "sot_kind": 31, "probe_timing": true }
+      {
+        "sot_kind": 30,
+        "probe_timing": false,
+        "probe_rdtsc": 0,
+        "probe_cpuid": 5
+      },
+      {
+        "sot_kind": 30,
+        "probe_timing": false,
+        "probe_rdtsc": 1,
+        "probe_cpuid": 3
+      },
+      {
+        "sot_kind": 31,
+        "probe_timing": true
+      }
+    ]
+  },
+  {
+    "id": "ad8c0128-9e63-47fc-9731-687d01185c38",
+    "true_positive": [
+      {
+        "sot_kind": 4,
+        "conn_id": 1,
+        "dst_port": 80,
+        "dst_ip": "203.0.113.50"
+      },
+      {
+        "sot_kind": 4,
+        "conn_id": 3,
+        "dst_port": 4444,
+        "dst_ip": "198.51.100.7"
+      }
+    ],
+    "true_negative": [
+      {
+        "sot_kind": 4,
+        "conn_id": 1,
+        "dst_port": 53,
+        "dst_ip": "10.0.0.1"
+      },
+      {
+        "sot_kind": 4,
+        "conn_id": 0,
+        "dst_port": 80,
+        "dst_ip": "203.0.113.50"
+      },
+      {
+        "sot_kind": 16,
+        "conn_id": 1,
+        "dst_port": 80
+      }
+    ]
+  },
+  {
+    "id": "72e24938-7388-4925-82ad-3e90774bba51",
+    "true_positive": [
+      {
+        "sot_kind": 23,
+        "file_path": "/etc/crontab"
+      }
+    ],
+    "true_negative": [
+      {
+        "sot_kind": 18,
+        "file_path": "/etc/crontab"
+      },
+      {
+        "sot_kind": 3,
+        "file_path": "/etc/crontab"
+      }
+    ]
+  },
+  {
+    "id": "07af5420-adf3-42f4-9729-0e4385072922",
+    "true_positive": [
+      {
+        "sot_kind": 27,
+        "landed": true
+      },
+      {
+        "sot_kind": 27,
+        "landed": false
+      }
+    ],
+    "true_negative": [
+      {
+        "sot_kind": 16
+      },
+      {
+        "sot_kind": 4,
+        "dst_port": 22
+      }
+    ]
+  },
+  {
+    "id": "789f7cf6-736a-49df-b5e4-a2de673326c0",
+    "true_positive": [
+      {
+        "sot_kind": 12,
+        "file_path": "/etc/shadow"
+      },
+      {
+        "sot_kind": 12,
+        "file_path": "/root/.aws/credentials"
+      },
+      {
+        "sot_kind": 12,
+        "file_path": "/home/deploy/.ssh/id_rsa"
+      }
+    ],
+    "true_negative": [
+      {
+        "sot_kind": 12,
+        "file_path": "/etc/passwd"
+      },
+      {
+        "sot_kind": 12,
+        "file_path": "/etc/resolv.conf"
+      },
+      {
+        "sot_kind": 3,
+        "file_path": "/etc/shadow"
+      }
     ]
   }
 ]

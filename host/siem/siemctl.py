@@ -169,6 +169,8 @@ def cmd_up(args):
     st, h = a.call("GET", "/_cluster/health")
     say(f"OpenSearch arriba · cluster {h.get('status')}")
     harden(a)
+    if getattr(args, "no_dashboards", False):
+        return 0
     say("levantando Dashboards ...")
     compose("up", "-d", "dashboards")
     dash = Http(dash_port(), "admin", read_env()["OPENSEARCH_INITIAL_ADMIN_PASSWORD"], scheme="http")
@@ -228,6 +230,26 @@ def rule_title(text):
     return m.group(1).strip("'\"")
 
 
+def rule_category(text):
+    """El tipo de log de Security Analytics al que va una regla: `network` si su logsource lo dice, si no el propio (`sotos`)."""
+    import re
+    return "network" if re.search(r"(?m)^\s+category:\s*network\s*$", text) else LOGTYPE
+
+
+def upsert_rule(a, text, category, known=None):
+    """Crea la regla o, si ya existe una con ese TITULO en el tipo de log propio, la actualiza.  Devuelve (id de Security Analytics, verbo)."""
+    title = rule_title(text)
+    if known is None:
+        st, r = a.call("POST", f"{SA}/rules/_search?pre_packaged=false",
+                       {"size": 200, "query": {"nested": {"path": "rule", "query": {"bool": {"must": [{"match": {"rule.category": category}}]}}}}})
+        known = {h["_source"]["title"]: h["_id"] for h in r.get("hits", {}).get("hits", [])} if st == 200 else {}
+    if title in known:
+        ok(*a.call("PUT", f"{SA}/rules/{known[title]}?category={category}&forced=true", raw=text.encode(), headers={"Content-Type": "application/json"}), f"actualizar la regla {title}")
+        return known[title], "actualizada"
+    r = ok(*a.call("POST", f"{SA}/rules?category={category}", raw=text.encode(), headers={"Content-Type": "application/json"}), f"crear la regla {title}")
+    return r["_id"], "creada"
+
+
 def own_rules(a):
     """Las reglas propias de SA (no las 22 000 empaquetadas) del tipo de log de sotOs: {titulo: id}."""
     st, r = a.call("POST", f"{SA}/rules/_search?pre_packaged=false",
@@ -277,22 +299,24 @@ def cmd_setup(args):
         ok(*a.call("POST", f"{SA}/logtype", {"name": LOGTYPE, "description": "sottrace (sotOs): telemetria causal del engaño, OCSF 1.3.0", "source": "Custom"}),
            "crear el tipo de log")
         say(f"tipo de log «{LOGTYPE}» creado")
-    # 4 · las reglas Sigma del repositorio
+    # 4 · las reglas Sigma del repositorio (y las extra, p. ej. las GENERADAS por la Fase 5)
     have = own_rules(a)
     ids = []
-    for f in sorted(RULES_DIR.glob("*.yml")):
-        text = f.read_text(encoding="utf-8")
-        title = rule_title(text)
-        if title in have:
-            r = ok(*a.call("PUT", f"{SA}/rules/{have[title]}?category={LOGTYPE}&forced=true", raw=text.encode(), headers={"Content-Type": "application/json"}),
-                   f"actualizar la regla {f.name}")
-            ids.append(have[title])
-            say(f"regla actualizada: {f.name}")
-        else:
-            r = ok(*a.call("POST", f"{SA}/rules?category={LOGTYPE}", raw=text.encode(), headers={"Content-Type": "application/json"}), f"crear la regla {f.name}")
-            ids.append(r["_id"])
-            say(f"regla creada: {f.name}")
-    huerfanas = sorted(set(have) - {rule_title(f.read_text(encoding="utf-8")) for f in RULES_DIR.glob("*.yml")})
+    sources = [(RULES_DIR, "sotos")]
+    if args.extra_rules:
+        sources.append((pathlib.Path(args.extra_rules), None))
+    wanted_titles = set()
+    for d, forced_cat in sources:
+        for f in sorted(d.glob("*.yml")):
+            text = f.read_text(encoding="utf-8")
+            title = rule_title(text)
+            cat = forced_cat or rule_category(text)
+            wanted_titles.add(title)
+            rid, verb = upsert_rule(a, text, cat, have if cat == LOGTYPE else None)
+            say(f"regla {verb}: {f.name} ({cat})")
+            if cat == LOGTYPE:
+                ids.append(rid)
+    huerfanas = sorted(set(have) - wanted_titles)
     if huerfanas:
         say(f"AVISO · reglas en OpenSearch que ya no estan en el repositorio (no se borran): {huerfanas}")
     # 5 · el detector (se actualiza SIEMPRE: SA compila cada regla a una consulta al crear/actualizar el detector, asi que una regla cambiada no rige hasta entonces)
@@ -315,7 +339,8 @@ def cmd_setup(args):
         r = ok(*a.call("POST", f"{SA}/detectors", body, timeout=180), "crear el detector")
         say(f"detector creado ({r['_id']}) · cada {args.interval} s · {len(ids)} reglas")
     # 6 · el dashboard (como codigo: dashboards.py)
-    import_dashboards()
+    if not args.no_dashboard:
+        import_dashboards()
     return 0
 
 
@@ -415,10 +440,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init").set_defaults(fn=cmd_init)
-    sub.add_parser("up").set_defaults(fn=cmd_up)
+    up = sub.add_parser("up"); up.add_argument("--no-dashboards", action="store_true", help="solo OpenSearch (ahorra ~1,5 GB; los gates que no miran el dashboard)"); up.set_defaults(fn=cmd_up)
     sub.add_parser("status").set_defaults(fn=cmd_status)
     st_ = sub.add_parser("setup"); st_.add_argument("--interval", type=int, default=10, help="cada cuantos segundos corre el detector (el minimo documentado de Security Analytics es 1 minuto; el plugin acepta segundos)")
-    st_.add_argument("--recreate-index", action="store_true"); st_.set_defaults(fn=cmd_setup)
+    st_.add_argument("--recreate-index", action="store_true"); st_.add_argument("--no-dashboard", action="store_true")
+    st_.add_argument("--extra-rules", default="", help="directorio con reglas Sigma ADICIONALES (las generadas por host/intel/sigmagen.py); las de logsource `network` se cargan en ese tipo de log")
+    st_.set_defaults(fn=cmd_setup)
     sub.add_parser("reset").set_defaults(fn=cmd_reset)
     sh = sub.add_parser("ship"); sh.add_argument("export_dir", nargs="?", default="."); sh.add_argument("--stop", action="store_true"); sh.set_defaults(fn=cmd_ship)
     fi = sub.add_parser("findings"); fi.add_argument("--wait", type=int, default=0); fi.set_defaults(fn=cmd_findings)

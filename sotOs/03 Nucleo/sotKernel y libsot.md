@@ -106,6 +106,23 @@ Lo que se midió, y lo que no era como se esperaba:
 
 Dicho tal cual: «toda actividad dentro de un phantom fork» no es observable hoy (solo la creación del fantasma emite evento, y una sesión SSH nunca lo produce); por **Linux** el sondeo no se distingue de un arranque (CPython hace más `CPUID` que el fixture evasivo); la shell del señuelo lee el canario en cada comando, así que no hay regla sobre eso; `kibanaserver` queda con la contraseña de demostración (es un usuario reservado); y tras una sesión SSH los fixtures del operador fallan (abierto). Detalle: `docs/management-plane.md` §9 y `host/siem/README.md`.
 
+## Plano de gestión: del engaño a la inteligencia y la detección (Fase 5)
+
+Un atacante entra por SSH al señuelo, y la cadena completa corre sola: **salta el hallazgo** en Security Analytics, el **IoC y las técnicas de ATT&CK** quedan en **MISP** (como STIX 2.1 validado), sale una **regla Sigma generada** que se carga en el SIEM y cierra el ciclo (si su infraestructura vuelve, salta sin que nadie escriba nada), y **Graph Hunter** muestra el grafo de procedencia. Se midió con tres sesiones de atacante contra la VM real (`tools/intel-live-gate.sh`).
+
+Dos ideas ordenan todo:
+
+- **Comportamiento vs. indicador.** Lo que el atacante *hizo* (salió a una IP, escribió en cron, leyó una credencial, pivoteó) se detecta y se mapea a ATT&CK, pero **no** es un IoC; el IoC es lo que identifica su *infraestructura* y se busca en otra red. Hoy: las IP públicas a las que la sesión intentó llegar.
+- **El sensor no inventa.** `sottrace` no emite dominios, líneas de comandos ni hashes: por eso los IoC son sólo IP y las reglas generadas sólo vigilan destinos. Para ir más lejos, el guest tiene que emitir más.
+
+Lo que se midió, y lo que no era como se esperaba:
+
+- **El lazo cerrado funciona:** el atacante vuelve a su IP y la regla **generada** salta sola en 10 s (el ciclo del detector), sólo sobre ese destino; si trae una IP nueva, la **misma** regla se actualiza (mismo id y título) y la IP nueva también dispara. MISP **correlaciona** las sesiones por la IP compartida.
+- **Dos trampas silenciosas más:** Security Analytics busca la regla por **título** (un conteo en el título crea una regla nueva por cada IoC), y **MISP bloquea el uuid de todo evento que se borra**, así que reimportar la misma sesión da 403.
+- **Cargar una regla no es retroactivo:** el SIEM evalúa lo nuevo; mirar hacia atrás es del grafo de Graph Hunter.
+
+Dicho tal cual: toda IP pública cuenta como IoC (un CDN legítimo quedaría marcado: no hay lista de exclusión) y la escritura de `authorized_keys` no se observa. Detalle y límites en `docs/management-plane.md` §10.
+
 ## Plano de gestión: la telemetría en vivo (Fase 3)
 
 Un solo flujo —lo que sottrace escribe por COM2— alimenta a la vez la interfaz web y el SIEM. El daemon del host sigue ese archivo (uno por arranque), valida cada línea contra el contrato, la **sella con su propio reloj** (el `tsc` del invitado queda aparte, como dato), la guarda en SQLite en modo WAL y desde esa única copia la exporta como NDJSON rotado (y a syslog si se pide), la consulta por API y la transmite por WebSocket. Lo que decide cómo es:

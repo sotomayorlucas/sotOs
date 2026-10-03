@@ -1639,6 +1639,29 @@ test-siem:
 siem-record:
     python3 tools/siem-record.py --bin host/sothostd/target/release/sothostd --profile host/profiles/lab.toml --out host/siem/fixtures
 
+# Fase 5 · la plataforma de inteligencia (MISP, en contenedores; solo loopback).  Las credenciales se generan en ~/.local/state/sotos-intel (0600, fuera del repositorio).
+intel-up:
+    python3 host/intel/mispctl.py up
+
+intel-down *ARGS:
+    python3 host/intel/mispctl.py down {{ARGS}}
+
+# Fase 5 · de las sesiones de atacante de una instancia a STIX 2.1 (+ MISP con --misp), reglas Sigma generadas y grafo de procedencia.  Usage: just intel-process ~/.local/state/sothostd/lab-01/export /tmp/intel-out --misp
+intel-process export_dir out_dir *ARGS:
+    python3 host/intel/intelctl.py process --export {{export_dir}} --out {{out_dir}} {{ARGS}}
+
+# Fase 5 · carga en Security Analytics las reglas generadas (la de logsource sotos al detector; la de network, como regla del tipo `network`).
+siem-setup-extra rules_dir interval="10":
+    python3 host/siem/siemctl.py setup --interval {{interval}} --extra-rules {{rules_dir}}
+
+# Fase 5 · el gate OFFLINE de la cadena engano -> inteligencia -> deteccion (STIX 2.1 validado, ATT&CK oficial, reglas generadas con Zircolite, Graph Hunter).  Sin VM ni Docker.
+test-intel:
+    tools/intel-gate.sh
+
+# Fase 5 · el criterio de salida EN VIVO: atacante por SSH -> hallazgo -> IoC en MISP -> regla Sigma generada -> Graph Hunter.  VM real + OpenSearch + MISP (~10 min); NO entra en el barrido paralelo.
+test-intel-live:
+    tools/intel-live-gate.sh
+
 # Fase 3 · la telemetria en vivo contra la VM real: base, archivos NDJSON, syslog y WebSocket son el MISMO flujo, aun matando al daemon.
 test-telemetry:
     tools/telemetry-gate.sh

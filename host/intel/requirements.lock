@@ -1,0 +1,10 @@
+{
+ "_nota": "Entorno aislado de la Fase 5 (STIX 2.1, validador oficial, PyMISP). Versiones fijadas. El validador de PyPI NO trae los esquemas JSON de STIX 2.1 (en su repositorio son un submodulo): se bajan al commit al que apunta su tag v3.3.1 y se verifican por el hash del ARBOL extraido (los archivos de GitHub no garantizan bytes identicos entre descargas).",
+ "python": "3.12",
+ "packages": ["stix2==3.0.2", "stix2-validator==3.3.1", "pymisp==2.5.34.4", "pyyaml>=6"],
+ "stix_schemas_2_1": {
+  "repo": "https://github.com/oasis-open/cti-stix2-json-schemas",
+  "commit": "c4f8d589acf2bdb3783655c89e0ffb6e150006ae",
+  "tree_sha256": "61cf00287bea3e82dca8c86b7d8379f35093c82035468daeb1142e78b718a971"
+ }
+}

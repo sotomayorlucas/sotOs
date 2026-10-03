@@ -69,7 +69,9 @@ def findings_by_doc(a):
     return out
 
 
-RULE_TITLES = {"sotos-phantom-fork": "fork fantasma", "sotos-env-probe-timing": "sondeo de temporizacion"}
+RULE_TITLES = {"sotos-phantom-fork": "fork fantasma", "sotos-env-probe-timing": "sondeo de temporizacion", "sotos-egress-attempt": "intenta salir",
+               "sotos-persistence-install": "instala persistencia", "sotos-lateral-pivot": "pivotea a otro host", "sotos-honeytoken-credential-read": "lee credenciales",
+               "sotos-gen-ioc-destino": "infraestructura de atacante"}
 
 
 def expected(export_dir):

@@ -1,0 +1,27 @@
+title: sotOs - el atacante pivotea a otro host
+id: 07af5420-adf3-42f4-9729-0e4385072922
+status: experimental
+description: >
+    Una sesion intento saltar por SSH a otro host de la red del senuelo (ssh usuario@10.0.4.12). El evento lleva el destino y si el salto "aterrizo" en el segundo senuelo.
+    Un movimiento lateral desde un honeypot es siempre hostil.
+author: sotOs (BASE4)
+date: 2026/10/03
+tags:
+    - sotos.deception.lateral_pivot
+    - attack.lateral_movement
+    - attack.t1021.004
+logsource:
+    product: sotos
+    category: sottrace
+detection:
+    selection:
+        sot_kind: 27
+    condition: selection
+fields:
+    - instance
+    - conn_id
+    - pivot_target
+    - landed
+falsepositives:
+    - ninguno conocido
+level: high

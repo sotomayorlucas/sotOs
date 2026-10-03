@@ -30,6 +30,8 @@
 
 **Fase 4 (SIEM open source: OpenSearch + Security Analytics): hecha, con límites dichos.** Estado, mediciones, defectos encontrados y lo que NO cubren las reglas en §9.
 
+**Fase 5 (ciclo engaño → inteligencia → detección: STIX 2.1, MISP, ATT&CK, reglas Sigma generadas, Graph Hunter): hecha, con límites dichos.** Alcance (sólo IP), mediciones y defectos en §10.
+
 **La pregunta abierta de la Fase 0** («¿sottrace conservó la semántica causal tras la migración?») tiene respuesta:
 *nunca la tuvo.* El evento (`sotguard_event_t`) tenía cuatro campos (`pid`, `type`, `conn_id`, `timestamp`); la migración a
 sotKernel tocó sottrace en tres commits, todos de comentarios, un include y un `target_link_libraries`. La causalidad se
@@ -433,6 +435,7 @@ Con mi recomendación; la que cambia lo que se construye es la 2.
 6. **Destino de los tipos 28 y 29** (`PRIVOP_ATTEMPT`, `CRED_CHANGE`): anillo de sottrace con su mapeo OCSF, o subir el tope
    de `sotguard_emit`. Ahora que existe la cadena causal son justo los eventos que uno querría ver colgando de una sesión.
 7. **Infraestructura del lab:** si el host de sotOs y el stack OpenSearch comparten máquina o no. Cambia el shipper (Fase 4). *Provisional en la Fase 4:* contenedores en la misma máquina, solo loopback (§9.2.6); queda abierta.
+8. ~~**Plataforma de inteligencia (MISP u OpenCTI).**~~ **Decidido (Lucas, 2026-10-03): MISP**, con la demo reescrita sobre lo que un atacante SSH produce (§10.2).
 
 ## 6. Fase 1 · estado de la implementación
 
@@ -709,7 +712,7 @@ que sale del mismo contrato, y un detector de Security Analytics con reglas Sigm
 | Shipper | `host/siem/fluent-bit/` | Fluent Bit 5.1.3: `tail` del archivo exportado → `_id` determinista `<instancia>-<seq>` (Lua) → `_bulk create`. Usuario propio `sotos-shipper`, que solo escribe `sotos-events*`. |
 | Mapping | `index-template.json`, `ingest-pipeline.json`, `rule-fields.json` (**generados**) | `dynamic: strict` (R6: un campo sin declarar se rechaza, no se pierde), generado desde `KINDS`/`defs()`; el pipeline renombra `query` → `dns_query`, calcula los campos derivados y sella `ingested_at`. `sottrace_schema.py check --mapped` comprueba contra el flujo real que cada campo tiene mapping. |
 | Tipo de log | `siemctl.py setup` | `sotos` (propio, categoría Other). Los alias regla → campo viajan en la plantilla. |
-| Reglas | `host/siem/rules/*.yml` | `sotos-phantom-fork` (alta) y `sotos-env-probe-timing` (alta). Ver §9.2 para el alcance de cada una. |
+| Reglas | `host/siem/rules/*.yml` | `sotos-phantom-fork` (alta) y `sotos-env-probe-timing` (alta); en la Fase 5 se sumaron las cuatro de comportamiento de un atacante (§10.1). Ver §9.2 para el alcance de las dos primeras. |
 | Oráculo | `host/siem/oracle.py` | la semántica de cada regla, escrita aparte; Zircolite **y** Security Analytics se comparan contra él, evento por evento. |
 | CI de reglas | `tools/siem-rules-gate.sh` (**línea de base**) | Zircolite v4.2.0 (sha256 fijado) sobre sesiones grabadas: lint, oráculo, no-vacuidad, casos de borde. Sin VM ni Docker; ~7 s. |
 | Sesiones | `host/siem/fixtures/`, `tools/siem-record.py` | grabadas de la VM real (vista del host). `fondo`, `fantasma`, `benigno`, `sondeo`, `ssh`. |
@@ -790,10 +793,125 @@ el sello del host es de decenas de milisegundos. Las muestras de un mismo `fork-
 
 - **«Actividad dentro del engaño» en este gate es actividad real del invitado lanzada por el operador** (`fork-synth`, `cpuevade.exe`), no un atacante remoto. Un atacante por SSH, con estas reglas, **no produce hallazgos**
   (es el control negativo): hace forks reales, y su sondeo (si lo hace por CPUID en Linux) no se distingue de un arranque (§9.2).
-- Las reglas cubren **la personalidad Windows** (sondeo) y **la creación de un fantasma** (nivel 2 no SSH). No hay cobertura de comportamiento de un atacante por SSH: es la Fase 5 («generación de reglas a partir de comportamientos observados»).
+- Las reglas cubren **la personalidad Windows** (sondeo) y **la creación de un fantasma** (nivel 2 no SSH). No había cobertura de comportamiento de un atacante por SSH: la Fase 5 la agregó (§10: salida, persistencia, pivote y lectura de credenciales; reglas generadas a partir de los IoC).
 - **Usuario `kibanaserver` con la contraseña de demostración.** Es un usuario *reservado* de la configuración de demostración: la API no deja cambiarle la contraseña ni borrarlo (403). Queda alcanzable solo desde esta máquina;
   reemplazar la configuración de seguridad (certificados propios, hashes, `securityadmin`) es la Fase 7. El shipper tampoco verifica el certificado (autofirmado, dentro de la red del compose).
 - Una instancia, un índice, sin retención ni rollover (ISM). Los topes del stack suman 4,5 GB de RAM (OpenSearch 3 GB, Dashboards 1,5 GB; en uso, ~2,6 GB): en esta máquina compite con el barrido de gates, y por eso `siemctl down` antes de uno.
 - El intervalo del detector en segundos es un comportamiento no documentado del plugin (§9.2.7). Los hallazgos de un detector borrado se purgan con `siemctl reset`; un `reset` olvidado deja hallazgos viejos en el índice del plugin.
 - Las sesiones de `fixtures/` son grabaciones: se regraban con `just siem-record`, y las reglas se revalidan con `just test-siem-rules`. Contienen la marca de build (`image`) y el nombre de la instancia.
 - Sigue abierto lo de §9.4.3 (fixtures del operador tras una sesión SSH) y, de §8.5, que el camino de pérdida del invitado nunca se provocó en un arranque real.
+
+## 10. Fase 5 · estado de la implementación
+
+**Un atacante entra al engaño; salta el hallazgo en OpenSearch; el IoC y las técnicas quedan en MISP; sale una regla Sigma que cierra el ciclo; Graph Hunter muestra el grafo.** Todo medido de punta a punta
+contra la VM real (`tools/intel-live-gate.sh`, 40 comprobaciones) y, sin VM, contra sesiones grabadas (`tools/intel-gate.sh`, 40). El lado open source vive en `host/intel/` (README propio).
+
+```
+ atacante ─SSH─> VM ──> sothostd ──export──> Fluent Bit ──> OpenSearch ──detector (6 reglas escritas + 1 generada)──> HALLAZGO        (§9)
+                          │
+                          └─export/events-*.ndjson─> intelctl.py ─┬─ observaciones + IoC ──> STIX 2.1 (validado) ──> MISP (to_ids, ATT&CK nativo, correlación)
+                                                                  ├─ reglas Sigma GENERADAS ──> lint + Zircolite ──> Security Analytics ──┐  cierra el ciclo:
+                                                                  │     (sotos-gen-ioc-destino · sotos-gen-ioc-red)                        └─ el IoC vuelve → hallazgo
+                                                                  └─ grafo de procedencia ──> Graph Hunter (hunting; retroactivo)
+```
+
+### 10.1 Qué hay
+
+| Entregable del roadmap | Estado | Dónde |
+|---|---|---|
+| Extractor de IoC desde sottrace, como STIX 2.1 | **hecho, con alcance dicho: sólo IP** (§10.5) | `host/intel/extract.py`, `stix_export.py` |
+| Plataforma de inteligencia: una sola | **hecho: MISP** (decisión de Lucas, §10.2) | `host/intel/docker-compose.yml`, `mispctl.py` |
+| Reglas Sigma generadas, cargadas en Security Analytics | **hecho**: dos reglas con id y título estables | `host/intel/sigmagen.py`, `siemctl.py setup --extra-rules` |
+| Cada regla nueva pasa por Zircolite | **hecho**: lint + exacto contra el oráculo + casos de borde, offline y sobre la sesión en vivo | `tools/intel-gate.py`, `tools/intel-live-gate.py` |
+| Mapeo a ATT&CK | **hecho**, validado contra los datos **oficiales** (v19.2, sha256 fijado) | `host/intel/attack.py`, `attack.lock` |
+| Graph Hunter ingiere el grafo exportado | **hecho** sin tocar su código | `host/intel/gh_export.py`, `gh_client.py`, `gh_hunt.rs` |
+| Sesiones etiquetadas como dataset (opcional) | **no hecho como entregable propio**: cada sesión deja `observations.json` (comportamiento y técnica por evento) y `fixtures/` guarda las grabadas | `intelctl.py` |
+| Orquestador | `intelctl.py process --export <dir> --out <dir> [--misp]` | `host/intel/intelctl.py` |
+| Comportamientos nuevos como reglas del SIEM | cuatro reglas altas: `sotos-egress-attempt`, `sotos-persistence-install`, `sotos-lateral-pivot`, `sotos-honeytoken-credential-read` | `host/siem/rules/`, `oracle.py` |
+| Sesión de atacante grabada | `atacante` (233 eventos: id, credenciales, `nslookup`, descarga de una carga útil, persistencia en cron, pivote) | `host/siem/fixtures/`, `tools/siem-record.py` |
+
+**Comportamiento vs. indicador** (la distinción que ordena todo): un *comportamiento* es lo que el atacante **hizo** dentro de la sesión (salió a una IP, escribió en cron, leyó una credencial, pivoteó): sirve para
+entender y detectar y se mapea a ATT&CK, pero **no** es un IoC (`/etc/crontab` está en cualquier Linux). Un *indicador* identifica su **infraestructura** y se puede buscar en otra red: hoy, las direcciones IP
+públicas (o de documentación RFC 5737) a las que la sesión intentó llegar. El plan de direcciones del propio señuelo (los resolvedores, el segundo host) no es infraestructura de atacante.
+
+### 10.2 Decisiones y desvíos del roadmap (dichos)
+
+1. **Se reescribió la demo sobre lo que un atacante SSH produce, no sobre un phantom fork.** El criterio de salida decía «entra al engaño, salta en OpenSearch, …»; la Fase 4 ya había dicho (§9.2.1) que una sesión SSH
+   **nunca** crea un fork fantasma. Lucas eligió la opción A: el atacante hace lo que un atacante hace (credenciales, descarga, persistencia, pivote) y los hallazgos salen de eso. El fork fantasma sigue cubierto (§9).
+2. **MISP, no OpenCTI** (Lucas, 2026-10-03; el roadmap pedía elegir una). MISP importa STIX 2.1 y es el que resuelve el IoC como atributo `to_ids` con correlación entre eventos, que es lo que esta cadena necesita; OpenCTI
+   es un grafo de conocimiento más pesado (Elasticsearch + RabbitMQ + MinIO). Contenedores en la misma máquina, sólo loopback, versiones fijadas (misp-core v2.5.48), credenciales generadas fuera del repositorio.
+3. **Las reglas se cargan directo en Security Analytics** (como pedía el roadmap); `pySigma`/`sigma-cli` no hacen falta mientras el único destino sea Security Analytics. Si un día hay otro destino, es una dependencia nueva.
+4. **Cada regla pasa antes por Zircolite y por un oráculo escrito aparte** (el mismo que usa el CI de la Fase 4): una regla generada se evalúa EXACTAMENTE como el oráculo dice, en las sesiones grabadas y en la sesión en vivo.
+5. **Un evento de MISP por sesión de atacante; las reglas salen de la unión de los IoC de todas.** El uuid del evento es determinista (instancia, arranque, conexión): reimportar la misma sesión es idempotente.
+6. **Graph Hunter se usa sin tocar su código.** Su parser genérico no genera aristas Proceso → IP; el de Sysmon (EventID 3) sí. El export entrega dos conjuntos de datos con las mismas etiquetas de proceso y se ingieren en una sola
+   sesión. `gh_hunt.rs` (un binario de hunting) se compila en `~/.cache/sotos-intel` contra el repositorio de Graph Hunter, sin escribir en su árbol.
+7. **ATT&CK sólo con datos oficiales y mapeo por ruta/puerto**, no por tipo de evento: `/etc/shadow` es T1003.008, `~/.aws/credentials` T1552.001, una clave privada SSH T1552.004, cron T1053.003, el pivote T1021.004, web
+   T1071.001 y el resto T1095. La escritura de `authorized_keys` **no** se mapea (T1098.004 no se observa: §10.5).
+
+### 10.3 Lo que se descubrió midiendo
+
+Cada punto tiene una prueba (`tests/host/repository/test_intel.py`, `tools/intel-gate.py`, `tools/intel-live-gate.py`, o varias):
+
+- **Un título de regla con el conteo de destinos crea una regla nueva por cada IoC.** Security Analytics busca la regla por **título**; el id estable no alcanza. El título pasó a ser fijo y el conteo a la descripción.
+  Medido en vivo: al sumar un IoC la regla se **actualiza** (sigue habiendo una sola de cada tipo) y la IP nueva empieza a disparar.
+- **MISP bloquea el uuid de todo evento que se borra.** El uuid de una sesión es determinista y, en una VM nueva, las conexiones numeran 1, 2, 3: la sesión 2 de una corrida cae en el uuid de un evento borrado en otra y el
+  import da `403 Blocked by blocklist` (el primer intento del gate en vivo se cayó con un `KeyError`). `mispctl.py delete` borra y quita la entrada automática; `import_stix` ahora falla con un mensaje que lo dice.
+- **El tipo de log `network` de Security Analytics necesita alias ECS creados por la API de mappings** (`mappings/view` propone `destination.ip → dst_ip`; `POST mappings` los crea). Sin ellos el detector compila la regla y
+  **no encuentra el campo**: cero hallazgos y sin error visible (sólo el log de OpenSearch: `No field mapping can be found for the field with name [destination.ip]`).
+- **Cargar una regla no produce hallazgos retroactivos**: el detector evalúa los documentos nuevos. La descarga de la sesión 1 ya había pasado y no se re-alerta; el retro-hunting es de Graph Hunter, no del SIEM (medido: 35 s tras la carga, 0 hallazgos nuevos).
+- **MISP fusiona el indicador con el observable que coincide**: el IoC queda como un atributo `ip-dst` con `to_ids = true` dentro del objeto `network-traffic`, no como un indicador aparte.
+- **Un paquete STIX con ids de objeto repetidos hace que el conversor de MISP devuelva «una versión alterada» y pierda el indicador** (dos observaciones del mismo directorio producían el mismo ciberobservable determinista): el paquete
+  deduplica por id y el gate lo comprueba.
+- **El validador de STIX de PyPI no trae los esquemas JSON de 2.1** (en su repositorio son un submódulo): se bajan al commit al que apunta su tag y se verifican por el **hash del árbol** extraído (los archivos de GitHub no garantizan
+  bytes idénticos entre descargas). Las advertencias 103 (ids UUIDv5, deliberados: hacen idempotente la importación) y 301 (sin puerto de origen: el evento no lo trae) se declaran; las `x_mitre_*` son de los objetos de MITRE.
+- **La primera lista de nombres de ATT&CK de memoria estaba mal** (T1497.003 se llamaba «Time Based Evasion»; en la v19 es «Time Based Checks»): la validación contra los datos oficiales lo atrapó, y por eso existe.
+- **El pid se reutiliza**: cada comando de la shell del señuelo nace con el mismo pid. El grafo modela *encarnaciones* (`imagen[pid.generación]`); sin eso, `cat` y `wget` serían el mismo proceso. La imagen se infiere de la primera
+  apertura de un archivo bajo `/bin`, `/usr/bin`… (el sensor no emite la ruta del ejecutable) y, si no hay, el proceso queda como `pid:N` (la shell).
+- **La shell del señuelo lee `/etc/passwd`, `/etc/group` y su historial en cada comando**: el export de procedencia los descarta (si no, todo el grafo cuelga de ruido).
+
+### 10.4 Lo que se midió
+
+**Gate en vivo (`tools/intel-live-gate.sh`, VM real, tres sesiones de atacante SSH contra la misma VM, 384 s):**
+- **Sesión 1 (playbook completo):** 5 hallazgos en Security Analytics (1 salida, 1 persistencia, 1 pivote, 2 lecturas de credenciales) = **oráculo, ninguno de más**, sobre 571 eventos exportados; documentos en OpenSearch = líneas del archivo.
+  Latencia recibido → hallazgo: p50 3,8 s · máx 4,3 s (detector a 10 s; los cinco comparten la misma fase del ciclo: es **una** muestra de fase).
+- **Inteligencia:** IoC = exactamente `203.0.113.50:80` (ni los resolvedores, ni el pivote a un host privado); paquete STIX 2.1 válido con el validador oficial; evento de MISP con 11 atributos, el IoC con `to_ids`, las cinco técnicas
+  (T1003.008, T1552.001, T1053.003, T1021.004, T1071.001) etiquetadas con la **galaxia nativa**, sin publicar (TLP:AMBER); un analista que busca la IP la encuentra; reimportar es idempotente. STIX + MISP + reglas + grafo: **12,6 s**.
+- **Reglas generadas:** pasan el lint y Zircolite las evalúa **exactamente** como el oráculo sobre la sesión en vivo; se cargan en Security Analytics en **1,6 s**.
+- **Lazo cerrado (sesión 2):** el atacante vuelve a su infraestructura (y va a una IP pública nueva): **la regla generada salta sola** sobre el `wget` al IoC y sólo ahí; la IP nueva dispara el intento de salida pero **no** la regla generada
+  (todavía no era IoC). Recibido → hallazgo **10,0 s** (n = 1: es el ciclo del detector, §9.5).
+- **Actualización (sesión 3):** MISP **correlaciona** las dos sesiones por la IP compartida; la regla regenerada tiene el mismo id y título y la lista más larga, se **actualiza** (no se crea otra) y ahora **saltan ambos destinos**: en total
+  3 hallazgos de la regla generada (sesión 2: 1; sesión 3: 2) y ninguno sobre la sesión 1.
+- **Regla de red real:** 9 `NET_CONNECT` de las tres sesiones indexados en un índice de red con un detector de **tipo `network`** de Security Analytics: salta en exactamente los 5 hacia destinos IoC y no en los resolvedores.
+- **Graph Hunter** (CLI real, sobre el export EN VIVO): `Spawn → Connect` llega a las IP que el extractor vio (`wget` → `203.0.113.50`; en la sesión 2, además `198.51.100.99`); lecturas de credenciales, escritura en `/etc/crontab` y pivote a
+  `10.0.4.12` aparecen en el grafo.
+
+**Gate offline (`tools/intel-gate.sh`, 40 comprobaciones, sin VM ni Docker):** la extracción coincide evento por evento con el oráculo de cada regla; ATT&CK contra los datos oficiales; STIX determinista y válido; la conversión de MISP
+(misp-stix, la que MISP usa por dentro); reglas generadas estables y exactas; ingesta y hunts de Graph Hunter. **CI de reglas (Zircolite, 6 reglas × 795 eventos de 6 sesiones):** exacto contra el oráculo, con positivos y casi-aciertos
+por regla; **mutantes cazados** (cada uno con diagnóstico exacto): egress sin el filtro de DNS (las dos consultas DNS aparecen como falsos positivos), egress sin el filtro de sesión, persistencia y pivote con el `sot_kind` equivocado, y
+una lista de credenciales a la que le falta `/etc/shadow` (se pierden dos positivos).
+
+### 10.5 Límites, dichos
+
+- **Sólo direcciones IP.** `sottrace` no emite **dominios** (el DNS de una shell Linux no pasa por el emisor de `DNS_LOOKUP`: el `nslookup evil-c2.example.net` del atacante sólo deja conexiones a los resolvedores), **líneas de comandos** ni
+  **hashes** de lo descargado. El extractor no inventa lo que el sensor no ve; las reglas generadas sólo vigilan destinos. Si se quieren dominios, comandos o hashes, el guest tiene que emitirlos (§10.6).
+- **Una IP es un IoC débil y toda IP pública cuenta.** Si el atacante baja algo de un servicio legítimo (un CDN, un repositorio de código), esa IP queda como IoC y la regla de red generada la marcaría en una red real. La regla lo dice
+  (`falsepositives`: revisar antes de bloquear) y el evento de MISP lleva confianza 60 (media), observado en un solo punto; **no hay lista de exclusión ni reputación**.
+- **La regla `network` se probó con un índice sintético de campos de red** armado desde los `NET_CONNECT` en vivo (`dst_ip`, `dst_port`, `src_ip`): demuestra que la regla y los alias funcionan en un detector real de tipo `network`, **no**
+  que el Zeek o el NetFlow de una red real mapeen sus campos así (habrá que crear los alias para el índice de cada fuente).
+- **Los hallazgos de las reglas generadas no son retroactivos** (§10.3): cubren lo que pase después de cargarlas. La latencia del lazo es la del ciclo del detector (≤ 10 s con la configuración actual; una muestra en vivo).
+- **No se observa la escritura de `authorized_keys`** (no hay evento para ella): T1098.004 no se mapea. Tampoco la persistencia fuera de lo que emite `PERSISTENCE_INSTALL`.
+- **El oráculo y el extractor los escribió el mismo autor** (las comparaciones prueban que las reglas dicen lo que el oráculo dice, no que el oráculo sea la verdad); lo que sí es independiente son Zircolite (otro motor) y el validador de STIX.
+- **Graph Hunter se compila contra el árbol de trabajo de `~/Graph-Hunter`, no contra un commit fijado** (no es un proyecto de este repositorio): si su código cambia, el binario de hunting cambia. SKIP sin el repositorio o sin `cargo`.
+- **Defecto abierto desde la Fase 4, sin investigar:** tras una sesión SSH, los fixtures del operador fallan (`spawn failed · rc=1`). El gate en vivo hace **todo lo del operador antes** de la primera sesión SSH, y deja 9 s entre sesiones
+  (el señuelo sirve un shell por vez).
+- **Una observación sin investigar:** en una exploración, un `ping` del atacante produjo 2 918 eventos en una sesión (el canal los aguantó); no se midió el costo ni se sabe si conviene un tope en el extractor.
+- **El guard de «otro QEMU vivo»** de los gates (`ps -C qemu-system-x86`) no ve las VM que lanza `sothostd` (el proceso se llama `sothostd-<instancia>`): lo hereda este gate y los de la Fase 3-4.
+- Credenciales de laboratorio: MISP en loopback con TLS autofirmado y clave de API en `~/.local/state/sotos-intel` (0600); el reemplazo es de la Fase 7, igual que `kibanaserver` en la 4. El stack de MISP suma ~2,5 GB de RAM
+  (el del SIEM, 4,5): para correr el barrido de gates hay que bajar los dos.
+
+### 10.6 Lo que sigue (propuesta, sin decidir)
+
+- **Fase 5b: que el guest emita lo que falta.** Un evento por línea de comandos (`execve` con argv), uno por nombre resuelto y uno por hash de lo escrito en `/tmp` darían dominios, comandos y hashes como IoC de verdad y mucha más
+  cobertura ATT&CK. Es trabajo en el guest (kernel/orch), con el costo de señal y de tamaño de evento que eso trae (§1.2, tope de 1 024 B por línea).
+- Una lista de exclusión (servicios legítimos frecuentes) antes de publicar un IoC en una regla de red.
+- Decisión 7 (§5) sigue abierta: SIEM y MISP en la misma máquina que el host de sotOs.
