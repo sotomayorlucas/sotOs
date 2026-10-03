@@ -1605,6 +1605,15 @@ test-sottrace-unit:
       assert os[2]['query']['hostname']=='mirrors.fedoraproject.org'; \
       assert os[4]['action_id']==2, 'contained write must report Denied'; \
       print(f'sottrace_json OK ({len(os)} events round-tripped through json.loads)')"
+    # EL CONTRATO (docs/management-plane.md, Fase 0).  Tres cosas, y las tres leen BYTES con UTF-8 estricto:
+    #   1. la tabla del contrato y el enum SG_EV_* de event.h coinciden, y el schema commiteado es el generado;
+    #   2. los 30 tipos x 5 contenidos hostiles (control, 0xFF, comillas, UTF-8 valido y cortado) cumplen el schema;
+    #   3. el drenaje en modo JSON con perdida es NDJSON PURO -- el aviso de perdida tambien es un evento.
+    python3 tools/sottrace_schema.py sync
+    python3 tools/sottrace_schema.py selftest
+    python3 tools/sottrace_schema.py check /tmp/sottrace_json_sample.ndjson
+    python3 tools/sottrace_schema.py check /tmp/sottrace_json_all.ndjson --require-kinds $(seq -s, 1 30)
+    python3 tools/sottrace_schema.py check /tmp/sottrace_drain_json.txt --strict-stream --require-kinds 0,15
 
 # Hito 1 · typing-cadence aggregator + the host classifier that runs on it.
 # Asserts the real chain: C aggregator → C JSON formatter → Python classifier,

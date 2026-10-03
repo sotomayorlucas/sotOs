@@ -202,6 +202,18 @@ PY
     [ $? -eq 0 ] || fail=1
 fi
 
+# EL CONTRATO sobre el canal REAL (docs/management-plane.md).  Lo que el python de arriba comprueba por su cuenta
+# (campos sueltos) lo comprueba aca el schema completo, LEYENDO BYTES con UTF-8 estricto, y ademas exige que el canal
+# de auditoria sea NDJSON PURO: ninguna linea que no sea un evento.  `--require-kinds 0` exige el ANCLA DE RELOJ (o un
+# aviso de perdida): antes el ancla salia por COM1 y el archivo de auditoria solo no alcanzaba para fijar la hora.
+if [ -s "$COM2LOG" ]; then
+    if python3 tools/sottrace_schema.py check "$COM2LOG" --strict-stream --min 20 --require-kinds 0; then
+        echo "PASS · el canal de auditoria cumple el contrato v1 (NDJSON puro, ancla de reloj presente)"
+    else
+        echo "FAIL · el canal de auditoria rompe el contrato v1 (arriba, las lineas)"; fail=1
+    fi
+fi
+
 echo ""
 if [ $fail -eq 0 ]; then
     echo "=== SOTTRACE STRUCTURED EXPORT: PASS ==="

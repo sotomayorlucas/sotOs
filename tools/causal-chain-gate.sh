@@ -69,6 +69,10 @@ if [ "$(wc -l < "$ND")" -lt 50 ]; then
     echo "INCONCLUSIVE · el export no produjo NDJSON · sin eventos esto no mide la cadena"
     echo "               com1: $L · com2: $C2"; exit 2; fi
 
+# El canal cumple el contrato y es NDJSON puro (ver tools/sottrace_schema.py) · una cadena causal sobre lineas que
+# no son del contrato no dice nada.
+python3 tools/sottrace_schema.py check "$C2" --strict-stream --min 50 --require-kinds 0 || { echo "=== CAUSAL CHAIN: FAIL === (el canal rompe el contrato)"; exit 1; }
+
 python3 - "$ND" <<'PY'
 import json, sys, collections
 byid = {}; links = []; conns = collections.Counter(); chained = collections.Counter()

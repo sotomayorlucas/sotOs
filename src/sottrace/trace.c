@@ -223,7 +223,12 @@ void sottrace_forensic_integrity(int ring_idx, uint64_t *emitted,
 static void stamp_causal(int ring_idx, sotguard_event_t *ev) {
     if (ev->conn_id == 0 && ring_idx >= 0 && ring_idx < SOTTRACE_NRINGS)
         ev->conn_id = g_slot_conn[ring_idx];
-    ev->id = ++g_trace_seq;
+    /* ATOMICO · si dos hilos emiten a la vez, un `++` comun les puede dar el MISMO id y el grafo se corrompe en
+     * silencio (dos eventos distintos con un solo nodo).  Cuesta un `lock xadd`.  No se pudo demostrar que orch
+     * emita desde un solo hilo (sotnet_poll se llama desde el loop principal y desde fault_loop.c), asi que no se
+     * apuesta a eso para los ids.  La TABLA DE ULTIMOS de abajo si lo supone: dos hilos sobre la misma conexion
+     * podrian perder un enlace (no cruzarlo), y eso queda anotado en docs/management-plane.md. */
+    ev->id = __atomic_add_fetch(&g_trace_seq, 1, __ATOMIC_RELAXED);
     if (ev->conn_id == 0) {
         ev->parent = 0;                 /* sin conexion no hay cadena · no se le inventa un padre */
         return;
@@ -677,24 +682,93 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
  */
 int g_trace_json = 0;
 
+/* El bloque `metadata` del sobre, en UN sitio: lo usan el serializador de eventos y los avisos del canal.  Un %llu: el
+ * id propio (`metadata.uid`). */
+#define OCSF_METADATA \
+    "\"metadata\":{\"uid\":%llu,\"version\":\"1.3.0\",\"product\":{\"name\":\"sotOS\"," \
+    "\"vendor_name\":\"BASE4\",\"feature\":{\"name\":\"sottrace\"}}}"
+
+/* Un AVISO del canal de auditoria: algo que el pipe quiere decir de si mismo, no un evento del invitado.  Va como
+ * JSON valido (clase 0, `sot_kind` 0) para que el flujo NDJSON sea PURO: antes el aviso de perdida y el ancla de
+ * reloj salian como texto plano, y el ancla ni siquiera salia por este canal (printf a COM1), asi que quien leia solo
+ * el archivo de auditoria no podia fijar la hora.  `extra` es un fragmento `,"k":v` ya formateado. */
+__attribute__((format(printf, 7, 8)))
+static void notice_json(char *buf, size_t n, unsigned act, const char *aname, unsigned sev, uint64_t tsc,
+                        const char *extra, ...) {
+    char tail[96];
+    tail[0] = '\0';
+    if (extra) {
+        va_list ap;
+        va_start(ap, extra);
+        vsnprintf(tail, sizeof tail, extra, ap);
+        va_end(ap);
+    }
+    snprintf(buf, n,
+             "{\"class_uid\":0,\"class_name\":\"Base Event\",\"activity_id\":%u,\"activity_name\":\"%s\","
+             "\"category_uid\":0,\"type_uid\":%u,\"severity_id\":%u," OCSF_METADATA ","
+             "\"actor\":{\"process\":{\"pid\":0}},"
+             "\"unmapped\":{\"tsc\":%llu,\"sot_kind\":0,\"conn_id\":0,\"parent_uid\":0%s}}",
+             act, aname, act, sev, (unsigned long long)__atomic_add_fetch(&g_trace_seq, 1, __ATOMIC_RELAXED),
+             (unsigned long long)tsc, tail);
+}
+
 /* Append `src` JSON-escaped, reading at most `cap` bytes of a possibly
  * unterminated fixed char array.  Truncates rather than overflowing. */
+/* Cuantos bytes mide la secuencia UTF-8 BIEN FORMADA que empieza en s[i], o 0 si no lo es.  Estricta: rechaza los
+ * continuadores sueltos, los largos no minimales (C0/C1, E0 80..9F, F0 80..8F), los sustitutos (U+D800..DFFF) y lo
+ * que pase de U+10FFFF -- que es lo que RFC 3629 llama no valido, y lo que un parser estricto va a rechazar. */
+static size_t j_u8len(const unsigned char *s, size_t i, size_t cap) {
+    unsigned char c = s[i];
+    size_t need, k;
+    uint32_t cp;
+    if (c < 0x80) return 1;
+    if      (c >= 0xC2 && c <= 0xDF) { need = 2; cp = c & 0x1Fu; }
+    else if (c >= 0xE0 && c <= 0xEF) { need = 3; cp = c & 0x0Fu; }
+    else if (c >= 0xF0 && c <= 0xF4) { need = 4; cp = c & 0x07u; }
+    else return 0;
+    if (i + need > cap) return 0;
+    for (k = 1; k < need; ++k) {
+        if ((s[i + k] & 0xC0u) != 0x80u) return 0;      /* incluye el NUL: 0x00 & 0xC0 != 0x80 */
+        cp = (cp << 6) | (s[i + k] & 0x3Fu);
+    }
+    if (need == 3 && (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu))) return 0;
+    if (need == 4 && (cp < 0x10000u || cp > 0x10FFFFu)) return 0;
+    return need;
+}
+
+/* Append `src` as the BODY of a JSON string (no surrounding quotes), reading at most `cap` bytes of a possibly
+ * unterminated fixed char array.  Truncates rather than overflowing.
+ *
+ * Lo que sale es SIEMPRE un string JSON valido Y UTF-8 valido, sea lo que sea que el atacante haya puesto en un
+ * nombre de archivo o de dominio: comillas, barras y bytes de control se escapan; una secuencia UTF-8 bien formada
+ * pasa tal cual (un archivo llamado «café» se lee «café», no mojibake); y un byte que NO forma UTF-8 valido --
+ * legal en Linux, y lo primero que prueba quien quiere romper un parser -- sale como U+FFFD.  Se pierde el valor
+ * del byte; a cambio la linea nunca deja de ser JSON.  El peor caso por byte de entrada son 6 bytes de salida
+ * (`\u0001`, `\ufffd`), el mismo que ya cubria SOTTRACE_JSON_LINE_MAX. */
 static void j_str(char *buf, size_t n, size_t *off, const char *src, size_t cap) {
-    for (size_t i = 0; i < cap && src[i]; ++i) {
-        unsigned char c = (unsigned char)src[i];
+    const unsigned char *u = (const unsigned char *)src;
+    size_t i = 0;
+    while (i < cap && u[i]) {
+        unsigned char c = u[i];
         char esc[8];
         const char *rep = esc;
-        size_t rl;
+        size_t rl, adv = 1;
         if (c == '"')       { rep = "\\\""; rl = 2; }
         else if (c == '\\') { rep = "\\\\"; rl = 2; }
         else if (c < 0x20 || c == 0x7F) {
             int w = snprintf(esc, sizeof(esc), "\\u%04x", c);
             rl = (w > 0) ? (size_t)w : 0;
-        } else { esc[0] = (char)c; rl = 1; }
+        } else if (c < 0x80) { esc[0] = (char)c; rl = 1; }
+        else {
+            size_t l = j_u8len(u, i, cap);
+            if (l) { rep = src + i; rl = l; adv = l; }
+            else   { rep = "\\ufffd"; rl = 6; }         /* un byte suelto: no es UTF-8 */
+        }
         if (rl == 0 || *off + rl + 1 >= n) return;   /* leave room for the NUL */
         memcpy(buf + *off, rep, rl);
         *off += rl;
         buf[*off] = '\0';
+        i += adv;
     }
 }
 
@@ -782,8 +856,7 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
           "{\"class_uid\":%u,\"class_name\":\"%s\","
           "\"activity_id\":%u,\"activity_name\":\"%s\","
           "\"category_uid\":%u,\"type_uid\":%u,\"severity_id\":%u,"
-          "\"metadata\":{\"uid\":%llu,\"version\":\"1.3.0\",\"product\":{\"name\":\"sotOS\","
-          "\"vendor_name\":\"BASE4\",\"feature\":{\"name\":\"sottrace\"}}},"
+          OCSF_METADATA ","
           "\"actor\":{\"process\":{\"pid\":%u}}",
           cls, cname, act, aname, cls / 1000, cls * 100 + act, sev,
           (unsigned long long)e->id, e->pid);
@@ -868,10 +941,12 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
                   (unsigned long long)e->detail.syscall.rip);
             break;
         case SG_EV_LATERAL_PIVOT:
+            /* El destino y si «aterrizo» van en `unmapped`, no aca: antes salian como claves de PRIMER NIVEL
+             * (`unmapped_target`, `landed`), que no son OCSF y ensuciaban el sobre justo donde ya existe el
+             * bloque para los campos de fabricante.  Se movieron ANTES de congelar el esquema v1 porque no las
+             * leia nadie (se busco en todo el arbol) y despues de congelarlo habria costado un v2. */
             j_add(buf, n, &off, ",\"finding_info\":{\"title\":\"lateral movement attempt\","
-                  "\"types\":[\"lateral-movement\"]},\"unmapped_target\":\"");
-            j_str(buf, n, &off, e->detail.fs.path, sizeof(e->detail.fs.path));
-            j_add(buf, n, &off, "\",\"landed\":%s", e->detail.fs.bytes ? "true" : "false");
+                  "\"types\":[\"lateral-movement\"]}");
             break;
         case SG_EV_INPUT_CADENCE:
             /* raw ticks: a ratio of two is TSC-frequency independent, so the
@@ -907,6 +982,11 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
         j_add(buf, n, &off, ",\"honeytoken\":true");
     if (e->type == SG_EV_PERSISTENCE_INSTALL)
         j_add(buf, n, &off, ",\"contained\":true");
+    if (e->type == SG_EV_LATERAL_PIVOT) {
+        j_add(buf, n, &off, ",\"target\":\"");
+        j_str(buf, n, &off, e->detail.fs.path, sizeof(e->detail.fs.path));
+        j_add(buf, n, &off, "\",\"landed\":%s", e->detail.fs.bytes ? "true" : "false");
+    }
     if (e->type == SG_EV_ENV_PROBE)
         /* Crudas, ademas del titulo del hallazgo · una regla compara numeros, no texto. */
         j_add(buf, n, &off, ",\"probe_rdtsc\":%u,\"probe_cpuid\":%u",
@@ -996,11 +1076,33 @@ void sottrace_format_dashboard_line(char *buf, size_t n, const sotguard_event_t 
     }
 }
 
+/* ANCLA DE RELOJ por el canal de auditoria.  El host sella cada evento con SU reloj (la verdad autoritativa: el TSC
+ * del invitado se manipula a proposito), y para estimar CUANDO paso un evento -- no cuando llego -- necesita pares
+ * (tsc, hora del host).  Hasta aca el ancla era un printf a COM1 emitido DOS veces por boot: medido, el archivo de
+ * auditoria (COM2) no traia ninguna, asi que el consejo de `just sensor` («stamp it with wall-clock») no podia
+ * funcionar, y en una corrida de 60 minutos dos anclas dejan el ajuste flojo.  Ahora sale una al encender el export
+ * y despues cada 2^35 ticks (~11 s a 3 GHz).
+ *
+ * MEDIDO, y por eso no es cada 3 s como fue la primera vez: con 2^33 el gate de NDJSON paso de 337 a 386 lineas, o sea 49
+ * anclas = ~12% de un canal casi ocioso.  El TSC es lineal e invariante, asi que lo que mejora el ajuste es la LONGITUD
+ * de la linea de base, no la densidad de puntos: cada ~11 s son ~330 B (~30 B/s), nada frente a una sesion activa. */
+#define SOTTRACE_ANCHOR_TICKS (1ULL << 35)
+static uint64_t g_anchor_last;
+static void sottrace_anchor_json(void) {
+    uint64_t now = sottrace_rdtsc();
+    if (g_anchor_last != 0 && now - g_anchor_last < SOTTRACE_ANCHOR_TICKS) return;
+    g_anchor_last = now;
+    char a[SOTTRACE_JSON_LINE_MAX];
+    notice_json(a, sizeof a, 3, "Clock Anchor", 1, now, NULL);
+    sottrace_emit_line(a);
+}
+
 void sottrace_drain_to_serial(void) {
     if (!g_trace_live) return;
-    /* text ENTER worst-case ~201 chars; the JSON envelope plus an escaped
-     * 64-byte path runs longer, so size for the wider of the two. */
-    char line[512];
+    if (g_trace_json) sottrace_anchor_json();
+    /* text ENTER worst-case ~201 chars; the JSON envelope plus an escaped 64-byte path runs far longer, so size for
+     * the wider of the two -- and for the JSON one MEASURED, not guessed: ver SOTTRACE_JSON_LINE_MAX. */
+    char line[SOTTRACE_JSON_LINE_MAX];
     for (int rdx = 0; rdx < SOTTRACE_NRINGS; ++rdx) {
         sottrace_ring_t *r = &g_trace_rings[rdx];
         uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
@@ -1010,9 +1112,17 @@ void sottrace_drain_to_serial(void) {
         if (lag > SOTTRACE_RING_N) {
             /* consumer lapped · snap to the freshest N and report the drop */
             uint64_t dropped = lag - SOTTRACE_RING_N;
-            char lost[64];
-            snprintf(lost, sizeof(lost), "[sottrace] (lost %llu events on ring %d)",
-                     (unsigned long long)dropped, rdx);
+            char lost[SOTTRACE_JSON_LINE_MAX];
+            if (g_trace_json) {
+                /* En modo JSON el aviso de perdida TAMBIEN es JSON. Antes salia como texto plano
+                 * («[sottrace] (lost N events on ring R)») dentro del flujo NDJSON: justo la linea que dice que se
+                 * perdieron eventos no parseaba.  Es un aviso del CANAL (clase 0, actividad 2), no un hallazgo. */
+                notice_json(lost, sizeof lost, 2, "Events Lost", 3, sottrace_rdtsc(),
+                            ",\"lost\":%llu,\"ring\":%d", (unsigned long long)dropped, rdx);
+            } else {
+                snprintf(lost, sizeof(lost), "[sottrace] (lost %llu events on ring %d)",
+                         (unsigned long long)dropped, rdx);
+            }
             sottrace_emit_line(lost);
             *tail = head - SOTTRACE_RING_N;
         }

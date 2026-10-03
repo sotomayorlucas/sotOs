@@ -181,6 +181,19 @@ void trace_emit_enter(int slot, uint32_t synthetic_pid, uint32_t sysno,
                       const uint64_t args[6], uint64_t rip);
 void trace_emit_exit (int slot, uint32_t synthetic_pid, uint32_t sysno,
                       int64_t ret, uint64_t rip);
+/* ── EL LARGO DE UNA LINEA NDJSON ─────────────────────────────────────────────────────────────────────────────────
+ *
+ * Toda linea que sale en modo JSON TIENE que ser JSON valido: una linea cortada a mitad no es un evento perdido, es
+ * un evento que MIENTE (o que rompe al consumidor).  Con el buffer de 512 B que usaba el drenaje, el atacante podia
+ * provocarlo con un nombre de archivo: cada byte de control se escapa a 6 caracteres (`\u0001`), asi que 63 de esos
+ * dan ~380 B solo de ruta, la linea pasa de ~900 B y el corte se come el bloque `unmapped` del FINAL -- `sot_kind`,
+ * `conn_id`, `parent_uid`.  Un `touch $'\x01...'` le borraba a su propio evento los atributos forenses.
+ *
+ * 1024 sale de MEDIR el peor caso de los 30 tipos con todos los campos en su maximo y la peor cadena que puede
+ * elegir el atacante (894-908 B), mas margen.  El test de sottrace_unit repite esa medicion y falla si el peor caso
+ * pasa de SOTTRACE_JSON_LINE_MAX - 64: asi un campo nuevo que lo acerque al limite rompe el test ANTES que la linea. */
+#define SOTTRACE_JSON_LINE_MAX 1024
+
 /* ── CAUSALIDAD ──────────────────────────────────────────────────────────────────────────────────────────────────
  *
  * `sottrace_set_slot_conn` le dice a sottrace a que CONEXION pertenece una celda, y desde ahi todos sus eventos la

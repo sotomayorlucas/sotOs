@@ -10,7 +10,7 @@ helper, and local ABI-library changes.
 
 | Area | Command | Covers |
 | --- | --- | --- |
-| sottrace | `just test-sottrace-unit` | trace ring and formatter behavior |
+| sottrace | `just test-sottrace-unit` | trace ring and formatter behavior, **and the NDJSON contract** (see `docs/management-plane.md`; `tools/sottrace_schema.py`, schema in `docs/schemas/`): all 30 event types x 5 hostile contents (control bytes, `0xFF`, quotes, valid and cut UTF-8) fit in the real 1024-byte line buffer, are valid JSON **and strict UTF-8**, and satisfy the closed per-type schema; the loss notice is JSON, not text; the type table and `event.h` cannot drift apart.  Mutation-checked: UTF-8 validation off, 512-byte buffer, an undeclared field -- each is caught |
 | operability artifacts | `just test-reap-resource-artifact`, `just test-escape-deny-artifact`, `just test-ssh-busybox-artifact`, `just test-python-canary-artifact`, `just test-canary-shadow-classification`, `just test-tcpfp-concordance-artifact`, `just test-t3-recon-artifact`, `just test-ipc-dependency-audit`, `just test-egress-default-policy` | retained reclaim evidence, retained escape-deny evidence, retained SSH busybox evidence, retained CPython evidence, canary shadow classification, retained T2 same-path TCP/IP concordance, retained T3 shell-recon divergence map, IPC audit structure, and hostile egress default policy |
 | TCP fingerprint logic | `just test-sotnet-fp-unit` | pure TCP/IP fingerprint helpers |
 | TLS 1.3 helpers | `just test-tls13-unit` | host TLS helper KATs |

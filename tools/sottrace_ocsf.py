@@ -139,6 +139,20 @@ def main():
             continue
         n_events += 1
 
+        # El ancla tambien viaja como EVENTO por el canal de auditoria (clase 0, actividad «Clock Anchor»): el archivo
+        # de COM2 se basta solo.  Antes el ancla era un printf a COM1 y este archivo no traia ninguna, asi que
+        # `sottrace_ocsf.py < audit.ndjson` no podia estampar nada.  El evento sigue su camino (es parte del registro),
+        # pero ademas alimenta el ajuste.
+        if ev.get("class_uid") == 0 and ev.get("activity_name") == "Clock Anchor":
+            anchor_tsc = ev.get("unmapped", {}).get("tsc")
+            if isinstance(anchor_tsc, int):
+                clock.add_anchor(anchor_tsc)
+                n_anchors += 1
+                if clock.ready and pending:
+                    for held in pending:
+                        emit(held)
+                    pending.clear()
+
         # Hold events until the map is usable, so the early ones are not
         # published unstamped and then silently never corrected.  Bounded: past
         # the cap we give up on stamping the backlog and stream it through.

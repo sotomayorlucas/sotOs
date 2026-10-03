@@ -7,6 +7,54 @@
 #include <string.h>
 #include <assert.h>
 
+/* Rellena un char[64] (63 + NUL) con el contenido que elegiria un atacante para romper una linea de auditoria:
+ *   0: 63 bytes de control        -> cada uno se escapa a 6 caracteres (`\\u0001`): el peor caso de LARGO
+ *   1: 63 bytes 0xFF              -> no son UTF-8 valido: no pueden salir crudos
+ *   2: 63 comillas               -> se escapan a 2 caracteres
+ *   3: «é» x31 + un 0xC3 suelto   -> UTF-8 VALIDO que tiene que pasar tal cual, y una secuencia cortada al final
+ *   4: 63 'a'                    -> el caso normal */
+static void hostile_fill(char *dst, int mode) {
+    memset(dst, 0, 64);
+    switch (mode) {
+    case 0: memset(dst, 0x01, 63); break;
+    case 1: memset(dst, 0xFF, 63); break;
+    case 2: memset(dst, '"', 63); break;
+    case 3: for (int i = 0; i < 31; ++i) { dst[2 * i] = (char)0xC3; dst[2 * i + 1] = (char)0xA9; } dst[62] = (char)0xC3; break;
+    default: memset(dst, 'a', 63); break;
+    }
+}
+
+/* Un evento del tipo `kind` con TODOS los campos numericos al maximo y el texto hostil de `mode`. */
+static void worst_event(sotguard_event_t *e, uint16_t kind, int mode) {
+    memset(e, 0, sizeof *e);
+    e->type = kind; e->pid = 0xFFFFFFFFu; e->conn_id = 0xFFFF;
+    e->timestamp = ~0ULL; e->id = ~0ULL; e->parent = ~0ULL;
+    switch (kind) {
+    case SG_EV_FS_READ: case SG_EV_FS_WRITE: case SG_EV_FS_OPEN: case SG_EV_CANARY_READ:
+    case SG_EV_ISOLATED_WRITE_DROP: case SG_EV_PERSISTENCE_INSTALL: case SG_EV_PACKAGE_INSTALL:
+    case SG_EV_LATERAL_PIVOT:
+        e->detail.fs.fd = ~0ULL; e->detail.fs.bytes = ~0ULL; hostile_fill(e->detail.fs.path, mode); break;
+    case SG_EV_NET_CONNECT: case SG_EV_NET_SEND: case SG_EV_NET_RECV:
+    case SG_EV_INBOUND_ACCEPT: case SG_EV_CONN_CLOSE:
+        e->detail.net.ip_be = 0xFFFFFFFFu; e->detail.net.port_be = 0xFFFF; e->detail.net.pad = 0xFFFF;
+        e->detail.net.len = ~0ULL; break;
+    case SG_EV_DNS_LOOKUP:
+        hostile_fill(e->detail.dns.domain, mode); e->detail.dns.ip_be = 0xFFFFFFFFu; break;
+    case SG_EV_TIER_ASSIGN: case SG_EV_LIFECYCLE_STATE:
+        e->detail.tier.old_tier = 0xFFFFFFFFu; e->detail.tier.new_tier = 0xFFFFFFFFu; break;
+    case SG_EV_SYSCALL_ENTER: case SG_EV_SYSCALL_EXIT:
+        e->detail.syscall.sysno = 0xFFFFFFFFu; e->detail.syscall.ret = (int64_t)(-9223372036854775807LL - 1);
+        e->detail.syscall.rip = ~0ULL; for (int i = 0; i < 6; ++i) e->detail.syscall.args[i] = ~0ULL; break;
+    case SG_EV_INPUT_CADENCE:
+        e->detail.cadence.bytes = e->detail.cadence.span_ticks = e->detail.cadence.max_gap_ticks =
+            e->detail.cadence.idle_ticks = ~0ULL;
+        e->detail.cadence.backspaces = 0xFFFFFFFFu; e->detail.cadence.flags = 0xFFFFFFFFu; break;
+    case SG_EV_ENV_PROBE:
+        e->detail.probe.rdtsc = 0xFFFFFFFFu; e->detail.probe.cpuid = 0xFFFFFFFFu; break;
+    default: break;
+    }
+}
+
 int main(void) {
     uint64_t args[6] = {1, 2, 3, 4, 5, 6};
 
@@ -98,6 +146,9 @@ int main(void) {
      * parser, so the escaping is checked by something stricter than strstr. */
     sotguard_event_t jev[6];
     memset(jev, 0, sizeof jev);
+    /* Estos eventos NO pasan por ring_publish, asi que nadie les pone el `id`: sin esto salian con uid 0, que el
+     * contrato declara invalido (0 significa «sin padre» en `parent`, y un evento sin id no es un nodo). */
+    for (int i = 0; i < 6; ++i) jev[i].id = (uint64_t)i + 1;
     /* a path carrying the three things that break naive JSON emitters:
      * a quote, a backslash and a control byte */
     jev[0].type = SG_EV_CANARY_READ; jev[0].pid = 7;
@@ -213,13 +264,58 @@ int main(void) {
                     (unsigned long long)sottrace_conn_chain_breaks());
     }
 
-    int ok = loss_ok && dash_ok && lifecycle_ok && backpressure_ok && json_ok && causal_ok;
+    /* ── EL CONTRATO DEL FLUJO · toda linea es JSON valido, UTF-8 valido, y entra en el buffer real ────────────
+     *
+     * Los 30 tipos x 5 contenidos hostiles, formateados en un buffer del TAMAÑO REAL del drenaje
+     * (SOTTRACE_JSON_LINE_MAX).  Si una linea llena el buffer entero es que se TRUNCO -- y una linea truncada es un
+     * evento que miente: se le va el bloque `unmapped` del final (sot_kind, conn_id, parent_uid).  Era posible con
+     * un buffer de 512 B y un nombre de archivo de bytes de control.  Lo que sale lo valida despues
+     * tools/sottrace_schema.py (la receta lo corre), que lee BYTES y decodifica UTF-8 estricto. */
+    int worst_ok = 1;
+    size_t worst_len = 0;
+    {
+        FILE *wf = fopen("/tmp/sottrace_json_all.ndjson", "wb");
+        worst_ok = (wf != NULL);
+        for (uint16_t kind = 1; wf && kind <= SG_EV_ENV_PROBE; ++kind) {
+            for (int mode = 0; mode < 5; ++mode) {
+                sotguard_event_t we; char wl[SOTTRACE_JSON_LINE_MAX];
+                worst_event(&we, kind, mode);
+                sottrace_format_json(wl, sizeof wl, &we);
+                size_t n = strlen(wl);
+                if (n > worst_len) worst_len = n;
+                if (n + 1 >= sizeof wl) worst_ok = 0;          /* lleno hasta el NUL: se trunco */
+                if (strchr(wl, '\n') != NULL || wl[0] != '{' || wl[n - 1] != '}') worst_ok = 0;
+                fprintf(wf, "%s\n", wl);
+            }
+        }
+        if (wf) fclose(wf);
+        /* margen: un campo nuevo que acerque el peor caso al limite rompe ESTE test antes que una linea real */
+        if (worst_len > SOTTRACE_JSON_LINE_MAX - 64) worst_ok = 0;
+        fprintf(stderr, "sottrace_unit: peor linea NDJSON = %zu B de %d (margen minimo 64)%s\n",
+                worst_len, SOTTRACE_JSON_LINE_MAX, worst_ok ? "" : "  <-- FALLA");
+    }
+
+    /* El aviso de PERDIDA en modo JSON tambien es JSON.  Antes salia como `[sottrace] (lost N events...)` en texto
+     * plano dentro del flujo NDJSON: justo la linea que dice que se perdieron eventos no parseaba. */
+    {
+        extern int g_trace_json;
+        for (int i = 0; i < SOTTRACE_RING_N + 20; ++i)
+            trace_emit_tier(6, 61, 0, 1);
+        g_trace_json = 1;
+        freopen("/tmp/sottrace_drain_json.txt", "w", stdout);
+        sottrace_drain_to_serial();
+        fflush(stdout);
+        g_trace_json = 0;
+    }
+
+    int ok = loss_ok && dash_ok && lifecycle_ok && backpressure_ok && json_ok && causal_ok && worst_ok;
     /* final status to stderr (stdout was redirected to the capture file) */
     fprintf(stderr, "sottrace_unit %s\n",
             ok ? "OK (publish/peek/overflow/loss-report/dashboard verified)"
+               : (!worst_ok ? "FAIL (una linea NDJSON se trunca, tiene saltos de linea o no entra en el buffer)"
                : (!causal_ok ? "FAIL (la cadena causal por conexion)"
                : (!loss_ok ? "FAIL (drain did not report loss)"
                             : (!backpressure_ok ? "FAIL (critical event lost under backpressure)"
-                                                : "FAIL (dashboard format)"))));
+                                                : "FAIL (dashboard format)")))));
     return ok ? 0 : 1;
 }
