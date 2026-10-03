@@ -1,0 +1,25 @@
+[
+  {
+    "id": "7d0b3a52-6a43-4d0e-9b6f-5c1e7a3f0a01",
+    "true_positive": [
+      { "sot_kind": 31, "synth": true }
+    ],
+    "true_negative": [
+      { "sot_kind": 31, "synth": false },
+      { "sot_kind": 30, "synth": true },
+      { "sot_kind": 31 }
+    ]
+  },
+  {
+    "id": "3b6f1c9e-2e5a-4f7c-8d41-9a0c5e7d1b02",
+    "true_positive": [
+      { "sot_kind": 30, "probe_timing": true, "probe_rdtsc": 256, "probe_cpuid": 69 },
+      { "sot_kind": 30, "probe_timing": true, "probe_rdtsc": 2, "probe_cpuid": 0 }
+    ],
+    "true_negative": [
+      { "sot_kind": 30, "probe_timing": false, "probe_rdtsc": 0, "probe_cpuid": 5 },
+      { "sot_kind": 30, "probe_timing": false, "probe_rdtsc": 1, "probe_cpuid": 3 },
+      { "sot_kind": 31, "probe_timing": true }
+    ]
+  }
+]

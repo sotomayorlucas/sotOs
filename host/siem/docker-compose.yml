@@ -1,0 +1,66 @@
+# sotOs · Fase 4 · el SIEM del lab: OpenSearch + Dashboards (Security Analytics viene en las dos imagenes) y, aparte, el shipper de Fluent Bit.
+#
+# Se maneja con `siemctl.py` (genera las credenciales, endurece los usuarios de demostracion y carga todo lo de sotOs); a mano seria
+#   SOTOS_SIEM_STATE=... docker compose --env-file <estado>/siem.env up -d
+# Las VERSIONES van fijadas a proposito: un gate que depende de `latest` no es reproducible.  Los puertos publicados son SOLO de loopback: el SIEM no se
+# expone fuera de esta maquina (acceso remoto: tunel SSH, como el daemon del host).  Dado que el roadmap deja abierta si el SIEM va en la misma
+# maquina o no, esto es lo que cambia al separarlo: el host de OpenSearch en `fluent-bit.yaml`, la publicacion de puertos y los certificados (Fase 7).
+name: ${SOTOS_SIEM_PROJECT:-sotos-siem}
+
+services:
+  opensearch:
+    image: opensearchproject/opensearch:3.9.0
+    environment:
+      - cluster.name=sotos-siem
+      - node.name=sotos-os1
+      - discovery.type=single-node                 # un solo nodo: sin quorum, sin replicas (la plantilla pone number_of_replicas = 0)
+      - bootstrap.memory_lock=true
+      - OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g         # el volumen del lab son miles de eventos, no millones
+      - OPENSEARCH_INITIAL_ADMIN_PASSWORD=${OPENSEARCH_INITIAL_ADMIN_PASSWORD:?corre `siemctl.py init`}
+    ulimits:
+      memlock: {soft: -1, hard: -1}
+      nofile: {soft: 65536, hard: 65536}
+    mem_limit: 3g
+    ports:
+      - "127.0.0.1:${SOTOS_SIEM_OS_PORT:-19200}:9200"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sk -u \"admin:$$OPENSEARCH_INITIAL_ADMIN_PASSWORD\" https://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 20s
+    restart: unless-stopped
+
+  dashboards:
+    image: opensearchproject/opensearch-dashboards:3.9.0
+    volumes:
+      - ./opensearch_dashboards.yml:/usr/share/opensearch-dashboards/config/opensearch_dashboards.yml:ro
+    mem_limit: 1536m
+    ports:
+      - "127.0.0.1:${SOTOS_SIEM_DASH_PORT:-15601}:5601"
+    depends_on:
+      opensearch: {condition: service_healthy}
+    restart: unless-stopped
+
+  # El shipper: lee el NDJSON que exporta sothostd (solo lectura) y lo manda a OpenSearch.  Perfil aparte: `siemctl.py ship` lo levanta apuntando al
+  # directorio de exportacion de la instancia.
+  shipper:
+    image: fluent/fluent-bit:5.1.3
+    profiles: ["ship"]
+    command: ["/fluent-bit/bin/fluent-bit", "-c", "/fb/fluent-bit.yaml"]
+    environment:
+      - SOTOS_SHIPPER_USER=sotos-shipper
+      - SOTOS_SHIPPER_PASSWORD=${SOTOS_SIEM_SHIPPER_PASSWORD:?corre `siemctl.py init`}
+    volumes:
+      - ${SOTOS_SIEM_EXPORT_DIR:-.}:/export:ro      # `siemctl.py ship` SIEMPRE lo fija; el valor por defecto solo existe porque compose interpola tambien los perfiles inactivos
+      - ./fluent-bit:/fb:ro
+      - shipper-state:/state
+    depends_on:
+      opensearch: {condition: service_healthy}
+    restart: unless-stopped
+
+volumes:
+  opensearch-data:
+  shipper-state:

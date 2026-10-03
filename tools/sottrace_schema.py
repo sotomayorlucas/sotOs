@@ -31,6 +31,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCHEMA_PATH = ROOT / "docs" / "schemas" / "sottrace-event-v1.schema.json"
 EVENT_H = ROOT / "include" / "sotguard" / "event.h"
 DOC_PATH = ROOT / "docs" / "management-plane.md"
+OS_TEMPLATE_PATH = ROOT / "host" / "siem" / "index-template.json"
+RULE_FIELDS_PATH = ROOT / "host" / "siem" / "rule-fields.json"
+OS_PIPELINE_PATH = ROOT / "host" / "siem" / "ingest-pipeline.json"
 DOC_BEGIN, DOC_END = "<!-- kinds:begin (generado por tools/sottrace_schema.py · no editar) -->", "<!-- kinds:end -->"
 
 SCHEMA_VERSION = "1.2"          # menor: campo/tipo nuevo ADITIVO · mayor: renombrar, quitar, cambiar el tipo o el sentido
@@ -270,11 +273,230 @@ def event_h_kinds():
     return {int(v): n for n, v in re.findall(r"SG_EV_([A-Z_0-9]+)\s*=\s*(\d+)", m.group(1)) if int(v) != 0}
 
 
+# ── Fase 4 · lo que OpenSearch necesita saber del contrato ─────────────────────────────────────────────────────────────────
+#
+# El indice de OpenSearch es `dynamic: strict`: un campo que el contrato no declara se RECHAZA en vez de indexarse sin que nadie lo vea (R6).  Para que
+# eso no sea una bomba de tiempo, el mapping SALE del mismo contrato que valida las lineas -- no se mantiene a mano -- y `check --mapped` comprueba contra
+# el flujo real que cada campo de cada linea tiene su mapping.
+
+# Campos que agrega el shipper/pipeline y no el contrato: el `@timestamp` lo pone Fluent Bit, `doc_id` es el `_id` determinista `<instancia>-<seq>`
+# (que vuelve idempotente la exportacion «al menos una vez») y `ingested_at` lo pone el pipeline de ingesta de OpenSearch (mide la latencia del tramo).
+SHIPPER_FIELDS = {"@timestamp": {"type": "date"}, "doc_id": {"type": "keyword"}, "ingested_at": {"type": "date"}}
+
+# Los detectores de Security Analytics son monitores A NIVEL DE DOCUMENTO: su indice interno de consultas copia el mapping del indice de origen y reserva
+# para si los campos `query` (el percolador), `index` y `monitor_id`.  OCSF define `query` como un OBJETO en la actividad DNS (`query.hostname`) y choca:
+# `can't merge a non object mapping [query] with an object mapping`, y la creacion del detector queda en un bucle de reintentos que no le contesta al cliente
+# (se midio: >10 000 errores y un nodo al 150 % de CPU).  El contrato exportado NO cambia -- el archivo, la UI y syslog siguen llevando `query` --; el
+# renombre lo hace el pipeline de ingesta de OpenSearch, y `check --mapped` lo aplica antes de comprobar el mapping.
+SA_RESERVED_FIELDS = ("query", "index", "monitor_id")
+OS_RENAMES = {"query": "dns_query"}
+
+# Campos DERIVADOS en OpenSearch.  Security Analytics solo compara por IGUALDAD: un modificador numerico (`probe_rdtsc|gte: 2`) lo acepta sin error y lo convierte en
+# TEXTO LIBRE -- `("probe_rdtsc" "gte" 2)` --, una consulta que nunca coincide: la regla existe, el detector corre y nada dispara.  Lo que necesite un umbral se calcula
+# en el pipeline de ingesta y la regla compara con igualdad.  El sensor sigue reportando HECHOS (las cuentas); la interpretacion queda del lado del SIEM.
+# Cada derivado tiene DOS implementaciones -- el script de Painless que corre en el pipeline y su espejo en Python (`os_view`), que es lo que ve el CI de reglas
+# --, asi que el gate del SIEM las compara sobre las sesiones grabadas con `_ingest/pipeline/_simulate`: no pueden divergir sin que algo falle.
+PROBE_TIMING_MIN_RDTSC = 2     # un sondeo de TEMPORIZACION necesita al menos un par de RDTSC; los PEs benignos medidos no producen el evento
+OS_DERIVED = {"unmapped.probe_timing": "boolean"}
+PAINLESS_DERIVED = ("def u = ctx.unmapped; "
+                    "if (u != null && u.sot_kind == 30 && u.probe_rdtsc != null) { u.probe_timing = u.probe_rdtsc >= %d; }" % PROBE_TIMING_MIN_RDTSC)
+
+# Los nombres que usan las REGLAS SIGMA de host/siem/rules y el campo del indice al que apuntan.  Es el unico lugar donde se definen: de aca salen los alias
+# de Security Analytics (rule field -> campo del indice) y el mapeo de Zircolite (nombre aplanado -> nombre de la regla), asi que una regla significa lo mismo
+# en el SIEM y en el CI.  Sigma no tiene un esquema para sottrace: estos nombres son propios, y estan elegidos para que una regla se lea sola.
+SIGMA_FIELDS = {
+    "sot_kind": "unmapped.sot_kind",       # el tipo de evento (§1.6): los tres 4001/Traffic solo se distinguen por este campo
+    "synth": "unmapped.synth",             # PROC_SPAWN: true = el hijo es un fork FANTASMA (sin TCB)
+    "conn_id": "unmapped.conn_id",         # la conexion (la sesion del atacante)
+    "probe_rdtsc": "unmapped.probe_rdtsc", # ENV_PROBE: veces que la celda leyo el TSC
+    "probe_cpuid": "unmapped.probe_cpuid", # ENV_PROBE: veces que la celda consulto CPUID
+    "probe_timing": "unmapped.probe_timing", # DERIVADO (OS_DERIVED): ENV_PROBE con >= 2 RDTSC, o sea un sondeo de temporizacion
+    "old_tier": "unmapped.old",            # TIER_ASSIGN / LIFECYCLE_STATE
+    "new_tier": "unmapped.new",
+    "honeytoken": "unmapped.honeytoken",   # CANARY_READ: leyo un señuelo
+    "contained": "unmapped.contained",     # PERSISTENCE_INSTALL
+    "landed": "unmapped.landed",           # LATERAL_PIVOT
+    "pivot_target": "unmapped.target",
+    "class_uid": "class_uid",
+    "activity_id": "activity_id",
+    "severity_id": "severity_id",
+    "os_type_id": "device.os.type_id",     # la personalidad: 100 Windows (daVE) · 200 Linux (lucAs)
+    "pid": "actor.process.pid",
+    "child_pid": "process.pid",
+    "file_path": "file.path",
+    "dst_ip": "dst_endpoint.ip",
+    "dst_port": "dst_endpoint.port",
+    "src_ip": "src_endpoint.ip",
+    "query_hostname": "dns_query.hostname",   # `query` en el contrato; OpenSearch lo renombra (SA_RESERVED_FIELDS)
+    "finding_title": "finding_info.title",
+    "instance": "unmapped.sotos.instance",
+}
+
+
+def _os_scalar(node):
+    if "const" in node or "enum" in node:
+        vals = [node["const"]] if "const" in node else node["enum"]
+        if all(isinstance(v, bool) for v in vals):
+            return "boolean"
+        if all(isinstance(v, int) for v in vals):
+            return "integer"
+        return "keyword"
+    t = node.get("type")
+    if t == "boolean":
+        return "boolean"
+    if t == "string":
+        return "ip" if node.get("pattern", "").startswith("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$") else "keyword"
+    if t == "integer":
+        hi, lo = node.get("maximum"), node.get("minimum", 0)
+        if hi is not None and hi > 2**63 - 1:
+            return "unsigned_long"
+        if lo < -2**31 or hi is None or hi > 2**31 - 1:
+            return "long"
+        return "integer"
+    raise ValueError(f"tipo JSON Schema sin equivalente en OpenSearch: {node}")
+
+
+def _os_node(node, defs_):
+    if "$ref" in node:
+        node = defs_[node["$ref"].rsplit("/", 1)[1]]
+    if node.get("type") == "array":                    # en OpenSearch un arreglo es transparente: el mapping es el de sus elementos
+        return _os_node(node["items"], defs_)
+    if node.get("type") == "object" or "properties" in node:
+        return {"properties": {k: _os_node(v, defs_) for k, v in node["properties"].items() if v is not False}}
+    return {"type": _os_scalar(node)}
+
+
+def _os_merge(a, b, path=""):
+    """Une dos ramas del mapping.  Dos tipos que difieren en el MISMO campo son una ambiguedad del contrato, no algo que resolver en silencio."""
+    if "properties" in a or "properties" in b:
+        if "type" in a or "type" in b:
+            raise ValueError(f"{path}: es objeto en un tipo de evento y escalar en otro")
+        out = dict(a.get("properties", {}))
+        for k, v in b.get("properties", {}).items():
+            out[k] = _os_merge(out[k], v, f"{path}.{k}") if k in out else v
+        return {"properties": out}
+    if a != b:
+        raise ValueError(f"{path}: {a} contra {b}")
+    return a
+
+
+def _os_strict(node):
+    if "properties" in node:
+        return {"dynamic": "strict", "properties": {k: _os_strict(v) for k, v in node["properties"].items()}}
+    return node
+
+
+def opensearch_mappings():
+    sch = build_schema()
+    defs_ = sch["$defs"]
+    merged = {"properties": {}}
+    for kind in defs_["guestLine"]["allOf"]:
+        merged = _os_merge(merged, _os_node(kind["then"], defs_))
+    merged = _os_merge(merged, {"properties": {"unmapped": {"properties": {"sotos": _os_node(
+        defs_["hostEnvelope"]["properties"]["unmapped"]["properties"]["sotos"], defs_)}}}})
+    props = merged["properties"]
+    props["time"] = {"type": "date", "format": "epoch_millis"}                      # lo pone el host: ms desde epoch
+    props["time_dt"] = {"type": "date"}
+    props["unmapped"]["properties"]["sotos"]["properties"]["received_ms"] = {"type": "date", "format": "epoch_millis"}
+    props.update(SHIPPER_FIELDS)
+    for path, typ in OS_DERIVED.items():
+        node = props
+        parts = path.split(".")
+        for part in parts[:-1]:
+            node = node[part]["properties"]
+        node[parts[-1]] = {"type": typ}
+    for old, new in OS_RENAMES.items():
+        if old in props:
+            props[new] = props.pop(old)
+    reservados = [k for k in SA_RESERVED_FIELDS if k in props]
+    if reservados:
+        raise ValueError(f"campos reservados por los detectores de Security Analytics en el nivel raiz del indice: {reservados}; agregarlos a OS_RENAMES")
+    for alias, path in SIGMA_FIELDS.items():       # los alias de las reglas Sigma viajan en la plantilla: cualquier indice nuevo nace con ellos
+        if alias == path:                          # identidad (class_uid, activity_id, ...): la regla ya resuelve el campo real, un alias seria el mismo nombre
+            continue
+        if alias in props:
+            raise ValueError(f"el alias de regla {alias!r} choca con un campo real del indice")
+        props[alias] = {"type": "alias", "path": path}
+    return _os_strict({"properties": props})
+
+
+def os_pipeline():
+    """El pipeline de ingesta del indice: los renombres que SA exige y la hora a la que entro el documento (mide la latencia del tramo)."""
+    procs = [{"rename": {"field": old, "target_field": new, "ignore_missing": True}} for old, new in OS_RENAMES.items()]
+    procs.append({"script": {"lang": "painless", "source": PAINLESS_DERIVED}})
+    procs.append({"set": {"field": "ingested_at", "value": "{{{_ingest.timestamp}}}"}})
+    return {"description": "sotOs: renombres exigidos por Security Analytics + hora de ingesta (GENERADO por tools/sottrace_schema.py)",
+            "processors": procs}
+
+
+def os_pipeline_text():
+    return json.dumps(os_pipeline(), indent=1, ensure_ascii=False) + "\n"
+
+
+def os_view(ev):
+    """El documento tal como queda en OpenSearch tras el pipeline (sin la hora de ingesta, que pone el servidor)."""
+    out = json.loads(json.dumps(ev))
+    for old, new in OS_RENAMES.items():
+        if old in out:
+            out[new] = out.pop(old)
+    u = out.get("unmapped", {})
+    if u.get("sot_kind") == 30 and "probe_rdtsc" in u:                 # espejo de PAINLESS_DERIVED
+        u["probe_timing"] = u["probe_rdtsc"] >= PROBE_TIMING_MIN_RDTSC
+    return out
+
+
+def os_template():
+    return {
+        "index_patterns": ["sotos-events*"],
+        "priority": 200,
+        "template": {
+            "settings": {"index": {"number_of_shards": 1, "number_of_replicas": 0, "refresh_interval": "1s",
+                                   "default_pipeline": "sotos-ingest"}},
+            "mappings": opensearch_mappings()},
+        "_meta": {"generado_por": "tools/sottrace_schema.py", "contrato": SCHEMA_VERSION,
+                  "nota": "GENERADO: no editar a mano. dynamic=strict a proposito (R6: un campo sin declarar se rechaza, no se pierde en silencio)."},
+    }
+
+
+def os_template_text():
+    return json.dumps(os_template(), indent=1, ensure_ascii=False) + "\n"
+
+
+def _leaf_paths(obj, prefix=""):
+    """Rutas (con puntos) de cada campo de un evento; un arreglo de objetos aporta las rutas de sus elementos."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield from _leaf_paths(v, f"{prefix}{k}.")
+    elif isinstance(obj, list) and obj and all(isinstance(x, dict) for x in obj):
+        for x in obj:
+            yield from _leaf_paths(x, prefix)
+    else:
+        yield prefix[:-1]
+
+
+def mapping_has(mappings, path):
+    node = mappings
+    for part in path.split("."):
+        node = node.get("properties", {}).get(part)
+        if node is None:
+            return False
+    return True
+
+
+def rule_fields_text():
+    return json.dumps({"_nota": "GENERADO por tools/sottrace_schema.py (SIGMA_FIELDS) -- no editar a mano",
+                       "fields": SIGMA_FIELDS}, indent=1, ensure_ascii=False) + "\n"
+
+
 def cmd_emit(args):
     out = pathlib.Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(schema_text(), encoding="utf-8")
     print(f"escrito {out} ({out.stat().st_size} bytes, {len(KINDS)} tipos)")
+    for path, text in ((OS_TEMPLATE_PATH, os_template_text()), (RULE_FIELDS_PATH, rule_fields_text()), (OS_PIPELINE_PATH, os_pipeline_text())):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        print(f"escrito {path.relative_to(ROOT)}")
     if DOC_PATH.exists() and DOC_BEGIN in DOC_PATH.read_text(encoding="utf-8"):
         DOC_PATH.write_text(doc_with_block(DOC_PATH.read_text(encoding="utf-8")), encoding="utf-8")
         print(f"actualizado el bloque de tipos de {DOC_PATH.relative_to(ROOT)}")
@@ -300,6 +522,19 @@ def cmd_sync(args):
               "corre `python3 tools/sottrace_schema.py emit`")
     else:
         print(f"OK · {SCHEMA_PATH.relative_to(ROOT)} es el que sale de la tabla")
+    for path, want in ((OS_TEMPLATE_PATH, os_template_text()), (RULE_FIELDS_PATH, rule_fields_text()), (OS_PIPELINE_PATH, os_pipeline_text())):
+        if not path.exists() or path.read_text(encoding="utf-8") != want:
+            bad = 1
+            print(f"FAIL · {path.relative_to(ROOT)} no es el que sale del contrato: corre `python3 tools/sottrace_schema.py emit`")
+        else:
+            print(f"OK · {path.relative_to(ROOT)} es el que sale del contrato")
+    mp = opensearch_mappings()
+    sin_campo = sorted(f"{n} -> {t}" for n, t in SIGMA_FIELDS.items() if not mapping_has(mp, t))
+    if sin_campo:
+        bad = 1
+        print("FAIL · campos de reglas Sigma que apuntan a algo que el indice no tiene: " + "; ".join(sin_campo))
+    else:
+        print(f"OK · los {len(SIGMA_FIELDS)} campos de las reglas Sigma existen en el mapping del indice")
     if DOC_PATH.exists():
         text = DOC_PATH.read_text(encoding="utf-8")
         if DOC_BEGIN not in text or DOC_END not in text:
@@ -327,6 +562,7 @@ def load_validators():
 
 def cmd_check(args):
     guest, envelope = load_validators()
+    mapping = opensearch_mappings() if args.mapped else None
     anchor_re = re.compile(rb"^\[sottrace\] tsc-anchor tsc=[0-9]+$")
     raw = pathlib.Path(args.file).read_bytes()
     seen_kinds, n_events, bad = set(), 0, 0
@@ -369,6 +605,13 @@ def cmd_check(args):
                       f"{e.message[:140]} · sot_kind={ev.get('unmapped', {}).get('sot_kind')}")
             continue
         seen_kinds.add(ev["unmapped"]["sot_kind"])
+        if args.mapped:
+            full = json.loads(text)
+            sin = [p for p in _leaf_paths(os_view(full)) if not mapping_has(mapping, p)]
+            if sin:
+                bad += 1
+                if bad <= 8:
+                    print(f"linea {lineno}: SIN MAPPING en el indice (dynamic=strict lo rechazaria): {sin[:4]} · sot_kind={full['unmapped']['sot_kind']}")
     if args.require_kinds:
         missing = set(args.require_kinds) - seen_kinds
         if missing:
@@ -437,6 +680,8 @@ def main():
                    help="toda linea no vacia debe ser un evento (o un ancla `[sottrace] tsc-anchor`)")
     c.add_argument("--require-kinds", type=lambda s: [int(x) for x in s.split(",")], default=[])
     c.add_argument("--min", type=int, default=0)
+    c.add_argument("--mapped", action="store_true",
+                   help="ademas: cada campo de cada linea debe tener mapping en el indice de OpenSearch (Fase 4: dynamic=strict)")
     c.set_defaults(fn=cmd_check)
     t = sub.add_parser("selftest"); t.set_defaults(fn=cmd_selftest)
     args = ap.parse_args()

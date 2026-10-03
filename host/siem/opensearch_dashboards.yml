@@ -1,0 +1,13 @@
+# sotOs · Fase 4 · configuracion de OpenSearch Dashboards.  Es la de la imagen (3.9.0) con DOS cambios, marcados: el host de OpenSearch dentro de la red del compose y
+# la multi-tenencia APAGADA.  (La imagen solo traduce unas pocas variables de entorno; las del plugin de seguridad hay que ponerlas en este archivo.)
+opensearch.hosts: [https://opensearch:9200]                       # (cambio) el servicio del compose
+opensearch.ssl.verificationMode: none                              # certificado de demostracion autofirmado, dentro de la red del compose (Fase 7: CA propia)
+# `kibanaserver` es un usuario RESERVADO de la configuracion de demostracion: la API no deja cambiarle la contraseña (403) ni borrarlo; reemplazarla exige una configuracion
+# de seguridad propia (certificados, hashes, securityadmin): Fase 7.  Mientras tanto solo es alcanzable desde esta maquina.
+opensearch.username: kibanaserver
+opensearch.password: kibanaserver
+opensearch.requestHeadersWhitelist: [authorization, securitytenant]
+opensearch_security.multitenancy.enabled: false                   # (cambio) un laboratorio de UN administrador: sin «tenants» los objetos del dashboard viven en el espacio global
+opensearch_security.readonly_mode.roles: [kibana_read_only]
+opensearch_security.cookie.secure: false
+server.host: '0.0.0.0'

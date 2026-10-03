@@ -1612,6 +1612,33 @@ test-mgmt:
 test-mgmt-invisibility:
     tools/mgmt-invisibility-gate.sh
 
+# Fase 4 · el SIEM del lab (OpenSearch + Dashboards + Security Analytics, en contenedores; solo loopback).  Las credenciales se generan en ~/.local/state/sotos-siem.
+siem-up:
+    python3 host/siem/siemctl.py up
+
+# Carga lo de sotOs en el SIEM (idempotente): plantilla estricta, pipeline, tipo de log, reglas Sigma, detector y dashboard.
+siem-setup interval="10":
+    python3 host/siem/siemctl.py setup --interval {{interval}}
+
+# El shipper (Fluent Bit): lee el NDJSON que exporta sothostd y lo manda al SIEM.  Usage: just siem-ship ~/.local/state/sothostd/lab-01/export
+siem-ship export_dir:
+    python3 host/siem/siemctl.py ship {{export_dir}}
+
+siem-down *ARGS:
+    python3 host/siem/siemctl.py down {{ARGS}}
+
+# Fase 4 · CI de las reglas Sigma con Zircolite sobre sesiones grabadas de la VM real.  Sin VM, sin Docker.
+test-siem-rules:
+    tools/siem-rules-gate.sh
+
+# Fase 4 · el criterio de salida EN VIVO: actividad del engano -> hallazgo en OpenSearch, con la latencia medida.  VM real + Docker + Chrome (~15 min); NO entra en el barrido paralelo.
+test-siem:
+    tools/siem-gate.sh
+
+# Fase 4 · regraba las sesiones de host/siem/fixtures desde la VM real (la unica forma sana de actualizarlas).
+siem-record:
+    python3 tools/siem-record.py --bin host/sothostd/target/release/sothostd --profile host/profiles/lab.toml --out host/siem/fixtures
+
 # Fase 3 · la telemetria en vivo contra la VM real: base, archivos NDJSON, syslog y WebSocket son el MISMO flujo, aun matando al daemon.
 test-telemetry:
     tools/telemetry-gate.sh

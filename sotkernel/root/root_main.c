@@ -575,6 +575,39 @@ vtsc_test(void)
 	eq("reap it", sot_obj(SOT_OBJ_REAP, 110, 0, 0, 0), 0);
 }
 
+/* UN HILO RECICLADO EMPIEZA SIN CUENTAS · el pool de TCB reutiliza posiciones: el hilo de `vtsc_test` murio con cuentas de sondeo y su posicion es la primera libre, asi que
+ * el proximo hilo que se cree la ocupa.  Si el kernel no las reinicia, ese hilo -- que no pregunto nada -- las hereda, y orch publica un sondeo que nadie hizo. */
+static volatile int64_t rc_probes = -1;
+static volatile int rc_done;
+
+static void
+recycled_thread(void)
+{
+	rc_probes = sot_obj(SOT_OBJ_TCB_PROBES, 113, 0, 0, 0);		/* sus PROPIAS cuentas, antes de hacer nada */
+	rc_done = 1;
+	sot_exit(0);
+}
+
+static void
+recycled_probe_test(void)
+{
+	eq("arena for a thread that takes the freed slot", arena(112, 2) > 0, 1);
+	eq("its tcb", sot_obj(SOT_OBJ_RETYPE, 112, SOT_T_TCB, 1, 113), 0);
+	eq("start it", sot_obj(SOT_OBJ_TCB_START, 113, (uint64_t)recycled_thread, STACK(3), 10), 0);
+	for (unsigned i = 0; i < 3000 && rc_done == 0; i++)
+		sot_sleep(1);
+	eq("the recycled thread finished", (int64_t)rc_done, 1);
+	sot_puts("cpuid: un hilo RECICLADO empieza con la cuenta en cero · cpuid=");
+	sot_puthex((uint64_t)rc_probes >> 32);
+	sot_puts(" rdtsc=");
+	sot_puthex((uint32_t)rc_probes);
+	sot_puts("\n");
+	eq("its own count is a value, not an error", rc_probes >= 0, 1);
+	eq("kill its arena", sot_obj(SOT_OBJ_KILL, 112, 0, 0, 0), 0);
+	sot_sleep(2);
+	eq("reap it", sot_obj(SOT_OBJ_REAP, 112, 0, 0, 0), 0);
+}
+
 /* ---- changing the priority of a queued thread must not leave a second entry behind ---- */
 static void
 spinner(void)			/* never blocks: it stays runnable, and below the root task it is never picked while the root runs */
@@ -1371,6 +1404,7 @@ _start_c(const struct sot_bootinfo *bi)
 	start_regs();
 	reply_abandoned();
 	vtsc_test();
+	recycled_probe_test();
 	faults();
 	processes();
 	long_ipc();

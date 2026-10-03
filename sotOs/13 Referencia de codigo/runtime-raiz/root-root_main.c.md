@@ -293,12 +293,12 @@ estado: completo
 **Usa:** `arena`, `sot_obj` (`RETYPE`, `TCB_FLAGS`, `TCB_START`, `KILL`, `REAP`), `timing`, `hv_bit`, `vtsc_thread`, `eq`, `sot_sleep`, `sot_puts`, `sot_puthex` · **La usa:** `_start_c`.
 
 ### `spinner`
-`static void spinner(void)`  ·  `root/root_main.c:580`
+`static void spinner(void)`  ·  `root/root_main.c:613`
 
 **Qué hace:** bucle infinito sin bloquearse: queda siempre ejecutable y, con prioridad menor que la raíz, nunca es elegido mientras la raíz corre. **La usa:** `setprio`.
 
 ### `setprio`
-`static void setprio(void)`  ·  `root/root_main.c:587`
+`static void setprio(void)`  ·  `root/root_main.c:620`
 
 **Qué hace / prepara:** guarda `alive = STAT`; arena (70, 2 págs), TCB (71) arrancado en `spinner` con prioridad 5 (la raíz corre a 20).
 **Qué comprueba:** 200 veces `TCB_CONFIGURE` con `mask = SOT_CFG_PRIO` alternando prioridad 5 y 6 sobre el hilo encolado: cada una devuelve 0. Antes de la corrección cada llamada volvía a encolar el hilo y dejaba válida la entrada vieja; tras 64 la cola de ejecución se llenaba y el kernel se detenía. Prioridad 0 y prioridad 21 devuelven `-SOT_EINVAL`. Tras dormir, `KILL` de la arena 70 termina al hilo (`STAT <= alive`: es un solo hilo) y `REAP`.
@@ -307,12 +307,12 @@ estado: completo
 **Usa:** `spinner`, `arena`, `sot_obj` (`RETYPE`, `TCB_START`, `TCB_CONFIGURE`, `KILL`, `REAP`, `STAT`), `eq` · **La usa:** `_start_c`.
 
 ### `recover`
-`static void recover(void)`  ·  `root/root_main.c:615`
+`static void recover(void)`  ·  `root/root_main.c:648`
 
 **Qué hace:** código al que el manejador redirige al invitado tras el fallo de página: `guest_recovered = 1`, hace la syscall 60 ("exit", interceptada también) y gira. **La usa:** `faults`.
 
 ### `guest`
-`static void guest(void)`  ·  `root/root_main.c:624`
+`static void guest(void)`  ·  `root/root_main.c:657`
 
 **Qué hace:** el invitado de `faults`. Hace cinco syscalls "Linux" interceptadas (39 con argumentos 7, 8, 9 — `guest_ret`; 40, 41, 42 y 43 — `guest_ret2..5`); antes de la 40 fija `r12 = 0x1234ABCD` (registro callee-saved) y justo tras la respuesta a la 40 copia su valor a `guest_keep` (el registro sigue vivo hasta la 43). Luego lee `UNMAPPED` (falla de página) y, si el manejador no lo reencamina, pone `guest_ret = 0xBAD` (inalcanzable) y gira.
 **La usa:** `faults` (se lanza con `TCB_START` y la bandera de intercepción).
@@ -333,7 +333,7 @@ estado: completo
 **Usa:** `guest`, `recover`, `arena`, `frame`, `map`, `sot_obj`, `sot_recv`, `sot_reply` · **La usa:** `_start_c`.
 
 ### `spawn`
-`static int64_t spawn(uint64_t base, uint64_t arena_slot, const uint8_t *cs, const uint8_t *ce, uint64_t fault_src_slot, uint64_t vs_pages)`  ·  `root/root_main.c:762`
+`static int64_t spawn(uint64_t base, uint64_t arena_slot, const uint8_t *cs, const uint8_t *ce, uint64_t fault_src_slot, uint64_t vs_pages)`  ·  `root/root_main.c:795`
 
 **Qué hace:** arma un proceso hijo completo "desde fuera", sin reanudarlo. Slots: `base+0` CNode, `+1` VSpace (con `vs_pages` páginas de tablas), `+2` TCB, `+3` frame de código, `+4` frame de pila (todos del `arena_slot`). Si `fault_src_slot != 0`, copia esa capacidad (con derecho W y badge conservado) al slot 3 del CNode del hijo con `CNODE_COPY` (el endpoint de faltas se nombra en el cspace del hijo, por eso va primero). Mapea el frame de código en `VA(20)` de la raíz, copia el programa `[cs, ce)`, lo desmapea, mapea el código en `CHILD_CODE` (R+X) y la pila en `CHILD_STACK` (R+W) en el VSpace del hijo, y llama `TCB_CONFIGURE` con `SOT_CFG_ALL`, `cnode = base`, `vspace = base+1`, `fault = 3` (o 0), `prio = 10`, `entry = CHILD_CODE`, `sp = CHILD_STACK + 4096 - 16`.
 **Devuelve:** 0 o el primer error negativo de cualquier paso. No hace `TCB_RESUME`.
@@ -341,7 +341,7 @@ estado: completo
 **Usa:** `frame`, `map`, `sot_obj` · **La usa:** `processes`.
 
 ### `processes`
-`static void processes(void)`  ·  `root/root_main.c:794`
+`static void processes(void)`  ·  `root/root_main.c:827`
 
 **Qué hace / prepara:** procesos con CNode, VSpace y TCB propios. Primero borra los slots 21..99 (el `if (sl != 22 || 1)` es siempre verdadero: borra todos). Crea arena P (60, 40 págs), arena de servicio (9) con un endpoint (21), envío (22, badge 77) y recepción (23).
 **Qué comprueba:**
@@ -354,13 +354,13 @@ estado: completo
 **Usa:** `spawn` y bloques `child_a_*`/`child_b_*` · **La usa:** `_start_c`.
 
 ### `longsrv`
-`static void longsrv(void)`  ·  `root/root_main.c:874`
+`static void longsrv(void)`  ·  `root/root_main.c:907`
 
 **Qué hace:** servidor de mensajes largos de `long_ipc`. Registra `srvbuf` como su buffer IPC (`SET_IPCBUF`; si falla `sot_exit(4)`), pone `srvbuf.recv_index = 100` (donde caerán las capacidades recibidas). Bucle: `recv(94)`; guarda en `srv_*` la palabra de info completa (etiqueta, longitud y ncaps; `srv_info`), `mr[3]`, `mr[9]`, el `INFO` de los slots 100, 101 y 102, y el badge; si la etiqueta es `0x77` usa la notificación recibida (`sot_signal(100)`); prepara la respuesta (`mr[3..5] = 7, 8, 9`, `w = {INFO(0x99, 6, 0), 1, 2, 3}`), cuenta `srv_done` y `reply`; luego borra los slots 100..102 para la ronda siguiente.
 **La usa:** `long_ipc`.
 
 ### `long_ipc`
-`static void long_ipc(void)`  ·  `root/root_main.c:911`
+`static void long_ipc(void)`  ·  `root/root_main.c:944`
 
 **Qué hace / prepara:** mensajes largos y transferencia de capacidades. Borra los slots 90..119, arena L (90), endpoint (91), envío con derecho `GRANT` (92), envío sin grant (93), recepción (94), notificación (95) con espera (96) y señal con badge 6 y `GRANT` (97), TCB (98).
 **Qué comprueba:**
@@ -373,17 +373,17 @@ estado: completo
 **Usa:** `longsrv`, `sot_call`, `sot_wait` · **La usa:** `_start_c`.
 
 ### `inb_`
-`static int64_t inb_(uint64_t slot, uint64_t port)`  ·  `root/root_main.c:981`
+`static int64_t inb_(uint64_t slot, uint64_t port)`  ·  `root/root_main.c:1014`
 
 **Qué hace:** `SOT_OBJ_IOPORT_IN` de 1 byte por la capacidad `slot`. **Devuelve:** el valor o `-SOT_EPERM`.
 
 ### `outb_`
-`static int64_t outb_(uint64_t slot, uint64_t port, uint64_t v)`  ·  `root/root_main.c:982`
+`static int64_t outb_(uint64_t slot, uint64_t port, uint64_t v)`  ·  `root/root_main.c:1015`
 
 **Qué hace:** `SOT_OBJ_IOPORT_OUT` de 1 byte con valor `v`. **Devuelve:** 0 o `-SOT_EPERM`.
 
 ### `io_tests`
-`static void io_tests(void)`  ·  `root/root_main.c:985`
+`static void io_tests(void)`  ·  `root/root_main.c:1018`
 
 **Qué hace / prepara:** E/S: puertos, memoria de dispositivo, interrupciones. Borra slots 120..139.
 **Qué comprueba:**
@@ -395,22 +395,22 @@ estado: completo
 **Usa:** `inb_`, `outb_`, `map` · **La usa:** `_start_c`.
 
 ### `sc_client1`
-`static void sc_client1(void)`  ·  `root/root_main.c:1039`
+`static void sc_client1(void)`  ·  `root/root_main.c:1072`
 
 **Qué hace:** cliente de `sot_shaped`: `call` por el slot 172 con etiqueta 1; guarda en `sc_r1` la etiqueta de la respuesta y sale.
 
 ### `sc_client2`
-`static void sc_client2(void)`  ·  `root/root_main.c:1049`
+`static void sc_client2(void)`  ·  `root/root_main.c:1082`
 
 **Qué hace:** idéntico con etiqueta 2; guarda en `sc_r2`.
 
 ### `sc_server`
-`static void sc_server(void)`  ·  `root/root_main.c:1059`
+`static void sc_server(void)`  ·  `root/root_main.c:1092`
 
 **Qué hace:** servidor de `sot_shaped` que mantiene dos llamadores a la vez: `recv(173)` (etiqueta → `got1`), `SAVE_CALLER` en el slot 160; `recv(173)` (→ `got2`), `SAVE_CALLER` en el 161 (si alguno falla sale con 5 o 6); pone `sc_saved = 1`; responde primero al segundo llamador con `send(161)` (etiqueta `got2*10+2`) y luego al primero con `send(160)` (`got1*10+1`); sale.
 
 ### `sot_shaped`
-`static void sot_shaped(void)`  ·  `root/root_main.c:1081`
+`static void sot_shaped(void)`  ·  `root/root_main.c:1114`
 
 **Qué hace / prepara:** IPC con un solo `recv`/`send` para endpoints y notificaciones, variantes no bloqueantes y llamadores guardados. Borra slots 170..189, 160 y 161. Arena S (170), endpoint (171), envío (172), recepción (173).
 **Qué comprueba:**
@@ -422,17 +422,17 @@ estado: completo
 **Usa:** `sc_server`, `sc_client1`, `sc_client2`, `until` · **La usa:** `_start_c`. No hay mutante dedicado en `qemu_test.sh`.
 
 ### `tc_worker`
-`static void tc_worker(uint64_t arg)`  ·  `root/root_main.c:1126`
+`static void tc_worker(uint64_t arg)`  ·  `root/root_main.c:1159`
 
 **Qué hace:** guarda `arg` en `tc_arg` y luego incrementa `tc_count` para siempre. Se usa para comprobar que arrancó con `rdi = 77` (registros iniciales) y que un hilo suspendido no avanza.
 
 ### `tc_receiver`
-`static void tc_receiver(void)`  ·  `root/root_main.c:1134`
+`static void tc_receiver(void)`  ·  `root/root_main.c:1167`
 
 **Qué hace:** `recv(193)`; guarda en `tc_got` la etiqueta recibida; sale.
 
 ### `tcb_control`
-`static void tcb_control(void)`  ·  `root/root_main.c:1144`
+`static void tcb_control(void)`  ·  `root/root_main.c:1177`
 
 **Qué hace / prepara:** control de TCB: registros antes de arrancar, suspender/reanudar, IPC cancelada y reintentada, prioridad. Arena T (190), TCB (191); `TCB_CONFIGURE` sólo de espacios y prioridad (`SOT_CFG_SPACE | SOT_CFG_PRIO`, ambos `SOT_CNODE_SELF`).
 **Qué comprueba:**
@@ -445,29 +445,29 @@ estado: completo
 **Usa:** `tc_worker`, `tc_receiver` · **La usa:** `_start_c`.
 
 ### `libsot_mem`
-`static void libsot_mem(void)`  ·  `root/root_main.c:1208`
+`static void libsot_mem(void)`  ·  `root/root_main.c:1241`
 
 **Qué hace / prepara:** la capa de memoria de libsot (`sot/mem.h`) contra el kernel real. Crea un `sot_mem_t` con sólo 3 slots (500..503) y un registro de rangos de 8 entradas, `ut = UT`.
 **Qué comprueba:** `sot_map_new` de 4 páginas con 3 slots falla (-1), no filtra slots (`sot_slots_live == 0`) ni rangos de direcciones (`m.va.n == 0`) (todo-o-nada); 3 páginas caben; se leen y escriben la primera y la tercera; el mismo rango no puede tomarse dos veces; `sot_unmap_free` devuelve slots y rango; un nuevo mapeo reusa slots y la memoria vuelve a cero.
 **Estado que toca:** slots 500..503, `VA(30)`. **Usa:** `sot_slots_init`, `sot_vareserve_init`, `sot_map_new`, `sot_unmap_free` · **La usa:** `_start_c`. Sin mutante dedicado.
 
 ### `w16`
-`static void w16(uint8_t *p, uint16_t v)`  ·  `root/root_main.c:1240`
+`static void w16(uint8_t *p, uint16_t v)`  ·  `root/root_main.c:1273`
 
 **Qué hace:** escribe `v` en `p[0..1]` en little-endian.
 
 ### `w32`
-`static void w32(uint8_t *p, uint32_t v)`  ·  `root/root_main.c:1241`
+`static void w32(uint8_t *p, uint32_t v)`  ·  `root/root_main.c:1274`
 
 **Qué hace:** escribe `v` en `p[0..3]` en little-endian (dos `w16`).
 
 ### `w64`
-`static void w64(uint8_t *p, uint64_t v)`  ·  `root/root_main.c:1242`
+`static void w64(uint8_t *p, uint64_t v)`  ·  `root/root_main.c:1275`
 
 **Qué hace:** escribe `v` en `p[0..7]` en little-endian (dos `w32`). Las tres sirven para fabricar el ELF de prueba en `elfimg`.
 
 ### `libsot_proc`
-`static void libsot_proc(void)`  ·  `root/root_main.c:1245`
+`static void libsot_proc(void)`  ·  `root/root_main.c:1278`
 
 **Qué hace / prepara:** libsot de punta a punta. Fabrica en `elfimg` un ELF64 mínimo (ET_EXEC x86-64, entrada `CHILD_CODE`, un `PT_LOAD` R+X con el código de `child_a`) y lo procesa: `sot_elf_parse` lo acepta (un segmento, derechos 5), `sot_proc_create` crea los objetos, `sot_elf_load` carga la imagen (una página), `sot_proc_map_new` da una pila, se crea un endpoint con `RETYPE2` (610; envío badge 5 en 611, recepción en 612), se pone la capacidad de envío en el slot 1 del CNode del hijo con `CNODE_COPY` y se arranca con `sot_proc_start`.
 **Qué comprueba:** el hijo cargado hace su Call con badge 5 y etiqueta 100; se responde 200; vuelve con 200.
@@ -475,7 +475,7 @@ estado: completo
 **Usa:** `w16`, `w32`, `w64`, funciones de `sot/load.h` y `sot/proc.h` · **La usa:** `_start_c`. Sin mutante dedicado.
 
 ### `libsot_spawn`
-`static void libsot_spawn(void)`  ·  `root/root_main.c:1304`
+`static void libsot_spawn(void)`  ·  `root/root_main.c:1337`
 
 **Qué hace / prepara:** `sot/spawn.h` en el kernel real. ELF con el código de `child_c`; `sot_spawn_configure` (CNode de 64 slots, VSpace de 24 páginas, imagen, buffer IPC y pila de 4 páginas); endpoint 640 (envío badge 9 en 641, recepción en 642); `sot_cs_give` da la capacidad de envío al hijo; `sot_spawn_launch` lo lanza con `argv = {"prog", "Z", "w"}`.
 **Qué comprueba:** la primera capacidad entregada cae en el slot 8; el hijo lee su pila inicial como un runtime C y reporta por esa capacidad: badge 9, `argc = 3` en la etiqueta y `argv[1][0] = 'Z'` en `w[1]`; la raíz responde y el hijo sale.
@@ -483,7 +483,7 @@ estado: completo
 **Usa:** `sot_spawn_configure`, `sot_cs_give`, `sot_spawn_launch` · **La usa:** `_start_c`. Sin mutante dedicado.
 
 ### `_start_c`
-`void _start_c(const struct sot_bootinfo *bi)`  ·  `root/root_main.c:1348`
+`void _start_c(const struct sot_bootinfo *bi)`  ·  `root/root_main.c:1381`
 
 **Qué hace:** si `bi->magic`/`bi->version` no son `SOT_BOOTINFO_MAGIC`/`VERSION` imprime `root: BAD BOOTINFO` y sale con 1. Suma el tamaño de las regiones de tipo 1 (RAM), imprime `root: hello from the root task; <MiB> MiB of RAM handed over in <n> region(s), <ncpu> CPU(s)`, y ejecuta los escenarios en este orden: `objects`, `ipc_objects`, `wq_stale`, `ut_reset_busy`, `setprio`, `start_regs`, `reply_abandoned`, `vtsc_test`, `faults`, `processes`, `long_ipc`, `io_tests`, `sot_shaped`, `tcb_control`, `libsot_mem`, `libsot_proc`, `libsot_spawn`. Imprime `root: kernel objects ok, 0x<checks> checks` y `sot_exit(0)`.
 **Parámetros:** `bi` — información de arranque entregada en `rdi` por [[root-start.S]].

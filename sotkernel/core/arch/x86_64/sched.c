@@ -128,6 +128,12 @@ alloc_tcb(void)
 					pool[i].fpu[k] = fpu_clean[k];
 			pool[i].send_grant = 0;
 			pool[i].intercept = pool[i].faulted = pool[i].fmt = pool[i].compat32 = pool[i].vtsc = 0;
+			/* Las cuentas de SONDEO son del hilo, no de la posicion del pool: sin esto el hilo que ocupa una posicion liberada hereda las del anterior y orch
+			 * (SOT_OBJ_TCB_PROBES) las publica como un sondeo suyo -- medido: tras correr un PE que sondea, cualquier programa posterior, incluso un
+			 * `hello` benigno de otra personalidad, salia como «hypervisor probing: 256 rdtsc, 69 cpuid». */
+#ifndef MUT_PROBE_STALE
+			pool[i].probe_rdtsc = pool[i].probe_cpuid = 0;
+#endif
 			return &pool[i];
 		}
 	panic("out of threads");

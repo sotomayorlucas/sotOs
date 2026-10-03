@@ -68,6 +68,8 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     "${CANARY_SERVICE_BIN}"
     # sottrace-v1 · T11 · canary-read Tier-2 fixture (exercises trace_emit_canary).
     "${CANARY_READ_BIN}"
+    # Fase 4 · synth-fork · un proceso de nivel 2 que hace fork(): el phantom fork REAL (SG_EV_PROC_SPAWN synth=1).
+    "${SYNTH_FORK_BIN}"
     # Pillar-2 P2a · churn-harness fixture (basename hello-linux.bin) · the
     # trivial L1 static-Linux ELF cmd_churn spawns in a tight loop to measure
     # the per-spawn capability leak (baseline before the teardown fix).
@@ -172,6 +174,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${EGRESS_PROBE_BIN}"
             "${CANARY_SERVICE_BIN}"
             "${CANARY_READ_BIN}"
+            "${SYNTH_FORK_BIN}"
             "${LUCAS_HELLO_BIN}"
             "${LUCAS_FORK_BOMB_BIN}"
             "${LUCAS_ANTIDBG_BIN}"

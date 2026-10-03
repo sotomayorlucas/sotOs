@@ -257,6 +257,21 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
+	.id = SHELL_CMD_SYNTH_FORK,
+	.request = {.binname = "synth_fork.bin",
+	    .argc = 1,
+	    .profile = 0,
+	    .initial_tier = 2,
+	    .trusted = 0,
+	    .pledge = UINT64_MAX,
+	    .argv_pool = "synth_fork\000"},
+	.before = "",
+	.success =
+	    "[synth-fork] spawn OK · Tier-2 sotbox forking (phantom fork)\n",
+	.failure = "[synth-fork] spawn failed · rc=%lu\n",
+	.failure_status = 0,
+    },
+    {
 	.id = SHELL_CMD_HELLO_DYN,
 	.request = {.binname = "hello_dyn.bin",
 	    .argc = 1,

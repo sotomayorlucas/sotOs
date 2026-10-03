@@ -1,0 +1,30 @@
+title: sotOs - fork fantasma (proceso sintetico sin TCB)
+id: 7d0b3a52-6a43-4d0e-9b6f-5c1e7a3f0a01
+status: experimental
+description: >
+    Un proceso de una caja de nivel 2 hizo fork() y el hijo es un FANTASMA: orch reservo una ranura en procd (`FPROC_SYNTH_FORK`) y le devolvio al atacante un pid
+    positivo, pero no hay ningun TCB detras. Nadie legitimo esta ahi: el nivel 2 es la contencion de una sesion que el monitor de anomalias ya juzgo hostil.
+    Alcance, dicho: es el evento de CREACION del fantasma. La telemetria no emite eventos por lo que el atacante hace despues CON ese pid (kill, wait4 sobre un
+    pid sintetico solo escriben en la consola del invitado), asi que "toda actividad dentro del fantasma" no se puede observar hoy por evento; y una sesion SSH nunca
+    lo produce (orch hace fork REAL en la shell del canario, con la contencion del nivel 2 igual).
+author: sotOs (BASE4)
+date: 2026/10/03
+tags:
+    - sotos.deception.phantom_fork
+    - attack.execution
+logsource:
+    product: sotos
+    category: sottrace
+detection:
+    selection:
+        sot_kind: 31
+        synth: true
+    condition: selection
+fields:
+    - instance
+    - pid
+    - child_pid
+    - os_type_id
+falsepositives:
+    - ninguno conocido; un proceso legitimo no corre en una caja de nivel 2
+level: high

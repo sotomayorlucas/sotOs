@@ -96,6 +96,24 @@ if [ "${QEMU_KVM:-0}" = 1 ]; then      # CPUID faulting is a KVM feature: ring 3
     else
         echo "OK   · el sondeo del entorno (RDTSC y CPUID) queda contado por hilo (KVM)"
     fi
+    # UN HILO RECICLADO EMPIEZA SIN CUENTAS · el hilo de prueba de arriba murio con cuentas de sondeo distintas de cero y su posicion del pool es la primera libre:
+    # el hilo siguiente la ocupa y, si el kernel no las reinicia, hereda un sondeo que no hizo.  (Bajo TCG las cuentas valen cero con razon, asi que esto solo
+    # dice algo aca, con KVM.)
+    out=$(boot /tmp/sotk-good.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
+    if echo "$out" | grep -qE 'un hilo RECICLADO empieza con la cuenta en cero · cpuid=0x0{16} rdtsc=0x0{16}'; then
+        echo "OK   · un hilo que ocupa una posicion reciclada del pool empieza con las cuentas de sondeo en cero (KVM)"
+    else
+        echo "FAIL · un hilo reciclado HEREDA las cuentas de sondeo del anterior"; fail=1
+    fi
+    bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_PROBE_STALE >/dev/null || fail=1
+    out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
+    if echo "$out" | grep -qE 'un hilo RECICLADO empieza con la cuenta en cero · cpuid=0x0{16} rdtsc=0x0{16}'; then
+        echo "FAIL · broken kernel (MUT_PROBE_STALE) deja las cuentas del hilo anterior en el nuevo: not caught"; fail=1
+    elif echo "$out" | grep -q 'un hilo RECICLADO empieza con la cuenta en cero'; then
+        echo "OK   · broken kernel (MUT_PROBE_STALE) hereda las cuentas de sondeo en un hilo reciclado: caught"
+    else
+        echo "FAIL · broken kernel (MUT_PROBE_STALE): la prueba no llego a imprimir"; fail=1
+    fi
     bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_NO_PROBE_COUNT >/dev/null || fail=1
     out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
     if echo "$out" | grep -qE 'pregunto por el hipervisor · cpuid=0x0{16} rdtsc=0x0{16}'; then

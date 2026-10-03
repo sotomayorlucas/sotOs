@@ -1,0 +1,30 @@
+{
+ "_nota": "GENERADO por tools/sottrace_schema.py (SIGMA_FIELDS) -- no editar a mano",
+ "fields": {
+  "sot_kind": "unmapped.sot_kind",
+  "synth": "unmapped.synth",
+  "conn_id": "unmapped.conn_id",
+  "probe_rdtsc": "unmapped.probe_rdtsc",
+  "probe_cpuid": "unmapped.probe_cpuid",
+  "probe_timing": "unmapped.probe_timing",
+  "old_tier": "unmapped.old",
+  "new_tier": "unmapped.new",
+  "honeytoken": "unmapped.honeytoken",
+  "contained": "unmapped.contained",
+  "landed": "unmapped.landed",
+  "pivot_target": "unmapped.target",
+  "class_uid": "class_uid",
+  "activity_id": "activity_id",
+  "severity_id": "severity_id",
+  "os_type_id": "device.os.type_id",
+  "pid": "actor.process.pid",
+  "child_pid": "process.pid",
+  "file_path": "file.path",
+  "dst_ip": "dst_endpoint.ip",
+  "dst_port": "dst_endpoint.port",
+  "src_ip": "src_endpoint.ip",
+  "query_hostname": "dns_query.hostname",
+  "finding_title": "finding_info.title",
+  "instance": "unmapped.sotos.instance"
+ }
+}

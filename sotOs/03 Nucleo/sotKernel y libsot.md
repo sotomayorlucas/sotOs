@@ -93,6 +93,19 @@ Los datos vienen **de arriba**, no de una tabla copiada en el kernel: `src/lucas
 
 Comprobado con un binario real: `cpuevade.exe` lee la marca dentro de daVE y ve «Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz», el mismo procesador que dice su tabla SMBIOS; arrancando con `cpuid_raw=1` ve el del anfitrión, que es la prueba de que la marca sale del perfil y no del hardware (`tools/dave-cpuevade-gate.sh`). Del lado Linux, `tools/fidelity-vm-gate.sh` comprueba que el procesador que nombra `/proc/cpuinfo` es el de la identidad (antes lo leía y no lo miraba), y `sandbox_tells.bin` suma una comprobación de coherencia que cruza CPUID con `/proc/cpuinfo` — **esa última está probada contra el host Linux, no observada todavía desde dentro del invitado**.
 
+## Plano de gestión: el SIEM open source (Fase 4)
+
+El NDJSON de `sothostd` llega a **OpenSearch con Security Analytics** (contenedores en la misma máquina, solo loopback, versiones fijadas) por un shipper de Fluent Bit, con un mapping estricto que **sale del mismo contrato** que valida las líneas. Un detector con dos reglas Sigma propias convierte en hallazgos un **fork fantasma** (un proceso de nivel 2 que hace `fork()`: pid positivo, ningún TCB detrás) y un **sondeo de temporización** (RDTSC repetido de un PE de daVE). Cada regla se prueba con **Zircolite** sobre sesiones grabadas de la VM real y contra un oráculo independiente, y el gate en vivo exige que SIEM, Zircolite y oráculo digan lo mismo.
+
+Lo que se midió, y lo que no era como se esperaba:
+
+- **Latencia evento → hallazgo:** con el detector a 10 s, p50 7,3 s y p95 10,9 s; a 60 s, p50 34,9 s y p95 52,9 s. Es el ciclo del detector más menos de un segundo de shipper e indexado.
+- **Security Analytics falla en silencio de tres maneras:** un campo `query` objeto (OCSF lo usa en DNS) cuelga la creación del detector en un bucle de reintentos; un modificador numérico (`|gte`) se acepta y nunca coincide; dos disparadores duplican cada hallazgo. Y reindexar un `_id` repite el hallazgo: con `create` el SIEM queda *efectivamente una vez* aunque la exportación sea «al menos una vez».
+- **El kernel tenía un bug que envenenaba la señal de sondeo:** `alloc_tcb` no reiniciaba las cuentas de RDTSC/CPUID, y tras un sondeo real **cada** programa siguiente salía como sondeador. Arreglado, con prueba y mutante en el kernel.
+- **El phantom fork se observó por primera vez en un arranque real**, con un fixture nuevo (`fork-synth`).
+
+Dicho tal cual: «toda actividad dentro de un phantom fork» no es observable hoy (solo la creación del fantasma emite evento, y una sesión SSH nunca lo produce); por **Linux** el sondeo no se distingue de un arranque (CPython hace más `CPUID` que el fixture evasivo); la shell del señuelo lee el canario en cada comando, así que no hay regla sobre eso; `kibanaserver` queda con la contraseña de demostración (es un usuario reservado); y tras una sesión SSH los fixtures del operador fallan (abierto). Detalle: `docs/management-plane.md` §9 y `host/siem/README.md`.
+
 ## Plano de gestión: la telemetría en vivo (Fase 3)
 
 Un solo flujo —lo que sottrace escribe por COM2— alimenta a la vez la interfaz web y el SIEM. El daemon del host sigue ese archivo (uno por arranque), valida cada línea contra el contrato, la **sella con su propio reloj** (el `tsc` del invitado queda aparte, como dato), la guarda en SQLite en modo WAL y desde esa única copia la exporta como NDJSON rotado (y a syslog si se pide), la consulta por API y la transmite por WebSocket. Lo que decide cómo es:

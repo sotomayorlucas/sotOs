@@ -1,0 +1,36 @@
+title: sotOs - sondeo de temporizacion del entorno (RDTSC repetido)
+id: 3b6f1c9e-2e5a-4f7c-8d41-9a0c5e7d1b02
+status: experimental
+description: >
+    Una celda ejecuto RDTSC/RDTSCP varias veces y el kernel se lo tuvo que emular: es lo que hace una muestra que mide el costo de CPUID o de un par de RDTSC para
+    saber si esta en un hipervisor. Indicador fuerte de un operador humano o de un agente sofisticado: ningun programa corriente lo hace. Se calibro contra
+    programas reales: los PEs benignos (banner, hello_syscall, ntdll_*) NO producen el evento; `cpuevade.exe` produce 256 RDTSC y 69 CPUID.
+    `probe_timing` no es un campo del evento: lo calcula el pipeline de ingesta (`probe_rdtsc >= 2`, tools/sottrace_schema.py OS_DERIVED) porque Security Analytics solo compara por
+    igualdad -- un `probe_rdtsc|gte: 2` se acepta sin error y se convierte en texto libre que nunca coincide.
+    Alcance, dicho: el kernel cuenta RDTSC solo en celdas con reloj virtual (las cajas NT de daVE, la personalidad Windows); en una celda Linux solo cuenta CPUID, y un
+    runtime benigno hace mas CPUID al arrancar (CPython: 5) que un fixture evasivo (sandbox-tells: 3), asi que por Linux no hay un umbral que separe sondeo de
+    arranque y esta regla NO lo cubre (ver docs/management-plane.md §9).
+author: sotOs (BASE4)
+date: 2026/10/03
+tags:
+    - sotos.deception.env_probe
+    - attack.discovery
+    - attack.t1497.003
+logsource:
+    product: sotos
+    category: sottrace
+detection:
+    selection:
+        sot_kind: 30
+        probe_timing: true
+    condition: selection
+fields:
+    - instance
+    - pid
+    - os_type_id
+    - probe_rdtsc
+    - probe_cpuid
+    - probe_timing
+falsepositives:
+    - ninguno conocido entre los programas medidos; un programa propio que mida con RDTSC (un benchmark) en una caja NT lo dispararia
+level: high

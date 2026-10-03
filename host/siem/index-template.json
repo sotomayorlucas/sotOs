@@ -1,0 +1,465 @@
+{
+ "index_patterns": [
+  "sotos-events*"
+ ],
+ "priority": 200,
+ "template": {
+  "settings": {
+   "index": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "refresh_interval": "1s",
+    "default_pipeline": "sotos-ingest"
+   }
+  },
+  "mappings": {
+   "dynamic": "strict",
+   "properties": {
+    "class_uid": {
+     "type": "integer"
+    },
+    "class_name": {
+     "type": "keyword"
+    },
+    "activity_id": {
+     "type": "integer"
+    },
+    "activity_name": {
+     "type": "keyword"
+    },
+    "category_uid": {
+     "type": "integer"
+    },
+    "type_uid": {
+     "type": "integer"
+    },
+    "severity_id": {
+     "type": "integer"
+    },
+    "metadata": {
+     "dynamic": "strict",
+     "properties": {
+      "uid": {
+       "type": "unsigned_long"
+      },
+      "version": {
+       "type": "keyword"
+      },
+      "product": {
+       "dynamic": "strict",
+       "properties": {
+        "name": {
+         "type": "keyword"
+        },
+        "vendor_name": {
+         "type": "keyword"
+        },
+        "feature": {
+         "dynamic": "strict",
+         "properties": {
+          "name": {
+           "type": "keyword"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "actor": {
+     "dynamic": "strict",
+     "properties": {
+      "process": {
+       "dynamic": "strict",
+       "properties": {
+        "pid": {
+         "type": "long"
+        }
+       }
+      }
+     }
+    },
+    "unmapped": {
+     "dynamic": "strict",
+     "properties": {
+      "tsc": {
+       "type": "unsigned_long"
+      },
+      "sot_kind": {
+       "type": "integer"
+      },
+      "conn_id": {
+       "type": "integer"
+      },
+      "parent_uid": {
+       "type": "unsigned_long"
+      },
+      "lost": {
+       "type": "unsigned_long"
+      },
+      "ring": {
+       "type": "integer"
+      },
+      "honeytoken": {
+       "type": "boolean"
+      },
+      "old": {
+       "type": "long"
+      },
+      "new": {
+       "type": "long"
+      },
+      "contained": {
+       "type": "boolean"
+      },
+      "target": {
+       "type": "keyword"
+      },
+      "landed": {
+       "type": "boolean"
+      },
+      "probe_rdtsc": {
+       "type": "long"
+      },
+      "probe_cpuid": {
+       "type": "long"
+      },
+      "synth": {
+       "type": "boolean"
+      },
+      "dseq": {
+       "type": "unsigned_long"
+      },
+      "nt": {
+       "type": "long"
+      },
+      "pred": {
+       "type": "long"
+      },
+      "objk": {
+       "type": "long"
+      },
+      "status": {
+       "type": "long"
+      },
+      "object": {
+       "type": "unsigned_long"
+      },
+      "capset": {
+       "type": "unsigned_long"
+      },
+      "extra": {
+       "type": "unsigned_long"
+      },
+      "npid": {
+       "type": "long"
+      },
+      "tid": {
+       "type": "long"
+      },
+      "plost": {
+       "type": "unsigned_long"
+      },
+      "sotos": {
+       "dynamic": "strict",
+       "properties": {
+        "schema": {
+         "type": "integer"
+        },
+        "instance": {
+         "type": "keyword"
+        },
+        "boot": {
+         "type": "long"
+        },
+        "seq": {
+         "type": "long"
+        },
+        "received_ms": {
+         "type": "date",
+         "format": "epoch_millis"
+        },
+        "time_source": {
+         "type": "keyword"
+        },
+        "image": {
+         "type": "keyword"
+        }
+       }
+      },
+      "probe_timing": {
+       "type": "boolean"
+      }
+     }
+    },
+    "file": {
+     "dynamic": "strict",
+     "properties": {
+      "type_id": {
+       "type": "integer"
+      },
+      "path": {
+       "type": "keyword"
+      }
+     }
+    },
+    "count": {
+     "type": "unsigned_long"
+    },
+    "action_id": {
+     "type": "integer"
+    },
+    "action": {
+     "type": "keyword"
+    },
+    "device": {
+     "dynamic": "strict",
+     "properties": {
+      "os": {
+       "dynamic": "strict",
+       "properties": {
+        "type_id": {
+         "type": "integer"
+        }
+       }
+      }
+     }
+    },
+    "dst_endpoint": {
+     "dynamic": "strict",
+     "properties": {
+      "ip": {
+       "type": "ip"
+      },
+      "port": {
+       "type": "integer"
+      }
+     }
+    },
+    "connection_info": {
+     "dynamic": "strict",
+     "properties": {
+      "direction_id": {
+       "type": "integer"
+      },
+      "direction": {
+       "type": "keyword"
+      }
+     }
+    },
+    "traffic": {
+     "dynamic": "strict",
+     "properties": {
+      "bytes": {
+       "type": "unsigned_long"
+      },
+      "bytes_in": {
+       "type": "unsigned_long"
+      },
+      "bytes_out": {
+       "type": "long"
+      }
+     }
+    },
+    "answers": {
+     "dynamic": "strict",
+     "properties": {
+      "rdata": {
+       "type": "ip"
+      }
+     }
+    },
+    "syscall": {
+     "dynamic": "strict",
+     "properties": {
+      "nr": {
+       "type": "long"
+      },
+      "args": {
+       "type": "unsigned_long"
+      },
+      "rip": {
+       "type": "unsigned_long"
+      },
+      "ret": {
+       "type": "long"
+      }
+     }
+    },
+    "finding_info": {
+     "dynamic": "strict",
+     "properties": {
+      "title": {
+       "type": "keyword"
+      },
+      "types": {
+       "type": "keyword"
+      }
+     }
+    },
+    "src_endpoint": {
+     "dynamic": "strict",
+     "properties": {
+      "ip": {
+       "type": "ip"
+      },
+      "port": {
+       "type": "integer"
+      }
+     }
+    },
+    "cadence": {
+     "dynamic": "strict",
+     "properties": {
+      "bytes": {
+       "type": "unsigned_long"
+      },
+      "span_ticks": {
+       "type": "unsigned_long"
+      },
+      "max_gap_ticks": {
+       "type": "unsigned_long"
+      },
+      "idle_ticks": {
+       "type": "unsigned_long"
+      },
+      "backspaces": {
+       "type": "long"
+      },
+      "line_end": {
+       "type": "boolean"
+      },
+      "sample": {
+       "type": "keyword"
+      }
+     }
+    },
+    "process": {
+     "dynamic": "strict",
+     "properties": {
+      "pid": {
+       "type": "long"
+      }
+     }
+    },
+    "time": {
+     "type": "date",
+     "format": "epoch_millis"
+    },
+    "time_dt": {
+     "type": "date"
+    },
+    "@timestamp": {
+     "type": "date"
+    },
+    "doc_id": {
+     "type": "keyword"
+    },
+    "ingested_at": {
+     "type": "date"
+    },
+    "dns_query": {
+     "dynamic": "strict",
+     "properties": {
+      "hostname": {
+       "type": "keyword"
+      }
+     }
+    },
+    "sot_kind": {
+     "type": "alias",
+     "path": "unmapped.sot_kind"
+    },
+    "synth": {
+     "type": "alias",
+     "path": "unmapped.synth"
+    },
+    "conn_id": {
+     "type": "alias",
+     "path": "unmapped.conn_id"
+    },
+    "probe_rdtsc": {
+     "type": "alias",
+     "path": "unmapped.probe_rdtsc"
+    },
+    "probe_cpuid": {
+     "type": "alias",
+     "path": "unmapped.probe_cpuid"
+    },
+    "probe_timing": {
+     "type": "alias",
+     "path": "unmapped.probe_timing"
+    },
+    "old_tier": {
+     "type": "alias",
+     "path": "unmapped.old"
+    },
+    "new_tier": {
+     "type": "alias",
+     "path": "unmapped.new"
+    },
+    "honeytoken": {
+     "type": "alias",
+     "path": "unmapped.honeytoken"
+    },
+    "contained": {
+     "type": "alias",
+     "path": "unmapped.contained"
+    },
+    "landed": {
+     "type": "alias",
+     "path": "unmapped.landed"
+    },
+    "pivot_target": {
+     "type": "alias",
+     "path": "unmapped.target"
+    },
+    "os_type_id": {
+     "type": "alias",
+     "path": "device.os.type_id"
+    },
+    "pid": {
+     "type": "alias",
+     "path": "actor.process.pid"
+    },
+    "child_pid": {
+     "type": "alias",
+     "path": "process.pid"
+    },
+    "file_path": {
+     "type": "alias",
+     "path": "file.path"
+    },
+    "dst_ip": {
+     "type": "alias",
+     "path": "dst_endpoint.ip"
+    },
+    "dst_port": {
+     "type": "alias",
+     "path": "dst_endpoint.port"
+    },
+    "src_ip": {
+     "type": "alias",
+     "path": "src_endpoint.ip"
+    },
+    "query_hostname": {
+     "type": "alias",
+     "path": "dns_query.hostname"
+    },
+    "finding_title": {
+     "type": "alias",
+     "path": "finding_info.title"
+    },
+    "instance": {
+     "type": "alias",
+     "path": "unmapped.sotos.instance"
+    }
+   }
+  }
+ },
+ "_meta": {
+  "generado_por": "tools/sottrace_schema.py",
+  "contrato": "1.2",
+  "nota": "GENERADO: no editar a mano. dynamic=strict a proposito (R6: un campo sin declarar se rechaza, no se pierde en silencio)."
+ }
+}

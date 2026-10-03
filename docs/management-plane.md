@@ -28,6 +28,8 @@
 
 **Fase 3 (telemetría en vivo y exportador): hecha, con límites dichos.** Estado, medidas y lo que NO se probó en §8.
 
+**Fase 4 (SIEM open source: OpenSearch + Security Analytics): hecha, con límites dichos.** Estado, mediciones, defectos encontrados y lo que NO cubren las reglas en §9.
+
 **La pregunta abierta de la Fase 0** («¿sottrace conservó la semántica causal tras la migración?») tiene respuesta:
 *nunca la tuvo.* El evento (`sotguard_event_t`) tenía cuatro campos (`pid`, `type`, `conn_id`, `timestamp`); la migración a
 sotKernel tocó sottrace en tres commits, todos de comentarios, un include y un `target_link_libraries`. La causalidad se
@@ -430,7 +432,7 @@ Con mi recomendación; la que cambia lo que se construye es la 2.
 5. **El `printf` de ancla en COM1** (lo lee `sottrace_correlate.py`): recomiendo mantenerlo hasta migrar ese consumidor.
 6. **Destino de los tipos 28 y 29** (`PRIVOP_ATTEMPT`, `CRED_CHANGE`): anillo de sottrace con su mapeo OCSF, o subir el tope
    de `sotguard_emit`. Ahora que existe la cadena causal son justo los eventos que uno querría ver colgando de una sesión.
-7. **Infraestructura del lab:** si el host de sotOs y el stack OpenSearch comparten máquina o no. Cambia el shipper (Fase 4).
+7. **Infraestructura del lab:** si el host de sotOs y el stack OpenSearch comparten máquina o no. Cambia el shipper (Fase 4). *Provisional en la Fase 4:* contenedores en la misma máquina, solo loopback (§9.2.6); queda abierta.
 
 ## 6. Fase 1 · estado de la implementación
 
@@ -680,8 +682,118 @@ Al terminar la carga quedaban **0** eventos en el tubo. El archivo exportado de 
 - **El costo medido (×0,99) no resuelve diferencias de ~3 %.** Son tres repeticiones por variante, dentro de un mismo arranque y no alternadas entre arranques como en §7.3 (donde entre dos arranques iguales la carga varía 3–4 %). Solo la persona Linux por el SSH; **las cajas NT no se midieron**.
   Y el drenaje exporta solo eventos forenses: las syscalls nunca salen.
 - **Silencio ≠ calma.** Si el operador ejecuta `sottrace off`, el drenaje se detiene y el host no ve nada, ni anclas. Desde el host eso solo se distingue de una VM tranquila por la **ausencia de anclas**; no hay hoy una métrica «segundos desde la última ancla».
-- **El fork sintético («phantom», `FPROC_SYNTH_FORK`, sin TCB) no se observó en un arranque real.** La sesión SSH hace forks reales (excepción `canary_shell_real_fork`), así que ese camino solo lo alcanza una caja de nivel 2 que no sea SSH. El emisor y el serializador están
-  cubiertos por pruebas unitarias; el árbol crece en vivo en la UI con forks reales y con el fork-bomb, no con el sintético.
+- ~~**El fork sintético («phantom», `FPROC_SYNTH_FORK`, sin TCB) no se observó en un arranque real.**~~ **Se observó en la Fase 4 (§9.4)** con un fixture nuevo, `fork-synth`. La sesión SSH hace forks reales
+  (excepción `canary_shell_real_fork`), así que ese camino solo lo alcanza una caja de nivel 2 que no sea SSH; el árbol de la UI de la Fase 3 se probó con forks reales y con el fork-bomb, no con el sintético.
 - **Exportación al menos una vez**; syslog por UDP es con pérdida por naturaleza (el gate lo midió sin pérdida en loopback, y eso es todo lo que prueba); la base **no se acota** salvo que se fije `retain_events`; los duplicados gastan un `seq` (§8.2.5).
 - **La procedencia de daVE sale por trozos:** `dave_box_prov_export` copia hasta 8 eventos por falta y vacía el resto al reciclar la caja. Lo que el anillo de 512 desaloja antes se cuenta en `plost`, no se recupera.
 - **Sigue sin implementar:** `OVERLAY`/`ANOMALY`/`TRACE`/`WAL` de mgmtd (→ `BADOP`), T5 para las cajas NT y un `mgmtd` que muere en silencio, como en §7.4.
+
+
+## 9. Fase 4 · estado de la implementación
+
+**La actividad del engaño aparece como hallazgo en OpenSearch, y las reglas pasan su suite en Zircolite.** Lo que `sothostd` ya exporta (§8) lo toma un shipper, lo indexa OpenSearch con un mapping estricto
+que sale del mismo contrato, y un detector de Security Analytics con reglas Sigma propias lo convierte en hallazgos que un dashboard dibuja. El lado open source vive en `host/siem/` (README propio).
+
+```
+ sothostd ──export/events-*.ndjson──> Fluent Bit ──_bulk create, _id=<instancia>-<seq>──> OpenSearch ──detector (reglas Sigma)──> hallazgo ──> Dashboards
+   (§8)         (solo lectura)         (Lua + tail)        (plantilla strict + pipeline Painless)        (Security Analytics 3.9)
+                                                                   ▲
+                                          tools/sottrace_schema.py: plantilla, pipeline y alias de reglas SALEN del contrato
+```
+
+### 9.1 Qué hay
+
+| Pieza | Dónde | Qué es |
+|---|---|---|
+| Stack | `host/siem/docker-compose.yml`, `siemctl.py` | OpenSearch 1 nodo + Dashboards **3.9.0** (versión vigente al implementarlo; fijada), seguridad activada, contraseña de admin generada (0600, fuera del repositorio), usuarios de demostración borrados, solo `127.0.0.1`. |
+| Shipper | `host/siem/fluent-bit/` | Fluent Bit 5.1.3: `tail` del archivo exportado → `_id` determinista `<instancia>-<seq>` (Lua) → `_bulk create`. Usuario propio `sotos-shipper`, que solo escribe `sotos-events*`. |
+| Mapping | `index-template.json`, `ingest-pipeline.json`, `rule-fields.json` (**generados**) | `dynamic: strict` (R6: un campo sin declarar se rechaza, no se pierde), generado desde `KINDS`/`defs()`; el pipeline renombra `query` → `dns_query`, calcula los campos derivados y sella `ingested_at`. `sottrace_schema.py check --mapped` comprueba contra el flujo real que cada campo tiene mapping. |
+| Tipo de log | `siemctl.py setup` | `sotos` (propio, categoría Other). Los alias regla → campo viajan en la plantilla. |
+| Reglas | `host/siem/rules/*.yml` | `sotos-phantom-fork` (alta) y `sotos-env-probe-timing` (alta). Ver §9.2 para el alcance de cada una. |
+| Oráculo | `host/siem/oracle.py` | la semántica de cada regla, escrita aparte; Zircolite **y** Security Analytics se comparan contra él, evento por evento. |
+| CI de reglas | `tools/siem-rules-gate.sh` (**línea de base**) | Zircolite v4.2.0 (sha256 fijado) sobre sesiones grabadas: lint, oráculo, no-vacuidad, casos de borde. Sin VM ni Docker; ~7 s. |
+| Sesiones | `host/siem/fixtures/`, `tools/siem-record.py` | grabadas de la VM real (vista del host). `fondo`, `fantasma`, `benigno`, `sondeo`, `ssh`. |
+| Gate en vivo | `tools/siem-gate.sh` | VM real → hallazgo en OpenSearch, con la latencia medida (§9.5). VM + Docker + Chrome; ~20 min; **no** entra en el barrido paralelo (corre en un sandbox sin socket de Docker). |
+| Dashboard | `host/siem/dashboards.py`, `tools/siem-dashboard-check.py` | instancias, hallazgos por tipo, eventos por personalidad y línea de tiempo por sesión; **como código**, verificado en un Chrome real. |
+| Fixture del guest | `src/test/sotOs-synth-fork/` | `fork-synth`: un proceso de nivel 2 que hace `fork()`: el phantom fork real (§9.4). |
+
+### 9.2 Decisiones y desvíos del roadmap (dichos)
+
+1. **«Toda actividad dentro de un phantom fork» no es observable hoy; la regla cubre la creación del fantasma.** El hijo de un fork sintético no tiene TCB: lo que el atacante hace después con ese pid (`kill`, `wait4`)
+   solo escribe en la consola del invitado y no emite ningún evento. Además, una **sesión SSH nunca produce un fork fantasma**: orch hace fork *real* en la shell del canario (`canary_shell_real_fork`, con la
+   contención del nivel 2 igual). La regla marca el evento de creación (`PROC_SPAWN` con `synth = true`); para cubrir «toda la actividad» el guest tendría que emitir eventos por las operaciones sobre pids sintéticos.
+2. **El sondeo (RDTSC/CPUID) se detecta por temporización, y solo donde el kernel cuenta RDTSC.** El kernel cuenta `RDTSC` únicamente en celdas con reloj virtual (las cajas NT, la personalidad Windows); en una celda Linux
+   solo cuenta `CPUID`, y un runtime benigno hace más `CPUID` al arrancar (CPython: 5) que un fixture evasivo (`sandbox-tells`: 3). **Por Linux no hay un umbral que separe sondeo de arranque**; el roadmap espera
+   «indicador fuerte» y eso solo se cumple para la personalidad Windows. Calibrado con programas reales: los PEs benignos (`banner`, `hello_syscall`, `ntdll_*`) no producen el evento; `cpuevade.exe` produce 256 RDTSC y 69 CPUID.
+3. **No hay regla sobre `CANARY_READ`.** Parecía la señal obvia para una sesión SSH, pero la shell del señuelo lee `/etc/passwd` en **cada** comando (`echo hola` produce una lectura del canario; un `id`, 14): una regla
+   «leyó el señuelo» sería ruido puro. Las dos reglas que hay son las que pidió el roadmap.
+4. **Los umbrales se calculan en el pipeline, no en la regla.** Security Analytics solo compara por igualdad (§9.3). El sensor sigue reportando hechos (las cuentas) y la interpretación (`probe_rdtsc >= 2` → `probe_timing`)
+   queda del lado del SIEM, con su espejo en Python que el gate compara contra el pipeline real con `_ingest/pipeline/_simulate`.
+5. **Fluent Bit, no Data Prepper.** El roadmap deja la elección; Fluent Bit hace `tail` de un archivo y `_bulk` con `_id` propio sin otro servicio.
+6. **El SIEM va en contenedores, en la misma máquina.** El roadmap acepta «máquina o contenedores separados» y deja abierto si comparten host (§5.7). Separarlo cambia el host en `fluent-bit.yaml`, la publicación de puertos y los certificados.
+7. **El detector corre cada 10 s, no cada minuto.** La documentación de Security Analytics da el minuto como unidad; el plugin **acepta segundos** (comprobado, y el intervalo se cumple: §9.5), pero es un comportamiento no documentado y puede cambiar.
+8. **Un solo disparador, sin notificaciones.** Los hallazgos son lo que pide el roadmap; las alertas existen (el plugin las crea) pero no hay canal de notificación configurado.
+
+### 9.3 Lo que se descubrió midiendo
+
+Cada punto tiene una prueba (`tests/host/repository/test_siem.py`, el gate, o ambos):
+
+- **Un campo `query` de tipo objeto cuelga la creación del detector.** Los detectores son monitores a nivel de documento; su índice interno de consultas reserva `query`, `index` y `monitor_id` y copia el mapping del
+  índice de origen. OCSF define `query` como **objeto** en la actividad DNS (`query.hostname`). La creación del detector no le contesta al cliente y el nodo queda en un bucle de reintentos (`can't merge a non object mapping [query]`,
+  más de 10 000 errores, 150 % de CPU) que sobrevive a que el cliente corte la conexión: hubo que reiniciar el contenedor. El pipeline renombra `query` → `dns_query` (el archivo, la UI y syslog siguen llevando `query`).
+- **Una regla con un modificador numérico se acepta sin error y nunca coincide.** `probe_rdtsc|gte: 2` se convierte en la consulta de texto libre `("probe_rdtsc" "gte" 2)`. El lint del CI prohíbe todo modificador.
+- **Dos disparadores en un detector duplican cada hallazgo**, aunque el segundo no coincida con ninguna regla (4 eventos → 8 hallazgos con dos; 4 con uno).
+- **Reindexar el mismo `_id` vuelve a disparar el monitor.** Con `write_operation index` los documentos eran idempotentes pero **los hallazgos pasaban de 4 a 8** al reenviar todo (nuevo `seq_no`). Con `create`, el
+  duplicado recibe un 409 que Fluent Bit cuenta como aceptado y el documento no se toca: reenviar todo deja 562 documentos y 4 hallazgos. La exportación es «al menos una vez» (§8.3); el SIEM es **efectivamente una vez**.
+- **`queries` es `nested` en los hallazgos**, y una agregación `terms` común devuelve vacío: «hallazgos por tipo» es un gráfico Vega con agregación anidada.
+- **Dashboards:** la multi-tenencia hace que los objetos importados por API no los vea la sesión del navegador (se apaga: un laboratorio de un administrador); un patrón de índice creado por API necesita su lista de campos
+  (sale del mapping) o «no encuentra el campo de tiempo»; el Vega se dibuja en `canvas` salvo que se pida `svg`.
+- **Zircolite aplana por el nombre de la hoja** (`unmapped.sot_kind` → `sotkind`, `actor.process.pid` y `process.pid` serían ambos `pid`). Sus `mappings` aceptan rutas completas con puntos: la configuración de Zircolite
+  sale de la misma tabla `SIGMA_FIELDS` que los alias de Security Analytics, así que una regla significa lo mismo en el CI y en el SIEM.
+
+### 9.4 Defectos del invitado que encontró esta fase
+
+1. **Cuentas de sondeo heredadas entre hilos (kernel, arreglado).** `alloc_tcb()` reinicializa una larga lista de campos al reciclar un hilo, pero no `probe_rdtsc` ni `probe_cpuid`. Tras correr `cpuevade.exe`, **todo programa
+   posterior** salía como «hypervisor probing: 256 rdtsc, 69 cpuid»: un `hello-dyn` de Linux (que el propio kernel dice que no puede tener cuentas de RDTSC) y hasta `banner.exe`, un PE benigno. Es la señal que el roadmap llama
+   «indicador fuerte», envenenada: tras un único sondeo, cada proceso siguiente parecía sondear. Arreglo en `sotkernel/core/arch/x86_64/sched.c`; prueba nueva en el kernel (`recycled_probe_test`) y mutante `MUT_PROBE_STALE`,
+   que el arnés de KVM detecta. Confirmado de punta a punta: tras el arreglo, solo el PE que sondea produce el evento.
+2. **El phantom fork se observó por primera vez en un arranque real** (cierra el hueco que §8.5 dejó dicho): `fork-synth` (nivel 2, no SSH, no interactivo) hace tres `fork()` y orch registra tres `PROC_SPAWN` con
+   `synth = true` (hijos sin TCB), exportados por `sothostd`. Antes solo estaba cubierto por pruebas unitarias.
+3. **Abierto, sin investigar: tras una sesión SSH, los fixtures lanzados desde la consola del operador fallan** (`spawn failed · rc=1`) aunque la sesión ya cerró; el hueco primario del invitado no parece liberarse.
+   Por eso el gate y el grabador corren la sesión SSH **al final**.
+
+### 9.5 Lo que se midió
+
+**CI de reglas (Zircolite v4.2.0, `tools/siem-rules-gate.sh`):** para cada regla, Zircolite detecta *exactamente* lo que dice el oráculo sobre las 562 líneas de las 5 sesiones (3 forks fantasma, 1 sondeo), y hay
+casi-aciertos que no debe detectar (6 forks reales de la sesión SSH; el arranque de CPython, 0 rdtsc / 5 cpuid). **Se probó con mutantes:** una regla que pierde `synth` (los 6 forks reales aparecen como falsos positivos),
+una con `|gte` (la frena el lint) y una con el umbral al revés (se pierde el positivo y entra el casi-acierto) fallan con diagnóstico exacto.
+
+**Gate en vivo (`tools/siem-gate.sh`, VM real):** 8 `fork-synth` y 2 `cpuevade.exe` del operador, más controles negativos (programas benignos de las dos personalidades y una sesión SSH con 6 forks reales),
+sobre 433 eventos exportados.
+- **SIEM = oráculo:** 24 forks fantasma y 2 sondeos → **26 hallazgos, exactamente esos**, uno por (evento, regla), ninguno de más tras la sesión SSH.
+- **Cero pérdidas y cero duplicados:** documentos en OpenSearch = líneas del archivo de exportación; el archivo exportado en vivo cumple el contrato y el mapping estricto; el pipeline (Painless) calcula lo mismo que su espejo
+  en Python sobre los 433 eventos; el shipper no registró errores.
+- **Efectivamente una vez:** reenviar todo (el shipper relee los archivos) no agrega documentos ni hallazgos.
+- **El dashboard** dibuja sus cuatro paneles con datos en un Chrome real.
+
+**Latencia evento → hallazgo** (reloj del host; `recibido` = `received_ms`, `indexado` = `ingested_at`):
+
+| Detector | recibido → indexado (shipper) | indexado → hallazgo (detector) | **recibido → hallazgo** | muestras |
+|---|---|---|---|---|
+| cada **10 s** | p50 0,4 s · p95 0,9 s | p50 7,1 s · p95 10,1 s | **p50 7,3 s · p95 10,9 s · máx 10,9 s** | 26 (8 fases del ciclo) |
+| cada **60 s** | p50 0,2 s · p95 0,8 s | p50 34,6 s · p95 52,1 s | **p50 34,9 s · p95 52,9 s · máx 53,0 s** | 30 (10 fases del ciclo) |
+
+La latencia es la del **ciclo del detector** más menos de un segundo de shipper e indexado: el hallazgo llega entre 0 y un ciclo después. «Suceso → hallazgo» (con la hora estimada con el TSC) da lo mismo: la diferencia con
+el sello del host es de decenas de milisegundos. Las muestras de un mismo `fork-synth` (tres eventos en milisegundos) comparten fase; por eso se cuentan las fases independientes.
+
+### 9.6 Límites, dichos
+
+- **«Actividad dentro del engaño» en este gate es actividad real del invitado lanzada por el operador** (`fork-synth`, `cpuevade.exe`), no un atacante remoto. Un atacante por SSH, con estas reglas, **no produce hallazgos**
+  (es el control negativo): hace forks reales, y su sondeo (si lo hace por CPUID en Linux) no se distingue de un arranque (§9.2).
+- Las reglas cubren **la personalidad Windows** (sondeo) y **la creación de un fantasma** (nivel 2 no SSH). No hay cobertura de comportamiento de un atacante por SSH: es la Fase 5 («generación de reglas a partir de comportamientos observados»).
+- **Usuario `kibanaserver` con la contraseña de demostración.** Es un usuario *reservado* de la configuración de demostración: la API no deja cambiarle la contraseña ni borrarlo (403). Queda alcanzable solo desde esta máquina;
+  reemplazar la configuración de seguridad (certificados propios, hashes, `securityadmin`) es la Fase 7. El shipper tampoco verifica el certificado (autofirmado, dentro de la red del compose).
+- Una instancia, un índice, sin retención ni rollover (ISM). Los topes del stack suman 4,5 GB de RAM (OpenSearch 3 GB, Dashboards 1,5 GB; en uso, ~2,6 GB): en esta máquina compite con el barrido de gates, y por eso `siemctl down` antes de uno.
+- El intervalo del detector en segundos es un comportamiento no documentado del plugin (§9.2.7). Los hallazgos de un detector borrado se purgan con `siemctl reset`; un `reset` olvidado deja hallazgos viejos en el índice del plugin.
+- Las sesiones de `fixtures/` son grabaciones: se regraban con `just siem-record`, y las reglas se revalidan con `just test-siem-rules`. Contienen la marca de build (`image`) y el nombre de la instancia.
+- Sigue abierto lo de §9.4.3 (fixtures del operador tras una sesión SSH) y, de §8.5, que el camino de pérdida del invitado nunca se provocó en un arranque real.
