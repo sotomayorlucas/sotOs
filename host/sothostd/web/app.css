@@ -60,3 +60,47 @@ dialog::backdrop { background: rgba(0, 0, 0, .5); }
 .tables .empty { color: var(--muted); }
 #guest-link.bad { color: var(--bad); }
 #guest-link.good { color: var(--ok); }
+
+/* ── telemetria ── */
+#tel-panel { margin: 0 16px 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+#tel-panel[hidden] { display: none; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 10px 0; }
+.toolbar label { font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+select, #tel-conn { font: inherit; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+.tabs { margin-left: auto; display: flex; gap: 4px; }
+.tabs button.on { border-color: var(--accent); color: var(--accent); }
+.scroll { overflow: auto; max-height: 420px; border: 1px solid var(--line); border-radius: 6px; }
+.view[hidden] { display: none; }
+table.tel { width: 100%; border-collapse: collapse; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+table.tel th { position: sticky; top: 0; background: var(--panel); text-align: left; color: var(--muted); border-bottom: 1px solid var(--line); padding: 3px 8px 3px 4px; }
+table.tel td { padding: 2px 8px 2px 4px; border-top: 1px solid var(--line); white-space: nowrap; }
+table.tel td.grow { white-space: normal; overflow-wrap: anywhere; width: 99%; }
+table.tel td.empty { color: var(--muted); }
+.pers { font-weight: 700; text-align: center; }
+.p-L { color: var(--ok); } .p-W { color: var(--accent); }
+tr.k-probe td { background: rgba(190, 75, 219, .16); }
+tr.k-probe td:nth-child(4) { color: #be4bdb; font-weight: 700; }
+tr.k-bait td:nth-child(4), tr.k-finding td:nth-child(4) { color: var(--warn); font-weight: 600; }
+tr.k-spawn td:nth-child(4) { color: var(--ok); font-weight: 600; }
+tr.k-prov td:nth-child(4) { color: var(--accent); }
+tr.k-notice td { color: var(--muted); }
+b.bad, #tel-link.bad { color: var(--bad); }
+#tel-link.good { color: var(--ok); }
+svg.graph { display: block; font: 11px ui-monospace, monospace; }
+svg.graph .node circle { fill: var(--panel); stroke: var(--muted); stroke-width: 2; }
+svg.graph .node.p-L circle { stroke: var(--ok); }
+svg.graph .node.p-W circle { stroke: var(--accent); }
+svg.graph .node.synth circle { stroke-dasharray: 3 3; fill: rgba(154, 103, 0, .15); }
+svg.graph .node text { fill: var(--fg); pointer-events: none; }
+svg.graph .node { transition: transform .35s ease; }
+svg.graph .node.fresh circle { animation: grow 1.4s ease-out; }
+@keyframes grow { 0% { r: 2; stroke-width: 8; } 60% { r: 16; } 100% { r: 12; stroke-width: 2; } }
+svg.graph .edge { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+svg.graph .edge.synth { stroke-dasharray: 4 3; stroke: var(--warn); }
+svg.graph .chain { stroke: var(--line); stroke-width: 1; }
+svg.graph .lane { fill: var(--muted); }
+svg.graph .dot { fill: var(--muted); }
+svg.graph .dot.k-probe { fill: #be4bdb; } svg.graph .dot.k-bait, svg.graph .dot.k-finding { fill: var(--warn); }
+svg.graph .dot.k-spawn { fill: var(--ok); } svg.graph .dot.k-prov { fill: var(--accent); } svg.graph .dot.k-net { fill: #1b9aaa; } svg.graph .dot.k-fs { fill: #6c757d; }
+svg.graph .node.gone circle { opacity: .45; stroke-dasharray: 1 3; }
+svg.graph .node.gone text { opacity: .6; }

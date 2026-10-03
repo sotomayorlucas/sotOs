@@ -435,6 +435,8 @@ typedef struct dave_box {
     int                 policy_kind;
     dave_console_t      con;
     dave_prov_t         prov;
+    uint64_t            prov_exported;   /* proximo `seq` del anillo de procedencia que falta exportar al pipe (sottrace) */
+    uint64_t            prov_lost;       /* eventos que el anillo sobreescribio ANTES de exportarse · acumulado */
     dave_io_ctx_t       ctx;
     dave_sot_map_t     map;
     dave_map_backend_t  be;
@@ -594,12 +596,42 @@ int dave_chain_snapshot(uint64_t *w, int max_rows)
     return n;
 }
 
+/* LA PROCEDENCIA DE daVE, HACIA EL PIPE.  Pasa a sottrace (y de ahi al NDJSON de COM2, con la personalidad Windows) las ACCIONES de la caja sobre
+ * objetos -- abrir, leer, escribir, borrar, crear, mapear, duplicar y «una politica transformo el resultado» --; NO cada CALL/RETURN de una Nt*,
+ * que son el volumen y no la historia.  Va de a `max` por llamada para no alargar una falta, con un cursor por caja.  Y no se pierde en silencio: si el
+ * anillo de 512 sobreescribio eventos antes de que salieran, el acumulado viaja en cada evento (`plost`); un hueco en `dseq` no avisaria, porque lo que
+ * se filtra tambien deja huecos. */
+void dave_box_prov_export(lucas_state_t *st, unsigned max)
+{
+    if (!st || !LUCAS_ABI_IS_NT(st->abi) || !st->dave) return;
+    dave_box_t *b = (dave_box_t *)st->dave;
+    dave_prov_t *p = &b->prov;
+    if (b->prov_exported == 0) b->prov_exported = 1;                   /* dave_prov_init arranca la numeracion en 1 (el 0 es «sin evento») */
+    if (p->next_seq <= b->prov_exported) return;                       /* nada nuevo: el caso comun, una comparacion */
+    const uint64_t oldest = p->next_seq - p->count;                    /* el seq mas viejo que todavia esta en el anillo */
+    if (b->prov_exported < oldest) {
+        b->prov_lost += oldest - b->prov_exported;
+        b->prov_exported = oldest;
+    }
+    unsigned sent = 0;
+    while (b->prov_exported < p->next_seq && sent < max) {
+        const uint64_t s = b->prov_exported++;
+        const dave_prov_event_t *e = &p->ring[(p->head + DAVE_PROV_RING - (uint32_t)(p->next_seq - s)) % DAVE_PROV_RING];
+        if (e->seq != s) { b->prov_lost++; continue; }                 /* la ranura no es la que se esperaba: se cuenta, no se inventa */
+        if (e->pred == DAVE_PRED_NONE || e->pred == DAVE_PRED_CALL || e->pred == DAVE_PRED_RETURN) continue;
+        trace_emit_dave_prov(st->slot_index, (uint32_t)st->synthetic_pid, e->seq, e->nt_id, e->pred, e->objkind, e->status,
+                             e->object, e->capset, e->extra, e->subj_pid, e->subj_tid, b->prov_lost);
+        ++sent;
+    }
+}
+
 /* La llama el bucle de faults al reapear · sin esto la ranura no vuelve y la
  * tercera caja se queda sin pool. */
 void dave_box_reap(lucas_state_t *st)
 {
     if (!st || !LUCAS_ABI_IS_NT(st->abi) || !st->dave) return;
     dave_box_t *b = (dave_box_t *)st->dave;
+    dave_box_prov_export(st, DAVE_PROV_RING);        /* lo que quedo sin salir: la caja se va y su anillo con ella */
 
     /* SE DICE CUANTO LLEGO A CORRER, TAMBIEN CUANDO MURIO.
      *

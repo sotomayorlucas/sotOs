@@ -31,6 +31,8 @@ pub struct Profile {
     pub console: ConsoleCfg,
     #[serde(default)]
     pub control: ControlCfg,
+    #[serde(default)]
+    pub telemetry: TelemetryCfgProfile,
     /// Directorio del perfil: contra el se resuelven las rutas relativas.  No viene del TOML.
     #[serde(skip)]
     pub base_dir: PathBuf,
@@ -119,6 +121,46 @@ impl Default for SerialCfg {
     }
 }
 
+/// La telemetria en vivo (Fase 3): el daemon sigue el NDJSON de COM2, lo sella, lo guarda en SQLite y lo exporta.  Nace apagada.
+///
+/// Necesita `serial.audit = "file"` (es de ahi de donde se lee), y por lo tanto cambia el modo de arranque del invitado a `imode = 2` (ver `SerialCfg`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryCfgProfile {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Archivos de la instancia, relativos a su directorio.
+    #[serde(default = "tel_db")]
+    pub db: String,
+    #[serde(default = "tel_export_dir")]
+    pub export_dir: String,
+    /// Tamaño a partir del cual el exportador rota el archivo NDJSON.
+    #[serde(default = "tel_rotate")]
+    pub rotate_mib: u64,
+    /// Cuantos archivos rotados se conservan.
+    #[serde(default = "tel_keep")]
+    pub export_keep: usize,
+    /// `udp://host:puerto` · `tcp://host:puerto` · `unix:///ruta`.  Sin esto no se envia a syslog.
+    #[serde(default)]
+    pub syslog: Option<String>,
+    /// 0 = la base no se poda.  Si no, conserva los N eventos mas nuevos.
+    #[serde(default)]
+    pub retain_events: u64,
+}
+
+impl Default for TelemetryCfgProfile {
+    fn default() -> Self {
+        TelemetryCfgProfile {
+            enabled: false, db: tel_db(), export_dir: tel_export_dir(), rotate_mib: tel_rotate(), export_keep: tel_keep(), syslog: None, retain_events: 0,
+        }
+    }
+}
+
+fn tel_db() -> String { "telemetry.sqlite".into() }
+fn tel_export_dir() -> String { "export".into() }
+fn tel_rotate() -> u64 { 64 }
+fn tel_keep() -> usize { 8 }
+
 /// El canal de control (Fase 2): una UART NUEVA, bidireccional, solo para `mgmtd`.  Nace apagada.
 ///
 /// Se enchufa en COM4 (`0x2E8`) SIN crear un COM3, y no cambia el modo de arranque (a diferencia de COM2, que pasa `imode` a 2):
@@ -165,13 +207,17 @@ pub struct InstancePaths {
     pub qmp_sock: PathBuf,
     /// El socket del canal de control: lo CREA QEMU (servidor) y el daemon se conecta.  `0600` por el umask del directorio.
     pub control_sock: PathBuf,
-    pub audit_file: PathBuf,
     pub qemu_log: PathBuf,
     pub meta: PathBuf,
     pub pidfile: PathBuf,
 }
 
 impl InstancePaths {
+    /// El archivo de auditoria (COM2) de UN arranque.  Uno por arranque: QEMU trunca el archivo al abrirlo, y el `uid` de los eventos se reinicia con
+    /// cada arranque, asi que un archivo por arranque es lo que mantiene separado lo que no se puede mezclar.
+    pub fn audit_file(&self, boot: u64) -> PathBuf {
+        self.dir.join(format!("audit-{boot:04}.ndjson"))
+    }
     pub fn new(state_dir: &Path, name: &str) -> Self {
         let dir = state_dir.join(name);
         InstancePaths {
@@ -179,7 +225,6 @@ impl InstancePaths {
             console_sock: dir.join("console.sock"),
             qmp_sock: dir.join("qmp.sock"),
             control_sock: dir.join("control.sock"),
-            audit_file: dir.join("audit.ndjson"),
             qemu_log: dir.join("qemu.log"),
             meta: dir.join("instance.json"),
             pidfile: dir.join("qemu.pid"),
@@ -235,6 +280,26 @@ impl Profile {
         }
         if !(1..=64).contains(&self.vm.cpus) {
             return bad(format!("vm.cpus {} fuera de 1..64", self.vm.cpus));
+        }
+        let t = &self.telemetry;
+        if t.enabled {
+            if self.serial.audit != AuditMode::File {
+                return bad("telemetry.enabled necesita serial.audit = \"file\": la telemetria se lee del NDJSON de COM2".into());
+            }
+            for (k, v) in [("telemetry.db", &t.db), ("telemetry.export_dir", &t.export_dir)] {
+                if v.is_empty() || v.starts_with('/') || v.split('/').any(|c| c == ".." || c.is_empty()) || v.contains('\0') {
+                    return bad(format!("{k} {v:?}: una ruta relativa al directorio de la instancia, sin «..»"));
+                }
+            }
+            if !(1..=4096).contains(&t.rotate_mib) {
+                return bad(format!("telemetry.rotate_mib {} fuera de 1..4096", t.rotate_mib));
+            }
+            if !(1..=1000).contains(&t.export_keep) {
+                return bad(format!("telemetry.export_keep {} fuera de 1..1000", t.export_keep));
+            }
+            if let Some(s) = &t.syslog {
+                crate::telemetry::export::SyslogTarget::parse(s).map_err(ConfigError::Invalid)?;
+            }
         }
         if self.vm.accel != "kvm" && self.vm.accel != "tcg" {
             return bad(format!("vm.accel {:?}: kvm o tcg", self.vm.accel));
@@ -331,11 +396,11 @@ impl Profile {
 
     /// La linea de QEMU, argumento por argumento (no hay shell de por medio, asi que no hay inyeccion de argumentos
     /// por espacios; las comas SI separan opciones de QEMU, y `validate` las rechaza en las rutas).
-    pub fn qemu_args(&self, paths: &InstancePaths) -> Result<Vec<String>, ConfigError> {
+    pub fn qemu_args(&self, paths: &InstancePaths, boot: u64) -> Result<Vec<String>, ConfigError> {
         let utf8 = |p: &Path| -> Result<String, ConfigError> {
             p.to_str().map(str::to_owned).ok_or_else(|| ConfigError::Invalid(format!("{} no es UTF-8", p.display())))
         };
-        for p in [&paths.overlay, &paths.console_sock, &paths.qmp_sock, &paths.control_sock, &paths.audit_file, &paths.pidfile] {
+        for p in [&paths.overlay, &paths.console_sock, &paths.qmp_sock, &paths.control_sock, &paths.audit_file(1), &paths.pidfile] {
             if utf8(p)?.contains(',') {
                 return Err(ConfigError::Invalid(format!("{}: la ruta de la instancia tiene una coma", p.display())));
             }
@@ -377,7 +442,7 @@ impl Profile {
         v.extend([a("-serial"), format!("unix:{},server=on,wait=off", utf8(&paths.console_sock)?)]);
         // COM2 SOLO si se pide: su presencia cambia el modo de arranque del invitado (ver SerialCfg).
         if self.serial.audit == AuditMode::File {
-            v.extend([a("-serial"), format!("file:{}", utf8(&paths.audit_file)?)]);
+            v.extend([a("-serial"), format!("file:{}", utf8(&paths.audit_file(boot))?)]);
         }
         // Canal de control: una UART de verdad en COM4 (0x2E8), que el guest ve como hardware y mgmtd usa.  `isa-serial` con
         // iobase explicito NO crea un COM3: el guest sigue viendo los mismos puertos que antes mas este.  Va ANTES de -qmp para
@@ -466,7 +531,7 @@ image = "d.img"
     #[test]
     fn forward_sin_direccion_toma_loopback_nunca_0000() {
         let p = with("[[net.forward]]\nhost_port = 18022\nguest_port = 22\n").unwrap();
-        let args = p.qemu_args(&paths()).unwrap();
+        let args = p.qemu_args(&paths(), 1).unwrap();
         let nd = args.iter().find(|a| a.starts_with("user,id=net0")).unwrap();
         assert_eq!(nd, "user,id=net0,hostfwd=tcp:127.0.0.1:18022-:22");
         assert!(!nd.contains("hostfwd=tcp::"), "sin direccion QEMU enlaza 0.0.0.0");
@@ -496,7 +561,7 @@ image = "d.img"
     #[test]
     fn la_linea_de_qemu_es_la_esperada() {
         let p = with("[serial]\naudit = \"file\"").unwrap();
-        let a = p.qemu_args(&paths()).unwrap();
+        let a = p.qemu_args(&paths(), 1).unwrap();
         let j = a.join(" ");
         assert!(j.contains("-enable-kvm -cpu host"));
         assert!(j.contains("-m 4096 -smp 2"));
@@ -504,19 +569,19 @@ image = "d.img"
         assert!(j.contains("-blockdev driver=qcow2,file=f0,node-name=disk0"));
         assert!(j.contains("-device virtio-blk-pci,drive=disk0"));
         assert!(j.contains("-serial unix:/s/lab-01/console.sock,server=on,wait=off"));
-        assert!(j.contains("-serial file:/s/lab-01/audit.ndjson"));
+        assert!(j.contains("-serial file:/s/lab-01/audit-0001.ndjson"));
         assert!(j.contains("-qmp unix:/s/lab-01/qmp.sock,server=on,wait=off"));
         assert!(j.contains("-monitor none"));
         assert!(j.contains("-pidfile /s/lab-01/qemu.pid"), "sin pidfile no se puede readoptar la VM");
         // el orden de los -serial IMPORTA: el primero es COM1 (consola), el segundo COM2 (auditoria)
         let i_con = j.find("console.sock").unwrap();
-        let i_aud = j.find("audit.ndjson").unwrap();
+        let i_aud = j.find("audit-0001.ndjson").unwrap();
         assert!(i_con < i_aud, "COM1 tiene que ser la consola");
     }
 
     #[test]
     fn sin_audit_no_hay_segundo_serial() {
-        let a = Profile::parse(OK).unwrap().qemu_args(&paths()).unwrap();
+        let a = Profile::parse(OK).unwrap().qemu_args(&paths(), 1).unwrap();
         assert_eq!(a.iter().filter(|x| *x == "-serial").count(), 1, "COM2 cambia el modo de arranque del invitado");
     }
 
@@ -524,14 +589,14 @@ image = "d.img"
     fn el_canal_de_control_nace_apagado_y_no_toca_la_linea_de_qemu() {
         let apagado = Profile::parse(OK).unwrap();
         assert!(!apagado.control.enabled, "un perfil sin [control] no agrega hardware a la VM");
-        let j = apagado.qemu_args(&paths()).unwrap().join(" ");
+        let j = apagado.qemu_args(&paths(), 1).unwrap().join(" ");
         assert!(!j.contains("isa-serial") && !j.contains("0x2e8") && !j.contains("control.sock"));
     }
 
     #[test]
     fn el_canal_de_control_es_una_uart_en_com4_y_no_cambia_los_serial() {
-        let con = with("[control]\nenabled = true").unwrap().qemu_args(&paths()).unwrap();
-        let sin = Profile::parse(OK).unwrap().qemu_args(&paths()).unwrap();
+        let con = with("[control]\nenabled = true").unwrap().qemu_args(&paths(), 1).unwrap();
+        let sin = Profile::parse(OK).unwrap().qemu_args(&paths(), 1).unwrap();
         let j = con.join(" ");
         assert!(j.contains("-chardev socket,id=ctl0,path=/s/lab-01/control.sock,server=on,wait=off"));
         assert!(j.contains("-device isa-serial,chardev=ctl0,iobase=0x2e8,irq=3"));
@@ -560,7 +625,7 @@ image = "d.img"
 
     #[test]
     fn nunca_hay_stdio_ni_qmp_por_tcp() {
-        let j = with("[serial]\naudit = \"file\"").unwrap().qemu_args(&paths()).unwrap().join(" ");
+        let j = with("[serial]\naudit = \"file\"").unwrap().qemu_args(&paths(), 1).unwrap().join(" ");
         assert!(!j.contains("stdio"));
         assert!(!j.contains("tcp:") || j.contains("hostfwd"), "QMP jamas por TCP");
         assert!(!j.contains("-qmp tcp"));
@@ -569,7 +634,7 @@ image = "d.img"
     #[test]
     fn tcg_no_pasa_enable_kvm() {
         let t = OK.replace("cpus = 2", "cpus = 2\naccel = \"tcg\"\ncpu = \"max\"");
-        let j = Profile::parse(&t).unwrap().qemu_args(&paths()).unwrap().join(" ");
+        let j = Profile::parse(&t).unwrap().qemu_args(&paths(), 1).unwrap().join(" ");
         assert!(!j.contains("-enable-kvm") && j.contains("-accel tcg -cpu max"));
     }
 

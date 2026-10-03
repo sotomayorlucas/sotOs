@@ -16,6 +16,7 @@ use crate::audit::Audit;
 use crate::config::{InstancePaths, Profile};
 use crate::console::Console;
 use crate::ctl::Ctl;
+use crate::telemetry::{export::SyslogTarget, Telemetry, TelemetryCfg};
 use crate::qmp::{Qmp, QmpError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -97,6 +98,8 @@ pub struct Vm {
     pub audit: Arc<Audit>,
     /// El canal de control hacia mgmtd (Fase 2), si el perfil lo habilita.  Solo lectura: no hay metodos de escritura.
     pub ctl: Option<Arc<Ctl>>,
+    /// La telemetria en vivo (Fase 3), si el perfil la habilita.
+    pub telemetry: Option<Arc<Telemetry>>,
     events: broadcast::Sender<Value>,
     op: Mutex<()>,
     inner: Mutex<Inner>,
@@ -142,12 +145,28 @@ impl Vm {
         let (exit_tx, _) = watch::channel(0u64);
         let console = Console::new(profile.console.scrollback_kib as usize, profile.console.input);
         let ctl = profile.control.enabled.then(|| Arc::new(Ctl::new(paths.control_sock.clone())));
+        let telemetry = if profile.telemetry.enabled {
+            let t = &profile.telemetry;
+            let cfg = TelemetryCfg {
+                db: paths.dir.join(&t.db),
+                export_dir: paths.dir.join(&t.export_dir),
+                rotate_mib: t.rotate_mib,
+                export_keep: t.export_keep,
+                syslog: t.syslog.as_deref().map(|s| SyslogTarget::parse(s).expect("validado en el perfil")),
+                retain_events: t.retain_events,
+            };
+            let image = crate::telemetry::read_image_id(&profile.resolve(&profile.boot.initrd));
+            Some(Telemetry::open(&profile.vm.name, &image, cfg).map_err(VmError::Failed)?)
+        } else {
+            None
+        };
         Ok(Arc::new(Vm {
             profile,
             paths,
             console,
             audit,
             ctl,
+            telemetry,
             events,
             op: Mutex::new(()),
             inner: Mutex::new(Inner { run: None, last_exit: None, meta, console_task: None }),
@@ -216,7 +235,8 @@ impl Vm {
             let _ = std::fs::remove_file(s); // sobras de una corrida anterior; no hay VM viva (se comprobo arriba)
         }
 
-        let args = p.qemu_args(&self.paths).map_err(|e| VmError::Invalid(e.to_string()))?;
+        let next_boot = self.inner.lock().await.meta.boots + 1;
+        let args = p.qemu_args(&self.paths, next_boot).map_err(|e| VmError::Invalid(e.to_string()))?;
         let log = std::fs::OpenOptions::new().create(true).append(true).mode_0600().open(&self.paths.qemu_log).map_err(sys_err("qemu.log"))?;
         let mut cmd = tokio::process::Command::new(p.qemu_bin());
         cmd.args(&args)
@@ -264,6 +284,9 @@ impl Vm {
         }
         self.spawn_event_forwarder(&qmp);
         self.ctl_reset().await;
+        if let Some(t) = &self.telemetry {
+            t.attach(boot, self.paths.audit_file(boot));
+        }
         self.emit(json!({"type": "state", "state": "running", "boot": boot, "ts_ms": now_ms()}));
         Ok(self.status().await)
     }
@@ -353,6 +376,9 @@ impl Vm {
         }
         let _ = std::fs::remove_file(&self.paths.pidfile);
         self.ctl_reset().await;
+        if let Some(t) = &self.telemetry {
+            t.detach();                       // termina de leer lo que QEMU alcanzo a escribir y se va
+        }
         let detail = format!("pid {pid}, codigo {code:?}, {}", if requested { "pedido por el operador" } else { "no lo pidio el operador" });
         let _ = self.audit.append("local", "vm.exited", json!({"pid": pid, "code": code, "requested": requested}), true, &detail);
         self.emit(json!({"type": "state", "state": "stopped", "code": code, "requested": requested, "ts_ms": now_ms()}));
@@ -406,6 +432,9 @@ impl Vm {
         self.spawn_pid_watcher(pid);
         self.spawn_event_forwarder(&qmp);
         self.ctl_reset().await;
+        if let Some(t) = &self.telemetry {
+            t.attach(boot, self.paths.audit_file(boot));      // retoma desde el desplazamiento confirmado: nada se pierde ni se repite
+        }
         let _ = self.audit.append("local", "vm.adopt", json!({"pid": pid, "boot": boot}), true, "VM que sobrevivio al daemon");
         self.emit(json!({"type": "state", "state": "running", "adopted": true, "boot": boot, "ts_ms": now_ms()}));
         true
@@ -456,6 +485,7 @@ impl Vm {
                     .map(|f| format!("{}:{}->{}", f.host_addr, f.host_port, f.guest_port)).collect::<Vec<_>>(),
             },
             "control": self.ctl.as_ref().map(|c| c.status_json()),
+            "telemetry": self.telemetry.is_some(),
             "audit": { "seq": aseq, "head": ahead },
             "daemon_uptime_s": self.started.elapsed().as_secs(),
         })

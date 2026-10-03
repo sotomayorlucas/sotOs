@@ -53,6 +53,34 @@
   </aside>
 </main>
 
+<section id="tel-panel" aria-label="Telemetría en vivo" hidden>
+  <div class="panel-head">
+    <h2>Telemetría · sottrace</h2>
+    <span><span id="tel-link" class="muted"></span> · <span id="tel-count" class="muted"></span> · <a href="/api/v1/telemetry/stats" target="_blank" rel="noopener">estadísticas</a> · <a href="/api/v1/telemetry/metrics" target="_blank" rel="noopener">métricas</a></span>
+  </div>
+  <div id="tel-stats" class="kv mono"></div>
+  <div class="toolbar">
+    <label>personalidad
+      <select id="tel-os"><option value="">todas</option><option value="L">Linux (lucAs)</option><option value="W">Windows (daVE)</option></select>
+    </label>
+    <label>tipo <select id="tel-kind"><option value="">todos</option></select></label>
+    <label>conexión <input id="tel-conn" type="text" inputmode="numeric" maxlength="5" size="5" placeholder="todas" autocomplete="off"></label>
+    <button type="button" id="tel-pause">Pausar</button>
+    <button type="button" id="tel-clear">Limpiar</button>
+    <span id="tel-tabs" class="tabs"><button type="button" class="on" data-view="events">Eventos</button><button type="button" data-view="tree">Árbol de procesos</button><button type="button" data-view="chain">Cadena causal</button></span>
+  </div>
+  <div id="view-events" class="view scroll">
+    <table class="tel"><thead><tr><th>seq</th><th>hora (host)</th><th>pers</th><th>tipo</th><th>pid</th><th>conn</th><th>id</th><th>detalle</th></tr></thead><tbody id="tel-rows"></tbody></table>
+  </div>
+  <div id="view-tree" class="view scroll" hidden>
+    <div class="muted" id="tel-tree-meta"></div>
+    <svg id="tel-tree" class="graph" width="400" height="120"></svg>
+  </div>
+  <div id="view-chain" class="view scroll" hidden>
+    <svg id="tel-chain" class="graph" width="400" height="120"></svg>
+  </div>
+</section>
+
 <section id="guest-panel" aria-label="Estado del guest" hidden>
   <div class="panel-head">
     <h2>Guest · mgmtd (solo lectura)</h2>
@@ -79,5 +107,6 @@
 
 <script src="/static/xterm.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/telemetry.js"></script>
 </body>
 </html>

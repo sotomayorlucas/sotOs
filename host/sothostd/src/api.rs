@@ -15,6 +15,8 @@
 
 use crate::console::ConsoleError;
 use crate::ctl::{self, CtlError};
+use crate::telemetry::store::Filter;
+use crate::telemetry::{LiveEvent, Telemetry};
 use crate::vm::{Vm, VmError};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -81,6 +83,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/snapshots", get(snap_list).post(snap_save))
         .route("/api/v1/snapshots/{tag}/load", post(snap_load))
         .route("/api/v1/snapshots/{tag}", delete(snap_delete))
+        .route("/api/v1/telemetry/stats", get(tel_stats))
+        .route("/api/v1/telemetry/metrics", get(tel_metrics))
+        .route("/api/v1/telemetry/events", get(tel_events))
+        .route("/api/v1/telemetry/ws", get(tel_ws))
         .route("/api/v1/guest", get(guest_status))
         .route("/api/v1/guest/overview", get(guest_overview))
         .route("/api/v1/guest/{what}", get(guest_read))
@@ -197,6 +203,7 @@ fn body<T: DeserializeOwned + Default>(b: &Bytes) -> Result<T, ApiError> {
 const INDEX: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const APP_CSS: &str = include_str!("../web/app.css");
+const TELEMETRY_JS: &str = include_str!("../web/telemetry.js");
 const XTERM_JS: &str = include_str!("../web/vendor/xterm.js");
 const XTERM_CSS: &str = include_str!("../web/vendor/xterm.css");
 
@@ -208,12 +215,171 @@ async fn index(State(app): State<Arc<App>>) -> Response {
 async fn static_file(Path(file): Path<String>) -> Response {
     let (ct, body) = match file.as_str() {
         "app.js" => ("text/javascript; charset=utf-8", APP_JS),
+        "telemetry.js" => ("text/javascript; charset=utf-8", TELEMETRY_JS),
         "app.css" => ("text/css; charset=utf-8", APP_CSS),
         "xterm.js" => ("text/javascript; charset=utf-8", XTERM_JS),
         "xterm.css" => ("text/css; charset=utf-8", XTERM_CSS),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     ([(header::CONTENT_TYPE, ct)], body).into_response()
+}
+
+// ───────────────────────────── telemetria (Fase 3) ─────────────────────────────
+
+fn telemetry(app: &App) -> Result<&Arc<Telemetry>, ApiError> {
+    app.vm.telemetry.as_ref().ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "telemetry_disabled", "el perfil no habilita [telemetry]".into()))
+}
+
+fn bad_req(m: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, "bad_query", m.into())
+}
+
+/// Los filtros de una consulta o de un WebSocket.  Todos tipados: nada de lo que manda el cliente llega al SQL como texto.
+#[derive(Deserialize, Default, Debug)]
+struct TelQ {
+    since: Option<u64>,
+    limit: Option<usize>,
+    /// lista de `sot_kind` separados por coma (p. ej. `13,15,30`)
+    kind: Option<String>,
+    /// `windows` | `linux` | `macos` o el `os_type_id` de OCSF (100 · 200 · 300)
+    personality: Option<String>,
+    conn: Option<u32>,
+    boot: Option<u64>,
+    uid: Option<u64>,
+    /// `asc` (por defecto) | `desc`
+    order: Option<String>,
+}
+
+fn parse_filter(q: &TelQ, default_limit: usize) -> Result<Filter, ApiError> {
+    let kinds = match &q.kind {
+        None => vec![],
+        Some(k) => {
+            let v: Result<Vec<u32>, _> = k.split(',').filter(|x| !x.trim().is_empty()).map(|x| x.trim().parse::<u32>()).collect();
+            let v = v.map_err(|_| bad_req("kind: una lista de numeros separados por coma"))?;
+            if v.len() > 64 || v.iter().any(|&n| n > 255) {
+                return Err(bad_req("kind: hasta 64 valores, cada uno <= 255"));
+            }
+            v
+        }
+    };
+    let os = match q.personality.as_deref() {
+        None | Some("") | Some("any") => None,
+        Some("windows") | Some("100") => Some(100),
+        Some("linux") | Some("200") => Some(200),
+        Some("macos") | Some("300") => Some(300),
+        Some(_) => return Err(bad_req("personality: windows | linux | macos | 100 | 200 | 300")),
+    };
+    let descending = match q.order.as_deref() {
+        None | Some("asc") => false,
+        Some("desc") => true,
+        Some(_) => return Err(bad_req("order: asc | desc")),
+    };
+    Ok(Filter { since: q.since.unwrap_or(0), limit: q.limit.unwrap_or(default_limit).clamp(1, 2000), kinds, os, conn: q.conn, boot: q.boot, descending, uid: q.uid })
+}
+
+async fn tel_stats(State(app): State<Arc<App>>) -> ApiResult {
+    Ok(Json(telemetry(&app)?.stats_json().await))
+}
+
+async fn tel_metrics(State(app): State<Arc<App>>) -> Result<Response, ApiError> {
+    let t = telemetry(&app)?;
+    Ok(([(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")], t.metrics_text().await).into_response())
+}
+
+/// Los registros del host, tal como se guardaron y tal como salen en el NDJSON exportado (mismo `unmapped.sotos.seq`, mismo `metadata.uid`).
+async fn tel_events(State(app): State<Arc<App>>, Query(q): Query<TelQ>) -> ApiResult {
+    let t = telemetry(&app)?;
+    let f = parse_filter(&q, 200)?;
+    let rows = t.query(f).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "store", e))?;
+    let events: Vec<Value> = rows.iter().filter_map(|(_, raw)| serde_json::from_str(raw).ok()).collect();
+    Ok(Json(json!({ "head_seq": t.max_seq().await, "returned": events.len(), "events": events })))
+}
+
+struct LiveFilter {
+    kinds: Vec<u32>,
+    os: Option<u32>,
+    conn: Option<u32>,
+}
+
+impl LiveFilter {
+    fn matches(&self, e: &LiveEvent) -> bool {
+        (self.kinds.is_empty() || self.kinds.contains(&e.sot_kind)) && self.os.map_or(true, |o| o == e.os) && self.conn.map_or(true, |c| c == e.conn_id)
+    }
+}
+
+async fn tel_ws(State(app): State<Arc<App>>, Query(q): Query<TelQ>, ws: WebSocketUpgrade) -> Response {
+    if app.vm.telemetry.is_none() {
+        return ApiError(StatusCode::NOT_FOUND, "telemetry_disabled", "el perfil no habilita [telemetry]".into()).into_response();
+    }
+    let f = match parse_filter(&q, 1000) {
+        Ok(f) => f,
+        Err(e) => return e.into_response(),
+    };
+    let Some(slot) = WsSlot::take(&app) else {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "too_many_ws", "message": "demasiadas conexiones WebSocket"}))).into_response();
+    };
+    let since = q.since;
+    ws.max_message_size(1024).on_upgrade(move |s| async move {
+        tel_session(app, s, f, since).await;
+        drop(slot);
+    })
+}
+
+/// Historia primero (si pidio `since`), en vivo despues, sin huecos ni repetidos: se SUSCRIBE antes de mirar la cabeza, asi lo que se confirme entre una
+/// cosa y la otra llega por la suscripcion, y lo que ya estaba en la historia se descarta por `seq`.  Lo que se publica ya esta en la base y en el exportador.
+async fn tel_session(app: Arc<App>, mut sock: WebSocket, f: Filter, since: Option<u64>) {
+    let Some(t) = app.vm.telemetry.clone() else { return };
+    let mut rx = t.subscribe();
+    let head = t.max_seq().await;
+    let hello = json!({"type": "hello", "head_seq": head, "instance": t.instance, "since": since});
+    if sock.send(Message::Text(hello.to_string().into())).await.is_err() {
+        return;
+    }
+    if let Some(mut cursor) = since {
+        loop {
+            let page = match t.query(Filter { since: cursor, limit: 500, descending: false, ..f.clone() }).await {
+                Ok(p) => p,
+                Err(_) => break,
+            };
+            if page.is_empty() {
+                break;
+            }
+            for (seq, raw) in &page {
+                if *seq > head {
+                    break;
+                }
+                cursor = *seq;
+                if sock.send(Message::Text(format!("{{\"type\":\"event\",\"e\":{raw}}}").into())).await.is_err() {
+                    return;
+                }
+            }
+            if cursor >= head || page.last().map_or(true, |(s, _)| *s > head) {
+                break;
+            }
+        }
+    }
+    let lf = LiveFilter { kinds: f.kinds.clone(), os: f.os, conn: f.conn };
+    loop {
+        tokio::select! {
+            e = rx.recv() => match e {
+                Ok(ev) => {
+                    if ev.seq > head && lf.matches(&ev)
+                        && sock.send(Message::Text(format!("{{\"type\":\"event\",\"e\":{}}}", ev.raw).into())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    // este cliente se quedo atras: se le dice cuantos se salteo (lo que se salteo SIGUE en la base y en el archivo)
+                    if sock.send(Message::Text(json!({"type": "lagged", "missed": n}).to_string().into())).await.is_err() { break; }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            },
+            m = sock.recv() => match m {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
 }
 
 // ───────────────────────────── operaciones ─────────────────────────────
@@ -623,6 +789,7 @@ mod tests {
         // T1: todo lo que viene del invitado se pone con textContent.  Esto lo hace cumplir.
         for mal in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "setTimeout(\"", "setInterval(\""] {
             assert!(!APP_JS.contains(mal), "app.js usa {mal:?}: los datos del invitado son hostiles");
+            assert!(!TELEMETRY_JS.contains(mal), "telemetry.js usa {mal:?}: los datos del invitado son hostiles");
         }
     }
 
@@ -768,6 +935,100 @@ mod tests {
         let req = Request::builder().method("POST").uri("/api/v1/console/text").header("host", ADDR).header("x-csrf-token", TOKEN).body(Body::from("rm -rf /")).unwrap();
         assert_eq!(code(&r, req).await, StatusCode::METHOD_NOT_ALLOWED);
         drop(d);
+    }
+
+    fn app_con_telemetria() -> (Router, tempfile::TempDir, Arc<crate::vm::Vm>) {
+        let d = tempfile::tempdir().unwrap();
+        let p = Profile::parse(
+            "[vm]\nname = \"t\"\nmemory_mb = 256\n[boot]\nkernel = \"k\"\ninitrd = \"i\"\n[disk]\nimage = \"d\"\n[serial]\naudit = \"file\"\n[telemetry]\nenabled = true\nrotate_mib = 1\n",
+        )
+        .unwrap();
+        let audit = Arc::new(Audit::open(&d.path().join("audit.log")).unwrap());
+        let vm = Vm::new(p, d.path(), audit).unwrap();
+        (router(App::new(vm.clone(), ADDR.parse().unwrap(), TOKEN.into())), d, vm)
+    }
+
+    async fn tel_con_eventos() -> (Router, tempfile::TempDir, Arc<crate::vm::Vm>) {
+        use crate::telemetry::tests_support::{anchor_line, open_line};
+        use std::io::Write;
+        let (r, d, vm) = app_con_telemetria();
+        let t = vm.telemetry.clone().unwrap();
+        let audit = vm.paths.audit_file(1);
+        t.attach(1, audit.clone());
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&audit).unwrap();
+        for l in [anchor_line(1, 100), open_line(2, 0, 200, 7, 200), open_line(3, 2, 100, 7, 300), open_line(4, 0, 200, 8, 400), open_line(5, 4, 200, 8, 500)] {
+            writeln!(f, "{l}\r").unwrap();
+        }
+        for _ in 0..200 {
+            if t.max_seq().await == 5 { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        (r, d, vm)
+    }
+
+    #[tokio::test]
+    async fn sin_telemetria_habilitada_no_hay_rutas() {
+        let (r, _d) = app();
+        for path in ["/api/v1/telemetry/stats", "/api/v1/telemetry/events", "/api/v1/telemetry/metrics"] {
+            let (st, v) = json_of(&r, get(path).body(Body::empty()).unwrap()).await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(v["error"], "telemetry_disabled");
+        }
+        // (el WebSocket no se puede ejercitar con `oneshot`: sin conexion real no hay upgrade; lo prueban el gate contra la VM y el de la UI)
+    }
+
+    #[tokio::test]
+    async fn la_consulta_filtra_por_personalidad_tipo_y_conexion_y_pagina() {
+        let (r, _d, vm) = tel_con_eventos().await;
+        let q = |u: &str| { let r = r.clone(); let u = u.to_owned(); async move { json_of(&r, get(&u).body(Body::empty()).unwrap()).await } };
+        let (st, v) = q("/api/v1/telemetry/events").await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!(v["head_seq"], 5);
+        assert_eq!(v["events"].as_array().unwrap().len(), 5);
+        // el mismo id del invitado y el sello del host en cada uno
+        assert_eq!(v["events"][1]["metadata"]["uid"], 2);
+        assert_eq!(v["events"][1]["unmapped"]["sotos"]["seq"], 2);
+        let (_, v) = q("/api/v1/telemetry/events?personality=windows").await;
+        assert_eq!(v["events"].as_array().unwrap().iter().map(|e| e["metadata"]["uid"].as_u64().unwrap()).collect::<Vec<_>>(), vec![3]);
+        let (_, v) = q("/api/v1/telemetry/events?personality=linux&conn=8").await;
+        assert_eq!(v["returned"], 2);
+        let (_, v) = q("/api/v1/telemetry/events?kind=0").await;
+        assert_eq!(v["returned"], 1);
+        let (_, v) = q("/api/v1/telemetry/events?since=2&limit=2").await;
+        assert_eq!(v["events"].as_array().unwrap().iter().map(|e| e["unmapped"]["sotos"]["seq"].as_u64().unwrap()).collect::<Vec<_>>(), vec![3, 4]);
+        let (_, v) = q("/api/v1/telemetry/events?order=desc&limit=2").await;
+        assert_eq!(v["events"][0]["unmapped"]["sotos"]["seq"], 5);
+        let (_, v) = q("/api/v1/telemetry/events?uid=4").await;
+        assert_eq!(v["returned"], 1);
+        // entradas malas: 400, nunca un panico ni SQL
+        for mal in ["kind=1;DROP", "kind=999", "kind=a,b", "personality=bsd", "order=sideways", "limit=abc", "since=-1", "conn=70000x"] {
+            let (st, _) = q(&format!("/api/v1/telemetry/events?{mal}")).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{mal}");
+        }
+        let (st, _) = q("/api/v1/telemetry/events?limit=100000").await;
+        assert_eq!(st, StatusCode::OK, "limit se acota, no se rechaza");
+        vm.telemetry.as_ref().unwrap().shutdown();
+    }
+
+    #[tokio::test]
+    async fn las_estadisticas_y_las_metricas_exponen_lo_que_se_perdio() {
+        let (r, _d, vm) = tel_con_eventos().await;
+        let (st, v) = json_of(&r, get("/api/v1/telemetry/stats").body(Body::empty()).unwrap()).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["store"]["events"], 5);
+        assert_eq!(v["loss"]["rejected_lines"], 0);
+        assert_eq!(v["loss"]["guest_lost_events"], 0);
+        assert_eq!(v["store"]["by_personality"], json!([{"os_type_id": 0, "n": 1}, {"os_type_id": 100, "n": 1}, {"os_type_id": 200, "n": 3}]));
+        let resp = r.clone().oneshot(get("/api/v1/telemetry/metrics").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/plain"));
+        let b = http_body_util::BodyExt::collect(resp.into_body()).await.unwrap().to_bytes();
+        let t = String::from_utf8(b.to_vec()).unwrap();
+        assert!(t.contains("sotos_events_total{instance=\"t\"} 5") && t.contains("sotos_guest_lost_events{instance=\"t\"} 0"), "{t}");
+        // todo GET: ninguna escritura
+        let req = Request::builder().method("POST").uri("/api/v1/telemetry/events").header("host", ADDR).header("x-csrf-token", TOKEN).body(Body::empty()).unwrap();
+        assert_eq!(code(&r, req).await, StatusCode::METHOD_NOT_ALLOWED);
+        vm.telemetry.as_ref().unwrap().shutdown();
     }
 
     #[test]

@@ -37,3 +37,4 @@ tools/sothostd-ui-gate.sh
 tools/mgmt-fuzz-gate.sh
 tools/mgmt-gate.sh
 tools/mgmt-invisibility-gate.sh
+tools/telemetry-gate.sh

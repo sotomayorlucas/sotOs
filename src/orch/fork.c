@@ -53,6 +53,7 @@ extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-
 #include <procd/proc.h>
 #include <procd/shm.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
+#include <sottrace/trace.h>         /* trace_emit_proc_spawn · el grafo de procedencia ve nacer a los procesos */
 
 /* These are defined in the lucas static library which orch links against. */
 extern int  sotbox_alloc_slot(lucas_state_t *st);
@@ -266,6 +267,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         if (rc >= 0) {
             printf("[orch] synth fork · child=%u parent_slot=%u (no real TCB)\n",
                    pd_synthetic, parent->procd_slot);
+            trace_emit_proc_spawn(parent->slot_index, (uint32_t)parent->synthetic_pid, pd_synthetic, 1);   /* el fork FANTASMA tambien deja rastro */
             /* Return synth PID to caller; no real child created. */
             return (int64_t)pd_synthetic;
         }
@@ -721,6 +723,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     }
     printf("[fork] child resumed (slot=%d pid=%d) · no nested loop · returning to parent\n",
            slot, child->synthetic_pid);
+    trace_emit_proc_spawn(parent->slot_index, (uint32_t)parent->synthetic_pid, (uint32_t)child->synthetic_pid, 0);
 
     /* PR 6/7 · shadow-announce the new child to procd so procd owns the
      * proc_t accounting (ppid, pgid, sid, tier, functor binding,
@@ -1057,6 +1060,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
         sotbox_set_state(parent, SOTBOX_STATE_RUNNING);
         goto fail_child;
     }
+    trace_emit_proc_spawn(parent->slot_index, (uint32_t)parent->synthetic_pid, (uint32_t)child->synthetic_pid, 0);
     printf("[vfork] child resumed (slot=%d pid=%d) · parent pid=%d PARKED (WAITING_FOR_VFORK)\n",
            slot, child->synthetic_pid, parent->synthetic_pid);
 

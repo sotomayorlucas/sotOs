@@ -33,11 +33,11 @@ EVENT_H = ROOT / "include" / "sotguard" / "event.h"
 DOC_PATH = ROOT / "docs" / "management-plane.md"
 DOC_BEGIN, DOC_END = "<!-- kinds:begin (generado por tools/sottrace_schema.py · no editar) -->", "<!-- kinds:end -->"
 
-SCHEMA_VERSION = "1.1"          # menor: campo/tipo nuevo ADITIVO · mayor: renombrar, quitar, cambiar el tipo o el sentido
+SCHEMA_VERSION = "1.2"          # menor: campo/tipo nuevo ADITIVO · mayor: renombrar, quitar, cambiar el tipo o el sentido
 
 CLASS_NAMES = {0: "Base Event", 1001: "File System Activity", 1007: "Process Activity",
                2004: "Detection Finding", 4001: "Network Activity", 4003: "DNS Activity"}
-ACTIVITY_NAMES = {(1001, 2): "Read", (1001, 3): "Update", (1001, 14): "Open",
+ACTIVITY_NAMES = {(1007, 1): "Launch", (0, 4): "Provenance", (1001, 2): "Read", (1001, 3): "Update", (1001, 14): "Open",
                   (4001, 1): "Open", (4001, 2): "Close", (4001, 6): "Traffic",
                   (4003, 1): "Query", (2004, 1): "Create", (1007, 6): "Other",
                   (0, 1): "Input Line", (0, 2): "Events Lost", (0, 3): "Clock Anchor"}
@@ -83,6 +83,10 @@ KINDS = [
     (29, "CRED_CHANGE",             1007, 6,  [1],     None,       {}),
     (30, "ENV_PROBE",               2004, 1,  [4],     "finding:sandbox-evasion",
                                                                    {"probe_rdtsc": "u32", "probe_cpuid": "u32"}),
+    (31, "PROC_SPAWN",              1007, 1,  [1],     "proc_launch", {"synth": "bool"}),
+    (32, "DAVE_PROV",               0,    4,  [1],     None,       {"dseq": "u64", "nt": "u32", "pred": "u32", "objk": "u32", "status": "u32",
+                                                                    "object": "u64", "capset": "u64", "extra": "u64", "npid": "u32", "tid": "u32",
+                                                                    "plost": "u64"}),
 ]
 
 # claves de primer nivel que aporta cada cuerpo
@@ -90,7 +94,7 @@ BODY_KEYS = {"file": ["file", "count", "action_id", "action"],
              "net_out": ["dst_endpoint", "connection_info", "traffic"],
              "net_in": ["src_endpoint", "dst_endpoint", "connection_info"],
              "net_close": ["traffic"], "dns": ["query", "answers"], "finding": ["finding_info"],
-             "sys_enter": ["syscall"], "sys_exit": ["syscall"], "cadence": ["cadence"]}
+             "sys_enter": ["syscall"], "sys_exit": ["syscall"], "cadence": ["cadence"], "proc_launch": ["process"]}
 
 U64 = {"type": "integer", "minimum": 0, "maximum": 2**64 - 1}
 U32 = {"type": "integer", "minimum": 0, "maximum": 2**32 - 1}
@@ -114,6 +118,7 @@ def defs():
             "product": obj({"name": {"const": "sotOS"}, "vendor_name": {"const": "BASE4"},
                             "feature": obj({"name": {"const": "sottrace"}})})}),
         "actor": obj({"process": obj({"pid": U32})}),
+        "process": obj({"pid": U32}),                  # OCSF Process Activity: el proceso LANZADO (el hijo); el padre es `actor.process`
         # La PERSONALIDAD (1.1): el SO que la celda que origino el evento afirma ser, en el campo estandar de OCSF.  Windows = daVE, Linux = lucAs.
         "device": obj({"os": obj({"type_id": {"enum": [100, 200, 300],
                                               "description": "OCSF os_type_id: 100 Windows (daVE) · 200 Linux (lucAs) · 300 macOS"}})}),
@@ -182,6 +187,8 @@ def kind_branch(kind, name, cls, act, sevs, body, extras):
             props["syscall"] = ref("syscall_exit")
         elif base == "cadence":
             props["cadence"] = ref("cadence")
+        elif base == "proc_launch":
+            props["process"] = ref("process")
     if kind != 0:                                       # los avisos del canal no los origina ninguna celda: no tienen personalidad
         props["device"] = ref("device")
     cond = {"required": ["unmapped"], "properties": {"unmapped": {"required": ["sot_kind"],
@@ -196,13 +203,15 @@ def kind_branch(kind, name, cls, act, sevs, body, extras):
 
 def build_schema():
     host_sotos = {"type": "object", "additionalProperties": False,
-                  "required": ["schema", "instance", "seq", "received_ms", "time_source", "image"],
+                  "required": ["schema", "instance", "boot", "seq", "received_ms", "time_source", "image"],
                   "properties": {
                       "schema": {"const": 1, "description": "version MAYOR del contrato"},
                       "instance": {"type": "string", "minLength": 1,
                                    "description": "que VM: lo sabe el daemon, que es quien la lanzo"},
+                      "boot": {"type": "integer", "minimum": 1,
+                               "description": "arranque de la VM (1.2): el `metadata.uid` del invitado se reinicia en cada arranque, asi que (instance, boot, uid) identifica un evento"},
                       "seq": {"type": "integer", "minimum": 1,
-                              "description": "secuencia de recepcion POR INSTANCIA; un hueco es perdida del lado host"},
+                              "description": "secuencia de recepcion POR INSTANCIA, a traves de los arranques; un hueco es perdida del lado host (o un duplicado descartado: `unmapped.sotos` no lo distingue, las metricas si)"},
                       "received_ms": {"type": "integer", "minimum": 0,
                                       "description": "reloj del host cuando llego la linea (la verdad autoritativa)"},
                       "time_source": {"enum": ["tsc-fit", "receive"],
@@ -388,7 +397,7 @@ def cmd_selftest(args):
             "unmapped": {"tsc": 123, "sot_kind": 0, "conn_id": 0, "parent_uid": 0}}
     host = copy.deepcopy(base)
     host["time"] = 1760000000000
-    host["unmapped"]["sotos"] = {"schema": 1, "instance": "lab-01", "seq": 1, "received_ms": 1760000000123,
+    host["unmapped"]["sotos"] = {"schema": 1, "instance": "lab-01", "boot": 1, "seq": 1, "received_ms": 1760000000123,
                                  "time_source": "receive", "image": "f0a9e860"}
     fails = 0
 
@@ -407,7 +416,7 @@ def cmd_selftest(args):
     expect("un registro del host bien formado pasa", verdict(host, True), True)
     expect("la linea del invitado SIN sobre pasa como linea de invitado", verdict(base, False), True)
     expect("el invitado NO puede escribir `time` (es del host)", verdict(host, False), False)
-    for campo in ("schema", "instance", "seq", "received_ms", "time_source", "image"):
+    for campo in ("schema", "instance", "boot", "seq", "received_ms", "time_source", "image"):
         h = copy.deepcopy(host); del h["unmapped"]["sotos"][campo]
         expect(f"`unmapped.sotos.{campo}` es obligatorio en el registro del host", verdict(h, True), False)
     h = copy.deepcopy(host); del h["time"]

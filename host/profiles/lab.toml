@@ -42,3 +42,12 @@ input = false
 # El canal de control (Fase 2): una UART NUEVA en COM4 (0x2E8) para mgmtd, el agente de solo lectura dentro del guest.
 # A diferencia de COM2 NO cambia el modo de arranque, y la persona no la ve (tests/ de invisibilidad: tools/mgmt-gate.sh).
 enabled = true
+
+[telemetry]
+# La telemetria en vivo (Fase 3): el daemon sigue el NDJSON de COM2 (audit-NNNN.ndjson, uno por arranque), lo sella con SU reloj, lo guarda en SQLite
+# (telemetry.sqlite, modo WAL) y lo exporta a export/ como NDJSON rotado.  Requiere serial.audit = "file".
+enabled = true
+rotate_mib = 64
+export_keep = 8
+# Opcional: tambien a syslog (RFC 5424).  udp://host:puerto · tcp://host:puerto · unix:///dev/log
+# syslog = "udp://127.0.0.1:514"

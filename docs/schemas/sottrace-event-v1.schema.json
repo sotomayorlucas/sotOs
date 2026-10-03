@@ -2,7 +2,7 @@
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "https://sotos.invalid/schemas/sottrace-event-v1.schema.json",
  "title": "sottrace event v1",
- "description": "GENERADO por tools/sottrace_schema.py -- no editar a mano.  `guestLine` es lo que emite el invitado por COM2; `hostEnvelope` es lo que agrega el daemon del host para escribir su registro. Version del contrato 1.1: un campo o tipo ADITIVO sube el menor y los consumidores DEBEN ignorar lo que no conozcan; renombrar, quitar, cambiar el tipo o el sentido sube el mayor.",
+ "description": "GENERADO por tools/sottrace_schema.py -- no editar a mano.  `guestLine` es lo que emite el invitado por COM2; `hostEnvelope` es lo que agrega el daemon del host para escribir su registro. Version del contrato 1.2: un campo o tipo ADITIVO sube el menor y los consumidores DEBEN ignorar lo que no conozcan; renombrar, quitar, cambiar el tipo o el sentido sube el mayor.",
  "$ref": "#/$defs/guestLine",
  "$defs": {
   "u64": {
@@ -85,6 +85,20 @@
        "maximum": 4294967295
       }
      }
+    }
+   }
+  },
+  "process": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "pid"
+   ],
+   "properties": {
+    "pid": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 4294967295
     }
    }
   },
@@ -363,6 +377,7 @@
        "required": [
         "schema",
         "instance",
+        "boot",
         "seq",
         "received_ms",
         "time_source",
@@ -378,10 +393,15 @@
          "minLength": 1,
          "description": "que VM: lo sabe el daemon, que es quien la lanzo"
         },
+        "boot": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "arranque de la VM (1.2): el `metadata.uid` del invitado se reinicia en cada arranque, asi que (instance, boot, uid) identifica un evento"
+        },
         "seq": {
          "type": "integer",
          "minimum": 1,
-         "description": "secuencia de recepcion POR INSTANCIA; un hueco es perdida del lado host"
+         "description": "secuencia de recepcion POR INSTANCIA, a traves de los arranques; un hueco es perdida del lado host (o un duplicado descartado: `unmapped.sotos` no lo distingue, las metricas si)"
         },
         "received_ms": {
          "type": "integer",
@@ -450,7 +470,9 @@
         27,
         28,
         29,
-        30
+        30,
+        31,
+        32
        ]
       }
      }
@@ -3946,6 +3968,274 @@
           "items": {
            "const": "sandbox-evasion"
           }
+         }
+        }
+       },
+       "device": {
+        "$ref": "#/$defs/device"
+       }
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "unmapped"
+      ],
+      "properties": {
+       "unmapped": {
+        "required": [
+         "sot_kind"
+        ],
+        "properties": {
+         "sot_kind": {
+          "const": 31
+         }
+        }
+       }
+      }
+     },
+     "then": {
+      "title": "PROC_SPAWN",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "class_uid",
+       "class_name",
+       "activity_id",
+       "activity_name",
+       "category_uid",
+       "type_uid",
+       "severity_id",
+       "metadata",
+       "actor",
+       "unmapped",
+       "process",
+       "device"
+      ],
+      "properties": {
+       "class_uid": {
+        "const": 1007
+       },
+       "class_name": {
+        "const": "Process Activity"
+       },
+       "activity_id": {
+        "const": 1
+       },
+       "activity_name": {
+        "const": "Launch"
+       },
+       "category_uid": {
+        "const": 1
+       },
+       "type_uid": {
+        "const": 100701
+       },
+       "severity_id": {
+        "enum": [
+         1
+        ]
+       },
+       "metadata": {
+        "$ref": "#/$defs/metadata"
+       },
+       "actor": {
+        "$ref": "#/$defs/actor"
+       },
+       "unmapped": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "tsc",
+         "sot_kind",
+         "conn_id",
+         "parent_uid",
+         "synth"
+        ],
+        "properties": {
+         "tsc": {
+          "$ref": "#/$defs/u64"
+         },
+         "sot_kind": {
+          "const": 31
+         },
+         "conn_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+         },
+         "parent_uid": {
+          "$ref": "#/$defs/u64"
+         },
+         "synth": {
+          "type": "boolean"
+         }
+        }
+       },
+       "process": {
+        "$ref": "#/$defs/process"
+       },
+       "device": {
+        "$ref": "#/$defs/device"
+       }
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "unmapped"
+      ],
+      "properties": {
+       "unmapped": {
+        "required": [
+         "sot_kind"
+        ],
+        "properties": {
+         "sot_kind": {
+          "const": 32
+         }
+        }
+       }
+      }
+     },
+     "then": {
+      "title": "DAVE_PROV",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "class_uid",
+       "class_name",
+       "activity_id",
+       "activity_name",
+       "category_uid",
+       "type_uid",
+       "severity_id",
+       "metadata",
+       "actor",
+       "unmapped",
+       "device"
+      ],
+      "properties": {
+       "class_uid": {
+        "const": 0
+       },
+       "class_name": {
+        "const": "Base Event"
+       },
+       "activity_id": {
+        "const": 4
+       },
+       "activity_name": {
+        "const": "Provenance"
+       },
+       "category_uid": {
+        "const": 0
+       },
+       "type_uid": {
+        "const": 4
+       },
+       "severity_id": {
+        "enum": [
+         1
+        ]
+       },
+       "metadata": {
+        "$ref": "#/$defs/metadata"
+       },
+       "actor": {
+        "$ref": "#/$defs/actor"
+       },
+       "unmapped": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "tsc",
+         "sot_kind",
+         "conn_id",
+         "parent_uid",
+         "dseq",
+         "nt",
+         "pred",
+         "objk",
+         "status",
+         "object",
+         "capset",
+         "extra",
+         "npid",
+         "tid",
+         "plost"
+        ],
+        "properties": {
+         "tsc": {
+          "$ref": "#/$defs/u64"
+         },
+         "sot_kind": {
+          "const": 32
+         },
+         "conn_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+         },
+         "parent_uid": {
+          "$ref": "#/$defs/u64"
+         },
+         "dseq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+         },
+         "nt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+         },
+         "pred": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+         },
+         "objk": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+         },
+         "status": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+         },
+         "object": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+         },
+         "capset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+         },
+         "extra": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+         },
+         "npid": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+         },
+         "tid": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+         },
+         "plost": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
          }
         }
        },

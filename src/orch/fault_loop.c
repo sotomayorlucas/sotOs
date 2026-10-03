@@ -427,6 +427,7 @@ void orch_fault_loop(sot_cap_t shared_ep) {
          * ABI puede cambiar, y los eventos de un PE (el sondeo CPUID/RDTSC, por ejemplo) no pueden salir diciendo que son Linux. */
         sottrace_set_slot_os(st->slot_index, LUCAS_ABI_IS_NT(st->abi) ? SOTGUARD_OS_WINDOWS : SOTGUARD_OS_LINUX);
         int result = lucas_handle_one_fault(st, &fault);
+        if (LUCAS_ABI_IS_NT(st->abi)) { extern void dave_box_prov_export(lucas_state_t *, unsigned); dave_box_prov_export(st, 8); }   /* daVE -> pipe */
         /* SONDEO DEL ENTORNO · de a saltos, no en cada falta: leerlo siempre agregaria una syscall por falta.  Los
          * contadores son acumulativos, asi que saltear no pierde preguntas, solo demora el aviso -- y una rafaga de
          * RDTSC;CPUID;RDTSC son cientos de faltas, asi que cae dentro de una ventana. */

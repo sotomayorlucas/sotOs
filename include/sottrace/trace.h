@@ -218,6 +218,11 @@ void trace_emit_tier (int slot, uint32_t synthetic_pid, uint32_t old_tier,
  * no el delta, para que un consumidor que llegue tarde reconstruya la cuenta sin haber visto los anteriores. */
 void trace_emit_env_probe(int slot, uint32_t synthetic_pid, uint32_t rdtsc,
                           uint32_t cpuid);
+/* NACE UN PROCESO · `parent_pid` es el pid del evento (el sujeto); `synth` = 1 para el fork FANTASMA de una celda de tier 2. */
+void trace_emit_proc_spawn(int slot, uint32_t parent_pid, uint32_t child_pid, int synth);
+/* PROCEDENCIA DE daVE · una accion de una caja NT.  Los campos son los de `dave_prov_event_t` (el nivel 2 de caps viaja como id). */
+void trace_emit_dave_prov(int slot, uint32_t synthetic_pid, uint64_t dseq, uint32_t nt_id, uint32_t pred, uint32_t objkind,
+                          uint32_t status, uint64_t object, uint64_t capset, uint64_t extra, uint32_t npid, uint32_t tid, uint64_t plost);
 void trace_emit_lifecycle_state(int slot, uint32_t synthetic_pid,
                                 uint32_t old_state, uint32_t new_state);
 void trace_emit_canary(int slot, uint32_t synthetic_pid, const char *path);

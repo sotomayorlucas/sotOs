@@ -463,8 +463,9 @@ def main():
     check("la imagen dorada NO se toco: la VM trabajo sobre su overlay", (st1.st_size, st1.st_mtime_ns) == (st0.st_size, st0.st_mtime_ns))
     ov = os.path.join(state, "lab-01", "overlay.qcow2")
     check("el overlay qcow2 existe y es de la instancia", os.path.exists(ov))
-    audit_file = os.path.join(state, "lab-01", "audit.ndjson")
-    print(f"INFO · canal de auditoria COM2: {os.path.getsize(audit_file) if os.path.exists(audit_file) else 0} bytes", flush=True)
+    import glob
+    audit_files = sorted(glob.glob(os.path.join(state, "lab-01", "audit-*.ndjson")))
+    print(f"INFO · canal de auditoria COM2: {sum(os.path.getsize(f) for f in audit_files)} bytes en {len(audit_files)} archivo(s) (uno por arranque)", flush=True)
 
     if not a.keep:
         subprocess.run(["rm", "-rf", state, f"{state}.input.toml", f"{state}.ro.toml", log])

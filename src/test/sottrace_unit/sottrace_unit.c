@@ -51,6 +51,12 @@ static void worst_event(sotguard_event_t *e, uint16_t kind, int mode) {
         e->detail.cadence.backspaces = 0xFFFFFFFFu; e->detail.cadence.flags = 0xFFFFFFFFu; break;
     case SG_EV_ENV_PROBE:
         e->detail.probe.rdtsc = 0xFFFFFFFFu; e->detail.probe.cpuid = 0xFFFFFFFFu; break;
+    case SG_EV_PROC_SPAWN:
+        e->detail.spawn.child_pid = 0xFFFFFFFFu; e->detail.spawn.synth = 1; break;
+    case SG_EV_DAVE_PROV:
+        e->detail.dprov.dseq = e->detail.dprov.object = e->detail.dprov.capset = e->detail.dprov.extra = e->detail.dprov.plost = ~0ULL;
+        e->detail.dprov.status = e->detail.dprov.tid = e->detail.dprov.npid = 0xFFFFFFFFu;
+        e->detail.dprov.nt_id = 0xFFFF; e->detail.dprov.pred = 0xFF; e->detail.dprov.objkind = 0xFF; break;
     default: break;
     }
 }
@@ -276,7 +282,7 @@ int main(void) {
     {
         FILE *wf = fopen("/tmp/sottrace_json_all.ndjson", "wb");
         worst_ok = (wf != NULL);
-        for (uint16_t kind = 1; wf && kind <= SG_EV_ENV_PROBE; ++kind) {
+        for (uint16_t kind = 1; wf && kind <= SG_EV_DAVE_PROV; ++kind) {
             for (int mode = 0; mode < 5; ++mode) {
                 sotguard_event_t we; char wl[SOTTRACE_JSON_LINE_MAX];
                 worst_event(&we, kind, mode);
@@ -352,15 +358,44 @@ int main(void) {
         fprintf(stderr, "sottrace_unit: personalidad (Windows 100 / Linux 200 / re-etiquetado / fuera de rango) %s\n", os_ok ? "ok" : "<-- FALLA");
     }
 
-    int ok = loss_ok && dash_ok && lifecycle_ok && backpressure_ok && json_ok && causal_ok && worst_ok && os_ok;
+    /* La procedencia de daVE (una por llamada NT) es parte del flujo JSON y NO del texto.  En la consola compartida (COM1) el texto se mezclaba, caracter
+     * a caracter, con lo que imprime un PE: `CPUID brand string = "[sottrace] tsc=... PROV nt=18 ...` -- lo vieron en rojo el dave-cpuevade-gate y el
+     * dave-hwident-gate, que leen esa salida.  Antes de la Fase 3 esos eventos no salian nunca por serie; siguen en el anillo (`sottrace recent`). */
+    int prov_ok = 1;
+    {
+        extern int g_trace_json;
+        char tbuf[4096], jbuf[4096];
+        trace_emit_dave_prov(8, 810001, 1, 777, 3, 1, 0, 0x1234, 0, 0, 810002, 1, 0);
+        g_trace_json = 0;
+        freopen("/tmp/sottrace_prov_text.txt", "w", stdout);
+        sottrace_drain_to_serial();
+        fflush(stdout);
+        trace_emit_dave_prov(8, 810001, 2, 778, 3, 1, 0, 0x1234, 0, 0, 810002, 1, 0);
+        g_trace_json = 1;
+        freopen("/tmp/sottrace_prov_json.txt", "w", stdout);
+        sottrace_drain_to_serial();
+        fflush(stdout);
+        g_trace_json = 0;
+        FILE *tf = fopen("/tmp/sottrace_prov_text.txt", "r"), *jf = fopen("/tmp/sottrace_prov_json.txt", "r");
+        size_t tn = tf ? fread(tbuf, 1, sizeof tbuf - 1, tf) : 0, jn = jf ? fread(jbuf, 1, sizeof jbuf - 1, jf) : 0;
+        if (tf) fclose(tf);
+        if (jf) fclose(jf);
+        tbuf[tn] = 0; jbuf[jn] = 0;
+        prov_ok &= strstr(tbuf, "PROV") == NULL && strstr(tbuf, "nt=777") == NULL;        /* texto: ni una linea de procedencia */
+        prov_ok &= strstr(jbuf, "\"nt\":778") != NULL;                                     /* JSON: la segunda, completa */
+        fprintf(stderr, "sottrace_unit: procedencia de daVE (fuera del texto, dentro del JSON) %s\n", prov_ok ? "ok" : "<-- FALLA");
+    }
+
+    int ok = loss_ok && dash_ok && lifecycle_ok && backpressure_ok && json_ok && causal_ok && worst_ok && os_ok && prov_ok;
     /* final status to stderr (stdout was redirected to the capture file) */
     fprintf(stderr, "sottrace_unit %s\n",
             ok ? "OK (publish/peek/overflow/loss-report/dashboard verified)"
+               : (!prov_ok ? "FAIL (la procedencia de daVE salio en el texto de la consola, o no salio en el JSON)"
                : (!os_ok ? "FAIL (la personalidad: un evento de una celda Windows no sale como Windows, o la etiqueta se filtra)"
                : (!worst_ok ? "FAIL (una linea NDJSON se trunca, tiene saltos de linea o no entra en el buffer)"
                : (!causal_ok ? "FAIL (la cadena causal por conexion)"
                : (!loss_ok ? "FAIL (drain did not report loss)"
                             : (!backpressure_ok ? "FAIL (critical event lost under backpressure)"
-                                                : "FAIL (dashboard format)"))))));
+                                                : "FAIL (dashboard format)")))))));
     return ok ? 0 : 1;
 }

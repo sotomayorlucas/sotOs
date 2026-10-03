@@ -14,7 +14,7 @@
 |---|---|---|
 | Esquema de eventos v1, versionado | **hecho** | `docs/schemas/sottrace-event-v1.schema.json` (generado) · §1 |
 | Campos mínimos: id, id del padre, tipo, payload, timestamp del guest | **hecho** | `metadata.uid`, `unmapped.parent_uid`, `unmapped.sot_kind`, cuerpo OCSF, `unmapped.tsc` |
-| Timestamp del host, instancia | **contrato hecho, sin productor** | los pone el daemon (Fase 1/3): §1.5 |
+| Timestamp del host, instancia | **hecho (Fase 3)** | los pone el daemon al ingerir: `unmapped.sotos` (§1.5) · §8 |
 | **Personalidad** (lucAs / daVE) | **hecho (esquema 1.1)**: `device.os.type_id`, 100 Windows (daVE) · 200 Linux (lucAs) | §1.6 · decisión §5.2 |
 | Evento de sondeo del entorno (RDTSC/CPUID) | **hecho** | `sot_kind` 30, OCSF 2004 |
 | OCSF vs ECS | **ya decidido por el código: OCSF 1.3.0** | §1.6 |
@@ -25,6 +25,8 @@
 **Fase 1 (daemon del host + QMP + consola web): hecha.** Estado, hallazgos y límites en §6.
 
 **Fase 2 (canal de control + `mgmtd` de solo lectura): hecha.** Estado, hallazgos y límites en §7.
+
+**Fase 3 (telemetría en vivo y exportador): hecha, con límites dichos.** Estado, medidas y lo que NO se probó en §8.
 
 **La pregunta abierta de la Fase 0** («¿sottrace conservó la semántica causal tras la migración?») tiene respuesta:
 *nunca la tuvo.* El evento (`sotguard_event_t`) tenía cuatro campos (`pid`, `type`, `conn_id`, `timestamp`); la migración a
@@ -93,7 +95,8 @@ Antes eran dos `printf` por boot a COM1, que el archivo de auditoría no traía.
 |---|---|
 | `schema` | versión **mayor** del contrato (hoy `1`) |
 | `instance` | qué VM; lo sabe el daemon porque la lanzó |
-| `seq` | secuencia de recepción **por instancia**, desde 1; un hueco es pérdida del lado host |
+| `boot` | número de arranque de la VM (1, 2, …): el `metadata.uid` del invitado se reinicia en cada arranque, así que `(instance, boot, uid)` es la identidad de un evento (§1.8.6) |
+| `seq` | secuencia de recepción **por instancia** (a través de los arranques), desde 1; un hueco es pérdida del lado host |
 | `received_ms` | ver §1.4 |
 | `time_source` | ver §1.4 |
 | `image` | build de la imagen (commit corto de `build/images/PROVENANCE`), para atar el evento a lo que corría |
@@ -141,6 +144,8 @@ cumplir. Tabla **generada** desde la tabla del contrato:
 | 28 | `PRIVOP_ATTEMPT` | 1007 Process Activity | 6 Other | 1 | — | — |
 | 29 | `CRED_CHANGE` | 1007 Process Activity | 6 Other | 1 | — | — |
 | 30 | `ENV_PROBE` | 2004 Detection Finding | 1 Create | 4 | finding · sandbox-evasion | `probe_rdtsc`, `probe_cpuid` |
+| 31 | `PROC_SPAWN` | 1007 Process Activity | 1 Launch | 1 | proc_launch | `synth` |
+| 32 | `DAVE_PROV` | 0 Base Event | 4 Provenance | 1 | — | `dseq`, `nt`, `pred`, `objk`, `status`, `object`, `capset`, `extra`, `npid`, `tid`, `plost` |
 <!-- kinds:end -->
 
 Cada evento (salvo los avisos del canal) lleva además `device.os.type_id` —la **personalidad**: 100 Windows (daVE), 200 Linux (lucAs), 300 macOS— en el campo
@@ -172,14 +177,12 @@ Tres cosas que esta tabla obliga a decir:
 2. ~~**Personalidad.**~~ **Resuelto en 1.1 (decisión de Lucas, 2026-10-03): daVE entra como una personalidad de Windows.** Cada evento de una celda trae
    `device.os.type_id` (el campo estándar de OCSF: 100 Windows, 200 Linux, 300 macOS), sellado por sottrace al publicar según el ABI de la celda
    (`sottrace_set_slot_os`, desde el bucle de faltas y desde la creación de la caja NT): el emisor no tiene que acordarse. Los avisos del canal no lo llevan (no los
-   origina ninguna celda). **Lo que NO hace todavía:** daVE tiene su propio plano de procedencia (`dave_prov_event_t`: sujeto-predicado-objeto, `seq`, `capset` con
-   generación, anillo de 512) que sigue sin salir como NDJSON; hoy el pipe lleva de daVE solo lo que sottrace ya veía de sus celdas (p. ej. el sondeo CPUID/RDTSC
-   de un PE, que antes habría salido sin decir de quién era). Adaptar ese plano al mismo sobre —con tipos `sot_kind` nuevos— es trabajo de la Fase 3.
+   origina ninguna celda). **Fase 3 (esquema 1.2):** el plano de procedencia propio de daVE (`dave_prov_event_t`: sujeto-predicado-objeto, `seq`, `capset` con generación, anillo de 512) ya sale por el mismo
+   pipe como `sot_kind` 32 (OCSF clase 0, actividad 4 «Provenance»), y el lanzamiento de procesos de lucAs como `sot_kind` 31 (clase 1007, «Launch»). Detalle y límites en §8.
 3. Un byte que no es UTF-8 se reemplaza por U+FFFD: se pierde su valor.
 4. `path` y `hostname` tienen 63 caracteres (los `char[64]` del evento); más largo se corta.
 5. Solo IPv4.
-6. El `id` no sobrevive a un reinicio: dos boots distintos reusan ids. El daemon debe incluir el boot en `instance` (o sellar
-   `seq` por boot) para que (`instance`, id) identifique un evento.
+6. ~~El `id` no sobrevive a un reinicio.~~ **Resuelto en la Fase 3:** el daemon sella `unmapped.sotos.boot` y la clave única es `(instance, boot, uid)`; `seq` es por instancia y sigue a través de los arranques.
 
 ## 2. Modelo de amenaza del plano de gestión
 
@@ -239,12 +242,14 @@ Tres cosas que esta tabla obliga a decir:
 - **R6 · Falla cerrada y nunca silenciosa.** Toda pérdida o corte se cuenta y se expone: eventos perdidos, líneas que no
   parsean, huecos de `seq`, cadenas causales cortadas.
   - **T4 · denegación de servicio por inundación de eventos.** A2 puede generar eventos más rápido de lo que el canal los
-    drena. *Estado:* el anillo desaloja y lo cuenta; **el techo de COM2 no está medido** (§4.1) y es lo que decide si vsock hace falta.
+    drena. *Estado:* el anillo desaloja y lo cuenta (aviso *Events Lost* → métrica `sotos_guest_lost_events`, §8). **Medido en la Fase 3 (§8.4): 229 eventos/s sostenidos y 0 perdidos, pero ese ritmo es el techo del
+    *invitado*, no el del canal: el techo de COM2 no se alcanzó**, y el camino de pérdida no se provocó nunca en un arranque real. Sigue sin haber un número que pida vsock.
 - **R7 · Una falla del plano de gestión no puede cambiar lo que ve el atacante.**
   - **T5 · el drenaje es una señal de tiempo.** El sumidero de COM2 hace polling síncrono dentro de orch
     (`UART_THRE_SPINS` × `COM2_STALL_GIVEUP` iteraciones antes de rendirse), así que un canal lento roba tiempo al hilo que
     atiende las faltas de las celdas, y A2 puede *medir* esa latencia. **Riesgo residual real**; para las cajas NT el reloj
-    virtual lo oculta, para las Linux no. No está medido: tarea de la Fase 3. (El costo del *canal de control* sí se midió, §7.3: indistinguible del ruido una vez arreglado un defecto del planificador.)
+    virtual lo oculta, para las Linux no. **Medido en la Fase 3 (§8.4):** con el drenaje encendido, la misma carga tarda **×0,99** (53,0 s apagado, 52,5 s encendido, 4 sesiones de atacante en paralelo): por debajo de lo que el experimento resuelve (~3 %). Solo se midió la persona
+    Linux por el SSH, a ≤ 229 eventos/s, y las syscalls (`ENTER`/`EXIT`) **no se exportan nunca** (el drenaje en vivo las descarta a propósito). Las cajas NT no se midieron. (El costo del *canal de control* se midió aparte, §7.3.)
   - **T6 · la caída del canal degrada el engaño.** Si COM2 deja de drenar, el export cae a COM1 (la consola compartida) y las
     líneas JSON se parten. Se anuncia, pero ocurre.
 - **T7 · QMP expuesto.** *Mitigación:* socket unix, `0600`, directorio propio `0700`; **nunca** TCP; el daemon no reenvía
@@ -340,8 +345,8 @@ canal de control invisible no puede cambiar el modo de arranque). `fw_cfg` ya tr
 sección la línea de QEMU es idéntica a la de antes (hay una prueba). Medido: con la UART presente y sin COM2 el arranque sigue siendo la demo con
 guion (`imode` no cambia). `orch` la detecta por el registro scratch y, si no está, **no lanza a `mgmtd`** y el guest arranca como siempre.
 
-**Pendiente de medir antes de pensar en vsock:** el techo real de COM2 (eventos/s sostenidos) y su costo en latencia de
-faltas (T5). vsock solo se justifica si ese número lo exige; hoy no hay código de vsock y el núcleo virtio moderno
+**Medido en la Fase 3 (§8.4), sin llegar al techo:** 229 eventos/s sostenidos (~650 B cada uno) sin pérdida y con costo no resoluble (×0,99) para el atacante; el límite que apareció es el del propio
+invitado, no el de COM2. vsock solo se justificaría si un número futuro lo exigiera; hoy no hay código de vsock y el núcleo virtio moderno
 (`src/sotfs/virtio_pci_modern.c`) solo hace una petición síncrona en vuelo.
 
 ### 4.2 Trama
@@ -416,7 +421,7 @@ Con mi recomendación; la que cambia lo que se construye es la 2.
 1. ~~**Canal de control.**~~ **Decidido: UART nuevo (COM4), implementado en la Fase 2** (§4.1, §7). *Alternativas descartadas:* multiplexar COM2 (rompe
    consumidores y mezcla confianzas) o esperar vsock (no hay código, y todavía no hay un número que lo pida).
 2. ~~**¿Cómo entra daVE al pipe?**~~ **Decidido (Lucas, 2026-10-03): como una personalidad de Windows**, con el mismo sobre OCSF y un solo pipe. Hecho en el esquema 1.1
-   (`device.os.type_id`, §1.8); falta adaptar el plano de procedencia de daVE a tipos `sot_kind` nuevos (Fase 3).
+   (`device.os.type_id`, §1.8) y, en la Fase 3 (1.2), el plano de procedencia de daVE sale por el mismo pipe como `sot_kind` 32 (§8).
 3. **Daemon del host.** Implementado en Rust + axum (la roadmap lo sugiere por consistencia con Graph Hunter) con el
    nombre provisional `sothostd`, en `host/sothostd/`. Cambiar el nombre es renombrar un directorio y el `name` del crate.
 4. ~~**Contenido de `console.view`.**~~ **Decidido (Lucas, 2026-10-03): la sotShell**, por simplicidad para la persona y para los agentes (§3.1). Mi recomendación era eventos por
@@ -584,10 +589,99 @@ resto de orch no lo frena este diseño.
   escribe `sotctl process` en la sotShell y ve la fila, con el **mismo pid** que informa el canal. El atacante sigue sin verlo (su `ps` filtra por sesión; `sotctl` no existe en su
   shell; daVE contesta con UN proceso). La fila es contabilidad: si `mgmtd` muere en silencio, queda como `S` en la tabla.
 - **daVE:** `CHAIN_DAVE` muestra la cadena por caja viva y el **acumulado** de las que terminaron (una caja vive segundos), pero el hook de daVE sigue siendo un
-  global (`g_hook/g_policy`): con dos cajas concurrentes se pisan. Y la máscara que arma el operador no llega a la caja (`install-en-box: pendiente`). No está resuelto
-  cómo entra daVE al pipe de telemetría (§5.2).
+  global (`g_hook/g_policy`): con dos cajas concurrentes se pisan. Y la máscara que arma el operador no llega a la caja (`install-en-box: pendiente`). La
+  procedencia de daVE entra al pipe de telemetría desde la Fase 3 (§8).
 - **STO:** las estadísticas son las del servidor real (ranuras por fase, log de confirmaciones, caps envueltas) y no se inventa nada. En un arranque normal el contador
   `next_tx_id` llega a ~190 mientras las ranuras activas están en 0: algo abre y cierra transacciones, y **no se rastreó qué**. El observador cuenta lo que hay; qué lo genera
   es una pregunta abierta.
 - **Un solo `mgmtd` por guest, una petición en vuelo, sin autenticación** (la autenticidad del canal es poseer el socket `0600`; la del panel es la Fase 7).
 - El número de operación **34 (`CHAIN_DAVE`)** salió después del primer diseño; las operaciones 35 en adelante están libres.
+
+## 8. Fase 3 · estado de la implementación
+
+**Un solo flujo —lo que sottrace escribe por COM2— alimenta a la vez la UI y el SIEM.** El daemon del host lo sigue, lo sella con su reloj, lo guarda en SQLite y desde esa única copia lo exporta, lo
+consulta y lo transmite en vivo.
+
+```
+ guest: sottrace ──COM2── QEMU ──> audit-NNNN.ndjson ──tail──> ingesta ──> SQLite (WAL) ─┬─> exportador ──> events-<inst>-<fecha>-NNNN.ndjson (rotado) [+ syslog RFC 5424]
+        (anillos de 1024)        (un archivo por arranque)  (desplazamiento   (sello)    ├─> /api/v1/telemetry/{stats,metrics,events}
+                                                             en la MISMA tx)             └─> /api/v1/telemetry/ws  (se publica DESPUÉS del commit) ──> navegador
+```
+
+### 8.1 Qué hay
+
+| Pieza | Dónde | Qué es |
+|---|---|---|
+| Contrato 1.2 | `tools/sottrace_schema.py`, `include/sotguard/event.h`, `docs/schemas/` | `sot_kind` 31 (`PROC_SPAWN`, OCSF 1007/«Launch») y 32 (`DAVE_PROV`, clase 0/actividad 4 «Provenance»); `unmapped.sotos.boot` obligatorio en la vista del host; `device.os.type_id` sigue como en 1.1. Sigue siendo ejecutable: si el serializador y la tabla discrepan, falla `sottrace_unit`. |
+| Emisores | `src/sottrace/trace.c`, `src/orch/{fork.c,dave_box.c,fault_loop.c}` | `trace_emit_proc_spawn` (fork sintético, fork real y vfork) y `trace_emit_dave_prov`; `dave_box_prov_export` copia el anillo de procedencia de daVE con un cursor y cuenta lo que el anillo ya había desalojado (`plost`). |
+| Seguimiento | `host/sothostd/src/telemetry/tail.rs` | lee `audit-NNNN.ndjson` por trozos; el desplazamiento vive en la base. |
+| Ingesta | `…/telemetry/ingest.rs` | valida la **estructura** de cada línea contra el contrato; una que no lo cumple se descarta **con su razón** y se cuenta (`rejects`), nunca se «arregla». Sella por **empalme de texto**: `{"time":N,<cuerpo del invitado>,"sotos":{…}}` no re-serializa el JSON, así que el cuerpo del invitado llega byte a byte. |
+| Reloj | `ingest.rs` (`ClockFit`) | ajuste del `tsc` del invitado contra el reloj del host: la envolvente convexa inferior de las anclas vivas (la latencia nunca es negativa), robusta a una ancla tardía. `time_source` = `tsc-fit` o `receive`. |
+| Base | `…/telemetry/store.rs` | SQLite en modo WAL. `events(instance,boot,uid)` único (`ON CONFLICT DO NOTHING`; el duplicado se cuenta); `ingest` (desplazamiento), `anchors`, `rejects`, `counters`, `export_state`. |
+| Exportador | `…/telemetry/export.rs` | un cursor por destino (`ndjson`, `syslog`) sobre `seq`; archivo rotado `events-<instancia>-<UTC>-NNNN.ndjson` (`rotate_mib`, `export_keep`); syslog `udp://` · `tcp://` · `unix://`, opcional. |
+| API | `host/sothostd/src/api.rs` | `GET /api/v1/telemetry/stats` · `/metrics` (Prometheus) · `/events?since=&limit=&kind=&personality=&conn=&boot=&uid=&order=` · `/ws` (historia desde `since`, luego en vivo; aviso `lagged` si el navegador se queda atrás). |
+| UI | `host/sothostd/web/telemetry.js` | panel con tres vistas: **Eventos** (en vivo; filtros de personalidad, tipo y conexión; los sondeos del entorno RDTSC/CPUID con su propio color), **Árbol de procesos** (SVG) y **Cadena causal**. Todo texto del invitado entra con `textContent`/`createElementNS` (T1; un test prohíbe `innerHTML` en `app.js` y `telemetry.js`). |
+| Perfil | `host/profiles/lab.toml` `[telemetry]` | `enabled`, `rotate_mib`, `export_keep`, `syslog`, `retain_events`. Exige `serial.audit = "file"`. |
+| Pruebas | `just test-sothostd` (163: 150 + 13), `just test-telemetry`, `tools/sothostd-ui-gate.sh`, `just telemetry-flood` | ver §8.4. |
+
+### 8.2 Decisiones y desvíos del roadmap (dichos)
+
+1. **El roadmap dice «sottrace → canal de control → daemon»; la implementación usa COM2, no el canal de control (COM4).** Es lo que ya decidía §4.1 (razones 1–4): COM2 es un contrato NDJSON de solo salida con
+   consumidores existentes, un canal de control saturado no puede quedarse sin poder pararse, y «control no es telemetría». El canal de control sigue siendo de solo lectura y de una petición en vuelo
+   (§7); empujarle un flujo habría roto las dos cosas. La única consecuencia visible es el nombre: la «ruta» del evento al daemon es COM2 → archivo, no COM4.
+2. **El anillo con descarte contado ya existía** (1024 entradas por celda, aviso *Events Lost* con `lost` y `ring`, `sottrace_ring_integrity`). Lo nuevo en la Fase 3 es que ese aviso llega al host y se cuenta:
+   `sotos_guest_lost_events`.
+3. **El grafo de procedencia es propio (SVG), no se reutilizó Graph Hunter.** El roadmap decía «reutilizando Graph Hunter si el frontend lo permite»; no lo intenté, y por tanto no sé si lo permitía. Lo que hay
+   es un árbol de **encarnaciones** de proceso: el pid es `ranura + 1` y se reutiliza, así que un nodo por pid fusionaba procesos distintos (el árbol no crecía en una escalera de forks por SSH hasta que se modeló así).
+4. **Un archivo de auditoría por arranque** (`audit-0001.ndjson`, …), no uno que se trunca. Así el desplazamiento persistido nunca apunta a otro contenido.
+5. **`seq` es por instancia, a través de los arranques.** Un duplicado `(instance, boot, uid)` se descarta y se cuenta, pero **gasta un `seq`**: un hueco en `seq` puede significar «pérdida» o «duplicado descartado», y el segundo se distingue por `sotos_duplicate_events`.
+
+### 8.3 Cómo se hacen cumplir las reglas
+
+- **R5, el reloj del host es la verdad.** Cada evento trae `received_ms` (cuándo lo vio el host) y `time` (cuándo pasó, estimado con las anclas); el `unmapped.tsc` del invitado se conserva **aparte**, como dato.
+  Las anclas solo cuentan si el trozo llegó en vivo: al ponerse al día con un archivo viejo, `received_ms` es la hora de la lectura y no la del suceso, y no se usa para ajustar.
+- **Ni pérdida ni repetición en la ingesta.** El desplazamiento del archivo se confirma en la **misma transacción** que los eventos que produjo: matar al daemon a mitad de un trozo no pierde ni duplica nada.
+- **R6, nada se pierde en silencio.** Tres sitios, tres contadores: el invitado (`sotos_guest_lost_events`), el canal (`sotos_rejected_lines`, con la razón de cada una) y el host (`sotos_duplicate_events`, `sotos_ingest_lag_bytes`).
+- **La UI ve lo que ya está guardado.** Se publica después del commit, así que un evento en el navegador siempre está en la base y, a su tiempo, en el archivo exportado, con el mismo `seq` y el mismo `metadata.uid`.
+- **Exportación al menos una vez.** Si el daemon muere entre escribir y mover el cursor, esa tanda sale dos veces con el mismo `(instance, seq)`; quien consuma debe deduplicar por esa clave. Los archivos la llevan por eso.
+
+### 8.4 Lo que se midió
+
+Contra la VM real (KVM), no contra un guest de mentira.
+
+**`tools/telemetry-gate.sh` (27 comprobaciones, todas en verde).** Con el daemon muerto y readoptado a mitad del flujo:
+- 602 eventos; `seq` consecutivo 1..602 en la base, sin un hueco ni un repetido; **0 líneas rechazadas, 0 perdidos en el invitado, 0 duplicados**.
+- **El criterio de salida, literalmente:** el WebSocket (los dos daemons juntos), la base, el archivo NDJSON exportado y syslog UDP entregaron **exactamente los mismos eventos**, y el texto de un evento es **idéntico byte a byte** en el
+  WebSocket y en el archivo (mismo `metadata.uid`, mismo `seq`).
+- Todas las líneas exportadas cumplen el esquema JSON (vista del host) y entre ellas hay anclas, sondeos del entorno, procesos y procedencia de daVE (`plost` = 0).
+- Retraso del evento hasta el navegador (con la hora estimada por el TSC): **p50 307 ms, p95 821 ms** (n = 504). El ajuste del reloj queda listo con 7 anclas; `time` nunca es posterior a la recepción (+500 ms de tolerancia).
+
+**`tools/sothostd-ui-gate.sh` (46 comprobaciones, 32 antes de esta fase), en Chrome headless:** el panel se ve; tras un reinicio y el login del operador, un PE de daVE (`cpuevade.exe`) produce la fila del sondeo y filas de procedencia;
+**un phantom/fork-bomb hace crecer el árbol en vivo** (también una escalera de forks por una sesión SSH real, paso a paso); la cadena causal se dibuja; el filtro de personalidad funciona; y **el mismo evento aparece en la página y en el archivo
+NDJSON con idéntico `seq` y `metadata.uid`.**
+
+**Carga e inundación (`just telemetry-flood`, ~6 min; no entra en la línea de base).** Primero se calibra cuántos eventos *exportables* produce una iteración (pendiente entre dos corridas chicas) y luego se exige que `guardado + perdido avisado = pendiente × iteraciones`.
+(Una primera versión usaba `trace_emitted` de mgmtd como verdad y falló: ese contador incluye `SYSCALL_ENTER/EXIT`, que el drenaje en vivo **descarta a propósito**. El error era del experimento, no del canal.)
+
+| Carga | Iteraciones | Esperado | Guardado | Perdido avisado | Rechazadas | Ritmo | Costo para el atacante |
+|---|---|---|---|---|---|---|---|
+| `cat /etc/shadow` (un `exec` por vuelta, 7 eventos) | 3 × 400 | 8 430 | **8 430** | 0 | 0 | 102 ev/s | ×0,98 |
+| `: < /etc/shadow` (1 evento) | 3 × 5 000 | 15 030 | **15 030** | 0 | 0 | 222 ev/s | ×1,00 |
+| ídem, **4 sesiones SSH en paralelo** | 3 × 4 × 3 000 | 36 120 | **36 120** | 0 | 0 | 229 ev/s | **×0,99** (53,0 s apagado · 52,5 s encendido) |
+
+Al terminar la carga quedaban **0** eventos en el tubo. El archivo exportado de la última corrida (72 946 eventos incluida la calibración) pesó 47 MB, unos 650 B por evento.
+
+### 8.5 Límites, dichos
+
+- **No se alcanzó el techo de COM2.** Las cuatro sesiones tardan cuatro veces más cada una (el ritmo total no sube de ~229 iteraciones/s), y es igual con el drenaje **apagado**: el límite es que el invitado atiende las syscalls de todas las sesiones en un solo hilo
+  (y el señuelo admite como máximo `BYTEPIPE_SHELL_SLOTS = 4` shells SSH). Lo que se puede afirmar es «≥ 229 eventos/s sin pérdida», no cuál es el techo.
+- **El camino de pérdida del invitado no se provocó nunca en un arranque real.** Está cubierto en sus dos extremos por pruebas unitarias (`sottrace_unit`: el anillo se desborda y emite el aviso JSON; el módulo `ingest`: el aviso se cuenta y se expone), pero que
+  el aviso viaje de punta a punta con pérdida *real* no se vio, porque nada que un atacante pueda hacer desde el shell supera al drenaje. No agregué un gancho de inyección al invitado solo para esto.
+- **El costo medido (×0,99) no resuelve diferencias de ~3 %.** Son tres repeticiones por variante, dentro de un mismo arranque y no alternadas entre arranques como en §7.3 (donde entre dos arranques iguales la carga varía 3–4 %). Solo la persona Linux por el SSH; **las cajas NT no se midieron**.
+  Y el drenaje exporta solo eventos forenses: las syscalls nunca salen.
+- **Silencio ≠ calma.** Si el operador ejecuta `sottrace off`, el drenaje se detiene y el host no ve nada, ni anclas. Desde el host eso solo se distingue de una VM tranquila por la **ausencia de anclas**; no hay hoy una métrica «segundos desde la última ancla».
+- **El fork sintético («phantom», `FPROC_SYNTH_FORK`, sin TCB) no se observó en un arranque real.** La sesión SSH hace forks reales (excepción `canary_shell_real_fork`), así que ese camino solo lo alcanza una caja de nivel 2 que no sea SSH. El emisor y el serializador están
+  cubiertos por pruebas unitarias; el árbol crece en vivo en la UI con forks reales y con el fork-bomb, no con el sintético.
+- **Exportación al menos una vez**; syslog por UDP es con pérdida por naturaleza (el gate lo midió sin pérdida en loopback, y eso es todo lo que prueba); la base **no se acota** salvo que se fije `retain_events`; los duplicados gastan un `seq` (§8.2.5).
+- **La procedencia de daVE sale por trozos:** `dave_box_prov_export` copia hasta 8 eventos por falta y vacía el resto al reciclar la caja. Lo que el anillo de 512 desaloja antes se cuenta en `plost`, no se recupera.
+- **Sigue sin implementar:** `OVERLAY`/`ANOMALY`/`TRACE`/`WAL` de mgmtd (→ `BADOP`), T5 para las cajas NT y un `mgmtd` que muere en silencio, como en §7.4.

@@ -17,6 +17,8 @@ Sin Chrome sale SKIP (exit 0).  Usage:
 import argparse, base64, importlib.util, json, os, re, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import sys as _sys
+_sys.path.insert(0, HERE)
 spec = importlib.util.spec_from_file_location("sg", os.path.join(HERE, "sothostd-gate.py"))
 sg = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sg)
@@ -85,6 +87,11 @@ class CDP:
         d = self.call("Page.captureScreenshot", format="png")["data"]
         open(path, "wb").write(base64.b64decode(d))
 
+    def press_enter(self):
+        self.js("document.querySelector('.xterm-helper-textarea').focus()")
+        self.call("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", windowsVirtualKeyCode=13, text="\r", unmodifiedText="\r")
+        self.call("Input.dispatchKeyEvent", type="keyUp", key="Enter", code="Enter", windowsVirtualKeyCode=13)
+
     def type_text(self, text):
         self.js("document.querySelector('.xterm-helper-textarea').focus()")
         for ch in text:
@@ -120,7 +127,11 @@ def main():
     state = f"/tmp/shd-ui-gate-{os.getpid()}"
     os.makedirs(state, exist_ok=True)
     prof = f"{state}.toml"
-    open(prof, "w").write(open(a.profile).read().replace("input = false", "input = true")
+    import socket as _sk
+    with _sk.socket() as _s:
+        _s.bind(("127.0.0.1", 0))
+        ssh_port = _s.getsockname()[1]
+    open(prof, "w").write(open(a.profile).read().replace("input = false", "input = true").replace("host_port = 18022", f"host_port = {ssh_port}")
                           .replace("../../build/images", os.path.join(repo, "build/images")))
     if a.shots:
         os.makedirs(a.shots, exist_ok=True)
@@ -258,6 +269,75 @@ def main():
         check("Matar (confirmado): «stopped»", wait_for(lambda: c.js("document.getElementById('state').textContent") == "stopped", 20))
         check("con la VM detenida solo se ofrece Iniciar",
               c.js("!document.querySelector('[data-op=start]').disabled && document.querySelector('[data-op=kill]').disabled"))
+
+        # ── telemetria en la pagina (Fase 3): el stream, el color del sondeo, el arbol que CRECE y el mismo id que el archivo ──
+        check("el panel de telemetria existe y esta visible (el perfil la habilita)", wait_for(lambda: c.js("!document.getElementById('tel-panel').hidden"), 20))
+        c.js("document.querySelector('[data-op=start]').click()")
+        check("Iniciar de nuevo: «running»", wait_for(lambda: c.js("document.getElementById('state').textContent") == "running", 60))
+        check("llega el login del operador", wait_for(lambda: "Contrasena" in (rows() or ""), 240))
+        time.sleep(2)
+        c.type_text(os.environ.get("SOTOS_OP_PW", "sotdeception")); c.press_enter(); time.sleep(4)
+        for _ in range(6):
+            c.press_enter(); time.sleep(2)
+        check("la tabla de eventos de la pagina se llena con eventos del guest (hora del host, personalidad, tipo, id)",
+              wait_for(lambda: c.js("document.querySelectorAll('#tel-rows tr td.mono').length") >= 10, 60))
+        c.type_text("dave cpuevade.exe"); c.press_enter()
+        check("el sondeo del entorno aparece con su PROPIO color (fila k-probe) y como personalidad Windows (W)",
+              wait_for(lambda: c.js("!!document.querySelector('#tel-rows tr.k-probe td.p-W')"), 90))
+        check("y la procedencia de daVE (DAVE_PROV) llega al mismo flujo",
+              wait_for(lambda: c.js("[...document.querySelectorAll('#tel-rows tr.k-prov')].length") >= 1, 30))
+        c.js("document.querySelector('#tel-tabs [data-view=tree]').click()")
+        n0 = c.js("document.querySelectorAll('#tel-tree g.node').length") or 0
+        c.type_text("fork-bomb"); c.press_enter()
+        samples = []
+        for _ in range(40):
+            samples.append(c.js("document.querySelectorAll('#tel-tree g.node').length") or 0)
+            time.sleep(0.4)
+        check("el arbol de procesos crece en la pagina al correr un fork-bomb (sin recargar): nunca decrece y termina mas grande",
+              samples == sorted(samples) and samples[-1] >= n0 + 3, (n0, samples[:3], "...", samples[-3:]))
+        # PASO A PASO: un atacante por el SSH señuelo bifurca de a uno, con pausas; la pagina tiene que mostrar la escalera, no un salto
+        from honey_ssh import HoneySession
+        hs = HoneySession(ssh_port)
+        if check("sesion de atacante abierta por SSH (para ver crecer el arbol de a un proceso)", hs.open()):
+            base = c.js("document.querySelectorAll('#tel-tree g.node').length") or 0
+            stair = []
+            for k in range(6):
+                hs.p.stdin.write(b"( ( true ) )\r"); hs.p.stdin.flush()      # dos forks: un subshell dentro de otro
+                t_end = time.time() + 1.6
+                while time.time() < t_end:
+                    stair.append(c.js("document.querySelectorAll('#tel-tree g.node').length") or 0)
+                    time.sleep(0.2)
+            distintos = sorted(set(stair))
+            check("y crece PASO A PASO mientras el atacante bifurca: la pagina muestra una escalera de al menos 4 tamaños distintos, siempre creciendo",
+                  len(distintos) >= 4 and stair == sorted(stair) and stair[-1] >= base + 4, (base, distintos[:10]))
+            hs.close()
+        check("hay aristas de parentesco entre los procesos nacidos", c.js("document.querySelectorAll('#tel-tree path.edge').length") >= 2)
+        c.js("document.querySelector('#tel-tabs [data-view=chain]').click()")
+        check("la cadena causal dibuja eventos por conexion", wait_for(lambda: c.js("document.querySelectorAll('#tel-chain circle.dot').length") >= 10, 15))
+        c.js("document.querySelector('#tel-tabs [data-view=events]').click()")
+        c.js("document.getElementById('tel-os').value = 'W'; document.getElementById('tel-os').dispatchEvent(new Event('change'))")
+        time.sleep(1.0)
+        only_w = c.js("[...document.querySelectorAll('#tel-rows tr td.pers')].every(td => td.textContent === 'W') && document.querySelectorAll('#tel-rows tr td.pers').length > 0")
+        check("el filtro por personalidad (Windows) deja SOLO eventos de daVE", only_w)
+        c.js("document.getElementById('tel-os').value = ''; document.getElementById('tel-os').dispatchEvent(new Event('change'))")
+        # EL CRITERIO DE SALIDA: el mismo evento, en la pagina y en el archivo NDJSON, con identico id
+        time.sleep(4)
+        ui = c.js("[...document.querySelectorAll('#tel-rows tr')].slice(0, 12).map(tr => [tr.children[0].textContent, tr.children[6].textContent])") or []
+        ex_dir = os.path.join(state, "lab-01", "export")
+        ex = {}
+        for f in sorted(os.listdir(ex_dir)) if os.path.isdir(ex_dir) else []:
+            for line in open(os.path.join(ex_dir, f), encoding="utf-8"):
+                if line.strip():
+                    o = json.loads(line)
+                    ex[o["unmapped"]["sotos"]["seq"]] = o["metadata"]["uid"]
+        pares = [(int(seq), uid) for seq, uid in ui if seq.isdigit()]
+        coinciden = [p for p in pares if ex.get(p[0]) is not None and "#" + str(ex[p[0]]) == p[1]]
+        check("EL MISMO EVENTO en la pagina y en el archivo NDJSON, con IDENTICO id (seq y metadata.uid)",
+              len(pares) >= 5 and len(coinciden) == len(pares), (pares[:4], [(p[0], ex.get(p[0])) for p in pares[:4]]))
+        check("la UI y el archivo no se pisan: los textos del invitado se ven como texto (ninguna celda del flujo tiene elementos hijos)",
+              c.js("[...document.querySelectorAll('#tel-rows td')].every(td => td.children.length === 0)"))
+        if a.shots:
+            c.shot(os.path.join(a.shots, "4-telemetria.png"))
 
         # ── la pagina no rompio nada ──
         c.drain()

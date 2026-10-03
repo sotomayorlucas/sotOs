@@ -1612,6 +1612,14 @@ test-mgmt:
 test-mgmt-invisibility:
     tools/mgmt-invisibility-gate.sh
 
+# Fase 3 · la telemetria en vivo contra la VM real: base, archivos NDJSON, syslog y WebSocket son el MISMO flujo, aun matando al daemon.
+test-telemetry:
+    tools/telemetry-gate.sh
+
+# Fase 3 · EXPERIMENTO (~6 min, no entra en la linea de base): ritmo sostenido del canal de auditoria, costo para el atacante y cierre de la cuenta.
+telemetry-flood *ARGS:
+    tools/telemetry-flood.sh {{ARGS}}
+
 test-sottrace-unit:
     # `-I sotkernel/include` hace falta desde que la migracion le puso <sot/io.h> a trace.c (325f8ab2): ese header
     # vive en sotkernel/include y la receta solo pasaba `-I include`, asi que este test NO COMPILABA -- o sea que el
@@ -1640,7 +1648,7 @@ test-sottrace-unit:
     python3 tools/sottrace_schema.py sync
     python3 tools/sottrace_schema.py selftest
     python3 tools/sottrace_schema.py check /tmp/sottrace_json_sample.ndjson
-    python3 tools/sottrace_schema.py check /tmp/sottrace_json_all.ndjson --require-kinds $(seq -s, 1 30)
+    python3 tools/sottrace_schema.py check /tmp/sottrace_json_all.ndjson --require-kinds $(seq -s, 1 32)
     python3 tools/sottrace_schema.py check /tmp/sottrace_drain_json.txt --strict-stream --require-kinds 0,15
 
 # Hito 1 · typing-cadence aggregator + the host classifier that runs on it.

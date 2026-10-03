@@ -47,7 +47,7 @@ async fn main() -> Result<()> {
             let p = Profile::load(&PathBuf::from(flag(&args, "--profile").context("falta --profile")?))?;
             let paths = InstancePaths::new(&state_dir(&args), &p.vm.name);
             p.check_socket_paths(&paths)?;
-            println!("{} {}", p.qemu_bin(), p.qemu_args(&paths)?.join(" "));
+            println!("{} {}", p.qemu_bin(), p.qemu_args(&paths, 1)?.join(" "));
             Ok(())
         }
         Some("audit-verify") => {
@@ -79,6 +79,9 @@ async fn serve(args: &[String]) -> Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))?);
     let vm = Vm::new(profile, &sd, audit.clone()).map_err(|e| anyhow::anyhow!("{e}"))?;
     let _ = audit.append("local", "daemon.start", serde_json::json!({"listen": listen.to_string(), "vm": vm.profile.vm.name}), true, "");
+    if let Some(t) = &vm.telemetry {
+        t.ensure_exporter();          // lo ya guardado sigue saliendo aunque la VM este apagada
+    }
     let adopted = vm.adopt().await;
 
     let app = App::new(vm.clone(), listen, csrf_token()?);

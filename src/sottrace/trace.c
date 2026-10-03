@@ -345,6 +345,39 @@ void trace_emit_env_probe(int slot, uint32_t synthetic_pid, uint32_t rdtsc,
     ring_publish(ring_of(slot), &ev);
 }
 
+void trace_emit_proc_spawn(int slot, uint32_t parent_pid, uint32_t child_pid, int synth) {
+    sotguard_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.pid = parent_pid;
+    ev.type = SG_EV_PROC_SPAWN;
+    ev.timestamp = sottrace_rdtsc();
+    ev.detail.spawn.child_pid = child_pid;
+    ev.detail.spawn.synth = synth ? 1u : 0u;
+    ring_publish(ring_of(slot), &ev);
+}
+
+void trace_emit_dave_prov(int slot, uint32_t synthetic_pid, uint64_t dseq, uint32_t nt_id, uint32_t pred, uint32_t objkind,
+                          uint32_t status, uint64_t object, uint64_t capset, uint64_t extra, uint32_t npid, uint32_t tid, uint64_t plost) {
+    sotguard_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.pid = synthetic_pid;
+    ev.type = SG_EV_DAVE_PROV;
+    ev.timestamp = sottrace_rdtsc();
+    ev.detail.dprov.dseq = dseq;
+    ev.detail.dprov.nt_id = (uint16_t)nt_id;
+    ev.detail.dprov.pred = (uint8_t)pred;
+    ev.detail.dprov.objkind = (uint8_t)objkind;
+    ev.detail.dprov.status = status;
+    ev.detail.dprov.object = object;
+    ev.detail.dprov.capset = capset;
+    ev.detail.dprov.extra = extra;
+    ev.detail.dprov.npid = npid;
+    ev.detail.dprov.tid = tid;
+    ev.detail.dprov.plost = plost;
+    ev.os = SOTGUARD_OS_WINDOWS;          /* la procedencia de daVE es, por definicion, de una personalidad Windows (la celda tambien lo sella) */
+    ring_publish(ring_of(slot), &ev);
+}
+
 void trace_emit_lifecycle_state(int slot, uint32_t synthetic_pid,
                                 uint32_t old_state, uint32_t new_state) {
     sotguard_event_t ev;
@@ -566,6 +599,16 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
             snprintf(buf, n, "[sottrace] tsc=%llu pid=%u TIER  %u->%u",
                 (unsigned long long)e->timestamp, e->pid,
                 e->detail.tier.old_tier, e->detail.tier.new_tier);
+            break;
+        case SG_EV_PROC_SPAWN:
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u SPAWN child=%u%s",
+                (unsigned long long)e->timestamp, e->pid, e->detail.spawn.child_pid,
+                e->detail.spawn.synth ? " (fantasma)" : "");
+            break;
+        case SG_EV_DAVE_PROV:
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u PROV  nt=%u pred=%u obj=%llx",
+                (unsigned long long)e->timestamp, e->pid, e->detail.dprov.nt_id, e->detail.dprov.pred,
+                (unsigned long long)e->detail.dprov.object);
             break;
         case SG_EV_ENV_PROBE:
             snprintf(buf, n, "[sottrace] tsc=%llu pid=%u PROBE rdtsc=%u cpuid=%u",
@@ -850,6 +893,14 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
              * que haga una carga de trabajo normal.  Severidad alta siempre -- el valor de la senal no esta en
              * CUANTAS veces pregunto sino en QUE pregunto. */
             cls = 2004; cname = "Detection Finding"; act = 1; aname = "Create"; sev = 4; break;
+        case SG_EV_PROC_SPAWN:
+            /* Process Activity / Launch: el estandar de OCSF para «un proceso lanzo otro».  El hijo va en `process.pid`, el padre en `actor.process.pid`. */
+            cls = 1007; cname = "Process Activity"; act = 1; aname = "Launch"; sev = 1; break;
+        case SG_EV_DAVE_PROV:
+            /* OCSF no tiene una clase para «un sujeto actuo sobre un objeto» a este nivel; forzarla en Process Activity o File System Activity
+             * describiria mal acciones sobre handles, mapas de memoria y STOs.  Base Event es el hogar honesto (como INPUT_CADENCE): el sobre sigue valido
+             * y los campos de procedencia van en `unmapped`, donde OCSF pone los del fabricante. */
+            cls = 0; cname = "Base Event"; act = 4; aname = "Provenance"; sev = 1; break;
         case SG_EV_INPUT_CADENCE:
             /* OCSF has no class for "the shape of how a line was typed", and
              * forcing it into Network Activity would misdescribe it.  Base Event
@@ -927,6 +978,9 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
                   ",\"finding_info\":{\"title\":\"fork bomb quarantined\","
                   "\"types\":[\"resource-abuse\"]}");
             break;
+        case SG_EV_PROC_SPAWN:
+            j_add(buf, n, &off, ",\"process\":{\"pid\":%u}", e->detail.spawn.child_pid);
+            break;
         case SG_EV_ENV_PROBE:
             /* Las dos cuentas van en el cuerpo del hallazgo y tambien crudas en `unmapped`: el titulo es para que
              * un analista lo lea de un vistazo, los numeros son para que una regla los compare. */
@@ -999,6 +1053,16 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
         j_str(buf, n, &off, e->detail.fs.path, sizeof(e->detail.fs.path));
         j_add(buf, n, &off, "\",\"landed\":%s", e->detail.fs.bytes ? "true" : "false");
     }
+    if (e->type == SG_EV_PROC_SPAWN)
+        j_add(buf, n, &off, ",\"synth\":%s", e->detail.spawn.synth ? "true" : "false");
+    if (e->type == SG_EV_DAVE_PROV)
+        /* Sujeto-predicado-objeto de daVE, crudo.  `object` es un handle, un id de STO, el hash de un camino (el texto no entra) o una direccion segun
+         * `objk`; `capset` es el id (ranura+generacion) del conjunto de capabilities, no su contenido. */
+        j_add(buf, n, &off, ",\"dseq\":%llu,\"nt\":%u,\"pred\":%u,\"objk\":%u,\"status\":%u,\"object\":%llu,\"capset\":%llu,\"extra\":%llu,\"npid\":%u,\"tid\":%u,\"plost\":%llu",
+              (unsigned long long)e->detail.dprov.dseq, (unsigned)e->detail.dprov.nt_id, (unsigned)e->detail.dprov.pred,
+              (unsigned)e->detail.dprov.objkind, e->detail.dprov.status, (unsigned long long)e->detail.dprov.object,
+              (unsigned long long)e->detail.dprov.capset, (unsigned long long)e->detail.dprov.extra, e->detail.dprov.npid,
+              e->detail.dprov.tid, (unsigned long long)e->detail.dprov.plost);
     if (e->type == SG_EV_ENV_PROBE)
         /* Crudas, ademas del titulo del hallazgo · una regla compara numeros, no texto. */
         j_add(buf, n, &off, ",\"probe_rdtsc\":%u,\"probe_cpuid\":%u",
@@ -1144,6 +1208,12 @@ void sottrace_drain_to_serial(void) {
              * (it would swamp the serial and stall the boot demo). `sottrace
              * recent` still shows ENTER/EXIT from the snapshot path. */
             if (e->type == SG_EV_SYSCALL_ENTER || e->type == SG_EV_SYSCALL_EXIT) {
+                (*tail)++;
+                continue;
+            }
+            /* La procedencia de daVE sale en el flujo JSON (Fase 3), no en el texto: es una por llamada NT y el texto va a la consola compartida (COM1), donde
+             * se mezclaba, caracter a caracter, con la salida de un PE.  Sigue en el anillo (`sottrace recent`). */
+            if (e->type == SG_EV_DAVE_PROV && !g_trace_json) {
                 (*tail)++;
                 continue;
             }

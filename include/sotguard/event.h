@@ -68,6 +68,14 @@ typedef enum {
      * las dos y las contestaba en silencio: la pregunta mas delatora que hace un atacante era la unica que no
      * quedaba registrada.  Es senal de operador humano o de agente sofisticado -- nada legitimo pregunta eso. */
     SG_EV_ENV_PROBE             = 30, /* lucas · cuantas veces pregunto por el hipervisor (acumulado del hilo) */
+    /* NACE UN PROCESO · lo que hace CRECER el grafo.  Un fork/vfork de una celda lucAs: el padre es el `pid` del evento, el hijo va en `detail.spawn`.
+     * `synth` distingue el FORK FANTASMA (celda de tier 2: el hijo es una identidad sintetica de procd, no hay TCB) del real.  Sin esto el grafo
+     * de procedencia solo veia archivos y red: un atacante que bifurca no dejaba rastro de la bifurcacion. */
+    SG_EV_PROC_SPAWN            = 31, /* lucas · una celda creo un proceso hijo (real o fantasma) */
+    /* LA PROCEDENCIA DE daVE, hacia el mismo pipe · una accion de una caja NT sobre un objeto (abrir, leer, escribir, crear, mapear, duplicar...), o
+     * «una politica transformo el resultado».  Se exporta lo que un grafo usa -- las acciones, no cada CALL/RETURN de una Nt* -- y se cuenta lo que no
+     * llego a salir.  Es la mitad Windows de la decision de que daVE entra como una personalidad mas (docs/management-plane.md §1.8). */
+    SG_EV_DAVE_PROV             = 32, /* dave · una accion de una caja NT sobre un objeto */
 } sotguard_event_type_t;
 
 /* SG_EV_INPUT_CADENCE flags (detail.cadence.flags). */
@@ -181,6 +189,11 @@ typedef struct {
         /* Acumulado del hilo, no un delta · el consumidor saca la diferencia contra lo que ya vio, y asi un
          * muestreo de a saltos no pierde ninguna pregunta.  8B: no mueve el tamaño de la union. */
         struct { uint32_t rdtsc; uint32_t cpuid; } probe;
+        /* Un hijo nacido · 8B.  `synth` = 1 si es el fork fantasma de una celda de tier 2 (sin TCB). */
+        struct { uint32_t child_pid; uint32_t synth; } spawn;
+        /* Procedencia de daVE (dave_prov_event_t, sin el nivel 2 de caps: viaja el id del conjunto, no su contenido).  `plost` = eventos de ESTA caja que el anillo de daVE sobreescribio antes de exportarse (acumulado): un hueco en `dseq` NO sirve de aviso porque CALL/RETURN no se exportan. */
+        struct { uint64_t dseq; uint64_t object; uint64_t capset; uint64_t extra; uint64_t plost;
+                 uint32_t status; uint32_t tid; uint32_t npid; uint16_t nt_id; uint8_t pred; uint8_t objkind; } dprov;   /* 56B */
         struct { char domain[64]; uint32_t ip_be; } dns;
         struct { uint32_t sysno; int64_t ret; uint64_t rip; uint64_t args[6]; } syscall; /* 72B < fs's 80B */
         struct { uint32_t old_tier; uint32_t new_tier; } tier;                            /* 8B */
