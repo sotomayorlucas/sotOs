@@ -63,6 +63,11 @@ typedef enum {
     SG_EV_LATERAL_PIVOT         = 27, /* sottrace · attacker pivoted to a neighbour (decoy host) */
     SG_EV_PRIVOP_ATTEMPT        = 28, /* lucas · guest reached for the kernel surface (module load, mount, ptrace, bpf, reboot) */
     SG_EV_CRED_CHANGE           = 29, /* lucas · guest changed credentials (the setuid / setgid / setgroups family) */
+    /* El SONDEO DEL ENTORNO · el programa le pregunto al procesador si esta en un hipervisor (RDTSC/RDTSCP para
+     * medir el costo de una trampa, CPUID para el bit 31 de la hoja 1 o la hoja 0x40000000).  El kernel ya atrapaba
+     * las dos y las contestaba en silencio: la pregunta mas delatora que hace un atacante era la unica que no
+     * quedaba registrada.  Es senal de operador humano o de agente sofisticado -- nada legitimo pregunta eso. */
+    SG_EV_ENV_PROBE             = 30, /* lucas · cuantas veces pregunto por el hipervisor (acumulado del hilo) */
 } sotguard_event_type_t;
 
 /* SG_EV_INPUT_CADENCE flags (detail.cadence.flags). */
@@ -148,6 +153,9 @@ typedef struct {
         struct { uint32_t ip_be; uint16_t port_be; uint16_t pad; uint64_t len; } net;
         struct { uint32_t syscall_nr; uint64_t rip; } fault;
         struct { uint32_t rule_kind; uint32_t severity; } graph_curvature;
+        /* Acumulado del hilo, no un delta · el consumidor saca la diferencia contra lo que ya vio, y asi un
+         * muestreo de a saltos no pierde ninguna pregunta.  8B: no mueve el tamaño de la union. */
+        struct { uint32_t rdtsc; uint32_t cpuid; } probe;
         struct { char domain[64]; uint32_t ip_be; } dns;
         struct { uint32_t sysno; int64_t ret; uint64_t rip; uint64_t args[6]; } syscall; /* 72B < fs's 80B */
         struct { uint32_t old_tier; uint32_t new_tier; } tier;                            /* 8B */

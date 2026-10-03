@@ -1585,7 +1585,11 @@ test-ssh-kex-unit:
 
 # Pillar 3 · host unit test for the sottrace ring + the v2.8 deception-monitor formatter.
 test-sottrace-unit:
-    cc -I include src/sottrace/trace.c src/test/sottrace_unit/sottrace_unit.c -o /tmp/sottrace_unit
+    # `-I sotkernel/include` hace falta desde que la migracion le puso <sot/io.h> a trace.c (325f8ab2): ese header
+    # vive en sotkernel/include y la receta solo pasaba `-I include`, asi que este test NO COMPILABA -- o sea que el
+    # unico L0 del formateador NDJSON estuvo apagado todo ese tiempo y nadie lo noto porque falla al compilar, no al
+    # comprobar.  Si vuelve a romperse, el error es «sot/io.h: No such file or directory».
+    cc -I include -I sotkernel/include src/sottrace/trace.c src/test/sottrace_unit/sottrace_unit.c -o /tmp/sottrace_unit
     /tmp/sottrace_unit
     # Hito 1 · the structured export is validated by a real JSON parser, not by
     # string matching: every sample line must round-trip and carry its OCSF keys.

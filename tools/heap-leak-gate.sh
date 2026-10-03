@@ -88,22 +88,22 @@ boot() {   # boot <n> · arranca, espera LISTEN, apaga LIMPIO
     # mide -- y de hecho la primera versión de este gate midió eso: los tres
     # arranques leyeron used=0 y el gate dio PASS sin haber medido nada.
     #
-    # Va un '\n' de despertar primero. Se manda YA, sin esperar: queda en el
-    # buffer del serial y despierta el bucle de idle-poweroff cuando corresponde,
-    # en vez de depender de acertarle a la ventana de ~5 s del countdown.
+    # HAY QUE PASAR EL LOGIN DEL OPERADOR. Después del bucle de idle corre
+    # sotshell_deception_startup: primero la contraseña, después el asistente
+    # (checklist → familia → persona → confirmar), que se recorre con Enter. Sin
+    # eso 'poweroff' entra como intento de contraseña, no hay apagado limpio y el
+    # gate mide un corte -- justo la variación que dice no medir. Misma receta que
+    # tools/dataset-capture.sh.
     #
-    # El primer carácter YA NO SE CONSUME: el bucle de idle devuelve al canal el
-    # byte con que detecta actividad (sotshell_console_ungetchar), así que este
-    # '\n' llega entero. El comentario viejo decía que mandar 'poweroff\n' de una
-    # dejaba 'oweroff' como comando, y eso describe un sotshell ANTERIOR al login
-    # del operador.
-    #
-    # PENDIENTE, no medido acá: hoy después del idle corre
-    # sotshell_deception_startup, o sea el login. Este '\n' entra como envío vacío
-    # y 'poweroff' como intento de contraseña, así que el apagado limpio que este
-    # gate quiere NO se consigue sin tipear la contraseña del operador. Era igual
-    # antes del arreglo (por otro camino), por eso no lo cambio sin medirlo.
-    printf '\n' >&3
+    # El primer byte ya no se pierde: el bucle de idle devuelve al canal el byte
+    # con que detecta actividad (sotshell_console_ungetchar), así que la
+    # contraseña llega entera y sirve además de despertador. El comentario viejo
+    # mandaba un '\n' de sacrificio y decía que 'poweroff\n' directo dejaba
+    # 'oweroff' como comando: las dos cosas describen un sotshell anterior.
+    printf '%s\r' "${SOTOS_OP_PW:-sotdeception}" >&3
+    sleep 3
+    local e
+    for e in 1 2 3 4 5 6; do printf '\r' >&3; sleep 2; done
     local j
     for j in $(seq 1 240); do
         LC_ALL=C grep -qa 'operator console' "$slog" 2>/dev/null && break

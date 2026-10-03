@@ -59,6 +59,10 @@ KNOCK=$!
   printf 'cat /root/.aws/credentials\r'; sleep 4
   printf 'sotinfo\r';              sleep 3
   printf 'dns\r';                  sleep 4
+  # SONDEO DEL ENTORNO · sandbox_tells.bin le pregunta al procesador si hay hipervisor (CPUID, hojas 1 y
+  # 0x80000002..4).  El kernel lo cuenta por hilo, orch lo muestrea y sale como hallazgo OCSF 2004: es la cadena
+  # entera, de la instruccion del invitado al NDJSON.
+  printf 'sandbox-tells\r';         sleep 12
   sleep 20                                      # let the SSH knocks land
 ) | timeout "$TIMEOUT" qemu-system-x86_64 \
     -m 4096 -display none -serial stdio -serial "file:$COM2LOG" \
@@ -123,6 +127,7 @@ if [ "$n" -ge 1 ]; then
 import json, sys
 ok = bad = 0
 kinds = set()
+probes = []
 for line in open(sys.argv[1], errors="replace"):
     line = line.strip()
     if not line:
@@ -142,8 +147,25 @@ for line in open(sys.argv[1], errors="replace"):
         print("FAIL · guest wrote an OCSF `time` (wall-clock must stay host-side)"); bad += 1
     if "tsc" not in o.get("unmapped", {}):
         print("FAIL · missing unmapped.tsc"); bad += 1
+    if o.get("unmapped", {}).get("sot_kind") == 30:        # SG_EV_ENV_PROBE
+        probes.append(o)
 print(f"{'PASS' if ok and not bad else 'FAIL'} · {ok} lines parsed by json.loads, {bad} malformed")
 print(f"INFO · OCSF classes seen: {sorted(k for k in kinds if k)}")
+# EL SONDEO DEL ENTORNO · la pregunta mas delatora que hace un atacante tiene que dejar un hallazgo.  Se exige la
+# forma completa: clase 2004, severidad alta, el tipo propio y las dos cuentas crudas en `unmapped`.
+if not probes:
+    print("FAIL · ningun evento de sondeo del entorno (sot_kind 30) y el invitado corrio CPUID"); bad += 1
+else:
+    p0 = probes[0]
+    shape = (p0.get("class_uid") == 2004
+             and p0.get("severity_id") == 4
+             and "sandbox-evasion" in p0.get("finding_info", {}).get("types", [])
+             and p0["unmapped"].get("probe_cpuid", 0) > 0)
+    if shape:
+        print(f"PASS · {len(probes)} hallazgo(s) de sondeo del entorno · "
+              f"cpuid={p0['unmapped']['probe_cpuid']} rdtsc={p0['unmapped'].get('probe_rdtsc')}")
+    else:
+        print(f"FAIL · el evento de sondeo no tiene la forma esperada: {json.dumps(p0)[:200]}"); bad += 1
 sys.exit(0 if ok and not bad else 1)
 PY
     [ $? -eq 0 ] || fail=1

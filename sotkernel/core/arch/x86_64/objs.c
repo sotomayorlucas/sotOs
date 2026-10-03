@@ -1300,6 +1300,28 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		r = 0;
 		break;
 	}
+	case SOT_OBJ_TCB_PROBES: {
+		/* SOLO LECTURA · cuantas veces el hilo pregunto por el hipervisor (RDTSC/RDTSCP y CPUID) y el kernel se lo
+		 * emulo.  No se limpian: son acumulativos, asi que quien muestrea de a saltos saca el delta contra su
+		 * lectura anterior y no pierde ninguna pregunta.
+		 *
+		 * Un TCB SIN HILO VIVO da error, no cero: «no hay a quien preguntarle» no es «no pregunto nada», y
+		 * contestar cero los confunde -- un hilo que sondeo y despues salio se leeria como uno que nunca sondeo,
+		 * que es exactamente la lectura que no se puede dar.  Quien quiera las cuentas de un hilo tiene que
+		 * leerlas MIENTRAS vive.  Lectura de permiso 2 (la misma que SUSPEND): quien controla el hilo puede mirar
+		 * lo que hizo. */
+		struct tcbobj *tb;
+		struct tcb *t;
+
+		s = slot_at(cur, a1);
+		if ((tb = slot_payload(s, T_TCB, 2)) == NULL)
+			break;
+		t = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
+		if (t == NULL)
+			break;				/* queda -SOT_EINVAL: no hay hilo, no hay cuentas */
+		r = (int64_t)(((uint64_t)t->probe_cpuid << 32) | (uint64_t)t->probe_rdtsc);
+		break;
+	}
 	case SOT_OBJ_FRAME_ADDR: {
 		struct kobj *o;
 

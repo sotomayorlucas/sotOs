@@ -170,14 +170,15 @@ if [ -z "$WBIG" ]; then
 echo "  JOURNALÓ  · $WBIG"
 
 echo "[blob-trunc] apagado limpio (checkpoint+flush)…"
-# Un '\n' para DESPERTAR el bucle de idle-poweroff. El primer carácter YA NO SE
-# CONSUME: el bucle devuelve al canal el byte con que detecta actividad
-# (sotshell_console_ungetchar). Lo que decía antes -- que 'poweroff\n' directo
-# dejaba 'oweroff' como comando -- describe un sotshell ANTERIOR al login del
-# operador. Mismo pendiente que anota tools/heap-leak-gate.sh: con el login en
-# el camino, 'poweroff' entra como intento de contraseña y el apagado limpio
-# necesita la del operador.
-printf '\n' >&3
+# HAY QUE PASAR EL LOGIN DEL OPERADOR para llegar a la consola: contraseña y
+# después el asistente de engaño, que se recorre con Enter. Sin eso 'poweroff'
+# entra como intento de contraseña y no hay checkpoint+flush, o sea que este gate
+# mediría un corte y no el journal. Misma receta que tools/dataset-capture.sh.
+# El primer byte ya no se pierde (sotshell_console_ungetchar), así que la
+# contraseña llega entera y sirve de despertador del bucle de idle.
+printf '%s\r' "${SOTOS_OP_PW:-sotdeception}" >&3
+sleep 3
+for _ in 1 2 3 4 5 6; do printf '\r' >&3; sleep 2; done
 waitfor 'operator console' "$OUT/boot1.log" 240 || true
 printf 'poweroff\n' >&3
 if waitfor 'POWEROFF · WAL checkpoint' "$OUT/boot1.log" 90; then

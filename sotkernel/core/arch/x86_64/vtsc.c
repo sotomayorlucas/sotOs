@@ -122,6 +122,12 @@ vtsc_emulate(struct trapframe *tf)
 	} else {
 		return 0;
 	}
+#ifndef MUT_NO_PROBE_COUNT
+	/* Se cuenta la PREGUNTA, ya confirmada como RDTSC/RDTSCP y antes de contestarla · solo llega aca un hilo con
+	 * reloj virtual (`vtsc_active`), y por eso el conteo de RDTSC es de las cajas NT nada mas: ver sched.h. */
+	if (sched_current != NULL)
+		sched_current->probe_rdtsc++;
+#endif
 	v = vtsc_enter(t1, K_RDTSC);
 	tf->rax = (uint32_t)v;
 	tf->rdx = v >> 32;

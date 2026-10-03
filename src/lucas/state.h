@@ -564,6 +564,11 @@ typedef struct lucas_state {
 
     /* Client-specific caps and address space (owned by lucas). */
     sot_cap_t   client_tcb;
+    /* SONDEO DEL ENTORNO · lo ultimo que se le leyo al hilo por SOT_OBJ_TCB_PROBES.  Los contadores del kernel son
+     * ACUMULATIVOS, asi que esto es lo ya reportado y la diferencia es lo nuevo: muestrear de a saltos no pierde
+     * ninguna pregunta, solo demora cuando se entera.  Ver orch_probe_sample en src/orch/fault_loop.c. */
+    uint32_t    probe_rdtsc_seen, probe_cpuid_seen;
+    uint32_t    probe_tick;        /* faltas de ESTA celda desde el ultimo muestreo · ver orch_probe_sample */
     sot_cap_t   client_vspace;
     sot_cap_t   client_cnode;
     sot_cap_t   fault_ep;

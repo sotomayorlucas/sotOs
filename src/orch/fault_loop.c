@@ -41,6 +41,33 @@
 #include <sottrace/trace.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 
+/* ── SONDEO DEL ENTORNO · del contador del kernel al evento de telemetria ─────────────────────────────────────────
+ *
+ * El kernel cuenta por hilo cuantas veces le emularon RDTSC/RDTSCP y CPUID (sched.h, `probe_rdtsc`/`probe_cpuid`),
+ * que es exactamente la pregunta «¿estoy en un hipervisor?».  Antes esa pregunta -- la mas delatora que hace un
+ * atacante -- era la unica que no dejaba rastro: el kernel la contestaba en silencio.
+ *
+ * El tick es POR CELDA, no global, y el intervalo es chico: con un contador compartido y 256 faltas, una celda
+ * CORTA se moria sin que le toque un muestreo -- medido, sandbox_tells.bin hace unas decenas de faltas y el evento
+ * no salia nunca -- y encima el muestreo le caia a cualquier celda, no a la que acababa de preguntar.  Ademas se
+ * VUELCA al salir, con el hilo todavia vivo: un hilo muerto ya no tiene cuentas que dar (el op contesta error), asi
+ * que si no se lee antes se pierde la cola.  Potencia de dos para que el gate sea un AND y no una division. */
+#define ORCH_PROBE_SAMPLE 64u
+
+static void orch_probe_sample(lucas_state_t *st)
+{
+    if (st == NULL || st->client_tcb == 0) return;
+    int64_t v = sot_obj(SOT_OBJ_TCB_PROBES, st->client_tcb, 0, 0, 0);
+    if (v < 0) return;                             /* el hilo ya no esta: no hay cuentas que leer */
+    uint32_t rd = (uint32_t)(uint64_t)v;
+    uint32_t cp = (uint32_t)((uint64_t)v >> 32);
+    if ((rd | cp) == 0) return;                    /* no pregunto nada todavia */
+    if (rd == st->probe_rdtsc_seen && cp == st->probe_cpuid_seen) return;
+    st->probe_rdtsc_seen = rd;
+    st->probe_cpuid_seen = cp;
+    trace_emit_env_probe(st->slot_index, (uint32_t)st->synthetic_pid, rd, cp);
+}
+
 /* Defined in lucas/fault_loop.c (part of sotOs-lucas static lib). */
 extern int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault);
 
@@ -390,6 +417,11 @@ void orch_fault_loop(sot_cap_t shared_ep) {
         /* zero-leak · charge any client-vspace bookkeeping grown while serving
          * this fault (lazy mmap/brk/execve) to the faulting box's window+arena. */
         int result = lucas_handle_one_fault(st, &fault);
+        /* SONDEO DEL ENTORNO · de a saltos, no en cada falta: leerlo siempre agregaria una syscall por falta.  Los
+         * contadores son acumulativos, asi que saltear no pierde preguntas, solo demora el aviso -- y una rafaga de
+         * RDTSC;CPUID;RDTSC son cientos de faltas, asi que cae dentro de una ventana. */
+        if ((++st->probe_tick & (ORCH_PROBE_SAMPLE - 1)) == 0)
+            orch_probe_sample(st);
         if (result == -2) {
             /* L3b-T2: wait4 DEFERRED · sotBox is parked with a saved reply
              * cap.  Do NOT reply (handler already skipped it), do NOT free
@@ -407,6 +439,9 @@ void orch_fault_loop(sot_cap_t shared_ep) {
             continue;
         }
         if (result == 1) {
+            /* EL VOLCADO DEL SONDEO va ANTES de reapear · el hilo todavia existe, y en cuanto se vaya el op deja de
+             * contestar cuentas.  Sin esto la cola de una celda corta se pierde entera. */
+            orch_probe_sample(st);
             /* Client exited: record in zombie table, free slot.
              * This covers both the normal lucas_sys_exit_group path and
              * forced exits (e.g. VM fault cap limit). Record FIRST: the wakeup

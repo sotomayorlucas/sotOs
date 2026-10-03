@@ -112,6 +112,12 @@ cpuid_emulate(struct trapframe *tf)
 		return 0;
 	leaf = (uint32_t)tf->rax;
 	sub = (uint32_t)tf->rcx;
+#ifndef MUT_NO_PROBE_COUNT
+	/* Se cuenta ACA, despues de confirmar que era un CPUID y antes de contestarlo · lo que se mide es la PREGUNTA
+	 * del programa, no lo que el kernel decidio responder (ver `probe_cpuid` en sched.h). */
+	if (sched_active && sched_current != NULL)
+		sched_current->probe_cpuid++;
+#endif
 	/* Whose story to tell.  Before the scheduler starts there is no thread to ask, and the boot-time ring-3 programs get the
 	 * hidden profile (that is what prog_cpuid measures).  Once it is running, the thread's own profile decides; a thread
 	 * without one faulted anyway (a switch is not instantaneous) and gets the truth. */

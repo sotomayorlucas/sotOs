@@ -68,6 +68,12 @@
 #define SOT_OBJ_RETYPE2	43	/* rsi = struct sot_retype *: retype from an arena or a budget into any CNode we may write */
 #define SOT_OBJ_UT_RESET 44	/* rsi = untyped slot: destroy every object made from it (revoke on an untyped) */
 #define SOT_OBJ_ARENA_RESET 45	/* rsi = arena slot: destroy everything in the arena and give the slot a fresh, empty arena of the same size (revoke on an untyped) */
+/* SONDEO DEL ENTORNO · cuantas veces un hilo pregunto por el hipervisor y el kernel se lo emulo.  Es SOLO LECTURA
+ * y no limpia nada: los contadores son acumulativos, asi que quien muestrea de a saltos no pierde nada -- la
+ * diferencia contra su lectura anterior es el delta.  Las dos cuentas vuelven empaquetadas en rax para no gastar un
+ * copy_to_user en el presupuesto del kernel: CPUID en los 32 bits altos, RDTSC/RDTSCP en los bajos.
+ * `rsi` = slot del TCB.  Un hilo sin arrancar contesta 0. */
+#define SOT_OBJ_TCB_PROBES 47	/* rsi = tcb slot: rax = (cpuid << 32) | rdtsc */
 #define SOT_OBJ_SET_FAULTFRAME 46 /* rsi = frame slot (a writable Frame capability of the CALLING thread's choosing), or ~0 to clear: the calling thread, as a
 				 * fault handler, gets the saved register frame of an UnknownSyscall fault WRITTEN INTO THAT FRAME instead of copied into its IPC buffer */
 /* A fault message delivered through the frame carries this bit in its label (above the fault kind and vector), length 3 (the first

@@ -70,6 +70,9 @@ static int sottrace_event_is_critical(uint16_t type) {
     case SG_EV_FORKBOMB_QUARANTINED:
     case SG_EV_DNS_LOOKUP:
     case SG_EV_NET_CONNECT:
+    /* Un sondeo del entorno es de los que NO pueden perderse en una inundacion: llega poquisimo y vale mucho
+     * (quien pregunta por el hipervisor es un humano o un agente, no una carga normal). */
+    case SG_EV_ENV_PROBE:
         return 1;
     default:
         return 0;
@@ -264,6 +267,18 @@ void trace_emit_tier(int slot, uint32_t synthetic_pid, uint32_t old_tier,
     ev.timestamp = sottrace_rdtsc();
     ev.detail.tier.old_tier = old_tier;
     ev.detail.tier.new_tier = new_tier;
+    ring_publish(ring_of(slot), &ev);
+}
+
+void trace_emit_env_probe(int slot, uint32_t synthetic_pid, uint32_t rdtsc,
+                          uint32_t cpuid) {
+    sotguard_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.pid = synthetic_pid;
+    ev.type = SG_EV_ENV_PROBE;
+    ev.timestamp = sottrace_rdtsc();
+    ev.detail.probe.rdtsc = rdtsc;
+    ev.detail.probe.cpuid = cpuid;
     ring_publish(ring_of(slot), &ev);
 }
 
@@ -489,6 +504,11 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
                 (unsigned long long)e->timestamp, e->pid,
                 e->detail.tier.old_tier, e->detail.tier.new_tier);
             break;
+        case SG_EV_ENV_PROBE:
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u PROBE rdtsc=%u cpuid=%u",
+                (unsigned long long)e->timestamp, e->pid,
+                e->detail.probe.rdtsc, e->detail.probe.cpuid);
+            break;
         case SG_EV_LIFECYCLE_STATE:
             snprintf(buf, n, "[sottrace] tsc=%llu pid=%u STATE  %u->%u",
                 (unsigned long long)e->timestamp, e->pid,
@@ -693,6 +713,11 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
             /* this one IS a finding, not raw input: someone tried to move
              * sideways, which is a stage of an intrusion, not a measurement */
             cls = 2004; cname = "Detection Finding"; act = 1; aname = "Create"; sev = 4; break;
+        case SG_EV_ENV_PROBE:
+            /* Tambien es un HALLAZGO, no una medicion: preguntarle al procesador si hay un hipervisor no es algo
+             * que haga una carga de trabajo normal.  Severidad alta siempre -- el valor de la senal no esta en
+             * CUANTAS veces pregunto sino en QUE pregunto. */
+            cls = 2004; cname = "Detection Finding"; act = 1; aname = "Create"; sev = 4; break;
         case SG_EV_INPUT_CADENCE:
             /* OCSF has no class for "the shape of how a line was typed", and
              * forcing it into Network Activity would misdescribe it.  Base Event
@@ -767,6 +792,14 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
                   ",\"finding_info\":{\"title\":\"fork bomb quarantined\","
                   "\"types\":[\"resource-abuse\"]}");
             break;
+        case SG_EV_ENV_PROBE:
+            /* Las dos cuentas van en el cuerpo del hallazgo y tambien crudas en `unmapped`: el titulo es para que
+             * un analista lo lea de un vistazo, los numeros son para que una regla los compare. */
+            j_add(buf, n, &off,
+                  ",\"finding_info\":{\"title\":\"hypervisor probing: %u rdtsc, %u cpuid\","
+                  "\"types\":[\"sandbox-evasion\"]}",
+                  e->detail.probe.rdtsc, e->detail.probe.cpuid);
+            break;
         case SG_EV_SYSCALL_ENTER:
             j_add(buf, n, &off, ",\"syscall\":{\"nr\":%u,\"args\":["
                   "%llu,%llu,%llu,%llu,%llu,%llu],\"rip\":%llu}",
@@ -820,6 +853,10 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
         j_add(buf, n, &off, ",\"honeytoken\":true");
     if (e->type == SG_EV_PERSISTENCE_INSTALL)
         j_add(buf, n, &off, ",\"contained\":true");
+    if (e->type == SG_EV_ENV_PROBE)
+        /* Crudas, ademas del titulo del hallazgo · una regla compara numeros, no texto. */
+        j_add(buf, n, &off, ",\"probe_rdtsc\":%u,\"probe_cpuid\":%u",
+              e->detail.probe.rdtsc, e->detail.probe.cpuid);
     j_add(buf, n, &off, "}}");
 }
 

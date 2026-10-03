@@ -68,6 +68,17 @@ struct tcb {
 	uint8_t		cpu_hide_hv;		/* ...y ese perfil es de una maquina SIN hipervisor (hoja 1 ECX bit 31 en 0, hojas 0x4xxxxxxx tapadas) */
 	uint32_t	cpu_sig;		/* CPUID.1:EAX del perfil, 0 = el del anfitrion */
 	char		cpu_brand[48];		/* la marca de las hojas 0x80000002..4, vacia = la del anfitrion */
+	/* SONDEO DEL ENTORNO · cuantas veces este hilo ejecuto RDTSC/RDTSCP y CPUID y el kernel se lo tuvo que emular.
+	 * El kernel ya atrapaba las dos y las contestaba EN SILENCIO: un programa que corre RDTSC;CPUID;RDTSC para
+	 * saber si esta en un hipervisor producia tres #GP y ni un evento, o sea que la pregunta mas delatora que hace
+	 * un atacante era la unica que no se registraba.  Contar es un incremento en un camino que ya existe; quien los
+	 * lee y los convierte en telemetria es orch, por SOT_OBJ_TCB_PROBES.
+	 *
+	 * ASIMETRIA DICHA ACA: `cpuid` cuenta para CUALQUIER hilo con perfil de CPU (o sea toda celda), pero `rdtsc`
+	 * solo para los que tienen reloj virtual (las cajas NT), porque sin CR4.TSD la instruccion no falla y el kernel
+	 * no la ve.  Trampearla solo para contar le costaria un #GP a cada RDTSC de una celda Linux y le CAMBIARIA el
+	 * tiempo, que es justo lo que no se puede hacer. */
+	uint32_t	probe_rdtsc, probe_cpuid;
 	uint8_t		fsys;			/* the pending fault is an UnknownSyscall (a SOT_REPLY_SYSRET answer is valid) */
 	uint8_t		fmt;			/* fault messages in the fault-frame layout (label = fault type, MRs = the saved frame): what libsotapi clients decode */
 	uint64_t	fw[20];			/* [0] = info, [1..] = the message words MR0.. */

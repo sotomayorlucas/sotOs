@@ -463,6 +463,7 @@ static const struct sot_cpu_profile prof_test = {
 	.brand = "sotKernel Test CPU @ 1.00GHz",
 };
 static volatile uint64_t vt_sig;
+static volatile int64_t  vt_probes;
 static char vt_brand[49], raw_brand[49];
 
 static void
@@ -492,6 +493,9 @@ vtsc_thread(void)
 	vt_hv = hv_bit();
 	vt_sig = sig_eax();
 	brand_of(vt_brand);
+	/* SUS PROPIAS cuentas de sondeo, leidas MIENTRAS VIVE · un hilo que ya salio no tiene cuentas que dar (el op
+	 * contesta error, no cero), asi que la lectura va aca y no en la tarea raiz despues del sot_exit. */
+	vt_probes = sot_obj(SOT_OBJ_TCB_PROBES, 111, 0, 0, 0);
 	vt_done = 1;
 	sot_exit(0);
 }
@@ -538,6 +542,29 @@ vtsc_test(void)
 	sot_puts(vt_brand);
 	sot_puts("\"\n");
 	eq("the thread with a virtual TSC finished", (int64_t)vt_done, 1);
+	/* EL SONDEO SE CUENTA · el hilo de arriba hizo justo lo que hace una muestra evasiva: pares de RDTSC y
+	 * RDTSC;CPUID;RDTSC en bucle, mas el bit de hipervisor y la marca.  Antes eso no dejaba rastro: el kernel lo
+	 * emulaba en silencio.  Lo que se exige es que el contador CREZCA y que sea del hilo, no de la maquina -- esta
+	 * tarea tambien ejecuta CPUID y sus cuentas tienen que ser distintas. */
+	{
+		int64_t pv = vt_probes;                                 /* lo leyo el hilo mismo, antes de salir */
+		int64_t pr = sot_obj(SOT_OBJ_TCB_PROBES, 0, 0, 0, 0);   /* slot 0 no es un TCB: tiene que fallar, no mentir */
+		int64_t pd = sot_obj(SOT_OBJ_TCB_PROBES, 111, 0, 0, 0); /* el hilo ya salio: tampoco tiene que contestar 0 */
+		uint64_t vt_cpuid_n = (uint64_t)pv >> 32, vt_rdtsc_n = (uint32_t)pv;
+
+		sot_puts("cpuid: el hilo de prueba pregunto por el hipervisor · cpuid=");
+		sot_puthex(vt_cpuid_n);
+		sot_puts(" rdtsc=");
+		sot_puthex(vt_rdtsc_n);
+		sot_puts("\n");
+		/* Las CUENTAS las compara qemu_test.sh en su etapa de KVM: sin CPUID faulting el kernel no ve ninguna de
+		 * las dos instrucciones y los contadores quedan en cero con razon, asi que exigirlas aca haria fallar el
+		 * arranque bajo TCG.  Lo que si vale en cualquier hardware es que el op conteste bien. */
+		eq("un slot que no es TCB no contesta un conteo", pr < 0, 1);
+		eq("un hilo que YA SALIO tampoco: «no hay hilo» no es «no pregunto nada»", pd < 0, 1);
+		eq("el conteo que el hilo leyo de si mismo es un valor, no un error", pv >= 0, 1);
+		(void)vt_cpuid_n; (void)vt_rdtsc_n;
+	}
 	eq("the two brands are read, whatever the hardware can hide", raw_brand[0] != 0 && vt_brand[0] != 0, 1);
 	eq("...and a thread with a profile does not report an EMPTY model (the 48 bytes are whole)", str_eq(vt_brand, ""), 0);
 	eq("two RDTSC in a row show native cost, not the trap's", vt_pair < 400, 1);

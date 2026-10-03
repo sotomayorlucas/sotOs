@@ -49,6 +49,11 @@ if [ "${QEMU_KVM:-0}" = 1 ]; then
     out=$(boot /tmp/sotk-good.elf -enable-kvm -cpu host -smp 4); RC=$?
     expect "SMP under KVM (-smp 4, -cpu host)" 33 "$out" "smp: 4 of 4 CPUs online" "F1 boot ok"
 fi
+# EL ROOT TASK SE CONSTRUYE ACA, NO MAS ABAJO.  La etapa de KVM de abajo lo ARRANCA (-initrd /tmp/sotk-root.elf) y
+# la construccion estaba despues: cada comprobacion de root bajo KVM medía el ELF que habia dejado una corrida
+# ANTERIOR, y en un /tmp limpio no habia ninguno.  Se vio cuando una asercion nueva fallo contra un root viejo que
+# todavia no la tenia, mientras otra de la misma funcion pasaba porque ese root si la traia.
+bash build_root.sh /tmp/sotk-root.elf >/dev/null || { echo "FAIL · build root task"; fail=1; }
 if [ "${QEMU_KVM:-0}" = 1 ]; then      # CPUID faulting is a KVM feature: ring 3 must see no hypervisor, on every CPU; the broken kernel must be caught
     out=$(boot /tmp/sotk-good.elf -enable-kvm -cpu host -smp 2); RC=$?
     expect "ring 3's CPUID shows no hypervisor under KVM (-smp 2)" 33 "$out" "cpuid: ring 3 no longer sees the hypervisor" "user: CPUID from ring 3 shows no hypervisor" "F1 boot ok"
@@ -75,6 +80,28 @@ if [ "${QEMU_KVM:-0}" = 1 ]; then      # CPUID faulting is a KVM feature: ring 3
         echo "FAIL · broken kernel (MUT_CPUID_HOST_MODEL): exit $RC, wanted 33"; fail=1
     else
         echo "OK   · broken kernel (MUT_CPUID_HOST_MODEL) ignores the profile and answers with the host's model: caught"
+    fi
+    # EL SONDEO DEL ENTORNO SE CUENTA · el hilo de prueba corre pares de RDTSC y RDTSC;CPUID;RDTSC en bucle, que es
+    # lo que hace una muestra evasiva.  Antes no dejaba rastro.  Se exige que NINGUNA de las dos cuentas sea cero;
+    # el valor exacto depende de cuantas veces entro el bucle, asi que lo que se fija es que haya rastro.
+    # `0x0{16}` y no `0x0+$`: la linea del serial termina en CR, asi que un ancla de fin de linea nunca pega -- se
+    # fija la forma EXACTA de un cero (sot_puthex imprime 16 digitos) en vez de un prefijo, que tambien pegaria
+    # dentro de 0x...01.
+    if echo "$out" | grep -qE 'el hilo de prueba pregunto por el hipervisor · cpuid=0x0{16} '; then
+        echo "FAIL · el sondeo por CPUID no se cuenta (cpuid=0)"; fail=1
+    elif echo "$out" | grep -qE 'pregunto por el hipervisor · cpuid=0x[0-9a-f]+ rdtsc=0x0{16}'; then
+        echo "FAIL · el sondeo por RDTSC no se cuenta (rdtsc=0)"; fail=1
+    elif ! echo "$out" | grep -q 'pregunto por el hipervisor'; then
+        echo "FAIL · el root task no informo el conteo de sondeo"; fail=1
+    else
+        echo "OK   · el sondeo del entorno (RDTSC y CPUID) queda contado por hilo (KVM)"
+    fi
+    bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_NO_PROBE_COUNT >/dev/null || fail=1
+    out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
+    if echo "$out" | grep -qE 'pregunto por el hipervisor · cpuid=0x0{16} rdtsc=0x0{16}'; then
+        echo "OK   · broken kernel (MUT_NO_PROBE_COUNT) emulates in silence and counts nothing: caught"
+    else
+        echo "FAIL · broken kernel (MUT_NO_PROBE_COUNT) still counts the probing: not caught"; fail=1
     fi
     bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_CPUID_ALWAYS_HIDE >/dev/null || fail=1
     out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
@@ -125,7 +152,7 @@ if [ "${SOAK:-0}" = 1 ]; then
 fi
 
 # ---- the root task: a boot module loaded as an ELF, run in ring 3, handed the boot info
-bash build_root.sh /tmp/sotk-root.elf >/dev/null || { echo "FAIL · build root task"; fail=1; }
+# (el root task ya se construyo arriba, antes de la etapa de KVM que lo arranca)
 out=$(boot /tmp/sotk-good.elf -initrd /tmp/sotk-root.elf -cpu max -smp 2); RC=$?
 expect "root task: loaded from the boot module, sees the boot info, exits" 33 "$out" \
     "root: module .* loaded, entry 8000400000, starting" "root: hello from the root task; 0x[0-9a-f]+ MiB" \

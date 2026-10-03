@@ -36,3 +36,26 @@ for g in "${par[@]}"; do
 done
 wait
 echo PARALLEL-DONE >> "$OUT/summary.txt"
+
+# ── LOS QUE RECONSTRUYEN · de a uno, en el arbol de verdad ────────────────────────────────────────────────────
+#
+# La cabecera prometia esta fase desde el principio y el script terminaba en PARALLEL-DONE sin correrla: los
+# gates constructores salian del barrido SIN .rc, o sea que no fallaban, simplemente no se median.  Asi paso
+# inadvertido que dos de ellos (heap-leak, wal-blob-truncate) ya no conseguian el apagado limpio que miden.
+#
+# NO van en la caja de arena: reconstruyen (ninja/cmake/just) y eso escribe el build/ del repo, que es justo lo
+# que el sandbox le presta a los paralelos.  Por eso van DESPUES del `wait` de arriba, y de a uno entre ellos.
+# Mas tiempo que los paralelos porque cada uno arranca por una compilacion.
+#
+# `env -u OUT` NO es decoracion: 15 gates hacen OUT="${OUT:-...}" para su propio directorio de evidencia, y este
+# script exporta su OUT.  Sin quitarlo, el gate toma /tmp/sotk-par como SUYO, lo borra y lo rellena con su
+# sotfs.img de 800 MB -- medido: dos gates seriales se borraron el .rc y el log uno al otro.  En la fase paralela
+# esto queda TAPADO porque cada gate tiene su /tmp privado, asi que su evidencia se escribe en un tmpfs que se
+# destruye al terminar; queda anotado, no lo cambio aca sin medirlo.
+for g in ${ser[@]+"${ser[@]}"}; do
+  n=$(basename "$g" .sh)
+  timeout 2400 env -u OUT bash "$root/sotkernel/tools/run_gate_sotk.sh" "$g" > "$OUT/$n.log" 2>&1 < /dev/null
+  rc=$?; echo $rc > "$OUT/$n.rc"
+  echo "$n rc=$rc :: $(tail -1 "$OUT/$n.log" | cut -c1-100)" >> "$OUT/summary.txt"
+done
+echo SERIAL-DONE >> "$OUT/summary.txt"

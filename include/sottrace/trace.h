@@ -183,6 +183,11 @@ void trace_emit_exit (int slot, uint32_t synthetic_pid, uint32_t sysno,
                       int64_t ret, uint64_t rip);
 void trace_emit_tier (int slot, uint32_t synthetic_pid, uint32_t old_tier,
                       uint32_t new_tier);
+/* SONDEO DEL ENTORNO · lo que el hilo le pregunto al procesador sobre el hipervisor, ACUMULADO (lo lee
+ * SOT_OBJ_TCB_PROBES).  El llamador emite solo cuando alguna de las dos cuentas crecio; el evento lleva el total y
+ * no el delta, para que un consumidor que llegue tarde reconstruya la cuenta sin haber visto los anteriores. */
+void trace_emit_env_probe(int slot, uint32_t synthetic_pid, uint32_t rdtsc,
+                          uint32_t cpuid);
 void trace_emit_lifecycle_state(int slot, uint32_t synthetic_pid,
                                 uint32_t old_state, uint32_t new_state);
 void trace_emit_canary(int slot, uint32_t synthetic_pid, const char *path);
