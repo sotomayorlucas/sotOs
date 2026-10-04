@@ -3349,6 +3349,27 @@ static void *op_dup_handle(void *backend, void *src) {
  * count of distinct files: libc may reopen the same canary repeatedly. */
 static uint64_t g_canary_read_total;
 
+/* ¿Es `path` un señuelo DECLARADO por la persona de ESTA sesion?  La persona de la sesion (la que
+ * ve el atacante) se busca en el catalogo por su nombre de maquina; sin contexto de sesion (el
+ * operador) vale la activa.  Los señuelos son un hecho declarativo de la persona: no hay una
+ * segunda lista aca, porque una segunda lista se separa de la persona (ver persona/sentinel.h). */
+static int path_is_declared_decoy(const char *path)
+{
+    const Persona *pa = NULL;
+    lucas_state_t *c = lucas_get_current_caller();
+    if (c && c->cow_session != 0) {
+        lucas_persona_t pc;
+        if (lucas_persona_session_get(c->cow_session, &pc)) {
+            for (int i = 0; i < persona_count(); ++i) {
+                const Persona *cand = persona_at(i);
+                if (cand && strcmp(cand->hostname, pc.host) == 0) { pa = cand; break; }
+            }
+        }
+    }
+    if (!pa) pa = persona_active();
+    return persona_is_decoy(pa, path);
+}
+
 static int64_t op_read(void *backend, void *handle, void *buf,
                         size_t count, int64_t cursor) {
     (void)backend;
@@ -3413,12 +3434,19 @@ static int64_t op_read(void *backend, void *handle, void *buf,
     }
 
     /* L8: canary access tracking.
-     * When the active VFS is serving canary_entries (Tier 2) and a caller
-     * state is registered, increment the per-sotBox canary_read_count and
-     * emit a [canary] operator log.  Only log on the FIRST read chunk of
-     * each file (cursor == 0) to avoid duplicate lines for large reads. */
+     * When the active VFS is serving canary_entries (Tier 2) -- or the file is a DECOY the
+     * session's persona declares (persona/*.toml, [[decoys]]) -- and a caller state is
+     * registered, increment the per-sotBox canary_read_count and emit a [canary] operator log
+     * and the SG_EV_CANARY_READ event.  Only log on the FIRST read chunk of each file
+     * (cursor == 0) to avoid duplicate lines for large reads.
+     *
+     * Lo de los señuelos declarados: antes solo la persona Alpine en el tier 2 llegaba aca
+     * (`persona_table` devuelve canary_entries unicamente para ella), asi que Debian, Fedora y
+     * SUSE servian sus señuelos sin que NADA saliera al flujo de telemetria y la regla Sigma
+     * «lee credenciales» era, sin decirlo, de una sola persona.  Medido: `cat` del id_rsa de
+     * `deploy` en una instancia Debian dio contenido y ningun sot_kind 12. */
     size_t ctbl_n;
-    if (caller_entries(&ctbl_n) == canary_entries && cursor == 0) {
+    if (cursor == 0 && (caller_entries(&ctbl_n) == canary_entries || path_is_declared_decoy(h->entry->path))) {
         lucas_state_t *caller = lucas_get_current_caller();
         if (caller != NULL) {
             caller->canary_read_count++;

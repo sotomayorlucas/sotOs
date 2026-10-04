@@ -1658,6 +1658,10 @@ test-install-host:
 test-fleet-live:
     tools/fleet-live-gate.sh
 
+# Fase 8 · los señuelos de CADA persona emiten el evento de lectura (sot_kind 12) y la regla Sigma «lee credenciales» los ve (VM real; 4 personas).  `CANARY_PERSONAS="debian"` limita a una.
+test-canary-personas:
+    tools/canary-personas-gate.sh
+
 # Fase 8 · instala el plano de gestion en el usuario actual (sin root): `just install-host --dry-run` muestra que haria.  Ver docs/operations.md.
 install-host *args:
     tools/install-host.sh {{args}}

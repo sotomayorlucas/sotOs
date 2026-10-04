@@ -124,6 +124,11 @@ PersonaVerdict persona_validate(const Persona *p);
 /* El motivo, en palabras. */
 const char *persona_verdict_str(PersonaVerdict v);
 
+/* ¿`path` es un señuelo DECLARADO por esta persona (seccion [[decoys]])?  Ruta exacta, sin globs: la
+ * pregunta que hace el camino de lectura para decidir si tocarlo es un hallazgo.  Pura, para poder
+ * probarla en el host sin levantar el servidor lucAs. */
+int persona_is_decoy(const Persona *p, const char *path);
+
 /* ── EL CATALOGO · cual esta puesta ahora ────────────────────────────────
  * Ver catalog.c.  La eleccion vive en un solo lugar a proposito: si cada
  * consumidor eligiera por su cuenta, dos podrian proyectar personas distintas

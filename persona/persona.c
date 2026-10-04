@@ -134,3 +134,15 @@ int persona_parse(const char *text, uint32_t len, Persona *out)
     }
     return 0;
 }
+
+int persona_is_decoy(const Persona *p, const char *path)
+{
+    if (!p || !path) return 0;
+    for (int i = 0; i < p->n_decoy && i < PERSONA_MAX_DECOYS; ++i) {
+        const char *d = p->decoy[i].path;
+        int k = 0;
+        while (d[k] && d[k] == path[k]) ++k;
+        if (d[0] && d[k] == 0 && path[k] == 0) return 1;
+    }
+    return 0;
+}

@@ -49,3 +49,4 @@ tools/mgmt-roles-gate.sh
 tools/secrets-gate.sh
 tools/fleet-live-gate.sh
 tools/sothostd-fleet-gate.sh
+tools/canary-personas-gate.sh
