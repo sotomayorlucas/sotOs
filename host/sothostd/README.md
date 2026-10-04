@@ -34,7 +34,7 @@ Para instalarlo en una máquina (sin root, con unidad de systemd de usuario) en 
 - **Una flota (Fase 8).** Un solo daemon atiende **varias instancias** —cada una con su QEMU, su perfil, su canal de control, su telemetría y su carpeta `<estado>/<nombre>/`— y el panel las ve juntas (sección «Flota»). Se crean desde
   una **plantilla** (`host/templates/*.toml`, curada por un admin: el operador elige *cuál* y *cuántas*, no el egreso, la memoria ni las rutas), con puertos del pool y MAC propios; se pueden clonar desde un snapshot y destruir (pide repetir el nombre).
   `POST /api/v1/fleet/launch` crea y arranca N en una sola acción; las rutas de una instancia son `/api/v1/instances/{nombre}/…` (mismo catálogo y mismos roles que las de la instancia por defecto). La auditoría es **una sola** y cada entrada dice de
-  qué instancia es. Una VM **no arranca** si no cabe en la RAM libre del host (`[fleet] reserve_pct` y `min_free_mb`). Detalle y límites: `docs/management-plane.md` §13.
+  qué instancia es. Una VM **no arranca** si no cabe en la RAM libre del host contando lo que las ya arrancadas todavía no ocuparon (`[fleet] reserve_pct` y `min_free_mb`). Detalle y límites: `docs/management-plane.md` §13.
 
 - **La VM sobrevive al daemon.** QEMU corre en su propio grupo de procesos; si el daemon muere, el honeypot sigue sirviendo.
   Al volver, el daemon **readopta** la VM (pidfile + QMP). Un honeypot que se apaga porque se reinició el panel es un tell.

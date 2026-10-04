@@ -59,6 +59,9 @@ templates = "../templates"
 max_instances = 6
 # Memoria del host que tiene que quedar LIBRE despues de reservar la del invitado para dejar arrancar otra instancia.
 min_free_mb = 1024
+# Que parte de la RAM del invitado se reserva al decidir si cabe otra VM (25..100).  Medido: un invitado de 4 GiB ocupa ~2,2 GiB reales (55 %).  La guarda descuenta ademas lo que las VM YA arrancadas todavia
+# no ocuparon, asi que 60 es seguro aun lanzando varias de una vez; 100 = no sobreasignar nada (en una maquina de 15 GiB con otras cargas, entra UNA).
+reserve_pct = 60
 # Pool de puertos del host (loopback) para los reenvios de las instancias nuevas.
 port_base = 18100
 port_count = 400

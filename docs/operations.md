@@ -14,8 +14,7 @@ Todo lo que dice «medido» salió de una corrida real en una máquina de 15 GiB
 | Las **imágenes del invitado** (`kernel-x86_64-pc99`, `sotOs-root-image-x86_64-pc99`, `sotfs.img`) | lo que corre en la VM | `just build` en el repositorio |
 
 **Memoria (lo que más importa al dimensionar).** Un invitado **no arranca con menos de 4 GiB** (probado: 1 y 2 GiB no levantan el canal de control) y una vez arrancado ocupa **~2,2 GiB reales** del host. En una máquina de 15 GiB caben **tres** a la vez
-(con tres corriendo quedaron ~3,5 GiB libres). El daemon se niega a arrancar una VM que no cabe (`no hay memoria para otra VM…`): reserva el `fleet.reserve_pct` % de la RAM del invitado (100 por omisión, pesimista: el invitado *puede* tocar toda su RAM y si el host se
-queda sin memoria el kernel mata a QEMU) más `fleet.min_free_mb` de margen.
+(con tres corriendo quedaron ~3,5 GiB libres si se lanzan con ~9,8 GB libres). El daemon se niega a arrancar una VM que no cabe (`no hay memoria para otra VM…`): exige que haya libre el `fleet.reserve_pct` % de la RAM del invitado (el perfil del laboratorio usa 60, lo medido; el valor por omisión del código es 100: no sobreasignar nada) más `fleet.min_free_mb` de margen **más lo que las VM ya arrancadas todavía no ocuparon** (lo hace seguro lanzar varias de una vez). Con 8 GB libres entran dos, no tres; el inventario muestra cuánto pueden aún tomar las que ya corren.
 
 ## 2 · Instalar
 
@@ -123,7 +122,7 @@ curl … -X DELETE …/api/v1/instances/deb-clon -d '{"confirm":"deb-clon"}'    
 | El navegador no deja entrar / pide certificado y no hay | no se importó el `.p12` | importarlo (contraseña mostrada al emitirlo); `https://127.0.0.1:8480/` (no `http`) |
 | `403 unknown_identity` | el certificado es válido pero no está en el roster (o lo revocaron) | `sothostd-pki issue`/`list` |
 | `403 forbidden_role` | el rol no alcanza para esa operación (la respuesta dice cuál hace falta) | otro usuario, o cambiar el rol en el roster |
-| `no hay memoria para otra VM…` | el host no tiene RAM libre para otra más | apagar otra instancia; o ajustar `fleet.reserve_pct` / `fleet.min_free_mb` sabiendo el riesgo |
+| `no hay memoria para otra VM…` | el host no tiene RAM libre para otra más (el mensaje dice cuánta, y cuánto pueden aún tomar las ya arrancadas) | apagar otra instancia o cerrar otra carga del host; ajustar `fleet.reserve_pct` / `fleet.min_free_mb` solo sabiendo el riesgo: con el swap lleno, una VM más puede hacer que el kernel mate procesos |
 | `ya existe una instancia (o un directorio)…` | nombre repetido, o un directorio ajeno con ese nombre en el estado | otro nombre; no se pisa nada |
 | `no_capacity` | `fleet.max_instances` o el pool de puertos | destruir alguna; subir el tope |
 | La VM arranca y `guest_unresponsive` durante minutos | memoria < 4 GiB en el perfil | `vm.memory_mb` ≥ 4096 |

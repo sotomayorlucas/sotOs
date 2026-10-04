@@ -330,6 +330,33 @@ async fn la_persona_de_la_plantilla_se_pide_al_invitado_y_el_resultado_queda_en_
     l.kill_all().await;
 }
 
+#[tokio::test]
+async fn lanzar_varias_de_una_vez_no_pasa_la_guarda_con_la_misma_ram_libre() {
+    // Medido en la maquina real: 8194 MiB libres y tres VM de 4096 lanzadas de una vez pasaban las TRES comprobaciones (ninguna habia tocado todavia su RAM, y el MemAvailable no lo sabe);
+    // juntas se comieron el host (quedaron 1,6 GiB y el swap lleno).  Aca: el margen deja entrar UNA VM de 256 MiB con ~120 MiB de holgura, y una segunda lanzada en el mismo instante tiene que
+    // quedar afuera porque la primera todavia puede tomar lo que le falta de su reserva.
+    let av = sothostd::vm::host_available_mb().expect("/proc/meminfo");
+    let l = Lab::new("t13", &format!("\n[fleet]\nmin_free_mb = {}\n", av.saturating_sub(256 + 120))).await;
+    let r = l.fleet.launch(&admin(), LaunchReq { template: "debian".into(), count: 2, prefix: Some("b".into()), start: true }).await.unwrap();
+    let i = r["instances"].as_array().unwrap();
+    assert_eq!(i[0]["started"]["ok"], true, "la primera cabe: {r}");
+    assert_eq!(i[1]["started"]["ok"], false, "la segunda NO, aunque la RAM libre de ahora no haya cambiado: {r}");
+    let m = i[1]["started"]["error"].as_str().unwrap();
+    assert!(m.contains("no hay memoria") && m.contains("ya arrancadas"), "dice por que: {m}");
+    assert_eq!(l.fleet.inventory().await["totals"]["running"], 1);
+    // cuando la primera se apaga, deja de contar y la segunda cabe
+    let primera = l.fleet.get("b-01").await.unwrap();
+    primera.app.vm.kill().await.unwrap();
+    for _ in 0..50 {
+        if primera.app.vm.status().await["state"] != "running" { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let segunda = l.fleet.get("b-02").await.unwrap();
+    let r = segunda.app.vm.start(false).await;
+    l.kill_all().await;
+    assert!(r.is_ok(), "con la primera apagada no hay nada pendiente: {r:?}");
+}
+
 // ───────────── HTTP: roles, reenvio y guarda ─────────────
 
 fn http(l: &Lab, fp: &str) -> Router {

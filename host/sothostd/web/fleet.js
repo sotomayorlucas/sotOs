@@ -102,7 +102,7 @@
     inv.instances.forEach((i) => body.appendChild(row(i)));
     t.appendChild(body);
     const x = inv.totals;
-    $("fleet-totals").textContent = x.running + " corriendo de " + x.instances + " (tope " + x.max_instances + ") · RAM reservada " + x.memory_reserved_mb + " MiB · disponible en el host " + (x.host_available_mb == null ? "?" : x.host_available_mb + " MiB") + " (margen " + x.min_free_mb + " MiB)";
+    $("fleet-totals").textContent = x.running + " corriendo de " + x.instances + " (tope " + x.max_instances + ") · RAM reservada " + x.memory_reserved_mb + " MiB · disponible en el host " + (x.host_available_mb == null ? "?" : x.host_available_mb + " MiB") + " (margen " + x.min_free_mb + " MiB) · las VM ya arrancadas aun pueden tomar " + (x.memory_pending_mb == null ? "?" : x.memory_pending_mb) + " MiB";
     // los formularios: plantillas y origenes
     if (can("fleet.create") || can("fleet.clone")) {
       const tpl = await api("GET", "/api/v1/fleet/templates").catch(() => null);

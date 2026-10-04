@@ -60,7 +60,9 @@ def main():
     text = open(a.profile).read().replace("../../build/images", str(ROOT / "build/images")).replace('templates = "../templates"', f'templates = "{ROOT / "host/templates"}"')
     text = re.sub(r"max_instances = \d+", "max_instances = 5", text)
     # La guarda de memoria reserva por omision el 100 % de la RAM del invitado (pesimista) y tres VM de 4 GiB no caben asi en una maquina de 15 GiB; el invitado ocupa ~55 %: se reserva el 60 %.
-    text = text.replace("min_free_mb = 1024", "min_free_mb = 1024\nreserve_pct = 60")
+    if "reserve_pct" not in text:                      # el perfil de laboratorio ya trae 60; si alguien lo cambia, el gate fija el suyo
+        text = text.replace("min_free_mb = 1024", "min_free_mb = 1024\nreserve_pct = 60")
+    text = re.sub(r"(?m)^reserve_pct\s*=.*$", "reserve_pct = 60", text)
     assert "reserve_pct = 60" in text, "el perfil de laboratorio cambio: no se encuentra [fleet]"
     prof = os.path.join(state, "p.toml"); open(prof, "w").write(text)
     d = shd.Daemon(a.bin, prof, state, a.port, os.path.join(state, "d.log"), strict_memory=True)
@@ -202,11 +204,12 @@ def main():
         if st == 200:
             # el tope real es 5 y hay lab-01 + 3 + clon = 5: si dejo crear una era que alguna no existe
             check("G · (el tope se respeto: no deberia haber dejado crear la sexta)", False, inv()["totals"])
-        av = inv()["totals"]["host_available_mb"]
+        tot = inv()["totals"]
+        av, pend = tot["host_available_mb"], tot.get("memory_pending_mb", 0)
         st, j = oscar.call("POST", I("deb-03", "/vm/start"), {})
-        necesita = 4096 * 60 // 100 + 1024
+        necesita = 4096 * 60 // 100 + 1024 + pend            # lo que pide una VM + el margen + lo que las ya arrancadas todavia pueden tomar
         if av is not None and av < necesita:
-            check(f"G · con {av} MiB libres en el host (menos de los {necesita} que pide una VM) NO arranca otra, y el motivo es explicito", st == 400 and "no hay memoria" in (j or {}).get("message", ""), (st, j))
+            check(f"G · con {av} MiB libres en el host (menos de los {necesita} que pide otra VM, contando {pend} MiB que las ya arrancadas aun pueden tomar) NO arranca otra, y el motivo es explicito", st == 400 and "no hay memoria" in (j or {}).get("message", ""), (st, j))
         else:
             info(f"G · el host tiene {av} MiB libres (>= {necesita}): la guarda de memoria no se ejerce en esta maquina (la prueba esta en las pruebas de integracion)")
             api.call("POST", I("deb-03", "/vm/kill")); wait(lambda: stopped("deb-03"), 30, 1)

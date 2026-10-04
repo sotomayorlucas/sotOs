@@ -117,9 +117,57 @@ pub fn now_ms() -> u64 {
 }
 
 /// Un tag de snapshot es un argumento de QEMU y un nombre en el archivo qcow2: se acota a lo seguro.
-/// ¿Cabe una VM de `memory_mb` en el host, dejando `min_free_mb` libres?  `available_mb` es el MemAvailable del host.  Pura, para poder probar el limite sin llenar la maquina.
-pub fn fits_in_host(memory_mb: u64, reserve_pct: u32, min_free_mb: u64, available_mb: u64) -> bool {
-    available_mb >= (memory_mb.saturating_mul(u64::from(reserve_pct)) / 100).saturating_add(min_free_mb)
+/// ¿Cabe una VM de `memory_mb` en el host, dejando `min_free_mb` libres?  `available_mb` es el MemAvailable del host; `pending_mb`, lo que las VM YA arrancadas todavia pueden tomar (ver `pending_for`).
+/// Sin `pending_mb` la guarda mira la RAM libre de AHORA, y una VM recien lanzada todavia no la toco: lanzar tres de una vez pasaba las tres comprobaciones y entre las tres se comian el host (medido: quedaron 1,6 GiB
+/// y el swap lleno con 8,2 GiB libres al principio).  Pura, para poder probar el limite sin llenar la maquina.
+pub fn fits_in_host(memory_mb: u64, reserve_pct: u32, min_free_mb: u64, pending_mb: u64, available_mb: u64) -> bool {
+    available_mb >= (memory_mb.saturating_mul(u64::from(reserve_pct)) / 100).saturating_add(min_free_mb).saturating_add(pending_mb)
+}
+
+/// La memoria que el daemon YA le reservo a cada VM que arranco (la misma cuenta que la guarda: `memory_mb * reserve_pct / 100`).  Lo que una VM ya ocupa esta en el MemAvailable; lo que le falta por ocupar, no.
+/// Es de TODO el proceso pero se separa por carpeta de estado: las instancias de un mismo daemon se ven entre si, y las de otro estado (otro daemon, otra prueba) no.
+struct Commit {
+    dir: PathBuf,
+    name: String,
+    pid: u32,
+    reserve_mb: u64,
+}
+
+static LEDGER: std::sync::Mutex<Vec<Commit>> = std::sync::Mutex::new(Vec::new());
+/// Un arranque a la vez: la comprobacion de memoria y el lanzamiento de QEMU son una sola decision (si no, dos arranques simultaneos miran la misma RAM libre y pasan los dos).
+static START_GATE: Mutex<()> = Mutex::const_new(());
+
+fn ledger_register(dir: &Path, name: &str, pid: u32, reserve_mb: u64) {
+    let mut l = LEDGER.lock().unwrap_or_else(|e| e.into_inner());
+    l.retain(|c| c.dir != dir);
+    l.push(Commit { dir: dir.to_path_buf(), name: name.to_string(), pid, reserve_mb });
+}
+
+/// VmRSS de /proc/<pid>/status en MiB.
+pub fn rss_from_status(status: &str) -> Option<u64> {
+    status.lines().find_map(|l| l.strip_prefix("VmRSS:")).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<u64>().ok()).map(|kib| kib / 1024)
+}
+
+/// Suma de lo que falta por ocupar: para cada VM, `reserva - ocupado` (sin pasar de cero).  Pura.
+pub fn pending_mb(vms: &[(u64, u64)]) -> u64 {
+    vms.iter().fold(0u64, |acc, (reserve, used)| acc.saturating_add(reserve.saturating_sub(*used)))
+}
+
+/// Lo que TODAS las VM vivas de este estado todavia pueden tomar (para el inventario de la flota).
+pub fn pending_in_state(state: &Path) -> u64 {
+    pending_for(&state.join(".inventario"))
+}
+
+/// Lo que las OTRAS VM vivas del mismo daemon todavia pueden tomar.  Las que ya no existen (o cuyo pid lo reuso otro proceso) se sacan del libro.
+fn pending_for(dir: &Path) -> u64 {
+    let mut l = LEDGER.lock().unwrap_or_else(|e| e.into_inner());
+    l.retain(|c| process_is_ours(c.pid, &c.name));
+    let vms: Vec<(u64, u64)> = l
+        .iter()
+        .filter(|c| c.dir != dir && c.dir.parent() == dir.parent())
+        .map(|c| (c.reserve_mb, std::fs::read_to_string(format!("/proc/{}/status", c.pid)).ok().and_then(|t| rss_from_status(&t)).unwrap_or(0)))
+        .collect();
+    pending_mb(&vms)
 }
 
 /// MemAvailable en MiB, leido de /proc/meminfo (`None` si no se puede leer: ahi no se bloquea nada, se avisa en el registro).
@@ -257,15 +305,20 @@ impl Vm {
             }
         }
         // Un invitado de `memory_mb` ocupa ~la mitad en el host una vez arrancado (medido: ~2,2 GiB de 4 GiB) pero PUEDE tocar todo: se exige que quepa entero mas el margen del perfil.
+        // Y se descuenta lo que las VM YA arrancadas todavia no ocuparon (una recien lanzada no toco su RAM y el MemAvailable no lo sabe).
+        let gate = START_GATE.lock().await;
+        let reserve_mb = u64::from(p.vm.memory_mb) * u64::from(p.fleet.reserve_pct) / 100;
         match host_available_mb() {
-            Some(av) if !fits_in_host(u64::from(p.vm.memory_mb), p.fleet.reserve_pct, p.fleet.min_free_mb, av) => {
-                return Err(VmError::Invalid(format!(
-                    "no hay memoria para otra VM: el invitado pide {} MiB (se reserva el {} %), el host tiene {av} MiB disponibles y el margen es {} MiB (fleet.min_free_mb).  Apaga otra instancia o ajusta fleet.reserve_pct / fleet.min_free_mb.",
-                    p.vm.memory_mb, p.fleet.reserve_pct, p.fleet.min_free_mb
-                )));
+            Some(av) => {
+                let pending = pending_for(&self.paths.dir);
+                if !fits_in_host(u64::from(p.vm.memory_mb), p.fleet.reserve_pct, p.fleet.min_free_mb, pending, av) {
+                    return Err(VmError::Invalid(format!(
+                        "no hay memoria para otra VM: el invitado pide {} MiB (se reserva el {} %), el host tiene {av} MiB disponibles, las VM ya arrancadas todavia pueden tomar {pending} MiB y el margen es {} MiB (fleet.min_free_mb).  Apaga otra instancia o ajusta fleet.reserve_pct / fleet.min_free_mb.",
+                        p.vm.memory_mb, p.fleet.reserve_pct, p.fleet.min_free_mb
+                    )));
+                }
             }
             None => tracing::warn!("no pude leer /proc/meminfo: no se comprueba la memoria del host"),
-            _ => {}
         }
         self.prepare_overlay(&golden, fresh).await?;
         for s in [&self.paths.qmp_sock, &self.paths.console_sock, &self.paths.control_sock, &self.paths.pidfile] {
@@ -287,6 +340,8 @@ impl Vm {
         exit_rx.borrow_and_update();
         let child = cmd.spawn().map_err(|e| VmError::Failed(format!("no se pudo lanzar {}: {e}", p.qemu_bin())))?;
         let pid = child.id().ok_or_else(|| VmError::Failed("QEMU salio al instante".into()))?;
+        ledger_register(&self.paths.dir, &p.vm.name, pid, reserve_mb);
+        drop(gate);
         self.spawn_child_watcher(child, pid);
 
         self.stop_requested.store(false, Ordering::Relaxed);
@@ -467,6 +522,7 @@ impl Vm {
                 return false;
             }
         };
+        ledger_register(&self.paths.dir, &self.profile.vm.name, pid, u64::from(self.profile.vm.memory_mb) * u64::from(self.profile.fleet.reserve_pct) / 100);
         let started_ms = std::fs::metadata(&self.paths.pidfile).and_then(|m| m.modified()).ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or_else(now_ms);
         let task = tokio::spawn(self.console.clone().attach(self.paths.console_sock.clone(), Duration::from_secs(5)));
@@ -815,11 +871,34 @@ mod mem_tests {
 
     #[test]
     fn cabe_si_lo_reservado_mas_el_margen_entra_en_lo_disponible() {
-        assert!(fits_in_host(4096, 100, 1024, 5120), "justo");
-        assert!(!fits_in_host(4096, 100, 1024, 5119), "un MiB menos");
-        assert!(fits_in_host(4096, 55, 1024, 2252 + 1024), "con el 55 % medido de una maquina de 15 GiB");
-        assert!(!fits_in_host(4096, 55, 1024, 2252 + 1023));
-        assert!(!fits_in_host(u64::MAX, 100, u64::MAX, 1), "sin desbordar ni dar la vuelta");
+        assert!(fits_in_host(4096, 100, 1024, 0, 5120), "justo");
+        assert!(!fits_in_host(4096, 100, 1024, 0, 5119), "un MiB menos");
+        assert!(fits_in_host(4096, 55, 1024, 0, 2252 + 1024), "con el 55 % medido de una maquina de 15 GiB");
+        assert!(!fits_in_host(4096, 55, 1024, 0, 2252 + 1023));
+        assert!(!fits_in_host(u64::MAX, 100, u64::MAX, 0, 1), "sin desbordar ni dar la vuelta");
+        assert!(!fits_in_host(1, 100, 0, u64::MAX, 1) && !fits_in_host(u64::MAX, 100, u64::MAX, u64::MAX, u64::MAX - 1), "la memoria pendiente tampoco desborda");
+    }
+
+    #[test]
+    fn lo_que_las_vm_ya_arrancadas_todavia_pueden_tomar_se_descuenta() {
+        // el caso medido: 8194 MiB libres, VM de 4096 con el margen de 1024.  Una sola cabe; tres lanzadas de una vez NO deben caber, aunque la RAM libre de AHORA no haya cambiado.
+        assert!(fits_in_host(4096, 100, 1024, 0, 8194), "la primera");
+        assert!(!fits_in_host(4096, 100, 1024, pending_mb(&[(4096, 0)]), 8194), "la segunda, con la primera recien lanzada (no toco su RAM)");
+        // con la medicion real del 60 %: dos entran, la tercera no
+        let r = 4096 * 60 / 100;
+        assert!(fits_in_host(4096, 60, 1024, pending_mb(&[(r, 0)]), 8194), "la segunda");
+        assert!(!fits_in_host(4096, 60, 1024, pending_mb(&[(r, 0), (r, 0)]), 8194), "la tercera");
+        // cuando la primera ya ocupo lo que se esperaba, deja de contar como pendiente (su RAM ya esta restada del MemAvailable)
+        assert_eq!(pending_mb(&[(r, r), (r, r + 500)]), 0);
+        assert_eq!(pending_mb(&[(r, r - 300), (r, 0)]), 300 + r);
+        assert_eq!(pending_mb(&[]), 0);
+    }
+
+    #[test]
+    fn vmrss_se_lee_en_mib() {
+        assert_eq!(rss_from_status("Name:\tqemu\nVmPeak:\t 9999 kB\nVmRSS:\t 2214400 kB\nThreads:\t5\n"), Some(2214400 / 1024));
+        assert_eq!(rss_from_status("Name:\tqemu\n"), None);
+        assert_eq!(rss_from_status("VmRSS: nada kB\n"), None);
     }
 
     #[test]
