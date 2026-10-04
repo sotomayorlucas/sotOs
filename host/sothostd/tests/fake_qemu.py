@@ -23,8 +23,20 @@ with open(opt("-pidfile"), "w") as f:
     f.write(str(os.getpid()))
 deaf = "deaf" in name
 
+import subprocess
+# El overlay REAL (qcow2 que crea el daemon con qemu-img): los snapshots viven DENTRO de el, como en QEMU de verdad.  Asi un snapshot guardado aca sobrevive a la VM y lo ve (y lo copia) quien clone la instancia.
+overlay = next((x.split("filename=", 1)[1].split(",")[0] for x in argv if x.startswith("driver=file,filename=")), None)
+
+def img(*a):
+    return subprocess.run(["qemu-img", *a], capture_output=True, text=True)
+
+def disk_snaps():
+    if not overlay or not os.path.exists(overlay): return []
+    try: return [s["name"] for s in json.loads(img("info", "--output=json", overlay).stdout).get("snapshots", [])]
+    except (ValueError, OSError): return []
+
 lock = threading.Lock()
-st = {"status": "running", "snaps": [], "jobs": {}}
+st = {"status": "running", "snaps": disk_snaps(), "jobs": {}}
 qmp_clients = []
 
 def event(name, data=None):
@@ -72,9 +84,13 @@ def handle(cmd, a):
             if a.get("devices") != ["disk0"] or ("vmstate" in a and a["vmstate"] != "disk0") or "job-id" not in a or "tag" not in a:
                 return err("GenericError", "argumentos de snapshot invalidos: %r" % (a,))
             tag, jid = a["tag"], a["job-id"]
-            if cmd == "snapshot-save": st["snaps"].append(tag)
+            if cmd == "snapshot-save":
+                st["snaps"].append(tag)
+                if overlay: img("snapshot", "-c", tag, overlay)
             elif tag not in st["snaps"]: return err("GenericError", "snapshot inexistente")
-            elif cmd == "snapshot-delete": st["snaps"].remove(tag)
+            elif cmd == "snapshot-delete":
+                st["snaps"].remove(tag)
+                if overlay: img("snapshot", "-d", tag, overlay)
             else: st["status"] = "running"
             st["jobs"][jid] = {"id": jid, "type": cmd.replace("snapshot-", "snapshot-"), "status": "concluded", "current-progress": 1, "total-progress": 1}
             return {"return": {}}

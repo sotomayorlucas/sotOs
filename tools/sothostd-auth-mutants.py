@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Fase 7 · mutantes de la autenticacion y los roles de sothostd: cada uno ROMPE una defensa a proposito y las pruebas (cargo test: la matriz de roles, el listener TLS real) tienen que
-fallar.  Un mutante que sobrevive es una defensa que ninguna prueba mira.
+"""Mutantes de sothostd: cada uno ROMPE una defensa a proposito y las pruebas (cargo test) tienen que fallar.  Un mutante que sobrevive es una defensa que ninguna prueba mira.
 
-    tools/sothostd-auth-mutants.py [--only NOMBRE ...] [--keep]
+  * `--set auth` (por omision, Fase 7): la autenticacion y los roles (la matriz de roles, el listener TLS real);
+  * `--set fleet` (Fase 8): la flota -- puertos y MAC unicos, destruir / clonar, el tope de instancias y de memoria, las rutas por instancia y su rol;
+  * `--set all`: las dos.
+
+    tools/sothostd-auth-mutants.py [--set auth|fleet|all] [--only NOMBRE ...] [--keep]
 
 Trabaja sobre una COPIA del crate (la original no se toca) y comparte un target dir temporal para no recompilar las dependencias en cada mutante.  Solo host; ~5-8 min.
 """
@@ -12,7 +15,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CRATE = ROOT / "host" / "sothostd"
 
 # (nombre, archivo, texto original (debe aparecer UNA vez), reemplazo, que defensa rompe)
-MUTANTS = [
+AUTH_MUTANTS = [
     ("rol-sin-chequeo", "src/api.rs", "    if ident.role < need {\n        audit_denial(app, &ident.name, \"auth.denied\"", "    if false && ident.role < need {\n        audit_denial(app, &ident.name, \"auth.denied\"", "la autorizacion por rol de cada ruta"),
     ("desconocido-es-lector", "src/auth.rs", "Ok(parse_roster(&text)?.get(fp).cloned())", "Ok(Some(parse_roster(&text)?.get(fp).cloned().unwrap_or(Ident { name: \"x\".into(), role: Role::Viewer })))", "que un certificado valido pero fuera del roster NO entra"),
     ("sin-csrf", "src/api.rs", "if !constant_time_eq(tok.as_bytes(), app.csrf.as_bytes()) {", "if false && !constant_time_eq(tok.as_bytes(), app.csrf.as_bytes()) {", "el token anti-CSRF en las escrituras"),
@@ -53,6 +56,39 @@ MUTANTS = [
 ]
 
 
+# ── Fase 8 · la flota ──
+FLEET_MUTANTS = [
+    ("flota-puertos-compartidos", "src/fleet.rs", "            if used.contains(&p) || out.contains(&p) {", "            if out.contains(&p) {", "que dos instancias no compartan un puerto del host"),
+    ("flota-puerto-sin-sondear", "src/fleet.rs", '            if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {', "            if true {", "que el puerto elegido este libre de verdad en el host (otra cosa puede escuchar ahi)"),
+    ("flota-mac-repetida", "src/fleet.rs", "            if !used.contains(&mac) {\n                return mac;", "            if true {\n                return mac;", "que dos instancias no tengan la misma MAC (si colisiona el hash, se corre)"),
+    ("flota-nombre-ocupado", "src/fleet.rs", "        if self.entries.read().await.contains_key(name) || self.dir_of(name).exists() {", "        if false {", "que crear no pise una instancia (ni un directorio) que ya existe"),
+    ("flota-nombre-reservado", "src/rbac.rs", "        && !crate::config::RESERVED_INSTANCE_NAMES.contains(&n)\n}", "}", "que una instancia no pueda llamarse como una ruta (auth, fleet, export...)"),
+    ("flota-sin-tope-de-instancias", "src/fleet.rs", "        if self.capacity_left().await < names.len() {", "        if false && self.capacity_left().await < names.len() {", "el tope de instancias (fleet.max_instances)"),
+    ("flota-lanzar-parcial", "src/fleet.rs", "        for n in &names {\n            self.check_new_name(n).await?;\n        }\n", "", "que lanzar N sea todo o nada: se validan TODOS los nombres antes de crear el primero"),
+    ("flota-destruir-sin-confirmar", "src/fleet.rs", "        if req.confirm != name {", "        if false && req.confirm != name {", "que destruir pida repetir el nombre"),
+    ("flota-destruir-viva", "src/fleet.rs", '        let st = e.app.vm.status().await;\n        if !matches!(st["state"].as_str(), Some("stopped" | "crashed")) {\n            return Err(FleetError::Conflict(format!("{name:?} esta', '        let st = e.app.vm.status().await;\n        if false && !matches!(st["state"].as_str(), Some("stopped" | "crashed")) {\n            return Err(FleetError::Conflict(format!("{name:?} esta', "que no se destruya una instancia VIVA"),
+    ("flota-destruir-la-por-defecto", "src/fleet.rs", "        if name == self.default {", "        if false && name == self.default {", "que la instancia por defecto (la del perfil) no se destruya desde la API"),
+    ("flota-destruir-cualquier-directorio", "src/fleet.rs", '        if !dir.join("fleet.json").is_file() || !dir.join("profile.toml").is_file() || dir.file_name().and_then(|n| n.to_str()) != Some(name) {', "        if false {", "que solo se borre un directorio con la marca de la flota"),
+    ("flota-clonar-viva", "src/fleet.rs", '        if !matches!(st["state"].as_str(), Some("stopped" | "crashed")) {\n            return Err(FleetError::Conflict(format!("{src:?} esta', '        if false && !matches!(st["state"].as_str(), Some("stopped" | "crashed")) {\n            return Err(FleetError::Conflict(format!("{src:?} esta', "que no se clone una instancia VIVA (el overlay tiene que estar quieto)"),
+    ("flota-clon-sin-restaurar", "src/fleet.rs", 'meta["pending_restore"] = tag.clone().map(Value::from).unwrap_or(Value::Null);', 'meta["pending_restore"] = Value::Null;', "que el clon restaure el snapshot pedido en su primer arranque"),
+    ("flota-clon-hereda-arranques", "src/fleet.rs", '                    meta["boots"] = json!(0);\n', "", "que el contador de arranques del clon empiece de cero"),
+    ("flota-memoria-sin-guarda", "src/vm.rs", "            Some(av) if !fits_in_host(", "            Some(av) if false && !fits_in_host(", "negarse a arrancar una VM que no cabe en la RAM del host"),
+    ("flota-memoria-sin-margen", "src/vm.rs", ".saturating_add(min_free_mb)", ".saturating_add(0)", "dejar el margen libre del host (fleet.min_free_mb)"),
+    ("flota-auditoria-sin-instancia", "src/vm.rs", 'o.entry("instance").or_insert_with(|| json!(self.profile.vm.name));', 'o.entry("instance").or_insert_with(|| json!(null));', "que cada entrada de la auditoria compartida diga de CUAL instancia es"),
+    ("flota-persona-de-plantilla-perdida", "src/fleet.rs", "                    spawn_persona(e.clone(), p, who.clone(), self.audit.clone(), self.cfg.persona_wait_s);", "", "que la persona de la plantilla llegue al invitado cuando esta listo"),
+    ("flota-egreso-real-con-restrict", "src/config.rs", '            if self.net.restrict && e == "on" {', '            if false && self.net.restrict && e == "on" {', "que un sensor aislado (restrict) no pueda declarar egreso real"),
+    ("flota-ruta-de-instancia-con-rol-de-lector", "src/rbac.rs", '            t => rule_for(m, &format!("/api/v1/{t}")),', '            _ => Some("fleet.list"),', "que la ruta de una instancia lleve el rol de la operacion de adentro"),
+    ("flota-clonar-como-lector", "src/rbac.rs", '"clone" if m == Method::POST => Some("fleet.clone"),', '"clone" if m == Method::POST => Some("fleet.list"),', "que clonar sea de operador"),
+    ("flota-instancias-anidadas", "src/rbac.rs", 't if t == "fleet" || t.starts_with("fleet/") || t == "instances" || t.starts_with("instances/") => None,', "t if false => None,", "que no exista /instances/a/instances/b ni las rutas de la flota por una instancia"),
+    ("flota-destruir-como-operador", "src/rbac.rs", '("fleet.destroy", Role::Admin),', '("fleet.destroy", Role::Operator),', "que destruir sea de admin (y el documento lo dice)"),
+    ("flota-sin-guarda", "src/fleet.rs", "        .layer(axum::middleware::from_fn_with_state(guard_app, api::guard))", "", "que la guarda (Host, Origin, identidad, rol, CSRF, ritmo) cubra tambien las rutas de la flota"),
+    ("flota-control-sin-cambio", "src/fleet.rs", "self.cfg.max_instances.saturating_sub(self.entries.read().await.len())", "self.cfg.max_instances.saturating_sub(self.entries.read().await.len() )", "(control: este mutante no cambia nada y DEBE sobrevivir)"),
+]
+
+
+SETS = {"auth": AUTH_MUTANTS, "fleet": FLEET_MUTANTS, "all": AUTH_MUTANTS + FLEET_MUTANTS}
+
+
 def sh(cmd, cwd, env, timeout=900):
     return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
 
@@ -66,7 +102,7 @@ def fresh_test(cwd, env, *extra):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", nargs="*"); ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--set", choices=sorted(SETS), default="auth"); ap.add_argument("--only", nargs="*"); ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="sothostd-mut."))
     try:
@@ -83,6 +119,9 @@ def run(a, tmp):
     shutil.copytree(CRATE, work, ignore=shutil.ignore_patterns("target"))
     for d in ("docs", "tools", "tests"):
         (tmp / d).symlink_to(ROOT / d)
+    for d in (ROOT / "host").iterdir():                          # las plantillas y los perfiles que entrega el repositorio (Fase 8: una prueba comprueba que son validos)
+        if d.name != "sothostd":
+            (host / d.name).symlink_to(d)
     # El target dir va en el DISCO, no en /tmp (un tmpfs de unos GB): una compilacion de debug de este crate pesa ~2 GB y se reusa entre corridas.
     target = pathlib.Path(os.environ.get("SOTHOSTD_MUT_TARGET") or os.path.expanduser("~/.cache/sothostd-mut-target"))
     target.mkdir(parents=True, exist_ok=True)
@@ -93,12 +132,12 @@ def run(a, tmp):
         return 1
     print("INFO · linea base: las pruebas pasan sin mutar", flush=True)
     bad = 0
-    for name, rel, old, new, what in MUTANTS:
+    for name, rel, old, new, what in SETS[a.set]:
         if a.only and name not in a.only:
             continue
         f = work / rel
         src = f.read_text()
-        control = name.startswith("control")
+        control = "control" in name
         if src.count(old) != 1:
             print(f"FAIL · {name}: el texto a mutar aparece {src.count(old)} veces en {rel} (el codigo cambio: actualizar el mutante)")
             bad += 1

@@ -10,7 +10,7 @@
 //! alcanza el loopback del host (10.0.2.2), asi que un panel en HTTP plano era alcanzable por el atacante.  La PKI se crea con `tools/sothostd-pki.py init --dir <estado>/auth`.
 
 use anyhow::{bail, Context, Result};
-use sothostd::api::{self, App};
+use sothostd::fleet;
 use sothostd::audit::{self, Audit};
 use sothostd::auth::{self, AuthState, TlsPaths};
 use sothostd::config::{InstancePaths, Profile};
@@ -70,7 +70,8 @@ async fn main() -> Result<()> {
 
 async fn serve(args: &[String]) -> Result<()> {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
-    let profile = Profile::load(&PathBuf::from(flag(args, "--profile").context("falta --profile")?))?;
+    let profile_path = PathBuf::from(flag(args, "--profile").context("falta --profile")?);
+    let profile = Profile::load(&profile_path)?;
     let listen: SocketAddr = flag(args, "--listen").unwrap_or_else(|| "127.0.0.1:8480".into()).parse().context("--listen: direccion:puerto")?;
     if !listen.ip().is_loopback() {
         bail!("{listen}: el plano de gestion escucha SOLO en loopback (R4 de docs/management-plane.md).  Para acceso remoto usa un tunel SSH o una VPN que termine en ESTE loopback: ssh -L 8480:127.0.0.1:8480 host");
@@ -94,7 +95,7 @@ async fn serve(args: &[String]) -> Result<()> {
     })
     .map_err(|e| anyhow::anyhow!("{e}"))?);
     let vm = Vm::new(profile, &sd, audit.clone()).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let _ = audit.append("local", "daemon.start", serde_json::json!({"listen": listen.to_string(), "vm": vm.profile.vm.name, "auth": "mtls", "restrict": vm.profile.net.restrict}), true, "");
+    let _ = audit.append("local", "daemon.start", serde_json::json!({"listen": listen.to_string(), "vm": vm.profile.vm.name, "auth": "mtls", "restrict": vm.profile.net.restrict, "max_instances": vm.profile.fleet.max_instances}), true, "");
     if let Some(t) = &vm.telemetry {
         t.ensure_exporter();          // lo ya guardado sigue saliendo aunque la VM este apagada
     }
@@ -102,7 +103,12 @@ async fn serve(args: &[String]) -> Result<()> {
 
     let auth = AuthState::new(roster_path);
     let stats = auth.stats.clone();
-    let app = App::new(vm.clone(), listen, csrf_token()?, auth);
+    // La flota: la instancia por defecto (la de este perfil) mas las que el estado recuerda; cada una con su VM readoptada si sobrevivio.
+    let fleet = fleet::Fleet::open(vm.clone(), &profile_path, &sd, listen, csrf_token()?, auth).await;
+    let n = fleet.names().await;
+    if n.len() > 1 {
+        tracing::info!("flota: {} instancias ({})", n.len(), n.join(", "));
+    }
     let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("no se pudo escuchar en {listen}"))?;
     tracing::info!("sothostd escuchando en https://{listen}/ con mTLS  (VM {:?}, estado en {})", vm.profile.vm.name, sd.display());
     if adopted {
@@ -125,7 +131,7 @@ async fn serve(args: &[String]) -> Result<()> {
             }
         });
     }
-    auth::serve(listener, tls, api::router(app), stats, async {
+    auth::serve(listener, tls, fleet::router(fleet.clone()).await, stats, async {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM");
         tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
     })

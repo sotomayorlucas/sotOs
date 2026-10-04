@@ -7,6 +7,7 @@ publish = false
 description = "Daemon del host del plano de gestion de sotOs: envuelve la VM (QEMU/QMP), sirve la consola web y sella el audit log"
 
 [dependencies]
+tower = { version = "0.5", features = ["util"] }
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "sync", "time", "fs", "signal"] }
 serde = { version = "1", features = ["derive"] }
@@ -28,7 +29,6 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service", "server"] }
 
 [dev-dependencies]
-tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 rand = { version = "0.8", default-features = false, features = ["std", "std_rng"] }
 tempfile = "3"

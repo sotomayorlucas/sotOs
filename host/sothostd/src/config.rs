@@ -36,6 +36,9 @@ pub struct Profile {
     /// Fase 7: lo que concierne al listener del panel.
     #[serde(default)]
     pub server: ServerCfg,
+    /// Fase 8: la flota (solo se lee del perfil de la instancia POR DEFECTO, el que recibe `serve --profile`).
+    #[serde(default)]
+    pub fleet: FleetCfg,
     /// Directorio del perfil: contra el se resuelven las rutas relativas.  No viene del TOML.
     #[serde(skip)]
     pub base_dir: PathBuf,
@@ -88,13 +91,60 @@ pub struct NetCfg {
     /// desarrollo... no).  Cuesta el egreso REAL (paquetes, DNS real): si el despliegue lo necesita, hay que aislar el loopback del host de otra manera (docs/management-plane.md §12).
     #[serde(default)]
     pub restrict: bool,
+    /// La politica de egreso del senuelo como DECISION DE DESPLIEGUE (`off` | `guarded` | `on`): viaja por `-fw_cfg name=opt/sotos/egress` y orch la lee al arrancar (la misma clave que usa `just sensor`).
+    /// Sin ella rige el default del arbol (y el asistente de la consola del operador, si alguien lo acepta con Enter, deja `guarded`).  `on` deja salir TRAFICO REAL: es una decision, no un valor por defecto.
+    #[serde(default)]
+    pub egress: Option<String>,
 }
 
 impl Default for NetCfg {
     fn default() -> Self {
-        NetCfg { mac: default_mac(), expose: false, forward: vec![], restrict: false }
+        NetCfg { mac: default_mac(), expose: false, forward: vec![], restrict: false, egress: None }
     }
 }
+
+/// Fase 8 · la flota.  Los topes existen porque un invitado NO arranca con menos de 4 GiB (medido: 1 y 2 GiB no levantan el canal de control) y ocupa ~2,2 GiB reales del host una vez arrancado.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FleetCfg {
+    /// Instancias como maximo (incluida la por defecto).
+    #[serde(default = "fleet_max")]
+    pub max_instances: usize,
+    /// Rango de puertos del host para los `hostfwd` de las instancias nuevas (`port_base .. port_base + port_count`); siempre en loopback.
+    #[serde(default = "fleet_port_base")]
+    pub port_base: u16,
+    #[serde(default = "fleet_port_count")]
+    pub port_count: u16,
+    /// Memoria del host que tiene que quedar LIBRE (MemAvailable) despues de reservar `memory_mb` del invitado, para dejar arrancar una instancia.
+    #[serde(default = "fleet_min_free")]
+    pub min_free_mb: u64,
+    /// Que porcentaje de `vm.memory_mb` se reserva al decidir si cabe otra VM (25..=100).  100 = pesimista: el invitado PUEDE tocar toda su RAM, y si el host se queda sin memoria el kernel mata a QEMU.
+    /// Medido en una maquina de 15 GiB: un invitado de 4 GiB ocupa ~2,2 GiB reales (55 %) despues de arrancar y de recibir una sesion; bajarlo es apostar a que el invitado no crezca.
+    #[serde(default = "fleet_reserve_pct")]
+    pub reserve_pct: u32,
+    /// Donde estan las plantillas (`*.toml`), relativo al perfil.  Ademas se leen las de `<estado>/templates/`.
+    #[serde(default)]
+    pub templates: Option<String>,
+    /// Cuantos segundos se espera, tras arrancar una instancia con una persona de plantilla, a que el invitado pueda recibir la escritura antes de darse por vencido (queda en la auditoria como fallo).
+    #[serde(default = "fleet_persona_wait")]
+    pub persona_wait_s: u64,
+}
+
+impl Default for FleetCfg {
+    fn default() -> Self {
+        FleetCfg { max_instances: fleet_max(), port_base: fleet_port_base(), port_count: fleet_port_count(), min_free_mb: fleet_min_free(), reserve_pct: fleet_reserve_pct(), templates: None, persona_wait_s: fleet_persona_wait() }
+    }
+}
+
+fn fleet_max() -> usize { 6 }
+fn fleet_port_base() -> u16 { 18100 }
+fn fleet_port_count() -> u16 { 400 }
+fn fleet_min_free() -> u64 { 1024 }
+fn fleet_reserve_pct() -> u32 { 100 }
+fn fleet_persona_wait() -> u64 { 120 }
+
+/// Nombres que una instancia NO puede llevar: son directorios o rutas del propio estado del daemon (`<estado>/<nombre>` es el directorio de la instancia).
+pub const RESERVED_INSTANCE_NAMES: [&str; 8] = ["auth", "templates", "fleet", "instances", "export", "audit", "scenarios", "tmp"];
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -297,6 +347,30 @@ impl Profile {
         if !ok_name {
             return bad(format!("vm.name {n:?}: minusculas, digitos y guiones, empieza con letra, hasta 32 (se usa como nombre de directorio)"));
         }
+        if RESERVED_INSTANCE_NAMES.contains(&n.as_str()) {
+            return bad(format!("vm.name {n:?}: es un nombre reservado del estado del daemon ({})", RESERVED_INSTANCE_NAMES.join(", ")));
+        }
+        if let Some(e) = &self.net.egress {
+            if !matches!(e.as_str(), "off" | "guarded" | "on") {
+                return bad(format!("net.egress {e:?}: off | guarded | on"));
+            }
+            if self.net.restrict && e == "on" {
+                return bad("net.egress = \"on\" con net.restrict = true: restrict corta TODA salida del invitado, asi que el egreso real no existiria (elegi uno)".into());
+            }
+        }
+        let f = &self.fleet;
+        if f.max_instances == 0 || f.max_instances > 64 {
+            return bad(format!("fleet.max_instances {}: 1..=64", f.max_instances));
+        }
+        if !(25..=100).contains(&f.reserve_pct) {
+            return bad(format!("fleet.reserve_pct {}: 25..=100", f.reserve_pct));
+        }
+        if !(2..=900).contains(&f.persona_wait_s) {
+            return bad(format!("fleet.persona_wait_s {}: 2..=900", f.persona_wait_s));
+        }
+        if f.port_count == 0 || (f.port_base as u32 + f.port_count as u32) > 65_535 || f.port_base < 1024 {
+            return bad(format!("fleet.port_base/port_count ({}+{}): puertos no privilegiados y dentro de 65535", f.port_base, f.port_count));
+        }
         for h in &self.server.extra_hosts {
             let ok = match h.rsplit_once(':') {
                 Some((host, port)) => !host.is_empty() && host.len() <= 253 && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') && port.parse::<u16>().map(|p| p != 0).unwrap_or(false) && !port.starts_with('0'),
@@ -494,6 +568,10 @@ impl Profile {
             if self.control.write {
                 v.extend([a("-fw_cfg"), a("name=opt/sotos/mgmt_write,string=1")]);
             }
+        }
+        // La politica de egreso del senuelo tambien es una decision de despliegue (la misma clave que usa `just sensor`), con o sin canal de control.
+        if let Some(e) = &self.net.egress {
+            v.extend([a("-fw_cfg"), format!("name=opt/sotos/egress,string={e}")]);
         }
         // QMP: socket unix, jamas TCP.
         v.extend([a("-qmp"), format!("unix:{},server=on,wait=off", utf8(&paths.qmp_sock)?)]);
@@ -728,5 +806,40 @@ image = "d.img"
         for malo in ["localhost", "localhost:0", "localhost:70000", ":9000", "a b:9000", "http://x:1", "x@y:1", "x/y:1", "x:09"] {
             assert!(Profile::parse(&format!("{base}[server]\nextra_hosts = [{malo:?}]\n")).is_err(), "{malo:?} deberia rechazarse");
         }
+    }
+
+    #[test]
+    fn el_egreso_es_una_decision_de_despliegue_y_viaja_por_fw_cfg() {
+        let base = "[vm]\nname = \"t\"\nmemory_mb = 4096\n[boot]\nkernel = \"k\"\ninitrd = \"i\"\n[disk]\nimage = \"d\"\n";
+        let paths = InstancePaths::new(Path::new("/tmp/x"), "t");
+        let sin = Profile::parse(base).unwrap();
+        assert!(!sin.qemu_args(&paths, 1).unwrap().join(" ").contains("opt/sotos/egress"), "sin net.egress el guest no recibe nada: manda el default del arbol");
+        for modo in ["off", "guarded", "on"] {
+            let p = Profile::parse(&format!("{base}[net]\negress = \"{modo}\"\n")).unwrap();
+            let a = p.qemu_args(&paths, 1).unwrap();
+            assert!(a.join(" ").contains(&format!("-fw_cfg name=opt/sotos/egress,string={modo}")), "{modo}");
+            let sin_fw: Vec<&String> = a.iter().filter(|x| !x.contains("opt/sotos/egress") && *x != "-fw_cfg").collect();
+            assert_eq!(sin_fw, sin.qemu_args(&paths, 1).unwrap().iter().collect::<Vec<_>>(), "pedir el egreso agrega SOLO el fw_cfg");
+        }
+        assert!(Profile::parse(&format!("{base}[net]\negress = \"open\"\n")).is_err(), "`open` no existe: solo off | guarded | on");
+        assert!(Profile::parse(&format!("{base}[net]\negress = \"on\"\nrestrict = true\n")).is_err(), "egreso real con restrict: se contradicen");
+        assert!(Profile::parse(&format!("{base}[net]\negress = \"guarded\"\nrestrict = true\n")).is_ok());
+    }
+
+    #[test]
+    fn la_flota_tiene_topes_y_nombres_reservados() {
+        let base = "[vm]\nname = \"{n}\"\nmemory_mb = 4096\n[boot]\nkernel = \"k\"\ninitrd = \"i\"\n[disk]\nimage = \"d\"\n";
+        for n in ["auth", "templates", "fleet", "instances", "export", "audit", "scenarios", "tmp"] {
+            assert!(Profile::parse(&base.replace("{n}", n)).is_err(), "{n} es un directorio del estado del daemon: una instancia con ese nombre lo pisaria");
+        }
+        assert!(Profile::parse(&base.replace("{n}", "lab-01")).is_ok());
+        let ok = |extra: &str| Profile::parse(&format!("{}{extra}", base.replace("{n}", "t"))).is_ok();
+        assert!(ok("[fleet]\nmax_instances = 3\nport_base = 19000\nport_count = 100\n"));
+        assert!(!ok("[fleet]\nmax_instances = 0\n"));
+        assert!(!ok("[fleet]\nmax_instances = 65\n"));
+        assert!(!ok("[fleet]\nport_base = 80\n"), "puertos privilegiados no");
+        assert!(ok("[fleet]\npersona_wait_s = 2\n") && ok("[fleet]\npersona_wait_s = 900\n"));
+        assert!(!ok("[fleet]\npersona_wait_s = 1\n") && !ok("[fleet]\npersona_wait_s = 901\n"), "la espera de la persona: 2..=900 s");
+        assert!(!ok("[fleet]\nport_base = 65000\nport_count = 1000\n"), "se pasa de 65535");
     }
 }

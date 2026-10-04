@@ -198,7 +198,7 @@
   // ── contadores del pipe (R6: lo que se pierde se ve) ───────────────────────────────────────────────────────
   async function refreshStats() {
     try {
-      const r = await fetch("/api/v1/telemetry/stats");
+      const r = await fetch(SOT.api + "/telemetry/stats");
       if (!r.ok) return;
       const s = await r.json();
       const box = $("tel-stats");
@@ -237,7 +237,7 @@
 
   function connect() {
     const since = Math.max(0, headSeq - 400);
-    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/v1/telemetry/ws?since=" + since);
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + SOT.api + "/telemetry/ws?since=" + since);
     ws.onopen = () => { retry = 500; $("tel-link").textContent = "conectado"; $("tel-link").className = "good"; };
     ws.onmessage = (m) => {
       let o; try { o = JSON.parse(m.data); } catch (_) { return; }
@@ -251,7 +251,7 @@
   async function init() {
     const panel = $("tel-panel");
     let st;
-    try { st = await fetch("/api/v1/telemetry/stats"); } catch (_) { return; }
+    try { st = await fetch(SOT.api + "/telemetry/stats"); } catch (_) { return; }
     if (!st.ok) return;                                  // el perfil no habilita [telemetry]: el panel no existe
     panel.hidden = false;
     $("tel-os").addEventListener("change", (ev) => { filt.os = ev.target.value; dirty = true; });

@@ -46,17 +46,17 @@
   let busy = false;
 
   const OPS = {
-    "start":       { run: () => api("POST", "/api/v1/vm/start", {}), ok: "iniciada" },
-    "start-fresh": { run: () => api("POST", "/api/v1/vm/start", { fresh: true }), ok: "iniciada desde cero",
+    "start":       { run: () => api("POST", SOT.api + "/vm/start", {}), ok: "iniciada" },
+    "start-fresh": { run: () => api("POST", SOT.api + "/vm/start", { fresh: true }), ok: "iniciada desde cero",
                      confirm: ["Iniciar desde cero", "Se recrea el disco desde la imagen dorada. Se pierden el estado del disco y TODOS los snapshots."] },
-    "pause":       { run: () => api("POST", "/api/v1/vm/pause"), ok: "pausada" },
-    "resume":      { run: () => api("POST", "/api/v1/vm/resume"), ok: "reanudada" },
-    "reset":       { run: () => api("POST", "/api/v1/vm/reset"), ok: "reiniciada",
+    "pause":       { run: () => api("POST", SOT.api + "/vm/pause"), ok: "pausada" },
+    "resume":      { run: () => api("POST", SOT.api + "/vm/resume"), ok: "reanudada" },
+    "reset":       { run: () => api("POST", SOT.api + "/vm/reset"), ok: "reiniciada",
                      confirm: ["Reiniciar la VM", "Reinicio brusco del invitado: se pierde lo que no este en disco."] },
-    "poweroff":    { run: () => api("POST", "/api/v1/vm/poweroff", { wait_s: 15 }),
+    "poweroff":    { run: () => api("POST", SOT.api + "/vm/poweroff", { wait_s: 15 }),
                      ok: (r) => (r && r.stopped ? "apagada" : "el invitado no atendio el apagado; usa Matar si hace falta"),
                      confirm: ["Apagar (ACPI)", "Se le pide al invitado que se apague. Si no responde en 15 s no se fuerza."] },
-    "kill":        { run: () => api("POST", "/api/v1/vm/kill"), ok: "matada",
+    "kill":        { run: () => api("POST", SOT.api + "/vm/kill"), ok: "matada",
                      confirm: ["Matar la VM", "SIGKILL a QEMU. Se pierde todo lo que no este en disco o en un snapshot."] },
   };
 
@@ -78,6 +78,7 @@
   function render() {
     if (!status) return;
     const s = status.state;
+    $("vm-name").textContent = status.name;           // la instancia de ESTA pagina (puede no ser la por defecto: ?instance=)
     const b = $("state");
     b.textContent = s;
     b.dataset.state = s;
@@ -117,7 +118,7 @@
 
   async function refresh() {
     try {
-      status = await api("GET", "/api/v1/vm");
+      status = await api("GET", SOT.api + "/vm");
       render();
     } catch (e) { say("estado: " + e.message, true); }
     await refreshSnaps();
@@ -126,7 +127,7 @@
   async function refreshSnaps() {
     const ul = $("snaps");
     let list;
-    try { list = await api("GET", "/api/v1/snapshots"); } catch (_) { return; }
+    try { list = await api("GET", SOT.api + "/snapshots"); } catch (_) { return; }
     ul.replaceChildren();
     if (!list.length) { ul.appendChild(el("li", "muted", "sin snapshots")); return; }
     for (const s of list) {
@@ -138,11 +139,11 @@
       const load = el("button", "", "Restaurar");
       load.dataset.cat = "vm.snapshot.load";
       load.addEventListener("click", () => act("Restaurar snapshot", `Se descarta el estado actual y se vuelve a ${JSON.stringify(s.tag)}.`,
-        () => api("POST", "/api/v1/snapshots/" + encodeURIComponent(s.tag) + "/load"), "snapshot restaurado"));
+        () => api("POST", SOT.api + "/snapshots/" + encodeURIComponent(s.tag) + "/load"), "snapshot restaurado"));
       const del = el("button", "danger", "Borrar");
       del.dataset.cat = "vm.snapshot.delete";
       del.addEventListener("click", () => act("Borrar snapshot", `Se borra ${JSON.stringify(s.tag)} para siempre.`,
-        () => api("DELETE", "/api/v1/snapshots/" + encodeURIComponent(s.tag)), "snapshot borrado"));
+        () => api("DELETE", SOT.api + "/snapshots/" + encodeURIComponent(s.tag)), "snapshot borrado"));
       li.appendChild(load);
       li.appendChild(del);
       ul.appendChild(li);
@@ -188,7 +189,7 @@
   $("snap-save").addEventListener("click", () => {
     const tag = $("snap-tag").value.trim();
     if (!/^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,63}$/.test(tag)) { say("etiqueta invalida: letras, digitos, _ . -", true); return; }
-    act("", "", async () => { const r = await api("POST", "/api/v1/snapshots", { tag }); $("snap-tag").value = ""; return r; }, "snapshot guardado");
+    act("", "", async () => { const r = await api("POST", SOT.api + "/snapshots", { tag }); $("snap-tag").value = ""; return r; }, "snapshot guardado");
   });
 
   // ── consola ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -208,7 +209,7 @@
   });
 
   function connectConsole() {
-    const ws = new WebSocket(WS + "/api/v1/console/ws");
+    const ws = new WebSocket(WS + SOT.api + "/console/ws");
     ws.binaryType = "arraybuffer";
     conWs = ws;
     ws.onopen = () => { conRetry = 500; };
@@ -241,7 +242,7 @@
 
   let evRetry = 500;
   function connectEvents() {
-    const ws = new WebSocket(WS + "/api/v1/events/ws");
+    const ws = new WebSocket(WS + SOT.api + "/events/ws");
     ws.onopen = () => { evRetry = 500; };
     ws.onmessage = (m) => {
       let e;
@@ -312,7 +313,7 @@
     guestBusy = true;
     try {
       // UNA peticion, siempre 200: que el guest no este (reiniciando, mgmtd sin arrancar) es un dato del panel, no un error de red.
-      const ov = await api("GET", "/api/v1/guest/overview");
+      const ov = await api("GET", SOT.api + "/guest/overview");
       const st = ov.link;
       if (!ov.available) {
         link.className = "bad";
@@ -368,7 +369,7 @@
     }
   }
 
-  api("GET", "/api/v1/whoami").then((w) => {
+  api("GET", SOT.api + "/whoami").then((w) => {
     who = w;
     $("who").textContent = w.name + " · " + w.role;       // el nombre sale del roster del daemon: textContent igual, como todo
     $("who").dataset.role = w.role;

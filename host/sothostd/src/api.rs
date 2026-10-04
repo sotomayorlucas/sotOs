@@ -42,7 +42,7 @@ use std::time::Duration;
 /// no puede agotar el cupo del admin (hallazgo del pentest independiente).
 const MAX_WS: usize = 16;
 const MAX_WS_PER_ID: usize = 6;
-const MAX_BODY: usize = 4096;
+pub(crate) const MAX_BODY: usize = 4096;
 
 pub struct App {
     pub vm: Arc<Vm>,
@@ -82,7 +82,13 @@ impl App {
     }
 }
 
+/// El router de UNA instancia CON su guarda (identidad, rol, CSRF, ritmo).  Con una flota la guarda se aplica UNA vez en la entrada (`fleet::router`) y cada instancia usa `inner_router`.
 pub fn router(app: Arc<App>) -> Router {
+    inner_router(app.clone()).layer(DefaultBodyLimit::max(MAX_BODY * 4)).layer(middleware::from_fn_with_state(app, guard))
+}
+
+/// Las rutas de una instancia, SIN guarda.
+pub fn inner_router(app: Arc<App>) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/static/{file}", get(static_file))
@@ -117,8 +123,6 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/console/text", get(console_text))
         .route("/api/v1/events/ws", get(events_ws))
         .route("/api/v1/whoami", get(whoami))
-        .layer(DefaultBodyLimit::max(MAX_BODY * 4))
-        .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
 
@@ -197,7 +201,7 @@ fn audit_denial(app: &App, who: &str, op: &str, args: Value, detail: &str) {
 ///   3. AUTORIZACION: el roster dice quien es esa huella AHORA (se relee) y el catalogo (`rbac`) que rol pide la operacion.  Lo que no esta en la tabla es 404;
 ///   4. CSRF en todo lo que no es GET/HEAD;
 ///   5. limite de tasa de escrituras por identidad.
-async fn guard(State(app): State<Arc<App>>, mut req: Request, next: Next) -> Response {
+pub(crate) async fn guard(State(app): State<Arc<App>>, mut req: Request, next: Next) -> Response {
     let mutating = !(req.method() == Method::GET || req.method() == Method::HEAD);
     let mut resp = match check(&app, &mut req) {
         Ok(ident) => {
@@ -280,7 +284,7 @@ fn check(app: &Arc<App>, req: &mut Request) -> Result<Ident, Response> {
 
 // ───────────────────────────── errores ─────────────────────────────
 
-pub struct ApiError(StatusCode, &'static str, String);
+pub struct ApiError(pub(crate) StatusCode, pub(crate) &'static str, pub(crate) String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -321,7 +325,7 @@ impl From<CtlError> for ApiError {
 
 type ApiResult = Result<Json<Value>, ApiError>;
 
-fn body<T: DeserializeOwned + Default>(b: &Bytes) -> Result<T, ApiError> {
+pub(crate) fn body<T: DeserializeOwned + Default>(b: &Bytes) -> Result<T, ApiError> {
     if b.len() > MAX_BODY {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "too_large", format!("el cuerpo mide {} bytes; el maximo es {MAX_BODY}", b.len())));
     }
@@ -338,6 +342,8 @@ const APP_JS: &str = include_str!("../web/app.js");
 const APP_CSS: &str = include_str!("../web/app.css");
 const TELEMETRY_JS: &str = include_str!("../web/telemetry.js");
 const DECEPTION_JS: &str = include_str!("../web/deception.js");
+const BASE_JS: &str = include_str!("../web/base.js");
+const FLEET_JS: &str = include_str!("../web/fleet.js");
 const XTERM_JS: &str = include_str!("../web/vendor/xterm.js");
 const XTERM_CSS: &str = include_str!("../web/vendor/xterm.css");
 
@@ -351,6 +357,8 @@ async fn static_file(Path(file): Path<String>) -> Response {
         "app.js" => ("text/javascript; charset=utf-8", APP_JS),
         "telemetry.js" => ("text/javascript; charset=utf-8", TELEMETRY_JS),
         "deception.js" => ("text/javascript; charset=utf-8", DECEPTION_JS),
+        "base.js" => ("text/javascript; charset=utf-8", BASE_JS),
+        "fleet.js" => ("text/javascript; charset=utf-8", FLEET_JS),
         "app.css" => ("text/css; charset=utf-8", APP_CSS),
         "xterm.js" => ("text/javascript; charset=utf-8", XTERM_JS),
         "xterm.css" => ("text/css; charset=utf-8", XTERM_CSS),
@@ -1139,11 +1147,19 @@ mod tests {
 
     #[test]
     fn el_javascript_de_la_ui_no_usa_las_formas_peligrosas() {
+        // y NINGUN dialogo del navegador (alert/confirm/prompt): bloquean la automatizacion y no se pueden estilar
+        for js in [APP_JS, TELEMETRY_JS, DECEPTION_JS, BASE_JS, FLEET_JS] {
+            for d in ["alert(", "window.confirm", " confirm(", "prompt("] {
+                assert!(!js.contains(d), "un script usa el dialogo del navegador {d:?}");
+            }
+        }
         // T1: todo lo que viene del invitado se pone con textContent.  Esto lo hace cumplir.
         for mal in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "setTimeout(\"", "setInterval(\""] {
             assert!(!APP_JS.contains(mal), "app.js usa {mal:?}: los datos del invitado son hostiles");
             assert!(!TELEMETRY_JS.contains(mal), "telemetry.js usa {mal:?}: los datos del invitado son hostiles");
             assert!(!DECEPTION_JS.contains(mal), "deception.js usa {mal:?}: los datos del invitado son hostiles");
+            assert!(!BASE_JS.contains(mal), "base.js usa {mal:?}");
+            assert!(!FLEET_JS.contains(mal), "fleet.js usa {mal:?}: los nombres y los datos del invitado son hostiles");
         }
     }
 

@@ -254,12 +254,31 @@ class Events:
 
 # ───────────────────────────── el daemon como proceso ─────────────────────────────
 
+def relax_memory_guard(profile):
+    """Fase 8: el daemon se niega a arrancar una VM que no cabe en la RAM LIBRE del host (por omision: el invitado entero + 1 GiB).  Un barrido de gates corre varias VM a la vez en una maquina de 15 GiB
+    y la guarda -que es del DESPLIEGUE, no de lo que un gate mide- las rechazaba (`sothostd-gate`: «no hay memoria para otra VM … 3533 MiB disponibles»).  Los gates sueltan la guarda en su COPIA del
+    perfil (25 % del invitado, sin margen); el gate de la flota (`strict_memory=True`) y el daemon real la dejan como esta."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.abspath(profile)
+    assert not path.startswith(root + os.sep), f"{path}: es del repositorio; los gates trabajan sobre una copia"
+    t = open(path).read()
+    t = re.sub(r"(?m)^(min_free_mb|reserve_pct)\s*=.*\n", "", t)
+    if re.search(r"(?m)^\[fleet\]\s*$", t):
+        t = re.sub(r"(?m)^\[fleet\]\s*\n", "[fleet]\nreserve_pct = 25\nmin_free_mb = 0\n", t, count=1)
+    else:
+        t += "\n[fleet]\nreserve_pct = 25\nmin_free_mb = 0\n"
+    open(path, "w").write(t)
+
+
 class Daemon:
-    def __init__(self, binary, profile, state, port, log):
+    def __init__(self, binary, profile, state, port, log, strict_memory=False):
         self.binary, self.profile, self.state, self.port, self.log = binary, profile, state, port, log
+        self.strict_memory = strict_memory
         self.p = None
 
     def start(self):
+        if not self.strict_memory:
+            relax_memory_guard(self.profile)
         self.auth = setup_pki(self.state)
         _CTX["default"] = make_ctx(self.auth, "gate-admin")
         self.p = subprocess.Popen([self.binary, "serve", "--profile", self.profile, "--state-dir", self.state,

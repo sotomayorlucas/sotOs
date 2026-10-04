@@ -47,3 +47,5 @@ tools/sothostd-auth-gate.sh
 tools/mgmt-exposure-gate.sh
 tools/mgmt-roles-gate.sh
 tools/secrets-gate.sh
+tools/fleet-live-gate.sh
+tools/sothostd-fleet-gate.sh

@@ -36,6 +36,8 @@
 
 **Fase 7 (endurecimiento: mTLS con certificado de cliente, roles que se hacen cumplir, el engaño ya no alcanza el panel, secretos fuera del repositorio): hecha en su parte de código, con el pentest independiente PENDIENTE.** Hallazgo, decisiones, mediciones y lo que falta en §12.
 
+**Fase 8 (flota del lab: varias instancias por host desde plantillas, clonado desde snapshot, panel de inventario y salud, instalador y guía de operación; libvirt evaluado): hecha, con límites dichos.** Alcance, mediciones y lo que no se probó en §13.
+
 **La pregunta abierta de la Fase 0** («¿sottrace conservó la semántica causal tras la migración?») tiene respuesta:
 *nunca la tuvo.* El evento (`sotguard_event_t`) tenía cuatro campos (`pid`, `type`, `conn_id`, `timestamp`); la migración a
 sotKernel tocó sottrace en tres commits, todos de comentarios, un include y un `target_link_libraries`. La causalidad se
@@ -289,6 +291,10 @@ Tres cosas que esta tabla obliga a decir:
 | `vm.snapshot.delete` | W | admin | |
 | **`console.input`** | **W** | **admin** | **la consola de operador no tiene roles internos**: hay *un* login y 131 entradas de catálogo (42 de sistema, 41 fixtures de demo), y todo es escribible. Quien teclea ahí puede todo. |
 | `export.config` | W | admin | destino del shipper, retención |
+| `fleet.list` | R | viewer | **Fase 8.** El inventario de la flota (estado, plantilla, puertos, persona, salud del enlace de cada instancia) y las plantillas |
+| `fleet.create` | W | operator | **Fase 8.** Crear una instancia —o varias de una vez— desde una **plantilla**. El operador elige plantilla y nombre; `write`, `egress` y `restrict` salen de la plantilla (la cura un admin en disco): no se pueden pedir desde la API |
+| `fleet.clone` | W | operator | **Fase 8.** Clonar una instancia **detenida**, opcionalmente desde uno de sus snapshots (copia el overlay y restaura el snapshot en el primer arranque) |
+| `fleet.destroy` | W | **admin** | **Fase 8.** Destruir una instancia detenida: **borra su overlay, sus snapshots y su telemetría**. Exige repetir el nombre |
 
 **`console.view` como texto (para agentes).** `GET /api/v1/console/text?lines=N` (1–500, por defecto 80) devuelve las últimas N líneas de la sotShell reducidas a un
 modelo de líneas (`\r` sobreescribe, `\b` retrocede, `ESC[K` borra; el color se descarta). Sirve para la consola de órdenes, **no** para las pantallas completas (la TUI de
@@ -496,7 +502,7 @@ mismo camino que `poweroff`. No es un defecto del daemon: el daemon dice la verd
   del señuelo: el token viajaba en el HTML de `/` y cualquier proceso que alcanzara el loopback lo leía. Desde la Fase 7 el listener es TLS 1.3 con certificado de cliente obligatorio.
 - Una VM readoptada pierde la consola que QEMU descartó mientras el daemon estaba caído (un `chardev` sin cliente tira lo que
   recibe), y QEMU admite **un solo cliente** de consola: no se puede mirar con `socat` a la vez que el daemon.
-- Una instancia por daemon (la flota es la Fase 8).
+- Una instancia por daemon (la flota se hizo en la Fase 8: §13).
 - La cadena del log de auditoría no detecta una cola truncada (§ del módulo `audit.rs`); `status` expone `audit.head` para
   anclarlo afuera.
 - `kill` es SIGKILL: no hay apagado intermedio entre ACPI (que hoy no funciona, §6.3) y matar.
@@ -1198,4 +1204,109 @@ Los gates de la fase están en `docs/gate-inventory.md` y en la lista de la lín
 **Lo que falta para cerrar la Fase 7** (no lo puedo hacer yo): **(1)** el pentest de una persona ajena al código (paquete en `docs/pentest/`); **(2)** probar un Chrome con un certificado instalado de verdad y un túnel SSH/VPN reales; **(3)** decidir qué hacer con el loopback del host:
 `[net] restrict = true` donde no se necesite el egreso real, o una regla de firewall por usuario del proceso de QEMU donde sí.
 
-Lo que sigue (propuesta, sin decidir): una segunda vía de gestión por socket Unix para el freno de emergencia; leer solo la cola de la auditoría; mover `ca.key` fuera del host; y la **Fase 8** (flota del lab), que **no arranco sin que lo pidas**.
+Lo que sigue (propuesta, sin decidir): una segunda vía de gestión por socket Unix para el freno de emergencia; leer solo la cola de la auditoría; mover `ca.key` fuera del host; y la **Fase 8** (flota del lab), que se hizo después: §13.
+
+## 13. Fase 8 · la flota del lab: varias instancias, una plantilla, un panel
+
+**Una persona con rol de operador lanza tres señuelos de una plantilla con una sola acción y los ve juntos, con su salud, en el panel.** Es el criterio de salida del roadmap y se mide contra VM reales (§13.4). Lo que no estaba en el roadmap y pesó más que
+cualquier decisión de diseño: **el invitado no arranca con menos de 4 GiB** (§13.3), así que la «flota» de una máquina de 15 GiB son **tres** señuelos, no veinte; el diseño gira en torno a esa cifra (la guarda de memoria, el tope, los límites de §13.5).
+
+```
+ operador ── POST /fleet/launch {decoy-debian × 3} ──> UN daemon (sothostd) ── guarda (Host·Origin·identidad·rol·CSRF·ritmo) UNA vez
+                                                          │   ├─ <estado>/deb-01/  overlay.qcow2 · profile.toml · fleet.json · instance.json · telemetria/   ── QEMU deb-01 ── UART de control propia
+ viewer ── GET /fleet (inventario, RAM, señuelo) ─────────┤   ├─ <estado>/deb-02/  …                                                                          ── QEMU deb-02
+                                                          │   └─ <estado>/deb-03/  …                                                                          ── QEMU deb-03
+                                                          └─ UNA auditoría con hash encadenado: cada entrada dice QUIÉN y de CUÁL instancia
+```
+
+### 13.1 Qué hay
+
+| Entregable del roadmap | Estado | Dónde |
+|---|---|---|
+| Múltiples instancias por host, cada una con su perfil y su canal de control | **hecho**: un daemon, N instancias; cada una con su carpeta, su QEMU, su UART de control, su telemetría y sus snapshots | `src/fleet.rs`, `src/vm.rs` |
+| Plantillas de escenario | **hecho (cuatro)**: `decoy-alpine`, `decoy-debian`, `decoy-fedora` (cada una con su persona) y `sensor-aislado` (`restrict`, solo lectura, sin salida). Las cura un admin en disco | `host/templates/*.toml` |
+| Clonado desde snapshot | **hecho y medido** (§13.4): la origen detenida; el clon restaura el snapshot en su primer arranque | `fleet.rs::clone_instance`, `vm.rs::snapshot_load_inner` |
+| Panel de inventario y salud de la flota | **hecho**: tabla con estado, uptime, RAM, puertos, persona/egreso/sesiones del señuelo, eventos; totales con la RAM reservada y la disponible del host; cada fila abre la página de esa instancia (`?instance=`) | `web/fleet.js`, `web/base.js`, `GET /api/v1/fleet` |
+| Evaluar libvirt frente a QMP directo si la flota crece más allá de un host | **evaluado, de escritorio**: conclusión «ahora no» y los disparadores concretos para volver a mirarlo. libvirt no está instalado aquí: **no se probó nada** | `docs/libvirt-evaluation.md` |
+| Empaquetado: instalador del host y documentación de operación | **hecho**: instalador de usuario (sin root) con unidad de systemd, y la guía | `tools/install-host.sh`, `docs/operations.md` |
+| Multi-tenant | fuera de alcance, como dice el roadmap | — |
+
+| Operación | Rol | Qué hace |
+|---|---|---|
+| `fleet.list` | viewer | `GET /api/v1/fleet` (inventario), `/fleet/templates`, `GET /instances/{n}` |
+| `fleet.create`, `fleet.clone` | operator | `POST /fleet/launch` (N de una plantilla, todo o nada en los nombres), `POST /fleet/instances` (una), `POST /instances/{n}/clone` |
+| `fleet.destroy` | **admin** | `DELETE /instances/{n}` con `{"confirm": "<nombre>"}` |
+| `/api/v1/instances/{n}/…` | el de la operación de adentro | misma tabla y mismo rol que la ruta de la instancia por defecto (`/api/v1/…`); no hay anidamiento ni se llega a las rutas de la flota por ahí |
+
+El catálogo del código sigue comparándose con las tablas de §3.1 (una prueba falla si difieren).
+
+### 13.2 Decisiones y desvíos del roadmap (dichos)
+
+1. **Un daemon con N instancias, no N daemons.** La auditoría es una cadena de hashes con un solo escritor, y la PKI, el roster, el token CSRF y el puerto son compartidos: con N procesos habría N auditorías (o un coordinador), N puertos y N páginas. Costo: el daemon es un punto común (si
+   cae, el panel de todas cae; **las VM no**: viven en su grupo de procesos y se readoptan, §13.4) y las operaciones de la flota se serializan con un candado.
+2. **La plantilla es la frontera de confianza.** El operador elige *cuál* plantilla y *cuántas*; **no** elige el egreso, la memoria, las imágenes ni las rutas: la API no los acepta (un `egress` en el pedido da 400 y no se crea nada) y `control.write` y `net.egress` los fija la
+   plantilla, que la cura un admin en disco. No hay API para crear plantillas, a propósito: sería dejarle a un operador cambiar el egreso por la puerta de atrás. Una plantilla rota se lista **con su error** (no desaparece).
+3. **La persona de la plantilla se aplica cuando el invitado está listo**, por el mismo gestor de configuración de la Fase 6, a nombre de quien lanzó; no está «horneada» en la imagen. Necesita `control.write` (si no, la plantilla se marca inválida). Si el invitado no responde en
+   `fleet.persona_wait_s` (120 s), queda `fleet.template_config` con `ok: false` en la auditoría y la instancia sigue con la persona que tenga.
+4. **La guarda de memoria es pesimista por omisión** (`reserve_pct = 100`): se exige que el invitado *entero* quepa, más 1 GiB de margen (`min_free_mb`). Medido: un invitado de 4 GiB ocupa ~2,2 GiB reales (55 %); bajar el porcentaje es apostar a que no crezca, y si el host se queda sin
+   memoria el kernel mata a QEMU, que para un señuelo es peor que no haber arrancado. El margen es **del daemon** (se inyecta en cada instancia): una plantilla no puede aflojarlo.
+5. **Puertos y MAC los asigna la flota.** Puertos del pool `port_base..+port_count`, siempre en loopback y comprobados libres en el host (no solo respecto de las demás instancias); la MAC conserva el OUI de la plantilla y el resto sale de un hash del nombre, corrido si colisiona.
+6. **Clonar exige la origen DETENIDA** (el overlay tiene que estar quieto) y copia el overlay con los snapshots adentro. El clon nace con otro nombre, otra MAC y otros puertos, el contador de arranques en cero y una marca `pending_restore`: **restaura el snapshot en su primer arranque**.
+   Se hace al arrancar, no al clonar, porque restaurar exige QEMU vivo.
+7. **Destruir es lo más cauteloso**: admin, repetir el nombre, instancia detenida, que no sea la por defecto (la del perfil de la línea de comandos), y que el directorio tenga la marca `fleet.json` y el nombre exacto: solo se borra lo que la flota creó.
+8. **`KillMode=process` en la unidad.** Sin eso, systemd mata a todo el grupo de control al reiniciar el servicio, **incluidas las VM**, y un reinicio del panel apagaría el honeypot. Se probó con systemd de verdad, con un control (§13.4).
+9. **El panel es de un host.** La sección «Flota» no ve otras máquinas; ver §13.5 y `docs/libvirt-evaluation.md` para cuándo cambia eso.
+
+### 13.3 Lo que se descubrió
+
+- **Un invitado de 1 GiB o 2 GiB no arranca** (se midió con un prototipo antes de escribir el daemon); **4 GiB es el mínimo**. De ahí salen la guarda de memoria, el tope y que tres señuelos sean lo que cabe en 15 GiB.
+- **axum acumula los parámetros de ruta** de la ruta de entrada y los de la ruta de adentro: un `Path<String>` de un manejador de la instancia (`/guest/{what}`, `/snapshots/{tag}/load`) veía tres parámetros y se negaba («Expected 1 but got 3»). Lo encontró el gate en vivo, no las
+  pruebas; se arregló despachando las rutas de instancia por el **path crudo** (el mismo que miró la guarda) en vez de una ruta de captura, y quedó una prueba.
+- **El QEMU de mentira no probaba los snapshots de verdad**: ahora vive dentro del qcow2 real (`qemu-img snapshot`), así que clonar «con el snapshot adentro» se prueba sobre archivos reales.
+- **Una trampa del cursor de telemetría** (de mi gate, no del producto): `events` devuelve por omisión los más viejos desde `since=0`, o sea los del arranque; el gate de aislamiento leía eso y no veía lo que el atacante hizo después. Se corrigió con `head_seq` antes de la sesión.
+- **Con `count` 1 y un prefijo, la instancia se llama como el prefijo** (sin `-01`): lo mostró la prueba del navegador, que esperaba `ui-01`. Está dicho en la guía.
+- **El arnés de mutantes mostró tres defensas que nadie miraba**: que la MAC se corre si el hash colisiona; que la instancia por defecto no se destruye *por esa razón* (la protegía de todos modos la falta de la marca `fleet.json`: dos capas, y la explícita era invisible a las pruebas); y que la persona
+  de la plantilla llegue al invitado. Las tres tienen prueba ahora; para la última la espera se hizo configurable (`fleet.persona_wait_s`).
+- **Una expectativa mía equivocada**: una aserción que escribí sobre `config/txn/3` sin canal de control esperaba 404 y la respuesta real es 400; la mostró la línea base del arnés de mutantes. Y el arnés copiaba solo el crate, sin `host/templates`: la prueba de las plantillas entregadas fallaba en la copia.
+- **Procesos huérfanos preexistentes**: las pruebas que fallan a mitad dejan `fake_qemu.py` vivos (había siete de hace horas, de corridas de mutantes anteriores). Son inofensivos y los maté a mano; no es nuevo, y no lo arreglé.
+
+### 13.4 Lo que se midió
+
+**Sin VM** (`tools/sothostd-fleet-gate.sh`): **262 pruebas** (219 de librería, 14 de la flota —crear con puertos y MAC únicos, lanzar tres, todo o nada y tope, el pool que salta lo ocupado, readoptar al reabrir, clonar con snapshot, nunca arrancó, destruir, memoria, roles y reenvío por HTTP, la
+guarda una sola vez, plantillas entregadas, la persona—, 14 de ciclo de vida y 15 del listener TLS real) y **24 mutantes de la flota más un control que sobrevive** (`tools/sothostd-auth-mutants.py --set fleet`): todos cazados. **Tres sobrevivieron al principio** (§13.3) y se cerraron con pruebas. El instalador:
+**23 comprobaciones** (`tools/install-host-gate.sh`), incluida la propiedad que importa de la unidad probada con systemd de verdad: con `KillMode=process` parar el servicio **no** mata al hijo, y con el modo por omisión **sí** (control).
+
+**Contra VM reales** (`tools/fleet-live-gate.sh`, **43 comprobaciones**, 0 fallas, ~7 GiB de RAM; es `sotk-serial`):
+- **El criterio de salida:** un solo `POST /fleet/launch` de un operador crea y arranca **tres** instancias de `decoy-debian` (0,3 s la llamada); las tres contestan por **su** UART de control, el inventario muestra cuatro con tres corriendo, tres QEMU, tres MAC y tres puertos distintos, y los procesos del host llevan el nombre de
+  cada una. La **persona de la plantilla (Debian)** llega sola a cada invitado. La RAM libre del host pasó de 9 835 MiB a 3 543 MiB con las tres corriendo.
+- **Aislamiento y atribución:** un atacante SSH entra a cada señuelo sin tocar su consola; la telemetría de cada una tiene lo que hizo **su** atacante y nada de las otras dos; la auditoría dice quién lanzó y a cuál instancia se refiere cada operación, y la cadena de hashes de toda la flota verifica.
+- **Roles:** un lector ve el inventario y no mata una instancia (tampoco por su ruta de instancia); un operador no pide el egreso (400, **y no se crea nada**) ni destruye (403).
+- **Sobrevivir al daemon:** matar al daemon no mata a las VM; el nuevo recuerda las tres con el mismo pid, puerto y MAC, y su canal de control vuelve a contestar.
+- **Clonar:** una instancia viva no se clona (409); el clon desde un snapshot tiene otra MAC, otros puertos y su directorio, responde por el canal de control, **sigue siendo Debian** (el snapshot se restauró en su primer arranque), entra por SSH con el **mismo hostname** que el original, y la auditoría registra `snapshot.restore_on_clone`.
+- **Tope y destrucción:** la sexta (con la por defecto) da 409 `no_capacity`; destruir pide repetir el nombre (400), no destruye una viva (409), el admin destruye el clon detenido, su directorio desaparece, las demás quedan intactas y el puerto vuelve al pool.
+
+**Página** (`sothostd-ui-gate --write`, **87 comprobaciones**, 22 de esta fase; la variante sin `--write` no se corrió en esta fase): con clics reales, el panel lista la instancia por defecto con su RAM; **Lanzar** una de `decoy-debian` la muestra corriendo con su plantilla, 4096 MiB, un puerto del pool y persona Debian con egreso off; su enlace abre la página de **esa** instancia (nombre, estado y panel del guest
+conectado, todas las llamadas con su prefijo); **Matar** y **Destruir** piden repetir el nombre (el botón sigue deshabilitado con el nombre a medias), la fila desaparece y el directorio también; ninguna celda contiene HTML armado con datos; y como `viewer` se ve la flota pero Lanzar, Clonar y todos los botones de las filas están
+deshabilitados y un `fetch` que se saltea la página da 403 en las tres escrituras.
+
+### 13.5 Límites, dichos
+
+- **La capacidad es la RAM, no el software.** Con 4 GiB mínimo por señuelo, una máquina de 15 GiB corre tres; `fleet.max_instances` (6 por omisión) es un techo, y quien decide es la guarda de memoria. **La guarda no se probó agotando la memoria de verdad**: se prueba con la aritmética y haciendo `min_free_mb` enorme; en el gate en vivo, con 5 295 MiB libres, no se ejerce
+  y el gate lo dice.
+- **El panel es de un host.** No hay vista de varios hosts ni scheduling entre ellos; cada host es un `sothostd` con su PKI. libvirt no se probó (no está instalado): la evaluación es de escritorio, y su argumento más fuerte es el confinamiento de QEMU (sVirt/cgroups), no la escala.
+- **Un clon es el mismo invitado**: mismo hostname (medido) y el resto del estado del snapshot. Dos clones vivos a la vez son dos máquinas con la misma identidad, un indicio si el atacante las compara. Para señuelos distintos hay que lanzar de la plantilla.
+- **Las instancias comparten el loopback del host**: por lo medido en §12.1, un señuelo debería alcanzar por `10.0.2.2` los puertos de reenvío de los demás (y de cualquier servicio de loopback). **No lo medí en esta fase.** `sensor-aislado` usa `restrict` y no lo tiene.
+- **La superficie nueva no tuvo revisión adversarial independiente.** Las rutas por instancia, los nombres en el path y los procesos que se crean/destruyen tienen pruebas y mutantes, pero ninguna pasada de un tercero; el pentest pendiente de la Fase 7 (§12.6) no las cubre porque no existían.
+- **La persona de la plantilla es un intento de mejor esfuerzo**: si el daemon se reinicia durante la ventana de espera, la tarea se pierde y no queda ni el fallo en la auditoría.
+- **Puertos: carrera entre sondear y usar.** Se comprueba que el puerto está libre y se suelta; QEMU lo toma después. Otro proceso podría ganarlo, y el arranque fallaría con error (no se pierde nada, pero no se reintenta).
+- **`max_instances` cuenta también las detenidas**; la auditoría sigue siendo un solo archivo con lectura O(n) (§12.7) y ahora recibe de todas las instancias; un solo token CSRF por arranque, compartido.
+- **El instalador es de usuario** (sin root, sin firewall, sin DNAT hacia los puertos del pool): cómo llega un atacante de verdad a un señuelo desde una red es una decisión de despliegue que esta fase no resuelve.
+- **El tope de snapshots, los topes de conexiones y el límite de ritmo** son los de la Fase 7 y se cuentan por identidad, no por instancia.
+
+### 13.6 Regresión y lo que sigue
+
+Gates nuevos: `sothostd-fleet-gate` (sin VM; `--mutants` agrega los 24, ~12 min), `install-host-gate` (sin VM) y `fleet-live-gate` (VM real, serial); en `just`: `test-sothostd-fleet`, `test-install-host`, `test-fleet-live`, `install-host`. `sothostd-ui-gate` crece con las 22 comprobaciones de la flota. Las filas están en `docs/gate-inventory.md` y
+la lista de la línea base (`sotkernel/tools/baseline-gates.txt`).
+
+**Con esta fase el roadmap de Fases 0–8 está hecho en código.** Lo que queda abierto, y no es de la Fase 8: el pentest humano de la Fase 7 (§12.6) y probar un Chrome con certificado real y un túnel SSH/VPN (§12.7); la decisión sobre el loopback del host (§12.8); medir el alcance entre señuelos (§13.5); los dominios del
+IoC de la Fase 5 (§10.5) y qué hacer con el SIEM en la misma máquina. **No arranco nada más sin que lo pidas.**

@@ -1646,6 +1646,22 @@ test-mgmt-roles:
 test-secrets:
     python3 tools/secrets-gate.py
 
+# Fase 8 · la flota de sothostd SIN VM: pruebas contra un QEMU de mentira + el instalador del host.  `just test-sothostd-fleet --mutants` agrega los mutantes de la flota (~35 min).
+test-sothostd-fleet *args:
+    tools/sothostd-fleet-gate.sh {{args}}
+
+# Fase 8 · el instalador del host en un prefijo temporal (sin VM): disposicion, permisos, el daemon instalado arranca, idempotencia, KillMode=process con systemd de verdad.
+test-install-host:
+    tools/install-host-gate.sh
+
+# Fase 8 · el criterio de salida EN VIVO: tres instancias desde una plantilla en UNA accion, vistas en un panel comun (VM real, ~9 GiB de RAM libre).
+test-fleet-live:
+    tools/fleet-live-gate.sh
+
+# Fase 8 · instala el plano de gestion en el usuario actual (sin root): `just install-host --dry-run` muestra que haria.  Ver docs/operations.md.
+install-host *args:
+    tools/install-host.sh {{args}}
+
 # Fase 4 · el SIEM del lab (OpenSearch + Dashboards + Security Analytics, en contenedores; solo loopback).  Las credenciales se generan en ~/.local/state/sotos-siem.
 siem-up:
     python3 host/siem/siemctl.py up

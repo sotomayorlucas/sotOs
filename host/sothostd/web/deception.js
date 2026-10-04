@@ -111,7 +111,7 @@
     if (busy) return;
     if (!(await confirmDialog("Revertir la transacción #" + id, "Se deshace el cambio (UNDO en el servidor STO) y se restaura lo vivo. Si hay un cambio más nuevo sobre el mismo parámetro, no se toca nada."))) return;
     busy = true; say("revirtiendo…");
-    try { await api("POST", "/api/v1/config/revert", { id }); say("revertido (transacción #" + id + ")"); }
+    try { await api("POST", SOT.api + "/config/revert", { id }); say("revertido (transacción #" + id + ")"); }
     catch (e) { say(e.message, true); }
     finally { busy = false; await refresh(); }
   }
@@ -120,11 +120,11 @@
   async function refresh() {
     const panel = $("dec-panel");
     let st = null;
-    try { st = await api("GET", "/api/v1/vm"); } catch (_) { panel.hidden = true; return; }
+    try { st = await api("GET", SOT.api + "/vm"); } catch (_) { panel.hidden = true; return; }
     if (!st || st.state !== "running" || !st.control || !st.control.connected) { panel.hidden = true; return; }
     let c;
-    if (!who) { try { who = await api("GET", "/api/v1/whoami"); } catch (_) { /* sin identidad: el servidor negara */ } }
-    try { c = await api("GET", "/api/v1/config"); } catch (_) { panel.hidden = true; return; }
+    if (!who) { try { who = await api("GET", SOT.api + "/whoami"); } catch (_) { /* sin identidad: el servidor negara */ } }
+    try { c = await api("GET", SOT.api + "/config"); } catch (_) { panel.hidden = true; return; }
     cur = c;
     panel.hidden = false;
     const link = $("dec-link");
@@ -150,33 +150,33 @@
 
     // niveles de los procesos del atacante
     let boxes = [];
-    try { boxes = (await api("GET", "/api/v1/guest/chain")).data.sotboxes || []; } catch (_) { /* el panel de guest ya muestra el error */ }
+    try { boxes = (await api("GET", SOT.api + "/guest/chain")).data.sotboxes || []; } catch (_) { /* el panel de guest ya muestra el error */ }
     table("dec-tiers", [
       { h: "pid", k: "display_pid" }, { h: "functor", k: "functor" },
       { h: "nivel", f: (r) => { const s = el("select"); [0, 1, 2].forEach((n) => { const o = el("option", "", String(n)); o.value = String(n); s.appendChild(o); }); s.value = String(Math.min(r.tier, 2)); s.dataset.pid = String(r.display_pid); s.disabled = !c.write_available; return s; } },
       { h: "", f: (r) => { const b = el("button", "small", "Aplicar"); b.disabled = !c.write_available || !can("cfg.tier");
-          b.onclick = (ev) => { const v = Number(ev.target.parentNode.parentNode.querySelector("select").value); submit("/api/v1/config/apply", { changes: [{ param: "tier", key: r.display_pid, value: v }] }, "nivel del pid " + r.display_pid); }; return b; } },
+          b.onclick = (ev) => { const v = Number(ev.target.parentNode.parentNode.querySelector("select").value); submit(SOT.api + "/config/apply", { changes: [{ param: "tier", key: r.display_pid, value: v }] }, "nivel del pid " + r.display_pid); }; return b; } },
     ], boxes);
 
     // escenarios
     try {
-      const sc = (await api("GET", "/api/v1/scenarios")).scenarios || [];
+      const sc = (await api("GET", SOT.api + "/scenarios")).scenarios || [];
       table("dec-scn", [
         { h: "nombre", k: "name" },
         { h: "cambios", f: (r) => (r.changes || []).map((x) => x.param + "=" + shown(x.value)).join(" · ") },
         { h: "snapshot", f: (r) => (r.snapshot ? r.snapshot.tag : "") },
         { h: "", f: (r) => { const w = el("span");
-            const a = el("button", "small", "Aplicar"); a.disabled = !c.write_available || !can("cfg.persona"); a.onclick = () => submit("/api/v1/scenarios/" + r.name + "/apply", {}, "escenario " + r.name);
-            const s = el("button", "small", "Snapshot"); s.disabled = !c.write_available || !can("vm.snapshot.save"); s.onclick = () => submit("/api/v1/scenarios/" + r.name + "/snapshot", {}, "snapshot del escenario " + r.name);
-            const d = el("button", "small", "Borrar"); d.disabled = !can("cfg.scenario.delete"); d.onclick = async () => { if (await confirmDialog("Borrar el escenario " + r.name, "Se borra la definición (no los snapshots de la VM).")) { try { await api("DELETE", "/api/v1/scenarios/" + r.name); } catch (e) { say(e.message, true); } await refresh(); } };
+            const a = el("button", "small", "Aplicar"); a.disabled = !c.write_available || !can("cfg.persona"); a.onclick = () => submit(SOT.api + "/scenarios/" + r.name + "/apply", {}, "escenario " + r.name);
+            const s = el("button", "small", "Snapshot"); s.disabled = !c.write_available || !can("vm.snapshot.save"); s.onclick = () => submit(SOT.api + "/scenarios/" + r.name + "/snapshot", {}, "snapshot del escenario " + r.name);
+            const d = el("button", "small", "Borrar"); d.disabled = !can("cfg.scenario.delete"); d.onclick = async () => { if (await confirmDialog("Borrar el escenario " + r.name, "Se borra la definición (no los snapshots de la VM).")) { try { await api("DELETE", SOT.api + "/scenarios/" + r.name); } catch (e) { say(e.message, true); } await refresh(); } };
             w.appendChild(a); w.appendChild(document.createTextNode(" ")); w.appendChild(s); w.appendChild(document.createTextNode(" ")); w.appendChild(d); return w; } },
       ], sc);
     } catch (e) { say(e.message, true); }
 
     // historial = auditoria de cfg.*, con el estado que el guest tiene de cada transaccion de ESTE arranque
     let hist = [], audit = null;
-    try { hist = (await api("GET", "/api/v1/config/history")).rows || []; } catch (_) { /* sin ledger */ }
-    if (can("audit.read")) { try { audit = await api("GET", "/api/v1/audit?limit=40"); } catch (_) { /* sin auditoria */ } }
+    try { hist = (await api("GET", SOT.api + "/config/history")).rows || []; } catch (_) { /* sin ledger */ }
+    if (can("audit.read")) { try { audit = await api("GET", SOT.api + "/audit?limit=40"); } catch (_) { /* sin auditoria */ } }
     const state = {}; hist.forEach((h) => { state[h.id] = h; });
     const entries = audit ? audit.entries : [];
     const boot = c.boot_id;
@@ -202,13 +202,13 @@
 
   $("dec-persona-apply").addEventListener("click", () => {
     const v = $("dec-persona").value;
-    submit("/api/v1/config/apply", { changes: [{ param: "persona", value: v === "auto" ? "auto" : Number(v) }] }, "persona");
+    submit(SOT.api + "/config/apply", { changes: [{ param: "persona", value: v === "auto" ? "auto" : Number(v) }] }, "persona");
   });
-  $("dec-egress-apply").addEventListener("click", () => submit("/api/v1/config/apply", { changes: [{ param: "egress", value: $("dec-egress").value }] }, "egreso"));
+  $("dec-egress-apply").addEventListener("click", () => submit(SOT.api + "/config/apply", { changes: [{ param: "egress", value: $("dec-egress").value }] }, "egreso"));
   $("dec-scn-save").addEventListener("click", async () => {
     const name = $("dec-scn-name").value.trim();
     if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) { say("nombre de escenario inválido: minúsculas, dígitos, - y _", true); return; }
-    try { await api("POST", "/api/v1/scenarios", { name, description: "", from_current: true }); $("dec-scn-name").value = ""; say("escenario guardado"); } catch (e) { say(e.message, true); }
+    try { await api("POST", SOT.api + "/scenarios", { name, description: "", from_current: true }); $("dec-scn-name").value = ""; say("escenario guardado"); } catch (e) { say(e.message, true); }
     await refresh();
   });
 

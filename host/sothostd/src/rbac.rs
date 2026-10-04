@@ -30,6 +30,12 @@ pub const CATALOG: &[(&str, Role)] = &[
     ("vm.snapshot.delete", Role::Admin),
     ("console.input", Role::Admin),
     ("export.config", Role::Admin),
+    // Fase 8 · la flota.  Crear y clonar consumen disco y memoria (operator); destruir borra el overlay y los snapshots (admin).  Las plantillas son la frontera de confianza: las cura un admin en disco, el
+    // operador solo elige una y un nombre (no puede pedir `write`, `egress` ni `restrict`: eso viene de la plantilla).
+    ("fleet.list", Role::Viewer),
+    ("fleet.create", Role::Operator),
+    ("fleet.clone", Role::Operator),
+    ("fleet.destroy", Role::Admin),
     // §3.2 · parametros de configuracion del engano
     ("cfg.persona", Role::Operator),
     ("cfg.egress", Role::Admin),
@@ -47,8 +53,38 @@ pub fn catalog_role(op: &str) -> Role {
     CATALOG.iter().find(|(o, _)| *o == op).map(|(_, r)| *r).unwrap_or_else(|| panic!("la operacion {op:?} no esta en el catalogo"))
 }
 
+/// Un nombre de instancia valido: el de `vm.name` (minusculas, digitos y guiones, empieza con letra, hasta 32) y no uno reservado del estado del daemon.
+pub fn valid_instance_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 32
+        && n.starts_with(|c: char| c.is_ascii_lowercase())
+        && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !crate::config::RESERVED_INSTANCE_NAMES.contains(&n)
+}
+
+/// `/api/v1/instances/{nombre}/{resto}` → `(nombre, resto)` (con `resto` posiblemente vacio).  `None` si no es de esa forma o el nombre no es valido.
+pub fn instance_prefix(path: &str) -> Option<(&str, &str)> {
+    let rest = path.strip_prefix("/api/v1/instances/")?;
+    let (name, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    valid_instance_name(name).then_some((name, tail))
+}
+
 /// Que operacion es esta peticion.  `None` = no existe (404).
 pub fn rule_for(m: &Method, path: &str) -> Option<&'static str> {
+    // Una ruta de UNA instancia (`/api/v1/instances/{n}/vm/start`) es la operacion de adentro (`/api/v1/vm/start`): mismo rol, misma tabla.  Anidar (`.../instances/a/instances/b`) o llegar a las rutas de
+    // la flota por ahi no existe.
+    if path.starts_with("/api/v1/instances") {
+        let (_name, tail) = instance_prefix(path)?;
+        let get = m == Method::GET || m == Method::HEAD;
+        return match tail {
+            "" if get => Some("fleet.list"),
+            "" if m == Method::DELETE => Some("fleet.destroy"),
+            "clone" if m == Method::POST => Some("fleet.clone"),
+            "" | "clone" => None,
+            t if t == "fleet" || t.starts_with("fleet/") || t == "instances" || t.starts_with("instances/") => None,
+            t => rule_for(m, &format!("/api/v1/{t}")),
+        };
+    }
     let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let get = m == Method::GET || m == Method::HEAD;
     let post = m == Method::POST;
@@ -81,6 +117,8 @@ pub fn rule_for(m: &Method, path: &str) -> Option<&'static str> {
             ["scenarios", _] if del => "cfg.scenario.delete",
             ["scenarios", _, "apply"] if post => "cfg.persona",
             ["scenarios", _, "snapshot"] if post => "vm.snapshot.save",
+            ["fleet"] | ["fleet", "templates"] if get => "fleet.list",
+            ["fleet", "instances"] | ["fleet", "launch"] if post => "fleet.create",
             ["audit"] if get => "audit.read",
             ["console", "ws"] if get => "console.view",
             ["console", "text"] if get => "console.view",
@@ -139,7 +177,7 @@ mod tests {
         }
         // y al reves: toda operacion del host del catalogo del codigo esta en el documento (las de `cfg.*`, `guest.*`, `session.*` y `ui` viven en otras secciones)
         for (op, _) in CATALOG {
-            if op.starts_with("vm.") || op.starts_with("events.") || op.starts_with("console.") || op.starts_with("audit.") || op.starts_with("export.") {
+            if op.starts_with("vm.") || op.starts_with("events.") || op.starts_with("console.") || op.starts_with("audit.") || op.starts_with("export.") || op.starts_with("fleet.") {
                 assert!(doc.iter().any(|(d, _)| d == op), "`{op}` esta en el codigo y no en el documento");
             }
         }
@@ -211,6 +249,55 @@ mod tests {
             if escribe {
                 assert!(*role >= Role::Operator, "{op} no puede ser del lector");
             }
+        }
+    }
+
+    #[test]
+    fn las_rutas_de_una_instancia_son_la_operacion_de_adentro_con_el_mismo_rol() {
+        for (m, interna) in [("GET", "vm"), ("POST", "vm/kill"), ("POST", "vm/start"), ("GET", "audit"), ("POST", "snapshots/t/load"), ("DELETE", "snapshots/t"), ("POST", "config/apply"), ("GET", "guest/health"), ("GET", "console/ws"), ("GET", "telemetry/events")] {
+            let method = Method::from_bytes(m.as_bytes()).unwrap();
+            let afuera = rule_for(&method, &format!("/api/v1/instances/lab-02/{interna}"));
+            let adentro = rule_for(&method, &format!("/api/v1/{interna}"));
+            assert!(adentro.is_some() && afuera == adentro, "{m} {interna}: {afuera:?} != {adentro:?}");
+        }
+        let get = Method::GET;
+        assert_eq!(rule_for(&get, "/api/v1/instances/lab-02"), Some("fleet.list"));
+        assert_eq!(rule_for(&Method::DELETE, "/api/v1/instances/lab-02"), Some("fleet.destroy"));
+        assert_eq!(rule_for(&Method::POST, "/api/v1/instances/lab-02/clone"), Some("fleet.clone"));
+        assert_eq!(catalog_role("fleet.destroy"), Role::Admin, "destruir borra el overlay y los snapshots");
+        assert_eq!(catalog_role("fleet.list"), Role::Viewer);
+    }
+
+    #[test]
+    fn lo_que_no_es_una_instancia_valida_o_anida_no_existe() {
+        for (m, p) in [
+            ("GET", "/api/v1/instances"), ("GET", "/api/v1/instances/"), ("GET", "/api/v1/instances/Lab"), ("GET", "/api/v1/instances/auth/vm"), ("GET", "/api/v1/instances/templates"),
+            ("GET", "/api/v1/instances/-x/vm"), ("GET", "/api/v1/instances/..%2fx/vm"), ("GET", "/api/v1/instances/../vm"), ("GET", "/api/v1/instances/a/instances/b/vm"),
+            ("GET", "/api/v1/instances/a/fleet"), ("POST", "/api/v1/instances/a/fleet/launch"), ("PUT", "/api/v1/instances/a"), ("GET", "/api/v1/instances/a/clone"),
+            ("DELETE", "/api/v1/instances/a/vm"), ("POST", "/api/v1/instances/a"), ("GET", &format!("/api/v1/instances/{}/vm", "a".repeat(33))),
+        ] {
+            let method = Method::from_bytes(m.as_bytes()).unwrap();
+            assert_eq!(rule_for(&method, p), None, "{m} {p}");
+        }
+    }
+
+    #[test]
+    fn las_rutas_de_la_flota() {
+        for (m, p, op) in [("GET", "/api/v1/fleet", "fleet.list"), ("GET", "/api/v1/fleet/templates", "fleet.list"), ("POST", "/api/v1/fleet/instances", "fleet.create"), ("POST", "/api/v1/fleet/launch", "fleet.create")] {
+            assert_eq!(rule_for(&Method::from_bytes(m.as_bytes()).unwrap(), p), Some(op), "{m} {p}");
+        }
+        for (m, p) in [("POST", "/api/v1/fleet"), ("GET", "/api/v1/fleet/launch"), ("DELETE", "/api/v1/fleet/instances"), ("GET", "/api/v1/fleet/x")] {
+            assert_eq!(rule_for(&Method::from_bytes(m.as_bytes()).unwrap(), p), None, "{m} {p}");
+        }
+    }
+
+    #[test]
+    fn los_nombres_de_instancia() {
+        for ok in ["lab-01", "a", "decoy-debian-3"] {
+            assert!(valid_instance_name(ok), "{ok}");
+        }
+        for mal in ["", "Lab", "1lab", "-a", "a_b", "a.b", "a/b", "auth", "templates", "fleet", &"a".repeat(33)] {
+            assert!(!valid_instance_name(mal), "{mal:?}");
         }
     }
 }

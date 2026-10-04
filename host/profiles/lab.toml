@@ -51,3 +51,14 @@ rotate_mib = 64
 export_keep = 8
 # Opcional: tambien a syslog (RFC 5424).  udp://host:puerto · tcp://host:puerto · unix:///dev/log
 # syslog = "udp://127.0.0.1:514"
+
+[fleet]
+# Fase 8 · la flota.  Las plantillas (`*.toml`, relativas a este perfil) las cura un admin; ademas se leen las de <estado>/templates/.
+templates = "../templates"
+# Instancias como maximo (incluida esta).  Un invitado ocupa ~2,2 GiB reales del host: en una maquina de 16 GiB caben 3-4.
+max_instances = 6
+# Memoria del host que tiene que quedar LIBRE despues de reservar la del invitado para dejar arrancar otra instancia.
+min_free_mb = 1024
+# Pool de puertos del host (loopback) para los reenvios de las instancias nuevas.
+port_base = 18100
+port_count = 400

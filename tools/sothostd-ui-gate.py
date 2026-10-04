@@ -133,7 +133,8 @@ def main():
         _s.bind(("127.0.0.1", 0))
         ssh_port = _s.getsockname()[1]
     ptxt = (open(a.profile).read().replace("input = false", "input = true").replace("host_port = 18022", f"host_port = {ssh_port}")
-            .replace("../../build/images", os.path.join(repo, "build/images")))
+            .replace("../../build/images", os.path.join(repo, "build/images"))
+            .replace('templates = "../templates"', f'templates = "{os.path.join(repo, "host/templates")}"'))     # el perfil se copia a /tmp: las plantillas, por ruta absoluta
     if a.write:
         assert "enabled = true\n\n[telemetry]" in ptxt, "el perfil de laboratorio cambio: no se encuentra [control]"
         ptxt = ptxt.replace("enabled = true\n\n[telemetry]", "enabled = true\nwrite = true\n\n[telemetry]")
@@ -409,6 +410,60 @@ def main():
         check("ningun elemento del DOM viene de HTML armado con datos (no hay <script> ni on* en el DOM vivo)",
               c.js("document.querySelectorAll('script:not([src])').length === 0 && document.querySelectorAll('[onclick],[onload],[onerror]').length === 0"))
 
+        # ── Fase 8 · el panel de la FLOTA, con clics reales: lanzar desde una plantilla, verla en el panel, entrar a SU pagina, matarla y destruirla ──
+        cells = lambda: c.js("[...document.querySelectorAll('#fleet-table tbody tr')].map(tr => [...tr.children].map(td => td.textContent))") or []
+        rowof = lambda name: next((r for r in cells() if r[0].startswith(name)), None)
+        check("Fase 8 · el panel «Flota» aparece y lista la instancia por defecto, corriendo",
+              wait_for(lambda: not c.js("document.getElementById('fleet-panel').hidden") and (rowof("lab-01") or ["", "", ""])[2] == "running", 30), cells()[:2])
+        check("Fase 8 · el panel dice cuanta RAM hay reservada y cuanta queda en el host",
+              wait_for(lambda: "RAM reservada" in c.js("document.getElementById('fleet-totals').textContent") and "disponible en el host" in c.js("document.getElementById('fleet-totals').textContent"), 15),
+              c.js("document.getElementById('fleet-totals').textContent"))
+        check("Fase 8 · el selector de plantillas lista las que cura el admin (decoy-debian entre ellas)",
+              wait_for(lambda: c.js("[...document.getElementById('launch-tpl').options].some(o => o.value === 'decoy-debian')"), 15),
+              c.js("[...document.getElementById('launch-tpl').options].map(o => o.value)"))
+        c.js("document.getElementById('launch-tpl').value = 'decoy-debian'; document.getElementById('launch-prefix').value = 'uigate'; document.getElementById('launch-count').value = '1'")
+        c.js("document.getElementById('launch-go').click()")
+        check("Fase 8 · clic en Lanzar: aparece la fila «uigate» y pasa a «running» (UNA accion, desde una plantilla)",
+              wait_for(lambda: (rowof("uigate") or ["", "", ""])[2] == "running", 90), (c.js("document.getElementById('fleet-msg').textContent"), cells()))
+        r = rowof("uigate") or []
+        check("Fase 8 · la fila dice la plantilla, 4096 MiB y un puerto del pool (127.0.0.1:181xx→22)",
+              len(r) > 5 and r[1] == "decoy-debian" and r[4] == "4096 MiB" and re.search(r"127\.0\.0\.1:181\d\d→22", r[5]) is not None, r)
+        check("Fase 8 · y el señuelo de esa instancia responde por su canal de control: persona Debian, egreso off",
+              wait_for(lambda: "Debian" in ((rowof("uigate") or [""] * 7)[6]) and "egreso off" in ((rowof("uigate") or [""] * 7)[6]), 120), (rowof("uigate") or [])[6:7])
+        check("Fase 8 · ninguna celda de la flota contiene HTML armado con datos (solo texto, enlaces y botones)",
+              c.js("[...document.querySelectorAll('#fleet-table td')].every(td => [...td.children].every(ch => ['A','SPAN','BUTTON'].includes(ch.tagName)))"))
+        if a.shots:
+            c.shot(os.path.join(a.shots, "5-flota.png"))
+        # su propia pagina: el nombre, el estado y el panel del guest son LOS DE ESA instancia
+        c.js("[...document.querySelectorAll('#fleet-table tbody a')].find(x => x.textContent === 'uigate').click()")
+        wait_for(lambda: c.js("document.getElementById('vm-name').textContent") == "uigate", 20)
+        check("Fase 8 · el enlace de la fila abre la pagina de ESA instancia (?instance=uigate): su nombre y su estado",
+              c.js("document.getElementById('vm-name').textContent") == "uigate" and wait_for(lambda: c.js("document.getElementById('state').textContent") == "running", 20),
+              (c.js("location.search"), c.js("document.getElementById('vm-name').textContent"), c.js("document.getElementById('state').textContent")))
+        check("Fase 8 · y su panel «Guest · mgmtd» muestra el enlace conectado de ESA instancia (todas las llamadas llevan su prefijo)",
+              wait_for(lambda: "conectado" in c.js("document.getElementById('guest-link').textContent"), 90), c.js("document.getElementById('guest-link').textContent"))
+        sel = c.js("[...document.querySelectorAll('#fleet-table tbody tr.sel')].map(tr => tr.children[0].textContent)")
+        check("Fase 8 · el panel de flota marca la fila seleccionada (uigate)", bool(sel) and sel[0].startswith("uigate"), sel)
+        # matarla y destruirla desde el panel: pide repetir el nombre
+        c.js("[...document.querySelectorAll('#fleet-table tbody tr')].find(tr => tr.children[0].textContent.startsWith('uigate')).querySelector('button.danger').click()")
+        check("Fase 8 · «Matar» pide REPETIR EL NOMBRE y el boton Confirmar esta deshabilitado hasta que coincide",
+              wait_for(lambda: c.js("document.getElementById('fleet-confirm').open"), 10) and c.js("document.getElementById('fc-ok').disabled") is True)
+        c.js("document.getElementById('fc-input').value = 'uigat'; document.getElementById('fc-input').dispatchEvent(new Event('input'))")
+        check("Fase 8 · con el nombre a medias sigue deshabilitado", c.js("document.getElementById('fc-ok').disabled") is True)
+        c.js("document.getElementById('fc-input').value = 'uigate'; document.getElementById('fc-input').dispatchEvent(new Event('input'))")
+        check("Fase 8 · con el nombre exacto se habilita", c.js("document.getElementById('fc-ok').disabled") is False)
+        c.js("document.getElementById('fc-ok').click()")
+        check("Fase 8 · confirmado, la instancia se detiene", wait_for(lambda: (rowof("uigate") or ["", "", ""])[2] == "stopped", 40), cells())
+        c.js("[...document.querySelectorAll('#fleet-table tbody tr')].find(tr => tr.children[0].textContent.startsWith('uigate')).querySelectorAll('button.danger')[0].click()")
+        wait_for(lambda: c.js("document.getElementById('fleet-confirm').open"), 10)
+        check("Fase 8 · «Destruir» tambien pide el nombre, y avisa que se borra todo", "borra" in c.js("document.getElementById('fc-text').textContent"))
+        c.js("document.getElementById('fc-input').value = 'uigate'; document.getElementById('fc-input').dispatchEvent(new Event('input'))")
+        c.js("document.getElementById('fc-ok').click()")
+        check("Fase 8 · la fila desaparece del panel y el directorio de la instancia, del disco",
+              wait_for(lambda: rowof("uigate") is None, 30) and not os.path.exists(os.path.join(state, "uigate")), (cells(), c.js("document.getElementById('fleet-msg').textContent")))
+        c.call("Page.navigate", url=f"http://127.0.0.1:{bridge.port}/")
+        wait_for(lambda: c.js("document.readyState") == "complete", 30)
+
         # ── Fase 7 · OTRA persona, con rol de SOLO LECTURA, en el navegador (el criterio de salida, por la pagina) ──
         sg.pki("issue", "--dir", d.auth, "--name", "gate-viewer", "--role", "viewer")
         vb = mtls_bridge.Bridge(a.port, sg.make_ctx(d.auth, "gate-viewer"))
@@ -425,6 +480,15 @@ def main():
         for m, path in (("POST", "/api/v1/vm/kill"), ("POST", "/api/v1/vm/reset"), ("GET", "/api/v1/audit")):
             r = c.js(f"fetch('{path}', {{method: '{m}', headers: {{'X-CSRF-Token': document.querySelector('meta[name=csrf-token]').content}}}}).then(r => r.status)")
             check(f"Fase 7 · el lector, saltando la pagina con un fetch: {m} {path} → 403", r == 403, r)
+        # Fase 8: el lector VE la flota pero no puede lanzar, clonar, matar ni destruir (y el servidor lo niega aunque se salte la pagina)
+        check("Fase 8 · el lector ve el panel de la flota con la instancia por defecto",
+              wait_for(lambda: not c.js("document.getElementById('fleet-panel').hidden") and "lab-01" in c.js("document.getElementById('fleet-table').innerText"), 20))
+        check("Fase 8 · pero Lanzar y Clonar estan deshabilitados para el",
+              c.js("document.getElementById('launch-go').disabled && document.getElementById('clone-go').disabled") is True)
+        check("Fase 8 · y ningun boton de las filas esta habilitado", c.js("[...document.querySelectorAll('#fleet-table button')].every(b => b.disabled)") is True)
+        for m, path, body in (("POST", "/api/v1/fleet/launch", '{"template":"decoy-debian","count":1}'), ("POST", "/api/v1/instances/lab-01/clone", '{"name":"x-clon"}'), ("DELETE", "/api/v1/instances/lab-01", '{"confirm":"lab-01"}')):
+            r = c.js(f"fetch('{path}', {{method: '{m}', body: '{body}', headers: {{'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name=csrf-token]').content}}}}).then(r => r.status)")
+            check(f"Fase 8 · el lector, saltando la pagina con un fetch: {m} {path} → 403", r == 403, r)
         check("Fase 7 · la auditoria muestra que quedo constancia a nombre de gate-viewer", any(e["actor"] == "gate-viewer" and e["op"] == "auth.denied" for e in d.api_as("gate-admin").call("GET", "/api/v1/audit?limit=100")[1]["entries"]))
         vb.close()
         bridge.close()
@@ -435,6 +499,12 @@ def main():
         except subprocess.TimeoutExpired:
             ch.kill()
         api.call("POST", "/api/v1/vm/kill")
+        try:                                      # las instancias de la flota que la prueba haya dejado vivas (el daemon no mata a las VM al salir)
+            for i in api.call("GET", "/api/v1/fleet")[1]["instances"]:
+                if i["state"] in ("running", "paused", "unresponsive"):
+                    api.call("POST", f"/api/v1/instances/{i['name']}/vm/kill")
+        except Exception:
+            pass
         time.sleep(1)
         d.stop()
         subprocess.run(["rm", "-rf", state, f"{state}.toml", f"{state}.log", cdir])

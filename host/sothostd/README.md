@@ -27,7 +27,14 @@ Para que alguien opere con rol de solo lectura sin shell en el host: `sothostd-p
 | `qemu-args --profile P` | imprime la línea de QEMU que se usaría, y sale |
 | `audit-verify FILE` | verifica la cadena de hashes del log de auditoría |
 
+Para instalarlo en una máquina (sin root, con unidad de systemd de usuario) en vez de a mano: `tools/install-host.sh --admin TU_NOMBRE` (`--dry-run` muestra qué haría); la guía completa está en [`docs/operations.md`](../../docs/operations.md).
+
 ## Lo que hay que saber
+
+- **Una flota (Fase 8).** Un solo daemon atiende **varias instancias** —cada una con su QEMU, su perfil, su canal de control, su telemetría y su carpeta `<estado>/<nombre>/`— y el panel las ve juntas (sección «Flota»). Se crean desde
+  una **plantilla** (`host/templates/*.toml`, curada por un admin: el operador elige *cuál* y *cuántas*, no el egreso, la memoria ni las rutas), con puertos del pool y MAC propios; se pueden clonar desde un snapshot y destruir (pide repetir el nombre).
+  `POST /api/v1/fleet/launch` crea y arranca N en una sola acción; las rutas de una instancia son `/api/v1/instances/{nombre}/…` (mismo catálogo y mismos roles que las de la instancia por defecto). La auditoría es **una sola** y cada entrada dice de
+  qué instancia es. Una VM **no arranca** si no cabe en la RAM libre del host (`[fleet] reserve_pct` y `min_free_mb`). Detalle y límites: `docs/management-plane.md` §13.
 
 - **La VM sobrevive al daemon.** QEMU corre en su propio grupo de procesos; si el daemon muere, el honeypot sigue sirviendo.
   Al volver, el daemon **readopta** la VM (pidfile + QMP). Un honeypot que se apaga porque se reinició el panel es un tell.
@@ -68,6 +75,9 @@ tools/mgmt-cfg-gate.sh              # Fase 6 · el motor de transacciones de con
 tools/mgmt-write-gate.sh            # Fase 6 · el criterio de salida en vivo: cambiar un parámetro del engaño, revertirlo y verlo en la auditoría (VM real)
 tools/sothostd-ui-gate.sh --write   # Fase 6 · lo mismo desde el navegador (Fase 7: a través de un puente que presenta el certificado, y una segunda persona con rol de solo lectura)
 tools/sothostd-auth-gate.sh         # Fase 7 · mTLS y roles SIN VM: pruebas + listener TLS real + 35 mutantes + escáner de secretos
+tools/sothostd-fleet-gate.sh        # Fase 8 · la flota SIN VM: pruebas contra un QEMU de mentira + el instalador del host (+ mutantes de la flota con --mutants)
+tools/install-host-gate.sh          # Fase 8 · el instalador en un prefijo temporal: arranca, es idempotente, y con systemd de verdad un reinicio del servicio no mata a las VM
+tools/fleet-live-gate.sh            # Fase 8 · el criterio de salida en vivo: tres instancias desde una plantilla en UNA acción, vistas en un panel común (VM real, ~9 GiB de RAM libre)
 tools/mgmt-exposure-gate.py         # Fase 7 · el atacante DENTRO del señuelo contra el panel, con y sin `[net] restrict` (VM real)
 tools/mgmt-roles-gate.py            # Fase 7 · el criterio de salida: una persona con rol de solo lectura, en vivo (VM real)
 tools/telemetry-gate.sh             # Fase 3 · base, archivos NDJSON, syslog y WebSocket son el MISMO flujo, aun matando al daemon (VM real)
@@ -90,9 +100,11 @@ tools/telemetry-flood.sh            # Fase 3 · EXPERIMENTO (~6 min): ritmo sost
 | `src/cfgtx.rs` | Fase 6: transacciones de configuración del lado del host (validar → aplicar → verificar → auditar → confirmar o deshacer), historial, revertir y escenarios |
 | `src/telemetry/` | Fase 3: `tail` (sigue el archivo de COM2), `ingest` (valida, sella, ajusta el reloj), `store` (SQLite WAL), `export` (NDJSON rotado + syslog) y `mod` (une todo, publica en vivo, métricas) |
 | `src/auth.rs` | Fase 7: mTLS (rustls, TLS 1.3), el roster, los topes antes y después de autenticar (expulsión del apretón más viejo, cupos por identidad), la cubeta de fichas |
-| `src/rbac.rs` | Fase 7: el catálogo de operaciones (rol mínimo) y qué operación es cada ruta |
+| `src/rbac.rs` | Fase 7: el catálogo de operaciones (rol mínimo) y qué operación es cada ruta (Fase 8: y las rutas `/instances/{n}/…`, que llevan el rol de la operación de adentro) |
+| `src/fleet.rs` | Fase 8: la flota — plantillas, crear / lanzar / clonar / destruir, pool de puertos y MAC, inventario, y el reenvío de las rutas por instancia |
 | `src/audit.rs` | log de auditoría append-only con hash encadenado |
 | `src/api.rs` | HTTP + WebSocket y el middleware de seguridad (Host, Origin, CSRF, CSP) |
+| `web/fleet.js`, `web/base.js` | Fase 8: el panel de la flota (todo texto con `textContent`) y el prefijo de API de la instancia que muestra la página (`?instance=`) |
 | `web/deception.js` | el panel «Engaño» (Fase 6): personalidad, egreso, niveles, escenarios y la auditoría; todo texto entra con `textContent` |
 | `web/telemetry.js` | el panel de telemetría: eventos en vivo con filtros, árbol de procesos y cadena causal (SVG propio) |
 | `web/` | la UI (HTML, JS, CSS) y xterm.js vendorizado (MIT, sin CDN: la CSP no deja cargar nada de afuera) |

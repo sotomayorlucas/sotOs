@@ -66,6 +66,9 @@ struct Meta {
     golden_len: u64,
     golden_mtime_ns: u128,
     boots: u64,
+    /// Fase 8 · un CLON nace con el overlay de otra instancia (con sus snapshots adentro): si esto trae un tag, el PRIMER arranque restaura ese snapshot y lo borra.
+    #[serde(default)]
+    pending_restore: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,6 +117,21 @@ pub fn now_ms() -> u64 {
 }
 
 /// Un tag de snapshot es un argumento de QEMU y un nombre en el archivo qcow2: se acota a lo seguro.
+/// ¿Cabe una VM de `memory_mb` en el host, dejando `min_free_mb` libres?  `available_mb` es el MemAvailable del host.  Pura, para poder probar el limite sin llenar la maquina.
+pub fn fits_in_host(memory_mb: u64, reserve_pct: u32, min_free_mb: u64, available_mb: u64) -> bool {
+    available_mb >= (memory_mb.saturating_mul(u64::from(reserve_pct)) / 100).saturating_add(min_free_mb)
+}
+
+/// MemAvailable en MiB, leido de /proc/meminfo (`None` si no se puede leer: ahi no se bloquea nada, se avisa en el registro).
+pub fn host_available_mb() -> Option<u64> {
+    let t = std::fs::read_to_string("/proc/meminfo").ok()?;
+    mem_available_from(&t)
+}
+
+pub fn mem_available_from(meminfo: &str) -> Option<u64> {
+    meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:")).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<u64>().ok()).map(|kib| kib / 1024)
+}
+
 /// Snapshots como maximo (cada uno guarda el estado de la RAM de la VM).
 pub const MAX_SNAPSHOTS: usize = 16;
 
@@ -201,6 +219,11 @@ impl Vm {
             Ok(_) => (true, String::new()),
             Err(e) => (false, e.to_string()),
         };
+        // Con una flota hay varias instancias en la misma auditoria: cada operacion dice a CUAL se refiere.
+        let mut args = args;
+        if let Some(o) = args.as_object_mut() {
+            o.entry("instance").or_insert_with(|| json!(self.profile.vm.name));
+        }
         if let Err(e) = self.audit.append(&crate::auth::current_actor(), op, args.clone(), ok, &detail) {
             tracing::error!("no se pudo auditar {op}: {e}");
         }
@@ -232,6 +255,17 @@ impl Vm {
             if !f.is_file() {
                 return Err(VmError::Invalid(format!("{what}: {} no existe (¿corriste `just build`?)", f.display())));
             }
+        }
+        // Un invitado de `memory_mb` ocupa ~la mitad en el host una vez arrancado (medido: ~2,2 GiB de 4 GiB) pero PUEDE tocar todo: se exige que quepa entero mas el margen del perfil.
+        match host_available_mb() {
+            Some(av) if !fits_in_host(u64::from(p.vm.memory_mb), p.fleet.reserve_pct, p.fleet.min_free_mb, av) => {
+                return Err(VmError::Invalid(format!(
+                    "no hay memoria para otra VM: el invitado pide {} MiB (se reserva el {} %), el host tiene {av} MiB disponibles y el margen es {} MiB (fleet.min_free_mb).  Apaga otra instancia o ajusta fleet.reserve_pct / fleet.min_free_mb.",
+                    p.vm.memory_mb, p.fleet.reserve_pct, p.fleet.min_free_mb
+                )));
+            }
+            None => tracing::warn!("no pude leer /proc/meminfo: no se comprueba la memoria del host"),
+            _ => {}
         }
         self.prepare_overlay(&golden, fresh).await?;
         for s in [&self.paths.qmp_sock, &self.paths.console_sock, &self.paths.control_sock, &self.paths.pidfile] {
@@ -291,6 +325,16 @@ impl Vm {
             t.attach(boot, self.paths.audit_file(boot));
         }
         self.emit(json!({"type": "state", "state": "running", "boot": boot, "ts_ms": now_ms()}));
+        // Un CLON restaura el snapshot del que nacio, una sola vez.
+        let pending = self.inner.lock().await.meta.pending_restore.clone();
+        if let Some(tag) = pending {
+            let r = self.snapshot_load_inner(&tag).await;
+            self.record("snapshot.restore_on_clone", json!({"tag": tag}), &r);
+            let mut i = self.inner.lock().await;
+            i.meta.pending_restore = None;
+            self.save_meta(&i.meta);
+            r?;
+        }
         Ok(self.status().await)
     }
 
@@ -627,23 +671,25 @@ impl Vm {
 
     pub async fn snapshot_load(&self, tag: &str) -> Result<Value, VmError> {
         let _g = self.op.try_lock().map_err(|_| VmError::Busy)?;
-        let r = async {
-            if !valid_tag(tag) {
-                return Err(VmError::Invalid("tag invalido".into()));
-            }
-            let run = self.running().await?;
-            if !self.snapshots().await?.as_array().map(|a| a.iter().any(|s| s["tag"] == tag)).unwrap_or(false) {
-                return Err(VmError::SnapshotMissing(tag.into()));
-            }
-            self.job(&run.qmp, "snapshot-load", json!({"tag": tag, "vmstate": "disk0", "devices": ["disk0"]})).await?;
-            // El invitado volvio a un instante anterior: lo que muestra el scrollback ya no es su pantalla.
-            self.console.note(&format!("--- snapshot {tag:?} restaurado: la pantalla se redibuja con la proxima tecla ---"));
-            self.ctl_reset().await;          // mgmtd volvio a su estado de ese instante: hay que saludarlo de nuevo
-            Ok(self.status().await)
-        }
-        .await;
+        let r = self.snapshot_load_inner(tag).await;
         self.record("snapshot.load", json!({"tag": tag}), &r);
         r
+    }
+
+    /// Sin el candado de operaciones ni el registro: lo usa `start` (que ya tiene el candado) para restaurar el snapshot de un clon.
+    async fn snapshot_load_inner(&self, tag: &str) -> Result<Value, VmError> {
+        if !valid_tag(tag) {
+            return Err(VmError::Invalid("tag invalido".into()));
+        }
+        let run = self.running().await?;
+        if !self.snapshots().await?.as_array().map(|a| a.iter().any(|s| s["tag"] == tag)).unwrap_or(false) {
+            return Err(VmError::SnapshotMissing(tag.into()));
+        }
+        self.job(&run.qmp, "snapshot-load", json!({"tag": tag, "vmstate": "disk0", "devices": ["disk0"]})).await?;
+        // El invitado volvio a un instante anterior: lo que muestra el scrollback ya no es su pantalla.
+        self.console.note(&format!("--- snapshot {tag:?} restaurado: la pantalla se redibuja con la proxima tecla ---"));
+        self.ctl_reset().await;          // mgmtd volvio a su estado de ese instante: hay que saludarlo de nuevo
+        Ok(self.status().await)
     }
 
     pub async fn snapshot_delete(&self, tag: &str) -> Result<Value, VmError> {
@@ -760,5 +806,27 @@ mod tests {
         assert!(!process_is_ours(1, "lab-01"));
         assert!(!process_is_ours(4_000_000, "lab-01"));
         assert!(!process_is_ours(std::process::id(), "lab-01"), "este mismo proceso no es el QEMU");
+    }
+}
+
+#[cfg(test)]
+mod mem_tests {
+    use super::*;
+
+    #[test]
+    fn cabe_si_lo_reservado_mas_el_margen_entra_en_lo_disponible() {
+        assert!(fits_in_host(4096, 100, 1024, 5120), "justo");
+        assert!(!fits_in_host(4096, 100, 1024, 5119), "un MiB menos");
+        assert!(fits_in_host(4096, 55, 1024, 2252 + 1024), "con el 55 % medido de una maquina de 15 GiB");
+        assert!(!fits_in_host(4096, 55, 1024, 2252 + 1023));
+        assert!(!fits_in_host(u64::MAX, 100, u64::MAX, 1), "sin desbordar ni dar la vuelta");
+    }
+
+    #[test]
+    fn meminfo_se_lee_en_mib() {
+        let t = "MemTotal:       15414064 kB\nMemFree:         4221532 kB\nMemAvailable:    9795584 kB\nBuffers: 1 kB\n";
+        assert_eq!(mem_available_from(t), Some(9795584 / 1024));
+        assert_eq!(mem_available_from("MemTotal: 1 kB\n"), None);
+        assert_eq!(mem_available_from(""), None);
     }
 }
