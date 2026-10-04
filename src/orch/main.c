@@ -2424,6 +2424,41 @@ int orch_tier_control(uint32_t display_pid, int quarantine)
     }
     return -1;
 }
+/* ── Fase 6 · lo que el motor de transacciones de configuracion (src/orch/mgmt_cfg.c) necesita de los sotboxes, sin ver lucas_state_t ── */
+static lucas_state_t *tier_find_by_display_pid(uint32_t display_pid)
+{
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; i++) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st) continue;
+        if (st->display_pid == 0)
+            st->display_pid = sotbox_pid_display_for(st);
+        if ((uint32_t)st->display_pid == display_pid) return st;
+    }
+    return NULL;
+}
+
+/* 0 = existe (nivel actual en *tier; *operator_owned = 1 si es una shell del operador o un proceso de sistema, que el plano de gestion NUNCA toca) · -1 = no existe. */
+int orch_tier_lookup(uint32_t display_pid, int *tier, int *operator_owned)
+{
+    lucas_state_t *st = tier_find_by_display_pid(display_pid);
+    if (!st) return -1;
+    *tier = st->tier;
+    *operator_owned = (st->trusted || st->cow_session == 0) ? 1 : 0;
+    return 0;
+}
+
+/* Fija el nivel de un sotbox VIVO por el mismo camino que el `promote <pid> <tier>` del operador: lucas_set_tier (el unico punto de paso: emite el evento de
+ * sottrace y avisa a procd) mas el rastro en el anillo de auditoria de anomalias.  A diferencia de PROMOTE/QUARANTINE de sotabi, esto SI puede bajar el nivel:
+ * es una decision del operador y el motor de transacciones la registra y la puede revertir.  0 = ok · 1 = ya no existe. */
+int orch_tier_set_operator(uint32_t display_pid, int tier)
+{
+    lucas_state_t *st = tier_find_by_display_pid(display_pid);
+    if (!st) return 1;
+    lucas_set_tier(st, tier);
+    orch_anomaly_log_append((uint32_t)st->synthetic_pid, (uint16_t)ANOMALY_EV_OPERATOR_PROMOTE, (uint64_t)tier, 0);
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* Egress install · download a REAL package over verified HTTPS + EXTRACT. */
 /* ------------------------------------------------------------------ */

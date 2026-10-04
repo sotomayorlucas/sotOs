@@ -116,6 +116,21 @@ impl Audit {
         Ok(e)
     }
 
+    /// Las ultimas `limit` entradas (la mas nueva primero), solo las que cumplen `prefix` en el nombre de la operacion si se da.  Es una LECTURA del archivo: no toma el
+    /// candado de escritura mas que para saber hasta donde leer, y devuelve ademas si la cadena COMPLETA verifica (una lectura de una cadena rota se avisa, no se oculta).
+    pub fn read(&self, limit: usize, prefix: Option<&str>) -> Result<(Vec<Entry>, bool), AuditError> {
+        let _guard = self.st.lock().unwrap();       // que no haya una escritura a medias (se suelta al terminar la lectura)
+        let intact = verify(&self.path).is_ok();
+        let f = File::open(&self.path).map_err(|e| AuditError::Io { path: self.path.display().to_string(), msg: e.to_string() })?;
+        let mut all: Vec<Entry> = BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Entry>(&l).ok()).collect();
+        if let Some(p) = prefix {
+            all.retain(|e| e.op.starts_with(p));
+        }
+        all.reverse();
+        all.truncate(limit);
+        Ok((all, intact))
+    }
+
     /// `(seq, hash)` de la ultima entrada: el ancla que se puede copiar afuera para detectar una cola truncada.
     pub fn head(&self) -> (u64, String) {
         let st = self.st.lock().unwrap();

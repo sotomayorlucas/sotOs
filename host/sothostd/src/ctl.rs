@@ -29,6 +29,14 @@ pub const OP_PROCESSES: u64 = 3;
 pub const OP_STOS: u64 = 32;
 pub const OP_CHAIN: u64 = 33;
 pub const OP_CHAIN_DAVE: u64 = 34;
+// Fase 6 · configuracion transaccional.  Las tres primeras LEEN; las otras ESCRIBEN y solo salen por `call_cfg`, que exige que el guest haya anunciado la capacidad "rw".
+pub const OP_CFG_GET: u64 = 40;
+pub const OP_CFG_HISTORY: u64 = 41;
+pub const OP_CFG_TXN: u64 = 42;
+pub const OP_CFG_PREPARE: u64 = 48;
+pub const OP_CFG_COMMIT: u64 = 49;
+pub const OP_CFG_ROLLBACK: u64 = 50;
+pub const OP_CFG_REVERT: u64 = 51;
 
 const DEADLINE: Duration = Duration::from_secs(2);
 const RECOVERY_EVERY: Duration = Duration::from_secs(10);
@@ -44,14 +52,16 @@ pub enum CtlError {
     Status(&'static str, u64),
     #[error("protocolo: {0}")]
     Protocol(String),
-    #[error("el guest no anuncia solo lectura (caps={0:?}): no se usa")]
+    #[error("el guest no anuncia lectura (caps={0:?}): no se usa")]
     NotReadOnly(Vec<String>),
+    #[error("el guest no anuncia la capacidad de escritura (caps={0:?}): el despliegue no la habilito")]
+    NotWritable(Vec<String>),
     #[error("operacion no soportada por este cliente: {0}")]
     BadOp(u64),
 }
 
 pub fn status_name(s: u64) -> &'static str {
-    ["OK", "BADVER", "BADOP", "DENIED", "BADARGS", "BUSY", "INTERNAL", "TOO_LARGE", "NOHELLO", "BADMSG"].get(s as usize).copied().unwrap_or("UNKNOWN")
+    ["OK", "BADVER", "BADOP", "DENIED", "BADARGS", "BUSY", "INTERNAL", "TOO_LARGE", "NOHELLO", "BADMSG", "CONFLICT", "REFUSED", "NOTFOUND", "STATE"].get(s as usize).copied().unwrap_or("UNKNOWN")
 }
 
 /// Lo que la UI muestra del enlace.
@@ -110,7 +120,7 @@ impl Ctl {
         let s = self.state();
         json!({
             "connected": s.connected, "unresponsive": s.unresponsive, "strikes": s.strikes,
-            "boot_id": s.boot_id, "boots_seen": s.boots_seen, "build": s.build, "caps": s.caps,
+            "boot_id": s.boot_id, "boots_seen": s.boots_seen, "build": s.build, "caps": s.caps, "write": s.caps.iter().any(|c| c == "rw"),
             "authority": s.authority.map(|(probes, denied)| json!({"probes": probes, "denied": denied})),
             "requests": s.requests, "timeouts": s.timeouts, "stale_responses": s.stale,
             "last_ok_ms": s.last_ok_ms, "last_error": s.last_error,
@@ -222,7 +232,13 @@ impl Ctl {
 
     /// Una operacion de lectura.  Devuelve el `body` de la respuesta (un mapa CBOR).
     pub async fn call(&self, op: u64, cursor: Option<u64>) -> Result<Value, CtlError> {
-        if !matches!(op, OP_PING | OP_HEALTH | OP_SESSIONS | OP_PROCESSES | OP_STOS | OP_CHAIN | OP_CHAIN_DAVE) {
+        let body = cursor.filter(|&n| n != 0).map(|n| Value::Map(vec![(0, Value::Uint(n))]));
+        self.call_read(op, body).await
+    }
+
+    /// Una lectura con cuerpo propio (p. ej. `CFG_TXN {0: id}`).  La lista de operaciones es CERRADA: una escritura no sale por aca.
+    pub async fn call_read(&self, op: u64, body: Option<Value>) -> Result<Value, CtlError> {
+        if !matches!(op, OP_PING | OP_HEALTH | OP_SESSIONS | OP_PROCESSES | OP_STOS | OP_CHAIN | OP_CHAIN_DAVE | OP_CFG_GET | OP_CFG_HISTORY | OP_CFG_TXN) {
             return Err(CtlError::BadOp(op));
         }
         // Con el guest marcado como «no responde» solo se prueba de a ratos, y la prueba es un PING.
@@ -236,10 +252,46 @@ impl Ctl {
             }
             self.do_call(OP_PING, None).await?;          // si responde, el estado vuelve a normal y la pregunta sigue su camino
         }
-        self.do_call(op, cursor).await
+        self.do_call(op, body).await
     }
 
-    async fn do_call(&self, op: u64, cursor: Option<u64>) -> Result<Value, CtlError> {
+    /// Una operacion de ESCRITURA transaccional (Fase 6).  Tres diferencias con una lectura, todas a proposito:
+    ///   * exige que el guest haya anunciado la capacidad `"rw"` en el saludo: si el despliegue no la habilito, ni siquiera se intenta;
+    ///   * NO se reintenta ni se «prueba» al guest antes (una escritura no es idempotente: reenviar un PREPARE que si llego abriria otra transaccion);
+    ///   * devuelve `(estado, cuerpo)` tambien cuando el guest contesta con un estado distinto de OK (CONFLICT, REFUSED, BUSY...), porque la vista de la transaccion
+    ///     que viene en el cuerpo (advertencias, lo que quedo sin restaurar) es justo lo que el operador necesita para entender por que.
+    /// Un error de TRANSPORTE (`Unresponsive`, `Unreachable`) deja el resultado DESCONOCIDO: quien llama tiene que tratarlo asi.
+    pub async fn call_cfg(&self, op: u64, body: Option<Value>) -> Result<(u64, Value), CtlError> {
+        if !matches!(op, OP_CFG_PREPARE | OP_CFG_COMMIT | OP_CFG_ROLLBACK | OP_CFG_REVERT) {
+            return Err(CtlError::BadOp(op));
+        }
+        if !self.state.lock().unwrap().connected {
+            self.do_call(OP_PING, None).await?;          // un PING conecta y trae las capacidades ANTES de mandar una escritura
+        }
+        {
+            let s = self.state.lock().unwrap();
+            if !s.caps.iter().any(|c| c == "rw") {
+                return Err(CtlError::NotWritable(s.caps.clone()));
+            }
+            if s.unresponsive {
+                return Err(CtlError::Unresponsive);
+            }
+        }
+        self.do_call_raw(op, body).await
+    }
+
+    async fn do_call(&self, op: u64, body: Option<Value>) -> Result<Value, CtlError> {
+        let (st, b) = self.do_call_raw(op, body).await?;
+        if st == 0 {
+            return Ok(b);
+        }
+        let e = CtlError::Status(status_name(st), st);
+        self.fail(&e);
+        Err(e)
+    }
+
+    /// El intercambio completo.  `Ok((estado, cuerpo))` para CUALQUIER respuesta del guest (estado 0 o no); `Err` solo si no hubo respuesta utilizable.
+    async fn do_call_raw(&self, op: u64, body: Option<Value>) -> Result<(u64, Value), CtlError> {
         let mut guard = self.conn.lock().await;
         if guard.is_none() {
             match self.connect().await {
@@ -256,7 +308,6 @@ impl Ctl {
         let c = guard.as_mut().unwrap();
         let id = c.next_id;
         c.next_id += 1;
-        let body = cursor.filter(|&n| n != 0).map(|n| Value::Map(vec![(0, Value::Uint(n))]));
         let req = Msg { ver: c.ver, typ: MsgType::Req, id, op: Some(op), status: None, body };
         self.state.lock().unwrap().requests += 1;
         let r = {
@@ -277,12 +328,7 @@ impl Ctl {
                     s.last_ok_ms = Some(now_ms());
                 }
                 match (m.typ, m.status) {
-                    (MsgType::Rsp, Some(0)) => Ok(m.body.unwrap_or(Value::Null)),
-                    (MsgType::Rsp, Some(st)) | (MsgType::Err, Some(st)) => {
-                        let e = CtlError::Status(status_name(st), st);
-                        self.fail(&e);
-                        Err(e)
-                    }
+                    (MsgType::Rsp, Some(st)) | (MsgType::Err, Some(st)) => Ok((st, m.body.unwrap_or(Value::Null))),
                     _ => Err(CtlError::Protocol(format!("respuesta inesperada: {m}"))),
                 }
             }
@@ -431,7 +477,12 @@ pub(crate) mod fake {
     use std::sync::Arc;
     use tokio::net::UnixListener;
 
+    /// Un manejador de pruebas con estado: si contesta `Some((estado, cuerpo))` esa es la respuesta; si `None`, sigue la tabla fija de abajo.
+    pub type Handler = Box<dyn Fn(u64, Option<&Value>) -> Option<(u64, Option<Value>)> + Send + Sync>;
+
     pub struct Fake {
+        pub handler: StdMutex<Option<Handler>>,
+        pub requests: StdMutex<Vec<u64>>,           // el `op` de cada peticion que llego (menos los PING del cliente)
         pub boot_id: AtomicU64,
         pub silent: AtomicBool,
         pub caps: StdMutex<Vec<&'static str>>,
@@ -442,6 +493,8 @@ pub(crate) mod fake {
     impl Fake {
         pub fn new() -> Arc<Fake> {
             Arc::new(Fake {
+                handler: StdMutex::new(None),
+                requests: StdMutex::new(Vec::new()),
                 boot_id: AtomicU64::new(777),
                 silent: AtomicBool::new(false),
                 caps: StdMutex::new(vec!["ro"]),
@@ -489,6 +542,12 @@ pub(crate) mod fake {
                                 }
                                 MsgType::Req => {
                                     let op = m.op.unwrap();
+                                    if op != 0 { f.requests.lock().unwrap().push(op); }
+                                    let custom = f.handler.lock().unwrap().as_ref().and_then(|h| h(op, m.body.as_ref()));
+                                    if let Some((cs, cb)) = custom {
+                                        if s.write_all(&rsp(m.id, op, cs, cb)).await.is_err() { return; }
+                                        continue;
+                                    }
                                     let body = match op {
                                         0 => Some(Value::Map((0..9).map(|k| (k, Value::Uint(k + 100))).collect())),
                                         1 => Some(Value::Map((0..11).map(|k| (k, Value::Uint(k * 10))).collect())),

@@ -7,6 +7,8 @@
 #   3. se reproducen las entradas de regresion que el fuzzer encontro (tests/fuzz/mgmt/regress/);
 #   4. libFuzzer corre un tiempo acotado desde los vectores como semillas, con invariantes: biyeccion (lo que se acepta es lo
 #      que se produce), ida y vuelta de tramas, receptor acotado, texto del escritor siempre valido.
+#   5. Fase 6: el segundo parser de bytes del host dentro del guest (src/mgmtd/cfg_parse.c: de CBOR a las palabras de PREPARE/COMMIT/ROLLBACK/REVERT/TXN) tiene
+#      su prueba unitaria (ASan+UBSan), su fuzzer (invariantes: acotado e idempotente) y sus mutantes: cada uno tiene que hacer fallar la prueba Y el fuzzer.
 #
 # El lado Rust (host/sothostd/src/ctl_proto.rs) consume los MISMOS vectores y tiene su propia prueba de propiedades.
 #
@@ -49,5 +51,35 @@ if [ $rc -ne 0 ]; then
     grep -E "ERROR|SUMMARY|Test unit written|crash-|deadly" "$W/fuzz.log" | head -10
     mkdir -p tests/fuzz/mgmt/found && cp -f crash-* tests/fuzz/mgmt/found/ 2>/dev/null
     fail "el fuzzer encontro algo (rc=$rc) · la entrada quedo en tests/fuzz/mgmt/found/: minimizarla y pasarla a regress/"
+fi
+echo "── 5. cfg_parse (Fase 6): prueba unitaria, mutantes y fuzzer ──"
+CP="-Iinclude -Isrc/mgmtd src/mgmtd/mgmt_core.c src/mgmtd/cfg_parse.c"
+CPU=src/test/cfg_parse_unit/cfg_parse_unit.c; CPF=src/test/cfg_parse_fuzz/fuzz_cfg_parse.c
+# libFuzzer ESCRIBE en el primer directorio de corpus lo que descubre: las semillas del repositorio se copian y el fuzzer trabaja sobre la copia (si no, cada corrida ensucia el arbol)
+cpseeds() { rm -rf "$W/cpcorpus"; mkdir -p "$W/cpcorpus"; cp tests/fuzz/cfg_parse/seeds/* "$W/cpcorpus/"; }
+clang -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wpedantic -Werror $CP $CPU -o "$W/cfg_parse_unit" || fail "no compila cfg_parse_unit"
+"$W/cfg_parse_unit" | tail -1; "$W/cfg_parse_unit" >/dev/null || fail "cfg_parse_unit"
+clang -std=c11 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -Werror $CP $CPF -o "$W/fuzz_cfg_parse" || fail "no compila fuzz_cfg_parse"
+for M in MUT_UNKNOWN_KEYS MUT_NO_MAX_ITEMS MUT_FLAGS_ANY MUT_KEEP_ON_FAIL MUT_EMPTY_OK; do
+    clang -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -D$M $CP $CPU -o "$W/cp_mu" 2>/dev/null || fail "no compila el mutante $M"
+    "$W/cp_mu" >/dev/null 2>&1 && fail "el mutante $M PASA la prueba unitaria: la prueba no ve ese defecto"
+    clang -std=c11 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined -D$M $CP $CPF -o "$W/cp_mf" 2>/dev/null || fail "no compila el fuzzer del mutante $M"
+    cpseeds
+    ( cd "$W" && ./cp_mf -max_total_time=10 -seed="$SEED" -timeout=5 cpcorpus/ >cp_mf.log 2>&1 ) && fail "el mutante $M sobrevive al fuzzer (10 s)"
+    rm -f "$W"/crash-*
+    echo "PASS · $M muere en la prueba unitaria y en el fuzzer"
+done
+nreg=$(find tests/fuzz/cfg_parse/regress -type f | wc -l)
+"$W/fuzz_cfg_parse" -runs=0 tests/fuzz/cfg_parse/seeds/ tests/fuzz/cfg_parse/regress/ >"$W/cpreg.log" 2>&1 || { tail -20 "$W/cpreg.log"; fail "una semilla o una regresion rompe cfg_parse"; }
+echo "PASS · cfg_parse: semillas y $nreg regresiones reproducidas"
+CPS=$(( SECS / 2 )); [ "$CPS" -ge 10 ] || CPS=10
+cpseeds
+"$W/fuzz_cfg_parse" -max_total_time="$CPS" -seed="$SEED" -timeout=5 -rss_limit_mb=2048 -print_final_stats=1 "$W/cpcorpus/" tests/fuzz/cfg_parse/regress/ >"$W/cpfuzz.log" 2>&1
+rc=$?
+grep -E "^Done|stat::number_of_executed_units" "$W/cpfuzz.log"
+if [ $rc -ne 0 ]; then
+    grep -E "ERROR|SUMMARY|Test unit written|crash-|deadly" "$W/cpfuzz.log" | head -10
+    mkdir -p tests/fuzz/cfg_parse/found && cp -f crash-* tests/fuzz/cfg_parse/found/ 2>/dev/null
+    fail "el fuzzer de cfg_parse encontro algo (rc=$rc) · la entrada quedo en tests/fuzz/cfg_parse/found/: minimizarla y pasarla a regress/"
 fi
 echo "PASS · mgmt-fuzz-gate"

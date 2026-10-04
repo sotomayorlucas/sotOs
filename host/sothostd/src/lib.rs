@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod audit;
+pub mod cfgtx;
 pub mod config;
 pub mod ctl;
 pub mod ctl_proto;

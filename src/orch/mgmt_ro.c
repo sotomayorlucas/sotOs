@@ -1,20 +1,26 @@
 /*
- * mgmt_ro.c -- el lado de orch del canal de gestion: un despachador de SOLO LECTURA para mgmtd.
+ * mgmt_ro.c -- el lado de orch del canal de gestion: el despachador que contesta a mgmtd.
  *
- * mgmtd (el agente del plano de gestion, src/mgmtd/) vive en su propio proceso, con una UART (0x2E8..0x2EF) y un endpoint
- * hacia aca.  No tiene otra cosa.  Este archivo es lo que contesta del otro lado, y la propiedad que importa es de FORMA:
+ * mgmtd (el agente del plano de gestion, src/mgmtd/) vive en su propio proceso, con una UART (0x2E8..0x2EF) y endpoints hacia aca.  No tiene otra cosa.  La propiedad
+ * que importa es de FORMA, y desde la Fase 6 son DOS capacidades, cada una con su badge (el kernel lo estampa; no se forja):
  *
- *   - Aca solo se llaman funciones que LEEN (sot_session_list, truth_list_processes, sotbox_status_snapshot, contadores).
- *     No se incluye ni se enlaza desde aca nada que reape, promueva, cambie la politica de egreso o la persona.  Un `op`
- *     que no tiene rama no puede ejecutar nada porque no hay nada que ejecutar: se contesta DENIED (las operaciones CONTROL
- *     de sotabi, 9..16) o BADOP (cualquier otra).  No es un `if (!permitido)` delante de un `switch` que si lo haria.
- *   - Se atiende SIN anidar IPC: se contesta con el reply cap del recv, igual que el sitio que atiende a sotctl durante un
- *     ataque (fault_loop.c).  Por eso las respuestas se arman con lo que orch ya tiene en memoria.
+ *   MGMT_BADGE_ORCH    (0xA010)  SOLO LECTURA.  Las ramas de este archivo solo llaman funciones que LEEN (sot_session_list, truth_list_processes,
+ *                                sotbox_status_snapshot, contadores).  No se incluye ni se enlaza desde aca nada que reape, promueva, cambie la politica de egreso
+ *                                o la persona.  Un `op` sin rama no puede ejecutar nada porque no hay nada que ejecutar: se contesta DENIED (las operaciones CONTROL
+ *                                de sotabi, 9..16, y las de ESCRITURA de configuracion, 48..63) o BADOP (cualquier otra).  No es un `if (!permitido)` delante de un
+ *                                `switch` que si lo haria.
+ *   MGMT_BADGE_ORCH_W  (0xA012)  Existe SOLO si el despliegue pidio la escritura (fw_cfg `opt/sotos/mgmt_write`): sin ese cap mgmtd no tiene como producir el badge.
+ *                                Es el unico que llega a las ramas de escritura de orch_cfg_handle() (src/orch/mgmt_cfg.c), el motor de transacciones de
+ *                                configuracion.  Un mensaje con el badge de LECTURA que pida una operacion de escritura recibe DENIED dentro de orch_cfg_handle():
+ *                                para las operaciones de escritura la separacion es un chequeo de badge (estampado por el kernel), ya no la ausencia de codigo
+ *                                en este archivo.  Nivel de verificacion: L1 (probado en la VM real), sin verificacion formal.
  *
- * `orch_mgmt_poll()` se llama desde los tres lugares donde orch espera sin bloquear (el bucle principal ocioso, la ventana
- * del shell de operador y el bucle de faltas), justo donde ya se vuelca el ring de trace.  Atiende A LO SUMO una peticion
- * por pasada y no imprime nada: un sondeo periodico no puede llenar la consola ni cambiar el ritmo de la maquina que el
- * atacante mide (riesgo T5 de docs/management-plane.md).
+ * Se atiende SIN anidar IPC hacia mgmtd: se contesta con el reply cap del recv, igual que el sitio que atiende a sotctl durante un ataque (fault_loop.c).  Las
+ * lecturas se arman con lo que orch ya tiene en memoria.  Las escrituras SI hablan con el servidor STO (IPC desde orch, como ya hace sotfs en cada operacion).
+ *
+ * `orch_mgmt_poll()` se llama desde los tres lugares donde orch espera sin bloquear (el bucle principal ocioso, la ventana del shell de operador y el bucle de faltas),
+ * justo donde ya se vuelca el ring de trace.  Atiende A LO SUMO una peticion por pasada y no imprime nada: un sondeo periodico no puede llenar la consola ni cambiar el
+ * ritmo de la maquina que el atacante mide (riesgo T5 de docs/management-plane.md).
  */
 #include <stdio.h>
 #include <string.h>
@@ -32,6 +38,7 @@
 #include <sotfs/wal.h>
 #include <mgmt/mgmt.h>
 #include <mgmt/ro_wire.h>
+#include <mgmt/cfg_wire.h>
 #include "program_image.h"
 
 extern unsigned long long orch_ram_total_bytes(void);
@@ -41,7 +48,12 @@ extern sot_cap_t          orch_io_cap_for_port(uint16_t port);
 extern int                dave_chain_snapshot(uint64_t *w, int max_rows);	/* dave_box.c · solo lectura */
 extern sot_cap_t          orch_get_sto_listen_ep(void);
 extern int orch_spawn_mgmtd(const void *elf_bytes, unsigned long elf_size, sot_cap_t sto_listen_ep,
-                            uint64_t boot_id, sot_cap_t *out_ep);
+                            uint64_t boot_id, int want_write, sot_cap_t *out_ep);
+/* Fase 6 · src/orch/mgmt_cfg.c */
+extern int  orch_cfg_start(void);
+extern void orch_cfg_tick(void);
+extern int  orch_cfg_handle(const sot_msg_t *m, sot_msg_t *r, int can_write);
+extern int  fwcfg_read_file(const char *name, char *buf, unsigned long cap);
 
 static sot_cap_t g_mgmt_ep;		/* 0 = no hay mgmtd */
 static uint64_t  g_mgmt_served;		/* peticiones atendidas (para depurar; no se imprime en caliente) */
@@ -219,12 +231,20 @@ void orch_mgmt_poll(void)
 
 	if (g_mgmt_ep == 0) return;
 	if ((++tick % POLL_EVERY) != 0) return;
+	orch_cfg_tick();				/* vence el cambio pendiente que el host no confirmo (solo hace algo si hay uno) */
 	(void)sot_msg_nbrecv(g_mgmt_ep, &m);
 	if (m.badge == 0) return;			/* nada pendiente (el kernel pone el badge en 0 si no habia mensaje) */
 	g_mgmt_served++;
 
-	if (m.badge != MGMT_BADGE_ORCH) {		/* este endpoint solo lo tiene mgmtd, con ese badge */
+	/* Dos badges, dos capacidades.  MGMT_BADGE_ORCH (0xA010) es de SOLO LECTURA, como siempre; MGMT_BADGE_ORCH_W (0xA012) existe unicamente si el despliegue pidio la
+	 * escritura y es el unico que alcanza las ramas CFG_PREPARE/COMMIT/ROLLBACK/REVERT.  El kernel estampa el badge: un mgmtd lanzado sin la capacidad de escritura no tiene
+	 * como producirlo. */
+	if (m.badge != MGMT_BADGE_ORCH && m.badge != MGMT_BADGE_ORCH_W) {	/* este endpoint solo lo tiene mgmtd */
 		rsp_begin(&r, MGMT_E_DENIED);
+		sot_msg_reply(&r);
+		return;
+	}
+	if (orch_cfg_handle(&m, &r, m.badge == MGMT_BADGE_ORCH_W)) {		/* las operaciones de configuracion (Fase 6) */
 		sot_msg_reply(&r);
 		return;
 	}
@@ -278,11 +298,26 @@ void orch_mgmt_start(void)
 		printf("[orch] sotOs-mgmtd no esta en la imagen (binstore/CPIO) · el plano de gestion no se lanza\n");
 		return;
 	}
+	/* La capacidad de ESCRITURA es una decision de despliegue (fw_cfg `opt/sotos/mgmt_write` = 1/on), nunca un valor por defecto: sin ella mgmtd se lanza con
+	 * la capacidad de siempre y no tiene como pedirle nada a las ramas de escritura.  Un valor desconocido se INFORMA y se ignora: no se adivina un permiso. */
+	int want_write = 0;
+	{
+		char w[16];
+		const int wn = fwcfg_read_file("opt/sotos/mgmt_write", w, sizeof w);
+		if (wn >= 0) {
+			if (!strcmp(w, "1") || !strcmp(w, "on")) want_write = 1;
+			else if (strcmp(w, "0") && strcmp(w, "off")) printf("[orch] fw_cfg opt/sotos/mgmt_write=\"%s\" no es 1|on|0|off · IGNORADO, sigue solo lectura\n", w);
+		}
+	}
+	if (want_write && orch_cfg_start() != 0) {
+		printf("[orch] mgmtd: se pidio la escritura pero no hay servidor STO que respalde las transacciones · SOLO LECTURA\n");
+		want_write = 0;
+	}
 	sot_cap_t ep = 0;
-	if (orch_spawn_mgmtd(elf, size, orch_get_sto_listen_ep(), lucas_clock_now_tsc(), &ep) != 0 || ep == 0) {
+	if (orch_spawn_mgmtd(elf, size, orch_get_sto_listen_ep(), lucas_clock_now_tsc(), want_write, &ep) != 0 || ep == 0) {
 		printf("[orch] mgmtd: no se pudo lanzar\n");
 		return;
 	}
 	g_mgmt_ep = ep;
-	printf("[orch] mgmtd: canal de control en COM4 (0x2E8) · solo lectura\n");
+	printf("[orch] mgmtd: canal de control en COM4 (0x2E8) · %s\n", want_write ? "ESCRITURA TRANSACCIONAL habilitada (fw_cfg opt/sotos/mgmt_write)" : "solo lectura");
 }

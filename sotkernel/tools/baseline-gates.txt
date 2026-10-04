@@ -40,3 +40,6 @@ tools/mgmt-invisibility-gate.sh
 tools/telemetry-gate.sh
 tools/siem-rules-gate.sh
 tools/intel-gate.sh
+tools/sto-data-gate.sh
+tools/mgmt-cfg-gate.sh
+tools/mgmt-write-gate.sh

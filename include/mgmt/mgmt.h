@@ -53,7 +53,12 @@ enum mgmt_status {
 	MGMT_E_INTERNAL = 6,
 	MGMT_E_TOO_LARGE = 7,
 	MGMT_E_NOHELLO = 8,	/* se pidio algo antes del saludo */
-	MGMT_E_BADMSG = 9	/* el mensaje no es canonico / le faltan campos */
+	MGMT_E_BADMSG = 9,	/* el mensaje no es canonico / le faltan campos */
+	/* Fase 6 (escritura transaccional) */
+	MGMT_E_CONFLICT = 10,	/* el valor esperado no es el vivo, o hay un cambio MAS NUEVO sobre el mismo parametro (comparar-y-cambiar) */
+	MGMT_E_REFUSED = 11,	/* la operacion es valida pero la politica la frena y pide `force` (confirmacion explicita) o no se permite nunca */
+	MGMT_E_NOTFOUND = 12,	/* no existe el parametro/proceso/transaccion pedido */
+	MGMT_E_STATE = 13	/* la transaccion no esta en un estado que admita esto (ya confirmada, vencida, ya revertida...) */
 };
 
 /* Operaciones.  2..7 coinciden con SOTABI_OP_* (include/sotabi/proto.h): UN solo numero para cada cosa.  9..16 son las
@@ -72,6 +77,19 @@ enum mgmt_op {
 	MGMT_OP_CHAIN_DAVE = 34		/* la cadena de engaño de daVE: por caja viva y el acumulado desde el arranque */
 };
 #define MGMT_OP_IS_SOTABI_CONTROL(op)	((op) >= 9u && (op) <= 16u)
+
+/* Fase 6.  CFG_GET/CFG_HISTORY LEEN (llegan con el badge de solo lectura); CFG_PREPARE/COMMIT/ROLLBACK/REVERT ESCRIBEN y solo los atiende orch si
+ * mgmtd tiene la capacidad de escritura (otro badge, que existe unicamente si el despliegue la pidio: docs/management-plane.md §11). */
+enum mgmt_cfg_op {
+	MGMT_OP_CFG_GET = 40,
+	MGMT_OP_CFG_HISTORY = 41,
+	MGMT_OP_CFG_TXN = 42,
+	MGMT_OP_CFG_PREPARE = 48,
+	MGMT_OP_CFG_COMMIT = 49,
+	MGMT_OP_CFG_ROLLBACK = 50,
+	MGMT_OP_CFG_REVERT = 51
+};
+#define MGMT_OP_IS_WRITE(op)	((op) >= 48u && (op) <= 63u)
 
 /* ── CRC32C (Castagnoli) ───────────────────────────────────────────────────────────────────────────────────────── */
 

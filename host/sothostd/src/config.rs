@@ -170,6 +170,11 @@ fn tel_keep() -> usize { 8 }
 pub struct ControlCfg {
     #[serde(default)]
     pub enabled: bool,
+    /// Fase 6 · la capacidad de ESCRITURA transaccional (persona, politica de egreso, nivel de un sotbox).  Nace apagada, y es una decision de despliegue:
+    /// el daemon le pasa al guest `-fw_cfg name=opt/sotos/mgmt_write,string=1` y es orch quien, al arrancar, le da a `mgmtd` el cap de escritura.  Sin esto el
+    /// guest no tiene como ejecutar una escritura aunque el daemon (o quien le robe el socket) la pida: la capacidad no existe.
+    #[serde(default)]
+    pub write: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -274,6 +279,9 @@ impl Profile {
             && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
         if !ok_name {
             return bad(format!("vm.name {n:?}: minusculas, digitos y guiones, empieza con letra, hasta 32 (se usa como nombre de directorio)"));
+        }
+        if self.control.write && !self.control.enabled {
+            return bad("control.write necesita control.enabled = true: la escritura viaja por el canal de control".into());
         }
         if !(256..=65536).contains(&self.vm.memory_mb) {
             return bad(format!("vm.memory_mb {} fuera de 256..65536", self.vm.memory_mb));
@@ -452,6 +460,11 @@ impl Profile {
                 a("-chardev"), format!("socket,id=ctl0,path={},server=on,wait=off", utf8(&paths.control_sock)?),
                 a("-device"), a("isa-serial,chardev=ctl0,iobase=0x2e8,irq=3"),
             ]);
+            // La capacidad de escritura es una decision de DESPLIEGUE y viaja por fw_cfg (como la politica de egreso): orch la lee al arrancar y mgmtd nace con
+            // ella o sin ella.  Sin `write = true` NO se agrega ningun argumento: el guest ni sabe que existe.
+            if self.control.write {
+                v.extend([a("-fw_cfg"), a("name=opt/sotos/mgmt_write,string=1")]);
+            }
         }
         // QMP: socket unix, jamas TCP.
         v.extend([a("-qmp"), format!("unix:{},server=on,wait=off", utf8(&paths.qmp_sock)?)]);
@@ -591,6 +604,19 @@ image = "d.img"
         assert!(!apagado.control.enabled, "un perfil sin [control] no agrega hardware a la VM");
         let j = apagado.qemu_args(&paths(), 1).unwrap().join(" ");
         assert!(!j.contains("isa-serial") && !j.contains("0x2e8") && !j.contains("control.sock"));
+    }
+
+    #[test]
+    fn la_escritura_nace_apagada_y_sin_ella_no_se_agrega_ningun_argumento() {
+        let ro = with("[control]\nenabled = true").unwrap();
+        assert!(!ro.control.write, "habilitar el canal de control NO habilita la escritura");
+        assert!(!ro.qemu_args(&paths(), 1).unwrap().join(" ").contains("mgmt_write"), "sin write = true el guest no recibe el fw_cfg");
+        let rw = with("[control]\nenabled = true\nwrite = true").unwrap();
+        let (a, b) = (rw.qemu_args(&paths(), 1).unwrap(), ro.qemu_args(&paths(), 1).unwrap());
+        assert!(a.join(" ").contains("-fw_cfg name=opt/sotos/mgmt_write,string=1"));
+        let sin_fw: Vec<&String> = a.iter().filter(|x| !x.contains("mgmt_write") && *x != "-fw_cfg").collect();
+        assert_eq!(sin_fw, b.iter().collect::<Vec<_>>(), "pedir la escritura agrega SOLO el fw_cfg");
+        assert!(with("[control]\nwrite = true").is_err(), "write sin enabled es un perfil invalido: la escritura viaja por el canal");
     }
 
     #[test]

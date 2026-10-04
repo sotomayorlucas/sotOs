@@ -249,6 +249,14 @@ sotfs_graph_t *backends_sotfs_get_graph(void)
     return &g_sotfs;
 }
 
+/* Fase 6 · levanta el sotfs (el grafo, el WAL y el replay) SIN esperar al primer acceso al sistema de archivos.  Normalmente se inicializa perezosamente, asi que en un
+ * arranque que todavia no toco el FS del senuelo el WAL "no esta inicializado" -- y la configuracion persistente del plano de gestion (src/orch/mgmt_cfg.c) ni se puede
+ * restaurar al arrancar ni journalear.  Lo llama orch solo cuando el despliegue habilito la escritura. */
+void backends_sotfs_ensure_init(void)
+{
+    lazy_init();
+}
+
 /* apk-fs Phase 1 · free a session's entire sotfs-upper subtree.
  *
  * Order-independent: every inode owned by the session is freed directly (its

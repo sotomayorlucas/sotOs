@@ -32,6 +32,8 @@
 
 **Fase 5 (ciclo engaño → inteligencia → detección: STIX 2.1, MISP, ATT&CK, reglas Sigma generadas, Graph Hunter): hecha, con límites dichos.** Alcance (sólo IP), mediciones y defectos en §10.
 
+**Fase 6 (escritura transaccional: el STO se hizo real, un motor de transacciones con plazo y deshacer, persistencia en el WAL, API, escenarios y panel): hecha, con límites dichos.** Alcance, mediciones, desvíos del roadmap y defectos en §11.
+
 **La pregunta abierta de la Fase 0** («¿sottrace conservó la semántica causal tras la migración?») tiene respuesta:
 *nunca la tuvo.* El evento (`sotguard_event_t`) tenía cuatro campos (`pid`, `type`, `conn_id`, `timestamp`); la migración a
 sotKernel tocó sottrace en tres commits, todos de comentarios, un include y un `target_link_libraries`. La causalidad se
@@ -232,7 +234,7 @@ Tres cosas que esta tabla obliga a decir:
     por la web es **de solo lectura y filtrada**. *Estado:* diseño; el contrato ya garantiza JSON/UTF-8 válido.
   - **T2 · manipulación de la evidencia por contenido.** *Estado:* **cerrado y probado** (§1.2 reglas 2 y 3, mutación en
     `sottrace_unit`).
-- **R3 · Lectura por capacidad, no por promesa.** El `mgmtd` de la Fase 2 no tiene capacidades de escritura: aunque el daemon
+- **R3 · Lectura por capacidad, no por promesa.** *(Actualizado en la Fase 6, §11: la escritura existe, pero es **otra capacidad** —otro badge del mismo endpoint, `MGMT_BADGE_ORCH_W`— que el despliegue tiene que pedir (`fw_cfg opt/sotos/mgmt_write`) y que, sin pedirla, `mgmtd` ni siquiera recibe. Con la escritura apagada, que es el valor por defecto, todo lo que sigue vale tal cual.)* El `mgmtd` de la Fase 2 no tiene capacidades de escritura: aunque el daemon
   (o quien le robe el socket) mande una operación de escritura, el guest **no puede** ejecutarla. La verificación de roles del
   daemon es defensa en profundidad, no la barrera. *Estado (Fase 2):* implementado y probado en la VM real con un alcance que
   hay que decir con exactitud (§7.2): `mgmtd` tiene **tres** capacidades (su UART de 8 puertos, un endpoint a orch, un endpoint
@@ -311,20 +313,21 @@ Las operaciones 9–16 son las CONTROL de sotabi, las que **mutan** al honeypot,
 OJO con los nombres: el **tier 3 de lucAs** es F₀ₑ («egreso real»); el tier 3 de **procd** significa «revocado». `guest.chain` muestra el de
 lucAs. No existe `F₃` como tal en ninguno de los dos.
 
-**Fase 6, escritura.** `sotabi` ya separa las operaciones de *contenido* (2–8) de las marcadas *CONTROL — these MUTATE the
-deception host* (9–16), pero **nada hace cumplir la separación**. Esa lista es el punto de partida, no la clasificación:
+**Fase 6, escritura (implementada, §11).** `sotabi` separa las operaciones de *contenido* (2–8) de las marcadas *CONTROL — these MUTATE the deception host* (9–16), pero **nada hacía cumplir la separación**; ahora sí:
+las 9–16 siguen volviendo `DENIED` por este canal, y lo que el plano de gestión escribe son **cuatro operaciones de configuración** (48–51) sobre **tres parámetros**, no los comandos de sotabi. Se clasificó op por op leyendo el código de cada una
+(los comandos de sotabi imprimen texto a la consola, no devuelven estado, no validan y no se pueden revertir; por eso no se reusaron):
 
-| Operación | Op sotabi | Rol propuesto | Cuidado |
+| Operación del catálogo | Cómo quedó | Rol | Cuidado |
 |---|---|---|---|
-| reap de un overlay de sesión | `REAP` (9) | operator | |
-| política de egress | `POLICY_NET` (10) | **admin** | abre tráfico real; es una decisión de despliegue, nunca un valor por defecto |
-| subir de nivel / poner en cuarentena un sotbox | `PROMOTE` (11), `QUARANTINE` (12) | operator | |
-| exportar el replay del WAL | `REPLAY` (13) | viewer | *marcada CONTROL pero por su comentario solo exporta* |
-| inventario de canarios | `CANARY` (14) | viewer | *idem: parece lectura* |
-| persona (listar / cambiar) | `PERSONA` (15) | admin | cambiar es escritura; listar es lectura |
-| volcado / reset del centinela | `SENTINEL` (16) | viewer / admin | `dump` lee, `reset` escribe |
+| persona (listar / cambiar) `PERSONA` (15) | `persona` en `CFG_PREPARE`: fija el pin Y los hechos con la **misma** función que `sotctl persona set` (`sot_persona_apply`, una sola definición). Leer = `CFG_GET` | operator | cambia los **hechos globales** al instante (`/etc/hosts`, el reloj…): con sesiones de atacante vivas pide confirmación |
+| política de egress `POLICY_NET` (10) | `egress` ∈ {`off`, `guarded`}; **`open` no se puede fijar desde acá** (se decide al desplegar) | **admin** | `guarded` deja salir **DNS real** (puerto 53 a cualquier IP): confirmación |
+| subir / bajar el nivel de un sotbox `PROMOTE` (11) / `QUARANTINE` (12) | `tier` (por pid) ∈ {0, 1, 2}; **sí puede bajar** (es una decisión del operador y se registra y revierte); nunca 3 (egreso real de esa caja) ni sobre shells del operador | operator | bajar la contención pide confirmación |
+| reap de un overlay de sesión `REAP` (9) | **no expuesta**: destruye evidencia y no se puede revertir | — | |
+| exportar el replay del WAL `REPLAY` (13), inventario de canarios `CANARY` (14) | **no expuestas**: solo leen, pero sotabi las rinde como texto con bytes del atacante (R2); necesitan lectores estructurados | — | |
+| centinela `SENTINEL` (16) | **no expuesta**: `reset` descarta contadores y no se puede revertir | — | |
+| lanzar / matar phantom forks | **no implementado** (§11.5) | — | |
 
-**Clasificar op por op al implementar la Fase 6, leyendo el código de cada una**, no por pertenecer a la lista CONTROL.
+*(Hecho en la Fase 6: la clasificación salió de leer el código de cada operación, no de pertenecer a la lista CONTROL.)*
 
 ## 4. Protocolo del canal de control
 
@@ -436,6 +439,7 @@ Con mi recomendación; la que cambia lo que se construye es la 2.
    de `sotguard_emit`. Ahora que existe la cadena causal son justo los eventos que uno querría ver colgando de una sesión.
 7. **Infraestructura del lab:** si el host de sotOs y el stack OpenSearch comparten máquina o no. Cambia el shipper (Fase 4). *Provisional en la Fase 4:* contenedores en la misma máquina, solo loopback (§9.2.6); queda abierta.
 8. ~~**Plataforma de inteligencia (MISP u OpenCTI).**~~ **Decidido (Lucas, 2026-10-03): MISP**, con la demo reescrita sobre lo que un atacante SSH produce (§10.2).
+9. ~~**Cómo se hace «validar → aplicar → commit o rollback» si STO y WAL no pueden deshacer configuración.**~~ **Decidido (Lucas, 2026-10-03): hacer real el STO** (contenido en etapa, versiones, `UNDO`) con un motor de transacciones en orch encima y persistencia en un registro nuevo del WAL (§11.2).
 
 ## 6. Fase 1 · estado de la implementación
 
@@ -915,3 +919,126 @@ una lista de credenciales a la que le falta `/etc/shadow` (se pierden dos positi
   cobertura ATT&CK. Es trabajo en el guest (kernel/orch), con el costo de señal y de tamaño de evento que eso trae (§1.2, tope de 1 024 B por línea).
 - Una lista de exclusión (servicios legítimos frecuentes) antes de publicar un IoC en una regla de red.
 - Decisión 7 (§5) sigue abierta: SIEM y MISP en la misma máquina que el host de sotOs.
+
+## 11. Fase 6 · estado de la implementación
+
+**Se puede cambiar un parámetro del engaño en caliente, revertirlo —desde la API o desde la página— y ver las dos acciones en la auditoría.** Y para que «transacción reversible sobre STOs» fuera verdad y no una frase, hubo que **hacer
+real el servidor STO**: hoy no guardaba datos y no podía deshacer nada (decisión de Lucas, §11.2).
+
+```
+ navegador ──HTTP──> sothostd ── PREPARE ──> mgmtd ──cap de ESCRITURA (badge 0xA012)──> orch: motor de transacciones ──IPC──> servidor STO (put/get/commit/UNDO, con versiones)
+  panel «Engaño»   cfgtx.rs       │            (solo si el despliegue la pidió)        │ valida · captura · aplica lo vivo · RELEE · confirma en el STO
+  (confirmar,      ├ verifica por OTRA via (CFG_GET / CHAIN)                             │ queda PENDIENTE de la confirmación del host, con un plazo
+   revertir)       ├ COMMIT ── journalea ──> registro CONFIG del WAL de sotfs            └ sin confirmar a tiempo: se revierte SOLA (commit-confirmed)
+                   └ auditoría con hash encadenado (cfg.prepare · cfg.commit · cfg.revert · scenario.*)
+```
+
+### 11.1 Qué hay
+
+| Entregable del roadmap | Estado | Dónde |
+|---|---|---|
+| Ampliar las capacidades de `mgmtd` solo para escritura | **hecho**: un **segundo badge** del mismo endpoint de orch (`0xA012`); existe **solo** si el despliegue lo pide, y sin él `mgmtd` no recibe el cap | `include/mgmt/cfg_wire.h`, `src/orch/spawn_native.c`, `src/orch/mgmt_ro.c` |
+| Configurar personalidades | **hecho (lucAs)**: persona de las sesiones nuevas + hechos. La Windows (daVE) **no es seleccionable en el guest** hoy (la fija la ABI de la imagen) | `src/orch/mgmt_cfg.c`, `src/libsot/sot_session.c` (`sot_persona_apply`) |
+| Ajustar la cadena de functores | **hecho**: nivel de contención (0–2) de un proceso del atacante, con confirmación si baja | `src/orch/main.c` (`orch_tier_set_operator`) |
+| Lanzar o matar phantom forks | **no implementado** (§11.5) | — |
+| Inyectar escenarios / guardarlos como snapshot | **hecho**: un escenario es un conjunto con nombre de cambios que se aplica como **una** transacción (todo o nada); «guardar como snapshot» = snapshot de la VM + la configuración viva anotada al lado | `host/sothostd/src/cfgtx.rs` |
+| Ciclo validar → aplicar → commit o rollback, apoyado en el WAL | **hecho, con otro apoyo** (§11.2): el STO real hace de registro y de deshacer; el WAL **persiste** el estado, no deshace | `src/sto/`, `src/orch/mgmt_cfg_core.c`, `src/sotfs/wal.c` |
+| Auditoría append-only con hash encadenado | **hecha en la Fase 1**; ahora cada transacción deja `cfg.prepare` / `cfg.commit` / `cfg.revert` con lo que cambió (de qué valor a cuál), y hay lectura (`GET /api/v1/audit`) | `host/sothostd/src/audit.rs` |
+| Confirmación explícita en la UI | **hecha** y **exigida por la API y por el guest** (no es una cortesía de la página) | `host/sothostd/web/deception.js` |
+
+| Pieza | Dónde | Qué es |
+|---|---|---|
+| STO v4 (plano de datos) | `src/sto/registry.[ch]`, `ipc.c`, `include/sto/` | almacén de objetos con **contenido y versión**, escrituras **en etapa** (privadas de la tx), instalación **todo o nada** al confirmar, historial con imagen anterior y posterior, y `STO_OP_UNDO` (compara versiones). Aditivo: lo de v3 (OCC, caps derivadas) no cambió |
+| Modelo formal | `formal/tla/STOData.tla` | el plano de datos; `UndoRestores` y compañía; con dos defectos reintroducibles (`UseCAS`, `RestoreVersion`) para comprobar que las invariantes tienen filo |
+| Motor de transacciones | `src/orch/mgmt_cfg_core.[ch]` | **C puro**, sin libc ni IPC: validar → capturar → alinear el STO con lo vivo → aplicar → releer → confirmar en el STO → plazo → confirmar del host / rollback / revert |
+| Pegamento de orch | `src/orch/mgmt_cfg.c` | el backend REAL (persona, egreso, nivel), el cliente del STO por IPC, el despachador `CFG_*`, el journal y la restauración al arrancar |
+| Persistencia | `include/sotfs/wal.h`, `src/sotfs/wal.c` | registro `CONFIG` (`0x40`) con el estado persistente **entero**; la compactación lo conserva aparte del presupuesto de la historia |
+| Cable y agente | `include/mgmt/{mgmt,cfg_wire}.h`, `src/mgmtd/main.c`, `src/mgmtd/cfg_parse.[ch]` | operaciones 40–42 (lectura) y 48–51 (escritura); estados nuevos `CONFLICT`, `REFUSED`, `NOTFOUND`, `STATE`; cuerpos CBOR estrictos (un campo desconocido es `BADARGS`). El paso de CBOR a las palabras del cable es **C puro** (`cfg_parse`), aparte de `main.c`, para poder probarlo y fuzzearlo en el host: son bytes que manda el host y se interpretan dentro del guest |
+| Orquestación del host | `host/sothostd/src/cfgtx.rs`, `ctl.rs`, `api.rs` | `/api/v1/config{,/history,/txn/{id},/apply,/revert}`, `/api/v1/scenarios…`, `/api/v1/audit`; `call_cfg` (la única puerta de escritura, exige `rw`, sin reintentos) |
+| Panel | `host/sothostd/web/deception.js` | persona, egreso, niveles, escenarios, historial con «Revertir» y la auditoría |
+| Despliegue | `host/sothostd/src/config.rs` | `[control] write = true` (apagado por defecto) → `-fw_cfg name=opt/sotos/mgmt_write,string=1` |
+
+### 11.2 Decisiones y desvíos del roadmap (dichos)
+
+1. **«Apoyado en el WAL de sotfs» no era posible tal cual, y se decidió hacer real el STO.** Se verificó en el código: el servidor STO solo llevaba ids de objeto (`STAGE` era un TODO y no guardaba contenido), no podía deshacer una transacción
+   confirmada, y las llamadas reales solo usaban `BEGIN/COMMIT/ROLLBACK`; el WAL es *redo-only* y registra datos de archivos, nunca configuración; y toda la configuración del engaño vivía en RAM de orch. Lucas eligió hacer real el STO
+   (frente a un motor solo en orch o a usar el snapshot como único deshacer). El WAL **persiste** el estado; **deshacer** lo hace el STO.
+2. **No se tocó la validación OCC existente.** El plano de datos es aditivo: `READ/STAGE` sin contenido y el `commit_log` siguen igual (su modelo TLA+ y los benchmarks dependen de ellos). Un `UNDO` entra al `commit_log` como una escritura más.
+3. **`PREPARE` confirma en el STO; el rollback es un `UNDO`.** La primera idea era dejar la transacción STO *abierta* durante el plazo. Se descartó **leyendo el código**: una transacción activa impide vaciar el `commit_log` del STO y
+   sotfs (que comparte el servidor y confirma una transacción por operación de archivos del señuelo) lo llenaría en segundos: `STO_QUOTA` para *todas* las confirmaciones.
+4. **«Commit confirmed».** `PREPARE` aplica y queda pendiente con un plazo (15 s por defecto, 1–60); si el host no confirma, orch lo **revierte solo**. Un daemon que cae a mitad de un cambio no deja el engaño a medias, y como lo no confirmado nunca se journalea,
+   un reinicio tampoco lo recuerda.
+5. **La escritura es una capacidad que se pide al desplegar.** No es un valor por defecto: sin `[control] write = true`, `mgmtd` no recibe el cap, las operaciones 48–63 vuelven `DENIED` (probado) y la API contesta `write_disabled`.
+6. **El egreso total (`open`) nunca se fija desde el plano de gestión** (solo `off` y `guarded`); el nivel 3 de un proceso (su egreso real) tampoco; las shells del operador y los procesos de sistema no se tocan. Devolver un valor que **ya estaba**
+   (un revert de un cambio que partió de `open`) sí se permite.
+7. **Persistir no cambia el egreso en silencio.** Al arrancar con la escritura habilitada se **restaura la persona** confirmada; el **egreso no**: manda el despliegue (`fw_cfg`) y, si el WAL decía otra cosa, se avisa (`boot_drift`).
+   Con la escritura deshabilitada lo persistido se ignora.
+8. **Revertir es `UNDO` con comparar-y-cambiar por versión**, no «poner el valor viejo»: si hubo un cambio **más nuevo** sobre el mismo parámetro, no se toca nada aunque el valor vivo coincida (el caso ABA, probado). Además el deshacer **restaura la
+   versión**, así que deshacer *en orden* (la 2 y después la 1) funciona; la primera versión del código no lo hacía y lo encontró el modelo de referencia.
+9. **Una transacción a la vez** (`BUSY` si hay otra pendiente): no hay entrelazados que razonar.
+10. **Los roles del catálogo (§3) se registran en la auditoría pero no se hacen cumplir**: sin autenticación hasta la Fase 7 no habría a quién aplicárselos.
+
+### 11.3 Lo que se descubrió
+
+Cada punto tiene una prueba (`tests/host/repository/test_mgmt_write.py`, los gates o ambos):
+
+- **El STO era hueco** (arriba). Además: `sto_local_commit` ignora la respuesta del servidor (un `STO_CONFLICT` se pierde) y un `STO_QUOTA` en `COMMIT` deja la transacción abierta (una ranura filtrada por cada confirmación rechazada que nadie revierte). **No se arreglaron**
+  (no son de esta fase y el flujo de sotfs depende de ellos); quedan dichos.
+- **El WAL de sotfs no está inicializado al arrancar:** se inicializa **perezosamente**, en el primer acceso al sistema de archivos del señuelo (`REPLAY · WAL not initialised`, `records=0`). Con la escritura habilitada, orch lo levanta al empezar
+  (`backends_sotfs_ensure_init`); sin eso el primer journal falla —y el motor, con razón, deshace el cambio— y no hay nada que restaurar. Lo mostró el gate en vivo (6 fallas con una sola causa).
+- **La compactación del WAL perdería la configuración.** Conserva los registros no-FS «más nuevos que quepan en la mitad del espacio»; una persona fijada hace días es la más **vieja** y caería. El registro `CONFIG` se lleva aparte (los últimos 4), porque cada uno
+  lleva el estado entero. La prueba lo reintroduce como mutante y falla.
+- **El asistente de armado de sesión del operador deja el egreso en `guarded` por defecto** (`dave/deception/console.c`): aceptarlo con Enter —como hacen **todos** los gates con VM— aplica `policy net guarded`, es decir, **DNS real** hacia cualquier IP para el
+  atacante. Estaba así desde antes de la Fase 6; el gate de escritura lo normaliza por la API (queda auditado) antes de medir.
+- **Un cliente SSH que muere no termina la shell del guest:** sigue contando como sesión de atacante viva (decenas de segundos después, medido). Por eso cambiar la persona después de que «se fue el atacante» igual pide confirmación.
+- **Cambiar la persona mueve los hechos globales al instante** (`persona_select`): `/etc/hosts` y el desfase de reloj de una sesión viva cambian bajo sus pies. Es lo que la confirmación avisa.
+- **Los comandos de sotabi no sirven para escribir desde el canal:** imprimen a la consola de orch (visible, y medible por el atacante como tiempo), no devuelven estado, no validan, y `PROMOTE` imprime «escalated» aunque no haya cambiado nada. El motor llama a las
+  funciones de abajo y no imprime en el camino de atención (los cambios de nivel sí, como cualquier cambio de nivel).
+- **`sotctl persona set` y `sot_persona_apply` eran lo mismo copiado:** quedó una sola definición.
+
+### 11.4 Lo que se midió
+
+**Gate en vivo (`tools/mgmt-write-gate.sh`, VM real + daemon + sesiones SSH reales, 60 comprobaciones, ~70 s):**
+- **El criterio de salida:** persona Alpine → Debian en caliente (`PREPARE` + verificación independiente + `COMMIT` + dos entradas de auditoría: **~2–6 ms** de punta a punta); una sesión SSH **nueva** ve Debian; se revierte (`UNDO`, **~3–15 ms**) y otra sesión nueva vuelve a ver Alpine;
+  la auditoría tiene `cfg.prepare`, `cfg.commit` y `cfg.revert` en orden y la cadena de hashes verifica. Revertir dos veces es `409`.
+- **Confirmación:** con una sesión de atacante viva, el cambio sin `confirm` es `428` con las razones y **no deja rastro**; con `confirm` se aplica y la sesión sigue viva. `guarded` pide confirmación, `open` es `403` siempre, un pid inexistente es `404`.
+- **Nivel de un proceso del atacante:** se baja (con confirmación), `CHAIN` lo ve, se revierte; la sesión sigue respondiendo.
+- **Escenarios:** un escenario que cambia la persona con sesiones vivas pide confirmación y **no aplica nada**, ni la parte inocua; con confirmación se aplica como **una** transacción de dos cambios; se guarda como snapshot de la VM; restaurar ese snapshot (el deshacer *grande*)
+  devuelve la configuración que tenía.
+- **Persistencia:** persona y egreso confirmados → reinicio de la VM → la persona **vuelve sola** (restaurada del WAL), el egreso **no** y el guest avisa la diferencia; el ledger arranca de cero (lo persistente es el estado, no las transacciones).
+- **Plazo (commit-confirmed):** con el daemon caído se habla DIRECTO por la UART con un cliente Python independiente: `PREPARE` con plazo de 2 s aplica la persona 2; sin confirmar, el guest la revierte **solo**, la transacción queda `EXPIRED` y un `COMMIT` tardío es `STATE`.
+  Un campo desconocido en un item es `BADARGS`. El daemon nuevo re-adopta la VM y la auditoría de todo el recorrido verifica.
+
+**Sin VM:**
+- **STO v4** (`tools/sto-data-gate.sh`): **2 092 869 comprobaciones** (dirigidas y una aleatoria de 40 semillas contra un **modelo de referencia escrito aparte**) bajo ASan+UBSan; **9 mutantes** del registro, todos cazados por la prueba dirigida pensada para ellos.
+  **TLC sobre `STOData.tla`: 2 763 877 estados distintos, exhaustivo en sus cotas, 0 violaciones**; reintroduciendo `UseCAS = FALSE` o `RestoreVersion = FALSE` en el modelo, TLC **encuentra** la violación de `UndoRestores`.
+- **Motor** (`tools/mgmt-cfg-gate.sh`): **468 621 comprobaciones** contra el **registro STO real** enlazado tal cual, con fallas inyectadas (apply, journal, escritor ajeno) e invariantes tras cada operación; **10 mutantes** cazados.
+- **WAL:** `sotfs_wal_config_unit` (la última configuración gana, un registro con CRC malo no se restaura, **la compactación la conserva** aunque la historia no entre en el presupuesto) y su mutante.
+- **Daemon:** 169 pruebas de la librería (+19) y 13 de integración, entre ellas 18 de orquestación contra un guest con estado (verificación independiente, fallar cerrado sin constancia en la auditoría, resultado desconocido ante un guest mudo, conflicto por cambio más nuevo, escenarios todo-o-nada).
+  **Repositorio:** 12 pruebas nuevas (constantes del protocolo iguales en C, Rust y Python; la escritura nace apagada; los mutantes de los gates son los ganchos del código).
+- **Parser de las operaciones de escritura** (`src/mgmtd/cfg_parse.c`, dentro de `tools/mgmt-fuzz-gate.sh`): 29 comprobaciones bajo ASan+UBSan (lo válido, y cada forma inválida: cero cambios, más de 8, `flags` con un bit que no existe, un campo desconocido arriba o en un item, falta `param` o `value`,
+  tipos equivocados, el cuerpo no es un mapa); un fuzzer de libFuzzer con invariantes (salida acotada de 1 o 3+5n palabras con 1≤n≤8 y **vacía si rechaza**; lo aceptado se vuelve a codificar en su forma completa y reparsear da **las mismas palabras**; un cuerpo nunca es a la vez un `PREPARE` y un id);
+  **5 mutantes** (`MUT_UNKNOWN_KEYS`, `MUT_NO_MAX_ITEMS`, `MUT_FLAGS_ANY`, `MUT_KEEP_ON_FAIL`, `MUT_EMPTY_OK`), cada uno de los cuales tiene que hacer fallar la prueba **y** el fuzzer; ~10 M ejecuciones sin hallazgos.
+- **Regresión:** `mgmt-gate` 47/47 (con las comprobaciones nuevas: sin la capacidad, 48–63 son `DENIED` y las lecturas de configuración contestan), el gate de invisibilidad (**95/95**) con una variante nueva **con** la capacidad de escritura —las sondas de lucAs y daVE no distinguen nada—, y el de la página con clics reales: **57** comprobaciones con la escritura habilitada y **48** en solo lectura.
+
+### 11.5 Límites, dichos
+
+- **Lanzar o matar phantom forks no está.** Se miró: un `kill` sobre un fantasma devuelve éxito falso, no hay operación de operador que lo libere, y *lanzar* uno es correr el fixture `fork-synth` por el camino de spawn, que falla tras una sesión SSH
+  (defecto abierto desde la Fase 4: «spawn failed rc=1»); además, por la lectura del código, las ranuras NASCENT de procd no se reciclan. Es una **inferencia de leer el código, no probada**. Hace falta una operación de procd que libere las ranuras sintéticas
+  y entender el defecto del spawn.
+- **No es una prueba de seguridad de la separación** entre lectura y escritura dentro de orch: el motor y las lecturas viven en el mismo proceso; la separación es por **badge** (lo estampa el kernel), nivel de verificación **L1** (probado en la VM real), sin verificación formal.
+- **El modelo TLA+ no prueba que `registry.c` lo implemente**: eso lo cubren las pruebas de C y los mutantes. Y el modelo está acotado (2 objetos, 2 valores, 3 transacciones, 4 confirmaciones); dentro de esas cotas es exhaustivo.
+- **El oráculo y el código los escribió el mismo autor** (la prueba aleatoria compara contra un modelo hecho a lo bruto, no contra una verdad independiente).
+- **Solo persona y egreso se persisten.** Los niveles son estado de procesos vivos; no sobreviven ni se guardan en escenarios. Un escenario solo guarda persona y egreso.
+- **El historial de deshacer del STO es de 32 transacciones** y el ledger del guest de 16; una transacción de un arranque anterior no se puede revertir con `UNDO` (el guest no la recuerda): hay que aplicar un cambio nuevo.
+- **El STO tiene 64 objetos:** cada pid distinto al que se le toca el nivel ocupa uno (sin borrado); con muchos pids distintos se agota y las transacciones de nivel fallan con un error claro.
+- **Persiste en el WAL de sotfs, que tiene 4 MiB y se llena con las escrituras de archivos** (§ de `wal.h`): si el WAL no acepta el registro, el motor **deshace** el cambio en lugar de dejarlo confirmado sin rastro.
+- **Sin autenticación hasta la Fase 7:** el token anti-CSRF viaja en el HTML; los roles solo se registran. Un proceso local que lea `/` puede escribir.
+- **El costo en reposo de tener la escritura habilitada se midió solo con la sonda T5 del gate de invisibilidad** (§2.4), y esa sonda es ruidosa: sola, la variante con escritura dio cocientes de **0,964** (syscalls) y **0,973** (CPU) respecto del arranque sin canal, y la de solo lectura **1,000** y **0,946**, muy por debajo del tope de 1,25. En el barrido paralelo (tres gates a la vez) la variante de solo lectura dio **1,395** con corridas muy irregulares (1,81–2,06 s contra 1,40 s) y el gate falló; repetido solo, 95/95. Es un tope de catástrofe, no una medida fina, y **no se investigó** qué lo hace saltar bajo carga: se descartó como ruido porque la variante con el código nuevo dio 1,001 en esa misma corrida y la de solo lectura (que no ejecuta código de la Fase 6) dio 1,000 sola. El motor solo corre cuando llega una operación, pero cada pasada de orch ahora revisa si hay un pendiente.
+- **Un cambio de persona con una sesión viva sigue siendo observable por esa sesión** (los hechos globales cambian); por eso pide confirmación, no porque sea invisible.
+
+### 11.6 Regresión y lo que sigue
+
+Los gates de esta fase están en `docs/gate-inventory.md` y en la lista de la línea base (`sotkernel/tools/baseline-gates.txt`): `sto-data-gate` y `mgmt-cfg-gate` (solo host), `mgmt-write-gate` (VM real), el parser de escritura dentro de `mgmt-fuzz-gate`, y la variante con escritura de `mgmt-invisibility-gate` (que va en la línea base). `sothostd-ui-gate --write` (la página con clics reales y la escritura habilitada) se corre aparte; la línea base corre la página en solo lectura. En `just`: `test-sto-data`, `test-mgmt-cfg`, `test-mgmt-write`, `test-mgmt-write-ui`.
+
+Lo que sigue (propuesta, sin decidir): la operación de procd para liberar fantasmas y entender el defecto del spawn tras SSH; lectores estructurados para `REPLAY`/`CANARY`; y la Fase 7 (autenticación y roles que se hagan cumplir).

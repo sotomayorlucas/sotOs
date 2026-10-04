@@ -1597,6 +1597,8 @@ test-mgmt-unit:
     mkdir -p /tmp/mgmt-unit
     clang -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wpedantic -Werror -Iinclude src/mgmtd/mgmt_core.c src/test/mgmt_unit/mgmt_unit.c -o /tmp/mgmt-unit/mgmt_unit
     /tmp/mgmt-unit/mgmt_unit
+    clang -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wpedantic -Werror -Iinclude -Isrc/mgmtd src/mgmtd/mgmt_core.c src/mgmtd/cfg_parse.c src/test/cfg_parse_unit/cfg_parse_unit.c -o /tmp/mgmt-unit/cfg_parse_unit
+    /tmp/mgmt-unit/cfg_parse_unit
     rm -rf /tmp/mgmt-unit
 
 # Fase 2 · el parser del canal de control bajo libFuzzer (+ vectores de Python, test unitario en C, regresiones).  Solo host.
@@ -1611,6 +1613,22 @@ test-mgmt:
 # Fase 2 · R1 · el canal de control es invisible para lucAs y daVE (la VM arranca dos veces, con y sin la UART, y las sondas dan lo mismo).
 test-mgmt-invisibility:
     tools/mgmt-invisibility-gate.sh
+
+# Fase 6 · el plano de DATOS del STO (v4): contenido en etapa, todo-o-nada, versiones, UNDO.  Test unitario + 9 mutantes + modelo TLA+ (TLC).  Solo host.
+test-sto-data:
+    tools/sto-data-gate.sh
+
+# Fase 6 · el motor de transacciones de configuracion (validar -> aplicar -> commit/rollback) contra el STO real y un backend falso.  Test + aleatoria + 10 mutantes.  Solo host.
+test-mgmt-cfg:
+    tools/mgmt-cfg-gate.sh
+
+# Fase 6 · el criterio de salida en vivo: cambiar un parametro del engano en caliente, revertirlo y ver ambas acciones en la auditoria (VM real + sothostd + SSH).
+test-mgmt-write:
+    tools/mgmt-write-gate.sh
+
+# Fase 6 · lo mismo desde el navegador (Chrome real): el panel «Engano» con la escritura habilitada.
+test-mgmt-write-ui:
+    tools/sothostd-ui-gate.sh --write
 
 # Fase 4 · el SIEM del lab (OpenSearch + Dashboards + Security Analytics, en contenedores; solo loopback).  Las credenciales se generan en ~/.local/state/sotos-siem.
 siem-up:

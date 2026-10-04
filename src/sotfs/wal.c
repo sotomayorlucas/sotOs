@@ -386,6 +386,41 @@ static int wal_raw_frame(uint32_t kind, const void *pl, uint32_t len)
  * whole region including the half being written INTO, and reading frames out of
  * an area that is being overwritten reads garbage. So the scan stops where the
  * target half begins, and says how many frames that put out of reach. */
+/* LA CONFIGURACION PERSISTENTE NO COMPITE POR EL PRESUPUESTO.  Un registro CONFIG lleva el estado entero, asi que basta con los ULTIMOS: se llevan siempre, aparte del
+ * presupuesto de la historia.  Si compitieran con los demas (eventos de anomalia, mutaciones de procd, que son muchos mas), una persona fijada hace dias podria quedar
+ * entre lo que "no entro" y el siguiente reinicio volveria a la de fabrica sin avisar. */
+#define WAL_CONFIG_KEEP 4u
+#ifndef MUT_CONFIG_BUDGETED
+#define WAL_IS_NOT_CONFIG(k) ((k) != (uint32_t)SOTFS_WAL_KIND_CONFIG)
+#else
+#define WAL_IS_NOT_CONFIG(k) 1          /* MUTANTE: la configuracion compite con la historia por el presupuesto, como los demas registros no-FS */
+#endif
+static uint32_t wal_carry_config(uint64_t old_base, uint64_t safe_limit)
+{
+    uint8_t buf[sizeof(sotfs_wal_payload_config_t)];
+    uint32_t total = 0, seen = 0, carried = 0;
+    uint64_t off;
+    for (off = old_base; off + sizeof(sotfs_wal_v2_header_t) <= safe_limit; ) {
+        sotfs_wal_v2_header_t h;
+        if (g_storage.ops->read_block(g_storage.backend_state, off, &h, sizeof(h)) < 0) break;
+        if (h.seq == 0 || h.len < sizeof(h) || off + h.len > safe_limit) break;
+        if (h.kind == (uint32_t)SOTFS_WAL_KIND_CONFIG && h.len - sizeof(h) == sizeof(buf)) total++;
+        off += h.len;
+    }
+    const uint32_t skip = total > WAL_CONFIG_KEEP ? total - WAL_CONFIG_KEEP : 0;
+    for (off = old_base; off + sizeof(sotfs_wal_v2_header_t) <= safe_limit; ) {
+        sotfs_wal_v2_header_t h;
+        if (g_storage.ops->read_block(g_storage.backend_state, off, &h, sizeof(h)) < 0) break;
+        if (h.seq == 0 || h.len < sizeof(h) || off + h.len > safe_limit) break;
+        if (h.kind == (uint32_t)SOTFS_WAL_KIND_CONFIG && h.len - sizeof(h) == sizeof(buf) && seen++ >= skip &&
+            g_storage.ops->read_block(g_storage.backend_state, off + sizeof(h), buf, sizeof(buf)) >= 0 &&
+            sotfs_crc64(buf, sizeof(buf)) == h.crc64 && wal_raw_frame(h.kind, buf, sizeof(buf)) == 0)
+            carried++;
+        off += h.len;
+    }
+    return carried;
+}
+
 static void wal_carry_nonfs(uint64_t old_base, uint64_t safe_limit,
                             uint32_t *out_carried, uint32_t *out_dropped)
 {
@@ -402,6 +437,7 @@ static void wal_carry_nonfs(uint64_t old_base, uint64_t safe_limit,
         if (h.seq == 0 || h.len < sizeof(h) || off + h.len > safe_limit) break;
         if (h.kind >= (uint32_t)SOTFS_WAL_KIND_PROCD_MUT &&
             h.kind != (uint32_t)SOTFS_WAL_KIND_EPOCH &&
+            WAL_IS_NOT_CONFIG(h.kind) &&      /* la configuracion se conserva aparte, SIEMPRE (wal_carry_config) */
             h.kind != (uint32_t)SOTFS_WAL_KIND_CHECKPOINT)
             total += h.len;
         off += h.len;
@@ -416,6 +452,7 @@ static void wal_carry_nonfs(uint64_t old_base, uint64_t safe_limit,
         const uint32_t plen = h.len - (uint32_t)sizeof(h);
         if (h.kind >= (uint32_t)SOTFS_WAL_KIND_PROCD_MUT &&
             h.kind != (uint32_t)SOTFS_WAL_KIND_EPOCH &&
+            WAL_IS_NOT_CONFIG(h.kind) &&
             h.kind != (uint32_t)SOTFS_WAL_KIND_CHECKPOINT &&
             plen <= sizeof(buf)) {
             seen += h.len;
@@ -431,6 +468,9 @@ static void wal_carry_nonfs(uint64_t old_base, uint64_t safe_limit,
         }
         off += h.len;
     }
+#ifndef MUT_CONFIG_BUDGETED
+    carried += wal_carry_config(old_base, safe_limit);
+#endif
     *out_carried = carried;
     *out_dropped = dropped;
 }
@@ -1219,6 +1259,7 @@ static const char *wal_kind_name(uint32_t kind) {
     case SOTFS_WAL_KIND_PROCD_MUT:   return "PROCD_MUT";
     case SOTFS_WAL_KIND_ANOMALY_EV:  return "ANOMALY";
     case SOTFS_WAL_KIND_SOTNET_SYNTH:return "SYNTH_NET";
+    case SOTFS_WAL_KIND_CONFIG:      return "CONFIG";
     case SOTFS_WAL_KIND_CHECKPOINT:  return "CHECKPOINT";
     default:                         return "OTHER";
     }
@@ -1621,6 +1662,36 @@ int sotfs_wal_log_procd_mut(const sotfs_wal_payload_procd_mut_t *p) {
                (unsigned)p->state, (unsigned long long)p->pledge_mask);
     }
     return rc;
+}
+
+int sotfs_wal_log_config(const sotfs_wal_payload_config_t *p) {
+    int rc = sotfs_wal_log_payload(SOTFS_WAL_KIND_CONFIG, p, sizeof(*p));
+    if (rc == 0)
+        printf("[wal] kind=config cfg_id=%lu persona=%lu egress=%lu (%s)\n", (unsigned long)p->cfg_id, (unsigned long)p->persona,
+               (unsigned long)p->egress, p->kind ? "revert" : "cambio");
+    return rc;
+}
+
+/* La ULTIMA configuracion persistente de la mitad VIGENTE del log.  Lee hasta el cursor; un registro con el CRC malo no cuenta. */
+int sotfs_wal_last_config(sotfs_wal_payload_config_t *out, uint32_t *total) {
+    uint32_t n = 0;
+    int found = -2;
+    uint64_t off;
+    if (!g_initialised || !out) return -22;
+    for (off = g_wal_base; off + sizeof(sotfs_wal_v2_header_t) <= g_wal_cursor; ) {
+        sotfs_wal_v2_header_t h;
+        if (g_storage.ops->read_block(g_storage.backend_state, off, &h, sizeof(h)) < 0) break;
+        if (h.seq == 0 || h.len < sizeof(h) || off + h.len > g_wal_cursor) break;
+        if (h.kind == (uint32_t)SOTFS_WAL_KIND_CONFIG && h.len - sizeof(h) == sizeof(*out)) {
+            sotfs_wal_payload_config_t p;
+            if (g_storage.ops->read_block(g_storage.backend_state, off + sizeof(h), &p, sizeof(p)) >= 0 && sotfs_crc64(&p, sizeof(p)) == h.crc64) {
+                *out = p; found = 0; n++;
+            }
+        }
+        off += h.len;
+    }
+    if (total) *total = n;
+    return found;
 }
 
 int sotfs_wal_log_anomaly_ev(const sotfs_wal_payload_anomaly_ev_t *p) {

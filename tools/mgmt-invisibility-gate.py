@@ -106,8 +106,11 @@ def boot(variant, work, keep):
          "-blockdev", f"driver=file,filename={work}/overlay.qcow2,node-name=f0", "-blockdev", "driver=qcow2,file=f0,node-name=disk0",
          "-device", "virtio-blk-pci,drive=disk0",
          "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{port}-:22", "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56"]
-    if variant == "control":
+    if variant in ("control", "write"):
         a += ["-chardev", f"socket,id=ctl0,path={work}/ctl.sock,server=on,wait=off", "-device", "isa-serial,chardev=ctl0,iobase=0x2e8,irq=3"]
+    if variant == "write":
+        # Fase 6: ademas, la capacidad de ESCRITURA transaccional (la decision de despliegue que el daemon pasa por fw_cfg).  La persona tampoco tiene que notarla.
+        a += ["-fw_cfg", "name=opt/sotos/mgmt_write,string=1"]
     proc = subprocess.Popen(a, stdout=subprocess.DEVNULL, stderr=open(f"{work}/qemu.err", "wb"), start_new_session=True)
     out = {"variant": variant, "dave": [], "lucas": {}, "lucas2": {}, "com1": ""}
     try:
@@ -168,7 +171,7 @@ def norm(txt, names=()):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--keep", action="store_true")
-    ap.add_argument("--only", choices=["control", "plain"])
+    ap.add_argument("--only", choices=["control", "write", "plain"])
     args = ap.parse_args()
     for p in ("build/images/kernel-x86_64-pc99", "build/images/sotfs.img", "build/images/sotOs-root-image-x86_64-pc99"):
         if not os.path.exists(os.path.join(ROOT, p)):
@@ -181,8 +184,8 @@ def main():
     base = tempfile.mkdtemp(prefix="mgmt-invis.")
     res = {}
     try:
-        for variant in (["control", "plain"] if not args.only else [args.only]):
-            print(f"== arranque «{variant}» ({'CON' if variant == 'control' else 'SIN'} la UART de control en COM4)", flush=True)
+        for variant in (["control", "write", "plain"] if not args.only else [args.only]):
+            print(f"== arranque «{variant}» ({'SIN' if variant == 'plain' else 'CON'} la UART de control en COM4{' + la capacidad de ESCRITURA (fw_cfg)' if variant == 'write' else ''})", flush=True)
             res[variant] = boot(variant, f"{base}/{variant}", args.keep)
             r = res[variant]
             if "error" in r:
@@ -191,8 +194,12 @@ def main():
             check(f"[{variant}] la sesion de atacante abrio y es la persona esperada", "NAME=" in r.get("persona1", "") or "Alpine" in r.get("persona1", ""), r.get("persona1", "")[:80])
             check(f"[{variant}] el pivote lateral cambio la persona (para probar una glibc)", r.get("persona2") and r.get("persona2") != r.get("persona1"),
                   f"{r.get('persona1','')[:40]!r} -> {r.get('persona2','')[:40]!r}")
-        if "control" in res and "mgmtd_up" in res["control"]:
-            check("[control] mgmtd estaba VIVO durante las sondas (si no, la prueba no probaria nada)", res["control"]["mgmtd_up"])
+        for cv in ("control", "write"):
+            if cv in res and "mgmtd_up" in res[cv]:
+                check(f"[{cv}] mgmtd estaba VIVO durante las sondas (si no, la prueba no probaria nada)", res[cv]["mgmtd_up"])
+        if "write" in res and "error" not in res["write"]:
+            check("[write] orch habilito la ESCRITURA transaccional (si no, la variante no probaria nada)", "ESCRITURA TRANSACCIONAL habilitada" in res["write"]["com1"] or "lectura + ESCRITURA" in res["write"]["com1"],
+                  res["write"]["com1"][-300:])
 
         # ── ABSOLUTA ──
         for variant, r in res.items():
@@ -215,12 +222,15 @@ def main():
                 check(f"[{variant}] {lab}: ningun listado de dispositivos incluye ttyS3 (COM4)", "ttyS3" not in (probes.get("dev", "") + probes.get("sys.class.tty", "") + probes.get("proc.tty.drivers", "") + probes.get("proc.devices", "")))
                 check(f"[{variant}] {lab}: /proc/ioports e /proc/interrupts no mencionan 02e8-02ef ni IRQ de serie extra", "02e8" not in probes.get("proc.ioports", "").lower() and "serial" not in probes.get("proc.interrupts", "").lower().replace("ttys", "ttys"))
 
-        # ── DIFERENCIAL ──
-        if "control" in res and "plain" in res and "error" not in res["control"] and "error" not in res["plain"]:
-            c, p = res["control"], res["plain"]
-            dc = [re.sub(r"= 0x[0-9A-F]+", lambda m: m.group(0), l) for l in c["dave"] if "process[" not in l or True]
-            dp = [l for l in p["dave"]]
-            check("[diferencial] daVE: la salida de mgmtprobe.exe es IDENTICA con y sin el canal", dc == dp,
+        # ── DIFERENCIAL: cada variante CON el canal contra la que NO lo tiene ──
+        import statistics
+        for cv in ("control", "write"):
+            if cv not in res or "plain" not in res or "error" in res[cv] or "error" in res["plain"]:
+                continue
+            c, p = res[cv], res["plain"]
+            dc = list(c["dave"])
+            dp = list(p["dave"])
+            check(f"[diferencial/{cv}] daVE: la salida de mgmtprobe.exe es IDENTICA con y sin el canal", dc == dp,
                   "" if dc == dp else "; ".join(x for x in dc if x not in dp)[:200] + " <> " + "; ".join(x for x in dp if x not in dc)[:200])
             for key, lab in (("lucas", "lucAs/persona 1"), ("lucas2", "lucAs/persona 2")):
                 same, diff = [], []
@@ -228,26 +238,25 @@ def main():
                     if label in NONDETERMINISTIC:
                         continue
                     (same if norm(c[key][label]) == norm(p[key][label]) else diff).append(label)
-                check(f"[diferencial] {lab}: {len(same)} sondas deterministas, TODAS identicas con y sin el canal", not diff,
+                check(f"[diferencial/{cv}] {lab}: {len(same)} sondas deterministas, TODAS identicas con y sin el canal", not diff,
                       "difieren: " + ", ".join(f"{k}: {c[key][k][:50]!r} <> {p[key][k][:50]!r}" for k in diff))
                 # las que cambian con el tiempo, comparadas sin pids
                 for label in ("ps",):
                     a = sorted(set(re.sub(r"\b\d+\b", "N", c[key][label]).split("\n")))
                     b = sorted(set(re.sub(r"\b\d+\b", "N", p[key][label]).split("\n")))
-                    check(f"[diferencial] {lab}: la lista de procesos ({label}) tiene los mismos programas, sin contar pids", a == b, f"{set(a) ^ set(b)}")
-        if "control" in res and "plain" in res and res["control"].get("t5") and res["plain"].get("t5"):
-            import statistics
-            for kind, lab in (("cpu", "CPU pura (no entra a orch)"), ("sys", "un syscall por vuelta (cada uno es una falta que orch atiende)")):
-                c_, p_ = [x for x in res["control"]["t5"][kind] if x], [x for x in res["plain"]["t5"][kind] if x]
-                if len(c_) < 4 or len(p_) < 4:
-                    check(f"[T5] {kind}: se pudieron medir al menos 4 de 7 corridas por arranque", False, f"{c_} / {p_}"); continue
-                mc_, mp_ = statistics.median(c_), statistics.median(p_)
-                sd = max(statistics.pstdev(c_), statistics.pstdev(p_))
-                ratio = mc_ / mp_ if mp_ else float("inf")
-                print(f"[T5] {lab}: con canal {mc_:.3f}s (corridas {c_}) · sin canal {mp_:.3f}s (corridas {p_}) · cociente {ratio:.3f} · desvio por arranque {sd:.3f}s", flush=True)
-                # El tope es de CATASTROFE a proposito: entre dos arranques iguales la carga varia 3-4 %, asi que un arranque por variante no resuelve 5 %.  La medicion que si
-                # resuelve es tools/mgmt-t5-experiment.py (6 arranques por variante, prueba de permutacion); sus resultados estan en docs/management-plane.md §7.3.
-                check(f"[T5] {kind}: con el canal la carga no tarda mas de 1,25x la del arranque sin el (mediana de 7; un tope de catastrofe, no de precision)", ratio < 1.25, f"cociente {ratio:.3f}")
+                    check(f"[diferencial/{cv}] {lab}: la lista de procesos ({label}) tiene los mismos programas, sin contar pids", a == b, f"{set(a) ^ set(b)}")
+            if c.get("t5") and p.get("t5"):
+                for kind, lab in (("cpu", "CPU pura (no entra a orch)"), ("sys", "un syscall por vuelta (cada uno es una falta que orch atiende)")):
+                    c_, p_ = [x for x in c["t5"][kind] if x], [x for x in p["t5"][kind] if x]
+                    if len(c_) < 4 or len(p_) < 4:
+                        check(f"[T5/{cv}] {kind}: se pudieron medir al menos 4 de 7 corridas por arranque", False, f"{c_} / {p_}"); continue
+                    mc_, mp_ = statistics.median(c_), statistics.median(p_)
+                    sd = max(statistics.pstdev(c_), statistics.pstdev(p_))
+                    ratio = mc_ / mp_ if mp_ else float("inf")
+                    print(f"[T5/{cv}] {lab}: con canal {mc_:.3f}s (corridas {c_}) · sin canal {mp_:.3f}s (corridas {p_}) · cociente {ratio:.3f} · desvio por arranque {sd:.3f}s", flush=True)
+                    # El tope es de CATASTROFE a proposito: entre dos arranques iguales la carga varia 3-4 %, asi que un arranque por variante no resuelve 5 %.  La medicion que si
+                    # resuelve es tools/mgmt-t5-experiment.py (6 arranques por variante, prueba de permutacion); sus resultados estan en docs/management-plane.md §7.3.
+                    check(f"[T5/{cv}] {kind}: con el canal la carga no tarda mas de 1,25x la del arranque sin el (mediana de 7; un tope de catastrofe, no de precision)", ratio < 1.25, f"cociente {ratio:.3f}")
 
     finally:
         if args.keep:

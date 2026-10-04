@@ -10,6 +10,8 @@
  *   argv[2]  un IOPort cuyo rango es 0x2E8..0x2EF
  *   argv[3]  un endpoint al servidor STO, con badge MGMT_BADGE_STO (observador)
  *   argv[4]  el identificador de este arranque
+ *   argv[5]  (opcional, Fase 6) un endpoint hacia orch con badge MGMT_BADGE_ORCH_W: la capacidad de ESCRITURA transaccional.  Solo esta si el despliegue la pidio
+ *            (fw_cfg opt/sotos/mgmt_write); sin ella, este agente no tiene como pedir una escritura y orch contesta DENIED.
  *
  * No tiene el endpoint de sotinit ni el de sotcron, ni los puertos de COM1, ni los de PCI/ACPI.  Una orden de escritura
  * (las operaciones CONTROL de sotabi, 9..16) se REENVIA igual a orch y vuelve DENIED porque ese despachador no tiene rama
@@ -28,6 +30,8 @@
 #include <sot/types.h>
 #include <mgmt/mgmt.h>
 #include <mgmt/ro_wire.h>
+#include <mgmt/cfg_wire.h>
+#include "cfg_parse.h"
 #include "uart.h"
 
 #define MGMTD_BUILD	"mgmtd/1"
@@ -39,7 +43,7 @@ static uart_t    g_u;
 static mgmt_rx_t g_rx;			/* 8 KiB: estatico, no en la pila */
 static uint8_t   g_pay[MGMT_PAYLOAD_MAX];
 static uint8_t   g_frm[MGMT_FRAME_MAX];
-static sot_cap_t g_orch, g_sto;
+static sot_cap_t g_orch, g_orch_w, g_sto;	/* g_orch_w = la capacidad de ESCRITURA; 0 si el despliegue no la pidio */
 static uint64_t  g_boot_id;
 static uint64_t  g_ver;			/* version negociada; 0 = todavia no hubo HELLO */
 static struct { uint32_t served, errors, ro_denied; } g_st;
@@ -261,6 +265,100 @@ static void do_stos(uint64_t id, uint64_t cursor)
 	send_rsp(&w, id, MGMT_OP_STOS);
 }
 
+/* ── Fase 6 · configuracion transaccional ──────────────────────────────────────────────────────────────────────────── */
+
+static void body_txn(mgmt_cw_t *w, const sot_msg_t *r)
+{
+	unsigned n = (unsigned)r->w[CW_TX_N];
+	if (n > CW_MAX_ITEMS) n = CW_MAX_ITEMS;
+	while (n && CW_TX_ITEMS + n * CW_TX_ITEM_WORDS > r->len) --n;		/* un items que no cupo en el mensaje no se inventa */
+	mgmt_cw_map(w, 11);
+	for (unsigned k = 0; k <= CW_TX_SKIPPED; ++k) kv_uint(w, k, r->w[k]);
+	mgmt_cw_uint(w, 10);
+	mgmt_cw_array(w, n);
+	for (unsigned i = 0; i < n; ++i) {
+		const unsigned b = CW_TX_ITEMS + i * CW_TX_ITEM_WORDS;
+		mgmt_cw_map(w, 4);
+		for (unsigned k = 0; k < CW_TX_ITEM_WORDS; ++k) kv_uint(w, k, r->w[b + k]);
+	}
+}
+
+static void body_cfg_get(mgmt_cw_t *w, const sot_msg_t *r)
+{
+	mgmt_cw_map(w, CW_GET_WORDS);
+	for (unsigned i = 0; i < CW_GET_WORDS; ++i) kv_uint(w, i, r->w[i]);
+}
+
+static void body_cfg_history(mgmt_cw_t *w, const sot_msg_t *r)
+{
+	const unsigned n = page_rows(r, CW_H_ROW_WORDS);
+	mgmt_cw_map(w, 3);
+	kv_uint(w, 0, r->w[0]);
+	kv_uint(w, 1, r->w[1]);
+	mgmt_cw_uint(w, 2);
+	mgmt_cw_array(w, n);
+	for (unsigned i = 0; i < n; ++i) {
+		const unsigned b = RO_PAGE_HDR + i * CW_H_ROW_WORDS;
+		mgmt_cw_map(w, CW_H_ROW_WORDS);
+		for (unsigned k = 0; k < CW_H_ROW_WORDS; ++k) kv_uint(w, k, r->w[b + k]);
+	}
+}
+
+static void do_cfg(const mgmt_msg_t *m)
+{
+	const uint32_t op = (uint32_t)m->op;
+	const int is_write = MGMT_OP_IS_WRITE(op);
+	sot_msg_t q, r;
+	cfg_words_t cwd;
+	mgmt_cw_t w;
+	body_fn body = NULL;
+
+	switch (op) {
+	case MGMT_OP_CFG_GET:     sot_msg_init(&q, op); sot_msg_put(&q, 0); body = body_cfg_get;     break;
+	case MGMT_OP_CFG_HISTORY: {
+		uint64_t cursor = 0;
+		mgmt_span_t v;
+		if (m->has_body && (mgmt_map_get(m->body, 0, &v) < 0 || (mgmt_map_get(m->body, 0, &v) == 1 && mgmt_get_uint(v, &cursor) != 0))) { rsp_status_only(m->id, op, MGMT_E_BADARGS); return; }
+		sot_msg_init(&q, op); sot_msg_put(&q, cursor); body = body_cfg_history;
+		break;
+	}
+	case MGMT_OP_CFG_TXN:
+	case MGMT_OP_CFG_COMMIT:
+	case MGMT_OP_CFG_ROLLBACK:
+	case MGMT_OP_CFG_REVERT:
+		if (!m->has_body || cfg_parse_id(m->body, &cwd) != 0) { rsp_status_only(m->id, op, MGMT_E_BADARGS); return; }
+		sot_msg_init(&q, op);
+		for (unsigned i = 0; i < cwd.len; ++i) sot_msg_put(&q, cwd.w[i]);
+		body = body_txn;
+		break;
+	case MGMT_OP_CFG_PREPARE:
+		if (!m->has_body || cfg_parse_prepare(m->body, &cwd) != 0) { rsp_status_only(m->id, op, MGMT_E_BADARGS); return; }
+		sot_msg_init(&q, op);
+		for (unsigned i = 0; i < cwd.len; ++i) sot_msg_put(&q, cwd.w[i]);
+		body = body_txn;
+		break;
+	default:
+		rsp_status_only(m->id, op, MGMT_E_BADOP);
+		return;
+	}
+	/* Las operaciones de escritura salen por el cap de ESCRITURA si existe.  Si no, salen por el de lectura y orch contesta DENIED: la negativa no la decide este archivo,
+	 * la decide el badge con que llega el mensaje (que estampa el kernel). */
+	const sot_cap_t ep = (is_write && g_orch_w != 0) ? g_orch_w : g_orch;
+	if (ep == 0) { rsp_status_only(m->id, op, MGMT_E_INTERNAL); return; }
+	sot_msg_call(ep, &q);
+	r = q;
+	const int st = (int)r.label;
+	if (st == MGMT_E_DENIED) g_st.ro_denied++;
+	if (st == MGMT_E_DENIED || st == MGMT_E_BADOP || st == MGMT_E_BADARGS || (st != MGMT_OK && op == MGMT_OP_CFG_GET) || (st != MGMT_OK && op == MGMT_OP_CFG_HISTORY)) {
+		rsp_status_only(m->id, op, (uint32_t)st);
+		return;
+	}
+	mgmt_cw_init(&w, g_pay, sizeof g_pay);
+	mgmt_msg_begin(&w, g_ver, MGMT_T_RSP, m->id, op, (uint32_t)st, 1);		/* con estado != OK igual va la vista: lleva las advertencias, lo que quedo sin restaurar, etc. */
+	body(&w, &r);
+	send_rsp(&w, m->id, op);
+}
+
 static void do_ping(uint64_t id)
 {
 	mgmt_cw_t w;
@@ -301,8 +399,10 @@ static void do_hello(const mgmt_msg_t *m)
 	mgmt_cw_map(&w, 6);
 	kv_uint(&w, 0, g_ver);
 	mgmt_cw_uint(&w, 1); mgmt_cw_cstr(&w, MGMTD_BUILD);
-	mgmt_cw_uint(&w, 2); mgmt_cw_array(&w, 0);			/* features: ninguna todavia */
-	mgmt_cw_uint(&w, 3); mgmt_cw_array(&w, 1); mgmt_cw_cstr(&w, "ro");	/* caps: solo lectura */
+	mgmt_cw_uint(&w, 2); mgmt_cw_array(&w, 1); mgmt_cw_cstr(&w, "cfg1");	/* features: lecturas de configuracion (CFG_GET/HISTORY/TXN) */
+	mgmt_cw_uint(&w, 3);							/* caps: "ro" siempre; "rw" SOLO si el despliegue le dio a este agente la capacidad de escritura */
+	if (g_orch_w) { mgmt_cw_array(&w, 2); mgmt_cw_cstr(&w, "ro"); mgmt_cw_cstr(&w, "rw"); }
+	else          { mgmt_cw_array(&w, 1); mgmt_cw_cstr(&w, "ro"); }
 	kv_uint(&w, 4, g_boot_id);
 	mgmt_cw_uint(&w, 5);						/* autoridad: sondas fuera del rango, y cuantas negó el kernel */
 	mgmt_cw_map(&w, 2);
@@ -322,6 +422,7 @@ static void handle(const uint8_t *payload, size_t n)
 	if (m.type != MGMT_T_REQ) { send_err(m.id, MGMT_E_BADMSG); return; }	/* el host solo manda HELLO y REQ */
 	if (g_ver == 0) { send_err(m.id, MGMT_E_NOHELLO); return; }
 	if (m.ver != g_ver) { send_err(m.id, MGMT_E_BADVER); return; }
+	if (m.op >= MGMT_OP_CFG_GET && m.op <= MGMT_OP_CFG_REVERT) { g_st.served++; do_cfg(&m); return; }	/* Fase 6: cada op parsea su propio cuerpo */
 	if (m.has_body) {
 		/* el unico argumento de v1 es el cursor de paginacion: un mapa {0: uint}.  Un body que no es un mapa, o un cursor que no es un uint,
 		 * es BADARGS: no se ignora en silencio (un cliente que manda otra cosa esta pidiendo algo que este agente no entiende). */
@@ -365,6 +466,7 @@ int main(int argc, char *argv[])
 	g_orch    = (sot_cap_t)strtoul(argv[1], NULL, 10);
 	g_sto     = (sot_cap_t)strtoul(argv[3], NULL, 10);
 	g_boot_id = strtoull(argv[4], NULL, 10);
+	g_orch_w  = (argc >= 6) ? (sot_cap_t)strtoul(argv[5], NULL, 10) : 0;
 	const sot_cap_t ucap = (sot_cap_t)strtoul(argv[2], NULL, 10);
 	if (ucap == 0 || g_orch == 0) { printf("[mgmtd] sin UART (%lu) o sin orch (%lu) · no arranca\n", (unsigned long)ucap, (unsigned long)g_orch); return 1; }
 
@@ -374,8 +476,8 @@ int main(int argc, char *argv[])
 	}
 	selftest_authority();
 	mgmt_rx_init(&g_rx);
-	printf("[mgmtd] arriba · boot_id=%llu · solo lectura · autoridad: %u/%u puertos ajenos negados · STO=%s\n",
-	       (unsigned long long)g_boot_id, g_auth.denied, g_auth.probes, g_sto ? "si" : "no");
+	printf("[mgmtd] arriba · boot_id=%llu · %s · autoridad: %u/%u puertos ajenos negados · STO=%s\n",
+	       (unsigned long long)g_boot_id, g_orch_w ? "lectura + ESCRITURA transaccional" : "solo lectura", g_auth.denied, g_auth.probes, g_sto ? "si" : "no");
 
 	/* Espera ociosa con retroceso: 1 ms mientras hay trafico reciente, y hasta 16 ms cuando no pasa nada.  Cada vuelta es un tick (1 ms) con un VM-exit
 	 * para leer LSR, y a igual prioridad con orch le quita el procesador a la maquina que el atacante mide (T5).  16 ms de latencia en la primera peticion

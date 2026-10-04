@@ -431,6 +431,23 @@ void sot_sentinel_print(uint32_t arg)
     }
 }
 
+/* LA UNICA definicion de «fijar la persona».  Mueve el PIN (la identidad de las sesiones NUEVAS) Y los HECHOS (lo que `uname`/`hostname` contestan AHORA):
+ * cambiar la proyeccion sin cambiar los hechos deja las dos mitades describiendo maquinas distintas, que es lo primero que un reconocimiento cruzado encuentra.
+ * La usan `sotctl persona set` y el motor de transacciones de configuracion (src/orch/mgmt_cfg.c): ninguna de las dos duplica esto, y ninguna imprime desde aca.
+ *   idx >= 0 : indice del catalogo · idx < 0 : round-robin (solo el pin; los hechos no cambian)
+ * 0 = ok · 1 = el pin quedo puesto pero NO hay hechos declarativos para esa persona · <0 = indice fuera del catalogo (no se cambio nada). */
+int sot_persona_apply(int idx)
+{
+    extern void orch_persona_pin_set(int);
+    if (idx < 0) { orch_persona_pin_set(-1); return 0; }
+    if (idx >= lucas_persona_count()) return -1;
+    orch_persona_pin_set(idx);
+    lucas_persona_t pn;
+    lucas_persona_for_profile((uint8_t)idx, &pn);
+    if (persona_select(pn.host) != 0 && persona_select(pn.os_id) != 0) return 1;
+    return 0;
+}
+
 /* sotctl persona list/set · la politica de persona para las sesiones NUEVAS +
  * las personas del catalogo + las asignaciones vivas.  `arg` es el INDICE de la
  * distro a fijar, o SOTABI_PERSONA_AUTO / SOTABI_PERSONA_LIST. */
@@ -452,25 +469,20 @@ void sot_persona_print(uint32_t arg)
                    arg, lucas_persona_count());
             arg = SOTABI_PERSONA_LIST;
         } else {
-            orch_persona_pin_set((int)arg);
             /* ── Y LOS HECHOS, CON LA MISMA ORDEN ─────────────────────────
-             *
-             * Cambiar la proyeccion sin cambiar los hechos deja las dos mitades
-             * describiendo maquinas distintas — que es exactamente lo que un
-             * reconocimiento cruzado encuentra primero.  Una sola orden mueve
-             * las dos, o no mueve ninguna. */
-            {
-                lucas_persona_t pn;
-                lucas_persona_for_profile((uint8_t)arg, &pn);
-                if (persona_select(pn.host) != 0 && persona_select(pn.os_id) != 0)
-                    printf("[sotctl] persona set: la proyeccion cambio a %s pero "
-                           "NO hay hechos declarativos para ella · la caja queda "
-                           "describiendo %s\n", pn.os_id,
-                           persona_active() ? persona_active()->hostname : "nada");
-                else
-                    printf("[sotctl] persona set: hechos puestos en %s\n",
-                           persona_active()->hostname);
-            }
+             * (sot_persona_apply mueve el pin y los hechos: una sola orden
+             * mueve las dos mitades, o no mueve ninguna.) */
+            const int rc = sot_persona_apply((int)arg);
+            lucas_persona_t pn;
+            lucas_persona_for_profile((uint8_t)arg, &pn);
+            if (rc != 0)
+                printf("[sotctl] persona set: la proyeccion cambio a %s pero "
+                       "NO hay hechos declarativos para ella · la caja queda "
+                       "describiendo %s\n", pn.os_id,
+                       persona_active() ? persona_active()->hostname : "nada");
+            else
+                printf("[sotctl] persona set: hechos puestos en %s\n",
+                       persona_active()->hostname);
         }
     }
 

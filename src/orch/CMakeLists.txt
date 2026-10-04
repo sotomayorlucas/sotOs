@@ -238,6 +238,8 @@ add_executable(sotOs-lucas-orch
     spawn.c
     spawn_native.c
     mgmt_ro.c
+    mgmt_cfg.c
+    mgmt_cfg_core.c
     sotbox_table.c
     fork.c
     fault_loop.c

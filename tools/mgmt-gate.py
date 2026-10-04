@@ -6,9 +6,9 @@ sothostd: prueba el guest por si solo, con un cliente (tools/mgmt_client.py) que
 
 Comprueba, en este orden:
   - mgmtd arranca solo si hay UART, con exactamente 8 puertos de E/S, y el kernel NIEGA las sondas fuera de su rango;
-  - el saludo negocia version y anuncia `ro`; antes del saludo nada se atiende (NOHELLO); una version rara se rechaza;
+  - el saludo negocia version y anuncia `ro` (y la feature `cfg1`: lecturas de configuracion); antes del saludo nada se atiende (NOHELLO); una version rara se rechaza;
   - PING / HEALTH / SESSIONS / PROCESSES / CHAIN / STOS contestan con datos coherentes;
-  - TODA operacion CONTROL de sotabi (9..16) vuelve DENIED -- y una que no existe, BADOP: no es lo mismo «no puedes» que «no hay»;
+  - TODA operacion CONTROL de sotabi (9..16) vuelve DENIED -- y, desde la Fase 6, tambien las de ESCRITURA de configuracion (48..63) mientras el despliegue no haya dado la capacidad -- y una que no existe, BADOP: no es lo mismo «no puedes» que «no hay»;
   - el canal sobrevive a basura, a tramas con CRC roto y a tramas cortadas, y lo CUENTA (nada se pierde en silencio);
   - la presencia de la UART no cambia el modo de arranque (sin COM2: demo con guion, no login de operador).
 
@@ -220,7 +220,7 @@ def main():
         r = link.hello()
         ack = r.get(5) if isinstance(r, dict) else None
         check("HELLO_ACK: versión 1, caps [ro], build", r is not None and r.get(1) == mc.T_ACK and ack and ack.get(0) == 1
-              and ack.get(3) == ["ro"] and isinstance(ack.get(1), str), f"{ack}")
+              and ack.get(3) == ["ro"] and ack.get(2) == ["cfg1"] and isinstance(ack.get(1), str), f"{ack}")
         auth = (ack or {}).get(5, {})
         check("el saludo anuncia la autoridad medida (todas negadas)", auth.get(0, 0) >= 8 and auth.get(0) == auth.get(1), f"{auth}")
         boot_id = (ack or {}).get(4)
@@ -330,6 +330,21 @@ def main():
             i, r = link.request(op)
             bad[op] = (r.get(4) if r and r.get(1) == mc.T_RSP else None)
         check("operaciones inexistentes o sin implementar: BADOP (no DENIED)", all(v == mc.BADOP for v in bad.values()), f"{bad}")
+
+        # --- Fase 6: la ESCRITURA transaccional es una capacidad que el despliegue no dio (sin fw_cfg `opt/sotos/mgmt_write`): vuelve DENIED, no BADOP ni un error de otra cosa ---
+        wr = {}
+        for op in (48, 49, 50, 51, 52, 63):
+            body = {0: 1, 1: 0, 2: [{0: 1, 1: 0, 2: 2}]} if op == 48 else {0: 1}
+            i, r = link.request(op, body)
+            wr[op] = (r.get(4) if r and r.get(1) == mc.T_RSP else None)
+        check("Fase 6 · sin la capacidad de escritura, PREPARE/COMMIT/ROLLBACK/REVERT (48..51) y todo 52..63 son DENIED", all(v == mc.DENIED for v in wr.values()), f"{wr}")
+        i, r = link.request(mc.OP["CFG_GET"])
+        cb = r.get(5, {}) if r and r.get(4) == mc.OK else {}
+        check("Fase 6 · las LECTURAS de configuracion si contestan: CFG_GET con persona, egreso y «escritura habilitada = 0»", cb.get(6) == 0 and cb.get(1, 0) >= 2 and cb.get(2) in (0, 1, 3), f"{r}")
+        i, r = link.request(mc.OP["CFG_HISTORY"])
+        check("Fase 6 · CFG_HISTORY: pagina vacia (no hay motor sin escritura)", r is not None and r.get(4) == mc.OK and r.get(5, {}).get(0) == 0, f"{r}")
+        i, r = link.request(mc.OP["CFG_TXN"], {0: 1})
+        check("Fase 6 · CFG_TXN de una transaccion que no existe es NOTFOUND (no DENIED: es una lectura)", r is not None and r.get(4) == mc.NOTFOUND, f"{r}")
 
         # --- robustez del canal ---
         before = link.request(mc.OP["PING"])[1].get(5, {})

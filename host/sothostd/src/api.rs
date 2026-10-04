@@ -13,6 +13,7 @@
 //!
 //! No hay CORS: ningun origen ajeno recibe jamas `Access-Control-Allow-*`.
 
+use crate::cfgtx::{ApplyReq, CfgError, ChangeReq, ConfigMgr};
 use crate::console::ConsoleError;
 use crate::ctl::{self, CtlError};
 use crate::telemetry::store::Filter;
@@ -41,6 +42,8 @@ const MAX_BODY: usize = 4096;
 
 pub struct App {
     pub vm: Arc<Vm>,
+    /// Fase 6: las transacciones de configuracion del engano y los escenarios.
+    pub cfg: ConfigMgr,
     csrf: String,
     allowed_hosts: Vec<String>,
     allowed_origins: Vec<String>,
@@ -65,7 +68,8 @@ impl App {
              font-src 'self'; connect-src 'self' {}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             ws.join(" ")
         );
-        Arc::new(App { vm, csrf, allowed_hosts: hosts, allowed_origins: origins, csp, ws_open: AtomicUsize::new(0) })
+        let cfg = ConfigMgr::new(vm.ctl.clone(), vm.audit.clone(), &vm.paths.dir);
+        Arc::new(App { vm, cfg, csrf, allowed_hosts: hosts, allowed_origins: origins, csp, ws_open: AtomicUsize::new(0) })
     }
 }
 
@@ -90,6 +94,16 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/guest", get(guest_status))
         .route("/api/v1/guest/overview", get(guest_overview))
         .route("/api/v1/guest/{what}", get(guest_read))
+        .route("/api/v1/config", get(cfg_state))
+        .route("/api/v1/config/history", get(cfg_history))
+        .route("/api/v1/config/txn/{id}", get(cfg_txn))
+        .route("/api/v1/config/apply", post(cfg_apply))
+        .route("/api/v1/config/revert", post(cfg_revert))
+        .route("/api/v1/scenarios", get(scn_list).post(scn_save))
+        .route("/api/v1/scenarios/{name}", delete(scn_delete))
+        .route("/api/v1/scenarios/{name}/apply", post(scn_apply))
+        .route("/api/v1/scenarios/{name}/snapshot", post(scn_snapshot))
+        .route("/api/v1/audit", get(audit_read))
         .route("/api/v1/console/ws", get(console_ws))
         .route("/api/v1/console/text", get(console_text))
         .route("/api/v1/events/ws", get(events_ws))
@@ -180,6 +194,7 @@ impl From<CtlError> for ApiError {
             CtlError::Status(..) => (StatusCode::BAD_GATEWAY, "guest_status"),
             CtlError::Protocol(_) => (StatusCode::BAD_GATEWAY, "protocol"),
             CtlError::NotReadOnly(_) => (StatusCode::BAD_GATEWAY, "not_read_only"),
+            CtlError::NotWritable(_) => (StatusCode::CONFLICT, "write_disabled"),
             CtlError::BadOp(_) => (StatusCode::BAD_REQUEST, "bad_op"),
         };
         ApiError(c, code, e.to_string())
@@ -204,6 +219,7 @@ const INDEX: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const APP_CSS: &str = include_str!("../web/app.css");
 const TELEMETRY_JS: &str = include_str!("../web/telemetry.js");
+const DECEPTION_JS: &str = include_str!("../web/deception.js");
 const XTERM_JS: &str = include_str!("../web/vendor/xterm.js");
 const XTERM_CSS: &str = include_str!("../web/vendor/xterm.css");
 
@@ -216,6 +232,7 @@ async fn static_file(Path(file): Path<String>) -> Response {
     let (ct, body) = match file.as_str() {
         "app.js" => ("text/javascript; charset=utf-8", APP_JS),
         "telemetry.js" => ("text/javascript; charset=utf-8", TELEMETRY_JS),
+        "deception.js" => ("text/javascript; charset=utf-8", DECEPTION_JS),
         "app.css" => ("text/css; charset=utf-8", APP_CSS),
         "xterm.js" => ("text/javascript; charset=utf-8", XTERM_JS),
         "xterm.css" => ("text/css; charset=utf-8", XTERM_CSS),
@@ -485,6 +502,109 @@ fn default_wait() -> u64 {
 async fn vm_poweroff(State(app): State<Arc<App>>, b: Bytes) -> ApiResult {
     let r: PowerReq = body(&b)?;
     Ok(Json(app.vm.poweroff(Duration::from_secs(r.wait_s.min(120))).await?))
+}
+
+// ───────────────────────────── Fase 6 · configuracion transaccional ─────────────────────────────
+
+/// Convierte el resultado de una operacion de configuracion en una respuesta HTTP.  `confirmation_required` (428) lleva las razones para que la pagina las
+/// muestre en su dialogo; el resto, el mismo molde {error, message} del resto de la API.
+fn cfg_response(r: Result<Value, CfgError>) -> Response {
+    let (code, err, extra) = match r {
+        Ok(v) => return Json(v).into_response(),
+        Err(CfgError::NeedsConfirm { reasons, warn }) => {
+            return (StatusCode::PRECONDITION_REQUIRED, Json(json!({"error": "confirmation_required", "message": "este cambio necesita confirmacion explicita",
+                "reasons": reasons, "warn_mask": warn}))).into_response();
+        }
+        Err(CfgError::Ctl(e)) => return ApiError::from(e).into_response(),
+        Err(CfgError::BadRequest(m)) => return ApiError(StatusCode::BAD_REQUEST, "bad_request", m).into_response(),
+        Err(CfgError::Refused(m)) => return ApiError(StatusCode::FORBIDDEN, "refused", m).into_response(),
+        Err(CfgError::Conflict(m)) => return ApiError(StatusCode::CONFLICT, "conflict", m).into_response(),
+        Err(CfgError::NotFound(m)) => return ApiError(StatusCode::NOT_FOUND, "not_found", m).into_response(),
+        Err(CfgError::WriteDisabled) => (StatusCode::CONFLICT, "write_disabled", String::new()),
+        Err(CfgError::Guest(m)) => return ApiError(StatusCode::BAD_GATEWAY, "guest", m).into_response(),
+        Err(CfgError::Unknown(m)) => return ApiError(StatusCode::GATEWAY_TIMEOUT, "outcome_unknown", m).into_response(),
+        Err(CfgError::Audit(m)) => return ApiError(StatusCode::INTERNAL_SERVER_ERROR, "audit_failed", m).into_response(),
+        Err(CfgError::Vm(m)) => return ApiError(StatusCode::BAD_GATEWAY, "vm", m).into_response(),
+    };
+    let _ = extra;
+    ApiError(code, err, CfgError::WriteDisabled.to_string()).into_response()
+}
+
+async fn cfg_state(State(app): State<Arc<App>>) -> Response { cfg_response(app.cfg.state().await) }
+async fn cfg_history(State(app): State<Arc<App>>, Query(q): Query<PageQ>) -> Response { cfg_response(app.cfg.history(q.cursor).await) }
+async fn cfg_txn(State(app): State<Arc<App>>, Path(id): Path<u64>) -> Response { cfg_response(app.cfg.txn(id).await) }
+
+/// `preflight`: la pagina pregunta, y si hace falta confirmar recibe 200 con `needs_confirm` (ver `ApplyReq`).
+fn preflight_or(r: Result<Value, CfgError>, preflight: bool) -> Response {
+    match r {
+        Err(CfgError::NeedsConfirm { reasons, warn }) if preflight => Json(json!({"ok": false, "needs_confirm": true, "reasons": reasons, "warn_mask": warn})).into_response(),
+        other => cfg_response(other),
+    }
+}
+
+async fn cfg_apply(State(app): State<Arc<App>>, b: Bytes) -> Response {
+    match body::<ApplyReq>(&b) {
+        Ok(r) => { let pf = r.preflight; preflight_or(app.cfg.apply("local", r, None).await, pf) }
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct RevertReq {
+    id: u64,
+}
+async fn cfg_revert(State(app): State<Arc<App>>, b: Bytes) -> Response {
+    match body::<RevertReq>(&b) {
+        Ok(r) => cfg_response(app.cfg.revert("local", r.id).await),
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct ScnSaveReq {
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    changes: Vec<ChangeReq>,
+    #[serde(default)]
+    from_current: bool,
+}
+#[derive(Deserialize, Default)]
+struct ConfirmReq {
+    #[serde(default)]
+    confirm: bool,
+    #[serde(default)]
+    preflight: bool,
+}
+
+async fn scn_list(State(app): State<Arc<App>>) -> Response { cfg_response(app.cfg.scenario_list()) }
+async fn scn_save(State(app): State<Arc<App>>, b: Bytes) -> Response {
+    match body::<ScnSaveReq>(&b) {
+        Ok(r) => cfg_response(app.cfg.scenario_save("local", &r.name, &r.description, r.changes, r.from_current).await),
+        Err(e) => e.into_response(),
+    }
+}
+async fn scn_delete(State(app): State<Arc<App>>, Path(name): Path<String>) -> Response { cfg_response(app.cfg.scenario_delete("local", &name).await) }
+async fn scn_apply(State(app): State<Arc<App>>, Path(name): Path<String>, b: Bytes) -> Response {
+    match body::<ConfirmReq>(&b) {
+        Ok(r) => preflight_or(app.cfg.scenario_apply("local", &name, r.confirm).await, r.preflight),
+        Err(e) => e.into_response(),
+    }
+}
+async fn scn_snapshot(State(app): State<Arc<App>>, Path(name): Path<String>) -> Response { cfg_response(app.cfg.scenario_snapshot("local", &name, &app.vm).await) }
+
+#[derive(Deserialize, Default)]
+struct AuditQ {
+    limit: Option<usize>,
+    prefix: Option<String>,
+}
+/// La auditoria (`audit.read`, rol admin en el catalogo): las ultimas N entradas, la mas nueva primero, y si la cadena COMPLETA verifica.
+async fn audit_read(State(app): State<Arc<App>>, Query(q): Query<AuditQ>) -> ApiResult {
+    let limit = q.limit.unwrap_or(50).clamp(1, 500);
+    let (entries, intact) = app.vm.audit.read(limit, q.prefix.as_deref().filter(|p| p.len() <= 32)).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "audit_read", e.to_string()))?;
+    let (seq, hash) = app.vm.audit.head();
+    Ok(Json(json!({"entries": entries, "chain_intact": intact, "head": {"seq": seq, "hash": hash}})))
 }
 
 async fn snap_list(State(app): State<Arc<App>>) -> ApiResult {
@@ -790,6 +910,7 @@ mod tests {
         for mal in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "setTimeout(\"", "setInterval(\""] {
             assert!(!APP_JS.contains(mal), "app.js usa {mal:?}: los datos del invitado son hostiles");
             assert!(!TELEMETRY_JS.contains(mal), "telemetry.js usa {mal:?}: los datos del invitado son hostiles");
+            assert!(!DECEPTION_JS.contains(mal), "deception.js usa {mal:?}: los datos del invitado son hostiles");
         }
     }
 
@@ -895,7 +1016,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_hay_ruta_de_escritura_hacia_el_guest() {
+    async fn las_lecturas_del_guest_siguen_siendo_solo_lectura() {
+        // (Fase 6 agrego rutas de ESCRITURA transaccional, pero bajo /config y /scenarios, con CSRF y por una lista cerrada: /guest/* sigue siendo solo GET.)
         let (r, _d, vm) = app_con_control();
         let _g = crate::ctl::fake::serve(vm.paths.control_sock.clone(), crate::ctl::fake::Fake::new());
         // ni POST/PUT/DELETE a las lecturas, ni una lectura con el nombre de una operacion CONTROL de sotabi

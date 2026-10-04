@@ -96,6 +96,39 @@
   </div>
 </section>
 
+<section id="dec-panel" aria-label="Engaño: cambios transaccionales" hidden>
+  <div class="panel-head">
+    <h2>Engaño · cambios transaccionales</h2>
+    <span id="dec-link" class="muted"></span>
+  </div>
+  <div id="dec-state" class="kv mono"></div>
+  <div class="tables">
+    <div>
+      <h3>Persona de las sesiones nuevas</h3>
+      <div class="row"><select id="dec-persona" aria-label="persona"></select><button type="button" id="dec-persona-apply">Aplicar</button></div>
+      <h3>Egreso del atacante</h3>
+      <div class="row">
+        <select id="dec-egress" aria-label="egreso"><option value="off">off · sin salida real</option><option value="guarded">guarded · deja salir DNS real</option></select>
+        <button type="button" id="dec-egress-apply" class="warn">Aplicar</button>
+      </div>
+      <h3>Nivel de contención de un proceso del atacante</h3>
+      <table id="dec-tiers"></table>
+    </div>
+    <div>
+      <h3>Escenarios</h3>
+      <div class="row">
+        <input id="dec-scn-name" type="text" maxlength="32" placeholder="nombre (a-z 0-9 _ -)" autocomplete="off" spellcheck="false">
+        <button type="button" id="dec-scn-save">Guardar el estado actual</button>
+      </div>
+      <table id="dec-scn"></table>
+    </div>
+  </div>
+  <h3>Cambios confirmados (este arranque del guest)</h3>
+  <table id="dec-hist" class="dec"></table>
+  <h3>Auditoría <span id="dec-audit-flag" class="muted"></span></h3>
+  <table id="dec-audit" class="dec"></table>
+</section>
+
 <dialog id="confirm" aria-labelledby="c-title">
   <h2 id="c-title"></h2>
   <p id="c-text"></p>
@@ -108,5 +141,6 @@
 <script src="/static/xterm.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/telemetry.js"></script>
+<script src="/static/deception.js"></script>
 </body>
 </html>

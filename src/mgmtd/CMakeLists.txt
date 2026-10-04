@@ -3,6 +3,7 @@
 add_executable(sotOs-mgmtd
     main.c
     mgmt_core.c
+    cfg_parse.c
 )
 
 target_include_directories(sotOs-mgmtd PRIVATE

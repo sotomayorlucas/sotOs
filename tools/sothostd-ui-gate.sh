@@ -19,4 +19,4 @@ command -v cargo >/dev/null || { echo "[sothostd-ui-gate] falta cargo"; exit 2; 
 command -v qemu-img >/dev/null || { echo "[sothostd-ui-gate] falta qemu-img"; exit 2; }
 ( cd host/sothostd && cargo build --release --offline 2>&1 | tail -3 ) || exit 2
 [ -x host/sothostd/target/release/sothostd ] || { echo "[sothostd-ui-gate] no se compilo el daemon (¿falta 'cargo fetch'?)"; exit 2; }
-exec python3 -u tools/sothostd-ui-gate.py --bin host/sothostd/target/release/sothostd --profile host/profiles/lab.toml
+exec python3 -u tools/sothostd-ui-gate.py --bin host/sothostd/target/release/sothostd --profile host/profiles/lab.toml "$@"

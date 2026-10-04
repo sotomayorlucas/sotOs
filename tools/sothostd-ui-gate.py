@@ -116,6 +116,7 @@ def main():
     ap.add_argument("--profile", required=True)
     ap.add_argument("--port", type=int, default=18490)
     ap.add_argument("--shots", default=None, help="directorio donde guardar capturas de pantalla")
+    ap.add_argument("--write", action="store_true", help="Fase 6: habilita la ESCRITURA transaccional ([control] write = true) y prueba el panel «Engaño» con clics reales")
     a = ap.parse_args()
 
     chrome = shutil.which("google-chrome") or shutil.which("google-chrome-stable") or shutil.which("chromium") or shutil.which("chromium-browser")
@@ -131,8 +132,12 @@ def main():
     with _sk.socket() as _s:
         _s.bind(("127.0.0.1", 0))
         ssh_port = _s.getsockname()[1]
-    open(prof, "w").write(open(a.profile).read().replace("input = false", "input = true").replace("host_port = 18022", f"host_port = {ssh_port}")
-                          .replace("../../build/images", os.path.join(repo, "build/images")))
+    ptxt = (open(a.profile).read().replace("input = false", "input = true").replace("host_port = 18022", f"host_port = {ssh_port}")
+            .replace("../../build/images", os.path.join(repo, "build/images")))
+    if a.write:
+        assert "enabled = true\n\n[telemetry]" in ptxt, "el perfil de laboratorio cambio: no se encuentra [control]"
+        ptxt = ptxt.replace("enabled = true\n\n[telemetry]", "enabled = true\nwrite = true\n\n[telemetry]")
+    open(prof, "w").write(ptxt)
     if a.shots:
         os.makedirs(a.shots, exist_ok=True)
     d = sg.Daemon(a.bin, prof, state, a.port, f"{state}.log")
@@ -197,6 +202,53 @@ def main():
               c.js("[...document.querySelectorAll('#guest-panel td')].every(td => td.children.length === 0)"))
         if a.shots:
             c.shot(os.path.join(a.shots, "1b-guest.png"))
+
+        # ── Fase 6 · el panel «Engaño»: cambiar, REVERTIR DESDE LA PAGINA y ver ambas acciones en la auditoria (el criterio de salida, con clics reales) ──
+        check("el panel «Engaño» aparece (hay canal de control)", wait_for(lambda: c.js("!document.getElementById('dec-panel').hidden"), 30))
+        if not a.write:
+            check("sin la escritura habilitada el panel lo DICE y no ofrece aplicar nada",
+                  wait_for(lambda: "SOLO LECTURA" in c.js("document.getElementById('dec-link').textContent"), 20)
+                  and c.js("['dec-persona-apply','dec-egress-apply','dec-scn-save'].every(i => document.getElementById(i).disabled)"),
+                  c.js("document.getElementById('dec-link').textContent"))
+        else:
+            cfgj = lambda: api.call("GET", "/api/v1/config")[1]
+            check("con la escritura habilitada el panel lo dice y la persona vigente es Alpine (0)",
+                  wait_for(lambda: "escritura habilitada" in c.js("document.getElementById('dec-link').textContent") and "Alpine (0)" in c.js("document.getElementById('dec-state').innerText"), 40),
+                  c.js("document.getElementById('dec-state').innerText")[:200])
+            check("el selector de persona lista el catalogo del guest (4) y round-robin",
+                  c.js("document.getElementById('dec-persona').options.length") == 5, c.js("document.getElementById('dec-persona').options.length"))
+            c.js("document.getElementById('dec-persona').value = '1'")
+            c.js("document.getElementById('dec-persona-apply').click()")
+            check("clic en Aplicar: la persona cambia EN CALIENTE a Debian (sin sesiones de atacante no pide confirmacion)",
+                  wait_for(lambda: "persona: hecho" in c.js("document.getElementById('msg').textContent") and cfgj().get("persona") == 1, 30),
+                  (c.js("document.getElementById('msg').textContent"), cfgj()))
+            check("el historial de la pagina muestra el cambio «Alpine (0) → Debian (1)» con su boton Revertir",
+                  wait_for(lambda: "Alpine (0) → Debian (1)" in c.js("document.getElementById('dec-hist').innerText")
+                           and c.js("[...document.querySelectorAll('#dec-hist button')].some(b => b.textContent === 'Revertir')"), 30),
+                  c.js("document.getElementById('dec-hist').innerText")[:200])
+            c.js("[...document.querySelectorAll('#dec-hist button')].find(b => b.textContent === 'Revertir').click()")
+            check("clic en Revertir: la pagina pide CONFIRMACION con su propio dialogo", wait_for(lambda: c.js("document.getElementById('confirm').open"), 10)
+                  and "Revertir la transacción" in c.js("document.getElementById('c-title').textContent"))
+            c.js("document.getElementById('c-ok').click()")
+            check("al confirmar, el cambio se REVIERTE: la persona vuelve a Alpine",
+                  wait_for(lambda: "revertido" in c.js("document.getElementById('msg').textContent") and cfgj().get("persona") == 0, 30),
+                  (c.js("document.getElementById('msg').textContent"), cfgj()))
+            check("la AUDITORIA que muestra la pagina tiene AMBAS acciones (cfg.commit y cfg.revert) y dice que la cadena de hashes esta integra",
+                  wait_for(lambda: "cfg.commit" in c.js("document.getElementById('dec-audit').innerText") and "cfg.revert" in c.js("document.getElementById('dec-audit').innerText")
+                           and "ÍNTEGRA" in c.js("document.getElementById('dec-audit-flag').textContent"), 30),
+                  c.js("document.getElementById('dec-audit').innerText")[:300])
+            # el egreso: la pagina muestra por que se pide confirmar, y cancelar no cambia nada
+            c.js("document.getElementById('dec-egress').value = 'guarded'")
+            c.js("document.getElementById('dec-egress-apply').click()")
+            check("«guarded» abre el dialogo de confirmacion con la razon del guest (DNS REAL)",
+                  wait_for(lambda: c.js("document.getElementById('confirm').open") and "DNS REAL" in c.js("document.getElementById('c-text').textContent"), 20),
+                  c.js("document.getElementById('c-text').textContent")[:200])
+            c.js("document.getElementById('c-cancel').click()")
+            check("cancelar el dialogo NO cambia el egreso", wait_for(lambda: "cancelado" in c.js("document.getElementById('msg').textContent"), 10) and cfgj().get("egress") == "off", cfgj())
+            check("ningun elemento de las tablas del panel contiene HTML armado con datos (solo texto)",
+                  c.js("[...document.querySelectorAll('#dec-panel td')].every(td => [...td.children].every(ch => ['BUTTON','SPAN','SELECT','OPTION'].includes(ch.tagName)))"))
+            if a.shots:
+                c.shot(os.path.join(a.shots, "1c-engano.png"))
 
         stars = lambda: (lambda m: len(m[-1]) if m else -1)(re.findall(r"Contrasena: (\*+)", rows() or ""))
         def settle(n=3.0):

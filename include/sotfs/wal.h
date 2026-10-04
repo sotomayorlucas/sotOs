@@ -92,6 +92,9 @@ typedef enum {
     SOTFS_WAL_KIND_PROCD_MUT      = 0x10,
     SOTFS_WAL_KIND_ANOMALY_EV    = 0x20,
     SOTFS_WAL_KIND_SOTNET_SYNTH = 0x30,
+    /* Fase 6 · la configuracion PERSISTENTE del engano (persona, politica de egreso) tras cada transaccion CONFIRMADA.  Cada registro lleva el estado ENTERO, no el
+     * delta: el mas nuevo basta para restaurar, y la compactacion solo tiene que conservar los ultimos (wal_carry_config).  Lo escribe orch (mgmt_cfg.c). */
+    SOTFS_WAL_KIND_CONFIG       = 0x40,
     SOTFS_WAL_KIND_CHECKPOINT     = 0xF0,
     /* §10 · FIRST frame of a compacted half · written LAST, so its presence is
      * what makes that half current. Skipped by the FS replay like every other
@@ -160,6 +163,15 @@ typedef struct {
     uint64_t total_records;
 } sotfs_wal_payload_checkpoint_t;
 
+typedef struct {
+    uint64_t cfg_id;        /* id de la transaccion de configuracion (numeracion de orch: reinicia en cada arranque) */
+    uint64_t sto_seq;       /* commit_seq del servidor STO que respaldo esa transaccion */
+    uint32_t kind;          /* 0 cambio · 1 revert */
+    uint32_t _pad;
+    uint64_t persona;       /* pin de persona: indice del catalogo, o 0xFFFF = round-robin */
+    uint64_t egress;        /* 0 off · 3 guarded · 1 abierto */
+} sotfs_wal_payload_config_t;
+
 /* Budget asserts · sizes reflect actual C alignment.
  * procd_mut has uint64_t pledge_mask at end · struct align = 8, fields = 44,
  * trailing pad → 48.  anomaly_ev leads with uint64_t timestamp · struct
@@ -169,6 +181,7 @@ _Static_assert(sizeof(sotfs_wal_payload_procd_mut_t)      == 48, "procd_mut");
 _Static_assert(sizeof(sotfs_wal_payload_anomaly_ev_t)    == 24, "anomaly_ev");
 _Static_assert(sizeof(sotfs_wal_payload_sotnet_synth_t) == 16, "sotnet_synth");
 _Static_assert(sizeof(sotfs_wal_payload_checkpoint_t)     == 24, "checkpoint");
+_Static_assert(sizeof(sotfs_wal_payload_config_t)         == 40, "config");
 
 /* §10 · the epoch marker that decides which half is current. */
 typedef struct {
@@ -325,6 +338,10 @@ void  sotfs_wal_log_renamep      (uint64_t tx, const char *oldpath,
 /* α · per-subsystem writers.  Each computes the v2 header + CRC, writes
  * to virtio-blk synchronously, returns 0 on commit, -1 on full / IO. */
 int sotfs_wal_log_procd_mut    (const sotfs_wal_payload_procd_mut_t    *p);
+/* Fase 6 · la configuracion persistente: registrar una vez confirmada una transaccion; leer la ULTIMA al arrancar.  `sotfs_wal_last_config` devuelve 0 si hay una
+ * (en *out; *total = cuantas hay en la mitad vigente), -2 si no hay ninguna.  Un registro con el CRC malo (escritura cortada) se ignora: nunca se restaura a medias. */
+int sotfs_wal_log_config       (const sotfs_wal_payload_config_t       *p);
+int sotfs_wal_last_config      (sotfs_wal_payload_config_t *out, uint32_t *total);
 int sotfs_wal_log_anomaly_ev  (const sotfs_wal_payload_anomaly_ev_t  *p);
 int sotfs_wal_log_sotnet_synth(const sotfs_wal_payload_sotnet_synth_t *p);
 int sotfs_wal_log_checkpoint   (const sotfs_wal_payload_checkpoint_t   *p);

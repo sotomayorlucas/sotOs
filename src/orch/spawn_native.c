@@ -27,6 +27,7 @@
 #include <orch/proto.h>      /* BADGE_SOTSHELL_OPERATOR */
 #include <sotcron/proto.h>   /*  · PR 9 · BADGE_SOTCRON_OPERATOR */
 #include <mgmt/ro_wire.h>     /* MGMT_BADGE_ORCH / MGMT_BADGE_STO · el agente de gestion */
+#include <mgmt/cfg_wire.h>    /* MGMT_BADGE_ORCH_W · la capacidad de escritura (solo si el despliegue la pidio) */
 #include <procd/proc.h>      /* proc_tier_t · el anuncio de mgmtd a procd */
 #include <lucas/pledge.h>     /* PLEDGE_ALL */
 #include <sot/io.h>
@@ -449,7 +450,7 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
  * mgmtd a medias: sin UART o sin EP, no se lanza).
  */
 int orch_spawn_mgmtd(const void *elf_bytes, unsigned long elf_size, sot_cap_t sto_listen_ep,
-                     uint64_t boot_id, sot_cap_t *out_ep)
+                     uint64_t boot_id, int want_write, sot_cap_t *out_ep)
 {
     static const char name[] = "sotOs-mgmtd";
     const uint16_t first = 0x2E8, last = 0x2EF;
@@ -485,6 +486,13 @@ int orch_spawn_mgmtd(const void *elf_bytes, unsigned long elf_size, sot_cap_t st
     const sot_cap_t ep_child   = nproc_give(&child, ep_slot, MGMT_BADGE_ORCH);
     const sot_cap_t uart_child = nproc_give(&child, narrow, SOT_KEEP_BADGE);
     const sot_cap_t sto_child  = sto_listen_ep ? nproc_give(&child, sto_listen_ep, MGMT_BADGE_STO) : 0;
+    /* Fase 6 · la CAPACIDAD DE ESCRITURA: una segunda copia del mismo endpoint con otro badge (MGMT_BADGE_ORCH_W).  Existe solo si el despliegue la pidio; sin ella
+     * argv[5] no esta y mgmtd no tiene como producir ese badge (lo estampa el kernel).  Es la misma forma que la lectura: la ausencia del cap es lo que impide escribir. */
+    const sot_cap_t ep_w_child = want_write ? nproc_give(&child, ep_slot, MGMT_BADGE_ORCH_W) : 0;
+    if (want_write && ep_w_child == 0) {
+        printf("[orch] spawn_native(%s): no se pudo dar el EP de escritura · no se lanza\n", name);
+        return -1;
+    }
     if (ep_child == 0 || uart_child == 0) {
         printf("[orch] spawn_native(%s): no se pudo dar el EP (%lu) o la UART (%lu) · no se lanza\n", name,
                (unsigned long)ep_child, (unsigned long)uart_child);
@@ -493,18 +501,19 @@ int orch_spawn_mgmtd(const void *elf_bytes, unsigned long elf_size, sot_cap_t st
     /* La cuenta se deriva de lo que REALMENTE se copio, como en orch_spawn_native. */
     printf("[orch] spawn_native(%s): io-authority ports=%u (0x%X-0x%X)\n", name, (unsigned)(last - first + 1), first, last);
 
-    char a1[24], a2[24], a3[24], a4[24];
+    char a1[24], a2[24], a3[24], a4[24], a5[24];
     snprintf(a1, sizeof a1, "%lu", (unsigned long)ep_child);
     snprintf(a2, sizeof a2, "%lu", (unsigned long)uart_child);
     snprintf(a3, sizeof a3, "%lu", (unsigned long)sto_child);
     snprintf(a4, sizeof a4, "%llu", (unsigned long long)boot_id);
-    char *argv[6] = { (char *)name, a1, a2, a3, a4, NULL };
-    if (nproc_launch(&child, 5, argv)) {
+    snprintf(a5, sizeof a5, "%lu", (unsigned long)ep_w_child);
+    char *argv[7] = { (char *)name, a1, a2, a3, a4, want_write ? a5 : NULL, NULL };
+    if (nproc_launch(&child, want_write ? 6 : 5, argv)) {
         printf("[orch] spawn_native(%s): launch failed\n", name);
         return -1;
     }
-    printf("[orch] spawn_native(%s) OK · ep=%lu uart=%lu sto=%lu (solo lectura)\n", name,
-           (unsigned long)ep_child, (unsigned long)uart_child, (unsigned long)sto_child);
+    printf("[orch] spawn_native(%s) OK · ep=%lu uart=%lu sto=%lu (%s)\n", name,
+           (unsigned long)ep_child, (unsigned long)uart_child, (unsigned long)sto_child, want_write ? "lectura + escritura transaccional" : "solo lectura");
     /* El operador tiene que poder AUDITAR al agente: `sotctl process` lee la tabla de procd, y los procesos nativos no se anuncian solos (solo orch
      * los sotboxes y sotinit las unidades), asi que sin esto mgmtd corria sin figurar en ninguna lista.  Se anuncia con sesion 0 (de sistema): el filtro
      * por sesion del atacante (`truth_list_session_processes`: cow_session == 0 => 0 filas) lo sigue escondiendo de lucAs, y daVE contesta
