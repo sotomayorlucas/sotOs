@@ -67,7 +67,9 @@ need python3 "sudo apt install python3"
 if command -v python3 >/dev/null && ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then echo "  FALTA Python 3.11+ (tomllib) para leer el roster"; falta=1; fi
 [ -r "$IMAGES/kernel-x86_64-pc99" ] && [ -r "$IMAGES/sotOs-root-image-x86_64-pc99" ] && [ -r "$IMAGES/sotfs.img" ] || { echo "  FALTAN las imagenes del invitado en $IMAGES (kernel-x86_64-pc99, sotOs-root-image-x86_64-pc99, sotfs.img): corre \`just build\` o pasa --images"; falta=1; }
 if [ ! -w /dev/kvm ]; then echo "  AVISO /dev/kvm no es escribible por $(id -un): las VM no arrancaran (grupo kvm: sudo usermod -aG kvm $(id -un) y volver a entrar)"; fi
-mem_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo); echo "  RAM del host: ${mem_mb} MiB · cada VM pide 4096 MiB y ocupa ~2,2 GiB reales (medido): con ${mem_mb} MiB caben ~$(( (mem_mb - 3072) / 2250 )) a la vez"
+mem_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo); av_mb=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
+fit=0; a=$av_mb; while [ "$a" -ge 5120 ]; do fit=$((fit + 1)); a=$((a - 2250)); done      # la guarda por omision: 4096 MiB del invitado + 1024 de margen; cada VM arrancada ocupa ~2250 reales
+echo "  RAM del host: ${mem_mb} MiB, ${av_mb} MiB disponibles AHORA · cada VM pide 4096 MiB y ocupa ~2,2 GiB reales (medido): con la guarda por omision arrancan ~${fit} a la vez en este momento"
 [ $falta -eq 0 ] || die "faltan requisitos (arriba)"
 
 # ── 2 · compilar ──
