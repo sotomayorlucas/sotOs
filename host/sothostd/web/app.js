@@ -10,6 +10,12 @@
 
   const csrf = document.querySelector('meta[name="csrf-token"]').content;
   const $ = (id) => document.getElementById(id);
+  // El panel se sirve por HTTPS (mTLS): los WebSockets son wss://.
+  const WS = (location.protocol === "https:" ? "wss://" : "ws://") + location.host;
+  // Quien sos y que podes: SOLO para no ofrecer lo que el servidor va a negar.  La negativa de verdad es del servidor (rbac), no de esta pagina.
+  let who = null;
+  const can = (op) => !who || who.allowed.includes(op);
+  const CAT = { "start": "vm.start", "start-fresh": "vm.start{fresh}", "pause": "vm.pause", "resume": "vm.resume", "reset": "vm.reset", "poweroff": "vm.poweroff", "kill": "vm.kill" };
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -88,13 +94,13 @@
     $("meta").textContent = bits.join(" · ");
     const on = new Set(ENABLED[s] || []);
     document.querySelectorAll("#controls button[data-op]").forEach((btn) => {
-      btn.disabled = busy || !on.has(btn.dataset.op);
+      btn.disabled = busy || !on.has(btn.dataset.op) || !can(CAT[btn.dataset.op]);
     });
-    $("snap-save").disabled = busy || !LIVE.has(s);
-    document.querySelectorAll("#snaps button").forEach((btn) => { btn.disabled = busy || !LIVE.has(s); });
-    $("console-flag").textContent = status.console.input_enabled
-      ? "entrada habilitada"
-      : "solo lectura (console.input = false en el perfil)";
+    $("snap-save").disabled = busy || !LIVE.has(s) || !can("vm.snapshot.save");
+    document.querySelectorAll("#snaps button").forEach((btn) => { btn.disabled = busy || !LIVE.has(s) || !can(btn.dataset.cat); });
+    $("console-flag").textContent = !status.console.input_enabled
+      ? "solo lectura (console.input = false en el perfil)"
+      : (who && !who.console_input ? "solo lectura (el teclado de la consola es del rol admin)" : "entrada habilitada");
   }
 
   function fmtDur(sec) {
@@ -130,9 +136,11 @@
       info.appendChild(el("span", "muted", "  " + fmtBytes(s.vm_state_bytes) + " · " + new Date(s.created_ms).toLocaleString()));
       li.appendChild(info);
       const load = el("button", "", "Restaurar");
+      load.dataset.cat = "vm.snapshot.load";
       load.addEventListener("click", () => act("Restaurar snapshot", `Se descarta el estado actual y se vuelve a ${JSON.stringify(s.tag)}.`,
         () => api("POST", "/api/v1/snapshots/" + encodeURIComponent(s.tag) + "/load"), "snapshot restaurado"));
       const del = el("button", "danger", "Borrar");
+      del.dataset.cat = "vm.snapshot.delete";
       del.addEventListener("click", () => act("Borrar snapshot", `Se borra ${JSON.stringify(s.tag)} para siempre.`,
         () => api("DELETE", "/api/v1/snapshots/" + encodeURIComponent(s.tag)), "snapshot borrado"));
       li.appendChild(load);
@@ -200,7 +208,7 @@
   });
 
   function connectConsole() {
-    const ws = new WebSocket("ws://" + location.host + "/api/v1/console/ws");
+    const ws = new WebSocket(WS + "/api/v1/console/ws");
     ws.binaryType = "arraybuffer";
     conWs = ws;
     ws.onopen = () => { conRetry = 500; };
@@ -233,7 +241,7 @@
 
   let evRetry = 500;
   function connectEvents() {
-    const ws = new WebSocket("ws://" + location.host + "/api/v1/events/ws");
+    const ws = new WebSocket(WS + "/api/v1/events/ws");
     ws.onopen = () => { evRetry = 500; };
     ws.onmessage = (m) => {
       let e;
@@ -360,6 +368,12 @@
     }
   }
 
+  api("GET", "/api/v1/whoami").then((w) => {
+    who = w;
+    $("who").textContent = w.name + " · " + w.role;       // el nombre sale del roster del daemon: textContent igual, como todo
+    $("who").dataset.role = w.role;
+    render();
+  }).catch(() => { $("who").textContent = "sin identidad"; });
   connectConsole();
   connectEvents();
   refresh();

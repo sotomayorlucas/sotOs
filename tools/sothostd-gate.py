@@ -12,7 +12,7 @@ dijo OK y mintio.  (Mismo experimento que se hizo a mano antes de escribir el da
 Usage: tools/sothostd-gate.py --bin target/release/sothostd --profile host/profiles/lab.toml
 Stdlib solamente.
 """
-import argparse, base64, hashlib, http.client, json, os, re, signal, socket, struct, subprocess, sys, threading, time
+import argparse, base64, hashlib, http.client, json, os, re, signal, socket, ssl, struct, subprocess, sys, threading, time
 
 FAILS = []
 
@@ -22,14 +22,46 @@ def check(name, cond, detail=""):
         FAILS.append(name)
     return cond
 
+# ───────────────────────────── PKI de prueba (Fase 7) ─────────────────────────────
+# Desde la Fase 7 el panel es HTTPS con certificado de cliente OBLIGATORIO (mTLS): ningun gate puede hablarle en HTTP plano.  `Daemon.start()` crea una PKI propia en
+# `<estado>/auth` (la misma herramienta que usa un operador: tools/sothostd-pki.py) y deja el contexto TLS del admin como el de omision de `Api`, `WS`, `Console` y `Events`.
+
+PKI_TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sothostd-pki.py")
+_CTX = {"default": None}
+
+
+def pki(*args):
+    r = subprocess.run([sys.executable, PKI_TOOL, *args], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"sothostd-pki.py {' '.join(args[:3])}: {r.stderr.strip()[:300]}")
+    return r.stdout
+
+
+def make_ctx(auth_dir, who=None):
+    ctx = ssl.create_default_context(cafile=os.path.join(auth_dir, "ca.crt"))
+    if who:
+        d = os.path.join(auth_dir, "issued", who)
+        ctx.load_cert_chain(os.path.join(d, "client.crt"), os.path.join(d, "client.key"))
+    return ctx
+
+
+def setup_pki(state, extra_hosts=()):
+    """Crea (si falta) la CA, el certificado del servidor y la identidad `gate-admin`; devuelve el directorio `auth/`."""
+    auth = os.path.join(state, "auth")
+    if not os.path.exists(os.path.join(auth, "ca.crt")):
+        pki("init", "--dir", auth, *[x for h in extra_hosts for x in ("--host", h)])
+        pki("issue", "--dir", auth, "--name", "gate-admin", "--role", "admin")
+    return auth
+
+
 # ───────────────────────────── cliente HTTP / WebSocket minimo ─────────────────────────────
 
 class Api:
-    def __init__(self, port):
-        self.port, self.csrf = port, None
+    def __init__(self, port, ctx=None):
+        self.port, self.csrf, self.ctx = port, None, ctx
 
     def raw(self, method, path, body=None, headers=None, host=None):
-        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        c = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=60, context=self.ctx or _CTX["default"])
         h = {"Host": host or f"127.0.0.1:{self.port}"}
         h.update(headers or {})
         c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
@@ -56,7 +88,9 @@ class Api:
         return st
 
     def call(self, method, path, body=None):
-        st, _, _, j = self.raw(method, path, body, {"X-CSRF-Token": self.csrf})
+        if self.csrf is None:
+            self.load_token()                       # un cliente recien creado con otra identidad: pide el token con SU certificado
+        st, _, _, j = self.raw(method, path, body, {"X-CSRF-Token": self.csrf or ""})
         return st, j
 
     def status(self):
@@ -74,13 +108,15 @@ class Api:
 
 
 class WS:
-    def __init__(self, port, path, origin="default"):
-        self.s = socket.create_connection(("127.0.0.1", port), timeout=15)
+    def __init__(self, port, path, origin="default", ctx=None, tls=True):
+        raw = socket.create_connection(("127.0.0.1", port), timeout=15)
+        # tls=False: un WebSocket en claro (solo el DevTools de Chrome, que no es el panel)
+        self.s = (ctx or _CTX["default"]).wrap_socket(raw, server_hostname="127.0.0.1") if tls else raw
         key = base64.b64encode(os.urandom(16)).decode()
         req = (f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n")
         if origin == "default":
-            origin = f"http://127.0.0.1:{port}"
+            origin = f"https://127.0.0.1:{port}"
         if origin:
             req += f"Origin: {origin}\r\n"
         self.s.sendall((req + "\r\n").encode())
@@ -134,8 +170,8 @@ class WS:
 
 class Console:
     """Lee la consola del navegador en un hilo y acumula los bytes."""
-    def __init__(self, port):
-        self.ws = WS(port, "/api/v1/console/ws")
+    def __init__(self, port, ctx=None):
+        self.ws = WS(port, "/api/v1/console/ws", ctx=ctx)
         self.buf, self.hello, self.lock = bytearray(), None, threading.Lock()
         self.alive = self.ws.status == 101
         threading.Thread(target=self._run, daemon=True).start()
@@ -184,9 +220,10 @@ class Console:
 
 
 class Events:
-    def __init__(self, port):
-        self.ws = WS(port, "/api/v1/events/ws")
+    def __init__(self, port, ctx=None):
+        self.ws = WS(port, "/api/v1/events/ws", ctx=ctx)
         self.items, self.lock = [], threading.Lock()
+        self.alive = self.ws.status == 101
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
@@ -200,6 +237,7 @@ class Events:
                     break
         except (EOFError, OSError, ValueError):
             pass
+        self.alive = False
 
     def has(self, **kv):
         with self.lock:
@@ -222,6 +260,8 @@ class Daemon:
         self.p = None
 
     def start(self):
+        self.auth = setup_pki(self.state)
+        _CTX["default"] = make_ctx(self.auth, "gate-admin")
         self.p = subprocess.Popen([self.binary, "serve", "--profile", self.profile, "--state-dir", self.state,
                                    "--listen", f"127.0.0.1:{self.port}"], stdout=open(self.log, "ab"), stderr=subprocess.STDOUT,
                                   start_new_session=True)
@@ -233,6 +273,12 @@ class Daemon:
             except OSError:
                 time.sleep(0.1)
         raise SystemExit("el daemon no contesta")
+
+    def api_as(self, name, role=None):
+        """Un cliente con OTRA identidad (se emite el certificado si falta).  `role=None` = ya existe."""
+        if role and not os.path.exists(os.path.join(self.auth, "issued", name, "client.crt")):
+            pki("issue", "--dir", self.auth, "--name", name, "--role", role)
+        return Api(self.port, make_ctx(self.auth, name))
 
     def stop(self):
         if self.p and self.p.poll() is None:
@@ -305,6 +351,36 @@ def main():
     csp = h.get("content-security-policy", "")
     check("la CSP prohibe scripts que no sean del propio origen", "script-src 'self'" in csp and "default-src 'none'" in csp, csp)
 
+    # ── A2 · Fase 7: el BINARIO real exige mTLS (lo que las pruebas del crate no ven: el cableado de main.rs) ────────────────────────────────────────
+    import ssl as _ssl
+    anon = _ssl.create_default_context(cafile=os.path.join(d1.auth, "ca.crt"))          # confia en la CA pero NO presenta certificado de cliente
+    try:
+        with anon.wrap_socket(socket.create_connection(("127.0.0.1", a.port), timeout=10), server_hostname="127.0.0.1") as sk:
+            sk.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n" % a.port)
+            got = sk.recv(4096)
+        check("A2 · sin certificado de cliente el panel no devuelve una respuesta HTTP", not got.startswith(b"HTTP/"), got[:80])
+    except (OSError, _ssl.SSLError) as e:
+        check("A2 · sin certificado de cliente el panel no devuelve una respuesta HTTP (el apreton termina mal)", True, e)
+    raw = socket.create_connection(("127.0.0.1", a.port), timeout=10)
+    raw.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % a.port)
+    raw.settimeout(5)
+    try:
+        got = raw.recv(4096)
+    except OSError:
+        got = b""
+    raw.close()
+    check("A2 · HTTP en CLARO contra el puerto del panel no devuelve HTTP (solo habla TLS)", not got.startswith(b"HTTP/"), got[:80])
+    empty = f"{state}.sin-pki"
+    os.makedirs(empty, exist_ok=True)
+    r = subprocess.run([a.bin, "serve", "--profile", f"{state}.ro.toml", "--state-dir", empty, "--listen", "127.0.0.1:0"], capture_output=True, text=True, timeout=20)
+    check("A2 · sin PKI el daemon se NIEGA a arrancar (no hay un modo sin autenticacion) y dice como crearla", r.returncode != 0 and "sothostd-pki.py init" in (r.stderr + r.stdout), (r.returncode, (r.stderr + r.stdout)[-200:]))
+    r = subprocess.run([a.bin, "serve", "--profile", f"{state}.ro.toml", "--state-dir", state, "--listen", "0.0.0.0:0"], capture_output=True, text=True, timeout=20)
+    check("A2 · escuchar fuera de loopback sigue prohibido, tambien con mTLS (acceso remoto = tunel o VPN)", r.returncode != 0 and "loopback" in (r.stderr + r.stdout), (r.returncode, (r.stderr + r.stdout)[-200:]))
+    os.chmod(os.path.join(d1.auth, "server.key"), 0o644)
+    r = subprocess.run([a.bin, "serve", "--profile", f"{state}.ro.toml", "--state-dir", state, "--listen", "127.0.0.1:0"], capture_output=True, text=True, timeout=20)
+    os.chmod(os.path.join(d1.auth, "server.key"), 0o600)
+    check("A2 · con la clave privada legible por otros el daemon no arranca", r.returncode != 0 and "0600" in (r.stderr + r.stdout), (r.returncode, (r.stderr + r.stdout)[-200:]))
+
     # ── B · arranque real ─────────────────────────────────────────────────────────────────────────────────────
     s = api.status()
     check("antes de arrancar, la VM esta detenida", s["state"] == "stopped", s["state"])
@@ -334,7 +410,7 @@ def main():
         st, j = api.call("GET", "/api/v1/guest/" + what)
         check(f"GET /guest/{what} devuelve datos con nombres", st == 200 and j and j["op"] == what, (st, str(j)[:200]))
     st, j = api.call("POST", "/api/v1/guest/health")
-    check("no hay escritura hacia el guest: POST a una lectura da 405", st == 405, st)
+    check("no hay escritura hacia el guest: un POST a una lectura no existe (404: la tabla de operaciones no lo lista)", st == 404, st)
     st, j = api.call("GET", "/api/v1/guest/reap")
     check("ni una «lectura» con el nombre de una operacion CONTROL de sotabi", st == 404, st)
 

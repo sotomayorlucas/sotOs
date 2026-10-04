@@ -42,7 +42,7 @@ class CDP:
                 time.sleep(0.2)
         else:
             raise SystemExit("Chrome no abrio el puerto de DevTools")
-        self.ws = sg.WS(port, page["webSocketDebuggerUrl"].split(str(port), 1)[1], origin=None)
+        self.ws = sg.WS(port, page["webSocketDebuggerUrl"].split(str(port), 1)[1], origin=None, tls=False)     # DevTools de Chrome: en claro, no es el panel
         self.ws.s.settimeout(150)
         self.n = 0
         self.events = []
@@ -142,7 +142,10 @@ def main():
         os.makedirs(a.shots, exist_ok=True)
     d = sg.Daemon(a.bin, prof, state, a.port, f"{state}.log")
     api = d.start()
-    print(f"== daemon en 127.0.0.1:{a.port} · Chrome {subprocess.run([chrome, '--version'], capture_output=True, text=True).stdout.strip()}", flush=True)
+    # El panel es HTTPS con certificado de cliente: Chrome headless no puede importar uno, asi que habla con un puente que hace de la maquina del usuario (tools/mtls_bridge.py).
+    import mtls_bridge
+    bridge = mtls_bridge.Bridge(a.port, sg.make_ctx(d.auth, "gate-admin"))
+    print(f"== daemon en https://127.0.0.1:{a.port} (mTLS) · puente en http://127.0.0.1:{bridge.port} · Chrome {subprocess.run([chrome, '--version'], capture_output=True, text=True).stdout.strip()}", flush=True)
 
     cport = 9333 + os.getpid() % 500
     cdir = f"{state}.chrome"
@@ -153,7 +156,7 @@ def main():
         c = CDP(cport)
         for m in ("Page.enable", "Runtime.enable", "Log.enable"):
             c.call(m)
-        c.call("Page.navigate", url=f"http://127.0.0.1:{a.port}/")
+        c.call("Page.navigate", url=f"http://127.0.0.1:{bridge.port}/")
         wait_for(lambda: c.js("document.readyState") == "complete", 30)
         time.sleep(1.0)
 
@@ -405,6 +408,26 @@ def main():
         check("sin excepciones de JavaScript ni violaciones de CSP en la consola del navegador", not errs, errs[:3])
         check("ningun elemento del DOM viene de HTML armado con datos (no hay <script> ni on* en el DOM vivo)",
               c.js("document.querySelectorAll('script:not([src])').length === 0 && document.querySelectorAll('[onclick],[onload],[onerror]').length === 0"))
+
+        # ── Fase 7 · OTRA persona, con rol de SOLO LECTURA, en el navegador (el criterio de salida, por la pagina) ──
+        sg.pki("issue", "--dir", d.auth, "--name", "gate-viewer", "--role", "viewer")
+        vb = mtls_bridge.Bridge(a.port, sg.make_ctx(d.auth, "gate-viewer"))
+        c.call("Page.navigate", url=f"http://127.0.0.1:{vb.port}/")
+        wait_for(lambda: c.js("document.readyState") == "complete", 30)
+        wait_for(lambda: c.js("document.getElementById('who').dataset.role") == "viewer", 15)
+        check("Fase 7 · la pagina dice quien sos y con que rol: gate-viewer · viewer", c.js("document.getElementById('who').textContent") == "gate-viewer · viewer", c.js("document.getElementById('who').textContent"))
+        time.sleep(2)
+        btns = c.js("[...document.querySelectorAll('#controls button[data-op]')].map(b => b.disabled)")
+        check("Fase 7 · el lector ve TODOS los controles del ciclo de vida deshabilitados (la VM esta " + str(api.status().get("state")) + ")", len(btns) == 7 and all(btns), btns)
+        check("Fase 7 · y no puede guardar un snapshot desde la pagina", c.js("document.getElementById('snap-save').disabled") is True)
+        check("Fase 7 · la consola le dice que es de solo lectura porque el teclado es del rol admin", "admin" in c.js("document.getElementById('console-flag').textContent"), c.js("document.getElementById('console-flag').textContent"))
+        # aunque se saltee la pagina: el SERVIDOR niega (un `fetch` con el token de la propia pagina)
+        for m, path in (("POST", "/api/v1/vm/kill"), ("POST", "/api/v1/vm/reset"), ("GET", "/api/v1/audit")):
+            r = c.js(f"fetch('{path}', {{method: '{m}', headers: {{'X-CSRF-Token': document.querySelector('meta[name=csrf-token]').content}}}}).then(r => r.status)")
+            check(f"Fase 7 · el lector, saltando la pagina con un fetch: {m} {path} → 403", r == 403, r)
+        check("Fase 7 · la auditoria muestra que quedo constancia a nombre de gate-viewer", any(e["actor"] == "gate-viewer" and e["op"] == "auth.denied" for e in d.api_as("gate-admin").call("GET", "/api/v1/audit?limit=100")[1]["entries"]))
+        vb.close()
+        bridge.close()
     finally:
         ch.terminate()
         try:

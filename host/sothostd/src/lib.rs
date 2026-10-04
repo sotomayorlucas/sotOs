@@ -5,12 +5,14 @@
 
 pub mod api;
 pub mod audit;
+pub mod auth;
 pub mod cfgtx;
 pub mod config;
 pub mod ctl;
 pub mod ctl_proto;
 pub mod console;
 pub mod qmp;
+pub mod rbac;
 pub mod sanitize;
 pub mod telemetry;
 pub mod textview;

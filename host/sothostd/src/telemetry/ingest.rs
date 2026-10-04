@@ -141,6 +141,12 @@ pub fn parse_line(line: &[u8]) -> Result<Parsed, Reject> {
         }
         t as u32
     };
+    // `stamp` EMPALMA texto (corta los dos ultimos `}}` e inserta `unmapped.sotos`): solo es correcto si lo ultimo del objeto raiz ES `unmapped`.  Se comprueba haciendo el empalme de verdad y
+    // viendo que el resultado es EXACTAMENTE la linea mas `time` y `unmapped.sotos` (si no, el registro saldria con `sotos` dentro de otro objeto o con JSON roto: hallazgo de la revision
+    // independiente).  No detecta claves REPETIDAS en el texto: serde se queda con la ultima, igual que cualquier consumidor «ultima gana».
+    if !splice_is_exact(text, o) {
+        return Err(Reject::Shape);
+    }
     let lost = (sot_kind == 0 && activity_id == 2)
         .then(|| Some((um.get("lost")?.as_u64()?, um.get("ring")?.as_u64()? as u32)))
         .flatten();
@@ -148,6 +154,16 @@ pub fn parse_line(line: &[u8]) -> Result<Parsed, Reject> {
         uid, parent_uid, sot_kind, class_uid, activity_id, severity, os, conn_id, pid, tsc, lost,
         is_anchor: sot_kind == 0 && activity_id == 3,
     })
+}
+
+fn splice_is_exact(text: &str, original: &serde_json::Map<String, Value>) -> bool {
+    let probe = Sotos { instance: "probe", boot: 0, seq: 0, received_ms: 0, time_source: "receive", image: "probe" };
+    let Ok(Value::Object(got)) = serde_json::from_str::<Value>(&stamp(text, 0, &probe)) else { return false };
+    let mut want = original.clone();
+    want.insert("time".into(), Value::from(0u64));
+    let Some(Value::Object(um)) = want.get_mut("unmapped") else { return false };
+    um.insert("sotos".into(), serde_json::json!({"schema": 1, "instance": "probe", "boot": 0, "seq": 0, "received_ms": 0, "time_source": "receive", "image": "probe"}));
+    got == want
 }
 
 /// Lo que el host agrega a cada evento (`unmapped.sotos`, §1.5).
@@ -436,5 +452,27 @@ mod tests {
             }
         }
         assert!(aceptadas > 100, "la mutacion tiene que dejar pasar algunas ({aceptadas}) para que la propiedad ejerza la rama de aceptacion");
+    }
+
+    #[test]
+    fn el_empalme_exige_que_unmapped_sea_lo_ultimo_del_objeto_raiz() {
+        // el hallazgo de la revision independiente: si lo ultimo de la raiz no es `unmapped`, `stamp` metia `sotos` dentro de OTRO objeto
+        let bien = GOOD;
+        assert!(parse_line(bien.as_bytes()).is_ok());
+        let v: Value = serde_json::from_str(bien).unwrap();
+        let mut o = v.as_object().unwrap().clone();
+        let um = o.remove("unmapped").unwrap();
+        // `unmapped` primero y `actor` ultimo: el texto sigue terminando en `}}` pero el cierre es el de `actor`
+        let mut text = String::from("{\"unmapped\":");
+        text.push_str(&um.to_string());
+        for (k, val) in &o {
+            if k != "actor" {
+                text.push_str(&format!(",{}:{}", serde_json::to_string(k).unwrap(), val));
+            }
+        }
+        text.push_str(&format!(",\"actor\":{}}}", o["actor"]));
+        assert!(text.ends_with("}}"));
+        assert!(serde_json::from_str::<Value>(&text).is_ok());
+        assert_eq!(parse_line(text.as_bytes()).err().map(|e| e.code()), Some("bad_shape"), "se rechaza, no se empalma mal");
     }
 }

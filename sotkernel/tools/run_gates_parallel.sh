@@ -10,7 +10,7 @@ J=3; OUT=/tmp/sotk-par; BUILD=${BUILD:-build}   # image tree to test; BUILD=buil
 while getopts j:o: o; do case $o in j) J=$OPTARG;; o) OUT=$OPTARG;; esac; done; shift $((OPTIND-1))
 gates=("$@"); [ ${#gates[@]} -gt 0 ] || gates=(tools/*-gate.sh)
 mkdir -p "$OUT"; SLOTS="$HOME/.cache/sotk-slots"; mkdir -p "$SLOTS"
-is_builder() { grep -q 'demo-full' "$1" && return 0; grep -Eq '^\s*(\(\s*cd [^)]*&&\s*)?(ninja|cmake|just)\s|(\||;|&&|\|\||\$\()\s*(ninja|cmake|just)\s|^\s*(timeout [0-9]+ )?(ninja|just)\s' "$1"; }
+is_builder() { grep -q 'demo-full' "$1" && return 0; grep -q 'sotk-serial' "$1" && return 0; grep -Eq '^\s*(\(\s*cd [^)]*&&\s*)?(ninja|cmake|just)\s|(\||;|&&|\|\||\$\()\s*(ninja|cmake|just)\s|^\s*(timeout [0-9]+ )?(ninja|just)\s' "$1"; }
 one() {   # slot gate
   local slot=$1 g=$2 n; n=$(basename "$g" .sh)
   local d="$SLOTS/$slot"; rm -rf "$d"; mkdir -p "$d/images" "$d/tmp"

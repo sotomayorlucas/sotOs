@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn fake() -> PathBuf {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_qemu.py");
+    let p = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").into())).join("tests/fake_qemu.py");
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     p
@@ -328,4 +328,22 @@ async fn los_eventos_de_estado_y_de_operaciones_llegan_a_los_suscriptores() {
     }
     vm.kill().await.unwrap();
     let _: Value = vm.status().await;
+}
+
+/// Cada snapshot guarda la RAM de la VM: sin tope, un operador llena el disco del host (revision independiente).
+#[tokio::test]
+async fn los_snapshots_tienen_tope() {
+    let lab = Lab::new("lab-snapcap");
+    let vm = lab.vm();
+    vm.start(false).await.unwrap();
+    for i in 0..sothostd::vm::MAX_SNAPSHOTS {
+        vm.snapshot_save(&format!("s{i}")).await.unwrap_or_else(|e| panic!("snapshot {i}: {e}"));
+    }
+    match vm.snapshot_save("uno-de-mas").await {
+        Err(VmError::Invalid(m)) => assert!(m.contains("tope"), "{m}"),
+        otro => panic!("{otro:?}"),
+    }
+    vm.snapshot_delete("s0").await.unwrap();
+    vm.snapshot_save("uno-de-mas").await.expect("al borrar uno hay lugar");
+    vm.kill().await.unwrap();
 }

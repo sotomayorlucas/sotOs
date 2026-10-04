@@ -16,6 +16,10 @@
   const PERSONAS = ["Alpine", "Debian", "Fedora", "SUSE"];                 // el catalogo del guest (src/persona): el orden es el indice
   const personaName = (v) => (v === "auto" ? "round-robin" : (PERSONAS[v] || "persona " + v) + " (" + v + ")");
 
+  // Que podes hacer: solo para no ofrecer lo que el servidor va a negar (el servidor decide).
+  let who = null;
+  const can = (op) => !who || who.allowed.includes(op);
+
   async function api(method, path, body) {
     const r = await fetch(path, { method, headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
     let data = null;
@@ -78,12 +82,14 @@
     if (busy) return;
     busy = true; say(doing + "…");
     try {
-      let confirmed = false;
+      let confirmed = false, digest;
       for (;;) {
         try {
           // `preflight`: si hace falta confirmar, el daemon contesta 200 con `needs_confirm` (un 428 es un error HTTP que Chrome vuelca en su consola).
-          const r = await api("POST", url, Object.assign({}, body, confirmed ? { confirm: true } : { preflight: true }));
+          // `digest`: la huella de lo que se previsualizo; el daemon la compara al confirmar (si el escenario o los cambios cambiaron mientras se miraba el dialogo, 409)
+          const r = await api("POST", url, Object.assign({}, body, confirmed ? { confirm: true, digest } : { preflight: true }));
           if (r.needs_confirm) {                                  // el daemon / el guest piden confirmacion explicita, con las razones
+            digest = r.digest;
             if (!(await confirmDialog("Confirmar el cambio", (r.reasons || ["este cambio necesita confirmación explícita"]).join("\n\n")))) { say("cancelado", false); break; }
             confirmed = true;
             continue;
@@ -117,6 +123,7 @@
     try { st = await api("GET", "/api/v1/vm"); } catch (_) { panel.hidden = true; return; }
     if (!st || st.state !== "running" || !st.control || !st.control.connected) { panel.hidden = true; return; }
     let c;
+    if (!who) { try { who = await api("GET", "/api/v1/whoami"); } catch (_) { /* sin identidad: el servidor negara */ } }
     try { c = await api("GET", "/api/v1/config"); } catch (_) { panel.hidden = true; return; }
     cur = c;
     panel.hidden = false;
@@ -135,7 +142,10 @@
       const a = el("option", "", "round-robin (auto)"); a.value = "auto"; sel.appendChild(a);
     }
     if (document.activeElement !== sel) sel.value = String(c.persona);
-    ["dec-persona-apply", "dec-egress-apply", "dec-scn-save"].forEach((id) => { $(id).disabled = !c.write_available || busy; });
+    [["dec-persona-apply", "cfg.persona"], ["dec-egress-apply", "cfg.egress"], ["dec-scn-save", "cfg.scenario.save"]].forEach(([id, op]) => {
+      $(id).disabled = !c.write_available || busy || !can(op);
+      $(id).title = can(op) ? "" : "exige un rol mayor";
+    });
     if (document.activeElement !== $("dec-egress") && (c.egress === "off" || c.egress === "guarded")) $("dec-egress").value = c.egress;
 
     // niveles de los procesos del atacante
@@ -144,7 +154,7 @@
     table("dec-tiers", [
       { h: "pid", k: "display_pid" }, { h: "functor", k: "functor" },
       { h: "nivel", f: (r) => { const s = el("select"); [0, 1, 2].forEach((n) => { const o = el("option", "", String(n)); o.value = String(n); s.appendChild(o); }); s.value = String(Math.min(r.tier, 2)); s.dataset.pid = String(r.display_pid); s.disabled = !c.write_available; return s; } },
-      { h: "", f: (r) => { const b = el("button", "small", "Aplicar"); b.disabled = !c.write_available;
+      { h: "", f: (r) => { const b = el("button", "small", "Aplicar"); b.disabled = !c.write_available || !can("cfg.tier");
           b.onclick = (ev) => { const v = Number(ev.target.parentNode.parentNode.querySelector("select").value); submit("/api/v1/config/apply", { changes: [{ param: "tier", key: r.display_pid, value: v }] }, "nivel del pid " + r.display_pid); }; return b; } },
     ], boxes);
 
@@ -156,9 +166,9 @@
         { h: "cambios", f: (r) => (r.changes || []).map((x) => x.param + "=" + shown(x.value)).join(" · ") },
         { h: "snapshot", f: (r) => (r.snapshot ? r.snapshot.tag : "") },
         { h: "", f: (r) => { const w = el("span");
-            const a = el("button", "small", "Aplicar"); a.disabled = !c.write_available; a.onclick = () => submit("/api/v1/scenarios/" + r.name + "/apply", {}, "escenario " + r.name);
-            const s = el("button", "small", "Snapshot"); s.disabled = !c.write_available; s.onclick = () => submit("/api/v1/scenarios/" + r.name + "/snapshot", {}, "snapshot del escenario " + r.name);
-            const d = el("button", "small", "Borrar"); d.onclick = async () => { if (await confirmDialog("Borrar el escenario " + r.name, "Se borra la definición (no los snapshots de la VM).")) { try { await api("DELETE", "/api/v1/scenarios/" + r.name); } catch (e) { say(e.message, true); } await refresh(); } };
+            const a = el("button", "small", "Aplicar"); a.disabled = !c.write_available || !can("cfg.persona"); a.onclick = () => submit("/api/v1/scenarios/" + r.name + "/apply", {}, "escenario " + r.name);
+            const s = el("button", "small", "Snapshot"); s.disabled = !c.write_available || !can("vm.snapshot.save"); s.onclick = () => submit("/api/v1/scenarios/" + r.name + "/snapshot", {}, "snapshot del escenario " + r.name);
+            const d = el("button", "small", "Borrar"); d.disabled = !can("cfg.scenario.delete"); d.onclick = async () => { if (await confirmDialog("Borrar el escenario " + r.name, "Se borra la definición (no los snapshots de la VM).")) { try { await api("DELETE", "/api/v1/scenarios/" + r.name); } catch (e) { say(e.message, true); } await refresh(); } };
             w.appendChild(a); w.appendChild(document.createTextNode(" ")); w.appendChild(s); w.appendChild(document.createTextNode(" ")); w.appendChild(d); return w; } },
       ], sc);
     } catch (e) { say(e.message, true); }
@@ -166,22 +176,24 @@
     // historial = auditoria de cfg.*, con el estado que el guest tiene de cada transaccion de ESTE arranque
     let hist = [], audit = null;
     try { hist = (await api("GET", "/api/v1/config/history")).rows || []; } catch (_) { /* sin ledger */ }
-    try { audit = await api("GET", "/api/v1/audit?limit=40"); } catch (_) { /* sin auditoria */ }
+    if (can("audit.read")) { try { audit = await api("GET", "/api/v1/audit?limit=40"); } catch (_) { /* sin auditoria */ } }
     const state = {}; hist.forEach((h) => { state[h.id] = h; });
     const entries = audit ? audit.entries : [];
     const boot = c.boot_id;
-    const commits = entries.filter((e) => e.op === "cfg.commit" && e.ok);
+    // Quien no puede leer la auditoria (solo el admin) ve el historial del LEDGER del guest: sin el detalle de cada cambio, pero con el boton de revertir si tiene el rol.
+    const commits = audit ? entries.filter((e) => e.op === "cfg.commit" && e.ok)
+      : hist.filter((h) => h.state === "committed" && h.kind === "change").map((h) => ({ ts_ms: h.t_ms, args: { txn: h.id, boot_id: boot, items: [], scenario: null } }));
     table("dec-hist", [
       { h: "hora", f: (e) => fmtTime(e.ts_ms) }, { h: "txn", f: (e) => "#" + e.args.txn },
       { h: "cambio", f: (e) => (e.args.items || []).map(itemText).join(" · ") + (e.args.scenario ? "  [escenario " + e.args.scenario + "]" : "") },
       { h: "estado", f: (e) => (e.args.boot_id !== boot ? "otro arranque" : (state[e.args.txn] ? state[e.args.txn].state : "fuera del ledger")) },
       { h: "", f: (e) => { const s = e.args.boot_id === boot && state[e.args.txn] && state[e.args.txn].state === "committed";
-          if (!s || !c.write_available) return document.createTextNode("");
+          if (!s || !c.write_available || !can("cfg.persona")) return document.createTextNode("");
           const b = el("button", "small", "Revertir"); b.onclick = () => revert(e.args.txn); return b; } },
     ], commits);
     const flag = $("dec-audit-flag");
     flag.className = audit && audit.chain_intact ? "good" : "bad";
-    flag.textContent = audit ? (audit.chain_intact ? "· cadena de hashes ÍNTEGRA · cabeza #" + audit.head.seq : "· ¡CADENA ROTA!") : "";
+    flag.textContent = audit ? (audit.chain_intact ? "· cadena de hashes ÍNTEGRA · cabeza #" + audit.head.seq : "· ¡CADENA ROTA!") : (can("audit.read") ? "" : "· la auditoría es del rol admin");
     table("dec-audit", [
       { h: "#", k: "seq" }, { h: "hora", f: (e) => fmtTime(e.ts_ms) }, { h: "op", k: "op" },
       { h: "ok", f: (e) => (e.ok ? "sí" : "NO"), cls: (e) => (e.ok ? "good" : "bad") }, { h: "detalle", f: (e) => String(e.detail || "").slice(0, 110) },

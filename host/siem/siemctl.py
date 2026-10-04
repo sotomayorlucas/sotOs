@@ -63,7 +63,7 @@ def cmd_init(args):
     STATE.mkdir(parents=True, exist_ok=True)
     os.chmod(STATE, 0o700)
     env = read_env()
-    want = {"OPENSEARCH_INITIAL_ADMIN_PASSWORD": None, "SOTOS_SIEM_SHIPPER_PASSWORD": None}
+    want = {"OPENSEARCH_INITIAL_ADMIN_PASSWORD": None, "SOTOS_SIEM_SHIPPER_PASSWORD": None, "SOTOS_SIEM_KIBANASERVER_PASSWORD": None}
     changed = False
     for k in want:
         if k not in env:
@@ -168,15 +168,87 @@ def cmd_up(args):
     wait_for(lambda: a.call("GET", "/_cluster/health")[0] == 200, "OpenSearch responde")
     st, h = a.call("GET", "/_cluster/health")
     say(f"OpenSearch arriba · cluster {h.get('status')}")
+    rotated = rotate_kibanaserver(a)
     harden(a)
     if getattr(args, "no_dashboards", False):
         return 0
     say("levantando Dashboards ...")
-    compose("up", "-d", "dashboards")
+    compose("up", "-d", *(["--force-recreate"] if rotated else []), "dashboards")      # si la contraseña cambio con Dashboards ya corriendo, hay que recrearlo para que lea la nueva
     dash = Http(dash_port(), "admin", read_env()["OPENSEARCH_INITIAL_ADMIN_PASSWORD"], scheme="http")
     wait_for(lambda: dash.call("GET", "/api/status")[0] == 200, "Dashboards responde", timeout=300)
     say("Dashboards arriba")
     return 0
+
+
+SECADMIN = ("cd /usr/share/opensearch/plugins/opensearch-security/tools && ./securityadmin.sh -icl -nhnv "
+            "-cacert /usr/share/opensearch/config/root-ca.pem -cert /usr/share/opensearch/config/kirk.pem -key /usr/share/opensearch/config/kirk-key.pem")
+
+
+def container_id():
+    r = compose("ps", "-q", "opensearch", capture=True)
+    cid = r.stdout.strip()
+    if not cid:
+        raise SystemExit("FAIL · no encuentro el contenedor de OpenSearch")
+    return cid
+
+
+def rotate_kibanaserver(a):
+    """`kibanaserver` (el usuario con el que Dashboards habla con OpenSearch) viene en la configuracion de demostracion con la contraseña `kibanaserver` y como usuario RESERVADO: la API de
+    seguridad se niega a cambiarlo (403).  Y como el SIEM escucha en el loopback del host, que el atacante del senuelo alcanza por 10.0.2.2, esa contraseña es una puerta (Fase 7).
+    Se cambia por la que SALE de `siem.env` con `securityadmin.sh`, que escribe el indice de seguridad directo (no pasa por la API).  Un `securityadmin -r` (recuperar la configuracion actual)
+    devuelve archivos VACIOS en 3.9 (probado), asi que se arma un `internal_users.yml` MINIMO con los dos usuarios que hacen falta, `admin` (su bloque, con su hash, sale del archivo de la
+    configuracion del contenedor) y `kibanaserver` (con el hash nuevo), y se carga SOLO `internal_users`.  Efecto buscado: tampoco resucitan los usuarios de demostracion que `harden` borro
+    (`harden` corre despues y vuelve a crear al shipper).  La contraseña viaja al contenedor por un archivo de entorno 0600, no por la linea de comandos.
+    Idempotente: si el login con la contraseña nueva ya anda, no hace nada.  Devuelve True si la cambio."""
+    import re, tempfile
+    pw = read_env()["SOTOS_SIEM_KIBANASERVER_PASSWORD"]
+    if Http(os_port(), "kibanaserver", pw).call("GET", "/_plugins/_security/authinfo")[0] == 200:
+        say("kibanaserver: la contraseña generada ya esta en uso")
+        return False
+    cid = container_id()
+    envf = STATE / "kibanaserver.env"
+    fd = os.open(envf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(f"KPW={pw}\n")
+    def dex(script):
+        return subprocess.run(["docker", "exec", "--env-file", str(envf), cid, "bash", "-c", script], capture_output=True, text=True)
+    try:
+        h = dex('cd /usr/share/opensearch/plugins/opensearch-security/tools && ./hash.sh -p "$KPW"')
+        hashes = [l.strip() for l in h.stdout.splitlines() if re.fullmatch(r"\$2[aby]\$\d\d\$[./A-Za-z0-9]{53}", l.strip())]
+        if h.returncode != 0 or not hashes:
+            raise SystemExit(f"FAIL · hash.sh no devolvio un hash bcrypt: {h.stderr[-300:]}")
+        cur = subprocess.run(["docker", "exec", cid, "cat", "/usr/share/opensearch/config/opensearch-security/internal_users.yml"], capture_output=True, text=True).stdout
+        def block(name):
+            m = re.search(rf"(?m)^{name}:\n(?:[ \t]+.*\n)+", cur)
+            if not m:
+                raise SystemExit(f"FAIL · no encuentro el bloque de {name} en internal_users.yml del contenedor")
+            return m.group(0)
+        admin_b = block("admin")
+        kib_b, n = re.subn(r'(?m)^([ \t]+hash:\s*)"[^"]*"', lambda m: m.group(1) + '"' + hashes[-1] + '"', block("kibanaserver"), count=1)
+        if n != 1:
+            raise SystemExit("FAIL · el bloque de kibanaserver no tiene `hash:`")
+        doc = '_meta:\n  type: "internalusers"\n  config_version: 2\n' + admin_b + kib_b
+        with tempfile.TemporaryDirectory() as t:
+            fp = pathlib.Path(t) / "internal_users.yml"
+            fp.write_text(doc)
+            subprocess.run(["docker", "cp", str(fp), f"{cid}:/tmp/internal_users.sotos.yml"], check=True, capture_output=True)
+        r = dex(f"{SECADMIN} -f /tmp/internal_users.sotos.yml -t internalusers 2>&1 | tail -6")
+        if "Done with success" not in r.stdout and "SUCC" not in r.stdout.upper():
+            raise SystemExit(f"FAIL · securityadmin no cargo internal_users: {r.stdout[-600:]}")
+    finally:
+        try:
+            envf.unlink()
+        except OSError:
+            pass
+    wait_for(lambda: Http(os_port(), "kibanaserver", pw).call("GET", "/_plugins/_security/authinfo")[0] == 200, "kibanaserver entra con la contraseña generada", timeout=60)
+    st, _ = Http(os_port(), "kibanaserver", "kibanaserver").call("GET", "/_plugins/_security/authinfo")
+    if st == 200:
+        raise SystemExit("FAIL · la contraseña de demostracion de kibanaserver SIGUE funcionando")
+    st, _ = admin().call("GET", "/_cluster/health")
+    if st != 200:
+        raise SystemExit(f"FAIL · tras la rotacion `admin` ya no entra ({st})")
+    say("kibanaserver: contraseña de demostracion reemplazada por la generada (la de demostracion ya no entra; `admin` sigue)")
+    return True
 
 
 DEMO_USERS_TO_DROP = ("logstash", "snapshotrestore", "kibanaro", "readall", "anomalyadmin")
@@ -184,7 +256,7 @@ DEMO_USERS_TO_DROP = ("logstash", "snapshotrestore", "kibanaro", "readall", "ano
 
 def harden(a):
     """La configuracion de demostracion de OpenSearch trae usuarios con contraseñas CONOCIDAS.  Se borran los que no son reservados y no hacen falta;
-    `admin` ya tiene la contraseña generada; `kibanaserver` es reservado (403 al tocarlo) y queda como limite declarado hasta la Fase 7.
+    `admin` ya tiene la contraseña generada; `kibanaserver` es reservado (403 por la API) y se rota aparte con securityadmin (`rotate_kibanaserver`, Fase 7).
     Y se crea el usuario del shipper con el MINIMO privilegio: solo escribir en `sotos-events*`."""
     for u in DEMO_USERS_TO_DROP:
         st, r = a.call("DELETE", f"/_plugins/_security/api/internalusers/{u}")

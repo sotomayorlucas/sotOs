@@ -43,3 +43,7 @@ tools/intel-gate.sh
 tools/sto-data-gate.sh
 tools/mgmt-cfg-gate.sh
 tools/mgmt-write-gate.sh
+tools/sothostd-auth-gate.sh
+tools/mgmt-exposure-gate.sh
+tools/mgmt-roles-gate.sh
+tools/secrets-gate.sh

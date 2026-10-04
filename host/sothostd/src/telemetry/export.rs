@@ -199,8 +199,14 @@ impl Sink {
     async fn open(t: &SyslogTarget) -> Sink {
         match t {
             SyslogTarget::Udp(a) => {
-                let s = UdpSocket::bind("0.0.0.0:0").await.expect("bind udp");
-                Sink::Udp(s, a.clone())
+                // `panic = "abort"`: un `expect` aca tumbaba TODO el panel (la VM sobrevive, pero queda sin gestion).  Sin socket, el destino no recibe y se reintenta en la proxima apertura.
+                match UdpSocket::bind("0.0.0.0:0").await {
+                    Ok(s) => Sink::Udp(s, a.clone()),
+                    Err(e) => {
+                        tracing::error!("syslog udp: no se pudo abrir el socket: {e}");
+                        Sink::Tcp(String::new(), None)
+                    }
+                }
             }
             SyslogTarget::Tcp(a) => Sink::Tcp(a.clone(), None),
             SyslogTarget::Unix(p) => Sink::Unix(p.clone(), None),

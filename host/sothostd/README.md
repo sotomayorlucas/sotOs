@@ -10,11 +10,16 @@ dice cómo se usa.
 
 ```bash
 cd host/sothostd && cargo build --release          # la primera vez en un clon nuevo: `cargo fetch`
+S=~/.local/state/sothostd
+python3 ../../tools/sothostd-pki.py init  --dir $S/auth                              # CA propia + certificado del servidor (una vez)
+python3 ../../tools/sothostd-pki.py issue --dir $S/auth --name TU_NOMBRE --role admin  # tu certificado de cliente (.p12 para el navegador, .crt/.key para curl)
 ./target/release/sothostd serve --profile ../profiles/lab.toml
-# → http://127.0.0.1:8480/
+# → https://127.0.0.1:8480/   (TLS 1.3, certificado de cliente OBLIGATORIO; sin PKI el daemon se niega a arrancar)
+curl --cacert $S/auth/ca.crt --cert $S/auth/issued/TU_NOMBRE/client.crt --key $S/auth/issued/TU_NOMBRE/client.key https://127.0.0.1:8480/api/v1/whoami
 ```
 
-Escucha **solo en loopback** y no hay un flag para cambiarlo. Para acceso remoto: `ssh -L 8480:127.0.0.1:8480 host`.
+Escucha **solo en loopback** y no hay un flag para cambiarlo. Para acceso remoto: un túnel SSH (`ssh -L 8480:127.0.0.1:8480 host`) o una VPN que termine en ese loopback, **con la identidad de cada persona**: el certificado de cliente.
+Para que alguien opere con rol de solo lectura sin shell en el host: `sothostd-pki.py issue --role viewer` y una cuenta de túnel sin shell (`authorized_keys`: `restrict,port-forwarding,permitopen="127.0.0.1:8480"`; ese camino NO se probó, §12.7 del documento de diseño).
 
 | Subcomando | Qué hace |
 |---|---|
@@ -46,8 +51,8 @@ Escucha **solo en loopback** y no hay un flag para cambiarlo. Para acceso remoto
   **sella con su propio reloj** (el `tsc` del invitado queda aparte, como dato), lo guarda en SQLite (modo WAL) y lo exporta a `export/events-<instancia>-<fecha>-NNNN.ndjson` rotado (y, si se pide,
   a syslog). La UI, el archivo y la base ven **el mismo evento con el mismo `seq` y `metadata.uid`**. Una línea que no cumple el contrato se descarta **con su razón** y se cuenta; nada se arregla en silencio.
   `GET /api/v1/telemetry/{stats,metrics,events,ws}`. La exportación es **al menos una vez**: deduplicá por `(instance, seq)`. Detalle, medidas y límites: `docs/management-plane.md` §8.
-- **Sin autenticación hasta la Fase 7.** El control de acceso es el loopback más `Host`/`Origin`/token anti-CSRF (que frenan a una
-  página web ajena, no a otro usuario del mismo host). La autenticación y los roles son la Fase 7.
+- **Autenticación y roles (Fase 7).** TLS 1.3 con certificado de cliente obligatorio (mTLS, CA propia del laboratorio) y un roster local (`auth/roster.toml`: huella → nombre y rol) que se relee en CADA petición. Roles `viewer` < `operator` < `admin`
+  alineados con el catálogo (`src/rbac.rs`; una prueba compara con `docs/management-plane.md` §3); lo que no está en la tabla es 404. Cada entrada de auditoría dice QUIÉN fue. Lo que el atacante del señuelo alcanza por `10.0.2.2` (el loopback del host, medido) ya no entrega nada: §12.
 
 ## Pruebas
 
@@ -61,7 +66,10 @@ tools/mgmt-fuzz-gate.sh             # Fase 2 · el parser del canal bajo libFuzz
 tools/sto-data-gate.sh              # Fase 6 · el plano de datos del STO (en etapa, todo-o-nada, UNDO): prueba + mutantes + modelo TLA+ (solo host)
 tools/mgmt-cfg-gate.sh              # Fase 6 · el motor de transacciones de configuración contra el STO real (solo host)
 tools/mgmt-write-gate.sh            # Fase 6 · el criterio de salida en vivo: cambiar un parámetro del engaño, revertirlo y verlo en la auditoría (VM real)
-tools/sothostd-ui-gate.sh --write   # Fase 6 · lo mismo desde el navegador
+tools/sothostd-ui-gate.sh --write   # Fase 6 · lo mismo desde el navegador (Fase 7: a través de un puente que presenta el certificado, y una segunda persona con rol de solo lectura)
+tools/sothostd-auth-gate.sh         # Fase 7 · mTLS y roles SIN VM: pruebas + listener TLS real + 35 mutantes + escáner de secretos
+tools/mgmt-exposure-gate.py         # Fase 7 · el atacante DENTRO del señuelo contra el panel, con y sin `[net] restrict` (VM real)
+tools/mgmt-roles-gate.py            # Fase 7 · el criterio de salida: una persona con rol de solo lectura, en vivo (VM real)
 tools/telemetry-gate.sh             # Fase 3 · base, archivos NDJSON, syslog y WebSocket son el MISMO flujo, aun matando al daemon (VM real)
 tools/telemetry-flood.sh            # Fase 3 · EXPERIMENTO (~6 min): ritmo sostenido, costo para el atacante, cierre de la cuenta
 ```
@@ -81,6 +89,8 @@ tools/telemetry-flood.sh            # Fase 3 · EXPERIMENTO (~6 min): ritmo sost
 | `src/ctl.rs` | el cliente de `mgmtd`: lockstep, plazos, «no responde», reconexión, de CBOR a JSON con nombres. Lecturas con `call_read`; la única escritura es `call_cfg` (exige `rw`) |
 | `src/cfgtx.rs` | Fase 6: transacciones de configuración del lado del host (validar → aplicar → verificar → auditar → confirmar o deshacer), historial, revertir y escenarios |
 | `src/telemetry/` | Fase 3: `tail` (sigue el archivo de COM2), `ingest` (valida, sella, ajusta el reloj), `store` (SQLite WAL), `export` (NDJSON rotado + syslog) y `mod` (une todo, publica en vivo, métricas) |
+| `src/auth.rs` | Fase 7: mTLS (rustls, TLS 1.3), el roster, los topes antes y después de autenticar (expulsión del apretón más viejo, cupos por identidad), la cubeta de fichas |
+| `src/rbac.rs` | Fase 7: el catálogo de operaciones (rol mínimo) y qué operación es cada ruta |
 | `src/audit.rs` | log de auditoría append-only con hash encadenado |
 | `src/api.rs` | HTTP + WebSocket y el middleware de seguridad (Host, Origin, CSRF, CSP) |
 | `web/deception.js` | el panel «Engaño» (Fase 6): personalidad, egreso, niveles, escenarios y la auditoría; todo texto entra con `textContent` |

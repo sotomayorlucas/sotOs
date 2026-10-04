@@ -17,8 +17,8 @@ int sotshell_console_read_line(char *buf, size_t size);
 /* Devuelve UN byte al canal: el siguiente `getchar` lo entrega antes de mirar el
  * hardware.  Es para quien lee un byte solo para DETECTAR que hay alguien
  * tecleando y no es el dueño de ese byte — el loop de idle de main.c.  Sin esto
- * el primer caracter se pierde: quien escribe `sotdeception` hace que el login
- * reciba `otdeception`, y a los tres intentos la consola se cierra.
+ * el primer caracter se pierde: quien escribe la contrasena entera hace que el login
+ * reciba una a la que le falta la primera letra, y a los tres intentos la consola se cierra.
  * Guarda uno solo; devolver dos sin leer en medio descarta el primero. */
 void sotshell_console_ungetchar(int c);
 

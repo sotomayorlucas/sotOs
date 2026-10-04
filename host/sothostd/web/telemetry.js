@@ -237,7 +237,7 @@
 
   function connect() {
     const since = Math.max(0, headSeq - 400);
-    ws = new WebSocket("ws://" + location.host + "/api/v1/telemetry/ws?since=" + since);
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/v1/telemetry/ws?since=" + since);
     ws.onopen = () => { retry = 500; $("tel-link").textContent = "conectado"; $("tel-link").className = "good"; };
     ws.onmessage = (m) => {
       let o; try { o = JSON.parse(m.data); } catch (_) { return; }

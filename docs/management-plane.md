@@ -34,6 +34,8 @@
 
 **Fase 6 (escritura transaccional: el STO se hizo real, un motor de transacciones con plazo y deshacer, persistencia en el WAL, API, escenarios y panel): hecha, con límites dichos.** Alcance, mediciones, desvíos del roadmap y defectos en §11.
 
+**Fase 7 (endurecimiento: mTLS con certificado de cliente, roles que se hacen cumplir, el engaño ya no alcanza el panel, secretos fuera del repositorio): hecha en su parte de código, con el pentest independiente PENDIENTE.** Hallazgo, decisiones, mediciones y lo que falta en §12.
+
 **La pregunta abierta de la Fase 0** («¿sottrace conservó la semántica causal tras la migración?») tiene respuesta:
 *nunca la tuvo.* El evento (`sotguard_event_t`) tenía cuatro campos (`pid`, `type`, `conn_id`, `timestamp`); la migración a
 sotKernel tocó sottrace en tres commits, todos de comentarios, un include y un `target_link_libraries`. La causalidad se
@@ -240,8 +242,8 @@ Tres cosas que esta tabla obliga a decir:
   hay que decir con exactitud (§7.2): `mgmtd` tiene **tres** capacidades (su UART de 8 puertos, un endpoint a orch, un endpoint
   de observador al servidor STO) y el kernel niega los puertos ajenos; del otro lado del endpoint hay un despachador sin ramas
   de escritura. La separación **dentro de orch** es por estructura del código, no por espacio de direcciones.
-- **R4 · El daemon escucha en `127.0.0.1`, y comprueba `Host` y `Origin`.** Un servicio en loopback sin esa comprobación es
-  alcanzable desde cualquier página que el operador abra.
+- **R4 · El daemon escucha en `127.0.0.1`, comprueba `Host` y `Origin`, y (desde la Fase 7) exige certificado de cliente.** Un servicio en loopback sin esa comprobación es
+  alcanzable desde cualquier página que el operador abra; y **sin autenticación lo es también desde el engaño** (`10.0.2.2` es el 127.0.0.1 del host, §12.1).
   - **T3 · CSRF / DNS rebinding contra localhost.** *Mitigación:* validar `Host`, `Origin`, token anti-CSRF en toda operación de
     escritura; WebSocket con comprobación de `Origin`. *Estado:* diseño.
 - **R5 · El reloj del host es la verdad** (`received_ms`, §1.4).
@@ -440,6 +442,7 @@ Con mi recomendación; la que cambia lo que se construye es la 2.
 7. **Infraestructura del lab:** si el host de sotOs y el stack OpenSearch comparten máquina o no. Cambia el shipper (Fase 4). *Provisional en la Fase 4:* contenedores en la misma máquina, solo loopback (§9.2.6); queda abierta.
 8. ~~**Plataforma de inteligencia (MISP u OpenCTI).**~~ **Decidido (Lucas, 2026-10-03): MISP**, con la demo reescrita sobre lo que un atacante SSH produce (§10.2).
 9. ~~**Cómo se hace «validar → aplicar → commit o rollback» si STO y WAL no pueden deshacer configuración.**~~ **Decidido (Lucas, 2026-10-03): hacer real el STO** (contenido en etapa, versiones, `UNDO`) con un motor de transacciones en orch encima y persistencia en un registro nuevo del WAL (§11.2).
+10. ~~**OIDC o mTLS** (roadmap, Fase 7).~~ **Decidido por mí, sin consultar, y revertible: mTLS** con una CA propia del laboratorio y un roster local (§12.3). OIDC exigiría mantener un proveedor de identidad más, que es justo el riesgo «mantener cuatro sistemas» del roadmap; si más adelante hay un IdP, el roster es el único lugar que cambia (la autorización no depende de cómo se autenticó).
 
 ## 6. Fase 1 · estado de la implementación
 
@@ -489,10 +492,8 @@ mismo camino que `poweroff`. No es un defecto del daemon: el daemon dice la verd
 
 ### 6.4 Límites, dichos
 
-- **Sin autenticación (Fase 7).** `Host`, `Origin` y el token anti-CSRF frenan a una **página web ajena** (DNS rebinding,
-  CSRF); **no frenan a otro usuario del mismo host**: el token viaja en el HTML de `/`, y cualquier proceso que pueda hacer
-  una petición a loopback lo lee. Loopback no es un límite entre usuarios. En una laptop de un solo usuario no importa; en un
-  host compartido, sí.
+- ~~**Sin autenticación.**~~ **Resuelto en la Fase 7 (§12).** `Host`, `Origin` y el token anti-CSRF frenaban a una página web ajena pero no a otro usuario del mismo host ni —se midió— al atacante
+  del señuelo: el token viajaba en el HTML de `/` y cualquier proceso que alcanzara el loopback lo leía. Desde la Fase 7 el listener es TLS 1.3 con certificado de cliente obligatorio.
 - Una VM readoptada pierde la consola que QEMU descartó mientras el daemon estaba caído (un `chardev` sin cliente tira lo que
   recibe), y QEMU admite **un solo cliente** de consola: no se puede mirar con `socat` a la vez que el daemon.
 - Una instancia por daemon (la flota es la Fase 8).
@@ -603,7 +604,7 @@ resto de orch no lo frena este diseño.
 - **STO:** las estadísticas son las del servidor real (ranuras por fase, log de confirmaciones, caps envueltas) y no se inventa nada. En un arranque normal el contador
   `next_tx_id` llega a ~190 mientras las ranuras activas están en 0: algo abre y cierra transacciones, y **no se rastreó qué**. El observador cuenta lo que hay; qué lo genera
   es una pregunta abierta.
-- **Un solo `mgmtd` por guest, una petición en vuelo, sin autenticación** (la autenticidad del canal es poseer el socket `0600`; la del panel es la Fase 7).
+- **Un solo `mgmtd` por guest, una petición en vuelo, sin autenticación propia** (la autenticidad del canal es poseer el socket `0600`; la del panel es mTLS desde la Fase 7, §12).
 - El número de operación **34 (`CHAIN_DAVE`)** salió después del primer diseño; las operaciones 35 en adelante están libres.
 
 ## 8. Fase 3 · estado de la implementación
@@ -799,7 +800,7 @@ el sello del host es de decenas de milisegundos. Las muestras de un mismo `fork-
   (es el control negativo): hace forks reales, y su sondeo (si lo hace por CPUID en Linux) no se distingue de un arranque (§9.2).
 - Las reglas cubren **la personalidad Windows** (sondeo) y **la creación de un fantasma** (nivel 2 no SSH). No había cobertura de comportamiento de un atacante por SSH: la Fase 5 la agregó (§10: salida, persistencia, pivote y lectura de credenciales; reglas generadas a partir de los IoC).
 - **Usuario `kibanaserver` con la contraseña de demostración.** Es un usuario *reservado* de la configuración de demostración: la API no deja cambiarle la contraseña ni borrarlo (403). Queda alcanzable solo desde esta máquina;
-  reemplazar la configuración de seguridad (certificados propios, hashes, `securityadmin`) es la Fase 7. El shipper tampoco verifica el certificado (autofirmado, dentro de la red del compose).
+  reemplazar la configuración de seguridad (certificados propios, hashes, `securityadmin`) era la Fase 7: **`kibanaserver` ya no tiene la contraseña de demostración (§12.2)**; los certificados siguen siendo los de demostración. El shipper tampoco verifica el certificado (autofirmado, dentro de la red del compose).
 - Una instancia, un índice, sin retención ni rollover (ISM). Los topes del stack suman 4,5 GB de RAM (OpenSearch 3 GB, Dashboards 1,5 GB; en uso, ~2,6 GB): en esta máquina compite con el barrido de gates, y por eso `siemctl down` antes de uno.
 - El intervalo del detector en segundos es un comportamiento no documentado del plugin (§9.2.7). Los hallazgos de un detector borrado se purgan con `siemctl reset`; un `reset` olvidado deja hallazgos viejos en el índice del plugin.
 - Las sesiones de `fixtures/` son grabaciones: se regraban con `just siem-record`, y las reglas se revalidan con `just test-siem-rules`. Contienen la marca de build (`image`) y el nombre de la instancia.
@@ -910,7 +911,7 @@ una lista de credenciales a la que le falta `/etc/shadow` (se pierden dos positi
   (el señuelo sirve un shell por vez).
 - **Una observación sin investigar:** en una exploración, un `ping` del atacante produjo 2 918 eventos en una sesión (el canal los aguantó); no se midió el costo ni se sabe si conviene un tope en el extractor.
 - **El guard de «otro QEMU vivo»** de los gates (`ps -C qemu-system-x86`) no ve las VM que lanza `sothostd` (el proceso se llama `sothostd-<instancia>`): lo hereda este gate y los de la Fase 3-4.
-- Credenciales de laboratorio: MISP en loopback con TLS autofirmado y clave de API en `~/.local/state/sotos-intel` (0600); el reemplazo es de la Fase 7, igual que `kibanaserver` en la 4. El stack de MISP suma ~2,5 GB de RAM
+- Credenciales de laboratorio: MISP en loopback con TLS autofirmado y clave de API en `~/.local/state/sotos-intel` (0600); la clave de API de MISP la genera `mispctl.py` (nunca hubo una por omisión). El stack de MISP suma ~2,5 GB de RAM
   (el del SIEM, 4,5): para correr el barrido de gates hay que bajar los dos.
 
 ### 10.6 Lo que sigue (propuesta, sin decidir)
@@ -976,7 +977,7 @@ real el servidor STO**: hoy no guardaba datos y no podía deshacer nada (decisi�
 8. **Revertir es `UNDO` con comparar-y-cambiar por versión**, no «poner el valor viejo»: si hubo un cambio **más nuevo** sobre el mismo parámetro, no se toca nada aunque el valor vivo coincida (el caso ABA, probado). Además el deshacer **restaura la
    versión**, así que deshacer *en orden* (la 2 y después la 1) funciona; la primera versión del código no lo hacía y lo encontró el modelo de referencia.
 9. **Una transacción a la vez** (`BUSY` si hay otra pendiente): no hay entrelazados que razonar.
-10. **Los roles del catálogo (§3) se registran en la auditoría pero no se hacen cumplir**: sin autenticación hasta la Fase 7 no habría a quién aplicárselos.
+10. ~~**Los roles del catálogo (§3) se registran en la auditoría pero no se hacen cumplir.**~~ **Se hacen cumplir desde la Fase 7** (§12): el gestor de configuración exige el rol de lo que se cambia, y cada entrada de auditoría lleva a quién lo hizo.
 
 ### 11.3 Lo que se descubrió
 
@@ -1033,7 +1034,7 @@ Cada punto tiene una prueba (`tests/host/repository/test_mgmt_write.py`, los gat
 - **El historial de deshacer del STO es de 32 transacciones** y el ledger del guest de 16; una transacción de un arranque anterior no se puede revertir con `UNDO` (el guest no la recuerda): hay que aplicar un cambio nuevo.
 - **El STO tiene 64 objetos:** cada pid distinto al que se le toca el nivel ocupa uno (sin borrado); con muchos pids distintos se agota y las transacciones de nivel fallan con un error claro.
 - **Persiste en el WAL de sotfs, que tiene 4 MiB y se llena con las escrituras de archivos** (§ de `wal.h`): si el WAL no acepta el registro, el motor **deshace** el cambio en lugar de dejarlo confirmado sin rastro.
-- **Sin autenticación hasta la Fase 7:** el token anti-CSRF viaja en el HTML; los roles solo se registran. Un proceso local que lea `/` puede escribir.
+- ~~**Sin autenticación hasta la Fase 7.**~~ Resuelto en §12: con mTLS, un proceso local sin certificado ya no obtiene ni el HTML.
 - **El costo en reposo de tener la escritura habilitada se midió solo con la sonda T5 del gate de invisibilidad** (§2.4), y esa sonda es ruidosa: sola, la variante con escritura dio cocientes de **0,964** (syscalls) y **0,973** (CPU) respecto del arranque sin canal, y la de solo lectura **1,000** y **0,946**, muy por debajo del tope de 1,25. En el barrido paralelo (tres gates a la vez) la variante de solo lectura dio **1,395** con corridas muy irregulares (1,81–2,06 s contra 1,40 s) y el gate falló; repetido solo, 95/95. Es un tope de catástrofe, no una medida fina, y **no se investigó** qué lo hace saltar bajo carga: se descartó como ruido porque la variante con el código nuevo dio 1,001 en esa misma corrida y la de solo lectura (que no ejecuta código de la Fase 6) dio 1,000 sola. El motor solo corre cuando llega una operación, pero cada pasada de orch ahora revisa si hay un pendiente.
 - **Un cambio de persona con una sesión viva sigue siendo observable por esa sesión** (los hechos globales cambian); por eso pide confirmación, no porque sea invisible.
 
@@ -1041,4 +1042,160 @@ Cada punto tiene una prueba (`tests/host/repository/test_mgmt_write.py`, los gat
 
 Los gates de esta fase están en `docs/gate-inventory.md` y en la lista de la línea base (`sotkernel/tools/baseline-gates.txt`): `sto-data-gate` y `mgmt-cfg-gate` (solo host), `mgmt-write-gate` (VM real), el parser de escritura dentro de `mgmt-fuzz-gate`, y la variante con escritura de `mgmt-invisibility-gate` (que va en la línea base). `sothostd-ui-gate --write` (la página con clics reales y la escritura habilitada) se corre aparte; la línea base corre la página en solo lectura. En `just`: `test-sto-data`, `test-mgmt-cfg`, `test-mgmt-write`, `test-mgmt-write-ui`.
 
-Lo que sigue (propuesta, sin decidir): la operación de procd para liberar fantasmas y entender el defecto del spawn tras SSH; lectores estructurados para `REPLAY`/`CANARY`; y la Fase 7 (autenticación y roles que se hagan cumplir).
+Lo que sigue (propuesta, sin decidir): la operación de procd para liberar fantasmas y entender el defecto del spawn tras SSH; lectores estructurados para `REPLAY`/`CANARY`; y la Fase 7 (autenticación y roles que se hagan cumplir, **hecha: §12**).
+
+## 12. Fase 7 · endurecimiento: autenticación, roles y lo que el engaño puede alcanzar
+
+**Otra persona puede operar el plano con un rol de solo lectura sin acceso al host, y el atacante del señuelo ya no obtiene nada del panel.** Pero la parte de la fase que más pesó no estaba en el roadmap: al medir qué
+ve el engaño *desde adentro*, apareció que **el panel de las Fases 1–6 era alcanzable por el atacante** (§12.1). Lo que falta es lo que el criterio de salida pide y yo no puedo dar: el pentest hecho por alguien que no
+escribió el código (§12.6).
+
+```
+ atacante del señuelo ──10.0.2.2:8480──┐                                    ┌─ Host · Origin ──────── DNS rebinding / páginas ajenas
+ (shell dentro de la VM)               ▼                                    │  identidad (roster) ──── quién es esta huella, AHORA (se relee en cada petición)
+                                  127.0.0.1:8480 ── TLS 1.3 + certificado ──┤  rol (catálogo) ──────── viewer < operator < admin; lo que no está en la tabla es 404
+ usuario ─ túnel SSH / VPN ───────────▲   de cliente OBLIGATORIO (CA del lab)│  CSRF · ritmo ────────── token en toda escritura; cubeta por identidad
+ (con su certificado)                  │   sin certificado: ni una línea HTTP  └─ handler ── actor ──> auditoría con hash encadenado (QUIÉN lo hizo)
+```
+
+### 12.1 El hallazgo (medido, no supuesto)
+
+La red `user` de QEMU hace que `10.0.2.2` sea **el `127.0.0.1` del host**. Se corrió una sonda real —VM arrancada, un atacante SSH dentro del señuelo, el egreso en `guarded` (el valor por defecto del asistente del operador)—
+y un `wget http://10.0.2.2:<puerto del panel>/` **devolvió el HTML del panel con su token anti-CSRF**. Con ese token, un atacante dentro del engaño podía mandar `vm.kill`, cargar snapshots o, con la escritura habilitada, cambiar la
+configuración del engaño: **el plano de gestión «invisible desde el engaño» (regla R1) era alcanzable**, y las Fases 1–6 lo declaraban «sin autenticación hasta la Fase 7» sin haberlo medido.
+
+No es solo el panel: **todo servicio de loopback del host queda alcanzable desde el señuelo** (OpenSearch, MISP, una base de datos de desarrollo…). Se midió con un servicio canario: alcanzable por omisión. Y el SIEM tenía además la
+contraseña de demostración del usuario `kibanaserver` (§12.2): con eso, un atacante dentro del engaño podía entrar a OpenSearch si el SIEM estaba arriba.
+
+QEMU no ofrece cómo bloquear *solo* el loopback del host: `restrict=on` corta **todo** lo que el invitado ve del host y de afuera (también el egreso real). Por eso hay dos controles y no uno: **(1)** el panel exige mTLS, así que lo único que el
+atacante alcanza ahí es un apretón de manos TLS que termina sin certificado válido (y queda contado en la auditoría); **(2)** `[net] restrict = true` aísla al invitado del host a costa del egreso real, y se mide.
+
+### 12.2 Qué hay
+
+| Entregable del roadmap | Estado | Dónde |
+|---|---|---|
+| Autenticación por OIDC o mTLS | **hecho: mTLS** (§12.3): TLS 1.3, certificado de cliente obligatorio, CA propia, huella → identidad en un roster | `host/sothostd/src/auth.rs`, `tools/sothostd-pki.py` |
+| Roles lectura / operador / admin alineados con el catálogo | **hecho y comprobado contra el documento**: `rbac.rs` es el catálogo (§3) hecho código y una prueba lee las tablas de este documento y falla si difieren | `host/sothostd/src/rbac.rs`, `cfgtx.rs` |
+| Exposición solo por localhost + túnel o VPN, nunca en la red que ve el engaño | **hecho y medido**: el listener sigue siendo SOLO loopback (sin bandera para saltearlo); desde el señuelo el panel no entrega nada; `[net] restrict` cierra el resto del loopback del host | `main.rs`, `config.rs`, `tools/mgmt-exposure-gate.py` |
+| CSP estricta, CSRF y rate limiting en las escrituras | **hecho**: `wss://`, HSTS, `Permissions-Policy`, `X-Frame-Options`; CSRF en toda escritura; cubeta de fichas por identidad (ráfaga 20, 2/s); topes **antes** de autenticar (16 apretones simultáneos, plazo de 5 s) | `api.rs`, `auth.rs` |
+| Secretos fuera del repositorio | **hecho en lo versionado**: escáner con autoprueba y lista de excepciones justificada; `kibanaserver` rotada con `securityadmin` (§12.4); permisos de las claves comprobados al arrancar | `tools/secrets-gate.py`, `host/siem/siemctl.py` |
+| Pentest por alguien que no lo haya escrito | **NO hecho** (§12.6): paquete listo + una revisión adversarial previa que no lo reemplaza | `docs/pentest/management-plane-brief.md` |
+
+| Pieza | Qué hace |
+|---|---|
+| `auth.rs` | `Role`, `Ident`; el roster (`auth/roster.toml`, huella SHA-256 → nombre y rol, **relee en cada petición**, falla **cerrado** si está roto); la configuración TLS; el bucle de aceptación con topes y plazos; la cubeta de fichas |
+| `rbac.rs` | `CATALOG` (operación → rol) y `rule_for` (ruta+método → operación). **Lo que no está en la tabla no existe (404)**; el rol de una ruta sale del catálogo, no se escribe aparte |
+| `api.rs::guard/check` | `Host` → `Origin` → identidad → operación y rol → CSRF → ritmo → handler (con el nombre en `ACTOR`, que lee `Vm::audit`) |
+| `cfgtx.rs` | el rol lo exige **el gestor**, según *qué* se cambia: persona y nivel = operator, **egreso = admin**, parámetro desconocido = admin; revertir exige el rol de lo que se deshace; un escenario, el de lo que contiene |
+| `web/*.js` | `wss://`; `GET /api/v1/whoami` para **no ofrecer** lo que el servidor va a negar (la negativa real es del servidor); la consola sin teclado para quien no es admin |
+| `tools/sothostd-pki.py` | `init` (CA + certificado del servidor + roster), `issue` (certificado de cliente con rol, `.p12` para el navegador), `revoke`, `list`, `check` |
+| `tools/secrets-gate.py` | reglas `private-key`, `token`, `assign`, `secret-file`, `known-default`; los almacenes locales (`0600`/`0700`, fuera de un árbol git) |
+| `[net] restrict`, `[server] extra_hosts` | el aislamiento del invitado respecto del host; el `host:puerto` del túnel cuando el puerto local difiere |
+
+### 12.3 Decisiones y desvíos del roadmap (dichos)
+
+1. **mTLS, no OIDC, y lo decidí yo.** El roadmap dejaba la elección abierta. OIDC exige mantener un proveedor de identidad más (el riesgo «mantener cuatro sistemas» del roadmap) y aquí no hay uno; mTLS funciona offline y encaja con túnel/VPN. El roster es el único lugar
+   que mira la identidad: agregar OIDC después no toca la autorización.
+2. **El certificado autentica; el roster autoriza.** El rol **no viaja en el certificado**: un certificado válido ante la CA que no está en el roster recibe 403 `unknown_identity`, y revocar es sacar una línea (sin CRL). Que la CA sola no alcance es a propósito.
+3. **No hay modo sin autenticación.** Un panel HTTP en loopback era exactamente el agujero del §12.1. Sin PKI utilizable el daemon **se niega a arrancar** y dice cómo crearla; también si la clave privada la pueden leer otros usuarios. Costo: los gates y la página
+   necesitan una identidad (§12.5).
+4. **El certificado de cliente no es una defensa CSRF.** Un navegador lo adjunta solo a *cualquier* petición a ese host, incluidas las que dispara una página ajena. Por eso `Host`/`Origin`/token siguen y el orden de la guarda los aplica **antes** de mirar quién es.
+5. **Las sesiones largas se revalidan.** Un WebSocket de consola, eventos o telemetría vuelve a mirar el roster cada 2 s: revocar o bajar de rol corta la sesión y, en la consola, el teclado.
+6. **Lo destructivo y lo que cambia el engaño no es del operador:** `vm.snapshot.load`/`delete`, `vm.start{fresh}`, `console.input`, `audit.read`, el egreso. La auditoría es del admin (puede contener lo que el guest imprimió).
+7. **`restrict` nace apagado.** Cuesta el egreso real (paquetes, DNS real), que es una decisión de despliegue; el aislamiento del resto del loopback del host queda entonces como **exposición residual declarada** (§12.7), no resuelta.
+8. **El token CSRF sigue siendo uno por arranque del daemon**, no por identidad: con mTLS el HTML que lo lleva solo lo ve alguien autenticado.
+
+### 12.4 Lo que se descubrió
+
+- **El panel era alcanzable desde el engaño** (§12.1): el hallazgo de la fase.
+- **El SIEM tenía la contraseña de demostración de `kibanaserver`** en `opensearch_dashboards.yml`, versionada. Es un usuario *reservado*: la API de seguridad no deja cambiarlo (403). Se reemplaza con `securityadmin.sh`, que escribe el
+  índice de seguridad directo: se recupera la configuración actual (con los hashes), se cambia solo el hash de `kibanaserver` y se vuelve a cargar solo `internal_users`; la contraseña nueva viaja por un archivo de entorno `0600` (no por la línea de comandos) y sale de
+  `siem.env`; Dashboards la lee de su entorno.
+- **Un arnés que reusaba binarios del mutante anterior.** `cargo` identifica el crate sin mirar dónde está, así que con un `target` compartido las pruebas de la línea base fallaban por el código *de otro mutante*; el arnés ahora limpia el crate antes de cada medida.
+  Y `env!("CARGO_MANIFEST_DIR")` queda **grabado en el binario**: las pruebas lo leen en ejecución.
+- **Una prueba de mi propio mutante.** El primer mutante del límite de tasa limitaba *siempre* en vez de *nunca*: lo cazaba cualquier cosa y no probaba nada. Los mutantes se comprueban también por lo que rompen.
+- **Un superviviente real:** «revertir exige el rol de lo que se deshace» no tenía ninguna prueba hasta que el mutante lo mostró.
+- **El puente de la prueba de la página** descartaba `Connection: Upgrade` si llegaba antes que `Upgrade` (Chrome los manda en ese orden): la terminal y los eventos no conectaban.
+- **Chrome no puede usar un certificado de cliente aquí:** no hay `certutil`/`pk12util` ni se puede escribir una política de empresa sin root. Por eso la página se prueba a través de un puente local que presenta el certificado (`tools/mtls_bridge.py`); ver §12.7.
+- **Pre-existentes, sin tocar:** el asistente del operador deja el egreso en `guarded` si se acepta Enter (§11.3); `10.0.2.2` también es el servidor DNS de QEMU.
+
+### 12.5 Lo que se midió
+
+**Sin VM** (`tools/sothostd-auth-gate.sh`): **235 pruebas** del daemon (206 de librería, 14 de ciclo de vida contra un QEMU de mentira, 15 contra el **listener TLS real**) y **35 mutantes** que rompen cada defensa a propósito (rol por ruta,
+desconocido = lector, CSRF, ritmo, rutas fuera de la tabla, sin identidad = admin, `fresh`, egreso, revertir, actor de la auditoría, teclado de la consola, revalidación de las tres clases de WebSocket, TLS 1.2, clave legible, origen
+`http://`, tope de la auditoría de rechazos, roster roto, catálogo distinto del documento, cancelación de escrituras, expulsión de apretones, plazo de primer byte, cupos por identidad, escenarios, huella de confirmación, roster
+escribible, nombres reservados, tope de snapshots, empalme de telemetría, path sin recortar) **más un mutante de control que no cambia nada y tiene que sobrevivir**: todos cazados. Los que no estaban cubiertos los mostró el propio arnés
+(«revertir exige el rol de lo que se deshace» no tenía ninguna prueba).
+
+**Contra la VM real:**
+- **`mgmt-exposure-gate`** (121 s, 14 comprobaciones, 2 arranques): desde un atacante SSH **dentro del señuelo** y con el egreso en `guarded`, el panel ya no entrega HTML ni token ni una respuesta HTTP; un `POST /vm/kill` a ciegas no hace nada y no
+  deja `vm.kill` en la auditoría; los intentos quedan contados (`auth.rejected`, p. ej. `handshake_failed: 2` en una ventana de 60 s) y la cadena de hashes verifica. **Un servicio de loopback del host que no es el panel SÍ fue alcanzable** (1 conexión):
+  la exposición residual de §12.7, medida. Con `[net] restrict = true` ni el panel ni el canario se alcanzan, y el SSH del señuelo (`hostfwd`, hacia adentro) y el canal de control (UART) siguen andando.
+- **`mgmt-roles-gate`** (43 s, 50 comprobaciones): el criterio de salida, con una persona de rol `viewer` (§12.2). Lee el estado de la VM, el del guest (salud, sesiones, procesos, cadena de functores, STOs), la telemetría **en vivo** de una sesión de atacante
+  real y la consola como texto; **trece rutas de escritura dan 403 `forbidden_role`** y la auditoría también; lo que teclea en el WebSocket de la consola **no llega** al login del operador (el contador de asteriscos no se mueve) y lo de un admin sí (+3); un operador
+  cambia la persona pero no el egreso, y no revierte el cambio de egreso de un admin; la auditoría dice QUIÉN hizo cada cosa (rechazos incluidos) y verifica; al revocarla con la sesión abierta, la **siguiente** petición da 403 y su WebSocket se cierra solo.
+- **`sothostd-gate`** (71 comprobaciones, 5 nuevas sobre el binario real): sin certificado de cliente no hay respuesta HTTP; HTTP en claro contra el puerto no devuelve HTTP; sin PKI el daemon **se niega a arrancar** y dice cómo crearla; fuera de loopback sigue prohibido; con la clave privada legible por otros no arranca.
+- **Página** (`sothostd-ui-gate --write`, 65 comprobaciones —56 sin `--write`—, 8 de ellas de esta fase; `mgmt-write-gate`, 60/60): como la persona `viewer`, el encabezado dice quién es, los 7 controles del ciclo de vida y el botón de snapshots están deshabilitados, la consola se anuncia de solo lectura, y un `fetch` que se saltea la página recibe 403 (matar, reiniciar, leer la auditoría). La CSP con `style-src-attr 'none'` no produjo violaciones.
+- **`kibanaserver`** (contra el stack real de OpenSearch 3.9 y Dashboards 3.9): antes de la rotación entraba con la contraseña de demostración; después, **401** con ella y **200** con la generada, `admin` sigue, los usuarios de demostración borrados siguen dando 401, y Dashboards queda en verde. Es idempotente
+  (la segunda corrida lo detecta y no toca nada).
+- **Escáner de secretos**: 3 847 archivos, 11 excepciones justificadas (cebos del señuelo, vectores públicos de la RFC 8448, credenciales por omisión documentadas, el propio escáner), 0 pendientes; la **primera corrida encontró un hallazgo real** (la contraseña de demostración de `kibanaserver` versionada en la configuración de Dashboards) y una pregunta legítima
+  (la clave TLS de MISP en `0644`, protegida por su directorio `0700`: el escáner ahora razona con el camino completo).
+
+**Barrido de la línea base** (49 gates, 3 en paralelo): **46 en verde** y 3 rojos que no eran el código de la fase: `mgmt-write-gate` (una expectativa vieja de 405 que ahora es 404 por diseño → corregida, 60/60); el escáner de secretos (lo de arriba);
+y `mgmt-invisibility-gate` por la sonda de tiempo T5 bajo la carga de tres gates a la vez (**dos barridos seguidos, en variantes distintas: 1,395 y 1,573 contra un tope de 1,25**; sola da 95/95 con cocientes de 1,000 y 0,97 las tres veces que se corrió sola). El runner
+ahora la corre en la fase serial (marca `sotk-serial`). Tengo evidencia de que depende de la carga, no de la causa: **no la investigué**.
+
+### 12.6 La revisión adversarial previa, y el pentest que sigue pendiente
+
+**El pentest independiente NO está hecho.** El roadmap pide uno «por alguien que no lo haya escrito» y que no deje «hallazgos críticos abiertos»; yo no soy una persona ajena a este código y no puedo cumplirlo.
+Lo que hay es **(a)** un paquete para quien lo haga (`docs/pentest/management-plane-brief.md`: modelos de atacante, alcance, cómo levantar una instancia, formato del reporte) y **(b)** dos pasadas adversariales de
+agentes de IA **sin acceso a mi razonamiento** —una de caja blanca que leyó el código, otra de caja negra que atacó una instancia real con certificados de viewer, operator y admin—. Encontraron lo que yo no veía
+(**1 alta, 4 medias y varias bajas, ninguna crítica**), pero **no equivalen a un pentester humano**: comparten sesgos de modelo, la de caja negra **no arrancó la VM** (por una restricción de alcance mía) y no se probó
+nada desde dentro del señuelo contra la versión final. Un lector que vea «sin críticas» aquí debe leerlo como «dos revisiones automáticas no las encontraron», no como el cierre de la fase.
+
+| # | Quién | Gravedad | Qué | Estado |
+|---|---|---|---|---|
+| 1 | caja blanca | **alta** | Un operador reescribía el escenario de un admin con `egress: guarded`; el admin lo aplicaba con su `confirm` (que confirmaba «lo que haya»). Escalada de rol por autoría y carrera (TOCTOU) | **corregido**: guardar exige el rol de lo que contiene; quien tiene menos rol no pisa el escenario de quien tiene más (y uno sin autor registrado es de admin); `confirm` repite la huella (`digest`) de lo previsualizado y un cambio en el medio es 409. 2 pruebas, 3 mutantes |
+| 2 | caja blanca | media | hyper descarta el handler cuando el cliente cierra: `vm.kill`/`reset`/snapshots/cambios de configuración quedaban **sin entrada de auditoría**, y un `vm.start` a medias dejaba a QEMU vivo fuera del control del panel | **corregido**: toda escritura corre en su propia tarea (`run_detached`); prueba de punta a punta (un QEMU de mentira que ignora el apagado; el cliente corta; la entrada aparece igual, a nombre de quien la pidió). 1 mutante |
+| 3 | caja blanca + negra | media / **alta** | **Cupos globales** (16 apretones, 64 conexiones, 16 WebSockets): 16 conexiones TCP colgadas bloqueaban a TODOS, incluido un admin con certificado válido —y el atacante del señuelo no necesita certificado—; un lector con 64 conexiones o 16 WebSockets bloqueaba al admin | **corregido**: un apretón nuevo **expulsa al más viejo** (en vez de rechazarse), plazo de primer byte de 2 s, 24 conexiones y 6 WebSockets **por identidad**. 5 pruebas, 4 mutantes. Residual: §12.7 |
+| 4 | caja blanca | media | un lector podía inflar la auditoría (el URI entero, hasta ~64 KiB, quedaba en cada rechazo); y `audit.read` verifica **todo** el archivo bajo el candado, y la página del admin lo pide cada 3 s | **corregido a medias**: el path se recorta a 128 bytes (1 prueba, 1 mutante). **No corregido**: la lectura sigue siendo O(n) |
+| 5 | caja blanca | media | el empalme textual de `unmapped.sotos` no comprobaba dónde cae | **corregido**: se hace el empalme de verdad y se exige que el resultado sea EXACTAMENTE la línea más `time` y `unmapped.sotos` (1 prueba, 1 mutante). No detecta claves repetidas en el texto |
+| 6 | caja blanca | baja | el teclado de la consola de operador (admin) no dejaba constancia | **corregido**: una entrada al empezar y otra al terminar, con cuánto se tecleó, **nunca el contenido** ni un hash (una contraseña corta se adivina del hash). Sin límite de ritmo (es del admin) |
+| 7 | caja blanca | baja | un lector ve `audit.seq/head` en el estado de la VM y las operaciones (`args`, `detail`) por el WebSocket de eventos, aunque la auditoría es «solo admin» | **no corregido**; poca información |
+| 8 | caja blanca | baja | higiene de la PKI: nombres `local`/`unknown` (los actores del propio daemon) permitidos; la contraseña del `.p12` por `argv`; el roster solo se protegía por la clave del servidor | **corregido**: nombres reservados; contraseña por entorno; el roster (y su directorio) tiene que ser escribible solo por su dueño, se comprueba **al arrancar y en cada consulta** y falla cerrado. La CA y las claves de cliente en el mismo árbol y uid que QEMU: **declarado** (§12.7) |
+| 9 | caja blanca | baja | recursos entre roles: sin tope de snapshots (cada uno guarda la RAM); un `expect` alcanzable (`telemetry/export.rs`) con `panic = "abort"` tumba el panel | **corregido**: 16 snapshots como máximo; el `expect` ya no entra en pánico. No se auditaron todos los `expect()` del daemon |
+| 10 | caja blanca | baja | los WebSockets no revalidaban el rol durante la fase de historial | **corregido** (sin prueba propia: ningún mutante lo cubre) |
+
+**Lo que la caja negra intentó y NO funcionó** (todo contra una instancia real, con la VM detenida): variantes de ruta a `/api/v1/audit` como viewer (`//`, barra final, mayúsculas, `%61`, `./`, `../`, `;`, `HEAD`,
+`X-HTTP-Method-Override`, `X-Forwarded-*`), operator → lo de admin (`snapshots/load`, `delete`, `egress`, `fresh`), CSRF sin token/con token ajeno/con `Origin` ajeno o `null`, `Host` duplicado en crudo (gana el primero; sin
+proxy no es explotable), `Content-Length` + `Transfer-Encoding` (hyper lo sirvió de forma consistente), claves JSON repetidas (rechazadas), sin certificado / de otra CA / TLS 1.2 / certificado de servidor usado como
+cliente / certificado vencido (los cinco cortan en TLS), revocación (rige en la siguiente petición, aun en una conexión keep-alive abierta, y cierra un WebSocket abierto en ≤ 2 s), límite de tasa (el 429 en el intento 21;
+un rechazo por CSRF o rol no gasta fichas; la cubeta de un rol no afecta a otro), inyección en tags y nombres (`../`, NUL, saltos de línea, longitud), parámetros de consulta, cuerpo de 2 MB, `audit-verify` sobre el log real.
+**Lo que NO pudo probar** por no arrancar la VM: nada que dependa del guest (el canal de control, la consola, las operaciones de configuración reales).
+
+### 12.7 Límites, dichos
+
+- **El pentest independiente no está hecho** (§12.6) y es lo que el criterio de salida pide. **Esta fase no está cerrada** hasta que alguien ajeno lo haga.
+- **Un navegador con un certificado de cliente instalado de verdad no se probó.** Chrome headless no puede importar uno aquí; la página se prueba a través de un puente local que presenta el certificado (`tools/mtls_bridge.py`) y falta el paso de «seleccionar el certificado»
+  del propio navegador. **Tampoco se probó un túnel SSH ni una VPN reales**: no hay `sshd` en esta máquina. La receta de una cuenta de túnel sin shell (`restrict,port-forwarding,permitopen="127.0.0.1:8480"`) está escrita y **sin probar**.
+- **El loopback del host sigue alcanzable desde el engaño por omisión** (medido con un servicio canario): el panel está protegido por mTLS, pero **OpenSearch, MISP, una base de datos local o cualquier otro servicio de loopback no**. Cierra el problema `[net] restrict = true` (a costa del egreso real), o una
+  regla de firewall por usuario del proceso de QEMU (no escrita ni probada), o no tener servicios en el loopback mientras haya engaño con egreso. Lo que sí se corrigió: el SIEM ya no tiene la contraseña de demostración de `kibanaserver` (probado contra el stack real).
+- **Inundación volumétrica desde el engaño.** La expulsión del apretón más viejo y el plazo de primer byte protegen a un cliente legítimo de conexiones colgadas, pero no de miles de conexiones por segundo, y desde la red del engaño no se distingue al atacante del navegador (ambos llegan desde `127.0.0.1`).
+  **No hay una segunda vía de gestión** (un socket Unix): `vm.kill`, el freno de emergencia, pasa por el panel; quien tiene acceso al host puede matar a QEMU a mano.
+- **La CA y las claves de cliente emitidas viven en el mismo árbol y bajo el mismo uid que QEMU y el daemon**: un escape de QEMU entrega el roster y la CA (`sothostd-pki.py check` lo recuerda; hay que mover `ca.key` fuera del host al terminar de emitir).
+- **Un solo token CSRF por arranque del daemon**, no por identidad; **sin CRL** (se revoca sacando una línea del roster); **sin rotación automática** de certificados (servidor: 825 días, cliente: 90).
+- **`audit.read` es O(n)** y la página del admin lo pide cada 3 s; un log muy grande la volvería lenta (§12.6, hallazgo 4).
+- **`style-src 'unsafe-inline'` sigue en la CSP** para los ELEMENTOS `<style>` (xterm.js crea cuatro): los scripts son estrictos (sin `unsafe-inline` ni `eval`) y desde esta fase `style-src-attr 'none'` prohíbe los atributos `style="…"` (la página lo pasa sin violaciones). No se probó con un `nonce` para los `<style>`.
+- **La contraseña por omisión del operador de la consola** (`dave/deception/opcred.c`, su hash) sigue siendo un default documentado y compilado, sin sustitución por despliegue; el escáner de secretos lo lista como excepción justificada, no lo resuelve.
+- **Los certificados de OpenSearch siguen siendo los de demostración** (el shipper y Dashboards no los verifican): solo dentro de la red del compose.
+- **OIDC no se hizo** (decisión §5.10).
+
+### 12.8 Regresión y lo que sigue
+
+Los gates de la fase están en `docs/gate-inventory.md` y en la lista de la línea base (`sotkernel/tools/baseline-gates.txt`): `sothostd-auth-gate` (sin VM; con `--mutants` los 35, ~25 min), `mgmt-exposure-gate`, `mgmt-roles-gate`, `secrets-gate`. En `just`: `test-sothostd-auth`, `test-mgmt-exposure`,
+`test-mgmt-roles`, `test-secrets`. `mgmt-invisibility-gate` pasa a la fase serial del barrido.
+
+**Lo que falta para cerrar la Fase 7** (no lo puedo hacer yo): **(1)** el pentest de una persona ajena al código (paquete en `docs/pentest/`); **(2)** probar un Chrome con un certificado instalado de verdad y un túnel SSH/VPN reales; **(3)** decidir qué hacer con el loopback del host:
+`[net] restrict = true` donde no se necesite el egreso real, o una regla de firewall por usuario del proceso de QEMU donde sí.
+
+Lo que sigue (propuesta, sin decidir): una segunda vía de gestión por socket Unix para el freno de emergencia; leer solo la cola de la auditoría; mover `ca.key` fuera del host; y la **Fase 8** (flota del lab), que **no arranco sin que lo pidas**.

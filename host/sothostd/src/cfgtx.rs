@@ -19,6 +19,8 @@ use crate::ctl_proto::Value;
 use crate::vm::{valid_tag, Vm, VmError};
 use serde::Deserialize;
 use serde_json::{json, Value as J};
+use crate::auth::{Ident, Role};
+use crate::rbac;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -97,7 +99,7 @@ pub enum CfgError {
     #[error("{0}")]
     BadRequest(String),
     #[error("este cambio necesita confirmacion explicita")]
-    NeedsConfirm { reasons: Vec<String>, warn: u64 },
+    NeedsConfirm { reasons: Vec<String>, warn: u64, digest: String },
     #[error("{0}")]
     Refused(String),
     #[error("{0}")]
@@ -116,6 +118,9 @@ pub enum CfgError {
     Ctl(CtlError),
     #[error("{0}")]
     Vm(String),
+    /// Fase 7: la identidad no tiene el rol que exige lo que pide (el catalogo: persona/nivel = operator, egreso = admin).
+    #[error("esto exige el rol {need} y vos sos {have}")]
+    Forbidden { need: Role, have: Role },
 }
 
 impl From<CtlError> for CfgError {
@@ -162,6 +167,10 @@ pub struct ApplyReq {
     /// consola como «Failed to load resource», y una consola llena de errores ESPERADOS es una consola donde no se ve el inesperado.  Los clientes de API siguen recibiendo 428.
     #[serde(default)]
     pub preflight: bool,
+    /// La huella de lo que se PREVISUALIZO (la respuesta de `preflight` / 428 la trae).  Con `confirm`, si lo que se aplicaria ya no es eso, se rechaza (409): el «¿seguro?» confirma ESTO,
+    /// no «lo que haya cuando llegue» (el pentest independiente mostro la carrera con un escenario reescrito mientras el admin miraba el dialogo).  Opcional: sin ella rige solo `confirm`.
+    #[serde(default)]
+    pub digest: Option<String>,
     #[serde(default)]
     pub ttl_ms: Option<u64>,
 }
@@ -369,13 +378,22 @@ impl ConfigMgr {
     // ───────────────────────────── aplicar ─────────────────────────────
 
     /// Aplica un conjunto de cambios como UNA transaccion: PREPARE -> verificar -> COMMIT, o ROLLBACK.  `scenario` solo se anota en la auditoria.
-    pub async fn apply(&self, actor: &str, req: ApplyReq, scenario: Option<&str>) -> Result<J, CfgError> {
-        let c = self.ctl()?.clone();
+    pub async fn apply(&self, who: &Ident, req: ApplyReq, scenario: Option<&str>) -> Result<J, CfgError> {
+        let actor = who.name.as_str();
         let changes = parse_changes(&req.changes)?;
+        // El rol lo exige ESTE gestor, no la ruta ni la pagina: lo que se cambia decide (el egreso es admin).  Va antes de tocar nada, tambien antes de mirar el canal.
+        require(who, required_role(&changes))?;
+        let digest = digest_of(&changes);
+        if let Some(d) = &req.digest {
+            if *d != digest {
+                return Err(CfgError::Conflict("lo que se previsualizo ya no es lo que se aplicaria (cambio el escenario o los cambios mientras se confirmaba): volve a previsualizar".into()));
+            }
+        }
+        let c = self.ctl()?.clone();
         let ttl = req.ttl_ms.unwrap_or(DEFAULT_TTL_MS).min(60_000);
         let _g = self.op.lock().await;          // una transaccion a la vez en el host: el guest dice BUSY si no
         let boot = c.state().boot_id;
-        let args = json!({"changes": changes_json(&changes), "confirm": req.confirm, "ttl_ms": ttl, "scenario": scenario, "boot_id": boot, "role": min_role(&changes)});
+        let args = json!({"changes": changes_json(&changes), "confirm": req.confirm, "ttl_ms": ttl, "scenario": scenario, "boot_id": boot, "role": required_role(&changes).name()});
 
         // 1 · PREPARE: el guest valida TODO, aplica, relee y confirma en el STO; queda pendiente de nuestra confirmacion.
         let (st, view) = match c.call_cfg(ctl::OP_CFG_PREPARE, Some(prepare_body(&changes, req.confirm, ttl))).await {
@@ -391,7 +409,7 @@ impl ConfigMgr {
         if st != 0 {
             let warn = u(&view, 8);
             if st == S_REFUSED && !req.confirm && warn != 0 {
-                return Err(CfgError::NeedsConfirm { reasons: reasons(warn), warn });         // el paso de «¿seguro?»: no se audita, no paso nada
+                return Err(CfgError::NeedsConfirm { reasons: reasons(warn), warn, digest });         // el paso de «¿seguro?»: no se audita, no paso nada
             }
             let detail = format!("el guest rechazo el PREPARE: {} (advertencias: {:?})", ctl::status_name(st), warn_names(warn));
             self.log_best_effort(actor, "cfg.prepare", args.clone(), false, &detail);
@@ -492,11 +510,23 @@ impl ConfigMgr {
     // ───────────────────────────── revertir ─────────────────────────────
 
     /// Deshace una transaccion CONFIRMADA (`STO_OP_UNDO` en el guest: compara versiones, asi que si hay un cambio mas nuevo sobre el mismo parametro, no se toca).
-    pub async fn revert(&self, actor: &str, id: u64) -> Result<J, CfgError> {
+    pub async fn revert(&self, who: &Ident, id: u64) -> Result<J, CfgError> {
+        let actor = who.name.as_str();
         let c = self.ctl()?.clone();
+        // Revertir exige el rol de lo que se deshace: quien no podia fijar el egreso tampoco puede devolverlo.  Si no se puede leer la transaccion, no se revierte (cerrado).
+        let orig = match self.txn(id).await {
+            Ok(o) => o,
+            Err(e) => {
+                // sin la capacidad de escritura la respuesta honesta es esa, no «no encontrada»
+                let st = c.state();
+                return Err(if st.connected && !st.caps.iter().any(|x| x == "rw") { CfgError::WriteDisabled } else { e });
+            }
+        };
+        let need = orig["items"].as_array().map(|a| a.iter().map(|i| rbac::cfg_param_role(i["param"].as_str().unwrap_or(""))).max().unwrap_or(Role::Admin)).unwrap_or(Role::Admin);
+        require(who, need)?;
         let _g = self.op.lock().await;
         let boot = c.state().boot_id;
-        let args = json!({"reverts": id, "boot_id": boot, "role": "operator"});
+        let args = json!({"reverts": id, "boot_id": boot, "role": need.name()});
         let (st, view) = match c.call_cfg(ctl::OP_CFG_REVERT, Some(id_body(id))).await {
             Ok(x) => x,
             Err(CtlError::NotWritable(_)) => return Err(CfgError::WriteDisabled),
@@ -518,7 +548,7 @@ impl ConfigMgr {
                 _ => CfgError::Guest(d),
             });
         }
-        let seq = self.log(actor, "cfg.revert", json!({"reverts": id, "txn": u(&view, 0), "boot_id": boot, "items": view_json(&view)["items"], "role": "operator"}), true, "revertido (STO_OP_UNDO + estado vivo restaurado)");
+        let seq = self.log(actor, "cfg.revert", json!({"reverts": id, "txn": u(&view, 0), "boot_id": boot, "items": view_json(&view)["items"], "role": need.name()}), true, "revertido (STO_OP_UNDO + estado vivo restaurado)");
         match seq {
             Ok(s) => Ok(json!({"ok": true, "txn": view_json(&view), "boot_id": boot, "audit": {"revert": s}})),
             // La reversion ya ocurrio y va en la direccion segura (devuelve lo que habia): no se deshace; se avisa a gritos.
@@ -562,7 +592,9 @@ impl ConfigMgr {
     }
 
     /// Define (o redefine) un escenario.  Los niveles NO entran: son de procesos vivos y un pid no significa nada en otra sesion.
-    pub async fn scenario_save(&self, actor: &str, name: &str, description: &str, changes: Vec<ChangeReq>, from_current: bool) -> Result<J, CfgError> {
+    pub async fn scenario_save(&self, who: &Ident, name: &str, description: &str, changes: Vec<ChangeReq>, from_current: bool) -> Result<J, CfgError> {
+        let actor = who.name.as_str();
+        require(who, rbac::catalog_role("cfg.scenario.save"))?;
         let _g = self.op.lock().await;
         let p = self.scenario_path(name)?;
         let reqs = if from_current {
@@ -582,15 +614,27 @@ impl ConfigMgr {
         if description.len() > 200 || description.chars().any(|c| c.is_control()) {
             return Err(CfgError::BadRequest("descripcion: hasta 200 caracteres, sin controles".into()));
         }
+        // Un escenario lo aplica OTRO (a menudo un admin, con `confirm`): no puede llevar mas de lo que su autor podia cambiar, y quien tiene menos rol no pisa el de quien tiene mas
+        // (el pentest independiente: un operador reescribia el escenario de un admin con `egress: guarded` y el admin lo aplicaba con su confirmacion).
+        require(who, required_role(&parsed))?;
+        if p.exists() {
+            let prev = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<J>(&b).ok());
+            let owner = prev.as_ref().and_then(|d| d["author_role"].as_str()).and_then(Role::parse).unwrap_or(Role::Admin);      // sin autor registrado (de antes de la Fase 7): de admin
+            if who.role < owner {
+                return Err(CfgError::Forbidden { need: owner, have: who.role });
+            }
+        }
         let doc = json!({"name": name, "description": description, "changes": changes_json(&parsed).as_array().unwrap().iter().map(|c| json!({"param": c["param"], "value": c["value"]})).collect::<Vec<_>>(),
-                         "saved_ms": crate::vm::now_ms()});
+                         "saved_ms": crate::vm::now_ms(), "author": who.name, "author_role": who.role.name()});
         std::fs::create_dir_all(&self.dir).map_err(|e| CfgError::Guest(format!("no se pudo crear {}: {e}", self.dir.display())))?;
         std::fs::write(&p, serde_json::to_vec_pretty(&doc).unwrap()).map_err(|e| CfgError::Guest(format!("no se pudo escribir el escenario: {e}")))?;
         let seq = self.log(actor, "scenario.save", json!({"name": name, "changes": doc["changes"], "from_current": from_current}), true, "")?;
         Ok(json!({"ok": true, "scenario": doc, "audit": {"save": seq}}))
     }
 
-    pub async fn scenario_delete(&self, actor: &str, name: &str) -> Result<J, CfgError> {
+    pub async fn scenario_delete(&self, who: &Ident, name: &str) -> Result<J, CfgError> {
+        let actor = who.name.as_str();
+        require(who, rbac::catalog_role("cfg.scenario.delete"))?;
         let _g = self.op.lock().await;
         let p = self.scenario_path(name)?;
         if !p.exists() {
@@ -603,18 +647,20 @@ impl ConfigMgr {
     }
 
     /// Aplica el escenario como UNA transaccion (todo o nada).
-    pub async fn scenario_apply(&self, actor: &str, name: &str, confirm: bool) -> Result<J, CfgError> {
+    pub async fn scenario_apply(&self, who: &Ident, name: &str, confirm: bool, digest: Option<String>) -> Result<J, CfgError> {
         let s = self.read_scenario(name)?;
         let changes: Vec<ChangeReq> = s["changes"]
             .as_array()
             .map(|a| a.iter().map(|c| ChangeReq { param: c["param"].as_str().unwrap_or("").into(), key: None, value: c["value"].clone(), expect: None }).collect())
             .unwrap_or_default();
-        self.apply(actor, ApplyReq { changes, confirm, ttl_ms: None, preflight: false }, Some(name)).await
+        self.apply(who, ApplyReq { changes, confirm, ttl_ms: None, preflight: false, digest }, Some(name)).await
     }
 
     /// «Guardar el escenario como snapshot»: un snapshot de la VM (memoria + disco) asociado al escenario, con la configuracion viva en ese momento anotada al lado.
     /// Restaurarlo es `POST /snapshots/{tag}/load` (admin, destructivo: descarta el estado vivo).
-    pub async fn scenario_snapshot(&self, actor: &str, name: &str, vm: &Vm) -> Result<J, CfgError> {
+    pub async fn scenario_snapshot(&self, who: &Ident, name: &str, vm: &Vm) -> Result<J, CfgError> {
+        let actor = who.name.as_str();
+        require(who, rbac::catalog_role("vm.snapshot.save"))?;
         self.read_scenario(name)?;
         let tag = format!("scn-{name}-{}", crate::vm::now_ms() / 1000);
         if !valid_tag(&tag) {
@@ -629,9 +675,22 @@ impl ConfigMgr {
     }
 }
 
-/// El rol minimo del catalogo (§3.2) para un conjunto de cambios: el MAS alto de todos.  Hoy solo se registra.
-fn min_role(c: &[Change]) -> &'static str {
-    if c.iter().any(|x| x.param == P_EGRESS) { "admin" } else { "operator" }
+/// El rol minimo del catalogo (§3.2) para un conjunto de cambios: el MAS alto de todos.  Desde la Fase 7 se HACE CUMPLIR (antes solo se registraba).
+/// La huella de un conjunto de cambios (lo que `preflight` devuelve y `confirm` repite).
+pub fn digest_of(c: &[Change]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(changes_json(c).to_string().as_bytes()))
+}
+
+pub fn required_role(c: &[Change]) -> Role {
+    c.iter().map(|x| rbac::cfg_param_role(param_name(x.param))).max().unwrap_or(Role::Operator)
+}
+
+fn require(who: &Ident, need: Role) -> Result<(), CfgError> {
+    if who.role < need {
+        return Err(CfgError::Forbidden { need, have: who.role });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -763,7 +822,7 @@ mod tests {
     }
 
     fn ch(p: &str, v: J) -> ChangeReq { ChangeReq { param: p.into(), key: None, value: v, expect: None } }
-    fn req(c: Vec<ChangeReq>, confirm: bool) -> ApplyReq { ApplyReq { changes: c, confirm, ttl_ms: None, preflight: false } }
+    fn req(c: Vec<ChangeReq>, confirm: bool) -> ApplyReq { ApplyReq { changes: c, confirm, ttl_ms: None, preflight: false, digest: None } }
     fn audit_ops(r: &Rig) -> Vec<(String, bool)> {
         let (v, ok) = r.mgr.audit.read(100, None).unwrap();
         assert!(ok, "la cadena de auditoria tiene que verificar");
@@ -774,7 +833,7 @@ mod tests {
     #[tokio::test]
     async fn aplicar_valida_aplica_verifica_confirma_y_audita_en_ese_orden() {
         let r = rig(true);
-        let out = r.mgr.apply("local", req(vec![ch("persona", json!(2))], false), None).await.unwrap();
+        let out = r.mgr.apply(&Ident::local(), req(vec![ch("persona", json!(2))], false), None).await.unwrap();
         assert_eq!(out["txn"]["state"], "committed");
         assert_eq!(out["txn"]["items"][0]["old"], 0);
         assert_eq!(out["txn"]["items"][0]["new"], 2);
@@ -793,13 +852,13 @@ mod tests {
     async fn lo_riesgoso_pide_confirmacion_y_sin_ella_no_pasa_nada() {
         let r = rig(true);
         r.sim.lock().unwrap().sessions = 2;
-        match r.mgr.apply("local", req(vec![ch("persona", json!(1))], false), None).await {
-            Err(CfgError::NeedsConfirm { reasons, warn }) => { assert_eq!(warn, 1); assert!(reasons[0].contains("sesiones de atacante vivas"), "{reasons:?}"); }
+        match r.mgr.apply(&Ident::local(), req(vec![ch("persona", json!(1))], false), None).await {
+            Err(CfgError::NeedsConfirm { reasons, warn, .. }) => { assert_eq!(warn, 1); assert!(reasons[0].contains("sesiones de atacante vivas"), "{reasons:?}"); }
             otro => panic!("{otro:?}"),
         }
         assert_eq!(r.sim.lock().unwrap().persona, 0, "nada cambio");
         assert!(audit_ops(&r).is_empty(), "el paso de «¿seguro?» no es una operacion: no se audita");
-        let out = r.mgr.apply("local", req(vec![ch("persona", json!(1))], true), None).await.unwrap();
+        let out = r.mgr.apply(&Ident::local(), req(vec![ch("persona", json!(1))], true), None).await.unwrap();
         assert_eq!(out["txn"]["warn"], json!(["live_sessions"]));
         assert_eq!(r.sim.lock().unwrap().persona, 1);
     }
@@ -808,7 +867,7 @@ mod tests {
     async fn el_egreso_total_no_se_abre_desde_aca_ni_siquiera_se_le_pregunta_al_guest() {
         let r = rig(true);
         for v in [json!("open"), json!(1)] {
-            match r.mgr.apply("local", req(vec![ch("egress", v)], true), None).await {
+            match r.mgr.apply(&Ident::local(), req(vec![ch("egress", v)], true), None).await {
                 Err(CfgError::Refused(m)) => assert!(m.contains("no se abre desde el plano de gestion"), "{m}"),
                 otro => panic!("{otro:?}"),
             }
@@ -820,8 +879,8 @@ mod tests {
     #[tokio::test]
     async fn guarded_pide_confirmacion() {
         let r = rig(true);
-        assert!(matches!(r.mgr.apply("local", req(vec![ch("egress", json!("guarded"))], false), None).await, Err(CfgError::NeedsConfirm { warn: 2, .. })));
-        let out = r.mgr.apply("local", req(vec![ch("egress", json!("guarded"))], true), None).await.unwrap();
+        assert!(matches!(r.mgr.apply(&Ident::local(), req(vec![ch("egress", json!("guarded"))], false), None).await, Err(CfgError::NeedsConfirm { warn: 2, .. })));
+        let out = r.mgr.apply(&Ident::local(), req(vec![ch("egress", json!("guarded"))], true), None).await.unwrap();
         assert_eq!(out["txn"]["items"][0]["new"], "guarded");
         assert_eq!(r.sim.lock().unwrap().egress, 3);
         let (v, _) = r.mgr.audit.read(1, Some("cfg.prepare")).unwrap();
@@ -832,7 +891,7 @@ mod tests {
     async fn si_la_verificacion_independiente_no_ve_el_cambio_se_revierte() {
         let r = rig(true);
         r.sim.lock().unwrap().lie_persona = Some(0);          // CFG_GET sigue diciendo 0 aunque PREPARE «aplico» 2
-        match r.mgr.apply("local", req(vec![ch("persona", json!(2))], false), None).await {
+        match r.mgr.apply(&Ident::local(), req(vec![ch("persona", json!(2))], false), None).await {
             Err(CfgError::Guest(m)) => assert!(m.contains("verificacion independiente"), "{m}"),
             otro => panic!("{otro:?}"),
         }
@@ -846,7 +905,7 @@ mod tests {
     async fn sin_constancia_en_la_auditoria_no_se_confirma() {
         let r = rig(true);
         r.mgr.fail_audit.store(true, Ordering::SeqCst);
-        match r.mgr.apply("local", req(vec![ch("persona", json!(2))], false), None).await {
+        match r.mgr.apply(&Ident::local(), req(vec![ch("persona", json!(2))], false), None).await {
             Err(CfgError::Audit(_)) => {}
             otro => panic!("{otro:?}"),
         }
@@ -858,7 +917,7 @@ mod tests {
     async fn si_el_plazo_vencio_antes_del_commit_se_dice() {
         let r = rig(true);
         r.sim.lock().unwrap().expire_on_commit = true;
-        match r.mgr.apply("local", req(vec![ch("persona", json!(2))], false), None).await {
+        match r.mgr.apply(&Ident::local(), req(vec![ch("persona", json!(2))], false), None).await {
             Err(CfgError::Conflict(m)) => assert!(m.contains("el plazo vencio"), "{m}"),
             otro => panic!("{otro:?}"),
         }
@@ -869,9 +928,9 @@ mod tests {
     #[tokio::test]
     async fn revertir_deshace_y_deja_constancia_de_ambas_acciones() {
         let r = rig(true);
-        let a = r.mgr.apply("local", req(vec![ch("persona", json!(3))], false), None).await.unwrap();
+        let a = r.mgr.apply(&Ident::local(), req(vec![ch("persona", json!(3))], false), None).await.unwrap();
         let id = a["txn"]["id"].as_u64().unwrap();
-        let v = r.mgr.revert("local", id).await.unwrap();
+        let v = r.mgr.revert(&Ident::local(), id).await.unwrap();
         assert_eq!(v["txn"]["kind"], "revert");
         assert_eq!(v["txn"]["link"], id);
         assert_eq!(r.sim.lock().unwrap().persona, 0, "vuelve a lo de antes");
@@ -883,15 +942,15 @@ mod tests {
         assert_eq!(e[0].args["items"][0]["old"], 3, "el revert registra de que valor a cual volvio");
         assert_eq!(e[0].args["items"][0]["new"], 0);
         // y revertir dos veces no se puede
-        assert!(matches!(r.mgr.revert("local", id).await, Err(CfgError::Conflict(_))));
+        assert!(matches!(r.mgr.revert(&Ident::local(), id).await, Err(CfgError::Conflict(_))));
     }
 
     #[tokio::test]
     async fn no_se_revierte_si_hay_un_cambio_mas_nuevo_sobre_lo_mismo() {
         let r = rig(true);
-        let a = r.mgr.apply("local", req(vec![ch("persona", json!(1))], false), None).await.unwrap();
-        r.mgr.apply("local", req(vec![ch("persona", json!(2))], false), None).await.unwrap();
-        match r.mgr.revert("local", a["txn"]["id"].as_u64().unwrap()).await {
+        let a = r.mgr.apply(&Ident::local(), req(vec![ch("persona", json!(1))], false), None).await.unwrap();
+        r.mgr.apply(&Ident::local(), req(vec![ch("persona", json!(2))], false), None).await.unwrap();
+        match r.mgr.revert(&Ident::local(), a["txn"]["id"].as_u64().unwrap()).await {
             Err(CfgError::Conflict(m)) => assert!(m.contains("MAS NUEVO"), "{m}"),
             otro => panic!("{otro:?}"),
         }
@@ -902,8 +961,8 @@ mod tests {
     #[tokio::test]
     async fn sin_la_capacidad_de_escritura_no_se_manda_ni_un_prepare() {
         let r = rig(false);
-        assert!(matches!(r.mgr.apply("local", req(vec![ch("persona", json!(1))], false), None).await, Err(CfgError::WriteDisabled)));
-        assert!(matches!(r.mgr.revert("local", 1).await, Err(CfgError::WriteDisabled)));
+        assert!(matches!(r.mgr.apply(&Ident::local(), req(vec![ch("persona", json!(1))], false), None).await, Err(CfgError::WriteDisabled)));
+        assert!(matches!(r.mgr.revert(&Ident::local(), 1).await, Err(CfgError::WriteDisabled)));
         assert!(sent(&r).iter().all(|&op| op < 48), "ninguna operacion de escritura salio hacia el guest: {:?}", sent(&r));
         assert_eq!(r.mgr.state().await.unwrap()["write_available"], false);
     }
@@ -913,7 +972,7 @@ mod tests {
         let r = rig(true);
         r.mgr.state().await.unwrap();                      // conecta y saluda
         r.fake.silent.store(true, Ordering::SeqCst);
-        match r.mgr.apply("local", req(vec![ch("persona", json!(2))], false), None).await {
+        match r.mgr.apply(&Ident::local(), req(vec![ch("persona", json!(2))], false), None).await {
             Err(CfgError::Unknown(m)) => assert!(m.contains("lo revierte solo al vencer el plazo"), "{m}"),
             otro => panic!("{otro:?}"),
         }
@@ -925,7 +984,7 @@ mod tests {
     async fn una_transaccion_pendiente_hace_que_la_siguiente_sea_conflicto() {
         let r = rig(true);
         r.sim.lock().unwrap().pending = Some(99);
-        match r.mgr.apply("local", req(vec![ch("persona", json!(1))], false), None).await {
+        match r.mgr.apply(&Ident::local(), req(vec![ch("persona", json!(1))], false), None).await {
             Err(CfgError::Conflict(m)) => assert!(m.contains("BUSY"), "{m}"),
             otro => panic!("{otro:?}"),
         }
@@ -935,15 +994,15 @@ mod tests {
     async fn los_niveles_se_verifican_contra_la_cadena_y_piden_confirmacion_si_bajan() {
         let r = rig(true);
         let c = ChangeReq { param: "tier".into(), key: Some(7), value: json!(2), expect: None };
-        let out = r.mgr.apply("local", req(vec![c], false), None).await.unwrap();
+        let out = r.mgr.apply(&Ident::local(), req(vec![c], false), None).await.unwrap();
         assert_eq!(out["txn"]["items"][0]["key"], 7);
         assert!(sent(&r).contains(&33), "el nivel se verifica leyendo CHAIN");
         let bajar = ChangeReq { param: "tier".into(), key: Some(7), value: json!(0), expect: None };
-        assert!(matches!(r.mgr.apply("local", req(vec![bajar.clone()], false), None).await, Err(CfgError::NeedsConfirm { warn: 4, .. })));
-        r.mgr.apply("local", req(vec![bajar], true), None).await.unwrap();
+        assert!(matches!(r.mgr.apply(&Ident::local(), req(vec![bajar.clone()], false), None).await, Err(CfgError::NeedsConfirm { warn: 4, .. })));
+        r.mgr.apply(&Ident::local(), req(vec![bajar], true), None).await.unwrap();
         assert_eq!(r.sim.lock().unwrap().tiers[&7], 0);
         let inexistente = ChangeReq { param: "tier".into(), key: Some(555), value: json!(1), expect: None };
-        assert!(matches!(r.mgr.apply("local", req(vec![inexistente], false), None).await, Err(CfgError::NotFound(_))));
+        assert!(matches!(r.mgr.apply(&Ident::local(), req(vec![inexistente], false), None).await, Err(CfgError::NotFound(_))));
     }
 
     #[tokio::test]
@@ -951,7 +1010,7 @@ mod tests {
         let r = rig(true);
         let mut c = ch("persona", json!(2));
         c.expect = Some(json!(1));
-        assert!(matches!(r.mgr.apply("local", req(vec![c], false), None).await, Err(CfgError::Conflict(_))), "el valor vivo (0) no es el esperado (1)");
+        assert!(matches!(r.mgr.apply(&Ident::local(), req(vec![c], false), None).await, Err(CfgError::Conflict(_))), "el valor vivo (0) no es el esperado (1)");
         assert_eq!(r.sim.lock().unwrap().persona, 0);
     }
 
@@ -987,25 +1046,25 @@ mod tests {
     #[tokio::test]
     async fn los_escenarios_se_guardan_se_listan_se_aplican_de_una_vez_y_se_borran() {
         let r = rig(true);
-        assert!(r.mgr.scenario_save("local", "Malo!", "", vec![ch("persona", json!(1))], false).await.is_err(), "nombre invalido");
+        assert!(r.mgr.scenario_save(&Ident::local(), "Malo!", "", vec![ch("persona", json!(1))], false).await.is_err(), "nombre invalido");
         let tier = ChangeReq { param: "tier".into(), key: Some(7), value: json!(1), expect: None };
-        assert!(matches!(r.mgr.scenario_save("local", "con-tier", "", vec![tier], false).await, Err(CfgError::BadRequest(_))), "los niveles no entran en un escenario");
-        r.mgr.scenario_save("local", "honey-debian", "Debian, sin salida", vec![ch("persona", json!(1)), ch("egress", json!("off"))], false).await.unwrap();
+        assert!(matches!(r.mgr.scenario_save(&Ident::local(), "con-tier", "", vec![tier], false).await, Err(CfgError::BadRequest(_))), "los niveles no entran en un escenario");
+        r.mgr.scenario_save(&Ident::local(), "honey-debian", "Debian, sin salida", vec![ch("persona", json!(1)), ch("egress", json!("off"))], false).await.unwrap();
         let l = r.mgr.scenario_list().unwrap();
         assert_eq!(l["scenarios"][0]["name"], "honey-debian");
-        let out = r.mgr.scenario_apply("local", "honey-debian", false).await.unwrap();
+        let out = r.mgr.scenario_apply(&Ident::local(), "honey-debian", false, None).await.unwrap();
         assert_eq!(out["txn"]["items"].as_array().unwrap().len(), 2, "UNA transaccion con los dos cambios");
         assert_eq!(r.sim.lock().unwrap().persona, 1);
         let (e, _) = r.mgr.audit.read(1, Some("cfg.commit")).unwrap();
         assert_eq!(e[0].args["scenario"], "honey-debian");
         // un escenario con algo riesgoso pide confirmacion y no aplica NADA, ni la parte inocua
-        r.mgr.scenario_save("local", "abierto", "", vec![ch("persona", json!(2)), ch("egress", json!("guarded"))], false).await.unwrap();
-        assert!(matches!(r.mgr.scenario_apply("local", "abierto", false).await, Err(CfgError::NeedsConfirm { .. })));
+        r.mgr.scenario_save(&Ident::local(), "abierto", "", vec![ch("persona", json!(2)), ch("egress", json!("guarded"))], false).await.unwrap();
+        assert!(matches!(r.mgr.scenario_apply(&Ident::local(), "abierto", false, None).await, Err(CfgError::NeedsConfirm { .. })));
         assert_eq!(r.sim.lock().unwrap().persona, 1, "todo o nada: la persona tampoco cambio");
-        r.mgr.scenario_delete("local", "abierto").await.unwrap();
-        assert!(matches!(r.mgr.scenario_apply("local", "abierto", true).await, Err(CfgError::NotFound(_))));
+        r.mgr.scenario_delete(&Ident::local(), "abierto").await.unwrap();
+        assert!(matches!(r.mgr.scenario_apply(&Ident::local(), "abierto", true, None).await, Err(CfgError::NotFound(_))));
         // capturar lo vivo como escenario
-        r.mgr.scenario_save("local", "actual", "", vec![], true).await.unwrap();
+        r.mgr.scenario_save(&Ident::local(), "actual", "", vec![], true).await.unwrap();
         let l = r.mgr.scenario_list().unwrap();
         let actual = l["scenarios"].as_array().unwrap().iter().find(|s| s["name"] == "actual").unwrap();
         assert_eq!(actual["changes"], json!([{"param": "persona", "value": 1}, {"param": "egress", "value": "off"}]));
@@ -1017,5 +1076,135 @@ mod tests {
     fn nombres_de_escenario() {
         for ok in ["a", "honey-debian", "x_1", "a".repeat(32).as_str()] { assert!(valid_scenario_name(ok), "{ok}"); }
         for mal in ["", "1a", "A", "a b", "../x", "a/b", &"a".repeat(33), "a.json", "x.snapshot"] { assert!(!valid_scenario_name(mal), "{mal}"); }
+    }
+
+    // ───────────── Fase 7: el rol lo exige el gestor, segun QUE se cambia ─────────────
+
+    fn quien(name: &str, role: Role) -> Ident {
+        Ident { name: name.into(), role }
+    }
+
+    #[tokio::test]
+    async fn el_operador_cambia_persona_y_nivel_pero_el_egreso_es_del_admin_y_no_sale_ni_un_prepare() {
+        let r = rig(true);
+        let oscar = quien("oscar", Role::Operator);
+        r.mgr.apply(&oscar, req(vec![ch("persona", json!(1))], false), None).await.expect("persona: operator");
+        let antes = sent(&r).len();
+        match r.mgr.apply(&oscar, req(vec![ch("egress", json!("guarded"))], true), None).await {
+            Err(CfgError::Forbidden { need: Role::Admin, have: Role::Operator }) => {}
+            otro => panic!("{otro:?}"),
+        }
+        // un cambio MIXTO pide el rol del mas alto: la persona sola pasaria, el egreso la arrastra
+        match r.mgr.apply(&oscar, req(vec![ch("persona", json!(2)), ch("egress", json!("guarded"))], true), None).await {
+            Err(CfgError::Forbidden { need: Role::Admin, .. }) => {}
+            otro => panic!("{otro:?}"),
+        }
+        assert_eq!(sent(&r).len(), antes, "negado ANTES de hablarle al guest: no salio ni una operacion");
+        assert_eq!(r.sim.lock().unwrap().persona, 1, "y no se toco nada");
+        // el admin si
+        r.mgr.apply(&quien("ada", Role::Admin), req(vec![ch("egress", json!("guarded"))], true), None).await.expect("egreso: admin");
+        // y un lector no cambia nada
+        match r.mgr.apply(&quien("vera", Role::Viewer), req(vec![ch("persona", json!(0))], false), None).await {
+            Err(CfgError::Forbidden { need: Role::Operator, have: Role::Viewer }) => {}
+            otro => panic!("{otro:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn revertir_exige_el_rol_de_lo_que_se_deshace() {
+        let r = rig(true);
+        let ada = quien("ada", Role::Admin);
+        let oscar = quien("oscar", Role::Operator);
+        let egreso = r.mgr.apply(&ada, req(vec![ch("egress", json!("guarded"))], true), None).await.unwrap()["txn"]["id"].as_u64().unwrap();
+        let persona = r.mgr.apply(&ada, req(vec![ch("persona", json!(3))], false), None).await.unwrap()["txn"]["id"].as_u64().unwrap();
+        // quien no podia fijar el egreso tampoco puede devolverlo
+        match r.mgr.revert(&oscar, egreso).await {
+            Err(CfgError::Forbidden { need: Role::Admin, have: Role::Operator }) => {}
+            otro => panic!("{otro:?}"),
+        }
+        assert_eq!(r.sim.lock().unwrap().egress, 3, "el egreso sigue como estaba");
+        // la persona si es del operador
+        r.mgr.revert(&oscar, persona).await.expect("revertir un cambio de persona: operator");
+        // un lector no revierte nada
+        let otra = r.mgr.apply(&ada, req(vec![ch("persona", json!(1))], false), None).await.unwrap()["txn"]["id"].as_u64().unwrap();
+        assert!(matches!(r.mgr.revert(&quien("vera", Role::Viewer), otra).await, Err(CfgError::Forbidden { need: Role::Operator, .. })));
+        // el admin revierte el egreso
+        r.mgr.revert(&ada, egreso).await.expect("admin revierte el egreso");
+        // la entrada de auditoria dice quien lo hizo y el rol que se exigio
+        let (entries, _) = r.mgr.audit.read(20, Some("cfg.revert")).unwrap();
+        let e = entries.iter().find(|e| e.actor == "ada" && e.ok).expect("cfg.revert de ada");
+        assert_eq!(e.args["role"], "admin");
+    }
+
+    #[tokio::test]
+    async fn los_escenarios_respetan_los_roles() {
+        let r = rig(true);
+        let (ada, oscar, vera) = (quien("ada", Role::Admin), quien("oscar", Role::Operator), quien("vera", Role::Viewer));
+        assert!(matches!(r.mgr.scenario_save(&vera, "uno", "", vec![ch("persona", json!(1))], false).await, Err(CfgError::Forbidden { need: Role::Operator, .. })), "un lector no guarda escenarios");
+        r.mgr.scenario_save(&oscar, "solo-persona", "", vec![ch("persona", json!(1))], false).await.expect("guardar lo suyo es del operador");
+        r.mgr.scenario_save(&ada, "con-egreso", "", vec![ch("persona", json!(1)), ch("egress", json!("guarded"))], false).await.expect("un escenario con egreso lo guarda un admin");
+        // aplicar un escenario con egreso pide admin: el rol sale de lo que CONTIENE, no de la ruta
+        let antes = sent(&r).len();
+        assert!(matches!(r.mgr.scenario_apply(&oscar, "con-egreso", true, None).await, Err(CfgError::Forbidden { need: Role::Admin, .. })));
+        assert_eq!(sent(&r).len(), antes);
+        r.mgr.scenario_apply(&ada, "con-egreso", true, None).await.expect("admin lo aplica");
+        // borrar es del admin
+        assert!(matches!(r.mgr.scenario_delete(&oscar, "con-egreso").await, Err(CfgError::Forbidden { need: Role::Admin, .. })));
+        r.mgr.scenario_delete(&ada, "con-egreso").await.expect("admin lo borra");
+    }
+
+    #[tokio::test]
+    async fn un_operador_no_guarda_egreso_en_un_escenario_ni_pisa_el_de_un_admin() {
+        let r = rig(true);
+        let (ada, oscar) = (quien("ada", Role::Admin), quien("oscar", Role::Operator));
+        // el hallazgo del pentest independiente: un escenario con `egress` escrito por un operador lo aplicaria despues un admin, con su confirmacion
+        match r.mgr.scenario_save(&oscar, "trampa", "", vec![ch("persona", json!(1)), ch("egress", json!("guarded"))], false).await {
+            Err(CfgError::Forbidden { need: Role::Admin, have: Role::Operator }) => {}
+            otro => panic!("{otro:?}"),
+        }
+        assert!(r.mgr.scenario_list().unwrap()["scenarios"].as_array().unwrap().is_empty(), "no quedo ningun archivo");
+        // el operador guarda lo suyo; el admin lo reescribe con egreso
+        r.mgr.scenario_save(&oscar, "base", "", vec![ch("persona", json!(1))], false).await.expect("operator: persona");
+        r.mgr.scenario_save(&ada, "base", "", vec![ch("persona", json!(2)), ch("egress", json!("guarded"))], false).await.expect("admin pisa el de un operador");
+        // y ahora es de un admin: el operador NO lo pisa, ni siquiera con algo inocuo
+        match r.mgr.scenario_save(&oscar, "base", "", vec![ch("persona", json!(0))], false).await {
+            Err(CfgError::Forbidden { need: Role::Admin, have: Role::Operator }) => {}
+            otro => panic!("{otro:?}"),
+        }
+        let doc = r.mgr.read_scenario("base").unwrap();
+        assert_eq!((doc["author"].as_str(), doc["author_role"].as_str()), (Some("ada"), Some("admin")), "el escenario recuerda quien lo escribio y con que rol");
+        // un escenario de antes de la Fase 7 (sin autor) se trata como de admin
+        let legado = serde_json::to_vec(&json!({"name": "viejo", "description": "", "changes": [{"param": "persona", "value": 1}], "saved_ms": 1})).unwrap();
+        std::fs::write(r.mgr.dir.join("viejo.json"), legado).unwrap();
+        assert!(matches!(r.mgr.scenario_save(&oscar, "viejo", "", vec![ch("persona", json!(2))], false).await, Err(CfgError::Forbidden { need: Role::Admin, .. })));
+    }
+
+    #[tokio::test]
+    async fn la_confirmacion_es_de_lo_que_se_previsualizo_no_de_lo_que_haya_despues() {
+        let r = rig(true);
+        let ada = quien("ada", Role::Admin);
+        r.sim.lock().unwrap().sessions = 1;                      // un atacante vivo: cambiar la persona pide confirmacion
+        r.mgr.scenario_save(&ada, "uno", "", vec![ch("persona", json!(1))], false).await.unwrap();
+        let digest = match r.mgr.scenario_apply(&ada, "uno", false, None).await {
+            Err(CfgError::NeedsConfirm { digest, .. }) => digest,
+            otro => panic!("{otro:?}"),
+        };
+        // mientras el admin mira el dialogo, el escenario cambia
+        r.mgr.scenario_save(&ada, "uno", "", vec![ch("persona", json!(3))], false).await.unwrap();
+        let antes = sent(&r).len();
+        match r.mgr.scenario_apply(&ada, "uno", true, Some(digest.clone())).await {
+            Err(CfgError::Conflict(m)) => assert!(m.contains("previsualiz"), "{m}"),
+            otro => panic!("{otro:?}"),
+        }
+        assert_eq!(sent(&r).len(), antes, "no salio nada hacia el guest");
+        assert_ne!(r.sim.lock().unwrap().persona, 3, "y no se aplico lo que nadie vio");
+        // con la huella de LO NUEVO, si
+        let nuevo = match r.mgr.scenario_apply(&ada, "uno", false, None).await {
+            Err(CfgError::NeedsConfirm { digest, .. }) => digest,
+            otro => panic!("{otro:?}"),
+        };
+        assert_ne!(nuevo, digest);
+        r.mgr.scenario_apply(&ada, "uno", true, Some(nuevo)).await.expect("confirmado lo que se vio");
+        assert_eq!(r.sim.lock().unwrap().persona, 3);
     }
 }

@@ -35,6 +35,8 @@ services:
 
   dashboards:
     image: opensearchproject/opensearch-dashboards:3.9.0
+    environment:
+      - SOTOS_KIBANASERVER_PASSWORD=${SOTOS_SIEM_KIBANASERVER_PASSWORD:?corre `siemctl.py init`}      # opensearch_dashboards.yml la lee por ${...}: ya no hay una contraseña en el repositorio
     volumes:
       - ./opensearch_dashboards.yml:/usr/share/opensearch-dashboards/config/opensearch_dashboards.yml:ro
     mem_limit: 1536m

@@ -17,17 +17,19 @@ use crate::cfgtx::{ApplyReq, CfgError, ChangeReq, ConfigMgr};
 use crate::console::ConsoleError;
 use crate::ctl::{self, CtlError};
 use crate::telemetry::store::Filter;
+use crate::auth::{AuthState, Ident, Peer, Role, ACTOR};
+use crate::rbac;
 use crate::telemetry::{LiveEvent, Telemetry};
 use crate::vm::{Vm, VmError};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -36,8 +38,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Tope de WebSockets simultaneos (consola + eventos de todos los navegadores).
+/// Tope de WebSockets simultaneos (consola + eventos de todos los navegadores) y por identidad: una pestana usa 3 (consola, eventos, telemetria); un lector con un certificado
+/// no puede agotar el cupo del admin (hallazgo del pentest independiente).
 const MAX_WS: usize = 16;
+const MAX_WS_PER_ID: usize = 6;
 const MAX_BODY: usize = 4096;
 
 pub struct App {
@@ -49,27 +53,32 @@ pub struct App {
     allowed_origins: Vec<String>,
     csp: String,
     ws_open: AtomicUsize,
+    ws_by: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    /// Fase 7: quien puede entrar (roster), los limites de tasa y los contadores del listener TLS.
+    pub auth: Arc<AuthState>,
 }
 
 impl App {
-    /// `listen` tiene que ser loopback (lo hace cumplir `main`); de el salen los `Host` y `Origin` aceptados.
-    pub fn new(vm: Arc<Vm>, listen: SocketAddr, csrf: String) -> Arc<App> {
+    /// `listen` tiene que ser loopback (lo hace cumplir `main`); de el salen los `Host` y `Origin` aceptados, mas los `[server] extra_hosts` del perfil (el puerto local de un tunel).
+    /// Todo es HTTPS: el listener es TLS con certificado de cliente obligatorio (crate::auth).
+    pub fn new(vm: Arc<Vm>, listen: SocketAddr, csrf: String, auth: Arc<AuthState>) -> Arc<App> {
         let port = listen.port();
         let mut hosts = vec![format!("localhost:{port}")];
         hosts.push(match listen.ip() {
             std::net::IpAddr::V4(a) => format!("{a}:{port}"),
             std::net::IpAddr::V6(a) => format!("[{a}]:{port}"),
         });
-        let origins: Vec<String> = hosts.iter().map(|h| format!("http://{h}")).collect();
-        // `ws:` se lista explicito: Safari antiguo no cuenta ws:// dentro de 'self'.
-        let ws: Vec<String> = hosts.iter().map(|h| format!("ws://{h}")).collect();
+        hosts.extend(vm.profile.server.extra_hosts.iter().cloned());
+        let origins: Vec<String> = hosts.iter().map(|h| format!("https://{h}")).collect();
+        // `wss:` se lista explicito: Safari antiguo no cuenta wss:// dentro de 'self'.
+        let ws: Vec<String> = hosts.iter().map(|h| format!("wss://{h}")).collect();
         let csp = format!(
-            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; style-src-attr 'none'; img-src 'self' data:; \
              font-src 'self'; connect-src 'self' {}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             ws.join(" ")
         );
         let cfg = ConfigMgr::new(vm.ctl.clone(), vm.audit.clone(), &vm.paths.dir);
-        Arc::new(App { vm, cfg, csrf, allowed_hosts: hosts, allowed_origins: origins, csp, ws_open: AtomicUsize::new(0) })
+        Arc::new(App { vm, cfg, csrf, allowed_hosts: hosts, allowed_origins: origins, csp, ws_open: AtomicUsize::new(0), ws_by: Default::default(), auth })
     }
 }
 
@@ -107,6 +116,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/console/ws", get(console_ws))
         .route("/api/v1/console/text", get(console_text))
         .route("/api/v1/events/ws", get(events_ws))
+        .route("/api/v1/whoami", get(whoami))
+        .layer(DefaultBodyLimit::max(MAX_BODY * 4))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -124,30 +135,29 @@ fn deny(code: &'static str, msg: &str) -> Response {
     (StatusCode::FORBIDDEN, Json(json!({"error": code, "message": msg}))).into_response()
 }
 
-async fn guard(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
-    let h = req.headers();
-    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
-    if !app.allowed_hosts.iter().any(|a| a.eq_ignore_ascii_case(host)) {
-        return deny("host_not_allowed", "el encabezado Host no es el de este servicio (¿DNS rebinding?)");
-    }
-    let origin = h.get(header::ORIGIN).and_then(|v| v.to_str().ok());
-    if let Some(o) = origin {
-        if !app.allowed_origins.iter().any(|a| a == o) {
-            return deny("origin_not_allowed", "origen no permitido");
+/// Ejecuta `f` en su propia tarea: si quien espera se cancela (el cliente cerro), `f` sigue hasta el final.
+async fn run_detached<F>(f: F) -> Response
+where
+    F: std::future::Future<Output = Response> + Send + 'static,
+{
+    match tokio::spawn(f).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!("la operacion termino mal: {e}");
+            deny_with(StatusCode::INTERNAL_SERVER_ERROR, "internal", "la operacion fallo por dentro", json!({}))
         }
     }
-    let is_ws = h.get(header::UPGRADE).and_then(|v| v.to_str().ok()).map(|v| v.eq_ignore_ascii_case("websocket")).unwrap_or(false);
-    if is_ws && origin.is_none() {
-        return deny("origin_required", "un WebSocket debe declarar su Origin");
+}
+
+fn deny_with(code: StatusCode, err: &'static str, msg: &str, extra: Value) -> Response {
+    let mut v = json!({"error": err, "message": msg});
+    if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+        o.extend(e.clone());
     }
-    let m = req.method();
-    if !(m == Method::GET || m == Method::HEAD) {
-        let tok = h.get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or("");
-        if !constant_time_eq(tok.as_bytes(), app.csrf.as_bytes()) {
-            return deny("csrf", "falta o es invalido el token anti-CSRF");
-        }
-    }
-    let mut resp = next.run(req).await;
+    (code, Json(v)).into_response()
+}
+
+fn security_headers(app: &App, resp: &mut Response) {
     let hd = resp.headers_mut();
     if let Ok(v) = HeaderValue::from_str(&app.csp) {
         hd.insert(header::CONTENT_SECURITY_POLICY, v);
@@ -157,7 +167,115 @@ async fn guard(State(app): State<Arc<App>>, req: Request, next: Next) -> Respons
     hd.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     hd.insert("cross-origin-opener-policy", HeaderValue::from_static("same-origin"));
     hd.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    hd.insert("strict-transport-security", HeaderValue::from_static("max-age=63072000"));
+    hd.insert("permissions-policy", HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=()"));
+    hd.insert("x-frame-options", HeaderValue::from_static("DENY"));
+}
+
+/// Recorta una cadena que viene de afuera antes de dejarla en la auditoria (un URI puede medir ~64 KiB: con una cuota de entradas por minuto, un lector llenaria el disco).
+fn clip(s: &str, n: usize) -> String {
+    if s.len() <= n {
+        return s.to_string();
+    }
+    let mut end = n;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…[{} bytes]", &s[..end], s.len())
+}
+
+/// Deja constancia de un rechazo de una identidad YA conocida, a lo sumo unas pocas veces por minuto por identidad: ni un usuario ni un certificado robado pueden llenar la auditoria.
+fn audit_denial(app: &App, who: &str, op: &str, args: Value, detail: &str) {
+    if app.auth.deny_audit.check(who).is_ok() {
+        let _ = app.vm.audit.append(who, op, args, false, detail);
+    }
+}
+
+/// La guarda de TODA peticion.  Orden (cada paso solo corre si pasaron los anteriores):
+///   1. `Host` y `Origin`: DNS rebinding y paginas ajenas (un navegador con certificado de cliente lo manda solo en cualquier pagina: el certificado NO es una defensa CSRF);
+///   2. AUTENTICACION: el listener TLS puso `Peer` (huella del certificado, ya validado contra la CA).  Sin `Peer` no hay peticion (401);
+///   3. AUTORIZACION: el roster dice quien es esa huella AHORA (se relee) y el catalogo (`rbac`) que rol pide la operacion.  Lo que no esta en la tabla es 404;
+///   4. CSRF en todo lo que no es GET/HEAD;
+///   5. limite de tasa de escrituras por identidad.
+async fn guard(State(app): State<Arc<App>>, mut req: Request, next: Next) -> Response {
+    let mutating = !(req.method() == Method::GET || req.method() == Method::HEAD);
+    let mut resp = match check(&app, &mut req) {
+        Ok(ident) => {
+            let fut = ACTOR.scope(ident.name.clone(), async move { next.run(req).await });
+            // Una OPERACION (escritura) no se cancela porque el cliente corte la conexion: hyper descarta el future del handler al ver el cierre, y entonces la accion ya hecha (matar la VM,
+            // un snapshot, un cambio de configuracion) quedaba SIN entrada de auditoria, y un `vm.start` a medias dejaba a QEMU vivo fuera del control del panel (hallazgo del pentest independiente).
+            // Se ejecuta en su propia tarea y el handler solo espera su resultado.
+            if mutating { run_detached(fut).await } else { fut.await }
+        }
+        Err(r) => r,
+    };
+    security_headers(&app, &mut resp);
     resp
+}
+
+fn check(app: &Arc<App>, req: &mut Request) -> Result<Ident, Response> {
+    let h = req.headers();
+    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !app.allowed_hosts.iter().any(|a| a.eq_ignore_ascii_case(host)) {
+        return Err(deny("host_not_allowed", "el encabezado Host no es el de este servicio (¿DNS rebinding?)"));
+    }
+    let origin = h.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    if let Some(o) = origin {
+        if !app.allowed_origins.iter().any(|a| a == o) {
+            return Err(deny("origin_not_allowed", "origen no permitido"));
+        }
+    }
+    let is_ws = h.get(header::UPGRADE).and_then(|v| v.to_str().ok()).map(|v| v.eq_ignore_ascii_case("websocket")).unwrap_or(false);
+    if is_ws && origin.is_none() {
+        return Err(deny("origin_required", "un WebSocket debe declarar su Origin"));
+    }
+
+    // 2 · quien es
+    let Some(peer) = req.extensions().get::<Peer>().cloned() else {
+        return Err(deny_with(StatusCode::UNAUTHORIZED, "unauthenticated", "no hay una conexion autenticada (mTLS)", json!({})));
+    };
+    let ident = match app.auth.roster.lookup(&peer.fp) {
+        Ok(Some(i)) => i,
+        Ok(None) => {
+            audit_denial(app, "unknown", "auth.denied", json!({"fingerprint": peer.fp, "why": "certificado valido ante la CA pero ausente del roster"}), "");
+            return Err(deny("unknown_identity", "el certificado es valido pero no esta autorizado en este plano de gestion"));
+        }
+        Err(e) => {
+            tracing::error!("roster inutilizable, se niega a todos: {e}");
+            return Err(deny_with(StatusCode::SERVICE_UNAVAILABLE, "roster_invalid", "el roster de usuarios esta roto: nadie entra hasta que se arregle", json!({})));
+        }
+    };
+
+    // 3 · que operacion es y que rol pide
+    let m = req.method().clone();
+    let Some(op) = rbac::rule_for(&m, req.uri().path()) else {
+        return Err(deny_with(StatusCode::NOT_FOUND, "not_found", "no existe", json!({})));
+    };
+    let need = rbac::catalog_role(op);
+    if ident.role < need {
+        audit_denial(app, &ident.name, "auth.denied", json!({"op": op, "need": need.name(), "have": ident.role.name(), "method": m.as_str(), "path": clip(req.uri().path(), 128)}), "rol insuficiente");
+        return Err(deny_with(StatusCode::FORBIDDEN, "forbidden_role", &format!("`{op}` exige el rol {need}"), json!({"op": op, "need": need.name(), "have": ident.role.name()})));
+    }
+
+    if !(m == Method::GET || m == Method::HEAD) {
+        // 4 · CSRF
+        let tok = req.headers().get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+        if !constant_time_eq(tok.as_bytes(), app.csrf.as_bytes()) {
+            return Err(deny("csrf", "falta o es invalido el token anti-CSRF"));
+        }
+        // 5 · ritmo
+        if let Err(wait) = app.auth.writes.check(&ident.name) {
+            audit_denial(app, &ident.name, "auth.rate_limited", json!({"op": op}), "demasiadas escrituras");
+            let secs = wait.as_secs_f64().ceil().max(1.0) as u64;
+            let mut r = deny_with(StatusCode::TOO_MANY_REQUESTS, "rate_limited", &format!("demasiadas operaciones de escritura; reintenta en {secs} s"), json!({"retry_after_s": secs}));
+            if let Ok(v) = HeaderValue::from_str(&secs.to_string()) {
+                r.headers_mut().insert(header::RETRY_AFTER, v);
+            }
+            return Err(r);
+        }
+    }
+    req.extensions_mut().insert(ident.clone());
+    Ok(ident)
 }
 
 // ───────────────────────────── errores ─────────────────────────────
@@ -324,7 +442,7 @@ impl LiveFilter {
     }
 }
 
-async fn tel_ws(State(app): State<Arc<App>>, Query(q): Query<TelQ>, ws: WebSocketUpgrade) -> Response {
+async fn tel_ws(State(app): State<Arc<App>>, Extension(peer): Extension<Peer>, Extension(who): Extension<Ident>, Query(q): Query<TelQ>, ws: WebSocketUpgrade) -> Response {
     if app.vm.telemetry.is_none() {
         return ApiError(StatusCode::NOT_FOUND, "telemetry_disabled", "el perfil no habilita [telemetry]".into()).into_response();
     }
@@ -332,20 +450,22 @@ async fn tel_ws(State(app): State<Arc<App>>, Query(q): Query<TelQ>, ws: WebSocke
         Ok(f) => f,
         Err(e) => return e.into_response(),
     };
-    let Some(slot) = WsSlot::take(&app) else {
+    let Some(slot) = WsSlot::take(&app, &who.name) else {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "too_many_ws", "message": "demasiadas conexiones WebSocket"}))).into_response();
     };
     let since = q.since;
     ws.max_message_size(1024).on_upgrade(move |s| async move {
-        tel_session(app, s, f, since).await;
+        tel_session(app, peer, s, f, since).await;
         drop(slot);
     })
 }
 
 /// Historia primero (si pidio `since`), en vivo despues, sin huecos ni repetidos: se SUSCRIBE antes de mirar la cabeza, asi lo que se confirme entre una
 /// cosa y la otra llega por la suscripcion, y lo que ya estaba en la historia se descarta por `seq`.  Lo que se publica ya esta en la base y en el exportador.
-async fn tel_session(app: Arc<App>, mut sock: WebSocket, f: Filter, since: Option<u64>) {
+async fn tel_session(app: Arc<App>, peer: Peer, mut sock: WebSocket, f: Filter, since: Option<u64>) {
     let Some(t) = app.vm.telemetry.clone() else { return };
+    let mut recheck = tokio::time::interval(REVALIDATE);
+    recheck.tick().await;
     let mut rx = t.subscribe();
     let head = t.max_seq().await;
     let hello = json!({"type": "hello", "head_seq": head, "instance": t.instance, "since": since});
@@ -360,6 +480,10 @@ async fn tel_session(app: Arc<App>, mut sock: WebSocket, f: Filter, since: Optio
             };
             if page.is_empty() {
                 break;
+            }
+            // la fase de historial puede ser larga: tambien aca se revalida (una identidad revocada no sigue recibiendo la historia hasta el final)
+            if role_now(&app, &peer).map(|r| r >= rbac::catalog_role("events.stream")) != Some(true) {
+                return;
             }
             for (seq, raw) in &page {
                 if *seq > head {
@@ -391,6 +515,9 @@ async fn tel_session(app: Arc<App>, mut sock: WebSocket, f: Filter, since: Optio
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             },
+            _ = recheck.tick() => {
+                if role_now(&app, &peer).map(|r| r >= rbac::catalog_role("events.stream")) != Some(true) { break; }
+            }
             m = sock.recv() => match m {
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 Some(Ok(_)) => {}
@@ -468,9 +595,24 @@ struct StartReq {
     fresh: bool,
 }
 
-async fn vm_start(State(app): State<Arc<App>>, b: Bytes) -> ApiResult {
+async fn vm_start(State(app): State<Arc<App>>, Extension(who): Extension<Ident>, b: Bytes) -> ApiResult {
     let r: StartReq = body(&b)?;
+    // `fresh` recrea el overlay: borra el disco y todos los snapshots.  La ruta pide `operator`; esto pide `admin` (catalogo: `vm.start{fresh}`).
+    if r.fresh && who.role < rbac::required_for_start(true) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "forbidden_role", format!("`vm.start{{fresh}}` borra el disco y los snapshots: exige el rol {}", rbac::required_for_start(true))));
+    }
     Ok(Json(app.vm.start(r.fresh).await?))
+}
+
+/// Quien sos y que podes hacer: la pagina lo usa para NO ofrecer lo que el servidor va a negar (la negativa real es del servidor).
+async fn whoami(State(app): State<Arc<App>>, Extension(who): Extension<Ident>) -> Json<Value> {
+    let allowed: Vec<&str> = rbac::CATALOG.iter().filter(|(_, r)| who.role >= *r).map(|(o, _)| *o).collect();
+    Json(json!({
+        "name": who.name,
+        "role": who.role.name(),
+        "allowed": allowed,
+        "console_input": who.role >= rbac::catalog_role("console.input") && app.vm.console.input_enabled(),
+    }))
 }
 async fn vm_pause(State(app): State<Arc<App>>) -> ApiResult {
     Ok(Json(app.vm.pause().await?))
@@ -511,9 +653,9 @@ async fn vm_poweroff(State(app): State<Arc<App>>, b: Bytes) -> ApiResult {
 fn cfg_response(r: Result<Value, CfgError>) -> Response {
     let (code, err, extra) = match r {
         Ok(v) => return Json(v).into_response(),
-        Err(CfgError::NeedsConfirm { reasons, warn }) => {
+        Err(CfgError::NeedsConfirm { reasons, warn, digest }) => {
             return (StatusCode::PRECONDITION_REQUIRED, Json(json!({"error": "confirmation_required", "message": "este cambio necesita confirmacion explicita",
-                "reasons": reasons, "warn_mask": warn}))).into_response();
+                "reasons": reasons, "warn_mask": warn, "digest": digest}))).into_response();
         }
         Err(CfgError::Ctl(e)) => return ApiError::from(e).into_response(),
         Err(CfgError::BadRequest(m)) => return ApiError(StatusCode::BAD_REQUEST, "bad_request", m).into_response(),
@@ -525,6 +667,9 @@ fn cfg_response(r: Result<Value, CfgError>) -> Response {
         Err(CfgError::Unknown(m)) => return ApiError(StatusCode::GATEWAY_TIMEOUT, "outcome_unknown", m).into_response(),
         Err(CfgError::Audit(m)) => return ApiError(StatusCode::INTERNAL_SERVER_ERROR, "audit_failed", m).into_response(),
         Err(CfgError::Vm(m)) => return ApiError(StatusCode::BAD_GATEWAY, "vm", m).into_response(),
+        Err(CfgError::Forbidden { need, have }) => {
+            return (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden_role", "message": format!("este cambio exige el rol {need}"), "need": need.name(), "have": have.name()}))).into_response();
+        }
     };
     let _ = extra;
     ApiError(code, err, CfgError::WriteDisabled.to_string()).into_response()
@@ -537,14 +682,14 @@ async fn cfg_txn(State(app): State<Arc<App>>, Path(id): Path<u64>) -> Response {
 /// `preflight`: la pagina pregunta, y si hace falta confirmar recibe 200 con `needs_confirm` (ver `ApplyReq`).
 fn preflight_or(r: Result<Value, CfgError>, preflight: bool) -> Response {
     match r {
-        Err(CfgError::NeedsConfirm { reasons, warn }) if preflight => Json(json!({"ok": false, "needs_confirm": true, "reasons": reasons, "warn_mask": warn})).into_response(),
+        Err(CfgError::NeedsConfirm { reasons, warn, digest }) if preflight => Json(json!({"ok": false, "needs_confirm": true, "reasons": reasons, "warn_mask": warn, "digest": digest})).into_response(),
         other => cfg_response(other),
     }
 }
 
-async fn cfg_apply(State(app): State<Arc<App>>, b: Bytes) -> Response {
+async fn cfg_apply(State(app): State<Arc<App>>, Extension(who): Extension<Ident>, b: Bytes) -> Response {
     match body::<ApplyReq>(&b) {
-        Ok(r) => { let pf = r.preflight; preflight_or(app.cfg.apply("local", r, None).await, pf) }
+        Ok(r) => { let pf = r.preflight; preflight_or(app.cfg.apply(&who, r, None).await, pf) }
         Err(e) => e.into_response(),
     }
 }
@@ -553,9 +698,9 @@ async fn cfg_apply(State(app): State<Arc<App>>, b: Bytes) -> Response {
 struct RevertReq {
     id: u64,
 }
-async fn cfg_revert(State(app): State<Arc<App>>, b: Bytes) -> Response {
+async fn cfg_revert(State(app): State<Arc<App>>, Extension(who): Extension<Ident>, b: Bytes) -> Response {
     match body::<RevertReq>(&b) {
-        Ok(r) => cfg_response(app.cfg.revert("local", r.id).await),
+        Ok(r) => cfg_response(app.cfg.revert(&who, r.id).await),
         Err(e) => e.into_response(),
     }
 }
@@ -576,23 +721,25 @@ struct ConfirmReq {
     confirm: bool,
     #[serde(default)]
     preflight: bool,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 async fn scn_list(State(app): State<Arc<App>>) -> Response { cfg_response(app.cfg.scenario_list()) }
-async fn scn_save(State(app): State<Arc<App>>, b: Bytes) -> Response {
+async fn scn_save(State(app): State<Arc<App>>, Extension(who): Extension<Ident>, b: Bytes) -> Response {
     match body::<ScnSaveReq>(&b) {
-        Ok(r) => cfg_response(app.cfg.scenario_save("local", &r.name, &r.description, r.changes, r.from_current).await),
+        Ok(r) => cfg_response(app.cfg.scenario_save(&who, &r.name, &r.description, r.changes, r.from_current).await),
         Err(e) => e.into_response(),
     }
 }
-async fn scn_delete(State(app): State<Arc<App>>, Path(name): Path<String>) -> Response { cfg_response(app.cfg.scenario_delete("local", &name).await) }
-async fn scn_apply(State(app): State<Arc<App>>, Path(name): Path<String>, b: Bytes) -> Response {
+async fn scn_delete(State(app): State<Arc<App>>, Extension(who): Extension<Ident>, Path(name): Path<String>) -> Response { cfg_response(app.cfg.scenario_delete(&who, &name).await) }
+async fn scn_apply(State(app): State<Arc<App>>, Extension(who): Extension<Ident>, Path(name): Path<String>, b: Bytes) -> Response {
     match body::<ConfirmReq>(&b) {
-        Ok(r) => preflight_or(app.cfg.scenario_apply("local", &name, r.confirm).await, r.preflight),
+        Ok(r) => preflight_or(app.cfg.scenario_apply(&who, &name, r.confirm, r.digest).await, r.preflight),
         Err(e) => e.into_response(),
     }
 }
-async fn scn_snapshot(State(app): State<Arc<App>>, Path(name): Path<String>) -> Response { cfg_response(app.cfg.scenario_snapshot("local", &name, &app.vm).await) }
+async fn scn_snapshot(State(app): State<Arc<App>>, Extension(who): Extension<Ident>, Path(name): Path<String>) -> Response { cfg_response(app.cfg.scenario_snapshot(&who, &name, &app.vm).await) }
 
 #[derive(Deserialize, Default)]
 struct AuditQ {
@@ -630,19 +777,29 @@ async fn snap_delete(State(app): State<Arc<App>>, Path(tag): Path<String>) -> Ap
 
 // ───────────────────────────── WebSockets ─────────────────────────────
 
-struct WsSlot(Arc<App>);
+struct WsSlot(Arc<App>, String);
 impl WsSlot {
-    fn take(app: &Arc<App>) -> Option<WsSlot> {
-        if app.ws_open.fetch_add(1, Ordering::SeqCst) >= MAX_WS {
-            app.ws_open.fetch_sub(1, Ordering::SeqCst);
+    /// Un cupo de WebSocket para `who`: el total y el de ESA identidad.
+    fn take(app: &Arc<App>, who: &str) -> Option<WsSlot> {
+        let mut by = app.ws_by.lock().unwrap_or_else(|e| e.into_inner());
+        if by.get(who).copied().unwrap_or(0) >= MAX_WS_PER_ID || app.ws_open.load(Ordering::SeqCst) >= MAX_WS {
             return None;
         }
-        Some(WsSlot(app.clone()))
+        app.ws_open.fetch_add(1, Ordering::SeqCst);
+        *by.entry(who.to_string()).or_insert(0) += 1;
+        Some(WsSlot(app.clone(), who.to_string()))
     }
 }
 impl Drop for WsSlot {
     fn drop(&mut self) {
         self.0.ws_open.fetch_sub(1, Ordering::SeqCst);
+        let mut by = self.0.ws_by.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = by.get_mut(&self.1) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                by.remove(&self.1);
+            }
+        }
     }
 }
 
@@ -668,19 +825,34 @@ async fn console_text(State(app): State<Arc<App>>, Query(q): Query<TextQ>) -> Js
     }))
 }
 
-async fn console_ws(State(app): State<Arc<App>>, ws: WebSocketUpgrade) -> Response {
-    let Some(slot) = WsSlot::take(&app) else {
+async fn console_ws(State(app): State<Arc<App>>, Extension(peer): Extension<Peer>, Extension(who): Extension<Ident>, ws: WebSocketUpgrade) -> Response {
+    let Some(slot) = WsSlot::take(&app, &who.name) else {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "too_many_ws", "message": "demasiadas conexiones WebSocket"}))).into_response();
     };
     ws.max_message_size(8192).on_upgrade(move |s| async move {
-        console_session(app, s).await;
+        console_session(app, peer, who.name, s).await;
         drop(slot);
     })
 }
 
-async fn console_session(app: Arc<App>, mut sock: WebSocket) {
+/// El rol de esta conexion AHORA (se relee el roster): una revocacion o una baja de rol rige aunque el WebSocket siga abierto.  `None` = ya no entra.
+fn role_now(app: &App, peer: &Peer) -> Option<Role> {
+    app.auth.roster.lookup(&peer.fp).ok().flatten().map(|i| i.role)
+}
+
+/// Cada cuanto una sesion larga (WebSocket) vuelve a preguntar si la identidad sigue autorizada.
+const REVALIDATE: Duration = Duration::from_secs(2);
+
+async fn console_session(app: Arc<App>, peer: Peer, name: String, mut sock: WebSocket) {
     let c = &app.vm.console;
-    let hello = json!({"type": "hello", "input_enabled": c.input_enabled(), "connected": c.connected()}).to_string();
+    let may_type = |r: Option<Role>| r.map(|r| r >= rbac::catalog_role("console.input")).unwrap_or(false);
+    let mut can_type = may_type(role_now(&app, &peer));
+    let mut recheck = tokio::time::interval(REVALIDATE);
+    recheck.tick().await;
+    // El teclado de la consola de operador (quien teclea ahi puede todo) deja constancia: una entrada al empezar a teclear y otra al terminar la sesion, con CUANTO se tecleo.  Nunca el contenido
+    // (el login del operador pasa por ahi) ni un hash suyo (una contrasena corta se adivina desde el hash).
+    let (mut typed, mut frames, mut began) = (0u64, 0u64, false);
+    let hello = json!({"type": "hello", "input_enabled": c.input_enabled() && can_type, "connected": c.connected()}).to_string();
     if sock.send(Message::Text(hello.into())).await.is_err() {
         return;
     }
@@ -702,11 +874,25 @@ async fn console_session(app: Arc<App>, mut sock: WebSocket) {
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             },
+            _ = recheck.tick() => {
+                let r = role_now(&app, &peer);
+                if r.map(|r| r >= rbac::catalog_role("console.view")) != Some(true) { break; }        // revocado: se cierra la sesion
+                can_type = may_type(r);
+            }
             msg = sock.recv() => match msg {
                 Some(Ok(Message::Binary(b))) => {
-                    // Con la entrada apagada se DESCARTA en el servidor: no depende de que el navegador la oculte.
+                    // Con la entrada apagada, o sin el rol `admin` (console.input), se DESCARTA en el servidor: no depende de que el navegador la oculte.
+                    if !can_type { continue; }
                     match c.send_input(&b).await {
-                        Ok(()) | Err(ConsoleError::InputDisabled) => {}
+                        Ok(()) => {
+                            typed += b.len() as u64;
+                            frames += 1;
+                            if !began {
+                                began = true;
+                                let _ = app.vm.audit.append(&name, "console.input", json!({"phase": "begin"}), true, "empezo a teclear en la consola de operador");
+                            }
+                        }
+                        Err(ConsoleError::InputDisabled) => {}
                         Err(e) => tracing::debug!("entrada de consola rechazada: {e}"),
                     }
                 }
@@ -715,19 +901,24 @@ async fn console_session(app: Arc<App>, mut sock: WebSocket) {
             },
         }
     }
+    if began {
+        let _ = app.vm.audit.append(&name, "console.input", json!({"phase": "end", "bytes": typed, "frames": frames}), true, "termino la sesion de consola");
+    }
 }
 
-async fn events_ws(State(app): State<Arc<App>>, ws: WebSocketUpgrade) -> Response {
-    let Some(slot) = WsSlot::take(&app) else {
+async fn events_ws(State(app): State<Arc<App>>, Extension(peer): Extension<Peer>, Extension(who): Extension<Ident>, ws: WebSocketUpgrade) -> Response {
+    let Some(slot) = WsSlot::take(&app, &who.name) else {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "too_many_ws", "message": "demasiadas conexiones WebSocket"}))).into_response();
     };
     ws.max_message_size(1024).on_upgrade(move |s| async move {
-        events_session(app, s).await;
+        events_session(app, peer, s).await;
         drop(slot);
     })
 }
 
-async fn events_session(app: Arc<App>, mut sock: WebSocket) {
+async fn events_session(app: Arc<App>, peer: Peer, mut sock: WebSocket) {
+    let mut recheck = tokio::time::interval(REVALIDATE);
+    recheck.tick().await;
     let mut ev = app.vm.subscribe();
     let mut conn = app.vm.console.changes();
     let st = json!({"type": "status", "status": app.vm.status().await}).to_string();
@@ -745,6 +936,10 @@ async fn events_session(app: Arc<App>, mut sock: WebSocket) {
                 Ok(b) => Some(json!({"type": "console", "connected": b})),
                 Err(_) => None,
             },
+            _ = recheck.tick() => {
+                if role_now(&app, &peer).map(|r| r >= rbac::catalog_role("events.stream")) != Some(true) { break; }
+                None
+            }
             m = sock.recv() => match m {
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 Some(Ok(_)) => None,
@@ -765,20 +960,53 @@ mod tests {
     use crate::config::Profile;
     use axum::body::Body;
     use axum::http::Request;
+    use std::os::unix::fs::PermissionsExt as _;
     use tower::ServiceExt;
 
     const ADDR: &str = "127.0.0.1:8480";
     const TOKEN: &str = "tok-de-prueba";
 
+    // Cuatro identidades: tres en el roster y una con certificado valido ante la CA pero SIN estar en el roster.
+    const FP_VERA: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+    const FP_OSCAR: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+    const FP_ADA: &str = "sha256:3333333333333333333333333333333333333333333333333333333333333333";
+    const FP_MALLORY: &str = "sha256:4444444444444444444444444444444444444444444444444444444444444444";
+
+    fn roster_text() -> String {
+        [("vera", "viewer", FP_VERA), ("oscar", "operator", FP_OSCAR), ("ada", "admin", FP_ADA)]
+            .iter()
+            .map(|(n, r, f)| format!("[[user]]\nname = \"{n}\"\nrole = \"{r}\"\nfingerprint = \"{f}\"\n"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn test_vm(d: &std::path::Path, extra: &str) -> Arc<Vm> {
+        let p = Profile::parse(&format!("[vm]\nname = \"t\"\nmemory_mb = 256\n[boot]\nkernel = \"k\"\ninitrd = \"i\"\n[disk]\nimage = \"d\"\n{extra}")).unwrap();
+        let audit = Arc::new(Audit::open(&d.join("audit.log")).unwrap());
+        Vm::new(p, d, audit).unwrap()
+    }
+
+    fn test_app(vm: Arc<Vm>, dir: &std::path::Path) -> Arc<App> {
+        std::fs::write(dir.join("roster.toml"), roster_text()).unwrap();
+        // el roster exige permisos de dueño (0600): con el umask 002 de esta maquina nace 0664 y el daemon, con razon, no lo usaria
+        std::fs::set_permissions(dir.join("roster.toml"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        App::new(vm, ADDR.parse().unwrap(), TOKEN.into(), AuthState::new(dir.join("roster.toml")))
+    }
+
+    /// Lo que hace el listener TLS en produccion: pone en cada peticion la huella del certificado de la conexion.
+    fn as_peer(r: Router, fp: &str) -> Router {
+        r.layer(Extension(Peer { fp: fp.into() }))
+    }
+
+    /// El router de las pruebas viejas: identidad admin, para que sigan probando lo suyo sin pelear con los roles.
+    fn test_router(vm: Arc<Vm>, dir: &std::path::Path) -> Router {
+        as_peer(router(test_app(vm, dir)), FP_ADA)
+    }
+
     fn app() -> (Router, tempfile::TempDir) {
         let d = tempfile::tempdir().unwrap();
-        let p = Profile::parse(
-            "[vm]\nname = \"t\"\nmemory_mb = 256\n[boot]\nkernel = \"k\"\ninitrd = \"i\"\n[disk]\nimage = \"d\"\n",
-        )
-        .unwrap();
-        let audit = Arc::new(Audit::open(&d.path().join("audit.log")).unwrap());
-        let vm = Vm::new(p, d.path(), audit).unwrap();
-        (router(App::new(vm, ADDR.parse().unwrap(), TOKEN.into())), d)
+        let vm = test_vm(d.path(), "");
+        (test_router(vm, d.path()), d)
     }
 
     fn get(path: &str) -> axum::http::request::Builder {
@@ -832,9 +1060,14 @@ mod tests {
     #[tokio::test]
     async fn csrf_tambien_protege_delete_y_las_demas_escrituras() {
         let (r, _d) = app();
-        for (m, p) in [("DELETE", "/api/v1/snapshots/x"), ("POST", "/api/v1/snapshots/x/load"), ("POST", "/api/v1/snapshots"), ("POST", "/api/v1/vm/start"), ("POST", "/api/v1/vm/reset"), ("POST", "/api/v1/vm/kill"), ("POST", "/api/v1/vm/poweroff"), ("PUT", "/api/v1/vm"), ("PATCH", "/api/v1/vm")] {
+        for (m, p) in [("DELETE", "/api/v1/snapshots/x"), ("POST", "/api/v1/snapshots/x/load"), ("POST", "/api/v1/snapshots"), ("POST", "/api/v1/vm/start"), ("POST", "/api/v1/vm/reset"), ("POST", "/api/v1/vm/kill"), ("POST", "/api/v1/vm/poweroff"), ] {
             let req = Request::builder().method(m).uri(p).header("host", ADDR).body(Body::empty()).unwrap();
             assert_eq!(code(&r, req).await, StatusCode::FORBIDDEN, "{m} {p} sin token");
+        }
+        // un metodo que la tabla no conoce no llega ni a pedir el token: no existe
+        for (m, p) in [("PUT", "/api/v1/vm"), ("PATCH", "/api/v1/vm")] {
+            let req = Request::builder().method(m).uri(p).header("host", ADDR).body(Body::empty()).unwrap();
+            assert_eq!(code(&r, req).await, StatusCode::NOT_FOUND, "{m} {p}");
         }
     }
 
@@ -843,7 +1076,7 @@ mod tests {
         let (r, _d) = app();
         let req = get("/api/v1/vm").header("origin", "http://evil.com").body(Body::empty()).unwrap();
         assert_eq!(code(&r, req).await, StatusCode::FORBIDDEN);
-        let req = get("/api/v1/vm").header("origin", "http://127.0.0.1:8480").body(Body::empty()).unwrap();
+        let req = get("/api/v1/vm").header("origin", "https://127.0.0.1:8480").body(Body::empty()).unwrap();
         assert_eq!(code(&r, req).await, StatusCode::OK);
         let req = get("/api/v1/vm").header("origin", "null").body(Body::empty()).unwrap();
         assert_eq!(code(&r, req).await, StatusCode::FORBIDDEN, "Origin: null (iframes sandboxed, file://)");
@@ -861,7 +1094,7 @@ mod tests {
     #[tokio::test]
     async fn no_hay_cors_nunca() {
         let (r, _d) = app();
-        let resp = r.clone().oneshot(get("/api/v1/vm").header("origin", "http://127.0.0.1:8480").body(Body::empty()).unwrap()).await.unwrap();
+        let resp = r.clone().oneshot(get("/api/v1/vm").header("origin", "https://127.0.0.1:8480").body(Body::empty()).unwrap()).await.unwrap();
         assert!(resp.headers().get("access-control-allow-origin").is_none());
         let pre = Request::builder().method("OPTIONS").uri("/api/v1/vm/reset").header("host", ADDR).header("origin", "http://evil.com").header("access-control-request-method", "POST").body(Body::empty()).unwrap();
         let resp = r.clone().oneshot(pre).await.unwrap();
@@ -957,7 +1190,7 @@ mod tests {
         .unwrap();
         let audit = Arc::new(Audit::open(&d.path().join("audit.log")).unwrap());
         let vm = Vm::new(p, d.path(), audit).unwrap();
-        (router(App::new(vm.clone(), ADDR.parse().unwrap(), TOKEN.into())), d, vm)
+        (test_router(vm.clone(), d.path()), d, vm)
     }
 
     #[tokio::test]
@@ -1023,7 +1256,8 @@ mod tests {
         // ni POST/PUT/DELETE a las lecturas, ni una lectura con el nombre de una operacion CONTROL de sotabi
         for m in ["POST", "PUT", "DELETE", "PATCH"] {
             let req = Request::builder().method(m).uri("/api/v1/guest/health").header("host", ADDR).header("x-csrf-token", TOKEN).body(Body::empty()).unwrap();
-            assert_eq!(code(&r, req).await, StatusCode::METHOD_NOT_ALLOWED, "{m}");
+            // un metodo que la tabla de operaciones no lista para esa ruta no existe (404): se niega por omision
+            assert_eq!(code(&r, req).await, StatusCode::NOT_FOUND, "{m}");
         }
         for name in ["reap", "policy", "promote", "quarantine", "persona", "sentinel", "9", "10", "16", "overlay", "wal"] {
             let (st, v) = json_of(&r, get(&format!("/api/v1/guest/{name}")).body(Body::empty()).unwrap()).await;
@@ -1055,7 +1289,7 @@ mod tests {
         assert_eq!(code(&r, get("/api/v1/console/text?lines=abc").body(Body::empty()).unwrap()).await, StatusCode::BAD_REQUEST);
         // no hay escritura: ni POST ni nada que mande entrada por esta ruta
         let req = Request::builder().method("POST").uri("/api/v1/console/text").header("host", ADDR).header("x-csrf-token", TOKEN).body(Body::from("rm -rf /")).unwrap();
-        assert_eq!(code(&r, req).await, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(code(&r, req).await, StatusCode::NOT_FOUND);
         drop(d);
     }
 
@@ -1067,7 +1301,7 @@ mod tests {
         .unwrap();
         let audit = Arc::new(Audit::open(&d.path().join("audit.log")).unwrap());
         let vm = Vm::new(p, d.path(), audit).unwrap();
-        (router(App::new(vm.clone(), ADDR.parse().unwrap(), TOKEN.into())), d, vm)
+        (test_router(vm.clone(), d.path()), d, vm)
     }
 
     async fn tel_con_eventos() -> (Router, tempfile::TempDir, Arc<crate::vm::Vm>) {
@@ -1149,7 +1383,7 @@ mod tests {
         assert!(t.contains("sotos_events_total{instance=\"t\"} 5") && t.contains("sotos_guest_lost_events{instance=\"t\"} 0"), "{t}");
         // todo GET: ninguna escritura
         let req = Request::builder().method("POST").uri("/api/v1/telemetry/events").header("host", ADDR).header("x-csrf-token", TOKEN).body(Body::empty()).unwrap();
-        assert_eq!(code(&r, req).await, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(code(&r, req).await, StatusCode::NOT_FOUND);
         vm.telemetry.as_ref().unwrap().shutdown();
     }
 
@@ -1159,5 +1393,251 @@ mod tests {
         assert!(!constant_time_eq(b"abc", b"abd"));
         assert!(!constant_time_eq(b"abc", b"abcd"));
         assert!(!constant_time_eq(b"", b"a"));
+    }
+
+    // ───────────── Fase 7: autenticacion, roles, limites ─────────────
+
+    /// Todas las rutas de la tabla, con el cuerpo que necesitan para llegar a su operacion.
+    const RUTAS: &[(&str, &str)] = &[
+        ("GET", "/"), ("GET", "/static/app.js"), ("GET", "/api/v1/whoami"), ("GET", "/api/v1/vm"), ("POST", "/api/v1/vm/start"), ("POST", "/api/v1/vm/pause"), ("POST", "/api/v1/vm/resume"),
+        ("POST", "/api/v1/vm/reset"), ("POST", "/api/v1/vm/poweroff"), ("POST", "/api/v1/vm/kill"), ("GET", "/api/v1/snapshots"), ("POST", "/api/v1/snapshots"),
+        ("POST", "/api/v1/snapshots/t/load"), ("DELETE", "/api/v1/snapshots/t"), ("GET", "/api/v1/telemetry/stats"), ("GET", "/api/v1/telemetry/metrics"),
+        ("GET", "/api/v1/telemetry/events"), ("GET", "/api/v1/guest"), ("GET", "/api/v1/guest/overview"), ("GET", "/api/v1/guest/health"), ("GET", "/api/v1/config"),
+        ("GET", "/api/v1/config/history"), ("GET", "/api/v1/config/txn/3"), ("POST", "/api/v1/config/apply"), ("POST", "/api/v1/config/revert"), ("GET", "/api/v1/scenarios"),
+        ("POST", "/api/v1/scenarios"), ("DELETE", "/api/v1/scenarios/x"), ("POST", "/api/v1/scenarios/x/apply"), ("POST", "/api/v1/scenarios/x/snapshot"), ("GET", "/api/v1/audit"),
+        ("GET", "/api/v1/console/text"),
+    ];
+
+    fn req_as(m: &str, p: &str) -> Request<Body> {
+        let mut b = Request::builder().method(m).uri(p).header("host", ADDR);
+        if m != "GET" {
+            b = b.header("x-csrf-token", TOKEN).header("content-type", "application/json");
+        }
+        b.body(Body::from(if m == "GET" { "" } else { "{}" })).unwrap()
+    }
+
+    fn rig() -> (Arc<App>, tempfile::TempDir) {
+        let d = tempfile::tempdir().unwrap();
+        let vm = test_vm(d.path(), "");
+        let app = test_app(vm, d.path());
+        (app, d)
+    }
+
+    #[tokio::test]
+    async fn sin_identidad_tls_no_hay_peticion() {
+        let (app, _d) = rig();
+        let r = router(app);                                    // sin la capa que pone el listener TLS
+        for (m, p) in RUTAS {
+            let (st, v) = json_of(&r, req_as(m, p)).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "{m} {p}");
+            assert_eq!(v["error"], "unauthenticated");
+        }
+    }
+
+    #[tokio::test]
+    async fn un_certificado_valido_que_no_esta_en_el_roster_no_entra_y_deja_constancia() {
+        let (app, _d) = rig();
+        let r = as_peer(router(app.clone()), FP_MALLORY);
+        for (m, p) in RUTAS {
+            let (st, v) = json_of(&r, req_as(m, p)).await;
+            assert_eq!((st, v["error"].as_str()), (StatusCode::FORBIDDEN, Some("unknown_identity")), "{m} {p}");
+        }
+        let (entries, _) = app.vm.audit.read(10, Some("auth.")).unwrap();
+        let e = entries.iter().find(|e| e.op == "auth.denied").expect("la entrada de auditoria");
+        assert_eq!(e.actor, "unknown");
+        assert!(e.args["fingerprint"].as_str().unwrap().contains("4444"), "{e:?}");
+        assert!(entries.len() <= 6, "la auditoria de los rechazos tiene tope (no se llena a pedido): {}", entries.len());
+    }
+
+    /// LA MATRIZ: cada rol contra cada ruta.  Se niega con 403 `forbidden_role` exactamente cuando el rol es menor que el que pide la operacion del catalogo; si no, la peticion
+    /// llega a su operacion (y falla o anda por otras razones, pero NUNCA por el rol).
+    #[tokio::test]
+    async fn la_matriz_de_roles_contra_todas_las_rutas() {
+        let (app, _d) = rig();
+        for (fp, role) in [(FP_VERA, Role::Viewer), (FP_OSCAR, Role::Operator), (FP_ADA, Role::Admin)] {
+            let r = as_peer(router(app.clone()), fp);
+            for (m, p) in RUTAS {
+                let need = rbac::catalog_role(rbac::rule_for(&Method::from_bytes(m.as_bytes()).unwrap(), p).unwrap());
+                let (st, v) = json_of(&r, req_as(m, p)).await;
+                let negado = st == StatusCode::FORBIDDEN && v["error"] == "forbidden_role";
+                assert_eq!(negado, role < need, "{} {m} {p}: se esperaba {} (necesita {need}) y fue {st} {v}", role.name(), if role < need { "negado" } else { "permitido" });
+                if negado {
+                    assert_eq!((v["need"].as_str(), v["have"].as_str()), (Some(need.name()), Some(role.name())));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn el_lector_lee_y_no_puede_nada_mas() {
+        let (app, _d) = rig();
+        let r = as_peer(router(app), FP_VERA);
+        for p in ["/api/v1/vm", "/api/v1/console/text", "/api/v1/snapshots", "/api/v1/whoami", "/"] {
+            assert!(!matches!(code(&r, req_as("GET", p)).await, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED), "GET {p}");
+        }
+        for (m, p) in [("POST", "/api/v1/vm/pause"), ("POST", "/api/v1/vm/kill"), ("POST", "/api/v1/vm/reset"), ("POST", "/api/v1/snapshots"), ("POST", "/api/v1/config/apply"), ("POST", "/api/v1/scenarios")] {
+            assert_eq!(code(&r, req_as(m, p)).await, StatusCode::FORBIDDEN, "{m} {p}");
+        }
+        assert_eq!(code(&r, req_as("GET", "/api/v1/audit")).await, StatusCode::FORBIDDEN, "la auditoria es del admin");
+    }
+
+    #[tokio::test]
+    async fn el_operador_opera_pero_no_destruye_ni_toca_el_egreso() {
+        let (app, _d) = rig();
+        let r = as_peer(router(app), FP_OSCAR);
+        let (st, v) = json_of(&r, req_as("POST", "/api/v1/vm/pause")).await;
+        assert_eq!((st, v["error"].as_str()), (StatusCode::CONFLICT, Some("not_running")), "pasa la autorizacion y falla por otra razon");
+        for (m, p) in [("POST", "/api/v1/snapshots/x/load"), ("DELETE", "/api/v1/snapshots/x"), ("GET", "/api/v1/audit"), ("DELETE", "/api/v1/scenarios/x")] {
+            assert_eq!(code(&r, req_as(m, p)).await, StatusCode::FORBIDDEN, "{m} {p}");
+        }
+        // `vm.start{fresh}` (borra el disco y los snapshots): la ruta lo deja pasar, el handler lo niega por lo que pide
+        let fresh = Request::builder().method("POST").uri("/api/v1/vm/start").header("host", ADDR).header("x-csrf-token", TOKEN).body(Body::from(r#"{"fresh":true}"#)).unwrap();
+        let (st, v) = json_of(&r, fresh).await;
+        assert_eq!((st, v["error"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden_role")));
+        assert!(v["message"].as_str().unwrap().contains("admin"), "{v}");
+        // el egreso es del admin: el gestor lo niega ANTES de mirar el canal de control (que aca ni existe)
+        let egreso = Request::builder().method("POST").uri("/api/v1/config/apply").header("host", ADDR).header("x-csrf-token", TOKEN).body(Body::from(r#"{"changes":[{"param":"egress","value":"guarded"}],"confirm":true}"#)).unwrap();
+        let (st, v) = json_of(&r, egreso).await;
+        assert_eq!((st, v["error"].as_str(), v["need"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden_role"), Some("admin")), "{v}");
+        // y el admin si pasa esa guarda (despues falla porque el perfil de la prueba no tiene canal de control)
+        let ada = as_peer(router(app_de(&r)), FP_ADA);
+        let egreso = Request::builder().method("POST").uri("/api/v1/config/apply").header("host", ADDR).header("x-csrf-token", TOKEN).body(Body::from(r#"{"changes":[{"param":"egress","value":"guarded"}],"confirm":true}"#)).unwrap();
+        let (st, v) = json_of(&ada, egreso).await;
+        assert_ne!(v["error"], "forbidden_role", "{st} {v}");
+    }
+
+    // (el router no guarda su `App`; esto arma otro sobre el mismo roster para comparar roles)
+    fn app_de(_r: &Router) -> Arc<App> {
+        let d = Box::leak(Box::new(tempfile::tempdir().unwrap()));
+        test_app(test_vm(d.path(), ""), d.path())
+    }
+
+    #[tokio::test]
+    async fn cada_entrada_de_auditoria_dice_quien_fue() {
+        let (app, _d) = rig();
+        let oscar = as_peer(router(app.clone()), FP_OSCAR);
+        assert_eq!(code(&oscar, req_as("POST", "/api/v1/vm/pause")).await, StatusCode::CONFLICT);
+        let ada = as_peer(router(app.clone()), FP_ADA);
+        assert_eq!(code(&ada, req_as("POST", "/api/v1/vm/resume")).await, StatusCode::CONFLICT);
+        let (_, v) = json_of(&ada, req_as("GET", "/api/v1/audit?limit=20&prefix=vm.")).await;
+        let por_op = |op: &str| v["entries"].as_array().unwrap().iter().find(|e| e["op"] == op).map(|e| e["actor"].as_str().unwrap().to_string());
+        assert_eq!(por_op("vm.pause").as_deref(), Some("oscar"));
+        assert_eq!(por_op("vm.resume").as_deref(), Some("ada"));
+        assert_eq!(v["chain_intact"], true);
+    }
+
+    #[tokio::test]
+    async fn revocar_o_bajar_de_rol_rige_en_la_proxima_peticion() {
+        let (app, d) = rig();
+        let oscar = as_peer(router(app.clone()), FP_OSCAR);
+        assert_eq!(code(&oscar, req_as("POST", "/api/v1/vm/pause")).await, StatusCode::CONFLICT);
+        // baja de rol: operator -> viewer
+        std::fs::write(d.path().join("roster.toml"), roster_text().replace("operator", "viewer")).unwrap();
+        assert_eq!(code(&oscar, req_as("POST", "/api/v1/vm/pause")).await, StatusCode::FORBIDDEN);
+        assert_eq!(code(&oscar, req_as("GET", "/api/v1/vm")).await, StatusCode::OK);
+        // revocacion: sale del roster
+        std::fs::write(d.path().join("roster.toml"), roster_text().replace(&format!("fingerprint = \"{FP_OSCAR}\""), "disabled = true\nfingerprint = \"sha256:9999999999999999999999999999999999999999999999999999999999999999\"")).unwrap();
+        let (st, v) = json_of(&oscar, req_as("GET", "/api/v1/vm")).await;
+        assert_eq!((st, v["error"].as_str()), (StatusCode::FORBIDDEN, Some("unknown_identity")));
+    }
+
+    #[tokio::test]
+    async fn un_roster_roto_niega_a_todos_incluido_el_admin() {
+        let (app, d) = rig();
+        std::fs::write(d.path().join("roster.toml"), "[[user]]\nname = ").unwrap();
+        let ada = as_peer(router(app), FP_ADA);
+        let (st, v) = json_of(&ada, req_as("GET", "/api/v1/vm")).await;
+        assert_eq!((st, v["error"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("roster_invalid")));
+    }
+
+    #[tokio::test]
+    async fn las_escrituras_tienen_limite_de_tasa_por_identidad_y_las_lecturas_no() {
+        let (app, _d) = rig();
+        let ada = as_peer(router(app.clone()), FP_ADA);
+        let mut estados = vec![];
+        for _ in 0..30 {
+            estados.push(code(&ada, req_as("POST", "/api/v1/vm/pause")).await);
+        }
+        let pasaron = estados.iter().filter(|s| **s == StatusCode::CONFLICT).count();
+        let frenadas = estados.iter().filter(|s| **s == StatusCode::TOO_MANY_REQUESTS).count();
+        assert_eq!(pasaron, 20, "la rafaga es de 20: {estados:?}");
+        assert_eq!(frenadas, 10);
+        let resp = ada.clone().oneshot(req_as("POST", "/api/v1/vm/pause")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(resp.headers().get(header::RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) >= 1, "Retry-After");
+        // otra identidad tiene su propia cubeta, y leer no gasta fichas
+        let oscar = as_peer(router(app.clone()), FP_OSCAR);
+        assert_eq!(code(&oscar, req_as("POST", "/api/v1/vm/pause")).await, StatusCode::CONFLICT);
+        for _ in 0..60 {
+            assert_eq!(code(&ada, req_as("GET", "/api/v1/vm")).await, StatusCode::OK);
+        }
+        // un rechazo por CSRF o por rol NO gasta fichas de escritura (el atacante no le agota la cubeta a un usuario legitimo: es otra identidad, pero ademas no se auto-bloquea)
+        let (_, v) = json_of(&as_peer(router(app), FP_ADA), req_as("GET", "/api/v1/audit?limit=100&prefix=auth.")).await;
+        let limitadas = v["entries"].as_array().unwrap().iter().filter(|e| e["op"] == "auth.rate_limited").count();
+        assert!(limitadas >= 1 && limitadas <= 5, "el rechazo por ritmo se audita con tope: {limitadas}");
+    }
+
+    #[tokio::test]
+    async fn whoami_dice_quien_sos_y_que_podes() {
+        let (app, _d) = rig();
+        let (_, v) = json_of(&as_peer(router(app.clone()), FP_VERA), req_as("GET", "/api/v1/whoami")).await;
+        assert_eq!((v["name"].as_str(), v["role"].as_str()), (Some("vera"), Some("viewer")));
+        let allowed: Vec<&str> = v["allowed"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+        assert!(allowed.contains(&"vm.status") && !allowed.contains(&"vm.kill") && !allowed.contains(&"console.input"), "{allowed:?}");
+        let (_, v) = json_of(&as_peer(router(app), FP_ADA), req_as("GET", "/api/v1/whoami")).await;
+        assert!(v["allowed"].as_array().unwrap().iter().any(|x| x == "vm.snapshot.load"));
+    }
+
+    #[tokio::test]
+    async fn el_origen_en_http_plano_ya_no_se_acepta_y_los_hosts_de_tunel_si() {
+        let d = tempfile::tempdir().unwrap();
+        let vm = test_vm(d.path(), "[server]\nextra_hosts = [\"localhost:9000\"]\n");
+        let r = as_peer(router(test_app(vm, d.path())), FP_ADA);
+        let con = |host: &str, origin: Option<&str>| {
+            let mut b = Request::builder().uri("/api/v1/vm").header("host", host);
+            if let Some(o) = origin {
+                b = b.header("origin", o);
+            }
+            b.body(Body::empty()).unwrap()
+        };
+        assert_eq!(code(&r, con(ADDR, Some("http://127.0.0.1:8480"))).await, StatusCode::FORBIDDEN, "el panel es HTTPS: un origen http:// no es el suyo");
+        assert_eq!(code(&r, con(ADDR, Some("https://127.0.0.1:8480"))).await, StatusCode::OK);
+        assert_eq!(code(&r, con("localhost:9000", Some("https://localhost:9000"))).await, StatusCode::OK, "el puerto local de un tunel, si el perfil lo declara");
+        assert_eq!(code(&r, con("localhost:9000", Some("http://localhost:9000"))).await, StatusCode::FORBIDDEN);
+        assert_eq!(code(&r, con("localhost:9001", None)).await, StatusCode::FORBIDDEN, "un puerto que el perfil no declaro");
+    }
+
+    #[tokio::test]
+    async fn las_respuestas_de_rechazo_tambien_llevan_las_cabeceras_de_seguridad() {
+        let (app, _d) = rig();
+        let casos = [
+            (router(app.clone()), req_as("GET", "/api/v1/vm")),                                   // 401 sin identidad
+            (as_peer(router(app.clone()), FP_MALLORY), req_as("GET", "/api/v1/vm")),              // 403 desconocida
+            (as_peer(router(app.clone()), FP_VERA), req_as("POST", "/api/v1/vm/kill")),           // 403 rol
+            (as_peer(router(app.clone()), FP_ADA), req_as("GET", "/api/v1/nada")),                // 404 la tabla
+            (as_peer(router(app), FP_ADA), Request::builder().uri("/").header("host", "evil.com").body(Body::empty()).unwrap()),   // 403 Host
+        ];
+        for (r, req) in casos {
+            let resp = r.oneshot(req).await.unwrap();
+            let h = resp.headers();
+            for k in ["content-security-policy", "strict-transport-security", "permissions-policy", "x-frame-options", "x-content-type-options", "cache-control"] {
+                assert!(h.contains_key(k), "{} sin {k}", resp.status());
+            }
+            assert!(h["content-security-policy"].to_str().unwrap().contains("wss://"), "el CSP lista wss://, no ws://");
+        }
+    }
+
+    #[tokio::test]
+    async fn la_auditoria_no_guarda_paths_enormes() {
+        // el hallazgo de la revision independiente: un URI puede medir ~64 KiB y la auditoria guardaba el path entero
+        let (app, _d) = rig();
+        let largo = "a".repeat(20_000);
+        let vera = as_peer(router(app.clone()), FP_VERA);
+        let (st, _) = json_of(&vera, req_as("DELETE", &format!("/api/v1/snapshots/{largo}"))).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (entries, _) = app.vm.audit.read(10, Some("auth.")).unwrap();
+        let e = entries.iter().find(|e| e.op == "auth.denied").expect("la entrada");
+        let path = e.args["path"].as_str().unwrap();
+        assert!(path.len() < 200 && path.contains("bytes]"), "{}", path.len());
     }
 }

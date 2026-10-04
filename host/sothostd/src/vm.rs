@@ -114,6 +114,9 @@ pub fn now_ms() -> u64 {
 }
 
 /// Un tag de snapshot es un argumento de QEMU y un nombre en el archivo qcow2: se acota a lo seguro.
+/// Snapshots como maximo (cada uno guarda el estado de la RAM de la VM).
+pub const MAX_SNAPSHOTS: usize = 16;
+
 pub fn valid_tag(t: &str) -> bool {
     !t.is_empty() && t.len() <= 64 && !t.starts_with('-') && t.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
 }
@@ -198,7 +201,7 @@ impl Vm {
             Ok(_) => (true, String::new()),
             Err(e) => (false, e.to_string()),
         };
-        if let Err(e) = self.audit.append("local", op, args.clone(), ok, &detail) {
+        if let Err(e) = self.audit.append(&crate::auth::current_actor(), op, args.clone(), ok, &detail) {
             tracing::error!("no se pudo auditar {op}: {e}");
         }
         self.emit(json!({"type": "op", "op": op, "ok": ok, "detail": detail, "args": args, "ts_ms": now_ms()}));
@@ -606,8 +609,13 @@ impl Vm {
                 return Err(VmError::Invalid("tag invalido: letras, digitos, '_', '.', '-' (hasta 64, sin '-' inicial)".into()));
             }
             let run = self.running().await?;
-            if self.snapshots().await?.as_array().map(|a| a.iter().any(|s| s["tag"] == tag)).unwrap_or(false) {
+            let existing = self.snapshots().await?;
+            if existing.as_array().map(|a| a.iter().any(|s| s["tag"] == tag)).unwrap_or(false) {
                 return Err(VmError::SnapshotExists(tag.into()));
+            }
+            // cada snapshot guarda la RAM de la VM (GiB): sin tope, un operador llena el disco del host (revision independiente)
+            if existing.as_array().map(|a| a.len()).unwrap_or(0) >= MAX_SNAPSHOTS {
+                return Err(VmError::Invalid(format!("hay {MAX_SNAPSHOTS} snapshots (el tope): borra alguno antes de guardar otro")));
             }
             self.job(&run.qmp, "snapshot-save", json!({"tag": tag, "vmstate": "disk0", "devices": ["disk0"]})).await?;
             Ok(json!({"tag": tag}))

@@ -1630,6 +1630,22 @@ test-mgmt-write:
 test-mgmt-write-ui:
     tools/sothostd-ui-gate.sh --write
 
+# Fase 7 · la autenticacion (mTLS) y los roles de sothostd SIN VM: pruebas + listener TLS real + 22 mutantes + escaner de secretos.  `just test-sothostd-auth --quick` salta los mutantes.
+test-sothostd-auth *args:
+    tools/sothostd-auth-gate.sh {{args}}
+
+# Fase 7 · el engano NO alcanza el panel (VM real, atacante SSH dentro del senuelo), con y sin `[net] restrict`.
+test-mgmt-exposure:
+    tools/mgmt-exposure-gate.sh
+
+# Fase 7 · el criterio de salida: otra persona con rol de solo lectura, en vivo (VM real + mTLS).
+test-mgmt-roles:
+    tools/mgmt-roles-gate.sh
+
+# Fase 7 · secretos fuera del repositorio: escaner con autoprueba, y los almacenes locales (0600).
+test-secrets:
+    python3 tools/secrets-gate.py
+
 # Fase 4 · el SIEM del lab (OpenSearch + Dashboards + Security Analytics, en contenedores; solo loopback).  Las credenciales se generan en ~/.local/state/sotos-siem.
 siem-up:
     python3 host/siem/siemctl.py up

@@ -119,7 +119,7 @@ def main():
             info(f"el asistente del operador dejo el egreso en {c0['egress']!r} (su valor por defecto es «guarded»); se lleva a «off» por la API")
             st, r = post("/api/v1/config/apply", {"changes": [{"param": "egress", "value": "off"}]})
             check("A · se normaliza el egreso a «off» por la API (bajar a «off» no pide confirmacion)", st == 200 and cfg()["egress"] == "off", (st, r))
-        check("A · la API de configuracion existe pero la de LECTURAS del guest sigue siendo solo GET", post("/api/v1/guest/health")[0] == 405)
+        check("A · la API de configuracion existe pero la de LECTURAS del guest sigue siendo solo GET (un POST ahi no existe: 404, la tabla de operaciones no lo lista)", post("/api/v1/guest/health")[0] == 404)
 
         # ── B · EL CRITERIO DE SALIDA ──
         p0 = persona_of(ssh_port, gap=2)

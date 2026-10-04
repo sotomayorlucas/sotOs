@@ -33,6 +33,9 @@ pub struct Profile {
     pub control: ControlCfg,
     #[serde(default)]
     pub telemetry: TelemetryCfgProfile,
+    /// Fase 7: lo que concierne al listener del panel.
+    #[serde(default)]
+    pub server: ServerCfg,
     /// Directorio del perfil: contra el se resuelven las rutas relativas.  No viene del TOML.
     #[serde(skip)]
     pub base_dir: PathBuf,
@@ -80,12 +83,26 @@ pub struct NetCfg {
     pub expose: bool,
     #[serde(default)]
     pub forward: Vec<Forward>,
+    /// `restrict=on` en la red `user` de QEMU: el invitado NO alcanza al host ni a nada de afuera (solo lo que `forward` abre hacia adentro).  En la red `user` sin esto, `10.0.2.2` es
+    /// el 127.0.0.1 del host: el atacante del senuelo llega a cualquier servicio de loopback del host (el panel esta protegido con mTLS, pero OpenSearch, MISP, una base de datos de
+    /// desarrollo... no).  Cuesta el egreso REAL (paquetes, DNS real): si el despliegue lo necesita, hay que aislar el loopback del host de otra manera (docs/management-plane.md §12).
+    #[serde(default)]
+    pub restrict: bool,
 }
 
 impl Default for NetCfg {
     fn default() -> Self {
-        NetCfg { mac: default_mac(), expose: false, forward: vec![] }
+        NetCfg { mac: default_mac(), expose: false, forward: vec![], restrict: false }
     }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerCfg {
+    /// Otros `host:puerto` por los que el navegador llega al panel, para cuando un tunel usa OTRO puerto local (`ssh -L 9000:127.0.0.1:8480` → `localhost:9000`).  El listener sigue siendo
+    /// SOLO loopback; esto solo amplia los `Host`/`Origin` que se aceptan y el SAN que hay que pedirle a la PKI (`sothostd-pki.py init --host`).
+    #[serde(default)]
+    pub extra_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -280,6 +297,15 @@ impl Profile {
         if !ok_name {
             return bad(format!("vm.name {n:?}: minusculas, digitos y guiones, empieza con letra, hasta 32 (se usa como nombre de directorio)"));
         }
+        for h in &self.server.extra_hosts {
+            let ok = match h.rsplit_once(':') {
+                Some((host, port)) => !host.is_empty() && host.len() <= 253 && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') && port.parse::<u16>().map(|p| p != 0).unwrap_or(false) && !port.starts_with('0'),
+                None => false,
+            };
+            if !ok {
+                return bad(format!("server.extra_hosts {h:?}: nombre:puerto (solo letras, digitos, '.' y '-')"));
+            }
+        }
         if self.control.write && !self.control.enabled {
             return bad("control.write necesita control.enabled = true: la escritura viaja por el canal de control".into());
         }
@@ -442,6 +468,9 @@ impl Profile {
             a("-device"), a("virtio-blk-pci,drive=disk0"),
         ]);
         let mut netdev = String::from("user,id=net0");
+        if self.net.restrict {
+            netdev.push_str(",restrict=on");
+        }
         for f in &self.net.forward {
             netdev.push_str(&format!(",hostfwd={}:{}:{}-:{}", f.proto, f.host_addr, f.host_port, f.guest_port));
         }
@@ -680,5 +709,24 @@ image = "d.img"
         assert_eq!(p.resolve("/abs/k"), PathBuf::from("/abs/k"));
         assert_eq!(p.resolve("../../build/x"), PathBuf::from("/build/x"), "sube por encima del perfil y se normaliza");
         assert_eq!(p.resolve("./a/../b"), PathBuf::from("/etc/sot/b"));
+    }
+
+    #[test]
+    fn restrict_aisla_al_invitado_del_host_y_nace_apagado() {
+        let base = "[vm]\nname = \"t\"\nmemory_mb = 256\n[boot]\nkernel = \"k\"\ninitrd = \"i\"\n[disk]\nimage = \"d\"\n";
+        let paths = InstancePaths::new(Path::new("/tmp/x"), "t");
+        let nd = |p: &Profile| p.qemu_args(&paths, 1).unwrap().into_iter().find(|a| a.starts_with("user,id=net0")).unwrap();
+        assert_eq!(nd(&Profile::parse(base).unwrap()), "user,id=net0", "por omision NO restringe: el egreso real es una decision de despliegue");
+        let r = Profile::parse(&format!("{base}[net]\nrestrict = true\n")).unwrap();
+        assert_eq!(nd(&r), "user,id=net0,restrict=on");
+    }
+
+    #[test]
+    fn extra_hosts_solo_acepta_nombre_y_puerto() {
+        let base = "[vm]\nname = \"t\"\nmemory_mb = 256\n[boot]\nkernel = \"k\"\ninitrd = \"i\"\n[disk]\nimage = \"d\"\n";
+        assert!(Profile::parse(&format!("{base}[server]\nextra_hosts = [\"localhost:9000\", \"panel.lab:8443\"]\n")).is_ok());
+        for malo in ["localhost", "localhost:0", "localhost:70000", ":9000", "a b:9000", "http://x:1", "x@y:1", "x/y:1", "x:09"] {
+            assert!(Profile::parse(&format!("{base}[server]\nextra_hosts = [{malo:?}]\n")).is_err(), "{malo:?} deberia rechazarse");
+        }
     }
 }

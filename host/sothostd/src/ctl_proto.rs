@@ -509,7 +509,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn vectors(name: &str) -> Vec<Vec<String>> {
-        let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/vectors").join(name);
+        let p = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").into())).join("../../tests/vectors").join(name);
         std::fs::read_to_string(&p)
             .unwrap_or_else(|e| panic!("{}: {e} (los genera tools/mgmt_vectors.py)", p.display()))
             .lines()
