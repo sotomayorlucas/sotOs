@@ -227,7 +227,13 @@ uint32_t sotbox_display_pid_for_procd_slot(uint32_t procd_slot) {
     return zombie_display_for_procd(procd_slot);
 }
 
+/* UN `pid_t` ES DE 32 BITS.  El registro del syscall trae el valor en los 32 bajos y NO define los altos: Linux los ignora (`(pid_t)`), y una libc que pasa el -1 de
+ * `waitpid(-1, ...)` con un `mov $-1, %edi` deja 0x00000000ffffffff.  Sin truncar, ese «cualquier hijo» se leia como el pid 4294967295: ningun hijo tiene ese pid, wait4 daba ECHILD
+ * de inmediato y el shell seguia sin esperar (bash 4.4 de la persona SUSE: `sleep 3` devolvia el prompt al instante y la salida de `cat` llegaba con un comando de retraso). */
+static int64_t pid_arg_as_pid_t(int64_t pid) { return (int64_t)(int32_t)pid; }
+
 int64_t sotbox_pid_arg_to_synthetic(int64_t pid) {
+    pid = pid_arg_as_pid_t(pid);
     if (pid <= 0) return pid;
     if (pid <= (int64_t)SOTBOX_MAX_SLOTS) return pid;      /* already synthetic */
     uint32_t s = sotbox_display_to_synthetic_pid((uint32_t)pid);
@@ -241,6 +247,7 @@ int64_t sotbox_pid_arg_to_synthetic(int64_t pid) {
 static uint32_t sotbox_zombie_key_of_display(uint32_t display_pid);
 static uint32_t sotbox_zombie_key_of_synthetic(uint32_t synthetic_pid);
 int64_t sotbox_pid_arg_to_key(int64_t pid) {
+    pid = pid_arg_as_pid_t(pid);
     if (pid <= 0) return pid;
     if (pid <= (int64_t)SOTBOX_MAX_SLOTS) {
         lucas_state_t *st = g_slots[pid - 1];
