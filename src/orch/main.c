@@ -2019,26 +2019,13 @@ static void orch_handle_dave(void)
      * no dependa de lo que haga una recien llegada. */
     { const void *x = NULL; unsigned long xs = 0; const char *xsrc = "?";
       static const struct { const char *f, *t; } MAS[] = {
-          /* `string.c` CORRE ENTERO ahora —1.973.924 aserciones, el archivo
-           * mas grande de la suite— y por eso queda AFUERA de la corrida por
-           * omision: sin la tabla de MAYUSCULAS de Unicode de ntdll,
-           * `_wcsicmp` difiere en todo el rango no ASCII y el archivo emite
-           * 1.241.355 lineas de fallo y 3.724.162 syscalls, que son 72 MB de
-           * log y cuatro minutos de reloj.
-           *
-           * No es que falle: es que el log tapa todo lo demas, y este arbol
-           * ya se comio una vez un incidente por un log de 772.288 lineas.
-           * Vuelve con la tabla de caja, que es un dato y no un algoritmo. */
-          /* `rtlstr.c` queda afuera por lo MISMO que `string.c`, y por eso
-           * vale la pena decirlo una segunda vez: ahora CORRE —3.474.235
-           * syscalls contra 3 antes de las Rtl* de cadena— y emite 1.158.068
-           * lineas de fallo, todas de la misma forma («wrong result -1»),
-           * todas del rango no ASCII.  Es la tabla de mayusculas de Unicode
-           * que daVE no tiene: un DATO, no un algoritmo.
-           *
-           * Dos archivos bloqueados por la misma pieza que falta es
-           * informacion, no casualidad: la tabla de caja es lo siguiente que
-           * hay que traer, y cuando este, los dos vuelven de una. */
+          /* `string.c` y `rtlstr.c` VUELVEN a la corrida por omision.  Estuvieron afuera porque, sin la tabla de MAYUSCULAS de Unicode de ntdll, emitian
+           * 1.241.355 y 1.158.068 lineas de fallo (72 MB de log y cuatro minutos de reloj, que tapaban todo lo demas — este arbol ya se comio una vez un
+           * incidente por un log de 772.288 lineas).  La tabla es un DATO y no un algoritmo (dave/nt/native/casemap.h, sacada de l_intl.nls), y con ella,
+           * la pagina 1252, UTF-8, los enteros, RtlFormatMessage y el monton quedan en 0 y 1 fallos de cerca de dos millones de aserciones cada una:
+           * el log ya no pesa. */
+          { "ntdll_rtlstr.exe",    "ORACULO · rtlstr.c · cadenas de NT" },
+          { "ntdll_string.exe",    "ORACULO · string.c · el CRT de ntdll" },
           { "ntdll_path.exe",      "ORACULO · path.c · rutas DOS y NT" },
           { "ntdll_env.exe",       "ORACULO · env.c · el bloque de entorno" },
           { "ntdll_time.exe",      "ORACULO · time.c · el tiempo de NT" },

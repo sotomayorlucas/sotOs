@@ -2931,30 +2931,44 @@ static int WINAPI ds_lstrcmpW(const unsigned short *a, const unsigned short *b)
 IMP(lstrcmpW, ds_lstrcmpW);
 /* ── `MultiByteToWideChar` / `WideCharToMultiByte` ───────────────────────
  *
- * El arnes trabaja en ASCII, asi que la conversion es directa: un byte por
- * caracter.  Con una pagina de codigos de verdad esto seria otra cosa, y el
- * dia que haga falta va en `ds_widen`/`ds_narrow`, que es donde ya esta.
+ * Como en Windows de verdad, kernelbase NO convierte: llama a ntdll.  `CP_UTF8` va a `RtlUTF8ToUnicodeN` /
+ * `RtlUnicodeToUTF8N` y cualquier otra pagina a `RtlMultiByteToUnicodeN` / `RtlUnicodeToMultiByteN` (la ANSI, que en
+ * daVE es la 1252).  Asi lo que mide el oraculo con estas dos es LA CONVERSION DE daVE y no la del arnes: antes esto
+ * ensanchaba byte a byte e ignoraba la pagina, y una tercera parte de los «hallazgos» de rtlstr.c eran el arnes
+ * midiendose a si mismo (`\xC2\x80` salia como dos caracteres).
  *
- * NO son cosmeticas.  `nt_get_file_attrs` (file.c) empieza convirtiendo el
- * nombre y, si la conversion devuelve cero, se va con STATUS_UNSUCCESSFUL
- * sin llegar a llamar a `NtQueryAttributesFile`.  O sea que un stub aqui
- * hacia que dos docenas de aserciones midieran el ARNES y no a daVE, con un
- * codigo —c0000001— que no menciona ni rutas ni conversiones.
+ * NO son cosmeticas.  `nt_get_file_attrs` (file.c) empieza convirtiendo el nombre y, si la conversion devuelve cero, se
+ * va con STATUS_UNSUCCESSFUL sin llegar a llamar a `NtQueryAttributesFile`.
  *
- * `cch == -1` quiere decir «hasta el terminador, y cuentalo»; con `cap == 0`
- * se contesta cuanto haria falta sin escribir nada, que es como se pregunta
- * el tamaño. */
+ * `cch == -1` quiere decir «hasta el terminador, y cuentalo»; con `cap == 0` se contesta cuanto haria falta sin escribir
+ * nada, que es como se pregunta el tamaño.  Con `MB_ERR_INVALID_CHARS` (8) una entrada UTF-8 invalida da 0 y
+ * ERROR_NO_UNICODE_TRANSLATION (1113) —y el buffer queda escrito, como en Windows. */
+typedef LONG (WINAPI *ds_mb2wc_fn)(unsigned short *, ULONG, ULONG *, const char *, ULONG);
+typedef LONG (WINAPI *ds_wc2mb_fn)(char *, ULONG, ULONG *, const unsigned short *, ULONG);
+typedef LONG (WINAPI *ds_mb2size_fn)(ULONG *, const char *, ULONG);
+typedef LONG (WINAPI *ds_wc2size_fn)(ULONG *, const unsigned short *, ULONG);
+static void *ds_ntdll_fn(const char *name) { return ds_get_proc(ds_GetModuleHandleA("ntdll.dll"), name); }
+
 static int WINAPI ds_MultiByteToWideChar(UINT cp, DWORD fl, const char *in,
                                          int cch, unsigned short *out, int cap)
 {
-    (void)cp; (void)fl;
-    if (!in) { ds_SetLastError(87); return 0; }
+    if (!in || !cch || cap < 0 || (cap && !out)) { ds_SetLastError(87); return 0; }
     int n = cch;
     if (n < 0) { n = 0; while (in[n]) n++; n++; }   /* con el terminador */
-    if (cap == 0) return n;
-    if (!out || cap < n) { ds_SetLastError(122 /*INSUFFICIENT_BUFFER*/); return 0; }
-    for (int i = 0; i < n; ++i) out[i] = (unsigned char)in[i];
-    return n;
+    int utf8 = (cp == 65001);
+    ds_mb2wc_fn f = (ds_mb2wc_fn)ds_ntdll_fn(utf8 ? "RtlUTF8ToUnicodeN" : "RtlMultiByteToUnicodeN");
+    if (!f) { ds_SetLastError(120); return 0; }
+    ULONG bytes = 0;
+    LONG st;
+    if (!cap && !utf8) {                              /* preguntar el tamaño: la funcion de conversion no cuenta, la de `...Size` si */
+        ds_mb2size_fn g = (ds_mb2size_fn)ds_ntdll_fn("RtlMultiByteToUnicodeSize");
+        st = g ? g(&bytes, in, (ULONG)n) : (LONG)0xC0000002;
+    } else
+        st = f(cap ? out : 0, (ULONG)cap * 2, &bytes, in, (ULONG)n);
+    if (st == (LONG)0xC0000023 || st == (LONG)0x80000005) { ds_SetLastError(122 /*INSUFFICIENT_BUFFER*/); return 0; }
+    if (st == 0x107 && utf8 && (fl & 8)) { ds_SetLastError(1113 /*NO_UNICODE_TRANSLATION*/); return 0; }
+    if (st < 0) { ds_SetLastError(87); return 0; }
+    return (int)(bytes / 2);
 }
 IMP(MultiByteToWideChar, ds_MultiByteToWideChar);
 
@@ -2963,16 +2977,25 @@ static int WINAPI ds_WideCharToMultiByte(UINT cp, DWORD fl,
                                          char *out, int cap,
                                          const char *def, BOOL *used)
 {
-    (void)cp; (void)fl; (void)def;
+    (void)def;
     if (used) *used = FALSE;
-    if (!in) { ds_SetLastError(87); return 0; }
+    if (!in || !cch || cap < 0 || (cap && !out)) { ds_SetLastError(87); return 0; }
     int n = cch;
     if (n < 0) { n = 0; while (in[n]) n++; n++; }
-    if (cap == 0) return n;
-    if (!out || cap < n) { ds_SetLastError(122); return 0; }
-    for (int i = 0; i < n; ++i)
-        out[i] = (in[i] < 256) ? (char)in[i] : '?';
-    return n;
+    int utf8 = (cp == 65001);
+    ds_wc2mb_fn f = (ds_wc2mb_fn)ds_ntdll_fn(utf8 ? "RtlUnicodeToUTF8N" : "RtlUnicodeToMultiByteN");
+    if (!f) { ds_SetLastError(120); return 0; }
+    ULONG bytes = 0;
+    LONG st;
+    if (!cap && !utf8) {
+        ds_wc2size_fn g = (ds_wc2size_fn)ds_ntdll_fn("RtlUnicodeToMultiByteSize");
+        st = g ? g(&bytes, in, (ULONG)n * 2) : (LONG)0xC0000002;
+    } else
+        st = f(cap ? out : 0, (ULONG)cap, &bytes, in, (ULONG)n * 2);
+    if (st == (LONG)0xC0000023 || st == (LONG)0x80000005) { ds_SetLastError(122); return 0; }
+    if (st == 0x107 && utf8 && (fl & 0x80 /*WC_ERR_INVALID_CHARS*/)) { ds_SetLastError(1113 /*NO_UNICODE_TRANSLATION*/); return 0; }
+    if (st < 0) { ds_SetLastError(87); return 0; }
+    return (int)bytes;
 }
 IMP(WideCharToMultiByte, ds_WideCharToMultiByte);
 
@@ -3049,7 +3072,7 @@ int wcsnicmp(const unsigned short *a, const unsigned short *b, size_t n)
     return 0;
 }
 
-/* swprintf MINIMO · om.c solo usa %u y %s (ancho).  Cualquier otra conversion
+/* swprintf MINIMO · om.c solo usa %u y %s (ancho), y el bucle de RtlFormatMessage de rtlstr.c usa %c.  Cualquier otra conversion
  * se copia TAL CUAL en vez de inventarse un formato: una cadena con un `%d`
  * literal es rara y visible; una conversion adivinada produce texto plausible
  * y equivocado, que es peor.
@@ -3076,6 +3099,9 @@ static int ds_swprintf_v(unsigned short *out, size_t cap, const unsigned short *
             const unsigned short *p = __builtin_va_arg(ap, const unsigned short *);
             while (p && *p && o + 1 < cap) out[o++] = *p++;
             ++i;
+        } else if (c == 'c') {                       /* rtlstr.c arma las respuestas esperadas del bucle de RtlFormatMessage con `%c` */
+            unsigned v = __builtin_va_arg(ap, unsigned);
+            out[o++] = (unsigned short)v; ++i;
         } else if (c == '%') {
             out[o++] = '%'; ++i;
         } else {

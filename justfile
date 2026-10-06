@@ -1553,11 +1553,36 @@ test-dave-section:
     cc -O1 -Wall -o /tmp/dave_section_unit src/test/dave_section_unit/dave_section_unit.c dave/nt/section.c dave/nt/io.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/nt/vmem.c dave/vm/vad.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_section_unit
 
+# daVE · las funciones de CADENA del ntdll nativo (tabla de mayusculas/minusculas de NT, la asimetria de Windows, comparaciones que devuelven la
+# DIFERENCIA): compila el MISMO ntdll_native.c para el host y corre las formulas de string.c y rtlstr.c de Wine (3,7 millones de comprobaciones).
+test-dave-strings:
+    cc -std=gnu11 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c dave/nt/native/ntdll_native.c -o /tmp/ntdll_native_host.o
+    python3 tools/dave_wine_tables.py external/wine-tests/dlls/ntdll/tests/string.c /tmp/wine_ctype_tables.h
+    python3 tools/dave_wine_tables.py external/wine-tests/dlls/ntdll/tests/string.c /tmp/wine_printf_tables.h printf
+    cc -std=gnu11 -O1 -Wall -Wextra -fno-builtin -DHAVE_WINE_TABLES -o /tmp/dave_strings_unit src/test/dave_strings_unit/dave_strings_unit.c /tmp/ntdll_native_host.o
+    /tmp/dave_strings_unit
+    python3 tools/dave_wine_tables.py external/wine-tests/dlls/ntdll/tests/rtlstr.c /tmp/wine_rtlstr_tables.h rtlstr
+    cc -std=gnu11 -O1 -Wall -Wextra -fno-builtin -DWINE_RTLSTR_TABLES='"/tmp/wine_rtlstr_tables.h"' -o /tmp/dave_rtlstr_unit src/test/dave_rtlstr_unit/dave_rtlstr_unit.c /tmp/ntdll_native_host.o
+    /tmp/dave_rtlstr_unit
+    python3 tools/dave-fmt-diff.py check
+
+# daVE · el MONTON del ntdll nativo (RtlAllocateHeap/RtlFreeHeap/RtlReAllocateHeap/RtlSizeHeap): reciclado de millones de reservas, tamaños, ceros, grandes, ajenos.
+test-dave-heap:
+    cc -std=gnu11 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c dave/nt/native/ntdll_native.c -o /tmp/ntdll_native_host.o
+    cc -std=gnu11 -O1 -Wall -Wextra -fno-builtin -o /tmp/dave_heap_unit src/test/dave_heap_unit/dave_heap_unit.c /tmp/ntdll_native_host.o
+    /tmp/dave_heap_unit
+
+# daVE · las funciones de RUTA del ntdll nativo (RtlGetFullPathName_U, RtlDosPathNameToNtPathName_U, RtlDetermineDosPathNameType_U...): el oraculo es la tabla de
+# casos de path.c de Wine corrida contra el MISMO ntdll_native.c compilado para el host; el techo (2) son los dos hallazgos conocidos de 'C:\\nonexistent\\nul' (Windows
+# falla con OBJECT_NAME_INVALID porque el directorio no existe; para decidirlo la conversion necesita ver el arbol de archivos, que el ntdll nativo no tiene).
+test-dave-path:
+    python3 tools/dave-path-oracle.py --max 2
+
 test-dave-info:
     cc -O1 -Wall -o /tmp/dave_info_unit src/test/dave_info_unit/dave_info_unit.c dave/nt/info.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_info_unit
 
-test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-section test-dave-reg test-dave-thread test-dave-except test-dave-win test-dave-om test-dave-peb test-dave-clr test-dave-macho test-dave-hito1a
+test-dave: test-dave-strings test-dave-heap test-dave-path test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-section test-dave-reg test-dave-thread test-dave-except test-dave-win test-dave-om test-dave-peb test-dave-clr test-dave-macho test-dave-hito1a
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #

@@ -49,6 +49,7 @@ typedef int                NTSTATUS;
 #define STATUS_INVALID_PARAMETER_2 ((NTSTATUS)0xC00000F0u)
 #define STATUS_NAME_TOO_LONG       ((NTSTATUS)0xC0000106u)
 #define STATUS_BUFFER_TOO_SMALL   0xC0000023
+#define STATUS_BUFFER_OVERFLOW    0x80000005
 #define STATUS_TIMEOUT            0x00000102
 #define STATUS_ACCESS_VIOLATION   0xC0000005
 
@@ -57,6 +58,40 @@ typedef int                NTSTATUS;
 
 typedef struct { u16 Length, MaximumLength; u8 *Buffer; } ANSI_STRING;
 typedef struct { u16 Length, MaximumLength; u16 *Buffer; } UNICODE_STRING;
+
+/* ── MAYUSCULAS Y MINUSCULAS DE UNICODE · UN DATO, NO UN ALGORITMO ────────
+ *
+ * La tabla es la de NT en el formato de `l_intl.nls` (la genera tools/dave-gen-casemap.py): tres niveles que
+ * devuelven un DELTA.  Hasta que existio, `RtlUpcaseUnicodeChar` sabia ASCII y la mitad de Latin-1, y todo
+ * lo que compara nombres sin distinguir mayusculas —archivos, claves, objetos con nombre, mutex— se
+ * equivocaba fuera de ASCII.  NT compara SUBIENDO a mayuscula, no bajando: comparar «_» con «a» da otro
+ * signo segun el sentido del pliegue (0x5F < 0x61, pero 0x5F > 0x41). */
+#include "casemap.h"
+static u16 dn_casemap(u32 base, u16 c)
+{
+    const unsigned short *t = dn_casetable + base;
+    return (u16)(c + t[t[t[c >> 8] + ((c >> 4) & 15)] + (c & 15)]);
+}
+static u16 dn_upcase(u16 c)   { return dn_casemap(2u, c); }
+static u16 dn_downcase(u16 c) { return dn_casemap(2u + dn_casetable[1], c); }
+
+/* ── LA PAGINA DE CODIGOS ANSI: WINDOWS-1252 ──────────────────────────────
+ *
+ * La ANSI de un Windows en ingles o en español es la 1252, NO Latin-1: los bytes 0x80..0x9F son «€ ‚ ƒ „ … † ‡ ˆ ‰ Š ‹ Œ Ž ‘ ’ “ ” • – — ˜ ™ š › œ ž Ÿ» y no controles C1.  daVE los convertia como Latin-1 en un lado y
+ * como «?» en otro; una nota de rescate con «€» (0x80) salia como un caracter de control.  Los datos salen de
+ * tools/dave-gen-ctype.py.  Lo que queda sin tabla y dicho: la pagina OEM (437 en un Windows en ingles) es la
+ * misma que la ANSI aca, y las demas paginas (DBCS, UTF-8 como ANSI) no existen. */
+#include "ctype_nt.h"
+static u16 dn_acp_to_wc(u8 b) { return (b >= 0x80 && b < 0xA0) ? dn_cp1252[b - 0x80] : (u16)b; }
+/* 1 y el byte si el caracter existe en la 1252; 0 si no (quien llama pone «?») */
+static int dn_wc_to_acp(u16 wc, u8 *out)
+{
+    if (wc < 0x80 || (wc >= 0xA0 && wc < 0x100)) { *out = (u8)wc; return 1; }
+    for (u32 i = 0; i < 32; ++i)
+        if (dn_cp1252[i] == wc) { *out = (u8)(0x80 + i); return 1; }
+    return 0;
+}
+static u8 dn_acp_char(u16 wc) { u8 b; return dn_wc_to_acp(wc, &b) ? b : (u8)'?'; }
 
 /* ── LA TABLA · el contrato con module.c ─────────────────────────────────
  *
@@ -94,38 +129,119 @@ volatile void *dave_native_imports[DN_IMP_COUNT];
 
 typedef NTSTATUS (__attribute__((ms_abi)) *alloc_fn)(void *, void **, u64,
                                                      u64 *, u32, u32);
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_vmfree_fn)(void *, void **, u64 *, u32);
 
-/* ── UN MONTON MINIMO ─────────────────────────────────────────────────────
+/* ── EL MONTON ────────────────────────────────────────────────────────────
  *
- * RtlAllocateHeap de verdad es un asignador con listas, arenas y estadisticas.
- * Aqui hay un bump sobre NtAllocateVirtualMemory, y NO SE LIBERA — igual que
- * el del arnes de pruebas, y por el mismo motivo: una caja daVE corre un
- * binario y muere.
+ * Antes era un bump de 256 KiB que NO liberaba: «una caja daVE corre un binario y muere».  Falso para lo que mas importa —una muestra que se queda un rato
+ * en un bucle, y mas aun si es de la que reservan y liberan cadenas— porque a las ~3000 conversiones de ruta (cada una reserva su `UNICODE_STRING`, y quien la
+ * llama la devuelve con RtlFreeUnicodeString) la caja se quedaba sin monton y empezaba a devolver STATUS_NO_MEMORY.
  *
- * Queda DICHO y no disimulado.  El dia que un binario recicle memoria en
- * serio, este es el sitio, y el sintoma de no hacerlo sera quedarse sin
- * memoria y no corromperse — que es el fallo correcto de los dos. */
-#define DN_ARENA  (256u * 1024u)
-static u8 *dn_arena;
-static u64 dn_used;
+ * Ahora es un asignador de listas libres por clase de tamaño (potencias de dos desde 32 B), con una cabecera de 16 bytes por bloque que guarda el tamaño
+ * pedido —asi RtlSizeHeap y RtlReAllocateHeap saben cuanto hay—, trozos de 1 MiB pedidos a NtAllocateVirtualMemory segun hacen falta, y bloques grandes
+ * (> 64 KiB) que se piden y se devuelven enteros.  Un cerrojo de giro serializa las listas: los hilos de una caja comparten monton.
+ *
+ * Lo que NO hace, dicho: no junta bloques contiguos (una carga que reserve mucho de un tamaño y despues otro mayor deja el primero en su lista), no mira
+ * dobles liberaciones salvo la marca de la cabecera, y `heap` se sigue ignorando (hay UN monton). */
+#define DN_HDR       16u
+#define DN_CHUNK     (1024u * 1024u)
+#define DN_NCLS      12u                          /* 32 B ... 64 KiB */
+#define DN_BIGMIN    (65536u - DN_HDR)
+#define DN_MAXCHUNK  256u
+#define DN_MAXBIG    256u
+#define DN_HMAGIC    0x4D484E44u                  /* «DNHM» */
+#define DN_HFREE     0x45454652u
+
+typedef struct { u32 magic; u32 cls; u64 size; } dn_hdr;
+static u8 *dn_cur, *dn_end;
+static void *dn_flist[DN_NCLS];
+static struct { u8 *base; u64 size; } dn_chunks[DN_MAXCHUNK], dn_bigs[DN_MAXBIG];
+static u32 dn_nchunks, dn_nbigs;
+static volatile int dn_hlock;
+
+static void dn_hacq(void) { while (__atomic_exchange_n(&dn_hlock, 1, __ATOMIC_ACQUIRE)) __builtin_ia32_pause(); }
+static void dn_hrel(void) { __atomic_store_n(&dn_hlock, 0, __ATOMIC_RELEASE); }
+
+static void *dn_vm(u64 bytes)
+{
+    alloc_fn f = (alloc_fn)dave_native_imports[DN_IMP_AllocVM];
+    if (!f) return 0;
+    void *base = 0; u64 size = bytes;
+    if (f((void *)(s64)-1, &base, 0, &size, MEM_COMMIT_RESERVE, PAGE_READWRITE) != STATUS_SUCCESS) return 0;
+    return base;
+}
 
 static void *dn_alloc(u64 n)
 {
-    n = (n + 15u) & ~(u64)15u;
-    if (!dn_arena) {
-        alloc_fn f = (alloc_fn)dave_native_imports[DN_IMP_AllocVM];
-        if (!f) return 0;
-        void *base = 0; u64 size = DN_ARENA;
-        if (f((void *)(s64)-1, &base, 0, &size, MEM_COMMIT_RESERVE,
-              PAGE_READWRITE) != STATUS_SUCCESS)
-            return 0;
-        dn_arena = (u8 *)base;
-        dn_used = 0;
+    u64 need = n + DN_HDR;
+    if (need < n) return 0;
+    dn_hdr *h;
+    if (n > DN_BIGMIN) {                           /* grande: un bloque propio */
+        u64 sz = (need + 4095u) & ~(u64)4095u;
+        dn_hacq();
+        if (dn_nbigs >= DN_MAXBIG) { dn_hrel(); return 0; }
+        dn_hrel();
+        u8 *base = (u8 *)dn_vm(sz);
+        if (!base) return 0;
+        dn_hacq();
+        if (dn_nbigs >= DN_MAXBIG) { dn_hrel(); return 0; }
+        dn_bigs[dn_nbigs].base = base; dn_bigs[dn_nbigs].size = sz; ++dn_nbigs;
+        dn_hrel();
+        h = (dn_hdr *)base; h->magic = DN_HMAGIC; h->cls = 0xFF; h->size = n;
+        return base + DN_HDR;
     }
-    if (dn_used + n > DN_ARENA) return 0;
-    void *p = dn_arena + dn_used;
-    dn_used += n;
-    return p;
+    u32 cls = 0; u64 bs = 32;
+    while (bs < need) { bs <<= 1; ++cls; }
+    dn_hacq();
+    u8 *blk = (u8 *)dn_flist[cls];
+    if (blk) { dn_flist[cls] = *(void **)(blk + DN_HDR); dn_hrel(); }
+    else {
+        if (!dn_cur || (u64)(dn_end - dn_cur) < bs) {
+            dn_hrel();
+            u8 *c = (u8 *)dn_vm(DN_CHUNK);
+            if (!c) return 0;
+            dn_hacq();
+            if (dn_nchunks >= DN_MAXCHUNK) { dn_hrel(); return 0; }
+            dn_chunks[dn_nchunks].base = c; dn_chunks[dn_nchunks].size = DN_CHUNK; ++dn_nchunks;
+            dn_cur = c; dn_end = c + DN_CHUNK;           /* lo que quedaba del trozo anterior se pierde */
+        }
+        blk = dn_cur; dn_cur += bs;
+        dn_hrel();
+    }
+    h = (dn_hdr *)blk; h->magic = DN_HMAGIC; h->cls = cls; h->size = n;
+    return blk + DN_HDR;
+}
+
+/* ¿Es un bloque nuestro? · por rango, SIN leer la cabecera de un puntero cualquiera (que podria no ser legible). */
+static dn_hdr *dn_hdr_of(void *p)
+{
+    u8 *q = (u8 *)p;
+    if (!q || ((u64)q & 15u)) return 0;
+    for (u32 i = 0; i < dn_nchunks; ++i)
+        if (q >= dn_chunks[i].base + DN_HDR && q < dn_chunks[i].base + dn_chunks[i].size) { dn_hdr *h = (dn_hdr *)(q - DN_HDR); return h->magic == DN_HMAGIC ? h : 0; }
+    for (u32 i = 0; i < dn_nbigs; ++i)
+        if (q == dn_bigs[i].base + DN_HDR) { dn_hdr *h = (dn_hdr *)(q - DN_HDR); return h->magic == DN_HMAGIC ? h : 0; }
+    return 0;
+}
+
+static u8 dn_free(void *p)
+{
+    dn_hacq();
+    dn_hdr *h = dn_hdr_of(p);
+    if (!h) { dn_hrel(); return 0; }
+    if (h->cls == 0xFF) {
+        u8 *base = (u8 *)h;
+        for (u32 i = 0; i < dn_nbigs; ++i) if (dn_bigs[i].base == base) { dn_bigs[i] = dn_bigs[--dn_nbigs]; break; }
+        h->magic = DN_HFREE;
+        dn_hrel();
+        dn_vmfree_fn f = (dn_vmfree_fn)dave_native_imports[DN_IMP_FreeVM];
+        if (f) { void *b = base; u64 z = 0; f((void *)(s64)-1, &b, &z, 0x8000 /* MEM_RELEASE */); }
+        return 1;
+    }
+    h->magic = DN_HFREE;
+    *(void **)p = dn_flist[h->cls]; dn_flist[h->cls] = h;
+    dn_hrel();
+    return 1;
 }
 
 static u64 dn_strlen(const char *s) { u64 n = 0; while (s[n]) ++n; return n; }
@@ -181,9 +297,12 @@ DN_EXPORT u8 RtlCreateUnicodeStringFromAsciiz(UNICODE_STRING *d, const char *s)
 
 /* RtlDuplicateUnicodeString · copia una UNICODE_STRING a memoria nueva.
  *
- * `add` es una mascara: 1 = añadir el NUL, 2 = duplicar tambien la cadena
- * vacia.  Sin el bit 1, la copia NO va terminada y quien la use como cadena C
- * lee mas alla — que es exactamente lo que hace `debugstr_w` del oraculo.
+ * `add` es una mascara: 1 = terminar la copia con un NUL, 2 = ALLOCATE_NULL_STRING (asignar aunque la cadena sea vacia), que solo vale junto con 1:
+ * `2` suelto es INVALID_PARAMETER, igual que cualquier bit mas alla de los dos primeros.  Una fuente con `Length > MaximumLength`, o sin buffer pero
+ * con `MaximumLength` distinto de cero, no es una cadena valida: INVALID_PARAMETER y el destino queda INTACTO.  Una fuente vacia con `add` sin el
+ * bit 2 da un destino vacio y SIN buffer (Length = MaximumLength = 0, Buffer NULL); con `add = 3` da una cadena vacia con su NUL
+ * (Length 0, MaximumLength 2).  Sin el bit 1 la copia NO va terminada y quien la use como cadena C lee mas alla — que es exactamente lo que
+ * hace `debugstr_w` del oraculo.
  *
  * FALTABA, y no fallaba diciendolo: om.c la llama en `add_object_type` para
  * guardarse el nombre de cada tipo, se quedaba con Buffer NULL, y la vuelta
@@ -194,8 +313,10 @@ DN_EXPORT u32 RtlDuplicateUnicodeString(u32 add, const UNICODE_STRING *src,
                                         UNICODE_STRING *dst)
 {
     if (!src || !dst) return 0xC000000Du;            /* INVALID_PARAMETER */
-    if ((add & ~3u) || (add == 3u)) return 0xC000000Du;
-    if (src->Length == 0 && !(add & 2u)) {
+    if ((add & ~3u) || add == 2u) return 0xC000000Du;
+    if (src->Length > src->MaximumLength || (!src->Buffer && src->MaximumLength))
+        return 0xC000000Du;
+    if (src->Length == 0 && add != 3u) {
         dst->Length = dst->MaximumLength = 0;
         dst->Buffer = 0;
         return 0;
@@ -228,9 +349,11 @@ DN_EXPORT u8 RtlCreateUnicodeString(UNICODE_STRING *d, const u16 *s)
 /* Liberar no libera · ver el comentario del monton.  Lo que SI hace es dejar
  * la cadena vacia, que es lo observable: un programa que la reusa despues de
  * liberarla tiene que ver una cadena vacia y no la de antes. */
+/* Devuelven el buffer al monton (un puntero que no es del monton no se toca: `dn_free` lo ignora) y dejan la cadena en cero. */
 DN_EXPORT void RtlFreeUnicodeString(UNICODE_STRING *s)
 {
     if (!s) return;
+    if (s->Buffer) dn_free(s->Buffer);
     s->Length = s->MaximumLength = 0;
     s->Buffer = 0;
 }
@@ -238,6 +361,7 @@ DN_EXPORT void RtlFreeUnicodeString(UNICODE_STRING *s)
 DN_EXPORT void RtlFreeAnsiString(ANSI_STRING *s)
 {
     if (!s) return;
+    if (s->Buffer) dn_free(s->Buffer);
     s->Length = s->MaximumLength = 0;
     s->Buffer = 0;
 }
@@ -248,34 +372,40 @@ DN_EXPORT NTSTATUS RtlUnicodeStringToAnsiString(ANSI_STRING *d,
 {
     if (!d || !s) return STATUS_INVALID_PARAMETER;
     u64 n = s->Length / 2;
+    if (n + 1 > 0xFFFFu) return (NTSTATUS)0xC00000F0u;   /* STATUS_INVALID_PARAMETER_2: no cabe en un USHORT */
+    u64 cap, nw = n;
+    NTSTATUS st = STATUS_SUCCESS;
     if (alloc) {
         u8 *b = (u8 *)dn_alloc(n + 1);
         if (!b) return STATUS_NO_MEMORY;
         d->Buffer = b;
         d->MaximumLength = (u16)(n + 1);
     } else if (d->MaximumLength < n + 1) {
-        /* SIN asignar y no cabe · el largo que HARIA FALTA se deja igual, que
-         * es la mitad util de la respuesta cuando falla. */
-        d->Length = (u16)n;
-        return STATUS_BUFFER_TOO_SMALL;
+        /* SIN asignar y no cabe · NO es un fallo duro sino un AVISO (STATUS_BUFFER_OVERFLOW, bit alto 01): se copia lo que entra, dejando
+         * sitio para el cero, y quien mire `Length` ve lo copiado.  Con `MaximumLength` cero no se escribe nada (Windows 11 deja
+         * `Length` en 0; versiones anteriores dejaban el largo completo, y el oraculo acepta las dos). */
+        st = STATUS_BUFFER_OVERFLOW;
+        cap = d->MaximumLength;
+        nw = cap ? cap - 1 : 0;
+        if (!cap) { d->Length = 0; return st; }
     }
-    for (u64 i = 0; i < n; ++i) {
+    for (u64 i = 0; i < nw; ++i) {
         u16 w = s->Buffer[i];
-        /* Fuera de ASCII se marca y no se trunca a la brava · un '?' es un
-         * caracter que el programa puede ver; los ocho bits bajos de un
-         * caracter cualquiera son basura que parece texto. */
-        d->Buffer[i] = w < 0x80 ? (u8)w : (u8)'?';
+        /* Lo que la pagina 1252 no tiene se marca con «?» y no se trunca a la brava: un '?' es un caracter que el
+         * programa puede ver; los ocho bits bajos de uno cualquiera son basura que parece texto. */
+        d->Buffer[i] = dn_acp_char(w);
     }
-    d->Buffer[n] = 0;
-    d->Length = (u16)n;
-    return STATUS_SUCCESS;
+    d->Buffer[nw] = 0;
+    d->Length = (u16)nw;
+    return st;
 }
 
-/* Comparar cadenas UNICODE · `ci` pliega mayusculas ASCII.  Devuelve <0, 0
- * o >0 como strcmp.  La usa medio mundo para comparar nombres de objeto, y
- * hacerla sensible a mayusculas cuando el llamador pidio que no lo sea es
- * como se esconde un nombre detras de una capitalizacion. */
-static u16 dn_fold(u16 c) { return (c >= 'A' && c <= 'Z') ? (u16)(c + 32) : c; }
+/* Comparar cadenas UNICODE · `ci` SUBE a mayuscula con la tabla de NT (no solo ASCII).  Devuelve la DIFERENCIA
+ * de los primeros caracteres que difieren, y si todos coinciden la de los largos en caracteres —no -1/0/1—:
+ * el oraculo (rtlstr.c) lo exige, y un programa que ordene por ese numero ve el de Windows.  La usa medio
+ * mundo para comparar nombres de objeto, y hacerla sensible a mayusculas cuando el llamador pidio que no lo
+ * sea es como se esconde un nombre detras de una capitalizacion. */
+static u16 dn_fold(u16 c) { return dn_upcase(c); }
 
 DN_EXPORT int RtlCompareUnicodeString(const UNICODE_STRING *a,
                                       const UNICODE_STRING *b, u8 ci)
@@ -300,15 +430,13 @@ DN_EXPORT u8 RtlEqualUnicodeString(const UNICODE_STRING *a,
 
 /* ── EL MONTON, COMO LO VE UN BINARIO ─────────────────────────────────────
  *
- * RtlAllocateHeap y companyia sobre el mismo bump.  `heap` se ignora: daVE
- * tiene UN monton, y un programa que pase el handle de otro recibe memoria
- * igual en vez de un fallo.  Es una divergencia ANOTADA y del lado seguro —
- * el fallo contrario (devolver NULL porque el handle no coincide) rompe
- * programas correctos.
+ * RtlAllocateHeap y companyia sobre el asignador de arriba.  `heap` se ignora: daVE tiene UN monton, y un programa que pase el handle de otro recibe
+ * memoria igual en vez de un fallo.  Es una divergencia ANOTADA y del lado seguro — el fallo contrario (devolver NULL porque el handle no coincide)
+ * rompe programas correctos.
  *
- * HEAP_ZERO_MEMORY (0x8) se honra · es el unico flag que cambia lo que el
- * llamador ve, y no honrarlo devuelve basura donde el programa espera ceros. */
+ * HEAP_ZERO_MEMORY (0x8) se honra · es el unico flag que cambia lo que el llamador ve, y no honrarlo devuelve basura donde el programa espera ceros. */
 #define HEAP_ZERO_MEMORY 0x00000008
+#define HEAP_REALLOC_IN_PLACE_ONLY 0x00000010
 
 DN_EXPORT void *RtlAllocateHeap(void *heap, u32 flags, u64 size)
 {
@@ -321,25 +449,49 @@ DN_EXPORT void *RtlAllocateHeap(void *heap, u32 flags, u64 size)
     return p;
 }
 
-/* No libera · ver el comentario del monton.  Devuelve exito porque el
- * programa que libera algo valido no tiene que ver un fallo: el recurso se
- * devuelve cuando la caja muere, que es enseguida. */
+/* Libera de verdad.  Un puntero que no salio de este monton (o ya liberado) es FALSE, que es lo que Windows contesta, y no corrompe nada. */
 DN_EXPORT u8 RtlFreeHeap(void *heap, u32 flags, void *p)
-{ (void)heap; (void)flags; return p != 0; }
+{ (void)heap; (void)flags; return p ? dn_free(p) : 1; }
 
-/* Reasignar COPIA · no hay cabecera de bloque de la que sacar el tamaño
- * viejo, asi que se copia `size` bytes desde el puntero viejo.  Eso lee de
- * mas si el bloque anterior era menor, y por eso el bump entrega bloques
- * alineados a 16 con espacio detras: la lectura cae dentro del arena.  Queda
- * DICHO, porque es el tipo de atajo que despues nadie recuerda. */
+DN_EXPORT u64 RtlSizeHeap(void *heap, u32 flags, void *p)
+{
+    (void)heap; (void)flags;
+    dn_hacq(); dn_hdr *h = dn_hdr_of(p); u64 n = h ? h->size : (u64)-1; dn_hrel();
+    return n;
+}
+
+/* Reasignar conserva `min(viejo, nuevo)` bytes y los de mas, si hay, quedan a cero con HEAP_ZERO_MEMORY.  Con HEAP_REALLOC_IN_PLACE_ONLY solo vale si el
+ * bloque ya cabe (aqui, si la clase de tamaño alcanza); sin el flag se mueve. */
 DN_EXPORT void *RtlReAllocateHeap(void *heap, u32 flags, void *p, u64 size)
 {
-    void *q = RtlAllocateHeap(heap, flags, size);
-    if (!q || !p) return q;
+    if (!p) return RtlAllocateHeap(heap, flags, size);
+    dn_hacq(); dn_hdr *h = dn_hdr_of(p); u64 old = h ? h->size : 0; u32 cls = h ? h->cls : 0; dn_hrel();
+    if (!h) return 0;
+    u64 cap = (cls == 0xFF) ? old : ((u64)32 << cls) - DN_HDR;
+    if (size <= cap && cls != 0xFF) {                                  /* cabe en el mismo bloque */
+        dn_hacq(); h->size = size; dn_hrel();
+        if ((flags & HEAP_ZERO_MEMORY) && size > old) { u8 *b = (u8 *)p; for (u64 i = old; i < size; ++i) b[i] = 0; }
+        return p;
+    }
+    if (flags & HEAP_REALLOC_IN_PLACE_ONLY) return 0;
+    void *q = dn_alloc(size ? size : 1);
+    if (!q) return 0;
+    u64 keep = old < size ? old : size;
     u8 *a = (u8 *)q; const u8 *b = (const u8 *)p;
-    for (u64 i = 0; i < size; ++i) a[i] = b[i];
+    for (u64 i = 0; i < keep; ++i) a[i] = b[i];
+    if (flags & HEAP_ZERO_MEMORY) for (u64 i = keep; i < size; ++i) a[i] = 0;
+    dn_free(p);
     return q;
 }
+
+/* El resto de la familia, para que quien las resuelva por nombre no salte a cero (hallazgo O9). */
+DN_EXPORT void *RtlCreateHeap(u32 flags, void *base, u64 reserve, u64 commit, void *lock, void *params)
+{ (void)flags; (void)base; (void)reserve; (void)commit; (void)lock; (void)params; return (void *)(u64)0x00A10000; }
+DN_EXPORT void *RtlDestroyHeap(void *heap) { (void)heap; return 0; }
+DN_EXPORT u8 RtlValidateHeap(void *heap, u32 flags, void *p) { (void)heap; (void)flags; dn_hacq(); u8 ok = !p || dn_hdr_of(p) != 0; dn_hrel(); return ok; }
+DN_EXPORT NTSTATUS RtlLockHeap(void *heap) { (void)heap; return STATUS_SUCCESS; }
+DN_EXPORT NTSTATUS RtlUnlockHeap(void *heap) { (void)heap; return STATUS_SUCCESS; }
+DN_EXPORT u64 RtlCompactHeap(void *heap, u32 flags) { (void)heap; (void)flags; return 0; }
 
 DN_EXPORT void RtlZeroMemory(void *d, u64 n)
 { u8 *b = (u8 *)d; for (u64 i = 0; i < n; ++i) b[i] = 0; }
@@ -1167,22 +1319,10 @@ DN_EXPORT NTSTATUS DbgUiConvertStateChangeStructure(void *state, void *event)
  * entorno es de donde una muestra saca `%TEMP%`, `%APPDATA%` y `%USERNAME%`
  * antes de decidir donde copiarse. */
 
-/* Mayuscula de UN caracter · ASCII y la mitad baja de Latin-1, que es lo que
- * daVE puede afirmar sin una tabla de Unicode.  Lo que NO cubre se devuelve
- * tal cual, que es mejor que devolver otra letra. */
-DN_EXPORT u16 RtlUpcaseUnicodeChar(u16 c)
-{
-    if (c >= 'a' && c <= 'z') return (u16)(c - 32);
-    if (c >= 0xE0 && c <= 0xFE && c != 0xF7) return (u16)(c - 32);
-    return c;
-}
-
-DN_EXPORT u16 RtlDowncaseUnicodeChar(u16 c)
-{
-    if (c >= 'A' && c <= 'Z') return (u16)(c + 32);
-    if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return (u16)(c + 32);
-    return c;
-}
+/* Mayuscula y minuscula de UN caracter · la tabla de NT completa (ver arriba).  Los sustitutos y lo que NT no
+ * mapea salen tal cual, que es mejor que devolver otra letra. */
+DN_EXPORT u16 RtlUpcaseUnicodeChar(u16 c)   { return dn_upcase(c); }
+DN_EXPORT u16 RtlDowncaseUnicodeChar(u16 c) { return dn_downcase(c); }
 
 /* Un caracter ANSI a Unicode · AVANZA el puntero que recibe, que es la parte
  * que sorprende: la firma es `WCHAR (CHAR **)` porque en una pagina de codigo
@@ -1191,7 +1331,7 @@ DN_EXPORT u16 RtlDowncaseUnicodeChar(u16 c)
 DN_EXPORT u16 RtlAnsiCharToUnicodeChar(u8 **src)
 {
     if (!src || !*src) return 0;
-    u16 c = (u16)**src;
+    u16 c = dn_acp_to_wc(**src);
     (*src)++;
     return c;
 }
@@ -1439,49 +1579,56 @@ DN_EXPORT NTSTATUS RtlSetEnvironmentVariable(u16 **env,
 #define DN_HEX     0x0080
 #define DN_ALPHA   0x0100
 
-static u16 dn_ctype(u32 c)
+/* La tabla ANCHA (la de `iswctype`): las mascaras de los 256 primeros caracteres (tools/dave-gen-ctype.py; sale de
+ * las categorias de Unicode mas las once excepciones de NT) y CERO para todo lo de arriba.  Las funciones de un byte
+ * (`isalpha`…) son otra cosa: solo conocen ASCII —0x80..0xFF dan cero, como en la configuracion «C»— y el TAB no lleva
+ * BLANK en ellas (si en la ancha).  El oraculo (string.c) mide las dos, caracter por caracter. */
+static u16 dn_ctype(u32 c) { return c < 256 ? dn_wctype[c] : 0; }
+static u16 dn_ctype8(s32 c)
 {
-    u16 m = 0;
-    if (c > 0xFF) return 0;   /* daVE no lleva tabla de Unicode · se dice */
-    if (c >= 'A' && c <= 'Z') m |= DN_UPPER | DN_ALPHA;
-    if (c >= 'a' && c <= 'z') m |= DN_LOWER | DN_ALPHA;
-    if (c >= '0' && c <= '9') m |= DN_DIGIT | DN_HEX;
-    if ((c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) m |= DN_HEX;
-    if (c == ' ' || (c >= 0x09 && c <= 0x0D)) m |= DN_SPACE;
-    if (c == ' ' || c == '\t') m |= DN_BLANK;
-    if (c < 0x20 || c == 0x7F) m |= DN_CONTROL;
-    if (c > 0x20 && c < 0x7F && !(m & (DN_ALPHA | DN_DIGIT))) m |= DN_PUNCT;
-    return m;
+    if (c < 0 || c > 0x7F) return 0;
+    return c == 0x09 ? (u16)(DN_CONTROL | DN_SPACE) : dn_wctype[c];
 }
 
-DN_EXPORT s32 isalnum(s32 c)  { return dn_ctype((u32)c) & (DN_ALPHA|DN_DIGIT); }
-DN_EXPORT s32 isalpha(s32 c)  { return dn_ctype((u32)c) & DN_ALPHA; }
-DN_EXPORT s32 iscntrl(s32 c)  { return dn_ctype((u32)c) & DN_CONTROL; }
-DN_EXPORT s32 isdigit(s32 c)  { return dn_ctype((u32)c) & DN_DIGIT; }
-DN_EXPORT s32 islower(s32 c)  { return dn_ctype((u32)c) & DN_LOWER; }
-DN_EXPORT s32 isupper(s32 c)  { return dn_ctype((u32)c) & DN_UPPER; }
-DN_EXPORT s32 isspace(s32 c)  { return dn_ctype((u32)c) & DN_SPACE; }
-DN_EXPORT s32 ispunct(s32 c)  { return dn_ctype((u32)c) & DN_PUNCT; }
-DN_EXPORT s32 isxdigit(s32 c) { return dn_ctype((u32)c) & DN_HEX; }
-/* `isgraph` e `isprint` NO estan en la tabla · son «imprimible» con y sin el
- * espacio, y se derivan en vez de guardarse dos veces. */
-DN_EXPORT s32 isgraph(s32 c)
-{ return (u32)c > 0x20 && (u32)c < 0x7F; }
-DN_EXPORT s32 isprint(s32 c)
-{ return (u32)c >= 0x20 && (u32)c < 0x7F; }
+/* Y devuelven la MASCARA ENMASCARADA, no 0/1: `isalpha('A')` es 1 (UPPER), `isalpha('a')` es 2 (LOWER), `isdigit('7')` es 4. */
+DN_EXPORT s32 isalnum(s32 c)  { return dn_ctype8(c) & (DN_DIGIT|DN_LOWER|DN_UPPER); }
+DN_EXPORT s32 isalpha(s32 c)  { return dn_ctype8(c) & (DN_LOWER|DN_UPPER); }
+DN_EXPORT s32 iscntrl(s32 c)  { return dn_ctype8(c) & DN_CONTROL; }
+DN_EXPORT s32 isdigit(s32 c)  { return dn_ctype8(c) & DN_DIGIT; }
+DN_EXPORT s32 isgraph(s32 c)  { return dn_ctype8(c) & (DN_DIGIT|DN_PUNCT|DN_LOWER|DN_UPPER); }
+DN_EXPORT s32 islower(s32 c)  { return dn_ctype8(c) & DN_LOWER; }
+DN_EXPORT s32 isprint(s32 c)  { return dn_ctype8(c) & (DN_DIGIT|DN_BLANK|DN_PUNCT|DN_LOWER|DN_UPPER); }
+DN_EXPORT s32 ispunct(s32 c)  { return dn_ctype8(c) & DN_PUNCT; }
+DN_EXPORT s32 isspace(s32 c)  { return dn_ctype8(c) & DN_SPACE; }
+DN_EXPORT s32 isupper(s32 c)  { return dn_ctype8(c) & DN_UPPER; }
+DN_EXPORT s32 isxdigit(s32 c) { return dn_ctype8(c) & DN_HEX; }
 
+/* `tolower` mira el BYTE bajo —como un `char` con signo— y si es A-Z suma 32 al ENTERO entero (`tolower(-447)` es -415);
+ * `toupper` hace el viaje de verdad: el byte a la pagina ANSI, a Unicode, a mayuscula y de vuelta, y si no vuelve a
+ * entrar en la pagina deja el valor como vino.  Las dos formas las mide string.c sobre -512..65534. */
 DN_EXPORT s32 tolower(s32 c)
-{ return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
+{ s32 b = (s32)(signed char)c; return (b >= 'A' && b <= 'Z') ? c + 32 : c; }
+/* Solo cuenta el BYTE BAJO de `c` (el CRT lo pasa por la pagina de codigos: ANSI → Unicode → mayuscula → ANSI), y lo que la pagina no tiene sale como el
+ * caracter por defecto `?`: toupper(0x...fe83) = 0x3f porque 0x83 es «ƒ» y su mayuscula (U+0191) no existe en 1252. */
 DN_EXPORT s32 toupper(s32 c)
-{ return (c >= 'a' && c <= 'z') ? c - 32 : c; }
+{
+    return (s32)dn_acp_char(RtlUpcaseUnicodeChar(dn_acp_to_wc((u8)c)));
+}
 
-DN_EXPORT s32 iswalpha(u16 c)  { return dn_ctype(c) & DN_ALPHA; }
+DN_EXPORT s32 iswalpha(u16 c)  { return dn_ctype(c) & (DN_ALPHA|DN_LOWER|DN_UPPER); }
 DN_EXPORT s32 iswdigit(u16 c)  { return dn_ctype(c) & DN_DIGIT; }
 DN_EXPORT s32 iswlower(u16 c)  { return dn_ctype(c) & DN_LOWER; }
 DN_EXPORT s32 iswspace(u16 c)  { return dn_ctype(c) & DN_SPACE; }
 DN_EXPORT s32 iswxdigit(u16 c) { return dn_ctype(c) & DN_HEX; }
 DN_EXPORT s32 iswctype(u16 c, u16 mask) { return dn_ctype(c) & mask; }
-DN_EXPORT u16 towlower(u16 c) { return RtlDowncaseUnicodeChar(c); }
+/* `towlower` de ntdll NO es la tabla de NT: solo sube A-Z y los pares de Latin-1 (C0-D6, D8-DE), y lo demas sale
+ * igual.  `towupper`, en cambio, SI es `RtlUpcaseUnicodeChar`.  Es una asimetria de Windows —no un olvido— y el
+ * oraculo la mide caracter por caracter (string.c, los 65536). */
+DN_EXPORT u16 towlower(u16 c)
+{
+    if ((c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xD6) || (c >= 0xD8 && c <= 0xDE)) return (u16)(c + 32);
+    return c;
+}
 DN_EXPORT u16 towupper(u16 c) { return RtlUpcaseUnicodeChar(c); }
 
 /* ── CADENA → ENTERO ─────────────────────────────────────────────────────
@@ -1493,64 +1640,90 @@ typedef struct { const void *p; u64 i; int wide; } dn_rd;
 static u32 dn_rd_at(const dn_rd *r, u64 k)
 { return r->wide ? ((const u16 *)r->p)[k] : (u32)((const u8 *)r->p)[k]; }
 
-static s64 dn_strtoll(dn_rd *r, u32 base, int *ok)
+/* El CRT ancho acepta los digitos decimales de ALGUNOS sistemas de escritura como cifras (U+0E59 «tailandes nueve» vale 9; el tamil, no: la tabla de NT
+ * solo los marca en estos bloques).  Devuelve 0..9, o -1 si no es una cifra. */
+static int dn_udigit(u32 d, int wide)
 {
+    if (d >= '0' && d <= '9') return (int)(d - '0');
+    if (!wide || d < 0x660) return -1;
+    static const u16 Z[] = { 0x0660, 0x06f0, 0x0966, 0x09e6, 0x0a66, 0x0ae6, 0x0b66, 0x0c66, 0x0ce6, 0x0d66, 0x0e50, 0x0ed0, 0x0f20, 0x1040, 0x17e0, 0x1810, 0xff10 };
+    for (u32 k = 0; k < sizeof Z / sizeof *Z; ++k) if (d >= Z[k] && d < (u32)Z[k] + 10) return (int)(d - Z[k]);
+    return -1;
+}
+
+/* Un motor, varios sombreros: devuelve la magnitud SATURADA (para strtol / strtoul), la que da la vuelta (lo que acumulan atoi y compañia) y el signo. */
+typedef struct { u64 mag; u64 wrapped; int neg; int any; } dn_num;
+
+static dn_num dn_strtox(dn_rd *r, u32 base)
+{
+    dn_num o = { 0, 0, 0, 0 };
     u64 i = 0;
-    if (ok) *ok = 0;
     while (dn_ctype(dn_rd_at(r, i)) & DN_SPACE) ++i;
-    int neg = 0;
     u32 c = dn_rd_at(r, i);
-    if (c == '-') { neg = 1; ++i; } else if (c == '+') ++i;
+    if (c == '-') { o.neg = 1; ++i; } else if (c == '+') ++i;
     /* `0x` solo cuando la base lo admite · con base 10 el `0` es un digito y
      * la `x` termina el numero, que es lo que hace el CRT. */
-    if ((base == 0 || base == 16) && dn_rd_at(r, i) == '0' &&
+    if ((base == 0 || base == 16) && dn_udigit(dn_rd_at(r, i), r->wide) == 0 &&
         (dn_rd_at(r, i + 1) == 'x' || dn_rd_at(r, i + 1) == 'X')) {
         base = 16; i += 2;
     } else if (base == 0) {
-        base = (dn_rd_at(r, i) == '0') ? 8 : 10;
+        base = (dn_udigit(dn_rd_at(r, i), r->wide) == 0) ? 8 : 10;
     }
-    u64 v = 0; int any = 0;
     for (;; ++i) {
         u32 d = dn_rd_at(r, i), n;
-        if (d >= '0' && d <= '9') n = d - '0';
+        int ud = dn_udigit(d, r->wide);
+        if (ud >= 0) n = (u32)ud;
         else if (d >= 'a' && d <= 'z') n = d - 'a' + 10;
         else if (d >= 'A' && d <= 'Z') n = d - 'A' + 10;
         else break;
         if (n >= base) break;
-        v = v * base + n;
-        any = 1;
+        o.wrapped = o.wrapped * base + n;
+        if (o.mag > (~(u64)0 - n) / base) o.mag = ~(u64)0; else o.mag = o.mag * base + n;
+        o.any = 1;
     }
-    r->i = i;
-    if (ok) *ok = any;
-    return neg ? -(s64)v : (s64)v;
+    r->i = o.any ? i : 0;                           /* sin una sola cifra no se avanza ni los espacios: endptr = el principio */
+    return o;
 }
+static s32 dn_to_long(dn_num n)
+{
+    if (!n.neg) return n.mag > 0x7fffffffu ? 0x7fffffff : (s32)n.mag;
+    return n.mag > 0x80000000u ? (s32)0x80000000 : (s32)(0u - (u32)n.mag);
+}
+static u32 dn_to_ulong(dn_num n)
+{
+    u32 m = n.mag > 0xffffffffu ? 0xffffffffu : (u32)n.mag;
+    return n.neg ? 0u - m : m;
+}
+static s64 dn_wrap64(dn_num n) { return n.neg ? -(s64)n.wrapped : (s64)n.wrapped; }
 
 DN_EXPORT s32 atoi(const char *s)
-{ dn_rd r = { s, 0, 0 }; return (s32)dn_strtoll(&r, 10, 0); }
+{ dn_rd r = { s, 0, 0 }; return (s32)dn_wrap64(dn_strtox(&r, 10)); }
 DN_EXPORT s32 atol(const char *s)
-{ dn_rd r = { s, 0, 0 }; return (s32)dn_strtoll(&r, 10, 0); }
+{ dn_rd r = { s, 0, 0 }; return (s32)dn_wrap64(dn_strtox(&r, 10)); }
 DN_EXPORT s64 _atoi64(const char *s)
-{ dn_rd r = { s, 0, 0 }; return dn_strtoll(&r, 10, 0); }
+{ dn_rd r = { s, 0, 0 }; return dn_wrap64(dn_strtox(&r, 10)); }
 DN_EXPORT s32 _wtoi(const u16 *s)
-{ dn_rd r = { s, 0, 1 }; return (s32)dn_strtoll(&r, 10, 0); }
+{ dn_rd r = { s, 0, 1 }; return (s32)dn_wrap64(dn_strtox(&r, 10)); }
 DN_EXPORT s32 _wtol(const u16 *s)
-{ dn_rd r = { s, 0, 1 }; return (s32)dn_strtoll(&r, 10, 0); }
+{ dn_rd r = { s, 0, 1 }; return (s32)dn_wrap64(dn_strtox(&r, 10)); }
 DN_EXPORT s64 _wtoi64(const u16 *s)
-{ dn_rd r = { s, 0, 1 }; return dn_strtoll(&r, 10, 0); }
+{ dn_rd r = { s, 0, 1 }; return dn_wrap64(dn_strtox(&r, 10)); }
 
+/* strtol / strtoul del CRT de NT: SATURAN (LONG_MAX, LONG_MIN, ULONG_MAX), `-4294967295` en strtoul da 1 (la magnitud saturada, negada), y sin cifras el
+ * puntero final es el del principio, no el que quedaria tras los espacios. */
 DN_EXPORT s32 wcstol(const u16 *s, u16 **end, s32 base)
 {
     dn_rd r = { s, 0, 1 };
-    s64 v = dn_strtoll(&r, (u32)base, 0);
+    dn_num n = dn_strtox(&r, (u32)base);
     if (end) *end = (u16 *)(s + r.i);
-    return (s32)v;
+    return dn_to_long(n);
 }
 DN_EXPORT u32 wcstoul(const u16 *s, u16 **end, s32 base)
 {
     dn_rd r = { s, 0, 1 };
-    s64 v = dn_strtoll(&r, (u32)base, 0);
+    dn_num n = dn_strtox(&r, (u32)base);
     if (end) *end = (u16 *)(s + r.i);
-    return (u32)v;
+    return dn_to_ulong(n);
 }
 
 /* ── ENTERO → CADENA ─────────────────────────────────────────────────────
@@ -1608,25 +1781,27 @@ DN_EXPORT u16 *_ui64tow(u64 v, u16 *b, s32 base)
 { dn_itoa_w(v, 0, (u32)base, b); return b; }
 
 /* ── CADENAS ─────────────────────────────────────────────────────────────*/
+/* Las del CRT de ntdll solo conocen ASCII: `_wcslwr` baja A-Z, `_wcsupr` sube a-z, y `_wcsicmp`/`_wcsnicmp`
+ * comparan con A-Z bajadas.  Y devuelven la DIFERENCIA de los caracteres, no -1/0/1: el oraculo (string.c) lo
+ * mide para los 0x300 x 0x300 pares, y un programa que ordena por ese valor ve el de Windows. */
+static u16 dn_alow(u16 c) { return (c >= 'A' && c <= 'Z') ? (u16)(c + 32) : c; }
 DN_EXPORT u16 *_wcslwr(u16 *s)
-{ for (u16 *p = s; p && *p; ++p) *p = RtlDowncaseUnicodeChar(*p); return s; }
+{ for (u16 *p = s; p && *p; ++p) *p = dn_alow(*p); return s; }
 DN_EXPORT u16 *_wcsupr(u16 *s)
-{ for (u16 *p = s; p && *p; ++p) *p = RtlUpcaseUnicodeChar(*p); return s; }
+{ for (u16 *p = s; p && *p; ++p) if (*p >= 'a' && *p <= 'z') *p = (u16)(*p - 32); return s; }
 
 DN_EXPORT s32 _wcsicmp(const u16 *a, const u16 *b)
 {
     for (;; ++a, ++b) {
-        u16 x = RtlDowncaseUnicodeChar(*a), y = RtlDowncaseUnicodeChar(*b);
-        if (x != y) return x < y ? -1 : 1;
-        if (!x) return 0;
+        s32 d = (s32)dn_alow(*a) - (s32)dn_alow(*b);
+        if (d || !*a) return d;
     }
 }
 DN_EXPORT s32 _wcsnicmp(const u16 *a, const u16 *b, u64 n)
 {
     for (; n; --n, ++a, ++b) {
-        u16 x = RtlDowncaseUnicodeChar(*a), y = RtlDowncaseUnicodeChar(*b);
-        if (x != y) return x < y ? -1 : 1;
-        if (!x) return 0;
+        s32 d = (s32)dn_alow(*a) - (s32)dn_alow(*b);
+        if (d || !*a) return d;
     }
     return 0;
 }
@@ -1636,7 +1811,7 @@ DN_EXPORT s32 _strnicmp(const char *a, const char *b, u64 n)
         u32 x = (u8)*a, y = (u8)*b;
         if (x >= 'A' && x <= 'Z') x += 32;
         if (y >= 'A' && y <= 'Z') y += 32;
-        if (x != y) return x < y ? -1 : 1;
+        if (x != y) return (s32)x - (s32)y;       /* la DIFERENCIA, como en Windows x64 (-2 para "a" y "C"), no -1/1 */
         if (!x) return 0;
     }
     return 0;
@@ -1661,33 +1836,65 @@ DN_EXPORT void *memchr(const void *m, s32 c, u64 n)
 
 /* ── ORDENAR Y BUSCAR ────────────────────────────────────────────────────
  *
- * `qsort` es un MONTICULO y no un quicksort, a proposito: el peor caso de un
- * quicksort ingenuo sobre datos ya ordenados es cuadratico, y esto corre
- * dentro de una caja con reloj.  El contrato de `qsort` no promete
- * estabilidad ni algoritmo, solo que quede ordenado. */
+ * `qsort` es el de Microsoft, no un monticulo: el contrato no promete estabilidad, pero EL ORDEN EN QUE QUEDAN LOS ELEMENTOS QUE COMPARAN IGUAL es observable (un
+ * programa que ordena registros por una clave repetida los lista en ese orden, y el oraculo lo mide: `wine, WINE, Wine` tras ordenar sin distinguir
+ * mayusculas).  Es el algoritmo clasico del CRT de Microsoft: hasta 8 elementos, un orden por seleccion del maximo («shortsort»); de ahi para arriba,
+ * quicksort con mediana de tres que sigue por la parte MAS PEQUEÑA para que la pila de trabajo quede acotada (62 pares).  El peor caso sigue siendo
+ * cuadratico con entradas adversarias, y queda dicho. */
 static void dn_swap(u8 *a, u8 *b, u64 n)
-{ for (u64 i = 0; i < n; ++i) { u8 t = a[i]; a[i] = b[i]; b[i] = t; } }
+{ if (a == b) return; for (u64 i = 0; i < n; ++i) { u8 t = a[i]; a[i] = b[i]; b[i] = t; } }
 
 typedef s32 (__attribute__((ms_abi)) *dn_cmp_fn)(const void *, const void *);
 
-static void dn_sift(u8 *base, u64 n, u64 sz, u64 root, dn_cmp_fn cmp)
+static void dn_shortsort(u8 *lo, u8 *hi, u64 w, dn_cmp_fn cmp)
 {
-    for (;;) {
-        u64 big = root, l = 2 * root + 1, r = l + 1;
-        if (l < n && cmp(base + l * sz, base + big * sz) > 0) big = l;
-        if (r < n && cmp(base + r * sz, base + big * sz) > 0) big = r;
-        if (big == root) return;
-        dn_swap(base + root * sz, base + big * sz, sz);
-        root = big;
+    while (hi > lo) {
+        u8 *max = lo;
+        for (u8 *p = lo + w; p <= hi; p += w) if (cmp(p, max) > 0) max = p;
+        dn_swap(max, hi, w);
+        hi -= w;
     }
 }
 
-DN_EXPORT void qsort(void *base, u64 n, u64 sz, dn_cmp_fn cmp)
+DN_EXPORT void qsort(void *base, u64 n, u64 w, dn_cmp_fn cmp)
 {
-    if (!base || !cmp || sz == 0 || n < 2) return;
-    u8 *b = (u8 *)base;
-    for (u64 i = n / 2; i-- > 0; ) dn_sift(b, n, sz, i, cmp);
-    for (u64 i = n; i-- > 1; ) { dn_swap(b, b + i * sz, sz); dn_sift(b, i, sz, 0, cmp); }
+    if (!base || !cmp || w == 0 || n < 2) return;
+    enum { CUTOFF = 8, STKSIZ = 62 };
+    u8 *lostk[STKSIZ], *histk[STKSIZ];
+    int stk = 0;
+    u8 *lo = (u8 *)base, *hi = lo + w * (n - 1);
+    for (;;) {
+        u64 size = (u64)(hi - lo) / w + 1;
+        if (size <= CUTOFF) {
+            dn_shortsort(lo, hi, w, cmp);
+        } else {
+            u8 *mid = lo + (size / 2) * w;
+            if (cmp(lo, mid) > 0) dn_swap(lo, mid, w);
+            if (cmp(lo, hi) > 0) dn_swap(lo, hi, w);
+            if (cmp(mid, hi) > 0) dn_swap(mid, hi, w);
+            u8 *loguy = lo, *higuy = hi;
+            for (;;) {
+                if (mid > loguy) { do { loguy += w; } while (loguy < mid && cmp(loguy, mid) <= 0); }
+                if (mid <= loguy) { do { loguy += w; } while (loguy <= hi && cmp(loguy, mid) <= 0); }
+                do { higuy -= w; } while (higuy > mid && cmp(higuy, mid) > 0);
+                if (higuy < loguy) break;
+                dn_swap(loguy, higuy, w);
+                if (mid == higuy) mid = loguy;
+            }
+            higuy += w;
+            if (mid < higuy) { do { higuy -= w; } while (higuy > mid && cmp(higuy, mid) == 0); }
+            if (mid >= higuy) { do { higuy -= w; } while (higuy > lo && cmp(higuy, mid) == 0); }
+            if (higuy - lo >= hi - loguy) {
+                if (lo < higuy) { lostk[stk] = lo; histk[stk] = higuy; ++stk; }
+                if (loguy < hi) { lo = loguy; continue; }
+            } else {
+                if (loguy < hi) { lostk[stk] = loguy; histk[stk] = hi; ++stk; }
+                if (lo < higuy) { hi = higuy; continue; }
+            }
+        }
+        if (--stk < 0) break;
+        lo = lostk[stk]; hi = histk[stk];
+    }
 }
 
 DN_EXPORT void *bsearch(const void *key, const void *base, u64 n, u64 sz,
@@ -1717,7 +1924,7 @@ typedef struct { void *p; u64 cap, n; int wide; } dn_out;
 
 static void dn_put(dn_out *o, u32 c)
 {
-    if (o->n < o->cap) {
+    if (o->p && o->n < o->cap) {
         if (o->wide) ((u16 *)o->p)[o->n] = (u16)c;
         else ((char *)o->p)[o->n] = (char)c;
     }
@@ -1727,7 +1934,7 @@ static void dn_put(dn_out *o, u32 c)
 static void dn_pad(dn_out *o, u32 c, s64 k)
 { while (k-- > 0) dn_put(o, c); }
 
-static u64 dn_vfmt(dn_out *o, const void *fmt, int fmt_wide, __builtin_va_list ap)
+static u64 dn_vfmt(dn_out *o, const void *fmt, int fmt_wide, __builtin_ms_va_list ap)
 {
     u64 i = 0;
     for (;;) {
@@ -1761,22 +1968,38 @@ static u64 dn_vfmt(dn_out *o, const void *fmt, int fmt_wide, __builtin_va_list a
                   prec = prec * 10 + (f - '0'); ++i;
                   f = fmt_wide ? ((const u16 *)fmt)[i] : (u32)((const u8 *)fmt)[i]; } } }
 
-        /* `I64` es la forma de Microsoft y `ll` la de C · las dos valen, y
-         * `h`/`w`/`l` deciden el ANCHO DEL ARGUMENTO de cadena. */
-        int lng = 0, sz64 = 0, narrow = fmt_wide ? 0 : 1, wch = fmt_wide ? 1 : 0;
+        /* LOS MODIFICADORES, uno por uno, medidos con la tabla de string.c (el oraculo trae las combinaciones, en las dos anchuras de la cadena de formato):
+         *   · enteros: dos `l` SEGUIDAS, `I64`, `z`, `t` o `j` son 64 bits (y ganan a una `h`); si no, una `h` (o varias) son 16 y `I32`, `l`, `w` son 32;
+         *   · cadenas y caracteres: `h` y `w` JUNTAS (en cualquier orden y con las `l` que sea) dan el ancho CONTRARIO al de la cadena de formato, sea `s` o `S`;
+         *     una `h` sola fuerza estrecha, una `w` sola ancha, y las `l` alternan: un numero IMPAR de `l` es ancho y uno par no cambia nada. */
+        int nl = 0, ll = 0, prevl = 0, hasH = 0, hasW = 0, i64 = 0, i32 = 0;
         for (;;) {
             u32 f = fmt_wide ? ((const u16 *)fmt)[i] : (u32)((const u8 *)fmt)[i];
-            if (f == 'l') { lng++; if (lng >= 2) sz64 = 1; narrow = 0; wch = 1; ++i; }
-            else if (f == 'h') { narrow = 1; wch = 0; ++i; }
-            else if (f == 'w') { narrow = 0; wch = 1; ++i; }
+            if (f == 'l') { ++nl; if (prevl) ll = 1; prevl = 1; ++i; continue; }
+            prevl = 0;
+            if (f == 'h') { hasH = 1; ++i; }
+            else if (f == 'w') { hasW = 1; ++i; }
+            else if (f == 'L') ++i;                  /* la `L` de un `%Ls` no cuenta */
+            else if (f == 'z' || f == 't' || f == 'j') { i64 = 1; ++i; }
             else if (f == 'I') {
                 u32 a = fmt_wide ? ((const u16 *)fmt)[i+1] : (u32)((const u8 *)fmt)[i+1];
                 u32 b = fmt_wide ? ((const u16 *)fmt)[i+2] : (u32)((const u8 *)fmt)[i+2];
-                if (a == '6' && b == '4') { sz64 = 1; i += 3; }
-                else { sz64 = 1; ++i; }              /* `%Ix` · tamaño de puntero */
+                if (a == '6' && b == '4') { i64 = 1; i += 3; }
+                else if (a == '3' && b == '2') { i32 = 1; i += 3; }
+                else { i64 = 1; ++i; }               /* `%Ix` · tamaño de puntero */
             } else break;
         }
+        int sz64 = (ll || i64) && !i32, sz16 = hasH && !sz64;
+        /* ¿de que ancho es el ARGUMENTO de cadena o de caracter? */
+        int native_wide = fmt_wide ? 1 : 0;
         u32 cv = fmt_wide ? ((const u16 *)fmt)[i] : (u32)((const u8 *)fmt)[i];
+        int upper = (cv == 'S' || cv == 'C');
+        int arg_wide;
+        if (hasH && hasW) arg_wide = !native_wide;
+        else if (hasH) arg_wide = 0;
+        else if (hasW) arg_wide = 1;
+        else if (nl & 1) arg_wide = 1;
+        else arg_wide = upper ? !native_wide : native_wide;
         if (cv) ++i;
 
         char num[80];
@@ -1785,18 +2008,22 @@ static u64 dn_vfmt(dn_out *o, const void *fmt, int fmt_wide, __builtin_va_list a
         switch (cv) {
         case 'd': case 'i': {
             s64 v = sz64 ? __builtin_va_arg(ap, s64) : (s64)__builtin_va_arg(ap, s32);
+            if (sz16) v = (short)v;
             int neg = v < 0;
             nlen = dn_itoa_core(neg ? (u64)(-v) : (u64)v, 0, 10, num);
             pre = neg ? "-" : (plus ? "+" : (space ? " " : ""));
             break; }
         case 'u': {
             u64 v = sz64 ? __builtin_va_arg(ap, u64) : (u64)__builtin_va_arg(ap, u32);
+            if (sz16) v = (u16)v;
             nlen = dn_itoa_core(v, 0, 10, num); break; }
         case 'o': {
             u64 v = sz64 ? __builtin_va_arg(ap, u64) : (u64)__builtin_va_arg(ap, u32);
+            if (sz16) v = (u16)v;
             nlen = dn_itoa_core(v, 0, 8, num); if (alt) pre = "0"; break; }
         case 'x': case 'X': {
             u64 v = sz64 ? __builtin_va_arg(ap, u64) : (u64)__builtin_va_arg(ap, u32);
+            if (sz16) v = (u16)v;
             nlen = dn_itoa_core(v, 0, 16, num);
             if (cv == 'X') for (u32 k = 0; k < nlen; ++k)
                 if (num[k] >= 'a' && num[k] <= 'f') num[k] = (char)(num[k] - 32);
@@ -1812,34 +2039,41 @@ static u64 dn_vfmt(dn_out *o, const void *fmt, int fmt_wide, __builtin_va_list a
                                 num[0] = '0'; ++nlen; }
             num[nlen] = 0;
             break; }
-        case 'c': {
+        case 'c': case 'C': {
             u32 ch = __builtin_va_arg(ap, u32);
+            u32 out = arg_wide ? (u32)(u16)ch : (u32)(u8)ch;
+            /* de un ancho al otro se pasa por la pagina de codigos: un ancho que la 1252 no tiene sale como `?`, y un byte sube por la 1252 */
+            if (arg_wide && !native_wide) out = dn_acp_char((u16)ch);
+            else if (!arg_wide && native_wide) out = dn_acp_to_wc((u8)ch);
             s64 k = width - 1;
             if (!left) dn_pad(o, ' ', k);
-            dn_put(o, wch ? (u16)ch : (u32)(u8)ch);
+            dn_put(o, out);
             if (left) dn_pad(o, ' ', k);
             continue; }
         case 's': case 'S': {
-            int sw = (cv == 'S') ? !wch : wch;
             const void *sp = __builtin_va_arg(ap, void *);
             static const u16 NULW[] = { '(','n','u','l','l',')',0 };
             static const char NULA[] = "(null)";
+            int sw = arg_wide;
             if (!sp) { sp = sw ? (const void *)NULW : (const void *)NULA; }
             u64 sl = 0;
             while ((sw ? ((const u16 *)sp)[sl] : (u32)((const u8 *)sp)[sl]) &&
                    (prec < 0 || sl < (u64)prec)) ++sl;
             s64 k = width - (s64)sl;
             if (!left) dn_pad(o, ' ', k);
-            for (u64 j = 0; j < sl; ++j)
-                dn_put(o, sw ? ((const u16 *)sp)[j] : (u32)((const u8 *)sp)[j]);
+            for (u64 j = 0; j < sl; ++j) {
+                u32 ch = sw ? ((const u16 *)sp)[j] : (u32)((const u8 *)sp)[j];
+                if (sw && !native_wide) ch = dn_acp_char((u16)ch);
+                else if (!sw && native_wide) ch = dn_acp_to_wc((u8)ch);
+                dn_put(o, ch);
+            }
             if (left) dn_pad(o, ' ', k);
             continue; }
         case '%': dn_put(o, '%'); continue;
         case 0:   continue;
         default:
-            /* Un especificador que daVE no modela se emite TAL CUAL, con su
-             * porciento · borrarlo dejaria un texto que parece bien. */
-            dn_put(o, '%'); dn_put(o, cv); continue;
+            /* Un especificador desconocido se escribe como el caracter SOLO (sin el porciento ni argumento): «%qu» da «qu» y «%u% » da «10» y un espacio. */
+            dn_put(o, cv); continue;
         }
 
         u32 plen = 0; while (pre[plen]) ++plen;
@@ -1856,55 +2090,68 @@ static u64 dn_vfmt(dn_out *o, const void *fmt, int fmt_wide, __builtin_va_list a
     return o->n;
 }
 
+/* `_snprintf` / `_snwprintf`: SIN cero cuando el texto llena el buffer justo (es la diferencia con `snprintf` de C99, y el llamador que la ignore lee mas alla),
+ * -1 si no entro, y con un buffer NULL de largo 0 devuelve el largo que haria falta («cuanto mide esto») en vez de -1. */
+static s32 dn_snprintf_ret(dn_out *o, u64 n, u64 cap, int wide)
+{
+    if (o->p && n < cap) { if (wide) ((u16 *)o->p)[n] = 0; else ((char *)o->p)[n] = 0; }
+    if (!o->p && !cap) return (s32)n;
+    return (n > cap) ? -1 : (s32)n;
+}
 DN_EXPORT s32 _snprintf(char *buf, u64 cap, const char *fmt, ...)
 {
     dn_out o = { buf, cap, 0, 0 };
-    __builtin_va_list ap; __builtin_va_start(ap, fmt);
+    __builtin_ms_va_list ap; __builtin_ms_va_start(ap, fmt);
     u64 n = dn_vfmt(&o, fmt, 0, ap);
-    __builtin_va_end(ap);
-    /* SIN CERO cuando llena justo · es la diferencia con `snprintf` de C99,
-     * y el llamador que la ignore lee mas alla del buffer. */
-    if (n < cap) buf[n] = 0;
-    return (n > cap) ? -1 : (s32)n;
+    __builtin_ms_va_end(ap);
+    return dn_snprintf_ret(&o, n, cap, 0);
 }
 
 DN_EXPORT s32 _snwprintf(u16 *buf, u64 cap, const u16 *fmt, ...)
 {
     dn_out o = { buf, cap, 0, 1 };
-    __builtin_va_list ap; __builtin_va_start(ap, fmt);
+    __builtin_ms_va_list ap; __builtin_ms_va_start(ap, fmt);
     u64 n = dn_vfmt(&o, fmt, 1, ap);
-    __builtin_va_end(ap);
-    if (n < cap) buf[n] = 0;
-    return (n > cap) ? -1 : (s32)n;
+    __builtin_ms_va_end(ap);
+    return dn_snprintf_ret(&o, n, cap, 1);
 }
 
-/* Las `_s` SIEMPRE terminan en cero y devuelven -1 si no entro · el cero se
- * come un caracter del buffer, que es justamente el precio de la version
- * «segura». */
+/* Las `_s` SIEMPRE terminan en cero · con `count` menor que el buffer, lo que pasa de `count` se corta (con cero) y devuelve -1; si el buffer no da para el
+ * texto y el cero, lo deja VACIO (`buf[0] = 0`) y devuelve -1; `_TRUNCATE` (count = -1) corta a `size - 1`.  El cero se come un caracter del buffer, que es
+ * justamente el precio de la version «segura». */
+static s32 dn_snprintf_s(dn_out *o, u64 n, u64 cap, u64 count, int wide)
+{
+    if (!o->p || !cap) return -1;
+#define DN_S_PUT(i, v) do { if (wide) ((u16 *)o->p)[i] = (u16)(v); else ((char *)o->p)[i] = (char)(v); } while (0)
+    if (count == ~(u64)0) {                                      /* _TRUNCATE */
+        if (n < cap) { DN_S_PUT(n, 0); return (s32)n; }
+        DN_S_PUT(cap - 1, 0);
+        return -1;
+    }
+    if (n > count && count < cap) { DN_S_PUT(count, 0); return -1; }
+    if (n >= cap) { DN_S_PUT(0, 0); return -1; }
+    DN_S_PUT(n, 0);
+    return (s32)n;
+#undef DN_S_PUT
+}
 DN_EXPORT s32 _snprintf_s(char *buf, u64 cap, u64 count, const char *fmt, ...)
 {
-    u64 lim = (count < cap) ? count : cap;
-    dn_out o = { buf, lim ? lim : 0, 0, 0 };
-    __builtin_va_list ap; __builtin_va_start(ap, fmt);
+    u64 lim = (count == ~(u64)0 || count >= cap) ? cap : count;     /* se escribe como mucho `count` caracteres (y el cero lo pone dn_snprintf_s) */
+    dn_out o = { buf, lim, 0, 0 };
+    __builtin_ms_va_list ap; __builtin_ms_va_start(ap, fmt);
     u64 n = dn_vfmt(&o, fmt, 0, ap);
-    __builtin_va_end(ap);
-    if (!cap) return -1;
-    if (n >= lim) { buf[lim ? lim - 1 : 0] = 0; return -1; }
-    buf[n] = 0;
-    return (s32)n;
+    __builtin_ms_va_end(ap);
+    return dn_snprintf_s(&o, n, cap, count, 0);
 }
 
 DN_EXPORT s32 _snwprintf_s(u16 *buf, u64 cap, u64 count, const u16 *fmt, ...)
 {
-    u64 lim = (count < cap) ? count : cap;
-    dn_out o = { buf, lim ? lim : 0, 0, 1 };
-    __builtin_va_list ap; __builtin_va_start(ap, fmt);
+    u64 lim = (count == ~(u64)0 || count >= cap) ? cap : count;
+    dn_out o = { buf, lim, 0, 1 };
+    __builtin_ms_va_list ap; __builtin_ms_va_start(ap, fmt);
     u64 n = dn_vfmt(&o, fmt, 1, ap);
-    __builtin_va_end(ap);
-    if (!cap) return -1;
-    if (n >= lim) { buf[lim ? lim - 1 : 0] = 0; return -1; }
-    buf[n] = 0;
-    return (s32)n;
+    __builtin_ms_va_end(ap);
+    return dn_snprintf_s(&o, n, cap, count, 1);
 }
 
 /* ── `sscanf` ────────────────────────────────────────────────────────────
@@ -1915,7 +2162,7 @@ DN_EXPORT s32 _snwprintf_s(u16 *buf, u64 cap, u64 count, const u16 *fmt, ...)
  * que llevaba — que es lo que hace el CRT cuando algo no casa. */
 DN_EXPORT s32 sscanf(const char *src, const char *fmt, ...)
 {
-    __builtin_va_list ap; __builtin_va_start(ap, fmt);
+    __builtin_ms_va_list ap; __builtin_ms_va_start(ap, fmt);
     u64 si = 0, fi = 0;
     s32 got = 0;
     for (;;) {
@@ -1965,9 +2212,9 @@ DN_EXPORT s32 sscanf(const char *src, const char *fmt, ...)
             u32 base = (cv == 'x' || cv == 'X') ? 16 : (cv == 'o' ? 8 :
                        (cv == 'i' ? 0 : 10));
             dn_rd r = { src + si, 0, 0 };
-            int ok = 0;
-            s64 v = dn_strtoll(&r, base, &ok);
-            if (!ok) break;
+            dn_num nn = dn_strtox(&r, base);
+            s64 v = dn_wrap64(nn);
+            if (!nn.any) break;
             si += r.i;
             if (!skip) {
                 void *d = __builtin_va_arg(ap, void *);
@@ -1979,7 +2226,7 @@ DN_EXPORT s32 sscanf(const char *src, const char *fmt, ...)
         break;   /* especificador no modelado · se corta y se dice con el conteo */
     }
 fin:
-    __builtin_va_end(ap);
+    __builtin_ms_va_end(ap);
     return got;
 }
 
@@ -1997,87 +2244,86 @@ DN_EXPORT char RtlUpperChar(char c)
 
 /* ── CADENA → ENTERO, LA FORMA DE NT ─────────────────────────────────────
  *
- * `RtlCharToInteger` y `RtlUnicodeStringToInteger` son el mismo parseo con
- * dos lectores, y comparten el de arriba (`dn_strtoll`) en vez de traer uno
- * propio.  Diferencias con el CRT que hay que respetar: base 0 significa
- * «deducila del prefijo» —`0x`, `0o`, `0b`, `0` octal— y un numero que no
- * empieza con digito es INVALID_PARAMETER, no cero. */
-static NTSTATUS dn_str_to_int(dn_rd *r, u32 base, u32 *out)
+ * `RtlCharToInteger` y `RtlUnicodeStringToInteger` son el mismo parseo con dos lectores.  NO es el de `strtol`:
+ *   · se salta TODO caracter de 1 a 32 (no solo los «espacios»), y despues admite UN signo;
+ *   · base 0 se deduce SOLO de `0b`, `0o` o `0x` en minuscula —cualquier otra cosa es decimal, y `056789` vale 56789 y
+ *     `0d12` vale 0—; con una base explicita el prefijo no existe y `0x10` en base 16 son los digitos «0», «x»: se para en la x;
+ *   · se desborda en silencio (modulo 2^32) y no hay error por un numero que no empieza con digito: vale 0 y es EXITO;
+ *   · una base que no sea 0, 2, 8, 10 o 16 es INVALID_PARAMETER, y se comprueba ANTES que el puntero de salida (un
+ *     puntero NULL con base buena es ACCESS_VIOLATION, con base mala es INVALID_PARAMETER).
+ * La version ancha respeta `Length` (que cuenta bytes: uno impar pierde el ultimo medio caracter). */
+static NTSTATUS dn_str_to_int(const dn_rd *r, u64 n, u32 base, u32 *out)
 {
-    if (!out) return STATUS_ACCESS_VIOLATION;
     u64 i = 0;
-    while (dn_ctype(dn_rd_at(r, i)) & DN_SPACE) ++i;
+    u32 c;
+    while (i < n && (c = dn_rd_at(r, i)) != 0 && c <= ' ') ++i;
     int neg = 0;
-    u32 c = dn_rd_at(r, i);
-    if (c == '-') { neg = 1; ++i; } else if (c == '+') ++i;
+    c = i < n ? dn_rd_at(r, i) : 0;
+    if (c == '+') ++i;
+    else if (c == '-') { neg = 1; ++i; }
     if (base == 0) {
         base = 10;
-        if (dn_rd_at(r, i) == '0') {
+        if (i + 1 < n && dn_rd_at(r, i) == '0') {
             u32 p = dn_rd_at(r, i + 1);
-            if (p == 'x' || p == 'X') { base = 16; i += 2; }
-            else if (p == 'o' || p == 'O') { base = 8; i += 2; }
-            else if (p == 'b' || p == 'B') { base = 2; i += 2; }
-            else { base = 8; ++i; }
+            if (p == 'b') { base = 2; i += 2; }
+            else if (p == 'o') { base = 8; i += 2; }
+            else if (p == 'x') { base = 16; i += 2; }
         }
     } else if (base != 2 && base != 8 && base != 10 && base != 16) {
         return STATUS_INVALID_PARAMETER;
     }
-    u64 v = 0;
-    int any = 0;
-    for (;; ++i) {
-        u32 d = dn_rd_at(r, i), n;
-        if (d >= '0' && d <= '9') n = d - '0';
-        else if (d >= 'a' && d <= 'z') n = d - 'a' + 10;
-        else if (d >= 'A' && d <= 'Z') n = d - 'A' + 10;
+    if (!out) return STATUS_ACCESS_VIOLATION;
+    u32 v = 0;
+    for (; i < n; ++i) {
+        u32 d = dn_rd_at(r, i), k;
+        if (d >= '0' && d <= '9') k = d - '0';
+        else if (d >= 'a' && d <= 'f') k = d - 'a' + 10;
+        else if (d >= 'A' && d <= 'F') k = d - 'A' + 10;
         else break;
-        if (n >= base) break;
-        v = v * base + n;
-        any = 1;
+        if (k >= base) break;
+        v = v * base + k;
     }
-    if (!any) { *out = 0; return STATUS_SUCCESS; }
-    *out = neg ? (u32)(0u - (u32)v) : (u32)v;
+    *out = neg ? 0u - v : v;
     return STATUS_SUCCESS;
 }
 
 DN_EXPORT NTSTATUS RtlCharToInteger(const char *s, u32 base, u32 *out)
 { if (!s) return STATUS_ACCESS_VIOLATION;
-  dn_rd r = { s, 0, 0 }; return dn_str_to_int(&r, base, out); }
+  dn_rd r = { s, 0, 0 }; return dn_str_to_int(&r, ~0ull, base, out); }
 
 DN_EXPORT NTSTATUS RtlUnicodeStringToInteger(const UNICODE_STRING *s, u32 base,
                                              u32 *out)
 { if (!s || !s->Buffer) return STATUS_ACCESS_VIOLATION;
-  dn_rd r = { s->Buffer, 0, 1 }; return dn_str_to_int(&r, base, out); }
+  dn_rd r = { s->Buffer, 0, 1 }; return dn_str_to_int(&r, s->Length / 2, base, out); }
 
 /* ── ENTERO → CADENA, LA FORMA DE NT ─────────────────────────────────────
  *
- * `length` NO es «el tamaño del buffer»: es el ANCHO MINIMO, y se rellena
- * con ceros a la izquierda.  Cero quiere decir «lo que haga falta».
- * Confundirlo con la capacidad hace que un numero corto salga con basura
- * delante. */
-static NTSTATUS dn_int_to_str(u32 v, u32 base, s32 length, char *tmp, u32 *n)
+ * `length` de `RtlIntegerToChar` SI es la capacidad del buffer (el oraculo: 123 con length 11 da «123» y un cero, y el
+ * resto del buffer queda como estaba; antes se lo trataba como un ancho minimo y se rellenaba con ceros).  Los digitos tienen
+ * que caber; el cero final solo se escribe si sobra sitio, asi que length igual al numero de digitos es EXITO sin
+ * terminador.  Los digitos hexadecimales salen en MAYUSCULA, a diferencia de `_itoa`.  El orden de las comprobaciones
+ * es el de NT: base, despues si cabe, y recien al final el puntero (NULL con length 0 es BUFFER_OVERFLOW). */
+static NTSTATUS dn_int_to_str(u32 v, u32 base, char *tmp, u32 *n)
 {
     if (base == 0) base = 10;
     if (base != 2 && base != 8 && base != 10 && base != 16)
         return STATUS_INVALID_PARAMETER;
     u32 k = dn_itoa_core(v, 0, base, tmp);
-    if (length < 0) length = -length;
-    if ((u32)length > k) {
-        u32 pad = (u32)length - k;
-        for (u32 i = k + 1; i-- > 0; ) tmp[i + pad] = tmp[i];
-        for (u32 i = 0; i < pad; ++i) tmp[i] = '0';
-        k += pad;
-    }
+    for (u32 i = 0; i < k; ++i)
+        if (tmp[i] >= 'a' && tmp[i] <= 'f') tmp[i] = (char)(tmp[i] - 32);
     *n = k;
     return STATUS_SUCCESS;
 }
 
-DN_EXPORT NTSTATUS RtlIntegerToChar(u32 v, u32 base, s32 length, char *out)
+DN_EXPORT NTSTATUS RtlIntegerToChar(u32 v, u32 base, u32 length, char *out)
 {
     char tmp[80]; u32 n = 0;
-    NTSTATUS st = dn_int_to_str(v, base, length, tmp, &n);
+    NTSTATUS st = dn_int_to_str(v, base, tmp, &n);
     if (st != STATUS_SUCCESS) return st;
+    if (n > length) return STATUS_BUFFER_OVERFLOW;
     if (!out) return STATUS_ACCESS_VIOLATION;
-    for (u32 i = 0; i <= n; ++i) out[i] = tmp[i];
+    for (u32 i = 0; i < n; ++i) out[i] = tmp[i];
+    if (n < length) out[n] = 0;
     return STATUS_SUCCESS;
 }
 
@@ -2085,12 +2331,13 @@ DN_EXPORT NTSTATUS RtlIntegerToUnicodeString(u32 v, u32 base,
                                              UNICODE_STRING *out)
 {
     char tmp[80]; u32 n = 0;
-    NTSTATUS st = dn_int_to_str(v, base, 0, tmp, &n);
+    NTSTATUS st = dn_int_to_str(v, base, tmp, &n);
     if (st != STATUS_SUCCESS) return st;
     if (!out) return STATUS_ACCESS_VIOLATION;
     /* El cero final CUENTA para la capacidad y NO para `Length` · es la
      * distincion de siempre entre `MaximumLength` y `Length`, y aqui decide
-     * si el numero entra o no. */
+     * si el numero entra o no (a diferencia de RtlIntegerToChar: NT lo hace pasar por
+     * RtlAnsiStringToUnicodeString, que exige sitio para el cero). */
     if (out->MaximumLength < (u16)((n + 1) * 2)) return STATUS_BUFFER_OVERFLOW;
     for (u32 i = 0; i <= n; ++i) out->Buffer[i] = (u16)(u8)tmp[i];
     out->Length = (u16)(n * 2);
@@ -2150,7 +2397,7 @@ DN_EXPORT NTSTATUS RtlAnsiStringToUnicodeString(UNICODE_STRING *d,
     } else if (d->MaximumLength < (u16)need) {
         return STATUS_BUFFER_OVERFLOW;
     }
-    for (u32 i = 0; i < n; ++i) d->Buffer[i] = (u16)(u8)s->Buffer[i];
+    for (u32 i = 0; i < n; ++i) d->Buffer[i] = dn_acp_to_wc((u8)s->Buffer[i]);
     d->Buffer[n] = 0;
     d->Length = (u16)(n * 2);
     return STATUS_SUCCESS;
@@ -2199,9 +2446,9 @@ DN_EXPORT s32 RtlCompareUnicodeStrings(const u16 *a, u64 alen,
     for (u64 i = 0; i < n; ++i) {
         u16 x = a[i], y = b[i];
         if (ci) { x = RtlUpcaseUnicodeChar(x); y = RtlUpcaseUnicodeChar(y); }
-        if (x != y) return x < y ? -1 : 1;
+        if (x != y) return (s32)x - (s32)y;       /* la DIFERENCIA (rtlstr.c la mide), no -1/1 */
     }
-    return alen == blen ? 0 : (alen < blen ? -1 : 1);
+    return (s32)alen - (s32)blen;                  /* y si coinciden, la de los largos en caracteres */
 }
 
 /* ── BUSCAR UN CARACTER DE UN CONJUNTO ───────────────────────────────────
@@ -2210,6 +2457,9 @@ DN_EXPORT s32 RtlCompareUnicodeStrings(const u16 *a, u64 alen,
  * adelante, 2 = el que NO este en el conjunto, 4 = devolver el desplazamiento
  * del SIGUIENTE.  Tratarlas como un enumerado —que es la lectura natural—
  * daria la respuesta de otra combinacion. */
+/* Banderas: 1 = buscar DESDE EL FINAL, 2 = complemento (el primer caracter que NO esta en el conjunto), 4 = sin distinguir mayusculas.
+ * La posicion devuelta es un desplazamiento en BYTES y cae DESPUES del caracter hallado en el sentido en que se buscaba: hacia
+ * delante (indice+1)*2, hacia atras indice*2.  Sin hallazgo es STATUS_NOT_FOUND y la posicion 0. */
 DN_EXPORT NTSTATUS RtlFindCharInUnicodeString(u32 flags,
                                               const UNICODE_STRING *str,
                                               const UNICODE_STRING *chars,
@@ -2220,16 +2470,19 @@ DN_EXPORT NTSTATUS RtlFindCharInUnicodeString(u32 flags,
     if (flags & ~7u) return STATUS_INVALID_PARAMETER;
     if (!str || !chars) return STATUS_INVALID_PARAMETER;
     u32 n = str->Length / 2, m = chars->Length / 2;
-    int back = (flags & 1) != 0, inv = (flags & 2) != 0, after = (flags & 4) != 0;
+    int back = (flags & 1) != 0, inv = (flags & 2) != 0, ci = (flags & 4) != 0;
     for (u32 k = 0; k < n; ++k) {
         u32 i = back ? (n - 1 - k) : k;
+        u16 c = str->Buffer[i];
+        if (ci) c = dn_upcase(c);
         int in = 0;
-        for (u32 j = 0; j < m; ++j) if (str->Buffer[i] == chars->Buffer[j]) { in = 1; break; }
+        for (u32 j = 0; j < m; ++j) {
+            u16 d = chars->Buffer[j];
+            if (ci) d = dn_upcase(d);
+            if (c == d) { in = 1; break; }
+        }
         if (in == !inv) {
-            /* El desplazamiento va en BYTES, y «el siguiente» significa el
-             * siguiente en la direccion en que se buscaba. */
-            u32 off = after ? (back ? i : i + 1) : i;
-            *pos = (u16)(off * 2);
+            *pos = (u16)((back ? i : i + 1) * 2);
             return STATUS_SUCCESS;
         }
     }
@@ -2243,7 +2496,8 @@ DN_EXPORT NTSTATUS RtlHashUnicodeString(const UNICODE_STRING *s, u8 ci,
                                         u32 alg, u32 *out)
 {
     if (!s || !out) return STATUS_INVALID_PARAMETER;
-    if (alg != 0) return STATUS_INVALID_PARAMETER;
+    /* DEFAULT (0) y X65599 (1) son el mismo algoritmo; cualquier otro valor —incluido INVALID, 0xFFFFFFFF— es INVALID_PARAMETER. */
+    if (alg > 1) return STATUS_INVALID_PARAMETER;
     u32 h = 0, n = s->Length / 2;
     for (u32 i = 0; i < n; ++i) {
         u16 c = ci ? RtlUpcaseUnicodeChar(s->Buffer[i]) : s->Buffer[i];
@@ -2363,31 +2617,71 @@ DN_EXPORT NTSTATUS RtlGUIDFromString(const UNICODE_STRING *s, DN_GUID *g)
  * no tiene una respuesta correcta — lo que si tiene es un conjunto de
  * pruebas nombradas, y devolver un booleano sin decir por que seria quitarle
  * al llamador lo unico con lo que puede decidir. */
+#define DN_IS_UNICODE_ASCII16         0x0001
+#define DN_IS_UNICODE_STATISTICS      0x0002
+#define DN_IS_UNICODE_CONTROLS        0x0004
 #define DN_IS_UNICODE_SIGNATURE       0x0008
-#define DN_IS_UNICODE_ODD_LENGTH      0x0200
-#define DN_IS_UNICODE_NULL_BYTES      0x0010
+#define DN_IS_UNICODE_MASK            0x000F
+#define DN_IS_UNICODE_REV_ASCII16     0x0010
+#define DN_IS_UNICODE_REV_STATISTICS  0x0020
+#define DN_IS_UNICODE_REV_CONTROLS    0x0040
 #define DN_IS_UNICODE_REVERSE_SIGNATURE 0x0080
+#define DN_IS_UNICODE_REVERSE_MASK    0x00F0
+#define DN_IS_UNICODE_ODD_LENGTH      0x0200
+#define DN_IS_UNICODE_NOT_UNICODE_MASK 0x0F00
+#define DN_IS_UNICODE_NULL_BYTES      0x1000
+#define DN_IS_UNICODE_NOT_ASCII_MASK  0xF000
 
+/* Lo que se mira (el oraculo fija TODAS estas salidas; las pruebas que no pasan son las que el llamador no pidio):
+ *   · largo impar → ODD_LENGTH; un cero final se descuenta (si no, «A simple string\0» en ASCII parecería tener un caracter con byte nulo) y solo cuentan
+ *     los primeros 256 caracteres;
+ *   · la marca de orden (0xFEFF / 0xFFFE) en el primer caracter → SIGNATURE / REVERSE_SIGNATURE, y CON marca no se hacen las pruebas estadisticas
+ *     (el orden de los bytes ya se sabe, y un solo caracter de la marca estropearia el conteo);
+ *   · sin marca: STATISTICS si MAS DE LA MITAD de los caracteres caben en un byte (texto latino en UTF-16LE), REVERSE_STATISTICS si mas de la mitad
+ *     tienen el byte BAJO en cero (el mismo texto con los bytes cambiados), y REVERSE_ASCII16 si TODOS lo tienen (ASCII16 hacia delante no lo informa NT);
+ *   · CONTROLS si hay un \r, \n, \t, espacio o U+3000; REVERSE_CONTROLS si hay uno de esos con los bytes cambiados;
+ *   · NULL_BYTES si algun caracter tiene un byte en cero (no puede ser ASCII).
+ * El veredicto: una prueba de «no es Unicode» (reverso o largo impar) lo tira a FALSE; NULL_BYTES lo da por TRUE; si no, TRUE solo si paso alguna prueba de «si es». */
 DN_EXPORT u8 RtlIsTextUnicode(const void *buf, s32 len, s32 *flags)
 {
     const u16 *s = (const u16 *)buf;
     s32 want = flags ? *flags : ~0;
     s32 got = 0;
-    u8 ret = 1;
     if (!buf || len < (s32)sizeof(u16)) { if (flags) *flags = 0; return 0; }
 
-    if (len & 1) { got |= DN_IS_UNICODE_ODD_LENGTH; ret = 0; }
-    if (s[0] == 0xFEFF) got |= DN_IS_UNICODE_SIGNATURE;
-    else if (s[0] == 0xFFFE) { got |= DN_IS_UNICODE_REVERSE_SIGNATURE; ret = 0; }
+    if (len & 1) got |= DN_IS_UNICODE_ODD_LENGTH;
+    if (((const u8 *)buf)[len - 1] == 0) --len;
+    u32 n = (u32)len / 2;
+    if (n > 256) n = 256;
 
-    /* Un byte alto en cero en casi todos los caracteres es la señal mas
-     * fuerte de que ESTO es UTF-16 de texto latino. */
-    { s32 n = (len / 2), z = 0;
-      for (s32 i = 0; i < n; ++i) if ((s[i] & 0xFF00) == 0) ++z;
-      if (n && z * 2 >= n) got |= DN_IS_UNICODE_NULL_BYTES; else ret = 0; }
+    int sig = 0;
+    if (s[0] == 0xFEFF) { got |= DN_IS_UNICODE_SIGNATURE; sig = 1; }
+    if (s[0] == 0xFFFE) { got |= DN_IS_UNICODE_REVERSE_SIGNATURE; sig = 1; }
 
-    if (flags) *flags = got & want;
-    return ret;
+    u32 narrow = 0, hibyte = 0;
+    int ctl = 0, rctl = 0, nul = 0;
+    for (u32 i = 0; i < n; ++i) {
+        u16 c = s[i];
+        if (c <= 255) ++narrow;
+        if ((c & 0xFF) == 0) ++hibyte;
+        if (!(c & 0xFF) || !(c >> 8)) nul = 1;
+        if (c == '\r' || c == '\n' || c == '\t' || c == ' ' || c == 0x3000) ctl = 1;
+        if (c == 0x0d00 || c == 0x0a00 || c == 0x0900 || c == 0x2000) rctl = 1;
+    }
+    if (!sig && n) {
+        if (narrow > n / 2) got |= DN_IS_UNICODE_STATISTICS;
+        if (hibyte > n / 2) got |= DN_IS_UNICODE_REV_STATISTICS;
+        if (hibyte == n) got |= DN_IS_UNICODE_REV_ASCII16;
+    }
+    if (ctl) got |= DN_IS_UNICODE_CONTROLS;
+    if (rctl) got |= DN_IS_UNICODE_REV_CONTROLS;
+    if (nul) got |= DN_IS_UNICODE_NULL_BYTES;
+
+    got &= want;
+    if (flags) *flags = got;
+    if (got & (DN_IS_UNICODE_REVERSE_MASK | DN_IS_UNICODE_NOT_UNICODE_MASK)) return 0;
+    if (got & DN_IS_UNICODE_NOT_ASCII_MASK) return 1;
+    return (got & DN_IS_UNICODE_MASK) != 0;
 }
 
 /* ── UTF-8 ↔ UTF-16, Y LA PAGINA DE CODIGOS ──────────────────────────────
@@ -2402,7 +2696,7 @@ DN_EXPORT NTSTATUS RtlMultiByteToUnicodeN(u16 *dst, u32 dstmax, u32 *reslen,
 {
     u32 n = srclen;
     if (n * 2 > dstmax) n = dstmax / 2;
-    if (dst) for (u32 i = 0; i < n; ++i) dst[i] = (u16)(u8)src[i];
+    if (dst) for (u32 i = 0; i < n; ++i) dst[i] = dn_acp_to_wc((u8)src[i]);
     if (reslen) *reslen = n * 2;
     return (n < srclen) ? (NTSTATUS)0x80000005u /*BUFFER_OVERFLOW*/
                         : STATUS_SUCCESS;
@@ -2414,7 +2708,7 @@ DN_EXPORT NTSTATUS RtlUnicodeToMultiByteN(char *dst, u32 dstmax, u32 *reslen,
     u32 n = srclen / 2;
     if (n > dstmax) n = dstmax;
     if (dst) for (u32 i = 0; i < n; ++i)
-        dst[i] = (src[i] < 0x100) ? (char)src[i] : '?';
+        dst[i] = (char)dn_acp_char(src[i]);
     if (reslen) *reslen = n;
     return (n < srclen / 2) ? (NTSTATUS)0x80000005u : STATUS_SUCCESS;
 }
@@ -2426,38 +2720,53 @@ DN_EXPORT NTSTATUS RtlUnicodeToMultiByteSize(u32 *size, const u16 *src, u32 n)
 { if (!size) return STATUS_INVALID_PARAMETER; (void)src; *size = n / 2;
   return STATUS_SUCCESS; }
 
+/* ── UTF-8 ↔ UTF-16, COMO LO HACE WINDOWS ───────────────────────────────────
+ *
+ * Son dos algoritmos con TABLA DE CASOS en el oraculo (rtlstr.c: 21 y 56 filas, mas las pruebas de longitud y de
+ * truncado), y lo que mide es lo que Windows hace con la entrada MALA, que es lo que un atacante manda:
+ *   · un byte que no puede abrir una secuencia (`80`..`C1`, `F5`..`FF`) vale UN `U+FFFD` por byte;
+ *   · una secuencia cuyo ultimo byte no llega (`E0 A0 -`, `F0 90 80 -`, `C2 -`) vale UN `U+FFFD` por toda la parte
+ *     que llego;
+ *   · una secuencia COMPLETA pero invalida (sobrelarga `E0 80 AD`, sustituto `ED A0 80`, mas alla de U+10FFFF
+ *     `F4 90 80 80`) vale un `U+FFFD` por byte MENOS UNO —Windows rechaza ya en el segundo byte—;
+ *   · los sustitutos sueltos al revés (UTF-16 → UTF-8) valen `EF BF BD` cada uno;
+ *   · cualquiera de esos pone el resultado en STATUS_SOME_NOT_MAPPED, que NO es un error: se escribio todo.
+ * Los parametros se validan en este orden: `src` NULL es el parametro 4, `reslen` NULL es INVALID_PARAMETER, y de
+ * UTF-16 → UTF-8 un largo IMPAR con destino es el parametro 5.  Sin destino (`dst == NULL`) solo se calcula el
+ * tamaño.  Si el destino no alcanza la funcion devuelve STATUS_BUFFER_TOO_SMALL con lo que SI entro: por caracter
+ * entero hacia UTF-8, y por unidad de 16 bits hacia UTF-16 —un par sustituto puede quedar partido—. */
+#define DN_SOME_NOT_MAPPED   ((NTSTATUS)0x00000107)
+#define DN_BUFFER_TOO_SMALL  ((NTSTATUS)0xC0000023u)
+#define DN_PARAM_4           ((NTSTATUS)0xC00000F2u)
+#define DN_PARAM_5           ((NTSTATUS)0xC00000F3u)
+
 DN_EXPORT NTSTATUS RtlUnicodeToUTF8N(char *dst, u32 dstmax, u32 *reslen,
                                      const u16 *src, u32 srcbytes)
 {
+    if (!src) return DN_PARAM_4;
     if (!reslen) return STATUS_INVALID_PARAMETER;
-    if (!src) return STATUS_INVALID_PARAMETER;
-    if (srcbytes & 1) return STATUS_INVALID_PARAMETER;
+    if (dst && (srcbytes & 1)) return DN_PARAM_5;
     u32 n = srcbytes / 2, o = 0;
     NTSTATUS st = STATUS_SUCCESS;
     for (u32 i = 0; i < n; ++i) {
         u32 c = src[i];
-        /* Los SUSTITUTOS van de a pares · uno suelto no es un caracter, y
-         * NT lo dice con SOME_NOT_MAPPED en vez de emitir basura. */
-        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < n &&
-            src[i+1] >= 0xDC00 && src[i+1] <= 0xDFFF) {
-            c = 0x10000 + ((c - 0xD800) << 10) + (src[i+1] - 0xDC00);
+        /* los SUSTITUTOS van de a pares; uno suelto no es un caracter */
+        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < n && src[i + 1] >= 0xDC00 && src[i + 1] <= 0xDFFF) {
+            c = 0x10000 + ((c - 0xD800) << 10) + (src[i + 1] - 0xDC00);
             ++i;
         } else if (c >= 0xD800 && c <= 0xDFFF) {
-            c = 0xFFFD; st = (NTSTATUS)0x80000005u;
+            c = 0xFFFD; st = DN_SOME_NOT_MAPPED;
         }
         u32 need = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
-        if (dst && o + need > dstmax) { st = (NTSTATUS)0x80000005u; break; }
-        if (!dst) { o += need; continue; }
-        if (need == 1) dst[o++] = (char)c;
-        else if (need == 2) { dst[o++] = (char)(0xC0 | (c >> 6));
-                              dst[o++] = (char)(0x80 | (c & 0x3F)); }
-        else if (need == 3) { dst[o++] = (char)(0xE0 | (c >> 12));
-                              dst[o++] = (char)(0x80 | ((c >> 6) & 0x3F));
-                              dst[o++] = (char)(0x80 | (c & 0x3F)); }
-        else { dst[o++] = (char)(0xF0 | (c >> 18));
-               dst[o++] = (char)(0x80 | ((c >> 12) & 0x3F));
-               dst[o++] = (char)(0x80 | ((c >> 6) & 0x3F));
-               dst[o++] = (char)(0x80 | (c & 0x3F)); }
+        if (dst) {
+            if (o + need > dstmax) { *reslen = o; return DN_BUFFER_TOO_SMALL; }
+            if (need == 1) dst[o] = (char)c;
+            else if (need == 2) { dst[o] = (char)(0xC0 | (c >> 6)); dst[o + 1] = (char)(0x80 | (c & 0x3F)); }
+            else if (need == 3) { dst[o] = (char)(0xE0 | (c >> 12)); dst[o + 1] = (char)(0x80 | ((c >> 6) & 0x3F)); dst[o + 2] = (char)(0x80 | (c & 0x3F)); }
+            else { dst[o] = (char)(0xF0 | (c >> 18)); dst[o + 1] = (char)(0x80 | ((c >> 12) & 0x3F));
+                   dst[o + 2] = (char)(0x80 | ((c >> 6) & 0x3F)); dst[o + 3] = (char)(0x80 | (c & 0x3F)); }
+        }
+        o += need;
     }
     *reslen = o;
     return st;
@@ -2466,32 +2775,35 @@ DN_EXPORT NTSTATUS RtlUnicodeToUTF8N(char *dst, u32 dstmax, u32 *reslen,
 DN_EXPORT NTSTATUS RtlUTF8ToUnicodeN(u16 *dst, u32 dstmax, u32 *reslen,
                                      const char *src, u32 srclen)
 {
-    if (!reslen || !src) return STATUS_INVALID_PARAMETER;
-    u32 o = 0;
+    if (!src) return DN_PARAM_4;
+    if (!reslen) return STATUS_INVALID_PARAMETER;
+    u32 o = 0;                                   /* unidades de 16 bits ya contadas */
     NTSTATUS st = STATUS_SUCCESS;
+#define DN_EMIT16(w) do { if (dst) { if ((o + 1) * 2 > dstmax) { *reslen = o * 2; return DN_BUFFER_TOO_SMALL; } dst[o] = (u16)(w); } ++o; } while (0)
     for (u32 i = 0; i < srclen; ) {
-        u32 b = (u8)src[i], c, extra;
-        if (b < 0x80) { c = b; extra = 0; }
-        else if ((b & 0xE0) == 0xC0) { c = b & 0x1F; extra = 1; }
-        else if ((b & 0xF0) == 0xE0) { c = b & 0x0F; extra = 2; }
-        else if ((b & 0xF8) == 0xF0) { c = b & 0x07; extra = 3; }
-        else { c = 0xFFFD; extra = 0; st = (NTSTATUS)0x80000005u; }
-        ++i;
-        for (u32 k = 0; k < extra; ++k) {
-            if (i >= srclen || ((u8)src[i] & 0xC0) != 0x80) {
-                c = 0xFFFD; st = (NTSTATUS)0x80000005u; break;
-            }
-            c = (c << 6) | ((u8)src[i] & 0x3F);
-            ++i;
+        u32 b = (u8)src[i];
+        if (b < 0x80) { DN_EMIT16(b); ++i; continue; }
+        u32 n = (b >= 0xC2 && b <= 0xDF) ? 1 : (b >= 0xE0 && b <= 0xEF) ? 2 : (b >= 0xF0 && b <= 0xF4) ? 3 : 0;
+        if (!n) { DN_EMIT16(0xFFFD); st = DN_SOME_NOT_MAPPED; ++i; continue; }     /* un byte que no abre nada */
+        u32 k = 0;
+        while (k < n && i + 1 + k < srclen && ((u8)src[i + 1 + k] & 0xC0) == 0x80) ++k;
+        if (k < n) { DN_EMIT16(0xFFFD); st = DN_SOME_NOT_MAPPED; i += 1 + k; continue; }   /* secuencia incompleta */
+        u32 c = (n == 1) ? (b & 0x1F) : (n == 2) ? (b & 0x0F) : (b & 0x07);
+        for (u32 q = 0; q < n; ++q) c = (c << 6) | ((u8)src[i + 1 + q] & 0x3F);
+        int bad = (n == 2 && c < 0x800) || (n == 3 && c < 0x10000) || (c >= 0xD800 && c <= 0xDFFF) || c > 0x10FFFF;
+        if (bad) {                                      /* completa pero invalida: un U+FFFD por byte menos uno */
+            for (u32 q = 0; q < n; ++q) DN_EMIT16(0xFFFD);
+            st = DN_SOME_NOT_MAPPED;
+        } else if (c >= 0x10000) {
+            c -= 0x10000;
+            DN_EMIT16(0xD800 + (c >> 10));
+            DN_EMIT16(0xDC00 + (c & 0x3FF));
+        } else {
+            DN_EMIT16(c);
         }
-        u32 need = (c >= 0x10000) ? 2 : 1;
-        if (dst && (o + need) * 2 > dstmax) { st = (NTSTATUS)0x80000005u; break; }
-        if (!dst) { o += need; continue; }
-        if (need == 1) dst[o++] = (u16)c;
-        else { c -= 0x10000;
-               dst[o++] = (u16)(0xD800 + (c >> 10));
-               dst[o++] = (u16)(0xDC00 + (c & 0x3FF)); }
+        i += n + 1;
     }
+#undef DN_EMIT16
     *reslen = o * 2;
     return st;
 }
@@ -2530,18 +2842,324 @@ DN_EXPORT NTSTATUS RtlMultiAppendUnicodeStringBuffer(DN_USTR_BUF *buf,
     return STATUS_SUCCESS;
 }
 
-/* `RtlFormatMessage` se DECLARA y dice que no · formatear un mensaje con
- * insercion de argumentos tiene su propio lenguaje (`%1!s!`, `%n`, anchos) y
- * hacerlo a medias daria textos que parecen bien.  Existe para que el que la
- * resuelva por nombre no salte a cero, y contesta el codigo que corresponde:
- * la funcion esta, el modelo no. */
+/* ══ RtlFormatMessage ═══════════════════════════════════════════════════
+ *
+ * El motor de FormatMessage: texto con inserciones (`%1`, `%2!s!`, `%3!*.*x!`), saltos (`%n`, `%r`, `%t`), `%0` y `%%`, y un ancho maximo de linea.
+ * Tiene su propio lenguaje y mucha rareza heredada, asi que cada decision de abajo esta medida contra el oraculo (rtlstr.c) y contra el ntdll de Wine
+ * en una comparacion diferencial, no supuesta:
+ *
+ *   · SALIDA.  Los literales se escriben de uno en uno hasta llenar el buffer (sin cero final: «testing» en 4 caracteres de sitio da «test»).  Una
+ *     insercion se escribe como un snprintf: caben `restante-1` caracteres y un cero, y con un solo sitio libre no se toca nada.  Un salto necesita sitio
+ *     para los dos caracteres o no escribe ninguno.  Al llenarse se corta ahi mismo (BUFFER_OVERFLOW, sin tamaño de vuelta) pero el argumento de la
+ *     insercion que desbordo YA se consumio.  El cero final es parte del resultado: si no cabe, tambien es BUFFER_OVERFLOW.
+ *   · INSERCIONES.  `%n` con n de 1 o 2 cifras; opcionalmente `!formato!`, un formato de printf SIN el `%` inicial y de a lo sumo 30 caracteres (lo que
+ *     sobra tras el tipo se escribe literal: `%1!Saa!` es «%S» y «aa»).  Sin formato es `s`.  Una `s` es cadena ancha, o estrecha si `ansi`; `S`
+ *     al reves; `h` fuerza estrecha y `l`/`w` ancha.  Un puntero NULL es «(null)».  A lo sumo dos `*` (ancho y precision).
+ *   · ARGUMENTOS.  Con `array` son huecos de 8 bytes indexados por n; sin el, un va_list de x64 (huecos de 8 bytes que se van leyendo en orden y se
+ *     recuerdan en una tabla, para poder repetir `%1`).  El primer parametro de una insercion con `*` es el hueco n y los demas los que siguen al
+ *     mayor ya usado.
+ *   · ANCHO.  Con `width` distinto de cero un salto de linea del texto vale por un espacio y, antes de cada caracter (y antes del cero final), si la linea
+ *     ya tiene `width` caracteres se rompe en el ultimo espacio —quitando los espacios que lo precedian— o, si no hay, se corta en seco.  Lo insertado
+ *     no se corta.  `0xFF` es «sin ancho»: los saltos del texto se vuelven espacios pero nunca se rompe.
+ *   · ERRORES.  Un `%` al final, un `!` sin cerrar, un formato de mas de 30 caracteres o mas de dos `*`: INVALID_PARAMETER, con lo ya escrito escrito. */
+typedef struct {
+    u16 *buf; u32 cap, pos; int ovf;           /* salida: caracteres de sitio, escritos, desbordado            */
+    u32 width, line_len; s32 space_at;         /* ancho de linea, largo de la linea actual, indice del ultimo espacio de ella (-1 = ninguno) */
+    u8 ansi, is_array; int has_args, quiet;
+    const u64 *arr;                            /* modo array                                                      */
+    char **cursor;                             /* modo va_list de x64                                             */
+    u64 tab[100]; int last, last_idx;          /* huecos ya leidos del va_list, y el ultimo indice pedido        */
+} dn_fm;
+
+static u64 dn_fm_arg(dn_fm *f, int nr)         /* nr = -1: el siguiente al mayor ya usado */
+{
+    if (nr < 0) nr = f->last + 1;
+    if (nr > 99) nr = 99;
+    f->last_idx = nr;
+    if (f->is_array) {
+        if (nr > f->last) f->last = nr;
+        return f->arr[nr - 1];
+    }
+    while (f->last < nr) { f->tab[f->last++] = *(const u64 *)*f->cursor; *f->cursor += 8; }
+    return f->tab[nr - 1];
+}
+
+static void dn_fm_put(dn_fm *o, u16 c) { if (o->pos < o->cap) o->buf[o->pos++] = c; else o->ovf = 1; }
+
+/* Un retorno de carro suelto (`%r`) vuelve al principio de la linea: el ancho se cuenta desde ahi. */
+static void dn_fm_cr(dn_fm *o) { dn_fm_put(o, '\r'); o->line_len = 0; o->space_at = -1; }
+
+/* Un salto duro: necesita sitio para los dos o no escribe nada. */
+static void dn_fm_crlf(dn_fm *o)
+{
+    if (o->cap - o->pos >= 2) { o->buf[o->pos++] = '\r'; o->buf[o->pos++] = '\n'; }
+    else o->ovf = 1;
+    o->line_len = 0; o->space_at = -1;
+}
+
+/* Antes de un caracter nuevo (o del cero final): si la linea esta llena, romperla. */
+static void dn_fm_wrap(dn_fm *o)
+{
+    if (!o->width || o->width == 0xFF || o->line_len < o->width) return;
+    if (o->space_at >= 0) {
+        s32 s = o->space_at, st = s;
+        while (st > 0 && (o->buf[st - 1] == ' ' || o->buf[st - 1] == '\t') && (u32)(st - 1) >= o->pos - o->line_len) --st;   /* los espacios y tabuladores que lo preceden se pierden */
+        u32 skip = 0;                              /* los tabuladores que abrian la linea nueva se pierden (no los espacios: el candidato es el ultimo) */
+        while ((u32)s + 1 + skip < o->pos && o->buf[s + 1 + skip] == '\t') ++skip;
+        u32 tail = o->pos - (u32)s - 1 - skip;
+        if (o->cap - (u32)st < 2 + tail) { o->ovf = 1; return; }
+        if ((u32)st + 2 > (u32)s + 1 + skip) { for (u32 i = tail; i-- > 0; ) o->buf[st + 2 + i] = o->buf[s + 1 + skip + i]; }   /* el destino cae mas adelante: se copia de atras hacia delante */
+        else for (u32 i = 0; i < tail; ++i) o->buf[st + 2 + i] = o->buf[s + 1 + skip + i];
+        o->buf[st] = '\r'; o->buf[st + 1] = '\n';
+        o->pos = st + 2 + tail;
+        o->line_len = tail; o->space_at = -1;     /* tras el ultimo espacio no queda ninguno (los de lo insertado no cuentan) */
+    } else {
+        dn_fm_crlf(o);
+    }
+}
+
+static void dn_fm_text(dn_fm *o, u16 c)         /* un caracter del texto del mensaje, sujeto al ancho */
+{
+    dn_fm_wrap(o);
+    if (o->ovf) return;
+    if (c == ' ') o->space_at = (s32)o->pos;
+    dn_fm_put(o, c);
+    o->line_len++;
+}
+
+/* Un trozo que se escribe ENTERO o no se escribe (los `%n` literales de IGNORE_INSERTS, un `%` y su caracter): una sola comprobacion de ancho, sin cortarse por dentro. */
+static void dn_fm_unit(dn_fm *o, const u16 *s, u32 n)
+{
+    dn_fm_wrap(o);
+    if (o->ovf) return;
+    if (n > o->cap - o->pos) { o->ovf = 1; return; }
+    for (u32 i = 0; i < n; ++i) o->buf[o->pos++] = s[i];
+    o->line_len += n;
+}
+
+/* Una insercion se escribe como un snprintf: caben `restante-1` caracteres, despues un cero (que NO cuenta y lo pisa lo que siga), y con un solo sitio libre no
+ * se toca nada ni se escribe el cero (`quiet`).  Lo insertado no se corta por ancho de linea pero si cuenta para el largo de la linea. */
+static void dn_fm_emit(dn_fm *o, u16 c)
+{
+    if (!o->quiet && o->pos + 1 < o->cap) { o->buf[o->pos++] = c; o->line_len++; }
+    else o->ovf = 1;
+}
+static void dn_fm_emit_n(dn_fm *o, u16 c, u64 n)
+{
+    for (; n && !o->ovf; --n) dn_fm_emit(o, c);
+}
+
+#define DN_FM_MAX_FMT 30
+#define DN_FM_HUGE    0x7fffffffLL           /* un ancho o una precision asi no se puede formatear: no sale nada */
+
+/* Formatea UNA insercion directamente en la salida: `fm` son los `flen` caracteres entre los `!`.  0 = bien, -1 = INVALID_PARAMETER. */
+static int dn_fm_format(dn_fm *f, const u16 *fm, u32 flen, int nr)
+{
+    u32 i = 0, stars = 0;
+    for (u32 q = 0; q < flen; ++q) if (fm[q] == '*') ++stars;
+    if (stars > 2) return -1;
+    /* TODOS los argumentos se leen antes de interpretar el formato: los `*` (a lo sumo dos, esten donde esten) y por ultimo el valor, que se lee siempre,
+     * aunque el formato no tenga tipo o sea desconocido.  Los parametros son el hueco n (el primer `*`, o el valor si no hay), los que le siguen son «el
+     * siguiente al mayor ya usado» y el valor es el ultimo.  En un va_list hay ademas un detalle medido contra el ntdll de Wine (pares y trios de
+     * inserciones con `*` en todas las combinaciones): terminada la insercion, un hueco se BORRA de la tabla y los siguientes suben un puesto (es el que
+     * precede al del valor), de modo que un `%k` posterior ve «corrido» lo que consumio una insercion con `*`.  Un array es memoria del llamador: no se toca. */
+    u64 sv[2] = { 0, 0 }; u32 si = 0;
+    if (stars >= 1) sv[0] = dn_fm_arg(f, nr);
+    if (stars >= 2) sv[1] = dn_fm_arg(f, -1);
+    u64 value = dn_fm_arg(f, stars ? -1 : nr);
+    if (stars && !f->is_array) {
+        for (int j = f->last_idx - 1; j < f->last; ++j) f->tab[j - 1] = f->tab[j];
+        f->last--;
+    }
+    int left = 0, plus = 0, space = 0, alt = 0, zero = 0;
+    for (; i < flen; ++i) {
+        u16 c = fm[i];
+        if (c == '-') left = 1; else if (c == '+') plus = 1; else if (c == ' ') space = 1;
+        else if (c == '#') alt = 1; else if (c == '0') zero = 1; else break;
+    }
+    s64 width = -1, prec = -1;
+    if (i < flen && fm[i] == '*') {
+        s32 w = (s32)sv[si++]; ++i;
+        if (w < 0) { left = 1; w = (s32)(0u - (u32)w); }   /* -INT_MIN sigue siendo negativo: el ancho se ignora */
+        width = w;
+    } else {
+        for (; i < flen && fm[i] >= '0' && fm[i] <= '9'; ++i) { if (width < 0) width = 0; width = width * 10 + (fm[i] - '0'); if (width > DN_FM_HUGE) width = DN_FM_HUGE; }
+    }
+    if (i < flen && fm[i] == '.') {
+        ++i; prec = 0;
+        if (i < flen && fm[i] == '*') { prec = (s32)sv[si++]; ++i; }
+        else for (; i < flen && fm[i] >= '0' && fm[i] <= '9'; ++i) { prec = prec * 10 + (fm[i] - '0'); if (prec > DN_FM_HUGE) prec = DN_FM_HUGE; }
+    }
+    int sz = 0, wide_mod = 0, narrow_mod = 0;     /* sz: 0 = 32 bits, 1 = 64, -1 = 16 */
+    for (; i < flen; ++i) {
+        u16 c = fm[i];
+        if (c == 'h') { sz = -1; narrow_mod = 1; }  /* `hh` vale lo mismo que `h`: el CRT de Microsoft de aquel ntdll no conoce los 8 bits */
+        else if (c == 'l') { if (wide_mod) sz = 1; wide_mod = 1; }
+        else if (c == 'w') wide_mod = 1;
+        else if (c == 'L' || c == 'z' || c == 't' || c == 'j') sz = 1;
+        else if (c == 'I') {                       /* I64 / I32, o «I» solo si lo que sigue es un tipo entero: «I16d» no es un modificador */
+            if (i + 2 < flen && fm[i + 1] == '6' && fm[i + 2] == '4') { sz = 1; i += 2; }
+            else if (i + 2 < flen && fm[i + 1] == '3' && fm[i + 2] == '2') { sz = 0; i += 2; }
+            else if (i + 1 < flen && (fm[i + 1] == 'd' || fm[i + 1] == 'i' || fm[i + 1] == 'u' || fm[i + 1] == 'x' || fm[i + 1] == 'X' || fm[i + 1] == 'o')) sz = 1;
+            else break;
+        } else break;
+    }
+    f->quiet = (f->cap - f->pos <= 1);
+    int huge = width >= DN_FM_HUGE || prec >= DN_FM_HUGE;   /* no se puede formatear: no sale nada del valor (el cero final si) */
+    if (i < flen) {
+        u16 type = fm[i++];
+        switch (type) {
+        case 'c': case 'C': case 's': case 'S': {
+            if (huge) { f->ovf = 1; break; }
+            int native_narrow = f->ansi != 0;      /* `s` y `c` son del ancho del mensaje; `S` y `C`, del otro */
+            int narrow = narrow_mod ? 1 : wide_mod ? 0 : ((type == 's' || type == 'c') ? native_narrow : !native_narrow);
+            u16 one[1]; const u16 *w = 0; const u8 *nb = 0; u32 slen = 0;
+            static const u16 nullw[] = { '(', 'n', 'u', 'l', 'l', ')' };
+            if (type == 'c' || type == 'C') { one[0] = narrow ? dn_acp_to_wc((u8)value) : (u16)value; w = one; slen = 1; }
+            else if (!value) { w = nullw; slen = 6; }
+            else if (narrow) { nb = (const u8 *)value; while (nb[slen] && (prec < 0 || (s64)slen < prec)) ++slen; }
+            else { w = (const u16 *)value; while (w[slen] && (prec < 0 || (s64)slen < prec)) ++slen; }
+            if (prec >= 0 && slen > (u32)prec && w != one) slen = (u32)prec;
+            u64 padn = (width > (s64)slen) ? (u64)width - slen : 0;
+            if (!left) dn_fm_emit_n(f, ' ', padn);
+            for (u32 j = 0; j < slen && !f->ovf; ++j) dn_fm_emit(f, nb ? dn_acp_to_wc(nb[j]) : w[j]);
+            if (left) dn_fm_emit_n(f, ' ', padn);
+            break; }
+        case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'p': {
+            if (huge) { f->ovf = 1; break; }
+            u32 base = (type == 'o') ? 8 : (type == 'd' || type == 'i' || type == 'u') ? 10 : 16;
+            u64 v = value;
+            char sign = 0;
+            if (type == 'p') { sz = 1; prec = 16; alt = 0; }
+            if (type == 'd' || type == 'i') {
+                s64 sv64 = sz == 1 ? (s64)v : sz == -1 ? (s64)(short)v : (s64)(s32)v;
+                int neg = sv64 < 0;
+                v = neg ? (u64)0 - (u64)sv64 : (u64)sv64;
+                sign = neg ? '-' : plus ? '+' : space ? ' ' : 0;
+            } else {
+                v = sz == 1 ? v : sz == -1 ? (u16)v : (u32)v;
+            }
+            int nonzero = v != 0;
+            char tmp[72]; u32 nd = 0;
+            if (v == 0 && prec == 0) nd = 0;
+            else if (v == 0) tmp[nd++] = '0';
+            else while (v) { u32 d = (u32)(v % base); tmp[nd++] = (char)(d < 10 ? '0' + d : (type == 'x' ? 'a' : 'A') + d - 10); v /= base; }
+            u64 zeros = (prec > (s64)nd) ? (u64)prec - nd : 0;
+            if (alt && type == 'o' && nonzero && zeros == 0 && tmp[nd - 1] != '0') tmp[nd++] = '0';   /* a diferencia de C, `%#.0o` de 0 es vacio */
+            const char *pre = (alt && nonzero && (type == 'x' || type == 'X')) ? (type == 'x' ? "0x" : "0X") : "";
+            u32 plen = 0; while (pre[plen]) ++plen;
+            u64 body = (u64)nd + zeros + plen + (sign ? 1 : 0);
+            u64 padn = (width > (s64)body) ? (u64)width - body : 0;
+            int zpad = zero && !left;              /* el CRT de Microsoft rellena con ceros aunque haya precision */
+            if (!left && !zpad) dn_fm_emit_n(f, ' ', padn);
+            if (sign) dn_fm_emit(f, (u16)sign);
+            for (u32 j = 0; j < plen; ++j) dn_fm_emit(f, (u16)pre[j]);
+            if (zpad) dn_fm_emit_n(f, '0', padn);
+            dn_fm_emit_n(f, '0', zeros);
+            for (u32 j = nd; j-- > 0 && !f->ovf; ) dn_fm_emit(f, (u16)(u8)tmp[j]);
+            if (left) dn_fm_emit_n(f, ' ', padn);
+            break; }
+        case '%': dn_fm_emit(f, '%'); break;
+        default:                                  /* tipo desconocido: se escribe el caracter tal cual, sin relleno ni argumento */
+            dn_fm_emit(f, type); break;
+        }
+        /* lo que sigue al tipo, dentro de los `!`, sigue siendo parte del formato de printf: va tal cual, salvo `%%` (un `%`) y un `%` suelto al final (nada) */
+        for (; i < flen && !f->ovf; ++i) {
+            if (fm[i] != '%') { dn_fm_emit(f, fm[i]); continue; }
+            if (i + 1 < flen && fm[i + 1] == '%') { dn_fm_emit(f, '%'); ++i; continue; }
+            /* un `%` nuevo abre OTRA conversion de printf: sin argumentos que darle no escribe nada, y se la come entera (hasta su tipo, o hasta el final) */
+            for (++i; i < flen && (fm[i] == '-' || fm[i] == '+' || fm[i] == ' ' || fm[i] == '#' || fm[i] == '0' || fm[i] == '.' || fm[i] == '*' || (fm[i] >= '0' && fm[i] <= '9') ||
+                                    fm[i] == 'h' || fm[i] == 'l' || fm[i] == 'w' || fm[i] == 'I' || fm[i] == 'L' || fm[i] == 'z' || fm[i] == 't' || fm[i] == 'j'); ++i) {}
+        }
+    }                                              /* sin tipo («%1!!», «%1!ll!»): no se escribe nada */
+    if (!f->quiet && f->pos < f->cap) f->buf[f->pos] = 0;   /* como snprintf: el cero queda detras, sin contar */
+    return 0;
+}
+
 DN_EXPORT NTSTATUS RtlFormatMessage(const u16 *src, u32 width, u8 ignore,
                                     u8 ansi, u8 array, void *args,
                                     u16 *buf, u32 size, u32 *reslen)
 {
-    (void)src; (void)width; (void)ignore; (void)ansi; (void)array;
-    (void)args; (void)buf; (void)size; (void)reslen;
-    return (NTSTATUS)0xC0000002u /*STATUS_NOT_IMPLEMENTED*/;
+    dn_fm f;
+    f.buf = buf; f.cap = size / 2; f.pos = 0; f.ovf = 0;
+    f.width = width; f.line_len = 0; f.space_at = -1;
+    f.ansi = ansi; f.is_array = array; f.has_args = args != 0;
+    f.arr = array ? (const u64 *)args : 0;
+    f.cursor = array ? 0 : (char **)args;
+    f.last = 0;
+    int newline_pending_lf = 0;                   /* tras un CR del texto, un LF inmediato es el mismo salto */
+    for (const u16 *p = src; ; ) {
+        u16 c = *p;
+        if (c == 0) break;
+        if (c != '%') {
+            ++p;
+            if (c == '\r' || c == '\n') {
+                if (c == '\n' && newline_pending_lf) { newline_pending_lf = 0; continue; }
+                newline_pending_lf = (c == '\r');
+                if (width) dn_fm_text(&f, ' ');
+                else { dn_fm_crlf(&f); }
+            } else {
+                newline_pending_lf = 0;
+                dn_fm_text(&f, c);
+            }
+            if (f.ovf) return STATUS_BUFFER_OVERFLOW;
+            continue;
+        }
+        newline_pending_lf = 0;
+        ++p;                                       /* tras el `%` */
+        c = *p;
+        if (c == 0) { dn_fm_wrap(&f); return STATUS_INVALID_PARAMETER; }   /* un `%` al final: la comprobacion de ancho ya se hizo (el oraculo lo ve como un salto de mas) */
+        if (c == '0') break;                       /* %0: fin del mensaje, sin salto */
+        if (c >= '1' && c <= '9') {
+            int nr = c - '0'; ++p;
+            if (*p >= '0' && *p <= '9') { nr = nr * 10 + (*p - '0'); ++p; }
+            const u16 *fm = 0; u32 flen = 0;
+            if (*p == '!') {
+                const u16 *q = p + 1;
+                while (*q && *q != '!') ++q;
+                if (*q != '!') {
+                    if (!ignore) { dn_fm_wrap(&f); return STATUS_INVALID_PARAMETER; }   /* sin cerrar: error, salvo que se copie todo tal cual */
+                } else {
+                    fm = p + 1; flen = (u32)(q - fm); p = q + 1;
+                    if (flen > DN_FM_MAX_FMT && !ignore) { dn_fm_wrap(&f); return STATUS_INVALID_PARAMETER; }
+                }
+            }
+            if (ignore) {                          /* se copia el texto de la insercion tal cual: `%n` es un trozo, y `!`, el formato y `!` van de a uno */
+                u16 head[3]; u32 hn = 0;
+                head[hn++] = '%';
+                if (nr >= 10) head[hn++] = (u16)('0' + nr / 10);
+                head[hn++] = (u16)('0' + nr % 10);
+                dn_fm_unit(&f, head, hn);
+                if (fm) { dn_fm_text(&f, '!'); for (u32 k = 0; k < flen && !f.ovf; ++k) dn_fm_text(&f, fm[k]); if (!f.ovf) dn_fm_text(&f, '!'); }
+                if (f.ovf) return STATUS_BUFFER_OVERFLOW;
+                continue;
+            }
+            if (!f.has_args) { dn_fm_wrap(&f); return STATUS_INVALID_PARAMETER; }
+            static const u16 dflt[] = { 's' };
+            dn_fm_wrap(&f);                        /* una insercion tambien empieza «como un caracter nuevo» */
+            if (f.ovf) return STATUS_BUFFER_OVERFLOW;
+            if (dn_fm_format(&f, fm ? fm : dflt, fm ? flen : 1, nr) < 0) return STATUS_INVALID_PARAMETER;
+            if (f.ovf) return STATUS_BUFFER_OVERFLOW;
+            continue;
+        }
+        ++p;
+        switch (c) {
+        case 'n': dn_fm_wrap(&f); if (!f.ovf) dn_fm_crlf(&f); break;
+        case 'r': dn_fm_wrap(&f); if (!f.ovf) dn_fm_cr(&f); break;
+        case 't': if (width) { dn_fm_wrap(&f); if (!f.ovf) dn_fm_crlf(&f); } else dn_fm_put(&f, '\t'); break;
+        default:
+            if (ignore) { u16 two[2] = { '%', c }; dn_fm_unit(&f, two, 2); }
+            else if (c == ' ') { dn_fm_wrap(&f); if (!f.ovf) { dn_fm_put(&f, ' '); f.line_len++; } }   /* «% » es un espacio que NO se rompe */
+            else dn_fm_text(&f, c);
+            break;
+        }
+        if (f.ovf) return STATUS_BUFFER_OVERFLOW;
+    }
+    dn_fm_wrap(&f);
+    if (!f.ovf) dn_fm_put(&f, 0);
+    if (f.ovf) return STATUS_BUFFER_OVERFLOW;
+    if (reslen) *reslen = (f.pos) * 2;
+    return STATUS_SUCCESS;
 }
 
 /* ══ RUTAS DOS · LO QUE ntdll SABE DE `C:\` ═════════════════════════════
@@ -2554,164 +3172,238 @@ DN_EXPORT NTSTATUS RtlFormatMessage(const u16 *src, u32 width, u8 ignore,
  * Importa para el analisis: una muestra que escriba en `\\?\C:\Windows\…`
  * esta pidiendo saltarse la normalizacion a proposito, y un sistema que no
  * distinga las siete formas de nombrar una ruta no puede decirlo. */
+#define DN_PATH_CAP_ 1040
 enum {
-    DN_PATH_UNKNOWN = 0,   /* nada de lo de abajo            */
-    DN_PATH_UNC,           /* \\servidor\recurso             */
-    DN_PATH_ABS_DRIVE,     /* C:\algo                        */
-    DN_PATH_REL_DRIVE,     /* C:algo · relativo a SU unidad  */
-    DN_PATH_ABS_NODRIVE,   /* \algo · la unidad actual       */
-    DN_PATH_RELATIVE,      /* algo                           */
-    DN_PATH_DEVICE,        /* \\.\algo                       */
-    DN_PATH_DEVICE_UNC     /* \\?\algo                       */
+    DN_PT_UNKNOWN = 0,          /* solo con un puntero NULL                         */
+    DN_PT_UNC,                  /* \\servidor\recurso                               */
+    DN_PT_DRIVE_ABS,            /* C:\algo                                          */
+    DN_PT_DRIVE_REL,            /* C:algo · relativo al directorio de SU unidad     */
+    DN_PT_ROOTED,               /* \algo · la unidad actual                         */
+    DN_PT_RELATIVE,             /* algo · y tambien la cadena VACIA                 */
+    DN_PT_LOCAL_DEVICE,         /* \\.\algo  y  \\?\algo                            */
+    DN_PT_ROOT_LOCAL_DEVICE     /* \\.  y  \\?  a secas                             */
 };
 
+#define DN_SEP(c) ((c) == '\\' || (c) == '/')
+
+/* Los ocho tipos de NT.  `\\.\` y `\\?\` son AMBOS «dispositivo local» (6) y `\\.`/`\\?` a secas son el raiz de
+ * dispositivos (7): el tipo no distingue el punto de la interrogacion —eso lo mira quien convierte a NT—, y la cadena
+ * VACIA es RELATIVA (5), no «desconocida».  Lo dice la tabla de path.c fila por fila; la version anterior los tenia
+ * al reves (`\\?\` como «UNC de dispositivo») y daba 7 donde NT da 6. */
 DN_EXPORT u32 RtlDetermineDosPathNameType_U(const u16 *p)
 {
-    if (!p) return DN_PATH_UNKNOWN;
-    /* La barra NORMAL y la INVERTIDA valen lo mismo en Win32 · tratarlas
-     * distinto es como una ruta con `/` se escapa de la clasificacion. */
-    #define DN_SEP(c) ((c) == '\\' || (c) == '/')
+    if (!p) return DN_PT_UNKNOWN;
+    /* La barra NORMAL y la INVERTIDA valen lo mismo en Win32 · tratarlas distinto es como una ruta con `/` se escapa
+     * de la clasificacion. */
     if (DN_SEP(p[0])) {
-        if (!DN_SEP(p[1])) return DN_PATH_ABS_NODRIVE;
-        if (p[2] != '.' && p[2] != '?') return DN_PATH_UNC;
-        if (p[3] == 0 || DN_SEP(p[3]))
-            return (p[2] == '.') ? DN_PATH_DEVICE : DN_PATH_DEVICE_UNC;
-        return DN_PATH_UNC;
+        if (!DN_SEP(p[1])) return DN_PT_ROOTED;
+        if (p[2] != '.' && p[2] != '?') return DN_PT_UNC;
+        if (DN_SEP(p[3])) return DN_PT_LOCAL_DEVICE;
+        if (p[3] == 0) return DN_PT_ROOT_LOCAL_DEVICE;
+        return DN_PT_UNC;
     }
     if (p[0] && p[1] == ':')
-        return DN_SEP(p[2]) ? DN_PATH_ABS_DRIVE : DN_PATH_REL_DRIVE;
-    return p[0] ? DN_PATH_RELATIVE : DN_PATH_UNKNOWN;
+        return DN_SEP(p[2]) ? DN_PT_DRIVE_ABS : DN_PT_DRIVE_REL;
+    return DN_PT_RELATIVE;
 }
 
-/* ¿Este nombre ES un dispositivo de DOS? · `CON`, `PRN`, `AUX`, `NUL`,
- * `COM1`..`COM9`, `LPT1`..`LPT9`.  Devuelve el desplazamiento del nombre en
- * la mitad alta y su largo en la baja, o 0.
+/* ¿Este nombre ES un dispositivo de DOS? · `CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`, `CONIN$`,
+ * `CONOUT$`.  Devuelve el desplazamiento del nombre (en BYTES) en la mitad alta y su largo (en BYTES) en la baja, o 0.
  *
- * NO es una curiosidad historica: `CreateFile("NUL")` en CUALQUIER carpeta
- * abre el dispositivo y no un archivo, y `foo.txt:CON` tambien.  Un sistema
- * que no lo sepa crea archivos que en Windows nunca existirian. */
+ * NO es una curiosidad historica: `CreateFile("NUL")` en CUALQUIER carpeta abre el dispositivo y no un archivo.  La
+ * regla (la que mide path.c): se mira la ULTIMA componente —sin la `X:` de unidad—; el nombre llega hasta el primer
+ * `.` o `:` (lo que sigue, `NUL.txt` o `NUL:foo`, no cambia que es el dispositivo) y se le quitan los espacios del
+ * final.  `NUL0` no lo es, ni `\\servidor\nul`, ni lo que cae dentro de `\\.\`. */
 DN_EXPORT u32 RtlIsDosDeviceName_U(const u16 *p)
 {
     if (!p || !p[0]) return 0;
-    u32 n = (u32)dn_wcslen(p);
-    /* El tipo manda: en una ruta de dispositivo (`\\.\`) el nombre de atras
-     * NO se reinterpreta. */
     u32 t = RtlDetermineDosPathNameType_U(p);
-    if (t == DN_PATH_DEVICE || t == DN_PATH_DEVICE_UNC || t == DN_PATH_UNC)
-        return 0;
-    /* Se mira la ULTIMA componente, y se le quitan el punto y los espacios
-     * del final — que es como `NUL.` y `NUL   ` siguen siendo el dispositivo. */
-    u32 start = 0;
-    for (u32 i = 0; i < n; ++i) if (p[i] == '\\' || p[i] == '/' || p[i] == ':') start = i + 1;
-    u32 end = n;
-    while (end > start && (p[end-1] == ' ' || p[end-1] == '.')) --end;
+    if (t == DN_PT_UNC || t == DN_PT_LOCAL_DEVICE || t == DN_PT_ROOT_LOCAL_DEVICE) return 0;
+    u32 n = (u32)dn_wcslen(p);
+    u32 start = (p[1] == ':') ? 2 : 0;
+    for (u32 i = start; i < n; ++i) if (DN_SEP(p[i])) start = i + 1;
+    u32 end = start;
+    while (end < n && p[end] != '.' && p[end] != ':') ++end;
+    while (end > start && p[end - 1] == ' ') --end;
     u32 len = end - start;
-    if (len < 3 || len > 4) return 0;
-    u16 a = RtlUpcaseUnicodeChar(p[start]);
-    u16 b = RtlUpcaseUnicodeChar(p[start+1]);
-    u16 c = RtlUpcaseUnicodeChar(p[start+2]);
+    if (len < 3 || len > 7) return 0;
+    u16 c[7];
+    for (u32 i = 0; i < len; ++i) c[i] = dn_upcase(p[start + i]);
     int ok = 0;
-    if (len == 3) {
-        ok = (a=='C'&&b=='O'&&c=='N') || (a=='P'&&b=='R'&&c=='N') ||
-             (a=='A'&&b=='U'&&c=='X') || (a=='N'&&b=='U'&&c=='L');
-    } else {
-        u16 d = p[start+3];
-        ok = ((a=='C'&&b=='O'&&c=='M') || (a=='L'&&b=='P'&&c=='T')) &&
-             d >= '1' && d <= '9';
-    }
+    if (len == 3)
+        ok = (c[0]=='C'&&c[1]=='O'&&c[2]=='N') || (c[0]=='P'&&c[1]=='R'&&c[2]=='N') ||
+             (c[0]=='A'&&c[1]=='U'&&c[2]=='X') || (c[0]=='N'&&c[1]=='U'&&c[2]=='L');
+    else if (len == 4)
+        ok = ((c[0]=='C'&&c[1]=='O'&&c[2]=='M') || (c[0]=='L'&&c[1]=='P'&&c[2]=='T')) && c[3] >= '1' && c[3] <= '9';
+    else if (len == 6)
+        ok = c[0]=='C'&&c[1]=='O'&&c[2]=='N'&&c[3]=='I'&&c[4]=='N'&&c[5]=='$';
+    else if (len == 7)
+        ok = c[0]=='C'&&c[1]=='O'&&c[2]=='N'&&c[3]=='O'&&c[4]=='U'&&c[5]=='T'&&c[6]=='$';
     if (!ok) return 0;
-    return (start * 2) << 16 | (len * 2);
+    return ((start * 2) << 16) | (len * 2);
 }
 
-/* `RtlGetFullPathName_U` · la ruta COMPLETA, con `.` y `..` resueltos.
+/* ── LA NORMALIZACION DE COMPONENTES ──────────────────────────────────────
  *
- * Lo que daVE hace y esta dicho: resuelve `.` y `..`, colapsa las barras
- * repetidas y antepone el directorio actual —que vive en el PEB— cuando la
- * ruta es relativa.  Lo que NO hace: seguir enlaces ni normalizar unidades
- * de red, que piden un sistema de archivos que no esta en usuario. */
+ * `out[0..*w)` ya lleva el prefijo (`C:\`, `\\`, `\\.\`, o el directorio actual); aca se le agregan las componentes
+ * de `src`.  Las reglas son las de NT, y las mide path.c una por una:
+ *   · `/` y `\` valen lo mismo y las repetidas se colapsan;
+ *   · una componente EXACTA `.` desaparece y una `..` se come la anterior, sin bajar de `floor`;
+ *   · en la ULTIMA componente se quitan TODOS los puntos y espacios del final (`test   ` → `test`, `a*b*.` → `a*b*`)
+ *     y si no queda nada (`...`, `.. `) la componente se va y la ruta termina en `\`;
+ *   · en las del MEDIO se quita UN punto del final (`test./f` → `test\f`, `test../f` → `test.\f`) y los espacios no
+ *     se tocan (`test.. /f` queda igual): es una rareza de Windows y esta medida, no inventada;
+ *   · una `\` final de la entrada se conserva (es la señal de «esto es un directorio»).
+ * Devuelve cuantas componentes quedaron DESPUES de `floor` (para decidir el file_part de una UNC). */
+static u32 dn_path_append(u16 *out, u32 *w, u32 floor, const u16 *src, u32 n, u32 cap)
+{
+    u32 i = 0, comps = 0;
+    /* La «ultima componente» es la ultima que NO es un `.` suelto (un `.` se evapora): `con \.` acaba en `con `, y es a ella a quien se le quitan los
+     * puntos y espacios finales.  Y si la cadena termina en separador, ninguna es la ultima. */
+    int ends_sep = (n > 0 && DN_SEP(src[n - 1]));
+    int trail = ends_sep;
+    u32 last_start = (u32)-1;
+    for (u32 q = 0; q < n; ) {
+        if (DN_SEP(src[q])) { ++q; continue; }
+        u32 e = q; while (e < n && !DN_SEP(src[e])) ++e;
+        if (!(e - q == 1 && src[q] == '.')) last_start = q;
+        q = e;
+    }
+    while (i < n) {
+        if (DN_SEP(src[i])) { ++i; continue; }
+        u32 j = i;
+        while (j < n && !DN_SEP(src[j])) ++j;
+        u32 len = j - i;
+        int sep_after = !(i == last_start && !ends_sep);
+        if (len == 1 && src[i] == '.') { i = j; continue; }
+        if (len == 2 && src[i] == '.' && src[i + 1] == '.') {
+            u32 k = *w;
+            if (k > floor) {
+                if (out[k - 1] == '\\') --k;
+                while (k > floor && out[k - 1] != '\\') --k;
+                if (k > floor && out[k - 1] == '\\') --k;    /* la barra que separaba a la que se comio (la raiz conserva la suya) */
+                *w = k;
+                if (comps) --comps;
+            }
+            i = j; continue;
+        }
+        if (sep_after) {
+            int all_dots = 1;
+            for (u32 k = 0; k < len; ++k) if (src[i + k] != '.') all_dots = 0;
+            if (len > 1 && src[i + len - 1] == '.' && (!all_dots || len > 2)) --len;   /* `...` seguido de algo queda `..`, que ya no se resuelve */
+        } else {
+            while (len && (src[i + len - 1] == '.' || src[i + len - 1] == ' ')) --len;
+            if (!len) { trail = 1; i = j; continue; }
+        }
+        if (*w && out[*w - 1] != '\\' && *w + 1 < cap) out[(*w)++] = '\\';
+        for (u32 k = 0; k < len && *w + 1 < cap; ++k) out[(*w)++] = src[i + k];
+        ++comps;
+        i = j;
+    }
+    /* Un `..` puede dejar como ultima una componente que se habia copiado «de en medio» (`a. \\b\\..` deja `a. `): a la que queda al final se le quitan los
+     * puntos y espacios, y si se queda vacia desaparece y la ruta acaba en la barra. */
+    if (!trail && *w > floor) {
+        u32 k = *w;
+        while (k > floor && out[k - 1] != '\\') --k;
+        u32 e = *w;
+        while (e > k && (out[e - 1] == '.' || out[e - 1] == ' ')) --e;
+        *w = e;
+        if (e == k) trail = 1;
+    }
+    if (trail && *w && out[*w - 1] != '\\' && *w + 1 < cap) out[(*w)++] = '\\';
+    return comps;
+}
+
+/* El directorio actual, del PEB (un segundo sitio donde guardarlo seria el defecto de siempre).  Se copia SIN la
+ * barra final salvo en la raiz (`C:\`).  Si no hay PEB, `C:\`. */
+static u32 dn_cwd(u16 *out, u32 cap)
+{
+    u8 *teb = dn_teb();
+    u8 *peb = teb ? *(u8 **)(teb + 0x60) : 0;
+    u8 *par = peb ? *(u8 **)(peb + 0x20) : 0;
+    u32 n = 0;
+    if (par) {
+        u16 cl = *(u16 *)(par + 0x38);
+        const u16 *cb = *(const u16 **)(par + 0x38 + 8);
+        u32 cn = cb ? cl / 2u : 0;
+        if (cn >= 3 && cb[cn - 1] == '\\') --cn;       /* `C:\windows\` → `C:\windows` (la raiz conserva la suya) */
+        if (cn == 2 && cb[1] == ':') cn = 3;           /* `C:` → `C:\` */
+        for (u32 i = 0; i < cn && n + 1 < cap; ++i) out[n++] = (i == 2 && cb[i] == '/') ? (u16)'\\' : cb[i];
+        if (cn == 3 && n == 3 && out[2] != '\\') out[2] = '\\';
+    }
+    if (n < 3) { out[0] = 'C'; out[1] = ':'; out[2] = '\\'; n = 3; }
+    return n;
+}
+
+/* `RtlGetFullPathName_U` · la ruta COMPLETA, normalizada.  Devuelve el largo en BYTES sin el NUL; si el buffer no
+ * alcanza, el que haria falta CON el NUL.  `file_part` apunta a la ultima componente, o queda NULL si la ruta es una
+ * raiz, termina en `\`, o es el servidor de una UNC.
+ *
+ * Lo que NO hace, dicho: seguir enlaces ni normalizar unidades de red (piden un sistema de archivos que no esta en
+ * usuario), ni los directorios actuales POR unidad (`=C:`): daVE lleva UNO, el del proceso. */
 DN_EXPORT u32 RtlGetFullPathName_U(const u16 *name, u32 size, u16 *buf,
                                    u16 **file_part)
 {
     if (!name || !name[0]) return 0;
-    static u16 tmp[1040];
-    u32 o = 0;
+    {   /* una ruta de puros espacios no nombra nada (y deja el nombre de archivo en NULL) */
+        const u16 *q = name; while (*q == ' ') ++q;
+        if (!*q) { if (file_part) *file_part = 0; return 0; }
+    }
+    u16 out[DN_PATH_CAP_];
+    u32 w = 0, floor = 0, unc_comps_min = 0;
+    int is_dev = 0;
     u32 t = RtlDetermineDosPathNameType_U(name);
-    if (t == DN_PATH_RELATIVE || t == DN_PATH_ABS_NODRIVE) {
-        /* El directorio actual, del PEB · un segundo sitio donde guardarlo
-         * seria el defecto de siempre. */
-        u8 *teb = dn_teb();
-        u8 *peb = teb ? *(u8 **)(teb + 0x60) : 0;
-        u8 *par = peb ? *(u8 **)(peb + 0x20) : 0;
-        if (par) {
-            u16 cl = *(u16 *)(par + 0x38);
-            const u16 *cb = *(const u16 **)(par + 0x38 + 8);
-            u32 cn = cl / 2;
-            if (t == DN_PATH_ABS_NODRIVE && cn > 2) cn = 2;   /* solo `C:` */
-            for (u32 i = 0; i < cn && o + 1 < 1040; ++i) tmp[o++] = cb[i];
-            if (o && tmp[o-1] != '\\' && o + 1 < 1040) tmp[o++] = '\\';
-        }
-    } else if (t == DN_PATH_REL_DRIVE) {
-        /* `C:algo` · relativo a la unidad QUE SEA, no a la actual.  daVE
-         * lleva UN solo directorio actual (el del proceso, no uno por
-         * unidad como NT de verdad); si la letra coincide se usa ese, y si
-         * no se cae a la raiz de esa unidad — mejor una raiz que una ruta
-         * sin resolver. */
-        u8 *teb = dn_teb();
-        u8 *peb = teb ? *(u8 **)(teb + 0x60) : 0;
-        u8 *par = peb ? *(u8 **)(peb + 0x20) : 0;
-        u16 drive = name[0];
-        u32 cn = 0; const u16 *cb = 0;
-        if (par) {
-            u16 cl = *(u16 *)(par + 0x38);
-            cb = *(const u16 **)(par + 0x38 + 8);
-            cn = cl / 2;
-        }
-        if (cn >= 2 && cb && (cb[0] | 0x20) == (drive | 0x20)) {
-            for (u32 i = 0; i < cn && o + 1 < 1040; ++i) tmp[o++] = cb[i];
-            if (o && tmp[o-1] != '\\' && o + 1 < 1040) tmp[o++] = '\\';
-        } else if (o + 3 < 1040) {
-            tmp[o++] = drive; tmp[o++] = ':'; tmp[o++] = '\\';
-        }
-        name += 2;   /* saltar la "X:" del original: ya esta en tmp */
-    }
-    for (u32 i = 0; name[i] && o + 1 < 1040; ++i)
-        tmp[o++] = (name[i] == '/') ? (u16)'\\' : name[i];
-    tmp[o] = 0;
 
-    /* Ahora se recorre por componentes · `.` desaparece y `..` se come la
-     * anterior.  Hacerlo con cadenas y no con indices es como se pierde el
-     * limite de la raiz y `C:\..` termina en otra unidad. */
-    static u16 out[1040];
-    u32 w = 0, root = 0;
-    if (out && o >= 2 && tmp[1] == ':') { out[w++] = tmp[0]; out[w++] = ':'; root = w; }
-    u32 i = root;
-    if (i < o && tmp[i] == '\\') { out[w++] = '\\'; ++i; root = w; }
-    while (i < o) {
-        u32 j = i;
-        while (j < o && tmp[j] != '\\') ++j;
-        u32 len = j - i;
-        if (len == 1 && tmp[i] == '.') { /* nada */ }
-        else if (len == 2 && tmp[i] == '.' && tmp[i+1] == '.') {
-            while (w > root && out[w-1] != '\\') --w;
-            if (w > root) --w;
-        } else if (len) {
-            if (w > root && out[w-1] != '\\' && w + 1 < 1040) out[w++] = '\\';
-            for (u32 k = 0; k < len && w + 1 < 1040; ++k) out[w++] = tmp[i+k];
+    u32 dv = RtlIsDosDeviceName_U(name);
+    if (dv) {                                           /* `NUL` en cualquier carpeta es el DISPOSITIVO */
+        u32 pos = (dv >> 16) / 2, len = (dv & 0xFFFF) / 2;
+        out[w++] = '\\'; out[w++] = '\\'; out[w++] = '.'; out[w++] = '\\';
+        for (u32 i = 0; i < len; ++i) out[w++] = name[pos + i];
+        is_dev = 1;
+    } else if (t == DN_PT_UNC) {
+        out[w++] = '\\'; out[w++] = '\\';
+        /* Servidor y recurso se copian TAL CUAL, con TODAS las barras que los rodean (un `.`, un `..`, un espacio al final o una barra doble no son nada que
+         * resolver ahi: `\\a\\x\\y` queda como esta, y un recurso vacio es valido); recien lo que sigue se normaliza, sin poder subir por encima.  Medido
+         * contra el ntdll de Wine, que no tiene `todo` en esto. */
+        u32 i = 2;
+        while (name[i] && !DN_SEP(name[i])) out[w++] = name[i++];          /* servidor */
+        if (name[i]) {
+            while (DN_SEP(name[i])) { out[w++] = '\\'; ++i; }
+            while (name[i] && !DN_SEP(name[i])) out[w++] = name[i++];      /* recurso */
+            while (DN_SEP(name[i])) { out[w++] = '\\'; ++i; }
         }
-        i = (j < o) ? j + 1 : j;
+        floor = w;
+        unc_comps_min = 2;
+        dn_path_append(out, &w, floor, name + i, (u32)dn_wcslen(name + i), DN_PATH_CAP_);
+    } else if (t == DN_PT_LOCAL_DEVICE || t == DN_PT_ROOT_LOCAL_DEVICE) {
+        out[w++] = '\\'; out[w++] = '\\'; out[w++] = (name[2] == '?' && !name[3]) ? (u16)'.' : name[2]; out[w++] = '\\';   /* un `\\?` pelado se normaliza a `\\.\` */
+        floor = w;
+        if (t == DN_PT_LOCAL_DEVICE) dn_path_append(out, &w, floor, name + 4, (u32)dn_wcslen(name + 4), DN_PATH_CAP_);
+        is_dev = 0;
+    } else {
+        u16 cwd[DN_PATH_CAP_ / 2];
+        u32 cn = dn_cwd(cwd, DN_PATH_CAP_ / 2);
+        const u16 *rest = name;
+        if (t == DN_PT_DRIVE_ABS) {
+            out[w++] = name[0]; out[w++] = ':'; out[w++] = '\\';
+            rest = name + 2;
+        } else if (t == DN_PT_DRIVE_REL) {
+            /* `C:algo` · relativo al directorio de ESA unidad.  daVE lleva UN directorio (el del proceso): si la
+             * letra coincide se usa, y si no se cae a la raiz de esa unidad (mejor una raiz que una ruta sin
+             * resolver). */
+            if ((cwd[0] | 0x20) == (name[0] | 0x20)) { for (u32 i = 0; i < cn; ++i) out[w++] = cwd[i]; }
+            else { out[w++] = name[0]; out[w++] = ':'; out[w++] = '\\'; }
+            rest = name + 2;
+        } else if (t == DN_PT_ROOTED) {
+            out[w++] = cwd[0]; out[w++] = ':'; out[w++] = '\\';
+            rest = name;
+        } else {
+            for (u32 i = 0; i < cn; ++i) out[w++] = cwd[i];
+            rest = name;
+        }
+        floor = 3;
+        dn_path_append(out, &w, floor, rest, (u32)dn_wcslen(rest), DN_PATH_CAP_);
     }
-    if (w == root && root) { /* `C:` a secas · la raiz lleva su barra */ }
-    if (w && out[w-1] == ':' && w + 1 < 1040) out[w++] = '\\';
-    /* La barra final se PRESERVA cuando la entrada la traia — es la señal
-     * de «esto es un directorio» que NtCreateFile usa para exigir
-     * FILE_DIRECTORY_FILE.  Perderla aca (el bug real: este componente
-     * vacio se salta en el recorrido de arriba, en `if (len) {...}`, y sin
-     * este agregado esa barra desaparecia sin dejar rastro) hacia que una
-     * ruta terminada en `\` se viera igual que una sin terminar — el
-     * oraculo lo mide en test_RtlDosPathNameToNtPathName_U Y en
-     * test_CreateFile · las dos fallaban por la misma causa. */
-    if (o && tmp[o-1] == '\\' && w > root && out[w-1] != '\\' && w + 1 < 1040)
-        out[w++] = '\\';
     out[w] = 0;
 
     u32 need = (w + 1) * 2;
@@ -2719,11 +3411,13 @@ DN_EXPORT u32 RtlGetFullPathName_U(const u16 *name, u32 size, u16 *buf,
     for (u32 k = 0; k <= w; ++k) buf[k] = out[k];
     if (file_part) {
         u16 *last = 0;
-        for (u32 k = 0; k < w; ++k) if (buf[k] == '\\') last = buf + k + 1;
-        /* NULL cuando lo que queda es la RAIZ · no hay nombre de archivo, y
-         * devolver el principio haria creer que el archivo se llama como el
-         * volumen. */
-        *file_part = (last && *last) ? last : 0;
+        if (!is_dev && w && buf[w - 1] != '\\') {
+            u32 k = w; while (k && buf[k - 1] != '\\') --k;
+            last = buf + k;
+            /* una raiz (`C:\`, `\\.\`) termina en `\` y ya quedo afuera arriba; el servidor de una UNC no tiene archivo */
+            if (unc_comps_min) { u32 comps = 0; for (u32 q = 2; q < w; ++q) if (buf[q] == '\\') ++comps; if (comps < 1) last = 0; }
+        }
+        *file_part = last;
     }
     return w * 2;
 }
@@ -2731,45 +3425,48 @@ DN_EXPORT u32 RtlGetFullPathName_U(const u16 *name, u32 size, u16 *buf,
 DN_EXPORT u8 RtlDosPathNameToNtPathName_U(const u16 *dos, UNICODE_STRING *out,
                                           u16 **file_part, void *reserved);
 
-DN_EXPORT NTSTATUS RtlDosPathNameToNtPathName_U_WithStatus(const u16 *dos,
-                                                           UNICODE_STRING *out,
-                                                           u16 **file_part,
-                                                           void *reserved)
-{
-    if (!dos || !dos[0]) return (NTSTATUS)0xC000003Bu /*OBJECT_PATH_SYNTAX_BAD*/;
-    return RtlDosPathNameToNtPathName_U(dos, out, file_part, reserved)
-         ? STATUS_SUCCESS : STATUS_NO_MEMORY;
-}
-
-/* ¿Cabe este nombre en 8.3? · lo que decidia si un archivo tenia nombre
- * corto en FAT, y lo que hoy decide si Windows le genera uno.  Es
- * observable: un nombre largo tiene DOS nombres y una enumeracion los
- * muestra los dos. */
+/* ¿Cabe este nombre en 8.3? · lo que decidia si un archivo tenia nombre corto en FAT, y lo que hoy decide si Windows
+ * le genera uno.  Es observable: un nombre largo tiene DOS nombres y una enumeracion los muestra los dos.
+ *
+ * Las reglas (path.c las mide fila por fila): hasta 12 caracteres; un solo punto y no al principio; base de 1 a 8 y
+ * extension de 1 a 3 —un punto SIN extension no vale (`12345678.`)—; los espacios se admiten por dentro pero no al
+ * principio de la base ni al final de la base o de la extension; ninguno de `*?<>|"+=,;[]:/\`; `.` y `..` son legales.
+ * `spaces` solo se escribe si el nombre ES legal.  Y el nombre OEM —en mayusculas— se entrega SIEMPRE que entre, no
+ * solo cuando es legal. */
 DN_EXPORT u8 RtlIsNameLegalDOS8Dot3(const UNICODE_STRING *name,
                                     ANSI_STRING *oem, u8 *spaces)
 {
     static const char BAD[] = "*?<>|\"+=,;[]:/\\";
     if (!name || !name->Buffer) return 0;
     u32 n = name->Length / 2;
+    if (oem && oem->Buffer && n <= oem->MaximumLength) {
+        for (u32 i = 0; i < n; ++i) {
+            u16 c = dn_upcase(name->Buffer[i]);
+            oem->Buffer[i] = (c < 0x100) ? (char)c : '?';
+        }
+        oem->Length = (u16)n;
+    }
     if (!n || n > 12) return 0;
+    const u16 *s = name->Buffer;
+    if ((n == 1 && s[0] == '.') || (n == 2 && s[0] == '.' && s[1] == '.')) {
+        if (spaces) *spaces = 0;
+        return 1;
+    }
     u32 dot = 0xFFFFFFFFu, sp = 0;
     for (u32 i = 0; i < n; ++i) {
-        u16 c = name->Buffer[i];
+        u16 c = s[i];
         if (c > 0x7F || c < 0x20) return 0;
         for (const char *b = BAD; *b; ++b) if (c == (u16)(u8)*b) return 0;
         if (c == '.') { if (dot != 0xFFFFFFFFu) return 0; dot = i; }
         if (c == ' ') sp = 1;
     }
     u32 base = (dot == 0xFFFFFFFFu) ? n : dot;
-    u32 ext  = (dot == 0xFFFFFFFFu) ? 0 : n - dot - 1;
-    if (!base || base > 8 || ext > 3) return 0;
-    if (spaces) *spaces = (u8)sp;
-    if (oem) {
-        if (oem->MaximumLength < (u16)n) return 0;
-        for (u32 i = 0; i < n; ++i)
-            oem->Buffer[i] = (u8)RtlUpcaseUnicodeChar(name->Buffer[i]);
-        oem->Length = (u16)n;
+    if (!base || base > 8 || s[0] == ' ' || s[base - 1] == ' ') return 0;
+    if (dot != 0xFFFFFFFFu) {
+        u32 ext = n - dot - 1;
+        if (!ext || ext > 3 || s[n - 1] == ' ') return 0;
     }
+    if (spaces) *spaces = (u8)sp;
     return 1;
 }
 
@@ -3685,125 +4382,87 @@ DN_EXPORT void KiUserApcDispatcher(u64 routine, u64 a1, u64 a2, u64 a3,
 
 /* ── RUTAS DOS → NT ───────────────────────────────────────────────────────
  *
- * `C:\foo` en el espacio de nombres de Win32 es `\??\C:\foo` en el de NT.  La
- * conversion la hace ntdll en USUARIO, y por eso vive aqui: ninguna syscall
- * acepta una ruta DOS.
+ * `C:\foo` en el espacio de nombres de Win32 es `\??\C:\foo` en el de NT.  La conversion la hace ntdll en USUARIO,
+ * y por eso vive aqui: ninguna syscall acepta una ruta DOS.
  *
- * Importa para el analisis y no solo para compilar: un programa que pasa una
- * ruta sin convertir recibe OBJECT_PATH_NOT_FOUND, y esa es una de las
- * diferencias que separan «la muestra fallo» de «la muestra nunca intento».
+ * Importa para el analisis y no solo para compilar: un programa que pasa una ruta sin convertir recibe
+ * OBJECT_PATH_NOT_FOUND, y esa es una de las diferencias que separan «la muestra fallo» de «la muestra nunca
+ * intento».  Y los prefijos son una INTENCION: quien escribe `\\?\C:\Windows\…` esta pidiendo saltarse la
+ * normalizacion a proposito.
  *
- * EL BUG QUE ENCONTRO EL ORACULO: esta funcion copiaba la ruta VERBATIM
- * despues del prefijo — ni barras convertidas, ni `.`/`..` resueltos, ni
- * directorio actual para las relativas — cuando `RtlGetFullPathName_U`,
- * ACA AL LADO, ya hace las tres cosas.  El sintoma era literal: pasar
- * "C:/foo/bar" devolvia "\??\C:/foo/bar" (barras intactas) en vez de
- * "\??\C:\foo\bar".  Es la falla mas repetida de todo el oraculo de
- * path.c — 96 de 316 — y todas por la misma causa: no reusar el
- * canonicalizador que ya estaba escrito y ya andaba bien.
+ * Que hace cada forma (path.c las mide todas):
+ *   · `\??\algo` (ya es NT, con algo detras) y `\\?\algo` → `\??\algo` VERBATIM: sin convertir barras ni resolver
+ *     `.`/`..` ni quitar puntos y espacios;
+ *   · `\\.\algo` → normalizada como cualquier ruta y con el prefijo `\??\`;
+ *   · `\\servidor\recurso` → `\??\UNC\servidor\recurso`;
+ *   · un nombre de dispositivo (`NUL`, `C:NUL.`, `COM1`) → `\??\NUL`, en cualquier carpeta;
+ *   · el resto → `\??\` + `RtlGetFullPathName_U` (la una llama a la otra, igual que en NT).
+ * `file_part` apunta a la ultima componente DEL NOMBRE NT, o NULL.
  *
- * Lo que SIGUE sin hacer, y queda dicho: los prefijos de dispositivo Win32
- * (`\\?\`, `\\.\`) y las rutas ya-NT (`\??\`) se dejan casi verbatim — sus
- * reglas de normalizacion son otras y no las mide este archivo tanto como
- * mide el camino comun.  Tampoco trata los dispositivos con nombre
- * (`CON`, `NUL`) como nombres reservados: los deja pasar como un archivo
- * mas. */
+ * Una ruta vacia, nula o de puros espacios no nombra nada: STATUS_OBJECT_NAME_INVALID.  Lo que NO hace, y queda
+ * dicho: `C:\carpeta\inexistente\nul` es FALSE en Windows porque comprueba que la carpeta exista, y eso pide un
+ * sistema de archivos que esta funcion de usuario no tiene; aca da `\??\nul`. */
+static NTSTATUS dn_dos_to_nt(const u16 *dos, UNICODE_STRING *out, u16 **file_part)
+{
+    static const u16 PFX[]     = { '\\','?','?','\\' };
+    static const u16 PFX_UNC[] = { '\\','?','?','\\','U','N','C','\\' };
+    if (!dos || !dos[0] || !out) return (NTSTATUS)0xC0000033u;
+    { const u16 *q = dos; while (*q == ' ') ++q; if (!*q) return (NTSTATUS)0xC0000033u; }
+    u64 n = dn_wcslen(dos);
+    u16 full[DN_PATH_CAP_];
+    const u16 *body; u64 blen, pn; const u16 *pfx = PFX;
+    int nt_prefix = (n > 4 && dos[0] == '\\' && dos[1] == '?' && dos[2] == '?' && dos[3] == '\\');
+    /* Solo el prefijo EXACTO `\\?\` —las cuatro, invertidas— pide «no me toques»: `//?/foo/bar` (con barras normales) se
+     * normaliza como `\\.\` y da `\??\foo\bar`.  Lo mide path.c fila por fila (`\\?\foo. . ` queda igual, `//?/foo. . ` no). */
+    int dev_q = (n >= 3 && dos[0] == '\\' && dos[1] == '\\' && dos[2] == '?' && (n == 3 || dos[3] == '\\'));
+    if (nt_prefix) {
+        pn = 0; body = dos; blen = n;
+    } else if (dev_q) {
+        pn = 4; body = (n >= 4) ? dos + 4 : dos + n; blen = (n >= 4) ? n - 4 : 0;
+    } else {
+        u32 flen = RtlGetFullPathName_U(dos, sizeof(full), full, 0);
+        if (!flen) return (NTSTATUS)0xC0000033u;
+        u32 fl = flen / 2;
+        if (fl >= 4 && full[0] == '\\' && full[1] == '\\' && (full[2] == '.' || full[2] == '?') && full[3] == '\\') { body = full + 4; blen = fl - 4; pn = 4; }
+        else if (fl >= 2 && full[0] == '\\' && full[1] == '\\') { body = full + 2; blen = fl - 2; pn = 8; pfx = PFX_UNC; }
+        else { body = full; blen = fl; pn = 4; }
+    }
+    u64 total = pn + blen;
+    u16 *b = (u16 *)dn_alloc((total + 1) * 2);
+    if (!b) return STATUS_NO_MEMORY;
+    for (u64 i = 0; i < pn; ++i) b[i] = pfx[i];
+    for (u64 i = 0; i < blen; ++i) b[pn + i] = body[i];
+    b[total] = 0;
+    out->Length = (u16)(total * 2);
+    out->MaximumLength = (u16)((total + 1) * 2);
+    out->Buffer = b;
+    if (file_part) {
+        u16 *last = 0;
+        /* el archivo es lo que sigue a la ULTIMA `\`; si no hay nada despues (`\??\foo\`), no hay archivo */
+        for (u64 i = 0; i < total; ++i) if (b[i] == '\\') last = b + i + 1;
+        if (!last || !*last) last = 0;
+        /* una UNC con solo el servidor, o una raiz de unidad, tampoco tiene archivo */
+        if (last && pfx == PFX_UNC) { u32 bs = 0; for (u64 i = 8; i < total; ++i) if (b[i] == '\\') ++bs; if (!bs) last = 0; }
+        if (last && !nt_prefix && !dev_q && RtlIsDosDeviceName_U(dos)) last = 0;
+        *file_part = last;
+    }
+    return STATUS_SUCCESS;
+}
+
 DN_EXPORT u8 RtlDosPathNameToNtPathName_U(const u16 *dos, UNICODE_STRING *out,
                                           u16 **file_part, void *reserved)
 {
     (void)reserved;
-    if (!dos || !dos[0] || !out) return 0;
-    u64 n = dn_wcslen(dos);
+    return dn_dos_to_nt(dos, out, file_part) == STATUS_SUCCESS;
+}
 
-    static const u16 PFX[]     = { '\\','?','?','\\' };
-    static const u16 PFX_UNC[] = { '\\','?','?','\\','U','N','C','\\' };
-
-    /* `\??\…` · ya es una ruta NT · se deja verbatim. */
-    int is_nt_prefix  = (n >= 4 && dos[0] == '\\' && dos[1] == '?' &&
-                          dos[2] == '?' && dos[3] == '\\');
-    if (is_nt_prefix) {
-        u16 *b = (u16 *)dn_alloc((n + 1) * 2);
-        if (!b) return 0;
-        for (u64 i = 0; i < n; ++i) b[i] = dos[i];
-        b[n] = 0;
-        out->Length = (u16)(n * 2);
-        out->MaximumLength = (u16)((n + 1) * 2);
-        out->Buffer = b;
-        if (file_part) {
-            u16 *last = 0;
-            for (u64 i = 0; i < n; ++i) if (b[i] == '\\') last = b + i + 1;
-            *file_part = last;
-        }
-        return 1;
-    }
-
-    /* `\\?\…` / `\\.\…` · el prefijo de dispositivo Win32.  Se PELA (4
-     * caracteres) y se antepone `\??\` — lo que sigue va VERBATIM, sin
-     * convertir barras ni resolver `.`/`..`: es lo que separa este prefijo
-     * del camino comun de mas abajo, y confundirlos era el bug (`\\?\foo/bar`
-     * tiene que dar `\??\foo/bar`, barra `/` intacta, no `\??\foo\bar`). */
-    int is_dev_prefix = (n >= 4 && (dos[0] == '\\' || dos[0] == '/') &&
-                          (dos[1] == '\\' || dos[1] == '/') &&
-                          (dos[2] == '?' || dos[2] == '.') &&
-                          (dos[3] == '\\' || dos[3] == '/'));
-    if (is_dev_prefix) {
-        u64 rest = n - 4;
-        u16 *b = (u16 *)dn_alloc((4 + rest + 1) * 2);
-        if (!b) return 0;
-        for (u64 i = 0; i < 4; ++i) b[i] = PFX[i];
-        for (u64 i = 0; i < rest; ++i) b[4 + i] = dos[4 + i];
-        b[4 + rest] = 0;
-        out->Length = (u16)((4 + rest) * 2);
-        out->MaximumLength = (u16)((4 + rest + 1) * 2);
-        out->Buffer = b;
-        if (file_part) {
-            u16 *last = 0;
-            for (u64 i = 0; i < 4 + rest; ++i) if (b[i] == '\\') last = b + i + 1;
-            *file_part = (last && *last) ? last : 0;
-        }
-        return 1;
-    }
-
-    /* UNC: `\\server\share` o `//server/share` — dos separadores de
-     * entrada, ninguno de los prefijos especiales de arriba. */
-    int is_unc = (n >= 2 && (dos[0] == '\\' || dos[0] == '/') &&
-                  (dos[1] == '\\' || dos[1] == '/'));
-
-    /* EL CAMINO COMUN: la MISMA normalizacion de barras, `.`/`..` y
-     * directorio actual que `RtlGetFullPathName_U` ya hace, con el
-     * prefijo NT antepuesto — que es exactamente lo que NT hace por
-     * dentro (la una llama a la otra). */
-    static u16 full[1040];
-    u32 flen = RtlGetFullPathName_U(dos, sizeof(full), full, 0);
-    if (!flen) return 0;
-    u32 blen = flen / 2;
-    const u16 *body = full;
-    if (is_unc)
-        while (blen && (body[0] == '\\' || body[0] == '/')) { ++body; --blen; }
-
-    const u16 *pfx = is_unc ? PFX_UNC : PFX;
-    u64 pn = is_unc ? 8 : 4;
-
-    u16 *b = (u16 *)dn_alloc((pn + blen + 1) * 2);
-    if (!b) return 0;
-    for (u64 i = 0; i < pn; ++i) b[i] = pfx[i];
-    for (u64 i = 0; i < blen; ++i) b[pn + i] = body[i];
-    b[pn + blen] = 0;
-
-    out->Length = (u16)((pn + blen) * 2);
-    out->MaximumLength = (u16)((pn + blen + 1) * 2);
-    out->Buffer = b;
-
-    /* `file_part` apunta al ULTIMO componente · un NULL ahi es legal y
-     * significa «no me lo digas», pero devolver el principio de la cadena
-     * seria peor que no contestar: el llamador creeria que el archivo se
-     * llama como el volumen. */
-    if (file_part) {
-        u16 *last = 0;
-        for (u64 i = 0; i < pn + blen; ++i) if (b[i] == '\\') last = b + i + 1;
-        *file_part = (last && *last) ? last : 0;
-    }
-    return 1;
+DN_EXPORT NTSTATUS RtlDosPathNameToNtPathName_U_WithStatus(const u16 *dos,
+                                                           UNICODE_STRING *out,
+                                                           u16 **file_part,
+                                                           void *reserved)
+{
+    (void)reserved;
+    return dn_dos_to_nt(dos, out, file_part);
 }
 
 /* WoW64 · daVE no lo tiene (Hito 7, bloqueado en el sustrato · ver

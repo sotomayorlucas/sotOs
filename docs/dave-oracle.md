@@ -3412,3 +3412,213 @@ can't open L"C:\windows\system32\ntdll.dll": 2
 El hallazgo pasó de «no sé qué pedí» a «pedí esto y no está».
 
 **24** suites de host (una nueva), gate **72 PASS**.
+
+## Cuadragésima segunda tanda · `string.c` y `rtlstr.c` dejan de ser un log
+
+Corrían desde hacía tiempo y **no contaban**: 1.241.355 y 1.158.068 líneas de
+fallo (72 MB de serie, cuatro minutos de reloj), todas del mismo origen. Con un
+log así encima nadie mira nada, y por eso estaban fuera de la corrida por
+omisión. Hoy:
+
+| archivo | aserciones ejecutadas | fallos |
+|---|---|---|
+| `string.c` | 1.974.174 | **0** |
+| `rtlstr.c` | 2.178.497 | **1** |
+
+El único fallo de `rtlstr.c` es `RtlIsTextUnicode` con el «falso positivo»
+(`false_positive = {0x41, 0x0a, 0x0d, 0x1d}`), que Wine marca `todo_wine`: la
+estadística de Windows lo da por Unicode y no hay forma de derivarla de la suite.
+
+### La tabla de mayúsculas es un dato, y viene de Wine
+
+`l_intl.nls` es la tabla que ntdll usa para subir y bajar a mayúsculas, con el
+formato `ch + t[t[t[ch>>8] + ((ch>>4)&15)] + (ch&15)]` (mayúscula en el offset 2,
+minúscula en `2 + t[1]`). `tools/dave-gen-casemap.py` la genera
+(`dave/nt/native/casemap.h`) **a partir de la que trae Wine**, no de Windows: es
+la mejor copia que hay en esta máquina, y queda dicho. Con ella
+`RtlUpcaseUnicodeChar` y `RtlDowncaseUnicodeChar` son la tabla, y
+`RtlCompareUnicodeString` ya no compara solo ASCII.
+
+### Y el CRT de ntdll no es el de C
+
+Cada una de estas asimetrías la fija el oráculo, y un runtime «razonable» las
+hace al revés:
+
+- `towlower` solo baja `A-Z`, `C0-D6`, `D8-DE`; `_wcslwr`/`_wcsupr` son **solo ASCII**.
+- `_wcsicmp`/`_strnicmp` devuelven la **diferencia**, no −1/0/1; `RtlCompareUnicodeStrings`
+  la diferencia del primer carácter distinto y, si no hay, la de los largos.
+- los `is*` devuelven la máscara **enmascarada** (`isalpha('a')` es 2, `isxdigit('f')` 0x80),
+  y los de un byte solo conocen ASCII mientras los `isw*` conocen Latin-1.
+- la página ANSI es **Windows-1252**: `toupper` solo mira el byte bajo, lo pasa por
+  1252 → Unicode → mayúscula → 1252, y lo que la página no tiene sale como `?`
+  (`toupper(0x…fe83)` es `0x3f`: `0x83` es «ƒ» y su mayúscula no existe en 1252).
+- `wcstol`/`wcstoul` **saturan** (`LONG_MAX`, `LONG_MIN`, `ULONG_MAX`; `-4294967295` en
+  `wcstoul` es 1), con `endptr` en el principio si no hubo cifras, y aceptan
+  los dígitos decimales de otros sistemas de escritura (U+0E59 «nueve tailandés» vale 9; el
+  tamil no: la tabla de NT solo los marca en 17 bloques). `atoi` y compañía siguen dando la vuelta.
+- `qsort` es el de **Microsoft**, no un montículo: hasta 8 elementos un orden por selección
+  del máximo, de ahí para arriba quicksort con mediana de tres. El contrato no promete
+  estabilidad, pero el orden en que quedan los que comparan iguales **se ve** (el oráculo lo
+  mide: `wine, WINE, Wine`), y un programa que ordena registros por una clave repetida lista
+  los registros en ese orden. El peor caso sigue siendo cuadrático con entradas adversarias.
+- `printf`: las combinaciones de modificadores salen de una tabla de 86 filas de
+  `test_printf_format` (extraída con `tools/dave_wine_tables.py`): dos `l` **seguidas**, `I64`, `z`,
+  `t`, `j` son 64 bits; una `h` es 16; `h` y `w` juntas dan el ancho **contrario** al de la cadena
+  de formato; las `l` alternan (impar = ancho); `%qu` imprime `qu` (un especificador desconocido
+  es el carácter solo, sin el porciento y sin tomar argumento); `%Ls` ignora la `L`.
+  `_snprintf` no pone cero si llena justo; `_snprintf(NULL, 0, …)` devuelve el largo;
+  las `_s` dejan la cadena **vacía** si no entra y cortan a `count` con cero si `count` es menor.
+
+### Cómo se probó
+
+`just test-dave-strings` compila el **mismo** `ntdll_native.c` para el host y corre las
+fórmulas del oráculo: **3.935.686 comprobaciones** (todo el rango de `toupper`, los `is*`
+contra la tabla de Wine, `wcstol` fila por fila, las 86 filas de `printf` con la cadena de
+formato estrecha y con la ancha, `qsort` con 300 tamaños y tres formas) y **6.098** de `rtlstr.c`
+(UTF-8, enteros, `RtlDuplicateUnicodeString`, `RtlUnicodeStringToAnsiString`,
+`RtlFindCharInUnicodeString`, `RtlIsTextUnicode`). La de `rtlstr.c` falla contra el código
+anterior (435 fallos) y la de cadenas ni siquiera arranca contra él (se cae en el primer `_snprintf`).
+
+Una trampa que costó una tarde: el **host** compila SysV y el **blob** compila ms_abi, y
+`__builtin_va_list` es otro tipo en cada uno — la prueba segfaulteaba en el primer `_snprintf`.
+El motor usa ahora `__builtin_ms_va_*`, que es lo mismo en los dos.
+
+## Cuadragésima tercera tanda · las rutas: 220 → 48, y una segunda implementación que las discute
+
+`path.c` pasó de **220 a 48** fallos. De los 48, **46 son `test_nt_names`** (abre
+`C:\windows\system32\kernel32.dll`, y daVE no tiene el árbol de Windows — ver abajo) y
+**1** es `C:\inexistente\nul`, que Windows decide *mirando si la carpeta existe*, algo que
+el ntdll de usuario no puede hacer sin un sistema de archivos. Dos herramientas nuevas:
+
+- `tools/dave-path-oracle.py` corre las **296 filas** de `path.c` contra el nativo en el
+  host (`just test-dave-path`, techo 2).
+- `tools/dave-path-fuzz.py` inventa rutas (separadores mezclados, puntos y espacios al
+  final, nombres de dispositivo, `\\?\`, `\\.\`, `\??\`, UNC, Unicode) y compara
+  `RtlDetermineDosPathNameType_U`, `RtlIsDosDeviceName_U`, `RtlGetFullPathName_U`,
+  `RtlDosPathNameToNtPathName_U` y su `_WithStatus` y `RtlIsNameLegalDOS8Dot3` contra
+  **el ntdll de Wine** (el mismo conductor compilado con mingw y corrido bajo `wine64`).
+
+Wine no es Windows, pero pasa la suite y es una segunda implementación escrita sin mirar la
+nuestra. **20.000 rutas y 4.000 nombres 8.3: cero diferencias** (salvo una ruta con `...` bajo una
+raíz sin unidad, otra rareza de Wine con `Z:`), más tres clases que se descartan y quedan dichas (la raíz sin unidad que Wine manda a `Z:\`; los nombres de
+dispositivo dentro de una carpeta; `C:` a secas, donde Wine devuelve el directorio actual con
+barra final y sin archivo y daVE sin barra y con archivo, sin una respuesta de Windows que
+decida). Lo que encontró, que la suite de 296 filas no veía:
+
+1. **UNC: servidor y recurso se copian tal cual**, con *todas* las barras que los rodean
+   (`\\a\\x\\y` queda como está; un recurso vacío es válido; `\\bar\.` es el recurso `.`, no un
+   punto que resolver). Recién lo que sigue se normaliza.
+2. **La última componente es la última que no es un `.` suelto**: `con \.` acaba en `con `, y es a
+   esa a la que se le quitan puntos y espacios finales.
+3. `...` seguido de algo queda `..`, que ya no se resuelve.
+4. Tras un `..` que deja de última una componente copiada «de en medio» (`a. \b\..`), a esa se
+   le quitan los puntos y espacios y, si queda vacía, desaparece.
+5. `\\?` pelado se normaliza a `\\.\`; una ruta de puros espacios devuelve 0 y deja `file_part` en NULL.
+
+Y de paso un defecto del archivo que no era de rutas: la salida de `RtlGetFullPathName_U` y
+de la conversión a NT vivía en un `static` (dos hilos se pisaban); ahora va en la pila.
+
+## Cuadragésima cuarta tanda · `rtlstr.c` por dentro
+
+- **UTF-8** (`RtlUTF8ToUnicodeN`, `RtlUnicodeToUTF8N`) con las tablas de 21 y 56 filas del oráculo
+  más sus pruebas de largo, truncado y parámetros: 4.491 comprobaciones, y 145 fallos contra el código
+  anterior. Lo que decide Windows con la entrada **mala**: un byte que no puede abrir secuencia
+  vale un `U+FFFD`; una secuencia a la que le falta el final, uno por toda la parte que llegó; una
+  completa pero inválida, uno por byte menos uno; los sustitutos sueltos hacia UTF-8, `EF BF BD`
+  cada uno; y `STATUS_SOME_NOT_MAPPED` (0x107) **no es un error**: se escribió todo.
+- **`RtlIntegerToChar`: `length` es la capacidad del buffer, no un ancho mínimo.** El comentario
+  anterior decía lo contrario («se rellena con ceros a la izquierda»), y el oráculo lo desmentía en 91
+  filas: 123 con `length` 11 da `123` y un cero, no `00000000123`. Los dígitos tienen que caber
+  (`length` = dígitos es éxito **sin** terminador), el hexadecimal sale en **mayúscula**, y el orden
+  de las comprobaciones es base → cabe → puntero (NULL con largo 0 es `BUFFER_OVERFLOW`).
+- `RtlCharToInteger` / `RtlUnicodeStringToInteger`: saltan todo carácter de 1 a 32, un solo signo, base 0
+  deduce solo de `0b`/`0o`/`0x` (`056789` vale 56789), desbordan en silencio, y la versión ancha
+  respeta `Length` (que cuenta bytes). Base inválida antes que puntero de salida.
+- `RtlDuplicateUnicodeString` (el bit 2 solo vale con el 1; una fuente con `Length > MaximumLength` deja el
+  destino intacto), `RtlUnicodeStringToAnsiString` sin asignar (`BUFFER_OVERFLOW`, no
+  `BUFFER_TOO_SMALL`, y copia lo que cabe), `RtlFindCharInUnicodeString` (la posición cae *después* del
+  carácter en el sentido de la búsqueda), `RtlHashUnicodeString` (algoritmo 0 y 1 son el mismo) e
+  `RtlIsTextUnicode` (los banderines de las pruebas inversas, y sin pruebas estadísticas si hay marca de orden).
+- El **arnés** también mentía: su `MultiByteToWideChar` ensanchaba byte a byte e ignoraba la página, y
+  cuando pasó a delegar en el ntdll la pregunta de tamaño (`cap == 0`) devolvía 0 — `AtoW` de la suite
+  recibía una cadena vacía y 61 filas daban 0. Arreglado, y es la razón por la que `rtlstr.c` tiene que
+  mirarse con el arnés y con el sistema a la vez.
+
+## Cuadragésima quinta tanda · `RtlFormatMessage`: de un stub a un motor medido contra otra implementación
+
+Era un stub que contestaba `STATUS_NOT_IMPLEMENTED`, y el bucle de 65.534 vueltas de
+`test_RtlFormatMessage` lo convertía en **65.529 de los 66.000 fallos** de `rtlstr.c`. Es el motor de
+`FormatMessage`: texto con inserciones (`%1`, `%2!s!`, `%3!*.*x!`), saltos (`%n`, `%r`, `%t`), `%0`, `%%`
+y un ancho máximo de línea, con mucha rareza heredada.
+
+La suite de Wine toca unas ciento cincuenta combinaciones. Para el resto se hizo lo que no se había hecho
+nunca aquí: **`tools/dave-fmt-diff.py`** corre la misma entrada contra el ntdll de Wine (bajo `wine64`,
+sonda compilada con mingw: `src/test/dave_fmt_probe/probe.c`) y contra `ntdll_native.c` en el host, y
+compara estado, tamaño devuelto, buffer **completo**, argumentos consumidos y que nadie escriba fuera
+del buffer. Con un generador de tres familias (cadenas y anchos; `*` en todas las combinaciones;
+formatos rotos), la función quedó en **cero diferencias en unos 7.000 casos aleatorios**, más las 81 filas
+de la suite.
+
+Lo que el diferencial encontró y ninguna suite decía:
+
+- **Salida.** Los literales se escriben de a uno hasta llenar el buffer *sin cero final*
+  (`testing` en 4 caracteres de sitio da `test`); una inserción se escribe como un `snprintf`
+  (`restante − 1` caracteres y un cero que no cuenta); un salto necesita sitio para los **dos**
+  caracteres o no escribe ninguno; el argumento de la inserción que desbordó **ya se consumió**.
+- **Argumentos con `*`.** En un `va_list` la tabla de huecos ya leídos se llena hasta justo antes
+  del valor, y el hueco inmediatamente anterior al del valor **se borra** al terminar la inserción
+  (un `%k` posterior ve «corrido» lo que consumió una con `*`). Dos inserciones con `*` en todas
+  las combinaciones de `n` salieron exactas solo con ese modelo; en un array no se toca.
+- **Ancho.** Antes de cada carácter (y de cada inserción, y de cada `%n`/`%r`/`%t`, y del cero final),
+  si la línea ya tiene `width` caracteres se rompe en el **último espacio** —quitando los espacios y
+  tabuladores que lo preceden y los tabuladores que abrían la línea nueva— o, si no hay, se corta en
+  seco. Lo insertado no se corta y sus espacios no cuentan. `% ` es un espacio que no se rompe.
+- El formato entre `!` es un `printf` **sin el `%` inicial**, de a lo sumo 30 caracteres; lo que sigue
+  al tipo sigue siendo formato (`%1!Saa!` es `%S` y `aa`; un `%` suelto al final se come).
+  A lo sumo dos `*`, **esté donde esté** (`%1!**u!` consume tres huecos y escribe `*u`).
+  `hh` vale `h`; un ancho o precisión de 2³¹−1 es `BUFFER_OVERFLOW` sin escribir el valor.
+
+`tests/data/dave-fmt-golden.txt` guarda **1.278 casos con la respuesta de Wine**, y `just test-dave-strings`
+los corre sin Wine (`tools/dave-fmt-diff.py check`).
+
+**Lo que no está.** (1) Los **tabuladores en modo ancho**: Wine los trata de una forma que no cierra con
+ningún modelo simple (`xyz  \t\t%1` con ancho 4); los casos con tabuladores sueltos pasan, ese no. (2) Wine
+escribe el cero final aun con **un solo** hueco libre y Windows no toca el buffer (su propia suite lo
+marca `todo_wine`): se sigue a Windows. (3) Wine se **cuelga** con inserciones de tres cifras (`%123`).
+Las tres están en `igual()` de la herramienta o fuera del generador, dichas.
+
+## Cuadragésima sexta tanda · el montón deja de ser un bump
+
+`dn_alloc` era un bump de 256 KiB que **no liberaba** («una caja daVE corre un binario y muere»). Falso para
+lo que más importa —una muestra que se queda un rato en un bucle— y lo destapó la herramienta de rutas:
+a las ~3.000 conversiones de ruta (cada una reserva su `UNICODE_STRING`, y quien llama la devuelve con
+`RtlFreeUnicodeString`) la caja devolvía `STATUS_NO_MEMORY`.
+
+Ahora es un asignador de listas libres por clase de tamaño (potencias de dos desde 32 B), con una cabecera
+de 16 bytes que guarda el tamaño pedido (así `RtlSizeHeap`, que **no existía**, y `RtlReAllocateHeap`, que
+antes leía de más, saben cuánto hay), trozos de 1 MiB pedidos a `NtAllocateVirtualMemory` según hacen
+falta, bloques grandes (> 64 KiB) que se piden y se devuelven enteros, y un cerrojo de giro. Liberar algo
+que no es del monton, o dos veces, es `FALSE` y no corrompe nada. `RtlFreeUnicodeString` y
+`RtlFreeAnsiString` devuelven el buffer de verdad. Se sumaron `RtlSizeHeap`, `RtlCreateHeap`,
+`RtlDestroyHeap`, `RtlValidateHeap`, `RtlLockHeap`, `RtlUnlockHeap` y `RtlCompactHeap`, para que quien
+las resuelva por nombre no salte a cero (el hallazgo O9, otra vez).
+
+`just test-dave-heap`: 4.000.168 comprobaciones — dos millones de reservas y liberaciones sin agotar
+nada (≤ 4 trozos al sistema), tamaños, `HEAP_ZERO_MEMORY` en un bloque reciclado, reasignar en las dos
+direcciones, los grandes que vuelven. **No junta bloques contiguos** y `heap` se sigue ignorando (hay uno
+solo): queda dicho.
+
+### Marcador
+
+- `string.c` 66.546 → **0**; `rtlstr.c` 66.676 → **1**; `path.c` 220 → 48; todo en el porton con tope y
+  piso de ejecutadas (`ntcheck`/`ntexec`).
+- **27** suites de host (tres nuevas: cadenas, montón, rutas), gate **83 PASS**.
+- Sin tocar: `env.c` (100), `file.c` (225), `reg.c` (176), `info.c` (202), `om.c` (116), `sync.c` (70), `virtual.c` (62).
+
+### Lo que esta tanda deja a la vista
+
+**daVE no tiene un árbol de archivos de Windows.** El almacén son 64 archivos planos de 8 KiB. Eso cuesta
+46 aserciones de `path.c` y, peor, es una señal para una muestra que haga reconocimiento: preguntar por
+`C:\Windows\System32\kernel32.dll` y recibir «no existe» delata la caja sin necesidad de ninguna técnica
+de evasión. Es el siguiente hueco grande; pide un manifiesto de solo lectura (nombres, tamaños,
+atributos) detrás del almacén, con el contenido sintetizado al abrir.

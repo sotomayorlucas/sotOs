@@ -1752,6 +1752,28 @@ ntcheck time    "${DAVE_NTDLL_MAX_TIME:-1}"
 ntexec  time    "${DAVE_NTDLL_MIN_TIME_EXEC:-55}"
 ntexec  info    "${DAVE_NTDLL_MIN_INFO_EXEC:-1191}"
 
+# string.c, rtlstr.c, path.c y env.c · LAS CUATRO ENTRAN AL PORTON.
+#
+# Corrian desde hacia tiempo y no contaban: string.c y rtlstr.c llegaban a 1,2 millones de lineas de fallo cada una (72 MB de log y cuatro minutos de reloj) porque
+# el ntdll nativo no tenia la tabla de mayusculas de NT, y con ese log encima nadie las miraba.  Con la tabla (dave/nt/native/casemap.h, de l_intl.nls), el
+# CRT con las asimetrias de Windows, la pagina 1252, UTF-8, enteros, RtlFormatMessage, el monton y las rutas, quedan asi (aserciones ejecutadas · fallos):
+#
+#     string.c  1.974.174 ·    0     (era 66.546 en lo medido, 1,24 millones sin la tabla)
+#     rtlstr.c  2.178.497 ·    1     (la que queda es RtlIsTextUnicode con «falso positivo», que Wine marca `todo_wine`)
+#     path.c          989 ·   48     (46 son test_nt_names: pide abrir C:\windows\system32\kernel32.dll y daVE no tiene el arbol de Windows; 1 es
+#                                     C:\inexistente\nul, que Windows decide MIRANDO si la carpeta existe)
+#     env.c           591 ·  100     (RtlCreateProcessParameters / RtlCreateEnvironment: la cola larga de siempre)
+#
+# El tope es el medido y el piso de ejecutadas tambien: una suite que muere antes da menos fallos, y eso no puede contar como mejora.
+ntcheck string  "${DAVE_NTDLL_MAX_STRING:-0}"
+ntexec  string  "${DAVE_NTDLL_MIN_STRING_EXEC:-1974174}"
+ntcheck rtlstr  "${DAVE_NTDLL_MAX_RTLSTR:-1}"
+ntexec  rtlstr  "${DAVE_NTDLL_MIN_RTLSTR_EXEC:-2178497}"
+ntcheck path    "${DAVE_NTDLL_MAX_PATH:-48}"
+ntexec  path    "${DAVE_NTDLL_MIN_PATH_EXEC:-989}"
+ntcheck env     "${DAVE_NTDLL_MAX_ENV:-100}"
+ntexec  env     "${DAVE_NTDLL_MIN_ENV_EXEC:-591}"
+
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \
   && echo "PASS · virtual.c e info.c tambien corrieron · 4550 aserciones mas" \
   || { echo "FAIL · falto alguno de los binarios del oraculo"; fail=1; }
