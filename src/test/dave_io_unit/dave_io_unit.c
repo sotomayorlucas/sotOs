@@ -109,9 +109,9 @@ int main(void)
         dave_nt_coverage(cov);
         chk(cov[DAVE_NT_IMPL] == 0, "antes de registrar no hay ninguna implementada");
         int n = dave_io_register();
-        chk(n == 3, "se registran tres · NtWriteFile, NtFlushBuffersFile, NtClose");
+        chk(n == 4, "se registran cuatro · NtWriteFile, NtFlushBuffersFile, NtClose, NtDuplicateObject");
         dave_nt_coverage(cov);
-        chk(cov[DAVE_NT_IMPL] == 3, "la cobertura lo DERIVA, no se declara");
+        chk(cov[DAVE_NT_IMPL] == 4, "la cobertura lo DERIVA, no se declara");
         printf("      cobertura · sin soporte=%zu stub=%zu parcial=%zu impl=%zu\n",
                cov[0], cov[1], cov[2], cov[3]);
     }

@@ -3622,3 +3622,105 @@ solo): queda dicho.
 `C:\Windows\System32\kernel32.dll` y recibir «no existe» delata la caja sin necesidad de ninguna técnica
 de evasión. Es el siguiente hueco grande; pide un manifiesto de solo lectura (nombres, tamaños,
 atributos) detrás del almacén, con el contenido sintetizado al abrir.
+
+## Cuadragésima séptima tanda · el árbol de archivos de Windows
+
+La tanda anterior terminó señalando el hueco: **daVE no tenía un árbol de archivos de Windows.** El almacén
+eran 64 archivos planos de 8 KiB indexados por *nombre base*, así que preguntar por
+`C:\Windows\System32\kernel32.dll` daba «no existe» —una señal que delata la caja sin ninguna técnica de
+evasión— y dos archivos de carpetas distintas con el mismo nombre colapsaban en uno. Ahora hay un árbol.
+
+### Cómo está hecho
+
+| capa | qué es | dónde |
+|---|---|---|
+| **el árbol** | un manifiesto **de solo lectura** (nombres, tamaños, atributos, fechas) y un generador de contenido que contesta cualquier lectura en cualquier desplazamiento **sin guardar los bytes** | `dave/fs/wintree.{h,c}`, dato generado en `dave/fs/wintree_data.h` |
+| **el almacén** | lo que el programa crea; ahora indexado por la **ruta completa** (`C:\dir\sub\a.txt`), con fechas y con *lápidas que tapan al árbol* | `dave/fs/store.{h,c}` |
+| **las sombras** | una entrada del árbol que se abre ocupa una ranura del almacén (la «sombra») mientras alguien la tenga abierta; se suelta sola después. Cuatro mil archivos de System32 caben en 64 ranuras | `dave_fs_resolve` |
+
+Se resuelve así: lo que el programa creó (o borró: la lápida) manda; si no, el árbol; si no, no existe. Lo
+que el árbol trae no se modifica —ni se borra, ni se renombra, ni se abre para escribir— porque en Windows
+esos archivos son de TrustedInstaller, y una muestra que lo intenta tiene que verlo. Crear *dentro* de un
+directorio del árbol sí se puede, y exige que el camino exista: `OBJECT_PATH_NOT_FOUND` (falta una carpeta)
+y `OBJECT_NAME_NOT_FOUND` (falta el archivo) vuelven a ser dos errores distintos.
+
+`NtQueryDirectoryFile` se reescribió desde cero contra **lo que midió Windows**: `directory.c` de Wine corre
+contra una máquina real, y daVE la corre a su vez. Seis clases (`FileDirectory`, `FileFullDirectory`,
+`FileBothDirectory`, `FileNames`, `FileIdBothDirectory`, `FileIdFullDirectory`), entradas alineadas a 8,
+`.` y `..` primero (salvo en la raíz) y después el orden de NTFS, el patrón fijado por la primera llamada
+sobre el handle, `STATUS_NO_SUCH_FILE` solo en la primera y `STATUS_NO_MORE_FILES` después, y
+`STATUS_BUFFER_OVERFLOW` con la primera entrada **truncada** cuando no cabe. `Information` termina donde
+termina el último nombre, sin el relleno.
+
+### Los comodines, medidos dos veces
+
+La regla de `*` `?` `<` `>` `"` es la de `FsRtlIsNameInExpression`, y tiene rarezas heredadas del DOS.
+Se midió contra dos cosas distintas:
+
+- **Wine** (`tools/dave-wildcard-diff.py regen`): la enumeración de directorios de su ntdll, porque
+  `RtlIsNameInExpression` no se exporta y `FsRtlIsNameInExpression` de su ntoskrnl es un stub. **4.680
+  patrones × 130 nombres: 0 diferencias.** La primera versión fallaba en 725 patrones; el patrón de lo que
+  fallaba descubrió que la estrella del DOS (`<`) tiene un tope *por estrella* —come hasta el último punto,
+  lo incluye y termina; una segunda estrella que empieza después del punto no tiene tope—, no uno fijo.
+- **Windows**: las 77 máscaras de `directory.c` contra 18 nombres, medidas en una máquina real.
+  **770 casos sobre los diez nombres «limpios»: 0 diferencias** (`tools/dave-wildcard-diff.py windows`).
+  Los ocho nombres restantes (`.`, `..`, `.a`, `a.`…) no se afirman: Windows también casa contra el
+  *nombre corto* 8.3 que genera para los que no caben, y trata `.` y `..` aparte.
+
+### Lo que apareció por el camino
+
+- **`NtDuplicateObject` no existía** (la tabla lo declaraba STUB y nadie lo registraba), así que todo
+  `DuplicateHandle` de la suite devolvía `INVALID_HANDLE` sobre la copia. Ahora existe, de un solo proceso,
+  con las reglas de derechos que la tabla de handles ya tenía probadas, y la copia de un directorio sigue
+  el listado donde iba el original (es lo que hace `directory.c`).
+- **`FileAllInformation` escribía `FileAttributes` en +36** (el relleno) en vez de +32, y una prueba
+  unitaria lo había cementado como «medido». Con las fechas llenas, además, ya no son cero.
+- **El reloj de la caja estaba en 2022** mientras `KUSER_SHARED_DATA` anuncia un build de 2024: los archivos
+  de un Windows 11 serían *del futuro*. Ahora el reloj arranca dos días y ocho horas después de lo más nuevo
+  que trae el árbol (`dave_wt_newest`).
+- **`just test-dave-info` no enlazaba** desde antes de esta tanda (le faltaba `smbios.c` en la lista):
+  `just test-dave` se cortaba ahí y las suites siguientes no corrían.
+
+### Marcador
+
+| suite | antes | ahora |
+|---|---|---|
+| `path.c` | 48 | **19** |
+| `file.c` | 225 (2.309 ejecutadas) | **203** (2.312) |
+| `om.c` | 116 | **112** |
+| `directory.c` | *fuera de la corrida* (1,6 M de líneas de fallo) | **120** (5.986 ejecutadas) |
+
+Tres suites de host nuevas o reescritas: `dave_wintree_unit` (142 comprobaciones: rutas, orden, atributos,
+tamaños de 40 bits, PE de 64 y de 32 bits con las secciones cubriendo el archivo), `dave_fstree_unit` (257:
+canonización, sombras, agotamiento de ranuras, lápidas, enumeración mezclada, renombrar un directorio con
+su contenido) y `dave_fs_unit` (26 grupos, uno nuevo para `NtDuplicateObject`).
+
+### De dónde sale el dato, y lo que NO es
+
+El árbol viene de una **especificación TSV** (`tools/data/wintree.tsv`) que genera
+`tools/dave-gen-wintree.py`, y esa especificación la produce `tools/dave-walk-windows.py` midiendo una
+instalación real: los tamaños y las fechas son los que el volumen informa, **ningún byte de contenido sale de
+la instalación**, el perfil real no se camina (se arma uno `user` con las carpetas estándar) y lo que no es
+de Microsoft en `Program Files` / `ProgramData` se deja afuera y se cuenta.
+
+> **Estado de este commit: el dato es PROVISIONAL.** La especificación que está en el árbol tiene los
+> nombres de una instalación de Windows 11 pero los **tamaños son aproximados y las fechas inventadas**;
+> existe para armar y probar la maquinaria. Se reemplaza por la medición cuando la partición de Windows esté
+> montada (`tools/dave-walk-windows.py /mnt/windows`), y la cabecera de la especificación lo dice.
+
+### Límites, dichos
+
+- **El contenido no es Windows.** Un PE generado tiene cabecera y tabla de secciones coherentes con su
+  tamaño y un cuerpo pseudoaleatorio: una muestra que lo mapee y salte adentro no encuentra código. `hosts`,
+  `win.ini` y `system.ini` son los textos de verdad (el tamaño de los tres coincide con el de Windows: 824,
+  92 y 54).
+- **Sin nombres cortos 8.3** (`ShortNameLength` = 0), sin `FileIndex`, sin flujos alternativos (`a.txt:s`).
+- **Nombres solo ASCII**: dos archivos de `directory.c` (`éa.tmp`, `Éb.tmp`) no se pueden crear.
+- **`.` y `..` con comodines raros** (`?` casa `..` en Windows) y los nombres que empiezan o terminan en
+  punto no se afirman.
+- **El estado del listado vive por handle** (16 listados a la vez) y se hereda al duplicar.
+- **Ranuras**: 64 en total; abrir muchos archivos del árbol a la vez, todos con handle abierto, agota el
+  almacén (`INSUFFICIENT_RESOURCES`). El `AllocationSize` de un archivo del árbol sale redondeado al cluster
+  (4 KiB); el de uno creado por el programa es el real.
+- **El directorio actual de la caja sigue siendo `C:\sotOs`** (y el temporal de la suite, `C:\temp`): los dos
+  viven en el almacén y aparecen en un listado de la raíz. Es una señal que sigue abierta.

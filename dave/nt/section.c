@@ -125,8 +125,8 @@ static uint32_t nt_create_section(void *ctx, const uint64_t *args, uint64_t *out
              * STATUS_MAPPED_FILE_SIZE_ZERO en NT · aqui se rechaza con el
              * mismo motivo aunque el codigo todavia no se distinga. */
             const dave_fs_file_t *f = dave_fs_by_id(c->fs, file_id);
-            if (!f || f->size == 0) return DAVE_STATUS_INVALID_FILE_FOR_SECTION;
-            size = f->size;
+            if (!f || dave_fs_fsize(f) == 0) return DAVE_STATUS_INVALID_FILE_FOR_SECTION;
+            size = dave_fs_fsize(f);
         }
     } else if (!size) {
         /* Sin archivo, MaximumSize es OBLIGATORIO · es el argumento 4, y NT
@@ -489,11 +489,18 @@ static uint32_t nt_map_view_impl(void *ctx, const uint64_t *args, uint64_t *out,
     if (o->sec_file_id && o->sec_views == 0 && c->fs) {
         const dave_fs_file_t *f = dave_fs_by_id(c->fs, o->sec_file_id);
         if (f) {
-            uint64_t n = f->size > off ? f->size - off : 0;
+            /* Por tramos y SIN contar: el contenido de un archivo del arbol se genera, no se guarda, y mapearlo no es una lectura. */
+            uint64_t fsz = dave_fs_fsize(f);
+            uint64_t n = fsz > off ? fsz - off : 0;
             if (n > size) n = size;
-            if (n) remote->write(remote->user, base,
-                                 dave_fs_data((dave_fs_file_t *)f) + off,
-                                 (size_t)n);
+            uint8_t tmp[4096];
+            for (uint64_t k = 0; k < n; ) {
+                uint32_t want = (uint32_t)((n - k) > sizeof(tmp) ? sizeof(tmp) : (n - k));
+                uint32_t got = dave_fs_peek(f, off + k, tmp, want);
+                if (!got) break;
+                remote->write(remote->user, base + k, tmp, got);
+                k += got;
+            }
         }
     }
 

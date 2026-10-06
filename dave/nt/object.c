@@ -990,7 +990,9 @@ static uint32_t nt_query_object(void *ctx, const uint64_t *args, uint64_t *out)
         static char fp[DAVE_NT_OBJ_NAME_MAX];
         dave_fs_file_t *f = c->fs ? dave_fs_by_id(c->fs, e->obj_id) : NULL;
         if (f) {
-            dave_nt_path_join(fp, sizeof(fp), DAVE_NT_DEVICE_PREFIX, f->name);
+            /* `f->name` es la ruta completa con unidad (`C:\a\b`) · el volumen ya esta en el prefijo, asi que se le quita. */
+            dave_nt_path_join(fp, sizeof(fp), DAVE_NT_DEVICE_PREFIX,
+                              (f->name[1] == ':' && f->name[2] == '\\') ? f->name + 3 : f->name);
             name = fp;
             size_t n = 0; while (fp[n]) n++;
             nch = (uint32_t)n;

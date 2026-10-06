@@ -2029,12 +2029,12 @@ static void orch_handle_dave(void)
           { "ntdll_path.exe",      "ORACULO · path.c · rutas DOS y NT" },
           { "ntdll_env.exe",       "ORACULO · env.c · el bloque de entorno" },
           { "ntdll_time.exe",      "ORACULO · time.c · el tiempo de NT" },
-          /* `directory.c` queda AFUERA, y esta dicho por que: sin
-           * `NtQueryDirectoryObject` completo entra en un bucle que imprimio
-           * 1.639.885 lineas de fallo en una sola corrida.  No es que falle
-           * mucho — es que no termina, y un log de millon y medio de lineas
-           * tapa todo lo demas y se come el reloj de la caja.  Vuelve cuando
-           * la enumeracion tenga fin. */
+          /* `directory.c` VUELVE.  Estaba afuera porque, sin una enumeracion con fin, entraba en un bucle que imprimio 1.639.885 lineas de fallo en una
+           * sola corrida: no es que fallara mucho, es que no terminaba, y un log de millon y medio de lineas tapa todo lo demas y se come el reloj de
+           * la caja.  Ahora NtQueryDirectoryFile enumera de verdad —un directorio con sus entradas, en el orden de NTFS, con `.` y `..`, y
+           * NO_MORE_FILES al final— asi que la suite termina, y es la que mide justo eso contra lo que midio Windows.  VA AL FINAL de la lista por la
+           * misma razon que las demas: si se cuelga, no empuja afuera a las establecidas. */
+          { "ntdll_directory.exe", "ORACULO · directory.c · enumeracion de directorios" },
       };
       for (unsigned i = 0; i < sizeof(MAS)/sizeof(MAS[0]); ++i)
           if (spawn_load_elf(MAS[i].f, &x, &xs, &xsrc) == 0) {

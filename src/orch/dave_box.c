@@ -72,6 +72,18 @@ static int                g_objs_inited;
 static dave_fs_t g_fs;
 static int       g_fs_inited;
 
+/* LA HORA A LA QUE «ARRANCO» LA MAQUINA · FILETIME (100 ns desde 1601).
+ *
+ * Sale del ARBOL: tiene que ser POSTERIOR a la fecha mas nueva de todo lo que el arbol de Windows trae, o los archivos son del FUTURO — el
+ * reloj estaba en ~2022 y un Windows 11 build 26100 (que salio en 2024) lleva archivos de 2025 y 2026.  Era la misma incoherencia que ya habia
+ * entre el build que KUSER_SHARED_DATA anuncia y un reloj anterior a ese build; el arbol la volvio visible, y es lo primero que mira quien
+ * ordena por fecha.  Se arranca dos dias y ocho horas despues de lo ultimo que se escribio (una maquina que se reinicia tras actualizar).
+ * Un solo sitio: lo usan el reloj de la caja y el sello de los archivos que se siembran. */
+#include "../../dave/fs/wintree.h"
+static uint64_t dave_boot_filetime(void)
+{ return ((uint64_t)dave_wt_newest + 2ull * 86400ull + 8ull * 3600ull + 11644473600ull) * 10000000ull; }
+#define DAVE_BOOT_FILETIME (dave_boot_filetime())
+
 /* EL DIRECTORIO DE SISTEMA EXISTE PORQUE daVE LO NOMBRA.
  *
  * El arnes contesta `C:\windows\system32` a `GetSystemDirectoryW`, y un
@@ -90,22 +102,12 @@ static int       g_fs_inited;
  * directorios con ese nombre base en ramas distintas serian el mismo. */
 static void fs_seed_system(void)
 {
-    /* `system32` Y `windows` · el arnes contesta `C:\windows\system32` a
-     * `GetSystemDirectoryW` y `C:\windows` a `GetWindowsDirectoryW`, asi que
-     * los DOS tienen que poder abrirse.  Faltaba el segundo, y om.c:1757 lo
-     * abre con `FILE_FLAG_BACKUP_SEMANTICS` para preguntarle el nombre al
-     * objeto: el open fallaba y las ocho aserciones siguientes median sobre
-     * un handle invalido. */
-    /* `sotOs` es el DIRECTORIO ACTUAL del proceso · `DAVE_NT_WIN32_PREFIX`
-     * dice `C:\sotOs\` y el PEB lo informa como tal, asi que tiene que
-     * poder abrirse.  Tercera vez que aparece el mismo defecto y la tercera
-     * con el sintoma lejos: file.c:172 abre el directorio actual con
-     * `FILE_DIRECTORY_FILE` y sigue usando el handle sin mirar. */
-    static const char *const DIRS[] = { "system32", "windows", "sotOs" };
-    for (unsigned i = 0; i < sizeof(DIRS) / sizeof(DIRS[0]); ++i) {
-        dave_fs_file_t *d = dave_fs_create(&g_fs, DIRS[i], NULL);
-        if (d) d->is_dir = 1;
-    }
+    /* LOS DIRECTORIOS DE WINDOWS YA NO SE SIEMBRAN AQUI · `C:\Windows`, `C:\Windows\System32` y el resto vienen del ARBOL (fs/wintree.h),
+     * que es lo que una instalacion de Windows trae.  Lo que se siembra en el almacen es lo que NO es de Windows y el arnes necesita: el
+     * directorio actual de la caja (`C:\sotOs`, que PEB informa como DAVE_NT_WIN32_PREFIX y file.c:172 abre con `FILE_DIRECTORY_FILE` sin mirar
+     * si fallo) y el temporal de la suite de Wine (`C:\temp`).  Una sola funcion, que llaman tambien las pruebas: sembrarlos en dos sitios ya
+     * fallo una vez — el otro llegaba primero, marcaba `g_fs_inited` y el directorio no se sembraba nunca. */
+    dave_fs_seed_harness(&g_fs);
 }
 
 /* El registro tambien es de la MAQUINA · que una segunda caja vea la
@@ -323,10 +325,11 @@ void dave_box_dump_reg(void)
 int dave_box_seed_docs(int n)
 {
     if (!g_fs_inited) { dave_fs_init(&g_fs); g_fs_inited = 1; fs_seed_system(); }
+    dave_fs_set_clock(DAVE_BOOT_FILETIME);       /* los documentos sembrados llevan la hora de la maquina, no un cero */
     int made = 0;
     for (int i = 0; i < n; ++i) {
         char nm[32];
-        snprintf(nm, sizeof(nm), "doc%d.txt", i);
+        snprintf(nm, sizeof(nm), "C:\\sotOs\\doc%d.txt", i);
         dave_fs_file_t *f = dave_fs_create(&g_fs, nm, NULL);
         if (!f) break;
         char body[96];
@@ -1360,7 +1363,19 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * hecho, lo que hace virtual.c antes de saltarse el resto del bloque. */
         if (!g_fs_inited) { dave_fs_init(&g_fs); g_fs_inited = 1;
                             fs_seed_system(); }
-        { dave_fs_file_t *nf = dave_fs_create(&g_fs, "ntdll.dll", NULL);
+        { /* LA RUTA COMPLETA, con el caso de la fuente · el arbol de Windows YA tiene un `ntdll.dll` en System32 (el de una instalacion de
+           * verdad: de dos megas, con las fechas de esa instalacion), y este lo TAPA: lo que daVE nombra y puede abrir es el sintetizado, y
+           * eso queda dicho aqui y no se disimula.  Se le dejan los atributos y las fechas del que tapa, para que preguntar por el archivo no
+           * delate el reemplazo. */
+          static const char NTDLL_PATH[] = "C:\\Windows\\System32\\ntdll.dll";
+          dave_fs_stat_t under;
+          int had = dave_fs_stat(&g_fs, NTDLL_PATH, &under);
+          dave_fs_file_t *nf = dave_fs_create(&g_fs, NTDLL_PATH, NULL);
+          if (nf && had) {
+              nf->attrs = under.attrs & ~0x10u;
+              nf->t_create = under.ctime; nf->t_access = under.atime;
+              nf->t_write = under.wtime; nf->t_change = under.chtime;
+          }
           if (nf) {
               /* EL AREA GRANDE · un ntdll truncado pasa la comprobacion de
                * cabecera y despues no tiene el codigo, que es peor que no
@@ -1916,7 +1931,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.debug_flags  = 1;
     b->ctx.qpc_step     = 10000;
     b->ctx.qpc_freq     = 10000000ull;
-    b->ctx.boot_time_100ns = 133000000000000000ull;   /* ~2022, en 100 ns */
+    b->ctx.boot_time_100ns = DAVE_BOOT_FILETIME;
     b->ctx.uptime_100ns    = 36000000000ull;          /* una hora */
 
     /* Las implementaciones se registran una vez · la tabla es global y los

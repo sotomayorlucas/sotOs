@@ -352,12 +352,82 @@ static uint32_t nt_close(void *ctx, const uint64_t *args, uint64_t *out)
     return st;
 }
 
+/* ── NtDuplicateObject ───────────────────────────────────────────────────
+ *   0 SourceProcessHandle  1 SourceHandle  2 TargetProcessHandle  3 TargetHandle*
+ *   4 DesiredAccess  5 HandleAttributes  6 Options
+ *
+ * En daVE un handle ES una capacidad: duplicarlo es otra entrada de la tabla apuntando al MISMO objeto, con los derechos que se pidan
+ * (nunca mas que los del origen: ver dave_ht_duplicate).  `DuplicateHandle` de Win32 es esto mismo.  Antes no existia —la tabla lo declaraba
+ * STUB y nadie lo registraba— y la suite de Wine, que duplica handles para casi todo, fallaba con INVALID_HANDLE sobre la copia.
+ *
+ * LO QUE SE HACE:
+ *   · `DUPLICATE_SAME_ACCESS` (2) ignora DesiredAccess · sin el, un cero ahi quiere decir «ningun derecho».
+ *   · `DUPLICATE_SAME_ATTRIBUTES` (4) copia los atributos del handle de origen.
+ *   · `DUPLICATE_CLOSE_SOURCE` (1) cierra el origen DESPUES de crear la copia (al reves, un fallo dejaria al proceso sin ninguno).
+ *   · sin TargetHandle solo se puede cerrar el origen (CLOSE_SOURCE) · es como se cierra un handle de otro proceso.
+ *   · un objeto con nombre cuenta UNA referencia mas por cada copia, y su NtClose suelta la suya: si no, cerrar la copia lo destruiria
+ *     mientras el original sigue vivo.
+ *   · lo que es del ARCHIVO y no del handle (modo de E/S, comparticion, puntero) y el estado del listado de un directorio pasan a la copia.
+ *
+ * LO QUE NO: otro proceso.  daVE corre UNO por caja, asi que solo el pseudo-handle `-1` (el propio) es un proceso valido; cualquier otro
+ * es INVALID_HANDLE, que es lo que NT contesta ante un handle de proceso que no existe. */
+extern void dave_file_dup_state(dave_io_ctx_t *c, dave_handle_t src, uint32_t src_gen, dave_handle_t dst);
+
+static int is_self_process(uint64_t h) { return h == ~0ull || h == 0xFFFFFFFFull; }
+
+static uint32_t nt_duplicate_object(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = (dave_io_ctx_t *)ctx;
+    if (!c || !c->ht || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t options = (uint32_t)args[6];
+    if (!is_self_process(args[0])) return DAVE_STATUS_INVALID_HANDLE;
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[1]);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+
+    int have_target = args[2] != 0 && args[3] != 0;
+    if (args[2] && !is_self_process(args[2])) return DAVE_STATUS_INVALID_HANDLE;
+    if (!have_target) {
+        /* Sin destino solo vale para CERRAR el origen · es lo unico que se puede hacer con un handle y ningun sitio donde ponerlo. */
+        if (!(options & DAVE_DUP_CLOSE_SOURCE)) return DAVE_STATUS_INVALID_PARAMETER;
+        uint64_t a[1] = { args[1] };
+        return nt_close(ctx, a, NULL);
+    }
+
+    uint32_t attrs = (options & 0x4u /*SAME_ATTRIBUTES*/) ? e->attrs : (uint32_t)args[5];
+    const dave_handle_entry_t src_copy = *e;                 /* el origen puede cerrarse en la llamada */
+    dave_handle_t nh = DAVE_HANDLE_NULL;
+    uint32_t st = dave_ht_duplicate(c->ht, (dave_handle_t)args[1], c->ht, (dave_access_t)(uint32_t)args[4],
+                                    options & (DAVE_DUP_CLOSE_SOURCE | DAVE_DUP_SAME_ACCESS), attrs, &nh);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    if (src_copy.type == DAVE_OBJ_FILE) {
+        /* Es el MISMO archivo: el modo, la comparticion y el puntero son del objeto, no de cada nombre del handle. */
+        dave_ht_set_file_mode(c->ht, nh, src_copy.file_mode);
+        dave_ht_set_file_share(c->ht, nh, src_copy.file_share);
+        dave_ht_set_file_pos(c->ht, nh, src_copy.file_pos);
+        dave_file_dup_state(c, (dave_handle_t)args[1], src_copy.generation, nh);
+    } else if (c->objs && src_copy.obj_id && src_copy.type != DAVE_OBJ_PROCESS &&
+               !(options & DAVE_DUP_CLOSE_SOURCE)) {
+        /* Una referencia mas · con CLOSE_SOURCE el origen se fue y la copia lo reemplaza, asi que la cuenta queda igual. */
+        dave_nt_obj_t *o = dave_objs_by_id(c->objs, src_copy.obj_id);
+        if (o) o->refs++;
+    }
+    if (c->mem.write(c->mem.user, args[3], &nh, sizeof(nh)) != 0) {
+        (void)dave_ht_close(c->ht, nh);
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    io_prov(c, DAVE_PRED_DUPLICATE, id_of("NtDuplicateObject"), nh, src_copy.cap, DAVE_STATUS_SUCCESS, args[1]);
+    return DAVE_STATUS_SUCCESS;
+}
+
 int dave_io_register(void)
 {
     static const struct { const char *name; dave_nt_handler_t fn; } m[] = {
         { "NtWriteFile",        nt_write_file },
         { "NtFlushBuffersFile", nt_flush_buffers_file },
         { "NtClose",            nt_close },
+        { "NtDuplicateObject",  nt_duplicate_object },
     };
     int n = 0;
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {

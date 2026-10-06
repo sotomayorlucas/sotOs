@@ -60,7 +60,7 @@ static void reset(void)
     memset(gm, 0, sizeof(gm));
     dave_ht_init(&HT);
     dave_objs_init(&OS);
-    dave_fs_init(&FS);
+    dave_fs_init(&FS); dave_fs_seed_harness(&FS);
     dave_prov_init(&PROV);
     memset(&C, 0, sizeof(C));
     /* El almacen de ARCHIVOS tambien · los dispositivos se abren con

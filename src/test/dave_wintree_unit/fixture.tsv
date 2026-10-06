@@ -1,0 +1,20 @@
+# fixture del test unitario de dave/fs/wintree · valores INVENTADOS a proposito, que el test conoce de antemano.
+# No es el arbol real (ese es tools/data/wintree.tsv): aqui lo que importa es poder afirmar cada resultado.
+C:\Windows\System32\kernel32.dll	f	786432	0x20	1700000000	1600000000	pe:dll
+C:\Windows\SysWOW64\kernel32.dll	f	655360	0x20	1700000050	1600000000	pe:dll32
+C:\Windows\System32\cmd.exe	f	289792	0x20	1700000100	1600000000	pe:exe
+C:\Windows\System32\notepad.exe	f	201728	0x20	1700000150	1600000000	pe:gui
+C:\Windows\System32\drivers\etc\hosts	f	824	0x20	1700000200	1600000000	text:hosts
+C:\Windows\System32\drivers\disk.sys	f	65536	0x20	1700000250	1600000000	pe:sys
+C:\Windows\System32\Config\SAM	f	65536	0x6	1700000300	1600000000	rand
+C:\Windows\System32\a b.dll	f	1000	0x20	1700000400	1600000000	rand
+C:\Windows\System32\a-b.dll	f	1001	0x20	1700000400	1600000000	rand
+C:\Windows\System32\a.dll	f	1002	0x20	1700000400	1600000000	rand
+C:\Windows\System32\ab.dll	f	1003	0x20	1700000400	1600000000	rand
+C:\Windows\System32\B.DLL	f	1004	0x20	1700000400	1600000000	rand
+C:\Windows\win.ini	f	92	0x20	1700000500	1600000000	text:win
+C:\Windows\empty.txt	f	0	0x0	1700000600	1600000000	zero
+C:\Users\user\Documents\report.docx	f	24576	0x20	1700000700	1650000000	rand
+C:\Users\user\Desktop	d	0	0x10	1700000800	1650000000	zero
+C:\Program Files\Common Files	d	0	0x0	1700000900	1600000000	zero
+C:\pagefile.sys	f	6442450944	0x6	1700001000	1600000000	zero

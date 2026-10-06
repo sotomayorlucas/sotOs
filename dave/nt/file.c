@@ -28,6 +28,7 @@
  * cabeceras de este disco · llevan su marca.
  */
 #include "../fs/store.h"
+#include "../fs/wintree.h"
 #include "io.h"
 #include "../nt_table.h"
 #include <string.h>
@@ -121,6 +122,9 @@
 #define DAVE_STATUS_OBJECT_NAME_COLLISION 0xC0000035u
 #define DAVE_STATUS_END_OF_FILE           0xC0000011u
 #define DAVE_STATUS_NO_MORE_FILES         0x80000006u
+#ifndef DAVE_STATUS_BUFFER_OVERFLOW
+#define DAVE_STATUS_BUFFER_OVERFLOW       0x80000005u
+#endif
 
 static uint16_t id_of(const char *n)
 { const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }
@@ -163,6 +167,105 @@ static uint32_t iosb2(dave_io_ctx_t *c, uint64_t iosb, uint32_t st, uint64_t inf
     return dave_nt_iosb_write(c, iosb, st, info) == 0
          ? DAVE_STATUS_SUCCESS : DAVE_STATUS_ACCESS_VIOLATION;
 }
+
+/* ── EL ALMACEN TIENE RUTAS · y debajo, un Windows ───────────────────────
+ *
+ * Los archivos se identifican por su RUTA COMPLETA (`C:\Windows\System32\x.dll`) y no por el nombre base, y debajo del
+ * almacen hay un arbol de solo lectura (fs/wintree.h): lo que el programa crea tapa a lo que el arbol trae, y lo que el
+ * arbol trae se abre como una SOMBRA que no ocupa lugar mientras nadie la tenga abierta.  Todo lo que sigue —abrir,
+ * preguntar atributos, enumerar, renombrar— pasa por una sola funcion que convierte lo que paso el programa en la ruta
+ * canonica (`fs_oa_canon`), porque dos sitios que normalicen por su cuenta son dos nombres para el mismo archivo. */
+#ifndef DAVE_STATUS_OBJECT_PATH_NOT_FOUND
+#define DAVE_STATUS_OBJECT_PATH_NOT_FOUND  0xC000003Au
+#endif
+#ifndef DAVE_STATUS_OBJECT_PATH_SYNTAX_BAD
+#define DAVE_STATUS_OBJECT_PATH_SYNTAX_BAD 0xC000003Bu
+#endif
+#ifndef DAVE_STATUS_DIRECTORY_NOT_EMPTY
+#define DAVE_STATUS_DIRECTORY_NOT_EMPTY    0xC0000101u
+#endif
+#ifndef DAVE_STATUS_NO_SUCH_FILE
+#define DAVE_STATUS_NO_SUCH_FILE           0xC000000Fu
+#endif
+
+/* El reloj de la caja sella los archivos que se crean y se escriben · es el MISMO que contesta NtQuerySystemTime. */
+static void fs_clock(const dave_io_ctx_t *c)
+{ if (c) dave_fs_set_clock(c->boot_time_100ns + c->uptime_100ns); }
+
+/* ¿Tiene handles abiertos este archivo?  Es lo que decide si una sombra se puede soltar. */
+static int fs_busy(void *ctx, uint64_t id)
+{
+    const dave_io_ctx_t *c = ctx;
+    return c && dave_ht_count_obj(c->ht, DAVE_OBJ_FILE, id) > 0;
+}
+
+/* De los OBJECT_ATTRIBUTES a la ruta canonica.  Devuelve un NTSTATUS (SUCCESS si `canon` quedo lista).
+ *
+ *   · `RootDirectory` (+8) con un handle de directorio: el nombre es RELATIVO a el, y uno con barra inicial es
+ *     OBJECT_PATH_SYNTAX_BAD — la raiz y un nombre absoluto se contradicen.  Un nombre VACIO con raiz es la raiz misma
+ *     (reabrir el directorio).
+ *   · una unidad que no es C: es OBJECT_PATH_NOT_FOUND (NT no encuentra el vinculo `\??\D:`), no un nombre invalido.
+ *   · `*trail` dice si el nombre terminaba en barra: quien abre decide si eso es una afirmacion de directorio. */
+/* El nombre `raw` (con `root`, un handle de directorio, o sin el) a ruta canonica · el nucleo de fs_oa_canon, que tambien
+ * usan renombrar y enlazar: su `FILE_RENAME_INFORMATION` trae el mismo par raiz+nombre. */
+static uint32_t fs_canon_in(dave_io_ctx_t *c, uint64_t root, const char *raw, char *canon, size_t cap, int *trail)
+{
+    size_t n = strlen(raw);
+    if (trail) *trail = (n > 1 && raw[n - 1] == '\\');
+
+    char joined[DAVE_FS_NAME_MAX * 2 + 40];
+    const char *name = raw;
+    if (root) {
+        const dave_handle_entry_t *re = dave_ht_lookup(c->ht, (dave_handle_t)root);
+        if (!re) return DAVE_STATUS_INVALID_HANDLE;
+        const dave_fs_file_t *rf = re->type == DAVE_OBJ_FILE ? dave_fs_by_id(c->fs, re->obj_id) : NULL;
+        if (!rf || !rf->is_dir) return DAVE_STATUS_INVALID_HANDLE;
+        if (raw[0] == '\\') return DAVE_STATUS_OBJECT_PATH_SYNTAX_BAD;
+        size_t rl = strlen(rf->name);
+        if (rl + n + 2 >= sizeof(joined)) return DAVE_STATUS_OBJECT_NAME_INVALID;
+        memcpy(joined, rf->name, rl);
+        if (n) { if (joined[rl - 1] != '\\') joined[rl++] = '\\'; memcpy(joined + rl, raw, n + 1); }
+        else joined[rl] = 0;
+        name = joined;
+    } else if (!n) {
+        return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    int r = dave_fs_canon(name, DAVE_NT_WIN32_PREFIX, canon, cap);
+    if (r == DAVE_FS_E_NOVOLUME) return DAVE_STATUS_OBJECT_PATH_NOT_FOUND;
+    if (r) return DAVE_STATUS_OBJECT_NAME_INVALID;
+    return DAVE_STATUS_SUCCESS;
+}
+
+static uint32_t fs_oa_canon(dave_io_ctx_t *c, uint64_t oa, char *canon, size_t cap, int *trail)
+{
+    char raw[DAVE_FS_NAME_MAX + 40];
+    if (trail) *trail = 0;
+    if (dave_nt_read_oa_name(c, oa, raw, sizeof(raw)) < 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    uint64_t root = 0;
+    if (oa && c->mem.read(c->mem.user, oa + 8, &root, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    return fs_canon_in(c, root, raw, canon, cap, trail);
+}
+
+/* El PADRE de una ruta canonica · `C:\a\b` → `C:\a`, `C:\a` → `C:\`.  La raiz no tiene. */
+static int fs_parent(const char *canon, char *out, size_t cap)
+{
+    size_t n = strlen(canon), k = n;
+    if (n <= 3) return 0;
+    while (k > 3 && canon[k - 1] != '\\') --k;
+    if (k <= 3) { if (cap < 4) return 0; strcpy(out, "C:\\"); return 1; }
+    if (k - 1 >= cap) return 0;
+    memcpy(out, canon, k - 1);
+    out[k - 1] = 0;
+    return 1;
+}
+
+/* La ruta como la informan FileNameInformation y compañia · sin la unidad (`\Windows\System32`), y `\` para la raiz. */
+static const char *fs_volrel(const char *canon)
+{ return (canon[0] && canon[1] == ':' && canon[2] == '\\' && canon[3]) ? canon + 2 : "\\"; }
+
+/* Derechos que modifican un archivo · el arbol de Windows no los concede (ver `tree` en store.h).  Los GENERIC_* se
+ * expanden antes de mirar: GENERIC_WRITE es escribir aunque nadie haya dicho FILE_WRITE_DATA. */
+#define DAVE_FS_MODIFY_BITS (0x00000002u | 0x00000004u | 0x00000010u | 0x00000100u | 0x00010000u | 0x00040000u | 0x00080000u)
 
 /* NtCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
  *              AllocationSize, FileAttributes, ShareAccess, CreateDisposition,
@@ -210,9 +313,8 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
           return DAVE_STATUS_ACCESS_VIOLATION; }
     if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
 
-    char path[DAVE_FS_NAME_MAX], name[DAVE_FS_NAME_MAX];
-    if (dave_nt_read_oa_name(c, args[2], path, sizeof(path)) < 0)
-        return DAVE_STATUS_ACCESS_VIOLATION;
+    char canon[DAVE_FS_NAME_MAX];
+    fs_clock(c);
 
     /* ── UN DISPOSITIVO SE ABRE ANTES QUE UN ARCHIVO ────────────────────
      *
@@ -234,32 +336,16 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
      * `FILE_DIRECTORY_FILE`, el nombre y las opciones se contradicen y NT lo
      * rechaza con OBJECT_NAME_INVALID (file.c:4877-4882) — no con «no existe»,
      * que mandaria al programa a crearlo.  Recortarla y seguir seria dejar que
-     * un nombre signifique dos cosas segun quien lo lea. */
-    size_t plen = strlen(path);
-    while (plen > 1 && path[plen - 1] == '\\') {
-        if (!(opts & DAVE_FILE_DIRECTORY_FILE))
-            return DAVE_STATUS_OBJECT_NAME_INVALID;
-        path[--plen] = 0;
-    }
-
-    dave_fs_basename(path, name, sizeof(name));
-    if (!name[0]) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
-
-    /* ── HAY CARACTERES QUE UN NOMBRE DE ARCHIVO NO PUEDE LLEVAR ─────────
+     * un nombre signifique dos cosas segun quien lo lea.
      *
-     * `" * / : < > ? |` estan prohibidos en una componente de nombre, y la
-     * barra invertida es el separador.  NT contesta OBJECT_NAME_INVALID —
-     * «ese nombre no es un nombre»— y no OBJECT_NAME_NOT_FOUND, que diria
-     * que podria existir.
-     *
-     * No es cosmetico: `?` y `*` son COMODINES.  Aceptarlos como texto
-     * literal hace que daVE guarde un archivo que ningun sistema de archivos
-     * real podria tener, y que despues aparezca en una enumeracion como si
-     * alguien lo hubiera creado a proposito. */
-    for (const char *q = name; *q; ++q)
-        if (*q == '"' || *q == '*' || *q == '/' || *q == ':' ||
-            *q == '<' || *q == '>' || *q == '?' || *q == '|')
-            return DAVE_STATUS_OBJECT_NAME_INVALID;
+     * Y los caracteres que un nombre no puede llevar (`" * / : < > ? |`) los
+     * rechaza la canonizacion: `?` y `*` son COMODINES, y guardarlos como texto
+     * haria aparecer en una enumeracion un archivo que ningun sistema de archivos
+     * real podria tener. */
+    int trail = 0;
+    { uint32_t cst = fs_oa_canon(c, args[2], canon, sizeof(canon), &trail);
+      if (cst != DAVE_STATUS_SUCCESS) return cst;
+      if (trail && !(opts & DAVE_FILE_DIRECTORY_FILE)) return DAVE_STATUS_OBJECT_NAME_INVALID; }
 
     uint32_t attr_in = DAVE_ARG_U32(args[5]);
     /* ── UN DIRECTORIO NO SE SOBREESCRIBE ───────────────────────────────
@@ -284,8 +370,20 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
     if (sobreescribe && (opts & DAVE_FILE_DIRECTORY_FILE))
         return DAVE_STATUS_INVALID_PARAMETER;
 
-    dave_fs_file_t *f = dave_fs_open(c->fs, name);
+    int rerr = 0;
+    dave_fs_file_t *f = dave_fs_resolve(c->fs, canon, fs_busy, c, &rerr);
+    if (rerr) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
     uint64_t info = 0;
+    if (!f) {
+        /* ── «FALTA EL NOMBRE» NO ES «FALTA UN DIRECTORIO DEL CAMINO» ───────
+         *
+         * NT contesta OBJECT_NAME_NOT_FOUND si el ultimo componente no existe y su padre si, y OBJECT_PATH_NOT_FOUND
+         * si lo que falta es un directorio de en medio — o si ese «directorio» es un archivo.  Es lo que decide si el
+         * programa crea el archivo o primero crea la carpeta, y los dos errores no se pueden fundir. */
+        char par[DAVE_FS_NAME_MAX];
+        if (fs_parent(canon, par, sizeof(par)) && dave_fs_dirkind(c->fs, par) != 1)
+            return DAVE_STATUS_OBJECT_PATH_NOT_FOUND;
+    }
 
     if (f) {
         /* ── ¿ENTRA ESTA APERTURA JUNTO A LAS QUE YA HAY? ────────────────
@@ -325,6 +423,17 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
             return DAVE_STATUS_FILE_IS_A_DIRECTORY;
         /* Sobreescribir un READONLY se rechaza ANTES de truncar nada · ver
          * arriba.  `FILE_OPEN`/`FILE_OPEN_IF` no cuentan: abrir no escribe. */
+        /* ── EL ARBOL DE WINDOWS NO SE MODIFICA ─────────────────────────────
+         *
+         * Un archivo de System32 pertenece a TrustedInstaller: ni un administrador sin elevar puede abrirlo para
+         * escribir, borrarlo ni sobreescribirlo.  Un directorio del arbol SI se abre (hay que poder crear adentro);
+         * lo que no se puede es borrarlo ni renombrarlo, y eso se decide en NtSetInformationFile. */
+        if (f->tree && !f->is_dir) {
+            uint32_t want = (uint32_t)dave_ht_expand_generic(DAVE_OBJ_FILE, (dave_access_t)args[1]);
+            if ((want & DAVE_FS_MODIFY_BITS) || (opts & 0x00001000u) ||
+                disp == DAVE_FILE_OVERWRITE || disp == DAVE_FILE_OVERWRITE_IF || disp == DAVE_FILE_SUPERSEDE)
+                return DAVE_STATUS_ACCESS_DENIED;
+        }
         if ((disp == DAVE_FILE_OVERWRITE || disp == DAVE_FILE_OVERWRITE_IF ||
              disp == DAVE_FILE_SUPERSEDE) &&
             (f->attrs & DAVE_FILE_ATTRIBUTE_READONLY))
@@ -340,13 +449,13 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
         /* CREATE exige que NO exista · devolver el que hay seria pisar un
          * archivo del usuario sin que ningun evento lo diga. */
         if (f) return DAVE_STATUS_OBJECT_NAME_COLLISION;
-        f = dave_fs_create(c->fs, name, NULL);
+        f = dave_fs_create(c->fs, canon, NULL);
         if (f) f->is_dir = (opts & DAVE_FILE_DIRECTORY_FILE) ? 1u : 0u;
         info = DAVE_FILE_CREATED;
         break;
     case DAVE_FILE_OPEN_IF:
         if (f) info = DAVE_FILE_OPENED;
-        else { f = dave_fs_create(c->fs, name, NULL);
+        else { f = dave_fs_create(c->fs, canon, NULL);
                if (f) f->is_dir = (opts & DAVE_FILE_DIRECTORY_FILE) ? 1u : 0u;
                info = DAVE_FILE_CREATED; }
         break;
@@ -358,7 +467,7 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
     case DAVE_FILE_SUPERSEDE:
         if (f) { f->size = 0; info = (disp == DAVE_FILE_SUPERSEDE)
                                      ? DAVE_FILE_SUPERSEDED : DAVE_FILE_OVERWRITTEN; }
-        else { f = dave_fs_create(c->fs, name, NULL);
+        else { f = dave_fs_create(c->fs, canon, NULL);
                if (f) f->is_dir = (opts & DAVE_FILE_DIRECTORY_FILE) ? 1u : 0u;
                info = DAVE_FILE_CREATED; }
         break;
@@ -417,47 +526,47 @@ static uint32_t file_query_attrs(dave_io_ctx_t *c, const uint64_t *args,
     if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
     if (!args[1]) return DAVE_STATUS_ACCESS_VIOLATION;
 
-    char path[DAVE_FS_NAME_MAX], name[DAVE_FS_NAME_MAX];
-    if (dave_nt_read_oa_name(c, args[0], path, sizeof(path)) < 0)
-        return DAVE_STATUS_ACCESS_VIOLATION;
+    /* Preguntar NO abre ni ocupa una ranura: se mira el almacen y el arbol sin materializar nada.  Una barra final aqui NO
+     * se rechaza · preguntar por `C:\tmp\` es preguntar por el directorio, y es lo que hace todo el mundo. */
+    char canon[DAVE_FS_NAME_MAX];
+    fs_clock(c);
+    { uint32_t cst = fs_oa_canon(c, args[0], canon, sizeof(canon), NULL);
+      if (cst != DAVE_STATUS_SUCCESS) return cst; }
 
-    /* Una barra final aqui NO se rechaza · preguntar por `C:\tmp\` es
-     * preguntar por el directorio, y es lo que hace todo el mundo. */
-    size_t plen = strlen(path);
-    while (plen > 1 && path[plen - 1] == '\\') path[--plen] = 0;
-
-    dave_fs_basename(path, name, sizeof(name));
-    if (!name[0]) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
-
-    dave_fs_file_t *f = dave_fs_open(c->fs, name);
-    if (!f) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+    dave_fs_stat_t st;
+    if (!dave_fs_stat(c->fs, canon, &st)) {
+        char par[DAVE_FS_NAME_MAX];
+        if (fs_parent(canon, par, sizeof(par)) && dave_fs_dirkind(c->fs, par) != 1)
+            return DAVE_STATUS_OBJECT_PATH_NOT_FOUND;
+        return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+    }
     /* UN ARCHIVO MARCADO PARA BORRAR TODAVIA ESTA, PERO NO SE PUEDE USAR ·
      * `STATUS_DELETE_PENDING` es un estado propio y no «no existe»: el
      * programa que lo reciba sabe que el nombre sigue ocupado y que se va a
      * liberar solo.  Decirle NOT_FOUND lo mandaria a crearlo y a chocar. */
-    if (f->delete_pending) return DAVE_STATUS_DELETE_PENDING;
+    if (st.delete_pending) return DAVE_STATUS_DELETE_PENDING;
 
-    uint32_t at = f->attrs;
-    if (f->is_dir) at |= 0x10u;                 /* FILE_ATTRIBUTE_DIRECTORY */
-    if (!at) at = 0x80u;                        /* FILE_ATTRIBUTE_NORMAL    */
-
+    uint32_t at = st.attrs;
     if (!full) {
-        /* FILE_BASIC_INFORMATION · cuatro LARGE_INTEGER y un ULONG · 40 B
-         * con el relleno de alineacion. */
+        /* FILE_BASIC_INFORMATION · cuatro LARGE_INTEGER y un ULONG · 40 B con el relleno de alineacion. */
         uint8_t b[40];
         memset(b, 0, sizeof(b));
+        memcpy(b + 0, &st.ctime, 8); memcpy(b + 8, &st.atime, 8);
+        memcpy(b + 16, &st.wtime, 8); memcpy(b + 24, &st.chtime, 8);
         memcpy(b + 32, &at, 4);
         return c->mem.write(c->mem.user, args[1], b, sizeof(b)) == 0
              ? DAVE_STATUS_SUCCESS : DAVE_STATUS_ACCESS_VIOLATION;
     }
-    /* FILE_NETWORK_OPEN_INFORMATION · los mismos cuatro tiempos, mas
-     * AllocationSize y EndOfFile, mas los atributos · 56 B.  El tamaño
-     * RESERVADO y el REAL son dos hechos distintos y daVE no reserva de mas,
-     * asi que aqui son el mismo numero — dicho, no inventado. */
+    /* FILE_NETWORK_OPEN_INFORMATION · los mismos cuatro tiempos, mas AllocationSize y EndOfFile, mas los atributos · 56 B.
+     * El tamaño RESERVADO y el REAL son dos hechos distintos: el de un archivo del arbol sale redondeado al cluster
+     * (4 KiB), como en NTFS; el de uno que el programa creo es el real, y esta dicho. */
     uint8_t b[56];
     memset(b, 0, sizeof(b));
-    uint64_t sz = f->size;
-    memcpy(b + 32, &sz, 8);
+    uint64_t sz = st.size;
+    uint64_t al = dave_fs_alloc_size(sz, st.is_dir, st.from_tree);
+    memcpy(b + 0, &st.ctime, 8); memcpy(b + 8, &st.atime, 8);
+    memcpy(b + 16, &st.wtime, 8); memcpy(b + 24, &st.chtime, 8);
+    memcpy(b + 32, &al, 8);
     memcpy(b + 40, &sz, 8);
     memcpy(b + 48, &at, 4);
     return c->mem.write(c->mem.user, args[1], b, sizeof(b)) == 0
@@ -623,9 +732,22 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
 
     uint32_t len = DAVE_ARG_U32(args[6]);
     if (len && !args[5]) return DAVE_STATUS_INVALID_USER_BUFFER;
-    if (len > DAVE_FS_MAX_BYTES) len = DAVE_FS_MAX_BYTES;
+    /* Un archivo del arbol puede medir megabytes y una lectura de 64 KiB no es una lectura corta: se llena el buffer del
+     * programa por tramos de la ranura de paso, hasta `len` o hasta el final.  El tope (4 MiB) acota lo que una sola
+     * llamada hace trabajar al almacen.  La escritura al programa va tramo a tramo: un fallo de memoria a mitad corta. */
+    if (len > 4u * 1024u * 1024u) len = 4u * 1024u * 1024u;
     static uint8_t tmp[DAVE_FS_MAX_BYTES];
-    uint32_t got = dave_fs_read(f, off, tmp, len);
+    uint32_t got = 0;
+    while (got < len) {
+        uint32_t want = len - got;
+        if (want > DAVE_FS_MAX_BYTES) want = DAVE_FS_MAX_BYTES;
+        uint32_t m = dave_fs_read(f, off + got, tmp, want);
+        if (m == 0) break;
+        if (c->mem.write(c->mem.user, args[5] + got, tmp, m) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        got += m;
+        if (m < want) break;
+    }
     if (got == 0 && len > 0) {
         /* EL FIN DE ARCHIVO NO MUEVE EL PUNTERO · dejarlo avanzar haria que
          * una lectura fallida corra el puntero de la siguiente.
@@ -645,8 +767,6 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
         dave_nt_io_complete(c, args);
         return DAVE_STATUS_END_OF_FILE;
     }
-    if (got && c->mem.write(c->mem.user, args[5], tmp, got) != 0)
-        return DAVE_STATUS_ACCESS_VIOLATION;
     /* El puntero avanza SOLO cuando la lectura fue por el puntero · una
      * lectura con desplazamiento explicito no lo toca, que es lo que hace NT
      * en los handles sincronos. */
@@ -779,6 +899,19 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         uint32_t at = 0;
         if (c->mem.read(c->mem.user, args[2] + 32, &at, 4) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
+        if (f->tree) return DAVE_STATUS_ACCESS_DENIED;         /* el arbol de Windows es de solo lectura */
+        fs_clock(c);
+        /* LAS FECHAS · un cero es «no la toques» y un -1 es «no la actualices mas»: ninguno es una fecha.  Cualquier otro
+         * valor SI lo es, y es lo primero que cambia una muestra que quiere que sus archivos parezcan viejos (timestomping). */
+        { uint64_t tv[4];
+          if (c->mem.read(c->mem.user, args[2], tv, sizeof(tv)) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+          int any = 0;
+          if (tv[0] && tv[0] != ~0ull) { f->t_create = tv[0]; any = 1; }
+          if (tv[1] && tv[1] != ~0ull) { f->t_access = tv[1]; any = 1; }
+          if (tv[2] && tv[2] != ~0ull) { f->t_write  = tv[2]; any = 1; }
+          if (tv[3] && tv[3] != ~0ull) { f->t_change = tv[3]; any = 1; }
+          if (any || at) { if (!(tv[3] && tv[3] != ~0ull)) f->t_change = c->boot_time_100ns + c->uptime_100ns; }
+          if (any) file_prov(c, DAVE_PRED_WRITE, "NtSetInformationFile", f->obj_id, e->cap, DAVE_STATUS_SUCCESS, 0x54494D45u /* 'TIME' */); }
         if (at) {
             /* El bit de DIRECTORIO no se acepta de afuera · lo decide
              * `NtCreateFile` y vive en `is_dir`.  Dejar que una llamada lo
@@ -819,6 +952,7 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         if (c->mem.read(c->mem.user, args[2], &eof, 8) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
         if (eof & 0x8000000000000000ull) return DAVE_STATUS_INVALID_PARAMETER;
+        if (f->tree) return DAVE_STATUS_ACCESS_DENIED;         /* el arbol de Windows es de solo lectura */
         if (eof > dave_fs_cap(f)) return DAVE_STATUS_DISK_FULL;
         if (eof > f->size) memset(dave_fs_data(f) + f->size, 0,
                                   (size_t)(eof - f->size));
@@ -846,8 +980,9 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         if (c->mem.read(c->mem.user, args[2] + 16, &nlen, 4) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
         size_t chars = nlen / 2;
-        if (chars == 0 || chars >= DAVE_FS_NAME_MAX) return DAVE_STATUS_INVALID_PARAMETER;
-        char path[DAVE_FS_NAME_MAX];
+        char path[DAVE_FS_NAME_MAX + 40];
+        if (chars == 0) return DAVE_STATUS_INVALID_PARAMETER;
+        if (chars >= sizeof(path)) return DAVE_STATUS_OBJECT_NAME_INVALID;
         for (size_t i = 0; i < chars; ++i) {
             uint16_t wc = 0;
             if (c->mem.read(c->mem.user, args[2] + 20 + i * 2, &wc, 2) != 0)
@@ -855,8 +990,18 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
             path[i] = (wc < 0x80) ? (char)wc : '?';
         }
         path[chars] = 0;
+        /* El destino es una RUTA · absoluta, o relativa al directorio `RootDirectory` (+8) de la estructura. */
         char name[DAVE_FS_NAME_MAX];
-        dave_fs_basename(path, name, sizeof(name));
+        { uint64_t rootdir = 0;
+          if (c->mem.read(c->mem.user, args[2] + 8, &rootdir, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+          uint32_t cst = fs_canon_in(c, rootdir, path, name, sizeof(name), NULL);
+          if (cst != DAVE_STATUS_SUCCESS) return cst; }
+        fs_clock(c);
+        /* El arbol de Windows no se renombra ni se enlaza: son archivos de sistema. */
+        if (f->tree) return DAVE_STATUS_ACCESS_DENIED;
+        { char par[DAVE_FS_NAME_MAX];
+          if (fs_parent(name, par, sizeof(par)) && dave_fs_dirkind(c->fs, par) != 1)
+              return DAVE_STATUS_OBJECT_PATH_NOT_FOUND; }
         uint64_t oid = f->obj_id;
 
         /* ── EL DESTINO QUE YA EXISTE · TRES RESPUESTAS, NO UNA ───────────
@@ -898,7 +1043,10 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
          * directorio (file.c:2784) y exigiendo el codigo del origen. */
         if (enlazar && f->is_dir) return DAVE_STATUS_FILE_IS_A_DIRECTORY;
 
-        dave_fs_file_t *dst = dave_fs_open(c->fs, name);
+        int derr = 0;
+        dave_fs_file_t *dst = dave_fs_resolve(c->fs, name, fs_busy, c, &derr);
+        if (derr) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+        if (dst && dst->tree && dst != f) return (replace & 1u) ? DAVE_STATUS_ACCESS_DENIED : DAVE_STATUS_OBJECT_NAME_COLLISION;
 
         /* ── ENLAZAR O RENOMBRAR UN ARCHIVO A SU PROPIO NOMBRE ───────────
          *
@@ -998,6 +1146,11 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
             return DAVE_STATUS_ACCESS_DENIED;
         if (f->attrs & DAVE_FILE_ATTRIBUTE_READONLY)
             return DAVE_STATUS_CANNOT_DELETE;
+        /* Ni un archivo ni un directorio del arbol de Windows se borran · son de TrustedInstaller. */
+        if (f->tree) return DAVE_STATUS_ACCESS_DENIED;
+        /* Un directorio con algo adentro NO se borra: STATUS_DIRECTORY_NOT_EMPTY, no un exito que dejaria a sus hijos
+         * sin padre. */
+        if (f->is_dir && dave_fs_has_children(c->fs, f->name)) return DAVE_STATUS_DIRECTORY_NOT_EMPTY;
 
         /* NO SE BORRA: SE MARCA · el archivo desaparece cuando se cierra el
          * ultimo handle.  Borrar aqui cambia lo que ve el programa: el
@@ -1021,58 +1174,216 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
  *                      FileInformationClass, ReturnSingleEntry, FileName,
  *                      RestartScan)
  *
- * FILE_DIRECTORY_INFORMATION · ddk/ntifs.h:2941 · cabecera de 64 bytes y el
- * nombre en UTF-16 detras.  `NextEntryOffset` 0 marca la ultima entrada. */
-#define DAVE_FDI_HDR 64
+ * UN LISTADO DE DIRECTORIO ES UN CONTRATO MUY ESTRECHO, y casi todo lo que sigue sale de lo que midio Windows (la suite
+ * directory.c de Wine corre contra una maquina Windows de verdad, y daVE la corre a su vez):
+ *
+ *   · seis clases, cada una con su cabecera: FileDirectory(1) 64 bytes, FileFullDirectory(2) 68, FileBothDirectory(3) 94,
+ *     FileNames(12) 12, FileIdBothDirectory(37) 104 y FileIdFullDirectory(38) 80; el nombre va justo despues.
+ *   · cada entrada empieza alineada a 8; `NextEntryOffset` es el tamaño alineado y la ULTIMA lo lleva en 0.  Se escriben
+ *     tantas como quepan: una entrada que no cabe ENTERA no se escribe (salvo la primera, ver abajo).
+ *   · `IoStatusBlock.Information` es donde termina el ultimo nombre, SIN el relleno de alineacion.
+ *   · un buffer menor que cabecera+un caracter (redondeado a 8) es INFO_LENGTH_MISMATCH y no se toca nada; uno que da para la
+ *     cabecera pero no para la primera entrada escribe esa primera TRUNCADA (con el largo de nombre completo) y contesta
+ *     STATUS_BUFFER_OVERFLOW con Information = Length.  La entrada NO se consume: reintentar con mas sitio la devuelve.
+ *   · la PRIMERA llamada sobre un handle fija el patron (los siguientes se ignoran) y, si nada casa, es STATUS_NO_SUCH_FILE sin
+ *     tocar el IOSB; despues, sin mas entradas, es STATUS_NO_MORE_FILES y SI se escribe el IOSB.
+ *   · un handle que no es de directorio es INVALID_PARAMETER; uno que no existe, INVALID_HANDLE; los dos sin tocar el IOSB.
+ *
+ * El orden es el de NTFS: `.` y `..` primero (salvo en la raiz) y despues los nombres por valor en mayusculas, mezclando el
+ * arbol de Windows con lo que el almacen tenga en ese directorio.
+ *
+ * LO QUE NO HAY, DICHO: nombres cortos 8.3 (`ShortNameLength` es 0 y el patron no se compara contra uno) y un FileIndex
+ * (siempre 0, que es lo que NTFS pone).  El estado del listado (patron y posicion) vive por handle y NO se hereda al duplicarlo:
+ * NtDuplicateObject todavia no existe en daVE. */
+#define DIRSTATE_N 16
+static struct dirstate {
+    const void   *ht;
+    dave_handle_t h;
+    uint32_t      gen;
+    int           used;
+    uint32_t      cursor;            /* cuantas entradas que casan ya se entregaron */
+    int           has_pat;
+    char          pat[DAVE_FS_NAME_MAX];
+} g_ds[DIRSTATE_N];
+static unsigned g_ds_rr;
+
+static struct dirstate *dirstate_for(const dave_io_ctx_t *c, dave_handle_t h, uint32_t gen, int create)
+{
+    for (int i = 0; i < DIRSTATE_N; ++i)
+        if (g_ds[i].used && g_ds[i].ht == c->ht && g_ds[i].h == h && g_ds[i].gen == gen) return &g_ds[i];
+    if (!create) return NULL;
+    int at = -1;
+    for (int i = 0; i < DIRSTATE_N; ++i) if (!g_ds[i].used) { at = i; break; }
+    if (at < 0) at = (int)(g_ds_rr++ % DIRSTATE_N);        /* lleno: se pisa uno · un listado viejo que nadie sigue */
+    memset(&g_ds[at], 0, sizeof(g_ds[at]));
+    g_ds[at].used = 1; g_ds[at].ht = c->ht; g_ds[at].h = h; g_ds[at].gen = gen;
+    return &g_ds[at];
+}
+
+/* NtDuplicateObject pasa aqui para que la COPIA de un handle de directorio siga el listado donde iba el original · el estado del listado es
+ * del objeto-archivo y no del nombre del handle, y NT lo comparte entre las copias.  Es lo que hace directory.c: abre, enumera una vez,
+ * duplica, CIERRA el original y sigue con la copia. */
+void dave_file_dup_state(dave_io_ctx_t *c, dave_handle_t src, uint32_t src_gen, dave_handle_t dst)
+{
+    struct dirstate *s = dirstate_for(c, src, src_gen, 0);
+    if (!s) return;
+    const dave_handle_entry_t *d = dave_ht_lookup(c->ht, dst);
+    if (!d) return;
+    struct dirstate local = *s;                  /* se copia ANTES de pedir sitio: pedirlo podria pisar el original */
+    struct dirstate *n = dirstate_for(c, dst, d->generation, 1);
+    if (!n) return;
+    *n = local;
+    n->h = dst; n->gen = d->generation; n->ht = c->ht; n->used = 1;
+}
+
+/* Donde empieza el nombre en cada clase · -1 si no es una clase de directorio. */
+static int dir_name_off(uint32_t cls)
+{
+    switch (cls) {
+    case 1:  return 64;     /* FileDirectoryInformation */
+    case 2:  return 68;     /* FileFullDirectoryInformation */
+    case 3:  return 94;     /* FileBothDirectoryInformation */
+    case 12: return 12;     /* FileNamesInformation */
+    case 37: return 104;    /* FileIdBothDirectoryInformation */
+    case 38: return 80;     /* FileIdFullDirectoryInformation */
+    default: return -1;
+    }
+}
+
+static void put_u32(uint8_t *b, size_t o, uint32_t v) { memcpy(b + o, &v, 4); }
+static void put_u64(uint8_t *b, size_t o, uint64_t v) { memcpy(b + o, &v, 8); }
+
+/* Arma UNA entrada de la clase `cls` en `b` (a cero antes) y devuelve su tamaño SIN alinear.  `room` acota cuantos bytes
+ * del nombre se escriben (para la entrada truncada); el largo que se informa es siempre el del nombre completo. */
+static size_t build_dirent(uint8_t *b, size_t room, uint32_t cls, const dave_fs_dirent_t *d)
+{
+    int off = dir_name_off(cls);
+    size_t nch = strlen(d->name);
+    size_t full = (size_t)off + nch * 2;
+    memset(b, 0, full < room ? full : room);
+    if (cls == 12) {
+        put_u32(b, 8, (uint32_t)(nch * 2));
+    } else {
+        uint64_t alloc = dave_fs_alloc_size(d->size, d->is_dir, d->from_tree);
+        put_u64(b, 8, d->ctime); put_u64(b, 16, d->atime); put_u64(b, 24, d->wtime); put_u64(b, 32, d->chtime);
+        put_u64(b, 40, d->size); put_u64(b, 48, alloc);
+        put_u32(b, 56, d->attrs);
+        put_u32(b, 60, (uint32_t)(nch * 2));
+        if (cls == 37) put_u64(b, 96, d->file_id);
+        if (cls == 38) put_u64(b, 72, d->file_id);
+    }
+    for (size_t k = 0; k < nch && (size_t)off + k * 2 + 2 <= room; ++k) {
+        b[off + k * 2] = (uint8_t)d->name[k];
+        b[off + k * 2 + 1] = 0;
+    }
+    return full;
+}
+
 static uint32_t nt_query_dir(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
     c->n_io_other++;
-    if (args[1] || args[2]) return DAVE_STATUS_NOT_IMPLEMENTED;
-    if (DAVE_ARG_U32(args[7]) != DAVE_FileDirectoryInformation) {
-        dave_nt_unmodeled(c, "NtQueryDirectoryFile", DAVE_ARG_U32(args[7]));
+    fs_clock(c);
+
+    uint32_t cls = DAVE_ARG_U32(args[7]);
+    int name_off = dir_name_off(cls);
+    uint32_t length = DAVE_ARG_U32(args[6]);
+    if (name_off < 0) {
+        /* Tres clases que Windows RECONOCE como validas para un directorio y despues rechaza: con un buffer menor que su estructura es
+         * INFO_LENGTH_MISMATCH, y con uno que le da cabida, INVALID_INFO_CLASS.  Tamaños: FILE_OBJECTID_INFORMATION 72, FILE_QUOTA_INFORMATION
+         * 56 (con el SID de un elemento y la alineacion de los LARGE_INTEGER) y FILE_REPARSE_POINT_INFORMATION 16 (directory.c:451-459). */
+        uint32_t need = cls == 29 ? 72u : cls == 32 ? 56u : cls == 33 ? 16u : 0u;
+        if (need && length < need) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        dave_nt_unmodeled(c, "NtQueryDirectoryFile", cls);
         return DAVE_STATUS_INVALID_INFO_CLASS;
     }
 
-    /* El cursor vive en la ENTRADA DE HANDLE, no en el almacen · dos handles
-     * al mismo directorio enumeran por separado, que es lo que hace NT.  Un
-     * cursor global haria que dos enumeraciones simultaneas se coman entradas
-     * la una a la otra, y el sintoma seria "a veces faltan archivos". */
     dave_handle_t h = (dave_handle_t)args[0];
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, h);
     if (!e) return DAVE_STATUS_INVALID_HANDLE;
-    if (DAVE_ARG_BOOL(args[10])) dave_ht_set_cursor(c->ht, h, 0);  /* RestartScan */
-    int from = (int)dave_ht_get_cursor(c->ht, h);
+    if (e->type != DAVE_OBJ_FILE) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+    dave_fs_file_t *f = dave_fs_by_id(c->fs, e->obj_id);
+    if (!f) return DAVE_STATUS_INVALID_HANDLE;
+    if (!f->is_dir) return DAVE_STATUS_INVALID_PARAMETER;
+    if (length < (((uint32_t)name_off + 2u + 7u) & ~7u)) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    { uint32_t ast = dave_ht_check_access(c->ht, h, 0x00000001u /* FILE_LIST_DIRECTORY */);
+      if (ast != DAVE_STATUS_SUCCESS) return ast; }
+    { uint32_t nst = dave_nt_io_notify_check(c, args);
+      if (nst != DAVE_STATUS_SUCCESS) return nst; }
 
-    int i = dave_fs_next(c->fs, from);
-    if (i < 0) {
+    /* El patron se fija en la PRIMERA llamada · y es el de NTFS: sin distinguir mayusculas, que se consigue poniendolo en
+     * mayusculas (ver dave_name_in_expression).  Un nombre sin comodines es una busqueda exacta, y `*` casa todo. */
+    struct dirstate *ds = dirstate_for(c, h, e->generation, 0);
+    int first_ever = (ds == NULL);
+    if (!ds) {
+        ds = dirstate_for(c, h, e->generation, 1);
+        if (args[9]) {
+            uint16_t plen = 0; uint64_t pbuf = 0;
+            if (c->mem.read(c->mem.user, args[9], &plen, 2) != 0 || c->mem.read(c->mem.user, args[9] + 8, &pbuf, 8) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+            size_t n = plen / 2;
+            if (n >= sizeof(ds->pat)) n = sizeof(ds->pat) - 1;
+            if (pbuf && n) {
+                for (size_t i = 0; i < n; ++i) {
+                    uint16_t wc = 0;
+                    if (c->mem.read(c->mem.user, pbuf + i * 2, &wc, 2) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+                    char ch = (wc < 0x80) ? (char)wc : '?';
+                    ds->pat[i] = (ch >= 'a' && ch <= 'z') ? (char)(ch - 32) : ch;
+                }
+                ds->pat[n] = 0;
+                ds->has_pat = 1;
+            }
+        }
+    }
+    if (DAVE_ARG_BOOL(args[10])) ds->cursor = 0;          /* RestartScan · el patron NO cambia */
+    const char *pat = ds->has_pat ? ds->pat : NULL;
+
+    static uint8_t scr[65536];
+    uint32_t limit = length > sizeof(scr) ? (uint32_t)sizeof(scr) : length;
+    size_t pos = 0, last_start = 0, last_size = 0;
+    int count = 0;
+    int single = DAVE_ARG_BOOL(args[8]);
+    dave_fs_dirent_t d;
+    for (;;) {
+        if (dave_fs_dir_nth(c->fs, f->name, pat, (int)ds->cursor + count, &d) != 0) break;
+        size_t nch = strlen(d.name);
+        size_t full = (size_t)name_off + nch * 2;
+        if (pos + full > limit) {
+            if (count == 0) {
+                /* La primera ni cabe truncada con el nombre entero: se escribe lo que entre y se avisa. */
+                memset(scr, 0, limit);
+                (void)build_dirent(scr, limit, cls, &d);
+                if (c->mem.write(c->mem.user, args[5], scr, limit) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+                (void)iosb2(c, args[4], DAVE_STATUS_BUFFER_OVERFLOW, limit);
+                dave_nt_io_complete(c, args);
+                return DAVE_STATUS_BUFFER_OVERFLOW;
+            }
+            break;
+        }
+        memset(scr + pos, 0, (full + 7) & ~(size_t)7);
+        (void)build_dirent(scr + pos, full, cls, &d);
+        if (count > 0) put_u32(scr + last_start, 0, (uint32_t)(pos - last_start));   /* la anterior apunta a esta */
+        last_start = pos; last_size = full;
+        ++count;
+        pos += (full + 7) & ~(size_t)7;
+        if (single) break;
+        if (pos >= limit) break;
+    }
+
+    if (count == 0) {
+        if (first_ever) return DAVE_STATUS_NO_SUCH_FILE;                       /* sin tocar el IOSB */
         (void)iosb2(c, args[4], DAVE_STATUS_NO_MORE_FILES, 0);
+        dave_nt_io_complete(c, args);
         return DAVE_STATUS_NO_MORE_FILES;
     }
-    const dave_fs_file_t *f = &c->fs->f[i];
-    size_t nlen = strlen(f->name);
-    uint64_t need = DAVE_FDI_HDR + nlen * 2;
-    if (DAVE_ARG_U32(args[6]) < need) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
-
-    uint8_t hdr[DAVE_FDI_HDR];
-    memset(hdr, 0, sizeof(hdr));
-    { uint32_t z = 0;  memcpy(hdr + 0, &z, 4); }          /* NextEntryOffset */
-    { uint32_t ix = (uint32_t)i; memcpy(hdr + 4, &ix, 4); }
-    { uint64_t sz = f->size; memcpy(hdr + 40, &sz, 8); }  /* EndOfFile */
-    { uint64_t al = f->size; memcpy(hdr + 48, &al, 8); }  /* AllocationSize */
-    { uint32_t at = 0x80;    memcpy(hdr + 56, &at, 4); }  /* FILE_ATTRIBUTE_NORMAL */
-    { uint32_t nl = (uint32_t)(nlen * 2); memcpy(hdr + 60, &nl, 4); }
-    if (c->mem.write(c->mem.user, args[5], hdr, sizeof(hdr)) != 0)
-        return DAVE_STATUS_ACCESS_VIOLATION;
-    for (size_t k = 0; k < nlen; ++k) {
-        uint16_t wc = (uint16_t)(unsigned char)f->name[k];
-        if (c->mem.write(c->mem.user, args[5] + DAVE_FDI_HDR + k * 2, &wc, 2) != 0)
-            return DAVE_STATUS_ACCESS_VIOLATION;
-    }
-    dave_ht_set_cursor(c->ht, h, (uint32_t)(i + 1));
-    (void)iosb2(c, args[4], DAVE_STATUS_SUCCESS, need);
+    size_t info = last_start + last_size;
+    if (c->mem.write(c->mem.user, args[5], scr, info) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    ds->cursor += (uint32_t)count;
+    { uint32_t st = iosb2(c, args[4], DAVE_STATUS_SUCCESS, info);
+      if (st != DAVE_STATUS_SUCCESS) return st; }
+    dave_nt_io_complete(c, args);
     return DAVE_STATUS_SUCCESS;
 }
 
@@ -1159,10 +1470,24 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
          * demas · un solo registro del hecho, comprobado por `NtCreateFile` e
          * informado aqui. */
         need = 40;
-        { uint32_t at = f ? f->attrs : 0;
+        { uint32_t at = f ? (f->tree ? dave_wt_attrs(f->tree - 1) : f->attrs) : 0;
           if (f && f->is_dir) at |= 0x10u;       /* FILE_ATTRIBUTE_DIRECTORY */
           if (!at) at = 0x80u;                   /* FILE_ATTRIBUTE_NORMAL    */
-          memcpy(b + 32, &at, 4); }
+          memcpy(b + 32, &at, 4);
+          if (f) { memcpy(b + 0, &f->t_create, 8); memcpy(b + 8, &f->t_access, 8);
+                   memcpy(b + 16, &f->t_write, 8); memcpy(b + 24, &f->t_change, 8); } }
+        break;
+    case 34: /* FileNetworkOpenInformation · lo que GetFileAttributesEx pregunta: cuatro fechas, reservado, real y atributos */
+        need = 56;
+        if (f) {
+            uint32_t at = f->tree ? dave_wt_attrs(f->tree - 1) : f->attrs;
+            if (f->is_dir) at |= 0x10u;
+            if (!at) at = 0x80u;
+            uint64_t sz = dave_fs_fsize(f), al = dave_fs_alloc_size(sz, f->is_dir, f->tree != 0);
+            memcpy(b + 0, &f->t_create, 8); memcpy(b + 8, &f->t_access, 8);
+            memcpy(b + 16, &f->t_write, 8); memcpy(b + 24, &f->t_change, 8);
+            memcpy(b + 32, &al, 8); memcpy(b + 40, &sz, 8); memcpy(b + 48, &at, 4);
+        }
         break;
     case DAVE_FileAccessInformation:
         /* FILE_ACCESS_INFORMATION · un solo ACCESS_MASK: el que CONCEDIO la
@@ -1264,7 +1589,7 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
          * En los tres, `FileNameLength` lleva el largo COMPLETO: es como el
          * llamador sabe cuanto pedir en la segunda vuelta. */
         const uint32_t HDR = 104u;
-        const char *nm = f ? f->name : "";
+        const char *nm = f ? fs_volrel(f->name) : "";     /* la ruta SIN la unidad, como la informa NT */
         size_t n = 0; while (nm[n]) n++;
         need = (uint32_t)(HDR + n * 2);
 
@@ -1279,14 +1604,16 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
         /* Basic · daVE no lleva marcas de tiempo y quedan en cero, que es la
          * divergencia ya anotada.  Lo que SI sabe es el atributo: el bit de
          * directorio, que acaba de dejar de ser una suposicion. */
-        { uint32_t attr = f ? f->attrs : 0;
+        { uint32_t attr = f ? (f->tree ? dave_wt_attrs(f->tree - 1) : f->attrs) : 0;
           if (f && f->is_dir) attr |= 0x10u;     /* DIRECTORY */
           if (!attr) attr = 0x80u;               /* NORMAL    */
-          memcpy(a + 36, &attr, 4); }
+          memcpy(a + 32, &attr, 4);              /* FILE_BASIC_INFORMATION.FileAttributes · va en +32 (estaba en +36, en el relleno) */
+          if (f) { memcpy(a + 0, &f->t_create, 8); memcpy(a + 8, &f->t_access, 8);
+                   memcpy(a + 16, &f->t_write, 8); memcpy(a + 24, &f->t_change, 8); } }
         /* Standard · los mismos valores que la clase suelta, para que las dos
          * no puedan separarse. */
-        if (f) { uint64_t sz = f->size;
-                 memcpy(a + 40, &sz, 8); memcpy(a + 48, &sz, 8); }
+        if (f) { uint64_t sz = dave_fs_fsize(f), al = dave_fs_alloc_size(sz, f->is_dir, f->tree != 0);
+                 memcpy(a + 40, &al, 8); memcpy(a + 48, &sz, 8); }
         { uint32_t one = 1; memcpy(a + 56, &one, 4); }
         if (f && f->deleted) a[60] = 1;
         if (f && f->is_dir)  a[61] = 1;
@@ -1294,7 +1621,7 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
          * unico que daVE tiene que identifique al archivo y no al handle, que
          * es justo para lo que se usa este campo (ver si dos handles miran el
          * mismo archivo). */
-        { uint64_t id = f ? f->obj_id : 0; memcpy(a + 64, &id, 8); }
+        { uint64_t id = f ? dave_fs_fileid(f) : 0; memcpy(a + 64, &id, 8); }
         /* Ea = 0 · no hay atributos extendidos, y el cero es la verdad. */
         /* Access · lo CONCEDIDO, no lo pedido. */
         { uint32_t ac = e->access; memcpy(a + 76, &ac, 4); }
@@ -1331,7 +1658,7 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
     case DAVE_FileNameInformation: {
         /* FILE_NAME_INFORMATION · FileNameLength(4) + FileName[] en UTF-16.
          * NO es una UNICODE_STRING: el largo va suelto y el texto detras. */
-        const char *nm = f ? f->name : "";
+        const char *nm = f ? fs_volrel(f->name) : "";     /* la ruta SIN la unidad (`\\Windows\\x`), como la informa NT */
         size_t n = 0; while (nm[n]) n++;
         need = (uint32_t)(4 + n * 2);
         if (blen < 4) {
