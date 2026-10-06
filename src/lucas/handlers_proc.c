@@ -1471,7 +1471,52 @@ int64_t lucas_sys_ptrace(lucas_state_t *st,
  * gate disabled) we keep the legacy stub semantics so the smoke + demo
  * stay green.  See src/procd/handlers_lifecycle.c for the procd-side
  * Linux-semantics rules (EPERM on duplicate setsid, target_pid==0 = self,
- * etc.). */
+ * etc.).
+ *
+ * DOS NUMEROS PARA UN MISMO PROCESO · procd lleva SU contador de pids, y getpid()/fork()/wait4()/kill() le
+ * hablan al guest en el espacio de PANTALLA (`display_pid`, el que no delata una caja que arranca en el pid 1).
+ * Lo que procd devuelve como pgid o sid es un pid de procd, y se lo entregaba al guest tal cual: un lider de
+ * sesion veia `getsid(0) == 7` con `getpid() == 4217`, que en Linux es imposible (el lider de su sesion ES su
+ * pid) y, ademas, no era un pid que el guest pudiera usar con kill() o wait4().  Lo mismo al revés: el guest
+ * pasa pids de pantalla a setpgid/getpgid/getsid y procd solo conoce los suyos.  Dos traductores, uno por
+ * sentido, y la misma regla que ya aplican /proc y `ps` (truth_pid_for_procd_pid). */
+extern int truth_pid_for_procd_pid(uint32_t procd_pid);
+extern uint32_t sotbox_display_to_synthetic_pid(uint32_t display_pid);
+
+/* El pid de procd de ESTE proceso, o 0 si no hay forma de saberlo. */
+static uint32_t pgrp_self(lucas_state_t *st)
+{
+    lucas_proc_view_t v;
+    if (st && st->procd_slot && lucas_proct_load(st->procd_slot, &v) == 0 && v.valid) return v.synthetic_pid;
+    return 0;
+}
+
+/* pid de procd → pid de pantalla.  «Yo» se contesta con mi propio getpid(), sin pasar por la busqueda en la tabla: un proceso que no figura
+ * en la tabla de cajas (o que figura con otro numero) no puede dejar de reconocerse a si mismo. */
+static uint32_t pgrp_to_guest(lucas_state_t *st, uint32_t procd_pid)
+{
+    if (!procd_pid) return 0;
+    if (st && st->display_pid && procd_pid == pgrp_self(st)) return st->display_pid;
+    return (uint32_t)truth_pid_for_procd_pid(procd_pid);
+}
+
+/* pid de pantalla (o 0 = «yo») → pid de procd.  El propio se resuelve directo; uno que no es de pantalla pasa sin cambios, como antes. */
+static uint32_t pgrp_from_guest(lucas_state_t *st, uint32_t pid)
+{
+    if (pid == 0) return 0;
+    if (st && st->display_pid && pid == st->display_pid) {
+        uint32_t me = pgrp_self(st);
+        if (me) return me;
+    }
+    uint32_t synth = sotbox_display_to_synthetic_pid(pid);
+    if (!synth) return pid;
+    lucas_state_t *t = sotbox_get_slot((int)synth - 1);
+    lucas_proc_view_t v;
+    if (t && t->procd_slot && lucas_proct_load(t->procd_slot, &v) == 0 && v.valid && v.synthetic_pid)
+        return v.synthetic_pid;
+    return pid;
+}
+
 int64_t lucas_sys_getpgrp(lucas_state_t *st,
                            uint64_t _a0, uint64_t _a1, uint64_t _a2,
                            uint64_t _a3, uint64_t _a4, uint64_t _a5) {
@@ -1487,7 +1532,7 @@ int64_t lucas_sys_getpgrp(lucas_state_t *st,
                    pd_rc);
             return (int64_t)pd_rc;
         }
-        return (int64_t)pgid;
+        return (int64_t)pgrp_to_guest(st, pgid);
     }
     /* OBSD- · process-group id mirrors the randomized display_pid so
      * anti-fingerprinting is consistent across all pid-returning calls. */
@@ -1499,8 +1544,8 @@ int64_t lucas_sys_setpgid(lucas_state_t *st,
                            uint64_t pid, uint64_t pgid,
                            uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    uint32_t target_pid = (uint32_t)pid;
-    uint32_t new_pgid   = (uint32_t)pgid;
+    uint32_t target_pid = pgrp_from_guest(st, (uint32_t)pid);
+    uint32_t new_pgid   = pgrp_from_guest(st, (uint32_t)pgid);
     if (st->procd_slot != 0) {
         extern int orch_procd_setpgid(uint32_t caller_slot,
                                        uint32_t target_pid_,
@@ -1523,7 +1568,7 @@ int64_t lucas_sys_getpgid(lucas_state_t *st,
                            uint64_t _a1, uint64_t _a2, uint64_t _a3,
                            uint64_t _a4, uint64_t _a5) {
     (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    uint32_t target_pid = (uint32_t)pid;
+    uint32_t target_pid = pgrp_from_guest(st, (uint32_t)pid);
     if (st->procd_slot != 0) {
         extern int orch_procd_getpgid(uint32_t caller_slot,
                                        uint32_t target_pid_,
@@ -1531,7 +1576,7 @@ int64_t lucas_sys_getpgid(lucas_state_t *st,
         uint32_t pgid = 0;
         int pd_rc = orch_procd_getpgid(st->procd_slot, target_pid, &pgid);
         if (pd_rc < 0) return (int64_t)pd_rc;
-        return (int64_t)pgid;
+        return (int64_t)pgrp_to_guest(st, pgid);
     }
     /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
     if (st->display_pid == 0) st->display_pid = sotbox_pid_display_for(st); /* C2 #10 */
@@ -1555,7 +1600,7 @@ int64_t lucas_sys_setsid(lucas_state_t *st,
             }
             return (int64_t)pd_rc;
         }
-        return (int64_t)sid;
+        return (int64_t)pgrp_to_guest(st, sid);
     }
     /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
     if (st->display_pid == 0) st->display_pid = sotbox_pid_display_for(st); /* C2 #10 */
@@ -1571,11 +1616,17 @@ int64_t lucas_sys_getsid(lucas_state_t *st,
     lucas_proc_view_t view;
     int ok;
     if (pid == 0) {
-        ok = (lucas_procd_view_load(st->procd_slot, &view) == 0);
+        ok = (lucas_proct_load(st->procd_slot, &view) == 0);
     } else {
-        ok = (lucas_procd_view_by_synthetic_pid((uint32_t)pid, &view) == 0);
+        ok = (lucas_proct_find_synthetic_pid(pgrp_from_guest(st, (uint32_t)pid), &view) == 0);
     }
-    if (ok && view.valid && view.sid != 0) return (int64_t)view.sid;
+    if (ok && view.valid && view.sid != 0) return (int64_t)pgrp_to_guest(st, view.sid);
+
+    /* Un pid que el guest no ve NO existe: ESRCH (antes devolvia el pid del que preguntaba, y getsid() servia de sonda de existencia al reves). */
+    {
+        extern int lucas_pid_visible(int pid);
+        if (pid != 0 && (uint32_t)pid != st->display_pid && !lucas_pid_visible((int)pid)) return -(int64_t)3;   /* -ESRCH */
+    }
 
     /* Fallback · OBSD-ζ anti-fingerprinting: return randomized display_pid. */
     if (st->display_pid == 0) st->display_pid = sotbox_pid_display_for(st); /* C2 #10 */

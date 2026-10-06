@@ -1436,6 +1436,11 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
             }
             st->exited    = 1;
             st->exit_code = 139;   /* SIGSEGV, igual que el cap generico */
+            /* ...y MURIO POR LA SEÑAL: sin esto wait4 le contaba al padre «salio con codigo 139» (WIFEXITED), no «lo mato SIGSEGV» (WIFSIGNALED), que
+             * en Linux son estados distintos aunque un shell los muestre igual ($? = 139).  El cap generico de abajo ya lo hacia (1f5d639b arreglo ese y dejo a esta
+             * rama hermana sin tocar), y W^X dejo de verse como lo que es: el hijo que salta a una pagina de datos MUERE por SIGSEGV. */
+            st->exit_signal = 11;
+            { extern void sotbox_set_exit_signal(int); sotbox_set_exit_signal(11); }
             sot_msg_reply_label(0);
             return 1;
         }
