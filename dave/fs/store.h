@@ -158,6 +158,13 @@ typedef struct {
      * cuanto nadie la tiene abierta, que es lo que permite abrir cuatro mil archivos de System32 con sesenta y
      * cuatro ranuras.  Es de SOLO LECTURA: Windows no deja a un administrador escribir en System32 sin elevar, y
      * las muestras que lo intentan tienen que verlo. */
+    /* ── NO SALE EN UN LISTADO ───────────────────────────────────────────
+     *
+     * Los dos directorios del ARNES (`C:\sotOs`, el actual de la caja, y `C:\temp`, el de la suite de Wine) existen para que se pueda abrir lo que daVE
+     * mismo nombra, pero NO son de Windows: un reconocimiento que lista `C:\` y ve `sotOs` sabe donde esta sin buscar nada.  Se abren, se consultan y se
+     * crea adentro como en cualquier carpeta; lo unico que no hacen es aparecer al enumerar su padre.  No es un atributo (`HIDDEN` SI se lista): es
+     * una promesa de que ningun listado la nombra, y por eso es un campo propio y no un bit de `attrs`, que se informa tal cual. */
+    uint32_t unlisted;
     int32_t  tree;
     /* ── LAS FECHAS · FILETIME, 100 ns desde 1601 ─────────────────────────
      *
@@ -214,19 +221,18 @@ void dave_fs_basename(const char *path, char *out, size_t cap);
 
 /* ── RUTAS · el nombre de un archivo es su RUTA COMPLETA ───────────────────
  *
- * `dave_fs_canon` convierte lo que el programa paso a NtCreateFile (`\??\C:\a\b`, `\\?\C:\a`, `C:\a`, `\Windows\x`,
- * `doc0.txt`) en la forma con la que se guarda y se compara: `C:\a\b`, con el caso que puso el que lo escribio.  Los
- * nombres sin unidad ni raiz se resuelven contra `cwd` (el directorio actual del proceso, con barra final) — NT no lo
- * hace en la capa Nt* (lo hace RtlGetFullPathName_U), pero las muestras que daVE ya corre pasan `doc0.txt` a pelo y
- * esa tolerancia se conserva, dicha.
+ * `dave_fs_canon` convierte una RUTA DE NT (`\??\C:\a\b`, `\??\C:\\a`, `\DosDevices\C:\a`, `\Device\HarddiskVolume1\a`) en la forma con la que se
+ * guarda y se compara: `C:\a\b`, con el caso que puso el que lo escribio.  Es la resolucion del Object Manager y no la de Win32: un nombre sin la
+ * barra inicial (`C:\a`, `a`) es OBJECT_PATH_SYNTAX_BAD, que es lo que Windows contesta (ver el comentario de la implementacion).  `*trail`
+ * (opcional) dice si el nombre terminaba en UNA barra: quien abre decide si eso es una afirmacion de directorio.
  *
- * Devuelve 0 o un DAVE_FS_E_*; NO resuelve `.` ni `..` (NT no lo hace aqui) y rechaza lo que un nombre de archivo no
- * puede llevar.  Una barra FINAL se quita: quien la considera una afirmacion (`C:\dir\` = «es un directorio») es el
- * que abre. */
-#define DAVE_FS_E_BADNAME   (-1)
-#define DAVE_FS_E_NOVOLUME  (-2)
-#define DAVE_FS_E_TOOLONG   (-3)
-int dave_fs_canon(const char *nt_path, const char *cwd, char *out, size_t cap);
+ * Devuelve 0 o un DAVE_FS_E_*.  NO resuelve `.` ni `..` (NT no lo hace aqui). */
+#define DAVE_FS_E_BADNAME       (-1)   /* OBJECT_NAME_INVALID */
+#define DAVE_FS_E_NOVOLUME      (-2)   /* OBJECT_PATH_NOT_FOUND · un componente del dispositivo no existe y le sigue algo */
+#define DAVE_FS_E_TOOLONG       (-3)   /* OBJECT_NAME_INVALID */
+#define DAVE_FS_E_SYNTAX        (-4)   /* OBJECT_PATH_SYNTAX_BAD */
+#define DAVE_FS_E_NOVOLUME_LAST (-5)   /* OBJECT_NAME_NOT_FOUND · no existe y es el ULTIMO componente */
+int dave_fs_canon(const char *nt_path, char *out, size_t cap, int *trail);
 
 /* Lo que se ve de un nombre SIN abrirlo ni ocupar una ranura: es lo que contestan NtQueryAttributesFile y compañia.
  * `exists` es 0 si no esta ni en el almacen ni en el arbol (o su lapida lo tapa). */
@@ -252,6 +258,10 @@ int dave_fs_has_children(const dave_fs_t *s, const char *canon_dir);
  * sombra que no lo este; con `busy == NULL` no se suelta ninguna. */
 typedef int (*dave_fs_busy_fn)(void *ctx, uint64_t obj_id);
 dave_fs_file_t *dave_fs_resolve(dave_fs_t *s, const char *canon, dave_fs_busy_fn busy, void *ctx, int *err);
+
+/* Cuanto ocupa lo que el programa CREO · la suma de sus archivos (redondeados al cluster).  Es lo que baja el espacio libre del volumen: una
+ * muestra que escribe un gigabyte y mide el disco antes y despues tiene que ver la diferencia. */
+uint64_t dave_fs_used_bytes(const dave_fs_t *s);
 
 /* El tamaño RESERVADO · el de un archivo del arbol sale redondeado al cluster de 4 KiB, como en NTFS; el de uno que el programa
  * creo es el real (el almacen no reserva de mas), y esa diferencia esta dicha.  Un directorio no reserva nada. */

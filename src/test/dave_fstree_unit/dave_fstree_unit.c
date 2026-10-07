@@ -16,16 +16,16 @@ static dave_fs_t FS;
 static int never_busy(void *ctx, uint64_t id) { (void)ctx; (void)id; return 0; }
 static int always_busy(void *ctx, uint64_t id) { (void)ctx; (void)id; return 1; }
 
-static void canon_ok(const char *in, const char *want)
+static void canon_ok(const char *in, const char *want, int want_trail)
 {
-    char out[260];
-    int r = dave_fs_canon(in, "C:\\sotOs\\", out, sizeof(out));
-    CHECK(r == 0 && strcmp(out, want) == 0, "canon(%s) = %s (r=%d), esperaba %s", in, r ? "-" : out, r, want);
+    char out[260]; int tr = -1;
+    int r = dave_fs_canon(in, out, sizeof(out), &tr);
+    CHECK(r == 0 && strcmp(out, want) == 0 && tr == want_trail, "canon(%s) = %s (r=%d, trail=%d), esperaba %s (trail=%d)", in, r ? "-" : out, r, tr, want, want_trail);
 }
 static void canon_err(const char *in, int want)
 {
     char out[260];
-    int r = dave_fs_canon(in, "C:\\sotOs\\", out, sizeof(out));
+    int r = dave_fs_canon(in, out, sizeof(out), NULL);
     CHECK(r == want, "canon(%s) devolvio %d, esperaba %d", in, r, want);
 }
 
@@ -34,29 +34,45 @@ int main(void)
     dave_fs_init(&FS);
     dave_fs_set_clock(133000000000000000ull);
 
-    /* ── canonizacion ───────────────────────────────────────────────────── */
-    canon_ok("\\??\\C:\\Windows\\System32", "C:\\Windows\\System32");
-    canon_ok("\\\\?\\c:\\Windows\\System32", "C:\\Windows\\System32");
-    canon_ok("C:\\a\\b\\", "C:\\a\\b");
-    canon_ok("\\DosDevices\\C:\\x", "C:\\x");
-    canon_ok("C:\\", "C:\\");
-    canon_ok("\\??\\C:", "C:\\");
-    canon_ok("\\Windows\\x.dll", "C:\\Windows\\x.dll");
-    canon_ok("doc0.txt", "C:\\sotOs\\doc0.txt");
-    canon_ok("sub\\a.txt", "C:\\sotOs\\sub\\a.txt");
-    canon_err("D:\\x", DAVE_FS_E_NOVOLUME);
+    /* ── canonizacion · la resolucion del Object Manager, medida contra Windows ── */
+    canon_ok("\\??\\C:\\Windows\\System32", "C:\\Windows\\System32", 0);
+    canon_ok("\\??\\c:\\Windows\\System32", "C:\\Windows\\System32", 0);
+    canon_ok("\\DosDevices\\C:\\x", "C:\\x", 0);
+    canon_ok("\\Device\\HarddiskVolume1\\Windows\\x.dll", "C:\\Windows\\x.dll", 0);
+    canon_ok("\\??\\C:\\a\\b\\", "C:\\a\\b", 1);
+    canon_ok("\\??\\C:\\", "C:\\", 1);
+    canon_ok("\\??\\C:", "C:\\", 0);
+    canon_ok("\\??\\C:\\\\windows\\x", "C:\\windows\\x", 0);        /* UNA barra de mas justo tras el volumen la concede Windows */
+    canon_ok("\\??\\C:\\\\", "C:\\", 1);
+    canon_ok("\\??\\C:\\caf\xc3\xa9.txt", "C:\\caf\xc3\xa9.txt", 0);       /* los bytes por encima de 0x7F no son «caracteres prohibidos» */
+    /* sin la barra inicial no es un nombre de NT */
+    canon_err("C:\\Windows", DAVE_FS_E_SYNTAX);
+    canon_err("doc0.txt", DAVE_FS_E_SYNTAX);
+    canon_err("/??\\C:\\x", DAVE_FS_E_SYNTAX);
+    canon_err("", DAVE_FS_E_SYNTAX);
+    /* componentes del dispositivo que no existen · ultimo = NAME_NOT_FOUND, con algo detras = PATH_NOT_FOUND */
     canon_err("\\??\\D:\\x", DAVE_FS_E_NOVOLUME);
-    canon_err("\\\\server\\share", DAVE_FS_E_BADNAME);
-    canon_err("\\??\\foo", DAVE_FS_E_BADNAME);
-    canon_err("C:foo", DAVE_FS_E_BADNAME);
-    canon_err("C:\\a\\\\b", DAVE_FS_E_BADNAME);
-    canon_err("C:\\a\\.\\b", DAVE_FS_E_BADNAME);
-    canon_err("C:\\a\\..\\b", DAVE_FS_E_BADNAME);
-    canon_err("C:\\a*b", DAVE_FS_E_BADNAME);
-    canon_err("C:\\a:b", DAVE_FS_E_BADNAME);
-    canon_err("C:\\a?b", DAVE_FS_E_BADNAME);
-    { char big[400]; strcpy(big, "C:\\"); for (int i = 0; i < 300; ++i) strcat(big, "a"); char o[260];
-      CHECK(dave_fs_canon(big, "C:\\", o, sizeof(o)) == DAVE_FS_E_TOOLONG, "un nombre de 300 caracteres no cabe"); }
+    canon_err("\\??\\D:", DAVE_FS_E_NOVOLUME_LAST);
+    canon_err("\\??\\C:/windows\\system32", DAVE_FS_E_NOVOLUME);
+    canon_err("\\??\\C:/", DAVE_FS_E_NOVOLUME_LAST);
+    canon_err("\\??/C:\\", DAVE_FS_E_NOVOLUME);
+    canon_err("\\??/C:", DAVE_FS_E_NOVOLUME_LAST);
+    canon_err("\\Windows\\System32", DAVE_FS_E_NOVOLUME);            /* `\Windows` es un directorio del Object Manager, no el de C: */
+    canon_err("\\Device\\HarddiskVolume9\\x", DAVE_FS_E_NOVOLUME);
+    /* NTFS · lo que un nombre de archivo no puede llevar */
+    canon_err("\\\\server\\share", DAVE_FS_E_NOVOLUME);
+    canon_err("\\??\\C:\\a\\\\b", DAVE_FS_E_BADNAME);
+    canon_err("\\??\\C:\\\\\\a", DAVE_FS_E_BADNAME);
+    canon_err("\\??\\C:\\a\\\\", DAVE_FS_E_BADNAME);
+    canon_err("\\??\\C:\\a\\.\\b", DAVE_FS_E_BADNAME);
+    canon_err("\\??\\C:\\a\\..\\b", DAVE_FS_E_BADNAME);
+    canon_err("\\??\\C:\\a*b", DAVE_FS_E_BADNAME);
+    canon_err("\\??\\C:\\a:b", DAVE_FS_E_BADNAME);
+    canon_err("\\??\\C:\\a?b", DAVE_FS_E_BADNAME);
+    canon_err("\\??\\C:\\a/b", DAVE_FS_E_BADNAME);
+    canon_err("\\??\\C:\\sys\001", DAVE_FS_E_BADNAME);
+    { char big[400]; strcpy(big, "\\??\\C:\\"); for (int i = 0; i < 300; ++i) strcat(big, "a"); char o[260];
+      CHECK(dave_fs_canon(big, o, sizeof(o), NULL) == DAVE_FS_E_TOOLONG, "un nombre de 300 caracteres no cabe"); }
 
     /* ── stat: el arbol, el almacen, la lapida ─────────────────────────── */
     dave_fs_stat_t st;
@@ -187,6 +203,20 @@ int main(void)
         CHECK(!dave_fs_stat(&R, "C:\\work\\a.txt", &s2), "y ya no estan en el nombre viejo");
         CHECK(dave_fs_stat(&R, "C:\\workshop\\c.txt", &s2), "pero uno que solo COMPARTE prefijo (`workshop`) no se mueve");
         CHECK(dave_fs_check(&R), "invariantes del almacen");
+    }
+
+    /* ── los directorios del arnes no salen en un listado, pero existen ─── */
+    {
+        dave_fs_t H; dave_fs_init(&H); dave_fs_seed_harness(&H);
+        dave_fs_dirent_t de;
+        int saw = 0;
+        for (int i = 0; dave_fs_dir_nth(&H, "C:\\", NULL, i, &de) == 0; ++i)
+            if (!strcmp(de.name, "sotOs") || !strcmp(de.name, "temp")) saw = 1;
+        CHECK(!saw, "`C:\\sotOs` y `C:\\temp` NO aparecen al listar la raiz");
+        dave_fs_stat_t st2;
+        CHECK(dave_fs_stat(&H, "C:\\sotOs", &st2) && st2.is_dir && dave_fs_dirkind(&H, "C:\\temp") == 1, "pero se consultan y existen");
+        dave_fs_file_t *in = dave_fs_create(&H, "C:\\sotOs\\a.txt", NULL); (void)in;
+        CHECK(dave_fs_dir_nth(&H, "C:\\sotOs", NULL, 2, &de) == 0 && !strcmp(de.name, "a.txt"), "y lo que se crea adentro SI se lista");
     }
 
     CHECK(dave_fs_check(&FS), "invariantes del almacen principal");

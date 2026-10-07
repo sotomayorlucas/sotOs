@@ -50,9 +50,7 @@ void dave_fs_basename(const char *path, char *out, size_t cap)
 static int fs_name_eq(const char *a, const char *b)
 {
     for (size_t i = 0; i < DAVE_FS_NAME_MAX; ++i) {
-        char x = a[i], y = b[i];
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+        unsigned char x = dave_wt_upcase((unsigned char)a[i]), y = dave_wt_upcase((unsigned char)b[i]);
         if (x != y) return 0;
         if (!x) return 1;
     }
@@ -240,10 +238,7 @@ static int is_child_of(const char *name, const char *dir)
     size_t nl = strlen(name);
     if (nl <= base) return 0;
     for (size_t i = 0; i < dl; ++i) {
-        char x = name[i], y = dir[i];
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
-        if (x != y) return 0;
+        if (dave_wt_upcase((unsigned char)name[i]) != dave_wt_upcase((unsigned char)dir[i])) return 0;
     }
     if (dl && dir[dl - 1] != '\\' && name[dl] != '\\') return 0;
     for (size_t i = base; i < nl; ++i) if (name[i] == '\\') return 0;
@@ -256,10 +251,7 @@ static int is_under(const char *name, const char *dir)
     size_t dl = strlen(dir);
     if (strlen(name) <= dl + 1 || name[dl] != '\\') return 0;
     for (size_t i = 0; i < dl; ++i) {
-        char x = name[i], y = dir[i];
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
-        if (x != y) return 0;
+        if (dave_wt_upcase((unsigned char)name[i]) != dave_wt_upcase((unsigned char)dir[i])) return 0;
     }
     return 1;
 }
@@ -411,51 +403,68 @@ void dave_fs_totals(const dave_fs_t *s, uint64_t *rd_ops, uint64_t *wr_ops,
  * RUTAS, SOMBRAS Y ENUMERACION · el almacen con un Windows debajo (ver wintree.h)
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-static inline unsigned char up8(unsigned char c)
-{ return (c >= 'a' && c <= 'z') ? (unsigned char)(c - 32) : c; }
+static inline unsigned char up8(unsigned char c) { return dave_wt_upcase(c); }
 
-static int ci_prefix(const char *s, const char *pfx)
+/* Lo que sigue a un NOMBRE DE DISPOSITIVO dentro de `\??\` o `\Device\` · devuelve el largo del componente. */
+static size_t comp_len(const char *p)
+{ size_t n = 0; while (p[n] && p[n] != '\\') ++n; return n; }
+
+static int comp_is(const char *p, size_t n, const char *lit)
 {
-    for (; *pfx; ++s, ++pfx)
-        if (up8((unsigned char)*s) != up8((unsigned char)*pfx)) return 0;
+    size_t l = strlen(lit);
+    if (n != l) return 0;
+    for (size_t i = 0; i < n; ++i) if (up8((unsigned char)p[i]) != up8((unsigned char)lit[i])) return 0;
     return 1;
 }
 
-int dave_fs_canon(const char *nt, const char *cwd, char *out, size_t cap)
+/* LA RUTA DE NT, como la resuelve el Object Manager y no como la entiende Win32.
+ *
+ * Esto se escribio contra la tabla que midio Windows (`test_nt_names` de path.c: sesenta casos) y NO es la de `RtlGetFullPathName_U`:
+ *
+ *   · un nombre tiene que EMPEZAR por `\`.  `C:\x`, `x`, `/??\C:\x`: OBJECT_PATH_SYNTAX_BAD.  (daVE aceptaba las formas DOS y los nombres
+ *     a pelo, y esa tolerancia delataba la caja: una muestra que le pasa `C:\Windows\notepad.exe` a NtOpenFile recibe SYNTAX_BAD en Windows.)
+ *   · el primer componente es un directorio del Object Manager: `??` (o `DosDevices`) trae los vinculos de dispositivo (`C:`), `Device` trae
+ *     los dispositivos (`HarddiskVolume1`, el mismo que informan NtQueryObject y ProcessImageFileName).  Lo demas no es un archivo.
+ *   · un componente que no existe es OBJECT_NAME_NOT_FOUND si es el ULTIMO y OBJECT_PATH_NOT_FOUND si le sigue algo: `\??\C:/` (el
+ *     vinculo se llama `C:/`) es lo primero, `\??/C:\` (el directorio se llama `??/C:`) lo segundo.
+ *   · pasado el volumen empiezan las reglas de NTFS: ni `.` ni `..`, ni `" * / : < > ? |` ni controles, y un componente vacio es invalido
+ *     — con UNA excepcion que Windows moderno concede: UNA barra de mas justo despues del volumen (`\??\C:\\windows` es `\??\C:\windows`).
+ *   · una barra FINAL se anota en `*trail` (quien abre decide: `dir\` es una afirmacion de directorio).  Dos son un componente vacio. */
+int dave_fs_canon(const char *nt, char *out, size_t cap, int *trail)
 {
+    if (trail) *trail = 0;
     if (!nt || !out || cap < 4) return DAVE_FS_E_BADNAME;
-    char join[DAVE_FS_NAME_MAX + 64];
-    const char *p = nt, *rest;
-    static const char *const PFX[] = { "\\??\\", "\\\\?\\", "\\DosDevices\\" };
-    int prefixed = 0;
-    for (unsigned k = 0; k < sizeof(PFX) / sizeof(PFX[0]); ++k)
-        if (ci_prefix(p, PFX[k])) { p += strlen(PFX[k]); prefixed = 1; break; }
-
-    if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':') {
-        if (up8((unsigned char)p[0]) != 'C') return DAVE_FS_E_NOVOLUME;
-        rest = p + 2;
-        if (*rest && *rest != '\\') return DAVE_FS_E_BADNAME;          /* `C:foo` · relativa a una unidad: no es de NT */
-    } else if (prefixed) {
-        return DAVE_FS_E_BADNAME;                                       /* un prefijo de espacio de nombres sin unidad */
-    } else if (p[0] == '\\') {
-        if (p[1] == '\\') return DAVE_FS_E_BADNAME;                     /* `\\servidor` · no hay red */
-        rest = p;                                                       /* con raiz y sin unidad · es la de C: */
+    if (nt[0] != '\\') return DAVE_FS_E_SYNTAX;
+    const char *p = nt + 1;
+    size_t n1 = comp_len(p);
+    int more1 = p[n1] == '\\';
+    const char *rest;
+    if (comp_is(p, n1, "??") || comp_is(p, n1, "DosDevices")) {
+        if (!more1) return DAVE_FS_E_BADNAME;                   /* `\??` a solas es el directorio de vinculos, no un archivo */
+        const char *d = p + n1 + 1;
+        size_t n2 = comp_len(d);
+        if (n2 == 0) return DAVE_FS_E_BADNAME;                  /* `\??\` a solas: el nombre del vinculo esta VACIO */
+        if (!comp_is(d, n2, "C:")) return d[n2] ? DAVE_FS_E_NOVOLUME : DAVE_FS_E_NOVOLUME_LAST;
+        rest = d + n2;
+    } else if (comp_is(p, n1, "Device")) {
+        if (!more1) return DAVE_FS_E_BADNAME;
+        const char *d = p + n1 + 1;
+        size_t n2 = comp_len(d);
+        if (n2 == 0) return DAVE_FS_E_BADNAME;
+        if (!comp_is(d, n2, "HarddiskVolume1")) return d[n2] ? DAVE_FS_E_NOVOLUME : DAVE_FS_E_NOVOLUME_LAST;
+        rest = d + n2;
     } else {
-        /* Relativa · contra el directorio actual (`C:\dir\`).  Es la tolerancia de las muestras que pasan `doc0.txt` a pelo. */
-        const char *cw = (cwd && cwd[0]) ? cwd : "C:\\";
-        if (((cw[0] | 0x20) != 'c') || cw[1] != ':') return DAVE_FS_E_BADNAME;
-        size_t cl = strlen(cw + 2), pl = strlen(p);
-        if (cl + pl + 2 >= sizeof(join)) return DAVE_FS_E_TOOLONG;
-        memcpy(join, cw + 2, cl);
-        if (!cl || join[cl - 1] != '\\') join[cl++] = '\\';
-        memcpy(join + cl, p, pl + 1);
-        rest = join;
+        return more1 ? DAVE_FS_E_NOVOLUME : DAVE_FS_E_NOVOLUME_LAST;
     }
 
     size_t w = 0;
     out[w++] = 'C'; out[w++] = ':';
-    if (rest[0] == '\\' && rest[1] == 0) rest++;                        /* `C:\` · la raiz */
-    if (!*rest) { out[w++] = '\\'; out[w] = 0; return 0; }
+    if (rest[0] == '\\' && rest[1] == '\\' && rest[2] != '\\') ++rest;          /* la barra de mas que concede NT justo tras el volumen */
+    if (!*rest || (rest[0] == '\\' && rest[1] == 0)) {                          /* `C:` y `C:\` · la raiz */
+        if (trail) *trail = rest[0] == '\\';
+        out[w++] = '\\'; out[w] = 0;
+        return 0;
+    }
     if (*rest != '\\') return DAVE_FS_E_BADNAME;
     ++rest;
     for (;;) {
@@ -463,8 +472,8 @@ int dave_fs_canon(const char *nt, const char *cwd, char *out, size_t cap)
         while (*rest && *rest != '\\') ++rest;
         size_t n = (size_t)(rest - c);
         if (n == 0) {
-            /* Un componente vacio: solo vale si es la barra FINAL (`C:\dir\`), que se quita. */
-            if (*rest == 0 && w > 3) break;
+            /* Vacio: solo vale como barra FINAL de un nombre que ya tiene algo (`C:\dir\`). */
+            if (*rest == 0 && w > 3) { if (trail) *trail = 1; break; }
             return DAVE_FS_E_BADNAME;
         }
         if ((n == 1 && c[0] == '.') || (n == 2 && c[0] == '.' && c[1] == '.')) return DAVE_FS_E_BADNAME;
@@ -667,7 +676,7 @@ int dave_fs_dir_nth(const dave_fs_t *s, const char *canon_dir, const char *pat, 
     int si[DAVE_FS_MAX_FILES], ns = 0;
     for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
         const dave_fs_file_t *f = &s->f[i];
-        if (!f->in_use || f->deleted || !is_child_of(f->name, canon_dir)) continue;
+        if (!f->in_use || f->deleted || f->unlisted || !is_child_of(f->name, canon_dir)) continue;
         const char *l = leaf_of(f->name);
         int j = ns++;
         while (j > 0) {
@@ -721,6 +730,17 @@ void dave_fs_seed_harness(dave_fs_t *s)
     static const char *const DIRS[] = { "C:\\sotOs", "C:\\temp" };
     for (unsigned i = 0; i < sizeof(DIRS) / sizeof(DIRS[0]); ++i) {
         dave_fs_file_t *d = dave_fs_create(s, DIRS[i], NULL);
-        if (d) d->is_dir = 1;
+        if (d) { d->is_dir = 1; d->unlisted = 1; }
     }
+}
+
+uint64_t dave_fs_used_bytes(const dave_fs_t *s)
+{
+    uint64_t t = 0;
+    if (!s) return 0;
+    for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
+        const dave_fs_file_t *f = &s->f[i];
+        if (f->in_use && !f->deleted && !f->tree && !f->is_dir) t += dave_fs_alloc_size(f->size, 0, 1);
+    }
+    return t;
 }

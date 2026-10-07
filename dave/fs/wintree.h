@@ -116,6 +116,11 @@ uint32_t dave_wt_read(int i, uint64_t off, void *dst, uint32_t n);
 
 /* ── comparacion de nombres ─────────────────────────────────────────────── */
 
+/* Mayuscula de UN caracter de los que el almacen sabe guardar: ASCII y Latin-1 (`é` → `É`).  Los nombres se guardan un byte por caracter UTF-16 (cualquier
+ * unidad menor que 0x100) y NO se admite uno que pase de ahi: el dia que haga falta Unicode entero esto se vuelve la tabla de `$UpCase`, y es esta funcion
+ * la que cambia — la usan la comparacion de nombres, el orden de un directorio y los comodines. */
+unsigned char dave_wt_upcase(unsigned char c);
+
 /* Compara como NTFS ordena un directorio: mayusculas, byte a byte.  Los nombres del arbol son ASCII (el
  * generador lo exige), asi que no hay tabla $UpCase que consultar. */
 int dave_wt_namecmp(const char *a, size_t alen, const char *b, size_t blen);

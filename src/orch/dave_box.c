@@ -328,8 +328,8 @@ int dave_box_seed_docs(int n)
     dave_fs_set_clock(DAVE_BOOT_FILETIME);       /* los documentos sembrados llevan la hora de la maquina, no un cero */
     int made = 0;
     for (int i = 0; i < n; ++i) {
-        char nm[32];
-        snprintf(nm, sizeof(nm), "C:\\sotOs\\doc%d.txt", i);
+        char nm[96];
+        snprintf(nm, sizeof(nm), "C:\\Users\\user\\Documents\\doc%d.txt", i);
         dave_fs_file_t *f = dave_fs_create(&g_fs, nm, NULL);
         if (!f) break;
         char body[96];
@@ -2439,6 +2439,9 @@ static int dave_box_check_exit(dave_box_t *b)
                "info-sin-modelar=%u\n",
                b->vm.n_wx_transition, b->vm.n_rwx_alloc, b->ctx.n_cross_process,
                b->ctx.n_hide_from_debugger, b->ctx.n_info_unmodeled);
+        if (b->ctx.n_open_failed)
+            printf("[dave] aperturas de archivo que fallaron · %u · la ultima 0x%08x sobre `%s`\n",
+                   b->ctx.n_open_failed, b->ctx.last_open_status, b->ctx.last_open_path);
 
         /* ── Y CUALES · el total solo no sirve para trabajar ───────────────
          *

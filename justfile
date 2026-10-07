@@ -1461,7 +1461,8 @@ test-dave-vmem:
 # repartida en el tiempo.  Un detector que marca todo es tan inutil como uno
 # que no marca nada, y mas caro.
 test-dave-fs:
-    cc -O1 -Wall -o /tmp/dave_fs_unit src/test/dave_fs_unit/dave_fs_unit.c dave/nt/file.c dave/nt/io.c dave/vm/vad.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/telemetry/detect.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c
+    python3 tools/dave-nt-names-table.py /tmp/dave_nt_names_table.h
+    cc -O1 -Wall -Wno-trigraphs -DNT_NAMES_TABLE='"/tmp/dave_nt_names_table.h"' -o /tmp/dave_fs_unit src/test/dave_fs_unit/dave_fs_unit.c dave/nt/file.c dave/nt/io.c dave/vm/vad.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/telemetry/detect.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c
     /tmp/dave_fs_unit
 
 # daVE · el ntdll que daVE le PRESENTA a la caja.
@@ -1584,7 +1585,7 @@ test-dave-wintree:
     python3 tools/dave-gen-wintree.py src/test/dave_wintree_unit/fixture.tsv /tmp/dave_wt_fixture.h
     cc -O1 -Wall -Wextra -I dave/fs -DDAVE_WT_DATA_H='"/tmp/dave_wt_fixture.h"' -o /tmp/dave_wintree_unit src/test/dave_wintree_unit/dave_wintree_unit.c dave/fs/wintree.c
     /tmp/dave_wintree_unit
-    cc -O1 -Wall -Wextra -I dave/fs -DDAVE_WT_DATA_H='"/tmp/dave_wt_fixture.h"' -o /tmp/dave_fstree_unit src/test/dave_fstree_unit/dave_fstree_unit.c dave/fs/store.c dave/fs/wintree.c
+    cc -O1 -Wall -Wextra -Wno-trigraphs -I dave/fs -DDAVE_WT_DATA_H='"/tmp/dave_wt_fixture.h"' -o /tmp/dave_fstree_unit src/test/dave_fstree_unit/dave_fstree_unit.c dave/fs/store.c dave/fs/wintree.c
     /tmp/dave_fstree_unit
     python3 tools/dave-wildcard-diff.py check
     python3 tools/dave-wildcard-diff.py windows

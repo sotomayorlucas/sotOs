@@ -63,4 +63,21 @@
 #define DHW_NIC_MAC_TRUTH	"525400123456"
 #define DHW_NIC_MAC_PERSONA	"7A5C14E0399B"
 
+/* El VOLUMEN `C:` · lo que preguntan `GetDiskFreeSpaceEx`, `GetVolumeInformation` y `GetDriveType` (todas caen en NtQueryVolumeInformationFile).  «¿Cuanto
+ * disco tiene?» es de las preguntas mas viejas de una muestra evasiva: una caja de analisis tiene 20-60 GB y casi nunca mas de 100.  La persona es el
+ * SSD de arriba (`Samsung SSD 860 EVO 500GB`, 500.107.862.016 bytes) con las particiones de arranque (EFI de 100 MiB, MSR de 16 MiB y recuperacion de
+ * 1 GiB) y NTFS de 4 KiB por cluster (8 sectores de 512), que es la geometria que mide la suite de Wine.  La ocupacion es la de un equipo con un
+ * Windows y los programas de un año de uso; lo que la muestra escribe se descuenta aparte.  NO hay valor «de la verdad» (el disco de la caja no se
+ * consulta): es un solo numero, el de la persona. */
+#define DHW_VOL_TOTAL_BYTES	498859409408ull		/* particion C: · multiplo de 4096 */
+#define DHW_VOL_FREE_BYTES	312640020480ull		/* libre al arrancar · multiplo de 4096 */
+#define DHW_VOL_SERIAL		0xA4C391E2u		/* el numero de serie del volumen (el de `vol`/`dir`) */
+#define DHW_VOL_LABEL		""			/* sin etiqueta: Windows lo muestra como «Disco local» */
+#define DHW_VOL_FS		"NTFS"
+/* FileSystemAttributes de un NTFS actual: mayusculas conservadas, Unicode, ACL, compresion, cuotas, dispersos, reparse points, ids de objeto, cifrado,
+ * flujos con nombre, transacciones, borrado POSIX y resultado de limpieza.  De memoria de lo que informa un Windows 10/11 (0x03CF00FF); la suite solo
+ * exige que sea distinto de cero. */
+#define DHW_VOL_FS_FLAGS	0x03CF00FFu
+#define DHW_VOL_MAX_COMPONENT	255
+
 #endif

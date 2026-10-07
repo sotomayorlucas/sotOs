@@ -76,7 +76,18 @@ static void reset(uint32_t pid)
 #define REN  ((uint64_t)GBASE + 0x800)
 #define DIR  ((uint64_t)GBASE + 0x1000)
 
+/* Los nombres sin barra inicial son los de la CARPETA del arnes · `a.txt` es `\\??\\C:\\sotOs\\a.txt`.  NT no resuelve nombres a pelo (los rechaza con
+ * OBJECT_PATH_SYNTAX_BAD, y eso lo prueba el grupo NM), asi que la comodidad vive aqui, en la prueba, y no en el sistema. */
+#define HARNESS_PFX "\\??\\C:\\sotOs\\"
+static uint64_t mk_oa_raw(const char *path);
 static uint64_t mk_oa(const char *path)
+{
+    if (path[0] == '\\') return mk_oa_raw(path);
+    char full[256];
+    snprintf(full, sizeof(full), HARNESS_PFX "%s", path);
+    return mk_oa_raw(full);
+}
+static uint64_t mk_oa_raw(const char *path)
 {
     size_t n = strlen(path);
     for (size_t i = 0; i < n; ++i) {
@@ -160,8 +171,20 @@ static uint32_t wr(dave_handle_t h, uint64_t off, uint32_t len)
     uint64_t a[9] = { h, 0, 0, 0, IOSB, BUF, len, OFF, 0 };
     return call("NtWriteFile", a);
 }
-static uint32_t rename_to(dave_handle_t h, const char *newname)
+/* El nombre de destino de FILE_RENAME/LINK_INFORMATION en BUF2 · con el prefijo de la carpeta del arnes (ver HARNESS_PFX). */
+static void ren_name(const char *bare)
 {
+    char full[256];
+    snprintf(full, sizeof(full), HARNESS_PFX "%s", bare);
+    size_t n = strlen(full);
+    put32(BUF2 + 16, (uint32_t)(n * 2));
+    for (size_t i = 0; i < n; ++i) { uint16_t w = (uint16_t)(unsigned char)full[i]; memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2); }
+}
+static uint32_t rename_to(dave_handle_t h, const char *bare)
+{
+    char newname[256];
+    if (bare[0] == '\\') snprintf(newname, sizeof(newname), "%s", bare);
+    else snprintf(newname, sizeof(newname), HARNESS_PFX "%s", bare);
     size_t n = strlen(newname);
     memset(gm + (REN - GBASE), 0, 20);
     uint32_t nl = (uint32_t)(n * 2);
@@ -208,7 +231,7 @@ int main(void)
     }
 
     printf("dave_fs_unit\n");
-    chk(dave_file_register() == 8, "se registran las 8 Nt* de archivos");
+    chk(dave_file_register() == 9, "se registran las 9 Nt* de archivos");
     /* `NtOpenFile` era un stub declarado · el oraculo abria con el y recibia
      * NOT_IMPLEMENTED, asi que las quince vueltas de `test_file_mode`
      * fallaban tres veces cada una sobre un handle basura. */
@@ -339,8 +362,8 @@ int main(void)
         open_file("b.txt", 2, NULL);
         open_file("c.txt", 2, NULL);
         /* Dos handles al MISMO directorio · se enumera un directorio de verdad (`C:\sotOs`) y lo que se prueba es que no se pisen. */
-        chk(open_opts("C:\\sotOs", 1 /*FILE_OPEN*/, 0x1 /*FILE_DIRECTORY_FILE*/, &h1) == 0, "(preparacion) el primer handle al directorio");
-        chk(open_opts("C:\\sotOs", 1, 0x1, &h2) == 0, "(preparacion) el segundo");
+        chk(open_opts("\\??\\C:\\sotOs", 1 /*FILE_OPEN*/, 0x1 /*FILE_DIRECTORY_FILE*/, &h1) == 0, "(preparacion) el primer handle al directorio");
+        chk(open_opts("\\??\\C:\\sotOs", 1, 0x1, &h2) == 0, "(preparacion) el segundo");
         uint64_t a1[11] = { h1, 0,0,0, IOSB, DIR, 256, 1 /*FileDirectoryInformation*/, 1 /*una entrada por llamada*/, 0, 0 };
         uint64_t a2[11] = { h2, 0,0,0, IOSB, DIR, 256, 1, 1, 0, 0 };
         uint32_t nl;
@@ -409,7 +432,7 @@ int main(void)
          * enumera una vez, duplica, CIERRA el original y sigue con la copia. */
         dave_handle_t d1 = 0;
         open_file("x1.txt", 2, NULL); open_file("x2.txt", 2, NULL);
-        chk(open_opts("C:\\sotOs", 1, 0x1, &d1) == 0, "(preparacion) un directorio");
+        chk(open_opts("\\??\\C:\\sotOs", 1, 0x1, &d1) == 0, "(preparacion) un directorio");
         uint64_t q[11] = { d1, 0,0,0, IOSB, DIR, 256, 1, 1, 0, 0 };
         chk(call("NtQueryDirectoryFile", q) == 0 && gm[(DIR - GBASE) + 64] == '.' && get32(DIR + 60) == 2, "se lee `.`");
         dave_handle_t d2 = 0;
@@ -1081,13 +1104,7 @@ int main(void)
         /* FILE_RENAME_INFORMATION · Replace(1) pad(7) Root(8) Len(4)@16
          * Name@20, en UTF-16. */
         memset(gm + (BUF2 - GBASE), 0, 64);
-        { const char *n = "b.txt";
-          uint32_t nl = 5 * 2;
-          put32(BUF2 + 16, nl);
-          for (unsigned i = 0; i < 5; ++i) {
-              uint16_t w = (uint16_t)(unsigned char)n[i];
-              memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2);
-          } }
+        ren_name("b.txt");
 
         /* 1 · SIN reemplazar · COLISION, y el IOSB no se toca. */
         gm[BUF2 - GBASE] = 0;
@@ -1129,12 +1146,7 @@ int main(void)
           if (d) d->is_dir = 1; }
         memset(gm + (BUF2 - GBASE), 0, 64);
         gm[BUF2 - GBASE] = 1;
-        { const char *n = "carp";
-          put32(BUF2 + 16, 4 * 2);
-          for (unsigned i = 0; i < 4; ++i) {
-              uint16_t w = (uint16_t)(unsigned char)n[i];
-              memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2);
-          } }
+        ren_name("carp");
         dave_handle_t hr = 0;
         chk(open_opts("\\??\\C:\\r.txt", 2, 0, &hr) == 0, "hay `r.txt`");
         { uint64_t a[5] = { hr, IOSB, BUF2, 30, C_REN };
@@ -1148,12 +1160,7 @@ int main(void)
           if (d) d->attrs = 0x21u; }
         memset(gm + (BUF2 - GBASE), 0, 64);
         gm[BUF2 - GBASE] = 1;
-        { const char *n = "ro2.txt";
-          put32(BUF2 + 16, 7 * 2);
-          for (unsigned i = 0; i < 7; ++i) {
-              uint16_t w = (uint16_t)(unsigned char)n[i];
-              memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2);
-          } }
+        ren_name("ro2.txt");
         { uint64_t a[5] = { hr, IOSB, BUF2, 34, C_REN };
           chk(call("NtSetInformationFile", a) == 0xC0000022u,
               "y encima de un READONLY tambien"); }
@@ -1172,12 +1179,7 @@ int main(void)
          * en el buffer, y medir con un nombre que no es el que se cree estar
          * midiendo es como se firma un resultado equivocado. */
         memset(gm + (BUF2 - GBASE), 0, 64);
-        { const char *n = "b.txt";
-          put32(BUF2 + 16, 5 * 2);
-          for (unsigned i = 0; i < 5; ++i) {
-              uint16_t w = (uint16_t)(unsigned char)n[i];
-              memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2);
-          } }
+        ren_name("b.txt");
         gm[BUF2 - GBASE] = 1;
         { uint64_t a[5] = { hc, IOSB, BUF2, 30, 65 /*RenameInformationEx*/ };
           chk(call("NtSetInformationFile", a) == 0,
@@ -1199,13 +1201,7 @@ int main(void)
 
         /* FILE_LINK_INFORMATION · la MISMA forma que el renombrado. */
         memset(gm + (BUF2 - GBASE), 0, 64);
-        { const char *n = "copia.txt";
-          uint32_t nl = 9 * 2;
-          put32(BUF2 + 16, nl);
-          for (unsigned i = 0; i < 9; ++i) {
-              uint16_t w = (uint16_t)(unsigned char)n[i];
-              memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2);
-          } }
+        ren_name("copia.txt");
         { uint64_t a[5] = { h, IOSB, BUF2, 40, C_LINK };
           chk(call("NtSetInformationFile", a) == 0, "se enlaza a `copia.txt`"); }
 
@@ -1244,12 +1240,7 @@ int main(void)
 
         /* Un nombre que ya existe no se puede enlazar sin reemplazar. */
         memset(gm + (BUF2 - GBASE), 0, 64);
-        { const char *n = "copia.txt";
-          put32(BUF2 + 16, 9 * 2);
-          for (unsigned i = 0; i < 9; ++i) {
-              uint16_t w = (uint16_t)(unsigned char)n[i];
-              memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2);
-          } }
+        ren_name("copia.txt");
         { uint64_t a[5] = { h, IOSB, BUF2, 40, C_LINK };
           chk(call("NtSetInformationFile", a) == 0xC0000035u,
               "y enlazar sobre un nombre tomado es COLLISION"); }
@@ -1388,12 +1379,7 @@ int main(void)
         /* Enlazar un archivo a su PROPIO nombre · con reemplazo es un no-op
          * con exito, sin reemplazo es colision. */
         memset(gm + (BUF2 - GBASE), 0, 64);
-        { const char *n = "DOCUMENTO.txt";
-          put32(BUF2 + 16, 13 * 2);
-          for (unsigned i = 0; i < 13; ++i) {
-              uint16_t w = (uint16_t)(unsigned char)n[i];
-              memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2);
-          } }
+        ren_name("DOCUMENTO.txt");
         gm[BUF2 - GBASE] = 0;
         { uint64_t a[5] = { h, IOSB, BUF2, 46, 11 /*Link*/ };
           chk(call("NtSetInformationFile", a) == 0xC0000035u,
@@ -1650,6 +1636,158 @@ int main(void)
           chk(call("NtClose", cl) == 0, "se cierra el ultimo"); }
         chk(FS.n_live == SEED && FS.n_deleted == 1, "y AHORA desaparece");
     }
+
+    grp("DOC · la muestra de cifrado abre sus documentos por ruta de NT, como lo hace ella");
+    {
+        reset(0);
+        dave_fs_file_t *doc = dave_fs_create(&FS, "C:\\Users\\user\\Documents\\doc0.txt", NULL);
+        chk(doc != NULL, "(preparacion) un documento sembrado (en el arbol `Documents` existe)");
+        /* Exactamente lo que arma ransom.exe: acceso amplio, SIN compartir, FILE_OPEN y CreateOptions 0 (handle asincrono). */
+        uint64_t a[11] = { HOUT, 0x001F01FFu, mk_oa("\\??\\C:\\Users\\user\\Documents\\doc0.txt"), IOSB, 0, 0, 0, 1, 0, 0, 0 };
+        uint32_t st = call("NtCreateFile", a);
+        chk(st == 0, "abre el documento (estado real en la linea siguiente)");
+        if (st) fprintf(stderr, "DOC st=%08x\n", st);
+    }
+
+    grp("LAT · nombres con letras de Latin-1 · un byte por caracter, y las mayusculas de NTFS");
+    {
+        reset(0);
+        dave_handle_t h = 0;
+        chk(open_file("\xe9" "a.tmp", 2, &h) == 0, "se crea `éa.tmp` (U+00E9)");
+        chk(open_file("\xc9" "A.TMP", 1, NULL) == 0, "y se abre como `ÉA.TMP` · las mayusculas de NTFS llegan a Latin-1, no solo a ASCII");
+        chk(open_file("\xc9" "b.tmp", 2, NULL) == 0, "`Éb.tmp` es OTRO archivo");
+        chk(open_file("\xe9" "a.tmp", 2, NULL) == 0xC0000035u, "y crear `éa.tmp` otra vez choca");
+        /* Una letra FUERA de Latin-1 no se puede guardar · se rechaza, NO se sustituye por `?` (que ademas es un comodin). */
+        { uint64_t oa = mk_oa("zz.tmp");
+          uint16_t cyr = 0x0416;                       /* Ж */
+          memcpy(gm + (NM - GBASE) + 2 * 2 * 0 + (strlen(HARNESS_PFX) * 2), &cyr, 2);
+          uint64_t a[11] = { HOUT, ALL, oa, IOSB, 0, 0, O_SHARE_ALL, 2, O_SYNC, 0, 0 };
+          chk(call("NtCreateFile", a) == 0xC0000033u, "una letra de otro alfabeto es OBJECT_NAME_INVALID: el almacen no guarda Unicode entero (esta dicho)"); }
+        /* El orden de un directorio · `é` y `É` van DESPUES de `z` (su mayuscula, 0xC9, es mayor que `Z`), como en NTFS. */
+        dave_handle_t d = 0;
+        chk(open_file("zz.txt", 2, NULL) == 0 && open_opts("\\??\\C:\\sotOs", 1, 0x1, &d) == 0, "(preparacion) otro archivo y el directorio");
+        uint64_t q[11] = { d, 0,0,0, IOSB, DIR, 4096, 12 /*FileNamesInformation*/, 0, 0, 0 };
+        chk(call("NtQueryDirectoryFile", q) == 0, "se lista");
+        { char order[400] = ""; uint32_t off = 0;
+          for (;;) {
+              uint32_t nl = get32(DIR + off + 8), nx = get32(DIR + off);
+              for (uint32_t k = 0; k < nl / 2; ++k) { uint16_t w; memcpy(&w, gm + (DIR - GBASE) + off + 12 + k * 2, 2); size_t l = strlen(order); order[l] = (char)(w & 0xFF) ? (char)(w & 0xFF) : '?'; order[l + 1] = 0; }
+              strcat(order, "|");
+              if (!nx) break;
+              off += nx;
+          }
+          chk(strcmp(order, ".|..|zz.txt|\xe9" "a.tmp|\xc9" "b.tmp|") == 0, "orden: `.`, `..`, `zz.txt` y despues `éa.tmp` y `Éb.tmp` (no antes de `z`)"); }
+    }
+
+    grp("VOL · NtQueryVolumeInformationFile · cuanto disco dice tener esta maquina");
+    {
+        reset(0);
+        dave_handle_t hf = 0;
+        chk(open_file("vol.bin", 2, &hf) == 0, "(preparacion) un archivo del volumen");
+        uint64_t q[5];
+        #define VQ(cls, len) (q[0] = hf, q[1] = IOSB, q[2] = BUF2, q[3] = (len), q[4] = (cls), call("NtQueryVolumeInformationFile", q))
+        memset(gm + (BUF2 - GBASE), 0, 256);
+        chk(VQ(3, 24) == 0, "FileFsSizeInformation");
+        uint64_t tot = get64(BUF2), av = get64(BUF2 + 8);
+        chk(get32(BUF2 + 16) == 8 && get32(BUF2 + 20) == 512, "512 bytes por sector × 8 sectores por cluster (4 KiB, NTFS) · es lo que mide la suite de Wine");
+        chk(tot * 4096 >= 400ull * 1024 * 1024 * 1024, "un disco de verdad: mas de 400 GiB en C: (una caja de analisis tiene 20-60)");
+        chk(av > 0 && av < tot, "con espacio libre, y menos que el total");
+        chk(iosb_info() == 24, "Information = lo que se escribio");
+        memset(gm + (BUF2 - GBASE), 0, 256);
+        chk(VQ(7, 32) == 0, "FileFsFullSizeInformation");
+        chk(get64(BUF2) == tot, "el total es EL MISMO de las dos clases · dos respuestas al mismo hecho");
+        chk(get64(BUF2 + 8) > 0 && get64(BUF2 + 16) == get64(BUF2 + 8), "sin cuotas el libre de quien llama y el real coinciden");
+        chk(get32(BUF2 + 24) == 8 && get32(BUF2 + 28) == 512, "y la misma geometria");
+
+        /* LO QUE LA MUESTRA ESCRIBE BAJA EL LIBRE · medir antes y despues tiene que dar una diferencia. */
+        { dave_fs_file_t *big = dave_fs_open(&FS, "C:\\sotOs\\vol.bin");
+          chk(big != NULL, "(preparacion) el archivo esta en el almacen");
+          memset(gm + (BUF - GBASE), 0x41, 4096);
+          chk(wr(hf, 0, 4096) == 0, "se escribe un cluster");
+          memset(gm + (BUF2 - GBASE), 0, 256);
+          chk(VQ(3, 24) == 0 && get64(BUF2 + 8) == av - 1, "y el libre baja EXACTO un cluster"); }
+
+        memset(gm + (BUF2 - GBASE), 0xCC, 256);
+        chk(VQ(1, 64) == 0, "FileFsVolumeInformation");
+        chk(get32(BUF2 + 8) != 0, "con numero de serie");
+        chk(gm[BUF2 - GBASE + 16] == 1, "y SupportsObjects en 1 (NTFS)");
+        chk(get32(BUF2 + 12) == 0 && iosb_info() == 18, "sin etiqueta, y Information = el offset del nombre + su largo (18 + 0)");
+        { uint64_t ct = get64(BUF2); chk(ct != 0, "con fecha de creacion del volumen"); }
+
+        memset(gm + (BUF2 - GBASE), 0, 256);
+        chk(VQ(5, 64) == 0, "FileFsAttributeInformation");
+        chk(get32(BUF2) != 0 && get32(BUF2 + 4) == 255 && get32(BUF2 + 8) == 8, "atributos, 255 de componente y un nombre de 4 caracteres");
+        { uint16_t w[4]; memcpy(w, gm + (BUF2 - GBASE) + 12, 8);
+          chk(w[0] == 'N' && w[1] == 'T' && w[2] == 'F' && w[3] == 'S', "que es NTFS"); }
+        chk(VQ(5, 14) == 0x80000005u && iosb_info() == 14, "con sitio para la cabecera pero no para el nombre: BUFFER_OVERFLOW y lo que cabe");
+        chk(VQ(5, 8) == DAVE_STATUS_INFO_LENGTH_MISMATCH, "y menos que la cabecera: INFO_LENGTH_MISMATCH");
+
+        memset(gm + (BUF2 - GBASE), 0, 256);
+        chk(VQ(4, 8) == 0 && get32(BUF2) == 7, "FileFsDeviceInformation · un disco (FILE_DEVICE_DISK)");
+        chk(VQ(11, 28) == 0 && get32(BUF2) == 512, "FileFsSectorSizeInformation · 512 logicos");
+        chk(VQ(8, 64) == 0 && VQ(6, 48) == 0, "ObjectId y Control tambien");
+        chk(VQ(2, 64) == DAVE_STATUS_INVALID_INFO_CLASS, "la clase de ETIQUETA solo se escribe: INVALID_INFO_CLASS");
+        chk(VQ(99, 64) == DAVE_STATUS_INVALID_INFO_CLASS, "y una clase que no existe, tambien");
+        { uint64_t b[5] = { 0x1234, IOSB, BUF2, 64, 3 };
+          chk(call("NtQueryVolumeInformationFile", b) == 0xC0000008u, "un handle que no existe es INVALID_HANDLE"); }
+        { dave_handle_t ev = 0;
+          chk(dave_ht_create(&HT, DAVE_OBJ_EVENT, 1, 77, 0x1F0003u, 0, &ev) == 0, "(preparacion) un evento");
+          uint64_t b[5] = { ev, IOSB, BUF2, 64, 3 };
+          chk(call("NtQueryVolumeInformationFile", b) == 0xC0000024u, "y uno que no es archivo, OBJECT_TYPE_MISMATCH"); }
+        #undef VQ
+    }
+
+#ifdef NT_NAMES_TABLE
+#include NT_NAMES_TABLE
+    grp("NM · la tabla de nombres de NT que MIDIO Windows (path.c: test_nt_names)");
+    {
+        /* Sesenta y un nombres, con y sin directorio raiz, y lo que Windows contesta a cada uno.  Es un oraculo: no hay nada que opinar, solo que
+         * coincidir.  Abre la raiz (si la hay) y despues el nombre relativo a ella con FILE_NON_DIRECTORY_FILE, como la suite. */
+        reset(0);
+        unsigned bad = 0, total = (unsigned)(sizeof(NT_NAMES) / sizeof(NT_NAMES[0]));
+        for (unsigned i = 0; i < total; ++i) {
+            dave_handle_t hroot = 0, h = 0;
+            uint32_t st = 0;
+            if (NT_NAMES[i].root) {
+                uint64_t oa = mk_oa_raw(NT_NAMES[i].root);
+                uint64_t a[6] = { HOUT, 0x00100001u /*SYNCHRONIZE|FILE_LIST_DIRECTORY*/, oa, IOSB, 1 /*FILE_SHARE_READ*/,
+                                  0x20u | 0x4000u | 0x1u /*SYNC_NONALERT|BACKUP_INTENT|DIRECTORY_FILE*/ };
+                st = call("NtOpenFile", a); hroot = hout();
+            }
+            if (!st && NT_NAMES[i].name) {
+                uint64_t oa = mk_oa_raw(NT_NAMES[i].name);
+                put64(oa + 8, (uint64_t)hroot);
+                uint64_t a[6] = { HOUT, 0x00120089u /*FILE_GENERIC_READ*/, oa, IOSB, 1, 0x20u | 0x40u /*SYNC_NONALERT|NON_DIRECTORY_FILE*/ };
+                st = call("NtOpenFile", a); h = hout();
+            }
+            if (hroot && NT_NAMES[i].root) { uint64_t cl[1] = { hroot }; (void)call("NtClose", cl); }
+            if (h) { uint64_t cl[1] = { h }; (void)call("NtClose", cl); }
+            int ok = st == NT_NAMES[i].expect || (NT_NAMES[i].broken != 0xFFFFFFFFu && st == NT_NAMES[i].broken);
+            if (!ok) {
+                ++bad;
+                char m[400];
+                snprintf(m, sizeof(m), "fila %u · `%s` + `%s` · esperaba %08x, dio %08x", i, NT_NAMES[i].root ? NT_NAMES[i].root : "(null)",
+                         NT_NAMES[i].name ? NT_NAMES[i].name : "(null)", (unsigned)NT_NAMES[i].expect, (unsigned)st);
+                chk(0, m);
+            }
+        }
+        chk(bad == 0, "las sesenta y una filas coinciden con Windows");
+        /* Y la ruta de DISPOSITIVO · la que daVE informa en ProcessImageFileName y NtQueryObject tiene que poder volver a abrirse. */
+        { dave_handle_t h = 0;
+          uint64_t a[6] = { HOUT, 0x00120089u, mk_oa_raw("\\Device\\HarddiskVolume1\\Windows\\System32\\kernel32.dll"), IOSB, 1, 0x20u | 0x40u };
+          chk(call("NtOpenFile", a) == 0, "`\\Device\\HarddiskVolume1\\...` abre el mismo archivo que `\\??\\C:\\...`");
+          h = hout();
+          uint64_t q[5] = { h, IOSB, BUF2, 64, 9 /*FileNameInformation*/ };
+          (void)call("NtQueryInformationFile", q);
+          chk(get32(BUF2) == 2 * strlen("\\Windows\\System32\\kernel32.dll"), "y su nombre es la ruta SIN unidad, con el caso del arbol");
+          uint64_t cl[1] = { h }; (void)call("NtClose", cl); }
+        { uint64_t a[6] = { HOUT, 0x00120089u, mk_oa_raw("C:\\Windows\\System32\\kernel32.dll"), IOSB, 1, 0x20u | 0x40u };
+          chk(call("NtOpenFile", a) == 0xC000003Bu, "una ruta DOS pasada a NtOpenFile es OBJECT_PATH_SYNTAX_BAD, no un archivo"); }
+        { uint64_t a[6] = { HOUT, 0x00120089u, mk_oa_raw("kernel32.dll"), IOSB, 1, 0x20u | 0x40u };
+          chk(call("NtOpenFile", a) == 0xC000003Bu, "y un nombre a pelo, tambien"); }
+        printf("      %u filas · %u diferencias\n", total, bad);
+    }
+#endif
 
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;

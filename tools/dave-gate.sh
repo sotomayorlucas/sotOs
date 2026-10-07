@@ -1350,7 +1350,7 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1091}"
 # `FileNameInformation` devuelve la HOJA y no la ruta (`foo100e.TMP` donde
 # Windows dice `\temp\foo100e.TMP`), que es la divergencia del almacen
 # indexado por nombre base — ya anotada, y ahora MEDIDA.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-203}"
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-163}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -1557,7 +1557,7 @@ ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2312}"
 # El arnes las llama por SYSCALL CRUDA, porque no viven en ntdll sino en
 # win32u.dll, que usa la segunda tabla de NT (bit 0x1000).  Es exactamente lo
 # que hace un binario que se salta ntdll, asi que de paso ejercita ese camino.
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-112}"
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-111}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,
@@ -1769,15 +1769,15 @@ ntcheck string  "${DAVE_NTDLL_MAX_STRING:-0}"
 ntexec  string  "${DAVE_NTDLL_MIN_STRING_EXEC:-1974174}"
 ntcheck rtlstr  "${DAVE_NTDLL_MAX_RTLSTR:-1}"
 ntexec  rtlstr  "${DAVE_NTDLL_MIN_RTLSTR_EXEC:-2178497}"
-ntcheck path    "${DAVE_NTDLL_MAX_PATH:-19}"
+ntcheck path    "${DAVE_NTDLL_MAX_PATH:-2}"
 ntexec  path    "${DAVE_NTDLL_MIN_PATH_EXEC:-989}"
 ntcheck env     "${DAVE_NTDLL_MAX_ENV:-100}"
 ntexec  env     "${DAVE_NTDLL_MIN_ENV_EXEC:-591}"
 # `directory.c` VUELVE a la corrida (estaba afuera por un bucle que no terminaba) y entra con su tope.  Salio de 4.234 fallos a 120 cuando
 # NtQueryDirectoryFile paso a enumerar un directorio de verdad.  Lo que queda son tres causas dichas: los nombres cortos 8.3 (no hay), los
 # archivos con caracteres que no son ASCII (el almacen es ASCII) y las rarezas de NTFS con `.` y `..` y los nombres que empiezan o terminan en punto.
-ntcheck directory "${DAVE_NTDLL_MAX_DIRECTORY:-120}"
-ntexec  directory "${DAVE_NTDLL_MIN_DIRECTORY_EXEC:-5986}"
+ntcheck directory "${DAVE_NTDLL_MAX_DIRECTORY:-40}"
+ntexec  directory "${DAVE_NTDLL_MIN_DIRECTORY_EXEC:-6060}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \
   && echo "PASS · virtual.c e info.c tambien corrieron · 4550 aserciones mas" \

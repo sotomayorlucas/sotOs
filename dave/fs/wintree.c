@@ -11,8 +11,13 @@
 
 /* ── nombres ────────────────────────────────────────────────────────────── */
 
-static inline unsigned char up(unsigned char c)
-{ return (c >= 'a' && c <= 'z') ? (unsigned char)(c - 32) : c; }
+unsigned char dave_wt_upcase(unsigned char c)
+{
+    if (c >= 'a' && c <= 'z') return (unsigned char)(c - 32);
+    if (c >= 0xE0 && c <= 0xFE && c != 0xF7) return (unsigned char)(c - 0x20);     /* Latin-1: à-þ → À-Þ (÷ no es una letra; ÿ y µ suben fuera de Latin-1) */
+    return c;
+}
+static inline unsigned char up(unsigned char c) { return dave_wt_upcase(c); }
 
 int dave_wt_namecmp(const char *a, size_t alen, const char *b, size_t blen)
 {

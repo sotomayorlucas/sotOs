@@ -534,6 +534,11 @@ typedef struct {
      * operacion igual).  Y un cero ahi es una huella: ningun proceso real
      * tiene cero operaciones «otras». */
     uint64_t n_io_other;
+    /* Las aperturas de archivo que FALLARON y el ultimo estado · cuando una muestra no hace lo que se espera, saber que NtCreateFile/NtOpenFile le contesto
+     * es lo primero que hace falta, y sin esto habia que deducirlo del almacen vacio.  El estado es el de la ULTIMA que fallo, con la ruta canonica. */
+    uint32_t n_open_failed;
+    uint32_t last_open_status;
+    char     last_open_path[96];
     /* ── «CUANTAS» NO ALCANZA · HACE FALTA «CUALES» ──────────────────────
      *
      * `n_info_unmodeled` cuenta las clases de informacion que daVE recibe y

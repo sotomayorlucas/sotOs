@@ -3724,3 +3724,63 @@ de Microsoft en `Program Files` / `ProgramData` se deja afuera y se cuenta.
   (4 KiB); el de uno creado por el programa es el real.
 - **El directorio actual de la caja sigue siendo `C:\sotOs`** (y el temporal de la suite, `C:\temp`): los dos
   viven en el almacén y aparecen en un listado de la raíz. Es una señal que sigue abierta.
+
+## Cuadragésima octava tanda · los nombres de NT, medidos contra Windows
+
+El árbol de la tanda anterior se resolvía con una canonización *amable*: aceptaba `C:\Windows\notepad.exe` y
+`doc0.txt` a pelo, y los pasaba por el directorio actual. **Eso es una huella.** `NtOpenFile("C:\x")` es
+`STATUS_OBJECT_PATH_SYNTAX_BAD` en Windows —el nombre tiene que empezar por `\` y lo resuelve el Object
+Manager—, y una muestra que lo pruebe distingue a daVE sin ninguna técnica de evasión.
+
+### Qué se midió
+
+`test_nt_names` de `path.c` abre **61 nombres** con y sin directorio raíz y anota lo que contesta Windows
+(`tools/dave-nt-names-table.py` la convierte en cabecera de C, y `just test-dave-fs` la corre contra `NtOpenFile`):
+
+| nombre | Windows |
+|---|---|
+| `C:\windows\system32?\kernel32.dll` (sin `\??\`) | `OBJECT_PATH_SYNTAX_BAD` |
+| `\??\C:/` · `\??/C:` · `\??/C:\` | `NAME_NOT_FOUND` · `NAME_NOT_FOUND` · `PATH_NOT_FOUND` (el último componente que no existe es *nombre*; si le sigue algo, es *camino*) |
+| `\??\C:\\windows\…` | **éxito**: una barra de más justo tras el volumen se concede; tres, o una en el medio, no |
+| `…\system32\` abierto con `FILE_NON_DIRECTORY_FILE` | `FILE_IS_A_DIRECTORY` |
+| `…\kernel32.dll\` · `…\foobar\` | `NAME_INVALID` (una barra final sobre un archivo) · `NAME_NOT_FOUND` |
+| con raíz: `\system32\kernel32.dll` | `INVALID_PARAMETER` (no `SYNTAX_BAD`) |
+
+`dave_fs_canon` se reescribió para eso y devuelve cinco errores distintos. **61 de 61 filas coinciden**; la
+primera versión daba 60 (`\??\` a solas es `NAME_INVALID`: el nombre del vínculo está vacío). Se acepta también la ruta de
+**dispositivo** `\Device\HarddiskVolume1\…`, que es la que daVE informa en `ProcessImageFileName` y
+`NtQueryObject`: lo que daVE dice de sí mismo tiene que poder volver a abrirse.
+
+### Lo que arrastró
+
+- **`NtQueryVolumeInformationFile` no existía.** `GetDiskFreeSpaceEx`, `GetVolumeInformation` y `GetDriveType`
+  caen ahí, y «¿cuánto disco tiene?» es de las preguntas más viejas de una muestra evasiva (una caja de análisis
+  tiene 20-60 GB). Ahora contesta ocho clases desde la persona de hardware (`hw_persona.h`): un Samsung 860 EVO de
+  500 GB, partición `C:` de 464,6 GiB con 291,2 GiB libres, NTFS de 4 KiB (512 × 8, la geometría que mide Wine).
+  **Lo que la muestra escribe baja el libre**, exacto al cluster.
+- **Nombres con letras de Latin-1** (`éa.tmp`, `Éb.tmp`): un byte por carácter, mayúsculas de NTFS (`é` ↔ `É`,
+  ordenan *después* de `z`). Antes cualquier carácter no ASCII se sustituía por `?`, que además es un comodín. Una
+  letra fuera de Latin-1 (`Ж`) es `OBJECT_NAME_INVALID` y está dicho: el almacén no guarda Unicode entero.
+- **Un fallo real, que la prueba unitaria encontró y el gate no:** el estado de un listado (patrón y posición) se
+  ataba a *(tabla, handle, generación)*, y `dave_ht_init` devuelve las generaciones a cero: una caja nueva en la misma
+  dirección heredaba la posición de un listado ajeno. Ahora la tabla lleva una **época**.
+- **Los directorios del arnés (`C:\sotOs`, `C:\temp`) no salen al listar la raíz** (un reconocimiento que lista `C:\`
+  y ve `sotOs` sabe dónde está). Se abren, se consultan y se crea adentro como en cualquier carpeta.
+- **`ransom.exe` se regeneró con rutas de NT completas** (`\??\C:\Users\user\Documents\docN.txt`): el nombre a pelo
+  que usaba era un atajo que NT no acepta. Y los documentos sembrados viven en `Documents`, no en el directorio actual
+  de la caja. Un buffer de 32 bytes truncó la ruta sembrada a `…doc0.tx` y el cifrador no encontró nada; lo encontró la
+  línea nueva del resumen de la caja, **`aperturas de archivo que fallaron · N · la última 0x… sobre «ruta»`**, que ahora
+  existe para el siguiente.
+
+### Marcador
+
+| suite | tanda 47 | ahora |
+|---|---|---|
+| `path.c` | 19 | **2** (`C:\nonexistent\nul`: la conversión DOS→NT tendría que mirar el árbol) |
+| `file.c` | 203 | **163** |
+| `om.c` | 112 | **111** |
+| `directory.c` | 120 (5.986 ejecutadas) | **40** (6.060) |
+
+De los 40 de `directory.c`, 36 son las rarezas de NTFS con `.`, `..` y los nombres que empiezan o terminan en punto, y
+uno son los nombres cortos. Gate de daVE: **85 PASS, 0 FAIL**. Host: `just test-dave` entero; `dave_fs_unit` pasa a 30 grupos
+(el de la tabla de Windows, el de volumen, el de Latin-1 y el de los documentos del cifrador).

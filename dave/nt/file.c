@@ -29,6 +29,7 @@
  */
 #include "../fs/store.h"
 #include "../fs/wintree.h"
+#include "../deception/hw_persona.h"
 #include "io.h"
 #include "../nt_table.h"
 #include <string.h>
@@ -206,43 +207,84 @@ static int fs_busy(void *ctx, uint64_t id)
  *     (reabrir el directorio).
  *   · una unidad que no es C: es OBJECT_PATH_NOT_FOUND (NT no encuentra el vinculo `\??\D:`), no un nombre invalido.
  *   · `*trail` dice si el nombre terminaba en barra: quien abre decide si eso es una afirmacion de directorio. */
-/* El nombre `raw` (con `root`, un handle de directorio, o sin el) a ruta canonica · el nucleo de fs_oa_canon, que tambien
- * usan renombrar y enlazar: su `FILE_RENAME_INFORMATION` trae el mismo par raiz+nombre. */
+/* El nombre `raw` (con `root`, un handle de directorio, o sin el) a ruta canonica · el nucleo de fs_oa_canon, que tambien usan renombrar y
+ * enlazar: su `FILE_RENAME_INFORMATION` trae el mismo par raiz+nombre.
+ *
+ * Las reglas son las de la tabla que midio Windows (`test_nt_names` de path.c), y por eso no son las de Win32:
+ *   · SIN raiz el nombre empieza por `\` (si no, OBJECT_PATH_SYNTAX_BAD) y lo resuelve el Object Manager (`\??\C:\...`, `\Device\HarddiskVolume1\...`);
+ *   · CON raiz es RELATIVO a ese directorio, y uno que empieza por `\` es STATUS_INVALID_PARAMETER (no SYNTAX_BAD: la raiz y un nombre
+ *     absoluto se contradicen, y Windows lo dice asi); un nombre VACIO con raiz es la raiz misma (reabrir el directorio);
+ *   · un nombre vacio SIN raiz es OBJECT_PATH_SYNTAX_BAD. */
 static uint32_t fs_canon_in(dave_io_ctx_t *c, uint64_t root, const char *raw, char *canon, size_t cap, int *trail)
 {
     size_t n = strlen(raw);
-    if (trail) *trail = (n > 1 && raw[n - 1] == '\\');
+    if (trail) *trail = 0;
 
-    char joined[DAVE_FS_NAME_MAX * 2 + 40];
+    char joined[DAVE_FS_NAME_MAX * 2 + 60];
     const char *name = raw;
     if (root) {
         const dave_handle_entry_t *re = dave_ht_lookup(c->ht, (dave_handle_t)root);
         if (!re) return DAVE_STATUS_INVALID_HANDLE;
         const dave_fs_file_t *rf = re->type == DAVE_OBJ_FILE ? dave_fs_by_id(c->fs, re->obj_id) : NULL;
         if (!rf || !rf->is_dir) return DAVE_STATUS_INVALID_HANDLE;
-        if (raw[0] == '\\') return DAVE_STATUS_OBJECT_PATH_SYNTAX_BAD;
-        size_t rl = strlen(rf->name);
-        if (rl + n + 2 >= sizeof(joined)) return DAVE_STATUS_OBJECT_NAME_INVALID;
-        memcpy(joined, rf->name, rl);
-        if (n) { if (joined[rl - 1] != '\\') joined[rl++] = '\\'; memcpy(joined + rl, raw, n + 1); }
-        else joined[rl] = 0;
+        if (raw[0] == '\\') return DAVE_STATUS_INVALID_PARAMETER;
+        size_t rl = strlen(rf->name), w = 0;
+        if (rl + n + 8 >= sizeof(joined)) return DAVE_STATUS_OBJECT_NAME_INVALID;
+        memcpy(joined, "\\??\\", 4); w = 4;
+        memcpy(joined + w, rf->name, rl); w += rl;
+        if (n) { if (joined[w - 1] != '\\') joined[w++] = '\\'; memcpy(joined + w, raw, n + 1); }
+        else joined[w] = 0;
         name = joined;
     } else if (!n) {
-        return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+        return DAVE_STATUS_OBJECT_PATH_SYNTAX_BAD;
     }
-    int r = dave_fs_canon(name, DAVE_NT_WIN32_PREFIX, canon, cap);
-    if (r == DAVE_FS_E_NOVOLUME) return DAVE_STATUS_OBJECT_PATH_NOT_FOUND;
-    if (r) return DAVE_STATUS_OBJECT_NAME_INVALID;
-    return DAVE_STATUS_SUCCESS;
+    int r = dave_fs_canon(name, canon, cap, trail);
+    switch (r) {
+    case 0:                          return DAVE_STATUS_SUCCESS;
+    case DAVE_FS_E_SYNTAX:           return DAVE_STATUS_OBJECT_PATH_SYNTAX_BAD;
+    case DAVE_FS_E_NOVOLUME:         return DAVE_STATUS_OBJECT_PATH_NOT_FOUND;
+    case DAVE_FS_E_NOVOLUME_LAST:    return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+    default:                         return DAVE_STATUS_OBJECT_NAME_INVALID;
+    }
+}
+
+/* Lee `chars` unidades UTF-16 de la memoria del programa a un nombre de UN BYTE POR CARACTER (Latin-1).  Cualquier unidad por encima de 0xFF —o un NUL en
+ * medio— no se puede guardar: se rechaza (-2) y NO se sustituye por `?`, que ademas es un comodin y haria que un nombre distinto casara con otro.  -1 es un
+ * fallo de memoria.  Es una divergencia dicha: el almacen no guarda Unicode entero, solo lo que cabe en un byte (`é`, `ñ`, `ü`: el oeste de Europa). */
+static int fs_wide_to_latin1(dave_io_ctx_t *c, uint64_t buf, size_t chars, char *out, size_t cap)
+{
+    if (chars >= cap) return -2;
+    for (size_t i = 0; i < chars; ++i) {
+        uint16_t wc = 0;
+        if (c->mem.read(c->mem.user, buf + i * 2, &wc, 2) != 0) return -1;
+        if (wc == 0 || wc > 0xFF) return -2;
+        out[i] = (char)wc;
+    }
+    out[chars] = 0;
+    return (int)chars;
 }
 
 static uint32_t fs_oa_canon(dave_io_ctx_t *c, uint64_t oa, char *canon, size_t cap, int *trail)
 {
     char raw[DAVE_FS_NAME_MAX + 40];
     if (trail) *trail = 0;
-    if (dave_nt_read_oa_name(c, oa, raw, sizeof(raw)) < 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    raw[0] = 0;
     uint64_t root = 0;
-    if (oa && c->mem.read(c->mem.user, oa + 8, &root, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (oa) {
+        if (c->mem.read(c->mem.user, oa + 8, &root, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        uint64_t us = 0;
+        if (c->mem.read(c->mem.user, oa + 16, &us, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        if (us) {
+            uint16_t len = 0; uint64_t buf = 0;
+            if (c->mem.read(c->mem.user, us, &len, 2) != 0 || c->mem.read(c->mem.user, us + 8, &buf, 8) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+            if (buf && len) {
+                int r = fs_wide_to_latin1(c, buf, len / 2, raw, sizeof(raw));
+                if (r == -1) return DAVE_STATUS_ACCESS_VIOLATION;
+                if (r < 0) return DAVE_STATUS_OBJECT_NAME_INVALID;
+            }
+        }
+    }
     return fs_canon_in(c, root, raw, canon, cap, trail);
 }
 
@@ -330,22 +372,17 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
     if ((opts & DAVE_FILE_DIRECTORY_FILE) && (opts & DAVE_FILE_NON_DIRECTORY_FILE))
         return DAVE_STATUS_INVALID_PARAMETER;
 
-    /* UNA BARRA FINAL ES UNA AFIRMACION, NO UN ADORNO.
+    /* UNA BARRA FINAL ES UNA AFIRMACION, NO UN ADORNO · y su significado depende de lo que haya.
      *
-     * `C:\tmp\foo\` dice «foo es un DIRECTORIO».  Si el llamador no pidio
-     * `FILE_DIRECTORY_FILE`, el nombre y las opciones se contradicen y NT lo
-     * rechaza con OBJECT_NAME_INVALID (file.c:4877-4882) — no con «no existe»,
-     * que mandaria al programa a crearlo.  Recortarla y seguir seria dejar que
-     * un nombre signifique dos cosas segun quien lo lea.
-     *
-     * Y los caracteres que un nombre no puede llevar (`" * / : < > ? |`) los
-     * rechaza la canonizacion: `?` y `*` son COMODINES, y guardarlos como texto
-     * haria aparecer en una enumeracion un archivo que ningun sistema de archivos
-     * real podria tener. */
+     * `C:\tmp\foo\` dice «foo es un DIRECTORIO».  Lo que Windows contesta (path.c, medido) es:
+     *   · si existe y es un directorio, se abre como cualquier directorio (y con FILE_NON_DIRECTORY_FILE es FILE_IS_A_DIRECTORY);
+     *   · si existe y es un ARCHIVO, OBJECT_NAME_INVALID: el nombre se contradice con lo que hay;
+     *   · si no existe, OBJECT_NAME_NOT_FOUND al abrir, y al CREAR sin `FILE_DIRECTORY_FILE` OBJECT_NAME_INVALID (file.c:4877-4882) — no «no
+     *     existe», que mandaria al programa a crearlo como archivo.
+     * Antes se rechazaba toda barra final sin FILE_DIRECTORY_FILE, y eso confundia las tres. */
     int trail = 0;
     { uint32_t cst = fs_oa_canon(c, args[2], canon, sizeof(canon), &trail);
-      if (cst != DAVE_STATUS_SUCCESS) return cst;
-      if (trail && !(opts & DAVE_FILE_DIRECTORY_FILE)) return DAVE_STATUS_OBJECT_NAME_INVALID; }
+      if (cst != DAVE_STATUS_SUCCESS) return cst; }
 
     uint32_t attr_in = DAVE_ARG_U32(args[5]);
     /* ── UN DIRECTORIO NO SE SOBREESCRIBE ───────────────────────────────
@@ -374,6 +411,12 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
     dave_fs_file_t *f = dave_fs_resolve(c->fs, canon, fs_busy, c, &rerr);
     if (rerr) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
     uint64_t info = 0;
+    if (f && trail && !f->is_dir) return DAVE_STATUS_OBJECT_NAME_INVALID;     /* `kernel32.dll\` · el nombre se contradice con lo que hay */
+    if (!f && trail && !(opts & DAVE_FILE_DIRECTORY_FILE) && disp != DAVE_FILE_OPEN) {
+        char par0[DAVE_FS_NAME_MAX];
+        if (!fs_parent(canon, par0, sizeof(par0)) || dave_fs_dirkind(c->fs, par0) == 1)
+            return DAVE_STATUS_OBJECT_NAME_INVALID;                                /* crear `foo\` sin pedir un directorio */
+    }
     if (!f) {
         /* ── «FALTA EL NOMBRE» NO ES «FALTA UN DIRECTORIO DEL CAMINO» ───────
          *
@@ -578,11 +621,27 @@ static uint32_t nt_query_attrs_file(void *ctx, const uint64_t *args, uint64_t *o
 static uint32_t nt_query_full_attrs_file(void *ctx, const uint64_t *args, uint64_t *out)
 { (void)out; return file_query_attrs(ctx, args, 1); }
 
+/* Anota la apertura que fallo · ver `n_open_failed` en io.h.  La ruta se vuelve a leer del OBJECT_ATTRIBUTES (no es la canonica si fallo antes de canonizar). */
+static uint32_t note_open(dave_io_ctx_t *c, const uint64_t *args, uint32_t st)
+{
+    if (st == DAVE_STATUS_SUCCESS || !c) return st;
+    c->n_open_failed++;
+    c->last_open_status = st;
+    char tmp[DAVE_FS_NAME_MAX];
+    int tr = 0;
+    uint32_t r = fs_oa_canon(c, args[2], tmp, sizeof(tmp), &tr);
+    const char *src = r == DAVE_STATUS_SUCCESS ? tmp : "(sin ruta canonica)";
+    size_t n = 0;
+    while (src[n] && n + 1 < sizeof(c->last_open_path)) { c->last_open_path[n] = src[n]; ++n; }
+    c->last_open_path[n] = 0;
+    return st;
+}
+
 static uint32_t nt_create_file(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
     if (!ctx || !args) return DAVE_STATUS_INVALID_PARAMETER;
-    return file_open_common(ctx, args, "NtCreateFile");
+    return note_open(ctx, args, file_open_common(ctx, args, "NtCreateFile"));
 }
 
 /* NtOpenFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
@@ -604,7 +663,7 @@ static uint32_t nt_open_file(void *ctx, const uint64_t *args, uint64_t *out)
     a[7] = DAVE_FILE_OPEN;   /* la disposicion es FIJA · abrir o fallar */
     a[8] = args[5];          /* OpenOptions == CreateOptions */
     a[9] = 0; a[10] = 0;     /* EaBuffer/EaLength · no existen en el open */
-    return file_open_common(ctx, a, "NtOpenFile");
+    return note_open(ctx, a, file_open_common(ctx, a, "NtOpenFile"));
 }
 
 /* NtReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer,
@@ -982,14 +1041,9 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         size_t chars = nlen / 2;
         char path[DAVE_FS_NAME_MAX + 40];
         if (chars == 0) return DAVE_STATUS_INVALID_PARAMETER;
-        if (chars >= sizeof(path)) return DAVE_STATUS_OBJECT_NAME_INVALID;
-        for (size_t i = 0; i < chars; ++i) {
-            uint16_t wc = 0;
-            if (c->mem.read(c->mem.user, args[2] + 20 + i * 2, &wc, 2) != 0)
-                return DAVE_STATUS_ACCESS_VIOLATION;
-            path[i] = (wc < 0x80) ? (char)wc : '?';
-        }
-        path[chars] = 0;
+        { int r = fs_wide_to_latin1(c, args[2] + 20, chars, path, sizeof(path));
+          if (r == -1) return DAVE_STATUS_ACCESS_VIOLATION;
+          if (r < 0) return DAVE_STATUS_OBJECT_NAME_INVALID; }
         /* El destino es una RUTA · absoluta, o relativa al directorio `RootDirectory` (+8) de la estructura. */
         char name[DAVE_FS_NAME_MAX];
         { uint64_t rootdir = 0;
@@ -1198,6 +1252,7 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
 #define DIRSTATE_N 16
 static struct dirstate {
     const void   *ht;
+    uint32_t      epoch;             /* de que INICIALIZACION de la tabla de handles · una caja nueva puede ocupar la misma direccion */
     dave_handle_t h;
     uint32_t      gen;
     int           used;
@@ -1210,13 +1265,13 @@ static unsigned g_ds_rr;
 static struct dirstate *dirstate_for(const dave_io_ctx_t *c, dave_handle_t h, uint32_t gen, int create)
 {
     for (int i = 0; i < DIRSTATE_N; ++i)
-        if (g_ds[i].used && g_ds[i].ht == c->ht && g_ds[i].h == h && g_ds[i].gen == gen) return &g_ds[i];
+        if (g_ds[i].used && g_ds[i].ht == c->ht && g_ds[i].epoch == c->ht->epoch && g_ds[i].h == h && g_ds[i].gen == gen) return &g_ds[i];
     if (!create) return NULL;
     int at = -1;
     for (int i = 0; i < DIRSTATE_N; ++i) if (!g_ds[i].used) { at = i; break; }
     if (at < 0) at = (int)(g_ds_rr++ % DIRSTATE_N);        /* lleno: se pisa uno · un listado viejo que nadie sigue */
     memset(&g_ds[at], 0, sizeof(g_ds[at]));
-    g_ds[at].used = 1; g_ds[at].ht = c->ht; g_ds[at].h = h; g_ds[at].gen = gen;
+    g_ds[at].used = 1; g_ds[at].ht = c->ht; g_ds[at].epoch = c->ht->epoch; g_ds[at].h = h; g_ds[at].gen = gen;
     return &g_ds[at];
 }
 
@@ -1233,7 +1288,7 @@ void dave_file_dup_state(dave_io_ctx_t *c, dave_handle_t src, uint32_t src_gen, 
     struct dirstate *n = dirstate_for(c, dst, d->generation, 1);
     if (!n) return;
     *n = local;
-    n->h = dst; n->gen = d->generation; n->ht = c->ht; n->used = 1;
+    n->h = dst; n->gen = d->generation; n->ht = c->ht; n->epoch = c->ht->epoch; n->used = 1;
 }
 
 /* Donde empieza el nombre en cada clase · -1 si no es una clase de directorio. */
@@ -1326,13 +1381,10 @@ static uint32_t nt_query_dir(void *ctx, const uint64_t *args, uint64_t *out)
             size_t n = plen / 2;
             if (n >= sizeof(ds->pat)) n = sizeof(ds->pat) - 1;
             if (pbuf && n) {
-                for (size_t i = 0; i < n; ++i) {
-                    uint16_t wc = 0;
-                    if (c->mem.read(c->mem.user, pbuf + i * 2, &wc, 2) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
-                    char ch = (wc < 0x80) ? (char)wc : '?';
-                    ds->pat[i] = (ch >= 'a' && ch <= 'z') ? (char)(ch - 32) : ch;
-                }
-                ds->pat[n] = 0;
+                { int r = fs_wide_to_latin1(c, pbuf, n, ds->pat, sizeof(ds->pat));
+                  if (r == -1) return DAVE_STATUS_ACCESS_VIOLATION;
+                  if (r < 0) { ds->pat[0] = 1; ds->pat[1] = 0; }       /* un patron con un caracter que no se guarda no casa NADA (nombre de un byte 0x01 no existe) */
+                  else for (size_t i = 0; i < (size_t)r; ++i) ds->pat[i] = (char)dave_wt_upcase((unsigned char)ds->pat[i]); }
                 ds->has_pat = 1;
             }
         }
@@ -1702,6 +1754,100 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
     return DAVE_STATUS_SUCCESS;
 }
 
+/* NtQueryVolumeInformationFile(FileHandle, IoStatusBlock, FsInformation, Length, FsInformationClass)
+ *
+ * `GetDiskFreeSpaceEx`, `GetVolumeInformation` y `GetDriveType` caen aqui, y «¿cuanto disco tiene esta maquina?» es de las preguntas mas viejas de
+ * una muestra evasiva: una caja de analisis tiene veinte o sesenta gigas.  Las respuestas salen de UN sitio, la persona de hardware
+ * (dave/deception/hw_persona.h): un SSD de 500 GB con NTFS de 4 KiB por cluster, que es la geometria que mide la suite de Wine (512 × 8).  El libre
+ * BAJA con lo que la muestra escribe en el almacen: medir el disco antes y despues de escribir tiene que dar una diferencia.
+ *
+ * Clases: Volume(1), Size(3), Device(4), Attribute(5), Control(6), FullSize(7), ObjectId(8), SectorSize(11).  La de etiqueta (2) solo se ESCRIBE, y
+ * las demas no son de un volumen NTFS: INVALID_INFO_CLASS.  Un buffer menor que la parte fija es INFO_LENGTH_MISMATCH y no se toca nada; en las dos
+ * de longitud variable (Volume y Attribute), uno que da para la cabecera pero no para el texto recibe lo que cabe y STATUS_BUFFER_OVERFLOW. */
+static void put_wstr(uint8_t *b, const char *a, size_t chars) { for (size_t i = 0; i < chars; ++i) { b[i * 2] = (uint8_t)a[i]; b[i * 2 + 1] = 0; } }
+
+static uint32_t nt_query_volume_info(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    c->n_io_other++;
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    if (e->type != DAVE_OBJ_FILE && e->type != DAVE_OBJ_DEVICE) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+    uint32_t cls = DAVE_ARG_U32(args[4]), len = DAVE_ARG_U32(args[3]);
+
+    const uint64_t UNIT = 4096, total_u = DHW_VOL_TOTAL_BYTES / UNIT;
+    uint64_t used_u = dave_fs_used_bytes(c->fs) / UNIT;
+    uint64_t free_u = DHW_VOL_FREE_BYTES / UNIT;
+    free_u = free_u > used_u ? free_u - used_u : 0;
+
+    uint8_t b[160];
+    memset(b, 0, sizeof(b));
+    size_t fixed = 0, total = 0;           /* la parte fija y el tamaño completo que pide la clase */
+    switch (cls) {
+    case 1: {                              /* FILE_FS_VOLUME_INFORMATION */
+        uint64_t ct = 0; dave_wt_times(DAVE_WT_ROOT, &ct, NULL, NULL);
+        size_t ll = strlen(DHW_VOL_LABEL);
+        fixed = 18; total = 18 + ll * 2;
+        memcpy(b + 0, &ct, 8);
+        { uint32_t v = DHW_VOL_SERIAL; memcpy(b + 8, &v, 4); }
+        { uint32_t v = (uint32_t)(ll * 2); memcpy(b + 12, &v, 4); }
+        b[16] = 1;                         /* SupportsObjects */
+        put_wstr(b + 18, DHW_VOL_LABEL, ll);
+        break; }
+    case 3:                                /* FILE_FS_SIZE_INFORMATION */
+        fixed = total = 24;
+        memcpy(b + 0, &total_u, 8); memcpy(b + 8, &free_u, 8);
+        { uint32_t v = 8; memcpy(b + 16, &v, 4); v = 512; memcpy(b + 20, &v, 4); }
+        break;
+    case 4:                                /* FILE_FS_DEVICE_INFORMATION · FILE_DEVICE_DISK montado */
+        fixed = total = 8;
+        { uint32_t v = 7; memcpy(b + 0, &v, 4); v = 0x20; memcpy(b + 4, &v, 4); }
+        break;
+    case 5: {                              /* FILE_FS_ATTRIBUTE_INFORMATION */
+        size_t nl = strlen(DHW_VOL_FS);
+        fixed = 12; total = 12 + nl * 2;
+        { uint32_t v = DHW_VOL_FS_FLAGS; memcpy(b + 0, &v, 4); }
+        { uint32_t v = DHW_VOL_MAX_COMPONENT; memcpy(b + 4, &v, 4); }
+        { uint32_t v = (uint32_t)(nl * 2); memcpy(b + 8, &v, 4); }
+        put_wstr(b + 12, DHW_VOL_FS, nl);
+        break; }
+    case 6: {                              /* FILE_FS_CONTROL_INFORMATION · sin cuotas */
+        fixed = total = 48;
+        uint64_t none = ~0ull;
+        memcpy(b + 24, &none, 8); memcpy(b + 32, &none, 8);
+        { uint32_t v = 0; memcpy(b + 40, &v, 4); }
+        break; }
+    case 7:                                /* FILE_FS_FULL_SIZE_INFORMATION · sin cuotas, asi que «de quien llama» y «real» coinciden */
+        fixed = total = 32;
+        memcpy(b + 0, &total_u, 8); memcpy(b + 8, &free_u, 8); memcpy(b + 16, &free_u, 8);
+        { uint32_t v = 8; memcpy(b + 24, &v, 4); v = 512; memcpy(b + 28, &v, 4); }
+        break;
+    case 8: {                              /* FILE_FS_OBJECTID_INFORMATION · el id del volumen, derivado del numero de serie */
+        fixed = total = 64;
+        uint32_t ser = DHW_VOL_SERIAL;
+        for (int k = 0; k < 16; ++k) b[k] = (uint8_t)(ser >> ((k & 3) * 8)) ^ (uint8_t)(0x5A + k);
+        break; }
+    case 11:                               /* FILE_FS_SECTOR_SIZE_INFORMATION · un SSD de 512 logicos y 512 fisicos */
+        fixed = total = 28;
+        { uint32_t v = 512; memcpy(b + 0, &v, 4); memcpy(b + 4, &v, 4); memcpy(b + 8, &v, 4); memcpy(b + 12, &v, 4); }
+        { uint32_t v = 0x00000003u; memcpy(b + 16, &v, 4); }          /* ALIGNED_DEVICE | PARTITION_ALIGNED */
+        break;
+    default:
+        dave_nt_unmodeled(c, "NtQueryVolumeInformationFile", cls);
+        return DAVE_STATUS_INVALID_INFO_CLASS;
+    }
+    if (len < fixed) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    if (!args[2]) return DAVE_STATUS_ACCESS_VIOLATION;
+    size_t put = total < len ? total : len;
+    if (c->mem.write(c->mem.user, args[2], b, put) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    uint32_t st = put < total ? DAVE_STATUS_BUFFER_OVERFLOW : DAVE_STATUS_SUCCESS;
+    { uint32_t ist = iosb2(c, args[1], st, put);
+      if (ist != DAVE_STATUS_SUCCESS) return ist; }
+    return st;
+}
+
 int dave_file_register(void)
 {
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
@@ -1713,6 +1859,7 @@ int dave_file_register(void)
         { "NtSetInformationFile",  nt_set_info_file },
         { "NtQueryDirectoryFile",  nt_query_dir },
         { "NtQueryInformationFile", nt_query_info_file },
+        { "NtQueryVolumeInformationFile", nt_query_volume_info },
     };
     int n = 0;
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {
