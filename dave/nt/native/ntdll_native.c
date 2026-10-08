@@ -171,6 +171,15 @@ static void *dn_vm(u64 bytes)
     return base;
 }
 
+/* LOS PARAMETROS DEL PROCESO NACEN FUERA DEL MONTON Y SE ADOPTAN · env.c:515-544 mide que `PEB->ProcessParameters` y su `Environment`
+ * son bloques del monton del proceso (HeapSize los contesta, AllocationSize == Size == HeapSize, EnvironmentSize == HeapSize del entorno,
+ * y el entorno es un bloque APARTE), y lo mide ANTES de que el programa pida nada.  En NT los pone ahi LdrpInitializeProcess; aqui el
+ * bloque lo arma el espacio de la caja antes de que corra nada (dave/nt/peb.c) y la adopcion la hace LdrInitializeThunk, por donde entra el
+ * hilo inicial (mas abajo).  El bloque original queda mapeado y valido —un programa que haya guardado un puntero a el sigue leyendo lo
+ * mismo.  No se adopta desde dn_alloc: eso obligaria a leer el TEB en cada primer monton, y los unit del host que no arman TEB morian. */
+static void dn_params_adopt(void);
+static int dn_adopted;
+
 static void *dn_alloc(u64 n)
 {
     u64 need = n + DN_HDR;
@@ -771,18 +780,27 @@ static const u16 *dn_env_block(void)
     return *(const u16 **)(par + 0x80);
 }
 
-/* Busca `name` (largo `n`, sin distinguir mayusculas) y devuelve el valor. */
-static const u16 *dn_env_find(const u16 *name, u32 n, u32 *vlen)
+/* EL NOMBRE DE UNA ENTRADA termina en el primer `=` QUE NO SEA EL PRIMER CARACTER · `=C:=C:\x` es la variable `=C:` (las de unidad
+ * actual del cmd), `=oOH=III` es `=oOH` (env.c:78, medido) y `==also` es `=` (env.c:716).  Con el corte en el primer `=` a secas, un nombre
+ * vacio casaba con cualquiera de ellas (env.c:79: `""` tiene que ser VARIABLE_NOT_FOUND). */
+static u32 dn_env_namelen(const u16 *e)
 {
-    const u16 *e = dn_env_block();
-    if (!e) return 0;
+    u32 k = (e[0] == '=') ? 1 : 0;
+    while (e[k] && e[k] != '=') ++k;
+    return k;
+}
+
+/* Busca `name` (largo `n`, sin distinguir mayusculas) en `env` (NULL = el del proceso) y devuelve el valor. */
+static const u16 *dn_env_find(const u16 *env, const u16 *name, u32 n, u32 *vlen)
+{
+    const u16 *e = env ? env : dn_env_block();
+    if (!e || !n) return 0;
     while (*e) {
-        u32 k = 0;
-        while (e[k] && e[k] != '=') ++k;
-        if (k == n) {
+        u32 k = dn_env_namelen(e);
+        if (k == n && e[k] == '=') {
             u32 i = 0;
             while (i < n && dn_fold(e[i]) == dn_fold(name[i])) ++i;
-            if (i == n && e[k] == '=') {
+            if (i == n) {
                 const u16 *v = e + k + 1;
                 u32 m = 0;
                 while (v[m]) ++m;
@@ -796,38 +814,57 @@ static const u16 *dn_env_find(const u16 *name, u32 n, u32 *vlen)
     return 0;
 }
 
-/* Expande en `dst` (capacidad en CARACTERES).  Devuelve el largo TOTAL que
- * hace falta, contando lo que no entro -- como `snprintf`, no como `strcpy`.
+/* Expande `src` en `dst` (capacidad `cap` en CARACTERES) usando `env` (NULL = el del proceso).  Devuelve el largo TOTAL de la expansion
+ * sin el cero, aunque no entre, para que el llamador sepa cuanto pedir.
  *
- * ANTES abortaba (devolvia 0, sin escribir nada) apenas el resultado no
- * entraba en `cap`.  Real NT no hace eso: `RtlExpandEnvironmentStrings[_U]`
- * SIEMPRE dice cuanto hace falta (para que el llamador pida un buffer mas
- * grande y reintente, el patron de siempre en esta API) y ADEMAS deja lo que
- * entro escrito -- env.c:325 lo mide con el buffer envenenado con
- * "abcdefghijklmnopqrstuv" y comparando cuanto de eso sigue intacto. */
-static u32 dn_expand(const u16 *src, u32 n, u16 *dst, u32 cap)
+ * LO QUE SE ESCRIBE CUANDO NO ENTRA ESTA MEDIDO, y no es «lo que cabe» (env.c:250-350, 49 casos con el buffer envenenado con
+ * «abcdefghijklmnopqrstuv» y comparando lo que queda):
+ *   · un TEXTO (lo que no es variable, y tambien `%NOEXISTE%` y un `%` sin cerrar, que se copian tal cual) entra caracter a caracter
+ *     mientras quede sitio para el y para un cero (`cap - o - 1`); si se corta, NO se escribe ningun cero y ahi termina la salida;
+ *   · el VALOR de una variable entra entero o no entra: si cabe con su cero se copia con el cero; si no, se escribe un cero en la
+ *     posicion actual (si hay sitio) y ahi termina la salida;
+ *   · si todo entro, un cero al final.
+ * El largo total se sigue contando despues de cortar. */
+static u32 dn_expand(const u16 *env, const u16 *src, u32 n, u16 *dst, u32 cap)
 {
-    u32 o = 0;
-    for (u32 i = 0; i < n; ) {
+    u32 o = 0, total = 0;
+    int stopped = (dst == 0);
+    u32 i = 0;
+    while (i < n) {
+        const u16 *lit = 0; u32 L = 0;              /* un tramo literal, o */
+        const u16 *val = 0; u32 vl = 0;             /* el valor de una variable */
         if (src[i] != '%') {
-            if (o < cap) dst[o] = src[i];
-            ++o; ++i;
-            continue;
+            u32 j = i; while (j < n && src[j] != '%') ++j;
+            lit = src + i; L = j - i; i = j;
+        } else {
+            u32 j = i + 1; while (j < n && src[j] != '%') ++j;
+            if (j < n && (val = dn_env_find(env, src + i + 1, j - i - 1, &vl)) != 0) {
+                i = j + 1;
+            } else if (j < n) {                     /* `%nombre%` que no existe: literal, con sus dos porcientos */
+                lit = src + i; L = j - i + 1; i = j + 1;
+            } else {                                /* `%` sin cerrar: literal hasta el final */
+                lit = src + i; L = n - i; i = n;
+            }
         }
-        u32 j = i + 1;
-        while (j < n && src[j] != '%') ++j;
-        u32 vl = 0;
-        const u16 *v = (j < n) ? dn_env_find(src + i + 1, j - i - 1, &vl) : 0;
-        if (!v) {   /* no esta · se copia el `%` y se sigue, sin perder nada */
-            if (o < cap) dst[o] = src[i];
-            ++o; ++i;
-            continue;
+        if (lit) {
+            total += L;
+            if (!stopped) {
+                u32 room = (cap > o + 1) ? cap - o - 1 : 0;
+                u32 c = L < room ? L : room;
+                for (u32 k = 0; k < c; ++k) dst[o + k] = lit[k];
+                o += c;
+                if (c < L) stopped = 1;
+            }
+        } else {
+            total += vl;
+            if (!stopped) {
+                if (o + vl + 1 <= cap) { for (u32 k = 0; k < vl; ++k) dst[o + k] = val[k]; o += vl; dst[o] = 0; }
+                else { if (o < cap) dst[o] = 0; stopped = 1; }
+            }
         }
-        for (u32 k = 0; k < vl; ++k) { if (o < cap) dst[o] = v[k]; ++o; }
-        i = j + 1;
     }
-    if (o < cap) dst[o] = 0;
-    return o;
+    if (!stopped && o < cap) dst[o] = 0;
+    return total;
 }
 
 /* ── `NtQuerySystemTime` Y `NtGetTickCount` NO SON SYSCALLS ──────────────
@@ -988,30 +1025,12 @@ DN_EXPORT NTSTATUS RtlExpandEnvironmentStrings_U(void *env,
                                                  UNICODE_STRING *dst,
                                                  u32 *ret_len)
 {
-    (void)env;   /* Un bloque de entorno ALTERNATIVO · daVE usa siempre el del
-                  * proceso.  Divergencia anotada: un programa que arme uno
-                  * propio para un hijo veria el suyo ignorado. */
-    static u16 tmp[2048];
     if (!src || !dst) return STATUS_INVALID_PARAMETER;
-    u32 n = dn_expand(src->Buffer, (u32)(src->Length / 2), tmp, 2048);
-    u32 need = (n + 1) * 2;
-    if (ret_len) *ret_len = need;
-    if (!dst->Buffer) return STATUS_BUFFER_TOO_SMALL;
-    u32 avail = dst->MaximumLength / 2;   /* capacidad de dst, en WCHARs */
-    if (avail > n) {
-        /* Entra CON el cero final. */
-        for (u32 i = 0; i <= n; ++i) dst->Buffer[i] = tmp[i];
-        dst->Length = (u16)(n * 2);
-        return STATUS_SUCCESS;
-    }
-    /* No entra.  Se copia lo que SI entra -- reservando UN lugar que se deja
-     * SIN TOCAR (no es el cero: `avail-1` queda con lo que ya tuviera el
-     * llamador, env.c:327/348 lo comprueban byte a byte contra el veneno del
-     * buffer) -- y se dice cuanto hacia falta de verdad via `ret_len`, que ya
-     * quedo puesto arriba. */
-    u32 copy_n = avail ? avail - 1 : 0;
-    for (u32 i = 0; i < copy_n; ++i) dst->Buffer[i] = tmp[i];
-    dst->Length = (u16)(copy_n * 2);
+    u32 cap = dst->Buffer ? dst->MaximumLength / 2 : 0;
+    u32 n = dn_expand((const u16 *)env, src->Buffer, (u32)(src->Length / 2), dst->Buffer ? dst->Buffer : 0, cap);
+    if (ret_len) *ret_len = (n + 1) * 2;
+    if (n + 1 <= cap) { dst->Length = (u16)(n * 2); return STATUS_SUCCESS; }
+    dst->Length = (u16)((n < cap ? n : (cap ? cap - 1 : 0)) * 2);
     return STATUS_BUFFER_TOO_SMALL;
 }
 
@@ -1399,17 +1418,49 @@ static u64 dn_env_bytes(const u16 *e)
     return (u64)(p - e + 1) * 2;      /* incluye el cero de cierre */
 }
 
+/* La adopcion · ver arriba de dn_alloc y LdrInitializeThunk.  Los `Buffer` que apuntan DENTRO del bloque viejo se trasladan (los que apuntan fuera, como el directorio
+ * actual cuando vive aparte, quedan); si el entorno esta dentro del bloque, el bloque nuevo termina donde empieza el entorno (es lo que
+ * `Size` significa en un bloque de proceso: env.c:534-537 recorre las cadenas y exige llegar justo a `params + Size`). */
+static void dn_params_adopt(void)
+{
+    u8 *teb = dn_teb(); if (!teb) return;
+    u8 *peb = *(u8 **)(teb + 0x60); if (!peb) return;
+    u8 *par = *(u8 **)(peb + 0x20); if (!par) return;
+    dn_hacq(); dn_hdr *own = dn_hdr_of(par); dn_hrel();
+    if (own) return;
+    u64 size = *(u32 *)(par + 4); if (size < 0x410) size = 0x410;
+    u16 *env = *(u16 **)(par + 0x80); u64 envsz = *(u64 *)(par + 0x3F0);
+    u64 psz = size;
+    if (env && (u8 *)env > par && (u8 *)env < par + size) psz = (u64)((u8 *)env - par);
+    u8 *np = (u8 *)dn_alloc(psz); if (!np) return;
+    for (u64 k = 0; k < psz; ++k) np[k] = par[k];
+    static const u16 OFF[8] = { 0x38, 0x50, 0x60, 0x70, 0xB0, 0xC0, 0xD0, 0xE0 };
+    for (u32 k = 0; k < 8; ++k) {
+        u8 **b = (u8 **)(np + OFF[k] + 8);
+        if (*b >= par && *b < par + size) *b = np + (*b - par);
+    }
+    *(u32 *)(np + 0) = (u32)psz; *(u32 *)(np + 4) = (u32)psz;
+    if (env) {
+        if (!envsz) envsz = dn_env_bytes(env);
+        u8 *ne = (u8 *)dn_alloc(envsz);
+        if (ne) {
+            for (u64 k = 0; k < envsz; ++k) ne[k] = ((u8 *)env)[k];
+            *(u16 **)(np + 0x80) = (u16 *)ne; *(u64 *)(np + 0x3F0) = envsz;
+        }
+    }
+    *(u8 **)(peb + 0x20) = np;
+}
+
 /* Busca la entrada `name` y devuelve su principio, o 0. */
 static const u16 *dn_env_entry(const u16 *e, const u16 *name, u32 n)
 {
-    if (!e) return 0;
+    if (!e || !n) return 0;
     while (*e) {
-        u32 k = 0;
-        while (e[k] && e[k] != '=') ++k;
-        if (k == n) {
+        u32 k = dn_env_namelen(e);
+        if (k == n && e[k] == '=') {
             u32 i = 0;
             while (i < n && dn_fold(e[i]) == dn_fold(name[i])) ++i;
-            if (i == n && e[k] == '=') return e;
+            if (i == n) return e;
         }
         while (*e) ++e;
         ++e;
@@ -1456,9 +1507,7 @@ DN_EXPORT NTSTATUS RtlQueryEnvironmentVariable_U(u16 *env,
     const u16 *ent = dn_env_entry(e, name->Buffer, (u32)(name->Length / 2));
     if (!ent) return (NTSTATUS)0xC0000100u /*STATUS_VARIABLE_NOT_FOUND*/;
 
-    u32 k = 0;
-    while (ent[k] != '=') ++k;
-    const u16 *v = ent + k + 1;
+    const u16 *v = ent + dn_env_namelen(ent) + 1;
     u32 m = 0;
     while (v[m]) ++m;
 
@@ -1472,6 +1521,15 @@ DN_EXPORT NTSTATUS RtlQueryEnvironmentVariable_U(u16 *env,
     return STATUS_SUCCESS;
 }
 
+/* `ProcessParameters->EnvironmentSize` · lo que MIDE el bloque, y es el tamaño del bloque de monton si lo es (env.c:596-643: se compara
+ * contra HeapSize), o el largo del contenido si no (el bloque inicial, que escribe la caja y no esta en el monton). */
+static void dn_env_set_size(u8 *par, u16 *env)
+{
+    u64 sz = RtlSizeHeap(0, 0, env);
+    if (sz == (u64)-1) sz = dn_env_bytes(env);
+    *(u64 *)(par + 0x3F0) = sz;
+}
+
 DN_EXPORT NTSTATUS RtlSetCurrentEnvironment(u16 *env, u16 **old)
 {
     u8 *teb = dn_teb();
@@ -1483,62 +1541,77 @@ DN_EXPORT NTSTATUS RtlSetCurrentEnvironment(u16 *env, u16 **old)
     u16 **slot = (u16 **)(par + 0x80);
     if (old) *old = *slot;
     *slot = env;
+    dn_env_set_size(par, env);
     return STATUS_SUCCESS;
 }
 
 /* Poner o BORRAR una variable · `value == NULL` borra.
  *
- * El bloque se rearma ENTERO en vez de parchearse en el sitio.  Es mas caro y
- * es lo correcto: una ristra de cadenas no tiene hueco donde crecer, y
- * escribir «un poco mas» sobre la que sigue es como se pierde la mitad del
- * entorno sin que nada lo diga. */
+ * El bloque se rearma ENTERO (en un temporal) en vez de parchearse en el sitio: una ristra de cadenas no tiene hueco donde crecer, y
+ * escribir «un poco mas» sobre la que sigue es como se pierde la mitad del entorno sin que nada lo diga.  Pero el resultado VUELVE AL
+ * MISMO BLOQUE si cabe en el (lo que midio env.c:627-643: borrar variables del entorno actual no cambia `EnvironmentSize` ni el bloque que
+ * HeapSize ve), y si no, al nuevo, del tamaño EXACTO del contenido (env.c:594-604: `EnvironmentSize == largo == HeapSize`).
+ *
+ * El `=` en el NOMBRE partiria la entrada al releerla · salvo como PRIMER caracter, que NT admite (`=C:`, `=too`, `=`; env.c:708-717). */
 DN_EXPORT NTSTATUS RtlSetEnvironmentVariable(u16 **env,
                                              const UNICODE_STRING *name,
                                              const UNICODE_STRING *value)
 {
     if (!name || !name->Length) return STATUS_INVALID_PARAMETER;
-    /* Un `=` en el NOMBRE partiria la entrada en dos al releerla. */
-    for (u16 i = 0; i < name->Length / 2; ++i)
+    for (u16 i = 1; i < name->Length / 2; ++i)
         if (name->Buffer[i] == '=') return STATUS_INVALID_PARAMETER;
 
-    const u16 *src = env ? (const u16 *)*env : dn_env_block();
+    u16 *cur = env ? *env : (u16 *)dn_env_block();
+    const u16 *src = cur;
     u32 nn = (u32)(name->Length / 2);
     u32 vn = value ? (u32)(value->Length / 2) : 0;
 
+    /* Borrar lo que no esta es EXITO (env.c:689-690, 700-701): no hay nada que hacer, y no es un error. */
+    if (!value && !dn_env_entry(src, name->Buffer, nn)) return STATUS_SUCCESS;
+
     u64 have = dn_env_bytes(src);
     u64 cap = have + (u64)(nn + vn + 3) * 2 + 8;
-    u16 *dst = (u16 *)dn_alloc(cap);
-    if (!dst) return STATUS_NO_MEMORY;
+    u16 *tmp = (u16 *)dn_alloc(cap);
+    if (!tmp) return STATUS_NO_MEMORY;
 
     u64 o = 0;
-    int found = 0;
     if (src) {
         const u16 *e = src;
         while (*e) {
-            u32 k = 0;
-            while (e[k] && e[k] != '=') ++k;
+            u32 k = dn_env_namelen(e);
             int same = 0;
-            if (k == nn) {
+            if (k == nn && e[k] == '=') {
                 u32 i = 0;
                 while (i < nn && dn_fold(e[i]) == dn_fold(name->Buffer[i])) ++i;
-                same = (i == nn && e[k] == '=');
+                same = (i == nn);
             }
             u32 len = 0;
             while (e[len]) ++len;
-            if (same) found = 1;
-            else { for (u32 i = 0; i <= len; ++i) dst[o++] = e[i]; }
+            if (!same) { for (u32 i = 0; i <= len; ++i) tmp[o++] = e[i]; }
             e += len + 1;
         }
     }
-    if (!value && !found)
-        return (NTSTATUS)0xC0000100u /*STATUS_VARIABLE_NOT_FOUND*/;
     if (value) {
-        for (u32 i = 0; i < nn; ++i) dst[o++] = name->Buffer[i];
-        dst[o++] = '=';
-        for (u32 i = 0; i < vn; ++i) dst[o++] = value->Buffer[i];
-        dst[o++] = 0;
+        for (u32 i = 0; i < nn; ++i) tmp[o++] = name->Buffer[i];
+        tmp[o++] = '=';
+        for (u32 i = 0; i < vn; ++i) tmp[o++] = value->Buffer[i];
+        tmp[o++] = 0;
     }
-    dst[o] = 0;   /* el cero de cierre */
+    tmp[o++] = 0;   /* el cero de cierre */
+    u64 need = o * 2;
+
+    u16 *dst;
+    u64 cursz = cur ? RtlSizeHeap(0, 0, cur) : (u64)-1;
+    if (cursz != (u64)-1 && cursz >= need) {
+        for (u64 i = 0; i < o; ++i) cur[i] = tmp[i];     /* cabe donde estaba */
+        dn_free(tmp);
+        dst = cur;
+    } else {
+        dst = (u16 *)dn_alloc(need);                      /* del tamaño exacto */
+        if (!dst) { dn_free(tmp); return STATUS_NO_MEMORY; }
+        for (u64 i = 0; i < o; ++i) dst[i] = tmp[i];
+        dn_free(tmp);
+    }
 
     if (env) *env = dst;
     else (void)RtlSetCurrentEnvironment(dst, 0);
@@ -3479,6 +3552,23 @@ DN_EXPORT u8 RtlIsNameLegalDOS8Dot3(const UNICODE_STRING *name,
  *
  * daVE lo arma en la caja para el proceso que corre; esto es la version de
  * usuario, que trabaja sobre memoria propia y no toca el PEB. */
+/* RtlCreateProcessParameters · el bloque RTL_USER_PROCESS_PARAMETERS tal como lo mide env.c:404-512.
+ *
+ * LA DISPOSICION, medida: la estructura (0x410) y detras las cadenas, en ESTE orden y cada una alineada a 8: el directorio actual (con
+ * MAX_PATH*2 = 520 bytes reservados, siempre), DllPath, ImagePathName, CommandLine, WindowTitle, Desktop, ShellInfo y RuntimeInfo, con
+ * `MaximumLength = Length + 2` (su cero) — y una que no viene se queda con MaximumLength 0 y Buffer NULL.  Despues de la ultima, `Size`
+ * (alineado a 4), y en `Size` empieza el ENTORNO, dentro del mismo bloque; el bloque mide exactamente `Size + entorno` redondeado a 8 (es
+ * lo que HeapSize devuelve), y `EnvironmentSize` es lo que va de `Environment` al final.
+ *
+ * `Flags == 0`: un bloque recien creado NO esta normalizado, y por eso los `Buffer` son DESPLAZAMIENTOS desde el principio del bloque y no
+ * punteros (`RtlNormalizeProcessParams` los convierte).  Antes se escribian punteros con Flags=NORMALIZED, que es lo que un bloque ya
+ * normalizado lleva — coherente consigo mismo, pero no lo que mide la suite.
+ *
+ * LO QUE FALTA SE TOMA DEL PROCESO: el directorio actual de sus parametros; `CommandLine` NULL es la imagen; titulo, escritorio y
+ * ShellInfo NULL son la cadena vacia (MaximumLength 2); DllPath y RuntimeInfo NULL son la cadena nula (MaximumLength 0).  `env == NULL`
+ * es el entorno del proceso (la misma convencion que las cuatro Rtl* de entorno). */
+static u64 dn_align(u64 v, u64 a) { return (v + a - 1) & ~(a - 1); }
+
 DN_EXPORT NTSTATUS RtlCreateProcessParameters(void **out,
                                               const UNICODE_STRING *image,
                                               const UNICODE_STRING *dllpath,
@@ -3492,114 +3582,131 @@ DN_EXPORT NTSTATUS RtlCreateProcessParameters(void **out,
 {
     if (!out) return STATUS_INVALID_PARAMETER;
     *out = 0;
-    /* El bloque lleva las cadenas DETRAS de la estructura, y los
-     * `UNICODE_STRING` de dentro apuntan ahi · es lo que hace que se pueda
-     * copiar entero a otro proceso con un solo `NtWriteVirtualMemory`. */
-    const UNICODE_STRING *all[8] = { image, dllpath, curdir, cmdline,
-                                     title, desktop, shell, runtime };
-    u64 bytes = 0x410;
-    for (int i = 0; i < 8; ++i) if (all[i]) bytes += (u64)all[i]->Length + 2;
-    bytes = (bytes + 7) & ~(u64)7;
+    static const u16 EMPTY_BUF[1] = { 0 };
+    static const UNICODE_STRING EMPTY = { 0, 2, (u16 *)EMPTY_BUF };
+    static const UNICODE_STRING NUL_STR = { 0, 0, 0 };
 
-    /* `env == NULL` quiere decir EL DEL PROCESO — la misma convencion que
-     * `dn_env_of` ya respeta para las cuatro Rtl* de entorno (ver su
-     * comentario, mas arriba).  Esta era la UNICA que no la seguia: dejaba
-     * el puntero NULL tal cual, y `params->Environment` NULL es lo que hace
-     * `get_env_length()` (asi se llama en la propia suite de tests de
-     * Wine — y lo mismo haria una muestra real leyendo `%PATH%`) un
-     * null-deref inmediato en vez de un entorno vacio.
-     *
-     * El entorno va DETRAS de las cadenas, DENTRO del mismo bloque — no un
-     * puntero a memoria ajena — por la MISMA razon que las cadenas ya
-     * viven ahi: un solo `NtWriteVirtualMemory` copia el bloque entero a
-     * otro proceso. */
+    /* El directorio actual del proceso, si no viene uno. */
+    const u16 *cd = 0; u32 cdn = 0;
+    if (curdir && curdir->Buffer) { cd = curdir->Buffer; cdn = curdir->Length / 2; }
+    else {
+        u8 *teb = dn_teb();
+        u8 *peb = teb ? *(u8 **)(teb + 0x60) : 0;
+        u8 *par = peb ? *(u8 **)(peb + 0x20) : 0;
+        if (par) { const UNICODE_STRING *c = (const UNICODE_STRING *)(par + 0x38); cd = c->Buffer; cdn = c->Length / 2; }
+    }
+    if (!cd) { cd = EMPTY_BUF; cdn = 0; }
+    if (cdn > 259) cdn = 259;
+
+    const UNICODE_STRING *str[7] = {
+        dllpath ? dllpath : &NUL_STR, image, cmdline ? cmdline : image,
+        title ? title : &EMPTY, desktop ? desktop : &EMPTY, shell ? shell : &EMPTY, runtime ? runtime : &NUL_STR };
+    static const u16 OFF[7] = { 0x50, 0x60, 0x70, 0xB0, 0xC0, 0xD0, 0xE0 };
+
+    /* Primero se mide. */
+    u64 pos = 0x410 + 520;
+    u64 bufoff[7];
+    for (int i = 0; i < 7; ++i) {
+        const UNICODE_STRING *u = str[i];
+        if (!u || !u->Buffer) { bufoff[i] = 0; continue; }
+        pos = dn_align(pos, 8);
+        bufoff[i] = pos;
+        pos += (u64)(u->Length / 2 + 1) * 2;
+    }
+    u64 size = dn_align(pos, 4);
     const u16 *src_env = env ? env : dn_env_block();
     u64 env_bytes = dn_env_bytes(src_env);
-    if (!env_bytes) env_bytes = 2;                  /* al menos el cero de cierre */
-    env_bytes = (env_bytes + 1) & ~(u64)1;           /* par · alineado a WCHAR */
-    u64 total = bytes + env_bytes;
+    if (!env_bytes) env_bytes = 2;
+    u64 total = dn_align(size + env_bytes, 8);
 
     u8 *p = (u8 *)dn_alloc(total);
     if (!p) return STATUS_NO_MEMORY;
     for (u64 i = 0; i < total; ++i) p[i] = 0;
+    *(u32 *)(p + 0x00) = (u32)size;      /* MaximumLength (AllocationSize) */
+    *(u32 *)(p + 0x04) = (u32)size;      /* Length (Size) */
+    *(u32 *)(p + 0x08) = 0;              /* Flags · sin normalizar */
 
-    *(u32 *)(p + 0x00) = (u32)bytes;    /* MaximumLength */
-    *(u32 *)(p + 0x04) = (u32)bytes;    /* Length        */
-    /* REVERTIDO -- ver env.c:429 en el commit que lo probo.  `Flags == 0` es
-     * lo que la suite espera de un bloque recien creado (NORMALIZED se pone
-     * DESPUES, con `RtlNormalizeProcessParams`), pero esta implementacion
-     * SIEMPRE escribe punteros absolutos en los `UNICODE_STRING.Buffer` de
-     * abajo -- nunca offsets.  Poner Flags=0 sin cambiar eso mockea la mitad
-     * de la convencion: el codigo de prueba de Wine lee el bit, cree que
-     * `Buffer` es un OFFSET chico, y lo desreferencia como si lo fuera ->
-     * `VMFault` en un puntero de pocos cientos de KB, medido de verdad en
-     * QEMU.  Arreglarlo bien pide que `Buffer` tambien sea offset cuando
-     * Flags=0, que es un cambio mas grande que esta pasada — se deja
-     * anotado, no se fuerza. */
-    *(u32 *)(p + 0x08) = 1;             /* PROCESS_PARAMS_FLAG_NORMALIZED */
-    {
-        u16 *envdst = (u16 *)(p + bytes);
-        for (u64 i = 0; i < env_bytes / 2; ++i) envdst[i] = src_env[i];
-        *(void **)(p + 0x80) = envdst;
-    }
-
-    static const u16 OFF[8] = { 0x60, 0x50, 0x38, 0x70, 0xB0, 0xC0, 0xD0, 0xE0 };
-    u64 at = 0x410;
-    for (int i = 0; i < 8; ++i) {
+    { UNICODE_STRING *d = (UNICODE_STRING *)(p + 0x38);           /* CurrentDirectory.DosPath · 520 reservados */
+      u16 *b = (u16 *)(p + 0x410);
+      for (u32 k = 0; k < cdn; ++k) b[k] = cd[k];
+      b[cdn] = 0;
+      d->Length = (u16)(cdn * 2); d->MaximumLength = 520; d->Buffer = (u16 *)(u64)0x410; }
+    for (int i = 0; i < 7; ++i) {
         UNICODE_STRING *d = (UNICODE_STRING *)(p + OFF[i]);
-        if (!all[i] || !all[i]->Buffer) continue;
-        u32 n = all[i]->Length / 2;
-        u16 *b = (u16 *)(p + at);
-        for (u32 k = 0; k < n; ++k) b[k] = all[i]->Buffer[k];
+        const UNICODE_STRING *u = str[i];
+        if (!u || !u->Buffer) { d->Length = 0; d->MaximumLength = 0; d->Buffer = 0; continue; }
+        u32 n = u->Length / 2;
+        u16 *b = (u16 *)(p + bufoff[i]);
+        for (u32 k = 0; k < n; ++k) b[k] = u->Buffer[k];
         b[n] = 0;
-        d->Length = (u16)(n * 2);
-        d->MaximumLength = (u16)((n + 1) * 2);
-        d->Buffer = b;
-        at += (u64)(n + 1) * 2;
+        d->Length = (u16)(n * 2); d->MaximumLength = (u16)((n + 1) * 2); d->Buffer = (u16 *)bufoff[i];
     }
+    { u16 *envdst = (u16 *)(p + size);
+      if (src_env) for (u64 i = 0; i < env_bytes / 2; ++i) envdst[i] = src_env[i];
+      *(void **)(p + 0x80) = envdst;                            /* Environment · un puntero, tambien sin normalizar */
+      *(u64 *)(p + 0x3F0) = total - size; }                     /* EnvironmentSize */
     *out = p;
     return STATUS_SUCCESS;
 }
 
-DN_EXPORT NTSTATUS RtlDestroyProcessParameters(void *p)
-{ (void)p; return STATUS_SUCCESS; }   /* el arena no libera · ya anotado */
+/* Los desplazamientos pasan a punteros y el bloque queda NORMALIZED.  Idempotente: un bloque ya normalizado no se toca. */
+DN_EXPORT void *RtlNormalizeProcessParams(void *params)
+{
+    u8 *p = (u8 *)params;
+    if (!p || (*(u32 *)(p + 0x08) & 1u)) return params;
+    static const u16 OFF[8] = { 0x38, 0x50, 0x60, 0x70, 0xB0, 0xC0, 0xD0, 0xE0 };
+    for (int i = 0; i < 8; ++i) {
+        UNICODE_STRING *d = (UNICODE_STRING *)(p + OFF[i]);
+        if (d->Buffer) d->Buffer = (u16 *)(p + (u64)d->Buffer);
+    }
+    *(u32 *)(p + 0x08) |= 1u;
+    return params;
+}
 
-/* Las dos formas SIN `_U` · la de ANSI.  Convierten y delegan, en vez de
- * traer su propia copia de la busqueda. */
+DN_EXPORT void *RtlDeNormalizeProcessParams(void *params)
+{
+    u8 *p = (u8 *)params;
+    if (!p || !(*(u32 *)(p + 0x08) & 1u)) return params;
+    static const u16 OFF[8] = { 0x38, 0x50, 0x60, 0x70, 0xB0, 0xC0, 0xD0, 0xE0 };
+    for (int i = 0; i < 8; ++i) {
+        UNICODE_STRING *d = (UNICODE_STRING *)(p + OFF[i]);
+        if (d->Buffer) d->Buffer = (u16 *)(u64)((u8 *)d->Buffer - p);
+    }
+    *(u32 *)(p + 0x08) &= ~1u;
+    return params;
+}
+
+DN_EXPORT NTSTATUS RtlDestroyProcessParameters(void *p)
+{ (void)dn_free(p); return STATUS_SUCCESS; }
+
+/* La forma SIN `_U` · el buffer es de `valuelen` caracteres, y el contrato es otro (env.c:139-170, medido): si el valor ENTRA (m <= valuelen)
+ * se copia, se pone el cero SOLO si queda sitio, y se devuelve m; si no entra, se devuelve m + 1 (lo que hace falta CON el cero) y
+ * BUFFER_TOO_SMALL.  Escribir el cero cuando no cabe pisaba el byte siguiente del llamador (env.c:163). */
 DN_EXPORT NTSTATUS RtlQueryEnvironmentVariable(u16 *env, const u16 *name,
                                                u64 namelen, u16 *value,
                                                u64 valuelen, u64 *reslen)
 {
-    UNICODE_STRING n, v;
-    n.Buffer = (u16 *)name;
-    n.Length = (u16)(namelen * 2);
-    n.MaximumLength = n.Length;
-    v.Buffer = value;
-    v.Length = 0;
-    v.MaximumLength = (u16)(valuelen * 2 + 2);
-    NTSTATUS st = RtlQueryEnvironmentVariable_U(env, &n, &v);
-    if (reslen) *reslen = v.Length / 2;
-    return st;
+    if (!name) return STATUS_INVALID_PARAMETER;
+    const u16 *e = dn_env_of(env);
+    const u16 *ent = dn_env_entry(e, name, (u32)namelen);
+    if (!ent) return (NTSTATUS)0xC0000100u /*STATUS_VARIABLE_NOT_FOUND*/;
+    const u16 *v = ent + dn_env_namelen(ent) + 1;
+    u64 m = 0;
+    while (v[m]) ++m;
+    if (m > valuelen) { if (reslen) *reslen = m + 1; return (NTSTATUS)0xC0000023u; }
+    for (u64 i = 0; i < m; ++i) value[i] = v[i];
+    if (m < valuelen) value[m] = 0;
+    if (reslen) *reslen = m;
+    return STATUS_SUCCESS;
 }
 
 DN_EXPORT NTSTATUS RtlExpandEnvironmentStrings(u16 *env, const u16 *src,
                                                u64 srclen, u16 *dst,
                                                u64 dstlen, u64 *reslen)
 {
-    (void)env;
-    /* Mismo veneno que `_U` (env.c:325): un lugar se deja SIN TOCAR cuando no
-     * entra -- por eso el `cap` que se le pasa a `dn_expand` es `avail-1`, no
-     * `avail`.  Y el status es `STATUS_BUFFER_TOO_SMALL`, no
-     * `STATUS_BUFFER_OVERFLOW`: son dos codigos de NT distintos, y esta
-     * familia de funciones usa el primero (env.c:326 lo compara exacto). */
-    u32 avail = (u32)dstlen;
-    u32 n = dn_expand(src, (u32)srclen, dst, avail ? avail - 1 : 0);
-    /* `reslen` cuenta el CERO final, no solo el texto -- env.c:325 pide
-     * exactamente `strlen+1` (lo mismo que ya hacia bien la version `_U` de
-     * al lado, que arma `need` como `(n+1)*2` bytes). */
-    if (reslen) *reslen = n + 1;
-    if (n < avail) { dst[n] = 0; return STATUS_SUCCESS; }
-    return STATUS_BUFFER_TOO_SMALL;
+    u32 n = dn_expand(env, src, (u32)srclen, dst, (u32)dstlen);
+    if (reslen) *reslen = n + 1;           /* CON el cero, es lo que el llamador tiene que reservar (env.c:325) */
+    return (n + 1 <= dstlen) ? STATUS_SUCCESS : (NTSTATUS)0xC0000023u /*STATUS_BUFFER_TOO_SMALL*/;
 }
 
 /* ── `RtlUserThreadStart` · POR DONDE ENTRA TODO HILO ────────────────────
@@ -3646,6 +3753,31 @@ DN_EXPORT void RtlUserThreadStart(void *entry, void *arg)
     u32 rc = 0;
     if (entry) rc = ((dn_threadproc_fn)entry)(arg);
     RtlExitUserThread((NTSTATUS)rc);
+}
+
+/* ── `LdrInitializeThunk` · POR DONDE ENTRA EL HILO INICIAL ───────────────
+ *
+ * En NT el primer hilo de un proceso no arranca en el entry del programa:
+ * arranca aqui, con un CONTEXT que dice donde esta el entry, ntdll inicializa
+ * el proceso y despues `NtContinue` lo lleva a ese contexto.  Lo que se
+ * inicializa aqui es lo que env.c:515-544 mide ANTES de que el programa pida
+ * nada: `PEB->ProcessParameters` y su entorno tienen que ser bloques del
+ * monton ya al entrar (la suite guarda `Environment` en su primera linea y
+ * despues le pregunta a HeapSize).  Una segunda llamada no vuelve a adoptar.
+ *
+ * El rcx del entry (el andamio de la consola, hasta el Hito 2) viaja dentro
+ * del CONTEXT, asi que los .exe generados no se enteran del intermedio.
+ * No vuelve: si NtContinue devolviera, se hace ruido como en RtlExitUserThread. */
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_continue_fn)(void *, u8);
+
+DN_EXPORT void LdrInitializeThunk(void *context, void *arg2, void *arg3)
+{
+    (void)arg2; (void)arg3;
+    if (!__atomic_exchange_n(&dn_adopted, 1, __ATOMIC_ACQ_REL)) dn_params_adopt();
+    dn_continue_fn c = (dn_continue_fn)dave_native_imports[DN_IMP_Continue_];
+    if (c && context) (void)c(context, 0);
+    *(volatile int *)0 = 0xDEAD;
+    for (;;) { }
 }
 
 /* ── `RtlCreateUserThread` · EL HILO, NO LA PILA ─────────────────────────
@@ -3806,7 +3938,7 @@ static const u8 *dn_rq_maybe_expand(const DN_RQ_ROW *r, u32 *type,
     if (*type != DN_REG_EXPAND_SZ || (r->Flags & DN_RQ_NOEXPAND)) return data;
     u32 n = *len / 2;
     while (n && ((const u16 *)data)[n - 1] == 0) --n;   /* sin el terminador */
-    u32 k = dn_expand((const u16 *)data, n, dn_rq_exp, 2048);
+    u32 k = dn_expand(0, (const u16 *)data, n, dn_rq_exp, 2048);
     if (!k && n) return data;            /* no entro · se entrega el crudo */
     *type = DN_REG_SZ;
     *len = (k + 1) * 2;

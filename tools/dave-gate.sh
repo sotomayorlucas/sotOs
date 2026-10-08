@@ -916,7 +916,7 @@ ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-545}"
 # Pide `DELETE` **y** los derechos de escritura: borra un nombre y crea otro.
 # El oraculo lo separa abriendo con `KEY_READ|DELETE` —que tiene el borrado y
 # no la escritura— y exigiendo ACCESS_DENIED.
-ntcheck reg     "${DAVE_NTDLL_MAX_REG:-185}"
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-175}"
 # 1103 → 1091 · `NtOpenKeyEx` hace que varias llamadas dejen de reintentarse
 # y que un bloque entre por un `skip` limpio · misma excepcion ya anotada.
 ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1091}"
@@ -1774,8 +1774,8 @@ ntcheck rtlstr  "${DAVE_NTDLL_MAX_RTLSTR:-1}"
 ntexec  rtlstr  "${DAVE_NTDLL_MIN_RTLSTR_EXEC:-2178497}"
 ntcheck path    "${DAVE_NTDLL_MAX_PATH:-2}"
 ntexec  path    "${DAVE_NTDLL_MIN_PATH_EXEC:-989}"
-ntcheck env     "${DAVE_NTDLL_MAX_ENV:-100}"
-ntexec  env     "${DAVE_NTDLL_MIN_ENV_EXEC:-591}"
+ntcheck env     "${DAVE_NTDLL_MAX_ENV:-0}"
+ntexec  env     "${DAVE_NTDLL_MIN_ENV_EXEC:-602}"
 # `directory.c` VUELVE a la corrida (estaba afuera por un bucle que no terminaba) y entra con su tope.  Salio de 4.234 fallos a 120 cuando
 # NtQueryDirectoryFile paso a enumerar un directorio de verdad.  Lo que queda son tres causas dichas: los nombres cortos 8.3 (no hay), los
 # archivos con caracteres que no son ASCII (el almacen es ASCII) y las rarezas de NTFS con `.` y `..` y los nombres que empiezan o terminan en punto.

@@ -156,16 +156,20 @@ uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p)
 
     uint64_t at = p->params_base + DAVE_RUPP_SIZE;
 
-    /* El camino de la imagen · el MISMO que informa `NtQueryInformationProcess`
-     * y por la misma constante.  Armarlo aqui otra vez daria dos rutas para un
-     * solo archivo, y el programa que las compare no coincidiria consigo. */
+    /* EL ORDEN DE LAS CADENAS ESTA MEDIDO (env.c:518-535): el directorio actual primero (con su reserva de MAX_PATH), y despues
+     * DllPath, ImagePathName, CommandLine, WindowTitle, Desktop, ShellInfo y RuntimeInfo CONTIGUAS, cada una con MaximumLength exacto
+     * (su largo mas el cero), de modo que el buffer de cada una es el final de la anterior.  WindowTitle era un alias del buffer de
+     * ImagePathName —el mismo texto, sin copia— y eso rompia la cadena: la suite recorre las ocho sumando MaximumLength y exige que cada
+     * buffer este donde termina la anterior.  ShellInfo y RuntimeInfo no vienen: MaximumLength 0 y Buffer NULL, como en Windows. */
+    {
+        uint16_t maxres = DAVE_RUPP_CURDIR_RESERVE;
+        uint32_t n0 = put_ustr(c, at, DAVE_NT_WIN32_PREFIX, rupp + DAVE_RUPP_CURDIR_OFF);
+        if (!n0) return 0;
+        memcpy(rupp + DAVE_RUPP_CURDIR_OFF + 2, &maxres, 2);
+        at += DAVE_RUPP_CURDIR_RESERVE;
+    }
+
     char img[256];
-    /* EL NOMBRE SALE DEL CONTEXTO, NO DE UNA COPIA EN EL DESCRIPTOR.
-     *
-     * `c->image_name` es de donde lo toma `NtQueryInformationProcess`.  Tener
-     * un segundo campo en `dave_peb_t` habria sido comodo y habria creado la
-     * unica condicion que hace falta para que el PEB y las Nt* nombren
-     * archivos distintos: dos sitios donde escribirlo. */
     { const char *nm = c->image_name ? c->image_name : "sotos.exe";
       size_t i = 0;
       const char *pre = DAVE_NT_WIN32_PREFIX;
@@ -175,15 +179,14 @@ uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p)
       img[i] = 0; }
 
     uint32_t n;
-    n = put_ustr(c, at, img, rupp + DAVE_RUPP_IMAGEPATH_OFF);
+    n = put_ustr(c, at, "C:\\windows\\system32", rupp + DAVE_RUPP_DLLPATH_OFF);
     if (!n) return 0;
-    uint64_t img_at = at;
     at += n;
 
-    /* La LINEA DE COMANDOS lleva el camino ENTRECOMILLADO · es lo que hace el
-     * cargador de Windows, y un `argv[0]` sin comillas se parte en el primer
-     * espacio del camino.  Aca no hay espacios, pero la regla no depende de
-     * que el caso de hoy no los tenga. */
+    n = put_ustr(c, at, img, rupp + DAVE_RUPP_IMAGEPATH_OFF);
+    if (!n) return 0;
+    at += n;
+
     char cmd[260];
     { size_t i = 0; cmd[i++] = '"';
       for (size_t j = 0; img[j] && i < sizeof(cmd) - 2; ++j) cmd[i++] = img[j];
@@ -192,25 +195,7 @@ uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p)
     if (!n) return 0;
     at += n;
 
-    /* CurrentDirectory es el UNICO de estos campos que un programa MUTA
-     * despues (SetCurrentDirectoryA) · los demas se escriben una vez y
-     * quedan.  `put_ustr` le da a MaximumLength el tamaño EXACTO del valor
-     * inicial (`DAVE_NT_WIN32_PREFIX`, 9 caracteres) — asi que cualquier
-     * directorio mas largo que eso se truncaba en silencio: SetCurrentDirectoryA
-     * respeta MaximumLength (correctamente) y escribia hasta ahi y paraba,
-     * y "C:\windows\" salia "C:\windo".  Se ve de verdad: la suite de path.c
-     * de Wine hace exactamente ese cambio de directorio y esa es la causa
-     * raiz detras de buena parte de sus fallas.  El resto de los campos NO
-     * necesita esto: nadie les vuelve a escribir. */
-    {
-        uint16_t maxres = DAVE_RUPP_CURDIR_RESERVE;
-        n = put_ustr(c, at, DAVE_NT_WIN32_PREFIX, rupp + DAVE_RUPP_CURDIR_OFF);
-        if (!n) return 0;
-        memcpy(rupp + DAVE_RUPP_CURDIR_OFF + 2, &maxres, 2);
-        at += DAVE_RUPP_CURDIR_RESERVE;
-    }
-
-    n = put_ustr(c, at, "C:\\windows\\system32", rupp + DAVE_RUPP_DLLPATH_OFF);
+    n = put_ustr(c, at, img, rupp + DAVE_RUPP_WINDOWTITLE_OFF);      /* el titulo es la imagen · su PROPIA copia */
     if (!n) return 0;
     at += n;
 
@@ -218,16 +203,6 @@ uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p)
     if (!n) return 0;
     at += n;
 
-    /* El titulo de ventana ES el camino de la imagen · el bloque ya lo tiene
-     * escrito, asi que se APUNTA en vez de copiarlo otra vez. */
-    { uint16_t len = 0, max = 0;
-      memcpy(&len, rupp + DAVE_RUPP_IMAGEPATH_OFF + 0, 2);
-      memcpy(&max, rupp + DAVE_RUPP_IMAGEPATH_OFF + 2, 2);
-      memcpy(rupp + DAVE_RUPP_WINDOWTITLE_OFF + 0, &len, 2);
-      memcpy(rupp + DAVE_RUPP_WINDOWTITLE_OFF + 2, &max, 2);
-      memcpy(rupp + DAVE_RUPP_WINDOWTITLE_OFF + 8, &img_at, 8); }
-
-    /* ── EL ENTORNO · `NAME=VALOR\0` … `\0` ────────────────────────────── */
     uint64_t env_at = at;
     /* La entrada del nombre de maquina se arma AHORA, desde los hechos
      * declarativos, y no vive escrita en este archivo · ver arriba. */
@@ -267,8 +242,15 @@ uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p)
     { uint64_t sz = at - env_at;
       memcpy(rupp + DAVE_RUPP_ENVSIZE_OFF, &sz, 8); }
 
+    /* `Size` y `AllocationSize` son EL BLOQUE ENTERO (estructura + cadenas + entorno) MIENTRAS el bloque es este: en la primera
+     * asignacion de su monton, ntdll lo ADOPTA (dn_params_adopt en ntdll_native.c): lo copia al monton, con el entorno en un bloque aparte,
+     * y desde ahi `Size` es donde terminan las cadenas y el PEB apunta a la copia.  Este bloque sigue mapeado y valido.
+     * La suite exige que el final del entorno sea
+     * `params + Size` (env.c:535) y que los dos coincidan (env.c:518).  Solo la estructura (0x410) decia que el bloque terminaba antes de sus
+     * propias cadenas. */
     { uint32_t alloc = (uint32_t)(at - p->params_base);
-      memcpy(rupp + DAVE_RUPP_ALLOC_SIZE_OFF, &alloc, 4); }
+      memcpy(rupp + DAVE_RUPP_ALLOC_SIZE_OFF, &alloc, 4);
+      memcpy(rupp + DAVE_RUPP_SIZE_OFF, &alloc, 4); }
 
     if (c->mem.write(c->mem.user, p->params_base, rupp, sizeof(rupp)) != 0)
         return 0;

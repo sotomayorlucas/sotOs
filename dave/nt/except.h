@@ -123,6 +123,10 @@ int      dave_exc_remove_veh(dave_exc_t *e, uint64_t handle);
  * Devuelve 1 si hay que despachar, 0 si no hay manejador y la caja tiene que
  * morir.  Que sean dos respuestas y no un codigo de error es a proposito: el
  * llamador tiene que decidir entre dos cosas muy distintas. */
+/* Escribe un CONTEXT (CONTEXT_FULL, cs/ss de usuario) en `at` · lo usa la caja para el
+ * contexto inicial que LdrInitializeThunk continua. */
+int dave_exc_put_context(dave_io_ctx_t *c, uint64_t at, const dave_exc_regs_t *r);
+
 int dave_exc_raise(dave_io_ctx_t *c, dave_exc_t *e, uint32_t code,
                    uint64_t addr, const dave_exc_regs_t *in,
                    uint64_t dispatcher, dave_exc_regs_t *out);

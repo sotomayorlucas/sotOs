@@ -1590,11 +1590,18 @@ test-dave-wintree:
     python3 tools/dave-wildcard-diff.py check
     python3 tools/dave-wildcard-diff.py windows
 
+# daVE · el ENTORNO del ntdll nativo (consulta, expansion con el buffer envenenado, RtlCreateProcessParameters, poner/borrar) contra lo que mide env.c
+# en Windows.  El blob llega al bloque por gs:[0x30]; la prueba arma un TEB falso y fija la base de GS con arch_prctl.
+test-dave-env:
+    cc -std=gnu11 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c dave/nt/native/ntdll_native.c -o /tmp/ntdll_native_host.o
+    cc -std=gnu11 -O1 -Wall -Wextra -fno-builtin -o /tmp/dave_env_unit src/test/dave_env_unit/dave_env_unit.c /tmp/ntdll_native_host.o
+    /tmp/dave_env_unit
+
 test-dave-info:
     cc -O1 -Wall -o /tmp/dave_info_unit src/test/dave_info_unit/dave_info_unit.c dave/nt/info.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/deception/smbios.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_info_unit
 
-test-dave: test-dave-strings test-dave-heap test-dave-path test-dave-wintree test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-section test-dave-reg test-dave-thread test-dave-except test-dave-win test-dave-om test-dave-peb test-dave-clr test-dave-macho test-dave-hito1a
+test-dave: test-dave-strings test-dave-heap test-dave-path test-dave-wintree test-dave-env test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-section test-dave-reg test-dave-thread test-dave-except test-dave-win test-dave-om test-dave-peb test-dave-clr test-dave-macho test-dave-hito1a
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #

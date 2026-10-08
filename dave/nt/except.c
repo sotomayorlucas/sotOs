@@ -57,6 +57,9 @@ static int put_context(dave_io_ctx_t *c, uint64_t at, const dave_exc_regs_t *r)
     return c->mem.write(c->mem.user, at, ctx, sizeof(ctx));
 }
 
+int dave_exc_put_context(dave_io_ctx_t *c, uint64_t at, const dave_exc_regs_t *r)
+{ return put_context(c, at, r); }
+
 static int get_context(dave_io_ctx_t *c, uint64_t at, dave_exc_regs_t *r)
 {
     uint8_t ctx[DAVE_CONTEXT_SIZE];

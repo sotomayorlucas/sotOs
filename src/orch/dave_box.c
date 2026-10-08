@@ -1976,6 +1976,31 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
       b->ctx.mem.write(b->ctx.mem.user, DAVE_PARAMS_BASE + DAVE_RUPP_STDOUT_OFF, &stdh, 8);
       b->ctx.mem.write(b->ctx.mem.user, DAVE_PARAMS_BASE + DAVE_RUPP_STDERR_OFF, &stdh, 8);
     }
+    /* EL HILO INICIAL ENTRA POR ntdll · como en NT: arranca en
+     * `LdrInitializeThunk(CONTEXT)`, ntdll inicializa el proceso (adopta
+     * los parametros y el entorno en su monton · env.c:515-544 los mide
+     * antes de que el programa pida nada) y `NtContinue` lo lleva al
+     * contexto del entry.  El CONTEXT va en la pila, debajo del tope, y
+     * lleva el rcx de andamio: los .exe generados no se enteran.  Solo para
+     * PE32+: el hilo principal de un PE32 tiene su propio arranque (Hito 7).
+     * Si no se resolvio el simbolo se entra directo y se DICE. */
+    if (!b->is_pe32) {
+        struct find_ctx fl = { "LdrInitializeThunk", 0 };
+        dave_pe_exports_foreach(g_ntdll, sizeof(g_ntdll), &g_ntimg,
+                                find_export_cb, &fl);
+        dave_exc_regs_t r;
+        memset(&r, 0, sizeof(r));
+        r.rip = st->entry_point; r.rsp = st->stack_top;
+        r.rcx = (uint64_t)h; r.eflags = 0x202;
+        uint64_t at = ((uint64_t)st->stack_top - DAVE_CONTEXT_SIZE) & ~(uint64_t)0xF;
+        if (fl.rva && dave_exc_put_context(&b->ctx, at, &r) == 0) {
+            st->entry_point    = (uintptr_t)(b->ntdll_base + fl.rva);
+            st->dave_entry_rcx = (uintptr_t)at;
+            st->stack_top      = (uintptr_t)(at - 0x28);   /* rsp+8 multiplo de 16 */
+        } else
+            printf("[dave] aviso · sin LdrInitializeThunk (rva=0x%x) · el hilo "
+                   "principal entra directo en el entry\n", fl.rva);
+    }
     /* El mismo handle se lo presta la sonda de 32 bits · que el codigo de 32
      * escriba por el MISMO objeto que el de 64 es la mitad del punto: una
      * sola tabla, un solo espacio de handles. */

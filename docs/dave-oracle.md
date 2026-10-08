@@ -3840,3 +3840,58 @@ pasa a 31 grupos (uno nuevo con todo lo de arriba, incluido el archivo mapeado c
 - `FILE_OPEN_BY_FILE_ID` (:470-480): abrir por el id de 8 bytes en vez de por nombre.
 - el resto, sueltos: `NtQueryFullAttributesFile` sobre `\\?\` (`todo_wine`), una escritura `OVERLAPPED | NO_BUFFERING`
   que Windows deja `PENDING`, y `DeletePending`/`NAME_NOT_FOUND` sobre un archivo marcado (dos `todo_wine`).
+
+## Quincuagésima tanda · `env.c` de 100 a 0 · el entorno y los parámetros del proceso, medidos
+
+`env.c` es la suite del bloque de entorno (`RtlQueryEnvironmentVariable`, `RtlSetEnvironmentVariable`,
+`RtlExpandEnvironmentStrings`, `RtlSetCurrentEnvironment`) y del bloque `RTL_USER_PROCESS_PARAMETERS`
+(`RtlCreateProcessParameters` y el del proceso en curso). Entraba con 100 fallos de 591 ejecutadas y sale con **0 de 602**.
+
+| qué | decía daVE | mide Windows (línea de `env.c`) |
+|---|---|---|
+| nombre de variable | terminaba en el primer `=` | un nombre PUEDE empezar por `=` (`=oOH=III`, `=`): termina en el primer `=` que no sea el índice 0 (:76-92) |
+| `%VAR%` que no existe, `%` sin cerrar | se vaciaba | son literales, se copian tal cual (tabla de `testExpand`) |
+| expansión que no cabe | se cortaba de cualquier manera | un tramo literal se copia hasta `cap-1` y se corta SIN cero; el valor de una variable va entero con su cero o no va (se escribe un cero donde iba y se corta); se devuelve el largo total, y el cero final sólo si entró todo |
+| `RtlExpandEnvironmentStrings_U` con `dst` NULL | fallaba | capacidad 0: contesta el largo necesario `(n+1)*2` |
+| `RtlSetEnvironmentVariable` con `=` | rechazaba cualquier `=` | sólo desde el índice 1; borrar una que no existe es `SUCCESS` |
+| …y dónde escribe | siempre un bloque nuevo | en sitio si el bloque actual (`HeapSize`) tiene lugar; si no, uno nuevo de tamaño EXACTO; `env == NULL` cambia el del proceso (:573-643) |
+| `EnvironmentSize` | el largo del contenido | lo que mide el BLOQUE (`HeapSize`) cuando es de montón (:596-643) |
+| `RtlQueryEnvironmentVariable` (sin `_U`) | como la `_U` | éxito si `m <= valuelen`, cero sólo si `m < valuelen`, `reslen = m`; si no cabe `reslen = m+1` y `BUFFER_TOO_SMALL` |
+| `RtlCreateProcessParameters` | punteros y `NORMALIZED` | la estructura (0x410) y detrás las cadenas en orden y alineadas a 8, el directorio actual con 520 bytes reservados, `Flags == 0` con los `Buffer` como DESPLAZAMIENTOS, `Size` a 4, el entorno dentro del bloque en `Size`, el bloque `Size + entorno` a 8, `EnvironmentSize = bloque − Size`; `RtlNormalizeProcessParams` / `RtlDeNormalizeProcessParams` convierten (:404-512) |
+| los parámetros del PROCESO | un bloque fijo del espacio de la caja | un bloque de MONTÓN: `AllocationSize == Size == HeapSize`, las cadenas terminan justo en `params + Size`, y el entorno es OTRO bloque de montón con `EnvironmentSize == HeapSize` — ya al entrar al programa (:515-544) |
+
+**Los últimos doce eran del arnés, no de daVE.** `HeapAlloc`/`HeapFree`/`HeapReAlloc`/`HeapSize` del arnés corrían
+sobre un bump propio, separado del `RtlAllocateHeap` de ntdll, y `env.c` compara `HeapSize(params)` y `HeapSize(env)`
+con lo que `RtlCreateProcessParameters` y `RtlSetEnvironmentVariable` dejaron en `EnvironmentSize`: medir con el bump
+un bloque ajeno leía basura (`74d484e44`). Ahora delegan en ntdll (un solo montón, como en Windows); el bump queda
+para lo interno del arnés. `reg.c` también usa `HeapAlloc`: 176 → 175 sin tocarlo.
+
+**Los últimos cuatro pedían que el hilo inicial entre por ntdll.** La suite guarda `ProcessParameters->Environment` en su
+primera línea y después le pregunta a `HeapSize`: los bloques tienen que ser de montón ANTES de que el programa pida nada.
+En NT el primer hilo no arranca en el entry: arranca en `LdrInitializeThunk(CONTEXT)`, ntdll inicializa el proceso y
+`NtContinue` lo lleva al contexto del entry. Eso es lo que hay ahora: la caja escribe un CONTEXT en la pila (con el entry y
+el rcx de andamio, así que ninguno de los siete .exe generados que lo usan se entera) y arranca el hilo principal de un
+PE32+ en `LdrInitializeThunk`, que copia los parámetros al montón —las cadenas trasladadas, `Size` donde empezaba el
+entorno, el entorno en un bloque aparte— y repunta el PEB. El bloque original queda mapeado y válido. No se adopta desde
+`dn_alloc`: un primer intento así mataba `dave_strings_unit`, que no arma TEB. El hilo principal de un PE32 conserva su
+arranque propio (Hito 7).
+
+### Marcador
+
+| suite | tanda 49 | ahora |
+|---|---|---|
+| `env.c` | 100 (591 ejecutadas) | **0** (602 ejecutadas) |
+| `reg.c` | 176 | **175** |
+
+Gate de daVE: 85 PASS, 0 FAIL; los topes de `env.c` (0 / piso 602) y `reg.c` (175) ajustados en el mismo commit; las
+demás suites idénticas; CIFRADO MASIVO intacto. Host: `just test-dave` entero; `dave_env_unit` es nuevo (248
+comprobaciones: la consulta, 49 casos de expansión por las dos API, las reglas de `Set`, los tamaños del entorno actual,
+la disposición de `RtlCreateProcessParameters`, y la adopción por `LdrInitializeThunk` con un `NtContinue` falso que vuelve
+por `longjmp`).
+
+### Lo que queda
+
+- Los datos del árbol de archivos de Windows siguen siendo PROVISIONALES hasta montar la partición y medirlos.
+- `file.c` (59): puertos de completado sobre tuberías; `om.c` (110) sueltos.
+- El rcx de andamio del entry sigue escrito en los dos extremos (siete generadores); el CONTEXT inicial lo transporta,
+  no lo reemplaza.

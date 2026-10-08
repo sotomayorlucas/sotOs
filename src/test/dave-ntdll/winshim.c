@@ -583,17 +583,19 @@ static HANDLE WINAPI ds_GetProcessHeap(void)
     if (!g_heap_base) (void)ds_alloc(16);
     return (HANDLE)g_heap_base;
 }
+/* HeapAlloc/HeapFree/HeapReAlloc/HeapSize van al monton de ntdll (RtlAllocateHeap y
+ * companyia), NO al bump de arriba.  El motivo es medible: env.c compara
+ * `HeapSize(params)` y `HeapSize(env)` con lo que RtlCreateProcessParameters y
+ * RtlSetEnvironmentVariable pusieron en EnvironmentSize, y esos bloques los
+ * asigna ntdll; si el arnes mide su propio bump sobre un bloque ajeno lee
+ * basura (asi fallaban 12 aserciones de env.c, 468-641).  El bump queda solo
+ * para lo interno del arnes (ds_widen, cadenas, el handle de GetProcessHeap). */
 static void * WINAPI ds_HeapAlloc(HANDLE h, DWORD fl, SIZE_T n)
-{
-    (void)h;
-    void *p = ds_alloc(n);
-    if (p && (fl & 8 /*HEAP_ZERO_MEMORY*/)) memset(p, 0, n);
-    return p;
-}
+{ return RtlAllocateHeap(h, fl, n); }
 static BOOL  WINAPI ds_HeapFree(HANDLE h, DWORD fl, void *p)
-{ (void)h; (void)fl; (void)p; return TRUE; }   /* el bump no libera · ver arriba */
+{ return RtlFreeHeap(h, fl, p); }
 static void *WINAPI ds_HeapReAlloc(HANDLE h, DWORD fl, void *p, SIZE_T n)
-{ void *q = ds_HeapAlloc(h, fl, n); if (q && p) memcpy(q, p, n); return q; }
+{ return RtlReAllocateHeap(h, fl, p, n); }
 
 static BOOL WINAPI ds_CloseHandle(HANDLE h) { return NtClose(h) == DS_SUCCESS; }
 
@@ -787,13 +789,25 @@ static BOOL  WINAPI ds_SetConsoleMode(HANDLE h, DWORD m)  { (void)h; (void)m; re
 static UINT  WINAPI ds_SetErrorMode(UINT m) { (void)m; return 0; }
 static void *WINAPI ds_SetUnhandledExceptionFilter(void *f) { (void)f; return 0; }
 
+/* EL ENTORNO EXISTE · vive en PEB->ProcessParameters->Environment, lo arma la caja y lo administra el ntdll sintetizado
+ * (RtlQueryEnvironmentVariable_U / RtlSetEnvironmentVariable con env NULL = el del proceso).  Esto es la traduccion de Win32, como kernelbase:
+ * ANSI → UTF-16, consulta, y el contrato de dos respuestas de GetEnvironmentVariable (si entra, el largo sin el cero; si no, con el). */
+static unsigned ds_widen(const char *a, unsigned short *w, unsigned cap);
+static unsigned ds_narrow(const unsigned short *w, char *a, unsigned cap);
 static DWORD WINAPI ds_GetEnvironmentVariableA(const char *n, char *b, DWORD c)
 {
-    /* Sin bloque de entorno todavia · «no existe» es la verdad, y es ademas lo
-     * que el arnes necesita para tomar sus valores por defecto. */
-    (void)n; (void)b; (void)c;
-    ds_SetLastError(203 /*ERROR_ENVVAR_NOT_FOUND*/);
-    return 0;
+    if (!n) { ds_SetLastError(87); return 0; }
+    unsigned short wn[260], wv[1024];
+    unsigned nl = ds_widen(n, wn, 260);
+    UNICODE_STRING un = { (USHORT)(nl * 2), (USHORT)(nl * 2 + 2), wn };
+    UNICODE_STRING uv = { 0, sizeof(wv), wv };
+    NTSTATUS st = RtlQueryEnvironmentVariable_U(0, &un, &uv);
+    if (st != DS_SUCCESS) { ds_SetLastError(203 /*ERROR_ENVVAR_NOT_FOUND*/); return 0; }
+    unsigned vl = uv.Length / 2;
+    if (!b || c <= vl) return vl + 1;
+    wv[vl] = 0;
+    ds_narrow(wv, b, c);
+    return vl;
 }
 
 /* TLS · los slots viven en el propio arnes.  El TEB de verdad los tiene en
@@ -893,13 +907,28 @@ IMP(SetUnhandledExceptionFilter, ds_SetUnhandledExceptionFilter);
  * la funcion existe y el sistema no la soporta.  La divergencia queda
  * DECLARADA en vez de escondida, y el dia que daVE arme el bloque esto se
  * borra entero. */
-static BOOL WINAPI ds_SetEnvironmentVariableA(const char *n, const char *v)
-{ (void)n; (void)v; ds_SetLastError(120 /*ERROR_CALL_NOT_IMPLEMENTED*/); return FALSE; }
-IMP(SetEnvironmentVariableA, ds_SetEnvironmentVariableA);
 static BOOL WINAPI ds_SetEnvironmentVariableW(const unsigned short *n,
                                               const unsigned short *v)
-{ (void)n; (void)v; ds_SetLastError(120); return FALSE; }
+{
+    if (!n) { ds_SetLastError(87); return FALSE; }
+    unsigned nl = 0; while (n[nl]) ++nl;
+    unsigned vl = 0; if (v) while (v[vl]) ++vl;
+    UNICODE_STRING un = { (USHORT)(nl * 2), (USHORT)(nl * 2 + 2), (unsigned short *)n };
+    UNICODE_STRING uv = { (USHORT)(vl * 2), (USHORT)(vl * 2 + 2), (unsigned short *)v };
+    NTSTATUS st = RtlSetEnvironmentVariable(0, &un, v ? &uv : 0);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st)); return FALSE; }
+    return TRUE;
+}
 IMP(SetEnvironmentVariableW, ds_SetEnvironmentVariableW);
+static BOOL WINAPI ds_SetEnvironmentVariableA(const char *n, const char *v)
+{
+    unsigned short wn[260], wv[1024];
+    if (!n) { ds_SetLastError(87); return FALSE; }
+    ds_widen(n, wn, 260);
+    if (v) ds_widen(v, wv, 1024);
+    return ds_SetEnvironmentVariableW(wn, v ? wv : 0);
+}
+IMP(SetEnvironmentVariableA, ds_SetEnvironmentVariableA);
 
 IMP(GetEnvironmentVariableA, ds_GetEnvironmentVariableA);
 IMP(TlsAlloc, ds_TlsAlloc);
@@ -2863,14 +2892,13 @@ static BOOL WINAPI ds_SetCurrentDirectoryA(const char *path)
 }
 IMP(SetCurrentDirectoryA, ds_SetCurrentDirectoryA);
 
-/* `HeapSize` · lo que el llamador PIDIO, no lo que se redondeo.  Es lo que
- * devuelve Windows, y la diferencia importa: un programa que use el valor
- * para copiar escribiria en el relleno. */
+/* `HeapSize` · lo que el llamador PIDIO, no lo que se redondeo (es lo que
+ * devuelve Windows, y un programa que use el valor para copiar escribiria en el
+ * relleno).  Lo contesta RtlSizeHeap sobre el monton de ntdll · ver HeapAlloc. */
 static SIZE_T WINAPI ds_HeapSize(HANDLE h, DWORD fl, const void *p)
 {
-    (void)h; (void)fl;
     if (!p) { ds_SetLastError(87); return (SIZE_T)-1; }
-    return *(const SIZE_T *)((const char *)p - DS_HEAP_HDR);
+    return RtlSizeHeap(h, fl, (void *)p);
 }
 IMP(HeapSize, ds_HeapSize);
 
