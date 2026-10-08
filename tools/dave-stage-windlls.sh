@@ -31,12 +31,28 @@ if [ ! -f "$WINE_DLLS/kernelbase.dll" ]; then
   exit 0
 fi
 mkdir -p "$OUT"
-n=0
+# K2 · NUNCA se escenifica una DLL de Wine sin limpiar: llevaria «Wine builtin DLL», wine_get_unix_file_name y 37 recursos que
+# dicen «Wine kernel DLL», y una muestra lo detecta al primer GetProcAddress.  strip --strip-all (DWARF y tabla de simbolos,
+# el 90 % de las cadenas) y despues tools/dave-dewine.py (ver su cabecera).  Sin un strip que entienda PE, no se escenifica
+# nada y el gate da SKIP: mejor sin DLL que con DLL que delatan.
+STRIP="$(command -v x86_64-w64-mingw32-strip || true)"
+if [ -z "$STRIP" ] && strip --help 2>/dev/null | grep -q "pe-x86-64"; then STRIP=strip; fi
+if [ -z "$STRIP" ]; then
+  echo "[dave-windlls] sin strip para PE (x86_64-w64-mingw32-strip) · NO se escenifican DLL (no van sin limpiar)" >&2
+  rm -f "$OUT"/*.dll; exit 0
+fi
+n=0; bad=0
 for d in $DLLS; do
   src="$WINE_DLLS/$d.dll"
   [ -f "$src" ] || { echo "[dave-windlls] falta $src" >&2; continue; }
-  cmp -s "$src" "$OUT/$d.dll" || cp "$src" "$OUT/$d.dll"
-  n=$((n+1))
+  dst="$OUT/$d.dll"
+  # Se rehace si la fuente o la herramienta cambiaron · el sello es el sha de las dos.
+  stamp="$(cat "$src" tools/dave-dewine.py | sha256sum | cut -c1-16)"
+  if [ -f "$dst" ] && [ "$(cat "$dst.sello" 2>/dev/null)" = "$stamp" ]; then n=$((n+1)); continue; fi
+  "$STRIP" --strip-all -o "$dst.tmp" "$src"
+  if python3 tools/dave-dewine.py "$dst.tmp" "$dst" > "$dst.informe"; then echo "$stamp" > "$dst.sello"; n=$((n+1))
+  else echo "[dave-windlls] $d.dll · QUEDAN MARCAS · no se escenifica" >&2; cat "$dst.informe" >&2; rm -f "$dst"; bad=1; fi
+  rm -f "$dst.tmp"
 done
 for f in $NLS; do
   src="$WINE_NLS/$f"
@@ -44,4 +60,4 @@ for f in $NLS; do
   cmp -s "$src" "$OUT/$f" || cp "$src" "$OUT/$f"
   n=$((n+1))
 done
-echo "[dave-windlls] $n archivos en $OUT ($(du -sh "$OUT" | cut -f1)) · $(ls "$WINE_DLLS/../.." 2>/dev/null | head -0)wine $(wine --version 2>/dev/null || echo '?')"
+echo "[dave-windlls] $n archivos en $OUT (DLL sin marca de Wine: tools/dave-dewine.py) ($(du -sh "$OUT" | cut -f1)) · $(ls "$WINE_DLLS/../.." 2>/dev/null | head -0)wine $(wine --version 2>/dev/null || echo '?')"

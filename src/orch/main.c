@@ -1679,6 +1679,14 @@ static void orch_handle_dave_real(void)
         printf("[dave] k1hello.exe via %s · %lu bytes\n", k1src, k1sz);
         dave_run("k1hello.exe", k1, k1sz, 0, "K1 · un .exe de consola NORMAL (mingw, kernel32 + msvcrt)");
     }
+
+    /* K2 · winedetect.exe · lo que una muestra hace para saber si corre bajo
+     * Wine.  Las DLL son las de Wine: el veredicto tiene que ser LIMPIO. */
+    const void *wd = NULL; unsigned long wdsz = 0; const char *wdsrc = "?";
+    if (spawn_load_elf("winedetect.exe", &wd, &wdsz, &wdsrc) == 0) {
+        printf("[dave] winedetect.exe via %s · %lu bytes\n", wdsrc, wdsz);
+        dave_run("winedetect.exe", wd, wdsz, 0, "K2 · ¿se ve Wine? · las detecciones de una muestra");
+    }
 }
 
 /* ── HITO 8 · UN ENSAMBLADO .NET DE VERDAD ────────────────────────────────

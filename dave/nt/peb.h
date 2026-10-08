@@ -222,6 +222,8 @@ uint32_t dave_peb32_write(dave_io_ctx_t *c, uint64_t teb32, uint64_t peb32,
  * Se redondea a dos paginas porque el fondo de TEBs va de 0x1000 en 0x1000 y
  * el paso tiene que seguir cubriendo el tramo entero. */
 #define DAVE_TEB_SIZE   0x2000
+#define DAVE_TEB_STATIC_UNICODE_OFF      0x1258   /* UNICODE_STRING StaticUnicodeString · winternl.h */
+#define DAVE_TEB_STATIC_UNICODE_BUF_OFF  0x1268   /* WCHAR StaticUnicodeBuffer[261] */
 /* Los dos campos que el codigo de usuario escribe por su cuenta · el resto
  * del TEB lo arma dave_teb_write.  Verificados en winternl.h:502 y :552. */
 #define DAVE_TEB_LAST_ERROR_OFF   0x0068

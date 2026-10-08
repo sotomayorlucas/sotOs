@@ -3978,3 +3978,44 @@ en la consola de la caja), `GetComputerNameW` (contesta el hostname de la person
 
 Gate: 91 PASS (85 + 6 de K1/K3). `whoami.exe` sigue en `status=1`: abre su propio `.exe` (`C:\sotOs\whoami.exe`, que no
 está en el árbol de archivos), sus textos están en `whoami.exe.mui` y `LoadStringW` es de user32, que no se carga.
+
+## Quincuagésima segunda tanda · K2 · las DLL de Wine sin la marca de Wine
+
+K1 reutiliza las DLL PE de Wine, y así como venían una muestra las reconocía al primer `GetProcAddress`. Medido sobre las 9
+escenificadas: stub DOS «Wine builtin DLL»; 10 secciones DWARF y la tabla de símbolos COFF con miles de cadenas
+(`/usr/src/wine-10.0…`, `__wine_stub_*`); `kernel32!wine_get_unix_file_name` y `wine_get_dos_file_name`; importaciones
+`ntdll!__wine_dbg_*` y `wine_*_file_name`; recursos de versión «Wine kernel DLL» en 37 idiomas; claves `Software\Wine`,
+variables `WINE*`, `winevdm.exe`, `\pipe\wine_plugplay`; linker 2.45 de GNU y secciones `.rodata`/`.xdata`/`.bss`/`.eh_frame`;
+y una **funcional**: `GetCurrentHwProfileA` devuelve «Wine Profile» (dos `movabs` en el código de advapi32).
+
+`tools/dave-stage-windlls.sh` ahora hace `strip --strip-all` + **`tools/dave-dewine.py`** (cabecera del script: qué hace cada
+paso y por qué es seguro) y **se niega a escenificar** una DLL a la que le quede una marca (ASCII o UTF-16) o si no hay `strip`
+para PE. Sin recompilar y sin tocar código salvo un parche de patrón exacto (el de «Wine Profile» → «Profile 1»). Los canales
+de depuración de Wine se apagan en el binario (`flags` 0xff → 0) y con eso las llamadas a `__wine_dbg_*` quedan muertas;
+sus importaciones pasan a nombres reales de ntdll (`EtwEventEnabled`, que ntdll de daVE implementa devolviendo FALSE, y
+syscalls que daVE no modela). El blob dejó de exportar `__wine_dbg_*`. De paso, sin DWARF la clausura de `whoami` bajó de
+3.737 a **1.291 páginas** mapeadas: las secciones de depuración se estaban cargando.
+
+**La sonda**: `winedetect.exe` (`src/test/dave-pe/winedetect-src/`, mingw, kernel32 + advapi32 + msvcrt) hace las
+detecciones de un kit de evasión: exportaciones `wine_*` de ntdll y kernel32, `Software\Wine`, variables `WINE*`, «Wine»
+(ASCII y UTF-16) en la memoria de todos los módulos cargados, el stub DOS, el recurso de versión de kernel32 y
+`GetCurrentHwProfileA`. **Bajo Wine de verdad: 10 detecciones. En daVE: 0, veredicto LIMPIO.** Si no consigue los
+módulos, dice ERROR (no LIMPIO): un `GetProcAddress(NULL, …)` busca en el `.exe` y daría OK falsos.
+
+Lo que la sonda encontró en daVE (además de Wine):
+
+| síntoma | causa | arreglo |
+|---|---|---|
+| `GetModuleHandleA("kernel32.dll")` → NULL | kernelbase pasa los nombres «A» a ancho en `TEB->StaticUnicodeString` (+0x1258), que daVE no inicializaba | `MaximumLength` 0x20A sobre `StaticUnicodeBuffer` (+0x1268), en el hilo principal y en los nuevos |
+| (al lado) | el bucle que «ponía en cero» la cola del TEB copiaba la PRIMERA página encima | ceros de verdad |
+| `FindResourceA` salta a ceros dentro de ntdll | `LDR_RESOURCE_INFO.Language` es de 32 bits; declarado de 64, la mitad alta era basura de la pila y se tomaba como puntero a nombre | 32 bits; grupo nuevo en `dave_env_unit` (con basura en la mitad alta: el test da 3 fallos con la definición vieja) |
+
+### Marcador y límites
+
+Gate de daVE: **92 PASS** (+1 de K2: veredicto LIMPIO). Suites del oráculo idénticas. Host: las 34 recetas.
+
+- Los valores del recurso de versión (descripciones, `10.0.26100.1`) son de referencia, **no medidos** en este disco; se
+  reemplazan por los reales cuando se monte la partición de Windows. sechost, sspicli y netutils de Wine no traen `.rsrc` y
+  siguen sin recurso de versión (las de Windows lo tienen).
+- Lo que no se tocó y un análisis más fino podría ver: sin cabecera «Rich» (el enlazador de Microsoft la pone), el código
+  es de GCC (prólogos, `.pdata` de GCC), y las exportaciones que Wine implementa como stub siguen exportadas.

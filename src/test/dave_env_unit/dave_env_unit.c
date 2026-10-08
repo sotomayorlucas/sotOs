@@ -31,6 +31,8 @@ extern MS uint64_t RtlSizeHeap(void *, uint32_t, void *);
 extern MS void *RtlAllocateHeap(void *, uint32_t, uint64_t);
 extern MS uint8_t RtlFreeHeap(void *, uint32_t, void *);
 extern MS void LdrInitializeThunk(void *, void *, void *);
+extern MS int32_t LdrFindResource_U(void *, const void *, uint32_t, void **);
+extern MS int32_t LdrAccessResource(void *, const void *, void **, uint32_t *);
 extern MS void *RtlReAllocateHeap(void *, uint32_t, void *, uint64_t);
 
 static MS int32_t host_alloc_vm(void *proc, void **base, uint64_t zb, uint64_t *size, uint32_t type, uint32_t prot)
@@ -133,6 +135,42 @@ int main(void)
           CHK(RtlQueryEnvironmentVariable_U(0, &a, &b) == S_OK && weq(vb, "22"), "y se consulta por el proceso"); }
         if (setjmp(g_cont) == 0) LdrInitializeThunk(&fake_ctx, 0, 0);
         CHK(P() == p1, "una segunda entrada no vuelve a adoptar");
+    }
+
+    /* ── K2 · recursos · LdrFindResource_U sobre la kernel32 escenificada (y limpiada) ──────────────────────────────────────────
+     * LDR_RESOURCE_INFO.Language es de 32 BITS: kernelbase escribe 4 bytes y la mitad alta es lo que haya en su pila.  Se prueba
+     * con 0x06 en la mitad alta (lo que traia winedetect.exe), y de paso que el recurso de version es el de Microsoft. */
+    {
+        FILE *f = fopen("build/dave-windlls/kernel32.dll", "rb");
+        if (!f) printf("  (sin build/dave-windlls/kernel32.dll · grupo de recursos SKIP)\n");
+        else {
+            static uint8_t file[4 << 20]; size_t n = fread(file, 1, sizeof(file), f); fclose(f);
+            uint32_t pe; memcpy(&pe, file + 0x3c, 4);
+            uint16_t ns, so; memcpy(&ns, file + pe + 6, 2); memcpy(&so, file + pe + 20, 2);
+            uint32_t soi; memcpy(&soi, file + pe + 24 + 56, 4);
+            uint32_t hdrs; memcpy(&hdrs, file + pe + 24 + 60, 4);
+            uint8_t *img = mmap(0, soi, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            memcpy(img, file, hdrs < n ? hdrs : n);
+            for (unsigned i = 0; i < ns; ++i) {
+                const uint8_t *sh = file + pe + 24 + so + i * 40; uint32_t vs, va, rs, ro;
+                memcpy(&vs, sh + 8, 4); memcpy(&va, sh + 12, 4); memcpy(&rs, sh + 16, 4); memcpy(&ro, sh + 20, 4);
+                if (rs && ro + rs <= n) memcpy(img + va, file + ro, rs < vs || !vs ? rs : vs);
+            }
+            uint8_t info[24]; memset(info, 0x06, sizeof(info));          /* basura en TODO, y despues los campos */
+            uint64_t ty = 16, nm = 1; uint32_t lang = 0;
+            memcpy(info, &ty, 8); memcpy(info + 8, &nm, 8); memcpy(info + 16, &lang, 4);   /* bytes 20..23 quedan 0x06 */
+            void *entry = 0;
+            CHK(LdrFindResource_U(img, info, 3, &entry) == 0 && entry, "RT_VERSION se encuentra aunque la mitad alta del idioma sea basura");
+            void *data = 0; uint32_t dsz = 0;
+            CHK(entry && LdrAccessResource(img, entry, &data, &dsz) == 0 && data && dsz > 64, "y LdrAccessResource da sus datos");
+            int msft = 0; static const char M[] = "Microsoft Corporation";
+            for (uint32_t i = 0; data && i + 2 * (sizeof(M) - 1) <= dsz; i += 2) {
+                unsigned k = 0; while (k < sizeof(M) - 1 && ((uint8_t *)data)[i + 2 * k] == (uint8_t)M[k] && !((uint8_t *)data)[i + 2 * k + 1]) ++k;
+                if (k == sizeof(M) - 1) { msft = 1; break; }
+            }
+            CHK(msft, "y el recurso de version dice Microsoft Corporation (K2: tools/dave-dewine.py)");
+            munmap(img, soi);
+        }
     }
 
     /* ── la consulta · env.c:76-92 (small_env: "foo=toto", "fooo=tutu", "f=", "g=<200 a>", "sr=an=ouo", "=oOH=III", "nul=") ──────── */

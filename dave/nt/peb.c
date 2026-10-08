@@ -52,6 +52,9 @@ uint32_t dave_teb_write(dave_io_ctx_t *c, uint64_t teb_base, uint64_t peb_base,
      * (+0x1250) y hay que dejarla EN CERO: un TEB reciclado con el status del
      * hilo anterior hace que `RtlGetLastNtStatus` conteste un error que nunca
      * ocurrio en este hilo. */
+    /* EN CERO DE VERDAD · este bucle escribia el MISMO buffer de la primera pagina (stack, Self, ids, PEB) sobre la cola, y
+     * dejaba basura en teb+0x1008, +0x1030, +0x1060…  Nadie lo miraba hasta que una DLL de verdad uso la cola. */
+    memset(teb, 0, sizeof(teb));
     for (uint64_t off = 0x1000; off < DAVE_TEB_SIZE; off += sizeof(teb)) {
         uint64_t n = DAVE_TEB_SIZE - off;
         if (n > sizeof(teb)) n = sizeof(teb);
@@ -63,6 +66,14 @@ uint32_t dave_teb_write(dave_io_ctx_t *c, uint64_t teb_base, uint64_t peb_base,
     if (c->mem.write(c->mem.user, teb_base + DAVE_TEB_DEALLOC_STACK_OFF,
                      &dealloc_stack, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
+    /* `StaticUnicodeString` (+0x1258) · un UNICODE_STRING vacio con MaximumLength 0x20A sobre `StaticUnicodeBuffer[261]`
+     * (+0x1268), como lo deja NT al crear el hilo.  kernelbase lo usa de buffer para pasar a ancho los nombres de archivo de
+     * las APIs «A» (file_name_AtoW): sin el, GetModuleHandleA/LoadLibraryA/CreateFileA fallaban con ERROR_MOD_NOT_FOUND
+     * (medido con winedetect.exe: GetModuleHandleA("kernel32.dll") daba NULL). */
+    { uint8_t us[16] = { 0 }; uint16_t max = 0x20A; uint64_t buf = teb_base + DAVE_TEB_STATIC_UNICODE_BUF_OFF;
+      memcpy(us + 2, &max, 2); memcpy(us + 8, &buf, 8);
+      if (c->mem.write(c->mem.user, teb_base + DAVE_TEB_STATIC_UNICODE_OFF, us, sizeof(us)) != 0)
+          return DAVE_STATUS_ACCESS_VIOLATION; }
     return DAVE_STATUS_SUCCESS;
 }
 

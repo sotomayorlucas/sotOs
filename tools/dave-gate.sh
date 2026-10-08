@@ -2022,6 +2022,19 @@ else
     || { echo "FAIL · K1 · GetComputerNameW fallo · $(LC_ALL=C grep -a 'k1hello: GetComputerNameW' "$SLOG" | head -1)"; fail=1; }
 fi
 
+# K2 · LAS DLL SON LAS DE WINE Y NO SE VE · winedetect.exe hace las
+# detecciones de siempre (exportaciones wine_* de ntdll y kernel32, claves
+# Software\Wine, variables WINE*, «Wine» en la memoria de los modulos, el
+# stub DOS, el recurso de version, GetCurrentHwProfileA).  Bajo Wine de
+# verdad da 10 detecciones; aqui tiene que dar LIMPIO.
+if ! LC_ALL=C grep -qa "winedetect.exe carga DLL" "$SLOG"; then
+  echo "SKIP · K2 · winedetect.exe no corrio con DLL (sin Wine en el binstore)"
+else
+  [ "$(g 'winedetect: veredicto LIMPIO')" -ge 1 ] \
+    && echo "PASS · K2 · las DLL de Wine NO se ven · winedetect.exe: $(LC_ALL=C grep -ac '^winedetect: .* OK' "$SLOG") comprobaciones, 0 detecciones" \
+    || { echo "FAIL · K2 · se ve Wine · $(LC_ALL=C grep -a 'winedetect: .*DETECTADO\|winedetect: veredicto' "$SLOG" | tr '\n' ' ')"; fail=1; }
+fi
+
 echo "--- lineas de daVE ---"
 LC_ALL=C grep -a '══\|daVE/\|daVE:\|deception ·\|grafo ·' "$SLOG" | head -26
 

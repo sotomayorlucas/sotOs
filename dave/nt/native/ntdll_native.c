@@ -4821,7 +4821,10 @@ DN_EXPORT NTSTATUS LdrGetProcedureAddressForCaller(void *base, const ANSI_STRING
 
 /* Recursos · el arbol de tres niveles (tipo / nombre / idioma).  Un nivel se busca por id o por nombre (cadena UNICODE, sin
  * distinguir mayusculas); el idioma que no esta cae al primero que haya, que es lo que hace el cargador con un unico idioma. */
-typedef struct { u64 Type, Name, Language; } LDR_RESOURCE_INFO;
+/* LDR_RESOURCE_INFO · { ULONG_PTR Type; ULONG_PTR Name; ULONG Language; } · el idioma es de 32 BITS.  Declararlo de 64 leia la
+ * mitad alta de la pila del llamador: kernelbase escribe solo 4 bytes, quedaba 0x600000000, y como es >= 0x10000 se tomaba por un
+ * PUNTERO a nombre (FindResourceA de winedetect.exe se caia dentro de dn_wcslen). */
+typedef struct { u64 Type, Name; u32 Language; } LDR_RESOURCE_INFO;
 static u8 *dn_res_find(u8 *root, u8 *dir, u64 id, int want_dir_fallback)
 {
     u16 nnames = *(u16 *)(dir + 12), nids = *(u16 *)(dir + 14);
@@ -4853,7 +4856,7 @@ static NTSTATUS dn_find_resource(void *base, const LDR_RESOURCE_INFO *info, u32 
     u8 *d = root;
     if (level >= 1) { d = dn_res_find(root, d, info->Type, 0); if (!d) return STATUS_RESOURCE_TYPE_NOT_FOUND; }
     if (level >= 2) { d = dn_res_find(root, d, info->Name, 0); if (!d) return STATUS_RESOURCE_NAME_NOT_FOUND; }
-    if (level >= 3) { d = dn_res_find(root, d, info->Language, 1); if (!d) return STATUS_RESOURCE_LANG_NOT_FOUND; }
+    if (level >= 3) { d = dn_res_find(root, d, (u64)info->Language, 1); if (!d) return STATUS_RESOURCE_LANG_NOT_FOUND; }
     *out = d; return STATUS_SUCCESS;
 }
 DN_EXPORT NTSTATUS LdrFindResource_U(void *base, const LDR_RESOURCE_INFO *info, u32 level, void **entry)
@@ -5367,9 +5370,9 @@ DN_CRT_ALIAS(_vsnwprintf)
 DN_CRT_ALIAS(vsprintf)
 DN_CRT_ALIAS(sprintf)
 DN_CRT_ALIAS(swprintf)
-/* ── __wine_dbg_* · las DLL de Wine las importan para TRACE/WARN/FIXME/ERR.  Canal sin flags: nada se imprime, y la cabecera
- * devuelve -1, que es «no hay salida» para quien llama.  Se quedan hasta que K2 deje DLL sin estos simbolos. */
-DN_EXPORT u8 __wine_dbg_get_channel_flags(void *channel) { (void)channel; return 0; }
-DN_EXPORT int __wine_dbg_header(u32 cls, void *channel, const char *func) { (void)cls; (void)channel; (void)func; return -1; }
-DN_EXPORT int __wine_dbg_output(const char *str) { (void)str; return 0; }
-DN_EXPORT const char *__wine_dbg_strdup(const char *str) { return str; }
+/* ── EtwEventEnabled · sin consumidores ETW, ningun evento esta habilitado (FALSE) ─────────────────────────────────────────────
+ * Lo importan las DLL de Wine despues de K2: tools/dave-dewine.py reescribe el `__wine_dbg_get_channel_flags` de su tabla de
+ * importaciones a este nombre (que es de ntdll de verdad), y como ademas apaga sus canales, ni siquiera se llama.  Las cuatro
+ * __wine_dbg_* que exportaba este blob se fueron: GetProcAddress(ntdll, "__wine_dbg_output") distinto de NULL era una marca. */
+DN_EXPORT u8 EtwEventEnabled(u64 reg_handle, const void *descriptor) { (void)reg_handle; (void)descriptor; return 0; }
+DN_EXPORT u8 EtwEventProviderEnabled(u64 reg_handle, u8 level, u64 keyword) { (void)reg_handle; (void)level; (void)keyword; return 0; }
