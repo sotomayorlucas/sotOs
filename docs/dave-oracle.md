@@ -3784,3 +3784,59 @@ primera versión daba 60 (`\??\` a solas es `NAME_INVALID`: el nombre del víncu
 De los 40 de `directory.c`, 36 son las rarezas de NTFS con `.`, `..` y los nombres que empiezan o terminan en punto, y
 uno son los nombres cortos. Gate de daVE: **85 PASS, 0 FAIL**. Host: `just test-dave` entero; `dave_fs_unit` pasa a 30 grupos
 (el de la tabla de Windows, el de volumen, el de Latin-1 y el de los documentos del cifrador).
+
+## Cuadragésima novena tanda · `file.c` de 163 a 59 · lo que un cifrador hace con los archivos, medido
+
+La suite de archivos quedaba en rojo en trece sitios que no eran rarezas: borrar, marcar y desmarcar, solo lectura,
+archivos mapeados, buffers inválidos, y lo que una E/S avisa al terminar. Todo se escribió contra lo que midió
+Windows en `file.c`, y cada regla lleva su línea.
+
+| qué | antes | ahora (medido en `file.c`) |
+|---|---|---|
+| `NtDeleteFile` | STUB (`NOT_IMPLEMENTED`) | borra un directorio vacío; sobre uno con contenido contesta **éxito y no borra** (:613-630); solo lectura `CANNOT_DELETE`, mapeado `CANNOT_DELETE`, árbol de Windows `ACCESS_DENIED`, abierto sin compartir `SHARING_VIOLATION` |
+| `FileDispositionInformation` con `FALSE` | éxito sin tocar nada | **desmarca**, y la marca es del archivo: la ve y la quita cualquier handle (:3786-3800) |
+| archivo con una sección viva | se marcaba y se borraba | `STATUS_CANNOT_DELETE` mientras exista la sección, con handle o solo con vistas (:3697-3745) |
+| abrir un READONLY para escribir | éxito | `ACCESS_DENIED` con `FILE_WRITE_DATA`/`APPEND_DATA` (los `GENERIC_*` expandidos); `DELETE` a secas entra; `DELETE` + `FILE_DELETE_ON_CLOSE` es `CANNOT_DELETE` (:5853-5879) |
+| renombrar | a su propio nombre: `COLLISION`; directorio sobre archivo: `ACCESS_DENIED` | a su propio nombre es **éxito** (:2224-2228); un directorio **sí** pisa un archivo con `ReplaceIfExists` (:1938-1943); un directorio con algo abierto adentro no se mueve (:1829-1831) |
+| raíz = handle de archivo | `INVALID_HANDLE` | nombre vacío: **se reabre el mismo archivo** por otro handle; con nombre, `OBJECT_PATH_NOT_FOUND` (:538-548) |
+| leer a `NULL` / sin mapear | `INVALID_USER_BUFFER` / `END_OF_FILE` | `ACCESS_VIOLATION` antes del fin de archivo y sin tocar el IOSB (:4951-4973) |
+| escribir desde `NULL` con evento | el evento quedaba señalado | el evento **se apaga al arrancar** la petición, aunque falle (:4947-4949) |
+| APC de una lectura | siempre | una lectura **síncrona** que termina en el acto no la encola; un fin de archivo tampoco, en ningún modo; una escritura sí (:700-750) |
+| `NtQueryEaFile` | STUB | `-1` es `TYPE_MISMATCH`, inexistente `INVALID_HANDLE`, archivo `NO_EAS_ON_FILE` sin tocar el IOSB (:5752-5798) |
+| `NtFsControlFile` | STUB | código desconocido `INVALID_DEVICE_REQUEST` sin tocar el IOSB; `FSCTL_GET_REPARSE_POINT` sin buffer `INVALID_USER_BUFFER`, con buffer `NOT_A_REPARSE_POINT`; el evento se apaga (:5655-5667, :5965-5978) |
+| `NtSetIoCompletionEx` | STUB | `NULL` es `INVALID_HANDLE`, `-1` y una reserva de APC son `TYPE_MISMATCH`, con la reserva de puerto encola (:6009-6032) |
+| nombre de un mailslot / tubería | `""` | el suyo bajo el dispositivo (`\winetest`); el dispositivo a secas `INVALID_PARAMETER` (:5903-5950) |
+| `\??\MAILSLOT\R:\FRED` | `OBJECT_PATH_NOT_FOUND` | bajo un dispositivo de tuberías o mailslots no hay directorios: el nombre entero es del controlador (:886-944) |
+| `kernel32.dll\` con `FILE_DIRECTORY_FILE` | `NAME_INVALID` | `NOT_A_DIRECTORY`: la opción gana sobre la barra (:419-424) |
+| `\\?\` | `PATH_NOT_FOUND` | `NAME_INVALID`: el primer componente está vacío (:300-305) |
+| `NtRemoveIoCompletionEx` sin nada que sacar | no escribía la cuenta | la cuenta se escribe (cero) también en `TIMEOUT` y `USER_APC` (:1113-1118) |
+
+**El arnés también tenía la culpa de una parte.** `DeleteFileW` y `RemoveDirectoryW` del arnés abrían sin compartir
+nada, y kernelbase comparte lectura, escritura y borrado: borrar un archivo que otro tenía abierto con `FILE_SHARE_DELETE`
+chocaba contra el handle del otro (:3503-3529, :3560-3585). Cambia el arnés, no daVE: la regla de compartición ya era la
+correcta.
+
+**El diagnóstico de las APC vino del log, no del código.** Las APC se entregaban *una llamada tarde*: la lectura de 700-750
+dejaba una APC encolada que nadie consumía (Windows no encola ninguna para una lectura síncrona ni para un fin de archivo)
+y el siguiente `SleepEx` alertable entregaba la vieja. La secuencia de `[dave] APC · entregada` intercalada con los
+`Test failed` del serial es lo que lo mostró.
+
+### Marcador
+
+| suite | tanda 48 | ahora |
+|---|---|---|
+| `file.c` | 163 | **59** (2.307 ejecutadas: cinco menos, en bloques que la suite ya no entra; no se estableció cuáles) |
+| `om.c` | 111 | **110** |
+
+Gate de daVE: 84 PASS y 1 FAIL que es ese piso, ajustado en el mismo commit. Host: `just test-dave` entero; `dave_fs_unit`
+pasa a 31 grupos (uno nuevo con todo lo de arriba, incluido el archivo mapeado con una sección creada a mano);
+`dave_om_unit` gana `NtSetIoCompletionEx`.
+
+### Lo que queda en `file.c` (59)
+
+- **27 en 1200-1300 y 4 en 1100**: puertos de completado sobre **tuberías** (`FileCompletionInformation` en un handle de
+  tubería, y la lectura pendiente que completa la escritura del otro extremo). Pide E/S asíncrona de tuberías con
+  finalización por puerto: es el siguiente bloque grande de esta suite.
+- `FILE_OPEN_BY_FILE_ID` (:470-480): abrir por el id de 8 bytes en vez de por nombre.
+- el resto, sueltos: `NtQueryFullAttributesFile` sobre `\\?\` (`todo_wine`), una escritura `OVERLAPPED | NO_BUFFERING`
+  que Windows deja `PENDING`, y `DeletePending`/`NAME_NOT_FOUND` sobre un archivo marcado (dos `todo_wine`).

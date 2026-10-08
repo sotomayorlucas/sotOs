@@ -177,7 +177,7 @@ int main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("dave_om_unit\n");
     reset();
-    chk(dave_om_register() == 27, "se registran las 27 Nt* del espacio de nombres");
+    chk(dave_om_register() == 28, "se registran las 28 Nt* del espacio de nombres");
 
     grp("1 · el namespace EXISTE antes de que corra nada");
     {
@@ -889,6 +889,37 @@ int main(void)
         chk(1, "y salen EN EL ORDEN EN QUE ENTRARON · el FIFO es del contrato: "
                "un thread pool que los reciba al reves procesa el trabajo en "
                "un orden que el programa no pidio");
+
+        /* NtSetIoCompletionEx · la misma cola, con un objeto de RESERVA, y el contrato de los dos handles tal como lo midio file.c
+         * (test_set_io_completion_ex): NULL es INVALID_HANDLE, el pseudo-handle -1 y un objeto de otro tipo son TYPE_MISMATCH. */
+        {
+            uint16_t setx = dave_nt_by_name("NtSetIoCompletionEx")->id;
+            uint16_t resv = dave_nt_by_name("NtAllocateReserveObject")->id;
+            uint64_t r1[3] = { HOUT, 0, 1 /*IoCompletion*/ };
+            chkst(dave_nt_dispatch(&C, resv, r1, NULL), S_OK, "una reserva de puerto");
+            dave_handle_t rioc = hout();
+            uint64_t r2[3] = { HOUT, 0, 0 /*UserApc*/ };
+            chkst(dave_nt_dispatch(&C, resv, r2, NULL), S_OK, "y una de APC");
+            dave_handle_t rapc = hout();
+            { uint64_t a[6] = { 0, rioc, 0x11, 0x22, 0xC0000010u, 0x33 };
+              chkst(dave_nt_dispatch(&C, setx, a, NULL), 0xC0000008u, "puerto NULL: INVALID_HANDLE"); }
+            { uint64_t a[6] = { ~0ull, rioc, 0x11, 0x22, 0xC0000010u, 0x33 };
+              chkst(dave_nt_dispatch(&C, setx, a, NULL), 0xC0000024u, "puerto = pseudo-handle -1: TYPE_MISMATCH"); }
+            { uint64_t a[6] = { p, 0, 0x11, 0x22, 0xC0000010u, 0x33 };
+              chkst(dave_nt_dispatch(&C, setx, a, NULL), 0xC0000008u, "reserva NULL: INVALID_HANDLE"); }
+            { uint64_t a[6] = { p, ~0ull, 0x11, 0x22, 0xC0000010u, 0x33 };
+              chkst(dave_nt_dispatch(&C, setx, a, NULL), 0xC0000024u, "reserva = -1: TYPE_MISMATCH"); }
+            { uint64_t a[6] = { p, rapc, 0x11, 0x22, 0xC0000010u, 0x33 };
+              chkst(dave_nt_dispatch(&C, setx, a, NULL), 0xC0000024u, "una reserva de APC no sirve: TYPE_MISMATCH"); }
+            { uint64_t a[6] = { p, rioc, 0x11, 0x22, 0xC0000010u, 0x33 };
+              chkst(dave_nt_dispatch(&C, setx, a, NULL), S_OK, "con la reserva de puerto, encola"); }
+            { uint64_t a[5] = { p, OUT, OUT+8, OUT+16, 0 };
+              chkst(dave_nt_dispatch(&C, rem_id, a, NULL), S_OK, "y sale");
+              uint64_t key, val, st2, inf;
+              memcpy(&key, gm + (OUT-GBASE), 8); memcpy(&val, gm + (OUT-GBASE) + 8, 8);
+              memcpy(&st2, gm + (OUT-GBASE) + 16, 8); memcpy(&inf, gm + (OUT-GBASE) + 24, 8);
+              chk(key == 0x11 && val == 0x22 && (uint32_t)st2 == 0xC0000010u && inf == 0x33, "con clave, valor, estado e informacion tal cual"); }
+        }
 
         /* Varios de una vez. */
         for (uint64_t k = 0; k < 2; ++k) {

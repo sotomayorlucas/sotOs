@@ -776,6 +776,8 @@ uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args);
  * `args` es el marco de `NtReadFile`/`NtWriteFile` (Handle, Event, ApcRoutine,
  * ApcContext, IoStatusBlock, …), que es el mismo en las dos. */
 void dave_nt_io_complete(dave_io_ctx_t *c, const uint64_t *args);
+void dave_nt_io_complete_ex(dave_io_ctx_t *c, const uint64_t *args, int with_apc);
+void dave_nt_io_event_reset(dave_io_ctx_t *c, uint64_t event_handle);
 /* Y la mitad que se mira ANTES · un aviso que no se va a poder dar cancela la
  * E/S en vez de dejarla ocurrir sin avisar. */
 uint32_t dave_nt_io_notify_check(dave_io_ctx_t *c, const uint64_t *args);

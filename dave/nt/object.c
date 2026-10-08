@@ -377,6 +377,14 @@ dave_nt_obj_t *dave_objs_create_long_cs(dave_nt_objstore_t *s, dave_obj_type_t t
  *
  * Un objeto ANONIMO tambien se destruye: nadie puede volver a encontrarlo, asi
  * que dejarlo vivo es solo ocupar ranura hasta agotar el almacen. */
+int dave_objs_file_mapped(const dave_nt_objstore_t *s, uint64_t file_id)
+{
+    if (!s || !file_id) return 0;
+    for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i)
+        if (s->o[i].in_use && s->o[i].type == DAVE_OBJ_SECTION && s->o[i].sec_file_id == file_id) return 1;
+    return 0;
+}
+
 void dave_objs_release(dave_nt_objstore_t *s, uint64_t obj_id)
 {
     dave_nt_obj_t *o = dave_objs_by_id(s, obj_id);

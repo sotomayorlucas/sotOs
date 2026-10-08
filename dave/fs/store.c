@@ -437,6 +437,7 @@ int dave_fs_canon(const char *nt, char *out, size_t cap, int *trail)
     if (nt[0] != '\\') return DAVE_FS_E_SYNTAX;
     const char *p = nt + 1;
     size_t n1 = comp_len(p);
+    if (n1 == 0) return DAVE_FS_E_BADNAME;                  /* `\\?\` · el primer componente esta vacio (file.c:300-305, medido) */
     int more1 = p[n1] == '\\';
     const char *rest;
     if (comp_is(p, n1, "??") || comp_is(p, n1, "DosDevices")) {
@@ -561,6 +562,8 @@ int dave_fs_dirkind(const dave_fs_t *s, const char *canon_dir)
     if (!dave_fs_stat(s, canon_dir, &st)) return 0;
     return st.is_dir ? 1 : -1;
 }
+
+int dave_fs_is_under(const char *name, const char *dir) { return name && dir && is_under(name, dir); }
 
 int dave_fs_has_children(const dave_fs_t *s, const char *canon_dir)
 {

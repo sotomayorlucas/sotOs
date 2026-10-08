@@ -231,7 +231,7 @@ int main(void)
     }
 
     printf("dave_fs_unit\n");
-    chk(dave_file_register() == 9, "se registran las 9 Nt* de archivos");
+    chk(dave_file_register() == 12, "se registran las 12 Nt* de archivos");
     /* `NtOpenFile` era un stub declarado · el oraculo abria con el y recibia
      * NOT_IMPLEMENTED, asi que las quince vueltas de `test_file_mode`
      * fallaban tres veces cada una sobre un handle basura. */
@@ -308,7 +308,10 @@ int main(void)
             "y es EL MISMO objeto · si la identidad fuera el nombre, el grafo "
             "leeria un rename como «murio uno y nacio otro» y perderia la "
             "arista que delata al ransomware");
-        chk(rename_to(h, "a.txt.cifrado") == 0xC0000035u,
+        /* Renombrar a su PROPIO nombre es exito (file.c:2224-2228, medido); sobre OTRO que existe, choca. */
+        chk(rename_to(h, "a.txt.cifrado") == 0, "renombrar a su propio nombre es exito");
+        open_file("ocupado.txt", 2, NULL);
+        chk(rename_to(h, "ocupado.txt") == 0xC0000035u,
             "renombrar sobre un nombre que ya existe choca");
     }
 
@@ -930,10 +933,20 @@ int main(void)
           chk(call("NtCreateFile", a) == 0xC0000022u,
               "y FILE_SUPERSEDE tambien"); }
 
-        /* ABRIRLO NO · abrir no escribe, y los atributos del open se IGNORAN. */
-        { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\ro.txt"), IOSB, 0,
+        /* ABRIRLO NO · abrir no escribe, y los atributos del open se IGNORAN.  Pero abrirlo PARA ESCRIBIR si es ACCESS_DENIED, y pedir
+         * DELETE_ON_CLOSE es CANNOT_DELETE (file.c:5853-5879, medido): un READONLY se defiende al abrir, no al escribir. */
+        { uint64_t a[11] = { HOUT, 0x00120089u /*FILE_GENERIC_READ*/, mk_oa("\\??\\C:\\ro.txt"), IOSB, 0,
                              0x02u /*HIDDEN*/, O_SHARE_ALL, 1 /*OPEN*/, 0, 0, 0 };
           chk(call("NtCreateFile", a) == 0, "abrirlo si se puede"); }
+        { uint64_t a[11] = { HOUT, 0x00120116u /*FILE_GENERIC_WRITE*/, mk_oa("\\??\\C:\\ro.txt"), IOSB, 0,
+                             0, O_SHARE_ALL, 1 /*OPEN*/, 0, 0, 0 };
+          chk(call("NtCreateFile", a) == 0xC0000022u, "pero NO para escribir: ACCESS_DENIED"); }
+        { uint64_t a[11] = { HOUT, 0x00010000u /*DELETE*/, mk_oa("\\??\\C:\\ro.txt"), IOSB, 0,
+                             0, O_SHARE_ALL, 1 /*OPEN*/, 0, 0, 0 };
+          chk(call("NtCreateFile", a) == 0, "con DELETE a secas si entra"); }
+        { uint64_t a[11] = { HOUT, 0x00010000u /*DELETE*/, mk_oa("\\??\\C:\\ro.txt"), IOSB, 0,
+                             0, O_SHARE_ALL, 1 /*OPEN*/, 0x1000u /*DELETE_ON_CLOSE*/, 0, 0 };
+          chk(call("NtCreateFile", a) == 0xC0000121u, "y con DELETE_ON_CLOSE es CANNOT_DELETE: la promesa no se puede cumplir"); }
         { uint64_t a[5] = { h, IOSB, BUF2, 40, 4 };
           (void)call("NtQueryInformationFile", a); }
         chk(get32(BUF2 + 32) == 0x21u,
@@ -1677,6 +1690,123 @@ int main(void)
               off += nx;
           }
           chk(strcmp(order, ".|..|zz.txt|\xe9" "a.tmp|\xc9" "b.tmp|") == 0, "orden: `.`, `..`, `zz.txt` y despues `éa.tmp` y `Éb.tmp` (no antes de `z`)"); }
+    }
+
+    grp("W8 · lo que midio file.c en esta tanda · NtDeleteFile, desmarcar, EA, FSCTL, la raiz-archivo, buffers malos y las APC");
+    {
+        reset(7);                                  /* un tid distinto de cero: las APC se encolan PARA UN HILO */
+        (void)dave_sync_register();
+        /* NtDeleteFile · un directorio vacio se borra; uno con algo adentro contesta exito y NO borra (medido, file.c:613-630). */
+        dave_handle_t hd = 0;
+        chk(open_opts("\\??\\C:\\sotOs\\vacio", 2, 0x1, &hd) == 0, "(preparacion) un directorio vacio");
+        { uint64_t cl[1] = { hd }; (void)call("NtClose", cl); }
+        { uint64_t a[1] = { mk_oa("\\??\\C:\\sotOs\\vacio") };
+          chk(call("NtDeleteFile", a) == 0, "NtDeleteFile borra un directorio vacio"); }
+        chk(dave_fs_open(&FS, "C:\\sotOs\\vacio") == NULL, "y ya no esta");
+        chk(open_opts("\\??\\C:\\sotOs\\lleno", 2, 0x1, &hd) == 0 && open_file("lleno\\x.txt", 2, NULL) == 0, "(preparacion) uno con un archivo adentro");
+        { uint64_t cl[1] = { hd }; (void)call("NtClose", cl); }
+        { uint64_t a[1] = { mk_oa("\\??\\C:\\sotOs\\lleno") };
+          chk(call("NtDeleteFile", a) == 0, "sobre uno con contenido contesta EXITO (medido)"); }
+        chk(dave_fs_open(&FS, "C:\\sotOs\\lleno") != NULL && dave_fs_open(&FS, "C:\\sotOs\\lleno\\x.txt") != NULL, "y no borra nada");
+        dave_handle_t hf = 0;
+        chk(open_file("del.txt", 2, &hf) == 0, "(preparacion) un archivo abierto SIN compartir");
+        { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\sotOs\\del.txt"), IOSB, 0, 0, 0 /*sin compartir*/, 1, O_SYNC, 0, 0 };
+          { uint64_t cl[1] = { hf }; (void)call("NtClose", cl); }
+          chk(call("NtCreateFile", a) == 0, "(preparacion) reabierto en exclusiva"); hf = hout(); }
+        { uint64_t a[1] = { mk_oa("\\??\\C:\\sotOs\\del.txt") };
+          chk(call("NtDeleteFile", a) == 0xC0000043u, "con otro handle que no comparte el borrado: SHARING_VIOLATION"); }
+        { uint64_t cl[1] = { hf }; (void)call("NtClose", cl); }
+        { uint64_t a[1] = { mk_oa("\\??\\C:\\sotOs\\del.txt") };
+          chk(call("NtDeleteFile", a) == 0 && dave_fs_open(&FS, "C:\\sotOs\\del.txt") == NULL, "cerrado, se borra"); }
+        { uint64_t a[1] = { mk_oa("\\??\\C:\\sotOs\\del.txt") };
+          chk(call("NtDeleteFile", a) == 0xC0000034u, "y otra vez es NAME_NOT_FOUND"); }
+        { uint64_t a[1] = { mk_oa("\\??\\C:\\Windows\\win.ini") };
+          chk(call("NtDeleteFile", a) == 0xC0000022u, "un archivo del arbol de Windows es ACCESS_DENIED"); }
+
+        /* Desmarcar · DoDeleteFile = FALSE quita la marca que puso otro handle (file.c:3786-3800). */
+        dave_handle_t h1 = 0, h2 = 0;
+        chk(open_file("m.txt", 2, &h1) == 0 && open_file("m.txt", 1, &h2) == 0, "(preparacion) dos handles");
+        gm[(BUF - GBASE)] = 1;
+        { uint64_t a[5] = { h1, IOSB, BUF, 1, 13 }; chk(call("NtSetInformationFile", a) == 0, "se marca por el primero"); }
+        { uint64_t q[5] = { h2, IOSB, BUF2, 24, 5 }; (void)call("NtQueryInformationFile", q);
+          chk(gm[BUF2 - GBASE + 20] == 1, "y el segundo lo ve marcado (la marca es del archivo)"); }
+        gm[(BUF - GBASE)] = 0;
+        { uint64_t a[5] = { h2, IOSB, BUF, 1, 13 }; chk(call("NtSetInformationFile", a) == 0, "se desmarca por el segundo"); }
+        { uint64_t q[5] = { h1, IOSB, BUF2, 24, 5 }; (void)call("NtQueryInformationFile", q);
+          chk(gm[BUF2 - GBASE + 20] == 0, "y el primero lo ve sin marca"); }
+        { uint64_t cl[1] = { h1 }; (void)call("NtClose", cl); cl[0] = h2; (void)call("NtClose", cl); }
+        chk(dave_fs_open(&FS, "C:\\sotOs\\m.txt") != NULL, "al cerrar los dos, el archivo SIGUE");
+
+        /* Un archivo MAPEADO no se borra · mientras viva una seccion respaldada por el, CANNOT_DELETE (file.c:3697-3745). */
+        { dave_handle_t hm = 0;
+          chk(open_file("map.txt", 2, &hm) == 0, "(preparacion) un archivo");
+          uint64_t fid = dave_ht_lookup(&HT, hm)->obj_id;
+          int ex = 0;
+          dave_nt_obj_t *sec = dave_objs_create(&OBJS, DAVE_OBJ_SECTION, NULL, &ex);
+          chk(sec != NULL, "(preparacion) una seccion respaldada por el");
+          if (sec) sec->sec_file_id = fid;
+          gm[(BUF - GBASE)] = 1;
+          { uint64_t a[5] = { hm, IOSB, BUF, 1, 13 }; chk(call("NtSetInformationFile", a) == 0xC0000121u, "marcarlo para borrar es CANNOT_DELETE"); }
+          { uint64_t a[1] = { mk_oa("\\??\\C:\\sotOs\\map.txt") }; chk(call("NtDeleteFile", a) == 0xC0000121u, "y NtDeleteFile tambien"); }
+          if (sec) dave_objs_destroy(&OBJS, sec->obj_id);
+          { uint64_t a[5] = { hm, IOSB, BUF, 1, 13 }; chk(call("NtSetInformationFile", a) == 0, "muerta la seccion, se marca"); }
+          { uint64_t cl[1] = { hm }; (void)call("NtClose", cl); } }
+
+        /* NtQueryEaFile · tres respuestas (file.c:5752-5798). */
+        chk(open_file("ea.txt", 2, &hf) == 0, "(preparacion) un archivo");
+        memset(gm + (IOSB - GBASE), 0xDD, 16);
+        { uint64_t a[9] = { ~0ull, IOSB, BUF2, 64, 1, 0, 0, 0, 0 }; chk(call("NtQueryEaFile", a) == 0xC0000024u, "EA sobre el pseudo-handle -1: TYPE_MISMATCH"); }
+        { uint64_t a[9] = { 0xDEADu, IOSB, BUF2, 64, 1, 0, 0, 0, 0 }; chk(call("NtQueryEaFile", a) == 0xC0000008u, "sobre uno que no existe: INVALID_HANDLE"); }
+        { uint64_t a[9] = { hf, IOSB, 0, 0, 1, 0, 0, 0, 0 }; chk(call("NtQueryEaFile", a) == 0xC0000052u, "sobre un archivo: NO_EAS_ON_FILE"); }
+        chk((uint8_t)gm[IOSB - GBASE] == 0xDD, "y el IOSB no se toca");
+
+        /* NtFsControlFile · sobre un archivo (file.c:5655-5667 y 5965-5978). */
+        { uint64_t ev[5] = { HOUT, 0x1F0003u, 0, 0, 0 }; (void)call("NtCreateEvent", ev); }
+        dave_handle_t he = hout();
+        { uint64_t a[1] = { he }; (void)call("NtSetEvent", a); }
+        memset(gm + (IOSB - GBASE), 0x55, 16);
+        { uint64_t a[10] = { hf, he, 0, 0, IOSB, 0xDEADBEEFu, 0, 0, 0, 0 };
+          chk(call("NtFsControlFile", a) == 0xC0000010u, "un codigo desconocido es INVALID_DEVICE_REQUEST"); }
+        chk((uint8_t)gm[IOSB - GBASE] == 0x55, "sin tocar el IOSB");
+        put64(TMO, 0);
+        { uint64_t a[3] = { he, 0, TMO }; chk(call("NtWaitForSingleObject", a) == 0x102u, "y el evento quedo APAGADO: la peticion arranco"); }
+        { uint64_t a[10] = { hf, 0xDEADu, 0, 0, IOSB, 0xDEADBEEFu, 0, 0, 0, 0 };
+          chk(call("NtFsControlFile", a) == 0xC0000008u, "un evento que no existe: INVALID_HANDLE"); }
+        { uint64_t a[10] = { hf, 0, 0, 0, IOSB, 0x900A8u /*GET_REPARSE_POINT*/, 0, 0, 0, 0 };
+          chk(call("NtFsControlFile", a) == 0xC00000E8u, "GET_REPARSE_POINT sin buffer: INVALID_USER_BUFFER"); }
+        { uint64_t a[10] = { hf, 0, 0, 0, IOSB, 0x900A8u, 0, 0, BUF2, 1 };
+          chk(call("NtFsControlFile", a) == 0xC0000275u, "y con buffer: NOT_A_REPARSE_POINT"); }
+
+        /* La raiz que es un ARCHIVO · nombre vacio = volver a abrirlo; con nombre, PATH_NOT_FOUND (file.c:538-548). */
+        { uint64_t oa = mk_oa_raw(""); put64(oa + 8, (uint64_t)hf);
+          uint64_t a[6] = { HOUT, 0x00120089u, oa, IOSB, O_SHARE_ALL, O_SYNC };
+          chk(call("NtOpenFile", a) == 0, "raiz = archivo y nombre vacio: se reabre");
+          const dave_handle_entry_t *e1 = dave_ht_lookup(&HT, hf), *e2 = dave_ht_lookup(&HT, hout());
+          chk(e1 && e2 && e1->obj_id == e2->obj_id && e1 != e2, "el MISMO archivo por otro handle"); }
+        { uint64_t oa = mk_oa_raw("foo"); put64(oa + 8, (uint64_t)hf);
+          uint64_t a[6] = { HOUT, 0x00120089u, oa, IOSB, O_SHARE_ALL, O_SYNC };
+          chk(call("NtOpenFile", a) == 0xC000003Au, "raiz = archivo y un nombre: OBJECT_PATH_NOT_FOUND"); }
+
+        /* Buffers malos · leer a NULL es ACCESS_VIOLATION sin tocar el IOSB; escribir desde NULL es INVALID_USER_BUFFER y APAGA el evento. */
+        memcpy(gm + (BUF - GBASE), "datos", 5);
+        put64(OFF, 0);
+        { uint64_t a[9] = { hf, 0, 0, 0, IOSB, BUF, 5, OFF, 0 }; chk(call("NtWriteFile", a) == 0, "(preparacion) cinco bytes"); }
+        memset(gm + (IOSB - GBASE), 0xDD, 16);
+        { uint64_t a[9] = { hf, 0, 0, 0, IOSB, 0, 5, OFF, 0 }; chk(call("NtReadFile", a) == 0xC0000005u, "leer a NULL: ACCESS_VIOLATION"); }
+        { uint64_t a[9] = { hf, 0, 0, 0, IOSB, 0xDEAD0000ull, 5, OFF, 0 }; chk(call("NtReadFile", a) == 0xC0000005u, "y a una direccion sin mapear, tambien"); }
+        chk((uint8_t)gm[IOSB - GBASE] == 0xDD, "sin tocar el IOSB");
+        { uint64_t a[1] = { he }; (void)call("NtSetEvent", a); }
+        { uint64_t a[9] = { hf, he, 0, 0, IOSB, 0, 5, OFF, 0 }; chk(call("NtWriteFile", a) == 0xC00000E8u, "escribir desde NULL: INVALID_USER_BUFFER"); }
+        { uint64_t a[3] = { he, 0, TMO }; chk(call("NtWaitForSingleObject", a) == 0x102u, "y el evento se apago al arrancar la peticion"); }
+
+        /* Las APC · una escritura las encola; una lectura sincrona que termina en el acto, no; un fin de archivo, tampoco (file.c:700-750). */
+        { uint64_t a[9] = { hf, 0, 0x140001000ull, 0x11ull, IOSB, BUF, 5, OFF, 0 }; chk(call("NtWriteFile", a) == 0, "escritura con APC"); }
+        { uint64_t a[2] = { 1, TMO }; chk(call("NtDelayExecution", a) == 0xC0u, "la espera alertable la entrega"); C.apc_pending = 0; }
+        { uint64_t a[9] = { hf, 0, 0x140001000ull, 0x22ull, IOSB, BUF2, 5, OFF, 0 }; chk(call("NtReadFile", a) == 0, "lectura sincrona con APC"); }
+        { uint64_t a[2] = { 1, TMO }; chk(call("NtDelayExecution", a) == 0, "y NO hay APC que entregar (camino rapido)"); }
+        put64(OFF, 100);
+        { uint64_t a[9] = { hf, 0, 0x140001000ull, 0x33ull, IOSB, BUF2, 5, OFF, 0 }; chk(call("NtReadFile", a) == 0xC0000011u, "lectura pasado el final"); }
+        { uint64_t a[2] = { 1, TMO }; chk(call("NtDelayExecution", a) == 0, "tampoco encola APC"); }
     }
 
     grp("VOL · NtQueryVolumeInformationFile · cuanto disco dice tener esta maquina");

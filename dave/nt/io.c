@@ -141,7 +141,24 @@ uint32_t dave_nt_io_notify_check(dave_io_ctx_t *c, const uint64_t *args)
     return DAVE_STATUS_SUCCESS;
 }
 
-void dave_nt_io_complete(dave_io_ctx_t *c, const uint64_t *args)
+void dave_nt_io_complete(dave_io_ctx_t *c, const uint64_t *args) { dave_nt_io_complete_ex(c, args, 1); }
+
+/* Apaga el evento de una E/S que ARRANCA · NT lo pone en no-señalado al aceptar la peticion, antes de saber si va a poder hacerla.  Se ve
+ * en file.c:4947-4949: un NtWriteFile con el buffer en NULL falla con INVALID_USER_BUFFER y el evento, que estaba señalado, queda apagado. */
+void dave_nt_io_event_reset(dave_io_ctx_t *c, uint64_t event_handle)
+{
+    if (!c || !event_handle || !c->ht || !c->objs) return;
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)event_handle);
+    if (e && e->type == DAVE_OBJ_EVENT) {
+        dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
+        if (o) o->signaled = 0;
+    }
+}
+
+/* `with_apc` · NO toda finalizacion encola la APC, y esto esta MEDIDO (file.c:700-750): una lectura sobre un handle SINCRONO que termina en
+ * el acto no la encola (Windows la resuelve por el camino rapido, sin IRP), y una lectura que falla con END_OF_FILE tampoco, en ningun modo.
+ * Una escritura si, en los dos modos.  El evento se señala siempre: es la otra mitad del aviso y no depende del camino. */
+void dave_nt_io_complete_ex(dave_io_ctx_t *c, const uint64_t *args, int with_apc)
 {
     if (!c || !args) return;
 
@@ -158,7 +175,7 @@ void dave_nt_io_complete(dave_io_ctx_t *c, const uint64_t *args)
      * `void (*)(void *ApcContext, IO_STATUS_BLOCK *iosb, ULONG reserved)`.
      * Pasarle otra cosa en el segundo argumento haria que el manejador lea el
      * resultado de la E/S de una direccion cualquiera. */
-    if (args[2] && c->exc)
+    if (with_apc && args[2] && c->exc)
         (void)dave_apc_queue((dave_exc_t *)c->exc, c->tid, args[2],
                              args[3], args[4], 0);
 }
@@ -293,10 +310,14 @@ static uint32_t nt_flush_buffers_file(void *ctx, const uint64_t *args,
     if (!c || !c->ht || !args) return DAVE_STATUS_INVALID_PARAMETER;
 
     const dave_handle_entry_t *e = NULL;
-    uint32_t st = file_handle(c, args[0], DAVE_FILE_WRITE_DATA, &e);
+    uint32_t st = file_handle(c, args[0], 0, &e);
     if (st != DAVE_STATUS_SUCCESS) return st;
-
-    if (args[1] && iosb_write(c, args[1], DAVE_STATUS_SUCCESS, 0) != 0)
+    /* Vaciar los buffers pide poder ESCRIBIR, y «solo agregar» es escribir (file.c:5724-5727: un handle con FILE_APPEND_DATA vacia; uno de
+     * solo lectura es ACCESS_DENIED). */
+    if (!(e->access & (DAVE_FILE_WRITE_DATA | DAVE_FILE_APPEND_DATA))) return DAVE_STATUS_ACCESS_DENIED;
+    /* El IOSB es obligatorio · con NULL Windows contesta ACCESS_VIOLATION (o INVALID_PARAMETER segun la version), nunca exito. */
+    if (!args[1]) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (iosb_write(c, args[1], DAVE_STATUS_SUCCESS, 0) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     return DAVE_STATUS_SUCCESS;
 }

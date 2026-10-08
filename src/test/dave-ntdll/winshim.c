@@ -1613,7 +1613,9 @@ static BOOL WINAPI ds_DeleteFileW(const unsigned short *name)
     /* Borrar en NT es abrir con DELETE y poner la disposicion · no hay una
      * `NtDeleteFile` que Win32 use.  Y el `FILE_DISPOSITION` se aplica al
      * CERRAR, asi que el NtClose es parte del borrado y no una limpieza. */
-    HANDLE h = ds_CreateFileW(name, 0x00010000u /*DELETE*/, 0, 0,
+    /* COMPARTIENDO TODO · es lo que hace kernelbase (FILE_SHARE_READ|WRITE|DELETE): borrar un archivo que otro tiene abierto con
+     * FILE_SHARE_DELETE tiene que funcionar (file.c:3503-3529), y sin compartir nada el open chocaba con el handle del otro. */
+    HANDLE h = ds_CreateFileW(name, 0x00010000u /*DELETE*/, 0x7u, 0,
                               3 /*OPEN_EXISTING*/, 0, 0);
     if (h == DS_INVALID_HANDLE) return FALSE;
     IO_STATUS_BLOCK iosb;
@@ -1641,7 +1643,7 @@ static BOOL WINAPI ds_DeleteFileW(const unsigned short *name)
  * otra funcion de prueba. */
 static BOOL WINAPI ds_RemoveDirectoryW(const unsigned short *name)
 {
-    HANDLE h = ds_CreateFileW(name, 0x00010000u /*DELETE*/, 0, 0,
+    HANDLE h = ds_CreateFileW(name, 0x00010000u /*DELETE*/, 0x7u /*comparte todo, como kernelbase*/, 0,
                               3 /*OPEN_EXISTING*/,
                               0x02000000u /*BACKUP_SEMANTICS*/, 0);
     if (h == DS_INVALID_HANDLE) return FALSE;

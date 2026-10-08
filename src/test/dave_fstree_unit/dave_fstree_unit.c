@@ -60,7 +60,7 @@ int main(void)
     canon_err("\\Windows\\System32", DAVE_FS_E_NOVOLUME);            /* `\Windows` es un directorio del Object Manager, no el de C: */
     canon_err("\\Device\\HarddiskVolume9\\x", DAVE_FS_E_NOVOLUME);
     /* NTFS · lo que un nombre de archivo no puede llevar */
-    canon_err("\\\\server\\share", DAVE_FS_E_NOVOLUME);
+    canon_err("\\\\server\\share", DAVE_FS_E_BADNAME);          /* el primer componente esta vacio: NAME_INVALID, como `\\?\` (file.c:300-305) */
     canon_err("\\??\\C:\\a\\\\b", DAVE_FS_E_BADNAME);
     canon_err("\\??\\C:\\\\\\a", DAVE_FS_E_BADNAME);
     canon_err("\\??\\C:\\a\\\\", DAVE_FS_E_BADNAME);

@@ -416,6 +416,11 @@ dave_nt_obj_t *dave_objs_by_id(dave_nt_objstore_t *s, uint64_t obj_id);
 
 void dave_objs_destroy(dave_nt_objstore_t *s, uint64_t obj_id);
 
+/* ¿Hay una SECCION viva respaldada por este archivo?  Un archivo mapeado no se puede borrar (STATUS_CANNOT_DELETE), y la seccion que lo mapea
+ * puede seguir viva sin ningun handle (quedan vistas).  Se recorre el almacen: es un camino frio (borrar) y la alternativa —una cuenta en el
+ * archivo— seria un segundo registro del mismo hecho. */
+int dave_objs_file_mapped(const dave_nt_objstore_t *s, uint64_t file_id);
+
 /* Suelta UNA referencia · destruye cuando llega a cero.  Es lo que NtClose
  * tiene que llamar: cerrar un handle no es destruir el objeto salvo que fuera
  * el ultimo que lo nombraba. */

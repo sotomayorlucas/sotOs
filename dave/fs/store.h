@@ -249,6 +249,9 @@ int dave_fs_stat(const dave_fs_t *s, const char *canon, dave_fs_stat_t *out);
  * distinto a «el camino no existe» y a «no es un directorio»).  La raiz `C:\` siempre existe. */
 int dave_fs_dirkind(const dave_fs_t *s, const char *canon_dir);
 
+/* ¿`name` esta DEBAJO de `dir`, a cualquier profundidad?  Sin distinguir mayusculas; `C:\\a\\b` esta bajo `C:\\a` y no bajo `C:\\ab`. */
+int dave_fs_is_under(const char *name, const char *dir);
+
 /* ¿Tiene hijos?  Lo necesita borrar un directorio (STATUS_DIRECTORY_NOT_EMPTY): los del almacen vivos y los del arbol. */
 int dave_fs_has_children(const dave_fs_t *s, const char *canon_dir);
 
