@@ -30,6 +30,7 @@
 #include "../reg/store.h"
 #include "../nt_table.h"
 #include <string.h>
+#include <stdio.h>
 
 #define DAVE_STATUS_CANNOT_DELETE      0xC0000121u
 #define DAVE_STATUS_NO_MORE_ENTRIES    0x8000001Au
@@ -111,6 +112,8 @@ static int oa_full_path(dave_io_ctx_t *c, uint64_t oa, char *out, size_t cap)
     char name[DAVE_REG_PATH_MAX];
     int nlen = dave_nt_read_oa_name(c, oa, name, sizeof(name));
     if (nlen < 0) return -1;
+    { extern int dave_prov_echo_on(void);
+      if (dave_prov_echo_on()) printf("[dave] nt ·   clave «%.*s»\n", nlen, name); }
 
     uint64_t root = 0;
     if (oa && c->mem.read(c->mem.user, oa + 8, &root, 8) != 0) return -1;

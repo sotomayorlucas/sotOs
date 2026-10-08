@@ -1670,6 +1670,15 @@ static void orch_handle_dave_real(void)
            sz, src);
     dave_run("whoami.exe", pe, sz, 0,
              "UN .exe CONOCIDO · whoami.exe de Windows 11, sin tocar");
+
+    /* K1/K3 · un programa de consola NORMAL (mingw-w64, kernel32 + msvcrt):
+     * printf, GetConsoleMode/WriteConsoleW por los IOCTL de \Device\ConDrv,
+     * y dos consultas de identidad.  Ver src/test/dave-pe/k1hello-src/. */
+    const void *k1 = NULL; unsigned long k1sz = 0; const char *k1src = "?";
+    if (spawn_load_elf("k1hello.exe", &k1, &k1sz, &k1src) == 0) {
+        printf("[dave] k1hello.exe via %s · %lu bytes\n", k1src, k1sz);
+        dave_run("k1hello.exe", k1, k1sz, 0, "K1 · un .exe de consola NORMAL (mingw, kernel32 + msvcrt)");
+    }
 }
 
 /* ── HITO 8 · UN ENSAMBLADO .NET DE VERDAD ────────────────────────────────

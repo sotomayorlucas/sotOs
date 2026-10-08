@@ -27,6 +27,7 @@
 #include "io.h"
 #include "../nt_table.h"
 #include <string.h>
+#include <stdio.h>
 
 /* NtCurrentProcess() · winnt.h lo define como (HANDLE)-1.
  *
@@ -156,6 +157,10 @@ static uint32_t alloc_vm_in(void *ctx, const uint64_t *args, uint64_t *out,
                               win_lo, win_hi, win_align);
         if (st != DAVE_STATUS_SUCCESS) {
             vm_prov(c, DAVE_PRED_MAP, "NtAllocateVirtualMemory", base, st, 0);
+            { extern int dave_prov_echo_on(void);
+              if (dave_prov_echo_on()) printf("[dave] nt ·   reserva base=0x%llx tamaño=0x%llx tipo=0x%x prot=0x%x → 0x%x\n",
+                                              (unsigned long long)base0, (unsigned long long)size0,
+                                              DAVE_ARG_U32(args[4]), DAVE_ARG_U32(args[5]), st); }
             return st;
         }
         if (!(DAVE_ARG_U32(args[4]) & DAVE_MEM_COMMIT) || !c->vmback.commit)

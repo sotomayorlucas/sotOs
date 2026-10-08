@@ -3959,3 +3959,22 @@ de syscalls** con su estado (`[dave] nt · Nt…(a0, a1, a2) = status`, 400 lín
 - **K2**: las DLL llevan la marca de Wine (`Wine builtin DLL` en el stub DOS, 2.612 cadenas «wine» en kernel32,
   `wine_get_unix_file_name` exportada): una muestra que la busque detecta Wine. Sin limpiar, esto no se despliega.
 - El árbol de archivos de Windows sigue PROVISIONAL.
+
+### K3 · la consola es un dispositivo, y un programa de consola NORMAL corre entero
+
+`k1hello.exe` (`src/test/dave-pe/k1hello-src/`) es un programa de consola compilado como cualquiera —mingw-w64 con su CRT,
+importando kernel32 y msvcrt— y corre **entero**: `printf` de msvcrt, `GetConsoleMode` y `WriteConsoleW` (UTF-16 → UTF-8
+en la consola de la caja), `GetComputerNameW` (contesta el hostname de la persona), `USERNAME`, la versión, y termina.
+
+- **`NtDeviceIoControlFile` sobre la consola** (`dave/nt/io.c`): los IOCTL de `\Device\ConDrv` que usa kernelbase —modo,
+  `WRITE_CONSOLE`, `WRITE_FILE`, información de salida (120 columnas) y de entrada (página 437), título, flush—;
+  `IS_UNIX` (que es de Wine) e IOCTL sin modelar contestan `INVALID_DEVICE_REQUEST` como Windows; otro handle sigue no
+  modelado. Unit: grupo 10 de `dave_io_unit`.
+- **`LdrShutdownProcess`**: `RtlExitUserProcess` avisa `DLL_PROCESS_DETACH` a cada DLL, en orden inverso, antes de terminar.
+  msvcrt vacía stdio ahí: sin esto la última línea (un `puts` que gcc hizo de un `printf`) se perdía.
+- **`ComputerName`** sembrado en el registro (`Control\ComputerName\{Active,}ComputerName`): `GetComputerNameW` lo lee de ahí,
+  no del entorno, y contestaba `ERROR_FILE_NOT_FOUND`.
+- El eco de syscalls ahora imprime **los nombres** que se abren (archivo y clave) y los parámetros de una reserva que falla.
+
+Gate: 91 PASS (85 + 6 de K1/K3). `whoami.exe` sigue en `status=1`: abre su propio `.exe` (`C:\sotOs\whoami.exe`, que no
+está en el árbol de archivos), sus textos están en `whoami.exe.mui` y `LoadStringW` es de user32, que no se carga.

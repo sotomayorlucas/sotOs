@@ -4962,8 +4962,27 @@ static void dn_run_dll_inits(void)
 }
 DN_EXPORT NTSTATUS RtlGetProcessHeaps(u32 count, void **heaps)
 { u8 *peb = dn_peb(); if (count && heaps && peb) heaps[0] = *(void **)(peb + 0x30); return 1; }
+/* LdrShutdownProcess · DLL_PROCESS_DETACH a cada DLL que se inicializo, en orden INVERSO de inicializacion (lpReserved = 1: el
+ * proceso termina).  Es lo que hace NT antes del NtTerminateProcess final, y no es cortesia: msvcrt vacia sus buffers de stdio ahi.
+ * Sin esto la ultima linea de un printf que no termino en un vaciado se perdia (k1hello.exe: «FIN» nunca salio). */
+static void dn_process_detach(void)
+{
+    u8 *peb = dn_peb(); if (!peb) return;
+    u8 *ldr = *(u8 **)(peb + 0x18); if (!ldr) return;
+    u8 *head = ldr + 0x30, *lk = *(u8 **)(head + 8);           /* Blink: de la ultima a la primera */
+    for (u32 k = 0; lk && lk != head && k < 64; ++k, lk = *(u8 **)(lk + 8)) {
+        u8 *e = lk - DN_LDRE_LINK_INIT;
+        u64 entry = *(u64 *)(e + DN_LDRE_ENTRY); u32 fl = *(u32 *)(e + DN_LDRE_FLAGS);
+        if (!entry || !(fl & DN_LDRP_PROCESS_ATTACH_CALLED) || (fl & DN_LDRP_PROCESS_ATTACH_FAILED)) continue;
+        *(u32 *)(e + DN_LDRE_FLAGS) = fl & ~DN_LDRP_PROCESS_ATTACH_CALLED;
+        ((dn_dllmain_fn)entry)(*(void **)(e + DN_LDRE_BASE), 0 /* DLL_PROCESS_DETACH */, (void *)1);
+    }
+}
+DN_EXPORT void LdrShutdownProcess(void) { dn_process_detach(); }
+
 DN_EXPORT void RtlExitUserProcess(u32 status)
 {
+    dn_process_detach();
     dn_killproc_fn k = (dn_killproc_fn)dave_native_imports[DN_IMP_TerminateProcess];
     if (k) (void)k((void *)(long long)-1, (NTSTATUS)status);
     *(volatile int *)0 = 0xDEAD; for (;;) { }

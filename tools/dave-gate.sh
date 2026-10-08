@@ -2005,6 +2005,23 @@ else
     || { echo "FAIL · K1 · whoami.exe hizo ${ws:-0} syscalls (piso ${DAVE_K1_MIN_SYSCALLS:-100}) · se murio antes"; fail=1; }
 fi
 
+# K1/K3 · k1hello.exe · un programa de consola NORMAL (mingw, kernel32 +
+# msvcrt).  Corre entero: printf de msvcrt, GetConsoleMode y WriteConsoleW
+# por los IOCTL de \Device\ConDrv (la consola como dispositivo) y termina.
+if ! LC_ALL=C grep -qa "k1hello.exe carga DLL" "$SLOG"; then
+  echo "SKIP · K1 · k1hello.exe no corrio con DLL (sin Wine en el binstore)"
+else
+  [ "$(g 'k1hello: FIN')" -ge 1 ] \
+    && echo "PASS · K1 · k1hello.exe (mingw, kernel32 + msvcrt) corre ENTERO · printf de msvcrt sale por la consola" \
+    || { echo "FAIL · K1 · k1hello.exe no llego al final"; fail=1; }
+  [ "$(g 'k1hello: GetConsoleMode=1')" -ge 1 ] && [ "$(g 'k1hello: WriteConsoleW=1')" -ge 1 ] \
+    && echo "PASS · K3 · GetConsoleMode y WriteConsoleW funcionan · la consola es un dispositivo (IOCTL de ConDrv)" \
+    || { echo "FAIL · K3 · la consola por IOCTL no anduvo · $(LC_ALL=C grep -a 'k1hello: \(GetConsoleMode\|WriteConsoleW\)' "$SLOG" | tr '\n' ' ')"; fail=1; }
+  [ "$(g 'k1hello: equipo=')" -ge 1 ] \
+    && echo "PASS · K1 · GetComputerNameW contesta desde el registro · $(LC_ALL=C grep -a 'k1hello: equipo=' "$SLOG" | head -1)" \
+    || { echo "FAIL · K1 · GetComputerNameW fallo · $(LC_ALL=C grep -a 'k1hello: GetComputerNameW' "$SLOG" | head -1)"; fail=1; }
+fi
+
 echo "--- lineas de daVE ---"
 LC_ALL=C grep -a '══\|daVE/\|daVE:\|deception ·\|grafo ·' "$SLOG" | head -26
 

@@ -235,7 +235,7 @@ int main(void)
     /* `NtOpenFile` era un stub declarado · el oraculo abria con el y recibia
      * NOT_IMPLEMENTED, asi que las quince vueltas de `test_file_mode`
      * fallaban tres veces cada una sobre un handle basura. */
-    chk(dave_io_register() == 4, "y las de E/S, que comparten NtWriteFile (y NtDuplicateObject)");
+    chk(dave_io_register() == 5, "y las de E/S, que comparten NtWriteFile (y NtDuplicateObject, NtDeviceIoControlFile)");
 
     grp("1 · disposiciones · cada una hace lo que NT hace");
     {

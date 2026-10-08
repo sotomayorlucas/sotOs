@@ -170,6 +170,8 @@ typedef struct {
     uint64_t cap;              /* la cap que respalda al objeto */
     uint64_t bytes_written;
     uint32_t n_writes;
+    uint32_t mode;             /* GetConsoleMode/SetConsoleMode · 0 = sin tocar (se contesta el de fabrica) */
+    uint32_t n_ioctls;
 } dave_console_t;
 
 typedef struct {

@@ -34,6 +34,7 @@
 #include "object.h"
 #include "../nt_table.h"
 #include <string.h>
+#include <stdio.h>
 
 /* um/winternl.h:989 */
 #define DAVE_FILE_SUPERSEDE     0u
@@ -295,7 +296,11 @@ static uint32_t fs_oa_canon(dave_io_ctx_t *c, uint64_t oa, char *canon, size_t c
             }
         }
     }
-    return fs_canon_in(c, root, raw, canon, cap, trail);
+    uint32_t st = fs_canon_in(c, root, raw, canon, cap, trail);
+    /* Con el eco de syscalls encendido (PE con DLL) se dice QUE nombre se abrio · los argumentos crudos son punteros. */
+    { extern int dave_prov_echo_on(void);
+      if (dave_prov_echo_on()) printf("[dave] nt ·   nombre «%s»%s → «%s»\n", raw, root ? " (relativo)" : "", st == DAVE_STATUS_SUCCESS ? canon : "?"); }
+    return st;
 }
 
 /* El PADRE de una ruta canonica · `C:\a\b` → `C:\a`, `C:\a` → `C:\`.  La raiz no tiene. */

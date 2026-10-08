@@ -442,6 +442,141 @@ static uint32_t nt_duplicate_object(void *ctx, const uint64_t *args, uint64_t *o
     return DAVE_STATUS_SUCCESS;
 }
 
+
+/* ── NtDeviceIoControlFile SOBRE LA CONSOLA · \Device\ConDrv ─────────────
+ *
+ * K3.  La consola de Windows 8+ es un DISPOSITIVO: kernelbase (la de Windows y
+ * la de Wine) no llama a nada que se llame «consola», manda IOCTL al handle.
+ * GetConsoleMode es IOCTL_CONDRV_GET_MODE, WriteConsoleW es
+ * IOCTL_CONDRV_WRITE_CONSOLE con el texto en UTF-16, GetConsoleScreenBufferInfo
+ * es IOCTL_CONDRV_GET_OUTPUT_INFO.  Sin esto GetConsoleMode fallaba y cualquier
+ * programa de consola caia a WriteFile, que es otra rama observable (whoami.exe
+ * la tomo: medido en el eco de syscalls).
+ *
+ * Los codigos son CTL_CODE(FILE_DEVICE_CONSOLE=0x50, n, METHOD_BUFFERED,
+ * acceso) de include/wine/condrv.h.  La salida es la MISMA que la de
+ * NtWriteFile (c->con->out), en UTF-8.  Lo que la consola de daVE no modela
+ * (leer, el buffer de pantalla, el titulo de la ventana) contesta como una
+ * consola sin ventana: INVALID_DEVICE_REQUEST para lo que no existe.
+ *
+ *   0 FileHandle  1 Event  2 ApcRoutine  3 ApcContext  4 IoStatusBlock
+ *   5 IoControlCode  6 InputBuffer  7 InputLength  8 OutputBuffer  9 OutputLength */
+#define CON_CTL(fn, acc) ((0x50u << 16) | ((uint32_t)(acc) << 14) | ((uint32_t)(fn) << 2))
+#define IOCTL_CONDRV_GET_MODE        CON_CTL(0, 1)
+#define IOCTL_CONDRV_SET_MODE        CON_CTL(1, 2)
+#define IOCTL_CONDRV_IS_UNIX         CON_CTL(2, 0)
+#define IOCTL_CONDRV_GET_INPUT_INFO  CON_CTL(15, 1)
+#define IOCTL_CONDRV_GET_TITLE       CON_CTL(17, 1)
+#define IOCTL_CONDRV_SET_TITLE       CON_CTL(18, 2)
+#define IOCTL_CONDRV_WRITE_CONSOLE   CON_CTL(30, 2)
+#define IOCTL_CONDRV_WRITE_FILE      CON_CTL(31, 2)
+#define IOCTL_CONDRV_GET_OUTPUT_INFO CON_CTL(34, 1)
+#define IOCTL_CONDRV_FLUSH           CON_CTL(21, 0)
+#define DAVE_STATUS_INVALID_DEVICE_REQUEST_ 0xC0000010u
+/* ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT · lo que trae una consola recien abierta */
+#define CON_MODE_DEFAULT 0x3u
+
+static int con_put_u16_as_utf8(dave_io_ctx_t *c, uint64_t src, uint32_t nchars)
+{
+    uint8_t out[256]; uint32_t o = 0;
+    uint16_t w[64];
+    for (uint32_t i = 0; i < nchars; ) {
+        uint32_t k = nchars - i < 64 ? nchars - i : 64;
+        if (c->mem.read(c->mem.user, src + (uint64_t)i * 2, w, k * 2) != 0) return -1;
+        for (uint32_t j = 0; j < k; ++j) {
+            uint32_t cp = w[j];
+            if (cp >= 0xD800 && cp < 0xDC00 && j + 1 < k && w[j + 1] >= 0xDC00 && w[j + 1] < 0xE000) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (w[j + 1] - 0xDC00); ++j; }
+            if (o + 4 > sizeof(out)) { if (c->con->out) c->con->out(c->con->user, out, o); o = 0; }
+            if (cp < 0x80) out[o++] = (uint8_t)cp;
+            else if (cp < 0x800) { out[o++] = (uint8_t)(0xC0 | (cp >> 6)); out[o++] = (uint8_t)(0x80 | (cp & 0x3F)); }
+            else if (cp < 0x10000) { out[o++] = (uint8_t)(0xE0 | (cp >> 12)); out[o++] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F)); out[o++] = (uint8_t)(0x80 | (cp & 0x3F)); }
+            else { out[o++] = (uint8_t)(0xF0 | (cp >> 18)); out[o++] = (uint8_t)(0x80 | ((cp >> 12) & 0x3F)); out[o++] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F)); out[o++] = (uint8_t)(0x80 | (cp & 0x3F)); }
+        }
+        i += k;
+    }
+    if (o && c->con->out) c->con->out(c->con->user, out, o);
+    return 0;
+}
+
+static uint32_t nt_device_io_control_file(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = (dave_io_ctx_t *)ctx;
+    if (!c || !c->ht || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    /* Solo la consola esta modelada · cualquier otro dispositivo sigue
+     * contestando NOT_IMPLEMENTED, trazado, como antes. */
+    if (!c->con || e->type != DAVE_OBJ_FILE || e->obj_id != c->con->obj_id) {
+        dave_nt_unmodeled(c, "NtDeviceIoControlFile · no es la consola", e->type);
+        return DAVE_STATUS_NOT_IMPLEMENTED;
+    }
+    const uint64_t iosb = args[4];
+    const uint32_t code = DAVE_ARG_U32(args[5]);
+    const uint64_t in = args[6], outb = args[8];
+    const uint32_t inlen = DAVE_ARG_U32(args[7]), outlen = DAVE_ARG_U32(args[9]);
+    uint32_t st = DAVE_STATUS_SUCCESS; uint64_t info = 0;
+    c->con->n_ioctls++;
+    switch (code) {
+    case IOCTL_CONDRV_GET_MODE: {
+        if (outlen < 4 || !outb) { st = DAVE_STATUS_INVALID_PARAMETER; break; }
+        uint32_t m = c->con->mode ? c->con->mode : CON_MODE_DEFAULT;
+        if (c->mem.write(c->mem.user, outb, &m, 4) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        info = 4; break; }
+    case IOCTL_CONDRV_SET_MODE: {
+        uint32_t m = 0;
+        if (inlen < 4 || !in || c->mem.read(c->mem.user, in, &m, 4) != 0) { st = DAVE_STATUS_INVALID_PARAMETER; break; }
+        c->con->mode = m ? m : CON_MODE_DEFAULT; break; }
+    case IOCTL_CONDRV_WRITE_CONSOLE:
+        if (inlen & 1) { st = DAVE_STATUS_INVALID_PARAMETER; break; }
+        if (in && inlen && con_put_u16_as_utf8(c, in, inlen / 2) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        c->con->bytes_written += inlen; c->con->n_writes++;
+        info = inlen; break;
+    case IOCTL_CONDRV_WRITE_FILE: {
+        uint8_t tmp[256];
+        for (uint32_t off = 0; off < inlen; off += sizeof(tmp)) {
+            uint32_t k = inlen - off < sizeof(tmp) ? inlen - off : (uint32_t)sizeof(tmp);
+            if (c->mem.read(c->mem.user, in + off, tmp, k) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+            if (c->con->out) c->con->out(c->con->user, tmp, k);
+        }
+        c->con->bytes_written += inlen; c->con->n_writes++;
+        info = inlen; break; }
+    case IOCTL_CONDRV_GET_OUTPUT_INFO: {
+        /* struct condrv_output_info · 18 shorts + color_map[16] · una consola de 120x30 sin desplazar */
+        uint8_t oi[100]; memset(oi, 0, sizeof(oi));
+        int16_t *s = (int16_t *)oi;
+        s[0] = 25; s[1] = 1;              /* cursor_size, cursor_visible */
+        s[2] = 0;  s[3] = 0;              /* cursor x, y */
+        s[4] = 120; s[5] = 9001;          /* width, height (el buffer de conhost) */
+        s[6] = 0x07; s[7] = 0xF5;         /* attr, popup_attr */
+        s[8] = 0; s[9] = 0; s[10] = 119; s[11] = 29;   /* ventana */
+        s[12] = 120; s[13] = 30;          /* max */
+        s[14] = 8; s[15] = 16; s[16] = 400; s[17] = 0x36;
+        static const uint32_t cmap[16] = { 0x0C0C0C, 0xDA3700, 0x0EA113, 0xDD963A, 0x1F0FC5, 0x981788, 0x009CC1, 0xCCCCCC,
+                                           0x767676, 0xFF783B, 0x0CC616, 0xD6D661, 0x5648E7, 0x9E00B4, 0xA5F1F9, 0xF2F2F2 };
+        memcpy(oi + 36, cmap, sizeof(cmap));
+        uint32_t n = outlen < sizeof(oi) ? outlen : (uint32_t)sizeof(oi);
+        if (!outb || n < 36) { st = DAVE_STATUS_INVALID_PARAMETER; break; }
+        if (c->mem.write(c->mem.user, outb, oi, n) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        info = n; break; }
+    case IOCTL_CONDRV_GET_INPUT_INFO: {
+        uint32_t ii[2] = { 437, 437 };    /* input_cp, output_cp · la OEM de en-US */
+        if (!outb || outlen < 8) { st = DAVE_STATUS_INVALID_PARAMETER; break; }
+        if (c->mem.write(c->mem.user, outb, ii, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        info = 8; break; }
+    case IOCTL_CONDRV_GET_TITLE: info = 0; break;   /* sin ventana · titulo vacio */
+    case IOCTL_CONDRV_SET_TITLE: case IOCTL_CONDRV_FLUSH: break;
+    default:   /* IS_UNIX (es de Wine, no existe en Windows), leer, el buffer de pantalla… */
+        st = DAVE_STATUS_INVALID_DEVICE_REQUEST_;
+        dave_nt_unmodeled(c, "NtDeviceIoControlFile · IOCTL de consola sin modelar", (int)code);
+        break;
+    }
+    if (iosb_write(c, iosb, st, info) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (st == DAVE_STATUS_SUCCESS) dave_nt_io_complete(c, args);
+    return st;
+}
+
 int dave_io_register(void)
 {
     static const struct { const char *name; dave_nt_handler_t fn; } m[] = {
@@ -449,6 +584,7 @@ int dave_io_register(void)
         { "NtFlushBuffersFile", nt_flush_buffers_file },
         { "NtClose",            nt_close },
         { "NtDuplicateObject",  nt_duplicate_object },
+        { "NtDeviceIoControlFile", nt_device_io_control_file },
     };
     int n = 0;
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {

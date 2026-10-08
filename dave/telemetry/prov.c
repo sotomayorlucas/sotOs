@@ -129,6 +129,7 @@ static void prov_trace_bridge(void *sink, int phase, uint16_t id,
 /* Encenderlo instala el puente en el despachador aunque no haya procedencia
  * instalada (las cajas emiten la suya desde cada handler); apagarlo lo quita
  * si nadie mas lo usa. */
+int dave_prov_echo_on(void) { return g_echo_left != 0; }
 void dave_prov_set_echo(uint32_t max_lines)
 {
     g_echo_left = max_lines;

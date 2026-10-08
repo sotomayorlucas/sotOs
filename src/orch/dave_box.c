@@ -40,6 +40,7 @@
 #include "../../dave/nt/module.h"
 #include "../../dave/nt/peb.h"
 #include "../../dave/vm/vad.h"
+#include <persona/persona.h>
 #include "../../dave/nt/nls.h"
 #include "dave_dll.h"
 #include <sotfs/binstore.h>
@@ -237,6 +238,12 @@ static void dave_reg_seed(void)
          * `ProductPolicy`; aqui son valores normales, y esta dicho. */
         "\\registry\\machine\\system\\currentcontrolset\\control"
             "\\productoptions",
+        /* El nombre de la maquina · GetComputerNameW (kernelbase, la de Windows y
+         * la de Wine) lo lee de aca, no de la variable de entorno; sin la clave
+         * contestaba ERROR_FILE_NOT_FOUND (medido con k1hello.exe). */
+        "\\registry\\machine\\system\\currentcontrolset\\control\\computername",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\computername\\activecomputername",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\computername\\computername",
         "\\registry\\user",
     };
     for (unsigned i = 0; i < sizeof(KEYS) / sizeof(KEYS[0]); ++i)
@@ -295,6 +302,18 @@ static void dave_reg_seed(void)
      * oraculo pide por nombre, y su valor en una maquina real es la cadena
      * "EMPTY" (reg.c:865).  Sembrarlo con OTRO valor haria que la unica
      * asercion que compara contenido mida una cadena inventada. */
+    {   /* ComputerName = el hostname de la persona, en mayusculas (lo mismo que COMPUTERNAME en el entorno · peb.c) */
+        const Persona *pa = persona_active();
+        char up[64]; unsigned k = 0;
+        const char *h = (pa && pa->hostname[0]) ? pa->hostname : "DESKTOP";
+        for (; h[k] && k + 1 < sizeof(up); ++k) up[k] = (h[k] >= 'a' && h[k] <= 'z') ? (char)(h[k] - 32) : h[k];
+        up[k] = 0;
+        dave_seed_sz16(dave_reg_open(&g_reg, "\\registry\\machine\\system\\currentcontrolset\\control\\computername\\activecomputername"),
+                       "ComputerName", up, 64);
+        dave_seed_sz16(dave_reg_open(&g_reg, "\\registry\\machine\\system\\currentcontrolset\\control\\computername\\computername"),
+                       "ComputerName", up, 64);
+    }
+
     dave_reg_key_t *lic = dave_reg_open(&g_reg,
         "\\registry\\machine\\system\\currentcontrolset\\control\\productoptions");
     if (lic) {
