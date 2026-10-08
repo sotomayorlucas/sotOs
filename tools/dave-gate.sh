@@ -1709,7 +1709,7 @@ ntexec  large_int "${DAVE_NTDLL_EXEC_LI:-650}"
 # `OutputDebugString` y `DBG_RIPEXCEPTION` un aviso del sistema.  Entregarlos
 # como excepcion haria que el depurador crea que el programa fallo cuando lo
 # unico que hizo fue imprimir.
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-235}"
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-199}"
 
 # ── CINCO ARCHIVOS MAS DEL ORACULO, QUE SE COMPILABAN Y NO SE MEDIAN ─────────
 #
@@ -1975,6 +1975,35 @@ ntexec  directory "${DAVE_NTDLL_MIN_DIRECTORY_EXEC:-6060}"
 [ "$(g 'daVE/PE32-imp: llame por la TABLA DE IMPORTACIONES')" -ge 1 ] \
   && echo "PASS · HITO 7 · un PE32 llamo por su IAT al ntdll32 sintetizado" \
   || { echo "FAIL · el PE32 con importaciones no corrio"; fail=1; }
+
+# K1 · UN .exe DE WINDOWS 11 SOBRE LAS DLL DE WINE · whoami.exe sin tocar.
+#
+# daVE carga la clausura de DLL que importa (kernelbase, kernel32, msvcrt,
+# ucrtbase, sechost, advapi32, version, sspicli, netutils: PE de Wine 10,
+# escenificadas por tools/dave-stage-windlls.sh), el hilo inicial entra por
+# LdrInitializeThunk, corren los nueve DllMain y el programa llega a su main.
+# Lo que se exige es que TERMINE por su cuenta (NtTerminateProcess), no que
+# muera: un DllMain que falla tiene que dar STATUS_DLL_INIT_FAILED nombrado,
+# y un fault, morir con su pila.  Sin las DLL escenificadas (no hay Wine en
+# el host) es SKIP, no PASS.
+if LC_ALL=C grep -qa "skip (absent): .*dave-windlls/kernelbase.dll" "$SLOG" 2>/dev/null || \
+   ! LC_ALL=C grep -qa "whoami.exe carga DLL" "$SLOG"; then
+  echo "SKIP · K1 · no hay DLL de Wine en el binstore (tools/dave-stage-windlls.sh)"
+else
+  nd="$(LC_ALL=C grep -ao 'dll · [0-9]* cargadas para whoami.exe' "$SLOG" | tail -1 | grep -o '[0-9]*' | head -1)"
+  [ "${nd:-0}" -ge "${DAVE_K1_MIN_DLL:-9}" ] \
+    && echo "PASS · K1 · whoami.exe carga su clausura de DLL ($nd, piso ${DAVE_K1_MIN_DLL:-9})" \
+    || { echo "FAIL · K1 · whoami.exe cargo ${nd:-0} DLL (piso ${DAVE_K1_MIN_DLL:-9})"; fail=1; }
+  wend="$(awk '/whoami.exe carga DLL/{on=1} on && /la caja (termino|MURIO)/{print; exit}' "$SLOG")"
+  case "$wend" in
+    *"la caja termino"*) echo "PASS · K1 · whoami.exe TERMINA por su cuenta · ${wend#*· }";;
+    *) echo "FAIL · K1 · whoami.exe no termino por su cuenta · ${wend:-sin final}"; fail=1;;
+  esac
+  ws="$(LC_ALL=C grep -a 'whoami.exe-syscalls=' "$SLOG" | tail -1 | sed 's/.*=//')"
+  [ "${ws:-0}" -ge "${DAVE_K1_MIN_SYSCALLS:-100}" ] \
+    && echo "PASS · K1 · whoami.exe llego a $ws syscalls (piso ${DAVE_K1_MIN_SYSCALLS:-100}) · los DllMain y su main corrieron" \
+    || { echo "FAIL · K1 · whoami.exe hizo ${ws:-0} syscalls (piso ${DAVE_K1_MIN_SYSCALLS:-100}) · se murio antes"; fail=1; }
+fi
 
 echo "--- lineas de daVE ---"
 LC_ALL=C grep -a '══\|daVE/\|daVE:\|deception ·\|grafo ·' "$SLOG" | head -26

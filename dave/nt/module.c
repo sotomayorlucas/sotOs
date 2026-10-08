@@ -87,10 +87,13 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
     /* ── que se exporta ───────────────────────────────────────────────────
      * Solo lo que ES syscall en este build · ver la nota de module.h sobre
      * NtGetTickCount y NtQuerySystemTime. */
-    static uint16_t idx[512];
-    static uint16_t sysno[512];
-    uint32_t n = 0, skipped = 0, w32k = 0;
-    for (size_t i = 0; i < ntab && n < 512; ++i) {
+    static uint16_t idx[1024];
+    static uint16_t sysno[1024];
+    /* El NOMBRE de cada stub · sale de la tabla de daVE para lo modelado y,
+     * en 64 bits, de las filas del build para el resto (ver abajo). */
+    static const char *sname[1024];
+    uint32_t n = 0, skipped = 0, w32k = 0, unmodeled = 0;
+    for (size_t i = 0; i < ntab && n < 1024; ++i) {
         int found = -1;
         for (size_t k = 0; k < b->n; ++k)
             if (strcmp(b->rows[k].name, tbl[i].name) == 0) { found = (int)b->rows[k].sysno; break; }
@@ -116,24 +119,43 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
         }
         idx[n] = (uint16_t)i;
         sysno[n] = (uint16_t)found;
+        sname[n] = tbl[i].name;
         n++;
     }
     if (n == 0) return -4;
+    /* K1 · TODAS LAS SYSCALLS DEL BUILD, no solo las que daVE modela.  El ntdll
+     * de Windows exporta un stub por cada una, y una DLL real (kernelbase de
+     * Wine: NtAccessCheck, NtAdjustGroupsToken, NtAllocateLocallyUniqueId…) las
+     * importa por nombre.  Sin el stub la importacion caia al NOT_IMPLEMENTED
+     * comun, sin numero y sin rastro; con el, la llamada llega al despacho por
+     * su numero de Windows y, si daVE no la modela, se rechaza con
+     * INVALID_SYSCALL y la traza dice «existe en Windows · sin modelar» — que
+     * es la lista de lo que falta, medida por lo que los programas piden.
+     * Solo 64 bits: el ntdll32 sigue con lo modelado (su tabla de WoW64). */
+    if (!is32) {
+        for (size_t k = 0; k < b->n && n < 1024; ++k) {
+            int dup = 0;
+            for (uint32_t j = 0; j < n; ++j) if (!strcmp(sname[j], b->rows[k].name)) { dup = 1; break; }
+            if (dup) continue;
+            idx[n] = 0xFFFF; sysno[n] = b->rows[k].sysno; sname[n] = b->rows[k].name; n++; unmodeled++;
+        }
+    }
 
     /* Orden alfabetico · AddressOfNames lo exige (busqueda binaria). */
     for (uint32_t i = 1; i < n; ++i) {
-        uint16_t ki = idx[i], ks = sysno[i];
+        uint16_t ki = idx[i], ks = sysno[i]; const char *kn = sname[i];
         int j = (int)i - 1;
-        while (j >= 0 && strcmp(tbl[idx[j]].name, tbl[ki].name) > 0) {
-            idx[j + 1] = idx[j]; sysno[j + 1] = sysno[j]; --j;
+        while (j >= 0 && strcmp(sname[j], kn) > 0) {
+            idx[j + 1] = idx[j]; sysno[j + 1] = sysno[j]; sname[j + 1] = sname[j]; --j;
         }
-        idx[j + 1] = ki; sysno[j + 1] = ks;
+        idx[j + 1] = ki; sysno[j + 1] = ks; sname[j + 1] = kn;
     }
 
     /* ── los stubs ────────────────────────────────────────────────────────*/
     uint32_t text_rva = DAVE_MODULE_TEXT_RVA;
     uint32_t text_size = n * DAVE_MODULE_STUB_SIZE;
     if ((size_t)text_rva + text_size > cap) return -5;
+    if (text_rva + text_size > DAVE_MODULE_EDATA_RVA) return -5;   /* los stubs no pueden pisar .edata */
     for (uint32_t i = 0; i < n; ++i) {
         uint8_t *s = img + text_rva + i * DAVE_MODULE_STUB_SIZE;
         int k;
@@ -150,7 +172,7 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
              * cuatro bytes mas arriba.  Y el `ret N` tampoco: sin el, la pila
              * del llamante queda con los argumentos puestos y la siguiente
              * llamada lee los de la anterior. */
-            const dave_nt_entry_t *ent = dave_nt_by_name(tbl[idx[i]].name);
+            const dave_nt_entry_t *ent = dave_nt_by_name(sname[i]);
             uint16_t pop = (uint16_t)((ent ? ent->argc : 0) * 4);
             s[0] = 0xB8; w32(s + 1, sysno[i]);           /* mov eax, N      */
             s[5] = 0x8D; s[6] = 0x54; s[7] = 0x24; s[8] = 0x04; /* lea edx,[esp+4] */
@@ -374,11 +396,14 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
             "NtCreateThreadEx",          /* DN_IMP_CreateThread   */
             "NtQueryInformationThread",  /* DN_IMP_QueryThread    */
             "NtTerminateThread",         /* DN_IMP_TerminateThread */
+            "NtTerminateProcess",        /* DN_IMP_TerminateProcess */
+            "NtQueryPerformanceCounter", /* DN_IMP_QueryPerf */
+            "NtInitializeNlsFiles",      /* DN_IMP_InitNls */
         };
         uint8_t *itbl = img + DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_IMP_OFF;
         for (uint32_t i = 0; i < sizeof(IMP) / sizeof(IMP[0]); ++i) {
             uint32_t k = 0;
-            for (; k < n; ++k) if (!strcmp(tbl[idx[k]].name, IMP[i])) break;
+            for (; k < n; ++k) if (!strcmp(sname[k], IMP[i])) break;
             /* Si una importacion no existe se ABORTA · dejarla en cero haria
              * que el codigo compilado salte a la direccion 0 la primera vez
              * que alguien pida una cadena, y el fault no diria de donde
@@ -482,10 +507,16 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
     /* Las nativas se MEZCLAN en el orden alfabetico, no se pegan al final ·
      * AddressOfNames tiene que salir ordenado ENTERO o la busqueda binaria
      * falla justo en las que se agregaron. */
-    static const char *names[512 + 32];
-    static uint32_t    rvas[512 + 32];
+    /* 512 stubs de syscall y hasta 512 mas entre nativas, blob, alias y el
+     * stub comun: el blob paso de 165 a 276 exportaciones con K1 (lo que
+     * kernelbase y companyia importan) y la tabla vieja (544) se quedaba
+     * corta SIN decirlo —se caia la sintesis entera, «no se pudo sintetizar
+     * ntdll» en cada caja. */
+    static const char *names[1024];
+    static uint32_t    rvas[1024];
+    if ((size_t)n + n_native + n_notimpl + n_blob + n_alias + (n_wow ? 1u : 0u) > 1024) return -9;
     for (uint32_t i = 0; i < n; ++i) {
-        names[i] = tbl[idx[i]].name;
+        names[i] = sname[i];
         rvas[i]  = text_rva + i * DAVE_MODULE_STUB_SIZE;
     }
     for (uint32_t i = 0; i < n_native; ++i) {
@@ -509,7 +540,7 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
     }
     for (uint32_t i = 0; i < n_alias; ++i) {
         uint32_t k = 0;
-        for (; k < n; ++k) if (!strcmp(tbl[idx[k]].name, ALIAS[i].of)) break;
+        for (; k < n; ++k) if (!strcmp(sname[k], ALIAS[i].of)) break;
         if (k == n) return -6;
         names[n + n_native + n_notimpl + n_blob + i] = ALIAS[i].name;
         rvas[n + n_native + n_notimpl + n_blob + i]  = text_rva + k * DAVE_MODULE_STUB_SIZE;
@@ -669,6 +700,7 @@ secs_done:
     if (out) {
         out->n_exported = total;
         out->n_stubs = n;
+        out->n_unmodeled = unmodeled;
         out->n_native = n_native + n_notimpl + n_alias + n_blob;
         out->n_no_syscall = skipped;
         out->n_win32k = w32k;

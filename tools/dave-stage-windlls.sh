@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# daVE · K1 · las DLL PE de Wine y los archivos NLS que necesitan, al binstore.
+#
+# daVE sintetiza SOLO ntdll.  Un .exe de Windows normal importa de kernel32,
+# msvcrt, advapi32… y hasta hoy cada una de esas importaciones se ataba a un
+# stub NOT_IMPLEMENTED (whoami.exe moria en su segunda syscall).  Antes de
+# sintetizar esas DLL se prueba REUTILIZAR las de Wine: son PE puros de 64 bits
+# (x86_64-windows) que hablan solo con ntdll —ninguna de esta lista usa
+# __wine_unix_call— y lo que les falta es lo que ntdll de daVE no exporta
+# todavia (medido: 257 nombres en la union; ver docs/dave-oracle.md).
+#
+# Se copian del Wine del sistema a build/dave-windlls/ (gitignorado) y el
+# packer del binstore las toma por nombre; si no hay Wine, el packer dice
+# «skip (absent)» y el gate que las usa da SKIP.  NO se commitean: 17 MiB de
+# binarios ajenos no van al repo, y el dia que se les quite la marca de Wine
+# (K2) el resultado sera un artefacto de build igual que este.
+#
+# Los NLS no son opcionales: kernelbase los mapea en su DllMain
+# (RtlGetLocaleFileMappingAddress → locale.nls; NtGetNlsSectionPtr(9) →
+# sortdefault.nls; paginas de codigo ANSI/OEM y normalizacion) y desreferencia
+# el puntero sin mirar el estado.  Sin ellos no hay kernelbase que arranque.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+WINE_DLLS=${WINE_DLLS:-/usr/lib/x86_64-linux-gnu/wine/x86_64-windows}
+WINE_NLS=${WINE_NLS:-/usr/share/wine/nls}
+OUT=build/dave-windlls
+DLLS="kernelbase kernel32 msvcrt ucrtbase advapi32 sechost version sspicli netutils"
+NLS="locale.nls sortdefault.nls l_intl.nls normnfc.nls c_1252.nls c_437.nls c_20127.nls c_28591.nls c_850.nls c_1250.nls c_1251.nls"
+if [ ! -f "$WINE_DLLS/kernelbase.dll" ]; then
+  echo "[dave-windlls] sin Wine en $WINE_DLLS · no se escenifica nada (el gate dara SKIP)" >&2
+  exit 0
+fi
+mkdir -p "$OUT"
+n=0
+for d in $DLLS; do
+  src="$WINE_DLLS/$d.dll"
+  [ -f "$src" ] || { echo "[dave-windlls] falta $src" >&2; continue; }
+  cmp -s "$src" "$OUT/$d.dll" || cp "$src" "$OUT/$d.dll"
+  n=$((n+1))
+done
+for f in $NLS; do
+  src="$WINE_NLS/$f"
+  [ -f "$src" ] || { echo "[dave-windlls] falta $src" >&2; continue; }
+  cmp -s "$src" "$OUT/$f" || cp "$src" "$OUT/$f"
+  n=$((n+1))
+done
+echo "[dave-windlls] $n archivos en $OUT ($(du -sh "$OUT" | cut -f1)) · $(ls "$WINE_DLLS/../.." 2>/dev/null | head -0)wine $(wine --version 2>/dev/null || echo '?')"

@@ -249,8 +249,25 @@ typedef struct {
      * Es una tabla y no dos campos sueltos porque el numero de modulos crece
      * en cuanto haya LoadLibrary, y dos campos se convierten en cuatro y
      * despues en una tabla con la mitad de los usos sin migrar. */
-    struct { uint64_t base, size; const char *name; } mod[8];
+    struct { uint64_t base, size; const char *name; } mod[24];
     uint32_t n_mod;
+
+    /* ── LOS ARCHIVOS NLS, YA MAPEADOS ───────────────────────────────────
+     *
+     * kernelbase (la de Wine, y la de Windows) mapea locale.nls en su
+     * DllMain (RtlGetLocaleFileMappingAddress → NtInitializeNlsFiles) y las
+     * tablas de ordenacion, mayusculas, paginas de codigo y normalizacion
+     * por NtGetNlsSectionPtr(tipo, id), y desreferencia lo que vuelve sin
+     * mirar el estado.  La caja los mapea al arrancar desde el binstore y
+     * aqui queda donde cayo cada uno: la syscall solo contesta. */
+    struct { uint32_t type, id; uint64_t base, size; } nls[16];
+    uint32_t n_nls;
+    /* Lo que no esta se pide a la caja · lee el archivo del binstore, lo mapea
+     * y contesta donde cayo (0 = exito).  Lo pidio msvcrt: su locale «C» usa
+     * la pagina 20127 y una lista fija la dejaba afuera. */
+    int  (*nls_load)(void *user, uint32_t type, uint32_t id, uint64_t *base, uint64_t *size);
+    void  *nls_user;
+    uint64_t locale_nls_base, locale_nls_size;
 
     /* Terminacion · la marca NtTerminateProcess y la consume el bucle de
      * faults, que es el unico que sabe desmontar una caja.  Matar desde el

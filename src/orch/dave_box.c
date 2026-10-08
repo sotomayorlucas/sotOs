@@ -40,6 +40,9 @@
 #include "../../dave/nt/module.h"
 #include "../../dave/nt/peb.h"
 #include "../../dave/vm/vad.h"
+#include "../../dave/nt/nls.h"
+#include "dave_dll.h"
+#include <sotfs/binstore.h>
 #include "../../dave/fs/store.h"
 #include "../../dave/reg/store.h"
 #include "../../dave/nt/except.h"
@@ -524,6 +527,8 @@ typedef struct dave_box {
     int       c32_armed;
     int       c32_called;   /* ¿la llamada de 32 bits llego a la tabla? */
     int       c32_reported; /* el aviso del PE32 se da UNA vez, no por syscall */
+    int                 pila_dicha;   /* el volcado de pila sin manejador va UNA vez por caja */
+    int                 vm_ready;     /* el modelo de VADs ya se armo · lo que se mapee despues se registra solo */
 } dave_box_t;
 
 static dave_box_t g_box_pool[DAVE_BOX_POOL];
@@ -775,11 +780,95 @@ static void note_missing(struct resolve_ctx *c, const char *name)
     d[k] = 0;
 }
 
+/* K1 · el cargador de DLL de la caja (ver dave_dll.h).  Estatico porque pesa
+ * (el arena de directorios de exportaciones) y una caja se carga a la vez. */
+static dave_dll_loader_t g_dll;
+static uint8_t g_ntdll[DAVE_MODULE_MIN_SIZE];
+static dave_pe_image_t g_ntimg;
+static uint64_t ntdll_lookup_cb(void *user, const char *name)
+{
+    (void)user;
+    struct find_ctx f = { name, 0 };
+    dave_pe_exports_foreach(g_ntdll, sizeof(g_ntdll), &g_ntimg, find_export_cb, &f);
+    return f.rva ? DAVE_NTDLL_BASE + f.rva : 0;
+}
+
+/* K1 · los NLS, mapeados desde el binstore por debajo de las DLL.  Los pide
+ * kernelbase al arrancar (ver dave/nt/nls.c) con los tipos e ids de Windows:
+ * 9 ordenacion, 10 mayusculas, 11 pagina de codigos (id = su numero), 12
+ * normalizacion (id = la forma: 1 NFC, 2 NFD, 5 NFKC, 6 NFKD, 13 IDNA).
+ * locale.nls va aparte (tipo 0 aqui): es lo que entrega NtInitializeNlsFiles.
+ *
+ * UNA sola funcion mapea: la usa el arranque para las que se piden siempre y
+ * la syscall, a demanda, para las demas (c_20127.nls la pidio msvcrt). */
+static int dave_nls_file(uint32_t type, uint32_t id, char *out, size_t cap)
+{
+    switch (type) {
+    case 0:  snprintf(out, cap, "locale.nls"); return 0;
+    case 9:  snprintf(out, cap, "sortdefault.nls"); return 0;
+    case 10: snprintf(out, cap, "l_intl.nls"); return 0;
+    case 11: snprintf(out, cap, "c_%03u.nls", id); return 0;
+    case 12: {
+        const char *f = id == 1 ? "nfc" : id == 2 ? "nfd" : id == 5 ? "nfkc" : id == 6 ? "nfkd" : id == 13 ? "idna" : 0;
+        if (!f) return -1;
+        snprintf(out, cap, "norm%s.nls", f); return 0; }
+    default: return -1;
+    }
+}
+
+static int dave_box_nls_load(void *user, uint32_t type, uint32_t id, uint64_t *base, uint64_t *size)
+{
+    dave_box_t *b = (dave_box_t *)user;
+    char name[32];
+    if (!b || !g_dll.stage || dave_nls_file(type, id, name, sizeof(name)) != 0) return -1;
+    uint64_t off;
+    long sz = binstore_lookup(name, &off);
+    if (sz <= 0 || (size_t)sz > 8u * 1024u * 1024u) return -1;
+    uint8_t *buf = g_dll.stage + 20u * 1024u * 1024u;
+    if (binstore_read(name, buf, (size_t)sz) != sz) return -1;
+    uint64_t pages = ((uint64_t)sz + 0xFFFu) >> 12;
+    g_dll.next_base -= (pages << 12) + 0x10000ull;
+    uint64_t at = g_dll.next_base;
+    if (b->be.map_run(b->be.user, at, pages, DAVE_PROT_READ | DAVE_PROT_WRITE) != 0 ||
+        b->be.copy_in(b->be.user, at, buf, (uint64_t)sz) != 0) {
+        printf("[dave] nls · %s no se pudo mapear\n", name); return -1; }
+    /* Si la caja ya corre, el modelo de VADs tiene que saberlo · si no, el
+     * registro inicial lo hace junto con el resto. */
+    if (b->vm_ready)
+        (void)dave_vm_register(&b->vm, at, pages << 12, DAVE_PAGE_READONLY, DAVE_MEM_MAPPED);
+    *base = at; *size = (uint64_t)sz;
+    if (b->vm_ready) printf("[dave] nls · %s a demanda en 0x%llx\n", name, (unsigned long long)at);
+    return 0;
+}
+
+static void dave_box_map_nls(dave_box_t *b)
+{
+    static const struct { uint32_t type, id; } T[] = {
+        { 0, 0 }, { 9, 0 }, { 10, 0 }, { 11, 1252 }, { 11, 437 }, { 12, 1 },
+    };
+    for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); ++i) {
+        uint64_t at = 0, sz = 0;
+        if (dave_box_nls_load(b, T[i].type, T[i].id, &at, &sz) != 0) continue;
+        if (T[i].type == 0) { b->ctx.locale_nls_base = at; b->ctx.locale_nls_size = sz; }
+        else if (b->ctx.n_nls < 16) {
+            b->ctx.nls[b->ctx.n_nls].type = T[i].type; b->ctx.nls[b->ctx.n_nls].id = T[i].id;
+            b->ctx.nls[b->ctx.n_nls].base = at; b->ctx.nls[b->ctx.n_nls].size = sz;
+            b->ctx.n_nls++; }
+    }
+    b->ctx.nls_load = dave_box_nls_load;
+    b->ctx.nls_user = b;
+    if (b->ctx.locale_nls_base)
+        printf("[dave] nls · locale.nls en 0x%llx y %u tablas mas\n",
+               (unsigned long long)b->ctx.locale_nls_base, b->ctx.n_nls);
+}
+
 static uint64_t dave_resolve_import(void *user, const char *dll,
                                     const char *name, uint16_t ordinal)
 {
     struct resolve_ctx *c = user;
     (void)ordinal;
+    if (!name && dll) { uint64_t a = dave_dll_resolve(&g_dll, dll, 0, ordinal);
+                        if (a) { c->bound++; return a; } }
     if (!name) { c->missing++; note_missing(c, "(por ordinal)");
                  uint32_t nr = dave_module_notimpl_rva();
                  return nr ? c->base + nr : 0; }
@@ -805,6 +894,10 @@ static uint64_t dave_resolve_import(void *user, const char *dll,
          * Atado al stub, la llamada devuelve STATUS_NOT_IMPLEMENTED y el
          * programa sigue — que es justo la divergencia anotada de abajo. */
         if (!is_ntdll) {
+            /* K1 · las DLL cargadas (kernel32, msvcrt…) resuelven aqui, con
+             * reenvios y por ordinal; lo que ninguna tiene va al stub, nombrado. */
+            uint64_t a = dave_dll_resolve(&g_dll, dll, name, ordinal);
+            if (a) { c->bound++; return a; }
             c->missing++; note_missing(c, name);
             uint32_t nr = dave_module_notimpl_rva();
             return nr ? c->base + nr : 0;
@@ -1326,10 +1419,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     memset(image, 0, img.size_of_image);
 
     /* ── ntdll PRIMERO · la IAT del .exe se resuelve contra el ────────────*/
-    static uint8_t g_ntdll[DAVE_MODULE_MIN_SIZE];
     static dave_module_info_t g_ntinfo;
     static int g_ntdll_built;
-    static dave_pe_image_t g_ntimg;
     if (!g_ntdll_built) {
         if (dave_module_build_ntdll(g_ntdll, sizeof(g_ntdll), DAVE_NTDLL_BASE,
                                     DAVE_BUILD, &g_ntinfo) != 0) {
@@ -1428,6 +1519,30 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                                     + g_nt32info.wow64_var_rva));
     }
 
+    /* ── K1 · LAS DLL Y LOS NLS, ANTES QUE LA IMAGEN ─────────────────────
+     * La IAT del .exe se resuelve contra ellas, asi que van primero: cada una
+     * mapeada en su base, con su IAT resuelta contra ntdll y las anteriores.
+     * El mapeador se ata aqui (y no despues del plan de la imagen) por lo
+     * mismo.  Solo para PE32+: el camino de 32 bits sigue como estaba. */
+    b->map.st = st;
+    dave_mapper_sot_bind(&b->be, &b->map);
+    memset(&g_dll, 0, sizeof(g_dll));
+    b->ctx.n_nls = 0; b->ctx.locale_nls_base = 0; b->ctx.locale_nls_size = 0;
+    b->ctx.nls_load = 0; b->ctx.nls_user = 0;
+    if (!b->is_pe32) {
+        g_dll.ctx = &b->ctx; g_dll.be = &b->be;
+        g_dll.ntdll_lookup = ntdll_lookup_cb;
+        g_dll.notimpl = DAVE_NTDLL_BASE + dave_module_notimpl_rva();
+        g_dll.stage = (uint8_t *)orch_spawn_stage(28u * 1024u * 1024u);
+        g_dll.stage_len = 28u * 1024u * 1024u;
+        g_dll.next_base = DAVE_NTDLL_BASE - 0x10000ull;
+        if (g_dll.stage) {
+            int n = dave_dll_load_closure(&g_dll, (const uint8_t *)pe_bytes, pe_size, &img);
+            if (n > 0) printf("[dave] dll · %d cargadas para %s\n", n, g_next_image ? g_next_image : "?");
+            dave_box_map_nls(b);
+        }
+    }
+
     struct resolve_ctx rctx;
     memset(&rctx, 0, sizeof(rctx));
     if (b->is_pe32) {
@@ -1459,8 +1574,6 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
            b->plan.n_wx, b->plan.n_gap_runs);
 
     b->ntdll_base = 0;
-    b->map.st          = st;
-    dave_mapper_sot_bind(&b->be, &b->map);
 
     int unwound = 0;
     rc = dave_map_apply(&b->plan, image, img.size_of_image, &b->be, &unwound);
@@ -1541,6 +1654,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         P.params_base = DAVE_PARAMS_BASE;
         P.image_base = img.image_base;
         P.ntdll_base = DAVE_NTDLL_BASE;
+        P.n_dll = 0;
+        for (uint32_t i = 0; i < g_dll.n_mod && P.n_dll < DAVE_PEB_MAX_DLL; ++i) {
+            P.dll[P.n_dll].base  = g_dll.mod[i].base;
+            P.dll[P.n_dll].entry = g_dll.mod[i].entry;
+            P.dll[P.n_dll].size  = (uint32_t)g_dll.mod[i].size;
+            P.dll[P.n_dll].name  = g_dll.mod[i].name;
+            P.n_dll++;
+        }
         /* `SizeOfImage` de cada entrada del LDR · dos datos que daVE ya tiene
          * y que quedaban en CERO porque el largo del nombre los pisaba. */
         P.image_size = img.size_of_image;
@@ -1725,6 +1846,19 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * que la pregunta contestaba MEM_FREE — que sobre 0x7FFE0000 no pasa
          * en ningun Windows, y es una huella mas grande que cualquier
          * respuesta equivocada. */
+        for (uint32_t i = 0; i < g_dll.n_mod; ++i)
+            (void)dave_vm_register(&b->vm, g_dll.mod[i].base,
+                                   (g_dll.mod[i].size + 0xFFFu) & ~0xFFFull,
+                                   DAVE_PAGE_EXECUTE_WRITECOPY, DAVE_MEM_IMAGE);
+        for (uint32_t i = 0; i < b->ctx.n_nls; ++i)
+            (void)dave_vm_register(&b->vm, b->ctx.nls[i].base,
+                                   (b->ctx.nls[i].size + 0xFFFu) & ~0xFFFull,
+                                   DAVE_PAGE_READONLY, DAVE_MEM_MAPPED);
+        if (b->ctx.locale_nls_base)
+            (void)dave_vm_register(&b->vm, b->ctx.locale_nls_base,
+                                   (b->ctx.locale_nls_size + 0xFFFu) & ~0xFFFull,
+                                   DAVE_PAGE_READONLY, DAVE_MEM_MAPPED);
+        b->vm_ready = 1;
         if (dave_vm_register(&b->vm, DAVE_KUSER_BASE, 0x1000,
                              DAVE_PAGE_READONLY, DAVE_MEM_PRIVATE)
             != DAVE_STATUS_SUCCESS)
@@ -1901,6 +2035,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.mod[b->ctx.n_mod].size = g_ntinfo.size;
     b->ctx.mod[b->ctx.n_mod].name = "ntdll.dll";
     b->ctx.n_mod++;
+    for (uint32_t i = 0; i < g_dll.n_mod && b->ctx.n_mod < 24; ++i) {
+        b->ctx.mod[b->ctx.n_mod].base = g_dll.mod[i].base;
+        b->ctx.mod[b->ctx.n_mod].size = g_dll.mod[i].size;
+        b->ctx.mod[b->ctx.n_mod].name = g_dll.mod[i].name;
+        b->ctx.n_mod++;
+    }
+    b->ctx.n_mod--;   /* el ++ de ntdll que sigue abajo */
+    b->ctx.n_mod++;
     /* EL BITMAP DE LA VENTANA · una pagina, mapeada y REGISTRADA en el modelo.
      * Registrarla importa: un programa que consulta con VirtualQuery el "HDC"
      * que BeginPaint le dio tiene que ver memoria suya, no un hueco. */
@@ -1944,7 +2086,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                 dave_section_register() + dave_reg_register() +
                 dave_thread_register() + dave_except_register() +
                 dave_win_register() + dave_object_register() +
-                dave_om_register() + dave_token_register();
+                dave_om_register() + dave_token_register() +
+                dave_nls_register();
         size_t cov[4];
         dave_nt_coverage(cov);
         printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",
@@ -2413,6 +2556,18 @@ static int dave_box_check_exit(dave_box_t *b)
                "%u eventos de procedencia (%llu descartados)\n",
                b->ctx.exit_status, b->n_syscalls, b->prov.count,
                (unsigned long long)b->prov.dropped_events);
+        /* STATUS_DLL_INIT_FAILED · el blob marco la entrada del LDR cuyo DllMain
+         * devolvio FALSE (ProcessAttachFailed, 0x100000) · aqui se nombra. */
+        if (b->ctx.exit_status == 0xC0000142u) {
+            uint32_t n = 2 + b->peb_desc.n_dll;
+            for (uint32_t i = 2; i < n && i < 2 + DAVE_PEB_MAX_DLL; ++i) {
+                uint32_t fl = 0;
+                uint64_t at = b->peb_desc.ldr_base + 0x100 + (uint64_t)i * DAVE_LDRE_SIZE + DAVE_LDRE_FLAGS_OFF;
+                if (b->ctx.mem.read(b->ctx.mem.user, at, &fl, 4) == 0 && (fl & 0x100000u))
+                    printf("[dave] STATUS_DLL_INIT_FAILED · el DllMain de %s devolvio FALSE\n",
+                           b->peb_desc.dll[i - 2].name ? b->peb_desc.dll[i - 2].name : "?");
+            }
+        }
         /* La auditoria de la mentira · «lo que una politica miente, queda
          * registrado».  Sin esto, cuando el grafo muestre que la muestra tomo
          * la rama de evasion no se podria decir QUE se le mostro. */
@@ -2857,6 +3012,49 @@ static int dave_box_grow_stack(dave_box_t *b, uint64_t addr)
  * Devuelve 1 si la caja SIGUE (ya se le reescribieron los registros) y 0 si
  * no hay manejador y tiene que morir por el camino de siempre.
  */
+/* ── LA PILA, NOMBRADA · una vez por caja, cuando un fault no tiene manejador ──
+ *
+ * Los registros dicen DONDE murio el hilo; la pila dice COMO llego ahi.  Se
+ * recorre como hace un depurador sin simbolos: cada palabra de la pila que cae
+ * dentro de un modulo mapeado (la imagen, ntdll, las DLL cargadas) es una
+ * direccion de retorno candidata y se imprime como «modulo+offset».  Dos
+ * tramos: desde rsp hacia arriba (lo ultimo que se llamo) y junto al tope (la
+ * cadena desde el arranque) · un desborde de pila los separa por cientos de
+ * KiB y lo interesante esta en los dos extremos.  Lo pidio el primer .exe real
+ * que corrio con DLL: msvcrt se quedaba sin pila dentro de wine_dbg_log y sin
+ * esto no habia forma de saber quien recursaba. */
+static void dave_box_stack_dump(dave_box_t *b, lucas_state_t *st)
+{
+    if (b->pila_dicha) return;
+    b->pila_dicha = 1;
+    sot_cap_t tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    sot_UserContext r;
+    if (gt_read_regs(tcb, sizeof(r) / sizeof(sot_word_t), &r) != 0) return;
+    struct { uint64_t from; const char *what; } T[2] = {
+        { r.rsp, "desde rsp" },
+        { st->stack_top > 0x2000 ? (uint64_t)st->stack_top - 0x2000 : 0, "junto al tope" },
+    };
+    for (int t = 0; t < 2; ++t) {
+        if (!T[t].from) continue;
+        printf("[dave] pila · %s (0x%llx) ·", T[t].what, (unsigned long long)T[t].from);
+        int shown = 0;
+        for (uint32_t i = 0; i < 1024 && shown < 24; ++i) {
+            uint64_t v = 0;
+            if (b->ctx.mem.read(b->ctx.mem.user, T[t].from + i * 8ull, &v, 8) != 0) break;
+            for (uint32_t m = 0; m < b->ctx.n_mod; ++m) {
+                uint64_t mb = b->ctx.mod[m].base, ms = b->ctx.mod[m].size;
+                if (v > mb + 0x1000 && v < mb + ms) {
+                    printf(" %s+0x%llx", b->ctx.mod[m].name ? b->ctx.mod[m].name : "?",
+                           (unsigned long long)(v - mb));
+                    shown++;
+                    break;
+                }
+            }
+        }
+        printf("%s\n", shown ? "" : " (nada que caiga en un modulo)");
+    }
+}
+
 int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
                        uint64_t errcode)
 {
@@ -2921,8 +3119,10 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
     uint32_t nveh = 0;
     uint64_t veh_at = b->ntdll_base + DAVE_NATIVE_BLOB_RVA +
                       DAVE_NATIVE_VEH_COUNT_OFF;
-    if (b->ctx.mem.read(b->ctx.mem.user, veh_at, &nveh, 4) != 0 || nveh == 0)
+    if (b->ctx.mem.read(b->ctx.mem.user, veh_at, &nveh, 4) != 0 || nveh == 0) {
+        dave_box_stack_dump(b, st);
         return 0;
+    }
     /* El modelo lleva su propia cuenta para poder decidir sin leer memoria
      * del cliente en cada fault · aqui se sincroniza con la de verdad. */
     b->exc.n_veh = nveh > DAVE_VEH_MAX ? DAVE_VEH_MAX : nveh;

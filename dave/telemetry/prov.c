@@ -4,6 +4,7 @@
 #include "prov.h"
 #include "../nt_table.h"
 #include <string.h>
+#include <stdio.h>
 
 void dave_prov_init(dave_prov_t *p)
 {
@@ -116,12 +117,36 @@ size_t dave_prov_drain(const dave_prov_t *p, dave_prov_event_t *out, size_t cap)
 
 static dave_prov_t *g_p;
 static uint32_t g_pid, g_tid;
+/* El ECO · cuantas lineas mas se imprimen de esta caja (0 = callado).  Lo
+ * enciende el lanzador para los PE que cargan DLL: en un programa real la
+ * secuencia de syscalls con su estado es la evidencia de por donde se cae
+ * (msvcrt devolvia FALSE en su DllMain y sin esto habia que adivinar cual
+ * de sus siete llamadas a kernel32 fallaba). */
+static uint32_t g_echo_left;
+static void prov_trace_bridge(void *sink, int phase, uint16_t id,
+                              const char *name, const uint64_t *args,
+                              uint32_t status);
+/* Encenderlo instala el puente en el despachador aunque no haya procedencia
+ * instalada (las cajas emiten la suya desde cada handler); apagarlo lo quita
+ * si nadie mas lo usa. */
+void dave_prov_set_echo(uint32_t max_lines)
+{
+    g_echo_left = max_lines;
+    if (max_lines) dave_nt_set_trace(prov_trace_bridge, g_p);
+    else if (!g_p) dave_nt_set_trace(NULL, NULL);
+}
 
 static void prov_trace_bridge(void *sink, int phase, uint16_t id,
                               const char *name, const uint64_t *args,
                               uint32_t status)
 {
-    (void)sink; (void)name;
+    (void)sink;
+    if (g_echo_left && (phase == 1 || status != 0)) {
+        g_echo_left--;
+        printf("[dave] nt · %s(0x%llx, 0x%llx, 0x%llx) = 0x%x%s\n", name ? name : "?",
+               (unsigned long long)(args ? args[0] : 0), (unsigned long long)(args ? args[1] : 0),
+               (unsigned long long)(args ? args[2] : 0), status, g_echo_left ? "" : " · (eco agotado)");
+    }
     if (!g_p) return;
     dave_prov_event_t ev;
     memset(&ev, 0, sizeof(ev));

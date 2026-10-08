@@ -89,6 +89,7 @@ configure:
 # Command-local SOTOS_DEMO_SCENARIO selects a headless prefix; see demo-scenarios.
 build target="all":
     @test -d {{BUILD_DIR}} || just configure
+    @bash tools/dave-stage-windlls.sh
     @bash scripts/assert-image-not-in-use.sh {{BUILD_DIR}}/images/sotfs.img
     ninja -C {{BUILD_DIR}} {{target}}
     @# Stamp what produced these images. Without it a gate can only report the
@@ -1592,6 +1593,13 @@ test-dave-wintree:
 
 # daVE · el ENTORNO del ntdll nativo (consulta, expansion con el buffer envenenado, RtlCreateProcessParameters, poner/borrar) contra lo que mide env.c
 # en Windows.  El blob llega al bloque por gs:[0x30]; la prueba arma un TEB falso y fija la base de GS con arch_prctl.
+# K1 · el cargador de DLL (src/orch/dave_dll.c) contra las DLL PE de Wine de verdad (build/dave-windlls, tools/dave-stage-windlls.sh):
+# la clausura de whoami.exe carga, en orden, sin colgarse (alarma de 20 s), y lo que whoami pide resuelve.  Sin Wine: SKIP.
+test-dave-dll:
+    bash tools/dave-stage-windlls.sh
+    cc -std=gnu11 -O1 -Wall -I include -I . -o /tmp/dave_dll_unit src/test/dave_dll_unit/dave_dll_unit.c src/orch/dave_dll.c dave/pe/pe.c dave/vm/map_plan.c dave/vm/mapper.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
+    /tmp/dave_dll_unit
+
 test-dave-env:
     cc -std=gnu11 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c dave/nt/native/ntdll_native.c -o /tmp/ntdll_native_host.o
     cc -std=gnu11 -O1 -Wall -Wextra -fno-builtin -o /tmp/dave_env_unit src/test/dave_env_unit/dave_env_unit.c /tmp/ntdll_native_host.o
@@ -1601,7 +1609,7 @@ test-dave-info:
     cc -O1 -Wall -o /tmp/dave_info_unit src/test/dave_info_unit/dave_info_unit.c dave/nt/info.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/deception/smbios.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_info_unit
 
-test-dave: test-dave-strings test-dave-heap test-dave-path test-dave-wintree test-dave-env test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-section test-dave-reg test-dave-thread test-dave-except test-dave-win test-dave-om test-dave-peb test-dave-clr test-dave-macho test-dave-hito1a
+test-dave: test-dave-strings test-dave-heap test-dave-path test-dave-wintree test-dave-env test-dave-dll test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-section test-dave-reg test-dave-thread test-dave-except test-dave-win test-dave-om test-dave-peb test-dave-clr test-dave-macho test-dave-hito1a
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #

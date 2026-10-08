@@ -34,6 +34,7 @@
 #include "launch_pool.h"
 #include "launch_env.h"
 #include "spawn.h"
+#include "dave_dll.h"
 #include "canary_screenshot.h"   /* L14a · orch Canary Screenshot pool */
 #include "keymap.h"  /* L14b · orch xkb keymap pool */
 /* PR 4 · WAL IPC dispatch · cross-process clients (procd / anomaly)
@@ -1529,6 +1530,14 @@ static void dave_run(const char *what, const void *pe, unsigned long sz,
     dave_box_set_policy_next(policy);
     dave_box_set_image_next(what);
     memset(&s_dave_st, 0, sizeof(s_dave_st));
+    /* K1 · un PE que carga DLL (kernel32, msvcrt…) va al arena PESADO: la
+     * clausura de whoami.exe no entra en uno regular (ver dave_dll.h). */
+    if (dave_dll_wants_heavy((const uint8_t *)pe, sz)) {
+        printf("[dave] dll · %s carga DLL · arena pesado · eco de syscalls (400)\n", what);
+        sotbox_request_heavy_next();
+        extern void dave_prov_set_echo(uint32_t);
+        dave_prov_set_echo(400);
+    }
     const char *const argv[] = { what, NULL };
     int rc = sotbox_spawn_into(&s_dave_st, pe, sz, argv,
                                /*tier=*/0, /*pledge=*/0, /*trusted=*/true);
@@ -1536,6 +1545,7 @@ static void dave_run(const char *what, const void *pe, unsigned long sz,
     g_validate_used[0] = true;
     orch_fault_loop(orch_get_fault_ep());
     g_validate_used[0] = false;
+    { extern void dave_prov_set_echo(uint32_t); dave_prov_set_echo(0); }
 }
 
 /* ── UN .exe SUELTO, POR NOMBRE ────────────────────────────────────────────

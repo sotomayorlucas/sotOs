@@ -4,6 +4,7 @@
 #include "peb.h"
 #include <persona/persona.h>   /* los hechos declarativos */
 #include <string.h>
+#include <stdio.h>
 
 /* EL TEB · uno por HILO, y un solo escritor para todos.
  *
@@ -322,92 +323,88 @@ uint32_t dave_peb_write(dave_io_ctx_t *c, const dave_peb_t *p)
  * del arnes lleva ademas un tope de vueltas. */
 uint32_t dave_peb_write_ldr(dave_io_ctx_t *c, const dave_peb_t *p)
 {
-    uint8_t ldr[0x40];
+    /* Las entradas: la imagen principal, ntdll y despues cada DLL cargada (K1)
+     * en orden de carga.  Las TRES listas (carga, memoria, inicializacion):
+     * las dos primeras llevan todo en ese orden; la de inicializacion lleva
+     * ntdll y las DLL —no la imagen principal, que no se inicializa como
+     * modulo—, y es la que recorre LdrInitializeThunk para llamar a cada
+     * DllMain.  Es exactamente lo que NT deja en el PEB de un proceso recien
+     * arrancado, y lo que una muestra recorre para encontrar kernel32. */
+    uint32_t n_dll = p->n_dll > DAVE_PEB_MAX_DLL ? DAVE_PEB_MAX_DLL : p->n_dll;
+    uint32_t n = 2 + n_dll;
+    uint8_t ldr[0x100];
     memset(ldr, 0, sizeof(ldr));
+    { uint32_t len = DAVE_LDR_DATA_LEN; memcpy(ldr + 0, &len, 4); }
+    ldr[4] = 1;                                           /* Initialized */
 
-    uint64_t e0 = p->ldr_base + 0x100;                 /* la imagen principal */
-    uint64_t e1 = p->ldr_base + 0x100 + DAVE_LDRE_SIZE; /* ntdll */
-    uint64_t head = p->ldr_base + DAVE_LDR_MODULE_LIST_OFF;
-    uint64_t l0 = e0 + DAVE_LDRE_LINKS_OFF;
-    uint64_t l1 = e1 + DAVE_LDRE_LINKS_OFF;
+    uint64_t ent_at[2 + DAVE_PEB_MAX_DLL];
+    for (uint32_t i = 0; i < n; ++i) ent_at[i] = p->ldr_base + 0x100 + (uint64_t)i * DAVE_LDRE_SIZE;
+    uint64_t names_at = p->ldr_base + 0x100 + 16ull * DAVE_LDRE_SIZE;
 
-    memcpy(ldr + DAVE_LDR_MODULE_LIST_OFF + 0, &l0, 8);   /* Flink */
-    memcpy(ldr + DAVE_LDR_MODULE_LIST_OFF + 8, &l1, 8);   /* Blink */
+    /* cabeceras de lista: carga y memoria con todo; inicializacion sin la imagen */
+    uint64_t hl = p->ldr_base + DAVE_LDR_LOAD_LIST_OFF;
+    uint64_t hm = p->ldr_base + DAVE_LDR_MODULE_LIST_OFF;
+    uint64_t hi = p->ldr_base + DAVE_LDR_INIT_LIST_OFF;
+    { uint64_t f = ent_at[0] + 0x00, bk = ent_at[n - 1] + 0x00;
+      memcpy(ldr + DAVE_LDR_LOAD_LIST_OFF, &f, 8); memcpy(ldr + DAVE_LDR_LOAD_LIST_OFF + 8, &bk, 8); }
+    { uint64_t f = ent_at[0] + 0x10, bk = ent_at[n - 1] + 0x10;
+      memcpy(ldr + DAVE_LDR_MODULE_LIST_OFF, &f, 8); memcpy(ldr + DAVE_LDR_MODULE_LIST_OFF + 8, &bk, 8); }
+    { uint64_t f = ent_at[1] + 0x20, bk = ent_at[n - 1] + 0x20;
+      memcpy(ldr + DAVE_LDR_INIT_LIST_OFF, &f, 8); memcpy(ldr + DAVE_LDR_INIT_LIST_OFF + 8, &bk, 8); }
     if (c->mem.write(c->mem.user, p->ldr_base, ldr, sizeof(ldr)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
 
-    /* Los nombres, en UTF-16, detras de las dos entradas. */
-    uint64_t nm0 = p->ldr_base + 0x100 + 2 * DAVE_LDRE_SIZE;
-    uint64_t nm1 = nm0 + 0x80;
-    /* LOS NOMBRES SON RUTAS COMPLETAS, y el de la imagen sale del MISMO
-     * prefijo que `ProcessImageFileNameWin32` (io.h).  Decia
-     * `C:\daVE\image.exe` — una TERCERA forma de escribir la ruta de la
-     * propia imagen, distinta de las otras dos.  Un analista que cruce el PEB
-     * con `QueryFullProcessImageName` veria dos programas. */
     static char N0buf[160];
     dave_nt_path_join(N0buf, sizeof(N0buf), DAVE_NT_WIN32_PREFIX,
                       c->image_name ? c->image_name : "sotos.exe");
-    const char *N0 = N0buf;
-    static const char *N1 = "C:\\windows\\system32\\ntdll.dll";
 
-    struct { uint64_t at, base, links_next, links_prev, name_at; const char *name; }
-    ent[2] = {
-        { e0, p->image_base, l1, head, nm0, N0 },
-        { e1, p->ntdll_base, head, l0, nm1, N1 },
-    };
+    for (uint32_t i = 0; i < n; ++i) {
+        uint64_t base, entry; uint32_t size; char name[64];
+        if (i == 0)      { base = p->image_base; entry = 0; size = p->image_size; strncpy(name, N0buf, sizeof(name) - 1); name[63] = 0; }
+        else if (i == 1) { base = p->ntdll_base; entry = 0; size = p->ntdll_size; strcpy(name, "C:\\windows\\system32\\ntdll.dll"); }
+        else { const char *dn = p->dll[i - 2].name ? p->dll[i - 2].name : "?.dll";
+               base = p->dll[i - 2].base; entry = p->dll[i - 2].entry; size = p->dll[i - 2].size;
+               snprintf(name, sizeof(name), "C:\\windows\\system32\\%s", dn); }
+        size_t ln = strlen(name);
+        if (ln * 2 + 2 > DAVE_LDR_NAME_SLOT) ln = (DAVE_LDR_NAME_SLOT - 2) / 2;
+        uint64_t name_at = names_at + (uint64_t)i * DAVE_LDR_NAME_SLOT;
 
-    for (int i = 0; i < 2; ++i) {
         uint8_t e[DAVE_LDRE_SIZE];
         memset(e, 0, sizeof(e));
-        memcpy(e + DAVE_LDRE_LINKS_OFF + 0, &ent[i].links_next, 8);
-        memcpy(e + DAVE_LDRE_LINKS_OFF + 8, &ent[i].links_prev, 8);
-        memcpy(e + DAVE_LDRE_DLLBASE_OFF, &ent[i].base, 8);
-
-        size_t n = strlen(ent[i].name);
-        uint16_t blen = (uint16_t)(n * 2);
-        uint16_t bmax = (uint16_t)(n * 2 + 2);
-        /* Length en BYTES, no en caracteres · es el mismo error que costo una
-         * mutacion entera en el lado de los objetos con nombre. */
-        memcpy(e + DAVE_LDRE_FULLNAME_OFF + 0, &blen, 2);
-        memcpy(e + DAVE_LDRE_FULLNAME_OFF + 2, &bmax, 2);
-        memcpy(e + DAVE_LDRE_FULLNAME_OFF + 8, &ent[i].name_at, 8);
-
-        /* ── `BaseDllName` · EL CAMPO CON EL QUE UNA MUESTRA COMPARA ──────
-         *
-         * Recorrer la lista del PEB es como un binario encuentra `ntdll` sin
-         * importar nada, y compara contra el nombre CORTO.  daVE no escribia
-         * este campo: quedaba en cero, asi que ninguna muestra real encontraba
-         * un modulo.
-         *
-         * Su `Buffer` APUNTA DENTRO del de `FullDllName`, al ultimo
-         * componente — que es lo que hace Windows y lo que evita tener el
-         * nombre guardado dos veces.  Con dos copias, renombrar una dejaria la
-         * otra, y el modulo se llamaria distinto segun por donde se mire. */
-        size_t leaf = 0;
-        for (size_t k = 0; k < n; ++k) if (ent[i].name[k] == '\\') leaf = k + 1;
-        uint16_t slen = (uint16_t)((n - leaf) * 2);
-        uint16_t smax = (uint16_t)((n - leaf) * 2 + 2);
-        uint64_t sat  = ent[i].name_at + leaf * 2;
-        memcpy(e + DAVE_LDRE_BASENAME_OFF + 0, &slen, 2);
-        memcpy(e + DAVE_LDRE_BASENAME_OFF + 2, &smax, 2);
-        memcpy(e + DAVE_LDRE_BASENAME_OFF + 8, &sat, 8);
-
-        /* Y `SizeOfImage` · el campo que el largo del nombre estaba pisando.
-         * Es un dato que daVE tiene, y un cero ahi hace que quien recorra la
-         * lista crea que el modulo mide nada. */
-        { uint32_t si = (ent[i].base == p->ntdll_base) ? p->ntdll_size
-                                                       : p->image_size;
-          memcpy(e + DAVE_LDRE_SIZEOFIMAGE_OFF, &si, 4); }
-        if (c->mem.write(c->mem.user, ent[i].at, e, sizeof(e)) != 0)
+        /* enlaces · carga y memoria: anterior/siguiente circular con la cabecera */
+        { uint64_t nx = (i + 1 < n) ? ent_at[i + 1] + 0x00 : hl, pv = (i > 0) ? ent_at[i - 1] + 0x00 : hl;
+          memcpy(e + 0x00, &nx, 8); memcpy(e + 0x08, &pv, 8); }
+        { uint64_t nx = (i + 1 < n) ? ent_at[i + 1] + 0x10 : hm, pv = (i > 0) ? ent_at[i - 1] + 0x10 : hm;
+          memcpy(e + 0x10, &nx, 8); memcpy(e + 0x18, &pv, 8); }
+        if (i >= 1) {   /* inicializacion: desde ntdll */
+            uint64_t nx = (i + 1 < n) ? ent_at[i + 1] + 0x20 : hi, pv = (i > 1) ? ent_at[i - 1] + 0x20 : hi;
+            memcpy(e + 0x20, &nx, 8); memcpy(e + 0x28, &pv, 8); }
+        memcpy(e + DAVE_LDRE_DLLBASE_OFF, &base, 8);
+        memcpy(e + DAVE_LDRE_ENTRY_OFF, &entry, 8);
+        memcpy(e + DAVE_LDRE_SIZEOFIMAGE_OFF, &size, 4);
+        { uint16_t blen = (uint16_t)(ln * 2), bmax = (uint16_t)(ln * 2 + 2);
+          memcpy(e + DAVE_LDRE_FULLNAME_OFF + 0, &blen, 2);
+          memcpy(e + DAVE_LDRE_FULLNAME_OFF + 2, &bmax, 2);
+          memcpy(e + DAVE_LDRE_FULLNAME_OFF + 8, &name_at, 8); }
+        /* `BaseDllName` apunta DENTRO de `FullDllName`, al ultimo componente ·
+         * como Windows, y asi el nombre esta una sola vez. */
+        { size_t leaf = 0;
+          for (size_t k = 0; k < ln; ++k) if (name[k] == '\\') leaf = k + 1;
+          uint16_t slen = (uint16_t)((ln - leaf) * 2), smax = (uint16_t)((ln - leaf) * 2 + 2);
+          uint64_t sat = name_at + leaf * 2;
+          memcpy(e + DAVE_LDRE_BASENAME_OFF + 0, &slen, 2);
+          memcpy(e + DAVE_LDRE_BASENAME_OFF + 2, &smax, 2);
+          memcpy(e + DAVE_LDRE_BASENAME_OFF + 8, &sat, 8); }
+        /* Flags · LDRP_IMAGE_DLL (0x4) en las DLL, LDRP_ENTRY_PROCESSED (0x4000)
+         * en todo lo que ya paso por el cargador; LoadCount -1 en lo estatico. */
+        { uint32_t fl = (i == 0) ? 0x4000u : 0x4004u; uint16_t lc = 0xFFFF;
+          memcpy(e + DAVE_LDRE_FLAGS_OFF, &fl, 4); memcpy(e + DAVE_LDRE_LOADCOUNT_OFF, &lc, 2); }
+        if (c->mem.write(c->mem.user, ent_at[i], e, sizeof(e)) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
-
-        for (size_t k = 0; k < n; ++k) {
-            uint16_t wc = (uint16_t)(unsigned char)ent[i].name[k];
-            if (c->mem.write(c->mem.user, ent[i].name_at + k * 2, &wc, 2) != 0)
-                return DAVE_STATUS_ACCESS_VIOLATION;
-        }
-        uint16_t z = 0;
-        if (c->mem.write(c->mem.user, ent[i].name_at + n * 2, &z, 2) != 0)
+        uint16_t w[DAVE_LDR_NAME_SLOT / 2];
+        memset(w, 0, sizeof(w));
+        for (size_t k = 0; k < ln; ++k) w[k] = (uint8_t)name[k];
+        if (c->mem.write(c->mem.user, name_at, w, (ln + 1) * 2) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
     }
     return DAVE_STATUS_SUCCESS;

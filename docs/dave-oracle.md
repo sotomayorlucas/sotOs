@@ -3895,3 +3895,67 @@ por `longjmp`).
 - `file.c` (59): puertos de completado sobre tuberías; `om.c` (110) sueltos.
 - El rcx de andamio del entry sigue escrito en los dos extremos (siete generadores); el CONTEXT inicial lo transporta,
   no lo reemplaza.
+
+## Quincuagésima primera tanda · K1 · un `.exe` de Windows 11 sobre las DLL de Wine
+
+Hasta aquí daVE sintetizaba **solo ntdll**: todo import de otra DLL se ataba a un stub `NOT_IMPLEMENTED`, y `whoami.exe` de
+Windows 11 moría en su segunda syscall. La pregunta era si se podía reutilizar lo que Wine ya tiene antes de sintetizar
+kernel32 & cía. Medido primero (Wine 10.0 del sistema, DLL PE de `x86_64-windows`): ninguna de las que hacen falta usa
+`__wine_unix_call` —son PE puros que hablan con ntdll— y lo que les faltaba de nuestro ntdll eran 257 nombres en la unión.
+Así que se reutilizan, y lo que piden se agrega a ntdll medido por lo que el programa pide.
+
+### Lo que hay ahora
+
+- **Cargador de DLL** (`src/orch/dave_dll.{h,c}`): la clausura de importaciones en postorden, una base por DLL por debajo de
+  ntdll, relocaciones, IAT contra ntdll y las ya cargadas, reenvíos (`KERNEL32.X → KERNELBASE.X`, `NTDLL.#n`) y ordinales;
+  lo que nadie exporta va al stub y **se nombra** por DLL. Unit de host contra las DLL reales (`just test-dave-dll`).
+- **Escenificado** (`tools/dave-stage-windlls.sh`, en `just build`): 9 DLL y 11 NLS de Wine a `build/dave-windlls/`
+  (gitignorado, 21 MiB) y de ahí al binstore. Sin Wine en el host, el packer las salta y el gate da SKIP.
+- **El hilo inicial entra por `LdrInitializeThunk`**, y ahí ntdll hace lo que hace NT: adopta los parámetros, nace el
+  montón (`PEB->ProcessHeap`), arma `TlsBitmap`/`TlsExpansionBitmap`, recorre `InInitializationOrderModuleList` llamando a
+  cada `DllMain`, y un `DllMain` estático que devuelve FALSE aborta con **`STATUS_DLL_INIT_FAILED`** (la entrada queda con
+  `ProcessAttachFailed` y el host nombra la DLL).
+- **El LDR del PEB** tiene las tres listas (carga, memoria, inicialización) con la imagen, ntdll y las DLL.
+- **ntdll** exporta un stub por **cada** syscall del build (488, no solo las 155 que daVE modela: kernelbase importa
+  `NtAccessCheck` & cía. por nombre; las no modeladas se rechazan trazadas como «sin modelar»), y el blob suma lo que las DLL
+  piden: `Ldr*` (handles, `GetProcAddress` con reenvíos, recursos), cabeceras de imagen, versión (`RtlGetVersion`,
+  `RtlVerifyVersionInfo`, `VerSetConditionMask`), secciones críticas, SRW, variables de condición, RunOnce, FLS, bitmaps,
+  `RtlInitCodePageTable`, `RtlGetLocaleFileMappingAddress`, el CRT que ntdll exporta (con alias solo en mingw: compilado
+  para el host le pisaba `strlen` a la libc), y los cuatro `__wine_dbg_*` callados. 165 → 290 exportaciones del blob.
+- **NLS** (`dave/nt/nls.c`): `NtInitializeNlsFiles`, `NtGetNlsSectionPtr` (los tipos de Windows: 9 ordenación, 10
+  mayúsculas, 11 página de códigos, 12 normalización) **a demanda** desde el binstore, y las consultas de idioma (0x0409).
+
+### Lo que midió el camino (cada uno, visto en el serial)
+
+| síntoma | causa | arreglo |
+|---|---|---|
+| `no se pudo sintetizar ntdll` en TODAS las cajas | la tabla de nombres del builder (544) se quedaba corta, y después un nombre duplicado | tope 1024 con error explícito; un solo `RtlImageNtHeader` |
+| el spawn de `whoami` colgaba el orquestador sin imprimir | `load_one` es recursivo y cada nivel ponía 15 KiB en la pila (`dave_pe_image_t` + `dave_map_plan_t`); en el host (8 MiB) no se nota | las dos estáticas; en la pila queda la lista de nombres |
+| `#GP` en `TlsAlloc` de kernelbase | `RtlFindClearBitsAndSet` faltaba: el stub devolvía `0xC0000002` y kernelbase lo usaba como índice | familia `RTL_BITMAP` + `PEB->TlsBitmap` |
+| escritura en `0x27` en msvcrt | `InitializeCriticalSectionEx(…, FORCE_DEBUG_INFO)` y msvcrt escribe el nombre del lock en `DebugInfo+0x28`; yo dejaba `-1` | con esa bandera se asigna `RTL_CRITICAL_SECTION_DEBUG` |
+| desborde de pila en `_lock` de msvcrt | el `DllMain` de msvcrt devolvía FALSE (liberando sus locks) y el blob lo ignoraba | `STATUS_DLL_INIT_FAILED`; el volcado de pila nombrada lo mostró |
+| `DllMain` de msvcrt FALSE | su locale «C» usa la página **20127** y solo había 1252/437 | NLS a demanda |
+| `NtSetValueKey` → `INSUFFICIENT_RESOURCES` ×40 | kernelbase escribe `Control Panel\International` entero; el registro admitía 8 valores por clave | 64 |
+| `NtAllocateVirtualMemory` → `MEMORY_NOT_ALLOCATED` | `VirtualAlloc(NULL, n, MEM_COMMIT)` sin `MEM_RESERVE`, que NT acepta como reservar+comprometer | reserva implícita con base NULL |
+
+Para verlo hicieron falta dos herramientas de diagnóstico que quedan: el **volcado de pila nombrada** (una vez por caja,
+cuando un fault no tiene manejador: cada palabra de la pila que cae en un módulo, como `msvcrt.dll+0x2e22a`) y el **eco
+de syscalls** con su estado (`[dave] nt · Nt…(a0, a1, a2) = status`, 400 líneas, encendido solo para PE que cargan DLL).
+
+### Marcador
+
+`whoami.exe` de Windows 11, sin tocar: **2 → 107 syscalls**, carga 9 DLL, corren los nueve `DllMain`, llega a su `main` y
+**termina por su cuenta** (`status=0x1`). `info.c` 202 → **199** de rebote (exportaciones nuevas). Gate de daVE: 85 PASS +
+3 de K1 (piso 9 DLL, termina, piso 100 syscalls; SKIP sin Wine); las demás suites idénticas. Host: las 34 recetas
+`test-dave-*`. La caja de `whoami` usa el **arena pesado** (pico medido: 20 MiB).
+
+### Lo que queda (visto en el eco)
+
+- **Consola** (`K3`): kernelbase abre `\Device\ConDrv\…` y habla por `NtDeviceIoControlFile`; hoy ese `NtCreateFile` no
+  encuentra el objeto y `WriteConsoleW` va sobre el handle 0. Es por qué `whoami` devuelve 1 sin imprimir.
+- Un `NtAllocateVirtualMemory` → `INSUFFICIENT_RESOURCES` todavía sin identificar.
+- `user32`, `authz`, `wkscli` no están (Wine no tiene las dos últimas): 18 importaciones de `whoami` siguen al stub, entre
+  ellas `__C_specific_handler`/`RtlVirtualUnwind` (SEH de x64).
+- **K2**: las DLL llevan la marca de Wine (`Wine builtin DLL` en el stub DOS, 2.612 cadenas «wine» en kernel32,
+  `wine_get_unix_file_name` exportada): una muestra que la busque detecta Wine. Sin limpiar, esto no se despliega.
+- El árbol de archivos de Windows sigue PROVISIONAL.
