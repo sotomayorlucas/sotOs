@@ -36,6 +36,7 @@
  * informan: decia 1 fija mientras la cuenta podia ser 8. */
 static uint64_t dave_cpu_mask(uint32_t n) { if (!n) n = 1; return n >= 64 ? ~0ull : ((1ull << n) - 1); }
 #include "../reg/store.h"
+#include "token.h"
 #include "object.h"     /* la lista de procesos enumera los HILOS vivos */
 #include "../nt_table.h"
 #include "../vm/vad.h"   /* los totales de `ProcessVmCounters` salen del modelo */
@@ -1542,7 +1543,13 @@ static uint32_t nt_sit(void *ctx, const uint64_t *args, uint64_t *out)
         }
         return DAVE_STATUS_SUCCESS;
     }
-    dave_nt_unmodeled(c, "NtSetInformationProcess", DAVE_ARG_U32(args[1]));
+    if (DAVE_ARG_U32(args[1]) == 5 /* ThreadImpersonationToken */) {
+        uint64_t tok = 0;
+        if (DAVE_ARG_U32(args[3]) != 8) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        if (c->mem.read(c->mem.user, args[2], &tok, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        return dave_token_set_thread(c, args[0], tok);
+    }
+    dave_nt_unmodeled(c, "NtSetInformationThread", DAVE_ARG_U32(args[1]));
     return DAVE_STATUS_INVALID_INFO_CLASS;
 }
 

@@ -197,7 +197,7 @@ uint32_t dave_fs_read(dave_fs_file_t *f, uint64_t off, void *dst, uint32_t n)
     if (off >= f->size) return 0;
     uint64_t avail = f->size - off;
     if (n > avail) n = (uint32_t)avail;
-    memcpy(dst, dave_fs_data(f) + off, n);
+    memcpy(dst, f->ext ? f->ext + off : dave_fs_data(f) + off, n);
     f->n_reads++;
     f->bytes_read += n;
     return n;
@@ -210,13 +210,13 @@ uint32_t dave_fs_peek(const dave_fs_file_t *f, uint64_t off, void *dst, uint32_t
     if (off >= f->size) return 0;
     uint64_t avail = f->size - off;
     if (n > avail) n = (uint32_t)avail;
-    memcpy(dst, dave_fs_data((dave_fs_file_t *)f) + off, n);
+    memcpy(dst, f->ext ? f->ext + off : dave_fs_data((dave_fs_file_t *)f) + off, n);
     return n;
 }
 
 uint32_t dave_fs_write(dave_fs_file_t *f, uint64_t off, const void *src, uint32_t n)
 {
-    if (!f || !src || f->deleted || f->tree) return 0;      /* una sombra es de solo lectura */
+    if (!f || !src || f->deleted || f->tree || f->ext) return 0;   /* una sombra y la imagen que corre son de solo lectura */
     uint32_t cap = dave_fs_cap(f);
     if (off >= cap) return 0;
     uint64_t room = cap - off;
@@ -295,7 +295,7 @@ int dave_fs_rename(dave_fs_t *s, dave_fs_file_t *f, const char *newname)
 
 void dave_fs_delete(dave_fs_t *s, dave_fs_file_t *f)
 {
-    if (!s || !f || f->deleted || f->tree) return;          /* una sombra no se borra: el arbol es de solo lectura */
+    if (!s || !f || f->deleted || f->tree || f->ext) return;   /* una sombra no se borra (el arbol es de solo lectura), ni la imagen mapeada */
     f->deleted = 1;
     f->size = 0;
     /* El area grande VUELVE · un muerto que se la queda la pierde para
@@ -322,6 +322,25 @@ void dave_fs_delete(dave_fs_t *s, dave_fs_file_t *f)
      * hace que abrirlo despues diga "no existe" en vez de crearlo, y lo que
      * deja contar cuantos archivos desaparecieron. */
     memset(dave_fs_data(f), 0, dave_fs_cap(f));
+}
+
+dave_fs_file_t *dave_fs_put_image(dave_fs_t *s, const char *name, const void *bytes, uint32_t n)
+{
+    if (!s || !bytes) return NULL;
+    int existed = 0;
+    dave_fs_file_t *f = dave_fs_create(s, name, &existed);
+    if (!f || existed) return NULL;                         /* un archivo del programa anterior con ese nombre: no se pisa */
+    f->ext = (const uint8_t *)bytes;
+    f->size = n;
+    f->attrs = 0x20;                                        /* FILE_ATTRIBUTE_ARCHIVE, el de un .exe copiado */
+    return f;
+}
+
+void dave_fs_drop_image(dave_fs_t *s, dave_fs_file_t *f)
+{
+    if (!s || !f || !f->in_use || !f->ext) return;
+    memset(f, 0, sizeof(*f));
+    if (s->n_live) s->n_live--;
 }
 
 int dave_fs_next(const dave_fs_t *s, int from)

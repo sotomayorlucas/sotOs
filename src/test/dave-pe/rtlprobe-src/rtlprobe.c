@@ -3,7 +3,9 @@
  * kernel32/msvcrt (que reenvia o llama a ntdll), no la llamada directa a ntdll que hacen los oraculos.  mingw-w64 con su CRT.
  * Cada prueba imprime «rtlprobe: OK <nombre>» o «rtlprobe: FALLA <nombre> · <detalle>», y al final «rtlprobe: FIN <ok>/<total>».
  */
+#define _WIN32_WINNT 0x0A00
 #include <windows.h>
+#include <aclapi.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,6 +21,18 @@ static void CALLBACK wait_cb(PTP_CALLBACK_INSTANCE i, PVOID ctx, PTP_WAIT w, TP_
 static DWORD WINAPI qu_cb(LPVOID ctx) { InterlockedIncrement(&qu_hits); SetEvent((HANDLE)ctx); return 0; }
 static void CALLBACK rw_cb(PVOID ctx, BOOLEAN timedout) { if (!timedout) InterlockedIncrement(&rw_hits); SetEvent((HANDLE)ctx); }
 static void CALLBACK tq_cb(PVOID ctx, BOOLEAN fired) { (void)fired; InterlockedIncrement(&tq_hits); SetEvent((HANDLE)ctx); }
+
+
+typedef BOOL (WINAPI *init_ctx_fn)(void *, DWORD, CONTEXT **, DWORD *);
+typedef BOOL (WINAPI *copy_ctx_fn)(CONTEXT *, DWORD, CONTEXT *);
+typedef PVOID (WINAPI *resolve_dl_fn)(HMODULE, const void *, void *, void *, void *, ULONG);
+typedef BOOL (WINAPI *apiset_fn)(const char *);
+typedef struct { DWORD Attributes, DllNameRVA, ModuleHandleRVA, ImportAddressTableRVA, ImportNameTableRVA, Bound, Unload, Stamp; } dl_desc_t;
+static dl_desc_t dl_desc; static HMODULE dl_hmod; static ULONGLONG dl_iat[1], dl_int[2];
+static char dl_name[] = "kernel32.dll"; static struct { WORD hint; char name[16]; } dl_ibn = { 0, "GetTickCount" };
+static FARPROC k32(const char *n) { return GetProcAddress(GetModuleHandleW(L"kernel32.dll"), n); }
+static FARPROC kb(const char *n) { FARPROC f = GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), n); return f ? f : k32(n); }
+static int sid_eq(PSID a, PSID b) { return a && b && EqualSid(a, b); }
 
 static jmp_buf jb;
 static void jump_back(void) { longjmp(jb, 42); }
@@ -132,6 +146,146 @@ int main(void)
       BOOL del = DeleteTimerQueueEx(q, INVALID_HANDLE_VALUE);
       snprintf(why, sizeof why, "cola=%p ok=%d espera=%lu hits=%ld borrar=%d", q, ok, r, tq_hits, del); res(q && ok && r == WAIT_OBJECT_0 && tq_hits == 1 && del, "TimerQueue", why);
       CloseHandle(done); }
+    /* EL TOKEN DEL HILO · sin impersonar no hay (ERROR_NO_TOKEN); ImpersonateSelf le da una copia de impersonacion; RevertToSelf la quita */
+    { HANDLE t = NULL; BOOL a = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &t); DWORD e = GetLastError();
+      BOOL is = ImpersonateSelf(SecurityImpersonation); HANDLE t2 = NULL; BOOL b = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &t2);
+      TOKEN_TYPE ty = 0; SECURITY_IMPERSONATION_LEVEL lv = 0; DWORD rl = 0;
+      if (b) { GetTokenInformation(t2, TokenType, &ty, sizeof ty, &rl); GetTokenInformation(t2, TokenImpersonationLevel, &lv, sizeof lv, &rl); CloseHandle(t2); }
+      BOOL rv = RevertToSelf(); HANDLE t3 = NULL; BOOL c = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &t3);
+      snprintf(why, sizeof why, "sin=%d/%lu imp=%d con=%d tipo=%d nivel=%d revert=%d despues=%d", a, e, is, b, ty, lv, rv, c);
+      res(!a && e == ERROR_NO_TOKEN && is && b && ty == TokenImpersonation && lv == SecurityImpersonation && rv && !c, "TokenDelHilo", why); }
+    /* EL CONTEXTO EXTENDIDO · InitializeContext mide y arma; sin XState, kernelbase reintenta sin CONTEXT_XSTATE y mide el legado (122
+     * con buffer NULL, como Windows en una CPU sin AVX); CopyContext copia por banderas */
+    { init_ctx_fn ic = (init_ctx_fn)kb("InitializeContext"); copy_ctx_fn cc = (copy_ctx_fn)kb("CopyContext");
+      DWORD len = 0; BOOL a = ic && ic(NULL, CONTEXT_ALL, NULL, &len); DWORD e = GetLastError();
+      static BYTE buf[0x600], buf2[0x600]; CONTEXT *c = NULL, *d = NULL; DWORD l2 = sizeof buf, l3 = sizeof buf2;
+      BOOL b = ic && ic(buf, CONTEXT_ALL, &c, &l2), b2 = ic && ic(buf2, CONTEXT_CONTROL, &d, &l3);
+      DWORD lx = 0; BOOL x = ic && ic(NULL, CONTEXT_ALL | CONTEXT_XSTATE, NULL, &lx); DWORD ex = GetLastError();
+      BOOL cp = FALSE;
+      if (b && b2 && cc) { c->Rip = 0x1234; c->Rax = 0x99; d->Rax = 0x55; cp = cc(d, CONTEXT_CONTROL, c); }
+      snprintf(why, sizeof why, "medir=%d/%lu len=%#lx armar=%d flags=%#lx xstate=%d/%lu copiar=%d rip=%#llx rax=%#llx", a, e, len, b,
+               c ? c->ContextFlags : 0, x, ex, cp, d ? d->Rip : 0, d ? d->Rax : 0);
+      res(!a && e == ERROR_INSUFFICIENT_BUFFER && len == 0x4D0 + 0x20 + 7 && b && c->ContextFlags == CONTEXT_ALL && !x && ex == ERROR_INSUFFICIENT_BUFFER &&
+          cp && d->Rip == 0x1234 && d->Rax == 0x55, "InitializeContext/CopyContext", why); }
+    /* LOS CONTEXTOS DE ACTIVACION · sin manifiesto el activo es NULL; un manifiesto de verdad crea uno que se activa y se consulta; un
+     * archivo que no es manifiesto no genera contexto; ninguna seccion se encuentra */
+    { HANDLE cur = (HANDLE)1; BOOL g = GetCurrentActCtx(&cur);
+      ACTCTXW ac = { sizeof ac }; ac.lpSource = L"C:\\no\\existe.manifest"; HANDLE bad = CreateActCtxW(&ac); DWORD eb = GetLastError();
+      WCHAR me[MAX_PATH]; GetModuleFileNameW(NULL, me, MAX_PATH); ac.lpSource = me; HANDLE nom = CreateActCtxW(&ac); DWORD en = GetLastError();
+      WCHAR man[MAX_PATH]; GetTempPathW(MAX_PATH, man); wcscat(man, L"rtlprobe.manifest");
+      static const char X[] = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+                              "<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\r\n"
+                              "<assemblyIdentity type=\"win32\" name=\"Sonda.Rtl\" version=\"1.0.0.0\" processorArchitecture=\"amd64\"/>\r\n</assembly>\r\n";
+      HANDLE fh = CreateFileW(man, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); DWORD wr = 0;
+      if (fh != INVALID_HANDLE_VALUE) { WriteFile(fh, X, sizeof X - 1, &wr, NULL); CloseHandle(fh); }
+      ac.lpSource = man; HANDLE h = CreateActCtxW(&ac);
+      ULONG_PTR ck = 0; BOOL act = h != INVALID_HANDLE_VALUE && ActivateActCtx(h, &ck); HANDLE now = NULL; GetCurrentActCtx(&now);
+      ACTCTX_SECTION_KEYED_DATA kd = { sizeof kd }; BOOL f = FindActCtxSectionStringW(0, NULL, ACTIVATION_CONTEXT_SECTION_DLL_REDIRECTION, L"comctl32.dll", &kd);
+      DWORD ef = GetLastError();
+      ACTIVATION_CONTEXT_RUN_LEVEL_INFORMATION rl = { 0 }; SIZE_T got = 0;
+      BOOL q = h != INVALID_HANDLE_VALUE && QueryActCtxW(0, h, NULL, RunlevelInformationInActivationContext, &rl, sizeof rl, &got);
+      BOOL de = act && DeactivateActCtx(0, ck);
+      if (now) ReleaseActCtx(now);
+      if (h != INVALID_HANDLE_VALUE) ReleaseActCtx(h);
+      if (nom != INVALID_HANDLE_VALUE) ReleaseActCtx(nom);
+      DeleteFileW(man);
+      snprintf(why, sizeof why, "activo=%d/%p falta=%p/%lu noman=%p/%lu crear=%p activar=%d ahora=%d buscar=%d/%lu query=%d/%u desactivar=%d", g, cur,
+               bad, eb, nom, en, h, act, now == h, f, ef, q, (unsigned)got, de);
+      res(g && !cur && bad == INVALID_HANDLE_VALUE && eb == ERROR_PATH_NOT_FOUND && nom == INVALID_HANDLE_VALUE && en == ERROR_SXS_CANT_GEN_ACTCTX &&
+          h != INVALID_HANDLE_VALUE && act && now == h && !f && ef == ERROR_SXS_KEY_NOT_FOUND && q && got == sizeof rl && de, "ActCtx", why); }
+    /* EL MONTON POR DENTRO · LFH activo (sin depurador), HeapWalk ve el bloque, GlobalHandle encuentra el handle de un bloque movible */
+    { ULONG compat = 0; SIZE_T rl = 0; BOOL q = HeapQueryInformation(GetProcessHeap(), HeapCompatibilityInformation, &compat, sizeof compat, &rl);
+      void *p = HeapAlloc(GetProcessHeap(), 0, 1000); PROCESS_HEAP_ENTRY e = { 0 }; int n = 0, seen = 0;
+      while (n < 100000 && HeapWalk(GetProcessHeap(), &e)) { ++n; if (e.lpData == p && e.cbData == 1000 && (e.wFlags & PROCESS_HEAP_ENTRY_BUSY)) seen = 1; }
+      DWORD we = GetLastError(); HeapFree(GetProcessHeap(), 0, p);
+      HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, 100); void *gp = hg ? GlobalLock(hg) : NULL; HGLOBAL back = gp ? GlobalHandle(gp) : NULL;
+      if (gp) GlobalUnlock(hg);
+      if (hg) GlobalFree(hg);
+      snprintf(why, sizeof why, "compat=%d/%lu walk=%d visto=%d fin=%lu global=%p lock=%p handle=%p", q, compat, n, seen, we, hg, gp, back);
+      res(q && compat == 2 && seen && we == ERROR_NO_MORE_ITEMS && hg && gp && gp != (void *)hg && back == hg, "Heap", why); }
+    /* LOS OBJETOS DE SEGURIDAD PRIVADOS · dueño del token, DACL por defecto del token; un hijo hereda la ACE OI del padre, traducida */
+    { HANDLE tk = NULL; OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tk);
+      GENERIC_MAPPING gm = { 0x1, 0x2, 0x4, 0xF };
+      PSECURITY_DESCRIPTOR sd = NULL; BOOL a = CreatePrivateObjectSecurity(NULL, NULL, &sd, FALSE, tk, &gm);
+      PSID own = NULL; BOOL od; BOOL dp = FALSE, dd; PACL dacl = NULL;
+      if (a) { GetSecurityDescriptorOwner(sd, &own, &od); GetSecurityDescriptorDacl(sd, &dp, &dacl, &dd); }
+      BYTE ub[128]; DWORD rl = 0; GetTokenInformation(tk, TokenUser, ub, sizeof ub, &rl);
+      BYTE pa[256]; SECURITY_DESCRIPTOR psd; SID_IDENTIFIER_AUTHORITY wa = SECURITY_WORLD_SID_AUTHORITY; PSID world = NULL;
+      AllocateAndInitializeSid(&wa, 1, 0, 0, 0, 0, 0, 0, 0, 0, &world);
+      InitializeAcl((PACL)pa, sizeof pa, ACL_REVISION); AddAccessAllowedAceEx((PACL)pa, ACL_REVISION, OBJECT_INHERIT_ACE, GENERIC_READ, world);
+      InitializeSecurityDescriptor(&psd, SECURITY_DESCRIPTOR_REVISION); SetSecurityDescriptorDacl(&psd, TRUE, (PACL)pa, FALSE);
+      SetSecurityDescriptorOwner(&psd, ((TOKEN_USER *)ub)->User.Sid, FALSE);
+      PSECURITY_DESCRIPTOR ch = NULL; BOOL b = CreatePrivateObjectSecurity(&psd, NULL, &ch, FALSE, tk, &gm);
+      BOOL cp = FALSE, cd; PACL cacl = NULL; ACCESS_ALLOWED_ACE *ace = NULL;
+      if (b) { GetSecurityDescriptorDacl(ch, &cp, &cacl, &cd); if (cacl && cacl->AceCount) GetAce(cacl, 0, (void **)&ace); }
+      snprintf(why, sizeof why, "crear=%d dueño=%d dacl=%d/%d hijo=%d aces=%d flags=%#x mask=%#lx", a, sid_eq(own, ((TOKEN_USER *)ub)->User.Sid), dp,
+               dacl ? dacl->AceCount : -1, b, cacl ? cacl->AceCount : -1, ace ? ace->Header.AceFlags : 0xFF, ace ? ace->Mask : 0);
+      res(a && sid_eq(own, ((TOKEN_USER *)ub)->User.Sid) && dp && dacl && dacl->AceCount == 3 && b && cacl && cacl->AceCount == 1 && ace &&
+          ace->Header.AceFlags == INHERITED_ACE && ace->Mask == 0x1 && sid_eq(&ace->SidStart, world), "PrivateObjectSecurity", why);
+      if (sd) DestroyPrivateObjectSecurity(&sd);
+      if (ch) DestroyPrivateObjectSecurity(&ch);
+      FreeSid(world); CloseHandle(tk); }
+    /* LAS ACE DE OBJETO · ACL de revision DS, tipo 5 con el GUID del tipo de objeto */
+    { BYTE ab[256]; GUID g = { 0xbf967aba, 0x0de6, 0x11d0, { 0xa2, 0x85, 0x00, 0xaa, 0x00, 0x30, 0x49, 0xe2 } };
+      SID_IDENTIFIER_AUTHORITY wa = SECURITY_WORLD_SID_AUTHORITY; PSID world = NULL; AllocateAndInitializeSid(&wa, 1, 0, 0, 0, 0, 0, 0, 0, 0, &world);
+      BOOL i = InitializeAcl((PACL)ab, sizeof ab, ACL_REVISION_DS);
+      BYTE ab2[64]; InitializeAcl((PACL)ab2, sizeof ab2, ACL_REVISION);
+      BOOL lo = AddAccessAllowedObjectAce((PACL)ab2, ACL_REVISION, 0, 0x10, &g, NULL, world); DWORD el = GetLastError();   /* ACL no-DS */
+      BOOL a = AddAccessAllowedObjectAce((PACL)ab, ACL_REVISION_DS, 0, 0x10, &g, NULL, world);
+      ACCESS_ALLOWED_OBJECT_ACE *ace = NULL; if (a) GetAce((PACL)ab, 0, (void **)&ace);
+      snprintf(why, sizeof why, "init=%d rev2=%d/%lu add=%d tipo=%d tam=%d flags=%#lx guid=%d", i, lo, el, a, ace ? ace->Header.AceType : -1,
+               ace ? ace->Header.AceSize : -1, ace ? ace->Flags : 0, ace ? !memcmp(&ace->ObjectType, &g, 16) : 0);
+      res(i && !lo && a && ace && ace->Header.AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE && ace->Header.AceSize == 12 + 16 + 12 &&
+          ace->Flags == ACE_OBJECT_TYPE_PRESENT && !memcmp(&ace->ObjectType, &g, 16), "ObjectAce", why); FreeSid(world); }
+    /* NORMALIZACION · NFD separa la tilde, NFC la junta, NFKC deshace los anchos completos */
+    { WCHAR d[32], c[32], k[32]; int nd = NormalizeString(NormalizationD, L"Caf\u00e9", -1, d, 32);
+      int nc = NormalizeString(NormalizationC, d, -1, c, 32); int nk = NormalizeString(NormalizationKC, L"\uff46\uff55\uff4c\uff4c\ufb01", -1, k, 32);
+      BOOL isn = IsNormalizedString(NormalizationC, L"Cafe\u0301", 5);
+      snprintf(why, sizeof why, "nfd=%d %04x,%04x nfc=%d %04x nfkc=%d %ls esC=%d", nd, nd > 4 ? d[3] : 0, nd > 4 ? d[4] : 0, nc, nc > 3 ? c[3] : 0, nk, nk > 0 ? k : L"", isn);
+      res(nd == 6 && d[3] == 'e' && d[4] == 0x301 && nc == 5 && c[3] == 0xe9 && nk == 7 && !wcscmp(k, L"fullfi") && !isn, "NormalizeString", why); }
+    /* IDN · punycode de ida y vuelta (RFC 3492: bücher → bcher-kva) */
+    { WCHAR a[64], u[64]; int na = IdnToAscii(0, L"b\u00fccher.example", -1, a, 64), nu = na > 0 ? IdnToUnicode(0, a, -1, u, 64) : 0;
+      int nm = IdnToAscii(0, L"Ma\u00f1ana.com", -1, a + 32, 32);
+      snprintf(why, sizeof why, "ascii=%d %ls unicode=%d manana=%d %ls", na, na > 0 ? a : L"", nu, nm, nm > 0 ? a + 32 : L"");
+      res(na > 0 && !wcscmp(a, L"xn--bcher-kva.example") && nu > 0 && !wcscmp(u, L"b\u00fccher.example") && nm > 0 && !wcscmp(a + 32, L"xn--maana-pta.com"),
+          "Idn", why); }
+    /* LA CARGA DIFERIDA · un descriptor armado sobre la imagen propia: carga kernel32, resuelve GetTickCount y lo escribe en el IAT */
+    { HMODULE base = GetModuleHandleW(NULL); resolve_dl_fn rd = (resolve_dl_fn)kb("ResolveDelayLoadedAPI");
+      #define RVA(x) ((DWORD)((BYTE *)(x) - (BYTE *)base))
+      dl_desc.Attributes = 1; dl_desc.DllNameRVA = RVA(dl_name); dl_desc.ModuleHandleRVA = RVA(&dl_hmod);
+      dl_desc.ImportAddressTableRVA = RVA(dl_iat); dl_desc.ImportNameTableRVA = RVA(dl_int); dl_int[0] = RVA(&dl_ibn);
+      void *r = rd ? rd(base, &dl_desc, NULL, NULL, &dl_iat[0], 0) : NULL; FARPROC want = k32("GetTickCount");
+      snprintf(why, sizeof why, "fn=%p r=%p quiero=%p iat=%#llx hmod=%p", (void *)rd, r, (void *)want, dl_iat[0], (void *)dl_hmod);
+      res(rd && r == (void *)want && dl_iat[0] == (ULONGLONG)want && dl_hmod == GetModuleHandleW(L"kernel32.dll"), "DelayLoad", why); }
+    /* LOS CONJUNTOS DE API · un contrato core esta, uno inventado no */
+    { apiset_fn ai = (apiset_fn)kb("IsApiSetImplemented");
+      BOOL a = ai && ai("api-ms-win-core-file-l1-2-0"), b = ai && ai("api-ms-win-core-inventado"), c = ai && ai("cualquier-cosa");
+      snprintf(why, sizeof why, "fn=%p core=%d inventado=%d otro=%d", (void *)ai, a, b, c); res(ai && a && !b && !c, "IsApiSetImplemented", why); }
+    /* LA PILA · CaptureStackBackTrace devuelve la vuelta a main primero y sigue hacia el arranque del CRT */
+    { void *fr[16]; DWORD h = 0; USHORT n = CaptureStackBackTrace(0, 16, fr, &h);
+      BYTE *b = (BYTE *)GetModuleHandleW(NULL); IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+      int in = n > 0 && (BYTE *)fr[0] >= b && (BYTE *)fr[0] < b + nt->OptionalHeader.SizeOfImage;
+      DWORD sum = 0; for (USHORT i = 0; i < n; ++i) sum += (DWORD)(ULONG_PTR)fr[i];
+      snprintf(why, sizeof why, "n=%u [0]=%p en_exe=%d hash=%d", n, n ? fr[0] : NULL, in, h == sum);
+      res(n >= 2 && in && h == sum, "CaptureStackBackTrace", why); }
+    /* WOW64 en un proceso de 64 bits · no hay redireccion que apagar */
+    { PVOID old = NULL; BOOL a = Wow64DisableWow64FsRedirection(&old); DWORD e = GetLastError();
+      snprintf(why, sizeof why, "apagar=%d err=%lu", a, e); res(!a && e == ERROR_INVALID_FUNCTION, "Wow64FsRedirection", why); }
+    /* EL PROPIO EJECUTABLE · existe en la ruta que dice GetModuleFileName, se lee entero (MZ, y su tamaño es el de la imagen en disco: la
+     * cabecera dice donde termina la ultima seccion) y no se puede abrir para escribir porque esta mapeado */
+    { WCHAR me[MAX_PATH]; GetModuleFileNameW(NULL, me, MAX_PATH);
+      HANDLE f = CreateFileW(me, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL); DWORD eo = GetLastError();
+      BYTE hd[2] = { 0 }; DWORD got = 0, sz = 0; BOOL rd = FALSE;
+      if (f != INVALID_HANDLE_VALUE) { rd = ReadFile(f, hd, 2, &got, NULL); sz = GetFileSize(f, NULL); CloseHandle(f); }
+      BYTE *b = (BYTE *)GetModuleHandleW(NULL); IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+      IMAGE_SECTION_HEADER *sh = IMAGE_FIRST_SECTION(nt); DWORD end = 0;
+      for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i) if (sh[i].PointerToRawData + sh[i].SizeOfRawData > end) end = sh[i].PointerToRawData + sh[i].SizeOfRawData;
+      HANDLE w = CreateFileW(me, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL); DWORD ew = GetLastError();
+      if (w != INVALID_HANDLE_VALUE) CloseHandle(w);
+      snprintf(why, sizeof why, "abrir=%d/%lu leer=%d %c%c tam=%lu fin_secciones=%lu escribir=%d/%lu", f != INVALID_HANDLE_VALUE, eo, rd, hd[0], hd[1],
+               sz, end, w != INVALID_HANDLE_VALUE, ew);
+      res(f != INVALID_HANDLE_VALUE && rd && got == 2 && hd[0] == 'M' && hd[1] == 'Z' && sz >= end && w == INVALID_HANDLE_VALUE &&
+          ew == ERROR_SHARING_VIOLATION, "PropioExe", why); }
     printf("rtlprobe: FIN %d/%d\n", n_ok, n_tot);
     return n_ok == n_tot ? 0 : 1;
 }

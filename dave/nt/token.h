@@ -25,5 +25,8 @@ int dave_token_register(void);
 void dave_token_domain(uint32_t d[3]);
 /* El RID de la cuenta de la persona (el ultimo componente del SID del usuario). */
 uint32_t dave_token_rid(void);
+/* NtSetInformationThread(ThreadImpersonationToken) · asigna (o con token 0 quita) el token de impersonacion del hilo. */
+struct dave_io_ctx;
+uint32_t dave_token_set_thread(struct dave_io_ctx *c, uint64_t thread, uint64_t token);
 
 #endif

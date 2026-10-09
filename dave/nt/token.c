@@ -20,10 +20,54 @@
 #include "../nt_table.h"
 #include <persona/persona.h>
 #include "dave_persona.h"
+#include "object.h"
 #include <string.h>
 
 #define DAVE_STATUS_NOT_ALL_ASSIGNED 0x00000106u
 #define DAVE_TOKEN_OBJ_ID            1u
+#define DAVE_STATUS_NO_TOKEN         0xC000007Cu
+#define DAVE_STATUS_BAD_IMP_LEVEL    0xC00000A5u
+
+/* EL TIPO DEL TOKEN VIVE EN EL HANDLE · un solo objeto token por caja (ver arriba), pero un handle puede ser del token PRIMARIO o de
+ * una copia de IMPERSONACION (NtDuplicateToken con TokenImpersonation, la que RtlImpersonateSelf asigna al hilo).  Se guarda en
+ * `file_mode` del handle —un campo por handle que solo los archivos usan, y que NtDuplicateObject ya copia—: 0 = primario,
+ * DAVE_TOKEN_IMP | (nivel << 8) = impersonacion con ese SECURITY_IMPERSONATION_LEVEL. */
+#define DAVE_TOKEN_IMP               2u
+static int tok_is_imp(const dave_handle_entry_t *e) { return (e->file_mode & 0xFFu) == DAVE_TOKEN_IMP; }
+
+/* El tid de un handle de hilo · el pseudo-handle es el hilo que llama (c->tid lo fija el despachador en cada syscall); un handle
+ * real lleva el objeto hilo en `cap` (thread.c) o, el del hijo de NtCreateUserProcess, el tid en obj_id (proc.c). */
+static int thread_tid(dave_io_ctx_t *c, uint64_t h, uint32_t *tid)
+{
+    if (h == DAVE_CURRENT_THREAD) { *tid = c->tid; return 0; }
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)h);
+    if (!e || e->type != DAVE_OBJ_THREAD) return -1;
+    *tid = e->cap ? (uint32_t)((const dave_nt_obj_t *)(uintptr_t)e->cap)->thr_tid : (uint32_t)e->obj_id;
+    return 0;
+}
+
+static int imp_slot(dave_io_ctx_t *c, uint32_t tid)
+{
+    for (int i = 0; i < 16; ++i) if (c->imp[i].tid == tid) return i;
+    return -1;
+}
+
+/* NtSetInformationThread(ThreadImpersonationToken) · info.c lo delega aca.  Handle 0 = RevertToSelf; un token de impersonacion se
+ * asigna con su nivel; uno PRIMARIO no se puede asignar a un hilo (STATUS_BAD_TOKEN_TYPE, como NT). */
+uint32_t dave_token_set_thread(dave_io_ctx_t *c, uint64_t thread, uint64_t token)
+{
+    uint32_t tid;
+    if (thread_tid(c, thread, &tid) < 0) return DAVE_STATUS_INVALID_HANDLE;
+    int i = imp_slot(c, tid);
+    if (!token) { if (i >= 0) c->imp[i].tid = 0; return DAVE_STATUS_SUCCESS; }
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)token);
+    if (!e || e->type != DAVE_OBJ_TOKEN) return DAVE_STATUS_INVALID_HANDLE;
+    if (!tok_is_imp(e)) return 0xC00000A8u;                       /* STATUS_BAD_TOKEN_TYPE */
+    if (i < 0) i = imp_slot(c, 0);
+    if (i < 0) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+    c->imp[i].tid = tid; c->imp[i].level = e->file_mode >> 8;
+    return DAVE_STATUS_SUCCESS;
+}
 
 /* TOKEN_INFORMATION_CLASS · winnt.h:4192. Solo la que algo pide. */
 #define DAVE_TokenUser 1
@@ -31,7 +75,9 @@
 #define DAVE_TokenPrivileges 3
 #define DAVE_TokenOwner 4
 #define DAVE_TokenPrimaryGroup 5
+#define DAVE_TokenDefaultDacl 6
 #define DAVE_TokenType 8
+#define DAVE_TokenImpersonationLevel 9
 #define DAVE_TokenSessionId 12
 #define DAVE_TokenElevationType 18
 #define DAVE_TokenElevation 20
@@ -97,13 +143,6 @@ static uint32_t build_owner_sid(uint8_t *out, uint32_t cap)
  * dave_nt_process_self, repetido aca solo para el caso hilo -- no hay un
  * dave_nt_thread_self hoy y agregar uno para una sola llamada seria la
  * abstraccion que nadie mas usa. */
-static int thread_is_self(dave_io_ctx_t *c, uint64_t h)
-{
-    if (h == DAVE_CURRENT_THREAD) return 1;
-    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)h);
-    return (e && e->type == DAVE_OBJ_THREAD) ? 1 : -1;
-}
-
 /* NtOpenProcessToken(ProcessHandle, DesiredAccess, *TokenHandle) */
 static uint32_t nt_open_process_token(void *ctx, const uint64_t *args, uint64_t *out)
 {
@@ -133,12 +172,16 @@ static uint32_t nt_open_thread_token(void *ctx, const uint64_t *args, uint64_t *
     if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
     if (!args[3]) return DAVE_STATUS_ACCESS_VIOLATION;
 
-    if (thread_is_self(c, args[0]) < 0) return DAVE_STATUS_INVALID_HANDLE;
+    uint32_t tid;
+    if (thread_tid(c, args[0], &tid) < 0) return DAVE_STATUS_INVALID_HANDLE;
+    int i = imp_slot(c, tid);
+    if (i < 0) return DAVE_STATUS_NO_TOKEN;                       /* el hilo no impersona: no tiene token propio */
 
     dave_handle_t h = 0;
     uint32_t st = dave_ht_create(c->ht, DAVE_OBJ_TOKEN, 0, DAVE_TOKEN_OBJ_ID,
                                  (dave_access_t)args[1], 0, &h);
     if (st != DAVE_STATUS_SUCCESS) return st;
+    dave_ht_set_file_mode(c->ht, h, DAVE_TOKEN_IMP | (c->imp[i].level << 8));
     if (c->mem.write(c->mem.user, args[3], &h, sizeof(h)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     return DAVE_STATUS_SUCCESS;
@@ -160,10 +203,22 @@ static uint32_t nt_duplicate_token(void *ctx, const uint64_t *args, uint64_t *ou
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
     if (!e || e->type != DAVE_OBJ_TOKEN) return DAVE_STATUS_INVALID_HANDLE;
 
+    /* TokenType (args[4]) · 1 primario, 2 impersonacion; el nivel de la impersonacion viene en la SECURITY_QUALITY_OF_SERVICE de
+     * los ObjectAttributes (+40 · { Length; ImpersonationLevel }), y sin ella es SecurityAnonymous. */
+    uint32_t kind = 0;
+    if (DAVE_ARG_U32(args[4]) == 2) {
+        uint32_t level = 0; uint64_t sqos = 0;
+        if (args[2] && c->mem.read(c->mem.user, args[2] + 40, &sqos, 8) == 0 && sqos)
+            (void)c->mem.read(c->mem.user, sqos + 4, &level, 4);
+        if (level > 3) return DAVE_STATUS_BAD_IMP_LEVEL;
+        kind = DAVE_TOKEN_IMP | (level << 8);
+    } else if (DAVE_ARG_U32(args[4]) != 1) return DAVE_STATUS_INVALID_PARAMETER;
+
     dave_handle_t h = 0;
     uint32_t st = dave_ht_create(c->ht, DAVE_OBJ_TOKEN, 0, DAVE_TOKEN_OBJ_ID,
                                  (dave_access_t)args[1], 0, &h);
     if (st != DAVE_STATUS_SUCCESS) return st;
+    dave_ht_set_file_mode(c->ht, h, kind);
     if (c->mem.write(c->mem.user, args[5], &h, sizeof(h)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     return DAVE_STATUS_SUCCESS;
@@ -214,7 +269,7 @@ static uint32_t nt_query_information_token(void *ctx, const uint64_t *args, uint
                 return DAVE_STATUS_ACCESS_VIOLATION;
             return DAVE_STATUS_SUCCESS; }
         case DAVE_TokenType: case DAVE_TokenSessionId: case DAVE_TokenElevationType: case DAVE_TokenElevation: {
-            uint32_t v = (args[1] == DAVE_TokenType) ? 1u /*TokenPrimary*/ : (args[1] == DAVE_TokenSessionId) ? 1u
+            uint32_t v = (args[1] == DAVE_TokenType) ? (tok_is_imp(e) ? 2u : 1u) : (args[1] == DAVE_TokenSessionId) ? 1u
                        : (args[1] == DAVE_TokenElevationType) ? 1u /*TokenElevationTypeDefault*/ : 0u /*no elevado*/;
             need = 4;
             if (c->mem.write(c->mem.user, args[4], &need, 4) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
@@ -265,6 +320,33 @@ static uint32_t nt_query_information_token(void *ctx, const uint64_t *args, uint
             if (c->mem.write(c->mem.user, args[4], &need, 4) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
             if (args[3] < need) return DAVE_STATUS_BUFFER_TOO_SMALL;
             return c->mem.write(c->mem.user, args[2], b, sizeof(b)) == 0 ? DAVE_STATUS_SUCCESS : DAVE_STATUS_ACCESS_VIOLATION; }
+        case DAVE_TokenImpersonationLevel: {
+            /* Solo existe en un token de impersonacion; preguntarselo al primario es INVALID_INFO_CLASS (NT). */
+            if (!tok_is_imp(e)) return DAVE_STATUS_INVALID_INFO_CLASS;
+            uint32_t v = e->file_mode >> 8; need = 4;
+            if (c->mem.write(c->mem.user, args[4], &need, 4) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+            if (args[3] < 4) return DAVE_STATUS_BUFFER_TOO_SMALL;
+            return c->mem.write(c->mem.user, args[2], &v, 4) == 0 ? DAVE_STATUS_SUCCESS : DAVE_STATUS_ACCESS_VIOLATION; }
+        case DAVE_TokenDefaultDacl: {
+            /* TOKEN_DEFAULT_DACL { PACL } + la ACL: la de un inicio de sesion interactivo de Windows 11 —GENERIC_ALL al usuario y a
+             * SYSTEM, GENERIC_READ|GENERIC_EXECUTE a la sesion de inicio (el mismo S-1-5-5-0-x de TokenGroups)—.  Es la que
+             * CreatePrivateObjectSecurity y todo objeto creado sin descriptor heredan. */
+            uint8_t acl[8 + (8 + 28) + (8 + 12) + (8 + 16)]; uint32_t o = 8;
+            uint8_t sys[12] = { 1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0 };
+            uint8_t ses[16] = { 1, 3, 0, 0, 0, 0, 0, 5, 5, 0, 0, 0, 0, 0, 0, 0 };
+            uint32_t lid = 0x0001D3A7u; memcpy(ses + 12, &lid, 4);
+            #define ACE(m, p, l) do { uint32_t m_ = (m); acl[o] = 0; acl[o + 1] = 0; acl[o + 2] = (uint8_t)(8 + (l)); acl[o + 3] = 0; \
+                memcpy(acl + o + 4, &m_, 4); memcpy(acl + o + 8, (p), (l)); o += 8 + (l); } while (0)
+            ACE(0x10000000u, sid, sl); ACE(0x10000000u, sys, 12u); ACE(0xA0000000u, ses, 16u);
+            #undef ACE
+            acl[0] = 2; acl[1] = 0; acl[2] = (uint8_t)o; acl[3] = (uint8_t)(o >> 8); acl[4] = 3; acl[5] = 0; acl[6] = 0; acl[7] = 0;
+            need = 8 + o;
+            if (c->mem.write(c->mem.user, args[4], &need, 4) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+            if (args[3] < need) return DAVE_STATUS_BUFFER_TOO_SMALL;
+            uint64_t at = args[2] + 8;
+            if (c->mem.write(c->mem.user, args[2], &at, 8) != 0 || c->mem.write(c->mem.user, at, acl, o) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+            return DAVE_STATUS_SUCCESS; }
         case DAVE_TokenOwner: break;
         default: return DAVE_STATUS_NOT_IMPLEMENTED;
         }

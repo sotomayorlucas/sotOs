@@ -317,9 +317,10 @@ int main(void)
         /* RtlNtStatusToDosError ESTABA aqui y se GRADUO: ahora se compila.
            Que esta asercion se rompiera al graduarla es lo correcto — mide
            quien esta en la lista, no un nombre cualquiera. */
-        /* LdrProcessRelocationBlock tambien se graduo (rtl.c la mide): el ejemplo es otra de la lista. */
-        uint32_t a = getproc("DbgUiSetThreadDebugObject");
-        uint32_t bq = getproc("DbgUiGetThreadDebugObject");
+        /* LdrProcessRelocationBlock tambien se graduo (rtl.c la mide), y DbgUiGet/SetThreadDebugObject (lote 11): el ejemplo es
+           otra de la lista. */
+        uint32_t a = getproc("RtlInitializeResource");
+        uint32_t bq = getproc("RtlDeleteResource");
         chk(a != 0 && bq != 0, "las no-implementadas se exportan igual");
         chk(a == bq && a == dave_module_notimpl_rva(),
             "y todas apuntan al mismo stub · comparten respuesta");

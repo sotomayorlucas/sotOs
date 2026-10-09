@@ -179,7 +179,7 @@ typedef struct {
     uint32_t n_ioctls;
 } dave_console_t;
 
-typedef struct {
+typedef struct dave_io_ctx {
     dave_handle_table_t *ht;
     dave_console_t      *con;
     dave_prov_t         *prov;    /* puede ser NULL */
@@ -593,6 +593,11 @@ typedef struct {
     /* ThreadHideFromDebugger · pedirlo ES la señal, aunque no haya nada que
      * ocultar. */
     uint32_t n_hide_from_debugger;
+
+    /* LOS HILOS QUE IMPERSONAN · NtSetInformationThread(ThreadImpersonationToken) los anota y NtOpenThreadToken los consulta: un hilo
+     * que no impersona NO tiene token propio (STATUS_NO_TOKEN), que es lo primero que un programa prueba antes de caer al del proceso.
+     * Contestar siempre con un token era un delator.  `level` es el SECURITY_IMPERSONATION_LEVEL del token asignado. */
+    struct { uint32_t tid, level; } imp[16];
     /* NtSystemDebugControl · «¿hay un depurador de KERNEL en esta maquina?».
      * La respuesta de daVE es que no, y es la verdad; la PREGUNTA es lo que
      * se cuenta.  Un binario normal no la hace nunca. */

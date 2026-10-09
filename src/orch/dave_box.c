@@ -635,8 +635,14 @@ static uint64_t g_dave_cum_applied[DAVE_HOOK_MAX], g_dave_cum_mutated[DAVE_HOOK_
  * proceso que lo abria esperaba para siempre: los tests de Wine se quedaban 30 s en su «print lock» (winetest_print_mutex) y
  * seguian sin poder imprimir (medido en rtl.c).  Y los objetos se acumulaban caja tras caja. */
 extern int dave_atom_register(void);
+/* EL EJECUTABLE EN SU RUTA · ver dave_fs_put_image.  Uno por vez (una caja daVE por vez); se retira en el rundown, y por si una carga
+ * fallo a mitad de camino, tambien antes de publicar el siguiente: el puntero es a los bytes del PE, que viven lo que dura dave_run. */
+static dave_fs_file_t *g_img_file;
+static void box_image_unpublish(void) { if (g_img_file) { dave_fs_drop_image(&g_fs, g_img_file); g_img_file = 0; } }
+
 static void dave_box_rundown(dave_box_t *b)
 {
+    box_image_unpublish();
     if (!b || !b->ctx.objs) return;
     int closed = 0, abandoned = 0;
     for (int i = 0; i < DAVE_HANDLE_MAX; ++i) {
@@ -1787,6 +1793,17 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * "sotos.exe" mientras las Nt* decian el de verdad. */
         b->ctx.image_name = g_next_image;
         b->ctx.image_dir = g_next_image_dir; g_next_image_dir = 0;
+        {   /* GetModuleFileName dice C:\sotOs\<exe>: que ese archivo EXISTA y tenga los bytes que corren */
+            char w[260]; size_t k = 0;
+            const char *d = b->ctx.image_dir ? b->ctx.image_dir : DAVE_NT_WIN32_PREFIX, *nm = b->ctx.image_name ? b->ctx.image_name : "sotos.exe";
+            while (*d && k < sizeof(w) - 1) w[k++] = *d++;
+            if (k && w[k - 1] != '\\' && k < sizeof(w) - 1) w[k++] = '\\';
+            while (*nm && k < sizeof(w) - 1) w[k++] = *nm++;
+            w[k] = 0;
+            box_image_unpublish();
+            if (!g_fs_inited) { dave_fs_init(&g_fs); g_fs_inited = 1; fs_seed_system(); }
+            g_img_file = dave_fs_put_image(&g_fs, w, pe_bytes, (uint32_t)pe_size);
+        }
         b->ctx.pid = (uint32_t)st->synthetic_pid * DAVE_NT_ID_STRIDE;
         b->ctx.tid = DAVE_NT_TID_BASE + (uint32_t)st->synthetic_pid * DAVE_NT_TID_SPAN + DAVE_NT_ID_STRIDE;   /* nunca un pid (io.h) */
         /* Los default de la pila salen del OptionalHeader · es lo que el

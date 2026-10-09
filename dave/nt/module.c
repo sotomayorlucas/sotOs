@@ -283,8 +283,6 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
      * Cada nombre esta COMPROBADO contra la tabla de exportaciones del ntdll
      * real de este disco, no escrito de memoria. */
     static const char *const NOT_IMPL_EXPORTS[] = {
-        "DbgUiGetThreadDebugObject",
-        "DbgUiSetThreadDebugObject",
         /* ── LAS Rtl* QUE EL ORACULO RESUELVE POR NOMBRE ──────────────────
          *
          * Mismo caso que las Nt* de `nt_table.c`: las suites las resuelven
@@ -411,6 +409,16 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
             "NtWaitForSingleObject",     /* DN_IMP_Wait1 */
             "NtWaitForMultipleObjects",  /* DN_IMP_WaitN */
             "NtReleaseMutant",           /* DN_IMP_ReleaseMutant */
+            /* lote 11 · objetos de seguridad, RtlImpersonateSelf y la interfaz de depurador */
+            "NtOpenProcessToken",        /* DN_IMP_OpenProcTok */
+            "NtQueryInformationToken",   /* DN_IMP_QueryTok */
+            "NtDuplicateToken",          /* DN_IMP_DupTok */
+            "NtSetInformationThread",    /* DN_IMP_SetInfoThr */
+            "NtCreateDebugObject",       /* DN_IMP_MkDbg */
+            "NtDebugActiveProcess",      /* DN_IMP_DbgActive */
+            "NtWaitForDebugEvent",       /* DN_IMP_DbgWait */
+            "NtDebugContinue",           /* DN_IMP_DbgCont */
+            "NtRemoveProcessDebug",      /* DN_IMP_DbgRemove */
         };
         uint8_t *itbl = img + DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_IMP_OFF;
         for (uint32_t i = 0; i < sizeof(IMP) / sizeof(IMP[0]); ++i) {

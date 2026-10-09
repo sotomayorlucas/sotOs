@@ -173,6 +173,9 @@ typedef struct {
      * encuentra nada.  Las de una sombra salen del arbol; las de un archivo creado, del reloj de la caja.
      * `t_change` es el cambio de metadatos (atributos, renombrado), distinto de la ultima escritura. */
     uint64_t t_create, t_access, t_write, t_change;
+    /* LA IMAGEN QUE CORRE · bytes de fuera (el .exe que la caja cargo), de solo lectura y sin copiar: el almacen da 8 KiB por archivo
+     * y un ejecutable pesa cientos.  Escribirlo o borrarlo no se puede —en Windows la imagen esta mapeada—.  Ver dave_fs_put_image. */
+    const uint8_t *ext;
 } dave_fs_file_t;
 
 typedef struct dave_fs {
@@ -339,6 +342,12 @@ int dave_fs_link(dave_fs_t *s, dave_fs_file_t *f, const char *newname);
  * dice que no hay enlaces cuando puede haberlos. */
 uint32_t dave_fs_links(const dave_fs_t *s, const dave_fs_file_t *f);
 void dave_fs_delete(dave_fs_t *s, dave_fs_file_t *f);
+
+/* El ejecutable de la caja EN SU RUTA · un programa que se lee a si mismo (el dropper que saca su carga del overlay, la muestra que
+ * verifica su suma) abre GetModuleFileName y antes recibia «no existe» —un delator—.  `bytes` tienen que vivir hasta
+ * dave_fs_drop_image, que libera la ranura sin dejar lapida (la proxima caja puede ser otro binario con el mismo nombre). */
+dave_fs_file_t *dave_fs_put_image(dave_fs_t *s, const char *name, const void *bytes, uint32_t n);
+void dave_fs_drop_image(dave_fs_t *s, dave_fs_file_t *f);
 
 /* Enumeracion · devuelve el indice del siguiente archivo VIVO a partir de
  * `from`, o -1.  Los borrados no se enumeran (su lapida sigue para que
