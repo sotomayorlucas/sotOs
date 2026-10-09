@@ -70,6 +70,7 @@ static inline s64 sc6(s64 n, s64 a1, s64 a2, s64 a3, s64 a4, s64 a5, s64 a6)
 #define SYS_getpgid 121
 #define SYS_getsid 124
 #define SYS_wait4 61
+#define SYS_setpgid 109
 
 struct timespec64 { s64 sec, nsec; };
 
@@ -434,6 +435,61 @@ void tells_main(void)
         if (sc1(SYS_getsid, 0x7ffffff0) != -3 || sc1(SYS_getpgid, 0x7ffffff0) != -3)
             tell_("pid-inexistente", "getsid/getpgid de un pid que no existe no dan ESRCH");
         else pass_("pid-inexistente");
+    }
+
+    /* ── LOS GRUPOS DE PROCESOS · setpgid dice que no, y un grupo sobrevive a su lider ──
+     *
+     * Dos cosas que un Linux real hace siempre y que se median mal:
+     *   · `setpgid(0, N)` con N que no es ningun grupo de la sesion es EPERM.  Se contestaba 0 (exito): basta UNA llamada para notarlo.
+     *     Se prueba en un HIJO, que no es lider de sesion (a un lider le daria EPERM por otra razon y la prueba pasaria sola).
+     *   · el pgid de un grupo cuyo lider ya murio (y fue cosechado) sigue siendo el pid de ese lider.  Se contestaba un numero que el
+     *     lider nunca tuvo.  El nieto espera a que el padre COSECHE al lider antes de preguntar: un zombi todavia esta en la tabla.
+     * El nieto manda lo que midio por un pipe; el padre lo lee. */
+    {
+        int res[2], go[2];
+        if (sc1(SYS_pipe, (s64)res) == 0 && sc1(SYS_pipe, (s64)go) == 0) {
+            s64 c = sc1(SYS_fork, 0);
+            if (c == 0) {                                         /* el futuro lider */
+                s64 m[6];
+                m[0] = sc2(SYS_setpgid, 0, 0x7ffffff0);           /* grupo inexistente → -EPERM (-1) */
+                m[1] = sc2(SYS_setpgid, 0, 0);                    /* funda su grupo → 0 */
+                m[2] = sc0(SYS_getpid);                           /* su pid, ANTES del fork: el nieto lo hereda en memoria */
+                s64 g = sc1(SYS_fork, 0);
+                if (g == 0) {                                     /* el nieto, en el grupo del lider */
+                    char b1;
+                    (void)sc3(SYS_read, go[0], (s64)&b1, 1);      /* el padre ya lo cosecho */
+                    m[3] = sc0(SYS_getpgrp);
+                    m[4] = sc1(SYS_getpgid, 0);
+                    m[5] = 1;
+                    (void)sc3(SYS_write, res[1], (s64)m, sizeof m);
+                    sc1(SYS_exit_group, 0);
+                }
+                sc1(SYS_exit_group, 0);                           /* el lider muere enseguida */
+            }
+            s64 m[6] = { 0, 0, 0, 0, 0, 0 };
+            if (c > 0) {
+                int st = 0;
+                (void)sc4(SYS_wait4, c, (s64)&st, 0, 0);          /* cosechado: ya no esta ni como zombi */
+                (void)sc1(SYS_close, res[1]);
+                char one = 1;
+                (void)sc3(SYS_write, go[1], (s64)&one, 1);
+                s64 got = 0, n;
+                while (got < (s64)sizeof m && (n = sc3(SYS_read, res[0], (s64)m + got, sizeof m - got)) > 0) got += n;
+                if (got != (s64)sizeof m) m[5] = 0;
+            }
+            (void)sc1(SYS_close, res[0]); (void)sc1(SYS_close, go[0]); (void)sc1(SYS_close, go[1]);
+            if (!m[5])              tell_("setpgid-inexistente", "el nieto no informo (no corrio o murio)");
+            else if (m[0] != -1)    tell_("setpgid-inexistente", "setpgid(0, N) con N inexistente no dio EPERM");
+            else pass_("setpgid-inexistente");
+            if (!m[5])              tell_("pgid-lider-muerto", "el nieto no informo");
+            else if (m[1] != 0 || m[3] != m[2] || m[4] != m[2])
+                                    tell_("pgid-lider-muerto", "el pgid de un grupo con el lider cosechado no es el pid del lider");
+            else pass_("pgid-lider-muerto");
+            if (m[5] && (m[0] != -1 || m[1] != 0 || m[3] != m[2] || m[4] != m[2])) {
+                out("          setpgid(0,N)="); outs(m[0]); out(" setpgid(0,0)="); outs(m[1]); out(" lider="); outs(m[2]);
+                out(" getpgrp="); outs(m[3]); out(" getpgid(0)="); outs(m[4]); out("\n");
+            }
+        }
     }
 
     /* ── LA IDENTIDAD DEL NUCLEO · uname contra /proc ─────────────────────────

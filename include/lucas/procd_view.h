@@ -22,19 +22,10 @@ typedef struct {
     uint32_t  cow_session;   /* ABI v2 · owning SSH session id (0 = none) */
 } lucas_proc_view_t;
 
-/* Load a slot's snapshot via seqlock. Returns 0 on success (out->valid=1).
- * Returns -1 if slot==0 or g_procd_shm_base==NULL (out->valid=0). */
-int lucas_procd_view_load(uint32_t slot, lucas_proc_view_t *out);
-
-/* Linear-scan procd's table by synthetic_pid. Returns 0 if found (out->valid=1).
- * Returns -1 if not found. Cold path · ~256 iter worst case. */
-int lucas_procd_view_by_synthetic_pid(uint32_t synthetic_pid, lucas_proc_view_t *out);
-
-/* procd-readers · perf-safe accessor over orch's DEDICATED RO view
- * (g_procd_shm_ro · set at BOOTSTRAP).  Distinct from lucas_procd_view_*
- * above (which gate on g_procd_shm_base, kept 0 so getsid stays on the
- * randomized display_pid · anti-fingerprinting).  Bounded seqlock, no
- * unbounded spin; slot-direct (no 256-scan) for lucas_proct_load. */
+/* procd-readers · THE accessor over orch's DEDICATED RO view (g_procd_shm_ro · set at BOOTSTRAP).  The old readers over
+ * g_procd_shm_base (lucas_procd_view_load / _by_synthetic_pid) were removed: that pointer is 0 by design, so they always
+ * failed and every caller silently fell back.  Bounded seqlock, no unbounded spin; slot-direct (no 256-scan) for
+ * lucas_proct_load. */
 int lucas_proct_load(uint32_t slot, lucas_proc_view_t *out);
 int lucas_proct_find_synthetic_pid(uint32_t synthetic_pid, lucas_proc_view_t *out);
 

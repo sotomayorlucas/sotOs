@@ -230,7 +230,11 @@ int truth_pid_for_procd_pid(uint32_t procd_pid)
         if (pv.synthetic_pid != procd_pid) continue;
         return truth_pid_for_slot(s, procd_pid);
     }
-    return (int)sotos_pid_display(procd_pid);     /* not in the table · as before */
+    /* Not in the table: it died.  Its display pid is remembered (a process group outlives its leader, and its pgid is still
+     * the dead leader's pid); only a pid nobody ever showed falls back to the map. */
+    extern uint32_t sotbox_display_pid_for_dead_procd_pid(uint32_t procd_pid);
+    uint32_t d = sotbox_display_pid_for_dead_procd_pid(procd_pid);
+    return d ? (int)d : (int)sotos_pid_display(procd_pid);
 }
 
 int truth_list_processes(struct truth_proc_entry *out, int max)
