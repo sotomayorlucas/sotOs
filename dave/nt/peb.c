@@ -283,6 +283,10 @@ uint32_t dave_peb_write(dave_io_ctx_t *c, const dave_peb_t *p)
      * que busca su propia imagen lo lee, y se anota como NO VERIFICADO. */
     memcpy(peb + 0x10, &p->image_base, 8);
 
+    /* Las tablas NLS · ver peb.h.  0 deja el campo en NULL (lo que habia). */
+    memcpy(peb + 0xA0, &p->ansi_cp_data, 8);
+    memcpy(peb + 0xA8, &p->oem_cp_data, 8);
+    memcpy(peb + 0xB0, &p->case_table_data, 8);
     /* PEB.Ldr · sin el, GetModuleHandleA no tiene donde mirar. */
     memcpy(peb + DAVE_PEB_LDR_OFF, &p->ldr_base, 8);
 

@@ -4046,3 +4046,25 @@ Gate: 92 PASS. `directory.c` pasa de ejecutar 6.060 aserciones a **10.996** con 
 
 La instalación medida es **es-MX** (MUI completos de es-MX y es-ES, en-US parcial); la persona decía en-US. Decisión de
 Lucas: la persona pasa a es-MX (siguiente tanda).
+
+## Quincuagésima cuarta tanda · la persona en es-MX, y lo que el idioma destapó
+
+Decisión de Lucas: la persona pasa a **español de México**, la de la instalación medida. Los valores salen del registro real
+(`tools/dave-read-hive.py`, un lector de colmenas `regf` sin dependencias, sobre `Windows\System32\config\SYSTEM`):
+`Control\Nls\Language` InstallLanguage **080A**, Default 080a, fallback es-ES/en-US; `CodePage` ACP **1252**, OEMCP **850**,
+MACCP 10000; `Locale` 0000080a. daVE contesta eso en `NtQueryDefaultLocale`/`…UILanguage`/`…InstallUILanguage`, siembra esas
+claves, la consola dice 850 y se precarga `c_850.nls`. La zona horaria sigue en UTC (`kuser.c`), que no depende de la persona.
+
+**Lo que destapó la comprobación nueva** (`k1hello.exe` imprime `GetUserDefaultUILanguage`, `GetUserDefaultLCID`, `GetACP`,
+`GetOEMCP` y el gate exige 0x080a/0x080a/1252/850): `GetACP` y `GetOEMCP` daban **65001**. kernelbase toma las páginas de
+`PEB->AnsiCodePageData`/`OemCodePageData` (+0xA0/+0xA8, que en NT el núcleo apunta a las tablas al crear el proceso) y en
+NULL cae a UTF-8 — y después escribe `ACP=65001` en el registro. Pasaba desde K1, también con la persona en inglés. Ahora la
+caja los apunta a `c_1252.nls`, `c_850.nls` y `l_intl.nls` (`UnicodeCaseTableData`, +0xB0).
+
+**Recursos de versión, medidos**: `tools/dave-measure-msver.py` lee los de las 9 DLL de `System32` a `tools/data/msver.json`
+y `dave-dewine.py` escribe esos, campo por campo. Las descripciones de memoria eran correctas; **las versiones no**:
+`10.0.26100.9444` (kernel32, kernelbase, msvcrt 7.0…, ucrtbase, sechost), `.9278` (advapi32, sspicli), `.1150` (version),
+`.1882` (netutils), y los nombres `VERSION.DLL`/`NETUTILS.DLL`. Sin la medición, el recurso no se reescribe (y se dice).
+
+Gate: **93 PASS** (+1: persona es-MX). Límites: el blob convierte OEM con la tabla ANSI (1252 ≠ 850 por encima de 0x7F);
+kernelbase de Wine no trae recurso de versión (el real sí).

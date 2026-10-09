@@ -10,14 +10,16 @@
  * existe la seccion \NLS\NlsSection… correspondiente.
  *
  * NtQueryDefaultLocale / NtQueryDefaultUILanguage / NtQueryInstallUILanguage:
- * la persona es un Windows en ingles de Estados Unidos (0x0409), que es lo
- * que el resto de la identidad (DMI, zona horaria, nombres) ya dice. */
+ * la persona es un Windows en ESPAÑOL DE MEXICO (0x080A), MEDIDO en la instalacion de la que sale el arbol de archivos
+ * (Control\Nls\Language: InstallLanguage 080A, Default 080a; MUI completos de es-MX y es-ES; OEM 850).  Antes decia en-US
+ * (0x0409) y contradecia a los directorios de idioma del arbol: una muestra que los compare lo ve.  La zona horaria sigue en UTC
+ * (dave/nt/kuser.c), que no depende de la persona. */
 #include "io.h"
 #include "../nt_table.h"
 #include "nls.h"
 #include <string.h>
 
-#define NLS_LCID_EN_US 0x0409u
+#define NLS_LCID_PERSONA 0x080Au   /* es-MX */
 
 static uint16_t id_of(const char *name)
 {
@@ -33,7 +35,7 @@ static uint32_t nt_initialize_nls_files(void *ctx, const uint64_t *args, uint64_
     if (!c->locale_nls_base) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
     uint64_t addr = c->locale_nls_base;
     if (c->mem.write(c->mem.user, args[0], &addr, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
-    if (args[1]) { uint32_t lcid = NLS_LCID_EN_US;
+    if (args[1]) { uint32_t lcid = NLS_LCID_PERSONA;
                    if (c->mem.write(c->mem.user, args[1], &lcid, 4) != 0) return DAVE_STATUS_ACCESS_VIOLATION; }
     if (args[2]) { uint64_t sz = c->locale_nls_size;
                    if (c->mem.write(c->mem.user, args[2], &sz, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION; }
@@ -73,7 +75,7 @@ static uint32_t nt_query_default_locale(void *ctx, const uint64_t *args, uint64_
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !args || !args[1]) return DAVE_STATUS_INVALID_PARAMETER;
-    uint32_t lcid = NLS_LCID_EN_US;
+    uint32_t lcid = NLS_LCID_PERSONA;
     return c->mem.write(c->mem.user, args[1], &lcid, 4) == 0 ? DAVE_STATUS_SUCCESS
                                                                : DAVE_STATUS_ACCESS_VIOLATION;
 }
@@ -83,7 +85,7 @@ static uint32_t nt_query_ui_language(void *ctx, const uint64_t *args, uint64_t *
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !args || !args[0]) return DAVE_STATUS_INVALID_PARAMETER;
-    uint16_t lang = NLS_LCID_EN_US;
+    uint16_t lang = NLS_LCID_PERSONA;
     return c->mem.write(c->mem.user, args[0], &lang, 2) == 0 ? DAVE_STATUS_SUCCESS
                                                                : DAVE_STATUS_ACCESS_VIOLATION;
 }

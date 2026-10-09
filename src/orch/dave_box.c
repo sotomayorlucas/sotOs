@@ -244,6 +244,11 @@ static void dave_reg_seed(void)
         "\\registry\\machine\\system\\currentcontrolset\\control\\computername",
         "\\registry\\machine\\system\\currentcontrolset\\control\\computername\\activecomputername",
         "\\registry\\machine\\system\\currentcontrolset\\control\\computername\\computername",
+        /* El idioma de la persona (es-MX), con los valores MEDIDOS de la instalacion (tools/dave-read-hive.py sobre su SYSTEM). */
+        "\\registry\\machine\\system\\currentcontrolset\\control\\nls",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\language",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\codepage",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\locale",
         "\\registry\\user",
     };
     for (unsigned i = 0; i < sizeof(KEYS) / sizeof(KEYS[0]); ++i)
@@ -312,6 +317,22 @@ static void dave_reg_seed(void)
                        "ComputerName", up, 64);
         dave_seed_sz16(dave_reg_open(&g_reg, "\\registry\\machine\\system\\currentcontrolset\\control\\computername\\computername"),
                        "ComputerName", up, 64);
+    }
+
+    {   /* Control\Nls · MEDIDO: InstallLanguage 080A, Default 080a, fallback es-ES/en-US, ACP 1252, OEMCP 850, MACCP 10000,
+         * Locale (predeterminado) 0000080a */
+        const char *L = "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\language";
+        dave_seed_sz16(dave_reg_open(&g_reg, L), "InstallLanguage", "080A", 16);
+        dave_seed_sz16(dave_reg_open(&g_reg, L), "Default", "080a", 16);
+        static const uint8_t FB[] = { 'e',0,'s',0,'-',0,'E',0,'S',0,0,0, 'e',0,'n',0,'-',0,'U',0,'S',0,0,0, 0,0 };
+        dave_reg_key_t *lk = dave_reg_open(&g_reg, L);
+        if (lk) dave_reg_value_set(&g_reg, lk, "InstallLanguageFallback", DAVE_REG_MULTI_SZ, FB, sizeof(FB));
+        const char *C = "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\codepage";
+        dave_seed_sz16(dave_reg_open(&g_reg, C), "ACP", "1252", 16);
+        dave_seed_sz16(dave_reg_open(&g_reg, C), "OEMCP", "850", 16);
+        dave_seed_sz16(dave_reg_open(&g_reg, C), "MACCP", "10000", 16);
+        dave_seed_sz16(dave_reg_open(&g_reg, "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\locale"),
+                       "", "0000080a", 24);
     }
 
     dave_reg_key_t *lic = dave_reg_open(&g_reg,
@@ -863,7 +884,7 @@ static int dave_box_nls_load(void *user, uint32_t type, uint32_t id, uint64_t *b
 static void dave_box_map_nls(dave_box_t *b)
 {
     static const struct { uint32_t type, id; } T[] = {
-        { 0, 0 }, { 9, 0 }, { 10, 0 }, { 11, 1252 }, { 11, 437 }, { 12, 1 },
+        { 0, 0 }, { 9, 0 }, { 10, 0 }, { 11, 1252 }, { 11, 850 }, { 12, 1 },   /* ANSI 1252 y OEM 850: es-MX, medido */
     };
     for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); ++i) {
         uint64_t at = 0, sz = 0;
@@ -1673,6 +1694,12 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         P.params_base = DAVE_PARAMS_BASE;
         P.image_base = img.image_base;
         P.ntdll_base = DAVE_NTDLL_BASE;
+        P.ansi_cp_data = P.oem_cp_data = P.case_table_data = 0;
+        for (uint32_t i = 0; i < b->ctx.n_nls; ++i) {
+            if (b->ctx.nls[i].type == 11 && b->ctx.nls[i].id == 1252) P.ansi_cp_data = b->ctx.nls[i].base;
+            if (b->ctx.nls[i].type == 11 && b->ctx.nls[i].id == 850)  P.oem_cp_data  = b->ctx.nls[i].base;
+            if (b->ctx.nls[i].type == 10) P.case_table_data = b->ctx.nls[i].base;
+        }
         P.n_dll = 0;
         for (uint32_t i = 0; i < g_dll.n_mod && P.n_dll < DAVE_PEB_MAX_DLL; ++i) {
             P.dll[P.n_dll].base  = g_dll.mod[i].base;

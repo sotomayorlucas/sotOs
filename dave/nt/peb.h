@@ -253,6 +253,10 @@ typedef struct {
      * InInitializationOrder que LdrInitializeThunk llama a cada DllMain. */
     struct { uint64_t base, entry; uint32_t size; const char *name; } dll[DAVE_PEB_MAX_DLL];
     uint32_t n_dll;
+    /* Las tablas NLS que el nucleo de NT le pone al proceso: PEB->AnsiCodePageData (+0xA0), OemCodePageData (+0xA8) y
+     * UnicodeCaseTableData (+0xB0), apuntando a c_<ANSI>.nls, c_<OEM>.nls y l_intl.nls ya mapeados.  kernelbase saca de aca
+     * GetACP/GetOEMCP; en NULL cae a UTF-8 (65001), que es lo que contestaba daVE hasta que k1hello.exe lo midio. */
+    uint64_t ansi_cp_data, oem_cp_data, case_table_data;
     /* `SizeOfImage` de cada modulo · va en la entrada del LDR, y un cero ahi
      * hace que quien recorra la lista crea que el modulo mide nada.  Es el
      * campo que el largo del nombre estaba pisando cuando `FullDllName` se

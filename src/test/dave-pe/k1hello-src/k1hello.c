@@ -37,6 +37,10 @@ int main(int argc, char **argv)
     GetVersionExW(&v);
     printf("k1hello: version %lu.%lu.%lu\n", (unsigned long)v.dwMajorVersion, (unsigned long)v.dwMinorVersion, (unsigned long)v.dwBuildNumber);
 
+    /* La persona · idioma de UI y paginas de codigos (es-MX: 0x080A, ANSI 1252, OEM 850, medidos en la instalacion) */
+    printf("k1hello: idioma 0x%04x · locale 0x%04lx · ACP %u · OEM %u\n", (unsigned)GetUserDefaultUILanguage(),
+           (unsigned long)GetUserDefaultLCID(), GetACP(), GetOEMCP());
+
     printf("k1hello: FIN\n");
     return 0;
 }

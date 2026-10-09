@@ -2017,6 +2017,9 @@ else
   [ "$(g 'k1hello: GetConsoleMode=1')" -ge 1 ] && [ "$(g 'k1hello: WriteConsoleW=1')" -ge 1 ] \
     && echo "PASS · K3 · GetConsoleMode y WriteConsoleW funcionan · la consola es un dispositivo (IOCTL de ConDrv)" \
     || { echo "FAIL · K3 · la consola por IOCTL no anduvo · $(LC_ALL=C grep -a 'k1hello: \(GetConsoleMode\|WriteConsoleW\)' "$SLOG" | tr '\n' ' ')"; fail=1; }
+  [ "$(g 'k1hello: idioma 0x080a · locale 0x080a · ACP 1252 · OEM 850')" -ge 1 ] \
+    && echo "PASS · persona es-MX · idioma 0x080A, ACP 1252, OEM 850 (medidos en la instalacion del arbol)" \
+    || { echo "FAIL · persona · $(LC_ALL=C grep -a 'k1hello: idioma' "$SLOG" | head -1)"; fail=1; }
   [ "$(g 'k1hello: equipo=')" -ge 1 ] \
     && echo "PASS · K1 · GetComputerNameW contesta desde el registro · $(LC_ALL=C grep -a 'k1hello: equipo=' "$SLOG" | head -1)" \
     || { echo "FAIL · K1 · GetComputerNameW fallo · $(LC_ALL=C grep -a 'k1hello: GetComputerNameW' "$SLOG" | head -1)"; fail=1; }

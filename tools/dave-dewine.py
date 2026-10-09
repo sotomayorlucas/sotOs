@@ -49,19 +49,12 @@ CODE_PATCHES = [
      "GetCurrentHwProfileA: «Wine Profile» → «Profile 1»"),
 ]
 
-# 8 · lo que dice el recurso de version de cada DLL en Windows 11 (build 26100).  Valores de referencia NO medidos en este
-# disco: salen de la documentacion publica de esos archivos; se reemplazan por los medidos cuando se monte la particion.
-MS_VER = {
-    "kernelbase.dll": ("Windows NT BASE API Client DLL", "kernelbase", (10, 0, 26100, 1)),
-    "kernel32.dll":   ("Windows NT BASE API Client DLL", "kernel32", (10, 0, 26100, 1)),
-    "msvcrt.dll":     ("Windows NT CRT DLL", "msvcrt.dll", (7, 0, 26100, 1)),
-    "ucrtbase.dll":   ("Microsoft® C Runtime Library", "ucrtbase.dll", (10, 0, 26100, 1)),
-    "advapi32.dll":   ("Advanced Windows 32 Base API", "advapi32.dll", (10, 0, 26100, 1)),
-    "sechost.dll":    ("Host for SCM/SDDL/LSA Lookup APIs", "sechost.dll", (10, 0, 26100, 1)),
-    "version.dll":    ("Version Checking and File Installation Libraries", "version", (10, 0, 26100, 1)),
-    "sspicli.dll":    ("Security Support Provider Interface", "sspicli", (10, 0, 26100, 1)),
-    "netutils.dll":   ("Net Win32 API Helpers DLL", "netutils.dll", (10, 0, 26100, 1)),
-}
+# 8 · el recurso de version de cada DLL, MEDIDO en una instalacion de Windows 11 (tools/dave-measure-msver.py → tools/data/msver.json):
+# todos los campos tal cual, version incluida.  Sin la medicion no se reescribe el recurso (se dice): poner valores de memoria
+# fue lo que hubo hasta medir, y tenia mal la version de las nueve DLL.
+import json as _json, os as _os
+_MSVER_PATH = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "data", "msver.json")
+MS_VER = _json.load(open(_MSVER_PATH, encoding="utf-8"))["dll"] if _os.path.exists(_MSVER_PATH) else {}
 
 # 5 · reemplazos de importaciones (nombres REALES de ntdll).  get_channel_flags → EtwEventEnabled (devuelve FALSE: «nadie
 # escucha», lo que daria un canal apagado); el resto, syscalls que daVE no modela, en orden de preferencia.
@@ -256,16 +249,13 @@ def vs_node(key, value=b"", wtype=0, children=b"", value_len=None):
 
 
 def build_version(dllname):
-    desc, internal, (a, b, c, d) = MS_VER[dllname]
-    ver = f"{a}.{b}.{c}.{d} (WinBuild.160101.0800)"
-    pver = f"{a}.{b}.{c}.{d}"
+    m = MS_VER[dllname]
+    a, b, c, d = m["version"]
     ffi = struct.pack("<13I", 0xFEEF04BD, 0x00010000, (a << 16) | b, (c << 16) | d, (a << 16) | b, (c << 16) | d,
                       0x3F, 0, 0x00040004, 2, 0, 0, 0)
-    strs = [("CompanyName", "Microsoft Corporation"), ("FileDescription", desc), ("FileVersion", ver),
-            ("InternalName", internal), ("LegalCopyright", "© Microsoft Corporation. All rights reserved."),
-            ("OriginalFilename", internal if "." in internal else internal),
-            ("ProductName", "Microsoft® Windows® Operating System"), ("ProductVersion", pver)]
-    st = b"".join(pad4(vs_node(k, u16z(v), 1)) for k, v in strs)
+    keys = ["CompanyName", "FileDescription", "FileVersion", "InternalName", "LegalCopyright", "OriginalFilename",
+            "ProductName", "ProductVersion"]
+    st = b"".join(pad4(vs_node(k, u16z(m[k]), 1)) for k in keys if k in m)
     table = vs_node("040904B0", b"", 1, st)
     sfi = vs_node("StringFileInfo", b"", 1, pad4(table))
     var = vs_node("Translation", struct.pack("<HH", 0x0409, 0x04B0), 0)
@@ -278,8 +268,10 @@ def step_version(p, dllname, log):
     el hueco de una hoja de Wine (~870 B), asi que va en un tramo CONTIGUO de los datos viejos de version o, si no hay, en la
     holgura al final de .rsrc; lo viejo se pone a cero.  Que varios idiomas compartan los mismos datos es legal en el formato."""
     rva, sz = p.dd(2)
-    if not rva or dllname not in MS_VER:
+    if not rva:
         return
+    if dllname not in MS_VER:
+        log.append("recurso de version · SIN MEDICION (tools/data/msver.json) · queda el de origen limpiado"); return
     base = p.r2o(rva)
     blob = build_version(dllname)
     leaves = []                                            # (entrada de datos, rva, tamaño)

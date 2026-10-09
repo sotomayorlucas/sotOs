@@ -561,7 +561,7 @@ static uint32_t nt_device_io_control_file(void *ctx, const uint64_t *args, uint6
         if (c->mem.write(c->mem.user, outb, oi, n) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
         info = n; break; }
     case IOCTL_CONDRV_GET_INPUT_INFO: {
-        uint32_t ii[2] = { 437, 437 };    /* input_cp, output_cp · la OEM de en-US */
+        uint32_t ii[2] = { 850, 850 };    /* input_cp, output_cp · la OEM de es-MX (Control\\Nls\\CodePage OEMCP=850, medido) */
         if (!outb || outlen < 8) { st = DAVE_STATUS_INVALID_PARAMETER; break; }
         if (c->mem.write(c->mem.user, outb, ii, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
         info = 8; break; }

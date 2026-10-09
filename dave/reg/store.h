@@ -42,7 +42,9 @@
  * `dave_reg_seed` (dave/nt/reg.c cuenta la ultima: el adaptador de red) quedaban 7 libres, y el oraculo de Wine (reg.c) se queda
  * sin ranuras a mitad de corrida: 1015 aserciones ejecutadas de 1091 y 208 fallos en vez de 185 — un retroceso que NO es del
  * registro sino de su tamaño.  Es el mismo riesgo que ya avisa store.c:216.  64 devuelve 23 libres, mas de las 14 que habia. */
-#define DAVE_REG_MAX_KEYS    64
+/* 96 (eran 64) · la persona es-MX siembra Control\Nls\{Language,CodePage,Locale} y ComputerName: 48 sembradas, y reg.c del
+ * oraculo necesita ranuras libres para las que crea (ver arriba). */
+#define DAVE_REG_MAX_KEYS    96
 /* 64 valores por clave (eran 8) · kernelbase escribe la configuracion regional entera en HKCU\Control Panel\International al
  * arrancar (~40 valores: sLongDate, sDecimal, iCountry…) y desde el noveno cada NtSetValueKey devolvia INSUFFICIENT_RESOURCES
  * (medido en el eco de syscalls de whoami.exe).  Cuesta ~600 KiB en el orquestador. */
