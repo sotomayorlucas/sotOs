@@ -292,7 +292,15 @@ cmd_sotctl(sot_cap_t orch_ep, const char *sub)
 			const char *a = sub + 6;
 			while (*a == ' ')
 				++a;
-			if (strncmp(a, "dave", 4) == 0) {
+			if (strncmp(a, "ssh", 3) == 0) {
+				/* policy ssh <on|off|status> · el SSH del honeypot. */
+				op = SOTABI_OP_POLICY_SSH;
+				a += 3;
+				while (*a == ' ')
+					++a;
+				arg = strncmp(a, "off", 3) == 0 ? 0
+				    : strncmp(a, "on", 2) == 0  ? 1 : 2;
+			} else if (strncmp(a, "dave", 4) == 0) {
 				/* policy dave <mascara hex|query> · la politica de las
 				 * cajas Windows de la sesion (Hito 5). */
 				op = SOTABI_OP_POLICY_DAVE;

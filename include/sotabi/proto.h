@@ -68,6 +68,7 @@
 #define SOTABI_OP_SENTINEL    16      /* volcado del centinela · verdad · mostrado · observado */
 #define SOTABI_OP_POLICY_DAVE 17      /* la politica de deception de las cajas Windows de la sesion (arg = mascara de features) */
 #define SOTABI_POLICY_DAVE_QUERY 0xFFFFFFFFu   /* arg de consulta · ninguna mascara real llega a 32 bits */
+#define SOTABI_OP_POLICY_SSH  18      /* el SSH del honeypot (arg: 0=apagado, 1=prendido, 2=consulta) */
 
 /* `sentinel dump` (arg 0) vuelca · `sentinel reset` pone los contadores en
  * cero.  Hace falta para poder medir lo que dejo UNA corrida del probe y no la

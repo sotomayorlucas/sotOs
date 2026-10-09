@@ -145,10 +145,9 @@ static void deception_apply(const dsetup_t *c, sot_cap_t orch_ep)
         sotshell_system_sotctl(orch_ep, sub);
         printf("[deception] red del atacante: %s\n", nm);
     }
-    /* SSH del honeypot · no hay IPC de enable/disable todavia · pendiente. */
-    printf("[deception] SSH del honeypot: %s%s\n",
-           c->svc_ssh ? "activo" : "APAGADO",
-           c->svc_ssh ? "" : " · (toggle real: IPC pendiente)");
+    /* SSH del honeypot · se aplica (sotctl policy ssh): apagado, el :22 es un puerto cerrado. */
+    sotshell_system_sotctl(orch_ep, c->svc_ssh ? "policy ssh on" : "policy ssh off");
+    printf("[deception] SSH del honeypot: %s\n", c->svc_ssh ? "activo" : "APAGADO (el :22 contesta como puerto cerrado)");
 
     /* Persona · respeta el on/off de servicios. */
     if (!c->svc_persona) {

@@ -453,6 +453,11 @@ static void send_rst(const uint8_t *in_frame, size_t in_len)
 /* Dispatcher · called from sotnet_poll IPv4 branch.                  */
 /* ------------------------------------------------------------------ */
 
+/* El SSH del honeypot · prendido de arranque.  Lo apaga el operador (consola `deception` → sotctl policy ssh off). */
+static int g_sotnet_ssh_enabled = 1;
+int  sotnet_ssh_enabled(void) { return g_sotnet_ssh_enabled; }
+void sotnet_ssh_enable(int on) { g_sotnet_ssh_enabled = on ? 1 : 0; }
+
 void tcp_handle_packet(const uint8_t *frame, size_t len)
 {
     if (len < 14 + 20 + 20) return;
@@ -470,6 +475,9 @@ void tcp_handle_packet(const uint8_t *frame, size_t len)
 
     if (!conn) {
         int has_listener = (tcp_conn_find_listen(tcp->dst_port) != NULL);
+        /* EL SSH DEL HONEYPOT APAGADO (sotctl policy ssh off) · el :22 contesta como un puerto CERRADO, el mismo RST que cualquier
+         * puerto sin servicio: un host sin sshd, no un sshd que rechaza.  Las sesiones ya abiertas siguen (como al detener sshd). */
+        if (tcp->dst_port == __builtin_bswap16(22) && !sotnet_ssh_enabled()) has_listener = 0;
         switch (sotfp_unsolicited_action(flags, has_listener)) {
         case SOTFP_ACT_SYN_ACCEPT:
             tcp_server_on_syn(frame, len);

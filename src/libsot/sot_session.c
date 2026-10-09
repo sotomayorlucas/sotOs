@@ -642,6 +642,16 @@ void sot_policy_dave_print(uint32_t arg)
     printf("[sotctl]   (la toma toda caja Windows nueva sin politica explicita · las corridas del demo/gate fijan la suya)\n");
 }
 
+/* sotctl policy ssh on|off|status · CONTROL · el SSH del honeypot.  Apagado, el :22 contesta como puerto cerrado (src/sotnet/tcp.c). */
+void sot_policy_ssh_print(uint32_t arg)
+{
+    extern void sotnet_ssh_enable(int);
+    extern int  sotnet_ssh_enabled(void);
+    if (arg == 0 || arg == 1) sotnet_ssh_enable((int)arg);
+    printf("[sotctl] POLICY ssh = %s%s\n", sotnet_ssh_enabled() ? "ON (el :22 atiende al atacante)" : "OFF (el :22 es un puerto cerrado · RST)",
+           arg == 2 ? " (query)" : " (set by operator)");
+}
+
 /* sotctl promote/quarantine <pid> · CONTROL · escalate a LIVE sotbox's
  * containment tier by its display pid.  promote = +1 tier (capped 2); quarantine
  * = tier 2 (max canary containment).  never-downgrade (orch_tier_control). */
@@ -690,6 +700,7 @@ int sot_render(int op, uint32_t arg, char *buf, int cap)
     case SOTABI_OP_REAP:       sot_reap_print(arg);       break;
     case SOTABI_OP_POLICY_NET: sot_policy_net_print(arg); break;
     case SOTABI_OP_POLICY_DAVE: sot_policy_dave_print(arg); break;
+    case SOTABI_OP_POLICY_SSH:  sot_policy_ssh_print(arg);  break;
     case SOTABI_OP_PROMOTE:    sot_promote_print(arg);    break;
     case SOTABI_OP_QUARANTINE: sot_quarantine_print(arg); break;
     case SOTABI_OP_REPLAY:     sot_replay_print();        break;
