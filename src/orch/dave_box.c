@@ -104,6 +104,27 @@ static uint64_t dave_boot_filetime(void)
  * El almacen indexa por NOMBRE BASE —simplificacion ya anotada— asi que la
  * entrada se llama `system32`.  Es una divergencia y esta dicha: dos
  * directorios con ese nombre base en ramas distintas serian el mismo. */
+/* Los binarios de Windows escenificados LOCALMENTE (tools/dave-stage-winbins.sh, nunca en el repo) que existen en el arbol medido
+ * con este mismo tamaño: se sirven con sus bytes reales.  Sin el binstore no hay nada que registrar y el arbol sigue generado. */
+static const struct { const char *bin, *path; } WT_REAL[] = {
+    { "whoami.exe",     "C:\\Windows\\System32\\whoami.exe" },
+    { "whoami.exe.mui", "C:\\Windows\\System32\\es-ES\\whoami.exe.mui" },
+};
+static uint8_t g_wt_real_buf[256u * 1024u];
+static void fs_seed_real(void)
+{
+    uint32_t used = 0; int n = 0;
+    for (size_t k = 0; k < sizeof(WT_REAL) / sizeof(WT_REAL[0]); ++k) {
+        uint64_t off; long sz = binstore_lookup(WT_REAL[k].bin, &off);
+        if (sz <= 0 || used + (uint64_t)sz > sizeof(g_wt_real_buf)) continue;
+        if (binstore_read(WT_REAL[k].bin, g_wt_real_buf + used, (size_t)sz) != sz) continue;
+        int i = dave_wt_resolve(WT_REAL[k].path);
+        if (i >= 0 && dave_wt_set_real(i, g_wt_real_buf + used, (uint64_t)sz)) { used += ((uint32_t)sz + 15u) & ~15u; n++; }
+        else printf("[dave] arbol · %s no coincide con %s (otro tamaño o no esta) · queda el generado\n", WT_REAL[k].bin, WT_REAL[k].path);
+    }
+    if (n) printf("[dave] arbol · %d archivos con contenido REAL (escenificados localmente, no estan en el repo)\n", n);
+}
+
 static void fs_seed_system(void)
 {
     /* LOS DIRECTORIOS DE WINDOWS YA NO SE SIEMBRAN AQUI · `C:\Windows`, `C:\Windows\System32` y el resto vienen del ARBOL (fs/wintree.h),
@@ -112,6 +133,7 @@ static void fs_seed_system(void)
      * si fallo) y el temporal de la suite de Wine (`C:\temp`).  Una sola funcion, que llaman tambien las pruebas: sembrarlos en dos sitios ya
      * fallo una vez — el otro llegaba primero, marcaba `g_fs_inited` y el directorio no se sembraba nunca. */
     dave_fs_seed_harness(&g_fs);
+    fs_seed_real();
 }
 
 /* El registro tambien es de la MAQUINA · que una segunda caja vea la
@@ -311,12 +333,14 @@ static void dave_reg_seed(void)
         const Persona *pa = persona_active();
         char up[64]; unsigned k = 0;
         const char *h = (pa && pa->hostname[0]) ? pa->hostname : "DESKTOP";
-        for (; h[k] && k + 1 < sizeof(up); ++k) up[k] = (h[k] >= 'a' && h[k] <= 'z') ? (char)(h[k] - 32) : h[k];
+        /* El nombre NetBIOS tiene a lo sumo 15 caracteres (MAX_COMPUTERNAME_LENGTH), y el dato mide EXACTO (largo+1)*2: con relleno a 64
+         * bytes GetComputerNameW (que pide 16 WCHAR) recibia BUFFER_OVERFLOW y whoami.exe imprimia el usuario sin maquina (medido). */
+        for (; h[k] && k < 15; ++k) up[k] = (h[k] >= 'a' && h[k] <= 'z') ? (char)(h[k] - 32) : h[k];
         up[k] = 0;
         dave_seed_sz16(dave_reg_open(&g_reg, "\\registry\\machine\\system\\currentcontrolset\\control\\computername\\activecomputername"),
-                       "ComputerName", up, 64);
+                       "ComputerName", up, 2 * (k + 1));
         dave_seed_sz16(dave_reg_open(&g_reg, "\\registry\\machine\\system\\currentcontrolset\\control\\computername\\computername"),
-                       "ComputerName", up, 64);
+                       "ComputerName", up, 2 * (k + 1));
     }
 
     {   /* Control\Nls · MEDIDO: InstallLanguage 080A, Default 080a, fallback es-ES/en-US, ACP 1252, OEMCP 850, MACCP 10000,
@@ -416,6 +440,9 @@ void dave_box_set_policy_next(int which) { g_next_policy = which; }
  * si la llamada fallo. */
 static const char *g_next_image = "sotos.exe";
 void dave_box_set_image_next(const char *n) { g_next_image = (n && *n) ? n : "sotos.exe"; }
+/* El directorio Win32 de la imagen para la PROXIMA caja (con barra final) · NULL = C:\sotOs\.  Se consume en el spawn. */
+static const char *g_next_image_dir;
+void dave_box_set_image_dir_next(const char *d) { g_next_image_dir = d; }
 const char *dave_box_policy_name(int which)
 { return which == 1 ? "sandbox-limpio" : which == 2 ? "honey-environment" : "(sin politica · la verdad)"; }
 
@@ -1164,6 +1191,12 @@ static int dave_vm_commit(void *user, uint64_t base, uint64_t n_pages, int prot)
                    "presupuesto de %u (puestas: %llu)\n",
                    (unsigned long long)n_pages, DAVE_BOX_MAX_PAGES,
                    (unsigned long long)b->pages_committed);
+        /* Un pedido ABSURDO (mas de 256 MiB de una vez) casi siempre es un tamaño que salio de otro lado —un NTSTATUS tomado por
+         * largo, una variable sin iniciar— y lo que importa es QUIEN lo pidio: la pila nombrada, una vez. */
+        if (!b->n_over_budget && n_pages > 65536u && b->st) {
+            extern void dave_box_stack_dump_now(void *box, void *st);
+            dave_box_stack_dump_now(b, b->st);
+        }
         b->n_over_budget++;
         return -1;
     }
@@ -1678,6 +1711,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * lee de aqui, y ponerlo despues dejaba el `ImagePathName` diciendo
          * "sotos.exe" mientras las Nt* decian el de verdad. */
         b->ctx.image_name = g_next_image;
+        b->ctx.image_dir = g_next_image_dir; g_next_image_dir = 0;
         b->ctx.pid = (uint32_t)st->synthetic_pid * DAVE_NT_ID_STRIDE;
         b->ctx.tid = (uint32_t)st->synthetic_pid * DAVE_NT_ID_STRIDE;
         /* Los default de la pila salen del OptionalHeader · es lo que el
@@ -3069,6 +3103,8 @@ static int dave_box_grow_stack(dave_box_t *b, uint64_t addr)
  * KiB y lo interesante esta en los dos extremos.  Lo pidio el primer .exe real
  * que corrio con DLL: msvcrt se quedaba sin pila dentro de wine_dbg_log y sin
  * esto no habia forma de saber quien recursaba. */
+static void dave_box_stack_dump(dave_box_t *b, lucas_state_t *st);
+void dave_box_stack_dump_now(void *box, void *st) { dave_box_t *b = box; b->pila_dicha = 0; dave_box_stack_dump(b, (lucas_state_t *)st); }
 static void dave_box_stack_dump(dave_box_t *b, lucas_state_t *st)
 {
     if (b->pila_dicha) return;

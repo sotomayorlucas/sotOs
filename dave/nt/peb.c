@@ -182,13 +182,7 @@ uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p)
     }
 
     char img[256];
-    { const char *nm = c->image_name ? c->image_name : "sotos.exe";
-      size_t i = 0;
-      const char *pre = DAVE_NT_WIN32_PREFIX;
-      while (pre[i] && i < sizeof(img) - 1) { img[i] = pre[i]; ++i; }
-      size_t j = 0;
-      while (nm[j] && i < sizeof(img) - 1) img[i++] = nm[j++];
-      img[i] = 0; }
+    dave_nt_image_path(c, 0, img, sizeof(img));
 
     uint32_t n;
     n = put_ustr(c, at, "C:\\windows\\system32", rupp + DAVE_RUPP_DLLPATH_OFF);
@@ -370,8 +364,7 @@ uint32_t dave_peb_write_ldr(dave_io_ctx_t *c, const dave_peb_t *p)
         return DAVE_STATUS_ACCESS_VIOLATION;
 
     static char N0buf[160];
-    dave_nt_path_join(N0buf, sizeof(N0buf), DAVE_NT_WIN32_PREFIX,
-                      c->image_name ? c->image_name : "sotos.exe");
+    dave_nt_image_path(c, 0, N0buf, sizeof(N0buf));
 
     for (uint32_t i = 0; i < n; ++i) {
         uint64_t base, entry; uint32_t size; char name[64];

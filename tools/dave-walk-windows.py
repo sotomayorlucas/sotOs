@@ -17,7 +17,7 @@ LO QUE SE CAMINA Y LO QUE NO (y por que)
   · directorios inmensos que no cambian lo que se ve (`WinSxS`, `DriverStore`, `servicing`...) entran como directorio SIN hijos, con el tope de entradas dicho.
 
 USO
-    tools/dave-walk-windows.py /mnt/windows [--out tools/data/wintree.tsv] [--max-entries 16000] [--user user]
+    tools/dave-walk-windows.py /mnt/windows [--out tools/data/wintree.tsv] [--max-entries 30000] [--user user]
 """
 import argparse, hashlib, os, struct, sys, time
 
@@ -39,6 +39,12 @@ STUB_DIRS = {"winsxs", "driverstore", "servicing", "installer", "softwaredistrib
              "catroot2", "rescache", "diagerrors", "logs", "livekernelreports", "panther", "inbox", "systemapps", "winevt",
              "microsoft.net", "downloaded program files", "syswow64\\driverstore"}
 MAX_DEPTH = 3                              # profundidad bajo Windows para lo que no es prioritario
+# IDIOMAS · System32 y SysWOW64 tienen un directorio por idioma (≈70, ~850 archivos cada uno: mas que el tope entero del arbol).  Los
+# de la PERSONA entran completos (alli estan los .mui que sus programas cargan: es-ES\whoami.exe.mui); los demas, como directorio sin
+# hijos (stub, contado).  Medido: con el tope global, solo entraban 34 de los 196 subdirectorios de System32 y ningun idioma.
+PERSONA_LANGS = {"es-mx", "es-es", "en-us"}
+import re as _re
+LANG_DIR = _re.compile(r"^[a-z]{2,3}(-[a-z0-9]{2,4}){1,2}$", _re.I)
 BIG_DIRS = {"system32": 7000, "syswow64": 5000}   # topes de archivos directos
 DEFAULT_CAP = 1800
 SYSTEM_USERS = {"public", "default", "all users", "default user", "desktop.ini"}
@@ -118,18 +124,30 @@ INBOX_ALLOW = {".net data provider for oracle", ".net data provider for sqlserve
 MS_PUBLISHERS = ("8wekyb3d8bbwe", "cw5n1h2txyewy")
 
 
+# Archivos que instala el DRIVER del hardware medido (video, camara, telemetria del fabricante) y quedan sueltos en System32 con
+# nombres que no son de una palabra de fabricante sola.  Son la huella de ESA notebook, no de «un» Windows.  Los de serie con
+# palabras parecidas (mcupdate_GenuineIntel.dll, KBDINTEL.DLL, ThreatIntelligence.dll, intelpep.inf) NO estan aca.
+OEM_FILE_PREFIXES = ("ze_intel_", "intel_gfx_", "intelic", "inteldevicemft", "intelcontrollib", "tpg1_intel", "tpg2_intel",
+                     "nt service+inteltelemetry")
+
+
 def foreign(winpath, is_dir=True):
     """El motivo por el que esta ruta delata a la maquina medida, o None.  El fabricante se busca SOLO en directorios: hay
     archivos de serie con esos nombres en todo Windows (intelppm.sys, amdppm.sys, msi.dll, wsl.exe) y sacarlos seria otra marca."""
     low = winpath.lower()
     parts = low.split("\\")
+    if not is_dir and parts[-1].startswith(OEM_FILE_PREFIXES):
+        return "fabricante o software de la maquina medida|archivos del driver de la maquina"
     if "windowsapps" in parts:
         i = parts.index("windowsapps")
         if i + 1 < len(parts) and "__" in parts[i + 1]:
             if parts[i + 1].rsplit("__", 1)[-1] not in MS_PUBLISHERS:
                 return "WindowsApps: paquetes que no son de Microsoft"
     # Un acceso directo NOMBRA un producto instalado (Users\Public\Desktop\Proton VPN.lnk) · su nombre si se mira.
-    shortcut = (not is_dir) and (low.endswith(".lnk") or low.endswith(".url"))
+    # …y los nombres de archivo que NOMBRAN software instalado: las tareas programadas (System32\Tasks\Adobe Acrobat Update Task) y
+    # los drivers (drivers\SamsungEventController.sys).  Medido al completar el arbol: los tres aparecieron por ahi.
+    shortcut = (not is_dir) and (low.endswith(".lnk") or low.endswith(".url") or
+                                 (len(parts) > 1 and parts[-2] in ("tasks", "drivers")))
     for comp in (parts[1:] if (is_dir or shortcut) else parts[1:-1]):
         if comp in INBOX_ALLOW:
             continue
@@ -218,6 +236,10 @@ class Walker:
                 self.excl(why, 1 + len(self.listdir(ap)), wp); continue
             self.add(wp, ap, True)
             rel = wp[len("C:\\Windows\\"):].lower() if wp.lower().startswith("c:\\windows\\") else wp.lower()
+            if base in ("system32", "syswow64") and LANG_DIR.match(n) and n.lower() not in PERSONA_LANGS:
+                self.stub.append(wp)
+                self.excl("idiomas que no son los de la persona (stub)", len(self.listdir(ap)))
+                continue
             if n.lower() in STUB_DIRS or rel in STUB_DIRS:
                 self.stub.append(wp)
                 self.excl("contenido de directorios enormes (stub)", len(self.listdir(ap)))
@@ -280,7 +302,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("root")
     ap.add_argument("--out", default=os.path.join(HERE, "data", "wintree.tsv"))
-    ap.add_argument("--max-entries", type=int, default=16000)
+    ap.add_argument("--max-entries", type=int, default=30000)
     ap.add_argument("--user", default="user")
     a = ap.parse_args()
     root = a.root.rstrip("/")

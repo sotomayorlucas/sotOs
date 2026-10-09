@@ -53,6 +53,18 @@ echo "[dave-native] enlazando en $BASE (ntdll+$NAT_RVA)"
     -o "$D" "$S" 2>&1 | grep -v 'warning:' || true
 [ -f "$TMP/n.dll" ] || { echo "[dave-native] el enlace fallo"; exit 1; }
 
+# NINGUN PUNTERO ABSOLUTO EN DATOS.  El blob corre en otra base que la de enlace y SIN reubicar, asi que un dato con la direccion de
+# otro (`static const char *X[] = {"a"}`, un UNICODE_STRING static con su Buffer) apunta a basura en ejecucion.  Paso: las rutas
+# de los .mui salian «System32\<basura>\whoami.exe.mui».  Se enlaza otra vez CON .reloc solo para contar las DIR64: tiene que dar 0.
+if [ -n "$NATIVE" ]; then
+    "${CC[@]}" -O1 -nostdlib -nodefaultlibs -ffreestanding -fno-asynchronous-unwind-tables \
+        -fno-stack-protector -mno-red-zone -shared -Wl,--entry=0 -Wl,--image-base="$BASE" \
+        -Wl,--disable-auto-import -o "$TMP/r.dll" "$S" 2>/dev/null
+    nrel=$(x86_64-w64-mingw32-objdump -p "$TMP/r.dll" | grep -c DIR64)
+    [ "$nrel" -eq 0 ] || { echo "[dave-native] Error: $nrel punteros absolutos en datos (DIR64) · el blob no se reubica"; \
+        x86_64-w64-mingw32-objdump -p "$TMP/r.dll" | grep DIR64 | head; exit 1; }
+fi
+
 $OBJCOPY -O binary --only-section=.text --only-section=.rdata \
          --only-section=.data --only-section=.dndata \
          "$(readlink -f "$TMP/n.dll" | { [ -n "$NATIVE" ] && cat || tr '/' '\\' | sed 's|^|Z:|'; })" \

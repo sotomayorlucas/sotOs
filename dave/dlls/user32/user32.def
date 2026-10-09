@@ -1,0 +1,8 @@
+LIBRARY user32.dll
+EXPORTS
+    CharLowerBuffW
+    CharLowerW
+    CharUpperBuffW
+    CharUpperW
+    LoadStringA
+    LoadStringW

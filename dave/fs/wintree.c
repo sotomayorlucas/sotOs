@@ -307,8 +307,29 @@ static uint32_t text_read(int i, uint64_t off, uint8_t *dst, uint32_t n)
     return n;
 }
 
+static struct { int i; const uint8_t *data; uint64_t len; } dave_wt_real[16];
+static unsigned dave_wt_nreal;
+
+int dave_wt_set_real(int i, const uint8_t *data, uint64_t len)
+{
+    if (i < 0 || i >= (int)dave_wt_n || dave_wt_ent[i].is_dir || !data || len != dave_wt_size(i)) return 0;
+    for (unsigned k = 0; k < dave_wt_nreal; ++k)
+        if (dave_wt_real[k].i == i) { dave_wt_real[k].data = data; return 1; }
+    if (dave_wt_nreal >= 16) return 0;
+    dave_wt_real[dave_wt_nreal].i = i; dave_wt_real[dave_wt_nreal].data = data; dave_wt_real[dave_wt_nreal].len = len;
+    dave_wt_nreal++;
+    return 1;
+}
+
 uint32_t dave_wt_read(int i, uint64_t off, void *vdst, uint32_t n)
 {
+    for (unsigned k = 0; k < dave_wt_nreal; ++k)
+        if (dave_wt_real[k].i == i && vdst) {
+            if (off >= dave_wt_real[k].len) return 0;
+            if (n > dave_wt_real[k].len - off) n = (uint32_t)(dave_wt_real[k].len - off);
+            memcpy(vdst, dave_wt_real[k].data + off, n);
+            return n;
+        }
     if (i < 0 || i >= (int)dave_wt_n || !vdst || dave_wt_ent[i].is_dir) return 0;
     uint64_t size = dave_wt_size(i);
     if (off >= size) return 0;

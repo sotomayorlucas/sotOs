@@ -399,6 +399,9 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
             "NtTerminateProcess",        /* DN_IMP_TerminateProcess */
             "NtQueryPerformanceCounter", /* DN_IMP_QueryPerf */
             "NtInitializeNlsFiles",      /* DN_IMP_InitNls */
+            "NtOpenFile",                /* DN_IMP_OpenFile */
+            "NtReadFile",                /* DN_IMP_ReadFile */
+            "NtQueryInformationFile",    /* DN_IMP_QueryInfoFile */
         };
         uint8_t *itbl = img + DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_IMP_OFF;
         for (uint32_t i = 0; i < sizeof(IMP) / sizeof(IMP[0]); ++i) {

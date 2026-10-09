@@ -17,7 +17,11 @@
  */
 #ifndef DAVE_NT_TOKEN_H
 #define DAVE_NT_TOKEN_H
+#include <stdint.h>
 
 int dave_token_register(void);
+/* Las tres subautoridades del dominio de la maquina (S-1-5-21-d0-d1-d2) · las del SID del usuario en el token, derivadas del hostname
+ * de la persona.  Las usa tambien el cargador de DLL para que advapi32 reconozca su propio dominio (src/orch/dave_dll.c). */
+void dave_token_domain(uint32_t d[3]);
 
 #endif

@@ -338,7 +338,7 @@ static uint32_t query_mapped_filename(dave_io_ctx_t *c, const uint64_t *args)
     if (!name) return DAVE_STATUS_INVALID_ADDRESS;
 
     char path[160];
-    dave_nt_path_join(path, sizeof(path), "\\Device\\HarddiskVolume1\\sotOs\\", name);
+    dave_nt_module_path(c, name, 1, path, sizeof(path));   /* la imagen en su directorio; ntdll y las DLL en System32 */
 
     uint32_t st = dave_nt_put_unicode_string(c, args[3], args[4], args[5], path, 8);
     if (st == DAVE_STATUS_INFO_LENGTH_MISMATCH) return DAVE_STATUS_BUFFER_OVERFLOW;

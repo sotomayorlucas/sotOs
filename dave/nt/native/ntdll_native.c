@@ -122,6 +122,9 @@ enum {
     DN_IMP_TerminateProcess,/* NtTerminateProcess      */
     DN_IMP_QueryPerf,       /* NtQueryPerformanceCounter */
     DN_IMP_InitNls,         /* NtInitializeNlsFiles    */
+    DN_IMP_OpenFile,        /* NtOpenFile              */
+    DN_IMP_ReadFile,        /* NtReadFile              */
+    DN_IMP_QueryInfoFile,   /* NtQueryInformationFile  */
     DN_IMP_COUNT
 };
 
@@ -3586,7 +3589,8 @@ DN_EXPORT NTSTATUS RtlCreateProcessParameters(void **out,
     if (!out) return STATUS_INVALID_PARAMETER;
     *out = 0;
     static const u16 EMPTY_BUF[1] = { 0 };
-    static const UNICODE_STRING EMPTY = { 0, 2, (u16 *)EMPTY_BUF };
+    /* NO `static`: el Buffer seria una direccion ABSOLUTA de enlace, y el blob corre en otra base sin reubicar. */
+    UNICODE_STRING EMPTY = { 0, 2, (u16 *)EMPTY_BUF };
     static const UNICODE_STRING NUL_STR = { 0, 0, 0 };
 
     /* El directorio actual del proceso, si no viene uno. */
@@ -4865,16 +4869,206 @@ static NTSTATUS dn_find_resource(void *base, const LDR_RESOURCE_INFO *info, u32 
     if (level >= 3) { d = dn_res_find(root, d, (u64)info->Language, 1); if (!d) return STATUS_RESOURCE_LANG_NOT_FOUND; }
     *out = d; return STATUS_SUCCESS;
 }
+/* ── MUI · los recursos de un modulo que estan en su .mui ──────────────────────────────────────────────────────────────────────
+ * Un .exe/.dll de Windows moderno no trae sus textos: trae un recurso de tipo «MUI» y los textos van en <dir>\<idioma>\<nombre>.mui
+ * (whoami.exe: RT_STRING solo en es-ES\whoami.exe.mui).  En NT la redireccion la hace el cargador de recursos de ntdll; aqui igual:
+ * si el recurso no esta en el modulo y el modulo tiene recurso MUI, se carga el .mui del primer idioma que exista —el de la persona,
+ * es-MX, y despues el fallback MEDIDO en el registro de la instalacion: es-ES, en-US— se mapea por secciones y se busca ahi.  El
+ * .mui queda cacheado por modulo.  LdrAccessResource resuelve con la base de la imagen que CONTIENE la entrada (la del .mui). */
+static struct { void *mod; u8 *img; u32 size; u8 tried; } dn_mui[16];
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_openfile_fn)(void **, u32, void *, void *, u32, u32);
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_readfile_fn)(void *, void *, void *, void *, void *, void *, u32, s64 *, u32 *);
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_qifile_fn)(void *, void *, void *, u32, u32);
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_close_fn)(void *);
+static u8 *dn_read_whole(const u16 *ntpath, u32 *len_out)
+{
+    dn_openfile_fn op = (dn_openfile_fn)dave_native_imports[DN_IMP_OpenFile];
+    dn_readfile_fn rd = (dn_readfile_fn)dave_native_imports[DN_IMP_ReadFile];
+    dn_qifile_fn qi = (dn_qifile_fn)dave_native_imports[DN_IMP_QueryInfoFile];
+    dn_close_fn cl = (dn_close_fn)dave_native_imports[DN_IMP_Close];
+    if (!op || !rd || !qi || !cl) return 0;
+    UNICODE_STRING us; us.Buffer = (u16 *)ntpath; us.Length = (u16)(dn_wcslen(ntpath) * 2); us.MaximumLength = us.Length + 2;
+    struct { u32 len; u32 pad; void *root; UNICODE_STRING *name; u32 attr; u32 pad2; void *sd, *qos; } oa = { 48, 0, 0, &us, 0x40 /*OBJ_CASE_INSENSITIVE*/, 0, 0, 0 };
+    u64 iosb[2] = { 0, 0 }; void *h = 0;
+    if (op(&h, 0x80100080 /*GENERIC_READ|SYNCHRONIZE|FILE_READ_ATTRIBUTES*/, &oa, iosb, 1 /*SHARE_READ*/, 0x20 /*SYNCHRONOUS_IO_NONALERT*/) != STATUS_SUCCESS) return 0;
+    u64 std[3] = { 0, 0, 0 };                                         /* FILE_STANDARD_INFORMATION: Allocation, EndOfFile, … */
+    if (qi(h, iosb, std, sizeof(std), 5) != STATUS_SUCCESS || !std[1] || std[1] > (64u << 20)) { cl(h); return 0; }
+    u8 *buf = (u8 *)RtlAllocateHeap(0, 0, std[1]);
+    s64 off = 0;
+    if (!buf || rd(h, 0, 0, 0, iosb, buf, (u32)std[1], &off, 0) != STATUS_SUCCESS) { cl(h); if (buf) RtlFreeHeap(0, 0, buf); return 0; }
+    cl(h); *len_out = (u32)std[1];
+    return buf;
+}
+/* Un PE leido de disco → su imagen en memoria (cabeceras y secciones en su RVA).  Solo para LEER recursos: no se reubica ni se ejecuta. */
+static u8 *dn_map_datafile(const u8 *f, u32 n, u32 *size_out)
+{
+    if (n < 0x200 || f[0] != 'M' || f[1] != 'Z') return 0;
+    u32 pe = *(const u32 *)(f + 0x3C); if (pe + 0x108 > n || f[pe] != 'P' || f[pe + 1] != 'E') return 0;
+    u16 ns = *(const u16 *)(f + pe + 6), so = *(const u16 *)(f + pe + 20);
+    const u8 *opt = f + pe + 24; u16 magic = *(const u16 *)opt;
+    u32 soi = *(const u32 *)(opt + 56), hdrs = *(const u32 *)(opt + 60);
+    (void)magic;
+    if (!soi || soi > (64u << 20)) return 0;
+    u8 *img = (u8 *)RtlAllocateHeap(0, HEAP_ZERO_MEMORY, soi);
+    if (!img) return 0;
+    for (u32 k = 0; k < hdrs && k < n && k < soi; ++k) img[k] = f[k];
+    for (u16 i = 0; i < ns; ++i) {
+        const u8 *sh = opt + so + i * 40;
+        u32 vs = *(const u32 *)(sh + 8), va = *(const u32 *)(sh + 12), rs = *(const u32 *)(sh + 16), ro = *(const u32 *)(sh + 20);
+        u32 cnt = (vs && vs < rs) ? vs : rs;
+        for (u32 k = 0; k < cnt && ro + k < n && va + k < soi; ++k) img[va + k] = f[ro + k];
+    }
+    *size_out = soi;
+    return img;
+}
+static u8 *dn_mui_for(void *base)
+{
+    int slot = -1;
+    for (int i = 0; i < 16; ++i) if (dn_mui[i].tried && dn_mui[i].mod == base) return dn_mui[i].img;
+    for (int i = 0; i < 16; ++i) if (!dn_mui[i].tried) { slot = i; break; }
+    if (slot < 0) return 0;
+    dn_mui[slot].tried = 1; dn_mui[slot].mod = base; dn_mui[slot].img = 0;
+    /* ¿tiene recurso «MUI»? (un tipo con NOMBRE en la raiz) */
+    u32 sz = 0; u8 *root = dn_image_dir(base, 2, &sz);
+    if (!root) return 0;
+    static const u16 MUI[] = { 'M', 'U', 'I', 0 };
+    if (!dn_res_find(root, root, (u64)MUI, 0)) return 0;
+    u8 *e = dn_module_by_base(base); if (!e) return 0;
+    const u16 *full = *(const u16 **)(e + DN_LDRE_FULLNAME + 8); u32 fl = *(u16 *)(e + DN_LDRE_FULLNAME) / 2;
+    u32 cut = 0; for (u32 k = 0; k < fl; ++k) if (full[k] == '\\') cut = k + 1;
+    /* Arreglo 2D y NO de punteros: el blob corre en otra base que la de enlace y sin reubicar, y un `const char *[]` apuntaba a basura
+     * (medido: «System32\\�\\whoami.exe.mui»). */
+    static const char LANGS[3][6] = { "es-MX", "es-ES", "en-US" };
+    for (int L = 0; L < 3; ++L) {
+        u16 p[300]; u32 o = 0;
+        static const char PFX[] = "\\??\\";
+        for (u32 k = 0; PFX[k]; ++k) p[o++] = (u8)PFX[k];
+        for (u32 k = 0; k < cut && o < 250; ++k) p[o++] = full[k];
+        for (u32 k = 0; LANGS[L][k]; ++k) p[o++] = (u8)LANGS[L][k];
+        p[o++] = '\\';
+        for (u32 k = cut; k < fl && o < 290; ++k) p[o++] = full[k];
+        p[o++] = '.'; p[o++] = 'm'; p[o++] = 'u'; p[o++] = 'i'; p[o] = 0;
+        u32 n = 0; u8 *f = dn_read_whole(p, &n);
+        if (!f) continue;
+        u32 isz = 0; u8 *img = dn_map_datafile(f, n, &isz);
+        RtlFreeHeap(0, 0, f);
+        if (img) { dn_mui[slot].img = img; dn_mui[slot].size = isz; return img; }
+    }
+    return 0;
+}
 DN_EXPORT NTSTATUS LdrFindResource_U(void *base, const LDR_RESOURCE_INFO *info, u32 level, void **entry)
-{ if (!base || !info || !entry) return STATUS_INVALID_PARAMETER; return dn_find_resource(base, info, level, entry); }
+{
+    if (!base || !info || !entry) return STATUS_INVALID_PARAMETER;
+    NTSTATUS st = dn_find_resource(base, info, level, entry);
+    if (st == STATUS_SUCCESS || st == STATUS_INVALID_PARAMETER) return st;
+    u8 *mui = dn_mui_for(base);
+    if (mui && dn_find_resource(mui, info, level, entry) == STATUS_SUCCESS) return STATUS_SUCCESS;
+    return st;
+}
 DN_EXPORT NTSTATUS LdrFindResourceDirectory_U(void *base, const LDR_RESOURCE_INFO *info, u32 level, void **dir)
 { if (!base || !info || !dir) return STATUS_INVALID_PARAMETER; return dn_find_resource(base, info, level, dir); }
 DN_EXPORT NTSTATUS LdrAccessResource(void *base, const void *entry, void **ptr, u32 *size)
 {
     if (!base || !entry) return STATUS_INVALID_PARAMETER;
     u32 rva = *(const u32 *)entry, sz = *(const u32 *)((const u8 *)entry + 4);
+    for (int i = 0; i < 16; ++i)                                     /* la entrada es de un .mui: su base es la del .mui */
+        if (dn_mui[i].img && (const u8 *)entry >= dn_mui[i].img && (const u8 *)entry < dn_mui[i].img + dn_mui[i].size) { base = dn_mui[i].img; break; }
     if (ptr) *ptr = (u8 *)base + rva;
     if (size) *size = sz;
+    return STATUS_SUCCESS;
+}
+
+/* ── SID · { BYTE Revision; BYTE SubAuthorityCount; BYTE IdentifierAuthority[6]; DWORD SubAuthority[] } ─────────────────────────────
+ * GetLengthSid de kernelbase es RtlLengthSid.  Sin ella el stub devolvia 0xC0000002 y whoami.exe lo usaba como tamaño: HeapAlloc de ~3 GiB
+ * justo despues de GetTokenInformation(TokenUser) (medido en el serial, pila whoami.exe+0x4091).  Revision 1, hasta 15 subautoridades. */
+#define SID_MAX_SUB_AUTHORITIES 15
+#define STATUS_INVALID_SID ((NTSTATUS)0xC0000078u)
+typedef struct { u8 Revision, SubAuthorityCount, IdentifierAuthority[6]; u32 SubAuthority[1]; } DN_SID;
+DN_EXPORT u32 RtlLengthRequiredSid(u32 n) { return 8 + 4 * n; }
+DN_EXPORT u32 RtlLengthSid(const DN_SID *s) { return s ? 8 + 4u * s->SubAuthorityCount : 0; }
+DN_EXPORT u8 RtlValidSid(const DN_SID *s)
+{ return s && s->Revision == 1 && s->SubAuthorityCount <= SID_MAX_SUB_AUTHORITIES; }
+DN_EXPORT u8 RtlEqualSid(const DN_SID *a, const DN_SID *b)
+{
+    if (!RtlValidSid(a) || !RtlValidSid(b)) return 0;
+    u32 n = RtlLengthSid(a);
+    if (n != RtlLengthSid(b)) return 0;
+    const u8 *x = (const u8 *)a, *y = (const u8 *)b;
+    for (u32 i = 0; i < n; ++i) if (x[i] != y[i]) return 0;
+    return 1;
+}
+/* El prefijo es todo menos la ULTIMA subautoridad (misma cuenta, misma autoridad). */
+DN_EXPORT u8 RtlEqualPrefixSid(const DN_SID *a, const DN_SID *b)
+{
+    if (!RtlValidSid(a) || !RtlValidSid(b) || a->SubAuthorityCount != b->SubAuthorityCount) return 0;
+    u32 n = a->SubAuthorityCount ? RtlLengthSid(a) - 4 : 8;
+    const u8 *x = (const u8 *)a, *y = (const u8 *)b;
+    for (u32 i = 0; i < n; ++i) if (x[i] != y[i]) return 0;
+    return 1;
+}
+/* TRUE/FALSE y no NTSTATUS · el DDK la declara NTSTATUS, pero el CopySid de kernelbase (Wine) hace `movzbl %al` sobre el retorno: con
+ * STATUS_SUCCESS (0) whoami.exe leia FALSE y salia con «ERROR:» (medido).  Divergencia ANOTADA: 1 sigue siendo NT_SUCCESS para un
+ * llamador NT; solo el fallo (0) se lee distinto. */
+DN_EXPORT u8 RtlCopySid(u32 len, DN_SID *d, const DN_SID *s)
+{
+    if (!s || !RtlValidSid(s) || len < RtlLengthSid(s)) return 0;
+    u32 n = RtlLengthSid(s);
+    const u8 *x = (const u8 *)s; u8 *y = (u8 *)d;
+    for (u32 i = 0; i < n; ++i) y[i] = x[i];
+    return 1;
+}
+DN_EXPORT NTSTATUS RtlInitializeSid(DN_SID *s, const u8 *auth, u8 n)
+{
+    if (n > SID_MAX_SUB_AUTHORITIES) return STATUS_INVALID_PARAMETER;
+    s->Revision = 1; s->SubAuthorityCount = n;
+    for (int i = 0; i < 6; ++i) s->IdentifierAuthority[i] = auth ? auth[i] : 0;
+    return STATUS_SUCCESS;
+}
+DN_EXPORT u32 *RtlSubAuthoritySid(DN_SID *s, u32 i) { return &s->SubAuthority[i]; }
+DN_EXPORT u8 *RtlSubAuthorityCountSid(DN_SID *s) { return &s->SubAuthorityCount; }
+DN_EXPORT u8 *RtlIdentifierAuthoritySid(DN_SID *s) { return s->IdentifierAuthority; }
+DN_EXPORT NTSTATUS RtlAllocateAndInitializeSid(const u8 *auth, u8 n, u32 a0, u32 a1, u32 a2, u32 a3,
+                                               u32 a4, u32 a5, u32 a6, u32 a7, DN_SID **out)
+{
+    if (!auth || !out) return STATUS_INVALID_PARAMETER;
+    if (n > 8) return STATUS_INVALID_SID;
+    DN_SID *s = (DN_SID *)dn_alloc(RtlLengthRequiredSid(n));
+    if (!s) return STATUS_NO_MEMORY;
+    RtlInitializeSid(s, auth, n);
+    const u32 v[8] = { a0, a1, a2, a3, a4, a5, a6, a7 };
+    for (u32 i = 0; i < n; ++i) s->SubAuthority[i] = v[i];
+    *out = s;
+    return STATUS_SUCCESS;
+}
+DN_EXPORT void *RtlFreeSid(DN_SID *s) { if (s) dn_free(s); return 0; }
+
+/* «S-1-5-21-a-b-c-1001».  La autoridad va en decimal si cabe en 32 bits y si no como 0x%012X (asi la escribe NT). */
+static u32 dn_sid_put(char *o, u64 v, int hex)
+{
+    char t[24]; u32 n = 0, k = 0;
+    if (hex) { for (int i = 11; i >= 0; --i) t[n++] = "0123456789ABCDEF"[(v >> (i * 4)) & 15]; o[k++] = '0'; o[k++] = 'x'; }
+    else { do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v); for (u32 i = 0; i < n / 2; ++i) { char c = t[i]; t[i] = t[n - 1 - i]; t[n - 1 - i] = c; } }
+    for (u32 i = 0; i < n; ++i) o[k++] = t[i];
+    return k;
+}
+DN_EXPORT NTSTATUS RtlConvertSidToUnicodeString(UNICODE_STRING *us, const DN_SID *s, u8 alloc)
+{
+    if (!us || !RtlValidSid(s)) return STATUS_INVALID_SID;
+    char b[256]; u32 n = 0;
+    u64 auth = 0;
+    for (int i = 0; i < 6; ++i) auth = (auth << 8) | s->IdentifierAuthority[i];
+    b[n++] = 'S'; b[n++] = '-';
+    n += dn_sid_put(b + n, s->Revision, 0); b[n++] = '-';
+    n += dn_sid_put(b + n, auth, auth >> 32 != 0);
+    for (u32 i = 0; i < s->SubAuthorityCount; ++i) { b[n++] = '-'; n += dn_sid_put(b + n, s->SubAuthority[i], 0); }
+    if (alloc) {
+        us->Buffer = (u16 *)dn_alloc((n + 1) * 2);
+        if (!us->Buffer) return STATUS_NO_MEMORY;
+        us->MaximumLength = (u16)((n + 1) * 2);
+    } else if (us->MaximumLength < (n + 1) * 2) return STATUS_BUFFER_OVERFLOW;
+    for (u32 i = 0; i < n; ++i) us->Buffer[i] = (u16)(u8)b[i];
+    us->Buffer[n] = 0;
+    us->Length = (u16)(n * 2);
     return STATUS_SUCCESS;
 }
 
@@ -6033,3 +6227,38 @@ DN_EXPORT u32 __C_specific_handler(DN_EXC_REC *rec, u64 frame, u8 *ctx, DN_DISP_
 }
 
 static int dn_dispatch_frames_fwd(void *rec, void *ctx) { return dn_dispatch_frames((DN_EXC_REC *)rec, (u8 *)ctx); }
+
+/* ── LOS IDIOMAS PREFERIDOS DE LA INTERFAZ · los de la persona (es-MX) y el fallback MEDIDO en el registro (es-ES, en-US) ─────────
+ * kernelbase arma con esta lista las rutas de los .mui (<dir>\<idioma>\<nombre>.mui); sin estas funciones la lista salia vacia y
+ * la ruta era «System32\;\whoami.exe.mui» (medido en el eco de syscalls).  Multi-cadena por NOMBRE (MUI_LANGUAGE_NAME 0x8) o por
+ * ID en hexadecimal (MUI_LANGUAGE_ID 0x4); el largo va en WCHAR con el cero final. */
+#define STATUS_BUFFER_TOO_SMALL_ 0xC0000023
+static NTSTATUS dn_ui_langs(u32 flags, int base_list, u32 *count, u16 *buf, u32 *size)
+{
+    /* Arreglos 2D: un `const char *[]` guarda direcciones ABSOLUTAS de enlace y el blob corre en otra base sin reubicar. */
+    static const char NAMES[3][6] = { "es-MX", "es-ES", "en-US" };
+    static const char IDS[3][6] = { "080A", "0C0A", "0409" };
+    if (!count || !size) return STATUS_INVALID_PARAMETER;
+    u32 n = base_list ? 1 : 0;
+    if (flags & 0x30) n = 3;                                   /* MUI_MERGE_SYSTEM_FALLBACK | MUI_MERGE_USER_FALLBACK */
+    const char (*L)[6] = (flags & 0x4) ? IDS : NAMES;
+    u32 need = 0;
+    for (u32 i = 0; i < n; ++i) need += (u32)dn_strlen(L[i]) + 1;
+    need += 1;
+    if (buf && *size < need) { *size = need; return STATUS_BUFFER_TOO_SMALL_; }
+    if (buf) {
+        u32 o = 0;
+        for (u32 i = 0; i < n; ++i) { for (const char *p = L[i]; *p; ++p) buf[o++] = (u8)*p; buf[o++] = 0; }
+        buf[o] = 0;
+    }
+    *size = need; *count = n;
+    return STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS RtlGetUserPreferredUILanguages(u32 flags, u32 unk, u32 *count, u16 *buf, u32 *size) { (void)unk; return dn_ui_langs(flags, 1, count, buf, size); }
+DN_EXPORT NTSTATUS RtlGetSystemPreferredUILanguages(u32 flags, u32 unk, u32 *count, u16 *buf, u32 *size) { (void)unk; return dn_ui_langs(flags, 1, count, buf, size); }
+/* Hilo y proceso: sin MUI_THREAD_LANGUAGES (0x40) Windows devuelve la cadena ENTERA (hilo → proceso → usuario → sistema), que aca es la
+ * del usuario porque ni el hilo ni el proceso fijaron idiomas propios; con 0x40, solo los del hilo/proceso: ninguno. */
+DN_EXPORT NTSTATUS RtlGetThreadPreferredUILanguages(u32 flags, u32 *count, u16 *buf, u32 *size) { return dn_ui_langs(flags, !(flags & 0x40), count, buf, size); }
+DN_EXPORT NTSTATUS RtlGetProcessPreferredUILanguages(u32 flags, u32 *count, u16 *buf, u32 *size) { return dn_ui_langs(flags, !(flags & 0x40), count, buf, size); }
+DN_EXPORT NTSTATUS RtlSetThreadPreferredUILanguages(u32 flags, const u16 *buf, u32 *count) { (void)flags; (void)buf; if (count) *count = 0; return STATUS_SUCCESS; }
+DN_EXPORT NTSTATUS RtlSetProcessPreferredUILanguages(u32 flags, const u16 *buf, u32 *count) { (void)flags; (void)buf; if (count) *count = 0; return STATUS_SUCCESS; }

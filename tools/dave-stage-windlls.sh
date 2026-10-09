@@ -60,4 +60,11 @@ for f in $NLS; do
   cmp -s "$src" "$OUT/$f" || cp "$src" "$OUT/$f"
   n=$((n+1))
 done
+# user32.dll MINIMO · codigo propio (dave/dlls/user32/), no de Wine: la de Wine arrastra gdi32 y win32u.  Ver su cabecera.
+if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+  if x86_64-w64-mingw32-gcc -O1 -Wall -D_USER32_ -shared -nostartfiles -Wl,--entry=DllMain -Wl,--dynamicbase -Wl,--enable-reloc-section -fno-ident \
+       -o "$OUT/user32.dll" dave/dlls/user32/user32.c dave/dlls/user32/user32.def -lkernel32 \
+     && x86_64-w64-mingw32-strip "$OUT/user32.dll"; then n=$((n+1))
+  else echo "[dave-windlls] user32.dll (propio) no compilo" >&2; rm -f "$OUT/user32.dll"; fi
+fi
 echo "[dave-windlls] $n archivos en $OUT (DLL sin marca de Wine: tools/dave-dewine.py) ($(du -sh "$OUT" | cut -f1)) · $(ls "$WINE_DLLS/../.." 2>/dev/null | head -0)wine $(wine --version 2>/dev/null || echo '?')"

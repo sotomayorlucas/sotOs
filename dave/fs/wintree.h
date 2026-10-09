@@ -114,6 +114,12 @@ size_t dave_wt_path(int i, char *out, size_t cap);
  * (entrada, desplazamiento): el mismo byte sale siempre igual, lea quien lea y como lo trocee. */
 uint32_t dave_wt_read(int i, uint64_t off, void *dst, uint32_t n);
 
+/* CONTENIDO REAL para una entrada del arbol · en vez del generado, los bytes de verdad del archivo (whoami.exe, su .mui), que se
+ * usan para PROBAR y no se exponen: los escenifica tools/dave-stage-winbins.sh fuera del repo y la caja los registra al arrancar.
+ * El tamaño tiene que ser el MEDIDO (el del arbol): si no coincide, es otro archivo y se rechaza (0).  `data` es del llamador y
+ * tiene que vivir mientras dure el arbol.  Hasta 16. */
+int dave_wt_set_real(int i, const uint8_t *data, uint64_t len);
+
 /* ── comparacion de nombres ─────────────────────────────────────────────── */
 
 /* Mayuscula de UN caracter de los que el almacen sabe guardar: ASCII y Latin-1 (`é` → `É`).  Los nombres se guardan un byte por caracter UTF-16 (cualquier

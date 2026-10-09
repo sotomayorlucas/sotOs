@@ -1668,6 +1668,8 @@ static void orch_handle_dave_real(void)
     }
     printf("[dave] === UN .exe REAL DE WINDOWS · whoami.exe · %lu bytes via %s ===\n",
            sz, src);
+    /* Corre desde SU sitio, System32: ahi busca su propio archivo (version.dll) y su .mui (es-ES\whoami.exe.mui). */
+    { extern void dave_box_set_image_dir_next(const char *); dave_box_set_image_dir_next("C:\\Windows\\System32\\"); }
     dave_run("whoami.exe", pe, sz, 0,
              "UN .exe CONOCIDO · whoami.exe de Windows 11, sin tocar");
 

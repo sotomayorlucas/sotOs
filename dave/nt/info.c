@@ -167,13 +167,8 @@ static uint32_t put_ptr(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
  * arbol lleva pagando; aqui se corta antes de que aparezca. */
 static void image_path(dave_io_ctx_t *c, int nt_space, char *out, size_t cap)
 {
-    const char *nm = c->image_name ? c->image_name : "sotos.exe";
-    /* El prefijo del volumen sale de `io.h` · el mismo que usa
-     * `NtQueryObject` para nombrar un archivo.  Escrito aqui otra vez, el dia
-     * que cambie uno la maquina tendria dos volumenes. */
-    dave_nt_path_join(out, cap,
-                      nt_space ? DAVE_NT_DEVICE_PREFIX "sotOs\\"
-                               : DAVE_NT_WIN32_PREFIX, nm);
+    /* Una sola funcion arma la ruta (io.c) · con el directorio de la corrida, que ya no es siempre C:\sotOs. */
+    dave_nt_image_path(c, nt_space, out, cap);
 }
 
 /* NtQueryInformationProcess(ProcessHandle, Class, Buffer, Length, *ReturnLength)

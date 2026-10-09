@@ -9,6 +9,7 @@
 #include "../pe/pe.h"    /* DAVE_PROT_* · la traduccion que espera el respaldo */
 #include "except.h"   /* dave_apc_queue · la APC de una E/S terminada */
 #include <string.h>
+#include <stdio.h>
 
 #define CHUNK 256
 
@@ -280,6 +281,14 @@ static uint32_t nt_write_file(void *ctx, const uint64_t *args, uint64_t *out)
         if (c->mem.read(c->mem.user, buf + off, tmp, n) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;   /* no puede pasar · ver arriba */
         if (c->con->out) c->con->out(c->con->user, tmp, n);
+        /* Con el eco encendido, los primeros bytes en hexadecimal: la consola los muestra ya interpretados, y un byte de una pagina de
+         * codigos mal puesta se ve como un espacio (whoami.exe escribia «   » y no se sabia que habia ahi). */
+        { extern int dave_prov_echo_on(void);
+          if (!off && dave_prov_echo_on()) {
+              printf("[dave] nt ·   escribe %u B ·", length);
+              for (uint32_t i = 0; i < n && i < 32; ++i) printf(" %02x", tmp[i]);
+              printf("\n");
+          } }
     }
 
     c->con->bytes_written += length;
@@ -788,6 +797,27 @@ void dave_nt_path_join(char *out, size_t cap, const char *pfx, const char *name)
     for (; pfx[i] && i + 1 < cap; ++i) out[i] = pfx[i];
     for (size_t j = 0; name[j] && i + 1 < cap; ++j, ++i) out[i] = name[j];
     out[i] = 0;
+}
+
+/* Win32 «C:\dir\x» → NT «\Device\HarddiskVolume1\dir\x» (la unidad C: es el volumen 1). */
+static void win32_to_nt(const char *w, int nt_space, char *out, size_t cap)
+{
+    if (nt_space && w[0] && w[1] == ':' && w[2] == '\\') dave_nt_path_join(out, cap, DAVE_NT_DEVICE_PREFIX, w + 3);
+    else dave_nt_path_join(out, cap, "", w);
+}
+void dave_nt_image_path(const dave_io_ctx_t *c, int nt_space, char *out, size_t cap)
+{
+    char w[260];
+    dave_nt_path_join(w, sizeof(w), (c && c->image_dir) ? c->image_dir : DAVE_NT_WIN32_PREFIX,
+                      (c && c->image_name) ? c->image_name : "sotos.exe");
+    win32_to_nt(w, nt_space, out, cap);
+}
+void dave_nt_module_path(const dave_io_ctx_t *c, const char *name, int nt_space, char *out, size_t cap)
+{
+    if (c && c->image_name && name && name == c->image_name) { dave_nt_image_path(c, nt_space, out, cap); return; }
+    char w[260];
+    dave_nt_path_join(w, sizeof(w), "C:\\Windows\\System32\\", name ? name : "?");
+    win32_to_nt(w, nt_space, out, cap);
 }
 
 void dave_nt_unmodeled(dave_io_ctx_t *c, const char *who, uint32_t cls)

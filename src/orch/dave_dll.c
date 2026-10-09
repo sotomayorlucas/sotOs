@@ -1,6 +1,7 @@
 /* daVE · K1 · el cargador de DLL · ver dave_dll.h. */
 #include "dave_dll.h"
 #include "../../dave/vm/map_plan.h"
+#include "../../dave/nt/token.h"
 #include <sotfs/binstore.h>
 #include <string.h>
 #include <stdio.h>
@@ -230,6 +231,18 @@ static int load_one(dave_dll_loader_t *L, const char *canon)
     if (rc != DAVE_PE_OK) {
         printf("[dave] dll · %s · materializar fallo · %s\n", canon, dave_pe_strerror(rc));
         L->n_mod--; L->depth--; return -1; }
+    /* EL DOMINIO DE LA MAQUINA EN advapi32 · LookupAccountSidW de Wine solo nombra las cuentas del dominio local, y lo tiene FIJO en
+     * S-1-5-21-0-0-0 (un SID estatico en sus datos).  El token de daVE trae el dominio de la persona (dave/nt/token.c), asi que el
+     * usuario quedaba sin nombre y whoami.exe imprimia «   » (medido).  Se reescriben las tres subautoridades con las del token: un
+     * solo hecho, y sin el 0-0-0, que no existe en ninguna instalacion real. */
+    if (!strcmp(canon, "advapi32.dll")) {
+        static const uint8_t WINE_DOM[24] = { 1, 4, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0 };
+        uint32_t d[3]; dave_token_domain(d);
+        int n = 0;
+        for (uint32_t o = 0; o + 24 <= img.size_of_image; o += 4)
+            if (!memcmp(image + o, WINE_DOM, 24)) { memcpy(image + o + 12, d, 12); n++; }
+        printf("[dave] dll · advapi32 · dominio de la maquina = el del token (%d)\n", n);
+    }
     /* el directorio de exportaciones, al arena: es lo unico que queda en el host */
     if (img.export_size) {
         size_t eo = dave_pe_rva_to_off(&img, img.export_rva, img.export_size);

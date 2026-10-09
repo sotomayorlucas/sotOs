@@ -221,6 +221,9 @@ typedef struct {
      * caja (esta en el binstore), y copiarlo seria una segunda copia que
      * puede quedarse vieja. */
     const char *image_name;
+    /* El DIRECTORIO de la imagen, en Win32 y con barra final («C:\\Windows\\System32\\»).  NULL = DAVE_NT_WIN32_PREFIX (C:\\sotOs\\).
+     * Un .exe de Windows que se corre desde su sitio (whoami.exe en System32) busca ahi su .mui y su propio archivo. */
+    const char *image_dir;
 
     /* Donde arranca la imagen · base y punto de entrada absoluto.
      *
@@ -828,6 +831,11 @@ uint32_t dave_nt_put_unicode_string_n(dave_io_ctx_t *c, uint64_t buf,
  * que hay dos volumenes. */
 #define DAVE_NT_DEVICE_PREFIX   "\\Device\\HarddiskVolume1\\"
 #define DAVE_NT_WIN32_PREFIX    "C:\\sotOs\\"
+/* La ruta de la imagen de la caja, en UN solo sitio (antes se armaba en cuatro, y cuatro copias de un nombre son cuatro maquinas
+ * posibles): Win32 «C:\\dir\\nombre» o NT «\\Device\\HarddiskVolume1\\dir\\nombre».  La de un MODULO que no es la imagen
+ * (ntdll, las DLL) va en System32. */
+void dave_nt_image_path(const dave_io_ctx_t *c, int nt_space, char *out, size_t cap);
+void dave_nt_module_path(const dave_io_ctx_t *c, const char *name, int nt_space, char *out, size_t cap);
 
 void dave_nt_path_join(char *out, size_t cap, const char *pfx, const char *name);
 

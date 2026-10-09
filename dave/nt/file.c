@@ -1551,8 +1551,12 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
     /* El dispositivo nulo no vive en el almacen de archivos · su `obj_id` es
      * del almacen de OBJETOS, y buscarlo aqui cruzaria dos espacios de
      * identificadores. */
-    dave_fs_file_t *f = (e->type == DAVE_OBJ_NULLDEV ||
-                         e->type == DAVE_OBJ_DEVICE)
+    /* Lo mismo vale para TUBERIAS y BUZONES: los crea om.c (om_create_file_obj, el dispositivo a secas) y su `obj_id` es del almacen de
+     * objetos.  Buscarlo en el de archivos encontraba el archivo que tuviera el mismo id: `\\.\mailslot` a secas contestaba
+     * FileNameInformation con el nombre de OTRO archivo (file.c:5950), y si pasaba o no dependia de cuantos archivos se hubieran
+     * abierto antes (se destapo al cambiar la disposicion del blob de ntdll). */
+    dave_fs_file_t *f = (e->type == DAVE_OBJ_NULLDEV || e->type == DAVE_OBJ_DEVICE ||
+                         e->type == DAVE_OBJ_NAMEDPIPE || e->type == DAVE_OBJ_MAILSLOT)
                           ? NULL : dave_fs_by_id(c->fs, e->obj_id);
     /* UN HANDLE A UN ARCHIVO QUE YA NO ESTA NO CONTESTA POR DEFECTO.
      *

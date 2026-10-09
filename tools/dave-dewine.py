@@ -355,6 +355,29 @@ def step_version(p, dllname, log):
     log.append(f"recurso de version · {len(leaves)} idiomas → una copia de los valores de Microsoft ({len(blob)} B, en {where})")
 
 
+# 9a · variables de entorno de Wine que tienen equivalente REAL en Windows · se redirigen a la de Windows, mismo largo con ceros
+# al final (la cadena es una literal terminada en cero: lo que sobra no se lee).  GetUserNameW de Wine lee WINEUSERNAME; con el
+# paso 9 a secas pasaba a MSVCUSERNAME, que no existe en ningun entorno, y whoami.exe imprimia el usuario VACIO (medido).  En
+# Windows GetUserNameW sale del token y no del entorno: la divergencia es que un programa que cambie USERNAME se ve a si mismo
+# con otro nombre.  Es la misma variable que el entorno de la persona ya declara (dave/nt/peb.c).
+ENV_REDIRECT = [(b"WINEUSERNAME", b"USERNAME")]
+
+def step_envnames(p, log):
+    n = 0
+    for s in p.secs:
+        if s["ch"] & 0x20000000:                           # nunca codigo
+            continue
+        a, e = s["ro"], s["ro"] + s["rs"]
+        for old, new in ENV_REDIRECT:
+            for o8, n8 in ((old + b"\0", new + b"\0" * (len(old) - len(new) + 1)),
+                           (old.decode().encode("utf-16le") + b"\0\0",
+                            new.decode().encode("utf-16le") + b"\0\0" * (len(old) - len(new) + 1))):
+                seg = bytes(p.b[a:e]); i = seg.find(o8)
+                while i >= 0:
+                    p.b[a + i:a + i + len(o8)] = n8; n += 1
+                    i = seg.find(o8, i + len(o8))
+    if n: log.append(f"variables de entorno · {n} WINEUSERNAME → USERNAME")
+
 def step_strings(p, log):
     n8 = n16 = 0
     for s in p.secs:
@@ -400,6 +423,7 @@ def main():
     step_exports(p, log)
     step_code(p, name, log)
     step_version(p, name, log)
+    step_envnames(p, log)
     step_strings(p, log)
     step_header(p, log)
     cs = p.opt + 64
