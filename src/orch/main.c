@@ -1682,6 +1682,13 @@ static void orch_handle_dave_real(void)
         printf("[dave] k1hello.exe via %s · %lu bytes\n", k1src, k1sz);
         dave_run("k1hello.exe", k1, k1sz, 0, "K1 · un .exe de consola NORMAL (mingw, kernel32 + msvcrt)");
     }
+    /* rtlprobe.exe · la superficie de ntdll que kernelbase usa, por la API PUBLICA (setjmp, EncodePointer, SList, directorio actual,
+     * SearchPath, atomos globales, FormatMessage, hashes, LZNT1, semaforos, WoW64).  Ver src/test/dave-pe/rtlprobe-src/. */
+    const void *rp = NULL; unsigned long rpsz = 0; const char *rpsrc = "?";
+    if (spawn_load_elf("rtlprobe.exe", &rp, &rpsz, &rpsrc) == 0) {
+        printf("[dave] rtlprobe.exe via %s · %lu bytes\n", rpsrc, rpsz);
+        dave_run("rtlprobe.exe", rp, rpsz, 0, "rtlprobe · la superficie de ntdll por la API publica");
+    }
 
     /* K2 · winedetect.exe · lo que una muestra hace para saber si corre bajo
      * Wine.  Las DLL son las de Wine: el veredicto tiene que ser LIMPIO. */

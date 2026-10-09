@@ -2039,6 +2039,20 @@ else
   fi
 fi
 
+# rtlprobe.exe · la superficie de ntdll que kernelbase usa, por la API PUBLICA (kernel32/msvcrt reenvian o llaman a ntdll): los
+# oraculos llaman a ntdll directo y no ven el camino de un programa real.  Cada prueba dice OK/FALLA; se exige que pasen TODAS.
+if ! LC_ALL=C grep -qa "rtlprobe.exe carga DLL" "$SLOG"; then
+  echo "SKIP · rtlprobe.exe no corrio con DLL (sin Wine en el binstore)"
+else
+  rp="$(LC_ALL=C grep -ao 'rtlprobe: FIN [0-9]*/[0-9]*' "$SLOG" | tail -1)"
+  rpok="${rp#rtlprobe: FIN }"
+  if [ -n "$rp" ] && [ "${rpok%/*}" = "${rpok#*/}" ]; then
+    echo "PASS · rtlprobe · $rpok pruebas de la API publica sobre la superficie nueva de ntdll"
+  else
+    echo "FAIL · rtlprobe · ${rpok:-no llego al final} · $(LC_ALL=C grep -a 'rtlprobe: FALLA' "$SLOG" | head -4 | tr '\n' '|')"; fail=1
+  fi
+fi
+
 # K1/K3 · k1hello.exe · un programa de consola NORMAL (mingw, kernel32 +
 # msvcrt).  Corre entero: printf de msvcrt, GetConsoleMode y WriteConsoleW
 # por los IOCTL de \Device\ConDrv (la consola como dispositivo) y termina.
