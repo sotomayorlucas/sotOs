@@ -340,6 +340,13 @@ static dave_nt_entry_t g_tbl[] = {
      * tools/dave-argc-check.py, igual que los 121 de arriba. */
     E("NtNotifyChangeKey",        10, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
     E("NtLoadKeyEx",               8, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    /* Los atomos GLOBALES y la hora del sistema · kernelbase los importa (GlobalAddAtom, SetSystemTime) y eran el stub
+     * NOT_IMPLEMENTED.  Implementados en dave/nt/atom.c: la tabla es una sola para todas las cajas, como en Windows. */
+    E("NtAddAtom",                 3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtFindAtom",                3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtDeleteAtom",              1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueryInformationAtom",    5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtSetSystemTime",           2, DAVE_NT_STUB, DAVE_HOOK_NONE),
 };
 
 #define NTBL_N (sizeof(g_tbl) / sizeof(g_tbl[0]))

@@ -48,7 +48,7 @@ WINE_REF="${WINE_REF:-wine-10.0}"
 # superficie Win32 en el arnes, y esta escrito cual falta en cada caso.
 TESTS="sync virtual info file directory om error env time atom path string \
        rtlstr large_int reg pipe threadpool thread"
-[ -n "${DAVE_NTDLL_FREESTANDING:-}" ] && TESTS="sync virtual info reg om file error large_int string rtlstr path env time directory unwind rtlbitmap"
+[ -n "${DAVE_NTDLL_FREESTANDING:-}" ] && TESTS="sync virtual info reg om file error large_int string rtlstr path env time directory unwind rtlbitmap rtl atom"
 KNOWN_SKIP="exception"   # ver KNOWN
 
 log() { echo "[dave-ntdll] $*"; }

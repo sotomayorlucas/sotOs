@@ -67,6 +67,8 @@ static uint64_t dave_cpu_mask(uint32_t n) { if (!n) n = 1; return n >= 64 ? ~0ul
  * que interesa que daVE conteste de verdad. */
 #define DAVE_SystemExtendedProcessInformation 57
 #define DAVE_SystemTimeOfDayInformation 3
+#define DAVE_SystemCurrentTimeZoneInformation 44
+#define DAVE_SystemDynamicTimeZoneInformation 102
 #define DAVE_SystemHandleInformation   16
 #define DAVE_SystemFileCacheInformation 21
 /* Los numeros salen del enum de `external/wine-tests/include/winternl.h`, que
@@ -687,6 +689,23 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
         { uint64_t hi = 0x00007FFFFFFEFFFFull;
           memcpy(sbi + DAVE_SBI_HIGHADDR_OFF, &hi, 8); }
         return put_out(c, args[1], args[2], sbi, sizeof(sbi), args[3]);
+    }
+    case DAVE_SystemCurrentTimeZoneInformation:
+    case DAVE_SystemDynamicTimeZoneInformation: {
+        /* LA ZONA HORARIA · RTL_TIME_ZONE_INFORMATION (172 B) y su forma dinamica (432 B: + TimeZoneKeyName[128] y
+         * DynamicDaylightTimeDisabled).  Es la UNICA fuente: RtlQueryTimeZoneInformation del ntdll de daVE la pide aca, y time.c compara
+         * las dos puertas byte a byte.  La verdad de la caja es UTC (sesgo 0, como KUSER_SHARED_DATA.TimeZoneBias y
+         * SystemTimeOfDayInformation), y los nombres son los de Windows 11 para UTC: cadenas INDIRECTAS a tzres.dll (MUI_Std -932,
+         * MUI_Dlt -931 en HKLM\...\Time Zones\UTC), no el texto — una muestra que lee «Coordinated Universal Time» en claro ve otra cosa
+         * que un Windows. */
+        uint8_t tz[432];
+        memset(tz, 0, sizeof(tz));
+        { static const char std[] = "@tzres.dll,-932", dlt[] = "@tzres.dll,-931", key[] = "UTC";
+          for (unsigned i = 0; std[i]; ++i) tz[4 + 2 * i] = (uint8_t)std[i];
+          for (unsigned i = 0; dlt[i]; ++i) tz[88 + 2 * i] = (uint8_t)dlt[i];
+          for (unsigned i = 0; key[i]; ++i) tz[172 + 2 * i] = (uint8_t)key[i]; }
+        uint32_t n = (DAVE_ARG_U32(args[0]) == DAVE_SystemCurrentTimeZoneInformation) ? 172u : 432u;
+        return put_out(c, args[1], args[2], tz, n, args[3]);
     }
     case DAVE_SystemTimeOfDayInformation: {
         /* SE ACEPTA UN PREFIJO, Y SOLO EN CIERTOS CORTES.

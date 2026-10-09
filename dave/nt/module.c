@@ -283,7 +283,6 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
      * Cada nombre esta COMPROBADO contra la tabla de exportaciones del ntdll
      * real de este disco, no escrito de memoria. */
     static const char *const NOT_IMPL_EXPORTS[] = {
-        "LdrProcessRelocationBlock",
         "DbgUiGetThreadDebugObject",
         "DbgUiSetThreadDebugObject",
         /* ── LAS Rtl* QUE EL ORACULO RESUELVE POR NOMBRE ──────────────────
@@ -402,6 +401,7 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
             "NtOpenFile",                /* DN_IMP_OpenFile */
             "NtReadFile",                /* DN_IMP_ReadFile */
             "NtQueryInformationFile",    /* DN_IMP_QueryInfoFile */
+            "NtQuerySystemInformation",  /* DN_IMP_QuerySysInfo · la zona horaria sale de info.c, una sola fuente */
         };
         uint8_t *itbl = img + DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_IMP_OFF;
         for (uint32_t i = 0; i < sizeof(IMP) / sizeof(IMP[0]); ++i) {

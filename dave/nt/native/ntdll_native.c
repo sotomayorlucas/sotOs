@@ -125,6 +125,7 @@ enum {
     DN_IMP_OpenFile,        /* NtOpenFile              */
     DN_IMP_ReadFile,        /* NtReadFile              */
     DN_IMP_QueryInfoFile,   /* NtQueryInformationFile  */
+    DN_IMP_QuerySysInfo,    /* NtQuerySystemInformation */
     DN_IMP_COUNT
 };
 
@@ -5259,8 +5260,17 @@ DN_EXPORT NTSTATUS RtlVerifyVersionInfo(const RTL_OSVERSIONINFOEXW *info, u32 ty
 }
 DN_EXPORT u8 RtlIsProcessorFeaturePresent(u32 f) { return f < 64 ? *(volatile u8 *)(DN_KUSER + 0x274 + f) : 0; }
 static u32 dn_thread_error_mode;
-DN_EXPORT u32 RtlGetThreadErrorMode(void) { return dn_thread_error_mode; }
-DN_EXPORT NTSTATUS RtlSetThreadErrorMode(u32 mode, u32 *old) { if (old) *old = dn_thread_error_mode; dn_thread_error_mode = mode; return STATUS_SUCCESS; }
+/* El modo de error del HILO vive en TEB->HardErrorMode (+0x16B0 en x64), que es donde lo lee un programa (y rtl.c) · y solo admite los
+ * bits 0x70 (SEM_FAILCRITICALERRORS<<4 y compañia): otro bit es STATUS_INVALID_PARAMETER_1 y no cambia nada. */
+DN_EXPORT u32 RtlGetThreadErrorMode(void) { u8 *t = dn_teb(); return t ? *(u32 *)(t + 0x16B0) : dn_thread_error_mode; }
+DN_EXPORT NTSTATUS RtlSetThreadErrorMode(u32 mode, u32 *old)
+{
+    if (mode & ~0x70u) return (NTSTATUS)0xC00000EFu;
+    u8 *t = dn_teb();
+    if (old) *old = RtlGetThreadErrorMode();
+    if (t) *(u32 *)(t + 0x16B0) = mode; else dn_thread_error_mode = mode;
+    return STATUS_SUCCESS;
+}
 static void *dn_unhandled_filter;
 DN_EXPORT void RtlSetUnhandledExceptionFilter(void *f) { dn_unhandled_filter = f; }
 typedef NTSTATUS (__attribute__((ms_abi)) *dn_qpc_fn)(s64 *, s64 *);
@@ -5359,7 +5369,8 @@ DN_EXPORT NTSTATUS RtlEnterCriticalSection(RTL_CRITICAL_SECTION *cs)
     u64 me = dn_tid();
     for (;;) {
         s32 expect = -1;
-        if (__atomic_compare_exchange_n(&cs->LockCount, &expect, 0, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) { cs->OwningThread = me; cs->RecursionCount = 1; return STATUS_SUCCESS; }
+        /* -1 libre, -2 tomada sin esperas: la codificacion de Vista en adelante (rtl.c:3036 la mide) */
+        if (__atomic_compare_exchange_n(&cs->LockCount, &expect, -2, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) { cs->OwningThread = me; cs->RecursionCount = 1; return STATUS_SUCCESS; }
         if (cs->OwningThread == me) { cs->RecursionCount++; return STATUS_SUCCESS; }
         dn_yield();
     }
@@ -5367,12 +5378,15 @@ DN_EXPORT NTSTATUS RtlEnterCriticalSection(RTL_CRITICAL_SECTION *cs)
 DN_EXPORT u8 RtlTryEnterCriticalSection(RTL_CRITICAL_SECTION *cs)
 {
     u64 me = dn_tid(); s32 expect = -1;
-    if (__atomic_compare_exchange_n(&cs->LockCount, &expect, 0, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) { cs->OwningThread = me; cs->RecursionCount = 1; return 1; }
+    if (__atomic_compare_exchange_n(&cs->LockCount, &expect, -2, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) { cs->OwningThread = me; cs->RecursionCount = 1; return 1; }
     if (cs->OwningThread == me) { cs->RecursionCount++; return 1; }
     return 0;
 }
 DN_EXPORT NTSTATUS RtlLeaveCriticalSection(RTL_CRITICAL_SECTION *cs)
 {
+    /* Soltar una seccion que este hilo NO tiene · NT solo baja RecursionCount (queda negativo) y no toca LockCount, asi que la proxima
+     * entrada funciona y lo corrige (rtl.c:3040-3070). */
+    if (cs->OwningThread != dn_tid()) { cs->RecursionCount--; return STATUS_SUCCESS; }
     if (--cs->RecursionCount > 0) return STATUS_SUCCESS;
     cs->OwningThread = 0; cs->RecursionCount = 0;
     __atomic_store_n(&cs->LockCount, -1, __ATOMIC_RELEASE);
@@ -6262,3 +6276,1208 @@ DN_EXPORT NTSTATUS RtlGetThreadPreferredUILanguages(u32 flags, u32 *count, u16 *
 DN_EXPORT NTSTATUS RtlGetProcessPreferredUILanguages(u32 flags, u32 *count, u16 *buf, u32 *size) { return dn_ui_langs(flags, !(flags & 0x40), count, buf, size); }
 DN_EXPORT NTSTATUS RtlSetThreadPreferredUILanguages(u32 flags, const u16 *buf, u32 *count) { (void)flags; (void)buf; if (count) *count = 0; return STATUS_SUCCESS; }
 DN_EXPORT NTSTATUS RtlSetProcessPreferredUILanguages(u32 flags, const u16 *buf, u32 *count) { (void)flags; (void)buf; if (count) *count = 0; return STATUS_SUCCESS; }
+
+/* ══ LA SUPERFICIE QUE IMPORTA kernelbase · lote 1 · lo basico de rtl.c ═══════════════════════════════════════════════════════════
+ * Medido con el oraculo rtl.c (tools/dave-gate.sh).  Cada una era un stub NOT_IMPLEMENTED que kernelbase o el programa recibia como
+ * VALOR: RtlCreateQueryDebugBuffer devolvia 0xC0000002 como puntero y la suite moria saltando a 0xC0000042. */
+DN_EXPORT u64 RtlCompareMemory(const void *a, const void *b, u64 n)
+{ const u8 *x = (const u8 *)a, *y = (const u8 *)b; u64 i = 0; while (i < n && x[i] == y[i]) ++i; return i; }
+/* Cuantos BYTES iguales a `v`, de a ULONG enteros (el largo se trunca a multiplo de 4) */
+DN_EXPORT u64 RtlCompareMemoryUlong(const void *p, u64 n, u32 v)
+{ const u32 *x = (const u32 *)p; u64 i = 0; n &= ~(u64)3; while (i < n && x[i / 4] == v) i += 4; return i; }
+DN_EXPORT void RtlFillMemoryUlong(void *p, u64 n, u32 v) { u32 *x = (u32 *)p; for (u64 i = 0; i < n / 4; ++i) x[i] = v; }
+DN_EXPORT u16 RtlUshortByteSwap(u16 v) { return (u16)((v >> 8) | (v << 8)); }
+DN_EXPORT u32 RtlUlongByteSwap(u32 v) { return __builtin_bswap32(v); }
+DN_EXPORT u64 RtlUlonglongByteSwap(u64 v) { return __builtin_bswap64(v); }
+
+/* Los generadores · RtlUniform es una congruencia lineal (64 bits en el producto); RtlRandom la corre dos veces en 32 bits y baraja
+ * con una tabla de 128 cuyo contenido INICIAL es el de Windows (medido por los tests de Wine: el primer valor que devuelve depende
+ * de ella).  La tabla es un dato, sin punteros: entra en el blob. */
+DN_EXPORT u32 RtlUniform(u32 *seed) { return *seed = (u32)(((u64)*seed * 0x7fffffedu + 0x7fffffc3u) % 0x7fffffffu); }
+static u32 dn_rand_saved[128] = {
+    0x4c8bc0aa, 0x4c022957, 0x2232827a, 0x2f1e7626, 0x7f8bdafb, 0x5c37d02a, 0x0ab48f72, 0x2f0c4ffa,
+    0x290e1954, 0x6b635f23, 0x5d3885c0, 0x74b49ff8, 0x5155fa54, 0x6214ad3f, 0x111e9c29, 0x242a3a09,
+    0x75932ae1, 0x40ac432e, 0x54f7ba7a, 0x585ccbd5, 0x6df5c727, 0x0374dad1, 0x7112b3f1, 0x735fc311,
+    0x404331a9, 0x74d97781, 0x64495118, 0x323e04be, 0x5974b425, 0x4862e393, 0x62389c1d, 0x28a68b82,
+    0x0f95da37, 0x7a50bbc6, 0x09b0091c, 0x22cdb7b4, 0x4faaed26, 0x66417ccd, 0x189e4bfa, 0x1ce4e8dd,
+    0x5274c742, 0x3bdcf4dc, 0x2d94e907, 0x32eac016, 0x26d33ca3, 0x60415a8a, 0x31f57880, 0x68c8aa52,
+    0x23eb16da, 0x6204f4a1, 0x373927c1, 0x0d24eb7c, 0x06dd7379, 0x2b3be507, 0x0f9c55b1, 0x2c7925eb,
+    0x36d67c9a, 0x42f831d9, 0x5e3961cb, 0x65d637a8, 0x24bb3820, 0x4d08e33d, 0x2188754f, 0x147e409e,
+    0x6a9620a0, 0x62e26657, 0x7bd8ce81, 0x11da0abb, 0x5f9e7b50, 0x23e444b6, 0x25920c78, 0x5fc894f0,
+    0x5e338cbb, 0x404237fd, 0x1d60f80f, 0x320a1743, 0x76013d2b, 0x070294ee, 0x695e243b, 0x56b177fd,
+    0x752492e1, 0x6decd52f, 0x125f5219, 0x139d2e78, 0x1898d11e, 0x2f7ee785, 0x4db405d8, 0x1a028a35,
+    0x63f6f323, 0x1f6d0078, 0x307cfd67, 0x3f32a78a, 0x6980796c, 0x462b3d83, 0x34b639f2, 0x53fce379,
+    0x74ba50f4, 0x1abc2c4b, 0x5eeaeb8d, 0x335a7a0d, 0x3973dd20, 0x0462d66b, 0x159813ff, 0x1e4643fd,
+    0x06bc5c62, 0x3115e3fc, 0x09101613, 0x47af2515, 0x4f11ec54, 0x78b99911, 0x3db8dd44, 0x1ec10b9b,
+    0x5b5506ca, 0x773ce092, 0x567be81a, 0x5475b975, 0x7a2cde1a, 0x494536f5, 0x34737bb4, 0x76d9750b,
+    0x2a1f6232, 0x2e49644d, 0x7dddcbe7, 0x500cebdb, 0x619dab9e, 0x48c626fe, 0x1cda3193, 0x52dabe9d
+};
+DN_EXPORT u32 RtlRandom(u32 *seed)
+{
+    u32 r = (*seed * 0x7fffffedu + 0x7fffffc3u) % 0x7fffffffu;
+    *seed = (r * 0x7fffffedu + 0x7fffffc3u) % 0x7fffffffu;
+    u32 pos = *seed & 0x7f, out = dn_rand_saved[pos];
+    dn_rand_saved[pos] = r;
+    return out;
+}
+DN_EXPORT u32 RtlRandomEx(u32 *seed) { return RtlRandom(seed); }
+
+/* CRC-32 (el de zip, polinomio reflejado 0xEDB88320) · sin tabla: de a bit, el resultado es el mismo. */
+DN_EXPORT u32 RtlComputeCrc32(u32 init, const u8 *p, s32 n)
+{
+    u32 crc = ~init;
+    for (s32 i = 0; i < n; ++i) { crc ^= p[i]; for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1))); }
+    return ~crc;
+}
+
+/* Los accesos · GENERIC_MAPPING { Read, Write, Execute, All } */
+DN_EXPORT u8 RtlAreAllAccessesGranted(u32 granted, u32 desired) { return (granted & desired) == desired; }
+DN_EXPORT u8 RtlAreAnyAccessesGranted(u32 granted, u32 desired) { return (granted & desired) != 0; }
+DN_EXPORT void RtlMapGenericMask(u32 *mask, const u32 *map)
+{
+    if (*mask & 0x80000000u) *mask |= map[0];   /* GENERIC_READ */
+    if (*mask & 0x40000000u) *mask |= map[1];   /* GENERIC_WRITE */
+    if (*mask & 0x20000000u) *mask |= map[2];   /* GENERIC_EXECUTE */
+    if (*mask & 0x10000000u) *mask |= map[3];   /* GENERIC_ALL */
+    *mask &= 0x0FFFFFFFu;
+}
+
+/* ── EL BUFFER DE DEPURACION · RtlCreateQueryDebugBuffer / RtlQueryProcessDebugInformation ─────────────────────────────────────
+ * DEBUG_BUFFER (x64): InfoClassMask +64, ModuleInformation +96, HeapInformation +112 · 192 bytes.  Solo el proceso PROPIO: otro id
+ * (o el de un hilo) es STATUS_INVALID_CID, como en Windows.  Modulos: RTL_PROCESS_MODULES {ULONG n; RTL_PROCESS_MODULE_INFORMATION[]}
+ * (0x128 c/u) desde la lista del cargador.  Montones: RTL_PROCESS_HEAPS con el UNO que tiene daVE. */
+#define DN_DBGBUF_SIZE 192
+DN_EXPORT void *RtlCreateQueryDebugBuffer(u32 size, u8 eventpair)
+{
+    (void)size; (void)eventpair;
+    u8 *b = (u8 *)dn_alloc(DN_DBGBUF_SIZE);
+    if (b) for (int i = 0; i < DN_DBGBUF_SIZE; ++i) b[i] = 0;
+    return b;
+}
+DN_EXPORT NTSTATUS RtlDestroyQueryDebugBuffer(void *buf)
+{
+    u8 *b = (u8 *)buf; if (!b) return STATUS_SUCCESS;
+    if (*(void **)(b + 96)) dn_free(*(void **)(b + 96));
+    if (*(void **)(b + 112)) dn_free(*(void **)(b + 112));
+    dn_free(b);
+    return STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS RtlQueryProcessDebugInformation(u64 pid, u32 flags, void *buf)
+{
+    u8 *b = (u8 *)buf, *teb = dn_teb();
+    if (!b) return STATUS_INVALID_PARAMETER;
+    if (!teb || pid != *(u64 *)(teb + 0x40)) return (NTSTATUS)0xC000000Bu;   /* STATUS_INVALID_CID */
+    *(u32 *)(b + 64) = flags;
+    if (flags & 0x01) {                                          /* PDI_MODULES */
+        u32 n = 0; while (dn_ldr_entry(n)) ++n;
+        u8 *m = (u8 *)dn_alloc(8 + (u64)n * 0x128);
+        if (!m) return STATUS_NO_MEMORY;
+        for (u64 i = 0; i < 8 + (u64)n * 0x128; ++i) m[i] = 0;
+        *(u32 *)m = n;
+        for (u32 i = 0; i < n; ++i) {
+            u8 *e = dn_ldr_entry(i), *r = m + 8 + (u64)i * 0x128;
+            *(void **)(r + 0x10) = *(void **)(e + DN_LDRE_BASE);    /* ImageBase */
+            *(u32 *)(r + 0x18) = *(u32 *)(e + DN_LDRE_SIZE);        /* ImageSize */
+            *(u16 *)(r + 0x20) = (u16)i;                            /* LoadOrderIndex */
+            *(u16 *)(r + 0x22) = (u16)i;                            /* InitOrderIndex */
+            const u16 *fn = *(const u16 **)(e + DN_LDRE_FULLNAME + 8); u32 fl = *(u16 *)(e + DN_LDRE_FULLNAME) / 2, cut = 0;
+            for (u32 k = 0; k < fl && k < 255; ++k) { r[0x28 + k] = (u8)fn[k]; if (fn[k] == '\\') cut = k + 1; }
+            *(u16 *)(r + 0x26) = (u16)cut;                          /* OffsetToFileName */
+        }
+        *(void **)(b + 96) = m;
+    }
+    if (flags & 0x04) {                                          /* PDI_HEAPS */
+        u8 *h = (u8 *)dn_alloc(8 + 0x38);
+        if (!h) return STATUS_NO_MEMORY;
+        for (int i = 0; i < 8 + 0x38; ++i) h[i] = 0;
+        *(u32 *)h = 1;
+        u8 *peb = dn_peb();
+        *(void **)(h + 8) = peb ? *(void **)(peb + 0x30) : 0;   /* BaseAddress = el monton del proceso */
+        *(u32 *)(h + 16) = 2;                                     /* Flags · HEAP_GROWABLE */
+        *(void **)(b + 112) = h;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* ══ lote 2 · el cargador, las tablas de handles y la seguridad (SD y ACL) ═══════════════════════════════════════════════════════
+ * Semantica y codigos de error de rtl.c del oraculo; donde la suite no mide, la de Wine (dlls/ntdll/sec.c), que es la misma que
+ * kernelbase espera porque ES el kernelbase de Wine el que las llama. */
+#define STATUS_INVALID_PARAMETER_1_ ((NTSTATUS)0xC00000EFu)
+#define STATUS_INVALID_PARAMETER_2_ ((NTSTATUS)0xC00000F0u)
+#define STATUS_INVALID_PARAMETER_3_ ((NTSTATUS)0xC00000F1u)
+#define STATUS_UNKNOWN_REVISION_    ((NTSTATUS)0xC0000058u)
+#define STATUS_INVALID_ACL_         ((NTSTATUS)0xC0000077u)
+#define STATUS_REVISION_MISMATCH_   ((NTSTATUS)0xC0000059u)
+#define STATUS_ALLOTTED_SPACE_EXCEEDED_ ((NTSTATUS)0xC0000099u)
+#define STATUS_INVALID_SECURITY_DESCR_  ((NTSTATUS)0xC0000079u)
+#define STATUS_BAD_DESCRIPTOR_FORMAT_   ((NTSTATUS)0xC00000E7u)
+#define STATUS_DLL_NOT_FOUND_       ((NTSTATUS)0xC0000135u)
+
+/* ── EL LOCK DEL CARGADOR · LdrLockLoaderLock(Flags, *Result, *Magic) ── flags: 1 = lanzar excepcion, 2 = no bloquear.  Result: 1 tomado,
+ * 2 ocupado.  La cookie identifica la toma (no puede ser 0). */
+static RTL_CRITICAL_SECTION dn_loader_cs;
+static u8 dn_loader_cs_init;
+static u64 dn_loader_cookie;
+static RTL_CRITICAL_SECTION *dn_loader_lock(void)
+{
+    if (!dn_loader_cs_init) { RtlInitializeCriticalSection(&dn_loader_cs); dn_loader_cs_init = 1; }
+    return &dn_loader_cs;
+}
+DN_EXPORT NTSTATUS LdrLockLoaderLock(u32 flags, u32 *result, u64 *magic)
+{
+    if (result) *result = 0;
+    if (magic) *magic = 0;
+    if (flags & ~3u) return STATUS_INVALID_PARAMETER_1_;
+    if ((flags & 2) && !result) return STATUS_INVALID_PARAMETER_2_;
+    if (!magic) return STATUS_INVALID_PARAMETER_3_;
+    if (flags & 2) {
+        if (!RtlTryEnterCriticalSection(dn_loader_lock())) { *result = 2; return STATUS_SUCCESS; }
+        *result = 1;
+    } else {
+        RtlEnterCriticalSection(dn_loader_lock());
+        if (result) *result = 1;
+    }
+    *magic = (dn_tid() << 16) | (++dn_loader_cookie & 0xFFFF) | 1;
+    return STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS LdrUnlockLoaderLock(u32 flags, u64 magic)
+{
+    if (flags & ~1u) return STATUS_INVALID_PARAMETER_1_;
+    if (magic) RtlLeaveCriticalSection(dn_loader_lock());
+    return STATUS_SUCCESS;
+}
+
+/* LdrEnumerateLoadedModules(Reserved, Callback(entry, ctx, *stop), ctx) · el primer argumento tiene que ser NULL */
+typedef void (__attribute__((ms_abi)) *dn_ldr_enum_fn)(void *, void *, u8 *);
+DN_EXPORT NTSTATUS LdrEnumerateLoadedModules(void *unk, dn_ldr_enum_fn cb, void *ctx)
+{
+    if (unk || !cb) return STATUS_INVALID_PARAMETER;
+    u8 stop = 0;
+    for (u32 i = 0; !stop; ++i) { u8 *e = dn_ldr_entry(i); if (!e) break; cb(e, ctx, &stop); }
+    return STATUS_SUCCESS;
+}
+
+/* Las notificaciones de carga de DLL · se registran (y se pueden quitar) aunque daVE no cargue DLL despues del arranque: el registro y la
+ * baja son lo que un programa comprueba. */
+static struct { void *cb, *ctx; u8 used; } dn_dllnotif[16];
+DN_EXPORT NTSTATUS LdrRegisterDllNotification(u32 flags, void *cb, void *ctx, void **cookie)
+{
+    if (flags || !cb || !cookie) return STATUS_INVALID_PARAMETER;
+    for (int i = 0; i < 16; ++i) if (!dn_dllnotif[i].used) {
+        dn_dllnotif[i].used = 1; dn_dllnotif[i].cb = cb; dn_dllnotif[i].ctx = ctx; *cookie = &dn_dllnotif[i]; return STATUS_SUCCESS; }
+    return STATUS_NO_MEMORY;
+}
+DN_EXPORT NTSTATUS LdrUnregisterDllNotification(void *cookie)
+{
+    for (int i = 0; i < 16; ++i) if (cookie == (void *)&dn_dllnotif[i] && dn_dllnotif[i].used) { dn_dllnotif[i].used = 0; return STATUS_SUCCESS; }
+    return STATUS_DLL_NOT_FOUND_;
+}
+
+/* LdrProcessRelocationBlock(Page, Count, Relocs, Delta) · aplica un bloque de .reloc y devuelve el puntero DETRAS del bloque. */
+DN_EXPORT u16 *LdrProcessRelocationBlock(void *page, u32 count, u16 *relocs, s64 delta)
+{
+    u8 *p = (u8 *)page;
+    for (u32 i = 0; i < count; ++i) {
+        u16 r = relocs[i]; u32 off = r & 0xFFF;
+        switch (r >> 12) {
+        case 0: break;                                                             /* ABSOLUTE */
+        case 1: *(short *)(p + off) += (short)(delta >> 16); break;                   /* HIGH */
+        case 2: *(short *)(p + off) += (short)delta; break;                           /* LOW */
+        case 3: *(s32 *)(p + off) += (s32)delta; break;                           /* HIGHLOW */
+        case 10: *(s64 *)(p + off) += delta; break;                               /* DIR64 */
+        default: return 0;
+        }
+    }
+    return relocs + count;
+}
+
+/* RtlDeleteTimer(Queue, Timer, Event) · sin cola es el primer parametro el que esta mal (el pool de timers vive en el lote de hilos). */
+DN_EXPORT NTSTATUS RtlDeleteTimer(void *queue, void *timer, void *event)
+{ (void)timer; (void)event; return queue ? STATUS_INVALID_PARAMETER : STATUS_INVALID_PARAMETER_1_; }
+
+/* ── LAS TABLAS DE HANDLES · RTL_HANDLE_TABLE { ULONG Max, Size, Unused[2]; NextFree; FirstHandle; ReservedMemory; MaxHandle } ──
+ * RTL_HANDLE { Next }: el bit 0 de Next marca «en uso».  Se reserva la tabla entera de una vez (Windows la compromete por paginas: lo
+ * que ve el programa es lo mismo). */
+typedef struct { u32 MaxHandleCount, HandleSize, Unused[2]; void *NextFree, *FirstHandle, *ReservedMemory, *MaxHandle; } DN_HTAB;
+DN_EXPORT void RtlInitializeHandleTable(u32 max, u32 size, DN_HTAB *t)
+{
+    u8 *b = (u8 *)t; for (u32 i = 0; i < sizeof(*t); ++i) b[i] = 0;
+    t->MaxHandleCount = max; t->HandleSize = size;
+}
+DN_EXPORT void *RtlAllocateHandle(DN_HTAB *t, u32 *index)
+{
+    if (!t->FirstHandle) {
+        u64 n = (u64)t->MaxHandleCount * t->HandleSize;
+        u8 *m = (u8 *)dn_alloc(n ? n : 1);
+        if (!m) return 0;
+        for (u64 i = 0; i < n; ++i) m[i] = 0;
+        for (u64 o = 0; o + t->HandleSize < n; o += t->HandleSize) *(void **)(m + o) = m + o + t->HandleSize;
+        t->FirstHandle = t->NextFree = t->ReservedMemory = m; t->MaxHandle = m + n;
+        t->ReservedMemory = t->MaxHandle;
+    }
+    if (!t->NextFree) return 0;
+    void **h = (void **)t->NextFree;
+    t->NextFree = *h;
+    if (index) *index = (u32)(((u8 *)h - (u8 *)t->FirstHandle) / t->HandleSize);
+    return h;
+}
+DN_EXPORT u8 RtlFreeHandle(DN_HTAB *t, void *h)
+{
+    u8 *b = (u8 *)h; for (u32 i = 0; i < t->HandleSize; ++i) b[i] = 0;
+    *(void **)h = t->NextFree; t->NextFree = h;
+    return 1;
+}
+DN_EXPORT u8 RtlIsValidHandle(const DN_HTAB *t, const void *h)
+{
+    return (const u8 *)h >= (const u8 *)t->FirstHandle && (const u8 *)h < (const u8 *)t->ReservedMemory &&
+           !(((u64)h - (u64)t->FirstHandle) % t->HandleSize) && ((u64)*(void *const *)h & 1);
+}
+DN_EXPORT u8 RtlIsValidIndexHandle(const DN_HTAB *t, u32 index, void **out)
+{
+    void *h = (u8 *)t->FirstHandle + (u64)index * t->HandleSize;
+    if (!t->FirstHandle || !RtlIsValidHandle(t, h)) return 0;
+    *out = h; return 1;
+}
+DN_EXPORT NTSTATUS RtlDestroyHandleTable(DN_HTAB *t)
+{ if (t->FirstHandle) dn_free(t->FirstHandle); t->FirstHandle = t->NextFree = t->ReservedMemory = t->MaxHandle = 0; return STATUS_SUCCESS; }
+
+/* ── LOS DESCRIPTORES DE SEGURIDAD ──────────────────────────────────────────────────────────────────────────────────────────────
+ * Absoluto (x64, 40 B): Revision, Sbz1, Control (WORD), Owner/Group/Sacl/Dacl punteros en +8 +16 +24 +32.
+ * Autorrelativo (20 B): los cuatro como DWORD de desplazamiento en +4 +8 +12 +16 (0 = ausente).  SE_SELF_RELATIVE = 0x8000. */
+#define SE_DACL_PRESENT_ 0x0004
+#define SE_SACL_PRESENT_ 0x0010
+#define SE_SELF_RELATIVE_ 0x8000
+typedef struct { u8 AclRevision, Sbz1; u16 AclSize, AceCount, Sbz2; } DN_ACL;
+typedef struct { u8 AceType, AceFlags; u16 AceSize; } DN_ACE_HDR;
+static u8 *dn_sd_field(const u8 *sd, int which)           /* 0 owner, 1 group, 2 sacl, 3 dacl */
+{
+    u16 ctl = *(const u16 *)(sd + 2);
+    if (ctl & SE_SELF_RELATIVE_) { u32 off = *(const u32 *)(sd + 4 + 4 * which); return off ? (u8 *)sd + off : 0; }
+    return *(u8 *const *)(sd + 8 + 8 * which);
+}
+DN_EXPORT NTSTATUS RtlCreateSecurityDescriptor(void *sd, u32 rev)
+{
+    if (rev != 1) return STATUS_UNKNOWN_REVISION_;
+    u8 *b = (u8 *)sd; for (int i = 0; i < 40; ++i) b[i] = 0;
+    b[0] = 1;
+    return STATUS_SUCCESS;
+}
+DN_EXPORT u8 RtlValidSecurityDescriptor(const void *sd) { return sd && *(const u8 *)sd == 1; }
+DN_EXPORT u32 RtlLengthSecurityDescriptor(const void *sdv)
+{
+    const u8 *sd = (const u8 *)sdv; if (!sd) return 0;
+    u16 ctl = *(const u16 *)(sd + 2);
+    u32 n = (ctl & SE_SELF_RELATIVE_) ? 20 : 40;
+    const u8 *o = dn_sd_field(sd, 0), *g = dn_sd_field(sd, 1), *s = dn_sd_field(sd, 2), *d = dn_sd_field(sd, 3);
+    if (o) n += RtlLengthSid((const DN_SID *)o);
+    if (g) n += RtlLengthSid((const DN_SID *)g);
+    if ((ctl & SE_SACL_PRESENT_) && s) n += ((const DN_ACL *)s)->AclSize;
+    if ((ctl & SE_DACL_PRESENT_) && d) n += ((const DN_ACL *)d)->AclSize;
+    return n;
+}
+DN_EXPORT NTSTATUS RtlMakeSelfRelativeSD(const void *absv, void *relv, u32 *len)
+{
+    const u8 *abs = (const u8 *)absv; u8 *rel = (u8 *)relv;
+    if (!len || !abs) return STATUS_INVALID_PARAMETER;
+    u16 ctl = *(const u16 *)(abs + 2);
+    u32 need = RtlLengthSecurityDescriptor(abs);
+    if (!(ctl & SE_SELF_RELATIVE_)) need -= 20;
+    if (*len < need) { *len = need; return STATUS_BUFFER_TOO_SMALL; }
+    if (!rel) return STATUS_INVALID_PARAMETER;
+    if (ctl & SE_SELF_RELATIVE_) { for (u32 i = 0; i < need; ++i) rel[i] = abs[i]; return STATUS_SUCCESS; }
+    rel[0] = abs[0]; rel[1] = abs[1]; *(u16 *)(rel + 2) = (u16)(ctl | SE_SELF_RELATIVE_);
+    u32 off = 20;
+    for (int w = 0; w < 4; ++w) {
+        const u8 *f = *(u8 *const *)(abs + 8 + 8 * w);
+        u32 fl = !f ? 0 : (w < 2 ? RtlLengthSid((const DN_SID *)f) : ((const DN_ACL *)f)->AclSize);
+        *(u32 *)(rel + 4 + 4 * w) = f ? off : 0;
+        for (u32 i = 0; i < fl; ++i) rel[off + i] = f[i];
+        off += fl;
+    }
+    return STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS RtlAbsoluteToSelfRelativeSD(const void *absv, void *rel, u32 *len)
+{
+    if (*(const u16 *)((const u8 *)absv + 2) & SE_SELF_RELATIVE_) return STATUS_BAD_DESCRIPTOR_FORMAT_;
+    return RtlMakeSelfRelativeSD(absv, rel, len);
+}
+/* RtlSelfRelativeToAbsoluteSD · las cuatro partes van a buffers del llamador; si alguno no alcanza se informan TODOS los tamaños. */
+DN_EXPORT NTSTATUS RtlSelfRelativeToAbsoluteSD(const void *relv, void *absv, u32 *abslen, void *dacl, u32 *dacllen,
+                                               void *sacl, u32 *sacllen, void *owner, u32 *ownerlen, void *group, u32 *grouplen)
+{
+    const u8 *rel = (const u8 *)relv; u8 *abs = (u8 *)absv;
+    if (!rel || !(*(const u16 *)(rel + 2) & SE_SELF_RELATIVE_)) return STATUS_BAD_DESCRIPTOR_FORMAT_;
+    const u8 *o = dn_sd_field(rel, 0), *g = dn_sd_field(rel, 1), *s = dn_sd_field(rel, 2), *d = dn_sd_field(rel, 3);
+    u32 no = o ? RtlLengthSid((const DN_SID *)o) : 0, ng = g ? RtlLengthSid((const DN_SID *)g) : 0;
+    u32 ns = s ? ((const DN_ACL *)s)->AclSize : 0, nd = d ? ((const DN_ACL *)d)->AclSize : 0;
+    int small = (*abslen < 40) || (*dacllen < nd) || (*sacllen < ns) || (*ownerlen < no) || (*grouplen < ng);
+    if (small) { *abslen = 40; *dacllen = nd; *sacllen = ns; *ownerlen = no; *grouplen = ng; return STATUS_BUFFER_TOO_SMALL; }
+    abs[0] = rel[0]; abs[1] = rel[1]; *(u16 *)(abs + 2) = (u16)(*(const u16 *)(rel + 2) & ~SE_SELF_RELATIVE_);
+    void *dst[4] = { owner, group, sacl, dacl }; const u8 *src[4] = { o, g, s, d }; u32 n[4] = { no, ng, ns, nd };
+    for (int w = 0; w < 4; ++w) {
+        *(void **)(abs + 8 + 8 * w) = src[w] ? dst[w] : 0;
+        for (u32 i = 0; src[w] && i < n[w]; ++i) ((u8 *)dst[w])[i] = src[w][i];
+    }
+    return STATUS_SUCCESS;
+}
+static NTSTATUS dn_sd_get(const void *sdv, int which, u8 *present, void **out, u8 *defaulted, u16 present_bit, u16 def_bit)
+{
+    const u8 *sd = (const u8 *)sdv;
+    if (sd[0] != 1) return STATUS_UNKNOWN_REVISION_;
+    u16 ctl = *(const u16 *)(sd + 2);
+    if (present) { *present = present_bit ? !!(ctl & present_bit) : 1; if (!*present) return STATUS_SUCCESS; }
+    *out = dn_sd_field(sd, which);
+    if (defaulted) *defaulted = !!(ctl & def_bit);
+    return STATUS_SUCCESS;
+}
+static NTSTATUS dn_sd_set(void *sdv, int which, u8 present, void *val, u8 defaulted, u16 present_bit, u16 def_bit)
+{
+    u8 *sd = (u8 *)sdv;
+    if (sd[0] != 1) return STATUS_UNKNOWN_REVISION_;
+    u16 *ctl = (u16 *)(sd + 2);
+    if (*ctl & SE_SELF_RELATIVE_) return STATUS_INVALID_SECURITY_DESCR_;
+    if (present_bit && !present) { *ctl &= (u16)~present_bit; return STATUS_SUCCESS; }
+    if (present_bit) *ctl |= present_bit;
+    *(void **)(sd + 8 + 8 * which) = val;
+    if (defaulted) *ctl |= def_bit; else *ctl &= (u16)~def_bit;
+    return STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS RtlGetOwnerSecurityDescriptor(const void *sd, void **o, u8 *def) { return dn_sd_get(sd, 0, 0, o, def, 0, 0x0001); }
+DN_EXPORT NTSTATUS RtlGetGroupSecurityDescriptor(const void *sd, void **g, u8 *def) { return dn_sd_get(sd, 1, 0, g, def, 0, 0x0002); }
+DN_EXPORT NTSTATUS RtlGetSaclSecurityDescriptor(const void *sd, u8 *p, void **a, u8 *def) { return dn_sd_get(sd, 2, p, a, def, SE_SACL_PRESENT_, 0x0020); }
+DN_EXPORT NTSTATUS RtlGetDaclSecurityDescriptor(const void *sd, u8 *p, void **a, u8 *def) { return dn_sd_get(sd, 3, p, a, def, SE_DACL_PRESENT_, 0x0008); }
+DN_EXPORT NTSTATUS RtlSetOwnerSecurityDescriptor(void *sd, void *o, u8 def) { return dn_sd_set(sd, 0, 1, o, def, 0, 0x0001); }
+DN_EXPORT NTSTATUS RtlSetGroupSecurityDescriptor(void *sd, void *g, u8 def) { return dn_sd_set(sd, 1, 1, g, def, 0, 0x0002); }
+DN_EXPORT NTSTATUS RtlSetSaclSecurityDescriptor(void *sd, u8 p, void *a, u8 def) { return dn_sd_set(sd, 2, p, a, def, SE_SACL_PRESENT_, 0x0020); }
+DN_EXPORT NTSTATUS RtlSetDaclSecurityDescriptor(void *sd, u8 p, void *a, u8 def) { return dn_sd_set(sd, 3, p, a, def, SE_DACL_PRESENT_, 0x0008); }
+DN_EXPORT NTSTATUS RtlGetControlSecurityDescriptor(const void *sd, u16 *ctl, u32 *rev)
+{ *rev = *(const u8 *)sd; *ctl = *(const u16 *)((const u8 *)sd + 2); return STATUS_SUCCESS; }
+/* Solo los bits de herencia y RM_CONTROL_VALID se pueden fijar asi (los demas los dan las Set* de arriba) */
+DN_EXPORT NTSTATUS RtlSetControlSecurityDescriptor(void *sd, u16 mask, u16 bits)
+{
+    const u16 settable = 0x0100 | 0x0200 | 0x0400 | 0x0800 | 0x1000 | 0x2000 | 0x4000;
+    if ((mask | bits) & ~settable) return STATUS_INVALID_PARAMETER;
+    u16 *ctl = (u16 *)((u8 *)sd + 2); *ctl = (u16)((*ctl & ~mask) | (bits & mask));
+    return STATUS_SUCCESS;
+}
+
+/* ── LAS ACL ──── ACL { Revision, Sbz1, AclSize, AceCount, Sbz2 } (8 B) · ACE_HEADER { Type, Flags, Size } + Mask + SID */
+DN_EXPORT NTSTATUS RtlCreateAcl(DN_ACL *acl, u32 size, u32 rev)
+{
+    if (rev < 2 || rev > 4) return STATUS_INVALID_PARAMETER;
+    if (size < sizeof(DN_ACL)) return STATUS_BUFFER_TOO_SMALL;
+    if (size > 0xFFFF) return STATUS_INVALID_PARAMETER;
+    acl->AclRevision = (u8)rev; acl->Sbz1 = 0; acl->AclSize = (u16)size; acl->AceCount = 0; acl->Sbz2 = 0;
+    return STATUS_SUCCESS;
+}
+DN_EXPORT u8 RtlValidAcl(const DN_ACL *acl)
+{
+    if (!acl || acl->AclRevision < 2 || acl->AclRevision > 4) return 0;
+    const u8 *ace = (const u8 *)(acl + 1);
+    for (u32 i = 0; i <= acl->AceCount; ++i) {
+        if (ace > (const u8 *)acl + acl->AclSize) return 0;
+        if (i != acl->AceCount) ace += ((const DN_ACE_HDR *)ace)->AceSize;
+    }
+    return 1;
+}
+DN_EXPORT u8 RtlFirstFreeAce(const DN_ACL *acl, DN_ACE_HDR **x)
+{
+    *x = 0;
+    const u8 *ace = (const u8 *)(acl + 1);
+    for (u32 i = 0; i < acl->AceCount; ++i) {
+        if (ace >= (const u8 *)acl + acl->AclSize) return 0;
+        ace += ((const DN_ACE_HDR *)ace)->AceSize;
+    }
+    if (ace <= (const u8 *)acl + acl->AclSize) *x = (DN_ACE_HDR *)ace;
+    return 1;
+}
+DN_EXPORT NTSTATUS RtlGetAce(const DN_ACL *acl, u32 idx, void **out)
+{
+    if (idx >= acl->AceCount) return STATUS_INVALID_PARAMETER;
+    const u8 *ace = (const u8 *)(acl + 1);
+    while (idx--) ace += ((const DN_ACE_HDR *)ace)->AceSize;
+    *out = (void *)ace;
+    return STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS RtlAddAce(DN_ACL *acl, u32 rev, u32 start, const u8 *aces, u32 len)
+{
+    (void)start;
+    DN_ACE_HDR *t;
+    if (!RtlValidAcl(acl) || !RtlFirstFreeAce(acl, &t)) return STATUS_INVALID_PARAMETER;
+    if (!t) return STATUS_ALLOTTED_SPACE_EXCEEDED_;
+    u32 n = 0; for (u32 o = 0; o < len; o += ((const DN_ACE_HDR *)(aces + o))->AceSize) { ++n; if (!((const DN_ACE_HDR *)(aces + o))->AceSize) break; }
+    if ((u8 *)t + len > (u8 *)acl + acl->AclSize) return STATUS_INVALID_PARAMETER;
+    for (u32 i = 0; i < len; ++i) ((u8 *)t)[i] = aces[i];
+    acl->AceCount = (u16)(acl->AceCount + n);
+    if (rev > acl->AclRevision) acl->AclRevision = (u8)rev;
+    return STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS RtlDeleteAce(DN_ACL *acl, u32 idx)
+{
+    void *p; NTSTATUS st = RtlGetAce(acl, idx, &p); if (st) return st;
+    u8 *ace = (u8 *)p; u32 sz = ((DN_ACE_HDR *)ace)->AceSize;
+    u8 *end = (u8 *)acl + acl->AclSize;
+    for (u8 *q = ace; q + sz < end; ++q) *q = q[sz];
+    acl->AceCount--;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS dn_add_ace(DN_ACL *acl, u32 rev, u32 flags, u32 mask, const DN_SID *sid, u8 type)
+{
+    if (!RtlValidSid(sid)) return STATUS_INVALID_SID;
+    if (acl->AclRevision > 4 || rev > 4) return STATUS_REVISION_MISMATCH_;
+    DN_ACE_HDR *h;
+    if (!RtlValidAcl(acl) || !RtlFirstFreeAce(acl, &h)) return STATUS_INVALID_ACL_;
+    if (!h) return STATUS_ALLOTTED_SPACE_EXCEEDED_;
+    u32 sl = RtlLengthSid(sid), sz = 4 + 4 + sl;
+    if ((u8 *)h + sz > (u8 *)acl + acl->AclSize) return STATUS_ALLOTTED_SPACE_EXCEEDED_;
+    h->AceType = type; h->AceFlags = (u8)flags; h->AceSize = (u16)sz;
+    *(u32 *)(h + 1) = mask;
+    RtlCopySid(sl, (DN_SID *)((u8 *)(h + 1) + 4), sid);
+    if (rev > acl->AclRevision) acl->AclRevision = (u8)rev;
+    acl->AceCount++;
+    return STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS RtlAddAccessAllowedAce(DN_ACL *a, u32 rev, u32 mask, const DN_SID *s) { return dn_add_ace(a, rev, 0, mask, s, 0); }
+DN_EXPORT NTSTATUS RtlAddAccessAllowedAceEx(DN_ACL *a, u32 rev, u32 fl, u32 mask, const DN_SID *s) { return dn_add_ace(a, rev, fl, mask, s, 0); }
+DN_EXPORT NTSTATUS RtlAddAccessDeniedAce(DN_ACL *a, u32 rev, u32 mask, const DN_SID *s) { return dn_add_ace(a, rev, 0, mask, s, 1); }
+DN_EXPORT NTSTATUS RtlAddAccessDeniedAceEx(DN_ACL *a, u32 rev, u32 fl, u32 mask, const DN_SID *s) { return dn_add_ace(a, rev, fl, mask, s, 1); }
+DN_EXPORT NTSTATUS RtlAddAuditAccessAce(DN_ACL *a, u32 rev, u32 mask, const DN_SID *s, u8 ok, u8 bad)
+{ return dn_add_ace(a, rev, (ok ? 0x40u : 0) | (bad ? 0x80u : 0), mask, s, 2); }
+DN_EXPORT NTSTATUS RtlAddAuditAccessAceEx(DN_ACL *a, u32 rev, u32 fl, u32 mask, const DN_SID *s, u8 ok, u8 bad)
+{ return dn_add_ace(a, rev, fl | (ok ? 0x40u : 0) | (bad ? 0x80u : 0), mask, s, 2); }
+/* La etiqueta de integridad · SYSTEM_MANDATORY_LABEL_ACE_TYPE (0x11), la mascara es la politica (no-write-up, etc.) */
+DN_EXPORT NTSTATUS RtlAddMandatoryAce(DN_ACL *a, u32 rev, u32 fl, u32 policy, u32 type, const DN_SID *s)
+{ if (type != 0x11) return STATUS_INVALID_PARAMETER; return dn_add_ace(a, rev, fl, policy, s, 0x11); }
+DN_EXPORT NTSTATUS RtlQueryInformationAcl(const DN_ACL *acl, void *info, u32 len, u32 cls)
+{
+    if (cls == 1) { if (len < 4) return STATUS_INVALID_PARAMETER; *(u32 *)info = acl->AclRevision; return STATUS_SUCCESS; }
+    if (cls == 2) {
+        if (len < 12) return STATUS_INVALID_PARAMETER;
+        u32 used = sizeof(DN_ACL); const u8 *ace = (const u8 *)(acl + 1);
+        for (u32 i = 0; i < acl->AceCount; ++i) { used += ((const DN_ACE_HDR *)ace)->AceSize; ace += ((const DN_ACE_HDR *)ace)->AceSize; }
+        u32 *o = (u32 *)info; o[0] = acl->AceCount;
+        if (acl->AclSize < used) { o[1] = acl->AclSize; o[2] = 0; } else { o[1] = used; o[2] = acl->AclSize - used; }
+        return STATUS_SUCCESS;
+    }
+    return STATUS_INVALID_PARAMETER;
+}
+
+/* ══ lote 3 · el tiempo y los atomos ═══════════════════════════════════════════════════════════════════════════════════════════
+ * Medido con time.c y atom.c del oraculo. */
+
+/* TIME_FIELDS { Year, Month, Day, Hour, Minute, Second, Milliseconds, Weekday } (CSHORT) · el tiempo de NT cuenta 100 ns desde el
+ * 1 de enero de 1601, que fue LUNES (Weekday 1). */
+typedef short s16;
+typedef struct { s16 Year, Month, Day, Hour, Minute, Second, Milliseconds, Weekday; } DN_TIME_FIELDS;
+static int dn_leap(int y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
+static const u8 dn_mdays[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+DN_EXPORT void RtlTimeToTimeFields(const s64 *t, DN_TIME_FIELDS *tf)
+{
+    s64 ticks = *t;
+    s64 ms = ticks / 10000, days = ms / 86400000LL, rem = ms % 86400000LL;
+    tf->Milliseconds = (s16)(rem % 1000); rem /= 1000;
+    tf->Second = (s16)(rem % 60); rem /= 60;
+    tf->Minute = (s16)(rem % 60);
+    tf->Hour = (s16)(rem / 60);
+    tf->Weekday = (s16)((days + 1) % 7);
+    int y = 1601;
+    for (;;) { int dy = dn_leap(y) ? 366 : 365; if (days < dy) break; days -= dy; ++y; }
+    int m = 0;
+    for (;; ++m) { int dm = dn_mdays[m] + (m == 1 && dn_leap(y)); if (days < dm) break; days -= dm; }
+    tf->Year = (s16)y; tf->Month = (s16)(m + 1); tf->Day = (s16)(days + 1);
+}
+/* FALSE si algun campo esta fuera de rango (el dia segun el mes y el año) */
+DN_EXPORT u8 RtlTimeFieldsToTime(const DN_TIME_FIELDS *tf, s64 *t)
+{
+    if (tf->Milliseconds < 0 || tf->Milliseconds > 999 || tf->Second < 0 || tf->Second > 59 || tf->Minute < 0 || tf->Minute > 59 ||
+        tf->Hour < 0 || tf->Hour > 23 || tf->Month < 1 || tf->Month > 12 || tf->Day < 1 || tf->Year < 1601) return 0;
+    if (tf->Day > dn_mdays[tf->Month - 1] + (tf->Month == 2 && dn_leap(tf->Year))) return 0;
+    s64 days = 0;
+    for (int y = 1601; y < tf->Year; ++y) days += dn_leap(y) ? 366 : 365;
+    for (int m = 0; m < tf->Month - 1; ++m) days += dn_mdays[m] + (m == 1 && dn_leap(tf->Year));
+    days += tf->Day - 1;
+    *t = ((((days * 24 + tf->Hour) * 60 + tf->Minute) * 60 + tf->Second) * 1000 + tf->Milliseconds) * 10000LL;
+    return 1;
+}
+#define DN_TICKS_1970 116444736000000000LL
+DN_EXPORT u8 RtlTimeToSecondsSince1970(const s64 *t, u32 *secs)
+{
+    s64 s = (*t - DN_TICKS_1970) / 10000000LL;
+    if (*t < DN_TICKS_1970 || s > 0xFFFFFFFFLL) return 0;
+    *secs = (u32)s; return 1;
+}
+DN_EXPORT u8 RtlTimeToSecondsSince1980(const s64 *t, u32 *secs)
+{
+    const s64 t1980 = 119600064000000000LL;
+    s64 s = (*t - t1980) / 10000000LL;
+    if (*t < t1980 || s > 0xFFFFFFFFLL) return 0;
+    *secs = (u32)s; return 1;
+}
+/* LA ZONA HORARIA · sale de KUSER_SHARED_DATA.TimeZoneBias (0x7FFE0020, en 100 ns), la MISMA que leen los relojes de la pagina.
+ * Hoy daVE dice UTC (sesgo 0) en todas sus puertas, y aca tambien: una zona inventada solo en Rtl seria la contradiccion. */
+static s64 dn_tz_bias_100ns(void)
+{
+    volatile u32 *kb = (volatile u32 *)0x7FFE0020ull;   /* KSYSTEM_TIME { Low, High1, High2 } */
+    u32 hi, lo;
+    do { hi = kb[1]; lo = kb[0]; } while (hi != kb[2]);
+    return (s64)(((u64)hi << 32) | lo);
+}
+DN_EXPORT NTSTATUS RtlSystemTimeToLocalTime(const s64 *sys, s64 *local) { *local = *sys - dn_tz_bias_100ns(); return STATUS_SUCCESS; }
+DN_EXPORT NTSTATUS RtlLocalTimeToSystemTime(const s64 *local, s64 *sys) { *sys = *local + dn_tz_bias_100ns(); return STATUS_SUCCESS; }
+/* RTL_TIME_ZONE_INFORMATION (172 B) y RTL_DYNAMIC_TIME_ZONE_INFORMATION (432 B) · NO se arman aca: se piden a
+ * NtQuerySystemInformation (SystemCurrentTimeZoneInformation 44, SystemDynamicTimeZoneInformation 102), que contesta dave/nt/info.c.
+ * time.c compara las dos puertas byte a byte; armarlas en dos sitios es como empiezan a no coincidir. */
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_qsi_fn)(u32, void *, u32, u32 *);
+static NTSTATUS dn_qsi(u32 cls, void *buf, u32 len)
+{
+    dn_qsi_fn f = (dn_qsi_fn)dave_native_imports[DN_IMP_QuerySysInfo];
+    u32 rl = 0;
+    return f ? f(cls, buf, len, &rl) : (NTSTATUS)0xC0000002u;
+}
+DN_EXPORT NTSTATUS RtlQueryTimeZoneInformation(void *tzi) { return dn_qsi(44, tzi, 172); }
+DN_EXPORT NTSTATUS RtlQueryDynamicTimeZoneInformation(void *dtzi) { return dn_qsi(102, dtzi, 432); }
+/* Cambiar la zona del SISTEMA pide SeTimeZonePrivilege, que el usuario estandar tiene DESHABILITADO (TokenPrivileges): NT contesta
+ * STATUS_PRIVILEGE_NOT_HELD.  (NtSetSystemTime es una syscall: dave/nt/atom.c.) */
+DN_EXPORT NTSTATUS RtlSetTimeZoneInformation(const void *tzi) { (void)tzi; return (NTSTATUS)0xC0000061u; }
+
+/* ── LAS TABLAS DE ATOMOS ── un atomo ENTERO es < 0xC000 (MAXINTATOM) y se escribe «#n»; los de nombre se cuentan desde 0xC000, sin
+ * distinguir mayusculas, con cuenta de referencias, y un atomo «clavado» (pin) no se borra.  Lista simple: lo observable (valores,
+ * cuentas, errores, truncado del nombre) es el de NT; la tabla hash interna de Windows no se ve desde afuera. */
+#define DN_MAXINTATOM 0xC000u
+#define DN_MAX_ATOM_LEN 255u
+#define DN_ATOM_SIG 0x6D6F7441u   /* «Atom» */
+#define STATUS_WAS_LOCKED_ ((NTSTATUS)0x40000019u)
+#define STATUS_OBJECT_NAME_INVALID_ ((NTSTATUS)0xC0000033u)
+#define STATUS_OBJECT_NAME_NOT_FOUND_ ((NTSTATUS)0xC0000034u)
+#define STATUS_INVALID_HANDLE_ ((NTSTATUS)0xC0000008u)
+typedef struct dn_atom { struct dn_atom *next; u16 atom, refs; u8 pinned; u16 len; u16 name[DN_MAX_ATOM_LEN + 1]; } DN_ATOM;
+typedef struct { u32 sig; RTL_CRITICAL_SECTION cs; DN_ATOM *head; u8 used[0x4000 / 8]; } DN_ATOMTAB;
+static int dn_atom_eq(const DN_ATOM *a, const u16 *n, u32 len)
+{
+    if (a->len != len) return 0;
+    for (u32 i = 0; i < len; ++i) if (dn_upcase(a->name[i]) != dn_upcase(n[i])) return 0;
+    return 1;
+}
+/* STATUS_MORE_ENTRIES = no es entero (seguir con el nombre) */
+static NTSTATUS dn_atom_integral(const u16 *name, u32 len, u16 *atom)
+{
+    u32 v;
+    if ((u64)name >> 16) {
+        if (!len) return STATUS_OBJECT_NAME_INVALID_;
+        if (name[0] == '#') {
+            u32 i = 1; v = 0;
+            while (i < len && name[i] >= '0' && name[i] <= '9') v = v * 10 + (u32)(name[i++] - '0');
+            if (i > 1 && i == len) goto done;
+        }
+        if (len > DN_MAX_ATOM_LEN) return STATUS_INVALID_PARAMETER;
+        return (NTSTATUS)0x00000105u;
+    }
+    v = (u32)(u64)name;
+done:
+    if (!v || v >= DN_MAXINTATOM) return STATUS_INVALID_PARAMETER;
+    *atom = (u16)v;
+    return STATUS_SUCCESS;
+}
+static DN_ATOM *dn_atom_find(DN_ATOMTAB *t, u16 atom) { for (DN_ATOM *a = t->head; a; a = a->next) if (a->atom == atom) return a; return 0; }
+static NTSTATUS dn_atom_add(DN_ATOMTAB *t, const u16 *name, u32 len, u16 *atom)
+{
+    NTSTATUS st = dn_atom_integral(name, len, atom);
+    if (st != (NTSTATUS)0x00000105u) return st;
+    for (DN_ATOM *a = t->head; a; a = a->next) if (dn_atom_eq(a, name, len)) { a->refs++; *atom = a->atom; return STATUS_SUCCESS; }
+    u32 idx = 0; while (idx < 0x4000 && (t->used[idx / 8] & (1u << (idx % 8)))) ++idx;
+    if (idx >= 0x4000) return STATUS_NO_MEMORY;
+    DN_ATOM *a = (DN_ATOM *)dn_alloc(sizeof(DN_ATOM)); if (!a) return STATUS_NO_MEMORY;
+    t->used[idx / 8] |= (u8)(1u << (idx % 8));
+    a->atom = (u16)(DN_MAXINTATOM + idx); a->refs = 1; a->pinned = 0; a->len = (u16)len;
+    for (u32 i = 0; i < len; ++i) a->name[i] = name[i];
+    a->name[len] = 0;
+    a->next = t->head; t->head = a;
+    *atom = a->atom;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS dn_atom_delete(DN_ATOMTAB *t, u16 atom)
+{
+    DN_ATOM **pp = &t->head;
+    while (*pp && (*pp)->atom != atom) pp = &(*pp)->next;
+    if (atom < DN_MAXINTATOM || !*pp) return STATUS_INVALID_HANDLE_;
+    DN_ATOM *a = *pp;
+    if (a->pinned) return STATUS_WAS_LOCKED_;
+    if (--a->refs) return STATUS_SUCCESS;
+    *pp = a->next;
+    u32 idx = a->atom - DN_MAXINTATOM; t->used[idx / 8] &= (u8)~(1u << (idx % 8));
+    dn_free(a);
+    return STATUS_SUCCESS;
+}
+/* El nombre «#n» de un atomo entero, truncado como NT: con `len` en WCHAR del buffer (0 = solo medir) */
+static u32 dn_atom_intname(u16 *buf, u32 len, u16 atom)
+{
+    u16 tmp[8]; u32 n = 0; char d[6]; u32 k = 0, v = atom;
+    do { d[k++] = (char)('0' + v % 10); v /= 10; } while (v);
+    tmp[n++] = '#'; while (k) tmp[n++] = (u16)d[--k];
+    if (!len) return n * 2;
+    if (len <= n) n = len - 1;
+    for (u32 i = 0; i < n; ++i) buf[i] = tmp[i];
+    buf[n] = 0;
+    return n * 2;
+}
+static NTSTATUS dn_atom_lock(DN_ATOMTAB *t)
+{ if (!t || t->sig != DN_ATOM_SIG) return STATUS_INVALID_PARAMETER; RtlEnterCriticalSection(&t->cs); return STATUS_SUCCESS; }
+DN_EXPORT NTSTATUS RtlCreateAtomTable(u32 size, DN_ATOMTAB **out)
+{
+    if (*out) return size ? STATUS_INVALID_PARAMETER : STATUS_SUCCESS;
+    DN_ATOMTAB *t = (DN_ATOMTAB *)dn_alloc(sizeof(DN_ATOMTAB)); if (!t) return STATUS_NO_MEMORY;
+    u8 *b = (u8 *)t; for (u64 i = 0; i < sizeof(*t); ++i) b[i] = 0;
+    t->sig = DN_ATOM_SIG; RtlInitializeCriticalSection(&t->cs);
+    *out = t;
+    return STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS RtlDestroyAtomTable(DN_ATOMTAB *t)
+{
+    if (!t || t->sig != DN_ATOM_SIG) return STATUS_INVALID_PARAMETER;
+    for (DN_ATOM *a = t->head, *n; a; a = n) { n = a->next; dn_free(a); }
+    t->sig = 0; dn_free(t);
+    return STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS RtlAddAtomToAtomTable(DN_ATOMTAB *t, const u16 *name, u16 *atom)
+{
+    NTSTATUS st = dn_atom_lock(t); if (st) return st;
+    st = dn_atom_add(t, name, ((u64)name >> 16) ? (u32)dn_wcslen(name) : 0, atom);
+    RtlLeaveCriticalSection(&t->cs);
+    return st;
+}
+DN_EXPORT NTSTATUS RtlLookupAtomInAtomTable(DN_ATOMTAB *t, const u16 *name, u16 *atom)
+{
+    NTSTATUS st = dn_atom_lock(t); if (st) return st;
+    u32 len = ((u64)name >> 16) ? (u32)dn_wcslen(name) : 0;
+    st = dn_atom_integral(name, len, atom);
+    if (st == (NTSTATUS)0x00000105u) {
+        st = STATUS_OBJECT_NAME_NOT_FOUND_;
+        for (DN_ATOM *a = t->head; a; a = a->next) if (dn_atom_eq(a, name, len)) { *atom = a->atom; st = STATUS_SUCCESS; break; }
+    }
+    RtlLeaveCriticalSection(&t->cs);
+    return st;
+}
+DN_EXPORT NTSTATUS RtlDeleteAtomFromAtomTable(DN_ATOMTAB *t, u16 atom)
+{
+    NTSTATUS st = dn_atom_lock(t); if (st) return st;
+    st = dn_atom_delete(t, atom);
+    RtlLeaveCriticalSection(&t->cs);
+    return st;
+}
+DN_EXPORT NTSTATUS RtlPinAtomInAtomTable(DN_ATOMTAB *t, u16 atom)
+{
+    NTSTATUS st = dn_atom_lock(t); if (st) return st;
+    DN_ATOM *a = atom >= DN_MAXINTATOM ? dn_atom_find(t, atom) : 0;
+    if (a) a->pinned = 1;
+    RtlLeaveCriticalSection(&t->cs);
+    return STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS RtlEmptyAtomTable(DN_ATOMTAB *t, u8 delete_pinned)
+{
+    NTSTATUS st = dn_atom_lock(t); if (st) return st;
+    DN_ATOM **pp = &t->head;
+    while (*pp) {
+        DN_ATOM *a = *pp;
+        if (!delete_pinned && a->pinned) { pp = &a->next; continue; }
+        *pp = a->next;
+        u32 idx = a->atom - DN_MAXINTATOM; t->used[idx / 8] &= (u8)~(1u << (idx % 8));
+        dn_free(a);
+    }
+    RtlLeaveCriticalSection(&t->cs);
+    return STATUS_SUCCESS;
+}
+/* RtlQueryAtomInAtomTable(t, atom, *ref, *pin, name, *len) · *len en BYTES; con *len = 0 mide y contesta BUFFER_TOO_SMALL */
+DN_EXPORT NTSTATUS RtlQueryAtomInAtomTable(DN_ATOMTAB *t, u16 atom, u32 *ref, u32 *pin, u16 *name, u32 *len)
+{
+    if (!atom) return STATUS_INVALID_PARAMETER;
+    NTSTATUS st = dn_atom_lock(t); if (st) return st;
+    u32 wlen = 0;
+    if (atom < DN_MAXINTATOM) {
+        if (len) wlen = dn_atom_intname(name, *len / 2 ? *len / 2 : 0, atom);
+        if (ref) *ref = 1;
+        if (pin) *pin = 1;
+    } else {
+        DN_ATOM *a = dn_atom_find(t, atom);
+        if (!a) st = STATUS_INVALID_HANDLE_;
+        else {
+            wlen = (u32)a->len * 2;
+            if (ref) *ref = a->refs;
+            if (pin) *pin = a->pinned;
+            if (len && *len) {
+                if (wlen > *len - 2) wlen = *len - 2;
+                if (name) { for (u32 i = 0; i < wlen / 2; ++i) name[i] = a->name[i]; name[wlen / 2] = 0; }
+            }
+        }
+    }
+    RtlLeaveCriticalSection(&t->cs);
+    if (st == STATUS_SUCCESS && len) { if (!*len) st = STATUS_BUFFER_TOO_SMALL; *len = wlen; }
+    return st;
+}
+
+/* Los atomos GLOBALES (NtAddAtom y compania) son syscalls y viven del lado de daVE: dave/nt/atom.c (compartidos entre procesos). */
+
+/* ══ lote 4 · direcciones IP en texto · RtlIpv4/Ipv6 StringToAddress y AddressToString ═══════════════════════════════════════════
+ * Implementacion PROPIA (no copiada) de la conducta que mide rtl.c del oraculo, que es la de Windows con sus rarezas:
+ *   IPv4 · de 1 a 4 componentes (el ultimo absorbe los bytes que faltan: «1.2.3» es 1.2.0.3), octal con 0 y hex con 0x SOLO si no es
+ *          estricto, y en estricto exactamente cuatro; «:puerto» al final (1..65535); el terminador apunta a donde se dejo de leer.
+ *   IPv6 · grupos hex de hasta 4 digitos, «::» una vez, un IPv4 al final, «0x» en el ULTIMO grupo (Windows lo acepta: el terminador es
+ *          la x), y en la forma Ex «[...]», «%scope» y «]:puerto». */
+static int dn_hexval(u16 c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+/* Un componente IPv4 · 1 si leyo algun digito (avanza *s), 0 si no.  El desborde de 32 bits es fallo. */
+static int dn_ip4_part(const u16 **s, int strict, u32 *out)
+{
+    const u16 *p = *s; int base = 10, any = 0; u32 v = 0;
+    if (*p == '.') { *s = p + 1; return 0; }
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) { p += 2; if (strict) { *s = p; return 0; } base = 16; }
+    else if (p[0] == '0' && p[1] >= '0' && p[1] <= '9') { p += 1; if (strict) { *s = p; return 0; } base = 8; }
+    for (;; ++p) {
+        int d = dn_hexval(*p);
+        if (d < 0 || d >= base) break;
+        u32 nv = v * (u32)base + (u32)d;
+        if (nv < v) { *s = p; return 0; }
+        v = nv; any = 1;
+    }
+    *s = p;
+    if (any) *out = v;
+    return any;
+}
+static NTSTATUS dn_ip4_parse(const u16 *s, int strict, const u16 **term, u8 *addr, u16 *port)
+{
+    u32 f[4]; int n = 0;
+    for (;;) {
+        if (!dn_ip4_part(&s, strict, &f[n])) goto bad;
+        n++;
+        if (*s != '.') break;
+        if (n == 4) goto bad;
+        s++;
+    }
+    if (strict && n < 4) goto bad;
+    {
+        u32 lim_last = n == 4 ? 0xFF : n == 3 ? 0xFFFF : n == 2 ? 0xFFFFFF : 0xFFFFFFFFu;
+        for (int i = 0; i < n - 1; ++i) if (f[i] > 0xFF) goto bad;
+        if (f[n - 1] > lim_last) goto bad;
+        u32 tail = f[n - 1];
+        for (int i = 0; i < n - 1; ++i) addr[i] = (u8)f[i];
+        for (int i = 3; i >= n - 1; --i) { addr[i] = (u8)tail; tail >>= 8; }
+    }
+    if (term) *term = s;
+    if (*s == ':') {
+        u32 pv; s++;
+        if (!dn_ip4_part(&s, 0, &pv) || !pv || pv > 0xFFFF || *s) goto bad;
+        if (port) { *port = (u16)((pv >> 8) | (pv << 8)); if (term) *term = s; }
+    }
+    if (!term && *s) return STATUS_INVALID_PARAMETER;
+    return STATUS_SUCCESS;
+bad:
+    if (term) *term = s;
+    return STATUS_INVALID_PARAMETER;
+}
+DN_EXPORT NTSTATUS RtlIpv4StringToAddressW(const u16 *s, u8 strict, const u16 **term, void *addr)
+{ return dn_ip4_parse(s, strict, term, (u8 *)addr, 0); }
+DN_EXPORT NTSTATUS RtlIpv4StringToAddressExW(const u16 *s, u8 strict, void *addr, u16 *port)
+{ if (!s || !addr || !port) return STATUS_INVALID_PARAMETER; return dn_ip4_parse(s, strict, 0, (u8 *)addr, port); }
+/* Las A pasan por un buffer ancho de tamaño FIJO (32 para IPv4, 128 para IPv6), como Windows: una cadena mas larga se corta ahi. */
+static void dn_a2w(const char *a, u16 *w, u32 cap) { u32 i = 0; for (; i + 1 < cap && a[i]; ++i) w[i] = (u8)a[i]; w[i] = 0; }
+DN_EXPORT NTSTATUS RtlIpv4StringToAddressA(const char *s, u8 strict, const char **term, void *addr)
+{
+    u16 w[32]; const u16 *wt = w; dn_a2w(s, w, 32);
+    NTSTATUS st = RtlIpv4StringToAddressW(w, strict, &wt, addr);
+    if (term) *term = s + (wt - w);
+    return st;
+}
+DN_EXPORT NTSTATUS RtlIpv4StringToAddressExA(const char *s, u8 strict, void *addr, u16 *port)
+{ u16 w[32]; if (!s) return STATUS_INVALID_PARAMETER; dn_a2w(s, w, 32); return RtlIpv4StringToAddressExW(w, strict, addr, port); }
+
+/* Un grupo IPv6 como lo lee strtoul: el primer caracter tiene que ser un digito hex; en base 16 admite «0x»; satura en 0x7FFFFFFF. */
+static int dn_ip6_part(const u16 **s, int base, u32 *out)
+{
+    const u16 *p = *s;
+    if (dn_hexval(*p) < 0) return 0;
+    if (base == 16 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        if (dn_hexval(p[2]) < 0) { *out = 0; *s = p + 1; return 1; }   /* «0x» sin nada valido: se queda en el 0 */
+        p += 2;
+    }
+    u64 v = 0; const u16 *q = p;
+    for (;; ++q) { int d = dn_hexval(*q); if (d < 0 || d >= base) break; if (v < 0x100000000ull) v = v * (u64)base + (u64)d; }
+    if (q == p) return 0;
+    *out = v > 0x7FFFFFFF ? 0x7FFFFFFF : (u32)v;
+    *s = q;
+    return 1;
+}
+static NTSTATUS dn_ip6_parse(const u16 *s, int ex, const u16 **term, u8 *a, u32 *scope, u16 *port)
+{
+    int bracket = 0, has0x = 0, big = 0, nb = 0, n4 = 0, gap = -1;
+    u32 v = 0, sc = 0, pt = 0; const u16 *prev;
+    if (s[0] == '[') { if (!ex) goto bad; bracket = 1; s++; }
+    if (s[0] == ':') { if (s[1] != ':') goto bad; s++; a[0] = a[1] = 0; }
+    for (;;) {
+        if (!n4 && *s == ':') {                                   /* el «::» */
+            if (gap != -1) goto bad;
+            s++; prev = s; gap = nb;
+            if (nb == 14 || !dn_ip6_part(&s, 16, &v)) break;
+            s = prev;
+        } else prev = s;
+        if (!n4 && nb <= (gap != -1 ? 10 : 12)) {                 /* ¿empieza un IPv4? */
+            if (dn_ip6_part(&s, 10, &v) && *s == '.') n4 = 1;
+            s = prev;
+        }
+        if (n4) {
+            if (!dn_ip6_part(&s, 10, &v)) goto bad;
+            if (s - prev > 3 || v > 255) big = 1;
+            else {
+                if (*s != '.' && (n4 < 4 || (nb < 15 && gap == -1))) goto bad;
+                a[nb++] = (u8)v;
+            }
+            if (n4 == 4 || *s != '.') break;
+            n4++;
+        } else {
+            if (!dn_ip6_part(&s, 16, &v)) goto bad;
+            if (prev[0] == '0' && (prev[1] == 'x' || prev[1] == 'X')) {
+                if (term) *term = prev + 1;                       /* Windows dice que la «x» es el terminador */
+                if (nb < 14 && gap == -1) return STATUS_INVALID_PARAMETER;
+                a[nb] = (u8)(v >> 8); a[nb + 1] = (u8)v; nb += 2; has0x = 1;
+                goto fill;
+            }
+            if (*s != ':' && nb < 14 && gap == -1) goto bad;
+            if (s - prev > 4) big = 1; else { a[nb] = (u8)(v >> 8); a[nb + 1] = (u8)v; }
+            nb += 2;
+            if (*s != ':' || (gap != -1 && s[1] == ':')) break;
+        }
+        if (nb == (gap != -1 ? 14 : 16)) break;
+        if (big) return STATUS_INVALID_PARAMETER;
+        s++;
+    }
+    if (term) *term = s;
+    if (big) return STATUS_INVALID_PARAMETER;
+fill:
+    if (gap == -1) { if (nb < 16) goto bad; }
+    else {
+        int tail = nb - gap;
+        for (int i = tail - 1; i >= 0; --i) a[16 - tail + i] = a[gap + i];
+        for (int i = gap; i < 16 - tail; ++i) a[i] = 0;
+    }
+    if (ex) {
+        if (has0x) goto bad;
+        if (*s == '%') { s++; if (!dn_ip4_part(&s, 1, &sc)) goto bad; }
+        if (bracket) {
+            if (*s != ']') goto bad;
+            s++;
+            if (*s == ':') {
+                s++;
+                if (!dn_ip4_part(&s, 0, &pt) || !pt || pt > 0xFFFF || *s) goto bad;
+                pt = ((pt >> 8) | (pt << 8)) & 0xFFFF;
+            }
+        }
+    }
+    if (!term && *s) return STATUS_INVALID_PARAMETER;
+    if (scope) *scope = sc;
+    if (port) *port = (u16)pt;
+    return STATUS_SUCCESS;
+bad:
+    if (term) *term = s;
+    return STATUS_INVALID_PARAMETER;
+}
+DN_EXPORT NTSTATUS RtlIpv6StringToAddressW(const u16 *s, const u16 **term, void *addr)
+{ return dn_ip6_parse(s, 0, term, (u8 *)addr, 0, 0); }
+DN_EXPORT NTSTATUS RtlIpv6StringToAddressExW(const u16 *s, void *addr, u32 *scope, u16 *port)
+{ if (!s || !addr || !scope || !port) return STATUS_INVALID_PARAMETER; return dn_ip6_parse(s, 1, 0, (u8 *)addr, scope, port); }
+DN_EXPORT NTSTATUS RtlIpv6StringToAddressA(const char *s, const char **term, void *addr)
+{
+    u16 w[128]; const u16 *wt = 0; dn_a2w(s, w, 128);
+    NTSTATUS st = RtlIpv6StringToAddressW(w, &wt, addr);
+    if (term && wt) *term = s + (wt - w);
+    return st;
+}
+DN_EXPORT NTSTATUS RtlIpv6StringToAddressExA(const char *s, void *addr, u32 *scope, u16 *port)
+{ u16 w[128]; if (!s) return STATUS_INVALID_PARAMETER; dn_a2w(s, w, 128); return RtlIpv6StringToAddressExW(w, addr, scope, port); }
+
+/* ── DE DIRECCION A TEXTO ── *size es la capacidad en caracteres CON el NUL; si no alcanza: INVALID_PARAMETER y el tamaño necesario. */
+static u32 dn_put_u(char *o, u32 v, int hex)
+{
+    char t[12]; u32 n = 0, k = 0;
+    do { u32 d = hex ? v & 15 : v % 10; t[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10); v = hex ? v >> 4 : v / 10; } while (v);
+    while (n) o[k++] = t[--n];
+    return k;
+}
+static u32 dn_ip4_text(const u8 *a, u16 port, char *o)
+{
+    u32 n = 0;
+    for (int i = 0; i < 4; ++i) { if (i) o[n++] = '.'; n += dn_put_u(o + n, a[i], 0); }
+    if (port) { o[n++] = ':'; n += dn_put_u(o + n, (u32)((port >> 8) | ((port & 0xFF) << 8)), 0); }
+    o[n] = 0;
+    return n;
+}
+DN_EXPORT NTSTATUS RtlIpv4AddressToStringExA(const void *a, u16 port, char *buf, u32 *size)
+{
+    char t[32]; if (!a || !buf || !size) return STATUS_INVALID_PARAMETER;
+    u32 n = dn_ip4_text((const u8 *)a, port, t);
+    if (*size > n) { *size = n + 1; for (u32 i = 0; i <= n; ++i) buf[i] = t[i]; return STATUS_SUCCESS; }
+    *size = n + 1; return STATUS_INVALID_PARAMETER;
+}
+DN_EXPORT NTSTATUS RtlIpv4AddressToStringExW(const void *a, u16 port, u16 *buf, u32 *size)
+{
+    char t[32]; if (!a || !buf || !size) return STATUS_INVALID_PARAMETER;
+    u32 n = dn_ip4_text((const u8 *)a, port, t);
+    if (*size > n) { *size = n + 1; for (u32 i = 0; i <= n; ++i) buf[i] = (u8)t[i]; return STATUS_SUCCESS; }
+    *size = n + 1; return STATUS_INVALID_PARAMETER;
+}
+DN_EXPORT char *RtlIpv4AddressToStringA(const void *a, char *buf) { u32 sz = 16; if (RtlIpv4AddressToStringExA(a, 0, buf, &sz)) sz = 0; return buf + sz - 1; }
+DN_EXPORT u16 *RtlIpv4AddressToStringW(const void *a, u16 *buf) { u32 sz = 16; if (RtlIpv4AddressToStringExW(a, 0, buf, &sz)) sz = 0; return buf + sz - 1; }
+/* ¿Se escribe con un IPv4 al final?  Los mapeados (::ffff:a.b.c.d), los compatibles (::a.b.c.d salvo los dos ultimos bytes solos),
+ * los traducidos (::ffff:0:a.b.c.d) e ISATAP (…:0:5efe:a.b.c.d / …:200:5efe:…). */
+static int dn_ip6_has_v4(const u8 *a)
+{
+    u16 w[8]; for (int i = 0; i < 8; ++i) w[i] = (u16)(a[2 * i] << 8 | a[2 * i + 1]);
+    if (w[5] == 0x5efe && (w[4] & ~0x0200) == 0) return 1;
+    if (w[0] || w[1] || w[2] || w[3]) return 0;
+    if (w[4] != 0 && w[4] != 0xffff) return 0;
+    if (w[4] == 0 && w[5] != 0 && w[5] != 0xffff) return 0;
+    if (w[4] == 0xffff && w[5] != 0) return 0;
+    if (w[6] == 0) return 0;
+    return 1;
+}
+static u32 dn_ip6_text(const u8 *a, u32 scope, u16 port, char *o)
+{
+    u16 w[8]; for (int i = 0; i < 8; ++i) w[i] = (u16)(a[2 * i] << 8 | a[2 * i + 1]);
+    int end = dn_ip6_has_v4(a) ? 6 : 8, gap = -1, glen = 1;
+    for (int i = 0; i < end; ++i) {                               /* la corrida de ceros MAS LARGA (de 2 o mas), la primera si empatan */
+        int len = 0; while (i < end && !w[i]) { ++i; ++len; }
+        if (len > glen) { gap = i - len; glen = len; }
+    }
+    u32 n = 0;
+    if (port) o[n++] = '[';
+    for (int i = 0; i < end; ) {
+        if (i == gap) { o[n++] = ':'; i += glen; if (i == end) o[n++] = ':'; continue; }
+        if (i > 0) o[n++] = ':';
+        n += dn_put_u(o + n, w[i], 1);
+        i++;
+    }
+    if (end == 6) { if (o[n - 1] != ':') o[n++] = ':'; n += dn_ip4_text(a + 12, 0, o + n); }
+    if (scope) { o[n++] = '%'; n += dn_put_u(o + n, scope, 0); }
+    if (port) { o[n++] = ']'; o[n++] = ':'; n += dn_put_u(o + n, (u32)((port >> 8) | ((port & 0xFF) << 8)), 0); }
+    o[n] = 0;
+    return n;
+}
+DN_EXPORT NTSTATUS RtlIpv6AddressToStringExA(const void *a, u32 scope, u16 port, char *buf, u32 *size)
+{
+    char t[72]; if (!a || !buf || !size) return STATUS_INVALID_PARAMETER;
+    u32 need = dn_ip6_text((const u8 *)a, scope, port, t) + 1;
+    NTSTATUS st = STATUS_INVALID_PARAMETER;
+    if (*size >= need) { for (u32 i = 0; i < need; ++i) buf[i] = t[i]; st = STATUS_SUCCESS; }
+    *size = need;
+    return st;
+}
+DN_EXPORT NTSTATUS RtlIpv6AddressToStringExW(const void *a, u32 scope, u16 port, u16 *buf, u32 *size)
+{
+    char t[72]; if (!a || !buf || !size) return STATUS_INVALID_PARAMETER;
+    u32 need = dn_ip6_text((const u8 *)a, scope, port, t) + 1;
+    NTSTATUS st = STATUS_INVALID_PARAMETER;
+    if (*size >= need) { for (u32 i = 0; i < need; ++i) buf[i] = (u8)t[i]; st = STATUS_SUCCESS; }
+    *size = need;
+    return st;
+}
+DN_EXPORT char *RtlIpv6AddressToStringA(const void *a, char *buf)
+{ u32 sz = 46; if (!a || !buf) return buf - 1; buf[45] = 0; RtlIpv6AddressToStringExA(a, 0, 0, buf, &sz); return buf + sz - 1; }
+DN_EXPORT u16 *RtlIpv6AddressToStringW(const void *a, u16 *buf)
+{ u32 sz = 46; if (!a || !buf) return buf; buf[45] = 0; if (RtlIpv6AddressToStringExW(a, 0, 0, buf, &sz)) return buf; return buf + sz - 1; }
+
+/* ══ lote 5 · LZNT1 · RtlCompressBuffer, RtlDecompressBuffer/Fragment, RtlGetCompressionWorkSpaceSize ══════════════════════════════
+ * El formato de NTFS: fragmentos de hasta 4 KiB con cabecera de 16 bits (bit 15 = comprimido, bits 12-14 = firma 3, bits 0-11 = largo
+ * de los datos - 1).  Dentro de un fragmento comprimido, grupos de 8 fichas con un byte de banderas: 0 = un literal, 1 = una
+ * referencia hacia atras de 16 bits cuyo reparto desplazamiento/largo depende de CUANTO va escrito del fragmento (12/4 al principio,
+ * hasta 4/12).  Implementacion propia: el compresor busca la coincidencia mas larga (codicioso) y, si comprimir no achica, guarda el
+ * fragmento crudo — que es lo que hace NT. */
+#define DN_LZ_FMT_MASK 0x00FF
+#define STATUS_UNSUPPORTED_COMPRESSION_ ((NTSTATUS)0xC000025Fu)
+#define STATUS_BAD_COMPRESSION_BUFFER_  ((NTSTATUS)0xC0000242u)
+static NTSTATUS dn_lz_format(u16 fmt)
+{
+    switch (fmt & DN_LZ_FMT_MASK) {
+    case 2: return STATUS_SUCCESS;                                 /* COMPRESSION_FORMAT_LZNT1 */
+    case 0: case 1: return STATUS_INVALID_PARAMETER;               /* NONE, DEFAULT */
+    default: return STATUS_UNSUPPORTED_COMPRESSION_;
+    }
+}
+DN_EXPORT NTSTATUS RtlGetCompressionWorkSpaceSize(u16 fmt, u32 *cws, u32 *dws)
+{
+    NTSTATUS st = dn_lz_format(fmt); if (st) return st;
+    if (cws) *cws = 0x1000 * 2;                                    /* la tabla del buscador de NT; aca alcanza con que no sea 0 */
+    if (dws) *dws = 0x1000;
+    return STATUS_SUCCESS;
+}
+static u32 dn_lz_dispbits(u32 pos) { u32 db = 12; while (db > 4 && !((1u << (db - 1)) < pos)) --db; return db; }
+/* Comprime UN fragmento (n <= 4096) en `out`; devuelve el largo de los datos o 0 si no achica (o no entra). */
+static u32 dn_lz_chunk(const u8 *src, u32 n, u8 *out, u32 cap, int force)
+{
+    u32 pos = 0, o = 0;
+    while (pos < n) {
+        if (o + 1 > cap) return 0;
+        u32 fo = o++; u8 flags = 0;
+        for (int bit = 0; bit < 8 && pos < n; ++bit) {
+            u32 db = dn_lz_dispbits(pos), lb = 16 - db, maxlen = (1u << lb) + 2, maxdisp = 1u << db;
+            u32 best = 0, bestd = 0, from = pos > maxdisp ? pos - maxdisp : 0;
+            for (u32 j = from; j < pos; ++j) {
+                u32 l = 0; while (l < maxlen && pos + l < n && src[j + l] == src[pos + l]) ++l;
+                if (l > best) { best = l; bestd = pos - j; if (l == maxlen) break; }
+            }
+            if (best >= 3) {
+                if (o + 2 > cap) return 0;
+                u16 code = (u16)(((bestd - 1) << lb) | (best - 3));
+                out[o++] = (u8)code; out[o++] = (u8)(code >> 8);
+                flags |= (u8)(1u << bit); pos += best;
+            } else {
+                if (o + 1 > cap) return 0;
+                out[o++] = src[pos++];
+            }
+        }
+        out[fo] = flags;
+    }
+    return (o < n || force) ? o : 0;
+}
+DN_EXPORT NTSTATUS RtlCompressBuffer(u16 fmt, const u8 *src, u32 n, u8 *dst, u32 cap, u32 chunk, u32 *final, void *ws)
+{
+    (void)chunk; (void)ws;
+    NTSTATUS st = dn_lz_format(fmt); if (st) return st;
+    u32 si = 0, di = 0;
+    while (si < n) {
+        u32 b = n - si < 0x1000 ? n - si : 0x1000;
+        if (di + 2 > cap) return STATUS_BUFFER_TOO_SMALL;
+        /* un fragmento crudo tiene que medir 4 KiB (RtlDecompressFragment rechaza uno corto): el corto va comprimido aunque crezca */
+        u32 c = dn_lz_chunk(src + si, b, dst + di + 2, cap - di - 2, b < 0x1000);
+        if (c) { u16 h = (u16)(0xB000 | (c - 1)); dst[di] = (u8)h; dst[di + 1] = (u8)(h >> 8); di += 2 + c; }
+        else {
+            if (di + 2 + b > cap) return STATUS_BUFFER_TOO_SMALL;
+            u16 h = (u16)(0x3000 | (b - 1)); dst[di] = (u8)h; dst[di + 1] = (u8)(h >> 8);
+            for (u32 i = 0; i < b; ++i) dst[di + 2 + i] = src[si + i];
+            di += 2 + b;
+        }
+        si += b;
+    }
+    if (final) *final = di;
+    return STATUS_SUCCESS;
+}
+/* Descomprime UN fragmento comprimido · 0 si los datos estan rotos (una referencia antes del principio, un codigo cortado). */
+static u8 *dn_lz_unchunk(u8 *dst, u32 dcap, const u8 *src, u32 n)
+{
+    const u8 *s = src, *se = src + n; u8 *d = dst, *de = dst + dcap;
+    while (s < se && d < de) {
+        u16 flags = (u16)(0x8000 | *s++);
+        while ((flags & 0xFF00) && s < se) {
+            if (flags & 1) {
+                if (s + 2 > se) return 0;
+                u16 code = (u16)(s[0] | (s[1] << 8)); s += 2;
+                u32 db = dn_lz_dispbits((u32)(d - dst)), lb = 16 - db;
+                u32 len = (code & ((1u << lb) - 1)) + 3, disp = (u32)(code >> lb) + 1;
+                if ((u64)(d - dst) < disp) return 0;
+                while (len--) { if (d >= de) return d; *d = *(d - disp); d++; }
+            } else {
+                if (d >= de) return d;
+                *d++ = *s++;
+            }
+            flags >>= 1;
+        }
+    }
+    return d;
+}
+static u16 dn_lz_hdr(const u8 *p) { return (u16)(p[0] | (p[1] << 8)); }
+/* `frag` = la llamada es RtlDecompressFragment.  Dos conductas de Windows que el oraculo marca (y Wine no tiene):
+ *   · en modo fragmento, un fragmento SIN comprimir mas corto que 4 KiB es un buffer roto;
+ *   · el fragmento que el desplazamiento corta se ve RELLENO con ceros hasta 4 KiB: si el desplazamiento cae en el relleno, lo que sale
+ *     son ceros (offset 4095 → 1 cero; un fragmento vacio con offset 1 → 4095 ceros). */
+static NTSTATUS dn_lz_decompress(u16 fmt, u8 *dst, u32 dcap, const u8 *src, u32 n, u32 offset, u32 *final, u8 *ws, int frag)
+{
+    NTSTATUS st = dn_lz_format(fmt); if (st) return st;
+    const u8 *s = src, *se = src + n; u8 *d = dst, *de = dst + dcap;
+    if (s + 2 > se) return STATUS_BAD_COMPRESSION_BUFFER_;
+    while (offset >= 0x1000 && s + 2 <= se) {                     /* los fragmentos enteros que quedan antes del desplazamiento */
+        u16 h = dn_lz_hdr(s); s += 2;
+        if (!h) goto out;
+        u32 cs = (h & 0xFFFu) + 1;
+        if (s + cs > se) return STATUS_BAD_COMPRESSION_BUFFER_;
+        s += cs; offset -= 0x1000;
+    }
+    if (offset && s + 2 <= se) {                                   /* el fragmento que el desplazamiento corta por la mitad */
+        u16 h = dn_lz_hdr(s); s += 2;
+        if (!h) goto out;
+        u32 cs = (h & 0xFFFu) + 1;
+        if (s + cs > se) return STATUS_BAD_COMPRESSION_BUFFER_;
+        if (d >= de) goto out;
+        if (h & 0x8000) {
+            if (!ws) return STATUS_ACCESS_VIOLATION;
+            u8 *e = dn_lz_unchunk(ws, 0x1000, s, cs);
+            if (!e) return STATUS_BAD_COMPRESSION_BUFFER_;
+            u32 got = (u32)(e - ws);
+            if (got > offset) { u32 b = got - offset; if (b > (u32)(de - d)) b = (u32)(de - d); for (u32 i = 0; i < b; ++i) d[i] = ws[offset + i]; d += b; }
+            else if (frag && got < offset) { u32 b = 0x1000 - offset;   /* justo al final: nada; MAS ALLA: el relleno */ if (b > (u32)(de - d)) b = (u32)(de - d); for (u32 i = 0; i < b; ++i) d[i] = 0; d += b; }
+        } else if (frag && cs != 0x1000) {
+            return STATUS_BAD_COMPRESSION_BUFFER_;
+        } else if (cs > offset) {
+            u32 b = cs - offset; if (b > (u32)(de - d)) b = (u32)(de - d);
+            for (u32 i = 0; i < b; ++i) d[i] = s[offset + i];
+            d += b;
+        }
+        s += cs;
+    }
+    while (s + 2 <= se) {
+        u16 h = dn_lz_hdr(s); s += 2;
+        if (!h) goto out;
+        u32 cs = (h & 0xFFFu) + 1;
+        if (s + cs > se) return STATUS_BAD_COMPRESSION_BUFFER_;
+        u32 pad = (u32)((d - dst) + offset) & 0xFFF;               /* un fragmento anterior corto se completa con ceros hasta 4 KiB */
+        if (pad) { pad = 0x1000 - pad; if (d + pad >= de) goto out; for (u32 i = 0; i < pad; ++i) d[i] = 0; d += pad; }
+        if (d >= de) goto out;
+        if (h & 0x8000) { d = dn_lz_unchunk(d, (u32)(de - d), s, cs); if (!d) return STATUS_BAD_COMPRESSION_BUFFER_; }
+        else if (frag && cs != 0x1000) return STATUS_BAD_COMPRESSION_BUFFER_;
+        else { u32 b = cs < (u32)(de - d) ? cs : (u32)(de - d); for (u32 i = 0; i < b; ++i) d[i] = s[i]; d += b; }
+        s += cs;
+    }
+out:
+    if (final) *final = (u32)(d - dst);
+    return STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS RtlDecompressFragment(u16 fmt, u8 *dst, u32 dcap, const u8 *src, u32 n, u32 offset, u32 *final, u8 *ws)
+{ return dn_lz_decompress(fmt, dst, dcap, src, n, offset, final, ws, 1); }
+DN_EXPORT NTSTATUS RtlDecompressBuffer(u16 fmt, u8 *dst, u32 dcap, const u8 *src, u32 n, u32 *final)
+{ return dn_lz_decompress(fmt, dst, dcap, src, n, 0, final, 0, 0); }
+
+/* ══ lote 6 · DbgPrint ══════════════════════════════════════════════════════════════════════════
+ * DbgPrint: en Windows envuelve un RaiseException(DBG_PRINTEXCEPTION_C, {largo+1, texto}) en su PROPIO __try/__except, y solo si hay
+ * un depurador (PEB->BeingDebugged).  Por eso los unicos que la ven son los manejadores VECTORIALES —corren antes que cualquier marco—
+ * y la excepcion nunca llega a los marcos del programa: el __except de DbgPrint esta mas cerca.  Aca se despacha SOLO por la cadena
+ * VEH, que es exactamente eso.  DbgPrintEx filtra por nivel: un nivel <= 31 es 1<<nivel, si no ya es una mascara; el filtro por
+ * defecto deja pasar solo ERROR (bit 0) (rtl.c:3466-3536). */
+#define DN_DBG_PRINTEXCEPTION_C 0x40010006u
+static NTSTATUS dn_dbg_emit(const char *prefix, u32 level, const char *fmt, __builtin_ms_va_list ap)
+{
+    u32 mask = level <= 31 ? (1u << level) : level;
+    if (!(mask & 1)) return STATUS_SUCCESS;
+    char buf[512]; u64 n = 0;
+    if (prefix) while (prefix[n] && n < sizeof(buf) - 1) { buf[n] = prefix[n]; ++n; }
+    dn_out o = { buf + n, sizeof(buf) - n, 0, 0 };
+    u64 m = dn_vfmt(&o, fmt, 0, ap);
+    n += m < sizeof(buf) - n - 1 ? m : sizeof(buf) - n - 1;
+    buf[n] = 0;
+    u8 *peb = dn_peb();
+    if (!peb || !peb[2]) return STATUS_SUCCESS;                   /* sin depurador: nadie lo ve */
+    DN_EXC_REC rec; u8 *rb = (u8 *)&rec; for (u64 i = 0; i < sizeof(rec); ++i) rb[i] = 0;
+    rec.code = DN_DBG_PRINTEXCEPTION_C; rec.nparams = 2; rec.info[0] = n + 1; rec.info[1] = (u64)buf;
+    rec.address = (void *)&dn_dbg_emit;
+    static __attribute__((aligned(16))) u8 ctx[1232];
+    RtlCaptureContext(ctx);
+    (void)dn_dispatch_vectored(&rec, ctx);                        /* lo que devuelvan, el __except de DbgPrint lo termina */
+    return STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS DbgPrint(const char *fmt, ...)
+{ __builtin_ms_va_list ap; __builtin_ms_va_start(ap, fmt); NTSTATUS s = dn_dbg_emit(0, 0, fmt, ap); __builtin_ms_va_end(ap); return s; }
+DN_EXPORT NTSTATUS DbgPrintEx(u32 id, u32 level, const char *fmt, ...)
+{ (void)id; __builtin_ms_va_list ap; __builtin_ms_va_start(ap, fmt); NTSTATUS s = dn_dbg_emit(0, level, fmt, ap); __builtin_ms_va_end(ap); return s; }
+DN_EXPORT NTSTATUS vDbgPrintEx(u32 id, u32 level, const char *fmt, __builtin_ms_va_list ap) { (void)id; return dn_dbg_emit(0, level, fmt, ap); }
+DN_EXPORT NTSTATUS vDbgPrintExWithPrefix(const char *prefix, u32 id, u32 level, const char *fmt, __builtin_ms_va_list ap)
+{ (void)id; return dn_dbg_emit(prefix, level, fmt, ap); }
+

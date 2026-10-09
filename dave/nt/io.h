@@ -95,6 +95,11 @@ _Static_assert(sizeof(dave_io_status_block_t) == 16,
 #define DAVE_SESSION_ID 0u
 /* De cuanto en cuanto van los ids de cliente de NT · ver `pid` mas abajo. */
 #define DAVE_NT_ID_STRIDE 4u
+/* LOS TIDS NO SON LOS PIDS · en NT los dos salen de la MISMA tabla de ids de cliente, asi que un hilo nunca tiene el numero de un
+ * proceso.  daVE le daba al hilo principal el pid de su proceso (y RtlQueryProcessDebugInformation, que rechaza un id de hilo, lo
+ * aceptaba: rtl.c:193).  Los hilos de la caja `n` van en su propio rango, lejos de todo pid (que es n*4): 0x2000 + n*0x400, de 4 en 4. */
+#define DAVE_NT_TID_BASE   0x2000u
+#define DAVE_NT_TID_SPAN   0x400u
 /* NtCompareObjects · «son handles distintos a objetos distintos».  NO es
  * un error de handle: los dos son validos.  0xC00001AC es el valor REAL de
  * STATUS_NOT_SAME_OBJECT; 0xC0000238 era STATUS_ADDRESS_ALREADY_ASSOCIATED

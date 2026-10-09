@@ -629,6 +629,34 @@ _Static_assert(DAVE_HOOK_MAX == RO_DAVE_CATS, "ro_wire.h: RO_DAVE_CATS tiene que
  * solo veria la cadena de las cajas vivas (casi siempre ninguna) y no podria decir cuanto engaño sirvio daVE desde que arranco la maquina. */
 static uint64_t g_dave_cum_applied[DAVE_HOOK_MAX], g_dave_cum_mutated[DAVE_HOOK_MAX], g_dave_cum_overflow, g_dave_cum_boxes;
 
+/* EL RUNDOWN DEL PROCESO · lo que NT hace cuando un proceso termina: cierra CADA handle que tenia (un objeto con nombre muere con el
+ * ultimo, como en NtClose) y los mutex que tenian sus hilos quedan ABANDONADOS, no tomados.  No se hacia: el almacen de objetos es
+ * global entre cajas (como \BaseNamedObjects), asi que un mutex con nombre sobrevivia a su proceso CON DUEÑO MUERTO.  El siguiente
+ * proceso que lo abria esperaba para siempre: los tests de Wine se quedaban 30 s en su «print lock» (winetest_print_mutex) y
+ * seguian sin poder imprimir (medido en rtl.c).  Y los objetos se acumulaban caja tras caja. */
+extern int dave_atom_register(void);
+static void dave_box_rundown(dave_box_t *b)
+{
+    if (!b || !b->ctx.objs) return;
+    int closed = 0, abandoned = 0;
+    for (int i = 0; i < DAVE_HANDLE_MAX; ++i) {
+        const dave_handle_entry_t *e = &b->ht.e[i];
+        if (!e->in_use) continue;
+        if (e->type == DAVE_OBJ_THREAD) {
+            dave_nt_obj_t *t = dave_objs_by_id(b->ctx.objs, e->obj_id);
+            if (t) abandoned += dave_objs_abandon_by_tid(b->ctx.objs, t->thr_tid);
+        }
+        uint64_t oid = e->obj_id; dave_obj_type_t ot = e->type;
+        if (dave_ht_close(&b->ht, dave_ht_index_to_handle(i)) == DAVE_STATUS_SUCCESS) {
+            closed++;
+            /* la misma regla que NtClose (io.c): los archivos y el proceso no viven en el almacen de objetos */
+            if (oid && ot != DAVE_OBJ_FILE && ot != DAVE_OBJ_PROCESS) dave_objs_release(b->ctx.objs, oid);
+        }
+    }
+    abandoned += dave_objs_abandon_by_tid(b->ctx.objs, b->main_tid);
+    if (abandoned) printf("[dave] rundown · %d handle(s) cerrados · %d mutex abandonado(s)\n", closed, abandoned);
+}
+
 static void dave_box_release(dave_box_t *b)
 {
     for (int i = 0; i < DAVE_BOX_POOL; ++i)
@@ -768,6 +796,7 @@ void dave_box_reap(lucas_state_t *st)
     printf("[dave] %s-syscalls=%u\n",
            b->ctx.image_name ? b->ctx.image_name : "?", b->n_syscalls);
 
+    dave_box_rundown(b);
     dave_box_release(b);
     st->dave = NULL;
 }
@@ -1758,7 +1787,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         b->ctx.image_name = g_next_image;
         b->ctx.image_dir = g_next_image_dir; g_next_image_dir = 0;
         b->ctx.pid = (uint32_t)st->synthetic_pid * DAVE_NT_ID_STRIDE;
-        b->ctx.tid = (uint32_t)st->synthetic_pid * DAVE_NT_ID_STRIDE;
+        b->ctx.tid = DAVE_NT_TID_BASE + (uint32_t)st->synthetic_pid * DAVE_NT_TID_SPAN + DAVE_NT_ID_STRIDE;   /* nunca un pid (io.h) */
         /* Los default de la pila salen del OptionalHeader · es lo que el
          * enlazador pidio, y NtCreateThreadEx los usa cuando el hilo no dice
          * su propio tamaño. */
@@ -2213,7 +2242,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                 dave_section_register() + dave_reg_register() +
                 dave_thread_register() + dave_except_register() +
                 dave_win_register() + dave_object_register() +
-                dave_om_register() + dave_token_register() +
+                dave_om_register() + dave_token_register() + dave_atom_register() +
                 dave_nls_register();
         size_t cov[4];
         dave_nt_coverage(cov);
@@ -2246,6 +2275,15 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
       b->ctx.mem.write(b->ctx.mem.user, DAVE_PARAMS_BASE + DAVE_RUPP_STDOUT_OFF, &stdh, 8);
       b->ctx.mem.write(b->ctx.mem.user, DAVE_PARAMS_BASE + DAVE_RUPP_STDERR_OFF, &stdh, 8);
     }
+    /* Y LA CONEXION · ProcessParameters->ConsoleHandle.  kernelbase hace las consultas de la consola ENTERA (GetConsoleOutputCP,
+     * GetConsoleCP, el modo de la conexion) contra ESE handle, no contra los estandar: estaba en 0 y whoami.exe hacia
+     * NtDeviceIoControlFile(0x0, …) = INVALID_HANDLE dos veces por linea, caia a WriteFile y GetConsoleOutputCP devolvia 0 (medido).
+     * En Windows es un handle DISTINTO de los estandar (la conexion con \Device\ConDrv): se abre otro sobre la misma consola. */
+    { dave_handle_t ch = 0;
+      if (dave_io_console_open(&b->ctx, DAVE_GENERIC_WRITE, &ch) == DAVE_STATUS_SUCCESS) {
+          uint64_t v = (uint64_t)ch;
+          b->ctx.mem.write(b->ctx.mem.user, DAVE_PARAMS_BASE + DAVE_RUPP_CONSOLE_OFF, &v, 8);
+      } }
     /* EL HILO INICIAL ENTRA POR ntdll · como en NT: arranca en
      * `LdrInitializeThunk(CONTEXT)`, ntdll inicializa el proceso (adopta
      * los parametros y el entorno en su monton · env.c:515-544 los mide

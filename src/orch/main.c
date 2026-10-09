@@ -2078,6 +2078,9 @@ static void orch_handle_dave(void)
            * dinamicas; rtlbitmap.c, los RTL_BITMAP que K1 agrego para TlsAlloc.  Al final, por la misma razon que directory.c. */
           { "ntdll_unwind.exe",    "ORACULO · unwind.c · el unwinder de x64" },
           { "ntdll_rtlbitmap.exe", "ORACULO · rtlbitmap.c · RTL_BITMAP" },
+          /* La superficie de ntdll que importa kernelbase · rtl.c (accesos, aleatorios, conversiones, ACL, colas de trabajo) y atom.c. */
+          { "ntdll_rtl.exe",       "ORACULO · rtl.c · el resto de Rtl*" },
+          { "ntdll_atom.exe",      "ORACULO · atom.c · tablas de atomos" },
       };
       for (unsigned i = 0; i < sizeof(MAS)/sizeof(MAS[0]); ++i)
           if (spawn_load_elf(MAS[i].f, &x, &xs, &xsrc) == 0) {

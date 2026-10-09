@@ -1787,6 +1787,15 @@ ntcheck unwind    "${DAVE_NTDLL_MAX_UNWIND:-0}"
 ntexec  unwind    "${DAVE_NTDLL_MIN_UNWIND_EXEC:-1140}"
 ntcheck rtlbitmap "${DAVE_NTDLL_MAX_RTLBITMAP:-0}"
 ntexec  rtlbitmap "${DAVE_NTDLL_MIN_RTLBITMAP_EXEC:-378}"
+# rtl.c y atom.c · la superficie de ntdll que kernelbase importa (seguridad, tiempo, atomos, IP, LZNT1, misc).  rtl.c moria en la
+# linea 193 (un stub devuelto como puntero) y atom.c ejecutaba 1 asercion; ahora llegan al final.  Los fallos de rtl.c que quedan, por
+# que: LdrAddRefDll y las notificaciones de DLL cargan comctl32/ws2_32 en caliente (el cargador de daVE no carga DLL despues del
+# arranque y el arnes solo devuelve las ya cargadas), CtrlRoutine vive en kernelbase (el arnes no lo carga), y el monton de daVE es
+# UNO (sin RtlCreateHeap con base propia ni la verificacion de RtlDestroyHeap sobre un monton invalido).
+ntcheck rtl  "${DAVE_NTDLL_MAX_RTL:-26}"
+ntexec  rtl  "${DAVE_NTDLL_MIN_RTL_EXEC:-598000}"
+ntcheck atom "${DAVE_NTDLL_MAX_ATOM:-0}"
+ntexec  atom "${DAVE_NTDLL_MIN_ATOM_EXEC:-163959}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \
   && echo "PASS · virtual.c e info.c tambien corrieron · 4550 aserciones mas" \
