@@ -1569,9 +1569,10 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     static dave_module_info_t g_ntinfo;
     static int g_ntdll_built;
     if (!g_ntdll_built) {
-        if (dave_module_build_ntdll(g_ntdll, sizeof(g_ntdll), DAVE_NTDLL_BASE,
-                                    DAVE_BUILD, &g_ntinfo) != 0) {
-            printf("[dave] no se pudo sintetizar ntdll\n");
+        int mrc = dave_module_build_ntdll(g_ntdll, sizeof(g_ntdll), DAVE_NTDLL_BASE,
+                                          DAVE_BUILD, &g_ntinfo);
+        if (mrc != 0) {
+            printf("[dave] no se pudo sintetizar ntdll (rc=%d · -9 nombre duplicado, -10 demasiadas exportaciones, -5 no entra)\n", mrc);
             dave_box_release(b); return -1;
         }
         if (dave_pe_parse(g_ntdll, sizeof(g_ntdll), &g_ntimg) != DAVE_PE_OK) {

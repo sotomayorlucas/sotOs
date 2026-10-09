@@ -127,6 +127,13 @@ enum {
     DN_IMP_QueryInfoFile,   /* NtQueryInformationFile  */
     DN_IMP_QuerySysInfo,    /* NtQuerySystemInformation */
     DN_IMP_QueryAttr,       /* NtQueryAttributesFile   */
+    DN_IMP_CreateSem,       /* NtCreateSemaphore       */
+    DN_IMP_ReleaseSem,      /* NtReleaseSemaphore      */
+    DN_IMP_CreateEvent,     /* NtCreateEvent           */
+    DN_IMP_SetEvent,        /* NtSetEvent              */
+    DN_IMP_Wait1,           /* NtWaitForSingleObject   */
+    DN_IMP_WaitN,           /* NtWaitForMultipleObjects */
+    DN_IMP_ReleaseMutant,   /* NtReleaseMutant         */
     DN_IMP_COUNT
 };
 
@@ -6494,9 +6501,9 @@ DN_EXPORT u16 *LdrProcessRelocationBlock(void *page, u32 count, u16 *relocs, s64
     return relocs + count;
 }
 
-/* RtlDeleteTimer(Queue, Timer, Event) · sin cola es el primer parametro el que esta mal (el pool de timers vive en el lote de hilos). */
-DN_EXPORT NTSTATUS RtlDeleteTimer(void *queue, void *timer, void *event)
-{ (void)timer; (void)event; return queue ? STATUS_INVALID_PARAMETER : STATUS_INVALID_PARAMETER_1_; }
+/* RtlDeleteTimer(Queue, Timer, Event) · la implementa el pool de hilos (lote 10): sin cola es el primer parametro el que esta mal. */
+static NTSTATUS dn_delete_timer(void **q, void *o, void *event);
+DN_EXPORT NTSTATUS RtlDeleteTimer(void *queue, void *timer, void *event) { return dn_delete_timer((void **)queue, timer, event); }
 
 /* ── LAS TABLAS DE HANDLES · RTL_HANDLE_TABLE { ULONG Max, Size, Unused[2]; NextFree; FirstHandle; ReservedMemory; MaxHandle } ──
  * RTL_HANDLE { Next }: el bit 0 de Next marca «en uso».  Se reserva la tabla entera de una vez (Windows la compromete por paginas: lo
@@ -7981,5 +7988,342 @@ static NTSTATUS dn_oem_to_unicode_string(UNICODE_STRING *d, const ANSI_STRING *s
     u32 r = 0; RtlOemToUnicodeN(d->Buffer, n * 2, &r, (const char *)s->Buffer, n);
     d->Length = (u16)r;
     if (d->MaximumLength >= r + 2) d->Buffer[r / 2] = 0;
+    return STATUS_SUCCESS;
+}
+
+/* ══ lote 10 · EL POOL DE HILOS · Tp*, RtlQueueWorkItem, RtlRegisterWait y las colas de timers ══════════════════════════════════
+ * SubmitThreadpoolWork, CreateThreadpoolTimer/Wait, QueueUserWorkItem, RegisterWaitForSingleObject y CreateTimerQueueTimer de kernel32
+ * son, por reenvio o por llamada, estas funciones; antes eran el stub.  Una caja daVE tiene a lo sumo 8 hilos, asi que el pool es
+ * frugal: DOS hilos de trabajo que se bloquean en un semaforo y corren lo encolado, y UN hilo de servicio que se bloquea en un evento
+ * de control y en los handles de las esperas registradas (NtWaitForMultipleObjects), con el tiempo hasta el proximo vencimiento: lo
+ * que vence o se señala se encola para los de trabajo.  Bloquearse de verdad (no girar) es lo que ve un perfilador del proceso.
+ * DIVERGENCIAS ANOTADAS: los TP_POOL propios comparten estos hilos (min/max se guardan pero no cambian nada); TP_IO no entrega
+ * terminaciones de E/S (se asigna y se cancela, nada mas); una cola de timers es un grupo de timers del mismo servicio. */
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_csem_fn)(void **, u32, void *, s32, s32);
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_rsem_fn)(void *, u32, u32 *);
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_cev_fn)(void **, u32, void *, u32, u8);
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_sev_fn)(void *, s32 *);
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_w1_fn)(void *, u8, const s64 *);
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_wn_fn)(u32, void **, u32, u8, const s64 *);
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_rmut_fn)(void *, s32 *);
+#define DN_IMP(t, i) ((t)dave_native_imports[i])
+
+enum { TPO_WORK = 1, TPO_TIMER, TPO_WAIT, TPO_SIMPLE, TPO_IO, TPO_LEGACY_WORK, TPO_LEGACY_WAIT, TPO_LEGACY_TIMER };
+typedef struct dn_tpo {
+    u32 type; void *cb, *ctx; void *group; struct dn_tpo *gnext;
+    volatile u32 pending, running; u8 released, cancel;
+    /* timer */ u8 tset; s64 due; s32 period;
+    /* espera */ u8 wset; void *handle; s64 deadline;    /* deadline 0 = infinito */
+    u32 flags;                                            /* las legacy: WT_EXECUTEONLYONCE (8) */
+    void *done_event;                                     /* RtlDeregisterWaitEx / RtlDeleteTimer con evento */
+} DN_TPO;
+typedef struct { DN_TPO *obj; u32 result; } DN_TPQ;
+typedef struct { DN_TPO *obj; void *event, *sem, *mutex; u32 semcount; RTL_CRITICAL_SECTION *cs; } DN_TPINST;
+#define DN_TPQ_N 256
+#define DN_TPOBJ_N 128
+static DN_TPQ dn_tpq[DN_TPQ_N]; static u32 dn_tpq_head, dn_tpq_tail;
+static DN_TPO *dn_tpobj[DN_TPOBJ_N];                       /* los que tienen timer o espera (el servicio los recorre) */
+static RTL_CRITICAL_SECTION dn_tp_cs; static u8 dn_tp_init;
+static void *dn_tp_sem, *dn_tp_ctl;
+static u32 dn_tp_workers; static u8 dn_tp_service;
+
+static s64 dn_now100(void)                                  /* la hora del sistema (KUSER_SHARED_DATA.SystemTime) */
+{
+    volatile u32 *k = (volatile u32 *)0x7FFE0014ull; u32 hi, lo;
+    do { hi = k[1]; lo = k[0]; } while (hi != k[2]);
+    return (s64)(((u64)hi << 32) | lo);
+}
+static void dn_tp_lock(void) { RtlEnterCriticalSection(&dn_tp_cs); }
+static void dn_tp_unlock(void) { RtlLeaveCriticalSection(&dn_tp_cs); }
+static NTSTATUS dn_tp_start(void);
+static void dn_tp_ctl_kick(void) { if (dn_tp_ctl) DN_IMP(dn_sev_fn, DN_IMP_SetEvent)(dn_tp_ctl, 0); }
+
+static void dn_tp_enqueue(DN_TPO *o, u32 result)
+{
+    dn_tp_lock();
+    if (dn_tpq_tail - dn_tpq_head < DN_TPQ_N) { dn_tpq[dn_tpq_tail % DN_TPQ_N].obj = o; dn_tpq[dn_tpq_tail % DN_TPQ_N].result = result; dn_tpq_tail++; o->pending++; }
+    dn_tp_unlock();
+    DN_IMP(dn_rsem_fn, DN_IMP_ReleaseSem)(dn_tp_sem, 1, 0);
+}
+static void dn_tp_run(DN_TPO *o, u32 result)
+{
+    DN_TPINST in; u8 *ib = (u8 *)&in; for (u64 i = 0; i < sizeof(in); ++i) ib[i] = 0;
+    in.obj = o;
+    switch (o->type) {
+    case TPO_WORK:  ((void (__attribute__((ms_abi)) *)(void *, void *, void *))o->cb)(&in, o->ctx, o); break;
+    case TPO_TIMER: ((void (__attribute__((ms_abi)) *)(void *, void *, void *))o->cb)(&in, o->ctx, o); break;
+    case TPO_WAIT:  ((void (__attribute__((ms_abi)) *)(void *, void *, void *, u32))o->cb)(&in, o->ctx, o, result); break;
+    case TPO_SIMPLE: ((void (__attribute__((ms_abi)) *)(void *, void *))o->cb)(&in, o->ctx); break;
+    case TPO_LEGACY_WORK: ((void (__attribute__((ms_abi)) *)(void *))o->cb)(o->ctx); break;
+    case TPO_LEGACY_WAIT: case TPO_LEGACY_TIMER: ((void (__attribute__((ms_abi)) *)(void *, u8))o->cb)(o->ctx, (u8)(result == 0x102)); break;
+    }
+    /* lo que el callback pidio hacer al terminar (TpCallback*OnCompletion) */
+    if (in.cs) RtlLeaveCriticalSection(in.cs);
+    if (in.mutex) DN_IMP(dn_rmut_fn, DN_IMP_ReleaseMutant)(in.mutex, 0);
+    if (in.sem) DN_IMP(dn_rsem_fn, DN_IMP_ReleaseSem)(in.sem, in.semcount, 0);
+    if (in.event) DN_IMP(dn_sev_fn, DN_IMP_SetEvent)(in.event, 0);
+}
+static void __attribute__((ms_abi)) dn_tp_worker(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        DN_IMP(dn_w1_fn, DN_IMP_Wait1)(dn_tp_sem, 0, 0);
+        dn_tp_lock();
+        DN_TPO *o = 0; u32 r = 0;
+        while (dn_tpq_head != dn_tpq_tail && !o) { DN_TPQ *q = &dn_tpq[dn_tpq_head % DN_TPQ_N]; dn_tpq_head++; o = q->obj; r = q->result; if (o) o->pending--; }
+        if (o) o->running++;
+        dn_tp_unlock();
+        if (!o) continue;
+        dn_tp_run(o, r);
+        dn_tp_lock();
+        o->running--;
+        int one_shot = (o->type == TPO_SIMPLE || o->type == TPO_LEGACY_WORK);
+        int done = !o->pending && !o->running;
+        if (done && o->done_event) { DN_IMP(dn_sev_fn, DN_IMP_SetEvent)(o->done_event, 0); o->done_event = 0; }
+        if (done && (one_shot || o->released)) { dn_tp_unlock(); dn_free(o); continue; }
+        dn_tp_unlock();
+    }
+}
+/* EL SERVICIO · espera en [control, handles de las esperas puestas] hasta el proximo vencimiento */
+static void __attribute__((ms_abi)) dn_tp_svc(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        void *h[64]; DN_TPO *ho[64]; u32 n = 0; s64 next = 0;
+        dn_tp_lock();
+        h[n] = dn_tp_ctl; ho[n++] = 0;
+        for (u32 i = 0; i < DN_TPOBJ_N; ++i) {
+            DN_TPO *o = dn_tpobj[i]; if (!o) continue;
+            if (o->tset && (!next || o->due < next)) next = o->due;
+            if (o->wset) {
+                if (o->handle && n < 64) { h[n] = o->handle; ho[n++] = o; }
+                if (o->deadline && (!next || o->deadline < next)) next = o->deadline;
+            }
+        }
+        dn_tp_unlock();
+        s64 rel = 0; const s64 *pto = 0;
+        if (next) { rel = next - dn_now100(); if (rel < 0) rel = 0; rel = -rel; pto = &rel; }
+        NTSTATUS st = DN_IMP(dn_wn_fn, DN_IMP_WaitN)(n, h, 1 /*WaitAny*/, 0, pto);
+        s64 now = dn_now100();
+        dn_tp_lock();
+        if (st >= 1 && st < n) { DN_TPO *o = ho[st]; if (o && o->wset) { o->wset = 0; dn_tp_unlock(); dn_tp_enqueue(o, 0); dn_tp_lock();
+                                  if ((o->type == TPO_LEGACY_WAIT) && !(o->flags & 8)) o->wset = 1; } }
+        for (u32 i = 0; i < DN_TPOBJ_N; ++i) {
+            DN_TPO *o = dn_tpobj[i]; if (!o) continue;
+            if (o->wset && o->deadline && o->deadline <= now) {
+                o->wset = 0; dn_tp_unlock(); dn_tp_enqueue(o, 0x102 /*WAIT_TIMEOUT*/); dn_tp_lock();
+                if (o->type == TPO_LEGACY_WAIT && !(o->flags & 8) && o->period > 0) { o->deadline = now + (s64)o->period * 10000; o->wset = 1; }
+            }
+            if (o->tset && o->due <= now) {
+                if (o->period > 0) o->due = now + (s64)o->period * 10000; else o->tset = 0;
+                dn_tp_unlock(); dn_tp_enqueue(o, 0); dn_tp_lock();
+            }
+        }
+        dn_tp_unlock();
+    }
+}
+static NTSTATUS dn_tp_spawn(void (__attribute__((ms_abi)) *fn)(void *))
+{ void *th = 0; return RtlCreateUserThread((void *)-1, 0, 0, 0, 0, 0, (void *)fn, 0, &th, 0); }
+static NTSTATUS dn_tp_start(void)
+{
+    if (!dn_tp_init) {
+        RtlInitializeCriticalSection(&dn_tp_cs);
+        NTSTATUS st = DN_IMP(dn_csem_fn, DN_IMP_CreateSem)(&dn_tp_sem, 0x1F0003, 0, 0, 0x7FFFFFFF);
+        if (st) return st;
+        st = DN_IMP(dn_cev_fn, DN_IMP_CreateEvent)(&dn_tp_ctl, 0x1F0003, 0, 1 /*SynchronizationEvent*/, 0);
+        if (st) return st;
+        dn_tp_init = 1;
+    }
+    while (dn_tp_workers < 2) { if (dn_tp_spawn(dn_tp_worker)) break; dn_tp_workers++; }
+    return dn_tp_workers ? STATUS_SUCCESS : STATUS_NO_MEMORY;
+}
+static NTSTATUS dn_tp_need_service(void)
+{
+    NTSTATUS st = dn_tp_start(); if (st) return st;
+    if (!dn_tp_service) { st = dn_tp_spawn(dn_tp_svc); if (st) return st; dn_tp_service = 1; }
+    return STATUS_SUCCESS;
+}
+static DN_TPO *dn_tpo_new(u32 type, void *cb, void *ctx, const u8 *env)
+{
+    if (dn_tp_start()) return 0;
+    DN_TPO *o = (DN_TPO *)dn_alloc(sizeof(DN_TPO)); if (!o) return 0;
+    u8 *b = (u8 *)o; for (u64 i = 0; i < sizeof(*o); ++i) b[i] = 0;
+    o->type = type; o->cb = cb; o->ctx = ctx;
+    if (env) {                                                 /* TP_CALLBACK_ENVIRON_V3: CleanupGroup en +16 */
+        void **grp = *(void ***)(env + 16);
+        if (grp) { dn_tp_lock(); o->group = grp; o->gnext = (DN_TPO *)grp[0]; grp[0] = o; dn_tp_unlock(); }
+    }
+    if (type == TPO_TIMER || type == TPO_WAIT || type == TPO_LEGACY_WAIT || type == TPO_LEGACY_TIMER) {
+        dn_tp_lock();
+        for (u32 i = 0; i < DN_TPOBJ_N; ++i) if (!dn_tpobj[i]) { dn_tpobj[i] = o; break; }
+        dn_tp_unlock();
+    }
+    return o;
+}
+static void dn_tpo_wait_idle(DN_TPO *o, u8 cancel)
+{
+    if (cancel) {                                              /* lo encolado y no empezado se descarta */
+        dn_tp_lock();
+        for (u32 i = dn_tpq_head; i != dn_tpq_tail; ++i) if (dn_tpq[i % DN_TPQ_N].obj == o) { dn_tpq[i % DN_TPQ_N].obj = 0; o->pending--; }
+        dn_tp_unlock();
+    }
+    while (o->pending || o->running) { s64 d = -10000; DN_IMP(NTSTATUS (__attribute__((ms_abi)) *)(u8, const s64 *), DN_IMP_Delay)(0, &d); }
+}
+static void dn_tpo_release(DN_TPO *o)
+{
+    dn_tp_lock();
+    o->tset = 0; o->wset = 0; o->released = 1;
+    for (u32 i = 0; i < DN_TPOBJ_N; ++i) if (dn_tpobj[i] == o) dn_tpobj[i] = 0;
+    int idle = !o->pending && !o->running;
+    dn_tp_unlock();
+    dn_tp_ctl_kick();
+    if (idle) dn_free(o);
+}
+/* ── la API ── */
+DN_EXPORT NTSTATUS TpAllocWork(DN_TPO **out, void *cb, void *ctx, const u8 *env) { DN_TPO *o = dn_tpo_new(TPO_WORK, cb, ctx, env); if (!o) return STATUS_NO_MEMORY; *out = o; return STATUS_SUCCESS; }
+DN_EXPORT void TpPostWork(DN_TPO *o) { if (o) dn_tp_enqueue(o, 0); }
+DN_EXPORT void TpWaitForWork(DN_TPO *o, u8 cancel) { if (o) dn_tpo_wait_idle(o, cancel); }
+DN_EXPORT void TpReleaseWork(DN_TPO *o) { if (o) dn_tpo_release(o); }
+DN_EXPORT NTSTATUS TpSimpleTryPost(void *cb, void *ctx, const u8 *env)
+{ DN_TPO *o = dn_tpo_new(TPO_SIMPLE, cb, ctx, env); if (!o) return STATUS_NO_MEMORY; dn_tp_enqueue(o, 0); return STATUS_SUCCESS; }
+DN_EXPORT NTSTATUS TpAllocTimer(DN_TPO **out, void *cb, void *ctx, const u8 *env)
+{ if (dn_tp_need_service()) return STATUS_NO_MEMORY; DN_TPO *o = dn_tpo_new(TPO_TIMER, cb, ctx, env); if (!o) return STATUS_NO_MEMORY; *out = o; return STATUS_SUCCESS; }
+/* due: NULL = cancelar · negativo = relativo (100 ns) · positivo = absoluto · 0 = ya */
+DN_EXPORT void TpSetTimer(DN_TPO *o, const s64 *due, s32 period, s32 window)
+{
+    (void)window; if (!o) return;
+    dn_tp_lock();
+    if (!due) o->tset = 0;
+    else { s64 now = dn_now100(); o->due = *due < 0 ? now - *due : (*due ? *due : now); o->period = period; o->tset = 1; }
+    dn_tp_unlock();
+    dn_tp_ctl_kick();
+}
+DN_EXPORT u8 TpIsTimerSet(DN_TPO *o) { return o && o->tset; }
+DN_EXPORT void TpWaitForTimer(DN_TPO *o, u8 cancel) { if (o) { if (cancel) { dn_tp_lock(); o->tset = 0; dn_tp_unlock(); } dn_tpo_wait_idle(o, cancel); } }
+DN_EXPORT void TpReleaseTimer(DN_TPO *o) { if (o) dn_tpo_release(o); }
+DN_EXPORT NTSTATUS TpAllocWait(DN_TPO **out, void *cb, void *ctx, const u8 *env)
+{ if (dn_tp_need_service()) return STATUS_NO_MEMORY; DN_TPO *o = dn_tpo_new(TPO_WAIT, cb, ctx, env); if (!o) return STATUS_NO_MEMORY; *out = o; return STATUS_SUCCESS; }
+DN_EXPORT void TpSetWait(DN_TPO *o, void *handle, const s64 *timeout)
+{
+    if (!o) return;
+    dn_tp_lock();
+    if (!handle) o->wset = 0;
+    else { s64 now = dn_now100(); o->handle = handle; o->deadline = !timeout ? 0 : (*timeout < 0 ? now - *timeout : (*timeout ? *timeout : now)); o->wset = 1; }
+    dn_tp_unlock();
+    dn_tp_ctl_kick();
+}
+DN_EXPORT void TpWaitForWait(DN_TPO *o, u8 cancel) { if (o) { if (cancel) { dn_tp_lock(); o->wset = 0; dn_tp_unlock(); dn_tp_ctl_kick(); } dn_tpo_wait_idle(o, cancel); } }
+DN_EXPORT void TpReleaseWait(DN_TPO *o) { if (o) dn_tpo_release(o); }
+/* TP_IO · se asigna y se cancela; las terminaciones de E/S no se entregan (anotado arriba) */
+DN_EXPORT NTSTATUS TpAllocIoCompletion(DN_TPO **out, void *file, void *cb, void *ctx, const u8 *env)
+{ (void)file; DN_TPO *o = dn_tpo_new(TPO_IO, cb, ctx, env); if (!o) return STATUS_NO_MEMORY; *out = o; return STATUS_SUCCESS; }
+DN_EXPORT void TpStartAsyncIoOperation(DN_TPO *o) { (void)o; }
+DN_EXPORT void TpCancelAsyncIoOperation(DN_TPO *o) { (void)o; }
+DN_EXPORT void TpWaitForIoCompletion(DN_TPO *o, u8 cancel) { if (o) dn_tpo_wait_idle(o, cancel); }
+DN_EXPORT void TpReleaseIoCompletion(DN_TPO *o) { if (o) dn_tpo_release(o); }
+/* los pools propios comparten los hilos del de siempre (anotado arriba) */
+DN_EXPORT NTSTATUS TpAllocPool(void **out, void *reserved) { (void)reserved; u32 *p = (u32 *)dn_alloc(32); if (!p) return STATUS_NO_MEMORY; p[0] = 1; p[1] = 500; *out = p; return dn_tp_start(); }
+DN_EXPORT void TpReleasePool(void *p) { if (p) dn_free(p); }
+DN_EXPORT void TpSetPoolMaxThreads(void *p, u32 n) { if (p) ((u32 *)p)[1] = n; }
+DN_EXPORT NTSTATUS TpSetPoolMinThreads(void *p, u32 n) { if (p) ((u32 *)p)[0] = n; return STATUS_SUCCESS; }
+DN_EXPORT NTSTATUS TpQueryPoolStackInformation(void *p, u64 *info) { (void)p; if (!info) return STATUS_INVALID_PARAMETER; info[0] = 0x100000; info[1] = 0x1000; return STATUS_SUCCESS; }
+DN_EXPORT NTSTATUS TpSetPoolStackInformation(void *p, const u64 *info) { (void)p; return info ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER; }
+/* los grupos de limpieza · la lista enlazada de sus miembros vive en el propio grupo */
+DN_EXPORT NTSTATUS TpAllocCleanupGroup(void ***out) { void **g = (void **)dn_alloc(16); if (!g) return STATUS_NO_MEMORY; g[0] = g[1] = 0; *out = g; return STATUS_SUCCESS; }
+DN_EXPORT void TpReleaseCleanupGroupMembers(void **g, u8 cancel, void *userdata)
+{
+    (void)userdata; if (!g) return;
+    dn_tp_lock(); DN_TPO *o = (DN_TPO *)g[0]; g[0] = 0; dn_tp_unlock();
+    while (o) {
+        DN_TPO *nx = o->gnext;
+        dn_tp_lock(); o->tset = 0; o->wset = 0; dn_tp_unlock();
+        dn_tpo_wait_idle(o, cancel);
+        dn_tpo_release(o);
+        o = nx;
+    }
+}
+DN_EXPORT void TpReleaseCleanupGroup(void **g) { if (g) dn_free(g); }
+/* lo que un callback pide hacer al terminar · se guarda en la instancia y lo hace dn_tp_run */
+DN_EXPORT void TpCallbackSetEventOnCompletion(DN_TPINST *i, void *ev) { if (i) i->event = ev; }
+DN_EXPORT void TpCallbackReleaseSemaphoreOnCompletion(DN_TPINST *i, void *s, u32 n) { if (i) { i->sem = s; i->semcount = n; } }
+DN_EXPORT void TpCallbackReleaseMutexOnCompletion(DN_TPINST *i, void *m) { if (i) i->mutex = m; }
+DN_EXPORT void TpCallbackLeaveCriticalSectionOnCompletion(DN_TPINST *i, RTL_CRITICAL_SECTION *cs) { if (i) i->cs = cs; }
+DN_EXPORT void TpCallbackUnloadDllOnCompletion(DN_TPINST *i, void *mod) { (void)i; (void)mod; }
+DN_EXPORT NTSTATUS TpCallbackMayRunLong(DN_TPINST *i) { (void)i; return STATUS_SUCCESS; }
+DN_EXPORT void TpDisassociateCallback(DN_TPINST *i) { (void)i; }
+
+/* ── la API vieja (Windows 2000) sobre el mismo pool ── */
+DN_EXPORT NTSTATUS RtlQueueWorkItem(void *fn, void *ctx, u32 flags)
+{ (void)flags; DN_TPO *o = dn_tpo_new(TPO_LEGACY_WORK, fn, ctx, 0); if (!o) return STATUS_NO_MEMORY; dn_tp_enqueue(o, 0); return STATUS_SUCCESS; }
+/* RtlRegisterWait(*out, Object, Callback(ctx, TimedOut), ctx, Milliseconds (INFINITE = 0xFFFFFFFF), Flags) · WT_EXECUTEONLYONCE = 8 */
+DN_EXPORT NTSTATUS RtlRegisterWait(DN_TPO **out, void *obj, void *cb, void *ctx, u32 ms, u32 flags)
+{
+    if (!out || !obj || !cb) return STATUS_INVALID_PARAMETER;
+    if (dn_tp_need_service()) return STATUS_NO_MEMORY;
+    DN_TPO *o = dn_tpo_new(TPO_LEGACY_WAIT, cb, ctx, 0); if (!o) return STATUS_NO_MEMORY;
+    dn_tp_lock();
+    o->flags = flags; o->handle = obj; o->period = ms == 0xFFFFFFFFu ? 0 : (s32)ms;
+    o->deadline = ms == 0xFFFFFFFFu ? 0 : dn_now100() + (s64)ms * 10000; o->wset = 1;
+    dn_tp_unlock();
+    dn_tp_ctl_kick();
+    *out = o;
+    return STATUS_SUCCESS;
+}
+/* event: NULL = no esperar · INVALID_HANDLE_VALUE (-1) = esperar aca a que termine · otro = señalarlo cuando termine */
+DN_EXPORT NTSTATUS RtlDeregisterWaitEx(DN_TPO *o, void *event)
+{
+    if (!o) return STATUS_INVALID_HANDLE_;
+    dn_tp_lock(); o->wset = 0; int busy = o->pending || o->running; dn_tp_unlock();
+    dn_tp_ctl_kick();
+    if (event == (void *)-1) { dn_tpo_wait_idle(o, 1); dn_tpo_release(o); return STATUS_SUCCESS; }
+    if (busy && event) { o->done_event = event; dn_tpo_release(o); return (NTSTATUS)0x00000103u; }   /* STATUS_PENDING */
+    dn_tpo_release(o);
+    if (event) DN_IMP(dn_sev_fn, DN_IMP_SetEvent)(event, 0);
+    return busy ? (NTSTATUS)0x00000103u : STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS RtlDeregisterWait(DN_TPO *o) { return RtlDeregisterWaitEx(o, 0); }
+/* Colas de timers · la cola es la cabeza de una lista de sus timers */
+DN_EXPORT NTSTATUS RtlCreateTimerQueue(void ***q) { if (!q) return STATUS_INVALID_PARAMETER; if (dn_tp_need_service()) return STATUS_NO_MEMORY; void **h = (void **)dn_alloc(16); if (!h) return STATUS_NO_MEMORY; h[0] = h[1] = 0; *q = h; return STATUS_SUCCESS; }
+DN_EXPORT NTSTATUS RtlCreateTimer(void **q, DN_TPO **out, void *cb, void *ctx, u32 due_ms, u32 period_ms, u32 flags)
+{
+    if (!q || !out || !cb) return STATUS_INVALID_PARAMETER;
+    DN_TPO *o = dn_tpo_new(TPO_LEGACY_TIMER, cb, ctx, 0); if (!o) return STATUS_NO_MEMORY;
+    dn_tp_lock();
+    o->flags = flags; o->group = q; o->gnext = (DN_TPO *)q[0]; q[0] = o;
+    o->due = dn_now100() + (s64)due_ms * 10000; o->period = (s32)period_ms; o->tset = 1;
+    dn_tp_unlock();
+    dn_tp_ctl_kick();
+    *out = o;
+    return STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS RtlUpdateTimer(void **q, DN_TPO *o, u32 due_ms, u32 period_ms)
+{
+    if (!q || !o) return STATUS_INVALID_PARAMETER;
+    dn_tp_lock(); o->due = dn_now100() + (s64)due_ms * 10000; o->period = (s32)period_ms; o->tset = 1; dn_tp_unlock();
+    dn_tp_ctl_kick();
+    return STATUS_SUCCESS;
+}
+static void dn_timerq_unlink(void **q, DN_TPO *o)
+{ dn_tp_lock(); DN_TPO **pp = (DN_TPO **)&q[0]; while (*pp && *pp != o) pp = &(*pp)->gnext; if (*pp) *pp = o->gnext; dn_tp_unlock(); }
+/* RtlDeleteTimer(Queue, Timer, Event) · reemplaza la version que solo validaba (lote 2) */
+static NTSTATUS dn_delete_timer(void **q, void *ov, void *event)
+{
+    DN_TPO *o = (DN_TPO *)ov;
+    if (!q) return STATUS_INVALID_PARAMETER_1_;
+    if (!o) return STATUS_INVALID_PARAMETER_2_;
+    dn_timerq_unlink(q, o);
+    dn_tp_lock(); o->tset = 0; int busy = o->pending || o->running; dn_tp_unlock();
+    if (event == (void *)-1) { dn_tpo_wait_idle(o, 1); dn_tpo_release(o); return STATUS_SUCCESS; }
+    if (busy && event) { o->done_event = event; dn_tpo_release(o); return (NTSTATUS)0x00000103u; }
+    dn_tpo_release(o);
+    if (event) DN_IMP(dn_sev_fn, DN_IMP_SetEvent)(event, 0);
+    return busy ? (NTSTATUS)0x00000103u : STATUS_SUCCESS;
+}
+DN_EXPORT NTSTATUS RtlDeleteTimerQueueEx(void **q, void *event)
+{
+    if (!q) return STATUS_INVALID_PARAMETER;
+    while (q[0]) dn_delete_timer(q, (DN_TPO *)q[0], (void *)-1);
+    dn_free(q);
+    if (event && event != (void *)-1) DN_IMP(dn_sev_fn, DN_IMP_SetEvent)(event, 0);
     return STATUS_SUCCESS;
 }

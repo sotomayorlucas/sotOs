@@ -40,7 +40,7 @@ static uint8_t MOD[DAVE_MODULE_MIN_SIZE];
 static dave_module_info_t INFO;
 
 /* Lo que ve el lector · un espejo de la tabla de exportaciones. */
-#define MAXE 1024  /* ntdll exporta ~790 (K1: un stub por cada syscall del build + lo que piden las DLL) · el tope estaba en 256, despues 512, y
+#define MAXE 2048  /* ntdll exporta ~790 (K1: un stub por cada syscall del build + lo que piden las DLL) · el tope estaba en 256, despues 512, y
                      * el recorrido se cortaba EN SILENCIO: el grupo contaba 101
                      * nativas donde hay 130, y la asercion culpaba al
                      * constructor. */

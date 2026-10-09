@@ -12,6 +12,14 @@
 static int n_ok, n_tot;
 static void res(int ok, const char *name, const char *why) { n_tot++; if (ok) n_ok++; printf("rtlprobe: %s %s%s%s\n", ok ? "OK" : "FALLA", name, ok ? "" : " · ", ok ? "" : why); }
 
+static volatile LONG tp_hits, tp_wait_hits, tp_timer_hits, qu_hits, rw_hits, tq_hits;
+static void CALLBACK work_cb(PTP_CALLBACK_INSTANCE i, PVOID ctx, PTP_WORK w) { (void)i; (void)w; InterlockedAdd(&tp_hits, (LONG)(LONG_PTR)ctx); }
+static void CALLBACK timer_cb(PTP_CALLBACK_INSTANCE i, PVOID ctx, PTP_TIMER t) { (void)i; (void)ctx; (void)t; InterlockedIncrement(&tp_timer_hits); }
+static void CALLBACK wait_cb(PTP_CALLBACK_INSTANCE i, PVOID ctx, PTP_WAIT w, TP_WAIT_RESULT r) { (void)i; (void)w; if (r == WAIT_OBJECT_0) InterlockedIncrement(&tp_wait_hits); SetEvent((HANDLE)ctx); }
+static DWORD WINAPI qu_cb(LPVOID ctx) { InterlockedIncrement(&qu_hits); SetEvent((HANDLE)ctx); return 0; }
+static void CALLBACK rw_cb(PVOID ctx, BOOLEAN timedout) { if (!timedout) InterlockedIncrement(&rw_hits); SetEvent((HANDLE)ctx); }
+static void CALLBACK tq_cb(PVOID ctx, BOOLEAN fired) { (void)fired; InterlockedIncrement(&tq_hits); SetEvent((HANDLE)ctx); }
+
 static jmp_buf jb;
 static void jump_back(void) { longjmp(jb, 42); }
 
@@ -93,6 +101,37 @@ int main(void)
       BOOL pi = GetProductInfo(10, 0, 0, 0, &pt);
       snprintf(why, sizeof why, "wow=%d proc=%#x nativa=%#x producto=%d %#lx", ok, pm, nm, pi, pt);
       res(ok && pm == 0 && nm == 0x8664 && pi && pt == 0x30, "Wow64/Producto", why); }
+    /* EL POOL DE HILOS · Tp* por la API de Vista y la vieja de Windows 2000 */
+    { PTP_WORK w = CreateThreadpoolWork(work_cb, (PVOID)5, NULL);
+      for (int i = 0; i < 4; ++i) SubmitThreadpoolWork(w);
+      WaitForThreadpoolWorkCallbacks(w, FALSE); CloseThreadpoolWork(w);
+      snprintf(why, sizeof why, "hits=%ld", tp_hits); res(w && tp_hits == 20, "ThreadpoolWork", why); }
+    { PTP_TIMER t = CreateThreadpoolTimer(timer_cb, NULL, NULL); FILETIME due; ULARGE_INTEGER u; u.QuadPart = (ULONGLONG)-200000; /* 20 ms */
+      due.dwLowDateTime = u.LowPart; due.dwHighDateTime = u.HighPart;
+      SetThreadpoolTimer(t, &due, 0, 0); BOOL set = IsThreadpoolTimerSet(t);
+      for (int i = 0; i < 100 && !tp_timer_hits; ++i) Sleep(10);
+      WaitForThreadpoolTimerCallbacks(t, FALSE); CloseThreadpoolTimer(t);
+      snprintf(why, sizeof why, "set=%d hits=%ld", set, tp_timer_hits); res(set && tp_timer_hits == 1, "ThreadpoolTimer", why); }
+    { HANDLE ev = CreateEventW(NULL, FALSE, FALSE, NULL), done = CreateEventW(NULL, FALSE, FALSE, NULL);
+      PTP_WAIT w = CreateThreadpoolWait(wait_cb, done, NULL);
+      SetThreadpoolWait(w, ev, NULL); SetEvent(ev);
+      DWORD r = WaitForSingleObject(done, 2000);
+      WaitForThreadpoolWaitCallbacks(w, FALSE); CloseThreadpoolWait(w);
+      snprintf(why, sizeof why, "espera=%lu hits=%ld", r, tp_wait_hits); res(r == WAIT_OBJECT_0 && tp_wait_hits == 1, "ThreadpoolWait", why);
+      CloseHandle(ev); CloseHandle(done); }
+    { HANDLE done = CreateEventW(NULL, FALSE, FALSE, NULL);
+      BOOL q = QueueUserWorkItem(qu_cb, done, WT_EXECUTEDEFAULT); DWORD r = WaitForSingleObject(done, 2000);
+      snprintf(why, sizeof why, "q=%d espera=%lu hits=%ld", q, r, qu_hits); res(q && r == WAIT_OBJECT_0 && qu_hits == 1, "QueueUserWorkItem", why); CloseHandle(done); }
+    { HANDLE ev = CreateEventW(NULL, FALSE, FALSE, NULL), done = CreateEventW(NULL, FALSE, FALSE, NULL), wh = NULL;
+      BOOL ok = RegisterWaitForSingleObject(&wh, ev, rw_cb, done, INFINITE, WT_EXECUTEONLYONCE);
+      SetEvent(ev); DWORD r = WaitForSingleObject(done, 2000); BOOL un = UnregisterWaitEx(wh, INVALID_HANDLE_VALUE);
+      snprintf(why, sizeof why, "reg=%d espera=%lu hits=%ld unreg=%d", ok, r, rw_hits, un); res(ok && r == WAIT_OBJECT_0 && rw_hits == 1 && un, "RegisterWait", why);
+      CloseHandle(ev); CloseHandle(done); }
+    { HANDLE q = CreateTimerQueue(), t = NULL, done = CreateEventW(NULL, FALSE, FALSE, NULL);
+      BOOL ok = CreateTimerQueueTimer(&t, q, tq_cb, done, 20, 0, WT_EXECUTEDEFAULT); DWORD r = WaitForSingleObject(done, 2000);
+      BOOL del = DeleteTimerQueueEx(q, INVALID_HANDLE_VALUE);
+      snprintf(why, sizeof why, "cola=%p ok=%d espera=%lu hits=%ld borrar=%d", q, ok, r, tq_hits, del); res(q && ok && r == WAIT_OBJECT_0 && tq_hits == 1 && del, "TimerQueue", why);
+      CloseHandle(done); }
     printf("rtlprobe: FIN %d/%d\n", n_ok, n_tot);
     return n_ok == n_tot ? 0 : 1;
 }
