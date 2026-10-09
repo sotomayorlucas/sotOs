@@ -4019,3 +4019,30 @@ Gate de daVE: **92 PASS** (+1 de K2: veredicto LIMPIO). Suites del oráculo idé
   siguen sin recurso de versión (las de Windows lo tienen).
 - Lo que no se tocó y un análisis más fino podría ver: sin cabecera «Rich» (el enlazador de Microsoft la pone), el código
   es de GCC (prólogos, `.pdata` de GCC), y las exportaciones que Wine implementa como stub siguen exportadas.
+
+## Quincuagésima tercera tanda · el árbol de archivos de Windows, MEDIDO
+
+Se montó la partición (`/dev/nvme0n1p3`, Windows 11 build 26100, en español) y `tools/dave-walk-windows.py` midió el árbol:
+**16.000 entradas** (3.102 directorios, 8.020 PE), atributos de NTFS en 15.967, tamaños y fechas tal cual. El dato provisional
+(158 entradas a mano) se fue.
+
+La primera medición traía **el inventario de la máquina medida**, que no va ni al repo ni al señuelo: en `WindowsApps`,
+WhatsApp, ProtonPass, Codex, Adobe, Python Manager, Intel y once paquetes de Samsung; fuera de él, `Windows\INF\VMware` y
+`Common Files\VMware` (**un artefacto de máquina virtual** en un árbol que tiene que parecer una máquina real), servicios de
+Intel, y los accesos directos del escritorio público. El walker ahora:
+
+- en `WindowsApps` deja solo paquetes con publisher de Microsoft (`8wekyb3d8bbwe`, `cw5n1h2txyewy`);
+- saca los directorios (y accesos directos `.lnk`/`.url`) con nombre de fabricante o de software de terceros, mirando solo
+  directorios para no sacar archivos de serie (`intelppm.sys`, `amdppm.sys`, `msi.dll`, `wsl.exe`) y con una lista de nombres
+  de serie que contienen esas palabras (`.NET Data Provider for Oracle`);
+- en la cabecera del TSV pone solo los TOTALES por motivo; la palabra y los ejemplos van a la consola (una cabecera que dice
+  `steam=2` ya es inventario).
+
+Los nombres **Latin-1** entran (`Menú Inicio`, `Mis imágenes`, `Configuración local` de `Users\Default`): el generador los
+aceptaba solo ASCII; ahora codifica Latin-1 y ordena con la MISMA regla de mayúsculas que `dave_wt_upcase`.
+
+Gate: 92 PASS. `directory.c` pasa de ejecutar 6.060 aserciones a **10.996** con los mismos 40 fallos, `virtual.c` 81 → **77**,
+`time.c` ejecuta 57 (55). Pisos ajustados.
+
+La instalación medida es **es-MX** (MUI completos de es-MX y es-ES, en-US parcial); la persona decía en-US. Decisión de
+Lucas: la persona pasa a es-MX (siguiente tanda).

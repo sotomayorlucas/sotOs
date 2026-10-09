@@ -1752,7 +1752,7 @@ ntcheck info    "${DAVE_NTDLL_MAX_INFO:-199}"
 # que hace un programa que va a medir tiempos, o sea uno que va a intentar
 # detectar que lo estan observando.  Se cuenta.
 ntcheck time    "${DAVE_NTDLL_MAX_TIME:-1}"
-ntexec  time    "${DAVE_NTDLL_MIN_TIME_EXEC:-55}"
+ntexec  time    "${DAVE_NTDLL_MIN_TIME_EXEC:-57}"
 ntexec  info    "${DAVE_NTDLL_MIN_INFO_EXEC:-1191}"
 
 # string.c, rtlstr.c, path.c y env.c · LAS CUATRO ENTRAN AL PORTON.
@@ -1780,7 +1780,7 @@ ntexec  env     "${DAVE_NTDLL_MIN_ENV_EXEC:-602}"
 # NtQueryDirectoryFile paso a enumerar un directorio de verdad.  Lo que queda son tres causas dichas: los nombres cortos 8.3 (no hay), los
 # archivos con caracteres que no son ASCII (el almacen es ASCII) y las rarezas de NTFS con `.` y `..` y los nombres que empiezan o terminan en punto.
 ntcheck directory "${DAVE_NTDLL_MAX_DIRECTORY:-40}"
-ntexec  directory "${DAVE_NTDLL_MIN_DIRECTORY_EXEC:-6060}"
+ntexec  directory "${DAVE_NTDLL_MIN_DIRECTORY_EXEC:-10996}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \
   && echo "PASS · virtual.c e info.c tambien corrieron · 4550 aserciones mas" \

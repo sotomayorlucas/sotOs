@@ -99,10 +99,52 @@ def times(path, st):
     return mt, min(ct, mt) if ct > mt else ct
 
 
+# ── LO QUE DELATA A ESTA MAQUINA (y no a «una» maquina con Windows) ────────────────────────────────────────────────────────────
+# Aunque este dentro de `Windows` o de las carpetas de Microsoft, hay nombres que son el inventario de la instalacion medida: el
+# fabricante del equipo, sus drivers, lo que la persona instalo desde la tienda.  No van al repositorio (son de la persona) ni al
+# señuelo (no son de una maquina generica), y uno es peor que un dato personal: VMware deja `Windows\INF\VMware` y
+# `Common Files\VMware` — un ARTEFACTO DE MAQUINA VIRTUAL en un arbol que tiene que parecer una maquina real.  Se miden por
+# componente de la ruta, sin distinguir mayusculas, y lo que se saca se CUENTA.  Medido en la primera corrida sobre una instalacion
+# real: WhatsApp, ProtonPass, Codex, Adobe, Python Manager, once paquetes de Samsung, Intel, VMware.
+VENDOR_WORDS = ("vmware", "virtualbox", "vbox", "qemu", "parallels", "hyper-v guest", "samsung", "intel", "realtek", "nvidia",
+                "amd", "ati technologies", "qualcomm", "broadcom", "synaptics", "elan", "dolby", "waves", "conexant", "adobe",
+                "proton", "openai", "whatsapp", "python", "google", "mozilla", "oracle", "java", "zoom", "discord", "spotify",
+                "dropbox", "steam", "epic games", "logitech", "dell", "lenovo", "hewlett", "asus", "acer",
+                "docker", "github", "jetbrains", "anaconda", "vmnet", "ubuntu", "debian", "canonical")
+# Nombres DE SERIE de Windows que contienen una de esas palabras · sacarlos seria una marca (medido: «.NET Data Provider for
+# Oracle» en Windows\INF, que viene en toda instalacion).
+INBOX_ALLOW = {".net data provider for oracle", ".net data provider for sqlserver"}
+# Los publishers de Microsoft en el nombre de un paquete de la tienda (`Nombre_Version_Arq__PUBLISHERID`).
+MS_PUBLISHERS = ("8wekyb3d8bbwe", "cw5n1h2txyewy")
+
+
+def foreign(winpath, is_dir=True):
+    """El motivo por el que esta ruta delata a la maquina medida, o None.  El fabricante se busca SOLO en directorios: hay
+    archivos de serie con esos nombres en todo Windows (intelppm.sys, amdppm.sys, msi.dll, wsl.exe) y sacarlos seria otra marca."""
+    low = winpath.lower()
+    parts = low.split("\\")
+    if "windowsapps" in parts:
+        i = parts.index("windowsapps")
+        if i + 1 < len(parts) and "__" in parts[i + 1]:
+            if parts[i + 1].rsplit("__", 1)[-1] not in MS_PUBLISHERS:
+                return "WindowsApps: paquetes que no son de Microsoft"
+    # Un acceso directo NOMBRA un producto instalado (Users\Public\Desktop\Proton VPN.lnk) · su nombre si se mira.
+    shortcut = (not is_dir) and (low.endswith(".lnk") or low.endswith(".url"))
+    for comp in (parts[1:] if (is_dir or shortcut) else parts[1:-1]):
+        if comp in INBOX_ALLOW:
+            continue
+        for w in VENDOR_WORDS:
+            if (comp == w or comp.startswith(w + " ") or comp.startswith(w + ".") or comp.startswith(w + "_")
+                    or comp.startswith(w + "-") or comp.endswith(" " + w) or (w in comp and len(w) >= 5)):
+                return "fabricante o software de la maquina medida|%s" % w
+    return None
+
+
 class Walker:
     def __init__(self, root, user, cap):
         self.root, self.user, self.cap = root, user, cap
         self.rows, self.excluded, self.stub, self.trunc = [], {}, [], []
+        self.samples = {}
         self.xattr_ok = 0
         self.xattr_miss = 0
         self.newest = 0
@@ -110,8 +152,17 @@ class Walker:
     def full(self):
         return len(self.rows) >= self.cap
 
-    def excl(self, why, n=1):
+    def excl(self, why, n=1, sample=None):
+        # «motivo|detalle»: en el TSV va solo el motivo (la palabra ya seria inventario de la maquina medida); el detalle, en consola
+        self.detail = getattr(self, "detail", {})
+        if "|" in why:
+            gen, det = why.split("|", 1)
+            self.detail[gen + " (" + det + ")"] = self.detail.get(gen + " (" + det + ")", 0) + n
+            why = gen
         self.excluded[why] = self.excluded.get(why, 0) + n
+        if sample:
+            self.samples.setdefault(why, [])
+            if len(self.samples[why]) < 6: self.samples[why].append(sample)
 
     def add(self, winpath, abspath, is_dir, force_attrs=None, kind=None):
         try:
@@ -154,11 +205,17 @@ class Walker:
         for n in files:
             if self.full():
                 self.excl("tope global de entradas"); return
+            why = foreign(win_dir + "\\" + n, False)
+            if why:
+                self.excl(why, 1, win_dir + "\\" + n); continue
             self.add(win_dir + "\\" + n, os.path.join(abs_dir, n), False)
         for n in dirs:
             if self.full():
                 self.excl("tope global de entradas"); return
             ap, wp = os.path.join(abs_dir, n), win_dir + "\\" + n
+            why = foreign(wp, True)
+            if why:
+                self.excl(why, 1 + len(self.listdir(ap)), wp); continue
             self.add(wp, ap, True)
             rel = wp[len("C:\\Windows\\"):].lower() if wp.lower().startswith("c:\\windows\\") else wp.lower()
             if n.lower() in STUB_DIRS or rel in STUB_DIRS:
@@ -178,6 +235,9 @@ class Walker:
             if top and n.lower() not in MS_KEEP:
                 self.excl("%s: lo que no es de Microsoft" % win_dir)
                 continue
+            why = foreign(wp, isd)
+            if why:
+                self.excl(why, 1, wp); continue
             if self.full():
                 self.excl("tope global de entradas"); return
             self.add(wp, ap, isd)
@@ -267,6 +327,9 @@ def main():
           (a.out, len(w.rows), pe_n, w.xattr_ok, w.xattr_miss, sum(w.excluded.values()), len(w.stub), time.strftime("%Y-%m-%d", time.gmtime(w.newest))))
     for k, v in sorted(w.excluded.items(), key=lambda kv: -kv[1])[:10]:
         print("   afuera: %-70s %d" % (k, v))
+        for x in w.samples.get(k, []): print("            p.ej. %s" % x)
+    for k, v in sorted(getattr(w, "detail", {}).items(), key=lambda kv: -kv[1]):
+        print("   detalle (solo en consola): %-56s %d" % (k, v))
     for p, n, c in w.trunc:
         print("   TRUNCADO: %s tenia %d archivos, tope %d" % (p, n, c))
 

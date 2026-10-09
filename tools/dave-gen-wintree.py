@@ -39,6 +39,17 @@ C_ZERO, C_TEXT, C_PE, C_RAND = 0, 1, 2, 3
 PE_AUX = {"dll": 1, "exe": 0, "gui": 2, "sys": 4, "dll32": 9, "exe32": 8, "gui32": 10}      # el bit 8 es «de 32 bits» (lo que trae SysWOW64)
 
 
+
+def wt_upper(s):
+    """La MISMA regla que dave_wt_upcase (dave/fs/wintree.c): a-z y las acentuadas de Latin-1 0xE0-0xFE salvo 0xF7."""
+    out = []
+    for ch in s:
+        o = ord(ch)
+        if 0x61 <= o <= 0x7A or (0xE0 <= o <= 0xFE and o != 0xF7):
+            o -= 32
+        out.append(chr(o))
+    return "".join(out)
+
 def die(msg):
     sys.exit(f"dave-gen-wintree: {msg}")
 
@@ -91,9 +102,11 @@ for ln, line in enumerate(raw.decode("utf-8").splitlines(), 1):
     for i, comp in enumerate(parts):
         if not comp or comp in (".", ".."):
             die(f"{SPEC}:{ln}: componente invalido en {path!r}")
-        if any((c in BAD) or ord(c) < 32 or ord(c) > 126 for c in comp):
+        # Latin-1 (0xA0-0xFF) si: una instalacion en español trae «Menú Inicio», «Mis imágenes».  Fuera de Latin-1, no: el
+        # arbol de daVE guarda nombres de un byte (fs_wide_to_latin1).
+        if any((c in BAD) or ord(c) < 32 or 126 < ord(c) < 0xA0 or ord(c) > 0xFF for c in comp):
             die(f"{SPEC}:{ln}: caracter no permitido en {comp!r}")
-        key = comp.upper()
+        key = wt_upper(comp)
         last = i == len(parts) - 1
         nxt = cur.kids.get(key)
         if nxt is None:
@@ -162,7 +175,7 @@ names = bytearray()
 rows = []
 for n in order:
     off = len(names)
-    names += n.name.encode("ascii") + b"\0"
+    names += n.name.encode("latin-1") + b"\0"
     kids = n.kids_sorted
     first = kids[0].idx if kids else 0
     par = n.parent.idx if n.parent else 0
