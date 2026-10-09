@@ -368,7 +368,7 @@ static void render_family(const dsetup_t *c,
 
     if (dsetup_family_size(c->family) == 0) {
         if (c->family == LUCAS_PERSONA_FAM_WINDOWS)
-            emit(out, u, "  Windows: EN CONSTRUCCION con daVE · persona no disponible todavia.\r\n\r\n");
+            emit(out, u, "  Windows: la persona de daVE (persona/win-desk-01.toml) · la ven las cajas Windows.\r\n\r\n");
         else
             emit(out, u, "  (el catalogo no tiene personas de esta familia todavia)\r\n\r\n");
     }
@@ -385,13 +385,12 @@ static void render_persona(const dsetup_t *c,
     emit(out, u, ":\r\n\r\n");
     if (n == 0) {
         if (c->family == LUCAS_PERSONA_FAM_WINDOWS) {
-            /* Stub anunciado · la familia Windows se esta trabajando en daVE.
-             * Se muestra la fila, pero no es elegible (no hay hechos que
-             * proyectar todavia); el eje queda listo para cuando entre. */
-            emit(out, u, "    [~] windows-wip  ·  (EN CONSTRUCCION · daVE)\r\n\r\n");
-            emit(out, u, "  La persona Windows todavia no se puede aplicar.\r\n");
-            emit(out, u, "  Podes largar la sesion con las features y sin cambiar la persona,\r\n");
-            emit(out, u, "  o volver con [b] y elegir Linux.\r\n\r\n");
+            /* La persona Windows es UNA y la fija daVE (persona/win-desk-01.toml): no hay fila que elegir en el catalogo de
+             * proyecciones Linux.  Lo que si se elige aca son las features, y llegan a las cajas Windows (sotctl policy dave). */
+            emit(out, u, "    [*] win-desk-01  ·  (daVE · la usa toda caja Windows)\r\n\r\n");
+            emit(out, u, "  La persona Windows es fija: la presentan las cajas daVE.\r\n");
+            emit(out, u, "  Las features que elegiste se aplican a esas cajas al largar la sesion;\r\n");
+            emit(out, u, "  las sesiones de shell siguen con su persona Linux. [b] para elegir una.\r\n\r\n");
         } else {
             emit(out, u, "  No hay personas de esta familia en el catalogo.\r\n");
             emit(out, u, "  Elegi otra familia con [b].\r\n\r\n");
@@ -452,7 +451,7 @@ static void render_confirm(const dsetup_t *c,
             emit(out, u, ")");
         }
     } else if (c->family == LUCAS_PERSONA_FAM_WINDOWS) {
-        emit(out, u, "Windows (EN CONSTRUCCION · daVE) · sin aplicar");
+        emit(out, u, "Windows (daVE · win-desk-01) · politica para las cajas Windows");
     } else {
         emit(out, u, "(sin cambios)");
     }

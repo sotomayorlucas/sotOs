@@ -434,7 +434,8 @@ void dave_box_dump_docs(void)
  * llamador la fija justo antes de lanzar.  La politica en si NO es global —
  * vive en la caja— porque dos cajas tienen que poder mentir distinto. */
 static int g_next_policy;    /* 0 = ninguna · 1 = limpia · 2 = honey */
-void dave_box_set_policy_next(int which) { g_next_policy = which; }
+static int g_next_policy_set; /* alguien PIDIO una (aunque sea la verdad) · si no, va la de la sesion */
+void dave_box_set_policy_next(int which) { g_next_policy = which; g_next_policy_set = 1; }
 
 /* El NOMBRE del binario, por el mismo camino y por el mismo motivo: lo sabe el
  * que lanza, no el cargador.  Lo pide ProcessImageFileName, que es donde la
@@ -446,7 +447,15 @@ void dave_box_set_image_next(const char *n) { g_next_image = (n && *n) ? n : "so
 static const char *g_next_image_dir;
 void dave_box_set_image_dir_next(const char *d) { g_next_image_dir = d; }
 const char *dave_box_policy_name(int which)
-{ return which == 1 ? "sandbox-limpio" : which == 2 ? "honey-environment" : "(sin politica · la verdad)"; }
+{ return which == 1 ? "sandbox-limpio" : which == 2 ? "honey-environment" : which == 3 ? "sesion-operador" : "(sin politica · la verdad)"; }
+
+/* LA POLITICA DE LA SESION (Hito 5) · la mascara de features que el operador armo en la consola `deception` (dave/deception/console.c)
+ * llega por `sotctl policy dave <mascara>` (SOTABI_OP_POLICY_DAVE) y la toma TODA caja Windows que se lance sin politica explicita —
+ * el .exe que corre el atacante.  Las corridas que la fijan a mano (dave_run: el demo y el gate) no la ven: `g_next_policy_set`
+ * distingue «pidio la verdad» de «no pidio nada».  Antes la mascara se registraba en el shell y no llegaba a ninguna caja. */
+static uint32_t g_session_mask;
+void dave_box_session_mask_set(uint32_t m) { g_session_mask = m; }
+uint32_t dave_box_session_mask_get(void) { return g_session_mask; }
 
 /* ── donde vive cada cosa en el espacio de la caja ────────────────────────
  *
@@ -1455,8 +1464,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * salida del pool esta en cero, asi que `policy_kind` valia 0 al armar el PEB y la honey NUNCA puso BeingDebugged, y la limpia
      * decia 8 procesadores por SystemBasicInformation y 1 por todo lo demas.  Instalar los hooks sigue siendo abajo (ver alli). */
     b->policy_kind = g_next_policy;
-    g_next_policy = 0;                 /* de un solo uso */
-    if (b->policy_kind == 1) {
+    if (!g_next_policy_set && g_session_mask) b->policy_kind = 3;   /* la de la sesion del operador */
+    g_next_policy = 0; g_next_policy_set = 0;   /* de un solo uso */
+    if (b->policy_kind == 3) {
+        dave_policy_from_mask(&b->policy, g_session_mask);
+        const Persona *pw = dave_persona();          /* «maquina-normal» presenta la persona Windows, como la limpia */
+        if (b->policy.ncpu > 1 && pw && pw->ncpu > 0) b->policy.ncpu = (uint32_t)pw->ncpu;
+        if (b->policy.ram_bytes && pw && pw->ram_bytes > 0) b->policy.ram_bytes = (uint64_t)pw->ram_bytes;
+    } else if (b->policy_kind == 1) {
         dave_policy_clean_sandbox(&b->policy);
         const Persona *pw = dave_persona();          /* la maquina limpia ES la persona Windows */
         if (pw && pw->ncpu > 0) b->policy.ncpu = (uint32_t)pw->ncpu;

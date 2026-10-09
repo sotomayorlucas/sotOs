@@ -66,6 +66,8 @@
 #define SOTABI_OP_CANARY      14      /* canary tripwire inventory + live read-hits (IOCs) */
 #define SOTABI_OP_PERSONA     15      /* persona list/set · ver SOTABI_PERSONA_* */
 #define SOTABI_OP_SENTINEL    16      /* volcado del centinela · verdad · mostrado · observado */
+#define SOTABI_OP_POLICY_DAVE 17      /* la politica de deception de las cajas Windows de la sesion (arg = mascara de features) */
+#define SOTABI_POLICY_DAVE_QUERY 0xFFFFFFFFu   /* arg de consulta · ninguna mascara real llega a 32 bits */
 
 /* `sentinel dump` (arg 0) vuelca · `sentinel reset` pone los contadores en
  * cero.  Hace falta para poder medir lo que dejo UNA corrida del probe y no la

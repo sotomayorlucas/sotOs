@@ -165,14 +165,14 @@ int main(void)
     chk(c.family == LUCAS_PERSONA_FAM_WINDOWS, "elige Windows");
     dsetup_key(&c, '\r');                 /* FAMILY → PERSONA */
     render_into(&c);
-    chk(rhas("CONSTRUCCION"), "Windows se dibuja como stub en construccion");
+    chk(rhas("win-desk-01"), "Windows muestra la persona de daVE");
 
     grp("Windows · stub deja seguir SIN persona");
     dsetup_key(&c, '\r');                 /* PERSONA(stub) → CONFIRM */
     chk(c.stage == DC_STAGE_CONFIRM, "el stub Windows avanza a confirmar");
     chk(c.persona_index == -1, "sin persona aplicada (Windows WIP)");
     render_into(&c);
-    chk(rhas("CONSTRUCCION"), "confirmar avisa que Windows no se aplica");
+    chk(rhas("cajas Windows"), "confirmar dice que la politica va a las cajas Windows");
 
     grp("familia · Linux elige una persona");
     dsetup_key(&c, 'b');                  /* CONFIRM → SERVICES */

@@ -292,12 +292,26 @@ cmd_sotctl(sot_cap_t orch_ep, const char *sub)
 			const char *a = sub + 6;
 			while (*a == ' ')
 				++a;
-			if (strncmp(a, "net", 3) == 0) {
+			if (strncmp(a, "dave", 4) == 0) {
+				/* policy dave <mascara hex|query> · la politica de las
+				 * cajas Windows de la sesion (Hito 5). */
+				op = SOTABI_OP_POLICY_DAVE;
+				a += 4;
+				while (*a == ' ')
+					++a;
+				if (!*a || strncmp(a, "query", 5) == 0 ||
+				    strncmp(a, "status", 6) == 0)
+					arg = SOTABI_POLICY_DAVE_QUERY;
+				else
+					arg = (uint32_t)strtoul(a, NULL, 0);
+			} else if (strncmp(a, "net", 3) == 0) {
 				a += 3;
 				while (*a == ' ')
 					++a;
 			}
-			if (strncmp(a, "off", 3) == 0)
+			if (op != SOTABI_OP_POLICY_NET)
+				; /* policy dave ya fijo su arg */
+			else if (strncmp(a, "off", 3) == 0)
 				arg = 0;
 			else if (strncmp(a, "guarded", 7) == 0)
 				arg = 3;

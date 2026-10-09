@@ -1526,8 +1526,9 @@ static void dave_run(const char *what, const void *pe, unsigned long sz,
     extern void dave_box_set_policy_next(int);
     extern void dave_box_set_image_next(const char *);
     extern const char *dave_box_policy_name(int);
-    printf("[dave] ══ %s ══ (%s · %s)\n", label, what, dave_box_policy_name(policy));
-    dave_box_set_policy_next(policy);
+    /* policy < 0 · sin politica EXPLICITA: la caja toma la de la sesion del operador (sotctl policy dave · Hito 5), si hay. */
+    printf("[dave] ══ %s ══ (%s · %s)\n", label, what, policy < 0 ? "la politica de la sesion" : dave_box_policy_name(policy));
+    if (policy >= 0) dave_box_set_policy_next(policy);
     dave_box_set_image_next(what);
     memset(&s_dave_st, 0, sizeof(s_dave_st));
     /* K1 · un PE que carga DLL (kernel32, msvcrt…) va al arena PESADO: la
@@ -1573,7 +1574,7 @@ static void orch_handle_dave_run(const char *name)
     _m.len = 0;
     sot_msg_reply(&_m);
     if (g_validate_used[0]) { printf("[dave] pool slot 0 ocupado · ABORT\n"); return; }
-    dave_run(name, pe, sz, 0, "un .exe suelto");
+    dave_run(name, pe, sz, -1, "un .exe suelto");   /* lo que lanza el operador: con la politica de la sesion */
 }
 
 /* Los DOS inventarios · `dave list` (Windows) y `linux-bins` (Linux).  Salen
