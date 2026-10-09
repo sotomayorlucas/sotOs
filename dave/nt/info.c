@@ -510,13 +510,13 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
          * ES SUPERFICIE DE HUELLA · `ProcessorLevel` y `ProcessorRevision`
          * identifican el modelo, y coinciden con lo que ya dice
          * `PROCESSOR_IDENTIFIER` del entorno.  Un procesador que el entorno
-         * llama «Family 6 Model 154 Stepping 3» y que aqui dijera otra cosa
+         * llama de una forma y que aqui dijera otra
          * es una contradiccion que un analista cruza en dos lineas. */
         uint8_t sci[12];
         memset(sci, 0, sizeof(sci));
         { uint16_t arch = 9;        /* PROCESSOR_ARCHITECTURE_AMD64 */
-          uint16_t lvl  = 6;        /* Family 6 · como el entorno       */
-          uint16_t rev  = (uint16_t)((154u << 8) | 3u);  /* Model|Stepping */
+          uint16_t lvl  = (uint16_t)DHW_CPU_FAMILY;                                  /* como el entorno y SMBIOS */
+          uint16_t rev  = (uint16_t)((DHW_CPU_MODEL << 8) | DHW_CPU_STEPPING);       /* Model|Stepping           */
           uint16_t maxp = (uint16_t)c->n_processors;
           memcpy(sci + 0, &arch, 2); memcpy(sci + 2, &lvl, 2);
           memcpy(sci + 4, &rev, 2);  memcpy(sci + 6, &maxp, 2); }

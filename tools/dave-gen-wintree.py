@@ -142,6 +142,23 @@ for ln, line in enumerate(raw.decode("utf-8").splitlines(), 1):
             die(f"{SPEC}:{ln}: contenido desconocido {content!r}")
     n_lines += 1
 
+# EL PERFIL ES EL DE LA PERSONA WINDOWS · USERNAME, USERPROFILE y LookupAccountSidW nombran al usuario de persona/*.toml (os =
+# "windows"); un arbol con OTRO perfil le da a una muestra un %USERPROFILE% que no existe.  Si no coincide no se genera nada.
+def _persona_user():
+    import glob, re
+    for f in sorted(glob.glob(os.path.join(HERE, "..", "persona", "*.toml"))):
+        kv = dict(re.findall(r'^(\w+)\s*=\s*"([^"]*)"', open(f, encoding="utf-8").read(), re.M))
+        if kv.get("os") == "windows" and kv.get("user"):
+            return kv["user"]
+    return None
+_pu = _persona_user()
+# Solo el arbol MEDIDO (la especificacion por defecto): los fixtures de las pruebas tienen su propio perfil.
+if _pu and os.path.abspath(SPEC) == os.path.abspath(os.path.join(HERE, "data", "wintree.tsv")):
+    _users = next((k for k in root.kids.values() if k.name.lower() == "users"), None)
+    _prof = _users and next((k for k in _users.kids.values() if k.name.lower() == _pu.lower() and k.is_dir), None)
+    if not _prof:
+        die(f"{SPEC}: no esta el perfil C:\\Users\\{_pu} de la persona Windows (regenerar con tools/dave-walk-windows.py)")
+
 # Los directorios implicitos toman las fechas de su hijo mas antiguo.
 def settle(n):
     for k in n.kids.values():

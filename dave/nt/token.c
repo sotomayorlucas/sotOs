@@ -19,6 +19,7 @@
 #include "io.h"
 #include "../nt_table.h"
 #include <persona/persona.h>
+#include "dave_persona.h"
 #include <string.h>
 
 #define DAVE_STATUS_NOT_ALL_ASSIGNED 0x00000106u
@@ -46,22 +47,18 @@ static uint16_t id_of(const char *name)
 
 /* Un SID de dominio local sintetico: Revision(1) SubAuthorityCount(1)
  * IdentifierAuthority(6)=NT_AUTHORITY(5) SubAuthority[5]={21,d0,d1,d2,RID}.
- * `d0..d2` salen de un FNV1a sobre el hostname de la persona activa -- el
- * MISMO hecho declarativo que dave_peb.c ya usa para COMPUTERNAME (ver su
- * comentario de cabecera) -- asi que dos cajas con distinta persona declaran
- * SIDs de dominio distintos, y la misma persona siempre el mismo.  El RID es
- * 1000 + uid, que es donde Windows real empieza a numerar cuentas locales:
- * no es un valor capturado de una maquina de verdad, es la CONVENCION de
- * numeracion, que es dato publico y documentado (no semantica inventada).
- *
- * (Ver build_owner_sid: un uid >= 1000 pasa tal cual.)
+ * `d0..d2` salen de un FNV1a sobre el hostname de la persona Windows (dave_persona()) -- el
+ * MISMO hecho declarativo que dave_peb.c ya usa para COMPUTERNAME -- asi que dos cajas con
+ * distinta persona declaran SIDs de dominio distintos, y la misma persona siempre el mismo.  El
+ * RID sale de dave_token_rid() (el uid de la persona; 1000 es donde Windows empieza a numerar
+ * cuentas locales: la CONVENCION de numeracion, dato publico, no un valor capturado).
  *
  * Devuelve el largo en bytes escrito en `out` (28, fijo para 5 subauthorities)
  * o 0 si `cap` no alcanza. */
 void dave_token_domain(uint32_t d[3])
 {
     uint32_t h = 2166136261u;
-    const Persona *pa = persona_active();
+    const Persona *pa = dave_persona();
     const char *hn = (pa && pa->hostname[0]) ? pa->hostname : "sotos";
     for (const char *p = hn; *p; ++p) { h ^= (uint8_t)*p; h *= 16777619u; }
     d[0] = h;
@@ -69,19 +66,23 @@ void dave_token_domain(uint32_t d[3])
     h ^= 0x85ebca6bu; h *= 16777619u; d[2] = h;
 }
 
+uint32_t dave_token_rid(void)
+{
+    /* Linux tambien numera desde 1000 al primer usuario: un uid >= 1000 pasa TAL CUAL a RID (la persona Windows declara 1001, la
+     * primera cuenta real de Windows 11).  Con «1000 + uid» la persona Linux de siempre (uid 1000) daba RID 2000, inverosimil. */
+    const Persona *pa = dave_persona();
+    uint32_t uid = (uint32_t)(pa ? pa->uid : 0);
+    return uid >= 1000u ? uid : 1000u + uid;
+}
+
 static uint32_t build_owner_sid(uint8_t *out, uint32_t cap)
 {
     const uint32_t len = 8 + 5 * 4;
     if (cap < len) return 0;
 
-    const Persona *pa = persona_active();
     uint32_t d[3]; dave_token_domain(d);
     uint32_t d0 = d[0], d1 = d[1], d2 = d[2];
-    /* Linux tambien numera desde 1000 al primer usuario: un uid >= 1000 pasa TAL CUAL a RID (uid 1000 → la primera cuenta, RID 1000).
-     * Con «1000 + uid» la persona de siempre (uid 1000) daba RID 2000 —inverosimil en un escritorio de un usuario— y LookupAccountSidW
-     * (advapi32) solo nombra a la primera cuenta: whoami.exe imprimia el usuario vacio (medido). */
-    uint32_t uid = (uint32_t)(pa ? pa->uid : 0);
-    uint32_t rid = uid >= 1000u ? uid : 1000u + uid;
+    uint32_t rid = dave_token_rid();
 
     memset(out, 0, len);
     out[0] = 1;                    /* Revision */

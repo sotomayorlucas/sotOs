@@ -41,6 +41,7 @@
 #include "../../dave/nt/peb.h"
 #include "../../dave/vm/vad.h"
 #include <persona/persona.h>
+#include "../../dave/nt/dave_persona.h"
 #include "../../dave/nt/nls.h"
 #include "dave_dll.h"
 #include <sotfs/binstore.h>
@@ -330,7 +331,7 @@ static void dave_reg_seed(void)
      * "EMPTY" (reg.c:865).  Sembrarlo con OTRO valor haria que la unica
      * asercion que compara contenido mida una cadena inventada. */
     {   /* ComputerName = el hostname de la persona, en mayusculas (lo mismo que COMPUTERNAME en el entorno · peb.c) */
-        const Persona *pa = persona_active();
+        const Persona *pa = dave_persona();
         char up[64]; unsigned k = 0;
         const char *h = (pa && pa->hostname[0]) ? pa->hostname : "DESKTOP";
         /* El nombre NetBIOS tiene a lo sumo 15 caracteres (MAX_COMPUTERNAME_LENGTH), y el dato mide EXACTO (largo+1)*2: con relleno a 64
@@ -396,7 +397,8 @@ int dave_box_seed_docs(int n)
     int made = 0;
     for (int i = 0; i < n; ++i) {
         char nm[96];
-        snprintf(nm, sizeof(nm), "C:\\Users\\user\\Documents\\doc%d.txt", i);
+        {   const Persona *pa = dave_persona();      /* el perfil de la persona, el mismo que USERPROFILE */
+            snprintf(nm, sizeof(nm), "C:\\Users\\%s\\Documents\\doc%d.txt", (pa && pa->user[0]) ? pa->user : "user", i); }
         dave_fs_file_t *f = dave_fs_create(&g_fs, nm, NULL);
         if (!f) break;
         char body[96];

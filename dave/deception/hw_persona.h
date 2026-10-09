@@ -35,6 +35,12 @@
 #define DHW_CPU_MHZ		3600
 #define DHW_CPU_SIGNATURE	0x000906EDu	/* CPUID.1:EAX · family 6, model 158, stepping 13 (Coffee Lake) */
 #define DHW_CPU_FEATURES	0xBFEBFBFFu	/* CPUID.1:EDX */
+/* Familia, modelo y stepping DERIVADOS de la firma (la regla de CPUID: el modelo extendido cuenta en las familias 6 y 15), no
+ * escritos aparte · el entorno (PROCESSOR_IDENTIFIER/REVISION) y SystemCpuInformation decian «Model 154 Stepping 3» mientras SMBIOS
+ * decia i7-9700K (modelo 158, stepping 13): un analista cruza esas dos lineas. */
+#define DHW_CPU_FAMILY		((DHW_CPU_SIGNATURE >> 8) & 0xFu)
+#define DHW_CPU_MODEL		(((DHW_CPU_SIGNATURE >> 4) & 0xFu) | ((DHW_CPU_SIGNATURE >> 12) & 0xF0u))
+#define DHW_CPU_STEPPING	(DHW_CPU_SIGNATURE & 0xFu)
 
 /* El disco · HKLM\HARDWARE\DEVICEMAP\Scsi\...\Identifier es de los primeros valores que lee una muestra: en una VM dice
  * «QEMU QEMU HARDDISK» o «VBOX HARDDISK», y en una maquina real el modelo del SSD. */

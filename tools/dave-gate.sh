@@ -2014,6 +2014,20 @@ else
   [ "${ws:-0}" -ge "${DAVE_K1_MIN_SYSCALLS:-100}" ] \
     && echo "PASS · K1 · whoami.exe llego a $ws syscalls (piso ${DAVE_K1_MIN_SYSCALLS:-100}) · los DllMain y su main corrieron" \
     || { echo "FAIL · K1 · whoami.exe hizo ${ws:-0} syscalls (piso ${DAVE_K1_MIN_SYSCALLS:-100}) · se murio antes"; fail=1; }
+  # Y DICE QUIEN ES · «maquina\usuario» en minusculas, de la persona Windows (persona/*.toml con os = "windows") — el mismo
+  # hecho que el entorno, el SID y el perfil del arbol.  Antes salia «prod-db-01\user»: la maquina de la persona LINUX y un
+  # usuario escrito a mano.  Solo con el whoami.exe REAL escenificado localmente (tools/dave-stage-winbins.sh).
+  wtoml="$(grep -l '^os *= *"windows"' persona/*.toml 2>/dev/null | head -1)"
+  if [ -n "$wtoml" ] && LC_ALL=C grep -qa "whoami.exe · 98304 bytes via binstore" "$SLOG"; then
+    wh="$(sed -n 's/^hostname *= *"\([^"]*\)".*/\1/p' "$wtoml" | tr 'A-Z' 'a-z')"
+    wu="$(sed -n 's/^user *= *"\([^"]*\)".*/\1/p' "$wtoml" | tr 'A-Z' 'a-z')"
+    case "$wend" in *"status=0x0"*) ;; *) echo "FAIL · K1 · whoami.exe no salio con 0 · ${wend#*· }"; fail=1;; esac
+    LC_ALL=C grep -qaF "$wh\\$wu" "$SLOG" \
+      && echo "PASS · K1 · whoami.exe imprime «$wh\\$wu» · la persona Windows ($(basename "$wtoml"))" \
+      || { echo "FAIL · K1 · whoami.exe no imprimio «$wh\\$wu» (persona $(basename "$wtoml"))"; fail=1; }
+  else
+    echo "SKIP · K1 · sin el whoami.exe real escenificado o sin persona Windows · no se mide el nombre"
+  fi
 fi
 
 # K1/K3 · k1hello.exe · un programa de consola NORMAL (mingw, kernel32 +
