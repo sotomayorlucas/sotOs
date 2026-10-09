@@ -158,7 +158,9 @@ static uint32_t f_normal_machine(void *u, const dave_deception_ctx_t *ctx,
     if (!ctx->args || ctx->argc < 4) return st;
     if (ctx->args[0] != 0 /* SystemBasicInformation */) return st;
     if (ctx->args[2] < 64) return st;
-    uint8_t nproc = 8;
+    uint8_t nproc = u ? (uint8_t)*(const uint32_t *)u : 8;
+    uint64_t mask = (nproc >= 64) ? ~0ull : ((1ull << nproc) - 1);   /* ActiveProcessorsAffinityMask · coherente con la cuenta */
+    if (box_write(ctx, ctx->args[1] + 48, &mask, 8) != 0) return st;
     if (box_write(ctx, ctx->args[1] + 56, &nproc, 1) != 0) return st;
     return st;
 }
@@ -174,6 +176,8 @@ static uint32_t f_analyst_machine(void *u, const dave_deception_ctx_t *ctx,
     if (ctx->args[0] != 0) return st;
     if (ctx->args[2] < 64) return st;
     uint8_t nproc = 1;
+    uint64_t mask = 1;
+    if (box_write(ctx, ctx->args[1] + 48, &mask, 8) != 0) return st;
     if (box_write(ctx, ctx->args[1] + 56, &nproc, 1) != 0) return st;
     return st;
 }
@@ -525,8 +529,9 @@ static uint32_t f_hide_vm_files(void *u, const dave_deception_ctx_t *ctx,
 void dave_policy_clean_sandbox(dave_policy_t *p)
 {
     dave_policy_init(p, "sandbox-limpio");
+    p->ncpu = 8;     /* el orquestador lo pisa con el de la persona Windows */
     dave_policy_add(p, DAVE_HOOK_PROCINFO, f_no_debugger, NULL, "sin-depurador");
-    dave_policy_add(p, DAVE_HOOK_SYSINFO,  f_normal_machine, NULL, "maquina-normal");
+    dave_policy_add(p, DAVE_HOOK_SYSINFO,  f_normal_machine, &p->ncpu, "maquina-normal");
     dave_policy_add(p, DAVE_HOOK_TIMING,   f_timing_jitter,
                     &g_clean_timing, "timing-coherente");
     dave_policy_add(p, DAVE_HOOK_TIMING,   f_timing_coherent,
@@ -540,6 +545,7 @@ void dave_policy_clean_sandbox(dave_policy_t *p)
 void dave_policy_honey(dave_policy_t *p)
 {
     dave_policy_init(p, "honey-environment");
+    p->ncpu = 1;     /* «la maquina de un analista»: una VM de un nucleo */
     dave_policy_add(p, DAVE_HOOK_PROCINFO, f_yes_debugger, NULL, "con-depurador");
     dave_policy_add(p, DAVE_HOOK_SYSINFO,  f_analyst_machine, NULL, "maquina-analista");
     /* El timing NO se toca a proposito · la politica honey quiere que el
@@ -592,7 +598,12 @@ int dave_policy_add_feature(dave_policy_t *p, int idx)
     if (!m) return -1;
     const functor_binding_t *b = binding_for(m->key);
     if (!b) return -1;      /* feature sin funtor · el registro y el binding se separaron */
-    return dave_policy_add(p, m->cat, b->fn, b->user, b->audit) ? 0 : -2;
+    /* La maquina que se presenta es un HECHO de la politica, no solo de un funtor: con «maquina-normal» o «maquina-analista» la caja
+     * fija ese numero en el PEB, la pagina compartida y el entorno (dave_policy_n_processors). */
+    void *user = b->user;
+    if (b->fn == f_normal_machine)  { if (!p->ncpu) p->ncpu = 8; user = &p->ncpu; }
+    if (b->fn == f_analyst_machine) p->ncpu = 1;
+    return dave_policy_add(p, m->cat, b->fn, user, b->audit) ? 0 : -2;
 }
 
 void dave_policy_from_mask(dave_policy_t *p, uint64_t mask)
@@ -602,18 +613,20 @@ void dave_policy_from_mask(dave_policy_t *p, uint64_t mask)
         if (mask & (1ull << i)) dave_policy_add_feature(p, i);
 }
 
+uint32_t dave_policy_n_processors(const dave_policy_t *p) { return p ? p->ncpu : 0; }
+
 void dave_policy_peb_values(dave_policy_t *p,
                             uint8_t *being_debugged, uint32_t *nt_global_flag)
 {
     /* Sin politica: proceso normal. */
     uint8_t bd = 0; uint32_t ngf = 0;
-    if (p && p->name) {
-        if (strcmp(p->name, "honey-environment") == 0) {
+    /* Por el FUNTOR y no por el nombre: una politica compuesta por el operador con «con-depurador» tiene que decir lo mismo en el PEB
+     * que en ProcessDebugPort.  La honey lo trae; la limpia y cualquier otra sin el: 0, 0. */
+    for (int i = 0; p && i < p->n[DAVE_HOOK_PROCINFO]; ++i)
+        if (p->f[DAVE_HOOK_PROCINFO][i].fn == f_yes_debugger) {
             bd = 1;    /* «si me estan depurando» */
             ngf = 0x70; /* FLG_HEAP_ENABLE_TAIL_CHECK|FREE_CHECK|VALIDATE_PARAMETERS */
         }
-        /* «sandbox-limpio» y cualquier otra: 0, 0 · ya es el default. */
-    }
     if (being_debugged)   *being_debugged = bd;
     if (nt_global_flag)   *nt_global_flag = ngf;
 }

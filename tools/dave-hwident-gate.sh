@@ -21,7 +21,7 @@ timeout 500 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -
   -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 \
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 < "$FIFO" > "$LOG" 2>&1 &
 Q=$!; exec 3> "$FIFO"
-for i in $(seq 1 460); do [ "$(LC_ALL=C grep -ac 'daVE/hwident: RSMB' "$LOG")" -ge 3 ] && break; sleep 1; done
+for i in $(seq 1 460); do [ "$(LC_ALL=C grep -ac 'daVE/hwident: CPU' "$LOG")" -ge 3 ] && break; sleep 1; done
 sleep 1
 sleep 1; kill $Q 2>/dev/null; wait $Q 2>/dev/null || true; exec 3>&-; rm -f "$FIFO"
 T=$(LC_ALL=C grep -a 'daVE/hwident:' "$LOG" | tr -d '\r')
@@ -54,4 +54,13 @@ echo "$T" | grep -a RSMB | grep -aqi 'qemu\|bochs\|vmware\|virtualbox' && no "la
 { nth System.BiosVersion 2; nth System.Identifier 2; nth Disk.Identifier 2
   nth NIC.DriverDesc 2; nth NIC.ComponentId 2; nth NIC.MAC 2; nth Card.Description 2
 } | grep -aqi 'qemu\|virtio\|red hat\|1af4\|525400' && no "la politica LIMPIA deja ver la VM en alguna parte" || ok "la limpia no deja ver la VM en ningun valor"
+# CUANTOS PROCESADORES · por las cinco puertas (SystemBasicInformation y su mascara, PEB, KUSER_SHARED_DATA, afinidad del hilo,
+# NUMBER_OF_PROCESSORS) tiene que salir UN numero: la verdad 1, la limpia el de la persona Windows (8), la honey 1.  La limpia
+# reescribia solo la primera puerta.
+[ "$(echo "$T" | grep -ac 'CPU sbi=')" -ge 3 ] || no "la linea de CPU no aparece en las tres corridas"
+for k in 1 2 3; do nth 'CPU sbi=' $k | grep -aq 'coherente$' || no "corrida $k: los procesadores no coinciden entre puertas · $(nth 'CPU sbi=' $k)"; done
+wcpu="$(sed -n 's/^ncpu *= *\([0-9]*\).*/\1/p' $(grep -l '^os *= *"windows"' persona/*.toml | head -1) 2>/dev/null)"
+nth 'CPU sbi=' 1 | grep -aq 'sbi=1 .* coherente$'          && ok "sin politica: 1 procesador por las cinco puertas (la VERDAD)"            || no "sin politica no dice 1 por todas las puertas"
+nth 'CPU sbi=' 2 | grep -aq "sbi=${wcpu:-8} .* coherente\$" && ok "politica LIMPIA: ${wcpu:-8} procesadores (la persona Windows) por las cinco puertas" || no "la limpia no dice ${wcpu:-8} por todas las puertas"
+nth 'CPU sbi=' 3 | grep -aq 'sbi=1 .* coherente$'          && ok "politica HONEY: 1 procesador por las cinco puertas (la VM de un analista)" || no "la honey no dice 1 por todas las puertas"
 rm -f "$LOG"; exit $fail

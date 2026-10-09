@@ -1434,6 +1434,17 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     if (!b) { printf("[dave] sin ranura de caja daVE (pool de %d)\n",
                      DAVE_BOX_POOL); return -1; }
     b->st = st;
+    /* LA POLITICA SE ELIGE AQUI, ANTES DE ESCRIBIR NADA · el PEB (BeingDebugged, NtGlobalFlag, NumberOfProcessors), la pagina
+     * compartida y el entorno son memoria que ningun hook ve, y se escriben mas abajo.  Se elegia despues de escribirlos: la caja recien
+     * salida del pool esta en cero, asi que `policy_kind` valia 0 al armar el PEB y la honey NUNCA puso BeingDebugged, y la limpia
+     * decia 8 procesadores por SystemBasicInformation y 1 por todo lo demas.  Instalar los hooks sigue siendo abajo (ver alli). */
+    b->policy_kind = g_next_policy;
+    g_next_policy = 0;                 /* de un solo uso */
+    if (b->policy_kind == 1) {
+        dave_policy_clean_sandbox(&b->policy);
+        const Persona *pw = dave_persona();          /* la maquina limpia ES la persona Windows */
+        if (pw && pw->ncpu > 0) b->policy.ncpu = (uint32_t)pw->ncpu;
+    } else if (b->policy_kind == 2) dave_policy_honey(&b->policy);
     b->image_base = img.image_base;
     /* EL ANCHO DE LA IMAGEN SE ANOTA AQUI, junto con su base.
      *
@@ -2004,8 +2015,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         /* EL NUMERO DE PROCESADORES se fija ANTES de escribir la pagina
          * compartida y el PEB: los DOS tienen que decir lo mismo (la pagina
          * en ActiveProcessorCount y el PEB en NumberOfProcessors), y el
-         * oraculo los compara (virtual.c:1979).  Aqui es 1, la VERDAD. */
-        b->ctx.n_processors = 1;
+         * oraculo los compara (virtual.c:1979).  Sin politica es 1, la VERDAD; con politica, el que ELLA presenta. */
+        b->ctx.n_processors = dave_policy_n_processors(&b->policy) ? dave_policy_n_processors(&b->policy) : 1;
         /* Y LA PAGINA COMPARTIDA · se escribe en el mismo sitio que el PEB
          * porque es el mismo hecho: lo que la caja PRESENTA como sistema.
          * Su contenido sale del contexto —el mismo que contestan las `Nt*` de
@@ -2149,7 +2160,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * una muestra evasiva lee como «esto es un sandbox».  Sin politica, el
      * binario ACIERTA, y eso es lo que hace que la politica limpia signifique
      * algo. */
-    b->ctx.n_processors = 1;
+    b->ctx.n_processors = dave_policy_n_processors(&b->policy) ? dave_policy_n_processors(&b->policy) : 1;   /* el mismo de arriba */
     b->ctx.debug_port   = 0;
     b->ctx.debug_object = 0;
     b->ctx.debug_flags  = 1;
@@ -2234,10 +2245,6 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     /* La politica se instala DESPUES de registrar las implementaciones y antes
      * de arrancar la caja · instalarla antes no tendria a quien transformar, y
      * despues de arrancar dejaria pasar las primeras llamadas sin ella. */
-    b->policy_kind = g_next_policy;
-    g_next_policy = 0;                 /* de un solo uso */
-    if (b->policy_kind == 1)      dave_policy_clean_sandbox(&b->policy);
-    else if (b->policy_kind == 2) dave_policy_honey(&b->policy);
     if (b->policy_kind) {
         dave_policy_install(&b->policy);
         printf("[dave] politica · %s\n", b->policy.name);

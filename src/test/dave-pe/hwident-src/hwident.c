@@ -18,6 +18,7 @@ extern NTSTATUS NtTerminateProcess(void *, NTSTATUS);
 extern NTSTATUS NtOpenKey(void **, ULONG, OBJECT_ATTRIBUTES *);
 extern NTSTATUS NtQueryValueKey(void *, UNICODE_STRING *, int, void *, ULONG, ULONG *);
 extern NTSTATUS NtQuerySystemInformation(int, void *, ULONG, ULONG *);
+extern NTSTATUS NtQueryInformationThread(void *, int, void *, ULONG, ULONG *);
 
 static void *stdout_handle(void) {
     unsigned char *teb;
@@ -100,6 +101,44 @@ static void firmware(void) {
     }
 }
 
+static void putu(unsigned long long v, int hex) {
+    char b[24]; int n = 0;
+    do { unsigned d = (unsigned)(hex ? v & 15 : v % 10); b[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10); v = hex ? v >> 4 : v / 10; } while (v);
+    char o[24]; for (int i = 0; i < n; ++i) o[i] = b[n - 1 - i];
+    if (hex) puts_("0x");
+    put(o, (unsigned long)n);
+}
+/* HOW MANY PROCESSORS, BY EVERY DOOR A SAMPLE USES: NtQuerySystemInformation(SystemBasicInformation) count and affinity mask, the PEB's
+ * NumberOfProcessors (+0xB8), KUSER_SHARED_DATA's ActiveProcessorCount (0x7FFE03C0), the thread's affinity, and the environment's
+ * NUMBER_OF_PROCESSORS.  The "clean" policy used to rewrite only the first one to 8 while the other doors kept saying 1. */
+static void cpu(void) {
+    unsigned char sbi[64]; ULONG rl = 0; int i;
+    for (i = 0; i < 64; ++i) sbi[i] = 0;
+    NtQuerySystemInformation(0, sbi, 64, &rl);
+    unsigned n_sbi = sbi[56];
+    unsigned long long m_sbi = *(unsigned long long *)(sbi + 48);
+    unsigned char *teb; __asm__ volatile ("movq %%gs:0x30, %0" : "=r"(teb));
+    unsigned char *peb = *(unsigned char **)(teb + 0x60);
+    unsigned n_peb = *(ULONG *)(peb + 0xB8);
+    unsigned n_kus = *(volatile ULONG *)0x7FFE03C0ull;
+    unsigned long long m_thr = 0; unsigned char tbi[48]; for (i = 0; i < 48; ++i) tbi[i] = 0;
+    if (NtQueryInformationThread((void *)-2, 0 /* ThreadBasicInformation */, tbi, 48, &rl) == 0) m_thr = *(unsigned long long *)(tbi + 32);
+    unsigned n_env = 0;
+    { unsigned char *params = *(unsigned char **)(peb + 0x20);
+      WCHAR *e = *(WCHAR **)(params + 0x80);
+      static const char K[] = "NUMBER_OF_PROCESSORS=";
+      while (e && *e) {
+          int k = 0; while (K[k] && e[k] == (WCHAR)K[k]) ++k;
+          if (!K[k]) { for (WCHAR *d = e + k; *d >= '0' && *d <= '9'; ++d) n_env = n_env * 10 + (unsigned)(*d - '0'); break; }
+          while (*e) ++e; ++e;
+      } }
+    unsigned long long want = n_sbi >= 64 ? ~0ull : ((1ull << n_sbi) - 1);
+    int ok = n_sbi && n_peb == n_sbi && n_kus == n_sbi && n_env == n_sbi && m_sbi == want && m_thr == want;
+    puts_("daVE/hwident: CPU sbi="); putu(n_sbi, 0); puts_(" mask="); putu(m_sbi, 1);
+    puts_(" peb="); putu(n_peb, 0); puts_(" kuser="); putu(n_kus, 0); puts_(" thread="); putu(m_thr, 1);
+    puts_(" env="); putu(n_env, 0); puts_(ok ? " · coherente\r\n" : " · INCOHERENTE\r\n");
+}
+
 void hwident(void) {
     UNICODE_STRING kn; WCHAR kb[128]; OBJECT_ATTRIBUTES oa; void *key = 0;
     con = stdout_handle();
@@ -126,6 +165,7 @@ void hwident(void) {
       if (NtOpenKey(&ck, 0x20019, &oa) != 0) puts_("daVE/hwident: Card.Description = (no key)\r\n");
       else show(ck, "Description", "Card.Description"); }
     firmware();
+    cpu();
     NtTerminateProcess((void *)-1, 0);
     for (;;) { }
 }

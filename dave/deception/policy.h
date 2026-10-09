@@ -78,6 +78,10 @@ typedef struct {
      * un funtor puede correr y decidir no mentir en ese caso concreto. */
     uint32_t             mutated[DAVE_HOOK_MAX];
     uint32_t             overflow;   /* funtores rechazados por falta de lugar */
+    /* Los procesadores que la politica PRESENTA · 0 = la verdad de la caja.  Es UN numero para todas las puertas (PEB, pagina
+     * compartida, entorno, SystemBasicInformation y su mascara, afinidad del hilo, SMBIOS): la limpia reescribia solo
+     * SystemBasicInformation a 8 y las otras seguian diciendo 1, que es justo lo que cruza una muestra. */
+    uint32_t             ncpu;
 } dave_policy_t;
 
 /* Politica identidad · sin funtores.  Aplicarla NO cambia nada. */
@@ -127,6 +131,9 @@ void dave_policy_honey(dave_policy_t *p);
  *
  * sandbox-limpio:  BeingDebugged=0, NtGlobalFlag=0 (proceso normal).
  * honey-environment:  BeingDebugged=1, NtGlobalFlag=0x70 (depurado). */
+/* Los procesadores que presenta `p` (0 si no miente sobre eso) · la caja los fija ANTES de escribir el PEB. */
+uint32_t dave_policy_n_processors(const dave_policy_t *p);
+
 void dave_policy_peb_values(dave_policy_t *p,
                             uint8_t *being_debugged, uint32_t *nt_global_flag);
 

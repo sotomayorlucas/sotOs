@@ -31,6 +31,10 @@
 #include "io.h"
 #include "../deception/smbios.h"
 #include "../deception/hw_persona.h"
+
+/* La mascara de afinidad de `n` procesadores (un bit cada uno) · la MISMA cuenta que NumberOfProcessors, en todas las clases que la
+ * informan: decia 1 fija mientras la cuenta podia ser 8. */
+static uint64_t dave_cpu_mask(uint32_t n) { if (!n) n = 1; return n >= 64 ? ~0ull : ((1ull << n) - 1); }
 #include "../reg/store.h"
 #include "object.h"     /* la lista de procesos enumera los HILOS vivos */
 #include "../nt_table.h"
@@ -636,6 +640,8 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
          * nucleos» es una de las comprobaciones anti-sandbox mas comunes, y
          * es la politica —no esta funcion— la que decide que numero mostrar. */
         sbi[DAVE_SBI_NPROC_OFF] = (uint8_t)c->n_processors;
+        /* Y su MASCARA (ActiveProcessorsAffinityMask, +48) · iba en cero: «ningun procesador activo» al lado de «hay N». */
+        { uint64_t m = dave_cpu_mask(c->n_processors); memcpy(sbi + 48, &m, 8); }
         /* ── `PageSize` VA EN +8, NO EN +0 ───────────────────────────────
          *
          * `SYSTEM_BASIC_INFORMATION` empieza con un DWORD sin nombre y con
@@ -1429,12 +1435,12 @@ static uint32_t nt_qit(void *ctx, const uint64_t *args, uint64_t *out)
         if (th && th->thr_exited) {
             uint32_t es = th->thr_exit_status; memcpy(tbi + 0, &es, 4);
         }
-        { uint64_t aff = 1; memcpy(tbi + 32, &aff, 8); }   /* un procesador */
+        { uint64_t aff = dave_cpu_mask(c->n_processors); memcpy(tbi + 32, &aff, 8); }   /* los que la caja presenta */
         { int32_t pr = 8; memcpy(tbi + 40, &pr, 4); memcpy(tbi + 44, &pr, 4); }
         return put_fixed_quiet(c, args[2], args[3], tbi, sizeof(tbi), args[4]);
     }
     case DAVE_ThreadAffinityMask: {
-        uint64_t aff = 1;
+        uint64_t aff = dave_cpu_mask(c->n_processors);
         return put_fixed_quiet(c, args[2], args[3], &aff, 8, args[4]);
     }
     case DAVE_ThreadQuerySetWin32StartAddr: {
