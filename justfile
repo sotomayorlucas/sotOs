@@ -90,6 +90,7 @@ configure:
 build target="all":
     @test -d {{BUILD_DIR}} || just configure
     @bash tools/dave-stage-windlls.sh
+    @bash tools/dave-stage-winbins.sh
     @bash scripts/assert-image-not-in-use.sh {{BUILD_DIR}}/images/sotfs.img
     ninja -C {{BUILD_DIR}} {{target}}
     @# Stamp what produced these images. Without it a gate can only report the
@@ -1264,6 +1265,7 @@ test-fmap-unit:
 # ceros y el defecto es invisible; y el test usaba calloc, asi que no cerar
 # tampoco se veia.  Un corpus real no cubre esos casos por casualidad.
 test-dave-pe:
+    bash tools/dave-stage-winbins.sh
     cc -O1 -Wall -o /tmp/dave_pe_unit src/test/dave_pe_unit/dave_pe_unit.c dave/pe/pe.c
     /tmp/dave_pe_unit
 
@@ -1518,6 +1520,7 @@ gen-dave-thunks:
 # asi que un solo artefacto no probaria nada sobre el otro: leeria otra cosa y
 # la informaria con toda confianza.
 test-dave-clr:
+    bash tools/dave-stage-winbins.sh
     cc -O1 -Wall -o /tmp/dave_clr_unit src/test/dave_clr_unit/dave_clr_unit.c dave/pe/clr.c dave/pe/pe.c
     /tmp/dave_clr_unit
 
@@ -1597,6 +1600,7 @@ test-dave-wintree:
 # la clausura de whoami.exe carga, en orden, sin colgarse (alarma de 20 s), y lo que whoami pide resuelve.  Sin Wine: SKIP.
 test-dave-dll:
     bash tools/dave-stage-windlls.sh
+    bash tools/dave-stage-winbins.sh
     cc -std=gnu11 -O1 -Wall -I include -I . -o /tmp/dave_dll_unit src/test/dave_dll_unit/dave_dll_unit.c src/orch/dave_dll.c dave/pe/pe.c dave/vm/map_plan.c dave/vm/mapper.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
     /tmp/dave_dll_unit
 

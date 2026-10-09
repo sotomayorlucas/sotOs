@@ -50,11 +50,11 @@ static void on_alarm(int s) { (void)s; fprintf(stderr, "dave_dll_unit · COLGADO
 
 int main(int argc, char **argv)
 {
-    const char *exe = argc > 1 ? argv[1] : "src/test/dave-pe/real/whoami.exe";
+    const char *exe = argc > 1 ? argv[1] : "build/dave-winbins/whoami.exe";   /* fuera del repo · tools/dave-stage-winbins.sh */
     uint64_t off;
     if (binstore_lookup("kernelbase.dll", &off) <= 0) { printf("dave_dll_unit · SKIP · no hay %s/kernelbase.dll (tools/dave-stage-windlls.sh)\n", g_dir); return 0; }
     signal(SIGALRM, on_alarm); alarm(20);
-    FILE *f = fopen(exe, "rb"); if (!f) { perror(exe); return 2; }
+    FILE *f = fopen(exe, "rb"); if (!f) { printf("dave_dll_unit · SKIP · sin %s (tools/dave-stage-winbins.sh)\n", exe); return 0; }
     static uint8_t pe[4 << 20]; size_t len = fread(pe, 1, sizeof(pe), f); fclose(f);
     dave_pe_image_t img; if (dave_pe_parse(pe, len, &img) != DAVE_PE_OK) { printf("no parsea %s\n", exe); return 2; }
 
