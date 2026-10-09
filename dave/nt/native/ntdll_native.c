@@ -5933,6 +5933,7 @@ DN_EXPORT void RtlRaiseStatus(NTSTATUS st)
     "fxsave 0x100(" R "); stmxcsr 0x34(" R ")\n" \
     "movw $0x33,0x38(" R "); movw $0x2b,0x3a(" R "); movw $0x2b,0x3c(" R "); movw $0x53,0x3e(" R "); movw $0x2b,0x40(" R "); movw $0x2b,0x42(" R ")\n" \
     "movl $0x10000f,0x30(" R ")\n"
+#ifdef _WIN32
 __asm__(
     ".text\n"
     ".globl RtlCaptureContext\n.def RtlCaptureContext; .scl 2; .type 32; .endef\n"
@@ -5988,6 +5989,14 @@ __asm__(
     "call dn_raise_worker\n"
     "int3\n"
 );
+#else
+/* En el HOST (los unit compilan este archivo para Linux) no hay COFF ni contexto de Windows que capturar: los unit no llaman a
+ * estas, pero el resto del archivo las referencia y tienen que existir para enlazar. */
+__attribute__((ms_abi)) void RtlCaptureContext(u8 *ctx) { (void)ctx; __builtin_trap(); }
+__attribute__((ms_abi)) void RtlUnwindEx(u64 a, u64 b, DN_EXC_REC *c, u64 d, u8 *e, void *f) { (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; __builtin_trap(); }
+__attribute__((ms_abi)) void RtlUnwind(u64 a, u64 b, DN_EXC_REC *c, u64 d) { (void)a; (void)b; (void)c; (void)d; __builtin_trap(); }
+__attribute__((ms_abi)) void RtlRaiseException(DN_EXC_REC *r) { (void)r; __builtin_trap(); }
+#endif
 
 /* __C_specific_handler · __try/__except/__finally de C.  HandlerData es la SCOPE_TABLE: Count y despues {Begin, End, Handler,
  * JumpTarget} (RVAs).  JumpTarget 0 = __finally (Handler es el bloque de terminacion); Handler 1 = filtro EXECUTE_HANDLER. */
