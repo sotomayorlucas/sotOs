@@ -26,6 +26,16 @@ struct smbios_id {
     uint16_t    cpu_mhz;
     uint8_t     cpu_cores, cpu_threads;
     uint32_t    cpu_signature, cpu_features;                      /* CPUID.1:EAX and :EDX, the "processor ID" of the processor structure (all zero is a tell) */
+    uint8_t     cpu_family;                                        /* SMBIOS processor family · 0 = Xeon (0xB3); 0xC6 = Core i7 */
+    /* THE MEMORY (types 16, 17, 19) · without them Win32_PhysicalMemory and `dmidecode -t memory` come back empty on a machine that
+     * reports gigabytes elsewhere.  ram_bytes = 0 emits none.  The modules are populated from the END of each channel (A2/B2 on a
+     * four-slot board, as a dual-channel pair is installed), the rest of the slots are listed empty like a real table does. */
+    uint64_t    ram_bytes;
+    uint8_t     mem_slots;                                         /* slots on the board · 0 = 1 */
+    uint8_t     mem_type;                                          /* 0x1A DDR4 · 0 = 0x07 "RAM" (what a VM reports) */
+    uint16_t    mem_speed;                                         /* MT/s · 0 = unknown */
+    const char *mem_manufacturer, *mem_part;                       /* NULL = not specified */
+    const char *mem_locator[4], *mem_bank[4], *mem_serial[4];      /* per slot */
 };
 
 /* The structure table.  Returns its length, or 0 if `cap` is too small. */

@@ -142,6 +142,32 @@ static void cpu(void) {
 /* HOW MUCH MEMORY, BY EVERY DOOR: SystemBasicInformation (NumberOfPhysicalPages and the page range), KUSER_SHARED_DATA (+0x2e8) and
  * SystemPerformanceInformation (AvailablePages, CommittedPages, CommitLimit) -- what GlobalMemoryStatusEx is built from.  They all
  * said 0: "this machine has no RAM". */
+/* The memory modules the firmware table lists (SMBIOS type 17): their sizes in MiB, added up · what Win32_PhysicalMemory shows. */
+static unsigned long long smbios_mem_mib(unsigned *mods) {
+    static unsigned char q[16 + 8 + 2048];
+    ULONG rl = 0; unsigned i; unsigned long long sum = 0; *mods = 0;
+    for (i = 0; i < sizeof q; i++) q[i] = 0;
+    q[0] = 'B'; q[1] = 'M'; q[2] = 'S'; q[3] = 'R';      /* 'RSMB' as the multi-character constant, little-endian */
+    q[4] = 1;
+    if (NtQuerySystemInformation(76, q, sizeof q, &rl) != 0) return 0;
+    unsigned char *raw = q + 16, *t = raw + 8;
+    unsigned len = (unsigned)raw[4] | ((unsigned)raw[5] << 8);
+    unsigned char *end = t + len;
+    while (t + 4 <= end) {
+        if (t[0] == 17 && t[1] >= 0x20) {
+            unsigned sz = (unsigned)t[12] | ((unsigned)t[13] << 8);
+            if (sz == 0x7FFF) sz = *(ULONG *)(t + 0x1C);
+            else if (sz & 0x8000) sz = (sz & 0x7FFF) / 1024;   /* KB granularity */
+            if (sz) { sum += sz; ++*mods; }
+        }
+        if (t[0] == 127) break;
+        unsigned char *str = t + t[1];
+        while (str + 1 < end && !(str[0] == 0 && str[1] == 0)) str++;
+        t = str + 2;
+    }
+    return sum;
+}
+
 static void mem(void) {
     unsigned char sbi[64], spi[312]; ULONG rl = 0; int i;
     for (i = 0; i < 64; ++i) sbi[i] = 0;
@@ -151,10 +177,12 @@ static void mem(void) {
     ULONG np = *(ULONG *)(sbi + 12), lo = *(ULONG *)(sbi + 16), hi = *(ULONG *)(sbi + 20);
     ULONG kus = *(volatile ULONG *)0x7FFE02E8ull;
     ULONG av = *(ULONG *)(spi + 44), com = *(ULONG *)(spi + 48), lim = *(ULONG *)(spi + 52);
-    int ok = np && kus == np && lo == 1 && hi >= np - 1 && av && av < np && com + av == np && lim >= np;
+    unsigned mods = 0; unsigned long long smb = smbios_mem_mib(&mods);
+    int ok = np && kus == np && lo == 1 && hi >= np - 1 && av && av < np && com + av == np && lim >= np && smb == ((unsigned long long)np >> 8);
     puts_("daVE/hwident: MEM pages="); putu(np, 0); puts_(" MiB="); putu((unsigned long long)np >> 8, 0);
     puts_(" kuser="); putu(kus, 0); puts_(" lo="); putu(lo, 0); puts_(" hi="); putu(hi, 1);
     puts_(" avail="); putu(av, 0); puts_(" commit="); putu(com, 0); puts_(" limit="); putu(lim, 0);
+    puts_(" smbios="); putu(smb, 0); puts_("MiB/"); putu(mods, 0);
     puts_(ok ? " · coherente\r\n" : " · INCOHERENTE\r\n");
 }
 

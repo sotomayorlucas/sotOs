@@ -72,7 +72,7 @@ p1="$(nth 'MEM pages=' 1 | sed -n 's/.*MEM pages=\([0-9]*\).*/\1/p')"; p2="$(nth
 p3="$(nth 'MEM pages=' 3 | sed -n 's/.*MEM pages=\([0-9]*\).*/\1/p')"
 # la VERDAD es lo que orch mide al arrancar (la misma que /proc/meminfo de lucAs), no un umbral: se compara con su propia linea
 omib="$(LC_ALL=C grep -ao 'RAM delegada por [^·]*· [0-9]* MiB' "$LOG" | head -1 | grep -o '[0-9]* MiB' | grep -o '[0-9]*')"
-[ "${p1:-0}" -gt 0 ] && [ "$((p1 / 256))" -eq "${omib:--1}" ] && ok "sin politica: $((p1 / 256)) MiB, la RAM que orch mide (${omib} MiB), por las tres puertas" || no "sin politica la RAM es ${p1:-0} paginas y orch mide ${omib:-?} MiB"
-[ -n "$wram" ] && [ "${p2:-0}" -eq "$((wram / 4096))" ] && ok "politica LIMPIA: $((p2 / 256)) MiB (la persona Windows) por las tres puertas" || no "la limpia no presenta la RAM de la persona (${p2:-0} paginas, persona ${wram:-?} bytes)"
+[ "${p1:-0}" -gt 0 ] && [ "$((p1 / 256))" -eq "${omib:--1}" ] && ok "sin politica: $((p1 / 256)) MiB, la RAM que orch mide (${omib} MiB), por las tres puertas y los modulos de SMBIOS" || no "sin politica la RAM es ${p1:-0} paginas y orch mide ${omib:-?} MiB"
+[ -n "$wram" ] && [ "${p2:-0}" -eq "$((wram / 4096))" ] && ok "politica LIMPIA: $((p2 / 256)) MiB (la persona Windows) por las tres puertas y los modulos de SMBIOS" || no "la limpia no presenta la RAM de la persona (${p2:-0} paginas, persona ${wram:-?} bytes)"
 [ "${p3:-0}" -eq "${p1:-x}" ] && ok "politica HONEY: la RAM de la maquina, como la verdad" || no "la honey presenta otra RAM (${p3:-0} vs ${p1:-0})"
 rm -f "$LOG"; exit $fail

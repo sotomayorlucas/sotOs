@@ -3103,7 +3103,7 @@ static size_t static_render_dyn(const static_entry_t *e, char *out, size_t cap)
          * El MISMO constructor y la MISMA identidad (hw_identity.h) que sirven /sys/class/dmi/id y la tabla RSMB de daVE: lo que un
          * `dmidecode` imprime coincide con lo que dicen los archivos sueltos.  Binario (con NULs): se copia, no se formatea. */
         struct smbios_id id;
-        static uint8_t tbl[512];
+        static uint8_t tbl[1536];   /* con la memoria (tipos 16, 17, 19) */
         memset(&id, 0, sizeof id);
         id.bios_vendor = HWID_BIOS_VENDOR; id.bios_version = HWID_BIOS_VERSION; id.bios_date = HWID_BIOS_DATE;
         id.sys_manufacturer = HWID_SYS_VENDOR; id.sys_product = HWID_PRODUCT_NAME; id.sys_version = HWID_PRODUCT_VERSION;
@@ -3116,6 +3116,7 @@ static size_t static_render_dyn(const static_entry_t *e, char *out, size_t cap)
         id.cpu_signature = HWID_CPU_SIGNATURE; id.cpu_features = HWID_CPU_FEATURES;
         truth_get_machine(lucas_get_current_caller(), &tm);
         id.cpu_cores = id.cpu_threads = (uint8_t)((tm.cpus > 0 && tm.cpus < 64) ? tm.cpus : 1);
+        id.ram_bytes = tm.ram_total; id.mem_slots = 1; id.mem_locator[0] = HWID_MEM_LOCATOR;   /* el mismo MemTotal */
         size_t tl = smbios_build_table(&id, tbl, sizeof tbl);
         if (tl == 0) return 0;
         if (strcmp(ep, "/sys/firmware/dmi/tables/DMI") == 0) {

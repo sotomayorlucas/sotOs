@@ -541,7 +541,7 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
         uint8_t hdr[16];
         uint32_t sig, action, want;
         struct smbios_id id;
-        static uint8_t raw[8 + 512];
+        static uint8_t raw[8 + 1536];   /* con la memoria (tipos 16, 17×4, 19) ya no entra en 512 */
         size_t tl;
 
         if (DAVE_ARG_U32(args[2]) < 16) {
@@ -566,6 +566,12 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
         id.cpu_version = DHW_CPU_VERSION; id.cpu_mhz = DHW_CPU_MHZ;
         id.cpu_signature = DHW_CPU_SIGNATURE; id.cpu_features = DHW_CPU_FEATURES;
         id.cpu_cores = id.cpu_threads = (uint8_t)(c->n_processors ? c->n_processors : 1);
+        id.cpu_family = DHW_CPU_SMBIOS_FAMILY;
+        /* la memoria: la MISMA que SystemBasicInformation y KUSER_SHARED_DATA (c->ram_total) */
+        { static const char *const LOC[4] = DHW_MEM_LOCATORS, *const BNK[4] = DHW_MEM_BANKS, *const SER[4] = DHW_MEM_SERIALS;
+          id.ram_bytes = c->ram_total; id.mem_slots = DHW_MEM_SLOTS; id.mem_type = DHW_MEM_TYPE; id.mem_speed = DHW_MEM_SPEED;
+          id.mem_manufacturer = DHW_MEM_MANUFACTURER; id.mem_part = DHW_MEM_PART;
+          for (int k = 0; k < 4; ++k) { id.mem_locator[k] = LOC[k]; id.mem_bank[k] = BNK[k]; id.mem_serial[k] = SER[k]; } }
         tl = smbios_build_table(&id, raw + 8, sizeof(raw) - 8);
         if (tl == 0) return DAVE_STATUS_INVALID_PARAMETER;
         raw[0] = 0; raw[1] = 3; raw[2] = 0; raw[3] = 0;          /* no 2.0 calling method; SMBIOS 3.0; DMI revision 0 */

@@ -51,6 +51,38 @@ int main(void)
     CHK(!memcmp(e, "_SM3_", 5) && (sum & 0xFF) == 0 && e[6] == 24, "the 3.0 entry point has its anchor, length and checksum");
     uint32_t tl; memcpy(&tl, e + 12, 4); CHK(tl == n, "the entry point carries the table length");
 
+    /* THE MEMORY · with ram_bytes the table gains 16, one 17 per slot and 19; the populated modules add up to the RAM, the empty
+     * slots say size 0, and the mapped range covers exactly the RAM.  And the processor family follows the identity. */
+    {
+        struct smbios_id m = id;
+        static uint8_t mt[2048];
+        const char *loc[4] = { "A1", "A2", "B1", "B2" };
+        m.cpu_family = 0xC6; m.ram_bytes = 16ull << 30; m.mem_slots = 4; m.mem_type = 0x1A; m.mem_speed = 2666;
+        m.mem_manufacturer = "Samsung"; m.mem_part = "M378A1K43CB2-CTD";
+        for (int k = 0; k < 4; ++k) m.mem_locator[k] = loc[k];
+        size_t mn = smbios_build_table(&m, mt, sizeof mt);
+        size_t o = 0; int n16 = 0, n17 = 0, n19 = 0, fam = 0; uint64_t sum_mb = 0, empty = 0, end_kb = 0;
+        while (o < mn) {
+            const uint8_t *p = mt + o;
+            if (p[0] == 4) fam = p[6];
+            if (p[0] == 16) { n16++; CHK(p[1] == 0x17 && (p[13] | p[14] << 8) == 4, "type 16: 23 bytes, four devices"); }
+            if (p[0] == 17) { n17++; CHK(p[1] == 0x28, "type 17: 40 bytes");
+                              uint16_t sz = (uint16_t)(p[12] | p[13] << 8); sum_mb += sz; if (!sz) empty++;
+                              else CHK(p[18] == 0x1A && (p[21] | p[22] << 8) == 2666 && !strcmp(str_of(p, p[23]), "Samsung"), "a populated module: DDR4-2666 Samsung"); }
+            if (p[0] == 19) { n19++; uint32_t e; memcpy(&e, p + 8, 4); end_kb = (uint64_t)e + 1; }
+            size_t q = o + p[1];
+            while (!(mt[q] == 0 && mt[q + 1] == 0)) q++;
+            o = q + 2;
+            if (p[0] == 127) break;
+        }
+        CHK(o == mn, "with memory the structures still end exactly at the table length");
+        CHK(n16 == 1 && n17 == 4 && n19 == 1, "one array, one device per slot, one mapped range");
+        CHK(sum_mb == 16384 && empty == 2, "two 8 GB modules add up to the RAM, the other two slots are empty");
+        CHK(end_kb == (16ull << 20), "the mapped range covers exactly the RAM");
+        CHK(fam == 0xC6, "the processor family is the identity's (Core i7), not a fixed Xeon");
+        CHK(n == smbios_build_table(&id, t, sizeof t) && t[0] == 0, "without ram_bytes the table is the one it always was");
+    }
+
     uint8_t u[16];
     CHK(smbios_uuid_parse("7b3d5a1e-6c42-4f08-9c1a-2e8d4b0f6a93", u) == 1, "a UUID parses");
     CHK(u[0] == 0x1e && u[1] == 0x5a && u[2] == 0x3d && u[3] == 0x7b && u[4] == 0x42 && u[5] == 0x6c && u[6] == 0x08 && u[7] == 0x4f && u[8] == 0x9c, "the first three fields come out little-endian, the rest in order");

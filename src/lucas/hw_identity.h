@@ -39,5 +39,8 @@
 #define HWID_CPU_SIGNATURE	0x00050657u	/* CPUID.1:EAX: family 6, model 85, stepping 7 (Cascade Lake) */
 #define HWID_CPU_FEATURES	0xBFEBFBFFu	/* CPUID.1:EDX */
 #define HWID_CHASSIS_TYPE	1		/* SMBIOS chassis type: other (what a VPS reports) */
+/* La memoria de un VPS (SMBIOS 16/17/19): UN modulo «DIMM 0», tipo RAM, sin fabricante ni velocidad — lo que presenta una VM de KVM.
+ * Su tamaño es el MISMO MemTotal de /proc/meminfo (truth_get_machine). */
+#define HWID_MEM_LOCATOR	"DIMM 0"
 
 #endif
