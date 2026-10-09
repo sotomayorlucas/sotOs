@@ -139,6 +139,25 @@ static void cpu(void) {
     puts_(" env="); putu(n_env, 0); puts_(ok ? " · coherente\r\n" : " · INCOHERENTE\r\n");
 }
 
+/* HOW MUCH MEMORY, BY EVERY DOOR: SystemBasicInformation (NumberOfPhysicalPages and the page range), KUSER_SHARED_DATA (+0x2e8) and
+ * SystemPerformanceInformation (AvailablePages, CommittedPages, CommitLimit) -- what GlobalMemoryStatusEx is built from.  They all
+ * said 0: "this machine has no RAM". */
+static void mem(void) {
+    unsigned char sbi[64], spi[312]; ULONG rl = 0; int i;
+    for (i = 0; i < 64; ++i) sbi[i] = 0;
+    for (i = 0; i < 312; ++i) spi[i] = 0;
+    NtQuerySystemInformation(0, sbi, 64, &rl);
+    NtQuerySystemInformation(2 /* SystemPerformanceInformation */, spi, 312, &rl);
+    ULONG np = *(ULONG *)(sbi + 12), lo = *(ULONG *)(sbi + 16), hi = *(ULONG *)(sbi + 20);
+    ULONG kus = *(volatile ULONG *)0x7FFE02E8ull;
+    ULONG av = *(ULONG *)(spi + 44), com = *(ULONG *)(spi + 48), lim = *(ULONG *)(spi + 52);
+    int ok = np && kus == np && lo == 1 && hi >= np - 1 && av && av < np && com + av == np && lim >= np;
+    puts_("daVE/hwident: MEM pages="); putu(np, 0); puts_(" MiB="); putu((unsigned long long)np >> 8, 0);
+    puts_(" kuser="); putu(kus, 0); puts_(" lo="); putu(lo, 0); puts_(" hi="); putu(hi, 1);
+    puts_(" avail="); putu(av, 0); puts_(" commit="); putu(com, 0); puts_(" limit="); putu(lim, 0);
+    puts_(ok ? " · coherente\r\n" : " · INCOHERENTE\r\n");
+}
+
 void hwident(void) {
     UNICODE_STRING kn; WCHAR kb[128]; OBJECT_ATTRIBUTES oa; void *key = 0;
     con = stdout_handle();
@@ -166,6 +185,7 @@ void hwident(void) {
       else show(ck, "Description", "Card.Description"); }
     firmware();
     cpu();
+    mem();
     NtTerminateProcess((void *)-1, 0);
     for (;;) { }
 }

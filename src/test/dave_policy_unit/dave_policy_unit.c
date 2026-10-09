@@ -490,6 +490,9 @@ int main(void)
         chk(in >= 0 && dbg >= 0, "las features existen");
         dave_policy_from_mask(&O, (1ull << in) | (1ull << dbg));
         chk(dave_policy_n_processors(&O) == 8, "«maquina-normal» compuesta por el operador tambien fija 8");
+        chk(dave_policy_ram_bytes(&C) == (16ull << 30) && dave_policy_ram_bytes(&H) == 0 && dave_policy_ram_bytes(NULL) == 0,
+            "la limpia declara 16 GiB; la honey y sin politica dicen la RAM de la maquina (0 = la verdad)");
+        chk(dave_policy_ram_bytes(&O) == (16ull << 30), "y «maquina-normal» compuesta tambien declara la RAM de un escritorio");
         uint8_t bd = 0; uint32_t ngf = 0;
         dave_policy_peb_values(&O, &bd, &ngf);
         chk(bd == 1 && ngf == 0x70, "y con «con-depurador» el PEB dice lo mismo que ProcessDebugPort (por funtor, no por nombre)");

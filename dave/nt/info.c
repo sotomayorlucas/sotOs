@@ -642,6 +642,12 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
         sbi[DAVE_SBI_NPROC_OFF] = (uint8_t)c->n_processors;
         /* Y su MASCARA (ActiveProcessorsAffinityMask, +48) · iba en cero: «ningun procesador activo» al lado de «hay N». */
         { uint64_t m = dave_cpu_mask(c->n_processors); memcpy(sbi + 48, &m, 8); }
+        /* LA MEMORIA FISICA · NumberOfPhysicalPages (+12), Lowest (+16) y HighestPhysicalPageNumber (+20).  Iban en cero: «esta maquina
+         * no tiene RAM», que es de donde GlobalMemoryStatusEx saca ullTotalPhys.  La pagina mas alta deja el hueco PCI que toda maquina
+         * de mas de 3 GiB remapea por encima de 4 GiB (2 GiB · un numero de pagina igual a la cuenta solo existe sin ese hueco). */
+        { uint32_t np = (uint32_t)(c->ram_total >> 12), lo = np ? 1 : 0;
+          uint32_t hi = np ? np - 1 + ((c->ram_total > (3ull << 30)) ? 0x80000u : 0u) : 0;
+          memcpy(sbi + 12, &np, 4); memcpy(sbi + 16, &lo, 4); memcpy(sbi + 20, &hi, 4); }
         /* ── `PageSize` VA EN +8, NO EN +0 ───────────────────────────────
          *
          * `SYSTEM_BASIC_INFORMATION` empieza con un DWORD sin nombre y con
@@ -896,6 +902,14 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
          * largo exacto. */
         uint8_t spi[312];
         memset(spi, 0, sizeof(spi));
+        /* SALVO LA MEMORIA · AvailablePages (+44), CommittedPages (+48), CommitLimit (+52), PeakCommitment (+56): de aca salen
+         * ullAvailPhys, ullTotalPageFile y la carga de GlobalMemoryStatusEx.  En cero decian «sin memoria libre, carga 100%» al lado de
+         * un total de varios GiB.  Salen del MISMO total y libre que SystemBasicInformation (c->ram_*): lo comprometido es lo usado y el
+         * limite es la RAM, sin archivo de paginacion (en la verdad no lo hay). */
+        { uint32_t tot = (uint32_t)(c->ram_total >> 12), av = (uint32_t)(c->ram_avail >> 12);
+          if (av > tot) av = tot;
+          uint32_t com = tot - av;
+          memcpy(spi + 44, &av, 4); memcpy(spi + 48, &com, 4); memcpy(spi + 52, &tot, 4); memcpy(spi + 56, &com, 4); }
         return put_out_ex(c, args[1], args[2], spi, sizeof(spi), args[3], 0);
     }
     case DAVE_SystemFileCacheInformation: {

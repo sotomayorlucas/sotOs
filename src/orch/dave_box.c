@@ -1300,6 +1300,22 @@ static size_t box_clr_rva_to_off(void *user, uint32_t rva, uint32_t need)
 { return dave_pe_rva_to_off((const dave_pe_image_t *)user, rva, need); }
 
 /* ── carga ────────────────────────────────────────────────────────────────*/
+/* LA MEMORIA QUE LA CAJA PRESENTA · la misma regla que /proc/meminfo en lucAs (truth_get_machine): la verdad es lo que mide orch —el
+ * total de la maquina y lo que queda libre despues de lo comprometido—, y una politica que declara otra cantidad ESCALA la libre en
+ * vez de copiarla (16 GiB totales con los 3 libres reales serian una maquina llena de nada). */
+extern unsigned long long orch_ram_total_bytes(void);
+extern unsigned long long orch_ram_committed_bytes(void);
+static void dave_box_set_ram(dave_box_t *b)
+{
+    uint64_t tot = orch_ram_total_bytes(), com = orch_ram_committed_bytes();
+    if (com > tot) com = tot;
+    uint64_t fre = tot - com;
+    uint64_t want = dave_policy_ram_bytes(&b->policy);
+    if (want && tot) { fre = (uint64_t)((unsigned __int128)want * fre / tot); tot = want; }
+    b->ctx.ram_total = tot;
+    b->ctx.ram_avail = fre;
+}
+
 int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
 {
     dave_pe_image_t img;
@@ -1444,6 +1460,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         dave_policy_clean_sandbox(&b->policy);
         const Persona *pw = dave_persona();          /* la maquina limpia ES la persona Windows */
         if (pw && pw->ncpu > 0) b->policy.ncpu = (uint32_t)pw->ncpu;
+        if (pw && pw->ram_bytes > 0) b->policy.ram_bytes = (uint64_t)pw->ram_bytes;
     } else if (b->policy_kind == 2) dave_policy_honey(&b->policy);
     b->image_base = img.image_base;
     /* EL ANCHO DE LA IMAGEN SE ANOTA AQUI, junto con su base.
@@ -2017,6 +2034,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * en ActiveProcessorCount y el PEB en NumberOfProcessors), y el
          * oraculo los compara (virtual.c:1979).  Sin politica es 1, la VERDAD; con politica, el que ELLA presenta. */
         b->ctx.n_processors = dave_policy_n_processors(&b->policy) ? dave_policy_n_processors(&b->policy) : 1;
+        dave_box_set_ram(b);
         /* Y LA PAGINA COMPARTIDA · se escribe en el mismo sitio que el PEB
          * porque es el mismo hecho: lo que la caja PRESENTA como sistema.
          * Su contenido sale del contexto —el mismo que contestan las `Nt*` de
@@ -2161,6 +2179,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * binario ACIERTA, y eso es lo que hace que la politica limpia signifique
      * algo. */
     b->ctx.n_processors = dave_policy_n_processors(&b->policy) ? dave_policy_n_processors(&b->policy) : 1;   /* el mismo de arriba */
+    dave_box_set_ram(b);
     b->ctx.debug_port   = 0;
     b->ctx.debug_object = 0;
     b->ctx.debug_flags  = 1;

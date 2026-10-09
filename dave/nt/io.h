@@ -496,6 +496,11 @@ typedef struct {
     uint64_t debug_object;     /* 0 · sin objeto de depuracion */
     uint32_t debug_flags;      /* bit 0 = NO heredar el depurador */
     uint32_t n_processors;
+    /* LA MEMORIA FISICA que la caja presenta, en bytes · total y disponible.  Sin politica es la de la maquina (lo que mide orch:
+     * orch_ram_total_bytes, y libre = total - comprometido), con politica la que ELLA declara.  Una sola fuente para
+     * SystemBasicInformation, KUSER_SHARED_DATA y SystemPerformanceInformation (de donde GlobalMemoryStatusEx saca total, libre y
+     * carga): decian 0 las tres, o sea «esta maquina no tiene RAM». */
+    uint64_t ram_total, ram_avail;
     uint64_t boot_time_100ns, uptime_100ns;
 
     /* ── LA RESOLUCION DEL RELOJ QUE EL PROGRAMA PIDIO ───────────────────

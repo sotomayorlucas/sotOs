@@ -530,6 +530,7 @@ void dave_policy_clean_sandbox(dave_policy_t *p)
 {
     dave_policy_init(p, "sandbox-limpio");
     p->ncpu = 8;     /* el orquestador lo pisa con el de la persona Windows */
+    p->ram_bytes = 16ull << 30;   /* idem · un escritorio comun */
     dave_policy_add(p, DAVE_HOOK_PROCINFO, f_no_debugger, NULL, "sin-depurador");
     dave_policy_add(p, DAVE_HOOK_SYSINFO,  f_normal_machine, &p->ncpu, "maquina-normal");
     dave_policy_add(p, DAVE_HOOK_TIMING,   f_timing_jitter,
@@ -601,7 +602,7 @@ int dave_policy_add_feature(dave_policy_t *p, int idx)
     /* La maquina que se presenta es un HECHO de la politica, no solo de un funtor: con «maquina-normal» o «maquina-analista» la caja
      * fija ese numero en el PEB, la pagina compartida y el entorno (dave_policy_n_processors). */
     void *user = b->user;
-    if (b->fn == f_normal_machine)  { if (!p->ncpu) p->ncpu = 8; user = &p->ncpu; }
+    if (b->fn == f_normal_machine)  { if (!p->ncpu) p->ncpu = 8; if (!p->ram_bytes) p->ram_bytes = 16ull << 30; user = &p->ncpu; }
     if (b->fn == f_analyst_machine) p->ncpu = 1;
     return dave_policy_add(p, m->cat, b->fn, user, b->audit) ? 0 : -2;
 }
@@ -614,6 +615,7 @@ void dave_policy_from_mask(dave_policy_t *p, uint64_t mask)
 }
 
 uint32_t dave_policy_n_processors(const dave_policy_t *p) { return p ? p->ncpu : 0; }
+uint64_t dave_policy_ram_bytes(const dave_policy_t *p) { return p ? p->ram_bytes : 0; }
 
 void dave_policy_peb_values(dave_policy_t *p,
                             uint8_t *being_debugged, uint32_t *nt_global_flag)
