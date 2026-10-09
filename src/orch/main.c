@@ -1687,6 +1687,15 @@ static void orch_handle_dave_real(void)
         printf("[dave] winedetect.exe via %s · %lu bytes\n", wdsrc, wdsz);
         dave_run("winedetect.exe", wd, wdsz, 0, "K2 · ¿se ve Wine? · las detecciones de una muestra");
     }
+
+    /* SEH de x64 · sehtest.exe · __try/__except/__finally de C como los arma el compilador (scope tables de
+     * __C_specific_handler), RaiseException, CONTINUE_EXECUTION, un __finally en el unwind y una caminata de pila.
+     * Bajo Wine de verdad da OK en los seis casos. */
+    const void *st = NULL; unsigned long stsz = 0; const char *stsrc = "?";
+    if (spawn_load_elf("sehtest.exe", &st, &stsz, &stsrc) == 0) {
+        printf("[dave] sehtest.exe via %s · %lu bytes\n", stsrc, stsz);
+        dave_run("sehtest.exe", st, stsz, 0, "SEH de x64 · __try/__except/__finally de C");
+    }
 }
 
 /* ── HITO 8 · UN ENSAMBLADO .NET DE VERDAD ────────────────────────────────
@@ -2062,6 +2071,10 @@ static void orch_handle_dave(void)
            * NO_MORE_FILES al final— asi que la suite termina, y es la que mide justo eso contra lo que midio Windows.  VA AL FINAL de la lista por la
            * misma razon que las demas: si se cuelga, no empuja afuera a las establecidas. */
           { "ntdll_directory.exe", "ORACULO · directory.c · enumeracion de directorios" },
+          /* SEH de x64 · unwind.c mide RtlVirtualUnwind contra funciones y UNWIND_INFO armados a mano, y las tablas de funciones
+           * dinamicas; rtlbitmap.c, los RTL_BITMAP que K1 agrego para TlsAlloc.  Al final, por la misma razon que directory.c. */
+          { "ntdll_unwind.exe",    "ORACULO · unwind.c · el unwinder de x64" },
+          { "ntdll_rtlbitmap.exe", "ORACULO · rtlbitmap.c · RTL_BITMAP" },
       };
       for (unsigned i = 0; i < sizeof(MAS)/sizeof(MAS[0]); ++i)
           if (spawn_load_elf(MAS[i].f, &x, &xs, &xsrc) == 0) {

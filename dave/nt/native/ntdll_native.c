@@ -40,6 +40,7 @@ typedef unsigned int       u32;
 typedef unsigned long long u64;
 typedef long long          s64;
 typedef int                s32;
+typedef signed char s8;
 typedef int                NTSTATUS;
 
 #define STATUS_SUCCESS            0x00000000
@@ -4468,19 +4469,24 @@ enum { DN_IMP_Continue = DN_IMP_Continue_,
  * muere.  Que caiga en el `for(;;)` del final seria el peor final posible, y
  * por eso ahi hay una escritura a cero: si se llega, se muere ruidosamente.
  */
-DN_EXPORT void KiUserExceptionDispatcher(void *rec, void *ctx)
+static int dn_dispatch_vectored(void *rec, void *ctx)
 {
     DN_EXC_POINTERS p;
     p.rec = rec; p.ctx = ctx;
-
     for (u32 i = 0; i < dave_native_veh_count; ++i) {
         veh_fn h = (veh_fn)(void *)(u64)dave_native_veh[i];
-        if (!h) continue;
-        if (h(&p) == EXCEPTION_CONTINUE_EXECUTION) {
-            cont_fn c = (cont_fn)dave_native_imports[DN_IMP_Continue];
-            if (c) c(ctx, 0);
-            break;   /* NtContinue no vuelve · si volvio, algo esta mal */
-        }
+        if (h && h(&p) == EXCEPTION_CONTINUE_EXECUTION) return 1;
+    }
+    return 0;
+}
+static int dn_dispatch_frames_fwd(void *rec, void *ctx);
+
+DN_EXPORT void KiUserExceptionDispatcher(void *rec, void *ctx)
+{
+    /* Primero la VEH y despues los MARCOS (SEH de x64) · el orden de NT. */
+    if (dn_dispatch_vectored(rec, ctx) || dn_dispatch_frames_fwd(rec, ctx)) {
+        cont_fn c = (cont_fn)dave_native_imports[DN_IMP_Continue];
+        if (c) c(ctx, 0);   /* NtContinue no vuelve · si volvio, algo esta mal */
     }
 
     /* Nadie la quiso · SEGUNDA OPORTUNIDAD, que en NT significa que el
@@ -4881,8 +4887,9 @@ static void dn_setbit(RTL_BITMAP *b, u32 i, int v) { if (v) b->Buffer[i >> 5] |=
 DN_EXPORT void RtlInitializeBitMap(RTL_BITMAP *b, u32 *buf, u32 n) { b->SizeOfBitMap = n; b->Buffer = buf; }
 DN_EXPORT void RtlSetBits(RTL_BITMAP *b, u32 start, u32 n) { for (u32 i = 0; i < n && start + i < b->SizeOfBitMap; ++i) dn_setbit(b, start + i, 1); }
 DN_EXPORT void RtlClearBits(RTL_BITMAP *b, u32 start, u32 n) { for (u32 i = 0; i < n && start + i < b->SizeOfBitMap; ++i) dn_setbit(b, start + i, 0); }
-DN_EXPORT void RtlSetAllBits(RTL_BITMAP *b) { RtlSetBits(b, 0, b->SizeOfBitMap); }
-DN_EXPORT void RtlClearAllBits(RTL_BITMAP *b) { RtlClearBits(b, 0, b->SizeOfBitMap); }
+/* Las «todas» trabajan por ULONG ENTEROS: el tamaño se redondea hacia arriba a 32 bits (rtlbitmap.c:112,126 · medido en Windows). */
+DN_EXPORT void RtlSetAllBits(RTL_BITMAP *b) { for (u32 i = 0; i < (b->SizeOfBitMap + 31) / 32; ++i) b->Buffer[i] = 0xFFFFFFFFu; }
+DN_EXPORT void RtlClearAllBits(RTL_BITMAP *b) { for (u32 i = 0; i < (b->SizeOfBitMap + 31) / 32; ++i) b->Buffer[i] = 0; }
 DN_EXPORT u8 RtlAreBitsSet(const RTL_BITMAP *b, u32 start, u32 n)
 { if (!n || start + n > b->SizeOfBitMap || start + n < start) return 0; for (u32 i = 0; i < n; ++i) if (!dn_bit(b, start + i)) return 0; return 1; }
 DN_EXPORT u8 RtlAreBitsClear(const RTL_BITMAP *b, u32 start, u32 n)
@@ -5376,3 +5383,644 @@ DN_CRT_ALIAS(swprintf)
  * __wine_dbg_* que exportaba este blob se fueron: GetProcAddress(ntdll, "__wine_dbg_output") distinto de NULL era una marca. */
 DN_EXPORT u8 EtwEventEnabled(u64 reg_handle, const void *descriptor) { (void)reg_handle; (void)descriptor; return 0; }
 DN_EXPORT u8 EtwEventProviderEnabled(u64 reg_handle, u8 level, u64 keyword) { (void)reg_handle; (void)level; (void)keyword; return 0; }
+
+/* ═══ SEH DE x64 (1) · EL UNWINDER Y LAS TABLAS DE FUNCIONES ═════════════════════════════════════════════════════════════════════
+ *
+ * En x64 no hay cadena de marcos en la pila: cada funcion que no es hoja describe su prologo en .pdata (RUNTIME_FUNCTION) y .xdata
+ * (UNWIND_INFO), y deshacer un marco es INTERPRETAR esos codigos.  Es la base de todo lo demas: el despacho de excepciones por
+ * marcos, RtlUnwindEx, las excepciones de C++ de mingw (que van por SEH) y cualquier depurador.  Se sigue a Wine
+ * (dlls/ntdll/unwind.c), incluida la regla que importa: si el pc esta DENTRO de un epilogo, no se aplican los codigos sino que se
+ * SIMULAN las instrucciones que quedan (add/lea rsp, pop, ret, jmp).  Lo mide unwind.c del oraculo (test_virtual_unwind_x86 y
+ * test_dynamic_unwind).
+ *
+ * CONTEXT x64: Rax en 0x78 … R15 en 0xF0 (16 enteros seguidos), Rip 0xF8, Xmm0 en 0x1A0.
+ * KNONVOLATILE_CONTEXT_POINTERS: FloatingContext[16] y despues IntegerContext[16]. */
+typedef struct { u32 BeginAddress, EndAddress, UnwindData; } RUNTIME_FUNCTION;
+#define DN_CTX_RAX   0x78
+#define DN_CTX_RSP   0x98
+#define DN_CTX_RIP   0xF8
+#define DN_CTX_XMM0  0x1A0
+#define UNW_FLAG_EHANDLER  1
+#define UNW_FLAG_UHANDLER  2
+#define UNW_FLAG_CHAININFO 4
+#define STATUS_BAD_FUNCTION_TABLE 0xC00000FF
+#define UWOP_PUSH_NONVOL     0
+#define UWOP_ALLOC_LARGE     1
+#define UWOP_ALLOC_SMALL     2
+#define UWOP_SET_FPREG       3
+#define UWOP_SAVE_NONVOL     4
+#define UWOP_SAVE_NONVOL_FAR 5
+#define UWOP_EPILOG          6
+#define UWOP_SAVE_XMM128     8
+#define UWOP_SAVE_XMM128_FAR 9
+#define UWOP_PUSH_MACHFRAME  10
+
+static u64 *dn_ctx_reg(u8 *ctx, int r) { return (u64 *)(ctx + DN_CTX_RAX + r * 8); }
+static void dn_set_int(u8 *ctx, void **ptrs, int r, u64 *val)
+{ *dn_ctx_reg(ctx, r) = *val; if (ptrs) ptrs[16 + r] = val; }
+static void dn_set_xmm(u8 *ctx, void **ptrs, int r, u8 *val)
+{ for (int i = 0; i < 16; ++i) ctx[DN_CTX_XMM0 + r * 16 + i] = val[i]; if (ptrs) ptrs[r] = val; }
+static int dn_op_size(u8 code, u8 info)
+{
+    switch (code) {
+    case UWOP_ALLOC_LARGE: return 2 + (info != 0);
+    case UWOP_SAVE_NONVOL: case UWOP_SAVE_XMM128: case UWOP_EPILOG: return 2;
+    case UWOP_SAVE_NONVOL_FAR: case UWOP_SAVE_XMM128_FAR: return 3;
+    default: return 1;
+    }
+}
+
+static int dn_inside_epilog(const u8 *pc, u64 base, const RUNTIME_FUNCTION *f)
+{
+    if ((pc[0] & 0xF8) == 0x48) {
+        switch (pc[1]) {
+        case 0x81: if (pc[0] == 0x48 && pc[2] == 0xC4) { pc += 7; break; } return 0;
+        case 0x83: if (pc[0] == 0x48 && pc[2] == 0xC4) { pc += 4; break; } return 0;
+        case 0x8D:
+            if (pc[0] & 0x06) return 0;
+            if (((pc[2] >> 3) & 7) != 4) return 0;
+            if ((pc[2] & 7) == 4) return 0;
+            if ((pc[2] >> 6) == 1) { pc += 4; break; }
+            if ((pc[2] >> 6) == 2) { pc += 7; break; }
+            return 0;
+        }
+    }
+    for (;;) {
+        if ((*pc & 0xF0) == 0x40) pc++;
+        switch (*pc) {
+        case 0x58: case 0x59: case 0x5A: case 0x5B: case 0x5C: case 0x5D: case 0x5E: case 0x5F: pc++; continue;
+        case 0xC2: case 0xC3: return 1;
+        case 0xE9: pc += 5 + *(const s32 *)(pc + 1);
+            if ((u64)(pc - (const u8 *)base) >= f->BeginAddress && (u64)(pc - (const u8 *)base) < f->EndAddress) continue;
+            break;
+        case 0xEB: pc += 2 + (s8)pc[1];
+            if ((u64)(pc - (const u8 *)base) >= f->BeginAddress && (u64)(pc - (const u8 *)base) < f->EndAddress) continue;
+            break;
+        case 0xF3: return pc[1] == 0xC3;
+        }
+        return 0;
+    }
+}
+
+static void dn_interpret_epilog(const u8 *pc, u8 *ctx, void **ptrs)
+{
+    for (;;) {
+        u8 rex = 0;
+        if ((*pc & 0xF0) == 0x40) rex = *pc++ & 0x0F;
+        switch (*pc) {
+        case 0x58: case 0x59: case 0x5A: case 0x5B: case 0x5C: case 0x5D: case 0x5E: case 0x5F:
+            dn_set_int(ctx, ptrs, *pc - 0x58 + (rex & 1) * 8, (u64 *)*dn_ctx_reg(ctx, 4));
+            *dn_ctx_reg(ctx, 4) += 8; pc++; continue;
+        case 0x81: *dn_ctx_reg(ctx, 4) += *(const s32 *)(pc + 2); pc += 6; continue;
+        case 0x83: *dn_ctx_reg(ctx, 4) += (s8)pc[2]; pc += 3; continue;
+        case 0x8D:
+            if ((pc[1] >> 6) == 1) { *dn_ctx_reg(ctx, 4) = *dn_ctx_reg(ctx, (pc[1] & 7) + (rex & 1) * 8) + (s8)pc[2]; pc += 3; }
+            else { *dn_ctx_reg(ctx, 4) = *dn_ctx_reg(ctx, (pc[1] & 7) + (rex & 1) * 8) + *(const s32 *)(pc + 2); pc += 6; }
+            continue;
+        case 0xC2: *(u64 *)(ctx + DN_CTX_RIP) = *(u64 *)*dn_ctx_reg(ctx, 4); *dn_ctx_reg(ctx, 4) += 8 + *(const u16 *)(pc + 1); return;
+        case 0xC3: case 0xF3: *(u64 *)(ctx + DN_CTX_RIP) = *(u64 *)*dn_ctx_reg(ctx, 4); *dn_ctx_reg(ctx, 4) += 8; return;
+        case 0xE9: pc += 5 + *(const s32 *)(pc + 1); continue;
+        case 0xEB: pc += 2 + (s8)pc[1]; continue;
+        }
+        return;
+    }
+}
+
+DN_EXPORT NTSTATUS RtlVirtualUnwind2(u32 type, u64 base, u64 pc, RUNTIME_FUNCTION *func, u8 *ctx, u8 *mach_unwound,
+                                     void **data, u64 *frame_ret, void **ptrs, u64 *lo, u64 *hi, void **handler_ret, u32 flags)
+{
+    (void)lo; (void)hi; (void)flags;
+    u64 frame = *frame_ret = *dn_ctx_reg(ctx, 4);
+    int mach = 0; u32 prolog_off = 0xFFFFFFFFu;
+    const u8 *info = 0; const u8 *hdata = 0;
+    if (mach_unwound) *mach_unwound = 0;
+    if (!func) {                                              /* hoja: la direccion de retorno esta en [rsp] */
+        *(u64 *)(ctx + DN_CTX_RIP) = *(u64 *)*dn_ctx_reg(ctx, 4);
+        *dn_ctx_reg(ctx, 4) += 8;
+        *data = 0; *handler_ret = 0;
+        return STATUS_SUCCESS;
+    }
+    for (;;) {
+        info = (const u8 *)(base + func->UnwindData);
+        u8 ver = info[0] & 7, uflags = info[0] >> 3, prolog = info[1], count = info[2];
+        u8 freg = info[3] & 0xF, foff = info[3] >> 4;
+        const u8 *ops = info + 4;
+        hdata = ops + ((count + 1) & ~1) * 2;
+        if (ver != 1 && ver != 2) return STATUS_BAD_FUNCTION_TABLE;
+        if (freg) frame = *dn_ctx_reg(ctx, freg) - (u64)foff * 16;
+        if (pc >= base + func->BeginAddress && pc < base + func->BeginAddress + prolog)
+            prolog_off = (u32)(pc - base - func->BeginAddress);
+        else {
+            prolog_off = 0xFFFFFFFFu;
+            if (count && dn_inside_epilog((const u8 *)pc, base, func)) {
+                dn_interpret_epilog((const u8 *)pc, ctx, ptrs);
+                *frame_ret = frame; *handler_ret = 0;
+                return STATUS_SUCCESS;
+            }
+        }
+        for (u32 i = 0; i < count; i += dn_op_size(ops[i * 2 + 1] & 0xF, ops[i * 2 + 1] >> 4)) {
+            u8 off = ops[i * 2], code = ops[i * 2 + 1] & 0xF, oi = ops[i * 2 + 1] >> 4;
+            if (prolog_off < off) continue;
+            u64 o;
+            switch (code) {
+            case UWOP_PUSH_NONVOL: dn_set_int(ctx, ptrs, oi, (u64 *)*dn_ctx_reg(ctx, 4)); *dn_ctx_reg(ctx, 4) += 8; break;
+            case UWOP_ALLOC_LARGE:
+                if (oi) *dn_ctx_reg(ctx, 4) += *(const u32 *)(ops + (i + 1) * 2);
+                else *dn_ctx_reg(ctx, 4) += (u64)*(const u16 *)(ops + (i + 1) * 2) * 8;
+                break;
+            case UWOP_ALLOC_SMALL: *dn_ctx_reg(ctx, 4) += (u64)(oi + 1) * 8; break;
+            case UWOP_SET_FPREG: *dn_ctx_reg(ctx, 4) = *frame_ret = frame; break;
+            case UWOP_SAVE_NONVOL: o = frame + (u64)*(const u16 *)(ops + (i + 1) * 2) * 8; dn_set_int(ctx, ptrs, oi, (u64 *)o); break;
+            case UWOP_SAVE_NONVOL_FAR: o = frame + *(const u32 *)(ops + (i + 1) * 2); dn_set_int(ctx, ptrs, oi, (u64 *)o); break;
+            case UWOP_SAVE_XMM128: o = frame + (u64)*(const u16 *)(ops + (i + 1) * 2) * 16; dn_set_xmm(ctx, ptrs, oi, (u8 *)o); break;
+            case UWOP_SAVE_XMM128_FAR: o = frame + *(const u32 *)(ops + (i + 1) * 2); dn_set_xmm(ctx, ptrs, oi, (u8 *)o); break;
+            case UWOP_PUSH_MACHFRAME:
+                if (uflags & UNW_FLAG_CHAININFO) break;
+                if (i + dn_op_size(code, oi) < count) break;
+                if (oi) *dn_ctx_reg(ctx, 4) += 8;
+                *(u64 *)(ctx + DN_CTX_RIP) = *(u64 *)*dn_ctx_reg(ctx, 4);
+                *dn_ctx_reg(ctx, 4) = *(u64 *)(*dn_ctx_reg(ctx, 4) + 24);
+                mach = 1;
+                break;
+            default: break;                                    /* UWOP_EPILOG (v2) y desconocidos: nada que hacer */
+            }
+        }
+        if (!(uflags & UNW_FLAG_CHAININFO)) break;
+        func = (RUNTIME_FUNCTION *)hdata;
+    }
+    if (!mach) { *(u64 *)(ctx + DN_CTX_RIP) = *(u64 *)*dn_ctx_reg(ctx, 4); *dn_ctx_reg(ctx, 4) += 8; }
+    if (mach_unwound) *mach_unwound = (u8)mach;
+    *handler_ret = 0;
+    if (!((info[0] >> 3) & type)) return STATUS_SUCCESS;
+    if (prolog_off != 0xFFFFFFFFu) return STATUS_SUCCESS;
+    *handler_ret = (void *)(base + *(const u32 *)hdata);
+    *data = (void *)(hdata + 4);
+    return STATUS_SUCCESS;
+}
+
+DN_EXPORT void *RtlVirtualUnwind(u32 type, u64 base, u64 pc, RUNTIME_FUNCTION *func, u8 *ctx,
+                                 void **data, u64 *frame_ret, void **ptrs)
+{
+    void *h = 0;
+    if (!RtlVirtualUnwind2(type, base, pc, func, ctx, 0, data, frame_ret, ptrs, 0, 0, &h, 0)) return h;
+    *(u64 *)(ctx + DN_CTX_RIP) = 0;
+    return 0;
+}
+
+/* ── las tablas de funciones dinamicas (JIT) · RtlAddFunctionTable, callbacks y growables ─────────────────────────────────── */
+#define DN_DYN_MAX 64
+typedef struct {
+    u64 id;                       /* el puntero a la tabla, o el identificador del callback (con los dos bits bajos en 1) */
+    u64 base, lo, hi;             /* rango de direcciones que cubre */
+    RUNTIME_FUNCTION *table; u32 count, max;
+    void *callback, *cbctx;
+    u8 used, growable;
+} dn_dyn_t;
+static dn_dyn_t dn_dyn[DN_DYN_MAX];
+static volatile int dn_dyn_lock;
+static void dn_dacq(void) { while (__atomic_exchange_n(&dn_dyn_lock, 1, __ATOMIC_ACQUIRE)) __builtin_ia32_pause(); }
+static void dn_drel(void) { __atomic_store_n(&dn_dyn_lock, 0, __ATOMIC_RELEASE); }
+static dn_dyn_t *dn_dyn_new(void)
+{ for (int i = 0; i < DN_DYN_MAX; ++i) if (!dn_dyn[i].used) { dn_dyn_t *d = &dn_dyn[i]; u8 *p = (u8 *)d; for (u64 k = 0; k < sizeof(*d); ++k) p[k] = 0; d->used = 1; return d; } return 0; }
+
+DN_EXPORT u8 RtlAddFunctionTable(RUNTIME_FUNCTION *table, u32 count, u64 base)
+{
+    dn_dacq(); dn_dyn_t *d = dn_dyn_new(); if (!d) { dn_drel(); return 0; }
+    d->id = (u64)table; d->table = table; d->count = d->max = count; d->base = base;
+    d->lo = count ? base + table[0].BeginAddress : 0; d->hi = count ? base + table[count - 1].EndAddress : 0;
+    for (u32 i = 0; i < count; ++i) {
+        if (base + table[i].BeginAddress < d->lo) d->lo = base + table[i].BeginAddress;
+        if (base + table[i].EndAddress > d->hi) d->hi = base + table[i].EndAddress;
+    }
+    dn_drel(); return 1;
+}
+DN_EXPORT u8 RtlInstallFunctionTableCallback(u64 id, u64 base, u32 len, void *callback, void *context, const u16 *dll)
+{
+    (void)dll;
+    if ((id & 3) != 3) return 0;
+    dn_dacq(); dn_dyn_t *d = dn_dyn_new(); if (!d) { dn_drel(); return 0; }
+    d->id = id; d->base = base; d->lo = base; d->hi = base + len; d->callback = callback; d->cbctx = context;
+    dn_drel(); return 1;
+}
+DN_EXPORT u8 RtlDeleteFunctionTable(RUNTIME_FUNCTION *table)
+{
+    dn_dacq();
+    for (int i = 0; i < DN_DYN_MAX; ++i)
+        if (dn_dyn[i].used && !dn_dyn[i].growable && dn_dyn[i].id == (u64)table) { dn_dyn[i].used = 0; dn_drel(); return 1; }
+    dn_drel(); return 0;
+}
+DN_EXPORT u32 RtlAddGrowableFunctionTable(void **handle, RUNTIME_FUNCTION *table, u32 count, u32 max, u64 lo, u64 hi)
+{
+    if (!handle) return STATUS_INVALID_PARAMETER;
+    dn_dacq(); dn_dyn_t *d = dn_dyn_new(); if (!d) { dn_drel(); return STATUS_NO_MEMORY; }
+    d->id = (u64)table; d->table = table; d->count = count; d->max = max; d->base = lo; d->lo = lo; d->hi = hi; d->growable = 1;
+    dn_drel(); *handle = d; return STATUS_SUCCESS;
+}
+DN_EXPORT void RtlGrowFunctionTable(void *handle, u32 count)
+{ dn_dyn_t *d = handle; if (d && d->used && d->growable && count >= d->count && count <= d->max) d->count = count; }
+DN_EXPORT void RtlDeleteGrowableFunctionTable(void *handle) { dn_dyn_t *d = handle; if (d && d->growable) d->used = 0; }
+
+/* Busca `rva` en una tabla ordenada; las entradas con el bit 0 de UnwindData en 1 son INDIRECTAS (apuntan a otra entrada). */
+static RUNTIME_FUNCTION *dn_find_rf(RUNTIME_FUNCTION *t, u32 n, u64 base, u64 rva)
+{
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (rva < t[mid].BeginAddress) hi = mid;
+        else if (rva >= t[mid].EndAddress) lo = mid + 1;
+        else { RUNTIME_FUNCTION *f = &t[mid]; if (f->UnwindData & 1) f = (RUNTIME_FUNCTION *)(base + (f->UnwindData & ~1u)); return f; }
+    }
+    return 0;
+}
+typedef RUNTIME_FUNCTION *(__attribute__((ms_abi)) *dn_rf_cb)(u64, void *);
+
+DN_EXPORT RUNTIME_FUNCTION *RtlLookupFunctionTable(u64 pc, u64 *base, u32 *len)
+{
+    u8 *e = dn_module_by_addr((void *)pc);
+    if (!e) return 0;
+    void *b = *(void **)(e + DN_LDRE_BASE); u32 sz = 0;
+    RUNTIME_FUNCTION *t = (RUNTIME_FUNCTION *)dn_image_dir(b, 3, &sz);
+    if (base) *base = (u64)b;
+    if (len) *len = t ? sz : 0;
+    return t;
+}
+
+DN_EXPORT RUNTIME_FUNCTION *RtlLookupFunctionEntry(u64 pc, u64 *base, void *history)
+{
+    (void)history;
+    u8 *e = dn_module_by_addr((void *)pc);
+    if (e) {                                                   /* un modulo: su directorio de excepciones */
+        u64 b = *(u64 *)(e + DN_LDRE_BASE); u32 sz = 0;
+        RUNTIME_FUNCTION *t = (RUNTIME_FUNCTION *)dn_image_dir((void *)b, 3, &sz);
+        *base = b;
+        return t ? dn_find_rf(t, sz / sizeof(RUNTIME_FUNCTION), b, pc - b) : 0;
+    }
+    dn_dacq();
+    for (int i = 0; i < DN_DYN_MAX; ++i) {
+        dn_dyn_t *d = &dn_dyn[i];
+        if (!d->used || pc < d->lo || pc >= d->hi) continue;
+        u64 b = d->base; dn_rf_cb cb = (dn_rf_cb)d->callback; void *cx = d->cbctx;
+        RUNTIME_FUNCTION *t = d->table; u32 n = d->count;
+        dn_drel();
+        if (cb) { RUNTIME_FUNCTION *f = cb(pc, cx); if (f) *base = b; return f; }
+        RUNTIME_FUNCTION *f = dn_find_rf(t, n, b, pc - b);
+        if (f) *base = b;                                     /* en el rango pero sin entrada: base NO se toca (unwind.c) */
+        return f;
+    }
+    dn_drel();
+    *base = 0;
+    return 0;
+}
+
+/* ── mas RTL_BITMAP · lo que pide rtlbitmap.c del oraculo ──────────────────────────────────────────────────────────────── */
+typedef struct { u32 StartingIndex, NumberOfBits; } RTL_BITMAP_RUN;
+DN_EXPORT s8 RtlFindMostSignificantBit(u64 v) { if (!v) return -1; s8 i = 63; while (!(v >> i)) --i; return i; }
+DN_EXPORT s8 RtlFindLeastSignificantBit(u64 v) { if (!v) return -1; s8 i = 0; while (!((v >> i) & 1)) ++i; return i; }
+static u32 dn_next_run(const RTL_BITMAP *b, u32 from, int want, u32 *start)
+{
+    u32 n = b->SizeOfBitMap, i = from;
+    while (i < n && dn_bit(b, i) != want) ++i;
+    if (i >= n) { *start = n; return 0; }
+    u32 s = i; while (i < n && dn_bit(b, i) == want) ++i;
+    *start = s; return i - s;
+}
+DN_EXPORT u32 RtlFindNextForwardRunClear(const RTL_BITMAP *b, u32 from, u32 *start) { return b && start ? dn_next_run(b, from, 0, start) : 0; }
+DN_EXPORT u32 RtlFindNextForwardRunSet(const RTL_BITMAP *b, u32 from, u32 *start) { return b && start ? dn_next_run(b, from, 1, start) : 0; }
+static u32 dn_longest(const RTL_BITMAP *b, int want, u32 *start)
+{
+    u32 best = 0, bs = 0, s, len, i = 0;
+    while (i < b->SizeOfBitMap && (len = dn_next_run(b, i, want, &s))) { if (len > best) { best = len; bs = s; } i = s + len; }
+    if (start) *start = bs;
+    return best;
+}
+DN_EXPORT u32 RtlFindLongestRunClear(const RTL_BITMAP *b, u32 *start) { return b ? dn_longest(b, 0, start) : 0; }
+DN_EXPORT u32 RtlFindLongestRunSet(const RTL_BITMAP *b, u32 *start) { return b ? dn_longest(b, 1, start) : 0; }
+/* Hasta `count` corridas.  Con `longest`, las MAS LARGAS (de mayor a menor); sin, las primeras en orden. */
+static u32 dn_runs(const RTL_BITMAP *b, RTL_BITMAP_RUN *runs, u32 count, u8 longest, int want)
+{
+    if (!b || !runs || !count) return 0;
+    u32 got = 0, i = 0, s, len;
+    while (i < b->SizeOfBitMap && (len = dn_next_run(b, i, want, &s))) {
+        i = s + len;
+        if (!longest) { runs[got].StartingIndex = s; runs[got].NumberOfBits = len; if (++got == count) break; continue; }
+        if (got < count) { runs[got].StartingIndex = s; runs[got].NumberOfBits = len; ++got; }
+        else { u32 m = 0; for (u32 k = 1; k < got; ++k) if (runs[k].NumberOfBits < runs[m].NumberOfBits) m = k;
+               if (len > runs[m].NumberOfBits) { runs[m].StartingIndex = s; runs[m].NumberOfBits = len; } }
+    }
+    if (longest)                                              /* de mayor a menor */
+        for (u32 x = 1; x < got; ++x) { RTL_BITMAP_RUN t = runs[x]; s32 y = (s32)x - 1;
+            while (y >= 0 && runs[y].NumberOfBits < t.NumberOfBits) { runs[y + 1] = runs[y]; --y; } runs[y + 1] = t; }
+    return got;
+}
+DN_EXPORT u32 RtlFindClearRuns(const RTL_BITMAP *b, RTL_BITMAP_RUN *runs, u32 count, u8 longest) { return dn_runs(b, runs, count, longest, 0); }
+DN_EXPORT u32 RtlFindSetRuns(const RTL_BITMAP *b, RTL_BITMAP_RUN *runs, u32 count, u8 longest) { return dn_runs(b, runs, count, longest, 1); }
+
+/* ═══ SEH DE x64 (2) · DESPACHO POR MARCOS, RtlUnwindEx, __C_specific_handler ════════════════════════════════════════════════════
+ *
+ * Despues de la VEH, el despachador recorre la pila con el unwinder y llama al manejador de lenguaje de cada marco
+ * (UNW_FLAG_EHANDLER) con su DISPATCHER_CONTEXT.  Un manejador que acepta la excepcion (un __except cuyo filtro dice EXECUTE, el
+ * personality de C++ de mingw que encontro su catch) llama a RtlUnwindEx: segunda pasada, que llama a los manejadores de terminacion
+ * (UNW_FLAG_UHANDLER) de cada marco hasta el destino, y retoma en TargetIp con el Rsp de ese marco.
+ *
+ * LO QUE DIFIERE DE NT Y POR QUE: este ntdll se compila sin .pdata, asi que sus propios marcos no se pueden deshacer.  RtlUnwindEx y
+ * RtlRaiseException entran por un thunk en ensamblador que captura el contexto DEL LLAMADOR (codigo de usuario, con .pdata); y
+ * cuando una pasada llega a un marco de ntdll mientras hay un despacho en curso en ese hilo, salta al contexto de la excepcion y
+ * sigue desde el marco que fallo.  En NT esos marcos intermedios son los del despachador, que no tienen manejadores de terminacion:
+ * el efecto es el mismo.  Lo que no esta: unwinds que colisionan (ExceptionCollidedUnwind) y excepciones anidadas en el
+ * despachador, que terminan el proceso en vez de resolverse. */
+#define DN_CTX_SIZE 0x4D0
+#define EXC_NONCONTINUABLE 0x01
+#define EXC_UNWINDING      0x02
+#define EXC_EXIT_UNWIND    0x04
+#define EXC_STACK_INVALID  0x08
+#define EXC_NESTED_CALL    0x10
+#define EXC_TARGET_UNWIND  0x20
+#define EXC_COLLIDED_UNWIND 0x40
+#define STATUS_UNWIND              0xC0000027
+#define STATUS_INVALID_DISPOSITION 0xC0000026
+#define STATUS_NONCONTINUABLE_EXCEPTION 0xC0000025
+#define STATUS_BAD_STACK           0xC0000028
+#define STATUS_INVALID_UNWIND_TARGET 0xC0000029
+#define STATUS_UNWIND_CONSOLIDATE  0x80000029
+#define STATUS_LONGJUMP            0x80000026
+typedef struct { u32 code, flags; void *nested; void *address; u32 nparams, pad; u64 info[15]; } DN_EXC_REC;
+typedef struct { u64 ControlPc, ImageBase; RUNTIME_FUNCTION *FunctionEntry; u64 EstablisherFrame, TargetIp; u8 *ContextRecord;
+                 void *LanguageHandler, *HandlerData, *HistoryTable; u32 ScopeIndex, Fill0; } DN_DISP_CTX;
+typedef u32 (__attribute__((ms_abi)) *dn_lang_fn)(DN_EXC_REC *, u64, u8 *, DN_DISP_CTX *);
+
+/* ── el contexto de la excepcion en curso, por hilo · ver arriba ── */
+#define DN_DISP_SLOTS 32
+static struct { u64 tid; u8 *ctx[4]; u32 depth; } dn_disp[DN_DISP_SLOTS];
+static volatile int dn_disp_lock;
+static void dn_disp_push(u8 *ctx)
+{
+    u64 me = dn_tid();
+    while (__atomic_exchange_n(&dn_disp_lock, 1, __ATOMIC_ACQUIRE)) __builtin_ia32_pause();
+    int k = -1;
+    for (int i = 0; i < DN_DISP_SLOTS; ++i) if (dn_disp[i].tid == me && dn_disp[i].depth) { k = i; break; }
+    if (k < 0) for (int i = 0; i < DN_DISP_SLOTS; ++i) if (!dn_disp[i].depth) { k = i; dn_disp[i].tid = me; break; }
+    if (k >= 0 && dn_disp[k].depth < 4) dn_disp[k].ctx[dn_disp[k].depth++] = ctx;
+    __atomic_store_n(&dn_disp_lock, 0, __ATOMIC_RELEASE);
+}
+static void dn_disp_pop(void)
+{
+    u64 me = dn_tid();
+    while (__atomic_exchange_n(&dn_disp_lock, 1, __ATOMIC_ACQUIRE)) __builtin_ia32_pause();
+    for (int i = 0; i < DN_DISP_SLOTS; ++i) if (dn_disp[i].tid == me && dn_disp[i].depth) { dn_disp[i].depth--; break; }
+    __atomic_store_n(&dn_disp_lock, 0, __ATOMIC_RELEASE);
+}
+static u8 *dn_disp_top(void)
+{
+    u64 me = dn_tid(); u8 *r = 0;
+    while (__atomic_exchange_n(&dn_disp_lock, 1, __ATOMIC_ACQUIRE)) __builtin_ia32_pause();
+    for (int i = 0; i < DN_DISP_SLOTS; ++i) if (dn_disp[i].tid == me && dn_disp[i].depth) { r = dn_disp[i].ctx[dn_disp[i].depth - 1]; break; }
+    __atomic_store_n(&dn_disp_lock, 0, __ATOMIC_RELEASE);
+    return r;
+}
+static int dn_pc_in_ntdll(u64 pc)
+{
+    u8 *e = dn_ldr_entry(1);                      /* la segunda entrada del orden de carga es ntdll */
+    if (!e) return 0;
+    u64 b = *(u64 *)(e + DN_LDRE_BASE); u32 sz = *(u32 *)(e + DN_LDRE_SIZE);
+    return pc >= b && pc < b + sz;
+}
+static void dn_ctx_copy(u8 *d, const u8 *s) { for (u32 i = 0; i < DN_CTX_SIZE; ++i) d[i] = s[i]; }
+static int dn_frame_ok(u64 frame)
+{
+    u8 *t = dn_teb(); if (!t) return 1;
+    u64 base = *(u64 *)(t + 0x08), lim = *(u64 *)(t + 0x10);
+    return !base || (frame >= lim && frame <= base);
+}
+/* Deshace UN marco en `c`.  Devuelve el manejador del tipo pedido (o 0) y deja frame/data/func/base. */
+static void *dn_unwind_one(u32 type, u8 *c, u64 *frame, void **data, RUNTIME_FUNCTION **fn, u64 *base)
+{
+    u64 pc = *(u64 *)(c + DN_CTX_RIP);
+    *base = 0; *data = 0;
+    RUNTIME_FUNCTION *f = RtlLookupFunctionEntry(pc, base, 0);
+    *fn = f;
+    if (!f) {                                      /* hoja o sin informacion: la direccion de retorno esta en [rsp] */
+        *frame = *dn_ctx_reg(c, 4);
+        *(u64 *)(c + DN_CTX_RIP) = *(u64 *)*dn_ctx_reg(c, 4);
+        *dn_ctx_reg(c, 4) += 8;
+        return 0;
+    }
+    return RtlVirtualUnwind(type, *base, pc, f, c, data, frame, 0);
+}
+
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_cont_fn)(void *, u8);
+DN_EXPORT void RtlRaiseStatus(NTSTATUS st);
+__attribute__((ms_abi)) void RtlRaiseException(DN_EXC_REC *rec);
+__attribute__((ms_abi)) void RtlUnwindEx(u64, u64, DN_EXC_REC *, u64, u8 *, void *);
+#define dn_unwind_ex_call RtlUnwindEx
+DN_EXPORT NTSTATUS RtlRestoreContext(u8 *ctx, DN_EXC_REC *rec)
+{
+    if (rec && rec->code == STATUS_UNWIND_CONSOLIDATE && rec->nparams >= 1) {
+        typedef u64 (__attribute__((ms_abi)) *cons_fn)(DN_EXC_REC *);
+        *(u64 *)(ctx + DN_CTX_RIP) = ((cons_fn)rec->info[0])(rec);
+    } else if (rec && rec->code == STATUS_LONGJUMP && rec->nparams >= 1) {
+        /* _JUMP_BUFFER x64: Frame Rbx Rsp Rbp Rsi Rdi R12 R13 R14 R15 Rip MxCsr FpCsr Spare Xmm6..Xmm15 */
+        u64 *jb = (u64 *)rec->info[0];
+        *dn_ctx_reg(ctx, 3) = jb[1]; *dn_ctx_reg(ctx, 4) = jb[2]; *dn_ctx_reg(ctx, 5) = jb[3];
+        *dn_ctx_reg(ctx, 6) = jb[4]; *dn_ctx_reg(ctx, 7) = jb[5];
+        for (int r = 0; r < 4; ++r) *dn_ctx_reg(ctx, 12 + r) = jb[6 + r];
+        *(u64 *)(ctx + DN_CTX_RIP) = jb[10];
+        for (int x = 0; x < 10; ++x) for (int k = 0; k < 16; ++k) ctx[DN_CTX_XMM0 + (6 + x) * 16 + k] = ((u8 *)(jb + 12))[x * 16 + k];
+    }
+    dn_cont_fn c = (dn_cont_fn)dave_native_imports[DN_IMP_Continue_];
+    if (c) c(ctx, 0);
+    *(volatile int *)0 = 0xDEAD; for (;;) { }
+}
+
+/* El despacho por marcos.  1 = alguien la acepto con CONTINUE_EXECUTION (el llamador hace NtContinue). */
+static int dn_dispatch_frames(DN_EXC_REC *rec, u8 *ctx)
+{
+    u8 c[DN_CTX_SIZE] __attribute__((aligned(16)));
+    dn_ctx_copy(c, ctx);
+    dn_disp_push(ctx);
+    int ret = 0;
+    for (u32 depth = 0; depth < 256; ++depth) {
+        u64 pc = *(u64 *)(c + DN_CTX_RIP);
+        if (!pc || dn_pc_in_ntdll(pc)) break;          /* el borde de lo que se puede deshacer */
+        u64 frame = 0, base = 0; void *data = 0; RUNTIME_FUNCTION *fn = 0;
+        void *h = dn_unwind_one(UNW_FLAG_EHANDLER, c, &frame, &data, &fn, &base);
+        if (!dn_frame_ok(frame)) { rec->flags |= EXC_STACK_INVALID; break; }
+        if (!h) continue;
+        DN_DISP_CTX dc = { pc, base, fn, frame, 0, c, h, data, 0, 0, 0 };
+        u32 r = ((dn_lang_fn)h)(rec, frame, ctx, &dc);
+        if (r == 0) {                                  /* ExceptionContinueExecution */
+            if (rec->flags & EXC_NONCONTINUABLE) break;
+            ret = 1; break;
+        }
+        if (r == 1) continue;                          /* ExceptionContinueSearch */
+        if (r == 2) { rec->flags |= EXC_NESTED_CALL; continue; }
+        break;                                         /* disposicion invalida: no se despacha mas */
+    }
+    dn_disp_pop();
+    return ret;
+}
+
+/* RtlUnwindEx · el trabajo.  `cap` es el contexto del LLAMADOR (lo arma el thunk). */
+__attribute__((ms_abi, used)) void dn_unwind_ex_worker(u64 target, u64 target_ip, DN_EXC_REC *rec, u64 retval,
+                                                        u8 *orig, void *history, u8 *cap)
+{
+    (void)orig;
+    DN_EXC_REC local;
+    if (!rec) {
+        u8 *p = (u8 *)&local; for (u64 i = 0; i < sizeof(local); ++i) p[i] = 0;
+        local.code = STATUS_UNWIND; local.address = (void *)*(u64 *)(cap + DN_CTX_RIP);
+        rec = &local;
+    }
+    rec->flags |= EXC_UNWINDING;
+    if (!target) rec->flags |= EXC_EXIT_UNWIND;
+    u8 ctx[DN_CTX_SIZE] __attribute__((aligned(16))), nw[DN_CTX_SIZE] __attribute__((aligned(16)));
+    dn_ctx_copy(ctx, cap);
+    for (u32 depth = 0; depth < 512; ++depth) {
+        u64 pc = *(u64 *)(ctx + DN_CTX_RIP);
+        if (!pc) break;
+        if (dn_pc_in_ntdll(pc)) {                      /* marcos del despachador · se salta al de la excepcion */
+            u8 *x = dn_disp_top();
+            if (!x) break;
+            dn_ctx_copy(ctx, x);
+            continue;
+        }
+        dn_ctx_copy(nw, ctx);
+        u64 frame = 0, base = 0; void *data = 0; RUNTIME_FUNCTION *fn = 0;
+        void *h = dn_unwind_one(UNW_FLAG_UHANDLER, nw, &frame, &data, &fn, &base);
+        if (!dn_frame_ok(frame)) { RtlRaiseStatus(STATUS_BAD_STACK); }
+        if (target && frame > target) { RtlRaiseStatus(STATUS_INVALID_UNWIND_TARGET); }
+        if (h) {
+            DN_DISP_CTX dc = { pc, base, fn, frame, target_ip, ctx, h, data, history, 0, 0 };
+            if (frame == target) rec->flags |= EXC_TARGET_UNWIND;
+            u32 r = ((dn_lang_fn)h)(rec, frame, ctx, &dc);
+            rec->flags &= ~(u32)(EXC_TARGET_UNWIND | EXC_COLLIDED_UNWIND);
+            if (r != 1) RtlRaiseStatus(STATUS_INVALID_DISPOSITION);
+        }
+        if (frame == target) break;
+        dn_ctx_copy(ctx, nw);
+    }
+    *dn_ctx_reg(ctx, 0) = retval;
+    if (rec->code != STATUS_UNWIND_CONSOLIDATE) *(u64 *)(ctx + DN_CTX_RIP) = target_ip;
+    RtlRestoreContext(ctx, rec);
+}
+__attribute__((ms_abi, used)) void dn_unwind_worker(u64 target, u64 target_ip, DN_EXC_REC *rec, u64 retval, u8 *cap)
+{ u8 o[DN_CTX_SIZE] __attribute__((aligned(16))); dn_unwind_ex_worker(target, target_ip, rec, retval, o, 0, cap); }
+
+/* RtlRaiseException · el trabajo.  ExceptionAddress es el Rip del llamador (la vuelta del call), como en NT. */
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_raise_fn)(void *, void *, u8);
+__attribute__((ms_abi, used)) void dn_raise_worker(DN_EXC_REC *rec, u8 *cap)
+{
+    rec->address = (void *)*(u64 *)(cap + DN_CTX_RIP);
+    if (dn_dispatch_vectored(rec, cap) || dn_dispatch_frames(rec, cap)) RtlRestoreContext(cap, 0);
+    dn_raise_fn r = (dn_raise_fn)dave_native_imports[DN_IMP_RaiseException_];
+    if (r) r(rec, cap, 0);                             /* segunda oportunidad: el proceso termina con el codigo */
+    *(volatile int *)0 = 0xDEAD; for (;;) { }
+}
+
+DN_EXPORT void RtlRaiseStatus(NTSTATUS st)
+{
+    DN_EXC_REC r; u8 *p = (u8 *)&r; for (u64 i = 0; i < sizeof(r); ++i) p[i] = 0;
+    r.code = st; r.flags = EXC_NONCONTINUABLE;
+    RtlRaiseException(&r);
+}
+
+/* Los thunks · capturan el contexto del llamador (Rip = la vuelta, Rsp = el de antes del call) y llaman al trabajo con un
+ * argumento mas.  RtlCaptureContext es el mismo armado, y vuelve. */
+#define DN_CAPTURE_REGS(R) \
+    "mov %rbx,0x90(" R "); mov %rbp,0xa0(" R "); mov %rsi,0xa8(" R "); mov %rdi,0xb0(" R ")\n" \
+    "mov %r12,0xd8(" R "); mov %r13,0xe0(" R "); mov %r14,0xe8(" R "); mov %r15,0xf0(" R ")\n" \
+    "mov %rcx,0x80(" R "); mov %rdx,0x88(" R "); mov %r8,0xb8(" R "); mov %r9,0xc0(" R ")\n" \
+    "mov %r10,0xc8(" R "); mov %r11,0xd0(" R ")\n" \
+    "fxsave 0x100(" R "); stmxcsr 0x34(" R ")\n" \
+    "movw $0x33,0x38(" R "); movw $0x2b,0x3a(" R "); movw $0x2b,0x3c(" R "); movw $0x53,0x3e(" R "); movw $0x2b,0x40(" R "); movw $0x2b,0x42(" R ")\n" \
+    "movl $0x10000f,0x30(" R ")\n"
+__asm__(
+    ".text\n"
+    ".globl RtlCaptureContext\n.def RtlCaptureContext; .scl 2; .type 32; .endef\n"
+    "RtlCaptureContext:\n"
+    "pushfq\n"
+    "mov %rax,0x78(%rcx)\n"
+    DN_CAPTURE_REGS("%rcx")
+    "pop %rax\nmov %eax,0x44(%rcx)\n"
+    "lea 8(%rsp),%rax\nmov %rax,0x98(%rcx)\n"
+    "mov (%rsp),%rax\nmov %rax,0xf8(%rcx)\n"
+    "mov 0x78(%rcx),%rax\n"
+    "ret\n"
+
+    ".globl RtlUnwindEx\n.def RtlUnwindEx; .scl 2; .type 32; .endef\n"
+    "RtlUnwindEx:\n"
+    "mov %rsp,%rax\n"
+    "sub $0x538,%rsp\n"
+    "lea 0x60(%rsp),%r10\n"
+    "mov %r11,0xd0(%r10)\n"
+    DN_CAPTURE_REGS("%r10")
+    "mov %rax,%r11\npushfq\npop %rax\nmov %eax,0x44(%r10)\nmov %r11,%rax\n"
+    "mov (%rax),%r11\nmov %r11,0xf8(%r10)\n"
+    "lea 8(%rax),%r11\nmov %r11,0x98(%r10)\n"
+    "mov 0x28(%rax),%r11\nmov %r11,0x20(%rsp)\n"
+    "mov 0x30(%rax),%r11\nmov %r11,0x28(%rsp)\n"
+    "mov %r10,0x30(%rsp)\n"
+    "call dn_unwind_ex_worker\n"
+    "int3\n"
+
+    ".globl RtlUnwind\n.def RtlUnwind; .scl 2; .type 32; .endef\n"
+    "RtlUnwind:\n"
+    "mov %rsp,%rax\n"
+    "sub $0x538,%rsp\n"
+    "lea 0x60(%rsp),%r10\n"
+    DN_CAPTURE_REGS("%r10")
+    "mov %rax,%r11\npushfq\npop %rax\nmov %eax,0x44(%r10)\nmov %r11,%rax\n"
+    "mov (%rax),%r11\nmov %r11,0xf8(%r10)\n"
+    "lea 8(%rax),%r11\nmov %r11,0x98(%r10)\n"
+    "mov %r10,0x20(%rsp)\n"
+    "call dn_unwind_worker\n"
+    "int3\n"
+
+    ".globl RtlRaiseException\n.def RtlRaiseException; .scl 2; .type 32; .endef\n"
+    "RtlRaiseException:\n"
+    "mov %rsp,%rax\n"
+    "sub $0x538,%rsp\n"
+    "lea 0x60(%rsp),%r10\n"
+    DN_CAPTURE_REGS("%r10")
+    "mov %rax,%r11\npushfq\npop %rax\nmov %eax,0x44(%r10)\nmov %r11,%rax\n"
+    "mov (%rax),%r11\nmov %r11,0xf8(%r10)\n"
+    "lea 8(%rax),%r11\nmov %r11,0x98(%r10)\n"
+    "mov %r10,%rdx\n"
+    "call dn_raise_worker\n"
+    "int3\n"
+);
+
+/* __C_specific_handler · __try/__except/__finally de C.  HandlerData es la SCOPE_TABLE: Count y despues {Begin, End, Handler,
+ * JumpTarget} (RVAs).  JumpTarget 0 = __finally (Handler es el bloque de terminacion); Handler 1 = filtro EXECUTE_HANDLER. */
+typedef s32 (__attribute__((ms_abi)) *dn_filter_fn)(DN_EXC_POINTERS *, u64);
+typedef void (__attribute__((ms_abi)) *dn_finally_fn)(u8, u64);
+DN_EXPORT u32 __C_specific_handler(DN_EXC_REC *rec, u64 frame, u8 *ctx, DN_DISP_CTX *dc)
+{
+    const u32 *tab = (const u32 *)dc->HandlerData;
+    u32 count = tab[0];
+    u64 base = dc->ImageBase, pc = dc->ControlPc - base;
+    if (rec->flags & (EXC_UNWINDING | EXC_EXIT_UNWIND)) {
+        u64 tip = dc->TargetIp ? dc->TargetIp - base : 0;
+        for (u32 i = dc->ScopeIndex; i < count; ++i) {
+            const u32 *s = tab + 1 + i * 4;
+            if (pc < s[0] || pc >= s[1]) continue;
+            if (dc->TargetIp && tip >= s[0] && tip < s[1]) break;
+            if (!s[3]) {
+                dc->ScopeIndex = i + 1;
+                ((dn_finally_fn)(base + s[2]))(1, frame);
+            }
+        }
+        return 1;
+    }
+    for (u32 i = dc->ScopeIndex; i < count; ++i) {
+        const u32 *s = tab + 1 + i * 4;
+        if (pc < s[0] || pc >= s[1] || !s[3]) continue;
+        s32 f;
+        if (s[2] == 1) f = 1;
+        else { DN_EXC_POINTERS ptrs = { rec, ctx }; f = ((dn_filter_fn)(base + s[2]))(&ptrs, frame); }
+        if (f < 0) return 0;                           /* EXCEPTION_CONTINUE_EXECUTION */
+        if (f > 0) dn_unwind_ex_call(frame, base + s[3], rec, rec->code, dc->ContextRecord, dc->HistoryTable);
+    }
+    return 1;
+}
+
+static int dn_dispatch_frames_fwd(void *rec, void *ctx) { return dn_dispatch_frames((DN_EXC_REC *)rec, (u8 *)ctx); }

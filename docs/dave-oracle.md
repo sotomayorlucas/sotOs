@@ -4068,3 +4068,33 @@ y `dave-dewine.py` escribe esos, campo por campo. Las descripciones de memoria e
 
 Gate: **93 PASS** (+1: persona es-MX). Límites: el blob convierte OEM con la tabla ANSI (1252 ≠ 850 por encima de 0x7F);
 kernelbase de Wine no trae recurso de versión (el real sí).
+
+## Quincuagésima quinta tanda · SEH de x64
+
+Hasta acá un fault en una caja daVE solo llegaba a la **VEH**: un programa con `__try/__except`, un `catch` de C++ (mingw lanza
+las excepciones de C++ por SEH) o un `RaiseException` que alguien espera atrapar moría en el primer fault. Ahora está el SEH de
+x64 completo, medido con dos oráculos:
+
+- **`unwind.c` de Wine** (nuevo en el oráculo, 1.140 aserciones): `RtlVirtualUnwind`/`RtlVirtualUnwind2` contra funciones y
+  `UNWIND_INFO` armados a mano —cadenas, frame register, MACHFRAME, y los epílogos, donde NT no aplica los códigos sino que
+  SIMULA las instrucciones que quedan— y las tablas de funciones dinámicas (`RtlAddFunctionTable`, callbacks con identificador
+  `|3`, growables, `RtlLookupFunctionTable`). **0 fallos en la primera corrida** (el unwinder sigue a Wine,
+  `dlls/ntdll/unwind.c`).
+- **`rtlbitmap.c` de Wine** (nuevo, 378): los `RTL_BITMAP` de K1 más los que faltaban (corridas, bit más/menos significativo,
+  siguiente corrida). 2 fallos → **0**: `RtlSetAllBits`/`RtlClearAllBits` trabajan por ULONG enteros (redondean a 32 bits).
+- **`sehtest.exe`** (`src/test/dave-pe/sehtest-src/`): `__try/__except/__finally` de C como los arma el compilador
+  (`.seh_handler __C_specific_handler` y una SCOPE_TABLE; la forma de `__try1` de mingw, con etiquetas propias): un access
+  violation dos marcos abajo atrapado por `__except`, `RaiseException` con parámetros, un filtro `CONTINUE_EXECUTION`, un
+  `__finally` intermedio que corre en el unwind después del filtro y antes del `__except`, y una caminata de pila. **Bajo Wine
+  de verdad: 6 OK. En daVE: 6 OK.**
+
+Lo que se agregó: despacho por marcos en `KiUserExceptionDispatcher` (después de la VEH, como NT), `RtlUnwindEx`/`RtlUnwind`
+(manejadores de terminación hasta el marco destino; `STATUS_UNWIND_CONSOLIDATE` y `STATUS_LONGJUMP` en `RtlRestoreContext`),
+`RtlRaiseException`/`RtlRaiseStatus`, `RtlCaptureContext` y `__C_specific_handler`. Este ntdll no tiene `.pdata`: los thunks de
+`RtlUnwindEx`/`RtlRaiseException` capturan el contexto del llamador, y cuando una pasada llega a un marco de ntdll salta al
+contexto de la excepción en curso (en NT esos marcos son del despachador y no tienen manejadores: mismo efecto). Sin resolver:
+unwinds que colisionan y excepciones anidadas en el despachador terminan el proceso.
+
+**Cambio de comportamiento en el host**: un fault en una caja PE32+ ahora SIEMPRE se entrega al despachador de usuario (antes,
+solo si había VEH). Si nadie la quiere, segunda oportunidad: el proceso termina con el código de la excepción, como en NT, en
+vez de quedar suspendido por «sin progreso». Gate: **98 PASS**; ninguna comprobación anterior cambió.

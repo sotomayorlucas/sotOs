@@ -3165,13 +3165,20 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
     uint32_t nveh = 0;
     uint64_t veh_at = b->ntdll_base + DAVE_NATIVE_BLOB_RVA +
                       DAVE_NATIVE_VEH_COUNT_OFF;
-    if (b->ctx.mem.read(b->ctx.mem.user, veh_at, &nveh, 4) != 0 || nveh == 0) {
+    /* SEH DE x64 · el fault va al despachador de usuario SIEMPRE que haya uno (PE32+ con ntdll): ademas de la VEH, el
+     * despachador recorre los marcos buscando un __except, un catch de C++ o un manejador de lenguaje.  Antes se entregaba solo
+     * si habia VEH, y un programa con __try/__except moria en su primer fault (medido con sehtest.exe).  Si nadie la quiere, el
+     * despachador pide la SEGUNDA oportunidad (NtRaiseException con FirstChance 0) y el proceso termina con el codigo de la
+     * excepcion, como en NT. */
+    int frames_capable = !b->is_pe32 && b->ctx.exc_dispatcher_rva != 0;
+    if (b->ctx.mem.read(b->ctx.mem.user, veh_at, &nveh, 4) != 0 || (nveh == 0 && !frames_capable)) {
         dave_box_stack_dump(b, st);
         return 0;
     }
     /* El modelo lleva su propia cuenta para poder decidir sin leer memoria
      * del cliente en cada fault · aqui se sincroniza con la de verdad. */
     b->exc.n_veh = nveh > DAVE_VEH_MAX ? DAVE_VEH_MAX : nveh;
+    b->exc.seh_frames = (uint8_t)frames_capable;
 
     /* El TCB QUE FAULTO · ver la nota en fault_loop.c. */
     sot_cap_t tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;

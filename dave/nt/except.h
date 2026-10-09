@@ -106,6 +106,9 @@ typedef struct {
      * misma señal que un hilo que arranca fuera, y por el mismo motivo. */
     uint32_t   n_apc_outside_module;
     uint32_t   n_apc_delivered;
+    /* SEH de x64 · el despachador de usuario tambien recorre los MARCOS (__except, catch de C++), asi que hay a quien entregar
+     * aunque no haya VEH.  Lo pone la caja para PE32+; en 0, sin VEH no se despacha (lo de antes). */
+    uint8_t  seh_frames;
 } dave_exc_t;
 
 void dave_exc_init(dave_exc_t *e);

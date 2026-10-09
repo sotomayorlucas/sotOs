@@ -1781,6 +1781,12 @@ ntexec  env     "${DAVE_NTDLL_MIN_ENV_EXEC:-602}"
 # archivos con caracteres que no son ASCII (el almacen es ASCII) y las rarezas de NTFS con `.` y `..` y los nombres que empiezan o terminan en punto.
 ntcheck directory "${DAVE_NTDLL_MAX_DIRECTORY:-40}"
 ntexec  directory "${DAVE_NTDLL_MIN_DIRECTORY_EXEC:-10996}"
+# SEH de x64 · unwind.c (RtlVirtualUnwind contra funciones y UNWIND_INFO armados a mano, tablas de funciones dinamicas) y
+# rtlbitmap.c (RTL_BITMAP).  Las dos en 0 fallos.
+ntcheck unwind    "${DAVE_NTDLL_MAX_UNWIND:-0}"
+ntexec  unwind    "${DAVE_NTDLL_MIN_UNWIND_EXEC:-1140}"
+ntcheck rtlbitmap "${DAVE_NTDLL_MAX_RTLBITMAP:-0}"
+ntexec  rtlbitmap "${DAVE_NTDLL_MIN_RTLBITMAP_EXEC:-378}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \
   && echo "PASS · virtual.c e info.c tambien corrieron · 4550 aserciones mas" \
@@ -2036,6 +2042,16 @@ else
   [ "$(g 'winedetect: veredicto LIMPIO')" -ge 1 ] \
     && echo "PASS · K2 · las DLL de Wine NO se ven · winedetect.exe: $(LC_ALL=C grep -ac '^winedetect: .* OK' "$SLOG") comprobaciones, 0 detecciones" \
     || { echo "FAIL · K2 · se ve Wine · $(LC_ALL=C grep -a 'winedetect: .*DETECTADO\|winedetect: veredicto' "$SLOG" | tr '\n' ' ')"; fail=1; }
+fi
+
+# SEH DE x64 · sehtest.exe · el despacho por marcos, __C_specific_handler, RtlUnwindEx con un __finally intermedio,
+# CONTINUE_EXECUTION y una caminata de pila.  Bajo Wine de verdad da OK en los seis casos.
+if ! LC_ALL=C grep -qa "sehtest.exe carga DLL" "$SLOG"; then
+  echo "SKIP · SEH · sehtest.exe no corrio con DLL (sin Wine en el binstore)"
+else
+  [ "$(g 'sehtest: veredicto OK')" -ge 1 ] \
+    && echo "PASS · SEH de x64 · __try/__except/__finally, RaiseException y RtlUnwindEx: $(LC_ALL=C grep -ac '^sehtest: .* OK' "$SLOG") casos OK" \
+    || { echo "FAIL · SEH de x64 · $(LC_ALL=C grep -a 'sehtest: .*FALLA\|sehtest: veredicto' "$SLOG" | tr '\n' ' ')"; fail=1; }
 fi
 
 echo "--- lineas de daVE ---"
