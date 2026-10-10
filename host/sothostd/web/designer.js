@@ -78,9 +78,10 @@
     id.appendChild(field("Sistema", "os", { options: [{ value: "linux", label: "Linux (lucAs)" }, { value: "windows", label: "Windows (daVE)" }], rerender: true, onchange: (v) => {
       // Windows: el usuario es el del perfil medido y no hay señuelos; Linux: vuelve a una distro y a un usuario de Unix
       if (v === "windows") { model.user = ""; model.distro = ""; model.decoys = []; model.files = []; model.home = ""; model.shell = ""; model.hostname = model.hostname.toUpperCase().slice(0, 15); }
-      else { model.distro = model.distro || "debian"; model.user = (model.user || "carla").toLowerCase(); model.home = ""; model.shell = ""; model.gid = model.uid; model.hostname = model.hostname.toLowerCase(); }
+      else { model.timezone = ""; model.distro = model.distro || "debian"; model.user = (model.user || "carla").toLowerCase(); model.home = ""; model.shell = ""; model.gid = model.uid; model.hostname = model.hostname.toLowerCase(); }
     } }));
     if (!win) id.appendChild(field("Distro", "distro", { options: cat.distros.map((d) => ({ value: d.id, label: d.label })) }));
+    if (win) id.appendChild(field("Zona horaria", "timezone", { options: [{ value: "", label: "UTC (la verdad de la caja)" }].concat(cat.timezones.filter((z) => z !== "UTC").map((z) => ({ value: z, label: z }))) }));
     id.appendChild(field("Maquina", "hostname", { size: 18 }));
     id.appendChild(field("Usuario", "user", { size: 12, readOnly: win }));
     id.appendChild(field(win ? "RID" : "uid", "uid", { type: "number", size: 6 }));
@@ -205,7 +206,7 @@
   // ── la lista, guardar, borrar, lanzar ──
   async function refresh(select) {
     const d = await api("GET", "/api/v1/designer");
-    cat = { distros: d.catalog.distros, shells: d.catalog.shells, kinds: d.catalog.decoy_kinds, features: d.catalog.dave_features, limits: d.catalog.limits, windowsUser: d.windows_profile_user, example: d.example };
+    cat = { distros: d.catalog.distros, timezones: d.catalog.timezones || [], shells: d.catalog.shells, kinds: d.catalog.decoy_kinds, features: d.catalog.dave_features, limits: d.catalog.limits, windowsUser: d.windows_profile_user, example: d.example };
     const sel = $("dz-list"); sel.textContent = "";
     sel.appendChild(Object.assign(el("option", "", "(nueva, desde el ejemplo)"), { value: "" }));
     d.personas.forEach((p) => {

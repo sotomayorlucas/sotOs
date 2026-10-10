@@ -2019,10 +2019,13 @@ else
     *"la caja termino"*) echo "PASS · K1 · whoami.exe TERMINA por su cuenta · ${wend#*· }";;
     *) echo "FAIL · K1 · whoami.exe no termino por su cuenta · ${wend:-sin final}"; fail=1;;
   esac
+  # El piso es 50 (era 100) · MEDIDO 2026-10-10: con las importaciones de ntdll ya nativas (tanda 11: 54 -> 0 que faltaban) whoami.exe
+  # hace 62 syscalls de punta a punta —imprime «desktop-7qk2m1r\mariana» y termina con status 0—; las 100 eran de cuando kernelbase
+  # caia a los caminos lentos de Wine.  Que su main corrio lo prueba ademas la asercion de abajo (dice quien es).
   ws="$(LC_ALL=C grep -a 'whoami.exe-syscalls=' "$SLOG" | tail -1 | sed 's/.*=//')"
-  [ "${ws:-0}" -ge "${DAVE_K1_MIN_SYSCALLS:-100}" ] \
-    && echo "PASS · K1 · whoami.exe llego a $ws syscalls (piso ${DAVE_K1_MIN_SYSCALLS:-100}) · los DllMain y su main corrieron" \
-    || { echo "FAIL · K1 · whoami.exe hizo ${ws:-0} syscalls (piso ${DAVE_K1_MIN_SYSCALLS:-100}) · se murio antes"; fail=1; }
+  [ "${ws:-0}" -ge "${DAVE_K1_MIN_SYSCALLS:-50}" ] \
+    && echo "PASS · K1 · whoami.exe llego a $ws syscalls (piso ${DAVE_K1_MIN_SYSCALLS:-50}) · los DllMain y su main corrieron" \
+    || { echo "FAIL · K1 · whoami.exe hizo ${ws:-0} syscalls (piso ${DAVE_K1_MIN_SYSCALLS:-50}) · se murio antes"; fail=1; }
   # Y DICE QUIEN ES · «maquina\usuario» en minusculas, de la persona Windows (persona/*.toml con os = "windows") — el mismo
   # hecho que el entorno, el SID y el perfil del arbol.  Antes salia «prod-db-01\user»: la maquina de la persona LINUX y un
   # usuario escrito a mano.  Solo con el whoami.exe REAL escenificado localmente (tools/dave-stage-winbins.sh).
@@ -2050,6 +2053,20 @@ else
     echo "PASS · rtlprobe · $rpok pruebas de la API publica sobre la superficie nueva de ntdll"
   else
     echo "FAIL · rtlprobe · ${rpok:-no llego al final} · $(LC_ALL=C grep -a 'rtlprobe: FALLA' "$SLOG" | head -4 | tr '\n' '|')"; fail=1
+  fi
+fi
+
+# evadeprobe.exe · las comprobaciones de una muestra evasiva (pafish/al-khaser sin GUI) bajo «sandbox limpio»: cada DELATA es una
+# muestra que no se habria detonado.  Se exige que salgan TODAS limpias.
+if ! LC_ALL=C grep -qa "evadeprobe.exe carga DLL" "$SLOG"; then
+  echo "SKIP · evadeprobe.exe no corrio con DLL (sin Wine en el binstore)"
+else
+  ep="$(LC_ALL=C grep -ao 'evadeprobe: FIN [0-9]*/[0-9]*' "$SLOG" | tail -1)"
+  epok="${ep#evadeprobe: FIN }"
+  if [ -n "$ep" ] && [ "${epok%/*}" = "${epok#*/}" ]; then
+    echo "PASS · evadeprobe · $epok comprobaciones de evasion limpias bajo «sandbox limpio»"
+  else
+    echo "FAIL · evadeprobe · ${epok:-no llego al final} · $(LC_ALL=C grep -a 'evadeprobe: DELATA' "$SLOG" | head -8 | tr '\n' '|')"; fail=1
   fi
 fi
 

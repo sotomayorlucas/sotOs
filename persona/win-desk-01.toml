@@ -23,6 +23,9 @@ shell      = "C:\Windows\explorer.exe"
 
 boot_time  = 1789387786          # 2026-09-14 · el perfil del arbol medido es de esa fecha
 wall_clock = 1789646986          # tres dias encendida
+# la zona de la persona por su nombre de clave en HKLM\...\Time Zones (dave/nt/tz.h tiene las que daVE sabe contestar):
+# un escritorio es-MX en UTC es el sello de una sandbox (las corren en UTC)
+timezone   = "Central Standard Time (Mexico)"
 
 ncpu          = 8
 affinity_mask = 255              # 0b11111111 · ocho procesadores, coherente con ncpu

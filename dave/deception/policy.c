@@ -216,54 +216,53 @@ static uint32_t f_yes_debugger(void *u, const dave_deception_ctx_t *ctx,
 struct timing_state { uint64_t tick; uint64_t step; };
 static struct timing_state g_clean_timing = { 0x1000000ull, 10000ull };
 
+/* LOS RELOJES SE SINCRONIZAN HACIA ADELANTE · `uptime_100ns` (lo mueve dormir y el planificador) y `qpc` (lo mueve consultarlo) son la
+ * misma magnitud: cada uno se lleva al maximo de los dos.  Antes la coherencia COPIABA uno sobre el otro segun quien preguntaba, y el
+ * QPC arrancaba en cero: la primera consulta borraba la hora de uptime inicial, y una consulta despues de un Sleep (antes de reescribir
+ * la pagina KUSER) hacia retroceder el reloj. */
+static void clocks_sync(dave_io_ctx_t *c)
+{
+    uint64_t freq = c->qpc_freq ? c->qpc_freq : 10000000ull;
+    uint64_t qd = (c->uptime_100ns / 10000000ull) * freq + ((c->uptime_100ns % 10000000ull) * freq) / 10000000ull;
+    if (c->qpc < qd) c->qpc = qd;
+    uint64_t ud = (c->qpc / freq) * 10000000ull + ((c->qpc % freq) * 10000000ull) / freq;
+    if (c->uptime_100ns < ud) c->uptime_100ns = ud;
+}
+
+/* RUIDO, NO OTRO RELOJ · el jitter SUMA una variacion chica (menos de 64 unidades) al valor real, y cada reloj es monotono.  Antes
+ * REEMPLAZABA el valor por un contador sintetico que arrancaba en cero y avanzaba un paso por consulta: el tick decia «encendida hace 0
+ * minutos», GlobalMemoryStatusEx devolvia su cache vacia (RAM 0: cachea si el tick < 1000), y Sleep(1500) duraba 107 ms de tick y 5 ms
+ * de QPC — el chequeo anti-sandbox de «Sleep acelerado» (medido con evadeprobe.exe).  Una defensa contra el reloj que delataba. */
 static uint32_t f_timing_jitter(void *u, const dave_deception_ctx_t *ctx,
                                 uint32_t st, uint64_t *out)
 {
     struct timing_state *s = u;
-    if (!s || !out) return st;
-    (void)ctx;
-    /* Avance determinista con una variacion chica · reproducible para el
-     * analisis, y sin el escalon perfecto que delata un contador sintetico. */
-    s->tick += s->step + (s->tick & 0x3F);
-    *out = s->tick;
+    if (!s || !out || !ctx || !ctx->box || !ctx->name) return st;
+    dave_io_ctx_t *c = ctx->box;
+    int kuser = ctx->name[0] == 'K';
+    int qpc = ctx->name[0] == 'N' && ctx->name[1] == 't' && ctx->name[2] == 'Q' && ctx->name[7] == 'P';   /* NtQueryPerformanceCounter */
+    if (!kuser && !qpc) return st;                     /* las demas (Delay, TimerResolution) no son una lectura de reloj */
+    clocks_sync(c);
+    s->tick = s->tick * 6364136223846793005ull + 1442695040888963407ull;
+    uint64_t v = (kuser ? c->uptime_100ns : c->qpc) + ((s->tick >> 33) & 0x3F);
+    uint64_t *last = kuser ? &c->clk_last_k : &c->clk_last_q;   /* por CAJA: la siguiente arranca con su propio reloj */
+    if (v <= *last) v = *last + 1;
+    *last = v;
+    *out = v;
     return DAVE_NT_STATUS_SUCCESS;
 }
 
 /* COHERENCIA DE RELOJES · los cuatro caminos cuentan lo mismo ──────────────
  *
- * En Windows, `QPC`, `GetTickCount`, `NtQuerySystemTime` y `KUSER_SHARED_DATA`
- * avanzan al MISMO ritmo — son la misma magnitud en distintas unidades.  Si
- * uno se separa, la resta entre dos caminos delata la instrumentacion.
- *
- * En daVE los relojes viven en `dave_io_ctx_t`:
- *   · `uptime_100ns`  · el reloj de pared (avanza al dormir)
- *   · `qpc`           · el contador de rendimiento (avanza al consultarlo)
- *
- * Sin este funtor, `qpc` avanza por su cuenta y `uptime_100ns` por la suya:
- * dormir un segundo mueve uno y no el otro, y un binario que mida ambos
- * encuentra la trampa.
- *
- * Este funtor SINCRONIZA LOS CAMPOS DEL CONTEXTO, no el valor de retorno.
- * El valor de retorno lo genera `f_timing_jitter` (que va ANTES en la cadena);
- * este se asegura de que `qpc` y `uptime_100ns` no se separen.  Tocar `*out`
- * aqui pisaria el jitter y dejaria un contador que no avanza. */
+ * En Windows, `QPC`, `GetTickCount`, `NtQuerySystemTime` y `KUSER_SHARED_DATA` avanzan al MISMO ritmo — son la misma magnitud en
+ * distintas unidades.  Este funtor sincroniza los campos del contexto (hacia adelante, clocks_sync); el valor de retorno lo pone el
+ * jitter si esta, y si no, el que traia la llamada. */
 static uint32_t f_timing_coherent(void *u, const dave_deception_ctx_t *ctx,
                                   uint32_t st, uint64_t *out)
 {
     (void)u; (void)out;
-    if (!ctx || !ctx->box || !ctx->name) return st;
-    dave_io_ctx_t *c = ctx->box;
-    uint64_t freq = c->qpc_freq ? c->qpc_freq : 10000000ull;
-    if (!freq) return st;
-
-    /* "KUSER_SHARED_DATA" → el uptime viene en el contexto, se recalcula qpc.
-     * "NtQueryPerformanceCounter" → el qpc viene en el contexto, se recalcula
-     * uptime.  Se decide por el nombre para no tocar la magnitud equivocada. */
-    if (ctx->name[0] == 'K') {
-        c->qpc = (c->uptime_100ns * freq) / 10000000ull;
-    } else if (ctx->name[0] == 'N' && ctx->name[1] == 't') {
-        c->uptime_100ns = (c->qpc * 10000000ull) / freq;
-    }
+    if (!ctx || !ctx->box) return st;
+    clocks_sync(ctx->box);
     return st;
 }
 
@@ -616,6 +615,12 @@ void dave_policy_from_mask(dave_policy_t *p, uint64_t mask)
 
 uint32_t dave_policy_n_processors(const dave_policy_t *p) { return p ? p->ncpu : 0; }
 uint64_t dave_policy_ram_bytes(const dave_policy_t *p) { return p ? p->ram_bytes : 0; }
+int dave_policy_desktop(const dave_policy_t *p)
+{
+    for (int i = 0; p && i < p->n[DAVE_HOOK_SYSINFO]; ++i)
+        if (p->f[DAVE_HOOK_SYSINFO][i].fn == f_normal_machine) return 1;
+    return 0;
+}
 
 void dave_policy_peb_values(dave_policy_t *p,
                             uint8_t *being_debugged, uint32_t *nt_global_flag)

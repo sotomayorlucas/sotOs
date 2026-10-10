@@ -176,6 +176,7 @@ typedef NTSTATUS (__attribute__((ms_abi)) *dn_vmfree_fn)(void *, void **, u64 *,
 #define DN_MAXBIG    256u
 #define DN_HMAGIC    0x4D484E44u                  /* «DNHM» */
 #define DN_HFREE     0x45454652u
+#define DN_HEAP0_HDR 0x300u                          /* la cabecera de monton de NT al principio del primer trozo */
 
 typedef struct { u32 magic; u32 cls; u64 size; } dn_hdr;
 static u8 *dn_cur, *dn_end;
@@ -239,6 +240,17 @@ static void *dn_alloc(u64 n)
             if (dn_nchunks) dn_chunks[dn_nchunks - 1].used = (u64)(dn_cur - dn_chunks[dn_nchunks - 1].base);
             dn_chunks[dn_nchunks].base = c; dn_chunks[dn_nchunks].size = DN_CHUNK; dn_chunks[dn_nchunks].used = 0; ++dn_nchunks;
             dn_cur = c; dn_end = c + DN_CHUNK;           /* lo que quedaba del trozo anterior se pierde */
+            /* EL PRIMER TROZO ES EL HANDLE DEL MONTON DEL PROCESO (PEB->ProcessHeap) y empieza con la cabecera de un monton de NT: la
+             * firma de segmento (+0x10), Flags = HEAP_GROWABLE (+0x70) y ForceFlags = 0 (+0x74).  La deteccion de depurador «por las
+             * banderas del monton» lee esos dos campos (bajo depurador valen 0x40000062 / 0x40000060); antes leia bloques del
+             * asignador (medido: Flags=0x30002e).  Los bloques empiezan despues. */
+            if (dn_nchunks == 1) {
+                for (u32 k = 0; k < DN_HEAP0_HDR; ++k) c[k] = 0;
+                *(u32 *)(c + 0x10) = 0xFFEEFFEEu;
+                *(u32 *)(c + 0x70) = 0x00000002u;
+                *(u32 *)(c + 0x74) = 0;
+                dn_cur = c + DN_HEAP0_HDR;
+            }
         }
         blk = dn_cur; dn_cur += bs;
         dn_hrel();
@@ -8833,7 +8845,8 @@ DN_EXPORT NTSTATUS RtlWalkHeap(void *heap, void *entry)
     if (!d) st = dn_walk_from_chunk(e, 0);
     else if (fl & DN_HE_REGION) {
         for (u32 i = 0; i < dn_nchunks; ++i) if (dn_chunks[i].base == d) {
-            st = dn_chunk_used(i) ? (dn_walk_block(e, d), STATUS_SUCCESS) : dn_walk_from_chunk(e, i + 1);
+            { u32 h0 = i == 0 ? DN_HEAP0_HDR : 0;
+              st = dn_chunk_used(i) > h0 ? (dn_walk_block(e, d + h0), STATUS_SUCCESS) : dn_walk_from_chunk(e, i + 1); }
             break;
         }
     } else {

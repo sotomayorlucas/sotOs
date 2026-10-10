@@ -286,6 +286,74 @@ int main(void)
                sz, end, w != INVALID_HANDLE_VALUE, ew);
       res(f != INVALID_HANDLE_VALUE && rd && got == 2 && hd[0] == 'M' && hd[1] == 'Z' && sz >= end && w == INVALID_HANDLE_VALUE &&
           ew == ERROR_SHARING_VIOLATION, "PropioExe", why); }
+    /* ── ETAPA 4 · las syscalls que eran el stub de la tabla 26100 ── */
+    /* TIMERS · SetWaitableTimer arma, la espera vuelve al vencer, CancelWaitableTimer desarma */
+    { HANDLE t = CreateWaitableTimerW(NULL, TRUE, NULL); LARGE_INTEGER due; due.QuadPart = -300000;   /* 30 ms */
+      BOOL s1 = SetWaitableTimer(t, &due, 0, NULL, NULL, FALSE); DWORD w1 = WaitForSingleObject(t, 3000);
+      due.QuadPart = -600000000LL; BOOL s2 = SetWaitableTimer(t, &due, 0, NULL, NULL, FALSE); BOOL cn = CancelWaitableTimer(t);
+      DWORD w2 = WaitForSingleObject(t, 0);
+      snprintf(why, sizeof why, "set=%d espera=%lu rearmar=%d cancelar=%d espera2=%lu", s1, w1, s2, cn, w2);
+      res(t && s1 && w1 == WAIT_OBJECT_0 && s2 && cn && w2 == WAIT_TIMEOUT, "WaitableTimer", why); CloseHandle(t); }
+    /* JOBS · un .exe lanzado desde el Explorador no esta en un job; asignarse lo mete; la contabilidad lo cuenta */
+    { BOOL in0 = TRUE; BOOL q0 = IsProcessInJob(GetCurrentProcess(), NULL, &in0);
+      HANDLE j = CreateJobObjectW(NULL, NULL); BOOL as = AssignProcessToJobObject(j, GetCurrentProcess());
+      BOOL in1 = FALSE; IsProcessInJob(GetCurrentProcess(), j, &in1);
+      JOBOBJECT_BASIC_ACCOUNTING_INFORMATION acc; memset(&acc, 0, sizeof acc);
+      BOOL qa = QueryInformationJobObject(j, JobObjectBasicAccountingInformation, &acc, sizeof acc, NULL);
+      snprintf(why, sizeof why, "antes=%d/%d asignar=%d despues=%d cont=%d procesos=%lu activos=%lu", q0, in0, as, in1, qa, acc.TotalProcesses, acc.ActiveProcesses);
+      res(q0 && !in0 && j && as && in1 && qa && acc.TotalProcesses == 1 && acc.ActiveProcesses == 1, "Jobs", why); }
+    /* ACCESSCHECK · con una ACE que permite a Usuarios leer: concede la lectura y niega la escritura; una ACE que niega a Todos gana */
+    { GENERIC_MAPPING gm = { FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS };
+      BYTE sdb[256]; SECURITY_DESCRIPTOR *sd = (SECURITY_DESCRIPTOR *)sdb; InitializeSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION);
+      BYTE ab[128]; PACL acl = (PACL)ab; InitializeAcl(acl, sizeof ab, ACL_REVISION);
+      SID_IDENTIFIER_AUTHORITY nt = SECURITY_NT_AUTHORITY, wa = SECURITY_WORLD_SID_AUTHORITY; PSID users = NULL, world = NULL;
+      AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_USERS, 0, 0, 0, 0, 0, 0, &users);
+      AllocateAndInitializeSid(&wa, 1, 0, 0, 0, 0, 0, 0, 0, 0, &world);
+      AddAccessAllowedAce(acl, ACL_REVISION, FILE_GENERIC_READ, users);
+      SetSecurityDescriptorDacl(sd, TRUE, acl, FALSE); SetSecurityDescriptorOwner(sd, world, FALSE); SetSecurityDescriptorGroup(sd, world, FALSE);
+      ImpersonateSelf(SecurityImpersonation); HANDLE tk = NULL; OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &tk);
+      BYTE ps[64]; DWORD psl = sizeof ps, gr = 0, gw = 0; BOOL st1 = FALSE, st2 = TRUE;
+      BOOL a1 = AccessCheck(sd, tk, GENERIC_READ, &gm, (PPRIVILEGE_SET)ps, &psl, &gr, &st1);
+      psl = sizeof ps; BOOL a2 = AccessCheck(sd, tk, GENERIC_WRITE, &gm, (PPRIVILEGE_SET)ps, &psl, &gw, &st2);
+      BYTE ab2[128]; PACL acl2 = (PACL)ab2; InitializeAcl(acl2, sizeof ab2, ACL_REVISION);
+      AddAccessDeniedAce(acl2, ACL_REVISION, FILE_READ_DATA, world); AddAccessAllowedAce(acl2, ACL_REVISION, FILE_GENERIC_READ, users);
+      SetSecurityDescriptorDacl(sd, TRUE, acl2, FALSE); DWORD g3 = 0; BOOL st3 = TRUE; psl = sizeof ps;
+      BOOL a3 = AccessCheck(sd, tk, GENERIC_READ, &gm, (PPRIVILEGE_SET)ps, &psl, &g3, &st3);
+      PRIVILEGE_SET pv = { 1, PRIVILEGE_SET_ALL_NECESSARY }; LookupPrivilegeValueW(NULL, L"SeChangeNotifyPrivilege", &pv.Privilege[0].Luid);
+      BOOL hp = FALSE; BOOL pc = PrivilegeCheck(tk, &pv, &hp);
+      RevertToSelf(); if (tk) CloseHandle(tk);
+      snprintf(why, sizeof why, "leer=%d/%d/%#lx escribir=%d/%d negada=%d/%d privilegio=%d/%d", a1, st1, gr, a2, st2, a3, st3, pc, hp);
+      res(a1 && st1 && gr == FILE_GENERIC_READ && a2 && !st2 && a3 && !st3 && pc && hp, "AccessCheck/PrivilegeCheck", why);
+      FreeSid(users); FreeSid(world); }
+    { LUID a, b; BOOL ok = AllocateLocallyUniqueId(&a) && AllocateLocallyUniqueId(&b);
+      BYTE sd[512]; DWORD need = 0; BOOL gs = GetKernelObjectSecurity(GetCurrentProcess(), OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, sd, sizeof sd, &need);
+      PSID own = NULL; BOOL od; if (gs) GetSecurityDescriptorOwner(sd, &own, &od);
+      snprintf(why, sizeof why, "luid=%lu,%lu seg=%d dueño=%d", a.LowPart, b.LowPart, gs, own != NULL);
+      res(ok && b.LowPart == a.LowPart + 1 && a.LowPart > 0x10000 && gs && own, "LUID/KernelObjectSecurity", why); }
+    /* ARCHIVOS Y REGISTRO */
+    { WCHAR p[MAX_PATH]; GetTempPathW(MAX_PATH, p); wcscat(p, L"rtlprobe.lock");
+      HANDLE f = CreateFileW(p, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); DWORD wr = 0; WriteFile(f, "abcdefgh", 8, &wr, NULL);
+      BOOL lk = LockFile(f, 0, 0, 4, 0), ul = UnlockFile(f, 0, 0, 4, 0); BOOL ce = CancelIoEx(f, NULL); DWORD ece = GetLastError();
+      CloseHandle(f); DeleteFileW(p);
+      HKEY k = NULL; RegOpenKeyExW(HKEY_CURRENT_USER, L"Software", 0, KEY_READ, &k); LONG sv = RegSaveKeyW(k, L"C:\\Users\\Public\\x.hiv", NULL); if (k) RegCloseKey(k);
+      snprintf(why, sizeof why, "lock=%d unlock=%d cancelioex=%d/%lu regsave=%ld", lk, ul, ce, ece, sv);
+      res(lk && ul && !ce && ece == ERROR_NOT_FOUND && sv == ERROR_PRIVILEGE_NOT_HELD, "LockFile/CancelIoEx/RegSaveKey", why); }
+    /* EL CONTEXTO DEL HILO · DR0-3 en cero; un DR0 que el programa pone vuelve tal cual (virtual) */
+    { CONTEXT c0; memset(&c0, 0, sizeof c0); c0.ContextFlags = CONTEXT_DEBUG_REGISTERS | CONTEXT_CONTROL; BOOL g0 = GetThreadContext(GetCurrentThread(), &c0);
+      CONTEXT c1; memset(&c1, 0, sizeof c1); c1.ContextFlags = CONTEXT_DEBUG_REGISTERS; c1.Dr0 = 0x401000; c1.Dr7 = 1;
+      BOOL s1 = SetThreadContext(GetCurrentThread(), &c1);
+      CONTEXT c2; memset(&c2, 0, sizeof c2); c2.ContextFlags = CONTEXT_DEBUG_REGISTERS; BOOL g2 = GetThreadContext(GetCurrentThread(), &c2);
+      c1.Dr0 = 0; c1.Dr7 = 0; SetThreadContext(GetCurrentThread(), &c1);
+      snprintf(why, sizeof why, "get=%d dr0=%llx rip=%llx rsp=%llx set=%d get2=%d dr0=%llx dr7=%llx", g0, c0.Dr0, c0.Rip, c0.Rsp, s1, g2, c2.Dr0, c2.Dr7);
+      res(g0 && !c0.Dr0 && !c0.Dr7 && c0.Rip && c0.Rsp && s1 && g2 && c2.Dr0 == 0x401000 && c2.Dr7 == 1, "Get/SetThreadContext", why); }
+    /* ENERGIA Y EJECUCION · un escritorio enchufado y sin bateria; el estado anterior vuelve */
+    { SYSTEM_POWER_STATUS ps; BOOL p = GetSystemPowerStatus(&ps);
+      EXECUTION_STATE e1 = SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED), e2 = SetThreadExecutionState(ES_CONTINUOUS);
+      HANDLE ev = CreateEventW(NULL, FALSE, FALSE, NULL), ev2 = CreateEventW(NULL, FALSE, TRUE, NULL); DWORD sw = SignalObjectAndWait(ev, ev2, 1000, FALSE);
+      DWORD after = WaitForSingleObject(ev, 0);
+      snprintf(why, sizeof why, "energia=%d ac=%u bateria=%#x exec=%#lx/%#lx signal&wait=%lu señalado=%lu", p, ps.ACLineStatus, ps.BatteryFlag, e1, e2, sw, after);
+      res(p && ps.ACLineStatus == 1 && (ps.BatteryFlag & 128) && e2 == (ES_CONTINUOUS | ES_SYSTEM_REQUIRED) && sw == WAIT_OBJECT_0 && after == WAIT_OBJECT_0,
+          "Power/ExecutionState/SignalObjectAndWait", why); CloseHandle(ev); CloseHandle(ev2); }
     printf("rtlprobe: FIN %d/%d\n", n_ok, n_tot);
     return n_ok == n_tot ? 0 : 1;
 }

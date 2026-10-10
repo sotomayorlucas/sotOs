@@ -1689,6 +1689,14 @@ static void orch_handle_dave_real(void)
         printf("[dave] rtlprobe.exe via %s · %lu bytes\n", rpsrc, rpsz);
         dave_run("rtlprobe.exe", rp, rpsz, 0, "rtlprobe · la superficie de ntdll por la API publica");
     }
+    /* evadeprobe.exe · lo que una muestra EVASIVA pregunta antes de decidir si corre (depurador, maquina chica, sandbox, VM, relojes,
+     * actividad de usuario), bajo la politica «sandbox limpio» (1): cada DELATA es una razon por la que una muestra real no se hubiera
+     * detonado.  Ver src/test/dave-pe/evadeprobe-src/. */
+    const void *ep = NULL; unsigned long epsz = 0; const char *epsrc = "?";
+    if (spawn_load_elf("evadeprobe.exe", &ep, &epsz, &epsrc) == 0) {
+        printf("[dave] evadeprobe.exe via %s · %lu bytes\n", epsrc, epsz);
+        dave_run("evadeprobe.exe", ep, epsz, 1, "evadeprobe · lo que pregunta una muestra evasiva (sandbox limpio)");
+    }
 
     /* K2 · winedetect.exe · lo que una muestra hace para saber si corre bajo
      * Wine.  Las DLL son las de Wine: el veredicto tiene que ser LIMPIO. */

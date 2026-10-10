@@ -47,6 +47,33 @@ CODE_PATCHES = [
      b"\x48\xb8Wine Pro\x49\x89\x42\x2b\x48\xb8Profile\x00",
      b"\x48\xb8Profile \x49\x89\x42\x2b\x48\xb8le 1\x00\x00\x00\x00",
      "GetCurrentHwProfileA: «Wine Profile» → «Profile 1»"),
+    # EL TICK · Wine guarda MILISEGUNDOS en KUSER_SHARED_DATA.TickCount (con TickCountMultiplier = 1 << 24) y su GetTickCount/
+    # GetTickCount64 devuelven el campo crudo.  daVE escribe la pagina de WINDOWS (tick de 15,625 ms, multiplicador 0x0FA00000;
+    # dave/nt/kuser.h), y con la cuenta de Wine Sleep(1500) duraba 96 ms de tick y tres dias de encendida eran 4,6 horas (medido
+    # con evadeprobe.exe).  Se reemplazan por la cuenta de Windows, ms = (TickCount * TickCountMultiplier) >> 24, en el lugar de
+    # la funcion y su relleno (nop/int3, nunca codigo de otra).  kernel32 trae su PROPIA copia (no reenvia a kernelbase): las dos.
+    (("kernelbase.dll", "kernel32.dll"),
+     bytes.fromhex("f30f1efa" "8b042520 03fe7f" "c3" "90" "66662e0f1f840000000000"),
+     bytes.fromhex("f30f1efa"
+                   "8b042520 03fe7f"            # mov eax, [TickCount.LowPart]
+                   "f7242504 00fe7f"            # mul dword [TickCountMultiplier]   · edx:eax = LowPart * mult
+                   "0facd018"                   # shrd eax, edx, 24                 · lo que hace GetTickCount de Windows
+                   "c3" "90"),
+     "GetTickCount: el tick con el multiplicador de la pagina (como Windows)"),
+    (("kernelbase.dll", "kernel32.dll"),
+     bytes.fromhex("f30f1efa" "0f1f4000"
+                   "8b042524 03fe7f" "8b0c2520 03fe7f" "8b142528 03fe7f" "39d0" "75e7" "48c1e020" "4809c8" "c3"
+                   "0f1f4000" "66662e0f1f840000000000"),
+     bytes.fromhex("f30f1efa"
+                   "8b042524 03fe7f"            # 1: mov eax, [TickCount.High1Time]
+                   "8b0c2520 03fe7f"            #    mov ecx, [TickCount.LowPart]
+                   "3b042528 03fe7f"            #    cmp eax, [TickCount.High2Time]
+                   "75e9"                       #    jne 1b
+                   "48c1e020" "4809c8"          #    rax = High1:Low
+                   "8b0c250400fe7f"             #    mov ecx, [TickCountMultiplier]
+                   "48f7e1" "480facd018"        #    rdx:rax = rax * rcx ; rax = (rdx:rax) >> 24
+                   "c3") + b"\x90" * 6,
+     "GetTickCount64: el tick con el multiplicador de la pagina (como Windows)"),
 ]
 
 # 8 · el recurso de version de cada DLL, MEDIDO en una instalacion de Windows 11 (tools/dave-measure-msver.py → tools/data/msver.json):
@@ -220,7 +247,7 @@ def step_exports(p, log):
 
 def step_code(p, dllname, log):
     for dll, pat, rep, what in CODE_PATCHES:
-        if dll != dllname:
+        if dllname not in ((dll,) if isinstance(dll, str) else dll):
             continue
         assert len(pat) == len(rep)
         i = bytes(p.b).find(pat)

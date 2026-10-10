@@ -29,6 +29,8 @@
  */
 #include "peb.h"
 #include "io.h"
+#include "tz.h"
+#include "../deception/desktop_procs.h"
 #include "../deception/smbios.h"
 #include "../deception/hw_persona.h"
 
@@ -498,6 +500,61 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
  *   → NumberOfProcessors en el offset 24 + 4*8 = 56. */
 #define DAVE_SBI_SIZE 64
 #define DAVE_SBI_NPROC_OFF 56
+
+/* ── LOS PROCESOS DEL ESCRITORIO (dave/deception/desktop_procs.h) · SystemProcessInformation con la politica de escritorio ── */
+static uint64_t desk_entry_size(const dave_desktop_proc_t *p, uint32_t sti)
+{
+    uint32_t n = 0; while (p->name[n]) n++;
+    uint64_t sz = 0x100u + (uint64_t)p->threads * sti + (n ? (n + 1u) * 2u : 0u);
+    return (sz + 7u) & ~7ull;                   /* NextEntryOffset alineado a 8, como NT */
+}
+/* un pid de la lista que choque con el de la caja (o su hijo) se corre: dos procesos con el mismo id no existen */
+static uint64_t desk_pid(const dave_io_ctx_t *c, uint32_t pid)
+{
+    if (pid && (pid == c->pid || (uint64_t)pid == c->child_process_id)) return (uint64_t)pid + 0x40000u;
+    return pid;
+}
+static uint32_t desk_write_all(dave_io_ctx_t *c, uint64_t base, uint32_t sti)
+{
+    static uint8_t buf[0x100 + 200 * 0x88 + 128];
+    uint64_t off = 0, tid = 0x30000u;
+    for (unsigned i = 0; i < DAVE_DESKTOP_N; ++i) {
+        const dave_desktop_proc_t *p = &DAVE_DESKTOP_PROCS[i];
+        uint64_t sz = desk_entry_size(p, sti);
+        if (sz > sizeof(buf)) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+        memset(buf, 0, (size_t)sz);
+        uint32_t n = 0; while (p->name[n]) n++;
+        uint32_t next = (uint32_t)sz;            /* el propio va detras: ninguna de estas es la ultima */
+        uint32_t th = p->threads;
+        uint64_t ct = c->boot_time_100ns + (uint64_t)p->start_s * 10000000ull;
+        memcpy(buf + 0x00, &next, 4);
+        memcpy(buf + 0x04, &th, 4);
+        memcpy(buf + 0x20, &ct, 8);                                   /* CreateTime */
+        if (n) { uint16_t l = (uint16_t)(n * 2), m = (uint16_t)(n * 2 + 2); uint64_t pn = base + off + 0x100u + (uint64_t)th * sti;
+                 memcpy(buf + 0x38, &l, 2); memcpy(buf + 0x3A, &m, 2); memcpy(buf + 0x40, &pn, 8);
+                 for (uint32_t k = 0; k < n; ++k) buf[0x100 + th * sti + 2 * k] = (uint8_t)p->name[k]; }
+        { uint32_t prio = 8; memcpy(buf + 0x48, &prio, 4); }
+        { uint64_t v = desk_pid(c, p->pid);  memcpy(buf + 0x50, &v, 8); }
+        { uint64_t v = desk_pid(c, p->ppid); memcpy(buf + 0x58, &v, 8); }
+        { uint32_t h = 40u + 12u * th; memcpy(buf + 0x60, &h, 4); }  /* HandleCount */
+        { uint32_t sid = p->session; memcpy(buf + 0x64, &sid, 4); }
+        { uint64_t ws = (uint64_t)(2u + th) << 20; memcpy(buf + 0x90, &ws, 8); memcpy(buf + 0x88, &ws, 8); }   /* WorkingSet / Peak */
+        for (uint32_t k = 0; k < th; ++k) {
+            uint8_t *t = buf + 0x100 + k * sti;
+            uint64_t pid = desk_pid(c, p->pid);
+            memcpy(t + 0x10, &ct, 8);                                 /* CreateTime del hilo */
+            memcpy(t + 0x28, &pid, 8);
+            memcpy(t + 0x30, &tid, 8); tid += 4;
+            uint32_t prio = 8; memcpy(t + 0x38, &prio, 4); memcpy(t + 0x3C, &prio, 4);
+            uint32_t state = 5; memcpy(t + 0x44, &state, 4);          /* Waiting · casi todos los hilos de un escritorio esperan */
+        }
+        if (c->mem.write(c->mem.user, base + off, buf, (size_t)sz) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        off += sz;
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
+
 static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
@@ -699,12 +756,9 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
          * SystemTimeOfDayInformation), y los nombres son los de Windows 11 para UTC: cadenas INDIRECTAS a tzres.dll (MUI_Std -932,
          * MUI_Dlt -931 en HKLM\...\Time Zones\UTC), no el texto — una muestra que lee «Coordinated Universal Time» en claro ve otra cosa
          * que un Windows. */
+        /* Y CON UNA PERSONA, la zona de la persona (tz.h): la misma tabla que siembra el registro y KUSER_SHARED_DATA */
         uint8_t tz[432];
-        memset(tz, 0, sizeof(tz));
-        { static const char std[] = "@tzres.dll,-932", dlt[] = "@tzres.dll,-931", key[] = "UTC";
-          for (unsigned i = 0; std[i]; ++i) tz[4 + 2 * i] = (uint8_t)std[i];
-          for (unsigned i = 0; dlt[i]; ++i) tz[88 + 2 * i] = (uint8_t)dlt[i];
-          for (unsigned i = 0; key[i]; ++i) tz[172 + 2 * i] = (uint8_t)key[i]; }
+        dave_tz_rtl(dave_tz_at(c->tz_index), tz);
         uint32_t n = (DAVE_ARG_U32(args[0]) == DAVE_SystemCurrentTimeZoneInformation) ? 172u : 432u;
         return put_out(c, args[1], args[2], tz, n, args[3]);
     }
@@ -730,8 +784,9 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
         uint64_t now  = boot + (uint64_t)c->uptime_100ns;
         memcpy(tod + 0, &boot, 8);
         memcpy(tod + 8, &now, 8);
-        /* TimeZoneBias queda en 0 (UTC) y TimeZoneId tambien · es la VERDAD
-         * de esta caja.  Una zona horaria inventada es otro tell. */
+        /* TimeZoneBias (+16, en 100 ns) · la zona de la caja: UTC si no hay persona, la de la persona si la hay (tz.h).  TimeZoneId
+         * (+24) queda en 0 (TIME_ZONE_ID_UNKNOWN): ninguna zona de la tabla esta EN horario de verano en la fecha de la persona. */
+        { int64_t tb = (int64_t)dave_tz_at(c->tz_index)->bias * 600000000ll; memcpy(tod + 16, &tb, 8); }
         uint32_t want = DAVE_ARG_U32(args[2]);
         if (want != 0 && want != 24 && want != 32 && want != 48) {
             if (args[3]) { uint64_t z = 0;
@@ -797,12 +852,22 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
 
         uint32_t namebytes = (nch + 1) * 2;
         uint32_t entry = SPI_HDR + nthr * STI;
-        uint64_t need = entry + namebytes;
+        /* CON LA POLITICA DE ESCRITORIO, los procesos de un Windows con sesion abierta van DELANTE (dave/deception/desktop_procs.h): la
+         * decision es de la politica (dave_policy_desktop), aca solo se escriben.  El propio va ultimo, hijo de explorer.exe. */
+        uint64_t own_off = 0;
+        if (c->desktop_procs)
+            for (unsigned i = 0; i < DAVE_DESKTOP_N; ++i) own_off += desk_entry_size(&DAVE_DESKTOP_PROCS[i], STI);
+        uint64_t need = own_off + entry + namebytes;
 
         if (DAVE_ARG_U32(args[2]) < need) {
             if (args[3]) c->mem.write(c->mem.user, args[3], &need, RETLEN_W);
             return DAVE_STATUS_INFO_LENGTH_MISMATCH;
         }
+        if (c->desktop_procs) {
+            uint32_t r = desk_write_all(c, args[1], STI);
+            if (r != DAVE_STATUS_SUCCESS) return r;
+        }
+        const uint64_t ob = args[1] + own_off;   /* donde va la entrada del propio proceso */
 
         uint8_t hdr[SPI_HDR];
         memset(hdr, 0, sizeof(hdr));
@@ -811,7 +876,7 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
         memcpy(hdr + 0x04, &nthr, 4);
         { uint16_t l = (uint16_t)(nch * 2), m = (uint16_t)namebytes;
           memcpy(hdr + 0x38, &l, 2); memcpy(hdr + 0x3A, &m, 2); }
-        { uint64_t p = args[1] + entry; memcpy(hdr + 0x40, &p, 8); }
+        { uint64_t p = ob + entry; memcpy(hdr + 0x40, &p, 8); }
         { uint32_t prio = 8; memcpy(hdr + 0x48, &prio, 4); }
         /* El PID · el oraculo comprueba que los dos bits bajos son CERO
          * (info.c:595), porque NT reparte los ids de cliente de cuatro en
@@ -826,13 +891,13 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
          * y aqui la consecuencia era que el proceso no existiera para si
          * mismo. */
         { uint64_t pid = c->pid; memcpy(hdr + 0x50, &pid, 8); }
-        { uint64_t ppid = 0; memcpy(hdr + 0x58, &ppid, 8); }
+        { uint64_t ppid = c->desktop_procs ? desk_pid(c, DAVE_DESKTOP_EXPLORER_PID) : 0; memcpy(hdr + 0x58, &ppid, 8); }
         uint32_t nh = 0;
         for (int i = 0; i < DAVE_HANDLE_MAX; ++i)
             if (c->ht && c->ht->e[i].in_use) nh++;
         memcpy(hdr + 0x60, &nh, 4);
         { uint32_t sid = DAVE_SESSION_ID; memcpy(hdr + 0x64, &sid, 4); }
-        if (c->mem.write(c->mem.user, args[1], hdr, sizeof(hdr)) != 0)
+        if (c->mem.write(c->mem.user, ob, hdr, sizeof(hdr)) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
 
         /* Los hilos · cada uno con SU direccion de arranque, que es el dato
@@ -868,7 +933,7 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
                      * Decir cero es mejor que inventar una direccion
                      * plausible: una herramienta que la siga leeria basura. */
                 }
-                if (c->mem.write(c->mem.user, args[1] + SPI_HDR + k * STI,
+                if (c->mem.write(c->mem.user, ob + SPI_HDR + k * STI,
                                  ti, STI) != 0)
                     return DAVE_STATUS_ACCESS_VIOLATION;
                 k++;
@@ -893,18 +958,18 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
                 memcpy(ti + 0x60, &c->image_entry, 8);
                 memcpy(ti + 0x68, &c->teb_base, 8);
             }
-            if (c->mem.write(c->mem.user, args[1] + SPI_HDR + k * STI,
+            if (c->mem.write(c->mem.user, ob + SPI_HDR + k * STI,
                              ti, STI) != 0)
                 return DAVE_STATUS_ACCESS_VIOLATION;
         }
 
         for (uint32_t i = 0; i < nch; ++i) {
             uint16_t w = (uint8_t)nm[i];
-            if (c->mem.write(c->mem.user, args[1] + entry + i * 2, &w, 2) != 0)
+            if (c->mem.write(c->mem.user, ob + entry + i * 2, &w, 2) != 0)
                 return DAVE_STATUS_ACCESS_VIOLATION;
         }
         { uint16_t z = 0;
-          if (c->mem.write(c->mem.user, args[1] + entry + nch * 2, &z, 2) != 0)
+          if (c->mem.write(c->mem.user, ob + entry + nch * 2, &z, 2) != 0)
               return DAVE_STATUS_ACCESS_VIOLATION; }
 
         if (args[3] && c->mem.write(c->mem.user, args[3], &need, RETLEN_W) != 0)

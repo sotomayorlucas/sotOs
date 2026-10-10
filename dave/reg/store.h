@@ -51,7 +51,9 @@
 #define DAVE_REG_MAX_VALUES  64     /* por clave */
 #define DAVE_REG_PATH_MAX    128
 #define DAVE_REG_NAME_MAX    48
-#define DAVE_REG_DATA_MAX    96
+/* 128 (eran 96) · los nombres de las zonas horarias en es-MX («(UTC-06:00) Guadalajara, Ciudad de México, Monterrey», 106 bytes en
+ * UTF-16) no entraban: dave/nt/tz.h y la siembra de `Time Zones` (dave_box.c).  Cuesta ~200 KiB mas en el orquestador. */
+#define DAVE_REG_DATA_MAX    128
 
 /* REG_* · um/winnt.h. */
 #define DAVE_REG_NONE        0u

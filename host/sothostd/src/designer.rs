@@ -39,6 +39,11 @@ pub const DECOYS_MAX: usize = 64 * 1024 - 2;
 
 pub const DISTROS: &[(&str, &str)] =
     &[("alpine", "Alpine Linux 3.20"), ("debian", "Debian GNU/Linux 13"), ("fedora", "Fedora Linux 42"), ("opensuse-leap", "openSUSE Leap 15.6")];
+/// Las zonas horarias que la caja Windows sabe contestar (dave/nt/tz.h, la clave de `Time Zones`) · un test exige que esten las mismas.
+pub const TIMEZONES: &[&str] = &[
+    "UTC", "Central Standard Time (Mexico)", "Pacific Standard Time", "Central Standard Time", "Eastern Standard Time",
+    "Argentina Standard Time", "SA Pacific Standard Time", "Romance Standard Time",
+];
 pub const SHELLS: &[&str] = &["/bin/bash", "/bin/sh", "/bin/ash", "/bin/zsh", "/usr/bin/bash", "/usr/bin/zsh"];
 
 /// Las caracteristicas de engaño de las cajas Windows (dave/deception/features.c) · bit, nombre, grupo exclusivo (255 = ninguno: en el
@@ -122,6 +127,9 @@ pub struct Model {
     /// La distro de base (solo Linux): de ella salen el kernel, /etc/os-release, el gestor de paquetes y el arbol de archivos.
     #[serde(default)]
     pub distro: String,
+    /// La zona horaria (solo Windows), por su clave de `Time Zones` · vacia = UTC.  Un idioma de America en UTC es el sello de una sandbox.
+    #[serde(default)]
+    pub timezone: String,
     pub hostname: String,
     pub user: String,
     pub uid: i32,
@@ -228,6 +236,9 @@ pub fn validate(m: &Model) -> Vec<Issue> {
     if windows {
         if m.hostname.is_empty() || m.hostname.len() > WINDOWS_HOST_MAX || !m.hostname.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             issue(&mut v, "hostname", format!("un nombre NetBIOS: letras, digitos y guiones, hasta {WINDOWS_HOST_MAX}"));
+        }
+        if !m.timezone.is_empty() && !TIMEZONES.contains(&m.timezone.as_str()) {
+            issue(&mut v, "timezone", format!("una de: {}", TIMEZONES.join(", ")));
         }
     } else {
         if !DISTROS.iter().any(|d| d.0 == m.distro) {
@@ -550,6 +561,9 @@ pub fn render_toml(m: &Model, now: i64) -> String {
     s.push_str(&q("name", &m.name));
     if m.os == "windows" {
         s.push_str(&q("os", "windows"));
+        if !m.timezone.is_empty() {
+            s.push_str(&q("timezone", &m.timezone));
+        }
     } else {
         s.push_str(&q("distro", &m.distro));
     }
@@ -676,6 +690,7 @@ pub fn catalog() -> Value {
     json!({
         "distros": DISTROS.iter().map(|d| json!({"id": d.0, "label": d.1})).collect::<Vec<_>>(),
         "shells": SHELLS,
+        "timezones": TIMEZONES,
         "decoy_kinds": DECOY_KINDS.iter().map(|k| json!({"id": k.0, "label": k.1, "mode": k.2})).collect::<Vec<_>>(),
         "dave_features": DAVE_FEATURES.iter().map(|f| json!({"bit": f.0, "name": f.1, "group": f.2, "what": f.3})).collect::<Vec<_>>(),
         "limits": {"interfaces": MAX_IFACES, "processes": MAX_PROCS, "files": MAX_FILES, "decoys": MAX_DECOYS,
@@ -690,6 +705,7 @@ pub fn example() -> Model {
         description: "Estacion de trabajo de finanzas".into(),
         os: "linux".into(),
         distro: "debian".into(),
+        timezone: String::new(),
         hostname: "fin-ws-07".into(),
         user: "carla".into(),
         uid: 1002,
@@ -730,6 +746,22 @@ mod tests {
         let b = render_decoys(&m);
         assert!(b.starts_with(b"SDCY1\n"));
         assert!(m.decoys.iter().all(|d| !d.content.is_empty() && t.contains(&format!("size = {}", d.content.len()))), "el tamaño declarado es el del contenido");
+    }
+
+    #[test]
+    fn las_zonas_son_las_que_la_caja_sabe_contestar() {
+        // dave/nt/tz.h es la tabla del invitado: una zona que el diseñador ofrece y la caja no conoce caeria a UTC sin aviso
+        const TZ: &str = include_str!("../../../dave/nt/tz.h");
+        let a = TZ.find("DAVE_TZ[] = {").expect("tabla DAVE_TZ");
+        let keys: Vec<&str> = TZ[a..].lines().filter_map(|l| l.trim().strip_prefix("{ \"")).map(|l| &l[..l.find('"').unwrap()]).collect();
+        assert_eq!(keys, TIMEZONES, "TIMEZONES (designer.rs) y DAVE_TZ (dave/nt/tz.h) tienen que ser la misma lista, en el mismo orden");
+        let mut m = example();
+        m.os = "windows".into();
+        m.timezone = "Hora de Marte".into();
+        assert!(validate(&m).iter().any(|i| i.field == "timezone"));
+        m.timezone = "Central Standard Time (Mexico)".into();
+        assert!(!validate(&m).iter().any(|i| i.field == "timezone"));
+        assert!(render_toml(&m, 1_789_646_986).contains("timezone = \"Central Standard Time (Mexico)\""));
     }
 
     #[test]

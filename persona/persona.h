@@ -92,6 +92,7 @@ typedef struct {
     /* tiempo · dos instantes absolutos, no una duracion */
     int64_t boot_time;
     int64_t wall_clock;
+    char timezone[PERSONA_STR_MAX];    /* la zona de Windows por su nombre de clave («Central Standard Time (Mexico)») · vacio = UTC */
 
     /* maquina */
     int32_t  ncpu;

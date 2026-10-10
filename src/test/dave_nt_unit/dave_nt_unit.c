@@ -228,12 +228,14 @@ int main(void)
         /* Desenlace 3 · existe en Windows y daVE no la modela.  Se sabe QUE
          * pidio, que es una entrada de hoja de ruta y no un fallo generico. */
         dave_nt_stats_reset();
-        chk(dave_nt_dispatch_raw(NULL, 26100, 0, NULL, &out)
+        /* el 2 es NtAcceptConnectPort (LPC) · era el 0, NtAccessCheck, hasta que tuvo fila (dave/nt/token.c): el ejemplo tiene
+         * que ser una que daVE de verdad no modela */
+        chk(dave_nt_dispatch_raw(NULL, 26100, 2, NULL, &out)
             == DAVE_NT_STATUS_INVALID_SYSCALL, "sin modelar → INVALID_SYSCALL");
         chk(dave_nt_stats()->unmodeled_raw == 1, "contado aparte");
         chk(dave_nt_last_unmodeled() &&
-            strcmp(dave_nt_last_unmodeled(), "NtAccessCheck") == 0,
-            "y se sabe QUE pidio · NtAccessCheck");
+            strcmp(dave_nt_last_unmodeled(), "NtAcceptConnectPort") == 0,
+            "y se sabe QUE pidio · NtAcceptConnectPort");
         chk(dave_nt_stats()->not_implemented == 0,
             "nada de esto se confunde con una Nt* declarada sin implementar");
     }

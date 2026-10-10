@@ -135,6 +135,9 @@ void dave_policy_honey(dave_policy_t *p);
  * honey-environment:  BeingDebugged=1, NtGlobalFlag=0x70 (depurado). */
 /* Los procesadores que presenta `p` (0 si no miente sobre eso) · la caja los fija ANTES de escribir el PEB. */
 uint32_t dave_policy_n_processors(const dave_policy_t *p);
+/* ¿La politica presenta un ESCRITORIO (el funtor «maquina-normal»)? · entonces la lista de procesos lleva los de un Windows 11 con
+ * sesion abierta (desktop_procs.h) delante del propio.  Por el funtor, como dave_policy_peb_values: la analista no los trae. */
+int dave_policy_desktop(const dave_policy_t *p);
 /* La memoria fisica que presenta `p` en bytes (0 si no miente sobre eso). */
 uint64_t dave_policy_ram_bytes(const dave_policy_t *p);
 

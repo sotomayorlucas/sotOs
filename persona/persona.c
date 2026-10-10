@@ -95,6 +95,7 @@ int persona_parse(const char *text, uint32_t len, Persona *out)
             if      (s_eq(k, "name"))          s_cpy(out->name, v, PERSONA_STR_MAX);
             else if (s_eq(k, "os"))            s_cpy(out->os, v, PERSONA_STR_MAX);
             else if (s_eq(k, "distro"))        s_cpy(out->distro, v, PERSONA_STR_MAX);
+            else if (s_eq(k, "timezone"))      s_cpy(out->timezone, v, PERSONA_STR_MAX);
             else if (s_eq(k, "hostname"))      s_cpy(out->hostname, v, PERSONA_STR_MAX);
             else if (s_eq(k, "user"))          s_cpy(out->user, v, PERSONA_STR_MAX);
             else if (s_eq(k, "home"))          s_cpy(out->home, v, PERSONA_STR_MAX);

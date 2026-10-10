@@ -1,6 +1,7 @@
 /* daVE · KUSER_SHARED_DATA · el porque esta en kuser.h */
 #include "kuser.h"
 #include "../nt_table.h"
+#include "tz.h"
 #include <string.h>
 
 /* KSYSTEM_TIME · `{ ULONG LowPart; LONG High1Time; LONG High2Time; }`.
@@ -50,7 +51,8 @@ uint32_t dave_kuser_write(dave_io_ctx_t *c, uint64_t base)
     put32(pg + 0x004, DAVE_KUSER_TICK_MULT);        /* TickCountMultiplier */
     put_ksystime(pg + 0x008, up);                   /* InterruptTime       */
     put_ksystime(pg + 0x014, now);                  /* SystemTime          */
-    put_ksystime(pg + 0x020, 0);                    /* TimeZoneBias · UTC  */
+    /* TimeZoneBias · la zona de la caja (tz.h), en 100 ns: UTC sin persona */
+    put_ksystime(pg + 0x020, (uint64_t)((int64_t)dave_tz_at(c->tz_index)->bias * 600000000ll));
     /* TickCount · la MISMA magnitud que InterruptTime, en otra unidad.  Si
      * salieran de dos sitios se separarian, y una maquina cuyo contador de
      * ticks no cuadra con su tiempo de interrupcion no existe. */

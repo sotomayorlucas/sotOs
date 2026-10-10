@@ -12,7 +12,7 @@
  * regenerar esto, `dave_nt_thunks_check()` lo dice en voz alta en vez
  * de ensanchar mal en silencio.
  *
- * 187 entradas · 166 con prototipo · 21 sin el (WIN32K no vive en
+ * 214 entradas · 190 con prototipo · 24 sin el (WIN32K no vive en
  * winternl.h, asi que sus HANDLE no se pueden deducir de ahi).
  */
 #include "nt_thunks.h"
@@ -205,6 +205,33 @@ const dave_nt_thunk_t DAVE_NT_THUNKS[] = {
     { "NtDeleteAtom",                      0x0000u, 1 },
     { "NtQueryInformationAtom",            0x0000u, 1 },
     { "NtSetSystemTime",                   0x0000u, 1 },
+    { "NtAccessCheck",                     0x0002u, 1 },
+    { "NtPrivilegeCheck",                  0x0001u, 1 },
+    { "NtAllocateLocallyUniqueId",         0x0000u, 1 },
+    { "NtQuerySecurityObject",             0x0001u, 1 },
+    { "NtSetSecurityObject",               0x0001u, 1 },
+    { "NtSetInformationToken",             0x0001u, 1 },
+    { "NtFilterToken",                     0x0001u, 1 },
+    { "NtAdjustGroupsToken",               0x0001u, 1 },
+    { "NtImpersonateAnonymousToken",       0x0001u, 1 },
+    { "NtIsProcessInJob",                  0x0003u, 1 },
+    { "NtAssignProcessToJobObject",        0x0003u, 1 },
+    { "NtQueryInformationJobObject",       0x0001u, 1 },
+    { "NtSetInformationJobObject",         0x0001u, 1 },
+    { "NtTerminateJobObject",              0x0001u, 1 },
+    { "NtCancelSynchronousIoFile",         0x0001u, 1 },
+    { "NtNotifyChangeDirectoryFile",       0x0003u, 1 },
+    { "NtReadFileScatter",                 0x0003u, 1 },
+    { "NtWriteFileGather",                 0x0003u, 1 },
+    { "NtFlushWriteBuffer",                0x0000u, 1 },
+    { "NtUnmapViewOfSectionEx",            0x0001u, 1 },
+    { "NtLoadKey",                         0x0000u, 1 },
+    { "NtSaveKey",                         0x0003u, 1 },
+    { "NtUnloadKey",                       0x0000u, 1 },
+    { "NtSetThreadExecutionState",         0x0000u, 1 },
+    { "NtSerializeBoot",                   0x0000u, 0 },   /* WIN32K · no esta en winternl.h */
+    { "NtDrawText",                        0x0000u, 0 },   /* WIN32K · no esta en winternl.h */
+    { "NtIsUILanguageComitted",            0x0000u, 0 },   /* WIN32K · no esta en winternl.h */
 };
 
 const unsigned DAVE_NT_THUNKS_N =

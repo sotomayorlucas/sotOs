@@ -42,6 +42,7 @@
 #include "../../dave/vm/vad.h"
 #include <persona/persona.h>
 #include "../../dave/nt/dave_persona.h"
+#include "../../dave/nt/tz.h"
 #include "../../dave/nt/nls.h"
 #include "dave_dll.h"
 #include <sotfs/binstore.h>
@@ -164,6 +165,21 @@ static void dave_seed_sz16(dave_reg_key_t *k, const char *name, const char *s, u
     dave_reg_value_set(&g_reg, k, name, DAVE_REG_SZ, buf, cap);
 }
 
+/* Una cadena REG_SZ desde UTF-8 (los nombres de zona llevan acentos), del largo exacto: (caracteres + 1) * 2 */
+static void dave_seed_utf16(dave_reg_key_t *k, const char *name, const char *s)
+{
+    uint16_t w[160]; unsigned n = 0;
+    if (!k) return;
+    for (const unsigned char *p = (const unsigned char *)s; *p && n + 1 < 160; ) {
+        uint32_t c = *p++;
+        if (c >= 0xC0 && c < 0xE0 && (*p & 0xC0) == 0x80) c = ((c & 0x1F) << 6) | (*p++ & 0x3F);
+        else if (c >= 0xE0 && c < 0xF0 && (p[0] & 0xC0) == 0x80 && (p[1] & 0xC0) == 0x80) { c = ((c & 0x0F) << 12) | ((p[0] & 0x3F) << 6) | (p[1] & 0x3F); p += 2; }
+        w[n++] = (uint16_t)c;
+    }
+    w[n++] = 0;
+    dave_reg_value_set(&g_reg, k, name, DAVE_REG_SZ, w, n * 2);
+}
+
 static void dave_reg_seed(void)
 {
     if (g_reg_inited) return;
@@ -272,7 +288,21 @@ static void dave_reg_seed(void)
         "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\language",
         "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\codepage",
         "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\locale",
+        /* LA ZONA HORARIA · `Time Zones` tiene una clave por zona (las de tz.h) y `Control\TimeZoneInformation` dice cual esta puesta.
+         * GetTimeZoneInformation de kernelbase abre `Time Zones\<clave>` para los nombres: sin la clave contesta TIME_ZONE_ID_INVALID
+         * (medido con evadeprobe.exe) — una maquina sin zona, que no existe. */
+        "\\registry\\machine\\software\\microsoft\\windows nt\\currentversion\\time zones",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\timezoneinformation",
         "\\registry\\user",
+        /* HKCU es `\Registry\User` (ntdll_native.c, RtlOpenCurrentUser) y `Software` existe en todo perfil: sin ella RegOpenKeyEx(HKCU,
+         * "Software") fallaba y RegSaveKey de rtlprobe no tenia que guardar (medido) */
+        "\\registry\\user\\software",
+        "\\registry\\user\\software\\microsoft",
+        "\\registry\\user\\software\\microsoft\\windows",
+        "\\registry\\user\\software\\microsoft\\windows\\currentversion",
+        "\\registry\\user\\software\\microsoft\\windows\\currentversion\\run",
+        "\\registry\\user\\control panel",
+        "\\registry\\user\\control panel\\international",
     };
     for (unsigned i = 0; i < sizeof(KEYS) / sizeof(KEYS[0]); ++i)
         (void)dave_reg_create(&g_reg, KEYS[i], NULL);
@@ -358,6 +388,82 @@ static void dave_reg_seed(void)
         dave_seed_sz16(dave_reg_open(&g_reg, C), "MACCP", "10000", 16);
         dave_seed_sz16(dave_reg_open(&g_reg, "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\locale"),
                        "", "0000080a", 24);
+    }
+
+    {   /* LA VERSION · `Windows NT\CurrentVersion` es lo segundo que lee una muestra despues del nombre de la maquina, y la cruza con
+         * RtlGetVersion/KUSER (26100): una caja cuyo registro no dice el build, o dice otro, se delata.  Windows 11 sigue diciendo
+         * «Windows 10 Pro» en ProductName y 6.3 en CurrentVersion (compatibilidad), y eso es lo que se siembra. */
+        dave_reg_key_t *cv = dave_reg_open(&g_reg, "\\registry\\machine\\software\\microsoft\\windows nt\\currentversion");
+        const Persona *pa = dave_persona();
+        static const struct { const char *n, *v; } SZ[] = {
+            { "CurrentBuildNumber", "26100" }, { "CurrentBuild", "26100" }, { "DisplayVersion", "24H2" }, { "ReleaseId", "2009" },
+            { "ProductName", "Windows 10 Pro" }, { "EditionID", "Professional" }, { "CompositionEditionID", "Enterprise" },
+            { "InstallationType", "Client" }, { "CurrentVersion", "6.3" }, { "CurrentType", "Multiprocessor Free" },
+            { "BuildLab", "26100.ge_release.240331-1435" }, { "BuildLabEx", "26100.1.amd64fre.ge_release.240331-1435" },
+            { "BuildBranch", "ge_release" }, { "SystemRoot", "C:\\WINDOWS" }, { "PathName", "C:\\WINDOWS" },
+            { "SoftwareType", "System" }, { "RegisteredOrganization", "" },
+        };
+        for (unsigned i = 0; cv && i < sizeof(SZ) / sizeof(SZ[0]); ++i)
+            dave_seed_sz16(cv, SZ[i].n, SZ[i].v, 2u * ((unsigned)strlen(SZ[i].v) + 1u));
+        if (cv) {
+            const char *own = (pa && pa->user[0]) ? pa->user : "user";
+            dave_seed_sz16(cv, "RegisteredOwner", own, 2u * ((unsigned)strlen(own) + 1u));
+            uint32_t d;
+            d = 10;   dave_reg_value_set(&g_reg, cv, "CurrentMajorVersionNumber", DAVE_REG_DWORD, &d, 4);
+            d = 0;    dave_reg_value_set(&g_reg, cv, "CurrentMinorVersionNumber", DAVE_REG_DWORD, &d, 4);
+            d = 6584; dave_reg_value_set(&g_reg, cv, "UBR", DAVE_REG_DWORD, &d, 4);
+            /* la fecha del perfil en el arbol medido (wintree.tsv) es la del arranque de la persona: la instalacion no puede ser
+             * POSTERIOR a su propio perfil ni muy anterior a el sin que lo cruce quien compare las dos */
+            d = (uint32_t)((pa && pa->boot_time > 0) ? pa->boot_time : 1789387786);
+            dave_reg_value_set(&g_reg, cv, "InstallDate", DAVE_REG_DWORD, &d, 4);
+        }
+    }
+
+    {   /* LAS ZONAS · una clave por zona de tz.h, con los nombres en claro (RegLoadMUIStringW los copia tal cual si no empiezan con
+         * '@'; las cadenas indirectas pedirian los recursos de tzres.dll, que la caja no tiene) y TZI, el REG_TZI_FORMAT de 44 bytes */
+        const char *TZ = "\\registry\\machine\\software\\microsoft\\windows nt\\currentversion\\time zones";
+        for (unsigned i = 0; i < DAVE_TZ_N; ++i) {
+            const dave_tz_t *z = &DAVE_TZ[i];
+            char path[224]; snprintf(path, sizeof path, "%s\\%s", TZ, z->key);
+            dave_reg_key_t *k = dave_reg_create(&g_reg, path, NULL);
+            if (!k) continue;
+            dave_seed_utf16(k, "Display", z->display);
+            dave_seed_utf16(k, "Std", z->std_name);
+            dave_seed_utf16(k, "Dlt", z->dlt_name);
+            dave_seed_utf16(k, "MUI_Display", z->display);
+            dave_seed_utf16(k, "MUI_Std", z->std_name);
+            dave_seed_utf16(k, "MUI_Dlt", z->dlt_name);
+            uint8_t tzi[44]; uint8_t rtl[432]; dave_tz_rtl(z, rtl);
+            int32_t zero = 0;
+            memcpy(tzi + 0, &z->bias, 4); memcpy(tzi + 4, &zero, 4); memcpy(tzi + 8, &z->dlt_bias, 4);
+            memcpy(tzi + 12, rtl + 68, 16); memcpy(tzi + 28, rtl + 152, 16);
+            dave_reg_value_set(&g_reg, k, "TZI", DAVE_REG_BINARY, tzi, sizeof tzi);
+        }
+        /* la PUESTA · la de la persona Windows (la misma que KUSER y NtQuerySystemInformation cuando la caja la proyecta) */
+        const Persona *pw = persona_windows();
+        const dave_tz_t *z = dave_tz_find(pw ? pw->timezone : NULL);
+        dave_reg_key_t *ti = dave_reg_open(&g_reg, "\\registry\\machine\\system\\currentcontrolset\\control\\timezoneinformation");
+        if (ti) {
+            uint8_t rtl[432]; dave_tz_rtl(z, rtl);
+            uint32_t d = (uint32_t)z->bias; dave_reg_value_set(&g_reg, ti, "Bias", DAVE_REG_DWORD, &d, 4);
+            d = 0;                            dave_reg_value_set(&g_reg, ti, "StandardBias", DAVE_REG_DWORD, &d, 4);
+            d = (uint32_t)z->dlt_bias;        dave_reg_value_set(&g_reg, ti, "DaylightBias", DAVE_REG_DWORD, &d, 4);
+            d = 0;                            dave_reg_value_set(&g_reg, ti, "DynamicDaylightTimeDisabled", DAVE_REG_DWORD, &d, 4);
+            d = 1;                            dave_reg_value_set(&g_reg, ti, "RealTimeIsUniversal", DAVE_REG_DWORD, &d, 4);
+            dave_reg_value_set(&g_reg, ti, "StandardStart", DAVE_REG_BINARY, rtl + 68, 16);
+            dave_reg_value_set(&g_reg, ti, "DaylightStart", DAVE_REG_BINARY, rtl + 152, 16);
+            dave_reg_value_set(&g_reg, ti, "StandardName", DAVE_REG_SZ, rtl + 4, 64);
+            dave_reg_value_set(&g_reg, ti, "DaylightName", DAVE_REG_SZ, rtl + 88, 64);
+            dave_seed_utf16(ti, "TimeZoneKeyName", z->key);
+        }
+    }
+
+    {   /* HKCU\Control Panel\International · el idioma del USUARIO (el de la maquina esta en Control\Nls) */
+        dave_reg_key_t *in = dave_reg_open(&g_reg, "\\registry\\user\\control panel\\international");
+        dave_seed_utf16(in, "LocaleName", "es-MX");
+        dave_seed_utf16(in, "Locale", "0000080A");
+        dave_seed_utf16(in, "sCountry", "Mexico");
+        dave_seed_utf16(in, "sShortDate", "dd/MM/yyyy");
     }
 
     dave_reg_key_t *lic = dave_reg_open(&g_reg,
@@ -635,6 +741,8 @@ static uint64_t g_dave_cum_applied[DAVE_HOOK_MAX], g_dave_cum_mutated[DAVE_HOOK_
  * proceso que lo abria esperaba para siempre: los tests de Wine se quedaban 30 s en su «print lock» (winetest_print_mutex) y
  * seguian sin poder imprimir (medido en rtl.c).  Y los objetos se acumulaban caja tras caja. */
 extern int dave_atom_register(void);
+extern int dave_job_register(void);
+extern int dave_misc_nt_register(void);
 /* EL EJECUTABLE EN SU RUTA · ver dave_fs_put_image.  Uno por vez (una caja daVE por vez); se retira en el rundown, y por si una carga
  * fallo a mitad de camino, tambien antes de publicar el siguiente: el puntero es a los bytes del PE, que viven lo que dura dave_run. */
 static dave_fs_file_t *g_img_file;
@@ -1358,6 +1466,66 @@ static void dave_box_set_ram(dave_box_t *b)
     if (want && tot) { fre = (uint64_t)((unsigned __int128)want * fre / tot); tot = want; }
     b->ctx.ram_total = tot;
     b->ctx.ram_avail = fre;
+}
+
+/* LOS RELOJES DE LA CAJA · uptime, QPC, zona y escritorio, de la politica y la persona.  Se fijan ANTES de escribir KUSER_SHARED_DATA:
+ * la pagina se lee sin syscall, y escrita con el contexto en cero la primera lectura de GetTickCount64 daba 0 minutos y la de
+ * GetSystemTimeAsFileTime el año 1601 (medido con evadeprobe.exe) — hasta la primera espera, que la reescribia con los de verdad. */
+static void box_clocks_init(dave_box_t *b)
+{
+    b->ctx.qpc_step     = 10000;
+    b->ctx.qpc_freq     = 10000000ull;
+    b->ctx.boot_time_100ns = DAVE_BOOT_FILETIME;
+    b->ctx.uptime_100ns    = 36000000000ull;          /* una hora */
+    /* CUANTO HACE QUE LA MAQUINA ESTA ENCENDIDA · con la maquina de la persona (la MISMA condicion que pone sus procesadores y su RAM)
+     * es la de la persona: wall_clock - boot_time de su TOML.  Una muestra que lee GetTickCount64 de un escritorio y ve «una hora» no
+     * se delata con eso, pero una persona que declara tres dias tiene que contestar tres dias. */
+    if (dave_policy_n_processors(&b->policy)) {
+        const Persona *pw = persona_windows();
+        if (pw && pw->wall_clock > pw->boot_time) b->ctx.uptime_100ns = (uint64_t)(pw->wall_clock - pw->boot_time) * 10000000ull;
+        /* y su zona horaria (tz.h): KUSER, las clases 44/102/3 y el registro la leen de la misma tabla */
+        b->ctx.tz_index = dave_tz_index(pw ? pw->timezone : NULL);
+    } else b->ctx.tz_index = 0;
+    b->ctx.desktop_procs = (uint8_t)dave_policy_desktop(&b->policy);
+    /* el QPC arranca donde esta el uptime: son la misma magnitud (policy.c, clocks_sync) */
+    b->ctx.qpc = (b->ctx.uptime_100ns / 10000000ull) * b->ctx.qpc_freq;
+    b->ctx.clk_last_k = b->ctx.clk_last_q = 0;
+}
+
+/* LOS REGISTROS DE UN HILO DE LA CAJA · para NtGetContextThread/NtSetContextThread (dave/nt/misc_nt.c).
+ *   · el que LLAMA: sus registros son los del momento de la syscall; NT devuelve el contexto como si ya hubiera vuelto (RIP pasado el
+ *     `syscall`, RAX = el exito de la llamada).  Escribirlo no pasa por aca: es el camino de NtContinue;
+ *   · OTRO hilo: los de su TCB.  Uno que espera en una syscall tambien se ve pasado el `syscall`; escribir a uno que espera no se permite
+ *     (su vuelta la decide la espera).  Uno creado suspendido muestra su contexto inicial, que es lo que mira el process hollowing. */
+static int box_thr_regs(void *user, uint64_t tid, int write, void *regsv)
+{
+    dave_box_t *b = (dave_box_t *)user;
+    dave_exc_regs_t *x = (dave_exc_regs_t *)regsv;
+    if (!b || !x) return -1;
+    lucas_state_t *st = b->st;
+    sot_cap_t tcb = 0; int self = (tid == b->ctx.tid), parked = 0;
+    if (self) tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    else {
+        for (int i = 0; i < DAVE_TEB_POOL_N && !tcb; ++i) if (b->thr[i].tid == tid) tcb = b->thr[i].tcb;
+        if (!tcb && tid == b->main_tid) tcb = st->client_tcb;
+        for (int i = 0; i < (int)(sizeof(b->park)/sizeof(b->park[0])); ++i) if (b->park[i].in_use && b->park[i].tid == tid) parked = 1;
+    }
+    if (!tcb) return -1;
+    sot_UserContext r;
+    if (gt_read_regs(tcb, sizeof(r) / sizeof(sot_word_t), &r) != 0) return -1;
+    if (!write) {
+        x->rax = r.rax; x->rcx = r.rcx; x->rdx = r.rdx; x->rbx = r.rbx; x->rsp = r.rsp; x->rbp = r.rbp; x->rsi = r.rsi; x->rdi = r.rdi;
+        x->r8 = r.r8; x->r9 = r.r9; x->r10 = r.r10; x->r11 = r.r11; x->r12 = r.r12; x->r13 = r.r13; x->r14 = r.r14; x->r15 = r.r15;
+        x->rip = r.rip; x->eflags = (uint32_t)r.rflags;
+        if (self || parked) x->rip += 2;                               /* pasado el `syscall` */
+        if (self) x->rax = 0;                                          /* STATUS_SUCCESS: lo que la llamada devuelve */
+        return 0;
+    }
+    if (self || parked) return -1;
+    r.rax = x->rax; r.rcx = x->rcx; r.rdx = x->rdx; r.rbx = x->rbx; r.rsp = x->rsp; r.rbp = x->rbp; r.rsi = x->rsi; r.rdi = x->rdi;
+    r.r8 = x->r8; r.r9 = x->r9; r.r10 = x->r10; r.r11 = x->r11; r.r12 = x->r12; r.r13 = x->r13; r.r14 = x->r14; r.r15 = x->r15;
+    r.rip = x->rip; r.rflags = (r.rflags & ~0xCD5ull) | (x->eflags & 0xCD5u);   /* solo las banderas de usuario */
+    return gt_write_regs(tcb, sizeof(r) / sizeof(sot_word_t), &r) == 0 ? 0 : -1;
 }
 
 int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
@@ -2102,6 +2270,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * Su contenido sale del contexto —el mismo que contestan las `Nt*` de
          * tiempo— para que el reloj de la pagina y el de las syscalls no se
          * puedan separar. */
+        box_clocks_init(b);
         if (dave_kuser_write(&b->ctx, DAVE_KUSER_BASE) != DAVE_STATUS_SUCCESS)
             printf("[dave] aviso · no se pudo escribir KUSER_SHARED_DATA\n");
         else
@@ -2180,6 +2349,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
       if (!fx.rva)
           printf("[dave] aviso · sin KiUserExceptionDispatcher · los faults matan la caja\n"); }
     b->ctx.cont_regs = &b->cont_regs;
+    b->ctx.thr_regs = box_thr_regs;
+    b->ctx.thr_regs_user = b;
     b->ctx.self_process_id = 0x9000 + (uint64_t)st->slot_index;
     /* (ya puesto antes de escribir el PEB · ver mas arriba) */
     /* LA VERDAD · NX se aplica en esta caja.  Un binario puede pedir
@@ -2245,10 +2416,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.debug_port   = 0;
     b->ctx.debug_object = 0;
     b->ctx.debug_flags  = 1;
-    b->ctx.qpc_step     = 10000;
-    b->ctx.qpc_freq     = 10000000ull;
-    b->ctx.boot_time_100ns = DAVE_BOOT_FILETIME;
-    b->ctx.uptime_100ns    = 36000000000ull;          /* una hora */
+    /* los relojes, la zona y la lista de procesos ya se fijaron antes de escribir KUSER_SHARED_DATA (box_clocks_init) */
 
     /* Las implementaciones se registran una vez · la tabla es global y los
      * handlers no llevan estado: el estado viaja en el ctx. */
@@ -2261,6 +2429,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                 dave_thread_register() + dave_except_register() +
                 dave_win_register() + dave_object_register() +
                 dave_om_register() + dave_token_register() + dave_atom_register() +
+                dave_job_register() + dave_misc_nt_register() +
                 dave_nls_register();
         size_t cov[4];
         dave_nt_coverage(cov);
@@ -2905,6 +3074,12 @@ static void dave_park_poll(dave_box_t *b)
                                    b->park[i].nt_id, &stq)) {
                 dave_park_wake(b, i, stq);
                 woke = 1;
+            } else if (b->park[i].has_deadline && b->park[i].deadline <= b->ctx.uptime_100ns) {
+                /* SU PLAZO YA PASO · lo adelanto OTRO hilo (un Sleep avanza el reloj de la caja).  Sin esto el plazo solo se
+                 * miraba cuando nadie podia correr: un hilo que duerme en bucle mantenia estacionado para siempre al que
+                 * esperaba 20 ms — el servicio del threadpool, cuyo timer no vencia nunca (rtlprobe ThreadpoolTimer, medido). */
+                dave_park_wake(b, i, 0x00000102u /*STATUS_TIMEOUT*/);
+                woke = 1;
             }
         }
         if (!woke) break;
@@ -2974,6 +3149,11 @@ static void dave_park_poll(dave_box_t *b)
         b->clock_jumped_100ns += d;
         (void)dave_kuser_write(&b->ctx, DAVE_KUSER_BASE);
     }
+    /* el plazo pudo ser el de un TIMER (do_wait): con el reloj ya en su vencimiento, quien lo esperaba se despierta con el timer
+     * señalado y no con TIMEOUT */
+    {   uint32_t stq = 0;
+        if (dave_nt_park_ready(&b->ctx, b->park[best].tid, b->park[best].n, b->park[best].wait_all, b->park[best].obj_ids,
+                               b->park[best].nt_id, &stq)) { dave_park_wake(b, best, stq); return; } }
     dave_park_wake(b, best, 0x00000102u /*STATUS_TIMEOUT*/);
 }
 

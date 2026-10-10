@@ -478,6 +478,7 @@ int dave_nt_park_ready(dave_io_ctx_t *c, uint64_t tid, int n, int wait_all,
                        const uint64_t *obj_ids, uint16_t nt_id, uint32_t *out)
 {
     if (!c || !c->objs || n <= 0 || n > DAVE_NT_WAIT_MAX) return 0;
+    (void)dave_timers_tick(c->objs, c->uptime_100ns);
     dave_nt_obj_t *objs[DAVE_NT_WAIT_MAX];
     for (int i = 0; i < n; ++i) {
         objs[i] = dave_objs_by_id(c->objs, obj_ids[i]);
@@ -510,6 +511,7 @@ static uint32_t do_wait(dave_io_ctx_t *c, dave_nt_obj_t **objs, int n,
     int poll = timeout_is_poll(c, timeout_ptr, &ok);
     if (!ok) return DAVE_STATUS_ACCESS_VIOLATION;
 
+    (void)dave_timers_tick(c->objs, c->uptime_100ns);
     int idx = 0, aband = 0;
     if (dave_wait_check(objs, n, wait_all, c->tid, &idx, &aband)) {
         /* LA SEGUNDA FASE SOLO CORRE SI LA PRIMERA DIJO QUE SI · ver la nota
@@ -538,6 +540,13 @@ static uint32_t do_wait(dave_io_ctx_t *c, dave_nt_obj_t **objs, int n,
     c->park_req.nt_id    = nt_id;
     c->park_req.has_deadline =
         wait_deadline(c, timeout_ptr, &c->park_req.deadline);
+    /* UNA ESPERA SOBRE UN TIMER ARMADO TIENE PLAZO · el del timer, si llega antes: sin esto, un hilo que espera un timer con INFINITE
+     * no tendria nada que lo despierte cuando todos los demas esperan (el planificador solo adelanta el reloj hasta un plazo). */
+    for (int i = 0; i < n; ++i)
+        if (objs[i]->type == DAVE_OBJ_TIMER && objs[i]->tmr_due &&
+            (!c->park_req.has_deadline || objs[i]->tmr_due < c->park_req.deadline)) {
+            c->park_req.deadline = objs[i]->tmr_due; c->park_req.has_deadline = 1;
+        }
     for (int i = 0; i < n; ++i) c->park_req.obj_ids[i] = objs[i]->obj_id;
     return DAVE_STATUS_PENDING;
 }
@@ -919,6 +928,74 @@ static uint32_t nt_set_timer_res(void *ctx, const uint64_t *args, uint64_t *out)
                               DAVE_STATUS_SUCCESS, out);
 }
 
+/* ── timers ───────────────────────────────────────────────────────────────
+ *
+ * SetWaitableTimer termina en NtSetTimer, y sin el un timer se creaba pero no se armaba: esperar uno era esperar para siempre.
+ * El vencimiento sale del mismo LARGE_INTEGER que un timeout (negativo relativo, positivo absoluto) y vive en el reloj del modelo;
+ * el periodo viene en milisegundos.  DIVERGENCIA ANOTADA: la rutina APC del timer no se encola (los que la piden con espera
+ * alertable no la ven correr); casi todo uso real espera el handle. */
+/* NtSetTimer(TimerHandle, DueTime*, ApcRoutine, ApcContext, ResumeTimer, Period, PreviousState*) */
+static uint32_t nt_set_timer(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!args[1]) return DAVE_STATUS_INVALID_PARAMETER;
+    int32_t period = (int32_t)DAVE_ARG_U32(args[5]);
+    if (period < 0) return 0xC00000F4u;   /* STATUS_INVALID_PARAMETER_6 */
+    dave_nt_obj_t *o = NULL;
+    uint32_t st = obj_from_handle(c, args[0], DAVE_OBJ_TIMER, DAVE_TIMER_MODIFY_STATE, &o);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    int64_t t = 0;
+    if (c->mem.read(c->mem.user, args[1], &t, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    uint8_t prev = o->signaled ? 1 : 0;
+    if (args[6] && c->mem.write(c->mem.user, args[6], &prev, 1) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    uint64_t due;
+    if (t < 0) due = c->uptime_100ns + (uint64_t)(-t);
+    else {
+        uint64_t now = c->boot_time_100ns + c->uptime_100ns;
+        due = (uint64_t)t > now ? c->uptime_100ns + ((uint64_t)t - now) : c->uptime_100ns;
+    }
+    o->signaled   = 0;                                  /* armar un timer lo desseñala */
+    o->tmr_due    = due ? due : 1;
+    o->tmr_period = (uint64_t)period * 10000ull;
+    (void)dave_timers_tick(c->objs, c->uptime_100ns);   /* uno ya vencido queda señalado en el acto */
+    /* ResumeTimer pide sacar al equipo de la suspension: un escritorio sin soporte lo ignora y lo DICE con un exito informativo */
+    return DAVE_ARG_BOOL(args[4]) ? 0x40000025u /* STATUS_TIMER_RESUME_IGNORED */ : DAVE_STATUS_SUCCESS;
+}
+
+/* NtCancelTimer(TimerHandle, CurrentState*) */
+static uint32_t nt_cancel_timer(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_nt_obj_t *o = NULL;
+    uint32_t st = obj_from_handle(c, args[0], DAVE_OBJ_TIMER, DAVE_TIMER_MODIFY_STATE, &o);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    (void)dave_timers_tick(c->objs, c->uptime_100ns);
+    uint8_t cur = o->signaled ? 1 : 0;
+    o->tmr_due = 0; o->tmr_period = 0;                   /* cancelar no cambia el estado: solo lo desarma */
+    if (args[1] && c->mem.write(c->mem.user, args[1], &cur, 1) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtQueryTimer(TimerHandle, TimerBasicInformation=0, Buffer, Length, ReturnLength*) · { LARGE_INTEGER RemainingTime; BOOLEAN TimerState } */
+static uint32_t nt_query_timer(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_nt_obj_t *o = NULL;
+    uint32_t st = obj_from_handle(c, args[0], DAVE_OBJ_TIMER, DAVE_TIMER_QUERY_STATE, &o);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    (void)dave_timers_tick(c->objs, c->uptime_100ns);
+    struct { int64_t remaining; uint8_t state; uint8_t pad[7]; } info = { 0, 0, { 0 } };
+    info.remaining = o->tmr_due > c->uptime_100ns ? (int64_t)(o->tmr_due - c->uptime_100ns) : 0;
+    info.state = o->signaled ? 1 : 0;
+    return query_common(c, args, DAVE_OBJ_TIMER, 0, &info, 16);
+}
+
 int dave_sync_register(void)
 {
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
@@ -946,6 +1023,9 @@ int dave_sync_register(void)
         { "NtQueryEvent",             nt_query_event },
         { "NtQueryMutant",            nt_query_mutant },
         { "NtQuerySemaphore",         nt_query_semaphore },
+        { "NtSetTimer",               nt_set_timer },
+        { "NtCancelTimer",            nt_cancel_timer },
+        { "NtQueryTimer",             nt_query_timer },
     };
     int n = 0;
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {
