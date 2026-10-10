@@ -392,4 +392,17 @@
 #define LX_SYS_bpf               321
 #define LX_SYS_finit_module      313
 
+/* las syscalls chicas que faltaban · src/lucas/handlers_misc.c */
+#define LX_SYS_personality       135  /* handlers_misc.c */
+#define LX_SYS_getpriority       140  /* handlers_misc.c */
+#define LX_SYS_setpriority       141  /* handlers_misc.c */
+#define LX_SYS_times             100  /* handlers_misc.c */
+#define LX_SYS_sync              162  /* handlers_misc.c */
+#define LX_SYS_syncfs            306  /* handlers_misc.c */
+#define LX_SYS_readahead         187  /* handlers_misc.c */
+#define LX_SYS_mlockall          151  /* handlers_misc.c */
+#define LX_SYS_munlockall        152  /* handlers_misc.c */
+#define LX_SYS_mlock2            325  /* handlers_misc.c */
+#define LX_SYS_eventfd           284  /* handlers_misc.c */
+
 #endif /* SOTOS_LUCAS_SYSCALLS_H */

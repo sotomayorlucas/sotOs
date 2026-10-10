@@ -1722,6 +1722,11 @@ test-canary-personas:
 test-persona-designer:
     tools/persona-designer-gate.sh
 
+# lucAs · las syscalls chicas que faltaban (src/lucas/handlers_misc.c): nice/renice, sync -f, times, posix_fadvise sobre un fd cerrado,
+# por las herramientas reales de la distro y sin un ENOSYS en el log.  VM real; una a la vez; usa el ssh del host (no bajo bwrap).
+test-lucas-misc-syscalls:
+    python3 tools/lucas-misc-syscalls-gate.py
+
 # Fase 8 · instala el plano de gestion en el usuario actual (sin root): `just install-host --dry-run` muestra que haria.  Ver docs/operations.md.
 install-host *args:
     tools/install-host.sh {{args}}
