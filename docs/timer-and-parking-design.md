@@ -119,11 +119,47 @@ Two structural facts from the sweep worth keeping:
   arbitrary.
 
 Dead or unreachable states the sweep also turned up, recorded so they are not
-mistaken for working machinery: `SOTBOX_STATE_WAITING_FOR_SIGNAL` (value 7) is
+mistaken for working machinery: ~~`SOTBOX_STATE_WAITING_FOR_SIGNAL` (value 7) is
 never set and never tested anywhere — `rt_sigtimedwait` and `rt_sigsuspend` have
-no dispatch entry at all; `SOTBOX_STATE_EXITED` is never passed to
-`sotbox_set_state`; and `REAPING`, `REAPED` and `FAILED` are set but never
-tested.
+no dispatch entry at all~~ (2026-10-10: `rt_sigsuspend`/`pause` park in it with
+`LUCAS_PARK_SIGNAL`, and a signal with a handler wakes it — see the note below);
+`SOTBOX_STATE_EXITED` is never passed to `sotbox_set_state`; and `REAPING`,
+`REAPED` and `FAILED` are set but never tested.
+
+**2026-10-10 · what changed in the park/wake map.** Three things, all measured
+with `tools/lucas-abi-probe-gate.py` (the same libc-less binary on this Linux
+and inside the guest, 44 checks identical):
+
+- *A signal wakes a park.* `lucas_signals_wake_parked()` (signals.c) is the one
+  place that interrupts whatever the target is parked in when a handler will
+  run: `sigsuspend`/`pause` (-EINTR), `wait4` (-EINTR, or restarted in place
+  under `SA_RESTART` by leaving `rip` on the `syscall` and `rax` on the number —
+  the ERESTARTSYS shape), `nanosleep` (-EINTR with `rem` written), a blocking
+  `read` on timerfd/signalfd/inotify, recv and the console. `kill()` from
+  another process finally honours the target's disposition (handler → queue +
+  wake; `SIG_IGN` → nothing; default → terminate or ignore as Linux does); it
+  used to terminate on SIGTERM regardless of a `trap`, and ignore SIGUSR1.
+- *Parks have deadlines.* `parks[].deadline_ms` is set by `poll`/`ppoll`/
+  `epoll_wait`/`epoll_pwait2`/`(p)select` with a finite timeout and
+  `iomux_park_timeout_scan()` (idle branch, next to the futex scan) resumes
+  them with 0. Before this an `epoll_wait(…, 100 ms)` with nothing ready parked
+  until a pipe or socket happened to wake it. A new park family,
+  `WAITING_FOR_FDEVENT` / `lucas_fdevent_park()` (parks.c), carries the
+  blocking reads of timerfd, signalfd and inotify; the producer copies the
+  bytes and resumes with the length.
+- *One more fork bug of the "field copied wholesale" family.* `fork` copied
+  `timer_reply_cslot` and `console_reply_cslot` — the PERMANENT reply cslots —
+  into the child, so a child's first `nanosleep` did `gm_cap_delete` +
+  `SaveCaller` on the parent's slot while the parent was asleep in it. The
+  parent's wake wrote its registers and sent to a cap that now belonged to the
+  child: the child re-ran its syscall, the parent never came back. Seen as a
+  parent that forks, sleeps 100 ms and hangs forever (abi_probe,
+  `kill-default-terminates`). `fork.c` now zeroes both cslots and `parks[]`.
+  Same family, outside the parks: the per-box open-file-description table
+  (`ofd_cursor[]`) was also copied, so parent and child wrote from the same
+  offset over each other — `(echo a; echo b) > f` kept only `b`. The offset
+  now lives in a global table (`src/lucas/ofd.c`) that fork references and the
+  last close releases.
 
 **2 · Wakes are O(slots) per pass, at 65 kHz.** Every `*_resume_parked()`
 rescans all eight slots on every pass — about half a million scans a second to

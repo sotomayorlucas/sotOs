@@ -1,0 +1,481 @@
+/* abi_probe · señales entre procesos, esperas de señal, timers, timerfd, pidfd, waitid, inotify, signalfd y timeouts
+ * de poll/epoll/select, medidos con syscalls CRUDAS (sin libc) para que el mismo binario corra en el Linux anfitrion
+ * y dentro del señuelo, y el gate (tools/lucas-abi-probe-gate.py) compare las dos salidas linea por linea.
+ *
+ * Cada comprobacion imprime `CHECK <nombre> <valor>`; el valor tiene que ser IDENTICO en los dos lados.  Lo que no
+ * puede ser identico (un pid, un tiempo) se reduce a un hecho (pidok=1, timed=1).  Termina con `DONE`.
+ *
+ *   cc -O2 -static -nostdlib -no-pie -fno-stack-protector -fno-asynchronous-unwind-tables -ffreestanding -o abiprobe abi_probe.c
+ *   ./abiprobe /ruta/al/propio/abiprobe        (el primer argumento es su propia ruta: hace falta para el exec)
+ */
+typedef unsigned long u64; typedef long i64; typedef unsigned int u32; typedef int i32; typedef unsigned char u8;
+
+static i64 sc(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f)
+{
+    i64 ret;
+    register i64 r10 __asm__("r10") = d;
+    register i64 r8  __asm__("r8")  = e;
+    register i64 r9  __asm__("r9")  = f;
+    __asm__ volatile ("syscall" : "=a"(ret) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
+    return ret;
+}
+#define S0(n) sc(n,0,0,0,0,0,0)
+#define S1(n,a) sc(n,(i64)(a),0,0,0,0,0)
+#define S2(n,a,b) sc(n,(i64)(a),(i64)(b),0,0,0,0)
+#define S3(n,a,b,c) sc(n,(i64)(a),(i64)(b),(i64)(c),0,0,0)
+#define S4(n,a,b,c,d) sc(n,(i64)(a),(i64)(b),(i64)(c),(i64)(d),0,0)
+#define S5(n,a,b,c,d,e) sc(n,(i64)(a),(i64)(b),(i64)(c),(i64)(d),(i64)(e),0)
+#define S6(n,a,b,c,d,e,f) sc(n,(i64)(a),(i64)(b),(i64)(c),(i64)(d),(i64)(e),(i64)(f))
+
+enum { N_read=0, N_write=1, N_open=2, N_close=3, N_poll=7, N_rt_sigaction=13, N_rt_sigprocmask=14, N_pwritev2=328,
+       N_pipe=22, N_select=23, N_nanosleep=35, N_getpid=39, N_fork=57, N_execve=59, N_exit=60, N_wait4=61, N_kill=62,
+       N_rt_sigpending=127, N_rt_sigqueueinfo=129, N_rt_sigsuspend=130, N_getppid=110, N_pause=34, N_unlink=87, N_mkdir=83, N_rmdir=84,
+       N_timer_create=222, N_timer_settime=223, N_timer_gettime=224, N_timer_getoverrun=225, N_timer_delete=226,
+       N_clock_gettime=228, N_epoll_create1=291, N_epoll_ctl=233, N_epoll_wait=232, N_epoll_pwait2=441, N_ppoll=271,
+       N_inotify_init1=294, N_inotify_add_watch=254, N_inotify_rm_watch=255, N_signalfd4=289, N_timerfd_create=283,
+       N_timerfd_settime=286, N_timerfd_gettime=287, N_waitid=247, N_pidfd_open=434, N_pidfd_send_signal=424,
+       N_process_vm_readv=310, N_preadv2=327, N_sync_file_range=277, N_exit_group=231 };
+
+/* ---- salida ------------------------------------------------------------ */
+static char obuf[4096]; static int olen;
+static void oflush(void) { if (olen) { (void)S3(N_write, 1, obuf, olen); olen = 0; } }
+static void outs(const char *s) { while (*s) { if (olen == (int)sizeof obuf) oflush(); obuf[olen++] = *s++; } }
+static void outd(i64 v) { char t[24]; int i = 23; t[i] = 0; int neg = v < 0; u64 u = neg ? (u64)(-v) : (u64)v;
+    do { t[--i] = (char)('0' + u % 10); u /= 10; } while (u); if (neg) t[--i] = '-'; outs(t + i); }
+static void outx(u64 v) { char t[20]; int i = 19; t[i] = 0; do { t[--i] = "0123456789abcdef"[v & 15]; v >>= 4; } while (v); outs("0x"); outs(t + i); }
+static void check(const char *name) { outs("CHECK "); outs(name); outs(" "); }
+static void endl(void) { outs("\n"); oflush(); }
+static void errname(i64 rc) {
+    switch (-rc) { case 4: outs("EINTR"); break; case 11: outs("EAGAIN"); break; case 22: outs("EINVAL"); break;
+        case 3: outs("ESRCH"); break; case 1: outs("EPERM"); break; case 2: outs("ENOENT"); break; case 9: outs("EBADF"); break;
+        case 10: outs("ECHILD"); break; case 29: outs("ESPIPE"); break; case 95: outs("EOPNOTSUPP"); break; case 38: outs("ENOSYS"); break;
+        default: if (rc < 0) { outs("E"); outd(-rc); } else outd(rc); }
+}
+
+static void *memset_(void *d, int c, u64 n) { u8 *p = d; while (n--) *p++ = (u8)c; return d; }
+void *memset(void *d, int c, u64 n) { return memset_(d, c, n); }
+void *memcpy(void *d, const void *s, u64 n) { u8 *p = d; const u8 *q = s; while (n--) *p++ = *q++; return d; }
+static int streq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
+
+/* ---- tiempo ------------------------------------------------------------ */
+struct ts { i64 s, ns; };
+static i64 now_ms(void) { struct ts t; (void)S2(N_clock_gettime, 1, &t); return t.s * 1000 + t.ns / 1000000; }
+static void sleep_ms(i64 ms) { struct ts t = { ms / 1000, (ms % 1000) * 1000000 }; (void)S2(N_nanosleep, &t, 0); }
+
+/* ---- señales ----------------------------------------------------------- */
+struct ksa { void (*h)(int, void *, void *); u64 flags; void (*restorer)(void); u64 mask; };
+#define SA_SIGINFO 4u
+#define SA_RESTORER 0x04000000u
+#define SA_RESTART 0x10000000u
+extern void sig_restorer(void);
+__asm__(".text\n.global sig_restorer\nsig_restorer:\n mov $15, %eax\n syscall\n");
+
+static volatile int g_ran, g_sig, g_code, g_pid, g_status; static volatile u64 g_value;
+static void handler(int sig, void *info_, void *uc)
+{
+    (void)uc;
+    u8 *info = info_;
+    i32 v;
+    g_ran++; g_sig = sig;
+    memcpy(&v, info + 8, 4);  g_code = v;
+    memcpy(&v, info + 16, 4); g_pid = v;
+    memcpy(&v, info + 24, 4); g_status = v;
+    memcpy((void *)&g_value, info + 24, 8);
+}
+static void install(int sig, int restart)
+{
+    struct ksa sa; memset(&sa, 0, sizeof sa);
+    sa.h = handler; sa.flags = SA_SIGINFO | SA_RESTORER | (restart ? SA_RESTART : 0); sa.restorer = sig_restorer;
+    (void)S4(N_rt_sigaction, sig, &sa, 0, 8);
+}
+static void set_disp(int sig, u64 h)
+{
+    struct ksa sa; memset(&sa, 0, sizeof sa);
+    sa.h = (void (*)(int, void *, void *))h; sa.flags = SA_RESTORER; sa.restorer = sig_restorer;
+    (void)S4(N_rt_sigaction, sig, &sa, 0, 8);
+}
+static u64 query_disp(int sig) { struct ksa o; memset(&o, 0, sizeof o); (void)S4(N_rt_sigaction, sig, 0, &o, 8); return (u64)o.h; }
+static void block(int sig, int on) { u64 m = 1ull << (sig - 1); (void)S4(N_rt_sigprocmask, on ? 0 : 1, &m, 0, 8); }
+static u64 curmask(void) { u64 m = 0; (void)S4(N_rt_sigprocmask, 0, 0, &m, 8); return m; }
+static void reset(void) { g_ran = 0; g_sig = 0; g_code = 0; g_pid = 0; g_status = 0; g_value = 0; }
+
+static i64 my_pid; static const char *my_path;
+
+/* ---- hijos ------------------------------------------------------------- */
+/* flags: 1 = ignorar SIGTERM · 2 = SIGUSR1 a SIG_DFL (el hijo hereda los handlers del padre) */
+static i64 spawn_sleep_exit(i64 ms, int code, int flags)
+{
+    i64 p = S0(N_fork);
+    if (p == 0) {
+        if (flags & 1) set_disp(15, 1);
+        if (flags & 2) set_disp(10, 0);
+        i64 end = now_ms() + ms;
+        while (now_ms() < end) sleep_ms(20);
+        (void)S1(N_exit_group, code);
+    }
+    return p;
+}
+static i64 wait_status(i64 pid, int nohang, i64 *rc_out)
+{
+    i32 st = -1;
+    i64 rc = S4(N_wait4, pid, &st, nohang ? 1 : 0, 0);
+    if (rc_out) *rc_out = rc;
+    return st;
+}
+
+/* ---- timers ------------------------------------------------------------ */
+struct itspec { i64 is, ins, vs, vns; };
+static i64 arm_posix(i32 *id, i64 ms)
+{
+    i64 r = S3(N_timer_create, 0, 0, id);
+    if (r) return r;
+    struct itspec it = { 0, 0, ms / 1000, (ms % 1000) * 1000000 };
+    return S4(N_timer_settime, *id, 0, &it, 0);
+}
+
+/* ====================================================================== */
+static void t_sig_self(void)
+{
+    reset(); install(10, 0);
+    (void)S2(N_kill, my_pid, 10);
+    check("sig-self-handler"); outs("ran="); outd(g_ran); outs(" code="); outd(g_code); outs(" pidok="); outd(g_pid == my_pid); endl();
+}
+static void t_sigqueue(void)
+{
+    reset(); install(12, 0);
+    u8 info[128]; memset(info, 0, sizeof info);
+    i32 v = 12; memcpy(info + 0, &v, 4); v = -1; memcpy(info + 8, &v, 4); u64 val = 4660; memcpy(info + 24, &val, 8);
+    i64 rc = S3(N_rt_sigqueueinfo, my_pid, 12, info);
+    check("sigqueue-value"); outs("rc="); errname(rc); outs(" ran="); outd(g_ran); outs(" code="); outd(g_code); outs(" value="); outd((i64)g_value); endl();
+    /* fabricar un si_code del nucleo para OTRO proceso es EPERM */
+    v = 0; memcpy(info + 8, &v, 4);
+    rc = S3(N_rt_sigqueueinfo, S0(N_getppid), 12, info);
+    check("sigqueue-forge-other"); errname(rc); endl();
+}
+static void t_sigpending_suspend(void)
+{
+    reset(); install(10, 0);
+    block(10, 1);
+    (void)S2(N_kill, my_pid, 10);
+    u64 pend = 0; (void)S2(N_rt_sigpending, &pend, 8);
+    int pending = (pend >> 9) & 1, ran_blocked = g_ran;
+    u64 empty = 0;
+    i64 rc = S2(N_rt_sigsuspend, &empty, 8);
+    u64 after = curmask();
+    check("sigpending-suspend"); outs("pending="); outd(pending); outs(" ran_while_blocked="); outd(ran_blocked);
+    outs(" suspend="); errname(rc); outs(" ran="); outd(g_ran); outs(" mask_restored="); outd((after >> 9) & 1); endl();
+    block(10, 0);
+}
+static void t_pause_child(void)
+{
+    reset(); install(10, 0);
+    i64 p = S0(N_fork);
+    if (p == 0) { sleep_ms(100); (void)S2(N_kill, S0(N_getppid), 10); (void)S1(N_exit_group, 0); }
+    i64 rc = S0(N_pause);
+    i64 st = wait_status(p, 0, 0);
+    check("pause-child-signal"); outs("pause="); errname(rc); outs(" ran="); outd(g_ran); outs(" pidok="); outd(g_pid == p); outs(" child="); outd(st); endl();
+}
+static void t_sigchld(void)
+{
+    reset(); install(17, 0);
+    i64 p = spawn_sleep_exit(50, 7, 0);
+    i64 rc = S0(N_pause);
+    i64 st = wait_status(p, 0, 0);
+    check("sigchld"); outs("pause="); errname(rc); outs(" code="); outd(g_code); outs(" status="); outd(g_status);
+    outs(" pidok="); outd(g_pid == p); outs(" wstatus="); outd(st); endl();
+    set_disp(17, 0);
+}
+static void t_kill_ignored(void)
+{
+    i64 p = spawn_sleep_exit(1500, 0, 1);
+    sleep_ms(100);
+    (void)S2(N_kill, p, 15);
+    sleep_ms(150);
+    i64 rc; (void)wait_status(p, 1, &rc);
+    int alive = rc == 0;
+    (void)S2(N_kill, p, 9);
+    i64 st = wait_status(p, 0, 0);
+    check("kill-ignored-survives"); outs("alive_after_term="); outd(alive); outs(" sig="); outd(st & 0x7f); endl();
+}
+static void step(const char *s) { outs("# "); outs(s); outs("\n"); oflush(); }
+static void t_kill_default(void)
+{
+    step("kill-default: fork");
+    i64 p = spawn_sleep_exit(1500, 0, 2);
+    step("kill-default: sleep");
+    sleep_ms(100);
+    step("kill-default: kill");
+    (void)S2(N_kill, p, 10);
+    step("kill-default: wait4");
+    i64 st = wait_status(p, 0, 0);
+    check("kill-default-terminates"); outs("sig="); outd(st & 0x7f); outs(" exited="); outd((st & 0x7f) == 0); endl();
+}
+static void t_kill_zero_esrch(void)
+{
+    i64 a = S2(N_kill, my_pid, 0), b = S2(N_kill, 999999, 0);
+    check("kill-probe"); outs("self="); errname(a); outs(" nobody="); errname(b); endl();
+}
+static void t_timer_posix(void)
+{
+    reset(); install(14, 0);
+    i32 id = -1;
+    i64 c = arm_posix(&id, 50);
+    struct itspec cur; memset(&cur, 0, sizeof cur);
+    (void)S2(N_timer_gettime, id, &cur);
+    int armed = cur.vs == 0 && cur.vns > 0 && cur.vns <= 50000000;
+    i64 rc = S0(N_pause);
+    i64 ov = S1(N_timer_getoverrun, id);
+    i64 del = S1(N_timer_delete, id);
+    struct itspec it = { 0, 0, 1, 0 };
+    i64 after = S4(N_timer_settime, id, 0, &it, 0);
+    check("timer-posix"); outs("create="); errname(c); outs(" armed="); outd(armed); outs(" pause="); errname(rc);
+    outs(" sig="); outd(g_sig); outs(" code="); outd(g_code); outs(" overrun="); outd(ov); outs(" delete="); errname(del);
+    outs(" after_delete="); errname(after); endl();
+    /* clockid y sigevent invalidos */
+    i64 bad = S3(N_timer_create, 99, 0, &id);
+    u8 sev[64]; memset(sev, 0, sizeof sev); i32 v = 2 /*SIGEV_THREAD*/; memcpy(sev + 12, &v, 4);
+    i64 bad2 = S3(N_timer_create, 0, sev, &id);
+    check("timer-invalid"); outs("clock="); errname(bad); outs(" sigev_thread="); errname(bad2); endl();
+}
+static void t_timer_wait4(int restart)
+{
+    reset(); install(14, restart);
+    i32 id = -1; (void)arm_posix(&id, 50);
+    i64 p = spawn_sleep_exit(400, 3, 0);
+    i64 rc1; i64 st = wait_status(p, 0, &rc1);
+    i64 rc2 = 0;
+    if (rc1 < 0) st = wait_status(p, 0, &rc2);
+    (void)S1(N_timer_delete, id);
+    check(restart ? "timer-wait4-restart" : "timer-wait4-eintr");
+    outs("first="); if (rc1 < 0) errname(rc1); else outs(rc1 == p ? "pid" : "other");
+    outs(" ran="); outd(g_ran); outs(" status="); outd((st >> 8) & 0xff);
+    if (!restart) { outs(" second="); outs(rc2 == p ? "pid" : "other"); }
+    endl();
+}
+static void t_nanosleep_eintr(void)
+{
+    reset(); install(14, 0);
+    i32 id = -1; (void)arm_posix(&id, 50);
+    struct ts req = { 1, 0 }, rem = { 0, 0 };
+    i64 rc = S2(N_nanosleep, &req, &rem);
+    (void)S1(N_timer_delete, id);
+    check("nanosleep-eintr"); outs("rc="); errname(rc); outs(" ran="); outd(g_ran);
+    outs(" rem_ok="); outd(rem.s == 0 && rem.ns > 500000000 && rem.ns < 1000000000); endl();
+}
+static void t_timerfd(void)
+{
+    i64 fd = S2(N_timerfd_create, 1, 0x800);
+    u64 v = 0;
+    i64 e1 = S3(N_read, fd, &v, 8);
+    struct itspec it = { 0, 30000000, 0, 30000000 };
+    (void)S4(N_timerfd_settime, fd, 0, &it, 0);
+    struct { i32 fd; short ev, rev; } pf = { (i32)fd, 1, 0 };
+    i64 pr = S3(N_poll, &pf, 1, 1000);
+    i64 n = S3(N_read, fd, &v, 8);
+    i64 small = S3(N_read, fd, &v, 4);
+    i64 w = S3(N_write, fd, &v, 8);
+    struct itspec z = { 0, 0, 0, 0 }, old; memset(&old, 0, sizeof old);
+    (void)S4(N_timerfd_settime, fd, 0, &z, &old);
+    struct itspec cur; memset(&cur, 0, sizeof cur);
+    (void)S2(N_timerfd_gettime, fd, &cur);
+    i64 e2 = S3(N_read, fd, &v, 8);
+    (void)S1(N_close, fd);
+    check("timerfd"); outs("nb="); errname(e1); outs(" poll="); outd(pr); outs(" pollin="); outd(pf.rev & 1);
+    outs(" read="); outd(n); outs(" expirations_ge1="); outd(v >= 1); outs(" small="); errname(small); outs(" write="); errname(w);
+    outs(" old_interval_ms="); outd(old.ins / 1000000); outs(" disarmed="); outd(cur.vs == 0 && cur.vns == 0); outs(" after_disarm="); errname(e2); endl();
+    /* bloqueante · un solo disparo */
+    fd = S2(N_timerfd_create, 0, 0);
+    struct itspec one = { 0, 0, 0, 30000000 };
+    (void)S4(N_timerfd_settime, fd, 0, &one, 0);
+    i64 t0 = now_ms(); v = 0;
+    n = S3(N_read, fd, &v, 8);
+    i64 dt = now_ms() - t0;
+    (void)S1(N_close, fd);
+    check("timerfd-blocking"); outs("read="); outd(n); outs(" value="); outd((i64)v); outs(" waited="); outd(dt >= 20 && dt < 5000); endl();
+    i64 bad = S2(N_timerfd_create, 5, 0), bad2 = S2(N_timerfd_create, 1, 0x1234);
+    i64 nofd = S4(N_timerfd_settime, 1, 0, &one, 0);
+    check("timerfd-invalid"); outs("clock="); errname(bad); outs(" flags="); errname(bad2); outs(" not_timerfd="); errname(nofd); endl();
+}
+static void t_timeouts(void)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 ep = S1(N_epoll_create1, 0);
+    struct { u32 ev; u64 data; } __attribute__((packed)) ee = { 1, 7 };
+    (void)S4(N_epoll_ctl, ep, 1, pfd[0], &ee);
+    u8 evs[64];
+    i64 t0 = now_ms(); i64 r1 = S4(N_epoll_wait, ep, evs, 4, 100); i64 d1 = now_ms() - t0;
+    struct { i32 fd; short ev, rev; } pf = { pfd[0], 1, 0 };
+    t0 = now_ms(); i64 r2 = S3(N_poll, &pf, 1, 100); i64 d2 = now_ms() - t0;
+    u64 rset[16]; memset(rset, 0, sizeof rset); rset[pfd[0] / 64] |= 1ull << (pfd[0] % 64);
+    struct { i64 s, us; } tv = { 0, 100000 };
+    t0 = now_ms(); i64 r3 = S5(N_select, pfd[0] + 1, rset, 0, 0, &tv); i64 d3 = now_ms() - t0;
+    struct ts pts = { 0, 100000000 };
+    pf.rev = 0; t0 = now_ms(); i64 r4 = S5(N_ppoll, &pf, 1, &pts, 0, 8); i64 d4 = now_ms() - t0;
+    struct ts ets = { 0, 100000000 };
+    t0 = now_ms(); i64 r5 = S6(N_epoll_pwait2, ep, evs, 4, &ets, 0, 8); i64 d5 = now_ms() - t0;
+    i64 r0 = S4(N_epoll_wait, ep, evs, 4, 0);
+    (void)S1(N_close, ep); (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+    #define TIMED(d) ((d) >= 90 && (d) < 5000)
+    check("timeouts"); outs("epoll="); outd(r1); outs("/"); outd(TIMED(d1)); outs(" poll="); outd(r2); outs("/"); outd(TIMED(d2));
+    outs(" select="); outd(r3); outs("/"); outd(TIMED(d3)); outs(" ppoll="); outd(r4); outs("/"); outd(TIMED(d4));
+    outs(" epoll_pwait2="); outd(r5); outs("/"); outd(TIMED(d5)); outs(" epoll_zero="); outd(r0); endl();
+}
+static void t_pidfd_waitid(void)
+{
+    i64 p = spawn_sleep_exit(150, 5, 0);
+    i64 fd = S2(N_pidfd_open, p, 0);
+    struct { i32 fd; short ev, rev; } pf = { (i32)fd, 1, 0 };
+    i64 early = S3(N_poll, &pf, 1, 0);
+    i64 s0 = S4(N_pidfd_send_signal, fd, 0, 0, 0);
+    i64 pr = S3(N_poll, &pf, 1, 3000);
+    u8 info[128]; memset(info, 0, sizeof info);
+    i64 wr = S5(N_waitid, 3 /*P_PIDFD*/, fd, info, 4 /*WEXITED*/, 0);
+    i32 ipid, istat, icode; memcpy(&ipid, info + 16, 4); memcpy(&istat, info + 24, 4); memcpy(&icode, info + 8, 4);
+    i64 nobody = S2(N_pidfd_open, 999999, 0);
+    i64 badflag = S2(N_pidfd_open, my_pid, 0x3);
+    (void)S1(N_close, fd);
+    check("pidfd"); outs("open="); outd(fd >= 0); outs(" early="); outd(early); outs(" sig0="); errname(s0); outs(" poll="); outd(pr);
+    outs(" pollin="); outd(pf.rev & 1); outs(" waitid="); errname(wr); outs(" pidok="); outd(ipid == p); outs(" status="); outd(istat);
+    outs(" code="); outd(icode); outs(" nobody="); errname(nobody); outs(" badflag="); errname(badflag); endl();
+    /* waitid P_PID y ECHILD */
+    p = spawn_sleep_exit(10, 9, 0);
+    memset(info, 0, sizeof info);
+    wr = S5(N_waitid, 1, p, info, 4, 0);
+    memcpy(&ipid, info + 16, 4); memcpy(&istat, info + 24, 4);
+    i64 none = S5(N_waitid, 0, 0, info, 4 | 1, 0);
+    i64 badopt = S5(N_waitid, 0, 0, info, 0, 0);
+    check("waitid-pid"); outs("rc="); errname(wr); outs(" pidok="); outd(ipid == p); outs(" status="); outd(istat);
+    outs(" nochild="); errname(none); outs(" badopt="); errname(badopt); endl();
+}
+static void t_process_vm(void)
+{
+    char src[8] = "hola!"; char dst[8]; memset(dst, 0, sizeof dst);
+    struct { void *b; u64 l; } l = { dst, 5 }, r = { src, 5 };
+    i64 n = S6(N_process_vm_readv, my_pid, &l, 1, &r, 1, 0);
+    i64 other = S6(N_process_vm_readv, S0(N_getppid), &l, 1, &r, 1, 0);
+    i64 badf = S6(N_process_vm_readv, my_pid, &l, 1, &r, 1, 7);
+    check("process-vm"); outs("n="); outd(n); outs(" match="); outd(streq(src, dst)); outs(" other="); errname(other); outs(" badflags="); errname(badf); endl();
+}
+static void t_preadv2_sync(const char *dir)
+{
+    char path[128]; int i = 0; while (dir[i]) { path[i] = dir[i]; i++; } const char *n = "/f.txt"; while (*n) path[i++] = *n++; path[i] = 0;
+    i64 fd = S3(N_open, path, 0x42 /*O_RDWR|O_CREAT*/, 0644);
+    char hello[6] = "hello"; struct { void *b; u64 l; } iov = { hello, 5 };
+    i64 w = S6(N_pwritev2, fd, &iov, 1, 0, 0, 4 /*RWF_SYNC*/);
+    char buf[8]; memset(buf, 0, sizeof buf); iov.b = buf; iov.l = 5;
+    i64 r = S6(N_preadv2, fd, &iov, 1, 0, 0, 0);
+    i64 r2 = S6(N_preadv2, fd, &iov, 1, -1, -1, 0);        /* desde el cursor (que pwritev2 no movio) */
+    i64 bad = S6(N_preadv2, fd, &iov, 1, 0, 0, 0x1000);
+    i64 sfr = S4(N_sync_file_range, fd, 0, 0, 0);
+    i64 sfr_bad = S4(N_sync_file_range, fd, 0, 0, 0x40);
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 sfr_pipe = S4(N_sync_file_range, pfd[0], 0, 0, 0);
+    (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+    (void)S1(N_close, fd); (void)S1(N_unlink, path);
+    check("preadv2-sync"); outs("w="); outd(w); outs(" r="); outd(r); outs(" match="); outd(streq(buf, "hello")); outs(" r_cursor="); outd(r2);
+    outs(" badflag="); errname(bad); outs(" sfr="); errname(sfr); outs(" sfr_bad="); errname(sfr_bad); outs(" sfr_pipe="); errname(sfr_pipe); endl();
+}
+/* lee todos los eventos disponibles y los imprime como mask[:nombre] separados por coma */
+static void ino_dump(i64 ifd)
+{
+    u8 buf[1024]; i64 n = S3(N_read, ifd, buf, sizeof buf);
+    if (n < 0) { errname(n); return; }
+    i64 off = 0; int first = 1;
+    while (off + 16 <= n) {
+        u32 mask, len; memcpy(&mask, buf + off + 4, 4); memcpy(&len, buf + off + 12, 4);
+        if (!first) outs(",");
+        first = 0;
+        outx(mask); if (len && buf[off + 16]) { outs(":"); outs((char *)buf + off + 16); }
+        off += 16 + len;
+    }
+    if (first) outs("none");
+}
+static void t_inotify(const char *dir)
+{
+    char path[128]; int i = 0; while (dir[i]) { path[i] = dir[i]; i++; } const char *nm = "/w.txt"; while (*nm) path[i++] = *nm++; path[i] = 0;
+    i64 ifd = S1(N_inotify_init1, 0x800);
+    i64 wd = S3(N_inotify_add_watch, ifd, dir, 0x100 | 0x2 | 0x8 | 0x200 | 0x40 | 0x80);
+    i64 noent = S3(N_inotify_add_watch, ifd, "/no/existe/aca", 0x2);
+    i64 nomask = S3(N_inotify_add_watch, ifd, dir, 0);
+    i64 empty = S3(N_read, ifd, path, 0);
+    check("inotify-setup"); outs("wd="); outd(wd); outs(" noent="); errname(noent); outs(" nomask="); errname(nomask); outs(" empty="); errname(empty); endl();
+    i64 fd = S3(N_open, path, 0x41 /*O_WRONLY|O_CREAT*/, 0644);
+    check("inotify-create"); ino_dump(ifd); endl();
+    (void)S3(N_write, fd, "x", 1);
+    check("inotify-modify"); ino_dump(ifd); endl();
+    (void)S1(N_close, fd);
+    check("inotify-close"); ino_dump(ifd); endl();
+    u8 small[8]; i64 tiny;
+    (void)S2(N_mkdir, dir, 0755);  /* ya existe: sin evento */
+    /* un vigia del ARCHIVO mismo, con DELETE_SELF */
+    i64 wd2 = S3(N_inotify_add_watch, ifd, path, 0x400 | 0x2);
+    (void)S1(N_unlink, path);
+    tiny = S3(N_read, ifd, small, 8);
+    check("inotify-delete"); outs("tiny="); errname(tiny); outs(" events="); ino_dump(ifd); endl();
+    i64 rm = S2(N_inotify_rm_watch, ifd, wd), rm2 = S2(N_inotify_rm_watch, ifd, wd2), rmbad = S2(N_inotify_rm_watch, ifd, 999);
+    check("inotify-rm"); outs("rm="); errname(rm); outs(" rm_gone="); errname(rm2); outs(" rm_bad="); errname(rmbad); outs(" events="); ino_dump(ifd); endl();
+    (void)S1(N_close, ifd);
+}
+static void t_signalfd(void)
+{
+    block(10, 1);
+    u64 m = 1ull << 9;
+    i64 fd = S4(N_signalfd4, -1, &m, 8, 0x800);
+    u8 rec[128];
+    i64 e = S3(N_read, fd, rec, 128);
+    (void)S2(N_kill, my_pid, 10);
+    struct { i32 fd; short ev, rev; } pf = { (i32)fd, 1, 0 };
+    i64 pr = S3(N_poll, &pf, 1, 1000);
+    i64 small = S3(N_read, fd, rec, 100);
+    i64 n = S3(N_read, fd, rec, 128);
+    u32 signo, pid; i32 code; memcpy(&signo, rec, 4); memcpy(&code, rec + 8, 4); memcpy(&pid, rec + 12, 4);
+    i64 again = S3(N_read, fd, rec, 128);
+    (void)S1(N_close, fd);
+    block(10, 0);
+    check("signalfd"); outs("empty="); errname(e); outs(" poll="); outd(pr); outs(" small="); errname(small); outs(" n="); outd(n);
+    outs(" signo="); outd(signo); outs(" code="); outd(code); outs(" pidok="); outd(pid == (u32)my_pid); outs(" again="); errname(again); endl();
+}
+/* El hijo exec'd contesta por un PIPE y el padre imprime la linea: asi el orden de
+ * salida no depende de que padre e hijo compartan el offset del archivo. */
+static void t_exec_reset(void)
+{
+    install(10, 0); set_disp(12, 1);
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 p = S0(N_fork);
+    if (p == 0) {
+        (void)S2(33 /*dup2*/, pfd[1], 1);
+        (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+        const char *argv[3] = { my_path, "sigchk", 0 }; const char *envp[1] = { 0 };
+        (void)S3(N_execve, my_path, argv, envp);
+        outs("CHECK exec-reset exec_failed\n"); oflush();
+        (void)S1(N_exit_group, 1);
+    }
+    (void)S1(N_close, pfd[1]);
+    char line[128]; i64 n = S3(N_read, pfd[0], line, sizeof line - 1);
+    (void)S1(N_close, pfd[0]);
+    (void)wait_status(p, 0, 0);
+    if (n > 0) { line[n] = 0; outs(line); oflush(); } else { outs("CHECK exec-reset sin_respuesta\n"); oflush(); }
+    set_disp(12, 0);
+}
+
+int cmain(long argc, char **argv)
+{
+    my_pid = S0(N_getpid);
+    my_path = argc > 1 ? argv[1] : argv[0];
+    if (argc > 1 && streq(argv[1], "sigchk")) {
+        u64 h10 = query_disp(10), h12 = query_disp(12);
+        check("exec-reset"); outs("usr1="); outs(h10 == 0 ? "DFL" : h10 == 1 ? "IGN" : "handler"); outs(" usr2="); outs(h12 == 1 ? "IGN" : h12 == 0 ? "DFL" : "handler"); endl();
+        return 0;
+    }
+    char dir[64]; { const char *b = "/tmp/abi-"; int i = 0; while (b[i]) { dir[i] = b[i]; i++; } i64 v = my_pid; char t[16]; int k = 0;
+                    do { t[k++] = (char)('0' + v % 10); v /= 10; } while (v); while (k) dir[i++] = t[--k]; dir[i] = 0; }
+    (void)S2(N_mkdir, dir, 0755);
+    t_sig_self(); t_sigqueue(); t_sigpending_suspend(); t_pause_child(); t_sigchld(); t_kill_ignored(); t_kill_default();
+    t_kill_zero_esrch(); t_timer_posix(); t_timer_wait4(0); t_timer_wait4(1); t_nanosleep_eintr(); t_timerfd(); t_timeouts();
+    t_pidfd_waitid(); t_process_vm(); t_preadv2_sync(dir); t_inotify(dir); t_signalfd(); t_exec_reset();
+    (void)S1(N_rmdir, dir);
+    outs("DONE\n"); oflush();
+    return 0;
+}
+
+__asm__(".text\n.global _start\n_start:\n xor %rbp, %rbp\n mov (%rsp), %rdi\n lea 8(%rsp), %rsi\n and $-16, %rsp\n call cmain\n mov %eax, %edi\n mov $231, %eax\n syscall\n");

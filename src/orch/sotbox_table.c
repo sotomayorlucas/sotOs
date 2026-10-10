@@ -552,6 +552,10 @@ void sotbox_destroy(int slot) {
      * instrumentacion no corrio y "cero violaciones" no significa nada. */
     sotos_cap_report();
 
+    /* Las descripciones de archivo que esta caja nombraba (tabla global, ofd.c):
+     * un close() nunca corrio para ellas y otra caja puede seguir usandolas. */
+    { extern void lucas_ofd_box_teardown(lucas_state_t *); lucas_ofd_box_teardown(st); }
+
     /* Cerrar los fds de pipe ANTES de destruir la caja.
      *
      * sotbox_destroy solo los CONTABA (sotbox_resource_snapshot) y nunca los
@@ -1158,6 +1162,20 @@ bool sotbox_pid_exists(int pid) {
     return false;
 }
 
+/* ¿Existe un proceso con ESTA identidad (proc_id), vivo o zombi?  Es la pregunta
+ * que wait4 tiene que hacer DESPUES de traducir su argumento a clave: pasarle la
+ * clave a sotbox_pid_exists (que compara contra synthetic_pid, 1..8) decia "ese
+ * pid ya no existe" para cualquier hijo con pid de pantalla > 8 y wait4 contestaba
+ * ECHILD con el hijo vivo.  Medido con abi_probe (kill-ignored-survives). */
+bool sotbox_key_exists(int64_t key) {
+    if (key <= 0) return true;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i)
+        if (g_slots[i] && (int64_t)g_slots[i]->proc_id == key) return true;
+    for (int i = 0; i < MAX_ZOMBIES; ++i)
+        if (g_zombies[i].waiting && (int64_t)g_zombies[i].proc_id == key) return true;
+    return false;
+}
+
 /* wait4 only waits for this process's selected direct children (want == -1
  * for "any"). Used by wait4 to decide whether to park or return -ECHILD. */
 bool sotbox_has_children(int caller_slot, int64_t want) {
@@ -1265,6 +1283,11 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
             (void)lucas_copy_to_client(st, st->waiting_status_vaddr,
                                         &wstatus, sizeof(wstatus));
         }
+        if (st->waiting_waitid && st->waiting_infop_vaddr) {   /* waitid(2) · siginfo_t */
+            extern int lucas_waitid_write_info(lucas_state_t *, uint64_t, int, int);
+            (void)lucas_waitid_write_info(st, st->waiting_infop_vaddr,
+                                          exited_display ? (int)exited_display : exited_pid, wstatus);
+        }
 
         /* Write parent's RAX = exited_pid, RIP += 2 (skip syscall instr).
          * The PARKED thread, not client_tcb: a multi-threaded parent can have
@@ -1282,6 +1305,7 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
              * range (synth-fork pids, selftest pids). */
             uint32_t disp = exited_display;
             regs.rax = (uint64_t)(disp ? (int)disp : exited_pid);
+            if (st->waiting_waitid) regs.rax = 0;   /* waitid devuelve 0, el pid va en el siginfo */
             regs.rip += 2;
             regs.rcx = regs.rip;    /* mirror for sysret path */
             regs.r11 = regs.rflags;

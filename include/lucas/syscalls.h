@@ -405,4 +405,33 @@
 #define LX_SYS_mlock2            325  /* handlers_misc.c */
 #define LX_SYS_eventfd           284  /* handlers_misc.c */
 
+/* segunda tanda · señales entre procesos, timers POSIX, timerfd, pidfd, inotify y companía */
+#define LX_SYS_rt_sigpending     127  /* signals.c */
+#define LX_SYS_rt_sigqueueinfo   129  /* handlers_proc.c */
+#define LX_SYS_rt_sigsuspend     130  /* signals.c */
+#define LX_SYS_pause              34  /* signals.c */
+#define LX_SYS_timer_create      222  /* timers.c */
+#define LX_SYS_timer_settime     223
+#define LX_SYS_timer_gettime     224
+#define LX_SYS_timer_getoverrun  225
+#define LX_SYS_timer_delete      226
+#define LX_SYS_timerfd_create    283
+#define LX_SYS_timerfd_settime   286
+#define LX_SYS_timerfd_gettime   287
+#define LX_SYS_waitid            247  /* handlers_misc.c */
+#define LX_SYS_rt_tgsigqueueinfo 297  /* handlers_proc.c */
+#define LX_SYS_sync_file_range   277  /* handlers_misc.c */
+#define LX_SYS_process_vm_readv  310
+#define LX_SYS_process_vm_writev 311
+#define LX_SYS_preadv2           327
+#define LX_SYS_pwritev2          328
+#define LX_SYS_pidfd_send_signal 424
+#define LX_SYS_pidfd_open        434
+#define LX_SYS_pidfd_getfd       438
+#define LX_SYS_epoll_pwait2      441
+#define LX_SYS_inotify_init      253  /* inotify.c */
+#define LX_SYS_inotify_add_watch 254
+#define LX_SYS_inotify_rm_watch  255
+#define LX_SYS_inotify_init1     294
+
 #endif /* SOTOS_LUCAS_SYSCALLS_H */

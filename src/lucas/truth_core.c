@@ -108,6 +108,11 @@ int truth_proc_fd_target(const struct lucas_state *st, int fd, char *out, size_t
     case LUCAS_FD_EPOLL:
         n = snprintf(out, cap, "anon_inode:[eventpoll]");
         break;
+    case LUCAS_FD_EVENTFD:  n = snprintf(out, cap, "anon_inode:[eventfd]");  break;
+    case LUCAS_FD_TIMERFD:  n = snprintf(out, cap, "anon_inode:[timerfd]");  break;
+    case LUCAS_FD_SIGNALFD: n = snprintf(out, cap, "anon_inode:[signalfd]"); break;
+    case LUCAS_FD_INOTIFY:  n = snprintf(out, cap, "anon_inode:inotify");    break;
+    case LUCAS_FD_PIDFD:    n = snprintf(out, cap, "anon_inode:[pidfd]");    break;
     case LUCAS_FD_FB:
         n = snprintf(out, cap, "/dev/fb0");
         break;

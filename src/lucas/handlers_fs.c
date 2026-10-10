@@ -727,6 +727,9 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     if (fd_not_writable(&st->fds[fd])) return -(int64_t)LX_EBADF;
     if (st->fds[fd].kind == LUCAS_FD_EVENTFD)
         return lucas_eventfd_write(st, &st->fds[fd], buf_vaddr, count);
+    if (st->fds[fd].kind == LUCAS_FD_TIMERFD || st->fds[fd].kind == LUCAS_FD_SIGNALFD ||
+        st->fds[fd].kind == LUCAS_FD_INOTIFY || st->fds[fd].kind == LUCAS_FD_PIDFD)
+        return -(int64_t)LX_EINVAL;      /* solo se leen · Linux: EINVAL */
 
     /* RLIMIT_FSIZE · el limite de tamaño de archivo se aplica ACA, y de dos
      * formas distintas segun donde caiga el cursor:
@@ -883,6 +886,10 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 }
                 lucas_set_current_caller(NULL);
                 fmap_wrote(st, (int)fd, wr_off0, (int64_t)total);
+                if (total > 0 && e->fd_path[0]) {
+                    extern void lucas_inotify_modified(const char *);
+                    lucas_inotify_modified(e->fd_path);
+                }
                 break;
             }
             return -(int64_t)LX_EBADF;
@@ -1177,6 +1184,27 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     switch (e->kind) {
         case LUCAS_FD_EVENTFD:
             rc = lucas_eventfd_read(st, e, buf_vaddr, count);
+            goto out;
+        case LUCAS_FD_TIMERFD: {
+            extern int64_t lucas_timerfd_read(lucas_state_t *, lucas_fd_t *, int, uint64_t, uint64_t);
+            rc = lucas_timerfd_read(st, e, (int)fd, buf_vaddr, count);
+            if (rc == LUCAS_WAIT4_DEFERRED) return rc;
+            goto out;
+        }
+        case LUCAS_FD_SIGNALFD: {
+            extern int64_t lucas_signalfd_read(lucas_state_t *, lucas_fd_t *, int, uint64_t, uint64_t);
+            rc = lucas_signalfd_read(st, e, (int)fd, buf_vaddr, count);
+            if (rc == LUCAS_WAIT4_DEFERRED) return rc;
+            goto out;
+        }
+        case LUCAS_FD_INOTIFY: {
+            extern int64_t lucas_inotify_read(lucas_state_t *, lucas_fd_t *, int, uint64_t, uint64_t);
+            rc = lucas_inotify_read(st, e, (int)fd, buf_vaddr, count);
+            if (rc == LUCAS_WAIT4_DEFERRED) return rc;
+            goto out;
+        }
+        case LUCAS_FD_PIDFD:
+            rc = -(int64_t)LX_EINVAL;   /* un pidfd no se lee (Linux: EINVAL) */
             goto out;
         case LUCAS_FD_STDIO:
             if (fd == 0 || e->is_console_tty) {   /* fd0, or /dev/tty (bash readline) */
@@ -2117,6 +2145,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     int slen = lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath));
     if (slen < 0) return -(int64_t)LX_EFAULT;
     char path[LUCAS_PATH_MAX];
+    int created_hint = 0, isdir_hint = 0;                  /* inotify · IN_CREATE / IN_ISDIR */
     if (g_open_path_override) {                            /* openat dir-fd path */
         strncpy(path, g_open_path_override, sizeof(path) - 1);
         path[sizeof(path) - 1] = '\0';
@@ -2216,6 +2245,8 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
         int have = (vm && vm->ops->stat &&
                     vm->ops->stat(vm->backend_state, sfx, &sb) >= 0);
         int isdir = have && (sb.st_mode & LX_S_IFMT) == LX_S_IFDIR;
+        created_hint = (o_creat && !have);
+        isdir_hint   = isdir;
 
         /* O_CREAT|O_EXCL on ANYTHING that already exists is EEXIST, and that
          * is decided before the directory rules: the caller asked to create
@@ -2557,6 +2588,8 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     st->fds[fd].fd_path[sizeof(st->fds[fd].fd_path) - 1] = '\0';
     LUCAS_FS_TRACE("open path=%s flags=0x%lx -> fd=%d", path,
                    (unsigned long)flags, fd);
+    { extern void lucas_inotify_opened(const char *, int, int);
+      lucas_inotify_opened(path, created_hint, isdir_hint); }
     return (int64_t)fd;
 }
 
@@ -2611,6 +2644,10 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
              * inode is still resolvable. */
             { int rli = reclock_inode_of(st, fd);
               if (rli >= 0) lucas_reclock_release_inode(st->synthetic_pid, rli); }
+            if (e->fd_path[0]) {
+                extern void lucas_inotify_closed(const char *, int);
+                lucas_inotify_closed(e->fd_path, (e->flags & 3) != 0);
+            }
             /* N3/D3 · a lazy file-backed mmap region pinned this fd's VFS
              * handle; lazy faults read through it AFTER the guest closes the
              * .so fd.  Skip op_close so the backend handle stays alive (the
@@ -2630,6 +2667,22 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
             /* OBSD- OMALLOC · junk on free. */
             memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return (int64_t)rc;
+        case LUCAS_FD_TIMERFD: {
+            extern void lucas_timerfd_close(lucas_state_t *, lucas_fd_t *, int);
+            lucas_timerfd_close(st, e, (int)fd);
+            lucas_fd_release_cursor(st, e);
+            memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
+            return 0;
+        }
+        case LUCAS_FD_INOTIFY: {
+            extern void lucas_inotify_close(lucas_state_t *, lucas_fd_t *, int);
+            lucas_inotify_close(st, e, (int)fd);
+            lucas_fd_release_cursor(st, e);
+            memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
+            return 0;
+        }
+        case LUCAS_FD_SIGNALFD:
+        case LUCAS_FD_PIDFD:
         case LUCAS_FD_EVENTFD:
             /* An eventfd has no backend handle, so it must be closed HERE: the
              * fall-through below ends in `if (!e->mount) return -EBADF`, and a
@@ -3256,6 +3309,10 @@ int64_t lucas_fstat_fill(lucas_state_t *st, uint64_t fd, struct lx_stat *out) {
     if (fd >= LUCAS_MAX_FDS) { rc = -(int64_t)LX_EBADF; goto out; }
     lucas_fd_t *e = &st->fds[fd];
     switch (e->kind) {
+        case LUCAS_FD_TIMERFD:
+        case LUCAS_FD_SIGNALFD:
+        case LUCAS_FD_INOTIFY:
+        case LUCAS_FD_PIDFD:
         case LUCAS_FD_EVENTFD:
             /* Linux backs an eventfd with an anonymous inode, and fstat on it
              * SUCCEEDS — that is half of what makes O_PATH and eventfd usable
@@ -3677,7 +3734,8 @@ int64_t lucas_sys_lseek(lucas_state_t *st, uint64_t fd, uint64_t offset,
     if (e->kind == LUCAS_FD_INVALID && !e->mount && !e->is_std)
         return -(int64_t)LX_EBADF;
     if (e->kind == LUCAS_FD_STDIO   || e->is_std)     return -(int64_t)29; /* -ESPIPE */
-    if (e->kind == LUCAS_FD_EVENTFD) return -(int64_t)LX_ESPIPE;
+    if (e->kind == LUCAS_FD_EVENTFD || e->kind == LUCAS_FD_TIMERFD || e->kind == LUCAS_FD_SIGNALFD ||
+        e->kind == LUCAS_FD_INOTIFY || e->kind == LUCAS_FD_PIDFD) return -(int64_t)LX_ESPIPE;
     if (e->kind == LUCAS_FD_PIPE_READ || e->kind == LUCAS_FD_PIPE_WRITE)
         return -(int64_t)29;  /* -ESPIPE */
     int64_t new_cursor;
@@ -4489,6 +4547,7 @@ int64_t lucas_sys_unlink(lucas_state_t *st, uint64_t path_vaddr,
     int rc = m->ops->unlink(m->backend_state, suffix);
     lucas_set_current_caller(NULL);
     if (rc != 0) return (int64_t)rc;
+    { extern void lucas_inotify_deleted(const char *, int); lucas_inotify_deleted(path, 0); }
     /* Spec B · unlink suspicion.  Forward EV_UNLINK with bit0 set when
      * the deleted path is credential/canary (weighs higher · mass-delete
      * of decoys is a strong ransomware tell).  Burst escalation is
@@ -4627,6 +4686,7 @@ int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vadd
         lucas_set_current_caller(st);
         int rc = m->ops->rmdir(m->backend_state, suffix);
         lucas_set_current_caller(NULL);
+        if (rc == 0) { extern void lucas_inotify_deleted(const char *, int); lucas_inotify_deleted(path, 1); }
         return (rc == 0) ? 0 : (int64_t)rc;
     }
     printf("[vfs] unlinkat %s\n", path);
@@ -4635,6 +4695,7 @@ int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vadd
     int rc = m->ops->unlink(m->backend_state, suffix);
     lucas_set_current_caller(NULL);
     if (rc != 0) return (int64_t)rc;
+    { extern void lucas_inotify_deleted(const char *, int); lucas_inotify_deleted(path, 0); }
     /* Spec B · unlink suspicion.  Forward EV_UNLINK with bit0 set when
      * the deleted path is credential/canary (weighs higher · mass-delete
      * of decoys is a strong ransomware tell).  Burst escalation is
@@ -4668,7 +4729,8 @@ int64_t lucas_sys_pread64(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
      * blocking recv, which parked forever on a socketpair with nothing in it.
      * That one call hung the whole suite — Pread64TestNoTempFile.CantReadSocketPair
      * is 387 cases in, and everything after it never ran. */
-    if (e->kind == LUCAS_FD_EVENTFD    ||
+    if (e->kind == LUCAS_FD_EVENTFD    || e->kind == LUCAS_FD_TIMERFD || e->kind == LUCAS_FD_SIGNALFD ||
+        e->kind == LUCAS_FD_INOTIFY    || e->kind == LUCAS_FD_PIDFD   ||
         e->kind == LUCAS_FD_SOCKET     ||
         e->kind == LUCAS_FD_PIPE_READ  ||
         e->kind == LUCAS_FD_PIPE_WRITE ||
@@ -4680,8 +4742,11 @@ int64_t lucas_sys_pread64(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     int64_t saved = *curp;
     *curp = (int64_t)offset;
     int64_t n = lucas_sys_read(st, fd, buf_vaddr, count, 0, 0, 0);
-    /* Restore cursor only if read failed (on success cursor already advanced). */
-    if (n < 0) *curp = saved;
+    /* pread NO mueve el offset del descriptor (POSIX), ni en exito ni en error.
+     * Lo dejaba avanzado al tener exito, asi que un readv posterior leia desde
+     * donde el pread termino: medido contra Linux con abi_probe (preadv2-sync,
+     * r_cursor=0 donde Linux da 5). */
+    *curp = saved;
     return n;
 }
 
@@ -4702,7 +4767,8 @@ int64_t lucas_sys_pwrite64(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     if (fd_is_opath(e))              return -(int64_t)LX_EBADF;
     /* Same rule as pread: no seekable offset, no positional I/O.
      * (gVisor: WriteTest.PwriteToPipe.) */
-    if (e->kind == LUCAS_FD_EVENTFD    ||
+    if (e->kind == LUCAS_FD_EVENTFD    || e->kind == LUCAS_FD_TIMERFD || e->kind == LUCAS_FD_SIGNALFD ||
+        e->kind == LUCAS_FD_INOTIFY    || e->kind == LUCAS_FD_PIDFD   ||
         e->kind == LUCAS_FD_SOCKET     ||
         e->kind == LUCAS_FD_PIPE_READ  ||
         e->kind == LUCAS_FD_PIPE_WRITE ||
@@ -5681,4 +5747,18 @@ void lucas_shell_in_publish(unsigned slot)
 {
     if (slot >= BYTEPIPE_SHELL_SLOTS) slot = 0;
     bytepipe_publish_peer_rd((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(slot), g_shell_in_rd[slot]);
+}
+
+
+/* Modo (st_mode) de una ruta absoluta, por el VFS · inotify_add_watch lo usa para
+ * exigir que la ruta exista y para IN_ONLYDIR.  0 si existe, -1 si no. */
+int lucas_path_stat_mode(lucas_state_t *st, const char *path, uint32_t *mode_out)
+{
+    const char *sfx = NULL;
+    const vfs_mount_t *vm = vfs_resolve(st, path, &sfx);
+    struct lx_stat sb;
+    memset(&sb, 0, sizeof(sb));
+    if (!vm || !vm->ops->stat || vm->ops->stat(vm->backend_state, sfx, &sb) < 0) return -1;
+    if (mode_out) *mode_out = (uint32_t)sb.st_mode;
+    return 0;
 }

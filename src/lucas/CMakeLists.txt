@@ -395,6 +395,9 @@ add_library(sotOs-lucas STATIC
     handlers_net.c
     handlers_python.c
     handlers_misc.c
+    timers.c
+    inotify.c
+    ofd.c
     handlers_sched.c
     iomux.c
     vfs.c

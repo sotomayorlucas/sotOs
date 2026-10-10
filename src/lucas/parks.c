@@ -128,3 +128,61 @@ void lucas_parks_release_all(lucas_state_t *st)
     for (int i = 0; i < LUCAS_PARKS_MAX; ++i)
         if (st->parks[i].kind != LUCAS_PARK_NONE) lucas_park_clear(st, i);
 }
+
+/* === Parks de lectura sobre un descriptor de eventos ======================
+ *
+ * timerfd, signalfd e inotify bloquean en read() hasta que haya algo que
+ * entregar.  Es UNA sola forma de parkear y de despertar para los tres: el
+ * handler guarda a donde copiar (fdevent_wait_*), y quien produce el evento
+ * (timers.c, signals.c, inotify.c) copia y despierta con el largo.  Con
+ * O_NONBLOCK ninguno llega aca. */
+#include <lucas/gm.h>
+#include <lucas/park.h>
+#include <lucas/syscalls.h>
+#include <orch/sotbox.h>
+
+int64_t lucas_fdevent_park(lucas_state_t *st, int kind, int fd, uint64_t buf_vaddr, uint64_t count)
+{
+    sot_cap_t cslot;
+    if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)11;   /* -EAGAIN */
+    if (gm_save_caller(st, cslot) != 0) { gm_slot_free(st, cslot); return -(int64_t)11; }
+    sotos_cap_alloc(st, cslot, "fdevent/park");
+    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "fdevent/park publish");
+    st->waiting_reply_cap = cslot;
+    sot_cap_t tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    lucas_park_record(st, tcb, cslot, kind, 1);
+    st->waiting_parked_tcb     = tcb;
+    st->fdevent_wait_tcb       = tcb;
+    st->fdevent_wait_fd        = fd;
+    st->fdevent_wait_buf_vaddr = buf_vaddr;
+    st->fdevent_wait_count     = count;
+    sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_FDEVENT);
+    printf("[park] pid=%d read(fd=%d) bloqueante · kind=%d\n", st->synthetic_pid, fd, kind);
+    return LUCAS_WAIT4_DEFERRED;
+}
+
+/* Despierta el read() parkeado en `kind` con `rc` (bytes ya copiados, o -errno). */
+int lucas_fdevent_resume(lucas_state_t *st, int kind, int64_t rc)
+{
+    int idx = lucas_park_find(st, kind);
+    if (idx < 0) return 0;
+    sot_cap_t rcap = st->parks[idx].reply_cap;
+    sot_cap_t rtcb = st->parks[idx].tcb ? st->parks[idx].tcb : st->client_tcb;
+    SOTOS_ASSERT_CAP_LIVE(st, rcap, "fdevent/wake Send");
+    lucas_park_resume(rtcb, rcap, rc);
+    if (st->waiting_reply_cap == rcap) st->waiting_reply_cap = 0;
+    lucas_park_clear(st, idx);
+    st->fdevent_wait_buf_vaddr = 0; st->fdevent_wait_count = 0;
+    st->fdevent_wait_fd = -1;       st->fdevent_wait_tcb = 0;
+    st->waiting_parked_tcb = 0;
+    sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+    return 1;
+}
+
+/* Plazo para el park de `kind` (poll/epoll/select con timeout finito).  Se llama
+ * justo despues de parkear; iomux_park_timeout_scan lo vence. */
+void lucas_park_set_deadline(lucas_state_t *st, int kind, uint64_t deadline_ms)
+{
+    int idx = lucas_park_find(st, kind);
+    if (idx >= 0) st->parks[idx].deadline_ms = deadline_ms;
+}

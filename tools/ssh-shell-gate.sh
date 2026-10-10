@@ -112,7 +112,10 @@ creds=$(sg '\[synth-srv\] SSH cred conn=')
 # Auth: se assertea lo que el producto promete HOY -- la credencial decide.  La
 # prueba de que la auth entro es el prompt del shell viajando por el transporte
 # cifrado, no un conteo de intentos fallidos.
-if [ "$(sg '\[synth-srv\] SSH auth ACCEPT')" -ge 1 ] && [ "$(cg 'db-prod-07')" -ge 1 ]; then
+# El prompt es `<hostname>:/# `; el hostname es de la persona (prod-db-01 con la
+# identidad comprometida, otro con scripts/gen-persona-identity.sh), asi que no
+# se fija: la aserción vieja ('db-prod-07') fallaba con el shell YA adentro.
+if [ "$(sg '\[synth-srv\] SSH auth ACCEPT')" -ge 1 ] && [ "$(cg ':/# ')" -ge 1 ]; then
     echo "PASS · weak-credential accepted, shell prompt reached over SSH"
 else
     echo "FAIL · no auth ACCEPT in serial, or no prompt in client (check $CLOG)"; fail=1

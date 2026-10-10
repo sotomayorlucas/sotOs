@@ -1268,6 +1268,7 @@ int lucas_sotfs_chmod(const char *path, uint32_t mode)
     sotfs_inode_t *ino = sotfs_inode_by_id(id);
     if (!ino) return -2;                         /* -ENOENT */
     ino->mode = (ino->mode & ~07777u) | (mode & 07777u);
+    { extern void lucas_inotify_attrib(const char *); lucas_inotify_attrib(path); }
     return 0;
 }
 

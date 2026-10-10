@@ -36,6 +36,18 @@
 #include <limits.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 
+extern void lucas_park_set_deadline(lucas_state_t *st, int kind, uint64_t deadline_ms);
+int lucas_persona_uid0(lucas_state_t *st);
+/* ms del reloj monotonico dentro de `ns` nanosegundos (redondeado hacia arriba) · plazos de park */
+static inline uint64_t lucas_mono_ms_from_now(uint64_t ns)
+{
+    int64_t s = 0, n = 0;
+    lucas_now_monotonic(&s, &n);
+    uint64_t now_ms = (uint64_t)s * 1000ULL + (uint64_t)(n / 1000000LL);
+    uint64_t d = now_ms + (ns + 999999ULL) / 1000000ULL;
+    return d ? d : 1;
+}
+
 extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                                  const void *src_buf, size_t size);
 
@@ -1287,6 +1299,12 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
             if (lucas_copy_to_client(st, status_vaddr, &wstatus, sizeof(wstatus)) != 0)
                 return -(int64_t)LX_EFAULT;
         }
+        if (st->waitid_infop_vaddr) {   /* waitid(2) · el mismo hecho, como siginfo_t */
+            extern int lucas_waitid_write_info(lucas_state_t *, uint64_t, int, int);
+            if (lucas_waitid_write_info(st, st->waitid_infop_vaddr,
+                                        reap_disp ? reap_disp : reaped, wstatus) != 0)
+                return -(int64_t)LX_EFAULT;
+        }
         printf("[lucas] wait4(pid=%d): reaped pid=%d exit_code=%d (immediate)"
                " caller_proc_id=%u caller_display=%u reaped_display=%d\n",
                (int)(int64_t)pid, reaped, exit_code, (unsigned)st->proc_id,
@@ -1312,8 +1330,8 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
      * alguien mas en el sistema, que no es la misma pregunta.  Ver
      * sotbox_pid_exists (sotbox_table.c) para el caso que lo destapo. */
     if ((int64_t)pid > 0) {
-        extern bool sotbox_pid_exists(int pid);
-        if (!sotbox_pid_exists((int)(int64_t)pid)) {
+        extern bool sotbox_key_exists(int64_t key);   /* `pid` ya es una CLAVE (proc_id) */
+        if (!sotbox_key_exists((int64_t)pid)) {
             printf("[lucas] wait4(pid=%d): ese pid ya no existe · -ECHILD\n",
                    (int)(int64_t)pid);
             return -(int64_t)10;  /* -ECHILD */
@@ -1356,6 +1374,8 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
     st->waiting_parked_tcb   = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->waiting_for_pid      = (int)(int64_t)pid;
     st->waiting_status_vaddr = status_vaddr;
+    st->waiting_infop_vaddr  = st->waitid_infop_vaddr;   /* waitid(2) · lo rellena el que despierta */
+    st->waiting_waitid       = st->waitid_infop_vaddr != 0;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_CHILD);
 
     printf("[lucas] wait4 PARKED · pid=%d (slot=%d) waiting_for=%d cslot=%lu\n",
@@ -1372,17 +1392,15 @@ int64_t lucas_sys_getppid(lucas_state_t *st,
                            uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
 
-    lucas_proc_view_t view;
-    if (lucas_proct_load(st->procd_slot, &view) == 0 &&
-        view.valid && view.ppid != 0) {
-        printf("[lucas] getppid -> %u (via procd)\n", view.ppid);
-        return (int64_t)view.ppid;
-    }
-    /* procd no siempre tiene el ppid (un fork directo lo anuncia con ppid=0).
-     * El arbol de sotboxes SI lo sabe: parent_slot apunta al que forkeo.  Y lo
-     * que hay que devolver es el pid que ESE proceso ve de si mismo — su
-     * display_pid — porque es el mismo numero que el padre obtiene de getpid()
-     * y el que la tabla de locks reporta en F_GETLK.l_pid.
+    /* El arbol de sotboxes PRIMERO: parent_slot apunta al que forkeo, y lo que
+     * hay que devolver es el pid que ESE proceso ve de si mismo — su
+     * display_pid — porque es el mismo numero que el padre obtiene de getpid(),
+     * el que la tabla de locks reporta en F_GETLK.l_pid, y el que kill() sabe
+     * traducir.  procd lleva OTRA numeracion (su ppid era 10 donde el padre se
+     * veia como 1): un hijo que hacia kill(getppid(), SIGUSR1) le pegaba a un
+     * pid que no existia y kill contestaba un exito inventado — el padre,
+     * parkeado en pause(), no volvia nunca (medido con abi_probe, caso
+     * pause-child-signal).
      *
      * Devolver 1 aca era una tercera version del mismo hecho: el padre se
      * llamaba P, la tabla de locks decia P, y el hijo preguntaba quien es mi
@@ -1390,11 +1408,19 @@ int64_t lucas_sys_getppid(lucas_state_t *st,
      * ReadLock y sus dos hermanos comparan l_pid contra getppid().) */
     if (st->parent_slot >= 0 && st->parent_slot < SOTBOX_MAX_SLOTS) {
         lucas_state_t *par = sotbox_get_slot(st->parent_slot);
-        if (par && par->display_pid) {
-            printf("[lucas] getppid -> %u (slot padre=%d)\n",
-                   par->display_pid, st->parent_slot);
-            return (int64_t)par->display_pid;
+        /* sotbox_pid_display_for y no par->display_pid: ese campo se rellena recien
+         * cuando el padre llama a getpid(), y un padre que no lo hizo todavia tiene 0. */
+        uint32_t pd = par ? sotbox_pid_display_for(par) : 0;
+        if (pd) {
+            printf("[lucas] getppid -> %u (slot padre=%d)\n", pd, st->parent_slot);
+            return (int64_t)pd;
         }
+    }
+    lucas_proc_view_t view;
+    if (lucas_proct_load(st->procd_slot, &view) == 0 &&
+        view.valid && view.ppid != 0) {
+        printf("[lucas] getppid -> %u (via procd)\n", view.ppid);
+        return (int64_t)view.ppid;
     }
     /* Fallback · report parent as init (pid 1). */
     return 1;
@@ -1718,7 +1744,7 @@ int64_t lucas_sys_getcwd(lucas_state_t *st,
  * sleep, and a completed sleep is the only case we produce.
  */
 static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
-                              int clockid, int flags)
+                              int clockid, int flags, uint64_t rem_vaddr)
 {
     struct { int64_t sec; int64_t nsec; } ts = { 0, 0 };
     if (!req_vaddr || lucas_copy_from_client(st, (uintptr_t)req_vaddr, &ts, sizeof ts) != 0)
@@ -1765,6 +1791,8 @@ static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
 
     st->waiting_reply_cap = st->timer_reply_cslot;
     st->timer_deadline_ms = deadline_ms;
+    /* Un plazo ABSOLUTO no escribe `rem` al interrumpirse (Linux igual). */
+    st->timer_rem_vaddr   = (flags & LX_TIMER_ABSTIME) ? 0 : rem_vaddr;
     /* Record the thread that is actually going to sleep.  cur_fault_tcb is set
      * by lucas_handle_one_fault to the SP-matched faulting TCB and equals
      * client_tcb in a single-threaded box; in a multi-threaded one it does not,
@@ -1777,8 +1805,8 @@ static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
 int64_t lucas_sys_nanosleep(lucas_state_t *st,
                               uint64_t req, uint64_t rem,
                               uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)rem; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    return nanosleep_park(st, req, LX_CLOCK_MONOTONIC, 0);
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return nanosleep_park(st, req, LX_CLOCK_MONOTONIC, 0, rem);
 }
 
 /* clock_nanosleep(clockid, flags, req, rem) · a DIFFERENT argument order, which
@@ -1790,8 +1818,51 @@ int64_t lucas_sys_clock_nanosleep(lucas_state_t *st,
                               uint64_t clockid, uint64_t flags,
                               uint64_t req, uint64_t rem,
                               uint64_t _a4, uint64_t _a5) {
-    (void)rem; (void)_a4; (void)_a5;
-    return nanosleep_park(st, req, (int)clockid, (int)flags);
+    (void)_a4; (void)_a5;
+    return nanosleep_park(st, req, (int)clockid, (int)flags, rem);
+}
+
+/* Una señal con handler interrumpe un nanosleep parkeado: -EINTR, el resto que
+ * faltaba en `rem` (Linux lo escribe siempre para un plazo relativo), y el
+ * handler entra en el mismo retorno.  Lo llama lucas_signals_wake_parked.
+ * nanosleep NUNCA se reinicia con SA_RESTART: la libc reintenta con `rem`. */
+bool lucas_timer_wake_parked_eintr(lucas_state_t *st)
+{
+    sot_msg_t _m = {0};
+    extern int lucas_signals_try_deliver(lucas_state_t *st, sot_UserContext *regs);
+    if (!st || st->state != SOTBOX_STATE_WAITING_FOR_TIMER || st->waiting_reply_cap == 0) return false;
+    if (st->timer_rem_vaddr) {
+        int64_t sec = 0, nsec = 0;
+        lucas_now_monotonic(&sec, &nsec);
+        uint64_t now_ms = (uint64_t)sec * 1000ULL + (uint64_t)(nsec / 1000000LL);
+        int64_t left_ms = (int64_t)(st->timer_deadline_ms - now_ms);
+        if (left_ms < 0) left_ms = 0;
+        struct { int64_t sec; int64_t nsec; } rem = { left_ms / 1000, (left_ms % 1000) * 1000000LL };
+        (void)lucas_copy_to_client(st, (uintptr_t)st->timer_rem_vaddr, &rem, sizeof rem);
+    }
+    sot_cap_t tcb = st->timer_parked_tcb ? st->timer_parked_tcb : st->client_tcb;
+    sot_UserContext regs;
+    if (gt_read_regs(tcb, 18, &regs) == 0) {
+        regs.rax  = (uint64_t)(int64_t)(-(int64_t)LX_EINTR);
+        regs.rip += 2;
+        regs.rcx  = regs.rip;
+        regs.r11  = regs.rflags;
+        sot_cap_t saved = st->cur_fault_tcb; st->cur_fault_tcb = tcb;
+        if (st->n_pending > 0) (void)lucas_signals_try_deliver(st, &regs);
+        st->cur_fault_tcb = saved;
+        gt_write_regs(tcb, 18, &regs);
+    }
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_send(st->waiting_reply_cap, &_m);
+    st->waiting_reply_cap = 0;        /* el cslot del timer se reusa, no se libera */
+    st->timer_deadline_ms = 0;
+    st->timer_parked_tcb  = 0;
+    st->timer_rem_vaddr   = 0;
+    sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+    printf("[lucas] pid=%d nanosleep interrumpido por una señal · EINTR\n", st->synthetic_pid);
+    return true;
 }
 
 /* Wake every box whose sleep deadline has passed.  Called from the fault loop's
@@ -1832,6 +1903,7 @@ void lucas_timer_resume_parked(void)
         st->waiting_reply_cap = 0;
         st->timer_deadline_ms = 0;
         st->timer_parked_tcb  = 0;
+        st->timer_rem_vaddr   = 0;
         sotbox_set_state(st, SOTBOX_STATE_RUNNING);
     }
 }
@@ -2392,13 +2464,67 @@ void lucas_pool_waiter_release(int slot, int pid, int code)
         sotbox_record_exit_x(w, ppid);
         sotbox_try_wakeup_waiter_x(w->synthetic_pid, (int)w->proc_id,
                                    sotbox_pid_display_for(w), w->exit_code, ppid);
+        extern void lucas_signals_child_exited(lucas_state_t *, int, int);
+        lucas_signals_child_exited((w->parent_slot >= 0) ? sotbox_get_slot(w->parent_slot) : NULL,
+                                   (int)sotbox_pid_display_for(w), (code & 0xff) << 8);
     }
     printf("[pool] el que esperaba (pid=%d) termina con el box · codigo %d\n", pid, code);
 }
 
-int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
-                       uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
-    (void)_2; (void)_3; (void)_4; (void)_5;
+/* Accion por defecto TERMINAR · suspende el TCB y deja la caja como salida con
+ * 128+signo.  Extraido de kill() para que un timer POSIX vencido sin handler
+ * (timers.c) mate igual que un `kill` desde afuera: el mismo hecho, un camino. */
+void lucas_proc_terminate_by_signal(lucas_state_t *target, int signo)
+{
+    if (!target || target->exited) return;
+    gt_suspend(target->client_tcb);
+    target->exited    = 1;
+    target->exit_code = 128 + signo;
+    /* Un destino dormido en nanosleep o en la consola tiene su reply cap en un
+     * cslot PERMANENTE (se reusa, lo recoge la arena al final): si queda en
+     * waiting_reply_cap, el destroy lo libera y la arena lo libera otra vez
+     * (capinv: double-free-cslot · site=drop_waiting_reply_cap). */
+    if (target->waiting_reply_cap &&
+        (target->waiting_reply_cap == target->timer_reply_cslot ||
+         target->waiting_reply_cap == target->console_reply_cslot))
+        target->waiting_reply_cap = 0;
+    /* WIFSIGNALED: el zombi anota la señal (sotbox_table consume este valor al
+     * registrar la salida); antes un hijo matado por kill() se veia como una
+     * salida normal con codigo 128+señal. */
+    { extern void sotbox_set_exit_signal(int); sotbox_set_exit_signal(signo); }
+    /* A suspended TCB never faults again, so the orch fault loop's
+     * exit-reap path (result==1) is never reached for it — its arena
+     * would LEAK.  Flag it for the loop's marked_for_teardown sweep,
+     * which reaps suspended cells explicitly (sotbox_destroy → arena
+     * revoked).  Without this, apt's speculative gpgv method (SIGINT'd
+     * after trusted=yes makes verification unnecessary) leaked a heavy
+     * arena per kill, exhausting the pool so the next method OOM'd. */
+    target->marked_for_teardown = 1;
+    {
+        extern void sotbox_record_exit_x(lucas_state_t *, int);
+        extern int  sotbox_try_wakeup_waiter_x(int, int, uint32_t, int, int);
+        extern void lucas_signals_child_exited(lucas_state_t *, int, int);
+        int ppid = (target->parent_slot >= 0) ? (target->parent_slot + 1) : 0;
+        sotbox_record_exit_x(target, ppid);
+        /* If the genuine parent is waiting for this pid · wake it. */
+        sotbox_try_wakeup_waiter_x(target->synthetic_pid, (int)target->proc_id,
+                                   sotbox_pid_display_for(target), target->exit_code, ppid);
+        lucas_state_t *par = (target->parent_slot >= 0) ? sotbox_get_slot(target->parent_slot) : NULL;
+        lucas_signals_child_exited(par, (int)sotbox_pid_display_for(target), signo & 0x7f);
+    }
+}
+
+/* ¿La accion por defecto de `sig` es parar/continuar?  No se modela (una caja
+ * no se suspende): se acepta y no pasa nada, que es lo que hacia antes. */
+static int sig_is_stop_or_cont(int sig) { return sig == 18 || sig == 19 || sig == 20 || sig == 21 || sig == 22; }
+
+/* El nucleo de kill/tkill/tgkill/rt_sigqueueinfo/pidfd_send_signal.
+ * si_code: SI_USER 0 · SI_TKILL -6 · SI_QUEUE -1 (con si_value). */
+static int64_t kill_core(lucas_state_t *st, uint64_t pid, uint64_t signo, int si_code, uint64_t si_value) {
+    extern void lucas_signals_queue_with(lucas_state_t *, int, int, int, int, int, int, uint64_t);
+    extern void lucas_signals_wake_parked(lucas_state_t *, int);
+    extern int  lucas_sig_default_is_ignore(int);
+    if (signo > 64) return -(int64_t)LX_EINVAL;
 
     /* PIDUNI · translate once at the top, so the whole function works in the
      * internal space. fork() now hands the guest a display pid, and the
@@ -2435,14 +2561,39 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
     /* Fallback: existing slot-arithmetic path (preserve PR-baseline behavior).
      * Find the target sotBox by pid (= slot_index + 1).  PIDUNI · `pid` was
      * translated to the internal space at the top of this function. */
-    if (pid == 0 || pid > 8) return -(int64_t)3;  /* -ESRCH */
+    if (pid == 0 || pid > 8) { printf("[lucas] kill(pid=%lu) · fuera de rango tras traducir · -ESRCH\n", (unsigned long)pid); return -(int64_t)3; }
     int slot = (int)pid - 1;
     lucas_state_t *target = sotbox_get_slot(slot);
     if (!target) return -(int64_t)3;
     if (target->exited) return 0;  /* zombie · accept the signal silently */
+    if (signo == 0) return 0;      /* kill(pid, 0) · solo pregunta si existe */
 
     printf("[lucas] kill(pid=%lu, signo=%lu) · target_slot=%d\n",
            (unsigned long)pid, (unsigned long)signo, slot);
+
+    /* LA DISPOSICION DEL DESTINO DECIDE, no el numero de la señal.  Antes SIGTERM
+     * mataba aunque hubiera un `trap`, y SIGUSR1 no hacia nada aunque hubiera un
+     * handler: dos mentiras con el mismo origen.
+     *   SIG_IGN  → nada;
+     *   handler  → se encola con su siginfo (quien la mando) y se despierta la
+     *              espera en la que este el destino (sigsuspend, wait4, nanosleep,
+     *              recv, consola) para que el handler corra;
+     *   SIG_DFL  → la accion por defecto: terminar, o ignorar para las que Linux
+     *              ignora (SIGCHLD, SIGURG, SIGWINCH, SIGCONT).  Parar no se modela.
+     * SIGKILL y SIGSTOP no se pueden manejar ni ignorar. */
+    if (signo != LX_SIGKILL && signo != 19 /*SIGSTOP*/) {
+        uint64_t h = target->signal_handlers[signo - 1];
+        if (h == 1 /*SIG_IGN*/) return 0;
+        if (h != 0 /*SIG_DFL*/) {
+            lucas_signals_queue_with(target, (int)signo, si_code,
+                                     (int)sotbox_pid_display_for(st),
+                                     lucas_persona_uid0(st) ? 0 : 1000, 0, 0, si_value);
+            if (target != st) lucas_signals_wake_parked(target, (int)signo);
+            return 0;
+        }
+        if (lucas_sig_default_is_ignore((int)signo) || sig_is_stop_or_cont((int)signo)) return 0;
+    }
+    if (signo == 19) return 0;   /* SIGSTOP · no modelado */
 
     switch (signo) {
         case LX_SIGKILL:
@@ -2456,56 +2607,60 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
         case LX_SIGBUS:
         case LX_SIGFPE:
         case LX_SIGSEGV:
-        case LX_SIGSYS: {
-            /* Default action: terminate. Suspend the TCB and mark
-             * the sotBox as exited with code 128+signo. */
-            gt_suspend(target->client_tcb);
-            target->exited    = 1;
-            target->exit_code = 128 + (int)signo;
-            /* A suspended TCB never faults again, so the orch fault loop's
-             * exit-reap path (result==1) is never reached for it — its arena
-             * would LEAK.  Flag it for the loop's marked_for_teardown sweep,
-             * which reaps suspended cells explicitly (sotbox_destroy → arena
-             * revoked).  Without this, apt's speculative gpgv method (SIGINT'd
-             * after trusted=yes makes verification unnecessary) leaked a heavy
-             * arena per kill, exhausting the pool so the next method OOM'd. */
-            target->marked_for_teardown = 1;
-            {
-                extern void sotbox_record_exit_x(lucas_state_t *, int);
-                extern int  sotbox_try_wakeup_waiter_x(int, int, uint32_t, int, int);
-                int ppid = (target->parent_slot >= 0) ? (target->parent_slot + 1) : 0;
-                sotbox_record_exit_x(target, ppid);
-                /* If the genuine parent is waiting for this pid · wake it. */
-                sotbox_try_wakeup_waiter_x(target->synthetic_pid, (int)target->proc_id,
-                                           sotbox_pid_display_for(target), target->exit_code, ppid);
-            }
-            return 0;
-        }
+        case LX_SIGSYS:
         case LX_SIGPIPE:
-        case LX_SIGCHLD:
-            /* SIGPIPE default: terminate. SIGCHLD default: ignore.
-             * For L3c we just accept both · pipes already deliver
-             * EPIPE return codes synchronously (T4 of L3b) so SIGPIPE
-             * doesn't need to terminate. */
-            return 0;
         default:
-            /* Unknown signal · accept but ignore. */
+            /* Todo lo que llega aca tiene accion por defecto TERMINAR: las de arriba,
+             * SIGHUP/SIGUSR1/SIGUSR2/SIGALRM/SIGPROF/SIGVTALRM/SIGXCPU/SIGXFSZ/SIGPWR/
+             * SIGSTKFLT/SIGIO y las de tiempo real.  SIGPIPE tambien: el EPIPE
+             * sincrono de un write no pasa por aca, un `kill -PIPE` si. */
+            lucas_proc_terminate_by_signal(target, (int)signo);
             return 0;
     }
+}
+
+int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
+                       uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    return kill_core(st, pid, signo, 0 /*SI_USER*/, 0);
+}
+
+/* rt_sigqueueinfo(pid, sig, uinfo) · como kill, pero el siginfo lo trae el que manda.
+ * Linux solo deja fabricar un si_code >= 0 (los del nucleo) para uno mismo: a otro
+ * proceso es EPERM.  Lo que viaja es si_code y si_value; si_pid/si_uid son los del
+ * emisor real, no los que diga el buffer. */
+int64_t lucas_sys_rt_sigqueueinfo(lucas_state_t *st, uint64_t pid, uint64_t sig, uint64_t uinfo,
+                                  uint64_t _3, uint64_t _4, uint64_t _5) {
+    (void)_3; (void)_4; (void)_5;
+    uint8_t si[128];
+    if (!uinfo || lucas_copy_from_client(st, (uintptr_t)uinfo, si, sizeof(si)) != 0) return -(int64_t)LX_EFAULT;
+    int32_t code; uint64_t value;
+    memcpy(&code, si + 8, 4); memcpy(&value, si + 24, 8);
+    extern int64_t sotbox_pid_arg_to_synthetic(int64_t pid_in);
+    if ((code >= 0 || code == -6 /*SI_TKILL*/) &&
+        sotbox_pid_arg_to_synthetic((int64_t)pid) != (int64_t)st->synthetic_pid)
+        return -(int64_t)LX_EPERM;
+    return kill_core(st, pid, sig, code, value);
+}
+
+int64_t lucas_sys_rt_tgsigqueueinfo(lucas_state_t *st, uint64_t tgid, uint64_t tid, uint64_t sig, uint64_t uinfo,
+                                    uint64_t _4, uint64_t _5) {
+    (void)tgid; (void)_4; (void)_5;
+    return lucas_sys_rt_sigqueueinfo(st, tid, sig, uinfo, 0, 0, 0);
 }
 
 int64_t lucas_sys_tkill(lucas_state_t *st, uint64_t tid, uint64_t signo,
                         uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
     /* In L3c we have no thread vs process distinction · alias to kill. */
     (void)_2; (void)_3; (void)_4; (void)_5;
-    return lucas_sys_kill(st, tid, signo, 0, 0, 0, 0);
+    return kill_core(st, tid, signo, -6 /*SI_TKILL*/, 0);
 }
 
 int64_t lucas_sys_tgkill(lucas_state_t *st, uint64_t tgid, uint64_t tid, uint64_t signo,
                          uint64_t _3, uint64_t _4, uint64_t _5) {
     (void)tgid;
     (void)_3; (void)_4; (void)_5;
-    return lucas_sys_kill(st, tid, signo, 0, 0, 0, 0);
+    return kill_core(st, tid, signo, -6 /*SI_TKILL*/, 0);
 }
 
 /* ===================================================================
@@ -2916,11 +3071,14 @@ static int64_t console_select(lucas_state_t *st, uint64_t nfds, uint64_t rfds,
      * SIGINT'd it.  pipe.c wakes the parked select on data OR HUP (a forked
      * method always writes or closes).  {0,0} timeout = non-blocking → no park. */
     int sel_blocking = 1;
+    uint64_t sel_timeout_ns = 0;    /* 0 = sin plazo (NULL) */
     if (timeout_vaddr != 0) {
         struct { int64_t tv_sec; int64_t tv_nsec; } tv = { 0, 0 };
-        if (lucas_copy_from_client(st, (uintptr_t)timeout_vaddr, &tv, sizeof(tv)) == 0 &&
-            tv.tv_sec == 0 && tv.tv_nsec == 0) {
-            sel_blocking = 0;   /* {0,0} · non-blocking select · must return now */
+        if (lucas_copy_from_client(st, (uintptr_t)timeout_vaddr, &tv, sizeof(tv)) == 0) {
+            if (tv.tv_sec == 0 && tv.tv_nsec == 0)
+                sel_blocking = 0;   /* {0,0} · non-blocking select · must return now */
+            else if (tv.tv_sec >= 0 && tv.tv_nsec >= 0)
+                sel_timeout_ns = (uint64_t)tv.tv_sec * 1000000000ULL + (uint64_t)tv.tv_nsec * tv_subsec_mul;
         }
     }
     int pipe_block = sel_blocking &&
@@ -2947,7 +3105,10 @@ static int64_t console_select(lucas_state_t *st, uint64_t nfds, uint64_t rfds,
         int64_t pk = lucas_select_pipe_park(st, (int)nfds, (uintptr_t)rfds,
                                             (uintptr_t)wfds, (uintptr_t)efds,
                                             rfds_orig);
-        if (pk == LUCAS_WAIT4_DEFERRED) return pk;
+        if (pk == LUCAS_WAIT4_DEFERRED) {
+            if (sel_timeout_ns) lucas_park_set_deadline(st, LUCAS_PARK_SELECT, lucas_mono_ms_from_now(sel_timeout_ns));
+            return pk;
+        }
         /* park unavailable → fall through to the immediate scan result. */
     }
     if (fd0req) {
@@ -3010,7 +3171,12 @@ int64_t lucas_sys_poll(lucas_state_t *st,
     if (timeout != 0 &&
         iomux_poll_has_pipe_read_block(st, (uintptr_t)fds, (unsigned int)nfds)) {
         int64_t pk = lucas_poll_pipe_park(st, (uintptr_t)fds, (unsigned int)nfds);
-        if (pk == LUCAS_WAIT4_DEFERRED) return pk;
+        if (pk == LUCAS_WAIT4_DEFERRED) {
+            /* timeout finito → el park tiene plazo y vuelve con 0 al vencer (antes
+             * un poll(…, 100) sin evento se quedaba parkeado para siempre). */
+            if ((int)timeout > 0) lucas_park_set_deadline(st, LUCAS_PARK_POLL, lucas_mono_ms_from_now((uint64_t)(int)timeout * 1000000ULL));
+            return pk;
+        }
         /* park unavailable (cap-alloc/SaveCaller failed) → fall through. */
     }
     if ((int)timeout < 0 &&
@@ -3068,7 +3234,15 @@ int64_t lucas_sys_ppoll(lucas_state_t *st,
     if (blocking &&
         iomux_poll_has_pipe_read_block(st, (uintptr_t)fds, (unsigned int)nfds)) {
         int64_t pk = lucas_poll_pipe_park(st, (uintptr_t)fds, (unsigned int)nfds);
-        if (pk == LUCAS_WAIT4_DEFERRED) return pk;
+        if (pk == LUCAS_WAIT4_DEFERRED) {
+            if (timeout != 0) {
+                struct { int64_t tv_sec; int64_t tv_nsec; } ts = { 0, 0 };
+                if (lucas_copy_from_client(st, (uintptr_t)timeout, &ts, sizeof(ts)) == 0 && ts.tv_sec >= 0)
+                    lucas_park_set_deadline(st, LUCAS_PARK_POLL,
+                        lucas_mono_ms_from_now((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec));
+            }
+            return pk;
+        }
         /* park unavailable → fall through to the immediate-scan result. */
     }
     return scanned;

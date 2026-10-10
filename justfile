@@ -1727,6 +1727,12 @@ test-persona-designer:
 test-lucas-misc-syscalls:
     python3 tools/lucas-misc-syscalls-gate.py
 
+# lucAs · sonda diferencial de la ABI (señales entre procesos, sigsuspend/pause, timers POSIX, timerfd, pidfd/waitid,
+# inotify, signalfd, timeouts de poll/epoll/select): el MISMO binario sin libc corre en este Linux y en el señuelo por SSH
+# y cada `CHECK` tiene que ser identico.  ~3 min, una VM a la vez.
+test-lucas-abi-probe:
+    python3 tools/lucas-abi-probe-gate.py
+
 # Fase 8 · instala el plano de gestion en el usuario actual (sin root): `just install-host --dry-run` muestra que haria.  Ver docs/operations.md.
 install-host *args:
     tools/install-host.sh {{args}}

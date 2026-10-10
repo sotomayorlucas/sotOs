@@ -19,6 +19,7 @@
 #include <lucas/gm.h>
 #include <lucas/park.h>
 #include "state.h"
+#include <lucas/clock.h>
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
 #include <orch/pipe.h>
@@ -250,8 +251,70 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
              * pending events.  This lets epoll_wait on an epoll fd work
              * (uncommon but legal). */
             return 0;
+        /* Descriptores de eventos · legibles cuando hay algo que read() entregaria;
+         * nunca escribibles (write es EINVAL).  Los tres tienen quien despierte un
+         * park: timers.c, signals.c e inotify.c llaman a iomux_check_*_waiters. */
+        case LUCAS_FD_TIMERFD: {
+            extern int lucas_timerfd_readable(const lucas_state_t *, int);
+            return lucas_timerfd_readable(st, fd) ? IOMUX_READABLE : 0;
+        }
+        case LUCAS_FD_SIGNALFD: {
+            extern int lucas_signalfd_readable(const lucas_state_t *, int);
+            return lucas_signalfd_readable(st, fd) ? IOMUX_READABLE : 0;
+        }
+        case LUCAS_FD_INOTIFY: {
+            extern int lucas_inotify_readable(const lucas_state_t *, int);
+            return lucas_inotify_readable(st, fd) ? IOMUX_READABLE : 0;
+        }
+        case LUCAS_FD_PIDFD: {
+            extern int lucas_pidfd_readable(const lucas_state_t *, int);
+            return lucas_pidfd_readable(st, fd) ? IOMUX_READABLE : 0;
+        }
         default:
             return 0;
+    }
+}
+
+/* ¿Un fd sobre el que se puede PARKEAR una espera de lectura?  Un pipe (lo
+ * despierta pipe.c) o un descriptor de eventos con su propio despertador.  Un
+ * socket o la consola no estan: siguen por el camino de siempre. */
+static int iomux_fd_parkable_read(const lucas_state_t *st, int fd) {
+    if (fd < 0 || fd >= LUCAS_MAX_FDS) return 0;
+    switch (st->fds[fd].kind) {
+        case LUCAS_FD_PIPE_READ: case LUCAS_FD_TIMERFD: case LUCAS_FD_SIGNALFD:
+        case LUCAS_FD_INOTIFY:   case LUCAS_FD_PIDFD:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/* Vence los parks de poll/epoll/select con plazo (parks[].deadline_ms): el
+ * invitado ve 0, "no hubo nada listo", que es lo que Linux devuelve al expirar
+ * el timeout.  Lo llama la rama ociosa del fault loop junto a
+ * lucas_futex_timeout_scan. */
+static void epoll_resume_sotbox(lucas_state_t *st, int64_t retval);
+static void poll_resume_sotbox(lucas_state_t *st, int64_t retval);
+static void select_resume_sotbox(lucas_state_t *st, int64_t retval);
+void iomux_park_timeout_scan(void) {
+    int64_t sec = 0, nsec = 0;
+    lucas_now_monotonic(&sec, &nsec);
+    uint64_t now_ms = (uint64_t)sec * 1000ULL + (uint64_t)(nsec / 1000000LL);
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st) continue;
+        for (int k = 0; k < LUCAS_PARKS_MAX; ++k) {
+            uint64_t dl = st->parks[k].deadline_ms;
+            if (st->parks[k].kind == LUCAS_PARK_NONE || dl == 0) continue;
+            if ((int64_t)(now_ms - dl) < 0) continue;
+            int kind = st->parks[k].kind;
+            printf("[iomux] pid=%d park kind=%d · timeout vencido → 0\n", st->synthetic_pid, kind);
+            if      (kind == LUCAS_PARK_POLL)   poll_resume_sotbox(st, 0);
+            else if (kind == LUCAS_PARK_EPOLL)  epoll_resume_sotbox(st, 0);
+            else if (kind == LUCAS_PARK_SELECT) select_resume_sotbox(st, 0);
+            else st->parks[k].deadline_ms = 0;
+            break;   /* la tabla cambio · esta caja en la proxima pasada */
+        }
     }
 }
 
@@ -632,7 +695,7 @@ int iomux_select_has_pipe_read_block(lucas_state_t *st, int nfds,
         if (wfds_vaddr && fdset_get(win, fd)) return 0;   /* any write interest → no park */
         if (efds_vaddr && fdset_get(ein, fd)) return 0;   /* any except interest → no park */
         if (!fdset_get(rin, fd)) continue;
-        if (fd < LUCAS_MAX_FDS && st->fds[fd].kind == LUCAS_FD_PIPE_READ) {
+        if (iomux_fd_parkable_read(st, fd)) {
             pipe_in = 1;
         } else {
             return 0;   /* a non-pipe fd wants to read → not a pure pipe-read block */
@@ -798,11 +861,20 @@ int64_t iomux_epoll_wait(lucas_state_t *st, int epfd, uintptr_t events_vaddr,
     if (timeout == 0) {
         return 0;   /* immediate timeout · don't park */
     }
-    /* timeout > 0 (real timeout) and timeout < 0 (infinite) both park.
-     * We don't implement timed wake-ups yet · the caller will be parked
-     * until a pipe event wakes them.  Future U3-extension: hook into a
-     * monotonic-clock tick to enforce timeout. */
-    return epoll_park(st, slot, events_vaddr, maxevents);
+    /* timeout > 0 (finito) y < 0 (infinito) parkean los dos; el finito con
+     * plazo: iomux_park_timeout_scan lo despierta con 0 al vencer.  Antes un
+     * epoll_wait(…, 100 ms) sin evento se quedaba parkeado hasta que un pipe o
+     * un socket lo despertara — un bucle de eventos con timers (asyncio,
+     * libuv, tokio) no avanzaba. */
+    int64_t pk = epoll_park(st, slot, events_vaddr, maxevents);
+    if (pk == LUCAS_WAIT4_DEFERRED && timeout > 0) {
+        int64_t sec = 0, nsec = 0;
+        lucas_now_monotonic(&sec, &nsec);
+        uint64_t now_ms = (uint64_t)sec * 1000ULL + (uint64_t)(nsec / 1000000LL);
+        extern void lucas_park_set_deadline(lucas_state_t *, int, uint64_t);
+        lucas_park_set_deadline(st, LUCAS_PARK_EPOLL, now_ms + (uint64_t)timeout + 1);
+    }
+    return pk;
 }
 
 /* ---- select / pselect6 bitmap scan -------------------------------------- */
@@ -964,8 +1036,7 @@ int iomux_poll_has_pipe_read_block(lucas_state_t *st, uintptr_t fds_vaddr,
     for (unsigned int i = 0; i < nfds; ++i) {
         if (pfds[i].fd < 0) continue;
         if (!(pfds[i].events & LX_POLLIN)) continue;   /* only readable interest matters */
-        if (pfds[i].fd < LUCAS_MAX_FDS &&
-            st->fds[pfds[i].fd].kind == LUCAS_FD_PIPE_READ) {
+        if (iomux_fd_parkable_read(st, pfds[i].fd)) {
             pipe_in = 1;
         } else {
             return 0;   /* a non-pipe fd wants to read → not a pure pipe-read block */
