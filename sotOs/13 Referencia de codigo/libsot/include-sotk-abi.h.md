@@ -24,7 +24,7 @@ Un «slot» es un índice en el espacio de capacidades del proceso llamador. Se 
 - Memoria y objetos: `ARENA`=1 (untyped, páginas, slot destino: nueva arena), `RETYPE`=2 (arena, tipo, páginas, destino: objeto puesto a cero), `RETYPE2`=43 (`struct sot_retype *`: desde una arena o presupuesto a cualquier CNode escribible), `COPY`=3 (origen, destino, máscara de derechos, badge: capacidad derivada), `DELETE`=4 (slot), `REVOKE`=5 (slot: borra lo derivado de él), `KILL`=8 (arena: mueren todos sus objetos y sus frames se desmapean en todos lados), `REAP`=9 (arena: devuelve la memoria, solo tras confirmar el kill), `UT_SPLIT`=29 (untyped, páginas, destino: nuevo untyped con ese presupuesto), `UT_INFO`=30 (untyped: rax = páginas de presupuesto restantes), `UT_RESET`=44 (destruye todos los objetos hechos de él), `ARENA_RESET`=45 (destruye todo en la arena y deja una arena nueva del mismo tamaño).
 - Mapeo: `MAP`=6 (frame, va, derechos `SOT_R/W/X` —con `SOT_MAP_REMAP` opcional—, VSpace o `SOT_CNODE_SELF`), `UNMAP`=7 (va, VSpace o SELF), `UNMAP_FRAME`=28 (frame: desmapea todo lo que esa capacidad mapeó), `FRAME_ADDR`=20 (frame: rax = dirección física, para DMA), `DEVFRAME`=25 (DevMem, dirección física alineada y no RAM, páginas, destino), `VS_ALLOW_WX`=34 (VSpace, 0/1: permite mapeos W+X a la vez; espacio de un guest).
 - CNodes: `CNODE_COPY`=15 (`struct sot_cnode_op *`: Copy/Mint entre CNodes), `CNODE_DELETE`=16 (solo se leen `dst_cnode/dst_idx`), `CNODE_REVOKE`=17 (igual).
-- Hilos: `TCB_START`=11 (tcb, entry, tope de pila, prioridad —ver `r9` abajo—: corre un hilo en el espacio del llamador), `TCB_CONFIGURE`=18 (tcb, `struct sot_tcb_cfg *`), `TCB_RESUME`=19, `TCB_SUSPEND`=33 (para el hilo; una llamada en espera se cancela y se reintenta al reanudar), `TCB_FLAGS`=37 (tcb, flags a borrar, flags a poner: rax = flags resultantes = `(flags & ~borrar) | poner`; bits válidos 2 = ABI Linux/intercepción —las syscalls se vuelven faltas; exige un endpoint de faltas configurado—, 4 = modo compatibilidad de 32 bits, 8 = faltas en layout de marco; el bit 1 se acepta sin efecto y cualquier bit fuera de 0..3 → error, ver `objs.c:1198`), `TCB_BIND_SELF`=40 (tcb sin arrancar: pasa a nombrar al hilo llamador), `REGS_READ`=13 / `REGS_WRITE`=14 (tcb, `struct sot_regs *`: registros de un hilo que espera a su handler de faltas; en WRITE, `rip/rsp` deben seguir en espacio de usuario y `rflags` se sanea), `SET_IPCBUF`=21 (va del `struct sot_ipcbuf` del hilo: alineada a 8, dentro de una página, mapeada), `SET_TLS`=32 (base TLS del hilo llamador), `SET_FAULTFRAME`=46 (frame escribible elegido por el llamador, o `~0` para quitarlo: como handler, el marco de registros de una falta UnknownSyscall se ESCRIBE en ese frame en lugar de copiarse al IPC buffer).
+- Hilos: `TCB_START`=11 (tcb, entry, tope de pila, prioridad —ver `r9` abajo—: corre un hilo en el espacio del llamador), `TCB_CONFIGURE`=18 (tcb, `struct sot_tcb_cfg *`), `TCB_RESUME`=19, `TCB_SUSPEND`=33 (para el hilo; una llamada en espera se cancela y se reintenta al reanudar), `TCB_FLAGS`=37 (tcb, flags a borrar, flags a poner: rax = flags resultantes = `(flags & ~borrar) | poner`; bits válidos 2 = ABI Linux/intercepción —las syscalls se vuelven faltas; exige un endpoint de faltas configurado—, 4 = modo compatibilidad de 32 bits, 8 = faltas en layout de marco; el bit 1 se acepta sin efecto y cualquier bit fuera de 0..3 → error, ver `objs.c:1198`), `TCB_BIND_SELF`=40 (tcb sin arrancar: pasa a nombrar al hilo llamador), `REGS_READ`=13 / `REGS_WRITE`=14 (tcb, `struct sot_regs *`: registros de un hilo que espera a su handler de faltas; en WRITE, `rip/rsp` deben seguir en espacio de usuario y `rflags` se sanea), `SET_IPCBUF`=21 (va del `struct sot_ipcbuf` del hilo: alineada a 8, dentro de una página, mapeada), `SET_TLS`=32 (base TLS del hilo llamador), `SET_FAULTFRAME`=46 (frame escribible elegido por el llamador, o `~0` para quitarlo: como handler, el marco de registros de una falta UnknownSyscall se ESCRIBE en ese frame en lugar de copiarse al IPC buffer), `FPU_READ`=48 / `FPU_WRITE`=49 (tcb, buffer de 512 bytes: el área FXSAVE —x87/SSE— de un hilo que no corre o de uno sin arrancar, que empieza con lo escrito; lo que `REGS_READ/WRITE` son para los generales. Lo usan fork —el hijo hereda los `xmm` del padre—, execve —estado limpio— y el frame de señal —el handler no pisa los `xmm` del código interrumpido—; en WRITE se limpian los bits reservados de MXCSR, que harían fallar `fxrstor` en ring 0; leer un hilo sin arrancar al que nadie escribió es error).
 - E/S e interrupciones: `IOPORT_IN`=22 (IOPort, puerto, tamaño 1/2/4: rax = valor), `IOPORT_OUT`=23 (… valor), `IOPORT_MINT`=24 (IOPort, destino, primero, último: capacidad más estrecha), `IRQ_BIND`=26 (IRQCtl, IRQ ISA 0..15, notificación con W, destino del handler), `IRQ_ACK`=27 (handler: desenmascara), `IRQ_GET`=35 (IRQCtl, `gsi | level<<8 | active_low<<9`, destino: handler sin vincular), `IRQ_SET`=36 (handler, notificación con W: vincula y desenmascara), `IRQ_CLEAR`=38 (handler: lo desvincula), `ISSUE`=42 (`struct sot_issue *`: capacidad IOPort o IRQ a un slot de cualquier CNode escribible).
 - Misceláneas: `SAVE_CALLER`=31 (destino: la respuesta al último Call recibido como capacidad; un Send sobre ella responde una vez), `DUMMY`=39 (destino: capacidad de relleno; invocarla la responde el runtime), `SLOT_TYPE`=41 (slot: rax = 0 si vacío, si no un código de lo que contiene), `INFO`=10 (slot: rax = `tipo | derechos << 8`, rdx = tamaño en bytes), `STAT`=12 (rax = número de hilos de usuario vivos, para pruebas y contabilidad).
 - Resultados de `SLOT_TYPE`: `SOT_SLOT_UNTYPED`=5, `SOT_SLOT_ARENA`=6 (0 = vacío; el kernel devuelve `1 + enum cap_type` de `core/arch/x86_64/ipc.h`: endpoint 2, notificación 3, thread 4, untyped 5, arena 6, objeto genérico 7, IOPort 8, ...; abi.h solo define 5 y 6).
@@ -67,7 +67,7 @@ Layout que espera el shim heredado: `rsi` = info: longitud en palabras (bits 0..
 ## Funciones
 
 ### `SOT_INFO`
-`#define SOT_INFO(label, len, ncaps) ((uint64_t)(label) << 12 | (uint64_t)(ncaps) << 7 | (uint64_t)(len))`  ·  `abi.h:155`
+`#define SOT_INFO(label, len, ncaps) ((uint64_t)(label) << 12 | (uint64_t)(ncaps) << 7 | (uint64_t)(len))`  ·  `abi.h:162`
 
 **Qué hace:** empaqueta la palabra de info de un mensaje IPC: etiqueta en los bits 12..63, cantidad de capacidades en 7..8, longitud en 0..6.
 **Parámetros:** `label`, `ncaps`, `len` — no se enmascaran: un `len > 127` o `ncaps > 3` corrompería los campos vecinos.
@@ -76,19 +76,19 @@ Layout que espera el shim heredado: `rsi` = info: longitud en palabras (bits 0..
 **La usa:** `sot__xfer`.
 
 ### `SOT_INFO_LABEL`
-`#define SOT_INFO_LABEL(i) ((uint64_t)(i) >> 12)`  ·  `abi.h:156`
+`#define SOT_INFO_LABEL(i) ((uint64_t)(i) >> 12)`  ·  `abi.h:163`
 
 **Qué hace:** extrae la etiqueta de una palabra de info (bits 12..63).
 **La usa:** `sot__xfer`.
 
 ### `SOT_INFO_LEN`
-`#define SOT_INFO_LEN(i) ((uint64_t)(i) & 0x7F)`  ·  `abi.h:157`
+`#define SOT_INFO_LEN(i) ((uint64_t)(i) & 0x7F)`  ·  `abi.h:164`
 
 **Qué hace:** extrae la longitud en palabras (bits 0..6, 0..127).
 **La usa:** `sot__xfer` (que luego la recorta a 120).
 
 ### `SOT_INFO_NCAPS`
-`#define SOT_INFO_NCAPS(i) (((uint64_t)(i) >> 7) & 3)`  ·  `abi.h:158`
+`#define SOT_INFO_NCAPS(i) (((uint64_t)(i) >> 7) & 3)`  ·  `abi.h:165`
 
 **Qué hace:** extrae la cantidad de capacidades (bits 7..8, 0..3).
 **La usa:** `sot__xfer`.

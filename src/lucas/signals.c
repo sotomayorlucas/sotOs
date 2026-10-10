@@ -18,6 +18,7 @@
 #include "handlers.h"
 #include <lucas/linux_abi.h>
 #include <lucas/clock.h>
+#include <lucas/gt.h>
 
 #include <sot/types.h>
 #include <stdio.h>
@@ -397,6 +398,13 @@ struct lucas_sigframe {
     uint64_t saved_r15;
     uint64_t saved_signal_mask;
     uint64_t magic;
+    /* El estado x87/SSE del codigo interrumpido (area FXSAVE).  Linux lo guarda en
+     * su rt_sigframe (fpstate) y lo restaura en sigreturn: un handler que use SSE
+     * (cualquier memcpy de la libc) pisaria los xmm que el codigo interrumpido
+     * tenia vivos -- y con la entrega asincrona (jobctl.c) el codigo interrumpido
+     * puede ser cualquier instruccion, no solo el retorno de una syscall. */
+    uint8_t  fpu[512];
+    uint64_t fpu_valid;
 };
 
 /* === Delivery dispatcher ==============================================
@@ -543,6 +551,10 @@ int lucas_signals_try_deliver(lucas_state_t *st, sot_UserContext *regs) {
         frame.saved_signal_mask = *lucas_thread_sigmask(st);
     }
     frame.magic            = LUCAS_SIGFRAME_MAGIC;
+    {   /* los xmm del hilo interrumpido (esta parado o bloqueado: su area FXSAVE es la real) */
+        sot_cap_t ftcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+        frame.fpu_valid = (ftcb && gt_read_fpu(ftcb, frame.fpu) == 0) ? 1 : 0;
+    }
 
     if (lucas_copy_to_client(st, (uintptr_t)frame_addr, &frame, sizeof(frame)) != 0) {
         printf("[signals] deliver pid=%d sig=%d · frame copy_to_client FAILED · skip\n",
@@ -669,6 +681,11 @@ int64_t lucas_signals_rt_sigreturn(lucas_state_t *st, sot_UserContext *regs) {
     regs->r15    = frame.saved_r15;
     *lucas_thread_sigmask(st) = frame.saved_signal_mask;
     st->in_signal_handler = 0;
+    if (frame.fpu_valid) {   /* los xmm que el handler haya pisado vuelven a lo que tenia el codigo interrumpido */
+        sot_cap_t ftcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+        if (ftcb && gt_write_fpu(ftcb, frame.fpu) != 0)
+            printf("[signals] rt_sigreturn pid=%d · FPU_WRITE fallo · los xmm quedan como los dejo el handler\n", st->synthetic_pid);
+    }
 
     printf("[signals] rt_sigreturn pid=%d · restored rip=0x%lx rsp=0x%lx\n",
            st->synthetic_pid,
@@ -957,6 +974,29 @@ void lucas_timers_tick(void) {
         lucas_signals_queue_pending(st, LX_SIGALRM);
         lucas_signals_wake_parked(st, LX_SIGALRM);
     }
+    /* ITIMER_VIRTUAL → SIGVTALRM (26) · ITIMER_PROF → SIGPROF (27) · en CPU consumida
+     * (jobctl.c).  Sin handler la accion por defecto es terminar, como en Linux. */
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st || st->exited || (st->itimer_cpu_deadline_ns[0] == 0 && st->itimer_cpu_deadline_ns[1] == 0)) continue;
+        extern int64_t lucas_cpu_ns(const lucas_state_t *);
+        extern void lucas_proc_terminate_by_signal(lucas_state_t *, int);
+        const int64_t cpu = lucas_cpu_ns(st);
+        for (int k = 0; k < 2 && !st->exited; ++k) {
+            int64_t dl = st->itimer_cpu_deadline_ns[k];
+            if (dl == 0 || cpu < dl) continue;
+            if (st->itimer_cpu_interval_ns[k] > 0) {
+                do { dl += st->itimer_cpu_interval_ns[k]; } while (dl <= cpu);
+                st->itimer_cpu_deadline_ns[k] = dl;
+            } else st->itimer_cpu_deadline_ns[k] = 0;
+            const int sig = k == 0 ? 26 : 27;
+            uint64_t h = st->signal_handlers[sig - 1];
+            if (h == LUCAS_SIG_IGN) continue;
+            if (h == LUCAS_SIG_DFL) { lucas_proc_terminate_by_signal(st, sig); break; }
+            lucas_signals_queue_pending(st, sig);
+            lucas_signals_wake_parked(st, sig);
+        }
+    }
     lucas_ptimers_tick(now, have_now);   /* timer_create / timerfd · timers.c */
 }
 
@@ -1013,6 +1053,7 @@ static int any_deliverable_pending(lucas_state_t *st)
         if (sig_would_run_handler(st, st->pending_signals[i])) return 1;
     return 0;
 }
+int lucas_signals_any_deliverable(lucas_state_t *st) { return st ? any_deliverable_pending(st) : 0; }   /* jobctl.c */
 
 /* Despierta el hilo parkeado en `kind` para que corra el handler de una señal.
  * rc es el retorno de la syscall interrumpida (-EINTR).  Con restart=1 (SA_RESTART)
@@ -1086,7 +1127,11 @@ void lucas_signals_wake_parked(lucas_state_t *st, int sig)
         }
     if (lucas_timer_wake_parked_eintr(st)) return;        /* nanosleep · EINTR + resto */
     if (lucas_recv_wake_parked_eintr(st)) return;
-    (void)lucas_console_wake_parked_eintr(st);
+    if (lucas_console_wake_parked_eintr(st)) return;
+    /* Nadie la estaba esperando: si la caja corre en usuario sin hacer syscalls, el
+     * fault loop no la va a ver.  Se le entrega sobre sus registros (jobctl.c). */
+    extern void lucas_signals_deliver_async(lucas_state_t *);
+    lucas_signals_deliver_async(st);
 }
 
 /* Parkea esperando una señal (rt_sigsuspend / pause).  Si ya hay una que se

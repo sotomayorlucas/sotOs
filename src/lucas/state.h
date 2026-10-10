@@ -72,6 +72,10 @@ typedef enum {
      * entregar.  Lo despierta timers.c / signals.c / inotify.c con los bytes
      * ya copiados; con O_NONBLOCK no se llega aca (EAGAIN). */
     SOTBOX_STATE_WAITING_FOR_FDEVENT    = 19,
+    /* Parada por SIGSTOP/SIGTSTP/SIGTTIN/SIGTTOU (src/lucas/jobctl.c): todos sus
+     * hilos suspendidos en el kernel y sus esperas canceladas (al continuar, cada
+     * hilo reejecuta la syscall en la que estaba).  La saca SIGCONT o SIGKILL. */
+    SOTBOX_STATE_STOPPED                = 20,
 } sotbox_state_t;
 
 /* console_wait_kind discriminator (Task 5) · a box parked in
@@ -319,6 +323,7 @@ typedef struct lucas_ptimer {
     uint8_t  notify;        /* LUCAS_PTIMER_NOTIFY_* */
     uint8_t  clockid;       /* CLOCK_* con el que se creo */
     uint8_t  cancel_on_set; /* TFD_TIMER_CANCEL_ON_SET · aceptado, sin efecto (el reloj no salta) */
+    uint8_t  cpu_clock;     /* CLOCK_PROCESS/THREAD_CPUTIME_ID · el plazo es en ns de CPU de la caja (lucas_cpu_ns) */
     int32_t  signo;         /* sigev_signo */
     int32_t  tid;           /* sigev_notify_thread_id */
     uint64_t value;         /* sigev_value.sival_ptr */
@@ -789,6 +794,14 @@ typedef struct lucas_state {
      * the first one it touched.  0 = unknown (caller did not record it). */
     uintptr_t   img_lo;
     uintptr_t   img_hi;
+    /* Donde empieza la mitad ESCRIBIBLE de la imagen (el PT_LOAD mas bajo con
+     * PF_W: .data/.bss).  fork comparte en solo lectura lo que esta por debajo
+     * y copia lo que esta por encima.  Antes partia a 2 MiB del inicio por
+     * costumbre de busybox (.data en 0x711fe0): un binario estatico chico, con
+     * .bss en 0x4098e0, quedaba ENTERO compartido en RO y el hijo moria con
+     * SIGSEGV al escribir su primera variable global (la sonda abi_probe).
+     * 0 = no se sabe (se usa el corte historico). */
+    uintptr_t   img_rw_lo;
 
     uintptr_t   vvar_base;
     uintptr_t   vdso_base;
@@ -1103,10 +1116,31 @@ typedef struct lucas_state {
      * these, or a child fires an alarm its parent armed. */
     int64_t     alarm_deadline_ns;
     int64_t     alarm_interval_ns;   /* 0 = one-shot */
-    /* Timers POSIX (timer_create) y timerfd · src/lucas/timers.c.  Por PROCESO: fork
-     * los borra (como Linux) y execve tambien; un timerfd sobrevive las dos cosas
-     * porque es un descriptor, asi que su entrada se queda si algun fd la nombra. */
+    /* Timers POSIX (timer_create) · src/lucas/timers.c.  Por PROCESO: fork los
+     * borra (como Linux) y execve tambien.  Un timerfd NO vive aca: es un
+     * descriptor, y la descripcion se comparte por fork y por dup, asi que su
+     * objeto esta en la tabla global de timers.c y el cursor del fd lo nombra. */
     lucas_ptimer_t ptimers[LUCAS_PTIMERS_MAX];
+    /* setitimer(ITIMER_VIRTUAL=0 / ITIMER_PROF=1) · plazos en ns de CPU de la caja
+     * (ver cpu_ns); vencen SIGVTALRM / SIGPROF.  No se heredan por fork. */
+    int64_t     itimer_cpu_deadline_ns[2];
+    int64_t     itimer_cpu_interval_ns[2];
+    /* CPU consumida por la caja (src/lucas/jobctl.c): la suma de los tramos en que
+     * sus hilos corrieron en usuario (desde que el fault loop contesta una falta o
+     * despierta un park hasta la falta siguiente).  No distingue usuario de
+     * sistema ni hilos: times(), getrusage(), clock_gettime(CPUTIME) y los timers
+     * sobre relojes de CPU la leen toda como tiempo de usuario.  run_since_ns != 0
+     * mientras corre. */
+    int64_t     cpu_ns;
+    int64_t     run_since_ns;
+    int64_t     cpu_children_ns;        /* getrusage(RUSAGE_CHILDREN) · lo que cosecho wait4 */
+    /* Control de trabajos (jobctl.c).  stopped_sig: la señal que paro la caja (0 =
+     * corre).  *_unreported: un wait4(WUNTRACED/WCONTINUED) todavia no informo la
+     * parada / la continuacion.  waiting_options: las opciones del wait4 parkeado. */
+    uint8_t     stopped_sig;
+    uint8_t     stop_unreported;
+    uint8_t     cont_unreported;
+    int32_t     waiting_options;
     /* rt_sigsuspend/pause · la mascara que el handler tiene que dejar puesta al
      * retornar: Linux la guarda aparte (saved_sigmask) y sigreturn la restaura.
      * Un park por caja: una segunda sigsuspend concurrente en otro hilo pisa esto. */

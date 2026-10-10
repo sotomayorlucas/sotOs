@@ -74,6 +74,13 @@
  * copy_to_user en el presupuesto del kernel: CPUID en los 32 bits altos, RDTSC/RDTSCP en los bajos.
  * `rsi` = slot del TCB.  Un hilo sin arrancar contesta 0. */
 #define SOT_OBJ_TCB_PROBES 47	/* rsi = tcb slot: rax = (cpuid << 32) | rdtsc */
+/* El estado x87/SSE de un hilo (el area FXSAVE, 512 bytes), lo que REGS_READ/REGS_WRITE son para los registros generales: de un hilo
+ * que no corre (parado, esperando IPC o a su fault handler), o de uno sin arrancar, que empieza con lo que FPU_WRITE le dejo.  Hace falta
+ * para fork (el hijo tiene que ver los xmm del padre: el compilador guarda constantes ahi a traves de una syscall) y para el frame de
+ * una señal (el handler no puede pisarle los xmm al codigo interrumpido).  MXCSR se sanea: sus bits reservados harian fallar al kernel
+ * al restaurarlo. */
+#define SOT_OBJ_FPU_READ 48	/* rsi = tcb slot, rdx = buffer de 512 bytes */
+#define SOT_OBJ_FPU_WRITE 49	/* rsi = tcb slot, rdx = buffer de 512 bytes */
 #define SOT_OBJ_SET_FAULTFRAME 46 /* rsi = frame slot (a writable Frame capability of the CALLING thread's choosing), or ~0 to clear: the calling thread, as a
 				 * fault handler, gets the saved register frame of an UnknownSyscall fault WRITTEN INTO THAT FRAME instead of copied into its IPC buffer */
 /* A fault message delivered through the frame carries this bit in its label (above the fault kind and vector), length 3 (the first

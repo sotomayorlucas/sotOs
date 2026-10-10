@@ -2314,6 +2314,9 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
     st->sigaltstack_sp = 0; st->sigaltstack_size = 0;
     st->suspend_restore = 0;
     { extern void lucas_ptimers_drop_posix(lucas_state_t *); lucas_ptimers_drop_posix(st); }
+    /* ITIMER_VIRTUAL/PROF se borran en exec (ITIMER_REAL no); la CPU consumida sigue contando (Linux). */
+    st->itimer_cpu_deadline_ns[0] = st->itimer_cpu_deadline_ns[1] = 0;
+    st->itimer_cpu_interval_ns[0] = st->itimer_cpu_interval_ns[1] = 0;
 
     /* Build the new stack with the new argv/envp. */
     if (lucas_stack_setup(st, argv, envp) != 0) {
@@ -2368,6 +2371,11 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
     if (err) {
         printf("[execve] WriteRegisters failed (err=%d)\n", err);
         return -(int64_t)5;
+    }
+    {   /* la imagen nueva arranca con el estado x87/SSE limpio (Linux lo descarta en exec), no con los xmm de la vieja */
+        uint8_t fpu[GT_FPU_BYTES] __attribute__((aligned(16)));
+        gt_fpu_clean(fpu);
+        (void)gt_write_fpu(st->client_tcb, fpu);
     }
 
     printf("[execve] pid=%d image replaced · entry=0x%lx stack=0x%lx\n",

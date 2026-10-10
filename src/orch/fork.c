@@ -324,6 +324,12 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->suspend_restore   = 0;
     child->timer_rem_vaddr   = 0;
     child->waitid_infop_vaddr = 0; child->waiting_infop_vaddr = 0; child->waiting_waitid = 0;
+    child->waiting_options   = 0;
+    /* CPU consumida, itimers de CPU y estado de parada: del padre, no del hijo (jobctl.c) */
+    child->cpu_ns = 0; child->run_since_ns = 0; child->cpu_children_ns = 0;
+    child->itimer_cpu_deadline_ns[0] = child->itimer_cpu_deadline_ns[1] = 0;
+    child->itimer_cpu_interval_ns[0] = child->itimer_cpu_interval_ns[1] = 0;
+    child->stopped_sig = 0; child->stop_unreported = 0; child->cont_unreported = 0;
     child->fdevent_wait_fd   = -1;     child->fdevent_wait_buf_vaddr = 0; child->fdevent_wait_count = 0; child->fdevent_wait_tcb = 0;
     for (int _k = 0; _k < LUCAS_PARKS_MAX; ++_k) child->parks[_k].deadline_ms = 0;
     child->marked_for_teardown            = 0;
@@ -517,7 +523,12 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * span was recorded, so nothing that worked before changes. */
     uintptr_t img_lo = parent->img_lo ? parent->img_lo : 0x400000UL;
     uintptr_t img_hi = parent->img_hi ? parent->img_hi : 0x800000UL;
-    uintptr_t ro_end = img_lo + 0x200000UL;          /* historic RO split point */
+    /* El corte RO/RW es donde empieza el primer PT_LOAD escribible (elf_segments.c),
+     * no a 2 MiB del inicio: con el corte historico un binario estatico chico
+     * (.bss en 0x4098e0) quedaba ENTERO compartido en solo lectura y el hijo moria
+     * con SIGSEGV en su primera variable global.  Sin dato, el corte historico. */
+    uintptr_t ro_end = parent->img_rw_lo ? parent->img_rw_lo : img_lo + 0x200000UL;
+    if (ro_end < img_lo) ro_end = img_lo;
     if (ro_end > img_hi) ro_end = img_hi;
 
     int text_shared = share_region_ro(parent, child, img_lo, ro_end - img_lo,
@@ -725,6 +736,14 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         printf("[fork] WriteRegisters(child) failed err=%d\n", werr);
         goto fail_child;
     }
+    {   /* …y los registros x87/SSE.  Solo viajaban los 18 generales: el hijo arrancaba con los xmm en cero, y gcc guarda
+         * constantes en xmm A TRAVES de la syscall de fork (la sonda abi_probe: el itimerspec de un timerfd_settime hecho
+         * por el hijo llegaba en cero).  Cualquier double o constante vectorial vivo en el momento del fork se perdia. */
+        uint8_t fpu[GT_FPU_BYTES] __attribute__((aligned(16)));
+        if (gt_read_fpu(fork_reg_tcb, fpu) == 0) {
+            if (gt_write_fpu(child->client_tcb, fpu) != 0) printf("[fork] FPU_WRITE(child) fallo · el hijo arranca con los xmm en cero\n");
+        } else printf("[fork] FPU_READ(padre) fallo · el hijo arranca con los xmm en cero\n");
+    }
 
     /* --- Step 7: resume child and return IMMEDIATELY to parent ---
      * L3b-T1: NO nested fault loop, NO SaveCaller dance.
@@ -910,6 +929,11 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     { extern void lucas_ofd_box_forked(lucas_state_t *); lucas_ofd_box_forked(child); }   /* mismas descripciones, mismo offset */
     child->waiting_for_pid          = 0;
     child->waiting_status_vaddr     = 0;
+    child->waiting_options          = 0;
+    child->cpu_ns = 0; child->run_since_ns = 0; child->cpu_children_ns = 0;   /* jobctl.c · igual que sotbox_fork */
+    child->itimer_cpu_deadline_ns[0] = child->itimer_cpu_deadline_ns[1] = 0;
+    child->itimer_cpu_interval_ns[0] = child->itimer_cpu_interval_ns[1] = 0;
+    child->stopped_sig = 0; child->stop_unreported = 0; child->cont_unreported = 0;
     child->waiting_pipe             = NULL;
     child->pipe_reply_cap           = 0;     /* don't inherit a parent's pipe-park */
     child->pipe_wait_kind           = 0;
@@ -1033,6 +1057,10 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
         /* fs_base / gs_base preserved from the parent (shared TLS during borrow). */
         if (gt_write_regs(child->client_tcb, sizeof(r)/sizeof(sot_word_t), &r)) {
             printf("[vfork] WriteRegisters(child) failed\n"); goto fail_child;
+        }
+        {   /* los registros x87/SSE tambien (ver sotbox_fork) */
+            uint8_t fpu[GT_FPU_BYTES] __attribute__((aligned(16)));
+            if (gt_read_fpu(caller_tcb, fpu) == 0) (void)gt_write_fpu(child->client_tcb, fpu);
         }
     }
 

@@ -1018,19 +1018,32 @@ int64_t lucas_sys_setitimer(lucas_state_t *st, uint64_t which, uint64_t new_val,
                              uint64_t old_val, uint64_t _a3,
                              uint64_t _a4, uint64_t _a5) {
     (void)_a3; (void)_a4; (void)_a5;
-    if (which != 0) {                       /* not ITIMER_REAL */
-        if (old_val) {
-            struct lx_itimerval z = { 0, 0, 0, 0 };
-            if (lucas_copy_to_client(st, old_val, &z, sizeof(z))) return -(int64_t)LX_EFAULT;
-        }
-        return 0;
-    }
+    if (which > 2) return -(int64_t)LX_EINVAL;   /* ITIMER_REAL 0 · VIRTUAL 1 · PROF 2 */
     struct lx_itimerval nv;
     if (!new_val || lucas_copy_from_client(st, new_val, &nv, sizeof(nv)))
         return -(int64_t)LX_EFAULT;
     if (nv.it_v_s < 0 || nv.it_iv_s < 0 || nv.it_v_us < 0 || nv.it_v_us >= 1000000 ||
         nv.it_iv_us < 0 || nv.it_iv_us >= 1000000)
         return -(int64_t)LX_EINVAL;
+    if (which != 0) {
+        /* ITIMER_VIRTUAL / ITIMER_PROF · en CPU consumida por la caja (jobctl.c), que
+         * aca no separa usuario de sistema: los dos miden lo mismo.  Vencen SIGVTALRM /
+         * SIGPROF en lucas_timers_tick. */
+        extern int64_t lucas_cpu_ns(const lucas_state_t *);
+        const int k = (int)which - 1;
+        const int64_t cpu = lucas_cpu_ns(st);
+        int64_t prev_left = st->itimer_cpu_deadline_ns[k] ? st->itimer_cpu_deadline_ns[k] - cpu : 0;
+        if (prev_left < 0) prev_left = 0;
+        int64_t prev_interval = st->itimer_cpu_interval_ns[k];
+        int64_t value_ns = nv.it_v_s * 1000000000LL + nv.it_v_us * 1000LL;
+        st->itimer_cpu_interval_ns[k] = value_ns ? nv.it_iv_s * 1000000000LL + nv.it_iv_us * 1000LL : 0;
+        st->itimer_cpu_deadline_ns[k] = value_ns ? cpu + value_ns : 0;
+        if (old_val) {
+            struct lx_itimerval ov; itimer_fill(&ov, prev_left, prev_interval);
+            if (lucas_copy_to_client(st, old_val, &ov, sizeof(ov))) return -(int64_t)LX_EFAULT;
+        }
+        return 0;
+    }
 
     int64_t prev_interval = st->alarm_interval_ns;
     int64_t prev_left = lucas_timer_arm(st,
@@ -1046,9 +1059,17 @@ int64_t lucas_sys_setitimer(lucas_state_t *st, uint64_t which, uint64_t new_val,
 int64_t lucas_sys_getitimer(lucas_state_t *st, uint64_t which, uint64_t cur_val,
                              uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (which > 2) return -(int64_t)LX_EINVAL;
     if (cur_val) {
         struct lx_itimerval o = { 0, 0, 0, 0 };
         if (which == 0) itimer_fill(&o, lucas_timer_remaining_ns(st), st->alarm_interval_ns);
+        else {
+            extern int64_t lucas_cpu_ns(const lucas_state_t *);
+            const int k = (int)which - 1;
+            int64_t left = st->itimer_cpu_deadline_ns[k] ? st->itimer_cpu_deadline_ns[k] - lucas_cpu_ns(st) : 0;
+            if (left < 0) left = 0;
+            itimer_fill(&o, left, st->itimer_cpu_interval_ns[k]);
+        }
         if (lucas_copy_to_client(st, cur_val, &o, sizeof(o))) return -(int64_t)LX_EFAULT;
     }
     return 0;
@@ -1346,6 +1367,23 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
      * the only known caller relying on WNOHANG before this PR was the
      * simulated_attacker Stage 6 fork, which only exists in PR 11+. */
 #define LX_WNOHANG 0x00000001ull
+    /* WUNTRACED (2) / WCONTINUED (8) · un hijo parado o continuado que todavia no se
+     * informo se devuelve ya, con 0x7f|sig<<8 o 0xffff (jobctl.c). */
+    if (options & (2 | 8)) {
+        extern int lucas_wait_find_stopped(lucas_state_t *, int64_t, int, int *, int *);
+        int disp = 0, wst = 0;
+        if (lucas_wait_find_stopped(st, (int64_t)pid, (int)options, &disp, &wst)) {
+            if (status_vaddr && lucas_copy_to_client(st, status_vaddr, &wst, sizeof(wst)) != 0)
+                return -(int64_t)LX_EFAULT;
+            if (st->waitid_infop_vaddr) {
+                extern int lucas_waitid_write_info(lucas_state_t *, uint64_t, int, int);
+                if (lucas_waitid_write_info(st, st->waitid_infop_vaddr, disp, wst) != 0) return -(int64_t)LX_EFAULT;
+            }
+            printf("[lucas] wait4(pid=%d): hijo display=%d %s (wstatus=0x%x)\n", (int)(int64_t)pid, disp,
+                   wst == 0xffff ? "continuado" : "parado", (unsigned)wst);
+            return disp;
+        }
+    }
     if (options & LX_WNOHANG) {
         printf("[lucas] wait4(pid=%d) WNOHANG · no zombie ready · returning 0\n",
                (int)(int64_t)pid);
@@ -1376,6 +1414,7 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
     st->waiting_status_vaddr = status_vaddr;
     st->waiting_infop_vaddr  = st->waitid_infop_vaddr;   /* waitid(2) · lo rellena el que despierta */
     st->waiting_waitid       = st->waitid_infop_vaddr != 0;
+    st->waiting_options      = (int)options;             /* WUNTRACED/WCONTINUED · jobctl.c mira esto al parar un hijo */
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_CHILD);
 
     printf("[lucas] wait4 PARKED · pid=%d (slot=%d) waiting_for=%d cslot=%lu\n",
@@ -2357,15 +2396,16 @@ int64_t lucas_sys_clock_gettime(lucas_state_t *st, uint64_t clockid,
     }
     if (tp_vaddr) {
         int64_t sec, nsec;
-        if (desde_el_arranque) {
+        if ((int)clockid == LX_CLOCK_PROCESS_CPUTIME_ID || (int)clockid == LX_CLOCK_THREAD_CPUTIME_ID) {
+            /* CPU consumida por la caja (jobctl.c) · la MISMA cuenta que times() y
+             * getrusage(): antes esto daba el monotonico desde el arranque y aquellas
+             * daban cero, dos respuestas distintas a la misma pregunta. */
+            extern int64_t lucas_cpu_ns(const lucas_state_t *);
+            int64_t cpu = lucas_cpu_ns(st);
+            sec = cpu / 1000000000LL; nsec = cpu % 1000000000LL;
+        } else if (desde_el_arranque) {
             lucas_now_monotonic(&sec, &nsec);
-            /* … mas lo que la persona declara que llevaba encendida, EXCEPTO
-             * los relojes de CPU-time: un proceso recien arrancado no consumio
-             * dos dias de procesador, y sumarselos seria una respuesta absurda
-             * para sostener una coherente en otro lado. */
-            if ((int)clockid != LX_CLOCK_PROCESS_CPUTIME_ID &&
-                (int)clockid != LX_CLOCK_THREAD_CPUTIME_ID)
-                sec += lucas_persona_uptime_offset();
+            sec += lucas_persona_uptime_offset();   /* … mas lo que la persona declara que llevaba encendida */
         } else {
             lucas_now_realtime(&sec, &nsec);
         }
@@ -2504,7 +2544,11 @@ void lucas_proc_terminate_by_signal(lucas_state_t *target, int signo)
         extern void sotbox_record_exit_x(lucas_state_t *, int);
         extern int  sotbox_try_wakeup_waiter_x(int, int, uint32_t, int, int);
         extern void lucas_signals_child_exited(lucas_state_t *, int, int);
+        extern void lucas_cpu_account_enter(lucas_state_t *);
         int ppid = (target->parent_slot >= 0) ? (target->parent_slot + 1) : 0;
+        lucas_cpu_account_enter(target);                       /* su CPU pasa al padre (RUSAGE_CHILDREN) */
+        { lucas_state_t *par0 = (target->parent_slot >= 0) ? sotbox_get_slot(target->parent_slot) : NULL;
+          if (par0) par0->cpu_children_ns += target->cpu_ns + target->cpu_children_ns; }
         sotbox_record_exit_x(target, ppid);
         /* If the genuine parent is waiting for this pid · wake it. */
         sotbox_try_wakeup_waiter_x(target->synthetic_pid, (int)target->proc_id,
@@ -2514,9 +2558,9 @@ void lucas_proc_terminate_by_signal(lucas_state_t *target, int signo)
     }
 }
 
-/* ¿La accion por defecto de `sig` es parar/continuar?  No se modela (una caja
- * no se suspende): se acepta y no pasa nada, que es lo que hacia antes. */
-static int sig_is_stop_or_cont(int sig) { return sig == 18 || sig == 19 || sig == 20 || sig == 21 || sig == 22; }
+/* ¿La accion por defecto de `sig` es PARAR?  SIGSTOP 19 · SIGTSTP 20 · SIGTTIN 21 ·
+ * SIGTTOU 22.  La parada la hace jobctl.c (lucas_proc_stop); SIGCONT la deshace. */
+static int sig_is_stop(int sig) { return sig == 19 || sig == 20 || sig == 21 || sig == 22; }
 
 /* El nucleo de kill/tkill/tgkill/rt_sigqueueinfo/pidfd_send_signal.
  * si_code: SI_USER 0 · SI_TKILL -6 · SI_QUEUE -1 (con si_value). */
@@ -2581,6 +2625,12 @@ static int64_t kill_core(lucas_state_t *st, uint64_t pid, uint64_t signo, int si
      *   SIG_DFL  → la accion por defecto: terminar, o ignorar para las que Linux
      *              ignora (SIGCHLD, SIGURG, SIGWINCH, SIGCONT).  Parar no se modela.
      * SIGKILL y SIGSTOP no se pueden manejar ni ignorar. */
+    if (signo == 18 /*SIGCONT*/) {
+        /* Continuar es incondicional: reanuda aunque SIGCONT este ignorada o tenga
+         * handler (el handler corre despues, ya en marcha).  jobctl.c */
+        extern void lucas_proc_cont(lucas_state_t *);
+        lucas_proc_cont(target);
+    }
     if (signo != LX_SIGKILL && signo != 19 /*SIGSTOP*/) {
         uint64_t h = target->signal_handlers[signo - 1];
         if (h == 1 /*SIG_IGN*/) return 0;
@@ -2591,9 +2641,15 @@ static int64_t kill_core(lucas_state_t *st, uint64_t pid, uint64_t signo, int si
             if (target != st) lucas_signals_wake_parked(target, (int)signo);
             return 0;
         }
-        if (lucas_sig_default_is_ignore((int)signo) || sig_is_stop_or_cont((int)signo)) return 0;
+        if (lucas_sig_default_is_ignore((int)signo)) return 0;
     }
-    if (signo == 19) return 0;   /* SIGSTOP · no modelado */
+    if (sig_is_stop((int)signo)) {
+        /* SIGSTOP (y TSTP/TTIN/TTOU sin handler) PARAN la caja: hilos suspendidos,
+         * esperas canceladas, el padre lo ve por wait4(WUNTRACED) y SIGCHLD.  Si el
+         * destino es quien llama, su retorno ya quedo escrito: no hay reply. */
+        extern int lucas_proc_stop(lucas_state_t *, int);
+        return lucas_proc_stop(target, (int)signo) ? LUCAS_WAIT4_DEFERRED : 0;
+    }
 
     switch (signo) {
         case LX_SIGKILL:

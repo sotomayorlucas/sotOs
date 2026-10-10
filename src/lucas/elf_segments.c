@@ -71,20 +71,22 @@ int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes,
         const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
         const lucas_elf64_phdr_t *ph =
             (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
-        uintptr_t lo = (uintptr_t)-1, hi = 0;
+        uintptr_t lo = (uintptr_t)-1, hi = 0, rw_lo = (uintptr_t)-1;
         for (uint16_t i = 0; i < eh->e_phnum; ++i) {
             if (ph[i].p_type != LUCAS_PT_LOAD) continue;
             uintptr_t s0 = (uintptr_t)ph[i].p_vaddr;
             uintptr_t e0 = (uintptr_t)(ph[i].p_vaddr + ph[i].p_memsz);
             if (s0 < lo) lo = s0;
             if (e0 > hi) hi = e0;
+            if ((ph[i].p_flags & LUCAS_PF_W) && s0 < rw_lo) rw_lo = s0;   /* .data/.bss · fork lo COPIA, no lo comparte */
         }
         if (hi > 0 && lo != (uintptr_t)-1) {
             st->img_lo = lo & ~0xFFFUL;
             st->img_hi = (hi + 0xFFFUL) & ~0xFFFUL;
-            printf("[lucas]   image span 0x%lx..0x%lx (%lu KiB)\n",
+            st->img_rw_lo = (rw_lo != (uintptr_t)-1) ? (rw_lo & ~0xFFFUL) : 0;
+            printf("[lucas]   image span 0x%lx..0x%lx (%lu KiB) · escribible desde 0x%lx\n",
                    (unsigned long)st->img_lo, (unsigned long)st->img_hi,
-                   (unsigned long)((st->img_hi - st->img_lo) / 1024));
+                   (unsigned long)((st->img_hi - st->img_lo) / 1024), (unsigned long)st->img_rw_lo);
         }
     }
     /* Extension real de la imagen · lo consume fork.c para propagarla entera.

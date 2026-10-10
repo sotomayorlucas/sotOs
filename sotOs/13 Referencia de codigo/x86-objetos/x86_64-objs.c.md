@@ -338,7 +338,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Notas:** el bit 1 de `flags` (FPU deshabilitada) no se aplica aquí.
 
 ### `do_kill`
-`static int64_t do_kill(struct tcb *cur, unsigned cpu, uint32_t aid)`  ·  `objs.c:509`
+`static int64_t do_kill(struct tcb *cur, unsigned cpu, uint32_t aid)`  ·  `objs.c:513`
 
 **Qué hace:** destruye un arena y todo lo que contiene. Pasos:
 1. Calcula el rango del kernel del arena `[pool_virt + a_base, pool_virt + a_end)`.
@@ -356,7 +356,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Notas:** `slot_delete` desde aquí puede matar hilos (si es la última capability a un TCB) y llama `unmap_cid`; los slots `CS_ARENA` se saltean para no tocar otros arenas.
 
 ### `do_reap`
-`static int64_t do_reap(uint32_t aid)`  ·  `objs.c:586`
+`static int64_t do_reap(uint32_t aid)`  ·  `objs.c:590`
 
 **Qué hace:** devuelve la memoria de un arena que ya fue matado. Si `aid == 0`, `aid > kst.ks_narena` o el arena no está en `A_DYING` -> `-SOT_EINVAL`. `k_arena_reap(aid)`; si sigue en `A_DYING` (el modelo todavía espera acuses de las CPUs) -> `-SOT_EAGAIN` y no reembolsa. Si no, `ut_tab[arena_ut[aid]].left += (a_end - a_base) / PAGE`: el presupuesto recupera sus páginas.
 **Devuelve:** 0; `-SOT_EINVAL`; `-SOT_EAGAIN` (reintentar).
@@ -365,7 +365,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `k_arena_reap` · **La usan:** `arena_reset`, `ut_reset`, `SOT_OBJ_REAP`.
 
 ### `do_retype`
-`static int64_t do_retype(unsigned cpu, uint32_t aid, uint64_t type, uint64_t pages, struct cap_slot *d)`  ·  `objs.c:599`
+`static int64_t do_retype(unsigned cpu, uint32_t aid, uint64_t type, uint64_t pages, struct cap_slot *d)`  ·  `objs.c:603`
 
 **Qué hace:** crea un objeto de tipo `type` y `pages` páginas en el arena `aid` y pone su capability en el slot `d`. Valida: `d` libre, `pages != 0`, `pages <= MEM_PAGES` (si no -> `-SOT_EINVAL`); `type` en {`T_FRAME`, `T_TCB`, `T_ENDPOINT`, `T_NOTIFICATION`, `T_CNODE`} o `T_VSPACE` con `pages >= 2` (cabecera + PML4); otros tipos -> `-SOT_EINVAL`. `k_enter_kernel(cpu, aid)`; `k_retype(aid, type, pages)`; si devuelve negativo -> `-SOT_ENOMEM`. Pone en cero las `pages` páginas del objeto (M2/Z; **mutante `MUT_OBJ_NO_ZERO`:** omite el `memset`, entrega memoria sucia). Si es `T_VSPACE`, `uas_init_pool(&v->as, base + PAGE, pages - 1)`: PML4 y pool de tablas a partir de la página 1. Llena `*d`: `type` = `CS_EP` (para endpoint), `CS_NF` (notificación) o `CS_OBJ`; `obj = aid`; `cid` = la nueva capability; `gen = 1` (grant) sólo para EP/NF.
 **Parámetros:** `cpu` · `aid` — arena vivo · `type` — `T_*` · `pages` — tamaño · `d` — slot destino (puede ser NULL: cuenta como no libre).
@@ -375,7 +375,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `free_slot`, `k_enter_kernel`, `k_retype`, `k_cap`, `memset`, `uas_init_pool` · **La usan:** `ut_retype`, `SOT_OBJ_RETYPE`, `SOT_OBJ_RETYPE2`.
 
 ### `ut_retype`
-`static int64_t ut_retype(unsigned cpu, unsigned ut, uint64_t type, uint64_t pages, struct cap_slot *d)`  ·  `objs.c:642`
+`static int64_t ut_retype(unsigned cpu, unsigned ut, uint64_t type, uint64_t pages, struct cap_slot *d)`  ·  `objs.c:646`
 
 **Qué hace:** retype desde un presupuesto (untyped). Hasta 2 intentos. En cada uno: si el presupuesto tiene arenas (`narenas > 0`) toma el más nuevo (`arenas[narenas-1]`), y si está `A_LIVE` hace `do_retype`; si el resultado no es `-SOT_ENOMEM` lo devuelve. En el primer intento fallido por falta de lugar (o sin arenas) crea otro arena: si `narenas == UT_ARENAS` -> `-SOT_ENOMEM`; `want = max(pages, UT_ARENA_PAGES)`; mientras `want >= pages`: si `left >= want` y `k_arena_create(want) > 0`, listo; si `want == pages` -> `-SOT_ENOMEM`; si no `want = max(want/2, pages)`. Después `left -= want`, `arena_ut[id] = ut`, y agrega el id a `arenas[]`. El segundo intento reintenta `do_retype` en el nuevo arena. Si ese también da -ENOMEM, devuelve ese -ENOMEM.
 **Parámetros:** `cpu` · `ut` — índice en `ut_tab` · `type`, `pages`, `d` — como `do_retype`.
@@ -385,7 +385,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `do_retype`, `k_arena_create` · **La usa:** `SOT_OBJ_RETYPE2`.
 
 ### `arena_reset`
-`static int64_t arena_reset(struct tcb *cur, unsigned cpu, struct cap_slot *s)`  ·  `objs.c:680`
+`static int64_t arena_reset(struct tcb *cur, unsigned cpu, struct cap_slot *s)`  ·  `objs.c:684`
 
 **Qué hace:** revoke sobre un "untyped" que en realidad es un arena: todo lo que contiene muere y el slot recibe un arena nuevo vacío del mismo tamaño, del mismo presupuesto. Exige `arena_of(s, &aid)` (si no -> `-SOT_EINVAL`); guarda `ut = arena_ut[aid]` y `np = (a_end - a_base)/PAGE`; `do_kill` y `do_reap` (si alguno devuelve distinto de 0, devuelve ese error: `-SOT_EBUSY` o `-SOT_EAGAIN`). Luego, si `ut_tab[ut].left < np` o `k_arena_create(np) < 0` -> `-SOT_ENOMEM` (el slot sigue nombrando el arena muerto: todo lo que pase por él fallará). Si no, `left -= np`, `arena_ut[id] = ut`, `*s = {CS_ARENA, obj=id, cid=a_epoch}`.
 **Devuelve:** 0, `-SOT_EINVAL`, `-SOT_EBUSY`, `-SOT_EAGAIN`, `-SOT_ENOMEM`.
@@ -393,7 +393,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `arena_of`, `do_kill`, `do_reap`, `k_arena_create` · **La usan:** `SOT_OBJ_ARENA_RESET`, `SOT_OBJ_CNODE_REVOKE`.
 
 ### `ut_reset`
-`static int64_t ut_reset(struct tcb *cur, unsigned cpu, unsigned ut)`  ·  `objs.c:703`
+`static int64_t ut_reset(struct tcb *cur, unsigned cpu, unsigned ut)`  ·  `objs.c:707`
 
 **Qué hace:** revoke sobre un untyped. Para cada arena `aid` de `ut_tab[ut].arenas[]`: si está `A_LIVE` y `do_kill == 0`, hace `do_reap`; si en cambio estaba `A_DYING` (muerta pero no reapada) también hace `do_reap`. Después, si el arena sigue en un estado distinto de `A_FREE` (no se pudo terminar: el llamador corre dentro de ella, o el modelo aún no reconoció su muerte), la conserva: la copia hacia adelante en `arenas[]` (`keep++`) y marca `busy`. Al final `narenas = keep` y devuelve `-SOT_EBUSY` si `busy`, si no 0. La memoria vuelve al presupuesto a medida que se reapan las arenas.
 **Parámetros:** `cur` hilo llamador · `cpu` su CPU · `ut` índice en `ut_tab`.
@@ -403,7 +403,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `do_kill`, `do_reap` · **La usan:** `SOT_OBJ_UT_RESET`, `SOT_OBJ_CNODE_REVOKE`.
 
 ### `obj_syscall`
-`struct trapframe *obj_syscall(struct trapframe *tf, struct tcb *cur)`  ·  `objs.c:734`
+`struct trapframe *obj_syscall(struct trapframe *tf, struct tcb *cur)`  ·  `objs.c:738`
 
 **Qué hace:** despachador de `SOT_SYS_OBJ`. Lee `op = tf->rdi`, `a1 = rsi`, `a2 = rdx`, `a3 = r8`, `a4 = r9`; `r = -SOT_EINVAL` por defecto; `cpu = this_cpu()->cpu_id`. Si `!booted`, `cur == NULL` o `cur->cs == NULL` escribe `-SOT_EINVAL` en `tf->rax` y vuelve. Si no, `switch (op)` sobre los 46 casos `SOT_OBJ_*` (subsecciones siguientes); un `op` desconocido deja `r = -SOT_EINVAL`. Al final `tf->rax = r` y devuelve el mismo `tf` (nunca cambia de hilo). La mayoría de las validaciones fallidas hacen `break` sin tocar `r`, de modo que el error es `-SOT_EINVAL`.
 **Parámetros:** `tf` — marco de la syscall (entrada y salida) · `cur` — hilo llamador (`sched_current`).

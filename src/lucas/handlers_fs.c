@@ -663,6 +663,15 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
             *lucas_fd_cursor(st, ein) = cursor;
         }
         anomaly_on_write(st, fd_out, (uint64_t)total);
+        {   /* inotify · lo que sendfile leyo y escribio, como lo verian read/write */
+            extern int  lucas_inotify_any(void);
+            extern void lucas_inotify_accessed(const char *);
+            extern void lucas_inotify_modified(const char *);
+            if (lucas_inotify_any()) {
+                if (ein->fd_path[0]) lucas_inotify_accessed(ein->fd_path);
+                if (out_is_vfs && eout->fd_path[0]) lucas_inotify_modified(eout->fd_path);
+            }
+        }
     }
     return total;
 }
@@ -1335,6 +1344,13 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                     if ((size_t)got < want) break;             /* short read · EOF */
                 }
                 rc = (int64_t)total;
+                /* inotify · IN_ACCESS.  Solo si alguien vigila algo: la pregunta es
+                 * 16 bytes por read, el evento recorre las tablas. */
+                if (total > 0 && e->fd_path[0]) {
+                    extern int  lucas_inotify_any(void);
+                    extern void lucas_inotify_accessed(const char *);
+                    if (lucas_inotify_any()) lucas_inotify_accessed(e->fd_path);
+                }
                 goto out;
             }
         case LUCAS_FD_SOCKET:
@@ -5498,6 +5514,10 @@ int64_t lucas_sys_pipe2(lucas_state_t *st, uint64_t fds_vaddr,
 
 /* Close fd entry · helper for dup2 (which must close newfd if open). */
 static void close_fd_entry(lucas_state_t *st, lucas_fd_t *e) {
+    if (e->kind == LUCAS_FD_TIMERFD) {        /* el objeto global se suelta si nadie mas lo nombra · ANTES de soltar el cursor que lo nombra */
+        extern void lucas_timerfd_close(lucas_state_t *, lucas_fd_t *, int);
+        lucas_timerfd_close(st, e, (int)(e - st->fds));
+    }
     /* Release the open file description BEFORE the memset below: that memset
      * clears ofd1, so without this the reference is leaked and the description
      * table fills up over a long-running process. */
@@ -5683,12 +5703,16 @@ int64_t lucas_sys_fchmod(lucas_state_t *st, uint64_t a0, uint64_t a1,
 
 int64_t lucas_sys_fchown(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t a2,
                           uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a3; (void)_a4; (void)_a5;
     int fd = (int)a0;
     unsigned int uid = (unsigned int)a1;
     unsigned int gid = (unsigned int)a2;
+    if (fd < 0 || fd >= LUCAS_MAX_FDS || (st->fds[fd].kind == LUCAS_FD_INVALID && !st->fds[fd].is_std))
+        return -(int64_t)LX_EBADF;
     printf("[lucas] fchown fd=%d uid=%u gid=%u (no-op · sotFS doesn't track owners)\n",
            fd, uid, gid);
+    /* inotify · IN_ATTRIB: el dueño no se guarda, pero el aviso de que alguien lo toco si sale */
+    if (st->fds[fd].fd_path[0]) { extern void lucas_inotify_attrib(const char *); lucas_inotify_attrib(st->fds[fd].fd_path); }
     return 0;  /* accept silently · let tar proceed */
 }
 
@@ -5702,12 +5726,20 @@ int64_t lucas_sys_utimensat(lucas_state_t *st, uint64_t a0, uint64_t a1,
      * ones that were never there, so stat said -ENOENT and utimensat said fine
      * about the same path.  sotFS still does not track timestamps and the call
      * is still a no-op; it is the ERRNO that was wrong. */
+    char ipath[LUCAS_PATH_MAX]; ipath[0] = '\0';            /* inotify · IN_ATTRIB sobre la ruta tocada */
     if (a1) {
         int64_t ex = lucas_path_exists_at(st, (int64_t)dirfd, a1);
         if (ex < 0) return ex;
+        extern int64_t u7_resolve_at(lucas_state_t *, int64_t, const char *, char *, size_t);
+        char raw[LUCAS_PATH_MAX];
+        if (lucas_copy_cstr_from_client(st, (uintptr_t)a1, raw, sizeof raw) >= 0 && raw[0] &&
+            u7_resolve_at(st, (int64_t)dirfd, raw, ipath, sizeof ipath) < 0) ipath[0] = '\0';
+    } else if (dirfd >= 0 && dirfd < LUCAS_MAX_FDS && st->fds[dirfd].fd_path[0]) {
+        snprintf(ipath, sizeof ipath, "%s", st->fds[dirfd].fd_path);
     }
     printf("[lucas] utimensat dirfd=%d path_vaddr=0x%lx flags=0x%lx (no-op · sotFS doesn't track timestamps)\n",
            dirfd, (unsigned long)a1, (unsigned long)a3);
+    if (ipath[0]) { extern void lucas_inotify_attrib(const char *); lucas_inotify_attrib(ipath); }
     return 0;  /* accept · let tar proceed */
 }
 

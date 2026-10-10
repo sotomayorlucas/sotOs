@@ -88,6 +88,8 @@ struct tcbobj {
 	uint32_t	cpu_sig;
 	char		cpu_brand[48];
 	struct sot_regs	regs;			/* the registers a not-yet-started thread will begin with (WriteRegisters before Resume) */
+	uint8_t		fpu_valid;		/* FPU_WRITE before Resume: the thread begins with `fpu` instead of the clean state */
+	uint8_t		fpu[512] __attribute__((aligned(16)));
 };
 _Static_assert(sizeof(struct tcbobj) <= 4096, "a TCB object is one page");
 _Static_assert(sizeof(struct vsobj) <= 4096, "a VSpace header is one page");
@@ -500,6 +502,8 @@ tcb_resume(struct tcbobj *tb, unsigned cpu, uint32_t tcb_aid)
 	t->ipcbuf = tb->ipcbuf;
 	t->fs_base = tb->tls;
 	t->gs_base = tb->regs_valid ? tb->regs.gs_base : 0;
+	if (tb->fpu_valid)
+		memcpy(t->fpu, tb->fpu, sizeof(t->fpu));	/* FPU_WRITE before Resume (a forked child's SSE registers) */
 	tb->ref = tref_of(t);
 	return 0;
 }
@@ -1297,6 +1301,40 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			break;
 		}
 		thread_suspend(t);
+		r = 0;
+		break;
+	}
+	case SOT_OBJ_FPU_READ:
+	case SOT_OBJ_FPU_WRITE: {
+		/* The x87/SSE state of a thread that is not running (its FXSAVE area is saved when it is switched away from), or the state
+		 * a not-yet-started thread will begin with.  Reading a not-started thread nobody wrote is EINVAL: it has no state yet. */
+		struct tcbobj *tb;
+		struct tcb *t;
+		uint8_t *area;
+
+		s = slot_at(cur, a1);
+		if ((tb = slot_payload(s, T_TCB, op == SOT_OBJ_FPU_READ ? 1 : 2)) == NULL)
+			break;
+		t = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
+		if (t == cur) {
+			r = -SOT_EBUSY;
+			break;
+		}
+		area = t != NULL ? t->fpu : tb->fpu;
+		if (op == SOT_OBJ_FPU_READ) {
+			if (t == NULL && !tb->fpu_valid)
+				break;
+			r = copy_to_user(a2, area, 512) == 0 ? 0 : -SOT_EFAULT;
+			break;
+		}
+		if (copy_from_user(area, a2, 512) != 0) {
+			r = -SOT_EFAULT;
+			break;
+		}
+		area[27] = 0;					/* MXCSR bits 16..31 are reserved: FXRSTOR would #GP in ring 0 */
+		area[26] = 0;
+		if (t == NULL)
+			tb->fpu_valid = 1;
 		r = 0;
 		break;
 	}

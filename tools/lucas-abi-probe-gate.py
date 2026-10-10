@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """lucAs · sonda diferencial de la ABI: señales entre procesos, esperas de señal, timers POSIX, timerfd, pidfd/waitid, inotify,
-signalfd y timeouts de poll/epoll/select.  El MISMO binario (src/test/lucas_abi_probe/abi_probe.c, sin libc, syscalls crudas)
-corre en este Linux y dentro del señuelo por una sesion SSH real; cada linea `CHECK <nombre> <valor>` tiene que ser IDENTICA.
-Una diferencia es un hecho medible que un programa del atacante tambien veria.
+signalfd, timeouts de poll/epoll/select, parada/continuacion (SIGSTOP/SIGCONT · wait4 WUNTRACED/WCONTINUED · waitid · SIGCHLD
+CLD_STOPPED/CONTINUED), una señal a un bucle sin syscalls, timerfd compartido por fork, pidfd_getfd y CPU consumida (times,
+getrusage, clock_gettime(CPUTIME), timer_create sobre reloj de CPU, ITIMER_VIRTUAL).  El MISMO binario
+(src/test/lucas_abi_probe/abi_probe.c, sin libc, syscalls crudas) corre en este Linux y dentro del señuelo por una sesion
+SSH real; cada linea `CHECK <nombre> <valor>` tiene que ser IDENTICA.  Una diferencia es un hecho medible que un programa
+del atacante tambien veria.
 
-Ademas, tres comprobaciones con las herramientas del propio señuelo (busybox ash):
+Ademas, comprobaciones con las herramientas del propio señuelo (busybox ash):
   · `trap … USR1; kill -USR1 $$` → el trap corre (kill entrega una señal con handler);
   · `sleep 1 & wait`             → el builtin wait (sigsuspend + SIGCHLD) vuelve;
-  · `timeout 1 sleep 5`          → termina en ~1 s con 143/124, no se cuelga.
+  · `timeout 1 sleep 5`          → termina en ~1 s con 143/124, no se cuelga;
+  · `kill -STOP`/`-CONT` sobre un `sleep` de fondo → /proc lo muestra en T, continua y muere con 143.
 
 Usage: tools/lucas-abi-probe-gate.py   (necesita /dev/kvm, cc, `just build` y ~4,5 GiB libres; una VM a la vez)
 """
@@ -86,7 +90,7 @@ def main():
         o = run("base64 -d /tmp/.ap.b64 > /tmp/abiprobe && chmod +x /tmp/abiprobe && wc -c < /tmp/abiprobe")
         if not check("la sonda llega entera al señuelo", o.strip().split()[-1:] == [str(binp.stat().st_size)], o): return 1
         # Bajo `timeout`: si una comprobacion cuelga, el TERM la mata y la shell sigue; la salida parcial queda en el archivo.
-        run("timeout 150 /tmp/abiprobe /tmp/abiprobe > /tmp/abi.out 2>&1; echo probe-rc=$?", 170)
+        run("timeout 200 /tmp/abiprobe /tmp/abiprobe > /tmp/abi.out 2>&1; echo probe-rc=$?", 220)
         gout = run("cat /tmp/abi.out", 30)
         (OUT / "guest.txt").write_text(gout)
         gref, gdone = parse(gout)
@@ -106,6 +110,11 @@ def main():
         check("busybox timeout: `timeout 1 sleep 5` termina en ~1 s", re.search(r"rc=(143|124)", o) is not None and dt < 15, f"{o} dt={dt:.1f}")
         o = run("sh -c 'kill -TERM $$'; echo rc=$?")
         check("un shell que se manda SIGTERM sin trap muere con 143", "rc=143" in o, o)
+        # Control de trabajos: un proceso parado se ve en T, continua, y despues muere con la señal.
+        o = run("sleep 5 & p=$!; kill -STOP $p; sleep 0.3; echo state=$(cut -d' ' -f3 /proc/$p/stat); kill -CONT $p; sleep 0.2; "
+                "echo state2=$(cut -d' ' -f3 /proc/$p/stat); kill -TERM $p; wait $p; echo rc=$?")
+        check("ash: `kill -STOP` deja el sleep en T, `kill -CONT` lo reanuda (S) y SIGTERM lo mata con 143",
+              "state=T" in o and "state2=S" in o and "rc=143" in o, o)
         # El offset de un archivo abierto es de la DESCRIPCION, compartida por fork: dos hijos que escriben
         # por el mismo fd heredado escriben uno DESPUES del otro, no uno encima del otro.
         run("rm -f /tmp/.o.txt; (/bin/echo uno; /bin/echo dos; /bin/echo tres) > /tmp/.o.txt")

@@ -70,6 +70,20 @@ static inline int gt_write_regs(sot_cap_t tcb, size_t nwords, gt_regs_t *r)
 static inline int gt_suspend(sot_cap_t tcb) { return SOT_OBJ_FN(SOT_OBJ_TCB_SUSPEND, tcb, 0, 0, 0) < 0 ? -1 : 0; }
 static inline int gt_resume(sot_cap_t tcb)  { return SOT_OBJ_FN(SOT_OBJ_TCB_RESUME, tcb, 0, 0, 0) < 0 ? -1 : 0; }
 
+/* The x87/SSE state (FXSAVE area, 512 bytes) of a thread that is not running, or of one not yet started.  fork copies the
+ * parent's into the child (gcc keeps constants in xmm registers across a `syscall`: the child must see them), execve writes
+ * the clean one, and a signal frame carries the interrupted code's so the handler cannot clobber it.  0 or -1. */
+#define GT_FPU_BYTES 512
+static inline int gt_read_fpu(sot_cap_t tcb, uint8_t *area)        { return SOT_OBJ_FN(SOT_OBJ_FPU_READ,  tcb, (uint64_t)(uintptr_t)area, 0, 0) < 0 ? -1 : 0; }
+static inline int gt_write_fpu(sot_cap_t tcb, const uint8_t *area) { return SOT_OBJ_FN(SOT_OBJ_FPU_WRITE, tcb, (uint64_t)(uintptr_t)area, 0, 0) < 0 ? -1 : 0; }
+/* The state a fresh process starts with: x87 after fninit (FCW 0x037F) and MXCSR 0x1F80, everything else zero. */
+static inline void gt_fpu_clean(uint8_t *area)
+{
+    memset(area, 0, GT_FPU_BYTES);
+    area[0] = 0x7F; area[1] = 0x03;      /* FCW */
+    area[24] = 0x80; area[25] = 0x1F;    /* MXCSR */
+}
+
 static inline int gt_set_tls(sot_cap_t tcb, sot_word_t base)
 {
     struct sot_tcb_cfg cfg;

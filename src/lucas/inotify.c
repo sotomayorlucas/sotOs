@@ -19,10 +19,13 @@
  *   IN_CLOSE_WRITE/NOWRITE      close, segun el modo con que se abrio
  *   IN_CREATE|IN_ISDIR          mkdir     · IN_DELETE|IN_ISDIR  rmdir
  *   IN_DELETE, IN_DELETE_SELF   unlink    · IN_MOVED_FROM/TO (+cookie), IN_MOVE_SELF  rename
- *   IN_ATTRIB                   chmod/fchmod/fchmodat
- * Lo que NO sale, dicho: IN_ACCESS (una lectura no se anota: seria un gancho en el camino caliente de read), los
- * eventos de symlink/link/chown/utimensat, y los de sendfile/copy_file_range (escriben por otro camino).  Un vigia
- * se identifica por RUTA, no por inodo: dos nombres del mismo archivo son dos vigias. */
+ *   IN_ATTRIB                   chmod/fchmod/fchmodat · chown/fchown/lchown/fchownat · utime/utimes/utimensat
+ *   IN_ACCESS                   read/readv/pread (solo se pregunta si hay alguna instancia viva: lucas_inotify_any)
+ *   IN_CREATE                   symlink/symlinkat · link/linkat (el nombre nuevo)
+ *   IN_ACCESS + IN_MODIFY       sendfile (el origen y el destino)
+ *   IN_ISDIR                    en los tres eventos de un rename de directorio
+ * Lo que NO sale, dicho: copy_file_range y splice (escriben por otro camino), y IN_ATTRIB por un cambio de tamaño
+ * que no sea truncate.  Un vigia se identifica por RUTA, no por inodo: dos nombres del mismo archivo son dos vigias. */
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
@@ -325,9 +328,22 @@ void lucas_inotify_event(const char *path, uint32_t mask, uint32_t cookie)
     }
 }
 
+/* ¿Hay alguna instancia viva en alguna caja?  La pregunta barata del camino caliente de read. */
+int lucas_inotify_any(void)
+{
+    for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
+        const lucas_state_t *st = sotbox_get_slot(s);
+        if (!st) continue;
+        for (int k = 0; k < LUCAS_INOTIFY_MAX; ++k) if (st->inotify[k].in_use) return 1;
+    }
+    return 0;
+}
+
 /* Ayudantes con nombre para los ganchos · evitan repetir los bits en cuatro archivos. */
 void lucas_inotify_modified(const char *path)            { lucas_inotify_event(path, IN_MODIFY, 0); }
 void lucas_inotify_attrib(const char *path)              { lucas_inotify_event(path, IN_ATTRIB, 0); }
+void lucas_inotify_accessed(const char *path)            { lucas_inotify_event(path, IN_ACCESS, 0); }
+void lucas_inotify_created(const char *path)             { lucas_inotify_event(path, IN_CREATE, 0); }
 void lucas_inotify_opened(const char *path, int created, int isdir)
 {
     if (created) lucas_inotify_event(path, IN_CREATE | (isdir ? IN_ISDIR : 0), 0);
