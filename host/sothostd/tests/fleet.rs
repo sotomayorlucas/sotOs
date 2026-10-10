@@ -81,7 +81,7 @@ impl Lab {
 
 async fn names(l: &Lab) -> Vec<String> { l.fleet.names().await }
 
-fn crear(name: &str, tpl: &str) -> CreateReq { CreateReq { name: name.into(), template: tpl.into(), start: false } }
+fn crear(name: &str, tpl: &str) -> CreateReq { CreateReq { name: name.into(), template: tpl.into(), start: false, design: None, dave_policy: None } }
 
 #[tokio::test]
 async fn crear_desde_una_plantilla_da_nombre_mac_y_puertos_unicos_y_lo_deja_en_disco() {
@@ -136,7 +136,7 @@ async fn los_nombres_invalidos_reservados_o_repetidos_se_rechazan() {
 #[tokio::test]
 async fn lanzar_varias_en_una_accion_y_arrancan_con_pids_distintos() {
     let l = Lab::new("t3", "").await;
-    let r = l.fleet.launch(&operador(), LaunchReq { template: "debian".into(), count: 3, prefix: Some("lab".into()), start: true }).await.unwrap();
+    let r = l.fleet.launch(&operador(), LaunchReq { template: "debian".into(), count: 3, prefix: Some("lab".into()), start: true, design: None, dave_policy: None }).await.unwrap();
     let nombres: Vec<&str> = r["instances"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
     assert_eq!(nombres, vec!["lab-01", "lab-02", "lab-03"]);
     assert!(r["instances"].as_array().unwrap().iter().all(|i| i["started"]["ok"] == true), "{r}");
@@ -157,12 +157,12 @@ async fn lanzar_es_todo_o_nada_en_los_nombres_y_respeta_el_tope() {
     l.fleet.create(&admin(), crear("lab-02", "debian")).await.unwrap();
     // el segundo nombre ya existe: NO se crea ninguno
     let antes = names(&l).await;
-    assert!(matches!(l.fleet.launch(&admin(), LaunchReq { template: "debian".into(), count: 2, prefix: Some("lab".into()), start: false }).await, Err(FleetError::Conflict(_))));
+    assert!(matches!(l.fleet.launch(&admin(), LaunchReq { template: "debian".into(), count: 2, prefix: Some("lab".into()), start: false, design: None, dave_policy: None }).await, Err(FleetError::Conflict(_))));
     assert_eq!(names(&l).await, antes, "ni la primera (lab-01) quedo creada");
     // el tope: hay 2 de 3
-    assert!(matches!(l.fleet.launch(&admin(), LaunchReq { template: "debian".into(), count: 2, prefix: Some("otro".into()), start: false }).await, Err(FleetError::NoCapacity(_))));
+    assert!(matches!(l.fleet.launch(&admin(), LaunchReq { template: "debian".into(), count: 2, prefix: Some("otro".into()), start: false, design: None, dave_policy: None }).await, Err(FleetError::NoCapacity(_))));
     assert_eq!(names(&l).await, antes);
-    assert!(matches!(l.fleet.launch(&admin(), LaunchReq { template: "debian".into(), count: 0, prefix: None, start: false }).await, Err(FleetError::Invalid(_))));
+    assert!(matches!(l.fleet.launch(&admin(), LaunchReq { template: "debian".into(), count: 0, prefix: None, start: false, design: None, dave_policy: None }).await, Err(FleetError::Invalid(_))));
     l.fleet.create(&admin(), crear("ultima", "debian")).await.unwrap();
     assert!(matches!(l.fleet.create(&admin(), crear("sobra", "debian")).await, Err(FleetError::NoCapacity(_))), "el tope (3) es de instancias, incluida la por defecto");
     assert!(!l.state.join("sobra").exists());
@@ -189,7 +189,7 @@ async fn el_pool_de_puertos_no_repite_y_salta_lo_que_el_host_ya_usa() {
 #[tokio::test]
 async fn la_flota_recuerda_sus_instancias_y_readopta_las_vm_que_siguen_vivas() {
     let l = Lab::new("t6", "").await;
-    l.fleet.launch(&admin(), LaunchReq { template: "debian".into(), count: 2, prefix: Some("rec".into()), start: true }).await.unwrap();
+    l.fleet.launch(&admin(), LaunchReq { template: "debian".into(), count: 2, prefix: Some("rec".into()), start: true, design: None, dave_policy: None }).await.unwrap();
     let antes: std::collections::BTreeMap<String, u64> = l.fleet.inventory().await["instances"].as_array().unwrap().iter().filter(|i| i["name"] != "t6-base").map(|i| (i["name"].as_str().unwrap().to_string(), i["pid"].as_u64().unwrap())).collect();
     assert_eq!(antes.len(), 2);
     // un daemon NUEVO sobre el mismo estado (el viejo sigue ahi: la VM sobrevive al daemon)
@@ -210,7 +210,7 @@ async fn la_flota_recuerda_sus_instancias_y_readopta_las_vm_que_siguen_vivas() {
 #[tokio::test]
 async fn clonar_exige_detenida_y_restaura_el_snapshot_en_el_primer_arranque() {
     let l = Lab::new("t7", "").await;
-    l.fleet.create(&admin(), CreateReq { name: "origen".into(), template: "debian".into(), start: true }).await.unwrap();
+    l.fleet.create(&admin(), CreateReq { name: "origen".into(), template: "debian".into(), start: true, design: None, dave_policy: None }).await.unwrap();
     let o = l.fleet.get("origen").await.unwrap();
     o.app.vm.snapshot_save("base").await.unwrap();
     // viva: no se clona (el overlay tiene que estar quieto)
@@ -252,7 +252,7 @@ async fn no_se_clona_lo_que_nunca_arranco() {
 #[tokio::test]
 async fn destruir_pide_el_nombre_exige_detenida_y_solo_borra_lo_suyo() {
     let l = Lab::new("t9", "").await;
-    l.fleet.create(&admin(), CreateReq { name: "victima".into(), template: "debian".into(), start: true }).await.unwrap();
+    l.fleet.create(&admin(), CreateReq { name: "victima".into(), template: "debian".into(), start: true, design: None, dave_policy: None }).await.unwrap();
     let dir = l.state.join("victima");
     let v = l.fleet.get("victima").await.unwrap();
     assert!(matches!(l.fleet.destroy(&admin(), "victima", DestroyReq { confirm: String::new() }).await, Err(FleetError::Invalid(_))), "sin repetir el nombre");
@@ -297,7 +297,7 @@ async fn una_vm_no_arranca_si_no_cabe_en_el_host() {
     let base = l.fleet.default_entry().await;
     assert!(matches!(base.app.vm.start(false).await, Err(sothostd::vm::VmError::Invalid(_))), "tambien la por defecto");
     // lanzar varias informa el error por instancia y no deja a medias al resto
-    let r = l.fleet.launch(&admin(), LaunchReq { template: "debian".into(), count: 2, prefix: Some("g".into()), start: true }).await.unwrap();
+    let r = l.fleet.launch(&admin(), LaunchReq { template: "debian".into(), count: 2, prefix: Some("g".into()), start: true, design: None, dave_policy: None }).await.unwrap();
     assert!(r["instances"].as_array().unwrap().iter().all(|i| i["created"] == true && i["started"]["ok"] == false && i["started"]["error"].as_str().unwrap().contains("no hay memoria")), "{r}");
     let t = l.fleet.inventory().await;
     assert_eq!(t["totals"]["min_free_mb"], 1_000_000_000u64);
@@ -307,7 +307,7 @@ async fn una_vm_no_arranca_si_no_cabe_en_el_host() {
 #[tokio::test]
 async fn la_persona_de_la_plantilla_se_pide_al_invitado_y_el_resultado_queda_en_la_auditoria() {
     let l = Lab::new("t12", "\n[fleet]\npersona_wait_s = 2\n").await;
-    l.fleet.create(&operador(), CreateReq { name: "conp".into(), template: "conpersona".into(), start: true }).await.unwrap();
+    l.fleet.create(&operador(), CreateReq { name: "conp".into(), template: "conpersona".into(), start: true, design: None, dave_policy: None }).await.unwrap();
     let audit = l.fleet.default_entry().await.app.vm.audit.clone();
     let mut got = None;
     for _ in 0..80 {
@@ -323,7 +323,7 @@ async fn la_persona_de_la_plantilla_se_pide_al_invitado_y_el_resultado_queda_en_
     assert_eq!((e.actor.as_str(), e.args["instance"].as_str(), e.args["persona"].as_u64()), ("oscar", Some("conp"), Some(1)), "a nombre de quien la lanzo");
     assert!(!e.ok && e.detail.contains("no estuvo listo"), "sin invitado la escritura no esta disponible: queda como fallo, no como exito: {e:?}");
     // una plantilla SIN persona no deja nada
-    l.fleet.create(&operador(), CreateReq { name: "sinp".into(), template: "debian".into(), start: true }).await.unwrap();
+    l.fleet.create(&operador(), CreateReq { name: "sinp".into(), template: "debian".into(), start: true, design: None, dave_policy: None }).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     let (todas, _) = audit.read(40, Some("fleet.template_config")).unwrap();
     assert_eq!(todas.len(), 1, "solo la de la plantilla con persona");
@@ -337,7 +337,7 @@ async fn lanzar_varias_de_una_vez_no_pasa_la_guarda_con_la_misma_ram_libre() {
     // quedar afuera porque la primera todavia puede tomar lo que le falta de su reserva.
     let av = sothostd::vm::host_available_mb().expect("/proc/meminfo");
     let l = Lab::new("t13", &format!("\n[fleet]\nmin_free_mb = {}\n", av.saturating_sub(256 + 120))).await;
-    let r = l.fleet.launch(&admin(), LaunchReq { template: "debian".into(), count: 2, prefix: Some("b".into()), start: true }).await.unwrap();
+    let r = l.fleet.launch(&admin(), LaunchReq { template: "debian".into(), count: 2, prefix: Some("b".into()), start: true, design: None, dave_policy: None }).await.unwrap();
     let i = r["instances"].as_array().unwrap();
     assert_eq!(i[0]["started"]["ok"], true, "la primera cabe: {r}");
     assert_eq!(i[1]["started"]["ok"], false, "la segunda NO, aunque la RAM libre de ahora no haya cambiado: {r}");
@@ -497,4 +497,44 @@ fn las_plantillas_que_se_entregan_son_validas_y_no_piden_privilegios_de_mas() {
     let lab = Profile::load(&base.join("../profiles/lab.toml")).unwrap();
     assert_eq!(lab.fleet.templates.as_deref(), Some("../templates"));
     assert_eq!(lab.resolve("../templates").canonicalize().unwrap(), base.canonicalize().unwrap());
+}
+
+/// EL DISEÑADOR · una persona guardada en el almacen se lanza con la instancia: sus archivos quedan en la carpeta DE la instancia, el perfil
+/// lleva `[deception]`, QEMU recibe los tres `-fw_cfg`, un clon se lleva su copia y una persona invalida no crea nada.
+#[tokio::test]
+async fn lanzar_con_una_persona_diseñada_la_lleva_por_fw_cfg() {
+    use sothostd::designer::{example, validate, Store};
+    let l = Lab::new("ds", "").await;
+    let m = example();
+    assert!(validate(&m).is_empty());
+    Store::new(&l.state).put(&m).unwrap();
+    let r = l.fleet.launch(&operador(), LaunchReq { template: "debian".into(), count: 1, prefix: Some("fin".into()), start: false, design: Some(m.name.clone()), dave_policy: None }).await.unwrap();
+    assert_eq!(r["design"], m.name);
+    let d = l.state.join("fin");
+    let p = Profile::load(&d.join("profile.toml")).unwrap();
+    assert_eq!(p.deception.design.as_deref(), Some(m.name.as_str()));
+    assert_eq!(p.deception.dave_policy, Some(0xF5), "la mascara de la persona");
+    let toml = std::fs::read_to_string(d.join("persona.toml")).unwrap();
+    assert!(toml.contains("hostname = \"fin-ws-07\"") && toml.contains("distro = \"debian\""));
+    let blob = std::fs::read(d.join("decoys.bin")).unwrap();
+    assert!(blob.starts_with(b"SDCY1\n") && blob.len() > 100);
+    let e = l.fleet.get("fin").await.unwrap();
+    let args = p.qemu_args(&e.app.vm.paths, 1).unwrap().join(" ");
+    for k in ["name=opt/sotos/persona,file=", "name=opt/sotos/decoys,file=", "name=opt/sotos/dave_policy,string=0xf5"] {
+        assert!(args.contains(k), "falta {k} en {args}");
+    }
+    // la mascara pedida gana; una excluyente se rechaza sin crear nada
+    l.fleet.launch(&operador(), LaunchReq { template: "debian".into(), count: 1, prefix: Some("fin2".into()), start: false, design: Some(m.name.clone()), dave_policy: Some(0x0A) }).await.unwrap();
+    assert_eq!(Profile::load(&l.state.join("fin2/profile.toml")).unwrap().deception.dave_policy, Some(0x0A));
+    assert!(matches!(l.fleet.launch(&operador(), LaunchReq { template: "debian".into(), count: 1, prefix: Some("mala".into()), start: false, design: None, dave_policy: Some(0x03) }).await, Err(FleetError::Invalid(_))));
+    assert!(!l.state.join("mala").exists());
+    // una persona que no existe, o que ya no valida, no crea nada
+    assert!(matches!(l.fleet.launch(&operador(), LaunchReq { template: "debian".into(), count: 1, prefix: Some("nada".into()), start: false, design: Some("no-existe".into()), dave_policy: None }).await, Err(FleetError::NotFound(_))));
+    let mut rota = m.clone();
+    rota.name = "rota".into();
+    rota.hostname = "UN-NOMBRE-INVALIDO".into();
+    Store::new(&l.state).put(&rota).unwrap();
+    assert!(matches!(l.fleet.launch(&operador(), LaunchReq { template: "debian".into(), count: 1, prefix: Some("rota".into()), start: false, design: Some("rota".into()), dave_policy: None }).await, Err(FleetError::Invalid(_))));
+    assert!(!l.state.join("rota").exists());
+    l.kill_all().await;
 }

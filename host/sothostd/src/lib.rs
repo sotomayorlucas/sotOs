@@ -10,6 +10,7 @@ pub mod cfgtx;
 pub mod config;
 pub mod ctl;
 pub mod ctl_proto;
+pub mod designer;
 pub mod fleet;
 pub mod console;
 pub mod qmp;

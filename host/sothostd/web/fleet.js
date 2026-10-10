@@ -71,7 +71,9 @@
     tr.appendChild(el("td", "mono", String(i.memory_mb) + " MiB"));
     tr.appendChild(el("td", "mono", i.forwards.map((f) => "127.0.0.1:" + f.host + "→" + f.guest).join("  ")));
     const g = i.guest;
-    tr.appendChild(el("td", "mono", g ? (PERSONAS[g.persona] || String(g.persona)) + " · egreso " + g.egress + " · " + g.sessions + " ses." : (RUNNING.has(i.state) ? "sin respuesta" : "")));
+    // la persona DISEÑADA y lo que el invitado dijo de ella (verificado en su consola, no supuesto)
+    const dz = i.design ? "«" + i.design.name + "» " + (i.design.verified ? (i.design.verified.ok ? "puesta" : "NO: " + i.design.verified.guest_says) : "esperando al invitado") + " · " : "";
+    tr.appendChild(el("td", "mono", dz + (g ? (PERSONAS[g.persona] || String(g.persona)) + " · egreso " + g.egress + " · " + g.sessions + " ses." : (RUNNING.has(i.state) ? "sin respuesta" : ""))));
     tr.appendChild(el("td", "mono", i.events == null ? "" : String(i.events)));
     const acts = el("td");
     const btn = (txt, cls, ok, fn) => { const x = el("button", "small " + cls, txt); x.disabled = busy || !ok; x.onclick = fn; acts.appendChild(x); acts.appendChild(document.createTextNode(" ")); };

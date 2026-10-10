@@ -126,3 +126,18 @@ td.good, span.good { color: var(--ok); } td.bad, span.bad { color: var(--bad); }
 .fleet-forms { margin-top: 8px; gap: 10px; flex-wrap: wrap; align-items: center; }
 #fleet-msg.bad { color: var(--bad); }
 #fleet-confirm { max-width: 460px; }
+
+/* el diseñador de personas */
+#designer-panel { margin: 10px 16px; }
+.dz-sec { border: 1px solid var(--muted); border-radius: 6px; margin: 8px 0; padding: 6px 10px; }
+.dz-sec legend { padding: 0 4px; font-weight: 600; }
+.dz-f { display: inline-flex; flex-direction: column; gap: 2px; margin: 4px 10px 4px 0; vertical-align: top; }
+.dz-f > span { font-size: 0.85em; color: var(--muted); }
+.dz-feat { flex-direction: row; display: flex; }
+.dz-row { flex-wrap: wrap; align-items: flex-end; gap: 4px; }
+.dz-decoy { border-top: 1px dashed var(--muted); padding-top: 4px; margin-top: 4px; }
+.dz-decoy textarea { width: min(100%, 72ch); font-family: monospace; }
+#dz-form input.bad, #dz-form select.bad, #dz-form textarea.bad { outline: 2px solid var(--bad); }
+.dz-issues li.bad { color: var(--bad); }
+.dz-toml { max-height: 22em; overflow: auto; white-space: pre; }
+.badge.ok { color: var(--ok); } .badge.bad { color: var(--bad); }

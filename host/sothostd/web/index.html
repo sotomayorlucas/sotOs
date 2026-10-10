@@ -41,6 +41,28 @@
   </div>
 </section>
 
+<section id="designer-panel" aria-label="Diseñador de personas" hidden>
+  <div class="panel-head">
+    <h2>Diseñador de personas</h2>
+    <span id="dz-state" class="badge">…</span>
+    <span id="dz-msg" role="status" aria-live="polite"></span>
+  </div>
+  <div class="row">
+    <label>Persona <select id="dz-list" aria-label="personas guardadas"></select></label>
+    <button type="button" id="dz-save">Guardar</button>
+    <button type="button" id="dz-del" class="danger">Borrar</button>
+  </div>
+  <div id="dz-form"></div>
+  <ul id="dz-issues" class="dz-issues"></ul>
+  <details><summary>Lo que viaja al invitado (opt/sotos/persona)</summary><pre id="dz-toml" class="mono dz-toml"></pre></details>
+  <div class="row fleet-forms">
+    <label>Lanzar <input id="dz-count" type="number" min="1" max="64" value="1" size="3" aria-label="cantidad"> con esta persona desde
+      <select id="dz-tpl" aria-label="plantilla"></select></label>
+    <label>prefijo <input id="dz-prefix" type="text" maxlength="29" size="12" placeholder="(la persona)" autocomplete="off" spellcheck="false"></label>
+    <button type="button" id="dz-launch">Lanzar</button>
+  </div>
+</section>
+
 <section id="controls" aria-label="Ciclo de vida">
   <button type="button" data-op="start">Iniciar</button>
   <button type="button" data-op="start-fresh" title="Recrea el disco desde la imagen dorada: se pierden los snapshots">Iniciar desde cero</button>
@@ -174,5 +196,6 @@
 <script src="/static/telemetry.js"></script>
 <script src="/static/deception.js"></script>
 <script src="/static/fleet.js"></script>
+<script src="/static/designer.js"></script>
 </body>
 </html>

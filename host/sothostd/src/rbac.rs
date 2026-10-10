@@ -36,6 +36,10 @@ pub const CATALOG: &[(&str, Role)] = &[
     ("fleet.create", Role::Operator),
     ("fleet.clone", Role::Operator),
     ("fleet.destroy", Role::Admin),
+    // El diseñador de personas · leer y validar es ver; guardar es preparar un engaño (operator); borrar una persona es admin.
+    ("design.read", Role::Viewer),
+    ("design.write", Role::Operator),
+    ("design.delete", Role::Admin),
     // §3.2 · parametros de configuracion del engano
     ("cfg.persona", Role::Operator),
     ("cfg.egress", Role::Admin),
@@ -117,6 +121,11 @@ pub fn rule_for(m: &Method, path: &str) -> Option<&'static str> {
             ["scenarios", _] if del => "cfg.scenario.delete",
             ["scenarios", _, "apply"] if post => "cfg.persona",
             ["scenarios", _, "snapshot"] if post => "vm.snapshot.save",
+            ["designer"] if get => "design.read",
+            ["designer", "validate"] if post => "design.read",
+            ["designer", "personas", _] if get => "design.read",
+            ["designer", "personas", _] if m == Method::PUT => "design.write",
+            ["designer", "personas", _] if del => "design.delete",
             ["fleet"] | ["fleet", "templates"] if get => "fleet.list",
             ["fleet", "instances"] | ["fleet", "launch"] if post => "fleet.create",
             ["audit"] if get => "audit.read",
@@ -177,7 +186,7 @@ mod tests {
         }
         // y al reves: toda operacion del host del catalogo del codigo esta en el documento (las de `cfg.*`, `guest.*`, `session.*` y `ui` viven en otras secciones)
         for (op, _) in CATALOG {
-            if op.starts_with("vm.") || op.starts_with("events.") || op.starts_with("console.") || op.starts_with("audit.") || op.starts_with("export.") || op.starts_with("fleet.") {
+            if op.starts_with("vm.") || op.starts_with("events.") || op.starts_with("console.") || op.starts_with("audit.") || op.starts_with("export.") || op.starts_with("fleet.") || op.starts_with("design.") {
                 assert!(doc.iter().any(|(d, _)| d == op), "`{op}` esta en el codigo y no en el documento");
             }
         }

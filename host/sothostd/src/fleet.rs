@@ -225,6 +225,12 @@ pub struct CreateReq {
     pub template: String,
     #[serde(default)]
     pub start: bool,
+    /// Una persona del diseñador (`<estado>/personas/<design>.json`): la instancia arranca con ella (fw_cfg) en vez de la persona de la plantilla.
+    #[serde(default)]
+    pub design: Option<String>,
+    /// La mascara de engaño de las cajas Windows; por omision, la de la persona diseñada (o ninguna).
+    #[serde(default)]
+    pub dave_policy: Option<u8>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -238,6 +244,10 @@ pub struct LaunchReq {
     pub prefix: Option<String>,
     #[serde(default = "yes")]
     pub start: bool,
+    #[serde(default)]
+    pub design: Option<String>,
+    #[serde(default)]
+    pub dave_policy: Option<u8>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -492,13 +502,22 @@ impl Fleet {
     pub async fn create(&self, who: &Ident, req: CreateReq) -> Result<Value, FleetError> {
         let _g = self.op.lock().await;
         let t = self.find_template(&req.template)?;
-        let e = self.create_from(who, &req.name, &t.base_dir, &t.table, Some(t.name.clone()), "template", |_| Ok(()), None).await?;
-        let started = if req.start { Some(self.start_entry(who, &e, t.persona).await) } else { None };
-        Ok(json!({"instance": describe(&e).await, "started": started}))
+        let pack = design_pack(&self.state, req.design.as_deref(), req.dave_policy)?;
+        let table = match &pack { Some(p) => with_design(&t.table, &self.dir_of(&req.name), p), None => t.table.clone() };
+        let e = self.create_from(who, &req.name, &t.base_dir, &table, Some(t.name.clone()), "template", |dir| pack.as_ref().map_or(Ok(()), |p| write_design_files(dir, p)), None).await?;
+        let persona = if pack.as_ref().is_some_and(|p| !p.toml.is_empty()) { None } else { t.persona };
+        let started = if req.start { Some(self.start_entry(who, &e, persona).await) } else { None };
+        if let (Some(p), true) = (&pack, req.start) {
+            if !p.toml.is_empty() {
+                spawn_design_watch(e.clone(), p.name.clone(), p.hostname.clone(), who.clone(), self.audit.clone(), self.cfg.persona_wait_s);
+            }
+        }
+        Ok(json!({"instance": describe(&e).await, "started": started, "design": pack.as_ref().map(|p| p.name.clone())}))
     }
 
     /// Arranca una instancia; si la plantilla trae una persona, la aplica cuando el invitado este listo.
     async fn start_entry(&self, who: &Ident, e: &Arc<Entry>, persona: Option<u32>) -> Value {
+        e.app.vm.console.clear_designed();
         match e.app.vm.start(false).await {
             Ok(_) => {
                 if let Some(p) = persona {
@@ -525,14 +544,22 @@ impl Fleet {
         if self.capacity_left().await < names.len() {
             return Err(FleetError::NoCapacity(format!("quedan {} lugares (fleet.max_instances = {}) y se piden {}", self.capacity_left().await, self.cfg.max_instances, names.len())));
         }
+        let pack = design_pack(&self.state, req.design.as_deref(), req.dave_policy)?;
+        let designed = pack.as_ref().is_some_and(|p| !p.toml.is_empty());
         let mut out = vec![];
         for n in &names {
-            let e = self.create_from(who, n, &t.base_dir, &t.table, Some(t.name.clone()), "template", |_| Ok(()), None).await?;
-            let started = if req.start { Some(self.start_entry(who, &e, t.persona).await) } else { None };
+            let table = match &pack { Some(p) => with_design(&t.table, &self.dir_of(n), p), None => t.table.clone() };
+            let e = self.create_from(who, n, &t.base_dir, &table, Some(t.name.clone()), "template", |dir| pack.as_ref().map_or(Ok(()), |p| write_design_files(dir, p)), None).await?;
+            // la persona diseñada gana sobre la de la plantilla: aplicar las dos seria pisar la que se eligio con la que traia la plantilla
+            let started = if req.start { Some(self.start_entry(who, &e, if designed { None } else { t.persona }).await) } else { None };
+            if let (Some(p), true, true) = (&pack, req.start, designed) {
+                spawn_design_watch(e.clone(), p.name.clone(), p.hostname.clone(), who.clone(), self.audit.clone(), self.cfg.persona_wait_s);
+            }
             out.push(json!({"name": n, "created": true, "started": started}));
         }
-        let _ = self.audit.append(&who.name, "fleet.launch", json!({"template": t.name, "count": names.len(), "names": names, "start": req.start}), true, "");
-        Ok(json!({"template": t.name, "instances": out}))
+        let _ = self.audit.append(&who.name, "fleet.launch", json!({"template": t.name, "count": names.len(), "names": names, "start": req.start,
+            "design": pack.as_ref().filter(|p| !p.name.is_empty()).map(|p| p.name.clone()), "dave_policy": pack.as_ref().and_then(|p| p.dave_policy)}), true, "");
+        Ok(json!({"template": t.name, "instances": out, "design": pack.as_ref().filter(|p| !p.name.is_empty()).map(|p| p.name.clone())}))
     }
 
     // ── clonar ──
@@ -554,7 +581,16 @@ impl Fleet {
         if !src_dir.join("overlay.qcow2").is_file() {
             return Err(FleetError::Conflict(format!("{src:?} nunca arranco: no tiene overlay que clonar (crea una instancia desde una plantilla)")));
         }
-        let table: toml::Table = toml::from_str(&s.profile_text).map_err(|e| FleetError::Invalid(format!("el perfil de {src:?}: {e}")))?;
+        let mut table: toml::Table = toml::from_str(&s.profile_text).map_err(|e| FleetError::Invalid(format!("el perfil de {src:?}: {e}")))?;
+        // la persona diseñada del origen: el clon se lleva SU copia (si el origen se destruye, el clon sigue arrancando con ella)
+        let new_dir = self.dir_of(&req.name);
+        if let Some(d) = table.get_mut("deception").and_then(|d| d.as_table_mut()) {
+            for (k, f) in [("persona_file", "persona.toml"), ("decoys_file", "decoys.bin")] {
+                if d.contains_key(k) {
+                    d.insert(k.into(), toml::Value::String(new_dir.join(f).to_string_lossy().into_owned()));
+                }
+            }
+        }
         let tag = req.snapshot.clone();
         let src_dir2 = src_dir.clone();
         let e = self
@@ -567,6 +603,11 @@ impl Fleet {
                 "clone",
                 move |dir| {
                     std::fs::copy(src_dir2.join("overlay.qcow2"), dir.join("overlay.qcow2")).map_err(io("copiando el overlay"))?;
+                    for f in ["persona.toml", "decoys.bin"] {
+                        if src_dir2.join(f).is_file() {
+                            std::fs::copy(src_dir2.join(f), dir.join(f)).map_err(io("copiando la persona diseñada"))?;
+                        }
+                    }
                     // la huella de la imagen dorada viaja con el overlay; el contador de arranques empieza de cero y, si se pidio, el snapshot se restaura en el primer arranque
                     let mut meta: Value = std::fs::read_to_string(src_dir2.join("instance.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| json!({}));
                     meta["boots"] = json!(0);
@@ -653,7 +694,12 @@ pub async fn describe(e: &Arc<Entry>) -> Value {
         None => Value::Null,
     };
     let p = &vm.profile;
+    let design = p.deception.design.as_ref().map(|d| {
+        let verified: Value = std::fs::read_to_string(vm.paths.dir.join("design.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        json!({"name": d, "dave_policy": p.deception.dave_policy, "verified": verified})
+    });
     json!({
+        "design": design,
         "name": e.name,
         "default": e.is_default,
         "template": e.meta.template,
@@ -701,6 +747,93 @@ fn spawn_persona(e: Arc<Entry>, persona: u32, who: Ident, audit: Arc<Audit>, wai
         let req = ApplyReq { changes: vec![ChangeReq { param: "persona".into(), key: None, value: json!(persona), expect: None }], confirm: true, ttl_ms: None, preflight: false, digest: None };
         let r = e.app.cfg.apply(&who, req, None).await;
         let _ = audit.append(&who.name, "fleet.template_config", json!({"instance": name, "persona": persona}), r.is_ok(), &r.err().map(|x| x.to_string()).unwrap_or_default());
+    });
+}
+
+// ───────────────────────────── la persona diseñada ─────────────────────────────
+
+/// Lo que se le escribe a cada instancia que se lanza con una persona del diseñador.
+pub struct DesignPack {
+    pub name: String,
+    pub hostname: String,
+    pub toml: String,
+    pub decoys: Vec<u8>,
+    pub dave_policy: Option<u8>,
+}
+
+fn now_s() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Carga, valida y rinde una persona del diseñador · la mascara pedida gana sobre la de la persona.
+pub fn design_pack(state: &Path, design: Option<&str>, dave_policy: Option<u8>) -> Result<Option<DesignPack>, FleetError> {
+    if let Some(p) = dave_policy {
+        let probe = crate::designer::Model { deception: crate::designer::Deception { dave_policy: Some(p) }, ..Default::default() };
+        if let Some(i) = crate::designer::validate(&probe).into_iter().find(|i| i.field == "deception.dave_policy") {
+            return Err(FleetError::Invalid(format!("dave_policy: {}", i.message)));
+        }
+    }
+    let Some(d) = design else {
+        return Ok(dave_policy.map(|p| DesignPack { name: String::new(), hostname: String::new(), toml: String::new(), decoys: vec![], dave_policy: Some(p) }));
+    };
+    let store = crate::designer::Store::new(state);
+    let m = store.get(d).map_err(FleetError::NotFound)?;
+    let issues = crate::designer::validate(&m);
+    if let Some(i) = issues.first() {
+        return Err(FleetError::Invalid(format!("la persona {d:?} no es valida ({} problema(s)); el primero, {}: {}", issues.len(), i.field, i.message)));
+    }
+    let toml = crate::designer::render_toml(&m, now_s());
+    let decoys = crate::designer::render_decoys(&m);
+    if toml.len() > crate::designer::TOML_MAX || decoys.len() > crate::designer::DECOYS_MAX {
+        return Err(FleetError::Invalid(format!("la persona {d:?} no entra en los buffers del invitado")));
+    }
+    Ok(Some(DesignPack { name: m.name.clone(), hostname: m.hostname.clone(), toml, decoys, dave_policy: dave_policy.or(m.deception.dave_policy) }))
+}
+
+/// La seccion `[deception]` del perfil de la instancia: los archivos van en SU carpeta (un clon se lleva su copia).
+fn with_design(table: &toml::Table, dir: &Path, pack: &DesignPack) -> toml::Table {
+    let mut t = table.clone();
+    let mut d = toml::Table::new();
+    if !pack.toml.is_empty() {
+        d.insert("persona_file".into(), toml::Value::String(dir.join("persona.toml").to_string_lossy().into_owned()));
+        d.insert("decoys_file".into(), toml::Value::String(dir.join("decoys.bin").to_string_lossy().into_owned()));
+        d.insert("design".into(), toml::Value::String(pack.name.clone()));
+    }
+    if let Some(p) = pack.dave_policy {
+        d.insert("dave_policy".into(), toml::Value::Integer(i64::from(p)));
+    }
+    t.insert("deception".into(), toml::Value::Table(d));
+    t
+}
+
+fn write_design_files(dir: &Path, pack: &DesignPack) -> Result<(), FleetError> {
+    if pack.toml.is_empty() {
+        return Ok(());
+    }
+    write_private(&dir.join("persona.toml"), &pack.toml)?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(dir.join("decoys.bin")).map_err(io("decoys.bin"))?;
+    std::io::Write::write_all(&mut f, &pack.decoys).map_err(io("decoys.bin"))
+}
+
+/// LA VERIFICACION POR OTRA VIA · el invitado dice en su consola si la persona quedo puesta o por que la rechazo
+/// (`[persona-designed] …`, src/orch/main.c, capturada al pasar por la consola: `Console::designed`).  Se espera esa linea, se guarda en `design.json` de la instancia (el inventario
+/// la muestra) y se asienta en la auditoria.  Sin la linea en el plazo, se dice eso: no se supone que entro.
+fn spawn_design_watch(e: Arc<Entry>, design: String, hostname: String, who: Ident, audit: Arc<Audit>, wait_s: u64) {
+    tokio::spawn(async move {
+        let mut said: Option<String> = None;
+        for _ in 0..wait_s.max(1) {
+            if let Some(l) = e.app.vm.console.designed() {
+                said = Some(l);
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let ok = said.as_deref().map(|s| s.starts_with("puesta") && s.contains(&hostname)).unwrap_or(false);
+        let state = said.clone().unwrap_or_else(|| format!("sin respuesta del invitado en {wait_s} s"));
+        let rec = json!({"design": design, "hostname": hostname, "ok": ok, "guest_says": state, "at_ms": now_ms()});
+        let _ = write_private(&e.app.vm.paths.dir.join("design.json"), &serde_json::to_string_pretty(&rec).unwrap_or_default());
+        let _ = audit.append(&who.name, "fleet.design_verify", json!({"instance": e.name, "design": design, "guest_says": state}), ok, if ok { "" } else { "el invitado no confirmo la persona" });
     });
 }
 
@@ -770,6 +903,73 @@ async fn launch_h(State(f): State<Arc<Fleet>>, Extension(who): Extension<Ident>,
     }
 }
 
+// ── el diseñador de personas (`designer.rs`): el almacen vive en `<estado>/personas/` ──
+
+async fn designer_h(State(f): State<Arc<Fleet>>) -> Response {
+    let store = crate::designer::Store::new(&f.state);
+    Json(json!({"catalog": crate::designer::catalog(), "personas": store.list(), "example": crate::designer::example(),
+                "windows_profile_user": crate::designer::windows_profile_user()})).into_response()
+}
+
+fn design_view(m: &crate::designer::Model) -> Value {
+    let issues = crate::designer::validate(m);
+    let ok = issues.is_empty();
+    json!({"model": m, "issues": issues, "valid": ok,
+           "toml": if ok { crate::designer::render_toml(m, now_s()) } else { String::new() },
+           "decoys_bytes": crate::designer::render_decoys(m).len()})
+}
+
+async fn design_get_h(State(f): State<Arc<Fleet>>, axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    match crate::designer::Store::new(&f.state).get(&name) {
+        Ok(m) => Json(design_view(&m)).into_response(),
+        Err(e) => err_response(FleetError::NotFound(e)),
+    }
+}
+
+/// Validar SIN guardar · completa lo implicito (genera el contenido de los señuelos) y devuelve el TOML que viajaria.
+async fn design_validate_h(b: Bytes) -> Response {
+    match api::body::<crate::designer::Model>(&b) {
+        Ok(mut m) => {
+            crate::designer::complete(&mut m);
+            Json(design_view(&m)).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn design_put_h(State(f): State<Arc<Fleet>>, Extension(who): Extension<Ident>, axum::extract::Path(name): axum::extract::Path<String>, b: Bytes) -> Response {
+    let mut m = match api::body::<crate::designer::Model>(&b) {
+        Ok(m) => m,
+        Err(e) => return e.into_response(),
+    };
+    if m.name != name {
+        return err_response(FleetError::Invalid(format!("el nombre del cuerpo ({:?}) no es el de la ruta ({name:?})", m.name)));
+    }
+    crate::designer::complete(&mut m);
+    let issues = crate::designer::validate(&m);
+    if !issues.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid", "message": format!("{} problema(s)", issues.len()), "issues": issues}))).into_response();
+    }
+    let store = crate::designer::Store::new(&f.state);
+    let existed = store.exists(&name);
+    let r = store.put(&m);
+    let _ = f.audit.append(&who.name, "designer.save", json!({"design": name, "replaced": existed, "os": m.os, "distro": m.distro, "hostname": m.hostname, "decoys": m.decoys.len()}), r.is_ok(), &r.as_ref().err().map(|e| e.to_string()).unwrap_or_default());
+    match r {
+        Ok(()) => Json(design_view(&m)).into_response(),
+        Err(e) => err_response(FleetError::Io(format!("guardando la persona: {e}"))),
+    }
+}
+
+async fn design_delete_h(State(f): State<Arc<Fleet>>, Extension(who): Extension<Ident>, axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    let r = crate::designer::Store::new(&f.state).delete(&name);
+    let _ = f.audit.append(&who.name, "designer.delete", json!({"design": name}), matches!(r, Ok(true)), &match &r { Ok(false) => "no existia".into(), Err(e) => e.to_string(), _ => String::new() });
+    match r {
+        Ok(true) => Json(json!({"deleted": name})).into_response(),
+        Ok(false) => err_response(FleetError::NotFound(format!("no existe la persona {name:?}"))),
+        Err(e) => err_response(FleetError::Io(e.to_string())),
+    }
+}
+
 /// El nombre, del path CRUDO (el mismo que miro la guarda).
 fn name_of(req: &Request) -> Option<String> {
     rbac::instance_prefix(req.uri().path()).map(|(n, _)| n.to_string())
@@ -830,7 +1030,14 @@ async fn dispatch_h(State(f): State<Arc<Fleet>>, mut req: Request) -> Response {
 /// El router de entrada: la guarda UNA vez (con el estado de la instancia por defecto: el `Host`, el `Origin`, el token CSRF y la identidad son los mismos para toda la flota).
 pub async fn router(fleet: Arc<Fleet>) -> Router {
     let guard_app = fleet.default_entry().await.app.clone();
+    // El diseñador lleva el contenido de los señuelos (hasta 64 KiB en total): su propio tope de cuerpo, mas alto que el del resto.
+    let designer = Router::new()
+        .route("/api/v1/designer", get(designer_h))
+        .route("/api/v1/designer/validate", post(design_validate_h))
+        .route("/api/v1/designer/personas/{name}", get(design_get_h).put(design_put_h).delete(design_delete_h))
+        .layer(axum::extract::DefaultBodyLimit::max(160 * 1024));
     Router::new()
+        .merge(designer)
         .route("/api/v1/fleet", get(inventory_h))
         .route("/api/v1/fleet/templates", get(templates_h))
         .route("/api/v1/fleet/instances", post(create_h))

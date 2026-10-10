@@ -173,6 +173,8 @@ typedef struct {
 int  lucas_persona_layout_owns(const lucas_persona_t *p, const char *path);
 
 int  lucas_persona_count(void);
+/* La persona diseñada (fw_cfg) le pone su nombre de maquina a la fila de su distro · 0 si entro, -2 si no cabe. */
+int  lucas_persona_set_host(int idx, const char *host, char *old, int old_cap);
 const lucas_persona_t *lucas_persona_at(int i);
 
 /* Resuelve un NOMBRE a un indice del catalogo · devuelve -1 si no hay ninguna,

@@ -76,7 +76,9 @@ void lucas_persona_session_clear(uint32_t session)
  * tabla de archivos en `backends_static.c` —que es contenido, no identidad— y
  * los binarios de su userland; pero QUIEN ES no se toca en ningun otro sitio.
  */
-static const lucas_persona_t g_distros[] = {
+/* No es const por UNA razon: la persona diseñada (fw_cfg, ver lucas_persona_set_host) le cambia el nombre de maquina a la fila de su
+ * distro al arrancar, antes de cualquier sesion.  Nada mas la escribe. */
+static lucas_persona_t g_distros[] = {
     { LUCAS_PERSONA_ALPINE, 2, LUCAS_PERSONA_FAM_LINUX, "alpine-edge", SOTOS_PERSONA_HOSTNAME,
       "alpine", "Alpine Linux", "3.20.10",
       LUCAS_ALPINE_KREL,
@@ -241,6 +243,19 @@ int lucas_persona_find(const char *name)
         }
     }
     return hit;
+}
+
+/* EL NOMBRE DE MAQUINA DE UNA DISTRO, DESDE LA PERSONA DISEÑADA · uname, /proc/sys/kernel/hostname, el prompt y el canario leen el
+ * nombre de la fila; la persona lo trae por fw_cfg.  Se copia el VIEJO en `old` para que la capa de archivos lo reemplace donde lo
+ * diga (backends_static.c, lucas_static_overlay_install).  Devuelve 0 si la fila existe. */
+int lucas_persona_set_host(int idx, const char *host, char *old, int old_cap)
+{
+    if (idx < 0 || idx >= lucas_persona_count() || !host || !host[0]) return -1;
+    int k = 0; while (host[k]) ++k;
+    if (k >= (int)sizeof g_distros[idx].host) return -2;          /* no entra: se rechaza, no se corta (un nombre cortado es otro) */
+    if (old && old_cap > 0) { int j = 0; for (; g_distros[idx].host[j] && j < old_cap - 1; ++j) old[j] = g_distros[idx].host[j]; old[j] = 0; }
+    for (int j = 0; j <= k; ++j) g_distros[idx].host[j] = host[j];
+    return 0;
 }
 
 int lucas_persona_count(void)

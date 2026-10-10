@@ -39,6 +39,9 @@ pub struct Profile {
     /// Fase 8: la flota (solo se lee del perfil de la instancia POR DEFECTO, el que recibe `serve --profile`).
     #[serde(default)]
     pub fleet: FleetCfg,
+    /// El diseñador: la persona, sus señuelos y la politica de las cajas Windows que la instancia lleva desde el arranque.
+    #[serde(default)]
+    pub deception: DeceptionCfg,
     /// Directorio del perfil: contra el se resuelven las rutas relativas.  No viene del TOML.
     #[serde(skip)]
     pub base_dir: PathBuf,
@@ -227,6 +230,24 @@ fn tel_db() -> String { "telemetry.sqlite".into() }
 fn tel_export_dir() -> String { "export".into() }
 fn tel_rotate() -> u64 { 64 }
 fn tel_keep() -> usize { 8 }
+
+/// LA PERSONA DISEÑADA EN EL PANEL · viaja por fw_cfg (como la politica de egreso) y el invitado la lee al arrancar (src/orch/main.c,
+/// `orch_persona_from_fwcfg`): `opt/sotos/persona` (TOML), `opt/sotos/decoys` (el contenido de los señuelos) y `opt/sotos/dave_policy`.
+/// Los archivos los escribe la flota en la carpeta de la instancia (ver `fleet::Fleet::launch` con `design`); un perfil sin `[deception]`
+/// arranca exactamente como antes.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct DeceptionCfg {
+    #[serde(default)]
+    pub persona_file: Option<String>,
+    #[serde(default)]
+    pub decoys_file: Option<String>,
+    #[serde(default)]
+    pub dave_policy: Option<u8>,
+    /// El nombre de la persona diseñada (para el inventario y la verificacion; no viaja al invitado).
+    #[serde(default)]
+    pub design: Option<String>,
+}
 
 /// El canal de control (Fase 2): una UART NUEVA, bidireccional, solo para `mgmtd`.  Nace apagada.
 ///
@@ -432,6 +453,13 @@ impl Profile {
                 return bad(format!("{k} {v:?}: vacio, con NUL o con coma (separador de opciones de QEMU)"));
             }
         }
+        for (k, v) in [("deception.persona_file", &self.deception.persona_file), ("deception.decoys_file", &self.deception.decoys_file)] {
+            if let Some(v) = v {
+                if v.is_empty() || v.contains('\0') || v.contains(',') {
+                    return bad(format!("{k} {v:?}: vacio, con NUL o con coma (separador de opciones de QEMU)"));
+                }
+            }
+        }
         self.validate_mac()?;
         for f in &self.net.forward {
             if f.proto != "tcp" && f.proto != "udp" {
@@ -572,6 +600,16 @@ impl Profile {
         // La politica de egreso del senuelo tambien es una decision de despliegue (la misma clave que usa `just sensor`), con o sin canal de control.
         if let Some(e) = &self.net.egress {
             v.extend([a("-fw_cfg"), format!("name=opt/sotos/egress,string={e}")]);
+        }
+        // La persona diseñada: archivos de la carpeta de la instancia (escritos por la flota) y la mascara de las cajas Windows.
+        if let Some(f) = &self.deception.persona_file {
+            v.extend([a("-fw_cfg"), format!("name=opt/sotos/persona,file={}", utf8(&self.resolve(f))?)]);
+        }
+        if let Some(f) = &self.deception.decoys_file {
+            v.extend([a("-fw_cfg"), format!("name=opt/sotos/decoys,file={}", utf8(&self.resolve(f))?)]);
+        }
+        if let Some(m) = self.deception.dave_policy {
+            v.extend([a("-fw_cfg"), format!("name=opt/sotos/dave_policy,string=0x{m:02x}")]);
         }
         // QMP: socket unix, jamas TCP.
         v.extend([a("-qmp"), format!("unix:{},server=on,wait=off", utf8(&paths.qmp_sock)?)]);

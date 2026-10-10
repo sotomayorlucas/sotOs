@@ -30,12 +30,14 @@
  * un error de memoria — se quedo quieto, que es peor.
  *
  * Los topes son los que hacen falta para describir una maquina creible, no los
- * que entrarian «por las dudas». */
+ * que entrarian «por las dudas».  Subieron una vez, medido: 12 programas y 8
+ * señuelos para las personas que se diseñan fuera del arbol (seis personas,
+ * ~41 KB, contra los ~116 KB del catalogo que colgaba). */
 #define PERSONA_STR_MAX     96
 #define PERSONA_MAX_IFACES   2
-#define PERSONA_MAX_PROCS    8
+#define PERSONA_MAX_PROCS   12
 #define PERSONA_MAX_FILES    8
-#define PERSONA_MAX_DECOYS   4
+#define PERSONA_MAX_DECOYS   8
 
 /* Una interfaz de red · direccion, salida y resolutor. */
 typedef struct {
@@ -77,6 +79,7 @@ typedef struct {
 typedef struct {
     char name[PERSONA_STR_MAX];        /* como se llama ESTA persona */
     char os[PERSONA_STR_MAX];          /* "windows" para la que proyecta daVE · vacio = Linux */
+    char distro[PERSONA_STR_MAX];      /* de que distro es la maquina («debian», «fedora»…) · vacio = la que corresponda al nombre */
 
     /* identidad */
     char hostname[PERSONA_STR_MAX];
@@ -136,6 +139,9 @@ int persona_is_decoy(const Persona *p, const char *path);
  * al mismo tiempo, y esa contradiccion es lo primero que encuentra un
  * reconocimiento cruzado. */
 int            persona_load(const char *text, uint32_t len);
+/* La que eligio quien despliega · mismas reglas que persona_load, y queda puesta (o es LA Windows). */
+int            persona_load_preferred(const char *text, uint32_t len);
+const Persona *persona_preferred(void);
 const char    *persona_load_err(int rc);
 int            persona_select(const char *name);
 const Persona *persona_active(void);

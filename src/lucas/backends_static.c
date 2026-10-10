@@ -2817,8 +2817,16 @@ static void ensure_init(void) {
  * second persona coexists without a global flip. */
 /* The persona → static-table mapping (profile + tier → table).  Tier-2 is the
  * canary surface regardless of profile; otherwise the profile picks the base. */
+static const static_entry_t *ov_table(const static_entry_t *src, size_t n, uint8_t profile, size_t *count_out);
+static const static_entry_t *persona_table_base(uint8_t profile, uint8_t tier, size_t *count_out);
 static const static_entry_t *persona_table(uint8_t profile, uint8_t tier,
                                            size_t *count_out) {
+    size_t n = 0;
+    const static_entry_t *t = persona_table_base(profile, tier, &n);
+    return ov_table(t, n, profile, count_out);
+}
+static const static_entry_t *persona_table_base(uint8_t profile, uint8_t tier,
+                                                size_t *count_out) {
     /* The Ubuntu persona serves its OWN coherent surface (glibc · apt) regardless
      * of tier — the Alpine canary bait (prod-db-01) is a different story. */
     if (profile == LUCAS_PROFILE_SUSE)   { *count_out = SUSE_ENTRIES_COUNT;   return suse_entries; }
@@ -2836,8 +2844,7 @@ static const static_entry_t *caller_entries(size_t *count_out) {
         if (lucas_persona_session_get(c->cow_session, &pc))
             return persona_table(pc.profile, pc.tier, count_out);
     }
-    *count_out = active_count;
-    return active_entries;
+    return ov_table(active_entries, active_count, (uint8_t)g_profile, count_out);
 }
 
 /* M3 seam proof (boot self-test) · resolve the /etc/hostname a session's persona
@@ -3503,6 +3510,7 @@ static size_t facade_size(const static_entry_t *e) {
     return 841392;                                          /* busybox 1.36 (Alpine) */
 }
 
+static int home_owner_of(const char *path, uint32_t *uid, uint32_t *gid);
 static int op_stat(void *backend, const char *path, struct lx_stat *out) {
     (void)backend;
     const static_entry_t *e = find_entry(path);
@@ -3555,6 +3563,10 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
     out->st_nlink   = 1;
     out->st_uid     = 0;
     out->st_gid     = 0;
+    /* EL DUEÑO DE LO QUE ESTA EN UN HOGAR · era root para todo, asi que `ls -l ~` en el hogar del usuario mostraba `root root` —un
+     * delator de arbol sintetizado—.  Lo de /home/<nombre>/… es de <nombre>, con el uid y gid que dice el /etc/passwd de ESTA tabla
+     * (la misma fuente que `id` y `getent`): una sola verdad. */
+    { uint32_t ou, og; if (home_owner_of(path, &ou, &og)) { out->st_uid = ou; out->st_gid = og; } }
     out->st_dev     = 1;
     /* M3 · inode = index within the CALLER's table (the same table find_entry
      * resolved `e` from), so it stays stable per-caller across stat calls. */
@@ -3574,6 +3586,17 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
       out->st_mtime = mt;
       out->st_ctime = mt;
       out->st_atime = mt + ((h >> 11) % (3ull * 86400ull));        /* read 0..3d later */
+    }
+    /* LO QUE LA PERSONA DECLARA, CON SU FECHA · un señuelo o archivo de la persona tiene `mtime` en el TOML (y la validacion exige que
+     * no sea futuro); el reparto de arriba le inventaba otra.  Dos fechas para el mismo archivo es el cruce mas barato que hay. */
+    {
+        const Persona *pa = persona_active();
+        if (pa) {
+            for (int i = 0; i < pa->n_decoy; ++i) if (strcmp(pa->decoy[i].path, path) == 0 && pa->decoy[i].mtime > 0) {
+                out->st_mtime = out->st_ctime = (uint64_t)pa->decoy[i].mtime; out->st_atime = (uint64_t)pa->decoy[i].mtime; }
+            for (int i = 0; i < pa->n_file; ++i) if (strcmp(pa->file[i].path, path) == 0 && pa->file[i].mtime > 0) {
+                out->st_mtime = out->st_ctime = (uint64_t)pa->file[i].mtime; out->st_atime = (uint64_t)pa->file[i].mtime; }
+        }
     }
     return 0;
 }
@@ -3918,4 +3941,288 @@ void *vfs_static_state(void) {
     /* Backend state is file-scope global (handle_pool, entries).
      * Return non-NULL so 'absent backend' checks don't fire. */
     return (void *)1;
+}
+
+
+/* ══ LA PERSONA DISEÑADA · una capa sobre la tabla de su distro ══════════════════════════════════════════════════════════════════
+ *
+ * Una persona que el operador diseña en el panel llega por fw_cfg (src/orch/main.c) y trae lo que NO esta en ninguna tabla compilada:
+ * otro nombre de maquina, otro usuario, otros señuelos con su contenido.  Si eso se proyectara solo por `uname` y `id`, el resto del
+ * arbol —/etc/hostname, /etc/hosts, /etc/passwd, el hogar, el señuelo que nadie sirve— contestaria lo de la distro de base: dos
+ * verdades, y la primera que un reconocimiento cruza.
+ *
+ * Por eso no es una tabla aparte sino una CAPA sobre la de la distro, armada una vez por tabla de origen: lo que nombra el hostname
+ * viejo se reescribe con el nuevo (cada archivo de texto, no una lista a mano), passwd/shadow/group ganan la linea del usuario si no la
+ * tienen, los directorios del hogar y de cada señuelo existen, y cada señuelo se sirve con el contenido que mando el panel.  find_entry,
+ * stat, getdents, read y el disparo del canario ven la capa sin saberlo: todos piden la tabla por persona_table/caller_entries. */
+#define OV_MAX_ENTRIES 1600
+#define OV_ARENA       (256u * 1024u)
+static struct {
+    int      on;
+    uint8_t  profile;
+    char     old_host[64], host[64];
+    char     user[96], home[96], shell[96];
+    uint32_t uid, gid;
+    const uint8_t *decoys; uint32_t decoys_len;
+    struct { const static_entry_t *src; size_t n; } built[3];
+    int      nbuilt;
+} g_ov;
+static static_entry_t g_ov_tbl[3][OV_MAX_ENTRIES];
+static char           g_ov_arena[OV_ARENA];
+static size_t         g_ov_used;
+
+static char *ov_alloc(size_t n)
+{
+    if (g_ov_used + n > sizeof(g_ov_arena)) return NULL;
+    char *p = g_ov_arena + g_ov_used; g_ov_used += n; return p;
+}
+static const char *ov_strdup(const char *s)
+{ size_t n = strlen(s) + 1; char *p = ov_alloc(n); if (p) memcpy(p, s, n); return p; }
+
+static const char *ov_find(const char *hay, size_t n, const char *needle)
+{
+    size_t k = strlen(needle);
+    if (!k || k > n) return NULL;
+    for (size_t i = 0; i + k <= n; ++i) if (hay[i] == needle[0] && memcmp(hay + i, needle, k) == 0) return hay + i;
+    return NULL;
+}
+/* Una linea de passwd/group/shadow que empieza con «<nombre>:». */
+static int ov_has_line(const char *c, size_t n, const char *name)
+{
+    size_t k = strlen(name);
+    for (size_t i = 0; i < n; ) {
+        if (i + k < n && memcmp(c + i, name, k) == 0 && c[i + k] == ':') return 1;
+        while (i < n && c[i] != '\n') ++i;
+        ++i;
+    }
+    return 0;
+}
+static int ov_index(static_entry_t *t, size_t n, const char *path)
+{ for (size_t i = 0; i < n; ++i) if (t[i].path && strcmp(t[i].path, path) == 0) return (int)i; return -1; }
+
+static void ov_put(static_entry_t *t, size_t *n, const char *path, const char *content, size_t size, uint32_t mode, uint8_t type)
+{
+    int i = ov_index(t, *n, path);
+    if (i < 0) {
+        if (*n >= OV_MAX_ENTRIES) return;
+        const char *pp = ov_strdup(path);
+        if (!pp) return;
+        i = (int)(*n)++;
+        t[i].path = pp;
+    }
+    t[i].content = content; t[i].size = size; t[i].mode = mode; t[i].dirent_type = type;
+}
+/* Los directorios de una ruta, de la raiz hacia abajo, que no esten: `mkdir -p` de la tabla. */
+static void ov_mkdirs(static_entry_t *t, size_t *n, const char *path, uint32_t leaf_mode, int include_leaf)
+{
+    char buf[256]; size_t L = strlen(path);
+    if (L >= sizeof(buf)) return;
+    memcpy(buf, path, L + 1);
+    for (size_t i = 1; i <= L; ++i) {
+        if (buf[i] != '/' && buf[i] != 0) continue;
+        if (buf[i] == 0 && !include_leaf) break;
+        char c = buf[i]; buf[i] = 0;
+        if (ov_index(t, *n, buf) < 0)
+            ov_put(t, n, buf, "", 0, LX_S_IFDIR | ((c == 0) ? leaf_mode : 0755), LX_DT_DIR);
+        buf[i] = c;
+        if (c == 0) break;
+    }
+}
+/* El numero (uid en passwd, gid en group) de una linea «nombre:x:N:…» · -1 si no tiene. */
+static long ov_line_num(const char *l, size_t L)
+{
+    int f = 0; long v = 0; int any = 0;
+    for (size_t i = 0; i < L; ++i) {
+        if (l[i] == ':') { if (f == 2) return any ? v : -1; ++f; continue; }
+        if (f == 2) { if (l[i] < '0' || l[i] > '9') return -1; v = v * 10 + (l[i] - '0'); any = 1; }
+    }
+    return (f == 2 && any) ? v : -1;
+}
+/* QUITA las lineas de OTRO usuario con el mismo numero · el de la persona lo reemplaza.  Sin esto, `id carla` contestaba
+ * `uid=1002(ops)` (medido): Debian ya tenia un `ops` en 1002 y la primera linea gana.  Devuelve los nombres quitados en `gone`. */
+static void ov_drop_same_num(static_entry_t *t, size_t n, const char *path, long num, char gone[][64], int *ngone, int maxgone)
+{
+    int i = ov_index(t, n, path);
+    if (i < 0 || !t[i].content || num < 0) return;
+    const char *c = t[i].content, *e = c + t[i].size;
+    char *out = ov_alloc(t[i].size + 1);
+    if (!out) return;
+    size_t w = 0;
+    while (c < e) {
+        const char *eol = memchr(c, '\n', (size_t)(e - c)); size_t L = (size_t)((eol ? eol : e) - c);
+        size_t un = strlen(g_ov.user);
+        int mine = (L > un && memcmp(c, g_ov.user, un) == 0 && c[un] == ':');
+        if (!mine && ov_line_num(c, L) == num) {
+            if (gone && *ngone < maxgone) { size_t k = 0; while (k < L && k < 63 && c[k] != ':') { gone[*ngone][k] = c[k]; ++k; } gone[*ngone][k] = 0; ++*ngone; }
+        } else { memcpy(out + w, c, L); w += L; if (eol) out[w++] = '\n'; }
+        c = eol ? eol + 1 : e;
+    }
+    out[w] = 0;
+    t[i].content = out; t[i].size = w;
+}
+static void ov_drop_names(static_entry_t *t, size_t n, const char *path, char gone[][64], int ngone)
+{
+    int i = ov_index(t, n, path);
+    if (i < 0 || !t[i].content || !ngone) return;
+    const char *c = t[i].content, *e = c + t[i].size;
+    char *out = ov_alloc(t[i].size + 1);
+    if (!out) return;
+    size_t w = 0;
+    while (c < e) {
+        const char *eol = memchr(c, '\n', (size_t)(e - c)); size_t L = (size_t)((eol ? eol : e) - c);
+        int drop = 0;
+        for (int g = 0; g < ngone && !drop; ++g) { size_t k = strlen(gone[g]); if (k && L > k && memcmp(c, gone[g], k) == 0 && c[k] == ':') drop = 1; }
+        if (!drop) { memcpy(out + w, c, L); w += L; if (eol) out[w++] = '\n'; }
+        c = eol ? eol + 1 : e;
+    }
+    out[w] = 0;
+    t[i].content = out; t[i].size = w;
+}
+/* passwd/group/shadow + la linea del usuario, si no la tiene. */
+static void ov_append_line(static_entry_t *t, size_t *n, const char *path, const char *line)
+{
+    int i = ov_index(t, *n, path);
+    if (i < 0 || !t[i].content) return;
+    if (ov_has_line(t[i].content, t[i].size, g_ov.user)) return;
+    size_t a = t[i].size, b = strlen(line);
+    char *c = ov_alloc(a + b + 2);
+    if (!c) return;
+    memcpy(c, t[i].content, a);
+    if (a && c[a - 1] != '\n') c[a++] = '\n';
+    memcpy(c + a, line, b); c[a + b] = 0;
+    t[i].content = c; t[i].size = a + b;
+}
+
+static const static_entry_t *ov_build(const static_entry_t *src, size_t n_src, size_t *count_out, static_entry_t *t)
+{
+    size_t n = n_src < OV_MAX_ENTRIES ? n_src : OV_MAX_ENTRIES;
+    memcpy(t, src, n * sizeof(*t));
+    /* 1 · el nombre de maquina viejo, en cada archivo de texto que lo diga (hostname, hosts, motd, prompts, configs) */
+    if (g_ov.old_host[0] && g_ov.host[0] && strcmp(g_ov.old_host, g_ov.host) != 0) {
+        size_t ko = strlen(g_ov.old_host), kn = strlen(g_ov.host);
+        for (size_t i = 0; i < n; ++i) {
+            if (!t[i].content || !t[i].size || t[i].size > 65536) continue;
+            if ((t[i].mode & LX_S_IFMT) != LX_S_IFREG) continue;
+            if (!ov_find(t[i].content, t[i].size, g_ov.old_host)) continue;
+            if (memchr(t[i].content, 0, t[i].size)) continue;           /* binario: no se toca */
+            size_t cnt = 0; const char *q = t[i].content, *e = t[i].content + t[i].size;
+            while ((q = ov_find(q, (size_t)(e - q), g_ov.old_host))) { ++cnt; q += ko; }
+            size_t nsz = t[i].size + cnt * kn - cnt * ko;
+            char *c = ov_alloc(nsz + 1);
+            if (!c) break;
+            size_t w = 0; q = t[i].content;
+            const char *h;
+            while ((h = ov_find(q, (size_t)(e - q), g_ov.old_host))) {
+                memcpy(c + w, q, (size_t)(h - q)); w += (size_t)(h - q);
+                memcpy(c + w, g_ov.host, kn); w += kn; q = h + ko;
+            }
+            memcpy(c + w, q, (size_t)(e - q)); w += (size_t)(e - q); c[w] = 0;
+            t[i].content = c; t[i].size = w;
+        }
+    }
+    if (g_ov.host[0] && ov_index(t, n, "/etc/hostname") < 0) {
+        char *c = ov_alloc(strlen(g_ov.host) + 2);
+        if (c) { size_t k = strlen(g_ov.host); memcpy(c, g_ov.host, k); c[k] = '\n'; c[k + 1] = 0; ov_put(t, &n, "/etc/hostname", c, k + 1, LX_S_IFREG | 0644, LX_DT_REG); }
+    }
+    /* 2 · el usuario: passwd, group y shadow (con un hash de la forma que usa la distro, que nadie puede invertir), y su hogar */
+    if (g_ov.user[0] && strcmp(g_ov.user, "root") != 0) {
+        char line[384];
+        snprintf(line, sizeof line, "%s:x:%u:%u:%s,,,:%s:%s\n", g_ov.user, g_ov.uid, g_ov.gid, g_ov.user,
+                 g_ov.home[0] ? g_ov.home : "/home", g_ov.shell[0] ? g_ov.shell : "/bin/sh");
+        const char *l1 = ov_strdup(line);
+        snprintf(line, sizeof line, "%s:x:%u:\n", g_ov.user, g_ov.gid);
+        const char *l2 = ov_strdup(line);
+        snprintf(line, sizeof line, "%s:$y$j9T$Qm4Hc1vXo2Lr8sTe0Wk7f.$hB3nY5uQ9rZ2vC6xL1mN8pT4sA7dE0fG3jK6oI9wR2:19980:0:99999:7:::\n", g_ov.user);
+        const char *l3 = ov_strdup(line);
+        char gone[8][64]; int ngone = 0;
+        ov_drop_same_num(t, n, "/etc/passwd", (long)g_ov.uid, gone, &ngone, 8);
+        ov_drop_names(t, n, "/etc/shadow", gone, ngone);
+        ov_drop_same_num(t, n, "/etc/group", (long)g_ov.gid, NULL, NULL, 0);
+        for (int g = 0; g < ngone; ++g) printf("[persona] el usuario %s (uid %u de la distro) cede su numero a %s\n", gone[g], g_ov.uid, g_ov.user);
+        if (l1) ov_append_line(t, &n, "/etc/passwd", l1);
+        if (l2) ov_append_line(t, &n, "/etc/group", l2);
+        if (l3) ov_append_line(t, &n, "/etc/shadow", l3);
+        if (g_ov.home[0]) ov_mkdirs(t, &n, g_ov.home, 0750, 1);
+    }
+    /* 3 · los señuelos, con el contenido del panel.  Blob «SDCY1\n» + registros { u16 largo_ruta; ruta; u32 modo; u32 largo; datos }. */
+    if (g_ov.decoys && g_ov.decoys_len >= 6 && memcmp(g_ov.decoys, "SDCY1\n", 6) == 0) {
+        uint32_t o = 6;
+        while (o + 2 <= g_ov.decoys_len) {
+            uint32_t pl = (uint32_t)g_ov.decoys[o] | ((uint32_t)g_ov.decoys[o + 1] << 8); o += 2;
+            if (!pl || pl > 200 || o + pl + 8 > g_ov.decoys_len) break;
+            char path[208]; memcpy(path, g_ov.decoys + o, pl); path[pl] = 0; o += pl;
+            uint32_t mode = 0, dl = 0;
+            for (int k = 0; k < 4; ++k) mode |= (uint32_t)g_ov.decoys[o + k] << (8 * k);
+            for (int k = 0; k < 4; ++k) dl   |= (uint32_t)g_ov.decoys[o + 4 + k] << (8 * k);
+            o += 8;
+            if (o + dl > g_ov.decoys_len || path[0] != '/') break;
+            ov_mkdirs(t, &n, path, 0755, 0);
+            ov_put(t, &n, path, (const char *)g_ov.decoys + o, dl, LX_S_IFREG | (mode & 07777), LX_DT_REG);
+            o += dl;
+        }
+    }
+    *count_out = n;
+    return t;
+}
+
+static const static_entry_t *ov_table(const static_entry_t *src, size_t n, uint8_t profile, size_t *count_out)
+{
+    if (!g_ov.on || profile != g_ov.profile || !src) { *count_out = n; return src; }
+    for (int i = 0; i < g_ov.nbuilt; ++i)
+        if (g_ov.built[i].src == src) { *count_out = g_ov.built[i].n; return g_ov_tbl[i]; }
+    if (g_ov.nbuilt >= 3) { *count_out = n; return src; }
+    int k = g_ov.nbuilt;
+    size_t out = 0;
+    ov_build(src, n, &out, g_ov_tbl[k]);
+    g_ov.built[k].src = src; g_ov.built[k].n = out; g_ov.nbuilt = k + 1;
+    printf("[persona] capa de la persona diseñada sobre la tabla %d · %zu entradas (%zu de base) · arena %zu B\n",
+           k, out, n, g_ov_used);
+    *count_out = out;
+    return g_ov_tbl[k];
+}
+
+/* La instala orch al arrancar, ANTES de que corra ninguna sesion.  `decoys` tiene que vivir para siempre (el buffer de fw_cfg). */
+void lucas_static_overlay_install(uint8_t profile, const char *old_host, const char *host, const char *user, uint32_t uid,
+                                  uint32_t gid, const char *home, const char *shell, const void *decoys, uint32_t decoys_len)
+{
+    memset(&g_ov, 0, sizeof g_ov);
+    g_ov_used = 0;
+    g_ov.profile = profile;
+    snprintf(g_ov.old_host, sizeof g_ov.old_host, "%s", old_host ? old_host : "");
+    snprintf(g_ov.host, sizeof g_ov.host, "%s", host ? host : "");
+    snprintf(g_ov.user, sizeof g_ov.user, "%s", user ? user : "");
+    snprintf(g_ov.home, sizeof g_ov.home, "%s", home ? home : "");
+    snprintf(g_ov.shell, sizeof g_ov.shell, "%s", shell ? shell : "");
+    g_ov.uid = uid; g_ov.gid = gid;
+    g_ov.decoys = (const uint8_t *)decoys; g_ov.decoys_len = decoys ? decoys_len : 0;
+    g_ov.on = 1;
+}
+
+/* /home/<nombre>/… es de <nombre> · uid y gid del /etc/passwd de la tabla del que pregunta. */
+static int home_owner_of(const char *path, uint32_t *uid, uint32_t *gid)
+{
+    if (!path || strncmp(path, "/home/", 6) != 0) return 0;
+    const char *nm = path + 6; size_t k = 0;
+    while (nm[k] && nm[k] != '/') ++k;
+    if (!k || k > 63) return 0;
+    size_t n; const static_entry_t *t = caller_entries(&n);
+    const static_entry_t *pw = NULL;
+    for (size_t i = 0; i < n; ++i) if (t[i].path && strcmp(t[i].path, "/etc/passwd") == 0) { pw = &t[i]; break; }
+    if (!pw || !pw->content) return 0;
+    const char *c = pw->content, *e = c + pw->size;
+    while (c < e) {
+        const char *eol = memchr(c, '\n', (size_t)(e - c)); if (!eol) eol = e;
+        if ((size_t)(eol - c) > k && memcmp(c, nm, k) == 0 && c[k] == ':') {
+            const char *f = c + k + 1; int field = 1; uint32_t v[2] = { 0, 0 };
+            while (f < eol && field < 4) {
+                if (*f == ':') { ++field; ++f; continue; }
+                if (field == 2 || field == 3) { if (*f < '0' || *f > '9') return 0; v[field - 2] = v[field - 2] * 10u + (uint32_t)(*f - '0'); }
+                ++f;
+            }
+            *uid = v[0]; *gid = v[1];
+            return 1;
+        }
+        c = eol + 1;
+    }
+    return 0;
 }

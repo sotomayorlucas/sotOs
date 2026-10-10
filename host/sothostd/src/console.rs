@@ -43,6 +43,10 @@ pub struct Console {
     connected: AtomicBool,
     input_enabled: bool,
     total: AtomicU64,
+    /// La linea `[persona-designed] …` del invitado (src/orch/main.c): se CAPTURA al pasar, porque el arranque imprime mucho mas que el
+    /// scrollback y para cuando alguien la buscara ya no estaria.  Solo al principio de una linea y solo la PRIMERA de cada arranque: la
+    /// consola mezcla texto del atacante (un `[execve] … echo [persona-designed] …` no empieza la linea, y llega mucho despues).
+    designed: Mutex<(Vec<u8>, Option<String>)>,
 }
 
 impl Console {
@@ -58,6 +62,7 @@ impl Console {
             connected: AtomicBool::new(false),
             input_enabled,
             total: AtomicU64::new(0),
+            designed: Mutex::new((Vec::new(), None)),
         })
     }
 
@@ -90,10 +95,41 @@ impl Console {
         crate::textview::tail(&snap, lines)
     }
 
+    /// Lo que el invitado dijo de la persona diseñada en ESTE arranque (`None` = todavia nada).
+    pub fn designed(&self) -> Option<String> {
+        self.designed.lock().unwrap().1.clone()
+    }
+    /// Antes de cada arranque: lo del arranque anterior ya no dice nada.
+    pub fn clear_designed(&self) {
+        *self.designed.lock().unwrap() = (Vec::new(), None);
+    }
+
+    fn scan_designed(&self, out: &[u8]) {
+        const MARK: &[u8] = b"[persona-designed] ";
+        let mut g = self.designed.lock().unwrap();
+        if g.1.is_some() {
+            return;
+        }
+        for &b in out {
+            if b == b'\n' {
+                let line = std::mem::take(&mut g.0);
+                let l: &[u8] = { let mut i = 0; while i < line.len() && (line[i] == b'\r' || line[i] == b' ') { i += 1; } &line[i..] };
+                if l.starts_with(MARK) {
+                    let txt = String::from_utf8_lossy(&l[MARK.len()..]).trim_end_matches('\r').trim().to_string();
+                    g.1 = Some(txt.chars().filter(|c| !c.is_control()).take(300).collect());
+                    return;
+                }
+            } else if g.0.len() < 4096 {
+                g.0.push(b);
+            }
+        }
+    }
+
     fn push(&self, out: Vec<u8>) {
         if out.is_empty() {
             return;
         }
+        self.scan_designed(&out);
         let mut ring = self.ring.lock().unwrap();
         ring.extend(out.iter().copied());
         while ring.len() > self.cap {

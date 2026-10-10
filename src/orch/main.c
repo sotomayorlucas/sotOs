@@ -2414,6 +2414,8 @@ void orch_anomaly_apply_promote(uint32_t pid, int target_tier)
  * pisar con su propia constante.  Se descubrio MIDIENDO — se puso Fedora aqui
  * y el box siguio contestando Alpine, coherente y todo, sin una sola queja. */
 #define ORCH_PERSONA_PIN_DEFAULT 0   /* Alpine · prod-db-01 */
+/* La persona diseñada en el panel (fw_cfg opt/sotos/persona) cambia el default a SU distro, y el self-test lo respeta. */
+static int g_persona_pin_default = ORCH_PERSONA_PIN_DEFAULT;
 static int g_persona_pin = ORCH_PERSONA_PIN_DEFAULT;
 /* EL TOPE SALE DEL CATALOGO, NO DE UN 1 ESCRITO AQUI.  Estaba `pin > 1` fijo,
  * asi que la tercera distro era IMPOSIBLE de fijar: `sotctl persona set fedora`
@@ -2425,7 +2427,116 @@ void orch_persona_pin_set(int pin)
 int  orch_persona_pin_get(void)    { return g_persona_pin; }
 /* El default del despliegue, para quien quiera VOLVER a el sin escribir el
  * nombre de la persona en un segundo sitio. */
-int  orch_persona_pin_default(void) { return ORCH_PERSONA_PIN_DEFAULT; }
+int  orch_persona_pin_default(void) { return g_persona_pin_default; }
+
+/* ── LA PERSONA DISEÑADA EN EL PANEL · fw_cfg ───────────────────────────────────────────────────────────────────────────────────
+ *
+ * sothostd (el diseñador del panel) manda tres archivos: `opt/sotos/persona` (el TOML, mismas reglas que las del arbol),
+ * `opt/sotos/decoys` (el contenido de cada señuelo) y `opt/sotos/dave_policy` (la mascara de engaño para las cajas Windows).
+ * Todo se valida ANTES de tocar nada: una persona que no cierra, de una distro que no existe o con un nombre de maquina que no cabe
+ * se rechaza diciendo por que, y el sensor sigue con su default — y el host lo ve en el serial y en la salud del canal de control.
+ * Despues: la persona queda puesta (persona_load_preferred), la fila de su distro toma su nombre de maquina, el default de pin pasa a
+ * esa distro (el self-test de arranque lo respeta) y la capa de archivos (backends_static.c) proyecta el resto. */
+static char g_fw_persona[16384];
+static char g_fw_decoys[65536];
+static const char *g_fw_persona_state = "ninguna (sin fw_cfg)";
+static int g_fw_persona_present = 0, g_fw_policy = -1;
+const char *orch_persona_designed_state(void) { return g_fw_persona_state; }
+/* EL MARCADOR PARA EL HOST · `[persona-designed] <estado>`, al principio de la linea: sothostd lo captura al pasar por la consola (el
+ * arranque imprime mas que su scrollback) y lo anota en la instancia.  Se imprime al leer fw_cfg y otra vez al arrancar mgmtd. */
+void orch_persona_designed_say(void)
+{
+    if (!g_fw_persona_present && g_fw_policy < 0) return;
+    if (g_fw_policy >= 0) printf("\n[persona-designed] %s · daVE 0x%02x\n", g_fw_persona_state, g_fw_policy);
+    else                  printf("\n[persona-designed] %s\n", g_fw_persona_state);
+}
+static Persona g_fw_check;
+static void orch_persona_from_fwcfg(void)
+{
+    extern int  fwcfg_read_file(const char *name, char *buf, unsigned long cap);
+    extern void lucas_static_overlay_install(uint8_t, const char *, const char *, const char *, uint32_t, uint32_t,
+                                             const char *, const char *, const void *, uint32_t);
+    extern void dave_box_session_mask_set(uint32_t m);
+    static char why[160];
+
+    char pol[24];
+    int pl = fwcfg_read_file("opt/sotos/dave_policy", pol, sizeof pol);
+    if (pl > 0) {
+        uint32_t m = 0; int ok = 1, i = 0, base = 10;
+        if (pol[0] == '0' && (pol[1] == 'x' || pol[1] == 'X')) { base = 16; i = 2; }
+        if (!pol[i]) ok = 0;
+        for (; pol[i] && ok; ++i) {
+            char c = pol[i]; int d = (c >= '0' && c <= '9') ? c - '0' : (base == 16 && c >= 'a' && c <= 'f') ? c - 'a' + 10
+                                   : (base == 16 && c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+            if (d < 0) ok = 0; else m = m * (uint32_t)base + (uint32_t)d;
+        }
+        if (ok && m <= 0xFF) { dave_box_session_mask_set(m); g_fw_policy = (int)m; printf("[persona] politica daVE 0x%02x · desde fw_cfg\n", m); }
+        else printf("[persona] politica daVE \"%s\" RECHAZADA (no es una mascara de 8 bits) · sigue la de la consola\n", pol);
+    }
+
+    int n = fwcfg_read_file("opt/sotos/persona", g_fw_persona, sizeof g_fw_persona);
+    if (n < 0) { orch_persona_designed_say(); return; }
+    g_fw_persona_present = 1;
+    if (n >= (int)sizeof g_fw_persona - 1) { g_fw_persona_state = "RECHAZADA · mas de 16 KiB"; goto said; }
+    if (persona_parse(g_fw_persona, (uint32_t)n, &g_fw_check) != 0) { g_fw_persona_state = "RECHAZADA · no se pudo leer (seccion desconocida)"; goto said; }
+    {
+        PersonaVerdict v = persona_validate(&g_fw_check);
+        if (v != PERSONA_OK) { snprintf(why, sizeof why, "RECHAZADA · %s", persona_verdict_str(v)); g_fw_persona_state = why; goto said; }
+    }
+    int windows = strcmp(g_fw_check.os, "windows") == 0;
+    int idx = -1;
+    /* El arbol de Windows es una MEDIDA con el perfil de la persona Windows del arbol: otro usuario daria un %USERPROFILE% que no existe. */
+    if (windows && persona_windows() && strcmp(persona_windows()->user, g_fw_check.user) != 0) {
+        snprintf(why, sizeof why, "RECHAZADA · el arbol de Windows tiene el perfil de %s, no de %s", persona_windows()->user, g_fw_check.user);
+        g_fw_persona_state = why; goto said;
+    }
+    if (!windows) {
+        idx = lucas_persona_find(g_fw_check.distro[0] ? g_fw_check.distro : "alpine");
+        if (idx < 0) { snprintf(why, sizeof why, "RECHAZADA · distro \"%s\" desconocida", g_fw_check.distro); g_fw_persona_state = why; goto said; }
+        if (strlen(g_fw_check.hostname) >= LUCAS_PERSONA_HOST_MAX) { g_fw_persona_state = "RECHAZADA · nombre de maquina de mas de 23 caracteres"; goto said; }
+    }
+    {
+        int rc = persona_load_preferred(g_fw_persona, (uint32_t)n);
+        if (rc != 0) { snprintf(why, sizeof why, "RECHAZADA · %s", persona_load_err(rc)); g_fw_persona_state = why; goto said; }
+    }
+    if (windows) {
+        snprintf(why, sizeof why, "puesta · %s (Windows · %s\\%s)", g_fw_check.name, g_fw_check.hostname, g_fw_check.user);
+        g_fw_persona_state = why;
+        goto said;
+    }
+    {
+        char old[LUCAS_PERSONA_HOST_MAX];
+        lucas_persona_set_host(idx, g_fw_check.hostname, old, sizeof old);
+        const lucas_persona_t *row = lucas_persona_at(idx);
+        int dn = fwcfg_read_file("opt/sotos/decoys", g_fw_decoys, sizeof g_fw_decoys);
+        if (dn >= (int)sizeof g_fw_decoys - 1) { printf("[persona] señuelos: el contenido pasa de 64 KiB · se ignora\n"); dn = -1; }
+        lucas_static_overlay_install(row->profile, old, g_fw_check.hostname, g_fw_check.user, (uint32_t)g_fw_check.uid,
+                                     (uint32_t)g_fw_check.gid, g_fw_check.home, g_fw_check.shell, dn > 0 ? g_fw_decoys : 0,
+                                     dn > 0 ? (uint32_t)dn : 0);
+        g_persona_pin_default = idx;
+        g_persona_pin = idx;
+        /* UN SEÑUELO DECLARADO SIN CONTENIDO ES UN CEPO SIN CEPO · `cat` daria ENOENT y el canario no saltaria nunca, que es la misma
+         * metrica que «nadie lo toco».  Se dice cuales. */
+        int sin = 0;
+        for (int i = 0; i < g_fw_check.n_decoy; ++i) {
+            const char *dp = g_fw_check.decoy[i].path; int hit = 0;
+            if (dn > 6) for (int o = 6; o + 2 < dn; ) {
+                int L = (unsigned char)g_fw_decoys[o] | ((unsigned char)g_fw_decoys[o + 1] << 8);
+                if (L <= 0 || o + 2 + L + 8 > dn) break;
+                if ((int)strlen(dp) == L && memcmp(g_fw_decoys + o + 2, dp, (size_t)L) == 0) { hit = 1; break; }
+                uint32_t dl = 0; for (int k = 0; k < 4; ++k) dl |= (uint32_t)(unsigned char)g_fw_decoys[o + 2 + L + 4 + k] << (8 * k);
+                o += 2 + L + 8 + (int)dl;
+            }
+            if (!hit) { printf("[persona] AVISO · el señuelo %s no tiene contenido: no se puede abrir, el canario no saltara\n", dp); ++sin; }
+        }
+        snprintf(why, sizeof why, "puesta · %s (%s · %s@%s · %d señuelo(s)%s)", g_fw_check.name, row->os_id, g_fw_check.user,
+                 g_fw_check.hostname, g_fw_check.n_decoy, sin ? ", alguno SIN contenido" : "");
+        g_fw_persona_state = why;
+    }
+said:
+    printf("[persona] diseñada (fw_cfg) · %s\n", g_fw_persona_state);
+    orch_persona_designed_say();
+}
 
 /* native VIEW · `sotctl canary list` live-hits · iterate the sotbox slots and
  * report each box that has READ a canary file (canary_read_count > 0) — an IOC.
@@ -5111,6 +5222,7 @@ int main(int argc, char *argv[]) {
                                : egn == -2    ? "default (fw_cfg has no opt/sotos/egress key)"
                                               : "default (no fw_cfg)");
                     }
+                    orch_persona_from_fwcfg();
                     com3_init();
                     if (com3_present()) {
                         /* This confirmation still lands on COM1 — the redirect below
@@ -5317,7 +5429,7 @@ int main(int argc, char *argv[]) {
                          * de `auto` (-1) hacia que un clamp a -1 y un rechazo
                          * limpio se vieran IGUAL, y la asercion habria pasado
                          * por la razon equivocada. */
-                        sot_render(SOTABI_OP_PERSONA, ORCH_PERSONA_PIN_DEFAULT,
+                        sot_render(SOTABI_OP_PERSONA, g_persona_pin_default,
                                    psbuf, (int)sizeof(psbuf));
                         sot_render(SOTABI_OP_PERSONA, (uint32_t)n, psbuf, (int)sizeof(psbuf));
                         int pinbad = orch_persona_pin_get();   /* sigue en el default */
@@ -5361,10 +5473,10 @@ int main(int argc, char *argv[]) {
 
                         printf("[persona-selftest] catalogo=%d set-auto=%d idx-invalido→pin=%d "
                                "(esperado %d · sin cambio) default=%d · %s\n",
-                               n, pina, pinbad, ORCH_PERSONA_PIN_DEFAULT, pinr,
+                               n, pina, pinbad, g_persona_pin_default, pinr,
                                (ok && n >= 4 && pina == -1 &&
-                                pinbad == ORCH_PERSONA_PIN_DEFAULT &&
-                                pinr == ORCH_PERSONA_PIN_DEFAULT) ? "OK" : "FAIL");
+                                pinbad == g_persona_pin_default &&
+                                pinr == g_persona_pin_default) ? "OK" : "FAIL");
                     }
 
                     /* sotFS--Phase-B · spawn sotOs-sto from orch's own VKA
@@ -5428,6 +5540,7 @@ int main(int argc, char *argv[]) {
                      * STO (se le da un endpoint de observador a el) y no bloquea: orch lo atiende con orch_mgmt_poll() desde los tres
                      * lugares donde ya espera sin bloquear.  Sin UART no se lanza nada y el arranque es el de siempre. */
                     orch_mgmt_start();
+                    orch_persona_designed_say();           /* otra vez, ya con el canal de control: la consola del host la captura */
 
                     /* L14a · Canary Screenshot pool · read the baked GNOME
                      * desktop asset straight out of orch's CPIO (zero-copy

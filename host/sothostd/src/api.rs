@@ -344,6 +344,7 @@ const TELEMETRY_JS: &str = include_str!("../web/telemetry.js");
 const DECEPTION_JS: &str = include_str!("../web/deception.js");
 const BASE_JS: &str = include_str!("../web/base.js");
 const FLEET_JS: &str = include_str!("../web/fleet.js");
+const DESIGNER_JS: &str = include_str!("../web/designer.js");
 const XTERM_JS: &str = include_str!("../web/vendor/xterm.js");
 const XTERM_CSS: &str = include_str!("../web/vendor/xterm.css");
 
@@ -359,6 +360,7 @@ async fn static_file(Path(file): Path<String>) -> Response {
         "deception.js" => ("text/javascript; charset=utf-8", DECEPTION_JS),
         "base.js" => ("text/javascript; charset=utf-8", BASE_JS),
         "fleet.js" => ("text/javascript; charset=utf-8", FLEET_JS),
+        "designer.js" => ("text/javascript; charset=utf-8", DESIGNER_JS),
         "app.css" => ("text/css; charset=utf-8", APP_CSS),
         "xterm.js" => ("text/javascript; charset=utf-8", XTERM_JS),
         "xterm.css" => ("text/css; charset=utf-8", XTERM_CSS),
@@ -1160,6 +1162,7 @@ mod tests {
             assert!(!DECEPTION_JS.contains(mal), "deception.js usa {mal:?}: los datos del invitado son hostiles");
             assert!(!BASE_JS.contains(mal), "base.js usa {mal:?}");
             assert!(!FLEET_JS.contains(mal), "fleet.js usa {mal:?}: los nombres y los datos del invitado son hostiles");
+            assert!(!DESIGNER_JS.contains(mal), "designer.js usa {mal:?}: las personas y sus señuelos son datos");
         }
     }
 

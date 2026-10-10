@@ -295,6 +295,9 @@ Tres cosas que esta tabla obliga a decir:
 | `fleet.create` | W | operator | **Fase 8.** Crear una instancia —o varias de una vez— desde una **plantilla**. El operador elige plantilla y nombre; `write`, `egress` y `restrict` salen de la plantilla (la cura un admin en disco): no se pueden pedir desde la API |
 | `fleet.clone` | W | operator | **Fase 8.** Clonar una instancia **detenida**, opcionalmente desde uno de sus snapshots (copia el overlay y restaura el snapshot en el primer arranque) |
 | `fleet.destroy` | W | **admin** | **Fase 8.** Destruir una instancia detenida: **borra su overlay, sus snapshots y su telemetría**. Exige repetir el nombre |
+| `design.read` | R | viewer | **Diseñador.** Las personas diseñadas, el catálogo (distros, tipos de señuelo, características de engaño, topes) y la validación sin guardar (`POST /designer/validate`) |
+| `design.write` | W | operator | **Diseñador.** Guardar una persona (`PUT /designer/personas/{n}`): se completa (el contenido de los señuelos se genera una vez y queda guardado) y se valida con las invariantes del invitado. Lanzar con ella es `fleet.create` con `design` (y opcionalmente `dave_policy`): viaja por fw_cfg y el invitado la vuelve a validar al arrancar |
+| `design.delete` | W | **admin** | **Diseñador.** Borrar una persona diseñada (las instancias ya lanzadas conservan su copia) |
 
 **`console.view` como texto (para agentes).** `GET /api/v1/console/text?lines=N` (1–500, por defecto 80) devuelve las últimas N líneas de la sotShell reducidas a un
 modelo de líneas (`\r` sobreescribe, `\b` retrocede, `ESC[K` borra; el color se descarta). Sirve para la consola de órdenes, **no** para las pantallas completas (la TUI de

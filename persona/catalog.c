@@ -14,12 +14,13 @@
  */
 #include "persona.h"
 
-#define PERSONA_REG_MAX 5   /* CUATRO Linux (alpine+debian+fedora+suse) y UNA Windows (daVE) · tope exacto · una sexta se rechaza en voz alta */
+#define PERSONA_REG_MAX 6   /* CUATRO Linux (alpine+debian+fedora+suse), UNA Windows y UNA diseñada fuera del arbol · una septima se rechaza en voz alta */
 
 static Persona  g_reg[PERSONA_REG_MAX];
 static int      s_eq(const char *a, const char *b);
 static int      g_n;
 static int      g_active = -1;
+static int      g_pref = -1;     /* la diseñada por quien despliega · gana en select y en windows */
 
 /* Carga una persona desde su texto.  Devuelve 0 si entro, negativo si no.
  * -1 sin lugar · -2 no se pudo leer · -3 los hechos no cierran. */
@@ -41,10 +42,24 @@ static int s_eq(const char *a, const char *b)
     return *a == 0 && *b == 0;
 }
 
+/* LA QUE ELIGIO QUIEN DESPLIEGA · se carga como cualquier otra (mismas reglas: una que no cierra no entra) y queda puesta.  Si es
+ * Windows, es la Windows; si comparte nombre o maquina con una del arbol, gana ella al elegir. */
+int persona_load_preferred(const char *text, uint32_t len)
+{
+    int rc = persona_load(text, len);
+    if (rc != 0) return rc;
+    g_pref = g_n - 1;
+    if (!s_eq(g_reg[g_pref].os, "windows")) g_active = g_pref;
+    return 0;
+}
+
+const Persona *persona_preferred(void) { return (g_pref >= 0) ? &g_reg[g_pref] : 0; }
+
 /* Elige por nombre de persona o por nombre de maquina · 0 si la encontro. */
 int persona_select(const char *name)
 {
     if (!name || !name[0]) return -1;
+    if (g_pref >= 0 && (s_eq(g_reg[g_pref].name, name) || s_eq(g_reg[g_pref].hostname, name))) { g_active = g_pref; return 0; }
     for (int i = 0; i < g_n; ++i)
         if (s_eq(g_reg[i].name, name) || s_eq(g_reg[i].hostname, name)) {
             g_active = i;
@@ -60,6 +75,7 @@ const Persona *persona_active(void)
 
 const Persona *persona_windows(void)
 {
+    if (g_pref >= 0 && s_eq(g_reg[g_pref].os, "windows")) return &g_reg[g_pref];
     for (int i = 0; i < g_n; ++i) if (s_eq(g_reg[i].os, "windows")) return &g_reg[i];
     return 0;
 }

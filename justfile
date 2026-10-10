@@ -1718,6 +1718,10 @@ test-fleet-live:
 test-canary-personas:
     tools/canary-personas-gate.sh
 
+# El diseñador de personas de punta a punta: una persona nueva por la API → lanzar con ella → el atacante SSH la ve entera (VM real + daemon).
+test-persona-designer:
+    tools/persona-designer-gate.sh
+
 # Fase 8 · instala el plano de gestion en el usuario actual (sin root): `just install-host --dry-run` muestra que haria.  Ver docs/operations.md.
 install-host *args:
     tools/install-host.sh {{args}}
