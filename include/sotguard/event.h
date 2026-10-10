@@ -76,7 +76,17 @@ typedef enum {
      * «una politica transformo el resultado».  Se exporta lo que un grafo usa -- las acciones, no cada CALL/RETURN de una Nt* -- y se cuenta lo que no
      * llego a salir.  Es la mitad Windows de la decision de que daVE entra como una personalidad mas (docs/management-plane.md §1.8). */
     SG_EV_DAVE_PROV             = 32, /* dave · una accion de una caja NT sobre un objeto */
+    /* LA HUELLA DEL CLIENTE SSH · lo que separa un terminal de un programa sin mirar el reloj (la cadencia se evade al 100 %, medido):
+     * la implementacion (HASSH y version), el pty-req (TERM, tamaño) y si el emulador de terminal contesto la consulta de cursor (DSR).
+     * Una al abrir la shell y otra al cerrar (flags & SOT_SSHCLI_F_FINAL) con los contadores finales.  Ver src/net-synth/ssh_transport.c. */
+    SG_EV_SSH_CLIENT            = 33, /* net-synth · la huella del cliente SSH de una conexion */
 } sotguard_event_type_t;
+
+/* SG_EV_SSH_CLIENT flags (detail.sshcli.flags) · los mismos bits que net-synth (SSH_FP_F_*). */
+#define SOT_SSHCLI_F_PTY   0x01u
+#define SOT_SSHCLI_F_EXEC  0x02u
+#define SOT_SSHCLI_F_FINAL 0x04u
+#define SOT_SSHCLI_F_SHELL 0x08u
 
 /* SG_EV_INPUT_CADENCE flags (detail.cadence.flags). */
 #define SOT_CAD_F_LINE_END   0x1u   /* the line was terminated by CR/LF (a submitted command) */
@@ -211,6 +221,17 @@ typedef struct {
             uint32_t backspaces;   /* DEL/BS seen in the line                   */
             uint32_t flags;        /* SOT_CAD_F_*                               */
         } cadence;                                                                        /* 40B */
+        struct {
+            uint8_t  flags;        /* SOT_SSHCLI_F_* */
+            uint8_t  _pad;
+            uint16_t cols, rows;   /* del pty-req (o el ultimo window-change) */
+            uint16_t dsr;          /* respuestas a la consulta de cursor · solo las da un emulador de terminal */
+            uint16_t winch;        /* window-change */
+            uint16_t dsrq;         /* consultas de cursor que SALIERON (sin consulta, la falta de respuesta no dice nada) */
+            uint8_t  hassh[16];    /* md5("kex;enc_c2s;mac_c2s;cmp_c2s") */
+            char     term[16];     /* TERM del pty-req */
+            char     version[36];  /* la linea de version del cliente (SSH-2.0-…), cortada */
+        } sshcli;                                                                         /* 80B */
     } detail;
 } sotguard_event_t;
 

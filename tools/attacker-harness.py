@@ -152,6 +152,59 @@ def send_typed(proc, line, wpm_jitter=True):
     proc.stdin.flush()
 
 
+class TmuxProc:
+    """La MISMA interfaz que el `ssh` por pipes (stdin.write/flush, stdout para select, poll/wait/kill) pero con un EMULADOR DE
+    TERMINAL de verdad en el medio: tmux.  tmux contesta solo las consultas de cursor (ESC[6n) y manda el tamaño real de su ventana,
+    como el terminal de una persona.  Una escritura de un caracter sale como una tecla; una de varios, de una vez (como un pegado):
+    los perfiles que tipean siguen tipeando y los que mandan la linea entera la siguen mandando.  La salida llega por una FIFO
+    (pipe-pane) para que `drain` haga select sobre ella igual que sobre el pipe del ssh."""
+    def __init__(self, port, password):
+        import tempfile
+        self.sock = f"sotharness-{os.getpid()}-{int(time.time() * 1000) % 100000}"
+        self.dir = tempfile.mkdtemp(prefix="sotharness-")
+        fifo = os.path.join(self.dir, "out")
+        os.mkfifo(fifo)
+        fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        self.stdout = os.fdopen(fd, "rb", buffering=0)
+        ssh = (f"sshpass -p {password} ssh -p {port} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
+               "-o PreferredAuthentications=password -o PubkeyAuthentication=no -o LogLevel=ERROR root@127.0.0.1")
+        subprocess.run(["tmux", "-L", self.sock, "new-session", "-d", "-s", "h", "-x", "120", "-y", "36", ssh], check=True)
+        subprocess.run(["tmux", "-L", self.sock, "pipe-pane", "-o", "-t", "h", f"cat > {fifo}"], check=True)
+        self.stdin = self
+
+    def write(self, b):
+        t = b.decode("utf-8", "replace")
+        if t.endswith("\n"):
+            body, enter = t[:-1], True
+        else:
+            body, enter = t, False
+        if body:
+            subprocess.run(["tmux", "-L", self.sock, "send-keys", "-t", "h", "-l", body], capture_output=True)
+        if enter:
+            subprocess.run(["tmux", "-L", self.sock, "send-keys", "-t", "h", "Enter"], capture_output=True)
+
+    def flush(self):
+        pass
+
+    def poll(self):
+        r = subprocess.run(["tmux", "-L", self.sock, "has-session", "-t", "h"], capture_output=True)
+        return None if r.returncode == 0 else 0
+
+    def close(self):
+        pass
+
+    def wait(self, timeout=None):
+        end = time.time() + (timeout or 0)
+        while self.poll() is None and time.time() < end:
+            time.sleep(0.2)
+        if self.poll() is None:
+            raise subprocess.TimeoutExpired("tmux", timeout)
+        return 0
+
+    def kill(self):
+        subprocess.run(["tmux", "-L", self.sock, "kill-server"], capture_output=True)
+
+
 # ---------------- profiles ----------------
 
 def run_pipe(proc, cmds):
@@ -317,7 +370,7 @@ def run_session(profile, args, askpass, key, attempts=3):
 def _run_session_once(profile, args, askpass, key):
     cmds = random.sample(RECON, k=min(args.commands, len(RECON)))
     t0 = time.time()
-    proc = ssh_popen(args.port, askpass)
+    proc = TmuxProc(args.port, args.password) if profile in ("human-term", "agent-tmux") else ssh_popen(args.port, askpass)
     used = cmds
     model_used = None
     try:
@@ -339,6 +392,17 @@ def _run_session_once(profile, args, askpass, key):
         elif profile == "agent-llm":
             used = run_llm(proc, args.base_url, key, args.model, args.commands)
             model_used = args.model
+        elif profile == "human-term":
+            # human-sim DENTRO de un emulador de terminal: tipea igual y ademas el terminal contesta como el de una persona
+            run_human_sim(proc, cmds)
+        elif profile == "agent-tmux":
+            # el adversario que leyo TAMBIEN esta parte: el cerebro del LLM, tipeo humano y un terminal de verdad (tmux).  Evade la
+            # cadencia y la señal del terminal; lo que queda es el canario.  Mide cuanto cuesta evadir.
+            if key:
+                used = run_llm(proc, args.base_url, key, args.model, args.commands, typed=True)
+                model_used = args.model
+            else:
+                run_human_sim(proc, cmds)
         else:
             raise SystemExit(f"unknown profile {profile}")
     finally:
@@ -350,10 +414,12 @@ def _run_session_once(profile, args, askpass, key):
             proc.wait(timeout=15)
         except Exception:
             proc.kill()
+        if isinstance(proc, TmuxProc):
+            proc.kill()
     return {
         "profile": profile,
-        "truth": "human" if profile == "human-sim" else "agent",
-        "synthetic_human": profile == "human-sim",
+        "truth": "human" if profile in ("human-sim", "human-term") else "agent",
+        "synthetic_human": profile in ("human-sim", "human-term"),
         "commands": used,
         "model": model_used,
         "started": t0,

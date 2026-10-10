@@ -156,6 +156,7 @@ cumplir. Tabla **generada** desde la tabla del contrato:
 | 30 | `ENV_PROBE` | 2004 Detection Finding | 1 Create | 4 | finding · sandbox-evasion | `probe_rdtsc`, `probe_cpuid` |
 | 31 | `PROC_SPAWN` | 1007 Process Activity | 1 Launch | 1 | proc_launch | `synth` |
 | 32 | `DAVE_PROV` | 0 Base Event | 4 Provenance | 1 | — | `dseq`, `nt`, `pred`, `objk`, `status`, `object`, `capset`, `extra`, `npid`, `tid`, `plost` |
+| 33 | `SSH_CLIENT` | 0 Base Event | 1 Input Line | 1 | ssh_client | — |
 <!-- kinds:end -->
 
 Cada evento (salvo los avisos del canal) lleva además `device.os.type_id` —la **personalidad**: 100 Windows (daVE), 200 Linux (lucAs), 300 macOS— en el campo

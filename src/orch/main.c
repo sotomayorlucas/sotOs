@@ -4506,6 +4506,11 @@ static void orch_bytepipe_drain_in_p2c(void)
             orch_ssh_shell_kill(fh.conn_id);         /* R4 · attacker gone · reap busybox */
             continue;
         }
+        if (fh.local_port == BYTEPIPE_PORT_SSH_CLIENT) {
+            /* la huella del cliente SSH (net-synth) → SG_EV_SSH_CLIENT · la entrada del clasificador humano/agente que no es de tiempo */
+            if (fh.len >= 80) trace_emit_ssh_client(fh.conn_id, rbuf, fh.len);
+            continue;
+        }
         if (fh.local_port == BYTEPIPE_PORT_SHELL_WINCH) {
             /* TUI · pty resize · payload = 4 bytes big-endian: u16 cols, u16 rows.
              * Update the session winsize and raise SIGWINCH so a parked read(fd0)

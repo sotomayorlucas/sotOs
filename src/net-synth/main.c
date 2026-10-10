@@ -27,10 +27,19 @@
 #include <net-synth/response_profiles.h>
 #include <net-synth/inbound_http.h>
 #include <net-synth/inbound_ssh.h>
+#include <net-synth/ssh_transport.h>   /* ssh_client_fp · la huella del cliente */
 #include <net-synth/tls13.h>
 #include <sotnet/bytepipe.h>
 #include <sotnet/bytepipe_frame.h>
 #include "tls_selftest.h"
+
+/* La huella de CIERRE del cliente SSH (respuestas DSR, window-change finales) · una sola vez, salga por donde salga la conexion. */
+static void synth_fp_final(void *in_p2c, uint16_t conn_id)
+{
+    uint8_t fp[SSH_FP_BYTES];
+    if (ssh_client_fp(conn_id, fp, 1))
+        bytepipe_push_frame((bytepipe_ring_t *)in_p2c, conn_id, BYTEPIPE_PORT_SSH_CLIENT, fp, SSH_FP_BYTES);
+}
 
 /* SOTUTILS_INITIAL_EP_SLOT = 1 in the standard sotutils layout.
  * The convention: root copies the child's receive EP into slot 1 of
@@ -764,6 +773,7 @@ int main(int argc, char *argv[]) {
                          * ring, and the close is guaranteed to be the earlier
                          * frame, so a recycled conn_id can never have its live
                          * slot freed by a stale close. */
+                        synth_fp_final(in_p2c, fh.conn_id);   /* la conexion se cayo sin EOF: igual sale la huella de cierre */
                         synth_conn_closed(fh.conn_id);
                         continue;
                     }
@@ -799,6 +809,7 @@ int main(int argc, char *argv[]) {
                                   if (dn < sizeof dbuf) break;
                               }
                           } }
+                        synth_fp_final(in_p2c, fh.conn_id);   /* la shell termino (exit): la huella de cierre, con los contadores */
                         uint32_t rlen = ssh_emit_channel_close(fh.conn_id, exit_code, respbuf, sizeof respbuf);
                         if (rlen) bytepipe_push_frame(in_p2c, fh.conn_id, 22, respbuf, rlen);
                         { int es = synth_shell_slot_of(fh.conn_id);
@@ -881,6 +892,11 @@ int main(int argc, char *argv[]) {
                             ssh_shell_set_free(synth_shell_slots_free());
                             printf("[synth-srv] ssh-shell START · conn=%u slot=%d → orch (%d free)\n",
                                    fh.conn_id, slot, synth_shell_slots_free());
+                            {   /* la huella del cliente, al abrir la shell (orch la emite como SG_EV_SSH_CLIENT) */
+                                uint8_t fp[SSH_FP_BYTES];
+                                if (ssh_client_fp(fh.conn_id, fp, 0))
+                                    bytepipe_push_frame(in_p2c, fh.conn_id, BYTEPIPE_PORT_SSH_CLIENT, fp, SSH_FP_BYTES);
+                            }
                             }
                         }
                         /* stdin that arrived before the slot existed goes in first, then EOF. */
@@ -905,6 +921,7 @@ int main(int argc, char *argv[]) {
                         /* Phase B · R4 · attacker disconnected (CHANNEL_EOF/CLOSE) →
                          * tell orch to reap busybox (SHELL_KILL on in_p2c). */
                         if (g_bytepipe3_ready && ssh_take_client_eof(fh.conn_id)) {
+                            synth_fp_final(in_p2c, fh.conn_id);   /* y al irse, con los contadores finales */
                             bytepipe_push_frame(in_p2c, fh.conn_id, BYTEPIPE_PORT_SHELL_KILL, NULL, 0);
                             printf("[synth-srv] ssh-shell KILL · conn=%u → orch\n", fh.conn_id);
                         }
@@ -1078,6 +1095,11 @@ int main(int argc, char *argv[]) {
                             uint32_t rl = ssh_emit_channel_data(g_ssh_shell_conn[si], sbuf, n,
                                                                 resp, sizeof resp);
                             if (rl) bytepipe_push_frame(in_p2c, g_ssh_shell_conn[si], 22, resp, rl);
+                            {   /* la huella intermedia (2.ª y 8.ª consulta de cursor): un cliente que muere de golpe no avisa */
+                                uint8_t fp[SSH_FP_BYTES];
+                                if (ssh_client_fp_update(g_ssh_shell_conn[si], fp))
+                                    bytepipe_push_frame(in_p2c, g_ssh_shell_conn[si], BYTEPIPE_PORT_SSH_CLIENT, fp, SSH_FP_BYTES);
+                            }
                             if (n < sizeof sbuf) break;   /* ring drained */
                         }
                     }

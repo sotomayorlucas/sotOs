@@ -73,6 +73,7 @@
 #define BYTEPIPE_PORT_SHELL_EOF   0xFF02u  /* orch->net-synth (in_c2p): busybox exited → CHANNEL_CLOSE */
 #define BYTEPIPE_PORT_SHELL_KILL  0xFF03u  /* net-synth->orch (in_p2c): attacker gone → reap busybox */
 #define BYTEPIPE_PORT_SHELL_WINCH 0xFF04u  /* net-synth->orch (in_p2c): pty resize · payload = 4 bytes BE: u16 cols, u16 rows */
+#define BYTEPIPE_PORT_SSH_CLIENT  0xFF07u  /* net-synth->orch (in_p2c): la huella del cliente SSH · 80 bytes (ssh_client_fp) → SG_EV_SSH_CLIENT */
 /* net-synth->orch (in_p2c): the SSH slot pool has no room for this conn -- close
  * its TCP connection.  net-synth owns the pool but not the sockets, so without
  * this marker every "no" the pool says (a refusal, or an eviction that takes a

@@ -73,14 +73,18 @@ rm -f "$LOG" "$COM2LOG" "$NDJSON"
       ssh "${SSH_OPTS[@]}" root@127.0.0.1 > /tmp/agent-cadence-client-agent.log 2>&1 || true
   sleep 4
 
-  # --- attacker #2: a PERSON.  One keystroke at a time, with pauses. ---
-  ( sleep 3
-    type_human 'cat /etc/passwd'; sleep 2.2
-    type_human 'ls -la /root';    sleep 3.1
-    type_human 'uname -a';        sleep 1.8
-    type_human 'exit';            sleep 2
-  ) | timeout 120 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
-      ssh "${SSH_OPTS[@]}" root@127.0.0.1 > /tmp/agent-cadence-client-human.log 2>&1 || true
+  # --- attacker #2: a PERSON.  One keystroke at a time, with pauses, IN A TERMINAL.  A person always sits behind a terminal emulator,
+  #     and the terminal answers the cursor-position query on its own (the non-timing signal, SG_EV_SSH_CLIENT): typing through a pipe
+  #     like this used to is what a program does, and the classifier now says so.  tmux is the terminal. ---
+  TM="tmux -L sotcad$$"
+  $TM new-session -d -s h -x 120 -y 36 \
+      "env SSH_ASKPASS=$ASK SSH_ASKPASS_REQUIRE=force ssh ${SSH_OPTS[*]} root@127.0.0.1" 2>/dev/null
+  sleep 6
+  for line in 'cat /etc/passwd' 'ls -la /root' 'uname -a' 'exit'; do
+      for (( i=0; i<${#line}; i++ )); do $TM send-keys -t h -l "${line:i:1}" 2>/dev/null; sleep 0.15; done
+      $TM send-keys -t h Enter 2>/dev/null; sleep 2.5
+  done
+  sleep 3; $TM kill-server 2>/dev/null
   sleep 6
 ) | timeout "$TIMEOUT" qemu-system-x86_64 \
     -m 4096 -display none -serial stdio -serial "file:$COM2LOG" \
@@ -125,6 +129,11 @@ if "agent-like" not in verdicts:
     print("FAIL · the scripted session was not called agent-like"); ok = False
 if "human-like" not in verdicts:
     print("FAIL · the hand-typed session was not called human-like"); ok = False
+terms = sorted(str((v.get("terminal") or {}).get("emulator")) for v in r.values())
+if terms.count("True") >= 1 and terms.count("False") >= 1:
+    print("PASS · the person had a terminal that answered the cursor queries and the script did not")
+else:
+    print(f"FAIL · terminal signal: expected one True and one False, got {terms}"); ok = False
 if ok:
     print(f"PASS · both populations separated from a real SSH session ({len(scored)} scored)")
 sys.exit(0 if ok else 1)

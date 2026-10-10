@@ -439,6 +439,23 @@ void trace_emit_response_profile(int slot, uint16_t conn_id, uint16_t local_port
     ev.detail.net.len = reply_len;             /* bytes served back to the adversary */
     ring_publish(ring_of(slot), &ev);
 }
+/* La huella del cliente SSH · por conn_id, al anillo del sistema como la cadencia (net-synth no tiene sotbox). */
+void trace_emit_ssh_client(uint16_t conn_id, const uint8_t *fp, uint32_t len) {
+    if (!fp || len < 80) return;
+    sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.type = SG_EV_SSH_CLIENT;
+    ev.conn_id = conn_id; ev.timestamp = sottrace_rdtsc();
+    ev.detail.sshcli.flags = fp[0];
+    ev.detail.sshcli.cols  = (uint16_t)(fp[2] | (fp[3] << 8));
+    ev.detail.sshcli.rows  = (uint16_t)(fp[4] | (fp[5] << 8));
+    ev.detail.sshcli.dsr   = (uint16_t)(fp[6] | (fp[7] << 8));
+    ev.detail.sshcli.winch = (uint16_t)(fp[8] | (fp[9] << 8));
+    ev.detail.sshcli.dsrq  = (uint16_t)(fp[10] | (fp[11] << 8));
+    memcpy(ev.detail.sshcli.hassh, fp + 12, 16);
+    memcpy(ev.detail.sshcli.term, fp + 28, 15);
+    memcpy(ev.detail.sshcli.version, fp + 44, 35);
+    ring_publish(ring_of(-1), &ev);
+}
 /* Hito 1 · one attacker input LINE and the shape of how it was typed.  Keyed by
  * conn_id only (the cadence aggregator has no sotbox slot), so it rides the
  * system ring. */
@@ -699,6 +716,14 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
                 (unsigned long long)e->timestamp, e->conn_id, e->detail.fs.path,
                 e->detail.fs.bytes ? "landed on decoy" : "refused");
             break;
+        case SG_EV_SSH_CLIENT: {
+            char hx[33]; for (int i = 0; i < 16; ++i) snprintf(hx + 2 * i, 3, "%02x", e->detail.sshcli.hassh[i]);
+            snprintf(buf, n, "[sottrace] tsc=%llu conn=%u SSH_CLIENT %s hassh=%s term=%s %ux%u dsr=%u/%u winch=%u%s%s%s",
+                (unsigned long long)e->timestamp, e->conn_id, e->detail.sshcli.version, hx, e->detail.sshcli.term,
+                e->detail.sshcli.cols, e->detail.sshcli.rows, e->detail.sshcli.dsr, e->detail.sshcli.dsrq, e->detail.sshcli.winch,
+                (e->detail.sshcli.flags & SOT_SSHCLI_F_PTY) ? " pty" : "", (e->detail.sshcli.flags & SOT_SSHCLI_F_EXEC) ? " exec" : "",
+                (e->detail.sshcli.flags & SOT_SSHCLI_F_FINAL) ? " final" : "");
+            break; }
         case SG_EV_INPUT_CADENCE:
             snprintf(buf, n, "[sottrace] tsc=%llu conn=%u INPUT_LINE bytes=%llu span=%llu "
                              "maxgap=%llu idle=%llu bs=%u flags=0x%x",
@@ -901,6 +926,9 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
              * describiria mal acciones sobre handles, mapas de memoria y STOs.  Base Event es el hogar honesto (como INPUT_CADENCE): el sobre sigue valido
              * y los campos de procedencia van en `unmapped`, donde OCSF pone los del fabricante. */
             cls = 0; cname = "Base Event"; act = 4; aname = "Provenance"; sev = 1; break;
+        case SG_EV_SSH_CLIENT:
+            /* Como la cadencia: la ENTRADA del clasificador, no un hallazgo.  Base Event y los campos en su bloque propio. */
+            cls = 0; cname = "Base Event"; act = 1; aname = "SSH Client"; sev = 1; break;
         case SG_EV_INPUT_CADENCE:
             /* OCSF has no class for "the shape of how a line was typed", and
              * forcing it into Network Activity would misdescribe it.  Base Event
@@ -1014,6 +1042,24 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
             j_add(buf, n, &off, ",\"finding_info\":{\"title\":\"lateral movement attempt\","
                   "\"types\":[\"lateral-movement\"]}");
             break;
+        case SG_EV_SSH_CLIENT: {
+            char hx[33]; for (int i = 0; i < 16; ++i) snprintf(hx + 2 * i, 3, "%02x", e->detail.sshcli.hassh[i]);
+            char ver[40], term[18]; size_t k = 0;
+            /* la version y el TERM los eligio el cliente: solo imprimibles, sin comillas ni barras (van dentro de una cadena JSON) */
+            for (size_t i = 0; i < sizeof e->detail.sshcli.version && e->detail.sshcli.version[i] && k < sizeof ver - 1; ++i) {
+                char ch = e->detail.sshcli.version[i]; ver[k++] = (ch >= 0x20 && ch < 0x7f && ch != '"' && ch != '\\') ? ch : '?'; }
+            ver[k] = 0; k = 0;
+            for (size_t i = 0; i < sizeof e->detail.sshcli.term && e->detail.sshcli.term[i] && k < sizeof term - 1; ++i) {
+                char ch = e->detail.sshcli.term[i]; term[k++] = (ch >= 0x20 && ch < 0x7f && ch != '"' && ch != '\\') ? ch : '?'; }
+            term[k] = 0;
+            j_add(buf, n, &off,
+                  ",\"ssh_client\":{\"version\":\"%s\",\"hassh\":\"%s\",\"term\":\"%s\",\"cols\":%u,\"rows\":%u,"
+                  "\"dsr_replies\":%u,\"dsr_queries\":%u,\"window_changes\":%u,\"pty\":%s,\"exec\":%s,\"final\":%s}",
+                  ver, hx, term, e->detail.sshcli.cols, e->detail.sshcli.rows, e->detail.sshcli.dsr, e->detail.sshcli.dsrq, e->detail.sshcli.winch,
+                  (e->detail.sshcli.flags & SOT_SSHCLI_F_PTY) ? "true" : "false",
+                  (e->detail.sshcli.flags & SOT_SSHCLI_F_EXEC) ? "true" : "false",
+                  (e->detail.sshcli.flags & SOT_SSHCLI_F_FINAL) ? "true" : "false");
+            break; }
         case SG_EV_INPUT_CADENCE:
             /* raw ticks: a ratio of two is TSC-frequency independent, so the
              * classifier needs no calibration (see include/sottrace/cadence.h) */

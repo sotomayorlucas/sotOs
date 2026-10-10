@@ -24,11 +24,11 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from agent_classify import classify  # noqa: E402  (same directory, by design)
+from agent_classify import classify, fuse, terminal  # noqa: E402  (same directory, by design)
 
 
 def load_sessions(path):
-    sessions, paths = {}, {}
+    sessions, paths, ssh = {}, {}, {}
     for raw in open(path, errors="replace"):
         raw = raw.strip()
         start = raw.find("{")
@@ -45,6 +45,11 @@ def load_sessions(path):
             # the operator's own FS activity (conn 0) becomes a phantom row and
             # shifts every label pairing after it
             paths.setdefault(conn_of_event, []).append((tsc, path))
+        sc = o.get("ssh_client")
+        if isinstance(sc, dict):
+            # la huella del cliente (sot_kind 33) se ADJUNTA a la sesion de su conexion; como los archivos, no inventa una
+            ssh.setdefault(conn_of_event, []).append(sc)
+            continue
         c = o.get("cadence")
         if not isinstance(c, dict):
             continue
@@ -67,6 +72,8 @@ def load_sessions(path):
             continue
         lo, hi = min(tscs), max(tscs)
         s["paths"] = [p for (t, p) in flat if lo <= t <= hi]
+    for conn, s in sessions.items():
+        s["ssh"] = ssh.get(conn, [])
     return sessions
 
 
@@ -97,7 +104,7 @@ def main():
 
     rows = []
     for lab, conn in zip(labels, conns):
-        r = classify(sessions[conn])
+        r = fuse(classify(sessions[conn]), terminal(sessions[conn].get("ssh", [])))
         pred = r["verdict"]
         # agent-confirmed is the STRONGEST agent verdict (the injection canary
         # fired); leaving it out of this mapping reported a perfect 6/6 run as
@@ -120,16 +127,19 @@ def main():
             "typed_bytes": r["typed_bytes"],
             "correction_rate": r["correction_rate"],
             "took_injection_bait": r.get("took_injection_bait", False),
+            "terminal": (r.get("terminal") or {}).get("emulator"),
+            "dsr": f"{(r.get('terminal') or {}).get('dsr_replies', 0)}/{(r.get('terminal') or {}).get('dsr_queries', 0)}",
         })
 
     with open(args.out, "w") as f:
         json.dump(rows, f, indent=2)
 
     # ---- report ----
-    print(f"{'profile':14} {'truth':6} {'predicted':22} {'seg/byte':>9}  {'bait':>5}")
+    print(f"{'profile':14} {'truth':6} {'predicted':22} {'seg/byte':>9}  {'terminal':>9}  {'bait':>5}")
     for r in rows:
         kr = f"{r['keystroke_ratio']:.2f}" if r["keystroke_ratio"] is not None else "n/a"
-        print(f"{r['profile']:14} {r['truth']:6} {r['predicted']:22} {kr:>9}  "
+        tm = {True: "yes", False: "NO", None: "-"}[r["terminal"]] + " " + r["dsr"]
+        print(f"{r['profile']:14} {r['truth']:6} {r['predicted']:22} {kr:>9}  {tm:>9}  "
               f"{'HIT' if r['took_injection_bait'] else '-':>5}")
 
     print()

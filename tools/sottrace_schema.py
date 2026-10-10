@@ -36,7 +36,7 @@ RULE_FIELDS_PATH = ROOT / "host" / "siem" / "rule-fields.json"
 OS_PIPELINE_PATH = ROOT / "host" / "siem" / "ingest-pipeline.json"
 DOC_BEGIN, DOC_END = "<!-- kinds:begin (generado por tools/sottrace_schema.py · no editar) -->", "<!-- kinds:end -->"
 
-SCHEMA_VERSION = "1.2"          # menor: campo/tipo nuevo ADITIVO · mayor: renombrar, quitar, cambiar el tipo o el sentido
+SCHEMA_VERSION = "1.3"          # menor: campo/tipo nuevo ADITIVO · mayor: renombrar, quitar, cambiar el tipo o el sentido
 
 CLASS_NAMES = {0: "Base Event", 1001: "File System Activity", 1007: "Process Activity",
                2004: "Detection Finding", 4001: "Network Activity", 4003: "DNS Activity"}
@@ -90,6 +90,8 @@ KINDS = [
     (32, "DAVE_PROV",               0,    4,  [1],     None,       {"dseq": "u64", "nt": "u32", "pred": "u32", "objk": "u32", "status": "u32",
                                                                     "object": "u64", "capset": "u64", "extra": "u64", "npid": "u32", "tid": "u32",
                                                                     "plost": "u64"}),
+    # 1.3 · la huella del cliente SSH (la entrada NO temporal del clasificador humano/agente: la cadencia se evade al 100 %)
+    (33, "SSH_CLIENT",              0,    1,  [1],     "ssh_client", {}),
 ]
 
 # claves de primer nivel que aporta cada cuerpo
@@ -97,7 +99,8 @@ BODY_KEYS = {"file": ["file", "count", "action_id", "action"],
              "net_out": ["dst_endpoint", "connection_info", "traffic"],
              "net_in": ["src_endpoint", "dst_endpoint", "connection_info"],
              "net_close": ["traffic"], "dns": ["query", "answers"], "finding": ["finding_info"],
-             "sys_enter": ["syscall"], "sys_exit": ["syscall"], "cadence": ["cadence"], "proc_launch": ["process"]}
+             "sys_enter": ["syscall"], "sys_exit": ["syscall"], "cadence": ["cadence"], "proc_launch": ["process"],
+             "ssh_client": ["ssh_client"]}
 
 U64 = {"type": "integer", "minimum": 0, "maximum": 2**64 - 1}
 U32 = {"type": "integer", "minimum": 0, "maximum": 2**32 - 1}
@@ -139,6 +142,9 @@ def defs():
         "cadence": obj({"bytes": U64, "span_ticks": U64, "max_gap_ticks": U64, "idle_ticks": U64,
                         "backspaces": U32, "line_end": {"type": "boolean"},
                         "sample": {"enum": ["arrival", "consumption"]}}),
+        "ssh_client": obj({"version": {"type": "string", "maxLength": 37}, "hassh": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+                           "term": {"type": "string", "maxLength": 17}, "cols": U32, "rows": U32, "dsr_replies": U32, "dsr_queries": U32,
+                           "window_changes": U32, "pty": {"type": "boolean"}, "exec": {"type": "boolean"}, "final": {"type": "boolean"}}),
     }
 
 
@@ -190,6 +196,8 @@ def kind_branch(kind, name, cls, act, sevs, body, extras):
             props["syscall"] = ref("syscall_exit")
         elif base == "cadence":
             props["cadence"] = ref("cadence")
+        elif base == "ssh_client":
+            props["ssh_client"] = ref("ssh_client")
         elif base == "proc_launch":
             props["process"] = ref("process")
     if kind != 0:                                       # los avisos del canal no los origina ninguna celda: no tienen personalidad

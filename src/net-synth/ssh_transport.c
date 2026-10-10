@@ -572,6 +572,153 @@ static int list_has(const uint8_t *s, uint32_t sl, const char *tok) {
     return 0;
 }
 
+/* ══ LA HUELLA DEL CLIENTE · lo que separa un TERMINAL de un programa, sin mirar el reloj ══════════════════════════════════════
+ *
+ * La cadencia de tipeo se evade al 100 % (medido: agent-mimic tipea con jitter humano y sale «human-like»).  Estas señales no son de
+ * tiempo:
+ *   · HASSH · el MD5 de «kex;enc_c2s;mac_c2s;comp_c2s» del KEXINIT del cliente (la definicion publica de HASSH): identifica la
+ *     IMPLEMENTACION (OpenSSH de cierta version, paramiko, asyncssh, Go x/crypto…);
+ *   · el TERM y el tamaño del pty-req, y si hubo pty-req;
+ *   · las RESPUESTAS a la consulta de cursor (DSR, ESC[6n): las contesta el emulador de terminal, solo y sin que nadie tipee nada —un
+ *     programa que lee y escribe por un pipe no las contesta, por mas que tipee como una persona—;
+ *   · los window-change (una persona redimensiona la ventana; un pipe no tiene ventana).
+ * Viajan a orch como una trama de control (BYTEPIPE_PORT_SSH_CLIENT) al abrir la shell y al cerrar, y salen como SG_EV_SSH_CLIENT. */
+static ssh_conn_t *ssh_find(uint16_t conn_id);
+typedef struct { uint32_t a, b, c, d; uint64_t n; uint8_t buf[64]; uint32_t bl; } fp_md5_t;
+static uint32_t fp_rol(uint32_t x, int s) { return (x << s) | (x >> (32 - s)); }
+static void fp_md5_block(fp_md5_t *m, const uint8_t *p)
+{
+    static const uint32_t K[64] = {
+        0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,
+        0x6b901122,0xfd987193,0xa679438e,0x49b40821,0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,
+        0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,
+        0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
+        0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,
+        0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391 };
+    static const uint8_t S[64] = { 7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22, 5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+                                   4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23, 6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21 };
+    uint32_t w[16];
+    for (int i = 0; i < 16; ++i) w[i] = (uint32_t)p[4*i] | ((uint32_t)p[4*i+1] << 8) | ((uint32_t)p[4*i+2] << 16) | ((uint32_t)p[4*i+3] << 24);
+    uint32_t a = m->a, b = m->b, c = m->c, d = m->d;
+    for (int i = 0; i < 64; ++i) {
+        uint32_t f; int g;
+        if (i < 16)      { f = (b & c) | (~b & d); g = i; }
+        else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) & 15; }
+        else if (i < 48) { f = b ^ c ^ d;          g = (3 * i + 5) & 15; }
+        else             { f = c ^ (b | ~d);       g = (7 * i) & 15; }
+        uint32_t t = d; d = c; c = b;
+        b = b + fp_rol(a + f + K[i] + w[g], S[i]); a = t;
+    }
+    m->a += a; m->b += b; m->c += c; m->d += d;
+}
+static void fp_md5_put(fp_md5_t *m, const uint8_t *p, uint32_t n)
+{
+    m->n += n;
+    while (n--) { m->buf[m->bl++] = *p++; if (m->bl == 64) { fp_md5_block(m, m->buf); m->bl = 0; } }
+}
+static void fp_md5_end(fp_md5_t *m, uint8_t out[16])
+{
+    uint64_t bits = m->n * 8; uint8_t one = 0x80, z = 0;
+    fp_md5_put(m, &one, 1);
+    while (m->bl != 56) fp_md5_put(m, &z, 1);
+    for (int i = 0; i < 8; ++i) { uint8_t b = (uint8_t)(bits >> (8 * i)); fp_md5_put(m, &b, 1); }
+    uint32_t v[4] = { m->a, m->b, m->c, m->d };
+    for (int i = 0; i < 16; ++i) out[i] = (uint8_t)(v[i / 4] >> (8 * (i % 4)));
+}
+/* HASSH = md5("kex;enc_c2s;mac_c2s;cmp_c2s") · las name-lists 1, 3, 5 y 7 del KEXINIT (despues del byte 20 y la galleta de 16). */
+static void fp_hassh(ssh_conn_t *c)
+{
+    uint32_t q = 17; const uint8_t *nl[10]; uint32_t ll[10];
+    for (int i = 0; i < 10; ++i) if (ssh_rd_str(c->ic, c->ic_len, &q, &nl[i], &ll[i]) != 0) return;
+    fp_md5_t m = { 0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u, 0, { 0 }, 0 };
+    const int pick[4] = { 0, 2, 4, 6 };
+    for (int k = 0; k < 4; ++k) { if (k) fp_md5_put(&m, (const uint8_t *)";", 1); fp_md5_put(&m, nl[pick[k]], ll[pick[k]]); }
+    fp_md5_end(&m, c->fp_hassh);
+}
+/* La respuesta DSR es ESC [ <digitos> ; <digitos> R · un automata que sobrevive a trozos partidos. */
+static void fp_scan(ssh_conn_t *c, const uint8_t *d, uint32_t n)
+{
+    uint8_t st = c->fp_dsr_st;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint8_t b = d[i];
+        switch (st) {
+        case 0: st = (b == 0x1b) ? 1 : 0; break;
+        case 1: st = (b == '[') ? 2 : (b == 0x1b) ? 1 : 0; break;
+        case 2: st = (b >= '0' && b <= '9') ? 3 : (b == 0x1b) ? 1 : 0; break;
+        case 3: st = (b >= '0' && b <= '9') ? 3 : (b == ';') ? 4 : (b == 0x1b) ? 1 : 0; break;
+        case 4: st = (b >= '0' && b <= '9') ? 5 : (b == 0x1b) ? 1 : 0; break;
+        case 5: if (b >= '0' && b <= '9') st = 5;
+                else { if (b == 'R' && c->fp_dsr < 0xFFFF) c->fp_dsr++; st = (b == 0x1b) ? 1 : 0; }
+                break;
+        default: st = 0;
+        }
+    }
+    c->fp_dsr_st = st;
+}
+/* La trama · flags u8, 0, cols u16, rows u16, dsr u16, winch u16 (little endian), hassh[16], term[16], la version del cliente[38]. */
+uint32_t ssh_client_fp(uint16_t conn_id, uint8_t out[SSH_FP_BYTES], int final)
+{
+    ssh_conn_t *c = ssh_find(conn_id);
+    if (!c || !(c->fp_flags & (SSH_FP_F_SHELL | SSH_FP_F_EXEC))) return 0;   /* sin shell ni exec no hubo sesion que describir */
+    if (final) { if (c->fp_final_sent) return 0; c->fp_final_sent = 1; }
+    memset(out, 0, SSH_FP_BYTES);
+    out[0] = (uint8_t)(c->fp_flags | (final ? SSH_FP_F_FINAL : 0));
+    out[2] = (uint8_t)c->fp_cols;  out[3] = (uint8_t)(c->fp_cols >> 8);
+    out[4] = (uint8_t)c->fp_rows;  out[5] = (uint8_t)(c->fp_rows >> 8);
+    out[6] = (uint8_t)c->fp_dsr;   out[7] = (uint8_t)(c->fp_dsr >> 8);
+    out[8] = (uint8_t)c->fp_winch; out[9] = (uint8_t)(c->fp_winch >> 8);
+    out[10] = (uint8_t)c->fp_dsrq; out[11] = (uint8_t)(c->fp_dsrq >> 8);
+    memcpy(out + 12, c->fp_hassh, 16);
+    memcpy(out + 28, c->fp_term, 15);
+    uint32_t k = c->vc_len < 35 ? c->vc_len : 35;
+    for (uint32_t i = 0; i < k; ++i) out[44 + i] = (c->vc[i] >= 0x20 && c->vc[i] < 0x7f) ? c->vc[i] : '?';
+    return SSH_FP_BYTES;
+}
+uint32_t ssh_client_fp_update(uint16_t conn_id, uint8_t out[SSH_FP_BYTES])
+{
+    ssh_conn_t *c = ssh_find(conn_id);
+    if (!c || !c->fp_update || c->fp_final_sent) return 0;
+    c->fp_update = 0;
+    return ssh_client_fp(conn_id, out, 0);
+}
+/* Las consultas de cursor que SALEN (ESC [ 6 n) · cuantas se le hicieron al cliente. */
+static void fp_scan_out(ssh_conn_t *c, const uint8_t *d, uint32_t n)
+{
+    uint8_t st = c->fp_out_st;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint8_t b = d[i];
+        switch (st) {
+        case 0:  st = (b == 0x1b) ? 1 : 0; break;
+        case 1:  st = (b == '[') ? 2 : (b == 0x1b) ? 1 : 0; break;
+        case 2:  st = (b == '6') ? 3 : (b == 0x1b) ? 1 : 0; break;
+        default: if (b == 'n' && c->fp_dsrq < 0xFFFF) { c->fp_dsrq++; if (c->fp_dsrq == 8) c->fp_update = 1; }
+                 st = (b == 0x1b) ? 1 : 0; break;
+        }
+    }
+    c->fp_out_st = st;
+}
+/* LA RESPUESTA A LA CONSULTA QUE INYECTAMOS NO LLEGA A LA SHELL · el emulador la manda solo; si bash recibiera `ESC[24;1R` sin haberla
+ * pedido, la persona veria basura en su linea —un delator—.  Se quita la primera respuesta completa que llegue despues de inyectar (en
+ * la practica viene en un solo paquete; si llegara partida, pasa: mejor eso que adivinar).  Devuelve el largo nuevo. */
+static uint32_t fp_swallow(ssh_conn_t *c, uint8_t *d, uint32_t n)
+{
+    if (c->fp_inj != 1) return n;
+    for (uint32_t i = 0; i + 5 < n + 1; ++i) {
+        if (d[i] != 0x1b || i + 1 >= n || d[i + 1] != '[') continue;
+        uint32_t j = i + 2, a = 0, b = 0;
+        while (j < n && d[j] >= '0' && d[j] <= '9') { ++j; ++a; }
+        if (!a || j >= n || d[j] != ';') continue;
+        ++j;
+        while (j < n && d[j] >= '0' && d[j] <= '9') { ++j; ++b; }
+        if (!b || j >= n || d[j] != 'R') continue;
+        uint32_t len = j - i + 1;
+        memmove(d + i, d + i + len, n - (i + len));
+        c->fp_inj = 2;
+        return n - len;
+    }
+    return n;
+}
+
 /* Parse the client's KEXINIT (c->ic) and decide, BEFORE do_kex's ssh_kdf (the
  * cipher/sig dictate keying + the host-key hash):
  *   - strict_kex  · client offers kex-strict-c-v00@openssh.com (anti-Terrapin)
@@ -1140,6 +1287,7 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
             if (c->phase > SSH_PHASE_IDSENT) { ssh_abort(c, "KEXINIT after KEX started (no rekey)"); return off; }
             if (c->pllen > SSH_IC_MAX) { ssh_abort(c, "client KEXINIT > SSH_IC_MAX (2560)"); return off; }  /* never hash a truncated I_C */
             memcpy(c->ic, c->pl, c->pllen); c->ic_len = c->pllen;
+            fp_hassh(c);    /* la huella de la implementacion del cliente, de sus algoritmos */
             negotiate(c);   /* cipher + host-key sig + strict-KEX, before the KDF */
         } else if (msg == SSH_MSG_KEX_ECDH_INIT) {
             if (c->phase >= SSH_PHASE_KEXED) { ssh_abort(c, "KEX_ECDH_INIT after KEX (no rekey)"); return off; }  /* no rekey / RSA-amp flood */
@@ -1254,6 +1402,17 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                  * dims to orch (where the per-session lucas_state lives) as a
                  * SHELL_WINCH control frame on in_p2c — same conn-routing the
                  * SHELL_START/KILL control frames use (by c->conn_id). */
+                if (rtlen == 7 && memcmp(rtype, "pty-req", 7) == 0) {
+                    /* el TERM del pty-req: `string TERM` es lo primero despues de want_reply */
+                    uint32_t qt = q; const uint8_t *tv = NULL; uint32_t tl = 0;
+                    c->fp_flags |= SSH_FP_F_PTY;
+                    if (ssh_rd_str(c->pl, c->pllen, &qt, &tv, &tl) == 0) {
+                        uint32_t k = tl < sizeof c->fp_term - 1 ? tl : (uint32_t)sizeof c->fp_term - 1;
+                        for (uint32_t i = 0; i < k; ++i) c->fp_term[i] = (tv[i] >= 0x20 && tv[i] < 0x7f) ? (char)tv[i] : '?';
+                        c->fp_term[k] = 0;
+                    }
+                }
+                if (rtlen == 13 && memcmp(rtype, "window-change", 13) == 0 && c->fp_winch < 0xFFFF) c->fp_winch++;
                 if (g_ssh_shell_rings_ready &&
                     ((rtlen == 7 && memcmp(rtype, "pty-req", 7) == 0) ||
                      (rtlen == 13 && memcmp(rtype, "window-change", 13) == 0))) {
@@ -1264,6 +1423,7 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                         ? lucas_tty_ptyreq_winsize(winp, winlen, &cols, &rows)
                         : lucas_tty_winch_winsize (winp, winlen, &cols, &rows);
                     if (dec == 0 && cols && rows) {
+                        c->fp_cols = cols; c->fp_rows = rows;
                         uint8_t wb[4] = { (uint8_t)(cols >> 8), (uint8_t)(cols & 0xff),
                                           (uint8_t)(rows >> 8), (uint8_t)(rows & 0xff) };
                         bytepipe_push_frame((bytepipe_ring_t *)BYTEPIPE_IN_P2C_VADDR,
@@ -1311,6 +1471,7 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                     continue;
                 }
                 if (is_shell) {
+                    c->fp_flags |= (rtlen == 4) ? SSH_FP_F_EXEC : SSH_FP_F_SHELL;
                     c->shell_active = 1;
                     /* Phase B · ask main.c to spawn busybox (once) when rings are up. */
                     if (g_ssh_shell_rings_ready) c->shell_start_pending = 1;
@@ -1348,6 +1509,12 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                  * runs-a-different-command failure as the argv pool, one layer
                  * down.  Measured: 600 bytes ran, 1200 vanished without even
                  * spawning python. */
+                fp_scan(c, data, dlen);   /* ¿contesto la consulta de cursor? solo un emulador de terminal lo hace */
+                /* LA HUELLA INTERMEDIA, al primer dato que llega despues de la consulta: un terminal ya contesto (su respuesta es lo primero
+                 * que manda, a los milisegundos); un programa manda su primer comando sin haber contestado nada.  Vale para toda shell. */
+                if (c->fp_inj && !c->fp_upd_first) { c->fp_upd_first = 1; c->fp_update = 1; }
+                dlen = fp_swallow(c, (uint8_t *)data, dlen);   /* data apunta a c->pl: se puede reescribir */
+                if (dlen == 0) continue;
                 if (g_ssh_shell_rings_ready && c->shell_active) {
                     /* known-gaps §5l · ROUTE PER SESSION.  This used to push to
                      * BYTEPIPE_SHELL_IN_VADDR, which bytepipe.h:64 defines as
@@ -1550,12 +1717,29 @@ uint32_t ssh_emit_channel_data(uint16_t conn_id, const uint8_t *data, uint32_t l
     ssh_conn_t *c = ssh_find(conn_id);
     if (!c || c->aborted || !c->send_enc) return 0;
     if (len == 0 || len > 1024) return 0;
+    uint32_t pre = 0;
+    /* UNA CONSULTA DE CURSOR AL ABRIR UNA SHELL INTERACTIVA · no toda shell la hace (el ash de Alpine si, en cada prompt; el bash de
+     * Debian no), y sin consulta la falta de respuesta no es evidencia.  Antes de la primera salida de una shell con pty se manda
+     * ESC[6n: un emulador de terminal la contesta solo (y esa respuesta se traga, fp_swallow); un programa que lee por un pipe no. */
+    if (c->fp_inj == 0 && (c->fp_flags & SSH_FP_F_PTY) && (c->fp_flags & SSH_FP_F_SHELL)) {
+        static const uint8_t Q[4] = { 0x1b, '[', '6', 'n' };
+        uint8_t qp[32]; uint32_t qr = 0;
+        qr = ssh_put_byte  (qp, qr, sizeof qp, SSH_MSG_CHANNEL_DATA);
+        qr = ssh_put_u32   (qp, qr, sizeof qp, c->peer_chan);
+        qr = ssh_put_string(qp, qr, sizeof qp, Q, 4);
+        if (qr != SSH_WIRE_ERR && (pre = ssh_emit(c, out, outmax, qp, qr)) != 0) {
+            c->fp_inj = 1;
+            if (c->fp_dsrq < 0xFFFF) c->fp_dsrq++;
+        }
+    }
+    fp_scan_out(c, data, len);
     uint8_t rep[1024 + 16]; uint32_t r = 0;
     r = ssh_put_byte  (rep, r, sizeof rep, SSH_MSG_CHANNEL_DATA);
     r = ssh_put_u32   (rep, r, sizeof rep, c->peer_chan);
     r = ssh_put_string(rep, r, sizeof rep, data, len);
-    if (r == SSH_WIRE_ERR) return 0;
-    return ssh_emit(c, out, outmax, rep, r);
+    if (r == SSH_WIRE_ERR) return pre;
+    uint32_t n = ssh_emit(c, out + pre, outmax - pre, rep, r);
+    return n ? pre + n : pre;
 }
 
 uint32_t ssh_emit_channel_close(uint16_t conn_id, int32_t exit_code,

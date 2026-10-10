@@ -246,6 +246,8 @@ void trace_emit_forkbomb_quarantined(int slot, uint32_t synthetic_pid, uint32_t 
 /* sottrace · Hito 1 · one attacker input LINE plus the shape of how it was typed
  * (see include/sottrace/cadence.h for why this is the classifier's raw signal).
  * Carries no content — the transcript is captured separately. */
+/* La huella del cliente SSH (net-synth → orch, BYTEPIPE_PORT_SSH_CLIENT) · `fp` son los 80 bytes de ssh_client_fp. */
+void trace_emit_ssh_client(uint16_t conn_id, const uint8_t *fp, uint32_t len);
 void trace_emit_input_cadence(uint16_t conn_id, uint64_t bytes, uint64_t span_ticks,
                               uint64_t max_gap_ticks, uint64_t idle_ticks,
                               uint32_t backspaces, uint32_t flags);

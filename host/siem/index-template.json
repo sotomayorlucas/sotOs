@@ -342,6 +342,44 @@
       }
      }
     },
+    "ssh_client": {
+     "dynamic": "strict",
+     "properties": {
+      "version": {
+       "type": "keyword"
+      },
+      "hassh": {
+       "type": "keyword"
+      },
+      "term": {
+       "type": "keyword"
+      },
+      "cols": {
+       "type": "long"
+      },
+      "rows": {
+       "type": "long"
+      },
+      "dsr_replies": {
+       "type": "long"
+      },
+      "dsr_queries": {
+       "type": "long"
+      },
+      "window_changes": {
+       "type": "long"
+      },
+      "pty": {
+       "type": "boolean"
+      },
+      "exec": {
+       "type": "boolean"
+      },
+      "final": {
+       "type": "boolean"
+      }
+     }
+    },
     "time": {
      "type": "date",
      "format": "epoch_millis"
@@ -459,7 +497,7 @@
  },
  "_meta": {
   "generado_por": "tools/sottrace_schema.py",
-  "contrato": "1.2",
+  "contrato": "1.3",
   "nota": "GENERADO: no editar a mano. dynamic=strict a proposito (R6: un campo sin declarar se rechaza, no se pierde en silencio)."
  }
 }
