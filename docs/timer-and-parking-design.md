@@ -380,3 +380,84 @@ What is still declared, not solved: `SIGSTOP` on a daVE (NT) box is accepted and
 not modelled; a stopped box restarts an interrupted `nanosleep` from zero; the
 CPU count is one per box, not per thread; a timerfd read by two parked readers
 serves the first.
+
+## 2026-10-10 · the limits the previous round declared, closed (third round)
+
+Measured by the same differential probe (`just test-lucas-abi-probe`); every new
+`CHECK` line is identical on the host Linux and in the decoy.
+
+**A stopped box resumes its deadline.**  `SIGSTOP` cancels the kernel wait and
+leaves `rip` on the `syscall`; on `SIGCONT` the syscall re-executes.  Before, a
+`nanosleep(1 s)` stopped at 200 ms for 600 ms slept the whole second again
+(1.8 s total); Linux keeps the absolute expiry (`restart_block`) and wakes at
+1.0 s.  Now `cancel_all_waits` saves (thread, rip of the syscall, deadline) in
+`stop_restart[]` for `nanosleep` and for `poll`/`select` with a timeout, and the
+re-executed syscall takes that deadline when thread and rip match
+(`lucas_stop_restart_take`); a stale entry (the thread did something else) is
+dropped.  `epoll_wait` is the exception Linux has: never restarted, it returns
+`EINTR` after a stop/cont, and so does ours (the register fix-up is written while
+the thread is suspended).  `poll`/`ppoll`/`select`/`epoll_wait` are now also
+interrupted by a signal with a handler (`EINTR`, with or without `SA_RESTART`,
+like Linux); they were not woken at all.
+
+**The not-yet-received-fault window.**  Async delivery suspends a thread that
+may have been blocked in a fault the loop had not received yet; the suspension
+cancels that wait and leaves `rip` on the `syscall`.  Building the frame there
+meant the handler ran first and the syscall re-executed afterwards, which is
+`SA_RESTART` whether asked or not.  Now, if the two bytes at `rip` are `0f 05`,
+the thread is resumed untouched: the syscall runs (or re-arrives), and the
+signal is delivered on its return, or, if the syscall parks with the signal
+already pending, the fault loop interrupts that park at once (`EINTR` or restart
+by `SA_RESTART`).  That is the order Linux has.
+
+**CPU time, user and system, per thread, from the kernel.**  The scheduler now
+closes each thread's TSC cycles at every switch (`tcb.tsc_run`,
+`percpu.switch_tsc`, one `rdtsc` per switch) and `SOT_OBJ_TCB_CPUTIME` (50)
+returns them in ns.  That is the process's user time with nothing of orch in it,
+and nothing of another box that ran meanwhile; a suspended (stopped) thread stops
+counting by itself.  System time is what orch spends serving the box's faults
+(`lucas_cpu_sys_begin/end` around `lucas_handle_one_fault`), attributed to the
+faulting thread too.  A thread that exits hands its count to the box before its
+TCB is retired; a reaped child hands user and system to the parent.  Feeds
+`times` (all four fields), `getrusage` (`SELF`, `CHILDREN`, `THREAD`, with
+`ru_stime`), `clock_gettime(PROCESS/THREAD_CPUTIME_ID)`, `/proc/<pid>/stat`
+fields 14 and 15 (so `ps` shows a real TIME), `ITIMER_VIRTUAL` (user) and
+`ITIMER_PROF` (both).  Kernel TCB: 7605 of 10000 lines.  Measured in the probe: a 200 ms user-only spin
+adds 219 ms of user and 0 ms of system time in the decoy (211 and 0 on the host);
+the ~10 k syscalls the probe had issued by then had cost 395 ms of system time in
+the decoy against 5 ms on Linux.  Every syscall here is a fault served by the
+orchestrator and costs tens of microseconds; the accounting now says so instead
+of hiding it, and `time dd if=/dev/zero of=/dev/null bs=1 count=N` shows the
+same fact without any accounting at all.
+
+**pidfd_getfd for everything Linux duplicates.**  eventfd and signalfd needed
+nothing: counter and mask already live in the shared description's cursor (a
+signalfd reads the signals of whoever reads, as in Linux).  inotify instances
+moved to a global table like the timerfds, named by the cursor, so fork, dup and
+`pidfd_getfd` share ONE queue (before, a fork gave each side a private copy) and
+the instance is freed when no fd of any box names it.  TCP sockets: the
+connection now counts its descriptors (`tcp_conn.fd_refs`, `oeg_session.fd_refs`);
+dup/dup2, fork and `pidfd_getfd` add, close subtracts, only the last close sends
+the FIN.  That also fixes `nc -e`-style `dup2(sock, 0/1/2); close(sock)`, which
+used to close the connection before the exec.  AF_UNIX/netlink/wayland sockets
+keep per-box routing state and stay `EPERM`, said in the log.
+
+**eventfd blocking read** parks like timerfd/signalfd/inotify and is served by
+the write that fills the counter, from any box sharing the description; it
+returned `EAGAIN` to a blocking caller before.  The write also wakes
+poll/epoll/select waiters on the eventfd, which it did not.
+
+**Two parked readers of one object**: the one that parked first is served
+(`fdevent_wait_seq`), like Linux's FIFO wait queue, for timerfd, inotify and
+eventfd.
+
+**SIGSTOP on a daVE (NT) box** suspends its threads like any other box and
+cancels its own park table (`dave_box_cancel_parks`); on `SIGCONT` each thread
+re-executes its `NtDelayExecution`/`NtWaitFor*` with the full relative timeout
+(Windows would keep the absolute one: stated).  The parent sees it through
+`wait4`/`waitid`/`SIGCHLD` exactly as for a Linux child.
+
+Still declared, not solved: a futex wait and a pipe read are not interrupted by
+a signal with a handler (the signal is delivered when they return); a stopped
+daVE wait restarts its relative timeout; `RUSAGE_THREAD` splits user and system
+exactly but `/proc/<pid>/task/<tid>/stat` does not exist.

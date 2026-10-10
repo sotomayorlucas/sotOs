@@ -447,12 +447,6 @@ void sotbox_set_state(lucas_state_t *st, sotbox_state_t next_state) {
     if (old_state != next_state) {
         trace_emit_lifecycle_state(st->slot_index, (uint32_t)st->synthetic_pid,
                                    (uint32_t)old_state, (uint32_t)next_state);
-        /* CPU consumida (jobctl.c): salir de una espera es volver a correr en
-         * usuario.  Es el UNICO punto comun a todos los despertadores. */
-        if (next_state == SOTBOX_STATE_RUNNING) {
-            extern void lucas_cpu_mark_running(lucas_state_t *);
-            lucas_cpu_mark_running(st);
-        }
     }
 }
 
@@ -561,6 +555,7 @@ void sotbox_destroy(int slot) {
     /* Los timerfd que esta caja nombraba (tabla global, timers.c) · ANTES de soltar
      * las descripciones: el indice del timer vive en el cursor de la descripcion. */
     { extern void lucas_timerfd_box_teardown(lucas_state_t *); lucas_timerfd_box_teardown(st); }
+    { extern void lucas_inotify_box_teardown(lucas_state_t *); lucas_inotify_box_teardown(st); }   /* idem · inotify.c */
     /* Las descripciones de archivo que esta caja nombraba (tabla global, ofd.c):
      * un close() nunca corrio para ellas y otra caja puede seguir usandolas. */
     { extern void lucas_ofd_box_teardown(lucas_state_t *); lucas_ofd_box_teardown(st); }

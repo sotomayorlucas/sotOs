@@ -266,6 +266,8 @@ int truth_list_processes(struct truth_proc_entry *out, int max)
         /* proc_state_t → R/S/D/Z (default S like a parked sotbox) · T si la caja esta parada (jobctl.c). */
         e->state = (v.state == 0) ? 'R' : (v.state == 4 /* ZOMBIE */) ? 'Z' : 'S';
         { extern int lucas_procd_slot_is_stopped(uint32_t); if (lucas_procd_slot_is_stopped(slot)) e->state = 'T'; }
+        { extern void lucas_procd_slot_cpu_ticks(uint32_t, uint64_t *, uint64_t *); uint64_t ut = 0, stm = 0;
+          lucas_procd_slot_cpu_ticks(slot, &ut, &stm); e->utime = (unsigned long)ut; e->stime = (unsigned long)stm; }
         e->tier  = v.tier;
         /* ABI v2 · carry comm + owning SSH session (Task 5 does the filtering). */
         memcpy(e->comm, v.comm, sizeof(e->comm));
@@ -298,6 +300,8 @@ int truth_list_session_processes(unsigned cow_session,
         e->ppid  = truth_pid_for_procd_pid(v.ppid);
         e->state = (v.state == 0) ? 'R' : (v.state == 4 /* ZOMBIE */) ? 'Z' : 'S';
         { extern int lucas_procd_slot_is_stopped(uint32_t); if (lucas_procd_slot_is_stopped(slot)) e->state = 'T'; }
+        { extern void lucas_procd_slot_cpu_ticks(uint32_t, uint64_t *, uint64_t *); uint64_t ut = 0, stm = 0;
+          lucas_procd_slot_cpu_ticks(slot, &ut, &stm); e->utime = (unsigned long)ut; e->stime = (unsigned long)stm; }
         e->tier  = v.tier;
         memcpy(e->comm, v.comm, sizeof(e->comm));
         e->comm[sizeof(e->comm) - 1] = '\0';

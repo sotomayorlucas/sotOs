@@ -289,6 +289,18 @@ static int iomux_fd_parkable_read(const lucas_state_t *st, int fd) {
     }
 }
 
+/* Olvida los campos laterales de una espera de poll/epoll/select cuyo park YA
+ * se despierta (o se cancela) por otro camino: una señal con handler
+ * (signals.c escribe EINTR y el frame, y despierta la entrada de parks[]) o una
+ * parada (jobctl.c tira la reply cap).  Solo el estado de aca: ni caps ni rip. */
+void iomux_forget_wait(lucas_state_t *st, int kind)
+{
+    if (!st) return;
+    if (kind == LUCAS_PARK_POLL)   { st->poll_wait_fds_vaddr = 0; st->poll_wait_nfds = 0; }
+    if (kind == LUCAS_PARK_EPOLL)  { st->epoll_wait_slot = -1; st->epoll_wait_events_vaddr = 0; st->epoll_wait_maxevents = 0; }
+    if (kind == LUCAS_PARK_SELECT) { st->sel_wait_nfds = 0; st->sel_wait_rfds_vaddr = 0; st->sel_wait_wfds_vaddr = 0; st->sel_wait_efds_vaddr = 0; }
+}
+
 /* Vence los parks de poll/epoll/select con plazo (parks[].deadline_ms): el
  * invitado ve 0, "no hubo nada listo", que es lo que Linux devuelve al expirar
  * el timeout.  Lo llama la rama ociosa del fault loop junto a

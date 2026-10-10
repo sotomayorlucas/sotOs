@@ -39,6 +39,7 @@ struct tcb {
 	uint64_t	kstack_top;
 	uint64_t	wake_tick;		/* TS_BLOCKED with wake_tick != 0: sleeping until then */
 	uint64_t	ticks_run;		/* time slices this thread has been given */
+	uint64_t	tsc_run;		/* TSC cycles this thread has executed (closed at every switch away from it); SOT_OBJ_TCB_CPUTIME reads it */
 	uint32_t	gen;			/* bumped whenever the slot is freed */
 	uint8_t		wait_kind;		/* what a TS_BLOCKED thread is waiting for */
 	uint64_t	wait_obj;		/* address of the endpoint / notification, for W_RECV, W_SEND, W_NOTIFY */

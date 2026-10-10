@@ -39,6 +39,7 @@ struct percpu {
 	volatile uint64_t shootdowns;		/* IPIs served */
 	uint8_t		tsd;			/* CR4.TSD is currently set on this CPU (the running thread has a virtual TSC) */
 	uint8_t		cpuidf;			/* CPUID faulting is currently on on this CPU (the running thread hides the hypervisor) */
+	uint64_t	switch_tsc;		/* TSC at the last context switch on this CPU: the running thread owns the cycles since (0 = never switched) */
 	uint8_t		ist_stack[3][IST_STACK] __attribute__((aligned(16)));
 	uint8_t		kstack[KSTACK_SIZE] __attribute__((aligned(16)));
 };

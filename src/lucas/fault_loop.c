@@ -679,6 +679,7 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
          * can stash WHICH thread to restore at wake — in a multi-thread box the
          * parked thread may be a worker, not client_tcb (the GTK pthread wall). */
         st->cur_fault_tcb = fault_tcb;
+        st->cur_fault_rip = (uint64_t)regs.rip;     /* sobre la instruccion syscall · jobctl.c (stop_restart) */
         int64_t ret = lucas_dispatch_call(st,
                                            sysno,
                                            mr_rdi, mr_rsi, mr_rdx,
@@ -702,6 +703,15 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
          * saved reply cap when the child exits).  Return -2 to signal
          * orch_fault_loop that we deferred — NOT exited. */
         if (ret == LUCAS_WAIT4_DEFERRED) {
+            /* jobctl.c · una señal con handler que YA estaba pendiente cuando la syscall parkeo (le cayo sobre la
+             * instruccion syscall, antes de que esta falta se recibiera) interrumpe el park AHORA, como Linux
+             * interrumpe una espera que arranca con una señal pendiente: EINTR o reinicio segun SA_RESTART. */
+            if (st->n_pending > 0) {
+                extern int  lucas_signals_first_deliverable(lucas_state_t *);
+                extern void lucas_signals_wake_parked(lucas_state_t *, int);
+                int sg = lucas_signals_first_deliverable(st);
+                if (sg > 0) lucas_signals_wake_parked(st, sg);
+            }
             return -2;
         }
 

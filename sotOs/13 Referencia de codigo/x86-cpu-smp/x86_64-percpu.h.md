@@ -27,6 +27,7 @@ estado: completo
   - `iters` (volatile u64): contador de progreso para el watchdog de deadlock. `shootdowns`: IPIs servidas.
   - `tsd` (`uint8_t`, `percpu.h:40`): `CR4.TSD` está puesto ahora en esta CPU (el hilo que corre tiene reloj virtual); lo mantiene `vtsc_switch` ([[x86_64-vtsc.c]]) para no reescribir CR4 sin necesidad.
   - `cpuidf` (`uint8_t`, `percpu.h:41`): el CPUID faulting está encendido ahora en esta CPU (el hilo que corre oculta el hipervisor); el hermano de `tsd` para el otro mecanismo. Lo ponen en 1 `cpuid_hide_cpu` al armar la trampa en el arranque y lo mantiene `cpuid_switch` en cada cambio de hilo ([[x86_64-cpuid.c]]), para no reescribir `IA32_MISC_FEATURES_ENABLES` sin necesidad.
+  - `switch_tsc` (`uint64_t`, `percpu.h:42`): TSC leído en el último cambio de contexto de esta CPU; los ciclos desde entonces son del hilo que corre, y `sched_switch` ([[x86_64-sched.c]]) se los acredita en `tcb.tsc_run` al sacarlo. 0 = todavía no hubo cambio (el primer tramo no se cuenta).
   - `ist_stack[3][IST_STACK]`, `kstack[KSTACK_SIZE]`: pilas alineadas a 16.
 - `percpu[MAX_CPUS]` (extern): una por CPU.
 

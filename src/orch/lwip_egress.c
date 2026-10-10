@@ -382,6 +382,7 @@ typedef struct {
     int             state;               /* 0 connecting · 1 established · 2 closed/error */
     int             peer_fin;            /* peer sent FIN (drain ring, then EOF) */
     int             in_use;
+    int             fd_refs;             /* descriptores que la nombran (dup/fork/pidfd_getfd) · 0 vale como 1 · ver tcp_conn.fd_refs */
     uint32_t        head, tail;          /* ring producer/consumer (mod OEG_SESS_RING) */
     uint8_t         ring[OEG_SESS_RING];
 } oeg_session_t;
@@ -607,10 +608,19 @@ void orch_lwip_egress_pump_once(void *handle)
     orch_lwip_egress_poll();   /* raw_poll: complete_tx (flush queued GET) + RX + timers */
 }
 
+/* Otro descriptor pasa a nombrar la sesion (dup/fork/pidfd_getfd): el close de uno solo no la cierra. */
+void orch_lwip_egress_addref(void *handle)
+{
+    oeg_session_t *s = (oeg_session_t *)handle;
+    if (!s || !s->in_use) return;
+    s->fd_refs = s->fd_refs ? s->fd_refs + 1 : 2;
+}
+
 void orch_lwip_egress_close(void *handle)
 {
     oeg_session_t *s = (oeg_session_t *)handle;
     if (!s || !s->in_use) return;
+    if (s->fd_refs > 1) { s->fd_refs--; return; }     /* quedan otros fds sobre la misma sesion */
     if (s->pcb) {
         tcp_arg(s->pcb, NULL); tcp_recv(s->pcb, NULL); tcp_err(s->pcb, NULL);
         if (tcp_close(s->pcb) != ERR_OK) tcp_abort(s->pcb);

@@ -128,6 +128,7 @@ alloc_tcb(void)
 					pool[i].fpu[k] = fpu_clean[k];
 			pool[i].send_grant = 0;
 			pool[i].intercept = pool[i].faulted = pool[i].fmt = pool[i].compat32 = pool[i].vtsc = 0;
+			pool[i].tsc_run = 0;			/* the cycles are the thread's, not the pool position's (same reason as the probe counts below) */
 			/* Las cuentas de SONDEO son del hilo, no de la posicion del pool: sin esto el hilo que ocupa una posicion liberada hereda las del anterior y orch
 			 * (SOT_OBJ_TCB_PROBES) las publica como un sondeo suyo -- medido: tras correr un PE que sondea, cualquier programa posterior, incluso un
 			 * `hello` benigno de otra personalidad, salia como «hypervisor probing: 256 rdtsc, 69 cpuid». */
@@ -241,6 +242,15 @@ sched_switch(struct trapframe *cur)
 	struct tcb *prev = sched_current, *next;
 
 	prev->saved = cur;
+	{	/* CPU time per thread: the cycles since the last switch on this CPU belong to the thread that ran them.  One rdtsc
+		 * per switch; the reader (SOT_OBJ_TCB_CPUTIME) converts to ns with tsc_hz. */
+		struct percpu *pc = this_cpu();
+		uint64_t now = rdtsc();
+
+		if (pc->switch_tsc != 0)
+			prev->tsc_run += now - pc->switch_tsc;
+		pc->switch_tsc = now;
+	}
 	if (!prev->kernel) {
 		__asm__ volatile("fxsave %0" : "=m"(prev->fpu));
 		if (fsgsbase_enabled)

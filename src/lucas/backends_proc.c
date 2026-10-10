@@ -489,14 +489,15 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                         int k = snprintf(h->buf, sizeof(h->buf), "%s\n", le.comm);
                         h->buf_len = (k > 0) ? (size_t)k : 0;
                     } else if (strcmp(rest, "/stat") == 0) {
-                        /* busybox ps parses: pid (comm) state ppid ...; pad the
-                         * remaining ~20 fields with 0s (plausible constants). */
+                        /* busybox ps parses: pid (comm) state ppid ...; utime/stime (campos 14 y 15)
+                         * son la CPU real de la caja (jobctl.c): `ps` y `top` los muestran como TIME;
+                         * el resto se rellena con constantes plausibles. */
                         int k = snprintf(h->buf, sizeof(h->buf),
-                            "%d (%s) %c %d %d %d 0 -1 4194304 100 0 0 0 12 8 0 0 "
+                            "%d (%s) %c %d %d %d 0 -1 4194304 100 0 0 0 %lu %lu 0 0 "
                             "20 0 1 0 %d 5242880 612 18446744073709551615 4194304 "
                             "5242880 140737488347136 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n",
                             le.pid, le.comm, le.state, le.ppid,
-                            le.pid, le.pid, 1000 + le.pid * 7);
+                            le.pid, le.pid, le.utime, le.stime, 1000 + le.pid * 7);
                         h->buf_len = (k > 0) ? (size_t)k : 0;
                     } else if (strcmp(rest, "/status") == 0) {
                         /* LIVE session process (truth_proc_entry), NOT the

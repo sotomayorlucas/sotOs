@@ -81,6 +81,8 @@
  * al restaurarlo. */
 #define SOT_OBJ_FPU_READ 48	/* rsi = tcb slot, rdx = buffer de 512 bytes */
 #define SOT_OBJ_FPU_WRITE 49	/* rsi = tcb slot, rdx = buffer de 512 bytes */
+#define SOT_OBJ_TCB_CPUTIME 50	/* rsi = tcb slot: rax = nanosegundos de CPU que el hilo lleva ejecutados (los ciclos que sched_switch le cierra en
+				 * cada cambio, convertidos con tsc_hz).  Solo lectura; un TCB sin hilo vivo es error, como TCB_PROBES. */
 #define SOT_OBJ_SET_FAULTFRAME 46 /* rsi = frame slot (a writable Frame capability of the CALLING thread's choosing), or ~0 to clear: the calling thread, as a
 				 * fault handler, gets the saved register frame of an UnknownSyscall fault WRITTEN INTO THAT FRAME instead of copied into its IPC buffer */
 /* A fault message delivered through the frame carries this bit in its label (above the fault kind and vector), length 3 (the first

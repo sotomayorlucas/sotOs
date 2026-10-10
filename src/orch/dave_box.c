@@ -3038,6 +3038,25 @@ static void dave_park_wake(dave_box_t *b, int i, uint32_t status)
     b->n_park_wakes++;
 }
 
+/* SIGSTOP sobre la caja (jobctl.c): sus hilos ya estan suspendidos en el kernel, y la
+ * suspension CANCELO las esperas que estos parks guardaban -- las reply caps ya no
+ * contestan a nadie.  Se tiran.  Al continuar, cada hilo reejecuta su NtDelayExecution /
+ * NtWaitFor* con su plazo RELATIVO entero (Windows retomaria el absoluto; dicho). */
+void dave_box_cancel_parks(lucas_state_t *st)
+{
+    if (!st || !LUCAS_ABI_IS_NT(st->abi) || !st->dave) return;
+    dave_box_t *b = (dave_box_t *)st->dave;
+    int n = (int)(sizeof(b->park) / sizeof(b->park[0])), dropped = 0;
+    for (int i = 0; i < n; ++i) {
+        if (!b->park[i].in_use) continue;
+        if (b->park[i].reply_cap) { gm_cap_delete(st, b->park[i].reply_cap); gm_slot_free(st, b->park[i].reply_cap); }
+        if (st->waiting_reply_cap == b->park[i].reply_cap) st->waiting_reply_cap = 0;
+        b->park[i].in_use = 0; b->park[i].reply_cap = 0;
+        dropped++;
+    }
+    if (dropped) printf("[dave] pid=%d parada (SIGSTOP) · %d espera(s) canceladas; se reejecutan al continuar\n", st->synthetic_pid, dropped);
+}
+
 /* Cuantos hilos hay VIVOS · el principal mas los que la caja arranco. */
 static int dave_threads_live(const dave_box_t *b)
 {

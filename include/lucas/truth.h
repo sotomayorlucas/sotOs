@@ -82,6 +82,8 @@ struct truth_proc_entry {
     unsigned tier;       /* sotOs containment tier */
     char     comm[16];   /* ABI v2 · short program name (NUL-terminated) */
     unsigned cow_session;/* ABI v2 · owning SSH session id (0 = none) */
+    unsigned long utime; /* CPU de usuario y de sistema en ticks de USER_HZ (jobctl.c) · /proc/pid/stat campos 14 y 15 */
+    unsigned long stime;
 };
 
 /* Enumerate the LIVE sotboxes from the process directory (procd SHM) into `out`

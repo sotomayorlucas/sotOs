@@ -562,6 +562,7 @@ int lucas_thread_exit_one(lucas_state_t *st, sot_cap_t tcb) {
 
         CAPTRACE(tcb, "exit_one/TCB_Suspend");
         (void)gt_suspend(tcb);
+        { extern void lucas_cpu_thread_retire(lucas_state_t *, sot_cap_t); lucas_cpu_thread_retire(st, tcb); }   /* su CPU queda en la caja (jobctl.c) */
 
         if (st->procd_slot != 0 && pd_tid != 0) {
             extern int orch_procd_thread_exit(uint32_t caller_slot, uint32_t tid);
@@ -621,6 +622,7 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
             printf("[lucas] threads_suspend_all: TCB_Suspend(cap=%lu) failed err=%d\n",
                    (unsigned long)t, err);
         }
+        { extern void lucas_cpu_thread_retire(lucas_state_t *, sot_cap_t); lucas_cpu_thread_retire(st, t); }   /* jobctl.c */
 
         /* PR 13 · announce the per-thread exit to procd so proc_t.n_threads
          * decrements + the thread_t entry frees up.  Best-effort · a

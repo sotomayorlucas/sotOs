@@ -433,12 +433,12 @@ void orch_fault_loop(sot_cap_t shared_ep) {
         sottrace_set_slot_os(st->slot_index, LUCAS_ABI_IS_NT(st->abi) ? SOTGUARD_OS_WINDOWS : SOTGUARD_OS_LINUX);
         /* jobctl.c · la caja cuya falta se sirve no recibe entrega asincrona de
          * señales mientras tanto (le vamos a escribir los registros al final), y
-         * su tramo de CPU en usuario se cierra aca y se reabre al contestar. */
-        { extern void lucas_fault_begin(lucas_state_t *); extern void lucas_cpu_account_enter(lucas_state_t *);
-          lucas_fault_begin(st); lucas_cpu_account_enter(st); }
+         * lo que tardemos en servirla es su tiempo de SISTEMA (el de usuario lo
+         * cuenta el kernel por hilo). */
+        { extern void lucas_fault_begin(lucas_state_t *); extern void lucas_cpu_sys_begin(lucas_state_t *);
+          lucas_fault_begin(st); lucas_cpu_sys_begin(st); }
         int result = lucas_handle_one_fault(st, &fault);
-        { extern void lucas_fault_end(void); lucas_fault_end(); }
-        if (result == 0 || result == -3) { extern void lucas_cpu_mark_running(lucas_state_t *); lucas_cpu_mark_running(st); }
+        { extern void lucas_fault_end(void); extern void lucas_cpu_sys_end(lucas_state_t *); lucas_fault_end(); lucas_cpu_sys_end(st); }
         if (LUCAS_ABI_IS_NT(st->abi)) { extern void dave_box_prov_export(lucas_state_t *, unsigned); dave_box_prov_export(st, 8); }   /* daVE -> pipe */
         /* SONDEO DEL ENTORNO · de a saltos, no en cada falta: leerlo siempre agregaria una syscall por falta.  Los
          * contadores son acumulativos, asi que saltear no pierde preguntas, solo demora el aviso -- y una rafaga de
@@ -471,9 +471,9 @@ void orch_fault_loop(sot_cap_t shared_ep) {
              * consumes this zombie when it delivers the status. If no parent
              * is waiting, a later wait4 consumes it through the quick path. */
             fl_note_reap(st);   /* stamp BEFORE the slot is freed and the pid recycled */
-            {   /* su CPU consumida pasa al padre: getrusage(RUSAGE_CHILDREN) (jobctl.c) */
-                lucas_state_t *par0 = (st->parent_slot >= 0) ? sotbox_get_slot(st->parent_slot) : NULL;
-                if (par0) par0->cpu_children_ns += st->cpu_ns + st->cpu_children_ns;
+            {   /* su CPU consumida pasa al padre: getrusage(RUSAGE_CHILDREN), tms_cutime (jobctl.c) · ANTES de destruir sus TCBs */
+                extern void lucas_cpu_child_reaped(lucas_state_t *, lucas_state_t *);
+                lucas_cpu_child_reaped((st->parent_slot >= 0) ? sotbox_get_slot(st->parent_slot) : NULL, st);
             }
             int pid  = st->synthetic_pid;
             int code = st->exit_code;

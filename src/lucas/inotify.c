@@ -7,10 +7,15 @@
  *
  * Modelo: cada instancia (un fd) tiene hasta LUCAS_INOTIFY_WATCHES vigias, cada uno una ruta ABSOLUTA normalizada (la
  * misma forma que fd_path) y una mascara.  Un evento sobre la ruta P se entrega a un vigia de P sin nombre, y a un
- * vigia del directorio padre de P con el nombre de P — igual que Linux, que notifica al archivo y al directorio.  Las
- * instancias de TODAS las cajas se recorren: el que escribe el archivo y el que lo mira suelen ser procesos distintos
- * (dos sesiones del señuelo).  La cola es la que lee el invitado: struct inotify_event {wd, mask, cookie, len} + nombre
- * alineado a 16, y al desbordar entra un IN_Q_OVERFLOW (wd = -1) como en Linux.
+ * vigia del directorio padre de P con el nombre de P — igual que Linux, que notifica al archivo y al directorio.  La
+ * cola es la que lee el invitado: struct inotify_event {wd, mask, cookie, len} + nombre alineado a 16, y al desbordar
+ * entra un IN_Q_OVERFLOW (wd = -1) como en Linux.
+ *
+ * Las instancias son GLOBALES (g_inot), como los timerfd de timers.c: el cursor compartido del fd guarda (indice + 1),
+ * asi que fork, dup y pidfd_getfd comparten LA MISMA instancia -- el hijo que lee se lleva los eventos que el padre no
+ * leyo, como en Linux -- y la instancia se libera cuando ningun fd de ninguna caja la nombra (close, o el desmontaje
+ * de la caja que se fue sin cerrar).  Antes vivian en la tabla por caja: tras un fork cada lado tenia una copia con
+ * su propia cola, y pidfd_getfd sobre un inotify era EPERM.
  *
  * Que eventos salen y de donde (los ganchos estan en handlers_fs.c / handlers_abi.c / handlers_python.c /
  * backends_sotfs.c, sobre el mismo punto en que la operacion ya tuvo exito en el VFS):
@@ -78,6 +83,15 @@ extern void iomux_check_select_waiters(struct lucas_pipe *p);
 #define SOTBOX_MAX_SLOTS 8
 #endif
 
+static lucas_inotify_t g_inot[LUCAS_INOTIFY_MAX];   /* las instancias · indice+1 en el cursor del fd */
+
+static int64_t idx1_peek(const lucas_state_t *st, const lucas_fd_t *e)
+{
+    if (e->kind != LUCAS_FD_INOTIFY) return 0;
+    int64_t i1 = *lucas_fd_cursor_peek(st, e);
+    return (i1 > 0 && i1 <= LUCAS_INOTIFY_MAX) ? i1 : 0;
+}
+
 static lucas_inotify_t *inst_of(lucas_state_t *st, uint64_t fd)
 {
     if ((int64_t)fd < 0 || fd >= LUCAS_MAX_FDS) return NULL;
@@ -85,17 +99,28 @@ static lucas_inotify_t *inst_of(lucas_state_t *st, uint64_t fd)
     if (e->kind != LUCAS_FD_INOTIFY) return NULL;
     int64_t i1 = *lucas_fd_cursor(st, e);
     if (i1 <= 0 || i1 > LUCAS_INOTIFY_MAX) return NULL;
-    return st->inotify[i1 - 1].in_use ? &st->inotify[i1 - 1] : NULL;
+    return g_inot[i1 - 1].in_use ? &g_inot[i1 - 1] : NULL;
 }
 
 static const lucas_inotify_t *inst_of_ro(const lucas_state_t *st, int fd)
 {
     if (fd < 0 || fd >= LUCAS_MAX_FDS) return NULL;
-    const lucas_fd_t *e = &st->fds[fd];
-    if (e->kind != LUCAS_FD_INOTIFY) return NULL;
-    int64_t i1 = *lucas_fd_cursor_peek(st, e);
-    if (i1 <= 0 || i1 > LUCAS_INOTIFY_MAX) return NULL;
-    return st->inotify[i1 - 1].in_use ? &st->inotify[i1 - 1] : NULL;
+    int64_t i1 = idx1_peek(st, &st->fds[fd]);
+    return (i1 && g_inot[i1 - 1].in_use) ? &g_inot[i1 - 1] : NULL;
+}
+
+/* ¿Algun fd de alguna caja (salvo `except_st`/`except_fd`) nombra la instancia i1? */
+static int named_elsewhere(int64_t i1, const lucas_state_t *except_st, int except_fd)
+{
+    for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
+        const lucas_state_t *o = sotbox_get_slot(s);
+        if (!o) continue;
+        for (int i = 0; i < LUCAS_MAX_FDS; ++i) {
+            if (o == except_st && i == except_fd) continue;
+            if (idx1_peek(o, &o->fds[i]) == i1) return 1;
+        }
+    }
+    return 0;
 }
 
 /* === init / add_watch / rm_watch ======================================== */
@@ -105,22 +130,22 @@ int64_t lucas_sys_inotify_init1(lucas_state_t *st, uint64_t flags, uint64_t _1, 
     (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
     if (flags & ~(uint64_t)(IN_NONBLOCK | IN_CLOEXEC)) return -(int64_t)LX_EINVAL;
     int ii = -1;
-    for (int i = 0; i < LUCAS_INOTIFY_MAX; ++i) if (!st->inotify[i].in_use) { ii = i; break; }
+    for (int i = 0; i < LUCAS_INOTIFY_MAX; ++i) if (!g_inot[i].in_use) { ii = i; break; }
     if (ii < 0) return -(int64_t)LX_EMFILE_;      /* Linux: EMFILE al pasar max_user_instances */
     int fd = -1;
     for (int i = 3; i < lucas_fd_limit(st); ++i)
         if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) { fd = i; break; }
     if (fd < 0) return -(int64_t)LX_EMFILE_;
-    memset(&st->inotify[ii], 0, sizeof(st->inotify[ii]));
-    st->inotify[ii].in_use  = 1;
-    st->inotify[ii].next_wd = 1;
+    memset(&g_inot[ii], 0, sizeof(g_inot[ii]));
+    g_inot[ii].in_use  = 1;
+    g_inot[ii].next_wd = 1;
     lucas_fd_t *e = &st->fds[fd];
     memset(e, 0, sizeof(*e));
     e->kind  = LUCAS_FD_INOTIFY;
     e->flags = (int)(flags & IN_CLOEXEC);
     if (flags & IN_NONBLOCK) e->flags |= 04000;
-    *lucas_fd_cursor(st, e) = (int64_t)ii + 1;
-    printf("[inotify] pid=%d init1 → fd=%d\n", st->synthetic_pid, fd);
+    *lucas_fd_cursor(st, e) = (int64_t)ii + 1;   /* en la DESCRIPCION: fork, dup y pidfd_getfd la comparten */
+    printf("[inotify] pid=%d init1 → fd=%d (instancia global %d)\n", st->synthetic_pid, fd, ii);
     return (int64_t)fd;
 }
 
@@ -170,7 +195,7 @@ int64_t lucas_sys_inotify_add_watch(lucas_state_t *st, uint64_t fd, uint64_t pat
     return -(int64_t)LX_ENOSPC_;    /* Linux: ENOSPC al pasar max_user_watches */
 }
 
-static void queue_push(lucas_state_t *owner, lucas_inotify_t *in, int32_t wd, uint32_t mask, uint32_t cookie, const char *name);
+static void queue_push(lucas_inotify_t *in, int32_t wd, uint32_t mask, uint32_t cookie, const char *name);
 
 int64_t lucas_sys_inotify_rm_watch(lucas_state_t *st, uint64_t fd, uint64_t wd, uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
@@ -181,7 +206,7 @@ int64_t lucas_sys_inotify_rm_watch(lucas_state_t *st, uint64_t fd, uint64_t wd, 
     if (!in) return -(int64_t)LX_EINVAL;
     for (int i = 0; i < LUCAS_INOTIFY_WATCHES; ++i) {
         if (in->w[i].wd == 0 || in->w[i].wd != (int32_t)wd) continue;
-        queue_push(st, in, in->w[i].wd, IN_IGNORED, 0, NULL);   /* Linux avisa que el vigia se fue */
+        queue_push(in, in->w[i].wd, IN_IGNORED, 0, NULL);   /* Linux avisa que el vigia se fue */
         memset(&in->w[i], 0, sizeof in->w[i]);
         return 0;
     }
@@ -197,16 +222,14 @@ static size_t rec_len(const char *name)
     return 16 + ((n + 15) & ~(size_t)15);
 }
 
-static void queue_push(lucas_state_t *owner, lucas_inotify_t *in, int32_t wd, uint32_t mask, uint32_t cookie, const char *name)
+static void queue_push(lucas_inotify_t *in, int32_t wd, uint32_t mask, uint32_t cookie, const char *name)
 {
-    (void)owner;
     size_t len = rec_len(name);
     if ((size_t)in->q_len + len > LUCAS_INOTIFY_QUEUE) {
         /* Desborde: un IN_Q_OVERFLOW al final, una sola vez, como Linux */
         if (in->q_len >= 16) {
-            int32_t lw; uint32_t lm;
-            memcpy(&lw, in->q + in->q_len - 16, 4); memcpy(&lm, in->q + in->q_len - 12, 4);
-            (void)lw;
+            uint32_t lm;
+            memcpy(&lm, in->q + in->q_len - 12, 4);
             if (lm == IN_Q_OVERFLOW) return;
         }
         if ((size_t)in->q_len + 16 > LUCAS_INOTIFY_QUEUE) return;
@@ -254,16 +277,22 @@ int64_t lucas_inotify_read(lucas_state_t *st, lucas_fd_t *e, int fd, uint64_t bu
     return lucas_fdevent_park(st, LUCAS_PARK_INOTIFY, fd, buf_vaddr, count);
 }
 
+/* close(2) · la instancia se libera cuando ningun fd de ninguna caja la nombra (dup, fork, pidfd_getfd) */
 void lucas_inotify_close(lucas_state_t *st, lucas_fd_t *e, int fd)
 {
-    int64_t i1 = *lucas_fd_cursor_peek(st, e);
+    int64_t i1 = idx1_peek(st, e);
+    if (!i1 || named_elsewhere(i1, st, fd)) return;
+    printf("[inotify] pid=%d close fd=%d · instancia global %d liberada\n", st->synthetic_pid, fd, (int)(i1 - 1));
+    memset(&g_inot[i1 - 1], 0, sizeof(g_inot[0]));
+}
+
+/* desmontaje de la caja (close no corrio para sus fds) · ANTES de soltar las descripciones */
+void lucas_inotify_box_teardown(lucas_state_t *st)
+{
     for (int i = 0; i < LUCAS_MAX_FDS; ++i) {
-        if (i == fd || st->fds[i].kind != LUCAS_FD_INOTIFY) continue;
-        const lucas_fd_t *o = &st->fds[i];
-        int64_t oi = *lucas_fd_cursor_peek(st, o);
-        if (oi == i1) return;
+        int64_t i1 = idx1_peek(st, &st->fds[i]);
+        if (i1 && !named_elsewhere(i1, st, -1)) memset(&g_inot[i1 - 1], 0, sizeof(g_inot[0]));
     }
-    if (i1 > 0 && i1 <= LUCAS_INOTIFY_MAX) memset(&st->inotify[i1 - 1], 0, sizeof(st->inotify[0]));
 }
 
 /* === el gancho que llaman los handlers ================================= */
@@ -279,63 +308,68 @@ static void parent_and_leaf(const char *path, char *parent, size_t pcap, const c
     *leaf = slash + 1;
 }
 
+/* Un read() parkeado sobre la instancia `in`, en la caja que sea: el que parkeo primero. */
+static lucas_state_t *parked_reader_of(const lucas_inotify_t *in)
+{
+    lucas_state_t *best = NULL;
+    for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
+        lucas_state_t *o = sotbox_get_slot(s);
+        if (!o || o->exited || o->fdevent_wait_fd < 0 || o->fdevent_wait_fd >= LUCAS_MAX_FDS) continue;
+        if (inst_of_ro(o, o->fdevent_wait_fd) != in || lucas_park_find(o, LUCAS_PARK_INOTIFY) < 0) continue;
+        if (!best || o->fdevent_wait_seq < best->fdevent_wait_seq) best = o;
+    }
+    return best;
+}
+
 /* Un hecho sobre la ruta absoluta `path` con los bits `mask` (IN_ISDIR incluido
  * si corresponde).  Se entrega al vigia de la ruta misma (sin nombre) y al del
- * directorio padre (con el nombre), en TODAS las cajas.  `cookie` enlaza los dos
- * lados de un rename. */
+ * directorio padre (con el nombre), en TODAS las instancias.  `cookie` enlaza los
+ * dos lados de un rename. */
 void lucas_inotify_event(const char *path, uint32_t mask, uint32_t cookie)
 {
     if (!path || path[0] != '/') return;
     char parent[LUCAS_PATH_MAX]; const char *leaf = NULL;
     parent_and_leaf(path, parent, sizeof parent, &leaf);
     const uint32_t ev = mask & (IN_ALL_EVENTS | IN_ISDIR);
-    for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
-        lucas_state_t *st = sotbox_get_slot(s);
-        if (!st) continue;
-        for (int k = 0; k < LUCAS_INOTIFY_MAX; ++k) {
-            lucas_inotify_t *in = &st->inotify[k];
-            if (!in->in_use) continue;
-            int pushed = 0;
-            for (int i = 0; i < LUCAS_INOTIFY_WATCHES; ++i) {
-                if (in->w[i].wd == 0) continue;
-                const int self = strcmp(in->w[i].path, path) == 0;
-                const int dir  = !self && strcmp(in->w[i].path, parent) == 0;
-                if (!self && !dir) continue;
-                uint32_t want = in->w[i].mask;
-                uint32_t bits = ev & IN_ALL_EVENTS;
-                /* Al archivo mismo le llegan los *_SELF; al directorio, los de nombre. */
-                if (self) bits &= ~(IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO);
-                else      bits &= ~(IN_DELETE_SELF | IN_MOVE_SELF);
-                bits &= want;
-                if (!bits) continue;
-                queue_push(st, in, in->w[i].wd, bits | (ev & IN_ISDIR), cookie, dir ? leaf : NULL);
-                pushed = 1;
-                if ((self && (bits & (IN_DELETE_SELF | IN_MOVE_SELF))) || (want & IN_ONESHOT)) {
-                    queue_push(st, in, in->w[i].wd, IN_IGNORED, 0, NULL);
-                    memset(&in->w[i], 0, sizeof in->w[i]);
-                }
+    for (int k = 0; k < LUCAS_INOTIFY_MAX; ++k) {
+        lucas_inotify_t *in = &g_inot[k];
+        if (!in->in_use) continue;
+        int pushed = 0;
+        for (int i = 0; i < LUCAS_INOTIFY_WATCHES; ++i) {
+            if (in->w[i].wd == 0) continue;
+            const int self = strcmp(in->w[i].path, path) == 0;
+            const int dir  = !self && strcmp(in->w[i].path, parent) == 0;
+            if (!self && !dir) continue;
+            uint32_t want = in->w[i].mask;
+            uint32_t bits = ev & IN_ALL_EVENTS;
+            /* Al archivo mismo le llegan los *_SELF; al directorio, los de nombre. */
+            if (self) bits &= ~(IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO);
+            else      bits &= ~(IN_DELETE_SELF | IN_MOVE_SELF);
+            bits &= want;
+            if (!bits) continue;
+            queue_push(in, in->w[i].wd, bits | (ev & IN_ISDIR), cookie, dir ? leaf : NULL);
+            pushed = 1;
+            if ((self && (bits & (IN_DELETE_SELF | IN_MOVE_SELF))) || (want & IN_ONESHOT)) {
+                queue_push(in, in->w[i].wd, IN_IGNORED, 0, NULL);
+                memset(&in->w[i], 0, sizeof in->w[i]);
             }
-            if (!pushed) continue;
-            /* ¿Hay un read() parkeado sobre esta instancia?  Se le entrega ya. */
-            int served = 0;
-            if (st->fdevent_wait_fd >= 0 && inst_of(st, (uint64_t)st->fdevent_wait_fd) == in &&
-                lucas_park_find(st, LUCAS_PARK_INOTIFY) >= 0) {
-                int64_t rc = drain_to(st, in, st->fdevent_wait_buf_vaddr, st->fdevent_wait_count);
-                if (rc != 0) served = lucas_fdevent_resume(st, LUCAS_PARK_INOTIFY, rc);
-            }
-            if (!served) { iomux_check_poll_waiters(NULL); iomux_check_epoll_waiters(NULL); iomux_check_select_waiters(NULL); }
         }
+        if (!pushed) continue;
+        /* ¿Hay un read() parkeado sobre esta instancia (en la caja que sea)?  Se le entrega ya. */
+        int served = 0;
+        lucas_state_t *r = parked_reader_of(in);
+        if (r) {
+            int64_t rc = drain_to(r, in, r->fdevent_wait_buf_vaddr, r->fdevent_wait_count);
+            if (rc != 0) served = lucas_fdevent_resume(r, LUCAS_PARK_INOTIFY, rc);
+        }
+        if (!served) { iomux_check_poll_waiters(NULL); iomux_check_epoll_waiters(NULL); iomux_check_select_waiters(NULL); }
     }
 }
 
-/* ¿Hay alguna instancia viva en alguna caja?  La pregunta barata del camino caliente de read. */
+/* ¿Hay alguna instancia viva?  La pregunta barata del camino caliente de read. */
 int lucas_inotify_any(void)
 {
-    for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
-        const lucas_state_t *st = sotbox_get_slot(s);
-        if (!st) continue;
-        for (int k = 0; k < LUCAS_INOTIFY_MAX; ++k) if (st->inotify[k].in_use) return 1;
-    }
+    for (int k = 0; k < LUCAS_INOTIFY_MAX; ++k) if (g_inot[k].in_use) return 1;
     return 0;
 }
 

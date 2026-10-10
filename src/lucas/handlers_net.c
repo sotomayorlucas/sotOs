@@ -2315,17 +2315,30 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
     return (int64_t)n;
 }
 
+/* Un segundo descriptor pasa a nombrar la conexion de `e` (dup/dup2, fork, pidfd_getfd).
+ * Antes la copia del struct ALIASABA la conexion sin contarla, y el close de cualquiera de
+ * los dos la cerraba: `nc -e` (dup2 del socket sobre 0/1/2 y close del original) se
+ * quedaba sin conexion antes del exec, y lo mismo cualquier `dup2(sock, 0)`. */
+void lucas_socket_addref(lucas_fd_t *e)
+{
+    if (!e || e->kind != LUCAS_FD_SOCKET) return;
+    if (e->tcp_conn)  e->tcp_conn->fd_refs = e->tcp_conn->fd_refs ? e->tcp_conn->fd_refs + 1 : 2;
+    if (e->lwip_sess) { extern void orch_lwip_egress_addref(void *); orch_lwip_egress_addref(e->lwip_sess); }
+}
+
 void lucas_socket_close_conn(lucas_state_t *st, uint64_t fd)
 {
     if (fd >= LUCAS_MAX_FDS) return;
-    if (st->fds[fd].lwip_sess) {   /* SOCKET DEMUX · lwIP egress session */
+    if (st->fds[fd].lwip_sess) {   /* SOCKET DEMUX · lwIP egress session (lleva su propia cuenta de fds) */
         extern void orch_lwip_egress_close(void *handle);
         orch_lwip_egress_close(st->fds[fd].lwip_sess);
         st->fds[fd].lwip_sess = NULL;
     }
     if (st->fds[fd].tcp_conn) {
-        sotnet_tcp_close(st->fds[fd].tcp_conn);
+        struct tcp_conn *c = st->fds[fd].tcp_conn;
         st->fds[fd].tcp_conn = NULL;
+        if (c->fd_refs > 1) c->fd_refs--;           /* otro fd la sigue usando */
+        else sotnet_tcp_close(c);
     }
 }
 

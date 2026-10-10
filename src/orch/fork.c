@@ -325,11 +325,12 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->timer_rem_vaddr   = 0;
     child->waitid_infop_vaddr = 0; child->waiting_infop_vaddr = 0; child->waiting_waitid = 0;
     child->waiting_options   = 0;
-    /* CPU consumida, itimers de CPU y estado de parada: del padre, no del hijo (jobctl.c) */
-    child->cpu_ns = 0; child->run_since_ns = 0; child->cpu_children_ns = 0;
+    /* CPU consumida, itimers de CPU, estado de parada y plazos a retomar: del padre, no del hijo (jobctl.c) */
+    child->cpu_dead_user_ns = 0; child->cpu_sys_ns = 0; child->cpu_sys_main_ns = 0; child->cpu_sys_since_ns = 0; child->cpu_children_ns = 0; child->cpu_children_sys_ns = 0;
     child->itimer_cpu_deadline_ns[0] = child->itimer_cpu_deadline_ns[1] = 0;
     child->itimer_cpu_interval_ns[0] = child->itimer_cpu_interval_ns[1] = 0;
     child->stopped_sig = 0; child->stop_unreported = 0; child->cont_unreported = 0;
+    memset(child->stop_restart, 0, sizeof(child->stop_restart)); child->cur_fault_rip = 0;
     child->fdevent_wait_fd   = -1;     child->fdevent_wait_buf_vaddr = 0; child->fdevent_wait_count = 0; child->fdevent_wait_tcb = 0;
     for (int _k = 0; _k < LUCAS_PARKS_MAX; ++_k) child->parks[_k].deadline_ms = 0;
     child->marked_for_teardown            = 0;
@@ -385,6 +386,10 @@ int64_t sotbox_fork(lucas_state_t *parent) {
             lucas_pipe_add_reader(child->fds[i].pipe);
         } else if (child->fds[i].kind == LUCAS_FD_PIPE_WRITE && child->fds[i].pipe) {
             lucas_pipe_add_writer(child->fds[i].pipe);
+        } else if (child->fds[i].kind == LUCAS_FD_SOCKET) {
+            /* una conexion TCP compartida: el close de UNO de los dos no la cierra (handlers_net.c) */
+            extern void lucas_socket_addref(lucas_fd_t *);
+            lucas_socket_addref(&child->fds[i]);
         }
     }
 
@@ -930,10 +935,11 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     child->waiting_for_pid          = 0;
     child->waiting_status_vaddr     = 0;
     child->waiting_options          = 0;
-    child->cpu_ns = 0; child->run_since_ns = 0; child->cpu_children_ns = 0;   /* jobctl.c · igual que sotbox_fork */
+    child->cpu_dead_user_ns = 0; child->cpu_sys_ns = 0; child->cpu_sys_main_ns = 0; child->cpu_sys_since_ns = 0; child->cpu_children_ns = 0; child->cpu_children_sys_ns = 0;   /* jobctl.c · igual que sotbox_fork */
     child->itimer_cpu_deadline_ns[0] = child->itimer_cpu_deadline_ns[1] = 0;
     child->itimer_cpu_interval_ns[0] = child->itimer_cpu_interval_ns[1] = 0;
     child->stopped_sig = 0; child->stop_unreported = 0; child->cont_unreported = 0;
+    memset(child->stop_restart, 0, sizeof(child->stop_restart)); child->cur_fault_rip = 0;
     child->waiting_pipe             = NULL;
     child->pipe_reply_cap           = 0;     /* don't inherit a parent's pipe-park */
     child->pipe_wait_kind           = 0;
@@ -953,6 +959,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
             lucas_pipe_add_reader(child->fds[i].pipe);
         else if (child->fds[i].kind == LUCAS_FD_PIPE_WRITE && child->fds[i].pipe)
             lucas_pipe_add_writer(child->fds[i].pipe);
+        else if (child->fds[i].kind == LUCAS_FD_SOCKET) { extern void lucas_socket_addref(lucas_fd_t *); lucas_socket_addref(&child->fds[i]); }
     }
     /* Independent VFS file handles (mirror sotbox_fork · see the rationale there:
      * decouples the child's handle lifetime so its close() can't free the

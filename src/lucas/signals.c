@@ -980,11 +980,13 @@ void lucas_timers_tick(void) {
         lucas_state_t *st = sotbox_get_slot(i);
         if (!st || st->exited || (st->itimer_cpu_deadline_ns[0] == 0 && st->itimer_cpu_deadline_ns[1] == 0)) continue;
         extern int64_t lucas_cpu_ns(const lucas_state_t *);
+        extern int64_t lucas_cpu_user_ns(const lucas_state_t *);
         extern void lucas_proc_terminate_by_signal(lucas_state_t *, int);
-        const int64_t cpu = lucas_cpu_ns(st);
         for (int k = 0; k < 2 && !st->exited; ++k) {
             int64_t dl = st->itimer_cpu_deadline_ns[k];
-            if (dl == 0 || cpu < dl) continue;
+            if (dl == 0) continue;
+            const int64_t cpu = k == 0 ? lucas_cpu_user_ns(st) : lucas_cpu_ns(st);   /* VIRTUAL: usuario · PROF: usuario+sistema */
+            if (cpu < dl) continue;
             if (st->itimer_cpu_interval_ns[k] > 0) {
                 do { dl += st->itimer_cpu_interval_ns[k]; } while (dl <= cpu);
                 st->itimer_cpu_deadline_ns[k] = dl;
@@ -1054,6 +1056,15 @@ static int any_deliverable_pending(lucas_state_t *st)
     return 0;
 }
 int lucas_signals_any_deliverable(lucas_state_t *st) { return st ? any_deliverable_pending(st) : 0; }   /* jobctl.c */
+/* La primera pendiente que correria un handler (0 si ninguna) · fault_loop.c la usa para interrumpir un park
+ * que se arma con la señal YA pendiente (le llego sobre la instruccion syscall, antes de servirse la falta). */
+int lucas_signals_first_deliverable(lucas_state_t *st)
+{
+    if (!st) return 0;
+    for (int i = 0; i < st->n_pending; ++i)
+        if (sig_would_run_handler(st, st->pending_signals[i])) return st->pending_signals[i];
+    return 0;
+}
 
 /* Despierta el hilo parkeado en `kind` para que corra el handler de una señal.
  * rc es el retorno de la syscall interrumpida (-EINTR).  Con restart=1 (SA_RESTART)
@@ -1119,12 +1130,19 @@ void lucas_signals_wake_parked(lucas_state_t *st, int sig)
         st->waiting_infop_vaddr = 0; st->waiting_waitid = 0; st->waiting_parked_tcb = 0;
         return;
     }
-    for (int k = LUCAS_PARK_TIMERFD; k <= LUCAS_PARK_INOTIFY; ++k)
+    for (int k = LUCAS_PARK_TIMERFD; k <= LUCAS_PARK_EVENTFD; ++k)
         if (park_wake_for_signal(st, k, -(int64_t)LX_EINTR, restart)) {
             st->fdevent_wait_buf_vaddr = 0; st->fdevent_wait_count = 0;
             st->fdevent_wait_fd = -1; st->fdevent_wait_tcb = 0;
             return;
         }
+    /* poll/ppoll/select/pselect/epoll_wait · Linux NUNCA los reinicia tras un handler, ni con SA_RESTART: EINTR.
+     * Antes no se interrumpian: un programa bloqueado en poll() con un handler instalado no lo corria hasta que
+     * el poll volviera por si solo. */
+    { extern void iomux_forget_wait(lucas_state_t *, int);
+      static const int iok[3] = { LUCAS_PARK_POLL, LUCAS_PARK_EPOLL, LUCAS_PARK_SELECT };
+      for (int i = 0; i < 3; ++i)
+          if (park_wake_for_signal(st, iok[i], -(int64_t)LX_EINTR, 0)) { iomux_forget_wait(st, iok[i]); return; } }
     if (lucas_timer_wake_parked_eintr(st)) return;        /* nanosleep · EINTR + resto */
     if (lucas_recv_wake_parked_eintr(st)) return;
     if (lucas_console_wake_parked_eintr(st)) return;

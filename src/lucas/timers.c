@@ -416,15 +416,22 @@ void lucas_ptimers_tick(int64_t now, int have_now)
         if (!have_now) { now = now_rt_ns(); have_now = 1; }
         if (now < t->deadline_ns) continue;
         t->expirations += expire(t, now);
-        int served = 0;
-        for (int s = 0; s < SOTBOX_MAX_SLOTS && !served; ++s) {
+        /* El read() parkeado sobre este objeto que llego PRIMERO (fdevent_wait_seq) se lleva la cuenta;
+         * los demas siguen esperando la proxima expiracion, como en la cola FIFO de Linux. */
+        lucas_state_t *best = NULL;
+        for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
             lucas_state_t *st = sotbox_get_slot(s);
             if (!st || st->exited || st->fdevent_wait_fd < 0 || st->fdevent_wait_fd >= LUCAS_MAX_FDS) continue;
             if (timerfd_of(st, (uint64_t)st->fdevent_wait_fd, NULL) != t) continue;
+            if (lucas_park_find(st, LUCAS_PARK_TIMERFD) < 0) continue;
+            if (!best || st->fdevent_wait_seq < best->fdevent_wait_seq) best = st;
+        }
+        int served = 0;
+        if (best) {
             uint64_t v = t->expirations;
-            int64_t rc = (lucas_copy_to_client(st, (uintptr_t)st->fdevent_wait_buf_vaddr, &v, sizeof(v)) == 0)
+            int64_t rc = (lucas_copy_to_client(best, (uintptr_t)best->fdevent_wait_buf_vaddr, &v, sizeof(v)) == 0)
                        ? 8 : -(int64_t)LX_EFAULT;
-            if (lucas_fdevent_resume(st, LUCAS_PARK_TIMERFD, rc)) { t->expirations = 0; served = 1; }
+            if (lucas_fdevent_resume(best, LUCAS_PARK_TIMERFD, rc)) { t->expirations = 0; served = 1; }
         }
         if (!served) { iomux_check_poll_waiters(NULL); iomux_check_epoll_waiters(NULL); iomux_check_select_waiters(NULL); }
     }

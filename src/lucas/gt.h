@@ -76,6 +76,10 @@ static inline int gt_resume(sot_cap_t tcb)  { return SOT_OBJ_FN(SOT_OBJ_TCB_RESU
 #define GT_FPU_BYTES 512
 static inline int gt_read_fpu(sot_cap_t tcb, uint8_t *area)        { return SOT_OBJ_FN(SOT_OBJ_FPU_READ,  tcb, (uint64_t)(uintptr_t)area, 0, 0) < 0 ? -1 : 0; }
 static inline int gt_write_fpu(sot_cap_t tcb, const uint8_t *area) { return SOT_OBJ_FN(SOT_OBJ_FPU_WRITE, tcb, (uint64_t)(uintptr_t)area, 0, 0) < 0 ? -1 : 0; }
+/* Nanoseconds of CPU the thread has executed, counted by the kernel scheduler at every switch (SOT_OBJ_TCB_CPUTIME).  This is the
+ * user time of a Linux process: what the box ran between faults, per thread, with nothing of orch in it.  -1 when the TCB has no
+ * live thread (a thread that exited takes its count with it: read it BEFORE retiring the TCB). */
+static inline int64_t gt_cpu_ns(sot_cap_t tcb) { int64_t r = (int64_t)SOT_OBJ_FN(SOT_OBJ_TCB_CPUTIME, tcb, 0, 0, 0); return r < 0 ? -1 : r; }
 /* The state a fresh process starts with: x87 after fninit (FCW 0x037F) and MXCSR 0x1F80, everything else zero. */
 static inline void gt_fpu_clean(uint8_t *area)
 {

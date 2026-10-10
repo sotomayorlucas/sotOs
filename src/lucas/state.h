@@ -195,6 +195,7 @@ static inline int lucas_is_real_frame(sot_cap_t cap)
 #define LUCAS_PARK_TIMERFD    11   /* read() bloqueante sobre un timerfd sin expiraciones */
 #define LUCAS_PARK_SIGNALFD   12   /* read() bloqueante sobre un signalfd sin señal en la mascara */
 #define LUCAS_PARK_INOTIFY    13   /* read() bloqueante sobre un inotify sin eventos */
+#define LUCAS_PARK_EVENTFD    14   /* read() bloqueante sobre un eventfd en cero (lo sirve el write, en la caja que sea) */
 #include "lucas/fault_inject.h"
 #define LUCAS_INITIAL_STACK   (64 * 1024)
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
@@ -335,8 +336,9 @@ typedef struct lucas_ptimer {
 
 /* Una instancia de inotify · src/lucas/inotify.c.  Rutas ABSOLUTAS normalizadas
  * (las mismas que fd_path), eventos encolados como los lee el invitado
- * (struct inotify_event + nombre, alineado a 16). */
-#define LUCAS_INOTIFY_MAX        2
+ * (struct inotify_event + nombre, alineado a 16).  Las instancias son GLOBALES
+ * (g_inot, como los timerfd): el cursor compartido del fd las nombra. */
+#define LUCAS_INOTIFY_MAX        16
 #define LUCAS_INOTIFY_WATCHES    12
 #define LUCAS_INOTIFY_QUEUE      1024
 typedef struct lucas_inotify {
@@ -1125,15 +1127,31 @@ typedef struct lucas_state {
      * (ver cpu_ns); vencen SIGVTALRM / SIGPROF.  No se heredan por fork. */
     int64_t     itimer_cpu_deadline_ns[2];
     int64_t     itimer_cpu_interval_ns[2];
-    /* CPU consumida por la caja (src/lucas/jobctl.c): la suma de los tramos en que
-     * sus hilos corrieron en usuario (desde que el fault loop contesta una falta o
-     * despierta un park hasta la falta siguiente).  No distingue usuario de
-     * sistema ni hilos: times(), getrusage(), clock_gettime(CPUTIME) y los timers
-     * sobre relojes de CPU la leen toda como tiempo de usuario.  run_since_ns != 0
-     * mientras corre. */
-    int64_t     cpu_ns;
-    int64_t     run_since_ns;
-    int64_t     cpu_children_ns;        /* getrusage(RUSAGE_CHILDREN) · lo que cosecho wait4 */
+    /* CPU consumida por la caja (src/lucas/jobctl.c), en dos cuentas como las de Linux:
+     *   USUARIO · la lleva el KERNEL por hilo (sched_switch cierra los ciclos de cada
+     *             hilo al sacarlo de la CPU; SOT_OBJ_TCB_CPUTIME los lee).  Es exacta:
+     *             no cuenta a orch ni a otra caja que corriera mientras.  Un hilo que
+     *             sale se lleva su cuenta, asi que se suma aca antes de retirarlo.
+     *   SISTEMA · lo que orch tarda en servir SUS faltas (de lucas_fault_begin a
+     *             lucas_fault_end); cpu_sys_since_ns != 0 mientras se sirve una.
+     * times(), getrusage(), clock_gettime(PROCESS/THREAD_CPUTIME_ID), /proc/pid/stat,
+     * los timers sobre relojes de CPU e ITIMER_VIRTUAL (usuario) / ITIMER_PROF (ambas)
+     * salen de estas dos.  Lo que un hijo consumio se suma al padre al cosecharlo. */
+    int64_t     cpu_dead_user_ns;       /* usuario de los hilos que ya salieron */
+    int64_t     cpu_sys_ns;             /* sistema del proceso entero */
+    int64_t     cpu_sys_main_ns;        /* ...la parte del hilo principal (los demas la llevan en thread_list[].cpu_sys_ns) */
+    int64_t     cpu_sys_since_ns;
+    int64_t     cpu_children_ns;        /* getrusage(RUSAGE_CHILDREN) · usuario de los hijos cosechados */
+    int64_t     cpu_children_sys_ns;    /* ...y su sistema */
+    /* Un plazo que SIGSTOP interrumpio y que la syscall reejecutada al continuar tiene
+     * que RETOMAR, no recomenzar: nanosleep (kind 1) y poll/select con timeout (su
+     * LUCAS_PARK_*).  Lo guarda cancel_all_waits (jobctl.c) con el hilo y el rip de la
+     * syscall; lo consume la syscall al volver a parkear si hilo y rip coinciden, y una
+     * entrada cuyo hilo hizo otra cosa se tira.  Linux lo hace con restart_block. */
+    struct { sot_cap_t tcb; uint64_t rip; uint64_t deadline_ms; uint8_t kind; } stop_restart[LUCAS_PARKS_MAX];
+    /* rip de la syscall que se esta despachando (sobre la instruccion `syscall`), al
+     * lado de cur_fault_tcb; lo compara stop_restart. */
+    uint64_t    cur_fault_rip;
     /* Control de trabajos (jobctl.c).  stopped_sig: la señal que paro la caja (0 =
      * corre).  *_unreported: un wait4(WUNTRACED/WCONTINUED) todavia no informo la
      * parada / la continuacion.  waiting_options: las opciones del wait4 parkeado. */
@@ -1153,13 +1171,16 @@ typedef struct lucas_state {
     uint64_t    waitid_infop_vaddr;
     uint64_t    waiting_infop_vaddr;
     uint8_t     waiting_waitid;
-    /* read() bloqueante sobre timerfd/signalfd/inotify · a donde copiar al despertar */
+    /* read() bloqueante sobre timerfd/signalfd/inotify/eventfd · a donde copiar al despertar.
+     * fdevent_wait_seq: numero de orden del park (global, creciente): cuando dos cajas
+     * esperan el MISMO objeto, lo sirve la que parkeo primero, como la cola FIFO de Linux. */
     uint64_t    fdevent_wait_buf_vaddr;
     uint64_t    fdevent_wait_count;
     int32_t     fdevent_wait_fd;
     sot_cap_t   fdevent_wait_tcb;
-    /* inotify_init1 · instancias (inotify.c) */
-    lucas_inotify_t inotify[LUCAS_INOTIFY_MAX];
+    uint64_t    fdevent_wait_seq;
+    /* (inotify_init1 · las instancias son GLOBALES en inotify.c, como los timerfd: el
+     *  cursor compartido del fd las nombra y fork/dup/pidfd_getfd las comparten) */
     /* getpriority/setpriority y personality (handlers_misc.c) · por PROCESO y heredados por fork, como en Linux (fork copia el
      * struct y estos SI se heredan, a diferencia de la alarma) */
     int8_t      nice;                /* -20..19 */
@@ -1387,6 +1408,7 @@ typedef struct lucas_state {
     struct {
         sot_cap_t  tcb;                 /* 0 = empty slot */
         uint32_t   procd_tid;           /* tid assigned by procd at clone announce · 0 if not announced */
+        int64_t    cpu_sys_ns;          /* tiempo de SISTEMA de este hilo (sus faltas) · jobctl.c; el de usuario lo tiene el kernel */
         uint64_t   robust_list_head;    /* per-thread robust list head ptr · 0 = none registered */
         uint64_t   clear_tid_ptr;       /* per-thread clear_child_tid · 0 = none registered */
         /* sigprocmask(2) es POR HILO.  El campo st->signal_mask de mas abajo

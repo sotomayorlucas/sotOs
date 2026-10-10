@@ -38,7 +38,8 @@ enum { N_read=0, N_write=1, N_open=2, N_close=3, N_poll=7, N_rt_sigaction=13, N_
        N_timerfd_settime=286, N_timerfd_gettime=287, N_waitid=247, N_pidfd_open=434, N_pidfd_send_signal=424,
        N_process_vm_readv=310, N_preadv2=327, N_sync_file_range=277, N_exit_group=231,
        N_dup=32, N_getitimer=36, N_setitimer=38, N_link=86, N_symlink=88, N_chown=92, N_getrusage=98,
-       N_times=100, N_getuid=102, N_getgid=104, N_rename=82, N_utimensat=280, N_pidfd_getfd=438 };
+       N_times=100, N_getuid=102, N_getgid=104, N_rename=82, N_utimensat=280, N_pidfd_getfd=438,
+       N_eventfd2=290, N_socket=41, N_dup2=33 };
 
 /* ---- salida ------------------------------------------------------------ */
 static char obuf[4096]; static int olen;
@@ -675,6 +676,144 @@ static void t_inotify_more(const char *dir)
     (void)S1(N_close, ifd);
 }
 
+/* ====================================================================== */
+/* ---- lo que una parada interrumpe se RETOMA (restart_block) ------------ */
+
+/* el hijo duerme 1000 ms; a los 200 se lo para 600 ms y se lo continua: el nanosleep termina a los ~1000 desde
+ * que empezo (Linux retoma el plazo absoluto), no a los ~1800 (que seria recomenzarlo entero).  El hijo sale con
+ * los decimas de segundo transcurridas y si el nanosleep devolvio 0. */
+static void stop_for(i64 p, i64 before_ms, i64 during_ms)
+{
+    sleep_ms(before_ms); (void)S2(N_kill, p, 19);
+    i32 st = 0; (void)S4(N_wait4, p, &st, 2 /*WUNTRACED*/, 0);
+    sleep_ms(during_ms); (void)S2(N_kill, p, 18);
+}
+static void t_stop_nanosleep_resume(void)
+{
+    i64 p = S0(N_fork);
+    if (p == 0) { i64 t0 = now_ms(); struct ts t = { 1, 0 }; i64 r = S2(N_nanosleep, &t, 0); i64 d = (now_ms() - t0) / 100;
+                  (void)S1(N_exit_group, (d > 100 ? 100 : d) + (r == 0 ? 0 : 100)); }
+    stop_for(p, 200, 600);
+    i64 st = wait_status(p, 0, 0); int code = (st >> 8) & 0xff;
+    check("stop-nanosleep-resume"); outs("rc0="); outd(code < 100); outs(" kept="); outd((code % 100) < 14); outs(" min="); outd((code % 100) >= 9); endl();
+}
+/* idem con poll(…, 1000 ms) sobre un pipe sin datos: vuelve 0 a los ~1000 */
+static void t_stop_poll_resume(void)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 p = S0(N_fork);
+    if (p == 0) { struct { i32 fd; short ev, rev; } pf = { pfd[0], 1, 0 }; i64 t0 = now_ms(); i64 r = S3(N_poll, &pf, 1, 1000);
+                  i64 d = (now_ms() - t0) / 100; (void)S1(N_exit_group, (d > 100 ? 100 : d) + (r == 0 ? 0 : 100)); }
+    stop_for(p, 200, 600);
+    i64 st = wait_status(p, 0, 0); int code = (st >> 8) & 0xff;
+    (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+    check("stop-poll-resume"); outs("rc0="); outd(code < 100); outs(" kept="); outd((code % 100) < 14); outs(" min="); outd((code % 100) >= 9); endl();
+}
+/* epoll_wait no se reinicia nunca: tras la parada vuelve con EINTR */
+static void t_stop_epoll_eintr(void)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 p = S0(N_fork);
+    if (p == 0) { i64 ep = S1(N_epoll_create1, 0); struct { u32 ev; u64 data; } __attribute__((packed)) ev = { 1, 7 };
+                  (void)S4(N_epoll_ctl, ep, 1 /*ADD*/, pfd[0], &ev);
+                  u8 out[12]; i64 r = S4(N_epoll_wait, ep, out, 1, 3000); (void)S1(N_exit_group, r == -4 ? 4 : r == 0 ? 0 : 9); }
+    stop_for(p, 200, 300);
+    i64 st = wait_status(p, 0, 0);
+    (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+    check("stop-epoll-eintr"); outs("code="); outd((st >> 8) & 0xff); endl();
+}
+/* poll con un handler instalado (sin SA_RESTART y con el): EINTR las dos veces, poll no se reinicia nunca */
+static void t_poll_signal_eintr(int restart)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 p = S0(N_fork);
+    if (p == 0) { reset(); install(10, restart); struct { i32 fd; short ev, rev; } pf = { pfd[0], 1, 0 };
+                  i64 r = S3(N_poll, &pf, 1, 3000); (void)S1(N_exit_group, (r == -4 ? 4 : r == 0 ? 0 : 9) + (g_ran ? 10 : 0)); }
+    sleep_ms(150); (void)S2(N_kill, p, 10);
+    i64 st = wait_status(p, 0, 0);
+    (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+    check(restart ? "poll-signal-eintr-restart" : "poll-signal-eintr"); outs("code="); outd((st >> 8) & 0xff); endl();
+}
+
+/* ---- CPU · usuario / sistema / por hilo / de los hijos ------------------ */
+/* gira ~ms CASI sin syscalls (una cada ~20 M de sumas): mide la cuenta de usuario sin que el costo de la
+ * syscall de la maquina (en el señuelo cada una es una falta al orquestador, decenas de µs; en Linux ~100 ns)
+ * entre en el tiempo de sistema que se compara */
+static void spin_quiet_ms(i64 ms) { i64 t0 = now_ms(); volatile u64 x = 0; for (;;) { for (int k = 0; k < 20000000; ++k) x += (u64)k; if (now_ms() - t0 >= ms) break; } }
+static void t_cpu_split(void)
+{
+    i64 ru[18]; memset(ru, 0, sizeof ru);
+    (void)S2(N_getrusage, 0, ru);
+    i64 ut0 = ru[0] * 1000 + ru[1] / 1000, st0 = ru[2] * 1000 + ru[3] / 1000;
+    spin_quiet_ms(200);
+    memset(ru, 0, sizeof ru); (void)S2(N_getrusage, 0, ru);
+    i64 ut1 = ru[0] * 1000 + ru[1] / 1000, st1 = ru[2] * 1000 + ru[3] / 1000;
+    i64 t0 = now_ms(); while (now_ms() - t0 < 200) { for (int k = 0; k < 200; ++k) (void)S0(N_getppid); }   /* tormenta de syscalls */
+    memset(ru, 0, sizeof ru); (void)S2(N_getrusage, 0, ru);
+    i64 st2 = ru[2] * 1000 + ru[3] / 1000;
+    i64 tms[4] = { 0, 0, 0, 0 }; (void)S1(N_times, tms);
+    struct ts pt, tt; (void)S2(N_clock_gettime, 2, &pt); (void)S2(N_clock_gettime, 3, &tt);
+    i64 pms = pt.s * 1000 + pt.ns / 1000000, tms_ = tt.s * 1000 + tt.ns / 1000000;
+    memset(ru, 0, sizeof ru); (void)S2(N_getrusage, 1 /*RUSAGE_THREAD*/, ru);
+    i64 th = ru[0] * 1000 + ru[1] / 1000 + ru[2] * 1000 + ru[3] / 1000;
+    /* los numeros crudos NO son un CHECK (difieren por maquina): quedan en la salida para leerlos cuando algo no cuadra */
+    outs("INFO cpu-split ut0="); outd(ut0); outs(" st0="); outd(st0); outs(" ut1="); outd(ut1); outs(" st1="); outd(st1); outs(" st2="); outd(st2); outs(" tms=");
+    outd(tms[0]); outs("/"); outd(tms[1]); outs(" proc="); outd(pms); outs(" thread="); outd(tms_); outs(" rthread="); outd(th); endl();
+    check("cpu-split"); outs("user_grew="); outd(ut1 - ut0 >= 100); outs(" sys_small="); outd(st1 - st0 <= 50); outs(" sys_grew="); outd(st2 - st1 >= 20);
+    outs(" tstime="); outd(tms[1] > 0); outs(" thread_eq="); outd(pms - tms_ < 60 && tms_ - pms < 60);
+    outs(" rthread_eq="); outd(pms - th < 60 && th - pms < 60); endl();
+}
+static void t_cpu_children(void)
+{
+    i64 p = S0(N_fork);
+    if (p == 0) { spin_ms(150); (void)S1(N_exit_group, 0); }
+    (void)wait_status(p, 0, 0);
+    i64 ru[18]; memset(ru, 0, sizeof ru); (void)S2(N_getrusage, -1 /*RUSAGE_CHILDREN*/, ru);
+    i64 cu = ru[0] * 1000 + ru[1] / 1000;
+    i64 tms[4] = { 0, 0, 0, 0 }; (void)S1(N_times, tms);
+    check("cpu-children"); outs("child_cpu="); outd(cu >= 50 && cu <= 5000); outs(" cutime="); outd(tms[2] >= 3); endl();
+}
+
+/* ---- pidfd_getfd sobre eventfd / inotify / signalfd / socket · eventfd bloqueante --- */
+static void t_pidfd_getfd_kinds(const char *dir)
+{
+    char f[128]; join(f, dir, "/pg.txt");
+    i64 nextfd = S1(N_dup, 0); (void)S1(N_close, nextfd);   /* el hijo abre 4 fds a partir de aca, en este orden */
+    i64 p = S0(N_fork);
+    if (p == 0) {
+        (void)S2(N_eventfd2, 7, 0);                         /* nextfd     */
+        i64 ifd = S1(N_inotify_init1, 0x800);               /* nextfd + 1 */
+        (void)S3(N_inotify_add_watch, ifd, dir, 0x100 /*IN_CREATE*/);
+        u64 m = 1ull << 9; (void)S4(N_signalfd4, -1, &m, 8, 0x800);   /* nextfd + 2 · SIGUSR1 */
+        (void)S3(N_socket, 2 /*AF_INET*/, 1 /*SOCK_STREAM*/, 0);     /* nextfd + 3 */
+        sleep_ms(2500); (void)S1(N_exit_group, 0);
+    }
+    sleep_ms(150);
+    i64 pfd = S2(N_pidfd_open, p, 0);
+    i64 efd = S3(N_pidfd_getfd, pfd, nextfd, 0), ifd = S3(N_pidfd_getfd, pfd, nextfd + 1, 0);
+    i64 sfd = S3(N_pidfd_getfd, pfd, nextfd + 2, 0), kfd = S3(N_pidfd_getfd, pfd, nextfd + 3, 0);
+    u64 v = 0; i64 en = efd >= 0 ? S3(N_read, efd, &v, 8) : -1;
+    i64 fd = S3(N_open, f, 0x41, 0644); (void)S1(N_close, fd);
+    u8 ib[256]; i64 in_ = ifd >= 0 ? S3(N_read, ifd, ib, sizeof ib) : -1;   /* el vigia lo puso el hijo; el evento lo lee el padre */
+    block(10, 1); (void)S2(N_kill, S0(N_getpid), 10);
+    u8 sb[128]; memset(sb, 0, sizeof sb); i64 sn = sfd >= 0 ? S3(N_read, sfd, sb, 128) : -1;   /* las señales de QUIEN LEE */
+    u32 ssi = 0; memcpy(&ssi, sb, 4); block(10, 0);
+    { i64 cl[4] = { efd, ifd, sfd, kfd }; for (int i = 0; i < 4; ++i) if (cl[i] >= 0) (void)S1(N_close, cl[i]); }
+    (void)S1(N_close, pfd); (void)S1(N_unlink, f);
+    (void)S2(N_kill, p, 9); (void)wait_status(p, 0, 0);
+    check("pidfd-getfd-kinds"); outs("eventfd="); outd(en == 8 ? (i64)v : en); outs(" inotify="); outd(in_ > 0);
+    outs(" signalfd="); outd(sn == 128 ? (i64)ssi : sn); outs(" socket="); outd(kfd >= 0); endl();
+}
+static void t_eventfd_block(void)
+{
+    i64 efd = S2(N_eventfd2, 0, 0);
+    i64 p = S0(N_fork);
+    if (p == 0) { sleep_ms(200); u64 five = 5; (void)S3(N_write, efd, &five, 8); (void)S1(N_exit_group, 0); }
+    i64 t0 = now_ms(); u64 v = 0; i64 n = S3(N_read, efd, &v, 8); i64 dt = now_ms() - t0;
+    (void)wait_status(p, 0, 0); (void)S1(N_close, efd);
+    check("eventfd-block"); outs("n="); outd(n); outs(" v="); outd((i64)v); outs(" waited="); outd(dt >= 100); endl();
+}
+
 int cmain(long argc, char **argv)
 {
     my_pid = S0(N_getpid);
@@ -692,6 +831,8 @@ int cmain(long argc, char **argv)
     t_pidfd_waitid(); t_process_vm(); t_preadv2_sync(dir); t_inotify(dir); t_signalfd(); t_exec_reset();
     t_stop_cont_sleeping(); t_stop_cont_busy(); t_stop_self_parked(); t_waitid_stopped(); t_sigchld_stop(); t_sig_busy_loop();
     t_timerfd_fork(); t_pidfd_getfd(); t_cputime(); t_timer_cputime(); t_itimer_virtual(); t_inotify_more(dir);
+    t_stop_nanosleep_resume(); t_stop_poll_resume(); t_stop_epoll_eintr(); t_poll_signal_eintr(0); t_poll_signal_eintr(1);
+    t_cpu_split(); t_cpu_children(); t_pidfd_getfd_kinds(dir); t_eventfd_block();
     (void)S1(N_rmdir, dir);
     outs("DONE\n"); oflush();
     return 0;

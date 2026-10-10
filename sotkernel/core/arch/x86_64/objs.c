@@ -1360,6 +1360,28 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		r = (int64_t)(((uint64_t)t->probe_cpuid << 32) | (uint64_t)t->probe_rdtsc);
 		break;
 	}
+	case SOT_OBJ_TCB_CPUTIME: {
+		/* SOLO LECTURA · nanosegundos de CPU que el hilo lleva ejecutados: los ciclos que sched_switch le fue cerrando
+		 * (tsc_run), mas los del tramo abierto si es el hilo que esta corriendo ahora.  Es la cuenta que un Linux lleva en
+		 * utime: orch la suma por proceso para times/getrusage/clock_gettime, y por hilo para CLOCK_THREAD_CPUTIME_ID.
+		 * Un TCB sin hilo vivo es error, como en TCB_PROBES: «no hay a quien medirle» no es cero.  Permiso 2. */
+		struct tcbobj *tb;
+		struct tcb *t;
+		uint64_t cyc;
+		extern uint64_t tsc_hz;
+
+		s = slot_at(cur, a1);
+		if ((tb = slot_payload(s, T_TCB, 2)) == NULL)
+			break;
+		t = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
+		if (t == NULL || tsc_hz == 0)
+			break;
+		cyc = t->tsc_run;
+		if (t == cur && this_cpu()->switch_tsc != 0)
+			cyc += rdtsc() - this_cpu()->switch_tsc;
+		r = (int64_t)((cyc / tsc_hz) * 1000000000ULL + (cyc % tsc_hz) * 1000000000ULL / tsc_hz);
+		break;
+	}
 	case SOT_OBJ_FRAME_ADDR: {
 		struct kobj *o;
 

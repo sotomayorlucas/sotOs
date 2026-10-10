@@ -5048,6 +5048,9 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
                 lucas_pipe_add_reader(src->pipe);
             } else if (src->kind == LUCAS_FD_PIPE_WRITE && src->pipe) {
                 lucas_pipe_add_writer(src->pipe);
+            } else if (src->kind == LUCAS_FD_SOCKET && (src->tcp_conn || src->lwip_sess)) {
+                extern void lucas_socket_addref(lucas_fd_t *);
+                lucas_socket_addref(dst);            /* la conexion TCP se cuenta como un pipe (ver dup2) */
             } else if (src->kind == LUCAS_FD_VFS && src->mount &&
                        src->mount->ops->dup_handle && src->handle) {
                 /* Give the dup its OWN backend handle (same open file) so closing
@@ -5588,6 +5591,12 @@ int64_t lucas_sys_dup2(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
         lucas_pipe_add_reader(src->pipe);
     } else if (src->kind == LUCAS_FD_PIPE_WRITE && src->pipe) {
         lucas_pipe_add_writer(src->pipe);
+    } else if (src->kind == LUCAS_FD_SOCKET && (src->tcp_conn || src->lwip_sess)) {
+        /* Una conexion TCP se cuenta igual que el canal AF_UNIX de abajo: `nc -e` hace
+         * dup2(sock, 0/1/2) y close(sock) antes del exec, y sin la cuenta ese close
+         * mandaba el FIN y el shell remoto nacia sin conexion (handlers_net.c). */
+        extern void lucas_socket_addref(lucas_fd_t *);
+        lucas_socket_addref(dst);
     } else if (src->kind == LUCAS_FD_SOCKET && src->unix_chan_idx1) {
         /* A socketpair channel end (busybox wget's https path: dup2(sp,0)→dup2(0,1)
          * then close the original) is refcounted exactly like a pipe.  A plain

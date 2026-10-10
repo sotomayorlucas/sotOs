@@ -47,6 +47,13 @@ static inline uint64_t lucas_mono_ms_from_now(uint64_t ns)
     uint64_t d = now_ms + (ns + 999999ULL) / 1000000ULL;
     return d ? d : 1;
 }
+/* El plazo de un poll/select que se vuelve a parkear tras un SIGSTOP/SIGCONT es el que tenia (jobctl.c), no `fresh`. */
+static inline uint64_t park_deadline_kept_or(lucas_state_t *st, int kind, uint64_t fresh)
+{
+    extern uint64_t lucas_stop_restart_take(lucas_state_t *, uint8_t);
+    uint64_t kept = lucas_stop_restart_take(st, (uint8_t)kind);
+    return kept ? kept : fresh;
+}
 
 extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                                  const void *src_buf, size_t size);
@@ -1026,12 +1033,13 @@ int64_t lucas_sys_setitimer(lucas_state_t *st, uint64_t which, uint64_t new_val,
         nv.it_iv_us < 0 || nv.it_iv_us >= 1000000)
         return -(int64_t)LX_EINVAL;
     if (which != 0) {
-        /* ITIMER_VIRTUAL / ITIMER_PROF · en CPU consumida por la caja (jobctl.c), que
-         * aca no separa usuario de sistema: los dos miden lo mismo.  Vencen SIGVTALRM /
-         * SIGPROF en lucas_timers_tick. */
+        /* ITIMER_VIRTUAL mide el tiempo de USUARIO de la caja (el que cuenta el kernel por hilo) e
+         * ITIMER_PROF usuario + sistema (jobctl.c), como en Linux.  Vencen SIGVTALRM / SIGPROF en
+         * lucas_timers_tick. */
         extern int64_t lucas_cpu_ns(const lucas_state_t *);
+        extern int64_t lucas_cpu_user_ns(const lucas_state_t *);
         const int k = (int)which - 1;
-        const int64_t cpu = lucas_cpu_ns(st);
+        const int64_t cpu = k == 0 ? lucas_cpu_user_ns(st) : lucas_cpu_ns(st);
         int64_t prev_left = st->itimer_cpu_deadline_ns[k] ? st->itimer_cpu_deadline_ns[k] - cpu : 0;
         if (prev_left < 0) prev_left = 0;
         int64_t prev_interval = st->itimer_cpu_interval_ns[k];
@@ -1065,8 +1073,9 @@ int64_t lucas_sys_getitimer(lucas_state_t *st, uint64_t which, uint64_t cur_val,
         if (which == 0) itimer_fill(&o, lucas_timer_remaining_ns(st), st->alarm_interval_ns);
         else {
             extern int64_t lucas_cpu_ns(const lucas_state_t *);
+            extern int64_t lucas_cpu_user_ns(const lucas_state_t *);
             const int k = (int)which - 1;
-            int64_t left = st->itimer_cpu_deadline_ns[k] ? st->itimer_cpu_deadline_ns[k] - lucas_cpu_ns(st) : 0;
+            int64_t left = st->itimer_cpu_deadline_ns[k] ? st->itimer_cpu_deadline_ns[k] - (k == 0 ? lucas_cpu_user_ns(st) : lucas_cpu_ns(st)) : 0;
             if (left < 0) left = 0;
             itimer_fill(&o, left, st->itimer_cpu_interval_ns[k]);
         }
@@ -1815,6 +1824,10 @@ static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
         if (want_ms == 0) return 0;                  /* sub-millisecond, already done */
         deadline_ms = now_ms + want_ms;
     }
+    /* Reejecutada tras un SIGSTOP/SIGCONT: el plazo es el que tenia, no uno nuevo (jobctl.c · como restart_block). */
+    { extern uint64_t lucas_stop_restart_take(lucas_state_t *, uint8_t);
+      uint64_t kept = lucas_stop_restart_take(st, 1);
+      if (kept) { if ((int64_t)(kept - now_ms) <= 0) return 0; deadline_ms = kept; } }
 
     /* A cslot of our OWN.  This used to reuse console_reply_cslot, which the
      * three console parks share; the Delete below would then have thrown away a
@@ -2397,11 +2410,14 @@ int64_t lucas_sys_clock_gettime(lucas_state_t *st, uint64_t clockid,
     if (tp_vaddr) {
         int64_t sec, nsec;
         if ((int)clockid == LX_CLOCK_PROCESS_CPUTIME_ID || (int)clockid == LX_CLOCK_THREAD_CPUTIME_ID) {
-            /* CPU consumida por la caja (jobctl.c) · la MISMA cuenta que times() y
-             * getrusage(): antes esto daba el monotonico desde el arranque y aquellas
-             * daban cero, dos respuestas distintas a la misma pregunta. */
+            /* CPU consumida (jobctl.c) · la MISMA cuenta que times() y getrusage().  La del
+             * PROCESO es usuario + sistema de todos sus hilos; la del HILO es lo que el
+             * kernel conto para el que pregunta (su tiempo de usuario, por TCB). */
             extern int64_t lucas_cpu_ns(const lucas_state_t *);
-            int64_t cpu = lucas_cpu_ns(st);
+            extern int64_t lucas_cpu_thread_ns(const lucas_state_t *, sot_cap_t);
+            int64_t cpu = (int)clockid == LX_CLOCK_THREAD_CPUTIME_ID
+                        ? lucas_cpu_thread_ns(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb)
+                        : lucas_cpu_ns(st);
             sec = cpu / 1000000000LL; nsec = cpu % 1000000000LL;
         } else if (desde_el_arranque) {
             lucas_now_monotonic(&sec, &nsec);
@@ -2544,11 +2560,10 @@ void lucas_proc_terminate_by_signal(lucas_state_t *target, int signo)
         extern void sotbox_record_exit_x(lucas_state_t *, int);
         extern int  sotbox_try_wakeup_waiter_x(int, int, uint32_t, int, int);
         extern void lucas_signals_child_exited(lucas_state_t *, int, int);
-        extern void lucas_cpu_account_enter(lucas_state_t *);
+        extern void lucas_cpu_child_reaped(lucas_state_t *, lucas_state_t *);
         int ppid = (target->parent_slot >= 0) ? (target->parent_slot + 1) : 0;
-        lucas_cpu_account_enter(target);                       /* su CPU pasa al padre (RUSAGE_CHILDREN) */
-        { lucas_state_t *par0 = (target->parent_slot >= 0) ? sotbox_get_slot(target->parent_slot) : NULL;
-          if (par0) par0->cpu_children_ns += target->cpu_ns + target->cpu_children_ns; }
+        /* su CPU pasa al padre (RUSAGE_CHILDREN) · ahora, que sus TCBs todavia existen */
+        lucas_cpu_child_reaped((target->parent_slot >= 0) ? sotbox_get_slot(target->parent_slot) : NULL, target);
         sotbox_record_exit_x(target, ppid);
         /* If the genuine parent is waiting for this pid · wake it. */
         sotbox_try_wakeup_waiter_x(target->synthetic_pid, (int)target->proc_id,
@@ -3162,7 +3177,7 @@ static int64_t console_select(lucas_state_t *st, uint64_t nfds, uint64_t rfds,
                                             (uintptr_t)wfds, (uintptr_t)efds,
                                             rfds_orig);
         if (pk == LUCAS_WAIT4_DEFERRED) {
-            if (sel_timeout_ns) lucas_park_set_deadline(st, LUCAS_PARK_SELECT, lucas_mono_ms_from_now(sel_timeout_ns));
+            if (sel_timeout_ns) lucas_park_set_deadline(st, LUCAS_PARK_SELECT, park_deadline_kept_or(st, LUCAS_PARK_SELECT, lucas_mono_ms_from_now(sel_timeout_ns)));
             return pk;
         }
         /* park unavailable → fall through to the immediate scan result. */
@@ -3230,7 +3245,7 @@ int64_t lucas_sys_poll(lucas_state_t *st,
         if (pk == LUCAS_WAIT4_DEFERRED) {
             /* timeout finito → el park tiene plazo y vuelve con 0 al vencer (antes
              * un poll(…, 100) sin evento se quedaba parkeado para siempre). */
-            if ((int)timeout > 0) lucas_park_set_deadline(st, LUCAS_PARK_POLL, lucas_mono_ms_from_now((uint64_t)(int)timeout * 1000000ULL));
+            if ((int)timeout > 0) lucas_park_set_deadline(st, LUCAS_PARK_POLL, park_deadline_kept_or(st, LUCAS_PARK_POLL, lucas_mono_ms_from_now((uint64_t)(int)timeout * 1000000ULL)));
             return pk;
         }
         /* park unavailable (cap-alloc/SaveCaller failed) → fall through. */
@@ -3294,8 +3309,8 @@ int64_t lucas_sys_ppoll(lucas_state_t *st,
             if (timeout != 0) {
                 struct { int64_t tv_sec; int64_t tv_nsec; } ts = { 0, 0 };
                 if (lucas_copy_from_client(st, (uintptr_t)timeout, &ts, sizeof(ts)) == 0 && ts.tv_sec >= 0)
-                    lucas_park_set_deadline(st, LUCAS_PARK_POLL,
-                        lucas_mono_ms_from_now((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec));
+                    lucas_park_set_deadline(st, LUCAS_PARK_POLL, park_deadline_kept_or(st, LUCAS_PARK_POLL,
+                        lucas_mono_ms_from_now((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec)));
             }
             return pk;
         }
