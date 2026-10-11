@@ -337,6 +337,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->parent_slot       = parent->slot_index;
     child->parent_proc_id    = parent->proc_id;
     child->child_storage_idx = local_idx;
+    printf("[fork] storage idx=%d → hijo (de pid=%d)\n", local_idx, parent->synthetic_pid);
     child->text_owner_slot   = -1;     /* set below iff share_region_ro shares TEXT */
     /* child->vka stays the inherited parent value for now; overwritten below
      * (after the arena acquire) before any allocation. */
@@ -847,6 +848,7 @@ void sotbox_fork_release_storage(lucas_state_t *st)
 {
     if (st && st->child_storage_idx >= 0 &&
         st->child_storage_idx < (int)(SOTBOX_MAX_SLOTS - 1)) {
+        printf("[fork] storage idx=%d liberado (pid=%d)\n", st->child_storage_idx, st->synthetic_pid);
         child_storage_used[st->child_storage_idx] = false;
         st->child_storage_idx = -1;
     }
@@ -906,6 +908,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     child->parent_slot       = parent->slot_index;
     child->parent_proc_id    = parent->proc_id;
     child->child_storage_idx = local_idx;
+    printf("[fork] storage idx=%d → hijo (de pid=%d)\n", local_idx, parent->synthetic_pid);
     child->text_owner_slot   = -1;     /* shares the WHOLE vspace, not a TEXT cap-copy set */
     child->procd_slot        = 0;
     /* Owned caps we re-allocate below (DO NOT reset client_vspace / _abs / cnode:

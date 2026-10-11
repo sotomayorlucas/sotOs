@@ -140,7 +140,9 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                      * compares against; CLOCK_REALTIME here is the synthetic
                      * wall clock, which advances at the same rate, so the
                      * rebase is a subtraction rather than a conversion. */
-                    uint64_t base_ms = now_ms;
+                    /* el monotonico del invitado lleva el uptime de la persona (ver nanosleep_park) */
+                    extern int64_t lucas_persona_uptime_offset(void);
+                    uint64_t base_ms = now_ms + (uint64_t)lucas_persona_uptime_offset() * 1000ull;
                     if (op & (uint64_t)LX_FUTEX_CLOCK_REALTIME) {
                         int64_t r_s = 0, r_ns = 0;
                         lucas_now_realtime(&r_s, &r_ns);

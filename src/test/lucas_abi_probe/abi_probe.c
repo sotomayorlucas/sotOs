@@ -39,7 +39,7 @@ enum { N_read=0, N_write=1, N_open=2, N_close=3, N_poll=7, N_rt_sigaction=13, N_
        N_process_vm_readv=310, N_preadv2=327, N_sync_file_range=277, N_exit_group=231,
        N_dup=32, N_getitimer=36, N_setitimer=38, N_link=86, N_symlink=88, N_chown=92, N_getrusage=98,
        N_times=100, N_getuid=102, N_getgid=104, N_rename=82, N_utimensat=280, N_pidfd_getfd=438,
-       N_eventfd2=290, N_socket=41, N_dup2=33 };
+       N_eventfd2=290, N_socket=41, N_dup2=33, N_clock_nanosleep=230, N_futex=202 };
 
 /* ---- salida ------------------------------------------------------------ */
 static char obuf[4096]; static int olen;
@@ -53,7 +53,7 @@ static void endl(void) { outs("\n"); oflush(); }
 static void errname(i64 rc) {
     switch (-rc) { case 4: outs("EINTR"); break; case 11: outs("EAGAIN"); break; case 22: outs("EINVAL"); break;
         case 3: outs("ESRCH"); break; case 1: outs("EPERM"); break; case 2: outs("ENOENT"); break; case 9: outs("EBADF"); break;
-        case 10: outs("ECHILD"); break; case 29: outs("ESPIPE"); break; case 95: outs("EOPNOTSUPP"); break; case 38: outs("ENOSYS"); break;
+        case 10: outs("ECHILD"); break; case 110: outs("ETIMEDOUT"); break; case 29: outs("ESPIPE"); break; case 95: outs("EOPNOTSUPP"); break; case 38: outs("ENOSYS"); break;
         default: if (rc < 0) { outs("E"); outd(-rc); } else outd(rc); }
 }
 
@@ -814,6 +814,34 @@ static void t_eventfd_block(void)
     check("eventfd-block"); outs("n="); outd(n); outs(" v="); outd((i64)v); outs(" waited="); outd(dt >= 100); endl();
 }
 
+/* ---- plazos ABSOLUTOS sobre el monotonico (lo que hacen time.sleep de Python y pthread_cond_timedwait) ----
+ * El monotonico que el proceso lee es el mismo contra el que se compara el plazo: si no, el plazo queda en otro
+ * reloj (en el señuelo, dos dias de uptime declarado de diferencia) y el sueño no vuelve nunca. */
+static void t_abs_sleep_after_eintr(void)
+{
+    reset(); install(14, 0);
+    struct { i64 is, ius, vs, vus; } it = { 0, 0, 0, 200000 };
+    (void)S3(N_setitimer, 0, &it, 0);
+    struct ts now; (void)S2(N_clock_gettime, 1, &now);
+    struct ts dl = { now.s + 1, now.ns };
+    i64 t0 = now_ms(), r; int eintr = 0;
+    do { r = S4(N_clock_nanosleep, 1, 1 /*TIMER_ABSTIME*/, &dl, 0); if (r == -4) eintr++; } while (r == -4 && eintr < 5);
+    i64 dt = now_ms() - t0;
+    set_disp(14, 0);
+    check("abs-sleep-after-eintr"); outs("rc="); errname(r); outs(" eintr="); outd(eintr); outs(" ran="); outd(g_ran);
+    outs(" ontime="); outd(dt >= 900 && dt < 2000); endl();
+}
+static void t_futex_abs_timeout(void)
+{
+    static volatile i32 word = 0;
+    struct ts now; (void)S2(N_clock_gettime, 1, &now);
+    i64 ns = now.ns + 300000000; struct ts dl = { now.s + ns / 1000000000, ns % 1000000000 };
+    i64 t0 = now_ms();
+    i64 r = sc(N_futex, (i64)&word, 9 /*FUTEX_WAIT_BITSET*/ | 128 /*PRIVATE*/, 0, (i64)&dl, 0, -1);
+    i64 dt = now_ms() - t0;
+    check("futex-abs-timeout"); outs("rc="); errname(r); outs(" ontime="); outd(dt >= 250 && dt < 1500); endl();
+}
+
 int cmain(long argc, char **argv)
 {
     my_pid = S0(N_getpid);
@@ -833,6 +861,7 @@ int cmain(long argc, char **argv)
     t_timerfd_fork(); t_pidfd_getfd(); t_cputime(); t_timer_cputime(); t_itimer_virtual(); t_inotify_more(dir);
     t_stop_nanosleep_resume(); t_stop_poll_resume(); t_stop_epoll_eintr(); t_poll_signal_eintr(0); t_poll_signal_eintr(1);
     t_cpu_split(); t_cpu_children(); t_pidfd_getfd_kinds(dir); t_eventfd_block();
+    t_abs_sleep_after_eintr(); t_futex_abs_timeout();
     (void)S1(N_rmdir, dir);
     outs("DONE\n"); oflush();
     return 0;

@@ -1287,6 +1287,8 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
             (void)lucas_copy_to_client(st, st->waiting_status_vaddr,
                                         &wstatus, sizeof(wstatus));
         }
+        { extern void lucas_wait_write_rusage(lucas_state_t *, uint64_t);   /* wait4(…, rusage) · `time` (jobctl.c) */
+          lucas_wait_write_rusage(st, st->waiting_rusage_vaddr); st->waiting_rusage_vaddr = 0; }
         if (st->waiting_waitid && st->waiting_infop_vaddr) {   /* waitid(2) · siginfo_t */
             extern int lucas_waitid_write_info(lucas_state_t *, uint64_t, int, int);
             (void)lucas_waitid_write_info(st, st->waiting_infop_vaddr,

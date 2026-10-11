@@ -932,6 +932,14 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 ret = lucas_tcp_send(st, fd, buf_vaddr, count);  /* routes to the right stack */
                 break;
             }
+            if (e->connect_peer_ip_be || (e->sock_typefam & 0xFFFF) == 2 /*SOCK_DGRAM*/) {
+                /* write() sobre un UDP conectado es sendto() sin destino (el peer del connect): el
+                 * resolver de busybox manda la consulta DNS asi, y recibia EBADF -- "nslookup: write
+                 * to '10.0.0.1': Bad file descriptor" en vez del timeout de un Linux sin red (medido). */
+                extern int64_t lucas_sys_sendto(lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+                ret = lucas_sys_sendto(st, fd, buf_vaddr, count, 0, 0, 0);
+                break;
+            }
             return -(int64_t)LX_EBADF;
         default:
             /* Legacy path: treat fd 1/2 as stdio for old-style initialised fds
@@ -3962,14 +3970,15 @@ static size_t emit_mount_children(lucas_state_t *st, lucas_fd_t *e,
                 ++idx; continue;
             }
         }
-        /* tipo: el que declara el propio montaje sobre su raiz */
+        /* tipo: el que declara el propio montaje sobre su raiz.  Un montaje cuya raiz NO se puede
+         * stat-ear es un PREFIJO de ruteo, no un nombre (el de las pty, "/dev/p", cubre /dev/ptmx y
+         * /dev/pts/N): no se lista.  Se listaba, y `ls /dev` decia "ls: /dev/p: No such file" (medido). */
         uint8_t dt = LX_DT_REG;
         {
             struct lx_stat sb;
             memset(&sb, 0, sizeof(sb));
-            if (mp->ops && mp->ops->stat && mp->ops->stat(mp->backend_state, "/", &sb) >= 0 &&
-                (sb.st_mode & LX_S_IFMT) == LX_S_IFDIR)
-                dt = LX_DT_DIR;
+            if (!mp->ops || !mp->ops->stat || mp->ops->stat(mp->backend_state, "/", &sb) < 0) { ++idx; continue; }
+            if ((sb.st_mode & LX_S_IFMT) == LX_S_IFDIR) dt = LX_DT_DIR;
         }
         size_t nlen = strlen(nm);
         size_t reclen = (19 + nlen + 1 + 7) & ~(size_t)7;

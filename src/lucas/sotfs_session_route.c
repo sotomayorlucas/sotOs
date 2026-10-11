@@ -155,11 +155,17 @@ int lucas_sotfs_route_stat(uint32_t session, const char *path, struct lx_stat *o
      * st_blocks (int64_t), st_nlink (uint64_t), st_dev (uint64_t),
      * st_ino (uint64_t), st_mtime (uint64_t), st_atime (uint64_t),
      * st_ctime (uint64_t) — all direct fields, no nested tv_sec. */
-    out->st_mode    = in->mode ? in->mode : 0100644u;
+    /* el TIPO sale del inodo: `mode` guarda solo los permisos para un directorio creado por mkdir (0755), y sin
+     * S_IFDIR `ls` lo mostraba como "?rwxr-xr-x" y un open(O_CREAT) adentro daba ENOTDIR -- `mkdir -p /root/.ssh`
+     * seguido de `>> /root/.ssh/authorized_keys` fallaba (medido en la sesion de pentest) */
+    uint32_t perm = in->mode ? in->mode : 0644u;
+    if ((perm & 0170000u) == 0) perm |= (in->kind == SOTFS_KIND_DIR) ? 0040000u : 0100000u;
+    out->st_mode    = perm;
+    if (in->kind == SOTFS_KIND_DIR) out->st_nlink = 2;
     out->st_size    = (int64_t)in->size;
     out->st_blksize = 4096;
     out->st_blocks  = ((int64_t)in->size + 511) / 512;
-    out->st_nlink   = 1;
+    if (out->st_nlink == 0) out->st_nlink = 1;
     out->st_dev     = 1;
     out->st_ino     = (uint64_t)id + 300000u;
     out->st_mtime   = (uint64_t)in->mtime_sec;

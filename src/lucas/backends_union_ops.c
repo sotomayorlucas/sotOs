@@ -50,6 +50,7 @@ extern const vfs_ops_t vfs_static_ops;
 extern void *vfs_static_state(void);
 
 #define O_CREAT_BIT   0x40
+#define O_TRUNC_BIT   0x200
 #define O_WRONLY_BIT  1
 #define O_RDWR_BIT    2
 #define UNION_GD_MAX  96      /* merged-dirent buffer cap per open dir handle */
@@ -152,6 +153,33 @@ static int union_base_has(union_state_t *us, const char *path)
     return us->base_ops->stat(us->base_state, path, &st) == 0;
 }
 
+/* Copy-up · trae el contenido de la BASE al upper, entero, para que una escritura
+ * parcial (append, reescritura en sitio) parta de lo que habia.  0 si quedo. */
+static void union_upper_mkparents(union_state_t *us, const char *path);
+static int union_copy_up(union_state_t *us, const char *path)
+{
+    static uint8_t cbuf[16384];
+    void *bh = NULL, *uhd = NULL;
+    if (!us->base_ops->open || !us->base_ops->read || !us->upper_ops->open || !us->upper_ops->write) return -30;
+    if (us->base_ops->open(us->base_state, path, 0 /*O_RDONLY*/, 0, &bh) != 0 || !bh) return -2;
+    union_upper_mkparents(us, path);
+    int rc = us->upper_ops->open(&us->upper, path, O_CREAT_BIT | O_WRONLY_BIT | O_TRUNC_BIT, 0644, &uhd);
+    if (rc != 0 || !uhd) { if (us->base_ops->close) us->base_ops->close(us->base_state, bh); return rc ? rc : -30; }
+    int64_t off = 0;
+    for (;;) {
+        int64_t got = us->base_ops->read(us->base_state, bh, cbuf, sizeof(cbuf), off);
+        if (got <= 0) { if (got < 0) rc = (int)got; break; }
+        int64_t put = us->upper_ops->write(&us->upper, uhd, cbuf, (size_t)got, off);
+        if (put != got) { rc = put < 0 ? (int)put : -28; break; }
+        off += got;
+        if (got < (int64_t)sizeof(cbuf)) break;
+    }
+    if (us->upper_ops->close) us->upper_ops->close(&us->upper, uhd);
+    if (us->base_ops->close)  us->base_ops->close(us->base_state, bh);
+    printf("[union] copy-up %s · %lld bytes de la base al upper%s\n", path, (long long)off, rc ? " (INCOMPLETO)" : "");
+    return rc;
+}
+
 /* mkdir -p the PARENT directory chain of `path` in the upper (idempotent). */
 static void union_upper_mkparents(union_state_t *us, const char *path)
 {
@@ -203,11 +231,18 @@ static int u_open(void *backend, const char *path, int flags, uint32_t mode,
                 char wp[SOTFS_MAX_NAME + 128];
                 if (union_whiteout_path(path, wp, sizeof(wp)) == 0 && us->upper_ops->unlink)
                     us->upper_ops->unlink(&us->upper, wp);
+            } else if (!(flags & O_TRUNC_BIT) && !union_upper_has(us, path) && union_base_has(us, path)) {
+                /* COPY-UP · el archivo EXISTE en la base y se abre para escribir sin
+                 * truncarlo (`>>`, un editor que reescribe en sitio): el upper arranca
+                 * con el contenido de la base.  Antes se creaba vacio y `echo x >>
+                 * /etc/passwd` dejaba un passwd de UNA linea (medido): la escritura mas
+                 * comun de un atacante borraba el archivo que queria extender. */
+                (void)union_copy_up(us, path);
             }
         } else if (!union_upper_has(us, path)) {
-            /* modify a base-only file without O_CREAT · copy-up not yet supported. */
-            uh->in_use = false;
-            return -30; /* -EROFS · documented deferral */
+            if (!union_base_has(us, path)) { uh->in_use = false; return -2; /* -ENOENT */ }
+            union_upper_mkparents(us, path);
+            if (union_copy_up(us, path) != 0) { uh->in_use = false; return -30; /* -EROFS */ }
         }
         void *sub = NULL;
         int rc = us->upper_ops->open(&us->upper, path, flags, mode, &sub);

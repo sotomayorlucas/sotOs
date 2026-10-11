@@ -1159,6 +1159,12 @@ typedef struct lucas_state {
     uint8_t     stop_unreported;
     uint8_t     cont_unreported;
     int32_t     waiting_options;
+    /* wait4(…, rusage) · a donde escribir el struct rusage del hijo cosechado (0 = NULL).
+     * last_child_*: la CPU del ULTIMO hijo que paso al padre (lucas_cpu_child_reaped); es
+     * lo que `time` de busybox muestra como user/sys (antes leia basura: horas). */
+    uint64_t    waiting_rusage_vaddr;
+    int64_t     last_child_user_ns;
+    int64_t     last_child_sys_ns;
     /* rt_sigsuspend/pause · la mascara que el handler tiene que dejar puesta al
      * retornar: Linux la guarda aparte (saved_sigmask) y sigreturn la restaura.
      * Un park por caja: una segunda sigsuspend concurrente en otro hilo pisa esto. */

@@ -427,14 +427,12 @@ void truth_get_machine(const struct lucas_state *st, struct truth_machine *out)
     out->mem_max     = 0;
     out->mem_current = used;
 
-    /* Identidad en la jerarquia unificada.  Una raiz pelada ("0::/") le dice a
-     * systemd-detect-virt y a cualquier heuristica anti-analisis que algo no
-     * esta bien; una caja modelada como contenedor OCI tiene su propio nodo. */
-    {
-        unsigned pid = (st != NULL) ? (unsigned)truth_display_pid((struct lucas_state *)st) : 1u;
-        snprintf(out->cgroup_path, sizeof(out->cgroup_path),
-                 "/docker/%016llx", (unsigned long long)pid * 0x9E3779B97F4A7C15ULL);
-    }
+    /* Identidad en la jerarquia unificada.  La persona es una MAQUINA (DMI de DigitalOcean, /sbin/init
+     * como pid 1, sin /.dockerenv, postgres nativo): su cgroup es la raiz, que es lo que un Alpine con
+     * OpenRC muestra.  Antes decia "/docker/<16 hex>" -- un id de Docker tiene 64 -- y contradecia todo
+     * lo demas en la primera lectura de /proc/self/cgroup (medido en la sesion de pentest). */
+    (void)st;
+    snprintf(out->cgroup_path, sizeof(out->cgroup_path), "/");
 }
 
 unsigned long long truth_cpu_mask(const struct lucas_state *st)

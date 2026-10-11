@@ -124,6 +124,33 @@ long binstore_read(const char *name, void *buf, size_t cap)
     return (long)copied;
 }
 
+/* Como binstore_read pero desde `pos` · lo usa la tabla estatica para que `cat`/`cp`/`md5sum` de /bin/busybox lean
+ * los bytes reales (antes un stub de 0 bytes con un st_size inventado). */
+long binstore_pread(const char *name, uint64_t pos, void *buf, size_t cap)
+{
+    if (!buf || cap == 0) return 0;
+    uint64_t off = 0;
+    long size = binstore_lookup(name, &off);
+    if (size < 0) return size;
+    if (pos >= (uint64_t)size) return 0;
+    uint64_t want = (uint64_t)size - pos;
+    if (want > cap) want = cap;
+    uint64_t disk_off = off + pos;
+    size_t   copied   = 0;
+    static uint8_t sector_buf[512];
+    while (copied < want) {
+        uint64_t sector    = disk_off / 512u;
+        size_t   inner_off = (size_t)(disk_off % 512u);
+        if (virtio_blk_read_sector(sector, sector_buf) != 0) return copied ? (long)copied : -5;
+        size_t chunk = 512 - inner_off;
+        if (chunk > want - copied) chunk = want - copied;
+        memcpy((uint8_t *)buf + copied, sector_buf + inner_off, chunk);
+        copied   += chunk;
+        disk_off += chunk;
+    }
+    return (long)copied;
+}
+
 long binstore_list_names(char (*names)[SOTFS_BINSTORE_NAME_BYTES], uint32_t max)
 {
     if (binstore_lazy_init() != 0) return -2;

@@ -1733,6 +1733,11 @@ test-lucas-misc-syscalls:
 test-lucas-abi-probe:
     python3 tools/lucas-abi-probe-gate.py
 
+# lucAs · una sesion de pentest como puerta (recon, persistencia, huellas) y un SEGUNDO arranque que comprueba que
+# nada de la sesion sobrevivio al reinicio (contencion).  ~4 min, una VM a la vez; usa el ssh del host (no bajo bwrap).
+test-lucas-pentest:
+    python3 tools/lucas-pentest-gate.py
+
 # Fase 8 · instala el plano de gestion en el usuario actual (sin root): `just install-host --dry-run` muestra que haria.  Ver docs/operations.md.
 install-host *args:
     tools/install-host.sh {{args}}

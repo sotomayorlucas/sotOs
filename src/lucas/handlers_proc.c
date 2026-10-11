@@ -944,7 +944,13 @@ int64_t lucas_sys_prlimit64(lucas_state_t *st, uint64_t pid, uint64_t resource,
         case 9:  /* RLIMIT_AS · lo que el proceso se puso, si se puso algo */
             if (st->rlim_as_cur) r.rlim_cur = st->rlim_as_cur;
             break;
-        case 0: r.rlim_cur = 0; break;                                  /* RLIMIT_CPU */
+        /* RLIMIT_CPU (0) queda en infinito: `ulimit -t` decia 0 segundos, un limite que ningun proceso
+         * sobreviviria y que ningun Linux reporta por defecto.  Los demas, los valores de un Linux normal. */
+        case 6:  r.rlim_cur = r.rlim_max = 15232;   break;              /* RLIMIT_NPROC */
+        case 8:  r.rlim_cur = r.rlim_max = 8388608; break;              /* RLIMIT_MEMLOCK · 8 MiB */
+        case 11: r.rlim_cur = r.rlim_max = 15232;   break;              /* RLIMIT_SIGPENDING */
+        case 12: r.rlim_cur = r.rlim_max = 819200;  break;              /* RLIMIT_MSGQUEUE */
+        case 13: case 14: r.rlim_cur = r.rlim_max = 0; break;           /* RLIMIT_NICE · RLIMIT_RTPRIO */
         case 1:  /* RLIMIT_FSIZE */
             if (st->rlim_fsize_set) r.rlim_cur = st->rlim_fsize_cur;
             break;
@@ -1272,7 +1278,7 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
 int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
                         uint64_t options, uint64_t rusage,
                         uint64_t _4, uint64_t _5) {
-    (void)rusage; (void)_4; (void)_5;
+    (void)_4; (void)_5;
 
     /* PIDUNI · the guest holds DISPLAY pids (fork returns one); everything below
      * this line -- the zombie table, sotbox_reap_p, waiting_for_pid, the procd
@@ -1329,6 +1335,7 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
             if (lucas_copy_to_client(st, status_vaddr, &wstatus, sizeof(wstatus)) != 0)
                 return -(int64_t)LX_EFAULT;
         }
+        { extern void lucas_wait_write_rusage(lucas_state_t *, uint64_t); lucas_wait_write_rusage(st, rusage); }   /* `time` (jobctl.c) */
         if (st->waitid_infop_vaddr) {   /* waitid(2) · el mismo hecho, como siginfo_t */
             extern int lucas_waitid_write_info(lucas_state_t *, uint64_t, int, int);
             if (lucas_waitid_write_info(st, st->waitid_infop_vaddr,
@@ -1424,6 +1431,7 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
     st->waiting_infop_vaddr  = st->waitid_infop_vaddr;   /* waitid(2) · lo rellena el que despierta */
     st->waiting_waitid       = st->waitid_infop_vaddr != 0;
     st->waiting_options      = (int)options;             /* WUNTRACED/WCONTINUED · jobctl.c mira esto al parar un hijo */
+    st->waiting_rusage_vaddr = rusage;                   /* el que despierta escribe el rusage del hijo (jobctl.c) */
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_CHILD);
 
     printf("[lucas] wait4 PARKED · pid=%d (slot=%d) waiting_for=%d cslot=%lu\n",
@@ -1812,8 +1820,16 @@ static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
          * CLOCK_REALTIME here is the synthetic wall clock (epoch + TSC delta),
          * which advances at the same rate -- so the rebase is a subtraction,
          * not a conversion. */
+        /* El reloj que el invitado LEYO para calcular ese plazo: el monotonico/boottime lleva el uptime que la
+         * persona declara (clock_gettime y el vDSO le suman lucas_persona_uptime_offset); el resto es el de
+         * pared.  Antes se comparaba contra el monotonico crudo: un plazo absoluto quedaba DOS DIAS en el
+         * futuro y el hilo no despertaba nunca -- `time.sleep` de Python se colgaba tras el primer EINTR
+         * (medido en la sesion de pentest).  Y BOOTTIME caia en la rama del reloj de pared. */
         uint64_t base_ms = now_ms;
-        if (clockid != LX_CLOCK_MONOTONIC) {
+        if (clockid == LX_CLOCK_MONOTONIC || clockid == 4 /*MONOTONIC_RAW*/ || clockid == 6 /*MONOTONIC_COARSE*/ ||
+            clockid == 7 /*BOOTTIME*/ || clockid == 9 /*BOOTTIME_ALARM*/) {
+            base_ms = now_ms + (uint64_t)lucas_persona_uptime_offset() * 1000ULL;
+        } else {
             int64_t rt_s = 0, rt_ns = 0;
             lucas_now_realtime(&rt_s, &rt_ns);
             base_ms = (uint64_t)rt_s * 1000ULL + (uint64_t)(rt_ns / 1000000LL);
@@ -2690,9 +2706,39 @@ static int64_t kill_core(lucas_state_t *st, uint64_t pid, uint64_t signo, int si
     }
 }
 
+/* kill(0, sig) y kill(-pgrp, sig) · a TODO el grupo de procesos (el propio, o el pgrp dado, en el espacio de pids
+ * del invitado).  busybox ash hace `kill %1` como kill(-pgid): antes caia en "fuera de rango" → ESRCH y el shell
+ * decia "can't kill pid -16058: No such process" (medido).  El grupo vive en procd (pgid por proceso). */
+static int64_t kill_pgrp(lucas_state_t *st, uint32_t guest_pgrp, uint64_t signo)
+{
+    uint32_t want = 0;
+    if (guest_pgrp == 0) {
+        extern int orch_procd_getpgid(uint32_t, uint32_t, uint32_t *);
+        if (st->procd_slot == 0 || orch_procd_getpgid(st->procd_slot, 0, &want) < 0 || !want) return -(int64_t)3;
+    } else want = pgrp_from_guest(st, guest_pgrp);
+    if (!want) return -(int64_t)3;
+    int hit = 0; int64_t rc = 0;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *t = sotbox_get_slot(i);
+        if (!t || t->exited || !t->procd_slot) continue;
+        lucas_proc_view_t v;
+        if (lucas_proct_load(t->procd_slot, &v) != 0 || !v.valid || v.pgid != want) continue;
+        hit++;
+        if (signo == 0) continue;
+        int64_t r = kill_core(st, (uint64_t)sotbox_pid_display_for(t), signo, 0, 0);
+        if (r == LUCAS_WAIT4_DEFERRED) rc = r;               /* se paro a si mismo: no hay reply */
+    }
+    printf("[lucas] kill(pgrp=%u → %u, sig=%d) · %d proceso(s)\n", guest_pgrp, want, (int)signo, hit);
+    return hit ? rc : -(int64_t)3;
+}
+
 int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
                        uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
     (void)_2; (void)_3; (void)_4; (void)_5;
+    const int32_t p = (int32_t)(uint32_t)pid;
+    if (p == 0)  return kill_pgrp(st, 0, signo);
+    if (p == -1) return -(int64_t)LX_EPERM;                  /* "todos" · un atacante no mata al sistema entero */
+    if (p < 0)   return kill_pgrp(st, (uint32_t)(-p), signo);
     return kill_core(st, pid, signo, 0 /*SI_USER*/, 0);
 }
 
