@@ -18,7 +18,7 @@
 
 typedef lucas_state_t sotbox_t;
 
-#define SOTBOX_MAX_SLOTS 8
+#define SOTBOX_MAX_SLOTS 16   /* procesos por VM · cada uno una arena (bootstrap.c) y un lucas_state_t (~670 KB) */
 
 typedef struct sotbox_table {
     sotbox_t slots[SOTBOX_MAX_SLOTS];

@@ -67,7 +67,7 @@ const sottrace_capture_t *sottrace_capture_get(uint16_t conn_id);  /* NULL if no
  * (DNS resolved in the poll loop, future system lifecycle). Keep
  * SOTTRACE_MAX_SLOTS == SOTBOX_MAX_SLOTS (include/orch/sotbox.h); a
  * _Static_assert in src/orch/main.c pins this equality. */
-#define SOTTRACE_MAX_SLOTS   8
+#define SOTTRACE_MAX_SLOTS   16
 #define SOTTRACE_NRINGS      (SOTTRACE_MAX_SLOTS + 1)
 #define SOTTRACE_SYS_RING    SOTTRACE_MAX_SLOTS   /* index of the system ring */
 _Static_assert((uint64_t)SOTTRACE_NRINGS * SOTTRACE_RING_N <= 0xFFFFFFFFull,

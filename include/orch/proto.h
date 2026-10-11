@@ -391,11 +391,15 @@ typedef struct orch_bootstrap_info {
     uint64_t  native_slot_end;
 } orch_bootstrap_info_t;
 
-#define ORCH_NATIVE_SLOTS 163840u        /* what allocman gives up at the top of orch's 2^18-slot CNode (so it ends at 98304) */
+/* El CNode del orquestador · 2^19 cslots.  Era 2^18 y las arenas de proceso (8192 cslots cada una, desde el 44) chocaban
+ * con la porcion de libsot en cuanto pasaban de 11: con 16 procesos por VM (sotbox.h) hace falta el doble.  Lo crea el
+ * root (bootstrap.c, sotos_spawn_orch) y las regiones de abajo se miden desde su TOPE. */
+#define ORCH_CNODE_BITS 19u
+#define ORCH_NATIVE_SLOTS 163840u        /* what allocman gives up at the top of orch's CNode (so allocman ends at 2^19 - this) */
 #define ORCH_NATIVE_MISC_SLOTS 32768u    /* the first part: libsot's own objects (blobs, shm pools, native children, ...); the untyped is its first slot */
 #define ORCH_NATIVE_PAGES 24576u
 /* The rest is the HEAVY region: slot ranges for the heavy arenas (CPython, wine, apt), handed out first-fit in 4096-slot units. */
-#define ORCH_HEAVY_SLOT_FIRST ((1u << 18) - ORCH_NATIVE_SLOTS + ORCH_NATIVE_MISC_SLOTS)
+#define ORCH_HEAVY_SLOT_FIRST ((1u << ORCH_CNODE_BITS) - ORCH_NATIVE_SLOTS + ORCH_NATIVE_MISC_SLOTS)
 #define ORCH_HEAVY_SLOTS 126976u
 
 /* ---------------------------------------------------------------------------

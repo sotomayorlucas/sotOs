@@ -1004,7 +1004,7 @@ int main(void)
         sot_cap_t wayland_ctl_in_orch = sotos_give(&orch_proc, wayland_listen_ep_obj, BADGE_WL_ORCH_CTL);
         bs.wayland_ctl_ep_slot = (uint64_t)wayland_ctl_in_orch;
         {   /* libsot's share in orch (proto.h): an untyped split off root's own share, at the first of the CNode's top ORCH_NATIVE_SLOTS */
-            uint64_t nfirst = ((uint64_t)1 << 18) - ORCH_NATIVE_SLOTS;
+            uint64_t nfirst = ((uint64_t)1 << ORCH_CNODE_BITS) - ORCH_NATIVE_SLOTS;
             if (sotos_give_native_untyped(&env, &orch_proc, nfirst, ORCH_NATIVE_PAGES) == 0) {
                 bs.native_ut_slot = nfirst;
                 bs.native_slot_first = nfirst + 1;

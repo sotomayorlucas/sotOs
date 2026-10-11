@@ -356,12 +356,12 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     printf("[orch] P2a arenas: %d/%d reserved (floor szbits=%d) + cslots [%lu..%lu) · free_start=%lu (CNode 1<<17=%u)\n",
            arena_n, SOTBOX_ARENA_COUNT, SOTBOX_ARENA_MIN_BITS,
            (unsigned long)arena_cslot_base, (unsigned long)free_start,
-           (unsigned long)free_start, (unsigned)(1u << 18));
+           (unsigned long)free_start, (unsigned)(1u << ORCH_CNODE_BITS));
     if (arena_n == 0)
         printf("[orch] WARNING P2a: NO arena untypeds found ≥ szbits %d · teardown disabled (leak)\n",
                SOTBOX_ARENA_MIN_BITS);
 
-    sot_cap_t free_end   = ((sot_cap_t)1u << 18) - ORCH_NATIVE_SLOTS;   /* 18-bit cnode · the top ORCH_NATIVE_SLOTS are libsot's (see proto.h) */
+    sot_cap_t free_end   = ((sot_cap_t)1u << ORCH_CNODE_BITS) - ORCH_NATIVE_SLOTS;   /* the top ORCH_NATIVE_SLOTS are libsot's (see proto.h) */
 
     (void)free_end;
     orch_native_init(bs);

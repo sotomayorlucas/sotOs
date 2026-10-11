@@ -1,4 +1,5 @@
 #include "bootstrap.h"
+#include <orch/proto.h>   /* ORCH_CNODE_BITS */
 
 #include "start.h"
 #include <stdio.h>
@@ -33,8 +34,11 @@ static int native_selftest(sotos_env_t *env)
 /* How the memory pool is split (transitional sizes, as orch was built around them): root keeps NATIVE_PAGES of it for its own objects (the
  * images and CNodes of the children it spawns), and hands orch NRAM untypeds -- a few small ones, the rest large; orch takes eight of
  * them as arenas and keeps the rest for the heavy ones. */
-#define NSMALL 3
-#define NRAM 15
+/* 27 untypeds de 64 MiB EXACTOS: (pool 2 GiB - NATIVE_PAGES) / 16384 paginas = 27.  Eran 3 chicos + 12 grandes de ~117 MiB,
+ * y el orquestador los usa como potencias de dos: de cada uno aprovechaba 64 MiB y perdia el resto (960 de 1728 MiB).  Con
+ * 27 alcanzan 16 arenas de proceso (sotbox.h) y 11 para las pesadas (CPython, apt, apk), contra 8 + 7. */
+#define NSMALL 0
+#define NRAM 27
 #define NATIVE_PAGES 81920
 #define SOTOS_FIRST_FREE_SLOT 1006		/* above the kernel's SOT_ROOT_* slots (1000..1005) */
 
@@ -260,7 +264,7 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name, const char *child_n
     /* A CNode of 18 bits (262144 slots): `apt-get update` over the full index holds a ~156 MiB package cache, ~40k frame slots borrowed from
      * this CNode, and the forked child eager-copies ~30k more; 131072 exhausts. The 4 MiB CNode needs a -m 4096 baseline. The CNode size is
      * also fixed in orch/bootstrap.c (the free_end of its slot region) and in orch/proto.h (ORCH_NATIVE_SLOTS): all must agree. */
-    int err = sotos_proc_configure(env, out_proc, elf_name, 18);
+    int err = sotos_proc_configure(env, out_proc, elf_name, ORCH_CNODE_BITS);   /* proto.h · 2^19: 16 arenas de proceso */
     if (err) {
         printf("[root] spawn_orch(%s): sotos_proc_configure failed\n", elf_name);
         return err;

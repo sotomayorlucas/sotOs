@@ -21,6 +21,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "state.h"
+#include <orch/sotbox.h>   /* SOTBOX_MAX_SLOTS real: sin esto la copia de respaldo de 8 ganaba y los recorridos de cajas no veian las demas */
 #include <lucas/linux_abi.h>
 #include <lucas/clock.h>
 #include <lucas/syscalls.h>

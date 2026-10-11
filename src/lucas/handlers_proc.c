@@ -2636,7 +2636,7 @@ static int64_t kill_core(lucas_state_t *st, uint64_t pid, uint64_t signo, int si
     /* Fallback: existing slot-arithmetic path (preserve PR-baseline behavior).
      * Find the target sotBox by pid (= slot_index + 1).  PIDUNI · `pid` was
      * translated to the internal space at the top of this function. */
-    if (pid == 0 || pid > 8) { printf("[lucas] kill(pid=%lu) · fuera de rango tras traducir · -ESRCH\n", (unsigned long)pid); return -(int64_t)3; }
+    if (pid == 0 || pid > SOTBOX_MAX_SLOTS) { printf("[lucas] kill(pid=%lu) · fuera de rango tras traducir · -ESRCH\n", (unsigned long)pid); return -(int64_t)3; }
     int slot = (int)pid - 1;
     lucas_state_t *target = sotbox_get_slot(slot);
     if (!target) return -(int64_t)3;

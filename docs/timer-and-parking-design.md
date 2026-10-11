@@ -505,8 +505,17 @@ have; `/proc/stat` showed zero user/system time over two days; `time` printed ho
 A session's hangup now sends `SIGHUP` to its boxes, so a hung command no longer holds process slots after the
 client leaves.
 
-**Still declared.**  The VM has 8 process slots (7 for children): ten `timeout 5 find` in a row leave four
-`timeout` watchers sleeping and the next `fork` is `EAGAIN` (raising the limit touches 122 sites and the arena
-budget).  A finished child is not shown as a zombie in `/proc` before its parent waits.  `/var/log` is empty
+**Capacity: 16 processes per VM (was 8).**  Ten `timeout 5 find` in a row left four `timeout` watchers sleeping
+and the next `fork` was `EAGAIN`; a booth with an agent hammering the shell hits that in seconds.  The real
+limits were not the slot table but memory layout: root split its 1728 MiB pool into 15 uneven untypeds (~117 MiB)
+that orch uses as powers of two (64 MiB each, 960 MiB used), and orch's 2^18-slot CNode held 8192 cslots per
+process arena starting at slot 44, colliding with libsot's share at 98304 past 11 arenas (processes already use
+up to 7772 of their 8192 cslots, so the per-arena range cannot shrink).  Now root splits the pool into 27 exact
+64 MiB untypeds, orch's CNode is 2^19 (`ORCH_CNODE_BITS`, one definition used by root and orch), 16 process
+arenas plus 11 heavy ones (CPython, apt, apk; were 7), libsot's share and the heavy region measured from the new
+top.  Three files that looped over boxes (`handlers_misc.c`, `inotify.c`, `timers.c`) did not see
+`SOTBOX_MAX_SLOTS` and used a private fallback of 8; they include the real one now.
+
+**Still declared.**  A finished child is not shown as a zombie in `/proc` before its parent waits.  `/var/log` is empty
 although `syslogd` appears in `ps`.  `mkfifo` is `EPERM`.  The lateral pivot runs as root whatever user the
 attacker names.  The reverse shells connect to the egress sinkhole, which is the intended containment.
