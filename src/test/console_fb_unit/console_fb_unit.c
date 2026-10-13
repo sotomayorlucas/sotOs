@@ -68,6 +68,11 @@ int main(void) {
     CHECK(fg_in(fb, stride, W, H, 0, 0, 16, 32) > 0);    /* 'A' in cell 0: cursor did not move */
     CHECK(fg_in(fb, stride, W, H, 24, 0, 40, 32) == 0);
 
+    /* ESC[?1049l (vi/top al salir) no deja "1049l" en pantalla. */
+    console_fb_init();
+    for (const char *p = "\x1b[?1049l\x1b[?25h"; *p; ++p) console_fb_putc(*p);
+    CHECK(fg_in(fb, stride, W, H, 0, 0, W, H) == 0);
+
     if (!fails) printf("console_fb_unit: ALL PASS\n");
     return fails ? 1 : 0;
 }

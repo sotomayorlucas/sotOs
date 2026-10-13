@@ -612,6 +612,8 @@ int64_t lucas_sys_getpgrp(lucas_state_t *st, uint64_t, uint64_t, uint64_t,
 
 static int proc_exe_is_wine(const lucas_state_t *st);   /* WINE-M1 · fwd decl, defined below */
 
+static uint32_t pgrp_from_guest(lucas_state_t *st, uint32_t pid);   /* abajo · TIOCSPGRP */
+
 int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
                          uint64_t arg, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a3; (void)_a4; (void)_a5;
@@ -658,6 +660,11 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
                 return -(int64_t)LX_EFAULT;
             lucas_tty_termios_set(&st->cur_termios, &in);
             st->tty_init = 1;
+            /* El tty es uno solo para toda la sesion: la disciplina de linea mira
+             * el ultimo termios que cualquiera de sus procesos fijo (ash apaga
+             * ISIG en el prompt y lo vuelve a prender antes de lanzar un comando). */
+            { extern void lucas_tty_note_termios(const lucas_state_t *, const struct lx_termios *);
+              lucas_tty_note_termios(st, &in); }
             return 0;   /* round-trips now: a follow-up TCGETS returns these flags */
         }
         case LX_TIOCGWINSZ: {
@@ -692,10 +699,18 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
                 return -(int64_t)LX_EFAULT;
             return 0;
         }
-        case LX_TIOCSPGRP:
+        case LX_TIOCSPGRP: {
             if (!fd_is_tty) return -(int64_t)25;  /* -ENOTTY */
-            /* Just accept the new pgrp · no-op. */
+            /* El grupo en primer plano: a quien le llega ^C.  ash lo fija para
+             * cada trabajo (tcsetpgrp) y lo devuelve al shell en el prompt.  Se
+             * guarda en el espacio de procd, el mismo de setpgid. */
+            int32_t pgrp = 0;
+            if (lucas_copy_from_client(st, (uintptr_t)arg, &pgrp, sizeof(pgrp)) != 0)
+                return -(int64_t)LX_EFAULT;
+            { extern void lucas_tty_note_fg(const lucas_state_t *, uint32_t);
+              lucas_tty_note_fg(st, pgrp_from_guest(st, (uint32_t)pgrp)); }
             return 0;
+        }
         case LX_FIONREAD: {
             uint32_t avail = 0;
             /* On a socket fd, report the byte count of the first pending RX
@@ -2564,6 +2579,7 @@ void lucas_proc_terminate_by_signal(lucas_state_t *target, int signo)
      * registrar la salida); antes un hijo matado por kill() se veia como una
      * salida normal con codigo 128+señal. */
     { extern void sotbox_set_exit_signal(int); sotbox_set_exit_signal(signo); }
+    target->exit_signal = (uint8_t)signo;   /* el despertar inmediato del padre la lee de la caja */
     /* A suspended TCB never faults again, so the orch fault loop's
      * exit-reap path (result==1) is never reached for it — its arena
      * would LEAK.  Flag it for the loop's marked_for_teardown sweep,
@@ -2704,6 +2720,31 @@ static int64_t kill_core(lucas_state_t *st, uint64_t pid, uint64_t signo, int si
             lucas_proc_terminate_by_signal(target, (int)signo);
             return 0;
     }
+}
+
+/* Una señal generada por el TECLADO (^C, ^\\, ^Z) para una caja del grupo en
+ * primer plano.  Lo mismo que kill_core decide por la disposicion, sin sus
+ * mentiras de pid (el destino ya esta resuelto) y con si_code SI_KERNEL:
+ *   SIG_IGN → nada;  handler → se encola y se despierta la espera en que este
+ *   (lucas_signals_wake_parked, que incluye la entrega asincrona);
+ *   SIG_DFL → parar (^Z), ignorar o terminar, como en Linux. */
+void lucas_tty_signal_box(lucas_state_t *target, int sig)
+{
+    extern void lucas_signals_queue_with(lucas_state_t *, int, int, int, int, int, int, uint64_t);
+    extern void lucas_signals_wake_parked(lucas_state_t *, int);
+    extern int  lucas_sig_default_is_ignore(int);
+    extern int  lucas_proc_stop(lucas_state_t *, int);
+    if (!target || target->exited || sig < 1 || sig > 64) return;
+    uint64_t h = target->signal_handlers[sig - 1];
+    if (h == 1 /*SIG_IGN*/) return;
+    if (h != 0 /*handler*/) {
+        lucas_signals_queue_with(target, sig, 0x80 /*SI_KERNEL*/, 0, 0, 0, 0, 0);
+        lucas_signals_wake_parked(target, sig);
+        return;
+    }
+    if (lucas_sig_default_is_ignore(sig)) return;
+    if (sig_is_stop(sig)) { (void)lucas_proc_stop(target, sig); return; }
+    lucas_proc_terminate_by_signal(target, sig);
 }
 
 /* kill(0, sig) y kill(-pgrp, sig) · a TODO el grupo de procesos (el propio, o el pgrp dado, en el espacio de pids

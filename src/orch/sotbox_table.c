@@ -540,6 +540,17 @@ void sotbox_destroy(int slot) {
     if (st->pool_waiter_pid) {
         extern void lucas_pool_waiter_release(int, int, int);
         int code = st->exited ? st->exit_code : 139;
+        /* Si el box murio por una señal (^C), el que espera tambien: ash mira
+         * WIFSIGNALED para el salto de linea despues de "^C". */
+        if (st->exited && st->exit_signal) {
+            extern void sotbox_set_exit_signal(int);
+            lucas_state_t *w = (st->pool_waiter_slot >= 0 && st->pool_waiter_slot < SOTBOX_MAX_SLOTS)
+                             ? g_slots[st->pool_waiter_slot] : NULL;
+            if (w && w->synthetic_pid == st->pool_waiter_pid && !w->exited) {
+                w->exit_signal = st->exit_signal;
+                sotbox_set_exit_signal(st->exit_signal);
+            }
+        }
         lucas_pool_waiter_release(st->pool_waiter_slot, st->pool_waiter_pid, code);
         st->pool_waiter_pid = 0;
     }

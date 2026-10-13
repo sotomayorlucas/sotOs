@@ -233,6 +233,30 @@ static void fl_enable_faultframe(void) {
     printf("[orch] fault frame @%lx · syscall faults arrive in a shared page\n", (unsigned long)va);
 }
 
+/* P2b · reap any cell flagged marked_for_teardown by lucas_antidos_quarantine (a quarantined
+ * fork-bomb subtree) or by a signal (kill, ^C). They are suspended (won't fault again) so they
+ * must be reaped explicitly rather than via their own fault.  Corre tambien en la rama ociosa:
+ * un ^C a la caja de python, con el shell en wait4 y el hijo bloqueado en su execve, no deja a
+ * NADIE que provoque un fault, y sin este barrido la caja no se destruia nunca ni liberaba al
+ * que la esperaba. */
+static void reap_marked_for_teardown(void)
+{
+    for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
+        lucas_state_t *d = sotbox_get_slot(s);
+        if (d && d->marked_for_teardown) {
+            printf("[p2b] reaping marked_for_teardown slot=%d pid=%d\n", s, d->synthetic_pid);
+            sotbox_drop_waiting_reply_cap(d);
+            d->marked_for_teardown = 0;
+            /* Si tenia el teclado (python, apt), devolverlo: sin esto el shell
+             * quedaba esperando la consola y nadie lo despertaba nunca. */
+            { extern void lucas_console_clear_focus(int slot); lucas_console_clear_focus(s); }
+            sotbox_destroy(s);
+            sotbox_free_slot(s);
+            sotbox_fork_release_storage(d);
+        }
+    }
+}
+
 void orch_fault_loop(sot_cap_t shared_ep) {
     fl_enable_faultframe();
     printf("[orch] orch_fault_loop entering · shared_ep=%lu · alive=%d\n",
@@ -332,6 +356,10 @@ void orch_fault_loop(sot_cap_t shared_ep) {
              * pump, reaper and in_p2c drain were hoisted above so a fault storm can't
              * starve them).  sot_Yield keeps this a cooperative busy-poll. */
             kbd_poll();                      /* continuous input: keys flow into the ring */
+            { extern void lucas_tty_isig_scan(void);
+              lucas_tty_isig_scan(); }       /* ^C/^Z → señal al grupo en primer plano, antes
+                                              * de que el resume entregue bytes a un lector */
+            reap_marked_for_teardown();      /* lo que esa señal termino, sin esperar un fault */
             mouse_poll();                    /* continuous input: cursor moves even when idle */
             { extern void gpu_flush_if_dirty(void);   /* coalesced present · one full-screen
                                               * flush per idle pass (vs a flood per commit) */
@@ -562,20 +590,7 @@ void orch_fault_loop(sot_cap_t shared_ep) {
              * important thing to clear so sotbox_alive_count() decrements. */
         }
 
-        /* P2b · reap any cell flagged marked_for_teardown by lucas_antidos_quarantine (a quarantined
-         * fork-bomb subtree). They are suspended (won't fault again) so they must be
-         * reaped explicitly here rather than via their own fault. */
-        for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
-            lucas_state_t *d = sotbox_get_slot(s);
-            if (d && d->marked_for_teardown) {
-                printf("[p2b] reaping marked_for_teardown slot=%d pid=%d\n", s, d->synthetic_pid);
-                sotbox_drop_waiting_reply_cap(d);
-                d->marked_for_teardown = 0;
-                sotbox_destroy(s);
-                sotbox_free_slot(s);
-                sotbox_fork_release_storage(d);
-            }
-        }
+        reap_marked_for_teardown();
     }
 
     /* armed for one loop only · never leaks to the next handler */
