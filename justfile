@@ -526,7 +526,7 @@ demo-reset mode="":
     set -euo pipefail
     img={{BUILD_DIR}}/images/sotfs.img
     clean={{BUILD_DIR}}/images/sotfs.img.clean-en
-    if pgrep -f "qemu-system.*sotfs.img" >/dev/null; then
+    if pgrep -f "^[^ ]*qemu-system[^ ]* .*sotfs.img" >/dev/null; then
         echo "hay un QEMU usando sotfs.img · cerralo primero (q en el apuntador, Ctrl-A X en la consola)"; exit 1
     fi
     if [[ "{{mode}}" == save ]]; then
