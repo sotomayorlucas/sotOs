@@ -1147,6 +1147,20 @@ bool sotbox_pid_exists(int pid) {
     return false;
 }
 
+/* ¿Existe un proceso con ESTA identidad (proc_id), vivo o zombi?  Es la pregunta
+ * que wait4 tiene que hacer DESPUES de traducir su argumento a clave: pasarle la
+ * clave a sotbox_pid_exists (que compara contra synthetic_pid, 1..8) decia "ese
+ * pid ya no existe" para cualquier hijo con pid de pantalla > 8 y wait4 contestaba
+ * ECHILD con el hijo vivo.  Medido con abi_probe (kill-ignored-survives). */
+bool sotbox_key_exists(int64_t key) {
+    if (key <= 0) return true;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i)
+        if (g_slots[i] && (int64_t)g_slots[i]->proc_id == key) return true;
+    for (int i = 0; i < MAX_ZOMBIES; ++i)
+        if (g_zombies[i].waiting && (int64_t)g_zombies[i].proc_id == key) return true;
+    return false;
+}
+
 /* wait4 only waits for this process's selected direct children (want == -1
  * for "any"). Used by wait4 to decide whether to park or return -ECHILD. */
 bool sotbox_has_children(int caller_slot, int64_t want) {

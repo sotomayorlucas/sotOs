@@ -73,6 +73,14 @@ static void     prep_header(sotfs_wal_record_t *r, uint16_t kind, uint64_t tx);
 static uint32_t g_attach_why[6];
 static uint32_t g_alias_named;
 static int      wal_try_compact(const char *why);
+/* LOS INODOS DE UNA SESION DE ATACANTE NO SE COMPACTAN.  Son de vida de sesion: se cosechan al desconectar, y sus
+ * operaciones ya no se escriben al WAL (backends_sotfs.c).  Pero la compactacion re-serializa el grafo ENTERO, y un
+ * inodo de sesion vivo en ese momento volvia en el arranque siguiente SIN dueño (la tabla de dueños esta en memoria):
+ * como BASE, visible para todos.  Medido: `/tmp/.bb` y `/root/.ash_history.15955.new` de una sesion de pentest
+ * aparecian en una VM recien arrancada, antes de que nadie entrara.  La tabla es de lucAs (sotfs_session.c); aca se
+ * la consulta por un simbolo debil para que sotfs no dependa de lucAs (los tests de host no la enlazan). */
+extern uint32_t lucas_sotfs_session_owner(int inode_id) __attribute__((weak));
+static int wal_inode_is_session(int id) { return lucas_sotfs_session_owner && lucas_sotfs_session_owner(id) != 0; }
 static uint64_t        g_wal_seq = 1;  /* v2 outer header seq counter · 0 reserved as end-of-log anomaly */
 static int             g_initialised;
 
@@ -464,7 +472,7 @@ int sotfs_wal_compact(void)
     g_wal_base = nbase; g_wal_limit = nlimit;
     g_wal_cursor = nbase + WAL_EPOCH_FRAME_BYTES;   /* epoch frame goes at nbase, last */
 
-    uint32_t recs = 0, inodes = 0;
+    uint32_t recs = 0, inodes = 0, skipped_session = 0;
     char path[SOTFS_WAL_NAME_BYTES];
     int rc = 0, i, b;
 
@@ -472,6 +480,7 @@ int sotfs_wal_compact(void)
     for (i = 0; i < SOTFS_MAX_INODES && rc == 0; ++i) {
         const sotfs_inode_t *in = &g->inodes[i];
         if (in->id == 0 || in->kind != SOTFS_KIND_DIR || in->id == g->root_id) continue;
+        if (wal_inode_is_session(in->id)) { skipped_session++; continue; }
         if (!wal_path_of(g, in->id, path, sizeof(path))) continue;
         sotfs_wal_record_t r;
         prep_header(&r, SOTFS_WAL_KIND_MKDIRP, 0);
@@ -488,6 +497,7 @@ int sotfs_wal_compact(void)
     for (i = 0; i < SOTFS_MAX_INODES && rc == 0; ++i) {
         const sotfs_inode_t *in = &g->inodes[i];
         if (in->id == 0 || in->kind != SOTFS_KIND_FILE) continue;
+        if (wal_inode_is_session(in->id)) { skipped_session++; continue; }
         if (!wal_path_of(g, in->id, path, sizeof(path))) continue;
         sotfs_wal_blkmap_ent_t ents[SOTFS_WAL_BLKMAP_PER_REC];
         uint32_t n = 0;
@@ -528,6 +538,7 @@ int sotfs_wal_compact(void)
         const sotfs_edge_t *e = &g->edges[i];
         if (e->id == 0 || e->child_id <= 0 || e->child_id > SOTFS_MAX_INODES) continue;
         if (g->inodes[e->child_id - 1].kind != SOTFS_KIND_FILE) continue;
+        if (wal_inode_is_session(e->child_id)) continue;
         int first = -1, j;
         for (j = 0; j < SOTFS_MAX_EDGES; ++j)
             if (g->edges[j].id != 0 && g->edges[j].child_id == e->child_id) { first = j; break; }
@@ -597,8 +608,8 @@ int sotfs_wal_compact(void)
 
     g_wal_half = other; g_wal_legacy = 0;
     printf("[wal] COMPACTED · gen=%lu half=%u · %u record(s) for %u inode(s) · "
-           "%u non-FS carried, %u aged out · %lu -> %lu bytes used\n",
-           (unsigned long)g_wal_gen, other, recs, inodes, carried, cdropped,
+           "%u non-FS carried, %u aged out, %u de sesion omitidos · %lu -> %lu bytes used\n",
+           (unsigned long)g_wal_gen, other, recs, inodes, carried, cdropped, skipped_session,
            (unsigned long)(o_cur - o_base),
            (unsigned long)(g_wal_cursor - g_wal_base));
     g_compacting = 0;

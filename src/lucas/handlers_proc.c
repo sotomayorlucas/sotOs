@@ -1318,8 +1318,8 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
      * alguien mas en el sistema, que no es la misma pregunta.  Ver
      * sotbox_pid_exists (sotbox_table.c) para el caso que lo destapo. */
     if ((int64_t)pid > 0) {
-        extern bool sotbox_pid_exists(int pid);
-        if (!sotbox_pid_exists((int)(int64_t)pid)) {
+        extern bool sotbox_key_exists(int64_t key);   /* `pid` ya es una CLAVE (proc_id) */
+        if (!sotbox_key_exists((int64_t)pid)) {
             printf("[lucas] wait4(pid=%d): ese pid ya no existe · -ECHILD\n",
                    (int)(int64_t)pid);
             return -(int64_t)10;  /* -ECHILD */
