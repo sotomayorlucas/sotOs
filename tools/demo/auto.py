@@ -268,10 +268,10 @@ def main():
                         help="MiB; medido: con 2816 no arranca, con 3072 si")
     parser.add_argument("--key-delay", type=float, default=0.07,
                         help="segundos entre teclas enviadas al invitado")
-    # Sin --res QEMU arranca la virtio-gpu a 640x480, y con la consola a escala 3
-    # (SOTOS_CONSOLE_SCALE, la de este build) quedan 26 columnas: ilegible.
-    parser.add_argument("--res", default="1920x1080",
-                        help="resolucion del invitado (por defecto y tope 1920x1080)")
+    # Sin --res QEMU arranca la virtio-gpu a 640x480: a escala 2 (SOTOS_CONSOLE_SCALE,
+    # la de este build) quedan 40 columnas.  1280x800 da 80; con escala 3 usar 1920x1080.
+    parser.add_argument("--res", default="1280x800",
+                        help="resolucion del invitado (por defecto 1280x800; el tope es 1920x1080)")
     parser.add_argument("--shots", action="store_true",
                         help="screendump del framebuffer en cada beat")
     parser.add_argument("--hold", type=int, default=0,
