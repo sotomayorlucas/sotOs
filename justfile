@@ -514,6 +514,27 @@ demo-live profile="safe" *args:
 demo-live-cue profile="safe" *args:
     python3 tools/demo/live.py --profile {{profile}} --cue {{args}}
 
+# Vuelve sotfs.img al estado limpio entre visitantes: cada corrida deja el
+# `pwned` del atacante y su capa de sesion, y con eso a1.recheck falla.
+# La copia limpia lleva los binarios del ultimo build; si recompilas, el orden
+# es demo-reset -> just build (el build re-empaqueta el binstore en sotfs.img)
+# y despues `demo-reset save` para que la copia limpia tenga lo nuevo.
+demo-reset mode="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    img={{BUILD_DIR}}/images/sotfs.img
+    clean={{BUILD_DIR}}/images/sotfs.img.clean-en
+    if pgrep -f "qemu-system.*sotfs.img" >/dev/null; then
+        echo "hay un QEMU usando sotfs.img · cerralo primero (q en el apuntador, Ctrl-A X en la consola)"; exit 1
+    fi
+    if [[ "{{mode}}" == save ]]; then
+        cp --sparse=always "$img" "$clean"; echo "copia limpia actualizada: $clean"; exit 0
+    fi
+    [[ -z "{{mode}}" ]] || { echo "uso: just demo-reset [save]"; exit 2; }
+    [[ -f "$clean" ]] || { echo "falta $clean"; exit 1; }
+    cp --sparse=always "$clean" "$img"
+    echo "sotfs.img limpia · listo para just demo-live arsenal"
+
 # Contratos del guion y del escenario · no arranca QEMU.
 test-demo-script:
     python3 tests/host/demo/script_tests.py

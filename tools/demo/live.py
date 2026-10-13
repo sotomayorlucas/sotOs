@@ -144,8 +144,10 @@ def main():
     parser.add_argument("--cue", action="store_true",
                         help="solo apuntar; teclea el operador en la ventana")
     parser.add_argument("--display", default="gtk", choices=("gtk", "none"))
-    parser.add_argument("--res", help="resolucion del invitado, p. ej. 1920x1080 para grabar "
-                                            "(por defecto 1280x800; el tope es 1920x1080)")
+    # Sin --res QEMU arranca la virtio-gpu a 640x480, y con la consola a escala 3
+    # (SOTOS_CONSOLE_SCALE, la de este build) quedan 26 columnas: ilegible.
+    parser.add_argument("--res", default="1920x1080",
+                        help="resolucion del invitado (por defecto y tope 1920x1080)")
     parser.add_argument("--mem", type=int, default=4096)
     parser.add_argument("--key-delay", type=float, default=0.07)
     parser.add_argument("--no-forward", action="store_true")
