@@ -124,3 +124,8 @@ tests/sentinel_test
 docs/operations/arsenal-footage/
 # python bytecode from host gates that import tools/*.py
 *.pyc
+
+# Binarios de Windows de Microsoft: se usan para probar, NO se exponen (tools/dave-stage-winbins.sh los trae a build/dave-winbins/)
+src/test/dave-pe/real/
+src/test/dave-pe/fixtures/*.exe
+src/test/dave-clr/*.exe

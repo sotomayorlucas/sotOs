@@ -92,6 +92,7 @@ configure:
 # Command-local SOTOS_DEMO_SCENARIO selects a headless prefix; see demo-scenarios.
 build target="all":
     @test -d {{BUILD_DIR}} || just configure
+    @bash tools/dave-stage-winbins.sh
     @bash scripts/assert-image-not-in-use.sh {{BUILD_DIR}}/images/sotfs.img
     ninja -C {{BUILD_DIR}} {{target}}
     @# Stamp what produced these images. Without it a gate can only report the
@@ -1266,6 +1267,7 @@ test-fmap-unit:
 # ceros y el defecto es invisible; y el test usaba calloc, asi que no cerar
 # tampoco se veia.  Un corpus real no cubre esos casos por casualidad.
 test-dave-pe:
+    bash tools/dave-stage-winbins.sh
     cc -O1 -Wall -o /tmp/dave_pe_unit src/test/dave_pe_unit/dave_pe_unit.c dave/pe/pe.c
     /tmp/dave_pe_unit
 
@@ -1519,6 +1521,7 @@ gen-dave-thunks:
 # asi que un solo artefacto no probaria nada sobre el otro: leeria otra cosa y
 # la informaria con toda confianza.
 test-dave-clr:
+    bash tools/dave-stage-winbins.sh
     cc -O1 -Wall -o /tmp/dave_clr_unit src/test/dave_clr_unit/dave_clr_unit.c dave/pe/clr.c dave/pe/pe.c
     /tmp/dave_clr_unit
 

@@ -451,7 +451,7 @@ set(SOTFS_DAVE_WOW32I "${CMAKE_SOURCE_DIR}/src/test/dave-pe/wow32i.exe")
 # daVE · un .exe CONOCIDO y REAL · whoami.exe de Windows 11, sin tocar.  No se
 # espera que termine: importa de once DLLs y daVE solo presenta ntdll, asi que
 # lo que mide es HASTA DONDE LLEGA y POR QUE PARA — con su procedencia.
-set(SOTFS_DAVE_WHOAMI "${CMAKE_SOURCE_DIR}/src/test/dave-pe/real/whoami.exe")
+set(SOTFS_DAVE_WHOAMI "${CMAKE_BINARY_DIR}/dave-winbins/whoami.exe")   # fuera del repo · tools/dave-stage-winbins.sh
 # daVE · banner.exe · un PE32+ compilado con mingw-w64 de verdad (no a mano,
 # byte a byte, como el resto de este bloque), importando NtWriteFile y
 # NtTerminateProcess de ntdll.dll por TABLA DE IMPORTACIONES.  Escribe un
@@ -470,7 +470,7 @@ set(SOTFS_DAVE_RECON "${CMAKE_SOURCE_DIR}/src/test/dave-pe/recon_dave.exe")
 # que se mide es que daVE lo CARACTERICE entero (COR20, version del runtime,
 # banderas, token, flujos de metadatos) antes de decir que le falta, que es la
 # diferencia entre «no soportado» y saber exactamente que hay que escribir.
-set(SOTFS_DAVE_DOTNET "${CMAKE_SOURCE_DIR}/src/test/dave-clr/dotnet64.exe")
+set(SOTFS_DAVE_DOTNET "${CMAKE_BINARY_DIR}/dave-winbins/dotnet64.exe")   # fuera del repo · tools/dave-stage-winbins.sh
 # OCI · el busybox DEL CONTENEDOR (alpine:3.20), byte por byte.  No es el
 # busybox de sotOs: es el que venia dentro de la imagen OCI.
 set(SOTFS_OCI_BUSYBOX "${CMAKE_SOURCE_DIR}/src/test/sotOs-oci/bin/oci-busybox")

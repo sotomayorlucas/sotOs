@@ -59,8 +59,9 @@ int main(void)
     printf("dave_clr_unit\n");
 
     size_t n = 0;
-    uint8_t *b = slurp("src/test/dave-clr/dotnet64.exe", &n);
-    if (!b) { printf("    FALLA · falta el artefacto real\n"); return 1; }
+    /* InstallUtil.exe de Microsoft NO esta en el repo (no se expone): lo escenifica tools/dave-stage-winbins.sh. */
+    uint8_t *b = slurp("build/dave-winbins/dotnet64.exe", &n);
+    if (!b) { printf("dave_clr_unit · SKIP · sin build/dave-winbins/dotnet64.exe (tools/dave-stage-winbins.sh)\n"); return 0; }
     dave_pe_image_t img;
     memset(&img, 0, sizeof(img));
 
@@ -120,7 +121,7 @@ int main(void)
     grp("2 · EL MISMO ENSAMBLADO EN PE32 · el directorio COM se mueve");
     {
         size_t n32 = 0;
-        uint8_t *b32 = slurp("src/test/dave-clr/dotnet32.exe", &n32);
+        uint8_t *b32 = slurp("build/dave-winbins/dotnet32.exe", &n32);
         chk(b32 != NULL, "falta el artefacto de 32 bits");
         if (b32) {
             dave_pe_image_t i32;
