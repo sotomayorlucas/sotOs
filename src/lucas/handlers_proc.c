@@ -670,7 +670,18 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
         case LX_TIOCGWINSZ: {
             if (!fd_is_tty) return -(int64_t)25;  /* -ENOTTY */
             if (st->ws.ws_row == 0 || st->ws.ws_col == 0) {
-                st->ws.ws_row = 24; st->ws.ws_col = 80;   /* default until a pty-req sets it */
+                /* La ventana del atacante es una consola de verdad: su tamaño es el
+                 * de la pantalla (80x45 a 1920x1080 con escala 3), no un 24x80 fijo
+                 * con el que vi y less usaban media pantalla.  Por SSH lo fija el
+                 * pty-req del cliente. */
+                extern int console_fb_cols(void);
+                extern int console_fb_rows(void);
+                int fc = console_fb_cols(), fr = console_fb_rows();
+                if (st->console_src != LUCAS_CONSOLE_SRC_SSH_RING && fc > 0 && fr > 0) {
+                    st->ws.ws_row = (uint16_t)fr; st->ws.ws_col = (uint16_t)fc;
+                } else {
+                    st->ws.ws_row = 24; st->ws.ws_col = 80;   /* default until a pty-req sets it */
+                }
             }
             if (lucas_copy_to_client(st, arg, &st->ws, sizeof(st->ws)) != 0)
                 return -(int64_t)LX_EFAULT;
