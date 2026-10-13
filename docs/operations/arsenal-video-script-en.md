@@ -341,7 +341,7 @@ The silent cut from 2026-09-23
 
 1. **Pick the build and keep it fixed for the whole take.**
    - sotKernel: `cd sotOs-native && just build`.
-   - seL4: `cd sotOs-seL4 && just build`. Start from a clean image first:
+   - seL4: `cd sotOs-sel4 && just build`. Start from a clean image first:
      move `build/images/sotfs.img` aside, don't delete it. The image is not
      rebuilt by `just build`, and files from earlier runs break
      `a1.recheck`.
