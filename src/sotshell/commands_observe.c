@@ -113,13 +113,28 @@ cmd_anomaly_log(seL4_CPtr orch_ep)
 		printf("  (no events yet)\n");
 		return 0;
 	}
+	/* One row per event, at most ~70 columns so it fits the 80-column console
+	 * at 1920x1080 without wrapping.  pid is synthetic/display: the synthetic
+	 * PID indexes the ring, the display PID is what the guest saw (0 once the
+	 * slot was freed). */
+	printf("  seq  event                           pid       detail\n");
 	uint32_t n = reply.count;
 	if (n > ORCH_ANOMALY_LOG_MAX)
 		n = ORCH_ANOMALY_LOG_MAX;
 	for (uint32_t i = 0; i < n; ++i) {
 		const orch_anomaly_log_entry_t *e = &reply.entries[i];
-		/* Show the synthetic PID used to index the ring and the guest-visible
-		 * PID. A zero display PID means the slot was freed after the event. */
+		const char *label = anomaly_kind_label(e->kind);
+		char pid[24];
+		snprintf(pid, sizeof(pid), "%u/%u",
+		    (unsigned)e->pid, (unsigned)e->display_pid);
+		printf("  %3u  %s", (unsigned)e->seq, label);
+		/* Pad by glyphs, not bytes: labels carry a two-byte middle dot. */
+		int width = 0;
+		for (const char *c = label; *c; ++c)
+			width += ((unsigned char)*c & 0xC0) != 0x80;
+		for (; width < 32; ++width)
+			putchar(' ');
+		printf("%-9s ", pid);
 		if (e->path_len != 0) {
 			/* arg0..arg1 = last 16 bytes of the path (see
 			 * orch_anomaly_log_append_path). */
@@ -127,26 +142,13 @@ cmd_anomaly_log(seL4_CPtr orch_ep)
 			uint64_t a[2] = {e->arg0, e->arg1};
 			memcpy(tail, a, 16);
 			tail[16] = '\0';
-			printf(
-			    "  [anomaly-log] seq=%u synthetic=%u display=%u kind=%u path=%s%s  (%s)\n",
-			    (unsigned)e->seq,
-			    (unsigned)e->pid,
-			    (unsigned)e->display_pid,
-			    (unsigned)e->kind,
-			    e->path_len > 16 ? "..." : "",
-			    tail,
-			    anomaly_kind_label(e->kind));
-			continue;
+			printf("%s%s\n", e->path_len > 16 ? "..." : "", tail);
+		} else if (e->arg0 != 0 || e->arg1 != 0) {
+			printf("0x%lx 0x%lx  kind=%u\n", (unsigned long)e->arg0,
+			    (unsigned long)e->arg1, (unsigned)e->kind);
+		} else {
+			printf("kind=%u\n", (unsigned)e->kind);
 		}
-		printf(
-		    "  [anomaly-log] seq=%u synthetic=%u display=%u kind=%u arg0=0x%lx arg1=0x%lx  (%s)\n",
-		    (unsigned)e->seq,
-		    (unsigned)e->pid,
-		    (unsigned)e->display_pid,
-		    (unsigned)e->kind,
-		    (unsigned long)e->arg0,
-		    (unsigned long)e->arg1,
-		    anomaly_kind_label(e->kind));
 	}
 	return 0;
 }

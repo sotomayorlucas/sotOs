@@ -31,6 +31,10 @@ static int g_cols, g_rows, g_cx, g_cy;
 static uint32_t g_fg = 0x00C0C0C0, g_bg = 0x00000000;  /* BGRX light grey on black */
 static int g_in;
 static int g_esc; static int g_params[8], g_nparam;
+/* UTF-8: bytes still owed by the current sequence, and its lead byte (0 once a
+ * continuation has been seen).  Only U+00B7 is drawn; any other non-ASCII
+ * sequence is consumed whole and draws nothing, as before. */
+static int g_utf8_left; static unsigned char g_utf8_lead;
 /* v2.9 · batch flushing: console_fb_putc gpu_flushes per char (a virtio-gpu
  * round-trip each) — fine for slow console output, but the deception-monitor
  * feed renders whole lines and the per-char flush stalls orch (it starved the
@@ -44,8 +48,14 @@ static void put_px(int x, int y, uint32_t bgrx) {
     uint8_t *p = g_fb + (size_t)y*g_stride + (size_t)x*4;
     p[0]=(uint8_t)bgrx; p[1]=(uint8_t)(bgrx>>8); p[2]=(uint8_t)(bgrx>>16); p[3]=0xFF;
 }
+/* U+00B7 MIDDLE DOT: the shell and orch use " · " as a separator all over the
+ * operator view, and font8x8_basic is ASCII-only.  Same 8x8 layout (bit 0 =
+ * leftmost column). */
+static const char g_middle_dot[8] = {0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00};
+#define GLYPH_MIDDLE_DOT 0x80   /* internal code, never a byte of the stream */
 static void draw_glyph(int cx, int cy, unsigned char c) {
-    const char *g = (c < 128) ? font8x8_basic[c] : font8x8_basic[(int)'?'];
+    const char *g = (c == GLYPH_MIDDLE_DOT) ? g_middle_dot
+                  : (c < 128) ? font8x8_basic[c] : font8x8_basic[(int)'?'];
     for (int row=0; row<8; ++row)
         for (int col=0; col<8; ++col) {
             uint32_t v = ((g[row]>>col)&1) ? g_fg : g_bg;
@@ -99,6 +109,19 @@ void console_fb_putc(char ch) {
 #endif
     g_in = 1;
     unsigned char c = (unsigned char)ch;
+    if (g_utf8_left && (c & 0xC0) == 0x80) {
+        int dot = (g_utf8_lead == 0xC2 && c == 0xB7);
+        g_utf8_lead = 0;
+        if (--g_utf8_left == 0 && dot) c = GLYPH_MIDDLE_DOT;
+        else { g_in = 0; return; }
+    } else {
+        g_utf8_left = 0;
+        if (c >= 0xC0 && g_esc == 0) {
+            g_utf8_left = (c >= 0xF0) ? 3 : (c >= 0xE0) ? 2 : 1;
+            g_utf8_lead = c;
+            g_in = 0; return;
+        }
+    }
     if (g_esc == 1) { g_esc = (c=='[')?2:0; if(g_esc==2){g_nparam=0;g_params[0]=0;} g_in=0; return; }
     if (g_esc == 2) {
         if (c>='0'&&c<='9'){ g_params[g_nparam]=g_params[g_nparam]*10+(c-'0'); g_in=0; return; }
@@ -132,7 +155,7 @@ void console_fb_putc(char ch) {
         case '\b': if(g_cx>0)g_cx--; break;
         case '\t': g_cx=(g_cx+8)&~7; if(g_cx>=g_cols)newline(); break;
         default:
-            if (c>=0x20 && c<0x7f) {
+            if ((c>=0x20 && c<0x7f) || c == GLYPH_MIDDLE_DOT) {
                 draw_glyph(g_cx,g_cy,c);
                 fbflush(g_cx*CELL,g_cy*CELL,CELL,CELL);
                 g_cx++; if(g_cx>=g_cols) newline();
