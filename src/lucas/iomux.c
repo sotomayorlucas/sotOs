@@ -109,6 +109,8 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
              * legible, aunque la cola cruda este vacia: el builtin `read` de
              * busybox hace poll() antes de cada read() y no despertaba nunca. */
             { extern int lucas_tty_pending(const lucas_state_t *st);
+              extern void lucas_tty_strip(const lucas_state_t *st);
+              if (fd == 0 || e->is_console_tty) lucas_tty_strip(st);   /* un ^C no es legible */
               if ((fd == 0 || e->is_console_tty) && lucas_tty_pending(st)) mask |= IOMUX_READABLE; }
             if (fd == 0 || e->is_console_tty) {   /* fd0, or /dev/tty (bash readline) */
                 if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {

@@ -1413,6 +1413,8 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             printf("[execve] pid=%d · 'python' → request orch CPython spawn + exit\n", st->synthetic_pid);
             orch_record_python_argv(argv);
             orch_record_python_session(st->cow_session);   /* la salida vuelve por ahi */
+            { extern void orch_record_python_term(const char *const envp[]);
+              orch_record_python_term(envp); }             /* y el TERM de su terminal */
             /* EL HIJO ESPERA AL INTERPRETE en vez de salir enseguida · ver
              * lucas_pool_waiter_release.  Se suspende el TCB YA (mismo patron
              * que lucas_sys_exit() cuando muere un solo thread: "do NOT reply
@@ -1474,6 +1476,8 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 printf("[execve] pid=%d · 'pip' (trusted) → real python3 -m pip\n", st->synthetic_pid);
                 orch_record_python_argv(pyargv);
                 orch_record_python_session(st->cow_session);
+                { extern void orch_record_python_term(const char *const envp[]);
+                  orch_record_python_term(envp); }
                 {   /* igual que arriba · el hijo espera al interprete */
                     extern void orch_record_python_waiter(int slot, int pid);
                     orch_record_python_waiter(st->slot_index, st->synthetic_pid);
