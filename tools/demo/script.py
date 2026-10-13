@@ -402,6 +402,21 @@ ACT4 = [
 # Lo que queda es del entorno, no del arbol: `full` depende de red real (pip
 # contra PyPI) y es sensible a la carga del host. Para una mesa, `safe` y
 # `short` son los que nunca dependieron de nada de eso.
+# ── ACTO 5 · daVE · Windows desde la capa de syscalls ─────────────────────
+#
+# `dave` corre su bateria fija entera (PE32+, WoW64, whoami.exe, .NET,
+# Mach-O, antivm y ransom bajo tres politicas, oraculo de Wine) y termina en
+# una sola linea; no hay beats individuales que filtrar.  Este beat existe
+# para GRABARLO con el mismo ejecutor que los otros actos (perfil "dave").
+ACT5_DAVE = [
+    Beat(
+        key="a5.dave", act=5, view="operator", send="dave",
+        say="Ahora Windows: la misma maquina corre ejecutables PE sobre su "
+            "propia capa de syscalls NT.",
+        expect=r"\[dave\] handler DONE", budget=900, settle=6.0,
+    ),
+]
+
 VERIFIED = ("short", "safe")
 
 # El perfil que corre quien escribe el comando sin pensar. Tiene que ser uno
@@ -431,6 +446,8 @@ PROFILES = {
     # arsenal-video-script-en.md) y no tiene beats individuales que filtrar
     # como los demas actos, asi que se graba aparte y se edita despues.
     "arsenal": ACT1 + ACT2_OFFLINE + ACT4,
+    # El Acto 5 solo, para grabarlo aparte (ver el comentario de ACT5_DAVE).
+    "dave": ACT5_DAVE,
 }
 
 

@@ -13,6 +13,7 @@ serial para sincronizar) que ya usa tools/cine-capture.sh.
 """
 
 from pathlib import Path
+import os
 import re
 import socket
 import subprocess
@@ -157,6 +158,16 @@ class Stage:
         ]
         if self.kvm:
             args[1:1] = ["-enable-kvm", "-cpu", "host"]
+        # Para GRABAR sin servidor X: la pantalla del invitado tambien sale por
+        # VNC (solo localhost) y tools/demo/record.sh la toma con gstreamer.
+        vnc = os.environ.get("SOTOS_DEMO_VNC")
+        if vnc:
+            args += ["-vnc", "127.0.0.1:%s" % vnc]
+        # Y un QMP aparte para tools/demo/screencap.py: el monitor de texto ya
+        # lo tiene tomado este Stage para las teclas.
+        qmp = os.environ.get("SOTOS_DEMO_QMP")
+        if qmp:
+            args += ["-qmp", "unix:%s,server,nowait" % qmp]
         return args
 
     def start(self):
