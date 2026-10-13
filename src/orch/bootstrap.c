@@ -173,7 +173,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         if (bs->ut_is_device[i]) continue;
         g_ram_total_bytes += 1ULL << bs->ut_size_bits[i];
     }
-    printf("[orch] RAM delegada por seL4 · %llu MiB (untypeds no-device)\n",
+    printf("[orch] RAM delegada por el kernel · %llu MiB (untypeds no-device)\n",
            (unsigned long long)(g_ram_total_bytes >> 20));
 
     if (bs->untyped_count == 0) {

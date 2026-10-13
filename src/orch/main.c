@@ -1102,7 +1102,7 @@ __attribute__((unused)) static void orch_handle_gitdemo(void)
      * Overwrites on a re-boot (WAL-persisted repo) — harmless. */
     {
         static const char README[] =
-            "sotOs - a capability-based deception & compatibility host on seL4.\n"
+            "sotOs - a capability-based deception & compatibility host on a capability microkernel.\n"
             "This file is tracked by REAL git running as a Tier-0 sotbox.\n";
         int ir = lucas_sotfs_install_at("/tmp/gitrepo/README", README, sizeof(README) - 1);
         printf("[gitdemo] seeded /tmp/gitrepo/README rc=%d\n", ir);
@@ -4748,7 +4748,7 @@ int main(int argc, char *argv[]) {
         unsigned long tsc_mhz = strtoul(argv[2], 0, 10);
         if (tsc_mhz)
             lucas_clock_set_tsc_hz((uint64_t)tsc_mhz * 1000000ULL,
-                                   "seL4 kernel PIT calibration");
+                                   "sotKernel PIT calibration");
     }
     lucas_clock_init();
     {   /* Say the rate out loud.  It was hardcoded and 16% low for a long

@@ -2863,7 +2863,7 @@ int dave_compat32_verdict(dave_box_t *b, uint64_t fault_ip, uint64_t rax)
     uint32_t v = 0;
     b->ctx.mem.read(b->ctx.mem.user, DAVE_C32_DATA, &v, 4);
     if (v == DAVE_C32_MAGIC && (uint32_t)rax == DAVE_C32_MAGIC)
-        printf("[dave] HITO 7 · CODIGO DE 32 BITS EJECUTADO SOBRE seL4 · "
+        printf("[dave] HITO 7 · CODIGO DE 32 BITS EJECUTADO SOBRE EL MICROKERNEL · "
                "eax=0x%x · escribio 0x%x por DS · pusha/popa sobre SS · "
                "y el salto aterrizo en 0x%llx (EIP truncado) · el sustrato ya "
                "NO bloquea el Hito 7\n",

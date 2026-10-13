@@ -42,7 +42,7 @@ cmd_sotinfo(sot_cap_t orch_ep)
 	printf("sotos> sotinfo\n");
 	printf("sotOs v0.4.3-cap-ext-lucas-orch\n");
 	printf("-----------------------------------------\n");
-	printf("kernel        seL4 13.0.0 (verified microkernel)\n");
+	printf("kernel        sotKernel (capability microkernel)\n");
 	printf("boot time     (this boot)\n\n");
 
 	if (reply.entry_count == 0) {

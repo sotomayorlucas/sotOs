@@ -123,7 +123,7 @@ orch_handle_gitdemo(orch_demo_context_t *demo)
 	 * Overwrites on a re-boot (WAL-persisted repo) — harmless. */
 	{
 		static const char README[] =
-		    "sotOs - a capability-based deception & compatibility host on seL4.\n"
+		    "sotOs - a capability-based deception & compatibility host on a capability microkernel.\n"
 		    "This file is tracked by REAL git running as a Tier-0 sotbox.\n";
 		int ir = lucas_sotfs_install_at(
 		    "/tmp/gitrepo/README", README, sizeof(README) - 1);

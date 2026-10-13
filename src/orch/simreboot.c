@@ -102,7 +102,7 @@ int orch_simreboot_cascade(void)
 
     /* Phase 3 · free sotKernel objects (sotutils_destroy_process per child).
      * Scope-reduced: same root-ownership constraint as Phase 2. */
-    printf("[root] simreboot · phase 3/5 · free seL4 objects\n");
+    printf("[root] simreboot · phase 3/5 · free kernel objects\n");
 
     /* Phase 4 · respawn Path D children (re-run boot Phase 1+2 per peer).
      * Scope-reduced: respawn requires the destroy from Phase 3 first.

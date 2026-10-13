@@ -212,7 +212,7 @@ declare -a CHECKS=(
   # after simreboot returns the installed content (SURVIVE-THE-RESET).
   "SIMREBOOT·phase1:\\[root\\] simreboot · phase 1/5 · checkpoint WAL"
   "SIMREBOOT·phase2:\\[root\\] simreboot · phase 2/5 · suspend Path D children"
-  "SIMREBOOT·phase3:\\[root\\] simreboot · phase 3/5 · free seL4 objects"
+  "SIMREBOOT·phase3:\\[root\\] simreboot · phase 3/5 · free kernel objects"
   "SIMREBOOT·phase4:\\[root\\] simreboot · phase 4/5 · respawn Path D children"
   "SIMREBOOT·phase5:\\[root\\] simreboot · phase 5/5 · replay-apply WAL"
   "SIMREBOOT·checkpoint:\\[wal\\] kind=checkpoint epoch_seq="
