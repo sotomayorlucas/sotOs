@@ -167,14 +167,19 @@ int gpu_init(void)
          * lwip_egress.c (0x30000000+2MiB=0x30200000). */
         static uintptr_t fb_va = 0x33000000UL;
         g_fb = (uint8_t *)fb_va;
-        for (int i = 0; i < g_fb_pages; ++i) {
-            uint64_t slot;
-            if (!orch_pages_at(fb_va + (uintptr_t)i * 0x1000, 1, &slot, &g_fb_pa[i])) {
-                printf("[gpu] fb alloc fail @%d\n", i);
-                return -1;
-            }
-            g_fb_caps[i] = slot;   /* v2.6 · keep the cap so the compositor can map the scanout */
+        /* EL FRAMEBUFFER ENTERO EN UN SOLO PEDIDO.  Se pedia de a una pagina, y cada orch_pages_at ocupa una entrada
+         * de la tabla de rangos de direcciones de libsot (64 en total, orch/bootstrap.c): con las que ya usan los
+         * demas drivers, la pagina 59 no tenia entrada y gpu_init caia a "headless".  Sin pantalla no hay teclado,
+         * y sin teclado `demo-auto`/`demo-live` (la demo de Arsenal) arrancaban la bateria headless y apagaban la VM
+         * -- roto desde al menos el 2026-10-06 sin que ninguna puerta lo viera, porque todas arrancan sin pantalla.
+         * Las paginas siguen siendo frames sueltos con su paddr (la DMA del backing las nombra de a una). */
+        static uint64_t fb_slots[GPU_MAX_FB_PAGES];
+        if (!orch_pages_at(fb_va, (unsigned)g_fb_pages, fb_slots, g_fb_pa)) {
+            printf("[gpu] fb alloc fail · %d paginas de una vez\n", g_fb_pages);
+            return -1;
         }
+        for (int i = 0; i < g_fb_pages; ++i)
+            g_fb_caps[i] = (sot_cap_t)fb_slots[i];   /* v2.6 · keep the cap so the compositor can map the scanout */
         memset(g_fb, 0, fb_bytes);
     }
 
