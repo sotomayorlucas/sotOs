@@ -175,13 +175,13 @@ main(int argc, char *argv[])
 			 * cmd_console_kbd) so each F12 round trip does not ask for login
 			 * again. */
 			printf(
-			    "[sotshell] interactive boot · consola del OPERADOR primero "
-			    "(login + panel de deception · F12 alterna con la vista del atacante)\n");
+			    "[sotshell] interactive boot · OPERATOR console first "
+			    "(login + deception panel · F12 toggles the attacker view)\n");
 			sotshell_console_set_keyboard(true); /* GTK keyboard for the login/panel */
 			int entered = sotshell_deception_startup(orch_ep);
 			sotshell_console_set_keyboard(false);
 			if (!entered) { /* failed login: the session is not opened */
-				printf("[sotshell] sin acceso · apagando\n");
+				printf("[sotshell] no access · shutting down\n");
 				sotshell_system_poweroff(orch_ep);
 			} else {
 				/* F12 toggle: operator (the truth) <-> canary shell (what the
@@ -205,7 +205,7 @@ main(int argc, char *argv[])
 			 * boot). */
 			if (sotshell_console_has_uart_data() &&
 			    !sotshell_deception_startup(orch_ep))
-				printf("[sotshell] sin acceso · consola cerrada\n");
+				printf("[sotshell] no access · console closed\n");
 			else
 				cmd_interactive(orch_ep);
 		}
@@ -248,7 +248,7 @@ main(int argc, char *argv[])
 		if (ret < 0) {
 			demo_failed++;
 			printf(
-			    "[demo] paso %zu/%zu FALLO (rc=%d) · %s · la bateria sigue\n",
+			    "[demo] step %zu/%zu FAILED (rc=%d) · %s · the run continues\n",
 			    i + 1,
 			    demo_count,
 			    ret,
@@ -257,7 +257,7 @@ main(int argc, char *argv[])
 	}
 	if (demo_failed)
 		printf(
-		    "[demo] %d paso(s) del guion fallaron · el resto corrio igual\n",
+		    "[demo] %d script step(s) failed · the rest ran anyway\n",
 		    demo_failed);
 
 		/* FULL persistence gates exercise ten checkpoint/replay cycles.
@@ -324,11 +324,11 @@ main(int argc, char *argv[])
 
 	if (got_input) {
 		printf(
-		    "[sotshell] interactive input detected · login del operador primero\n");
+		    "[sotshell] interactive input detected · operator login first\n");
 		if (sotshell_deception_startup(orch_ep))
 			cmd_interactive(orch_ep);
 		else
-			printf("[sotshell] sin acceso · consola cerrada\n");
+			printf("[sotshell] no access · console closed\n");
 	} else {
 		/* Persist state and request ACPI poweroff after an unattended idle boot. */
 		printf("[sotshell] network idle · clean poweroff\n");

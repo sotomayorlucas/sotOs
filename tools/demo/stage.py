@@ -63,7 +63,7 @@ def keystrokes(text):
             keys.append("shift-" + _SHIFTED[char])
         else:
             raise ValueError(
-                "caracter no tecleable en %r: %r (agregalo a stage._PUNCT/_SHIFTED)"
+                "untypeable character in %r: %r (add it to stage._PUNCT/_SHIFTED)"
                 % (text, char))
     return keys
 
@@ -82,13 +82,13 @@ def parse_resolution(text):
     try:
         width, height = (int(part) for part in text.lower().split("x", 1))
     except ValueError:
-        raise ValueError("resolucion invalida: %r (se espera ANCHOxALTO)" % text)
+        raise ValueError("invalid resolution: %r (expected WIDTHxHEIGHT)" % text)
     if width <= 0 or height <= 0:
-        raise ValueError("resolucion invalida: %r" % text)
+        raise ValueError("invalid resolution: %r" % text)
     if width * height * 4 > Stage.MAX_FB_BYTES:
         raise ValueError(
-            "%dx%d no entra en el framebuffer del invitado (8 MiB a 4 B/pixel); "
-            "1920x1080 es lo mas grande que entra" % (width, height))
+            "%dx%d does not fit the guest framebuffer (8 MiB at 4 B/pixel); "
+            "1920x1080 is the largest that fits" % (width, height))
     return width, height
 
 
@@ -132,7 +132,7 @@ class Stage:
         missing = [str(p) for p in images.values() if not p.is_file()]
         if missing:
             raise StageError(
-                "faltan imagenes: %s · corre 'just build-lean'" % ", ".join(missing))
+                "missing images: %s · run 'just build-lean'" % ", ".join(missing))
         net = "user,id=net0"
         if self.forward:
             net += ",hostfwd=tcp::18022-:22,hostfwd=tcp::18080-:80,hostfwd=tcp::18443-:443"
@@ -176,8 +176,8 @@ class Stage:
                                capture_output=True)
         if probe.returncode == 0:
             raise StageError(
-                "ya hay un QEMU vivo · cerralo (Ctrl-A X) antes de empezar; "
-                "tiene tomado sotfs.img")
+                "a QEMU is already running · close it (Ctrl-A X) before starting; "
+                "it holds sotfs.img")
         self.live.mkdir(parents=True, exist_ok=True)
         self.serial.write_bytes(b"")
         argv = self.argv()
@@ -211,7 +211,7 @@ class Stage:
         last = None
         while time.monotonic() < deadline:
             if not self.alive():
-                raise StageError("QEMU murio antes de exponer el monitor")
+                raise StageError("QEMU died before exposing the monitor")
             try:
                 sock = socket.socket(socket.AF_UNIX)
                 sock.settimeout(5)
@@ -226,7 +226,7 @@ class Stage:
             except (OSError, socket.timeout) as error:
                 last = error
                 time.sleep(0.3)
-        raise StageError("no se pudo abrir el monitor de QEMU: %s" % last)
+        raise StageError("could not open the QEMU monitor: %s" % last)
 
     def monitor(self, command):
         sock = self._monitor_socket()
@@ -324,8 +324,8 @@ class Stage:
             if found is not None:
                 self.view = "operator"
                 return found
-            if b"Contrasena incorrecta" in self.serial_bytes()[base:]:
-                raise StageError("el login del operador rechazo la contrasena "
+            if b"Wrong password" in self.serial_bytes()[base:]:
+                raise StageError("the operator login rejected the password "
                                  "(SOTOS_OP_PW)")
             self.sendkey("ret")
         found = self.wait(operator_marker, 20)
@@ -370,12 +370,12 @@ class Stage:
         deadline = time.monotonic() + budget
         while True:
             if requested:
-                raise InterruptedError("cancelado por senal %s" % requested[0])
+                raise InterruptedError("cancelled by signal %s" % requested[0])
             found = needle.search(self.serial_bytes()[start:])
             if found:
                 return start + found.start()
             if not self.alive():
-                raise StageError("QEMU salio antes de que apareciera: %s" % pattern)
+                raise StageError("QEMU exited before this appeared: %s" % pattern)
             if time.monotonic() >= deadline:
                 return None
             time.sleep(0.25)

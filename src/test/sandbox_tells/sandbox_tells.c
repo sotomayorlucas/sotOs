@@ -173,8 +173,8 @@ void tells_main(void)
 {
     out("\n" C_BOLD
         "  +---------------------------------------------------------+\n"
-        "  |  SANDBOX-TELLS - lo que un binario evasivo pregunta     |\n"
-        "  |  un Linux real da 0. cada tell es una razon para irse.  |\n"
+        "  |  SANDBOX-TELLS - what an evasive binary asks            |\n"
+        "  |  real Linux scores 0. each tell is a reason to leave.   |\n"
         "  +---------------------------------------------------------+"
         C_RST "\n\n");
 
@@ -187,7 +187,7 @@ void tells_main(void)
         struct timespec64 req = { 2, 0 };
         (void)sc4(SYS_clock_nanosleep, 1 /*CLOCK_MONOTONIC*/, 0, (s64)&req, 0);
         u64 dt = now_ms() - t0;
-        if (dt < 1500) { tell_("sleep-real", "sleep(2s) devolvio antes de 1.5s"); }
+        if (dt < 1500) { tell_("sleep-real", "sleep(2s) returned before 1.5s"); }
         else pass_("sleep-real");
     }
 
@@ -211,13 +211,13 @@ void tells_main(void)
         u64 si_total_kb = 0;
         if (sc1(SYS_sysinfo, (s64)si) == 0) si_total_kb = si[4] / 1024;  /* totalram */
 
-        if (!meminfo_total)      tell_("meminfo-existe", "/proc/meminfo sin MemTotal");
-        else if (!si_total_kb)   tell_("sysinfo-existe", "sysinfo(2) sin totalram");
+        if (!meminfo_total)      tell_("meminfo-exists", "/proc/meminfo has no MemTotal");
+        else if (!si_total_kb)   tell_("sysinfo-exists", "sysinfo(2) has no totalram");
         else {
             u64 a = meminfo_total, b = si_total_kb;
             u64 d = (a > b) ? (a - b) : (b - a);
-            if (d * 20 > a) tell_("ram-coherente", "/proc/meminfo y sysinfo(2) difieren >5%");
-            else pass_("ram-coherente");
+            if (d * 20 > a) tell_("ram-coherent", "/proc/meminfo and sysinfo(2) differ >5%");
+            else pass_("ram-coherent");
         }
     }
 
@@ -246,10 +246,10 @@ void tells_main(void)
         int missing = 0;
         for (int i = 0; need[i]; ++i)
             if (slurp(need[i], buf, sizeof(buf)) <= 0) {
-                missing++; out("          falta: "); out(need[i]); out("\n");
+                missing++; out("          missing: "); out(need[i]); out("\n");
             }
-        if (missing) tell_("cgroup-v2-presente", "faltan archivos que un runtime lee");
-        else pass_("cgroup-v2-presente");
+        if (missing) tell_("cgroup-v2-present", "files a runtime reads are missing");
+        else pass_("cgroup-v2-present");
     }
 
     /* T5 · EL NODO DE cgroup TIENE QUE COINCIDIR CON DONDE ESTA MONTADO.
@@ -267,10 +267,10 @@ void tells_main(void)
                 while (*p && *p != '\n' && n < (int)sizeof(path)-1) path[n++] = *p++;
             }
             path[n] = 0;
-            if (!n) tell_("cgroup-path", "/proc/self/cgroup no es una linea 0::<path> de v2");
+            if (!n) tell_("cgroup-path", "/proc/self/cgroup is not a v2 0::<path> line");
             else if (slurp("/proc/self/mountinfo", buf, sizeof(buf)) > 0) {
                 const char *m = find(buf, " - cgroup2 ");
-                if (!m) tell_("cgroup-montado", "mountinfo no menciona cgroup2");
+                if (!m) tell_("cgroup-mounted", "mountinfo does not mention cgroup2");
                 else {
                     /* La RAIZ del montaje es el campo 4 de esa linea.  En un
                      * host es "/"; en un contenedor sin namespace de cgroup es
@@ -289,12 +289,12 @@ void tells_main(void)
                     while (*f && *f != ' ' && *f != '\n' && rn < (int)sizeof(root)-1) root[rn++] = *f++;
                     root[rn] = 0;
                     if (rn && (starts(path, root) || (rn == 1 && root[0] == '/')))
-                        pass_("cgroup-coherente");
+                        pass_("cgroup-coherent");
                     else
-                        tell_("cgroup-coherente", "la raiz de cgroup2 no contiene el nodo de /proc/self/cgroup");
+                        tell_("cgroup-coherent", "the cgroup2 root does not hold the /proc/self/cgroup node");
                 }
-            } else tell_("cgroup-coherente", "no se pudo leer mountinfo");
-        } else tell_("cgroup-path", "no se pudo leer /proc/self/cgroup");
+            } else tell_("cgroup-coherent", "could not read mountinfo");
+        } else tell_("cgroup-path", "could not read /proc/self/cgroup");
     }
 
     /* T6 · AFINIDAD PLAUSIBLE Y COHERENTE CON /sys.
@@ -304,8 +304,8 @@ void tells_main(void)
     {
         u64 mask = 0;
         s64 r = sc3(SYS_sched_getaffinity, 0, 8, (s64)&mask);
-        if (r < 0)        tell_("affinity", "sched_getaffinity fallo");
-        else if (!mask)   tell_("affinity", "mascara de CPUs vacia");
+        if (r < 0)        tell_("affinity", "sched_getaffinity failed");
+        else if (!mask)   tell_("affinity", "empty CPU mask");
         else {
             int bits = 0; for (int i = 0; i < 64; ++i) if (mask & (1ull<<i)) bits++;
             char on[64]; on[0]=0;
@@ -315,8 +315,8 @@ void tells_main(void)
                 const char *d = find(on, "-");
                 online = d ? (num_after(d+1) + 1) : 1;
             }
-            if ((u64)bits != online) tell_("affinity-coherente", "la mascara no coincide con cpu/online");
-            else pass_("affinity-coherente");
+            if ((u64)bits != online) tell_("affinity-coherent", "the mask does not match cpu/online");
+            else pass_("affinity-coherent");
         }
     }
 
@@ -326,18 +326,18 @@ void tells_main(void)
      * que se puede leer no es una pagina de guarda — y se detecta sin morir. */
     {
         s64 p = sc6(SYS_mmap, 0, 4096, 3 /*RW*/, 0x22 /*PRIVATE|ANON*/, -1, 0);
-        if (p < 0) tell_("protnone", "mmap fallo");
+        if (p < 0) tell_("protnone", "mmap failed");
         else {
             *(volatile char *)p = 1;
-            if (sc3(SYS_mprotect, p, 4096, 0) != 0) tell_("protnone", "mprotect(PROT_NONE) fallo");
+            if (sc3(SYS_mprotect, p, 4096, 0) != 0) tell_("protnone", "mprotect(PROT_NONE) failed");
             else {
                 int fds[2] = {-1,-1};
                 if (sc1(SYS_pipe, (s64)fds) == 0) {
                     s64 w = sc3(SYS_write, fds[1], p, 1);
-                    if (w != -14 /*EFAULT*/) tell_("protnone", "el kernel leyo una pagina PROT_NONE");
+                    if (w != -14 /*EFAULT*/) tell_("protnone", "the kernel read a PROT_NONE page");
                     else pass_("protnone");
                     (void)sc1(SYS_close, fds[0]); (void)sc1(SYS_close, fds[1]);
-                } else tell_("protnone", "pipe fallo");
+                } else tell_("protnone", "pipe failed");
             }
         }
     }
@@ -352,7 +352,7 @@ void tells_main(void)
      * datos con bytes del atacante es codigo. */
     {
         s64 p = sc6(SYS_mmap, 0, 4096, 3 /*RW, sin EXEC*/, 0x22, -1, 0);
-        if (p < 0) tell_("w-xor-x", "mmap fallo");
+        if (p < 0) tell_("w-xor-x", "mmap failed");
         else {
             unsigned char *c = (unsigned char *)p;
             c[0]=0xb8; c[1]=42; c[2]=0; c[3]=0; c[4]=0; c[5]=0xc3;  /* mov eax,42 ; ret */
@@ -366,8 +366,8 @@ void tells_main(void)
                 (void)sc4(SYS_wait4, pid, (s64)&st, 0, 0);
                 int sig = st & 0x7f;
                 if (sig == 11 /*SIGSEGV*/) pass_("w-xor-x");
-                else { tell_("w-xor-x", "se ejecuto codigo en una pagina sin PROT_EXEC"); }
-            } else tell_("w-xor-x", "fork fallo");
+                else { tell_("w-xor-x", "code ran on a page without PROT_EXEC"); }
+            } else tell_("w-xor-x", "fork failed");
         }
     }
 
@@ -386,8 +386,8 @@ void tells_main(void)
         longp[n] = 0;
         char stbuf[160];
         s64 r = sc4(SYS_newfstatat, -100 /*AT_FDCWD*/, (s64)longp, (s64)stbuf, 0);
-        if (r == 0) tell_("camino-truncado", "stat de un camino inexistente de 1.4 KB dio EXITO");
-        else pass_("camino-truncado");
+        if (r == 0) tell_("truncated-path", "stat of a missing 1.4 KB path SUCCEEDED");
+        else pass_("truncated-path");
     }
 
     out("\n");
@@ -402,11 +402,11 @@ void tells_main(void)
         out("=========================================================\n");
         out("     ");
         outn((u64)g_tells);
-        out(" TELLS   de ");
+        out(" TELLS   of ");
         outn((u64)g_checks);
-        out(" comprobaciones\n     ");
-        if (g_tells == 0) out("mismo veredicto que un Linux real\n");
-        else              out("ESTO SE DETECTA COMO SANDBOX\n");
+        out(" checks\n     ");
+        if (g_tells == 0) out("same verdict as real Linux\n");
+        else              out("THIS IS DETECTED AS A SANDBOX\n");
         out("  =========================================================");
         out(C_RST "\n\n");
     }

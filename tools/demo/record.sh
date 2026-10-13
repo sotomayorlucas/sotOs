@@ -35,7 +35,7 @@ for _ in $(seq 1 960); do
       grep -qxF "$d" <<< "$before" || serial="$d/serial.log"
     done
   fi
-  [ -n "$serial" ] && LC_ALL=C grep -qa 'armado de sesion de deception\|canary content active' "$serial" 2>/dev/null && break
+  [ -n "$serial" ] && LC_ALL=C grep -qa 'deception session setup\|canary content active' "$serial" 2>/dev/null && break
   sleep 0.25
 done
 
@@ -43,7 +43,7 @@ python3 tools/demo/screencap.py capture "$qmp" "$frames" --fps 10 &
 cap=$!
 
 # Se corta MIENTRAS QEMU sigue vivo: auto.py sostiene la ventana 10 s al final.
-until LC_ALL=C grep -qa 'sosteniendo la ventana' "$runlog"; do
+until LC_ALL=C grep -qa 'holding the window' "$runlog"; do
   kill -0 "$demo" 2>/dev/null || break
   sleep 0.5
 done

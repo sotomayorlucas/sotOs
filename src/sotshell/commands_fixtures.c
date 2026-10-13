@@ -675,7 +675,7 @@ cmd_udp_send(seL4_CPtr orch_ep)
 	    "udp-send (sotNet-β-4 · un datagrama)");
 	if (rc == 0)
 		printf(
-		    "[udp-send] spawned · un datagrama por la pila sotnet\n");
+		    "[udp-send] spawned · one datagram through the sotnet stack\n");
 	return rc;
 }
 
