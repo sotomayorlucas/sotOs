@@ -289,13 +289,15 @@ for p in "$SCRIPT_DIR"/patches/kernel/*.patch; do
                                    "seL4_TCBFlag_linuxABI" ;;    # ADR-006
         0003-*) apply_kernel_patch "$p" "libsel4/arch_include/x86/sel4/arch/types.h" \
                                    "seL4_X86_ExecuteNever" ;;    # 0003 · NX/W^X
+        0004-*) apply_kernel_patch "$p" "libsel4/include/sel4/constants.h" \
+                                   "seL4_TCBFlag_compat32" ;;    # 0004 · compat32 (daVE Hito 7)
         # A new kernel patch with no marker registered here is a hard error,
         # not a silent skip: ADR-005 taught us that a kernel patch with no
         # build-time consumer can vanish without anything noticing.
         *) die "patches/kernel/$(basename "$p") no tiene marcador registrado en bootstrap.sh · agregá uno antes de shipearlo." ;;
     esac
 done
-log "ADR-005 + ADR-006 + 0003 (NX/W^X) verificados en el árbol del kernel."
+log "ADR-005 + ADR-006 + 0003 (NX/W^X) + 0004 (compat32) verificados en el árbol del kernel."
 
 # sotOs seL4_libs customization · make the top of the userspace vspace
 # available to guests (prerequisite for the Wine preloader's low reservations).

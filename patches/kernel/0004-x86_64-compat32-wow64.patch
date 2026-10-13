@@ -1,0 +1,303 @@
+diff --git a/include/arch/x86/arch/64/mode/object/structures.bf b/include/arch/x86/arch/64/mode/object/structures.bf
+index cbb1a3f..699c7c2 100644
+--- a/include/arch/x86/arch/64/mode/object/structures.bf
++++ b/include/arch/x86/arch/64/mode/object/structures.bf
+@@ -324,6 +324,35 @@ block gdt_data {
+     field       seg_limit_low       16
+ }
+ 
++-- sotOs · daVE Hito 7 (WoW64) · un dato de CRECIMIENTO HACIA ARRIBA.
++--
++-- `gdt_data` lleva seg_type 7 = 0b0111, y el bit 2 de ese nibble es la
++-- DIRECCION DE CRECIMIENTO: 1 = expand-down.  En modo largo da igual —el
++-- procesador ignora los segmentos— pero en modo COMPATIBILIDAD un segmento
++-- expand-down con limite 0xFFFFFFFF no tiene NINGUN offset valido, asi que
++-- cualquier acceso muere con #GP (y la pila, con #SS).
++--
++-- Fue exactamente lo que paso: ds valia 0x33 y era correcto, y el `mov
++-- [abs], eax` de la instruccion siguiente igual moria con vector 13.  El
++-- selector estaba bien; el DESCRIPTOR no servia para este modo.
++--
++-- seg_type 3 = 0b0011 · dato, hacia arriba, escribible, accedido.
++block gdt_data_up {
++    field       base_high           8
++    field       granularity         1
++    field       operation_size      1
++    padding                         1
++    field       avl                 1
++    field       seg_limit_high      4
++    field       present             1
++    field       dpl                 2
++    field       always_1            1
++    field       seg_type            4
++    field       base_mid            8
++    field       base_low            16
++    field       seg_limit_low       16
++}
++
+ block gdt_tss {
+     padding                         32
+     field       base_63_32          32
+@@ -345,6 +374,7 @@ block gdt_tss {
+ tagged_union gdt_entry seg_type {
+     tag gdt_null    0
+     tag gdt_data    7
++    tag gdt_data_up 3
+     tag gdt_code    11
+ }
+ 
+diff --git a/include/arch/x86/arch/64/mode/object/structures.h b/include/arch/x86/arch/64/mode/object/structures.h
+index 2878203..d8df9b5 100644
+--- a/include/arch/x86/arch/64/mode/object/structures.h
++++ b/include/arch/x86/arch/64/mode/object/structures.h
+@@ -20,7 +20,23 @@
+ #define GDT_DS_3    6
+ #define GDT_FS      7
+ #define GDT_GS      8
+-#define GDT_ENTRIES 9
++/* sotOs · daVE Hito 7 (WoW64) · el segmento de codigo de COMPATIBILIDAD.
++ *
++ * Correr un PE de 32 bits necesita un CS con L=0 y D=1 —modo compatibilidad—
++ * junto al de 64 bits.  Windows los llama 0x23 y 0x33; este seL4 solo tenia
++ * el de 64 (GDT_CS_3), y por eso el Hito 7 estaba bloqueado EN EL SUSTRATO y
++ * no en daVE.
++ *
++ * Va al FINAL a proposito: los indices 5 y 6 estan fijados por `sysexit`
++ * (user code = cs+16, user data = cs+24), asi que meterlo en medio romperia
++ * la salida rapida de todos los hilos.  El de datos NO hace falta: GDT_DS_3
++ * ya es un descriptor de 32 bits (D=1, sin bit L) y sirve para los dos modos. */
++#define GDT_CS_3_32 9
++/* …y su segmento de DATOS.  `GDT_DS_3` no sirve: es expand-down (seg_type 7) y
++ * en modo compatibilidad eso no deja ningun offset valido.  Ver el comentario
++ * de `gdt_data_up` en structures.bf. */
++#define GDT_DS_3_32 10
++#define GDT_ENTRIES 11
+ 
+ compile_assert(gdt_idt_ptr_packed,
+                sizeof(gdt_idt_ptr_t) == sizeof(uint16_t) * 5)
+diff --git a/include/arch/x86/arch/object/structures.h b/include/arch/x86/arch/object/structures.h
+index ed54a4d..19e7dec 100644
+--- a/include/arch/x86/arch/object/structures.h
++++ b/include/arch/x86/arch/object/structures.h
+@@ -41,6 +41,11 @@ typedef struct arch_tcb {
+ #define SEL_CS_0    (GDT_CS_0 << 3)
+ #define SEL_DS_0    (GDT_DS_0 << 3)
+ #define SEL_CS_3    ((GDT_CS_3 << 3) | 3)
++#ifdef CONFIG_ARCH_X86_64
++/* sotOs · daVE Hito 7 · el selector de compatibilidad (32 bits, DPL 3). */
++#define SEL_CS_3_32 ((GDT_CS_3_32 << 3) | 3)
++#define SEL_DS_3_32 ((GDT_DS_3_32 << 3) | 3)
++#endif
+ #define SEL_DS_3    ((GDT_DS_3 << 3) | 3)
+ #define SEL_TSS     (GDT_TSS << 3)
+ #define SEL_FS      ((GDT_FS << 3) | 3)
+diff --git a/libsel4/include/sel4/constants.h b/libsel4/include/sel4/constants.h
+index 2a0a51d..15320b4 100644
+--- a/libsel4/include/sel4/constants.h
++++ b/libsel4/include/sel4/constants.h
+@@ -76,6 +76,12 @@ typedef enum {
+     seL4_TCBFlag_linuxABI = 0x2,   /* sotOs ADR-006: route ALL of this thread's syscalls to
+                                     * UnknownSyscall (Linux-ABI sandbox; avoids the rdx==seL4-
+                                     * selector collision, e.g. poll(timeout=-1) → rdx=-1). */
++    seL4_TCBFlag_compat32 = 0x4,   /* sotOs daVE Hito 7 (WoW64): run this thread in x86-64
++                                    * COMPATIBILITY mode (CS = SEL_CS_3_32, L=0/D=1) instead
++                                    * of 64-bit mode.  The kernel also forces the iretq return
++                                    * path for it: sysretq hardwires the 64-bit CS from
++                                    * IA32_STAR and would silently put the thread back into
++                                    * 64-bit mode on its next return. */
+ 
+     SEL4_FORCE_LONG_ENUM(seL4_TCBFlag),
+     seL4_TCBFlag_MASK = seL4_TCBFlag_NoFlag
+@@ -83,6 +89,7 @@ typedef enum {
+                         | seL4_TCBFlag_fpuDisabled
+ #endif
+                         | seL4_TCBFlag_linuxABI
++                        | seL4_TCBFlag_compat32
+ } seL4_TCBFlag;
+ 
+ #endif /* !__ASSEMBLER__ */
+diff --git a/src/arch/x86/64/c_traps.c b/src/arch/x86/64/c_traps.c
+index 1e7430d..bc99c82 100644
+--- a/src/arch/x86/64/c_traps.c
++++ b/src/arch/x86/64/c_traps.c
+@@ -257,7 +257,19 @@ void VISIBLE NORETURN restore_user_context(void)
+     // Check if we are returning from a syscall/sysenter or from an interrupt
+     // There is a special case where if we would be returning from a sysenter,
+     // but are current singlestepping, do a full return like an interrupt
++    /* sotOs · daVE Hito 7 (WoW64) · un hilo de COMPATIBILIDAD vuelve SIEMPRE
++     * por iretq.
++     *
++     * `sysretq` no restaura CS de ningun lado: lo toma de IA32_STAR, que
++     * lleva el selector de 64 bits.  O sea que un hilo de 32 bits que
++     * volviera por la salida rapida quedaria en modo de 64 bits sin que nadie
++     * lo pidiera, y la siguiente instruccion se decodificaria con otro ancho
++     * — un fallo que no parece un fallo, sino codigo que hace otra cosa.
++     *
++     * El marco de iretq SI lleva CS, y es el unico camino que puede
++     * devolverle al hilo el segmento en el que estaba. */
+     if (likely(cur_thread->tcbArch.tcbContext.registers[Error] == -1) &&
++        !(cur_thread->tcbFlags & seL4_TCBFlag_compat32) &&
+         (!config_set(CONFIG_SYSENTER) || !config_set(CONFIG_HARDWARE_DEBUG_API)
+          || ((cur_thread->tcbArch.tcbContext.registers[FLAGS] & FLAGS_TF) == 0))) {
+         if (config_set(CONFIG_KERNEL_SKIM_WINDOW)) {
+@@ -387,12 +399,95 @@ void VISIBLE NORETURN restore_user_context(void)
+         /* Have to zero this to prevent storage channel */
+         irqstack[0] = 0;
+ #endif
++        /* sotOs · daVE Hito 7 · DS y ES TAMBIEN, y esto no es cosmetica.
++         *
++         * En modo largo el procesador IGNORA DS y ES, asi que este kernel
++         * nunca los carga: valen lo que quedo, que suele ser el selector
++         * nulo.  En modo COMPATIBILIDAD se vuelven a usar, y un DS nulo hace
++         * que CUALQUIER acceso a memoria dispare #GP.
++         *
++         * El sintoma fue exacto y engañoso: el `mov eax, imm32` corrio (rax
++         * traia la magia) y el `mov [addr], eax` de la instruccion siguiente
++         * murio con vector 13.  O sea que el modo se habia entrado bien y el
++         * codigo se decodificaba bien — lo que faltaba era un segmento de
++         * datos.  GDT_DS_3 ya es plano de 32 bits y sirve tal cual. */
++        /* sotOs · daVE Hito 7 · EL TEB DE 32 BITS VIVE EN `fs:`, Y AHI LA
++         * BASE SALE DEL DESCRIPTOR, NO DEL MSR.
++         *
++         * En modo largo, `fs:` usa la base de 64 bits del MSR FSBASE y el
++         * selector no importa — por eso `seL4_TCB_SetTLSBase` alcanza.  En
++         * modo COMPATIBILIDAD el procesador vuelve a la regla de siempre: la
++         * base sale del descriptor del selector cargado, y con un selector
++         * NULO cualquier acceso `fs:` dispara #GP.
++         *
++         * Eso es exactamente lo que hace `mov eax, fs:[0x30]` —la lectura del
++         * PEB, y la comprobacion anti-depurador mas comun que existe en codigo
++         * de 32 bits— asi que sin esto una muestra de 32 bits no se muere
++         * «por WoW64»: se muere en su primera instruccion interesante.
++         *
++         * Windows lo resuelve igual: el TEB de 32 bits se alcanza por un
++         * selector cuyo descriptor tiene la base del TEB.  Aqui se reprograma
++         * GDT_FS con la base del hilo en cada vuelta a usuario.  Es barato
++         * —dos escrituras a memoria— y solo ocurre para los hilos marcados. */
++        if (cur_thread->tcbFlags & seL4_TCBFlag_compat32) {
++            uint32_t b32 = (uint32_t)getRegister(cur_thread, FS_BASE);
++            gdt_entry_t *gdt = x86KSGlobalState[CURRENT_CPU_INDEX()].x86KSgdt;
++            gdt[GDT_FS] = gdt_entry_gdt_data_up_new(
++                              (b32 >> 24) & 0xFF,   /* base high  */
++                              1,                    /* granularity */
++                              1,                    /* op size · 32 bits */
++                              0,                    /* avl */
++                              0xf,                  /* limit high */
++                              1,                    /* present */
++                              3,                    /* dpl */
++                              1,                    /* always 1 */
++                              (b32 >> 16) & 0xFF,   /* base mid   */
++                              b32 & 0xFFFF,         /* base low   */
++                              0xffff                /* limit low  */
++                          );
++            asm volatile("mov %0, %%fs" :: "r"((uint16_t)SEL_FS));
++        }
+         irqstack[1] = getRegister(cur_thread, NextIP);
+-        irqstack[2] = getRegister(cur_thread, CS);
++        /* sotOs · daVE Hito 7 · el CS sale de la BANDERA, no del arreglo de
++         * registros.  `seL4_UserContext` no expone CS —el kernel lo pone— asi
++         * que la unica forma de que un servidor raiz pida modo compatibilidad
++         * es una bandera de TCB, igual que ADR-006 hizo con linuxABI.
++         *
++         * Derivarlo aqui y no guardarlo en `registers[CS]` es a proposito: si
++         * estuviera en los dos sitios, un `seL4_TCB_WriteRegisters` que no
++         * supiera de esto devolveria el hilo a 64 bits sin decirlo. */
++        irqstack[2] = (cur_thread->tcbFlags & seL4_TCBFlag_compat32)
++                      ? SEL_CS_3_32 : getRegister(cur_thread, CS);
+         irqstack[3] = getRegister(cur_thread, FLAGS);
+         irqstack[4] = getRegister(cur_thread, RSP);
+-        irqstack[5] = getRegister(cur_thread, SS);
++        /* La PILA tambien · `pusha` moria con #SS por la misma razon que el
++         * `mov` moria con #GP: el descriptor de datos de 64 bits es
++         * expand-down. */
++        irqstack[5] = (cur_thread->tcbFlags & seL4_TCBFlag_compat32)
++                      ? SEL_DS_3_32 : getRegister(cur_thread, SS);
+         asm volatile(
++            /* sotOs · daVE Hito 7 · DS y ES, Y ANTES DE LOS POPS.
++             *
++             * En modo largo el procesador IGNORA DS y ES, asi que este kernel
++             * nunca los carga: valen lo que quedo, que suele ser el selector
++             * NULO.  En modo COMPATIBILIDAD vuelven a usarse, y un DS nulo
++             * hace que cualquier acceso a memoria dispare #GP.
++             *
++             * El sintoma fue exacto y engañoso: `mov eax, imm32` corrio (rax
++             * traia la magia, asi que el modo y el ancho eran correctos) y el
++             * `mov [addr], eax` que venia detras murio con vector 13.  Lo que
++             * faltaba no era el modo: era el segmento de datos.
++             *
++             * Va DENTRO del bloque y antes de los `pop` porque todos los
++             * registros que el operando podria ocupar se sobreescriben mas
++             * abajo — un `mov` a `ds` puesto fuera del bloque se hace con un
++             * registro que el bloque pisa.
++             *
++             * Se carga SIEMPRE y no solo para los hilos de 32 bits: en modo
++             * largo el valor es inerte, y una rama aqui costaria mas que el
++             * `mov`.  GDT_DS_3 ya es plano de 32 bits y sirve para los dos. */
++            "mov %w[uds], %%ds\n"
++            "mov %w[uds], %%es\n"
+             // Set our stack pointer to the top of the tcb so we can efficiently pop
+             "movq %0, %%rsp\n"
+             "popq %%rdi\n"
+@@ -449,6 +544,10 @@ void VISIBLE NORETURN restore_user_context(void)
+             "iretq\n"
+             :
+             : "r"(&cur_thread->tcbArch.tcbContext.registers[RDI])
++            /* Para un hilo de compatibilidad, el dato que CRECE HACIA ARRIBA;
++             * para los demas, el de siempre (que en modo largo es inerte). */
++            , [uds] "r"((word_t)((cur_thread->tcbFlags & seL4_TCBFlag_compat32)
++                                 ? SEL_DS_3_32 : SEL_DS_3))
+ #if defined(ENABLE_SMP_SUPPORT) && defined(CONFIG_KERNEL_SKIM_WINDOW)
+             , "c"(user_cr3)
+             , [scratch_offset] "i"(nodeSkimScratchOffset)
+diff --git a/src/arch/x86/64/kernel/vspace.c b/src/arch/x86/64/kernel/vspace.c
+index d41879a..9ac4183 100644
+--- a/src/arch/x86/64/kernel/vspace.c
++++ b/src/arch/x86/64/kernel/vspace.c
+@@ -389,6 +389,47 @@ BOOT_CODE void init_gdt(gdt_entry_t *gdt, tss_t *tss)
+                         0xffff              /* limit low */
+                     );
+ 
++    /* sotOs · daVE Hito 7 (WoW64) · el CS de COMPATIBILIDAD.
++     *
++     * Las dos diferencias con GDT_CS_3 son las que definen el modo:
++     *   long mode = 0   · no es codigo de 64 bits
++     *   op size   = 1   · operandos y direcciones de 32 bits por omision
++     *
++     * Con long=1 y op=1 a la vez el procesador dispara #GP al cargarlo, asi
++     * que el par no es una eleccion de estilo: es lo unico que vale. */
++    gdt[GDT_CS_3_32] = gdt_entry_gdt_code_new(
++                           0,                  /* base high */
++                           1,                  /* granularity */
++                           1,                  /* operation size · 32 bits */
++                           0,                  /* long mode · NO */
++                           0,                  /* avl */
++                           0xf,                /* limit high */
++                           1,                  /* present */
++                           3,                  /* dpl */
++                           1,                  /* always 1 */
++                           0,                  /* base middle */
++                           0,                  /* base low */
++                           0xffff              /* limit low */
++                       );
++
++    /* sotOs · daVE Hito 7 · el DATO de compatibilidad · crece HACIA ARRIBA.
++     *
++     * El de 64 bits (GDT_DS_3) es expand-down, que en modo largo da igual y en
++     * modo compatibilidad deja el segmento sin un solo offset valido. */
++    gdt[GDT_DS_3_32] = gdt_entry_gdt_data_up_new(
++                           0,                  /* base high */
++                           1,                  /* granularity */
++                           1,                  /* operation size · 32 bits */
++                           0,                  /* avl */
++                           0xf,                /* seg limit high */
++                           1,                  /* present */
++                           3,                  /* dpl */
++                           1,                  /* always 1 */
++                           0,                  /* base mid */
++                           0,                  /* base low */
++                           0xffff              /* seg limit low */
++                       );
++
+     gdt[GDT_DS_3] = gdt_entry_gdt_data_new(
+                         0,
+                         1,
