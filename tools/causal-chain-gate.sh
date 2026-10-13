@@ -63,7 +63,7 @@ rm -f "$ASK"
 
 LC_ALL=C tr -d '\r' < "$C2" 2>/dev/null | LC_ALL=C grep -a '^{"class_uid"' > "$ND"
 echo "=== $(wc -l < "$ND") lineas NDJSON en el canal de auditoria"
-if LC_ALL=C grep -aq 'sin acceso' "$L"; then
+if LC_ALL=C grep -aq 'no access' "$L"; then
     echo "FAIL · el login del operador fue rechazado (SOTOS_OP_PW)"; rm -f "$L" "$C2"; exit 1; fi
 if [ "$(wc -l < "$ND")" -lt 50 ]; then
     echo "INCONCLUSIVE · el export no produjo NDJSON · sin eventos esto no mide la cadena"

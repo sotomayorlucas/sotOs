@@ -262,10 +262,10 @@ cmd_sotctl(sot_cap_t orch_ep, const char *sub)
 					arg = (uint32_t)idx;
 				} else {
 					printf(
-					    "[sotshell] persona «%s» %s · las que hay:\n",
+					    "[sotshell] persona '%s' %s · available:\n",
 					    nm,
 					    idx == -2 ? "es ambigua"
-						      : "no esta en el catalogo");
+						      : "is not in the catalog");
 					for (int i = 0;
 					     i < lucas_persona_count();
 					     ++i) {
@@ -280,7 +280,7 @@ cmd_sotctl(sot_cap_t orch_ep, const char *sub)
 							    q->pkg);
 					}
 					printf(
-					    "[sotshell]   auto     (round-robin · recorre el catalogo)\n");
+					    "[sotshell]   auto     (round-robin · cycles the catalog)\n");
 					return 0;
 				}
 			}
@@ -460,7 +460,7 @@ cmd_dave(sot_cap_t orch_ep)
     sot_msg_t _m = {0};
     uint64_t _lbl_info = 0;
 	printf(
-	    "[sotshell] dave · cargando un PE32+ x64 como caja de ABI NT\n");
+	    "[sotshell] dave · loading a PE32+ x64 as an NT-ABI box\n");
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_DAVE;
 	_m.len = 0;
@@ -468,7 +468,7 @@ cmd_dave(sot_cap_t orch_ep)
 	_lbl_info = _m.label;
 	if (_lbl_info != 0) {
 		printf(
-		    "[sotshell] dave · orch rechazo (¿el .exe no esta en el binstore?)\n");
+		    "[sotshell] dave · orch refused (is the .exe missing from the binstore?)\n");
 		return -1;
 	}
 	printf("[sotshell] dave · handler returned\n");
@@ -494,14 +494,14 @@ cmd_dave_run(sot_cap_t orch_ep, const char *name)
 	for (int k = 0; k < 8; ++k)
 		sot_msg_set(&_m, k, (uint64_t)(words[k]));
 
-	printf("[sotshell] dave %s · cargando como caja de ABI NT\n", nbuf);
+	printf("[sotshell] dave %s · loading as an NT-ABI box\n", nbuf);
 	_m.label = ORCH_OP_DAVE_RUN;
 	_m.len = 8;
 	sot_msg_call(orch_ep, &_m);
 	_lbl_info = _m.label;
 	if (_lbl_info != 0) {
 		printf(
-		    "[sotshell] dave %s · NO esta en el binstore (ver `dave list`)\n",
+		    "[sotshell] dave %s · NOT in the binstore (see `dave list`)\n",
 		    nbuf);
 		return -1;
 	}

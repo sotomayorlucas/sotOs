@@ -175,7 +175,7 @@ def main():
               wait_for(lambda: c.js("document.getElementById('state').textContent") == "running", 60))
         rows = lambda: c.js("document.querySelector('#term .xterm-rows').innerText")
         check("la terminal muestra el login del operador (la consola llega al navegador, filtrada)",
-              wait_for(lambda: "Contrasena" in (rows() or ""), 150))
+              wait_for(lambda: "Password:" in (rows() or ""), 150))
         quiet, last = 0, None
         for _ in range(60):
             t = rows()
@@ -254,7 +254,7 @@ def main():
             if a.shots:
                 c.shot(os.path.join(a.shots, "1c-engano.png"))
 
-        stars = lambda: (lambda m: len(m[-1]) if m else -1)(re.findall(r"Contrasena: (\*+)", rows() or ""))
+        stars = lambda: (lambda m: len(m[-1]) if m else -1)(re.findall(r"Password: (\*+)", rows() or ""))
         def settle(n=3.0):
             time.sleep(n)
             return stars()
@@ -330,7 +330,7 @@ def main():
         check("el panel de telemetria existe y esta visible (el perfil la habilita)", wait_for(lambda: c.js("!document.getElementById('tel-panel').hidden"), 20))
         c.js("document.querySelector('[data-op=start]').click()")
         check("Iniciar de nuevo: «running»", wait_for(lambda: c.js("document.getElementById('state').textContent") == "running", 60))
-        check("llega el login del operador", wait_for(lambda: "Contrasena" in (rows() or ""), 240))
+        check("llega el login del operador", wait_for(lambda: "Password:" in (rows() or ""), 240))
         time.sleep(2)
         c.type_text(os.environ.get("SOTOS_OP_PW", "sotdeception")); c.press_enter(); time.sleep(4)
         for _ in range(6):

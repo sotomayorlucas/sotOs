@@ -104,8 +104,9 @@ of the video, and start on the attacker prompt.
 
 `cat /etc/passwd` again: *(a1.recheck)*
 
-> "The file is unchanged. The write never touched the real system underneath,
-> and it won't survive a reboot either."
+> "They even see their own line: the write landed in their session layer.
+> The real file underneath was never touched, and the change won't survive
+> the session."
 
 **[F12 → OPERATOR view]**: *(a1.flip)*
 
@@ -113,8 +114,9 @@ of the video, and start on the attacker prompt.
 
 `list`: *(a1.list)*
 
-> "The attacker was never on the host. They're in a sotBox, an isolated
-> capability domain, sitting in Tier 2."
+> "The attacker was never on the host. Their shell was a sotBox, an
+> isolated capability domain, in Tier 2. (`list` shows it EXITED: F12 tore
+> the attacker's shell down to bring up this console.)"
 
 `anomaly-log`: *(a1.anomaly)*
 

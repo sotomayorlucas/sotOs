@@ -80,7 +80,7 @@ def main():
         api.call("POST", "/api/v1/vm/start", {})
         shd.wait_guest(api, 120)
         con = shd.Console(a.port)
-        check("la consola llega al login", con.wait_for("Contrasena", 240)); time.sleep(2)
+        check("la consola llega al login", con.wait_for("Password:", 240)); time.sleep(2)
         con.send((os.environ.get("SOTOS_OP_PW", "sotdeception") + "\r").encode()); time.sleep(4)
         for _ in range(6): con.send(b"\r"); time.sleep(2)
         hs = HoneySession(ssh_port); check("sesion de atacante", hs.open())

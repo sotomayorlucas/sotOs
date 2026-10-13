@@ -204,7 +204,7 @@ def main():
 
         # ── el OPERADOR en la sotShell: una caja de la personalidad Windows y un arbol de procesos que crece ──
         con = shd.Console(a.port)
-        check("la consola de la sotShell llega al login", con.wait_for("Contrasena", 240))
+        check("la consola de la sotShell llega al login", con.wait_for("Password:", 240))
         time.sleep(2)
         con.send((os.environ.get("SOTOS_OP_PW", "sotdeception") + "\r").encode()); time.sleep(4)
         for _ in range(6):

@@ -209,7 +209,7 @@ class Console:
 
     def stars(self, settle=3.0):
         time.sleep(settle)
-        m = re.findall(r"Contrasena: (\**)", self.text())
+        m = re.findall(r"Password: (\**)", self.text())
         return len(m[-1]) if m else -1
 
     def send(self, data):
@@ -412,7 +412,7 @@ def main():
 
     con = Console(a.port)
     check("la consola WebSocket conecta", con.alive and con.ws.status == 101, con.ws.status)
-    check("el login del operador llega al navegador (COM2 presente => imode=2)", con.wait_for("Contrasena", 120),
+    check("el login del operador llega al navegador (COM2 presente => imode=2)", con.wait_for("Password:", 120),
           con.text()[-300:])
     raw = con.raw()
     check("la consola real trae la TUI en color (secuencias CSI conservadas)", b"\x1b[" in raw, len(raw))
@@ -436,7 +436,7 @@ def main():
     # console.view = la sotShell (decision del 2026-10-03), tambien como TEXTO para un agente: el login de la consola real, rotulado como no confiable
     st, ct = api.call("GET", "/api/v1/console/text?lines=60")
     check("console.view como texto plano: la sotShell real (se lee el login del operador), rotulada como NO confiable",
-          st == 200 and ct and ct.get("untrusted") is True and any("Contrasena" in l for l in ct.get("lines", [])), (st, str((ct or {}).get("lines"))[:160]))
+          st == 200 and ct and ct.get("untrusted") is True and any("Password:" in l for l in ct.get("lines", [])), (st, str((ct or {}).get("lines"))[:160]))
     check("...sin ningun caracter de control ni escape en el texto", all(not any(ord(c) < 32 or ord(c) == 127 for c in l) for l in (ct or {}).get("lines", [])))
     check("el servidor avisa que la entrada esta apagada", con.hello and con.hello.get("input_enabled") is False, con.hello)
 

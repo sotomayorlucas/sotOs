@@ -186,8 +186,8 @@ void tells_main(void)
 {
     out("\n" C_BOLD
         "  +---------------------------------------------------------+\n"
-        "  |  SANDBOX-TELLS - lo que un binario evasivo pregunta     |\n"
-        "  |  un Linux real da 0. cada tell es una razon para irse.  |\n"
+        "  |  SANDBOX-TELLS - what an evasive binary asks            |\n"
+        "  |  real Linux scores 0. each tell is a reason to leave.   |\n"
         "  +---------------------------------------------------------+"
         C_RST "\n\n");
 
@@ -200,7 +200,7 @@ void tells_main(void)
         struct timespec64 req = { 2, 0 };
         (void)sc4(SYS_clock_nanosleep, 1 /*CLOCK_MONOTONIC*/, 0, (s64)&req, 0);
         u64 dt = now_ms() - t0;
-        if (dt < 1500) { tell_("sleep-real", "sleep(2s) devolvio antes de 1.5s"); }
+        if (dt < 1500) { tell_("sleep-real", "sleep(2s) returned before 1.5s"); }
         else pass_("sleep-real");
     }
 
@@ -224,13 +224,13 @@ void tells_main(void)
         u64 si_total_kb = 0;
         if (sc1(SYS_sysinfo, (s64)si) == 0) si_total_kb = si[4] / 1024;  /* totalram */
 
-        if (!meminfo_total)      tell_("meminfo-existe", "/proc/meminfo sin MemTotal");
-        else if (!si_total_kb)   tell_("sysinfo-existe", "sysinfo(2) sin totalram");
+        if (!meminfo_total)      tell_("meminfo-exists", "/proc/meminfo has no MemTotal");
+        else if (!si_total_kb)   tell_("sysinfo-exists", "sysinfo(2) has no totalram");
         else {
             u64 a = meminfo_total, b = si_total_kb;
             u64 d = (a > b) ? (a - b) : (b - a);
-            if (d * 20 > a) tell_("ram-coherente", "/proc/meminfo y sysinfo(2) difieren >5%");
-            else pass_("ram-coherente");
+            if (d * 20 > a) tell_("ram-coherent", "/proc/meminfo and sysinfo(2) differ >5%");
+            else pass_("ram-coherent");
         }
     }
 
@@ -259,10 +259,10 @@ void tells_main(void)
         int missing = 0;
         for (int i = 0; need[i]; ++i)
             if (slurp(need[i], buf, sizeof(buf)) <= 0) {
-                missing++; out("          falta: "); out(need[i]); out("\n");
+                missing++; out("          missing: "); out(need[i]); out("\n");
             }
-        if (missing) tell_("cgroup-v2-presente", "faltan archivos que un runtime lee");
-        else pass_("cgroup-v2-presente");
+        if (missing) tell_("cgroup-v2-present", "files a runtime reads are missing");
+        else pass_("cgroup-v2-present");
     }
 
     /* T5 · EL NODO DE cgroup TIENE QUE COINCIDIR CON DONDE ESTA MONTADO.
@@ -280,10 +280,10 @@ void tells_main(void)
                 while (*p && *p != '\n' && n < (int)sizeof(path)-1) path[n++] = *p++;
             }
             path[n] = 0;
-            if (!n) tell_("cgroup-path", "/proc/self/cgroup no es una linea 0::<path> de v2");
+            if (!n) tell_("cgroup-path", "/proc/self/cgroup is not a v2 0::<path> line");
             else if (slurp("/proc/self/mountinfo", buf, sizeof(buf)) > 0) {
                 const char *m = find(buf, " - cgroup2 ");
-                if (!m) tell_("cgroup-montado", "mountinfo no menciona cgroup2");
+                if (!m) tell_("cgroup-mounted", "mountinfo does not mention cgroup2");
                 else {
                     /* La RAIZ del montaje es el campo 4 de esa linea.  En un
                      * host es "/"; en un contenedor sin namespace de cgroup es
@@ -302,12 +302,12 @@ void tells_main(void)
                     while (*f && *f != ' ' && *f != '\n' && rn < (int)sizeof(root)-1) root[rn++] = *f++;
                     root[rn] = 0;
                     if (rn && (starts(path, root) || (rn == 1 && root[0] == '/')))
-                        pass_("cgroup-coherente");
+                        pass_("cgroup-coherent");
                     else
-                        tell_("cgroup-coherente", "la raiz de cgroup2 no contiene el nodo de /proc/self/cgroup");
+                        tell_("cgroup-coherent", "the cgroup2 root does not hold the /proc/self/cgroup node");
                 }
-            } else tell_("cgroup-coherente", "no se pudo leer mountinfo");
-        } else tell_("cgroup-path", "no se pudo leer /proc/self/cgroup");
+            } else tell_("cgroup-coherent", "could not read mountinfo");
+        } else tell_("cgroup-path", "could not read /proc/self/cgroup");
     }
 
     /* T6 · AFINIDAD PLAUSIBLE Y COHERENTE CON /sys.
@@ -317,8 +317,8 @@ void tells_main(void)
     {
         u64 mask = 0;
         s64 r = sc3(SYS_sched_getaffinity, 0, 8, (s64)&mask);
-        if (r < 0)        tell_("affinity", "sched_getaffinity fallo");
-        else if (!mask)   tell_("affinity", "mascara de CPUs vacia");
+        if (r < 0)        tell_("affinity", "sched_getaffinity failed");
+        else if (!mask)   tell_("affinity", "empty CPU mask");
         else {
             int bits = 0; for (int i = 0; i < 64; ++i) if (mask & (1ull<<i)) bits++;
             char on[64]; on[0]=0;
@@ -328,8 +328,8 @@ void tells_main(void)
                 const char *d = find(on, "-");
                 online = d ? (num_after(d+1) + 1) : 1;
             }
-            if ((u64)bits != online) tell_("affinity-coherente", "la mascara no coincide con cpu/online");
-            else pass_("affinity-coherente");
+            if ((u64)bits != online) tell_("affinity-coherent", "the mask does not match cpu/online");
+            else pass_("affinity-coherent");
         }
     }
 
@@ -339,18 +339,18 @@ void tells_main(void)
      * que se puede leer no es una pagina de guarda — y se detecta sin morir. */
     {
         s64 p = sc6(SYS_mmap, 0, 4096, 3 /*RW*/, 0x22 /*PRIVATE|ANON*/, -1, 0);
-        if (p < 0) tell_("protnone", "mmap fallo");
+        if (p < 0) tell_("protnone", "mmap failed");
         else {
             *(volatile char *)p = 1;
-            if (sc3(SYS_mprotect, p, 4096, 0) != 0) tell_("protnone", "mprotect(PROT_NONE) fallo");
+            if (sc3(SYS_mprotect, p, 4096, 0) != 0) tell_("protnone", "mprotect(PROT_NONE) failed");
             else {
                 int fds[2] = {-1,-1};
                 if (sc1(SYS_pipe, (s64)fds) == 0) {
                     s64 w = sc3(SYS_write, fds[1], p, 1);
-                    if (w != -14 /*EFAULT*/) tell_("protnone", "el kernel leyo una pagina PROT_NONE");
+                    if (w != -14 /*EFAULT*/) tell_("protnone", "the kernel read a PROT_NONE page");
                     else pass_("protnone");
                     (void)sc1(SYS_close, fds[0]); (void)sc1(SYS_close, fds[1]);
-                } else tell_("protnone", "pipe fallo");
+                } else tell_("protnone", "pipe failed");
             }
         }
     }
@@ -365,7 +365,7 @@ void tells_main(void)
      * datos con bytes del atacante es codigo. */
     {
         s64 p = sc6(SYS_mmap, 0, 4096, 3 /*RW, sin EXEC*/, 0x22, -1, 0);
-        if (p < 0) tell_("w-xor-x", "mmap fallo");
+        if (p < 0) tell_("w-xor-x", "mmap failed");
         else {
             unsigned char *c = (unsigned char *)p;
             c[0]=0xb8; c[1]=42; c[2]=0; c[3]=0; c[4]=0; c[5]=0xc3;  /* mov eax,42 ; ret */
@@ -381,13 +381,13 @@ void tells_main(void)
                 if (wr == pid && sig == 11 /*SIGSEGV*/) pass_("w-xor-x");
                 else if (wr != pid) {
                     /* wait4 fallo o devolvio otro hijo: no se supo como murio, que NO es lo mismo que «no hay NX» */
-                    tell_("w-xor-x", "wait4 del hijo no devolvio al hijo");
+                    tell_("w-xor-x", "wait4 on the child did not return the child");
                     out("          fork="); outs(pid); out(" wait4="); outs(wr); out(" status="); outn((u64)st); out("\n");
                 } else {
-                    tell_("w-xor-x", "se ejecuto codigo en una pagina sin PROT_EXEC");
+                    tell_("w-xor-x", "code ran on a page without PROT_EXEC");
                     out("          fork="); outs(pid); out(" wait4="); outs(wr); out(" status="); outn((u64)st); out("\n");
                 }
-            } else tell_("w-xor-x", "fork fallo");
+            } else tell_("w-xor-x", "fork failed");
         }
     }
 
@@ -406,8 +406,8 @@ void tells_main(void)
         longp[n] = 0;
         char stbuf[160];
         s64 r = sc4(SYS_newfstatat, -100 /*AT_FDCWD*/, (s64)longp, (s64)stbuf, 0);
-        if (r == 0) tell_("camino-truncado", "stat de un camino inexistente de 1.4 KB dio EXITO");
-        else pass_("camino-truncado");
+        if (r == 0) tell_("truncated-path", "stat of a missing 1.4 KB path SUCCEEDED");
+        else pass_("truncated-path");
     }
 
     /* ── LOS NUMEROS DE PROCESO · pid, grupo y sesion hablan el mismo espacio ──
@@ -422,10 +422,10 @@ void tells_main(void)
         s64 pgp  = sc1(SYS_getpgid, pid);
         s64 sid0 = sc1(SYS_getsid, 0);
         s64 sidp = sc1(SYS_getsid, pid);
-        if (pid <= 0)                   tell_("pid-grupo", "getpid() no devuelve un pid");
-        else if (pg <= 0 || pgp != pg)  tell_("pid-grupo", "getpgid(getpid()) no coincide con getpgrp()");
-        else if (sid0 <= 0 || sidp != sid0) tell_("pid-grupo", "getsid(0) no coincide con getsid(getpid())");
-        else pass_("pid-grupo");
+        if (pid <= 0)                   tell_("pid-group", "getpid() does not return a pid");
+        else if (pg <= 0 || pgp != pg)  tell_("pid-group", "getpgid(getpid()) does not match getpgrp()");
+        else if (sid0 <= 0 || sidp != sid0) tell_("pid-group", "getsid(0) does not match getsid(getpid())");
+        else pass_("pid-group");
         if (pid <= 0 || pg <= 0 || pgp != pg || sid0 <= 0 || sidp != sid0) {
             /* el valor de cada puerta, para saber CUAL de las dos miente */
             out("          pid="); outs(pid); out(" getpgrp="); outs(pg); out(" getpgid(pid)="); outs(pgp);
@@ -433,8 +433,8 @@ void tells_main(void)
         }
         /* y un pid que no existe (mayor que cualquier pid_max) es ESRCH, no el pid de quien pregunta */
         if (sc1(SYS_getsid, 0x7ffffff0) != -3 || sc1(SYS_getpgid, 0x7ffffff0) != -3)
-            tell_("pid-inexistente", "getsid/getpgid de un pid que no existe no dan ESRCH");
-        else pass_("pid-inexistente");
+            tell_("pid-nonexistent", "getsid/getpgid of a missing pid do not return ESRCH");
+        else pass_("pid-nonexistent");
     }
 
     /* ── LOS GRUPOS DE PROCESOS · setpgid dice que no, y un grupo sobrevive a su lider ──
@@ -478,15 +478,15 @@ void tells_main(void)
                 if (got != (s64)sizeof m) m[5] = 0;
             }
             (void)sc1(SYS_close, res[0]); (void)sc1(SYS_close, go[0]); (void)sc1(SYS_close, go[1]);
-            if (!m[5])              tell_("setpgid-inexistente", "el nieto no informo (no corrio o murio)");
-            else if (m[0] != -1)    tell_("setpgid-inexistente", "setpgid(0, N) con N inexistente no dio EPERM");
-            else pass_("setpgid-inexistente");
-            if (!m[5])              tell_("pgid-lider-muerto", "el nieto no informo");
+            if (!m[5])              tell_("setpgid-nonexistent", "the grandchild did not report (did not run or died)");
+            else if (m[0] != -1)    tell_("setpgid-nonexistent", "setpgid(0, N) with a missing N did not return EPERM");
+            else pass_("setpgid-nonexistent");
+            if (!m[5])              tell_("pgid-dead-leader", "the grandchild did not report");
             else if (m[1] != 0 || m[3] != m[2] || m[4] != m[2])
-                                    tell_("pgid-lider-muerto", "el pgid de un grupo con el lider cosechado no es el pid del lider");
-            else pass_("pgid-lider-muerto");
+                                    tell_("pgid-dead-leader", "the pgid of a group whose leader was reaped is not the leader's pid");
+            else pass_("pgid-dead-leader");
             if (m[5] && (m[0] != -1 || m[1] != 0 || m[3] != m[2] || m[4] != m[2])) {
-                out("          setpgid(0,N)="); outs(m[0]); out(" setpgid(0,0)="); outs(m[1]); out(" lider="); outs(m[2]);
+                out("          setpgid(0,N)="); outs(m[0]); out(" setpgid(0,0)="); outs(m[1]); out(" leader="); outs(m[2]);
                 out(" getpgrp="); outs(m[3]); out(" getpgid(0)="); outs(m[4]); out("\n");
             }
         }
@@ -502,29 +502,29 @@ void tells_main(void)
         for (int i = 0; i < (int)sizeof(un); ++i) ((char *)&un)[i] = 0;
         s64 r = sc1(SYS_uname, (s64)&un);
         if (r != 0) {
-            tell_("uname-release", "uname(2) falla");
+            tell_("uname-release", "uname(2) fails");
         } else {
             char tmp[256]; s64 n;
             n = slurp("/proc/sys/kernel/osrelease", tmp, sizeof(tmp));
             while (n > 0 && (tmp[n - 1] == '\n' || tmp[n - 1] == ' ')) tmp[--n] = 0;
             int i = 0; while (un.f[2][i] && tmp[i] == un.f[2][i]) ++i;
-            if (n <= 0)                          tell_("uname-release", "/proc/sys/kernel/osrelease no se puede leer");
-            else if (un.f[2][i] || tmp[i])       tell_("uname-release", "uname(2) y /proc/sys/kernel/osrelease dicen versiones DISTINTAS");
+            if (n <= 0)                          tell_("uname-release", "/proc/sys/kernel/osrelease cannot be read");
+            else if (un.f[2][i] || tmp[i])       tell_("uname-release", "uname(2) and /proc/sys/kernel/osrelease report DIFFERENT versions");
             else {
                 char want[96]; int w = 0;
                 const char *pre = "Linux version "; while (*pre) want[w++] = *pre++;
                 for (int k = 0; un.f[2][k] && w < 90; ++k) want[w++] = un.f[2][k];
                 want[w] = 0;
                 if (slurp("/proc/version", buf, sizeof(buf)) <= 0 || !starts(buf, want))
-                    tell_("uname-release", "/proc/version no empieza por «Linux version <release de uname>»");
+                    tell_("uname-release", "/proc/version does not start with 'Linux version <uname release>'");
                 else pass_("uname-release");
             }
             n = slurp("/proc/sys/kernel/hostname", tmp, sizeof(tmp));
             while (n > 0 && (tmp[n - 1] == '\n' || tmp[n - 1] == ' ')) tmp[--n] = 0;
             i = 0; while (un.f[1][i] && tmp[i] == un.f[1][i]) ++i;
-            if (n <= 0)                          tell_("uname-nodename", "/proc/sys/kernel/hostname no se puede leer");
+            if (n <= 0)                          tell_("uname-nodename", "/proc/sys/kernel/hostname cannot be read");
             else if (un.f[1][i] || tmp[i]) {
-                tell_("uname-nodename", "uname(2) y /proc/sys/kernel/hostname dicen nombres DISTINTOS");
+                tell_("uname-nodename", "uname(2) and /proc/sys/kernel/hostname report DIFFERENT names");
                 out("          uname="); out(un.f[1]); out(" /proc="); out(tmp); out("\n");
             }
             else pass_("uname-nodename");
@@ -538,20 +538,20 @@ void tells_main(void)
                 for (; *p; ++p) if (*p == ')') close = p;
                 if (close && close[1] == ' ' && close[2] && close[3] == ' ') st_pp = (s64)num_after(close + 3);
             }
-            if (st_pp < 0)              tell_("ppid-coherente", "/proc/self/stat no tiene el formato de Linux");
-            else if (st_pp != pp)       tell_("ppid-coherente", "getppid() y el ppid de /proc/self/stat son DISTINTOS");
-            else pass_("ppid-coherente");
+            if (st_pp < 0)              tell_("ppid-coherent", "/proc/self/stat is not in Linux format");
+            else if (st_pp != pp)       tell_("ppid-coherent", "getppid() and the /proc/self/stat ppid DIFFER");
+            else pass_("ppid-coherent");
             s64 st_uid = -1, st_euid = -1;
             if (slurp("/proc/self/status", buf, sizeof(buf)) > 0) {
                 const char *u = find(buf, "\nUid:");
                 if (u) { u += 5; st_uid = (s64)num_after(u); while (*u == '\t' || *u == ' ') u++; while (*u >= '0' && *u <= '9') u++; st_euid = (s64)num_after(u); }
             }
-            if (st_uid < 0)             tell_("uid-coherente", "/proc/self/status no trae una linea Uid:");
+            if (st_uid < 0)             tell_("uid-coherent", "/proc/self/status has no Uid: line");
             else if (st_uid != uid || st_euid != euid) {
-                tell_("uid-coherente", "getuid()/geteuid() y la linea Uid: de /proc/self/status son DISTINTOS");
+                tell_("uid-coherent", "getuid()/geteuid() and the /proc/self/status Uid: line DIFFER");
                 out("          getuid="); outs(uid); out(" geteuid="); outs(euid); out(" status.Uid="); outs(st_uid); out(" status.euid="); outs(st_euid); out("\n");
             }
-            else pass_("uid-coherente");
+            else pass_("uid-coherent");
         }
     }
 
@@ -584,7 +584,7 @@ void tells_main(void)
         { int n = 0; while (bp[n]) n++; while (n > 0 && bp[n - 1] == ' ') bp[--n] = 0; }
 
         if (slurp("/proc/cpuinfo", buf, sizeof(buf)) <= 0) {
-            tell_("cpu-modelo", "/proc/cpuinfo no se puede leer");
+            tell_("cpu-model", "/proc/cpuinfo cannot be read");
         } else {
             char *m = 0;
             for (char *q = buf; *q; ++q)
@@ -592,14 +592,14 @@ void tells_main(void)
                     q[5] == ' ' && q[6] == 'n' && q[7] == 'a' && q[8] == 'm' && q[9] == 'e') { m = q + 10; break; }
             while (m && (*m == '\t' || *m == ' ' || *m == ':')) m++;
             if (!m) {
-                tell_("cpu-modelo", "/proc/cpuinfo no trae una linea `model name`");
+                tell_("cpu-model", "/proc/cpuinfo has no `model name` line");
             } else {
                 int i = 0;
                 while (bp[i] && m[i] == bp[i]) i++;
                 if (bp[i] == 0 && (m[i] == '\n' || m[i] == 0))
-                    pass_("cpu-modelo");
+                    pass_("cpu-model");
                 else
-                    tell_("cpu-modelo", "CPUID y /proc/cpuinfo dicen procesadores DISTINTOS");
+                    tell_("cpu-model", "CPUID and /proc/cpuinfo report DIFFERENT processors");
             }
         }
     }
@@ -616,11 +616,11 @@ void tells_main(void)
         out("=========================================================\n");
         out("     ");
         outn((u64)g_tells);
-        out(" TELLS   de ");
+        out(" TELLS   of ");
         outn((u64)g_checks);
-        out(" comprobaciones\n     ");
-        if (g_tells == 0) out("mismo veredicto que un Linux real\n");
-        else              out("ESTO SE DETECTA COMO SANDBOX\n");
+        out(" checks\n     ");
+        if (g_tells == 0) out("same verdict as real Linux\n");
+        else              out("THIS IS DETECTED AS A SANDBOX\n");
         out("  =========================================================");
         out(C_RST "\n\n");
     }

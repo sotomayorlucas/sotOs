@@ -76,7 +76,7 @@ def main():
         con_ada = shd.Console(a.port, ctx=shd.make_ctx(d.auth, "ada"))
         con_ana = shd.Console(a.port, ctx=shd.make_ctx(d.auth, "ana"))
         check("C · ada y ana conectan la consola (WebSocket)", con_ada.alive and con_ana.alive, (con_ada.ws.status, con_ana.ws.status))
-        check("C · el login del operador llega a las dos", con_ada.wait_for("Contrasena", 240) and con_ana.wait_for("Contrasena", 10))
+        check("C · el login del operador llega a las dos", con_ada.wait_for("Password:", 240) and con_ana.wait_for("Password:", 10))
         time.sleep(2)
         check("C · el saludo de la consola de ana NO ofrece teclado; el de ada si", (con_ana.hello or {}).get("input_enabled") is False and (con_ada.hello or {}).get("input_enabled") is True, (con_ana.hello, con_ada.hello))
 

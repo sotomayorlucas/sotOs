@@ -129,7 +129,7 @@ def operator_sotctl():
                 if re.search(pat, text()): return True
             return False
 
-        ok = wait_for(r"Contrasena", 300)
+        ok = wait_for(r"Password:", 300)
         check("[operador] la consola de la sotShell llega al login", ok)
         if not ok:
             return

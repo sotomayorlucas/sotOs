@@ -47,7 +47,7 @@ fail=0; ok() { echo "PASS · $1"; }; no() { echo "FAIL · $1"; fail=1; }
 nth() { echo "$T" | grep -a "$1" | sed -n "$2p"; }
 echo "$T" | grep -a 'POLICY dave\|politica · \|hwident: CPU\|hwident: MEM' | sed 's/^/    /'
 
-echo "$T" | grep -aq 'sin acceso' && no "el login del operador fue rechazado (SOTOS_OP_PW)"
+echo "$T" | grep -aq 'no access' && no "el login del operador fue rechazado (SOTOS_OP_PW)"
 echo "$T" | grep -aq 'POLICY dave = 0xf5 (set by operator)' && ok "sotctl fija la mascara 0xf5 en orch" || no "orch no recibio policy dave 0xf5"
 [ "$(echo "$T" | grep -ac 'politica · sesion-operador')" -ge 2 ] && ok "las dos cajas con mascara corren con la politica de la sesion" || no "las cajas no tomaron la politica de la sesion"
 echo "$T" | grep -aq 'politica · ninguna' && ok "con mascara 0 la caja dice la verdad" || no "con mascara 0 la caja no quedo sin politica"

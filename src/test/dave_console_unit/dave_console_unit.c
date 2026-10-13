@@ -116,7 +116,7 @@ int main(void)
         "preset honey: expone, no oculta");
 
     render_into(&c);
-    chk(rhas("Ocultar depurador") && rhas("Mostrar depurador"),
+    chk(rhas("Hide debugger") && rhas("Show debugger"),
         "el checklist dibuja las features");
 
     /* el teclado del framebuffer no manda flechas · j/k tienen que navegar */
@@ -146,7 +146,7 @@ int main(void)
     chk(c.stage == DC_STAGE_CONFIRM, "sin persona, servicios saltan a confirmar");
     chk(c.persona_index == -1, "persona off → sin indice");
     render_into(&c);
-    chk(rhas("transparente"), "confirmar dibuja persona desactivada");
+    chk(rhas("transparent"), "confirmar dibuja persona desactivada");
     dsetup_key(&c, 'b');                  /* CONFIRM → SERVICES */
     chk(c.stage == DC_STAGE_SERVICES, "b vuelve a servicios");
     dsetup_key(&c, ' ');                  /* cursor sigue en persona → reactivar */
@@ -172,7 +172,7 @@ int main(void)
     chk(c.stage == DC_STAGE_CONFIRM, "el stub Windows avanza a confirmar");
     chk(c.persona_index == -1, "sin persona aplicada (Windows WIP)");
     render_into(&c);
-    chk(rhas("cajas Windows"), "confirmar dice que la politica va a las cajas Windows");
+    chk(rhas("Windows boxes"), "confirmar dice que la politica va a las cajas Windows");
 
     grp("familia · Linux elige una persona");
     dsetup_key(&c, 'b');                  /* CONFIRM → SERVICES */

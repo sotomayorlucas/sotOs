@@ -417,7 +417,7 @@ void sot_sentinel_print(uint32_t arg)
      * cosa.  Un volcado que no avisa de eso invita a concluir que no paso
      * nada mas — que es peor que no volcar. */
     if (tot > (uint32_t)n)
-        printf("[sentinel] el anillo perdio los %u mas viejos (capacidad %d)\n",
+        printf("[sentinel] the ring dropped the %u oldest (capacity %d)\n",
                tot - (uint32_t)n, SENTINEL_MAX_EV);
     /* ── COBERTURA POR DOMINIO · NO SE CUENTA SOBRE EL ANILLO ─────────────
      *
@@ -477,8 +477,8 @@ void sot_persona_print(uint32_t arg)
          * pidio una distro y obtuvo «todas por turnos» sin aviso es peor que
          * un error. */
         if ((int)arg >= lucas_persona_count()) {
-            printf("[sotctl] persona set: no hay distro con indice %u "
-                   "(el catalogo tiene %d) · no se cambio nada\n",
+            printf("[sotctl] persona set: no distro with index %u "
+                   "(the catalog has %d) · nothing changed\n",
                    arg, lucas_persona_count());
             arg = SOTABI_PERSONA_LIST;
         } else {
@@ -489,12 +489,12 @@ void sot_persona_print(uint32_t arg)
             lucas_persona_t pn;
             lucas_persona_for_profile((uint8_t)arg, &pn);
             if (rc != 0)
-                printf("[sotctl] persona set: la proyeccion cambio a %s pero "
-                       "NO hay hechos declarativos para ella · la caja queda "
-                       "describiendo %s\n", pn.os_id,
-                       persona_active() ? persona_active()->hostname : "nada");
+                printf("[sotctl] persona set: the projection changed to %s but "
+                       "there are NO declarative facts for it · the box keeps "
+                       "describing %s\n", pn.os_id,
+                       persona_active() ? persona_active()->hostname : "nothing");
             else
-                printf("[sotctl] persona set: hechos puestos en %s\n",
+                printf("[sotctl] persona set: facts installed on %s\n",
                        persona_active()->hostname);
         }
     }
@@ -513,10 +513,10 @@ void sot_persona_print(uint32_t arg)
         lucas_persona_t pn;
         lucas_persona_for_profile((uint8_t)orch_persona_pin_default(), &pn);
         if (persona_select(pn.host) != 0 && persona_select(pn.os_id) != 0)
-            printf("[sotctl] persona default: NO hay hechos declarativos para "
-                   "la persona de despliegue (%s)\n", pn.os_id);
+            printf("[sotctl] persona default: there are NO declarative facts for "
+                   "the deployment persona (%s)\n", pn.os_id);
         else
-            printf("[sotctl] persona default: hechos puestos en %s\n",
+            printf("[sotctl] persona default: facts installed on %s\n",
                    persona_active()->hostname);
     }
 
@@ -541,7 +541,7 @@ void sot_persona_print(uint32_t arg)
     int pin = orch_persona_pin_get();
     if (pin < 0) {
         printf("[sotctl] PERSONA selection for NEW sessions: round-robin "
-               "(alternating · DEMO de la costura por sesion)\n");
+               "(alternating · per-session seam DEMO)\n");
     } else {
         /* El nombre sale del catalogo · un `pin == 0 ? "alpine" : "debian"`
          * vuelve a fijar la lista aqui adentro. */
@@ -651,8 +651,8 @@ void sot_policy_dave_print(uint32_t arg)
     int any = 0;
     for (int i = 0; i < dave_feature_count() && i < 32; ++i)
         if (m & (1u << i)) { const dave_feature_meta_t *f = dave_feature_at(i); if (f) { printf(" %s", f->key); any = 1; } }
-    printf("%s\n", any ? "" : " (ninguna · las cajas Windows dicen la verdad)");
-    printf("[sotctl]   (la toma toda caja Windows nueva sin politica explicita · las corridas del demo/gate fijan la suya)\n");
+    printf("%s\n", any ? "" : " (none · Windows boxes tell the truth)");
+    printf("[sotctl]   (every new Windows box without an explicit policy takes it · demo/gate runs set their own)\n");
 }
 
 /* sotctl policy ssh on|off|status · CONTROL · el SSH del honeypot.  Apagado, el :22 contesta como puerto cerrado (src/sotnet/tcp.c). */

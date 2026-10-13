@@ -61,25 +61,25 @@ RULE = "-" * 68
 
 
 def show(beat, index, total, paint, drive):
-    where = "ATACANTE (la mentira)" if beat.view == "attacker" \
-        else "OPERADOR (la verdad)"
+    where = "ATTACKER (the lie)" if beat.view == "attacker" \
+        else "OPERATOR (the truth)"
     print()
-    print(paint.act("%s  paso %d/%d · acto %d" % (RULE[:28], index, total, beat.act)))
-    print(paint.act("  vista: " + where))
+    print(paint.act("%s  step %d/%d · act %d" % (RULE[:28], index, total, beat.act)))
+    print(paint.act("  view: " + where))
     if beat.keys:
-        print("  tecla   " + paint.cmd(" ".join(k.upper() for k in beat.keys)))
+        print("  key     " + paint.cmd(" ".join(k.upper() for k in beat.keys)))
     if beat.send:
-        verb = "teclea" if drive else "TIPEA VOS"
+        verb = "types" if drive else "YOU TYPE"
         print("  %-7s %s" % (verb, paint.cmd(beat.send)))
     if beat.expect:
-        print("  aparece " + paint.dim(beat.expect))
+        print("  expect  " + paint.dim(beat.expect))
     print()
-    print("  " + paint.act("DECIR:") + " " + beat.say)
+    print("  " + paint.act("SAY:") + " " + beat.say)
     print(RULE)
 
 
 def ask(paint):
-    hint = "ENTER avanza · r repetir · s saltear · b volver · ! comando · a acto · q salir"
+    hint = "ENTER next · r repeat · s skip · b back · ! command · a act · q quit"
     try:
         return input(paint.dim(hint + "\n> ")).strip().lower()
     except EOFError:
@@ -90,8 +90,8 @@ def perform(stage, beat, paint, drive, quiet=False):
     """Manda el beat al invitado y reporta si su marcador aparecio."""
     start = stage.offset()
     if not stage.ensure_view(beat.view, demo_script.VIEW_MARKERS[beat.view]):
-        print("  " + paint.warn("no pude llegar a la vista %s." % beat.view) +
-              " Proba F12 a mano en la ventana.")
+        print("  " + paint.warn("could not reach the %s view." % beat.view) +
+              " Try F12 by hand in the window.")
     if beat.keys:
         for qkey in beat.keys:
             stage.sendkey(qkey)
@@ -101,28 +101,28 @@ def perform(stage, beat, paint, drive, quiet=False):
 
     if beat.expect is None:
         if not quiet:
-            print("  " + paint.dim("(este paso no afirma nada)"))
+            print("  " + paint.dim("(this step asserts nothing)"))
         time.sleep(beat.settle)
         return True
 
     if not drive and beat.send is not None:
-        print("  " + paint.dim("esperando a que lo tipees…"))
+        print("  " + paint.dim("waiting for you to type it…"))
     at = stage.wait(beat.expect, beat.budget, start=start)
     matched = at is not None
     if matched:
         if not quiet:
-            print("  " + paint.ok("visto en el serial.") +
+            print("  " + paint.ok("seen on the serial.") +
                   paint.dim(" (byte %d)" % at))
     else:
-        print("  " + paint.warn("no aparecio en %ds." % beat.budget) +
-              " No lo afirmes. 'r' reintenta, 's' sigue.")
+        print("  " + paint.warn("not seen in %ds." % beat.budget) +
+              " Don't claim it. 'r' retries, 's' moves on.")
     time.sleep(beat.settle)
     return matched
 
 
 def loose_command(stage, paint):
     try:
-        text = input(paint.dim("comando suelto para el invitado> ")).strip()
+        text = input(paint.dim("one-off command for the guest> ")).strip()
     except EOFError:
         return
     if not text:
@@ -159,36 +159,36 @@ def main():
     live = Path("/tmp") / ("sotos-demo-live-%s" % time.strftime("%Y%m%d-%H%M%S"))
     missing = demo_script.missing_prerequisites(chosen, ROOT)
     if missing:
-        print("ESCENARIO: falta en build/: " + "; ".join(missing), file=sys.stderr)
+        print("STAGE: missing in build/: " + "; ".join(missing), file=sys.stderr)
         return 2
     stage = Stage(ROOT, live, display=args.display, mem=args.mem,
                   forward=not args.no_forward, key_delay=args.key_delay,
                   kvm=not args.no_kvm, res=args.res)
 
-    print(paint.act("sotOs · DEMO INTERACTIVA") +
-          paint.dim("  perfil=%s  pasos=%d  %s"
+    print(paint.act("sotOs · INTERACTIVE DEMO") +
+          paint.dim("  profile=%s  steps=%d  %s"
                     % (args.profile, len(chosen),
-                       "la herramienta teclea" if drive else "tecleas vos")))
-    print(paint.dim("serial en vivo: %s" % stage.serial))
+                       "the tool types" if drive else "you type")))
+    print(paint.dim("live serial: %s" % stage.serial))
     if not args.no_forward:
-        print(paint.dim("atacante SSH real desde otra terminal: "
+        print(paint.dim("real SSH attacker from another terminal: "
                         "bash tools/demo-ssh.sh attack"))
 
     try:
         stage.start()
     except StageError as error:
-        print("ESCENARIO: %s" % error, file=sys.stderr)
+        print("STAGE: %s" % error, file=sys.stderr)
         return 2
 
-    print(paint.dim("esperando el arranque…"))
+    print(paint.dim("waiting for boot…"))
     if stage.boot(
             240, demo_script.BOOT_READY, demo_script.SETUP_LOGIN,
             demo_script.OPERATOR_PASSWORD, demo_script.OPERATOR_VIEW) is None:
-        print(paint.warn("el invitado no termino de arrancar en 240 s."))
+        print(paint.warn("the guest did not finish booting in 240 s."))
         print(paint.dim("serial: %s" % stage.serial))
         stage.stop()
         return 2
-    print(paint.ok("arrancado."))
+    print(paint.ok("booted."))
 
     index = 0
     try:
@@ -228,14 +228,14 @@ def main():
                     continue
                 index += 1
     except (InterruptedError, KeyboardInterrupt):
-        print("\ncortado.")
+        print("\nstopped.")
     except StageError as error:
-        print("\nESCENARIO: %s" % error, file=sys.stderr)
+        print("\nSTAGE: %s" % error, file=sys.stderr)
     finally:
-        print(paint.dim("\nserial conservado en %s" % stage.serial))
+        print(paint.dim("\nserial kept at %s" % stage.serial))
         faults = stage.faults(demo_script.FAULT_PATTERNS)
         if faults:
-            print(paint.warn("faults en el serial: " + ", ".join(faults)))
+            print(paint.warn("faults on the serial: " + ", ".join(faults)))
         stage.stop()
     return 0
 

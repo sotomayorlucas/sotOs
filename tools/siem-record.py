@@ -104,7 +104,7 @@ def main():
         api.call("POST", "/api/v1/vm/start", {})
         shd.wait_guest(api, 120)
         con = shd.Console(a.port)
-        assert con.wait_for("Contrasena", 240), "la consola no llego al login"; time.sleep(2)
+        assert con.wait_for("Password:", 240), "la consola no llego al login"; time.sleep(2)
         op(os.environ.get("SOTOS_OP_PW", "sotdeception"), 4)
         for _ in range(6): op("", 2)
         if a.explore_ssh:

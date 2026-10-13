@@ -89,7 +89,7 @@ else
     echo "FAIL · COM2 not detected · the export would share COM1 and be corrupted"; fail=1
 fi
 
-if LC_ALL=C grep -aq 'sin acceso' "$LOG"; then
+if LC_ALL=C grep -aq 'no access' "$LOG"; then
     echo "FAIL · operator login rejected (set SOTOS_OP_PW)"; fail=1
 elif LC_ALL=C grep -aq 'sottrace json on' "$LOG"; then
     echo "PASS · operator reached the console and issued the toggle"

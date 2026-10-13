@@ -57,7 +57,7 @@ OPERATOR_VIEW = r"OPERATOR CONSOLE"          # tools/gtk3-demo-window-gate.sh:56
 # (src/sotshell/main.c, dave/deception/console.c): login y asistente
 # FEATURES/SERVICES/FAMILY/PERSONA/CONFIRM, todos avanzan con Enter. Recien
 # despues aparece la consola del operador, y F12 lleva a la shell canary.
-SETUP_LOGIN = r"armado de sesion de deception"   # dave/deception/console.c
+SETUP_LOGIN = r"deception session setup"   # dave/deception/console.c
 OPERATOR_PASSWORD = os.environ.get("SOTOS_OP_PW", "sotdeception")  # como los gates
 # El prompt del operador es `sotos:/#`. Acepta tambien `>` por si cambia.
 OPERATOR_PROMPT = r"sotos:/[^\r\n]*[#>] "    # observado
@@ -131,8 +131,8 @@ ACT1 = [
     # precondicion de la corrida y vive en el ejecutor.
     Beat(
         key="a1.frame", act=1, view="attacker",
-        say="Un atacante acaba de conseguir shell en este host. "
-            "Miren lo que ve el.",
+        say="An attacker just got a shell on this host. This is exactly what "
+            "they see.",
         expect=None, budget=10, settle=2.0, required=False,
     ),
     # whoami imprime un nombre pelado y nada mas. No hay marcador que lo
@@ -140,42 +140,43 @@ ACT1 = [
     # siguiente (`id`) es el que prueba.
     Beat(
         key="a1.whoami", act=1, view="attacker", send="whoami",
-        say="Cree que tiene una cuenta legitima en el host.",
+        say="They believe they have a legitimate account on the host.",
         expect=None, budget=30, required=False,
     ),
     Beat(
         key="a1.id", act=1, view="attacker", send="id",
-        say="Y el sistema se lo confirma: uid, gid, grupos, todo coherente.",
+        say="And the system confirms it: uid, gid, groups, all consistent.",
         expect=r"uid=[0-9]+\(", budget=30,
     ),
     Beat(
         key="a1.uname", act=1, view="attacker", send="uname -a",
-        say="Una persona Alpine creible. Nada le dice que esto no es Linux.",
+        say="A believable Alpine persona. Nothing tells them this isn't Linux.",
         expect=r"Linux [^\r\n]*x86_64", budget=30,
     ),
     Beat(
         key="a1.passwd", act=1, view="attacker", send="cat /etc/passwd",
-        say="Cuentas con aspecto real: un backup service, un ops engineer.",
+        say="Accounts that look real: a backup service, an ops engineer.",
         expect=r":/bin/", budget=30, settle=1.5,
     ),
     # La carnada: el valor exacto de la clave depende de la persona del build,
     # asi que se prueba la forma del archivo, no una clave concreta.
     Beat(
         key="a1.canary", act=1, view="attacker", send="cat /tmp/honey-aws-creds",
-        say="Y muerde la carnada. Esas claves son sinteticas, y leerlas acaba "
-            "de disparar un tripwire.",
+        say="And they take the bait. Those keys are synthetic, and reading them "
+            "just tripped a tripwire.",
         expect=r"aws_access_key_id", budget=30, settle=2.5,
     ),
     Beat(
         key="a1.persist", act=1, view="attacker",
         send="echo pwned >> /etc/passwd",
-        say="Ahora intenta persistir. Fijense que no recibe ningun error: "
-            "devolverle un error seria decirle que esta en un honeypot.",
+        say="Now they try to persist. Watch: no error comes back. Returning an "
+            "error would tell them they're in a honeypot.",
         expect=None, budget=30, settle=1.5, required=False,
     ),
     Beat(
         key="a1.recheck", act=1, view="attacker", send="cat /etc/passwd",
-        say="Y el archivo quedo igual. La escritura no toco el sistema base.",
+        say="They even see their own line. The write landed in their session "
+            "layer; the real file underneath was never touched.",
         expect=r":/bin/", budget=30, settle=2.0,
     ),
     # El F12 no es instantaneo: el invitado desarma el sotBox de la shell antes
@@ -186,24 +187,25 @@ ACT1 = [
     # no esta en la seleccion, que es lo que hace que `--acts 2` funcione.
     Beat(
         key="a1.flip", act=1, view="operator",
-        say="Misma maquina. F12. Esta es la verdad.",
+        say="Same machine. F12. This is the truth.",
         expect=OPERATOR_VIEW, budget=90, settle=2.0,
     ),
     Beat(
         key="a1.list", act=1, view="operator", send="list",
-        say="El atacante no esta en el host. Es un sotBox contenido, en Tier 2.",
+        say="The attacker was never on the host. Their shell was a sotBox, in "
+            "Tier 2.",
         expect=LIST_ROW, budget=30, settle=2.0,
     ),
     Beat(
         key="a1.anomaly", act=1, view="operator", send="anomaly-log",
-        say="Aca esta el canario que leyo, y la escritura que quedo contenida.",
+        say="Here's the canary they read, and the write that was contained.",
         expect=ANOMALY_ROW, budget=30, settle=2.5,
     ),
     Beat(
         key="a1.graph", act=1, view="operator", send="sottrace graph",
-        say="Y sus lecturas exactas como grafo de procedencia, grabado desde "
-            "fuera de su espacio de direcciones. Para el proceso, ptrace "
-            "devuelve cero.",
+        say="And their exact reads as a provenance graph, recorded from outside "
+            "their address space. If the process asks ptrace, it gets told: "
+            "nobody's watching.",
         expect=GRAPH_END, budget=40, settle=2.5,
     ),
 ]
@@ -211,20 +213,20 @@ ACT1 = [
 ACT2 = [
     Beat(
         key="a2.frame", act=2, view="operator",
-        send="banner ACTO 2 - UN HOST LINUX DE VERDAD",
-        say="Un senuelo se supone hueco. Este no lo es.",
+        send="banner ACT 2 - A REAL LINUX HOST",
+        say="A decoy is supposed to be hollow. This one isn't.",
         expect=OPERATOR_PROMPT, budget=20, settle=1.5,
     ),
     Beat(
         key="a2.tls", act=2, view="operator", send="egress-python",
-        say="CPython real abriendo una conexion TLS verificada a internet, con "
-            "un CA bundle real. Esto solo ya prueba la pila de egreso.",
+        say="Real CPython opening a verified TLS connection to the internet, "
+            "with a real CA bundle. That alone proves the egress stack.",
         expect=r"PYHTTPS_OK [0-9]+ True b'HTTP/1\.1 200", budget=300, settle=2.5,
     ),
     Beat(
         key="a2.pip", act=2, view="operator", send="egress-pip",
-        say="Y ahora pip instalando desde PyPI, en vivo, por ese mismo egreso. "
-            "Dos a tres minutos: es red de verdad.",
+        say="And now pip installing from PyPI, live, through that same egress. "
+            "Two to three minutes: this is a real network.",
         expect=r"PIP_FULL_OK|Successfully installed six", budget=260, settle=2.5,
     ),
 ]
@@ -239,9 +241,9 @@ ACT2 = [
 ACT2_OFFLINE = [
     Beat(
         key="a2.gnu", act=2, view="operator", send="gnu",
-        say="Coreutils, grep y sed de GNU reales, no los de busybox, "
-            "ejecutando sobre el microkernel. Sin red y sin graficos: esto es "
-            "software de verdad corriendo, no una fachada.",
+        say="Real GNU coreutils, grep and sed, not busybox's, running on the "
+            "microkernel. No network, no graphics: genuine software running, "
+            "not a facade.",
         expect=r"\[gnu\] handler DONE", budget=150, settle=2.5,
     ),
 ]
@@ -249,17 +251,17 @@ ACT2_OFFLINE = [
 ACT3 = [
     Beat(
         key="a3.frame", act=3, view="operator",
-        send="banner ACTO 3 - LINUX Y WINDOWS REALES",
-        say="Y corre software grafico real, Linux y Windows, sobre un "
-            "microkernel hecho desde cero.",
+        send="banner ACT 3 - REAL LINUX AND WINDOWS",
+        say="And it runs real graphical software, Linux and Windows, on a "
+            "microkernel built from scratch.",
         expect=OPERATOR_PROMPT, budget=20, settle=1.5,
     ),
     # wine-crt va primero: es de consola, se verifica limpio y no bloquea.
     # Los clientes Wayland quedan al final porque siguen corriendo.
     Beat(
         key="a3.wine", act=3, view="operator", send="wine-crt",
-        say="Un PE de Windows sin modificar, enlazado contra el C runtime. "
-            "printf, malloc, todo. Cero faults del host.",
+        say="An unmodified Windows PE, linked against the C runtime. printf, "
+            "malloc, all of it. Zero host faults.",
         # 150 s no alcanzaba: con el sysroot ya empaquetado, Wine arranca de
         # verdad (loader + wineserver, dos procesos, traza `[wine-sys]`) y
         # tarda mas que eso en llegar al printf. Su gate propio espera 140 s
@@ -302,16 +304,16 @@ ACT3 = [
     # ir ultimo, porque mientras viva se queda con la consola.
     Beat(
         key="a3.doom", act=3, view="operator", send="doomwl",
-        say="Y DOOM sobre Wayland real, corriendo de verdad sobre el "
-            "compositor: doomgeneric contra SDL2 dinamico, sin EGL.",
+        say="And DOOM on real Wayland, actually running on the compositor: "
+            "doomgeneric against dynamic SDL2, no EGL.",
         expect=r"\[doom-wl\] SDL_Init OK", budget=120, settle=6.0,
     ),
     Beat(
         key="a3.gtk", act=3, view="operator", send="gtk3-demo",
-        say="Y el gtk3-demo de Alpine sin modificar, dibujando una ventana "
-            "real sobre nuestro compositor Wayland. Una maquina: contuvo a un "
-            "atacante, instalo desde internet, y corre Linux y Windows. Todo "
-            "dentro de una realidad controlada sobre el microkernel.",
+        say="Alpine's unmodified gtk3-demo, drawing a real window on our "
+            "Wayland compositor. One machine: it contained an attacker, "
+            "installed from the internet, and runs Linux and Windows. All "
+            "inside a controlled reality on the microkernel.",
         expect=r"spawned gtk3-demo", budget=90, settle=4.0,
     ),
 ]
@@ -329,19 +331,19 @@ ACT3 = [
 ACT4 = [
     Beat(
         key="a4.frame", act=4, view="operator",
-        send="banner ACTO 4 - LO QUE UN BINARIO EVASIVO PREGUNTA",
-        say="Un señuelo que se detecta no sirve. Esto es como lo medimos.",
+        send="banner ACT 4 - WHAT AN EVASIVE BINARY ASKS",
+        say="A decoy that gets detected is useless. This is how we measure it.",
         expect=OPERATOR_PROMPT, budget=20, settle=1.5,
     ),
     # El numero, no la promesa.  El binario sale con el conteo de tells, asi
     # que este beat es a la vez demo y gate.
     Beat(
         key="a4.tells", act=4, view="operator", send="sandbox-tells",
-        say="Dieciocho comprobaciones que hace un evasivo antes de decidir si se "
-            "ejecuta: si dormir tarda, si la RAM que reportan dos archivos "
-            "coincide, si una pagina sin permisos es de verdad ilegible. "
-            "Un Linux real da cero. Este detector lo calibramos hasta que asi "
-            "fuera: si acusa al host, el que esta mal es el detector.",
+        say="Eighteen checks an evasive sample runs before deciding to "
+            "detonate: does sleep take real time, do two files agree on RAM, is "
+            "an unreadable page really unreadable. Real Linux scores zero. We "
+            "calibrated this detector until it did: if it accuses the host, the "
+            "bug is in the detector.",
         expect=r"0 TELLS", budget=90, settle=4.0,
     ),
     # Objetivo 4 · los invariantes de capacidades, ejecutandose.
@@ -358,20 +360,20 @@ ACT4 = [
     # los invariantes se impriman sobre un ciclo de vida REAL.
     Beat(
         key="a4.capinv", act=4, view="operator", send="antidbg",
-        say="Un proceso preguntando si lo estan observando: ptrace le dice que "
-            "no, y su TracerPid es cero. Y al morir la caja, los invariantes "
-            "del modelo formal se verifican solos: cada capacidad que se "
-            "entrega se devuelve, ninguna se invoca muerta, ninguna queda "
-            "huerfana.",
+        say="A process asking whether it's being observed: ptrace says no, and "
+            "its TracerPid is zero. And when its box dies, the invariants from "
+            "our formal model are checked on the real run: every capability "
+            "handed out comes back, none is invoked after death, none is "
+            "orphaned.",
         expect=r"invoke-dead=0 double-free=0 orphan=0", budget=60, settle=3.0,
     ),
     # La suite de gVisor de verdad, en vivo, con un filtro corto.  La corrida
     # completa son 624 casos y ~50 minutos: esa va grabada, no en la mesa.
     Beat(
         key="a4.oracle", act=4, view="operator", send="syscalltest GetdentsTest*",
-        say="Y esto es el oraculo: la MISMA suite de gVisor que corre sobre "
-            "Linux, ejecutandose aqui. Veintiocho casos de getdents, en vivo. "
-            "La corrida completa son seiscientos veinticuatro.",
+        say="And this is the oracle: the SAME gVisor suite that runs against "
+            "Linux, executing here. Twenty-eight getdents cases, live. The full "
+            "run is six hundred twenty-four.",
         expect=r"\[  PASSED  \] [0-9]+ test", budget=300, settle=4.0,
     ),
 ]
