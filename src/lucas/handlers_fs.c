@@ -997,8 +997,10 @@ void lucas_console_clear_focus(int slot) { if (g_console_focus_slot == slot) g_c
 typedef struct {
     uint8_t           init;
     uint8_t           pending_sig;   /* señal ya sacada de la entrada, por entregar */
+    uint8_t           nopty;         /* `ssh host cmd`: un pipe, no un tty · sin disciplina */
     uint32_t          fg_pgid;       /* TIOCSPGRP · 0 = nadie lo fijo */
     struct lx_termios t;
+    lucas_tty_line_t  line;          /* la linea canonica en edicion */
 } lucas_tty_t;
 static lucas_tty_t g_tty[LUCAS_TTY_MAX];
 
@@ -1006,7 +1008,12 @@ static lucas_tty_t *tty_get(int ti)
 {
     if (ti < 0 || ti >= LUCAS_TTY_MAX) ti = 0;
     lucas_tty_t *t = &g_tty[ti];
-    if (!t->init) { lucas_tty_termios_default(&t->t); t->fg_pgid = 0; t->pending_sig = 0; t->init = 1; }
+    if (!t->init) {
+        lucas_tty_termios_default(&t->t);
+        t->fg_pgid = 0; t->pending_sig = 0; t->nopty = 0;
+        lucas_tty_line_reset(&t->line);
+        t->init = 1;
+    }
     return t;
 }
 static int lucas_tty_index(const lucas_state_t *st)
@@ -1098,15 +1105,51 @@ static int lucas_console_src_getbyte_raw(lucas_state_t *st)
  * señal no llega nunca al lector: queda pendiente para el barrido, y el lector
  * se estaciona como si la cola estuviera vacia (el barrido lo termina o lo
  * despierta con EINTR, segun su disposicion). */
+/* ¿Hay algo ya juntado para este lector?  Una linea lista en canonico, o lo que
+ * quedo tecleado si esta en crudo.  poll/select lo cuentan como legible. */
+int lucas_tty_pending(const lucas_state_t *st)
+{
+    if (st->no_onlcr) return 0;
+    const lucas_tty_t *t = &g_tty[lucas_tty_index(st)];
+    if (!t->init || t->line.rpos >= t->line.len) return 0;
+    return (t->t.c_lflag & LUCAS_TTY_ICANON) ? t->line.ready : 1;
+}
+
+static void tty_echo(int ti, const char *e, int n)
+{
+    if (n <= 0) return;
+    if (ti == 0) { for (int i = 0; i < n; ++i) serial_putc(e[i]); }
+    else lucas_shell_out_push(ti - 1, (const uint8_t *)e, (uint32_t)n);   /* sale al estacionarse */
+}
+
 static int lucas_console_src_getbyte(lucas_state_t *st)
 {
-    int b = lucas_console_src_getbyte_raw(st);
-    if (b < 0) return b;
-    lucas_tty_t *t = tty_get(lucas_tty_index(st));
-    int sig = lucas_tty_input_signal(&t->t, (uint8_t)b);
-    if (sig) { t->pending_sig = (uint8_t)sig; return -1; }
-    if (lucas_tty_input_eof(&t->t, (uint8_t)b)) return LUCAS_CONSOLE_EOF;
-    return b;
+    /* La respuesta al ESC[6n de lineedit es del terminal, no tecleo: no pasa por la linea. */
+    if (st->dsr_emit > 0) return lucas_console_src_getbyte_raw(st);
+    const int ti = lucas_tty_index(st);
+    lucas_tty_t *t = tty_get(ti);
+    /* `ssh host cmd` sin pty: en Linux es un pipe.  Un 0x03 o un CR dentro de lo
+     * que se sube (`ssh host 'cat > f' < binario`) son datos, no ^C ni Enter. */
+    if (st->no_onlcr) { t->nopty = 1; return lucas_console_src_getbyte_raw(st); }
+    const int canon = (t->t.c_lflag & LUCAS_TTY_ICANON) != 0;
+    for (;;) {
+        /* Lo ya juntado primero: una linea lista, o lo que quedo tecleado si el
+         * lector paso a modo crudo. */
+        int c = lucas_tty_line_take(&t->line, canon);
+        if (c >= 0) return c;
+        int b = lucas_console_src_getbyte_raw(st);
+        if (b == LUCAS_CONSOLE_EOF && canon && t->line.len) { t->line.ready = 1; continue; }
+        if (b < 0) return b;
+        int sig = lucas_tty_input_signal(&t->t, (uint8_t)b);
+        if (sig) { t->pending_sig = (uint8_t)sig; lucas_tty_line_reset(&t->line); return -1; }
+        uint8_t ch = lucas_tty_input_map(&t->t, (uint8_t)b);
+        if (!canon) return ch;
+        static char echo[3 * LUCAS_TTY_LINE_MAX];
+        int n = 0;
+        int r = lucas_tty_canon_feed(&t->line, &t->t, ch, echo, &n);
+        tty_echo(ti, echo, n);
+        if (r == 2) return LUCAS_CONSOLE_EOF;
+    }
 }
 
 static int tty_match_signal(uint8_t c, const void *ctx)
@@ -1119,6 +1162,7 @@ static void tty_deliver(int ti, int sig)
 {
     extern void lucas_tty_signal_box(lucas_state_t *target, int sig);
     lucas_tty_t *t = &g_tty[ti];
+    lucas_tty_line_reset(&t->line);          /* VINTR descarta la linea a medio escribir */
     const char *e = lucas_tty_signal_echo(sig);
     if (t->t.c_lflag & LUCAS_TTY_ECHO) {
         if (ti == 0) {
@@ -1179,7 +1223,7 @@ void lucas_tty_isig_scan(void)
     /* Solo las ranuras SSH cuyo tty ya uso alguien: su SHELL_IN esta mapeado. */
     for (unsigned n = 0; n < BYTEPIPE_SHELL_SLOTS; ++n) {
         lucas_tty_t *t = &g_tty[1 + n];
-        if (!t->init || !(t->t.c_lflag & LUCAS_TTY_ISIG) || t->pending_sig) continue;
+        if (!t->init || t->nopty || !(t->t.c_lflag & LUCAS_TTY_ISIG) || t->pending_sig) continue;
         bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(n);
         if (__atomic_load_n(&in->magic, __ATOMIC_ACQUIRE) != BYTEPIPE_MAGIC) continue;
         uint32_t *rd = lucas_shell_in_rd_slot(n);
@@ -1564,7 +1608,9 @@ void lucas_console_resume_parked(void)
              * so revents is written back; wake with the ready-count.  SSH canary
              * shell (Phase B): an SSH_RING box's readiness is the SHELL_IN ring,
              * not the UART. */
-            if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
+            if (lucas_tty_pending(st)) {
+                /* una linea ya juntada · legible aunque la cola cruda este vacia */
+            } else if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
                 bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
                 if (__atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == *lucas_shell_in_rd_slot(st->ssh_ring_slot) &&
                     !__atomic_load_n(&in->eof, __ATOMIC_ACQUIRE))
@@ -1580,7 +1626,9 @@ void lucas_console_resume_parked(void)
              * console byte is ready.  The initial scan already wrote the result
              * sets EMPTY; the wait is on fd0, so report fd0 readable directly
              * (set bit 0 of rfds; wfds/efds stay empty) + return 1. */
-            if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
+            if (lucas_tty_pending(st)) {
+                /* una linea ya juntada · legible aunque la cola cruda este vacia */
+            } else if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
                 bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
                 if (st->dsr_emit == 0 &&
                     __atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == *lucas_shell_in_rd_slot(st->ssh_ring_slot) &&

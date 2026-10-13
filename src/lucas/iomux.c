@@ -105,6 +105,11 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
              * pending ANSI-DSR reply (dsr_emit), otherwise busybox's poll(stdin)
              * parks forever while net-synth's commands sit in the ring. */
             int mask = IOMUX_WRITABLE;
+            /* Lo que la disciplina de linea ya junto (una linea lista) tambien es
+             * legible, aunque la cola cruda este vacia: el builtin `read` de
+             * busybox hace poll() antes de cada read() y no despertaba nunca. */
+            { extern int lucas_tty_pending(const lucas_state_t *st);
+              if ((fd == 0 || e->is_console_tty) && lucas_tty_pending(st)) mask |= IOMUX_READABLE; }
             if (fd == 0 || e->is_console_tty) {   /* fd0, or /dev/tty (bash readline) */
                 if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
                     bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
