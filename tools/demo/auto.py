@@ -150,6 +150,9 @@ def play(args, out_dir, requested, paint, round_number):
     if shots:
         shots.mkdir(parents=True, exist_ok=True)
 
+    missing = demo_script.missing_prerequisites(chosen, ROOT)
+    if missing:
+        raise StageError("falta en build/: " + "; ".join(missing))
     stage = Stage(ROOT, live, display=args.display, mem=args.mem,
                   forward=not args.no_forward, key_delay=args.key_delay,
                   kvm=not args.no_kvm, res=args.res)
@@ -167,10 +170,12 @@ def play(args, out_dir, requested, paint, round_number):
         # Precondicion, no beat: sin esto una seleccion que no empiece en el
         # acto 1 teclea contra un invitado a medio arrancar.
         print(paint.dim("esperando el arranque…"))
-        booted = stage.wait(demo_script.BOOT_READY, 240)
+        booted = stage.boot(
+            240, demo_script.BOOT_READY, demo_script.SETUP_LOGIN,
+            demo_script.OPERATOR_PASSWORD, demo_script.OPERATOR_VIEW)
         if booted is None:
             raise StageError(
-                "el invitado no llego a la shell canary en 240 s · revisa %s"
+                "el invitado no termino de arrancar en 240 s · revisa %s"
                 % (out_dir / "serial.log"))
         print(paint.ok("arrancado") + paint.dim(" (byte %d)\n" % booted))
         for index, beat in enumerate(chosen, start=1):
