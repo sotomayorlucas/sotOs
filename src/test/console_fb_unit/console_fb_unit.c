@@ -54,6 +54,20 @@ int main(void) {
     for (const char *p = "\x1b[2J"; *p; ++p) console_fb_putc(*p);  /* ESC[2J · erase all */
     CHECK(fg_in(fb, stride, W, H, 0, 0, W, H) == 0);     /* everything cleared */
 
+    /* U+00B7 (C2 B7) draws ONE cell with a dot; before, both bytes were dropped
+     * and "a · b" showed as "a  b".  Other UTF-8 sequences still draw nothing. */
+    console_fb_init();
+    for (const char *p = "\xc2\xb7"; *p; ++p) console_fb_putc(*p);
+    CHECK(fg_in(fb, stride, W, H, 0, 0, 16, 16) > 0);    /* dot in cell 0 */
+    console_fb_putc('A');
+    CHECK(fg_in(fb, stride, W, H, 24, 0, 40, 32) > 0);   /* 'A' landed in cell 1 */
+    console_fb_init();
+    for (const char *p = "\xc3\xb1\xe2\x80\x94"; *p; ++p) console_fb_putc(*p);  /* n-tilde, em dash */
+    CHECK(fg_in(fb, stride, W, H, 0, 0, W, H) == 0);     /* nothing drawn */
+    console_fb_putc('A');
+    CHECK(fg_in(fb, stride, W, H, 0, 0, 16, 32) > 0);    /* 'A' in cell 0: cursor did not move */
+    CHECK(fg_in(fb, stride, W, H, 24, 0, 40, 32) == 0);
+
     if (!fails) printf("console_fb_unit: ALL PASS\n");
     return fails ? 1 : 0;
 }

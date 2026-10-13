@@ -92,7 +92,7 @@ VIEW_MARKERS = {
 # Salidas propias de cada comando del operador, preferidas al prompt: prueban
 # que el comando respondio, no solo que la consola volvio a estar lista.
 LIST_ROW = r"pid=[0-9]+ tier=[0-9]+ state="  # observado: list
-ANOMALY_ROW = r"\[anomaly-log\] seq="        # observado: anomaly-log
+ANOMALY_ROW = r"WRITE CONTAINED"            # observado: anomaly-log (la fila de /etc/passwd)
 GRAPH_END = r"\[graph\] END"                 # observado: sottrace graph
 
 # Fallos del HOST: el invitado dejo de ser confiable. Cualquiera invalida la
