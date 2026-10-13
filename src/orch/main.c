@@ -5815,13 +5815,15 @@ int main(int argc, char *argv[]) {
                                    conn_id, pr.found, pr.total_len, pr.page_len);
                         } else if (shell_op == ORCH_OP_QUERY_TRACE_GRAPH) {
                             /* sottrace graph · paginated dump of the process->file
-                             * FS-mutation graph. MR(1)=offset; build on offset==0. */
+                             * FS-mutation graph. MR(0)=1 raw dump (else sotboxes
+                             * only); MR(1)=offset; build on offset==0. */
                             static char g_graph_buf[32 * 1024];
                             static uint32_t g_graph_len = 0;
                             uint32_t offset = (uint32_t)seL4_GetMR(1);
                             if (offset == 0)
                                 g_graph_len = (uint32_t)sottrace_graph_build(
-                                    g_graph_buf, sizeof(g_graph_buf));
+                                    g_graph_buf, sizeof(g_graph_buf),
+                                    seL4_GetMR(0) == 1);
                             orch_trace_payload_reply_t gr;
                             memset(&gr, 0, sizeof(gr));
                             gr.found = 1;

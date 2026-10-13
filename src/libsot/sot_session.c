@@ -234,6 +234,7 @@ static const char *sot_anomaly_kind_name(uint16_t kind)
     case ANOMALY_EV_CRED_ACCESS:      return "CRED_ACCESS";
     case ANOMALY_EV_UNLINK:           return "UNLINK";
     case ANOMALY_EV_EXEC:             return "EXEC";
+    case ANOMALY_EV_CONTAINED_WRITE:  return "WRITE_CONTAINED";
     case ANOMALY_EV_PROCD_PROC_BORN:        return "PROC_BORN";
     case ANOMALY_EV_PROCD_PROC_EXITED:      return "PROC_EXITED";
     case ANOMALY_EV_PROCD_TIER_CHANGED:     return "TIER_CHANGED";
@@ -256,6 +257,18 @@ void sot_anomaly_print(void)
     printf("[sotctl] ANOMALY (security events · oldest→newest)\n");
     if (n == 0) { printf("[sotctl]   (no anomaly events yet)\n"); return; }
     for (int i = 0; i < n; ++i) {
+        if (ev[i].path_len != 0) {
+            char tail[17];
+            uint64_t a[2] = { ev[i].arg0, ev[i].arg1 };
+            memcpy(tail, a, 16);
+            tail[16] = '\0';
+            printf("[sotctl]   seq=%-4u pid=%-6u %-16s path=%s%s\n",
+                   ev[i].seq,
+                   ev[i].display_pid ? ev[i].display_pid : ev[i].pid,
+                   sot_anomaly_kind_name(ev[i].kind),
+                   ev[i].path_len > 16 ? "..." : "", tail);
+            continue;
+        }
         printf("[sotctl]   seq=%-4u pid=%-6u %-16s arg0=0x%llx arg1=0x%llx\n",
                ev[i].seq,
                ev[i].display_pid ? ev[i].display_pid : ev[i].pid,

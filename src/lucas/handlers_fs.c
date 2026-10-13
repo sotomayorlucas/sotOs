@@ -43,6 +43,7 @@
 #endif
 #include <orch/pipe.h>
 #include <orch/proto.h>
+#include <orch/anomaly_log.h>
 #include <orch/sotbox.h>
 #include <sotos/random.h>
 #include <sotos/path_matcher.h>
@@ -2409,6 +2410,11 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
                    st->synthetic_pid, path);
         } else {
             printf("[lucas] cred-access · pid=%d path=%s\n", st->synthetic_pid, path);
+            /* anomaly-ext lleva su propio stream; el journal que ve el
+             * operador (anomaly-log) es el de orch, y sin esto la lectura
+             * del canario no figuraba ahi. */
+            orch_anomaly_log_append_path((uint32_t)st->synthetic_pid,
+                                         ANOMALY_EV_CRED_ACCESS, path);
             int target = anomaly_forward_sync(st, ANOMALY_EV_CRED_ACCESS, 0);
             if (target > 0) anomaly_apply_reply_tier(st, target);
         }

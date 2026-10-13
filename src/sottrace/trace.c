@@ -49,6 +49,17 @@ static inline uint64_t sottrace_rdtsc(void) {
 #endif
 
 static sottrace_ring_t g_trace_rings[SOTTRACE_NRINGS];
+
+/* El tier de la caja que emitio cada entrada, tomado al publicarla.  Va
+ * aparte del evento (que tiene que seguir midiendo 96 B) y solo lo lee el
+ * grafo: sin esto el grafo buscaba un SG_EV_TIER_ASSIGN del pid, que no
+ * existe para una caja que NACE en Tier 2 (la shell del atacante), y la
+ * mostraba en tier 0. */
+static uint8_t g_trace_tier[SOTTRACE_NRINGS][SOTTRACE_RING_N];
+
+/* orch la reemplaza (sotbox_table.c): el tier vigente de la caja en esa
+ * ranura.  Ring == ranura; el ring del sistema no tiene caja. */
+__attribute__((weak)) int sottrace_slot_tier(int slot) { (void)slot; return 0; }
 static uint64_t        g_trace_tail[SOTTRACE_NRINGS];   /* live-drain owned cursors */
 static uint64_t __attribute__((unused))
                        g_trace_seq = 0;         /* global monotonic order · no reader yet */
@@ -220,6 +231,8 @@ static void ring_publish(int ring_idx, const sotguard_event_t *ev) {
         r->chain_evicted = sottrace_chain_fold(
             r->chain_evicted, &r->entries[head & (SOTTRACE_RING_N - 1)]);
     r->entries[head & (SOTTRACE_RING_N - 1)] = *ev;   /* POD struct copy */
+    g_trace_tier[ring_idx][head & (SOTTRACE_RING_N - 1)] =
+        ring_idx == SOTTRACE_SYS_RING ? 0 : (uint8_t)sottrace_slot_tier(ring_idx);
     if (sottrace_event_is_critical(ev->type)) {
         r->critical_latest = *ev;
         r->critical_valid = 1;
@@ -955,58 +968,115 @@ void sottrace_drain_to_serial(void) {
     }
 }
 
-/* Resolve the latest tier for a pid by scanning every ring for the most recent
- * (highest-TSC) SG_EV_TIER_ASSIGN naming that pid. Default 0 if none seen. */
-static int graph_tier_of(uint32_t pid) {
-    int tier = 0;
-    uint64_t best_ts = 0;
-    for (int rdx = 0; rdx < SOTTRACE_NRINGS; ++rdx) {
-        sottrace_ring_t *r = &g_trace_rings[rdx];
-        uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
-        uint64_t used = head < SOTTRACE_RING_N ? head : SOTTRACE_RING_N;
-        for (uint64_t s = head - used; s < head; ++s) {
-            const sotguard_event_t *e = &r->entries[s & (SOTTRACE_RING_N - 1)];
-            if (e->type == SG_EV_TIER_ASSIGN && e->pid == pid &&
-                e->timestamp >= best_ts) {
-                best_ts = e->timestamp;
-                tier = (int)e->detail.tier.new_tier;
-            }
-        }
-    }
-    return tier;
+static int graph_put(char *out, size_t cap, size_t *used, uint32_t pid,
+                     int tier, const char *op, uint64_t bytes, const char *path) {
+    char line[160];
+    int ln = snprintf(line, sizeof(line),
+        "G pid=%u tier=%d op=%s bytes=%llu path=%s\n",
+        pid, tier, op, (unsigned long long)bytes, path);
+    if (ln < 0) return 0;
+    if (*used + (size_t)ln >= cap) return -1;          /* leave room for NUL */
+    memcpy(out + *used, line, (size_t)ln);
+    *used += (size_t)ln;
+    return 0;
 }
 
-/* Build a process->file disk-mutation graph: one "G pid= tier= op= bytes=
- * path=" line per SG_EV_FS_OPEN/READ/WRITE across all rings (newest-first walk,
- * matching sottrace_peek_recent's idiom). Returns bytes written (NUL-included
- * not guaranteed past cap). For the host tools/sottrace_graph.py consumer. */
-size_t sottrace_graph_build(char *out, size_t cap) {
+static const char *graph_op_name(uint16_t type) {
+    switch (type) {
+    case SG_EV_FS_OPEN:             return "OPEN";
+    case SG_EV_FS_READ:             return "READ";
+    case SG_EV_FS_WRITE:            return "WRITE";
+    case SG_EV_CANARY_READ:         return "CANARY";
+    case SG_EV_ISOLATED_WRITE_DROP: return "CONTAINED";
+    default:                        return NULL;
+    }
+}
+
+/* Process->file graph, one "G pid= tier= op= bytes= path=" line per edge
+ * (the format tools/sottrace_graph.py parses).
+ *
+ * all != 0: the raw dump, one line per FS_OPEN/READ/WRITE event, newest-first,
+ * system ring included.
+ *
+ * all == 0 (what the operator sees): only the sotboxes (pid != 0), one line per
+ * (pid, op, path) with the bytes summed, oldest-first, plus the canary reads and
+ * the contained writes.  OPEN only survives where nothing else touched that
+ * file (an exec).  Measured on the Arsenal take: the raw dump was 26 KB, led by
+ * the attacker's last commands and closed by pid 0's boot writes (CA certs,
+ * dpkg), so the screen ended on the system instead of on the attacker. */
+size_t sottrace_graph_build(char *out, size_t cap, int all) {
     if (!out || cap == 0) return 0;
     size_t used_out = 0;
     out[0] = '\0';
+    if (all) {
+        for (int rdx = 0; rdx < SOTTRACE_NRINGS; ++rdx) {
+            sottrace_ring_t *r = &g_trace_rings[rdx];
+            uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
+            uint64_t ring_used = head < SOTTRACE_RING_N ? head : SOTTRACE_RING_N;
+            for (uint64_t k = 0; k < ring_used; ++k) {
+                uint64_t s = head - 1 - k;
+                const sotguard_event_t *e = &r->entries[s & (SOTTRACE_RING_N - 1)];
+                if (e->type != SG_EV_FS_OPEN && e->type != SG_EV_FS_READ &&
+                    e->type != SG_EV_FS_WRITE) continue;
+                if (graph_put(out, cap, &used_out, e->pid,
+                              g_trace_tier[rdx][s & (SOTTRACE_RING_N - 1)],
+                              graph_op_name(e->type), e->detail.fs.bytes,
+                              e->detail.fs.path) < 0)
+                    goto done;
+            }
+        }
+        goto done;
+    }
+
+    enum { GRAPH_EDGES = 96 };
+    static struct {
+        uint32_t pid; uint16_t type; uint8_t tier; uint64_t bytes, first;
+        char path[sizeof(((sotguard_event_t *)0)->detail.fs.path)];
+    } edge[GRAPH_EDGES];
+    int ne = 0;
     for (int rdx = 0; rdx < SOTTRACE_NRINGS; ++rdx) {
         sottrace_ring_t *r = &g_trace_rings[rdx];
         uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
         uint64_t ring_used = head < SOTTRACE_RING_N ? head : SOTTRACE_RING_N;
-        /* newest-first: walk from the freshest entry backwards */
-        for (uint64_t k = 0; k < ring_used; ++k) {
-            uint64_t s = head - 1 - k;
+        for (uint64_t s = head - ring_used; s < head; ++s) {
             const sotguard_event_t *e = &r->entries[s & (SOTTRACE_RING_N - 1)];
-            if (e->type != SG_EV_FS_OPEN && e->type != SG_EV_FS_READ &&
-                e->type != SG_EV_FS_WRITE) continue;
-            const char *op = e->type == SG_EV_FS_OPEN  ? "OPEN"  :
-                             e->type == SG_EV_FS_READ   ? "READ"  : "WRITE";
-            int tier = graph_tier_of(e->pid);
-            char line[160];
-            int ln = snprintf(line, sizeof(line),
-                "G pid=%u tier=%d op=%s bytes=%llu path=%s\n",
-                e->pid, tier, op,
-                (unsigned long long)e->detail.fs.bytes, e->detail.fs.path);
-            if (ln < 0) continue;
-            if (used_out + (size_t)ln >= cap) goto done;  /* leave room for NUL */
-            memcpy(out + used_out, line, (size_t)ln);
-            used_out += (size_t)ln;
+            if (e->pid == 0 || !graph_op_name(e->type) || !e->detail.fs.path[0])
+                continue;
+            uint8_t tier = g_trace_tier[rdx][s & (SOTTRACE_RING_N - 1)];
+            int k = 0;
+            while (k < ne && !(edge[k].pid == e->pid && edge[k].type == e->type &&
+                               strcmp(edge[k].path, e->detail.fs.path) == 0))
+                ++k;
+            if (k == ne) {
+                if (ne == GRAPH_EDGES) continue;
+                ++ne;
+                edge[k].pid = e->pid; edge[k].type = e->type;
+                edge[k].tier = tier; edge[k].bytes = 0;
+                edge[k].first = e->timestamp;
+                memcpy(edge[k].path, e->detail.fs.path, sizeof(edge[k].path));
+                edge[k].path[sizeof(edge[k].path) - 1] = '\0';
+            }
+            edge[k].bytes += e->type == SG_EV_FS_READ || e->type == SG_EV_FS_WRITE
+                             ? e->detail.fs.bytes : 0;
+            if (tier > edge[k].tier) edge[k].tier = tier;
+            if (e->timestamp < edge[k].first) edge[k].first = e->timestamp;
         }
+    }
+    for (int k = 1; k < ne; ++k)                       /* oldest-first; ne <= 96 */
+        for (int m = k; m > 0 && edge[m - 1].first > edge[m].first; --m) {
+            __typeof__(edge[0]) t = edge[m]; edge[m] = edge[m - 1]; edge[m - 1] = t;
+        }
+    for (int k = 0; k < ne; ++k) {
+        if (edge[k].type == SG_EV_FS_OPEN) {
+            int other = 0;
+            for (int m = 0; m < ne && !other; ++m)
+                other = m != k && edge[m].pid == edge[k].pid &&
+                        strcmp(edge[m].path, edge[k].path) == 0;
+            if (other) continue;
+        }
+        if (graph_put(out, cap, &used_out, edge[k].pid, edge[k].tier,
+                      graph_op_name(edge[k].type), edge[k].bytes, edge[k].path) < 0)
+            break;
     }
 done:
     out[used_out] = '\0';

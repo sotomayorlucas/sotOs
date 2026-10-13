@@ -290,10 +290,15 @@ int sottrace_has_text_sink(void);
  * with its own wall-clock on read, giving a coarse per-boot TSC<->wall map. */
 void sottrace_emit_tsc_anchor(void);
 
-/* Build a process->file disk-mutation graph into out (cap bytes): one
- * "G pid= tier= op= bytes= path=\n" line per SG_EV_FS_OPEN/READ/WRITE across all
- * rings. Returns bytes written. Consumed by tools/sottrace_graph.py. */
-size_t sottrace_graph_build(char *out, size_t cap);
+/* Build a process->file graph into out (cap bytes): "G pid= tier= op= bytes=
+ * path=\n" lines. all=0: sotboxes only, one line per (pid, op, path), oldest-
+ * first, canary reads and contained writes included. all=1: every
+ * SG_EV_FS_OPEN/READ/WRITE event of every ring, newest-first. Returns bytes
+ * written. Consumed by tools/sottrace_graph.py. */
+size_t sottrace_graph_build(char *out, size_t cap, int all);
+
+/* Tier of the sotbox currently in `slot` (weak 0 in sottrace; orch overrides). */
+int sottrace_slot_tier(int slot);
 
 #ifdef __cplusplus
 }
