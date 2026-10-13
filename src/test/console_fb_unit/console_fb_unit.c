@@ -73,6 +73,28 @@ int main(void) {
     for (const char *p = "\x1b[?1049l\x1b[?25h"; *p; ++p) console_fb_putc(*p);
     CHECK(fg_in(fb, stride, W, H, 0, 0, W, H) == 0);
 
+    /* Pantalla alternativa: lo que habia vuelve al salir, lo de adentro no queda. */
+    console_fb_init();
+    console_fb_putc('A');                                 /* 'A' en la celda 0 */
+    for (const char *p = "\x1b[?1049h"; *p; ++p) console_fb_putc(*p);
+    CHECK(fg_in(fb, stride, W, H, 0, 0, W, H) == 0);      /* entrar limpia */
+    console_fb_putc('~'); console_fb_putc('~');
+    for (const char *p = "\x1b[?1049l"; *p; ++p) console_fb_putc(*p);
+    CHECK(fg_in(fb, stride, W, H, 0, 0, 16, 32) > 0);     /* 'A' de vuelta */
+    CHECK(fg_in(fb, stride, W, H, 24, 0, 40, 32) == 0);   /* el segundo '~' no quedo */
+    console_fb_putc('B');                                 /* el cursor volvio a donde estaba */
+    CHECK(fg_in(fb, stride, W, H, 24, 0, 40, 32) > 0);
+
+    /* Recorte: una linea mas ancha que la pantalla no salta de renglon. */
+    console_fb_init();
+    console_fb_set_clip(1);
+    for (int i = 0; i < 40; ++i) console_fb_putc('x');
+    CHECK(fg_in(fb, stride, W, H, 0, 32, W, H - 32) == 0);  /* nada en el renglon de abajo */
+    console_fb_putc('\n');
+    console_fb_set_clip(0);
+    console_fb_putc('y');                                   /* el \n si avanza */
+    CHECK(fg_in(fb, stride, W, H, 0, 16, 16, 16) > 0 || fg_in(fb, stride, W, H, 0, 24, 24, 24) > 0);
+
     if (!fails) printf("console_fb_unit: ALL PASS\n");
     return fails ? 1 : 0;
 }

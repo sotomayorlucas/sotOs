@@ -201,6 +201,10 @@ static void serial_puts(const char *s) { while (*s) { serial_putc(*s); ++s; } }
  * Non-static: lucas_sys_exit_group flushes any trailing partial line at exit. */
 void lucas_guest_line_flush(lucas_state_t *st) {
     if (st == NULL || st->guest_line_len == 0) return;
+    /* En la pantalla del operador la linea se recorta al ancho (con '>' al
+     * borde) en vez de partirse: la salida de gtest del acto 4 ocupaba tres
+     * renglones por linea.  El serial la sigue llevando entera. */
+    console_fb_set_clip(1);
     serial_puts("\xe2\x94\x82guest:");          /* "│guest:" (UTF-8) */
     int v = st->synthetic_pid;
     if (v <= 0) {
@@ -213,6 +217,7 @@ void lucas_guest_line_flush(lucas_state_t *st) {
     serial_puts("\xe2\x94\x82 ");                /* "│ " (UTF-8 + space) */
     for (uint16_t k = 0; k < st->guest_line_len; ++k) serial_putc(st->guest_line[k]);
     serial_putc('\n');
+    console_fb_set_clip(0);
     st->guest_line_len = 0;
 }
 
