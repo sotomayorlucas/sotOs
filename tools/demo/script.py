@@ -311,7 +311,7 @@ ACT3 = [
         say="Y el gtk3-demo de Alpine sin modificar, dibujando una ventana "
             "real sobre nuestro compositor Wayland. Una maquina: contuvo a un "
             "atacante, instalo desde internet, y corre Linux y Windows. Todo "
-            "dentro de una realidad controlada sobre seL4.",
+            "dentro de una realidad controlada sobre el microkernel.",
         expect=r"spawned gtk3-demo", budget=90, settle=4.0,
     ),
 ]
@@ -337,7 +337,7 @@ ACT4 = [
     # que este beat es a la vez demo y gate.
     Beat(
         key="a4.tells", act=4, view="operator", send="sandbox-tells",
-        say="Nueve comprobaciones que hace un evasivo antes de decidir si se "
+        say="Dieciocho comprobaciones que hace un evasivo antes de decidir si se "
             "ejecuta: si dormir tarda, si la RAM que reportan dos archivos "
             "coincide, si una pagina sin permisos es de verdad ilegible. "
             "Un Linux real da cero. Este detector lo calibramos hasta que asi "
