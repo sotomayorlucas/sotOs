@@ -3013,6 +3013,17 @@ int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
         return 0;
     }
     (void)lucas_signals_rt_sigreturn(st, &regs);
+    /* Lo que la mascara restaurada desbloquea se entrega AHORA, sobre el
+     * contexto recien restaurado: es lo que hace Linux al volver a modo usuario.
+     * Antes esperaba a la proxima syscall.  readline lo hace visible: su handler
+     * de SIGINT reinstala el de Python y hace kill(self) con SIGINT bloqueada; en
+     * Linux el de Python corre al salir del handler, ANTES de que el select
+     * interrumpido devuelva EINTR, y el REPL ve el KeyboardInterrupt.  Aca el
+     * select volvia primero, Python no encontraba nada y seguia esperando. */
+    if (st->n_pending > 0) {
+        extern int lucas_signals_try_deliver(lucas_state_t *st, sot_UserContext *regs);
+        (void)lucas_signals_try_deliver(st, &regs);
+    }
     /* Mirror RIP into RCX in case sotKernel returns via sysret. */
     regs.rcx = regs.rip;
     regs.r11 = regs.rflags;

@@ -126,9 +126,13 @@ static int lucas_console_getbyte(void)
  * else 0.  Used by poll/select on stdin so an interactive shell's blocking
  * poll(stdin,-1) returns once the operator types — without draining the byte
  * (the subsequent read() consumes it via lucas_console_getbyte). */
+static void tty_take_signals(int ti);
 int lucas_console_data_ready(void)
 {
-    if (kbd_ready()) return 1;
+    if (kbd_ready()) {
+        tty_take_signals(0);           /* un ^C no es un dato legible */
+        if (kbd_ready()) return 1;
+    }
     mouse_poll();   /* drain tablet events + redraw cursor; does not affect stdin */
     sot_cap_t lsr_cap = orch_io_cap_for_port(0x3FD);
     if (lsr_cap == 0) return 0;
@@ -1227,31 +1231,48 @@ static void tty_deliver(int ti, int sig)
 }
 
 /* Llamado desde la rama ociosa del fault loop. */
-void lucas_tty_isig_scan(void)
+/* Saca de la entrada de un tty el primer caracter de señal y lo deja pendiente.
+ * Se llama en el barrido Y antes de cada consulta de "hay algo para leer": un ^C
+ * nunca es legible en un tty real (la disciplina lo consume al llegar), y si
+ * select/poll lo contaba como dato, el REPL de python despertaba por datos en
+ * vez de por EINTR y nunca veia el KeyboardInterrupt. */
+static void tty_take_signals(int ti)
 {
-    lucas_tty_t *t0 = tty_get(0);
-    if (t0->t.c_lflag & LUCAS_TTY_ISIG) {
-        int c = kbd_take_first(tty_match_signal, &t0->t);
-        if (c >= 0) t0->pending_sig = (uint8_t)lucas_tty_input_signal(&t0->t, (uint8_t)c);
+    lucas_tty_t *t = &g_tty[ti];
+    if (ti == 0) {
+        t = tty_get(0);
+        if (!(t->t.c_lflag & LUCAS_TTY_ISIG) || t->pending_sig) return;
+        int c = kbd_take_first(tty_match_signal, &t->t);
+        if (c >= 0) t->pending_sig = (uint8_t)lucas_tty_input_signal(&t->t, (uint8_t)c);
+        return;
     }
     /* Solo las ranuras SSH cuyo tty ya uso alguien: su SHELL_IN esta mapeado. */
-    for (unsigned n = 0; n < BYTEPIPE_SHELL_SLOTS; ++n) {
-        lucas_tty_t *t = &g_tty[1 + n];
-        if (!t->init || t->nopty || !(t->t.c_lflag & LUCAS_TTY_ISIG) || t->pending_sig) continue;
-        bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(n);
-        if (__atomic_load_n(&in->magic, __ATOMIC_ACQUIRE) != BYTEPIPE_MAGIC) continue;
-        uint32_t *rd = lucas_shell_in_rd_slot(n);
-        uint32_t w = __atomic_load_n(&in->w, __ATOMIC_ACQUIRE);
-        for (uint32_t p = *rd; p != w; ++p) {
-            int sig = lucas_tty_input_signal(&t->t, in->data[p & (BYTEPIPE_DATA_BYTES - 1u)]);
-            if (sig) {
-                *rd = p + 1;                       /* VINTR vacia la cola, como Linux */
-                lucas_shell_in_publish(n);
-                t->pending_sig = (uint8_t)sig;
-                break;
-            }
+    if (ti >= LUCAS_TTY_MAX || !t->init || t->nopty ||
+        !(t->t.c_lflag & LUCAS_TTY_ISIG) || t->pending_sig) return;
+    const unsigned n = (unsigned)(ti - 1);
+    bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(n);
+    if (__atomic_load_n(&in->magic, __ATOMIC_ACQUIRE) != BYTEPIPE_MAGIC) return;
+    uint32_t *rd = lucas_shell_in_rd_slot(n);
+    uint32_t w = __atomic_load_n(&in->w, __ATOMIC_ACQUIRE);
+    for (uint32_t p = *rd; p != w; ++p) {
+        int sig = lucas_tty_input_signal(&t->t, in->data[p & (BYTEPIPE_DATA_BYTES - 1u)]);
+        if (sig) {
+            *rd = p + 1;                       /* VINTR vacia la cola, como Linux */
+            lucas_shell_in_publish(n);
+            t->pending_sig = (uint8_t)sig;
+            return;
         }
     }
+}
+
+void lucas_tty_strip(const lucas_state_t *st)
+{
+    if (!st->no_onlcr) tty_take_signals(lucas_tty_index(st));
+}
+
+void lucas_tty_isig_scan(void)
+{
+    for (int ti = 0; ti < LUCAS_TTY_MAX; ++ti) tty_take_signals(ti);
     for (int ti = 0; ti < LUCAS_TTY_MAX; ++ti) {
         if (!g_tty[ti].pending_sig) continue;
         int sig = g_tty[ti].pending_sig;
@@ -1265,12 +1286,10 @@ static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
 {
     if (count == 0) return 0;
     int b = lucas_console_src_getbyte(st);
-    /* VEOF · Ctrl-D (0x04) → read returns 0 (EOF) for the FOCUSED interactive box
-     * (the `python` REPL · which clears ICANON but doesn't treat 0x04 as EOF
-     * itself).  busybox is never the focused box → it gets the raw 0x04 and runs
-     * its own Ctrl-D (exit-shell) logic. */
-    if (b == 0x04 && g_console_focus_slot >= 0 && st->slot_index == g_console_focus_slot)
-        return 0;
+    /* ^D lo resuelve la disciplina de linea: en canonico es EOF (read = 0); en
+     * crudo llega como el byte 0x04 y el programa decide, como en Linux.  Aca habia
+     * un atajo que devolvia EOF al REPL enfocado aunque estuviera en crudo, y el
+     * REPL de python (readline) no salia: espera el 0x04, no un read de 0. */
     if (b == LUCAS_CONSOLE_EOF) return 0;
     if (b >= 0) {
         uint8_t ch = (uint8_t)b;
@@ -1644,6 +1663,7 @@ void lucas_console_resume_parked(void)
              * so revents is written back; wake with the ready-count.  SSH canary
              * shell (Phase B): an SSH_RING box's readiness is the SHELL_IN ring,
              * not the UART. */
+            lucas_tty_strip(st);
             if (lucas_tty_pending(st)) {
                 /* una linea ya juntada · legible aunque la cola cruda este vacia */
             } else if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
@@ -1662,6 +1682,7 @@ void lucas_console_resume_parked(void)
              * console byte is ready.  The initial scan already wrote the result
              * sets EMPTY; the wait is on fd0, so report fd0 readable directly
              * (set bit 0 of rfds; wfds/efds stay empty) + return 1. */
+            lucas_tty_strip(st);
             if (lucas_tty_pending(st)) {
                 /* una linea ya juntada · legible aunque la cola cruda este vacia */
             } else if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
@@ -1684,8 +1705,6 @@ void lucas_console_resume_parked(void)
             if (b < 0 && b != LUCAS_CONSOLE_EOF) continue;
             if (b == LUCAS_CONSOLE_EOF) {
                 r = 0;   /* the client closed stdin and the ring is drained: read() = 0 */
-            } else if (b == 0x04 && g_console_focus_slot >= 0 && st->slot_index == g_console_focus_slot) {
-                r = 0;   /* VEOF · Ctrl-D → EOF for the focused REPL (exits it) */
             } else {
                 uint8_t ch = (uint8_t)b;
                 r = (lucas_copy_to_client(st, st->console_buf_vaddr, &ch, 1) == 0)
@@ -1738,7 +1757,18 @@ void lucas_console_resume_parked(void)
  * with rax=-4 — exactly Linux's "handler ran, the interrupted read() returns
  * EINTR" semantics.  Only ever called for the WAIT_READ park (SHELL_WINCH); the
  * normal keystroke read-park/resume path is untouched. */
+static bool console_wake_eintr(lucas_state_t *st, bool any_wait);
 bool lucas_console_wake_parked_eintr(lucas_state_t *st)
+{
+    return console_wake_eintr(st, false);
+}
+/* Para una señal con handler (^C al REPL de python, que espera en select): en
+ * Linux un poll/select interrumpido por un handler tambien vuelve con EINTR. */
+bool lucas_console_wake_any_eintr(lucas_state_t *st)
+{
+    return console_wake_eintr(st, true);
+}
+static bool console_wake_eintr(lucas_state_t *st, bool any_wait)
 {
     sot_msg_t _m = {0};
     extern int lucas_signals_try_deliver(lucas_state_t *st,
@@ -1746,8 +1776,9 @@ bool lucas_console_wake_parked_eintr(lucas_state_t *st)
     if (!st || lucas_park_find(st, LUCAS_PARK_CONSOLE) < 0) return false;
     /* Only EINTR a plain read(fd0) park.  A poll-park's contract is a ready-count,
      * not -EINTR; leave it parked (the SIGWINCH still delivers on the next syscall
-     * return through the fault loop). */
-    if (st->console_wait_kind != LUCAS_CONSOLE_WAIT_READ) return false;
+     * return through the fault loop).  `any_wait` (una señal con handler)
+     * despierta tambien poll/select. */
+    if (!any_wait && st->console_wait_kind != LUCAS_CONSOLE_WAIT_READ) return false;
     if (st->waiting_reply_cap == 0) return false;
 
     /* The thread that parked on the read, not the box's main thread.  This
@@ -1789,6 +1820,8 @@ bool lucas_console_wake_parked_eintr(lucas_state_t *st)
     st->console_buf_vaddr      = 0;
     st->console_poll_fds_vaddr = 0;
     st->console_poll_nfds      = 0;
+    st->console_sel_wfds_vaddr = 0;
+    st->console_sel_efds_vaddr = 0;
     st->console_wait_kind      = LUCAS_CONSOLE_WAIT_READ;
     sotbox_set_state(st, SOTBOX_STATE_RUNNING);
     return true;

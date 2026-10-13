@@ -413,6 +413,31 @@ uint32_t           g_python_cow_session = 0;
  * que lo lanzo · son dos hechos de dueños distintos. */
 void orch_record_python_session(uint32_t conn) { g_python_cow_session = conn; }
 
+/* EL TERM DE LA TERMINAL QUE LO LANZO.  Los entornos de python (CANARY_PY_ENVP,
+ * TRUSTED_SHELL_PY_ENVP) no traian TERM: readline caia en "dumb" y el REPL
+ * arrancaba diciendo 'No entry for terminal type "dumb"; using dumb terminal
+ * settings.', que ningun host imprime.  Se toma del envp del execve que pidio el
+ * interprete; sin uno, el de una sesion SSH. */
+static char g_python_term[64] = "TERM=xterm-256color";
+void orch_record_python_term(const char *const envp[])
+{
+    strcpy(g_python_term, "TERM=xterm-256color");
+    for (int i = 0; envp && envp[i]; ++i)
+        if (strncmp(envp[i], "TERM=", 5) == 0 && strlen(envp[i]) < sizeof(g_python_term)) {
+            strcpy(g_python_term, envp[i]);
+            break;
+        }
+}
+static const char *const *python_envp_with_term(const char *const base[])
+{
+    static const char *envp[24];
+    int n = 0;
+    for (; base && base[n] && n < 22; ++n) envp[n] = base[n];
+    envp[n++] = g_python_term;
+    envp[n] = NULL;
+    return envp;
+}
+
 /* El hijo del execve que espera a que el interprete termine · ver
  * lucas_pool_waiter_release.  pid 0 = nadie esperando. */
 static int g_python_waiter_slot, g_python_waiter_pid;
@@ -438,7 +463,21 @@ static void orch_box_inherit_session(lucas_state_t *st, uint32_t conn)
 {
     st->cow_session         = conn;
     st->console_interactive = 1;
-    st->console_src         = LUCAS_CONSOLE_SRC_SSH_RING;
+    /* La consola es la de la caja que pidio el interprete, que comparte la
+     * sesion: la ventana del atacante (F12) TAMBIEN tiene sesion (0x00010001) y
+     * su consola es la local, no un ring SSH.  Fijar SSH_RING sin mirar dejaba a
+     * python en la ventana sin salida ni entrada: `python3 -c 'print(1)'` no
+     * imprimia nada y el REPL quedaba mudo.  Y la ranura SSH tambien se copia: con
+     * dos sesiones, la caja de la segunda escribia en el ring de la primera. */
+    st->console_src = LUCAS_CONSOLE_SRC_SSH_RING;   /* sin dueño vivo: como antes */
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        const lucas_state_t *o = sotbox_get_slot(i);
+        if (o && o != st && !o->exited && o->cow_session == conn) {
+            st->console_src   = o->console_src;
+            st->ssh_ring_slot = o->ssh_ring_slot;
+            break;
+        }
+    }
 }
 
 void orch_spawn_python_pool(void)
@@ -480,13 +519,13 @@ void orch_spawn_python_pool(void)
         py_trusted = true;
         extern void sotbox_spawn_set_envp_next(const char *const envp[]);
         extern const char *const TRUSTED_SHELL_PY_ENVP[];  /* defined later · writable PIP_TARGET */
-        sotbox_spawn_set_envp_next(TRUSTED_SHELL_PY_ENVP);
+        sotbox_spawn_set_envp_next(python_envp_with_term(TRUSTED_SHELL_PY_ENVP));
     } else {
         /* El canary tampoco puede salir con los avisos de prefijo · ver
          * SOTOS_PY_HOME.  Antes no se le fijaba envp y heredaba el de fabrica. */
         extern void sotbox_spawn_set_envp_next(const char *const envp[]);
         extern const char *const CANARY_PY_ENVP[];
-        sotbox_spawn_set_envp_next(CANARY_PY_ENVP);
+        sotbox_spawn_set_envp_next(python_envp_with_term(CANARY_PY_ENVP));
     }
     printf("[python] (%s) spawn argc=%d argv0=%s · %lu bytes · %s\n",
            py_trusted ? "trusted-egress" : "canary",

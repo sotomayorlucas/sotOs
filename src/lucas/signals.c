@@ -1166,7 +1166,8 @@ void lucas_signals_wake_parked(lucas_state_t *st, int sig)
           if (park_wake_for_signal(st, iok[i], -(int64_t)LX_EINTR, 0)) { iomux_forget_wait(st, iok[i]); return; } }
     if (lucas_timer_wake_parked_eintr(st)) return;        /* nanosleep · EINTR + resto */
     if (lucas_recv_wake_parked_eintr(st)) return;
-    if (lucas_console_wake_parked_eintr(st)) return;
+    { extern bool lucas_console_wake_any_eintr(lucas_state_t *st);
+      if (lucas_console_wake_any_eintr(st)) return; }   /* read, y tambien poll/select de consola */
     /* Nadie la estaba esperando: si la caja corre en usuario sin hacer syscalls, el
      * fault loop no la va a ver.  Se le entrega sobre sus registros (jobctl.c). */
     extern void lucas_signals_deliver_async(lucas_state_t *);
