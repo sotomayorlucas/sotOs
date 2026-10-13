@@ -34,6 +34,10 @@ set(KernelOptimisation         "-O2" CACHE STRING "")
 
 # Userland: enable libc support
 set(LibSel4MuslcSys            ON  CACHE BOOL "")
+# Con GCC 15 la recursion de _refill_pool (allocman) al lanzar orch pasa los
+# 16 KiB por defecto: la pila del root baja sobre .bss y pisa el guard de
+# sel4utils_allocated_object ("VSPACE RECURSION ON MALLOC").
+set(Sel4RuntimeRootStack       "262144" CACHE STRING "" FORCE)
 set(LibSel4DebugFunctionInstrumentation OFF CACHE BOOL "")
 
 # Image generation

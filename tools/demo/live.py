@@ -157,6 +157,10 @@ def main():
     paint = Palette(not args.no_color and sys.stdout.isatty())
     chosen = demo_script.beats(args.profile, args.acts)
     live = Path("/tmp") / ("sotos-demo-live-%s" % time.strftime("%Y%m%d-%H%M%S"))
+    missing = demo_script.missing_prerequisites(chosen, ROOT)
+    if missing:
+        print("ESCENARIO: falta en build/: " + "; ".join(missing), file=sys.stderr)
+        return 2
     stage = Stage(ROOT, live, display=args.display, mem=args.mem,
                   forward=not args.no_forward, key_delay=args.key_delay,
                   kvm=not args.no_kvm, res=args.res)
@@ -177,8 +181,10 @@ def main():
         return 2
 
     print(paint.dim("esperando el arranque…"))
-    if stage.wait(demo_script.BOOT_READY, 240) is None:
-        print(paint.warn("el invitado no llego a la shell canary en 240 s."))
+    if stage.boot(
+            240, demo_script.BOOT_READY, demo_script.SETUP_LOGIN,
+            demo_script.OPERATOR_PASSWORD, demo_script.OPERATOR_VIEW) is None:
+        print(paint.warn("el invitado no termino de arrancar en 240 s."))
         print(paint.dim("serial: %s" % stage.serial))
         stage.stop()
         return 2

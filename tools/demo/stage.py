@@ -285,6 +285,43 @@ class Stage:
         self._flip_start = None
         return True
 
+    def boot(self, budget, ready, login, password, operator_marker):
+        """Espera el arranque y deja la pantalla lista para el primer beat.
+
+        Dos arranques posibles. El viejo abria directo la shell canary
+        (`ready`). El actual abre antes el armado de sesion del operador
+        (`login`): se teclea la contrasena, se avanza el asistente con Enter
+        hasta que aparece la consola del operador, y la vista queda en
+        "operator"; el F12 a la shell canary lo manda despues ensure_view, como
+        cualquier otro cambio de vista. Devuelve el offset del marcador final, o
+        None si no se llego.
+        """
+        either = "(?:%s)|(?:%s)" % (ready, login)
+        at = self.wait(either, budget)
+        if at is None:
+            return None
+        if re.search(ready.encode(), self.serial_bytes()[at:at + 200]):
+            self.view = "attacker"
+            return at
+        time.sleep(1.0)               # el prompt ya se dibujo; la tecla no se pierde
+        base = self.offset()
+        self.type_line(password)
+        # Cada etapa del asistente avanza con Enter; un Enter de mas en la
+        # consola del operador es una linea vacia, inofensivo.
+        for _ in range(10):
+            found = self.wait(operator_marker, 3, start=base)
+            if found is not None:
+                self.view = "operator"
+                return found
+            if b"Contrasena incorrecta" in self.serial_bytes()[base:]:
+                raise StageError("el login del operador rechazo la contrasena "
+                                 "(SOTOS_OP_PW)")
+            self.sendkey("ret")
+        found = self.wait(operator_marker, 20)
+        if found is not None:
+            self.view = "operator"
+        return found
+
     def screendump(self, path):
         """Captura el framebuffer. Devuelve el destino o None si no salio."""
         target = Path(path)

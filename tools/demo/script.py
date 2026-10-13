@@ -13,6 +13,7 @@ Vistas:
   operator  la consola del operador tras F12 (la verdad)
 """
 
+import os
 from dataclasses import dataclass
 
 
@@ -52,11 +53,34 @@ class Beat:
 # contenido canary esta montado, y recien ahi tiene sentido teclear.
 BOOT_READY = r"canary content active"        # observado: [vfs] TIER 2 · ...
 OPERATOR_VIEW = r"OPERATOR CONSOLE"          # tools/gtk3-demo-window-gate.sh:56
+# El arranque interactivo abre PRIMERO el armado de sesion del operador
+# (src/sotshell/main.c, dave/deception/console.c): login y asistente
+# FEATURES/SERVICES/FAMILY/PERSONA/CONFIRM, todos avanzan con Enter. Recien
+# despues aparece la consola del operador, y F12 lleva a la shell canary.
+SETUP_LOGIN = r"armado de sesion de deception"   # dave/deception/console.c
+OPERATOR_PASSWORD = os.environ.get("SOTOS_OP_PW", "sotdeception")  # como los gates
 # El prompt del operador es `sotos:/#`. Acepta tambien `>` por si cambia.
 OPERATOR_PROMPT = r"sotos:/[^\r\n]*[#>] "    # observado
 
-# Salidas propias de cada comando del operador, preferidas al prompt: prueban
-# que el comando respondio, no solo que la consola volvio a estar lista.
+# Lo que un beat necesita en build/ y `just build` no produce solo. Sin el
+# oraculo el invitado contesta "not in binstore" y el beat espera su marcador
+# hasta el presupuesto entero: cinco minutos muertos delante del publico.
+PREREQUISITES = {
+    "syscalltest": ("build/gvisor-syscalls.bin",
+                    "just gvisor-oracle-build && just build"),
+}
+
+
+def missing_prerequisites(chosen, root):
+    """Los archivos que faltan para la seleccion, con como producirlos."""
+    missing = []
+    for command, (path, fix) in PREREQUISITES.items():
+        used = any(b.send and b.send.split()[0] == command for b in chosen)
+        if used and not (root / path).is_file():
+            missing.append("%s (lo usa `%s`) · %s" % (path, command, fix))
+    return missing
+
+
 # Con que se confirma que la pantalla llego a cada vista. El F12 es un toggle,
 # asi que el ejecutor necesita saber donde esta parado antes de mandarlo: si lo
 # manda a ciegas queda en la vista contraria y tipea igual.
@@ -65,6 +89,8 @@ VIEW_MARKERS = {
     "operator": OPERATOR_VIEW,
 }
 
+# Salidas propias de cada comando del operador, preferidas al prompt: prueban
+# que el comando respondio, no solo que la consola volvio a estar lista.
 LIST_ROW = r"pid=[0-9]+ tier=[0-9]+ state="  # observado: list
 ANOMALY_ROW = r"\[anomaly-log\] seq="        # observado: anomaly-log
 GRAPH_END = r"\[graph\] END"                 # observado: sottrace graph
