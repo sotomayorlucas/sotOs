@@ -117,6 +117,11 @@
  * compilador lo caza como `duplicate case value`. El proximo libre es 21. */
 #define ANOMALY_EV_PERSISTENCE_INSTALL 21
 
+/* Escritura de un Tier-2 que quedo en el upper de su sesion (la base no se
+ * toco).  Solo la anota el journal de orch (anomaly-log), con la ruta en
+ * arg0/arg1 como CRED_ACCESS: ver orch_anomaly_log_append_path. */
+#define ANOMALY_EV_CONTAINED_WRITE    22
+
 /* procd PR 15 · audit-trail bridge.  procd publishes events through its
  * SHM ring; orch drains them and re-emits the load-bearing ones into the
  * unified anomaly-log so the operator sees a single timeline.  We do NOT
@@ -716,7 +721,8 @@ typedef struct orch_anomaly_log_entry {
                             * 0 if slot is empty / pid out of range */
     uint16_t kind;         /* ANOMALY_EV_* */
     uint16_t seq;          /* monotonic sequence */
-    uint32_t pad0;
+    uint32_t path_len;     /* !=0: arg0..arg1 llevan los ULTIMOS 16 bytes de una
+                            * ruta de path_len bytes (orch_anomaly_log_append_path) */
     uint64_t arg0;
     uint64_t arg1;
 } orch_anomaly_log_entry_t;   /* 4 + 4 + 2 + 2 + 4 + 8 + 8 = 32 bytes = 4 words */

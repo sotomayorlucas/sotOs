@@ -41,6 +41,13 @@ lucas_state_t *sotbox_get_slot(int i) {
     return g_slots[i];
 }
 
+/* Strong override of sottrace's weak stub: the tier stamped on each trace
+ * event is the one its sotbox had when it was emitted. */
+int sottrace_slot_tier(int slot) {
+    lucas_state_t *st = sotbox_get_slot(slot);
+    return st ? st->tier : 0;
+}
+
 /* Curvature-anomaly exemption (strong override of the weak stub in
  * src/sotfs/graph_curvature.c): true when `pid` is a live package-manager box
  * (apk/apt pool · pkg_install set) o una caja TRUSTED.  Self-clearing — when
@@ -833,7 +840,7 @@ lucas_state_t *sotbox_lookup_by_badge(sot_word_t badge) {
 /* 9w · proc_id y display_pid se ANOTAN al morir, no se recalculan: el mapa
  * dejo de ser puro sobre la ranura. proc_id=0 marca una entrada legada (el
  * selftest REAP_TEST), que se sigue matcheando por pid. */
-static struct { int pid; uint32_t proc_id; int display_pid; int exit_code; int exit_signal; int parent_pid;
+static struct { int pid; uint32_t proc_id; int display_pid; int exit_code; int exit_signal; int parent_pid; int tier;
                 uint32_t parent_proc_id, procd_slot, procd_pid;
                 bool waiting; uint64_t seq; } g_zombies[MAX_ZOMBIES];
 
@@ -934,6 +941,7 @@ static void zombie_put(int pid, uint32_t proc_id, int display_pid, int exit_code
             lucas_proc_view_t pv;
             g_zombies[i].parent_proc_id = ex && ex->proc_id == proc_id ? ex->parent_proc_id : 0;
             g_zombies[i].procd_slot = ex && ex->proc_id == proc_id ? ex->procd_slot : 0;
+            g_zombies[i].tier = ex && ex->proc_id == proc_id ? ex->tier : 0;
             g_zombies[i].procd_pid = g_zombies[i].procd_slot &&
                 lucas_proct_load(g_zombies[i].procd_slot, &pv) == 0 && pv.valid ? pv.synthetic_pid : 0;
             if (g_zombies[i].procd_pid && g_zombies[i].procd_slot < PROCD_MAX_PROCS) {
@@ -965,6 +973,7 @@ static void zombie_put(int pid, uint32_t proc_id, int display_pid, int exit_code
     lucas_proc_view_t pv;
     g_zombies[oldest].parent_proc_id = ex && ex->proc_id == proc_id ? ex->parent_proc_id : 0;
     g_zombies[oldest].procd_slot = ex && ex->proc_id == proc_id ? ex->procd_slot : 0;
+    g_zombies[oldest].tier = ex && ex->proc_id == proc_id ? ex->tier : 0;
     g_zombies[oldest].procd_pid = g_zombies[oldest].procd_slot &&
         lucas_proct_load(g_zombies[oldest].procd_slot, &pv) == 0 && pv.valid ? pv.synthetic_pid : 0;
     if (g_zombies[oldest].procd_pid && g_zombies[oldest].procd_slot < PROCD_MAX_PROCS) {
@@ -1090,7 +1099,10 @@ int sotbox_dump_zombies(orch_status_entry_t *entries, int max, int start_idx) {
             e->display_pid = (uint32_t)g_zombies[i].display_pid;
             e->exit_code  = g_zombies[i].exit_code;
             e->state      = 4;    /* SOTBOX_STATE_EXITED */
-            e->tier       = 0;
+            /* El tier con el que murio: el operador mira `list` despues de
+             * que F12 desarmo la shell del atacante, y un 0 fijo aca decia
+             * que esa caja nunca estuvo contenida. */
+            e->tier       = g_zombies[i].tier;
             e->name[0]    = '\0';
             ++added;
         }

@@ -139,7 +139,7 @@ static const struct sotshell_command commands[SHELL_CMD_COUNT] = {
 	"Show recent anomaly events with synthetic and display PIDs."},
     [SHELL_CMD_SOTTRACE] = {SHELL_GROUP_OBSERVE,
 	"sottrace",
-	"[on|off|json [on|off]|payload <conn>|graph]",
+	"[on|off|json [on|off]|payload <conn>|graph [all]]",
 	"Show events, toggle live output (or its NDJSON/OCSF rendering), or inspect payload and graph pages."},
     [SHELL_CMD_WATCH] = {SHELL_GROUP_OBSERVE,
 	"watch",

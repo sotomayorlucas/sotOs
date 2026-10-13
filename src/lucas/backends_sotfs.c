@@ -38,6 +38,7 @@
 #include <lucas/operator_fs.h>
 #include <lucas/sotfs_mount.h>   /* Install-arc · per-mount root state */
 #include <orch/proto.h>
+#include <orch/anomaly_log.h>
 #include "lucas/cow_overlay.h"   /* Phase C · per-session COW-lite read-merge */
 #include "lucas/sotfs_session.h" /* apk-fs · per-session sotfs-upper ownership + reap */
 /* apk-fs · the per-session owner map (sotfs_session.h, kept sotKernel-dep-free for the
@@ -1354,6 +1355,8 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                 const char *display_path = wal_qualify(root, path, evidence_path, sizeof(evidence_path));
                 printf("[isolated] pid=%d tier=2 sess=%u · sotfs create %s → session upper (tagged, base intact)\n",
                        caller->synthetic_pid, caller->cow_session, display_path);
+                orch_anomaly_log_append_path((uint32_t)caller->synthetic_pid,
+                                             ANOMALY_EV_CONTAINED_WRITE, display_path);
                 /* TODO(apk-fs P4/C5): trace_emit_isolated_write_drop renders as
                  * "write denied" on the operator dashboard, but this path is a
                  * SUCCESSFUL contained create, not a drop.  Re-emit as the proper
@@ -1548,10 +1551,15 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             *out_handle = &g_handles[i];
             /* sottrace · P3 · FS_OPEN with the resolved VFS path. */
             {
+                /* h->path queda relativo al montaje (es la clave del COW);
+                 * la traza lleva la ruta que ve el invitado, /etc/passwd y
+                 * no /passwd. */
+                char tq[SOTFS_MAX_NAME * 2];
                 lucas_state_t *caller = lucas_get_current_caller();
                 trace_emit_fs(caller ? caller->slot_index : -1,
                               caller ? (uint32_t)caller->synthetic_pid : 0u,
-                              SG_EV_FS_OPEN, 0, g_handles[i].path);
+                              SG_EV_FS_OPEN, 0,
+                              wal_qualify(root, g_handles[i].path, tq, sizeof(tq)));
             }
             return 0;
         }
@@ -1665,10 +1673,12 @@ static int64_t op_read(void *backend, void *handle, void *buf,
     if (rc < 0) return (int64_t)rc;
     /* sottrace · P3 · FS_READ once per open (cursor==0), path from the handle. */
     if (cursor == 0) {
+        char tq[SOTFS_MAX_NAME * 2];
         lucas_state_t *rc_caller = lucas_get_current_caller();
         trace_emit_fs(rc_caller ? rc_caller->slot_index : -1,
                       rc_caller ? (uint32_t)rc_caller->synthetic_pid : 0u,
-                      SG_EV_FS_READ, (uint64_t)rc, h->path);
+                      SG_EV_FS_READ, (uint64_t)rc,
+                      wal_qualify(backend_root(backend), h->path, tq, sizeof(tq)));
     }
     return (int64_t)rc;
 }
@@ -1716,8 +1726,12 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
             if (++s_iso_w <= 4 || (s_iso_w & 0x1FFUL) == 0)
                 printf("[isolated] pid=%d tier=2 · sotfs write inode=%d len=%zu → session overlay (base intact) (#%lu)\n",
                        caller->synthetic_pid, h->inode_id, count, s_iso_w);
-            if (caller) trace_emit_isolated_write_drop(caller->slot_index,
-                                               (uint32_t)caller->synthetic_pid, h->path);
+            {
+                char tq[SOTFS_MAX_NAME * 2];
+                trace_emit_isolated_write_drop(caller->slot_index,
+                    (uint32_t)caller->synthetic_pid,
+                    wal_qualify(backend_root(backend), h->path, tq, sizeof(tq)));
+            }
 
             /* Tier-0 fork children with no SSH session (cow_session==0) cannot
              * have an overlay (keyed on a 0 session would alias all sessions);
@@ -1893,10 +1907,12 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
                sot_burst_muted(SOT_BURST_SOTFS_WR) ? " · racha en curso" : "");
     /* sottrace · P3 · FS_WRITE once per open (cursor==0), path from the handle. */
     if (cursor == 0) {
+        char tq[SOTFS_MAX_NAME * 2];
         lucas_state_t *fs_caller = lucas_get_current_caller();
         trace_emit_fs(fs_caller ? fs_caller->slot_index : -1,
                       fs_caller ? (uint32_t)fs_caller->synthetic_pid : 0u,
-                      SG_EV_FS_WRITE, (uint64_t)rc, h->path);
+                      SG_EV_FS_WRITE, (uint64_t)rc,
+                      wal_qualify(backend_root(backend), h->path, tq, sizeof(tq)));
     }
     return (int64_t)rc;
 }

@@ -28,6 +28,10 @@ anomaly_kind_label(uint16_t kind)
 		return "DNS_HIT";
 	case ANOMALY_EV_TCP_OPEN:
 		return "TCP_OPEN";
+	case ANOMALY_EV_CRED_ACCESS:
+		return "CRED_ACCESS · canary";
+	case ANOMALY_EV_CONTAINED_WRITE:
+		return "WRITE CONTAINED · base intact";
 	/* Process audit labels. */
 	case ANOMALY_EV_PROCD_PROC_BORN:
 		return "PROCD_PROC_BORN";
@@ -120,6 +124,24 @@ cmd_anomaly_log(sot_cap_t orch_ep)
 		const orch_anomaly_log_entry_t *e = &reply.entries[i];
 		/* Show the synthetic PID used to index the ring and the guest-visible
 		 * PID. A zero display PID means the slot was freed after the event. */
+		if (e->path_len != 0) {
+			/* arg0..arg1 = last 16 bytes of the path (see
+			 * orch_anomaly_log_append_path). */
+			char tail[17];
+			uint64_t a[2] = {e->arg0, e->arg1};
+			memcpy(tail, a, 16);
+			tail[16] = '\0';
+			printf(
+			    "  [anomaly-log] seq=%u synthetic=%u display=%u kind=%u path=%s%s  (%s)\n",
+			    (unsigned)e->seq,
+			    (unsigned)e->pid,
+			    (unsigned)e->display_pid,
+			    (unsigned)e->kind,
+			    e->path_len > 16 ? "..." : "",
+			    tail,
+			    anomaly_kind_label(e->kind));
+			continue;
+		}
 		printf(
 		    "  [anomaly-log] seq=%u synthetic=%u display=%u kind=%u arg0=0x%lx arg1=0x%lx  (%s)\n",
 		    (unsigned)e->seq,
@@ -288,14 +310,16 @@ cmd_sottrace_payload(sot_cap_t orch_ep, uint16_t conn_id)
 }
 
 static int
-cmd_sottrace_graph(sot_cap_t orch_ep)
+cmd_sottrace_graph(sot_cap_t orch_ep, int all)
 {
     sot_msg_t _m = {0};
 	uint32_t offset = 0, total = 0;
 	printf("[graph] BEGIN\n");
+	if (!all)
+		printf("[graph] sotboxes only, oldest first ('sottrace graph all' = raw dump)\n");
 	for (;;) {
 		sot_msg_init(&_m, 0);
-		sot_msg_set(&_m, 0, (uint64_t)(0));
+		sot_msg_set(&_m, 0, (uint64_t)(all ? 1 : 0));
 		sot_msg_set(&_m, 1, (uint64_t)(offset));
 		_m.label = ORCH_OP_QUERY_TRACE_GRAPH;
 		_m.len = 2;
@@ -450,6 +474,7 @@ incident_severity(uint16_t kind)
 		return 2;
 	case ANOMALY_EV_NET_PRECOMMIT:
 	case ANOMALY_EV_TCP_OPEN:
+	case ANOMALY_EV_CONTAINED_WRITE:
 	case ANOMALY_EV_PLEDGE_VIOLATION:
 	case ANOMALY_EV_MSYSCALL:
 		return 1;
@@ -743,7 +768,9 @@ sottrace_from_args(sot_cap_t orch_ep, const char *input)
 	if (strcmp(arg, "off") == 0)
 		return cmd_sottrace_live(orch_ep, 0);
 	if (strcmp(arg, "graph") == 0)
-		return cmd_sottrace_graph(orch_ep);
+		return cmd_sottrace_graph(orch_ep, 0);
+	if (strcmp(arg, "graph all") == 0)
+		return cmd_sottrace_graph(orch_ep, 1);
 	if (strncmp(arg, "json", 4) == 0 && (arg[4] == ' ' || arg[4] == '\0')) {
 		const char *v = arg + 4;
 		while (*v == ' ')
