@@ -1111,7 +1111,7 @@ test:
              test-sotlibc-unit \
              test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit \
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
-             test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit \
+             test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit test-tty-ldisc-unit \
              test-tty-session-unit test-tty-fg-unit test-clock-unit \
              test-cow-overlay-unit test-sotfs-session-unit test-persona-session-unit \
              test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit \
@@ -1774,6 +1774,10 @@ test-virtio-mouse-unit:
 # host unit · per-session termios round-trip (TCSETS then TCGETS returns it)
 test-tty-termios-unit:
     cc -I include src/test/tty_termios_unit/tty_termios_unit.c -o /tmp/ttu && /tmp/ttu
+
+# host unit · disciplina de linea: ^C/^\\/^Z → señal con ISIG, ^D → EOF con ICANON
+test-tty-ldisc-unit:
+    cc -I include src/test/tty_ldisc_unit/tty_ldisc_unit.c -o /tmp/tlu && /tmp/tlu
 
 # host unit · SSH pty-req/window-change winsize decoders
 test-tty-session-unit:

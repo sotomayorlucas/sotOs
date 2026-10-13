@@ -4009,6 +4009,9 @@ static void orch_bytepipe_drain_in_p2c(void)
                     g_ssh_exec_len[slot] = 0;
                 }
             }
+            /* Sesion nueva en esta ranura: su tty arranca limpio (ni el termios
+             * ni el grupo en primer plano de la sesion anterior). */
+            { extern void lucas_tty_reset(int ti); lucas_tty_reset(1 + slot); }
             /* apk-fs T6 · snapshot THIS slot's SHELL_IN write position now, before
              * any CHANNEL_DATA for the new session is pushed. */
             {

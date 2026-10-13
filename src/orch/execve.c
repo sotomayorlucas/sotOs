@@ -2355,6 +2355,22 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         return -(int64_t)5;
     }
 
+    /* execve(2): las señales con handler vuelven a SIG_DFL, porque el handler
+     * era codigo de la imagen que se acaba de reemplazar; las ignoradas siguen
+     * ignoradas, y la mascara y las pendientes se heredan.  La pila alternativa
+     * tambien era de la imagen vieja.  Sin esto `sh -c "sleep 60"` dejaba al
+     * sleep con el handler de SIGINT del sh: ^C se encolaba hacia una direccion
+     * que ya no existia y el sleep no se cortaba nunca. */
+    for (int i = 0; i < 64; ++i) {
+        if (st->signal_handlers[i] != 1 /*SIG_IGN*/) st->signal_handlers[i] = 0;
+        st->signal_flags[i]     = 0;
+        st->signal_restorers[i] = 0;
+        st->signal_sa_mask[i]   = 0;
+    }
+    st->sigaltstack_sp    = 0;
+    st->sigaltstack_size  = 0;
+    st->in_signal_handler = 0;
+
     printf("[execve] pid=%d image replaced · entry=0x%lx stack=0x%lx\n",
            st->synthetic_pid,
            (unsigned long)st->entry_point,

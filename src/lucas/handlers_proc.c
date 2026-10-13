@@ -645,6 +645,11 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
                 return -(int64_t)LX_EFAULT;
             lucas_tty_termios_set(&st->cur_termios, &in);
             st->tty_init = 1;
+            /* El tty es uno solo para toda la sesion: la disciplina de linea mira
+             * el ultimo termios que cualquiera de sus procesos fijo (ash apaga
+             * ISIG en el prompt y lo vuelve a prender antes de lanzar un comando). */
+            { extern void lucas_tty_note_termios(const lucas_state_t *, const struct lx_termios *);
+              lucas_tty_note_termios(st, &in); }
             return 0;   /* round-trips now: a follow-up TCGETS returns these flags */
         }
         case LX_TIOCGWINSZ: {
@@ -679,10 +684,17 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
                 return -(int64_t)LX_EFAULT;
             return 0;
         }
-        case LX_TIOCSPGRP:
+        case LX_TIOCSPGRP: {
             if (!fd_is_tty) return -(int64_t)25;  /* -ENOTTY */
-            /* Just accept the new pgrp · no-op. */
+            /* El grupo en primer plano: a quien le llega ^C.  ash lo fija para
+             * cada trabajo (tcsetpgrp) y lo devuelve al shell en el prompt. */
+            int32_t pgrp = 0;
+            if (lucas_copy_from_client(st, (uintptr_t)arg, &pgrp, sizeof(pgrp)) != 0)
+                return -(int64_t)LX_EFAULT;
+            { extern void lucas_tty_note_fg(const lucas_state_t *, uint32_t);
+              lucas_tty_note_fg(st, (uint32_t)pgrp); }
             return 0;
+        }
         case LX_FIONREAD: {
             uint32_t avail = 0;
             /* On a socket fd, report the byte count of the first pending RX
@@ -1757,6 +1769,7 @@ void lucas_timer_resume_parked(void)
     for (int slot = 0; slot < SOTBOX_MAX_SLOTS; ++slot) {
         lucas_state_t *st = sotbox_get_slot(slot);
         if (!st || st->state != SOTBOX_STATE_WAITING_FOR_TIMER) continue;
+        if (st->exited) continue;   /* terminada por ^C mientras dormia: su teardown la barre */
         /* Signed difference, so a deadline that has not arrived yet stays
          * negative instead of wrapping to a huge unsigned value and waking the
          * box immediately. */
@@ -1780,6 +1793,34 @@ void lucas_timer_resume_parked(void)
         st->timer_parked_tcb  = 0;
         sotbox_set_state(st, SOTBOX_STATE_RUNNING);
     }
+}
+
+/* Despierta con -EINTR a una caja dormida en nanosleep, para que un handler
+ * recien encolado (^C a un python en time.sleep) corra YA y no al vencer el
+ * plazo.  Mismo camino de respuesta que lucas_timer_resume_parked, mas el
+ * try_deliver que ese camino se saltea (como lucas_console_wake_parked_eintr). */
+bool lucas_timer_wake_eintr(lucas_state_t *st)
+{
+    extern int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs);
+    if (!st || st->exited || st->state != SOTBOX_STATE_WAITING_FOR_TIMER ||
+        st->waiting_reply_cap == 0)
+        return false;
+    seL4_CPtr tcb = st->timer_parked_tcb ? st->timer_parked_tcb : st->client_tcb;
+    seL4_UserContext regs;
+    if (seL4_TCB_ReadRegisters(tcb, false, 0, 18, &regs) == 0) {
+        regs.rax  = (uint64_t)(int64_t)(-4);   /* -EINTR */
+        regs.rip += 2;
+        regs.rcx  = regs.rip;
+        regs.r11  = regs.rflags;
+        if (st->n_pending > 0) (void)lucas_signals_try_deliver(st, &regs);
+        seL4_TCB_WriteRegisters(tcb, false, 0, 18, &regs);
+    }
+    seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+    st->waiting_reply_cap = 0;
+    st->timer_deadline_ms = 0;
+    st->timer_parked_tcb  = 0;
+    sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+    return true;
 }
 
 /* set_robust_list: pthread thread init publishes its robust-futex list head.
@@ -2342,6 +2383,86 @@ void lucas_pool_waiter_release(int slot, int pid, int code)
     printf("[pool] el que esperaba (pid=%d) termina con el box · codigo %d\n", pid, code);
 }
 
+/* Accion por defecto "terminar" sobre `target`: suspender su TCB, marcarlo
+ * salido con 128+señal, anotar la salida y despertar al padre que espera en
+ * wait4.  Es lo que kill() hacia en linea; la disciplina de linea del tty (^C,
+ * lucas_tty_signal_box) la necesita igual, sin pasar por las mentiras de pid de
+ * kill(). */
+void lucas_terminate_by_signal(lucas_state_t *target, int signo)
+{
+    /* Default action: terminate. Suspend the TCB and mark
+     * the sotBox as exited with code 128+signo. */
+    seL4_TCB_Suspend(target->client_tcb);
+    target->exited    = 1;
+    target->exit_code = 128 + signo;
+    /* Si dormia, su reply cap esta en el cslot PERMANENTE del timer, que se
+     * reclama entero con el arena.  Dejarlo en waiting_reply_cap hacia que el
+     * barrido de teardown (sotbox_drop_waiting_reply_cap) lo liberara una vez
+     * mas: capinv lo marco como double-free al cortar un `sleep` con ^C. */
+    if (target->waiting_reply_cap != 0 &&
+        target->waiting_reply_cap == target->timer_reply_cslot)
+        target->waiting_reply_cap = 0;
+    /* A suspended TCB never faults again, so the orch fault loop's
+     * exit-reap path (result==1) is never reached for it — its arena
+     * would LEAK.  Flag it for the loop's marked_for_teardown sweep,
+     * which reaps suspended cells explicitly (sotbox_destroy → arena
+     * revoked).  Without this, apt's speculative gpgv method (SIGINT'd
+     * after trusted=yes makes verification unnecessary) leaked a heavy
+     * arena per kill, exhausting the pool so the next method OOM'd. */
+    target->marked_for_teardown = 1;
+    /* WIFSIGNALED: el zombi anota la señal y wait4 arma el wstatus con ella.
+     * Sin esto el padre veia una salida normal con 130, y ash no hacia lo que
+     * hace con un trabajo matado por SIGINT (el salto de linea despues de ^C). */
+    { extern void sotbox_set_exit_signal(int); sotbox_set_exit_signal(signo); }
+    target->exit_signal = (uint8_t)signo;   /* el despertar inmediato del padre la lee de la caja */
+    {
+        extern void sotbox_record_exit_x(lucas_state_t *, int);
+        extern int  sotbox_try_wakeup_waiter_x(int, int, uint32_t, int, int);
+        int ppid = (target->parent_slot >= 0) ? (target->parent_slot + 1) : 0;
+        sotbox_record_exit_x(target, ppid);
+        /* If the genuine parent is waiting for this pid · wake it. */
+        sotbox_try_wakeup_waiter_x(target->synthetic_pid, (int)target->proc_id,
+                                   sotbox_pid_display_for(target), target->exit_code, ppid);
+    }
+}
+
+/* Una señal generada por el TECLADO (^C, ^\, ^Z) para una caja del grupo en
+ * primer plano.  La disposicion del destino decide, como en Linux:
+ *   SIG_IGN → nada;
+ *   handler → se encola, y si la caja esta leyendo la consola se la despierta
+ *             con EINTR para que el handler corra ya (KeyboardInterrupt de python);
+ *   SIG_DFL → terminar para SIGINT/SIGQUIT.  SIGTSTP pararia la caja, y este arbol
+ *             no modela la parada: se ignora, igual que kill() la ignora. */
+void lucas_tty_signal_box_ex(lucas_state_t *target, int sig, int running_dies);
+void lucas_tty_signal_box(lucas_state_t *target, int sig)
+{
+    lucas_tty_signal_box_ex(target, sig, 0);
+}
+
+/* `running_dies`: para la caja con el FOCO de la consola (el python que el shell
+ * lanzo en una caja aparte).  Si tiene handler pero no esta esperando nada, en
+ * este arbol no hay entrega asincrona: un `while True: pass` no vuelve nunca de
+ * una syscall y el handler no correria jamas, con la caja reteniendo el teclado.
+ * Ahi se la termina, que es lo que KeyboardInterrupt sin capturar hace igual. */
+void lucas_tty_signal_box_ex(lucas_state_t *target, int sig, int running_dies)
+{
+    extern void lucas_signals_queue_pending(lucas_state_t *st, int sig);
+    extern bool lucas_console_wake_parked_eintr(lucas_state_t *st);
+    if (!target || target->exited || sig < 1 || sig > 64) return;
+    uint64_t h = target->signal_handlers[sig - 1];
+    if (h == 1 /*SIG_IGN*/) return;
+    if (h != 0 /*handler*/) {
+        extern bool lucas_timer_wake_eintr(lucas_state_t *st);
+        lucas_signals_queue_pending(target, sig);
+        extern bool lucas_console_wake_any_eintr(lucas_state_t *st);
+        if (lucas_console_wake_any_eintr(target) || lucas_timer_wake_eintr(target)) return;
+        if (!running_dies) return;
+        /* Ninguna espera que despertar: la caja esta girando (o en una espera
+         * que no sabe de EINTR) y el handler no correria nunca. */
+    }
+    if (sig == LX_SIGINT || sig == LX_SIGQUIT) lucas_terminate_by_signal(target, sig);
+}
+
 int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
                        uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
     (void)_2; (void)_3; (void)_4; (void)_5;
@@ -2390,6 +2511,25 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
     printf("[lucas] kill(pid=%lu, signo=%lu) · target_slot=%d\n",
            (unsigned long)pid, (unsigned long)signo, slot);
 
+    /* LA DISPOSICION DEL DESTINO DECIDE, no el numero de la señal.  Esto
+     * terminaba la caja aunque tuviera un handler, y ash interactivo depende de
+     * lo contrario: ante ^C en el prompt imprime "^C" y hace raise(SIGINT)
+     * contando con que su handler lo atrape.  Aca lo mataba: un ^C en el prompt
+     * cerraba la shell del atacante.  SIGKILL no se puede manejar ni ignorar. */
+    if (signo != LX_SIGKILL && signo >= 1 && signo <= 64) {
+        uint64_t h = target->signal_handlers[signo - 1];
+        if (h == 1 /*SIG_IGN*/) return 0;
+        if (h != 0 /*handler*/) {
+            extern void lucas_signals_queue_pending(lucas_state_t *st, int sig);
+            extern bool lucas_console_wake_parked_eintr(lucas_state_t *st);
+            /* A uno mismo se le entrega al volver de esta syscall (el fault loop
+             * llama a try_deliver); a otro, ademas se lo despierta si lee la consola. */
+            lucas_signals_queue_pending(target, (int)signo);
+            if (target != st) (void)lucas_console_wake_parked_eintr(target);
+            return 0;
+        }
+    }
+
     switch (signo) {
         case LX_SIGKILL:
         case LX_SIGTERM:
@@ -2402,31 +2542,9 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
         case LX_SIGBUS:
         case LX_SIGFPE:
         case LX_SIGSEGV:
-        case LX_SIGSYS: {
-            /* Default action: terminate. Suspend the TCB and mark
-             * the sotBox as exited with code 128+signo. */
-            seL4_TCB_Suspend(target->client_tcb);
-            target->exited    = 1;
-            target->exit_code = 128 + (int)signo;
-            /* A suspended TCB never faults again, so the orch fault loop's
-             * exit-reap path (result==1) is never reached for it — its arena
-             * would LEAK.  Flag it for the loop's marked_for_teardown sweep,
-             * which reaps suspended cells explicitly (sotbox_destroy → arena
-             * revoked).  Without this, apt's speculative gpgv method (SIGINT'd
-             * after trusted=yes makes verification unnecessary) leaked a heavy
-             * arena per kill, exhausting the pool so the next method OOM'd. */
-            target->marked_for_teardown = 1;
-            {
-                extern void sotbox_record_exit_x(lucas_state_t *, int);
-                extern int  sotbox_try_wakeup_waiter_x(int, int, uint32_t, int, int);
-                int ppid = (target->parent_slot >= 0) ? (target->parent_slot + 1) : 0;
-                sotbox_record_exit_x(target, ppid);
-                /* If the genuine parent is waiting for this pid · wake it. */
-                sotbox_try_wakeup_waiter_x(target->synthetic_pid, (int)target->proc_id,
-                                           sotbox_pid_display_for(target), target->exit_code, ppid);
-            }
+        case LX_SIGSYS:
+            lucas_terminate_by_signal(target, (int)signo);
             return 0;
-        }
         case LX_SIGPIPE:
         case LX_SIGCHLD:
             /* SIGPIPE default: terminate. SIGCHLD default: ignore.

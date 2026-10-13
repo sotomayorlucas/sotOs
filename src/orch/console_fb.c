@@ -124,6 +124,10 @@ void console_fb_putc(char ch) {
     }
     if (g_esc == 1) { g_esc = (c=='[')?2:0; if(g_esc==2){g_nparam=0;g_params[0]=0;} g_in=0; return; }
     if (g_esc == 2) {
+        /* Modos privados (ESC[?25l cursor, ESC[?1049h pantalla alternativa de vi/top/less):
+         * el '?' no es un parametro, y sin esto cortaba la secuencia y el resto
+         * ("1049l") salia impreso.  Se consume y el final desconocido se ignora. */
+        if (c=='?'||c=='>'){ g_in=0; return; }
         if (c>='0'&&c<='9'){ g_params[g_nparam]=g_params[g_nparam]*10+(c-'0'); g_in=0; return; }
         if (c==';'){ if(g_nparam<7){g_nparam++;g_params[g_nparam]=0;} g_in=0; return; }
         if (c=='m'){ for(int i=0;i<=g_nparam;++i){int p=g_params[i];

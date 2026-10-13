@@ -138,8 +138,20 @@ int kbd_getbyte(void){
     uint8_t c=g_ring[g_rt]; g_rt=(g_rt+1)&255; return (int)c;
 }
 int kbd_ready(void){ kbd_poll(); return (g_rt!=g_rh); }
+/* Disciplina de linea (lucas_tty_isig_scan): busca en lo ya tecleado el primer
+ * byte que `match` acepte; si lo hay, descarta todo hasta el inclusive y lo
+ * devuelve.  Descartar lo anterior es lo que hace Linux con VINTR/VQUIT/VSUSP
+ * (sin NOFLSH vacia la cola de entrada), y ademas es lo unico posible: el byte
+ * puede estar detras de texto que el proceso en primer plano nunca va a leer. */
+int kbd_take_first(int (*match)(uint8_t c, const void *ctx), const void *ctx){
+    if (!g_inited) return -1;
+    for (int i = g_rt; i != g_rh; i = (i + 1) & 255)
+        if (match(g_ring[i], ctx)) { int c = g_ring[i]; g_rt = (i + 1) & 255; return c; }
+    return -1;
+}
 int kbd_f12_take(void){ int v=g_f12_pending; g_f12_pending=0; return v; }
 #else
 void kbd_poll(void){} int kbd_getbyte(void){return -1;} int kbd_ready(void){return 0;}
+int kbd_take_first(int (*match)(uint8_t c, const void *ctx), const void *ctx){ (void)match; (void)ctx; return -1; }
 int kbd_init(void){return -1;} int kbd_f12_take(void){return 0;}
 #endif
