@@ -367,7 +367,19 @@ procd_reply_t procd_handle_wait(const procd_request_t *req) {
         return (procd_reply_t){ .result = -3 /* -ESRCH */ };
     }
 
-    proc_t *zombie = procd_table_first_zombie_child(caller->synthetic_pid);
+    /* Un pid CONCRETO que orch ya cosecho: se cosecha ese, aunque procd no lo
+     * tenga como hijo de quien llama.  orch es quien sabe el parentesco; aca los
+     * hijos del shell del atacante se anuncian con ppid=0, asi que "el primer
+     * zombie hijo del que llama" no encontraba nunca nada y cada comando quedaba
+     * como ZOMBIE para siempre: `ps` y `top` listaban whoami, id, cat... en
+     * estado Z, cosa que un Linux no hace con hijos ya esperados. */
+    proc_t *zombie = NULL;
+    if (req->wait.which > 0) {
+        extern proc_t *procd_table_lookup_by_synthetic_pid(uint32_t);
+        proc_t *p = procd_table_lookup_by_synthetic_pid((uint32_t)req->wait.which);
+        if (p && p->state == PROC_STATE_ZOMBIE) zombie = p;
+    }
+    if (!zombie) zombie = procd_table_first_zombie_child(caller->synthetic_pid);
     if (!zombie) {
         if (req->wait.options & 1) {
             /* WNOHANG · 0 means "no child reapable right now". */

@@ -1138,10 +1138,17 @@ int sotbox_reap_x(int64_t want, int caller_pid, int *out_exit, int *out_display)
          * identity, even after the child's runtime slot has been reused. */
         lucas_state_t *caller = caller_pid > 0 && caller_pid <= SOTBOX_MAX_SLOTS
                               ? g_slots[caller_pid - 1] : NULL;
-        if (caller && caller->procd_slot && g_zombies[i].procd_pid) {
+        /* El shell del atacante de la ventana no esta anunciado en procd
+         * (procd_slot 0), y por eso sus hijos figuran ahi con ppid=0.  Igual hay
+         * que cosecharlos en procd o quedan como ZOMBIE para siempre (`ps`/`top`
+         * los listaban en Z): sin llamador anunciado se usa la ranura del propio
+         * hijo, y procd lo encuentra por su pid (procd_handle_wait). */
+        uint32_t reap_caller = (caller && caller->procd_slot) ? caller->procd_slot
+                                                               : g_zombies[i].procd_slot;
+        if (caller && reap_caller && g_zombies[i].procd_pid) {
             extern int orch_procd_wait(uint32_t, int32_t, int32_t, int32_t *, int32_t *);
             int32_t pd_pid = 0, pd_status = 0;
-            int rc = orch_procd_wait(caller->procd_slot, (int32_t)g_zombies[i].procd_pid,
+            int rc = orch_procd_wait(reap_caller, (int32_t)g_zombies[i].procd_pid,
                                     1 /* WNOHANG */, &pd_pid, &pd_status);
             if (rc < 0) printf("[orch] procd reap announce failed rc=%d\n", rc);
         }

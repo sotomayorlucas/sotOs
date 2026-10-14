@@ -404,6 +404,155 @@ ACT4 = [
 # Lo que queda es del entorno, no del arbol: `full` depende de red real (pip
 # contra PyPI) y es sensible a la carga del host. Para una mesa, `safe` y
 # `short` son los que nunca dependieron de nada de eso.
+# ── ACTO 3 (showcase) · MANOS EN EL TECLADO ─────────────────────────────────
+#
+# Lo que rompe a la mayoria de los señuelos no es un comando raro sino una tecla:
+# Ctrl-C a un ping, un `read`, un editor a pantalla completa, un REPL.  Este acto
+# las teclea en la shell del atacante.  Ocupa el numero 3 porque el perfil
+# `showcase` no lleva el acto de Wine.
+#
+# Los marcadores son salidas del invitado que el eco del comando no contiene
+# (p. ej. "hello attacker" tras `echo "hello $who"`), y el prompt se busca por
+# forma, no por el hostname de la persona.
+SHELL_PROMPT = r"[A-Za-z0-9_.-]+:[^\r\n#]*# "
+
+ACT3_HANDS = [
+    Beat(
+        key="a3h.frame", act=3, view="operator",
+        send="banner ACT 3 - HANDS ON THE KEYBOARD",
+        say="Most decoys break the moment someone actually types. Let's type.",
+        expect=OPERATOR_PROMPT, budget=20, settle=1.5,
+    ),
+    Beat(
+        key="a3h.back", act=3, view="attacker",
+        say="Back in the attacker's shell: a fresh session, still contained.",
+        expect=BOOT_READY, budget=90, settle=2.0,
+    ),
+    Beat(
+        key="a3h.ping", act=3, view="attacker", send="ping 8.8.8.8",
+        say="A ping that would run forever...",
+        expect=r"PING 8\.8\.8\.8", budget=20, settle=3.0,
+    ),
+    Beat(
+        key="a3h.pingc", act=3, view="attacker", keys=("ctrl-c",),
+        say="...stops with Ctrl-C, statistics and all, like on any Linux box.",
+        expect=r"packet loss", budget=20, settle=2.0,
+    ),
+    Beat(
+        key="a3h.sleep", act=3, view="attacker", send="sleep 600",
+        say="A job that won't come back on its own.",
+        expect=None, budget=10, settle=2.0, required=False,
+    ),
+    Beat(
+        key="a3h.sleepc", act=3, view="attacker", keys=("ctrl-c",),
+        say="Ctrl-C reaches the foreground process group, as a real terminal does.",
+        expect=SHELL_PROMPT, budget=20, settle=1.0,
+    ),
+    Beat(
+        key="a3h.rc", act=3, view="attacker", send="echo exit=$?",
+        say="Killed by SIGINT: exit status 130, exactly what the shell expects.",
+        expect=r"exit=130", budget=20, settle=1.5,
+    ),
+    Beat(
+        key="a3h.read", act=3, view="attacker", send="read -p 'Your name: ' who",
+        say="Line input: the terminal echoes what they type...",
+        expect=r"Your name: ", budget=20, settle=1.0,
+    ),
+    Beat(
+        key="a3h.readin", act=3, view="attacker", send="attacker",
+        say="", expect=None, budget=10, settle=1.0, required=False,
+    ),
+    Beat(
+        key="a3h.readout", act=3, view="attacker", send='echo "hello $who"',
+        say="...and hands the program the whole line.",
+        expect=r"hello attacker", budget=20, settle=1.5,
+    ),
+    Beat(
+        key="a3h.cat", act=3, view="attacker", send="cat > /tmp/notes.txt",
+        say="They write a file straight from the keyboard...",
+        expect=None, budget=10, settle=1.0, required=False,
+    ),
+    Beat(
+        key="a3h.catin", act=3, view="attacker",
+        send="TODO: drop my ssh key into authorized_keys",
+        say="", expect=None, budget=10, settle=1.0, required=False,
+    ),
+    Beat(
+        key="a3h.catd", act=3, view="attacker", keys=("ctrl-d",),
+        say="...and Ctrl-D ends it.",
+        expect=SHELL_PROMPT, budget=20, settle=1.0,
+    ),
+    Beat(
+        key="a3h.catback", act=3, view="attacker", send="cat /tmp/notes.txt",
+        say="The file is there, for them.",
+        expect=r"authorized_keys", budget=20, settle=2.0,
+    ),
+    Beat(
+        key="a3h.vi", act=3, view="attacker", send="vi /tmp/notes.txt",
+        say="A full-screen editor takes the whole screen...",
+        # La linea de estado de vi ("- /tmp/notes.txt 1/1 100%"): el eco del
+        # comando tambien dice notes.txt, asi que ese solo no prueba nada.
+        expect=r"notes\.txt [0-9]+/[0-9]+", budget=30, settle=3.0,
+    ),
+    Beat(
+        key="a3h.viq", act=3, view="attacker",
+        keys=("esc", "shift-semicolon", "q", "shift-1", "ret"),
+        say="...and when it quits, the screen they had comes back.",
+        expect=SHELL_PROMPT, budget=20, settle=2.0,
+    ),
+    Beat(
+        key="a3h.top", act=3, view="attacker", send="top",
+        say="top, live.",
+        expect=r"Mem:", budget=20, settle=4.0,
+    ),
+    Beat(
+        key="a3h.topq", act=3, view="attacker", keys=("q",),
+        say="", expect=SHELL_PROMPT, budget=20, settle=1.0,
+    ),
+    Beat(
+        key="a3h.py", act=3, view="attacker", send="python3",
+        say="A real CPython interpreter, with line editing.",
+        expect=r">>> ", budget=90, settle=1.5,
+    ),
+    Beat(
+        key="a3h.pyrun", act=3, view="attacker",
+        send="import platform; platform.node()",
+        say="It sees the persona's hostname, like everything else on this box.",
+        expect=r"'[A-Za-z0-9.-]+'", budget=20, settle=1.5,
+    ),
+    Beat(
+        key="a3h.pyc", act=3, view="attacker", keys=("ctrl-c",),
+        say="Ctrl-C is a KeyboardInterrupt, as Python expects...",
+        expect=r"KeyboardInterrupt", budget=20, settle=1.5,
+    ),
+    Beat(
+        key="a3h.pyd", act=3, view="attacker", keys=("ctrl-d",),
+        say="...and Ctrl-D leaves.",
+        expect=SHELL_PROMPT, budget=30, settle=1.5,
+    ),
+    Beat(
+        key="a3h.yes", act=3, view="attacker", send="yes > /dev/null",
+        say="Even a process spinning flat out...",
+        expect=None, budget=10, settle=3.0, required=False,
+    ),
+    Beat(
+        key="a3h.yesc", act=3, view="attacker", keys=("ctrl-c",),
+        say="...stops when they hit Ctrl-C.",
+        expect=SHELL_PROMPT, budget=20, settle=1.5,
+    ),
+    Beat(
+        key="a3h.flip", act=3, view="operator",
+        say="And on the operator side, all of it was on the record.",
+        expect=OPERATOR_VIEW, budget=90, settle=2.0,
+    ),
+    Beat(
+        key="a3h.anomaly", act=3, view="operator", send="anomaly-log",
+        say="Including the file they wrote with cat: a contained write, and "
+            "the real disk never saw it.",
+        expect=r"notes\.txt", budget=30, settle=3.0,
+    ),
+]
+
 VERIFIED = ("short", "safe")
 
 # El perfil que corre quien escribe el comando sin pensar. Tiene que ser uno
@@ -433,6 +582,10 @@ PROFILES = {
     # arsenal-video-script-en.md) y no tiene beats individuales que filtrar
     # como los demas actos, asi que se graba aparte y se edita despues.
     "arsenal": ACT1 + ACT2_OFFLINE + ACT4,
+    # El video exhaustivo: arsenal mas el acto 3 de "manos en el teclado" (Ctrl-C,
+    # Ctrl-D, read, vi, top, el REPL de python), que es lo que un visitante hace
+    # primero en la mesa.  Sin red ni Wine.  ~7 min.
+    "showcase": ACT1 + ACT2_OFFLINE + ACT3_HANDS + ACT4,
 }
 
 

@@ -2552,6 +2552,12 @@ void lucas_pool_waiter_release(int slot, int pid, int code)
     w->exited              = 1;
     w->exit_code           = code;
     w->marked_for_teardown = 1;
+    /* Sale sin pasar por exit_group: procd se entera aca, o el hijo que
+     * esperaba a python quedaba vivo en `ps` despues de terminar. */
+    if (w->procd_slot != 0) {
+        extern int orch_procd_exit(uint32_t caller_slot, int32_t exit_status);
+        (void)orch_procd_exit(w->procd_slot, (int32_t)code);
+    }
     {
         /* Same identity-carrying pair the real exit paths use (fault_loop.c, kill): the
          * legacy _p variants key the zombie by pid alone, so the parent's wait4 never
@@ -2599,6 +2605,13 @@ void lucas_proc_terminate_by_signal(lucas_state_t *target, int signo)
      * after trusted=yes makes verification unnecessary) leaked a heavy
      * arena per kill, exhausting the pool so the next method OOM'd. */
     target->marked_for_teardown = 1;
+    /* procd tiene que saber que salio, como en exit_group: si no, la caja
+     * terminada por una señal (un `sleep` cortado con ^C) seguia viva para
+     * procd y `ps`/`top` la listaban con PPID 1 despues de muerta. */
+    if (target->procd_slot != 0) {
+        extern int orch_procd_exit(uint32_t caller_slot, int32_t exit_status);
+        (void)orch_procd_exit(target->procd_slot, (int32_t)(128 + signo));
+    }
     {
         extern void sotbox_record_exit_x(lucas_state_t *, int);
         extern int  sotbox_try_wakeup_waiter_x(int, int, uint32_t, int, int);
