@@ -4,7 +4,7 @@
 #include <lucas/symlink_table.h>
 #include <string.h>
 
-#define SLINK_MAX   256  /* a multi-package `apk add` records many soname/applet
+#define SLINK_MAX   1024 /* git de Alpine: ~150 enlaces en libexec/git-core */  /* a multi-package `apk add` records many soname/applet
                           * links (libncursesw.so.6, rnano, …) per install · 64
                           * overflowed for larger closures · 256·520 B ≈ 133 KiB BSS */
 #define SLINK_PATH  256
@@ -63,4 +63,15 @@ int lucas_symlink_del(uint32_t session, const char *linkpath) {
 void lucas_symlink_reap(uint32_t session) {
     for (int i = 0; i < SLINK_MAX; ++i)
         if (g_slinks[i].used && g_slinks[i].session == session) g_slinks[i].used = 0;
+}
+
+/* Recorrer los enlaces de una sesion: devuelve 1 y llena path/target para la
+ * entrada idx-esima de esa sesion (en orden de la tabla), 0 al terminar. */
+int lucas_symlink_nth(uint32_t session, int idx, const char **path, const char **target) {
+    int k = 0;
+    for (int i = 0; i < SLINK_MAX; ++i) {
+        if (!g_slinks[i].used || g_slinks[i].session != session) continue;
+        if (k++ == idx) { *path = g_slinks[i].path; *target = g_slinks[i].target; return 1; }
+    }
+    return 0;
 }

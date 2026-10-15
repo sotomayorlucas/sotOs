@@ -1681,6 +1681,7 @@ sensor minutes="60" egress="" dir="/var/tmp/sotos-evidence":
         -serial file:{{dir}}/console-$stamp.log \
         -serial file:{{dir}}/audit-$stamp.ndjson \
         {{ if egress == "" { "" } else { "-fw_cfg name=opt/sotos/egress,string=" + egress } }} \
+        {{ if egress == "on" { "-fw_cfg name=opt/sotos/epoch,string=$(date +%s)" } else if egress == "guarded" { "-fw_cfg name=opt/sotos/epoch,string=$(date +%s)" } else { "" } }} \
         {{KVM_FLAGS}} \
         -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
         -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \

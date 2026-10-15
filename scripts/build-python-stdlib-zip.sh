@@ -162,11 +162,16 @@ echo "[stdlib-pack] build backend staged · $(find "$CACHE_DIR/setuptools" "$CAC
 #     every run).  That per-module compile spike exhausts the no-reclaim per-box
 #     arena (python's urllib/ssl import OOM'd 128 MiB at re._compiler).  -b =
 #     legacy layout (module.pyc beside module.py · what zipimport reads).
+#     -d: la ruta que queda grabada en cada .pyc (co_filename, la de los
+#     tracebacks).  Sin -d era la del HOST: un traceback en la shell del atacante
+#     decia File "/home/<usuario>/sotOs-sel4/external/python/install/lib/...".
+#     /usr/lib/python3.12 es donde lo tiene un Alpine.  Si se cambia, borrar los
+#     .pyc de la cache: compileall no recompila los que no estan viejos.
 PYBIN="$REPO_ROOT/external/python/python3.12-static"
 if [ -x "$PYBIN" ]; then
     echo "[stdlib-pack] pre-compiling stdlib → .pyc (matching bytecode)…"
     PYTHONHOME="$REPO_ROOT/external/python/install" \
-        "$PYBIN" -m compileall -b -q "$CACHE_DIR" >/dev/null 2>&1 || true
+        "$PYBIN" -m compileall -b -q -d /usr/lib/python3.12 "$CACHE_DIR" >/dev/null 2>&1 || true
     echo "[stdlib-pack] compiled $(find "$CACHE_DIR" -name '*.pyc' | wc -l) .pyc files"
 fi
 

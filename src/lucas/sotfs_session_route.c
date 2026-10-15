@@ -155,11 +155,21 @@ int lucas_sotfs_route_stat(uint32_t session, const char *path, struct lx_stat *o
      * st_blocks (int64_t), st_nlink (uint64_t), st_dev (uint64_t),
      * st_ino (uint64_t), st_mtime (uint64_t), st_atime (uint64_t),
      * st_ctime (uint64_t) — all direct fields, no nested tv_sec. */
-    out->st_mode    = in->mode ? in->mode : 0100644u;
+    /* El tipo sale del inodo: un directorio creado con mkdir guarda solo los
+     * permisos (0755), y sin S_IFDIR `ls` lo mostraba como «?rwxr-xr-x» y el
+     * VFS rechazaba crear adentro («nonexistent directory»): `mkdir -p
+     * /root/.ssh; echo key >> /root/.ssh/authorized_keys` fallaba. */
+    {
+        uint32_t m = in->mode ? in->mode : 0644u;
+        if ((m & 0170000u) == 0)
+            m |= (in->kind == SOTFS_KIND_DIR)     ? 0040000u :
+                 (in->kind == SOTFS_KIND_SYMLINK) ? 0120000u : 0100000u;
+        out->st_mode = m;
+    }
     out->st_size    = (int64_t)in->size;
     out->st_blksize = 4096;
     out->st_blocks  = ((int64_t)in->size + 511) / 512;
-    out->st_nlink   = 1;
+    out->st_nlink   = (in->kind == SOTFS_KIND_DIR) ? 2 : 1;
     out->st_dev     = 1;
     out->st_ino     = (uint64_t)id + 300000u;
     out->st_mtime   = (uint64_t)in->mtime_sec;
@@ -223,4 +233,31 @@ int lucas_sotfs_route_list_children(uint32_t session, const char *dirpath,
         count++;
     }
     return count;
+}
+
+/* rename dentro de la ruta de la sesion: las entradas son planas (una clave por
+ * ruta completa), asi que mover un ARCHIVO es renombrar su clave; si el destino
+ * existe se reemplaza, como rename(2).  Un directorio arrastraria todas las
+ * claves de sus hijos: -EXDEV, y mv cae a copiar+borrar como entre montajes.
+ * Sin esto pip moria en el os.replace de su cache (/root/.cache) con EROFS y
+ * el retry que lo envuelve dejaba la instalacion colgada. */
+int lucas_sotfs_route_rename(uint32_t session, const char *oldp, const char *newp) {
+    if (session == 0 || !oldp || !newp) return -2;
+    if (!lucas_sotfs_route_has(session, oldp)) return -2;
+    sotfs_graph_t *g = backends_sotfs_get_graph();
+    if (!g) return -2;
+    int root = route_root();
+    int id = route_inode(session, oldp);
+    if (id <= 0) return -2;
+    if (g->inodes[id - 1].kind == SOTFS_KIND_DIR) return -18;   /* -EXDEV */
+    if (lucas_sotfs_route_has(session, newp)) {
+        int nid = route_inode(session, newp);
+        if (nid > 0 && g->inodes[nid - 1].kind == SOTFS_KIND_DIR) return -21; /* -EISDIR */
+        (void)lucas_sotfs_route_unlink(session, newp);
+    }
+    char ok[256], nk[256];
+    if (route_key(session, oldp, ok, sizeof(ok)) != 0) return -22;
+    if (route_key(session, newp, nk, sizeof(nk)) != 0) return -36;  /* -ENAMETOOLONG */
+    int rc = sotfs_rewrite_rename(g, root, ok, root, nk);
+    return rc == 0 ? 0 : -5;
 }

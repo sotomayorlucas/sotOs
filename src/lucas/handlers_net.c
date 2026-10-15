@@ -18,6 +18,7 @@
  *   LUCAS routes socket ops via badged IPC to net-stack.
  */
 
+#include <lucas/clock.h>
 #include <lucas/park.h>
 #include "handlers.h"
 #include <lucas/truth.h>   /* lucas_net_identity */
@@ -315,9 +316,14 @@ static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol
              * can't clobber the socket type (the bug that made a non-blocking
              * TCP socket connect() as UDP, no SYN).  `flags` starts clear and
              * holds O_NONBLOCK/O_CLOEXEC like any other fd. */
-            st->fds[i].sock_typefam = (family << 16) | (type & 0xFFFF);
+            /* El tipo BASE (SOCK_TYPE_MASK = 0xf): SOCK_NONBLOCK (0x800) y
+             * SOCK_CLOEXEC (0x80000) vienen en el mismo argumento y son flags,
+             * no tipo.  Con ellos adentro, el SOCK_STREAM|SOCK_NONBLOCK de curl
+             * (0x801) no era SOCK_STREAM y se conectaba como UDP: sin SYN, y
+             * curl colgado para siempre. */
+            st->fds[i].sock_typefam = (family << 16) | (type & 0xF);
             st->fds[i].sock_protocol = (uint8_t)protocol;
-            st->fds[i].flags  = 0;
+            st->fds[i].flags  = (type & 0x800) ? 0x800 : 0;   /* SOCK_NONBLOCK → O_NONBLOCK */
             st->fds[i].synth_recv_consumed = 0;
             st->fds[i].wayland_connected     = 0;
             st->fds[i].wayland_route_ep      = 0;
@@ -867,6 +873,7 @@ struct lucas_pipe;
 extern void lucas_pipe_close_reader(struct lucas_pipe *);
 extern void lucas_pipe_close_writer(struct lucas_pipe *);
 extern void iomux_check_epoll_waiters(struct lucas_pipe *p);
+extern void iomux_check_poll_waiters(struct lucas_pipe *p);
 
 static inline uint32_t uring_used(uint32_t h, uint32_t t) { return t - h; }
 static inline uint32_t uring_free(uint32_t h, uint32_t t) { return LUCAS_UNIX_RING - (t - h); }
@@ -1155,6 +1162,7 @@ int64_t lucas_unix_send(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint
     if (done == 0) return -(int64_t)LX_EFAULT;
     lucas_unix_wake_reader(ci, (uint8_t)(server ? 0 : 1));   /* wake the PEER end */
     iomux_check_epoll_waiters(NULL);                         /* …or epoll-parked on it */
+    iomux_check_poll_waiters(NULL);                          /* …or poll-parked (nc) */
     return (int64_t)done;
 }
 
@@ -1199,6 +1207,15 @@ int64_t lucas_unix_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint
     return LUCAS_WAIT4_DEFERRED;
 }
 
+/* Loopback TCP · un listen() INET sobre un puerto propio (no los señuelos 22/80/443,
+ * que atiende net-synth) se registra en el MISMO rendezvous que AF_UNIX con esta
+ * clave, y un connect() a 127.0.0.0/8 que encuentra la clave se enchufa ahi: la
+ * pila propia no entrega segmentos de loopback a un listener, asi que `nc -l` +
+ * `nc 127.0.0.1` o `python3 -m http.server` + `curl localhost` daban REFUSED. */
+static void inet_loop_key(char *out, size_t cap, uint16_t port_be) {
+    snprintf(out, cap, "inet-loop:%u", (unsigned)net_htons(port_be));
+}
+
 /* do_unix_accept · dequeue one pending connection from an AF_UNIX listener,
  * mint the server-side endpoint fd.  Returns new fd, -EAGAIN (empty), -errno. */
 static int64_t do_unix_accept(lucas_state_t *st, int listen_fd,
@@ -1211,12 +1228,27 @@ static int64_t do_unix_accept(lucas_state_t *st, int listen_fd,
     int ci = L->backlog[L->bl_head];
     L->bl_head = (L->bl_head + 1) % LUCAS_UNIX_BACKLOG;
     L->bl_count--;
-    int nf = alloc_sotnet_fd(st, LUCAS_AF_UNIX, LUCAS_SOCK_STREAM, 0);
+    int lfam = lucas_socket_family(st, listen_fd);
+    int inet = (lfam == LUCAS_AF_INET || lfam == LUCAS_AF_INET6);
+    int nf = alloc_sotnet_fd(st, inet ? lfam : LUCAS_AF_UNIX, LUCAS_SOCK_STREAM, 0);
     if (nf < 0) return (int64_t)nf;
     st->fds[nf].unix_chan_idx1  = ci + 1;
     st->fds[nf].unix_server_end = 1;
-    if (ci >= 0 && ci < LUCAS_UNIX_MAX_CHANNELS) g_unix_channels[ci].server_slot = st->slot_index;
-    if (addr_vaddr && addrlen_vaddr) {
+    if (ci >= 0 && ci < LUCAS_UNIX_MAX_CHANNELS) {
+        g_unix_channels[ci].server_slot = st->slot_index;
+        if (inet) g_unix_channels[ci].server_refs = 1;   /* loopback TCP: dup/fork cuentan */
+    }
+    if (inet && addr_vaddr && addrlen_vaddr) {
+        /* loopback TCP: el par es 127.0.0.1 con un puerto efimero */
+        struct { uint16_t family; uint16_t port_be; uint32_t addr_be; uint8_t pad[8]; }
+            __attribute__((packed)) sa = { 2, net_htons((uint16_t)(40000 + ci)), 0x0100007Fu, {0} };
+        uint32_t ulen = sizeof(sa);
+        (void)lucas_copy_from_client(st, addrlen_vaddr, &ulen, sizeof(ulen));
+        if (ulen > sizeof(sa)) ulen = sizeof(sa);
+        (void)lucas_copy_to_client(st, addr_vaddr, &sa, ulen);
+        uint32_t alen = sizeof(sa);
+        (void)lucas_copy_to_client(st, addrlen_vaddr, &alen, sizeof(alen));
+    } else if (addr_vaddr && addrlen_vaddr) {
         uint16_t fam = LUCAS_AF_UNIX; uint32_t alen = sizeof(fam);  /* unnamed peer */
         (void)lucas_copy_to_client(st, addr_vaddr, &fam, sizeof(fam));
         (void)lucas_copy_to_client(st, addrlen_vaddr, &alen, sizeof(alen));
@@ -1511,8 +1543,20 @@ int64_t lucas_sys_bind(lucas_state_t *st,
         return 0;
     }
 
-    printf("[sotnet-] pid=%d bind(fd=%lu, addrlen=%lu) → 0 (stub)\n",
-           st->synthetic_pid, (unsigned long)fd, (unsigned long)addrlen);
+    /* AF_INET: el puerto queda en el descriptor para que listen() lo abra.
+     * Antes se descartaba y listen() abria SIEMPRE el 80 — que ya ocupa el
+     * nginx señuelo —, asi que todo `nc -l -p 9999` o servidor de python
+     * contestaba «Address in use».  sockaddr_in = { u16 family; u16 port(BE); ... }. */
+    if (addr_vaddr && addrlen >= 4) {
+        uint16_t sa[2] = {0, 0};
+        if (lucas_copy_from_client(st, (uintptr_t)addr_vaddr, sa, sizeof(sa)) != 0)
+            return -(int64_t)LX_EFAULT;
+        if (sa[0] == 2 /*AF_INET*/ || sa[0] == 10 /*AF_INET6: busybox nc abre IPv6*/)
+            st->fds[fd].bound_port_be = sa[1];
+    }
+    printf("[sotnet-] pid=%d bind(fd=%lu, addrlen=%lu) → 0 · port=%u\n",
+           st->synthetic_pid, (unsigned long)fd, (unsigned long)addrlen,
+           (unsigned)net_htons(st->fds[fd].bound_port_be));
     return 0;
 }
 
@@ -1562,15 +1606,42 @@ int64_t lucas_sys_listen(lucas_state_t *st,
         return -(int64_t)98;
     }
 
-    uint16_t local_port_be = lucas_default_local_port_be();
+    {
+        uint16_t bp = net_htons(st->fds[fd].bound_port_be);
+        if (bp != 0 && bp != 22 && bp != 80 && bp != 443) {
+            char key[LUCAS_UNIX_PATH_MAX];
+            inet_loop_key(key, sizeof(key), st->fds[fd].bound_port_be);
+            if (unix_listener_find(key) >= 0) {
+                printf("[listen] pid=%d port=%u · loopback en uso · -EADDRINUSE\n",
+                       st->synthetic_pid, (unsigned)bp);
+                return -(int64_t)98;
+            }
+            for (int i = 0; i < LUCAS_UNIX_MAX_LISTENERS; ++i) {
+                if (!g_unix_listeners[i].in_use) {
+                    memset(&g_unix_listeners[i], 0, sizeof(g_unix_listeners[i]));
+                    g_unix_listeners[i].in_use     = 1;
+                    g_unix_listeners[i].owner_slot = st->slot_index;
+                    strncpy(g_unix_listeners[i].path, key, LUCAS_UNIX_PATH_MAX - 1);
+                    st->fds[fd].unix_listener_idx1 = i + 1;
+                    printf("[listen] pid=%d port=%u backlog=%d · loopback[%d]\n",
+                           st->synthetic_pid, (unsigned)bp, (int)backlog, i);
+                    return 0;
+                }
+            }
+            return -(int64_t)98;
+        }
+    }
+
+    uint16_t local_port_be = st->fds[fd].bound_port_be ? st->fds[fd].bound_port_be
+                                                       : lucas_default_local_port_be();
     struct tcp_conn *lc = tcp_passive_open(local_port_be);
     if (!lc) {
-        printf("[listen] pid=%d port=80 backlog=%lu · tcp_passive_open FAILED\n",
-               st->synthetic_pid, (unsigned long)backlog);
+        printf("[listen] pid=%d port=%u backlog=%lu · tcp_passive_open FAILED\n",
+               st->synthetic_pid, (unsigned)net_htons(local_port_be), (unsigned long)backlog);
         return -(int64_t)98;   /* EADDRINUSE · all TCP conn slots taken or port already LISTEN */
     }
     printf("[listen] pid=%d port=%u backlog=%d\n",
-           st->synthetic_pid, 80, (int)backlog);
+           st->synthetic_pid, (unsigned)net_htons(local_port_be), (int)backlog);
     return 0;
 }
 
@@ -1932,6 +2003,47 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     uint16_t port_host = (uint16_t)(((sa.port_be & 0xFF) << 8) |
                                     ((sa.port_be >> 8) & 0xFF));
 
+    /* Loopback TCP hacia un listen() propio (ver inet_loop_key).  Sin listener
+     * registrado sigue el camino de siempre. */
+    if (a == 127) {
+        int st_typel = lucas_socket_type(st, fd);
+        char key[LUCAS_UNIX_PATH_MAX];
+        inet_loop_key(key, sizeof(key), sa.port_be);
+        int li = (st_typel < 0 || (st_typel & LUCAS_SOCK_TYPEMASK) == LUCAS_SOCK_STREAM)
+               ? unix_listener_find(key) : -1;
+        if (li >= 0) {
+            unix_listener_t *L = &g_unix_listeners[li];
+            int ci = -1;
+            if (L->bl_count < LUCAS_UNIX_BACKLOG) {
+                for (int i = 0; i < LUCAS_UNIX_MAX_CHANNELS; ++i) {
+                    if (!g_unix_channels[i].in_use) {
+                        memset(&g_unix_channels[i], 0, sizeof(g_unix_channels[i]));
+                        g_unix_channels[i].in_use      = 1;
+                        g_unix_channels[i].client_slot = st->slot_index;
+                        g_unix_channels[i].server_slot = -1;
+                        /* con referencias: nc hace dup2(conexion, 3) + close() y
+                         * sin contar el primer close cerraba el extremo (EPIPE) */
+                        g_unix_channels[i].client_refs = 1;
+                        ci = i; break;
+                    }
+                }
+            }
+            if (ci < 0) return -(int64_t)111;
+            L->backlog[(L->bl_head + L->bl_count) % LUCAS_UNIX_BACKLOG] = ci;
+            L->bl_count++;
+            st->fds[fd].unix_chan_idx1       = ci + 1;
+            st->fds[fd].unix_server_end      = 0;
+            st->fds[fd].connect_peer_ip_be   = sa.addr_be;
+            st->fds[fd].connect_peer_port_be = sa.port_be;
+            printf("[connect] pid=%d → 127.0.0.1:%u loopback → listener[%d] chan[%d]\n",
+                   st->synthetic_pid, port_host, li, ci);
+            lucas_unix_accept_wake(li);
+            iomux_check_epoll_waiters(NULL);
+            iomux_check_poll_waiters(NULL);
+            return 0;
+        }
+    }
+
     /* N-CONNECT-AUTO-T2 · Outbound connect to a non-local IP is the
      * canonical "exfiltration in progress" trigger.  If the sotbox isn't
      * Tier-2 yet, promote it now so the synthetic-response fast path
@@ -2079,7 +2191,20 @@ int64_t lucas_sys_connect(lucas_state_t *st,
      * so widen the spin for egress.  Early-breaks on ESTABLISHED, so a fast
      * connect is unaffected; a non-egress connect keeps the original 100. */
     int spin = lucas_real_wire(st) ? 200000 : 100;
+    /* Hacia internet el presupuesto es de TIEMPO, no de vueltas: 200000 vueltas
+     * duran lo que dure cada una, y el SYN-ACK de un balanceador lejano
+     * (ifconfig.me) llegaba despues → ETIMEDOUT y un RST al SYN-ACK tardio.
+     * 10 s como mucho; cada vuelta sigue cediendo la CPU al iothread. */
+    int64_t cdl_s = 0, cdl_ns = 0;
+    lucas_now_monotonic(&cdl_s, &cdl_ns);
+    const int64_t cdl_end = cdl_s * 1000LL + cdl_ns / 1000000LL + 10000LL;
+    if (lucas_real_wire(st)) spin = 0x7FFFFFFF;
     for (int i = 0; i < spin; ++i) {
+        if (lucas_real_wire(st) && (i & 0xFFF) == 0xFFF) {
+            int64_t ns = 0, nn = 0;
+            lucas_now_monotonic(&ns, &nn);
+            if (ns * 1000LL + nn / 1000000LL >= cdl_end) break;
+        }
         (void)sotnet_poll();
         tcp_timer_tick();
         /* KVM host-CPU YIELD · a real-wire connect waits for the internet SYN-ACK,
@@ -2256,7 +2381,35 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
          * later socket read (whose spin pumps RX) catches the response.  Only a
          * peer FIN (CLOSE_WAIT / closed) is a true EOF. */
         if (conn->state == TCP_STATE_ESTABLISHED) {
-            return -(int64_t)11;  /* EAGAIN · open, no data yet */
+            /* Un read() BLOQUEANTE no puede devolver EAGAIN: busybox wget leia la
+             * respuesta HTTP, recibia «Resource temporarily unavailable» y
+             * abandonaba (la espera de arriba se acaba en pocas interrupciones,
+             * a veces las de nuestros propios ACK).  Esperar mas ACA congelaria
+             * a orch entero, asi que el lector se estaciona y la rama ociosa del
+             * fault loop completa la lectura cuando llegan datos o el FIN
+             * (lucas_tcp_recv_resume_parked). */
+            if (!fd_nonblock) {
+                seL4_CPtr cslot;
+                if (vka_cspace_alloc(st->vka, &cslot) == 0) {
+                    cspacepath_t cpath;
+                    vka_cspace_make_path(st->vka, cslot, &cpath);
+                    if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) == seL4_NoError) {
+                        sotos_cap_alloc(st, cslot, "tcp-recv/park");
+                        st->waiting_reply_cap = cslot;
+                        seL4_CPtr ptcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+                        lucas_park_record(st, ptcb, cslot, LUCAS_PARK_RECV, 1);
+                        st->waiting_parked_tcb     = ptcb;
+                        st->waiting_recv_fd        = (int)fd;
+                        st->waiting_recv_buf_vaddr = (uintptr_t)buf_vaddr;
+                        st->waiting_recv_buf_size  = (size_t)count;
+                        st->waiting_recv_tcp       = 1;
+                        sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_RECV);
+                        return LUCAS_WAIT4_DEFERRED;
+                    }
+                    vka_cspace_free(st->vka, cslot);
+                }
+            }
+            return -(int64_t)11;  /* EAGAIN · open, no data yet (O_NONBLOCK) */
         }
         printf("[egress] pid=%d read fd=%lu · 0 bytes (EOF · state=%d · peer closed)\n",
                st->synthetic_pid, (unsigned long)fd, (int)conn->state);
@@ -2914,6 +3067,12 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
         return netlink_handle_send(st, (int)fd, kb, n);
     }
 
+    /* send() sobre un canal de rendezvous (AF_UNIX o loopback TCP): local, no
+     * toca la red.  write() ya iba por lucas_unix_send. */
+    if (fd < LUCAS_MAX_FDS && st->fds[fd].kind == LUCAS_FD_SOCKET &&
+        st->fds[fd].unix_chan_idx1)
+        return lucas_unix_send(st, fd, buf_vaddr, len);
+
     /* Silenced Connection · sotNet- Phase 1.  Bytes never reach wire.
      * TIER1-REVOKE-GATES · also bump cap_revoke_count so the operator
      * counter reflects this denial; the silent-drop semantics + the
@@ -3481,9 +3640,16 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
                                    (size_t)buf_size, flags);
     }
 
+    /* recv() sobre un canal de rendezvous (AF_UNIX o loopback TCP). */
+    if (st->fds[fd].unix_chan_idx1)
+        return lucas_unix_recv(st, fd, buf_vaddr, buf_size);   /* puede estacionar */
+
     /* MSG_DONTWAIT = 0x40 on Linux x86_64. */
     const uint64_t MSG_DONTWAIT = 0x40;
-    int nonblock = (flags & MSG_DONTWAIT) ? 1 : 0;
+    /* MSG_DONTWAIT de la llamada O el O_NONBLOCK del descriptor: c-ares (el DNS de
+     * curl) abre su UDP con SOCK_NONBLOCK y recibe con poll + recvfrom; un
+     * recvfrom estacionado ahi colgaba a curl. */
+    int nonblock = ((flags & MSG_DONTWAIT) || (st->fds[fd].flags & 0x800)) ? 1 : 0;
 
     /* SOCKET DEMUX · lwIP-backed egress fd → recv from the mature stack.  curl/wget
      * read the response via recvfrom() (NOT read()), so without this the recv falls
@@ -3500,6 +3666,19 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
         if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, lwrxb, (size_t)got) != 0)
             return -(int64_t)LX_EFAULT;
         return got;
+    }
+
+    /* Conexion TCP real de la pila propia: los segmentos quedan en conn->rx_buf y
+     * solo lucas_tcp_recv los drena.  read() ya venia por aca; recv() no, y curl
+     * (TLS de openssl, que lee con recv) recibia EAGAIN para siempre con la
+     * respuesta del servidor ya ACKeada.  MSG_DONTWAIT se traduce al O_NONBLOCK
+     * que mira lucas_tcp_recv mientras dura la llamada. */
+    if (st->fds[fd].tcp_conn != NULL && !is_synth_redirected(st, fd)) {
+        int saved = st->fds[fd].flags;
+        if (nonblock) st->fds[fd].flags |= 0x800;
+        int64_t rr = lucas_tcp_recv(st, fd, buf_vaddr, buf_size);
+        st->fds[fd].flags = saved;
+        return rr;
     }
 
     /* N-SYNTH · synth-redirected fd · synthesize an HTTP 200 OK
@@ -3711,7 +3890,7 @@ int lucas_recv_wake_waiter(uint32_t pid)
 {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: seL4 ya borro su reply cap al suspenderla */
         if (lucas_park_find(st, LUCAS_PARK_RECV) < 0) continue;
         if ((uint32_t)st->synthetic_pid != pid) continue;
 
@@ -3758,11 +3937,41 @@ int lucas_recv_waiter_present(uint32_t pid)
 {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: seL4 ya borro su reply cap al suspenderla */
         if (lucas_park_find(st, LUCAS_PARK_RECV) < 0) continue;
         if ((uint32_t)st->synthetic_pid == pid) return 1;
     }
     return 0;
+}
+
+/* Completa los read() bloqueantes de TCP estacionados por lucas_tcp_recv cuando
+ * su conexion ya tiene datos o el par cerro.  Desde la rama ociosa del fault
+ * loop (punto seguro: no se esta atendiendo a ninguna caja). */
+void lucas_tcp_recv_resume_parked(void)
+{
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st || st->exited || !st->waiting_recv_tcp) continue;
+        if (lucas_park_find(st, LUCAS_PARK_RECV) < 0) { st->waiting_recv_tcp = 0; continue; }
+        int fd = st->waiting_recv_fd;
+        if (fd < 0 || fd >= LUCAS_MAX_FDS || st->fds[fd].tcp_conn == NULL) {
+            (void)lucas_net_park_wake_ret(st, LUCAS_PARK_RECV, -(int64_t)LX_EBADF);
+        } else {
+            struct tcp_conn *conn = st->fds[fd].tcp_conn;
+            (void)sotnet_poll();
+            if (conn->rx_len == 0 && conn->state == TCP_STATE_ESTABLISHED) continue;  /* todavia nada */
+            st->waiting_recv_tcp = 0;   /* que lucas_tcp_recv no se vuelva a estacionar */
+            int64_t r = lucas_tcp_recv(st, (uint64_t)fd, st->waiting_recv_buf_vaddr,
+                                       st->waiting_recv_buf_size);
+            if (r == LUCAS_WAIT4_DEFERRED) r = -(int64_t)11;
+            (void)lucas_net_park_wake_ret(st, LUCAS_PARK_RECV, r);
+        }
+        st->waiting_recv_tcp       = 0;
+        st->waiting_recv_fd        = 0;
+        st->waiting_recv_buf_vaddr = 0;
+        st->waiting_recv_buf_size  = 0;
+        sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -3779,7 +3988,7 @@ int lucas_accept_wake_waiter(void)
 {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: seL4 ya borro su reply cap al suspenderla */
         if (lucas_park_find(st, LUCAS_PARK_ACCEPT) < 0) continue;
 
         /* Dequeue one completed conn into a fresh fd.  do_accept returns the
@@ -4325,6 +4534,36 @@ int64_t lucas_sys_getsockname(lucas_state_t *st,
         uint32_t back = (uint32_t)sizeof nl;
         if (lucas_copy_to_client(st, (uintptr_t)addrlen, &back, sizeof back) != 0)
             return -(int64_t)LX_EFAULT;
+        return 0;
+    }
+
+    /* Socket enlazado y sin conectar (un servidor): su direccion es la del bind,
+     * no la de la interfaz con puerto 0.  `python3 -m http.server` anunciaba
+     * «Serving HTTP on 10.0.2.15 port 0»; Linux dice «:: port 8000».  Se guarda
+     * solo el puerto, y un servidor escucha en la direccion comodin. */
+    if (st->fds[fd].bound_port_be != 0 && st->fds[fd].tcp_conn == NULL &&
+        st->fds[fd].lwip_sess == NULL && st->fds[fd].connect_peer_ip_be == 0 &&
+        !st->fds[fd].unix_chan_idx1) {
+        int fam = lucas_socket_family(st, (int)fd);
+        uint8_t b[28];
+        memset(b, 0, sizeof b);
+        uint32_t blen;
+        if (fam == LUCAS_AF_INET6) {
+            uint16_t f6 = LUCAS_AF_INET6; memcpy(b, &f6, 2);
+            blen = 28;                                  /* sockaddr_in6, [::] */
+        } else {
+            uint16_t f4 = LUCAS_AF_INET; memcpy(b, &f4, 2);
+            blen = 16;                                  /* sockaddr_in, 0.0.0.0 */
+        }
+        memcpy(b + 2, &st->fds[fd].bound_port_be, 2);
+        if (addr && addrlen) {
+            uint32_t ulen = 0;
+            (void)lucas_copy_from_client(st, (uintptr_t)addrlen, &ulen, sizeof(ulen));
+            uint32_t w = ulen < blen ? ulen : blen;
+            if (w && lucas_copy_to_client(st, (uintptr_t)addr, b, w) != 0)
+                return -(int64_t)LX_EFAULT;
+            (void)lucas_copy_to_client(st, (uintptr_t)addrlen, &blen, sizeof(blen));
+        }
         return 0;
     }
 

@@ -54,6 +54,8 @@ int64_t lucas_persona_uptime_offset(void);
 /* Realtime (advancing wall clock) and monotonic (since boot) readers. */
 void lucas_now_realtime(int64_t *sec, int64_t *nsec);
 void lucas_now_monotonic(int64_t *sec, int64_t *nsec);
+void lucas_clock_set_epoch(uint64_t epoch_sec);
+uint64_t lucas_clock_epoch(void);
 
 /* Compute the standard clocksource mult/shift for vDSO fast-path:
  *   ns = (cyc * mult) >> shift

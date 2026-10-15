@@ -31,7 +31,7 @@ void lucas_vvar_fill(struct sotos_vvar *v)
     v->mult       = mult;
     v->boot_tsc   = boot_tsc;
     v->mask       = ~(uint64_t)0;
-    v->wall_sec   = (int64_t)LUCAS_CLOCK_EPOCH_SEC;
+    v->wall_sec   = (int64_t)lucas_clock_epoch();
     v->wall_nsec  = 0;
     /* El mismo desfase que /proc/uptime.  Si estuviera solo en la ruta de
      * syscall, un programa con glibc leeria el monotonico por el vDSO y otro

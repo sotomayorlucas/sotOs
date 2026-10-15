@@ -2232,6 +2232,19 @@ static int sotfs_err_to_errno(int rc)
  * Accepts either a raw VFS path (/tmp/...) from the lucas_sys_unlink
  * handler or an already-root-relative path from orch (orch_strip_tmp) ·
  * strip_tmp_prefix is idempotent on a path with no /tmp prefix. */
+/* sotfs_find_edge devuelve el id de la ARISTA; la etiqueta de sesion y el tamaño
+ * son del inodo HIJO.  Comparar el dueño contra el id de la arista hacia que un
+ * archivo que la sesion acababa de crear contara como «de la base»: el unlink era
+ * un no-op que decia exito, el config.lock de git seguia ahi y `git clone` moria
+ * en el siguiente O_EXCL con «could not lock config file: File exists». */
+static int edge_child_inode(int edge_id)
+{
+    if (edge_id <= 0) return 0;
+    for (int i = 0; i < SOTFS_MAX_EDGES; i++)
+        if (g_sotfs.edges[i].id == edge_id) return g_sotfs.edges[i].child_id;
+    return 0;
+}
+
 static int lucas_sotfs_unlink_root(int root, const char *path)
 {
     lazy_init();
@@ -2271,7 +2284,7 @@ static int lucas_sotfs_unlink_root(int root, const char *path)
      * touch the base graph). */
     uint32_t ul_credit_bytes = 0, ul_credit_session = 0;
     if (ul_session && ul_caller->functor && ul_caller->functor->is_isolated) {
-        int tgt = sotfs_find_edge(&g_sotfs, parent_id, leaf);
+        int tgt = edge_child_inode(sotfs_find_edge(&g_sotfs, parent_id, leaf));
         if (tgt == 0) return -2;   /* -ENOENT */
         if (lucas_sotfs_session_owner(tgt) != ul_caller->cow_session) {
             printf("[isolated] pid=%d tier=2 sess=%u · sotfs unlink %s → base inode · contained no-op (base intact)\n",
@@ -2379,7 +2392,7 @@ static int lucas_sotfs_rmdir_root(int root, const char *path)
     int parent_id = sotfs_resolve_path_from(&g_sotfs, root, parent_path);
     if (parent_id == 0) return -2;
     if (session_rmdir && caller->functor && caller->functor->is_isolated) {
-        int tgt = sotfs_find_edge(&g_sotfs, parent_id, leaf);
+        int tgt = edge_child_inode(sotfs_find_edge(&g_sotfs, parent_id, leaf));
         if (tgt == 0) return -2;
         if (lucas_sotfs_session_owner(tgt) != caller->cow_session) {
             printf("[isolated] pid=%d tier=2 sess=%u · sotfs rmdir %s → base inode · contained no-op (base intact)\n",
@@ -2727,7 +2740,12 @@ static int op_truncate(void *backend, void *handle, int64_t newlen)
     sotfs_handle_t *h = handle;
     if (!h || !h->in_use) return -9; /* -EBADF */
     lucas_state_t *caller = lucas_get_current_caller();
-    if (caller && caller->cow_session != 0)
+    /* Un archivo que la sesion creo (inodo etiquetado con ella) vive en el grafo
+     * y se trunca de verdad, como sus write(); el overlay COW es solo para los
+     * archivos de la base. */
+    extern uint32_t lucas_sotfs_session_owner(int inode_id);
+    if (caller && caller->cow_session != 0 &&
+        lucas_sotfs_session_owner((int)h->inode_id) != caller->cow_session)
         return lucas_cow_truncate(caller->cow_session, h->path,
                                   newlen > 0 ? (uint32_t)newlen : 0);
     /* Tier-0/1 · a REAL truncation of the graph.  This used to return 0 without

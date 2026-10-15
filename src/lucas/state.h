@@ -187,6 +187,7 @@ static inline int lucas_is_real_frame(seL4_CPtr cap)
 #define LUCAS_PARK_UNIX       7
 #define LUCAS_PARK_CHILD      8
 #define LUCAS_PARK_VFORK      9
+#define LUCAS_PARK_SIGNAL    10   /* rt_sigsuspend · espera cualquier señal entregable */
 #include "lucas/fault_inject.h"
 #define LUCAS_INITIAL_STACK   (64 * 1024)
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
@@ -381,6 +382,7 @@ typedef struct lucas_fd {
      * connected send()/recv() (no per-call address) routes over the byte-pipe.
      * Network byte order · 0 = not connected. */
     uint32_t           connect_peer_ip_be;
+    uint16_t           bound_port_be;   /* bind(AF_INET) · el puerto que listen() abre (0 = sin bind) */
     uint32_t           connect_peer_port_be;
     /* N1 · -2 · the real TCP connection bound to this fd by connect() once it
      * reaches ESTABLISHED.  NULL unless a real (non-synth) TCP connect
@@ -916,6 +918,7 @@ typedef struct lucas_state {
      * payload + src sockaddr_in into the parked sotbox's vspace, then Send
      * to the saved reply cap.  All vaddrs are 0 when unused. */
     int                     waiting_recv_fd;          /* socket fd */
+    uint8_t                 waiting_recv_tcp;         /* 1 = read() bloqueante de TCP (resume: lucas_tcp_recv_resume_parked) */
     uintptr_t               waiting_recv_buf_vaddr;   /* user buf · 0 = ignore */
     size_t                  waiting_recv_buf_size;    /* user buf capacity */
     uintptr_t               waiting_recv_addr_vaddr;  /* user sockaddr · 0 = ignore */

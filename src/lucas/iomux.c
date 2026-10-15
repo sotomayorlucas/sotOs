@@ -438,7 +438,7 @@ void iomux_check_epoll_waiters(struct lucas_pipe *p) {
                  inspects state->fds[].pipe directly. */
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: seL4 ya borro su reply cap al suspenderla */
         if (lucas_park_find(st, LUCAS_PARK_EPOLL) < 0) continue;
         int slot = st->epoll_wait_slot;
         if (slot < 0) continue;
@@ -591,7 +591,7 @@ void iomux_check_select_waiters(struct lucas_pipe *p) {
     (void)p;
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: seL4 ya borro su reply cap al suspenderla */
         if (lucas_park_find(st, LUCAS_PARK_SELECT) < 0) continue;
 
         /* Restore the ORIGINAL read-set into the client before the scan — the
@@ -699,7 +699,7 @@ void iomux_check_poll_waiters(struct lucas_pipe *p) {
     (void)p;  /* iomux_poll_scan inspects state->fds[].pipe directly. */
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: seL4 ya borro su reply cap al suspenderla */
         if (lucas_park_find(st, LUCAS_PARK_POLL) < 0) continue;
 
         int64_t ready = iomux_poll_scan(st, st->poll_wait_fds_vaddr,

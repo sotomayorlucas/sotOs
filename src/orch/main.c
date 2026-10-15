@@ -476,7 +476,11 @@ static void orch_box_inherit_session(lucas_state_t *st, uint32_t conn)
 
 void orch_spawn_python_pool(void)
 {
-    static lucas_state_t s_py_st;
+    /* DOS cajas: un `python3 -m http.server &` de fondo y un python en primer
+     * plano (pip, un -c) es el uso normal, y con una sola el segundo salia con
+     * codigo 1 sin decir nada.  Cada una tiene su arena heavy del pool. */
+    static lucas_state_t s_py_boxes[2];
+    lucas_state_t *s_py = NULL;
     extern void lucas_pool_waiter_release(int, int, int);
     /* Quien espera a ESTE pedido.  Se toma y se limpia de entrada: cada camino
      * de abajo que no llegue a lanzar el interprete TIENE que liberarlo, o el
@@ -486,9 +490,11 @@ void orch_spawn_python_pool(void)
     /* IN-FLIGHT GUARD · a re-entrant python spawn (e.g. os.system('python3') from
      * inside a live python box, or a concurrent session) would memset() the live
      * static state and orphan its heavy arena.  Drop it; same pattern as apt/apk. */
-    if (s_py_st.seL4_objects_owned) {
-        printf("[python] pool box still live (slot=%d) · ignoring re-entrant request\n",
-               s_py_st.slot_index);
+    for (int k = 0; k < 2 && !s_py; ++k)
+        if (!s_py_boxes[k].seL4_objects_owned) s_py = &s_py_boxes[k];
+    if (!s_py) {
+        printf("[python] pool boxes still live (slots=%d,%d) · ignoring request\n",
+               s_py_boxes[0].slot_index, s_py_boxes[1].slot_index);
         lucas_pool_waiter_release(w_slot, w_pid, 1);
         return;
     }
@@ -524,21 +530,21 @@ void orch_spawn_python_pool(void)
     printf("[python] (%s) spawn argc=%d argv0=%s · %lu bytes · %s\n",
            py_trusted ? "trusted-egress" : "canary",
            g_python_argc, g_python_argv[0], sz, src);
-    int rc = sotbox_spawn_into(&s_py_st, elf, sz, g_python_argv,
+    int rc = sotbox_spawn_into(s_py, elf, sz, g_python_argv,
                                py_tier, /*pledge=*/0, py_trusted);
     printf("[python] (%s) spawn rc=%d slot=%d\n",
            py_trusted ? "trusted-egress" : "canary",
-           rc, rc == 0 ? s_py_st.slot_index : -1);
+           rc, rc == 0 ? s_py->slot_index : -1);
     /* LA SALIDA TIENE QUE VOLVER A QUIEN PREGUNTO · ver
      * orch_box_inherit_session.  Sin esto `python3 -c 'print(1)'` por SSH no
      * imprimia nada: la salida salia por el serial, o sea a la consola del
      * OPERADOR y no a la sesion del atacante.  Un interprete que no contesta
      * es de las cosas mas faciles de notar. */
     if (rc == 0 && g_python_cow_session != 0)
-        orch_box_inherit_session(&s_py_st, g_python_cow_session);
+        orch_box_inherit_session(s_py, g_python_cow_session);
     /* Despues del spawn, que memsetea el estado: el box sabe a quien liberar
      * cuando termine.  Si el spawn fallo, se libera ya. */
-    if (rc == 0) { s_py_st.pool_waiter_slot = w_slot; s_py_st.pool_waiter_pid = w_pid; }
+    if (rc == 0) { s_py->pool_waiter_slot = w_slot; s_py->pool_waiter_pid = w_pid; }
     else         lucas_pool_waiter_release(w_slot, w_pid, 1);
     /* Console FOCUS · hand keyboard input to the python box so the shell (busybox,
      * parked at its prompt) stops competing for it (no display glitch) AND the
@@ -546,7 +552,7 @@ void orch_spawn_python_pool(void)
      * Cleared when the box is reaped (orch_fault_loop). */
     if (rc == 0) {
         extern void lucas_console_set_focus(int slot);
-        lucas_console_set_focus(s_py_st.slot_index);
+        lucas_console_set_focus(s_py->slot_index);
     }
 }
 
@@ -2415,6 +2421,14 @@ const char *const CANARY_PY_ENVP[] = {
     "LANG=C.UTF-8",
     SOTOS_PY_HOME,
     "PYTHONDONTWRITEBYTECODE=1",
+    /* Lo que instale pip va a donde lo tiene un Alpine y cae en el overlay de
+     * /usr de la sesion (contenido).  Sin esto el pip real moria con
+     * «Read-only file system: '/install/lib/python3.12'».  PYTHONPATH para que
+     * el `import` posterior lo encuentre. */
+    "PIP_TARGET=/usr/lib/python3.12/site-packages",
+    "PYTHONPATH=/usr/lib/python3.12/site-packages",
+    "PIP_DISABLE_PIP_VERSION_CHECK=1",
+    "SSL_CERT_FILE=/etc/ssl/cert.pem",
     NULL,
 };
 
@@ -4742,6 +4756,20 @@ int main(int argc, char *argv[]) {
                         extern void lucas_egress_guarded_set(int);
                         extern int  lucas_egress_guarded_get(void);
                         char eg[16];
+                        /* Hora real del host, si el stage la paso (solo con red real ·
+                         * ver lucas_clock_set_epoch). */
+                        {
+                            extern void lucas_clock_set_epoch(uint64_t);
+                            char ep[24];
+                            if (fwcfg_read_file("opt/sotos/epoch", ep, sizeof ep) > 0) {
+                                uint64_t v = 0;
+                                for (const char *c = ep; *c >= '0' && *c <= '9'; ++c) v = v * 10 + (uint64_t)(*c - '0');
+                                if (v > 1700000000ULL && v < 4102444800ULL) {
+                                    lucas_clock_set_epoch(v);
+                                    printf("[orch] reloj de pared · hora del host (fw_cfg epoch=%lu)\n", (unsigned long)v);
+                                }
+                            }
+                        }
                         int  egn = fwcfg_read_file("opt/sotos/egress", eg, sizeof eg);
                         int  applied = 0;   /* only true when a VALID value took effect */
                         if (egn >= 0) {

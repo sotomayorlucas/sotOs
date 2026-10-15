@@ -104,6 +104,7 @@ int64_t lucas_sys_tgkill          (lucas_state_t *, uint64_t, uint64_t, uint64_t
 /* L10: busybox vi startup syscalls */
 int64_t lucas_sys_mprotect        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_rt_sigreturn    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_rt_sigsuspend   (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_select          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_poll            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_pselect6        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -571,6 +572,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_preadv:          return lucas_sys_preadv;
         case LX_SYS_pwritev:         return lucas_sys_pwritev;
         case LX_SYS_rt_sigtimedwait: return lucas_sys_rt_sigtimedwait;
+        case LX_SYS_rt_sigsuspend: return lucas_sys_rt_sigsuspend;
         case LX_SYS_epoll_create:    return lucas_sys_epoll_create;
         case LX_SYS_epoll_create1:   return lucas_sys_epoll_create1;
         case LX_SYS_epoll_ctl:       return lucas_sys_epoll_ctl;

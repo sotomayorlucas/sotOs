@@ -711,6 +711,20 @@ void lucas_signals_queue_fault(lucas_state_t *st, int sig, int code,
     st->pending_info[i].present = 1;
 }
 
+/* ¿Hay una señal pendiente que CORRERIA ahora (handler instalado, no bloqueada)? */
+int lucas_signals_any_deliverable(lucas_state_t *st)
+{
+    if (!st) return 0;
+    for (int i = 0; i < st->n_pending; ++i) {
+        int sig = st->pending_signals[i];
+        if (sig < 1 || sig > 64) continue;
+        if (*lucas_thread_sigmask(st) & sigmask_bit(sig)) continue;
+        uint64_t h = st->signal_handlers[sig - 1];
+        if (h != LUCAS_SIG_DFL && h != LUCAS_SIG_IGN) return 1;
+    }
+    return 0;
+}
+
 void lucas_signals_queue_pending(lucas_state_t *st, int sig) {
     if (sig < 1 || sig > 64) return;
     /* Standard (non-RT) signals coalesce: at most ONE pending instance.  Without
@@ -736,6 +750,11 @@ void lucas_signals_queue_pending(lucas_state_t *st, int sig) {
     st->pending_signals[st->n_pending++] = (uint8_t)sig;
     printf("[signals] queue pid=%d sig=%d · n_pending=%d\n",
            st->synthetic_pid, sig, st->n_pending);
+    /* Una caja en rt_sigsuspend espera exactamente esto. */
+    if (st->state == SOTBOX_STATE_WAITING_FOR_SIGNAL && lucas_signals_any_deliverable(st)) {
+        extern bool lucas_sigsuspend_wake(lucas_state_t *st);
+        (void)lucas_sigsuspend_wake(st);
+    }
 }
 
 /* rt_sigtimedwait(set, info, timeout, sigsetsize)

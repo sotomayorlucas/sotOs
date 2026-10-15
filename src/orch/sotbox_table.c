@@ -592,6 +592,22 @@ void sotbox_destroy(int slot) {
         if (cerrados)
             printf("[p2a] destroy slot=%d · cerrados %d extremo(s) de pipe "
                    "(los pares ven EOF)\n", slot, cerrados);
+        /* Lo mismo con los extremos AF_UNIX (socketpair, rendezvous) y los
+         * listeners de loopback: openssl, hijo de `wget https://…`, salia con
+         * el socketpair abierto y wget esperaba su EOF para siempre; y un
+         * `nc -l` muerto dejaba su puerto ocupado. */
+        extern void lucas_unix_close_fd(lucas_state_t *, int);
+        int ucerr = 0;
+        for (int fd = 0; fd < LUCAS_MAX_FDS; ++fd) {
+            if (st->fds[fd].kind != LUCAS_FD_SOCKET) continue;
+            if (!st->fds[fd].unix_chan_idx1 && !st->fds[fd].unix_listener_idx1) continue;
+            lucas_unix_close_fd(st, fd);
+            st->fds[fd].unix_chan_idx1 = 0;
+            st->fds[fd].unix_listener_idx1 = 0;
+            ++ucerr;
+        }
+        if (ucerr)
+            printf("[p2a] destroy slot=%d · cerrados %d socket(s) unix/loopback\n", slot, ucerr);
     }
 
     /* Teorema 1f · los cslots que los parks todavia tengan.  Sin esto una caja
@@ -896,6 +912,19 @@ void sotbox_record_exit_p(int pid, int exit_code, int parent_pid) {
  * lanza hijos sin esperarlos llenaria la tabla y desalojaria zombies buenos. */
 void sotbox_record_exit_x(lucas_state_t *ex, int parent_pid) {
     if (!ex) return;
+    /* SIGCHLD al padre, si lo maneja (ash interactivo si): sin esto el builtin
+     * `wait`, que duerme en rt_sigsuspend esperando justamente esta señal, no
+     * despertaba nunca.  Con SIG_DFL/SIG_IGN Linux la descarta. */
+    if (parent_pid > 0 && parent_pid <= SOTBOX_MAX_SLOTS) {
+        lucas_state_t *par = g_slots[parent_pid - 1];
+        if (par && !par->exited && par != ex) {
+            uint64_t h = par->signal_handlers[17 - 1];
+            if (h != 0 && h != 1) {
+                extern void lucas_signals_queue_pending(lucas_state_t *st, int sig);
+                lucas_signals_queue_pending(par, 17);
+            }
+        }
+    }
     zombie_put(ex->synthetic_pid, ex->proc_id, (int)sotbox_pid_display_for(ex),
                ex->exit_code, parent_pid);
     for (int i = 0; i < MAX_ZOMBIES; ++i)

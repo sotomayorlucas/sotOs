@@ -22,6 +22,7 @@ disponible desde otra terminal:  bash tools/demo-ssh.sh attack
 """
 
 import argparse
+import os
 from pathlib import Path
 import sys
 import time
@@ -153,7 +154,12 @@ def main():
     parser.add_argument("--no-forward", action="store_true")
     parser.add_argument("--no-kvm", action="store_true")
     parser.add_argument("--no-color", action="store_true")
+    parser.add_argument("--egress", choices=("on", "off", "guarded"),
+                        help="egreso del invitado (por defecto el del arbol: sintetico); "
+                             "`on` = internet de verdad")
     args = parser.parse_args()
+    if args.egress:
+        os.environ["SOTOS_DEMO_EGRESS"] = args.egress
 
     drive = not args.cue
     paint = Palette(not args.no_color and sys.stdout.isatty())

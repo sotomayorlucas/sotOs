@@ -951,7 +951,30 @@ int64_t lucas_sys_fallocate(lucas_state_t *st,
                (unsigned long)fd, (unsigned long)size, pid);
         return 0;
     }
-    return 0;   /* non-memfd · success-silently */
+    /* Archivo comun: posix_fallocate AGRANDA el archivo (salvo KEEP_SIZE, bit 0).
+     * apk extrae todo archivo de mas de 128 KiB con posix_fallocate + mmap
+     * MAP_SHARED + memcpy; devolviendo 0 sin agrandar, el mmap veia tamaño 0, no
+     * respaldaba ninguna pagina y `apk add` moria con SIGSEGV en la primera
+     * biblioteca grande (libonig de jq). */
+    if (fd < LUCAS_MAX_FDS && !(mode & 1)) {
+        lucas_fd_t *e = &st->fds[fd];
+        if (e->kind == LUCAS_FD_VFS && e->mount && e->mount->ops->truncate &&
+            e->mount->ops->fstat) {
+            struct lx_stat sb;
+            memset(&sb, 0, sizeof(sb));
+            if (e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb) == 0 &&
+                (uint64_t)sb.st_size < size) {
+                lucas_set_current_caller(st);
+                int rc = e->mount->ops->truncate(e->mount->backend_state, e->handle,
+                                                 (int64_t)size);
+                lucas_set_current_caller(NULL);
+                printf("[fallocate] fd=%lu %lu -> %lu · rc=%d\n", (unsigned long)fd,
+                       (unsigned long)sb.st_size, (unsigned long)size, rc);
+                return (rc < 0) ? (int64_t)rc : 0;
+            }
+        }
+    }
+    return 0;
 }
 
 /* get_robust_list(pid, head_ptr, len_ptr) → write the stored head/len back

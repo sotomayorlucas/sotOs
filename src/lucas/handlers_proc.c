@@ -703,7 +703,9 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
             if (lucas_copy_from_client(st, (uintptr_t)arg, &pgrp, sizeof(pgrp)) != 0)
                 return -(int64_t)LX_EFAULT;
             { extern void lucas_tty_note_fg(const lucas_state_t *, uint32_t);
-              lucas_tty_note_fg(st, (uint32_t)pgrp); }
+              lucas_tty_note_fg(st, (uint32_t)pgrp);
+              { extern void lucas_tty_note_fg_guest(const lucas_state_t *, uint32_t);
+                lucas_tty_note_fg_guest(st, (uint32_t)pgrp); } }
             return 0;
         }
         case LX_FIONREAD: {
@@ -1709,8 +1711,16 @@ static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
          * CLOCK_REALTIME here is the synthetic wall clock (epoch + TSC delta),
          * which advances at the same rate -- so the rebase is a subtraction,
          * not a conversion. */
+        /* El reloj que el invitado LEYO para calcular ese plazo: el monotonico/boottime lleva el uptime que la
+         * persona declara (clock_gettime y el vDSO le suman lucas_persona_uptime_offset); el resto es el de
+         * pared.  Comparado contra el monotonico crudo, un plazo absoluto quedaba DIAS en el futuro y el hilo
+         * no despertaba nunca: `pip install` se colgaba en el retry(wait=0.25) de os.replace. */
+        extern int64_t lucas_persona_uptime_offset(void);
         uint64_t base_ms = now_ms;
-        if (clockid != LX_CLOCK_MONOTONIC) {
+        if (clockid == LX_CLOCK_MONOTONIC || clockid == 4 /*MONOTONIC_RAW*/ || clockid == 6 /*MONOTONIC_COARSE*/ ||
+            clockid == 7 /*BOOTTIME*/ || clockid == 9 /*BOOTTIME_ALARM*/) {
+            base_ms = now_ms + (uint64_t)lucas_persona_uptime_offset() * 1000ULL;
+        } else {
             int64_t rt_s = 0, rt_ns = 0;
             lucas_now_realtime(&rt_s, &rt_ns);
             base_ms = (uint64_t)rt_s * 1000ULL + (uint64_t)(rt_ns / 1000000LL);
@@ -1804,6 +1814,111 @@ void lucas_timer_resume_parked(void)
         st->timer_parked_tcb  = 0;
         sotbox_set_state(st, SOTBOX_STATE_RUNNING);
     }
+}
+
+/* Despierta con -EINTR a una caja que espera un hijo en wait4, para que un
+ * handler recien encolado corra: ^C mientras ash esta en el builtin `wait`
+ * tiene que cortarlo, no esperar a que termine el ultimo trabajo. */
+bool lucas_wait4_wake_eintr(lucas_state_t *st)
+{
+    extern int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs);
+    if (!st || st->exited || st->state != SOTBOX_STATE_WAITING_FOR_CHILD) return false;
+    int pidx = lucas_park_find(st, LUCAS_PARK_CHILD);
+    if (pidx < 0) return false;
+    seL4_CPtr rcap = st->parks[pidx].reply_cap;
+    seL4_CPtr tcb  = st->parks[pidx].tcb ? st->parks[pidx].tcb : st->client_tcb;
+    if (!rcap) return false;
+    seL4_UserContext regs;
+    if (seL4_TCB_ReadRegisters(tcb, false, 0, 18, &regs) == 0) {
+        regs.rax  = (uint64_t)(int64_t)(-4);   /* -EINTR */
+        regs.rip += 2;
+        regs.rcx  = regs.rip;
+        regs.r11  = regs.rflags;
+        if (st->n_pending > 0) (void)lucas_signals_try_deliver(st, &regs);
+        seL4_TCB_WriteRegisters(tcb, false, 0, 18, &regs);
+    }
+    seL4_Send(rcap, seL4_MessageInfo_new(0, 0, 0, 0));
+    lucas_park_clear(st, pidx);
+    if (st->waiting_reply_cap == rcap) st->waiting_reply_cap = 0;
+    st->waiting_parked_tcb   = 0;
+    st->waiting_for_pid      = 0;
+    st->waiting_status_vaddr = 0;
+    sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+    return true;
+}
+
+/* ── rt_sigsuspend ─────────────────────────────────────────────────────────
+ *
+ * No existia (ENOSYS), y el builtin `wait` de busybox ash la usa para esperar
+ * SIGCHLD: `sleep 2 & wait` dejaba al shell girando en sigsuspend→ENOSYS para
+ * siempre y la sesion entera quedaba tomada.  Fija la mascara pedida; si ya hay
+ * una señal que correria, vuelve con EINTR (el fault loop la entrega al
+ * retornar); si no, se estaciona hasta que lucas_signals_queue_pending encole
+ * una entregable (lucas_sigsuspend_wake). */
+int64_t lucas_sys_rt_sigsuspend(lucas_state_t *st, uint64_t mask_vaddr, uint64_t sigsetsize,
+                                uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    extern uint64_t *lucas_thread_sigmask(lucas_state_t *st);
+    extern int lucas_signals_any_deliverable(lucas_state_t *st);
+    if (sigsetsize != 8) return -(int64_t)LX_EINVAL;
+    uint64_t mask = 0;
+    if (lucas_copy_from_client(st, (uintptr_t)mask_vaddr, &mask, sizeof(mask)) != 0)
+        return -(int64_t)LX_EFAULT;
+    mask &= ~((1ULL << (9 - 1)) | (1ULL << (19 - 1)));   /* SIGKILL/SIGSTOP no se bloquean */
+    *lucas_thread_sigmask(st) = mask;
+    if (lucas_signals_any_deliverable(st)) return -(int64_t)4;   /* -EINTR · ya hay una */
+    seL4_CPtr cslot;
+    if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11;
+    cspacepath_t cpath;
+    vka_cspace_make_path(st->vka, cslot, &cpath);
+    if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError) {
+        vka_cspace_free(st->vka, cslot);
+        return -(int64_t)11;
+    }
+    sotos_cap_alloc(st, cslot, "sigsuspend/park");
+    seL4_CPtr tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    lucas_park_record(st, tcb, cslot, LUCAS_PARK_SIGNAL, 1);
+    st->waiting_reply_cap  = cslot;
+    st->waiting_parked_tcb = tcb;
+    sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_SIGNAL);
+    return LUCAS_WAIT4_DEFERRED;
+}
+
+/* Despierta una caja estacionada en rt_sigsuspend: EINTR y el handler corre ya. */
+bool lucas_sigsuspend_wake(lucas_state_t *st)
+{
+    extern int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs);
+    if (!st || st->exited || st->state != SOTBOX_STATE_WAITING_FOR_SIGNAL) return false;
+    int pidx = lucas_park_find(st, LUCAS_PARK_SIGNAL);
+    if (pidx < 0) return false;
+    seL4_CPtr rcap = st->parks[pidx].reply_cap;
+    seL4_CPtr tcb  = st->parks[pidx].tcb ? st->parks[pidx].tcb : st->client_tcb;
+    seL4_UserContext regs;
+    if (seL4_TCB_ReadRegisters(tcb, false, 0, 18, &regs) == 0) {
+        regs.rax  = (uint64_t)(int64_t)(-4);   /* -EINTR · como Linux, siempre */
+        regs.rip += 2;
+        regs.rcx  = regs.rip;
+        regs.r11  = regs.rflags;
+        if (st->n_pending > 0) (void)lucas_signals_try_deliver(st, &regs);
+        seL4_TCB_WriteRegisters(tcb, false, 0, 18, &regs);
+    }
+    seL4_Send(rcap, seL4_MessageInfo_new(0, 0, 0, 0));
+    lucas_park_clear(st, pidx);
+    if (st->waiting_reply_cap == rcap) st->waiting_reply_cap = 0;
+    st->waiting_parked_tcb = 0;
+    sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+    return true;
+}
+
+/* Una señal con handler recien encolada: despertar la espera en la que este la
+ * caja (consola read/poll/select, nanosleep, wait4) para que el handler corra. */
+bool lucas_signal_wake_waiter(lucas_state_t *st)
+{
+    extern bool lucas_console_wake_any_eintr(lucas_state_t *st);
+    extern bool lucas_timer_wake_eintr(lucas_state_t *st);
+    return lucas_console_wake_any_eintr(st) || lucas_timer_wake_eintr(st) ||
+           lucas_wait4_wake_eintr(st);
 }
 
 /* Despierta con -EINTR a una caja dormida en nanosleep, para que un handler
@@ -2478,8 +2593,8 @@ void lucas_tty_signal_box_ex(lucas_state_t *target, int sig, int running_dies)
     if (h != 0 /*handler*/) {
         extern bool lucas_timer_wake_eintr(lucas_state_t *st);
         lucas_signals_queue_pending(target, sig);
-        extern bool lucas_console_wake_any_eintr(lucas_state_t *st);
-        if (lucas_console_wake_any_eintr(target) || lucas_timer_wake_eintr(target)) return;
+        extern bool lucas_signal_wake_waiter(lucas_state_t *st);
+        if (lucas_signal_wake_waiter(target)) return;
         if (!running_dies) return;
         /* Ninguna espera que despertar: la caja esta girando (o en una espera
          * que no sabe de EINTR) y el handler no correria nunca. */
@@ -2490,6 +2605,37 @@ void lucas_tty_signal_box_ex(lucas_state_t *target, int sig, int running_dies)
 int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
                        uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
     (void)_2; (void)_3; (void)_4; (void)_5;
+
+    /* kill(0, sig) y kill(-pgrp, sig) · a todo el grupo.  Caia en "fuera de
+     * rango" → ESRCH, y busybox ash hace `kill %1` como kill(-pgid): decia
+     * "can't kill pid -4874: No such process" y el trabajo seguia vivo.  El grupo
+     * vive en procd, en el mismo espacio de pids que ve el invitado.
+     * kill(-1) (todos) es EPERM: un atacante no mata al sistema entero. */
+    {
+        const int32_t p = (int32_t)(uint32_t)pid;
+        if (p == -1) return -(int64_t)1;   /* -EPERM */
+        if (p <= 0) {
+            uint32_t want = 0;
+            if (p == 0) {
+                int64_t g = lucas_sys_getpgrp(st, 0, 0, 0, 0, 0, 0);
+                if (g > 0) want = (uint32_t)g;
+            } else {
+                want = (uint32_t)(-p);
+            }
+            if (!want) return -(int64_t)3;
+            int hit = 0;
+            for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+                lucas_state_t *t = sotbox_get_slot(i);
+                if (!t || t->exited || !t->procd_slot) continue;
+                lucas_proc_view_t v;
+                if (lucas_proct_load(t->procd_slot, &v) != 0 || !v.valid || v.pgid != want) continue;
+                hit++;
+                if (signo != 0) (void)lucas_sys_kill(st, (uint64_t)t->synthetic_pid, signo, 0, 0, 0, 0);
+            }
+            printf("[lucas] kill(pgrp=%u, sig=%d) · %d proceso(s)\n", want, (int)signo, hit);
+            return hit ? 0 : -(int64_t)3;
+        }
+    }
 
     /* PIDUNI · translate once at the top, so the whole function works in the
      * internal space. fork() now hands the guest a display pid, and the
@@ -2532,6 +2678,22 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
     if (!target) return -(int64_t)3;
     if (target->exited) return 0;  /* zombie · accept the signal silently */
 
+    /* python/apk/apt corren en una caja del pool y el pid que ve el shell es el de
+     * la caja que ESPERA en su execve (lucas_pool_waiter_release).  La señal es
+     * para la que corre: `kill %1` sobre `python3 -m http.server &` mataba solo
+     * al que esperaba y el servidor seguia vivo, reteniendo la caja de python. */
+    for (int k = 0; k < SOTBOX_MAX_SLOTS; ++k) {
+        lucas_state_t *r = sotbox_get_slot(k);
+        if (r && !r->exited && r != target && r->pool_waiter_pid == target->synthetic_pid &&
+            r->pool_waiter_slot == target->slot_index) {
+            printf("[lucas] kill(pid=%lu, signo=%lu) · a la caja que corre (pid=%d)\n",
+                   (unsigned long)pid, (unsigned long)signo, r->synthetic_pid);
+            target = r;
+            slot = k;
+            break;
+        }
+    }
+
     printf("[lucas] kill(pid=%lu, signo=%lu) · target_slot=%d\n",
            (unsigned long)pid, (unsigned long)signo, slot);
 
@@ -2549,7 +2711,10 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
             /* A uno mismo se le entrega al volver de esta syscall (el fault loop
              * llama a try_deliver); a otro, ademas se lo despierta si lee la consola. */
             lucas_signals_queue_pending(target, (int)signo);
-            if (target != st) (void)lucas_console_wake_parked_eintr(target);
+            if (target != st) {
+                extern bool lucas_signal_wake_waiter(lucas_state_t *st);
+                (void)lucas_signal_wake_waiter(target);
+            }
             return 0;
         }
     }
