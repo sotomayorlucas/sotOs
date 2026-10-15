@@ -920,7 +920,7 @@ void lucas_futex_timeout_scan(void)
 
     for (int slot = 0; slot < SOTBOX_MAX_SLOTS; ++slot) {
         lucas_state_t *st = sotbox_get_slot(slot);
-        if (!st || st->n_futex_waiters <= 0) continue;
+        if (!st || st->exited || st->n_futex_waiters <= 0) continue;
         int again = 1;
         while (again) {
             again = 0;

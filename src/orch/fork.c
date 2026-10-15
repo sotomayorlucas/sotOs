@@ -294,6 +294,13 @@ int64_t sotbox_fork(lucas_state_t *parent) {
 
     /* --- Step 2: shallow-copy parent state, reset owned caps --- */
     *child = *parent;
+    /* El que espera a una caja del pool (python, apk, apt) espera a ESA caja, no
+     * a sus hijos: un subproceso de pip heredaba el vinculo, y al terminar
+     * liberaba al hijo del shell antes de tiempo — el prompt volvia en medio de
+     * la salida de `pip install`. */
+    child->pool_waiter_pid  = 0;
+    child->pool_waiter_slot = 0;
+    child->waiting_recv_tcp = 0;
     /* Policy is inherited; observations belong to this new process. Keep
      * them across exec (same process), but never credit a child with reads or
      * syscall categories exercised only by its parent. */
@@ -898,6 +905,13 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
 
     /* --- Step 2: shallow-copy, reset owned caps — but KEEP the vspace shared. */
     *child = *parent;
+    /* El que espera a una caja del pool (python, apk, apt) espera a ESA caja, no
+     * a sus hijos: un subproceso de pip heredaba el vinculo, y al terminar
+     * liberaba al hijo del shell antes de tiempo — el prompt volvia en medio de
+     * la salida de `pip install`. */
+    child->pool_waiter_pid  = 0;
+    child->pool_waiter_slot = 0;
+    child->waiting_recv_tcp = 0;
     /* Match fork: inherit policy/session, start this process's census empty. */
     child->pledge_observed   = 0;
     child->canary_read_count = 0;

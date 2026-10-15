@@ -719,7 +719,9 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
             if (lucas_copy_from_client(st, (uintptr_t)arg, &pgrp, sizeof(pgrp)) != 0)
                 return -(int64_t)LX_EFAULT;
             { extern void lucas_tty_note_fg(const lucas_state_t *, uint32_t);
-              lucas_tty_note_fg(st, pgrp_from_guest(st, (uint32_t)pgrp)); }
+              lucas_tty_note_fg(st, pgrp_from_guest(st, (uint32_t)pgrp));
+              { extern void lucas_tty_note_fg_guest(const lucas_state_t *, uint32_t);
+                lucas_tty_note_fg_guest(st, (uint32_t)pgrp); } }
             return 0;
         }
         case LX_FIONREAD: {
@@ -2682,6 +2684,22 @@ static int64_t kill_core(lucas_state_t *st, uint64_t pid, uint64_t signo, int si
     if (!target) return -(int64_t)3;
     if (target->exited) return 0;  /* zombie · accept the signal silently */
     if (signo == 0) return 0;      /* kill(pid, 0) · solo pregunta si existe */
+
+    /* python/apk/apt corren en una caja del pool y el pid que ve el shell es el de
+     * la caja que ESPERA en su execve (lucas_pool_waiter_release).  La señal es
+     * para la que corre: `kill %1` sobre `python3 -m http.server &` mataba solo
+     * al que esperaba y el servidor seguia vivo, reteniendo la caja de python. */
+    for (int k = 0; k < SOTBOX_MAX_SLOTS; ++k) {
+        lucas_state_t *r = sotbox_get_slot(k);
+        if (r && !r->exited && r != target && r->pool_waiter_pid == target->synthetic_pid &&
+            r->pool_waiter_slot == target->slot_index) {
+            printf("[lucas] kill(pid=%lu, signo=%lu) · a la caja que corre (pid=%d)\n",
+                   (unsigned long)pid, (unsigned long)signo, r->synthetic_pid);
+            target = r;
+            slot = k;
+            break;
+        }
+    }
 
     printf("[lucas] kill(pid=%lu, signo=%lu) · target_slot=%d\n",
            (unsigned long)pid, (unsigned long)signo, slot);

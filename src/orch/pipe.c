@@ -229,7 +229,7 @@ static void pipe_resume_sotbox(lucas_state_t *st, int64_t retval) {
 void lucas_pipe_wake_readers(struct lucas_pipe *p) {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
         if (st->pipe_wait_kind != 1) continue;   /* 1 = read · independent of st->state */
         if (st->waiting_pipe != p) continue;
 
@@ -257,7 +257,7 @@ void lucas_pipe_wake_readers(struct lucas_pipe *p) {
 void lucas_pipe_wake_writers(struct lucas_pipe *p) {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
         if (st->pipe_wait_kind != 2) continue;   /* 2 = write · independent of st->state */
         if (st->waiting_pipe != p) continue;
 

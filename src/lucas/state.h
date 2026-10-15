@@ -438,6 +438,7 @@ typedef struct lucas_fd {
      * connected send()/recv() (no per-call address) routes over the byte-pipe.
      * Network byte order · 0 = not connected. */
     uint32_t           connect_peer_ip_be;
+    uint16_t           bound_port_be;   /* bind(AF_INET) · el puerto que listen() abre (0 = sin bind) */
     uint32_t           connect_peer_port_be;
     /* N1 · -2 · the real TCP connection bound to this fd by connect() once it
      * reaches ESTABLISHED.  NULL unless a real (non-synth) TCP connect
@@ -982,6 +983,7 @@ typedef struct lucas_state {
     int                     waiting_recv_fd;          /* socket fd */
     uintptr_t               waiting_recv_buf_vaddr;   /* user buf · 0 = ignore */
     size_t                  waiting_recv_buf_size;    /* user buf capacity */
+    uint8_t                 waiting_recv_tcp;         /* el park de RECV es un read() de TCP real (lucas_tcp_recv) */
     uintptr_t               waiting_recv_addr_vaddr;  /* user sockaddr · 0 = ignore */
     uintptr_t               waiting_recv_addrlen_vaddr;
 

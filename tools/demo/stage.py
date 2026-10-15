@@ -13,6 +13,7 @@ serial para sincronizar) que ya usa tools/cine-capture.sh.
 """
 
 from pathlib import Path
+import os
 import re
 import socket
 import subprocess
@@ -157,6 +158,19 @@ class Stage:
         ]
         if self.kvm:
             args[1:1] = ["-enable-kvm", "-cpu", "host"]
+        # El egreso es una decision de despliegue (ver `just sensor`): sin la
+        # clave, el arbol usa su default (sintetico).  `on` deja salir a internet
+        # de verdad (apk, pip, curl); `guarded` lo deja salir con resguardos.
+        egress = os.environ.get("SOTOS_DEMO_EGRESS", "")
+        if egress:
+            if egress not in ("on", "off", "guarded"):
+                raise StageError("SOTOS_DEMO_EGRESS must be on|off|guarded (got %r)" % egress)
+            args += ["-fw_cfg", "name=opt/sotos/egress,string=%s" % egress]
+            if egress != "off":
+                # Con red real el reloj tiene que ser el de verdad: TLS valida
+                # certificados de vida corta contra el.
+                import time as _time
+                args += ["-fw_cfg", "name=opt/sotos/epoch,string=%d" % int(_time.time())]
         return args
 
     def start(self):

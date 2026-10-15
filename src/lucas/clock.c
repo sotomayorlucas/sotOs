@@ -227,8 +227,19 @@ int64_t lucas_persona_uptime_offset(void) {
     return d > 0 ? d : 0;   /* el invariante ya lo valida; aqui no se confia */
 }
 
+/* La fecha de pared en el arranque.  Fija (LUCAS_CLOCK_EPOCH_SEC) para que los
+ * gates sean reproducibles; con red real el stage pasa la hora del host
+ * (fw_cfg opt/sotos/epoch), porque TLS valida certificados contra este reloj y
+ * los de vida corta (Google, Let's Encrypt) emitidos despues de la fecha fija
+ * daban «certificate is not yet valid»: curl a ifconfig.me salia con 60. */
+static uint64_t g_epoch_override;
+void lucas_clock_set_epoch(uint64_t epoch_sec) { g_epoch_override = epoch_sec; }
+uint64_t lucas_clock_epoch(void) {
+    return g_epoch_override ? g_epoch_override : LUCAS_CLOCK_EPOCH_SEC;
+}
+
 void lucas_now_realtime(int64_t *sec, int64_t *nsec) {
-    lucas_clock_walltime(g_boot_tsc, g_tsc_per_second, LUCAS_CLOCK_EPOCH_SEC,
+    lucas_clock_walltime(g_boot_tsc, g_tsc_per_second, lucas_clock_epoch(),
                          clock_rdtsc(), sec, nsec);
 }
 

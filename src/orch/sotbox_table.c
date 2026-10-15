@@ -608,6 +608,22 @@ void sotbox_destroy(int slot) {
         if (cerrados)
             printf("[p2a] destroy slot=%d · cerrados %d extremo(s) de pipe "
                    "(los pares ven EOF)\n", slot, cerrados);
+        /* Lo mismo con los extremos AF_UNIX (socketpair, rendezvous) y los
+         * listeners de loopback: openssl, hijo de `wget https://…`, salia con
+         * el socketpair abierto y wget esperaba su EOF para siempre; y un
+         * `nc -l` muerto dejaba su puerto ocupado. */
+        extern void lucas_unix_close_fd(lucas_state_t *, int);
+        int ucerr = 0;
+        for (int fd = 0; fd < LUCAS_MAX_FDS; ++fd) {
+            if (st->fds[fd].kind != LUCAS_FD_SOCKET) continue;
+            if (!st->fds[fd].unix_chan_idx1 && !st->fds[fd].unix_listener_idx1) continue;
+            lucas_unix_close_fd(st, fd);
+            st->fds[fd].unix_chan_idx1 = 0;
+            st->fds[fd].unix_listener_idx1 = 0;
+            ++ucerr;
+        }
+        if (ucerr)
+            printf("[p2a] destroy slot=%d · cerrados %d socket(s) unix/loopback\n", slot, ucerr);
     }
 
     /* Teorema 1f · los cslots que los parks todavia tengan.  Sin esto una caja

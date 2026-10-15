@@ -1887,6 +1887,24 @@ static const char canary_apk_repositories[] =
 /* /etc/apk/world + /lib/apk/db/installed start EMPTY (nothing installed yet);
  * the `apk add` writes land in the per-session sotfs upper, not this base. */
 static const char canary_apk_empty[] = "";
+/* /etc/apk/world · lo que un minirootfs de Alpine 3.20 pidio EXPLICITAMENTE (los
+ * de primer nivel de la base de 14 que siembra backends_union_ops.c; musl,
+ * busybox-binsh y alpine-baselayout-data entran como dependencias).  Vacio, el
+ * solver de `apk add jq` concluia que nada de la base hacia falta y la purgaba
+ * entera — libcrypto3, libssl3, zlib —: `curl` dejaba de cargar y el propio jq
+ * no quedaba instalado. */
+static const char canary_apk_world[] =
+    "alpine-baselayout\n"
+    "alpine-keys\n"
+    "apk-tools\n"
+    "busybox\n"
+    "ca-certificates-bundle\n"
+    "libcrypto3\n"
+    "libssl3\n"
+    "musl-utils\n"
+    "scanelf\n"
+    "ssl_client\n"
+    "zlib\n";
 
 /* ── EL DISCO RAIZ, EN UN SOLO SITIO ──────────────────────────────────────
  *
@@ -2268,7 +2286,7 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/etc/apk",                "",                       LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/apk/keys",           "",                       LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/apk/repositories",   canary_apk_repositories,  LX_S_IFREG | 0644, LX_DT_REG),
-    ENTRY("/etc/apk/world",          canary_apk_empty,         LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/apk/world",          canary_apk_world,         LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/apk/arch",           "x86_64\n",               LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/lib/apk",                "",                       LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/lib/apk/db",             "",                       LX_S_IFDIR | 0755, LX_DT_DIR),
@@ -4047,6 +4065,15 @@ static int op_unlink(void *backend, const char *path)
     return lucas_sotfs_route_unlink(sess, path);
 }
 
+static int op_rename(void *backend, const char *oldp, const char *newp)
+{
+    (void)backend;
+    uint32_t sess = tier2_route_session();
+    if (sess == 0) return -30;   /* -EROFS · base immutable */
+    if (!lucas_sotfs_route_has(sess, oldp)) return -30; /* la base no se mueve */
+    return lucas_sotfs_route_rename(sess, oldp, newp);
+}
+
 const vfs_ops_t vfs_static_ops = {
     .open     = op_open,
     .close    = op_close,
@@ -4059,6 +4086,7 @@ const vfs_ops_t vfs_static_ops = {
     .truncate = op_truncate,
     .mkdir    = op_mkdir,
     .unlink   = op_unlink,
+    .rename   = op_rename,
     .dup_handle = op_dup_handle,
 };
 

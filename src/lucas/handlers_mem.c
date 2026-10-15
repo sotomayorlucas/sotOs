@@ -2335,8 +2335,14 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     } else {
     gm_res_t res = gm_reserve(st, (uintptr_t)((void *)chosen_vaddr), pages * 4096, rights, 1 /*cacheable*/);
     if (res.res == NULL) {
-        printf("[lucas] sys_mmap: vspace_reserve_range_at failed at 0x%lx (pages=%zu)\n",
-               (unsigned long)chosen_vaddr, pages);
+        {
+            const sot_vareserve_t *vr = &gm_g(st)->space->va;
+            const sot_va_range_t *hit = sot_vareserve_find(vr, chosen_vaddr);
+            printf("[lucas] sys_mmap: vspace_reserve_range_at failed at 0x%lx (pages=%zu) · "
+                   "rangos %zu/%zu · choca con [0x%lx,0x%lx)\n",
+                   (unsigned long)chosen_vaddr, pages, vr->n, vr->cap,
+                   hit ? (unsigned long)hit->start : 0UL, hit ? (unsigned long)hit->end : 0UL);
+        }
         return -(int64_t)LX_ENOMEM;
     }
     int err = gm_new_pages(st, (uintptr_t)((void *)chosen_vaddr), pages, res);

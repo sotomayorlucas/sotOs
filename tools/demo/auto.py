@@ -19,6 +19,7 @@ tiene que haber mostrado su propio marcador en el serial.
 """
 
 import argparse
+import os
 import json
 from pathlib import Path
 import re
@@ -285,7 +286,12 @@ def main():
     parser.add_argument("--no-kvm", action="store_true",
                         help="sin aceleracion; solo para probar en una maquina sin /dev/kvm")
     parser.add_argument("--no-color", action="store_true")
+    parser.add_argument("--egress", choices=("on", "off", "guarded"),
+                        help="egreso del invitado (por defecto el del arbol: sintetico); "
+                             "`on` = internet de verdad")
     args = parser.parse_args()
+    if args.egress:
+        os.environ["SOTOS_DEMO_EGRESS"] = args.egress
     if args.hold < 0 or args.hold > 600:
         parser.error("--hold va de 0 a 600")
     if args.loop < 0:

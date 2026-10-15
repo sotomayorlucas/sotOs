@@ -321,7 +321,7 @@ void iomux_park_timeout_scan(void) {
     uint64_t now_ms = (uint64_t)sec * 1000ULL + (uint64_t)(nsec / 1000000LL);
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
         for (int k = 0; k < LUCAS_PARKS_MAX; ++k) {
             uint64_t dl = st->parks[k].deadline_ms;
             if (st->parks[k].kind == LUCAS_PARK_NONE || dl == 0) continue;
@@ -510,7 +510,7 @@ void iomux_check_epoll_waiters(struct lucas_pipe *p) {
                  inspects state->fds[].pipe directly. */
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
         if (lucas_park_find(st, LUCAS_PARK_EPOLL) < 0) continue;
         int slot = st->epoll_wait_slot;
         if (slot < 0) continue;
@@ -659,7 +659,7 @@ void iomux_check_select_waiters(struct lucas_pipe *p) {
     (void)p;
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
         if (lucas_park_find(st, LUCAS_PARK_SELECT) < 0) continue;
 
         /* Restore the ORIGINAL read-set into the client before the scan — the
@@ -767,7 +767,7 @@ void iomux_check_poll_waiters(struct lucas_pipe *p) {
     (void)p;  /* iomux_poll_scan inspects state->fds[].pipe directly. */
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
         if (lucas_park_find(st, LUCAS_PARK_POLL) < 0) continue;
 
         int64_t ready = iomux_poll_scan(st, st->poll_wait_fds_vaddr,

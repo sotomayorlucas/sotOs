@@ -414,6 +414,76 @@ static int64_t rename_check(lucas_state_t *st, const char *oldraw, const char *n
     return 0;
 }
 
+/* Copia un archivo a otro dentro del mismo montaje (la sesion ve los dos).
+ * Devuelve los bytes copiados o <0. */
+static int64_t session_copy_file(lucas_state_t *st, const char *src, const char *dst)
+{
+    const char *ssuf, *dsuf;
+    const vfs_mount_t *sm = vfs_resolve(st, src, &ssuf);
+    const vfs_mount_t *dm = vfs_resolve(st, dst, &dsuf);
+    if (!sm || sm != dm || !sm->ops->open || !sm->ops->read || !sm->ops->write || !sm->ops->close)
+        return -(int64_t)LX_EXDEV;
+    void *hs = NULL, *hd = NULL;
+    int64_t total = 0;
+    lucas_set_current_caller(st);
+    if (sm->ops->open(sm->backend_state, ssuf, 0, 0, &hs) != 0 || !hs) {
+        lucas_set_current_caller(NULL);
+        return -(int64_t)LX_ENOENT;
+    }
+    if (sm->ops->open(sm->backend_state, dsuf, 0x40 | 0x1 | 0x200, 0755, &hd) != 0 || !hd) {
+        sm->ops->close(sm->backend_state, hs);
+        lucas_set_current_caller(NULL);
+        return -(int64_t)LX_EIO;
+    }
+    static uint8_t cbuf[4096];
+    for (int64_t off = 0;;) {
+        int64_t r = sm->ops->read(sm->backend_state, hs, cbuf, sizeof(cbuf), off);
+        if (r <= 0) break;
+        int64_t w = sm->ops->write(sm->backend_state, hd, cbuf, (size_t)r, off);
+        if (w < 0) { total = w; break; }
+        off += r; total += r;
+    }
+    sm->ops->close(sm->backend_state, hd);
+    sm->ops->close(sm->backend_state, hs);
+    lucas_set_current_caller(NULL);
+    return total;
+}
+
+/* apk renombra el enlace de SONAME (libpcre2-8.so.0 -> libpcre2-8.so.0.12.0)
+ * ANTES que el archivo al que apunta, asi que en ese momento el destino no existe
+ * y el enlace queda en la tabla.  Cuando el archivo real llega a su nombre final,
+ * cada enlace de soname de la sesion que lo nombra se vuelve una copia real:
+ * ld-musl abre el soname directo, y una entrada de tabla le hacia cargar otra
+ * libreria (la del sysroot) — «Error relocating git: pcre2_jit_compile_8». */
+static void session_materialize_sonames(lucas_state_t *st, const char *realp)
+{
+    if (!st || st->cow_session == 0) return;
+    const char *rb = strrchr(realp, '/');
+    size_t dirlen = rb ? (size_t)(rb - realp) + 1 : 0;
+    const char *leaf = rb ? rb + 1 : realp;
+    for (int pass = 0; pass < 4; ++pass) {
+        int moved = 0;
+        const char *lp, *tg;
+        for (int i = 0; lucas_symlink_nth(st->cow_session, i, &lp, &tg); ++i) {
+            const char *lb = strrchr(lp, '/');
+            const char *lleaf = lb ? lb + 1 : lp;
+            if (!strstr(lleaf, ".so")) continue;
+            if ((size_t)(lb ? lb - lp + 1 : 0) != dirlen || strncmp(lp, realp, dirlen) != 0) continue;
+            if (strcmp(tg, leaf) != 0 && strcmp(tg, realp) != 0) continue;
+            char link[LUCAS_PATH_MAX];
+            snprintf(link, sizeof link, "%s", lp);
+            (void)lucas_symlink_del(st->cow_session, link);
+            int64_t n = session_copy_file(st, realp, link);
+            printf("[abi] soname %s -> %s · materializado como copia (%lld B)\n",
+                   link, realp, (long long)n);
+            if (n < 0) (void)lucas_symlink_add(st->cow_session, link, leaf);
+            moved = 1;
+            break;   /* la tabla cambio: recorrer de nuevo */
+        }
+        if (!moved) break;
+    }
+}
+
 static int64_t lucas_rename_resolved(lucas_state_t *st, const char *oldp, const char *newp)
 {
     /* Isolated (F_2 · the honey/attacker sotbox): keep the deception — pretend
@@ -467,7 +537,13 @@ static int64_t lucas_rename_resolved(lucas_state_t *st, const char *oldp, const 
             const char *ssuf, *dsuf;
             const vfs_mount_t *sm = vfs_resolve(st, rtgt, &ssuf);
             const vfs_mount_t *dm = vfs_resolve(st, newp, &dsuf);
-            if (sm && dm && sm == dm && sm->ops->open && sm->ops->read &&
+            /* La copia es para los enlaces de SONAME (libfoo.so.N), que ld-musl
+             * tiene que poder abrir.  Cualquier otro enlace queda en la tabla:
+             * los ~150 de git-core apuntan al binario de git (2,9 MB) y copiarlo
+             * cada vez agotaba la cuota de la sesion. */
+            const char *nb = strrchr(newp, '/'); nb = nb ? nb + 1 : newp;
+            bool soname = strstr(nb, ".so") != NULL;
+            if (soname && sm && dm && sm == dm && sm->ops->open && sm->ops->read &&
                 sm->ops->write && sm->ops->close) {
                 void *hs = NULL, *hd = NULL;
                 lucas_set_current_caller(st);
@@ -505,8 +581,12 @@ static int64_t lucas_rename_resolved(lucas_state_t *st, const char *oldp, const 
                 } else { lucas_set_current_caller(NULL); }
             }
             /* Forward-ref (target not yet materialized) → keep the table move. */
+            (void)lucas_symlink_del(st->cow_session, newp);   /* rename reemplaza */
             int arc = lucas_symlink_add(st->cow_session, newp, sltgt);
-            printf("[abi] rename %s -> %s (session symlink-table move · target unreadable · contained)\n",
+            /* y el origen deja de existir: la clave vieja ocupaba un lugar de la
+             * tabla por cada enlace instalado y la llenaba a la mitad de git. */
+            if (arc == 0) (void)lucas_symlink_del(st->cow_session, oldp);
+            printf("[abi] rename %s -> %s (session symlink-table move · contained)\n",
                    oldp, newp);
             return arc;
         }
@@ -541,6 +621,7 @@ static int64_t lucas_rename_resolved(lucas_state_t *st, const char *oldp, const 
     lucas_set_current_caller(NULL);
     printf("[abi] rename %s -> %s · real rc=%d\n", oldp, newp, rc);
     if (rc == 0) { extern void lucas_inotify_renamed(const char *, const char *, int); lucas_inotify_renamed(oldp, newp, isdir); }
+    if (rc == 0) session_materialize_sonames(st, newp);
     return (int64_t)rc;
 }
 

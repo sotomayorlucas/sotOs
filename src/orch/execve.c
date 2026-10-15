@@ -237,7 +237,57 @@ static const void *resolve_path_vfs(lucas_state_t *st, const char *path,
 static int execve_caller_is_debian(lucas_state_t *st);  /* fwd · persona gate (apk deny) */
 static int execve_caller_persona(lucas_state_t *st, lucas_persona_t *out);  /* fwd */
 
+static const void *resolve_path_inner(lucas_state_t *st, const char *path, unsigned long *out_size);
+
+/* Un enlace que la sesion instalo (apk: git-core/git-remote-https -> git-remote-http,
+ * /usr/bin/vi -> vim) vive en su tabla de enlaces, que open() no sigue a proposito.
+ * execve si lo sigue, como el kernel: el destino se ejecuta con las mismas reglas
+ * que si se lo hubiera nombrado directo (hasta 8 saltos, ELOOP despues). */
 static const void *resolve_path(lucas_state_t *st, const char *path, unsigned long *out_size) {
+    extern const char *lucas_symlink_get(uint32_t session, const char *linkpath);
+    static char hop[2][256];
+    const char *cur = path;
+    for (int n = 0; st && st->cow_session != 0 && n < 8; ++n) {
+        const char *t = lucas_symlink_get(st->cow_session, cur);
+        if (!t) break;
+        char *nx = hop[n & 1];
+        if (t[0] == '/') {
+            snprintf(nx, sizeof hop[0], "%s", t);
+        } else {
+            const char *sl = strrchr(cur, '/');
+            int dl = sl ? (int)(sl - cur) : 0;
+            snprintf(nx, sizeof hop[0], "%.*s/%s", dl, cur, t);
+        }
+        /* normalizar "." y ".." (los enlaces de git-core son relativos) */
+        {
+            char tmp[256]; int o = 0;
+            const char *p = nx;
+            while (*p) {
+                while (*p == '/') ++p;
+                if (!*p) break;
+                const char *e = p; while (*e && *e != '/') ++e;
+                int L = (int)(e - p);
+                if (L == 1 && p[0] == '.') { p = e; continue; }
+                if (L == 2 && p[0] == '.' && p[1] == '.') {
+                    while (o > 0 && tmp[o - 1] != '/') --o;
+                    if (o > 0) --o;
+                    p = e; continue;
+                }
+                if (o + 1 + L >= (int)sizeof tmp) break;
+                tmp[o++] = '/'; memcpy(tmp + o, p, (size_t)L); o += L;
+                p = e;
+            }
+            if (o == 0) tmp[o++] = '/';
+            tmp[o] = '\0';
+            memcpy(nx, tmp, (size_t)o + 1);
+        }
+        printf("[execve] enlace de la sesion %s -> %s\n", cur, nx);
+        cur = nx;
+    }
+    return resolve_path_inner(st, cur, out_size);
+}
+
+static const void *resolve_path_inner(lucas_state_t *st, const char *path, unsigned long *out_size) {
     extern void *orch_spawn_stage(size_t bytes);
 
     /* basename of the path */
@@ -261,7 +311,31 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
      * las cuatro personas — con una sola distro el camino no se pisaba. */
     {
         lucas_persona_t pcm;
-        if (path_is_busybox_applet(path) && execve_caller_persona(st, &pcm) &&
+        /* Salvo los binarios musl de verdad que trae el binstore (compilados en
+         * Alpine): no son applets del multi-call, y mandarlos ahi daba
+         * «curl: applet not found» con el binario presente en la imagen, que
+         * ningun Alpine contesta. */
+        static const char *const musl_bins[] = { "curl", "git", "openssl", NULL };
+        int musl_bin = 0;
+        for (int i = 0; musl_bins[i]; ++i) if (strcmp(base, musl_bins[i]) == 0) musl_bin = 1;
+        /* ...ni lo que la sesion instalo ella misma: `apk add jq` deja un ELF real en
+         * /usr/bin/jq (inodo etiquetado con la sesion) y mandarlo al multi-call daba
+         * «jq: applet not found».  Lo de la base (sysroot de otra distro) no esta
+         * etiquetado y sigue al applet. */
+        if (!musl_bin && st && st->cow_session != 0 && path_is_busybox_applet(path)) {
+            extern uint32_t lucas_sotfs_session_owner(int inode_id);
+            const char *sfx = NULL;
+            const vfs_mount_t *vm = vfs_resolve(st, path, &sfx);
+            struct lx_stat vsb; memset(&vsb, 0, sizeof(vsb));
+            lucas_set_current_caller(st);
+            int vrc = (vm && vm->ops && vm->ops->stat)
+                    ? vm->ops->stat(vm->backend_state, sfx, &vsb) : -1;
+            lucas_set_current_caller(NULL);
+            if (vrc == 0 && vsb.st_ino != 0 && vsb.st_size > 64 &&
+                lucas_sotfs_session_owner((int)vsb.st_ino) == st->cow_session)
+                musl_bin = 1;
+        }
+        if (!musl_bin && path_is_busybox_applet(path) && execve_caller_persona(st, &pcm) &&
             strcmp(pcm.libc, "musl") == 0) {
             goto applet_path;          /* al multi-call, como en su distro */
         }
@@ -1497,7 +1571,14 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             extern void orch_record_python_session(uint32_t);
             extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                 uint64_t, uint64_t, uint64_t, uint64_t);
-            if (g_shell_trusted_egress) {
+            /* Con la red del atacante en ON (asistente de deception) el pip es el
+             * de verdad: baja de PyPI e instala en el overlay de la sesion.  En
+             * GUARDED/OFF sigue la transcripcion de engaño (sin salida real). */
+            extern int lucas_net_policy_get(void);
+            extern int lucas_egress_guarded_get(void);
+            int pip_real = g_shell_trusted_egress ||
+                           (lucas_net_policy_get() && !lucas_egress_guarded_get());
+            if (pip_real) {
                 const char *pyargv[18];
                 int n = 0;
                 pyargv[n++] = "python3";
@@ -1505,7 +1586,8 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 pyargv[n++] = "pip";
                 if (argv) for (int i = 1; argv[i] && n < 16; i++) pyargv[n++] = argv[i];
                 pyargv[n] = NULL;
-                printf("[execve] pid=%d · 'pip' (trusted) → real python3 -m pip\n", st->synthetic_pid);
+                printf("[execve] pid=%d · 'pip' (%s) → real python3 -m pip\n", st->synthetic_pid,
+                       g_shell_trusted_egress ? "trusted" : "canary · red ON");
                 orch_record_python_argv(pyargv);
                 orch_record_python_session(st->cow_session);
                 { extern void orch_record_python_term(const char *const envp[]);
@@ -1655,6 +1737,41 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             /* argv como lo parsea ssh(1): las opciones que llevan VALOR consumen el siguiente argumento (antes
              * `-o StrictHostKeyChecking=no` hacia que el destino fuera el valor de -o), el primer no-opcion es el
              * destino y TODO lo que sigue es el comando remoto. */
+            /* `ssh -V` es la version, no un destino: caia en el pivote y
+             * contestaba «host: Permission denied (publickey).».  Y `ssh` sin
+             * destino imprime el uso, como el binario.  La version es la que
+             * trae cada distro (stderr y salida 0/255, como OpenSSH). */
+            {
+                int want_v = 0, has_dest = 0;
+                for (int i = 1; argv && argv[i]; ++i) {
+                    if (strcmp(argv[i], "-V") == 0) want_v = 1;
+                    else if (argv[i][0] != '-') has_dest = 1;
+                }
+                if (strcmp(base, "ssh") == 0 && (want_v || !has_dest)) {
+                    lucas_persona_t pv;
+                    const char *os = (execve_caller_persona(st, &pv) && pv.os_id[0]) ? pv.os_id : "alpine";
+                    const char *ver =
+                        strcmp(os, "debian") == 0 ? "OpenSSH_10.0p2 Debian-7, OpenSSL 3.5.1 1 Jul 2025\n" :
+                        strcmp(os, "fedora") == 0 ? "OpenSSH_9.9p1, OpenSSL 3.2.4 11 Feb 2025\n" :
+                        (strncmp(os, "opensuse", 8) == 0 || strcmp(os, "sles") == 0)
+                                                  ? "OpenSSH_9.6p1, OpenSSL 3.1.4 24 Oct 2023\n" :
+                                                    "OpenSSH_9.7p1, OpenSSL 3.3.2 3 Sep 2024\n";
+                    if (want_v) {
+                        lucas_console_emit_kstr(st, ver);
+                        return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
+                    }
+                    lucas_console_emit_kstr(st,
+                        "usage: ssh [-46AaCfGgKkMNnqsTtVvXxYy] [-B bind_interface] [-b bind_address]\n"
+                        "           [-c cipher_spec] [-D [bind_address:]port] [-E log_file]\n"
+                        "           [-e escape_char] [-F configfile] [-I pkcs11] [-i identity_file]\n"
+                        "           [-J destination] [-L address] [-l login_name] [-m mac_spec]\n"
+                        "           [-O ctl_cmd] [-o option] [-P tag] [-p port] [-R address]\n"
+                        "           [-S ctl_path] [-W host:port] [-w local_tun[:remote_tun]]\n"
+                        "           destination [command [argument ...]]\n"
+                        "       ssh [-Q query_option]\n");
+                    return lucas_sys_exit_group(st, 255, 0, 0, 0, 0, 0);
+                }
+            }
             const char *target = NULL;
             int cmd_i = -1;
             for (int i = 1; argv && argv[i]; ++i) {
@@ -2509,6 +2626,20 @@ int64_t lucas_sys_execve(lucas_state_t *st,
                                      path, sizeof(path)) < 0) {
         printf("[execve] failed to copy path from client\n");
         return -(int64_t)14;  /* -EFAULT */
+    }
+
+    /* Un camino relativo se resuelve contra el cwd, como en Linux: apk corre sus
+     * triggers con fchdir(raiz) + execve("lib/apk/exec/<pkg>.trigger"), y aca eso
+     * caia en la busqueda por basename y daba ENOENT («script exited with error
+     * 127» en cada `apk add` que traia ca-certificates). */
+    if (path[0] != '\0' && path[0] != '/' && strchr(path, '/') != NULL) {
+        extern void lucas_resolve_path(lucas_state_t *, const char *, char *, size_t);
+        char abs[LUCAS_EXEC_PATH_MAX];
+        lucas_resolve_path(st, path, abs, sizeof abs);
+        if (abs[0] == '/') {
+            printf("[execve] camino relativo '%s' → '%s'\n", path, abs);
+            snprintf(path, sizeof path, "%s", abs);
+        }
     }
 
     /* /proc/self/exe como objetivo de execve · un binario que se RE-EJECUTA.

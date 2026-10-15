@@ -2783,6 +2783,14 @@ const char *const CANARY_PY_ENVP[] = {
     "LANG=C.UTF-8",
     SOTOS_PY_HOME,
     "PYTHONDONTWRITEBYTECODE=1",
+    /* Lo que instale pip va a donde lo tiene un Alpine y cae en el overlay de
+     * /usr de la sesion (contenido).  Sin esto el pip real moria con
+     * «Read-only file system: '/install/lib/python3.12'».  PYTHONPATH para que
+     * el `import` posterior lo encuentre. */
+    "PIP_TARGET=/usr/lib/python3.12/site-packages",
+    "PYTHONPATH=/usr/lib/python3.12/site-packages",
+    "PIP_DISABLE_PIP_VERSION_CHECK=1",
+    "SSL_CERT_FILE=/etc/ssl/cert.pem",
     NULL,
 };
 
@@ -5259,6 +5267,20 @@ int main(int argc, char *argv[]) {
                         extern void lucas_egress_guarded_set(int);
                         extern int  lucas_egress_guarded_get(void);
                         char eg[16];
+                        /* Hora real del host, si el stage la paso (solo con red real ·
+                         * ver lucas_clock_set_epoch). */
+                        {
+                            extern void lucas_clock_set_epoch(uint64_t);
+                            char ep[24];
+                            if (fwcfg_read_file("opt/sotos/epoch", ep, sizeof ep) > 0) {
+                                uint64_t v = 0;
+                                for (const char *c = ep; *c >= '0' && *c <= '9'; ++c) v = v * 10 + (uint64_t)(*c - '0');
+                                if (v > 1700000000ULL && v < 4102444800ULL) {
+                                    lucas_clock_set_epoch(v);
+                                    printf("[orch] reloj de pared · hora del host (fw_cfg epoch=%lu)\n", (unsigned long)v);
+                                }
+                            }
+                        }
                         int  egn = fwcfg_read_file("opt/sotos/egress", eg, sizeof eg);
                         int  applied = 0;   /* only true when a VALID value took effect */
                         if (egn >= 0) {

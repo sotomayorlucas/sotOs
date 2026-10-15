@@ -230,3 +230,30 @@ int lucas_sotfs_route_list_children(uint32_t session, const char *dirpath,
     }
     return count;
 }
+
+/* rename dentro de la ruta de la sesion: las entradas son planas (una clave por
+ * ruta completa), asi que mover un ARCHIVO es renombrar su clave; si el destino
+ * existe se reemplaza, como rename(2).  Un directorio arrastraria todas las
+ * claves de sus hijos: -EXDEV, y mv cae a copiar+borrar como entre montajes.
+ * Sin esto pip moria en el os.replace de su cache (/root/.cache) con EROFS y
+ * el retry que lo envuelve dejaba la instalacion colgada. */
+int lucas_sotfs_route_rename(uint32_t session, const char *oldp, const char *newp) {
+    if (session == 0 || !oldp || !newp) return -2;
+    if (!lucas_sotfs_route_has(session, oldp)) return -2;
+    sotfs_graph_t *g = backends_sotfs_get_graph();
+    if (!g) return -2;
+    int root = route_root();
+    int id = route_inode(session, oldp);
+    if (id <= 0) return -2;
+    if (g->inodes[id - 1].kind == SOTFS_KIND_DIR) return -18;   /* -EXDEV */
+    if (lucas_sotfs_route_has(session, newp)) {
+        int nid = route_inode(session, newp);
+        if (nid > 0 && g->inodes[nid - 1].kind == SOTFS_KIND_DIR) return -21; /* -EISDIR */
+        (void)lucas_sotfs_route_unlink(session, newp);
+    }
+    char ok[256], nk[256];
+    if (route_key(session, oldp, ok, sizeof(ok)) != 0) return -22;
+    if (route_key(session, newp, nk, sizeof(nk)) != 0) return -36;  /* -ENAMETOOLONG */
+    int rc = sotfs_rewrite_rename(g, root, ok, root, nk);
+    return rc == 0 ? 0 : -5;
+}

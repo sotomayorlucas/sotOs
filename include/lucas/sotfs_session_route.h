@@ -21,6 +21,7 @@ int64_t lucas_sotfs_route_read  (uint32_t session, const char *path,
                                  void *buf, size_t count, int64_t cursor);
 int     lucas_sotfs_route_stat  (uint32_t session, const char *path, struct lx_stat *out); /* 0/-2 */
 int     lucas_sotfs_route_unlink(uint32_t session, const char *path);                /* 0/-2 */
+int     lucas_sotfs_route_rename(uint32_t session, const char *oldp, const char *newp); /* 0/-errno */
 /* Append this session's direct children of `dirpath` into a name/type buffer,
  * deduped vs the `have` names already present.  Returns the new count. */
 int     lucas_sotfs_route_list_children(uint32_t session, const char *dirpath,

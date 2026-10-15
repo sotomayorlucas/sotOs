@@ -944,15 +944,16 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 ret = lucas_tcp_send(st, fd, buf_vaddr, count);  /* routes to the right stack */
                 break;
             }
-            if (e->connect_peer_ip_be || (e->sock_typefam & 0xFFFF) == 2 /*SOCK_DGRAM*/) {
-                /* write() sobre un UDP conectado es sendto() sin destino (el peer del connect): el
-                 * resolver de busybox manda la consulta DNS asi, y recibia EBADF -- "nslookup: write
-                 * to '10.0.0.1': Bad file descriptor" en vez del timeout de un Linux sin red (medido). */
+            {
+                /* write() sobre un socket ES send() sin flags (un UDP conectado: sendto() al peer del
+                 * connect).  El resolver de busybox manda la consulta DNS asi, y recibia EBADF --
+                 * "nslookup: write to '10.0.0.1': Bad file descriptor" (medido); y OpenSSL y wget
+                 * escriben a sus sockets TCP con write() tambien. */
                 extern int64_t lucas_sys_sendto(lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
                 ret = lucas_sys_sendto(st, fd, buf_vaddr, count, 0, 0, 0);
+                if (ret == LUCAS_WAIT4_DEFERRED) return ret;
                 break;
             }
-            return -(int64_t)LX_EBADF;
         default:
             /* Legacy path: treat fd 1/2 as stdio for old-style initialised fds
              * (is_std == true but kind may still be INVALID in pre-T4 sotBoxes). */
@@ -1023,6 +1024,7 @@ typedef struct {
     uint8_t           pending_sig;   /* señal ya sacada de la entrada, por entregar */
     uint8_t           nopty;         /* `ssh host cmd`: un pipe, no un tty · sin disciplina */
     uint32_t          fg_pgid;       /* TIOCSPGRP · 0 = nadie lo fijo */
+    uint32_t          fg_guest;      /* el mismo, tal cual lo paso el invitado */
     struct lx_termios t;
     lucas_tty_line_t  line;          /* la linea canonica en edicion */
 } lucas_tty_t;
@@ -1034,7 +1036,7 @@ static lucas_tty_t *tty_get(int ti)
     lucas_tty_t *t = &g_tty[ti];
     if (!t->init) {
         lucas_tty_termios_default(&t->t);
-        t->fg_pgid = 0; t->pending_sig = 0; t->nopty = 0;
+        t->fg_pgid = 0; t->fg_guest = 0; t->pending_sig = 0; t->nopty = 0;
         lucas_tty_line_reset(&t->line);
         t->init = 1;
     }
@@ -1053,6 +1055,74 @@ void lucas_tty_note_fg(const lucas_state_t *st, uint32_t pgid)
 {
     tty_get(lucas_tty_index(st))->fg_pgid = pgid;
 }
+void lucas_tty_note_fg_guest(const lucas_state_t *st, uint32_t pgid)
+{
+    tty_get(lucas_tty_index(st))->fg_guest = pgid;
+}
+
+/* ¿La caja esta en el grupo en primer plano del tty?  Las que viven en procd se
+ * comparan por su pgid de procd; las que no (el shell de la ventana no se
+ * anuncia) por el pgid que ellas mismas ven (getpgrp).  Sin el segundo caso, ^C
+ * con el shell en primer plano (en el builtin `wait`) no le llegaba a nadie. */
+static int tty_in_fg(lucas_state_t *st, const lucas_tty_t *t)
+{
+    if (st->procd_slot) {
+        lucas_proc_view_t v;
+        return t->fg_pgid && lucas_proct_load(st->procd_slot, &v) == 0 && v.valid &&
+               v.pgid == t->fg_pgid;
+    }
+    extern int64_t lucas_sys_getpgrp(lucas_state_t *, uint64_t, uint64_t, uint64_t,
+                                     uint64_t, uint64_t, uint64_t);
+    int64_t g = lucas_sys_getpgrp(st, 0, 0, 0, 0, 0, 0);
+    return g > 0 && t->fg_guest && (uint32_t)g == t->fg_guest;
+}
+/* ¿Lector en segundo plano?  En Linux un proceso que lee del tty fuera del grupo
+ * en primer plano recibe SIGTTIN y se detiene; aca se queda estacionado sin
+ * recibir teclas hasta que `fg` lo pase adelante.  Sin esto `nc -l -p 9999 &`
+ * le robaba al shell una tecla de cada dos («cat» llegaba como «ct»).  Solo
+ * cuenta si OTRA caja de ese tty esta en primer plano: un calculo de grupo que
+ * falle nunca deja al terminal sin nadie que lea. */
+/* python/apk/apt corren en una caja del pool y el hijo del shell espera en su
+ * execve (lucas_pool_waiter_release): el grupo de trabajo es el de esa caja que
+ * espera, no el de la que corre. */
+static lucas_state_t *tty_job_box(lucas_state_t *st)
+{
+    extern lucas_state_t *sotbox_get_slot(int i);
+    if (st->pool_waiter_pid != 0) {
+        lucas_state_t *w = sotbox_get_slot(st->pool_waiter_slot);
+        if (w && !w->exited && w->synthetic_pid == st->pool_waiter_pid) return w;
+    }
+    return st;
+}
+
+static int tty_bg_reader(lucas_state_t *st)
+{
+    extern lucas_state_t *sotbox_get_slot(int i);
+    int ti = lucas_tty_index(st);
+    lucas_tty_t *t = tty_get(ti);
+    if (!t->fg_pgid && !t->fg_guest) return 0;
+    lucas_state_t *job = tty_job_box(st);
+    if (tty_in_fg(job, t)) return 0;
+    for (int k = 0; k < SOTBOX_MAX_SLOTS; ++k) {
+        lucas_state_t *o = sotbox_get_slot(k);
+        if (!o || o == st || o == job || o->exited || lucas_tty_index(o) != ti) continue;
+        if (o->pool_waiter_pid != 0) continue;   /* cuenta por su caja que espera */
+        if (tty_in_fg(o, t)) {
+            static uint32_t s_seen[8];   /* una vez por lector, no por tecla */
+            int seen = 0;
+            for (int q = 0; q < 8; ++q) if (s_seen[q] == (uint32_t)st->synthetic_pid) seen = 1;
+            if (!seen) {
+                static int s_i;
+                s_seen[s_i++ & 7] = (uint32_t)st->synthetic_pid;
+                printf("[tty] pid=%d lee fuera del primer plano (pid=%d lo tiene) · espera su fg\n",
+                       st->synthetic_pid, o->synthetic_pid);
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Una sesion SSH nueva en la ranura: su tty arranca de cero, sin el termios ni
  * el grupo de la sesion anterior. */
 void lucas_tty_reset(int ti)
@@ -1081,7 +1151,10 @@ static int lucas_console_src_getbyte_raw(lucas_state_t *st)
     if (g_console_focus_slot >= 0 && st->slot_index != g_console_focus_slot) {
         extern lucas_state_t *sotbox_get_slot(int i);
         lucas_state_t *fg = sotbox_get_slot(g_console_focus_slot);
-        if (fg && fg->console_src == st->console_src) {
+        /* El foco lo toma toda caja del pool al arrancar (deferred_launch), tambien
+         * la de un job en segundo plano: `python3 -m http.server &` dejaba al shell
+         * sin una sola tecla.  Un job de fondo no retiene el foco. */
+        if (fg && fg->console_src == st->console_src && !tty_bg_reader(fg)) {
             /* Se va a esperar · soltar lo acumulado antes de dormir. */
             if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING)
                 { g_so_why = 2; lucas_shell_out_flush(st->ssh_ring_slot); }
@@ -1197,11 +1270,10 @@ static void tty_deliver(int ti, int sig)
         }
     }
     int hit = 0, focus_done = 0;
-    for (int slot = 0; slot < SOTBOX_MAX_SLOTS && t->fg_pgid; ++slot) {
+    for (int slot = 0; slot < SOTBOX_MAX_SLOTS && (t->fg_pgid || t->fg_guest); ++slot) {
         lucas_state_t *st = sotbox_get_slot(slot);
-        if (!st || st->exited || lucas_tty_index(st) != ti || !st->procd_slot) continue;
-        lucas_proc_view_t v;
-        if (lucas_proct_load(st->procd_slot, &v) != 0 || !v.valid || v.pgid != t->fg_pgid) continue;
+        if (!st || st->exited || lucas_tty_index(st) != ti) continue;
+        if (!tty_in_fg(st, t)) continue;
         /* python/apk/apt corren en una caja del pool, y el hijo del shell solo
          * ESPERA en su execve hasta que esa caja termine (lucas_pool_waiter_release).
          * La señal es para la caja que corre: al terminar, libera al que espera
@@ -1290,7 +1362,7 @@ static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
                                           uint64_t count)
 {
     if (count == 0) return 0;
-    int b = lucas_console_src_getbyte(st);
+    int b = tty_bg_reader(st) ? -1 : lucas_console_src_getbyte(st);
     /* ^D lo resuelve la disciplina de linea: en canonico es EOF (read = 0); en
      * crudo llega como el byte 0x04 y el programa decide, como en Linux.  Aca habia
      * un atajo que devolvia EOF al REPL enfocado aunque estuviera en crudo, y el
@@ -1616,8 +1688,14 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 rc = lucas_tcp_recv(st, fd, buf_vaddr, count);  /* routes to the right stack */
                 goto out;
             }
-            rc = -(int64_t)LX_EBADF;
-            goto out;
+            /* read(2) sobre un socket ES recv(2) sin flags (ver el write). */
+            {
+                extern int64_t lucas_sys_recvfrom(lucas_state_t *, uint64_t, uint64_t,
+                                                  uint64_t, uint64_t, uint64_t, uint64_t);
+                rc = lucas_sys_recvfrom(st, fd, buf_vaddr, count, 0, 0, 0);
+                if (rc == LUCAS_WAIT4_DEFERRED) return rc;   /* park: propagar */
+                goto out;
+            }
         default:
             break;
     }
@@ -1659,7 +1737,12 @@ void lucas_console_resume_parked(void)
         if (!st || st->exited) continue;   /* terminada por ^C: su teardown la barre */
         if (lucas_park_find(st, LUCAS_PARK_CONSOLE) < 0) continue;
         /* Focus: don't wake a non-focused box (the shell parked behind a REPL). */
-        if (g_console_focus_slot >= 0 && slot != g_console_focus_slot) continue;
+        if (g_console_focus_slot >= 0 && slot != g_console_focus_slot) {
+            extern lucas_state_t *sotbox_get_slot(int i);
+            lucas_state_t *fh = sotbox_get_slot(g_console_focus_slot);
+            if (!fh || fh->exited || !tty_bg_reader(fh)) continue;   /* foco de un job de fondo: no cuenta */
+        }
+        if (tty_bg_reader(st)) continue;   /* job en segundo plano: espera su `fg` */
 
         int64_t r;
         if (st->console_wait_kind == LUCAS_CONSOLE_WAIT_POLL) {
