@@ -95,6 +95,48 @@ int main(void) {
     console_fb_putc('y');                                   /* el \n si avanza */
     CHECK(fg_in(fb, stride, W, H, 0, 16, 16, 16) > 0 || fg_in(fb, stride, W, H, 0, 24, 24, 24) > 0);
 
+    /* ESC 7 / ESC 8 (guardar/restaurar cursor, la barra de apk): no imprimen
+     * nada, y despues de ESC 8 lo que se escribe pisa la celda guardada. */
+    console_fb_init();
+    console_fb_putc(0x1b); console_fb_putc('7');
+    CHECK(fg_in(fb, stride, W, H, 0, 0, W, H) == 0);        /* ni un '7' */
+    console_fb_putc('A');
+    console_fb_putc(0x1b); console_fb_putc('8');
+    CHECK(fg_in(fb, stride, W, H, 0, 0, W, H) > 0);         /* la 'A' sigue */
+    console_fb_putc(' ');                                   /* pisa la 'A' en la celda 0 */
+    CHECK(fg_in(fb, stride, W, H, 0, 0, W, H) == 0);        /* ni un '8', y la 'A' borrada */
+
+    /* Salto diferido: llenar el renglon hasta la ultima columna NO baja todavia
+     * (un \r despues vuelve al mismo renglon, como en un terminal real). */
+    {
+        /* alto de celda medido: primer pixel de '#' en el renglon 0 y en el 1 */
+        int y0 = -1, y1 = -1;
+        console_fb_init(); console_fb_putc('#');
+        for (int y = 0; y < H && y0 < 0; ++y) if (fg_in(fb, stride, W, H, 0, y, W, 1)) y0 = y;
+        console_fb_init(); console_fb_putc('\n'); console_fb_putc('#');
+        for (int y = 0; y < H && y1 < 0; ++y) if (fg_in(fb, stride, W, H, 0, y, W, 1)) y1 = y;
+        int cell = y1 - y0;
+        CHECK(y0 >= 0 && cell > 0);
+        /* columnas: se escribe hasta que un caracter mas cae en el renglon 1 */
+        console_fb_init();
+        int cols = 0;
+        while (cols < 64) {
+            console_fb_putc('#');
+            if (fg_in(fb, stride, W, H, 0, cell, W, H - cell)) break;
+            ++cols;
+        }
+        /* con salto diferido el renglon 1 se ensucia recien con el caracter cols+1 */
+        console_fb_init();
+        for (int i = 0; i < cols; ++i) console_fb_putc('#');
+        CHECK(fg_in(fb, stride, W, H, 0, cell, W, H - cell) == 0);
+        console_fb_putc('\r'); console_fb_putc('#');
+        CHECK(fg_in(fb, stride, W, H, 0, cell, W, H - cell) == 0);   /* \r volvio al MISMO renglon */
+        /* y el contador de arriba: sin diferir, cols da una menos que las columnas,
+         * porque el ultimo caracter de la fila ya saltaba; aca se verifica que
+         * el renglon entero (hasta el borde) entra en una fila. */
+        CHECK(cols * cell >= W - cell);
+    }
+
     if (!fails) printf("console_fb_unit: ALL PASS\n");
     return fails ? 1 : 0;
 }

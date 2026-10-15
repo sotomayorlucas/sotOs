@@ -46,6 +46,10 @@ static uint32_t g_grid[GRID_MAXR][GRID_MAXC];
 static uint32_t g_alt_saved[GRID_MAXR][GRID_MAXC];
 static int g_alt_on, g_alt_cx, g_alt_cy;
 static int g_priv;            /* la secuencia CSI en curso es privada (ESC[?...) */
+/* Cursor guardado por ESC 7 / CSI s (y restaurado por ESC 8 / CSI u).  apk dibuja
+ * su barra de progreso asi; sin esto el 7 y el 8 salian impresos y la barra se
+ * mezclaba con la linea siguiente («87 98% ####»). */
+static int g_sv_cx, g_sv_cy;
 /* Recorte (console_fb_set_clip): una linea mas ancha que la pantalla no se parte;
  * la ultima columna muestra '>' y el resto se descarta, como `less -S`. */
 static int g_clip, g_clip_marked;
@@ -177,7 +181,13 @@ void console_fb_putc(char ch) {
             g_in = 0; return;
         }
     }
-    if (g_esc == 1) { g_esc = (c=='[')?2:0; if(g_esc==2){g_nparam=0;g_params[0]=0;g_priv=0;} g_in=0; return; }
+    if (g_esc == 3) { g_esc = 0; g_in = 0; return; }   /* designador de ESC ( / ESC ) */
+    if (g_esc == 1) {
+        if (c=='7') { g_sv_cx=g_cx; g_sv_cy=g_cy; g_esc=0; g_in=0; return; }
+        if (c=='8') { g_cx=g_sv_cx; g_cy=g_sv_cy; if(g_cy>=g_rows)g_cy=g_rows-1; g_esc=0; g_in=0; return; }
+        if (c=='('||c==')') { g_esc=3; g_in=0; return; }
+        g_esc = (c=='[')?2:0; if(g_esc==2){g_nparam=0;g_params[0]=0;g_priv=0;} g_in=0; return;
+    }
     if (g_esc == 2) {
         /* Modos privados (ESC[?25l cursor, ESC[?1049h pantalla alternativa de vi/top/less):
          * el '?' no es un parametro, y sin esto cortaba la secuencia y el resto
@@ -207,6 +217,8 @@ void console_fb_putc(char ch) {
         else if (c=='B'){ int n=g_params[0]?g_params[0]:1; g_cy+=n; if(g_cy>=g_rows)g_cy=g_rows-1; } /* cursor down  */
         else if (c=='C'){ int n=g_params[0]?g_params[0]:1; g_cx+=n; if(g_cx>=g_cols)g_cx=g_cols-1; } /* cursor right */
         else if (c=='D'){ int n=g_params[0]?g_params[0]:1; g_cx-=n; if(g_cx<0)g_cx=0; }       /* cursor left  */
+        else if (c=='s'){ g_sv_cx=g_cx; g_sv_cy=g_cy; }
+        else if (c=='u'){ g_cx=g_sv_cx; g_cy=g_sv_cy; if(g_cy>=g_rows)g_cy=g_rows-1; }
         else if (c=='H'){ g_cy=g_params[0]?g_params[0]-1:0; g_cx=(g_nparam>=1&&g_params[1])?g_params[1]-1:0;
                           if(g_cy>=g_rows)g_cy=g_rows-1;
                           if(g_cx>=g_cols)g_cx=g_cols-1; }
@@ -229,9 +241,15 @@ void console_fb_putc(char ch) {
                     }
                     break;
                 }
+                /* Salto DIFERIDO, como un terminal real: escribir la ultima
+                 * columna deja el cursor «pendiente» y el salto ocurre con el
+                 * PROXIMO caracter.  Saltar enseguida hacia scroll con una linea
+                 * de ancho exacto (la barra de apk) antes de que ESC 8 o un \r
+                 * la redibujaran en su lugar. */
+                if (g_cx >= g_cols && !g_clip) newline();
                 draw_glyph(g_cx,g_cy,c);
                 fbflush(g_cx*CELL,g_cy*CELL,CELL,CELL);
-                g_cx++; if(g_cx>=g_cols && !g_clip) newline();
+                g_cx++;
             }
             break;
     }

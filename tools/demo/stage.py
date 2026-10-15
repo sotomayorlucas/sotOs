@@ -320,6 +320,21 @@ class Stage:
         time.sleep(1.0)               # el prompt ya se dibujo; la tecla no se pierde
         base = self.offset()
         self.type_line(password)
+        if os.environ.get("SOTOS_DEMO_EGRESS") == "on":
+            # Con internet de verdad la red del ATACANTE tambien tiene que estar
+            # en ON: el asistente la arranca en GUARDED (sinkhole del TCP).  En
+            # la pantalla de servicios es la tercera opcion y espacio la rota
+            # GUARDED -> OFF -> ON.
+            if self.wait(r"Deception features", 20, start=base) is not None:
+                time.sleep(0.5)
+                self.sendkey("ret")
+                if self.wait(r"Session services", 20, start=base) is not None:
+                    time.sleep(0.5)
+                    for k in ("j", "j", "spc", "spc"):
+                        self.sendkey(k)
+                        time.sleep(0.4)
+                    if self.wait(r"Attacker network: ON", 10, start=base) is None:
+                        raise StageError("could not set the attacker network to ON")
         # Cada etapa del asistente avanza con Enter; un Enter de mas en la
         # consola del operador es una linea vacia, inofensivo.
         for _ in range(10):
