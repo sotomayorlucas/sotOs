@@ -568,6 +568,87 @@ ACT3_HANDS = [
     ),
 ]
 
+# ── ACTO 3b (showcase-net) · INTERNET DE VERDAD ────────────────────────────
+#
+# Con egress ON (`--egress on`, que ademas pone la red del atacante en ON en el
+# asistente) la sesion contenida sale a internet de verdad: TLS contra Google,
+# el repositorio de Alpine, PyPI, GitHub por SSH, y un servidor propio en
+# loopback.  Nada de esto es sintetico.  No se usa ifconfig.me: el video
+# mostraria la IP publica de quien lo graba.
+ACT3_NET = [
+    Beat(
+        key="a3n.frame", act=3, view="operator",
+        send="banner ACT 3b - THE INTERNET IS REAL",
+        say="Now with egress on. Everything from here goes out to the real internet.",
+        expect=OPERATOR_PROMPT, budget=20, settle=1.5,
+    ),
+    Beat(
+        key="a3n.back", act=3, view="attacker",
+        say="The attacker's shell again.",
+        expect=BOOT_READY, budget=90, settle=2.0,
+    ),
+    Beat(
+        key="a3n.tls", act=3, view="attacker",
+        send="curl -sI https://www.google.com | head -1",
+        say="TLS to Google, through the decoy's own TCP stack.",
+        expect=r"HTTP/[0-9.]+ 200", budget=60, settle=1.5,
+    ),
+    Beat(
+        key="a3n.apkup", act=3, view="attacker", send="apk update",
+        say="The real Alpine repository...",
+        expect=r"distinct packages available", budget=180, settle=1.5,
+    ),
+    Beat(
+        key="a3n.apkadd", act=3, view="attacker", send="apk add jq",
+        say="...and a real package install.",
+        expect=r"OK: [0-9]+ MiB in [0-9]+ packages", budget=300, settle=1.5,
+    ),
+    Beat(
+        key="a3n.jq", act=3, view="attacker",
+        send="""echo '{"talk":"arsenal"}' | jq -r '.talk | ascii_upcase'""",
+        say="The binary they just downloaded runs as itself.",
+        expect=r"ARSENAL", budget=30, settle=1.5,
+    ),
+    Beat(
+        key="a3n.pip", act=3, view="attacker", send="pip3 install six",
+        say="PyPI works too.",
+        expect=r"Successfully installed six", budget=300, settle=1.5,
+    ),
+    Beat(
+        key="a3n.pyimport", act=3, view="attacker",
+        send="python3 -c \"import six; print('six', six.__version__)\"",
+        say="And the package imports.",
+        expect=r"six 1\.[0-9]+", budget=120, settle=1.5,
+    ),
+    Beat(
+        key="a3n.ssh", act=3, view="attacker",
+        send="ssh -o StrictHostKeyChecking=no git@github.com",
+        say="Real SSH to GitHub: the server answers, and it doesn't know their key.",
+        expect=r"Permission denied \(publickey\)", budget=90, settle=1.5,
+    ),
+    Beat(
+        key="a3n.srv", act=3, view="attacker",
+        send="cd /tmp && python3 -m http.server 8000 > /dev/null 2>&1 &",
+        say="They start their own web server in the background...",
+        expect=None, budget=10, settle=20.0, required=False,
+    ),
+    Beat(
+        key="a3n.local", act=3, view="attacker",
+        send="curl -s http://127.0.0.1:8000/ | grep -o '<title>[^<]*'",
+        say="...and the loopback works like on any Linux host.",
+        expect=r"<title>Directory listing", budget=60, settle=1.5,
+    ),
+    Beat(
+        key="a3n.kill", act=3, view="attacker", send="cd; kill %1",
+        say="", expect=None, budget=10, settle=2.0, required=False,
+    ),
+    Beat(
+        key="a3n.flip", act=3, view="operator",
+        say="Every one of those connections was recorded on the operator side.",
+        expect=OPERATOR_VIEW, budget=90, settle=2.0,
+    ),
+]
+
 VERIFIED = ("short", "safe")
 
 # El perfil que corre quien escribe el comando sin pensar. Tiene que ser uno
@@ -601,6 +682,9 @@ PROFILES = {
     # Ctrl-D, read, vi, top, el REPL de python), que es lo que un visitante hace
     # primero en la mesa.  Sin red ni Wine.  ~7 min.
     "showcase": ACT1 + ACT2_OFFLINE + ACT3_HANDS + ACT4,
+    # showcase + internet de verdad (acto 3b).  NECESITA `--egress on`: sin red
+    # real los beats de apk/pip/ssh fallan, y eso es lo correcto.  ~11 min.
+    "showcase-net": ACT1 + ACT2_OFFLINE + ACT3_HANDS + ACT3_NET + ACT4,
     # El Acto 5 solo, para grabarlo aparte (ver el comentario de ACT5_DAVE).
     "dave": ACT5_DAVE,
 }

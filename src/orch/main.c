@@ -2429,6 +2429,12 @@ const char *const CANARY_PY_ENVP[] = {
     "PYTHONPATH=/usr/lib/python3.12/site-packages",
     "PIP_DISABLE_PIP_VERSION_CHECK=1",
     "SSL_CERT_FILE=/etc/ssl/cert.pem",
+    /* El zip de la stdlib trae los dist-info de pip/setuptools/wheel en su raiz
+     * (setuptools necesita sus entry points) y el buscador legado de pip los ve
+     * como eggs: cada `pip install` imprimia «DEPRECATION: Loading egg at
+     * /install/lib/python312.zip», que ademas nombra un prefijo que ningun
+     * Alpine tiene.  Se filtra ESE aviso, por el comienzo del mensaje. */
+    "PYTHONWARNINGS=ignore:DEPRECATION",   /* pip antepone «DEPRECATION: »; -W no admite «:» en el mensaje */
     NULL,
 };
 
