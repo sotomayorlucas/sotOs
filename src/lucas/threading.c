@@ -851,7 +851,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     }
 
     /* If CLONE_SETTLS, set the new TCB's FS base to `tls`. */
-    if (tls) {
+    if (tls && tls < LX_TASK_SIZE_MAX) {   /* no canonica: el kernel caeria (syscalls.h) */
         int terr = seL4_TCB_SetTLSBase(new_tcb, tls);
         if (terr) {
             printf("[clone] SetTLSBase(tls=0x%lx) failed err=%d · continuing\n",

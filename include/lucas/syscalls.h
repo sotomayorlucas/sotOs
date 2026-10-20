@@ -166,6 +166,13 @@
 #define LX_CLONE_NEWNS          0x00020000ull
 #define LX_CLONE_SYSVSEM        0x00040000ull
 #define LX_CLONE_SETTLS         0x00080000ull
+/* TASK_SIZE_MAX de Linux x86-64 (paginacion de 4 niveles).  Una base FS/GS desde
+ * aca para arriba es EPERM en arch_prctl y en clone(CLONE_SETTLS).  No es solo
+ * semantica: la invocacion TCB_SetTLSBase de seL4 guarda el valor sin sanearlo
+ * (WriteRegisters si lo sanea) y una base no canonica hace caer al KERNEL con #GP
+ * en x86_write_fs_base_impl al cambiar de contexto.  Lo encontro sysfuzz
+ * (semilla 0x520b: clone con tls=0xec5ef429739019a2). */
+#define LX_TASK_SIZE_MAX        0x00007ffffffff000ull
 #define LX_CLONE_PARENT_SETTID  0x00100000ull
 #define LX_CLONE_CHILD_CLEARTID 0x00200000ull
 #define LX_CLONE_DETACHED       0x00400000ull

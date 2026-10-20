@@ -103,6 +103,10 @@ GRAPH_END = r"\[graph\] END"                 # observado: sottrace graph
 # es LA falla catastrofica, y se detectaba solo de rebote porque venia
 # acompanada de un code=139. Un abort sin 139 habria pasado en verde.
 HOST_FAULTS = (
+    # El KERNEL cayo (excepcion en modo supervisor): la maquina entera paro.
+    # Faltaba, y sysfuzz lo destapo: un clone con TLS no canonica tiraba seL4
+    # y el arnes lo leia como "el padre no avanza" en vez de como lo que era.
+    r"KERNEL EXCEPTION",
     r"seL4 root server abort",
     r"slot is not free",
     r"Invocation of invalid cap",

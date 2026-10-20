@@ -253,6 +253,7 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
     seL4_CPtr tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     switch (code) {
         case LX_ARCH_SET_FS: {
+            if (addr >= LX_TASK_SIZE_MAX) return -(int64_t)LX_EPERM;   /* ver syscalls.h */
             /* seL4 x86_64 provides seL4_TCB_SetTLSBase to set the FS base. */
             int err = seL4_TCB_SetTLSBase(tcb, addr);
             if (err) {
@@ -263,6 +264,7 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
             return 0;
         }
         case LX_ARCH_SET_GS: {
+            if (addr >= LX_TASK_SIZE_MAX) return -(int64_t)LX_EPERM;
             /* WINE-M1 · the Windows TEB lives in the %gs base: ntdll reads the
              * TEB self-pointer via `mov %gs:0x30,%rax`.  seL4 has no SetGSBase
              * (SetTLSBase is FS-only), but seL4_UserContext carries gs_base
@@ -1142,6 +1144,10 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
                                           const lucas_thread_start_t *);
         /* NULL = semantica de clone · el hilo reanuda el camino del que llamo.
          * El parametro lo usa daVE, que arranca en una direccion elegida. */
+        /* Como Linux: la TLS cuenta solo con CLONE_SETTLS, y una fuera del
+         * espacio de usuario es EPERM antes de crear nada (ver syscalls.h). */
+        if (!(flags & LX_CLONE_SETTLS)) tls = 0;
+        else if (tls >= LX_TASK_SIZE_MAX) return -(int64_t)LX_EPERM;
         return lucas_thread_clone(st, newsp, tls, flags, ctid, NULL);
     }
 
