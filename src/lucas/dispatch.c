@@ -139,6 +139,18 @@ int64_t lucas_sys_getgroups       (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_mremap          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_clock_getres    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_umask           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* handlers_misc.c · las syscalls chicas que faltaban */
+int64_t lucas_sys_eventfd         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_fadvise64       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getpriority     (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_mlock2          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_mlockall        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_munlockall      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_personality     (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_readahead       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setpriority     (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_sync            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_syncfs          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_setrlimit       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getrusage       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_times           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -412,7 +424,7 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
  * default, which would mask real gaps with synthetic success. */
 static const unsigned int safe_noop[] = {
     LX_SYS_madvise,     /* 28  · memory-use advice · hint only */
-    LX_SYS_fadvise64,   /* 221 · file-access advice · hint only */
+    /* fadvise64 ya no esta aca: como fsync (abajo), el consejo se ignora pero el fd se valida — handlers_misc.c */
     LX_SYS_sched_yield, /* 24  · cooperative yield · returning 0 is valid */
     LX_SYS_mlock,       /* 149 · best-effort page lock · no swap in sotOs */
     LX_SYS_munlock,     /* 150 · inverse of mlock */
@@ -593,6 +605,17 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_mremap:          return lucas_sys_mremap;
         case LX_SYS_clock_getres:    return lucas_sys_clock_getres;
         case LX_SYS_umask:           return lucas_sys_umask;
+        case LX_SYS_personality:      return lucas_sys_personality;
+        case LX_SYS_getpriority:      return lucas_sys_getpriority;
+        case LX_SYS_setpriority:      return lucas_sys_setpriority;
+        case LX_SYS_sync:             return lucas_sys_sync;
+        case LX_SYS_syncfs:           return lucas_sys_syncfs;
+        case LX_SYS_fadvise64:        return lucas_sys_fadvise64;
+        case LX_SYS_readahead:        return lucas_sys_readahead;
+        case LX_SYS_mlockall:         return lucas_sys_mlockall;
+        case LX_SYS_munlockall:       return lucas_sys_munlockall;
+        case LX_SYS_mlock2:           return lucas_sys_mlock2;
+        case LX_SYS_eventfd:          return lucas_sys_eventfd;
         case LX_SYS_setrlimit:       return lucas_sys_setrlimit;
         case LX_SYS_getrusage:       return lucas_sys_getrusage;
         case LX_SYS_times:           return lucas_sys_times;

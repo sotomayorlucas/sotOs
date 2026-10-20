@@ -1614,6 +1614,11 @@ test-ssh-kex-unit:
     /tmp/ssh_kex_unit
 
 # Pillar 3 · host unit test for the sottrace ring + the v2.8 deception-monitor formatter.
+# lucAs · las syscalls chicas que faltaban (src/lucas/handlers_misc.c): nice/renice, sync -f, times, posix_fadvise sobre un fd cerrado,
+# por las herramientas reales de la distro y sin un ENOSYS en el log.  VM real; una a la vez; usa el ssh del host (no bajo bwrap).
+test-lucas-misc-syscalls:
+    python3 tools/lucas-misc-syscalls-gate.py
+
 test-sottrace-unit:
     cc -I include src/sottrace/trace.c src/test/sottrace_unit/sottrace_unit.c -o /tmp/sottrace_unit
     /tmp/sottrace_unit

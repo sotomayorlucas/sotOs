@@ -261,7 +261,6 @@
 #define LX_SYS_mremap             25   /* mremap · musl realloc / pymalloc arena grow */
 #define LX_SYS_umask              95   /* umask · cpython posixmodule init r-m-w probe */
 #define LX_SYS_getrusage          98   /* getrusage · resource module + _PyImport_BootstrapImp */
-#define LX_SYS_times             100  /* handlers_proc.c · CPU en cero, ticks desde el arranque */
 #define LX_SYS_setrlimit          160  /* setrlimit · Py_Main RLIMIT_STACK on some pyconfig.h builds */
 #define LX_SYS_clock_getres       229  /* clock_getres · import time during module init */
 #define LX_SYS_clock_nanosleep    230  /* clock_nanosleep · Python time.sleep() on modern libc */
@@ -399,5 +398,18 @@
 #define LX_SYS_perf_event_open   298
 #define LX_SYS_bpf               321
 #define LX_SYS_finit_module      313
+
+/* las syscalls chicas que faltaban · src/lucas/handlers_misc.c */
+#define LX_SYS_personality       135  /* handlers_misc.c */
+#define LX_SYS_getpriority       140  /* handlers_misc.c */
+#define LX_SYS_setpriority       141  /* handlers_misc.c */
+#define LX_SYS_times             100  /* handlers_misc.c */
+#define LX_SYS_sync              162  /* handlers_misc.c */
+#define LX_SYS_syncfs            306  /* handlers_misc.c */
+#define LX_SYS_readahead         187  /* handlers_misc.c */
+#define LX_SYS_mlockall          151  /* handlers_misc.c */
+#define LX_SYS_munlockall        152  /* handlers_misc.c */
+#define LX_SYS_mlock2            325  /* handlers_misc.c */
+#define LX_SYS_eventfd           284  /* handlers_misc.c */
 
 #endif /* SOTOS_LUCAS_SYSCALLS_H */

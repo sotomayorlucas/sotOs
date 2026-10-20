@@ -1229,24 +1229,6 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
  *             and skips seL4_Reply; when the child exits,
  *             sotbox_try_wakeup_waiter sends to the saved reply cap.
  */
-/* times(buf) · la CPU va en cero (este arbol no la cuenta por caja, ver wait4) y
- * el valor de retorno son los ticks de 1/100 s desde el arranque, con el uptime
- * que declara la persona.  No existia: ENOSYS. */
-int64_t lucas_sys_times(lucas_state_t *st, uint64_t buf,
-                        uint64_t _1, uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
-{
-    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
-    if (buf) {
-        static const int64_t tms[4];
-        if (lucas_copy_to_client(st, (uintptr_t)buf, tms, sizeof(tms)) != 0)
-            return -(int64_t)LX_EFAULT;
-    }
-    extern int64_t lucas_persona_uptime_offset(void);
-    int64_t s = 0, ns = 0;
-    lucas_now_monotonic(&s, &ns);
-    return (s + lucas_persona_uptime_offset()) * 100 + ns / 10000000;
-}
-
 int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
                         uint64_t options, uint64_t rusage,
                         uint64_t _4, uint64_t _5) {

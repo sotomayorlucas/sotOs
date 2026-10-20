@@ -1068,6 +1068,10 @@ typedef struct lucas_state {
      * these, or a child fires an alarm its parent armed. */
     int64_t     alarm_deadline_ns;
     int64_t     alarm_interval_ns;   /* 0 = one-shot */
+    /* getpriority/setpriority y personality (handlers_misc.c) · por PROCESO y heredados por fork, como en Linux (fork copia el
+     * struct y estos SI se heredan, a diferencia de la alarma) */
+    int8_t      nice;                /* -20..19 */
+    uint32_t    personality;         /* PER_LINUX = 0 + banderas (ADDR_NO_RANDOMIZE de `setarch -R`) */
 
     /* TIER1-REVOKE-GATES · operator-visible counter incremented every
      * time the Tier-1 gates actively deny an escape attempt: a write on
