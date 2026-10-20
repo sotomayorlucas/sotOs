@@ -592,22 +592,22 @@ void sotbox_destroy(int slot) {
         if (cerrados)
             printf("[p2a] destroy slot=%d · cerrados %d extremo(s) de pipe "
                    "(los pares ven EOF)\n", slot, cerrados);
-        /* Lo mismo con los extremos AF_UNIX (socketpair, rendezvous) y los
-         * listeners de loopback: openssl, hijo de `wget https://…`, salia con
-         * el socketpair abierto y wget esperaba su EOF para siempre; y un
-         * `nc -l` muerto dejaba su puerto ocupado. */
+        /* Lo mismo con los sockets de una caja que muere por señal o fault (el
+         * exit normal ya los cierra en lucas_close_all_fds): la conexion TCP, el
+         * extremo AF_UNIX/loopback y el listener.  Todos estan contados, asi que
+         * cerrar la copia de esta caja no le corta nada a otra que la comparta. */
         extern void lucas_unix_close_fd(lucas_state_t *, int);
+        extern void lucas_socket_close_conn(lucas_state_t *, uint64_t);
         int ucerr = 0;
         for (int fd = 0; fd < LUCAS_MAX_FDS; ++fd) {
             if (st->fds[fd].kind != LUCAS_FD_SOCKET) continue;
-            if (!st->fds[fd].unix_chan_idx1 && !st->fds[fd].unix_listener_idx1) continue;
+            lucas_socket_close_conn(st, (uint64_t)fd);
             lucas_unix_close_fd(st, fd);
-            st->fds[fd].unix_chan_idx1 = 0;
-            st->fds[fd].unix_listener_idx1 = 0;
+            st->fds[fd].kind = LUCAS_FD_INVALID;
             ++ucerr;
         }
         if (ucerr)
-            printf("[p2a] destroy slot=%d · cerrados %d socket(s) unix/loopback\n", slot, ucerr);
+            printf("[p2a] destroy slot=%d · cerrados %d socket(s)\n", slot, ucerr);
     }
 
     /* Teorema 1f · los cslots que los parks todavia tengan.  Sin esto una caja
@@ -1136,6 +1136,7 @@ int sotbox_dump_zombies(orch_status_entry_t *entries, int max, int start_idx) {
 /* 9w · `want` es una IDENTIDAD (proc_id) o -1; una entrada legada (proc_id=0)
  * se matchea por pid. out_display devuelve el display ANOTADO al morir. */
 int sotbox_reap_x(int64_t want, int caller_pid, int *out_exit, int *out_display) {
+    g_last_reap_signal = 0;   /* esta cosecha dice la suya (ver sotbox_try_wakeup_waiter_x) */
     for (int i = 0; i < MAX_ZOMBIES; ++i) {
         if (!g_zombies[i].waiting) continue;
         if (want != -1) {
@@ -1319,8 +1320,13 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
          *
          * Se vio en MMapTest.MapDevZeroSegfaultAfterUnmap, que comprueba
          * WIFSIGNALED && WTERMSIG == SIGSEGV y recibia WIFEXITED con 139. */
-        extern int sotbox_exit_signal_of(int pid);   /* definido mas abajo */
-        int csig = sotbox_exit_signal_of(exited_pid);
+        /* La señal del zombi que ACABA DE COSECHARSE (sotbox_reap_x, por su
+         * proc_id), no la de cualquier registro con el mismo pid: los pids son
+         * ranura+1 y se reusan, y el zombi de una caja del pool muerta por ^C
+         * (sin padre que la coseche) seguia ahi con exit_signal=2 — cada proceso
+         * siguiente de esa ranura se reportaba «muerto por SIGINT» y ash
+         * abortaba el resto de la linea. */
+        int csig = g_last_reap_signal;
         int wstatus = csig ? (csig & 0x7f) : ((exit_code & 0xff) << 8);
         if (st->waiting_status_vaddr) {
             (void)lucas_copy_to_client(st, st->waiting_status_vaddr,

@@ -453,6 +453,74 @@ void orch_record_python_waiter(int slot, int pid)
  * que hay que acordarse de tocar; la cuarta vez no se acordo nadie.
  *
  * Con `conn` en 0 la caja queda como estaba: salida al serial, no al cable. */
+/* La caja del pool hereda de la que ESPERA (el hijo del shell que pidio python/
+ * apk/apt) su cwd y sus fds 0-2.  Sin esto `cd /tmp && python3 -m http.server`
+ * servia /, y `python3 ... > /dev/null 2>&1` o `apk update > log` escribian igual
+ * en la terminal: la redireccion del shell se perdia en el cambio de caja.  Un fd
+ * de terminal (STDIO) no se copia: la caja ya tiene la consola de la sesion.  Las
+ * copias se cuentan como en fork, y el exit de la caja las suelta. */
+static void orch_pool_inherit_from_waiter(lucas_state_t *box, int w_slot, int w_pid)
+{
+    extern lucas_state_t *sotbox_get_slot(int i);
+    extern void lucas_pipe_add_reader(struct lucas_pipe *);
+    extern void lucas_pipe_add_writer(struct lucas_pipe *);
+    extern void lucas_socket_addref(lucas_fd_t *);
+    if (!box || w_pid == 0) return;
+    lucas_state_t *w = sotbox_get_slot(w_slot);
+    if (!w || w->exited || w->synthetic_pid != w_pid) return;
+    memcpy(box->cwd, w->cwd, sizeof(box->cwd));
+    for (int fd = 0; fd < 3; ++fd) {
+        lucas_fd_t *src = &w->fds[fd];
+        lucas_fd_t *dst = &box->fds[fd];
+        switch (src->kind) {
+        case LUCAS_FD_NULL: case LUCAS_FD_ZERO: case LUCAS_FD_URANDOM:
+            *dst = *src; dst->ofd1 = 0;
+            break;
+        case LUCAS_FD_PIPE_READ:
+            if (!src->pipe) break;
+            *dst = *src; dst->ofd1 = 0; lucas_pipe_add_reader(src->pipe);
+            break;
+        case LUCAS_FD_PIPE_WRITE:
+            if (!src->pipe) break;
+            *dst = *src; dst->ofd1 = 0; lucas_pipe_add_writer(src->pipe);
+            break;
+        case LUCAS_FD_SOCKET:
+            *dst = *src; dst->ofd1 = 0; lucas_socket_addref(dst);
+            break;
+        case LUCAS_FD_VFS:
+            if (!src->mount || !src->handle || !src->mount->ops || !src->mount->ops->dup_handle) break;
+            /* Un dispositivo (la tty, una pty, /dev/console) NO: la caja ya habla
+             * con la consola de la sesion por su propio camino, y una copia del
+             * dispositivo le quitaba la terminal. */
+            if (src->mount->prefix && strncmp(src->mount->prefix, "/dev", 4) == 0) break;
+            if (src->mount->ops->fstat) {
+                struct lx_stat dsb;
+                memset(&dsb, 0, sizeof(dsb));
+                if (src->mount->ops->fstat(src->mount->backend_state, src->handle, &dsb) == 0) {
+                    uint32_t fmt = dsb.st_mode & 0170000u;
+                    if (fmt == 0020000u || fmt == 0060000u) break;   /* S_IFCHR / S_IFBLK */
+                }
+            }
+            {
+                void *nh = src->mount->ops->dup_handle(src->mount->backend_state, src->handle);
+                if (!nh) break;
+                int64_t cur = *lucas_fd_cursor(w, src);
+                *dst = *src;
+                dst->handle = nh;
+                dst->ofd1   = 0;            /* descripcion propia: otra caja, otra tabla */
+                dst->lazy_pinned = 0;
+                dst->cursor = cur;
+            }
+            break;
+        default:
+            break;                          /* STDIO y el resto: se queda la consola */
+        }
+        if (dst->kind != LUCAS_FD_STDIO)
+            printf("[pool] caja pid=%d hereda fd %d (tipo %d) de pid=%d\n",
+                   box->synthetic_pid, fd, (int)dst->kind, w_pid);
+    }
+}
+
 static void orch_box_inherit_session(lucas_state_t *st, uint32_t conn)
 {
     st->cow_session         = conn;
@@ -544,7 +612,8 @@ void orch_spawn_python_pool(void)
         orch_box_inherit_session(s_py, g_python_cow_session);
     /* Despues del spawn, que memsetea el estado: el box sabe a quien liberar
      * cuando termine.  Si el spawn fallo, se libera ya. */
-    if (rc == 0) { s_py->pool_waiter_slot = w_slot; s_py->pool_waiter_pid = w_pid; }
+    if (rc == 0) { s_py->pool_waiter_slot = w_slot; s_py->pool_waiter_pid = w_pid;
+                   orch_pool_inherit_from_waiter(s_py, w_slot, w_pid); }
     else         lucas_pool_waiter_release(w_slot, w_pid, 1);
     /* Console FOCUS · hand keyboard input to the python box so the shell (busybox,
      * parked at its prompt) stops competing for it (no display glitch) AND the
@@ -661,7 +730,8 @@ void orch_spawn_apt_pool(void)
         orch_ssh_shell_emit("E: Could not get lock /var/lib/dpkg/lock-frontend (resource temporarily unavailable)\n");
     /* After the spawn (it memsets the state): the box knows whom to release, with its
      * real exit code.  If it never launched, release now. */
-    if (rc == 0) { s_apt_st.pool_waiter_slot = w_slot; s_apt_st.pool_waiter_pid = w_pid; }
+    if (rc == 0) { s_apt_st.pool_waiter_slot = w_slot; s_apt_st.pool_waiter_pid = w_pid;
+                   orch_pool_inherit_from_waiter(&s_apt_st, w_slot, w_pid); }
     else         lucas_pool_waiter_release(w_slot, w_pid, 100);
 }
 
@@ -752,7 +822,8 @@ void orch_spawn_apk_pool(void)
         orch_ssh_shell_emit("ERROR: unable to select packages (temporary error · retry)\n");
     /* After the spawn (it memsets the state): the box knows whom to release when it ends,
      * with its REAL exit code.  If it never launched, release now. */
-    if (rc == 0) { s_apk_st.pool_waiter_slot = w_slot; s_apk_st.pool_waiter_pid = w_pid; }
+    if (rc == 0) { s_apk_st.pool_waiter_slot = w_slot; s_apk_st.pool_waiter_pid = w_pid;
+                   orch_pool_inherit_from_waiter(&s_apk_st, w_slot, w_pid); }
     else         lucas_pool_waiter_release(w_slot, w_pid, 1);
 }
 

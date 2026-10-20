@@ -372,6 +372,10 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             lucas_console_resume_parked();   /* wake a shell parked on read(fd0) */
             { extern void lucas_tcp_recv_resume_parked(void);
               lucas_tcp_recv_resume_parked(); }  /* read() bloqueante de TCP con datos */
+            { extern void lucas_tcp_connect_resume_parked(void);
+              lucas_tcp_connect_resume_parked(); }  /* connect() bloqueante que termino */
+            { extern void lucas_unix_send_resume_parked(void);
+              lucas_unix_send_resume_parked(); }  /* send() sobre un canal que ya tiene lugar */
             /* poll/select/epoll estacionados sobre sockets: solo se re-evaluaban
              * cuando cambiaba un PIPE, asi que un cliente no bloqueante (curl
              * esperando la respuesta TLS con poll) no despertaba nunca aunque
@@ -390,6 +394,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             }
             lucas_timer_resume_parked();     /* wake a box whose nanosleep is up */
             lucas_futex_timeout_scan();      /* -ETIMEDOUT for expired futex waits */
+            { extern void iomux_park_timeout_scan(void); iomux_park_timeout_scan(); }   /* poll/select con plazo → 0 */
             orch_ssh_shell_kick_out();       /* wake net-synth to pump busybox stdout */
             seL4_Yield();
             continue;

@@ -558,6 +558,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->pool_waiter_pid  = 0;
     child->pool_waiter_slot = 0;
     child->waiting_recv_tcp = 0;
+    child->suspend_restore = 0;
     /* Policy is inherited; observations belong to this new process. Keep
      * them across exec (same process), but never credit a child with reads or
      * syscall categories exercised only by its parent. */
@@ -659,8 +660,12 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * slot to the child.  MUST run after slot_index is assigned (above), since
      * the retarget records child->slot_index. */
     extern void lucas_unix_inherit_fd(lucas_state_t *, int);
-    for (int i = 0; i < LUCAS_MAX_FDS; ++i)
+    extern void lucas_socket_addref(lucas_fd_t *);
+    for (int i = 0; i < LUCAS_MAX_FDS; ++i) {
         lucas_unix_inherit_fd(child, i);
+        /* el hijo nombra los mismos sockets: se cuentan, o su exit los cierra para el padre */
+        if (child->fds[i].kind == LUCAS_FD_SOCKET) lucas_socket_addref(&child->fds[i]);
+    }
     child->synthetic_pid   = slot + 1;   /* simple but collision-free for L3b */
     /* 9w · ya NO se borra el zombie del ocupante anterior de la ranura. Eso era
      * el bug: el padre que esperaba a ese hijo muerto se quedaba esperando un
@@ -1138,6 +1143,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     child->pool_waiter_pid  = 0;
     child->pool_waiter_slot = 0;
     child->waiting_recv_tcp = 0;
+    child->suspend_restore = 0;
     /* Match fork: inherit policy/session, start this process's census empty. */
     child->pledge_observed   = 0;
     child->canary_read_count = 0;
@@ -1204,8 +1210,12 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     child->slot_index    = slot;
     /* WINE-M1 socketpair ends: retarget owner slot to the child (needs slot_index). */
     extern void lucas_unix_inherit_fd(lucas_state_t *, int);
-    for (int i = 0; i < LUCAS_MAX_FDS; ++i)
+    extern void lucas_socket_addref(lucas_fd_t *);
+    for (int i = 0; i < LUCAS_MAX_FDS; ++i) {
         lucas_unix_inherit_fd(child, i);
+        /* el hijo nombra los mismos sockets: se cuentan, o su exit los cierra para el padre */
+        if (child->fds[i].kind == LUCAS_FD_SOCKET) lucas_socket_addref(&child->fds[i]);
+    }
     child->synthetic_pid = slot + 1;
     /* 9w · ya NO se borra el zombie del ocupante anterior de la ranura. Eso era
      * el bug: el padre que esperaba a ese hijo muerto se quedaba esperando un

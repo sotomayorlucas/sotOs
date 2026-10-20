@@ -141,6 +141,7 @@ int64_t lucas_sys_clock_getres    (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_umask           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_setrlimit       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getrusage       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_times           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* sotNet- · socket-syscall ABI stubs (spec §12.8.4) */
 int64_t lucas_sys_socket          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_connect         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -594,6 +595,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_umask:           return lucas_sys_umask;
         case LX_SYS_setrlimit:       return lucas_sys_setrlimit;
         case LX_SYS_getrusage:       return lucas_sys_getrusage;
+        case LX_SYS_times:           return lucas_sys_times;
         /* L11--4 · close the 3 ENOSYS gaps for CPython hello-world. */
         case LX_SYS_gettid:               return lucas_sys_gettid;
         case LX_SYS_readlinkat:           return lucas_sys_readlinkat;

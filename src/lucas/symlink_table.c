@@ -65,13 +65,16 @@ void lucas_symlink_reap(uint32_t session) {
         if (g_slinks[i].used && g_slinks[i].session == session) g_slinks[i].used = 0;
 }
 
-/* Recorrer los enlaces de una sesion: devuelve 1 y llena path/target para la
- * entrada idx-esima de esa sesion (en orden de la tabla), 0 al terminar. */
-int lucas_symlink_nth(uint32_t session, int idx, const char **path, const char **target) {
-    int k = 0;
-    for (int i = 0; i < SLINK_MAX; ++i) {
+/* Recorrer los enlaces de una sesion con un cursor (indice de la tabla): devuelve
+ * 1 y llena path/target con la siguiente entrada de esa sesion a partir de
+ * *cursor, que queda apuntando despues de ella; 0 al terminar.  Lineal en total
+ * (un indice que se re-escanea desde el principio era O(n²) por rename). */
+int lucas_symlink_next(uint32_t session, int *cursor, const char **path, const char **target) {
+    for (int i = (cursor && *cursor > 0) ? *cursor : 0; i < SLINK_MAX; ++i) {
         if (!g_slinks[i].used || g_slinks[i].session != session) continue;
-        if (k++ == idx) { *path = g_slinks[i].path; *target = g_slinks[i].target; return 1; }
+        *path = g_slinks[i].path; *target = g_slinks[i].target;
+        if (cursor) *cursor = i + 1;
+        return 1;
     }
     return 0;
 }

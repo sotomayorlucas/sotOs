@@ -254,6 +254,7 @@
 #define LX_SYS_mremap             25   /* mremap · musl realloc / pymalloc arena grow */
 #define LX_SYS_umask              95   /* umask · cpython posixmodule init r-m-w probe */
 #define LX_SYS_getrusage          98   /* getrusage · resource module + _PyImport_BootstrapImp */
+#define LX_SYS_times             100  /* handlers_proc.c · CPU en cero, ticks desde el arranque */
 #define LX_SYS_setrlimit          160  /* setrlimit · Py_Main RLIMIT_STACK on some pyconfig.h builds */
 #define LX_SYS_clock_getres       229  /* clock_getres · import time during module init */
 #define LX_SYS_clock_nanosleep    230  /* clock_nanosleep · Python time.sleep() on modern libc */

@@ -335,16 +335,20 @@ class Stage:
             # en ON: el asistente la arranca en GUARDED (sinkhole del TCP).  En
             # la pantalla de servicios es la tercera opcion y espacio la rota
             # GUARDED -> OFF -> ON.
-            if self.wait(r"Deception features", 20, start=base) is not None:
-                time.sleep(0.5)
-                self.sendkey("ret")
-                if self.wait(r"Session services", 20, start=base) is not None:
-                    time.sleep(0.5)
-                    for k in ("j", "j", "spc", "spc"):
-                        self.sendkey(k)
-                        time.sleep(0.4)
-                    if self.wait(r"Attacker network: ON", 10, start=base) is None:
-                        raise StageError("could not set the attacker network to ON")
+            # Cada paso tiene que verse: si el asistente cambia, mejor fallar aca
+            # que grabar una demo "con internet" con la red del atacante en GUARDED.
+            if self.wait(r"Deception features", 20, start=base) is None:
+                raise StageError("the session wizard never showed 'Deception features'")
+            time.sleep(0.5)
+            self.sendkey("ret")
+            if self.wait(r"Session services", 20, start=base) is None:
+                raise StageError("the session wizard never showed 'Session services'")
+            time.sleep(0.5)
+            for k in ("j", "j", "spc", "spc"):
+                self.sendkey(k)
+                time.sleep(0.4)
+            if self.wait(r"Attacker network: ON", 10, start=base) is None:
+                raise StageError("could not set the attacker network to ON")
         # Cada etapa del asistente avanza con Enter; un Enter de mas en la
         # consola del operador es una linea vacia, inofensivo.
         for _ in range(10):

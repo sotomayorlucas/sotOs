@@ -188,6 +188,8 @@ static inline int lucas_is_real_frame(seL4_CPtr cap)
 #define LUCAS_PARK_CHILD      8
 #define LUCAS_PARK_VFORK      9
 #define LUCAS_PARK_SIGNAL    10   /* rt_sigsuspend · espera cualquier señal entregable */
+#define LUCAS_PARK_CONNECT    15   /* connect() bloqueante hacia internet · lo completa la rama ociosa */
+#define LUCAS_PARK_USEND      16   /* send() bloqueante sobre un canal unix/loopback lleno */
 #include "lucas/fault_inject.h"
 #define LUCAS_INITIAL_STACK   (64 * 1024)
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
@@ -431,6 +433,9 @@ typedef struct lucas_fd {
      * at socket(); netlink_dump_pending+netlink_seq recorded by the RTM_GETADDR
      * send, consumed by the next recvmsg.  Cleared by the whole-fd memset on close. */
     uint8_t   is_netlink;
+    uint8_t   tcp_gone;    /* la conexion TCP de este fd murio sin close (RST del par, retx): lee EOF */
+    uint8_t   tcp_connecting; /* connect() en curso (SYN enviado, sin respuesta todavia) */
+    uint8_t   tcp_err;     /* errno pendiente del connect (ECONNREFUSED/ETIMEDOUT) · lo lee SO_ERROR */
     uint8_t   netlink_dump_pending;
     uint8_t   netlink_dump_type;  /* RTM_GETADDR(22) or RTM_GETLINK(18) · phase-1 reply shape */
     uint32_t  netlink_seq;
@@ -921,6 +926,12 @@ typedef struct lucas_state {
     uint8_t                 waiting_recv_tcp;         /* 1 = read() bloqueante de TCP (resume: lucas_tcp_recv_resume_parked) */
     uintptr_t               waiting_recv_buf_vaddr;   /* user buf · 0 = ignore */
     size_t                  waiting_recv_buf_size;    /* user buf capacity */
+    int                     waiting_connect_fd;       /* fd del connect() estacionado (LUCAS_PARK_CONNECT) */
+    uint64_t                suspend_saved_mask;       /* mascara de ANTES del rt_sigsuspend (la restaura sigreturn) */
+    uint8_t                 suspend_restore;          /* el proximo frame de señal guarda suspend_saved_mask */
+    int                     waiting_usend_fd;         /* fd del send() estacionado (LUCAS_PARK_USEND) */
+    uintptr_t               waiting_usend_buf;
+    uint64_t                waiting_usend_len;
     uintptr_t               waiting_recv_addr_vaddr;  /* user sockaddr · 0 = ignore */
     uintptr_t               waiting_recv_addrlen_vaddr;
 
@@ -1337,6 +1348,7 @@ typedef struct lucas_state {
      * not-ready pipe-read fd (SOTBOX_STATE_WAITING_FOR_POLL). */
     uintptr_t    poll_wait_fds_vaddr;
     unsigned int poll_wait_nfds;
+    uint64_t     poll_wait_deadline_ms;   /* timeout finito · 0 = sin plazo (iomux_park_timeout_scan) */
     /* apt arc · saved args for resumption from a blocking (p)select() parked on
      * a not-ready pipe-read fd (SOTBOX_STATE_WAITING_FOR_SELECT).  We also keep
      * a COPY of the ORIGINAL read-set bitmap because iomux_select_scan
@@ -1348,6 +1360,7 @@ typedef struct lucas_state {
     uintptr_t    sel_wait_wfds_vaddr;
     uintptr_t    sel_wait_efds_vaddr;
     uint64_t     sel_wait_rfds_orig[(LUCAS_MAX_FDS + 63) / 64];
+    uint64_t     sel_wait_deadline_ms;    /* timeout finito · 0 = sin plazo */
 
     /* === U4 · shmem · owned by shmem worker === */
 

@@ -507,7 +507,16 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
     frame.saved_r13        = regs->r13;
     frame.saved_r14        = regs->r14;
     frame.saved_r15        = regs->r15;
-    frame.saved_signal_mask = *lucas_thread_sigmask(st);
+    /* rt_sigsuspend: la mascara que sigreturn restaura es la de ANTES de la
+     * espera (Linux: saved_sigmask), no la temporal con la que se espero.  Sin
+     * esto la mascara de sigsuspend quedaba puesta para siempre despues del
+     * handler. */
+    if (st->suspend_restore) {
+        frame.saved_signal_mask = st->suspend_saved_mask;
+        st->suspend_restore = 0;
+    } else {
+        frame.saved_signal_mask = *lucas_thread_sigmask(st);
+    }
     frame.magic            = LUCAS_SIGFRAME_MAGIC;
 
     if (lucas_copy_to_client(st, (uintptr_t)frame_addr, &frame, sizeof(frame)) != 0) {

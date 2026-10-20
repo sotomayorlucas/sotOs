@@ -1258,10 +1258,35 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
  *             and skips seL4_Reply; when the child exits,
  *             sotbox_try_wakeup_waiter sends to the saved reply cap.
  */
+/* times(buf) · la CPU va en cero (este arbol no la cuenta por caja, ver wait4) y
+ * el valor de retorno son los ticks de 1/100 s desde el arranque, con el uptime
+ * que declara la persona.  No existia: ENOSYS. */
+int64_t lucas_sys_times(lucas_state_t *st, uint64_t buf,
+                        uint64_t _1, uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    if (buf) {
+        static const int64_t tms[4];
+        if (lucas_copy_to_client(st, (uintptr_t)buf, tms, sizeof(tms)) != 0)
+            return -(int64_t)LX_EFAULT;
+    }
+    extern int64_t lucas_persona_uptime_offset(void);
+    int64_t s = 0, ns = 0;
+    lucas_now_monotonic(&s, &ns);
+    return (s + lucas_persona_uptime_offset()) * 100 + ns / 10000000;
+}
+
 int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
                         uint64_t options, uint64_t rusage,
                         uint64_t _4, uint64_t _5) {
-    (void)rusage; (void)_4; (void)_5;
+    (void)_4; (void)_5;
+    /* El rusage del hijo: este arbol no lleva la cuenta de CPU por caja, asi que
+     * va en cero.  Antes no se escribia y busybox `time` imprimia lo que hubiera
+     * en su pila («user 1169h 15m»): un tiempo cero es plausible, eso no. */
+    if (rusage) {
+        static const uint8_t ru_zero[144];
+        (void)lucas_copy_to_client(st, (uintptr_t)rusage, ru_zero, sizeof(ru_zero));
+    }
 
     /* PIDUNI · the guest holds DISPLAY pids (fork returns one); everything below
      * this line -- the zombie table, sotbox_reap_p, waiting_for_pid, the procd
@@ -1866,6 +1891,8 @@ int64_t lucas_sys_rt_sigsuspend(lucas_state_t *st, uint64_t mask_vaddr, uint64_t
     if (lucas_copy_from_client(st, (uintptr_t)mask_vaddr, &mask, sizeof(mask)) != 0)
         return -(int64_t)LX_EFAULT;
     mask &= ~((1ULL << (9 - 1)) | (1ULL << (19 - 1)));   /* SIGKILL/SIGSTOP no se bloquean */
+    st->suspend_saved_mask = *lucas_thread_sigmask(st);   /* la que vuelve con sigreturn */
+    st->suspend_restore    = 1;
     *lucas_thread_sigmask(st) = mask;
     if (lucas_signals_any_deliverable(st)) return -(int64_t)4;   /* -EINTR · ya hay una */
     seL4_CPtr cslot;
@@ -1903,6 +1930,13 @@ bool lucas_sigsuspend_wake(lucas_state_t *st)
         if (st->n_pending > 0) (void)lucas_signals_try_deliver(st, &regs);
         seL4_TCB_WriteRegisters(tcb, false, 0, 18, &regs);
     }
+    /* Si no se armo ningun frame (la señal no era entregable), la mascara previa
+     * vuelve aca: sigsuspend nunca la deja cambiada. */
+    if (st->suspend_restore) {
+        extern uint64_t *lucas_thread_sigmask(lucas_state_t *st);
+        *lucas_thread_sigmask(st) = st->suspend_saved_mask;
+        st->suspend_restore = 0;
+    }
     seL4_Send(rcap, seL4_MessageInfo_new(0, 0, 0, 0));
     lucas_park_clear(st, pidx);
     if (st->waiting_reply_cap == rcap) st->waiting_reply_cap = 0;
@@ -1917,8 +1951,9 @@ bool lucas_signal_wake_waiter(lucas_state_t *st)
 {
     extern bool lucas_console_wake_any_eintr(lucas_state_t *st);
     extern bool lucas_timer_wake_eintr(lucas_state_t *st);
+    extern bool lucas_iomux_wake_eintr(lucas_state_t *st);   /* poll/select sobre pipes y sockets locales */
     return lucas_console_wake_any_eintr(st) || lucas_timer_wake_eintr(st) ||
-           lucas_wait4_wake_eintr(st);
+           lucas_wait4_wake_eintr(st) || lucas_iomux_wake_eintr(st);
 }
 
 /* Despierta con -EINTR a una caja dormida en nanosleep, para que un handler
@@ -2998,6 +3033,7 @@ extern int     iomux_poll_is_stdin_block(lucas_state_t *st, uintptr_t fds_vaddr,
 extern int     iomux_poll_has_pipe_read_block(lucas_state_t *st,
                                           uintptr_t fds_vaddr, unsigned int nfds);
 /* apt arc · park a blocking poll on a not-ready pipe-read fd · iomux.c. */
+extern void    iomux_park_set_deadline_ns(lucas_state_t *st, int kind, uint64_t timeout_ns);
 extern int64_t lucas_poll_pipe_park(lucas_state_t *st, uintptr_t fds_vaddr,
                                     unsigned int nfds);
 extern int64_t lucas_console_poll_park(lucas_state_t *st, uint64_t fds_vaddr,
@@ -3046,8 +3082,12 @@ static void lucas_egress_poll_pump(lucas_state_t *st, uint64_t budget_ns) {
         /* connected-UDP egress (glibc's resolver UDP:53 socket) pays the pump TOO,
          * so the inbound DNS answer gets pumped (lucas_inet_poll_readable reports a
          * DGRAM fd readable on a queued answer · BG2). */
-        else if (st->fds[i].connect_peer_ip_be != 0) tcpfd[ntcp++] = i;
+        /* El canal va ANTES que el par conectado: un cliente de loopback TCP tiene
+         * connect_peer = 127.0.0.1 pero sus datos estan en el ring del canal, y
+         * clasificado como egress cada poll sin datos giraba hasta 50 ms con
+         * orch entero detenido. */
         else if (st->fds[i].unix_chan_idx1) uxfd[nux++]   = i;
+        else if (st->fds[i].connect_peer_ip_be != 0) tcpfd[ntcp++] = i;
     }
     if (ntcp == 0 && nlw == 0) return;   /* gate: an egress socket pays the pump */
     extern int  sotnet_poll(void);
@@ -3217,7 +3257,12 @@ static int64_t console_select(lucas_state_t *st, uint64_t nfds, uint64_t rfds,
         int64_t pk = lucas_select_pipe_park(st, (int)nfds, (uintptr_t)rfds,
                                             (uintptr_t)wfds, (uintptr_t)efds,
                                             rfds_orig);
-        if (pk == LUCAS_WAIT4_DEFERRED) return pk;
+        if (pk == LUCAS_WAIT4_DEFERRED) {
+            if (timeout_vaddr)   /* timeout finito: vuelve con 0 al vencer */
+                iomux_park_set_deadline_ns(st, LUCAS_PARK_SELECT,
+                    egress_pump_budget_ns(st, timeout_vaddr, tv_subsec_mul));
+            return pk;
+        }
         /* park unavailable → fall through to the immediate scan result. */
     }
     if (fd0req) {
@@ -3280,7 +3325,12 @@ int64_t lucas_sys_poll(lucas_state_t *st,
     if (timeout != 0 &&
         iomux_poll_has_pipe_read_block(st, (uintptr_t)fds, (unsigned int)nfds)) {
         int64_t pk = lucas_poll_pipe_park(st, (uintptr_t)fds, (unsigned int)nfds);
-        if (pk == LUCAS_WAIT4_DEFERRED) return pk;
+        if (pk == LUCAS_WAIT4_DEFERRED) {
+            if ((int)timeout > 0)   /* timeout finito: vuelve con 0 al vencer */
+                iomux_park_set_deadline_ns(st, LUCAS_PARK_POLL,
+                                           (uint64_t)(int)timeout * 1000000ULL);
+            return pk;
+        }
         /* park unavailable (cap-alloc/SaveCaller failed) → fall through. */
     }
     if ((int)timeout < 0 &&
@@ -3338,7 +3388,12 @@ int64_t lucas_sys_ppoll(lucas_state_t *st,
     if (blocking &&
         iomux_poll_has_pipe_read_block(st, (uintptr_t)fds, (unsigned int)nfds)) {
         int64_t pk = lucas_poll_pipe_park(st, (uintptr_t)fds, (unsigned int)nfds);
-        if (pk == LUCAS_WAIT4_DEFERRED) return pk;
+        if (pk == LUCAS_WAIT4_DEFERRED) {
+            if (timeout)   /* timespec finito: vuelve con 0 al vencer */
+                iomux_park_set_deadline_ns(st, LUCAS_PARK_POLL,
+                                           egress_pump_budget_ns(st, timeout, 1ULL));
+            return pk;
+        }
         /* park unavailable → fall through to the immediate-scan result. */
     }
     return scanned;

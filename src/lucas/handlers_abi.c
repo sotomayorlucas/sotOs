@@ -21,6 +21,10 @@
 #include <sotguard/event.h>   /* SG_EV_PRIVOP_ATTEMPT · kernel-surface capture events */
 #include <orch/proto.h>          /* ANOMALY_EV_PRIVOP_ATTEMPT */
 #include <lucas/symlink_table.h>
+#include <lucas/sotfs_session_route.h>   /* chmod de un archivo de ruta */
+#include <sotos/path_matcher.h>   /* rename sobre un camino de persistencia */
+#include <sotfs/wal_ipc.h>        /* SOTFS_HINT_FUNCTOR_PERSISTENCE */
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -412,14 +416,16 @@ static int64_t rename_check(lucas_state_t *st, const char *oldraw, const char *n
     return 0;
 }
 
-/* Copia un archivo a otro dentro del mismo montaje (la sesion ve los dos).
+/* Copia un archivo a otro, en el mismo montaje o en otro (la sesion ve los dos;
+ * el rename entre montajes copia y borra el origen).  Conserva el modo del origen.
  * Devuelve los bytes copiados o <0. */
 static int64_t session_copy_file(lucas_state_t *st, const char *src, const char *dst)
 {
     const char *ssuf, *dsuf;
     const vfs_mount_t *sm = vfs_resolve(st, src, &ssuf);
     const vfs_mount_t *dm = vfs_resolve(st, dst, &dsuf);
-    if (!sm || sm != dm || !sm->ops->open || !sm->ops->read || !sm->ops->write || !sm->ops->close)
+    if (!sm || !dm || !sm->ops->open || !sm->ops->read || !sm->ops->close ||
+        !dm->ops->open || !dm->ops->write || !dm->ops->close)
         return -(int64_t)LX_EXDEV;
     void *hs = NULL, *hd = NULL;
     int64_t total = 0;
@@ -428,7 +434,25 @@ static int64_t session_copy_file(lucas_state_t *st, const char *src, const char 
         lucas_set_current_caller(NULL);
         return -(int64_t)LX_ENOENT;
     }
-    if (sm->ops->open(sm->backend_state, dsuf, 0x40 | 0x1 | 0x200, 0755, &hd) != 0 || !hd) {
+    uint32_t dmode = 0755;
+    if (sm->ops->fstat) {
+        struct lx_stat ssb; memset(&ssb, 0, sizeof(ssb));
+        if (sm->ops->fstat(sm->backend_state, hs, &ssb) == 0 && (ssb.st_mode & 07777))
+            dmode = ssb.st_mode & 07777;
+    }
+    /* Si el destino existe se abre para escribir sin O_CREAT/O_TRUNC: un archivo de
+     * la base que la sesion reescribe (overlay COW) no acepta esas banderas, y el
+     * largo final lo fija el truncate de abajo. */
+    int dflags = 0x40 | 0x1 | 0x200;
+    if (dm->ops->stat) {
+        struct lx_stat dsb; memset(&dsb, 0, sizeof(dsb));
+        if (dm->ops->stat(dm->backend_state, dsuf, &dsb) == 0) dflags = 0x1;
+    }
+    int dorc = dm->ops->open(dm->backend_state, dsuf, dflags, dmode, &hd);
+    if (dorc != 0 && dflags == 0x1)   /* reintento con las banderas de creacion */
+        dorc = dm->ops->open(dm->backend_state, dsuf, 0x40 | 0x1 | 0x200, dmode, &hd);
+    if (dorc != 0 || !hd) {
+        printf("[abi] copia %s -> %s · open destino rc=%d\n", src, dst, dorc);
         sm->ops->close(sm->backend_state, hs);
         lucas_set_current_caller(NULL);
         return -(int64_t)LX_EIO;
@@ -437,11 +461,15 @@ static int64_t session_copy_file(lucas_state_t *st, const char *src, const char 
     for (int64_t off = 0;;) {
         int64_t r = sm->ops->read(sm->backend_state, hs, cbuf, sizeof(cbuf), off);
         if (r <= 0) break;
-        int64_t w = sm->ops->write(sm->backend_state, hd, cbuf, (size_t)r, off);
+        int64_t w = dm->ops->write(dm->backend_state, hd, cbuf, (size_t)r, off);
         if (w < 0) { total = w; break; }
         off += r; total += r;
     }
-    sm->ops->close(sm->backend_state, hd);
+    /* el destino queda del largo copiado: en una sesion O_TRUNC no achica un
+     * archivo de la base (overlay COW), y una copia mas corta dejaba la cola vieja */
+    if (total >= 0 && dm->ops->truncate)
+        (void)dm->ops->truncate(dm->backend_state, hd, total);
+    dm->ops->close(dm->backend_state, hd);
     sm->ops->close(sm->backend_state, hs);
     lucas_set_current_caller(NULL);
     return total;
@@ -462,7 +490,8 @@ static void session_materialize_sonames(lucas_state_t *st, const char *realp)
     for (int pass = 0; pass < 4; ++pass) {
         int moved = 0;
         const char *lp, *tg;
-        for (int i = 0; lucas_symlink_nth(st->cow_session, i, &lp, &tg); ++i) {
+        int cur = 0;
+        while (lucas_symlink_next(st->cow_session, &cur, &lp, &tg)) {
             const char *lb = strrchr(lp, '/');
             const char *lleaf = lb ? lb + 1 : lp;
             if (!strstr(lleaf, ".so")) continue;
@@ -573,6 +602,8 @@ static int64_t lucas_rename_resolved(lucas_state_t *st, const char *oldp, const 
                              * falls through to the table move. */
                             printf("[abi] rename %s -> %s (session symlink → real COPY %lld B · loader-openable · contained)\n",
                                    oldp, newp, (long long)total);
+                            /* el origen deja de existir (rename), tambien en la tabla */
+                            (void)lucas_symlink_del(st->cow_session, oldp);
                             return 0;
                         }
                     } else { sm->ops->close(sm->backend_state, hs); lucas_set_current_caller(NULL); }
@@ -608,7 +639,49 @@ static int64_t lucas_rename_resolved(lucas_state_t *st, const char *oldp, const 
     const vfs_mount_t *om = vfs_resolve(st, oldp, &osuffix);
     const vfs_mount_t *nm = vfs_resolve(st, newp, &nsuffix);
     if (!om || !nm) return -(int64_t)2;        /* -ENOENT */
-    if (om != nm) return -(int64_t)LX_EXDEV;   /* cross-mount rename */
+    if (om != nm) {                            /* cross-mount rename */
+        /* Dos rutas del MISMO directorio pueden caer en montajes distintos (un
+         * archivo señuelo de /root vive en sotfs; el temporal de `sed -i`, en la
+         * ruta de la sesion).  Para el invitado es un rename comun, y un EXDEV ahi
+         * no existe en un Linux de verdad.  En una sesion se copia el contenido y
+         * se borra el origen, que es lo que haria mv; el resto sigue en EXDEV. */
+        if (st->cow_session != 0 && om->ops->unlink) {
+            struct lx_stat osb; memset(&osb, 0, sizeof(osb));
+            lucas_set_current_caller(st);
+            int src_rc = om->ops->stat ? om->ops->stat(om->backend_state, osuffix, &osb) : -38;
+            lucas_set_current_caller(NULL);
+            int is_reg = src_rc == 0 && (osb.st_mode & 0170000u) == 0100000u;
+            if (!is_reg)
+                printf("[abi] rename entre montajes · origen no regular (stat rc=%d mode=0%o)\n",
+                       src_rc, (unsigned)osb.st_mode);
+            if (is_reg) {
+                /* Un rename que deja el archivo en un camino de persistencia es la
+                 * instalacion (sed -i, o un `mv` del temporal): el aviso es el del
+                 * openat, y la marca deja que sotfs cree el directorio padre que la
+                 * base tiene y el montaje de escritura todavia no (/root). */
+                const bool persist = sotos_path_is_persistence_sensitive(newp);
+                if (persist) {
+                    st->pending_sotfs_hint |= SOTFS_HINT_FUNCTOR_PERSISTENCE;
+                    if (st->tier == 2) lucas_persistence_install_emit(st, newp, "rename");
+                }
+                int64_t n = session_copy_file(st, oldp, newp);
+                if (persist) st->pending_sotfs_hint = 0;
+                if (n < 0) printf("[abi] rename entre montajes · copia fallo rc=%lld\n", (long long)n);
+                if (n >= 0) {
+                    lucas_set_current_caller(st);
+                    (void)om->ops->unlink(om->backend_state, osuffix);
+                    lucas_set_current_caller(NULL);
+                    printf("[abi] rename %s -> %s · entre montajes (%s / %s) · copia %lld B\n",
+                           oldp, newp, om->prefix ? om->prefix : "?",
+                           nm->prefix ? nm->prefix : "?", (long long)n);
+                    return 0;
+                }
+            }
+        }
+        printf("[abi] rename %s -> %s · EXDEV (montajes %s / %s)\n", oldp, newp,
+               om->prefix ? om->prefix : "?", nm->prefix ? nm->prefix : "?");
+        return -(int64_t)LX_EXDEV;
+    }
     if (!om->ops->rename) return -(int64_t)LX_EROFS;
     lucas_set_current_caller(st);
     int rc = om->ops->rename(om->backend_state, osuffix, nsuffix);
@@ -703,6 +776,19 @@ int64_t lucas_sys_renameat2(lucas_state_t *st, uint64_t od, uint64_t old_v,
     return lucas_rename_resolved(st, oldp, newp);
 }
 
+/* chmod que persiste: el grafo de sotfs por camino y, si el archivo no esta ahi,
+ * la ruta de la sesion (lo que la sesion crea bajo / fuera de la base, como el
+ * temporal de `sed -i` en /root).  Sin la ruta el fchmod se perdia, y el rename
+ * de sed dejaba ~/.profile en 0600 (el modo de mkstemp) en vez del original. */
+int lucas_chmod_persist(lucas_state_t *st, const char *path, uint32_t mode)
+{
+    extern int lucas_sotfs_chmod(const char *p, uint32_t m);
+    int rc = lucas_sotfs_chmod(path, mode);
+    if (rc == -2 && st && st->cow_session != 0)
+        rc = lucas_sotfs_route_chmod(st->cow_session, path, mode);
+    return rc;
+}
+
 int64_t lucas_sys_chmod(lucas_state_t *st, uint64_t path_v, uint64_t mode,
                         uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
@@ -718,8 +804,7 @@ int64_t lucas_sys_chmod(lucas_state_t *st, uint64_t path_v, uint64_t mode,
      * opened O_RDWR (gVisor ChmodTest.ChmodFileSucceeds).  A missing path is
      * not an error here: chmod on the read-only persona layers is still a
      * deception no-op, exactly as before. */
-    { extern int lucas_sotfs_chmod(const char *p, uint32_t m);
-      (void)lucas_sotfs_chmod(path, (uint32_t)mode); }
+    (void)lucas_chmod_persist(st, path, (uint32_t)mode);
     return 0;
 }
 
@@ -746,8 +831,7 @@ int64_t lucas_sys_fchmodat(lucas_state_t *st, uint64_t dirfd, uint64_t path_v,
     int e = abi_path_at(st, (int64_t)dirfd, path_v, path, sizeof(path));
     if (e) return (int64_t)e;
     printf("[abi] fchmodat %s mode=0%o\n", path, (unsigned)mode);
-    { extern int lucas_sotfs_chmod(const char *p, uint32_t m);
-      (void)lucas_sotfs_chmod(path, (uint32_t)mode); }
+    (void)lucas_chmod_persist(st, path, (uint32_t)mode);
     return 0;
 }
 

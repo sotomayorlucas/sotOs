@@ -64,6 +64,12 @@ void lucas_park_clear(lucas_state_t *st, int idx)
         sotos_cap_release(st, st->parks[idx].reply_cap, "park_clear");
         vka_cspace_free(st->vka, st->parks[idx].reply_cap);
     }
+    /* Una espera de RECV que se cierra por CUALQUIER camino (dato, EINTR, parada,
+     * recvfrom de DNS) deja de ser un read() de TCP estacionado.  Sin esto un
+     * EINTR dejaba el flag puesto: el read siguiente no se estacionaba (EAGAIN,
+     * el bug que el flag vino a arreglar) y la reanudacion de TCP completaba con
+     * EBADF un recvfrom ajeno. */
+    if (st->parks[idx].kind == LUCAS_PARK_RECV) st->waiting_recv_tcp = 0;
     /* OBSD- · junk on free · la entrada entera, no solo kind. */
     memset(&st->parks[idx], 0, sizeof(st->parks[idx]));
 }
