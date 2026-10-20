@@ -94,17 +94,22 @@ int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes,
         const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
         const lucas_elf64_phdr_t *ph =
             (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
-        uintptr_t lo = (uintptr_t)-1, hi = 0;
+        uintptr_t lo = (uintptr_t)-1, hi = 0, rw = (uintptr_t)-1;
         for (uint16_t i = 0; i < eh->e_phnum; ++i) {
             if (ph[i].p_type != LUCAS_PT_LOAD) continue;
             uintptr_t s0 = (uintptr_t)ph[i].p_vaddr;
             uintptr_t e0 = (uintptr_t)(ph[i].p_vaddr + ph[i].p_memsz);
             if (s0 < lo) lo = s0;
             if (e0 > hi) hi = e0;
+            if ((ph[i].p_flags & LUCAS_PF_W) && s0 < rw) rw = s0;
         }
         if (hi > 0 && lo != (uintptr_t)-1) {
             st->img_lo = lo & ~0xFFFUL;
             st->img_hi = (hi + 0xFFFUL) & ~0xFFFUL;
+            /* hacia abajo: la pagina que comparte el final de .rodata con el
+             * comienzo de .data se copia, que siempre es correcto */
+            st->img_rw_lo = (rw != (uintptr_t)-1) ? (rw & ~0xFFFUL) : 0;
+            st->ro_shared_lo = st->ro_shared_hi = 0;   /* imagen nueva: frames propios */
             printf("[lucas]   image span 0x%lx..0x%lx (%lu KiB)\n",
                    (unsigned long)st->img_lo, (unsigned long)st->img_hi,
                    (unsigned long)((st->img_hi - st->img_lo) / 1024));
@@ -138,7 +143,7 @@ int lucas_verify_text_pages(struct lucas_state *st, const void *elf_bytes,
                             int repair, const char *tag)
 {
     extern int lucas_copy_from_client(lucas_state_t *, uintptr_t, void *, size_t);
-    extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+    extern int lucas_copy_to_client_raw(lucas_state_t *, uintptr_t, const void *, size_t);
     const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
     const lucas_elf64_phdr_t *ph =
         (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
@@ -167,7 +172,7 @@ int lucas_verify_text_pages(struct lucas_state *st, const void *elf_bytes,
                     printf("[doom-dbg] %s MISMATCH vaddr=0x%lx (file[0]=%02x mem[0]=%02x)\n",
                            tag, (unsigned long)(vaddr + off), src[off], pg[0]);
                 ++total_mismatch;
-                if (repair && lucas_copy_to_client(st, (uintptr_t)(vaddr + off),
+                if (repair && lucas_copy_to_client_raw(st, (uintptr_t)(vaddr + off),
                                                    src + off, n) == 0)
                     ++repaired;
             }

@@ -402,46 +402,11 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
      * (gVisor: UnameTest.Sanity requires every field non-empty.) */
     strcpy(utsname.domainname, "(none)");
 
-    /* Copy the struct into the client's vspace at buf_vaddr. Same
-     * mechanism handlers_fs.c uses for reading: temporarily map the
-     * frame backing buf_vaddr into our vspace and memcpy. T13 used
-     * sel4utils_dup_and_map (via vspace_get_cap) since
-     * sel4utils_copy_data_to_vspace doesn't exist in our seL4_libs.
-     *
-     * Implement an inline copy following the same pattern as
-     * handlers_fs.c. Since utsname is small (< 4KB), it fits in a
-     * single frame in practice. */
 
-    const size_t to_copy = sizeof(utsname);
-    const uint8_t *src = (const uint8_t *)&utsname;
-    size_t copied = 0;
-
-    while (copied < to_copy) {
-        uintptr_t client_addr = buf_vaddr + copied;
-        uintptr_t page_base = client_addr & ~0xFFFUL;
-        size_t offset_in_page = client_addr - page_base;
-        size_t chunk = 0x1000 - offset_in_page;
-        if (chunk > (to_copy - copied)) chunk = to_copy - copied;
-
-        seL4_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
-        if (!lucas_is_real_frame(frame_cap)) {
-            printf("[lucas] uname: no frame at client vaddr 0x%lx\n",
-                   (unsigned long)page_base);
-            return -(int64_t)LX_EFAULT;
-        }
-
-        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                             frame_cap, seL4_PageBits);
-        if (!local) {
-            printf("[lucas] uname: dup_and_map failed\n");
-            return -(int64_t)LX_EFAULT;
-        }
-
-        memcpy((uint8_t *)local + offset_in_page, src + copied, chunk);
-        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
-
-        copied += chunk;
-    }
+    /* La copia comun: con su propio dup_and_map, uname(0x400000) en un hijo de
+     * fork escribia sobre una cap de solo lectura y colgaba al orquestador. */
+    if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, &utsname, sizeof(utsname)) != 0)
+        return -(int64_t)LX_EFAULT;
 
     /* EL LOG DICE LO QUE SE DEVOLVIO, no lo que se devolvia antes.  Estaba
      * escrito `6.6.30-0-lts` fijo: una sesion Debian servia 6.12.43 y le
@@ -2993,7 +2958,11 @@ int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
                st->synthetic_pid, err);
         return 0;
     }
-    (void)lucas_signals_rt_sigreturn(st, &regs);
+    if (lucas_signals_rt_sigreturn(st, &regs) < 0) {
+        /* marco invalido: muere como en Linux; el barrido de teardown la cosecha */
+        lucas_terminate_by_signal(st, 11 /* SIGSEGV */);
+        return LUCAS_EXEC_REPLY_RAW;
+    }
     /* Lo que la mascara restaurada desbloquea se entrega AHORA, sobre el
      * contexto recien restaurado: es lo que hace Linux al volver a modo usuario.
      * Antes esperaba a la proxima syscall.  readline lo hace visible: su handler

@@ -757,6 +757,12 @@ typedef struct lucas_state {
      * the first one it touched.  0 = unknown (caller did not record it). */
     uintptr_t   img_lo;
     uintptr_t   img_hi;
+    /* Pagina donde empieza el primer PT_LOAD escribible (.data/.bss), o 0 si
+     * no se registro.  fork comparte de solo lectura lo que esta por debajo y
+     * copia de aca para arriba.  El corte fijo en img_lo + 2 MiB servia para
+     * busybox (datos en 0x711fe0); en un estatico compacto la .bss cae adentro
+     * de esos 2 MiB y el hijo moria en su primera escritura a una global. */
+    uintptr_t   img_rw_lo;
 
     uintptr_t   vvar_base;
     uintptr_t   vdso_base;
@@ -1433,6 +1439,11 @@ typedef struct lucas_state {
      * forked && text_owner_slot == owner_slot must first be suspended+destroyed.
      * -1 = self-owned (primary spawn, no shared text). */
     int      text_owner_slot;
+    /* El tramo [ro_shared_lo, ro_shared_hi) de este vspace son caps COPIADAS SIN
+     * DERECHO DE ESCRITURA (el texto que fork comparte con el padre).  Ningun
+     * camino del orch puede escribir ahi: su mapeo del frame sale de solo lectura
+     * y el memcpy hace fallar al orquestador entero, que no vuelve.  0/0 = nada. */
+    uintptr_t ro_shared_lo, ro_shared_hi;
 
     /* WINE-M1 · TRUE vfork bookkeeping (clone(CLONE_VM|CLONE_VFORK, !CLONE_THREAD)).
      * A vfork child SHARES the parent's vspace (no copy-fork) and runs on the

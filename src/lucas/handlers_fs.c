@@ -3310,8 +3310,23 @@ int lucas_client_page_denied(const lucas_state_t *st, uintptr_t page_base) {
     return 0;
 }
 
-int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
-                         const void *src_buf, size_t size) {
+/* ¿Esta pagina es una cap sin escritura en el vspace del cliente?  Es el texto
+ * que fork le comparte al hijo (copias RO de los frames del padre): el mapeo
+ * que orch hace de ese frame sale de solo lectura, y un memcpy ahi hace fallar
+ * al orquestador ENTERO, que no vuelve.  Medido con sysfuzz: un hijo de fork
+ * hizo sysinfo(0x400000) --su propia cabecera ELF-- y el sensor quedo mudo. */
+static int client_page_rocap(const lucas_state_t *st, uintptr_t page_base)
+{
+    return st->ro_shared_hi > st->ro_shared_lo &&
+           page_base >= st->ro_shared_lo && page_base < st->ro_shared_hi;
+}
+
+/* Copia interna del orch (rellenos con ceros, resiembra de mapeos de archivo,
+ * reparacion de texto): escribe aunque el INVITADO no pueda, como un kernel
+ * que llena sus propias paginas.  Lo unico que no hace es escribir donde la
+ * cap no lo permite.  Las syscalls usan lucas_copy_to_client. */
+int lucas_copy_to_client_raw(lucas_state_t *st, uintptr_t client_vaddr,
+                             const void *src_buf, size_t size) {
     const uint8_t *src = src_buf;
     size_t copied = 0;
     while (copied < size) {
@@ -3321,6 +3336,7 @@ int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
          * here onto -EFAULT, which is what Linux returns for a write into an
          * unwritable page — and is what lets a guard page do its job. */
         if (lucas_client_page_denied(st, page_base)) return -1;
+        if (client_page_rocap(st, page_base)) return -1;
         size_t off = (size_t)(addr - page_base);
         size_t in_page = 4096 - off;
         if (in_page > size - copied) in_page = size - copied;
@@ -3335,6 +3351,23 @@ int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
         copied += in_page;
     }
     return 0;
+}
+
+/* Lo que una SYSCALL escribe en la memoria del invitado: ademas de lo de arriba,
+ * EFAULT sobre el texto y los datos de solo lectura de la imagen
+ * [img_lo, img_rw_lo), como copy_to_user en Linux.  Antes orch escribia ahi sin
+ * fallar (el frame del dueño tiene todos los derechos): read(fd, main, n)
+ * pisaba el codigo del propio proceso. */
+int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
+                         const void *src_buf, size_t size) {
+    if (size == 0) return 0;
+    if (st->img_rw_lo > st->img_lo) {
+        uintptr_t first = client_vaddr & ~0xFFFUL;
+        uintptr_t last = (client_vaddr + size - 1) & ~0xFFFUL;
+        if (last >= client_vaddr && first < st->img_rw_lo && last >= st->img_lo)
+            return -1;
+    }
+    return lucas_copy_to_client_raw(st, client_vaddr, src_buf, size);
 }
 
 /* creat(path, mode) · the legacy create syscall (85) · GNU tar creates its

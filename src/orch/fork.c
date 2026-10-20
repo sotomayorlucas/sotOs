@@ -590,6 +590,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->parent_proc_id    = parent->proc_id;
     child->child_storage_idx = local_idx;
     child->text_owner_slot   = -1;     /* set below iff share_region_ro shares TEXT */
+    child->ro_shared_lo = child->ro_shared_hi = 0;
     /* child->vka stays the inherited parent value for now; overwritten below
      * (after the arena acquire) before any allocation. */
     /* Reset the procd binding · child must get its own slot via the
@@ -778,10 +779,19 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     uintptr_t img_hi = parent->img_hi ? parent->img_hi : 0x800000UL;
     uintptr_t ro_end = img_lo + 0x200000UL;          /* historic RO split point */
     if (ro_end > img_hi) ro_end = img_hi;
+    /* El corte real es donde empieza lo escribible.  Con el corte fijo, un
+     * estatico compacto (texto, rodata y .bss en 0x400000..0x417000) quedaba
+     * ENTERO del lado compartido de solo lectura: el hijo moria con SIGSEGV
+     * (fsr=0x7, escritura a pagina presente RO) en su primera global.  Lo
+     * encontro sysfuzz, cuyo hijo escribe la semilla apenas nace: 60 de 60. */
+    if (parent->img_rw_lo > img_lo && parent->img_rw_lo < ro_end)
+        ro_end = parent->img_rw_lo;
 
     int text_shared = share_region_ro(parent, child, img_lo, ro_end - img_lo,
                                       "TEXT+RODATA");
     if (text_shared > 0) {
+        child->ro_shared_lo = img_lo;     /* caps RO: copy_to_client no escribe aca */
+        child->ro_shared_hi = ro_end;
         /* v1.0-rc1 lifetime fix · record which arena OWNS the frame objects the
          * child now executes from.  The child's caps are RO cap-COPIES derived
          * from the parent's mapped TEXT frames; if the PARENT is itself a sharer
