@@ -14,6 +14,14 @@ void sotshell_console_init(
 int sotshell_console_getchar(void);
 int sotshell_console_read_line(char *buf, size_t size);
 
+/* Devuelve UN byte al canal: el siguiente `getchar` lo entrega antes de mirar el
+ * hardware.  Es para quien lee un byte solo para DETECTAR que hay alguien
+ * tecleando y no es el dueño de ese byte — el loop de idle de main.c.  Sin esto
+ * el primer caracter se pierde: quien escribe `sotdeception` hace que el login
+ * reciba `otdeception`, y a los tres intentos la consola se cierra.
+ * Guarda uno solo; devolver dos sin leer en medio descarta el primero. */
+void sotshell_console_ungetchar(int c);
+
 /* Switching modes clears the F12 latch. Reading the latch does not consume it. */
 void sotshell_console_set_keyboard(bool enabled);
 bool sotshell_console_keyboard_active(void);

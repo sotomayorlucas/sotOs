@@ -302,6 +302,13 @@ main(int argc, char *argv[])
 	for (;;) {
 		int c = sotshell_console_getchar();
 		if (c > 0) {
+			/* El byte se DEVUELVE al canal · este loop lo leyo solo para saber
+			 * que hay alguien tecleando, y el que lo necesita es el login de
+			 * operador que viene justo despues.  Sin esto el login recibia
+			 * `otdeception` en vez de `sotdeception` y cerraba la consola a los
+			 * tres intentos; los gates no lo veian porque arrancan con dos
+			 * `-serial` (imode=2) y ese camino no pasa por aca. */
+			sotshell_console_ungetchar(c);
 			got_input = 1;
 			break;
 		}

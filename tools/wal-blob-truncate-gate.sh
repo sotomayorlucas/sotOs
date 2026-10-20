@@ -170,11 +170,13 @@ if [ -z "$WBIG" ]; then
 echo "  JOURNALÓ  · $WBIG"
 
 echo "[blob-trunc] apagado limpio (checkpoint+flush)…"
-# EL PRIMER CARÁCTER SE CONSUME · sotshell cierra su demo horneado en un bucle
-# de idle-poweroff que llama serial_getchar(); el primer byte pone got_input y
-# se descarta al entrar a la consola de operador (src/sotshell/main.c). Mandar
-# 'poweroff\n' directo deja 'oweroff' como comando -- medido en el gate de
-# heap-leak: 'interactive input detected'=1, 'oweroff'=3, y ningún apagado.
+# Un '\n' para DESPERTAR el bucle de idle-poweroff. El primer carácter YA NO SE
+# CONSUME: el bucle devuelve al canal el byte con que detecta actividad
+# (sotshell_console_ungetchar). Lo que decía antes -- que 'poweroff\n' directo
+# dejaba 'oweroff' como comando -- describe un sotshell ANTERIOR al login del
+# operador. Mismo pendiente que anota tools/heap-leak-gate.sh: con el login en
+# el camino, 'poweroff' entra como intento de contraseña y el apagado limpio
+# necesita la del operador.
 printf '\n' >&3
 waitfor 'operator console' "$OUT/boot1.log" 240 || true
 printf 'poweroff\n' >&3

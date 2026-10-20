@@ -88,15 +88,21 @@ boot() {   # boot <n> · arranca, espera LISTEN, apaga LIMPIO
     # mide -- y de hecho la primera versión de este gate midió eso: los tres
     # arranques leyeron used=0 y el gate dio PASS sin haber medido nada.
     #
-    # EL PRIMER CARÁCTER SE CONSUME. sotshell termina su demo horneado en un
-    # bucle de idle-poweroff que llama serial_getchar(); el primer byte que
-    # llega pone got_input y lo tira para entrar a la consola de operador
-    # (src/sotshell/main.c). Mandar 'poweroff\n' de una deja 'oweroff' como
-    # comando -- medido: 'interactive input detected'=1, 'oweroff'=3.
-    #
     # Va un '\n' de despertar primero. Se manda YA, sin esperar: queda en el
-    # buffer del serial y lo consume el getchar cuando corresponde, en vez de
-    # depender de acertarle a la ventana de ~5 s del countdown.
+    # buffer del serial y despierta el bucle de idle-poweroff cuando corresponde,
+    # en vez de depender de acertarle a la ventana de ~5 s del countdown.
+    #
+    # El primer carácter YA NO SE CONSUME: el bucle de idle devuelve al canal el
+    # byte con que detecta actividad (sotshell_console_ungetchar), así que este
+    # '\n' llega entero. El comentario viejo decía que mandar 'poweroff\n' de una
+    # dejaba 'oweroff' como comando, y eso describe un sotshell ANTERIOR al login
+    # del operador.
+    #
+    # PENDIENTE, no medido acá: hoy después del idle corre
+    # sotshell_deception_startup, o sea el login. Este '\n' entra como envío vacío
+    # y 'poweroff' como intento de contraseña, así que el apagado limpio que este
+    # gate quiere NO se consigue sin tipear la contraseña del operador. Era igual
+    # antes del arreglo (por otro camino), por eso no lo cambio sin medirlo.
     printf '\n' >&3
     local j
     for j in $(seq 1 240); do
