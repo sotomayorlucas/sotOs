@@ -10,6 +10,7 @@
  * the profile pointer through every backend op (deferred to L5-T2+).
  */
 
+#include <lucas/hw_identity.h>
 #include <lucas/persona_identity.h>   /* SOTOS_PERSONA_HOSTNAME · per-installation decoy name */
 #include <lucas/vfs.h>
 #include "../../persona/persona.h"
@@ -1988,17 +1989,19 @@ static const char admin_pgpass[] =
  * below + uname 6.6.30-0-lts + hostname prod-db-01. */
 static const char canary_boot_dmesg[] =
     LUCAS_KERNEL_DMESG0(LUCAS_ALPINE_BANNER)
-    "[    0.000000] Command line: BOOT_IMAGE=vmlinuz-lts root=/dev/vda1 ro modules=sd-mod,usb-storage,ext4 console=ttyS0 quiet\n"
+    "[    0.000000] Command line: BOOT_IMAGE=vmlinuz-lts root=UUID=4f8d2a1c-9b3e-4c7a-8f1d-2e6b9a0c5d3f ro modules=sd-mod,usb-storage,ext4 quiet rootfstype=ext4\n"
     "[    0.000000] BIOS-provided physical RAM map:\n"
-    "[    0.000000] DMI: QEMU Standard PC (Q35 + ICH9, 2009), BIOS 1.16.3-debian-1.16.3-2 04/01/2014\n"
+    "[    0.000000] SMBIOS 2.8 present.\n"
+    "[    0.000000] DMI: " HWID_SYS_VENDOR " " HWID_PRODUCT_NAME ", BIOS " HWID_BIOS_VERSION " " HWID_BIOS_DATE "\n"
+    "[    0.000000] Hypervisor detected: KVM\n"
     "[    0.012000] Memory: 2017364K/2097152K available\n"
     "[    0.214000] smpboot: Allowing 2 CPUs, 0 hotplug CPUs\n"
     "[    0.530000] virtio_blk virtio2: [vda] 41943040 512-byte logical blocks (21.5 GB/20.0 GiB)\n"
-    "[    0.612000]  vda: vda1\n"
-    "[    0.740000] EXT4-fs (vda1): mounted filesystem with ordered data mode\n"
+    "[    0.612000]  vda: vda1 vda3\n"
+    "[    0.740000] EXT4-fs (vda3): mounted filesystem with ordered data mode\n"
     "[    1.020000] virtio_net virtio1 eth0: renamed from eth0\n"
     "[    1.340000] IPv6: ADDRCONF(NETDEV_CHANGE): eth0: link becomes ready\n"
-    "[    2.118000] EXT4-fs (vda1): re-mounted. Quota mode: none.\n";
+    "[    2.118000] EXT4-fs (vda3): re-mounted. Quota mode: none.\n";
 
 /* EL CUERPO DEL LOG DE ARRANQUE, SIN LA LINEA 0 · para syslog(2), que le pone
  * delante la linea 0 armada con el banner de SU persona.
@@ -2119,6 +2122,7 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/dev/kmsg",           "",                   LX_S_IFCHR | 0644, LX_DT_CHR),
     ENTRY("/dev/vda",            "",                   LX_S_IFBLK | 0660, LX_DT_BLK),
     ENTRY("/dev/vda1",           "",                   LX_S_IFBLK | 0660, LX_DT_BLK),
+    ENTRY("/dev/vda3",           "",                   LX_S_IFBLK | 0660, LX_DT_BLK),
     /* lateral-pivot bait · ssh/scp must EXIST so bash's PATH lookup finds them and
      * the execve intercept fires (the bash_history references `ssh deploy@10.0.4.12`
      * / `scp ... backup@10.0.4.30` · "command not found" would be a coherence tell).
@@ -2265,18 +2269,32 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/sys/kernel/mm",            "",          LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/kernel/security",      "",          LX_S_IFDIR | 0555, LX_DT_DIR),
     /* DMI · a real host exposes /sys/class/dmi/id/*; their absence is a sandbox
-     * tell.  QEMU/KVM cloud-host strings (coherent with the dmesg DMI line above). */
+     * tell.  The values come from hw_identity.h (coherent with the dmesg DMI line above). */
     ENTRY("/sys/class",          "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/class/dmi",      "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/class/dmi/id",   "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
-    ENTRY("/sys/class/dmi/id/sys_vendor",    "QEMU\n",                                  LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/class/dmi/id/product_name",  "Standard PC (Q35 + ICH9, 2009)\n",        LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/class/dmi/id/board_vendor",  "QEMU\n",                                  LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/class/dmi/id/board_name",    "Standard PC (Q35 + ICH9, 2009)\n",        LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/class/dmi/id/bios_vendor",   "EFI Development Kit II / OVMF\n",          LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/class/dmi/id/bios_version",  "edk2-stable202302-for-qemu\n",            LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/class/dmi/id/chassis_vendor","QEMU\n",                                  LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/class/dmi/id/product_uuid",  "00000000-0000-0000-0000-000000000000\n",  LX_S_IFREG | 0400, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/sys_vendor",      HWID_SYS_VENDOR "\n",      LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/product_name",    HWID_PRODUCT_NAME "\n",    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/product_version", HWID_PRODUCT_VERSION "\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/product_serial",  HWID_PRODUCT_SERIAL "\n",  LX_S_IFREG | 0400, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/product_uuid",    HWID_PRODUCT_UUID "\n",    LX_S_IFREG | 0400, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/board_vendor",    HWID_BOARD_VENDOR "\n",    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/board_name",      HWID_BOARD_NAME "\n",      LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/board_version",   HWID_PRODUCT_VERSION "\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/bios_vendor",     HWID_BIOS_VENDOR "\n",     LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/bios_version",    HWID_BIOS_VERSION "\n",    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/bios_date",       HWID_BIOS_DATE "\n",       LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/chassis_vendor",  HWID_CHASSIS_VENDOR "\n",  LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/chassis_type",    "1\n",                      LX_S_IFREG | 0444, LX_DT_REG),
+    /* the NIC: a real Linux has /sys/class/net/<if>/address, and it must agree with `ip link` */
+    ENTRY("/sys/class/net",                    "",                         LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/class/net/lo",                 "",                         LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/class/net/lo/address",         "00:00:00:00:00:00\n",     LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/net/eth0",               "",                         LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/class/net/eth0/address",       HWID_MAC "\n",             LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/net/eth0/operstate",     "up\n",                    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/net/eth0/mtu",           "1500\n",                  LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/sys/class/net/eth0/type",          "1\n",                     LX_S_IFREG | 0444, LX_DT_REG),
     /* CPU topology · a Linux with N CPUs ALWAYS exposes /sys/devices/system/cpu/cpuX
      * + online/present/possible.  Their absence while /proc/cpuinfo shows "processor 0
      * / siblings 1" is a cross-surface tell (cpuinfo↔/sys incoherence).  Single CPU →

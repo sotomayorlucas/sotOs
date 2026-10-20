@@ -1709,6 +1709,21 @@ test-egress-config:
 test-fidelity-tells:
     tools/fidelity-tells-gate.sh
 
+# Huellas de VM de laboratorio en la persona Linux (DMI, MAC, link-local, disco, dmesg, cpuinfo):
+# lo que un invitado lee para saber si esta en una VM, y que las superficies coincidan.  Port del gate
+# de sotkernel/native-api (799fdbe9).  Necesita KVM; una VM a la vez.
+test-fidelity-vm:
+    bash tools/fidelity-vm-gate.sh
+
+# lucAs · sonda diferencial de la ABI: el MISMO binario sin libc corre en este Linux y en el señuelo por
+# SSH y cada `CHECK` tiene que ser identico.  Port de sotkernel/native-api; ~3 min, una VM a la vez.
+test-lucas-abi-probe:
+    python3 tools/lucas-abi-probe-gate.py
+
+# Fuzzing de la superficie de syscalls desde la sesion del atacante (ver tools/sysfuzz-gate.py).
+test-sysfuzz:
+    python3 tools/sysfuzz-gate.py
+
 # MVP gate · the sensor must serve AND report with nobody at the console.
 # Usage: just test-unattended [timeout_s]
 test-unattended timeout="115":

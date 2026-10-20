@@ -12,6 +12,7 @@
  * Other paths return -ENOENT.
  */
 
+#include <lucas/hw_identity.h>
 #include "deferred_launch.h"
 #include <orch/sotbox.h>
 #include <orch/pipe.h>
@@ -1333,10 +1334,10 @@ static int execve_ip_facade(lucas_state_t *st, const char *const argv[]) {
             "    inet6 ::1/128 scope host \n"
             "       valid_lft forever preferred_lft forever\n"
             "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast state UP qlen 1000\n"
-            "    link/ether 52:54:00:12:34:56 brd ff:ff:ff:ff:ff:ff\n"
+            "    link/ether " HWID_MAC " brd ff:ff:ff:ff:ff:ff\n"
             "    inet 10.0.2.15/24 scope global eth0\n"
             "       valid_lft forever preferred_lft forever\n"
-            "    inet6 fe80::5054:ff:fe12:3456/64 scope link \n"
+            "    inet6 " HWID_LINKLOCAL6 "/64 scope link \n"
             "       valid_lft forever preferred_lft forever\n");
         return 0;
     }
@@ -1345,7 +1346,7 @@ static int execve_ip_facade(lucas_state_t *st, const char *const argv[]) {
             "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN qlen 1000\n"
             "    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\n"
             "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast state UP qlen 1000\n"
-            "    link/ether 52:54:00:12:34:56 brd ff:ff:ff:ff:ff:ff\n");
+            "    link/ether " HWID_MAC " brd ff:ff:ff:ff:ff:ff\n");
         return 0;
     }
     if (obj && obj[0] == 'r') {            /* route */
