@@ -585,6 +585,12 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->fork_attempts     = 0;      /* do NOT inherit the parent's count (*child=*parent) */
     child->alarm_deadline_ns = 0;      /* alarms are not inherited across fork · without this */
     child->alarm_interval_ns = 0;      /* a child fires a SIGALRM its parent armed          */
+    { extern void lucas_ptimers_drop_posix(lucas_state_t *); lucas_ptimers_drop_posix(child); }   /* timer_create: no se heredan */
+    child->suspend_restore   = 0;
+    child->timer_rem_vaddr   = 0;
+    child->waitid_infop_vaddr = 0; child->waiting_infop_vaddr = 0; child->waiting_waitid = 0;
+    child->fdevent_wait_fd   = -1;     child->fdevent_wait_buf_vaddr = 0; child->fdevent_wait_count = 0; child->fdevent_wait_tcb = 0;
+    for (int _k = 0; _k < LUCAS_PARKS_MAX; ++_k) child->parks[_k].deadline_ms = 0;
     child->marked_for_teardown            = 0;
     child->parent_slot       = parent->slot_index;
     child->parent_proc_id    = parent->proc_id;
@@ -614,6 +620,16 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->saved_reply_cap          = 0;
     /* L3b-T2: child starts RUNNING; reset after its identity is assigned. */
     child->waiting_reply_cap        = 0;
+    /* Los cslots PERMANENTES de park (timer y consola) son del padre: el hijo
+     * heredaba el NUMERO y su primer nanosleep hacia gm_cap_delete + SaveCaller
+     * sobre la misma ranura, matando la reply cap del padre dormido.  Padre e
+     * hijo durmiendo a la vez (abi_probe, kill-default-terminates): el padre
+     * despertaba con su TCB escrito y sin reply → colgado para siempre.  Cada
+     * caja pide los suyos en su primer park. */
+    child->timer_reply_cslot        = 0;
+    child->console_reply_cslot      = 0;
+    memset(child->parks, 0, sizeof(child->parks));   /* un park es de un hilo del padre */
+    { extern void lucas_ofd_box_forked(lucas_state_t *); lucas_ofd_box_forked(child); }   /* mismas descripciones, mismo offset */
     child->waiting_for_pid          = 0;
     child->waiting_status_vaddr     = 0;
     /* L3b-T4: child does not inherit pipe-blocking state. */
@@ -1184,6 +1200,16 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     child->saved_reply_cap          = 0;
     /* vfork child starts RUNNING; reset after its identity is assigned. */
     child->waiting_reply_cap        = 0;
+    /* Los cslots PERMANENTES de park (timer y consola) son del padre: el hijo
+     * heredaba el NUMERO y su primer nanosleep hacia gm_cap_delete + SaveCaller
+     * sobre la misma ranura, matando la reply cap del padre dormido.  Padre e
+     * hijo durmiendo a la vez (abi_probe, kill-default-terminates): el padre
+     * despertaba con su TCB escrito y sin reply → colgado para siempre.  Cada
+     * caja pide los suyos en su primer park. */
+    child->timer_reply_cslot        = 0;
+    child->console_reply_cslot      = 0;
+    memset(child->parks, 0, sizeof(child->parks));   /* un park es de un hilo del padre */
+    { extern void lucas_ofd_box_forked(lucas_state_t *); lucas_ofd_box_forked(child); }   /* mismas descripciones, mismo offset */
     child->waiting_for_pid          = 0;
     child->waiting_status_vaddr     = 0;
     child->waiting_pipe             = NULL;

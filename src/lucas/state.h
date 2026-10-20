@@ -72,6 +72,10 @@ typedef enum {
      * came back instantly, which is a first-order tell: `time sleep 5` reads it
      * without any tooling at all. */
     SOTBOX_STATE_WAITING_FOR_TIMER      = 18,
+    /* read(2) bloqueante sobre un timerfd / signalfd / inotify sin nada que
+     * entregar.  Lo despierta timers.c / signals.c / inotify.c con los bytes
+     * ya copiados; con O_NONBLOCK no se llega aca (EAGAIN). */
+    SOTBOX_STATE_WAITING_FOR_FDEVENT    = 19,
 } sotbox_state_t;
 
 /* console_wait_kind discriminator (Task 5) · a box parked in
@@ -187,7 +191,10 @@ static inline int lucas_is_real_frame(seL4_CPtr cap)
 #define LUCAS_PARK_UNIX       7
 #define LUCAS_PARK_CHILD      8
 #define LUCAS_PARK_VFORK      9
-#define LUCAS_PARK_SIGNAL    10   /* rt_sigsuspend · espera cualquier señal entregable */
+#define LUCAS_PARK_SIGNAL     10   /* rt_sigsuspend / pause · lo despierta una señal con handler */
+#define LUCAS_PARK_TIMERFD    11   /* read() bloqueante sobre un timerfd sin expiraciones */
+#define LUCAS_PARK_SIGNALFD   12   /* read() bloqueante sobre un signalfd sin señal en la mascara */
+#define LUCAS_PARK_INOTIFY    13   /* read() bloqueante sobre un inotify sin eventos */
 #define LUCAS_PARK_CONNECT    15   /* connect() bloqueante hacia internet · lo completa la rama ociosa */
 #define LUCAS_PARK_USEND      16   /* send() bloqueante sobre un canal unix/loopback lleno */
 #include "lucas/fault_inject.h"
@@ -256,6 +263,14 @@ typedef enum {
     LUCAS_FD_EVENTFD    = 12,
     LUCAS_FD_ZERO       = 13,  /* /dev/zero · reads return zeros, writes discarded */
     LUCAS_FD_SIGNALFD   = 14,  /* signalfd4(2) · señales entregadas como lecturas */
+    /* timerfd_create(2) · el cursor compartido guarda (indice en ptimers[] + 1); la
+     * cuenta de expiraciones vive en la entrada del timer (timers.c). */
+    LUCAS_FD_TIMERFD    = 15,
+    /* pidfd_open(2) · el cursor guarda el pid TAL COMO LO VE EL INVITADO; legible
+     * en poll cuando ese proceso ya salio (handlers_misc.c). */
+    LUCAS_FD_PIDFD      = 16,
+    /* inotify_init1(2) · el cursor guarda (indice en inotify[] + 1) (inotify.c). */
+    LUCAS_FD_INOTIFY    = 17,
 } lucas_fd_kind_t;
 
 /* signalfd4 flags (include/uapi/linux/signalfd.h) · mismos bits que eventfd2 */
@@ -294,6 +309,44 @@ typedef struct lucas_wl_scratch {
 } lucas_wl_scratch_t;
 
 #define LUCAS_WL_SCRATCH_SLOTS 4
+
+/* Un timer POSIX (timer_create) o el motor de un timerfd · src/lucas/timers.c.
+ * El plazo esta en nanosegundos del reloj REALTIME de la caja (lucas_now_realtime),
+ * el mismo que mira alarm/setitimer, para que un solo tick (lucas_timers_tick) los
+ * venza a todos; un plazo MONOTONIC/BOOTTIME se rebasa al armar, como hace
+ * nanosleep_park con TIMER_ABSTIME. */
+#define LUCAS_PTIMERS_MAX 8
+#define LUCAS_PTIMER_NOTIFY_SIGNAL    0   /* SIGEV_SIGNAL */
+#define LUCAS_PTIMER_NOTIFY_NONE      1   /* SIGEV_NONE */
+#define LUCAS_PTIMER_NOTIFY_THREAD_ID 4   /* SIGEV_THREAD_ID (glibc lo usa para SIGEV_THREAD) */
+#define LUCAS_PTIMER_NOTIFY_TIMERFD   0x80
+typedef struct lucas_ptimer {
+    uint8_t  in_use;
+    uint8_t  notify;        /* LUCAS_PTIMER_NOTIFY_* */
+    uint8_t  clockid;       /* CLOCK_* con el que se creo */
+    uint8_t  cancel_on_set; /* TFD_TIMER_CANCEL_ON_SET · aceptado, sin efecto (el reloj no salta) */
+    int32_t  signo;         /* sigev_signo */
+    int32_t  tid;           /* sigev_notify_thread_id */
+    uint64_t value;         /* sigev_value.sival_ptr */
+    int64_t  deadline_ns;   /* 0 = desarmado */
+    int64_t  interval_ns;   /* 0 = de un solo disparo */
+    uint32_t overrun;       /* timer_getoverrun · expiraciones perdidas del ULTIMO disparo */
+    uint64_t expirations;   /* timerfd · las que read() todavia no entrego */
+} lucas_ptimer_t;
+
+/* Una instancia de inotify · src/lucas/inotify.c.  Rutas ABSOLUTAS normalizadas
+ * (las mismas que fd_path), eventos encolados como los lee el invitado
+ * (struct inotify_event + nombre, alineado a 16). */
+#define LUCAS_INOTIFY_MAX        2
+#define LUCAS_INOTIFY_WATCHES    12
+#define LUCAS_INOTIFY_QUEUE      1024
+typedef struct lucas_inotify {
+    uint8_t  in_use;
+    int32_t  next_wd;
+    struct { int32_t wd; uint32_t mask; char path[LUCAS_PATH_MAX]; } w[LUCAS_INOTIFY_WATCHES];
+    uint16_t q_len;
+    uint8_t  q[LUCAS_INOTIFY_QUEUE];
+} lucas_inotify_t;
 
 
 typedef struct lucas_fd {
@@ -792,6 +845,11 @@ typedef struct lucas_state {
      * descripcion — que es justo lo que pasa cuando fork copia este arreglo. */
     uint64_t    ofd_id[LUCAS_MAX_FDS];
     uint16_t    ofd_refs[LUCAS_MAX_FDS];
+    /* Indice (1-based) en la tabla GLOBAL de descripciones (src/lucas/ofd.c), donde
+     * vive el offset de verdad: fork copia este arreglo y el hijo comparte el
+     * MISMO offset que el padre, que es lo que POSIX pide.  ofd_cursor[] arriba
+     * solo guarda el valor inicial con que se creo la descripcion. */
+    uint16_t    ofd_gidx[LUCAS_MAX_FDS];
 
     /* Wayland scratch pool · see lucas_wl_scratch_t.  Attached to a descriptor
      * for as long as it is a live wayland connection, so the 872 bytes are paid
@@ -922,6 +980,11 @@ typedef struct lucas_state {
         seL4_CPtr reply_cap;    /* su reply cap guardada con SaveCaller */
         uint8_t   kind;         /* LUCAS_PARK_* · 0 = libre */
         uint8_t   owns_cslot;   /* 1 = liberar al despertar · 0 = permanente */
+        /* poll/ppoll/epoll_wait/(p)select con timeout FINITO · plazo en ms del
+         * reloj monotonico; 0 = sin plazo.  iomux_park_timeout_scan (iomux.c)
+         * despierta con 0 ("no hay nada listo") al vencer.  Antes un timeout de
+         * 100 ms sin evento parkeaba para siempre. */
+        uint64_t  deadline_ms;
     } parks[LUCAS_PARKS_MAX];
 
     /* BG2 · recvfrom-blocking fields (valid when state == WAITING_FOR_RECV).
@@ -933,8 +996,6 @@ typedef struct lucas_state {
     uintptr_t               waiting_recv_buf_vaddr;   /* user buf · 0 = ignore */
     size_t                  waiting_recv_buf_size;    /* user buf capacity */
     int                     waiting_connect_fd;       /* fd del connect() estacionado (LUCAS_PARK_CONNECT) */
-    uint64_t                suspend_saved_mask;       /* mascara de ANTES del rt_sigsuspend (la restaura sigreturn) */
-    uint8_t                 suspend_restore;          /* el proximo frame de señal guarda suspend_saved_mask */
     int                     waiting_usend_fd;         /* fd del send() estacionado (LUCAS_PARK_USEND) */
     uintptr_t               waiting_usend_buf;
     uint64_t                waiting_usend_len;
@@ -1068,6 +1129,29 @@ typedef struct lucas_state {
      * these, or a child fires an alarm its parent armed. */
     int64_t     alarm_deadline_ns;
     int64_t     alarm_interval_ns;   /* 0 = one-shot */
+    /* Timers POSIX (timer_create) y timerfd · src/lucas/timers.c.  Por PROCESO: fork
+     * los borra (como Linux) y execve tambien; un timerfd sobrevive las dos cosas
+     * porque es un descriptor, asi que su entrada se queda si algun fd la nombra. */
+    lucas_ptimer_t ptimers[LUCAS_PTIMERS_MAX];
+    /* rt_sigsuspend/pause · la mascara que el handler tiene que dejar puesta al
+     * retornar: Linux la guarda aparte (saved_sigmask) y sigreturn la restaura.
+     * Un park por caja: una segunda sigsuspend concurrente en otro hilo pisa esto. */
+    uint64_t    suspend_saved_mask;
+    uint8_t     suspend_restore;
+    /* nanosleep · donde escribir el resto si una señal lo interrumpe (0 = NULL) */
+    uint64_t    timer_rem_vaddr;
+    /* waitid · el siginfo_t de salida (0 = es un wait4 clasico).  waitid lo fija
+     * alrededor de su llamada a lucas_sys_wait4; el park lo copia a waiting_*. */
+    uint64_t    waitid_infop_vaddr;
+    uint64_t    waiting_infop_vaddr;
+    uint8_t     waiting_waitid;
+    /* read() bloqueante sobre timerfd/signalfd/inotify · a donde copiar al despertar */
+    uint64_t    fdevent_wait_buf_vaddr;
+    uint64_t    fdevent_wait_count;
+    int32_t     fdevent_wait_fd;
+    seL4_CPtr   fdevent_wait_tcb;
+    /* inotify_init1 · instancias (inotify.c) */
+    lucas_inotify_t inotify[LUCAS_INOTIFY_MAX];
     /* getpriority/setpriority y personality (handlers_misc.c) · por PROCESO y heredados por fork, como en Linux (fork copia el
      * struct y estos SI se heredan, a diferencia de la alarma) */
     int8_t      nice;                /* -20..19 */
@@ -1248,6 +1332,16 @@ typedef struct lucas_state {
          * exactamente el defecto que se viene arreglando caso por caso.  El
          * offset compartido lo resuelve siginfo_build, que es quien serializa. */
         uint64_t addr;
+        /* kill/sigqueue/SIGCHLD/SI_TIMER (signals.c siginfo_build):
+         *   si_pid@16 si_uid@20            · SI_USER, SI_QUEUE, SI_TKILL
+         *   si_pid@16 si_uid@20 si_status@24 · SIGCHLD (CLD_EXITED/CLD_KILLED)
+         *   si_tid@16 si_overrun@20 si_value@24 · SI_TIMER (pid = tid)
+         *   si_value@24                     · SI_QUEUE */
+        int32_t  pid;
+        int32_t  uid;
+        int32_t  status;
+        int32_t  overrun;
+        uint64_t value;
         uint8_t  present;   /* 0 = sin payload · siginfo indefinido */
     } pending_info[8];
     uint64_t sigaltstack_sp;       /* alt stack pointer (0 if not set) */
@@ -1358,7 +1452,6 @@ typedef struct lucas_state {
      * not-ready pipe-read fd (SOTBOX_STATE_WAITING_FOR_POLL). */
     uintptr_t    poll_wait_fds_vaddr;
     unsigned int poll_wait_nfds;
-    uint64_t     poll_wait_deadline_ms;   /* timeout finito · 0 = sin plazo (iomux_park_timeout_scan) */
     /* apt arc · saved args for resumption from a blocking (p)select() parked on
      * a not-ready pipe-read fd (SOTBOX_STATE_WAITING_FOR_SELECT).  We also keep
      * a COPY of the ORIGINAL read-set bitmap because iomux_select_scan
@@ -1370,7 +1463,6 @@ typedef struct lucas_state {
     uintptr_t    sel_wait_wfds_vaddr;
     uintptr_t    sel_wait_efds_vaddr;
     uint64_t     sel_wait_rfds_orig[(LUCAS_MAX_FDS + 63) / 64];
-    uint64_t     sel_wait_deadline_ms;    /* timeout finito · 0 = sin plazo */
 
     /* === U4 · shmem · owned by shmem worker === */
 
@@ -1610,11 +1702,32 @@ static inline int lucas_fd_limit(const lucas_state_t *st)
          ? (int)st->rlim_nofile_cur : LUCAS_MAX_FDS;
 }
 
+int64_t *lucas_ofd_global_cursor(uint16_t gidx1);          /* ofd.c */
+uint16_t lucas_ofd_global_new(uint64_t id, int64_t initial);
+void     lucas_ofd_global_addref(uint16_t gidx1);
+void     lucas_ofd_global_release(uint16_t gidx1);
+
+/* El offset de `e` SIN crear una descripcion: para las consultas de readiness
+ * (poll/epoll preguntan todo el tiempo) y para los descriptores de eventos que
+ * guardan ahi su identidad.  Nunca NULL. */
+static inline const int64_t *lucas_fd_cursor_peek(const lucas_state_t *st, const lucas_fd_t *e)
+{
+    if (st && e && e->ofd1 != 0 && e->ofd1 <= LUCAS_MAX_FDS) {
+        const int64_t *g = lucas_ofd_global_cursor(st->ofd_gidx[e->ofd1 - 1]);
+        if (g) return g;
+        return &st->ofd_cursor[e->ofd1 - 1];
+    }
+    return &e->cursor;
+}
+
 static inline int64_t *lucas_fd_cursor(lucas_state_t *st, lucas_fd_t *e)
 {
     if (!st || !e) return e ? &e->cursor : NULL;
     if (e->ofd1 != 0) {
-        if (e->ofd1 <= LUCAS_MAX_FDS) return &st->ofd_cursor[e->ofd1 - 1];
+        if (e->ofd1 <= LUCAS_MAX_FDS) {
+            int64_t *g = lucas_ofd_global_cursor(st->ofd_gidx[e->ofd1 - 1]);
+            return g ? g : &st->ofd_cursor[e->ofd1 - 1];   /* sin entrada global · privado a la caja */
+        }
         return &e->cursor;              /* 0xFFFF · known-private, no re-scan */
     }
     for (int i = 0; i < LUCAS_MAX_FDS; ++i) {
@@ -1623,8 +1736,10 @@ static inline int64_t *lucas_fd_cursor(lucas_state_t *st, lucas_fd_t *e)
             st->ofd_refs[i]   = 1;
             st->ofd_cursor[i] = e->cursor;   /* carry the offset it already had */
             st->ofd_id[i]     = lucas_ofd_next_id();
+            st->ofd_gidx[i]   = lucas_ofd_global_new(st->ofd_id[i], e->cursor);
             e->ofd1 = (uint16_t)(i + 1);
-            return &st->ofd_cursor[i];
+            int64_t *g = lucas_ofd_global_cursor(st->ofd_gidx[i]);
+            return g ? g : &st->ofd_cursor[i];
         }
     }
     /* Table full · degrade to the private field.  Marked so the next access on
@@ -1663,10 +1778,12 @@ static inline void lucas_fd_release_cursor(lucas_state_t *st, lucas_fd_t *e)
              * cerrar uno de varios fds duplicados no lo suelta, cerrar el
              * ultimo si.  (gVisor: TestOFDNoUnlockOnClose vs
              * TestOFDUnlocksOnLastClose — dos tests que solo se distinguen en
-             * esto.) */
-            extern void lucas_reclock_release_ofd(uint64_t ofd_id);
-            lucas_reclock_release_ofd(st->ofd_id[i]);
+             * esto.)  Y la descripcion puede seguir viva en OTRA caja (fork):
+             * la tabla global decide cuando es realmente la ultima. */
+            if (st->ofd_gidx[i]) lucas_ofd_global_release(st->ofd_gidx[i]);
+            else { extern void lucas_reclock_release_ofd(uint64_t ofd_id); lucas_reclock_release_ofd(st->ofd_id[i]); }
             st->ofd_id[i] = 0;
+            st->ofd_gidx[i] = 0;
         }
     }
     e->ofd1 = 0;   /* a reused slot starts fresh, not stuck on the private path */

@@ -681,9 +681,7 @@ int lucas_eventfd_readable(const lucas_state_t *st, int fd)
     if (e->kind != LUCAS_FD_EVENTFD) return 0;
     /* Read-only on purpose: a readiness QUERY must not allocate an open file
      * description as a side effect — poll/epoll ask this constantly. */
-    if (e->ofd1 != 0 && e->ofd1 <= LUCAS_MAX_FDS)
-        return (st->ofd_cursor[e->ofd1 - 1] != 0) ? 1 : 0;
-    return (e->cursor != 0) ? 1 : 0;
+    return (*lucas_fd_cursor_peek(st, e) != 0) ? 1 : 0;
 }
 
 /* read(2) on an eventfd.  Contract (man 2 eventfd):
@@ -902,6 +900,7 @@ int64_t lucas_sys_ftruncate(lucas_state_t *st,
                                          (int64_t)length);
         lucas_set_current_caller(NULL);
         if (rc == 0 && (int64_t)length >= 0) *lucas_fd_cursor(st, e) = 0;  /* O_TRUNC resets cursor */
+        if (rc == 0 && e->fd_path[0]) { extern void lucas_inotify_modified(const char *); lucas_inotify_modified(e->fd_path); }
         /* Un mapeo del archivo deja de nombrar lo que nombraba a partir del
          * nuevo tamaño: mas alla del fin no hay datos viejos, hay cero (o
          * SIGBUS).  Sin este aviso el MAP_SHARED seguia sirviendo los bytes de

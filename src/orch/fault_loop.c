@@ -394,7 +394,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             }
             lucas_timer_resume_parked();     /* wake a box whose nanosleep is up */
             lucas_futex_timeout_scan();      /* -ETIMEDOUT for expired futex waits */
-            { extern void iomux_park_timeout_scan(void); iomux_park_timeout_scan(); }   /* poll/select con plazo → 0 */
+            { extern void iomux_park_timeout_scan(void); iomux_park_timeout_scan(); }   /* poll/epoll/select con plazo → 0 */
             orch_ssh_shell_kick_out();       /* wake net-synth to pump busybox stdout */
             seL4_Yield();
             continue;
@@ -467,6 +467,15 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * Both normal and forced exits use this ordered record/consume
              * path. No earlier wake runs inside lucas_sys_exit_group. */
             sotbox_try_wakeup_waiter_x(pid, (int)st->proc_id, sotbox_pid_display_for(st), code, ppid);
+            {   /* SIGCHLD al padre que lo maneja (bash `wait` duerme en sigsuspend
+                 * hasta que llega) y los poll sobre un pidfd del hijo se reevaluan. */
+                extern void lucas_signals_child_exited(lucas_state_t *, int, int);
+                extern int  sotbox_exit_signal_of(int pid);
+                int csig = sotbox_exit_signal_of(pid);
+                lucas_signals_child_exited((st->parent_slot >= 0) ? sotbox_get_slot(st->parent_slot) : NULL,
+                                           (int)sotbox_pid_display_for(st),
+                                           csig ? (csig & 0x7f) : ((code & 0xff) << 8));
+            }
             /* WINE-M1 · safety net · a vfork child force-reaped by a fault
              * (never reached execve/exit) would otherwise leave its parent
              * wedged forever in WAITING_FOR_VFORK.  Resume it (no-op unless

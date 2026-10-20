@@ -194,6 +194,7 @@ do_create:
     lucas_set_current_caller(st);
     int rc = m->ops->mkdir(m->backend_state, suffix, eff);
     lucas_set_current_caller(NULL);
+    if (rc == 0) { extern void lucas_inotify_created_dir(const char *); lucas_inotify_created_dir(path); }
     return (int64_t)rc;
 }
 
@@ -252,6 +253,7 @@ int64_t lucas_sys_rmdir(lucas_state_t *st, uint64_t path_v, uint64_t _a1,
     lucas_set_current_caller(st);
     int rc = m->ops->rmdir(m->backend_state, suffix);
     lucas_set_current_caller(NULL);
+    if (rc == 0) { extern void lucas_inotify_deleted(const char *, int); lucas_inotify_deleted(path, 1); }
     return (int64_t)rc;
 }
 
@@ -687,7 +689,11 @@ static int64_t lucas_rename_resolved(lucas_state_t *st, const char *oldp, const 
     int rc = om->ops->rename(om->backend_state, osuffix, nsuffix);
     lucas_set_current_caller(NULL);
     printf("[abi] rename %s -> %s · real rc=%d\n", oldp, newp, rc);
-    if (rc == 0) session_materialize_sonames(st, newp);
+    if (rc == 0) {
+        session_materialize_sonames(st, newp);
+        extern void lucas_inotify_renamed(const char *, const char *, int);
+        lucas_inotify_renamed(oldp, newp, 0);
+    }
     return (int64_t)rc;
 }
 
@@ -1262,6 +1268,7 @@ int64_t lucas_sys_truncate(lucas_state_t *st, uint64_t path_v, uint64_t length,
             lucas_set_current_caller(NULL);
             printf("[abi] truncate %s len=%lu rc=%d\n",
                    path, (unsigned long)length, trc);
+            if (trc == 0) { extern void lucas_inotify_modified(const char *); lucas_inotify_modified(path); }
             return (trc < 0) ? (int64_t)trc : 0;
         }
     }

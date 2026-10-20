@@ -19,6 +19,7 @@
 #include <lucas/park.h>
 #include <lucas/clock.h>
 #include "state.h"
+#include <lucas/clock.h>
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
 #include <orch/pipe.h>
@@ -261,8 +262,74 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
              * pending events.  This lets epoll_wait on an epoll fd work
              * (uncommon but legal). */
             return 0;
+        /* Descriptores de eventos · legibles cuando hay algo que read() entregaria;
+         * nunca escribibles (write es EINVAL).  Los tres tienen quien despierte un
+         * park: timers.c, signals.c e inotify.c llaman a iomux_check_*_waiters. */
+        case LUCAS_FD_TIMERFD: {
+            extern int lucas_timerfd_readable(const lucas_state_t *, int);
+            return lucas_timerfd_readable(st, fd) ? IOMUX_READABLE : 0;
+        }
+        case LUCAS_FD_SIGNALFD: {
+            extern int lucas_signalfd_readable(const lucas_state_t *, int);
+            return lucas_signalfd_readable(st, fd) ? IOMUX_READABLE : 0;
+        }
+        case LUCAS_FD_INOTIFY: {
+            extern int lucas_inotify_readable(const lucas_state_t *, int);
+            return lucas_inotify_readable(st, fd) ? IOMUX_READABLE : 0;
+        }
+        case LUCAS_FD_PIDFD: {
+            extern int lucas_pidfd_readable(const lucas_state_t *, int);
+            return lucas_pidfd_readable(st, fd) ? IOMUX_READABLE : 0;
+        }
         default:
             return 0;
+    }
+}
+
+/* ¿Un fd sobre el que se puede PARKEAR una espera de lectura?  Un pipe (lo
+ * despierta pipe.c) o un descriptor de eventos con su propio despertador.  Un
+ * socket o la consola no estan: siguen por el camino de siempre. */
+static int iomux_fd_parkable_read(const lucas_state_t *st, int fd) {
+    if (fd < 0 || fd >= LUCAS_MAX_FDS) return 0;
+    switch (st->fds[fd].kind) {
+        case LUCAS_FD_PIPE_READ: case LUCAS_FD_TIMERFD: case LUCAS_FD_SIGNALFD:
+        case LUCAS_FD_INOTIFY:   case LUCAS_FD_PIDFD:
+            return 1;
+        case LUCAS_FD_SOCKET:
+            /* un canal unix o de loopback, o su listener: send, close, shutdown y
+             * accept re-evaluan (ver unix_wake_iomux en handlers_net.c) */
+            return st->fds[fd].unix_chan_idx1 || st->fds[fd].unix_listener_idx1;
+        default:
+            return 0;
+    }
+}
+
+/* Vence los parks de poll/epoll/select con plazo (parks[].deadline_ms): el
+ * invitado ve 0, "no hubo nada listo", que es lo que Linux devuelve al expirar
+ * el timeout.  Lo llama la rama ociosa del fault loop junto a
+ * lucas_futex_timeout_scan. */
+static void epoll_resume_sotbox(lucas_state_t *st, int64_t retval);
+static void poll_resume_sotbox(lucas_state_t *st, int64_t retval);
+static void select_resume_sotbox(lucas_state_t *st, int64_t retval);
+void iomux_park_timeout_scan(void) {
+    int64_t sec = 0, nsec = 0;
+    lucas_now_monotonic(&sec, &nsec);
+    uint64_t now_ms = (uint64_t)sec * 1000ULL + (uint64_t)(nsec / 1000000LL);
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st) continue;
+        for (int k = 0; k < LUCAS_PARKS_MAX; ++k) {
+            uint64_t dl = st->parks[k].deadline_ms;
+            if (st->parks[k].kind == LUCAS_PARK_NONE || dl == 0) continue;
+            if ((int64_t)(now_ms - dl) < 0) continue;
+            int kind = st->parks[k].kind;
+            printf("[iomux] pid=%d park kind=%d · timeout vencido → 0\n", st->synthetic_pid, kind);
+            if      (kind == LUCAS_PARK_POLL)   poll_resume_sotbox(st, 0);
+            else if (kind == LUCAS_PARK_EPOLL)  epoll_resume_sotbox(st, 0);
+            else if (kind == LUCAS_PARK_SELECT) select_resume_sotbox(st, 0);
+            else st->parks[k].deadline_ms = 0;
+            break;   /* la tabla cambio · esta caja en la proxima pasada */
+        }
     }
 }
 
@@ -463,20 +530,6 @@ void iomux_check_epoll_waiters(struct lucas_pipe *p) {
 
 /* ---- apt arc · poll() pipe-read park / resume ---------------------------- */
 
-/* ¿Un fd cuya legibilidad despierta un poll/select estacionado?  Un pipe (pipe.c
- * re-evalua en cada cambio) o un socket LOCAL: un canal unix o de loopback, o su
- * listener (send, close, shutdown y accept re-evaluan, y la rama ociosa del fault
- * loop cada ~1 ms).  Sin esto un poll(-1) sobre un socket de loopback volvia en 0
- * al instante, y busybox nc lee un 0 como plazo vencido: a los dos se iba («net
- * timeout», en silencio) sin leer la respuesta — `nc -e /bin/cat` no hacia eco. */
-static int iomux_fd_wakes_park(const lucas_state_t *st, int fd)
-{
-    if (fd < 0 || fd >= LUCAS_MAX_FDS) return 0;
-    const lucas_fd_t *e = &st->fds[fd];
-    if (e->kind == LUCAS_FD_PIPE_READ) return 1;
-    return e->kind == LUCAS_FD_SOCKET && (e->unix_chan_idx1 || e->unix_listener_idx1);
-}
-
 /* Forward decls · iomux_poll_scan is defined below; lx_pollfd lives in the
  * client-ABI header already included for the scan/eligibility helpers. */
 int64_t iomux_poll_scan(lucas_state_t *st, uintptr_t fds_vaddr,
@@ -597,7 +650,6 @@ static void select_resume_sotbox(lucas_state_t *st, int64_t retval) {
     st->sel_wait_rfds_vaddr = 0;
     st->sel_wait_wfds_vaddr = 0;
     st->sel_wait_efds_vaddr = 0;
-    st->sel_wait_deadline_ms = 0;
     sotbox_set_state(st, SOTBOX_STATE_RUNNING);
 }
 
@@ -664,7 +716,7 @@ int iomux_select_has_pipe_read_block(lucas_state_t *st, int nfds,
         if (wfds_vaddr && fdset_get(win, fd)) return 0;   /* any write interest → no park */
         if (efds_vaddr && fdset_get(ein, fd)) return 0;   /* any except interest → no park */
         if (!fdset_get(rin, fd)) continue;
-        if (iomux_fd_wakes_park(st, fd)) {
+        if (iomux_fd_parkable_read(st, fd)) {
             pipe_in = 1;
         } else {
             return 0;   /* otro fd quiere leer (consola, egress) → sin park */
@@ -704,7 +756,6 @@ static void poll_resume_sotbox(lucas_state_t *st, int64_t retval) {
     }
     st->poll_wait_fds_vaddr = 0;
     st->poll_wait_nfds      = 0;
-    st->poll_wait_deadline_ms = 0;
     sotbox_set_state(st, SOTBOX_STATE_RUNNING);
 }
 
@@ -735,60 +786,6 @@ void iomux_check_poll_waiters(struct lucas_pipe *p) {
     }
 }
 
-/* ---- plazo y EINTR de los parks de poll/select ---------------------------- */
-
-static uint64_t iomux_now_ms(void)
-{
-    int64_t sec = 0, nsec = 0;
-    lucas_now_monotonic(&sec, &nsec);
-    return (uint64_t)sec * 1000ULL + (uint64_t)(nsec / 1000000LL);
-}
-
-/* Plazo de un poll/select recien estacionado con timeout finito (ns).  Antes se
- * estacionaban solo sobre pipes, y sin plazo: el pipe de un hijo de apt siempre
- * escribe o cierra.  Un socket local puede no hablar nunca, y un select(…, 0.5 s)
- * de python tiene que volver a los 0.5 s. */
-void iomux_park_set_deadline_ns(lucas_state_t *st, int kind, uint64_t timeout_ns)
-{
-    if (!st || timeout_ns == 0) return;
-    uint64_t dl = iomux_now_ms() + (timeout_ns + 999999ULL) / 1000000ULL;
-    if (kind == LUCAS_PARK_POLL)   st->poll_wait_deadline_ms = dl;
-    if (kind == LUCAS_PARK_SELECT) st->sel_wait_deadline_ms  = dl;
-}
-
-/* Vence los poll/select con plazo: el invitado ve 0, «no hubo nada listo», que
- * es lo que Linux devuelve al expirar el timeout (el scan del ultimo intento ya
- * dejo revents y los fd_set en cero).  Desde la rama ociosa del fault loop. */
-void iomux_park_timeout_scan(void)
-{
-    uint64_t now_ms = 0;
-    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
-        lucas_state_t *st = sotbox_get_slot(i);
-        if (!st || st->exited) continue;
-        if (!st->poll_wait_deadline_ms && !st->sel_wait_deadline_ms) continue;
-        if (!now_ms) now_ms = iomux_now_ms();
-        if (st->poll_wait_deadline_ms && now_ms >= st->poll_wait_deadline_ms) {
-            if (lucas_park_find(st, LUCAS_PARK_POLL) >= 0) {
-                (void)iomux_poll_scan(st, st->poll_wait_fds_vaddr, st->poll_wait_nfds);
-                poll_resume_sotbox(st, 0);
-            }
-            st->poll_wait_deadline_ms = 0;
-        }
-        if (st->sel_wait_deadline_ms && now_ms >= st->sel_wait_deadline_ms) {
-            if (lucas_park_find(st, LUCAS_PARK_SELECT) >= 0) {
-                if (st->sel_wait_rfds_vaddr) {   /* el fd_set de lectura sale vacio */
-                    uint64_t zero[sizeof(st->sel_wait_rfds_orig) / sizeof(uint64_t)] = {0};
-                    size_t nb = fdset_bytes(st->sel_wait_nfds);
-                    if (nb > sizeof(zero)) nb = sizeof(zero);
-                    (void)lucas_copy_to_client(st, st->sel_wait_rfds_vaddr, zero, nb);
-                }
-                select_resume_sotbox(st, 0);
-            }
-            st->sel_wait_deadline_ms = 0;
-        }
-    }
-}
-
 /* Una señal con handler interrumpe el poll/select estacionado: EINTR (Linux no
  * los reinicia nunca, ni con SA_RESTART) y el handler corre ya.  Sin esto el
  * handler esperaba a que el poll volviera solo — con un socket mudo, nunca. */
@@ -812,10 +809,10 @@ bool lucas_iomux_wake_eintr(lucas_state_t *st)
         }
         (void)lucas_park_wake(st, kinds[k]);
         if (kinds[k] == LUCAS_PARK_POLL) {
-            st->poll_wait_fds_vaddr = 0; st->poll_wait_nfds = 0; st->poll_wait_deadline_ms = 0;
+            st->poll_wait_fds_vaddr = 0; st->poll_wait_nfds = 0;
         } else {
             st->sel_wait_nfds = 0; st->sel_wait_rfds_vaddr = 0; st->sel_wait_wfds_vaddr = 0;
-            st->sel_wait_efds_vaddr = 0; st->sel_wait_deadline_ms = 0;
+            st->sel_wait_efds_vaddr = 0;
         }
         st->waiting_parked_tcb = 0;
         sotbox_set_state(st, SOTBOX_STATE_RUNNING);
@@ -920,11 +917,20 @@ int64_t iomux_epoll_wait(lucas_state_t *st, int epfd, uintptr_t events_vaddr,
     if (timeout == 0) {
         return 0;   /* immediate timeout · don't park */
     }
-    /* timeout > 0 (real timeout) and timeout < 0 (infinite) both park.
-     * We don't implement timed wake-ups yet · the caller will be parked
-     * until a pipe event wakes them.  Future U3-extension: hook into a
-     * monotonic-clock tick to enforce timeout. */
-    return epoll_park(st, slot, events_vaddr, maxevents);
+    /* timeout > 0 (finito) y < 0 (infinito) parkean los dos; el finito con
+     * plazo: iomux_park_timeout_scan lo despierta con 0 al vencer.  Antes un
+     * epoll_wait(…, 100 ms) sin evento se quedaba parkeado hasta que un pipe o
+     * un socket lo despertara — un bucle de eventos con timers (asyncio,
+     * libuv, tokio) no avanzaba. */
+    int64_t pk = epoll_park(st, slot, events_vaddr, maxevents);
+    if (pk == LUCAS_WAIT4_DEFERRED && timeout > 0) {
+        int64_t sec = 0, nsec = 0;
+        lucas_now_monotonic(&sec, &nsec);
+        uint64_t now_ms = (uint64_t)sec * 1000ULL + (uint64_t)(nsec / 1000000LL);
+        extern void lucas_park_set_deadline(lucas_state_t *, int, uint64_t);
+        lucas_park_set_deadline(st, LUCAS_PARK_EPOLL, now_ms + (uint64_t)timeout + 1);
+    }
+    return pk;
 }
 
 /* ---- select / pselect6 bitmap scan -------------------------------------- */
@@ -1086,7 +1092,7 @@ int iomux_poll_has_pipe_read_block(lucas_state_t *st, uintptr_t fds_vaddr,
     for (unsigned int i = 0; i < nfds; ++i) {
         if (pfds[i].fd < 0) continue;
         if (!(pfds[i].events & LX_POLLIN)) continue;   /* only readable interest matters */
-        if (iomux_fd_wakes_park(st, pfds[i].fd)) {
+        if (iomux_fd_parkable_read(st, pfds[i].fd)) {
             pipe_in = 1;
         } else {
             return 0;   /* otro fd quiere leer (consola, egress) → sin park */

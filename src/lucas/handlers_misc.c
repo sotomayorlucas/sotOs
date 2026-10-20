@@ -10,6 +10,7 @@
  * cola de eventos, memoria por pagina) y un exito vacio seria peor que el ENOSYS — el programa esperaria eventos que nunca llegan.
  */
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include "state.h"
 #include <lucas/linux_abi.h>
@@ -156,4 +157,243 @@ int64_t lucas_sys_eventfd(lucas_state_t *st, uint64_t initval, uint64_t _1, uint
 {
     (void)_1; (void)_2;
     return lucas_sys_eventfd2(st, initval, 0, 0, _3, _4, _5);
+}
+
+/* ======================================================================
+ * Segunda tanda · lo que un runtime moderno pide y no estaba
+ *
+ *   waitid            · Go, systemd, Python os.waitid; P_PIDFD con pidfd
+ *   pidfd_open/send_signal/getfd · Go >= 1.23 arranca procesos con pidfd (y cae
+ *                       a kill si recibe ENOSYS, dejando el ENOSYS en el log);
+ *                       Python os.pidfd_open; systemd
+ *   process_vm_readv/writev · solo sobre uno mismo (EPERM sobre otro: ptrace_scope)
+ *   preadv2/pwritev2  · con banderas RWF_*; posicion -1 = la del descriptor
+ *   sync_file_range   · como fsync: el fd se valida, el resto es un no-op honesto
+ *   epoll_pwait2      · epoll_pwait con timespec (libuv, Node)
+ * ====================================================================== */
+#include <lucas/syscalls.h>
+
+#define LX_ECHILD_   10
+#define LX_EPERM_     1
+#define LX_EMFILE_   24
+
+extern int64_t lucas_sys_wait4(lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern int64_t lucas_sys_kill (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern int64_t lucas_sys_preadv (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern int64_t lucas_sys_pwritev(lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern int64_t lucas_sys_readv  (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern int64_t lucas_sys_writev (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern int64_t iomux_epoll_wait(lucas_state_t *st, int epfd, uintptr_t events_vaddr, int maxevents, int timeout);
+int lucas_copy_from_client(lucas_state_t *st, uintptr_t src, void *dst, size_t n);
+extern int64_t sotbox_pid_arg_to_key(int64_t pid);
+extern int64_t sotbox_pid_arg_to_synthetic(int64_t pid);
+extern bool    sotbox_pid_exists(int pid);
+extern lucas_state_t *sotbox_get_slot(int i);
+extern uint32_t sotbox_pid_display_for(lucas_state_t *);
+#ifndef SOTBOX_MAX_SLOTS
+#define SOTBOX_MAX_SLOTS 8
+#endif
+
+/* siginfo_t de SIGCHLD para waitid: si_signo=17, si_code CLD_EXITED(1)/CLD_KILLED(2),
+ * si_pid@16, si_uid@20, si_status@24 (codigo de salida o señal). */
+int lucas_waitid_write_info(lucas_state_t *st, uint64_t infop, int pid, int wstatus)
+{
+    uint8_t si[128]; memset(si, 0, sizeof si);
+    int32_t v;
+    const int killed = (wstatus & 0x7f) != 0;
+    v = 17;                                        memcpy(si + 0,  &v, 4);
+    v = killed ? 2 : 1;                            memcpy(si + 8,  &v, 4);
+    v = pid;                                       memcpy(si + 16, &v, 4);
+    v = 0;                                         memcpy(si + 20, &v, 4);
+    v = killed ? (wstatus & 0x7f) : ((wstatus >> 8) & 0xff); memcpy(si + 24, &v, 4);
+    return lucas_copy_to_client(st, (uintptr_t)infop, si, sizeof si);
+}
+
+/* waitid(idtype, id, infop, options, rusage) · encima de wait4: el mismo reap, otro
+ * formato de salida (siginfo_t) y otro valor de retorno (0, no el pid).
+ *   P_ALL 0 · P_PID 1 · P_PGID 2 (se espera a cualquiera: la caja no agrupa hijos por
+ *   pgid para esto) · P_PIDFD 3.
+ * options: WNOHANG 1 · WSTOPPED 2 · WEXITED 4 · WCONTINUED 8 · WNOWAIT 0x1000000.
+ * Un wait sin WEXITED solo esperaria paradas/continuaciones, que aca no ocurren:
+ * se trata como WEXITED (dicho).  WNOWAIT deja el zombi en Linux; aca lo cosecha. */
+int64_t lucas_sys_waitid(lucas_state_t *st, uint64_t idtype, uint64_t id, uint64_t infop, uint64_t options,
+                         uint64_t rusage, uint64_t _5)
+{
+    (void)rusage; (void)_5;
+    if (options & ~(uint64_t)(1 | 2 | 4 | 8 | 0x1000000 | 0x80000000 /*__WNOTHREAD*/)) return -(int64_t)LX_EINVAL;
+    if (!(options & (2 | 4 | 8))) return -(int64_t)LX_EINVAL;
+    int64_t pid;
+    switch (idtype) {
+        case 0: pid = -1; break;
+        case 1: pid = (int64_t)(int32_t)id; if (pid <= 0) return -(int64_t)LX_EINVAL; break;
+        case 2: pid = -1; break;
+        case 3: {
+            if ((int64_t)id < 0 || id >= LUCAS_MAX_FDS || st->fds[id].kind != LUCAS_FD_PIDFD) return -(int64_t)LX_EBADF;
+            pid = *lucas_fd_cursor(st, &st->fds[id]);
+            break;
+        }
+        default: return -(int64_t)LX_EINVAL;
+    }
+    st->waitid_infop_vaddr = infop;
+    int64_t rc = lucas_sys_wait4(st, (uint64_t)pid, 0, options & 1 /*WNOHANG*/, 0, 0, 0);
+    st->waitid_infop_vaddr = 0;
+    if (rc == LUCAS_WAIT4_DEFERRED) return rc;        /* el park ya copio infop a waiting_* */
+    if (rc < 0) return rc;
+    if (rc == 0 && infop) {                          /* WNOHANG sin nadie: siginfo en cero (si_pid = 0) */
+        uint8_t z[128]; memset(z, 0, sizeof z);
+        if (lucas_copy_to_client(st, (uintptr_t)infop, z, sizeof z) != 0) return -(int64_t)LX_EFAULT;
+    }
+    return 0;
+}
+
+/* pidfd_open(pid, flags) · un descriptor que nombra un proceso.  El cursor guarda el
+ * pid como lo ve el invitado; poll lo da legible cuando ese proceso ya salio.  Solo
+ * PIDFD_NONBLOCK (0x800) como bandera. */
+int64_t lucas_sys_pidfd_open(lucas_state_t *st, uint64_t pid, uint64_t flags, uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    int64_t p = (int64_t)(int32_t)pid;
+    if (p <= 0) return -(int64_t)LX_EINVAL;
+    if (flags & ~(uint64_t)0x800) return -(int64_t)LX_EINVAL;
+    int64_t key = sotbox_pid_arg_to_key(p);
+    extern bool sotbox_key_exists(int64_t key);
+    if (!sotbox_key_exists(key)) return -(int64_t)LX_ESRCH;   /* vivo o zombi: los dos valen (Linux) */
+    int fd = -1;
+    for (int i = 3; i < lucas_fd_limit(st); ++i)
+        if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) { fd = i; break; }
+    if (fd < 0) return -(int64_t)LX_EMFILE_;
+    lucas_fd_t *e = &st->fds[fd];
+    memset(e, 0, sizeof(*e));
+    e->kind  = LUCAS_FD_PIDFD;
+    e->flags = 02000000 /*O_CLOEXEC · siempre, como Linux*/ | ((flags & 0x800) ? 04000 : 0);
+    *lucas_fd_cursor(st, e) = p;
+    printf("[pidfd] pid=%d pidfd_open(%ld) → fd=%d\n", st->synthetic_pid, (long)p, fd);
+    return (int64_t)fd;
+}
+
+/* Legible para poll/epoll cuando el proceso nombrado ya no corre (zombi o cosechado). */
+int lucas_pidfd_readable(const lucas_state_t *st, int fd)
+{
+    if (!st || fd < 0 || fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_PIDFD) return 0;
+    const lucas_fd_t *e = &st->fds[fd];
+    int64_t p = *lucas_fd_cursor_peek(st, e);
+    int64_t key = sotbox_pid_arg_to_key(p);
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *o = sotbox_get_slot(i);
+        if (o && (int64_t)o->proc_id == key) return o->exited ? 1 : 0;
+    }
+    return 1;   /* ya no hay caja con esa identidad · salio */
+}
+
+/* pidfd_send_signal(pidfd, sig, info, flags) · kill sobre el proceso del descriptor.
+ * info != NULL con si_code >= 0 hacia otro proceso es EPERM, como rt_sigqueueinfo. */
+int64_t lucas_sys_pidfd_send_signal(lucas_state_t *st, uint64_t pidfd, uint64_t sig, uint64_t info, uint64_t flags,
+                                    uint64_t _4, uint64_t _5)
+{
+    (void)_4; (void)_5;
+    if (flags != 0) return -(int64_t)LX_EINVAL;
+    if ((int64_t)pidfd < 0 || pidfd >= LUCAS_MAX_FDS || (st->fds[pidfd].kind == LUCAS_FD_INVALID && !st->fds[pidfd].is_std))
+        return -(int64_t)LX_EBADF;
+    if (st->fds[pidfd].kind != LUCAS_FD_PIDFD) return -(int64_t)LX_EBADF;
+    int64_t p = *lucas_fd_cursor(st, &st->fds[pidfd]);
+    if (info) {
+        extern int64_t lucas_sys_rt_sigqueueinfo(lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+        return lucas_sys_rt_sigqueueinfo(st, (uint64_t)p, sig, info, 0, 0, 0);
+    }
+    return lucas_sys_kill(st, (uint64_t)p, sig, 0, 0, 0, 0);
+}
+
+/* pidfd_getfd(pidfd, targetfd, flags) · duplicar un descriptor de OTRO proceso pide
+ * PTRACE_MODE_ATTACH sobre el; con ptrace_scope=1 (el valor de cualquier distro de
+ * escritorio y de este señuelo) un proceso sin CAP_SYS_PTRACE recibe EPERM. */
+int64_t lucas_sys_pidfd_getfd(lucas_state_t *st, uint64_t pidfd, uint64_t targetfd, uint64_t flags, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)targetfd; (void)_3; (void)_4; (void)_5;
+    if (flags != 0) return -(int64_t)LX_EINVAL;
+    if ((int64_t)pidfd < 0 || pidfd >= LUCAS_MAX_FDS || st->fds[pidfd].kind != LUCAS_FD_PIDFD) return -(int64_t)LX_EBADF;
+    return -(int64_t)LX_EPERM_;
+}
+
+/* process_vm_readv/writev(pid, lvec, liovcnt, rvec, riovcnt, flags) · entre dos
+ * espacios de direcciones.  Sobre uno mismo es un memcpy por iovecs (un asignador o un
+ * GC lo usan asi); sobre otro proceso vivo, EPERM (ptrace_scope); inexistente, ESRCH. */
+struct lx_iovec { uint64_t base, len; };
+static int64_t pvm_rw(lucas_state_t *st, uint64_t pid, uint64_t lvec, uint64_t lcnt, uint64_t rvec, uint64_t rcnt,
+                      uint64_t flags, int write_remote)
+{
+    if (flags != 0) return -(int64_t)LX_EINVAL;
+    if (lcnt > 1024 || rcnt > 1024) return -(int64_t)LX_EINVAL;
+    int64_t p = (int64_t)(int32_t)pid;
+    if (sotbox_pid_arg_to_synthetic(p) != (int64_t)st->synthetic_pid) {
+        return sotbox_pid_exists((int)sotbox_pid_arg_to_synthetic(p)) ? -(int64_t)LX_EPERM_ : -(int64_t)LX_ESRCH;
+    }
+    if (lcnt == 0 || rcnt == 0) return 0;
+    struct lx_iovec li[64], ri[64];
+    if (lcnt > 64) lcnt = 64;
+    if (rcnt > 64) rcnt = 64;
+    if (lucas_copy_from_client(st, (uintptr_t)lvec, li, lcnt * sizeof li[0]) != 0) return -(int64_t)LX_EFAULT;
+    if (lucas_copy_from_client(st, (uintptr_t)rvec, ri, rcnt * sizeof ri[0]) != 0) return -(int64_t)LX_EFAULT;
+    /* src = local si escribe, remoto si lee */
+    struct lx_iovec *src = write_remote ? li : ri, *dst = write_remote ? ri : li;
+    uint64_t ns = write_remote ? lcnt : rcnt, nd = write_remote ? rcnt : lcnt;
+    uint64_t si = 0, di = 0, soff = 0, doff = 0, total = 0;
+    uint8_t buf[4096];
+    while (si < ns && di < nd) {
+        if (soff >= src[si].len) { ++si; soff = 0; continue; }
+        if (doff >= dst[di].len) { ++di; doff = 0; continue; }
+        uint64_t n = src[si].len - soff;
+        if (n > dst[di].len - doff) n = dst[di].len - doff;
+        if (n > sizeof buf) n = sizeof buf;
+        if (lucas_copy_from_client(st, (uintptr_t)(src[si].base + soff), buf, n) != 0) return total ? (int64_t)total : -(int64_t)LX_EFAULT;
+        if (lucas_copy_to_client(st, (uintptr_t)(dst[di].base + doff), buf, n) != 0)   return total ? (int64_t)total : -(int64_t)LX_EFAULT;
+        soff += n; doff += n; total += n;
+    }
+    return (int64_t)total;
+}
+int64_t lucas_sys_process_vm_readv(lucas_state_t *st, uint64_t pid, uint64_t lvec, uint64_t lcnt, uint64_t rvec, uint64_t rcnt, uint64_t flags)
+{ return pvm_rw(st, pid, lvec, lcnt, rvec, rcnt, flags, 0); }
+int64_t lucas_sys_process_vm_writev(lucas_state_t *st, uint64_t pid, uint64_t lvec, uint64_t lcnt, uint64_t rvec, uint64_t rcnt, uint64_t flags)
+{ return pvm_rw(st, pid, lvec, lcnt, rvec, rcnt, flags, 1); }
+
+/* preadv2/pwritev2(fd, iov, cnt, pos_l, pos_h, flags) · RWF_HIPRI 1 · DSYNC 2 · SYNC 4 ·
+ * NOWAIT 8 · APPEND 0x10 · NOAPPEND 0x20.  Otra bandera es EOPNOTSUPP.  Posicion -1 = la
+ * del descriptor (readv/writev); las de sincronia son no-op (el almacen escribe en el
+ * momento), NOWAIT nunca bloquea sobre un archivo del almacen. */
+static int64_t pv2(lucas_state_t *st, uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t pos_l, uint64_t flags, int w)
+{
+    if (flags & ~(uint64_t)0x3f) return -(int64_t)LX_EOPNOTSUPP;
+    if ((int64_t)pos_l == -1) return w ? lucas_sys_writev(st, fd, iov, cnt, 0, 0, 0) : lucas_sys_readv(st, fd, iov, cnt, 0, 0, 0);
+    if ((int64_t)pos_l < 0) return -(int64_t)LX_EINVAL;
+    return w ? lucas_sys_pwritev(st, fd, iov, cnt, pos_l, 0, 0) : lucas_sys_preadv(st, fd, iov, cnt, pos_l, 0, 0);
+}
+int64_t lucas_sys_preadv2(lucas_state_t *st, uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t pos_l, uint64_t pos_h, uint64_t flags)
+{ (void)pos_h; return pv2(st, fd, iov, cnt, pos_l, flags, 0); }
+int64_t lucas_sys_pwritev2(lucas_state_t *st, uint64_t fd, uint64_t iov, uint64_t cnt, uint64_t pos_l, uint64_t pos_h, uint64_t flags)
+{ (void)pos_h; return pv2(st, fd, iov, cnt, pos_l, flags, 1); }
+
+/* sync_file_range(fd, off, n, flags) · flags <= 7, rangos no negativos, ESPIPE sobre un pipe */
+int64_t lucas_sys_sync_file_range(lucas_state_t *st, uint64_t fd, uint64_t off, uint64_t n, uint64_t flags, uint64_t _4, uint64_t _5)
+{
+    (void)_4; (void)_5;
+    if (!fd_open(st, fd)) return -(int64_t)LX_EBADF;
+    if ((int64_t)off < 0 || (int64_t)n < 0 || (flags & ~(uint64_t)7)) return -(int64_t)LX_EINVAL;
+    lucas_fd_kind_t k = st->fds[fd].kind;
+    if (k == LUCAS_FD_PIPE_READ || k == LUCAS_FD_PIPE_WRITE) return -(int64_t)LX_ESPIPE;
+    return 0;
+}
+
+/* epoll_pwait2(epfd, events, maxevents, timeout_ts, sigmask, sigsetsize) · el timeout es un timespec (NULL = infinito) */
+int64_t lucas_sys_epoll_pwait2(lucas_state_t *st, uint64_t epfd, uint64_t events, uint64_t maxevents, uint64_t ts_v,
+                               uint64_t sigmask, uint64_t sigsetsize)
+{
+    (void)sigmask; (void)sigsetsize;
+    int tmo = -1;
+    if (ts_v) {
+        struct { int64_t s, ns; } ts;
+        if (lucas_copy_from_client(st, (uintptr_t)ts_v, &ts, sizeof ts) != 0) return -(int64_t)LX_EFAULT;
+        if (ts.s < 0 || ts.ns < 0 || ts.ns >= 1000000000LL) return -(int64_t)LX_EINVAL;
+        int64_t ms = ts.s * 1000 + (ts.ns + 999999) / 1000000;
+        tmo = ms > 0x7fffffff ? 0x7fffffff : (int)ms;
+    }
+    return iomux_epoll_wait(st, (int)epfd, (uintptr_t)events, (int)maxevents, tmo);
 }

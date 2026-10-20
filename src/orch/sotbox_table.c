@@ -569,6 +569,10 @@ void sotbox_destroy(int slot) {
      * instrumentacion no corrio y "cero violaciones" no significa nada. */
     sotos_cap_report();
 
+    /* Las descripciones de archivo que esta caja nombraba (tabla global, ofd.c):
+     * un close() nunca corrio para ellas y otra caja puede seguir usandolas. */
+    { extern void lucas_ofd_box_teardown(lucas_state_t *); lucas_ofd_box_teardown(st); }
+
     /* Cerrar los fds de pipe ANTES de destruir la caja.
      *
      * sotbox_destroy solo los CONTABA (sotbox_resource_snapshot) y nunca los
@@ -947,19 +951,10 @@ void sotbox_record_exit_p(int pid, int exit_code, int parent_pid) {
  * lanza hijos sin esperarlos llenaria la tabla y desalojaria zombies buenos. */
 void sotbox_record_exit_x(lucas_state_t *ex, int parent_pid) {
     if (!ex) return;
-    /* SIGCHLD al padre, si lo maneja (ash interactivo si): sin esto el builtin
-     * `wait`, que duerme en rt_sigsuspend esperando justamente esta señal, no
-     * despertaba nunca.  Con SIG_DFL/SIG_IGN Linux la descarta. */
-    if (parent_pid > 0 && parent_pid <= SOTBOX_MAX_SLOTS) {
-        lucas_state_t *par = g_slots[parent_pid - 1];
-        if (par && !par->exited && par != ex) {
-            uint64_t h = par->signal_handlers[17 - 1];
-            if (h != 0 && h != 1) {
-                extern void lucas_signals_queue_pending(lucas_state_t *st, int sig);
-                lucas_signals_queue_pending(par, 17);
-            }
-        }
-    }
+    /* El SIGCHLD al padre lo manda lucas_signals_child_exited (signals.c), con su
+     * siginfo (si_pid, si_status) y despertando la espera en la que este.  Aca se
+     * encolaba OTRO sin payload que llegaba primero y coalescia: el padre veia
+     * si_pid=0 (sonda: pause-child-signal). */
     zombie_put(ex->synthetic_pid, ex->proc_id, (int)sotbox_pid_display_for(ex),
                ex->exit_code, parent_pid);
     for (int i = 0; i < MAX_ZOMBIES; ++i)
@@ -1369,6 +1364,11 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
             (void)lucas_copy_to_client(st, st->waiting_status_vaddr,
                                         &wstatus, sizeof(wstatus));
         }
+        if (st->waiting_waitid && st->waiting_infop_vaddr) {   /* waitid(2) · siginfo_t */
+            extern int lucas_waitid_write_info(lucas_state_t *, uint64_t, int, int);
+            (void)lucas_waitid_write_info(st, st->waiting_infop_vaddr,
+                                          exited_display ? (int)exited_display : exited_pid, wstatus);
+        }
 
         /* Write parent's RAX = exited_pid, RIP += 2 (skip syscall instr).
          * The PARKED thread, not client_tcb: a multi-threaded parent can have
@@ -1386,6 +1386,7 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
              * range (synth-fork pids, selftest pids). */
             uint32_t disp = exited_display;
             regs.rax = (uint64_t)(disp ? (int)disp : exited_pid);
+            if (st->waiting_waitid) regs.rax = 0;   /* waitid devuelve 0, el pid va en el siginfo */
             regs.rip += 2;
             regs.rcx = regs.rip;    /* mirror for sysret path */
             regs.r11 = regs.rflags;

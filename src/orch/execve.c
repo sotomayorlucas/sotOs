@@ -2422,8 +2422,31 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             e->handle = NULL;
             e->mount  = NULL;
             e->kind   = LUCAS_FD_INVALID;
+        } else if ((e->kind == LUCAS_FD_TIMERFD || e->kind == LUCAS_FD_SIGNALFD ||
+                    e->kind == LUCAS_FD_INOTIFY || e->kind == LUCAS_FD_PIDFD ||
+                    e->kind == LUCAS_FD_EVENTFD) && (e->flags & LX_O_CLOEXEC)) {
+            /* Descriptores de eventos con CLOEXEC: close() sabe soltar cada uno. */
+            extern int64_t lucas_sys_close(lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+            (void)lucas_sys_close(st, (uint64_t)i, 0, 0, 0, 0, 0);
         }
     }
+
+    /* execve(2) y las señales (POSIX): un handler instalado vuelve a SIG_DFL (el
+     * codigo ya no existe en la imagen nueva), SIG_IGN se conserva, la mascara y
+     * las pendientes se conservan, la pila alternativa se pierde y los timers
+     * POSIX se borran.  Antes todo sobrevivia al exec: un `trap` del shell seguia
+     * "instalado" en el programa que lanzaba. */
+    for (int sg = 0; sg < 64; ++sg) {
+        if (st->signal_handlers[sg] != 1 /*SIG_IGN*/) {
+            st->signal_handlers[sg]  = 0;
+            st->signal_flags[sg]     = 0;
+            st->signal_restorers[sg] = 0;
+            st->signal_sa_mask[sg]   = 0;
+        }
+    }
+    st->sigaltstack_sp = 0; st->sigaltstack_size = 0;
+    st->suspend_restore = 0;
+    { extern void lucas_ptimers_drop_posix(lucas_state_t *); lucas_ptimers_drop_posix(st); }
 
     /* Build the new stack with the new argv/envp. */
     if (lucas_stack_setup(st, argv, envp) != 0) {
