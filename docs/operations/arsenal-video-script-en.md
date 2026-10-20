@@ -128,9 +128,9 @@ Act 1: *how do you know they don't notice?*
 
 `sandbox-tells` — *(a4.tells)*
 
-> "Nine checks an evasive sample runs before deciding whether to detonate:
+> "Sixteen checks an evasive sample runs before deciding whether to detonate:
 > does sleep actually take real time, do two different files agree on how
-> much RAM exists, is an unmapped page genuinely unreadable. A real Linux
+> much RAM exists, does CPUID name the processor /proc/cpuinfo names. A real Linux
 > box scores zero. sotOs scores zero. And we calibrated this detector
 > against the real host first — its first version found three tells in
 > plain Linux, and all three were bugs in the detector, not in Linux."

@@ -27,7 +27,10 @@ BUILD_DIR  := "build"
 
 # Hardware accel when /dev/kvm is usable (Linux host, or WSL2 with nested
 # virtualization); otherwise TCG software emulation so boots still work.
-KVM_FLAGS  := `test -w /dev/kvm 2>/dev/null && echo "-enable-kvm -cpu host" || echo "-accel tcg -cpu max"`
+# Con KVM, CPUID nombra el procesador de la persona (el de /proc/cpuinfo, dmesg y SMBIOS): en seL4 cpuid lo contesta
+# el hipervisor, no el orquestador.  La marca, familia, modelo y stepping salen de src/lucas/hw_identity.h por
+# tools/persona_cpu.py; los flags siguen siendo los del host.
+KVM_FLAGS  := `test -w /dev/kvm 2>/dev/null && echo "-enable-kvm -cpu $(python3 tools/persona_cpu.py --shell)" || echo "-accel tcg -cpu max"`
 
 # PCID needs the vCPU to expose CPUID.1:ECX.PCID; seL4's head.S pcid_check HANGS
 # the boot ("PCIDs not supported by the processor") when it's absent. Two hosts

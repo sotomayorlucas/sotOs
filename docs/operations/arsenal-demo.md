@@ -180,7 +180,7 @@ hace el publico a continuacion es siempre la misma: *«¿y como saben que no lo
 nota?»*. El acto 4 es la respuesta, con numeros en pantalla en vez de una
 afirmacion:
 
-- **`sandbox-tells`** · nueve comprobaciones que hace un binario evasivo antes
+- **`sandbox-tells`** · dieciseis comprobaciones que hace un binario evasivo antes
   de decidir si se ejecuta. Un Linux real da **cero**; sotOs da cero. El
   detector esta calibrado contra el host: *si acusa al host, el que esta mal es
   el detector* — su primera version le encontro tres tells a Linux y los tres

@@ -157,7 +157,12 @@ class Stage:
             "-device", "virtio-tablet-pci",
         ]
         if self.kvm:
-            args[1:1] = ["-enable-kvm", "-cpu", "host"]
+            # CPUID tiene que nombrar el procesador de la persona, el mismo que
+            # dicen /proc/cpuinfo, dmesg y SMBIOS: en seL4 cpuid lo contesta el
+            # hipervisor, no el orquestador (ver tools/persona_cpu.py).
+            sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+            from persona_cpu import cpu_arg
+            args[1:1] = ["-enable-kvm", "-cpu", cpu_arg()]
         # Para GRABAR sin servidor X: la pantalla del invitado tambien sale por
         # VNC (solo localhost) y tools/demo/record.sh la toma con gstreamer.
         vnc = os.environ.get("SOTOS_DEMO_VNC")
