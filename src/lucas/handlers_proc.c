@@ -3142,8 +3142,12 @@ static void lucas_egress_poll_pump(lucas_state_t *st, uint64_t budget_ns) {
         /* connected-UDP egress (glibc's resolver UDP:53 socket) pays the pump TOO,
          * so the inbound DNS answer gets pumped (lucas_inet_poll_readable reports a
          * DGRAM fd readable on a queued answer · BG2). */
-        else if (st->fds[i].connect_peer_ip_be != 0) tcpfd[ntcp++] = i;
+        /* El canal va ANTES que el par conectado: un cliente de loopback TCP tiene
+         * connect_peer = 127.0.0.1 pero sus datos estan en el ring del canal, y
+         * clasificado como egress cada poll sin datos giraba hasta 50 ms con
+         * orch entero detenido. */
         else if (st->fds[i].unix_chan_idx1) uxfd[nux++]   = i;
+        else if (st->fds[i].connect_peer_ip_be != 0) tcpfd[ntcp++] = i;
     }
     if (ntcp == 0 && nlw == 0) return;   /* gate: an egress socket pays the pump */
     extern int  sotnet_poll(void);

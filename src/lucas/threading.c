@@ -562,6 +562,12 @@ int lucas_thread_exit_one(lucas_state_t *st, sot_cap_t tcb) {
 
         CAPTRACE(tcb, "exit_one/TCB_Suspend");
         (void)gt_suspend(tcb);
+        /* La pagina IPC del hilo se desmapea con el: la ranura queda libre y el
+         * proximo clone que la reuse mapea su buffer en la MISMA direccion.  Sin
+         * esto ese mapeo fallaba («thread creation failed (stage -2)») y un
+         * servidor con un hilo por pedido (python http.server) atendia uno solo. */
+        (void)sot_space_unmap_page(gm_g(st)->space,
+                                   THREAD_IPC_BASE + (uintptr_t)i * THREAD_IPC_STRIDE, 0);
         { extern void lucas_cpu_thread_retire(lucas_state_t *, sot_cap_t); lucas_cpu_thread_retire(st, tcb); }   /* su CPU queda en la caja (jobctl.c) */
 
         if (st->procd_slot != 0 && pd_tid != 0) {
@@ -708,6 +714,9 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * (the kernel writes message registers / extra caps into the buffer, so sharing one corrupts both threads).  The thread shares the
      * parent's CSpace and VSpace and gets a private IPC buffer. */
     gm_obj_t tcb_obj, ipc_frame_obj;
+    /* un hilo retirado por otro camino pudo dejar su pagina mapeada aca */
+    if (gm_frame(st, ipc_vaddr) != 0)
+        (void)sot_space_unmap_page(gm_g(st)->space, ipc_vaddr, 0);
     int terr = gm_thread_create(st, ipc_vaddr, &tcb_obj, &ipc_frame_obj);
     if (terr) {
         printf("[clone] thread creation failed (stage %d) · IPC buffer @0x%lx\n", terr, (unsigned long)ipc_vaddr);

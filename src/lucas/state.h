@@ -196,6 +196,8 @@ static inline int lucas_is_real_frame(sot_cap_t cap)
 #define LUCAS_PARK_SIGNALFD   12   /* read() bloqueante sobre un signalfd sin señal en la mascara */
 #define LUCAS_PARK_INOTIFY    13   /* read() bloqueante sobre un inotify sin eventos */
 #define LUCAS_PARK_EVENTFD    14   /* read() bloqueante sobre un eventfd en cero (lo sirve el write, en la caja que sea) */
+#define LUCAS_PARK_CONNECT    15   /* connect() bloqueante hacia internet · lo completa la rama ociosa */
+#define LUCAS_PARK_USEND      16   /* send() bloqueante sobre un canal unix/loopback lleno */
 #include "lucas/fault_inject.h"
 #define LUCAS_INITIAL_STACK   (64 * 1024)
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
@@ -487,6 +489,9 @@ typedef struct lucas_fd {
      * at socket(); netlink_dump_pending+netlink_seq recorded by the RTM_GETADDR
      * send, consumed by the next recvmsg.  Cleared by the whole-fd memset on close. */
     uint8_t   is_netlink;
+    uint8_t   tcp_gone;    /* la conexion TCP de este fd murio sin close (RST del par, retx): lee EOF */
+    uint8_t   tcp_connecting; /* connect() en curso (SYN enviado, sin respuesta todavia) */
+    uint8_t   tcp_err;     /* errno pendiente del connect (ECONNREFUSED/ETIMEDOUT) · lo lee SO_ERROR */
     uint8_t   netlink_dump_pending;
     uint8_t   netlink_dump_type;  /* RTM_GETADDR(22) or RTM_GETLINK(18) · phase-1 reply shape */
     uint32_t  netlink_seq;
@@ -983,6 +988,10 @@ typedef struct lucas_state {
     int                     waiting_recv_fd;          /* socket fd */
     uintptr_t               waiting_recv_buf_vaddr;   /* user buf · 0 = ignore */
     size_t                  waiting_recv_buf_size;    /* user buf capacity */
+    int                     waiting_connect_fd;       /* fd del connect() estacionado (LUCAS_PARK_CONNECT) */
+    int                     waiting_usend_fd;         /* fd del send() estacionado (LUCAS_PARK_USEND) */
+    uintptr_t               waiting_usend_buf;
+    uint64_t                waiting_usend_len;
     uint8_t                 waiting_recv_tcp;         /* el park de RECV es un read() de TCP real (lucas_tcp_recv) */
     uintptr_t               waiting_recv_addr_vaddr;  /* user sockaddr · 0 = ignore */
     uintptr_t               waiting_recv_addrlen_vaddr;

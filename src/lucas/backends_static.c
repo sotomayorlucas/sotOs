@@ -2983,6 +2983,7 @@ typedef struct {
     const static_entry_t *entry;
     size_t                next_child_idx;  /* getdents iterator state */
     uint32_t              next_binstore_idx; /* getdents · fase de binarios del binstore */
+    uint32_t              next_route_idx;    /* getdents · fase de archivos de la sesion (ruta) */
     /* getdents · los hijos de la SESION (grafo compartido) ya se emitieron.  Sin esto cada llamada los
      * volvia a anexar, getdents nunca devolvia 0 y `find /root` / `ls /root` giraban para siempre listando
      * el mismo `.ash_history.NNN.new` (medido en la sesion de pentest: find colgado, ls "out of memory"). */
@@ -3374,12 +3375,17 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                 if (crc != 0) return crc;
                 has = 1;
             }
+            if (has && (flags & 0x200 /* O_TRUNC */) && (flags & 0x3) != 0) {
+                int trc = lucas_sotfs_route_truncate(sess, path, 0);
+                if (trc != 0 && trc != -2) return trc;
+            }
             if (has) {
                 for (size_t i = 0; i < LUCAS_STATIC_MAX_OPEN; ++i) {
                     if (handle_pool[i].entry == NULL && handle_pool[i].route_session == 0) {
                         handle_pool[i].entry          = &g_bb_applet_entry; /* non-NULL sentinel */
                         handle_pool[i].next_child_idx = 0;
                         handle_pool[i].next_binstore_idx = 0;
+                        handle_pool[i].next_route_idx = 0;
                         handle_pool[i].route_done = 0;
                         handle_pool[i].route_session  = sess;
                         strncpy(handle_pool[i].route_path, path,
@@ -3403,6 +3409,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             handle_pool[i].entry = e;
             handle_pool[i].next_child_idx = 0;
             handle_pool[i].next_binstore_idx = 0;
+                        handle_pool[i].next_route_idx = 0;
             handle_pool[i].route_done = 0;
             handle_pool[i].route_session  = 0;
             handle_pool[i].route_path[0]  = '\0';
@@ -3687,6 +3694,14 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
         else if (!strcmp(p, "/dev/vda1"))    { maj = 254; mn = 1;  }
         out->st_rdev = LX_MAKEDEV(maj, mn);
     }
+    /* Si la sesion reescribio este archivo de la base (overlay COW: un `>>`, un
+     * `sed -i`, un rename encima), su tamaño es el del overlay.  Antes `ls -l`
+     * seguia mostrando el de la base despues de escribirlo. */
+    {
+        lucas_state_t *sc = lucas_get_current_caller();
+        int cl = (sc && sc->cow_session != 0) ? lucas_cow_len(sc->cow_session, e->path) : -1;
+        if (cl >= 0) sz = (size_t)cl;
+    }
     out->st_size    = (int64_t)sz;
     out->st_blksize = 4096;
     out->st_blocks  = ((int64_t)sz + 511) / 512;
@@ -3817,16 +3832,18 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
      * entry is a regular-file stub).  Skip the static-children loop; serve only
      * the shared-graph children. */
     if (h->route_session != 0) {
-        if (h->route_done) return 0;              /* fin del directorio: ya se entrego todo */
-        h->route_done = 1;
         char    names[96][32];
         uint8_t types[96];
         int total = lucas_sotfs_route_list_children(h->route_session, h->route_path,
                                                     names, types, 0, 96);
-        for (int i = 0; i < total; i++) {
+        /* Con cursor: cada llamada sigue donde quedo la anterior y la ultima
+         * devuelve 0.  Sin el, getdents devolvia siempre todo y `ls` (o el
+         * os.scandir de python) no terminaba nunca. */
+        for (int i = (int)h->next_route_idx; i < total; i++) {
             size_t name_len = strlen(names[i]) + 1;
             size_t reclen = (offsetof(struct lx_dirent64, d_name) + name_len + 7) & ~7UL;
             if (written + reclen > count) break;
+            h->next_route_idx = (uint32_t)(i + 1);
             struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
             de->d_ino    = (uint64_t)(300000 + i);
             /* d_off here is a byte offset into the output buffer; the static loop
@@ -3900,9 +3917,8 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
      * base dir approaches that today (largest is well under 96).  Revisit if a
      * base dir grows, or if route filenames exceed 31 chars (names[][32]). */
     uint32_t sess = tier2_route_session();
-    if (sess != 0 && h->entry && h->entry->path && !h->route_done &&
-        h->next_child_idx >= gd_n + COMMON_ENTRIES_COUNT) {   /* solo cuando la tabla ya se agoto, y una vez */
-        h->route_done = 1;
+    if (sess != 0 && h->entry && h->entry->path &&
+        h->next_child_idx >= gd_n + COMMON_ENTRIES_COUNT) {   /* solo cuando la tabla ya se agoto · con cursor (next_route_idx) */
         char    names[96][32];
         uint8_t types[96];
         /* el conjunto para deduplicar sale de la TABLA (los hijos estaticos de este directorio), no del buffer:
@@ -3916,10 +3932,13 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
         }
         int total = lucas_sotfs_route_list_children(sess, h->entry->path,
                                                     names, types, have, 96);
-        for (int i = have; i < total; i++) {
+        /* con cursor: un buffer que se llena a mitad de la fase sigue en la proxima
+         * llamada (con route_done una sola vez, lo que no entraba se perdia) */
+        for (int i = have + (int)h->next_route_idx; i < total; i++) {
             size_t name_len = strlen(names[i]) + 1;
             size_t reclen = (offsetof(struct lx_dirent64, d_name) + name_len + 7) & ~7UL;
             if (written + reclen > count) break;
+            h->next_route_idx++;
             struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
             de->d_ino    = (uint64_t)(300000 + i);
             de->d_off    = (int64_t)(written + reclen);
@@ -4033,9 +4052,8 @@ static int64_t op_write_stub(void *backend, void *handle, const void *buf,
 static int op_truncate(void *backend, void *handle, int64_t newlen) {
     (void)backend;
     static_handle_t *h = handle;
-    /* apk-fs P2 · route handle truncation not yet needed (route files are small);
-     * treat as success to avoid breaking the ftruncate contract. */
-    if (h && h->route_session != 0) return 0;
+    if (h && h->route_session != 0)
+        return lucas_sotfs_route_truncate(h->route_session, h->route_path, newlen);
     if (!h || !h->entry) return -9;  /* -EBADF */
     /* F3 · COW shrink-on-resave · a Tier-2 session caller truncates its per-session
      * overlay entry (keyed by the full path h->entry->path — the SAME key op_read's
@@ -4071,6 +4089,25 @@ static int op_rename(void *backend, const char *oldp, const char *newp)
     uint32_t sess = tier2_route_session();
     if (sess == 0) return -30;   /* -EROFS · base immutable */
     if (!lucas_sotfs_route_has(sess, oldp)) return -30; /* la base no se mueve */
+    /* El destino es un archivo de la BASE (`sed -i ~/.profile`, ssh-keygen que
+     * reescribe known_hosts: escriben un temporal y lo renombran encima).  Las
+     * escrituras de la sesion sobre la base van al overlay COW, asi que el
+     * rename deja ahi el contenido nuevo y borra el temporal.  Antes la clave
+     * de la ruta se renombraba a un nombre que op_open nunca consulta (la base
+     * gana): devolvia exito, el archivo seguia con lo viejo y el temporal
+     * desaparecia. */
+    const static_entry_t *dst = find_entry(newp);
+    if (dst) {
+        if ((dst->mode & 0170000u) == 0040000u || dst->dirent_type == 4) return -21; /* -EISDIR */
+        static uint8_t rn_buf[LUCAS_COW_MAX_BYTES + 1];
+        int64_t n = lucas_sotfs_route_read(sess, oldp, rn_buf, sizeof(rn_buf), 0);
+        if (n < 0) return (int)n;
+        if (n > LUCAS_COW_MAX_BYTES) return -18;          /* -EXDEV · mv copia por su cuenta */
+        int wrc = lucas_cow_write(sess, dst->path, rn_buf, (uint32_t)n);
+        if (wrc != 0) return wrc;
+        (void)lucas_sotfs_route_unlink(sess, oldp);
+        return 0;
+    }
     return lucas_sotfs_route_rename(sess, oldp, newp);
 }
 

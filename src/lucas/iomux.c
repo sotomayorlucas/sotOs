@@ -204,7 +204,8 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
                 extern int lucas_unix_is_rendezvous(const lucas_state_t *st, int fd);
                 extern int lucas_unix_poll_readable(const lucas_state_t *st, int fd);
                 if (lucas_unix_is_rendezvous(st, fd)) {
-                    int mask = IOMUX_WRITABLE;
+                    extern int lucas_unix_poll_writable(const lucas_state_t *st, int fd);
+                    int mask = lucas_unix_poll_writable(st, fd) ? IOMUX_WRITABLE : 0;
                     if (lucas_unix_poll_readable(st, fd)) mask |= IOMUX_READABLE;
                     return mask;
                 }
@@ -225,7 +226,8 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
                     extern int orch_lwip_egress_poll_out(void *handle);
                     if (orch_lwip_egress_poll_out(st->fds[fd].lwip_sess)) mask |= IOMUX_WRITABLE;
                 } else {
-                    mask |= IOMUX_WRITABLE;   /*  socket · send buffer always ready */
+                    extern int lucas_inet_poll_writable(const lucas_state_t *st, int fd);
+                    if (lucas_inet_poll_writable(st, fd)) mask |= IOMUX_WRITABLE;   /* salvo un connect en curso */
                 }
                 if (lucas_inet_poll_readable(st, fd)) mask |= IOMUX_READABLE;
                 return mask;
@@ -283,14 +285,21 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
 }
 
 /* ¿Un fd sobre el que se puede PARKEAR una espera de lectura?  Un pipe (lo
- * despierta pipe.c) o un descriptor de eventos con su propio despertador.  Un
- * socket o la consola no estan: siguen por el camino de siempre. */
+ * despierta pipe.c), un descriptor de eventos con su propio despertador, o un
+ * socket LOCAL: un canal unix o de loopback, o su listener (send, close, shutdown
+ * y accept re-evaluan, y la rama ociosa del fault loop cada ~1 ms).  Sin el socket
+ * local un poll(-1) sobre loopback volvia en 0 al instante, y busybox nc lee un 0
+ * como plazo vencido: a los dos se iba («net timeout», en silencio) sin leer la
+ * respuesta — `nc -e /bin/cat` no hacia eco.  La consola y los sockets de egress
+ * no estan: siguen por el camino de siempre. */
 static int iomux_fd_parkable_read(const lucas_state_t *st, int fd) {
     if (fd < 0 || fd >= LUCAS_MAX_FDS) return 0;
     switch (st->fds[fd].kind) {
         case LUCAS_FD_PIPE_READ: case LUCAS_FD_TIMERFD: case LUCAS_FD_SIGNALFD:
         case LUCAS_FD_INOTIFY:   case LUCAS_FD_PIDFD:
             return 1;
+        case LUCAS_FD_SOCKET:
+            return st->fds[fd].unix_chan_idx1 || st->fds[fd].unix_listener_idx1;
         default:
             return 0;
     }
@@ -559,7 +568,7 @@ static int64_t poll_park(lucas_state_t *st, uintptr_t fds_vaddr,
     st->poll_wait_fds_vaddr  = fds_vaddr;
     st->poll_wait_nfds       = nfds;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_POLL);
-    printf("[poll] PARK pid=%d nfds=%u (pipe-read)\n", st->synthetic_pid, nfds);
+    printf("[poll] PARK pid=%d nfds=%u (pipe o socket local)\n", st->synthetic_pid, nfds);
     return LUCAS_WAIT4_DEFERRED;
 }
 
@@ -607,7 +616,7 @@ static int64_t select_park(lucas_state_t *st, int nfds, uintptr_t rfds_vaddr,
     for (unsigned i = 0; i < sizeof(st->sel_wait_rfds_orig)/sizeof(uint64_t); ++i)
         st->sel_wait_rfds_orig[i] = rfds_orig ? rfds_orig[i] : 0;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_SELECT);
-    printf("[select] PARK pid=%d nfds=%d (pipe-read)\n", st->synthetic_pid, nfds);
+    printf("[select] PARK pid=%d nfds=%d (pipe o socket local)\n", st->synthetic_pid, nfds);
     return LUCAS_WAIT4_DEFERRED;
 }
 
@@ -717,7 +726,7 @@ int iomux_select_has_pipe_read_block(lucas_state_t *st, int nfds,
         if (iomux_fd_parkable_read(st, fd)) {
             pipe_in = 1;
         } else {
-            return 0;   /* a non-pipe fd wants to read → not a pure pipe-read block */
+            return 0;   /* otro fd quiere leer (consola, egress) → sin park */
         }
     }
     return pipe_in;
@@ -1058,7 +1067,7 @@ int iomux_poll_has_pipe_read_block(lucas_state_t *st, uintptr_t fds_vaddr,
         if (iomux_fd_parkable_read(st, pfds[i].fd)) {
             pipe_in = 1;
         } else {
-            return 0;   /* a non-pipe fd wants to read → not a pure pipe-read block */
+            return 0;   /* otro fd quiere leer (consola, egress) → sin park */
         }
     }
     return pipe_in;

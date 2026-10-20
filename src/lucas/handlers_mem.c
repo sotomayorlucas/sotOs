@@ -2337,7 +2337,11 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     if (res.res == NULL) {
         {
             const sot_vareserve_t *vr = &gm_g(st)->space->va;
-            const sot_va_range_t *hit = sot_vareserve_find(vr, chosen_vaddr);
+            /* el rango que SOLAPA el pedido, no solo el que cubre su comienzo */
+            const sot_va_range_t *hit = NULL;
+            uint64_t q0 = chosen_vaddr, q1 = chosen_vaddr + (uint64_t)pages * 4096u;
+            for (size_t k = 0; k < vr->n && !hit; ++k)
+                if (vr->r[k].start < q1 && vr->r[k].end > q0) hit = &vr->r[k];
             printf("[lucas] sys_mmap: vspace_reserve_range_at failed at 0x%lx (pages=%zu) · "
                    "rangos %zu/%zu · choca con [0x%lx,0x%lx)\n",
                    (unsigned long)chosen_vaddr, pages, vr->n, vr->cap,

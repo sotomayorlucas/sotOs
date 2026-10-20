@@ -940,7 +940,7 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 ret = lucas_unix_send(st, fd, buf_vaddr, count);
                 break;
             }
-            if (e->tcp_conn != NULL || e->lwip_sess != NULL) {  /*  TCP or lwIP egress (demux) */
+            if (e->tcp_conn != NULL || e->lwip_sess != NULL || e->tcp_gone) {  /*  TCP or lwIP egress (demux) */
                 ret = lucas_tcp_send(st, fd, buf_vaddr, count);  /* routes to the right stack */
                 break;
             }
@@ -1270,9 +1270,22 @@ static void tty_deliver(int ti, int sig)
         }
     }
     int hit = 0, focus_done = 0;
+    /* ¿El foco es un job de fondo?  Se decide ANTES de entregar: despues de matar
+     * al job en primer plano (el `sleep` del ^C) ya no queda nadie «en primer
+     * plano» con quien comparar, y el `http.server &` de fondo recibia la señal. */
+    int focus_is_bg = 0;
+    if (g_console_focus_slot >= 0) {
+        lucas_state_t *f0 = sotbox_get_slot(g_console_focus_slot);
+        if (f0 && !f0->exited) focus_is_bg = tty_bg_reader(f0);
+    }
     for (int slot = 0; slot < SOTBOX_MAX_SLOTS && (t->fg_pgid || t->fg_guest); ++slot) {
         lucas_state_t *st = sotbox_get_slot(slot);
         if (!st || st->exited || lucas_tty_index(st) != ti) continue;
+        /* La caja del pool es parte del job de la caja que la espera: la señal le
+         * llega por ella (abajo), o no le llega si ese job esta en el fondo.  Sola,
+         * con su propio pgid, figuraba en primer plano y un ^C a `sleep` mataba
+         * al `python3 -m http.server &` de fondo. */
+        if (st->pool_waiter_pid != 0) continue;
         if (!tty_in_fg(st, t)) continue;
         /* python/apk/apt corren en una caja del pool, y el hijo del shell solo
          * ESPERA en su execve hasta que esa caja termine (lucas_pool_waiter_release).
@@ -1298,7 +1311,11 @@ static void tty_deliver(int ti, int sig)
         lucas_proc_view_t v;
         int in_fg = f && f->procd_slot && lucas_proct_load(f->procd_slot, &v) == 0 &&
                     v.valid && v.pgid == t->fg_pgid;
-        if (f && !f->exited && lucas_tty_index(f) == ti && !in_fg) {
+        /* ...salvo que sea un job de fondo: `python3 -m http.server &` se queda
+         * con el foco al arrancar, y un ^C en el prompt (o a otro comando en
+         * primer plano) lo mataba.  Linux no le manda la señal del teclado a
+         * nadie fuera del grupo en primer plano. */
+        if (f && !f->exited && lucas_tty_index(f) == ti && !in_fg && !focus_is_bg) {
             lucas_tty_signal_box(f, sig);
             hit++;
         }
@@ -1684,7 +1701,7 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 rc = lucas_unix_recv(st, fd, buf_vaddr, count);  /* may park (DEFERRED) */
                 goto out;
             }
-            if (e->tcp_conn != NULL || e->lwip_sess != NULL) {  /*  TCP or lwIP egress (demux) */
+            if (e->tcp_conn != NULL || e->lwip_sess != NULL || e->tcp_gone) {  /*  TCP or lwIP egress (demux) */
                 rc = lucas_tcp_recv(st, fd, buf_vaddr, count);  /* routes to the right stack */
                 goto out;
             }
@@ -2497,6 +2514,38 @@ static int lucas_persona_lib_private(const lucas_state_t *st, char *path, size_t
 
 static const char *g_open_path_override = NULL;
 
+/* El aviso de instalacion de persistencia, compartido: lo da el openat que
+ * abre un camino de persistencia para escribir, y tambien el rename que deja
+ * un archivo en uno (`sed -i ~/.profile` escribe un temporal y lo renombra:
+ * nunca abre el destino, y la instalacion pasaba sin aviso). */
+void lucas_persistence_install_emit(lucas_state_t *st, const char *path,
+                                    const char *via)
+{
+    printf("[lucas] persistence install · path=%s · slot=%d (%s)\n",
+           path, st->slot_index, via);
+    sotos_audit_emit(SOTGUARD_KIND_PERSISTENCE_INSTALL,
+                     (uint32_t)st->slot_index, /*arg0=*/0);
+    /* Y AL STREAM DE ANOMALIAS, que es donde no estaba.
+     *
+     * Este sitio emitia el printf, el AUDIT y el sottrace de abajo, y
+     * ninguno de los tres es el stream que consume el proceso de
+     * anomalias. Medido sobre una sesion de atacante real, el stream
+     * completo era 2x tcp-open, 7x write (todas de .ash_history) y 5x
+     * exec: el unico IOC de la sesion no figuraba, y la sesion se leia
+     * como ruido de shell.
+     *
+     * Va despues del AUDIT a proposito: si el forward falla (no hay EP
+     * de anomalias, o el pid no es de un sotbox) el registro forense ya
+     * quedo hecho. Ver docs/known-gaps.md 9q. */
+    (void)anomaly_forward_sync(st, ANOMALY_EV_PERSISTENCE_INSTALL,
+                               (uint64_t)st->slot_index);
+    /* Surface the persistence attempt as a distinct event so the
+     * operator `watch` monitor flags it (⛔ PERSIST) instead of letting
+     * it read as a generic CYAN "RECON open". */
+    trace_emit_persistence(st->slot_index,
+                           (uint32_t)st->synthetic_pid, path);
+}
+
 int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
                        uint64_t flags, uint64_t mode,
                        uint64_t _a3, uint64_t _a4, uint64_t _a5) {
@@ -2850,29 +2899,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
         if (st->tier == 2 && writeable &&
             sotos_path_is_persistence_sensitive(path)) {
             st->pending_sotfs_hint |= SOTFS_HINT_FUNCTOR_PERSISTENCE;
-            printf("[lucas] persistence install · path=%s · slot=%d (openat)\n",
-                   path, st->slot_index);
-            sotos_audit_emit(SOTGUARD_KIND_PERSISTENCE_INSTALL,
-                             (uint32_t)st->slot_index, /*arg0=*/0);
-            /* Y AL STREAM DE ANOMALIAS, que es donde no estaba.
-             *
-             * Este sitio emitia el printf, el AUDIT y el sottrace de abajo, y
-             * ninguno de los tres es el stream que consume el proceso de
-             * anomalias. Medido sobre una sesion de atacante real, el stream
-             * completo era 2x tcp-open, 7x write (todas de .ash_history) y 5x
-             * exec: el unico IOC de la sesion no figuraba, y la sesion se leia
-             * como ruido de shell.
-             *
-             * Va despues del AUDIT a proposito: si el forward falla (no hay EP
-             * de anomalias, o el pid no es de un sotbox) el registro forense ya
-             * quedo hecho. Ver docs/known-gaps.md 9q. */
-            (void)anomaly_forward_sync(st, ANOMALY_EV_PERSISTENCE_INSTALL,
-                                       (uint64_t)st->slot_index);
-            /* Surface the persistence attempt as a distinct event so the
-             * operator `watch` monitor flags it (⛔ PERSIST) instead of letting
-             * it read as a generic CYAN "RECON open". */
-            trace_emit_persistence(st->slot_index,
-                                   (uint32_t)st->synthetic_pid, path);
+            lucas_persistence_install_emit(st, path, "openat");
         }
         /* P4 Task 7 · apk DB write → PACKAGE_INSTALL IOC.
          * Fires for /lib/apk/db/installed* and /etc/apk/world only.
@@ -5398,9 +5425,9 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
                 lucas_pipe_add_reader(src->pipe);
             } else if (src->kind == LUCAS_FD_PIPE_WRITE && src->pipe) {
                 lucas_pipe_add_writer(src->pipe);
-            } else if (src->kind == LUCAS_FD_SOCKET && (src->tcp_conn || src->lwip_sess)) {
+            } else if (src->kind == LUCAS_FD_SOCKET) {
                 extern void lucas_socket_addref(lucas_fd_t *);
-                lucas_socket_addref(dst);            /* la conexion TCP se cuenta como un pipe (ver dup2) */
+                lucas_socket_addref(dst);            /* el socket se cuenta como un pipe (ver dup2) */
             } else if (src->kind == LUCAS_FD_VFS && src->mount &&
                        src->mount->ops->dup_handle && src->handle) {
                 /* Give the dup its OWN backend handle (same open file) so closing
@@ -5682,7 +5709,16 @@ int64_t lucas_sys_writev(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
                                    &iov, sizeof(iov)) != 0)
             return (total > 0) ? total : -(int64_t)LX_EFAULT;
         if (iov.iov_len == 0) continue;
-        int64_t n = lucas_sys_write(st, fd, iov.iov_base, iov.iov_len, 0, 0, 0);
+        /* Igual que readv: con bytes ya escritos, un iovec que se estacionaria
+         * (canal lleno) devuelve EAGAIN y writev entrega lo que ya escribio. */
+        int64_t n;
+        if (total > 0 && fd < LUCAS_MAX_FDS && !(st->fds[fd].flags & 0x800)) {
+            st->fds[fd].flags |= 0x800;
+            n = lucas_sys_write(st, fd, iov.iov_base, iov.iov_len, 0, 0, 0);
+            st->fds[fd].flags &= ~0x800;
+        } else {
+            n = lucas_sys_write(st, fd, iov.iov_base, iov.iov_len, 0, 0, 0);
+        }
         if (n < 0) return (total > 0) ? total : n;   /* partial → return so far */
         total += n;
         if ((uint64_t)n < iov.iov_len) break;          /* short write · stop */
@@ -5720,7 +5756,19 @@ int64_t lucas_sys_readv(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
                                    &iov, sizeof(iov)) != 0)
             return (total > 0) ? total : -(int64_t)LX_EFAULT;
         if (iov.iov_len == 0) continue;
-        int64_t n = lucas_sys_read(st, fd, iov.iov_base, iov.iov_len, 0, 0, 0);
+        /* Con datos ya leidos, los iovecs siguientes NO pueden estacionarse:
+         * un read que se estaciona guarda el reply y la respuesta de este readv
+         * (con `total`) ya no llega a nadie; mas tarde la reanudacion contesta
+         * con la cuenta de un solo iovec.  Linux devuelve lo que ya habia: se
+         * leen como no bloqueantes y un EAGAIN corta el bucle. */
+        int64_t n;
+        if (total > 0 && fd < LUCAS_MAX_FDS && !(st->fds[fd].flags & 0x800)) {
+            st->fds[fd].flags |= 0x800;
+            n = lucas_sys_read(st, fd, iov.iov_base, iov.iov_len, 0, 0, 0);
+            st->fds[fd].flags &= ~0x800;
+        } else {
+            n = lucas_sys_read(st, fd, iov.iov_base, iov.iov_len, 0, 0, 0);
+        }
         if (n < 0) return (total > 0) ? total : n;
         total += n;
         if ((uint64_t)n < iov.iov_len) break;          /* short read (EOF) · stop */
@@ -5887,6 +5935,18 @@ static void close_fd_entry(lucas_state_t *st, lucas_fd_t *e) {
                 e->mount->ops->close(e->mount->backend_state, e->handle);
             }
             break;
+        case LUCAS_FD_SOCKET: {
+            /* Lo mismo que close(): un proceso que termina sin cerrar sus sockets
+             * (exit, return de main) dejaba la conexion TCP abierta, el listener
+             * de loopback ocupado y al par esperando un EOF que no llegaba —
+             * openssl, hijo de `wget https://`, salia y wget quedaba colgado. */
+            extern void lucas_socket_close_conn(lucas_state_t *, uint64_t);
+            extern void lucas_unix_close_fd(lucas_state_t *, int);
+            int fdi = (int)(e - st->fds);
+            lucas_socket_close_conn(st, (uint64_t)fdi);
+            lucas_unix_close_fd(st, fdi);
+            break;
+        }
         default:
             break;
     }
@@ -5941,22 +6001,12 @@ int64_t lucas_sys_dup2(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
         lucas_pipe_add_reader(src->pipe);
     } else if (src->kind == LUCAS_FD_PIPE_WRITE && src->pipe) {
         lucas_pipe_add_writer(src->pipe);
-    } else if (src->kind == LUCAS_FD_SOCKET && (src->tcp_conn || src->lwip_sess)) {
-        /* Una conexion TCP se cuenta igual que el canal AF_UNIX de abajo: `nc -e` hace
-         * dup2(sock, 0/1/2) y close(sock) antes del exec, y sin la cuenta ese close
-         * mandaba el FIN y el shell remoto nacia sin conexion (handlers_net.c). */
+    } else if (src->kind == LUCAS_FD_SOCKET) {
+        /* Un socket se cuenta como un pipe: la conexion TCP (`nc -e` hace dup2(sock,
+         * 0/1/2) y close(sock) antes del exec, y sin la cuenta ese close mandaba el
+         * FIN), el canal AF_UNIX y el listener (handlers_net.c, lucas_socket_addref). */
         extern void lucas_socket_addref(lucas_fd_t *);
         lucas_socket_addref(dst);
-    } else if (src->kind == LUCAS_FD_SOCKET && src->unix_chan_idx1) {
-        /* A socketpair channel end (busybox wget's https path: dup2(sp,0)→dup2(0,1)
-         * then close the original) is refcounted exactly like a pipe.  A plain
-         * struct-copy ALIASES the end without bumping the channel refcount → when
-         * the caller closes oldfd the refcount drops while newfd still holds the
-         * end; the peer's last close then takes it to 0 and the channel is marked
-         * closed prematurely → the still-open holder gets EPIPE ("Broken pipe").
-         * Bump the inherited end's refcount, mirroring lucas_unix_inherit_fd. */
-        extern void lucas_unix_inherit_fd(lucas_state_t *, int);
-        lucas_unix_inherit_fd(st, (int)newfd);
     } else if (src->kind == LUCAS_FD_VFS && src->mount &&
                src->mount->ops->dup_handle && src->handle) {
         /* A VFS fd carries a backend handle whose lifetime is the fd's.  A plain
@@ -6049,8 +6099,8 @@ int64_t lucas_sys_fchmod(lucas_state_t *st, uint64_t a0, uint64_t a1,
         printf("[lucas] fchmod fd=%d (O_PATH) → EBADF\n", fd);
         return -(int64_t)LX_EBADF;
     }
-    { extern int lucas_sotfs_chmod(const char *p, uint32_t m);
-      int rc = lucas_sotfs_chmod(st->fds[fd].fd_path, (uint32_t)mode);
+    { extern int lucas_chmod_persist(lucas_state_t *st, const char *path, uint32_t mode);
+      int rc = lucas_chmod_persist(st, st->fds[fd].fd_path, (uint32_t)mode);
       printf("[lucas] fchmod fd=%d %s mode=0%o rc=%d\n",
              fd, st->fds[fd].fd_path, mode, rc);
       /* A path outside the sotfs graph (persona/read-only layers) stays a

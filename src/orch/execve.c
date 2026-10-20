@@ -2474,6 +2474,15 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             lucas_pipe_close_writer(e->pipe);
             e->pipe = NULL;
             e->kind = LUCAS_FD_INVALID;
+        } else if (e->kind == LUCAS_FD_SOCKET && (e->flags & LX_O_CLOEXEC)) {
+            /* Un socket con O_CLOEXEC/SOCK_CLOEXEC tambien se cierra (POSIX): antes
+             * sobrevivia al exec, y el programa nuevo heredaba una conexion o un
+             * listener que no sabia que tenia. */
+            extern void lucas_socket_close_conn(lucas_state_t *, uint64_t);
+            extern void lucas_unix_close_fd(lucas_state_t *, int);
+            lucas_socket_close_conn(st, (uint64_t)i);
+            lucas_unix_close_fd(st, i);
+            memset(e, 0, sizeof(*e));
         } else if (e->kind == LUCAS_FD_VFS &&
                    (is_apt_method || (e->flags & LX_O_CLOEXEC))) {
             /* POSIX O_CLOEXEC close (every guest) + the apt-method clean-table. */

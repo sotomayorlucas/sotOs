@@ -123,3 +123,10 @@ void lucas_cow_reap(uint32_t session)
         }
     }
 }
+
+/* Largo del contenido de la sesion para `path`, o -1 si no lo reescribio. */
+int lucas_cow_len(uint32_t session, const char *path)
+{
+    cow_entry_t *e = lucas_cow_find(session, path);
+    return e ? (int)e->len : -1;
+}

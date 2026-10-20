@@ -141,6 +141,18 @@ int64_t lucas_sotfs_route_read(uint32_t session, const char *path,
     return (int64_t)rd;
 }
 
+/* chmod de un archivo de ruta: solo los permisos, el tipo queda. */
+int lucas_sotfs_route_chmod(uint32_t session, const char *path, uint32_t mode) {
+    if (session == 0 || !path) return -2;
+    if (!lucas_sotfs_route_has(session, path)) return -2;
+    sotfs_graph_t *g = backends_sotfs_get_graph();
+    int id = g ? route_inode(session, path) : 0;
+    if (id == 0) return -2;
+    sotfs_inode_t *in = &g->inodes[id - 1];
+    in->mode = (in->mode & ~07777u) | (mode & 07777u);
+    return 0;
+}
+
 int lucas_sotfs_route_stat(uint32_t session, const char *path, struct lx_stat *out) {
     if (session == 0 || !path || !out) return -2;
     if (!lucas_sotfs_route_has(session, path)) return -2;
@@ -256,4 +268,31 @@ int lucas_sotfs_route_rename(uint32_t session, const char *oldp, const char *new
     if (route_key(session, newp, nk, sizeof(nk)) != 0) return -36;  /* -ENAMETOOLONG */
     int rc = sotfs_rewrite_rename(g, root, ok, root, nk);
     return rc == 0 ? 0 : -5;
+}
+
+/* truncate de un archivo de la ruta de la sesion, cobrando/devolviendo la
+ * diferencia contra la cuota igual que route_write.  No existia: ftruncate y
+ * O_TRUNC sobre /root/x devolvian exito sin tocar nada, y un `echo corto > x`
+ * sobre un x mas largo dejaba la cola vieja. */
+int lucas_sotfs_route_truncate(uint32_t session, const char *path, int64_t newlen) {
+    if (session == 0 || !path) return -22;
+    if (newlen < 0) return -22;
+    if (newlen > (int64_t)UINT32_MAX) return -27;   /* -EFBIG */
+    sotfs_graph_t *g = backends_sotfs_get_graph();
+    if (!g) return -5;
+    int id = route_inode(session, path);
+    if (id == 0 || !lucas_sotfs_session_visible(id, session)) return -2;
+    uint32_t old_size = (uint32_t)g->inodes[id - 1].size;
+    uint32_t nl = (uint32_t)newlen;
+    if (nl > old_size) {
+        int crc = lucas_sotfs_session_charge(session, nl - old_size);
+        if (crc != 0) return crc;
+    }
+    int rc = sotfs_file_truncate(g, id, nl);
+    if (rc < 0) {
+        if (nl > old_size) lucas_sotfs_session_uncharge(session, nl - old_size);
+        return -5;
+    }
+    if (nl < old_size) lucas_sotfs_session_uncharge(session, old_size - nl);
+    return 0;
 }

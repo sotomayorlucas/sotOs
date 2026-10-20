@@ -23,7 +23,8 @@
  * paquetes) mantiene miles de mmap chicos VIVOS, cada uno con su pagina de guarda
  * (no se fusionan), y al agotar la tabla vspace_reserve fallaba → malloc devolvia
  * NULL → SIGSEGV a mitad de `apk update` (medido: «rangos 4096/4096»).  Linux
- * deja 65530 (vm.max_map_count).  16384 · 8 arenas · ~24 B ≈ 3 MiB de BSS. */
+ * deja 65530 (vm.max_map_count).  16384 · 16 arenas (SOTBOX_MAX_SLOTS) · 24 B ≈ 6 MiB
+ * de BSS.  Insertar es O(n) (la tabla esta ordenada): costo de tiempo, no de correccion. */
 #define ARENA_VA_CAP        16384
 #define HEAVY_PG_CAP        131072
 #define HEAVY_VA_CAP        16384   /* apk (en el pool heavy) llegaba a 4096/4096 rangos vivos parseando el APKINDEX · ver ARENA_VA_CAP */

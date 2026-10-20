@@ -2687,9 +2687,12 @@ static int lucas_sotfs_rename_root(int root, const char *oldpath, const char *ne
     if (had_dst) {
         /* Credit the clobbered destination's bytes back (apt renames a fresh
          * ~50 MiB cache temp OVER the prior cache file) so the cap tracks LIVE. */
-        rn_credit_session = lucas_sotfs_session_owner(dst_tgt);
+        /* dst_tgt es el id de la ARISTA: el dueño y el tamaño son del inodo hijo
+         * (el mismo error que tenian unlink/rmdir · ver edge_child_inode). */
+        int dst_ino = edge_child_inode(dst_tgt);
+        rn_credit_session = dst_ino ? lucas_sotfs_session_owner(dst_ino) : 0;
         if (rn_credit_session != 0)
-            rn_credit_bytes = (uint32_t)g_sotfs.inodes[dst_tgt - 1].size;
+            rn_credit_bytes = (uint32_t)g_sotfs.inodes[dst_ino - 1].size;
         int ru = sotfs_rewrite_unlink(&g_sotfs, p_dst, dleaf);
         /* Un DIRECTORIO puede pisar a otro DIRECTORIO si el destino esta
          * vacio · es rename(2), no unlink: "si newpath es un directorio vacio
@@ -2861,8 +2864,28 @@ static int op_truncate(void *backend, void *handle, int64_t newlen)
      * and left the file exactly as it was — the caller then appended to content
      * it believed it had just discarded. */
     if (newlen < 0) return -22;                          /* -EINVAL */
+    if (newlen > (int64_t)UINT32_MAX) return -27;        /* -EFBIG */
+    /* Un archivo de la sesion se cobra por su TAMAÑO, igual que en op_write: crecer
+     * con ftruncate/fallocate cobra la diferencia y achicar la devuelve.  Antes el
+     * truncate movia el tamaño sin cobrar, las escrituras dentro de lo agrandado
+     * no costaban nada y el unlink devolvia el tamaño entero: `truncate -s 3G`
+     * + escribir llenaba el disco compartido salteando la cuota. */
+    uint32_t tr_sess = (caller && caller->cow_session != 0 &&
+                        lucas_sotfs_session_owner((int)h->inode_id) == caller->cow_session)
+                       ? caller->cow_session : 0;
+    uint32_t old_sz = (uint32_t)g_sotfs.inodes[h->inode_id - 1].size;
+    if (tr_sess && (uint32_t)newlen > old_sz) {
+        int crc = lucas_sotfs_session_charge(tr_sess, (uint32_t)newlen - old_sz);
+        if (crc != 0) return crc;                        /* -ENOSPC sobre la cuota */
+    }
     int rc = sotfs_file_truncate(&g_sotfs, h->inode_id, (uint32_t)newlen);
-    if (rc < 0) return sotfs_err_to_errno(rc);
+    if (rc < 0) {
+        if (tr_sess && (uint32_t)newlen > old_sz)
+            lucas_sotfs_session_uncharge(tr_sess, (uint32_t)newlen - old_sz);
+        return sotfs_err_to_errno(rc);
+    }
+    if (tr_sess && (uint32_t)newlen < old_sz)
+        lucas_sotfs_session_uncharge(tr_sess, old_sz - (uint32_t)newlen);
     sotfs_stamp_write(h->inode_id);
     return 0;
 }

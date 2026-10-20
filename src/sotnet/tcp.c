@@ -136,6 +136,7 @@ struct tcp_conn *tcp_conn_alloc(void)
     return &g_tcp_conns[slot];
 }
 
+void tcp_conn_guest_gone(struct tcp_conn *conn);
 void tcp_conn_free(struct tcp_conn *conn)
 {
     if (!conn) return;
@@ -151,6 +152,12 @@ void tcp_conn_free(struct tcp_conn *conn)
      * without it every egress teardown and every listener would push a frame
      * naming a connection the responder never heard of. */
     if (conn->conn_id) tcp_conn_closed_notify(conn->conn_id);
+    /* Una conexion de un fd del invitado (connect/accept) puede morir sin que el
+     * invitado la cierre: RST del par, tope de retransmisiones.  El fd que la
+     * nombra se entera aca, antes del memset; si no, quedaba apuntando a una
+     * ranura libre que la proxima conexion reusa, y el lector estacionado se
+     * llevaba los datos de OTRA caja. */
+    if (conn->app_owned) tcp_conn_guest_gone(conn);
     memset(conn, 0, sizeof(*conn));
     conn->listen_slot = -1;
 }
@@ -626,6 +633,13 @@ __attribute__((weak)) int tcp_conn_protected(uint16_t conn_id)
 __attribute__((weak)) void tcp_conn_closed_notify(uint16_t conn_id)
 {
     (void)conn_id;
+}
+
+/* Weak default · nadie nombra la conexion desde un fd.  lucas lo sobreescribe
+ * (handlers_net.c) para soltar el puntero del fd y que lea EOF. */
+__attribute__((weak)) void tcp_conn_guest_gone(struct tcp_conn *conn)
+{
+    (void)conn;
 }
 
 __attribute__((weak)) struct tcp_conn *tcp_active_open(uint32_t dst_ip_be, uint16_t dst_port_be,

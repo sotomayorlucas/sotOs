@@ -131,11 +131,7 @@ orch_record_python_argv(const char *const argv[])
 static void
 orch_spawn_python_pool(bool trusted_egress)
 {
-	/* Dos a la vez: un `python3 -m http.server &` de fondo y otro python en
-	 * primer plano es el uso normal; con un solo dueño el segundo no corria. */
 	lucas_state_t *bx = orch_demo_acquire("python");
-	if (!bx)
-		bx = orch_demo_acquire("python2");
 	if (!bx)
 		return;
 	const void *elf = NULL;
