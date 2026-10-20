@@ -1059,6 +1059,13 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             char hnbuf[LUCAS_PERSONA_HOST_MAX + 2];
             const char *hn = (sth && sth->tier == 2) ? "prod-db-01\n" : "alpine-host\n";
             lucas_persona_t phn;
+            const Persona *pag = persona_active();
+            /* MISMA PRECEDENCIA QUE uname: sesion > persona declarativa activa > respaldo por tier.  Faltaba el escalon del medio, asi que un guest
+             * sin sesion (la consola del operador) veia el nodename de la persona en uname(2) y «alpine-host» aca. */
+            if (pag && pag->hostname[0]) {
+                snprintf(hnbuf, sizeof(hnbuf), "%s\n", pag->hostname);
+                hn = hnbuf;
+            }
             if (sth && sth->cow_session &&
                 lucas_persona_session_get(sth->cow_session, &phn) && phn.host[0]) {
                 snprintf(hnbuf, sizeof(hnbuf), "%s\n", phn.host);
@@ -1133,11 +1140,18 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         uint32_t pid = (tp.pid > 0) ? (uint32_t)tp.pid : 1;
         int rc = alloc_handle(1, &h);
         if (rc) return rc;
+        /* El grupo y la sesion salen de LO MISMO que getpgrp()/getsid(): antes eran el pid propio, y un hijo del shell
+         * (que vive en el grupo del shell) decia en /proc/self/stat un grupo y en getpgrp() otro. */
+        extern int64_t lucas_sys_getpgrp(lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+        extern int64_t lucas_sys_getsid(lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+        int64_t pg = st ? lucas_sys_getpgrp(st, 0, 0, 0, 0, 0, 0) : 0;
+        int64_t sd = st ? lucas_sys_getsid(st, 0, 0, 0, 0, 0, 0) : 0;
+        uint32_t pgrp = (pg > 0) ? (uint32_t)pg : pid, sess = (sd > 0) ? (uint32_t)sd : pid;
         int n = snprintf(h->buf, sizeof(h->buf),
             "%u (%s) %c %d %u %u 34816 -1 4194304 512 0 0 0 12 8 0 0 "
             "20 0 %d 0 1000 5242880 %lu 18446744073709551615 4194304 "
             "5242880 140737488347136 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n",
-            pid, comm, tp.state, tp.ppid, pid, pid,
+            pid, comm, tp.state, tp.ppid, pgrp, sess,
             tp.threads > 0 ? tp.threads : 1, tp.vm_rss_kb);
         h->buf_len = (n > 0) ? (size_t)n : 0;
         *out_handle = h;

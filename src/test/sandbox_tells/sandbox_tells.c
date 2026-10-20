@@ -29,6 +29,8 @@ typedef unsigned long  u64;
 typedef long           s64;
 typedef unsigned int   u32;
 
+static inline s64 sc0(s64 n)
+{ s64 r; __asm__ volatile("syscall":"=a"(r):"a"(n):"rcx","r11","memory"); return r; }
 static inline s64 sc1(s64 n, s64 a1)
 { s64 r; __asm__ volatile("syscall":"=a"(r):"a"(n),"D"(a1):"rcx","r11","memory"); return r; }
 static inline s64 sc2(s64 n, s64 a1, s64 a2)
@@ -59,6 +61,14 @@ static inline s64 sc6(s64 n, s64 a1, s64 a2, s64 a3, s64 a4, s64 a5, s64 a6)
 #define SYS_newfstatat 262
 #define SYS_sysinfo 99
 #define SYS_fork 57
+#define SYS_getpid 39
+#define SYS_uname 63
+#define SYS_getppid 110
+#define SYS_getuid 102
+#define SYS_geteuid 107
+#define SYS_getpgrp 111
+#define SYS_getpgid 121
+#define SYS_getsid 124
 #define SYS_wait4 61
 
 struct timespec64 { s64 sec, nsec; };
@@ -72,6 +82,8 @@ static void outn(u64 v)
     while (v) { b[i--] = (char)('0' + (v % 10)); v /= 10; }
     out(&b[i+1]);
 }
+
+static void outs(s64 v) { if (v < 0) { out("-"); outn((u64)(-v)); } else outn((u64)v); }
 
 /* ── presentacion ────────────────────────────────────────────────────────
  *
@@ -363,10 +375,17 @@ void tells_main(void)
                 sc1(SYS_exit_group, v);            /* sale con 42 */
             } else if (pid > 0) {
                 int st = 0;
-                (void)sc4(SYS_wait4, pid, (s64)&st, 0, 0);
+                s64 wr = sc4(SYS_wait4, pid, (s64)&st, 0, 0);
                 int sig = st & 0x7f;
-                if (sig == 11 /*SIGSEGV*/) pass_("w-xor-x");
-                else { tell_("w-xor-x", "code ran on a page without PROT_EXEC"); }
+                if (wr == pid && sig == 11 /*SIGSEGV*/) pass_("w-xor-x");
+                else if (wr != pid) {
+                    /* wait4 fallo o devolvio otro hijo: no se supo como murio, que NO es lo mismo que «no hay NX» */
+                    tell_("w-xor-x", "wait4 did not return the child");
+                    out("          fork="); outs(pid); out(" wait4="); outs(wr); out(" status="); outn((u64)st); out("\n");
+                } else {
+                    tell_("w-xor-x", "code ran on a page without PROT_EXEC");
+                    out("          fork="); outs(pid); out(" wait4="); outs(wr); out(" status="); outn((u64)st); out("\n");
+                }
             } else tell_("w-xor-x", "fork failed");
         }
     }
@@ -388,6 +407,145 @@ void tells_main(void)
         s64 r = sc4(SYS_newfstatat, -100 /*AT_FDCWD*/, (s64)longp, (s64)stbuf, 0);
         if (r == 0) tell_("truncated-path", "stat of a missing 1.4 KB path SUCCEEDED");
         else pass_("truncated-path");
+    }
+
+    /* ── LOS NUMEROS DE PROCESO · pid, grupo y sesion hablan el mismo espacio ──
+     *
+     * `getpid()` da el pid que el guest ve, y `getpgrp()`, `getpgid(pid)` y `getsid(pid)` tienen que contestar en ESE MISMO espacio: pasarle a getpgid
+     * el pid que acabamos de recibir de getpid() es lo primero que haria cualquier libreria de control de trabajos.  Un sistema con dos contadores
+     * (el que se muestra y el del gestor de procesos) contestaba ESRCH a getpgid(getpid()) y devolvia en getsid(0) un numero que ningun otro
+     * syscall conocia.  Todo esto es igualdad entre dos puertas al mismo hecho, y en un Linux real se cumple siempre. */
+    {
+        s64 pid  = sc0(SYS_getpid);
+        s64 pg   = sc0(SYS_getpgrp);
+        s64 pgp  = sc1(SYS_getpgid, pid);
+        s64 sid0 = sc1(SYS_getsid, 0);
+        s64 sidp = sc1(SYS_getsid, pid);
+        if (pid <= 0)                   tell_("pid-group", "getpid() does not return a pid");
+        else if (pg <= 0 || pgp != pg)  tell_("pid-group", "getpgid(getpid()) disagrees with getpgrp()");
+        else if (sid0 <= 0 || sidp != sid0) tell_("pid-group", "getsid(0) disagrees with getsid(getpid())");
+        else pass_("pid-group");
+        if (pid <= 0 || pg <= 0 || pgp != pg || sid0 <= 0 || sidp != sid0) {
+            /* el valor de cada puerta, para saber CUAL de las dos miente */
+            out("          pid="); outs(pid); out(" getpgrp="); outs(pg); out(" getpgid(pid)="); outs(pgp);
+            out(" getsid(0)="); outs(sid0); out(" getsid(pid)="); outs(sidp); out("\n");
+        }
+        /* y un pid que no existe (mayor que cualquier pid_max) es ESRCH, no el pid de quien pregunta */
+        if (sc1(SYS_getsid, 0x7ffffff0) != -3 || sc1(SYS_getpgid, 0x7ffffff0) != -3)
+            tell_("pid-missing", "getsid/getpgid of a missing pid is not ESRCH");
+        else pass_("pid-missing");
+    }
+
+    /* ── LA IDENTIDAD DEL NUCLEO · uname contra /proc ─────────────────────────
+     *
+     * `uname(2)` y /proc/sys/kernel/{osrelease,hostname} y /proc/version son el mismo hecho leido por tres puertas: en un Linux real coinciden SIEMPRE, y
+     * un sistema que arma cada una con su propia constante es de los delatores mas baratos que hay (`uname -r` dice una version y `/proc/version`
+     * otra).  Y el ppid y el uid que el proceso declara por syscall tienen que ser los que /proc/self imprime. */
+    {
+        struct { char f[6][65]; } un;
+        for (int i = 0; i < (int)sizeof(un); ++i) ((char *)&un)[i] = 0;
+        s64 r = sc1(SYS_uname, (s64)&un);
+        if (r != 0) {
+            tell_("uname-release", "uname(2) fails");
+        } else {
+            char tmp[256]; s64 n;
+            n = slurp("/proc/sys/kernel/osrelease", tmp, sizeof(tmp));
+            while (n > 0 && (tmp[n - 1] == '\n' || tmp[n - 1] == ' ')) tmp[--n] = 0;
+            int i = 0; while (un.f[2][i] && tmp[i] == un.f[2][i]) ++i;
+            if (n <= 0)                          tell_("uname-release", "/proc/sys/kernel/osrelease is unreadable");
+            else if (un.f[2][i] || tmp[i])       tell_("uname-release", "uname(2) and /proc/sys/kernel/osrelease DISAGREE");
+            else {
+                char want[96]; int w = 0;
+                const char *pre = "Linux version "; while (*pre) want[w++] = *pre++;
+                for (int k = 0; un.f[2][k] && w < 90; ++k) want[w++] = un.f[2][k];
+                want[w] = 0;
+                if (slurp("/proc/version", buf, sizeof(buf)) <= 0 || !starts(buf, want))
+                    tell_("uname-release", "/proc/version does not start with \"Linux version <uname release>\"");
+                else pass_("uname-release");
+            }
+            n = slurp("/proc/sys/kernel/hostname", tmp, sizeof(tmp));
+            while (n > 0 && (tmp[n - 1] == '\n' || tmp[n - 1] == ' ')) tmp[--n] = 0;
+            i = 0; while (un.f[1][i] && tmp[i] == un.f[1][i]) ++i;
+            if (n <= 0)                          tell_("uname-nodename", "/proc/sys/kernel/hostname is unreadable");
+            else if (un.f[1][i] || tmp[i]) {
+                tell_("uname-nodename", "uname(2) and /proc/sys/kernel/hostname DISAGREE");
+                out("          uname="); out(un.f[1]); out(" /proc="); out(tmp); out("\n");
+            }
+            else pass_("uname-nodename");
+        }
+        /* ppid y uid por syscall contra lo que /proc/self dice */
+        {
+            s64 pp = sc0(SYS_getppid), uid = sc0(SYS_getuid), euid = sc0(SYS_geteuid);
+            s64 st_pp = -1;
+            if (slurp("/proc/self/stat", buf, sizeof(buf)) > 0) {
+                const char *p = buf, *close = 0;
+                for (; *p; ++p) if (*p == ')') close = p;
+                if (close && close[1] == ' ' && close[2] && close[3] == ' ') st_pp = (s64)num_after(close + 3);
+            }
+            if (st_pp < 0)              tell_("ppid-coherent", "/proc/self/stat is not in Linux format");
+            else if (st_pp != pp)       tell_("ppid-coherent", "getppid() and /proc/self/stat ppid DISAGREE");
+            else pass_("ppid-coherent");
+            s64 st_uid = -1, st_euid = -1;
+            if (slurp("/proc/self/status", buf, sizeof(buf)) > 0) {
+                const char *u = find(buf, "\nUid:");
+                if (u) { u += 5; st_uid = (s64)num_after(u); while (*u == '\t' || *u == ' ') u++; while (*u >= '0' && *u <= '9') u++; st_euid = (s64)num_after(u); }
+            }
+            if (st_uid < 0)             tell_("uid-coherent", "/proc/self/status has no Uid: line");
+            else if (st_uid != uid || st_euid != euid) {
+                tell_("uid-coherent", "getuid()/geteuid() and /proc/self/status Uid: DISAGREE");
+                out("          getuid="); outs(uid); out(" geteuid="); outs(euid); out(" status.Uid="); outs(st_uid); out(" status.euid="); outs(st_euid); out("\n");
+            }
+            else pass_("uid-coherent");
+        }
+    }
+
+    /* ── EL PROCESADOR · CPUID contra /proc/cpuinfo ──────────────────────
+     *
+     * La marca que devuelve CPUID (hojas 0x80000002..4) es EXACTAMENTE lo que
+     * Linux copia en la linea `model name` de /proc/cpuinfo: son el mismo
+     * hecho leido por dos puertas.  Si no coinciden, el archivo esta
+     * inventado y el hardware es otro — que es lo que pasaba cuando el
+     * kernel ocultaba el hipervisor pero dejaba pasar el modelo del
+     * ANFITRION: cpuinfo decia un Xeon Gold y CPUID, el procesador de la
+     * maquina de la demo.  Una comparacion y se cae el relato.
+     *
+     * Es la clase de incoherencia que este binario existe para ver y el
+     * oraculo de compatibilidad no puede: los dos lados pasan por separado. */
+    {
+        char brand[49];
+        for (int l = 0; l < 3; l++) {
+            u32 a = 0x80000002u + (u32)l, b, c = 0, d;
+            __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+            u32 r[4] = { a, b, c, d };
+            for (int i = 0; i < 4; i++)
+                for (int k = 0; k < 4; k++)
+                    brand[l * 16 + i * 4 + k] = (char)(r[i] >> (k * 8));
+        }
+        brand[48] = 0;
+        /* La marca viene con relleno de espacios en algunos modelos; se recorta por los dos lados antes de comparar. */
+        char *bp = brand;
+        while (*bp == ' ') bp++;
+        { int n = 0; while (bp[n]) n++; while (n > 0 && bp[n - 1] == ' ') bp[--n] = 0; }
+
+        if (slurp("/proc/cpuinfo", buf, sizeof(buf)) <= 0) {
+            tell_("cpu-model", "/proc/cpuinfo is unreadable");
+        } else {
+            char *m = 0;
+            for (char *q = buf; *q; ++q)
+                if (q[0] == 'm' && q[1] == 'o' && q[2] == 'd' && q[3] == 'e' && q[4] == 'l' &&
+                    q[5] == ' ' && q[6] == 'n' && q[7] == 'a' && q[8] == 'm' && q[9] == 'e') { m = q + 10; break; }
+            while (m && (*m == '\t' || *m == ' ' || *m == ':')) m++;
+            if (!m) {
+                tell_("cpu-model", "/proc/cpuinfo has no model name line");
+            } else {
+                int i = 0;
+                while (bp[i] && m[i] == bp[i]) i++;
+                if (bp[i] == 0 && (m[i] == '\n' || m[i] == 0))
+                    pass_("cpu-model");
+                else
+                    tell_("cpu-model", "CPUID and /proc/cpuinfo name DIFFERENT processors");
+            }
+        }
     }
 
     out("\n");

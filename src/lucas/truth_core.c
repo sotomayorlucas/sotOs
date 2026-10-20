@@ -145,8 +145,15 @@ void truth_get_process(const struct lucas_state *st, struct truth_process *out)
     memset(out, 0, sizeof(*out));
     out->pid     = st ? (int)st->display_pid : 1;
     out->ppid    = 1;            /* the honey shell's parent is the sshd persona (pid 1 default) */
-    out->uid     = 0;            /* the honey session logs in as root */
-    out->gid     = 0;
+    /* UID/GID · la MISMA pregunta que contesta getuid()/getgid(), no un 0 fijo.  Era «la sesion señuelo entra como root» escrito como constante, y
+     * para cualquier proceso que no es de esa sesion (la consola del operador, un binario de la imagen) getuid() decia 1000 mientras la linea
+     * `Uid:` de /proc/self/status decia 0: dos puertas al mismo hecho, y la que miraba un binario evasivo cruzaba una contra la otra. */
+    {
+        extern int lucas_persona_uid0(struct lucas_state *);
+        int root = st ? lucas_persona_uid0((struct lucas_state *)st) : 1;
+        out->uid = root ? 0 : 1000;
+        out->gid = root ? 0 : 1000;
+    }
     out->state   = 'R';
     out->threads = 1;
 
@@ -214,7 +221,7 @@ static int truth_pid_for_slot(uint32_t procd_slot, uint32_t procd_pid)
  * would leave `ps` showing processes whose parent does not exist -- a different
  * incoherence, not a smaller one. Scans procd's table; `ps` is a cold path and
  * the guest's own processes are the only ones that can be found this way. */
-static int truth_pid_for_procd_pid(uint32_t procd_pid)
+int truth_pid_for_procd_pid(uint32_t procd_pid)
 {
     if (procd_pid == 0) return 1;                 /* no parent -> init */
     for (uint32_t s = 1; s < 256; ++s) {
