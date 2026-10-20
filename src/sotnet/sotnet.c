@@ -271,6 +271,27 @@ static void handle_arp(const uint8_t *frame, size_t len)
     virtio_net_tx(reply, sizeof(reply));
 }
 
+/* TTL con el que una respuesta de internet PODRIA haber llegado.
+ *
+ * La red de usuario de QEMU (libslirp) no reenvia el paquete del host remoto:
+ * manda el echo por un socket ICMP del host y arma la respuesta de cero, con
+ * TTL 255 (MAXTTL, icmp_reflect).  El TTL de verdad no llega nunca al guest, y
+ * `ping 8.8.8.8` mostraba `ttl=255` — la firma conocida de una VM con NAT de
+ * usuario.  Una respuesta que cruzo aunque sea un router no puede llegar con
+ * 255 (cada salto resta uno), asi que 255 desde fuera de la red local es
+ * siempre ese artefacto, y la regla no toca nada sobre tap/bridge.
+ *
+ * El valor de reemplazo es el de un Linux (TTL inicial 64) a 7-15 saltos,
+ * fijo por destino: ping a un mismo host muestra siempre el mismo TTL, y dos
+ * hosts distintos no comparten uno sospechosamente igual.  Es un valor
+ * verosimil, no medido: el real no se puede conocer desde aca. */
+static uint8_t plausible_remote_ttl(uint32_t src_be)
+{
+    uint32_t h = 2166136261u;                       /* FNV-1a sobre los 4 octetos */
+    for (int i = 0; i < 4; ++i) { h ^= (src_be >> (8 * i)) & 0xFFu; h *= 16777619u; }
+    return (uint8_t)(64u - (7u + h % 9u));          /* 49..57 */
+}
+
 /* -------------------------------------------------------------------------
  * handle_icmp: respond to an ICMP echo request targeted at our IP.
  * -------------------------------------------------------------------------*/
@@ -317,6 +338,19 @@ static void handle_icmp(const uint8_t *frame, size_t len)
         size_t total  = ((size_t)((const uint8_t *)&ip->total_len)[0] << 8) |
                          (size_t)((const uint8_t *)&ip->total_len)[1];
         if (total >= (size_t)ihl + 8 && total < ip_len) ip_len = total;
+        /* 255 desde fuera de nuestra /24 = el TTL que escribe el NAT de usuario
+         * (ver plausible_remote_ttl).  Se corrige en una copia y con la suma de
+         * la cabecera rehecha: una raw de Linux entrega una cabecera valida. */
+        static uint8_t fixed[1514];
+        if (ip->ttl == 255 && ((ip->src ^ g_our_ip) & 0x00FFFFFFu) != 0 &&
+            ip_len <= sizeof(fixed)) {
+            memcpy(fixed, ip_bytes, ip_len);
+            struct ipv4_hdr *fip = (struct ipv4_hdr *)fixed;
+            fip->ttl      = plausible_remote_ttl(ip->src);
+            fip->hdr_csum = 0;
+            fip->hdr_csum = inet_csum(fip, (size_t)ihl);
+            ip_bytes = fixed;
+        }
         if (ip_len > (size_t)ihl) {
             uint8_t src_ip[4];
             src_ip[0] = (uint8_t)(ip->src);
