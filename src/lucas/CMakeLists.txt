@@ -416,6 +416,7 @@ add_library(sotOs-lucas STATIC
     signals.c
     threading.c
     parks.c
+    jobctl.c
     fasync.c
     fasync_table.c
     vma_table.c

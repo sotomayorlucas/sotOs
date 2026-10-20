@@ -786,39 +786,16 @@ void iomux_check_poll_waiters(struct lucas_pipe *p) {
     }
 }
 
-/* Una señal con handler interrumpe el poll/select estacionado: EINTR (Linux no
- * los reinicia nunca, ni con SA_RESTART) y el handler corre ya.  Sin esto el
- * handler esperaba a que el poll volviera solo — con un socket mudo, nunca. */
-bool lucas_iomux_wake_eintr(lucas_state_t *st)
+/* Olvida los campos laterales de una espera de poll/epoll/select cuyo park YA
+ * se despierta (o se cancela) por otro camino: una señal con handler
+ * (signals.c escribe EINTR y el frame, y despierta la entrada de parks[]) o una
+ * parada (jobctl.c tira la reply cap).  Solo el estado de aca: ni caps ni rip. */
+void iomux_forget_wait(lucas_state_t *st, int kind)
 {
-    extern int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs);
-    static const int kinds[2] = { LUCAS_PARK_POLL, LUCAS_PARK_SELECT };
-    if (!st || st->exited) return false;
-    for (int k = 0; k < 2; ++k) {
-        int pidx = lucas_park_find(st, kinds[k]);
-        if (pidx < 0) continue;
-        seL4_CPtr rtcb = st->parks[pidx].tcb ? st->parks[pidx].tcb : st->client_tcb;
-        seL4_UserContext regs;
-        if (seL4_TCB_ReadRegisters(rtcb, false, 0, 18, &regs) == 0) {
-            regs.rax  = (uint64_t)(int64_t)(-4);   /* -EINTR */
-            regs.rip += 2;
-            regs.rcx  = regs.rip;
-            regs.r11  = regs.rflags;
-            if (st->n_pending > 0) (void)lucas_signals_try_deliver(st, &regs);
-            seL4_TCB_WriteRegisters(rtcb, false, 0, 18, &regs);
-        }
-        (void)lucas_park_wake(st, kinds[k]);
-        if (kinds[k] == LUCAS_PARK_POLL) {
-            st->poll_wait_fds_vaddr = 0; st->poll_wait_nfds = 0;
-        } else {
-            st->sel_wait_nfds = 0; st->sel_wait_rfds_vaddr = 0; st->sel_wait_wfds_vaddr = 0;
-            st->sel_wait_efds_vaddr = 0;
-        }
-        st->waiting_parked_tcb = 0;
-        sotbox_set_state(st, SOTBOX_STATE_RUNNING);
-        return true;
-    }
-    return false;
+    if (!st) return;
+    if (kind == LUCAS_PARK_POLL)   { st->poll_wait_fds_vaddr = 0; st->poll_wait_nfds = 0; }
+    if (kind == LUCAS_PARK_EPOLL)  { st->epoll_wait_slot = -1; st->epoll_wait_events_vaddr = 0; st->epoll_wait_maxevents = 0; }
+    if (kind == LUCAS_PARK_SELECT) { st->sel_wait_nfds = 0; st->sel_wait_rfds_vaddr = 0; st->sel_wait_wfds_vaddr = 0; st->sel_wait_efds_vaddr = 0; }
 }
 
 /* ---- Public epoll API (called from handlers_python.c) ------------------- */

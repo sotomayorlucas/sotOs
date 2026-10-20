@@ -300,3 +300,102 @@ it is already demonstrated — `tools/tcp-retx-gate.sh` shows retransmits pacing
 at 1.000 s with the guest asleep, and `main()` ticks with no sotbox alive at
 all. The untested half is **hours**. That is an endurance run, not a design, and
 it should be run before anything here is called done.
+
+## 2026-10-20 · the limits the code declared, closed (seL4 port)
+
+Ported from the native branch, where this round took the limits the code stated
+and measured each against Linux with the same probe.  On seL4 the probe
+(`just test-lucas-abi-probe`) gives 50 `CHECK` lines identical to Linux plus the
+busybox checks.  What changed, what it cost, and what is different on seL4:
+
+**Stop and continue** (`src/lucas/jobctl.c`).  `SIGSTOP`/`SIGTSTP`/`SIGTTIN`/
+`SIGTTOU` suspend every thread of the box in the kernel and cancel its waits;
+`SIGCONT` resumes them.  The cancel is seL4's own `TCB_Suspend` semantics: a
+thread blocked on its fault (sent or received) loses that IPC and keeps
+`FaultIP` on the `syscall` instruction, so `TCB_Resume` re-executes the call and
+it parks again.  One seL4 trap on the way back: a thread that entered through
+`syscall` returns through `sysretq`, and that exit zeroes `rsp` (seL4's own ABI
+does not preserve it; patch 0001 only saves it on entry).  The fault loop always
+writes registers before replying, which forces the `iretq` exit; a suspended and
+resumed thread does not, and re-executed its call with `rsp=0` (busybox `sleep`
+under `kill -STOP; kill -CONT` died with `SIGSEGV`).  Resume rewrites `rip` with
+its own value first, which sets `Error=0` and forces `iretq`.  Stated consequence: a
+`nanosleep` that was half way through sleeps the whole period again, and a
+`poll` with a timeout restarts it.  The parent sees `wait4`/`waitid` with
+`WUNTRACED`/`WCONTINUED` (`0x7f|sig<<8`, `0xffff`, `CLD_STOPPED`/`CLD_CONTINUED`),
+`SIGCHLD` with those codes, and a `T` in `/proc`.  A box that stops itself gets
+its `kill` return written before the suspend so it does not re-execute it.
+
+**A signal to a process that makes no syscalls.**  Delivery was sewn to the
+return of a syscall or the wake of a park.  Now, when nobody is waiting, the
+target's main thread is suspended, the frame is built over its registers, and
+it is resumed in the handler.  Correct because the box and this loop share one
+vCPU: when this code runs, no guest thread is executing, so `ReadRegisters`
+returns the real frame.  If the thread was blocked on a fault this loop had not
+received yet, the cancel leaves it on the `syscall`: the handler runs and the
+call re-executes afterwards (`SA_RESTART` always, in that window — stated).  The
+box whose fault is being served is excluded (its registers get written at the
+end of the fault), which is what `lucas_fault_current()` is for.
+
+**The frame now carries the FPU state.**  A handler that uses SSE (any libc
+`memcpy`) clobbered the `xmm` registers the interrupted code had live; with
+asynchronous delivery the interrupted code is any instruction, so this stopped
+being theoretical.  seL4 has no operation to read or write another thread's
+FPU, so kernel patch 0005 (`patches/kernel/0005-x86-copyregisters-fpu.patch`,
+30 lines) gives `TCB_CopyRegisters` an x86 `arch_flags` meaning:
+`seL4_X86_CopyFPU` copies the source's state into the destination,
+`seL4_X86_ResetFPU` writes the boot null state.  `fpuRelease` first flushes a
+state that is still live in a core's registers.  The frame does not carry the
+bytes: the interrupted code's FPU goes to a TCB that never runs, one per box
+(nested delivery is suppressed, so there is never a second live frame), and
+`rt_sigreturn` copies it back.  Difference stated: a handler cannot edit the
+`xmm` that sigreturn restores (Linux keeps them in the frame, on the stack).
+The same patch fixed a bug the probe found first: **fork copied the general
+registers and nothing else**, so a child started with `xmm` zeroed.  gcc keeps
+constants in `xmm` across an inline `syscall`; the probe's child armed a
+timerfd with an `itimerspec` that arrived as zeros, and the parent's `read`
+blocked forever.  fork and vfork now copy the calling thread's FPU to the
+child, and execve resets it.
+
+**fork's RO/RW split.**  The read-only half shared between parent and child was
+cut 2 MiB after the image start, a busybox habit (`.data` at `0x711fe0`).  A
+small static binary with `.bss` at `0x4098e0` was shared read-only in its
+entirety and the child died with `SIGSEGV` on its first global.  The split is
+now the first writable `PT_LOAD` (`img_rw_lo`, `elf_segments.c`).
+
+**Park deadlines on every pass.**  `nanosleep`, timed `FUTEX_WAIT` and
+`poll`/`epoll`/`select` with a timeout were expired only in the idle branch;
+with another box faulting without pause they never expired.  The three scans
+run next to `lucas_timers_tick` now, every iteration.
+
+**CPU time.**  `times()` and `getrusage()` said zero while
+`clock_gettime(CLOCK_PROCESS_CPUTIME_ID)` said the monotonic clock since boot:
+two answers to one question.  Now one count, the time the box spends running in
+user mode (closed at every fault, reopened at every reply and every wake, with
+`sotbox_set_state(RUNNING)` as the single chokepoint for the wakes).  It does
+not separate user from system, and on one vCPU it counts as CPU the time the
+loop spent serving another box — stated in `state.h`.  (The native branch later
+moved this count into its kernel, per thread; seL4 has no per-thread CPU time
+without the benchmark configuration, so this branch keeps the user-level count.)  It feeds `times`,
+`getrusage` (`RUSAGE_CHILDREN` accumulates at reap), `clock_gettime`,
+`timer_create` on the CPU clocks (were `EINVAL`) and `setitimer(ITIMER_VIRTUAL/
+PROF)` (were accepted and ignored).
+
+**timerfd shared after fork.**  The object lives in a global table in `timers.c`
+and the fd's shared cursor names it, like the file offset in `ofd.c`; a settime
+in the child moves the parent's read.  Freed when no fd of any box names it,
+including the exit path that bypasses `close`.
+
+**pidfd_getfd** was `EPERM` for everyone, root included.  Now Linux's rule under
+`ptrace_scope=1`: root, or a descendant of the caller.  The new fd shares the
+description through the global table.  Sockets, eventfd, signalfd and inotify
+keep per-box state and stay `EPERM`, said in the log.
+
+**inotify** gained `IN_ACCESS` (gated on any live instance), `IN_CREATE` for
+symlink/link, `IN_ATTRIB` for chown/utimes/utimensat, sendfile's access and
+modify, and `IN_ISDIR` on a directory rename.
+
+What is still declared, not solved: `SIGSTOP` on a daVE (NT) box is accepted and
+not modelled; a stopped box restarts an interrupted `nanosleep` from zero; the
+CPU count is one per box, not per thread; a timerfd read by two parked readers
+serves the first.

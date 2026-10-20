@@ -232,6 +232,12 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * by another box faulting in a tight loop. */
             extern void lucas_timers_tick(void);
             lucas_timers_tick();
+            /* …y los plazos de los parks, por la misma razon.  Estaban solo en la
+             * rama ociosa: con otra caja faltando sin parar, un nanosleep, un futex
+             * con timeout o un poll(…, 100) no vencian nunca. */
+            lucas_timer_resume_parked();     /* nanosleep cuyo plazo paso */
+            lucas_futex_timeout_scan();      /* -ETIMEDOUT para FUTEX_WAIT con plazo */
+            { extern void iomux_park_timeout_scan(void); iomux_park_timeout_scan(); }   /* poll/epoll/select con plazo → 0 */
         }
         orch_bytepipe_drain_in_p2c_pub(); /* net-synth replies → tcp_send_data (ALL conns) */
         orch_synth_time_push_retry();     /* HTTP Date base · NBSend drops when busy      */
@@ -392,9 +398,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
                     iomux_check_epoll_waiters(NULL);
                 }
             }
-            lucas_timer_resume_parked();     /* wake a box whose nanosleep is up */
-            lucas_futex_timeout_scan();      /* -ETIMEDOUT for expired futex waits */
-            { extern void iomux_park_timeout_scan(void); iomux_park_timeout_scan(); }   /* poll/epoll/select con plazo → 0 */
+            /* (los plazos de nanosleep/futex/poll se vencen arriba, en CADA pasada) */
             orch_ssh_shell_kick_out();       /* wake net-synth to pump busybox stdout */
             seL4_Yield();
             continue;
@@ -412,7 +416,14 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
          * this fault (lazy mmap/brk/execve) to the faulting box's window+arena. */
         extern void orch_set_vspace_owner(lucas_state_t *st);
         orch_set_vspace_owner(st);
+        /* jobctl.c · la caja cuya falta se sirve no recibe entrega asincrona de
+         * señales mientras tanto (le vamos a escribir los registros al final), y
+         * su tramo de CPU en usuario se cierra aca y se reabre al contestar. */
+        { extern void lucas_fault_begin(lucas_state_t *); extern void lucas_cpu_account_enter(lucas_state_t *);
+          lucas_fault_begin(st); lucas_cpu_account_enter(st); }
         int result = lucas_handle_one_fault(st, info);
+        { extern void lucas_fault_end(void); lucas_fault_end(); }
+        if (result == 0 || result == -3) { extern void lucas_cpu_mark_running(lucas_state_t *); lucas_cpu_mark_running(st); }
         orch_set_vspace_owner(NULL);
         if (result == -2) {
             /* L3b-T2: wait4 DEFERRED · sotBox is parked with a saved reply
@@ -437,6 +448,10 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * consumes this zombie when it delivers the status. If no parent
              * is waiting, a later wait4 consumes it through the quick path. */
             fl_note_reap(st);   /* stamp BEFORE the slot is freed and the pid recycled */
+            {   /* su CPU consumida pasa al padre: getrusage(RUSAGE_CHILDREN) (jobctl.c) */
+                lucas_state_t *par0 = (st->parent_slot >= 0) ? sotbox_get_slot(st->parent_slot) : NULL;
+                if (par0) par0->cpu_children_ns += st->cpu_ns + st->cpu_children_ns;
+            }
             int pid  = st->synthetic_pid;
             int code = st->exit_code;
             int slot = st->slot_index;

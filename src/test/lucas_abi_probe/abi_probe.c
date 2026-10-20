@@ -1,6 +1,8 @@
-/* abi_probe · señales entre procesos, esperas de señal, timers, timerfd, pidfd, waitid, inotify, signalfd y timeouts
- * de poll/epoll/select, medidos con syscalls CRUDAS (sin libc) para que el mismo binario corra en el Linux anfitrion
- * y dentro del señuelo, y el gate (tools/lucas-abi-probe-gate.py) compare las dos salidas linea por linea.
+/* abi_probe · señales entre procesos, esperas de señal, timers, timerfd, pidfd, waitid, inotify, signalfd, timeouts
+ * de poll/epoll/select, parada/continuacion (SIGSTOP/SIGCONT con wait4/waitid/SIGCHLD), señales a un bucle sin
+ * syscalls, timerfd compartido por fork, pidfd_getfd y CPU consumida, medidos con syscalls CRUDAS (sin libc) para que
+ * el mismo binario corra en el Linux anfitrion y dentro del señuelo, y el gate (tools/lucas-abi-probe-gate.py) compare
+ * las dos salidas linea por linea.
  *
  * Cada comprobacion imprime `CHECK <nombre> <valor>`; el valor tiene que ser IDENTICO en los dos lados.  Lo que no
  * puede ser identico (un pid, un tiempo) se reduce a un hecho (pidok=1, timed=1).  Termina con `DONE`.
@@ -34,7 +36,9 @@ enum { N_read=0, N_write=1, N_open=2, N_close=3, N_poll=7, N_rt_sigaction=13, N_
        N_clock_gettime=228, N_epoll_create1=291, N_epoll_ctl=233, N_epoll_wait=232, N_epoll_pwait2=441, N_ppoll=271,
        N_inotify_init1=294, N_inotify_add_watch=254, N_inotify_rm_watch=255, N_signalfd4=289, N_timerfd_create=283,
        N_timerfd_settime=286, N_timerfd_gettime=287, N_waitid=247, N_pidfd_open=434, N_pidfd_send_signal=424,
-       N_process_vm_readv=310, N_preadv2=327, N_sync_file_range=277, N_exit_group=231 };
+       N_process_vm_readv=310, N_preadv2=327, N_sync_file_range=277, N_exit_group=231,
+       N_dup=32, N_getitimer=36, N_setitimer=38, N_link=86, N_symlink=88, N_chown=92, N_getrusage=98,
+       N_times=100, N_getuid=102, N_getgid=104, N_rename=82, N_utimensat=280, N_pidfd_getfd=438 };
 
 /* ---- salida ------------------------------------------------------------ */
 static char obuf[4096]; static int olen;
@@ -458,6 +462,219 @@ static void t_exec_reset(void)
     set_disp(12, 0);
 }
 
+/* ====================================================================== */
+/* ---- parar y continuar (SIGSTOP/SIGCONT · wait4 WUNTRACED/WCONTINUED) -- */
+
+/* el hijo duerme en nanosleep (parkeado): pararlo cancela el park */
+static void t_stop_cont_sleeping(void)
+{
+    i64 p = spawn_sleep_exit(5000, 0, 0);
+    sleep_ms(50);
+    (void)S2(N_kill, p, 19);
+    i32 st = 0; i64 w = S4(N_wait4, p, &st, 2 /*WUNTRACED*/, 0);
+    i32 st2 = 0; i64 again = S4(N_wait4, p, &st2, 1 | 2 /*WNOHANG|WUNTRACED*/, 0);   /* ya informada: 0 */
+    (void)S2(N_kill, p, 18);
+    i32 st3 = 0; i64 w3 = S4(N_wait4, p, &st3, 8 /*WCONTINUED*/, 0);
+    (void)S2(N_kill, p, 9);
+    i64 st4 = wait_status(p, 0, 0);
+    check("stop-cont-sleeping"); outs("waited="); outd(w == p); outs(" stopped="); outd((st & 0xff) == 0x7f); outs(" sig="); outd((st >> 8) & 0xff);
+    outs(" again="); outd(again); outs(" contw="); outd(w3 == p); outs(" cont="); outd(st3 == 0xffff); outs(" killed="); outd(st4 & 0x7f); endl();
+}
+
+/* el hijo gira en usuario sin hacer syscalls: pararlo suspende un hilo que corre */
+static void t_stop_cont_busy(void)
+{
+    i64 p = S0(N_fork);
+    if (p == 0) { volatile u64 x = 0; for (;;) x++; }
+    sleep_ms(100);
+    (void)S2(N_kill, p, 19);
+    i32 st = 0; i64 w = S4(N_wait4, p, &st, 2, 0);
+    (void)S2(N_kill, p, 18);
+    i32 st3 = 0; i64 w3 = S4(N_wait4, p, &st3, 8, 0);
+    sleep_ms(50);                                   /* sigue girando despues de continuar */
+    (void)S2(N_kill, p, 9);
+    i64 st4 = wait_status(p, 0, 0);
+    check("stop-cont-busy"); outs("waited="); outd(w == p); outs(" stopped="); outd((st & 0xff) == 0x7f); outs(" sig="); outd((st >> 8) & 0xff);
+    outs(" contw="); outd(w3 == p); outs(" cont="); outd(st3 == 0xffff); outs(" killed="); outd(st4 & 0x7f); endl();
+}
+
+/* el padre ya esta parkeado en wait4(WUNTRACED) cuando el hijo SE PARA A SI MISMO */
+static void t_stop_self_parked(void)
+{
+    i64 p = S0(N_fork);
+    if (p == 0) { sleep_ms(100); i64 r = S2(N_kill, S0(N_getpid), 19); (void)S1(N_exit_group, r == 0 ? 42 : 43); }
+    i32 st = 0; i64 w = S4(N_wait4, p, &st, 2, 0);
+    (void)S2(N_kill, p, 18);
+    i64 st2 = wait_status(p, 0, 0);                 /* tras continuar, kill devolvio 0 y salio con 42 */
+    check("stop-self-parked"); outs("waited="); outd(w == p); outs(" stopped="); outd((st & 0xff) == 0x7f); outs(" sig="); outd((st >> 8) & 0xff);
+    outs(" exit="); outd((st2 >> 8) & 0xff); endl();
+}
+
+/* waitid con WSTOPPED / WCONTINUED · CLD_STOPPED 5 · CLD_CONTINUED 6 */
+static void t_waitid_stopped(void)
+{
+    i64 p = spawn_sleep_exit(5000, 0, 0);
+    sleep_ms(50);
+    (void)S2(N_kill, p, 19);
+    u8 info[128]; memset(info, 0, sizeof info);
+    i64 r1 = S5(N_waitid, 1, p, info, 2 /*WSTOPPED*/, 0);
+    i32 pid1, code1, stat1; memcpy(&pid1, info + 16, 4); memcpy(&code1, info + 8, 4); memcpy(&stat1, info + 24, 4);
+    (void)S2(N_kill, p, 18);
+    memset(info, 0, sizeof info);
+    i64 r2 = S5(N_waitid, 1, p, info, 8 /*WCONTINUED*/, 0);
+    i32 code2, stat2; memcpy(&code2, info + 8, 4); memcpy(&stat2, info + 24, 4);
+    (void)S2(N_kill, p, 9);
+    (void)wait_status(p, 0, 0);
+    check("waitid-stopped"); outs("rc1="); errname(r1); outs(" pidok="); outd(pid1 == p); outs(" code1="); outd(code1); outs(" status1="); outd(stat1);
+    outs(" rc2="); errname(r2); outs(" code2="); outd(code2); outs(" status2="); outd(stat2); endl();
+}
+
+/* SIGCHLD al padre con CLD_STOPPED / CLD_CONTINUED; tras continuar, la parada ya no se informa.
+ * SIGCHLD va BLOQUEADA alrededor del kill y se espera con sigsuspend: en Linux la parada es asincrona
+ * (el hijo se para cuando lo planifican) y en el señuelo es inmediata; con pause() la señal podria
+ * llegar antes de la espera en cualquiera de los dos y la espera no volveria. */
+static void t_sigchld_stop(void)
+{
+    reset(); install(17, 0); block(17, 1);
+    u64 empty = 0;
+    i64 p = spawn_sleep_exit(5000, 0, 0);
+    sleep_ms(50);
+    (void)S2(N_kill, p, 19);
+    (void)S2(N_rt_sigsuspend, &empty, 8);
+    int c1 = g_code, s1 = g_status, ok1 = g_pid == p;
+    reset();
+    (void)S2(N_kill, p, 18);
+    (void)S2(N_rt_sigsuspend, &empty, 8);
+    int c2 = g_code, s2 = g_status;
+    i32 st = 0; i64 w = S4(N_wait4, p, &st, 1 | 2 | 8, 0);
+    block(17, 0); set_disp(17, 0);
+    (void)S2(N_kill, p, 9);
+    (void)wait_status(p, 0, 0);
+    check("sigchld-stop"); outs("code1="); outd(c1); outs(" status1="); outd(s1); outs(" pidok="); outd(ok1);
+    outs(" code2="); outd(c2); outs(" status2="); outd(s2); outs(" wait="); outd(w == p); outs(" cont="); outd(st == 0xffff); endl();
+}
+
+/* ---- una señal a un proceso que gira en usuario sin syscalls ---------- */
+static void t_sig_busy_loop(void)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 p = S0(N_fork);
+    if (p == 0) {
+        reset(); install(10, 0);
+        (void)S1(N_close, pfd[0]);
+        while (g_ran == 0) { }                      /* ni una syscall hasta que llegue la señal */
+        (void)S3(N_write, pfd[1], g_code == 0 ? "ok" : "cc", 2);
+        (void)S1(N_exit_group, 5);
+    }
+    (void)S1(N_close, pfd[1]);
+    sleep_ms(100);
+    (void)S2(N_kill, p, 10);
+    struct { i32 fd; short ev, rev; } pf = { pfd[0], 1, 0 };
+    i64 pr = S3(N_poll, &pf, 1, 5000);
+    char b[4] = { 0, 0, 0, 0 }; i64 n = pr > 0 ? S3(N_read, pfd[0], b, 2) : -1;
+    (void)S1(N_close, pfd[0]);
+    i64 st = wait_status(p, 0, 0);
+    check("sig-busy-loop"); outs("poll="); outd(pr); outs(" got="); outs(n == 2 ? b : "none"); outs(" exit="); outd((st >> 8) & 0xff); endl();
+}
+
+/* ---- timerfd compartido por fork · pidfd_getfd ------------------------ */
+static void t_timerfd_fork(void)
+{
+    i64 tfd = S2(N_timerfd_create, 1, 0);
+    i64 p = S0(N_fork);
+    if (p == 0) { struct itspec it = { 0, 0, 0, 100000000 }; (void)S4(N_timerfd_settime, tfd, 0, &it, 0); (void)S1(N_exit_group, 0); }
+    (void)wait_status(p, 0, 0);
+    struct itspec cur = { 0, 0, 0, 0 }; (void)S2(N_timerfd_gettime, tfd, &cur);
+    u64 v = 0; i64 n = S3(N_read, tfd, &v, 8);    /* el settime del HIJO armo ESTE objeto */
+    (void)S1(N_close, tfd);
+    check("timerfd-fork"); outs("armed="); outd(cur.vs != 0 || cur.vns != 0); outs(" n="); outd(n); outs(" v="); outd((i64)v); endl();
+}
+static void t_pidfd_getfd(void)
+{
+    i64 nextfd = S1(N_dup, 0); (void)S1(N_close, nextfd);   /* el fd mas bajo libre: el q[0] que el hijo va a abrir */
+    i64 p = S0(N_fork);
+    if (p == 0) { i32 q[2]; (void)S1(N_pipe, q); (void)S3(N_write, q[1], "hi", 2); sleep_ms(2000); (void)S1(N_exit_group, 0); }
+    sleep_ms(100);
+    i64 pfd = S2(N_pidfd_open, p, 0);
+    i64 fd = S3(N_pidfd_getfd, pfd, nextfd, 0);
+    char b[4] = { 0, 0, 0, 0 }; i64 n = fd >= 0 ? S3(N_read, fd, b, 2) : -1;
+    i64 bad = S3(N_pidfd_getfd, pfd, 999, 0), badflag = S3(N_pidfd_getfd, pfd, nextfd, 1);
+    if (fd >= 0) (void)S1(N_close, fd);
+    (void)S1(N_close, pfd);
+    (void)S2(N_kill, p, 9); (void)wait_status(p, 0, 0);
+    check("pidfd-getfd"); outs("fd="); outd(fd >= 0); outs(" data="); outs(n == 2 ? b : "none"); outs(" bad="); errname(bad); outs(" badflag="); errname(badflag); endl();
+}
+
+/* ---- CPU consumida ------------------------------------------------------ */
+static void spin_ms(i64 ms) { i64 t0 = now_ms(); volatile u64 x = 0; while (now_ms() - t0 < ms) { for (int k = 0; k < 200000; ++k) x += (u64)k; } }
+static void t_cputime(void)
+{
+    struct ts a, b; (void)S2(N_clock_gettime, 2, &a);
+    spin_ms(150);
+    (void)S2(N_clock_gettime, 2, &b);
+    i64 d_ms = (b.s - a.s) * 1000 + (b.ns - a.ns) / 1000000;
+    i64 tms[4] = { 0, 0, 0, 0 }; i64 ticks = S1(N_times, tms);
+    i64 ru[18]; memset(ru, 0, sizeof ru); (void)S2(N_getrusage, 0, ru);
+    i64 ru_ms = ru[0] * 1000 + ru[1] / 1000;
+    i64 bad = S2(N_getrusage, 7, ru);
+    check("cputime"); outs("grew="); outd(d_ms >= 50 && d_ms <= 3000); outs(" times="); outd(tms[0] + tms[1] >= 3 && tms[0] + tms[1] <= 500);
+    outs(" rusage="); outd(ru_ms >= 30 && ru_ms <= 5000); outs(" ticks="); outd(ticks > 0); outs(" bad="); errname(bad); endl();
+}
+static void t_timer_cputime(void)
+{
+    reset(); install(14, 0);
+    i32 id = -1; i64 r = S3(N_timer_create, 2 /*CLOCK_PROCESS_CPUTIME_ID*/, 0, &id);
+    struct itspec it = { 0, 0, 0, 50000000 }; i64 s = S4(N_timer_settime, id, 0, &it, 0);
+    i64 t0 = now_ms(); volatile u64 x = 0;
+    while (!g_ran && now_ms() - t0 < 3000) { for (int k = 0; k < 100000; ++k) x += (u64)k; }
+    struct itspec cur = { 1, 1, 1, 1 }; (void)S2(N_timer_gettime, id, &cur);
+    (void)S1(N_timer_delete, id);
+    check("timer-cputime"); outs("create="); errname(r); outs(" set="); errname(s); outs(" ran="); outd(g_ran); outs(" code="); outd(g_code);
+    outs(" disarmed="); outd(cur.vs == 0 && cur.vns == 0); endl();
+}
+static void t_itimer_virtual(void)
+{
+    reset(); install(26 /*SIGVTALRM*/, 0);
+    struct { i64 is, ius, vs, vus; } nv = { 0, 0, 0, 50000 }, cur = { 1, 1, 1, 1 };
+    i64 r = S3(N_setitimer, 1 /*ITIMER_VIRTUAL*/, &nv, 0);
+    i64 t0 = now_ms(); volatile u64 x = 0;
+    while (!g_ran && now_ms() - t0 < 3000) { for (int k = 0; k < 100000; ++k) x += (u64)k; }
+    (void)S2(N_getitimer, 1, &cur);
+    i64 bad = S3(N_setitimer, 3, &nv, 0);
+    check("itimer-virtual"); outs("rc="); errname(r); outs(" ran="); outd(g_ran); outs(" sig="); outd(g_sig);
+    outs(" disarmed="); outd(cur.vs == 0 && cur.vus == 0); outs(" bad="); errname(bad); endl();
+}
+
+/* ---- inotify · los eventos que faltaban --------------------------------- */
+static void join(char *out, const char *dir, const char *leaf) { int i = 0; while (dir[i]) { out[i] = dir[i]; i++; } while (*leaf) out[i++] = *leaf++; out[i] = 0; }
+static void t_inotify_more(const char *dir)
+{
+    char f[128], l[128], h[128], sub[128], sub2[128];
+    join(f, dir, "/a.txt"); join(l, dir, "/l.lnk"); join(h, dir, "/h.lnk"); join(sub, dir, "/sub"); join(sub2, dir, "/sub2");
+    i64 ifd = S1(N_inotify_init1, 0x800);
+    (void)S3(N_inotify_add_watch, ifd, dir, 0xfff);
+    i64 fd = S3(N_open, f, 0x41, 0644); (void)S3(N_write, fd, "abc", 3); (void)S1(N_close, fd);
+    check("inotify-write-seq"); ino_dump(ifd); endl();
+    fd = S3(N_open, f, 0, 0); char b[4]; (void)S3(N_read, fd, b, 3); (void)S1(N_close, fd);
+    check("inotify-access"); ino_dump(ifd); endl();
+    i64 sl = S2(N_symlink, "a.txt", l);
+    check("inotify-symlink"); outs("rc="); errname(sl); outs(" "); ino_dump(ifd); endl();
+    i64 lk = S2(N_link, f, h);
+    check("inotify-link"); outs("rc="); errname(lk); outs(" "); ino_dump(ifd); endl();
+    i64 ch = S3(N_chown, f, S0(N_getuid), S0(N_getgid));
+    check("inotify-chown"); outs("rc="); errname(ch); outs(" "); ino_dump(ifd); endl();
+    i64 ut = S4(N_utimensat, -100 /*AT_FDCWD*/, f, 0, 0);
+    check("inotify-utimensat"); outs("rc="); errname(ut); outs(" "); ino_dump(ifd); endl();
+    (void)S2(N_mkdir, sub, 0755);
+    check("inotify-mkdir"); ino_dump(ifd); endl();
+    i64 rn = S2(N_rename, sub, sub2);
+    check("inotify-rename-dir"); outs("rc="); errname(rn); outs(" "); ino_dump(ifd); endl();
+    (void)S1(N_rmdir, sub2);
+    check("inotify-rmdir"); ino_dump(ifd); endl();
+    (void)S1(N_unlink, f); (void)S1(N_unlink, l); (void)S1(N_unlink, h);
+    (void)S1(N_close, ifd);
+}
+
 int cmain(long argc, char **argv)
 {
     my_pid = S0(N_getpid);
@@ -473,6 +690,8 @@ int cmain(long argc, char **argv)
     t_sig_self(); t_sigqueue(); t_sigpending_suspend(); t_pause_child(); t_sigchld(); t_kill_ignored(); t_kill_default();
     t_kill_zero_esrch(); t_timer_posix(); t_timer_wait4(0); t_timer_wait4(1); t_nanosleep_eintr(); t_timerfd(); t_timeouts();
     t_pidfd_waitid(); t_process_vm(); t_preadv2_sync(dir); t_inotify(dir); t_signalfd(); t_exec_reset();
+    t_stop_cont_sleeping(); t_stop_cont_busy(); t_stop_self_parked(); t_waitid_stopped(); t_sigchld_stop(); t_sig_busy_loop();
+    t_timerfd_fork(); t_pidfd_getfd(); t_cputime(); t_timer_cputime(); t_itimer_virtual(); t_inotify_more(dir);
     (void)S1(N_rmdir, dir);
     outs("DONE\n"); oflush();
     return 0;

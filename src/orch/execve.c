@@ -2447,6 +2447,9 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
     st->sigaltstack_sp = 0; st->sigaltstack_size = 0;
     st->suspend_restore = 0;
     { extern void lucas_ptimers_drop_posix(lucas_state_t *); lucas_ptimers_drop_posix(st); }
+    /* ITIMER_VIRTUAL/PROF se borran en exec (ITIMER_REAL no); la CPU consumida sigue contando (Linux). */
+    st->itimer_cpu_deadline_ns[0] = st->itimer_cpu_deadline_ns[1] = 0;
+    st->itimer_cpu_interval_ns[0] = st->itimer_cpu_interval_ns[1] = 0;
 
     /* Build the new stack with the new argv/envp. */
     if (lucas_stack_setup(st, argv, envp) != 0) {
@@ -2508,6 +2511,14 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         printf("[execve] WriteRegisters failed (err=%d)\n", err);
         return -(int64_t)5;
     }
+    /* Linux descarta el estado x87/SSE en exec: la imagen nueva arranca con la
+     * FPU del arranque (MXCSR 0x1f80, x87 CW 0x37f), no con la de la vieja.
+     * CopyRegisters con seL4_X86_ResetFPU (parche de kernel 0005). */
+    {
+        int ferr = seL4_TCB_CopyRegisters(st->client_tcb, st->client_tcb, false, false,
+                                          false, false, seL4_X86_ResetFPU);
+        if (ferr) printf("[execve] CopyRegisters(ResetFPU) fallo err=%d · la FPU queda la de la imagen vieja\n", ferr);
+    }
 
     /* execve(2): las señales con handler vuelven a SIG_DFL, porque el handler
      * era codigo de la imagen que se acaba de reemplazar; las ignoradas siguen
@@ -2524,6 +2535,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
     st->sigaltstack_sp    = 0;
     st->sigaltstack_size  = 0;
     st->in_signal_handler = 0;
+    st->sig_fpu_saved     = 0;
 
     printf("[execve] pid=%d image replaced · entry=0x%lx stack=0x%lx\n",
            st->synthetic_pid,

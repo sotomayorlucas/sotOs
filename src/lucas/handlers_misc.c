@@ -74,14 +74,16 @@ int64_t lucas_sys_personality(lucas_state_t *st, uint64_t persona,
     return (int64_t)prev;
 }
 
-/* times(buf) · los tiempos de CPU van en cero —getrusage dice lo mismo, y las dos tienen que coincidir— y el valor de retorno son
+/* times(buf) · tms_utime es la CPU consumida por la caja (jobctl.c; tms_stime queda en cero: no se separa usuario de sistema),
+ * tms_cutime la de los hijos cosechados —getrusage y clock_gettime(CPUTIME) leen la MISMA cuenta— y el valor de retorno son
  * ticks de reloj (USER_HZ = 100) del MISMO uptime que /proc/uptime y sysinfo (truth_core.c): `ps` y `time` restan los dos. */
 int64_t lucas_sys_times(lucas_state_t *st, uint64_t buf,
                         uint64_t _1, uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
     (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
     if (buf) {
-        int64_t tms[4] = { 0, 0, 0, 0 };
+        extern int64_t lucas_cpu_ns(const lucas_state_t *);
+        int64_t tms[4] = { lucas_cpu_ns(st) / 10000000LL, 0, st->cpu_children_ns / 10000000LL, 0 };
         if (lucas_copy_to_client(st, (uintptr_t)buf, tms, sizeof(tms))) return -(int64_t)LX_EFAULT;
     }
     struct truth_machine m;
@@ -194,18 +196,22 @@ extern uint32_t sotbox_pid_display_for(lucas_state_t *);
 #define SOTBOX_MAX_SLOTS 8
 #endif
 
-/* siginfo_t de SIGCHLD para waitid: si_signo=17, si_code CLD_EXITED(1)/CLD_KILLED(2),
- * si_pid@16, si_uid@20, si_status@24 (codigo de salida o señal). */
+/* siginfo_t de SIGCHLD para waitid: si_signo=17, si_code CLD_EXITED(1)/CLD_KILLED(2)/
+ * CLD_STOPPED(5)/CLD_CONTINUED(6), si_pid@16, si_uid@20, si_status@24 (codigo de salida
+ * o señal).  El wstatus es el de wait4: 0x7f|sig<<8 parado, 0xffff continuado. */
 int lucas_waitid_write_info(lucas_state_t *st, uint64_t infop, int pid, int wstatus)
 {
     uint8_t si[128]; memset(si, 0, sizeof si);
-    int32_t v;
-    const int killed = (wstatus & 0x7f) != 0;
+    int32_t v, code, status;
+    if (wstatus == 0xffff)             { code = 6; status = 18; }
+    else if ((wstatus & 0xff) == 0x7f) { code = 5; status = (wstatus >> 8) & 0xff; }
+    else if (wstatus & 0x7f)           { code = 2; status = wstatus & 0x7f; }
+    else                               { code = 1; status = (wstatus >> 8) & 0xff; }
     v = 17;                                        memcpy(si + 0,  &v, 4);
-    v = killed ? 2 : 1;                            memcpy(si + 8,  &v, 4);
+    v = code;                                      memcpy(si + 8,  &v, 4);
     v = pid;                                       memcpy(si + 16, &v, 4);
     v = 0;                                         memcpy(si + 20, &v, 4);
-    v = killed ? (wstatus & 0x7f) : ((wstatus >> 8) & 0xff); memcpy(si + 24, &v, 4);
+    v = status;                                    memcpy(si + 24, &v, 4);
     return lucas_copy_to_client(st, (uintptr_t)infop, si, sizeof si);
 }
 
@@ -214,8 +220,9 @@ int lucas_waitid_write_info(lucas_state_t *st, uint64_t infop, int pid, int wsta
  *   P_ALL 0 · P_PID 1 · P_PGID 2 (se espera a cualquiera: la caja no agrupa hijos por
  *   pgid para esto) · P_PIDFD 3.
  * options: WNOHANG 1 · WSTOPPED 2 · WEXITED 4 · WCONTINUED 8 · WNOWAIT 0x1000000.
- * Un wait sin WEXITED solo esperaria paradas/continuaciones, que aca no ocurren:
- * se trata como WEXITED (dicho).  WNOWAIT deja el zombi en Linux; aca lo cosecha. */
+ * WSTOPPED/WCONTINUED tienen los mismos bits que WUNTRACED/WCONTINUED de wait4 y pasan
+ * tal cual (jobctl.c).  Un wait sin WEXITED tambien cosecha una salida (dicho: wait4 no
+ * sabe no mirar los zombis).  WNOWAIT deja el zombi en Linux; aca lo cosecha. */
 int64_t lucas_sys_waitid(lucas_state_t *st, uint64_t idtype, uint64_t id, uint64_t infop, uint64_t options,
                          uint64_t rusage, uint64_t _5)
 {
@@ -235,7 +242,7 @@ int64_t lucas_sys_waitid(lucas_state_t *st, uint64_t idtype, uint64_t id, uint64
         default: return -(int64_t)LX_EINVAL;
     }
     st->waitid_infop_vaddr = infop;
-    int64_t rc = lucas_sys_wait4(st, (uint64_t)pid, 0, options & 1 /*WNOHANG*/, 0, 0, 0);
+    int64_t rc = lucas_sys_wait4(st, (uint64_t)pid, 0, options & (1 | 2 | 8) /*WNOHANG|WSTOPPED|WCONTINUED*/, 0, 0, 0);
     st->waitid_infop_vaddr = 0;
     if (rc == LUCAS_WAIT4_DEFERRED) return rc;        /* el park ya copio infop a waiting_* */
     if (rc < 0) return rc;
@@ -303,15 +310,86 @@ int64_t lucas_sys_pidfd_send_signal(lucas_state_t *st, uint64_t pidfd, uint64_t 
     return lucas_sys_kill(st, (uint64_t)p, sig, 0, 0, 0, 0);
 }
 
-/* pidfd_getfd(pidfd, targetfd, flags) · duplicar un descriptor de OTRO proceso pide
- * PTRACE_MODE_ATTACH sobre el; con ptrace_scope=1 (el valor de cualquier distro de
- * escritorio y de este señuelo) un proceso sin CAP_SYS_PTRACE recibe EPERM. */
+/* ¿`anc` es antepasado de `st` (o el mismo)?  Por la cadena de parent_slot. */
+static int box_is_ancestor(const lucas_state_t *anc, const lucas_state_t *st)
+{
+    for (int hops = 0; st && hops < SOTBOX_MAX_SLOTS; ++hops) {
+        if (st == anc) return 1;
+        st = (st->parent_slot >= 0) ? sotbox_get_slot(st->parent_slot) : NULL;
+    }
+    return 0;
+}
+
+/* pidfd_getfd(pidfd, targetfd, flags) · duplicar un descriptor de OTRO proceso.  Linux
+ * pide PTRACE_MODE_ATTACH_REALCREDS sobre el destino, que con ptrace_scope=1 (el valor
+ * de este señuelo) vale para root (CAP_SYS_PTRACE) y para un DESCENDIENTE del que llama;
+ * cualquier otro es EPERM.  Antes era EPERM siempre, tambien para root: una diferencia
+ * medible (systemd y las herramientas que roban fds lo usan).
+ *
+ * El nuevo fd comparte la DESCRIPCION (offset, locks OFD) a traves de la tabla global
+ * de ofd.c, como un dup entre dos cajas, y lleva O_CLOEXEC como en Linux.  Lo que se
+ * puede duplicar: archivos del VFS, pipes, /dev/null|zero|urandom, timerfd (objeto
+ * global) y pidfd.  Un socket, un eventfd, un signalfd o un inotify tienen estado por
+ * caja y no se duplican: EPERM, dicho en el log. */
 int64_t lucas_sys_pidfd_getfd(lucas_state_t *st, uint64_t pidfd, uint64_t targetfd, uint64_t flags, uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)targetfd; (void)_3; (void)_4; (void)_5;
+    (void)_3; (void)_4; (void)_5;
     if (flags != 0) return -(int64_t)LX_EINVAL;
     if ((int64_t)pidfd < 0 || pidfd >= LUCAS_MAX_FDS || st->fds[pidfd].kind != LUCAS_FD_PIDFD) return -(int64_t)LX_EBADF;
-    return -(int64_t)LX_EPERM_;
+    const int64_t key = sotbox_pid_arg_to_key(*lucas_fd_cursor(st, &st->fds[pidfd]));
+    lucas_state_t *t = NULL;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *o = sotbox_get_slot(i);
+        if (o && !o->exited && (int64_t)o->proc_id == key) { t = o; break; }
+    }
+    if (!t) return -(int64_t)LX_ESRCH;                        /* salio: ya no tiene tabla de fds */
+    if (!lucas_persona_uid0(st) && !box_is_ancestor(st, t)) return -(int64_t)LX_EPERM_;
+    if ((int64_t)targetfd < 0 || targetfd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *src = &t->fds[targetfd];
+    if (src->kind == LUCAS_FD_INVALID && !src->is_std) return -(int64_t)LX_EBADF;
+    switch (src->kind) {
+        case LUCAS_FD_VFS: case LUCAS_FD_PIPE_READ: case LUCAS_FD_PIPE_WRITE: case LUCAS_FD_NULL:
+        case LUCAS_FD_ZERO: case LUCAS_FD_URANDOM: case LUCAS_FD_TIMERFD: case LUCAS_FD_PIDFD:
+            break;
+        default:
+            printf("[pidfd] pid=%d pidfd_getfd(fd=%d de pid=%d) · kind=%d tiene estado por caja · EPERM\n",
+                   st->synthetic_pid, (int)targetfd, t->synthetic_pid, (int)src->kind);
+            return -(int64_t)LX_EPERM_;
+    }
+    int fd = -1;
+    for (int i = 0; i < lucas_fd_limit(st); ++i)
+        if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) { fd = i; break; }
+    if (fd < 0) return -(int64_t)LX_EMFILE_;
+    lucas_fd_t *dst = &st->fds[fd];
+    *dst = *src;
+    dst->flags |= 02000000 /*O_CLOEXEC*/;
+    dst->wl = NULL;
+    dst->ofd1 = 0;
+    /* la misma descripcion: la entrada global de `t` se referencia desde una ranura de `st` */
+    (void)lucas_fd_cursor(t, src);
+    if (src->ofd1 != 0 && src->ofd1 <= LUCAS_MAX_FDS && t->ofd_gidx[src->ofd1 - 1]) {
+        for (int k = 0; k < LUCAS_MAX_FDS; ++k) {
+            if (st->ofd_refs[k] != 0) continue;
+            extern void lucas_ofd_global_addref(uint16_t);
+            st->ofd_refs[k]   = 1;
+            st->ofd_id[k]     = t->ofd_id[src->ofd1 - 1];
+            st->ofd_gidx[k]   = t->ofd_gidx[src->ofd1 - 1];
+            st->ofd_cursor[k] = *lucas_fd_cursor(t, src);
+            lucas_ofd_global_addref(st->ofd_gidx[k]);
+            dst->ofd1 = (uint16_t)(k + 1);
+            break;
+        }
+    }
+    if (dst->ofd1 == 0) dst->cursor = *lucas_fd_cursor(t, src);   /* sin tabla: copia privada */
+    if (src->kind == LUCAS_FD_PIPE_READ && src->pipe)  { extern void lucas_pipe_add_reader(struct lucas_pipe *); lucas_pipe_add_reader(src->pipe); }
+    if (src->kind == LUCAS_FD_PIPE_WRITE && src->pipe) { extern void lucas_pipe_add_writer(struct lucas_pipe *); lucas_pipe_add_writer(src->pipe); }
+    if (src->kind == LUCAS_FD_VFS && src->mount && src->handle && !src->lazy_pinned &&
+        src->mount->ops && src->mount->ops->dup_handle) {
+        void *dup = src->mount->ops->dup_handle(src->mount->backend_state, src->handle);
+        if (dup) dst->handle = dup;                          /* cada caja es dueña de su handle (como fork) */
+    }
+    printf("[pidfd] pid=%d pidfd_getfd(fd=%d de pid=%d) → fd=%d\n", st->synthetic_pid, (int)targetfd, t->synthetic_pid, fd);
+    return (int64_t)fd;
 }
 
 /* process_vm_readv/writev(pid, lvec, liovcnt, rvec, riovcnt, flags) · entre dos

@@ -1,0 +1,74 @@
+diff --git a/include/object/tcb.h b/include/object/tcb.h
+index 8ada294..abee120 100644
+--- a/include/object/tcb.h
++++ b/include/object/tcb.h
+@@ -286,8 +286,8 @@ void setExtraBadge(word_t *bufferPtr, word_t badge, word_t i);
+ exception_t lookupExtraCaps(tcb_t *thread, word_t *bufferPtr, seL4_MessageInfo_t info);
+ word_t setMRs_syscall_error(tcb_t *thread, word_t *receiveIPCBuffer);
+ word_t CONST Arch_decodeTransfer(word_t flags);
+-exception_t CONST Arch_performTransfer(word_t arch, tcb_t *tcb_src,
+-                                       tcb_t *tcb_dest);
++exception_t Arch_performTransfer(word_t arch, tcb_t *tcb_src,
++                                 tcb_t *tcb_dest);   /* sotOs 0005: en x86 escribe la FPU, no es CONST */
+ 
+ #ifdef CONFIG_DEBUG_BUILD
+ void setThreadName(tcb_t *thread, const char *name);
+diff --git a/libsel4/arch_include/x86/sel4/arch/constants.h b/libsel4/arch_include/x86/sel4/arch/constants.h
+index 6b31708..c0147b6 100644
+--- a/libsel4/arch_include/x86/sel4/arch/constants.h
++++ b/libsel4/arch_include/x86/sel4/arch/constants.h
+@@ -38,6 +38,15 @@
+ #define seL4_X86_EPTPDIndexBits   9
+ #define seL4_X86_EPTPDBits   (seL4_X86_EPTPDEntryBits + seL4_X86_EPTPDIndexBits)
+ 
++/* sotOs 0005 · arch_flags de seL4_TCB_CopyRegisters en x86: la FPU.
++ *   seL4_X86_CopyFPU   el estado x87/SSE/AVX del origen pasa al destino
++ *   seL4_X86_ResetFPU  el destino queda con el estado nulo del arranque (gana sobre CopyFPU)
++ * Un compatibilizador de Linux lo necesita en fork (el hijo hereda los xmm del padre),
++ * en execve (la imagen nueva arranca limpia) y para guardar la FPU del codigo que una
++ * señal interrumpe: seL4 no tiene otra forma de leer o escribir la FPU de otro hilo. */
++#define seL4_X86_CopyFPU  0x1
++#define seL4_X86_ResetFPU 0x2
++
+ #define seL4_X86_EPTPTEntryBits   3
+ #define seL4_X86_EPTPTIndexBits   9
+ #define seL4_X86_EPTPTBits   (seL4_X86_EPTPTEntryBits + seL4_X86_EPTPTIndexBits)
+\ No newline at end of file
+diff --git a/src/arch/x86/object/tcb.c b/src/arch/x86/object/tcb.c
+index aa2e7f5..dd063fe 100644
+--- a/src/arch/x86/object/tcb.c
++++ b/src/arch/x86/object/tcb.c
+@@ -10,14 +10,31 @@
+ #include <object/structures.h>
+ #include <arch/object/tcb.h>
+ #include <arch/machine.h>
++#include <machine/fpu.h>
++#include <arch/model/statedata.h>
+ 
++/* sotOs 0005 · CopyRegisters lleva tambien la FPU (seL4_X86_CopyFPU) o la deja
++ * en el estado nulo (seL4_X86_ResetFPU).  La FPU de un hilo puede estar viva en
++ * los registros de un nucleo en vez de en su TCB: fpuRelease la baja al TCB (y
++ * suelta la del destino, que si no pisaria la copia en el proximo cambio). */
+ word_t CONST Arch_decodeTransfer(word_t flags)
+ {
+-    return 0;
++    return flags & (seL4_X86_CopyFPU | seL4_X86_ResetFPU);
+ }
+ 
+-exception_t CONST Arch_performTransfer(word_t arch, tcb_t *tcb_src, tcb_t *tcb_dest)
++exception_t Arch_performTransfer(word_t arch, tcb_t *tcb_src, tcb_t *tcb_dest)
+ {
++#ifdef CONFIG_HAVE_FPU
++    if (arch & (seL4_X86_CopyFPU | seL4_X86_ResetFPU)) {
++        fpuRelease(tcb_src);
++        fpuRelease(tcb_dest);
++        if (arch & seL4_X86_ResetFPU) {
++            tcb_dest->tcbArch.tcbContext.fpuState = x86KSnullFpuState;
++        } else if (tcb_dest != tcb_src) {
++            tcb_dest->tcbArch.tcbContext.fpuState = tcb_src->tcbArch.tcbContext.fpuState;
++        }
++    }
++#endif
+     return EXCEPTION_NONE;
+ }
+ 

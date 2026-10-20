@@ -1203,12 +1203,19 @@ int64_t lucas_sys_getrusage(lucas_state_t *st,
                              uint64_t who, uint64_t usage_vaddr,
                              uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)who; (void)_2; (void)_3; (void)_4; (void)_5;
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    /* RUSAGE_SELF 0 · RUSAGE_CHILDREN -1 · RUSAGE_THREAD 1.  ru_utime es la CPU
+     * consumida que lleva jobctl.c (la misma que times() y clock_gettime(CPUTIME));
+     * ru_stime queda en cero porque la cuenta no separa usuario de sistema.  El
+     * resto de los campos (faltas, cambios de contexto, maxrss) siguen en cero. */
+    const int64_t w = (int64_t)(int32_t)who;
+    if (w != 0 && w != -1 && w != 1) return -(int64_t)LX_EINVAL;
     if (!usage_vaddr) return -(int64_t)LX_EFAULT;
-    uint8_t zero[144];
-    for (size_t i = 0; i < sizeof(zero); ++i) zero[i] = 0;
-    if (lucas_copy_to_client(st, (uintptr_t)usage_vaddr,
-                              zero, sizeof(zero)) != 0)
+    extern int64_t lucas_cpu_ns(const lucas_state_t *);
+    int64_t cpu = (w == -1) ? st->cpu_children_ns : lucas_cpu_ns(st);
+    int64_t ru[18]; for (size_t i = 0; i < sizeof(ru) / sizeof(ru[0]); ++i) ru[i] = 0;
+    ru[0] = cpu / 1000000000LL; ru[1] = (cpu % 1000000000LL) / 1000;   /* ru_utime {sec, usec} */
+    if (lucas_copy_to_client(st, (uintptr_t)usage_vaddr, ru, sizeof(ru)) != 0)
         return -(int64_t)LX_EFAULT;
     return 0;
 }

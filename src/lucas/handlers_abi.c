@@ -685,6 +685,10 @@ static int64_t lucas_rename_resolved(lucas_state_t *st, const char *oldp, const 
         return -(int64_t)LX_EXDEV;
     }
     if (!om->ops->rename) return -(int64_t)LX_EROFS;
+    /* inotify · IN_ISDIR va en los tres eventos de un rename de directorio: se mira ANTES, cuando el nombre viejo existe */
+    int isdir = 0;
+    { extern int lucas_path_stat_mode(lucas_state_t *, const char *, uint32_t *); uint32_t md = 0;
+      isdir = lucas_path_stat_mode(st, oldp, &md) == 0 && (md & 0170000u) == 0040000u; }
     lucas_set_current_caller(st);
     int rc = om->ops->rename(om->backend_state, osuffix, nsuffix);
     lucas_set_current_caller(NULL);
@@ -692,7 +696,7 @@ static int64_t lucas_rename_resolved(lucas_state_t *st, const char *oldp, const 
     if (rc == 0) {
         session_materialize_sonames(st, newp);
         extern void lucas_inotify_renamed(const char *, const char *, int);
-        lucas_inotify_renamed(oldp, newp, 0);
+        lucas_inotify_renamed(oldp, newp, isdir);
     }
     return (int64_t)rc;
 }
@@ -850,6 +854,7 @@ int64_t lucas_sys_chown(lucas_state_t *st, uint64_t path_v, uint64_t uid,
     if (e) return e;
     printf("[abi] chown %s uid=%u gid=%u (accepted)\n", path,
            (unsigned)uid, (unsigned)gid);
+    { extern void lucas_inotify_attrib(const char *); lucas_inotify_attrib(path); }   /* IN_ATTRIB · el aviso sale aunque el dueño no se guarde */
     return 0;
 }
 
@@ -870,6 +875,7 @@ int64_t lucas_sys_fchownat(lucas_state_t *st, uint64_t dirfd, uint64_t path_v,
     if (e) return (int64_t)e;
     printf("[abi] fchownat %s uid=%u gid=%u (accepted)\n", path,
            (unsigned)uid, (unsigned)gid);
+    { extern void lucas_inotify_attrib(const char *); lucas_inotify_attrib(path); }
     return 0;
 }
 
@@ -897,6 +903,7 @@ static int64_t symlink_core(lucas_state_t *st, const char *tgt, char *lnk)
             int frc = lucas_symlink_add(st->cow_session, lnk, tgt);
             printf("[abi] symlink %s -> %s (recorded · session=%u · contained)\n",
                    lnk, tgt, (unsigned)st->cow_session);
+            if (frc == 0) { extern void lucas_inotify_created(const char *); lucas_inotify_created(lnk); }
             return frc;
         }
         printf("[abi] symlink %s -> %s (contained · read-only zone · EACCES)\n", lnk, tgt);
@@ -905,6 +912,7 @@ static int64_t symlink_core(lucas_state_t *st, const char *tgt, char *lnk)
     int rc = lucas_symlink_add(st->cow_session, lnk, tgt);
     printf("[abi] symlink %s -> %s (recorded · session=%u · contained)\n",
            lnk, tgt, (unsigned)st->cow_session);
+    if (rc == 0) { extern void lucas_inotify_created(const char *); lucas_inotify_created(lnk); }   /* IN_CREATE en el directorio */
     return rc;
 }
 
@@ -1129,6 +1137,7 @@ int64_t lucas_link_paths_ex(lucas_state_t *st, const char *oldp_in,
             int lrc = lucas_sotfs_link(oldp, newp);
             lucas_set_current_caller(NULL);
             if (lrc == 0) printf("[abi] link %s -> %s (graph hardlink)\n", newp, oldp);
+            if (lrc == 0) { extern void lucas_inotify_created(const char *); lucas_inotify_created(newp); }   /* IN_CREATE */
             return (int64_t)lrc;
         }
     }
@@ -1165,6 +1174,7 @@ int64_t lucas_link_paths_ex(lucas_state_t *st, const char *oldp_in,
         lucas_set_current_caller(NULL);
         printf("[abi] link %s -> %s · same-mount COPY %lld bytes (hardlink emulated)\n",
                newp, oldp, (long long)total);
+        if (total >= 0) { extern void lucas_inotify_created(const char *); lucas_inotify_created(newp); }
         return total < 0 ? total : 0;
     }
     printf("[abi] link %s -> %s · -EXDEV → caller copies\n", newp, oldp);
@@ -1286,6 +1296,7 @@ int64_t lucas_sys_utimes(lucas_state_t *st, uint64_t path_v, uint64_t _times,
     int e = abi_path(st, path_v, path, sizeof(path));
     if (e) return e;
     printf("[abi] utimes %s (accepted)\n", path);
+    { extern void lucas_inotify_attrib(const char *); lucas_inotify_attrib(path); }   /* IN_ATTRIB */
     return 0;
 }
 
