@@ -4414,14 +4414,15 @@ static size_t emit_mount_children(lucas_state_t *st, lucas_fd_t *e,
                 ++idx; continue;
             }
         }
-        /* tipo: el que declara el propio montaje sobre su raiz */
+        /* tipo: el que declara el propio montaje sobre su raiz.  Un montaje cuya raiz NO se puede
+         * stat-ear es un PREFIJO de ruteo, no un nombre (el de las pty, "/dev/p", cubre /dev/ptmx y
+         * /dev/pts/N): no se lista.  Se listaba, y `ls /dev` decia "ls: /dev/p: No such file" (medido). */
         uint8_t dt = LX_DT_REG;
         {
             struct lx_stat sb;
             memset(&sb, 0, sizeof(sb));
-            if (mp->ops && mp->ops->stat && mp->ops->stat(mp->backend_state, "/", &sb) >= 0 &&
-                (sb.st_mode & LX_S_IFMT) == LX_S_IFDIR)
-                dt = LX_DT_DIR;
+            if (!mp->ops || !mp->ops->stat || mp->ops->stat(mp->backend_state, "/", &sb) < 0) { ++idx; continue; }
+            if ((sb.st_mode & LX_S_IFMT) == LX_S_IFDIR) dt = LX_DT_DIR;
         }
         size_t nlen = strlen(nm);
         size_t reclen = (19 + nlen + 1 + 7) & ~(size_t)7;

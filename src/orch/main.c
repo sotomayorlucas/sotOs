@@ -4024,6 +4024,11 @@ int orch_inbound_push(uint16_t conn_id, uint16_t local_port,
 void tcp_conn_closed_notify(uint16_t conn_id)
 {
     if (conn_id == 0) return;
+    /* jobctl.c · hangup del terminal: las cajas de la sesion reciben SIGHUP (como en Linux al caerse
+     * el ssh).  Antes seguian vivas -- un `find /` colgado, su shell esperandolo -- y agotaban las
+     * ranuras; el tercer visitante encontraba "spawn failed" (medido).  Solo si la conexion ERA una
+     * sesion con shell: un conn_id que nunca tuvo shell no tiene cajas con ese cow_session. */
+    { extern void lucas_session_hangup(uint32_t); lucas_session_hangup((uint32_t)conn_id); }
     if (!orch_inbound_push(conn_id, BYTEPIPE_PORT_CONN_CLOSED, (const uint8_t *)0, 0)) {
         static unsigned long s_lost;
         ++s_lost;

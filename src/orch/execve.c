@@ -67,8 +67,9 @@ extern int  lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
  * the original static path (which must NOT touch st->is_dynamic). */
 extern bool lucas_elf_is_dynamic(const void *elf_bytes);
 
-#define LUCAS_EXEC_ARGV_MAX  16
-#define LUCAS_EXEC_ENVP_MAX  64   /* env is bigger than argv · see the envp read below */
+/* LUCAS_EXEC_ARGV_MAX / _ENVP_MAX viven en state.h (4096 / 256, la UNICA definicion).  Aca quedaba una copia vieja
+ * de 16 / 64 que, al venir despues del include, GANABA (el warning "redefined" en cada build): `which` con 17
+ * nombres o un `ls *.c` sobre 17 archivos daban "Argument list too long" (medido en la sesion de pentest). */
 #define LUCAS_EXEC_PATH_MAX  256
 
 /* Read one 64-bit pointer value from the client's vspace at client_vaddr.
@@ -197,18 +198,20 @@ static const void *resolve_path_vfs(lucas_state_t *st, const char *path,
         return NULL;
 
     lucas_set_current_caller(st);   /* session-visible upper for stat+read */
+    extern int g_static_exec_probe;
+    g_static_exec_probe = 1;        /* backends_static.c · un stub de /bin le sigue dando EOF a execve */
 
     struct lx_stat sb; memset(&sb, 0, sizeof(sb));
     if (m->ops->stat(m->backend_state, suffix, &sb) != 0 || sb.st_size <= 0) {
-        lucas_set_current_caller(NULL); return NULL;
+        lucas_set_current_caller(NULL); g_static_exec_probe = 0; return NULL;
     }
     size_t want = (size_t)sb.st_size;
     void *buf = orch_spawn_stage(want);
-    if (!buf) { lucas_set_current_caller(NULL); return NULL; }
+    if (!buf) { lucas_set_current_caller(NULL); g_static_exec_probe = 0; return NULL; }
 
     void *h = NULL;
     if (m->ops->open(m->backend_state, suffix, 0 /*O_RDONLY*/, 0, &h) != 0) {
-        lucas_set_current_caller(NULL); return NULL;
+        lucas_set_current_caller(NULL); g_static_exec_probe = 0; return NULL;
     }
     size_t got = 0;
     while (got < want) {
@@ -218,7 +221,7 @@ static const void *resolve_path_vfs(lucas_state_t *st, const char *path,
         got += (size_t)n;
     }
     if (m->ops->close) m->ops->close(m->backend_state, h);
-    lucas_set_current_caller(NULL);
+    lucas_set_current_caller(NULL); g_static_exec_probe = 0;
 
     if (got != want)
         return NULL;   /* short read = not a full ELF in the upper (e.g. an applet
@@ -567,6 +570,34 @@ static const void *resolve_path_inner(lucas_state_t *st, const char *path, unsig
             void *buf = orch_spawn_stage((size_t)sz);
             if (buf) {
                 long n = binstore_read(base, buf, (size_t)sz);
+                /* PERSONA musl · un binario GNU de glibc del binstore (el gzip/tar/sed/grep que trae la persona
+                 * Debian) no corre en una sesion Alpine -- no hay libc de glibc -- y un Alpine de verdad tiene ahi
+                 * el applet de busybox.  Medido: `tar czf - /etc` ejecutaba `gzip` por PATH, caia en
+                 * /usr/local/sbin/gzip → este gzip de glibc, que moria al cargar, y tar entregaba 0 bytes.  Si hay
+                 * applet con ese nombre: en su ruta canonica se usa el applet, en cualquier otra ruta no existe
+                 * (ENOENT, y el PATH sigue hasta /bin). */
+                if (n == sz) {
+                    lucas_persona_t pm;
+                    const char *rawbase = strrchr(path, '/'); rawbase = rawbase ? rawbase + 1 : path;
+                    size_t scan = (size_t)n < 4096 ? (size_t)n : 4096;
+                    int glibc_elf = 0;
+                    for (size_t k = 0; k + 15 < scan && !glibc_elf; ++k)
+                        if (memcmp((const char *)buf + k, "/lib64/ld-linux", 15) == 0) glibc_elf = 1;
+                    if (glibc_elf && execve_caller_persona(st, &pm) && strcmp(pm.libc, "glibc") != 0) {
+                        static const char *const dirs[] = { "/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/" };
+                        int applet = 0;
+                        for (size_t d = 0; d < sizeof(dirs) / sizeof(dirs[0]) && !applet; ++d) {
+                            char cand[128];
+                            if (snprintf(cand, sizeof cand, "%s%s", dirs[d], rawbase) < (int)sizeof cand)
+                                applet = path_is_busybox_applet(cand);
+                        }
+                        if (applet) {
+                            printf("[execve] '%s' · binstore '%s' es de glibc y la persona es musl → applet de busybox\n", path, base);
+                            if (path_is_busybox_applet(path)) goto applet_path;
+                            return NULL;
+                        }
+                    }
+                }
                 if (n == sz) {
                     *out_size = (unsigned long)n;
                     printf("[execve] '%s' → binstore '%s' · %ld bytes\n", path, base, n);
@@ -1710,8 +1741,13 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             {
                 int want_v = 0, has_dest = 0;
                 for (int i = 1; argv && argv[i]; ++i) {
-                    if (strcmp(argv[i], "-V") == 0) want_v = 1;
-                    else if (argv[i][0] != '-') has_dest = 1;
+                    const char *a = argv[i];
+                    if (strcmp(a, "-V") == 0) { want_v = 1; continue; }
+                    if (a[0] == '-' && a[1]) {   /* las opciones con VALOR se lo comen (ver el parser de abajo) */
+                        if (a[2] == '\0' && strchr("BbcDEeFIiJLlmOoPpQRSWw", a[1]) && argv[i + 1]) ++i;
+                        continue;
+                    }
+                    has_dest = 1; break;
                 }
                 if (strcmp(base, "ssh") == 0 && (want_v || !has_dest)) {
                     lucas_persona_t pv;
@@ -1738,13 +1774,39 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                     return lucas_sys_exit_group(st, 255, 0, 0, 0, 0, 0);
                 }
             }
+            /* argv como lo parsea ssh(1): las opciones que llevan VALOR consumen el siguiente argumento (antes
+             * `-o StrictHostKeyChecking=no` hacia que el destino fuera el valor de -o), el primer no-opcion es el
+             * destino y TODO lo que sigue es el comando remoto. */
             const char *target = NULL;
+            int cmd_i = -1;
             for (int i = 1; argv && argv[i]; ++i) {
-                if (argv[i][0] == '-') continue;       /* skip flags (best-effort) */
-                if (!target) target = argv[i];
-                if (strchr(argv[i], '@')) { target = argv[i]; break; }  /* prefer user@host */
+                const char *a = argv[i];
+                if (a[0] == '-' && a[1]) {
+                    if (strcmp(a, "--") == 0) { if (argv[i + 1]) { target = argv[i + 1]; if (argv[i + 2]) cmd_i = i + 2; } break; }
+                    /* `-o X`, `-p 22`, `-i key`, `-l user`…: el valor va aparte solo si la opcion vino sola
+                     * (`-p22`, `-oFoo=bar` lo traen pegado) */
+                    if (a[2] == '\0' && strchr("BbcDEeFIiJLlmOoPpQRSWw", a[1]) && argv[i + 1]) ++i;
+                    continue;
+                }
+                target = a;
+                if (argv[i + 1]) cmd_i = i + 1;
+                break;
+            }
+            if (strcmp(base, "scp") == 0) {           /* scp origen destino: el remoto es el que lleva @ o : */
+                cmd_i = -1;
+                for (int i = 1; argv && argv[i]; ++i)
+                    if (argv[i][0] != '-' && (strchr(argv[i], '@') || strchr(argv[i], ':'))) { target = argv[i]; break; }
             }
             if (!target) target = "host";
+            char remote_cmd[512]; remote_cmd[0] = '\0';
+            if (cmd_i > 0 && strcmp(base, "ssh") == 0) {
+                size_t rn = 0;
+                for (int i = cmd_i; argv[i] && rn < sizeof(remote_cmd) - 2; ++i) {
+                    int k = snprintf(remote_cmd + rn, sizeof(remote_cmd) - rn, "%s%s", rn ? " " : "", argv[i]);
+                    if (k < 0) break;
+                    rn += (size_t)k;
+                }
+            }
             /* host part only (strip a scp ':path' suffix and any user@) */
             char host[128]; size_t hn = 0;
             const char *hp = strchr(target, '@');
@@ -1799,6 +1861,21 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                     }
 
                     char line[320];
+                    if (remote_cmd[0]) {
+                        /* `ssh host cmd`: sin pty ni login -- ni banner ni "Last login", solo el aviso de
+                         * known_hosts, el comando, y su codigo de salida como el de ssh.  Antes abria una
+                         * shell interactiva: `ssh deploy@10.0.4.12 id` colgaba el script del atacante
+                         * (medido en la sesion de pentest).  Al salir, la persona vuelve sola (el exit de
+                         * pivot_owner_pid la restaura, handlers_proc.c). */
+                        snprintf(line, sizeof line,
+                                 "Warning: Permanently added '%s' (ED25519) to the list of known hosts.\n", host);
+                        lucas_console_emit_kstr(st, line);
+                        printf("[execve] pid=%d · LATERAL-PIVOT con comando remoto: %s\n", st->synthetic_pid, remote_cmd);
+                        static char rc_buf[512];
+                        snprintf(rc_buf, sizeof rc_buf, "%s", remote_cmd);
+                        const char *c_argv[] = { "sh", "-c", rc_buf, NULL };
+                        return sotbox_execve(st, "/bin/sh", c_argv, envp);
+                    }
                     snprintf(line, sizeof line,
                              "Warning: Permanently added '%s' (ED25519) to the list of known hosts.\n"
                              "Linux %s %s %s\n\n"

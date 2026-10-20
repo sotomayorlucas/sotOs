@@ -765,6 +765,14 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
          * Se anota aqui, que es el unico sitio por donde pasan TODOS los
          * retornos, con el numero y los dos primeros argumentos — que es lo
          * que hace falta para saber QUE variante del syscall falto. */
+        /* EPIPE de una escritura → SIGPIPE (signals.c).  write/writev/pwrite/pwritev/sendfile/splice/tee siempre;
+         * sendto/sendmsg salvo con MSG_NOSIGNAL (0x4000), que es justamente para no recibirla. */
+        if (ret == -(int64_t)32 &&
+            (sysno == 1 || sysno == 20 || sysno == 18 || sysno == 296 || sysno == 40 || sysno == 275 || sysno == 276 ||
+             (sysno == 44 && !(mr_r10 & 0x4000)) || (sysno == 46 && !(mr_rdx & 0x4000)))) {
+            extern int lucas_raise_sigpipe(lucas_state_t *);
+            (void)lucas_raise_sigpipe(st);
+        }
         if (ret == -(int64_t)LX_ENOSYS) {
             printf("[cov] ENOSYS sysno=%u pid=%d a0=0x%lx a1=0x%lx\n",
                    (unsigned)sysno, st ? st->synthetic_pid : -1,

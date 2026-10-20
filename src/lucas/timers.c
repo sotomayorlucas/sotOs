@@ -62,7 +62,10 @@ struct lx_itimerspec { int64_t iv_s, iv_ns, v_s, v_ns; };
 static lucas_ptimer_t g_tfd[LUCAS_TFD_MAX];   /* los timerfd · indice+1 en el cursor del fd */
 
 static int64_t now_rt_ns(void)   { int64_t s, n; lucas_now_realtime(&s, &n);  return s * NS_PER_SEC + n; }
-static int64_t now_mono_ns(void) { int64_t s, n; lucas_now_monotonic(&s, &n); return s * NS_PER_SEC + n; }
+/* el monotonico TAL COMO LO VE EL INVITADO: el crudo mas el uptime que declara la persona (clock_gettime y el vDSO
+ * se lo suman); un plazo absoluto MONOTONIC/BOOTTIME se calculo contra este, no contra el crudo */
+int64_t lucas_persona_uptime_offset(void);
+static int64_t now_mono_ns(void) { int64_t s, n; lucas_now_monotonic(&s, &n); return (s + lucas_persona_uptime_offset()) * NS_PER_SEC + n; }
 
 /* CLOCK_REALTIME 0 · MONOTONIC 1 · PROCESS_CPUTIME 2 · THREAD_CPUTIME 3 · REALTIME_COARSE 5 · MONOTONIC_COARSE 6 ·
  * BOOTTIME 7 · REALTIME_ALARM 8 · BOOTTIME_ALARM 9 */

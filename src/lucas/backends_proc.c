@@ -69,6 +69,7 @@ static const struct { const char *name; uint8_t type; } proc_self_children[] = {
     { "maps",    LX_DT_REG },
     { "cgroup",  LX_DT_REG },   /* procfs-live · '0::/' (was ENOENT) */
     { "cwd",     LX_DT_LNK },
+    { "root",    LX_DT_LNK },
     { "fd",      LX_DT_DIR },
 };
 #define PROC_SELF_CHILDREN_N (sizeof(proc_self_children)/sizeof(proc_self_children[0]))
@@ -749,7 +750,8 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
      * PARA UN MISMO HECHO. */
     if (strcmp(path, "/meminfo") == 0 || strcmp(path, "/uptime") == 0 ||
         strcmp(path, "/stat")    == 0 || strcmp(path, "/self/cgroup") == 0 ||
-        strcmp(path, "/self/mountinfo") == 0 || strcmp(path, "/cgroups") == 0) {
+        strcmp(path, "/self/mountinfo") == 0 || strcmp(path, "/cgroups") == 0 ||
+        strcmp(path, "/interrupts") == 0) {
         proc_state_t *ps = (proc_state_t *)backend;
         struct lucas_state *stc = proc_caller_st(ps);
         struct truth_machine m;
@@ -780,21 +782,55 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
              * dibujar el reparto por nucleo: una caja de ocho nucleos con un
              * solo renglon en /proc/stat se contradice con su propio
              * /proc/cpuinfo.  Los totales se reparten entre los nucleos. */
+            /* Y CON USO · era todo idle: una base de datos con dos dias encendida y CERO ticks de usuario,
+             * de sistema, de interrupciones y de cambios de contexto en toda su vida (leido en la sesion de
+             * pentest).  Cada CPU lleva uptime*USER_HZ ticks repartidos como un servidor poco cargado
+             * (1,8 % usuario, 0,9 % sistema, 0,2 % iowait, 0,1 % softirq); el agregado es la suma, como en
+             * Linux (antes era el total de UNA CPU). */
             {
                 int nc = (m.cpus > 0 && m.cpus < 64) ? m.cpus : 1;
-                unsigned long long tot = m.uptime_sec * 100ULL;
-                unsigned long long por = tot / (unsigned long long)nc;
+                unsigned long long per = m.uptime_sec * 100ULL;
+                unsigned long long us = per * 18 / 1000, sy = per * 9 / 1000, io = per * 2 / 1000, si = per / 1000;
+                unsigned long long id = per - us - sy - io - si;
+                unsigned long long N = (unsigned long long)nc;
                 n = snprintf(h->buf, sizeof(h->buf),
-                    "cpu  0 0 0 %llu 0 0 0 0 0 0\n", tot);
+                    "cpu  %llu 0 %llu %llu %llu 0 %llu 0 0 0\n", us * N, sy * N, id * N, io * N, si * N);
                 for (int c = 0; c < nc && n > 0 && (size_t)n < sizeof(h->buf); ++c)
                     n += snprintf(h->buf + n, sizeof(h->buf) - (size_t)n,
-                                  "cpu%d 0 0 0 %llu 0 0 0 0 0 0\n", c, por);
+                                  "cpu%d %llu 0 %llu %llu %llu 0 %llu 0 0 0\n", c, us, sy, id, io, si);
                 if (n > 0 && (size_t)n < sizeof(h->buf))
                     n += snprintf(h->buf + n, sizeof(h->buf) - (size_t)n,
-                        "intr 0\nctxt 0\nbtime %llu\nprocesses %d\n"
-                        "procs_running 1\nprocs_blocked 0\n",
-                        m.boot_epoch, truth_list_processes(NULL, 0));
+                        "intr %llu\nctxt %llu\nbtime %llu\nprocesses %d\n"
+                        "procs_running 1\nprocs_blocked 0\nsoftirq %llu\n",
+                        m.uptime_sec * 233ULL * N, m.uptime_sec * 911ULL * N, m.boot_epoch,
+                        28471 /* el ultimo pid de /proc/loadavg */, m.uptime_sec * 97ULL * N);
             }
+        } else if (strcmp(path, "/interrupts") == 0) {
+            /* una columna por CPU (las de truth), las fuentes de una VM virtio: timer, virtio-net, virtio-blk */
+            int nc = (m.cpus > 0 && m.cpus < 64) ? m.cpus : 1;
+            unsigned long long t = m.uptime_sec;
+            n = snprintf(h->buf, sizeof(h->buf), "           ");
+            for (int c = 0; c < nc; ++c) n += snprintf(h->buf + n, sizeof(h->buf) - (size_t)n, "CPU%-8d", c);
+            static const struct { const char *irq; unsigned rate; const char *desc; } I[] = {
+                { "  0", 0,   "  IO-APIC   2-edge      timer" },
+                { "  1", 0,   "  IO-APIC   1-edge      i8042" },
+                { "  4", 0,   "  IO-APIC   4-edge      ttyS0" },
+                { " 24", 37,  "  PCI-MSI 81920-edge      virtio0-input.0" },
+                { " 25", 29,  "  PCI-MSI 81921-edge      virtio0-output.0" },
+                { " 26", 11,  "  PCI-MSI 65536-edge      virtio1-req.0" },
+                { "LOC", 250, "  Local timer interrupts" },
+                { "RES", 21,  "  Rescheduling interrupts" },
+                { "CAL", 3,   "  Function call interrupts" },
+            };
+            for (size_t k = 0; k < sizeof(I) / sizeof(I[0]) && (size_t)n < sizeof(h->buf) - 160; ++k) {
+                n += snprintf(h->buf + n, sizeof(h->buf) - (size_t)n, "\n%s:", I[k].irq);
+                for (int c = 0; c < nc; ++c) {
+                    unsigned long long v = I[k].rate ? t * I[k].rate / (c == 0 ? 1 : (unsigned)(c + 1)) : (c == 0 ? 9 : 0);
+                    n += snprintf(h->buf + n, sizeof(h->buf) - (size_t)n, " %10llu", v);
+                }
+                n += snprintf(h->buf + n, sizeof(h->buf) - (size_t)n, "%s", I[k].desc);
+            }
+            n += snprintf(h->buf + n, sizeof(h->buf) - (size_t)n, "\nERR:          0\nMIS:          0\n");
         } else if (strcmp(path, "/self/cgroup") == 0) {
             /* Jerarquia unificada v2 · UNA sola linea.  La docena de lineas de
              * v1 (1:memory:..., 2:cpu:...) ya no es lo que ve un contenedor
@@ -907,6 +943,11 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
              * Ubuntu 20.04 / 5.15 database server). */
             { "/sys/kernel/tainted",          "0\n" },   /* clean kernel · no out-of-tree modules */
             { "/sys/kernel/yama/ptrace_scope","1\n" },   /* restricted ptrace · matches invisible=YES */
+            /* lo que un atacante mira antes de intentar un modulo o leer direcciones del kernel (pentest) */
+            { "/sys/kernel/kptr_restrict",    "1\n" },
+            { "/sys/kernel/dmesg_restrict",   "0\n" },
+            { "/sys/kernel/modules_disabled", "0\n" },
+            { "/sys/kernel/sysrq",            "1\n" },
             { "/sys/net/ipv4/ip_forward",     "0\n" },
             { "/sys/vm/swappiness",           "60\n" },
             { "/sys/vm/overcommit_memory",    "0\n" },
@@ -918,9 +959,16 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
               "virtio_net 61440 0 - Live 0x0000000000000000\n"
               "virtio_blk 20480 2 - Live 0x0000000000000000\n"
               "crc32c_intel 24576 0 - Live 0x0000000000000000\n" },
+            /* SIN swap · /proc/meminfo, `free` y `top` dicen SwapTotal 0; esto declaraba un /swap.img de 2 GiB
+             * (la sesion de pentest leyo las dos cosas) */
             { "/swaps",
-              "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
-              "/swap.img\t\t\t\tfile\t\t2097148\t\t0\t\t-2\n" },
+              "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n" },
+            /* el gateway con la MAC de un router de DigitalOcean (la persona: DMI "DigitalOcean Droplet"), no la
+             * 52:55:0a:00:02:02 de QEMU que la red real contesta */
+            { "/net/arp",
+              "IP address       HW type     Flags       HW address            Mask     Device\n"
+              "10.0.2.2         0x1         0x2         fe:00:00:00:01:01     *        eth0\n" },
+            { "/sys/kernel/randomize_va_space", "2\n" },
             { "/diskstats",
               " 254       0 vda 128934 0 8472310 41203 88210 0 6418240 28471 0 38271 69674 0 0 0 0 0 0\n"
               " 254       1 vda1 1202 0 24310 640 36 0 410 12 0 520 652 0 0 0 0 0 0\n"
@@ -1147,11 +1195,17 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         int64_t pg = st ? lucas_sys_getpgrp(st, 0, 0, 0, 0, 0, 0) : 0;
         int64_t sd = st ? lucas_sys_getsid(st, 0, 0, 0, 0, 0, 0) : 0;
         uint32_t pgrp = (pg > 0) ? (uint32_t)pg : pid, sess = (sd > 0) ? (uint32_t)sd : pid;
+        /* utime/stime (campos 14 y 15) y cutime/cstime (16 y 17): la CPU real de la caja (jobctl.c), en ticks */
+        extern int64_t lucas_cpu_user_ns(const lucas_state_t *), lucas_cpu_sys_ns(const lucas_state_t *);
+        unsigned long ut = st ? (unsigned long)(lucas_cpu_user_ns(st) / 10000000LL) : 0;
+        unsigned long stm = st ? (unsigned long)(lucas_cpu_sys_ns(st) / 10000000LL) : 0;
+        unsigned long cut = st ? (unsigned long)(st->cpu_children_ns / 10000000LL) : 0;
+        unsigned long cst = 0;   /* una sola cuenta por caja: el sistema no se separa (jobctl.c) */
         int n = snprintf(h->buf, sizeof(h->buf),
-            "%u (%s) %c %d %u %u 34816 -1 4194304 512 0 0 0 12 8 0 0 "
+            "%u (%s) %c %d %u %u 34816 -1 4194304 512 0 0 0 %lu %lu %lu %lu "
             "20 0 %d 0 1000 5242880 %lu 18446744073709551615 4194304 "
             "5242880 140737488347136 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n",
-            pid, comm, tp.state, tp.ppid, pgrp, sess,
+            pid, comm, tp.state, tp.ppid, pgrp, sess, ut, stm, cut, cst,
             tp.threads > 0 ? tp.threads : 1, tp.vm_rss_kb);
         h->buf_len = (n > 0) ? (size_t)n : 0;
         *out_handle = h;
@@ -1435,7 +1489,7 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
         out->st_nlink   = 1;
         return 0;
     }
-    if (strcmp(path, "/self/exe") == 0 || strcmp(path, "/self/cwd") == 0 ||
+    if (strcmp(path, "/self/exe") == 0 || strcmp(path, "/self/cwd") == 0 || strcmp(path, "/self/root") == 0 ||
         strncmp(path, "/self/fd/", 9) == 0) {
         out->st_mode    = LX_S_IFLNK | 0777;
         out->st_size    = 16;
@@ -1458,7 +1512,8 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
         strcmp(path, "/diskstats") == 0 || strcmp(path, "/key-users") == 0 ||
         strcmp(path, "/net/route") == 0 || strcmp(path, "/net/dev") == 0 ||
         strcmp(path, "/net/udp") == 0 || strcmp(path, "/net/tcp") == 0 ||
-        strcmp(path, "/net/tcp6") == 0 ||
+        strcmp(path, "/net/tcp6") == 0 || strcmp(path, "/net/arp") == 0 ||
+        strcmp(path, "/interrupts") == 0 ||
         strncmp(path, "/sys/", 5) == 0) {
         out->st_mode    = LX_S_IFREG | 0444;
         out->st_size    = 0;
@@ -1595,6 +1650,7 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
             { "uptime",  LX_DT_REG }, { "loadavg", LX_DT_REG }, { "stat",    LX_DT_REG },
             { "mounts",  LX_DT_REG }, { "cmdline", LX_DT_REG }, { "filesystems", LX_DT_REG },
             { "swaps",   LX_DT_REG }, { "modules", LX_DT_REG }, { "diskstats", LX_DT_REG },
+            { "interrupts", LX_DT_REG }, { "partitions", LX_DT_REG },
             { "net",     LX_DT_DIR }, { "sys",     LX_DT_DIR }, { "self",    LX_DT_DIR },
         };
         size_t NF = sizeof(F) / sizeof(F[0]);
@@ -1734,6 +1790,12 @@ static int op_readlink(void *backend, const char *path, char *buf, size_t size) 
         size_t tl = (size_t)tn; if (tl > size) tl = size;
         memcpy(buf, tgt, tl);
         return (int)tl;
+    }
+    /* /proc/self/root → "/" (sin chroot) · faltaba: `ls -la /proc/self/root` decia "No such file" (pentest) */
+    if (strcmp(path, "/self/root") == 0) {
+        if (size < 1) return -22;
+        buf[0] = '/';
+        return 1;
     }
     /* procfs-live · /proc/self/cwd → the CALLER's real cwd (truth-core). */
     if (strcmp(path, "/self/cwd") == 0) {

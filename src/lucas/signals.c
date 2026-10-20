@@ -1086,6 +1086,27 @@ static int any_deliverable_pending(lucas_state_t *st)
 }
 int lucas_signals_any_deliverable(lucas_state_t *st) { return st ? any_deliverable_pending(st) : 0; }   /* jobctl.c */
 
+/* Una escritura dio EPIPE (pipe sin lectores, socket cerrado) · SIGPIPE con la semantica de Linux: ignorada, solo
+ * EPIPE; con handler o bloqueada, se encola (y el handler corre); por defecto, TERMINA el proceso, en silencio.
+ * Antes no se generaba: `cat /dev/urandom | head` imprimia "cat: write error: Broken pipe" y `yes | head` un
+ * "yes: Broken pipe" que ningun Linux muestra (medido en la sesion de pentest).  1 si el proceso termino. */
+int lucas_raise_sigpipe(lucas_state_t *st)
+{
+    extern void lucas_proc_terminate_by_signal(lucas_state_t *, int);
+    if (!st || st->exited) return 0;
+    uint64_t h = st->signal_handlers[13 - 1];
+    if (h == LUCAS_SIG_IGN) return 0;
+    const int blocked = (*lucas_thread_sigmask(st) & sigmask_bit(13)) != 0;
+    if (h == LUCAS_SIG_DFL && !blocked) {
+        printf("[signals] pid=%d · EPIPE → SIGPIPE (accion por defecto: termina)\n", st->synthetic_pid);
+        lucas_proc_terminate_by_signal(st, 13);
+        return 1;
+    }
+    lucas_signals_queue_pending(st, 13);
+    if (!blocked) lucas_signals_wake_parked(st, 13);
+    return 0;
+}
+
 /* Despierta el hilo parkeado en `kind` para que corra el handler de una señal.
  * rc es el retorno de la syscall interrumpida (-EINTR).  Con restart=1 (SA_RESTART)
  * no se toca ni rax ni rip: el hilo vuelve del handler SOBRE la instruccion

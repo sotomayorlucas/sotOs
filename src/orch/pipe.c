@@ -280,6 +280,8 @@ void lucas_pipe_wake_writers(struct lucas_pipe *p) {
         printf("[pipe] WAKE writer pid=%d · %lld bytes\n",
                st->synthetic_pid, (long long)retval);
         pipe_resume_sotbox(st, retval);
+        /* el escritor que esperaba lugar y se quedo sin lector: EPIPE Y SIGPIPE, como en Linux (`yes | head`) */
+        if (retval == -(int64_t)32) { extern int lucas_raise_sigpipe(lucas_state_t *); (void)lucas_raise_sigpipe(st); }
 
         /* If we successfully filled space, wake any blocked reader too. */
         if (retval > 0) lucas_pipe_wake_readers(p);

@@ -129,6 +129,7 @@ static const char root_profile[] =
     "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n"
     "export HISTFILE=\"$HOME/.ash_history\"\n";
 
+#define LUCAS_STATIC_DYN_MAX 2048
 #define ENTRY(path_, content_, mode_, type_) \
     { (path_), (content_), sizeof(content_) - 1, (mode_), (type_) }
 
@@ -238,14 +239,21 @@ static const char bin_getconf_facade[] =
 /* fidelity · /usr/bin/crontab facade.  busybox crontab refuses ("must be suid to
  * work properly") because the applet stub is not setuid; a #! facade serves the
  * common probe `crontab -l` (the persona root crontab) directly. */
+/* crontab de busybox: `crontab [-c DIR] [-u USER] [-ler]|[FILE]`.  Sin -l/-e/-r INSTALA, desde FILE o desde la
+ * entrada estandar (`-` o nada), que es justamente como un atacante deja su persistencia: `echo '* * * * * x' |
+ * crontab -`.  La fachada anterior solo sabia -l/-e/-r y todo lo demas caia en -l: el install no instalaba y
+ * listaba la tabla vieja (medido en la sesion de pentest).  La tabla vive en /etc/crontabs/root, que es la que el
+ * resto del señuelo ya muestra (y su escritura es un IOC de persistencia, handlers_fs.c). */
 static const char bin_crontab_facade[] =
 "#!/bin/sh\n"
-"cmd=-l\n"
-"for a in \"$@\"; do case \"$a\" in -l|-e|-r) cmd=$a ;; esac; done\n"
+"cmd=install; src=-; u=root\n"
+"while [ $# -gt 0 ]; do case \"$1\" in -l|-e|-r) cmd=$1 ;; -u) shift; u=$1 ;; -c) shift ;; -) src=- ;; -*) echo \"crontab: unrecognized option: ${1#-}\" >&2; exit 1 ;; *) src=$1 ;; esac; shift; done\n"
+"f=/etc/crontabs/$u\n"
 "case \"$cmd\" in\n"
-"  -l) cat /etc/crontabs/root 2>/dev/null || echo \"no crontab for root\" ;;\n"
-"  -e) exec vi /etc/crontabs/root ;;\n"
-"  -r) : ;;\n"
+"  -l) [ -f \"$f\" ] && cat \"$f\" || { echo \"crontab: can't open '$u': No such file or directory\" >&2; exit 1; } ;;\n"
+"  -e) exec vi \"$f\" ;;\n"
+"  -r) rm -f \"$f\" ;;\n"
+"  install) if [ \"$src\" = - ]; then cat > \"$f\"; else cat \"$src\" > \"$f\" || exit 1; fi ;;\n"
 "esac\n";
 
 /* =========================================================================
@@ -292,6 +300,10 @@ static const static_entry_t alpine_entries[] = {
     ENTRY("/dev/urandom",        "",                 LX_S_IFCHR | 0666,  LX_DT_CHR),
     ENTRY("/dev/tty",            "",                 LX_S_IFCHR | 0666,  LX_DT_CHR),
     ENTRY("/dev/shm",            "",                 LX_S_IFDIR | 01777, LX_DT_DIR),
+    /* `mount` dice que /dev/vda1 esta en /boot y /etc/hosts es de cualquier Linux: faltaban los dos
+     * (medido: `df` decia "df: /boot: No such file or directory" y `cat /etc/hosts` no existia). */
+    ENTRY("/boot",               "",                 LX_S_IFDIR | 0755,  LX_DT_DIR),
+    ENTRY("/etc/hosts",          "",                 LX_S_IFREG | 0644,  LX_DT_REG),   /* contenido: static_render_dyn */
     ENTRY("/var",                "",                 LX_S_IFDIR | 0755,  LX_DT_DIR),
     ENTRY("/run",                "",                 LX_S_IFDIR | 0755,  LX_DT_DIR),
     ENTRY("/mnt",                "",                 LX_S_IFDIR | 0755,  LX_DT_DIR),
@@ -899,6 +911,17 @@ static const static_entry_t debian_entries[] = {
     ENTRY("/bin",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/sbin",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    /* /dev con los nodos que sotOs sirve · faltaba ENTERO en la persona Debian: tras el pivote lateral el
+     * shell decia "sh: can't open '/dev/null'" (medido en la sesion de pentest). */
+    ENTRY("/dev",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/dev/null",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/zero",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/full",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/random",         "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/urandom",        "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/tty",            "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/shm",            "",                   LX_S_IFDIR | 01777, LX_DT_DIR),
+    ENTRY("/boot",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     /* `/lib64` EXISTE en una Debian de verdad · lleva el enlace
      * `ld-linux-x86-64.so.2`, que es el path que todo binario dinamico tiene
      * escrito en su PT_INTERP.  Faltaba, asi que la comprobacion del camino
@@ -1176,6 +1199,16 @@ static const static_entry_t fedora_entries[] = {
     ENTRY("/etc",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/proc",               "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys",                "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
+    /* /dev y /boot · igual que en la tabla Debian (faltaban: sin /dev/null tras el pivote lateral) */
+    ENTRY("/dev",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/dev/null",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/zero",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/full",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/random",         "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/urandom",        "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/tty",            "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/shm",            "",                   LX_S_IFDIR | 01777, LX_DT_DIR),
+    ENTRY("/boot",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/bin",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/sbin",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/usr",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
@@ -1485,6 +1518,16 @@ static const static_entry_t suse_entries[] = {
     ENTRY("/etc",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/proc",               "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys",                "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
+    /* /dev y /boot · igual que en la tabla Debian (faltaban: sin /dev/null tras el pivote lateral) */
+    ENTRY("/dev",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/dev/null",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/zero",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/full",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/random",         "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/urandom",        "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/tty",            "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/shm",            "",                   LX_S_IFDIR | 01777, LX_DT_DIR),
+    ENTRY("/boot",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/bin",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/sbin",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/usr",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
@@ -2011,10 +2054,42 @@ static const char canary_boot_dmesg[] =
  * copia a proposito: `/var/log/dmesg` y `dmesg` son la misma cosa vista por
  * dos puertas —el archivo y el syscall— y dos arrays serian dos registros del
  * mismo hecho, que es como el banner llego a tener tres versiones. */
+/* El log de arranque con la RAM y las CPUs de ESTA maquina (truth_get_machine, la misma fuente que
+ * /proc/meminfo, free, nproc y /proc/cpuinfo).  Decia "Memory: 2017364K/2097152K" y "Allowing 2 CPUs"
+ * fijos, y la sesion de pentest los leyo al lado de `free` (3968 MiB) y `nproc` (4): dos maquinas
+ * distintas en dos comandos.  Las demas lineas son las del texto. */
+static size_t boot_log_render(char *out, size_t cap, int with_line0)
+{
+    struct truth_machine tm;
+    truth_get_machine(lucas_get_current_caller(), &tm);
+    unsigned long mem_kb = (unsigned long)(tm.ram_total / 1024);
+    unsigned long tot_kb = (mem_kb + 131071UL) & ~131071UL;          /* la RAM fisica, en multiplos de 128 MiB */
+    unsigned long avail  = mem_kb > 46000UL ? mem_kb - 46000UL : mem_kb;   /* menos lo que se queda el kernel */
+    int cpus = (tm.cpus > 0 && tm.cpus < 256) ? tm.cpus : 1;
+    const char *p = canary_boot_dmesg;
+    if (!with_line0) { const char *nl = strchr(p, '\n'); if (nl) p = nl + 1; }
+    size_t n = 0;
+    while (*p && n + 1 < cap) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p + 1) : strlen(p);
+        int k = -1;
+        if (strstr(p, "] Memory: ") && (!nl || strstr(p, "] Memory: ") < nl))
+            k = snprintf(out + n, cap - n, "[    0.012000] Memory: %luK/%luK available\n", avail, tot_kb);
+        else if (strstr(p, "smpboot: Allowing ") && (!nl || strstr(p, "smpboot: Allowing ") < nl))
+            k = snprintf(out + n, cap - n, "[    0.214000] smpboot: Allowing %d CPUs, 0 hotplug CPUs\n", cpus);
+        if (k < 0) { if (len > cap - n - 1) len = cap - n - 1; memcpy(out + n, p, len); n += len; }
+        else n += ((size_t)k < cap - n) ? (size_t)k : cap - n - 1;
+        p += nl ? (size_t)(nl - p + 1) : strlen(p);
+    }
+    out[n] = 0;
+    return n;
+}
+
 const char *lucas_boot_log_body(void)
 {
-    const char *nl = strchr(canary_boot_dmesg, '\n');
-    return nl ? nl + 1 : canary_boot_dmesg;
+    static char body[LUCAS_STATIC_DYN_MAX];
+    (void)boot_log_render(body, sizeof(body), 0);
+    return body;
 }
 
 /* truncated prod_customers dump · resolves the exfil trail the canary history
@@ -2095,6 +2170,11 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/etc/os-release",     canary_os_release,    LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/alpine-release", "3.20.10\n",       LX_S_IFREG | 0644, LX_DT_REG),  /* fidelity · Alpine fingerprint */
     ENTRY("/etc/resolv.conf",    canary_resolv_conf,   LX_S_IFREG | 0644, LX_DT_REG),
+    /* /etc/hosts (contenido: static_render_dyn, la misma fuente que hostname e `ip addr`) y /boot, que
+     * `mount` y `df` nombran: faltaban en la sesion del atacante ("cat: can't open '/etc/hosts'",
+     * "df: /boot: No such file or directory" · medido en la sesion de pentest) */
+    ENTRY("/etc/hosts",          "",                   LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/boot",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/shells",         canary_shells,        LX_S_IFREG | 0644, LX_DT_REG),
     /* PR 10 · shell-hook rc files · same canonical marker as alpine + ubuntu
      * so a Tier-2 promotion does not silently disable the hook evidence. */
@@ -2901,7 +2981,7 @@ typedef struct {
      * LITERAL de la tabla sin decir nada: la consola seguia mostrando 16 GiB
      * mientras uptime —que entra en 14 bytes— si se renderizaba.  Un buffer
      * corto de mas convierte un arreglo en un no-op silencioso. */
-    char                  dyn[512];
+    char                  dyn[LUCAS_STATIC_DYN_MAX];   /* 2 KiB: el log de arranque se renderiza aca */
     size_t                dyn_len;
 } static_handle_t;
 
@@ -3069,6 +3149,8 @@ static size_t static_render_dyn(const static_entry_t *e, char *out, size_t cap)
             "MemAvailable:   %8lu kB\nBuffers:               0 kB\n"
             "Cached:                0 kB\nSwapTotal:             0 kB\n"
             "SwapFree:              0 kB\n", tot_kb, free_kb, free_kb);
+    } else if (strcmp(ep, "/var/log/dmesg") == 0) {
+        n = (int)boot_log_render(out, cap, 1);
     } else if (strcmp(ep, "/proc/uptime") == 0) {
         truth_get_machine(lucas_get_current_caller(), &tm);
         n = snprintf(out, cap, "%llu.00 %llu.00\n", tm.uptime_sec, tm.uptime_sec);
@@ -3367,6 +3449,17 @@ static void *op_dup_handle(void *backend, void *src) {
  * count of distinct files: libc may reopen the same canary repeatedly. */
 static uint64_t g_canary_read_total;
 
+/* El binario REAL detras de un stub de /bin · /usr/bin (el que execve carga del binstore).  NULL si no es un stub. */
+extern long binstore_lookup(const char *name, uint64_t *offset_out);
+extern long binstore_pread(const char *name, uint64_t pos, void *buf, size_t cap);
+int g_static_exec_probe;   /* execve (resolve_path_vfs) lee: el stub sigue dando EOF y execve cae al binstore */
+static const char *stub_binstore_name(const static_entry_t *e)
+{
+    if (!e || e->size > 0 || e->content != bin_busybox_stub) return NULL;
+    if (strcmp(e->path, "/bin/bash") == 0)     return "alpine-bash";
+    if (strcmp(e->path, "/usr/bin/curl") == 0) return "curl";
+    return "busybox-static.bin";
+}
 static int64_t op_read(void *backend, void *handle, void *buf,
                         size_t count, int64_t cursor) {
     (void)backend;
@@ -3385,6 +3478,16 @@ static int64_t op_read(void *backend, void *handle, void *buf,
      * a proposito · asi resolve_path_vfs ve un short-read y cae al binstore, en
      * vez de leer un stub (o peor, sobre-leer e->content por e->size). */
     if (e == &g_binstore_entry) return 0;
+    /* Un stub de /bin · /usr/bin se LEE como el binario real (cp, md5sum, file, strings, exfiltrarlo): antes daba 0
+     * bytes con un st_size de 841392, y `cp /bin/busybox /tmp/x` dejaba un archivo vacio (medido en la sesion de
+     * pentest).  execve no pasa por aca (g_static_exec_probe): para el, el stub sigue siendo EOF. */
+    if (!g_static_exec_probe) {
+        const char *bn = stub_binstore_name(e);
+        if (bn && cursor >= 0) {
+            long n = binstore_pread(bn, (uint64_t)cursor, buf, count);
+            if (n >= 0) return (int64_t)n;
+        }
+    }
     /* Renderizado al abrir · ver static_handle_t.dyn. */
     if (h->dyn_len > 0) {
         if (cursor < 0 || (size_t)cursor >= h->dyn_len) return 0;
@@ -3482,11 +3585,13 @@ static size_t facade_size(const static_entry_t *e) {
      * `ls -l` y `stat` informan el tamaño del literal («x» para las tablas DMI) mientras un `read` entrega cientos de bytes: un
      * programa que dimensiona su buffer con st_size lee de menos, y la incoherencia entre stat y read es en si misma un tell. */
     {
-        char probe[512];
+        char probe[LUCAS_STATIC_DYN_MAX];
         size_t dn = static_render_dyn(e, probe, sizeof(probe));
         if (dn > 0) return dn;
     }
     if (e->size > 0 || e->content != bin_busybox_stub) return e->size;
+    /* el tamaño del binario que de verdad se lee (y se ejecuta): stat y read dicen lo mismo */
+    { const char *bn = stub_binstore_name(e); long bs = bn ? binstore_lookup(bn, NULL) : -1; if (bs > 0) return (size_t)bs; }
     if (strcmp(e->path, "/bin/bash") == 0)      return 1265648;  /* GNU bash 5.2 */
     if (strcmp(e->path, "/usr/bin/curl") == 0)  return 256216;   /* curl 8.x */
     return 841392;                                          /* busybox 1.36 (Alpine) */
@@ -3630,7 +3735,7 @@ int lucas_static_read_file(const char *path, void *buf, size_t max) {
      * nivel mas abajo: dos caminos para el mismo hecho y solo uno corregido.
      * Por eso el render vive en UNA funcion y no duplicado en cada lector. */
     {
-        char dyn[512];
+        char dyn[LUCAS_STATIC_DYN_MAX];
         size_t dn = static_render_dyn(e, dyn, sizeof(dyn));
         if (dn > 0) {
             size_t n = dn < max ? dn : max;
@@ -3852,6 +3957,14 @@ static int64_t op_write_stub(void *backend, void *handle, const void *buf,
             int got = lucas_cow_read(caller->cow_session, h->entry->path,
                                      cow_merge, sizeof(cow_merge));
             if (got > 0) cur_len = (uint32_t)got;
+        } else {
+            /* COPY-UP · la primera escritura de la sesion parte de la BASE entera (la rendida al abrir si
+             * la entrada es dinamica): `echo x >> /root/.profile` dejaba un .profile de UNA linea (medido). */
+            const char *base = h->dyn_len ? h->dyn : h->entry->content;
+            size_t bl = h->dyn_len ? h->dyn_len : (base ? strlen(base) : 0);
+            if (bl > sizeof(cow_merge)) bl = sizeof(cow_merge);
+            if (bl) memcpy(cow_merge, base, bl);
+            cur_len = (uint32_t)bl;
         }
         uint64_t off = (cursor > 0) ? (uint64_t)cursor : 0;
         uint64_t end = off + (uint64_t)count;

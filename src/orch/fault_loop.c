@@ -449,8 +449,9 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * is waiting, a later wait4 consumes it through the quick path. */
             fl_note_reap(st);   /* stamp BEFORE the slot is freed and the pid recycled */
             {   /* su CPU consumida pasa al padre: getrusage(RUSAGE_CHILDREN) (jobctl.c) */
+                extern void lucas_cpu_child_reaped(lucas_state_t *, lucas_state_t *);
                 lucas_state_t *par0 = (st->parent_slot >= 0) ? sotbox_get_slot(st->parent_slot) : NULL;
-                if (par0) par0->cpu_children_ns += st->cpu_ns + st->cpu_children_ns;
+                lucas_cpu_child_reaped(par0, st);
             }
             int pid  = st->synthetic_pid;
             int code = st->exit_code;

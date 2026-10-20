@@ -254,7 +254,7 @@ session_b(){
     send 'echo SESSB_ALIVE'
     send 'apk info; echo APK_INFO_B_DONE'
     send 'cat /etc/terminfo/l/linux 2>/dev/null | wc -c; echo TERMINFO_B_DONE'
-    send 'cat /lib/apk/db/installed | head -20; echo INSTALLED_B_DONE'
+    send 'grep "^P:" /lib/apk/db/installed; echo INSTALLED_B_DONE'
     send 'exit'
     sleep 3
 }
@@ -283,10 +283,16 @@ else
     echo "FAIL · I1 BREACH: /etc/terminfo/l/linux visible in session B (${tfb} bytes)"; fail=1
 fi
 
-# I1: base /lib/apk/db/installed has no package entry (apk DB writes went to the upper)
-[ "$(clean_b | grep -ac '^P:')" -eq 0 ] && \
-    echo "PASS · I1: base /lib/apk/db/installed has no package entry (writes were contained)" || \
-    { echo "FAIL · I1 BREACH: base apk DB has a package entry in session B"; fail=1; }
+# I1: session B reads the BASE installed-DB (the 14 Alpine base packages seeded at boot) and NOT session A's
+# package.  This used to demand ZERO package entries, which only held because session A's write-temp+rename of
+# /lib/apk/db/installed UNLINKED the base inode from the shared graph -- a containment breach the check took for
+# containment.  A session's rename over a base file now lands in that session's overlay and the base stays.
+binst=$(clean_b | sed -n '/grep "^P:" \/lib\/apk\/db\/installed/,/INSTALLED_B_DONE/p')
+if echo "$binst" | grep -aq '^P:alpine-baselayout$' && ! echo "$binst" | grep -aq "^P:${PKG}\$"; then
+    echo "PASS · I1: session B sees the base apk DB intact (alpine-baselayout) and not session A's '${PKG}'"
+else
+    echo "FAIL · I1 BREACH: base apk DB in session B is missing the base packages or lists '${PKG}'"; fail=1
+fi
 
 mac_b=$(LC_ALL=C grep -c 'Corrupted MAC' "$BLOG" 2>/dev/null || true); mac_b=${mac_b:-0}
 [ "$mac_b" -eq 0 ] && echo "PASS · no MAC fault (session B)" || { echo "FAIL · MAC fault session B: $mac_b"; fail=1; }

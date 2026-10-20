@@ -106,6 +106,52 @@ int64_t lucas_cpu_ns(const lucas_state_t *st)
     return v;
 }
 
+/* Usuario y sistema por separado, para /proc/<pid>/stat y wait4(…, rusage).  Este arbol tiene UNA cuenta por caja
+ * (arriba): va toda como usuario y el sistema es cero, que es lo que state.h declara. */
+int64_t lucas_cpu_user_ns(const lucas_state_t *st) { return lucas_cpu_ns(st); }
+int64_t lucas_cpu_sys_ns(const lucas_state_t *st)  { (void)st; return 0; }
+
+/* Un hijo termina: lo suyo (y lo de sus hijos) pasa al padre · getrusage(RUSAGE_CHILDREN), tms_cutime, y el rusage
+ * que el wait4 del padre va a escribir (last_child_*). */
+void lucas_cpu_child_reaped(lucas_state_t *parent, lucas_state_t *child)
+{
+    if (!parent || !child) return;
+    lucas_cpu_account_enter(child);
+    parent->last_child_user_ns = child->cpu_ns + child->cpu_children_ns;
+    parent->last_child_sys_ns  = 0;
+    parent->cpu_children_ns   += parent->last_child_user_ns;
+}
+
+/* wait4(…, rusage): el struct rusage (18 longs) del hijo que se acaba de cosechar · ru_utime, ru_stime, el resto 0. */
+void lucas_wait_write_rusage(lucas_state_t *parent, uint64_t vaddr)
+{
+    if (!parent || !vaddr) return;
+    int64_t ru[18]; memset(ru, 0, sizeof(ru));
+    ru[0] = parent->last_child_user_ns / 1000000000LL; ru[1] = (parent->last_child_user_ns % 1000000000LL) / 1000;
+    ru[2] = parent->last_child_sys_ns  / 1000000000LL; ru[3] = (parent->last_child_sys_ns  % 1000000000LL) / 1000;
+    (void)lucas_copy_to_client(parent, (uintptr_t)vaddr, ru, sizeof(ru));
+}
+
+/* La conexion SSH de la sesion `cow_session` se cerro (el cliente se fue, o el techo de inactividad la reseteo):
+ * como un hangup del terminal en Linux, SIGHUP a todas las cajas de esa sesion.  Sin esto el shell y lo que
+ * tuviera colgado (un `find /` eterno, un `wait`) se quedaban VIVOS y ocupando ranuras hasta agotar las 8:
+ * medido, el tercer visitante recibia "spawn failed" y la conexion se cerraba sin shell. */
+void lucas_session_hangup(uint32_t cow_session)
+{
+    extern void lucas_proc_terminate_by_signal(lucas_state_t *, int);
+    if (cow_session == 0) return;
+    int n = 0;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st || st->exited || st->cow_session != cow_session) continue;
+        uint64_t h = st->signal_handlers[1 - 1];                      /* SIGHUP */
+        if (h == 1 /*IGN*/) continue;
+        if (h != 0) { lucas_signals_queue_with(st, 1, 0, 0, 0, 0, 0, 0); lucas_signals_wake_parked(st, 1); }
+        else lucas_proc_terminate_by_signal(st, 1);
+        n++;
+    }
+    if (n) printf("[jobctl] sesion %u · conexion cerrada · SIGHUP a %d caja(s)\n", cow_session, n);
+}
 /* === el padre se entera de una parada / continuacion ====================== */
 
 /* Despierta el wait4/waitid parkeado de `parent` con (display, wstatus): la

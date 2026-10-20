@@ -1493,8 +1493,31 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
          * (= base, visible). */
         {
             lucas_state_t *tag_caller = lucas_get_current_caller();
-            if (tag_caller && tag_caller->cow_session != 0)
+            if (tag_caller && tag_caller->cow_session != 0) {
                 lucas_sotfs_session_tag(inode_id, tag_caller->cow_session);
+                /* COPY-UP · si el nombre EXISTE en la base estatica (el /etc, el /root de la persona) y no se pidio
+                 * O_TRUNC, el archivo de la sesion arranca con ese contenido: es el MISMO archivo, ahora escribible.
+                 * Antes nacia vacio y `echo x >> /etc/passwd` dejaba un passwd de una sola linea, precedida por los
+                 * ceros del offset de O_APPEND (que se calcula sobre el tamaño de la base) -- medido en la sesion
+                 * de pentest.  La escritura mas comun de un atacante borraba el archivo que queria extender. */
+                if (!(flags & 0x200 /* O_TRUNC */)) {
+                    char qbuf[SOTFS_MAX_NAME * 2];
+                    const char *qpath = wal_qualify(root, path, qbuf, sizeof(qbuf));
+                    extern const vfs_ops_t vfs_static_ops;
+                    extern void *vfs_static_state(void);
+                    void *bh = NULL;
+                    if (qpath && vfs_static_ops.open && vfs_static_ops.read &&
+                        vfs_static_ops.open(vfs_static_state(), qpath, 0 /*O_RDONLY*/, 0, &bh) == 0 && bh) {
+                        static uint8_t seed[16384];
+                        int64_t got = vfs_static_ops.read(vfs_static_state(), bh, seed, sizeof(seed), 0);
+                        if (vfs_static_ops.close) vfs_static_ops.close(vfs_static_state(), bh);
+                        if (got > 0 && lucas_sotfs_session_charge(tag_caller->cow_session, (uint32_t)got) == 0 &&
+                            sotfs_file_write(&g_sotfs, inode_id, 0, seed, (uint32_t)got) >= 0)
+                            printf("[isolated] pid=%d sess=%u · copy-up %s · %lld bytes de la base\n",
+                                   tag_caller->synthetic_pid, tag_caller->cow_session, qpath, (long long)got);
+                    }
+                }
+            }
         }
 
         /*  · PR 3 · stamp F_persistence at create time so an
@@ -1743,6 +1766,30 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
             if (lucas_cow_has(caller->cow_session, h->path)) {
                 int got = lucas_cow_read(caller->cow_session, h->path,
                                          cow_merge, sizeof(cow_merge));
+                if (got > 0) cur_len = (uint32_t)got;
+            } else {
+                /* COPY-UP · la primera escritura de la sesion arranca de la BASE entera, no
+                 * de un overlay vacio: `echo x >> archivo` escribia x detras de ceros y el
+                 * archivo "perdia" todo lo anterior (medido: tail -2 /etc/passwd daba una
+                 * linea).  Linux escribe sobre el contenido que habia; esto tambien.  La base
+                 * es el inodo sotfs si tiene contenido; si esta vacio, la capa honey estatica
+                 * (el /etc de la persona vive ahi, y en el grafo hay un /passwd vacio). */
+                int64_t got = (g_sotfs.inodes[h->inode_id - 1].size > 0)
+                            ? sotfs_file_read(&g_sotfs, h->inode_id, 0, cow_merge,
+                                              (uint32_t)sizeof(cow_merge))
+                            : 0;
+                if (got <= 0) {
+                    char qbuf[SOTFS_MAX_NAME * 2];
+                    const char *qpath = wal_qualify(backend_root(backend), h->path, qbuf, sizeof(qbuf));
+                    extern const vfs_ops_t vfs_static_ops;
+                    extern void *vfs_static_state(void);
+                    void *bh = NULL;
+                    got = 0;
+                    if (qpath && vfs_static_ops.open(vfs_static_state(), qpath, 0, 0, &bh) == 0 && bh) {
+                        got = vfs_static_ops.read(vfs_static_state(), bh, cow_merge, sizeof(cow_merge), 0);
+                        if (vfs_static_ops.close) vfs_static_ops.close(vfs_static_state(), bh);
+                    }
+                }
                 if (got > 0) cur_len = (uint32_t)got;
             }
             uint64_t off = (cursor > 0) ? (uint64_t)cursor : 0;
@@ -2048,6 +2095,19 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
          * and then stat ENOENTs (the `find /` exit-1 phantom).  Skip it. */
         { int has_slash = 0; for (const char *c = name; *c; ++c) if (*c == '/') { has_slash = 1; break; }
           if (has_slash) continue; }
+        /* LO QUE LA PERSONA OCULTA TAMPOCO SE LISTA · open/stat ya contestan ENOENT para una ruta de otra persona
+         * del catalogo (lucas_persona_hides); el listado de sotfs no preguntaba, y `ls /var/log` en Alpine
+         * mostraba el `apt` de la persona Debian para despues decir "No such file or directory" (medido en la
+         * sesion de pentest).  La tabla estatica ya filtraba asi. */
+        {
+            extern bool lucas_persona_hides(const struct lucas_state *, const char *);
+            char dq[SOTFS_MAX_NAME * 2], full[SOTFS_MAX_NAME * 3];
+            const char *dpath = wal_qualify(backend_root(backend), h->path[0] ? h->path : "/", dq, sizeof(dq));
+            size_t dl = strlen(dpath);
+            if (snprintf(full, sizeof full, "%s%s%s", dpath, (dl && dpath[dl - 1] == '/') ? "" : "/", name) < (int)sizeof full &&
+                lucas_persona_hides(lucas_get_current_caller(), full))
+                continue;
+        }
         size_t      name_len = strlen(name) + 1; /* include NUL */
         size_t      reclen   = (offsetof(struct lx_dirent64, d_name)
                                 + name_len + 7) & ~(size_t)7;
@@ -2578,6 +2638,40 @@ static int lucas_sotfs_rename_root(int root, const char *oldpath, const char *ne
      * rewrite.  sotfs_rewrite_unlink refuses a directory (SOTFS_ERR_ISDIR) — so
      * a clobber failure is surfaced (EISDIR/EINVAL) rather than silently leaving
      * the dest in place and letting the rename fail EXISTS. */
+    /* CONTENCION · una sesion que renombra SU archivo sobre uno de la BASE (`sed -i` sobre /etc/passwd, un editor
+     * que guarda por temporal+rename) no puede borrar el inodo de la base: el grafo es compartido y ese borrado
+     * se veia desde las demas sesiones y el operador.  El contenido nuevo va al overlay COW de esa ruta -- que es
+     * lo que las lecturas de la sesion ya consultan primero -- y el temporal de la sesion se borra.  Antes la
+     * base se borraba Y las lecturas seguian viendo la entrada COW vieja: `sed -i '/x/d'` no cambiaba nada
+     * visible y dejaba un hueco en la base (medido en la sesion de pentest). */
+    {
+        lucas_state_t *rc_caller = lucas_get_current_caller();
+        if (rc_caller && rc_caller->cow_session != 0 && rc_caller->functor && rc_caller->functor->is_isolated) {
+            const int d_ino = sotfs_resolve_path_from(&g_sotfs, root, dst);
+            const int s_ino = sotfs_resolve_path_from(&g_sotfs, root, src);
+            if (d_ino > 0 && lucas_sotfs_session_owner((uint32_t)d_ino) != rc_caller->cow_session) {
+                sto_local_abort(tx);
+                if (s_ino <= 0) return -2;
+                if (g_sotfs.inodes[s_ino - 1].kind != SOTFS_KIND_FILE ||
+                    g_sotfs.inodes[d_ino - 1].kind != SOTFS_KIND_FILE) return -18;   /* -EXDEV: un dir sobre la base */
+                uint32_t sz = (uint32_t)g_sotfs.inodes[s_ino - 1].size;
+                if (sz > LUCAS_COW_MAX_BYTES) return -28;                            /* -ENOSPC */
+                static uint8_t rn_buf[LUCAS_COW_MAX_BYTES];
+                int got = sz ? sotfs_file_read(&g_sotfs, s_ino, 0, rn_buf, sz) : 0;
+                if (got < 0) return sotfs_err_to_errno(got);
+                int wrc = lucas_cow_write(rc_caller->cow_session, newpath, rn_buf, (uint32_t)got);
+                if (wrc != 0) return wrc;
+                if (lucas_sotfs_session_owner((uint32_t)s_ino) == rc_caller->cow_session) {
+                    uint32_t credit = (uint32_t)g_sotfs.inodes[s_ino - 1].size;
+                    if (sotfs_rewrite_unlink(&g_sotfs, p_src, sleaf) == SOTFS_OK && credit)
+                        lucas_sotfs_session_uncharge(rc_caller->cow_session, credit);
+                }
+                printf("[isolated] pid=%d sess=%u · rename %s -> %s sobre la BASE · %d bytes al overlay COW (base intacta)\n",
+                       rc_caller->synthetic_pid, rc_caller->cow_session, oldpath, newpath, got);
+                return 0;
+            }
+        }
+    }
     int dst_tgt = sotfs_find_edge(&g_sotfs, p_dst, dleaf);
     int had_dst = (dst_tgt != 0);
     uint32_t rn_credit_bytes = 0, rn_credit_session = 0;
@@ -2641,10 +2735,14 @@ static int lucas_sotfs_rename_root(int root, const char *oldpath, const char *ne
      * que puede ser un mount, y el path que ve el replay tiene que ser el
      * absoluto del grafo. */
     {
-        char qsrc[SOTFS_WAL_NAME_BYTES], qdst[SOTFS_WAL_NAME_BYTES];
-        sotfs_wal_log_renamep((uint64_t)tx,
-                              wal_qualify(root, src, qsrc, sizeof(qsrc)),
-                              wal_qualify(root, dst, qdst, sizeof(qdst)));
+        /* el rename de una SESION es de vida de sesion, como su create (que no se escribe): no al WAL */
+        lucas_state_t *wc = lucas_get_current_caller();
+        if (!(wc && wc->cow_session != 0)) {
+            char qsrc[SOTFS_WAL_NAME_BYTES], qdst[SOTFS_WAL_NAME_BYTES];
+            sotfs_wal_log_renamep((uint64_t)tx,
+                                  wal_qualify(root, src, qsrc, sizeof(qsrc)),
+                                  wal_qualify(root, dst, qdst, sizeof(qdst)));
+        }
     }
     sto_local_commit(tx);
     if (rn_credit_session != 0 && rn_credit_bytes != 0)

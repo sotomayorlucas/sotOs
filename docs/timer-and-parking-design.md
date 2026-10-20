@@ -399,3 +399,62 @@ What is still declared, not solved: `SIGSTOP` on a daVE (NT) box is accepted and
 not modelled; a stopped box restarts an interrupted `nanosleep` from zero; the
 CPU count is one per box, not per thread; a timerfd read by two parked readers
 serves the first.
+## 2026-10-11 · what a simulated pentest found, and what it fixed
+
+A scripted attacker session (`tools/lucas-pentest-gate.py`, `just test-lucas-pentest`) walks the first minutes of
+an intrusion: recon, sandbox tells, time/CPU, privilege escalation, persistence, network, reverse shell, tools,
+cleanup.  Run against the decoy it died in phase 4 the first time.  In order of severity:
+
+**Containment.**  Files an attacker created in one session were visible to the NEXT VM boot: `/tmp/.bb` and
+`/root/.ash_history.15955.new` from an earlier run were there before anyone logged in.  Session operations are not
+journalled, but WAL compaction re-serialises the whole graph, session inodes included, and on replay they came
+back without an owner (the owner table lives in memory) — as base, visible to everyone.  Compaction now skips
+inodes with a session owner (`wal_inode_is_session`, a weak hook so sotfs does not depend on lucAs).  A session
+`rename` was journalled too, and when its destination was a base inode it unlinked that inode from the shared
+graph; now the new content goes to the session's COW overlay for that path and the base is left alone.  The gate
+boots twice and checks that nothing survives.
+
+**Hangs that killed the session.**  `find /root` never ended: the static table's directory listing re-appended
+the session's route children on every `getdents`, so it never returned 0 (`ls` ran out of memory).  Python's
+`time.sleep` after a `SIGALRM` never woke: `clock_gettime(CLOCK_MONOTONIC)` and the vDSO add the persona's
+declared uptime (two days), but absolute deadlines in `clock_nanosleep`, `FUTEX_WAIT_BITSET` and the POSIX/timerfd
+rebase were compared against the raw clock — a deadline two days in the future.  All three now compare against
+the guest-visible clock, and `CLOCK_BOOTTIME` no longer falls into the wall-clock branch.  The ABI probe gained
+the two missing tests (an absolute sleep resumed after `EINTR`, a futex with an absolute timeout).
+
+**The attacker's persistence did not work.**  `>> /etc/passwd` produced a one-line file: the session's first
+write started from an empty overlay (the `/etc` content lives in the honey static layer, the sotfs inode is
+empty).  Session files created over a base name, and the first COW write, now copy up the base content.
+`mkdir -p /root/.ssh` created a route directory whose `stat` had no `S_IFDIR`, so a file inside it was
+`ENOTDIR`.  `crontab -` and `crontab FILE` did not install (the facade only knew `-l/-e/-r`).
+
+**Tells.**  `cat /dev/urandom | head` printed "write error: Broken pipe": no `SIGPIPE` was raised on `EPIPE`
+(now raised in the write path and when a parked writer loses its reader).  `which` with 17 names said "Argument
+list too long": a stale `#define LUCAS_EXEC_ARGV_MAX 16` in `execve.c` overrode the 4096 of `state.h`.
+`tar czf` produced 0 bytes: busybox runs `gzip` by PATH and the execve resolved it to the glibc GNU gzip of the
+Debian persona; a musl persona now gets the applet.  `/bin/busybox` read as 0 bytes while `stat` said 841392; guest
+reads of `/bin` stubs now return the real binstore bytes (execve keeps its EOF).  `ssh host cmd` opened an
+interactive shell; it now runs the command.  The cgroup said `/docker/<16 hex>` on a "DigitalOcean droplet";
+dmesg said 2 CPUs and 2 GiB next to `nproc` 4 and `free` 3968 MiB; `/proc/swaps` listed a swap file `free` did not
+have; `/proc/stat` showed zero user/system time over two days; `time` printed hours (wait4 ignored `rusage`);
+`kill %1` was `ESRCH` (no process-group kill); `ls /var/log` listed a hidden `apt`; `/proc/self/root`,
+`/proc/interrupts`, `/proc/net/arp`, `randomize_va_space`, `kptr_restrict`, `/etc/hosts` and `/boot` were missing.
+A session's hangup now sends `SIGHUP` to its boxes, so a hung command no longer holds process slots after the
+client leaves.
+
+**Still declared.**  The VM has 8 process slots (7 for children): ten `timeout 5 find` in a row leave four
+`timeout` watchers sleeping and the next `fork` is `EAGAIN` (raising the limit touches 122 sites and the arena
+budget).  A finished child is not shown as a zombie in `/proc` before its parent waits.  `/var/log` is empty
+although `syslogd` appears in `ps`.  `mkfifo` is `EPERM`.  The lateral pivot runs as root whatever user the
+attacker names.  The reverse shells connect to the egress sinkhole, which is the intended containment.
+
+**On the seL4 branch** (ported 2026-10-20).  Four of these were already fixed here, independently, and the seL4
+version was kept: the `S_IFDIR` of a session directory (this branch also gives `S_IFLNK` to a session symlink),
+the persona's uptime in absolute deadlines, the `getdents` of a session directory (a cursor across calls instead
+of a done flag, so a listing that does not fit one buffer still ends), and `write(2)` on any socket being
+`send(2)`.  `wait4`'s `rusage` and `/proc/<pid>/stat` carry user time only and zero system time: this branch has
+one CPU count per box (see the seL4 note in the previous section).
+The gate's last check ("the serial records no violations") skips the windows of an NT box: this branch's
+boot runs the daVE showcase (a real Windows `.exe` without the Wine DLL layer the native branch has; daVE K1 is
+not ported here), and its faults are those of a PE whose IAT is stubbed, not of the attacker's Linux session.
+A `VIOLADO` or a panic inside those windows still counts.

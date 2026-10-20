@@ -1728,6 +1728,11 @@ test-fidelity-vm:
 test-lucas-abi-probe:
     python3 tools/lucas-abi-probe-gate.py
 
+# lucAs · una sesion de pentest como puerta (recon, persistencia, huellas) y un SEGUNDO arranque que comprueba que
+# nada de la sesion sobrevivio al reinicio (contencion).  ~4 min, una VM a la vez; usa el ssh del host (no bajo bwrap).
+test-lucas-pentest:
+    python3 tools/lucas-pentest-gate.py
+
 # Fuzzing de la superficie de syscalls desde la sesion del atacante (ver tools/sysfuzz-gate.py).
 test-sysfuzz:
     python3 tools/sysfuzz-gate.py
