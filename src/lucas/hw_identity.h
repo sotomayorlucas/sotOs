@@ -35,5 +35,9 @@
 /* a Cascade Lake part sold to everyone (the 8259CL it replaces is Amazon's), same generation, base clock and flags */
 #define HWID_CPU_MODEL		"Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz"
 #define HWID_CPU_CACHE_KB	"28160 KB"
+#define HWID_CPU_MHZ		2500
+#define HWID_CPU_SIGNATURE	0x00050657u	/* CPUID.1:EAX: family 6, model 85, stepping 7 (Cascade Lake) */
+#define HWID_CPU_FEATURES	0xBFEBFBFFu	/* CPUID.1:EDX */
+#define HWID_CHASSIS_TYPE	1		/* SMBIOS chassis type: other (what a VPS reports) */
 
 #endif

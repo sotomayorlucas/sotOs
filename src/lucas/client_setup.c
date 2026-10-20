@@ -208,6 +208,12 @@ int lucas_client_setup(lucas_state_t *st) {
         printf("[lucas] SetPriority failed (%d) · non-fatal, continuing\n", err);
         /* non-fatal */
     }
+    /* El perfil de CPU de la caja.  En seL4 hay uno solo: cpuid no pasa por el
+     * orquestador (no hay CPUID faulting), asi que todo proceso ve la maquina
+     * como es -- un invitado KVM, lo mismo que dicen cpuinfo y dmesg.  La linea
+     * la lee tools/fidelity-vm-gate.sh. */
+    printf("[lucas] cpu profile · slot %d · the machine as it is (a KVM guest under KVM)\n",
+           st->slot_index);
 
     /* ADR-006 · mark this as a Linux-ABI thread so the kernel routes ALL its
      * syscalls to UnknownSyscall (LUCAS dispatches; avoids the seL4 syscall-selector

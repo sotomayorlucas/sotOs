@@ -2591,3 +2591,8 @@ papers:
 # puede perder por suerte.
 ssh-slot-eviction:
     bash tools/ssh-slot-eviction-gate.sh
+
+# daVE · el constructor de SMBIOS (la tabla DMI que sirven las personas Linux y daVE) · host, sin QEMU.
+test-dave-smbios:
+    cc -O1 -Wall -Werror -o /tmp/dave_smbios_unit src/test/dave_smbios_unit/dave_smbios_unit.c dave/deception/smbios.c
+    /tmp/dave_smbios_unit
