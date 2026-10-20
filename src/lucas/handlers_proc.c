@@ -1538,7 +1538,12 @@ static uint32_t pgrp_from_guest(lucas_state_t *st, uint32_t pid)
         if (me) return me;
     }
     uint32_t synth = sotbox_display_to_synthetic_pid(pid);
-    if (!synth) return pid;
+    if (!synth) {
+        /* un lider que ya murio · su grupo puede seguir vivo, y el guest lo nombra por el pid que el lider tuvo */
+        extern uint32_t sotbox_procd_pid_for_dead_display(uint32_t display);
+        uint32_t dead = sotbox_procd_pid_for_dead_display(pid);
+        return dead ? dead : pid;
+    }
     lucas_state_t *t = sotbox_get_slot((int)synth - 1);
     lucas_proc_view_t v;
     if (t && t->procd_slot && lucas_proct_load(t->procd_slot, &v) == 0 && v.valid && v.synthetic_pid)
@@ -1573,6 +1578,7 @@ int64_t lucas_sys_setpgid(lucas_state_t *st,
                            uint64_t pid, uint64_t pgid,
                            uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if ((int32_t)pgid < 0 || (int32_t)pid < 0) return -22;   /* EINVAL · pid o pgid negativos (setpgid(2)) */
     uint32_t target_pid = pgrp_from_guest(st, (uint32_t)pid);
     uint32_t new_pgid   = pgrp_from_guest(st, (uint32_t)pgid);
     if (st->procd_slot != 0) {
@@ -1580,12 +1586,15 @@ int64_t lucas_sys_setpgid(lucas_state_t *st,
                                        uint32_t target_pid_,
                                        uint32_t new_pgid_);
         int pd_rc = orch_procd_setpgid(st->procd_slot, target_pid, new_pgid);
-        /* Tolerate "target not found": GNU bash's job control calls
+        /* Tolerate "target not found" ONLY: GNU bash's job control calls
          * setpgid(child,child) right after fork, but a fast/transient child can
          * exit before procd registers it → ESRCH, which makes bash print a noisy
-         * "child setpgid: No such process" tell on every external command.  We do
-         * not enforce process groups for the honey shell, so report success. */
-        if (pd_rc < 0) return 0;
+         * "child setpgid: No such process" tell on every external command.
+         * EPERM SI se devuelve: antes se tragaba todo error, y `setpgid(0, N)` con N
+         * que no es ningun grupo daba 0 donde Linux da EPERM (sandbox_tells:
+         * setpgid-inexistente).  procd aplica las reglas de setpgid(2) que su
+         * tabla puede comprobar (handlers_lifecycle.c). */
+        if (pd_rc == -3 /* -ESRCH */) return 0;
         return (int64_t)pd_rc;
     }
     /* No-op: L3b has a single process group. */

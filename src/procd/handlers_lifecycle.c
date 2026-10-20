@@ -830,6 +830,30 @@ procd_reply_t procd_handle_setpgid(const procd_request_t *req,
     /* new_pgid == 0 means "use the target's own pid" (the target becomes
      * a process group leader of a group named after itself). */
     uint32_t pgid = (new_pgid == 0) ? target->synthetic_pid : new_pgid;
+
+    /* LAS REGLAS DE LINUX QUE ESTA TABLA SI PUEDE COMPROBAR (setpgid(2)) · antes no se comprobaba ninguna y `setpgid(0, N)` con un N
+     * que no es ningun grupo contestaba 0, cuando Linux contesta EPERM: una sonda que lo prueba distingue la caja en una llamada.
+     *   · un lider de SESION no puede cambiar de grupo                                   → EPERM
+     *   · el objetivo tiene que estar en la sesion de quien llama                       → EPERM
+     *   · unirse a un grupo AJENO exige que ese grupo exista en la misma sesion          → EPERM
+     * Un grupo sobrevive a su lider: existe mientras quede un miembro (vivo o zombi).  Lo que sigue SIN comprobarse, dicho: que el
+     * objetivo sea hijo de quien llama y que no haya hecho execve (EACCES); procd no lleva la lista de hijos ni el execve. */
+    if (target->sid == target->synthetic_pid)
+        return (procd_reply_t){ .result = -1 /* -EPERM */ };
+    if (target->sid != caller->sid)
+        return (procd_reply_t){ .result = -1 /* -EPERM */ };
+    if (pgid != target->synthetic_pid) {
+        int found = 0;
+        for (uint32_t i = 1; i < PROCD_MAX_PROCS && !found; ++i) {
+            proc_t *q = procd_table_get(i);
+            if (!q || q->state == PROC_STATE_FREE || q->state == PROC_STATE_DEAD) continue;
+            if (q->pgid == pgid && q->sid == target->sid) found = 1;
+        }
+        if (!found) {
+            printf("[procd] setpgid · EPERM · no hay grupo %u en la sesion %u\n", pgid, target->sid);
+            return (procd_reply_t){ .result = -1 /* -EPERM */ };
+        }
+    }
     procd_seqlock_begin(target);
     target->pgid = pgid;
     PROCD_SEQLOCK_END_LOGGED(target);

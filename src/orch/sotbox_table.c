@@ -906,6 +906,34 @@ static uint64_t g_zombies_evicted = 0;   /* total oldest-evictions (honest accou
 /* procd can retain a zombie after the bounded wait queue evicts it or its
  * parent exits. Preserve display identity for the lifetime of that procd slot. */
 static struct { uint32_t pid, display; } g_procd_displays[PROCD_MAX_PROCS];
+/* LOS MUERTOS POR SU PID DE procd · `g_procd_displays` va por SLOT y se pisa cuando el slot se reusa; un grupo de procesos sobrevive a
+ * su lider (en Linux el pgid sigue siendo el pid del lider muerto mientras quede un miembro), y su pgid se traducia con
+ * sotos_pid_display(procd_pid): un numero que ese proceso NUNCA tuvo.  Este anillo recuerda el par por pid de procd (monotonico: no
+ * hay colision) para las ultimas muertes. */
+#define DEAD_PIDS_MAX 128
+static struct { uint32_t procd_pid, display; } g_dead_pids[DEAD_PIDS_MAX];
+static uint32_t g_dead_next;
+static void dead_pid_remember(uint32_t procd_pid, uint32_t display)
+{
+    if (!procd_pid || !display) return;
+    g_dead_pids[g_dead_next % DEAD_PIDS_MAX].procd_pid = procd_pid;
+    g_dead_pids[g_dead_next % DEAD_PIDS_MAX].display = display;
+    ++g_dead_next;
+}
+/* Y al reves · el pid de procd de un muerto, por el pid de pantalla que tuvo (setpgid(hijo, pgid) con el lider ya muerto). */
+uint32_t sotbox_procd_pid_for_dead_display(uint32_t display)
+{
+    for (uint32_t i = 0; display && i < DEAD_PIDS_MAX; ++i)
+        if (g_dead_pids[i].display == display) return g_dead_pids[i].procd_pid;
+    return 0;
+}
+/* El pid de pantalla que TUVO un proceso ya muerto, por su pid de procd · 0 si no se recuerda. */
+uint32_t sotbox_display_pid_for_dead_procd_pid(uint32_t procd_pid)
+{
+    for (uint32_t i = 0; procd_pid && i < DEAD_PIDS_MAX; ++i)
+        if (g_dead_pids[i].procd_pid == procd_pid) return g_dead_pids[i].display;
+    return 0;
+}
 
 static void zombie_put(int pid, uint32_t proc_id, int display_pid, int exit_code, int parent_pid);
 
@@ -978,6 +1006,7 @@ static void zombie_put(int pid, uint32_t proc_id, int display_pid, int exit_code
                 g_procd_displays[g_zombies[i].procd_slot].pid = g_zombies[i].procd_pid;
                 g_procd_displays[g_zombies[i].procd_slot].display = (uint32_t)display_pid;
             }
+            dead_pid_remember(g_zombies[i].procd_pid, (uint32_t)display_pid);
             g_zombies[i].waiting    = true;
             g_zombies[i].seq        = ++g_zombie_seq;
             return;
@@ -1008,6 +1037,7 @@ static void zombie_put(int pid, uint32_t proc_id, int display_pid, int exit_code
     if (g_zombies[oldest].procd_pid && g_zombies[oldest].procd_slot < PROCD_MAX_PROCS) {
         g_procd_displays[g_zombies[oldest].procd_slot].pid = g_zombies[oldest].procd_pid;
         g_procd_displays[g_zombies[oldest].procd_slot].display = (uint32_t)display_pid;
+        dead_pid_remember(g_zombies[oldest].procd_pid, (uint32_t)display_pid);
     }
     g_zombies[oldest].waiting    = true;
     g_zombies[oldest].seq        = ++g_zombie_seq;

@@ -3859,8 +3859,8 @@ seL4_CPtr orch_lwip_pit_handler(void) { return g_lwip_pit_handler; }
  * authoritative proc table (sotfs/replay_procd.c reads this).
  *
  * DELIBERATELY DISTINCT from procd_client.c's g_procd_shm_base, which gates
- * the LATENCY-CRITICAL lucas/fork hot-path readers (lucas_procd_view_*,
- * synth-fork detection).  That global stays 0 by design: pointing it at the
+ * the LATENCY-CRITICAL lucas/fork hot-path readers (synth-fork detection;
+ * the lucas_procd_view_* readers over it were removed, they could only fail).  That global stays 0 by design: pointing it at the
  * live table puts an unbounded-seqlock-spin + 256-slot scan on every syscall
  * lookup and slows the demo ~3×.  Making the hot-path readers consume the live
  * table is a separate future arc (findings doc §5 · "do NOT re-route the

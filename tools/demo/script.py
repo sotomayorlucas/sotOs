@@ -343,7 +343,7 @@ ACT4 = [
     # que este beat es a la vez demo y gate.
     Beat(
         key="a4.tells", act=4, view="operator", send="sandbox-tells",
-        say="Sixteen checks an evasive sample runs before deciding to detonate: "
+        say="Eighteen checks an evasive sample runs before deciding to detonate: "
             "does sleep take real time, do two files agree on RAM, does CPUID "
             "name the processor /proc/cpuinfo names. Real Linux scores zero. We "
             "calibrated this detector until it did: if it accuses the host, the "
