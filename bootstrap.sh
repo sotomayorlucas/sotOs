@@ -247,7 +247,8 @@ else
 fi
 
 # sotOs kernel customizations (ADR-005 RSP-save, ADR-006 Linux-ABI syscall route,
-# 0003 = NX/W^X · ver docs/gvisor-oracle-findings.md, 0005 = FPU en CopyRegisters).
+# 0003 = NX/W^X · ver docs/gvisor-oracle-findings.md, 0005 = FPU en CopyRegisters,
+# 0006 = TCB_SetTLSBase rechaza una base no canonica).
 # Tracked under patches/kernel/ (external/kernel is gitignored).
 #
 # FAIL-CLOSED.  This loop used to end in `|| true`.  ADR-006 fails loudly if it
@@ -293,13 +294,15 @@ for p in "$SCRIPT_DIR"/patches/kernel/*.patch; do
                                    "seL4_TCBFlag_compat32" ;;    # 0004 · compat32 (daVE Hito 7)
         0005-*) apply_kernel_patch "$p" "libsel4/arch_include/x86/sel4/arch/constants.h" \
                                    "seL4_X86_CopyFPU" ;;         # 0005 · FPU en CopyRegisters (fork/execve/señales)
+        0006-*) apply_kernel_patch "$p" "src/object/tcb.c" \
+                                   "sotOs 0006" ;;               # 0006 · TCB_SetTLSBase sanea la base (FS no canonica = #GP del kernel)
         # A new kernel patch with no marker registered here is a hard error,
         # not a silent skip: ADR-005 taught us that a kernel patch with no
         # build-time consumer can vanish without anything noticing.
         *) die "patches/kernel/$(basename "$p") no tiene marcador registrado en bootstrap.sh · agregá uno antes de shipearlo." ;;
     esac
 done
-log "ADR-005 + ADR-006 + 0003 (NX/W^X) + 0004 (compat32) + 0005 (FPU en CopyRegisters) verificados en el árbol del kernel."
+log "ADR-005 + ADR-006 + 0003 (NX/W^X) + 0004 (compat32) + 0005 (FPU en CopyRegisters) + 0006 (SetTLSBase saneado) verificados en el árbol del kernel."
 
 # sotOs seL4_libs customization · make the top of the userspace vspace
 # available to guests (prerequisite for the Wine preloader's low reservations).

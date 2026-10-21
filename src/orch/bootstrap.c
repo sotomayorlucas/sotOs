@@ -627,6 +627,25 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     printf("[orch] vka ready · sanity EP cap=%lu (from delegated untypeds)\n",
            (unsigned long)ep_obj.cptr);
 
+    /* Parche de kernel 0006 · TCB_SetTLSBase rechaza una base no canonica.  Sin el, el valor se guardaba y el
+     * kernel moria con #GP al cargarlo en el proximo cambio de contexto (lo encontro sysfuzz por clone con
+     * CLONE_SETTLS).  Se prueba sobre un TCB que NUNCA corre: si el parche faltara, la base mala queda en un
+     * hilo muerto y el arranque lo dice en vez de caerse.  orch igual filtra lo que pide el invitado
+     * (TASK_SIZE_MAX en arch_prctl y clone); esto es lo que queda debajo. */
+    {
+        vka_object_t t;
+        if (vka_alloc_tcb(&g_vka, &t) == 0) {
+            int bad = seL4_TCB_SetTLSBase(t.cptr, 0x0000800000000000ull);
+            int ok  = seL4_TCB_SetTLSBase(t.cptr, 0x00007f0000000000ull);
+            if (bad == seL4_InvalidArgument && ok == seL4_NoError)
+                printf("[orch] kernel 0006 · SetTLSBase rechaza la base no canonica (rc=%d) y acepta una de usuario\n", bad);
+            else
+                printf("[orch] kernel 0006 · VIOLADO · SetTLSBase no canonica rc=%d, de usuario rc=%d · el kernel no tiene el parche\n",
+                       bad, ok);
+            vka_free_object(&g_vka, &t);
+        }
+    }
+
     /* L3b-T1: allocate the shared fault EP (one EP services ALL sotBoxes,
      * dispatched by badge = slot_index + 1). */
     vka_object_t fault_ep_obj;
