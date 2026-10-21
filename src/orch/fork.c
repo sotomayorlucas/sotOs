@@ -180,6 +180,54 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
     return shared;
 }
 
+/* EL HIJO SOBREVIVE AL DUEÑO DE SU TEXTO.
+ *
+ * Un hijo de fork ejecuta el TEXT+RODATA del dueño: caps derivadas RO de frames de la arena del dueño
+ * (share_region_ro).  Cuando el dueño sale, su arena se revoca y esos frames dejan de existir, asi que
+ * sotbox_destroy mataba antes a cada compartidor (SIGKILL, 137).  En Linux un hijo sobrevive al padre: un
+ * `nohup cmd &` seguido de `exit`, o el doble fork de un demonio, terminaban en el acto aca, y eso se ve.
+ *
+ * Aca, antes del revoke, cada pagina compartida de `sh` se reemplaza por un frame NUEVO de su propia arena
+ * con el mismo contenido, mapeado igual (lectura y ejecucion, como gm_share_page_ro), y se borra la cap
+ * derivada.  El invitado no corre mientras tanto (orch y las cajas comparten UN vCPU: el mismo supuesto que
+ * threading.c y jobctl.c), asi que el instante sin mapeo no lo ve nadie.  Cuesta un frame por pagina de texto
+ * (~270 para busybox) de la arena del hijo, y solo cuando el dueño se va primero.
+ * Devuelve las paginas copiadas, o -1 si algo fallo: el llamador cae al camino viejo (matarlo), porque el
+ * hijo puede haber quedado con parte del texto propio y parte del que se revoca. */
+int sotbox_fork_text_detach(lucas_state_t *sh)
+{
+    static uint8_t page[4096];
+    if (!sh || !sh->forked || sh->text_owner_slot < 0 || sh->ro_shared_hi <= sh->ro_shared_lo) return -1;
+    int copied = 0;
+    for (uintptr_t p = sh->ro_shared_lo & ~0xFFFUL; p < sh->ro_shared_hi; p += 4096) {
+        sot_cap_t old = gm_frame(sh, p);
+        if (!old) continue;                                     /* el padre no la tenia mapeada: no se compartio */
+        void *src = gm_peek_ro(sh, old);
+        if (!src) { printf("[fork] text detach · peek(0x%lx) fallo\n", (unsigned long)p); return -1; }
+        memcpy(page, src, sizeof(page));
+        gm_unpeek(sh, src);
+        gm_unmap_pages(sh, p, 1, 0);                            /* el registro se va; la cap derivada, abajo */
+        gm_res_t res = gm_reserve(sh, p, 4096, sot_CanRead, 1);
+        if (res.res == NULL) { printf("[fork] text detach · reserve_at(0x%lx) fallo\n", (unsigned long)p); return -1; }
+        if (gm_new_pages(sh, p, 1, res) != 0) {
+            printf("[fork] text detach · new page at 0x%lx fallo (arena llena?)\n", (unsigned long)p);
+            gm_unreserve(sh, res);
+            return -1;
+        }
+        gm_unreserve(sh, res);                                  /* el mapeo queda (ver gm_fork_page) */
+        sot_cap_t nw = gm_frame(sh, p);
+        void *dst = nw ? gm_peek(sh, nw) : NULL;
+        if (!dst) { printf("[fork] text detach · peek de la pagina nueva 0x%lx fallo\n", (unsigned long)p); return -1; }
+        memcpy(dst, page, sizeof(page));
+        gm_unpeek(sh, dst);
+        gm_slot_free(sh, old);                                  /* la cap derivada del frame del dueño */
+        ++copied;
+    }
+    sh->text_owner_slot = -1;           /* ahora es dueño de su texto (sus hijos ya lo comparten de el) */
+    sh->ro_shared_lo = sh->ro_shared_hi = 0;
+    return copied;
+}
+
 
 /* Storage for child sotBoxes.  We support at most SOTBOX_MAX_SLOTS-1 children
  * (slot 0 always belongs to the first parent from lucas_run_l1). */

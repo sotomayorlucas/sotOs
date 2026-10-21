@@ -853,6 +853,28 @@ static void t_open_lowest_fd(void)
     if (fd > 0) (void)S1(N_close, fd);
     check("open-lowest-fd"); outs("fd="); outd(fd); endl();
 }
+/* Un hijo sobrevive al padre que se va: el hijo de la sonda ejecuta /bin/sh, que deja un subshell en segundo plano
+ * y sale enseguida; el subshell escribe en el pipe un segundo despues.  En el señuelo ese subshell corre el TEXT del
+ * sh (caps derivadas de su arena): al irse el sh se lo mataba con el; ahora se le copia el texto.  Linux: "vivo". */
+static void t_orphan_survives(void)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 p = S0(N_fork);
+    if (p == 0) {
+        (void)S2(N_dup2, pfd[1], 1); (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+        const char *av[4] = { "sh", "-c", "(sleep 1; echo vivo) & exit 0", 0 };
+        const char *ev[2] = { "PATH=/usr/bin:/bin", 0 };
+        (void)S3(N_execve, "/bin/sh", av, ev);
+        (void)S1(N_exit_group, 127);
+    }
+    (void)S1(N_close, pfd[1]);
+    i64 st = wait_status(p, 0, 0);
+    char b[16]; memset(b, 0, sizeof b);
+    i64 n = S3(N_read, pfd[0], b, sizeof b - 1);   /* vuelve con "vivo\n", o con 0 si el subshell murio */
+    (void)S1(N_close, pfd[0]);
+    check("orphan-survives-owner"); outs("sh="); outd((st >> 8) & 0xff); outs(" vivo="); outd(n == 5 && b[0] == 'v'); endl();
+}
+
 /* arch_prctl con una base FS/GS fuera del espacio de usuario: EPERM en Linux (TASK_SIZE_MAX).  En el señuelo la de GS
  * llegaba al kernel por REGS_WRITE sin validar, y en el cambio de contexto siguiente el wrmsr de una base no canonica
  * era un #GP en ring 0.  Corre en un hijo: si el señuelo la aceptara, el que queda con la base mala es el hijo. */
@@ -925,7 +947,7 @@ int cmain(long argc, char **argv)
     t_stop_nanosleep_resume(); t_stop_poll_resume(); t_stop_epoll_eintr(); t_poll_signal_eintr(0); t_poll_signal_eintr(1);
     t_cpu_split(); t_cpu_children(); t_pidfd_getfd_kinds(dir); t_eventfd_block();
     t_abs_sleep_after_eintr(); t_futex_abs_timeout();
-    t_open_lowest_fd();
+    t_open_lowest_fd(); t_orphan_survives();
     t_archprctl_noncanon(); t_read_into_text(); t_sigreturn_noframe();
     (void)S1(N_rmdir, dir);
     outs("DONE\n"); oflush();

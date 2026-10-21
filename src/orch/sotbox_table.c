@@ -728,6 +728,16 @@ void sotbox_destroy(int slot) {
         lucas_state_t *sh = g_slots[s];
         if (!sh || !sh->forked || sh->text_owner_slot != slot) continue;
         if (!sh->sot_objects_owned) continue;   /* already torn down */
+        /* Primero, lo que haria Linux: el hijo sigue.  Se le copia el texto a su arena (fork.c). */
+        {
+            extern int sotbox_fork_text_detach(lucas_state_t *);
+            int n = sotbox_fork_text_detach(sh);
+            if (n >= 0) {
+                printf("[p2a] TEXT sharer slot=%d pid=%d · el dueño slot=%d pid=%d se va: %d pagina(s) de texto"
+                       " copiadas a su arena · sigue corriendo\n", s, sh->synthetic_pid, slot, st->synthetic_pid, n);
+                continue;
+            }
+        }
         printf("[p2a] ORDERED-TEARDOWN · owner slot=%d pid=%d revoking → first reaping"
                " TEXT sharer slot=%d pid=%d\n",
                slot, st->synthetic_pid, s, sh->synthetic_pid);
