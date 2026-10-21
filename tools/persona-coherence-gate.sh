@@ -403,7 +403,8 @@ fi
 # particular que un nombre que NO existe deje la politica como estaba: el
 # selector viejo caia a round-robin en silencio, o sea que un tipeo del
 # operador le cambiaba la identidad al box sin decirlo.
-if LC_ALL=C grep -qa 'sotshell] persona «' "$SLOG"; then
+# (la consola paso al ingles: «persona 'x' is not in the catalog»; antes era «persona «x»…»)
+if LC_ALL=C grep -qaE "sotshell\] persona ('|«)" "$SLOG"; then
     ok "un nombre de persona inexistente se RECHAZA y lista el catalogo"
 else
     tell "el camino de nombre invalido de \`persona\` no dejo rastro en la consola"
