@@ -168,6 +168,9 @@ static void wal_note_full(uint64_t cursor, uint32_t len, uint64_t cap, uint32_t 
 
 /* Public getter · PR 3-4 writer hooks use this rather than the file-static. */
 uint64_t sotfs_wal_cursor(void) { return g_wal_cursor; }
+/* Donde empieza el log vigente (la mitad activa, o la region entera en el formato legado).  Con sotfs_wal_cursor()
+ * delimita lo que hay que leer: lo que esta despues del cursor es de una generacion anterior. */
+uint64_t sotfs_wal_active_base(void) { return g_wal_base; }
 /* libsot · the WAL record sequence counter (== total records appended + 1) ·
  * read by `sotctl wal` for the deception-timeline status. */
 uint64_t sotfs_wal_seq(void) { return g_wal_seq; }
@@ -468,6 +471,20 @@ int sotfs_wal_compact(void)
             g_compacting = 0; return -5;
         }
     }
+    /* Y EL RESTO DE LA MITAD.  Esta mitad tiene el log de hace DOS compactaciones, frames con seq y CRC validos.  Lo nuevo
+     * se escribe desde el principio y deja esa cola detras del cursor; como los registros del grafo miden todos lo mismo,
+     * el primer frame viejo queda alineado justo donde termina el nuevo y el replay lo aplicaba: un unlink o un create de
+     * otra epoca sobre el arbol vigente (tests/host: sotfs_wal_compact_unit, 2471 registros en vez de ~20).  El replay
+     * tambien corta donde el seq deja de crecer, para las imagenes que ya tienen esa cola. */
+    {
+        static const uint8_t zero[4096];
+        for (uint64_t o = nbase + sizeof(sotfs_wal_v2_header_t); o < nlimit; o += sizeof(zero)) {
+            const uint64_t n = nlimit - o < sizeof(zero) ? nlimit - o : sizeof(zero);
+            if (g_storage.ops->write_block(g_storage.backend_state, o, zero, (uint32_t)n) < 0) {
+                g_compacting = 0; return -5;
+            }
+        }
+    }
 
     g_wal_base = nbase; g_wal_limit = nlimit;
     g_wal_cursor = nbase + WAL_EPOCH_FRAME_BYTES;   /* epoch frame goes at nbase, last */
@@ -582,7 +599,8 @@ int sotfs_wal_compact(void)
     uint32_t carried = 0, cdropped = 0;
     {
         const uint64_t safe = (o_base < nbase && o_limit > nbase) ? nbase : o_limit;
-        wal_carry_nonfs(o_base, safe, &carried, &cdropped);
+        /* hasta el cursor: lo que sigue es de una generacion anterior y entraria al log nuevo con seq nuevo */
+        wal_carry_nonfs(o_base, safe < o_cur ? safe : o_cur, &carried, &cdropped);
     }
 
     /* THE EPOCH FRAME, LAST. Until it lands this half is not current. */
@@ -1033,6 +1051,12 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
      * and the summary line said "applied N" as if nothing had happened. */
     uint32_t failed = 0;
     uint64_t last_seq = 0;
+    /* EL LOG TERMINA DONDE EL SEQ DEJA DE CRECER.  Los seq son globales y cada frame lleva uno mayor que el anterior; un
+     * frame con uno menor es de una generacion vieja que quedo detras del ultimo (ver la compactacion).  La excepcion es
+     * el frame de EPOCA, que se escribe ULTIMO al principio de la mitad: lleva el seq mas alto de la compactacion y no
+     * entra en la cuenta.  max_seq es lo que sigue el contador al terminar. */
+    uint64_t max_seq = 0;
+    int stale = 0;
 
     while (off + sizeof(sotfs_wal_v2_header_t) <= cap) {
         sotfs_wal_v2_header_t hdr;
@@ -1041,6 +1065,11 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
         if (rc < 0) break;
         if (hdr.seq == 0 || hdr.len < sizeof(hdr)) break;  /* end of WAL · zeroed/unwritten slot */
         if (off + hdr.len > cap) break;
+        if (hdr.seq > max_seq) max_seq = hdr.seq;
+        if (hdr.kind != (uint32_t)SOTFS_WAL_KIND_EPOCH) {
+            if (last_seq && hdr.seq <= last_seq) { stale = 1; break; }
+        }
+        if (hdr.kind == (uint32_t)SOTFS_WAL_KIND_EPOCH) { off += hdr.len; continue; }
 
         /*  · skip non-FS kinds · PR 6 routes them to per-subsystem replays. */
         if (hdr.kind >= SOTFS_WAL_KIND_PROCD_MUT) {
@@ -1085,7 +1114,10 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
     /* Position the write cursor past the last good record · future
      * appends overwrite the partial / zeroed tail. */
     g_wal_cursor = off;
-    if (last_seq >= g_wal_seq) g_wal_seq = last_seq + 1;
+    if (max_seq >= g_wal_seq) g_wal_seq = max_seq + 1;
+    if (stale)
+        printf("[wal] replay · el log termina en seq=%lu · detras queda un log de una generacion anterior (ignorado; "
+               "la proxima compactacion lo borra)\n", (unsigned long)last_seq);
 
 #ifdef SOTOS_WAL_TEAR_NTH
     /* Arm the tear only on a virgin WAL · see wal_tear_point() for why. This
@@ -1255,7 +1287,7 @@ int sotfs_wal_export(char *buf, int cap, int max_records) {
      * is the tool the carry-forward in compaction exists to protect, so it had
      * better read what compaction actually wrote. */
     uint64_t off = g_wal_base;
-    const uint64_t end = g_wal_limit;
+    const uint64_t end = g_wal_cursor;   /* despues del cursor: otra generacion */
     int n = 0;
     while (off + sizeof(sotfs_wal_v2_header_t) <= end &&
            n < max_records && pos < cap - 96) {
@@ -1308,7 +1340,7 @@ uint64_t sotfs_wal_find_last_checkpoint(void) {
      * honest answer on a compacted half is 'the start of it'. */
     if (!g_initialised) return g_wal_base;
     uint64_t off = g_wal_base;
-    const uint64_t cap = g_wal_limit;
+    const uint64_t cap = g_wal_cursor;   /* despues del cursor: otra generacion */
     uint64_t last_ck = g_wal_base;
     while (off + sizeof(sotfs_wal_v2_header_t) <= cap) {
         sotfs_wal_v2_header_t hdr;
