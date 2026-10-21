@@ -1773,6 +1773,10 @@ test-lucas-abi-probe:
 test-lucas-pentest:
     python3 tools/lucas-pentest-gate.py
 
+# Fuzzing de la superficie de syscalls desde la sesion del atacante (ver tools/sysfuzz-gate.py).
+test-sysfuzz:
+    python3 tools/sysfuzz-gate.py
+
 # Fase 8 · instala el plano de gestion en el usuario actual (sin root): `just install-host --dry-run` muestra que haria.  Ver docs/operations.md.
 install-host *args:
     tools/install-host.sh {{args}}

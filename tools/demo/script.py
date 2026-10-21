@@ -103,6 +103,12 @@ GRAPH_END = r"\[graph\] END"                 # observado: sottrace graph
 # es LA falla catastrofica, y se detectaba solo de rebote porque venia
 # acompanada de un code=139. Un abort sin 139 habria pasado en verde.
 HOST_FAULTS = (
+    # El KERNEL cayo (excepcion en modo supervisor): la maquina entera paro y QEMU sale con 35.
+    r"PANIC: ",
+    # Un hilo SIN manejador de fallas cayo: ningun hilo del invitado esta en ese caso (orch atiende
+    # sus fallas), asi que es el orquestador o un servidor.  El kernel sigue; el sensor no.  Las
+    # pruebas del arranque del kernel terminan en "-> program ended", que es otra cosa.
+    r"-> thread \d+ ended",
     r"seL4 root server abort",
     r"slot is not free",
     r"Invocation of invalid cap",

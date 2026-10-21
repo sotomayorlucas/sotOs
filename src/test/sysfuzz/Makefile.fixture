@@ -1,0 +1,11 @@
+# sysfuzz · fuzzer de syscalls que corre dentro de la sesion del atacante.
+# NO va en la imagen (seria una huella): tools/sysfuzz-gate.py lo compila en el
+# host y la sesion lo baja por la red, como haria un atacante con su herramienta.
+#
+# -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns · sin libc no
+# hay memset/strlen, y gcc los inventaria a partir de los bucles.
+sysfuzz.bin: sysfuzz.c
+	gcc -no-pie -nostdlib -static -ffreestanding -fno-builtin \
+	    -fno-tree-loop-distribute-patterns -fno-stack-protector \
+	    -Wl,--build-id=none -O2 -Wall -o sysfuzz.bin sysfuzz.c
+	strip sysfuzz.bin
