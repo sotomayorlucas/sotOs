@@ -1,5 +1,7 @@
+#ifndef VIRTIO_MOUSE_HOST_TEST       /* el test de host compila solo la parte pura: gm.h trae el estado de lucAs */
 #include <lucas/gm.h>
 #include <orch/oframe.h>
+#endif
 #include <orch/virtio_mouse.h>
 #include <stdint.h>
 
