@@ -516,9 +516,14 @@ demo-live-cue profile="safe" *args:
 
 # Vuelve sotfs.img al estado limpio entre visitantes: cada corrida deja el
 # `pwned` del atacante y su capa de sesion, y con eso a1.recheck falla.
-# La copia limpia lleva los binarios del ultimo build; si recompilas, el orden
-# es demo-reset -> just build (el build re-empaqueta el binstore en sotfs.img)
-# y despues `demo-reset save` para que la copia limpia tenga lo nuevo.
+# La copia limpia aporta el ESTADO del FS (rwbin, WAL y datos); las regiones de
+# solo lectura que arma el build (stdlib, binstore y sysroot: todo lo que esta
+# antes de SOTFS_RWBIN_OFFSET) se conservan de la imagen actual.  Antes salian
+# tambien de la copia limpia: un demo-reset despues de `just build` devolvia los
+# binarios del dia en que se guardo la copia, en silencio (en la rama seL4 la
+# demo y los gates corrieron asi un sotshell viejo y un binstore sin las DLL de
+# daVE; aca, ver el commit).
+# `demo-reset save` sigue siendo la forma de cambiar el estado limpio.
 demo-reset mode="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -532,8 +537,17 @@ demo-reset mode="":
     fi
     [[ -z "{{mode}}" ]] || { echo "uso: just demo-reset [save]"; exit 2; }
     [[ -f "$clean" ]] || { echo "falta $clean"; exit 1; }
-    cp --sparse=always "$clean" "$img"
-    echo "sotfs.img limpia · listo para just demo-live arsenal"
+    if [[ ! -f "$img" ]]; then
+        cp --sparse=always "$clean" "$img"
+        echo "sotfs.img limpia · OJO: no habia imagen armada, los binarios son los de la copia limpia (corre just build)"; exit 0
+    fi
+    mib=$(sed -n 's/^#define SOTFS_RWBIN_OFFSET *(\([0-9]*\)u \* 1024u \* 1024u).*/\1/p' include/sotfs/layout.h)
+    [[ -n "$mib" ]] || { echo "no pude leer SOTFS_RWBIN_OFFSET de include/sotfs/layout.h"; exit 1; }
+    cp --sparse=always "$clean" "$img.reset"
+    # sin conv=sparse: un bloque en cero del build tiene que pisar lo que hubiera en la copia limpia
+    dd if="$img" of="$img.reset" bs=1M count="$mib" conv=notrunc status=none
+    mv "$img.reset" "$img"
+    echo "sotfs.img limpia (binarios del ultimo build, primeros $mib MiB) · listo para just demo-live arsenal"
 
 # Contratos del guion y del escenario · no arranca QEMU.
 test-demo-script:
