@@ -14,6 +14,8 @@ refers to the current seL4 take:
   (5:40, profile `showcase-net`, 56/56 beats PASS, zero host faults, seL4
   7bc51cc0). Its serial and per-beat report are in
   `evidence/demo/auto-20261021-042426/`.
+- Act 3c (the next host): `docs/operations/arsenal-footage/2026-10-21-sel4/sel4-pivot-en.mp4`
+  (profile `pivot`, recorded on its own).
 - Act 5 (daVE, Windows):
   `docs/operations/arsenal-footage/2026-10-21-sel4/sel4-dave-en.mp4` (0:37,
   profile `dave` = `dave demo` on the operator console, PASS, zero host
@@ -217,6 +219,27 @@ footage serial; `just test-lucas-pentest` → 27/27.)*
 
 > *(Say once, here:)* "Egress is a deployment decision: on, guarded, or off.
 > For this recording it's on."
+
+### Act 3c — the next host (~2:00)
+
+**[FOOTAGE · Act 3c take, beats `a3p.*`]**
+
+- banner — "Attackers don't stay on the first box. Here's where this one goes
+  next."
+- `grep ssh /root/.ash_history` — freeze on `ssh deploy@10.0.4.12`:
+  > "The root's shell history names the next host."
+- `ssh deploy@10.0.4.12` — "They follow it, and they're in."
+- `hostname; id; uname -a` — freeze:
+  > "A different machine: another hostname, a Debian kernel, and the user they
+  > logged in as — deploy, not root."
+- `head -2 /etc/os-release` — "Debian, not Alpine. Every identity surface moved
+  together."
+- `cut -d' ' -f1-2 ~/.ssh/known_hosts` — "And this host points further in."
+- `exit`, `hostname` — "Exit, and they're back where they started, as root
+  again."
+- operator `anomaly-log` — "On the operator side, the pivot is on the record.
+  And there was no second machine: the same box changed persona — no new VM,
+  not a single packet."
 
 ### Act 4 — what an evasive binary asks (~1:00)
 

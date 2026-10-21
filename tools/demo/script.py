@@ -655,6 +655,76 @@ ACT3_NET = [
     ),
 ]
 
+# ── ACTO 3c (pivot) · EL HOST SIGUIENTE ─────────────────────────────────────
+#
+# El atacante no se queda en la primera caja.  La carnada de la persona (la
+# .ash_history del root nombra `ssh deploy@10.0.4.12`) lo lleva al vecino, y
+# el intercept de execve (src/orch/execve.c) le cambia la persona de la sesion
+# a Debian (debian-app-01) sin segunda caja ni paquete; `exit` lo devuelve al
+# host de origen.  Cada superficie de identidad se mira por separado, como en
+# tools/lateral-pivot-gate.sh.  Se graba solo (perfil "pivot").
+ACT3_PIVOT = [
+    Beat(
+        key="a3p.frame", act=3, view="operator",
+        send="banner ACT 3c - THE NEXT HOST",
+        say="Attackers don't stay on the first box. Here's where this one goes next.",
+        expect=OPERATOR_PROMPT, budget=20, settle=1.5,
+    ),
+    Beat(
+        key="a3p.back", act=3, view="attacker",
+        say="The attacker's shell.",
+        expect=BOOT_READY, budget=90, settle=2.0,
+    ),
+    Beat(
+        key="a3p.hist", act=3, view="attacker",
+        send="grep ssh /root/.ash_history",
+        say="The admin's shell history names the next host.",
+        expect=r"ssh deploy@10\.0\.4\.12", budget=20, settle=2.0,
+    ),
+    Beat(
+        key="a3p.ssh", act=3, view="attacker",
+        send="ssh deploy@10.0.4.12",
+        say="They follow it, and they're in.",
+        expect=r"debian-app-01", budget=30, settle=2.5,
+    ),
+    Beat(
+        key="a3p.who", act=3, view="attacker",
+        send="hostname; id; uname -a",
+        say="A different machine: another hostname, another user, another kernel.",
+        expect=r"uid=1000\(deploy\) gid=1000\(deploy\)", budget=20, settle=2.0,
+    ),
+    Beat(
+        key="a3p.os", act=3, view="attacker",
+        send="head -2 /etc/os-release",
+        say="Debian, not Alpine. Every identity surface moved together.",
+        expect=r"Debian", budget=20, settle=2.0,
+    ),
+    Beat(
+        key="a3p.next", act=3, view="attacker",
+        send="cut -d' ' -f1-2 ~/.ssh/known_hosts",
+        say="And this host points further in.",
+        expect=r"10\.0\.4\.20 ssh-rsa", budget=20, settle=2.0,
+    ),
+    Beat(
+        key="a3p.exit", act=3, view="attacker",
+        send="exit",
+        say="Exit...",
+        expect=SHELL_PROMPT, budget=20, settle=1.0,
+    ),
+    Beat(
+        key="a3p.home", act=3, view="attacker",
+        send="hostname",
+        say="...and they're back where they started.",
+        expect=r"prod-db-01", budget=20, settle=2.0,
+    ),
+    Beat(
+        key="a3p.op", act=3, view="operator",
+        send="anomaly-log",
+        say="On the operator side, the pivot is on the record.",
+        expect=r"LATERAL PIVOT", budget=20, settle=3.0,
+    ),
+]
+
 VERIFIED = ("short", "safe")
 
 # El perfil que corre quien escribe el comando sin pensar. Tiene que ser uno
@@ -693,6 +763,8 @@ PROFILES = {
     "showcase-net": ACT1 + ACT2_OFFLINE + ACT3_HANDS + ACT3_NET + ACT4,
     # El Acto 5 solo, para grabarlo aparte (ver el comentario de ACT5_DAVE).
     "dave": ACT5_DAVE,
+    # El acto 3c solo (pivot lateral), para grabarlo aparte.
+    "pivot": ACT3_PIVOT,
 }
 
 
