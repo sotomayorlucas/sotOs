@@ -5,6 +5,7 @@
 #include "policy.h"
 #include "../nt/io.h"
 #include <string.h>
+#include "hw_persona.h"
 
 /* Escribe `n` bytes en la memoria de la caja que hizo la llamada.
  *
@@ -328,10 +329,139 @@ static void read_oa_name(const dave_deception_ctx_t *ctx, uint64_t oa,
     out[n] = 0;
 }
 
+/* ── LOS VALORES de VM · no solo las claves ───────────────────────────────
+ *
+ * Esconder la clave `Software\VMware` no alcanza: `HARDWARE\DESCRIPTION\System` existe en TODA maquina Windows, y sus valores
+ * (`SystemBiosVersion`, `Identifier`) son lo que una muestra lee para saber en que firmware corre.  Si dicen «QEMU», la politica
+ * «sandbox limpio» mentiria con las claves y diria la verdad con los valores, que es el tipo de incoherencia que delata.
+ *
+ * Despues de un NtQueryValueKey exitoso sobre uno de estos nombres, si el dato nombra a un hipervisor, se REESCRIBE EN SITIO con
+ * lo que contesta una maquina fisica comun.  En sitio y sin cambiar `DataLength` a proposito: el llamador ya dimensiono su buffer
+ * con el largo verdadero (por eso la semilla trae relleno de ceros: ver dave_reg_seed), y cambiarlo rompe el protocolo de
+ * dos llamadas (primero el tamaño, luego el dato).  Si lo que va a escribir no cabe, no toca nada. */
+/* `when` (opcional, en minusculas) desempata cuando DOS claves distintas usan el MISMO nombre de valor: `Identifier` es el de la
+ * maquina en HARDWARE\DESCRIPTION\System y el del DISCO en HARDWARE\DEVICEMAP\Scsi\...  El funtor ve el nombre del valor, no la ruta
+ * de la clave, asi que se mira el DATO: el del disco dice «harddisk».  Las entradas con `when` van primero. */
+typedef struct { const char *name; const char *persona; const char *when; } vm_value_t;
+static const vm_value_t g_vm_values[] = {
+    { "Identifier",        DHW_DISK_PERSONA,      "harddisk" },
+    { "DriverDesc",        DHW_NIC_PERSONA,       NULL },
+    { "Description",       DHW_NIC_PERSONA,       NULL },
+    { "ProviderName",      DHW_NIC_PROVIDER_PERSONA, NULL },
+    { "ComponentId",       DHW_NIC_COMPONENT_PERSONA, NULL },
+    { "NetworkAddress",    DHW_NIC_MAC_PERSONA,   NULL },
+    { "SystemBiosVersion", DHW_REG_BIOS_VERSION,  NULL },  /* de hw_persona.h · la MISMA maquina que describe la tabla SMBIOS (dave/nt/info.c) */
+    { "Identifier",        DHW_REG_IDENTIFIER,    NULL },
+    { NULL, NULL, NULL },
+};
+/* `ven_1af4` es el fabricante PCI de virtio (Red Hat) y `525400` es el OUI de QEMU en la MAC: el `ComponentId` y el
+ * `NetworkAddress` no nombran a ningun hipervisor en letras, lo nombran en numeros, y sin estos marcadores los dos valores
+ * pasarian el filtro diciendo la verdad. */
+static const char *g_vm_data_markers[] = { "qemu", "vbox", "vmware", "xen", "bochs", "virtual", "hyper-v", "virtio",
+                                           "red hat", "ven_1af4", "525400", NULL };
+
+static void read_us_name(const dave_deception_ctx_t *ctx, uint64_t us, char *out, size_t cap)
+{
+    out[0] = 0;
+    if (!ctx || !ctx->box || !us) return;
+    dave_io_ctx_t *c = ctx->box;
+    uint16_t len = 0; uint64_t buf = 0;
+    if (c->mem.read(c->mem.user, us, &len, 2) != 0) return;
+    if (c->mem.read(c->mem.user, us + 8, &buf, 8) != 0) return;
+    if (!buf || !len) return;
+    size_t n = len / 2;
+    if (n >= cap) n = cap - 1;
+    for (size_t i = 0; i < n; ++i) {
+        uint16_t w = 0;
+        if (c->mem.read(c->mem.user, buf + i * 2, &w, 2) != 0) break;
+        out[i] = w < 0x80 ? (char)w : '?';
+    }
+    out[n] = 0;
+}
+
+/* ¿El dato (UTF-16LE con relleno) contiene `needle` (en minusculas)? */
+static int data_contains(const uint8_t *d, size_t n, const char *needle)
+{
+    char low[96]; size_t m = 0;
+    for (size_t i = 0; i + 1 < n && m < sizeof(low) - 1; i += 2) {
+        char ch = d[i + 1] == 0 ? (char)d[i] : '?';
+        if (ch >= 'A' && ch <= 'Z') ch += 32;
+        low[m++] = ch;
+    }
+    low[m] = 0;
+    size_t l = 0; while (needle[l]) l++;
+    for (size_t i = 0; i + l <= m; ++i) {
+        size_t j = 0; while (j < l && low[i + j] == needle[j]) j++;
+        if (j == l) return 1;
+    }
+    return 0;
+}
+
+static int data_names_a_vm(const uint8_t *d, size_t n)
+{
+    char low[96]; size_t m = 0;
+    for (size_t i = 0; i + 1 < n && m < sizeof(low) - 1; i += 2) {      /* UTF-16LE -> ASCII en minuscula; el resto es relleno */
+        char ch = d[i + 1] == 0 ? (char)d[i] : '?';
+        if (ch >= 'A' && ch <= 'Z') ch += 32;
+        low[m++] = ch;
+    }
+    low[m] = 0;
+    for (int k = 0; g_vm_data_markers[k]; ++k) {
+        size_t l = 0; while (g_vm_data_markers[k][l]) l++;
+        for (size_t i = 0; i + l <= m; ++i) {
+            size_t j = 0; while (j < l && low[i + j] == g_vm_data_markers[k][j]) j++;
+            if (j == l) return 1;
+        }
+    }
+    return 0;
+}
+
+/* NtQueryValueKey(KeyHandle, ValueName*, Class, Buffer, Length, ResultLength*)
+ *   Class 1 (Full):    TitleIndex(4) Type(4) DataOffset(4) DataLength(4) NameLength(4) Name...  ; el dato en Buffer+DataOffset
+ *   Class 2 (Partial): TitleIndex(4) Type(4) DataLength(4) Data...                              ; el dato en Buffer+12 */
+static uint32_t scrub_vm_value(const dave_deception_ctx_t *ctx, uint32_t st)
+{
+    if (st != DAVE_NT_STATUS_SUCCESS || !ctx->args || ctx->argc < 6 || !ctx->box) return st;
+    dave_io_ctx_t *c = ctx->box;
+    char name[64];
+    read_us_name(ctx, ctx->args[1], name, sizeof(name));
+    uint64_t cls = ctx->args[2], buf = ctx->args[3];
+    uint32_t hdr[5] = {0};
+    uint64_t data_at; uint32_t dlen;
+    if (cls == 2) {
+        if (c->mem.read(c->mem.user, buf, hdr, 12) != 0) return st;
+        data_at = buf + 12; dlen = hdr[2];
+    } else if (cls == 1) {
+        if (c->mem.read(c->mem.user, buf, hdr, 20) != 0) return st;
+        data_at = buf + hdr[2]; dlen = hdr[3];
+    } else {
+        return st;
+    }
+    if (dlen == 0 || dlen > 256) return st;
+    uint8_t d[256];
+    if (c->mem.read(c->mem.user, data_at, d, dlen) != 0) return st;
+    if (!data_names_a_vm(d, dlen)) return st;
+    const char *persona = NULL;
+    for (int i = 0; g_vm_values[i].name && !persona; ++i) {
+        if (!(str_ieq_prefix(name, g_vm_values[i].name) && name[strlen(g_vm_values[i].name)] == 0)) continue;
+        if (g_vm_values[i].when && !data_contains(d, dlen, g_vm_values[i].when)) continue;
+        persona = g_vm_values[i].persona;
+    }
+    if (!persona) return st;
+    size_t pl = strlen(persona);
+    if (dlen < (pl + 1) * 2) return st;                                  /* no cabe: no se toca */
+    memset(d, 0, dlen);
+    for (size_t i = 0; i < pl; ++i) d[i * 2] = (uint8_t)persona[i];
+    (void)box_write(ctx, data_at, d, dlen);
+    return st;
+}
+
 static uint32_t f_hide_vm_registry(void *u, const dave_deception_ctx_t *ctx,
                                    uint32_t st, uint64_t *out)
 {
     (void)u; (void)out;
+    if (ctx->name && !strcmp(ctx->name, "NtQueryValueKey"))
+        return scrub_vm_value(ctx, st);
     /* NtOpenKey(*Key, Access, OA) · NtCreateKey(*Key, Access, OA, ...)
      * El OA esta en args[2] en las dos. */
     if (!ctx->args || ctx->argc < 3) return st;

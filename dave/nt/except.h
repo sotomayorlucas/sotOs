@@ -106,6 +106,9 @@ typedef struct {
      * misma señal que un hilo que arranca fuera, y por el mismo motivo. */
     uint32_t   n_apc_outside_module;
     uint32_t   n_apc_delivered;
+    /* SEH de x64 · el despachador de usuario tambien recorre los MARCOS (__except, catch de C++), asi que hay a quien entregar
+     * aunque no haya VEH.  Lo pone la caja para PE32+; en 0, sin VEH no se despacha (lo de antes). */
+    uint8_t  seh_frames;
 } dave_exc_t;
 
 void dave_exc_init(dave_exc_t *e);
@@ -123,6 +126,10 @@ int      dave_exc_remove_veh(dave_exc_t *e, uint64_t handle);
  * Devuelve 1 si hay que despachar, 0 si no hay manejador y la caja tiene que
  * morir.  Que sean dos respuestas y no un codigo de error es a proposito: el
  * llamador tiene que decidir entre dos cosas muy distintas. */
+/* Escribe un CONTEXT (CONTEXT_FULL, cs/ss de usuario) en `at` · lo usa la caja para el
+ * contexto inicial que LdrInitializeThunk continua. */
+int dave_exc_put_context(dave_io_ctx_t *c, uint64_t at, const dave_exc_regs_t *r);
+
 int dave_exc_raise(dave_io_ctx_t *c, dave_exc_t *e, uint32_t code,
                    uint64_t addr, const dave_exc_regs_t *in,
                    uint64_t dispatcher, dave_exc_regs_t *out);

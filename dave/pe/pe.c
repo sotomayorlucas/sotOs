@@ -242,6 +242,7 @@ int dave_pe_parse(const uint8_t *buf, size_t len, dave_pe_image_t *out)
     out->subsystem      = subsys;
     out->dll_characteristics = dllch;
     out->is_dll         = (characteristics & 0x2000) ? 1 : 0;  /* IMAGE_FILE_DLL */
+    out->file_characteristics = (uint16_t)characteristics;
 
     /* Directorios · el array arranca en opt+112 y cada entrada son 8 bytes.
      * n_dirs viene del archivo, asi que se acota: 16 es el maximo del formato
@@ -527,7 +528,12 @@ int dave_pe_layout(const uint8_t *file, size_t file_len,
      * memoria que no es suya.  Cargarlo igual es peor que rechazarlo: el
      * proceso arranca y se corrompe en el primer uso de una direccion
      * absoluta, lejos de la causa. */
-    if (delta != 0 && (img->reloc_rva == 0 || img->reloc_size == 0))
+    /* LA REGLA DE WINDOWS · lo que impide rebasar es la bandera IMAGE_FILE_RELOCS_STRIPPED, no la falta de directorio: una imagen
+     * sin direcciones absolutas (todo relativo a RIP, como el user32 propio de daVE) no tiene NADA que reubicar y el enlazador omite
+     * la seccion vacia.  Con la bandera puesta, si: rechazarla.  Y un EXE sin .reloc tambien (dave_pe_unit grupo 17: hello.exe tiene
+     * punteros absolutos sin la bandera; un EXE se carga en su base, asi que rebasarlo es la excepcion que se paga cara). */
+    if (delta != 0 && (img->reloc_rva == 0 || img->reloc_size == 0) &&
+        ((img->file_characteristics & 0x0001) || !img->is_dll))
         return DAVE_PE_E_NO_RELOC;
 
     /* CERO PRIMERO, y es lo que garantiza dos cosas distintas: la cola virtual

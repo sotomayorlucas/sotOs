@@ -1,3 +1,4 @@
+#include "../../dave/deception/hw_persona.h"
 /*
  * daVE · la caja de ABI NT dentro de orch · Hito 1a
  *
@@ -36,6 +37,10 @@
 #include "../../dave/nt/module.h"
 #include "../../dave/nt/peb.h"
 #include "../../dave/vm/vad.h"
+#include <persona/persona.h>
+#include "../../dave/nt/nls.h"
+#include "dave_dll.h"
+#include <sotfs/binstore.h>
 #include "../../dave/fs/store.h"
 #include "../../dave/reg/store.h"
 #include "../../dave/nt/except.h"
@@ -68,6 +73,18 @@ static int                g_objs_inited;
 static dave_fs_t g_fs;
 static int       g_fs_inited;
 
+/* LA HORA A LA QUE «ARRANCO» LA MAQUINA · FILETIME (100 ns desde 1601).
+ *
+ * Sale del ARBOL: tiene que ser POSTERIOR a la fecha mas nueva de todo lo que el arbol de Windows trae, o los archivos son del FUTURO — el
+ * reloj estaba en ~2022 y un Windows 11 build 26100 (que salio en 2024) lleva archivos de 2025 y 2026.  Era la misma incoherencia que ya habia
+ * entre el build que KUSER_SHARED_DATA anuncia y un reloj anterior a ese build; el arbol la volvio visible, y es lo primero que mira quien
+ * ordena por fecha.  Se arranca dos dias y ocho horas despues de lo ultimo que se escribio (una maquina que se reinicia tras actualizar).
+ * Un solo sitio: lo usan el reloj de la caja y el sello de los archivos que se siembran. */
+#include "../../dave/fs/wintree.h"
+static uint64_t dave_boot_filetime(void)
+{ return ((uint64_t)dave_wt_newest + 2ull * 86400ull + 8ull * 3600ull + 11644473600ull) * 10000000ull; }
+#define DAVE_BOOT_FILETIME (dave_boot_filetime())
+
 /* EL DIRECTORIO DE SISTEMA EXISTE PORQUE daVE LO NOMBRA.
  *
  * El arnes contesta `C:\windows\system32` a `GetSystemDirectoryW`, y un
@@ -84,24 +101,36 @@ static int       g_fs_inited;
  * El almacen indexa por NOMBRE BASE —simplificacion ya anotada— asi que la
  * entrada se llama `system32`.  Es una divergencia y esta dicha: dos
  * directorios con ese nombre base en ramas distintas serian el mismo. */
+/* Los binarios de Windows escenificados LOCALMENTE (tools/dave-stage-winbins.sh, nunca en el repo) que existen en el arbol medido
+ * con este mismo tamaño: se sirven con sus bytes reales.  Sin el binstore no hay nada que registrar y el arbol sigue generado. */
+static const struct { const char *bin, *path; } WT_REAL[] = {
+    { "whoami.exe",     "C:\\Windows\\System32\\whoami.exe" },
+    { "whoami.exe.mui", "C:\\Windows\\System32\\es-ES\\whoami.exe.mui" },
+};
+static uint8_t g_wt_real_buf[256u * 1024u];
+static void fs_seed_real(void)
+{
+    uint32_t used = 0; int n = 0;
+    for (size_t k = 0; k < sizeof(WT_REAL) / sizeof(WT_REAL[0]); ++k) {
+        uint64_t off; long sz = binstore_lookup(WT_REAL[k].bin, &off);
+        if (sz <= 0 || used + (uint64_t)sz > sizeof(g_wt_real_buf)) continue;
+        if (binstore_read(WT_REAL[k].bin, g_wt_real_buf + used, (size_t)sz) != sz) continue;
+        int i = dave_wt_resolve(WT_REAL[k].path);
+        if (i >= 0 && dave_wt_set_real(i, g_wt_real_buf + used, (uint64_t)sz)) { used += ((uint32_t)sz + 15u) & ~15u; n++; }
+        else printf("[dave] arbol · %s no coincide con %s (otro tamaño o no esta) · queda el generado\n", WT_REAL[k].bin, WT_REAL[k].path);
+    }
+    if (n) printf("[dave] arbol · %d archivos con contenido REAL (escenificados localmente, no estan en el repo)\n", n);
+}
+
 static void fs_seed_system(void)
 {
-    /* `system32` Y `windows` · el arnes contesta `C:\windows\system32` a
-     * `GetSystemDirectoryW` y `C:\windows` a `GetWindowsDirectoryW`, asi que
-     * los DOS tienen que poder abrirse.  Faltaba el segundo, y om.c:1757 lo
-     * abre con `FILE_FLAG_BACKUP_SEMANTICS` para preguntarle el nombre al
-     * objeto: el open fallaba y las ocho aserciones siguientes median sobre
-     * un handle invalido. */
-    /* `sotOs` es el DIRECTORIO ACTUAL del proceso · `DAVE_NT_WIN32_PREFIX`
-     * dice `C:\sotOs\` y el PEB lo informa como tal, asi que tiene que
-     * poder abrirse.  Tercera vez que aparece el mismo defecto y la tercera
-     * con el sintoma lejos: file.c:172 abre el directorio actual con
-     * `FILE_DIRECTORY_FILE` y sigue usando el handle sin mirar. */
-    static const char *const DIRS[] = { "system32", "windows", "sotOs" };
-    for (unsigned i = 0; i < sizeof(DIRS) / sizeof(DIRS[0]); ++i) {
-        dave_fs_file_t *d = dave_fs_create(&g_fs, DIRS[i], NULL);
-        if (d) d->is_dir = 1;
-    }
+    /* LOS DIRECTORIOS DE WINDOWS YA NO SE SIEMBRAN AQUI · `C:\Windows`, `C:\Windows\System32` y el resto vienen del ARBOL (fs/wintree.h),
+     * que es lo que una instalacion de Windows trae.  Lo que se siembra en el almacen es lo que NO es de Windows y el arnes necesita: el
+     * directorio actual de la caja (`C:\sotOs`, que PEB informa como DAVE_NT_WIN32_PREFIX y file.c:172 abre con `FILE_DIRECTORY_FILE` sin mirar
+     * si fallo) y el temporal de la suite de Wine (`C:\temp`).  Una sola funcion, que llaman tambien las pruebas: sembrarlos en dos sitios ya
+     * fallo una vez — el otro llegaba primero, marcaba `g_fs_inited` y el directorio no se sembraba nunca. */
+    dave_fs_seed_harness(&g_fs);
+    fs_seed_real();
 }
 
 /* El registro tambien es de la MAQUINA · que una segunda caja vea la
@@ -118,6 +147,19 @@ static int        g_reg_inited;
  * Los valores son LA VERDAD de esta caja.  Que digan «QEMU» no es un descuido:
  * es lo que la politica de deception esta para transformar, igual que el
  * numero de nucleos. */
+/* Un valor REG_SZ en UTF-16 con relleno de ceros hasta `cap` · UTF-16 a mano, porque el almacen guarda bytes y el cliente los lee
+ * tal cual.  El relleno no es decoracion: la politica «sandbox limpio» reescribe estos valores EN SITIO y sin cambiar
+ * `DataLength` (dave/deception/policy.c, scrub_vm_value), asi que `cap` tiene que dar para la cadena mas larga de las dos.
+ * Para quien lee la verdad es la misma cadena seguida de ceros. */
+static void dave_seed_sz16(dave_reg_key_t *k, const char *name, const char *s, unsigned cap)
+{
+    uint8_t buf[128];
+    if (!k || cap < 2 || cap > sizeof(buf)) return;
+    for (unsigned i = 0; i < cap; ++i) buf[i] = 0;
+    for (unsigned i = 0; s[i] && i * 2 + 2 < cap; ++i) buf[i * 2] = (uint8_t)s[i];
+    dave_reg_value_set(&g_reg, k, name, DAVE_REG_SZ, buf, cap);
+}
+
 static void dave_reg_seed(void)
 {
     if (g_reg_inited) return;
@@ -181,18 +223,51 @@ static void dave_reg_seed(void)
         "\\registry\\machine\\software\\microsoft\\windows",
         "\\registry\\machine\\software\\microsoft\\windows\\currentversion",
         "\\registry\\machine\\software\\microsoft\\windows\\currentversion\\run",
+        /* La PLACA DE RED · `NetworkCards` es el inventario de adaptadores que lee `GetAdaptersInfo` y, antes que eso, cualquier
+         * muestra que quiera saber en que maquina esta: la descripcion dice el fabricante en una linea.  La rama `Windows NT`
+         * no estaba sembrada — es OTRA que la de `Windows`, y sin ella `NtCreateKey` sobre la hija falla. */
+        "\\registry\\machine\\software\\microsoft\\windows nt",
+        "\\registry\\machine\\software\\microsoft\\windows nt\\currentversion",
+        "\\registry\\machine\\software\\microsoft\\windows nt\\currentversion\\networkcards",
+        "\\registry\\machine\\software\\microsoft\\windows nt\\currentversion\\networkcards\\1",
         "\\registry\\machine\\hardware",
         "\\registry\\machine\\hardware\\description",
         "\\registry\\machine\\hardware\\description\\system",
+        /* El DISCO · `HARDWARE\DEVICEMAP\Scsi\…\Identifier` es de los primeros valores que lee una muestra evasiva, y en una VM
+         * dice el modelo del disco virtual.  Se siembra la VERDAD de esta caja; la politica limpia la transforma (policy.c). */
+        "\\registry\\machine\\hardware\\devicemap",
+        "\\registry\\machine\\hardware\\devicemap\\scsi",
+        "\\registry\\machine\\hardware\\devicemap\\scsi\\scsi port 0",
+        "\\registry\\machine\\hardware\\devicemap\\scsi\\scsi port 0\\scsi bus 0",
+        "\\registry\\machine\\hardware\\devicemap\\scsi\\scsi port 0\\scsi bus 0\\target id 0",
+        "\\registry\\machine\\hardware\\devicemap\\scsi\\scsi port 0\\scsi bus 0\\target id 0\\logical unit id 0",
         "\\registry\\machine\\system",
         "\\registry\\machine\\system\\currentcontrolset",
         "\\registry\\machine\\system\\currentcontrolset\\services",
         "\\registry\\machine\\system\\currentcontrolset\\control",
+        /* La otra mitad del adaptador · `Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}` es la clase «Net», la misma GUID
+         * en toda instalacion de Windows, y `\0000` es el primer adaptador.  Ahi viven `DriverDesc` y `ComponentId`. */
+        "\\registry\\machine\\system\\currentcontrolset\\control\\class",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\class"
+            "\\{4d36e972-e325-11ce-bfc1-08002be10318}",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\class"
+            "\\{4d36e972-e325-11ce-bfc1-08002be10318}\\0000",
         /* Donde daVE guarda los valores de LICENCIA · ver `nt_query_license`
          * en dave/nt/reg.c.  En Windows moderno salen de decodificar el blob
          * `ProductPolicy`; aqui son valores normales, y esta dicho. */
         "\\registry\\machine\\system\\currentcontrolset\\control"
             "\\productoptions",
+        /* El nombre de la maquina · GetComputerNameW (kernelbase, la de Windows y
+         * la de Wine) lo lee de aca, no de la variable de entorno; sin la clave
+         * contestaba ERROR_FILE_NOT_FOUND (medido con k1hello.exe). */
+        "\\registry\\machine\\system\\currentcontrolset\\control\\computername",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\computername\\activecomputername",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\computername\\computername",
+        /* El idioma de la persona (es-MX), con los valores MEDIDOS de la instalacion (tools/dave-read-hive.py sobre su SYSTEM). */
+        "\\registry\\machine\\system\\currentcontrolset\\control\\nls",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\language",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\codepage",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\locale",
         "\\registry\\user",
     };
     for (unsigned i = 0; i < sizeof(KEYS) / sizeof(KEYS[0]); ++i)
@@ -203,19 +278,84 @@ static void dave_reg_seed(void)
     if (sys) {
         /* UTF-16 a mano · el almacen guarda bytes y el cliente los lee tal
          * cual, asi que aqui van como los veria un programa de verdad. */
-        static const uint8_t BIOS[] = {
+        /* Con relleno de ceros hasta 40 bytes: la politica «sandbox limpio» reescribe este valor EN SITIO (dave/deception/policy.c,
+         * scrub_vm_value) y no puede cambiar su largo sin romper el protocolo de dos llamadas.  Para quien lee la VERDAD es la misma
+         * cadena: «QEMU 0.0» seguida de cadenas vacias. */
+        static const uint8_t BIOS[40] = {
             'Q',0,'E',0,'M',0,'U',0,' ',0,'0',0,'.',0,'0',0,0,0 };
         dave_reg_value_set(&g_reg, sys, "SystemBiosVersion",
                            DAVE_REG_MULTI_SZ, BIOS, sizeof(BIOS));
-        static const uint8_t IDENT[] = {
+        static const uint8_t IDENT[36] = {
             'Q',0,'E',0,'M',0,'U',0,0,0 };
         dave_reg_value_set(&g_reg, sys, "Identifier",
                            DAVE_REG_SZ, IDENT, sizeof(IDENT));
     }
+    /* El identificador del disco · UTF-16 con relleno, por el mismo motivo que los de arriba: la politica lo reescribe EN SITIO. */
+    {
+        dave_reg_key_t *dsk = dave_reg_open(&g_reg,
+            "\\registry\\machine\\hardware\\devicemap\\scsi\\scsi port 0\\scsi bus 0\\target id 0\\logical unit id 0");
+        if (dsk) {
+            static const char TRUTH[] = DHW_DISK_TRUTH;
+            static uint8_t DISK[80];
+            for (unsigned i = 0; i + 1 < sizeof(TRUTH); ++i) DISK[i * 2] = (uint8_t)TRUTH[i];
+            dave_reg_value_set(&g_reg, dsk, "Identifier", DAVE_REG_SZ, DISK, sizeof(DISK));
+        }
+    }
+    /* El ADAPTADOR DE RED · la verdad de esta caja, en los dos sitios donde Windows la guarda.  `cap` es el largo del valor CON
+     * relleno, y tiene que dar para la cadena de la PERSONA, que es mas larga que la verdad: la politica reescribe en sitio y si no
+     * cabe no toca nada — un relleno corto no da un error, da un adaptador que sigue diciendo «Red Hat». */
+    {
+        dave_reg_key_t *nic = dave_reg_open(&g_reg,
+            "\\registry\\machine\\system\\currentcontrolset\\control\\class"
+            "\\{4d36e972-e325-11ce-bfc1-08002be10318}\\0000");
+        dave_seed_sz16(nic, "DriverDesc",       DHW_NIC_TRUTH,           96);
+        dave_seed_sz16(nic, "ProviderName",     DHW_NIC_PROVIDER_TRUTH,  32);
+        dave_seed_sz16(nic, "ComponentId",      DHW_NIC_COMPONENT_TRUTH, 48);
+        /* La MAC · Windows la guarda aqui como 12 digitos hex sin separadores.  Es la de la caja: la misma que lleva el
+         * `-netdev ...,mac=52:54:00:...` del lanzador, para que el registro no contradiga a la placa. */
+        dave_seed_sz16(nic, "NetworkAddress",   DHW_NIC_MAC_TRUTH,       32);
+        /* El `NetCfgInstanceId` NO se transforma: es un GUID, no nombra fabricante y es el que ata las dos claves entre si. */
+        dave_seed_sz16(nic, "NetCfgInstanceId", DHW_NIC_GUID,            80);
+        dave_reg_key_t *card = dave_reg_open(&g_reg,
+            "\\registry\\machine\\software\\microsoft\\windows nt\\currentversion\\networkcards\\1");
+        dave_seed_sz16(card, "Description", DHW_NIC_TRUTH, 96);
+        dave_seed_sz16(card, "ServiceName", DHW_NIC_GUID,  80);
+    }
+
     /* Los valores de LICENCIA · `Kernel-MUI-Language-Allowed` es el que el
      * oraculo pide por nombre, y su valor en una maquina real es la cadena
      * "EMPTY" (reg.c:865).  Sembrarlo con OTRO valor haria que la unica
      * asercion que compara contenido mida una cadena inventada. */
+    {   /* ComputerName = el hostname de la persona, en mayusculas (lo mismo que COMPUTERNAME en el entorno · peb.c) */
+        const Persona *pa = persona_active();
+        char up[64]; unsigned k = 0;
+        const char *h = (pa && pa->hostname[0]) ? pa->hostname : "DESKTOP";
+        /* El nombre NetBIOS tiene a lo sumo 15 caracteres (MAX_COMPUTERNAME_LENGTH), y el dato mide EXACTO (largo+1)*2: con relleno a 64
+         * bytes GetComputerNameW (que pide 16 WCHAR) recibia BUFFER_OVERFLOW y whoami.exe imprimia el usuario sin maquina (medido). */
+        for (; h[k] && k < 15; ++k) up[k] = (h[k] >= 'a' && h[k] <= 'z') ? (char)(h[k] - 32) : h[k];
+        up[k] = 0;
+        dave_seed_sz16(dave_reg_open(&g_reg, "\\registry\\machine\\system\\currentcontrolset\\control\\computername\\activecomputername"),
+                       "ComputerName", up, 2 * (k + 1));
+        dave_seed_sz16(dave_reg_open(&g_reg, "\\registry\\machine\\system\\currentcontrolset\\control\\computername\\computername"),
+                       "ComputerName", up, 2 * (k + 1));
+    }
+
+    {   /* Control\Nls · MEDIDO: InstallLanguage 080A, Default 080a, fallback es-ES/en-US, ACP 1252, OEMCP 850, MACCP 10000,
+         * Locale (predeterminado) 0000080a */
+        const char *L = "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\language";
+        dave_seed_sz16(dave_reg_open(&g_reg, L), "InstallLanguage", "080A", 16);
+        dave_seed_sz16(dave_reg_open(&g_reg, L), "Default", "080a", 16);
+        static const uint8_t FB[] = { 'e',0,'s',0,'-',0,'E',0,'S',0,0,0, 'e',0,'n',0,'-',0,'U',0,'S',0,0,0, 0,0 };
+        dave_reg_key_t *lk = dave_reg_open(&g_reg, L);
+        if (lk) dave_reg_value_set(&g_reg, lk, "InstallLanguageFallback", DAVE_REG_MULTI_SZ, FB, sizeof(FB));
+        const char *C = "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\codepage";
+        dave_seed_sz16(dave_reg_open(&g_reg, C), "ACP", "1252", 16);
+        dave_seed_sz16(dave_reg_open(&g_reg, C), "OEMCP", "850", 16);
+        dave_seed_sz16(dave_reg_open(&g_reg, C), "MACCP", "10000", 16);
+        dave_seed_sz16(dave_reg_open(&g_reg, "\\registry\\machine\\system\\currentcontrolset\\control\\nls\\locale"),
+                       "", "0000080a", 24);
+    }
+
     dave_reg_key_t *lic = dave_reg_open(&g_reg,
         "\\registry\\machine\\system\\currentcontrolset\\control\\productoptions");
     if (lic) {
@@ -249,10 +389,11 @@ void dave_box_dump_reg(void)
 int dave_box_seed_docs(int n)
 {
     if (!g_fs_inited) { dave_fs_init(&g_fs); g_fs_inited = 1; fs_seed_system(); }
+    dave_fs_set_clock(DAVE_BOOT_FILETIME);       /* los documentos sembrados llevan la hora de la maquina, no un cero */
     int made = 0;
     for (int i = 0; i < n; ++i) {
-        char nm[32];
-        snprintf(nm, sizeof(nm), "doc%d.txt", i);
+        char nm[96];
+        snprintf(nm, sizeof(nm), "C:\\Users\\user\\Documents\\doc%d.txt", i);
         dave_fs_file_t *f = dave_fs_create(&g_fs, nm, NULL);
         if (!f) break;
         char body[96];
@@ -296,6 +437,9 @@ void dave_box_set_policy_next(int which) { g_next_policy = which; }
  * si la llamada fallo. */
 static const char *g_next_image = "sotos.exe";
 void dave_box_set_image_next(const char *n) { g_next_image = (n && *n) ? n : "sotos.exe"; }
+/* El directorio Win32 de la imagen para la PROXIMA caja (con barra final) · NULL = C:\sotOs\.  Se consume en el spawn. */
+static const char *g_next_image_dir;
+void dave_box_set_image_dir_next(const char *d) { g_next_image_dir = d; }
 const char *dave_box_policy_name(int which)
 { return which == 1 ? "sandbox-limpio" : which == 2 ? "honey-environment" : "(sin politica · la verdad)"; }
 
@@ -445,6 +589,8 @@ typedef struct dave_box {
     int       c32_armed;
     int       c32_called;   /* ¿la llamada de 32 bits llego a la tabla? */
     int       c32_reported; /* el aviso del PE32 se da UNA vez, no por syscall */
+    int                 pila_dicha;   /* el volcado de pila sin manejador va UNA vez por caja */
+    int                 vm_ready;     /* el modelo de VADs ya se armo · lo que se mapee despues se registra solo */
 } dave_box_t;
 
 static dave_box_t g_box_pool[DAVE_BOX_POOL];
@@ -613,11 +759,95 @@ static void note_missing(struct resolve_ctx *c, const char *name)
     d[k] = 0;
 }
 
+/* K1 · el cargador de DLL de la caja (ver dave_dll.h).  Estatico porque pesa
+ * (el arena de directorios de exportaciones) y una caja se carga a la vez. */
+static dave_dll_loader_t g_dll;
+static uint8_t g_ntdll[DAVE_MODULE_MIN_SIZE];
+static dave_pe_image_t g_ntimg;
+static uint64_t ntdll_lookup_cb(void *user, const char *name)
+{
+    (void)user;
+    struct find_ctx f = { name, 0 };
+    dave_pe_exports_foreach(g_ntdll, sizeof(g_ntdll), &g_ntimg, find_export_cb, &f);
+    return f.rva ? DAVE_NTDLL_BASE + f.rva : 0;
+}
+
+/* K1 · los NLS, mapeados desde el binstore por debajo de las DLL.  Los pide
+ * kernelbase al arrancar (ver dave/nt/nls.c) con los tipos e ids de Windows:
+ * 9 ordenacion, 10 mayusculas, 11 pagina de codigos (id = su numero), 12
+ * normalizacion (id = la forma: 1 NFC, 2 NFD, 5 NFKC, 6 NFKD, 13 IDNA).
+ * locale.nls va aparte (tipo 0 aqui): es lo que entrega NtInitializeNlsFiles.
+ *
+ * UNA sola funcion mapea: la usa el arranque para las que se piden siempre y
+ * la syscall, a demanda, para las demas (c_20127.nls la pidio msvcrt). */
+static int dave_nls_file(uint32_t type, uint32_t id, char *out, size_t cap)
+{
+    switch (type) {
+    case 0:  snprintf(out, cap, "locale.nls"); return 0;
+    case 9:  snprintf(out, cap, "sortdefault.nls"); return 0;
+    case 10: snprintf(out, cap, "l_intl.nls"); return 0;
+    case 11: snprintf(out, cap, "c_%03u.nls", id); return 0;
+    case 12: {
+        const char *f = id == 1 ? "nfc" : id == 2 ? "nfd" : id == 5 ? "nfkc" : id == 6 ? "nfkd" : id == 13 ? "idna" : 0;
+        if (!f) return -1;
+        snprintf(out, cap, "norm%s.nls", f); return 0; }
+    default: return -1;
+    }
+}
+
+static int dave_box_nls_load(void *user, uint32_t type, uint32_t id, uint64_t *base, uint64_t *size)
+{
+    dave_box_t *b = (dave_box_t *)user;
+    char name[32];
+    if (!b || !g_dll.stage || dave_nls_file(type, id, name, sizeof(name)) != 0) return -1;
+    uint64_t off;
+    long sz = binstore_lookup(name, &off);
+    if (sz <= 0 || (size_t)sz > 8u * 1024u * 1024u) return -1;
+    uint8_t *buf = g_dll.stage + 20u * 1024u * 1024u;
+    if (binstore_read(name, buf, (size_t)sz) != sz) return -1;
+    uint64_t pages = ((uint64_t)sz + 0xFFFu) >> 12;
+    g_dll.next_base -= (pages << 12) + 0x10000ull;
+    uint64_t at = g_dll.next_base;
+    if (b->be.map_run(b->be.user, at, pages, DAVE_PROT_READ | DAVE_PROT_WRITE) != 0 ||
+        b->be.copy_in(b->be.user, at, buf, (uint64_t)sz) != 0) {
+        printf("[dave] nls · %s no se pudo mapear\n", name); return -1; }
+    /* Si la caja ya corre, el modelo de VADs tiene que saberlo · si no, el
+     * registro inicial lo hace junto con el resto. */
+    if (b->vm_ready)
+        (void)dave_vm_register(&b->vm, at, pages << 12, DAVE_PAGE_READONLY, DAVE_MEM_MAPPED);
+    *base = at; *size = (uint64_t)sz;
+    if (b->vm_ready) printf("[dave] nls · %s a demanda en 0x%llx\n", name, (unsigned long long)at);
+    return 0;
+}
+
+static void dave_box_map_nls(dave_box_t *b)
+{
+    static const struct { uint32_t type, id; } T[] = {
+        { 0, 0 }, { 9, 0 }, { 10, 0 }, { 11, 1252 }, { 11, 850 }, { 12, 1 },   /* ANSI 1252 y OEM 850: es-MX, medido */
+    };
+    for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); ++i) {
+        uint64_t at = 0, sz = 0;
+        if (dave_box_nls_load(b, T[i].type, T[i].id, &at, &sz) != 0) continue;
+        if (T[i].type == 0) { b->ctx.locale_nls_base = at; b->ctx.locale_nls_size = sz; }
+        else if (b->ctx.n_nls < 16) {
+            b->ctx.nls[b->ctx.n_nls].type = T[i].type; b->ctx.nls[b->ctx.n_nls].id = T[i].id;
+            b->ctx.nls[b->ctx.n_nls].base = at; b->ctx.nls[b->ctx.n_nls].size = sz;
+            b->ctx.n_nls++; }
+    }
+    b->ctx.nls_load = dave_box_nls_load;
+    b->ctx.nls_user = b;
+    if (b->ctx.locale_nls_base)
+        printf("[dave] nls · locale.nls en 0x%llx y %u tablas mas\n",
+               (unsigned long long)b->ctx.locale_nls_base, b->ctx.n_nls);
+}
+
 static uint64_t dave_resolve_import(void *user, const char *dll,
                                     const char *name, uint16_t ordinal)
 {
     struct resolve_ctx *c = user;
     (void)ordinal;
+    if (!name && dll) { uint64_t a = dave_dll_resolve(&g_dll, dll, 0, ordinal);
+                        if (a) { c->bound++; return a; } }
     if (!name) { c->missing++; note_missing(c, "(por ordinal)");
                  uint32_t nr = dave_module_notimpl_rva();
                  return nr ? c->base + nr : 0; }
@@ -643,6 +873,10 @@ static uint64_t dave_resolve_import(void *user, const char *dll,
          * Atado al stub, la llamada devuelve STATUS_NOT_IMPLEMENTED y el
          * programa sigue — que es justo la divergencia anotada de abajo. */
         if (!is_ntdll) {
+            /* K1 · las DLL cargadas (kernel32, msvcrt…) resuelven aqui, con
+             * reenvios y por ordinal; lo que ninguna tiene va al stub, nombrado. */
+            uint64_t a = dave_dll_resolve(&g_dll, dll, name, ordinal);
+            if (a) { c->bound++; return a; }
             c->missing++; note_missing(c, name);
             uint32_t nr = dave_module_notimpl_rva();
             return nr ? c->base + nr : 0;
@@ -869,6 +1103,12 @@ static int dave_vm_commit(void *user, uint64_t base, uint64_t n_pages, int prot)
                    "presupuesto de %u (puestas: %llu)\n",
                    (unsigned long long)n_pages, DAVE_BOX_MAX_PAGES,
                    (unsigned long long)b->pages_committed);
+        /* Un pedido ABSURDO (mas de 256 MiB de una vez) casi siempre es un tamaño que salio de otro lado —un NTSTATUS tomado por
+         * largo, una variable sin iniciar— y lo que importa es QUIEN lo pidio: la pila nombrada, una vez. */
+        if (!b->n_over_budget && n_pages > 65536u && b->st) {
+            extern void dave_box_stack_dump_now(void *box, void *st);
+            dave_box_stack_dump_now(b, b->st);
+        }
         b->n_over_budget++;
         return -1;
     }
@@ -1166,10 +1406,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     memset(image, 0, img.size_of_image);
 
     /* ── ntdll PRIMERO · la IAT del .exe se resuelve contra el ────────────*/
-    static uint8_t g_ntdll[DAVE_MODULE_MIN_SIZE];
     static dave_module_info_t g_ntinfo;
     static int g_ntdll_built;
-    static dave_pe_image_t g_ntimg;
     if (!g_ntdll_built) {
         if (dave_module_build_ntdll(g_ntdll, sizeof(g_ntdll), DAVE_NTDLL_BASE,
                                     DAVE_BUILD, &g_ntinfo) != 0) {
@@ -1203,7 +1441,19 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * hecho, lo que hace virtual.c antes de saltarse el resto del bloque. */
         if (!g_fs_inited) { dave_fs_init(&g_fs); g_fs_inited = 1;
                             fs_seed_system(); }
-        { dave_fs_file_t *nf = dave_fs_create(&g_fs, "ntdll.dll", NULL);
+        { /* LA RUTA COMPLETA, con el caso de la fuente · el arbol de Windows YA tiene un `ntdll.dll` en System32 (el de una instalacion de
+           * verdad: de dos megas, con las fechas de esa instalacion), y este lo TAPA: lo que daVE nombra y puede abrir es el sintetizado, y
+           * eso queda dicho aqui y no se disimula.  Se le dejan los atributos y las fechas del que tapa, para que preguntar por el archivo no
+           * delate el reemplazo. */
+          static const char NTDLL_PATH[] = "C:\\Windows\\System32\\ntdll.dll";
+          dave_fs_stat_t under;
+          int had = dave_fs_stat(&g_fs, NTDLL_PATH, &under);
+          dave_fs_file_t *nf = dave_fs_create(&g_fs, NTDLL_PATH, NULL);
+          if (nf && had) {
+              nf->attrs = under.attrs & ~0x10u;
+              nf->t_create = under.ctime; nf->t_access = under.atime;
+              nf->t_write = under.wtime; nf->t_change = under.chtime;
+          }
           if (nf) {
               /* EL AREA GRANDE · un ntdll truncado pasa la comprobacion de
                * cabecera y despues no tiene el codigo, que es peor que no
@@ -1256,6 +1506,33 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                                     + g_nt32info.wow64_var_rva));
     }
 
+    /* ── K1 · LAS DLL Y LOS NLS, ANTES QUE LA IMAGEN ─────────────────────
+     * La IAT del .exe se resuelve contra ellas, asi que van primero: cada una
+     * mapeada en su base, con su IAT resuelta contra ntdll y las anteriores.
+     * El mapeador se ata aqui (y no despues del plan de la imagen) por lo
+     * mismo.  Solo para PE32+: el camino de 32 bits sigue como estaba. */
+    b->map.client      = &st->client_vspace_abs;
+    b->map.loader      = st->parent_vspace;
+    b->map.client_vroot = st->client_vspace;
+    b->map.vka         = st->vka;
+    dave_mapper_sel4_bind(&b->be, &b->map);
+    memset(&g_dll, 0, sizeof(g_dll));
+    b->ctx.n_nls = 0; b->ctx.locale_nls_base = 0; b->ctx.locale_nls_size = 0;
+    b->ctx.nls_load = 0; b->ctx.nls_user = 0;
+    if (!b->is_pe32) {
+        g_dll.ctx = &b->ctx; g_dll.be = &b->be;
+        g_dll.ntdll_lookup = ntdll_lookup_cb;
+        g_dll.notimpl = DAVE_NTDLL_BASE + dave_module_notimpl_rva();
+        g_dll.stage = (uint8_t *)orch_spawn_stage(28u * 1024u * 1024u);
+        g_dll.stage_len = 28u * 1024u * 1024u;
+        g_dll.next_base = DAVE_NTDLL_BASE - 0x10000ull;
+        if (g_dll.stage) {
+            int n = dave_dll_load_closure(&g_dll, (const uint8_t *)pe_bytes, pe_size, &img);
+            if (n > 0) printf("[dave] dll · %d cargadas para %s\n", n, g_next_image ? g_next_image : "?");
+            dave_box_map_nls(b);
+        }
+    }
+
     struct resolve_ctx rctx;
     memset(&rctx, 0, sizeof(rctx));
     if (b->is_pe32) {
@@ -1287,11 +1564,6 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
            b->plan.n_wx, b->plan.n_gap_runs);
 
     b->ntdll_base = 0;
-    b->map.client      = &st->client_vspace_abs;
-    b->map.loader      = st->parent_vspace;
-    b->map.client_vroot = st->client_vspace;
-    b->map.vka         = st->vka;
-    dave_mapper_sel4_bind(&b->be, &b->map);
 
     int unwound = 0;
     rc = dave_map_apply(&b->plan, image, img.size_of_image, &b->be, &unwound);
@@ -1356,6 +1628,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * lee de aqui, y ponerlo despues dejaba el `ImagePathName` diciendo
          * "sotos.exe" mientras las Nt* decian el de verdad. */
         b->ctx.image_name = g_next_image;
+        b->ctx.image_dir = g_next_image_dir; g_next_image_dir = 0;
         b->ctx.pid = (uint32_t)st->synthetic_pid * DAVE_NT_ID_STRIDE;
         b->ctx.tid = (uint32_t)st->synthetic_pid * DAVE_NT_ID_STRIDE;
         /* Los default de la pila salen del OptionalHeader · es lo que el
@@ -1372,6 +1645,20 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         P.params_base = DAVE_PARAMS_BASE;
         P.image_base = img.image_base;
         P.ntdll_base = DAVE_NTDLL_BASE;
+        P.ansi_cp_data = P.oem_cp_data = P.case_table_data = 0;
+        for (uint32_t i = 0; i < b->ctx.n_nls; ++i) {
+            if (b->ctx.nls[i].type == 11 && b->ctx.nls[i].id == 1252) P.ansi_cp_data = b->ctx.nls[i].base;
+            if (b->ctx.nls[i].type == 11 && b->ctx.nls[i].id == 850)  P.oem_cp_data  = b->ctx.nls[i].base;
+            if (b->ctx.nls[i].type == 10) P.case_table_data = b->ctx.nls[i].base;
+        }
+        P.n_dll = 0;
+        for (uint32_t i = 0; i < g_dll.n_mod && P.n_dll < DAVE_PEB_MAX_DLL; ++i) {
+            P.dll[P.n_dll].base  = g_dll.mod[i].base;
+            P.dll[P.n_dll].entry = g_dll.mod[i].entry;
+            P.dll[P.n_dll].size  = (uint32_t)g_dll.mod[i].size;
+            P.dll[P.n_dll].name  = g_dll.mod[i].name;
+            P.n_dll++;
+        }
         /* `SizeOfImage` de cada entrada del LDR · dos datos que daVE ya tiene
          * y que quedaban en CERO porque el largo del nombre los pisaba. */
         P.image_size = img.size_of_image;
@@ -1556,6 +1843,19 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * que la pregunta contestaba MEM_FREE — que sobre 0x7FFE0000 no pasa
          * en ningun Windows, y es una huella mas grande que cualquier
          * respuesta equivocada. */
+        for (uint32_t i = 0; i < g_dll.n_mod; ++i)
+            (void)dave_vm_register(&b->vm, g_dll.mod[i].base,
+                                   (g_dll.mod[i].size + 0xFFFu) & ~0xFFFull,
+                                   DAVE_PAGE_EXECUTE_WRITECOPY, DAVE_MEM_IMAGE);
+        for (uint32_t i = 0; i < b->ctx.n_nls; ++i)
+            (void)dave_vm_register(&b->vm, b->ctx.nls[i].base,
+                                   (b->ctx.nls[i].size + 0xFFFu) & ~0xFFFull,
+                                   DAVE_PAGE_READONLY, DAVE_MEM_MAPPED);
+        if (b->ctx.locale_nls_base)
+            (void)dave_vm_register(&b->vm, b->ctx.locale_nls_base,
+                                   (b->ctx.locale_nls_size + 0xFFFu) & ~0xFFFull,
+                                   DAVE_PAGE_READONLY, DAVE_MEM_MAPPED);
+        b->vm_ready = 1;
         if (dave_vm_register(&b->vm, DAVE_KUSER_BASE, 0x1000,
                              DAVE_PAGE_READONLY, DAVE_MEM_PRIVATE)
             != DAVE_STATUS_SUCCESS)
@@ -1733,6 +2033,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.mod[b->ctx.n_mod].size = g_ntinfo.size;
     b->ctx.mod[b->ctx.n_mod].name = "ntdll.dll";
     b->ctx.n_mod++;
+    for (uint32_t i = 0; i < g_dll.n_mod && b->ctx.n_mod < 24; ++i) {
+        b->ctx.mod[b->ctx.n_mod].base = g_dll.mod[i].base;
+        b->ctx.mod[b->ctx.n_mod].size = g_dll.mod[i].size;
+        b->ctx.mod[b->ctx.n_mod].name = g_dll.mod[i].name;
+        b->ctx.n_mod++;
+    }
+    b->ctx.n_mod--;   /* el ++ de ntdll que sigue abajo */
+    b->ctx.n_mod++;
     /* EL BITMAP DE LA VENTANA · una pagina, mapeada y REGISTRADA en el modelo.
      * Registrarla importa: un programa que consulta con VirtualQuery el "HDC"
      * que BeginPaint le dio tiene que ver memoria suya, no un hueco. */
@@ -1763,7 +2071,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.debug_flags  = 1;
     b->ctx.qpc_step     = 10000;
     b->ctx.qpc_freq     = 10000000ull;
-    b->ctx.boot_time_100ns = 133000000000000000ull;   /* ~2022, en 100 ns */
+    b->ctx.boot_time_100ns = DAVE_BOOT_FILETIME;
     b->ctx.uptime_100ns    = 36000000000ull;          /* una hora */
 
     /* Las implementaciones se registran una vez · la tabla es global y los
@@ -1776,7 +2084,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                 dave_section_register() + dave_reg_register() +
                 dave_thread_register() + dave_except_register() +
                 dave_win_register() + dave_object_register() +
-                dave_om_register() + dave_token_register();
+                dave_om_register() + dave_token_register() +
+                dave_nls_register();
         size_t cov[4];
         dave_nt_coverage(cov);
         printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",
@@ -1807,6 +2116,31 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
       b->ctx.mem.write(b->ctx.mem.user, DAVE_PARAMS_BASE + DAVE_RUPP_STDIN_OFF,  &stdh, 8);
       b->ctx.mem.write(b->ctx.mem.user, DAVE_PARAMS_BASE + DAVE_RUPP_STDOUT_OFF, &stdh, 8);
       b->ctx.mem.write(b->ctx.mem.user, DAVE_PARAMS_BASE + DAVE_RUPP_STDERR_OFF, &stdh, 8);
+    }
+    /* EL HILO INICIAL ENTRA POR ntdll · como en NT: arranca en
+     * `LdrInitializeThunk(CONTEXT)`, ntdll inicializa el proceso (adopta
+     * los parametros y el entorno en su monton · env.c:515-544 los mide
+     * antes de que el programa pida nada) y `NtContinue` lo lleva al
+     * contexto del entry.  El CONTEXT va en la pila, debajo del tope, y
+     * lleva el rcx de andamio: los .exe generados no se enteran.  Solo para
+     * PE32+: el hilo principal de un PE32 tiene su propio arranque (Hito 7).
+     * Si no se resolvio el simbolo se entra directo y se DICE. */
+    if (!b->is_pe32) {
+        struct find_ctx fl = { "LdrInitializeThunk", 0 };
+        dave_pe_exports_foreach(g_ntdll, sizeof(g_ntdll), &g_ntimg,
+                                find_export_cb, &fl);
+        dave_exc_regs_t r;
+        memset(&r, 0, sizeof(r));
+        r.rip = st->entry_point; r.rsp = st->stack_top;
+        r.rcx = (uint64_t)h; r.eflags = 0x202;
+        uint64_t at = ((uint64_t)st->stack_top - DAVE_CONTEXT_SIZE) & ~(uint64_t)0xF;
+        if (fl.rva && dave_exc_put_context(&b->ctx, at, &r) == 0) {
+            st->entry_point    = (uintptr_t)(b->ntdll_base + fl.rva);
+            st->dave_entry_rcx = (uintptr_t)at;
+            st->stack_top      = (uintptr_t)(at - 0x28);   /* rsp+8 multiplo de 16 */
+        } else
+            printf("[dave] aviso · sin LdrInitializeThunk (rva=0x%x) · el hilo "
+                   "principal entra directo en el entry\n", fl.rva);
     }
     /* El mismo handle se lo presta la sonda de 32 bits · que el codigo de 32
      * escriba por el MISMO objeto que el de 64 es la mitad del punto: una
@@ -2221,6 +2555,18 @@ static int dave_box_check_exit(dave_box_t *b)
                "%u eventos de procedencia (%llu descartados)\n",
                b->ctx.exit_status, b->n_syscalls, b->prov.count,
                (unsigned long long)b->prov.dropped_events);
+        /* STATUS_DLL_INIT_FAILED · el blob marco la entrada del LDR cuyo DllMain
+         * devolvio FALSE (ProcessAttachFailed, 0x100000) · aqui se nombra. */
+        if (b->ctx.exit_status == 0xC0000142u) {
+            uint32_t n = 2 + b->peb_desc.n_dll;
+            for (uint32_t i = 2; i < n && i < 2 + DAVE_PEB_MAX_DLL; ++i) {
+                uint32_t fl = 0;
+                uint64_t at = b->peb_desc.ldr_base + 0x100 + (uint64_t)i * DAVE_LDRE_SIZE + DAVE_LDRE_FLAGS_OFF;
+                if (b->ctx.mem.read(b->ctx.mem.user, at, &fl, 4) == 0 && (fl & 0x100000u))
+                    printf("[dave] STATUS_DLL_INIT_FAILED · el DllMain de %s devolvio FALSE\n",
+                           b->peb_desc.dll[i - 2].name ? b->peb_desc.dll[i - 2].name : "?");
+            }
+        }
         /* La auditoria de la mentira · «lo que una politica miente, queda
          * registrado».  Sin esto, cuando el grafo muestre que la muestra tomo
          * la rama de evasion no se podria decir QUE se le mostro. */
@@ -2272,6 +2618,9 @@ static int dave_box_check_exit(dave_box_t *b)
                "info-sin-modelar=%u\n",
                b->vm.n_wx_transition, b->vm.n_rwx_alloc, b->ctx.n_cross_process,
                b->ctx.n_hide_from_debugger, b->ctx.n_info_unmodeled);
+        if (b->ctx.n_open_failed)
+            printf("[dave] aperturas de archivo que fallaron · %u · la ultima 0x%08x sobre `%s`\n",
+                   b->ctx.n_open_failed, b->ctx.last_open_status, b->ctx.last_open_path);
 
         /* ── Y CUALES · el total solo no sirve para trabajar ───────────────
          *
@@ -2661,6 +3010,51 @@ static int dave_box_grow_stack(dave_box_t *b, uint64_t addr)
  * Devuelve 1 si la caja SIGUE (ya se le reescribieron los registros) y 0 si
  * no hay manejador y tiene que morir por el camino de siempre.
  */
+/* ── LA PILA, NOMBRADA · una vez por caja, cuando un fault no tiene manejador ──
+ *
+ * Los registros dicen DONDE murio el hilo; la pila dice COMO llego ahi.  Se
+ * recorre como hace un depurador sin simbolos: cada palabra de la pila que cae
+ * dentro de un modulo mapeado (la imagen, ntdll, las DLL cargadas) es una
+ * direccion de retorno candidata y se imprime como «modulo+offset».  Dos
+ * tramos: desde rsp hacia arriba (lo ultimo que se llamo) y junto al tope (la
+ * cadena desde el arranque) · un desborde de pila los separa por cientos de
+ * KiB y lo interesante esta en los dos extremos.  Lo pidio el primer .exe real
+ * que corrio con DLL: msvcrt se quedaba sin pila dentro de wine_dbg_log y sin
+ * esto no habia forma de saber quien recursaba. */
+static void dave_box_stack_dump(dave_box_t *b, lucas_state_t *st);
+void dave_box_stack_dump_now(void *box, void *st) { dave_box_t *b = box; b->pila_dicha = 0; dave_box_stack_dump(b, (lucas_state_t *)st); }
+static void dave_box_stack_dump(dave_box_t *b, lucas_state_t *st)
+{
+    if (b->pila_dicha) return;
+    b->pila_dicha = 1;
+    seL4_CPtr tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    seL4_UserContext r;
+    if (seL4_TCB_ReadRegisters(tcb, false, 0, sizeof(r) / sizeof(seL4_Word), &r) != 0) return;
+    struct { uint64_t from; const char *what; } T[2] = {
+        { r.rsp, "desde rsp" },
+        { st->stack_top > 0x2000 ? (uint64_t)st->stack_top - 0x2000 : 0, "junto al tope" },
+    };
+    for (int t = 0; t < 2; ++t) {
+        if (!T[t].from) continue;
+        printf("[dave] pila · %s (0x%llx) ·", T[t].what, (unsigned long long)T[t].from);
+        int shown = 0;
+        for (uint32_t i = 0; i < 1024 && shown < 24; ++i) {
+            uint64_t v = 0;
+            if (b->ctx.mem.read(b->ctx.mem.user, T[t].from + i * 8ull, &v, 8) != 0) break;
+            for (uint32_t m = 0; m < b->ctx.n_mod; ++m) {
+                uint64_t mb = b->ctx.mod[m].base, ms = b->ctx.mod[m].size;
+                if (v > mb + 0x1000 && v < mb + ms) {
+                    printf(" %s+0x%llx", b->ctx.mod[m].name ? b->ctx.mod[m].name : "?",
+                           (unsigned long long)(v - mb));
+                    shown++;
+                    break;
+                }
+            }
+        }
+        printf("%s\n", shown ? "" : " (nada que caiga en un modulo)");
+    }
+}
+
 int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
                        uint64_t errcode)
 {
@@ -2726,11 +3120,20 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
     uint32_t nveh = 0;
     uint64_t veh_at = b->ntdll_base + DAVE_NATIVE_BLOB_RVA +
                       DAVE_NATIVE_VEH_COUNT_OFF;
-    if (b->ctx.mem.read(b->ctx.mem.user, veh_at, &nveh, 4) != 0 || nveh == 0)
+    /* SEH DE x64 · el fault va al despachador de usuario SIEMPRE que haya uno (PE32+ con ntdll): ademas de la VEH, el
+     * despachador recorre los marcos buscando un __except, un catch de C++ o un manejador de lenguaje.  Antes se entregaba solo
+     * si habia VEH, y un programa con __try/__except moria en su primer fault (medido con sehtest.exe).  Si nadie la quiere, el
+     * despachador pide la SEGUNDA oportunidad (NtRaiseException con FirstChance 0) y el proceso termina con el codigo de la
+     * excepcion, como en NT. */
+    int frames_capable = !b->is_pe32 && b->ctx.exc_dispatcher_rva != 0;
+    if (b->ctx.mem.read(b->ctx.mem.user, veh_at, &nveh, 4) != 0 || (nveh == 0 && !frames_capable)) {
+        dave_box_stack_dump(b, st);
         return 0;
+    }
     /* El modelo lleva su propia cuenta para poder decidir sin leer memoria
      * del cliente en cada fault · aqui se sincroniza con la de verdad. */
     b->exc.n_veh = nveh > DAVE_VEH_MAX ? DAVE_VEH_MAX : nveh;
+    b->exc.seh_frames = (uint8_t)frames_capable;
 
     /* El TCB QUE FAULTO · ver la nota en fault_loop.c. */
     seL4_CPtr tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;

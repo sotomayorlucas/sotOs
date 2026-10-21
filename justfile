@@ -96,6 +96,7 @@ configure:
 build target="all":
     @test -d {{BUILD_DIR}} || just configure
     @bash tools/dave-stage-winbins.sh
+    @bash tools/dave-stage-windlls.sh
     @bash scripts/assert-image-not-in-use.sh {{BUILD_DIR}}/images/sotfs.img
     ninja -C {{BUILD_DIR}} {{target}}
     @# Stamp what produced these images. Without it a gate can only report the
@@ -1354,7 +1355,7 @@ test-dave-nt:
 # invertir el orden de composicion, 2; contar "mintio" sin haber cambiado
 # nada, 2; congelar el reloj, 3.
 test-dave-policy:
-    cc -O1 -Wall -o /tmp/dave_policy_unit src/test/dave_policy_unit/dave_policy_unit.c dave/deception/policy.c dave/deception/features.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/handle/handle_table.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
+    cc -O1 -Wall -o /tmp/dave_policy_unit src/test/dave_policy_unit/dave_policy_unit.c dave/deception/policy.c dave/deception/features.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/handle/handle_table.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
     /tmp/dave_policy_unit
 
 # daVE · la consola de armado de sesion · la maquina de estados pura.
@@ -1365,7 +1366,7 @@ test-dave-policy:
 # el estado.  Ataca la exclusion por grupo (ocultar XOR mostrar depurador), el
 # filtro de familia, y que compilar CERO features siga siendo la identidad F_0.
 test-dave-console:
-    cc -O1 -Wall -Iinclude -o /tmp/dave_console_unit src/test/dave_console_unit/dave_console_unit.c dave/deception/console.c dave/deception/features.c dave/deception/opcred.c src/sotos/sha256.c dave/deception/policy.c src/lucas/persona_session.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/handle/handle_table.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
+    cc -O1 -Wall -Iinclude -o /tmp/dave_console_unit src/test/dave_console_unit/dave_console_unit.c dave/deception/console.c dave/deception/features.c dave/deception/opcred.c src/sotos/sha256.c dave/deception/policy.c src/lucas/persona_session.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/handle/handle_table.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
     /tmp/dave_console_unit
 
 # daVE · el exportador de procedencia · que el grafo NO MIENTA.
@@ -1400,7 +1401,7 @@ test-dave-map:
 # un duplicado recortado no recupera los derechos del origen, y lo que no esta
 # implementado (Event, APC) lo DICE en vez de ignorarlo y devolver exito.
 test-dave-io:
-    cc -O1 -Wall -o /tmp/dave_io_unit src/test/dave_io_unit/dave_io_unit.c dave/nt/io.c dave/vm/vad.c dave/nt/proc.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_io_unit src/test/dave_io_unit/dave_io_unit.c dave/nt/io.c dave/vm/vad.c dave/nt/proc.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_io_unit
 
 # daVE · ORACULO de la columna argc · compara la tabla Nt* contra los
@@ -1428,7 +1429,7 @@ check-dave-argc:
 # El grupo 8 es el camino entero menos seL4: un `syscall` con rax=8 imprime
 # por la consola, por la MISMA implementacion que alcanzaria ntdll.
 test-dave-frame:
-    cc -O1 -Wall -o /tmp/dave_frame_unit src/test/dave_frame_unit/dave_frame_unit.c dave/nt/frame.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_frame_unit src/test/dave_frame_unit/dave_frame_unit.c dave/nt/frame.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_frame_unit
 
 # daVE · aplicar el plan sobre un backend falso.
@@ -1462,7 +1463,7 @@ dave-pe:
 # numeros de syscall del binario y los resuelve contra la tabla extraida del
 # ntdll real.  Si uno de los dos se mueve, esto falla.
 test-dave-hito1a:
-    cc -O1 -Wall -o /tmp/dave_hito1a src/test/dave_hito1a/dave_hito1a.c dave/pe/pe.c dave/vm/mapper.c dave/vm/map_plan.c dave/nt/frame.c dave/nt/io.c dave/vm/vad.c dave/nt/proc.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_hito1a src/test/dave_hito1a/dave_hito1a.c dave/pe/pe.c dave/vm/mapper.c dave/vm/map_plan.c dave/nt/frame.c dave/nt/io.c dave/vm/vad.c dave/nt/proc.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_hito1a
 
 # daVE · Hito 2 · objetos de sincronizacion (Event/Mutant/Semaphore + Wait).
@@ -1478,7 +1479,7 @@ test-dave-hito1a:
 # EVENT_TYPE y WAIT_TYPE se decodificaron de KernelBase.dll · no estan en las
 # cabeceras publicas de Microsoft de este disco.
 test-dave-sync:
-    cc -O1 -Wall -o /tmp/dave_sync_unit src/test/dave_sync_unit/dave_sync_unit.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_sync_unit src/test/dave_sync_unit/dave_sync_unit.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_sync_unit
 
 # daVE · Hito 2 · memoria virtual NT (reserve/commit/protect/query).
@@ -1493,7 +1494,7 @@ test-dave-sync:
 #   · sobre OTRO proceso se dice NOT_IMPLEMENTED · decir que si sin escribir
 #     nada haria que el analisis reporte una inyeccion que nunca ocurrio.
 test-dave-vmem:
-    cc -O1 -Wall -o /tmp/dave_vmem_unit src/test/dave_vmem_unit/dave_vmem_unit.c dave/nt/vmem.c dave/nt/section.c dave/vm/vad.c dave/nt/io.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_vmem_unit src/test/dave_vmem_unit/dave_vmem_unit.c dave/nt/vmem.c dave/nt/section.c dave/vm/vad.c dave/nt/io.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_vmem_unit
 
 # daVE · archivos + DETECCION sobre el grafo · el criterio global del goal.
@@ -1503,7 +1504,8 @@ test-dave-vmem:
 # repartida en el tiempo.  Un detector que marca todo es tan inutil como uno
 # que no marca nada, y mas caro.
 test-dave-fs:
-    cc -O1 -Wall -o /tmp/dave_fs_unit src/test/dave_fs_unit/dave_fs_unit.c dave/nt/file.c dave/nt/io.c dave/vm/vad.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/telemetry/detect.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c
+    python3 tools/dave-nt-names-table.py /tmp/dave_nt_names_table.h
+    cc -O1 -Wall -Wno-trigraphs -DNT_NAMES_TABLE='"/tmp/dave_nt_names_table.h"' -o /tmp/dave_fs_unit src/test/dave_fs_unit/dave_fs_unit.c dave/nt/file.c dave/nt/io.c dave/vm/vad.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/telemetry/detect.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c
     /tmp/dave_fs_unit
 
 # daVE · el ntdll que daVE le PRESENTA a la caja.
@@ -1569,38 +1571,89 @@ test-dave-clr:
 # pruebas, `FullDllName` estuvo OCHO BYTES antes de donde va durante toda la
 # vida del modulo — y no lo cazo nadie porque el ARNES copiaba el mismo error.
 test-dave-peb:
-    cc -O1 -Wall -I . -o /tmp/dave_peb_unit src/test/dave_peb_unit/dave_peb_unit.c dave/nt/peb.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/nt/om.c dave/fs/store.c dave/reg/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c persona/persona.c persona/invariants.c persona/catalog.c
+    cc -O1 -Wall -I . -o /tmp/dave_peb_unit src/test/dave_peb_unit/dave_peb_unit.c dave/nt/peb.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/reg/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c persona/persona.c persona/invariants.c persona/catalog.c
     /tmp/dave_peb_unit
 
 test-dave-om:
-    cc -O1 -Wall -o /tmp/dave_om_unit src/test/dave_om_unit/dave_om_unit.c dave/nt/om.c dave/nt/object.c dave/reg/store.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_om_unit src/test/dave_om_unit/dave_om_unit.c dave/nt/om.c dave/nt/object.c dave/reg/store.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_om_unit
 
 test-dave-win:
-    cc -O1 -Wall -o /tmp/dave_win_unit src/test/dave_win_unit/dave_win_unit.c dave/nt/win.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_win_unit src/test/dave_win_unit/dave_win_unit.c dave/nt/win.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_win_unit
 
 test-dave-except:
-    cc -O1 -Wall -o /tmp/dave_except_unit src/test/dave_except_unit/dave_except_unit.c dave/nt/except.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_except_unit src/test/dave_except_unit/dave_except_unit.c dave/nt/except.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_except_unit
 
 test-dave-thread:
-    cc -O1 -Wall -o /tmp/dave_thread_unit src/test/dave_thread_unit/dave_thread_unit.c dave/nt/thread.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_thread_unit src/test/dave_thread_unit/dave_thread_unit.c dave/nt/thread.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_thread_unit
 
 test-dave-reg:
-    cc -O1 -Wall -o /tmp/dave_reg_unit src/test/dave_reg_unit/dave_reg_unit.c dave/nt/reg.c dave/reg/store.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_reg_unit src/test/dave_reg_unit/dave_reg_unit.c dave/nt/reg.c dave/reg/store.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_reg_unit
 
 test-dave-section:
-    cc -O1 -Wall -o /tmp/dave_section_unit src/test/dave_section_unit/dave_section_unit.c dave/nt/section.c dave/nt/io.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/nt/vmem.c dave/vm/vad.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_section_unit src/test/dave_section_unit/dave_section_unit.c dave/nt/section.c dave/nt/io.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/nt/vmem.c dave/vm/vad.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_section_unit
 
+# daVE · las funciones de CADENA del ntdll nativo (tabla de mayusculas/minusculas de NT, la asimetria de Windows, comparaciones que devuelven la
+# DIFERENCIA): compila el MISMO ntdll_native.c para el host y corre las formulas de string.c y rtlstr.c de Wine (3,7 millones de comprobaciones).
+test-dave-strings:
+    cc -std=gnu11 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c dave/nt/native/ntdll_native.c -o /tmp/ntdll_native_host.o
+    python3 tools/dave_wine_tables.py external/wine-tests/dlls/ntdll/tests/string.c /tmp/wine_ctype_tables.h
+    python3 tools/dave_wine_tables.py external/wine-tests/dlls/ntdll/tests/string.c /tmp/wine_printf_tables.h printf
+    cc -std=gnu11 -O1 -Wall -Wextra -fno-builtin -DHAVE_WINE_TABLES -o /tmp/dave_strings_unit src/test/dave_strings_unit/dave_strings_unit.c /tmp/ntdll_native_host.o
+    /tmp/dave_strings_unit
+    python3 tools/dave_wine_tables.py external/wine-tests/dlls/ntdll/tests/rtlstr.c /tmp/wine_rtlstr_tables.h rtlstr
+    cc -std=gnu11 -O1 -Wall -Wextra -fno-builtin -DWINE_RTLSTR_TABLES='"/tmp/wine_rtlstr_tables.h"' -o /tmp/dave_rtlstr_unit src/test/dave_rtlstr_unit/dave_rtlstr_unit.c /tmp/ntdll_native_host.o
+    /tmp/dave_rtlstr_unit
+    python3 tools/dave-fmt-diff.py check
+
+# daVE · el MONTON del ntdll nativo (RtlAllocateHeap/RtlFreeHeap/RtlReAllocateHeap/RtlSizeHeap): reciclado de millones de reservas, tamaños, ceros, grandes, ajenos.
+test-dave-heap:
+    cc -std=gnu11 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c dave/nt/native/ntdll_native.c -o /tmp/ntdll_native_host.o
+    cc -std=gnu11 -O1 -Wall -Wextra -fno-builtin -o /tmp/dave_heap_unit src/test/dave_heap_unit/dave_heap_unit.c /tmp/ntdll_native_host.o
+    /tmp/dave_heap_unit
+
+# daVE · las funciones de RUTA del ntdll nativo (RtlGetFullPathName_U, RtlDosPathNameToNtPathName_U, RtlDetermineDosPathNameType_U...): el oraculo es la tabla de
+# casos de path.c de Wine corrida contra el MISMO ntdll_native.c compilado para el host; el techo (2) son los dos hallazgos conocidos de 'C:\\nonexistent\\nul' (Windows
+# falla con OBJECT_NAME_INVALID porque el directorio no existe; para decidirlo la conversion necesita ver el arbol de archivos, que el ntdll nativo no tiene).
+test-dave-path:
+    python3 tools/dave-path-oracle.py --max 2
+
+# daVE · el ARBOL de archivos de Windows (dave/fs/wintree.c): resolucion de rutas, orden de enumeracion, contenido sintetizado y la regla de comodines.  El dato de
+# esta prueba es un fixture con resultados conocidos de antemano; los comodines se comparan contra el corpus que Wine contesto (4680 patrones × 130 nombres; sin Wine).
+test-dave-wintree:
+    python3 tools/dave-gen-wintree.py src/test/dave_wintree_unit/fixture.tsv /tmp/dave_wt_fixture.h
+    cc -O1 -Wall -Wextra -I dave/fs -DDAVE_WT_DATA_H='"/tmp/dave_wt_fixture.h"' -o /tmp/dave_wintree_unit src/test/dave_wintree_unit/dave_wintree_unit.c dave/fs/wintree.c
+    /tmp/dave_wintree_unit
+    cc -O1 -Wall -Wextra -Wno-trigraphs -I dave/fs -DDAVE_WT_DATA_H='"/tmp/dave_wt_fixture.h"' -o /tmp/dave_fstree_unit src/test/dave_fstree_unit/dave_fstree_unit.c dave/fs/store.c dave/fs/wintree.c
+    /tmp/dave_fstree_unit
+    python3 tools/dave-wildcard-diff.py check
+    python3 tools/dave-wildcard-diff.py windows
+
+# daVE · el ENTORNO del ntdll nativo (consulta, expansion con el buffer envenenado, RtlCreateProcessParameters, poner/borrar) contra lo que mide env.c
+# en Windows.  El blob llega al bloque por gs:[0x30]; la prueba arma un TEB falso y fija la base de GS con arch_prctl.
+# K1 · el cargador de DLL (src/orch/dave_dll.c) contra las DLL PE de Wine de verdad (build/dave-windlls, tools/dave-stage-windlls.sh):
+# la clausura de whoami.exe carga, en orden, sin colgarse (alarma de 20 s), y lo que whoami pide resuelve.  Sin Wine: SKIP.
+test-dave-dll:
+    bash tools/dave-stage-windlls.sh
+    bash tools/dave-stage-winbins.sh
+    cc -std=gnu11 -O1 -Wall -I include -I . -o /tmp/dave_dll_unit src/test/dave_dll_unit/dave_dll_unit.c src/orch/dave_dll.c dave/pe/pe.c dave/vm/map_plan.c dave/vm/mapper.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
+    /tmp/dave_dll_unit
+
+test-dave-env:
+    cc -std=gnu11 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c dave/nt/native/ntdll_native.c -o /tmp/ntdll_native_host.o
+    cc -std=gnu11 -O1 -Wall -Wextra -fno-builtin -o /tmp/dave_env_unit src/test/dave_env_unit/dave_env_unit.c /tmp/ntdll_native_host.o
+    /tmp/dave_env_unit
+
 test-dave-info:
-    cc -O1 -Wall -o /tmp/dave_info_unit src/test/dave_info_unit/dave_info_unit.c dave/nt/info.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_info_unit src/test/dave_info_unit/dave_info_unit.c dave/nt/info.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/deception/smbios.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_info_unit
 
-test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-section test-dave-reg test-dave-thread test-dave-except test-dave-win test-dave-om test-dave-peb test-dave-clr test-dave-macho test-dave-hito1a
+test-dave: test-dave-strings test-dave-heap test-dave-path test-dave-wintree test-dave-env test-dave-dll test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-section test-dave-reg test-dave-thread test-dave-except test-dave-win test-dave-om test-dave-peb test-dave-clr test-dave-macho test-dave-hito1a
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #

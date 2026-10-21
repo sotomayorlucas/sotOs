@@ -37,6 +37,11 @@ void dave_ht_init(dave_handle_table_t *t)
 {
     if (!t) return;
     memset(t, 0, sizeof(*t));
+    /* Cada inicializacion es UNA TABLA NUEVA: las ranuras vuelven a la generacion 0, asi que (direccion, handle, generacion) puede repetirse entre dos
+     * tablas que ocuparon el mismo sitio.  Quien guarda estado atado a un handle (el listado de un directorio, en file.c) lo ata tambien a esta
+     * epoca: sin ella heredaba la posicion de un listado de otra caja. */
+    static uint32_t g_epoch;
+    t->epoch = ++g_epoch;
 }
 
 /* El NOMBRE NT del tipo · vive JUNTO AL ENUM, que es de quien es propiedad.

@@ -219,6 +219,16 @@ static dave_nt_entry_t g_tbl[] = {
     E("NtSetSystemInformation",    3, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtQueryPerformanceCounter", 2, DAVE_NT_STUB, DAVE_HOOK_TIMING),
 
+    /* K1 · LO QUE kernelbase PIDE AL ARRANCAR · los NLS (locale.nls, tablas de
+     * ordenacion, mayusculas, paginas de codigo, normalizacion) y el idioma.
+     * Son SYSINFO: el idioma y la configuracion regional son parte de la
+     * identidad de la maquina, y una politica puede querer cambiarlos. */
+    E("NtInitializeNlsFiles",      3, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+    E("NtGetNlsSectionPtr",        5, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+    E("NtQueryDefaultLocale",      2, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+    E("NtQueryDefaultUILanguage",  1, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+    E("NtQueryInstallUILanguage",  1, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+
     /* LAS DOS QUE NO SON SYSCALLS EN x64.
      *
      * Estan exportadas por ntdll, pero su implementacion es un `jmp` a codigo

@@ -249,6 +249,15 @@ uint32_t dave_vm_alloc_in(dave_vm_t *v, uint64_t *base, uint64_t *size,
     if (!(type & (DAVE_MEM_RESERVE | DAVE_MEM_COMMIT)))
         return DAVE_STATUS_INVALID_PARAMETER;
     if (!dave_vm_prot_valid(protect)) return DAVE_STATUS_INVALID_PAGE_PROTECTION;
+    /* COMPROMETER SIN BASE ES RESERVAR Y COMPROMETER · NT lo hace asi (y Wine:
+     * «reserve the memory if !base»).  `VirtualAlloc(NULL, n, MEM_COMMIT)` es
+     * idiomatico: kernelbase lo usa en su DllMain para la tabla global de
+     * handles, y daVE contestaba MEMORY_NOT_ALLOCATED (medido en el eco de
+     * syscalls de whoami.exe).  Con base NO nula sigue exigiendo una reserva
+     * previa, que es la regla. */
+    if ((type & DAVE_MEM_COMMIT) && !(type & DAVE_MEM_RESERVE) && *base == 0 &&
+        !(type & (DAVE_MEM_RESERVE_PLACEHOLDER | DAVE_MEM_REPLACE_PLACEHOLDER)))
+        type |= DAVE_MEM_RESERVE;
 
     /* El conteo de `zero_bits` se VALIDA aun con base pedida · un conteo que no
      * deja ni una pagina es INVALID_PARAMETER, no «conflicto» (virtual.c:825).

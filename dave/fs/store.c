@@ -2,6 +2,7 @@
  * daVE · almacen de archivos · el porque esta en store.h.
  */
 #include "store.h"
+#include "wintree.h"
 #include <string.h>
 
 static uint64_t pack_id(int slot, uint32_t gen)
@@ -11,6 +12,13 @@ static uint32_t id_gen(uint64_t id) { return (uint32_t)(id >> 32); }
 
 void dave_fs_init(dave_fs_t *s)
 { if (s) memset(s, 0, sizeof(*s)); }
+
+static uint64_t g_now;
+void dave_fs_set_clock(uint64_t now) { g_now = now; }
+
+/* Sella un archivo recien nacido · las cuatro fechas valen lo mismo, como en NTFS al crear. */
+static void stamp_new(dave_fs_file_t *f)
+{ f->t_create = f->t_access = f->t_write = f->t_change = g_now; }
 
 void dave_fs_basename(const char *path, char *out, size_t cap)
 {
@@ -42,9 +50,7 @@ void dave_fs_basename(const char *path, char *out, size_t cap)
 static int fs_name_eq(const char *a, const char *b)
 {
     for (size_t i = 0; i < DAVE_FS_NAME_MAX; ++i) {
-        char x = a[i], y = b[i];
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+        unsigned char x = dave_wt_upcase((unsigned char)a[i]), y = dave_wt_upcase((unsigned char)b[i]);
         if (x != y) return 0;
         if (!x) return 1;
     }
@@ -112,6 +118,7 @@ dave_fs_file_t *dave_fs_create(dave_fs_t *s, const char *name, int *existed)
         if (n >= DAVE_FS_NAME_MAX) n = DAVE_FS_NAME_MAX - 1;
         memcpy(s->f[i].name, name, n);
         s->f[i].name[n] = 0;
+        stamp_new(&s->f[i]);
         s->n_live++;
         return &s->f[i];
     }
@@ -155,6 +162,7 @@ dave_fs_file_t *dave_fs_create(dave_fs_t *s, const char *name, int *existed)
             if (n >= DAVE_FS_NAME_MAX) n = DAVE_FS_NAME_MAX - 1;
             memcpy(s->f[best].name, name, n);
             s->f[best].name[n] = 0;
+            stamp_new(&s->f[best]);
             if (s->n_deleted) s->n_deleted--;
             s->n_live++;
             s->n_recycled++;
@@ -180,6 +188,12 @@ dave_fs_file_t *dave_fs_by_id(dave_fs_t *s, uint64_t obj_id)
 uint32_t dave_fs_read(dave_fs_file_t *f, uint64_t off, void *dst, uint32_t n)
 {
     if (!f || !dst || f->deleted) return 0;
+    if (f->tree) {                       /* una sombra del arbol · el contenido se GENERA, no se guarda */
+        uint32_t got = dave_wt_read(f->tree - 1, off, dst, n);
+        f->n_reads++;
+        f->bytes_read += got;
+        return got;
+    }
     if (off >= f->size) return 0;
     uint64_t avail = f->size - off;
     if (n > avail) n = (uint32_t)avail;
@@ -189,9 +203,20 @@ uint32_t dave_fs_read(dave_fs_file_t *f, uint64_t off, void *dst, uint32_t n)
     return n;
 }
 
+uint32_t dave_fs_peek(const dave_fs_file_t *f, uint64_t off, void *dst, uint32_t n)
+{
+    if (!f || !dst || f->deleted) return 0;
+    if (f->tree) return dave_wt_read(f->tree - 1, off, dst, n);
+    if (off >= f->size) return 0;
+    uint64_t avail = f->size - off;
+    if (n > avail) n = (uint32_t)avail;
+    memcpy(dst, dave_fs_data((dave_fs_file_t *)f) + off, n);
+    return n;
+}
+
 uint32_t dave_fs_write(dave_fs_file_t *f, uint64_t off, const void *src, uint32_t n)
 {
-    if (!f || !src || f->deleted) return 0;
+    if (!f || !src || f->deleted || f->tree) return 0;      /* una sombra es de solo lectura */
     uint32_t cap = dave_fs_cap(f);
     if (off >= cap) return 0;
     uint64_t room = cap - off;
@@ -200,20 +225,68 @@ uint32_t dave_fs_write(dave_fs_file_t *f, uint64_t off, const void *src, uint32_
     if (off + n > f->size) f->size = (uint32_t)(off + n);
     f->n_writes++;
     f->bytes_written += n;
+    if (g_now) f->t_write = f->t_change = g_now;
     return n;
+}
+
+/* ¿`name` es un HIJO DIRECTO de `dir`?  Comparacion sin distinguir mayusculas, y sin bajar un nivel: `C:\a\b\c` es hijo de
+ * `C:\a\b` y NO de `C:\a`.  La raiz es `C:\` (ya lleva la barra). */
+static int is_child_of(const char *name, const char *dir)
+{
+    size_t dl = strlen(dir);
+    size_t base = (dl && dir[dl - 1] == '\\') ? dl : dl + 1;
+    size_t nl = strlen(name);
+    if (nl <= base) return 0;
+    for (size_t i = 0; i < dl; ++i) {
+        if (dave_wt_upcase((unsigned char)name[i]) != dave_wt_upcase((unsigned char)dir[i])) return 0;
+    }
+    if (dl && dir[dl - 1] != '\\' && name[dl] != '\\') return 0;
+    for (size_t i = base; i < nl; ++i) if (name[i] == '\\') return 0;
+    return 1;
+}
+
+/* ¿`name` esta DEBAJO de `dir` a cualquier profundidad? · lo que hace falta para renombrar un directorio con su contenido. */
+static int is_under(const char *name, const char *dir)
+{
+    size_t dl = strlen(dir);
+    if (strlen(name) <= dl + 1 || name[dl] != '\\') return 0;
+    for (size_t i = 0; i < dl; ++i) {
+        if (dave_wt_upcase((unsigned char)name[i]) != dave_wt_upcase((unsigned char)dir[i])) return 0;
+    }
+    return 1;
 }
 
 int dave_fs_rename(dave_fs_t *s, dave_fs_file_t *f, const char *newname)
 {
-    if (!s || !f || !newname || !newname[0] || f->deleted) return 0;
+    if (!s || !f || !newname || !newname[0] || f->deleted || f->tree) return 0;
     /* El destino no puede existir ya · pisarlo en silencio haria desaparecer
      * un archivo sin que ningun evento lo diga. */
     if (dave_fs_open(s, newname)) return 0;
     size_t n = strlen(newname);
-    if (n >= DAVE_FS_NAME_MAX) n = DAVE_FS_NAME_MAX - 1;
+    if (n >= DAVE_FS_NAME_MAX) return 0;                    /* no cabe: se rechaza, no se trunca */
+    /* UN DIRECTORIO SE MUDA CON LO QUE TIENE · los nombres son rutas completas, asi que renombrar `C:\a` a `C:\b` tiene que
+     * reescribir `C:\a\x` como `C:\b\x`.  Si alguno no cupiera se rechaza ANTES de tocar nada. */
+    if (f->is_dir) {
+        size_t ol = strlen(f->name);
+        for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
+            const dave_fs_file_t *g = &s->f[i];
+            if (g == f || !g->in_use || g->deleted || !is_under(g->name, f->name)) continue;
+            if (n + strlen(g->name) - ol >= DAVE_FS_NAME_MAX) return 0;
+        }
+        for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
+            dave_fs_file_t *g = &s->f[i];
+            if (g == f || !g->in_use || g->deleted || !is_under(g->name, f->name)) continue;
+            char tmp[DAVE_FS_NAME_MAX];
+            memcpy(tmp, newname, n);
+            strcpy(tmp + n, g->name + ol);
+            memset(g->name, 0, sizeof(g->name));
+            strcpy(g->name, tmp);
+        }
+    }
     memset(f->name, 0, sizeof(f->name));
     memcpy(f->name, newname, n);
     f->n_renames++;
+    if (g_now) f->t_change = g_now;
     /* El obj_id NO cambia · el archivo renombrado es EL MISMO objeto, y de eso
      * depende que el grafo vea «leer X, escribir X, renombrar X» como una
      * cadena y no como tres hechos sueltos. */
@@ -222,7 +295,7 @@ int dave_fs_rename(dave_fs_t *s, dave_fs_file_t *f, const char *newname)
 
 void dave_fs_delete(dave_fs_t *s, dave_fs_file_t *f)
 {
-    if (!s || !f || f->deleted) return;
+    if (!s || !f || f->deleted || f->tree) return;          /* una sombra no se borra: el arbol es de solo lectura */
     f->deleted = 1;
     f->size = 0;
     /* El area grande VUELVE · un muerto que se la queda la pierde para
@@ -266,7 +339,7 @@ int dave_fs_check(const dave_fs_t *s)
     for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
         const dave_fs_file_t *a = &s->f[i];
         if (!a->in_use) continue;
-        if (a->size > dave_fs_cap(a)) return 0;
+        if (!a->tree && a->size > dave_fs_cap(a)) return 0;
         if (a->obj_id == 0) return 0;
         if (!a->deleted) {
             live++;
@@ -324,4 +397,353 @@ void dave_fs_totals(const dave_fs_t *s, uint64_t *rd_ops, uint64_t *wr_ops,
     if (wr_ops)   *wr_ops   = wo;
     if (rd_bytes) *rd_bytes = rb;
     if (wr_bytes) *wr_bytes = wb;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * RUTAS, SOMBRAS Y ENUMERACION · el almacen con un Windows debajo (ver wintree.h)
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+static inline unsigned char up8(unsigned char c) { return dave_wt_upcase(c); }
+
+/* Lo que sigue a un NOMBRE DE DISPOSITIVO dentro de `\??\` o `\Device\` · devuelve el largo del componente. */
+static size_t comp_len(const char *p)
+{ size_t n = 0; while (p[n] && p[n] != '\\') ++n; return n; }
+
+static int comp_is(const char *p, size_t n, const char *lit)
+{
+    size_t l = strlen(lit);
+    if (n != l) return 0;
+    for (size_t i = 0; i < n; ++i) if (up8((unsigned char)p[i]) != up8((unsigned char)lit[i])) return 0;
+    return 1;
+}
+
+/* LA RUTA DE NT, como la resuelve el Object Manager y no como la entiende Win32.
+ *
+ * Esto se escribio contra la tabla que midio Windows (`test_nt_names` de path.c: sesenta casos) y NO es la de `RtlGetFullPathName_U`:
+ *
+ *   · un nombre tiene que EMPEZAR por `\`.  `C:\x`, `x`, `/??\C:\x`: OBJECT_PATH_SYNTAX_BAD.  (daVE aceptaba las formas DOS y los nombres
+ *     a pelo, y esa tolerancia delataba la caja: una muestra que le pasa `C:\Windows\notepad.exe` a NtOpenFile recibe SYNTAX_BAD en Windows.)
+ *   · el primer componente es un directorio del Object Manager: `??` (o `DosDevices`) trae los vinculos de dispositivo (`C:`), `Device` trae
+ *     los dispositivos (`HarddiskVolume1`, el mismo que informan NtQueryObject y ProcessImageFileName).  Lo demas no es un archivo.
+ *   · un componente que no existe es OBJECT_NAME_NOT_FOUND si es el ULTIMO y OBJECT_PATH_NOT_FOUND si le sigue algo: `\??\C:/` (el
+ *     vinculo se llama `C:/`) es lo primero, `\??/C:\` (el directorio se llama `??/C:`) lo segundo.
+ *   · pasado el volumen empiezan las reglas de NTFS: ni `.` ni `..`, ni `" * / : < > ? |` ni controles, y un componente vacio es invalido
+ *     — con UNA excepcion que Windows moderno concede: UNA barra de mas justo despues del volumen (`\??\C:\\windows` es `\??\C:\windows`).
+ *   · una barra FINAL se anota en `*trail` (quien abre decide: `dir\` es una afirmacion de directorio).  Dos son un componente vacio. */
+int dave_fs_canon(const char *nt, char *out, size_t cap, int *trail)
+{
+    if (trail) *trail = 0;
+    if (!nt || !out || cap < 4) return DAVE_FS_E_BADNAME;
+    if (nt[0] != '\\') return DAVE_FS_E_SYNTAX;
+    const char *p = nt + 1;
+    size_t n1 = comp_len(p);
+    if (n1 == 0) return DAVE_FS_E_BADNAME;                  /* `\\?\` · el primer componente esta vacio (file.c:300-305, medido) */
+    int more1 = p[n1] == '\\';
+    const char *rest;
+    if (comp_is(p, n1, "??") || comp_is(p, n1, "DosDevices")) {
+        if (!more1) return DAVE_FS_E_BADNAME;                   /* `\??` a solas es el directorio de vinculos, no un archivo */
+        const char *d = p + n1 + 1;
+        size_t n2 = comp_len(d);
+        if (n2 == 0) return DAVE_FS_E_BADNAME;                  /* `\??\` a solas: el nombre del vinculo esta VACIO */
+        if (!comp_is(d, n2, "C:")) return d[n2] ? DAVE_FS_E_NOVOLUME : DAVE_FS_E_NOVOLUME_LAST;
+        rest = d + n2;
+    } else if (comp_is(p, n1, "Device")) {
+        if (!more1) return DAVE_FS_E_BADNAME;
+        const char *d = p + n1 + 1;
+        size_t n2 = comp_len(d);
+        if (n2 == 0) return DAVE_FS_E_BADNAME;
+        if (!comp_is(d, n2, "HarddiskVolume1")) return d[n2] ? DAVE_FS_E_NOVOLUME : DAVE_FS_E_NOVOLUME_LAST;
+        rest = d + n2;
+    } else {
+        return more1 ? DAVE_FS_E_NOVOLUME : DAVE_FS_E_NOVOLUME_LAST;
+    }
+
+    size_t w = 0;
+    out[w++] = 'C'; out[w++] = ':';
+    if (rest[0] == '\\' && rest[1] == '\\' && rest[2] != '\\') ++rest;          /* la barra de mas que concede NT justo tras el volumen */
+    if (!*rest || (rest[0] == '\\' && rest[1] == 0)) {                          /* `C:` y `C:\` · la raiz */
+        if (trail) *trail = rest[0] == '\\';
+        out[w++] = '\\'; out[w] = 0;
+        return 0;
+    }
+    if (*rest != '\\') return DAVE_FS_E_BADNAME;
+    ++rest;
+    for (;;) {
+        const char *c = rest;
+        while (*rest && *rest != '\\') ++rest;
+        size_t n = (size_t)(rest - c);
+        if (n == 0) {
+            /* Vacio: solo vale como barra FINAL de un nombre que ya tiene algo (`C:\dir\`). */
+            if (*rest == 0 && w > 3) { if (trail) *trail = 1; break; }
+            return DAVE_FS_E_BADNAME;
+        }
+        if ((n == 1 && c[0] == '.') || (n == 2 && c[0] == '.' && c[1] == '.')) return DAVE_FS_E_BADNAME;
+        for (size_t i = 0; i < n; ++i) {
+            unsigned char ch = (unsigned char)c[i];
+            if (ch < 0x20 || ch == '"' || ch == '*' || ch == '/' || ch == ':' || ch == '<' || ch == '>' || ch == '?' || ch == '|')
+                return DAVE_FS_E_BADNAME;
+        }
+        if (n > 255) return DAVE_FS_E_TOOLONG;
+        if (w + 1 + n + 1 > cap || w + 1 + n >= DAVE_FS_NAME_MAX) return DAVE_FS_E_TOOLONG;
+        out[w++] = '\\';
+        memcpy(out + w, c, n);
+        w += n;
+        if (*rest == 0) break;
+        ++rest;
+    }
+    out[w] = 0;
+    return 0;
+}
+
+uint64_t dave_fs_alloc_size(uint64_t size, int is_dir, int from_tree)
+{ return is_dir ? 0 : (from_tree ? ((size + 4095ull) & ~4095ull) : size); }
+
+uint64_t dave_fs_fsize(const dave_fs_file_t *f)
+{ return !f ? 0 : (f->tree ? dave_wt_size(f->tree - 1) : (uint64_t)f->size); }
+
+/* El FileId de una sombra sale de la entrada del arbol y no de la ranura: la ranura se suelta y se reusa, y el mismo
+ * archivo tiene que seguir llamandose igual la proxima vez que se abra. */
+uint64_t dave_fs_fileid(const dave_fs_file_t *f)
+{ return !f ? 0 : (f->tree ? (0x0007000000000000ull | (uint64_t)f->tree) : f->obj_id); }
+
+/* Un archivo del almacen VIVO por nombre (o por alias), o NULL.  `*dead` dice si habia una lapida con ese nombre y
+ * ningun vivo: la lapida TAPA al arbol. */
+static dave_fs_file_t *find_store(const dave_fs_t *cs, const char *name, int *dead)
+{
+    dave_fs_t *s = (dave_fs_t *)cs;
+    if (dead) *dead = 0;
+    dave_fs_file_t *f = dave_fs_open(s, name);
+    if (f) return f;
+    if (dead)
+        for (int i = 0; i < DAVE_FS_MAX_FILES; ++i)
+            if (s->f[i].in_use && s->f[i].deleted && fs_name_eq(s->f[i].name, name)) { *dead = 1; break; }
+    return NULL;
+}
+
+static uint32_t norm_attrs(uint32_t a, int is_dir)
+{
+    a &= ~0x10u;
+    if (is_dir) a |= 0x10u;
+    return a ? a : 0x80u;
+}
+
+int dave_fs_stat(const dave_fs_t *s, const char *canon, dave_fs_stat_t *o)
+{
+    if (!s || !canon || !o) return 0;
+    memset(o, 0, sizeof(*o));
+    int dead = 0;
+    const dave_fs_file_t *f = find_store(s, canon, &dead);
+    if (f) {
+        o->exists = 1; o->is_dir = f->is_dir ? 1 : 0; o->from_tree = f->tree ? 1 : 0;
+        o->delete_pending = f->delete_pending ? 1 : 0;
+        o->attrs = norm_attrs(f->tree ? dave_wt_attrs(f->tree - 1) : f->attrs, o->is_dir);
+        o->size = dave_fs_fsize(f);
+        o->ctime = f->t_create; o->atime = f->t_access; o->wtime = f->t_write; o->chtime = f->t_change;
+        o->file_id = dave_fs_fileid(f);
+        return 1;
+    }
+    if (dead) return 0;
+    int t = dave_wt_resolve(canon);
+    if (t < 0) return 0;
+    o->exists = 1; o->from_tree = 1; o->is_dir = dave_wt_is_dir(t);
+    o->attrs = dave_wt_attrs(t);
+    o->size = dave_wt_size(t);
+    dave_wt_times(t, &o->ctime, &o->atime, &o->wtime);
+    o->chtime = o->wtime;
+    o->file_id = 0x0007000000000000ull | (uint64_t)(t + 1);
+    return 1;
+}
+
+int dave_fs_dirkind(const dave_fs_t *s, const char *canon_dir)
+{
+    if (!s || !canon_dir) return 0;
+    if (canon_dir[0] && canon_dir[1] == ':' && canon_dir[2] == '\\' && !canon_dir[3]) return 1;
+    dave_fs_stat_t st;
+    if (!dave_fs_stat(s, canon_dir, &st)) return 0;
+    return st.is_dir ? 1 : -1;
+}
+
+int dave_fs_is_under(const char *name, const char *dir) { return name && dir && is_under(name, dir); }
+
+int dave_fs_has_children(const dave_fs_t *s, const char *canon_dir)
+{
+    if (!s || !canon_dir) return 0;
+    for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
+        const dave_fs_file_t *f = &s->f[i];
+        if (f->in_use && !f->deleted && !f->tree && is_child_of(f->name, canon_dir)) return 1;
+    }
+    int t = dave_wt_resolve(canon_dir);
+    return t >= 0 && dave_wt_is_dir(t) && dave_wt_ent[t].n_children > 0;
+}
+
+void dave_fs_drop(dave_fs_t *s, dave_fs_file_t *f)
+{
+    if (!s || !f || !f->tree) return;
+    f->in_use = 0;                           /* la generacion (s->gen) NO se toca: un handle viejo deja de resolver */
+    if (s->n_live) s->n_live--;
+    memset(f, 0, sizeof(*f));
+}
+
+dave_fs_file_t *dave_fs_resolve(dave_fs_t *s, const char *canon, dave_fs_busy_fn busy, void *ctx, int *err)
+{
+    if (err) *err = 0;
+    if (!s || !canon || !canon[0]) return NULL;
+    int dead = 0;
+    dave_fs_file_t *f = find_store(s, canon, &dead);
+    if (f) return f;
+    if (dead) return NULL;
+    int t = dave_wt_resolve(canon);
+    if (t < 0) return NULL;
+
+    char path[DAVE_FS_NAME_MAX];
+    if (!dave_wt_path(t, path, sizeof(path))) return NULL;
+    f = dave_fs_create(s, path, NULL);
+    if (!f && busy) {
+        /* Sin ranura · se suelta una SOMBRA que nadie tenga abierta (la mas vieja: de generacion mas baja).  Un archivo
+         * del almacen no se toca nunca: es lo que el programa creo y no se recupera. */
+        int best = -1;
+        for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
+            dave_fs_file_t *g = &s->f[i];
+            if (!g->in_use || g->deleted || !g->tree || busy(ctx, g->obj_id)) continue;
+            if (best < 0 || g->generation < s->f[best].generation) best = i;
+        }
+        if (best >= 0) { dave_fs_drop(s, &s->f[best]); f = dave_fs_create(s, path, NULL); }
+    }
+    if (!f) { if (err) *err = 1; return NULL; }
+    f->tree = t + 1;
+    f->is_dir = dave_wt_is_dir(t) ? 1u : 0u;
+    f->attrs = dave_wt_attrs(t) & ~0x10u;
+    f->size = (uint32_t)(dave_wt_size(t) > 0xFFFFFFFFull ? 0xFFFFFFFFull : dave_wt_size(t));
+    dave_wt_times(t, &f->t_create, &f->t_access, &f->t_write);
+    f->t_change = f->t_write;
+    return f;
+}
+
+/* ── enumeracion ────────────────────────────────────────────────────────── */
+
+static const char *leaf_of(const char *name)
+{
+    const char *l = name;
+    for (const char *p = name; *p; ++p) if (*p == '\\') l = p + 1;
+    return l;
+}
+
+static void fill_ent(dave_fs_dirent_t *o, const char *leaf, const dave_fs_stat_t *st)
+{
+    size_t n = strlen(leaf);
+    if (n >= sizeof(o->name)) n = sizeof(o->name) - 1;
+    memcpy(o->name, leaf, n);
+    o->name[n] = 0;
+    o->is_dir = st->is_dir; o->from_tree = st->from_tree; o->attrs = st->attrs; o->size = st->size;
+    o->ctime = st->ctime; o->atime = st->atime; o->wtime = st->wtime; o->chtime = st->chtime;
+    o->file_id = st->file_id;
+}
+
+/* El padre de `C:\a\b` es `C:\a` · y el de `C:\a`, la raiz `C:\`. */
+static void parent_of(const char *canon, char *out, size_t cap)
+{
+    size_t n = strlen(canon), k = n;
+    while (k > 3 && canon[k - 1] != '\\') --k;
+    if (k <= 3) { strcpy(out, "C:\\"); return; }
+    if (k - 1 >= cap) k = cap;
+    memcpy(out, canon, k - 1);
+    out[k - 1] = 0;
+}
+
+int dave_fs_dir_nth(const dave_fs_t *s, const char *canon_dir, const char *pat, int n, dave_fs_dirent_t *out)
+{
+    if (!s || !canon_dir || !out || n < 0) return 1;
+    if (dave_fs_dirkind(s, canon_dir) != 1) return 1;       /* lo que no es un directorio no se enumera */
+    int is_root = canon_dir[3] == 0;
+    int tdir = dave_wt_resolve(canon_dir);
+    if (tdir >= 0 && !dave_wt_is_dir(tdir)) tdir = -1;
+
+    int match_idx = 0;
+    /* `.` y `..` · NTFS las enumera primero en todo directorio que no es la raiz. */
+    if (!is_root) {
+        for (int k = 0; k < 2; ++k) {
+            const char *nm = k ? ".." : ".";
+            if (pat && !dave_name_in_expression(pat, nm, 1)) continue;
+            if (match_idx++ == n) {
+                dave_fs_stat_t st;
+                char par[DAVE_FS_NAME_MAX];
+                if (k) parent_of(canon_dir, par, sizeof(par));
+                if (!dave_fs_stat(s, k ? par : canon_dir, &st)) { memset(&st, 0, sizeof(st)); st.is_dir = 1; st.attrs = 0x10; }
+                fill_ent(out, nm, &st);
+                return 0;
+            }
+        }
+    }
+
+    /* Los hijos del almacen, ordenados como los del arbol. */
+    int si[DAVE_FS_MAX_FILES], ns = 0;
+    for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
+        const dave_fs_file_t *f = &s->f[i];
+        if (!f->in_use || f->deleted || f->unlisted || !is_child_of(f->name, canon_dir)) continue;
+        const char *l = leaf_of(f->name);
+        int j = ns++;
+        while (j > 0) {
+            const char *pl = leaf_of(s->f[si[j - 1]].name);
+            if (dave_wt_namecmp(pl, strlen(pl), l, strlen(l)) <= 0) break;
+            si[j] = si[j - 1]; --j;
+        }
+        si[j] = i;
+    }
+    int tcur = 0, tend = 0;
+    if (tdir >= 0) { tcur = dave_wt_ent[tdir].first_child; tend = tcur + dave_wt_ent[tdir].n_children; }
+    int scur = 0;
+    while (tcur < tend || scur < ns) {
+        int take_s = 0;
+        if (tcur >= tend) take_s = 1;
+        else if (scur < ns) {
+            const char *tl = dave_wt_name(tcur), *sl = leaf_of(s->f[si[scur]].name);
+            int c = dave_wt_namecmp(tl, strlen(tl), sl, strlen(sl));
+            if (c > 0) take_s = 1; else if (c == 0) { take_s = 1; ++tcur; }   /* el mismo nombre · gana el almacen */
+        }
+        const char *leaf;
+        dave_fs_stat_t st;
+        if (take_s) {
+            const dave_fs_file_t *f = &s->f[si[scur++]];
+            leaf = leaf_of(f->name);
+            memset(&st, 0, sizeof(st));
+            st.exists = 1; st.is_dir = f->is_dir ? 1 : 0; st.from_tree = f->tree ? 1 : 0;
+            st.attrs = norm_attrs(f->tree ? dave_wt_attrs(f->tree - 1) : f->attrs, st.is_dir);
+            st.size = dave_fs_fsize(f);
+            st.ctime = f->t_create; st.atime = f->t_access; st.wtime = f->t_write; st.chtime = f->t_change;
+            st.file_id = dave_fs_fileid(f);
+        } else {
+            int t = tcur++;
+            leaf = dave_wt_name(t);
+            memset(&st, 0, sizeof(st));
+            st.exists = 1; st.is_dir = dave_wt_is_dir(t); st.from_tree = 1;
+            st.attrs = dave_wt_attrs(t);
+            st.size = dave_wt_size(t);
+            dave_wt_times(t, &st.ctime, &st.atime, &st.wtime);
+            st.chtime = st.wtime;
+            st.file_id = 0x0007000000000000ull | (uint64_t)(t + 1);
+        }
+        if (pat && !dave_name_in_expression(pat, leaf, 1)) continue;
+        if (match_idx++ == n) { fill_ent(out, leaf, &st); return 0; }
+    }
+    return 1;
+}
+
+void dave_fs_seed_harness(dave_fs_t *s)
+{
+    static const char *const DIRS[] = { "C:\\sotOs", "C:\\temp" };
+    for (unsigned i = 0; i < sizeof(DIRS) / sizeof(DIRS[0]); ++i) {
+        dave_fs_file_t *d = dave_fs_create(s, DIRS[i], NULL);
+        if (d) { d->is_dir = 1; d->unlisted = 1; }
+    }
+}
+
+uint64_t dave_fs_used_bytes(const dave_fs_t *s)
+{
+    uint64_t t = 0;
+    if (!s) return 0;
+    for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
+        const dave_fs_file_t *f = &s->f[i];
+        if (f->in_use && !f->deleted && !f->tree && !f->is_dir) t += dave_fs_alloc_size(f->size, 0, 1);
+    }
+    return t;
 }

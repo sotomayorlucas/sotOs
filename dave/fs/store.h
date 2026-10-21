@@ -52,7 +52,11 @@
  * muerto bastaban para colgar el arranque antes de bajarla. */
 #define DAVE_FS_MAX_FILES   64
 #define DAVE_FS_MAX_BYTES   8192
-#define DAVE_FS_NAME_MAX    96
+/* DOSCIENTOS SESENTA · MAX_PATH.  El nombre es la RUTA COMPLETA (`C:\dir\sub\a.txt`): con un almacen plano alcanzaba
+ * el nombre base y 96 sobraban; con un arbol, una ruta de usuario (`C:\Users\user\AppData\Local\Microsoft\...`)
+ * pasa de 96 en la tercera componente.  Un nombre que no entra se RECHAZA (OBJECT_NAME_INVALID) y no se trunca: dos
+ * rutas largas que colapsaran al mismo prefijo serian el mismo archivo. */
+#define DAVE_FS_NAME_MAX    260
 /* El area grande · lo justo para el ntdll sintetizado, con holgura.  Ver
  * `big` en la entrada. */
 #define DAVE_FS_BIG_BYTES   (256u * 1024u)
@@ -146,6 +150,29 @@ typedef struct {
      * la cumple el ULTIMO cierre, sea de quien sea (file.c:3338-3341). */
     uint32_t delete_on_close;
     uint64_t bytes_read, bytes_written;
+    /* ── EL ARBOL DEBAJO · ver wintree.h ─────────────────────────────────
+     *
+     * `tree` es el indice+1 de la entrada del arbol de Windows a la que ESTA ranura da la cara (0 = es un archivo
+     * del almacen, de los que el programa crea).  Una ranura asi es una SOMBRA: nace al abrir la entrada del arbol
+     * (o al pedir su FileId), no guarda bytes —la lectura sale del generador de contenido— y se puede soltar en
+     * cuanto nadie la tiene abierta, que es lo que permite abrir cuatro mil archivos de System32 con sesenta y
+     * cuatro ranuras.  Es de SOLO LECTURA: Windows no deja a un administrador escribir en System32 sin elevar, y
+     * las muestras que lo intentan tienen que verlo. */
+    /* ── NO SALE EN UN LISTADO ───────────────────────────────────────────
+     *
+     * Los dos directorios del ARNES (`C:\sotOs`, el actual de la caja, y `C:\temp`, el de la suite de Wine) existen para que se pueda abrir lo que daVE
+     * mismo nombra, pero NO son de Windows: un reconocimiento que lista `C:\` y ve `sotOs` sabe donde esta sin buscar nada.  Se abren, se consultan y se
+     * crea adentro como en cualquier carpeta; lo unico que no hacen es aparecer al enumerar su padre.  No es un atributo (`HIDDEN` SI se lista): es
+     * una promesa de que ningun listado la nombra, y por eso es un campo propio y no un bit de `attrs`, que se informa tal cual. */
+    uint32_t unlisted;
+    int32_t  tree;
+    /* ── LAS FECHAS · FILETIME, 100 ns desde 1601 ─────────────────────────
+     *
+     * Estaban en CERO en todas las respuestas (`FileBasicInformation`, el listado de directorio): un archivo sin
+     * fecha es un archivo que nadie toco, y una muestra que ordena por fecha o busca «lo ultimo que escribi» no
+     * encuentra nada.  Las de una sombra salen del arbol; las de un archivo creado, del reloj de la caja.
+     * `t_change` es el cambio de metadatos (atributos, renombrado), distinto de la ultima escritura. */
+    uint64_t t_create, t_access, t_write, t_change;
 } dave_fs_file_t;
 
 typedef struct dave_fs {
@@ -192,6 +219,87 @@ void dave_fs_init(dave_fs_t *s);
  * es peor que no tener directorios. */
 void dave_fs_basename(const char *path, char *out, size_t cap);
 
+/* ── RUTAS · el nombre de un archivo es su RUTA COMPLETA ───────────────────
+ *
+ * `dave_fs_canon` convierte una RUTA DE NT (`\??\C:\a\b`, `\??\C:\\a`, `\DosDevices\C:\a`, `\Device\HarddiskVolume1\a`) en la forma con la que se
+ * guarda y se compara: `C:\a\b`, con el caso que puso el que lo escribio.  Es la resolucion del Object Manager y no la de Win32: un nombre sin la
+ * barra inicial (`C:\a`, `a`) es OBJECT_PATH_SYNTAX_BAD, que es lo que Windows contesta (ver el comentario de la implementacion).  `*trail`
+ * (opcional) dice si el nombre terminaba en UNA barra: quien abre decide si eso es una afirmacion de directorio.
+ *
+ * Devuelve 0 o un DAVE_FS_E_*.  NO resuelve `.` ni `..` (NT no lo hace aqui). */
+#define DAVE_FS_E_BADNAME       (-1)   /* OBJECT_NAME_INVALID */
+#define DAVE_FS_E_NOVOLUME      (-2)   /* OBJECT_PATH_NOT_FOUND · un componente del dispositivo no existe y le sigue algo */
+#define DAVE_FS_E_TOOLONG       (-3)   /* OBJECT_NAME_INVALID */
+#define DAVE_FS_E_SYNTAX        (-4)   /* OBJECT_PATH_SYNTAX_BAD */
+#define DAVE_FS_E_NOVOLUME_LAST (-5)   /* OBJECT_NAME_NOT_FOUND · no existe y es el ULTIMO componente */
+int dave_fs_canon(const char *nt_path, char *out, size_t cap, int *trail);
+
+/* Lo que se ve de un nombre SIN abrirlo ni ocupar una ranura: es lo que contestan NtQueryAttributesFile y compañia.
+ * `exists` es 0 si no esta ni en el almacen ni en el arbol (o su lapida lo tapa). */
+typedef struct {
+    int      exists, is_dir, from_tree, delete_pending;
+    uint32_t attrs;                 /* los de NT, con DIRECTORY derivado, y NORMAL si no queda ninguno */
+    uint64_t size;
+    uint64_t ctime, atime, wtime, chtime;
+    uint64_t file_id;
+} dave_fs_stat_t;
+int dave_fs_stat(const dave_fs_t *s, const char *canon, dave_fs_stat_t *out);
+
+/* ¿El directorio `canon_dir` existe?  1 si, 0 si no esta, -1 si el nombre existe pero es un ARCHIVO (NT contesta
+ * distinto a «el camino no existe» y a «no es un directorio»).  La raiz `C:\` siempre existe. */
+int dave_fs_dirkind(const dave_fs_t *s, const char *canon_dir);
+
+/* ¿`name` esta DEBAJO de `dir`, a cualquier profundidad?  Sin distinguir mayusculas; `C:\\a\\b` esta bajo `C:\\a` y no bajo `C:\\ab`. */
+int dave_fs_is_under(const char *name, const char *dir);
+
+/* ¿Tiene hijos?  Lo necesita borrar un directorio (STATUS_DIRECTORY_NOT_EMPTY): los del almacen vivos y los del arbol. */
+int dave_fs_has_children(const dave_fs_t *s, const char *canon_dir);
+
+/* Abre `canon` para quien la va a USAR: la entrada del almacen, o —si no esta— una SOMBRA de la del arbol (ver `tree`).
+ * Devuelve NULL si no existe (y `*err` queda en 0), o si no hay ranura que dar (y `*err` = 1: el que llama contesta
+ * INSUFFICIENT_RESOURCES).  `busy(ctx, obj_id)` dice si una ranura tiene handles abiertos: sin sitio, se suelta una
+ * sombra que no lo este; con `busy == NULL` no se suelta ninguna. */
+typedef int (*dave_fs_busy_fn)(void *ctx, uint64_t obj_id);
+dave_fs_file_t *dave_fs_resolve(dave_fs_t *s, const char *canon, dave_fs_busy_fn busy, void *ctx, int *err);
+
+/* Cuanto ocupa lo que el programa CREO · la suma de sus archivos (redondeados al cluster).  Es lo que baja el espacio libre del volumen: una
+ * muestra que escribe un gigabyte y mide el disco antes y despues tiene que ver la diferencia. */
+uint64_t dave_fs_used_bytes(const dave_fs_t *s);
+
+/* El tamaño RESERVADO · el de un archivo del arbol sale redondeado al cluster de 4 KiB, como en NTFS; el de uno que el programa
+ * creo es el real (el almacen no reserva de mas), y esa diferencia esta dicha.  Un directorio no reserva nada. */
+uint64_t dave_fs_alloc_size(uint64_t size, int is_dir, int from_tree);
+
+/* El tamaño de verdad (64 bits: pagefile.sys no cabe en `size`) y el FileId estable (el de una sombra sale de la entrada
+ * del arbol, no de la ranura, que se reusa). */
+uint64_t dave_fs_fsize(const dave_fs_file_t *f);
+uint64_t dave_fs_fileid(const dave_fs_file_t *f);
+
+/* Suelta una SOMBRA (no un archivo del almacen: esos mueren con dave_fs_delete y dejan lapida). */
+void dave_fs_drop(dave_fs_t *s, dave_fs_file_t *f);
+
+/* Enumeracion de UN directorio, mezclando el arbol y el almacen en el orden de NTFS.  Devuelve la entrada numero `n`
+ * (0 = la primera) que cumple `pat`, o 1 si ya no hay mas (0 = hay entrada).  `pat` es un patron de NT YA en mayusculas
+ * (o NULL = todo).  Los directorios que no son la raiz empiezan por `.` y `..`, como en NTFS. */
+typedef struct {
+    char     name[DAVE_FS_NAME_MAX];
+    int      is_dir, from_tree;
+    uint32_t attrs;
+    uint64_t size, ctime, atime, wtime, chtime, file_id;
+} dave_fs_dirent_t;
+int dave_fs_dir_nth(const dave_fs_t *s, const char *canon_dir, const char *pat, int n, dave_fs_dirent_t *out);
+
+/* Los directorios que NO son de Windows y el arnes necesita: el directorio actual de la caja (`C:\sotOs`, ver DAVE_NT_WIN32_PREFIX) y el
+ * temporal de la suite de Wine (`C:\temp`).  Viven en el ALMACEN —no en el arbol— porque el arbol es lo que una instalacion de Windows
+ * trae y esto no lo es; y viven en una funcion que llaman la caja y las pruebas, porque sembrarlos en dos sitios ya fallo una vez (ver
+ * `fs_seed_system` en dave_box.c: el otro llegaba primero y el directorio no se sembraba nunca). */
+void dave_fs_seed_harness(dave_fs_t *s);
+
+/* `now` · el reloj con el que se sellan los archivos que se crean y se escriben (FILETIME).  Lo fija quien tiene el
+ * reloj de la caja; con 0 las fechas nuevas quedan en 0, que es lo que habia.  Es UNO para todo el almacen —el almacen
+ * es de la maquina—, y por eso no vive en `dave_fs_t`: `dave_fs_write` no recibe el almacen. */
+void dave_fs_set_clock(uint64_t now);
+
 dave_fs_file_t *dave_fs_open(dave_fs_t *s, const char *name);
 dave_fs_file_t *dave_fs_create(dave_fs_t *s, const char *name, int *existed);
 dave_fs_file_t *dave_fs_by_id(dave_fs_t *s, uint64_t obj_id);
@@ -214,6 +322,11 @@ static inline uint8_t *dave_fs_data(dave_fs_file_t *f)
 { return f->big ? f->big : f->data; }
 static inline uint32_t dave_fs_cap(const dave_fs_file_t *f)
 { return f->big ? DAVE_FS_BIG_BYTES : DAVE_FS_MAX_BYTES; }
+
+/* Lee SIN contar: no toca `n_reads` ni `bytes_read`.  Es lo que necesita quien mapea un archivo (una seccion): ver los bytes no es una
+ * lectura con NtReadFile, y contarla inflaria justo los contadores que delatan a un cifrador.  Sirve igual para un archivo del almacen y
+ * para una sombra del arbol (cuyo contenido se genera). */
+uint32_t dave_fs_peek(const dave_fs_file_t *f, uint64_t off, void *dst, uint32_t n);
 
 int dave_fs_rename(dave_fs_t *s, dave_fs_file_t *f, const char *newname);
 

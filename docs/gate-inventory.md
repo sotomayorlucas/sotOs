@@ -27,6 +27,8 @@ one for touched runtime code.
 | Area | Command | Notes |
 | --- | --- | --- |
 | Linux ABI shell | `bash tools/abi-gate.sh` | zero-ENOSYS and shell ABI regression path |
+| VM tells (Linux persona) | `bash tools/fidelity-vm-gate.sh` (needs KVM) | no QEMU/OVMF/52:54:00/zero-UUID anywhere the guest reads; DMI, MAC, link-local, disk layout, boot log, cpuinfo and the PCI and virtio buses agree; the host's real `dmidecode` parses the guest's own SMBIOS bytes; the identity lives in `src/lucas/hw_identity.h` |
+| Hardware identity (Windows) | `bash tools/dave-hwident-gate.sh` (needs KVM) | a real mingw PE reads the registry (machine, BIOS, disk, and the network adapter: `DriverDesc`, `ComponentId`, `NetworkAddress` under `Control\Class\{4d36e972-…}` plus `NetworkCards`) and the SMBIOS table behind `GetSystemFirmwareTable('RSMB')`: the truth with no policy, an ordinary PC under the clean policy (rewritten in place, same length), the truth under honey.  The adapter's three names agree with each other — the NIC the description claims is the one the PCI id claims |
 | containment | `bash tools/escape-deny-gate.sh`, `bash tools/ls-churn-oom-gate.sh` | escape denial and arena churn/OOM regression |
 | filesystem/install | `just gate-fs`, `just gate-apk-install`, `just gate-install` | sotfs, apk, and dpkg extraction paths |
 | glibc/GNU/git | `just gate-glibc`, `just gate-glibcdyn`, `just gate-gnu`, `just gate-git` | compatibility workloads |

@@ -76,6 +76,7 @@ typedef struct {
     uint32_t file_align;
     uint16_t subsystem;
     uint16_t dll_characteristics;
+    uint16_t file_characteristics;   /* las de la cabecera COFF · 0x0001 = IMAGE_FILE_RELOCS_STRIPPED */
     int      is_dll;
 
     /* directorios que el Hito 1a necesita · 0 = ausente */

@@ -30,6 +30,7 @@
 #include "launch_pool.h"
 #include "launch_env.h"
 #include "spawn.h"
+#include "dave_dll.h"
 #include "canary_screenshot.h"   /* L14a · orch Canary Screenshot pool */
 #include "keymap.h"  /* L14b · orch xkb keymap pool */
 /* PR 4 · WAL IPC dispatch · cross-process clients (procd / anomaly)
@@ -1566,6 +1567,14 @@ static void dave_run(const char *what, const void *pe, unsigned long sz,
     dave_box_set_policy_next(policy);
     dave_box_set_image_next(what);
     memset(&s_dave_st, 0, sizeof(s_dave_st));
+    /* K1 · un PE que carga DLL (kernel32, msvcrt…) va al arena PESADO: la
+     * clausura de whoami.exe no entra en uno regular (ver dave_dll.h). */
+    if (dave_dll_wants_heavy((const uint8_t *)pe, sz)) {
+        printf("[dave] dll · %s carga DLL · arena pesado · eco de syscalls (400)\n", what);
+        sotbox_request_heavy_next();
+        extern void dave_prov_set_echo(uint32_t);
+        dave_prov_set_echo(400);
+    }
     const char *const argv[] = { what, NULL };
     int rc = sotbox_spawn_into(&s_dave_st, pe, sz, argv,
                                /*tier=*/0, /*pledge=*/0, /*trusted=*/true);
@@ -1573,6 +1582,7 @@ static void dave_run(const char *what, const void *pe, unsigned long sz,
     g_validate_used[0] = true;
     orch_fault_loop(orch_get_fault_ep());
     g_validate_used[0] = false;
+    { extern void dave_prov_set_echo(uint32_t); dave_prov_set_echo(0); }
 }
 
 /* ── UN .exe SUELTO, POR NOMBRE ────────────────────────────────────────────
@@ -1674,8 +1684,36 @@ static void orch_handle_dave_real(void)
     }
     printf("[dave] === UN .exe REAL DE WINDOWS · whoami.exe · %lu bytes via %s ===\n",
            sz, src);
+    /* Corre desde SU sitio, System32: ahi busca su propio archivo (version.dll) y su .mui (es-ES\whoami.exe.mui). */
+    { extern void dave_box_set_image_dir_next(const char *); dave_box_set_image_dir_next("C:\\Windows\\System32\\"); }
     dave_run("whoami.exe", pe, sz, 0,
              "UN .exe CONOCIDO · whoami.exe de Windows 11, sin tocar");
+
+    /* K1/K3 · un programa de consola NORMAL (mingw-w64, kernel32 + msvcrt):
+     * printf, GetConsoleMode/WriteConsoleW por los IOCTL de \Device\ConDrv,
+     * y dos consultas de identidad.  Ver src/test/dave-pe/k1hello-src/. */
+    const void *k1 = NULL; unsigned long k1sz = 0; const char *k1src = "?";
+    if (spawn_load_elf("k1hello.exe", &k1, &k1sz, &k1src) == 0) {
+        printf("[dave] k1hello.exe via %s · %lu bytes\n", k1src, k1sz);
+        dave_run("k1hello.exe", k1, k1sz, 0, "K1 · un .exe de consola NORMAL (mingw, kernel32 + msvcrt)");
+    }
+
+    /* K2 · winedetect.exe · lo que una muestra hace para saber si corre bajo
+     * Wine.  Las DLL son las de Wine: el veredicto tiene que ser LIMPIO. */
+    const void *wd = NULL; unsigned long wdsz = 0; const char *wdsrc = "?";
+    if (spawn_load_elf("winedetect.exe", &wd, &wdsz, &wdsrc) == 0) {
+        printf("[dave] winedetect.exe via %s · %lu bytes\n", wdsrc, wdsz);
+        dave_run("winedetect.exe", wd, wdsz, 0, "K2 · ¿se ve Wine? · las detecciones de una muestra");
+    }
+
+    /* SEH de x64 · sehtest.exe · __try/__except/__finally de C como los arma el compilador (scope tables de
+     * __C_specific_handler), RaiseException, CONTINUE_EXECUTION, un __finally en el unwind y una caminata de pila.
+     * Bajo Wine de verdad da OK en los seis casos. */
+    const void *st = NULL; unsigned long stsz = 0; const char *stsrc = "?";
+    if (spawn_load_elf("sehtest.exe", &st, &stsz, &stsrc) == 0) {
+        printf("[dave] sehtest.exe via %s · %lu bytes\n", stsrc, stsz);
+        dave_run("sehtest.exe", st, stsz, 0, "SEH de x64 · __try/__except/__finally de C");
+    }
 }
 
 /* ── HITO 8 · UN ENSAMBLADO .NET DE VERDAD ────────────────────────────────
@@ -1876,6 +1914,20 @@ static void orch_handle_dave(void)
     } else {
         printf("[dave] 'antivm.exe' no esta en el binstore · se salta el Hito 5\n");
     }
+    /* ── hwident.exe · los valores de registro del firmware ──────────────
+     * SystemBiosVersion e Identifier de HARDWARE\DESCRIPTION\System: sin politica dicen la verdad («QEMU»); la politica LIMPIA los
+     * reescribe como los de una maquina comun; la honey los deja (un analista real los tiene). */
+    {
+        const void *hw = NULL; unsigned long hwsz = 0; const char *hwsrc = "?";
+        if (spawn_load_elf("hwident.exe", &hw, &hwsz, &hwsrc) == 0) {
+            printf("[dave] hwident.exe via %s · %lu bytes\n", hwsrc, hwsz);
+            dave_run("hwident.exe", hw, hwsz, 0, "hwident.exe · sin politica · la VERDAD");
+            dave_run("hwident.exe", hw, hwsz, 1, "hwident.exe · politica LIMPIA");
+            dave_run("hwident.exe", hw, hwsz, 2, "hwident.exe · politica HONEY");
+        } else {
+            printf("[dave] 'hwident.exe' no esta en el binstore · se salta\n");
+        }
+    }
     /* ── EL CRITERIO GLOBAL · ransomware sobre el almacen ─────────────────
      *
      * ransom.exe hace el ciclo de un cifrador de mercado —abrir, leer,
@@ -1982,35 +2034,26 @@ static void orch_handle_dave(void)
      * no dependa de lo que haga una recien llegada. */
     { const void *x = NULL; unsigned long xs = 0; const char *xsrc = "?";
       static const struct { const char *f, *t; } MAS[] = {
-          /* `string.c` CORRE ENTERO ahora —1.973.924 aserciones, el archivo
-           * mas grande de la suite— y por eso queda AFUERA de la corrida por
-           * omision: sin la tabla de MAYUSCULAS de Unicode de ntdll,
-           * `_wcsicmp` difiere en todo el rango no ASCII y el archivo emite
-           * 1.241.355 lineas de fallo y 3.724.162 syscalls, que son 72 MB de
-           * log y cuatro minutos de reloj.
-           *
-           * No es que falle: es que el log tapa todo lo demas, y este arbol
-           * ya se comio una vez un incidente por un log de 772.288 lineas.
-           * Vuelve con la tabla de caja, que es un dato y no un algoritmo. */
-          /* `rtlstr.c` queda afuera por lo MISMO que `string.c`, y por eso
-           * vale la pena decirlo una segunda vez: ahora CORRE —3.474.235
-           * syscalls contra 3 antes de las Rtl* de cadena— y emite 1.158.068
-           * lineas de fallo, todas de la misma forma («wrong result -1»),
-           * todas del rango no ASCII.  Es la tabla de mayusculas de Unicode
-           * que daVE no tiene: un DATO, no un algoritmo.
-           *
-           * Dos archivos bloqueados por la misma pieza que falta es
-           * informacion, no casualidad: la tabla de caja es lo siguiente que
-           * hay que traer, y cuando este, los dos vuelven de una. */
+          /* `string.c` y `rtlstr.c` VUELVEN a la corrida por omision.  Estuvieron afuera porque, sin la tabla de MAYUSCULAS de Unicode de ntdll, emitian
+           * 1.241.355 y 1.158.068 lineas de fallo (72 MB de log y cuatro minutos de reloj, que tapaban todo lo demas — este arbol ya se comio una vez un
+           * incidente por un log de 772.288 lineas).  La tabla es un DATO y no un algoritmo (dave/nt/native/casemap.h, sacada de l_intl.nls), y con ella,
+           * la pagina 1252, UTF-8, los enteros, RtlFormatMessage y el monton quedan en 0 y 1 fallos de cerca de dos millones de aserciones cada una:
+           * el log ya no pesa. */
+          { "ntdll_rtlstr.exe",    "ORACULO · rtlstr.c · cadenas de NT" },
+          { "ntdll_string.exe",    "ORACULO · string.c · el CRT de ntdll" },
           { "ntdll_path.exe",      "ORACULO · path.c · rutas DOS y NT" },
           { "ntdll_env.exe",       "ORACULO · env.c · el bloque de entorno" },
           { "ntdll_time.exe",      "ORACULO · time.c · el tiempo de NT" },
-          /* `directory.c` queda AFUERA, y esta dicho por que: sin
-           * `NtQueryDirectoryObject` completo entra en un bucle que imprimio
-           * 1.639.885 lineas de fallo en una sola corrida.  No es que falle
-           * mucho — es que no termina, y un log de millon y medio de lineas
-           * tapa todo lo demas y se come el reloj de la caja.  Vuelve cuando
-           * la enumeracion tenga fin. */
+          /* `directory.c` VUELVE.  Estaba afuera porque, sin una enumeracion con fin, entraba en un bucle que imprimio 1.639.885 lineas de fallo en una
+           * sola corrida: no es que fallara mucho, es que no terminaba, y un log de millon y medio de lineas tapa todo lo demas y se come el reloj de
+           * la caja.  Ahora NtQueryDirectoryFile enumera de verdad —un directorio con sus entradas, en el orden de NTFS, con `.` y `..`, y
+           * NO_MORE_FILES al final— asi que la suite termina, y es la que mide justo eso contra lo que midio Windows.  VA AL FINAL de la lista por la
+           * misma razon que las demas: si se cuelga, no empuja afuera a las establecidas. */
+          { "ntdll_directory.exe", "ORACULO · directory.c · enumeracion de directorios" },
+          /* SEH de x64 · unwind.c mide RtlVirtualUnwind contra funciones y UNWIND_INFO armados a mano, y las tablas de funciones
+           * dinamicas; rtlbitmap.c, los RTL_BITMAP que K1 agrego para TlsAlloc.  Al final, por la misma razon que directory.c. */
+          { "ntdll_unwind.exe",    "ORACULO · unwind.c · el unwinder de x64" },
+          { "ntdll_rtlbitmap.exe", "ORACULO · rtlbitmap.c · RTL_BITMAP" },
       };
       for (unsigned i = 0; i < sizeof(MAS)/sizeof(MAS[0]); ++i)
           if (spawn_load_elf(MAS[i].f, &x, &xs, &xsrc) == 0) {

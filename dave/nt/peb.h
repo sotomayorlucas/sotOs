@@ -101,6 +101,18 @@
 #define DAVE_LDRE_FULLNAME_OFF        0x48
 #define DAVE_LDRE_BASENAME_OFF        0x58
 #define DAVE_LDRE_SIZE                0x80
+#define DAVE_LDRE_ENTRY_OFF           0x38
+#define DAVE_LDRE_FLAGS_OFF           0x68
+#define DAVE_LDRE_LOADCOUNT_OFF       0x6C
+/* PEB_LDR_DATA · Length 0 · Initialized 4 · SsHandle 8 · InLoadOrderModuleList
+ * 0x10 · InMemoryOrderModuleList 0x20 · InInitializationOrderModuleList 0x30 */
+#define DAVE_LDR_LOAD_LIST_OFF        0x10
+#define DAVE_LDR_INIT_LIST_OFF        0x30
+#define DAVE_LDR_DATA_LEN             0x58
+/* La region del LDR es UNA pagina: 0x100 de cabecera, 16 entradas de 0x80 y
+ * 16 nombres de 0x60 (47 caracteres: «C:\\windows\\system32\\» mas el nombre). */
+#define DAVE_PEB_MAX_DLL              14
+#define DAVE_LDR_NAME_SLOT            0x60
 
 /* NO VERIFICADO contra las cabeceras de este disco · cae dentro de un
  * Reserved9[45].  El valor por defecto (0) es el de un proceso normal. */
@@ -210,6 +222,8 @@ uint32_t dave_peb32_write(dave_io_ctx_t *c, uint64_t teb32, uint64_t peb32,
  * Se redondea a dos paginas porque el fondo de TEBs va de 0x1000 en 0x1000 y
  * el paso tiene que seguir cubriendo el tramo entero. */
 #define DAVE_TEB_SIZE   0x2000
+#define DAVE_TEB_STATIC_UNICODE_OFF      0x1258   /* UNICODE_STRING StaticUnicodeString · winternl.h */
+#define DAVE_TEB_STATIC_UNICODE_BUF_OFF  0x1268   /* WCHAR StaticUnicodeBuffer[261] */
 /* Los dos campos que el codigo de usuario escribe por su cuenta · el resto
  * del TEB lo arma dave_teb_write.  Verificados en winternl.h:502 y :552. */
 #define DAVE_TEB_LAST_ERROR_OFF   0x0068
@@ -234,6 +248,15 @@ typedef struct {
     uint32_t nt_global_flag;
     uint64_t image_base;
     uint64_t ntdll_base;
+    /* Las DLL cargadas (K1) · en orden de carga, que es el de inicializacion:
+     * dependencias primero.  Van a las tres listas del LDR y es por
+     * InInitializationOrder que LdrInitializeThunk llama a cada DllMain. */
+    struct { uint64_t base, entry; uint32_t size; const char *name; } dll[DAVE_PEB_MAX_DLL];
+    uint32_t n_dll;
+    /* Las tablas NLS que el nucleo de NT le pone al proceso: PEB->AnsiCodePageData (+0xA0), OemCodePageData (+0xA8) y
+     * UnicodeCaseTableData (+0xB0), apuntando a c_<ANSI>.nls, c_<OEM>.nls y l_intl.nls ya mapeados.  kernelbase saca de aca
+     * GetACP/GetOEMCP; en NULL cae a UTF-8 (65001), que es lo que contestaba daVE hasta que k1hello.exe lo midio. */
+    uint64_t ansi_cp_data, oem_cp_data, case_table_data;
     /* `SizeOfImage` de cada modulo · va en la entrada del LDR, y un cero ahi
      * hace que quien recorra la lista crea que el modulo mide nada.  Es el
      * campo que el largo del nombre estaba pisando cuando `FullDllName` se

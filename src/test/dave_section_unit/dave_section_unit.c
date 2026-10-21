@@ -139,7 +139,7 @@ static void reset(void)
     memset(gm, 0xEE, sizeof(gm));
     sb_reset();
     dave_ht_init(&HT); dave_objs_init(&OBJS); dave_vm_init(&VM, VLO, VHI);
-    dave_fs_init(&FS); dave_prov_init(&PROV);
+    dave_fs_init(&FS); dave_fs_seed_harness(&FS); dave_prov_init(&PROV);
     memset(&C, 0, sizeof(C));
     C.ht = &HT; C.objs = &OBJS; C.vm = &VM; C.fs = &FS; C.prov = &PROV;
     C.mem.read = g_read; C.mem.write = g_write;

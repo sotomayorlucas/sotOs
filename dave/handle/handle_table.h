@@ -292,6 +292,7 @@ typedef struct {
     /* Contadores · la telemetria del goal los necesita y ademas hacen visible
      * el agotamiento, que si no se nota se diagnostica como otra cosa. */
     uint32_t n_open;
+    uint32_t epoch;            /* numero de inicializacion · ver dave_ht_init */
     uint32_t n_exhausted;      /* veces que la tabla estaba llena */
     uint32_t n_escalation_att; /* intentos de duplicar PIDIENDO MAS derechos */
 } dave_handle_table_t;

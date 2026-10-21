@@ -3412,3 +3412,689 @@ can't open L"C:\windows\system32\ntdll.dll": 2
 El hallazgo pasó de «no sé qué pedí» a «pedí esto y no está».
 
 **24** suites de host (una nueva), gate **72 PASS**.
+
+## Cuadragésima segunda tanda · `string.c` y `rtlstr.c` dejan de ser un log
+
+Corrían desde hacía tiempo y **no contaban**: 1.241.355 y 1.158.068 líneas de
+fallo (72 MB de serie, cuatro minutos de reloj), todas del mismo origen. Con un
+log así encima nadie mira nada, y por eso estaban fuera de la corrida por
+omisión. Hoy:
+
+| archivo | aserciones ejecutadas | fallos |
+|---|---|---|
+| `string.c` | 1.974.174 | **0** |
+| `rtlstr.c` | 2.178.497 | **1** |
+
+El único fallo de `rtlstr.c` es `RtlIsTextUnicode` con el «falso positivo»
+(`false_positive = {0x41, 0x0a, 0x0d, 0x1d}`), que Wine marca `todo_wine`: la
+estadística de Windows lo da por Unicode y no hay forma de derivarla de la suite.
+
+### La tabla de mayúsculas es un dato, y viene de Wine
+
+`l_intl.nls` es la tabla que ntdll usa para subir y bajar a mayúsculas, con el
+formato `ch + t[t[t[ch>>8] + ((ch>>4)&15)] + (ch&15)]` (mayúscula en el offset 2,
+minúscula en `2 + t[1]`). `tools/dave-gen-casemap.py` la genera
+(`dave/nt/native/casemap.h`) **a partir de la que trae Wine**, no de Windows: es
+la mejor copia que hay en esta máquina, y queda dicho. Con ella
+`RtlUpcaseUnicodeChar` y `RtlDowncaseUnicodeChar` son la tabla, y
+`RtlCompareUnicodeString` ya no compara solo ASCII.
+
+### Y el CRT de ntdll no es el de C
+
+Cada una de estas asimetrías la fija el oráculo, y un runtime «razonable» las
+hace al revés:
+
+- `towlower` solo baja `A-Z`, `C0-D6`, `D8-DE`; `_wcslwr`/`_wcsupr` son **solo ASCII**.
+- `_wcsicmp`/`_strnicmp` devuelven la **diferencia**, no −1/0/1; `RtlCompareUnicodeStrings`
+  la diferencia del primer carácter distinto y, si no hay, la de los largos.
+- los `is*` devuelven la máscara **enmascarada** (`isalpha('a')` es 2, `isxdigit('f')` 0x80),
+  y los de un byte solo conocen ASCII mientras los `isw*` conocen Latin-1.
+- la página ANSI es **Windows-1252**: `toupper` solo mira el byte bajo, lo pasa por
+  1252 → Unicode → mayúscula → 1252, y lo que la página no tiene sale como `?`
+  (`toupper(0x…fe83)` es `0x3f`: `0x83` es «ƒ» y su mayúscula no existe en 1252).
+- `wcstol`/`wcstoul` **saturan** (`LONG_MAX`, `LONG_MIN`, `ULONG_MAX`; `-4294967295` en
+  `wcstoul` es 1), con `endptr` en el principio si no hubo cifras, y aceptan
+  los dígitos decimales de otros sistemas de escritura (U+0E59 «nueve tailandés» vale 9; el
+  tamil no: la tabla de NT solo los marca en 17 bloques). `atoi` y compañía siguen dando la vuelta.
+- `qsort` es el de **Microsoft**, no un montículo: hasta 8 elementos un orden por selección
+  del máximo, de ahí para arriba quicksort con mediana de tres. El contrato no promete
+  estabilidad, pero el orden en que quedan los que comparan iguales **se ve** (el oráculo lo
+  mide: `wine, WINE, Wine`), y un programa que ordena registros por una clave repetida lista
+  los registros en ese orden. El peor caso sigue siendo cuadrático con entradas adversarias.
+- `printf`: las combinaciones de modificadores salen de una tabla de 86 filas de
+  `test_printf_format` (extraída con `tools/dave_wine_tables.py`): dos `l` **seguidas**, `I64`, `z`,
+  `t`, `j` son 64 bits; una `h` es 16; `h` y `w` juntas dan el ancho **contrario** al de la cadena
+  de formato; las `l` alternan (impar = ancho); `%qu` imprime `qu` (un especificador desconocido
+  es el carácter solo, sin el porciento y sin tomar argumento); `%Ls` ignora la `L`.
+  `_snprintf` no pone cero si llena justo; `_snprintf(NULL, 0, …)` devuelve el largo;
+  las `_s` dejan la cadena **vacía** si no entra y cortan a `count` con cero si `count` es menor.
+
+### Cómo se probó
+
+`just test-dave-strings` compila el **mismo** `ntdll_native.c` para el host y corre las
+fórmulas del oráculo: **3.935.686 comprobaciones** (todo el rango de `toupper`, los `is*`
+contra la tabla de Wine, `wcstol` fila por fila, las 86 filas de `printf` con la cadena de
+formato estrecha y con la ancha, `qsort` con 300 tamaños y tres formas) y **6.098** de `rtlstr.c`
+(UTF-8, enteros, `RtlDuplicateUnicodeString`, `RtlUnicodeStringToAnsiString`,
+`RtlFindCharInUnicodeString`, `RtlIsTextUnicode`). La de `rtlstr.c` falla contra el código
+anterior (435 fallos) y la de cadenas ni siquiera arranca contra él (se cae en el primer `_snprintf`).
+
+Una trampa que costó una tarde: el **host** compila SysV y el **blob** compila ms_abi, y
+`__builtin_va_list` es otro tipo en cada uno — la prueba segfaulteaba en el primer `_snprintf`.
+El motor usa ahora `__builtin_ms_va_*`, que es lo mismo en los dos.
+
+## Cuadragésima tercera tanda · las rutas: 220 → 48, y una segunda implementación que las discute
+
+`path.c` pasó de **220 a 48** fallos. De los 48, **46 son `test_nt_names`** (abre
+`C:\windows\system32\kernel32.dll`, y daVE no tiene el árbol de Windows — ver abajo) y
+**1** es `C:\inexistente\nul`, que Windows decide *mirando si la carpeta existe*, algo que
+el ntdll de usuario no puede hacer sin un sistema de archivos. Dos herramientas nuevas:
+
+- `tools/dave-path-oracle.py` corre las **296 filas** de `path.c` contra el nativo en el
+  host (`just test-dave-path`, techo 2).
+- `tools/dave-path-fuzz.py` inventa rutas (separadores mezclados, puntos y espacios al
+  final, nombres de dispositivo, `\\?\`, `\\.\`, `\??\`, UNC, Unicode) y compara
+  `RtlDetermineDosPathNameType_U`, `RtlIsDosDeviceName_U`, `RtlGetFullPathName_U`,
+  `RtlDosPathNameToNtPathName_U` y su `_WithStatus` y `RtlIsNameLegalDOS8Dot3` contra
+  **el ntdll de Wine** (el mismo conductor compilado con mingw y corrido bajo `wine64`).
+
+Wine no es Windows, pero pasa la suite y es una segunda implementación escrita sin mirar la
+nuestra. **20.000 rutas y 4.000 nombres 8.3: cero diferencias** (salvo una ruta con `...` bajo una
+raíz sin unidad, otra rareza de Wine con `Z:`), más tres clases que se descartan y quedan dichas (la raíz sin unidad que Wine manda a `Z:\`; los nombres de
+dispositivo dentro de una carpeta; `C:` a secas, donde Wine devuelve el directorio actual con
+barra final y sin archivo y daVE sin barra y con archivo, sin una respuesta de Windows que
+decida). Lo que encontró, que la suite de 296 filas no veía:
+
+1. **UNC: servidor y recurso se copian tal cual**, con *todas* las barras que los rodean
+   (`\\a\\x\\y` queda como está; un recurso vacío es válido; `\\bar\.` es el recurso `.`, no un
+   punto que resolver). Recién lo que sigue se normaliza.
+2. **La última componente es la última que no es un `.` suelto**: `con \.` acaba en `con `, y es a
+   esa a la que se le quitan puntos y espacios finales.
+3. `...` seguido de algo queda `..`, que ya no se resuelve.
+4. Tras un `..` que deja de última una componente copiada «de en medio» (`a. \b\..`), a esa se
+   le quitan los puntos y espacios y, si queda vacía, desaparece.
+5. `\\?` pelado se normaliza a `\\.\`; una ruta de puros espacios devuelve 0 y deja `file_part` en NULL.
+
+Y de paso un defecto del archivo que no era de rutas: la salida de `RtlGetFullPathName_U` y
+de la conversión a NT vivía en un `static` (dos hilos se pisaban); ahora va en la pila.
+
+## Cuadragésima cuarta tanda · `rtlstr.c` por dentro
+
+- **UTF-8** (`RtlUTF8ToUnicodeN`, `RtlUnicodeToUTF8N`) con las tablas de 21 y 56 filas del oráculo
+  más sus pruebas de largo, truncado y parámetros: 4.491 comprobaciones, y 145 fallos contra el código
+  anterior. Lo que decide Windows con la entrada **mala**: un byte que no puede abrir secuencia
+  vale un `U+FFFD`; una secuencia a la que le falta el final, uno por toda la parte que llegó; una
+  completa pero inválida, uno por byte menos uno; los sustitutos sueltos hacia UTF-8, `EF BF BD`
+  cada uno; y `STATUS_SOME_NOT_MAPPED` (0x107) **no es un error**: se escribió todo.
+- **`RtlIntegerToChar`: `length` es la capacidad del buffer, no un ancho mínimo.** El comentario
+  anterior decía lo contrario («se rellena con ceros a la izquierda»), y el oráculo lo desmentía en 91
+  filas: 123 con `length` 11 da `123` y un cero, no `00000000123`. Los dígitos tienen que caber
+  (`length` = dígitos es éxito **sin** terminador), el hexadecimal sale en **mayúscula**, y el orden
+  de las comprobaciones es base → cabe → puntero (NULL con largo 0 es `BUFFER_OVERFLOW`).
+- `RtlCharToInteger` / `RtlUnicodeStringToInteger`: saltan todo carácter de 1 a 32, un solo signo, base 0
+  deduce solo de `0b`/`0o`/`0x` (`056789` vale 56789), desbordan en silencio, y la versión ancha
+  respeta `Length` (que cuenta bytes). Base inválida antes que puntero de salida.
+- `RtlDuplicateUnicodeString` (el bit 2 solo vale con el 1; una fuente con `Length > MaximumLength` deja el
+  destino intacto), `RtlUnicodeStringToAnsiString` sin asignar (`BUFFER_OVERFLOW`, no
+  `BUFFER_TOO_SMALL`, y copia lo que cabe), `RtlFindCharInUnicodeString` (la posición cae *después* del
+  carácter en el sentido de la búsqueda), `RtlHashUnicodeString` (algoritmo 0 y 1 son el mismo) e
+  `RtlIsTextUnicode` (los banderines de las pruebas inversas, y sin pruebas estadísticas si hay marca de orden).
+- El **arnés** también mentía: su `MultiByteToWideChar` ensanchaba byte a byte e ignoraba la página, y
+  cuando pasó a delegar en el ntdll la pregunta de tamaño (`cap == 0`) devolvía 0 — `AtoW` de la suite
+  recibía una cadena vacía y 61 filas daban 0. Arreglado, y es la razón por la que `rtlstr.c` tiene que
+  mirarse con el arnés y con el sistema a la vez.
+
+## Cuadragésima quinta tanda · `RtlFormatMessage`: de un stub a un motor medido contra otra implementación
+
+Era un stub que contestaba `STATUS_NOT_IMPLEMENTED`, y el bucle de 65.534 vueltas de
+`test_RtlFormatMessage` lo convertía en **65.529 de los 66.000 fallos** de `rtlstr.c`. Es el motor de
+`FormatMessage`: texto con inserciones (`%1`, `%2!s!`, `%3!*.*x!`), saltos (`%n`, `%r`, `%t`), `%0`, `%%`
+y un ancho máximo de línea, con mucha rareza heredada.
+
+La suite de Wine toca unas ciento cincuenta combinaciones. Para el resto se hizo lo que no se había hecho
+nunca aquí: **`tools/dave-fmt-diff.py`** corre la misma entrada contra el ntdll de Wine (bajo `wine64`,
+sonda compilada con mingw: `src/test/dave_fmt_probe/probe.c`) y contra `ntdll_native.c` en el host, y
+compara estado, tamaño devuelto, buffer **completo**, argumentos consumidos y que nadie escriba fuera
+del buffer. Con un generador de tres familias (cadenas y anchos; `*` en todas las combinaciones;
+formatos rotos), la función quedó en **cero diferencias en unos 7.000 casos aleatorios**, más las 81 filas
+de la suite.
+
+Lo que el diferencial encontró y ninguna suite decía:
+
+- **Salida.** Los literales se escriben de a uno hasta llenar el buffer *sin cero final*
+  (`testing` en 4 caracteres de sitio da `test`); una inserción se escribe como un `snprintf`
+  (`restante − 1` caracteres y un cero que no cuenta); un salto necesita sitio para los **dos**
+  caracteres o no escribe ninguno; el argumento de la inserción que desbordó **ya se consumió**.
+- **Argumentos con `*`.** En un `va_list` la tabla de huecos ya leídos se llena hasta justo antes
+  del valor, y el hueco inmediatamente anterior al del valor **se borra** al terminar la inserción
+  (un `%k` posterior ve «corrido» lo que consumió una con `*`). Dos inserciones con `*` en todas
+  las combinaciones de `n` salieron exactas solo con ese modelo; en un array no se toca.
+- **Ancho.** Antes de cada carácter (y de cada inserción, y de cada `%n`/`%r`/`%t`, y del cero final),
+  si la línea ya tiene `width` caracteres se rompe en el **último espacio** —quitando los espacios y
+  tabuladores que lo preceden y los tabuladores que abrían la línea nueva— o, si no hay, se corta en
+  seco. Lo insertado no se corta y sus espacios no cuentan. `% ` es un espacio que no se rompe.
+- El formato entre `!` es un `printf` **sin el `%` inicial**, de a lo sumo 30 caracteres; lo que sigue
+  al tipo sigue siendo formato (`%1!Saa!` es `%S` y `aa`; un `%` suelto al final se come).
+  A lo sumo dos `*`, **esté donde esté** (`%1!**u!` consume tres huecos y escribe `*u`).
+  `hh` vale `h`; un ancho o precisión de 2³¹−1 es `BUFFER_OVERFLOW` sin escribir el valor.
+
+`tests/data/dave-fmt-golden.txt` guarda **1.278 casos con la respuesta de Wine**, y `just test-dave-strings`
+los corre sin Wine (`tools/dave-fmt-diff.py check`).
+
+**Lo que no está.** (1) Los **tabuladores en modo ancho**: Wine los trata de una forma que no cierra con
+ningún modelo simple (`xyz  \t\t%1` con ancho 4); los casos con tabuladores sueltos pasan, ese no. (2) Wine
+escribe el cero final aun con **un solo** hueco libre y Windows no toca el buffer (su propia suite lo
+marca `todo_wine`): se sigue a Windows. (3) Wine se **cuelga** con inserciones de tres cifras (`%123`).
+Las tres están en `igual()` de la herramienta o fuera del generador, dichas.
+
+## Cuadragésima sexta tanda · el montón deja de ser un bump
+
+`dn_alloc` era un bump de 256 KiB que **no liberaba** («una caja daVE corre un binario y muere»). Falso para
+lo que más importa —una muestra que se queda un rato en un bucle— y lo destapó la herramienta de rutas:
+a las ~3.000 conversiones de ruta (cada una reserva su `UNICODE_STRING`, y quien llama la devuelve con
+`RtlFreeUnicodeString`) la caja devolvía `STATUS_NO_MEMORY`.
+
+Ahora es un asignador de listas libres por clase de tamaño (potencias de dos desde 32 B), con una cabecera
+de 16 bytes que guarda el tamaño pedido (así `RtlSizeHeap`, que **no existía**, y `RtlReAllocateHeap`, que
+antes leía de más, saben cuánto hay), trozos de 1 MiB pedidos a `NtAllocateVirtualMemory` según hacen
+falta, bloques grandes (> 64 KiB) que se piden y se devuelven enteros, y un cerrojo de giro. Liberar algo
+que no es del monton, o dos veces, es `FALSE` y no corrompe nada. `RtlFreeUnicodeString` y
+`RtlFreeAnsiString` devuelven el buffer de verdad. Se sumaron `RtlSizeHeap`, `RtlCreateHeap`,
+`RtlDestroyHeap`, `RtlValidateHeap`, `RtlLockHeap`, `RtlUnlockHeap` y `RtlCompactHeap`, para que quien
+las resuelva por nombre no salte a cero (el hallazgo O9, otra vez).
+
+`just test-dave-heap`: 4.000.168 comprobaciones — dos millones de reservas y liberaciones sin agotar
+nada (≤ 4 trozos al sistema), tamaños, `HEAP_ZERO_MEMORY` en un bloque reciclado, reasignar en las dos
+direcciones, los grandes que vuelven. **No junta bloques contiguos** y `heap` se sigue ignorando (hay uno
+solo): queda dicho.
+
+### Marcador
+
+- `string.c` 66.546 → **0**; `rtlstr.c` 66.676 → **1**; `path.c` 220 → 48; todo en el porton con tope y
+  piso de ejecutadas (`ntcheck`/`ntexec`).
+- **27** suites de host (tres nuevas: cadenas, montón, rutas), gate **83 PASS**.
+- Sin tocar: `env.c` (100), `file.c` (225), `reg.c` (176), `info.c` (202), `om.c` (116), `sync.c` (70), `virtual.c` (62).
+
+### Lo que esta tanda deja a la vista
+
+**daVE no tiene un árbol de archivos de Windows.** El almacén son 64 archivos planos de 8 KiB. Eso cuesta
+46 aserciones de `path.c` y, peor, es una señal para una muestra que haga reconocimiento: preguntar por
+`C:\Windows\System32\kernel32.dll` y recibir «no existe» delata la caja sin necesidad de ninguna técnica
+de evasión. Es el siguiente hueco grande; pide un manifiesto de solo lectura (nombres, tamaños,
+atributos) detrás del almacén, con el contenido sintetizado al abrir.
+
+## Cuadragésima séptima tanda · el árbol de archivos de Windows
+
+La tanda anterior terminó señalando el hueco: **daVE no tenía un árbol de archivos de Windows.** El almacén
+eran 64 archivos planos de 8 KiB indexados por *nombre base*, así que preguntar por
+`C:\Windows\System32\kernel32.dll` daba «no existe» —una señal que delata la caja sin ninguna técnica de
+evasión— y dos archivos de carpetas distintas con el mismo nombre colapsaban en uno. Ahora hay un árbol.
+
+### Cómo está hecho
+
+| capa | qué es | dónde |
+|---|---|---|
+| **el árbol** | un manifiesto **de solo lectura** (nombres, tamaños, atributos, fechas) y un generador de contenido que contesta cualquier lectura en cualquier desplazamiento **sin guardar los bytes** | `dave/fs/wintree.{h,c}`, dato generado en `dave/fs/wintree_data.h` |
+| **el almacén** | lo que el programa crea; ahora indexado por la **ruta completa** (`C:\dir\sub\a.txt`), con fechas y con *lápidas que tapan al árbol* | `dave/fs/store.{h,c}` |
+| **las sombras** | una entrada del árbol que se abre ocupa una ranura del almacén (la «sombra») mientras alguien la tenga abierta; se suelta sola después. Cuatro mil archivos de System32 caben en 64 ranuras | `dave_fs_resolve` |
+
+Se resuelve así: lo que el programa creó (o borró: la lápida) manda; si no, el árbol; si no, no existe. Lo
+que el árbol trae no se modifica —ni se borra, ni se renombra, ni se abre para escribir— porque en Windows
+esos archivos son de TrustedInstaller, y una muestra que lo intenta tiene que verlo. Crear *dentro* de un
+directorio del árbol sí se puede, y exige que el camino exista: `OBJECT_PATH_NOT_FOUND` (falta una carpeta)
+y `OBJECT_NAME_NOT_FOUND` (falta el archivo) vuelven a ser dos errores distintos.
+
+`NtQueryDirectoryFile` se reescribió desde cero contra **lo que midió Windows**: `directory.c` de Wine corre
+contra una máquina real, y daVE la corre a su vez. Seis clases (`FileDirectory`, `FileFullDirectory`,
+`FileBothDirectory`, `FileNames`, `FileIdBothDirectory`, `FileIdFullDirectory`), entradas alineadas a 8,
+`.` y `..` primero (salvo en la raíz) y después el orden de NTFS, el patrón fijado por la primera llamada
+sobre el handle, `STATUS_NO_SUCH_FILE` solo en la primera y `STATUS_NO_MORE_FILES` después, y
+`STATUS_BUFFER_OVERFLOW` con la primera entrada **truncada** cuando no cabe. `Information` termina donde
+termina el último nombre, sin el relleno.
+
+### Los comodines, medidos dos veces
+
+La regla de `*` `?` `<` `>` `"` es la de `FsRtlIsNameInExpression`, y tiene rarezas heredadas del DOS.
+Se midió contra dos cosas distintas:
+
+- **Wine** (`tools/dave-wildcard-diff.py regen`): la enumeración de directorios de su ntdll, porque
+  `RtlIsNameInExpression` no se exporta y `FsRtlIsNameInExpression` de su ntoskrnl es un stub. **4.680
+  patrones × 130 nombres: 0 diferencias.** La primera versión fallaba en 725 patrones; el patrón de lo que
+  fallaba descubrió que la estrella del DOS (`<`) tiene un tope *por estrella* —come hasta el último punto,
+  lo incluye y termina; una segunda estrella que empieza después del punto no tiene tope—, no uno fijo.
+- **Windows**: las 77 máscaras de `directory.c` contra 18 nombres, medidas en una máquina real.
+  **770 casos sobre los diez nombres «limpios»: 0 diferencias** (`tools/dave-wildcard-diff.py windows`).
+  Los ocho nombres restantes (`.`, `..`, `.a`, `a.`…) no se afirman: Windows también casa contra el
+  *nombre corto* 8.3 que genera para los que no caben, y trata `.` y `..` aparte.
+
+### Lo que apareció por el camino
+
+- **`NtDuplicateObject` no existía** (la tabla lo declaraba STUB y nadie lo registraba), así que todo
+  `DuplicateHandle` de la suite devolvía `INVALID_HANDLE` sobre la copia. Ahora existe, de un solo proceso,
+  con las reglas de derechos que la tabla de handles ya tenía probadas, y la copia de un directorio sigue
+  el listado donde iba el original (es lo que hace `directory.c`).
+- **`FileAllInformation` escribía `FileAttributes` en +36** (el relleno) en vez de +32, y una prueba
+  unitaria lo había cementado como «medido». Con las fechas llenas, además, ya no son cero.
+- **El reloj de la caja estaba en 2022** mientras `KUSER_SHARED_DATA` anuncia un build de 2024: los archivos
+  de un Windows 11 serían *del futuro*. Ahora el reloj arranca dos días y ocho horas después de lo más nuevo
+  que trae el árbol (`dave_wt_newest`).
+- **`just test-dave-info` no enlazaba** desde antes de esta tanda (le faltaba `smbios.c` en la lista):
+  `just test-dave` se cortaba ahí y las suites siguientes no corrían.
+
+### Marcador
+
+| suite | antes | ahora |
+|---|---|---|
+| `path.c` | 48 | **19** |
+| `file.c` | 225 (2.309 ejecutadas) | **203** (2.312) |
+| `om.c` | 116 | **112** |
+| `directory.c` | *fuera de la corrida* (1,6 M de líneas de fallo) | **120** (5.986 ejecutadas) |
+
+Tres suites de host nuevas o reescritas: `dave_wintree_unit` (142 comprobaciones: rutas, orden, atributos,
+tamaños de 40 bits, PE de 64 y de 32 bits con las secciones cubriendo el archivo), `dave_fstree_unit` (257:
+canonización, sombras, agotamiento de ranuras, lápidas, enumeración mezclada, renombrar un directorio con
+su contenido) y `dave_fs_unit` (26 grupos, uno nuevo para `NtDuplicateObject`).
+
+### De dónde sale el dato, y lo que NO es
+
+El árbol viene de una **especificación TSV** (`tools/data/wintree.tsv`) que genera
+`tools/dave-gen-wintree.py`, y esa especificación la produce `tools/dave-walk-windows.py` midiendo una
+instalación real: los tamaños y las fechas son los que el volumen informa, **ningún byte de contenido sale de
+la instalación**, el perfil real no se camina (se arma uno `user` con las carpetas estándar) y lo que no es
+de Microsoft en `Program Files` / `ProgramData` se deja afuera y se cuenta.
+
+> **Estado de este commit: el dato es PROVISIONAL.** La especificación que está en el árbol tiene los
+> nombres de una instalación de Windows 11 pero los **tamaños son aproximados y las fechas inventadas**;
+> existe para armar y probar la maquinaria. Se reemplaza por la medición cuando la partición de Windows esté
+> montada (`tools/dave-walk-windows.py /mnt/windows`), y la cabecera de la especificación lo dice.
+
+### Límites, dichos
+
+- **El contenido no es Windows.** Un PE generado tiene cabecera y tabla de secciones coherentes con su
+  tamaño y un cuerpo pseudoaleatorio: una muestra que lo mapee y salte adentro no encuentra código. `hosts`,
+  `win.ini` y `system.ini` son los textos de verdad (el tamaño de los tres coincide con el de Windows: 824,
+  92 y 54).
+- **Sin nombres cortos 8.3** (`ShortNameLength` = 0), sin `FileIndex`, sin flujos alternativos (`a.txt:s`).
+- **Nombres solo ASCII**: dos archivos de `directory.c` (`éa.tmp`, `Éb.tmp`) no se pueden crear.
+- **`.` y `..` con comodines raros** (`?` casa `..` en Windows) y los nombres que empiezan o terminan en
+  punto no se afirman.
+- **El estado del listado vive por handle** (16 listados a la vez) y se hereda al duplicar.
+- **Ranuras**: 64 en total; abrir muchos archivos del árbol a la vez, todos con handle abierto, agota el
+  almacén (`INSUFFICIENT_RESOURCES`). El `AllocationSize` de un archivo del árbol sale redondeado al cluster
+  (4 KiB); el de uno creado por el programa es el real.
+- **El directorio actual de la caja sigue siendo `C:\sotOs`** (y el temporal de la suite, `C:\temp`): los dos
+  viven en el almacén y aparecen en un listado de la raíz. Es una señal que sigue abierta.
+
+## Cuadragésima octava tanda · los nombres de NT, medidos contra Windows
+
+El árbol de la tanda anterior se resolvía con una canonización *amable*: aceptaba `C:\Windows\notepad.exe` y
+`doc0.txt` a pelo, y los pasaba por el directorio actual. **Eso es una huella.** `NtOpenFile("C:\x")` es
+`STATUS_OBJECT_PATH_SYNTAX_BAD` en Windows —el nombre tiene que empezar por `\` y lo resuelve el Object
+Manager—, y una muestra que lo pruebe distingue a daVE sin ninguna técnica de evasión.
+
+### Qué se midió
+
+`test_nt_names` de `path.c` abre **61 nombres** con y sin directorio raíz y anota lo que contesta Windows
+(`tools/dave-nt-names-table.py` la convierte en cabecera de C, y `just test-dave-fs` la corre contra `NtOpenFile`):
+
+| nombre | Windows |
+|---|---|
+| `C:\windows\system32?\kernel32.dll` (sin `\??\`) | `OBJECT_PATH_SYNTAX_BAD` |
+| `\??\C:/` · `\??/C:` · `\??/C:\` | `NAME_NOT_FOUND` · `NAME_NOT_FOUND` · `PATH_NOT_FOUND` (el último componente que no existe es *nombre*; si le sigue algo, es *camino*) |
+| `\??\C:\\windows\…` | **éxito**: una barra de más justo tras el volumen se concede; tres, o una en el medio, no |
+| `…\system32\` abierto con `FILE_NON_DIRECTORY_FILE` | `FILE_IS_A_DIRECTORY` |
+| `…\kernel32.dll\` · `…\foobar\` | `NAME_INVALID` (una barra final sobre un archivo) · `NAME_NOT_FOUND` |
+| con raíz: `\system32\kernel32.dll` | `INVALID_PARAMETER` (no `SYNTAX_BAD`) |
+
+`dave_fs_canon` se reescribió para eso y devuelve cinco errores distintos. **61 de 61 filas coinciden**; la
+primera versión daba 60 (`\??\` a solas es `NAME_INVALID`: el nombre del vínculo está vacío). Se acepta también la ruta de
+**dispositivo** `\Device\HarddiskVolume1\…`, que es la que daVE informa en `ProcessImageFileName` y
+`NtQueryObject`: lo que daVE dice de sí mismo tiene que poder volver a abrirse.
+
+### Lo que arrastró
+
+- **`NtQueryVolumeInformationFile` no existía.** `GetDiskFreeSpaceEx`, `GetVolumeInformation` y `GetDriveType`
+  caen ahí, y «¿cuánto disco tiene?» es de las preguntas más viejas de una muestra evasiva (una caja de análisis
+  tiene 20-60 GB). Ahora contesta ocho clases desde la persona de hardware (`hw_persona.h`): un Samsung 860 EVO de
+  500 GB, partición `C:` de 464,6 GiB con 291,2 GiB libres, NTFS de 4 KiB (512 × 8, la geometría que mide Wine).
+  **Lo que la muestra escribe baja el libre**, exacto al cluster.
+- **Nombres con letras de Latin-1** (`éa.tmp`, `Éb.tmp`): un byte por carácter, mayúsculas de NTFS (`é` ↔ `É`,
+  ordenan *después* de `z`). Antes cualquier carácter no ASCII se sustituía por `?`, que además es un comodín. Una
+  letra fuera de Latin-1 (`Ж`) es `OBJECT_NAME_INVALID` y está dicho: el almacén no guarda Unicode entero.
+- **Un fallo real, que la prueba unitaria encontró y el gate no:** el estado de un listado (patrón y posición) se
+  ataba a *(tabla, handle, generación)*, y `dave_ht_init` devuelve las generaciones a cero: una caja nueva en la misma
+  dirección heredaba la posición de un listado ajeno. Ahora la tabla lleva una **época**.
+- **Los directorios del arnés (`C:\sotOs`, `C:\temp`) no salen al listar la raíz** (un reconocimiento que lista `C:\`
+  y ve `sotOs` sabe dónde está). Se abren, se consultan y se crea adentro como en cualquier carpeta.
+- **`ransom.exe` se regeneró con rutas de NT completas** (`\??\C:\Users\user\Documents\docN.txt`): el nombre a pelo
+  que usaba era un atajo que NT no acepta. Y los documentos sembrados viven en `Documents`, no en el directorio actual
+  de la caja. Un buffer de 32 bytes truncó la ruta sembrada a `…doc0.tx` y el cifrador no encontró nada; lo encontró la
+  línea nueva del resumen de la caja, **`aperturas de archivo que fallaron · N · la última 0x… sobre «ruta»`**, que ahora
+  existe para el siguiente.
+
+### Marcador
+
+| suite | tanda 47 | ahora |
+|---|---|---|
+| `path.c` | 19 | **2** (`C:\nonexistent\nul`: la conversión DOS→NT tendría que mirar el árbol) |
+| `file.c` | 203 | **163** |
+| `om.c` | 112 | **111** |
+| `directory.c` | 120 (5.986 ejecutadas) | **40** (6.060) |
+
+De los 40 de `directory.c`, 36 son las rarezas de NTFS con `.`, `..` y los nombres que empiezan o terminan en punto, y
+uno son los nombres cortos. Gate de daVE: **85 PASS, 0 FAIL**. Host: `just test-dave` entero; `dave_fs_unit` pasa a 30 grupos
+(el de la tabla de Windows, el de volumen, el de Latin-1 y el de los documentos del cifrador).
+
+## Cuadragésima novena tanda · `file.c` de 163 a 59 · lo que un cifrador hace con los archivos, medido
+
+La suite de archivos quedaba en rojo en trece sitios que no eran rarezas: borrar, marcar y desmarcar, solo lectura,
+archivos mapeados, buffers inválidos, y lo que una E/S avisa al terminar. Todo se escribió contra lo que midió
+Windows en `file.c`, y cada regla lleva su línea.
+
+| qué | antes | ahora (medido en `file.c`) |
+|---|---|---|
+| `NtDeleteFile` | STUB (`NOT_IMPLEMENTED`) | borra un directorio vacío; sobre uno con contenido contesta **éxito y no borra** (:613-630); solo lectura `CANNOT_DELETE`, mapeado `CANNOT_DELETE`, árbol de Windows `ACCESS_DENIED`, abierto sin compartir `SHARING_VIOLATION` |
+| `FileDispositionInformation` con `FALSE` | éxito sin tocar nada | **desmarca**, y la marca es del archivo: la ve y la quita cualquier handle (:3786-3800) |
+| archivo con una sección viva | se marcaba y se borraba | `STATUS_CANNOT_DELETE` mientras exista la sección, con handle o solo con vistas (:3697-3745) |
+| abrir un READONLY para escribir | éxito | `ACCESS_DENIED` con `FILE_WRITE_DATA`/`APPEND_DATA` (los `GENERIC_*` expandidos); `DELETE` a secas entra; `DELETE` + `FILE_DELETE_ON_CLOSE` es `CANNOT_DELETE` (:5853-5879) |
+| renombrar | a su propio nombre: `COLLISION`; directorio sobre archivo: `ACCESS_DENIED` | a su propio nombre es **éxito** (:2224-2228); un directorio **sí** pisa un archivo con `ReplaceIfExists` (:1938-1943); un directorio con algo abierto adentro no se mueve (:1829-1831) |
+| raíz = handle de archivo | `INVALID_HANDLE` | nombre vacío: **se reabre el mismo archivo** por otro handle; con nombre, `OBJECT_PATH_NOT_FOUND` (:538-548) |
+| leer a `NULL` / sin mapear | `INVALID_USER_BUFFER` / `END_OF_FILE` | `ACCESS_VIOLATION` antes del fin de archivo y sin tocar el IOSB (:4951-4973) |
+| escribir desde `NULL` con evento | el evento quedaba señalado | el evento **se apaga al arrancar** la petición, aunque falle (:4947-4949) |
+| APC de una lectura | siempre | una lectura **síncrona** que termina en el acto no la encola; un fin de archivo tampoco, en ningún modo; una escritura sí (:700-750) |
+| `NtQueryEaFile` | STUB | `-1` es `TYPE_MISMATCH`, inexistente `INVALID_HANDLE`, archivo `NO_EAS_ON_FILE` sin tocar el IOSB (:5752-5798) |
+| `NtFsControlFile` | STUB | código desconocido `INVALID_DEVICE_REQUEST` sin tocar el IOSB; `FSCTL_GET_REPARSE_POINT` sin buffer `INVALID_USER_BUFFER`, con buffer `NOT_A_REPARSE_POINT`; el evento se apaga (:5655-5667, :5965-5978) |
+| `NtSetIoCompletionEx` | STUB | `NULL` es `INVALID_HANDLE`, `-1` y una reserva de APC son `TYPE_MISMATCH`, con la reserva de puerto encola (:6009-6032) |
+| nombre de un mailslot / tubería | `""` | el suyo bajo el dispositivo (`\winetest`); el dispositivo a secas `INVALID_PARAMETER` (:5903-5950) |
+| `\??\MAILSLOT\R:\FRED` | `OBJECT_PATH_NOT_FOUND` | bajo un dispositivo de tuberías o mailslots no hay directorios: el nombre entero es del controlador (:886-944) |
+| `kernel32.dll\` con `FILE_DIRECTORY_FILE` | `NAME_INVALID` | `NOT_A_DIRECTORY`: la opción gana sobre la barra (:419-424) |
+| `\\?\` | `PATH_NOT_FOUND` | `NAME_INVALID`: el primer componente está vacío (:300-305) |
+| `NtRemoveIoCompletionEx` sin nada que sacar | no escribía la cuenta | la cuenta se escribe (cero) también en `TIMEOUT` y `USER_APC` (:1113-1118) |
+
+**El arnés también tenía la culpa de una parte.** `DeleteFileW` y `RemoveDirectoryW` del arnés abrían sin compartir
+nada, y kernelbase comparte lectura, escritura y borrado: borrar un archivo que otro tenía abierto con `FILE_SHARE_DELETE`
+chocaba contra el handle del otro (:3503-3529, :3560-3585). Cambia el arnés, no daVE: la regla de compartición ya era la
+correcta.
+
+**El diagnóstico de las APC vino del log, no del código.** Las APC se entregaban *una llamada tarde*: la lectura de 700-750
+dejaba una APC encolada que nadie consumía (Windows no encola ninguna para una lectura síncrona ni para un fin de archivo)
+y el siguiente `SleepEx` alertable entregaba la vieja. La secuencia de `[dave] APC · entregada` intercalada con los
+`Test failed` del serial es lo que lo mostró.
+
+### Marcador
+
+| suite | tanda 48 | ahora |
+|---|---|---|
+| `file.c` | 163 | **59** (2.307 ejecutadas: cinco menos, en bloques que la suite ya no entra; no se estableció cuáles) |
+| `om.c` | 111 | **110** |
+
+Gate de daVE: 84 PASS y 1 FAIL que es ese piso, ajustado en el mismo commit. Host: `just test-dave` entero; `dave_fs_unit`
+pasa a 31 grupos (uno nuevo con todo lo de arriba, incluido el archivo mapeado con una sección creada a mano);
+`dave_om_unit` gana `NtSetIoCompletionEx`.
+
+### Lo que queda en `file.c` (59)
+
+- **27 en 1200-1300 y 4 en 1100**: puertos de completado sobre **tuberías** (`FileCompletionInformation` en un handle de
+  tubería, y la lectura pendiente que completa la escritura del otro extremo). Pide E/S asíncrona de tuberías con
+  finalización por puerto: es el siguiente bloque grande de esta suite.
+- `FILE_OPEN_BY_FILE_ID` (:470-480): abrir por el id de 8 bytes en vez de por nombre.
+- el resto, sueltos: `NtQueryFullAttributesFile` sobre `\\?\` (`todo_wine`), una escritura `OVERLAPPED | NO_BUFFERING`
+  que Windows deja `PENDING`, y `DeletePending`/`NAME_NOT_FOUND` sobre un archivo marcado (dos `todo_wine`).
+
+## Quincuagésima tanda · `env.c` de 100 a 0 · el entorno y los parámetros del proceso, medidos
+
+`env.c` es la suite del bloque de entorno (`RtlQueryEnvironmentVariable`, `RtlSetEnvironmentVariable`,
+`RtlExpandEnvironmentStrings`, `RtlSetCurrentEnvironment`) y del bloque `RTL_USER_PROCESS_PARAMETERS`
+(`RtlCreateProcessParameters` y el del proceso en curso). Entraba con 100 fallos de 591 ejecutadas y sale con **0 de 602**.
+
+| qué | decía daVE | mide Windows (línea de `env.c`) |
+|---|---|---|
+| nombre de variable | terminaba en el primer `=` | un nombre PUEDE empezar por `=` (`=oOH=III`, `=`): termina en el primer `=` que no sea el índice 0 (:76-92) |
+| `%VAR%` que no existe, `%` sin cerrar | se vaciaba | son literales, se copian tal cual (tabla de `testExpand`) |
+| expansión que no cabe | se cortaba de cualquier manera | un tramo literal se copia hasta `cap-1` y se corta SIN cero; el valor de una variable va entero con su cero o no va (se escribe un cero donde iba y se corta); se devuelve el largo total, y el cero final sólo si entró todo |
+| `RtlExpandEnvironmentStrings_U` con `dst` NULL | fallaba | capacidad 0: contesta el largo necesario `(n+1)*2` |
+| `RtlSetEnvironmentVariable` con `=` | rechazaba cualquier `=` | sólo desde el índice 1; borrar una que no existe es `SUCCESS` |
+| …y dónde escribe | siempre un bloque nuevo | en sitio si el bloque actual (`HeapSize`) tiene lugar; si no, uno nuevo de tamaño EXACTO; `env == NULL` cambia el del proceso (:573-643) |
+| `EnvironmentSize` | el largo del contenido | lo que mide el BLOQUE (`HeapSize`) cuando es de montón (:596-643) |
+| `RtlQueryEnvironmentVariable` (sin `_U`) | como la `_U` | éxito si `m <= valuelen`, cero sólo si `m < valuelen`, `reslen = m`; si no cabe `reslen = m+1` y `BUFFER_TOO_SMALL` |
+| `RtlCreateProcessParameters` | punteros y `NORMALIZED` | la estructura (0x410) y detrás las cadenas en orden y alineadas a 8, el directorio actual con 520 bytes reservados, `Flags == 0` con los `Buffer` como DESPLAZAMIENTOS, `Size` a 4, el entorno dentro del bloque en `Size`, el bloque `Size + entorno` a 8, `EnvironmentSize = bloque − Size`; `RtlNormalizeProcessParams` / `RtlDeNormalizeProcessParams` convierten (:404-512) |
+| los parámetros del PROCESO | un bloque fijo del espacio de la caja | un bloque de MONTÓN: `AllocationSize == Size == HeapSize`, las cadenas terminan justo en `params + Size`, y el entorno es OTRO bloque de montón con `EnvironmentSize == HeapSize` — ya al entrar al programa (:515-544) |
+
+**Los últimos doce eran del arnés, no de daVE.** `HeapAlloc`/`HeapFree`/`HeapReAlloc`/`HeapSize` del arnés corrían
+sobre un bump propio, separado del `RtlAllocateHeap` de ntdll, y `env.c` compara `HeapSize(params)` y `HeapSize(env)`
+con lo que `RtlCreateProcessParameters` y `RtlSetEnvironmentVariable` dejaron en `EnvironmentSize`: medir con el bump
+un bloque ajeno leía basura (`74d484e44`). Ahora delegan en ntdll (un solo montón, como en Windows); el bump queda
+para lo interno del arnés. `reg.c` también usa `HeapAlloc`: 176 → 175 sin tocarlo.
+
+**Los últimos cuatro pedían que el hilo inicial entre por ntdll.** La suite guarda `ProcessParameters->Environment` en su
+primera línea y después le pregunta a `HeapSize`: los bloques tienen que ser de montón ANTES de que el programa pida nada.
+En NT el primer hilo no arranca en el entry: arranca en `LdrInitializeThunk(CONTEXT)`, ntdll inicializa el proceso y
+`NtContinue` lo lleva al contexto del entry. Eso es lo que hay ahora: la caja escribe un CONTEXT en la pila (con el entry y
+el rcx de andamio, así que ninguno de los siete .exe generados que lo usan se entera) y arranca el hilo principal de un
+PE32+ en `LdrInitializeThunk`, que copia los parámetros al montón —las cadenas trasladadas, `Size` donde empezaba el
+entorno, el entorno en un bloque aparte— y repunta el PEB. El bloque original queda mapeado y válido. No se adopta desde
+`dn_alloc`: un primer intento así mataba `dave_strings_unit`, que no arma TEB. El hilo principal de un PE32 conserva su
+arranque propio (Hito 7).
+
+### Marcador
+
+| suite | tanda 49 | ahora |
+|---|---|---|
+| `env.c` | 100 (591 ejecutadas) | **0** (602 ejecutadas) |
+| `reg.c` | 176 | **175** |
+
+Gate de daVE: 85 PASS, 0 FAIL; los topes de `env.c` (0 / piso 602) y `reg.c` (175) ajustados en el mismo commit; las
+demás suites idénticas; CIFRADO MASIVO intacto. Host: `just test-dave` entero; `dave_env_unit` es nuevo (248
+comprobaciones: la consulta, 49 casos de expansión por las dos API, las reglas de `Set`, los tamaños del entorno actual,
+la disposición de `RtlCreateProcessParameters`, y la adopción por `LdrInitializeThunk` con un `NtContinue` falso que vuelve
+por `longjmp`).
+
+### Lo que queda
+
+- Los datos del árbol de archivos de Windows siguen siendo PROVISIONALES hasta montar la partición y medirlos.
+- `file.c` (59): puertos de completado sobre tuberías; `om.c` (110) sueltos.
+- El rcx de andamio del entry sigue escrito en los dos extremos (siete generadores); el CONTEXT inicial lo transporta,
+  no lo reemplaza.
+
+## Quincuagésima primera tanda · K1 · un `.exe` de Windows 11 sobre las DLL de Wine
+
+Hasta aquí daVE sintetizaba **solo ntdll**: todo import de otra DLL se ataba a un stub `NOT_IMPLEMENTED`, y `whoami.exe` de
+Windows 11 moría en su segunda syscall. La pregunta era si se podía reutilizar lo que Wine ya tiene antes de sintetizar
+kernel32 & cía. Medido primero (Wine 10.0 del sistema, DLL PE de `x86_64-windows`): ninguna de las que hacen falta usa
+`__wine_unix_call` —son PE puros que hablan con ntdll— y lo que les faltaba de nuestro ntdll eran 257 nombres en la unión.
+Así que se reutilizan, y lo que piden se agrega a ntdll medido por lo que el programa pide.
+
+### Lo que hay ahora
+
+- **Cargador de DLL** (`src/orch/dave_dll.{h,c}`): la clausura de importaciones en postorden, una base por DLL por debajo de
+  ntdll, relocaciones, IAT contra ntdll y las ya cargadas, reenvíos (`KERNEL32.X → KERNELBASE.X`, `NTDLL.#n`) y ordinales;
+  lo que nadie exporta va al stub y **se nombra** por DLL. Unit de host contra las DLL reales (`just test-dave-dll`).
+- **Escenificado** (`tools/dave-stage-windlls.sh`, en `just build`): 9 DLL y 11 NLS de Wine a `build/dave-windlls/`
+  (gitignorado, 21 MiB) y de ahí al binstore. Sin Wine en el host, el packer las salta y el gate da SKIP.
+- **El hilo inicial entra por `LdrInitializeThunk`**, y ahí ntdll hace lo que hace NT: adopta los parámetros, nace el
+  montón (`PEB->ProcessHeap`), arma `TlsBitmap`/`TlsExpansionBitmap`, recorre `InInitializationOrderModuleList` llamando a
+  cada `DllMain`, y un `DllMain` estático que devuelve FALSE aborta con **`STATUS_DLL_INIT_FAILED`** (la entrada queda con
+  `ProcessAttachFailed` y el host nombra la DLL).
+- **El LDR del PEB** tiene las tres listas (carga, memoria, inicialización) con la imagen, ntdll y las DLL.
+- **ntdll** exporta un stub por **cada** syscall del build (488, no solo las 155 que daVE modela: kernelbase importa
+  `NtAccessCheck` & cía. por nombre; las no modeladas se rechazan trazadas como «sin modelar»), y el blob suma lo que las DLL
+  piden: `Ldr*` (handles, `GetProcAddress` con reenvíos, recursos), cabeceras de imagen, versión (`RtlGetVersion`,
+  `RtlVerifyVersionInfo`, `VerSetConditionMask`), secciones críticas, SRW, variables de condición, RunOnce, FLS, bitmaps,
+  `RtlInitCodePageTable`, `RtlGetLocaleFileMappingAddress`, el CRT que ntdll exporta (con alias solo en mingw: compilado
+  para el host le pisaba `strlen` a la libc), y los cuatro `__wine_dbg_*` callados. 165 → 290 exportaciones del blob.
+- **NLS** (`dave/nt/nls.c`): `NtInitializeNlsFiles`, `NtGetNlsSectionPtr` (los tipos de Windows: 9 ordenación, 10
+  mayúsculas, 11 página de códigos, 12 normalización) **a demanda** desde el binstore, y las consultas de idioma (0x0409).
+
+### Lo que midió el camino (cada uno, visto en el serial)
+
+| síntoma | causa | arreglo |
+|---|---|---|
+| `no se pudo sintetizar ntdll` en TODAS las cajas | la tabla de nombres del builder (544) se quedaba corta, y después un nombre duplicado | tope 1024 con error explícito; un solo `RtlImageNtHeader` |
+| el spawn de `whoami` colgaba el orquestador sin imprimir | `load_one` es recursivo y cada nivel ponía 15 KiB en la pila (`dave_pe_image_t` + `dave_map_plan_t`); en el host (8 MiB) no se nota | las dos estáticas; en la pila queda la lista de nombres |
+| `#GP` en `TlsAlloc` de kernelbase | `RtlFindClearBitsAndSet` faltaba: el stub devolvía `0xC0000002` y kernelbase lo usaba como índice | familia `RTL_BITMAP` + `PEB->TlsBitmap` |
+| escritura en `0x27` en msvcrt | `InitializeCriticalSectionEx(…, FORCE_DEBUG_INFO)` y msvcrt escribe el nombre del lock en `DebugInfo+0x28`; yo dejaba `-1` | con esa bandera se asigna `RTL_CRITICAL_SECTION_DEBUG` |
+| desborde de pila en `_lock` de msvcrt | el `DllMain` de msvcrt devolvía FALSE (liberando sus locks) y el blob lo ignoraba | `STATUS_DLL_INIT_FAILED`; el volcado de pila nombrada lo mostró |
+| `DllMain` de msvcrt FALSE | su locale «C» usa la página **20127** y solo había 1252/437 | NLS a demanda |
+| `NtSetValueKey` → `INSUFFICIENT_RESOURCES` ×40 | kernelbase escribe `Control Panel\International` entero; el registro admitía 8 valores por clave | 64 |
+| `NtAllocateVirtualMemory` → `MEMORY_NOT_ALLOCATED` | `VirtualAlloc(NULL, n, MEM_COMMIT)` sin `MEM_RESERVE`, que NT acepta como reservar+comprometer | reserva implícita con base NULL |
+
+Para verlo hicieron falta dos herramientas de diagnóstico que quedan: el **volcado de pila nombrada** (una vez por caja,
+cuando un fault no tiene manejador: cada palabra de la pila que cae en un módulo, como `msvcrt.dll+0x2e22a`) y el **eco
+de syscalls** con su estado (`[dave] nt · Nt…(a0, a1, a2) = status`, 400 líneas, encendido solo para PE que cargan DLL).
+
+### Marcador
+
+`whoami.exe` de Windows 11, sin tocar: **2 → 107 syscalls**, carga 9 DLL, corren los nueve `DllMain`, llega a su `main` y
+**termina por su cuenta** (`status=0x1`). `info.c` 202 → **199** de rebote (exportaciones nuevas). Gate de daVE: 85 PASS +
+3 de K1 (piso 9 DLL, termina, piso 100 syscalls; SKIP sin Wine); las demás suites idénticas. Host: las 34 recetas
+`test-dave-*`. La caja de `whoami` usa el **arena pesado** (pico medido: 20 MiB).
+
+### Lo que queda (visto en el eco)
+
+- **Consola** (`K3`): kernelbase abre `\Device\ConDrv\…` y habla por `NtDeviceIoControlFile`; hoy ese `NtCreateFile` no
+  encuentra el objeto y `WriteConsoleW` va sobre el handle 0. Es por qué `whoami` devuelve 1 sin imprimir.
+- Un `NtAllocateVirtualMemory` → `INSUFFICIENT_RESOURCES` todavía sin identificar.
+- `user32`, `authz`, `wkscli` no están (Wine no tiene las dos últimas): 18 importaciones de `whoami` siguen al stub, entre
+  ellas `__C_specific_handler`/`RtlVirtualUnwind` (SEH de x64).
+- **K2**: las DLL llevan la marca de Wine (`Wine builtin DLL` en el stub DOS, 2.612 cadenas «wine» en kernel32,
+  `wine_get_unix_file_name` exportada): una muestra que la busque detecta Wine. Sin limpiar, esto no se despliega.
+- El árbol de archivos de Windows sigue PROVISIONAL.
+
+### K3 · la consola es un dispositivo, y un programa de consola NORMAL corre entero
+
+`k1hello.exe` (`src/test/dave-pe/k1hello-src/`) es un programa de consola compilado como cualquiera —mingw-w64 con su CRT,
+importando kernel32 y msvcrt— y corre **entero**: `printf` de msvcrt, `GetConsoleMode` y `WriteConsoleW` (UTF-16 → UTF-8
+en la consola de la caja), `GetComputerNameW` (contesta el hostname de la persona), `USERNAME`, la versión, y termina.
+
+- **`NtDeviceIoControlFile` sobre la consola** (`dave/nt/io.c`): los IOCTL de `\Device\ConDrv` que usa kernelbase —modo,
+  `WRITE_CONSOLE`, `WRITE_FILE`, información de salida (120 columnas) y de entrada (página 437), título, flush—;
+  `IS_UNIX` (que es de Wine) e IOCTL sin modelar contestan `INVALID_DEVICE_REQUEST` como Windows; otro handle sigue no
+  modelado. Unit: grupo 10 de `dave_io_unit`.
+- **`LdrShutdownProcess`**: `RtlExitUserProcess` avisa `DLL_PROCESS_DETACH` a cada DLL, en orden inverso, antes de terminar.
+  msvcrt vacía stdio ahí: sin esto la última línea (un `puts` que gcc hizo de un `printf`) se perdía.
+- **`ComputerName`** sembrado en el registro (`Control\ComputerName\{Active,}ComputerName`): `GetComputerNameW` lo lee de ahí,
+  no del entorno, y contestaba `ERROR_FILE_NOT_FOUND`.
+- El eco de syscalls ahora imprime **los nombres** que se abren (archivo y clave) y los parámetros de una reserva que falla.
+
+Gate: 91 PASS (85 + 6 de K1/K3). `whoami.exe` sigue en `status=1`: abre su propio `.exe` (`C:\sotOs\whoami.exe`, que no
+está en el árbol de archivos), sus textos están en `whoami.exe.mui` y `LoadStringW` es de user32, que no se carga.
+
+## Quincuagésima segunda tanda · K2 · las DLL de Wine sin la marca de Wine
+
+K1 reutiliza las DLL PE de Wine, y así como venían una muestra las reconocía al primer `GetProcAddress`. Medido sobre las 9
+escenificadas: stub DOS «Wine builtin DLL»; 10 secciones DWARF y la tabla de símbolos COFF con miles de cadenas
+(`/usr/src/wine-10.0…`, `__wine_stub_*`); `kernel32!wine_get_unix_file_name` y `wine_get_dos_file_name`; importaciones
+`ntdll!__wine_dbg_*` y `wine_*_file_name`; recursos de versión «Wine kernel DLL» en 37 idiomas; claves `Software\Wine`,
+variables `WINE*`, `winevdm.exe`, `\pipe\wine_plugplay`; linker 2.45 de GNU y secciones `.rodata`/`.xdata`/`.bss`/`.eh_frame`;
+y una **funcional**: `GetCurrentHwProfileA` devuelve «Wine Profile» (dos `movabs` en el código de advapi32).
+
+`tools/dave-stage-windlls.sh` ahora hace `strip --strip-all` + **`tools/dave-dewine.py`** (cabecera del script: qué hace cada
+paso y por qué es seguro) y **se niega a escenificar** una DLL a la que le quede una marca (ASCII o UTF-16) o si no hay `strip`
+para PE. Sin recompilar y sin tocar código salvo un parche de patrón exacto (el de «Wine Profile» → «Profile 1»). Los canales
+de depuración de Wine se apagan en el binario (`flags` 0xff → 0) y con eso las llamadas a `__wine_dbg_*` quedan muertas;
+sus importaciones pasan a nombres reales de ntdll (`EtwEventEnabled`, que ntdll de daVE implementa devolviendo FALSE, y
+syscalls que daVE no modela). El blob dejó de exportar `__wine_dbg_*`. De paso, sin DWARF la clausura de `whoami` bajó de
+3.737 a **1.291 páginas** mapeadas: las secciones de depuración se estaban cargando.
+
+**La sonda**: `winedetect.exe` (`src/test/dave-pe/winedetect-src/`, mingw, kernel32 + advapi32 + msvcrt) hace las
+detecciones de un kit de evasión: exportaciones `wine_*` de ntdll y kernel32, `Software\Wine`, variables `WINE*`, «Wine»
+(ASCII y UTF-16) en la memoria de todos los módulos cargados, el stub DOS, el recurso de versión de kernel32 y
+`GetCurrentHwProfileA`. **Bajo Wine de verdad: 10 detecciones. En daVE: 0, veredicto LIMPIO.** Si no consigue los
+módulos, dice ERROR (no LIMPIO): un `GetProcAddress(NULL, …)` busca en el `.exe` y daría OK falsos.
+
+Lo que la sonda encontró en daVE (además de Wine):
+
+| síntoma | causa | arreglo |
+|---|---|---|
+| `GetModuleHandleA("kernel32.dll")` → NULL | kernelbase pasa los nombres «A» a ancho en `TEB->StaticUnicodeString` (+0x1258), que daVE no inicializaba | `MaximumLength` 0x20A sobre `StaticUnicodeBuffer` (+0x1268), en el hilo principal y en los nuevos |
+| (al lado) | el bucle que «ponía en cero» la cola del TEB copiaba la PRIMERA página encima | ceros de verdad |
+| `FindResourceA` salta a ceros dentro de ntdll | `LDR_RESOURCE_INFO.Language` es de 32 bits; declarado de 64, la mitad alta era basura de la pila y se tomaba como puntero a nombre | 32 bits; grupo nuevo en `dave_env_unit` (con basura en la mitad alta: el test da 3 fallos con la definición vieja) |
+
+### Marcador y límites
+
+Gate de daVE: **92 PASS** (+1 de K2: veredicto LIMPIO). Suites del oráculo idénticas. Host: las 34 recetas.
+
+- Los valores del recurso de versión (descripciones, `10.0.26100.1`) son de referencia, **no medidos** en este disco; se
+  reemplazan por los reales cuando se monte la partición de Windows. sechost, sspicli y netutils de Wine no traen `.rsrc` y
+  siguen sin recurso de versión (las de Windows lo tienen).
+- Lo que no se tocó y un análisis más fino podría ver: sin cabecera «Rich» (el enlazador de Microsoft la pone), el código
+  es de GCC (prólogos, `.pdata` de GCC), y las exportaciones que Wine implementa como stub siguen exportadas.
+
+## Quincuagésima tercera tanda · el árbol de archivos de Windows, MEDIDO
+
+Se montó la partición (`/dev/nvme0n1p3`, Windows 11 build 26100, en español) y `tools/dave-walk-windows.py` midió el árbol:
+**16.000 entradas** (3.102 directorios, 8.020 PE), atributos de NTFS en 15.967, tamaños y fechas tal cual. El dato provisional
+(158 entradas a mano) se fue.
+
+La primera medición traía **el inventario de la máquina medida**, que no va ni al repo ni al señuelo: en `WindowsApps`,
+WhatsApp, ProtonPass, Codex, Adobe, Python Manager, Intel y once paquetes de Samsung; fuera de él, `Windows\INF\VMware` y
+`Common Files\VMware` (**un artefacto de máquina virtual** en un árbol que tiene que parecer una máquina real), servicios de
+Intel, y los accesos directos del escritorio público. El walker ahora:
+
+- en `WindowsApps` deja solo paquetes con publisher de Microsoft (`8wekyb3d8bbwe`, `cw5n1h2txyewy`);
+- saca los directorios (y accesos directos `.lnk`/`.url`) con nombre de fabricante o de software de terceros, mirando solo
+  directorios para no sacar archivos de serie (`intelppm.sys`, `amdppm.sys`, `msi.dll`, `wsl.exe`) y con una lista de nombres
+  de serie que contienen esas palabras (`.NET Data Provider for Oracle`);
+- en la cabecera del TSV pone solo los TOTALES por motivo; la palabra y los ejemplos van a la consola (una cabecera que dice
+  `steam=2` ya es inventario).
+
+Los nombres **Latin-1** entran (`Menú Inicio`, `Mis imágenes`, `Configuración local` de `Users\Default`): el generador los
+aceptaba solo ASCII; ahora codifica Latin-1 y ordena con la MISMA regla de mayúsculas que `dave_wt_upcase`.
+
+Gate: 92 PASS. `directory.c` pasa de ejecutar 6.060 aserciones a **10.996** con los mismos 40 fallos, `virtual.c` 81 → **77**,
+`time.c` ejecuta 57 (55). Pisos ajustados.
+
+La instalación medida es **es-MX** (MUI completos de es-MX y es-ES, en-US parcial); la persona decía en-US. Decisión de
+Lucas: la persona pasa a es-MX (siguiente tanda).
+
+## Quincuagésima cuarta tanda · la persona en es-MX, y lo que el idioma destapó
+
+Decisión de Lucas: la persona pasa a **español de México**, la de la instalación medida. Los valores salen del registro real
+(`tools/dave-read-hive.py`, un lector de colmenas `regf` sin dependencias, sobre `Windows\System32\config\SYSTEM`):
+`Control\Nls\Language` InstallLanguage **080A**, Default 080a, fallback es-ES/en-US; `CodePage` ACP **1252**, OEMCP **850**,
+MACCP 10000; `Locale` 0000080a. daVE contesta eso en `NtQueryDefaultLocale`/`…UILanguage`/`…InstallUILanguage`, siembra esas
+claves, la consola dice 850 y se precarga `c_850.nls`. La zona horaria sigue en UTC (`kuser.c`), que no depende de la persona.
+
+**Lo que destapó la comprobación nueva** (`k1hello.exe` imprime `GetUserDefaultUILanguage`, `GetUserDefaultLCID`, `GetACP`,
+`GetOEMCP` y el gate exige 0x080a/0x080a/1252/850): `GetACP` y `GetOEMCP` daban **65001**. kernelbase toma las páginas de
+`PEB->AnsiCodePageData`/`OemCodePageData` (+0xA0/+0xA8, que en NT el núcleo apunta a las tablas al crear el proceso) y en
+NULL cae a UTF-8 — y después escribe `ACP=65001` en el registro. Pasaba desde K1, también con la persona en inglés. Ahora la
+caja los apunta a `c_1252.nls`, `c_850.nls` y `l_intl.nls` (`UnicodeCaseTableData`, +0xB0).
+
+**Recursos de versión, medidos**: `tools/dave-measure-msver.py` lee los de las 9 DLL de `System32` a `tools/data/msver.json`
+y `dave-dewine.py` escribe esos, campo por campo. Las descripciones de memoria eran correctas; **las versiones no**:
+`10.0.26100.9444` (kernel32, kernelbase, msvcrt 7.0…, ucrtbase, sechost), `.9278` (advapi32, sspicli), `.1150` (version),
+`.1882` (netutils), y los nombres `VERSION.DLL`/`NETUTILS.DLL`. Sin la medición, el recurso no se reescribe (y se dice).
+
+Gate: **93 PASS** (+1: persona es-MX). Límites: el blob convierte OEM con la tabla ANSI (1252 ≠ 850 por encima de 0x7F);
+kernelbase de Wine no trae recurso de versión (el real sí).
+
+## Quincuagésima quinta tanda · SEH de x64
+
+Hasta acá un fault en una caja daVE solo llegaba a la **VEH**: un programa con `__try/__except`, un `catch` de C++ (mingw lanza
+las excepciones de C++ por SEH) o un `RaiseException` que alguien espera atrapar moría en el primer fault. Ahora está el SEH de
+x64 completo, medido con dos oráculos:
+
+- **`unwind.c` de Wine** (nuevo en el oráculo, 1.140 aserciones): `RtlVirtualUnwind`/`RtlVirtualUnwind2` contra funciones y
+  `UNWIND_INFO` armados a mano —cadenas, frame register, MACHFRAME, y los epílogos, donde NT no aplica los códigos sino que
+  SIMULA las instrucciones que quedan— y las tablas de funciones dinámicas (`RtlAddFunctionTable`, callbacks con identificador
+  `|3`, growables, `RtlLookupFunctionTable`). **0 fallos en la primera corrida** (el unwinder sigue a Wine,
+  `dlls/ntdll/unwind.c`).
+- **`rtlbitmap.c` de Wine** (nuevo, 378): los `RTL_BITMAP` de K1 más los que faltaban (corridas, bit más/menos significativo,
+  siguiente corrida). 2 fallos → **0**: `RtlSetAllBits`/`RtlClearAllBits` trabajan por ULONG enteros (redondean a 32 bits).
+- **`sehtest.exe`** (`src/test/dave-pe/sehtest-src/`): `__try/__except/__finally` de C como los arma el compilador
+  (`.seh_handler __C_specific_handler` y una SCOPE_TABLE; la forma de `__try1` de mingw, con etiquetas propias): un access
+  violation dos marcos abajo atrapado por `__except`, `RaiseException` con parámetros, un filtro `CONTINUE_EXECUTION`, un
+  `__finally` intermedio que corre en el unwind después del filtro y antes del `__except`, y una caminata de pila. **Bajo Wine
+  de verdad: 6 OK. En daVE: 6 OK.**
+
+Lo que se agregó: despacho por marcos en `KiUserExceptionDispatcher` (después de la VEH, como NT), `RtlUnwindEx`/`RtlUnwind`
+(manejadores de terminación hasta el marco destino; `STATUS_UNWIND_CONSOLIDATE` y `STATUS_LONGJUMP` en `RtlRestoreContext`),
+`RtlRaiseException`/`RtlRaiseStatus`, `RtlCaptureContext` y `__C_specific_handler`. Este ntdll no tiene `.pdata`: los thunks de
+`RtlUnwindEx`/`RtlRaiseException` capturan el contexto del llamador, y cuando una pasada llega a un marco de ntdll salta al
+contexto de la excepción en curso (en NT esos marcos son del despachador y no tienen manejadores: mismo efecto). Sin resolver:
+unwinds que colisionan y excepciones anidadas en el despachador terminan el proceso.
+
+**Cambio de comportamiento en el host**: un fault en una caja PE32+ ahora SIEMPRE se entrega al despachador de usuario (antes,
+solo si había VEH). Si nadie la quiere, segunda oportunidad: el proceso termina con el código de la excepción, como en NT, en
+vez de quedar suspendido por «sin progreso». Gate: **98 PASS**; ninguna comprobación anterior cambió.

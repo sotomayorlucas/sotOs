@@ -170,6 +170,8 @@ typedef struct {
     uint64_t cap;              /* la cap que respalda al objeto */
     uint64_t bytes_written;
     uint32_t n_writes;
+    uint32_t mode;             /* GetConsoleMode/SetConsoleMode · 0 = sin tocar (se contesta el de fabrica) */
+    uint32_t n_ioctls;
 } dave_console_t;
 
 typedef struct {
@@ -219,6 +221,9 @@ typedef struct {
      * caja (esta en el binstore), y copiarlo seria una segunda copia que
      * puede quedarse vieja. */
     const char *image_name;
+    /* El DIRECTORIO de la imagen, en Win32 y con barra final («C:\\Windows\\System32\\»).  NULL = DAVE_NT_WIN32_PREFIX (C:\\sotOs\\).
+     * Un .exe de Windows que se corre desde su sitio (whoami.exe en System32) busca ahi su .mui y su propio archivo. */
+    const char *image_dir;
 
     /* Donde arranca la imagen · base y punto de entrada absoluto.
      *
@@ -249,8 +254,25 @@ typedef struct {
      * Es una tabla y no dos campos sueltos porque el numero de modulos crece
      * en cuanto haya LoadLibrary, y dos campos se convierten en cuatro y
      * despues en una tabla con la mitad de los usos sin migrar. */
-    struct { uint64_t base, size; const char *name; } mod[8];
+    struct { uint64_t base, size; const char *name; } mod[24];
     uint32_t n_mod;
+
+    /* ── LOS ARCHIVOS NLS, YA MAPEADOS ───────────────────────────────────
+     *
+     * kernelbase (la de Wine, y la de Windows) mapea locale.nls en su
+     * DllMain (RtlGetLocaleFileMappingAddress → NtInitializeNlsFiles) y las
+     * tablas de ordenacion, mayusculas, paginas de codigo y normalizacion
+     * por NtGetNlsSectionPtr(tipo, id), y desreferencia lo que vuelve sin
+     * mirar el estado.  La caja los mapea al arrancar desde el binstore y
+     * aqui queda donde cayo cada uno: la syscall solo contesta. */
+    struct { uint32_t type, id; uint64_t base, size; } nls[16];
+    uint32_t n_nls;
+    /* Lo que no esta se pide a la caja · lee el archivo del binstore, lo mapea
+     * y contesta donde cayo (0 = exito).  Lo pidio msvcrt: su locale «C» usa
+     * la pagina 20127 y una lista fija la dejaba afuera. */
+    int  (*nls_load)(void *user, uint32_t type, uint32_t id, uint64_t *base, uint64_t *size);
+    void  *nls_user;
+    uint64_t locale_nls_base, locale_nls_size;
 
     /* Terminacion · la marca NtTerminateProcess y la consume el bucle de
      * faults, que es el unico que sabe desmontar una caja.  Matar desde el
@@ -534,6 +556,11 @@ typedef struct {
      * operacion igual).  Y un cero ahi es una huella: ningun proceso real
      * tiene cero operaciones «otras». */
     uint64_t n_io_other;
+    /* Las aperturas de archivo que FALLARON y el ultimo estado · cuando una muestra no hace lo que se espera, saber que NtCreateFile/NtOpenFile le contesto
+     * es lo primero que hace falta, y sin esto habia que deducirlo del almacen vacio.  El estado es el de la ULTIMA que fallo, con la ruta canonica. */
+    uint32_t n_open_failed;
+    uint32_t last_open_status;
+    char     last_open_path[96];
     /* ── «CUANTAS» NO ALCANZA · HACE FALTA «CUALES» ──────────────────────
      *
      * `n_info_unmodeled` cuenta las clases de informacion que daVE recibe y
@@ -771,6 +798,8 @@ uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args);
  * `args` es el marco de `NtReadFile`/`NtWriteFile` (Handle, Event, ApcRoutine,
  * ApcContext, IoStatusBlock, …), que es el mismo en las dos. */
 void dave_nt_io_complete(dave_io_ctx_t *c, const uint64_t *args);
+void dave_nt_io_complete_ex(dave_io_ctx_t *c, const uint64_t *args, int with_apc);
+void dave_nt_io_event_reset(dave_io_ctx_t *c, uint64_t event_handle);
 /* Y la mitad que se mira ANTES · un aviso que no se va a poder dar cancela la
  * E/S en vez de dejarla ocurrir sin avisar. */
 uint32_t dave_nt_io_notify_check(dave_io_ctx_t *c, const uint64_t *args);
@@ -802,6 +831,11 @@ uint32_t dave_nt_put_unicode_string_n(dave_io_ctx_t *c, uint64_t buf,
  * que hay dos volumenes. */
 #define DAVE_NT_DEVICE_PREFIX   "\\Device\\HarddiskVolume1\\"
 #define DAVE_NT_WIN32_PREFIX    "C:\\sotOs\\"
+/* La ruta de la imagen de la caja, en UN solo sitio (antes se armaba en cuatro, y cuatro copias de un nombre son cuatro maquinas
+ * posibles): Win32 «C:\\dir\\nombre» o NT «\\Device\\HarddiskVolume1\\dir\\nombre».  La de un MODULO que no es la imagen
+ * (ntdll, las DLL) va en System32. */
+void dave_nt_image_path(const dave_io_ctx_t *c, int nt_space, char *out, size_t cap);
+void dave_nt_module_path(const dave_io_ctx_t *c, const char *name, int nt_space, char *out, size_t cap);
 
 void dave_nt_path_join(char *out, size_t cap, const char *pfx, const char *name);
 

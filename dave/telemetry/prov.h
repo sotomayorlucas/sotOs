@@ -161,6 +161,8 @@ size_t dave_prov_drain(const dave_prov_t *p, dave_prov_event_t *out, size_t cap)
 /* ── puente con el despachador ─────────────────────────────────────────────
  * Se instala como dave_nt_set_trace.  Es lo que hace que «todo Nt* emite un
  * evento» sea cierto sin que cada Nt* lo escriba. */
+/* Eco de syscalls al serial · ver prov.c.  0 lo apaga. */
+void dave_prov_set_echo(uint32_t max_lines);
 void dave_prov_install(dave_prov_t *p, uint32_t pid, uint32_t tid);
 
 #endif /* DAVE_PROV_H */

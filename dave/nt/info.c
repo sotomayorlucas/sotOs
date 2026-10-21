@@ -29,6 +29,8 @@
  */
 #include "peb.h"
 #include "io.h"
+#include "../deception/smbios.h"
+#include "../deception/hw_persona.h"
 #include "../reg/store.h"
 #include "object.h"     /* la lista de procesos enumera los HILOS vivos */
 #include "../nt_table.h"
@@ -78,6 +80,7 @@
 #define DAVE_SystemEmulationProcessorInformation   63    /* :1980 */
 #define DAVE_SystemProcessIdInformation            88    /* :2005 */
 #define DAVE_SystemKernelDebuggerInformationEx    149    /* :2066 */
+#define DAVE_SystemFirmwareTableInformation        76    /* lo que hay detras de GetSystemFirmwareTable */
 
 /* `fixed` = la clase tiene un tamaño FIJO.
  *
@@ -164,13 +167,8 @@ static uint32_t put_ptr(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
  * arbol lleva pagando; aqui se corta antes de que aparezca. */
 static void image_path(dave_io_ctx_t *c, int nt_space, char *out, size_t cap)
 {
-    const char *nm = c->image_name ? c->image_name : "sotos.exe";
-    /* El prefijo del volumen sale de `io.h` · el mismo que usa
-     * `NtQueryObject` para nombrar un archivo.  Escrito aqui otra vez, el dia
-     * que cambie uno la maquina tendria dos volumenes. */
-    dave_nt_path_join(out, cap,
-                      nt_space ? DAVE_NT_DEVICE_PREFIX "sotOs\\"
-                               : DAVE_NT_WIN32_PREFIX, nm);
+    /* Una sola funcion arma la ruta (io.c) · con el directorio de la corrida, que ya no es siempre C:\sotOs. */
+    dave_nt_image_path(c, nt_space, out, cap);
 }
 
 /* NtQueryInformationProcess(ProcessHandle, Class, Buffer, Length, *ReturnLength)
@@ -523,6 +521,78 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
           memcpy(sci + 0, &arch, 2); memcpy(sci + 2, &lvl, 2);
           memcpy(sci + 4, &rev, 2);  memcpy(sci + 6, &maxp, 2); }
         return put_out(c, args[1], args[2], sci, sizeof(sci), args[3]);
+    }
+    case DAVE_SystemFirmwareTableInformation: {
+        /* ── LA TABLA DE FIRMWARE · 'RSMB' ──────────────────────────────────
+         *
+         * Es lo que hay debajo de `GetSystemFirmwareTable` y de WMI (Win32_BIOS, Win32_ComputerSystem): la via por la que una muestra
+         * lee el fabricante, el modelo y el numero de serie de la maquina.  Sin ella, media deteccion de VM no tiene de que agarrarse —
+         * y con una tabla que dijera «QEMU» diria lo contrario que el registro, que es peor que no tenerla.
+         *
+         * SYSTEM_FIRMWARE_TABLE_INFORMATION: ProviderSignature(4) Action(4) TableID(4) TableBufferLength(4) TableBuffer[].
+         * Action 0 = enumerar (la lista de IDs; para RSMB es una sola, 0), 1 = traer.  Para RSMB el buffer lleva un RawSMBIOSData:
+         * Used20CallingMethod(1) Major(1) Minor(1) DmiRevision(1) Length(4) y la tabla de estructuras.
+         *
+         * La identidad sale de dave/deception/hw_persona.h, la misma que el registro: una sola maquina contada por dos puertas. */
+        uint8_t hdr[16];
+        uint32_t sig, action, want;
+        struct smbios_id id;
+        static uint8_t raw[8 + 512];
+        size_t tl;
+
+        if (DAVE_ARG_U32(args[2]) < 16) {
+            uint32_t need = 16;
+            if (args[3]) c->mem.write(c->mem.user, args[3], &need, RETLEN_W);
+            return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        }
+        if (c->mem.read(c->mem.user, args[1], hdr, 16) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        memcpy(&sig, hdr, 4); memcpy(&action, hdr + 4, 4);
+        /* 'RSMB' es una constante MULTICARACTER de C: vale 0x52534D42, que en memoria son los bytes 42 4D 53 52.  Compararla con los
+         * bytes "R","S","M","B" en orden (0x424D5352) es el error que hace que toda consulta de firmware conteste "no implementada". */
+        if (sig != 0x52534D42u)
+            return DAVE_STATUS_NOT_IMPLEMENTED;  /* ACPI y FIRM: no modeladas, y decirlo es mejor que inventar una tabla */
+        memset(&id, 0, sizeof id);
+        id.bios_vendor = DHW_BIOS_VENDOR; id.bios_version = DHW_BIOS_VERSION; id.bios_date = DHW_BIOS_DATE;
+        id.sys_manufacturer = DHW_SYS_MANUFACTURER; id.sys_product = DHW_SYS_PRODUCT; id.sys_version = DHW_SYS_VERSION;
+        id.sys_serial = DHW_SYS_SERIAL;
+        (void)smbios_uuid_parse(DHW_SYS_UUID, id.sys_uuid);
+        id.board_manufacturer = DHW_BOARD_MANUFACTURER; id.board_product = DHW_BOARD_PRODUCT;
+        id.board_version = DHW_BOARD_VERSION; id.board_serial = DHW_BOARD_SERIAL;
+        id.chassis_manufacturer = DHW_CHASSIS_MANUFACTURER; id.chassis_type = DHW_CHASSIS_TYPE;
+        id.cpu_version = DHW_CPU_VERSION; id.cpu_mhz = DHW_CPU_MHZ;
+        id.cpu_signature = DHW_CPU_SIGNATURE; id.cpu_features = DHW_CPU_FEATURES;
+        id.cpu_cores = id.cpu_threads = (uint8_t)(c->n_processors ? c->n_processors : 1);
+        tl = smbios_build_table(&id, raw + 8, sizeof(raw) - 8);
+        if (tl == 0) return DAVE_STATUS_INVALID_PARAMETER;
+        raw[0] = 0; raw[1] = 3; raw[2] = 0; raw[3] = 0;          /* no 2.0 calling method; SMBIOS 3.0; DMI revision 0 */
+        { uint32_t l = (uint32_t)tl; memcpy(raw + 4, &l, 4); }
+        if (action == 0) {                                        /* enumerar: para RSMB hay UNA tabla, con identificador 0 */
+            uint32_t four = 4, zero = 0;
+
+            want = 16 + 4;
+            if (DAVE_ARG_U32(args[2]) < want) {
+                (void)c->mem.write(c->mem.user, args[1] + 12, &four, 4);
+                if (args[3]) c->mem.write(c->mem.user, args[3], &want, RETLEN_W);
+                return DAVE_STATUS_BUFFER_TOO_SMALL;
+            }
+            if (c->mem.write(c->mem.user, args[1] + 12, &four, 4) != 0 ||     /* TableBufferLength */
+                c->mem.write(c->mem.user, args[1] + 16, &zero, 4) != 0)       /* el unico identificador */
+                return DAVE_STATUS_ACCESS_VIOLATION;
+            if (args[3] && c->mem.write(c->mem.user, args[3], &want, RETLEN_W) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+            return DAVE_STATUS_SUCCESS;
+        }
+        want = (uint32_t)(16 + 8 + tl);
+        if (DAVE_ARG_U32(args[2]) < want) {                       /* el protocolo de dos llamadas: primero el tamaño */
+            uint32_t bl = (uint32_t)(8 + tl);
+            (void)c->mem.write(c->mem.user, args[1] + 12, &bl, 4);
+            if (args[3]) c->mem.write(c->mem.user, args[3], &want, RETLEN_W);
+            return DAVE_STATUS_BUFFER_TOO_SMALL;
+        }
+        { uint32_t bl = (uint32_t)(8 + tl);
+          if (c->mem.write(c->mem.user, args[1] + 12, &bl, 4) != 0) return DAVE_STATUS_ACCESS_VIOLATION; }
+        if (c->mem.write(c->mem.user, args[1] + 16, raw, 8 + tl) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        if (args[3] && c->mem.write(c->mem.user, args[3], &want, RETLEN_W) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        return DAVE_STATUS_SUCCESS;
     }
     case DAVE_SystemInterruptInformation: {
         /* `SYSTEM_INTERRUPT_INFORMATION` · SEIS ULONG **POR PROCESADOR**.

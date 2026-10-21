@@ -12,7 +12,7 @@
  * regenerar esto, `dave_nt_thunks_check()` lo dice en voz alta en vez
  * de ensanchar mal en silencio.
  *
- * 177 entradas · 156 con prototipo · 21 sin el (WIN32K no vive en
+ * 182 entradas · 161 con prototipo · 21 sin el (WIN32K no vive en
  * winternl.h, asi que sus HANDLE no se pueden deducir de ahi).
  */
 #include "nt_thunks.h"
@@ -150,6 +150,12 @@ const dave_nt_thunk_t DAVE_NT_THUNKS[] = {
     { "NtSystemDebugControl",              0x0000u, 1 },
     { "NtSetSystemInformation",            0x0000u, 1 },
     { "NtQueryPerformanceCounter",         0x0000u, 1 },
+    /* K1 · los NLS y el idioma · ninguno toma HANDLE (winternl.h los declara) */
+    { "NtInitializeNlsFiles",              0x0000u, 1 },
+    { "NtGetNlsSectionPtr",                0x0000u, 1 },
+    { "NtQueryDefaultLocale",              0x0000u, 1 },
+    { "NtQueryDefaultUILanguage",          0x0000u, 1 },
+    { "NtQueryInstallUILanguage",          0x0000u, 1 },
     { "NtQuerySystemTime",                 0x0000u, 1 },
     { "NtGetTickCount",                    0x0000u, 1 },
     { "NtClose",                           0x0001u, 1 },

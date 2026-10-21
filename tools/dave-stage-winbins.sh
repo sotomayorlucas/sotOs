@@ -18,6 +18,7 @@ mkdir -p "$OUT" "$CACHE"
 # nombre en el binstore | ruta en la instalacion | sha256 (Windows 11 26100 y .NET 4.8.1 de la instalacion de referencia)
 TABLE="
 whoami.exe|Windows/System32/whoami.exe|23240ef9f8b0a9a3
+whoami.exe.mui|Windows/System32/es-ES/whoami.exe.mui|1504ea9b550ee061
 dotnet64.exe|Windows/Microsoft.NET/Framework64/v4.0.30319/InstallUtil.exe|24810d7b6b1f76cb
 dotnet32.exe|Windows/Microsoft.NET/Framework/v4.0.30319/InstallUtil.exe|0f37995a89d58dfe
 pe32.exe|Windows/Microsoft.NET/Framework/v4.0.30319/AddInProcess32.exe|6fcafc5befae962a
