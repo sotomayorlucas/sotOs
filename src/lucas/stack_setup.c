@@ -396,13 +396,14 @@ int lucas_stack_setup(struct lucas_state *st,
      * AT_HWCAP2 en 0: el bit FSGSBASE diria que se puede usar wrfsbase, y
      * este kernel no lo habilita para el usuario. */
     {
-        extern int lucas_persona_uid0(lucas_state_t *);
-        uint64_t cred = lucas_persona_uid0(st) ? 0 : 1000;
+        extern uint32_t lucas_persona_guest_uid(lucas_state_t *);
+        extern uint32_t lucas_persona_guest_gid(lucas_state_t *);
+        uint64_t cred = lucas_persona_guest_uid(st), gcred = lucas_persona_guest_gid(st);
         uint32_t a = 1, b, c = 0, d;
         __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
         const uint64_t pares[][2] = {
             { LX_AT_SECURE, 0 },   { LX_AT_UID, cred },  { LX_AT_EUID, cred },
-            { LX_AT_GID, cred },   { LX_AT_EGID, cred }, { LX_AT_HWCAP, d },
+            { LX_AT_GID, gcred },  { LX_AT_EGID, gcred }, { LX_AT_HWCAP, d },
             { LX_AT_HWCAP2, 0 },
         };
         for (unsigned k = 0; k < sizeof(pares) / sizeof(pares[0]); ++k) {

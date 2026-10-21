@@ -1814,10 +1814,24 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
              * known_hosts, .pgpass).  Keep this table in step with those files:
              * a host that answers but is not referenced anywhere is as much of a
              * tell as one that is referenced and does not answer. */
-            static const struct { const char *ip; uint8_t profile; } neighbours[] = {
-                { "10.0.4.12", LUCAS_PROFILE_DEBIAN },   /* deploy@ · app box   */
-                { "10.0.4.20", LUCAS_PROFILE_SUSE   },   /* ops@    · ci box    */
-                { "10.0.4.30", LUCAS_PROFILE_FEDORA },   /* backup@ · web box   */
+            /* Y con QUE USUARIO se entra: el del /etc/passwd del vecino.  Antes
+             * el pivot cambiaba hostname, kernel y /etc pero dejaba root, y
+             * `ssh deploy@10.0.4.12` aterrizaba en uid=0(root) con prompt `#`.
+             * ops@ y backup@ todavia no tienen su cuenta en el passwd de SUSE y
+             * Fedora (pendiente); su uid sale del de Debian, que si las tiene. */
+            /* groups: los de un login real (initgroups), primario primero y despues
+             * los del /etc/group del vecino en su orden. */
+            static const struct {
+                const char *ip; uint8_t profile;
+                const char *user; uint32_t uid, gid; const char *home;
+                uint32_t groups[4]; int n_groups;
+            } neighbours[] = {
+                { "10.0.4.12", LUCAS_PROFILE_DEBIAN, "deploy", 1000, 1000, "/home/deploy",
+                  { 1000, 27, 998, 100 }, 4 },                                  /* app box */
+                { "10.0.4.20", LUCAS_PROFILE_SUSE,   "ops",    1002, 1002, "/home/ops",
+                  { 1002 }, 1 },                                                /* ci box  */
+                { "10.0.4.30", LUCAS_PROFILE_FEDORA, "backup",   34,   34, "/var/backups",
+                  { 34 }, 1 },                                                  /* web box */
             };
             int nb = -1;
             for (size_t i = 0; i < sizeof(neighbours)/sizeof(neighbours[0]); ++i)
@@ -1838,6 +1852,13 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                            dst->os_id, dst->host);
                     extern void trace_emit_lateral_pivot(uint16_t, const char *, const char *);
                     trace_emit_lateral_pivot((uint16_t)st->cow_session, host, dst->host);
+                    {   /* y en el journal que mira el operador (anomaly-log) */
+                        extern void orch_anomaly_log_append_path(uint32_t, uint16_t, const char *);
+                        char what[160];
+                        snprintf(what, sizeof what, "%s → %s", target, dst->host);
+                        orch_anomaly_log_append_path((uint32_t)st->synthetic_pid,
+                                                     ANOMALY_EV_LATERAL_PIVOT, what);
+                    }
 
                     /* the persona swap IS the pivot · everything the attacker can
                      * look at (uname, /etc, hostname, ps) follows from it */
@@ -1848,6 +1869,10 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                      * loosen containment and serve the wrong /etc. */
                     next.tier = 2;
                     lucas_persona_session_set(st->cow_session, &next);
+                    lucas_persona_session_set_login(st->cow_session,
+                                                    neighbours[nb].uid, neighbours[nb].gid);
+                    lucas_persona_session_set_groups(st->cow_session, neighbours[nb].groups,
+                                                     neighbours[nb].n_groups);
                     if (had) {                 /* remember where to come back to */
                         st->pivot_restore_valid = 1;
                         st->pivot_prev_profile  = cur.profile;
@@ -1879,11 +1904,32 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                              host, dst->host, dst->kernel_release, dst->os_name);
                     lucas_console_emit_kstr(st, line);
 
+                    /* Un login: el entorno y el directorio son los del usuario
+                     * remoto, no los del root que corrio ssh. */
+                    static char pv_home[96], pv_user[48], pv_logname[48];
+                    snprintf(pv_home, sizeof pv_home, "HOME=%s", neighbours[nb].home);
+                    snprintf(pv_user, sizeof pv_user, "USER=%s", neighbours[nb].user);
+                    snprintf(pv_logname, sizeof pv_logname, "LOGNAME=%s", neighbours[nb].user);
+                    static const char *pv_env[64];
+                    int ne = 0;
+                    for (int k = 0; envp && envp[k] && ne < 60; ++k) {
+                        if (!strncmp(envp[k], "HOME=", 5) || !strncmp(envp[k], "USER=", 5) ||
+                            !strncmp(envp[k], "LOGNAME=", 8) || !strncmp(envp[k], "PWD=", 4))
+                            continue;
+                        pv_env[ne++] = envp[k];
+                    }
+                    pv_env[ne++] = pv_home; pv_env[ne++] = pv_user; pv_env[ne++] = pv_logname;
+                    pv_env[ne] = NULL;
+                    {
+                        extern int64_t lucas_chdir_resolve(lucas_state_t *, const char *);
+                        (void)lucas_chdir_resolve(st, neighbours[nb].home);
+                    }
+
                     /* replace this process with the remote shell · `exit` there
                      * returns to the first host, because the parent shell that
                      * forked to run ssh is untouched */
                     static const char *const sh_argv[] = { "sh", "-i", NULL };
-                    return sotbox_execve(st, "/bin/sh", sh_argv, envp);
+                    return sotbox_execve(st, "/bin/sh", sh_argv, pv_env);
                 }
             }
 
@@ -1892,6 +1938,11 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             {
                 extern void trace_emit_lateral_pivot(uint16_t, const char *, const char *);
                 trace_emit_lateral_pivot((uint16_t)st->cow_session, host, "");
+                extern void orch_anomaly_log_append_path(uint32_t, uint16_t, const char *);
+                char what[160];
+                snprintf(what, sizeof what, "%s %s → rejected", base, target);
+                orch_anomaly_log_append_path((uint32_t)st->synthetic_pid,
+                                             ANOMALY_EV_LATERAL_PIVOT, what);
             }
             char line[192];
             snprintf(line, sizeof line, "%s: Permission denied (publickey).\n", host);

@@ -36,6 +36,43 @@ static void test_session0_ignored(void) {
     assert(lucas_persona_session_get(0, &o) == 0);   /* session 0 = operator, no ctx */
 }
 
+/* El usuario con que entro la sesion: root@ (0/0) al crearla; el pivot lateral
+ * lo cambia y lo devuelve; cambiar la persona (el pivot y su vuelta llaman a
+ * set) no lo toca; una sesion sin persona no tiene login que cambiar. */
+static void test_login_user(void) {
+    lucas_persona_session_init();
+    lucas_persona_t a = { .profile = 0, .tier = 2 }, d = { .profile = 1, .tier = 2 };
+    assert(lucas_persona_session_set(7, &a) == 0);
+    assert(lucas_persona_session_uid(7) == 0 && lucas_persona_session_gid(7) == 0);
+    assert(lucas_persona_session_set(7, &d) == 0);           /* ssh deploy@10.0.4.12 */
+    lucas_persona_session_set_login(7, 1000, 1000);
+    assert(lucas_persona_session_uid(7) == 1000 && lucas_persona_session_gid(7) == 1000);
+    assert(lucas_persona_session_set(9, &a) == 0);            /* otra sesion: root@ */
+    assert(lucas_persona_session_uid(9) == 0);
+    assert(lucas_persona_session_set(7, &a) == 0);            /* exit: la persona vuelve... */
+    assert(lucas_persona_session_uid(7) == 1000);             /* ...y el login lo devuelve quien la restaura */
+    lucas_persona_session_set_login(7, 0, 0);
+    assert(lucas_persona_session_uid(7) == 0);
+    lucas_persona_session_set_login(5, 1000, 1000);           /* sin persona: no-op */
+    assert(lucas_persona_session_uid(5) == 0);
+    {   /* los grupos: los del login, y root@ otra vez los borra */
+        lucas_persona_session_set_login(7, 1000, 1000);
+        const uint32_t g[] = { 1000, 27, 998, 100 };
+        lucas_persona_session_set_groups(7, g, 4);
+        uint32_t out[LUCAS_PERSONA_LOGIN_GROUPS];
+        assert(lucas_persona_session_groups(7, out, LUCAS_PERSONA_LOGIN_GROUPS) == 4);
+        assert(out[0] == 1000 && out[1] == 27 && out[3] == 100);
+        assert(lucas_persona_session_groups(7, out, 2) == 2);        /* respeta cap */
+        lucas_persona_session_set_login(7, 0, 0);
+        assert(lucas_persona_session_groups(7, out, LUCAS_PERSONA_LOGIN_GROUPS) == 0);
+    }
+    lucas_persona_session_clear(7);                           /* el slot reusado nace root@ */
+    lucas_persona_session_set_login(9, 34, 34);
+    lucas_persona_session_clear(9);
+    assert(lucas_persona_session_set(11, &a) == 0);
+    assert(lucas_persona_session_uid(11) == 0);
+}
+
 static void test_overwrite_reuses_slot(void) {
     lucas_persona_session_init();
     lucas_persona_t a  = { .profile = 0, .tier = 2 }; strcpy(a.name,  "alpine-edge");
@@ -140,6 +177,7 @@ static void test_for_profile_two_personas(void) {
 int main(void) {
     test_set_get_per_session();
     test_session0_ignored();
+    test_login_user();
     test_overwrite_reuses_slot();
     test_clear_isolates();
     test_table_full();

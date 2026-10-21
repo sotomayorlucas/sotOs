@@ -39,9 +39,11 @@ rm -f "$LOG" "$OUT"
     printf 'hostname; uname -a\n';            sleep 4
     printf 'ssh deploy@10.0.4.12\n';          sleep 6
     printf 'hostname; uname -a\n';            sleep 4
+    printf 'id; pwd\n';                       sleep 4
     printf 'cat /etc/os-release | head -2\n'; sleep 4
     printf 'exit\n';                          sleep 4
     printf 'hostname; uname -a\n';            sleep 4
+    printf 'id\n';                            sleep 3
     printf 'cat /etc/os-release | head -2\n'; sleep 4
     printf 'exit\n';                          sleep 3
   ) | timeout 100 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
@@ -93,6 +95,15 @@ say "uname release is the decoy's kernel" \
     "$(echo "$after" | grep -q 'Linux debian-app-01 6\.12\.' && echo 1 || echo 0)"
 say "/etc came with it" \
     "$(echo "$after" | grep -qi 'Debian GNU/Linux' && echo 1 || echo 0)"
+# the user is part of the identity: a login as deploy@ that lands as root (uid=0, prompt `#`)
+# was the tell that the first recording of the pivot showed on screen
+say "logged in as the user named in ssh (uid=1000(deploy))" \
+    "$(echo "$after" | grep -q 'uid=1000(deploy)' && echo 1 || echo 0)"
+# and with that user's groups, as initgroups would build them from the decoy's /etc/group
+say "with that user's groups (gid=1000(deploy), then sudo, docker, users)" \
+    "$(echo "$after" | grep -q 'gid=1000(deploy) groups=1000(deploy),27(sudo),998(docker),100(users)' && echo 1 || echo 0)"
+say "landed in that user's home" \
+    "$(echo "$after" | grep -qx '/home/deploy' && echo 1 || echo 0)"
 # the tell that started all this: banner says one host, uname says another
 say "no split identity on the decoy (no Alpine left behind)" \
     "$(echo "$after" | grep -q 'Linux prod-db-01 ' && echo 0 || echo 1)"
@@ -107,6 +118,8 @@ say "returned to the origin host" \
 # input but the parent's read cursor stayed behind and replayed it) -- two would mean replay.
 say "origin /etc restored (typed here, not replayed)" \
     "$([ "$(echo "$back" | grep -ci 'Alpine Linux')" = 1 ] && echo 1 || echo 0)"
+say "root again on the origin host" \
+    "$(echo "$back" | grep -q 'uid=0(root)' && echo 1 || echo 0)"
 say "no decoy identity leaked back" \
     "$(echo "$back" | grep -q 'debian-app-01' && echo 0 || echo 1)"
 

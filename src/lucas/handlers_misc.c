@@ -31,7 +31,8 @@ static int prio_target_is_self(lucas_state_t *st, uint64_t which, uint64_t who)
     if (which > 2) return -1;                                  /* PRIO_PROCESS 0 · PRIO_PGRP 1 · PRIO_USER 2 */
     if (who == 0) return 1;
     if (which == 0 || which == 1) return (int64_t)who == (int64_t)st->synthetic_pid;
-    return (int64_t)who == (lucas_persona_uid0(st) ? 0 : 1000);
+    extern uint32_t lucas_persona_guest_uid(lucas_state_t *);
+    return (int64_t)who == (int64_t)lucas_persona_guest_uid(st);
 }
 
 /* getpriority(which, who) · el ABI del NUCLEO devuelve 20 - nice (1..40) para que un valor negativo no se confunda con un error;

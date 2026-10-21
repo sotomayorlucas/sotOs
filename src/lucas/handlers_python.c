@@ -27,6 +27,7 @@
 #include "sotfs/blkdev.h"
 #include <orch/sotbox.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
+#include <lucas/persona_session.h> /* getgroups · los grupos del login tras un pivot lateral */
 #include <stdint.h>
 #include <stdio.h>
 
@@ -1047,12 +1048,22 @@ int64_t lucas_sys_getgroups(lucas_state_t *st,
     /* root(0) bin(1) daemon(2) sys(3) adm(4) disk(6) wheel(10) floppy(11)
      * dialout(20) tape(26) video(27) — Alpine root's group set. */
     static const uint32_t ROOT_GROUPS[] = { 0,1,2,3,4,6,10,11,20,26,27 };
-    int n = lucas_persona_uid0(st)
-            ? (int)(sizeof(ROOT_GROUPS) / sizeof(ROOT_GROUPS[0])) : 0;
+    /* Tras un pivot lateral la sesion es la de un usuario comun (deploy@): su
+     * grupo primario, como el `id` de un login real.  Fuera de toda sesion, el
+     * 1000 de siempre sin grupos suplementarios. */
+    extern uint32_t lucas_persona_guest_gid(lucas_state_t *);
+    uint32_t login[LUCAS_PERSONA_LOGIN_GROUPS];
+    int root = lucas_persona_uid0(st), nl = 0;
+    if (!root && st->cow_session != 0) {
+        nl = lucas_persona_session_groups(st->cow_session, login, LUCAS_PERSONA_LOGIN_GROUPS);
+        if (nl == 0) { login[0] = lucas_persona_guest_gid(st); nl = 1; }
+    }
+    const uint32_t *set = root ? ROOT_GROUPS : login;
+    int n = root ? (int)(sizeof(ROOT_GROUPS) / sizeof(ROOT_GROUPS[0])) : nl;
     if (size == 0) return n;                       /* query the count */
     if ((int)size < n) return -(int64_t)LX_EINVAL;
     if (n > 0 && list_vaddr) {
-        if (lucas_copy_to_client(st, (uintptr_t)list_vaddr, ROOT_GROUPS,
+        if (lucas_copy_to_client(st, (uintptr_t)list_vaddr, set,
                                  (size_t)n * sizeof(uint32_t)) != 0)
             return -(int64_t)LX_EFAULT;
     }

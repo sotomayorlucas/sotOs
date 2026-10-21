@@ -38,6 +38,8 @@
 
 extern void lucas_park_set_deadline(lucas_state_t *st, int kind, uint64_t deadline_ms);
 int lucas_persona_uid0(lucas_state_t *st);
+uint32_t lucas_persona_guest_uid(lucas_state_t *st);
+uint32_t lucas_persona_guest_gid(lucas_state_t *st);
 /* ms del reloj monotonico dentro de `ns` nanosegundos (redondeado hacia arriba) · plazos de park */
 static inline uint64_t lucas_mono_ms_from_now(uint64_t ns)
 {
@@ -104,6 +106,7 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
             lucas_persona_t back = *q;
             back.tier = st->pivot_prev_tier;
             lucas_persona_session_set(st->cow_session, &back);
+            lucas_persona_session_set_login(st->cow_session, 0, 0);   /* root@ otra vez */
             printf("[lucas] lateral pivot · sesion %u vuelve a %s\n",
                    st->cow_session, back.host);
             break;
@@ -2123,7 +2126,20 @@ static int proc_exe_is_wine(const lucas_state_t *st) {
  * sotbox boundary isolates it, not its uid.  (dpkg's non-root "requires superuser"
  * refusal is now coherent for the root persona too.) */
 int lucas_persona_uid0(lucas_state_t *st) {
-    return (st->trusted || st->euid_root || proc_exe_is_wine(st) || st->cow_session != 0) ? 1 : 0;
+    return lucas_persona_guest_uid(st) == 0;
+}
+/* El uid/gid que ve el invitado.  Root si es el sistema de verdad
+ * (trusted/operador/wine); en una sesion señuelo, el usuario con que entro --
+ * root@ salvo que un pivot lateral la haya llevado a un vecino como otro
+ * usuario (deploy@10.0.4.12 → 1000, ver lucas_persona_session_set_login);
+ * fuera de toda sesion, 1000. */
+uint32_t lucas_persona_guest_uid(lucas_state_t *st) {
+    if (st->trusted || st->euid_root || proc_exe_is_wine(st)) return 0;
+    return st->cow_session != 0 ? lucas_persona_session_uid(st->cow_session) : 1000;
+}
+uint32_t lucas_persona_guest_gid(lucas_state_t *st) {
+    if (st->trusted || st->euid_root || proc_exe_is_wine(st)) return 0;
+    return st->cow_session != 0 ? lucas_persona_session_gid(st->cow_session) : 1000;
 }
 /* ------------------------------------------------------------------ *
  * capget / capset · syscalls 125 / 126
@@ -2277,29 +2293,29 @@ int64_t lucas_sys_getuid(lucas_state_t *st,
     {
         /* El probe cruza este uid contra /etc/passwd · es una consulta de
          * identidad como cualquier otra, y no dejaba rastro. */
-        int u = lucas_persona_uid0(st) ? 0 : 1000;
+        int u = (int)lucas_persona_guest_uid(st);
         char v[24]; snprintf(v, sizeof(v), "uid %d", u);
         lucas_sentinel_fact(st, "identidad", v, v, "getuid");
     }
-    return lucas_persona_uid0(st) ? 0 : 1000;
+    return lucas_persona_guest_uid(st);
 }
 int64_t lucas_sys_geteuid(lucas_state_t *st,
                            uint64_t _a0, uint64_t _a1, uint64_t _a2,
                            uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    return lucas_persona_uid0(st) ? 0 : 1000;
+    return lucas_persona_guest_uid(st);
 }
 int64_t lucas_sys_getgid(lucas_state_t *st,
                           uint64_t _a0, uint64_t _a1, uint64_t _a2,
                           uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    return lucas_persona_uid0(st) ? 0 : 1000;
+    return lucas_persona_guest_gid(st);
 }
 int64_t lucas_sys_getegid(lucas_state_t *st,
                            uint64_t _a0, uint64_t _a1, uint64_t _a2,
                            uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    return lucas_persona_uid0(st) ? 0 : 1000;
+    return lucas_persona_guest_gid(st);
 }
 int64_t lucas_sys_setuid(lucas_state_t *st, uint64_t uid,
                           uint64_t _a1, uint64_t _a2, uint64_t _a3,
@@ -2698,7 +2714,7 @@ static int64_t kill_core(lucas_state_t *st, uint64_t pid, uint64_t signo, int si
         if (h != 0 /*SIG_DFL*/) {
             lucas_signals_queue_with(target, (int)signo, si_code,
                                      (int)sotbox_pid_display_for(st),
-                                     lucas_persona_uid0(st) ? 0 : 1000, 0, 0, si_value);
+                                     (int)lucas_persona_guest_uid(st), 0, 0, si_value);
             if (target != st) lucas_signals_wake_parked(target, (int)signo);
             return 0;
         }

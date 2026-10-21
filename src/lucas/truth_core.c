@@ -154,10 +154,10 @@ void truth_get_process(const struct lucas_state *st, struct truth_process *out)
      * para cualquier proceso que no es de esa sesion (la consola del operador, un binario de la imagen) getuid() decia 1000 mientras la linea
      * `Uid:` de /proc/self/status decia 0: dos puertas al mismo hecho, y la que miraba un binario evasivo cruzaba una contra la otra. */
     {
-        extern int lucas_persona_uid0(struct lucas_state *);
-        int root = st ? lucas_persona_uid0((struct lucas_state *)st) : 1;
-        out->uid = root ? 0 : 1000;
-        out->gid = root ? 0 : 1000;
+        extern uint32_t lucas_persona_guest_uid(struct lucas_state *);
+        extern uint32_t lucas_persona_guest_gid(struct lucas_state *);
+        out->uid = st ? (int)lucas_persona_guest_uid((struct lucas_state *)st) : 0;
+        out->gid = st ? (int)lucas_persona_guest_gid((struct lucas_state *)st) : 0;
     }
     out->state   = 'R';
     out->threads = 1;

@@ -32,6 +32,8 @@ anomaly_kind_label(uint16_t kind)
 		return "CRED_ACCESS · canary";
 	case ANOMALY_EV_CONTAINED_WRITE:
 		return "WRITE CONTAINED · base intact";
+	case ANOMALY_EV_LATERAL_PIVOT:
+		return "LATERAL PIVOT · decoy host";
 	/* Process audit labels. */
 	case ANOMALY_EV_PROCD_PROC_BORN:
 		return "PROCD_PROC_BORN";
@@ -473,6 +475,7 @@ incident_severity(uint16_t kind)
 	case ANOMALY_EV_DNS_HIT:
 	case ANOMALY_EV_CURVATURE:
 	case ANOMALY_EV_UNLINK:
+	case ANOMALY_EV_LATERAL_PIVOT:
 		return 2;
 	case ANOMALY_EV_NET_PRECOMMIT:
 	case ANOMALY_EV_TCP_OPEN:

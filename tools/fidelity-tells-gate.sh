@@ -119,7 +119,8 @@ echo ""
 echo "── booting again to drive apt (Debian persona, via the lateral pivot) ──"
 boot_and_drive off drive_apt 120
 C=/tmp/fidelity-gate.client.txt
-ORDER=$(awk '/^debian-app-01:\/# apt-get badcmd/{seen=1; next} seen && NF {print; exit}' "$C")
+# el prompt es el del usuario con que se entro al vecino (deploy@ → `debian-app-01:~$`), no uno fijo de root
+ORDER=$(awk '/^debian-app-01:[^ ]*[#$] apt-get badcmd/{seen=1; next} seen && NF {print; exit}' "$C")
 say "apt: the line after the command is its output, not a prompt" \
     "$(echo "$ORDER" | grep -qE "^E: Invalid operation badcmd" && echo 1 || echo 0)"
 say "apt: \$? is apt's REAL exit code (100)"               "$(has $C 'APT_RC=100')"
