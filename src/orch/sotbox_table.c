@@ -733,7 +733,15 @@ void sotbox_destroy(int slot) {
                slot, st->synthetic_pid, s, sh->synthetic_pid);
         /* Stop the sharer executing the about-to-vanish TEXT before we free it. */
         if (sh->client_tcb) gt_suspend(sh->client_tcb);
-        /* Drop any parked kernel reply cap (mirror the fault-loop exit path). */
+        /* Drop any parked kernel reply cap (mirror the fault-loop exit path) -- salvo
+         * un cslot PERMANENTE (nanosleep, consola): ese lo recoge la arena, y soltarlo
+         * aca lo liberaba dos veces (capinv double-free-cslot, sysfuzz semilla 0x5201
+         * lote 30: el padre del fuzzer dormia cuando el dueño de su TEXT murio).  La
+         * misma guarda que lucas_proc_terminate_by_signal. */
+        if (sh->waiting_reply_cap &&
+            (sh->waiting_reply_cap == sh->timer_reply_cslot ||
+             sh->waiting_reply_cap == sh->console_reply_cslot))
+            sh->waiting_reply_cap = 0;
         sotbox_drop_waiting_reply_cap(sh);
         int sh_pid = sh->synthetic_pid;
         sotbox_destroy(s);                  /* recursion depth 1 (root owner only) */

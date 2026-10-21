@@ -2815,6 +2815,26 @@ static int64_t kill_pgrp(lucas_state_t *st, uint32_t guest_pgrp, uint64_t signo)
     return hit ? rc : -(int64_t)3;
 }
 
+/* El pid que NOMBRA EL INVITADO.  Los suyos son display (>= 1000, pidrand.h) y los de la tabla sintetica de la
+ * persona (init, hilos del kernel, sshd...).  Un 1..SOTBOX_MAX_SLOTS crudo se aceptaba como synthetic (ranura+1),
+ * asi que `kill(1, SIGHUP)` mataba a la caja de la ranura 0 -- el shell, y con el todo lo que compartia su TEXT
+ * (sysfuzz, semilla 0x5201, lote 30: el padre del fuzzer se quedo sin arbol y la sesion volvio a la consola del
+ * operador).  En Linux el pid 1 es init, que descarta lo que no maneja, y 2 y 3 son hilos del kernel, que ignoran
+ * las señales: 0 sin efecto (EPERM si no es root), o ESRCH si la persona no muestra ese pid.  Devuelve 1 si `*rc`
+ * ya es la respuesta.  Los caminos internos (grupos de procesos, hangup de la sesion) llaman a kill_core con el
+ * pid display y no pasan por aca. */
+static int guest_small_pid(lucas_state_t *st, uint64_t pid, uint64_t signo, int64_t *rc)
+{
+    const int32_t p = (int32_t)(uint32_t)pid;
+    if (p < 1 || p > SOTBOX_MAX_SLOTS) return 0;
+    if (signo > 64)                 *rc = -(int64_t)LX_EINVAL;
+    else if (!lucas_pid_visible(p)) *rc = -(int64_t)3;      /* ESRCH */
+    else                            *rc = lucas_persona_uid0(st) ? 0 : -(int64_t)LX_EPERM;
+    printf("[lucas] kill(pid=%d, sig=%lu) · pid de la persona, no de una caja · rc=%ld\n",
+           (int)p, (unsigned long)signo, (long)*rc);
+    return 1;
+}
+
 int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
                        uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
     (void)_2; (void)_3; (void)_4; (void)_5;
@@ -2822,6 +2842,8 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
     if (p == 0)  return kill_pgrp(st, 0, signo);
     if (p == -1) return -(int64_t)LX_EPERM;                  /* "todos" · un atacante no mata al sistema entero */
     if (p < 0)   return kill_pgrp(st, (uint32_t)(-p), signo);
+    int64_t rc;
+    if (guest_small_pid(st, pid, signo, &rc)) return rc;
     return kill_core(st, pid, signo, 0 /*SI_USER*/, 0);
 }
 
@@ -2840,6 +2862,8 @@ int64_t lucas_sys_rt_sigqueueinfo(lucas_state_t *st, uint64_t pid, uint64_t sig,
     if ((code >= 0 || code == -6 /*SI_TKILL*/) &&
         sotbox_pid_arg_to_synthetic((int64_t)pid) != (int64_t)st->synthetic_pid)
         return -(int64_t)LX_EPERM;
+    int64_t rc;
+    if (guest_small_pid(st, pid, sig, &rc)) return rc;
     return kill_core(st, pid, sig, code, value);
 }
 
@@ -2853,6 +2877,8 @@ int64_t lucas_sys_tkill(lucas_state_t *st, uint64_t tid, uint64_t signo,
                         uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
     /* In L3c we have no thread vs process distinction · alias to kill. */
     (void)_2; (void)_3; (void)_4; (void)_5;
+    int64_t rc;
+    if (guest_small_pid(st, tid, signo, &rc)) return rc;
     return kill_core(st, tid, signo, -6 /*SI_TKILL*/, 0);
 }
 
@@ -2860,6 +2886,8 @@ int64_t lucas_sys_tgkill(lucas_state_t *st, uint64_t tgid, uint64_t tid, uint64_
                          uint64_t _3, uint64_t _4, uint64_t _5) {
     (void)tgid;
     (void)_3; (void)_4; (void)_5;
+    int64_t rc;
+    if (guest_small_pid(st, tid, signo, &rc)) return rc;
     return kill_core(st, tid, signo, -6 /*SI_TKILL*/, 0);
 }
 
