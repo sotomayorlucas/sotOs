@@ -74,6 +74,15 @@ typedef struct dave_nt_obj {
     /* EVENT / TIMER · la bandera ES el estado. */
     int             signaled;
     int             manual_reset;
+    /* TIMER · cuando vence (reloj del modelo, 100 ns desde el arranque; 0 = no armado) y cada cuanto se rearma (0 = una vez).
+     * Se «dispara» al evaluarse (dave_timers_tick): en cada espera y al despertar a los que esperan. */
+    uint64_t        tmr_due;
+    uint64_t        tmr_period;
+    /* JOB · los limites que se fijaron (JOBOBJECT_BASIC_LIMIT_INFORMATION.LimitFlags y compania) y cuantos procesos paso por el. */
+    uint32_t        job_limit_flags;
+    uint32_t        job_procs_total;
+    uint32_t        job_active_limit;
+    uint32_t        job_priority_class;
 
     /* SEMAPHORE · señalado si count > 0.  No hay `signaled` aparte. */
     int32_t         count;
@@ -430,6 +439,9 @@ void dave_objs_release(dave_nt_objstore_t *s, uint64_t obj_id);
  * que pregunta esta señalado para EL, y no para los demas.  Ignorarlo hace
  * que un lock recursivo se bloquee contra si mismo. */
 int dave_obj_signaled_for(const dave_nt_obj_t *o, uint64_t tid);
+/* Los timers vencidos quedan señalados (y los periodicos se rearman) · `now` en el reloj del modelo.  Devuelve el vencimiento
+ * pendiente MAS PROXIMO (0 = ninguno), para que una espera sobre un timer tenga plazo. */
+uint64_t dave_timers_tick(dave_nt_objstore_t *s, uint64_t now);
 
 /* ── el wait ──────────────────────────────────────────────────────────────
  *

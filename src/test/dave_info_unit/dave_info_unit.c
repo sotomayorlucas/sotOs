@@ -435,7 +435,7 @@ int main(void)
             "el CLIENT_ID lleva proceso y hilo, en ese orden · y el proceso "
             "es el PID que ve el programa, no el id de objeto del proceso: "
             "son dos numeros distintos con nombres parecidos");
-        chk(get64(BUF + 32) == 1, "AffinityMask · un procesador");
+        chk(get64(BUF + 32) == 0xF, "AffinityMask · los cuatro procesadores que presenta la caja (C.n_processors)");
 
         /* La que mataba la corrida. */
         chk(QIT(CURRENT_THREAD, ThreadQuerySetWin32StartAddress, BUF, 8, RLEN)

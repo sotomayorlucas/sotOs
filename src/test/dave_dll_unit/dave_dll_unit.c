@@ -13,9 +13,10 @@
 #include "../../../dave/nt/native/ntdll_native_blob.h"
 #include "../../../dave/nt_syscalls.h"
 
-/* El cargador reescribe el dominio fijo de advapi32 con el del token de la caja (dave/nt/token.c); aca no hay caja y el valor
- * no importa para la clausura. */
+/* El cargador reescribe el dominio fijo y el RID de advapi32 con los del token de la caja (dave/nt/token.c); aca no hay caja
+ * y los valores no importan para la clausura. */
 void dave_token_domain(uint32_t d[3]) { d[0] = d[1] = d[2] = 0; }
+uint32_t dave_token_rid(void) { return 1001; }
 
 static const char *g_dir = "build/dave-windlls";
 long binstore_lookup(const char *name, uint64_t *off)

@@ -1653,10 +1653,10 @@ int main(void)
     grp("DOC · la muestra de cifrado abre sus documentos por ruta de NT, como lo hace ella");
     {
         reset(0);
-        dave_fs_file_t *doc = dave_fs_create(&FS, "C:\\Users\\user\\Documents\\doc0.txt", NULL);
+        dave_fs_file_t *doc = dave_fs_create(&FS, "C:\\Users\\Mariana\\Documents\\doc0.txt", NULL);
         chk(doc != NULL, "(preparacion) un documento sembrado (en el arbol `Documents` existe)");
         /* Exactamente lo que arma ransom.exe: acceso amplio, SIN compartir, FILE_OPEN y CreateOptions 0 (handle asincrono). */
-        uint64_t a[11] = { HOUT, 0x001F01FFu, mk_oa("\\??\\C:\\Users\\user\\Documents\\doc0.txt"), IOSB, 0, 0, 0, 1, 0, 0, 0 };
+        uint64_t a[11] = { HOUT, 0x001F01FFu, mk_oa("\\??\\C:\\Users\\Mariana\\Documents\\doc0.txt"), IOSB, 0, 0, 0, 1, 0, 0, 0 };
         uint32_t st = call("NtCreateFile", a);
         chk(st == 0, "abre el documento (estado real en la linea siguiente)");
         if (st) fprintf(stderr, "DOC st=%08x\n", st);

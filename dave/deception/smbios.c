@@ -94,7 +94,7 @@ size_t smbios_build_table(const struct smbios_id *id, uint8_t *out, size_t cap)
     t.n = 0; begin(&w, 4, 0x2A, 0x0400, &st);
     put8(&w, sidx(&t, "CPU 0"));                      /* socket designation */
     put8(&w, 0x03);                                   /* central processor */
-    put8(&w, 0xB3);                                   /* family: Xeon */
+    put8(&w, id->cpu_family ? id->cpu_family : 0xB3); /* family: Xeon unless the identity says otherwise (an i7 sold as a Xeon is a tell) */
     put8(&w, sidx(&t, "Intel(R) Corporation"));
     put32(&w, id->cpu_signature); put32(&w, id->cpu_features);   /* processor ID: CPUID.1 EAX, EDX */
     put8(&w, sidx(&t, id->cpu_version));
@@ -108,6 +108,65 @@ size_t smbios_build_table(const struct smbios_id *id, uint8_t *out, size_t cap)
     put8(&w, id->cpu_cores); put8(&w, id->cpu_cores); put8(&w, id->cpu_threads);
     put16(&w, 0x003C);                                /* characteristics: 64-bit, multi-core, hardware thread, execute protection */
     finish(&w, st, 0x2A, &t);
+
+    if (id->ram_bytes) {
+        unsigned slots = id->mem_slots ? id->mem_slots : 1;
+        if (slots > 4) slots = 4;
+        /* one module, or a dual-channel pair from 8 GiB up when the board has the slots */
+        unsigned pop = (slots >= 2 && id->ram_bytes >= (8ull << 30)) ? 2 : 1;
+        uint64_t mod_mb = (id->ram_bytes / pop) >> 20;
+        uint64_t tot_kb = id->ram_bytes >> 10;
+
+        /* Type 16 · Physical memory array (0x17 bytes) */
+        t.n = 0; begin(&w, 16, 0x17, 0x1000, &st);
+        put8(&w, 0x03);                               /* location: system board */
+        put8(&w, 0x03);                               /* use: system memory */
+        put8(&w, 0x03);                               /* error correction: none */
+        { uint64_t maxkb = (uint64_t)slots * (32ull << 20);   /* 32 GiB per slot */
+          put32(&w, maxkb < 0x80000000ull ? (uint32_t)maxkb : 0x80000000u);
+          put16(&w, 0xFFFE);                          /* memory error information: not provided */
+          put16(&w, (uint16_t)slots);
+          uint64_t ext = maxkb < 0x80000000ull ? 0 : maxkb * 1024; put(&w, &ext, 8); }
+        finish(&w, st, 0x17, &t);
+
+        /* Type 17 · Memory device (0x28 bytes), one per slot */
+        for (unsigned i = 0; i < slots; ++i) {
+            /* populated: the last slot of each channel · one slot: that one; two of four: indexes 1 and 3 */
+            int on = (slots == 1) ? 1 : (pop == 2 ? (i % 2 == 1) : (i == 1));
+            t.n = 0; begin(&w, 17, 0x28, (uint16_t)(0x1100 + i), &st);
+            put16(&w, 0x1000);                        /* the array */
+            put16(&w, 0xFFFE);
+            put16(&w, on ? 64 : 0xFFFF); put16(&w, on ? 64 : 0xFFFF);   /* total and data width */
+            uint16_t sz = !on ? 0 : (mod_mb < 0x7FFF ? (uint16_t)mod_mb : 0x7FFF);
+            put16(&w, sz);
+            put8(&w, 0x09);                           /* form factor: DIMM */
+            put8(&w, 0);                              /* device set */
+            put8(&w, sidx(&t, id->mem_locator[i] ? id->mem_locator[i] : "DIMM 0"));
+            put8(&w, sidx(&t, id->mem_bank[i]));
+            put8(&w, on ? (id->mem_type ? id->mem_type : 0x07) : 0x02);   /* empty slot: type unknown */
+            put16(&w, on ? (id->mem_speed ? 0x0080 : 0x0002) : 0x0000);  /* type detail: synchronous / unknown */
+            put16(&w, on ? id->mem_speed : 0);
+            put8(&w, on ? sidx(&t, id->mem_manufacturer) : 0);
+            put8(&w, on ? sidx(&t, id->mem_serial[i]) : 0);
+            put8(&w, 0);                              /* asset tag */
+            put8(&w, on ? sidx(&t, id->mem_part) : 0);
+            put8(&w, on ? 0x01 : 0);                  /* attributes: rank 1 */
+            put32(&w, (on && mod_mb >= 0x7FFF) ? (uint32_t)mod_mb : 0);   /* extended size (MB) */
+            put16(&w, on ? id->mem_speed : 0);        /* configured speed */
+            uint16_t mv = (on && id->mem_type == 0x1A) ? 1200 : 0;      /* DDR4: 1.2 V */
+            put16(&w, mv); put16(&w, mv); put16(&w, mv);
+            finish(&w, st, 0x28, &t);
+        }
+
+        /* Type 19 · Memory array mapped address (0x1F bytes) */
+        t.n = 0; begin(&w, 19, 0x1F, 0x1300, &st);
+        { int ext = tot_kb > 0xFFFFFFFFull;
+          put32(&w, ext ? 0xFFFFFFFFu : 0); put32(&w, ext ? 0xFFFFFFFFu : (uint32_t)(tot_kb - 1));
+          put16(&w, 0x1000);
+          put8(&w, (uint8_t)pop);                     /* partition width: the modules that make it up */
+          uint64_t es = 0, ee = ext ? id->ram_bytes - 1 : 0; put(&w, &es, 8); put(&w, &ee, 8); }
+        finish(&w, st, 0x1F, &t);
+    }
 
     /* Type 127 · End of table */
     t.n = 0; begin(&w, 127, 4, 0x7F00, &st);

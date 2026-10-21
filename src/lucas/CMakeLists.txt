@@ -15,7 +15,8 @@ set(PERSONA_PKGS_HEADER
 # La caja no tiene de donde leer archivos del host, asi que los hechos
 # declarativos viajan como arreglos C.  Se GENERAN: una copia a mano se
 # separaria del .toml el dia que alguien edite uno de los dos.
-file(GLOB PERSONA_TOMLS "${CMAKE_SOURCE_DIR}/persona/*.toml")
+# CONFIGURE_DEPENDS: un .toml NUEVO entra sin reconfigurar a mano (la persona Windows quedo afuera en silencio: «4 cargadas»).
+file(GLOB PERSONA_TOMLS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/persona/*.toml")
 set(PERSONA_BLOBS_HEADER "${CMAKE_BINARY_DIR}/include/lucas/persona_blobs.h")
 add_custom_command(
     OUTPUT "${PERSONA_BLOBS_HEADER}"
@@ -329,6 +330,9 @@ set(DAVE_SOURCES
     ${CMAKE_SOURCE_DIR}/dave/nt/proc.c
     ${CMAKE_SOURCE_DIR}/dave/nt/object.c
     ${CMAKE_SOURCE_DIR}/dave/nt/token.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/atom.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/job.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/misc_nt.c
     ${CMAKE_SOURCE_DIR}/dave/nt/om.c
     ${CMAKE_SOURCE_DIR}/dave/pe/clr.c
     ${CMAKE_SOURCE_DIR}/dave/mach/macho.c

@@ -479,6 +479,25 @@ void dave_ioc_drop_port(dave_nt_objstore_t *s, uint64_t port)
             memset(&s->ioc[i], 0, sizeof(s->ioc[i]));
 }
 
+uint64_t dave_timers_tick(dave_nt_objstore_t *s, uint64_t now)
+{
+    uint64_t next = 0;
+    if (!s) return 0;
+    for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
+        dave_nt_obj_t *o = &s->o[i];
+        if (!o->in_use || o->type != DAVE_OBJ_TIMER || !o->tmr_due) continue;
+        if (now >= o->tmr_due) {
+            o->signaled = 1;
+            if (o->tmr_period) {
+                uint64_t k = (now - o->tmr_due) / o->tmr_period + 1;   /* los vencimientos perdidos no se acumulan (como NT) */
+                o->tmr_due += k * o->tmr_period;
+            } else o->tmr_due = 0;
+        }
+        if (o->tmr_due && (!next || o->tmr_due < next)) next = o->tmr_due;
+    }
+    return next;
+}
+
 int dave_obj_signaled_for(const dave_nt_obj_t *o, uint64_t tid)
 {
     if (!o || !o->in_use) return 0;

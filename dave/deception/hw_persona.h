@@ -35,6 +35,25 @@
 #define DHW_CPU_MHZ		3600
 #define DHW_CPU_SIGNATURE	0x000906EDu	/* CPUID.1:EAX · family 6, model 158, stepping 13 (Coffee Lake) */
 #define DHW_CPU_FEATURES	0xBFEBFBFFu	/* CPUID.1:EDX */
+/* Familia, modelo y stepping DERIVADOS de la firma (la regla de CPUID: el modelo extendido cuenta en las familias 6 y 15), no
+ * escritos aparte · el entorno (PROCESSOR_IDENTIFIER/REVISION) y SystemCpuInformation decian «Model 154 Stepping 3» mientras SMBIOS
+ * decia i7-9700K (modelo 158, stepping 13): un analista cruza esas dos lineas. */
+/* La familia SMBIOS del procesador (tipo 4) · 0xC6 = Intel Core i7.  La tabla decia Xeon (0xB3) al lado de «i7-9700K». */
+#define DHW_CPU_SMBIOS_FAMILY	0xC6
+/* La memoria de la placa (SMBIOS 16/17/19) · una PRIME Z390-A tiene cuatro ranuras DDR4 (A1 A2 B1 B2) y el par de dual channel va en
+ * A2/B2.  El modulo es un DDR4-2666 de 8 GB (la velocidad oficial del i7-9700K): con los 16 GiB de la persona Windows son dos.  Si
+ * la persona declara otra cantidad, el numero de parte deja de describir el tamaño · dicho. */
+#define DHW_MEM_SLOTS		4
+#define DHW_MEM_TYPE		0x1A		/* DDR4 */
+#define DHW_MEM_SPEED		2666
+#define DHW_MEM_MANUFACTURER	"Samsung"
+#define DHW_MEM_PART		"M378A1K43CB2-CTD"
+#define DHW_MEM_LOCATORS	{ "ChannelA-DIMM1", "ChannelA-DIMM2", "ChannelB-DIMM1", "ChannelB-DIMM2" }
+#define DHW_MEM_BANKS		{ "BANK 0", "BANK 1", "BANK 2", "BANK 3" }
+#define DHW_MEM_SERIALS		{ NULL, "41A8C2E7", NULL, "41A8C3F1" }
+#define DHW_CPU_FAMILY		((DHW_CPU_SIGNATURE >> 8) & 0xFu)
+#define DHW_CPU_MODEL		(((DHW_CPU_SIGNATURE >> 4) & 0xFu) | ((DHW_CPU_SIGNATURE >> 12) & 0xF0u))
+#define DHW_CPU_STEPPING	(DHW_CPU_SIGNATURE & 0xFu)
 
 /* El disco · HKLM\HARDWARE\DEVICEMAP\Scsi\...\Identifier es de los primeros valores que lee una muestra: en una VM dice
  * «QEMU QEMU HARDDISK» o «VBOX HARDDISK», y en una maquina real el modelo del SSD. */

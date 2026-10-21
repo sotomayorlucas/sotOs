@@ -460,6 +460,44 @@ int main(void)
             "sin politica: proceso normal");
     }
 
+    grp("12b · UN SOLO NUMERO DE PROCESADORES · la politica lo declara, y SystemBasicInformation dice cuenta Y mascara");
+    {
+        dave_policy_t C, H, O;
+        dave_policy_clean_sandbox(&C);
+        dave_policy_honey(&H);
+        chk(dave_policy_n_processors(&C) == 8 && dave_policy_n_processors(&H) == 1,
+            "limpia 8, honey 1 · es lo que la caja pone en PEB, pagina compartida y entorno");
+        chk(dave_policy_n_processors(NULL) == 0, "sin politica: 0 · la caja dice su verdad");
+        C.ncpu = 6;                                 /* el orquestador pone el de la persona */
+        const dave_nt_entry_t *q = dave_nt_by_name("NtQuerySystemInformation");
+        uint64_t args[4] = { 0 /*SystemBasicInformation*/, BUF, 64, 0 };
+        uint64_t out = 0;
+        memset(gm, 0, sizeof(gm));
+        gm[(BUF - GBASE) + 56] = 1;
+        dave_deception_ctx_t c = { DAVE_HOOK_SYSINFO, q->id, q->name, args, q->argc, &BOX };
+        dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        uint64_t m = 0; memcpy(&m, &gm[(BUF - GBASE) + 48], 8);
+        chk(gm[(BUF - GBASE) + 56] == 6 && m == 0x3F, "el funtor usa el numero de la politica · 6 nucleos, mascara 0x3F");
+        dave_policy_apply(&H, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        memcpy(&m, &gm[(BUF - GBASE) + 48], 8);
+        chk(gm[(BUF - GBASE) + 56] == 1 && m == 1, "honey · 1 nucleo, mascara 1");
+        /* Compuesta por el operador · la feature fija el numero de la politica */
+        int in = -1, dbg = -1;
+        for (int i = 0; i < dave_feature_count(); ++i) {
+            if (!strcmp(dave_feature_at(i)->key, "normal-machine")) in = i;
+            if (!strcmp(dave_feature_at(i)->key, "reveal-debugger")) dbg = i;
+        }
+        chk(in >= 0 && dbg >= 0, "las features existen");
+        dave_policy_from_mask(&O, (1ull << in) | (1ull << dbg));
+        chk(dave_policy_n_processors(&O) == 8, "«maquina-normal» compuesta por el operador tambien fija 8");
+        chk(dave_policy_ram_bytes(&C) == (16ull << 30) && dave_policy_ram_bytes(&H) == 0 && dave_policy_ram_bytes(NULL) == 0,
+            "la limpia declara 16 GiB; la honey y sin politica dicen la RAM de la maquina (0 = la verdad)");
+        chk(dave_policy_ram_bytes(&O) == (16ull << 30), "y «maquina-normal» compuesta tambien declara la RAM de un escritorio");
+        uint8_t bd = 0; uint32_t ngf = 0;
+        dave_policy_peb_values(&O, &bd, &ngf);
+        chk(bd == 1 && ngf == 0x70, "y con «con-depurador» el PEB dice lo mismo que ProcessDebugPort (por funtor, no por nombre)");
+    }
+
     grp("13 · TIMING COHERENCE · qpc y uptime no se separan");
     {
         dave_policy_t C;

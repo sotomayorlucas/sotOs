@@ -626,6 +626,23 @@ void sot_policy_net_print(uint32_t arg)
            "interactive SSH attacker session)\n");
 }
 
+/* sotctl policy dave <mascara> · CONTROL (Hito 5) · la politica de deception de las cajas Windows de la sesion: la mascara de features
+ * que arma la consola `deception`.  La toma toda caja daVE que se lance sin politica explicita (dave_box.c).  query la muestra. */
+#include "../../dave/deception/features.h"
+void sot_policy_dave_print(uint32_t arg)
+{
+    extern void dave_box_session_mask_set(uint32_t);
+    extern uint32_t dave_box_session_mask_get(void);
+    if (arg != SOTABI_POLICY_DAVE_QUERY) dave_box_session_mask_set(arg);
+    uint32_t m = dave_box_session_mask_get();
+    printf("[sotctl] POLICY dave = 0x%x%s ·", (unsigned)m, arg == SOTABI_POLICY_DAVE_QUERY ? " (query)" : " (set by operator)");
+    int any = 0;
+    for (int i = 0; i < dave_feature_count() && i < 32; ++i)
+        if (m & (1u << i)) { const dave_feature_meta_t *f = dave_feature_at(i); if (f) { printf(" %s", f->key); any = 1; } }
+    printf("%s\n", any ? "" : " (ninguna · las cajas Windows dicen la verdad)");
+    printf("[sotctl]   (la toma toda caja Windows nueva sin politica explicita · las corridas del demo/gate fijan la suya)\n");
+}
+
 /* sotctl promote/quarantine <pid> · CONTROL · escalate a LIVE sotbox's
  * containment tier by its display pid.  promote = +1 tier (capped 2); quarantine
  * = tier 2 (max canary containment).  never-downgrade (orch_tier_control). */
@@ -673,6 +690,7 @@ int sot_render(int op, uint32_t arg, char *buf, int cap)
     case SOTABI_OP_WAL:      sot_wal_print();           break;
     case SOTABI_OP_REAP:       sot_reap_print(arg);       break;
     case SOTABI_OP_POLICY_NET: sot_policy_net_print(arg); break;
+    case SOTABI_OP_POLICY_DAVE: sot_policy_dave_print(arg); break;
     case SOTABI_OP_PROMOTE:    sot_promote_print(arg);    break;
     case SOTABI_OP_QUARANTINE: sot_quarantine_print(arg); break;
     case SOTABI_OP_REPLAY:     sot_replay_print();        break;

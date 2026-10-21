@@ -124,11 +124,16 @@ static void deception_apply(const dsetup_t *c, seL4_CPtr orch_ep)
     }
     printf("[deception] PEB · BeingDebugged=%u NtGlobalFlag=0x%x\n",
            (unsigned)bd, (unsigned)ngf);
-    /* El motor de deception vive en el dave box; el envio del mask al box para
-     * que llame dave_policy_from_mask es el IPC de install (Hito 5, pendiente).
-     * Hoy la seleccion queda registrada y la persona SI se aplica por IPC. */
-    printf("[deception] mask=0x%llx · in-box install: pending (milestone 5)\n",
-           (unsigned long long)mask);
+    /* El motor de deception vive en el dave box · la mascara viaja a orch por
+     * `sotctl policy dave` (SOTABI_OP_POLICY_DAVE) y la toma toda caja Windows
+     * nueva sin politica explicita (dave_box.c llama dave_policy_from_mask). */
+    {
+        char sub[48];
+        snprintf(sub, sizeof sub, "policy dave 0x%llx", (unsigned long long)mask);
+        sotshell_system_sotctl(orch_ep, sub);
+        printf("[deception] mask=0x%llx · installed for new Windows boxes\n",
+               (unsigned long long)mask);
+    }
 
     /* Servicios · la red del atacante SI se aplica (policy net, real). */
     {
@@ -157,8 +162,8 @@ static void deception_apply(const dsetup_t *c, seL4_CPtr orch_ep)
                    p->name, p->host, p->os_name);
         }
     } else if (c->family == LUCAS_PERSONA_FAM_WINDOWS) {
-        printf("[deception] Windows persona · UNDER CONSTRUCTION with daVE · "
-               "not applied yet; the deception policy WAS installed\n");
+        printf("[deception] Windows persona · daVE's (persona/win-desk-01.toml) · "
+               "the deception policy is installed\n");
     } else {
         printf("[deception] persona · unchanged\n");
     }

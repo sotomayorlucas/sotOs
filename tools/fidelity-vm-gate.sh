@@ -88,7 +88,13 @@ P
     echo "$DM" | grep -aqF "Product Name: $PRODUCT" && ok "a real dmidecode over the guest's table says Product Name: $PRODUCT" || no "dmidecode over the guest's table does not show the product"
     echo "$DM" | grep -aqF "Manufacturer: $VENDOR" && ok "...and Manufacturer: $VENDOR" || no "dmidecode does not show the manufacturer"
     echo "$DM" | grep -aqE "UUID: [0-9a-f]{8}-" && ok "...a UUID" || no "dmidecode shows no UUID"
-    echo "$DM" | grep -aqiE "qemu|ovmf|invalid|unknown|error" && no "dmidecode output names QEMU or reports a malformed table" || ok "...nothing that names QEMU, no complaints about the table"
+    # «Unknown» en los campos de un MODULO de memoria (velocidad, voltajes) es lo que un huesped de KVM real informa: la VM no tiene
+    # SPD.  Fuera de esos campos, un «unknown» sigue siendo una queja sobre la tabla.  Y «Error Correction Type» / «Error Information
+    # Handle» son NOMBRES de campo de los tipos 16 y 17, no errores.
+    echo "$DM" | grep -avE '^\s*(Speed|Configured Memory Speed|Minimum Voltage|Maximum Voltage|Configured Voltage): Unknown$' \
+        | grep -avE '^\s*(Error Correction Type|Error Information Handle): ' \
+        | grep -aqiE "qemu|ovmf|invalid|unknown|error" && no "dmidecode output names QEMU or reports a malformed table" || ok "...nothing that names QEMU, no complaints about the table"
+    echo "$DM" | grep -aqE "^\s*Size: [0-9]+ [MG]B" && ok "...and the memory module the persona's RAM is made of (SMBIOS 17)" || no "dmidecode lists no memory module"
     echo "$DM" | grep -aqE "Signature: .*Family 6, Model 85" && ok "...a processor ID that matches the CPU the persona claims (family 6 model 85)" || no "the processor ID is not the persona's CPU"
 else
     echo "SKIP · dmidecode or python3 not on the host: the SMBIOS bytes were not checked"

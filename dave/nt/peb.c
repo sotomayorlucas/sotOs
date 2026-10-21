@@ -3,6 +3,8 @@
  */
 #include "peb.h"
 #include <persona/persona.h>   /* los hechos declarativos */
+#include "dave_persona.h"
+#include "../deception/hw_persona.h"   /* la firma de la CPU · la misma que SMBIOS */
 #include <string.h>
 #include <stdio.h>
 
@@ -101,41 +103,73 @@ uint32_t dave_teb_write(dave_io_ctx_t *c, uint64_t teb_base, uint64_t peb_base,
  *
  * Y por eso pasan por `dave_nt_apply_hook`: este es el sitio donde una
  * politica de deception miente sobre el entorno, no un `if` desperdigado. */
-/* Indice de la entrada que se completa en tiempo de ejecucion. */
-#define DAVE_ENV_COMPUTERNAME_IDX 2
-
+/* LA IDENTIDAD NO SE ESCRIBE AQUI · `{h}` es el nombre de la maquina (en mayusculas, como lo presenta el sistema), `{u}` el usuario
+ * de la persona Windows (dave/nt/dave_persona.h, persona/win-desk-01.toml), y `{n}` los procesadores que la caja presenta.  Estaban escritos a
+ * mano —USERNAME=user, USERDOMAIN=DESKTOP-7QK2M1R, NUMBER_OF_PROCESSORS=8— mientras COMPUTERNAME salia de la persona: dos
+ * nombres de maquina distintos en el mismo bloque, que es lo primero que cruza una muestra.  Se arman en dave_env_expand(). */
 static const char *const DAVE_ENV[] = {
     "ALLUSERSPROFILE=C:\\ProgramData",
-    "APPDATA=C:\\Users\\user\\AppData\\Roaming",
-    /* EL NOMBRE DE LA MAQUINA NO SE ESCRIBE AQUI · sale de los hechos
-     * declarativos (persona/persona.h), igual que en la otra proyeccion.  Dos
-     * proyecciones con el nombre escrito adentro es el defecto exacto que esto
-     * viene a impedir: contestan distinto y quien pregunta por las dos puertas
-     * lo ve sin buscarlo.  La entrada se arma en dave_env_build(). */
-    NULL,   /* COMPUTERNAME= · se completa desde la persona puesta */
+    "APPDATA=C:\\Users\\{u}\\AppData\\Roaming",
+    "COMPUTERNAME={h}",
     "ComSpec=C:\\windows\\system32\\cmd.exe",
     "HOMEDRIVE=C:",
-    "HOMEPATH=\\Users\\user",
-    "LOCALAPPDATA=C:\\Users\\user\\AppData\\Local",
-    "NUMBER_OF_PROCESSORS=8",
+    "HOMEPATH=\\Users\\{u}",
+    "LOCALAPPDATA=C:\\Users\\{u}\\AppData\\Local",
+    "NUMBER_OF_PROCESSORS={n}",
     "OS=Windows_NT",
     "Path=C:\\windows\\system32;C:\\windows;C:\\windows\\System32\\Wbem",
     "PATHEXT=.COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC",
     "PROCESSOR_ARCHITECTURE=AMD64",
-    "PROCESSOR_IDENTIFIER=Intel64 Family 6 Model 154 Stepping 3",
-    "PROCESSOR_LEVEL=6",
+    "PROCESSOR_IDENTIFIER={p}",
+    "PROCESSOR_LEVEL={l}",
+    "PROCESSOR_REVISION={r}",
     "ProgramData=C:\\ProgramData",
     "ProgramFiles=C:\\Program Files",
     "PUBLIC=C:\\Users\\Public",
     "SystemDrive=C:",
     "SystemRoot=C:\\windows",
-    "TEMP=C:\\Users\\user\\AppData\\Local\\Temp",
-    "TMP=C:\\Users\\user\\AppData\\Local\\Temp",
-    "USERDOMAIN=DESKTOP-7QK2M1R",
-    "USERNAME=user",
-    "USERPROFILE=C:\\Users\\user",
+    "TEMP=C:\\Users\\{u}\\AppData\\Local\\Temp",
+    "TMP=C:\\Users\\{u}\\AppData\\Local\\Temp",
+    "USERDOMAIN={h}",
+    "USERNAME={u}",
+    "USERPROFILE=C:\\Users\\{u}",
     "windir=C:\\windows",
 };
+
+/* Una entrada de DAVE_ENV con la identidad de la persona puesta · devuelve el largo (sin el cero).  `{n}` NO sale de la persona: es
+ * el MISMO numero que la caja presenta en el PEB (NumberOfProcessors) y en la pagina compartida (ActiveProcessorCount), y que el
+ * oraculo compara entre si.  Escrito a mano decia 8 con la caja diciendo 1 por las otras dos puertas. */
+static uint32_t dave_env_expand(const char *t, char *o, uint32_t cap, uint32_t nproc)
+{
+    const Persona *pa = dave_persona();
+    const char *host = (pa && pa->hostname[0]) ? pa->hostname : "DESKTOP";
+    const char *user = (pa && pa->user[0]) ? pa->user : "user";
+    char ncpu[12]; { unsigned v = nproc ? nproc : 1u, n = 0; char r[12];
+                     do { r[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+                     for (unsigned i = 0; i < n; ++i) ncpu[i] = r[n - 1 - i]; ncpu[n] = 0; }
+    /* La CPU sale de la firma de hw_persona.h, la misma que SMBIOS y SystemCpuInformation · en el formato de Windows:
+     * «Intel64 Family 6 Model 158 Stepping 13, GenuineIntel», nivel 6, revision 9e0d (modelo y stepping en hexadecimal). */
+    char cpu_id[64], cpu_lvl[4], cpu_rev[8];
+    snprintf(cpu_id, sizeof cpu_id, "Intel64 Family %u Model %u Stepping %u, GenuineIntel",
+             (unsigned)DHW_CPU_FAMILY, (unsigned)DHW_CPU_MODEL, (unsigned)DHW_CPU_STEPPING);
+    snprintf(cpu_lvl, sizeof cpu_lvl, "%u", (unsigned)DHW_CPU_FAMILY);
+    snprintf(cpu_rev, sizeof cpu_rev, "%02x%02x", (unsigned)DHW_CPU_MODEL, (unsigned)DHW_CPU_STEPPING);
+    uint32_t k = 0;
+    for (; *t && k + 1 < cap; ++t) {
+        if (t[0] == '{' && t[1] && t[2] == '}') {
+            const char *v = t[1] == 'h' ? host : t[1] == 'u' ? user : t[1] == 'n' ? ncpu
+                          : t[1] == 'p' ? cpu_id : t[1] == 'l' ? cpu_lvl : t[1] == 'r' ? cpu_rev : 0;
+            if (v) {
+                for (; *v && k + 1 < cap; ++v)   /* el nombre de la maquina va en mayusculas */
+                    o[k++] = (t[1] == 'h' && *v >= 'a' && *v <= 'z') ? (char)(*v - 32) : *v;
+                t += 2; continue;
+            }
+        }
+        o[k++] = *t;
+    }
+    o[k] = 0;
+    return k;
+}
 
 /* Escribe una cadena ASCII como UTF-16 en `at` y deja el UNICODE_STRING
  * correspondiente en `us` (Length sin el terminador, MaximumLength con el).
@@ -210,28 +244,9 @@ uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p)
     at += n;
 
     uint64_t env_at = at;
-    /* La entrada del nombre de maquina se arma AHORA, desde los hechos
-     * declarativos, y no vive escrita en este archivo · ver arriba. */
-    static char cname[160];
-    {
-        const Persona *pa = persona_active();
-        const char *h = (pa && pa->hostname[0]) ? pa->hostname : 0;
-        unsigned k = 0;
-        const char *pre = "COMPUTERNAME=";
-        while (pre[k] && k < sizeof cname - 1) { cname[k] = pre[k]; ++k; }
-        if (h) { unsigned j = 0;
-                 while (h[j] && k < sizeof cname - 1) {
-                     char c2 = h[j++];
-                     /* el nombre va en mayusculas, como lo presenta el sistema */
-                     cname[k++] = (c2 >= 'a' && c2 <= 'z') ? (char)(c2 - 32) : c2;
-                 } }
-        cname[k] = 0;
-    }
     for (size_t i = 0; i < sizeof(DAVE_ENV) / sizeof(DAVE_ENV[0]); ++i) {
-        const char *e = (i == DAVE_ENV_COMPUTERNAME_IDX) ? cname : DAVE_ENV[i];
-        if (!e) continue;
-        uint32_t k = 0;
-        while (e[k]) ++k;
+        char e[256];
+        uint32_t k = dave_env_expand(DAVE_ENV[i], e, sizeof e, c->n_processors);
         for (uint32_t j = 0; j <= k; ++j) {
             uint16_t wc = (uint16_t)(uint8_t)e[j];
             if (c->mem.write(c->mem.user, at + j * 2, &wc, 2) != 0) return 0;

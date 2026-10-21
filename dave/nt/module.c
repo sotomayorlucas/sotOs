@@ -283,9 +283,6 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
      * Cada nombre esta COMPROBADO contra la tabla de exportaciones del ntdll
      * real de este disco, no escrito de memoria. */
     static const char *const NOT_IMPL_EXPORTS[] = {
-        "LdrProcessRelocationBlock",
-        "DbgUiGetThreadDebugObject",
-        "DbgUiSetThreadDebugObject",
         /* ── LAS Rtl* QUE EL ORACULO RESUELVE POR NOMBRE ──────────────────
          *
          * Mismo caso que las Nt* de `nt_table.c`: las suites las resuelven
@@ -402,6 +399,26 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
             "NtOpenFile",                /* DN_IMP_OpenFile */
             "NtReadFile",                /* DN_IMP_ReadFile */
             "NtQueryInformationFile",    /* DN_IMP_QueryInfoFile */
+            "NtQuerySystemInformation",  /* DN_IMP_QuerySysInfo · la zona horaria sale de info.c, una sola fuente */
+            "NtQueryAttributesFile",     /* DN_IMP_QueryAttr · RtlDoesFileExists_U y la busqueda de rutas */
+            /* el pool de hilos (Tp*, RtlQueueWorkItem, RtlRegisterWait, timers) · bloquearse de verdad, no girar */
+            "NtCreateSemaphore",         /* DN_IMP_CreateSem */
+            "NtReleaseSemaphore",        /* DN_IMP_ReleaseSem */
+            "NtCreateEvent",             /* DN_IMP_CreateEvent */
+            "NtSetEvent",                /* DN_IMP_SetEvent */
+            "NtWaitForSingleObject",     /* DN_IMP_Wait1 */
+            "NtWaitForMultipleObjects",  /* DN_IMP_WaitN */
+            "NtReleaseMutant",           /* DN_IMP_ReleaseMutant */
+            /* lote 11 · objetos de seguridad, RtlImpersonateSelf y la interfaz de depurador */
+            "NtOpenProcessToken",        /* DN_IMP_OpenProcTok */
+            "NtQueryInformationToken",   /* DN_IMP_QueryTok */
+            "NtDuplicateToken",          /* DN_IMP_DupTok */
+            "NtSetInformationThread",    /* DN_IMP_SetInfoThr */
+            "NtCreateDebugObject",       /* DN_IMP_MkDbg */
+            "NtDebugActiveProcess",      /* DN_IMP_DbgActive */
+            "NtWaitForDebugEvent",       /* DN_IMP_DbgWait */
+            "NtDebugContinue",           /* DN_IMP_DbgCont */
+            "NtRemoveProcessDebug",      /* DN_IMP_DbgRemove */
         };
         uint8_t *itbl = img + DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_IMP_OFF;
         for (uint32_t i = 0; i < sizeof(IMP) / sizeof(IMP[0]); ++i) {
@@ -515,9 +532,13 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
      * kernelbase y companyia importan) y la tabla vieja (544) se quedaba
      * corta SIN decirlo —se caia la sintesis entera, «no se pudo sintetizar
      * ntdll» en cada caja. */
-    static const char *names[1024];
-    static uint32_t    rvas[1024];
-    if ((size_t)n + n_native + n_notimpl + n_blob + n_alias + (n_wow ? 1u : 0u) > 1024) return -9;
+    /* 2048 · el blob paso de 412 a 544 exportaciones con el pool de hilos y lo que kernel32 reenvia, y 488 stubs + 544 ya no
+     * entraban en 1024.  Y el desborde tiene su PROPIO codigo (-10): con el mismo -9 que el nombre duplicado, «no se pudo sintetizar
+     * ntdll» no decia cual de los dos era. */
+#define DAVE_MODULE_MAX_EXPORTS 2048
+    static const char *names[DAVE_MODULE_MAX_EXPORTS];
+    static uint32_t    rvas[DAVE_MODULE_MAX_EXPORTS];
+    if ((size_t)n + n_native + n_notimpl + n_blob + n_alias + (n_wow ? 1u : 0u) > DAVE_MODULE_MAX_EXPORTS) return -10;
     for (uint32_t i = 0; i < n; ++i) {
         names[i] = sname[i];
         rvas[i]  = text_rva + i * DAVE_MODULE_STUB_SIZE;

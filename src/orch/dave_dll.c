@@ -241,7 +241,20 @@ static int load_one(dave_dll_loader_t *L, const char *canon)
         int n = 0;
         for (uint32_t o = 0; o + 24 <= img.size_of_image; o += 4)
             if (!memcmp(image + o, WINE_DOM, 24)) { memcpy(image + o + 12, d, 12); n++; }
-        printf("[dave] dll · advapi32 · dominio de la maquina = el del token (%d)\n", n);
+        /* Y LA CUENTA · LookupAccountSidW nombra con GetUserNameW solo al RID 1000 (`case 1000:` · `cmp $0x3e8,%eax; jne`, y enseguida
+         * el malloc de (UNLEN+1)*2 = `mov $0x202,%ecx`).  La persona Windows es la 1001: se pone su RID en el inmediato.  Patron
+         * EXACTO y unico; si no aparece se dice y no se toca nada. */
+        uint32_t rid = dave_token_rid();
+        int nr = 0; uint32_t at = 0;
+        for (uint32_t o = 0; o + 24 <= img.size_of_image; ++o)
+            if (image[o] == 0x3d && image[o + 1] == 0xe8 && image[o + 2] == 0x03 && image[o + 3] == 0 && image[o + 4] == 0 &&
+                image[o + 5] == 0x0f && image[o + 6] == 0x85) {
+                for (uint32_t j = o + 11; j + 5 <= o + 24; ++j)
+                    if (image[j] == 0xb9 && image[j + 1] == 0x02 && image[j + 2] == 0x02 && !image[j + 3] && !image[j + 4]) { nr++; at = o; break; }
+            }
+        if (nr == 1) memcpy(image + at + 1, &rid, 4);
+        printf("[dave] dll · advapi32 · dominio de la maquina = el del token (%d) · cuenta RID %u (%s)\n", n, rid,
+               nr == 1 ? "puesta" : "patron NO encontrado · queda 1000");
     }
     /* el directorio de exportaciones, al arena: es lo unico que queda en el host */
     if (img.export_size) {

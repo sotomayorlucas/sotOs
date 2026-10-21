@@ -14,9 +14,10 @@
  */
 #include "persona.h"
 
-#define PERSONA_REG_MAX 4   /* hay CUATRO (alpine+debian+fedora+suse) · tope exacto · una quinta se rechaza en voz alta */
+#define PERSONA_REG_MAX 5   /* CUATRO Linux (alpine+debian+fedora+suse) y UNA Windows (daVE) · tope exacto · una sexta se rechaza en voz alta */
 
 static Persona  g_reg[PERSONA_REG_MAX];
+static int      s_eq(const char *a, const char *b);
 static int      g_n;
 static int      g_active = -1;
 
@@ -29,7 +30,8 @@ int persona_load(const char *text, uint32_t len)
     if (persona_parse(text, len, p) != 0) return -2;
     if (persona_validate(p) != PERSONA_OK) return -3;
     ++g_n;
-    if (g_active < 0) g_active = 0;      /* la primera que entra queda puesta */
+    /* la primera LINUX que entra queda puesta · la Windows no se proyecta en una sesion de shell */
+    if (g_active < 0 && !s_eq(p->os, "windows")) g_active = g_n - 1;
     return 0;
 }
 
@@ -54,6 +56,12 @@ int persona_select(const char *name)
 const Persona *persona_active(void)
 {
     return (g_active >= 0) ? &g_reg[g_active] : 0;
+}
+
+const Persona *persona_windows(void)
+{
+    for (int i = 0; i < g_n; ++i) if (s_eq(g_reg[i].os, "windows")) return &g_reg[i];
+    return 0;
 }
 
 int persona_count(void) { return g_n; }

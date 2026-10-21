@@ -41,8 +41,18 @@ SYS = {}
 
 # LAS RUTAS SON DE NT, COMPLETAS · `\??\C:\...`.  Un cifrador de verdad baja por la carpeta del usuario y abre por ruta de NT; el nombre a pelo
 # (`doc0.txt`) que esta muestra usaba antes era un atajo que NT no acepta (OBJECT_PATH_SYNTAX_BAD) y que daVE toleraba, y esa tolerancia delataba la caja.
-# Los documentos viven donde vive un documento: `C:\Users\user\Documents`, que el arbol de Windows trae.
-DOCS = "\\??\\C:\\Users\\user\\Documents\\"
+# Los documentos viven donde vive un documento: la carpeta Documents del USUARIO DE LA PERSONA Windows (persona/*.toml con
+# os = "windows"), la misma que USERPROFILE y que el perfil del arbol.  Escrita a mano («user») se separo en cuanto la persona tuvo
+# nombre: la caja sembraba los documentos en un perfil y la muestra los buscaba en otro.
+def _persona_user():
+    import glob, os, re
+    here = os.path.dirname(os.path.abspath(__file__))
+    for f in sorted(glob.glob(os.path.join(here, "..", "persona", "*.toml"))):
+        kv = dict(re.findall(r'^(\w+)\s*=\s*"([^"]*)"', open(f, encoding="utf-8").read(), re.M))
+        if kv.get("os") == "windows" and kv.get("user"):
+            return kv["user"]
+    return "user"
+DOCS = "\\??\\C:\\Users\\" + _persona_user() + "\\Documents\\"
 NAMES = [(DOCS + "doc0.txt", DOCS + "doc0.txt.lock"), (DOCS + "doc1.txt", DOCS + "doc1.txt.lock"),
          (DOCS + "doc2.txt", DOCS + "doc2.txt.lock"), (DOCS + "doc3.txt", DOCS + "doc3.txt.lock")]
 MSG   = b"daVE/ransom: 4 documentos cifrados y renombrados\n"

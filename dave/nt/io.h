@@ -95,6 +95,11 @@ _Static_assert(sizeof(dave_io_status_block_t) == 16,
 #define DAVE_SESSION_ID 0u
 /* De cuanto en cuanto van los ids de cliente de NT · ver `pid` mas abajo. */
 #define DAVE_NT_ID_STRIDE 4u
+/* LOS TIDS NO SON LOS PIDS · en NT los dos salen de la MISMA tabla de ids de cliente, asi que un hilo nunca tiene el numero de un
+ * proceso.  daVE le daba al hilo principal el pid de su proceso (y RtlQueryProcessDebugInformation, que rechaza un id de hilo, lo
+ * aceptaba: rtl.c:193).  Los hilos de la caja `n` van en su propio rango, lejos de todo pid (que es n*4): 0x2000 + n*0x400, de 4 en 4. */
+#define DAVE_NT_TID_BASE   0x2000u
+#define DAVE_NT_TID_SPAN   0x400u
 /* NtCompareObjects · «son handles distintos a objetos distintos».  NO es
  * un error de handle: los dos son validos.  0xC00001AC es el valor REAL de
  * STATUS_NOT_SAME_OBJECT; 0xC0000238 era STATUS_ADDRESS_ALREADY_ASSOCIATED
@@ -174,7 +179,7 @@ typedef struct {
     uint32_t n_ioctls;
 } dave_console_t;
 
-typedef struct {
+typedef struct dave_io_ctx {
     dave_handle_table_t *ht;
     dave_console_t      *con;
     dave_prov_t         *prov;    /* puede ser NULL */
@@ -214,6 +219,13 @@ typedef struct {
      * memoria entregan los MISMOS bytes, que es lo que el oraculo mide.  La
      * señal de inyeccion no se pierde: `n_cross_process` sigue contando. */
     uint64_t child_process_id;   /* 0 = no hay hijo */
+    uint64_t job_obj_id;               /* el job al que se asigno este proceso (NtAssignProcessToJobObject) · 0 = ninguno */
+    uint64_t clk_last_k, clk_last_q;   /* el ultimo valor entregado de cada reloj con jitter (policy.c): monotonos por caja */
+    /* LA ZONA HORARIA de la persona · indice en DAVE_TZ[] (tz.h), 0 = UTC.  La leen KUSER_SHARED_DATA.TimeZoneBias, las clases
+     * 44/102 y SystemTimeOfDayInformation: una sola fuente para las tres puertas. */
+    uint32_t tz_index;
+    /* La politica presenta un ESCRITORIO (dave_policy_desktop): la lista de procesos lleva los de dave/deception/desktop_procs.h */
+    uint8_t desktop_procs;
 
     /* El NOMBRE del binario que corre en esta caja, sin ruta · lo pone el que
      * lanza.  Con el se arma la ruta que pide ProcessImageFileName, y por eso
@@ -420,6 +432,13 @@ typedef struct {
     uint32_t thread_start_rva;
     void *cont_regs;
     int   continue_requested;
+    /* LOS REGISTROS DE UN HILO (NtGetContextThread/NtSetContextThread) · solo la caja puede leer y escribir un TCB: lo da como callback.
+     * `regs` es un dave_exc_regs_t (except.h).  Devuelve 0 si pudo; -1 si el hilo no existe o no se puede tocar (esta esperando). */
+    int  (*thr_regs)(void *user, uint64_t tid, int write, void *regs);
+    void *thr_regs_user;
+    /* Los registros de depuracion de cada hilo · VIRTUALES: GetThreadContext los devuelve como el programa los dejo (en cero si nunca
+     * los toco: un DR distinto de cero es lo que busca la deteccion de breakpoints por hardware) y no ponen ningun breakpoint real. */
+    struct { uint32_t tid; uint64_t dr[6]; } dbgregs[16];
 
     /* Un APC LISTO PARA ENTREGAR · lo deja la espera alertable o NtTestAlert,
      * y lo consume la caja reescribiendo los registros del hilo.  Es el mismo
@@ -496,6 +515,11 @@ typedef struct {
     uint64_t debug_object;     /* 0 · sin objeto de depuracion */
     uint32_t debug_flags;      /* bit 0 = NO heredar el depurador */
     uint32_t n_processors;
+    /* LA MEMORIA FISICA que la caja presenta, en bytes · total y disponible.  Sin politica es la de la maquina (lo que mide orch:
+     * orch_ram_total_bytes, y libre = total - comprometido), con politica la que ELLA declara.  Una sola fuente para
+     * SystemBasicInformation, KUSER_SHARED_DATA y SystemPerformanceInformation (de donde GlobalMemoryStatusEx saca total, libre y
+     * carga): decian 0 las tres, o sea «esta maquina no tiene RAM». */
+    uint64_t ram_total, ram_avail;
     uint64_t boot_time_100ns, uptime_100ns;
 
     /* ── LA RESOLUCION DEL RELOJ QUE EL PROGRAMA PIDIO ───────────────────
@@ -583,6 +607,11 @@ typedef struct {
     /* ThreadHideFromDebugger · pedirlo ES la señal, aunque no haya nada que
      * ocultar. */
     uint32_t n_hide_from_debugger;
+
+    /* LOS HILOS QUE IMPERSONAN · NtSetInformationThread(ThreadImpersonationToken) los anota y NtOpenThreadToken los consulta: un hilo
+     * que no impersona NO tiene token propio (STATUS_NO_TOKEN), que es lo primero que un programa prueba antes de caer al del proceso.
+     * Contestar siempre con un token era un delator.  `level` es el SECURITY_IMPERSONATION_LEVEL del token asignado. */
+    struct { uint32_t tid, level; } imp[16];
     /* NtSystemDebugControl · «¿hay un depurador de KERNEL en esta maquina?».
      * La respuesta de daVE es que no, y es la verdad; la PREGUNTA es lo que
      * se cuenta.  Un binario normal no la hace nunca. */

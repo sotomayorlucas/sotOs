@@ -220,6 +220,7 @@ void dave_nt_set_trace(dave_nt_trace_t trace, void *sink);
  * no existe.  Pasar NULL la devuelve a STUB · sirve para las pruebas y para
  * desactivar una implementacion sin borrarla. */
 int dave_nt_register(uint16_t id, dave_nt_handler_t fn);
+dave_nt_handler_t dave_nt_handler_of(uint16_t id);
 
 /* Despacha por ID interno. */
 uint32_t dave_nt_dispatch(void *ctx, uint16_t id, const uint64_t *args,

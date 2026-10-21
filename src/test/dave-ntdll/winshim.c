@@ -769,6 +769,45 @@ static HANDLE WINAPI ds_CreateMutexA(void *sa, BOOL owner, const char *nm)
     return ds_named_result(st, h);
 }
 static BOOL WINAPI ds_ReleaseMutex(HANDLE h) { return NtReleaseMutant(h, 0) == DS_SUCCESS; }
+/* SEMAFOROS · los pide rtl.c (sus pruebas de colas de trabajo).  daVE los tiene (sync.c); aca solo se traduce Win32 → Nt. */
+NTSYSAPI NTSTATUS WINAPI NtCreateSemaphore(HANDLE *, ACCESS_MASK, const OBJECT_ATTRIBUTES *, LONG, LONG);
+NTSYSAPI NTSTATUS WINAPI NtReleaseSemaphore(HANDLE, ULONG, ULONG *);
+static HANDLE WINAPI ds_CreateSemaphoreW(void *sa, LONG init, LONG max, const unsigned short *nm)
+{
+    (void)sa;
+    HANDLE h = 0;
+    /* con nombre: el nombre ancho tal cual (ds_oa_named es para el ANSI) */
+    UNICODE_STRING us; OBJECT_ATTRIBUTES oa, *poa = 0;
+    if (nm && nm[0]) {
+        size_t n = 0; while (nm[n]) ++n;
+        us.Length = (USHORT)(n * 2); us.MaximumLength = (USHORT)(n * 2 + 2); us.Buffer = (WCHAR *)nm;
+        memset(&oa, 0, sizeof oa); oa.Length = sizeof oa; oa.ObjectName = &us; oa.Attributes = 0x40; poa = &oa;
+    }
+    NTSTATUS st = NtCreateSemaphore(&h, 0x1F0003 /*SEMAPHORE_ALL_ACCESS*/, poa, init, max);
+    return ds_named_result(st, h);
+}
+/* InitializeAcl · RtlCreateAcl (advapi32 la traduce asi en Windows) */
+NTSYSAPI NTSTATUS WINAPI RtlCreateAcl(PACL, DWORD, DWORD);
+static BOOL WINAPI ds_InitializeAcl(PACL acl, DWORD size, DWORD rev)
+{
+    NTSTATUS st = RtlCreateAcl(acl, size, rev);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st)); return FALSE; }
+    return TRUE;
+}
+static BOOL WINAPI ds_ReleaseSemaphore(HANDLE h, LONG n, LONG *prev)
+{
+    NTSTATUS st = NtReleaseSemaphore(h, (ULONG)n, (ULONG *)prev);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st)); return FALSE; }
+    return TRUE;
+}
+/* SECCIONES CRITICAS · las de ntdll, que son las mismas que exporta kernel32 en Windows (son reenvios). */
+static void WINAPI ds_InitializeCriticalSection(RTL_CRITICAL_SECTION *cs) { RtlInitializeCriticalSection(cs); }
+static void WINAPI ds_EnterCriticalSection(RTL_CRITICAL_SECTION *cs)      { RtlEnterCriticalSection(cs); }
+static void WINAPI ds_LeaveCriticalSection(RTL_CRITICAL_SECTION *cs)      { RtlLeaveCriticalSection(cs); }
+static void WINAPI ds_DeleteCriticalSection(RTL_CRITICAL_SECTION *cs)     { RtlDeleteCriticalSection(cs); }
+/* La ventana del escritorio · daVE no tiene win32k: no hay escritorio, y decirlo es 0 (atom.c lo usa para la tabla de atomos de
+ * usuario, que sin escritorio no existe). */
+static HWND WINAPI ds_GetDesktopWindow(void) { return 0; }
 
 static DWORD WINAPI ds_GetCurrentProcessId(void)
 {
@@ -890,6 +929,13 @@ IMP(CreateEventA, ds_CreateEventA);
 IMP(SetEvent, ds_SetEvent);
 IMP(CreateMutexA, ds_CreateMutexA);
 IMP(ReleaseMutex, ds_ReleaseMutex);
+IMP(CreateSemaphoreW, ds_CreateSemaphoreW);
+IMP(ReleaseSemaphore, ds_ReleaseSemaphore);
+IMP(InitializeCriticalSection, ds_InitializeCriticalSection);
+IMP(EnterCriticalSection, ds_EnterCriticalSection);
+IMP(LeaveCriticalSection, ds_LeaveCriticalSection);
+IMP(DeleteCriticalSection, ds_DeleteCriticalSection);
+IMP(GetDesktopWindow, ds_GetDesktopWindow);
 IMP(GetCurrentProcessId, ds_GetCurrentProcessId);
 IMP(GetProcessId, ds_GetProcessId);
 IMP(GetConsoleMode, ds_GetConsoleMode);
@@ -1069,6 +1115,13 @@ static void *WINAPI ds_GetModuleHandleW(const unsigned short *n)
     for (; i < sizeof(buf) - 1 && n[i]; ++i) buf[i] = n[i] < 0x80 ? (char)n[i] : '?';
     buf[i] = 0;
     return ds_get_module(buf);
+}
+/* LoadLibraryW · como GetModuleHandleW: solo lo YA cargado (ver ds_LoadLibraryA). */
+static void *WINAPI ds_LoadLibraryW(const unsigned short *n)
+{
+    void *m = n ? ds_GetModuleHandleW(n) : 0;
+    if (!m) ds_SetLastError(126 /*ERROR_MOD_NOT_FOUND*/);
+    return m;
 }
 /* ── LA RUTA DE LA PROPIA IMAGEN ─────────────────────────────────────────
  *
@@ -1395,6 +1448,7 @@ static HANDLE WINAPI ds_CreateEventW(void *sa, BOOL man, BOOL init, const unsign
 
 IMP(LoadLibraryA, ds_LoadLibraryA);
 IMP(GetModuleHandleW, ds_GetModuleHandleW);
+IMP(LoadLibraryW, ds_LoadLibraryW);
 IMP(GetModuleFileNameW, ds_GetModuleFileNameW);
 
 /* La forma ESTRECHA · el nombre sale del mismo sitio (la entrada del PEB), y
@@ -2264,7 +2318,7 @@ IMP(WaitForDebugEvent, ds_not_impl);
 IMP(DuplicateTokenEx, ds_not_impl);
 IMP(GetTokenInformation, ds_GetTokenInformation);
 IMP(OpenProcessToken, ds_OpenProcessToken);
-IMP(InitializeAcl, ds_not_impl);
+IMP(InitializeAcl, ds_InitializeAcl);
 IMP(InitializeSecurityDescriptor, ds_not_impl);
 IMP(SetSecurityDescriptorDacl, ds_not_impl);
 IMP(SetHandleInformation, ds_SetHandleInformation);

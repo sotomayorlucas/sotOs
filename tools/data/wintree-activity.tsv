@@ -1,0 +1,34 @@
+# daVE · LA ACTIVIDAD DEL USUARIO · capa SINTETICA encima del arbol medido (wintree.tsv) · NO es una medicion.
+# El arbol medido sale de una instalacion sin uso: sin recientes y con el escritorio vacio, el sello de una imagen de sandbox.  Esto
+# es lo que deja una semana de trabajo de oficina: documentos, descargas, el escritorio y los .lnk del Explorador en Recent.  Fechas
+# dentro de los tres dias de la persona (boot_time 1789387786 .. wall_clock 1789646986).  %USER% = el usuario de la persona Windows;
+# `lnk:<destino>` lo genera tools/dave-gen-wintree.py (un .lnk valido, tamaño `-`).
+C:\Users\%USER%\Documents\Facturas	d	0	0x0	1789567786	1789567786	zero
+C:\Users\%USER%\Documents\Presupuesto 2026.xlsx	f	48213	0x20	1789405786	1789405786	rand
+C:\Users\%USER%\Documents\Informe trimestral Q3.docx	f	35120	0x20	1789412986	1789412986	rand
+C:\Users\%USER%\Documents\Contrato proveedor - firmado.pdf	f	284211	0x20	1789481386	1789481386	rand
+C:\Users\%USER%\Documents\Minuta reunion 08-oct.docx	f	19884	0x20	1789492186	1789492186	rand
+C:\Users\%USER%\Documents\Inventario oficina.xlsx	f	22940	0x20	1789499386	1789499386	rand
+C:\Users\%USER%\Documents\Facturas\F-2026-0912.pdf	f	91233	0x20	1789567786	1789567786	rand
+C:\Users\%USER%\Documents\Facturas\F-2026-0918.pdf	f	88412	0x20	1789571386	1789571386	rand
+C:\Users\%USER%\Downloads\estado_de_cuenta_sep2026.pdf	f	156322	0x20	1789578586	1789578586	rand
+C:\Users\%USER%\Downloads\IMG_20260920_141233.jpg	f	2311840	0x20	1789582186	1789582186	rand
+C:\Users\%USER%\Downloads\vacaciones-itinerario.pdf	f	73311	0x20	1789603786	1789603786	rand
+C:\Users\%USER%\Desktop\Notas.txt	f	204	0x20	1789610986	1789610986	text:notas-escritorio
+C:\Users\%USER%\Desktop\Presupuesto 2026 - copia.xlsx	f	48213	0x20	1789495786	1789495786	rand
+C:\Users\%USER%\Desktop\Microsoft Edge.lnk	f	-	0x20	1789387786	1789387786	lnk:C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\AutomaticDestinations	d	0	0x0	1789405786	1789405786	zero
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\CustomDestinations	d	0	0x0	1789405786	1789405786	zero
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\Presupuesto 2026.xlsx.lnk	f	-	0x20	1789405786	1789405786	lnk:C:\Users\%USER%\Documents\Presupuesto 2026.xlsx
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\Informe trimestral Q3.docx.lnk	f	-	0x20	1789412986	1789412986	lnk:C:\Users\%USER%\Documents\Informe trimestral Q3.docx
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\Contrato proveedor - firmado.pdf.lnk	f	-	0x20	1789481386	1789481386	lnk:C:\Users\%USER%\Documents\Contrato proveedor - firmado.pdf
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\Minuta reunion 08-oct.docx.lnk	f	-	0x20	1789492186	1789492186	lnk:C:\Users\%USER%\Documents\Minuta reunion 08-oct.docx
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\Inventario oficina.xlsx.lnk	f	-	0x20	1789499386	1789499386	lnk:C:\Users\%USER%\Documents\Inventario oficina.xlsx
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\F-2026-0912.pdf.lnk	f	-	0x20	1789567786	1789567786	lnk:C:\Users\%USER%\Documents\Facturas\F-2026-0912.pdf
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\F-2026-0918.pdf.lnk	f	-	0x20	1789571386	1789571386	lnk:C:\Users\%USER%\Documents\Facturas\F-2026-0918.pdf
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\estado_de_cuenta_sep2026.pdf.lnk	f	-	0x20	1789578586	1789578586	lnk:C:\Users\%USER%\Downloads\estado_de_cuenta_sep2026.pdf
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\IMG_20260920_141233.jpg.lnk	f	-	0x20	1789582186	1789582186	lnk:C:\Users\%USER%\Downloads\IMG_20260920_141233.jpg
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\vacaciones-itinerario.pdf.lnk	f	-	0x20	1789603786	1789603786	lnk:C:\Users\%USER%\Downloads\vacaciones-itinerario.pdf
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\Facturas.lnk	f	-	0x20	1789571386	1789571386	lnk:C:\Users\%USER%\Documents\Facturas\
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\Downloads.lnk	f	-	0x20	1789603786	1789603786	lnk:C:\Users\%USER%\Downloads\
+C:\Users\%USER%\AppData\Roaming\Microsoft\Windows\Recent\Notas.txt.lnk	f	-	0x20	1789610986	1789610986	lnk:C:\Users\%USER%\Desktop\Notas.txt

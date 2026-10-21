@@ -1563,8 +1563,9 @@ static void dave_run(const char *what, const void *pe, unsigned long sz,
     extern void dave_box_set_policy_next(int);
     extern void dave_box_set_image_next(const char *);
     extern const char *dave_box_policy_name(int);
-    printf("[dave] ══ %s ══ (%s · %s)\n", label, what, dave_box_policy_name(policy));
-    dave_box_set_policy_next(policy);
+    /* policy < 0 · sin politica EXPLICITA: la caja toma la de la sesion del operador (sotctl policy dave · Hito 5), si hay. */
+    printf("[dave] ══ %s ══ (%s · %s)\n", label, what, policy < 0 ? "la politica de la sesion" : dave_box_policy_name(policy));
+    if (policy >= 0) dave_box_set_policy_next(policy);
     dave_box_set_image_next(what);
     memset(&s_dave_st, 0, sizeof(s_dave_st));
     /* K1 · un PE que carga DLL (kernel32, msvcrt…) va al arena PESADO: la
@@ -1603,7 +1604,7 @@ static void orch_handle_dave_run(const char *name)
     printf("[dave] === '%s' · %lu bytes via %s ===\n", name, sz, src);
     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
     if (g_validate_used[0]) { printf("[dave] pool slot 0 ocupado · ABORT\n"); return; }
-    dave_run(name, pe, sz, 0, "un .exe suelto");
+    dave_run(name, pe, sz, -1, "un .exe suelto");   /* lo que lanza el operador: con la politica de la sesion */
 }
 
 /* Los DOS inventarios · `dave list` (Windows) y `linux-bins` (Linux).  Salen
@@ -1696,6 +1697,21 @@ static void orch_handle_dave_real(void)
     if (spawn_load_elf("k1hello.exe", &k1, &k1sz, &k1src) == 0) {
         printf("[dave] k1hello.exe via %s · %lu bytes\n", k1src, k1sz);
         dave_run("k1hello.exe", k1, k1sz, 0, "K1 · un .exe de consola NORMAL (mingw, kernel32 + msvcrt)");
+    }
+    /* rtlprobe.exe · la superficie de ntdll que kernelbase usa, por la API PUBLICA (setjmp, EncodePointer, SList, directorio actual,
+     * SearchPath, atomos globales, FormatMessage, hashes, LZNT1, semaforos, WoW64).  Ver src/test/dave-pe/rtlprobe-src/. */
+    const void *rp = NULL; unsigned long rpsz = 0; const char *rpsrc = "?";
+    if (spawn_load_elf("rtlprobe.exe", &rp, &rpsz, &rpsrc) == 0) {
+        printf("[dave] rtlprobe.exe via %s · %lu bytes\n", rpsrc, rpsz);
+        dave_run("rtlprobe.exe", rp, rpsz, 0, "rtlprobe · la superficie de ntdll por la API publica");
+    }
+    /* evadeprobe.exe · lo que una muestra EVASIVA pregunta antes de decidir si corre (depurador, maquina chica, sandbox, VM, relojes,
+     * actividad de usuario), bajo la politica «sandbox limpio» (1): cada DELATA es una razon por la que una muestra real no se hubiera
+     * detonado.  Ver src/test/dave-pe/evadeprobe-src/. */
+    const void *ep = NULL; unsigned long epsz = 0; const char *epsrc = "?";
+    if (spawn_load_elf("evadeprobe.exe", &ep, &epsz, &epsrc) == 0) {
+        printf("[dave] evadeprobe.exe via %s · %lu bytes\n", epsrc, epsz);
+        dave_run("evadeprobe.exe", ep, epsz, 1, "evadeprobe · lo que pregunta una muestra evasiva (sandbox limpio)");
     }
 
     /* K2 · winedetect.exe · lo que una muestra hace para saber si corre bajo
@@ -2054,6 +2070,9 @@ static void orch_handle_dave(void)
            * dinamicas; rtlbitmap.c, los RTL_BITMAP que K1 agrego para TlsAlloc.  Al final, por la misma razon que directory.c. */
           { "ntdll_unwind.exe",    "ORACULO · unwind.c · el unwinder de x64" },
           { "ntdll_rtlbitmap.exe", "ORACULO · rtlbitmap.c · RTL_BITMAP" },
+          /* La superficie de ntdll que importa kernelbase · rtl.c (accesos, aleatorios, conversiones, ACL, colas de trabajo) y atom.c. */
+          { "ntdll_rtl.exe",       "ORACULO · rtl.c · el resto de Rtl*" },
+          { "ntdll_atom.exe",      "ORACULO · atom.c · tablas de atomos" },
       };
       for (unsigned i = 0; i < sizeof(MAS)/sizeof(MAS[0]); ++i)
           if (spawn_load_elf(MAS[i].f, &x, &xs, &xsrc) == 0) {

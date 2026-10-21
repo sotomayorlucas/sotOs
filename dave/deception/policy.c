@@ -158,7 +158,9 @@ static uint32_t f_normal_machine(void *u, const dave_deception_ctx_t *ctx,
     if (!ctx->args || ctx->argc < 4) return st;
     if (ctx->args[0] != 0 /* SystemBasicInformation */) return st;
     if (ctx->args[2] < 64) return st;
-    uint8_t nproc = 8;
+    uint8_t nproc = u ? (uint8_t)*(const uint32_t *)u : 8;
+    uint64_t mask = (nproc >= 64) ? ~0ull : ((1ull << nproc) - 1);   /* ActiveProcessorsAffinityMask · coherente con la cuenta */
+    if (box_write(ctx, ctx->args[1] + 48, &mask, 8) != 0) return st;
     if (box_write(ctx, ctx->args[1] + 56, &nproc, 1) != 0) return st;
     return st;
 }
@@ -174,6 +176,8 @@ static uint32_t f_analyst_machine(void *u, const dave_deception_ctx_t *ctx,
     if (ctx->args[0] != 0) return st;
     if (ctx->args[2] < 64) return st;
     uint8_t nproc = 1;
+    uint64_t mask = 1;
+    if (box_write(ctx, ctx->args[1] + 48, &mask, 8) != 0) return st;
     if (box_write(ctx, ctx->args[1] + 56, &nproc, 1) != 0) return st;
     return st;
 }
@@ -212,54 +216,53 @@ static uint32_t f_yes_debugger(void *u, const dave_deception_ctx_t *ctx,
 struct timing_state { uint64_t tick; uint64_t step; };
 static struct timing_state g_clean_timing = { 0x1000000ull, 10000ull };
 
+/* LOS RELOJES SE SINCRONIZAN HACIA ADELANTE · `uptime_100ns` (lo mueve dormir y el planificador) y `qpc` (lo mueve consultarlo) son la
+ * misma magnitud: cada uno se lleva al maximo de los dos.  Antes la coherencia COPIABA uno sobre el otro segun quien preguntaba, y el
+ * QPC arrancaba en cero: la primera consulta borraba la hora de uptime inicial, y una consulta despues de un Sleep (antes de reescribir
+ * la pagina KUSER) hacia retroceder el reloj. */
+static void clocks_sync(dave_io_ctx_t *c)
+{
+    uint64_t freq = c->qpc_freq ? c->qpc_freq : 10000000ull;
+    uint64_t qd = (c->uptime_100ns / 10000000ull) * freq + ((c->uptime_100ns % 10000000ull) * freq) / 10000000ull;
+    if (c->qpc < qd) c->qpc = qd;
+    uint64_t ud = (c->qpc / freq) * 10000000ull + ((c->qpc % freq) * 10000000ull) / freq;
+    if (c->uptime_100ns < ud) c->uptime_100ns = ud;
+}
+
+/* RUIDO, NO OTRO RELOJ · el jitter SUMA una variacion chica (menos de 64 unidades) al valor real, y cada reloj es monotono.  Antes
+ * REEMPLAZABA el valor por un contador sintetico que arrancaba en cero y avanzaba un paso por consulta: el tick decia «encendida hace 0
+ * minutos», GlobalMemoryStatusEx devolvia su cache vacia (RAM 0: cachea si el tick < 1000), y Sleep(1500) duraba 107 ms de tick y 5 ms
+ * de QPC — el chequeo anti-sandbox de «Sleep acelerado» (medido con evadeprobe.exe).  Una defensa contra el reloj que delataba. */
 static uint32_t f_timing_jitter(void *u, const dave_deception_ctx_t *ctx,
                                 uint32_t st, uint64_t *out)
 {
     struct timing_state *s = u;
-    if (!s || !out) return st;
-    (void)ctx;
-    /* Avance determinista con una variacion chica · reproducible para el
-     * analisis, y sin el escalon perfecto que delata un contador sintetico. */
-    s->tick += s->step + (s->tick & 0x3F);
-    *out = s->tick;
+    if (!s || !out || !ctx || !ctx->box || !ctx->name) return st;
+    dave_io_ctx_t *c = ctx->box;
+    int kuser = ctx->name[0] == 'K';
+    int qpc = ctx->name[0] == 'N' && ctx->name[1] == 't' && ctx->name[2] == 'Q' && ctx->name[7] == 'P';   /* NtQueryPerformanceCounter */
+    if (!kuser && !qpc) return st;                     /* las demas (Delay, TimerResolution) no son una lectura de reloj */
+    clocks_sync(c);
+    s->tick = s->tick * 6364136223846793005ull + 1442695040888963407ull;
+    uint64_t v = (kuser ? c->uptime_100ns : c->qpc) + ((s->tick >> 33) & 0x3F);
+    uint64_t *last = kuser ? &c->clk_last_k : &c->clk_last_q;   /* por CAJA: la siguiente arranca con su propio reloj */
+    if (v <= *last) v = *last + 1;
+    *last = v;
+    *out = v;
     return DAVE_NT_STATUS_SUCCESS;
 }
 
 /* COHERENCIA DE RELOJES · los cuatro caminos cuentan lo mismo ──────────────
  *
- * En Windows, `QPC`, `GetTickCount`, `NtQuerySystemTime` y `KUSER_SHARED_DATA`
- * avanzan al MISMO ritmo — son la misma magnitud en distintas unidades.  Si
- * uno se separa, la resta entre dos caminos delata la instrumentacion.
- *
- * En daVE los relojes viven en `dave_io_ctx_t`:
- *   · `uptime_100ns`  · el reloj de pared (avanza al dormir)
- *   · `qpc`           · el contador de rendimiento (avanza al consultarlo)
- *
- * Sin este funtor, `qpc` avanza por su cuenta y `uptime_100ns` por la suya:
- * dormir un segundo mueve uno y no el otro, y un binario que mida ambos
- * encuentra la trampa.
- *
- * Este funtor SINCRONIZA LOS CAMPOS DEL CONTEXTO, no el valor de retorno.
- * El valor de retorno lo genera `f_timing_jitter` (que va ANTES en la cadena);
- * este se asegura de que `qpc` y `uptime_100ns` no se separen.  Tocar `*out`
- * aqui pisaria el jitter y dejaria un contador que no avanza. */
+ * En Windows, `QPC`, `GetTickCount`, `NtQuerySystemTime` y `KUSER_SHARED_DATA` avanzan al MISMO ritmo — son la misma magnitud en
+ * distintas unidades.  Este funtor sincroniza los campos del contexto (hacia adelante, clocks_sync); el valor de retorno lo pone el
+ * jitter si esta, y si no, el que traia la llamada. */
 static uint32_t f_timing_coherent(void *u, const dave_deception_ctx_t *ctx,
                                   uint32_t st, uint64_t *out)
 {
     (void)u; (void)out;
-    if (!ctx || !ctx->box || !ctx->name) return st;
-    dave_io_ctx_t *c = ctx->box;
-    uint64_t freq = c->qpc_freq ? c->qpc_freq : 10000000ull;
-    if (!freq) return st;
-
-    /* "KUSER_SHARED_DATA" → el uptime viene en el contexto, se recalcula qpc.
-     * "NtQueryPerformanceCounter" → el qpc viene en el contexto, se recalcula
-     * uptime.  Se decide por el nombre para no tocar la magnitud equivocada. */
-    if (ctx->name[0] == 'K') {
-        c->qpc = (c->uptime_100ns * freq) / 10000000ull;
-    } else if (ctx->name[0] == 'N' && ctx->name[1] == 't') {
-        c->uptime_100ns = (c->qpc * 10000000ull) / freq;
-    }
+    if (!ctx || !ctx->box) return st;
+    clocks_sync(ctx->box);
     return st;
 }
 
@@ -525,8 +528,10 @@ static uint32_t f_hide_vm_files(void *u, const dave_deception_ctx_t *ctx,
 void dave_policy_clean_sandbox(dave_policy_t *p)
 {
     dave_policy_init(p, "sandbox-limpio");
+    p->ncpu = 8;     /* el orquestador lo pisa con el de la persona Windows */
+    p->ram_bytes = 16ull << 30;   /* idem · un escritorio comun */
     dave_policy_add(p, DAVE_HOOK_PROCINFO, f_no_debugger, NULL, "sin-depurador");
-    dave_policy_add(p, DAVE_HOOK_SYSINFO,  f_normal_machine, NULL, "maquina-normal");
+    dave_policy_add(p, DAVE_HOOK_SYSINFO,  f_normal_machine, &p->ncpu, "maquina-normal");
     dave_policy_add(p, DAVE_HOOK_TIMING,   f_timing_jitter,
                     &g_clean_timing, "timing-coherente");
     dave_policy_add(p, DAVE_HOOK_TIMING,   f_timing_coherent,
@@ -540,6 +545,7 @@ void dave_policy_clean_sandbox(dave_policy_t *p)
 void dave_policy_honey(dave_policy_t *p)
 {
     dave_policy_init(p, "honey-environment");
+    p->ncpu = 1;     /* «la maquina de un analista»: una VM de un nucleo */
     dave_policy_add(p, DAVE_HOOK_PROCINFO, f_yes_debugger, NULL, "con-depurador");
     dave_policy_add(p, DAVE_HOOK_SYSINFO,  f_analyst_machine, NULL, "maquina-analista");
     /* El timing NO se toca a proposito · la politica honey quiere que el
@@ -592,7 +598,12 @@ int dave_policy_add_feature(dave_policy_t *p, int idx)
     if (!m) return -1;
     const functor_binding_t *b = binding_for(m->key);
     if (!b) return -1;      /* feature sin funtor · el registro y el binding se separaron */
-    return dave_policy_add(p, m->cat, b->fn, b->user, b->audit) ? 0 : -2;
+    /* La maquina que se presenta es un HECHO de la politica, no solo de un funtor: con «maquina-normal» o «maquina-analista» la caja
+     * fija ese numero en el PEB, la pagina compartida y el entorno (dave_policy_n_processors). */
+    void *user = b->user;
+    if (b->fn == f_normal_machine)  { if (!p->ncpu) p->ncpu = 8; if (!p->ram_bytes) p->ram_bytes = 16ull << 30; user = &p->ncpu; }
+    if (b->fn == f_analyst_machine) p->ncpu = 1;
+    return dave_policy_add(p, m->cat, b->fn, user, b->audit) ? 0 : -2;
 }
 
 void dave_policy_from_mask(dave_policy_t *p, uint64_t mask)
@@ -602,18 +613,27 @@ void dave_policy_from_mask(dave_policy_t *p, uint64_t mask)
         if (mask & (1ull << i)) dave_policy_add_feature(p, i);
 }
 
+uint32_t dave_policy_n_processors(const dave_policy_t *p) { return p ? p->ncpu : 0; }
+uint64_t dave_policy_ram_bytes(const dave_policy_t *p) { return p ? p->ram_bytes : 0; }
+int dave_policy_desktop(const dave_policy_t *p)
+{
+    for (int i = 0; p && i < p->n[DAVE_HOOK_SYSINFO]; ++i)
+        if (p->f[DAVE_HOOK_SYSINFO][i].fn == f_normal_machine) return 1;
+    return 0;
+}
+
 void dave_policy_peb_values(dave_policy_t *p,
                             uint8_t *being_debugged, uint32_t *nt_global_flag)
 {
     /* Sin politica: proceso normal. */
     uint8_t bd = 0; uint32_t ngf = 0;
-    if (p && p->name) {
-        if (strcmp(p->name, "honey-environment") == 0) {
+    /* Por el FUNTOR y no por el nombre: una politica compuesta por el operador con «con-depurador» tiene que decir lo mismo en el PEB
+     * que en ProcessDebugPort.  La honey lo trae; la limpia y cualquier otra sin el: 0, 0. */
+    for (int i = 0; p && i < p->n[DAVE_HOOK_PROCINFO]; ++i)
+        if (p->f[DAVE_HOOK_PROCINFO][i].fn == f_yes_debugger) {
             bd = 1;    /* «si me estan depurando» */
             ngf = 0x70; /* FLG_HEAP_ENABLE_TAIL_CHECK|FREE_CHECK|VALIDATE_PARAMETERS */
         }
-        /* «sandbox-limpio» y cualquier otra: 0, 0 · ya es el default. */
-    }
     if (being_debugged)   *being_debugged = bd;
     if (nt_global_flag)   *nt_global_flag = ngf;
 }

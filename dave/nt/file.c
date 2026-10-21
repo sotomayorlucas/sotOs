@@ -499,6 +499,13 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
          * Un archivo de System32 pertenece a TrustedInstaller: ni un administrador sin elevar puede abrirlo para
          * escribir, borrarlo ni sobreescribirlo.  Un directorio del arbol SI se abre (hay que poder crear adentro);
          * lo que no se puede es borrarlo ni renombrarlo, y eso se decide en NtSetInformationFile. */
+        /* LA IMAGEN QUE CORRE · esta mapeada: abrirla para escribir (o sobreescribirla) es SHARING_VIOLATION, como en Windows. */
+        if (f->ext) {
+            uint32_t want = (uint32_t)dave_ht_expand_generic(DAVE_OBJ_FILE, (dave_access_t)args[1]);
+            if ((want & DAVE_FS_MODIFY_BITS) || (opts & 0x00001000u) ||
+                disp == DAVE_FILE_OVERWRITE || disp == DAVE_FILE_OVERWRITE_IF || disp == DAVE_FILE_SUPERSEDE)
+                return DAVE_STATUS_SHARING_VIOLATION;
+        }
         if (f->tree && !f->is_dir) {
             uint32_t want = (uint32_t)dave_ht_expand_generic(DAVE_OBJ_FILE, (dave_access_t)args[1]);
             if ((want & DAVE_FS_MODIFY_BITS) || (opts & 0x00001000u) ||
@@ -1001,7 +1008,7 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         uint32_t at = 0;
         if (c->mem.read(c->mem.user, args[2] + 32, &at, 4) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
-        if (f->tree) return DAVE_STATUS_ACCESS_DENIED;         /* el arbol de Windows es de solo lectura */
+        if (f->tree || f->ext) return DAVE_STATUS_ACCESS_DENIED;         /* el arbol de Windows es de solo lectura */
         fs_clock(c);
         /* LAS FECHAS · un cero es «no la toques» y un -1 es «no la actualices mas»: ninguno es una fecha.  Cualquier otro
          * valor SI lo es, y es lo primero que cambia una muestra que quiere que sus archivos parezcan viejos (timestomping). */
@@ -1054,7 +1061,7 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         if (c->mem.read(c->mem.user, args[2], &eof, 8) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
         if (eof & 0x8000000000000000ull) return DAVE_STATUS_INVALID_PARAMETER;
-        if (f->tree) return DAVE_STATUS_ACCESS_DENIED;         /* el arbol de Windows es de solo lectura */
+        if (f->tree || f->ext) return DAVE_STATUS_ACCESS_DENIED;         /* el arbol de Windows es de solo lectura */
         if (eof > dave_fs_cap(f)) return DAVE_STATUS_DISK_FULL;
         if (eof > f->size) memset(dave_fs_data(f) + f->size, 0,
                                   (size_t)(eof - f->size));
@@ -1095,7 +1102,7 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
           if (cst != DAVE_STATUS_SUCCESS) return cst; }
         fs_clock(c);
         /* El arbol de Windows no se renombra ni se enlaza: son archivos de sistema. */
-        if (f->tree) return DAVE_STATUS_ACCESS_DENIED;
+        if (f->tree || f->ext) return DAVE_STATUS_ACCESS_DENIED;
         { char par[DAVE_FS_NAME_MAX];
           if (fs_parent(name, par, sizeof(par)) && dave_fs_dirkind(c->fs, par) != 1)
               return DAVE_STATUS_OBJECT_PATH_NOT_FOUND; }
@@ -1258,7 +1265,7 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         if (f->attrs & DAVE_FILE_ATTRIBUTE_READONLY)
             return DAVE_STATUS_CANNOT_DELETE;
         /* Ni un archivo ni un directorio del arbol de Windows se borran · son de TrustedInstaller. */
-        if (f->tree) return DAVE_STATUS_ACCESS_DENIED;
+        if (f->tree || f->ext) return DAVE_STATUS_ACCESS_DENIED;
         /* UN ARCHIVO MAPEADO NO SE PUEDE BORRAR · STATUS_CANNOT_DELETE mientras viva una seccion respaldada por el, tenga handle o solo vistas
          * (file.c:3697-3745).  Es como un ejecutable en uso se defiende de su propio borrado. */
         if (!f->is_dir && c->objs && dave_objs_file_mapped(c->objs, f->obj_id)) return DAVE_STATUS_CANNOT_DELETE;
@@ -1863,7 +1870,7 @@ static uint32_t nt_delete_file(void *ctx, const uint64_t *args, uint64_t *out)
         if (fs_parent(canon, par, sizeof(par)) && dave_fs_dirkind(c->fs, par) != 1) return DAVE_STATUS_OBJECT_PATH_NOT_FOUND;
         return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
     }
-    if (f->tree) return DAVE_STATUS_ACCESS_DENIED;
+    if (f->tree || f->ext) return DAVE_STATUS_ACCESS_DENIED;
     if (f->delete_pending) return DAVE_STATUS_DELETE_PENDING;
     if (f->attrs & DAVE_FILE_ATTRIBUTE_READONLY) return DAVE_STATUS_CANNOT_DELETE;
     if (!f->is_dir && c->objs && dave_objs_file_mapped(c->objs, f->obj_id)) return DAVE_STATUS_CANNOT_DELETE;

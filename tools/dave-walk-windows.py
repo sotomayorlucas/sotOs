@@ -17,7 +17,7 @@ LO QUE SE CAMINA Y LO QUE NO (y por que)
   · directorios inmensos que no cambian lo que se ve (`WinSxS`, `DriverStore`, `servicing`...) entran como directorio SIN hijos, con el tope de entradas dicho.
 
 USO
-    tools/dave-walk-windows.py /mnt/windows [--out tools/data/wintree.tsv] [--max-entries 30000] [--user user]
+    tools/dave-walk-windows.py /mnt/windows [--out tools/data/wintree.tsv] [--max-entries 30000] [--user <el de la persona Windows>]
 """
 import argparse, hashlib, os, struct, sys, time
 
@@ -51,6 +51,18 @@ SYSTEM_USERS = {"public", "default", "all users", "default user", "desktop.ini"}
 
 PE_SUB = {1: "sys", 2: "gui", 3: "exe", 9: "gui"}
 
+
+
+def persona_user():
+    """El perfil que se arma es el del usuario de la persona Windows (persona/*.toml con os = "windows"): el mismo nombre que dan
+    USERNAME, USERPROFILE y LookupAccountSidW en daVE.  Un solo lugar para el hecho."""
+    import glob
+    here = os.path.dirname(os.path.abspath(__file__))
+    for f in sorted(glob.glob(os.path.join(here, "..", "persona", "*.toml"))):
+        kv = dict(_re.findall(r'^(\w+)\s*=\s*"([^"]*)"', open(f, encoding="utf-8").read(), _re.M))
+        if kv.get("os") == "windows" and kv.get("user"):
+            return kv["user"]
+    return "user"
 
 def pe_kind(path):
     try:
@@ -303,7 +315,7 @@ def main():
     ap.add_argument("root")
     ap.add_argument("--out", default=os.path.join(HERE, "data", "wintree.tsv"))
     ap.add_argument("--max-entries", type=int, default=30000)
-    ap.add_argument("--user", default="user")
+    ap.add_argument("--user", default=persona_user())
     a = ap.parse_args()
     root = a.root.rstrip("/")
     if not os.path.isdir(os.path.join(root, "Windows")) and not os.path.isdir(os.path.join(root, "windows")):

@@ -76,6 +76,7 @@ typedef struct {
 
 typedef struct {
     char name[PERSONA_STR_MAX];        /* como se llama ESTA persona */
+    char os[PERSONA_STR_MAX];          /* "windows" para la que proyecta daVE · vacio = Linux */
 
     /* identidad */
     char hostname[PERSONA_STR_MAX];
@@ -88,6 +89,7 @@ typedef struct {
     /* tiempo · dos instantes absolutos, no una duracion */
     int64_t boot_time;
     int64_t wall_clock;
+    char timezone[PERSONA_STR_MAX];    /* la zona de Windows por su nombre de clave («Central Standard Time (Mexico)») · vacio = UTC */
 
     /* maquina */
     int32_t  ncpu;
@@ -133,6 +135,9 @@ int            persona_load(const char *text, uint32_t len);
 const char    *persona_load_err(int rc);
 int            persona_select(const char *name);
 const Persona *persona_active(void);
+/* La persona WINDOWS (os = "windows") · la que proyecta daVE: usuario, maquina, dominio, perfil.  NULL si no hay.  No es nunca la
+ * activa por defecto: las sesiones Linux no la ven. */
+const Persona *persona_windows(void);
 int            persona_count(void);
 const Persona *persona_at(int i);
 

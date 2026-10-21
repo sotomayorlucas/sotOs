@@ -271,9 +271,10 @@ int main(void)
             "con el RIP de retorno como handle, falla · r10 no daba igual");
         chk(e2e_n == 0, "y no imprime nada");
 
-        /* Un numero que existe en Windows y daVE no modela NO se despacha. */
+        /* Un numero que existe en Windows y daVE no modela NO se despacha.  Era NtAccessCheck (0) hasta que 7f1290f6 le dio
+         * modelo; los puertos LPC siguen sin el. */
         dave_nt_stats_reset();
-        f.r10 = h; f.rax = 0;    /* NtAccessCheck */
+        f.r10 = h; f.rax = 2;    /* NtAcceptConnectPort */
         chk(dave_nt_dispatch_frame(&CTX, 26100, &f, &CTX.mem, &out)
                 == DAVE_NT_STATUS_INVALID_SYSCALL, "sin modelar → INVALID_SYSCALL");
         chk(dave_nt_stats()->unmodeled_raw == 1, "contado, y con su nombre");

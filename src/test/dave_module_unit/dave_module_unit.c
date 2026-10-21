@@ -40,7 +40,7 @@ static uint8_t MOD[DAVE_MODULE_MIN_SIZE];
 static dave_module_info_t INFO;
 
 /* Lo que ve el lector · un espejo de la tabla de exportaciones. */
-#define MAXE 1024  /* ntdll exporta ~790 (K1: un stub por cada syscall del build + lo que piden las DLL) · el tope estaba en 256, despues 512, y
+#define MAXE 2048  /* ntdll exporta ~790 (K1: un stub por cada syscall del build + lo que piden las DLL) · el tope estaba en 256, despues 512, y
                      * el recorrido se cortaba EN SILENCIO: el grupo contaba 101
                      * nativas donde hay 130, y la asercion culpaba al
                      * constructor. */
@@ -317,8 +317,10 @@ int main(void)
         /* RtlNtStatusToDosError ESTABA aqui y se GRADUO: ahora se compila.
            Que esta asercion se rompiera al graduarla es lo correcto — mide
            quien esta en la lista, no un nombre cualquiera. */
-        uint32_t a = getproc("LdrProcessRelocationBlock");
-        uint32_t bq = getproc("DbgUiGetThreadDebugObject");
+        /* LdrProcessRelocationBlock tambien se graduo (rtl.c la mide), y DbgUiGet/SetThreadDebugObject (lote 11): el ejemplo es
+           otra de la lista. */
+        uint32_t a = getproc("RtlInitializeResource");
+        uint32_t bq = getproc("RtlDeleteResource");
         chk(a != 0 && bq != 0, "las no-implementadas se exportan igual");
         chk(a == bq && a == dave_module_notimpl_rva(),
             "y todas apuntan al mismo stub · comparten respuesta");
