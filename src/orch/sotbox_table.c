@@ -1053,13 +1053,24 @@ static void zombie_put(int pid, uint32_t proc_id, int display_pid, int exit_code
         }
     }
     /* Full · evict the OLDEST waiting zombie (smallest seq) so the NEW exit is
-     * never lost — the newest exit is the one most likely to be waited on. */
-    int oldest = 0;
-    for (int i = 1; i < MAX_ZOMBIES; ++i)
-        if (g_zombies[i].seq < g_zombies[oldest].seq) oldest = i;
+     * never lost — the newest exit is the one most likely to be waited on.
+     * Primero la HISTORIA: una entrada con parent_pid 0 (una caja de primer nivel, la lanzo orch) no la cosecha
+     * ningun wait4 (zombie_owned_by) y queda solo para `sotctl list`.  Las cajas de la vitrina de daVE del arranque
+     * llenaban la tabla y cada salida siguiente desalojaba la mas vieja, aunque fuera el hijo que un shell todavia
+     * iba a esperar.  Desalojar historia no se anuncia; perder el estado de un hijo, si. */
+    int oldest = -1;
+    for (int i = 0; i < MAX_ZOMBIES; ++i)
+        if (g_zombies[i].parent_pid == 0 && (oldest < 0 || g_zombies[i].seq < g_zombies[oldest].seq)) oldest = i;
+    const int history = oldest >= 0;
+    if (!history) {
+        oldest = 0;
+        for (int i = 1; i < MAX_ZOMBIES; ++i)
+            if (g_zombies[i].seq < g_zombies[oldest].seq) oldest = i;
+    }
     ++g_zombies_evicted;
-    printf("[sotbox] zombie table full · evicted oldest pid=%d (evicted %lu total) to record pid=%d\n",
-           g_zombies[oldest].pid, (unsigned long)g_zombies_evicted, pid);
+    if (!history)
+        printf("[sotbox] zombie table full · evicted oldest pid=%d (evicted %lu total) to record pid=%d\n",
+               g_zombies[oldest].pid, (unsigned long)g_zombies_evicted, pid);
     g_zombies[oldest].pid        = pid;
     g_zombies[oldest].proc_id    = proc_id;
     g_zombies[oldest].display_pid= display_pid;
