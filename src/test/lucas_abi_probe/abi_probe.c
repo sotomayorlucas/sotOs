@@ -842,6 +842,17 @@ static void t_futex_abs_timeout(void)
     check("futex-abs-timeout"); outs("rc="); errname(r); outs(" ontime="); outd(dt >= 250 && dt < 1500); endl();
 }
 
+/* open devuelve el descriptor libre MAS BAJO, 0 incluido: `close(0); open("/dev/null")` deja /dev/null en la entrada
+ * estandar (ash lo hace con cada trabajo en segundo plano de un shell no interactivo). */
+static void t_open_lowest_fd(void)
+{
+    i64 saved = S1(N_dup, 0);
+    (void)S1(N_close, 0);
+    i64 fd = S3(N_open, "/dev/null", 0, 0);
+    (void)S2(N_dup2, saved, 0); (void)S1(N_close, saved);
+    if (fd > 0) (void)S1(N_close, fd);
+    check("open-lowest-fd"); outs("fd="); outd(fd); endl();
+}
 int cmain(long argc, char **argv)
 {
     my_pid = S0(N_getpid);
@@ -861,7 +872,7 @@ int cmain(long argc, char **argv)
     t_timerfd_fork(); t_pidfd_getfd(); t_cputime(); t_timer_cputime(); t_itimer_virtual(); t_inotify_more(dir);
     t_stop_nanosleep_resume(); t_stop_poll_resume(); t_stop_epoll_eintr(); t_poll_signal_eintr(0); t_poll_signal_eintr(1);
     t_cpu_split(); t_cpu_children(); t_pidfd_getfd_kinds(dir); t_eventfd_block();
-    t_abs_sleep_after_eintr(); t_futex_abs_timeout();
+    t_abs_sleep_after_eintr(); t_futex_abs_timeout(); t_open_lowest_fd();
     (void)S1(N_rmdir, dir);
     outs("DONE\n"); oflush();
     return 0;

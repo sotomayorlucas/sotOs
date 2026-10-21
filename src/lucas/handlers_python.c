@@ -617,7 +617,7 @@ int64_t lucas_sys_signalfd4(lucas_state_t *st,
     }
 
     fd = -1;
-    for (int i = 3; i < lucas_fd_limit(st); ++i)
+    for (int i = 0; i < lucas_fd_limit(st); ++i)
         if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) { fd = i; break; }
     if (fd < 0) return -(int64_t)24;  /* -EMFILE */
 
@@ -648,7 +648,7 @@ int64_t lucas_sys_eventfd2(lucas_state_t *st,
         return -(int64_t)LX_EINVAL;
 
     int fd = -1;
-    for (int i = 3; i < lucas_fd_limit(st); ++i) {
+    for (int i = 0; i < lucas_fd_limit(st); ++i) {
         if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) { fd = i; break; }
     }
     if (fd < 0) return -(int64_t)24;  /* -EMFILE */

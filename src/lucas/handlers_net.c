@@ -306,7 +306,7 @@ int lucas_copy_to_client(struct lucas_state *st, uintptr_t client_vaddr,
  * Returns the new fd index, or -(int)LX_EMFILE on exhaustion. */
 static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol)
 {
-    for (int i = 3; i < lucas_fd_limit(st); ++i) {
+    for (int i = 0; i < lucas_fd_limit(st); ++i) {
         if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) {
             st->fds[i].kind   = LUCAS_FD_SOCKET;
             st->fds[i].pipe   = NULL;
@@ -959,7 +959,7 @@ static void unix_scm_deliver(lucas_state_t *st, int ci, uint8_t server_end,
          * time — no extra add / no release).  A socket-channel end also re-homes
          * its owner slot to the receiver. */
         int nf = -1;
-        for (int m = 3; m < LUCAS_MAX_FDS; ++m)
+        for (int m = 0; m < LUCAS_MAX_FDS; ++m)
             if (st->fds[m].kind == LUCAS_FD_INVALID && !st->fds[m].is_std) { nf = m; break; }
         if (nf >= 0) {
             st->fds[nf] = ch->scm[E][i].held_fd;     /* full transfer */
