@@ -457,10 +457,10 @@ re-executes its `NtDelayExecution`/`NtWaitFor*` with the full relative timeout
 (Windows would keep the absolute one: stated).  The parent sees it through
 `wait4`/`waitid`/`SIGCHLD` exactly as for a Linux child.
 
-Still declared, not solved: a futex wait and a pipe read are not interrupted by
-a signal with a handler (the signal is delivered when they return); a stopped
-daVE wait restarts its relative timeout; `RUSAGE_THREAD` splits user and system
-exactly but `/proc/<pid>/task/<tid>/stat` does not exist.
+Still declared, not solved: a stopped daVE wait restarts its relative timeout;
+`RUSAGE_THREAD` splits user and system exactly but `/proc/<pid>/task/<tid>/stat`
+does not exist.  (A futex wait and a pipe read were on this list until
+2026-10-21; see the last section.)
 
 ## 2026-10-11 · what a simulated pentest found, and what it fixed
 
@@ -519,3 +519,42 @@ top.  Three files that looped over boxes (`handlers_misc.c`, `inotify.c`, `timer
 **Still declared.**  A finished child is not shown as a zombie in `/proc` before its parent waits.  `/var/log` is empty
 although `syslogd` appears in `ps`.  `mkfifo` is `EPERM`.  The lateral pivot runs as root whatever user the
 attacker names.  The reverse shells connect to the egress sinkhole, which is the intended containment.
+
+## 2026-10-21 · what the seL4 branch fixed after the port, back here
+
+The seL4 branch (`demo/sel4-arsenal-eu`) took the third batch above and found more while running it under
+`sysfuzz` and the probe.  Each piece below was checked on this branch first, against the same test.
+
+**A pipe read/write and `FUTEX_WAIT` are interrupted by a handler.**  Linux restarts both with `SA_RESTART`
+and returns `EINTR` otherwise (signal(7)), with one exception: a `FUTEX_WAIT` with a timeout goes through
+`restart_block`, which after a handler is `EINTR` even with `SA_RESTART`.  Here a handler waited for data or a
+`FUTEX_WAKE`.  `lucas_signals_wake_parked` now cuts them (`lucas_pipe_cut_for_signal`,
+`lucas_futex_cut_for_signal`), with the register fix-up shared with the other parks (`lucas_signal_cut_regs`:
+`EINTR` and `rip` past the syscall, or untouched for a restart, then the signal frame with the waiting thread's
+mask).  A pipe only parks before moving a byte, so there is no partial count to return.  Probe cases
+`pipe-signal-*`, `futex-signal-*`.
+
+**`rt_sigreturn` without a frame is `SIGSEGV`.**  It kept the registers, so the thread re-ran `rt_sigreturn`
+forever (`sysfuzz`, seed 0x5201: ten children at once, each until the watchdog killed it).  Probe case
+`sigreturn-noframe`.
+
+**`kill(1, sig)` reaches init, not slot 0.**  A raw 1..16 was taken as an internal pid: a fuzz child's
+`kill(1, SIGHUP)` killed the attacker's shell, the ordered teardown took every process sharing its text, and
+the session fell back to the operator console.  Now a small pid is the persona's (init, kernel threads): 0
+without effect for root, `EPERM` otherwise, `ESRCH` if the persona does not show it.  The same teardown freed a
+sleeping sharer's permanent nanosleep cslot twice (`capinv double-free-cslot`): it has the guard
+`lucas_proc_terminate_by_signal` already had.
+
+**A syscall writing into the program's text is `EFAULT`,** as `copy_to_user` would be, unless the guest made
+that page writable with `mprotect`.  orch's own fills (zeroing, file-map reseeds, text repair) use
+`lucas_copy_to_client_raw`.  Probe case `read-into-text`.
+
+**A non-canonical FS/GS base is `EPERM`** in `arch_prctl` and `clone(CLONE_SETTLS)` (`LX_TASK_SIZE_MAX`).  The
+kernel validated the FS base on every path but took a GS base through `REGS_WRITE` unchecked and loaded it with
+`wrmsr` at the next switch; it now refuses one above `USER_TOP`.  Probe case `archprctl-noncanon`.
+
+**A child outlives the owner of its text** (`sotbox_fork_text_detach`, see `docs/v1.0-known-limitations.md`),
+and **the lowest free descriptor includes 0..2**: `close(0); open("/dev/null")` returned 3, and ash runs every
+background job of a non-interactive shell with exactly that, so each `cmd &` in a script died with "can't open
+'/dev/null'".  Probe cases `orphan-survives-owner`, `open-lowest-fd`.
+

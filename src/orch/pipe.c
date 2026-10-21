@@ -23,6 +23,7 @@
 #include <stdbool.h>
 
 #include <sot/types.h>
+#include <sot/ipc.h>
 
 /* ---- Pool ---------------------------------------------------------------- */
 
@@ -208,6 +209,8 @@ static int pipe_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
 
 /* ---- Waiter wake-ups ------------------------------------------------------ */
 
+static void pipe_park_forget(lucas_state_t *st);
+
 /* Unblock register write + Send pattern: shared by wake_readers/writers. */
 static void pipe_resume_sotbox(lucas_state_t *st, int64_t retval) {
     /* Resume via the DEDICATED pipe cap and the DEDICATED pipe TCB — not
@@ -216,6 +219,33 @@ static void pipe_resume_sotbox(lucas_state_t *st, int64_t retval) {
      * thread entirely (see state.h pipe_reply_cap / pipe_parked_tcb). */
     lucas_park_resume(st->pipe_parked_tcb ? st->pipe_parked_tcb : st->client_tcb,
                       st->pipe_reply_cap, retval);
+    pipe_park_forget(st);
+}
+
+/* Una señal con handler corta la espera de un lector o un escritor estacionado: EINTR, o con SA_RESTART la syscall
+ * se reejecuta al volver del handler (y se vuelve a estacionar si el pipe sigue igual).  Solo se estaciona sin haber
+ * movido un byte (lucas_pipe_read/write devuelven lo parcial antes), asi que no hay cuenta parcial que devolver. */
+int lucas_pipe_cut_for_signal(lucas_state_t *st, int sig, int restart) {
+    extern void lucas_signal_cut_regs(lucas_state_t *, sot_cap_t, sot_UserContext *, int64_t, int);
+    extern int  lucas_signal_runs_on(lucas_state_t *, sot_cap_t, int);
+    if (!st || !st->waiting_pipe || !st->pipe_reply_cap) return 0;
+    sot_cap_t tcb = st->pipe_parked_tcb ? st->pipe_parked_tcb : st->client_tcb;
+    if (!lucas_signal_runs_on(st, tcb, sig)) return 0;
+    sot_UserContext regs;
+    if (gt_read_regs(tcb, 18, &regs) == 0) {
+        lucas_signal_cut_regs(st, tcb, &regs, -(int64_t)4 /* EINTR */, restart);
+        gt_write_regs(tcb, 18, &regs);
+    }
+    sot_msg_t m = {0};
+    sot_msg_init(&m, 0);
+    sot_msg_send(st->pipe_reply_cap, &m);
+    printf("[pipe] pid=%d · espera de %s %s por una señal\n", st->synthetic_pid,
+           st->pipe_wait_kind == 2 ? "escritura" : "lectura", restart ? "reiniciada (SA_RESTART)" : "cortada (EINTR)");
+    pipe_park_forget(st);
+    return 1;
+}
+
+static void pipe_park_forget(lucas_state_t *st) {
     gm_slot_free(st, st->pipe_reply_cap);
     st->pipe_reply_cap     = 0;
     st->pipe_parked_tcb    = 0;

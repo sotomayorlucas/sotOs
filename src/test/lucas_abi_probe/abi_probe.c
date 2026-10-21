@@ -842,6 +842,48 @@ static void t_futex_abs_timeout(void)
     check("futex-abs-timeout"); outs("rc="); errname(r); outs(" ontime="); outd(dt >= 250 && dt < 1500); endl();
 }
 
+/* read de un pipe vacio y FUTEX_WAIT, cortados por una señal con handler.  Sin SA_RESTART los dos dan EINTR.  Con
+ * SA_RESTART el read se reinicia y lee el byte que el padre escribe despues; el FUTEX_WAIT con plazo (1 s) NO: Linux
+ * lo retoma por restart_block, que con handler es EINTR.  El codigo de salida del hijo lo dice: 4 = EINTR, 1 = leyo,
+ * 5 = ETIMEDOUT, +10 si corrio el handler. */
+static void t_pipe_signal(int restart)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 p = S0(N_fork);
+    if (p == 0) { reset(); install(10, restart); (void)S1(N_close, pfd[1]); char c = 0;
+                  i64 r = S3(N_read, pfd[0], &c, 1); (void)S1(N_exit_group, (r == -4 ? 4 : r == 1 && c == 'x' ? 1 : 9) + (g_ran ? 10 : 0)); }
+    (void)S1(N_close, pfd[0]);
+    sleep_ms(150); (void)S2(N_kill, p, 10);
+    if (restart) { sleep_ms(150); (void)S3(N_write, pfd[1], "x", 1); }
+    i64 st = wait_status(p, 0, 0);
+    (void)S1(N_close, pfd[1]);
+    check(restart ? "pipe-signal-restart" : "pipe-signal-eintr"); outs("code="); outd((st >> 8) & 0xff); endl();
+}
+static void t_futex_signal(int restart)
+{
+    i64 p = S0(N_fork);
+    if (p == 0) { reset(); install(10, restart); static volatile i32 word = 0; struct ts rel = { 1, 0 };
+                  i64 r = sc(N_futex, (i64)&word, 0 /*FUTEX_WAIT*/ | 128 /*PRIVATE*/, 0, (i64)&rel, 0, 0);
+                  (void)S1(N_exit_group, (r == -4 ? 4 : r == -110 ? 5 : 9) + (g_ran ? 10 : 0)); }
+    sleep_ms(150); (void)S2(N_kill, p, 10);
+    i64 st = wait_status(p, 0, 0);
+    check(restart ? "futex-signal-restart" : "futex-signal-eintr"); outs("code="); outd((st >> 8) & 0xff); endl();
+}
+/* FUTEX_WAIT SIN plazo y SA_RESTART: se reinicia (-ERESTARTSYS) y lo termina una SIGALRM sin SA_RESTART a los 600 ms.
+ * code = 4 si EINTR, +20 si duro mas de 450 ms (el SIGUSR1 de los 150 no lo corto), +10 si corrieron los dos handlers. */
+static void t_futex_signal_nodeadline(void)
+{
+    i64 p = S0(N_fork);
+    if (p == 0) { reset(); install(10, 1); install(14, 0); static volatile i32 word = 0;
+                  struct { i64 is, ius, vs, vus; } it = { 0, 0, 0, 600000 }; (void)S3(N_setitimer, 0, &it, 0);
+                  i64 t0 = now_ms(); i64 r = sc(N_futex, (i64)&word, 0 /*FUTEX_WAIT*/ | 128 /*PRIVATE*/, 0, 0, 0, 0);
+                  i64 dt = now_ms() - t0;
+                  (void)S1(N_exit_group, (r == -4 ? 4 : 9) + (dt >= 450 ? 20 : 0) + (g_ran == 2 ? 10 : 0)); }
+    sleep_ms(150); (void)S2(N_kill, p, 10);
+    i64 st = wait_status(p, 0, 0);
+    check("futex-signal-restart-nodeadline"); outs("code="); outd((st >> 8) & 0xff); endl();
+}
+
 /* open devuelve el descriptor libre MAS BAJO, 0 incluido: `close(0); open("/dev/null")` deja /dev/null en la entrada
  * estandar (ash lo hace con cada trabajo en segundo plano de un shell no interactivo). */
 static void t_open_lowest_fd(void)
@@ -947,6 +989,7 @@ int cmain(long argc, char **argv)
     t_stop_nanosleep_resume(); t_stop_poll_resume(); t_stop_epoll_eintr(); t_poll_signal_eintr(0); t_poll_signal_eintr(1);
     t_cpu_split(); t_cpu_children(); t_pidfd_getfd_kinds(dir); t_eventfd_block();
     t_abs_sleep_after_eintr(); t_futex_abs_timeout();
+    t_pipe_signal(0); t_pipe_signal(1); t_futex_signal(0); t_futex_signal(1); t_futex_signal_nodeadline();
     t_open_lowest_fd(); t_orphan_survives();
     t_archprctl_noncanon(); t_read_into_text(); t_sigreturn_noframe();
     (void)S1(N_rmdir, dir);

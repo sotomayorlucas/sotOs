@@ -1098,6 +1098,34 @@ int lucas_signals_first_deliverable(lucas_state_t *st)
  * no se toca ni rax ni rip: el hilo vuelve del handler SOBRE la instruccion
  * syscall con el numero todavia en rax y la reejecuta, que es exactamente como
  * Linux implementa ERESTARTSYS.  nanosleep y sigsuspend nunca se reinician. */
+/* Los registros de un hilo cuya espera corta una señal: sin SA_RESTART la syscall vuelve rc (-EINTR); con SA_RESTART
+ * rax y rip quedan como estaban y el hilo reejecuta la syscall al volver del handler.  Despues el marco de la señal,
+ * con la mascara del hilo que esperaba (no la del ultimo que fallo).  La usan las esperas de lucas_park_* (abajo), la
+ * de pipe (orch/pipe.c) y la de futex (threading.c): una sola vez esta logica, que es la parte facil de escribir mal. */
+void lucas_signal_cut_regs(lucas_state_t *st, sot_cap_t tcb, sot_UserContext *regs, int64_t rc, int restart)
+{
+    if (!restart) {
+        regs->rax  = (uint64_t)rc;
+        regs->rip += 2;
+    }
+    regs->rcx = regs->rip;
+    regs->r11 = regs->rflags;
+    sot_cap_t saved = st->cur_fault_tcb;
+    st->cur_fault_tcb = tcb;
+    if (st->n_pending > 0) (void)lucas_signals_try_deliver(st, regs);
+    st->cur_fault_tcb = saved;
+}
+
+/* ¿Corre el handler de `sig` en el hilo `tcb`?  Con SU mascara: un hilo que la bloquea sigue esperando. */
+int lucas_signal_runs_on(lucas_state_t *st, sot_cap_t tcb, int sig)
+{
+    sot_cap_t saved = st->cur_fault_tcb;
+    st->cur_fault_tcb = tcb;
+    const int r = sig_would_run_handler(st, sig);
+    st->cur_fault_tcb = saved;
+    return r;
+}
+
 static int park_wake_for_signal(lucas_state_t *st, int kind, int64_t rc, int restart)
 {
     sot_msg_t _m = {0};
@@ -1106,17 +1134,7 @@ static int park_wake_for_signal(lucas_state_t *st, int kind, int64_t rc, int res
     sot_cap_t tcb = st->parks[idx].tcb ? st->parks[idx].tcb : st->client_tcb;
     sot_UserContext regs;
     if (gt_read_regs(tcb, 18, &regs) == 0) {
-        if (!restart) {
-            regs.rax  = (uint64_t)rc;
-            regs.rip += 2;
-        }
-        regs.rcx = regs.rip;
-        regs.r11 = regs.rflags;
-        /* La mascara es la del hilo que parkeo, no la del ultimo que fallo. */
-        sot_cap_t saved = st->cur_fault_tcb;
-        st->cur_fault_tcb = tcb;
-        if (st->n_pending > 0) (void)lucas_signals_try_deliver(st, &regs);
-        st->cur_fault_tcb = saved;
+        lucas_signal_cut_regs(st, tcb, &regs, rc, restart);
         gt_write_regs(tcb, 18, &regs);
     }
     if (!lucas_park_wake(st, kind)) {
@@ -1174,6 +1192,13 @@ void lucas_signals_wake_parked(lucas_state_t *st, int sig)
     if (lucas_recv_wake_parked_eintr(st)) return;
     { extern bool lucas_console_wake_any_eintr(lucas_state_t *st);
       if (lucas_console_wake_any_eintr(st)) return; }   /* read, y tambien poll/select de consola */
+    /* read/write de un pipe y FUTEX_WAIT: Linux los reinicia con SA_RESTART y si no devuelven EINTR (signal(7)).  No
+     * se cortaban: el handler esperaba a que llegaran datos o un WAKE, y un `sleep 100 | cat` con un SIGALRM armado no
+     * veia nunca su alarma. */
+    { extern int lucas_pipe_cut_for_signal(lucas_state_t *, int, int);
+      if (lucas_pipe_cut_for_signal(st, sig, restart)) return; }
+    { extern int lucas_futex_cut_for_signal(lucas_state_t *, int, int);
+      if (lucas_futex_cut_for_signal(st, sig, restart)) return; }
     /* Nadie la estaba esperando: si la caja corre en usuario sin hacer syscalls, el
      * fault loop no la va a ver.  Se le entrega sobre sus registros (jobctl.c). */
     extern void lucas_signals_deliver_async(lucas_state_t *);
