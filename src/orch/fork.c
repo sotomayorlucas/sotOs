@@ -411,6 +411,59 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
     return shared;
 }
 
+/* EL HIJO SOBREVIVE AL DUEÑO DE SU TEXTO.
+ *
+ * Un hijo de fork ejecuta el TEXT+RODATA del dueño: copias RO de caps de frames de la arena del dueño
+ * (share_region_ro).  Cuando el dueño sale, su arena se revoca y esos frames dejan de existir, asi que
+ * sotbox_destroy mataba antes a cada compartidor (SIGKILL, 137).  En Linux un hijo sobrevive al padre: un
+ * `nohup cmd &` seguido de `exit`, o el doble fork de un demonio, terminaban en el acto aca, y eso se ve.
+ *
+ * Aca, antes del revoke, cada pagina compartida de `sh` se reemplaza por un frame NUEVO de su propia arena
+ * con el mismo contenido, mapeado igual (solo lectura y ejecutable, como en share_region_ro), y se borra la
+ * copia de la cap del dueño.  El invitado no corre mientras tanto (orch y las cajas comparten UN vCPU: el
+ * mismo supuesto que threading.c y jobctl.c), asi que el instante sin mapeo no lo ve nadie.  Cuesta un frame
+ * por pagina de texto (~270 para busybox) de la arena del hijo, y solo cuando el dueño se va primero.
+ * Devuelve las paginas copiadas, o -1 si algo fallo: el llamador cae al camino viejo (matarlo), porque el
+ * hijo puede haber quedado con parte del texto propio y parte del que se revoca. */
+int sotbox_fork_text_detach(lucas_state_t *sh)
+{
+    if (!sh || !sh->forked || sh->text_owner_slot < 0 || sh->ro_shared_hi <= sh->ro_shared_lo) return -1;
+    int copied = 0;
+    for (uintptr_t p = sh->ro_shared_lo & ~0xFFFUL; p < sh->ro_shared_hi; p += 4096) {
+        seL4_CPtr old = vspace_get_cap(&sh->client_vspace_abs, (void *)p);
+        if (!lucas_is_real_frame(old)) continue;               /* el padre no la tenia mapeada: no se compartio */
+        vspace_unmap_pages(&sh->client_vspace_abs, (void *)p, 1, seL4_PageBits, VSPACE_PRESERVE);
+        reservation_t res = vspace_reserve_range_at(&sh->client_vspace_abs, (void *)p, 4096, seL4_CanRead, 1);
+        if (res.res == NULL) { printf("[fork] text detach · reserve_at(0x%lx) fallo\n", (unsigned long)p); return -1; }
+        if (vspace_new_pages_at_vaddr(&sh->client_vspace_abs, (void *)p, 1, seL4_PageBits, res) != 0) {
+            printf("[fork] text detach · new_pages_at(0x%lx) fallo (arena llena?)\n", (unsigned long)p);
+            vspace_free_reservation(&sh->client_vspace_abs, res);
+            return -1;
+        }
+        vspace_free_reservation(&sh->client_vspace_abs, res);   /* el mapeo queda (ver share_region_ro) */
+        seL4_CPtr nw = vspace_get_cap(&sh->client_vspace_abs, (void *)p);
+        void *src = sel4utils_dup_and_map(sh->vka, sh->parent_vspace, old, seL4_PageBits);
+        void *dst = nw ? sel4utils_dup_and_map(sh->vka, sh->parent_vspace, nw, seL4_PageBits) : NULL;
+        if (!src || !dst) {
+            if (src) sel4utils_unmap_dup(sh->vka, sh->parent_vspace, src, seL4_PageBits);
+            if (dst) sel4utils_unmap_dup(sh->vka, sh->parent_vspace, dst, seL4_PageBits);
+            printf("[fork] text detach · dup_and_map(0x%lx) fallo\n", (unsigned long)p);
+            return -1;
+        }
+        memcpy(dst, src, 4096);
+        sel4utils_unmap_dup(sh->vka, sh->parent_vspace, dst, seL4_PageBits);
+        sel4utils_unmap_dup(sh->vka, sh->parent_vspace, src, seL4_PageBits);
+        /* la copia de la cap del dueño la habia sacado share_region_ro de sh->vka */
+        cspacepath_t cp;
+        vka_cspace_make_path(sh->vka, old, &cp);
+        vka_cnode_delete(&cp);
+        vka_cspace_free(sh->vka, old);
+        ++copied;
+    }
+    sh->text_owner_slot = -1;           /* ahora es dueño de su texto (sus hijos ya lo comparten de el) */
+    return copied;
+}
+
 /* Free the malloc'd vspace RESERVATION nodes a sotbox accreted during its life
  * (every brk/mmap routes through vspace_reserve_range_at, handlers_mem.c).  These
  * sel4utils_res_t nodes live in ORCH's morecore heap, NOT in the sotbox arena:

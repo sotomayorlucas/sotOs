@@ -2315,6 +2315,13 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         }
 
         st->client_vspace = 0;
+        /* Y DEJA DE COMPARTIR EL TEXTO DEL DUEÑO.  Un hijo de fork ejecutaba el TEXT del padre (copias RO de caps
+         * de la arena del dueño, share_region_ro) hasta este exec; con un vspace nuevo ya no le debe nada.  Seguir
+         * anotado como compartidor hacia que el desmontaje del dueño lo tratara como tal, y sus propios hijos
+         * heredaban ese dueño (text_owner_slot transitivo en fork.c) aunque su texto fuera de ESTA arena: cuando
+         * esta caja salia, nadie los desmontaba antes del revoke y morian en el primer ifetch. */
+        st->text_owner_slot = -1;
+        st->ro_shared_lo = st->ro_shared_hi = 0;
         memset(&st->client_vspace_abs,  0, sizeof(st->client_vspace_abs));
         memset(&st->client_vspace_data, 0, sizeof(st->client_vspace_data));
         st->brk_base          = 0;

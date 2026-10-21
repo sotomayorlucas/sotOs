@@ -855,6 +855,28 @@ static void t_open_lowest_fd(void)
     if (fd > 0) (void)S1(N_close, fd);
     check("open-lowest-fd"); outs("fd="); outd(fd); endl();
 }
+/* Un hijo sobrevive al padre que se va: el hijo de la sonda ejecuta /bin/sh, que deja un subshell en segundo plano
+ * y sale enseguida; el subshell escribe en el pipe un segundo despues.  En el señuelo ese subshell corre el TEXT del
+ * sh (copias de caps de su arena): al irse el sh se lo mataba con el; ahora se le copia el texto.  Linux: "vivo". */
+static void t_orphan_survives(void)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 p = S0(N_fork);
+    if (p == 0) {
+        (void)S2(N_dup2, pfd[1], 1); (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+        const char *av[4] = { "sh", "-c", "(sleep 1; echo vivo) & exit 0", 0 };
+        const char *ev[2] = { "PATH=/usr/bin:/bin", 0 };
+        (void)S3(N_execve, "/bin/sh", av, ev);
+        (void)S1(N_exit_group, 127);
+    }
+    (void)S1(N_close, pfd[1]);
+    i64 st = wait_status(p, 0, 0);
+    char b[16]; memset(b, 0, sizeof b);
+    i64 n = S3(N_read, pfd[0], b, sizeof b - 1);   /* vuelve con "vivo\n", o con 0 si el subshell murio */
+    (void)S1(N_close, pfd[0]);
+    check("orphan-survives-owner"); outs("sh="); outd((st >> 8) & 0xff); outs(" vivo="); outd(n == 5 && b[0] == 'v'); endl();
+}
+
 int cmain(long argc, char **argv)
 {
     my_pid = S0(N_getpid);
@@ -875,7 +897,7 @@ int cmain(long argc, char **argv)
     t_abs_sleep_after_eintr(); t_futex_abs_timeout();
     t_pipe_signal(0); t_pipe_signal(1); t_futex_signal(0); t_futex_signal(1); t_futex_signal_nodeadline();
     t_stop_nanosleep_resume(); t_stop_poll_resume(); t_stop_epoll_eintr(); t_poll_signal_eintr(0); t_poll_signal_eintr(1);
-    t_pidfd_getfd_kinds(dir); t_eventfd_block(); t_open_lowest_fd();
+    t_pidfd_getfd_kinds(dir); t_eventfd_block(); t_open_lowest_fd(); t_orphan_survives();
     (void)S1(N_rmdir, dir);
     outs("DONE\n"); oflush();
     return 0;
