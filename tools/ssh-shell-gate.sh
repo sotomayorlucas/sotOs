@@ -107,7 +107,10 @@ echo "=== SSH channel Phase-A gate ==="
 fail=0
 sg() { LC_ALL=C grep -ac "$1" "$SLOG"; }
 cg() { LC_ALL=C grep -aic "$1" "$CLOG"; }
-creds=$(sg '\[synth-srv\] SSH cred conn=')
+# Sin el prefijo `[synth-srv]`: synth-srv escribe en el serial a la vez que orch, y la traza NT de la vitrina de
+# daVE del arranque llego a partir esa linea («[synth[dave] nt · …» y en la siguiente «-srv] SSH cred conn=1 …»):
+# la captura estaba y el gate decia que no.  `SSH cred conn=N user=` solo lo escribe synth-srv.
+creds=$(sg 'SSH cred conn=[0-9]* user=')
 [ "$creds" -ge 1 ] && echo "PASS · credential capture fired ($creds attempt(s) logged)" || { echo "FAIL · no SSH cred capture in serial"; fail=1; }
 # Auth: se assertea lo que el producto promete HOY -- la credencial decide.  La
 # prueba de que la auth entro es el prompt del shell viajando por el transporte
@@ -115,7 +118,7 @@ creds=$(sg '\[synth-srv\] SSH cred conn=')
 # El prompt es `<hostname>:/# `; el hostname es de la persona (prod-db-01 con la
 # identidad comprometida, otro con scripts/gen-persona-identity.sh), asi que no
 # se fija: la aserción vieja ('db-prod-07') fallaba con el shell YA adentro.
-if [ "$(sg '\[synth-srv\] SSH auth ACCEPT')" -ge 1 ] && [ "$(cg ':/# ')" -ge 1 ]; then
+if [ "$(sg 'SSH auth ACCEPT conn=')" -ge 1 ] && [ "$(cg ':/# ')" -ge 1 ]; then
     echo "PASS · weak-credential accepted, shell prompt reached over SSH"
 else
     echo "FAIL · no auth ACCEPT in serial, or no prompt in client (check $CLOG)"; fail=1
