@@ -121,7 +121,7 @@ class ShellModulesTest(unittest.TestCase):
             "commands_observe", "commands_system", "commands_services")]
         with tempfile.TemporaryDirectory(prefix="sotos-dispatch-") as temp:
             binary = Path(temp) / "dispatch"
-            compile_native(sources + [ROOT / "src/sotos/string.c", HERE / "dispatch_test.c"], binary)
+            compile_native(sources + [ROOT / "src/sotos/string.c", HERE / "persona_stub.c", HERE / "dispatch_test.c"], binary)
             for case in baseline["cases"]:
                 with self.subTest(line=case["line"], mode=case["mode"], error=case["error"]):
                     output = run([str(binary), str(case["error"]), case["mode"], case["line"]])
@@ -145,7 +145,8 @@ class ShellModulesTest(unittest.TestCase):
         baseline = json.loads((HERE / "legacy-system.json").read_text())
         with tempfile.TemporaryDirectory(prefix="sotos-system-") as temp:
             binary = Path(temp) / "system"
-            compile_native([SOURCE / "command_catalog.c", SOURCE / "commands_system.c", HERE / "system_test.c"], binary)
+            compile_native([SOURCE / "command_catalog.c", SOURCE / "commands_system.c", HERE / "persona_stub.c",
+                            HERE / "system_test.c"], binary)
             for case in baseline["cases"]:
                 with self.subTest(command=case["command"], args=case["args"], error=case["error"]):
                     output = run([str(binary), str(case["error"]), case["command"], case["args"]])

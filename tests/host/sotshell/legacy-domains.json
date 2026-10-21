@@ -124,7 +124,7 @@
       "mode": "normal",
       "command": "anomaly-log",
       "args": "",
-      "sha256": "ca51f6abc8a5d93a44e151c9095f67b20c6ecdb3bddfb727115088b7312c779b",
+      "sha256": "ec908ac72b8a89652abc0ae993fcd40abe9225ba76602eb045fe66a7ea086a17",
       "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
     },
     {
@@ -166,7 +166,7 @@
       "mode": "normal",
       "command": "sottrace",
       "args": "graph",
-      "sha256": "9ecef214c1b933147f4962aeb581f4b44dcd9f5da680c1b66300546bb6fcd10d",
+      "sha256": "83e0d0528878fc3a1eb167700c4c85e4efaacce52c25f1055c6c172bce13e51c",
       "result": "@RESULT found=1 status=0 calls=2 reads=0 yields=0"
     },
     {
@@ -404,7 +404,7 @@
       "mode": "empty",
       "command": "sottrace",
       "args": "graph",
-      "sha256": "add08440b4772a948596d76a0b117b30ef90459194226b539878139b47460221",
+      "sha256": "edb242b86b75cf25c4f357dc280e971eb2a46a537acadae853dc16747a5e09c2",
       "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
     },
     {

@@ -1195,7 +1195,7 @@ test-path-matcher-unit:
 
 test-curvature-unit:
     cc -std=c11 -Wall -Wextra -I include src/sotfs/graph.c src/sotfs/graph_curvature.c \
-       src/sotfs/blkdev.c src/sotos/string.c \
+       src/sotfs/blkdev.c src/sotos/string.c src/sotfs/op_log.c \
        src/test/curvature_host/test_curvature.c -o /tmp/test_curvature
     /tmp/test_curvature
 
