@@ -166,6 +166,13 @@
 #define LX_CLONE_NEWNS          0x00020000ull
 #define LX_CLONE_SYSVSEM        0x00040000ull
 #define LX_CLONE_SETTLS         0x00080000ull
+/* TASK_SIZE_MAX de Linux x86-64 (paginacion de 4 niveles).  Una base FS/GS desde
+ * aca para arriba es EPERM en arch_prctl y en clone(CLONE_SETTLS).  No es solo
+ * semantica: el kernel valida la base FS (SET_TLS, TCB_CONFIGURE) pero la de GS
+ * viaja en REGS_WRITE, y una base no canonica en IA32_KERNEL_GS_BASE es un #GP en
+ * el wrmsr del cambio de contexto.  En la rama seL4 lo encontro sysfuzz (semilla
+ * 0x520b: clone con tls=0xec5ef429739019a2 tiraba el kernel por la base FS). */
+#define LX_TASK_SIZE_MAX        0x00007ffffffff000ull
 #define LX_CLONE_PARENT_SETTID  0x00100000ull
 #define LX_CLONE_CHILD_CLEARTID 0x00200000ull
 #define LX_CLONE_DETACHED       0x00400000ull

@@ -548,7 +548,7 @@ Sólo cambian los campos nombrados en `cfg.mask`; no cambia nada a menos que TOD
 
 #### SOT_OBJ_REGS_WRITE
 `objs.c:1156` (rama de escritura) · op 14. **Argumentos:** `a1` slot de TCB (derecho W=2), `a2` puntero a `struct sot_regs` fuente.
-**Validaciones:** TCB resoluble; hilo `!= cur` (`-SOT_EBUSY`); `copy_from_user` (`-SOT_EFAULT`); `user_range_ok(rip, 1)` y `user_range_ok(rsp, 1)` (si no `-SOT_EINVAL`; **mutante `MUT_OBJ_NO_RIPCHECK`:** omite este control y permitiría un rip de kernel o no canónico); `fs_base` no nulo debe estar en rango de usuario. `rflags` se sanea a `(rflags & 0x8D5) | 0x202`. `gs_base` no se valida.
+**Validaciones:** TCB resoluble; hilo `!= cur` (`-SOT_EBUSY`); `copy_from_user` (`-SOT_EFAULT`); `user_range_ok(rip, 1)` y `user_range_ok(rsp, 1)` (si no `-SOT_EINVAL`; **mutante `MUT_OBJ_NO_RIPCHECK`:** omite este control y permitiría un rip de kernel o no canónico); `fs_base` no nulo debe estar en rango de usuario; `gs_base` no puede pasar de `USER_TOP` (se carga en `IA32_KERNEL_GS_BASE` en cada cambio de contexto y una base no canónica era un #GP en ring 0: antes no se validaba y `arch_prctl(ARCH_SET_GS)` llegaba hasta acá con el valor del invitado). `rflags` se sanea a `(rflags & 0x8D5) | 0x202`.
 **Efectos:** si no ha arrancado: `tb->tls = fs_base`, `tb->regs = rg`, `regs_valid = 1`. Si hay hilo: copia los 15 registros generales, rip, rsp, rflags al trapframe; guarda `dbg_w[0..3]` (rip, rax, rsp, rflags); fija `f->err = 1` (los registros escritos vuelven por `iretq`, porque SYSRET pisaría `rcx` y `r11`); `fs_base`, `gs_base` del hilo.
 **Devuelve:** 0, `-SOT_EFAULT`, `-SOT_EBUSY`, `-SOT_EINVAL`.
 **Invariantes:** nunca una dirección de kernel ni no canónica en `rip`/`rsp` (salvo el mutante).

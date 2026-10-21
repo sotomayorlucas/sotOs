@@ -798,7 +798,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     }
 
     /* If CLONE_SETTLS, set the new TCB's FS base to `tls`. */
-    if (tls) {
+    if (tls && tls < LX_TASK_SIZE_MAX) {   /* no canonica: EPERM antes (syscalls.h); el camino de daVE no pasa por clone */
         int terr = gt_set_tls(new_tcb, tls);
         if (terr) {
             printf("[clone] SetTLSBase(tls=0x%lx) failed err=%d · continuing\n",

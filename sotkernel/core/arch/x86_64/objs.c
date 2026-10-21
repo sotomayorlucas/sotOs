@@ -1238,6 +1238,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		rg.rflags = (rg.rflags & 0x8D5) | 0x202;
 		if (rg.fs_base != 0 && !user_range_ok(rg.fs_base, 1))
 			break;
+		if (rg.gs_base > USER_TOP)
+			break;			/* loaded at every switch (wrmsr KERNEL_GS_BASE): a non-canonical one is a #GP in ring 0 */
 		if (f == NULL) {
 			tb->tls = rg.fs_base;
 			tb->regs = rg;			/* not started: these are its initial registers */
