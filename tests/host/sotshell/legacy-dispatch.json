@@ -68,7 +68,8 @@
       "anomaly-test",
       "ransomware-demo",
       "execmap-test",
-      "procd-exec-test"
+      "procd-exec-test",
+      "sandbox-tells"
     ],
     "network": [
       "sotnet",
@@ -121,7 +122,13 @@
       "quit",
       "poweroff",
       "sotctl",
-      "shutdown"
+      "shutdown",
+      "deception",
+      "persona",
+      "sentinel",
+      "dave",
+      "linux-bins",
+      "syscalltest"
     ],
     "services": [
       "systemctl",
@@ -328,7 +335,7 @@
       "error": 0,
       "mode": "raw",
       "line": "udp-send",
-      "sha256": "d83872875c18ee06bae53dd0a0641403f7f30449e16e6a1fc6098e698beb3c42",
+      "sha256": "bd2d979819b6d9801706ddadfb97b501ec75146ef9fa5b5b8ad1e1c3275407b8",
       "result": "@RESULT status=0 calls=1 yields=0"
     },
     {
@@ -1021,7 +1028,7 @@
       "error": 0,
       "mode": "raw",
       "line": "sotctl  persona set auto",
-      "sha256": "424b5ec72db4e8fb936ed3a7dd971e9bf450574bcfc91b323d19d4d445b808fc",
+      "sha256": "409bff326910d78b213bab264c6e3365c7e92676d6a9198afcec5276bb854c65",
       "result": "@RESULT status=0 calls=1 yields=0"
     },
     {
@@ -1987,7 +1994,7 @@
       "error": 37,
       "mode": "raw",
       "line": "sotctl  persona set auto",
-      "sha256": "424b5ec72db4e8fb936ed3a7dd971e9bf450574bcfc91b323d19d4d445b808fc",
+      "sha256": "409bff326910d78b213bab264c6e3365c7e92676d6a9198afcec5276bb854c65",
       "result": "@RESULT status=0 calls=1 yields=0"
     },
     {

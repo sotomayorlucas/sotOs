@@ -93,6 +93,13 @@ def main():
         if not stage.ensure_view("attacker", S.VIEW_MARKERS["attacker"]):
             print("FAIL · no se llego a la vista del atacante")
             return 2
+        # Tipear recien con el prompt de la shell en pantalla.  Entre el marcador y el prompt orch siembra el arranque
+        # (los certificados CA, ~1 s sin volver al bucle que drena el teclado) y la cola de virtio-input, 64 eventos =
+        # 16 teclas, descarta lo que sigue: «wget -q -O /tmp/sf http…» llegaba como «wget -q -O /tmphttp…».
+        ready = stage.wait(S.BOOT_READY, 5)
+        if ready is None or stage.wait(ATTACKER_PROMPT, 60, start=ready) is None:
+            print("FAIL · la shell del atacante no mostro el prompt")
+            return 2
         start = stage.offset()
         stage.type_line("wget -q -O /tmp/sf http://10.0.2.2:%d/sysfuzz.bin && chmod +x /tmp/sf && "
                         "/tmp/sf %s %d %d%s; echo FIN-$?" % (port, args.seed, args.rounds, args.per,

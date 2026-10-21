@@ -348,14 +348,14 @@
       "error": 0,
       "command": "sotctl",
       "args": "persona",
-      "sha256": "d9ffe6952bba69931752525a2822bf45e06e6ef28156d66f192d1b3c61b5f33d",
+      "sha256": "2e99fa20d9a408b9a257bdac3a3811e30d295f53724e68e3a0e4701738a39304",
       "result": "@RESULT found=1 status=0 calls=1"
     },
     {
       "error": 0,
       "command": "sotctl",
       "args": "persona list",
-      "sha256": "d9ffe6952bba69931752525a2822bf45e06e6ef28156d66f192d1b3c61b5f33d",
+      "sha256": "2e99fa20d9a408b9a257bdac3a3811e30d295f53724e68e3a0e4701738a39304",
       "result": "@RESULT found=1 status=0 calls=1"
     },
     {
@@ -376,7 +376,7 @@
       "error": 0,
       "command": "sotctl",
       "args": "persona set auto",
-      "sha256": "e057f8aa163fc1f5de80b9eb3029d5b49b733160c18b4b9be5250f0eb11b60de",
+      "sha256": "e3eac22bdef398180616ba698e5e552d3446a3e66198ff8a72f74cdbcaafa989",
       "result": "@RESULT found=1 status=0 calls=1"
     },
     {
@@ -782,14 +782,14 @@
       "error": 37,
       "command": "sotctl",
       "args": "persona",
-      "sha256": "d9ffe6952bba69931752525a2822bf45e06e6ef28156d66f192d1b3c61b5f33d",
+      "sha256": "2e99fa20d9a408b9a257bdac3a3811e30d295f53724e68e3a0e4701738a39304",
       "result": "@RESULT found=1 status=0 calls=1"
     },
     {
       "error": 37,
       "command": "sotctl",
       "args": "persona list",
-      "sha256": "d9ffe6952bba69931752525a2822bf45e06e6ef28156d66f192d1b3c61b5f33d",
+      "sha256": "2e99fa20d9a408b9a257bdac3a3811e30d295f53724e68e3a0e4701738a39304",
       "result": "@RESULT found=1 status=0 calls=1"
     },
     {
@@ -810,7 +810,7 @@
       "error": 37,
       "command": "sotctl",
       "args": "persona set auto",
-      "sha256": "e057f8aa163fc1f5de80b9eb3029d5b49b733160c18b4b9be5250f0eb11b60de",
+      "sha256": "e3eac22bdef398180616ba698e5e552d3446a3e66198ff8a72f74cdbcaafa989",
       "result": "@RESULT found=1 status=0 calls=1"
     },
     {
