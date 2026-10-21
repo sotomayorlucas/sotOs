@@ -6,8 +6,8 @@ and what led to the tool, and (3) introduces the tool and walks through its core
 functionality. Deadline: **December 1, 2026**. Target runtime here: **~15 min**.
 
 Narration is first person, in Lucas's own voice (a synthesized guide track is
-fine for rehearsal, not for the submission). `[SLIDE n]` refers to the deck
-built on the official Black Hat Europe 2026 speaker template; `[FOOTAGE]`
+fine for rehearsal, not for the submission). `[SLIDE n]` is slide n of the deck
+built on the official Black Hat Europe 2026 speaker template (slide 1 is the Arsenal cover, which opens the video); `[FOOTAGE]`
 refers to the current seL4 take:
 
 - `docs/operations/arsenal-footage/2026-10-21-sel4/sel4-showcase-net-en.mp4`
@@ -41,7 +41,7 @@ is complete, narrate, resume. `beat` keys refer to `tools/demo/script.py`.
 
 ## 0 · Cold open (0:00–0:30)
 
-**[SLIDE 1 — title]**
+**[SLIDE 2 — title]**
 
 > "An attacker gets a shell. They look around, they read the credentials we
 > left for them, they install their tools from the real internet, they try to
@@ -52,7 +52,7 @@ is complete, narrate, resume. `beat` keys refer to `tools/demo/script.py`.
 
 ## 1 · Who we are (0:30–1:45)
 
-**[SLIDE 2 — speakers: Lucas Sotomayor, Diego Staino]**
+**[SLIDE 3 — speakers: Lucas Sotomayor, Diego Staino]**
 
 Two presenters. Each introduces himself in his own voice.
 
@@ -80,12 +80,12 @@ and §5 are one each.
 
 ## 2 · The research: why decoys get caught (1:30–5:00)
 
-**[SLIDE 3 — key statement]** *"A decoy is only as good as the first check it fails."*
+**[SLIDE 4 — key statement]** *"A decoy is only as good as the first check it fails."*
 
 > "Deception works on one condition: the attacker has to believe it. And
 > attackers check."
 
-**[SLIDE 4 — two kinds of decoys, two ways to fail]**
+**[SLIDE 5 — two kinds of decoys, two ways to fail]**
 
 > "Low-interaction honeypots emulate a handful of commands. They break the
 > first time someone presses Ctrl-C, opens an editor, or installs a package.
@@ -95,7 +95,7 @@ and §5 are one each.
 > vendor prefix, the CPU says there's a hypervisor. Evasive malware runs
 > exactly those checks before it decides to detonate."
 
-**[SLIDE 5 — the question]** *"What if compatibility were the deception?"*
+**[SLIDE 6 — the question]** *"What if compatibility were the deception?"*
 
 > "So the question behind sotOs was: can we give the attacker a system that
 > behaves like real Linux — real binaries, real package managers, a real
@@ -104,7 +104,7 @@ and §5 are one each.
 > in the first place? And then, instead of trusting our own eyes, can we
 > *measure* how close to real Linux it is?"
 
-**[SLIDE 6 — architecture]**
+**[SLIDE 7 — architecture]**
 
 > "Here's the shape of it. At the bottom is seL4 — version 13.0.0 with six
 > patches of ours, so this is not the formally verified build, and we don't
@@ -122,7 +122,7 @@ and §5 are one each.
 > for Linux, and a Windows desktop for daVE, our Windows layer, which we'll
 > show at the end."
 
-**[SLIDE 7 — how we measure]**
+**[SLIDE 8 — how we measure]**
 
 > "Fidelity isn't an opinion, so we measure it against ground truth we didn't
 > write. A differential probe runs the same static binary on real Linux and
@@ -140,7 +140,7 @@ footage serial; `just test-lucas-pentest` → 27/27.)*
 
 ## 3 · The tool, live (5:00–13:30)
 
-**[SLIDE 8 — the walkthrough]** (acts 1–5, one line each)
+**[SLIDE 9 — the walkthrough]** (acts 1–5, one line each)
 
 > "Let's watch it. Everything you'll see runs on seL4, in QEMU with KVM, on
 > this laptop. Two views: the attacker's shell, which is the lie, and the
@@ -278,7 +278,7 @@ footage serial; `just test-lucas-pentest` → 27/27.)*
 
 ## 4 · Limits, honestly (13:30–14:30)
 
-**[SLIDE 9 — what it doesn't do]**
+**[SLIDE 10 — what it doesn't do]**
 
 > "A few things we want to be upfront about. The kernel is seL4 with our
 > patches, not the verified build. Each decoy is designed around one virtual
@@ -291,7 +291,7 @@ footage serial; `just test-lucas-pentest` → 27/27.)*
 
 ## 5 · Close (14:30–15:00)
 
-**[SLIDE 10 — close]**
+**[SLIDE 11 — close]**
 
 > "Compatibility isn't a detour from deception — it's the sharpest tool it
 > has. The better the decoy behaves, the longer the attacker stays, and the
