@@ -27,7 +27,11 @@ rm -f "$SLOG" "$ALOG" "$BLOG" "$IN"
 mkfifo "$IN"; : > "$SLOG"
 
 echo "[2persona] booting honeypot headless…"
-timeout 260 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
+# COM2 selects the serial-interactive operator boot (orch: imode = kbd ? 1 : com2 ? 2 : 0):
+# an operator login and no scripted demo.  With COM1 alone sotshell runs its boot battery
+# (dave, mapfixed, … the GTK self-tests) and the login does not show inside this timeout.
+timeout 260 qemu-system-x86_64 -m 4096 -display none -serial stdio -serial file:/tmp/sotos-2persona-com2.log \
+    -enable-kvm -cpu host \
     -kernel build/images/kernel-x86_64-pc99 \
     -initrd build/images/sotOs-root-image-x86_64-pc99 \
     -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 \
@@ -44,7 +48,27 @@ LC_ALL=C grep -qaE 'N2 inbound LISTEN' "$SLOG" || { echo "[2persona] FAIL · :22
 # Round-robin is OPT-IN (deployment default pins Alpine so one IP never flips
 # distro).  The gate demos the per-session seam, so ask for it explicitly —
 # BEFORE the first SSH, so sess1 = Alpine and sess2 = Debian (counter 0 → 1).
-for i in $(seq 1 120); do LC_ALL=C grep -qaE 'operator console' "$SLOG" && break; sleep 1; done
+#
+# The operator console now opens on the deception session setup (login + wizard,
+# dave/deception/console.c), and "operator console" is printed at boot, BEFORE it.
+# Waiting for that and typing put `persona auto` into the Password field (the serial
+# showed "Password: ***"), so the policy stayed pinned and sess2 never diverged.
+# Log in, walk the wizard with Enter until the operator prompt shows, THEN type.
+OP_PW="${SOTOS_OP_PW:-sotdeception}"
+for i in $(seq 1 120); do LC_ALL=C grep -qa 'deception session setup' "$SLOG" && break; sleep 1; done
+LC_ALL=C grep -qa 'deception session setup' "$SLOG" || { echo "[2persona] FAIL · the operator login never showed"; exit 1; }
+sleep 1
+base=$(stat -c %s "$SLOG")
+printf '%s\r' "$OP_PW" >&3
+for i in $(seq 1 10); do
+    sleep 2
+    tail -c +"$base" "$SLOG" | LC_ALL=C grep -qa 'Wrong password' &&
+        { echo "[2persona] FAIL · operator login rejected (set SOTOS_OP_PW)"; exit 1; }
+    tail -c +"$base" "$SLOG" | LC_ALL=C grep -qaE 'sotos:/[^ ]*[#>] ' && break
+    printf '\r' >&3
+done
+tail -c +"$base" "$SLOG" | LC_ALL=C grep -qaE 'sotos:/[^ ]*[#>] ' ||
+    { echo "[2persona] FAIL · never reached the operator console"; exit 1; }
 printf 'persona auto\n' >&3
 sleep 2
 printf 'persona\n' >&3   # echo the catalog + active policy for the serial trace
