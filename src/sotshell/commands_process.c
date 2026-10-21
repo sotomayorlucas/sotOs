@@ -38,7 +38,7 @@ cmd_sotinfo(seL4_CPtr orch_ep)
 	printf("sotos> sotinfo\n");
 	printf("sotOs v0.4.3-cap-ext-lucas-orch\n");
 	printf("-----------------------------------------\n");
-	printf("kernel        seL4 13.0.0 (verified microkernel)\n");
+	printf("kernel        seL4 13.0.0 + 6 sotOs patches (not a verified build)\n");
 	printf("boot time     (this boot)\n\n");
 
 	if (reply.entry_count == 0) {

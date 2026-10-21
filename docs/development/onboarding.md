@@ -15,8 +15,9 @@ This guide contains the longer environment and development walkthrough.
 
 **sotOs is a capability-based operating system that runs unmodified
 Linux binaries inside transactional deception containers.** The
-substrate is [seL4](https://sel4.systems/) (the formally verified
-microkernel). The container is called a **sotBox**. Every sotBox
+substrate is [seL4](https://sel4.systems/) (a capability microkernel
+with an upstream formal proof; this tree patches it, see `patches/kernel/`,
+so the proof does not cover the kernel that runs here). The container is called a **sotBox**. Every sotBox
 gets a Linux-shaped ABI through a userland translator called
 **LucAs**, and a three-tier deception state machine called **STAR**
 decides whether the binary sees real state (Tier 0), silenced

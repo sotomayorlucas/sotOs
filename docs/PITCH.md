@@ -34,8 +34,10 @@ Most deception engines (canary files, honeyfiles, classic Linux honeypots) run a
 *user-space tools above the very kernel the attacker controls*. A determined adversary
 can tell: one unimplemented system call returning "not implemented" is the single most
 common honeypot tell, and one path-traversal or symlink escape reaches the real host.
-sotOs answers both: deception lives in the substrate, and containment is enforced by a
-formally verified microkernel.
+sotOs answers both: deception lives in the substrate, and containment is enforced by the
+microkernel's capabilities.  That kernel is seL4, whose formal proofs cover the upstream,
+unpatched kernel; this build carries six patches of its own (`patches/kernel/`), so it is
+not a verified build and nothing here claims the proofs for it.
 
 ## What we proved (`v1.4.0-labyrinth-validation`, PASS — scaled proxy)
 
@@ -79,8 +81,9 @@ better the deception.
 
 - Deception built **into the OS at the capability level** is indistinguishable from
   inside, where user-space tools are not.
-- The seL4 substrate is **formally verified** — the foundation of the deception is
-  itself proven correct.
+- The substrate is **seL4**, a capability microkernel with an upstream formal proof.  The
+  proof covers the unpatched kernel, not this build (six patches, `patches/kernel/`) and
+  not the deception layer above it, which is checked by gates, not proven.
 - A blue/red/threat-intel team can drop a suspicious binary onto sotOs, run it
   unmodified, and watch it be detected, deceived, and contained — all on the operator
   console, all observed by an instrumentation plane (`sottrace`) that is **invisible by

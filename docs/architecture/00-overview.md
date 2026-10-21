@@ -14,7 +14,7 @@
 ├──────────────────────────────────────────────────────────┤
 │  libsel4 (kernel syscall bindings)                       │
 ├──────────────────────────────────────────────────────────┤
-│  seL4 microkernel (capability-based, formally verified)  │
+│  seL4 microkernel (capability-based, + 6 sotOs patches)  │
 └──────────────────────────────────────────────────────────┘
 ```
 

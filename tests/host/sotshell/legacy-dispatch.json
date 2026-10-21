@@ -146,7 +146,7 @@
       "error": 0,
       "mode": "raw",
       "line": "sotinfo",
-      "sha256": "c107415c4d1526b25395d124fb478d3e112fa8c9b91fd2b3ad3bc2664feac671",
+      "sha256": "5085b5cc802f30337dfbcc23cebea85fd3d658b2692b212197e237b82e092f88",
       "result": "@RESULT status=0 calls=1 yields=0"
     },
     {
@@ -1112,7 +1112,7 @@
       "error": 37,
       "mode": "raw",
       "line": "sotinfo",
-      "sha256": "c107415c4d1526b25395d124fb478d3e112fa8c9b91fd2b3ad3bc2664feac671",
+      "sha256": "5085b5cc802f30337dfbcc23cebea85fd3d658b2692b212197e237b82e092f88",
       "result": "@RESULT status=0 calls=1 yields=0"
     },
     {
