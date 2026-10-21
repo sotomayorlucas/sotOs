@@ -15,6 +15,7 @@
 #include <lucas/persona_blobs.h>     /* GENERADO · persona/*.toml embebidas */
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 #include <orch/oframe.h>
 #include <stdbool.h>
 #include <sot/types.h>
@@ -1942,6 +1943,185 @@ static void orch_handle_oci(void)
                  "OCI · /bin/sh -c · el Cmd del config.json");
 
     printf("[oci] handler DONE\n");
+}
+
+/* ── `dave demo` · daVE EN PANTALLA ────────────────────────────────────────
+ *
+ * `dave` corre la bateria entera (42 secciones, el oraculo de Wine incluido) y
+ * todo lo que dice va al serial: en la consola del operador solo se veia
+ * «loading…» y, un rato despues, «handler returned».  Para la mesa de Arsenal
+ * y el video hace falta lo contrario: pocas corridas, en ingles, y que se vea.
+ *
+ * Son las mismas corridas que la bateria (el mismo dave_run, las mismas
+ * politicas) y lo que se muestra sale de ESTA corrida: la consola de la caja
+ * (dave_console_capture) y el veredicto del grafo (dave_box_last_detect).  Lo
+ * que la muestra imprime se muestra tal cual cuando no hay nada que traducir
+ * (whoami, EVASION/PAYLOAD); evadeprobe y ransom.exe imprimen en castellano,
+ * y de ellos se muestra el resultado medido, no una traduccion de su texto.
+ * Las lineas van a la pantalla y al serial con el prefijo [dave-demo]. */
+static void dave_demo_say(const char *fmt, ...)
+{
+    extern void console_fb_puts(const char *);
+    char line[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    printf("[dave-demo] %s", line);
+    console_fb_puts(line);
+}
+
+/* El ultimo renglon no vacio que la caja escribio, sin el fin de linea.  El
+ * ultimo y no el primero: antes del programa, el arranque del ntdll sintetizado
+ * corre la sonda de 32 bits (Hito 7), que escribe su propio renglon en la
+ * misma consola. */
+static void dave_demo_last_line(char *out, size_t cap)
+{
+    extern const char *dave_console_capture(void);
+    const char *s = dave_console_capture();
+    const char *beg = NULL, *end = NULL;
+    for (const char *p = s; *p; ) {
+        const char *q = p;
+        while (*q && *q != '\r' && *q != '\n') ++q;
+        if (q > p) { beg = p; end = q; }
+        p = *q ? q + 1 : q;
+    }
+    size_t n = 0;
+    if (beg)
+        for (; beg + n < end && n + 1 < cap; ++n) out[n] = beg[n];
+    out[n] = '\0';
+}
+
+/* Un renglon en blanco en pantalla · al serial no le hace falta. */
+static void dave_demo_gap(void)
+{
+    extern void console_fb_puts(const char *);
+    console_fb_puts("\n");
+}
+
+/* spawn_load_elf deja los bytes en UN buffer compartido: cada carga pisa la
+ * anterior, asi que cada binario se carga justo antes de su corrida (como en
+ * la bateria), nunca todos al principio. */
+static int dave_demo_load(const char *name, const void **pe, unsigned long *sz)
+{
+    const char *src = "?";
+    return spawn_load_elf(name, pe, sz, &src) == 0;
+}
+
+static void orch_handle_dave_demo(void)
+{
+    extern void dave_console_capture_reset(void);
+    extern const char *dave_console_capture(void);
+    extern void dave_box_last_detect(int *, uint32_t *, uint32_t *);
+    extern void dave_box_last_detect_reset(void);
+    extern int  dave_box_seed_docs(int);
+    const void *pe = NULL; unsigned long sz = 0;
+    sot_msg_t _m = {0};
+
+    printf("[dave] demo START\n");
+    if (!dave_demo_load("antivm.exe", &pe, &sz) && !dave_demo_load("ransom.exe", &pe, &sz)) {
+        printf("[dave] demo · ni antivm.exe ni ransom.exe en el binstore · ABORT\n");
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
+        return;
+    }
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
+    if (g_validate_used[0]) { printf("[dave] pool slot 0 ocupado · ABORT\n"); return; }
+
+    char buf[96];
+    dave_demo_gap();
+    dave_demo_say("=== daVE · Windows programs on our own NT system-call layer ===\n");
+    dave_demo_say("    orch answers every Nt* call; Wine's user-mode DLLs run on top\n");
+
+    dave_demo_gap();
+    dave_demo_say("[1/4] whoami.exe · the real Windows 11 binary, unmodified\n");
+    if (dave_demo_load("whoami.exe", &pe, &sz)) {
+        extern void dave_box_set_image_dir_next(const char *);
+        dave_box_set_image_dir_next("C:\\Windows\\System32\\");
+        dave_console_capture_reset();
+        dave_run("whoami.exe", pe, sz, 0, "demo · whoami.exe");
+        dave_demo_last_line(buf, sizeof(buf));
+        dave_demo_say("      win> %s\n", buf[0] ? buf : "(no output)");
+        dave_demo_say("      user and machine come from the Windows persona\n");
+    } else {
+        dave_demo_say("      skipped: whoami.exe is not in the binstore\n");
+    }
+
+    dave_demo_gap();
+    dave_demo_say("[2/4] evadeprobe.exe · what an evasive sample checks · clean sandbox\n");
+    if (dave_demo_load("evadeprobe.exe", &pe, &sz)) {
+        dave_console_capture_reset();
+        dave_run("evadeprobe.exe", pe, sz, 1, "demo · evadeprobe");
+        dave_demo_say("      debugger, uptime, CPU/RAM/disk, user, timezone, sleep timing,\n");
+        dave_demo_say("      tools, processes, VM and Wine traces, BIOS, recent files\n");
+        const char *fin = strstr(dave_console_capture(), "FIN ");
+        unsigned ok = 0, tot = 0;
+        if (fin) {
+            const char *p = fin + 4;
+            while (*p >= '0' && *p <= '9') ok = ok * 10 + (unsigned)(*p++ - '0');
+            if (*p == '/') ++p;
+            while (*p >= '0' && *p <= '9') tot = tot * 10 + (unsigned)(*p++ - '0');
+            dave_demo_say("      %u/%u checks look like an ordinary desktop\n", ok, tot);
+        } else {
+            dave_demo_say("      the probe did not finish\n");
+        }
+    } else {
+        dave_demo_say("      skipped: evadeprobe.exe is not in the binstore\n");
+    }
+
+    dave_demo_gap();
+    dave_demo_say("[3/4] antivm.exe · one binary, three answers from the host\n");
+    if (dave_demo_load("antivm.exe", &pe, &sz)) {
+        static const char *const pol[3] = {
+            "no policy (the truth) .....", "clean-sandbox policy ......",
+            "honey-environment policy .." };
+        for (int k = 0; k < 3; ++k) {
+            dave_demo_load("antivm.exe", &pe, &sz);
+            dave_console_capture_reset();
+            dave_run("antivm.exe", pe, sz, k, "demo · antivm.exe");
+            const char *c = dave_console_capture();
+            dave_demo_say("      %s %s\n", pol[k],
+                          strstr(c, "PAYLOAD") ? "PAYLOAD" :
+                          strstr(c, "EVASION") ? "EVASION" : "(no verdict)");
+        }
+        dave_demo_say("      the same bytes every time: only daVE's answers change\n");
+    } else {
+        dave_demo_say("      skipped: antivm.exe is not in the binstore\n");
+    }
+
+    dave_demo_gap();
+    dave_demo_say("[4/4] ransom.exe · ransomware against 4 seeded documents\n");
+    if (dave_demo_load("ransom.exe", &pe, &sz)) {
+        int det; uint32_t rtw, ren;
+        dave_box_seed_docs(4);
+        dave_box_last_detect_reset();
+        dave_console_capture_reset();
+        dave_run("ransom.exe", pe, sz, 0, "demo · ransom.exe · sin politica");
+        dave_box_last_detect(&det, &rtw, &ren);
+        dave_demo_say("      no policy ................ %s · %u documents touched\n",
+                      strstr(dave_console_capture(), "sospechoso") ? "it leaves" : "it runs",
+                      rtw);
+        dave_demo_load("ransom.exe", &pe, &sz);
+        dave_box_last_detect_reset();
+        dave_console_capture_reset();
+        dave_run("ransom.exe", pe, sz, 1, "demo · ransom.exe · politica limpia");
+        dave_box_last_detect(&det, &rtw, &ren);
+        dave_demo_say("      clean-sandbox policy ..... %u read and overwritten, %u renamed\n",
+                      rtw, ren);
+        dave_demo_say("      provenance graph ......... %s\n",
+                      det ? "MASS ENCRYPTION flagged" : "no pattern");
+    } else {
+        dave_demo_say("      skipped: ransom.exe is not in the binstore\n");
+    }
+
+    dave_demo_gap();
+    dave_demo_say("=== done · every box contained, the host untouched ===\n");
+    printf("[dave] demo DONE\n");
 }
 
 static void orch_handle_dave(void)
@@ -6925,6 +7105,9 @@ int main(int argc, char *argv[]) {
                             orch_handle_dave_run(nm);
                         } else if (shell_op == ORCH_OP_DAVE_LIST) {
                             orch_handle_dave_list();
+                        } else if (shell_op == ORCH_OP_DAVE_DEMO) {
+                            /* `dave demo` · el subconjunto que se ve en pantalla. */
+                            orch_handle_dave_demo();
                         } else if (shell_op == ORCH_OP_LINUX_BINS) {
                             orch_handle_linux_bins();
                         } else if (shell_op == ORCH_OP_GLIBCDYN) {

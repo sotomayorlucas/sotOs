@@ -410,6 +410,23 @@ ACT4 = [
 # Lo que queda es del entorno, no del arbol: `full` depende de red real (pip
 # contra PyPI) y es sensible a la carga del host. Para una mesa, `safe` y
 # `short` son los que nunca dependieron de nada de eso.
+# ── ACTO 5 · daVE · Windows desde la capa de syscalls ─────────────────────
+#
+# `dave` corre su bateria fija entera (PE32+, WoW64, whoami.exe, .NET,
+# Mach-O, antivm y ransom bajo tres politicas, oraculo de Wine) y todo va al
+# serial: en pantalla no se ve.  `dave demo` corre un subconjunto (whoami.exe,
+# evadeprobe, antivm bajo tres politicas, ransom.exe y el grafo) y orch lo
+# dibuja en la consola del operador, en ingles.  Este beat existe para
+# GRABARLO con el mismo ejecutor que los otros actos (perfil "dave").
+ACT5_DAVE = [
+    Beat(
+        key="a5.dave", act=5, view="operator", send="dave demo",
+        say="Now Windows: the same machine runs PE executables on its own NT "
+            "syscall layer.",
+        expect=r"\[dave\] demo DONE", budget=900, settle=8.0,
+    ),
+]
+
 # ── ACTO 3 (showcase) · MANOS EN EL TECLADO ─────────────────────────────────
 #
 # Lo que rompe a la mayoria de los señuelos no es un comando raro sino una tecla:
@@ -676,6 +693,8 @@ PROFILES = {
     # showcase + internet de verdad (acto 3b).  NECESITA `--egress on`: sin red
     # real los beats de apk/pip/ssh fallan, y eso es lo correcto.  ~11 min.
     "showcase-net": ACT1 + ACT2_OFFLINE + ACT3_HANDS + ACT3_NET + ACT4,
+    # El Acto 5 solo, para grabarlo aparte (ver el comentario de ACT5_DAVE).
+    "dave": ACT5_DAVE,
 }
 
 

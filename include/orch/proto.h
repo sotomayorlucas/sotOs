@@ -1045,6 +1045,11 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
 #define ORCH_OP_DAVE_RUN  78
 /* daVE · listar los .exe/.macho del binstore · sin payload. */
 #define ORCH_OP_DAVE_LIST 79
+/* daVE · `dave demo` · el subconjunto de la bateria que se ve EN PANTALLA, en
+ * ingles (whoami.exe, evadeprobe, antivm bajo tres politicas, ransom.exe y el
+ * grafo), para la mesa y el video.  Sin payload; orch contesta antes de correr,
+ * como ORCH_OP_DAVE, y deja «[dave] demo DONE» en el serial al terminar. */
+#define ORCH_OP_DAVE_DEMO 84
 /* linux-bins · listar los binarios Linux (no .exe/.macho) del binstore ·
  * sin payload. */
 #define ORCH_OP_LINUX_BINS 80

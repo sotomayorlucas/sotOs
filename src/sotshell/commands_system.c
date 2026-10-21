@@ -475,6 +475,26 @@ cmd_dave(sot_cap_t orch_ep)
 	return 0;
 }
 
+/* `dave demo`: ORCH_OP_DAVE_DEMO.  A short subset of the battery that orch
+ * draws on the operator console in English (the full `dave` battery only
+ * reaches the serial).  orch replies before running, so nothing is printed
+ * here afterwards: the next prompt follows orch's own last line. */
+static int
+cmd_dave_demo(sot_cap_t orch_ep)
+{
+    sot_msg_t _m = {0};
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_DAVE_DEMO;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m);
+	if (_m.label != 0) {
+		printf(
+		    "[sotshell] dave demo · orch refused (antivm.exe and ransom.exe missing from the binstore?)\n");
+		return -1;
+	}
+	return 0;
+}
+
 /* `dave <name.exe>`: one loose .exe by name (up to 64 bytes, in MR 0..7). */
 static int
 cmd_dave_run(sot_cap_t orch_ep, const char *name)
@@ -515,6 +535,8 @@ dave_from_args(sot_cap_t orch_ep, const char *input)
 	const char *arg = input;
 	while (*arg == ' ')
 		arg++;
+	if (strcmp(arg, "demo") == 0)
+		return cmd_dave_demo(orch_ep);
 	if (strcmp(arg, "list") == 0) {
 		printf("[sotshell] dave list · inventario .exe/.macho\n");
 		sot_msg_init(&_m, 0);
