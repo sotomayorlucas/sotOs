@@ -572,7 +572,10 @@ static const char debian_group[] =
     "www-data:x:33:\n"
     "postgres:x:117:\n"
     "docker:x:998:deploy\n"
-    "users:x:100:deploy,ops\n";
+    "users:x:100:deploy,ops\n"
+    "deploy:x:1000:\n"            /* el grupo de cada usuario, como lo crea adduser · */
+    "dbadmin:x:1001:\n"           /* sin ellos `id` tras el pivot decia gid=1000 sin nombre */
+    "ops:x:1002:\n";
 
 /* recon-bait surface (synthetic honeytokens · the creds/hosts are tripwires).
  * Coherent with the Debian-13 prod-app-server persona: systemd (systemctl/

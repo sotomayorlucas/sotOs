@@ -121,6 +121,13 @@
  * arg0/arg1 como CRED_ACCESS: ver orch_anomaly_log_append_path. */
 #define ANOMALY_EV_CONTAINED_WRITE    22
 
+/* Pivot lateral · `ssh deploy@10.0.4.12` desde la sesion señuelo.  Igual que
+ * CONTAINED_WRITE, solo lo anota el journal de orch, con el destino como ruta
+ * («deploy@10.0.4.12 → debian-app-01», o «… → rechazado» si no hay vecino).
+ * sottrace ya lo exportaba (OCSF 2004, lateral-movement), pero el operador no
+ * lo veia en anomaly-log, que es lo que mira. */
+#define ANOMALY_EV_LATERAL_PIVOT      23
+
 /* procd PR 15 · audit-trail bridge.  procd publishes events through its
  * SHM ring; orch drains them and re-emits the load-bearing ones into the
  * unified anomaly-log so the operator sees a single timeline.  We do NOT

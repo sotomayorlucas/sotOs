@@ -235,6 +235,7 @@ static const char *sot_anomaly_kind_name(uint16_t kind)
     case ANOMALY_EV_UNLINK:           return "UNLINK";
     case ANOMALY_EV_EXEC:             return "EXEC";
     case ANOMALY_EV_CONTAINED_WRITE:  return "WRITE_CONTAINED";
+    case ANOMALY_EV_LATERAL_PIVOT:    return "LATERAL_PIVOT";
     case ANOMALY_EV_PROCD_PROC_BORN:        return "PROC_BORN";
     case ANOMALY_EV_PROCD_PROC_EXITED:      return "PROC_EXITED";
     case ANOMALY_EV_PROCD_TIER_CHANGED:     return "TIER_CHANGED";

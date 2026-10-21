@@ -15,6 +15,9 @@ typedef struct {
     uint32_t        session;
     uint8_t         used;
     lucas_persona_t p;
+    uint32_t        login_uid, login_gid;   /* 0/0 = root@ · ver lucas_persona_session_set_login */
+    uint32_t        login_groups[LUCAS_PERSONA_LOGIN_GROUPS];
+    uint8_t         n_login_groups;
 } persona_slot_t;
 
 static persona_slot_t g_tab[LUCAS_PERSONA_SESS_MAX];
@@ -37,7 +40,11 @@ int lucas_persona_session_set(uint32_t session, const lucas_persona_t *p)
     int i = slot_find(session);
     if (i < 0) {
         for (int k = 0; k < LUCAS_PERSONA_SESS_MAX; k++)
-            if (!g_tab[k].used) { i = k; g_tab[k].used = 1; g_tab[k].session = session; break; }
+            if (!g_tab[k].used) {
+                i = k; g_tab[k].used = 1; g_tab[k].session = session;
+                g_tab[k].login_uid = 0; g_tab[k].login_gid = 0; g_tab[k].n_login_groups = 0;
+                break;
+            }
         if (i < 0) return -28;                 /* -ENOSPC · table full (anti-DoS) */
     }
     g_tab[i].p = *p;
@@ -57,6 +64,51 @@ void lucas_persona_session_clear(uint32_t session)
     if (session == 0) return;
     int i = slot_find(session);
     if (i >= 0) g_tab[i].used = 0;
+}
+
+/* CON QUE USUARIO ENTRO LA SESION.  La sesion señuelo entra como root@ y el
+ * invitado ve uid 0.  El pivot lateral cambiaba hostname, kernel y /etc al
+ * vecino pero dejaba el uid: `ssh deploy@10.0.4.12` aterrizaba en
+ * `uid=0(root)` con prompt `#` -- un login como deploy que da root es una
+ * señal que se ve en la primera linea.  El usuario sigue al login igual que el
+ * resto de la identidad, y vuelve a root cuando el pivot se deshace. */
+void lucas_persona_session_set_login(uint32_t session, uint32_t uid, uint32_t gid)
+{
+    int i = slot_find(session);
+    if (i < 0) return;
+    g_tab[i].login_uid = uid;
+    g_tab[i].login_gid = gid;
+    if (uid == 0) g_tab[i].n_login_groups = 0;   /* root@ otra vez: sin lista propia */
+}
+
+void lucas_persona_session_set_groups(uint32_t session, const uint32_t *groups, int n)
+{
+    int i = slot_find(session);
+    if (i < 0 || n < 0) return;
+    if (n > LUCAS_PERSONA_LOGIN_GROUPS) n = LUCAS_PERSONA_LOGIN_GROUPS;
+    for (int k = 0; k < n; k++) g_tab[i].login_groups[k] = groups[k];
+    g_tab[i].n_login_groups = (uint8_t)n;
+}
+
+int lucas_persona_session_groups(uint32_t session, uint32_t *out, int cap)
+{
+    int i = slot_find(session);
+    if (i < 0) return 0;
+    int n = g_tab[i].n_login_groups < cap ? g_tab[i].n_login_groups : cap;
+    for (int k = 0; k < n; k++) out[k] = g_tab[i].login_groups[k];
+    return n;
+}
+
+uint32_t lucas_persona_session_uid(uint32_t session)
+{
+    int i = slot_find(session);
+    return i < 0 ? 0 : g_tab[i].login_uid;
+}
+
+uint32_t lucas_persona_session_gid(uint32_t session)
+{
+    int i = slot_find(session);
+    return i < 0 ? 0 : g_tab[i].login_gid;
 }
 
 /* ── EL CATALOGO DE DISTROS ───────────────────────────────────────────────
