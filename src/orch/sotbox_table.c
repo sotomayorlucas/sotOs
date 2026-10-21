@@ -966,6 +966,30 @@ void sotbox_record_exit_p(int pid, int exit_code, int parent_pid) {
  * acaba de salir se van con el · en Linux init los adopta y los cosecha. Sin
  * esto, y sin el clear_zombie de fork.c (que era el bug), una sesion que
  * lanza hijos sin esperarlos llenaria la tabla y desalojaria zombies buenos. */
+/* init cosecha un huerfano.  procd guarda el zombi hasta un wait, y a un huerfano
+ * no lo va a esperar nadie: quedaba ZOMBIE para siempre, `ps` lo listaba y la
+ * tabla de procd (256) se llenaba -- diez `timeout` seguidos dejan diez vigias
+ * cuyo padre (el hijo intermedio del vfork) ya salio.  Se le pide a procd con la
+ * ranura del propio zombi, como sotbox_reap_x para los hijos del shell. */
+static void zombie_reap_as_init(int i)
+{
+    if (g_zombies[i].procd_slot && g_zombies[i].procd_pid) {
+        extern int orch_procd_wait(uint32_t, int32_t, int32_t, int32_t *, int32_t *);
+        int32_t got = 0, status = 0;
+        int rc = orch_procd_wait(g_zombies[i].procd_slot, (int32_t)g_zombies[i].procd_pid,
+                                 1 /* WNOHANG */, &got, &status);
+        if (rc < 0) printf("[orch] init no pudo cosechar pid=%d en procd · rc=%d\n", g_zombies[i].pid, rc);
+    }
+    g_zombies[i].waiting = false;
+}
+
+static int proc_id_alive(uint32_t proc_id)
+{
+    for (int k = 0; k < SOTBOX_MAX_SLOTS; ++k)
+        if (g_slots[k] && !g_slots[k]->exited && g_slots[k]->proc_id == proc_id) return 1;
+    return 0;
+}
+
 void sotbox_record_exit_x(lucas_state_t *ex, int parent_pid) {
     if (!ex) return;
     /* El SIGCHLD al padre lo manda lucas_signals_child_exited (signals.c), con su
@@ -977,7 +1001,11 @@ void sotbox_record_exit_x(lucas_state_t *ex, int parent_pid) {
     for (int i = 0; i < MAX_ZOMBIES; ++i)
         if (g_zombies[i].waiting && g_zombies[i].parent_proc_id == ex->proc_id &&
             g_zombies[i].proc_id != ex->proc_id)
-            g_zombies[i].waiting = false;
+            zombie_reap_as_init(i);
+    /* El que sale ya no tiene padre vivo (salio antes): tambien es de init. */
+    if (ex->parent_proc_id && !proc_id_alive(ex->parent_proc_id))
+        for (int i = 0; i < MAX_ZOMBIES; ++i)
+            if (g_zombies[i].waiting && g_zombies[i].proc_id == ex->proc_id) { zombie_reap_as_init(i); break; }
 }
 
 static uint32_t sotbox_zombie_key_of_display(uint32_t display_pid) {

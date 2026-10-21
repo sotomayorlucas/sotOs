@@ -442,9 +442,35 @@ have; `/proc/stat` showed zero user/system time over two days; `time` printed ho
 A session's hangup now sends `SIGHUP` to its boxes, so a hung command no longer holds process slots after the
 client leaves.
 
-**Still declared.**  The VM has 8 process slots (7 for children): ten `timeout 5 find` in a row leave four
-`timeout` watchers sleeping and the next `fork` is `EAGAIN` (raising the limit touches 122 sites and the arena
-budget).  A finished child is not shown as a zombie in `/proc` before its parent waits.  `/var/log` is empty
+**Capacity: 16 processes per VM (was 8)** (seL4 port of the native change, 2026-10-20).  Ten `timeout 5 find` in
+a row exhausted the 8 slots; a booth with an agent hammering the shell hits that in seconds.  On seL4 the limits
+were the arena untypeds and orch's CNode:
+
+- Each box runs in an arena: one delegated untyped plus 8192 cslots.  With `-m 4096` root delegates 14 RAM
+  untypeds (32 MiB to 1 GiB), fewer than 16 arenas.  The direct arenas are still whole untypeds (the smallest at
+  or above 32 MiB, none above 256 MiB); the missing ones are 64 MiB children of the smallest larger block, split
+  with `Untyped_Retype` before the allocman starts (`orch/bootstrap.c`, `P2a split` in the log).  Children not
+  needed by an arena go to the allocman.
+- 16 x 8192 cslots in a 2^18 CNode left the allocman ~131k, against the ~70k apt and a forking child borrow for
+  their heavy arena.  The CNode is 2^19 (`ORCH_CNODE_BITS` in `orch/proto.h`, read by root and orch).
+- Seven files kept a private `#define SOTBOX_MAX_SLOTS 8` (three never saw the real one); they include
+  `orch/sotbox.h` now, and so do kill's range check and the per-box fault table.
+- The per-box bookkeeping windows doubled, so the parent-vspace bump above them went from 112 to 96 MiB; it is
+  not generally reset, and the log now says each 8 MiB it crosses.
+
+Two semantics bugs stood between 16 slots and ten `timeout` in a row, both visible to the attacker:
+
+- `kill(pid, 0)` answered 0 for ANY pid in `[1, 65535]` with no procd record (a "Tier-2 lie").  busybox `timeout`'s
+  watcher asks exactly that every second about its parent, so it slept its whole timeout instead of leaving with
+  the parent, and ten watchers filled the slots; a `kill -0` sweep also found 65535 processes where `ps` shows
+  twenty.  Now a pid with no procd record exists if the guest can see it (`lucas_pid_visible`, the same answer
+  `/proc` and ptrace give), else `ESRCH`.
+- procd kept an orphan's zombie forever: only a `wait` reaps it, and nobody waits for an orphan.  `ps` listed the
+  ten watchers after they had exited, and procd's 256-entry table would have filled after ~25 such runs.  Orch now
+  reaps orphans as init does (`zombie_reap_as_init` in `sotbox_table.c`): the zombies of a parent that exits, and
+  a box whose parent is already gone.
+
+**Still declared.**  A finished child is not shown as a zombie in `/proc` before its parent waits.  `/var/log` is empty
 although `syslogd` appears in `ps`.  `mkfifo` is `EPERM`.  The lateral pivot runs as root whatever user the
 attacker names.  The reverse shells connect to the egress sinkhole, which is the intended containment.
 

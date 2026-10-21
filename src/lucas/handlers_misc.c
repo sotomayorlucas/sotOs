@@ -192,9 +192,7 @@ extern int64_t sotbox_pid_arg_to_synthetic(int64_t pid);
 extern bool    sotbox_pid_exists(int pid);
 extern lucas_state_t *sotbox_get_slot(int i);
 extern uint32_t sotbox_pid_display_for(lucas_state_t *);
-#ifndef SOTBOX_MAX_SLOTS
-#define SOTBOX_MAX_SLOTS 8
-#endif
+#include <orch/sotbox.h>   /* SOTBOX_MAX_SLOTS: la de verdad, no una copia que se queda en 8 */
 
 /* siginfo_t de SIGCHLD para waitid: si_signo=17, si_code CLD_EXITED(1)/CLD_KILLED(2)/
  * CLD_STOPPED(5)/CLD_CONTINUED(6), si_pid@16, si_uid@20, si_status@24 (codigo de salida

@@ -1,4 +1,5 @@
 #include "bootstrap.h"
+#include <orch/proto.h>   /* ORCH_CNODE_BITS */
 
 #include <sel4platsupport/bootinfo.h>
 #include <simple-default/simple-default.h>
@@ -203,11 +204,14 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
      * slots covers apt + a forking child + orch base.  COST: the 4 MiB CNode
      * needs a -m 4096 baseline (the -m 2048 headless boot wedges into "orch
      * shell-loop captive").  All three CNode-size sites must agree (this,
-     * orch/spawn.c orch_simple_cnode_size, orch/bootstrap.c free_end + allocman). */
+     * orch/spawn.c orch_simple_cnode_size, orch/bootstrap.c free_end + allocman):
+     * they read ORCH_CNODE_BITS (orch/proto.h).  19 bits since the box table went
+     * to 16 slots: the 16 arenas take 16 x 8192 cslots, and 2^18 left the
+     * allocman ~131k for apt's ~70k borrowed + orch base. */
     sel4utils_process_config_t config = process_config_default_simple(
         &env->simple, elf_name, seL4_MaxPrio);
     config = process_config_mcp(config, seL4_MaxPrio);
-    config = process_config_create_cnode(config, 18);
+    config = process_config_create_cnode(config, ORCH_CNODE_BITS);
 
     sel4utils_process_t process;
     int err = sel4utils_configure_process_custom(&process, &env->vka, &env->vspace,
@@ -246,9 +250,9 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
         return err;
     }
 
-    printf("[root] spawned orch %s (badge=%lu, child_slot=%lu, prio=%d, ep=%lu, cnode_bits=18)\n",
+    printf("[root] spawned orch %s (badge=%lu, child_slot=%lu, prio=%d, ep=%lu, cnode_bits=%u)\n",
            elf_name, (unsigned long)badge, (unsigned long)child_slot,
-           seL4_MaxPrio, (unsigned long)ep_obj.cptr);
+           seL4_MaxPrio, (unsigned long)ep_obj.cptr, (unsigned)ORCH_CNODE_BITS);
 
     *out_proc = process;
     *out_ep   = ep_obj.cptr;

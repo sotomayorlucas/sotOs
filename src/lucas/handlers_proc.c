@@ -2691,7 +2691,7 @@ static int64_t kill_core(lucas_state_t *st, uint64_t pid, uint64_t signo, int si
 
     /* PIDUNI · translate once at the top, so the whole function works in the
      * internal space. fork() now hands the guest a display pid, and the
-     * slot-arithmetic path below (`pid > 8 → -ESRCH`) would otherwise reject
+     * slot-arithmetic path below (`pid > SOTBOX_MAX_SLOTS → -ESRCH`) would otherwise reject
      * every child a shell ever created. A raw 1..8 passes through unchanged, so
      * `kill 1` in the demo scripts keeps working. */
     extern int64_t sotbox_pid_arg_to_synthetic(int64_t pid_in);
@@ -2714,17 +2714,22 @@ static int64_t kill_core(lucas_state_t *st, uint64_t pid, uint64_t signo, int si
     if (!have_target && have_caller &&
         caller.functor_proc == FPROC_SYNTH_FORK &&
         pid >= 1 && pid <= 65535) {
-        /* Hybrid lie · believable Linux pid range, no procd record.
-         * Tier-2 sotbox sees any pid in [1, 65535] as alive. */
-        printf("[lucas] kill(pid=%d, signo=%d) Tier-2 lie · synthetic success rc=0\n",
-               (int)pid, (int)signo);
-        return 0;
+        /* Un pid sin registro en procd existe si el invitado lo VE: la tabla sintetica de la persona o una caja
+         * viva de su sesion, lo mismo que contestan /proc y ptrace (lucas_pid_visible).  Entonces la señal se
+         * traga; si no, ESRCH.  Antes era 0 para CUALQUIER pid de [1, 65535]: un `kill -0` sobre un proceso que
+         * ya habia terminado decia que seguia vivo, y el vigia de busybox `timeout` (que pregunta eso cada
+         * segundo) dormia su plazo entero en vez de salir con su padre -- diez `timeout` seguidos llenaban las
+         * ranuras (EAGAIN).  Y un barrido de `kill -0` encontraba 65535 procesos donde `ps` muestra veinte. */
+        const int vis = lucas_pid_visible((int)pid);
+        printf("[lucas] kill(pid=%d, signo=%d) · sin registro en procd · %s\n",
+               (int)pid, (int)signo, vis ? "el invitado lo ve · rc=0" : "no existe · ESRCH");
+        return vis ? 0 : -(int64_t)3;
     }
 
     /* Fallback: existing slot-arithmetic path (preserve PR-baseline behavior).
      * Find the target sotBox by pid (= slot_index + 1).  PIDUNI · `pid` was
      * translated to the internal space at the top of this function. */
-    if (pid == 0 || pid > 8) { printf("[lucas] kill(pid=%lu) · fuera de rango tras traducir · -ESRCH\n", (unsigned long)pid); return -(int64_t)3; }
+    if (pid == 0 || pid > SOTBOX_MAX_SLOTS) { printf("[lucas] kill(pid=%lu) · fuera de rango tras traducir · -ESRCH\n", (unsigned long)pid); return -(int64_t)3; }
     int slot = (int)pid - 1;
     lucas_state_t *target = sotbox_get_slot(slot);
     if (!target) return -(int64_t)3;

@@ -796,13 +796,7 @@ static int64_t netlink_handle_recv(lucas_state_t *st, int fd,
 #define LUCAS_UNIX_RING_MASK     (LUCAS_UNIX_RING - 1u)
 #define LUCAS_UNIX_BACKLOG       8
 #define LUCAS_UNIX_EAGAIN        ((int64_t)-100000) /* internal "would block" sentinel */
-#ifndef SOTBOX_MAX_SLOTS
-#define SOTBOX_MAX_SLOTS 8  /* fall-back · MUST equal include/orch/sotbox.h.
-                              * Only reached in a TU that does not include that
-                              * header, so a stale copy here is silent: the loops
-                              * below would walk 8 of 12 slots and simply not see
-                              * the rest. */
-#endif
+#include <orch/sotbox.h>   /* SOTBOX_MAX_SLOTS: la de verdad, no una copia que se queda en 8 */
 
 typedef struct {
     int  in_use;
@@ -4062,13 +4056,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
 /* Returns 1 if a waiter was woken, 0 otherwise.                       */
 /* ------------------------------------------------------------------ */
 extern lucas_state_t *sotbox_get_slot(int i);
-#ifndef SOTBOX_MAX_SLOTS
-#define SOTBOX_MAX_SLOTS 8  /* fall-back · MUST equal include/orch/sotbox.h.
-                              * Only reached in a TU that does not include that
-                              * header, so a stale copy here is silent: the loops
-                              * below would walk 8 of 12 slots and simply not see
-                              * the rest. */
-#endif
+#include <orch/sotbox.h>   /* SOTBOX_MAX_SLOTS: la de verdad, no una copia que se queda en 8 */
 
 /* host-CPU-yield gate · TRUE iff some sotbox is parked in WAITING_FOR_RECV (a
  * blocking recvfrom on the wire — glibc's DNS answer or apt's HTTP body).  The

@@ -74,9 +74,7 @@ struct lucas_pipe;
 extern void iomux_check_epoll_waiters(struct lucas_pipe *p);
 extern void iomux_check_poll_waiters(struct lucas_pipe *p);
 extern void iomux_check_select_waiters(struct lucas_pipe *p);
-#ifndef SOTBOX_MAX_SLOTS
-#define SOTBOX_MAX_SLOTS 8
-#endif
+#include <orch/sotbox.h>   /* SOTBOX_MAX_SLOTS: la de verdad, no una copia que se queda en 8 */
 
 static lucas_inotify_t *inst_of(lucas_state_t *st, uint64_t fd)
 {

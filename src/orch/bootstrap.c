@@ -327,10 +327,23 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * 1 spare) is ample.  Reserve SMALL untypeds (smallest ≥ the floor) so the
      * allocman keeps its big blocks for orch's long-lived objects (blocker 4). */
     #define SOTBOX_ARENA_COUNT  SOTBOX_MAX_SLOTS
+    /* Una arena por caja (16).  Con -m 4096 llegan 14 untypeds de RAM, de 32 MiB
+     * a 1 GiB: los untypeds ENTEROS no alcanzan.  Las arenas directas siguen siendo
+     * los mas chicos >= el piso, pero ninguna pasa de 256 MiB (un bloque mayor
+     * rinde mas partido); las que faltan salen de PARTIR el untyped mas chico de
+     * mas de 64 MiB en hijos de 64 MiB, en cslots reservados antes de los rangos
+     * de las arenas.  El padre partido no va ni a una arena ni al allocman (no le
+     * queda espacio libre); los hijos que sobran van al allocman. */
+    #define SOTBOX_ARENA_DIRECT_MAX_BITS 28
+    #define SOTBOX_ARENA_SPLIT_BITS      26
+    #define SOTBOX_ARENA_SPLIT_SLOTS     64
     bool      is_arena[ORCH_MAX_DELEGATED_UNTYPEDS] = { false };
     seL4_CPtr arena_uts[SOTBOX_ARENA_COUNT];
     size_t    arena_sb [SOTBOX_ARENA_COUNT];
     int       arena_n = 0;
+    seL4_CPtr split_extra_ut[SOTBOX_ARENA_SPLIT_SLOTS];   /* hijos que sobraron · al allocman */
+    uintptr_t split_extra_pa[SOTBOX_ARENA_SPLIT_SLOTS];
+    int       split_extra_n = 0;
     /* Log the full delegated size_bits distribution so the window is validatable. */
     printf("[orch] P2a delegated untypeds (%u):", bs->untyped_count);
     for (uint32_t i = 0; i < bs->untyped_count; ++i)
@@ -344,6 +357,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
             if (is_arena[i] || bs->ut_is_device[i]) continue;
             size_t sb = (size_t)bs->ut_size_bits[i];
             if (sb < SOTBOX_ARENA_MIN_BITS) continue;     /* must hold a whole sotbox */
+            if (sb > SOTBOX_ARENA_DIRECT_MAX_BITS) continue;
             if (sb < best_sb) { best_sb = sb; best = (int)i; }
         }
         if (best < 0) break;
@@ -352,21 +366,63 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         arena_sb [arena_n]   = best_sb;
         ++arena_n;
     }
+    {   /* las que faltan · hijos de 64 MiB de un untyped partido */
+        const seL4_CPtr split_base = free_start;
+        uint32_t split_used = 0;
+        while (arena_n < SOTBOX_ARENA_COUNT) {
+            int best = -1; size_t best_sb = (size_t)-1;
+            for (uint32_t i = 0; i < bs->untyped_count; ++i) {
+                if (is_arena[i] || bs->ut_is_device[i]) continue;
+                size_t sb = (size_t)bs->ut_size_bits[i];
+                if (sb <= SOTBOX_ARENA_SPLIT_BITS) continue;
+                if (sb < best_sb) { best_sb = sb; best = (int)i; }
+            }
+            if (best < 0) break;
+            const uint32_t kids = 1u << (best_sb - SOTBOX_ARENA_SPLIT_BITS);
+            if (split_used + kids > SOTBOX_ARENA_SPLIT_SLOTS) break;
+            const seL4_CPtr parent = (seL4_CPtr)bs->cnode_slot_first + (uint32_t)best;
+            int e = seL4_Untyped_Retype(parent, seL4_UntypedObject, SOTBOX_ARENA_SPLIT_BITS,
+                                        SEL4UTILS_CNODE_SLOT, 0, 0, split_base + split_used, kids);
+            if (e != seL4_NoError) {
+                printf("[orch] P2a split ut=%lu szbits=%zu FALLO err=%d · queda para el allocman\n",
+                       (unsigned long)parent, best_sb, e);
+                break;
+            }
+            is_arena[best] = true;   /* el padre vive entero en sus hijos */
+            int to_arena = 0;
+            for (uint32_t k = 0; k < kids; ++k) {
+                const seL4_CPtr kid = split_base + split_used + k;
+                if (arena_n < SOTBOX_ARENA_COUNT) {
+                    arena_uts[arena_n] = kid; arena_sb[arena_n] = SOTBOX_ARENA_SPLIT_BITS; ++arena_n; ++to_arena;
+                } else {
+                    split_extra_ut[split_extra_n] = kid;
+                    split_extra_pa[split_extra_n] = (uintptr_t)bs->ut_paddr[best] + ((uintptr_t)k << SOTBOX_ARENA_SPLIT_BITS);
+                    ++split_extra_n;
+                }
+            }
+            printf("[orch] P2a split ut=%lu szbits=%zu → %u hijos de %d bits en [%lu..%lu) · %d a arenas, %d al allocman\n",
+                   (unsigned long)parent, best_sb, kids, SOTBOX_ARENA_SPLIT_BITS,
+                   (unsigned long)(split_base + split_used), (unsigned long)(split_base + split_used + kids),
+                   to_arena, (int)kids - to_arena);
+            split_used += kids;
+        }
+        free_start += SOTBOX_ARENA_SPLIT_SLOTS;   /* la ventana de los hijos, usada o no */
+    }
     seL4_CPtr arena_cslot_base = free_start;
     free_start += (seL4_CPtr)SOTBOX_ARENA_COUNT * SOTBOX_ARENA_CSLOTS;
-    printf("[orch] P2a arenas: %d/%d reserved (floor szbits=%d) + cslots [%lu..%lu) · free_start=%lu (CNode 1<<17=%u)\n",
+    printf("[orch] P2a arenas: %d/%d reserved (floor szbits=%d) + cslots [%lu..%lu) · free_start=%lu (CNode=%u)\n",
            arena_n, SOTBOX_ARENA_COUNT, SOTBOX_ARENA_MIN_BITS,
            (unsigned long)arena_cslot_base, (unsigned long)free_start,
-           (unsigned long)free_start, (unsigned)(1u << 18));
+           (unsigned long)free_start, (unsigned)(1u << ORCH_CNODE_BITS));
     if (arena_n == 0)
         printf("[orch] WARNING P2a: NO arena untypeds found ≥ szbits %d · teardown disabled (leak)\n",
                SOTBOX_ARENA_MIN_BITS);
 
-    seL4_CPtr free_end   = (seL4_CPtr)1u << 18;   /* T3 created an 18-bit cnode · apt pkgCache cslots */
+    seL4_CPtr free_end   = (seL4_CPtr)1u << ORCH_CNODE_BITS;   /* root crea el CNode (orch/proto.h) */
 
     g_allocman = bootstrap_use_current_1level(
         SEL4UTILS_CNODE_SLOT,    /* root_cnode cap is at slot 1 in our cspace */
-        18,                       /* cnode_size_bits · 17->18 · matches root/bootstrap.c */
+        ORCH_CNODE_BITS,          /* cnode_size_bits · orch/proto.h · matches root/bootstrap.c */
         free_start,               /* start_slot · first free slot */
         free_end,                 /* end_slot · one past last */
         sizeof(allocman_pool),
@@ -423,9 +479,9 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * by allocman when the caller explicitly requests a specific paddr — this
      * is exactly the access pattern of the OBSD- TPM driver
      * (vka_alloc_frame_at(0xFED40000)). */
-    cspacepath_t paths_k [ORCH_MAX_DELEGATED_UNTYPEDS];
-    size_t       sizes_k [ORCH_MAX_DELEGATED_UNTYPEDS];
-    uintptr_t    paddrs_k[ORCH_MAX_DELEGATED_UNTYPEDS];
+    cspacepath_t paths_k [ORCH_MAX_DELEGATED_UNTYPEDS + SOTBOX_ARENA_SPLIT_SLOTS];
+    size_t       sizes_k [ORCH_MAX_DELEGATED_UNTYPEDS + SOTBOX_ARENA_SPLIT_SLOTS];
+    uintptr_t    paddrs_k[ORCH_MAX_DELEGATED_UNTYPEDS + SOTBOX_ARENA_SPLIT_SLOTS];
     cspacepath_t paths_d [ORCH_MAX_DELEGATED_UNTYPEDS];
     size_t       sizes_d [ORCH_MAX_DELEGATED_UNTYPEDS];
     uintptr_t    paddrs_d[ORCH_MAX_DELEGATED_UNTYPEDS];
@@ -444,6 +500,12 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
             paddrs_k[nk] = (uintptr_t)bs->ut_paddr[i];
             ++nk;
         }
+    }
+    for (int e = 0; e < split_extra_n; ++e) {   /* los hijos de 64 MiB que no fueron arena */
+        paths_k [nk] = allocman_cspace_make_path(g_allocman, split_extra_ut[e]);
+        sizes_k [nk] = SOTBOX_ARENA_SPLIT_BITS;
+        paddrs_k[nk] = split_extra_pa[e];
+        ++nk;
     }
 
     int err = allocman_utspace_add_uts(g_allocman, (size_t)nk,

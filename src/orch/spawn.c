@@ -93,7 +93,7 @@ static seL4_Error orch_simple_asid_assign(void *data, seL4_CPtr vspace)
 
 static int      orch_simple_cap_count(void *d)    { (void)d; return 0; }
 static seL4_CPtr orch_simple_nth_cap(void *d, int n) { (void)d; (void)n; return seL4_CapNull; }
-static uint8_t  orch_simple_cnode_size(void *d)   { (void)d; return 18; /* 17->18 · apt pkgCache cslots · matches root/bootstrap.c */ }
+static uint8_t  orch_simple_cnode_size(void *d)   { (void)d; return ORCH_CNODE_BITS; /* orch/proto.h · lo crea root/bootstrap.c */ }
 static int      orch_simple_untyped_count(void *d){ (void)d; return 0; }
 static seL4_CPtr orch_simple_nth_untyped(void *d, int n, size_t *sb, uintptr_t *pa, bool *dev)
     { (void)d; (void)n; (void)sb; (void)pa; (void)dev; return seL4_CapNull; }
@@ -164,6 +164,20 @@ static void orch_simple_init(simple_t *s)
 #define ORCH_BK_WINDOWS_END      (ORCH_PARENT_VSPACE_BASE + (unsigned long)SOTBOX_MAX_SLOTS * ORCH_BK_WINDOW_BYTES)
 
 static uintptr_t g_parent_vspace_bump = ORCH_BK_WINDOWS_END;  /* loader/dup path · above the windows */
+
+/* Cuanto del rango del bump se uso.  No se resetea en general (solo el LIFO de
+ * orch_parent_unmap), y con 16 ventanas por caja (sotbox.h) el rango quedo en
+ * 96 MiB: se dice cada 8 MiB nuevos, para que un gate largo muestre si alcanza. */
+static void bump_note(void)
+{
+    static uintptr_t noted = 0;
+    const uintptr_t used = g_parent_vspace_bump - ORCH_BK_WINDOWS_END;
+    if (used >= noted + (8ul << 20)) {
+        noted = used & ~((8ul << 20) - 1);
+        printf("[orch] parent-vspace bump · %lu MiB usados de %lu\n", (unsigned long)(used >> 20),
+               (unsigned long)((ORCH_PARENT_VSPACE_LIMIT - ORCH_BK_WINDOWS_END) >> 20));
+    }
+}
 static size_t    g_bk_window_used[SOTBOX_MAX_SLOTS];          /* leaf pages live in each slot's window */
 
 /* The sotbox currently being charged for client-vspace bookkeeping. Set around
@@ -308,6 +322,7 @@ static void *orch_parent_new_pages(vspace_t *vs, seL4_CapRights_t rights,
             return NULL;
         }
         g_parent_vspace_bump = end;
+        bump_note();
     }
 
     for (size_t i = 0; i < num_pages; ++i) {
@@ -444,6 +459,7 @@ static void *orch_parent_map_pages(vspace_t *vs, seL4_CPtr caps[],
         return NULL;
     }
     g_parent_vspace_bump = end;
+    bump_note();
 
     vka_t *vka = orch_vka();
     for (size_t i = 0; i < num_pages; ++i) {

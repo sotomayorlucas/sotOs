@@ -1747,13 +1747,7 @@ out:
 }
 
 extern lucas_state_t *sotbox_get_slot(int i);
-#ifndef SOTBOX_MAX_SLOTS
-#define SOTBOX_MAX_SLOTS 8  /* fall-back · MUST equal include/orch/sotbox.h.
-                              * Only reached in a TU that does not include that
-                              * header, so a stale copy here is silent: the loops
-                              * below would walk 8 of 12 slots and simply not see
-                              * the rest. */
-#endif
+#include <orch/sotbox.h>   /* SOTBOX_MAX_SLOTS: la de verdad, no una copia que se queda en 8 */
 
 /* Called from orch_fault_loop's idle branch. If a sotbox is parked in
  * WAITING_FOR_CONSOLE and a UART byte is ready, deliver it and unblock the

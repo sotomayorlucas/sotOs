@@ -212,6 +212,12 @@ _Static_assert(sizeof(orch_status_reply_t) <= 120 * sizeof(long),
 
 #define ORCH_MAX_DELEGATED_UNTYPEDS  32
 
+/* El CNode del orquestador · 2^19 cslots.  Lo crea el root (root/bootstrap.c, spawn_orch) y lo usan orch/spawn.c
+ * (orch_simple_cnode_size) y orch/bootstrap.c (allocman): los tres leen ESTA constante.  Era 2^18: con 16 procesos
+ * por VM (sotbox.h) las arenas se llevan 16 x 8192 cslots, y al allocman le quedaban ~131k contra los ~70k que apt
+ * con un hijo toma prestados para su arena pesada (ver root/bootstrap.c). */
+#define ORCH_CNODE_BITS 19u
+
 /* Sent by root in MR(0..N) as the payload of an ORCH_OP_BOOTSTRAP message.
  * T3 populates the fields with real untyped descriptors from root's
  * bootinfo. */

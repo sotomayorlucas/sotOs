@@ -979,9 +979,7 @@ extern bool lucas_console_wake_parked_eintr(lucas_state_t *st);
 extern bool lucas_timer_wake_parked_eintr(lucas_state_t *st);
 extern void lucas_ptimers_tick(int64_t now_ns, int have_now);
 void lucas_signals_wake_parked(lucas_state_t *st, int sig);
-#ifndef SOTBOX_MAX_SLOTS
-#define SOTBOX_MAX_SLOTS 8  /* fall-back · matches include/orch/sotbox.h */
-#endif
+#include <orch/sotbox.h>   /* SOTBOX_MAX_SLOTS: la de verdad, no una copia que se queda en 8 */
 
 /* Called from the orch loops on every iteration.  Cheap when nothing is armed: one
  * pointer and one integer compare per slot, and the clock is read only if some

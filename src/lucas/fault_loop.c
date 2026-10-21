@@ -96,7 +96,8 @@ static int lucas_exe_is_wine(const lucas_state_t *st) {
  * (Python + busybox + udp_send + ...) the cumulative non-syscall faults from
  * earlier sotBoxes would otherwise drain the counter and the next spawn
  * would die on its first harmless UserException at entry+2. */
-#define MAX_VM_FAULT_SLOTS 8
+#include <orch/sotbox.h>   /* SOTBOX_MAX_SLOTS */
+#define MAX_VM_FAULT_SLOTS SOTBOX_MAX_SLOTS   /* una entrada por caja; con 8 fijo, la ranura 8+ compartia la 0 */
 #define VM_FAULT_CAP_INITIAL 64
 static int g_vm_fault_cap[MAX_VM_FAULT_SLOTS];
 static int g_vm_fault_cap_inited = 0;
