@@ -20,7 +20,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-TIMEOUT="${1:-130}"
+TIMEOUT="${1:-180}"
 PORT=18022
 LOG=/tmp/lateral-pivot-gate.log
 OUT=/tmp/lateral-pivot-gate.client.log
@@ -45,8 +45,14 @@ rm -f "$LOG" "$OUT"
     printf 'hostname; uname -a\n';            sleep 4
     printf 'id\n';                            sleep 3
     printf 'cat /etc/os-release | head -2\n'; sleep 4
+    printf 'ssh ops@10.0.4.20\n';             sleep 6
+    printf 'id; pwd\n';                       sleep 4
+    printf 'exit\n';                          sleep 4
+    printf 'ssh backup@10.0.4.30\n';          sleep 6
+    printf 'id; pwd\n';                       sleep 4
+    printf 'exit\n';                          sleep 4
     printf 'exit\n';                          sleep 3
-  ) | timeout 100 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
+  ) | timeout 140 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
       ssh -tt -p "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
         -o PreferredAuthentications=password -o PubkeyAuthentication=no \
         -o NumberOfPasswordPrompts=3 -o LogLevel=ERROR root@127.0.0.1 > "$OUT" 2>&1
@@ -123,10 +129,17 @@ say "root again on the origin host" \
 say "no decoy identity leaked back" \
     "$(echo "$back" | grep -q 'debian-app-01' && echo 0 || echo 1)"
 
-# ---- the restore must fire ONCE, by the pivoting process only ----
+# ---- the other two neighbours: each one's user exists in ITS persona's /etc/passwd ----
+# (ops@ and backup@ used to land on boxes whose passwd had no such account)
+say "ops@10.0.4.20 lands as ops (uid=1001(ops) gid=100(users)) in /home/ops" \
+    "$(grep -q 'uid=1001(ops) gid=100(users) groups=100(users)' "$CLEAN" && grep -qx '/home/ops' "$CLEAN" && echo 1 || echo 0)"
+say "backup@10.0.4.30 lands as backup (uid=1001(backup) gid=1001(backup)) in /home/backup" \
+    "$(grep -q 'uid=1001(backup) gid=1001(backup) groups=1001(backup)' "$CLEAN" && grep -qx '/home/backup' "$CLEAN" && echo 1 || echo 0)"
+
+# ---- the restore must fire ONCE PER PIVOT, by the pivoting process only ----
 n_restore=$(LC_ALL=C grep -ac 'lateral pivot · sesion' "$LOG")
-say "persona restored exactly once (got $n_restore · children must not restore)" \
-    "$([ "$n_restore" -eq 1 ] && echo 1 || echo 0)"
+say "persona restored once per pivot (3 pivots, got $n_restore · children must not restore)" \
+    "$([ "$n_restore" -eq 3 ] && echo 1 || echo 0)"
 
 echo ""
 if [ $fail -eq 0 ]; then echo "=== LATERAL PIVOT: PASS ==="; else

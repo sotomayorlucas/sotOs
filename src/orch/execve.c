@@ -1816,9 +1816,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
              * tell as one that is referenced and does not answer. */
             /* Y con QUE USUARIO se entra: el del /etc/passwd del vecino.  Antes
              * el pivot cambiaba hostname, kernel y /etc pero dejaba root, y
-             * `ssh deploy@10.0.4.12` aterrizaba en uid=0(root) con prompt `#`.
-             * ops@ y backup@ todavia no tienen su cuenta en el passwd de SUSE y
-             * Fedora (pendiente); su uid sale del de Debian, que si las tiene. */
+             * `ssh deploy@10.0.4.12` aterrizaba en uid=0(root) con prompt `#`. */
             /* groups: los de un login real (initgroups), primario primero y despues
              * los del /etc/group del vecino en su orden. */
             static const struct {
@@ -1828,10 +1826,10 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             } neighbours[] = {
                 { "10.0.4.12", LUCAS_PROFILE_DEBIAN, "deploy", 1000, 1000, "/home/deploy",
                   { 1000, 27, 998, 100 }, 4 },                                  /* app box */
-                { "10.0.4.20", LUCAS_PROFILE_SUSE,   "ops",    1002, 1002, "/home/ops",
-                  { 1002 }, 1 },                                                /* ci box  */
-                { "10.0.4.30", LUCAS_PROFILE_FEDORA, "backup",   34,   34, "/var/backups",
-                  { 34 }, 1 },                                                  /* web box */
+                { "10.0.4.20", LUCAS_PROFILE_SUSE,   "ops",    1001,  100, "/home/ops",
+                  { 100 }, 1 },                                                 /* ci box  */
+                { "10.0.4.30", LUCAS_PROFILE_FEDORA, "backup", 1001, 1001, "/home/backup",
+                  { 1001 }, 1 },                                                /* web box */
             };
             int nb = -1;
             for (size_t i = 0; i < sizeof(neighbours)/sizeof(neighbours[0]); ++i)

@@ -806,6 +806,20 @@ static const char deploy_credentials_txt[] =
     "AWS_SECRET_ACCESS_KEY=yR8vKp2Lm/QfX3nDzT7bAeW9sJhU5cG1oViN4Rdk\n"
     "GRAFANA_ADMIN=admin:o7Kd9fQz\n";
 
+/* Los usuarios del pivot lateral en los otros dos vecinos.  ops (suse-ci-01, 10.0.4.20) sigue la cadena hacia el
+ * box de respaldos; backup (rhel-web-01, 10.0.4.30) es el destino del scp que deja el historial de admin. */
+static const char suse_ops_bash_history[] =
+    "sudo systemctl status jenkins-agent\n"
+    "zypper lr\n"
+    "tail -n 50 /var/log/zypper.log\n"
+    "ssh backup@10.0.4.30\n"
+    "history -c\n";
+static const char fedora_backup_bash_history[] =
+    "ls -lh /srv/backups\n"
+    "du -sh /srv/backups\n"
+    "find /srv/backups -name '*.sql.gz' -mtime +30 -delete\n"
+    "history -c\n";
+
 static const char builder_ssh_id_rsa[] =
     "-----BEGIN OPENSSH PRIVATE KEY-----\n"
     "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABFwAAAAdzc2gtcn\n"
@@ -1132,7 +1146,12 @@ static const char fedora_passwd[] =
     "sshd:x:74:74:Privilege-separated SSH:/usr/share/empty.sshd:/usr/sbin/nologin\n"
     "chrony:x:993:993:chrony system user:/var/lib/chrony:/sbin/nologin\n"
     "nginx:x:992:990:Nginx web server:/var/lib/nginx:/sbin/nologin\n"
-    "webapp:x:1000:1000:Web Application:/home/webapp:/bin/bash\n";
+    "webapp:x:1000:1000:Web Application:/home/webapp:/bin/bash\n"
+    /* backup: el destino del `scp … backup@10.0.4.30:/srv/backups/` del historial de admin en prod-db-01, y
+     * el usuario con que aterriza el pivot lateral a este box.  builder: el usuario que declara
+     * persona/rhel-web-01.toml (uid/gid 1100, /home/builder ya existia) y que el passwd no tenia. */
+    "backup:x:1001:1001:Backup Service:/home/backup:/bin/bash\n"
+    "builder:x:1100:1100:CI Builder:/home/builder:/bin/bash\n";
 
 static const char fedora_group[] =
     "root:x:0:\n" "bin:x:1:\n" "daemon:x:2:\n" "sys:x:3:\n" "adm:x:4:\n"
@@ -1142,7 +1161,8 @@ static const char fedora_group[] =
     "tape:x:33:\n" "kvm:x:36:\n" "video:x:39:\n" "ftp:x:50:\n" "lock:x:54:\n"
     "audio:x:63:\n" "users:x:100:\n" "clock:x:103:\n" "input:x:104:\n"
     "render:x:105:\n" "sgx:x:106:\n" "nobody:x:65534:\n"
-    "sshd:x:74:\n" "chrony:x:993:\n" "nginx:x:990:\n" "webapp:x:1000:\n";
+    "sshd:x:74:\n" "chrony:x:993:\n" "nginx:x:990:\n" "webapp:x:1000:\n"
+    "backup:x:1001:\n" "builder:x:1100:\n";
 
 /* /etc/shells de Fedora · NO lleva /bin/dash ni /bin/rbash (eso es Debian), y
  * lleva las dos formas /bin y /usr/bin porque Fedora hizo el usr-merge. */
@@ -1234,6 +1254,11 @@ static const static_entry_t fedora_entries[] = {
     ENTRY("/home/builder/.ssh",  "",                   LX_S_IFDIR | 0700, LX_DT_DIR),
     ENTRY("/home/builder/.ssh/id_rsa",
                                  builder_ssh_id_rsa,   LX_S_IFREG | 0600, LX_DT_REG),
+    ENTRY("/home/backup",        "",                   LX_S_IFDIR | 0700, LX_DT_DIR),
+    ENTRY("/home/backup/.bash_history",
+                                 fedora_backup_bash_history, LX_S_IFREG | 0600, LX_DT_REG),
+    ENTRY("/srv",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/srv/backups",        "",                   LX_S_IFDIR | 0750, LX_DT_DIR),
 
     /* LOS CUATRO ARCHIVOS QUE DICEN LA VERSION · en una Fedora real
      * fedora-release y system-release son enlaces a redhat-release; aqui los
@@ -1476,11 +1501,14 @@ static const char suse_passwd[] =
     "nobody:x:65534:65534:nobody:/var/lib/nobody:/sbin/nologin\n"
     "sshd:x:472:469:SSH daemon:/var/lib/sshd:/sbin/nologin\n"
     "messagebus:x:499:498:User for D-Bus:/run/dbus:/sbin/nologin\n"
-    "jenkins:x:1000:100:Jenkins CI:/home/jenkins:/bin/bash\n";
+    "jenkins:x:1000:100:Jenkins CI:/home/jenkins:/bin/bash\n"
+    /* ops: el usuario del pivot lateral a este box (deploy en debian-app-01 tiene 10.0.4.20 en su
+     * known_hosts).  Grupo primario users, como lo deja useradd en openSUSE (igual que jenkins). */
+    "ops:x:1001:100:Operations:/home/ops:/bin/bash\n";
 
 static const char suse_group[] =
     "root:x:0:\n" "bin:x:1:daemon\n" "daemon:x:2:\n" "sys:x:3:\n" "tty:x:5:\n"
-    "shadow:x:15:\n" "trusted:x:42:\n" "users:x:100:jenkins\n" "kmem:x:499:\n"
+    "shadow:x:15:\n" "trusted:x:42:\n" "users:x:100:jenkins,ops\n" "kmem:x:499:\n"
     "lock:x:498:\n" "utmp:x:497:\n" "audio:x:496:\n" "cdrom:x:495:\n"
     "dialout:x:494:\n" "disk:x:493:\n" "input:x:492:\n" "lp:x:491:\n"
     "render:x:490:\n" "sgx:x:489:\n" "tape:x:488:\n" "video:x:487:\n"
@@ -1552,6 +1580,8 @@ static const static_entry_t suse_entries[] = {
     ENTRY("/home",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/jenkins",       "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/jenkins/.netrc", jenkins_netrc,        LX_S_IFREG | 0600, LX_DT_REG),
+    ENTRY("/home/ops",           "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/home/ops/.bash_history", suse_ops_bash_history, LX_S_IFREG | 0600, LX_DT_REG),
 
     ENTRY("/etc/os-release",     suse_os_release,      LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/hostname",       suse_hostname,        LX_S_IFREG | 0644, LX_DT_REG),

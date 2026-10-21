@@ -1958,7 +1958,7 @@ test-unattended timeout="115":
 # Lateral pivot · the decoy second host must be coherent in both directions
 # (prompt, hostname, uname nodename+release, /etc) and must restore on exit.
 # Usage: just test-lateral-pivot [timeout_s]
-test-lateral-pivot timeout="130":
+test-lateral-pivot timeout="180":
     tools/lateral-pivot-gate.sh {{timeout}}
 
 # Hito 1 · capture a LABELLED attacker dataset and score the classifier on it.
