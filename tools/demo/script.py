@@ -411,15 +411,17 @@ ACT4 = [
 # ── ACTO 5 · daVE · Windows desde la capa de syscalls ─────────────────────
 #
 # `dave` corre su bateria fija entera (PE32+, WoW64, whoami.exe, .NET,
-# Mach-O, antivm y ransom bajo tres politicas, oraculo de Wine) y termina en
-# una sola linea; no hay beats individuales que filtrar.  Este beat existe
-# para GRABARLO con el mismo ejecutor que los otros actos (perfil "dave").
+# Mach-O, antivm y ransom bajo tres politicas, oraculo de Wine) y todo va al
+# serial: en pantalla no se ve.  `dave demo` corre un subconjunto (whoami.exe,
+# evadeprobe, antivm bajo tres politicas, ransom.exe y el grafo) y orch lo
+# dibuja en la consola del operador, en ingles.  Este beat existe para
+# GRABARLO con el mismo ejecutor que los otros actos (perfil "dave").
 ACT5_DAVE = [
     Beat(
-        key="a5.dave", act=5, view="operator", send="dave",
+        key="a5.dave", act=5, view="operator", send="dave demo",
         say="Now Windows: the same machine runs PE executables on its own NT "
             "syscall layer.",
-        expect=r"\[dave\] handler DONE", budget=900, settle=6.0,
+        expect=r"\[dave\] demo DONE", budget=900, settle=8.0,
     ),
 ]
 

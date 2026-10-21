@@ -828,6 +828,14 @@ void dave_box_reap(lucas_state_t *st)
 }
 
 /* ── la consola ───────────────────────────────────────────────────────────*/
+/* `dave demo` (orch_handle_dave_demo) muestra en pantalla lo que la caja
+ * escribio y saca su veredicto de ahi: se guarda una copia acotada de la
+ * consola de la corrida, siempre terminada en NUL.  La reinicia quien la lee. */
+static char     s_con_cap[4096];
+static uint32_t s_con_cap_len;
+void dave_console_capture_reset(void) { s_con_cap_len = 0; s_con_cap[0] = '\0'; }
+const char *dave_console_capture(void) { return s_con_cap; }
+
 static void dave_console_out(void *user, const uint8_t *buf, size_t n)
 {
     (void)user;
@@ -835,6 +843,9 @@ static void dave_console_out(void *user, const uint8_t *buf, size_t n)
      * en NUL.  Un printf("%s") sobre memoria de una muestra lee hasta el
      * primer cero que encuentre, que puede estar muy lejos. */
     printf("%.*s", (int)n, (const char *)buf);
+    for (size_t i = 0; i < n && s_con_cap_len + 1 < sizeof(s_con_cap); ++i)
+        s_con_cap[s_con_cap_len++] = (char)buf[i];
+    s_con_cap[s_con_cap_len] = '\0';
 }
 
 /* ── acceso a la memoria de la caja ───────────────────────────────────────
@@ -2815,6 +2826,8 @@ int dave_box_exit_requested(lucas_state_t *st)
     return dave_box_check_exit((dave_box_t *)st->dave);
 }
 
+static dave_detect_t s_last_detect;   /* ver dave_box_last_detect */
+
 static int dave_box_check_exit(dave_box_t *b)
 {
     if (!b->ctx.exit_requested) return 0;
@@ -2922,9 +2935,21 @@ static int dave_box_check_exit(dave_box_t *b)
             char line[240];
             dave_detect_render(&d, line, sizeof(line));
             printf("[dave] grafo · %s\n", line);
+            s_last_detect = d;
         }
     return 1;
 }
+
+/* El veredicto del grafo de la ultima caja que termino · `dave demo` lo
+ * muestra en pantalla despues de cada corrida de ransom.exe. */
+void dave_box_last_detect(int *detected, uint32_t *n_read_then_written,
+                          uint32_t *n_renamed)
+{
+    *detected = s_last_detect.detected;
+    *n_read_then_written = s_last_detect.n_read_then_written;
+    *n_renamed = s_last_detect.n_renamed;
+}
+void dave_box_last_detect_reset(void) { memset(&s_last_detect, 0, sizeof(s_last_detect)); }
 
 /* ── DESPERTAR A UN HILO PARKEADO ────────────────────────────────────────
  *
