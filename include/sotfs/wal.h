@@ -274,6 +274,8 @@ int   sotfs_wal_compact(void);
 
 /*  · v2 write cursor · used by per-subsystem writers (PR 3-4). */
 uint64_t sotfs_wal_cursor(void);
+/* Base del log vigente (mitad activa) · [sotfs_wal_active_base(), sotfs_wal_cursor()) es lo que hay que leer. */
+uint64_t sotfs_wal_active_base(void);
 uint64_t sotfs_wal_seq(void);    /* libsot · record seq counter (sotctl wal) */
 /* libsot · sotctl replay-export · format up to max_records on-disk WAL records as
  * text into buf (the deception-replay timeline).  Returns bytes written. */
