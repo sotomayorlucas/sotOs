@@ -372,7 +372,7 @@ typedef struct {
     int             state;               /* 0 connecting · 1 established · 2 closed/error */
     int             peer_fin;            /* peer sent FIN (drain ring, then EOF) */
     int             in_use;
-    int             fd_refs;             /* descriptores que la nombran (dup/fork) · 0 vale como 1 · ver tcp_conn.fd_refs */
+    int             fd_refs;             /* descriptores que la nombran (dup/fork/pidfd_getfd) · 0 vale como 1 · ver tcp_conn.fd_refs */
     uint32_t        head, tail;          /* ring producer/consumer (mod OEG_SESS_RING) */
     uint8_t         ring[OEG_SESS_RING];
 } oeg_session_t;
@@ -597,7 +597,7 @@ void orch_lwip_egress_pump_once(void *handle)
     orch_lwip_egress_poll();   /* raw_poll: complete_tx (flush queued GET) + RX + timers */
 }
 
-/* Otro descriptor pasa a nombrar la sesion (dup/fork): el close de uno solo no la cierra. */
+/* Otro descriptor pasa a nombrar la sesion (dup/fork/pidfd_getfd): el close de uno solo no la cierra. */
 void orch_lwip_egress_addref(void *handle)
 {
     oeg_session_t *s = (oeg_session_t *)handle;

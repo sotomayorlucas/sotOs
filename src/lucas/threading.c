@@ -110,6 +110,7 @@ _Static_assert((sizeof(((lucas_state_t *)0)->futex_waiters) /
            ((cap) == 0 || (cap) == (seL4_CPtr)-1) ? "  <<< BAD" : "")
 
 static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc);
+static int futex_wake_slot_mode(lucas_state_t *st, int i, int64_t rc, int sig_restart);
 
 /* Wake as "someone signalled you": FUTEX_WAIT returns 0. */
 static int futex_wake_slot(lucas_state_t *st, int i) {
@@ -123,6 +124,32 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
  * rip/rcx/r11 fixup, the state-machine reset) are exactly the parts that must
  * not be written twice. */
 static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc) {
+    return futex_wake_slot_mode(st, i, rc, -1);
+}
+
+/* FUTEX_WAIT cortado por una señal con handler: EINTR, o con SA_RESTART reejecutado al volver del handler (signal(7)
+ * lo pone en la lista desde Linux 2.6.22).  Con PLAZO no se reinicia nunca: Linux lo retoma por restart_block
+ * (-ERESTART_RESTARTBLOCK), y eso con un handler que corrio es EINTR aunque haya SA_RESTART (medido en el host: la
+ * sonda daba ETIMEDOUT aca y EINTR alla).  glibc y musl ya tratan un EINTR de futex como despertar espurio, asi que
+ * un mutex o una condicion vuelven a esperar solos.  El hilo cortado es uno que no tiene la señal bloqueada. */
+int lucas_futex_cut_for_signal(lucas_state_t *st, int sig, int restart) {
+    extern int lucas_signal_runs_on(lucas_state_t *, seL4_CPtr, int);
+    if (!st || st->n_futex_waiters <= 0) return 0;
+    for (int i = 0; i < LUCAS_FUTEX_WAITERS_MAX; ++i) {
+        if (!st->futex_waiters[i].in_use || st->futex_waiters[i].owner_slot != st->slot_index) continue;
+        seL4_CPtr t = st->futex_waiters[i].parked_tcb ? st->futex_waiters[i].parked_tcb : st->client_tcb;
+        if (!lucas_signal_runs_on(st, t, sig)) continue;
+        printf("[futex] WAIT pid=%d addr=0x%lx · %s por una señal\n", st->synthetic_pid,
+               (unsigned long)st->futex_waiters[i].addr,
+               restart && st->futex_waiters[i].deadline_ms == 0 ? "reiniciado (SA_RESTART)" : "cortado (EINTR)");
+        return futex_wake_slot_mode(st, i, -(int64_t)LX_EINTR, restart && st->futex_waiters[i].deadline_ms == 0);
+    }
+    return 0;
+}
+
+/* sig_restart: -1 = un despertar normal (rc en rax, rip pasado el syscall); 0/1 = cortado por una señal, sin y con
+ * SA_RESTART (lucas_signal_cut_regs, que ademas arma el marco del handler). */
+static int futex_wake_slot_mode(lucas_state_t *st, int i, int64_t rc, int sig_restart) {
     if (!st->futex_waiters[i].in_use) return 0;
 
     seL4_CPtr cap = st->futex_waiters[i].reply_cap;
@@ -169,7 +196,11 @@ static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc) {
         seL4_UserContext regs;
         CAPTRACE(ptcb, "futex_wake_slot/ReadRegisters(parked_tcb)");
         int rerr = seL4_TCB_ReadRegisters(ptcb, false, 0, 18, &regs);
-        if (rerr == 0) {
+        if (rerr == 0 && sig_restart >= 0) {
+            extern void lucas_signal_cut_regs(lucas_state_t *, seL4_CPtr, seL4_UserContext *, int64_t, int);
+            lucas_signal_cut_regs(waiter, ptcb, &regs, rc, sig_restart);
+            seL4_TCB_WriteRegisters(ptcb, false, 0, 18, &regs);
+        } else if (rerr == 0) {
             regs.rax = (seL4_Word)rc;
             regs.rip += 2;
             regs.rcx = regs.rip;

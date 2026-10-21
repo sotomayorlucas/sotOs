@@ -480,7 +480,45 @@ the persona's uptime in absolute deadlines, the `getdents` of a session director
 of a done flag, so a listing that does not fit one buffer still ends), and `write(2)` on any socket being
 `send(2)`.  `wait4`'s `rusage` and `/proc/<pid>/stat` carry user time only and zero system time: this branch has
 one CPU count per box (see the seL4 note in the previous section).
-The gate's last check ("the serial records no violations") skips the windows of an NT box: this branch's
-boot runs the daVE showcase (a real Windows `.exe` without the Wine DLL layer the native branch has; daVE K1 is
-not ported here), and its faults are those of a PE whose IAT is stubbed, not of the attacker's Linux session.
-A `VIOLADO` or a panic inside those windows still counts.
+The gate's last check ("the serial records no violations") used to skip the windows of an NT box, while the
+boot's daVE showcase ran a Windows `.exe` with a stubbed IAT; daVE K1 (the Wine DLL layer) is ported since
+2ac2482a and the filter is gone.
+
+## 2026-10-21 · waits a signal or a stop interrupts (seL4 port of native d74bfacb, plus pipe and futex)
+
+Measured by the differential probe (`just test-lucas-abi-probe`): each new `CHECK` line has to be identical
+on the host Linux and in the decoy.
+
+**A stopped wait resumes its deadline.**  `SIGSTOP` suspends the box's threads; seL4 cancels the fault wait and
+leaves `FaultIP` on the `syscall`, which re-executes on `SIGCONT`.  `cancel_all_waits` now saves (thread, rip
+of the syscall, deadline) in `stop_restart[]` for `nanosleep` and for `poll`/`select` with a timeout, and the
+re-executed syscall takes that deadline when thread and rip match (`lucas_stop_restart_take`), as Linux does
+with `restart_block`.  `epoll_wait` is never restarted on Linux: it gets `EINTR`, written while the thread is
+suspended.  A daVE (NT) box cancels its own park table on a stop (`dave_box_cancel_parks`); each thread then
+re-executes its `NtDelayExecution`/`NtWaitFor*` with the full relative timeout (Windows would keep the absolute
+one: stated).
+
+**The not-yet-received-fault window.**  Async delivery suspends a thread that may have been blocked in a fault
+the loop had not received yet.  If the two bytes at `rip` are `0f 05` the thread is resumed untouched (through
+`tcb_resume`, because of the `sysretq` trap): the syscall runs or re-arrives, the signal is delivered on its
+return, and if the syscall parks with the signal already pending the fault loop interrupts that park at once.
+
+**A pipe read/write and `FUTEX_WAIT` are interrupted by a handler.**  Native still declared this open.  Linux
+restarts both with `SA_RESTART` and returns `EINTR` otherwise (signal(7)), with one exception the probe found: a
+`FUTEX_WAIT` with a timeout goes through `restart_block`, which after a handler is `EINTR` even with
+`SA_RESTART` (the first version restarted it and timed out; the host said `EINTR`).  Here they were not woken at
+all, so a handler waited for data or a `FUTEX_WAKE`.  `lucas_signals_wake_parked` now cuts them
+(`lucas_pipe_cut_for_signal`, `lucas_futex_cut_for_signal`), with the register fix-up shared with the other
+parks (`lucas_signal_cut_regs`: `EINTR` and `rip` past the syscall, or untouched for a restart, then the signal
+frame with the waiting thread's mask).  A pipe only parks before moving a byte, so there is no partial count
+to return.
+
+**pidfd_getfd, inotify, eventfd.**  `pidfd_getfd` duplicates eventfd, signalfd, inotify and TCP sockets
+(AF_UNIX, netlink and wayland sockets keep per-box state and stay `EPERM`); the TCP descriptor count it relies
+on was already here.  inotify instances moved to a global table, like the timerfds, so fork, dup and
+`pidfd_getfd` share one queue.  A blocking `read` on an empty eventfd parks and is served by the write that
+fills it, from any box sharing the description, and that write wakes poll/epoll/select.  When two readers wait
+on the same timerfd, inotify or eventfd, the one that parked first is served (`fdevent_wait_seq`).
+
+**Not ported:** native's per-thread CPU time (`SOT_OBJ_TCB_CPUTIME`, a sotKernel object) and the user/system
+split built on it.  This branch keeps one CPU count per box.

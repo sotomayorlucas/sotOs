@@ -168,6 +168,7 @@ int64_t lucas_fdevent_park(lucas_state_t *st, int kind, int fd, uint64_t buf_vad
     st->fdevent_wait_fd        = fd;
     st->fdevent_wait_buf_vaddr = buf_vaddr;
     st->fdevent_wait_count     = count;
+    { static uint64_t seq = 0; st->fdevent_wait_seq = ++seq; }   /* orden de llegada: dos lectores del mismo objeto, cobra el primero */
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_FDEVENT);
     printf("[park] pid=%d read(fd=%d) bloqueante · kind=%d\n", st->synthetic_pid, fd, kind);
     return LUCAS_WAIT4_DEFERRED;

@@ -578,6 +578,7 @@ void sotbox_destroy(int slot) {
     /* Los timerfd que esta caja nombraba (tabla global, timers.c) · ANTES de soltar
      * las descripciones: el indice del timer vive en el cursor de la descripcion. */
     { extern void lucas_timerfd_box_teardown(lucas_state_t *); lucas_timerfd_box_teardown(st); }
+    { extern void lucas_inotify_box_teardown(lucas_state_t *); lucas_inotify_box_teardown(st); }   /* idem · inotify.c */
     /* Las descripciones de archivo que esta caja nombraba (tabla global, ofd.c):
      * un close() nunca corrio para ellas y otra caja puede seguir usandolas. */
     { extern void lucas_ofd_box_teardown(lucas_state_t *); lucas_ofd_box_teardown(st); }

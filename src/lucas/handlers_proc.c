@@ -47,6 +47,13 @@ static inline uint64_t lucas_mono_ms_from_now(uint64_t ns)
     uint64_t d = now_ms + (ns + 999999ULL) / 1000000ULL;
     return d ? d : 1;
 }
+/* El plazo de un poll/select que se vuelve a parkear tras un SIGSTOP/SIGCONT es el que tenia (jobctl.c), no `fresh`. */
+static inline uint64_t park_deadline_kept_or(lucas_state_t *st, int kind, uint64_t fresh)
+{
+    extern uint64_t lucas_stop_restart_take(lucas_state_t *, uint8_t);
+    uint64_t kept = lucas_stop_restart_take(st, (uint8_t)kind);
+    return kept ? kept : fresh;
+}
 
 extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                                  const void *src_buf, size_t size);
@@ -1840,6 +1847,10 @@ static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
         if (want_ms == 0) return 0;                  /* sub-millisecond, already done */
         deadline_ms = now_ms + want_ms;
     }
+    /* Reejecutada tras un SIGSTOP/SIGCONT: el plazo es el que tenia, no uno nuevo (jobctl.c · como restart_block). */
+    { extern uint64_t lucas_stop_restart_take(lucas_state_t *, uint8_t);
+      uint64_t kept = lucas_stop_restart_take(st, 1);
+      if (kept) { if ((int64_t)(kept - now_ms) <= 0) return 0; deadline_ms = kept; } }
 
     /* A cslot of our OWN.  This used to reuse console_reply_cslot, which the
      * three console parks share; the Delete below would then have thrown away a
@@ -3384,7 +3395,7 @@ static int64_t console_select(lucas_state_t *st, uint64_t nfds, uint64_t rfds,
                                             (uintptr_t)wfds, (uintptr_t)efds,
                                             rfds_orig);
         if (pk == LUCAS_WAIT4_DEFERRED) {
-            if (sel_timeout_ns) lucas_park_set_deadline(st, LUCAS_PARK_SELECT, lucas_mono_ms_from_now(sel_timeout_ns));
+            if (sel_timeout_ns) lucas_park_set_deadline(st, LUCAS_PARK_SELECT, park_deadline_kept_or(st, LUCAS_PARK_SELECT, lucas_mono_ms_from_now(sel_timeout_ns)));
             return pk;
         }
         /* park unavailable → fall through to the immediate scan result. */
@@ -3452,7 +3463,7 @@ int64_t lucas_sys_poll(lucas_state_t *st,
         if (pk == LUCAS_WAIT4_DEFERRED) {
             /* timeout finito → el park tiene plazo y vuelve con 0 al vencer (antes
              * un poll(…, 100) sin evento se quedaba parkeado para siempre). */
-            if ((int)timeout > 0) lucas_park_set_deadline(st, LUCAS_PARK_POLL, lucas_mono_ms_from_now((uint64_t)(int)timeout * 1000000ULL));
+            if ((int)timeout > 0) lucas_park_set_deadline(st, LUCAS_PARK_POLL, park_deadline_kept_or(st, LUCAS_PARK_POLL, lucas_mono_ms_from_now((uint64_t)(int)timeout * 1000000ULL)));
             return pk;
         }
         /* park unavailable (cap-alloc/SaveCaller failed) → fall through. */
@@ -3516,8 +3527,8 @@ int64_t lucas_sys_ppoll(lucas_state_t *st,
             if (timeout != 0) {
                 struct { int64_t tv_sec; int64_t tv_nsec; } ts = { 0, 0 };
                 if (lucas_copy_from_client(st, (uintptr_t)timeout, &ts, sizeof(ts)) == 0 && ts.tv_sec >= 0)
-                    lucas_park_set_deadline(st, LUCAS_PARK_POLL,
-                        lucas_mono_ms_from_now((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec));
+                    lucas_park_set_deadline(st, LUCAS_PARK_POLL, park_deadline_kept_or(st, LUCAS_PARK_POLL,
+                        lucas_mono_ms_from_now((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec)));
             }
             return pk;
         }

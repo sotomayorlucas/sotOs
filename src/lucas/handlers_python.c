@@ -700,11 +700,13 @@ int64_t lucas_eventfd_read(lucas_state_t *st, lucas_fd_t *e,
     int64_t *cnt = lucas_fd_cursor(st, e);
     uint64_t cur = (uint64_t)*cnt;
     if (cur == 0) {
-        /* No blocking wait here: a sotbox that blocks forever on an empty
-         * eventfd would hold the orchestrator's fault loop.  Report EAGAIN,
-         * which is the truth for the non-blocking case and an honest refusal
-         * for the blocking one — better than parking the whole system. */
-        return -(int64_t)LX_EAGAIN;
+        /* Vacio: EAGAIN sin bloqueo, y si no un park como el de timerfd/signalfd/inotify
+         * (parks.c), que el write que lo llene sirve -- desde esta caja o desde otra que
+         * comparta la descripcion (fork, pidfd_getfd).  Antes era EAGAIN tambien para el
+         * bloqueante, "para no colgar el orquestador": el park no lo cuelga. */
+        if (e->flags & 04000) return -(int64_t)LX_EAGAIN;
+        extern int64_t lucas_fdevent_park(lucas_state_t *, int, int, uint64_t, uint64_t);
+        return lucas_fdevent_park(st, LUCAS_PARK_EVENTFD, (int)(e - st->fds), buf_vaddr, count);
     }
     uint64_t out;
     if (e->flags & LX_EFD_SEMAPHORE) { out = 1; *cnt = (int64_t)(cur - 1); }
@@ -712,6 +714,36 @@ int64_t lucas_eventfd_read(lucas_state_t *st, lucas_fd_t *e,
     if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, &out, sizeof(out)) != 0)
         return -(int64_t)LX_EFAULT;
     return (int64_t)sizeof(uint64_t);
+}
+
+/* El contador `cnt` (la descripcion compartida) acaba de dejar de ser cero: si algun
+ * read() esta parkeado sobre un fd que la nombra, en la caja que sea, se le entrega.
+ * El que parkeo primero (fdevent_wait_seq) cobra, como la cola FIFO de Linux. */
+static void eventfd_serve_parked(int64_t *cnt)
+{
+    extern lucas_state_t *sotbox_get_slot(int);
+    extern int lucas_fdevent_resume(lucas_state_t *, int, int64_t);
+    extern int lucas_park_find(lucas_state_t *, int);
+    for (;;) {
+        if (*cnt == 0) return;
+        lucas_state_t *best = NULL;
+        for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
+            lucas_state_t *o = sotbox_get_slot(s);
+            if (!o || o->exited || o->fdevent_wait_fd < 0 || o->fdevent_wait_fd >= LUCAS_MAX_FDS) continue;
+            lucas_fd_t *oe = &o->fds[o->fdevent_wait_fd];
+            if (oe->kind != LUCAS_FD_EVENTFD || lucas_fd_cursor(o, oe) != cnt) continue;
+            if (lucas_park_find(o, LUCAS_PARK_EVENTFD) < 0) continue;
+            if (!best || o->fdevent_wait_seq < best->fdevent_wait_seq) best = o;
+        }
+        if (!best) return;
+        lucas_fd_t *be = &best->fds[best->fdevent_wait_fd];
+        uint64_t cur = (uint64_t)*cnt, out;
+        if (be->flags & LX_EFD_SEMAPHORE) { out = 1; *cnt = (int64_t)(cur - 1); }
+        else                              { out = cur; *cnt = 0; }
+        int64_t rc = lucas_copy_to_client(best, (uintptr_t)best->fdevent_wait_buf_vaddr, &out, sizeof(out)) == 0
+                   ? (int64_t)sizeof(uint64_t) : -(int64_t)LX_EFAULT;
+        if (!lucas_fdevent_resume(best, LUCAS_PARK_EVENTFD, rc)) return;
+    }
 }
 
 /* write(2) on an eventfd.  Contract:
@@ -732,6 +764,11 @@ int64_t lucas_eventfd_write(lucas_state_t *st, lucas_fd_t *e,
     uint64_t cur = (uint64_t)*cnt;
     if (add > 0xFFFFFFFFFFFFFFFEULL - cur) return -(int64_t)LX_EAGAIN;
     *cnt = (int64_t)(cur + add);
+    if (add) {
+        eventfd_serve_parked(cnt);                   /* un read() bloqueado sobre esta descripcion */
+        extern void iomux_check_epoll_waiters(void *), iomux_check_poll_waiters(void *), iomux_check_select_waiters(void *);
+        iomux_check_poll_waiters(NULL); iomux_check_epoll_waiters(NULL); iomux_check_select_waiters(NULL);
+    }
     return (int64_t)sizeof(uint64_t);
 }
 

@@ -2,7 +2,10 @@
 """lucAs · sonda diferencial de la ABI: señales entre procesos, esperas de señal, timers POSIX, timerfd, pidfd/waitid, inotify,
 signalfd, timeouts de poll/epoll/select, parada/continuacion (SIGSTOP/SIGCONT · wait4 WUNTRACED/WCONTINUED · waitid · SIGCHLD
 CLD_STOPPED/CONTINUED), una señal a un bucle sin syscalls, timerfd compartido por fork, pidfd_getfd y CPU consumida (times,
-getrusage, clock_gettime(CPUTIME), timer_create sobre reloj de CPU, ITIMER_VIRTUAL).  El MISMO binario
+getrusage, clock_gettime(CPUTIME), timer_create sobre reloj de CPU, ITIMER_VIRTUAL); y la tercera tanda: un nanosleep o un
+poll parados con SIGSTOP RETOMAN su plazo al continuar, epoll_wait vuelve con EINTR, poll con handler es EINTR (con y sin
+SA_RESTART), read de un pipe y FUTEX_WAIT cortados por un handler (EINTR, o reiniciados con SA_RESTART), pidfd_getfd sobre
+eventfd, inotify, signalfd y socket, y un read() bloqueante sobre un eventfd.  El MISMO binario
 (src/test/lucas_abi_probe/abi_probe.c, sin libc, syscalls crudas) corre en este Linux y dentro del señuelo por una sesion
 SSH real; cada linea `CHECK <nombre> <valor>` tiene que ser IDENTICA.  Una diferencia es un hecho medible que un programa
 del atacante tambien veria.

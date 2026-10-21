@@ -325,10 +325,11 @@ static int box_is_ancestor(const lucas_state_t *anc, const lucas_state_t *st)
  * medible (systemd y las herramientas que roban fds lo usan).
  *
  * El nuevo fd comparte la DESCRIPCION (offset, locks OFD) a traves de la tabla global
- * de ofd.c, como un dup entre dos cajas, y lleva O_CLOEXEC como en Linux.  Lo que se
- * puede duplicar: archivos del VFS, pipes, /dev/null|zero|urandom, timerfd (objeto
- * global) y pidfd.  Un socket, un eventfd, un signalfd o un inotify tienen estado por
- * caja y no se duplican: EPERM, dicho en el log. */
+ * de ofd.c, como un dup entre dos cajas, y lleva O_CLOEXEC como en Linux.  Se duplica
+ * todo lo que Linux duplica: archivos del VFS, pipes, /dev/null|zero|urandom, pidfd,
+ * timerfd e inotify (objetos globales que el cursor nombra), eventfd y signalfd (el
+ * contador y la mascara viven en el cursor compartido; un signalfd lee las señales
+ * de QUIEN LEE, como en Linux) y sockets TCP (la conexion lleva cuenta de fds). */
 int64_t lucas_sys_pidfd_getfd(lucas_state_t *st, uint64_t pidfd, uint64_t targetfd, uint64_t flags, uint64_t _3, uint64_t _4, uint64_t _5)
 {
     (void)_3; (void)_4; (void)_5;
@@ -348,6 +349,14 @@ int64_t lucas_sys_pidfd_getfd(lucas_state_t *st, uint64_t pidfd, uint64_t target
     switch (src->kind) {
         case LUCAS_FD_VFS: case LUCAS_FD_PIPE_READ: case LUCAS_FD_PIPE_WRITE: case LUCAS_FD_NULL:
         case LUCAS_FD_ZERO: case LUCAS_FD_URANDOM: case LUCAS_FD_TIMERFD: case LUCAS_FD_PIDFD:
+        case LUCAS_FD_EVENTFD: case LUCAS_FD_SIGNALFD: case LUCAS_FD_INOTIFY:
+            break;
+        case LUCAS_FD_SOCKET:
+            if (src->unix_chan_idx1 || src->unix_listener_idx1 || src->wayland_connected || src->is_netlink) {
+                printf("[pidfd] pid=%d pidfd_getfd(fd=%d de pid=%d) · socket AF_UNIX/netlink/wayland: estado por caja · EPERM\n",
+                       st->synthetic_pid, (int)targetfd, t->synthetic_pid);
+                return -(int64_t)LX_EPERM_;
+            }
             break;
         default:
             printf("[pidfd] pid=%d pidfd_getfd(fd=%d de pid=%d) · kind=%d tiene estado por caja · EPERM\n",
@@ -381,6 +390,7 @@ int64_t lucas_sys_pidfd_getfd(lucas_state_t *st, uint64_t pidfd, uint64_t target
     if (dst->ofd1 == 0) dst->cursor = *lucas_fd_cursor(t, src);   /* sin tabla: copia privada */
     if (src->kind == LUCAS_FD_PIPE_READ && src->pipe)  { extern void lucas_pipe_add_reader(struct lucas_pipe *); lucas_pipe_add_reader(src->pipe); }
     if (src->kind == LUCAS_FD_PIPE_WRITE && src->pipe) { extern void lucas_pipe_add_writer(struct lucas_pipe *); lucas_pipe_add_writer(src->pipe); }
+    if (src->kind == LUCAS_FD_SOCKET) { extern void lucas_socket_addref(lucas_fd_t *); lucas_socket_addref(dst); }
     if (src->kind == LUCAS_FD_VFS && src->mount && src->handle && !src->lazy_pinned &&
         src->mount->ops && src->mount->ops->dup_handle) {
         void *dup = src->mount->ops->dup_handle(src->mount->backend_state, src->handle);

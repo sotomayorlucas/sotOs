@@ -199,6 +199,7 @@ static inline int lucas_is_real_frame(seL4_CPtr cap)
 #define LUCAS_PARK_TIMERFD    11   /* read() bloqueante sobre un timerfd sin expiraciones */
 #define LUCAS_PARK_SIGNALFD   12   /* read() bloqueante sobre un signalfd sin señal en la mascara */
 #define LUCAS_PARK_INOTIFY    13   /* read() bloqueante sobre un inotify sin eventos */
+#define LUCAS_PARK_EVENTFD    14   /* read() bloqueante sobre un eventfd en cero (lo sirve el write, en la caja que sea) */
 #define LUCAS_PARK_CONNECT    15   /* connect() bloqueante hacia internet · lo completa la rama ociosa */
 #define LUCAS_PARK_USEND      16   /* send() bloqueante sobre un canal unix/loopback lleno */
 #include "lucas/fault_inject.h"
@@ -341,8 +342,9 @@ typedef struct lucas_ptimer {
 
 /* Una instancia de inotify · src/lucas/inotify.c.  Rutas ABSOLUTAS normalizadas
  * (las mismas que fd_path), eventos encolados como los lee el invitado
- * (struct inotify_event + nombre, alineado a 16). */
-#define LUCAS_INOTIFY_MAX        2
+ * (struct inotify_event + nombre, alineado a 16).  Las instancias son GLOBALES
+ * (g_inot, como los timerfd): el cursor compartido del fd las nombra. */
+#define LUCAS_INOTIFY_MAX        16
 #define LUCAS_INOTIFY_WATCHES    12
 #define LUCAS_INOTIFY_QUEUE      1024
 typedef struct lucas_inotify {
@@ -1154,6 +1156,15 @@ typedef struct lucas_state {
     int64_t     cpu_ns;
     int64_t     run_since_ns;
     int64_t     cpu_children_ns;        /* getrusage(RUSAGE_CHILDREN) · lo que cosecho wait4 */
+    /* Un plazo que SIGSTOP interrumpio y que la syscall reejecutada al continuar tiene
+     * que RETOMAR, no recomenzar: nanosleep (kind 1) y poll/select con timeout (su
+     * LUCAS_PARK_*).  Lo guarda cancel_all_waits (jobctl.c) con el hilo y el rip de la
+     * syscall; lo consume la syscall al volver a parkear si hilo y rip coinciden, y una
+     * entrada cuyo hilo hizo otra cosa se tira.  Linux lo hace con restart_block. */
+    struct { seL4_CPtr tcb; uint64_t rip; uint64_t deadline_ms; uint8_t kind; } stop_restart[LUCAS_PARKS_MAX];
+    /* rip de la syscall que se esta despachando (sobre la instruccion `syscall`), al
+     * lado de cur_fault_tcb; lo compara stop_restart. */
+    uint64_t    cur_fault_rip;
     /* Control de trabajos (jobctl.c).  stopped_sig: la señal que paro la caja (0 =
      * corre).  *_unreported: un wait4(WUNTRACED/WCONTINUED) todavia no informo la
      * parada / la continuacion.  waiting_options: las opciones del wait4 parkeado. */
@@ -1179,13 +1190,16 @@ typedef struct lucas_state {
     uint64_t    waitid_infop_vaddr;
     uint64_t    waiting_infop_vaddr;
     uint8_t     waiting_waitid;
-    /* read() bloqueante sobre timerfd/signalfd/inotify · a donde copiar al despertar */
+    /* read() bloqueante sobre timerfd/signalfd/inotify/eventfd · a donde copiar al despertar.
+     * fdevent_wait_seq: numero de orden del park (global, creciente): cuando dos cajas
+     * esperan el MISMO objeto, lo sirve la que parkeo primero, como la cola FIFO de Linux. */
     uint64_t    fdevent_wait_buf_vaddr;
     uint64_t    fdevent_wait_count;
     int32_t     fdevent_wait_fd;
     seL4_CPtr   fdevent_wait_tcb;
-    /* inotify_init1 · instancias (inotify.c) */
-    lucas_inotify_t inotify[LUCAS_INOTIFY_MAX];
+    uint64_t    fdevent_wait_seq;
+    /* (inotify_init1 · las instancias son GLOBALES en inotify.c, como los timerfd: el
+     *  cursor compartido del fd las nombra y fork/dup/pidfd_getfd las comparten) */
     /* getpriority/setpriority y personality (handlers_misc.c) · por PROCESO y heredados por fork, como en Linux (fork copia el
      * struct y estos SI se heredan, a diferencia de la alarma) */
     int8_t      nice;                /* -20..19 */

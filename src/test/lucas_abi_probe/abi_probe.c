@@ -703,6 +703,146 @@ static void t_futex_abs_timeout(void)
     i64 dt = now_ms() - t0;
     check("futex-abs-timeout"); outs("rc="); errname(r); outs(" ontime="); outd(dt >= 250 && dt < 1500); endl();
 }
+/* ====================================================================== */
+/* ---- lo que una parada interrumpe se RETOMA (restart_block) ------------ */
+
+/* el hijo duerme 1000 ms; a los 200 se lo para 600 ms y se lo continua: el nanosleep termina a los ~1000 desde
+ * que empezo (Linux retoma el plazo absoluto), no a los ~1800 (que seria recomenzarlo entero).  El hijo sale con
+ * los decimas de segundo transcurridas y si el nanosleep devolvio 0. */
+static void stop_for(i64 p, i64 before_ms, i64 during_ms)
+{
+    sleep_ms(before_ms); (void)S2(N_kill, p, 19);
+    i32 st = 0; (void)S4(N_wait4, p, &st, 2 /*WUNTRACED*/, 0);
+    sleep_ms(during_ms); (void)S2(N_kill, p, 18);
+}
+static void t_stop_nanosleep_resume(void)
+{
+    i64 p = S0(N_fork);
+    if (p == 0) { i64 t0 = now_ms(); struct ts t = { 1, 0 }; i64 r = S2(N_nanosleep, &t, 0); i64 d = (now_ms() - t0) / 100;
+                  (void)S1(N_exit_group, (d > 100 ? 100 : d) + (r == 0 ? 0 : 100)); }
+    stop_for(p, 200, 600);
+    i64 st = wait_status(p, 0, 0); int code = (st >> 8) & 0xff;
+    check("stop-nanosleep-resume"); outs("rc0="); outd(code < 100); outs(" kept="); outd((code % 100) < 14); outs(" min="); outd((code % 100) >= 9); endl();
+}
+/* idem con poll(…, 1000 ms) sobre un pipe sin datos: vuelve 0 a los ~1000 */
+static void t_stop_poll_resume(void)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 p = S0(N_fork);
+    if (p == 0) { struct { i32 fd; short ev, rev; } pf = { pfd[0], 1, 0 }; i64 t0 = now_ms(); i64 r = S3(N_poll, &pf, 1, 1000);
+                  i64 d = (now_ms() - t0) / 100; (void)S1(N_exit_group, (d > 100 ? 100 : d) + (r == 0 ? 0 : 100)); }
+    stop_for(p, 200, 600);
+    i64 st = wait_status(p, 0, 0); int code = (st >> 8) & 0xff;
+    (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+    check("stop-poll-resume"); outs("rc0="); outd(code < 100); outs(" kept="); outd((code % 100) < 14); outs(" min="); outd((code % 100) >= 9); endl();
+}
+/* epoll_wait no se reinicia nunca: tras la parada vuelve con EINTR */
+static void t_stop_epoll_eintr(void)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 p = S0(N_fork);
+    if (p == 0) { i64 ep = S1(N_epoll_create1, 0); struct { u32 ev; u64 data; } __attribute__((packed)) ev = { 1, 7 };
+                  (void)S4(N_epoll_ctl, ep, 1 /*ADD*/, pfd[0], &ev);
+                  u8 out[12]; i64 r = S4(N_epoll_wait, ep, out, 1, 3000); (void)S1(N_exit_group, r == -4 ? 4 : r == 0 ? 0 : 9); }
+    stop_for(p, 200, 300);
+    i64 st = wait_status(p, 0, 0);
+    (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+    check("stop-epoll-eintr"); outs("code="); outd((st >> 8) & 0xff); endl();
+}
+/* poll con un handler instalado (sin SA_RESTART y con el): EINTR las dos veces, poll no se reinicia nunca */
+static void t_poll_signal_eintr(int restart)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 p = S0(N_fork);
+    if (p == 0) { reset(); install(10, restart); struct { i32 fd; short ev, rev; } pf = { pfd[0], 1, 0 };
+                  i64 r = S3(N_poll, &pf, 1, 3000); (void)S1(N_exit_group, (r == -4 ? 4 : r == 0 ? 0 : 9) + (g_ran ? 10 : 0)); }
+    sleep_ms(150); (void)S2(N_kill, p, 10);
+    i64 st = wait_status(p, 0, 0);
+    (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+    check(restart ? "poll-signal-eintr-restart" : "poll-signal-eintr"); outs("code="); outd((st >> 8) & 0xff); endl();
+}
+
+/* ---- pidfd_getfd sobre eventfd / inotify / signalfd / socket · eventfd bloqueante --- */
+static void t_pidfd_getfd_kinds(const char *dir)
+{
+    char f[128]; join(f, dir, "/pg.txt");
+    i64 nextfd = S1(N_dup, 0); (void)S1(N_close, nextfd);   /* el hijo abre 4 fds a partir de aca, en este orden */
+    i64 p = S0(N_fork);
+    if (p == 0) {
+        (void)S2(N_eventfd2, 7, 0);                         /* nextfd     */
+        i64 ifd = S1(N_inotify_init1, 0x800);               /* nextfd + 1 */
+        (void)S3(N_inotify_add_watch, ifd, dir, 0x100 /*IN_CREATE*/);
+        u64 m = 1ull << 9; (void)S4(N_signalfd4, -1, &m, 8, 0x800);   /* nextfd + 2 · SIGUSR1 */
+        (void)S3(N_socket, 2 /*AF_INET*/, 1 /*SOCK_STREAM*/, 0);     /* nextfd + 3 */
+        sleep_ms(2500); (void)S1(N_exit_group, 0);
+    }
+    sleep_ms(150);
+    i64 pfd = S2(N_pidfd_open, p, 0);
+    i64 efd = S3(N_pidfd_getfd, pfd, nextfd, 0), ifd = S3(N_pidfd_getfd, pfd, nextfd + 1, 0);
+    i64 sfd = S3(N_pidfd_getfd, pfd, nextfd + 2, 0), kfd = S3(N_pidfd_getfd, pfd, nextfd + 3, 0);
+    u64 v = 0; i64 en = efd >= 0 ? S3(N_read, efd, &v, 8) : -1;
+    i64 fd = S3(N_open, f, 0x41, 0644); (void)S1(N_close, fd);
+    u8 ib[256]; i64 in_ = ifd >= 0 ? S3(N_read, ifd, ib, sizeof ib) : -1;   /* el vigia lo puso el hijo; el evento lo lee el padre */
+    block(10, 1); (void)S2(N_kill, S0(N_getpid), 10);
+    u8 sb[128]; memset(sb, 0, sizeof sb); i64 sn = sfd >= 0 ? S3(N_read, sfd, sb, 128) : -1;   /* las señales de QUIEN LEE */
+    u32 ssi = 0; memcpy(&ssi, sb, 4); block(10, 0);
+    { i64 cl[4] = { efd, ifd, sfd, kfd }; for (int i = 0; i < 4; ++i) if (cl[i] >= 0) (void)S1(N_close, cl[i]); }
+    (void)S1(N_close, pfd); (void)S1(N_unlink, f);
+    (void)S2(N_kill, p, 9); (void)wait_status(p, 0, 0);
+    check("pidfd-getfd-kinds"); outs("eventfd="); outd(en == 8 ? (i64)v : en); outs(" inotify="); outd(in_ > 0);
+    outs(" signalfd="); outd(sn == 128 ? (i64)ssi : sn); outs(" socket="); outd(kfd >= 0); endl();
+}
+static void t_eventfd_block(void)
+{
+    i64 efd = S2(N_eventfd2, 0, 0);
+    i64 p = S0(N_fork);
+    if (p == 0) { sleep_ms(200); u64 five = 5; (void)S3(N_write, efd, &five, 8); (void)S1(N_exit_group, 0); }
+    i64 t0 = now_ms(); u64 v = 0; i64 n = S3(N_read, efd, &v, 8); i64 dt = now_ms() - t0;
+    (void)wait_status(p, 0, 0); (void)S1(N_close, efd);
+    check("eventfd-block"); outs("n="); outd(n); outs(" v="); outd((i64)v); outs(" waited="); outd(dt >= 100); endl();
+}
+
+/* read de un pipe vacio y FUTEX_WAIT, cortados por una señal con handler.  Sin SA_RESTART los dos dan EINTR.  Con
+ * SA_RESTART el read se reinicia y lee el byte que el padre escribe despues; el FUTEX_WAIT con plazo (1 s) NO: Linux
+ * lo retoma por restart_block, que con handler es EINTR.  El codigo de salida del hijo lo dice: 4 = EINTR, 1 = leyo,
+ * 5 = ETIMEDOUT, +10 si corrio el handler. */
+static void t_pipe_signal(int restart)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 p = S0(N_fork);
+    if (p == 0) { reset(); install(10, restart); (void)S1(N_close, pfd[1]); char c = 0;
+                  i64 r = S3(N_read, pfd[0], &c, 1); (void)S1(N_exit_group, (r == -4 ? 4 : r == 1 && c == 'x' ? 1 : 9) + (g_ran ? 10 : 0)); }
+    (void)S1(N_close, pfd[0]);
+    sleep_ms(150); (void)S2(N_kill, p, 10);
+    if (restart) { sleep_ms(150); (void)S3(N_write, pfd[1], "x", 1); }
+    i64 st = wait_status(p, 0, 0);
+    (void)S1(N_close, pfd[1]);
+    check(restart ? "pipe-signal-restart" : "pipe-signal-eintr"); outs("code="); outd((st >> 8) & 0xff); endl();
+}
+static void t_futex_signal(int restart)
+{
+    i64 p = S0(N_fork);
+    if (p == 0) { reset(); install(10, restart); static volatile i32 word = 0; struct ts rel = { 1, 0 };
+                  i64 r = sc(N_futex, (i64)&word, 0 /*FUTEX_WAIT*/ | 128 /*PRIVATE*/, 0, (i64)&rel, 0, 0);
+                  (void)S1(N_exit_group, (r == -4 ? 4 : r == -110 ? 5 : 9) + (g_ran ? 10 : 0)); }
+    sleep_ms(150); (void)S2(N_kill, p, 10);
+    i64 st = wait_status(p, 0, 0);
+    check(restart ? "futex-signal-restart" : "futex-signal-eintr"); outs("code="); outd((st >> 8) & 0xff); endl();
+}
+/* FUTEX_WAIT SIN plazo y SA_RESTART: se reinicia (-ERESTARTSYS) y lo termina una SIGALRM sin SA_RESTART a los 600 ms.
+ * code = 4 si EINTR, +20 si duro mas de 450 ms (el SIGUSR1 de los 150 no lo corto), +10 si corrieron los dos handlers. */
+static void t_futex_signal_nodeadline(void)
+{
+    i64 p = S0(N_fork);
+    if (p == 0) { reset(); install(10, 1); install(14, 0); static volatile i32 word = 0;
+                  struct { i64 is, ius, vs, vus; } it = { 0, 0, 0, 600000 }; (void)S3(N_setitimer, 0, &it, 0);
+                  i64 t0 = now_ms(); i64 r = sc(N_futex, (i64)&word, 0 /*FUTEX_WAIT*/ | 128 /*PRIVATE*/, 0, 0, 0, 0);
+                  i64 dt = now_ms() - t0;
+                  (void)S1(N_exit_group, (r == -4 ? 4 : 9) + (dt >= 450 ? 20 : 0) + (g_ran == 2 ? 10 : 0)); }
+    sleep_ms(150); (void)S2(N_kill, p, 10);
+    i64 st = wait_status(p, 0, 0);
+    check("futex-signal-restart-nodeadline"); outs("code="); outd((st >> 8) & 0xff); endl();
+}
 
 int cmain(long argc, char **argv)
 {
@@ -722,6 +862,9 @@ int cmain(long argc, char **argv)
     t_stop_cont_sleeping(); t_stop_cont_busy(); t_stop_self_parked(); t_waitid_stopped(); t_sigchld_stop(); t_sig_busy_loop();
     t_timerfd_fork(); t_pidfd_getfd(); t_cputime(); t_timer_cputime(); t_itimer_virtual(); t_inotify_more(dir);
     t_abs_sleep_after_eintr(); t_futex_abs_timeout();
+    t_pipe_signal(0); t_pipe_signal(1); t_futex_signal(0); t_futex_signal(1); t_futex_signal_nodeadline();
+    t_stop_nanosleep_resume(); t_stop_poll_resume(); t_stop_epoll_eintr(); t_poll_signal_eintr(0); t_poll_signal_eintr(1);
+    t_pidfd_getfd_kinds(dir); t_eventfd_block();
     (void)S1(N_rmdir, dir);
     outs("DONE\n"); oflush();
     return 0;

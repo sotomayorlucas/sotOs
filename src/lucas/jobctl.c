@@ -1,28 +1,30 @@
-/* lucAs · control de trabajos y entrega asincrona de señales · con el modelo de Linux
+/* lucAs · control de trabajos, entrega asincrona de señales y CPU consumida · con el modelo de Linux
  *
  * Tres limites que el codigo declaraba y que este archivo cierra:
  *
- *   1. SIGSTOP/SIGTSTP/SIGTTIN/SIGTTOU no se modelaban («parar no se modela»): `kill -STOP` era un exito que no paraba
- *      nada, un shell con control de trabajos (Ctrl-Z, bg, fg) no tenia con que trabajar, y wait4(WUNTRACED) nunca
- *      volvia.  Ahora una caja parada tiene TODOS sus hilos suspendidos en el kernel (TCB_SUSPEND) y sus esperas
- *      canceladas; SIGCONT los reanuda.  El padre lo ve como en Linux: wait4/waitid con WUNTRACED/WCONTINUED
- *      (0x7f | sig<<8 y 0xffff), SIGCHLD con CLD_STOPPED/CLD_CONTINUED, y una 'T' en /proc.
+ *   1. SIGSTOP/SIGTSTP/SIGTTIN/SIGTTOU PARAN la caja: TODOS sus hilos suspendidos en el kernel (TCB_SUSPEND) y sus
+ *      esperas canceladas; SIGCONT los reanuda.  El padre lo ve como en Linux: wait4/waitid con WUNTRACED/WCONTINUED
+ *      (0x7f | sig<<8 y 0xffff), SIGCHLD con CLD_STOPPED/CLD_CONTINUED, y una 'T' en /proc.  Vale igual para una caja
+ *      NT (daVE): sus parks viven en dave_box.c y se cancelan por dave_box_cancel_parks.
  *
  *      Como funciona la parada de un hilo que estaba BLOQUEADO en una syscall (parkeado): seL4, al suspender un hilo
  *      que espera a su fault handler, cancela esa espera y deja FaultIP SOBRE la instruccion syscall; al reanudarlo, la
- *      reejecuta y vuelve a parkear con un plazo nuevo (con una trampa en la vuelta: ver tcb_resume).  Asi que parar = suspender y tirar las reply caps que esos
- *      parks guardaban (ya no contestan a nadie: un Send sobre ellas daria EPIPE).  Es la semantica de ERESTARTSYS
- *      de Linux salvo en un punto que se dice: un nanosleep que estaba a mitad vuelve a dormir el plazo ENTERO, y
- *      poll/epoll con timeout lo recomienzan.  El hilo que pide pararse a si mismo (kill(getpid(), SIGSTOP)) recibe
- *      antes su retorno (rax=0, rip+2) para no reejecutar el kill al continuar.
+ *      reejecuta (con una trampa en la vuelta: ver tcb_resume).  Asi que parar = suspender y tirar las reply caps que
+ *      esos parks guardaban (ya no contestan a nadie: un Send sobre ellas daria EPIPE).  Es la semantica de ERESTARTSYS,
+ *      con los tres matices de Linux:
+ *        · nanosleep y poll/select con timeout RETOMAN el plazo que tenian (restart_block en Linux): la cancelacion
+ *          guarda (hilo, rip, plazo) en stop_restart[] y la syscall reejecutada lo toma en vez de calcular uno nuevo;
+ *        · epoll_wait vuelve con EINTR (Linux no lo reinicia nunca, tampoco tras un SIGSTOP/SIGCONT);
+ *        · el hilo que pide pararse a si mismo (kill(getpid(), SIGSTOP)) recibe antes su retorno (rax=0, rip+2)
+ *          para no reejecutar el kill al continuar.
  *
- *   2. Un proceso en un bucle de usuario SIN syscalls no recibia señales: la entrega iba cosida al retorno de una
- *      syscall (fault loop) o al despertar de un park.  `kill -USR1` sobre un `while(1);` con handler no hacia
- *      nada, y `kill -TERM` sobre el mismo bucle solo mataba porque terminar no necesita al hilo.  Ahora, si el
- *      destino no esta parkeado ni es la caja cuya falta se esta sirviendo, se lo suspende, se le escribe el frame
- *      de señal sobre sus registros y se lo reanuda en el handler (lucas_signals_deliver_async).  Si justo estaba
- *      bloqueado en una falta que el orquestador aun no recibio, la cancelacion lo deja sobre la syscall: el handler
- *      corre y la syscall se reejecuta al volver (SA_RESTART siempre en esa ventana, dicho).
+ *   2. Un proceso en un bucle de usuario SIN syscalls recibe señales: si el destino no esta parkeado ni es la caja
+ *      cuya falta se esta sirviendo, se lo suspende, se le escribe el frame de señal sobre sus registros y se lo
+ *      reanuda en el handler (lucas_signals_deliver_async).  Si al suspenderlo el rip quedo SOBRE una instruccion
+ *      `syscall` -- estaba bloqueado en una falta que el orquestador aun no habia recibido, o estaba por ejecutarla --
+ *      NO se le arma el frame: se lo reanuda tal cual, la syscall corre (o vuelve a llegar) y la señal se entrega a su
+ *      retorno; si la syscall parkea con la señal ya pendiente, el fault loop interrumpe ese park al momento, con
+ *      EINTR o reinicio segun SA_RESTART.  Es exactamente el orden de Linux (la syscall primero, la señal al salir).
  *
  *      Supuesto que lo hace correcto: la caja corre en UN vCPU junto al orquestador; cuando este codigo corre, ningun
  *      hilo invitado esta ejecutando, asi que el frame que ReadRegisters devuelve es el real.  threading.c ya se apoya en
@@ -60,7 +62,9 @@ void lucas_signals_queue_with(lucas_state_t *st, int sig, int code, int pid, int
 void lucas_signals_wake_parked(lucas_state_t *st, int sig);
 int  lucas_waitid_write_info(lucas_state_t *st, uint64_t infop, int pid, int wstatus);
 int  lucas_copy_to_client(lucas_state_t *st, uintptr_t dst, const void *src, size_t n);
+int  lucas_copy_from_client(lucas_state_t *st, uintptr_t src, void *dst, size_t n);
 extern uint32_t sotbox_pid_display_for(lucas_state_t *st);
+extern void dave_box_cancel_parks(lucas_state_t *st);          /* orch/dave_box.c */
 
 /* Borrar la cap que hay en un cslot del vspace de orch, y devolver el cslot. */
 static void gm_cap_delete(lucas_state_t *st, seL4_CPtr cap)
@@ -152,6 +156,40 @@ void lucas_session_hangup(uint32_t cow_session)
     }
     if (n) printf("[jobctl] sesion %u · conexion cerrada · SIGHUP a %d caja(s)\n", cow_session, n);
 }
+
+/* === plazos que una parada interrumpio y la syscall reejecutada retoma ===== */
+
+/* Guarda el plazo del hilo `tcb` (cuya espera se acaba de cancelar: su rip esta sobre la syscall). */
+static void stop_restart_put(lucas_state_t *st, seL4_CPtr tcb, uint64_t deadline_ms, uint8_t kind)
+{
+    if (!tcb || !deadline_ms) return;
+    seL4_UserContext regs;
+    if (seL4_TCB_ReadRegisters(tcb, false, 0, 18, &regs) != 0) return;
+    for (int i = 0; i < LUCAS_PARKS_MAX; ++i) {
+        if (st->stop_restart[i].tcb && st->stop_restart[i].tcb != tcb) continue;
+        st->stop_restart[i].tcb = tcb; st->stop_restart[i].rip = regs.rip;
+        st->stop_restart[i].deadline_ms = deadline_ms; st->stop_restart[i].kind = kind;
+        return;
+    }
+}
+
+/* La syscall `kind` del hilo que esta faltando (cur_fault_tcb/cur_fault_rip) vuelve a parkear: si es la que la
+ * parada interrumpio, devuelve el plazo que tenia (y lo consume); 0 si no hay nada que retomar.  Una entrada del
+ * mismo hilo con otro rip es de una syscall que ya no existe: se tira. */
+uint64_t lucas_stop_restart_take(lucas_state_t *st, uint8_t kind)
+{
+    seL4_CPtr tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    for (int i = 0; i < LUCAS_PARKS_MAX; ++i) {
+        if (st->stop_restart[i].tcb != tcb) continue;
+        uint64_t dl = (st->stop_restart[i].rip == st->cur_fault_rip && st->stop_restart[i].kind == kind)
+                    ? st->stop_restart[i].deadline_ms : 0;
+        if (dl) printf("[jobctl] pid=%d · la syscall reejecutada tras la parada retoma su plazo (kind=%d)\n", st->synthetic_pid, kind);
+        memset(&st->stop_restart[i], 0, sizeof(st->stop_restart[i]));
+        return dl;
+    }
+    return 0;
+}
+
 /* === el padre se entera de una parada / continuacion ====================== */
 
 /* Despierta el wait4/waitid parkeado de `parent` con (display, wstatus): la
@@ -243,11 +281,26 @@ int lucas_wait_find_stopped(lucas_state_t *st, int64_t want, int options, int *d
  * cero para que la syscall reejecutada al continuar empiece limpia. */
 static void cancel_all_waits(lucas_state_t *st)
 {
+    extern void iomux_forget_wait(lucas_state_t *, int);
     /* parks[] · el dueño del cslot lo libera; un cslot permanente (consola) solo
      * borra la cap que tenia adentro y se queda reservado para el proximo park. */
     for (int i = 0; i < LUCAS_PARKS_MAX; ++i) {
         if (st->parks[i].kind == LUCAS_PARK_NONE) continue;
-        seL4_CPtr cap = st->parks[i].reply_cap;
+        const int kind = st->parks[i].kind;
+        seL4_CPtr cap  = st->parks[i].reply_cap;
+        seL4_CPtr ptcb = st->parks[i].tcb ? st->parks[i].tcb : st->client_tcb;
+        if (kind == LUCAS_PARK_POLL || kind == LUCAS_PARK_SELECT) {
+            stop_restart_put(st, ptcb, st->parks[i].deadline_ms, (uint8_t)kind);   /* retoma el timeout */
+            iomux_forget_wait(st, kind);
+        } else if (kind == LUCAS_PARK_EPOLL) {
+            /* epoll_wait no se reinicia nunca: EINTR escrito ya, el hilo continua detras de la syscall */
+            seL4_UserContext regs;
+            if (seL4_TCB_ReadRegisters(ptcb, false, 0, 18, &regs) == 0) {
+                regs.rax = (uint64_t)(int64_t)(-(int64_t)LX_EINTR); regs.rip += 2; regs.rcx = regs.rip; regs.r11 = regs.rflags;
+                seL4_TCB_WriteRegisters(ptcb, false, 0, 18, &regs);
+            }
+            iomux_forget_wait(st, kind);
+        }
         if (st->waiting_reply_cap == cap) st->waiting_reply_cap = 0;
         if (st->parks[i].owns_cslot) {
             lucas_park_clear(st, i);
@@ -256,8 +309,9 @@ static void cancel_all_waits(lucas_state_t *st)
             memset(&st->parks[i], 0, sizeof(st->parks[i]));
         }
     }
-    /* nanosleep · no pasa por parks[]: cslot permanente, estado WAITING_FOR_TIMER */
+    /* nanosleep · no pasa por parks[]: cslot permanente, estado WAITING_FOR_TIMER.  El plazo se retoma. */
     if (st->timer_deadline_ms || st->timer_parked_tcb) {
+        stop_restart_put(st, st->timer_parked_tcb ? st->timer_parked_tcb : st->client_tcb, st->timer_deadline_ms, 1);
         if (st->timer_reply_cslot && st->arena) gm_cap_delete(st, st->timer_reply_cslot);
         if (st->waiting_reply_cap == st->timer_reply_cslot) st->waiting_reply_cap = 0;
         st->timer_deadline_ms = 0; st->timer_parked_tcb = 0; st->timer_rem_vaddr = 0;
@@ -344,6 +398,7 @@ int lucas_proc_stop(lucas_state_t *t, int signo)
     lucas_cpu_account_enter(t);
     for_each_tcb(t, tcb_suspend);
     cancel_all_waits(t);
+    if (LUCAS_ABI_IS_NT(t->abi)) dave_box_cancel_parks(t);   /* daVE parkea en su propia tabla */
     t->stopped_sig     = (uint8_t)signo;
     t->stop_unreported = 1;
     t->cont_unreported = 0;
@@ -405,6 +460,17 @@ void lucas_signals_deliver_async(lucas_state_t *st)
     seL4_UserContext regs;
     int delivered = 0;
     if (seL4_TCB_ReadRegisters(tcb, false, 0, 18, &regs) == 0) {
+        uint8_t op[2] = { 0, 0 };
+        if (lucas_copy_from_client(st, (uintptr_t)regs.rip, op, 2) == 0 && op[0] == 0x0f && op[1] == 0x05) {
+            /* SOBRE una instruccion syscall: estaba bloqueado en una falta que el orquestador aun no recibio (la
+             * suspension cancelo esa espera y dejo FaultIP ahi) o esta por ejecutarla.  Linux corre la syscall primero
+             * y entrega al salir, y si bloquea la interrumpe segun SA_RESTART.  Se lo reanuda sin tocarlo (tcb_resume,
+             * por el sysretq): la falta llega (o vuelve a llegar), y el fault loop entrega a su retorno o interrumpe el
+             * park que arme con la señal ya pendiente. */
+            tcb_resume(tcb);
+            printf("[signals] pid=%d · señal pendiente sobre una syscall aun no servida · se entrega a su retorno\n", st->synthetic_pid);
+            return;
+        }
         seL4_CPtr saved = st->cur_fault_tcb;
         st->cur_fault_tcb = tcb;
         delivered = lucas_signals_try_deliver(st, &regs);
