@@ -39,7 +39,7 @@ enum { N_read=0, N_write=1, N_open=2, N_close=3, N_poll=7, N_rt_sigaction=13, N_
        N_process_vm_readv=310, N_preadv2=327, N_sync_file_range=277, N_exit_group=231,
        N_dup=32, N_getitimer=36, N_setitimer=38, N_link=86, N_symlink=88, N_chown=92, N_getrusage=98,
        N_times=100, N_getuid=102, N_getgid=104, N_rename=82, N_utimensat=280, N_pidfd_getfd=438,
-       N_eventfd2=290, N_socket=41, N_dup2=33, N_clock_nanosleep=230, N_futex=202, N_arch_prctl=158 };
+       N_eventfd2=290, N_socket=41, N_dup2=33, N_clock_nanosleep=230, N_futex=202, N_arch_prctl=158, N_mprotect=10 };
 
 /* ---- salida ------------------------------------------------------------ */
 static char obuf[4096]; static int olen;
@@ -951,6 +951,21 @@ static void t_read_into_text(void)
     check("read-into-text"); outs("rc="); outd(r); endl();
 }
 
+/* El mismo read sobre una pagina de texto que el programa hizo escribible con mprotect: Linux escribe (un empaquetador
+ * que descomprime sobre su propio texto hace esto).  RWX para no sacarle la ejecucion a codigo que corre en esa pagina. */
+static void t_read_into_text_mprotected(void)
+{
+    char *t = (char *)(void *)t_open_lowest_fd + 1;
+    u64 pg = (u64)t & ~0xfffull;
+    i64 m = S3(N_mprotect, pg, 4096, 7 /* PROT_READ|PROT_WRITE|PROT_EXEC */);
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    (void)S3(N_write, pfd[1], "\0\0\0\0", 4);
+    i64 r = S3(N_read, pfd[0], t, 4);
+    (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+    (void)S3(N_mprotect, pg, 4096, 5 /* PROT_READ|PROT_EXEC */);
+    check("read-into-text-mprotected"); outs("mprotect="); outd(m); outs(" rc="); outd(r); endl();
+}
+
 /* rt_sigreturn sin marco de señal: Linux mata con SIGSEGV.  El señuelo dejaba los registros como estaban -- rip sobre
  * el syscall, rax=15 -- y el hilo repetia rt_sigreturn para siempre (sysfuzz).  El hijo pone la pila sobre un buffer
  * en cero y llama; el padre espera hasta 3 s y despues lo mata (sig=-1000: no termino solo). */
@@ -991,7 +1006,7 @@ int cmain(long argc, char **argv)
     t_abs_sleep_after_eintr(); t_futex_abs_timeout();
     t_pipe_signal(0); t_pipe_signal(1); t_futex_signal(0); t_futex_signal(1); t_futex_signal_nodeadline();
     t_open_lowest_fd(); t_orphan_survives();
-    t_archprctl_noncanon(); t_read_into_text(); t_sigreturn_noframe();
+    t_archprctl_noncanon(); t_read_into_text(); t_read_into_text_mprotected(); t_sigreturn_noframe();
     (void)S1(N_rmdir, dir);
     outs("DONE\n"); oflush();
     return 0;

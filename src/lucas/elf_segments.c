@@ -85,6 +85,13 @@ int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes,
             st->img_hi = (hi + 0xFFFUL) & ~0xFFFUL;
             st->img_rw_lo = (rw_lo != (uintptr_t)-1) ? (rw_lo & ~0xFFFUL) : 0;
             st->ro_shared_lo = st->ro_shared_hi = 0;   /* imagen nueva: frames propios */
+            /* Y PROTECCIONES NUEVAS.  La tabla de lucas_prot_note no se reiniciaba nunca: un execve heredaba las
+             * protecciones del programa anterior, y un fork despues copiaba con ellas paginas que ya eran de otro
+             * (un mprotect RO viejo en la ventana de mmap volvia a aparecer en el hijo de un programa que nunca lo
+             * pidio).  La carga completa es un espacio nuevo; el reinicio en sitio (lucas_elf_reload_data) conserva
+             * las paginas y por eso tambien la tabla. */
+            memset(st->prot_ranges, 0, sizeof(st->prot_ranges));
+            st->prot_overflow = 0;
             printf("[lucas]   image span 0x%lx..0x%lx (%lu KiB) · escribible desde 0x%lx\n",
                    (unsigned long)st->img_lo, (unsigned long)st->img_hi,
                    (unsigned long)((st->img_hi - st->img_lo) / 1024), (unsigned long)st->img_rw_lo);
