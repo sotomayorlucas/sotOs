@@ -264,7 +264,7 @@ int64_t lucas_sys_pidfd_open(lucas_state_t *st, uint64_t pid, uint64_t flags, ui
     extern bool sotbox_key_exists(int64_t key);
     if (!sotbox_key_exists(key)) return -(int64_t)LX_ESRCH;   /* vivo o zombi: los dos valen (Linux) */
     int fd = -1;
-    for (int i = 3; i < lucas_fd_limit(st); ++i)
+    for (int i = 0; i < lucas_fd_limit(st); ++i)
         if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) { fd = i; break; }
     if (fd < 0) return -(int64_t)LX_EMFILE_;
     lucas_fd_t *e = &st->fds[fd];

@@ -1992,11 +1992,17 @@ int lucas_console_winch_foreground(uint32_t session, uint16_t cols, uint16_t row
  * MAYOR que el anterior — con el azar, un open temprano se llevaba el 104 y el
  * dup siguiente contestaba 3.
  *
- * stdio 0/1/2 sigue reservado y no se toca aca. */
+ * Y el mas bajo INCLUYE 0, 1 y 2.  Esto empezaba en 3 ("stdio 0/1/2 sigue reservado"), con lo que el idioma de
+ * arriba no andaba nunca: tras `close(0)` el open devolvia 3.  ash, en un shell NO interactivo, lanza cada trabajo
+ * en segundo plano con `close(0); if (open("/dev/null", O_RDONLY) != 0) error`, asi que todo `cmd &` de un script
+ * o de un `sh -c` moria con «sh: can't open '/dev/null': No error information» (el errno era 0: el open no habia
+ * fallado, solo devolvio otro numero).  Lo encontro la sonda (orphan-survives-owner).  Lo unico que sigue sin
+ * darse es una entrada vieja con is_std y sin kind: esa es la consola, no un hueco.  Los otros asignadores de fds
+ * (socket, eventfd, signalfd, timerfd, inotify, pidfd, memfd, SCM_RIGHTS) tenian el mismo 3 y lo mismo. */
 static int alloc_fd(lucas_state_t *st) {
     const int limit = lucas_fd_limit(st);
-    for (int i = 3; i < limit; ++i)
-        if (st->fds[i].kind == LUCAS_FD_INVALID) return i;
+    for (int i = 0; i < limit; ++i)
+        if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) return i;
     return -1;
 }
 

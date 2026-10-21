@@ -256,7 +256,7 @@ int64_t lucas_sys_timerfd_create(lucas_state_t *st, uint64_t clockid, uint64_t f
     if (!clock_ok_timerfd((int)clockid)) return -(int64_t)LX_EINVAL;
     if (flags & ~(uint64_t)(LX_TFD_NONBLOCK | LX_TFD_CLOEXEC)) return -(int64_t)LX_EINVAL;
     int fd = -1;
-    for (int i = 3; i < lucas_fd_limit(st); ++i)
+    for (int i = 0; i < lucas_fd_limit(st); ++i)
         if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) { fd = i; break; }
     if (fd < 0) return -(int64_t)LX_EMFILE_;
     int ti = -1;

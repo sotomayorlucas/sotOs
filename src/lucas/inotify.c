@@ -131,7 +131,7 @@ int64_t lucas_sys_inotify_init1(lucas_state_t *st, uint64_t flags, uint64_t _1, 
     for (int i = 0; i < LUCAS_INOTIFY_MAX; ++i) if (!g_inot[i].in_use) { ii = i; break; }
     if (ii < 0) return -(int64_t)LX_EMFILE_;      /* Linux: EMFILE al pasar max_user_instances */
     int fd = -1;
-    for (int i = 3; i < lucas_fd_limit(st); ++i)
+    for (int i = 0; i < lucas_fd_limit(st); ++i)
         if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) { fd = i; break; }
     if (fd < 0) return -(int64_t)LX_EMFILE_;
     memset(&g_inot[ii], 0, sizeof(g_inot[ii]));
