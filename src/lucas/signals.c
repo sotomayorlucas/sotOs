@@ -655,10 +655,16 @@ int64_t lucas_signals_rt_sigreturn(lucas_state_t *st, sot_UserContext *regs) {
         }
     }
     if (!found) {
-        printf("[signals] rt_sigreturn pid=%d · frame not found near rsp=0x%lx · keep regs\n",
+        /* Sin marco no hay contexto que restaurar.  "Seguir con los mismos
+         * registros" dejaba rip sobre la instruccion syscall con rax=15: el hilo
+         * repetia rt_sigreturn para siempre y tenia al orquestador girando por
+         * el (sysfuzz, semilla 0x5201: diez hijos a la vez, cada uno hasta que lo
+         * mataba el perro guardian).  Linux, con un marco invalido, mata con
+         * SIGSEGV; el que llama hace lo mismo. */
+        printf("[signals] rt_sigreturn pid=%d · frame not found near rsp=0x%lx · SIGSEGV\n",
                st->synthetic_pid, (unsigned long)regs->rsp);
         st->in_signal_handler = 0;
-        return 0;
+        return -1;
     }
 
     regs->rip    = frame.saved_rip;

@@ -3343,8 +3343,22 @@ int lucas_client_page_denied(const lucas_state_t *st, uintptr_t page_base) {
     return 0;
 }
 
-int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
-                         const void *src_buf, size_t size) {
+/* ¿Esta pagina es una cap derivada sin escritura en el espacio del cliente?  Es el
+ * texto que fork le comparte al hijo (gm_share_page_ro).  gm_peek la pide con
+ * escritura y el kernel no la amplia, asi que la copia ya fallaba; esto lo dice
+ * antes de intentarlo y sin depender de eso. */
+static int client_page_rocap(const lucas_state_t *st, uintptr_t page_base)
+{
+    return st->ro_shared_hi > st->ro_shared_lo &&
+           page_base >= st->ro_shared_lo && page_base < st->ro_shared_hi;
+}
+
+/* Copia interna del orch (rellenos con ceros, resiembra de mapeos de archivo,
+ * reparacion de texto): escribe aunque el INVITADO no pueda, como un kernel
+ * que llena sus propias paginas.  Lo unico que no hace es escribir donde la
+ * cap no lo permite.  Las syscalls usan lucas_copy_to_client. */
+int lucas_copy_to_client_raw(lucas_state_t *st, uintptr_t client_vaddr,
+                             const void *src_buf, size_t size) {
     const uint8_t *src = src_buf;
     size_t copied = 0;
     while (copied < size) {
@@ -3354,6 +3368,7 @@ int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
          * here onto -EFAULT, which is what Linux returns for a write into an
          * unwritable page — and is what lets a guard page do its job. */
         if (lucas_client_page_denied(st, page_base)) return -1;
+        if (client_page_rocap(st, page_base)) return -1;
         size_t off = (size_t)(addr - page_base);
         size_t in_page = 4096 - off;
         if (in_page > size - copied) in_page = size - copied;
@@ -3367,6 +3382,30 @@ int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
         copied += in_page;
     }
     return 0;
+}
+
+/* Lo que una SYSCALL escribe en la memoria del invitado: ademas de lo de arriba,
+ * EFAULT sobre el texto y los datos de solo lectura de la imagen
+ * [img_lo, img_rw_lo), como copy_to_user en Linux.  Antes orch escribia ahi sin
+ * fallar (el frame del dueño tiene todos los derechos): read(fd, main, n)
+ * pisaba el codigo del propio proceso.  Una pagina de ese tramo que el invitado
+ * hizo escribible con mprotect (un empaquetador que descomprime sobre su propio
+ * texto) se escribe, como en Linux: lo que cuenta es el permiso del mapeo. */
+int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
+                         const void *src_buf, size_t size) {
+    if (size == 0) return 0;
+    const uintptr_t end = client_vaddr + size - 1;
+    if (end < client_vaddr) return -1;                 /* da la vuelta: no es una direccion de usuario */
+    /* Por bytes, no por paginas redondeadas: read(fd, main + 1, 4) tambien cae adentro. */
+    if (st->img_rw_lo > st->img_lo && client_vaddr < st->img_rw_lo && end >= st->img_lo) {
+        uintptr_t p = (client_vaddr > st->img_lo ? client_vaddr : st->img_lo) & ~0xFFFUL;
+        const uintptr_t hi = end < st->img_rw_lo ? end : st->img_rw_lo - 1;
+        for (; p <= hi; p += 4096) {
+            const struct sot_pg *pg = sot_space_find(gm_g(st)->space, p);
+            if (!pg || !(pg->rights & SOT_W)) return -1;
+        }
+    }
+    return lucas_copy_to_client_raw(st, client_vaddr, src_buf, size);
 }
 
 /* creat(path, mode) · the legacy create syscall (85) · GNU tar creates its

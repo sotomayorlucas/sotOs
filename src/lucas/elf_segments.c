@@ -84,6 +84,7 @@ int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes,
             st->img_lo = lo & ~0xFFFUL;
             st->img_hi = (hi + 0xFFFUL) & ~0xFFFUL;
             st->img_rw_lo = (rw_lo != (uintptr_t)-1) ? (rw_lo & ~0xFFFUL) : 0;
+            st->ro_shared_lo = st->ro_shared_hi = 0;   /* imagen nueva: frames propios */
             printf("[lucas]   image span 0x%lx..0x%lx (%lu KiB) · escribible desde 0x%lx\n",
                    (unsigned long)st->img_lo, (unsigned long)st->img_hi,
                    (unsigned long)((st->img_hi - st->img_lo) / 1024), (unsigned long)st->img_rw_lo);
@@ -117,7 +118,7 @@ int lucas_verify_text_pages(struct lucas_state *st, const void *elf_bytes,
                             int repair, const char *tag)
 {
     extern int lucas_copy_from_client(lucas_state_t *, uintptr_t, void *, size_t);
-    extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+    extern int lucas_copy_to_client_raw(lucas_state_t *, uintptr_t, const void *, size_t);
     const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
     const lucas_elf64_phdr_t *ph =
         (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
@@ -146,7 +147,7 @@ int lucas_verify_text_pages(struct lucas_state *st, const void *elf_bytes,
                     printf("[doom-dbg] %s MISMATCH vaddr=0x%lx (file[0]=%02x mem[0]=%02x)\n",
                            tag, (unsigned long)(vaddr + off), src[off], pg[0]);
                 ++total_mismatch;
-                if (repair && lucas_copy_to_client(st, (uintptr_t)(vaddr + off),
+                if (repair && lucas_copy_to_client_raw(st, (uintptr_t)(vaddr + off),
                                                    src + off, n) == 0)
                     ++repaired;
             }

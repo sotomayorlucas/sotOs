@@ -853,6 +853,36 @@ static void t_open_lowest_fd(void)
     if (fd > 0) (void)S1(N_close, fd);
     check("open-lowest-fd"); outs("fd="); outd(fd); endl();
 }
+/* Una syscall que ESCRIBE en el texto del programa: EFAULT, como copy_to_user.  El señuelo escribia ahi (el frame del
+ * dueño tiene todos los derechos) y pisaba el codigo.  El destino es t_open_lowest_fd + 1: ya corrio y no vuelve a
+ * correr, asi que si el señuelo la pisara el resto de la sonda sigue; + 1 para que no empiece alineado a pagina. */
+static void t_read_into_text(void)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    (void)S3(N_write, pfd[1], "\0\0\0\0", 4);
+    i64 r = S3(N_read, pfd[0], (char *)(void *)t_open_lowest_fd + 1, 4);
+    (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+    check("read-into-text"); outs("rc="); outd(r); endl();
+}
+
+/* rt_sigreturn sin marco de señal: Linux mata con SIGSEGV.  El señuelo dejaba los registros como estaban -- rip sobre
+ * el syscall, rax=15 -- y el hilo repetia rt_sigreturn para siempre (sysfuzz).  El hijo pone la pila sobre un buffer
+ * en cero y llama; el padre espera hasta 3 s y despues lo mata (sig=-1000: no termino solo). */
+static void t_sigreturn_noframe(void)
+{
+    i64 p = S0(N_fork);
+    if (p == 0) {
+        static u64 junk[512];
+        __asm__ volatile("mov %0, %%rsp\n\tmov $15, %%eax\n\tsyscall" :: "r"(&junk[256]) : "memory");
+        (void)S1(N_exit_group, 99);
+    }
+    i64 rc = 0, st = -1, end = now_ms() + 3000;
+    while (now_ms() < end) { st = wait_status(p, 1, &rc); if (rc == p) break; sleep_ms(50); }
+    if (rc != p) { (void)S2(N_kill, p, 9); (void)wait_status(p, 0, 0); }
+    i64 how = rc != p ? -1000 : (st & 0x7f) ? (st & 0x7f) : -((st >> 8) & 0xff);
+    check("sigreturn-noframe"); outs("sig="); outd(how); endl();
+}
+
 int cmain(long argc, char **argv)
 {
     my_pid = S0(N_getpid);
@@ -872,7 +902,9 @@ int cmain(long argc, char **argv)
     t_timerfd_fork(); t_pidfd_getfd(); t_cputime(); t_timer_cputime(); t_itimer_virtual(); t_inotify_more(dir);
     t_stop_nanosleep_resume(); t_stop_poll_resume(); t_stop_epoll_eintr(); t_poll_signal_eintr(0); t_poll_signal_eintr(1);
     t_cpu_split(); t_cpu_children(); t_pidfd_getfd_kinds(dir); t_eventfd_block();
-    t_abs_sleep_after_eintr(); t_futex_abs_timeout(); t_open_lowest_fd();
+    t_abs_sleep_after_eintr(); t_futex_abs_timeout();
+    t_open_lowest_fd();
+    t_read_into_text(); t_sigreturn_noframe();
     (void)S1(N_rmdir, dir);
     outs("DONE\n"); oflush();
     return 0;

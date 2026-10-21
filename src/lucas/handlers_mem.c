@@ -86,12 +86,12 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
          * fuga que el agujero de archivo que devolvia bytes de otro archivo:
          * memoria que el programa cree virgen y no lo es. */
         {
-            extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+            extern int lucas_copy_to_client_raw(lucas_state_t *, uintptr_t, const void *, size_t);
             static const uint8_t zero_pg[4096];
             uintptr_t reuse_lo = (st->brk_top + 4095) & ~4095UL;
             uintptr_t reuse_hi = target_top < cur_top ? target_top : cur_top;
             for (uintptr_t va = reuse_lo; va < reuse_hi; va += 4096u)
-                (void)lucas_copy_to_client(st, va, zero_pg, 4096);
+                (void)lucas_copy_to_client_raw(st, va, zero_pg, 4096);
         }
 
         if (bytes_needed > 0) {
@@ -1030,7 +1030,7 @@ static void fmap_reseed_range(lucas_file_map_t *r, uintptr_t va_start,
     const int64_t fsize = fmap_size(r);
     if (fsize < 0) return;
 
-    extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+    extern int lucas_copy_to_client_raw(lucas_state_t *, uintptr_t, const void *, size_t);
 
     static uint8_t buf[4096];
     for (uintptr_t va = va_start; va < va_end; va += 4096u) {
@@ -1075,7 +1075,7 @@ static void fmap_reseed_range(lucas_file_map_t *r, uintptr_t va_start,
                                       buf, want, (int64_t)foff);
             lucas_set_current_caller(NULL);
         }
-        (void)lucas_copy_to_client(own, va, buf, 4096);
+        (void)lucas_copy_to_client_raw(own, va, buf, 4096);
     }
 }
 
@@ -1129,7 +1129,7 @@ static void fmap_truncate_range(lucas_file_map_t *r, uint64_t new_size)
 {
     lucas_state_t *own = r->owner;
     if (!own) return;
-    extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+    extern int lucas_copy_to_client_raw(lucas_state_t *, uintptr_t, const void *, size_t);
     static const uint8_t zeros[4096];
 
     const uint64_t eof_pg = (new_size + 4095u) & ~(uint64_t)4095u;
@@ -1148,7 +1148,7 @@ static void fmap_truncate_range(lucas_file_map_t *r, uint64_t new_size)
         }
         if (foff < new_size && new_size < foff + 4096u) {   /* la del corte */
             const size_t keep = (size_t)(new_size - foff);
-            (void)lucas_copy_to_client(own, (uintptr_t)(va + keep), zeros, 4096u - keep);
+            (void)lucas_copy_to_client_raw(own, (uintptr_t)(va + keep), zeros, 4096u - keep);
         }
     }
 }
@@ -2291,7 +2291,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
             anon_fixed_premapped = true;
     }
     if (anon_fixed_premapped) {
-        extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+        extern int lucas_copy_to_client_raw(lucas_state_t *, uintptr_t, const void *, size_t);
         static const uint8_t zero_pg2[4096];
         for (size_t i = 0; i < pages; ++i) {
             uintptr_t pv = chosen_vaddr + i * 4096;
@@ -2302,10 +2302,10 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                 return -(int64_t)LX_ENOMEM;
             }
             (void)gm_map_frame(st, fr, (uintptr_t)(pv), rights, sot_X86_Default_VMAttributes);
-            (void)lucas_copy_to_client(st, pv, zero_pg2, 4096);   /* anon ≡ zero */
+            (void)lucas_copy_to_client_raw(st, pv, zero_pg2, 4096);   /* anon ≡ zero */
         }
     } else if (anon_lazy_hit) {
-        extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+        extern int lucas_copy_to_client_raw(lucas_state_t *, uintptr_t, const void *, size_t);
         static const uint8_t zero_pg[4096];
         for (size_t i = 0; i < pages; ++i) {
             uintptr_t pv = chosen_vaddr + i * 4096;
@@ -2330,7 +2330,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
              * file bytes here, else .bss globals (e.g. SDL_generic_TLS_mutex)
              * hold garbage → a non-canonical pointer → #GP. */
             if (preexisting)
-                (void)lucas_copy_to_client(st, pv, zero_pg, 4096);
+                (void)lucas_copy_to_client_raw(st, pv, zero_pg, 4096);
         }
     } else {
     gm_res_t res = gm_reserve(st, (uintptr_t)((void *)chosen_vaddr), pages * 4096, rights, 1 /*cacheable*/);
@@ -2700,8 +2700,8 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * fork child's RO-shared frames alias the parent's, so zeroing + reusing one
      * would corrupt the parent.  Pages outside that window keep the historical no-op
      * (a benign leak reclaimed wholesale at teardown). */
-    extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
-                                    const void *src_buf, size_t size);
+    extern int lucas_copy_to_client_raw(lucas_state_t *st, uintptr_t client_vaddr,
+                                        const void *src_buf, size_t size);
     /* UNCONDITIONAL for ALL arenas — heavy AND regular ("light").  This reclaim is
      * what stops musl's mmap->munmap->mmap churn from growing without bound; light
      * boxes (busybox-static `ls`, the persistent canary shell) churn just as hard as

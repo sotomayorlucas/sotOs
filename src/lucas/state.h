@@ -1582,6 +1582,11 @@ typedef struct lucas_state {
      * forked && text_owner_slot == owner_slot must first be suspended+destroyed.
      * -1 = self-owned (primary spawn, no shared text). */
     int      text_owner_slot;
+    /* El tramo [ro_shared_lo, ro_shared_hi) de este espacio son caps DERIVADAS SIN
+     * ESCRITURA (el texto que fork comparte con el padre).  Ningun camino del orch
+     * escribe ahi; sotbox_fork_text_detach lo recorre cuando el dueño se va.
+     * 0/0 = nada compartido. */
+    uintptr_t ro_shared_lo, ro_shared_hi;
 
     /* WINE-M1 · TRUE vfork bookkeeping (clone(CLONE_VM|CLONE_VFORK, !CLONE_THREAD)).
      * A vfork child SHARES the parent's vspace (no copy-fork) and runs on the

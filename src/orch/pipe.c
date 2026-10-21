@@ -96,24 +96,27 @@ extern void iomux_check_select_waiters(struct lucas_pipe *p);
 /* ---- Ring-buffer helpers -------------------------------------------------- */
 
 /* Drain up to `count` bytes from ring buffer into local staging, then copy
- * to client.  Returns bytes actually copied. */
-static size_t pipe_read_drain(lucas_state_t *st, struct lucas_pipe *p,
+ * to client.  Returns the bytes copied, or -EFAULT with the ring untouched:
+ * el buffer del cliente no se puede escribir (no esta mapeado, o es el texto
+ * del programa) y Linux deja los bytes en el pipe.  Antes se consumian igual y
+ * se devolvia la cuenta, como si el read hubiera andado: read(p, main + 1, 4)
+ * contestaba 4 y los cuatro bytes se perdian. */
+static int64_t pipe_read_drain(lucas_state_t *st, struct lucas_pipe *p,
                                uintptr_t client_vaddr, size_t count) {
     static uint8_t stage[LUCAS_PIPE_BUF_SIZE];
     size_t available = p->count;
     if (available == 0) return 0;
     size_t to_read = (count < available) ? count : available;
+    size_t t = p->tail;
     for (size_t i = 0; i < to_read; ++i) {
-        stage[i] = p->buf[p->tail];
-        p->tail   = (p->tail + 1) % LUCAS_PIPE_BUF_SIZE;
+        stage[i] = p->buf[t];
+        t = (t + 1) % LUCAS_PIPE_BUF_SIZE;
     }
+    if (lucas_copy_to_client(st, client_vaddr, stage, to_read) != 0)
+        return -(int64_t)14;   /* -EFAULT */
+    p->tail   = t;
     p->count -= to_read;
-    if (lucas_copy_to_client(st, client_vaddr, stage, to_read) != 0) {
-        /* Partial copy failure: data already consumed from ring.  Return
-         * what we attempted so the caller at least advances. */
-        return to_read;
-    }
-    return to_read;
+    return (int64_t)to_read;
 }
 
 /* Llena el anillo desde el vspace del cliente.
@@ -234,12 +237,10 @@ void lucas_pipe_wake_readers(struct lucas_pipe *p) {
         if (st->waiting_pipe != p) continue;
 
         /* Try to drain bytes into the waiting reader. */
-        size_t  got   = 0;
         int64_t retval = 0;
         if (p->count > 0) {
-            got    = pipe_read_drain(st, p, st->waiting_pipe_buf,
+            retval = pipe_read_drain(st, p, st->waiting_pipe_buf,
                                      st->waiting_pipe_count);
-            retval = (int64_t)got;
         } else if (p->writers_open == 0) {
             retval = 0;  /* EOF */
         } else {
@@ -292,7 +293,8 @@ int64_t lucas_pipe_read(lucas_state_t *st, struct lucas_pipe *p,
     if (count == 0) return 0;
 
     if (p->count > 0) {
-        size_t got = pipe_read_drain(st, p, client_vaddr, count);
+        int64_t got = pipe_read_drain(st, p, client_vaddr, count);
+        if (got < 0) return got;
         /* Draining freed space: wake any blocked writer. */
         lucas_pipe_wake_writers(p);
         /* kill_fasync() · el extremo de ESCRITURA quedo listo. */

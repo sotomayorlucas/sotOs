@@ -346,6 +346,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->child_storage_idx = local_idx;
     printf("[fork] storage idx=%d → hijo (de pid=%d)\n", local_idx, parent->synthetic_pid);
     child->text_owner_slot   = -1;     /* set below iff share_region_ro shares TEXT */
+    child->ro_shared_lo = child->ro_shared_hi = 0;
     /* child->vka stays the inherited parent value for now; overwritten below
      * (after the arena acquire) before any allocation. */
     /* Reset the procd binding · child must get its own slot via the
@@ -547,6 +548,8 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     int text_shared = share_region_ro(parent, child, img_lo, ro_end - img_lo,
                                       "TEXT+RODATA");
     if (text_shared > 0) {
+        child->ro_shared_lo = img_lo;     /* caps RO: copy_to_client no escribe aca */
+        child->ro_shared_hi = ro_end;
         /* v1.0-rc1 lifetime fix · record which arena OWNS the frame objects the
          * child now executes from.  The child's caps are RO cap-COPIES derived
          * from the parent's mapped TEXT frames; if the PARENT is itself a sharer
