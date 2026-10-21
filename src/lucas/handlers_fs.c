@@ -3430,11 +3430,18 @@ int lucas_copy_to_client_raw(lucas_state_t *st, uintptr_t client_vaddr,
 int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                          const void *src_buf, size_t size) {
     if (size == 0) return 0;
-    if (st->img_rw_lo > st->img_lo) {
-        uintptr_t first = client_vaddr & ~0xFFFUL;
-        uintptr_t last = (client_vaddr + size - 1) & ~0xFFFUL;
-        if (last >= client_vaddr && first < st->img_rw_lo && last >= st->img_lo)
-            return -1;
+    /* Por bytes: [client_vaddr, end] contra [img_lo, img_rw_lo).  Redondeado a paginas, una escritura que no empezaba
+     * alineada (read(fd, main + 1, 4)) se escapaba: `last` caia por debajo de client_vaddr y el chequeo no corria.
+     * Cuenta el permiso que el invitado le dio a cada pagina (lucas_prot_lookup: el loader anota ese tramo de solo
+     * lectura y un mprotect lo cambia), asi que un empaquetador que descomprime sobre su propio texto escribe. */
+    const uintptr_t end = client_vaddr + size - 1;
+    if (end < client_vaddr) return -1;                 /* da la vuelta: no es una direccion de usuario */
+    if (st->img_rw_lo > st->img_lo && client_vaddr < st->img_rw_lo && end >= st->img_lo) {
+        extern seL4_CapRights_t lucas_prot_lookup(const lucas_state_t *, uintptr_t);
+        uintptr_t p = (client_vaddr > st->img_lo ? client_vaddr : st->img_lo) & ~0xFFFUL;
+        const uintptr_t hi = end < st->img_rw_lo ? end : st->img_rw_lo - 1;
+        for (; p <= hi; p += 4096)
+            if (!seL4_CapRights_get_capAllowWrite(lucas_prot_lookup(st, p))) return -1;
     }
     return lucas_copy_to_client_raw(st, client_vaddr, src_buf, size);
 }

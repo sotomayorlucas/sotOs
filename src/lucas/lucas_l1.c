@@ -110,6 +110,14 @@ int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
         return -1;
     }
     printf("[lucas] dynamic ELF · interp='%s'\n", interp);
+    /* Un espacio nuevo: sin el tramo de la imagen anterior ni sus protecciones.  El tramo lo anota solo el cargador
+     * estatico (lucas_elf_load_into_client); sin esto un dinamico se quedaba con el del programa anterior (busybox:
+     * 0x400000..0x714000), que fork y lucas_copy_to_client leen.  En cero fork usa su ventana por omision, donde un
+     * dinamico no tiene nada mapeado (su imagen va en LUCAS_DYN_BIN_BASE), y el chequeo de texto no aplica. */
+    st->img_lo = st->img_hi = st->img_rw_lo = 0;
+    st->ro_shared_lo = st->ro_shared_hi = 0;
+    memset(st->prot_ranges, 0, sizeof(st->prot_ranges));
+    st->prot_overflow = 0;
     /* SE GUARDA · `st->interp_path` existia, lo LEIA /proc/self/maps y NADIE lo
      * escribia nunca.  Un campo leido y jamas asignado: la lectura caia siempre
      * al valor por omision, que estaba escrito a mano como

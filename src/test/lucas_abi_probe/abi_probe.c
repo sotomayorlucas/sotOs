@@ -39,7 +39,7 @@ enum { N_read=0, N_write=1, N_open=2, N_close=3, N_poll=7, N_rt_sigaction=13, N_
        N_process_vm_readv=310, N_preadv2=327, N_sync_file_range=277, N_exit_group=231,
        N_dup=32, N_getitimer=36, N_setitimer=38, N_link=86, N_symlink=88, N_chown=92, N_getrusage=98,
        N_times=100, N_getuid=102, N_getgid=104, N_rename=82, N_utimensat=280, N_pidfd_getfd=438,
-       N_eventfd2=290, N_socket=41, N_dup2=33, N_clock_nanosleep=230, N_futex=202 };
+       N_eventfd2=290, N_socket=41, N_dup2=33, N_clock_nanosleep=230, N_futex=202, N_arch_prctl=158, N_mprotect=10 };
 
 /* ---- salida ------------------------------------------------------------ */
 static char obuf[4096]; static int olen;
@@ -877,6 +877,73 @@ static void t_orphan_survives(void)
     check("orphan-survives-owner"); outs("sh="); outd((st >> 8) & 0xff); outs(" vivo="); outd(n == 5 && b[0] == 'v'); endl();
 }
 
+/* arch_prctl con una base FS/GS fuera del espacio de usuario: EPERM en Linux (TASK_SIZE_MAX).  Aca la de FS llegaba a
+ * TCB_SetTLSBase sin sanear y el kernel caia con #GP al cambiar de contexto (bdf0765d, parche 0006).  Corre en un hijo:
+ * si el señuelo la aceptara, el que queda con la base mala es el hijo. */
+static void t_archprctl_noncanon(void)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    i64 p = S0(N_fork);
+    if (p == 0) {
+        i64 r[2];
+        r[0] = S2(N_arch_prctl, 0x1002 /* ARCH_SET_FS */, 0x0000800000000000ull);
+        r[1] = S2(N_arch_prctl, 0x1001 /* ARCH_SET_GS */, 0x0000800000000000ull);
+        (void)S3(N_write, pfd[1], r, sizeof r);
+        (void)S1(N_exit_group, 0);
+    }
+    (void)S1(N_close, pfd[1]);
+    i64 r[2] = { 1, 1 };
+    (void)S3(N_read, pfd[0], r, sizeof r);
+    (void)S1(N_close, pfd[0]);
+    (void)wait_status(p, 0, 0);
+    check("archprctl-noncanon"); outs("fs="); outd(r[0]); outs(" gs="); outd(r[1]); endl();
+}
+
+/* Una syscall que ESCRIBE en el texto del programa: EFAULT, como copy_to_user.  El señuelo escribia ahi (el frame del
+ * dueño tiene todos los derechos) y pisaba el codigo.  El destino es t_open_lowest_fd + 1: ya corrio y no vuelve a
+ * correr, asi que si el señuelo la pisara el resto de la sonda sigue; + 1 para que no empiece alineado a pagina. */
+static void t_read_into_text(void)
+{
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    (void)S3(N_write, pfd[1], "\0\0\0\0", 4);
+    i64 r = S3(N_read, pfd[0], (char *)(void *)t_open_lowest_fd + 1, 4);
+    (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+    check("read-into-text"); outs("rc="); outd(r); endl();
+}
+
+/* El mismo read sobre una pagina de texto que el programa hizo escribible con mprotect: Linux escribe (un empaquetador
+ * que descomprime sobre su propio texto hace esto).  RWX para no sacarle la ejecucion a codigo que corre en esa pagina. */
+static void t_read_into_text_mprotected(void)
+{
+    char *t = (char *)(void *)t_open_lowest_fd + 1;
+    u64 pg = (u64)t & ~0xfffull;
+    i64 m = S3(N_mprotect, pg, 4096, 7 /* PROT_READ|PROT_WRITE|PROT_EXEC */);
+    i32 pfd[2]; (void)S1(N_pipe, pfd);
+    (void)S3(N_write, pfd[1], "\0\0\0\0", 4);
+    i64 r = S3(N_read, pfd[0], t, 4);
+    (void)S1(N_close, pfd[0]); (void)S1(N_close, pfd[1]);
+    (void)S3(N_mprotect, pg, 4096, 5 /* PROT_READ|PROT_EXEC */);
+    check("read-into-text-mprotected"); outs("mprotect="); outd(m); outs(" rc="); outd(r); endl();
+}
+
+/* rt_sigreturn sin marco de señal: Linux mata con SIGSEGV.  El señuelo dejaba los registros como estaban -- rip sobre
+ * el syscall, rax=15 -- y el hilo repetia rt_sigreturn para siempre (sysfuzz).  El hijo pone la pila sobre un buffer
+ * en cero y llama; el padre espera hasta 3 s y despues lo mata (sig=-1000: no termino solo). */
+static void t_sigreturn_noframe(void)
+{
+    i64 p = S0(N_fork);
+    if (p == 0) {
+        static u64 junk[512];
+        __asm__ volatile("mov %0, %%rsp\n\tmov $15, %%eax\n\tsyscall" :: "r"(&junk[256]) : "memory");
+        (void)S1(N_exit_group, 99);
+    }
+    i64 rc = 0, st = -1, end = now_ms() + 3000;
+    while (now_ms() < end) { st = wait_status(p, 1, &rc); if (rc == p) break; sleep_ms(50); }
+    if (rc != p) { (void)S2(N_kill, p, 9); (void)wait_status(p, 0, 0); }
+    i64 how = rc != p ? -1000 : (st & 0x7f) ? (st & 0x7f) : -((st >> 8) & 0xff);
+    check("sigreturn-noframe"); outs("sig="); outd(how); endl();
+}
+
 int cmain(long argc, char **argv)
 {
     my_pid = S0(N_getpid);
@@ -898,6 +965,7 @@ int cmain(long argc, char **argv)
     t_pipe_signal(0); t_pipe_signal(1); t_futex_signal(0); t_futex_signal(1); t_futex_signal_nodeadline();
     t_stop_nanosleep_resume(); t_stop_poll_resume(); t_stop_epoll_eintr(); t_poll_signal_eintr(0); t_poll_signal_eintr(1);
     t_pidfd_getfd_kinds(dir); t_eventfd_block(); t_open_lowest_fd(); t_orphan_survives();
+    t_archprctl_noncanon(); t_read_into_text(); t_read_into_text_mprotected(); t_sigreturn_noframe();
     (void)S1(N_rmdir, dir);
     outs("DONE\n"); oflush();
     return 0;
