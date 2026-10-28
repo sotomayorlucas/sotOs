@@ -319,32 +319,43 @@ sot_cap_t orch_get_sto_listen_ep(void) { return g_sto_listen_ep; }
  * The consequence worth keeping: a port orch was never given now resolves to 0,
  * so the access fails at the call site instead of succeeding quietly. The old
  * shape could not express "not allowed" at all. */
-static sot_cap_t g_io_lo   = 0;   /* 0x0000-0x03F7 */
-static sot_cap_t g_io_data = 0;   /* 0x03F8        · also handed to sotShell */
-static sot_cap_t g_io_mid  = 0;   /* 0x03F9-0x03FC */
-static sot_cap_t g_io_lsr  = 0;   /* 0x03FD        · also handed to sotShell */
-static sot_cap_t g_io_hi   = 0;   /* 0x03FE-0xFFFF */
+static struct { uint16_t first, last; sot_cap_t cap; } g_io[ORCH_IO_PORT_CAPS];
+static int g_io_n = 0;
 
-void orch_set_io_port_caps(sot_cap_t lo, sot_cap_t uart_data,
-                           sot_cap_t mid, sot_cap_t uart_lsr, sot_cap_t hi) {
-    g_io_lo = lo; g_io_data = uart_data; g_io_mid = mid;
-    g_io_lsr = uart_lsr; g_io_hi = hi;
+/* H1 · what root issued: one cap per range orch drives (src/root/main.c). */
+void orch_set_io_port_caps(const uint64_t *first, const uint64_t *last,
+                           const uint64_t *slot, int n) {
+    g_io_n = 0;
+    for (int i = 0; i < n && g_io_n < ORCH_IO_PORT_CAPS; ++i) {
+        if (slot[i] == 0) continue;
+        g_io[g_io_n].first = (uint16_t)first[i];
+        g_io[g_io_n].last  = (uint16_t)last[i];
+        g_io[g_io_n].cap   = (sot_cap_t)slot[i];
+        g_io_n++;
+    }
 }
 
 /* The one entry point for an I/O port access in orch. Returns 0 when no cap
- * covers `port`, which callers must treat as "not permitted" -- every sotKernel
+ * covers `port`, which callers must treat as "not permitted" -- every
  * IOPort invocation on cap 0 fails, so a missed check is loud, not silent. */
 sot_cap_t orch_io_cap_for_port(uint16_t port) {
-    if (port <  0x03F8) return g_io_lo;
-    if (port == 0x03F8) return g_io_data;
-    if (port <= 0x03FC) return g_io_mid;
-    if (port == 0x03FD) return g_io_lsr;
-    return g_io_hi;
+    for (int i = 0; i < g_io_n; ++i)
+        if (port >= g_io[i].first && port <= g_io[i].last)
+            return g_io[i].cap;
+    return 0;
+}
+
+/* A cap for exactly one port: what a child may be handed. */
+static sot_cap_t io_cap_exact(uint16_t port) {
+    for (int i = 0; i < g_io_n; ++i)
+        if (g_io[i].first == port && g_io[i].last == port)
+            return g_io[i].cap;
+    return 0;
 }
 
 /* The two the child may be given · spawn_native copies exactly these. */
-sot_cap_t orch_get_uart_data_cap(void) { return g_io_data; }
-sot_cap_t orch_get_uart_lsr_cap(void)  { return g_io_lsr;  }
+sot_cap_t orch_get_uart_data_cap(void) { return io_cap_exact(0x3F8); }
+sot_cap_t orch_get_uart_lsr_cap(void)  { return io_cap_exact(0x3FD); }
 
 /* A3-Phase-B · external anomaly process event EP.
  * orch sends ORCH_OP_ANOMALY_EVENT to this EP when anomaly_on_write fires.

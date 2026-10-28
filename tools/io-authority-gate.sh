@@ -25,8 +25,11 @@
 # 0x3F8 con el rango completo vivo falló con err=9.
 #
 # QUÉ AFIRMA
-#   EMITE     · root emite los cinco rangos disjuntos. Sin esto no hay nada
-#               angosto que repartir y el resto no significa nada.
+#   EMITE     · root emite los doce rangos que orch maneja (H1 de
+#               docs/hardening.md; antes eran cinco fragmentos que sumaban
+#               0x0000-0xFFFF). Sin esto no hay nada angosto que repartir.
+#   ORCH      · ningun cap de orch alcanza 0x00, 0x20, 0x64, 0x70, 0x92, 0xA0
+#               (DMA, PICs, 8042, CMOS/NMI, reset rapido): autotest de orch.
 #   DOS       · LA ASERCIÓN CUANTITATIVA · sotOs-shell recibe exactamente 2
 #               puertos. Un número, a propósito: "el shell sigue andando" es
 #               compatible con darle 65536, que es como el permiso viejo
@@ -99,17 +102,34 @@ g() { LC_ALL=C grep -ac "$1" "$L" 2>/dev/null; }
 
 fail=0
 
-RANGES=$(g 'IOPort lo ')
-[ "$(g 'IOPort uart-data')" -gt 0 ] && RANGES=$((RANGES+1))
-[ "$(g 'IOPort mid ')"      -gt 0 ] && RANGES=$((RANGES+1))
-[ "$(g 'IOPort uart-lsr')"  -gt 0 ] && RANGES=$((RANGES+1))
-[ "$(g 'IOPort hi ')"       -gt 0 ] && RANGES=$((RANGES+1))
-if [ "$RANGES" -lt 5 ]; then
-    echo "INCONCLUSIVE · root emitió $RANGES de 5 rangos · sin los cinco no hay"
+# H1 (docs/hardening.md) · root ya no emite cinco fragmentos que suman el espacio
+# entero: emite solo los rangos que orch maneja, uno por cap.
+RANGES=0
+for r in pit com4 com2 uart-data uart-mid uart-lsr uart-msr fw_cfg pm-q35 pci-cfg pm-piix pci-io; do
+    [ "$(g "IOPort $r ")" -gt 0 ] && RANGES=$((RANGES+1)); done
+if [ "$RANGES" -lt 12 ]; then
+    echo "INCONCLUSIVE · root emitió $RANGES de 12 rangos · sin ellos no hay"
     echo "               nada angosto que repartir y el resto no significa nada."
-    LC_ALL=C grep -ao "IOPort [a-z-]*[^|]\{0,50\}" "$L" | head -6 | sed 's/^/               /'
+    LC_ALL=C grep -ao "IOPort [a-z_-]*[^|]\{0,50\}" "$L" | head -13 | sed 's/^/               /'
     exit 2; fi
-echo "  EMITE    · los 5 rangos disjuntos"
+if [ "$(g 'IOPort lo ')" -gt 0 ] || [ "$(g 'IOPort hi ')" -gt 0 ]; then
+    echo "FAIL · EMITE · volvieron los fragmentos lo/hi: orch tiene el espacio entero otra vez"
+    fail=1; fi
+echo "  EMITE    · los 12 rangos de orch, ninguno de los fragmentos viejos"
+
+OSELF=$(LC_ALL=C grep -ao "io-authority selftest · forbidden ports[^|]\{0,40\}" "$L" | head -1)
+ODEN=$(printf '%s' "$OSELF" | grep -o 'denied=[0-9]*' | cut -d= -f2)
+OALW=$(printf '%s' "$OSELF" | grep -o 'allowed=[0-9]*' | cut -d= -f2)
+if [ -z "${ODEN:-}" ]; then
+    echo "INCONCLUSIVE · orch no corrió su autotest de puertos prohibidos."
+    exit 2; fi
+if [ "${OALW:-1}" -eq 0 ] && [ "$ODEN" -ge 6 ]; then
+    echo "  ORCH     · $ODEN/$ODEN accesos a 0x00 0x20 0x64 0x70 0x92 0xA0 rechazados con cada cap de orch"
+else
+    echo "FAIL · ORCH · orch alcanza puertos que no maneja ($OALW permitidos):"
+    LC_ALL=C grep -ao "io-authority LEAK · port[^|]\{0,30\}" "$L" | head -4 | sed 's/^/       /'
+    fail=1
+fi
 
 SHELL_PORTS=$(LC_ALL=C grep -ao "spawn_native(sotOs-shell): io-authority ports=[0-9]*" "$L" \
               | head -1 | grep -o '[0-9]*$')
@@ -156,7 +176,8 @@ else
     fail=1
 fi
 
-SELF=$(LC_ALL=C grep -ao "io-authority selftest[^|]\{0,50\}" "$L" | head -1)
+# el del SHELL: orch imprime tambien un «io-authority selftest» (el de H1), antes
+SELF=$(LC_ALL=C grep -ao "\[sotshell\] io-authority selftest[^|]\{0,50\}" "$L" | head -1)
 DEN=$(printf '%s' "$SELF" | grep -o 'denied=[0-9]*' | cut -d= -f2)
 ALW=$(printf '%s' "$SELF" | grep -o 'allowed=[0-9]*' | cut -d= -f2)
 if [ -z "${DEN:-}" ]; then
