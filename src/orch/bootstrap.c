@@ -621,21 +621,28 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     printf("[orch] vka ready · sanity EP cap=%lu (from delegated untypeds)\n",
            (unsigned long)ep_obj.cptr);
 
-    /* Parche de kernel 0006 · TCB_SetTLSBase rechaza una base no canonica.  Sin el, el valor se guardaba y el
-     * kernel moria con #GP al cargarlo en el proximo cambio de contexto (lo encontro sysfuzz por clone con
-     * CLONE_SETTLS).  Se prueba sobre un TCB que NUNCA corre: si el parche faltara, la base mala queda en un
-     * hilo muerto y el arranque lo dice en vez de caerse.  orch igual filtra lo que pide el invitado
-     * (TASK_SIZE_MAX en arch_prctl y clone); esto es lo que queda debajo. */
+    /* TCB_SetTLSBase con una base no canonica.  Sin control, el valor se guardaba y el kernel moria con #GP al
+     * cargarlo en el proximo cambio de contexto (lo encontro sysfuzz por clone con CLONE_SETTLS).  Nuestro
+     * parche 0006 la rechazaba; desde el pin f833266 upstream (6c975e3) la SANEA y devuelve NoError.  Lo que
+     * importa es lo mismo en los dos casos: el TCB nunca guarda una base no canonica.  Se prueba sobre un TCB
+     * que NUNCA corre, leyendo la base de vuelta: si el kernel la guardara, queda en un hilo muerto y el
+     * arranque lo dice en vez de caerse.  orch igual filtra lo que pide el invitado (TASK_SIZE_MAX en
+     * arch_prctl y clone); esto es lo que queda debajo. */
     {
         vka_object_t t;
         if (vka_alloc_tcb(&g_vka, &t) == 0) {
-            int bad = seL4_TCB_SetTLSBase(t.cptr, 0x0000800000000000ull);
+            const seL4_Word noncanon = 0x0000800000000000ull;
+            int bad = seL4_TCB_SetTLSBase(t.cptr, noncanon);
+            seL4_UserContext uc = {0};
+            int rd = seL4_TCB_ReadRegisters(t.cptr, false, 0, sizeof(uc) / sizeof(seL4_Word), &uc);
+            int canon = uc.fs_base < 0x0000800000000000ull || uc.fs_base >= 0xffff800000000000ull;
             int ok  = seL4_TCB_SetTLSBase(t.cptr, 0x00007f0000000000ull);
-            if (bad == seL4_InvalidArgument && ok == seL4_NoError)
-                printf("[orch] kernel 0006 · SetTLSBase rechaza la base no canonica (rc=%d) y acepta una de usuario\n", bad);
+            if (ok == seL4_NoError && (bad == seL4_InvalidArgument || (bad == seL4_NoError && rd == seL4_NoError && canon)))
+                printf("[orch] kernel TLS base · SetTLSBase no guarda una base no canonica (%s, fs_base=0x%lx) y acepta una de usuario\n",
+                       bad == seL4_InvalidArgument ? "rechazada" : "saneada", (unsigned long)uc.fs_base);
             else
-                printf("[orch] kernel 0006 · VIOLADO · SetTLSBase no canonica rc=%d, de usuario rc=%d · el kernel no tiene el parche\n",
-                       bad, ok);
+                printf("[orch] kernel TLS base · VIOLADO · SetTLSBase no canonica rc=%d fs_base=0x%lx (read rc=%d), de usuario rc=%d\n",
+                       bad, (unsigned long)uc.fs_base, rd, ok);
             vka_free_object(&g_vka, &t);
         }
     }
