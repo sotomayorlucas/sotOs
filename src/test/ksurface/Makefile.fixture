@@ -1,0 +1,8 @@
+# ksurface · sonda de la superficie del kernel desde un proceso Linux del invitado.
+# Como sysfuzz, NO va en la imagen: tools/kernel-surface-gate.py lo compila en el
+# host y la sesion del atacante lo baja por la red.
+ksurface.bin: ksurface.c
+	gcc -no-pie -nostdlib -static -ffreestanding -fno-builtin \
+	    -fno-tree-loop-distribute-patterns -fno-stack-protector \
+	    -Wl,--build-id=none -O2 -Wall -o ksurface.bin ksurface.c
+	strip ksurface.bin
