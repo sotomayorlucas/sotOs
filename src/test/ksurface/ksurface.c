@@ -10,6 +10,14 @@
  * la maquina entera.
  *
  *   ksurface <selector> [selector...]      p. ej. ksurface -9 -10 -12 -13 -11
+ *   ksurface rax <n> [n...]                p. ej. ksurface rax 1 2 ... 14
+ *
+ * El modo `rax` es para un kernel que elige la syscall por rax (sotKernel): ahi
+ * los numeros chicos son del kernel (1 escribe en su consola, 7..13 IPC, 14
+ * objetos) y un hilo interceptado tiene que mandarlos a orch como syscalls
+ * Linux.  Cada numero va con argumentos inofensivos para Linux; el 1 lleva el
+ * marcador en rdi/rsi (para Linux, write a un fd absurdo: EBADF; si lo atiende
+ * el kernel, el marcador aparece en su consola).
  *
  * Para -9 manda, letra por letra, un marcador que este programa nunca imprime:
  * si aparece en el serial, lo escribio el kernel.  Lo corre tools/kernel-surface-gate.py.
@@ -90,6 +98,34 @@ void cmain(i64 argc, char **argv)
     puts1("[ksurface] start pid=");
     putnum(pid);
     puts1("\n");
+    int by_rax = argc > 1 && argv[1][0] == 'r';
+    if (by_rax) {
+        char mark[sizeof(mark_rev)];
+        for (int k = 0; k < (int)sizeof(mark_rev) - 1; k++)
+            mark[k] = mark_rev[sizeof(mark_rev) - 2 - k];
+        mark[sizeof(mark_rev) - 1] = 0;
+        for (i64 i = 2; i < argc; i++) {
+            i64 n, ret;
+            if (parse(argv[i], &n) || n < 0) {
+                puts1("[ksurface] bad arg\n");
+                continue;
+            }
+            puts1("[ksurface] rax=");
+            putnum(n);
+            puts1(" ...\n");
+            if (n == 1)
+                ret = sc3(n, (i64)mark, (i64)(sizeof(mark) - 1), 0);
+            else
+                ret = sc3(n, 0, 0, 0);
+            puts1("[ksurface] rax=");
+            putnum(n);
+            puts1(" vuelve ret=");
+            putnum(ret);
+            puts1("\n");
+        }
+        puts1("[ksurface] DONE\n");
+        sc3(SYS_exit_group, 0, 0, 0);
+    }
     for (i64 i = 1; i < argc; i++) {
         i64 sel, ret = 0;
         if (parse(argv[i], &sel)) {

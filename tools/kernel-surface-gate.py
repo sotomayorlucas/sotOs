@@ -7,7 +7,9 @@ Punto H2 de docs/hardening.md.  Un hilo de lucAs lleva seL4_TCBFlag_linuxABI
 (parche 0002): todas sus syscalls tienen que llegar a orch como fault.  El
 kernel elige la syscall por rdx, que en la ABI de Linux es el tercer argumento
 de cualquier syscall, asi que el invitado elige el selector.  src/test/ksurface
-hace getpid con rdx = cada selector del kernel (-1..-40) y el gate exige:
+hace getpid con rdx = cada selector del kernel (-1..-40) y, para un kernel que
+elige por rax (sotKernel), cada numero propio del kernel (1..14) como syscall
+Linux con argumentos inofensivos.  El gate exige:
 
   1. cada getpid devuelve el pid: lo atendio orch, no el kernel;
   2. el marcador que ksurface manda por DebugPutChar (-9) NO aparece en el serial;
@@ -48,6 +50,10 @@ MARGIN_MIB = 1536
 # al final.  Una tanda que falla no corta las siguientes mientras la shell conteste.
 SOLOS = [-9, -14, -11]
 TANDAS = [[s for s in range(-1, -41, -1) if s not in SOLOS]] + [[s] for s in SOLOS]
+# Un kernel que elige la syscall por rax (sotKernel): sus numeros propios, 1..14,
+# tienen que llegar a orch como syscalls Linux.  En seL4 son syscalls Linux comunes
+# con argumentos inofensivos, asi que el mismo gate sirve para los dos backends.
+RAX = list(range(1, 15))
 
 
 def meminfo_mib(key):
@@ -123,6 +129,22 @@ def main():
                 continue
             print("info · tanda %s..%s: %d selectores, %d atendidos por el kernel"
                   % (tanda[0], tanda[-1], len(tanda), len(served)))
+
+        b = stage.offset()
+        stage.type_line("/tmp/ks rax %s" % " ".join(str(n) for n in RAX))
+        done = stage.wait(r"\[ksurface\] DONE", 60, start=b)
+        data = stage.serial_bytes()[b:]
+        if MARK in data:
+            fails.append("rax=1: el invitado escribio en la consola del kernel")
+        host = [p for p in S.HOST_FAULTS if re.search(p.encode(), data)]
+        if host:
+            fails.append("fallo del host con rax 1..14: %s" % host)
+        back = re.findall(rb"\[ksurface\] rax=(\d+) vuelve", data)
+        if done is None:
+            fails.append("ksurface rax no termino (volvieron %d de %d)" % (len(back), len(RAX)))
+        else:
+            print("info · rax 1..14: %d de %d volvieron, marcador %s"
+                  % (len(back), len(RAX), "PRESENTE" if MARK in data else "ausente"))
 
         b = stage.offset()
         stage.type_line("echo vivo-$((6*7))")
