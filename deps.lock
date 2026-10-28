@@ -22,7 +22,7 @@
 #   sha256 <label>              <url>                              <hex-digest>
 
 # ---- seL4 stack ------------------------------------------------------------
-git kernel      https://github.com/seL4/seL4         1326364bc9135d9445d936ebc01e38a402c1f4c6
+git kernel      https://github.com/seL4/seL4         f83326652dd4bfc655495907460c66ffe3c5fa90
 git seL4_libs   https://github.com/seL4/seL4_libs    d8abd95e7114c852f6636e3084eb1f66091a75ee
 git util_libs   https://github.com/seL4/util_libs    6e55b3c62687779692150e1de411ce61b9d2919a
 git musllibc    https://github.com/seL4/musllibc     b0005f86fecbd6d0257b15363a5b013446914265

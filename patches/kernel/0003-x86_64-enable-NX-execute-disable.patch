@@ -41,7 +41,7 @@ index c8e2de6..83932ed 100644
  } seL4_X86_VMAttributes;
  
 diff --git a/src/arch/x86/64/head.S b/src/arch/x86/64/head.S
-index 7853351..1fa16ea 100644
+index f489757..df2db28 100644
 --- a/src/arch/x86/64/head.S
 +++ b/src/arch/x86/64/head.S
 @@ -231,10 +231,30 @@ BEGIN_FUNC(enable_x64_mode)

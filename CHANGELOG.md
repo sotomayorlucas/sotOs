@@ -35,6 +35,14 @@ Phases referenced below:
   nginx across version, the full suite set, all three groups, **and** its
   JA3S/JA4S ServerHello fingerprint.
 
+### Pin del kernel (H9, rama sel4/hardening)
+- `deps.lock`: seL4 `1326364` → `f833266` (master del 28-oct-2026, 79 commits: ASID en el
+  fastpath de x86, entrada al slowpath, chequeo final de la cap al desmapear IOSpace,
+  CopyRegisters saneado).  `patches/kernel/0006` borrado: upstream `6c975e3` sanea SetTLSBase.
+  Los otros siete regenerados contra el pin nuevo (aplicaban con fuzz).  Gates: demo-auto
+  arsenal, sysfuzz, kernel-surface, kernel-regs, io-authority, sotguard-burst, meltdown-boot,
+  kernel-release y pktfuzz PASS.
+
 ### Validation / infra
 - **The literal 24h-on-KVM run** — the v1.5 endurance harness is now built and
   smoke-validated (see `[v1.5.0-24h-real-KVM]` below); what remains is the operator

@@ -117,7 +117,7 @@ index 2a0a51d..15320b4 100644
  
  #endif /* !__ASSEMBLER__ */
 diff --git a/src/arch/x86/64/c_traps.c b/src/arch/x86/64/c_traps.c
-index 1e7430d..bc99c82 100644
+index 09b9c58..46939a4 100644
 --- a/src/arch/x86/64/c_traps.c
 +++ b/src/arch/x86/64/c_traps.c
 @@ -257,7 +257,19 @@ void VISIBLE NORETURN restore_user_context(void)

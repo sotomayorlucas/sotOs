@@ -248,7 +248,7 @@ fi
 
 # sotOs kernel customizations (ADR-005 RSP-save, ADR-006 Linux-ABI syscall route,
 # 0003 = NX/W^X · ver docs/gvisor-oracle-findings.md, 0005 = FPU en CopyRegisters,
-# 0006 = TCB_SetTLSBase rechaza una base no canonica,
+# (0006 = SetTLSBase saneado: upstream 6c975e3 lo trae desde el pin f833266),
 # 0007 = un hilo linuxABI nunca llega a las syscalls de depuracion,
 # 0008 = sin SKIM, una Intel que no dice RDCL_NO no arranca).
 # Tracked under patches/kernel/ (external/kernel is gitignored).
@@ -296,8 +296,6 @@ for p in "$SCRIPT_DIR"/patches/kernel/*.patch; do
                                    "seL4_TCBFlag_compat32" ;;    # 0004 · compat32 (daVE Hito 7)
         0005-*) apply_kernel_patch "$p" "libsel4/arch_include/x86/sel4/arch/constants.h" \
                                    "seL4_X86_CopyFPU" ;;         # 0005 · FPU en CopyRegisters (fork/execve/señales)
-        0006-*) apply_kernel_patch "$p" "src/object/tcb.c" \
-                                   "sotOs 0006" ;;               # 0006 · TCB_SetTLSBase sanea la base (FS no canonica = #GP del kernel)
         0007-*) apply_kernel_patch "$p" "src/arch/x86/c_traps.c" \
                                    "sotOs 0007" ;;               # 0007 · un hilo linuxABI nunca llega a las syscalls de depuracion (rdx = 3er argumento)
         0008-*) apply_kernel_patch "$p" "src/arch/x86/kernel/boot_sys.c" \
@@ -308,7 +306,7 @@ for p in "$SCRIPT_DIR"/patches/kernel/*.patch; do
         *) die "patches/kernel/$(basename "$p") no tiene marcador registrado en bootstrap.sh · agregá uno antes de shipearlo." ;;
     esac
 done
-log "ADR-005 + ADR-006 + 0003 (NX/W^X) + 0004 (compat32) + 0005 (FPU en CopyRegisters) + 0006 (SetTLSBase saneado) + 0007 (linuxABI sin selectores de depuracion) + 0008 (Meltdown fail-closed) verificados en el árbol del kernel."
+log "ADR-005 + ADR-006 + 0003 (NX/W^X) + 0004 (compat32) + 0005 (FPU en CopyRegisters) + 0007 (linuxABI sin selectores de depuracion) + 0008 (Meltdown fail-closed) verificados en el árbol del kernel."
 
 # sotOs seL4_libs customization · make the top of the userspace vspace
 # available to guests (prerequisite for the Wine preloader's low reservations).

@@ -1,5 +1,5 @@
 diff --git a/src/api/syscall.c b/src/api/syscall.c
-index b4c2c6b..b8a1336 100644
+index ec88807..2ea2b3f 100644
 --- a/src/api/syscall.c
 +++ b/src/api/syscall.c
 @@ -94,6 +94,10 @@ exception_t handleInterruptEntry(void)
@@ -13,7 +13,7 @@ index b4c2c6b..b8a1336 100644
  exception_t handleUnknownSyscall(word_t w)
  {
  #ifdef CONFIG_PRINTING
-@@ -243,6 +247,14 @@ exception_t handleUnknownSyscall(word_t w)
+@@ -256,6 +260,14 @@ exception_t handleUnknownSyscall(word_t w)
               */
              return Arch_setTLSRegister(tls_base);
          }
@@ -29,7 +29,7 @@ index b4c2c6b..b8a1336 100644
          current_fault = seL4_Fault_UnknownSyscall_new(w);
          handleFault(NODE_STATE(ksCurThread));
 diff --git a/src/arch/x86/64/c_traps.c b/src/arch/x86/64/c_traps.c
-index 03c8675..4de301f 100644
+index 0f4b5e7..09b9c58 100644
 --- a/src/arch/x86/64/c_traps.c
 +++ b/src/arch/x86/64/c_traps.c
 @@ -13,6 +13,11 @@
@@ -42,7 +42,7 @@ index 03c8675..4de301f 100644
 +word_t x64KS_user_rsp_save;
 +
  #ifdef CONFIG_VTX
- static void NORETURN vmlaunch_failed(word_t failInvalid, word_t failValid)
+ static void NORETURN USED vmlaunch_failed(word_t failInvalid, word_t failValid)
  {
 diff --git a/src/arch/x86/64/traps.S b/src/arch/x86/64/traps.S
 index f477325..10bfb9d 100644

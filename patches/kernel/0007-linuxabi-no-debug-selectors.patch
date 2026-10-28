@@ -7,9 +7,23 @@ raises the fault.  The selector is rdx, the third argument of any Linux
 syscall, so on a debug kernel a guest could halt the machine (-11, -14) or
 write to the kernel serial (-9).  Raise the fault directly instead.
 
+diff --git a/include/api/syscall.h b/include/api/syscall.h
+index 42cb8fb..b829b90 100644
+--- a/include/api/syscall.h
++++ b/include/api/syscall.h
+@@ -32,6 +32,7 @@
+ exception_t handleSyscall(syscall_t syscall);
+ exception_t handleInterruptEntry(void);
+ exception_t handleUnknownSyscall(word_t w);
++exception_t handleLinuxABISyscall(word_t w);   /* sotOs 0007 */
+ exception_t handleUserLevelFault(word_t w_a, word_t w_b);
+ exception_t handleVMFaultEvent(vm_fault_type_t vm_faultType);
+ 
+diff --git a/src/api/syscall.c b/src/api/syscall.c
+index 2ea2b3f..cbe8f20 100644
 --- a/src/api/syscall.c
 +++ b/src/api/syscall.c
-@@ -279,6 +279,29 @@
+@@ -279,6 +279,29 @@ exception_t handleUnknownSyscall(word_t w)
      return EXCEPTION_NONE;
  }
  
@@ -39,19 +53,11 @@ write to the kernel serial (-9).  Raise the fault directly instead.
  exception_t handleUserLevelFault(word_t w_a, word_t w_b)
  {
      MCS_DO_IF_BUDGET({
---- a/include/api/syscall.h
-+++ b/include/api/syscall.h
-@@ -32,6 +32,7 @@
- exception_t handleSyscall(syscall_t syscall);
- exception_t handleInterruptEntry(void);
- exception_t handleUnknownSyscall(word_t w);
-+exception_t handleLinuxABISyscall(word_t w);   /* sotOs 0007 */
- exception_t handleUserLevelFault(word_t w_a, word_t w_b);
- exception_t handleVMFaultEvent(vm_fault_type_t vm_faultType);
- 
+diff --git a/src/arch/x86/c_traps.c b/src/arch/x86/c_traps.c
+index 1a26fd9..b44b5e7 100644
 --- a/src/arch/x86/c_traps.c
 +++ b/src/arch/x86/c_traps.c
-@@ -172,7 +172,7 @@
+@@ -172,7 +172,7 @@ void VISIBLE NORETURN c_handle_syscall(word_t cptr, word_t msgInfo, syscall_t sy
       * Linux syscall whose rdx lands in seL4's selector range (poll(timeout=-1) → rdx=-1
       * == SysCall) from being mis-executed as a cap invocation. */
      if (NODE_STATE(ksCurThread)->tcbFlags & seL4_TCBFlag_linuxABI) {

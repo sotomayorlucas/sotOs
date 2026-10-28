@@ -20,12 +20,12 @@ index 921eff6..2a0a51d 100644
  
  #endif /* !__ASSEMBLER__ */
 diff --git a/src/arch/x86/c_traps.c b/src/arch/x86/c_traps.c
-index c1ed5bc..9a1522f 100644
+index 99ffc2a..1a26fd9 100644
 --- a/src/arch/x86/c_traps.c
 +++ b/src/arch/x86/c_traps.c
-@@ -164,6 +164,17 @@ void VISIBLE NORETURN c_handle_syscall(word_t cptr, word_t msgInfo, syscall_t sy
-         setRegister(NODE_STATE(ksCurThread), FaultIP, getRegister(NODE_STATE(ksCurThread), NextIP) - 2);
-     }
+@@ -166,6 +166,17 @@ void VISIBLE NORETURN c_handle_syscall(word_t cptr, word_t msgInfo, syscall_t sy
+     ksKernelEntry.is_fastpath = 1;
+ #endif /* TRACK_KERNEL_ENTRIES */
  
 +    /* sotOs ADR-006 · Linux-ABI sandbox: a flagged thread NEVER makes seL4 syscalls;
 +     * route every syscall to UnknownSyscall (where LUCAS dispatches it and ADR-005

@@ -9,7 +9,7 @@ it) only got a warning, and the guest could then read all of memory with
 Meltdown.  Refuse in that case too, and say the verdict on every boot.
 
 diff --git a/src/arch/x86/kernel/boot_sys.c b/src/arch/x86/kernel/boot_sys.c
-index 35b5c89..2b13e45 100644
+index 51665e6..610366f 100644
 --- a/src/arch/x86/kernel/boot_sys.c
 +++ b/src/arch/x86/kernel/boot_sys.c
 @@ -367,9 +367,27 @@ static BOOT_CODE bool_t try_boot_sys(void)

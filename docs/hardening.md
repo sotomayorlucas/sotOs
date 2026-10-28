@@ -28,7 +28,7 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
 | H6 | el DMA de virtio queda confinado por la IOMMU (VT-d): un driver no puede escribir fuera de sus buffers | kernel + drivers | — | — | — |
 | H7 | lo que se presenta corre un kernel de release (sin `KernelDebugBuild`: sin syscalls de depuracion, sin nombres de TCB, sin aserciones) con `KernelPrinting`, y los gates siguen viendo los fallos del host | config | `tools/kernel-release-gate.py` (CONFIG, IMAGEN, FALLOS) / mutante: un build debug (`--build ../sotOs-sel4/build`: FAIL) | hecho: demo-auto, sysfuzz, kernel-surface, kernel-regs, io-authority, sotguard-burst y meltdown-boot PASS con el kernel de release | n/a: sotKernel no tiene build debug (no hay syscalls de depuracion; KASSERT queda prendido a proposito) |
 | H8 | sin SKIM (ADR-005) solo arranca una CPU que no es vulnerable a Meltdown, y lo dice en cada arranque | config + kernel | `tools/meltdown-boot-gate.py` (persona arranca y dice «no vulnerable»; `rdctl-no=off` y `-arch-capabilities` no arrancan) / mutante: kernel sin 0008 (FAIL: una Intel sin el MSR arranca con un warning) | hecho (kernel 0008) | hecho (`meltdown_check` en main.c; mutante sin la llamada: FAIL, arrancaba hasta con RDCL_NO=0) |
-| H9 | menos parches al kernel fuera de la prueba: 0006 aguas arriba (con OK de Lucas), 0003/0005 contra upstream, la lista en el paper | kernel | — | — | n/a |
+| H9 | menos parches al kernel fuera de la prueba, y el pin al dia: cada parche con su estado contra upstream, la lista en el paper | kernel | la bateria entera sobre el pin nuevo (demo-auto, sysfuzz, kernel-surface, kernel-regs, io-authority, sotguard-burst, meltdown-boot, kernel-release, pktfuzz) | hecho: pin 1326364 → f833266 (79 commits, fixes de fastpath/IOSpace/CopyRegisters), 0006 borrado (upstream 6c975e3), los otros siete regenerados sin fuzz; PR/RFC a upstream: pendiente del OK de Lucas | n/a |
 | H10 | una syscall del atacante no cuelga el orch entero: los parsers de red/SSH/TLS fuera del espacio que tiene las caps de orch | compartida | — | — | — |
 
 ## Solo sotKernel
@@ -77,3 +77,24 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
   la clase entera de H2 deja de existir en vez de quedar bloqueada.  En el codigo de sotOs solo habia
   un `seL4_DebugHalt` (el POWEROFF de orch), ahora detras de `CONFIG_DEBUG_BUILD`.  La demo de
   Arsenal sigue con el kernel debug: entra despues de Londres o si Lucas lo pide.
+- **H9 · los parches del kernel contra upstream (seL4 master f833266, 28-oct-2026).**  Pin anterior
+  1326364 (6-ago); entre los dos hay 79 commits, varios que nos tocan: `a4f893b` (el fastpath de
+  x86 no chequeaba que el ASID fuera valido: bug de comportamiento, y el fastpath esta prendido),
+  `859465e` (entrada al slowpath desde el fastpath), `d73fd9a` (chequeo final de la cap al
+  desmapear IOSpace, que H6 va a usar), `b681cc4` (CopyRegisters sanea), `aa95d30` (valida el
+  modulo de arranque).  Estado de cada parche:
+
+  | parche | que hace | upstream | destino |
+  |---|---|---|---|
+  | 0001 | guarda la RSP de usuario en la trampa de syscall (ADR-005) | no | se va con SKIM: con un trampolin no hace falta escribir datos del kernel desde la entrada |
+  | 0002 | `seL4_TCBFlag_linuxABI`: toda syscall del hilo es un fault (ADR-006) | no | RFC: es la interfaz que el paper necesita; hoy fuera de la prueba |
+  | 0003 | `seL4_X86_ExecuteNever` en los mapeos (NX/W^X) | el bit `xd` existe en las tablas, no en la API | candidato a PR: chico y sin estado |
+  | 0004 | `seL4_TCBFlag_compat32` (WoW64 de daVE) | no | RFC junto con 0002 |
+  | 0005 | `seL4_X86_CopyFPU` en CopyRegisters (fork/execve/senales) | no | candidato a PR |
+  | 0006 | SetTLSBase rechaza una base no canonica | **arreglado por upstream** (`6c975e3`, 23-oct, sanea en vez de rechazar) | se borra al mover el pin; ya no hace falta reportarlo |
+  | 0007 | un hilo linuxABI no llega a las syscalls de depuracion | n/a (el bug es de 0002) | se pliega en 0002; con H7 (kernel de release) esas syscalls ni existen |
+  | 0008 | sin SKIM, una Intel sin RDCL_NO no arranca | no (upstream solo avisa) | candidato a PR |
+
+  Los siete que quedan aplican sobre master (con fuzz en c_traps.c y syscall.c: se regeneran
+  al mover el pin).  Para el paper: la lista de parches con este estado, y que todo lo que corre
+  sobre ellos esta fuera de la prueba de seL4.
