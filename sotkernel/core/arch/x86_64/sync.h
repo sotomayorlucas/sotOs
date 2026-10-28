@@ -13,6 +13,8 @@ static inline void irq_disable(void) { __asm__ volatile("cli" ::: "memory"); }
  * must not be able to deadlock against us.  The caller re-enables interrupts when it returns to "user". */
 void	bkl_lock(void);
 void	bkl_unlock(void);
+int	bkl_mine(void);				/* this CPU holds the BKL (K2: object and IPC calls assert it) */
+void	bkl_drop_mine(void);			/* release it if this CPU holds it (a path that never returns to the entry) */
 
 struct percpu;
 void	shootdown_serve(struct percpu *);	/* the handler body: per-CPU state and one atomic ack, nothing else */

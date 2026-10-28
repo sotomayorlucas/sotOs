@@ -54,6 +54,16 @@ extern struct thread cur_thread;
  * The level is a policy, not a constant: it is set at boot and measured (see test_portal.c). */
 extern unsigned mitigate_level;
 void	mitigate_cross(void);
+
+/* K5 · the policy on the path sotOs actually uses (a guest's syscall becomes an IPC to its handler, another address space):
+ * leaving a guest for any other space costs an IBPB (if the CPU has it) and an RSB stuff, so what the guest trained cannot
+ * steer the indirect branches or returns of whoever runs next.  The kernel itself is covered by eIBRS where the CPU has it
+ * (IBRS stays on, set per CPU at boot).  `ibpb=0` on the command line turns the switch fence off, to measure it. */
+extern unsigned guest_exit_ibpb;		/* 1 = fence on guest exit (default) */
+extern uint64_t guest_exits_fenced;		/* how many switches away from a guest were fenced */
+extern int eibrs_on;				/* IA32_SPEC_CTRL.IBRS is on (the CPU says IBRS_ALL) */
+void	mitigate_guest_exit(void);		/* sched.c, on a switch away from a guest to another address space */
+void	spec_cpu_init(void);			/* every CPU: IBRS on where it is enhanced */
 void	mitigate_init(void);
 
 void	portal_migrate(struct trapframe *);

@@ -1044,6 +1044,34 @@ io_tests(void)
 	eq("an unaligned address is refused", sot_obj(SOT_OBJ_DEVFRAME, SOT_ROOT_DEVMEM_SLOT, 0xFED00800ULL, 1, 123), -SOT_EINVAL);
 	eq("unmap it", sot_obj(SOT_OBJ_UNMAP, VA(30), SOT_CNODE_SELF, 0, 0), 0);
 
+	/* K1 · a device capability is revocable, and what it mapped goes with it (it used to outlive its capability) */
+	eq("K1: map the HPET frame again", map(122, VA(30), SOT_R | SOT_W), 0);
+	eq("K1: a copy of the frame capability", sot_obj(SOT_OBJ_COPY, 122, 130, 7, 0), 0);
+	eq("K1: ...mapped at a second address", map(130, VA(31), SOT_R | SOT_W), 0);
+	eq("K1: revoking the original", sot_obj(SOT_OBJ_REVOKE, 122, 0, 0, 0), 0);
+	eq("K1: ...the copy can no longer map", map(130, VA(32), SOT_R), -SOT_EINVAL);
+	eq("K1: ...and its mapping went with it: the address is free", map(122, VA(31), SOT_R | SOT_W), 0);
+	eq("K1: ...the original keeps its own mapping", map(122, VA(30), SOT_R | SOT_W), -SOT_EEXIST);
+	eq("K1: deleting the frame capability", sot_obj(SOT_OBJ_DELETE, 122, 0, 0, 0), 0);
+	eq("K1: ...a fresh one for the same device", sot_obj(SOT_OBJ_DEVFRAME, SOT_ROOT_DEVMEM_SLOT, 0xFED00000ULL, 1, 122), 0);
+	eq("K1: ...finds both addresses free: the deleted one unmapped what it mapped", map(122, VA(30), SOT_R) == 0 && map(122, VA(31), SOT_R) == 0, 1);
+	eq("K1: ...clean up", sot_obj(SOT_OBJ_DELETE, 122, 0, 0, 0), 0);
+	eq("K1: an IOPort for the serial line", sot_obj(SOT_OBJ_IOPORT_MINT, IOP, 131, 0x3F8, 0x3FF), 0);
+	eq("K1: ...a copy of it", sot_obj(SOT_OBJ_COPY, 131, 132, 7, 0), 0);
+	eq("K1: ...a narrower one minted from the copy", sot_obj(SOT_OBJ_IOPORT_MINT, 132, 133, 0x3FD, 0x3FD), 0);
+	eq("K1: ...works", inb_(133, 0x3FD) & 0x60, 0x60);
+	eq("K1: revoking the first", sot_obj(SOT_OBJ_REVOKE, 131, 0, 0, 0), 0);
+	eq("K1: ...kills the copy", inb_(132, 0x3FD), -SOT_EPERM);
+	eq("K1: ...and the one minted from it", inb_(133, 0x3FD), -SOT_EPERM);
+	eq("K1: ...while the revoker keeps working", inb_(131, 0x3FD) & 0x60, 0x60);
+	eq("K1: a middle capability", sot_obj(SOT_OBJ_IOPORT_MINT, 131, 134, 0x3F8, 0x3FF), 0);
+	eq("K1: ...and its child", sot_obj(SOT_OBJ_IOPORT_MINT, 134, 135, 0x3FD, 0x3FD), 0);
+	eq("K1: deleting the middle one", sot_obj(SOT_OBJ_DELETE, 134, 0, 0, 0), 0);
+	eq("K1: ...leaves its child working", inb_(135, 0x3FD) & 0x60, 0x60);
+	eq("K1: ...and hands it up: revoking the first still reaches it", sot_obj(SOT_OBJ_REVOKE, 131, 0, 0, 0) == 0 && inb_(135, 0x3FD) == -SOT_EPERM, 1);
+	for (unsigned sl = 130; sl < 136; sl++)
+		(void)sot_obj(SOT_OBJ_DELETE, sl, 0, 0, 0);
+
 	eq("arena I", arena(124, 4) > 0, 1);
 	eq("notification", sot_obj(SOT_OBJ_RETYPE, 124, SOT_T_NOTIFICATION, 1, 125), 0);
 	eq("its signal side, badge 0x10", sot_obj(SOT_OBJ_COPY, 125, 126, SOT_W, 0x10), 0);

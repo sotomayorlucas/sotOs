@@ -46,6 +46,19 @@ bkl_unlock(void)
 	__atomic_store_n(&bkl_owner, 0, __ATOMIC_RELEASE);
 }
 
+int
+bkl_mine(void)
+{
+	return __atomic_load_n(&bkl_owner, __ATOMIC_RELAXED) == this_cpu()->cpu_id + 1;
+}
+
+void
+bkl_drop_mine(void)
+{
+	if (bkl_mine())
+		bkl_unlock();
+}
+
 void
 shootdown_serve(struct percpu *pc)
 {

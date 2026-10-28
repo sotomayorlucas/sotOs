@@ -24,7 +24,7 @@ estado: completo
 ## Funciones
 
 ### `cpu_features`
-`static void cpu_features(void)`  ·  `main.c:30`
+`static void cpu_features(void)`  ·  `main.c:33`
 
 **Qué hace:** lee `CPUID` y lo imprime. Hoja 0 (máximo y fabricante: `ebx`, `edx`, `ecx` en ese orden forman la cadena de 12 caracteres); hoja 1; hoja 7 subhoja 0 solo si `max >= 7` (si no, `r7[1] = r7[2] = 0`); hoja `0x80000000` (máximo extendido) y, si alcanza, `0x80000001` y `0x80000007` (con `r80[3]`, `r87[3]` puestos en 0 por defecto). Llama a `cpu_enable_protections()` (SMEP/SMAP/UMIP donde existan) y luego imprime dos líneas: `cpu: <vendor>  SMEP=.. SMAP=.. UMIP=..` (bits 20, 21, 11 de CR4, tras habilitarlos) y `cpu: PCID INVPCID FSGSBASE PKU VMX x2APIC RDTSCP TSC-invariant` (bits: hoja 1 ecx 17; hoja 7 ebx 10 y 0; hoja 7 ecx 3; hoja 1 ecx 5 y 21; hoja `0x80000001` edx 27; hoja `0x80000007` edx 8).
 **Devuelve:** nada.
@@ -48,7 +48,7 @@ estado: completo
 **Usa:** `wx_audit`, `paging_init`, `fbcon_init`, `read_cr3` · **La usa:** `kmain`.
 
 ### `user_selftest`
-`static void user_selftest(void)`  ·  `main.c:127`
+`static void user_selftest(void)`  ·  `main.c:130`
 
 **Qué hace:** corre programas de anillo 3 con `user_run(start, end, base, 0)` y verifica lo que el kernel hizo con cada uno. Primero `hello`: debe terminar con código 42 (salida normal). Luego, cada programa hostil debe ser terminado por el kernel con la excepción correcta y dejar el kernel en pie: `peek` (lee memoria del kernel) -> `USER_FAULT(14)` (#PF); `cli` -> `USER_FAULT(13)` (#GP, instrucción privilegiada); `wcode` (escribe en su página de código R+X) -> #PF; `xstack` (ejecuta su pila) -> #PF; `ncrip` cargado en `0x00007FFFFFFFF000` (su `syscall` queda al final de la página, `rcx` no canónico) -> `USER_FAULT(13)`: SYSRET a un RIP no canónico se rechaza, no se ejecuta; `badptr` (tres `write` con punteros hostiles: dirección del kernel, puntero cuyo final desborda 2^64, longitud absurda) -> código de salida `(uint64_t)-42 & 0xFFFF`, es decir tres `-EFAULT` (-14 x 3); `nosched` (Yield/Sleep antes de que exista el planificador) -> 77. Por último `cpuid` ([[x86_64-user_prog.S]] en `x86-cpu-smp`, lo que ve el `CPUID` de anillo 3): si `cpuid_hide_on` ([[x86_64-cpuid.c]]), exige `KASSERT(rc == 77)` (el programa no vio ni el bit de hipervisor ni «KVMK») e imprime «user: CPUID from ring 3 shows no hypervisor»; si `cpuid_hide_on` es falso no hay `KASSERT` (nada se pudo ocultar: la CPU no soporta CPUID faulting, o `cpuid_raw=1` lo apagó) y solo imprime «user: CPUID from ring 3 is the real one (..)» con «no hypervisor to hide» si `rc == 77` o «the hypervisor is visible: nothing could hide it here» si no.
 **Imprime:** «user: hello exited with ..», «user: three hostile syscall pointers -> exit code ..», «user: Yield and Sleep before the scheduler exists are answered, not fatal», «user: CPUID from ring 3 shows no hypervisor» o «user: CPUID from ring 3 is the real one (..)», «user: 5 hostile programs ended by the kernel, 3 hostile pointers refused, none survived».
@@ -56,7 +56,7 @@ estado: completo
 **Usa:** `user_run`, `KASSERT`, `cpuid_hide_on` · **La usa:** `kmain`.
 
 ### `cmdline_uint`
-`static unsigned cmdline_uint(const char *key, unsigned dflt)`  ·  `main.c:167`
+`static unsigned cmdline_uint(const char *key, unsigned dflt)`  ·  `main.c:171`
 
 **Qué hace:** busca en `boot_cmdline` una palabra `key=N` y devuelve N. Recorre cada posición `p` de la cadena; si `p` no es el comienzo de la cadena y el carácter anterior no es un espacio, la salta (la clave debe empezar una palabra: `xcpus=3` no coincide con `cpus`). Compara `key` carácter a carácter desde `p`; si `key` se agotó y el siguiente carácter es `=`, lee dígitos decimales (`v = v*10 + d`) mientras `v < 100000` (el valor queda acotado: una cadena larga de dígitos no puede dar la vuelta) y devuelve `v`. Si no hay coincidencia, `dflt`.
 **Parámetros:** `key` — nombre sin `=` (ej. `"cpus"`) · `dflt` — valor por omisión.
@@ -66,7 +66,7 @@ estado: completo
 **La usa:** `kmain` (`cpus`).
 
 ### `kmain`
-`void kmain(uint64_t start_info)`  ·  `main.c:190`
+`void kmain(uint64_t start_info)`  ·  `main.c:194`
 
 **Qué hace:** arranque del BSP. Pasos:
 1. `ka` = `v2p(__kernel_end)` redondeado a 4096 (fin físico de la imagen); `proto = boot_proto`.

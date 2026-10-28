@@ -11,6 +11,7 @@
 #include "portal.h"
 #include "syscall.h"
 #include "../../kassert.h"
+#include "../../kprintf.h"
 
 struct thread cur_thread;
 
@@ -50,6 +51,40 @@ rsb_stuff(void)
 	    "4: dec %%ecx\n\tjnz 1b\n"
 	    "add $(16 * 2 * 8), %%rsp"
 	    : "=&c"(tmp) :: "memory", "cc");
+}
+
+unsigned guest_exit_ibpb = 1;
+uint64_t guest_exits_fenced;
+int eibrs_on;
+
+void
+spec_cpu_init(void)
+{
+	uint32_t m[4], r7[4] = { 0, 0, 0, 0 };
+
+	cpuid(0, 0, m);
+	if (m[0] >= 7)
+		cpuid(7, 0, r7);
+	if ((r7[3] & (1u << 29)) && (rdmsr(0x10A) & 2u)) {	/* IA32_ARCH_CAPABILITIES.IBRS_ALL: enhanced IBRS */
+		wrmsr(0x48, rdmsr(0x48) | 1u);			/* IA32_SPEC_CTRL.IBRS, once, stays on */
+		eibrs_on = 1;
+	}
+}
+
+void
+mitigate_guest_exit(void)
+{
+#ifdef MUT_NO_GUEST_FENCE
+	return;
+#endif
+	if (!guest_exit_ibpb)
+		return;
+	if (have_ibpb)
+		wrmsr(0x49, 1);						/* IA32_PRED_CMD: IBPB */
+	rsb_stuff();
+	if (guest_exits_fenced++ == 0)				/* said once: a production root never exits to report the count */
+		kprintf("spec: first switch away from a guest fenced (IBPB %s, RSB stuffed, eIBRS %s)\n",
+		    have_ibpb ? "issued" : "not offered by this CPU", eibrs_on ? "on" : "not offered by this CPU");
 }
 
 void

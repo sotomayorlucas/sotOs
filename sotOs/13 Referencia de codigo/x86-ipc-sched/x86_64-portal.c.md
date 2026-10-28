@@ -40,7 +40,7 @@ estado: completo
 **Notas:** el comentario: sobrescribe el RSB "para que un retorno en el próximo dominio no pueda ser dirigido".
 
 ### `mitigate_cross`
-`void mitigate_cross(void)`  ·  `portal.c:56`
+`void mitigate_cross(void)`  ·  `portal.c:91`
 
 **Qué hace:** según `mitigate_level`: >= 1: `rsb_stuff()`; >= 2 y `have_ibpb`: `wrmsr(0x49, 1)` (IBPB); >= 3 y `have_verw`: `verw` con el selector `0x10` en memoria (limpia buffers de CPU, Intel MDS). Con nivel 0 no hace nada.
 **Parámetros/Devuelve:** ninguno.
@@ -50,7 +50,7 @@ estado: completo
 **Notas:** el nivel es política (se fija en el arranque y se mide en `portal_selftest`). Sin soporte de hardware, los niveles 2/3 degradan en silencio a los inferiores.
 
 ### `next_nonce`
-`static uint64_t next_nonce(void)`  ·  `portal.c:70`
+`static uint64_t next_nonce(void)`  ·  `portal.c:106`
 
 **Qué hace:** avanza `nonce_ctr` con xorshift64 (`^= <<13; ^= >>7; ^= <<17`) y devuelve `nonce_ctr ^ rdtsc()`.
 **Parámetros:** ninguno. **Devuelve:** un valor de 64 bits.
@@ -59,7 +59,7 @@ estado: completo
 **Usa:** `rdtsc` · **La usa:** `portal_migrate`.
 
 ### `portal_migrate`
-`void portal_migrate(struct trapframe *tf)`  ·  `portal.c:80`
+`void portal_migrate(struct trapframe *tf)`  ·  `portal.c:115`
 
 **Qué hace:** migra al hilo invitado a su despachador. `t = &cur_thread`, `g = t->regs`.
 1. Si `t->depth >= MIG_MAX` (4): `tf->rax = -11` (`-EAGAIN`) y vuelve (rechaza en lugar de crecer; un despachador que sigue llamando portales).
@@ -75,7 +75,7 @@ estado: completo
 **Notas:** el nonce permite detectar que el despachador perdió o falsificó la página de registros (ver `portal_mret`).
 
 ### `portal_mret`
-`void portal_mret(struct trapframe *tf)`  ·  `portal.c:115`
+`void portal_mret(struct trapframe *tf)`  ·  `portal.c:150`
 
 **Qué hace:** retorno de la migración (`SYS_MRET`). Valida: `t->portal != NULL`, `t->depth != 0` y CR3 actual (`read_cr3() & 0x000FFFFFFFFFF000`) igual a `v2p(t->portal->p_as->pml4)` (llama el despachador). Si no: `tf->rax = -1` (`-EPERM`) y vuelve. Si sí: `f = &t->mstack[--t->depth]`; si `g->nonce != f->m_nonce` (el despachador perdió o falsificó el marco): `tf->vec = 0x80; user_fault(tf)` (termina el programa con `USER_FAULT(13)`; `user_leave` no vuelve). Si es válido: copia de `g` a `tf` todos los GPR (el despachador pudo cambiar rax, etc. para el resultado) pero `rip`, `rsp`, `rflags` salen del marco `f` del kernel ("nunca de la página de registros"); `mitigate_cross()`; `uas_switch(f->m_as)`.
 **Parámetros:** `tf` marco de la syscall `SYS_MRET` del despachador (se reescribe como el estado del invitado).

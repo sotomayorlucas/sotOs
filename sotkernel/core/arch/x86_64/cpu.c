@@ -2,6 +2,7 @@
 #include <stdint.h>
 
 #include "cpu.h"
+#include "portal.h"
 
 int pcid_enabled;
 int fsgsbase_enabled;
@@ -31,6 +32,7 @@ cpu_enable_protections(void)
 		pcid_enabled = 1;
 	}
 	cr4 |= (1ULL << 9) | (1ULL << 10);	/* OSFXSR | OSXMMEXCPT: user code may use SSE (the kernel itself never does) */
+	spec_cpu_init();			/* K5: enhanced IBRS on, on every CPU that has it */
 	write_cr4(cr4);
 	{
 		uint64_t cr0 = read_cr0();

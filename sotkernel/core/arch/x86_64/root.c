@@ -13,6 +13,7 @@
 #include "memmap.h"
 #include "objs.h"
 #include "percpu.h"
+#include "portal.h"
 #include "sched.h"
 #include "smp.h"
 #include "uspace.h"
@@ -171,6 +172,8 @@ root_run(uint64_t ram_top)
 	else
 		kprintf("root: exited\n");
 #endif
+	kprintf("spec: %lu switches away from a guest fenced (IBPB on guest exit %s, eIBRS %s)\n", guest_exits_fenced,
+	    guest_exit_ibpb ? "on" : "off", eibrs_on ? "on" : "not offered by this CPU");
 	sched_active = 0;
 	wrmsr(0x832, 1u << 16);
 }

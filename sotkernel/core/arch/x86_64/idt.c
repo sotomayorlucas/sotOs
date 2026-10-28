@@ -13,6 +13,7 @@
 #include "sched.h"
 #include "syscall.h"
 #include "percpu.h"
+#include "sync.h"
 #include "../../kassert.h"
 #include "../../kprintf.h"
 
@@ -66,8 +67,29 @@ trap_expect_hits(void)
 	return expect_hits;
 }
 
+static struct trapframe *trap_locked(struct trapframe *);
+
+/* K2 · a trap from ring 3 runs under the BKL like a syscall (a fault becomes an IPC to the thread's handler, a timer can
+ * switch threads).  A trap from ring 0 already runs inside an entry that holds it, or in boot code; the shootdown IPI takes
+ * no lock by rule I6. */
 struct trapframe *
 trap_dispatch(struct trapframe *tf)
+{
+	int lock = (tf->cs & 3) && tf->vec != VEC_SHOOTDOWN;
+
+#ifdef MUT_NO_BKL
+	lock = 0;
+#endif
+	if (lock)
+		bkl_lock();
+	tf = trap_locked(tf);
+	if (lock)
+		bkl_unlock();
+	return tf;
+}
+
+static struct trapframe *
+trap_locked(struct trapframe *tf)
 {
 	if (tf->vec == VEC_SHOOTDOWN) {
 		shootdown_ipi();

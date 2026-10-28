@@ -28,9 +28,9 @@
 #define CS_SLOTS	64		/* the fixed spaces of the scheduler/IPC self-tests */
 
 enum cap_type { CS_NONE = 0, CS_EP, CS_NF, CS_THREAD, CS_UNTYPED, CS_ARENA, CS_OBJ,
-    CS_IOPORT,	/* obj = first port, gen = last port */
+    CS_IOPORT,	/* obj, gen = its entry in objs.c's device table (K1: ports, revocable) */
     CS_DEVMEM,	/* the right to name device memory (any physical range that is not RAM) */
-    CS_DEVFRAME,	/* cid = physical address, badge = pages */
+    CS_DEVFRAME,	/* obj, gen = its entry in objs.c's device table (K1: physical address and pages, revocable) */
     CS_IRQCTL,	/* the right to bind interrupt lines */
     CS_IRQ,	/* obj = vector, cid = notification capability id, badge = badge to signal with */
     CS_ROOTCNODE,

@@ -14,6 +14,7 @@
 #include "ipc.h"
 #include "uspace.h"
 #include "sched.h"
+#include "sync.h"
 #include "../../kassert.h"
 #include "../../kprintf.h"
 
@@ -636,6 +637,8 @@ ipc_syscall(struct trapframe *tf, struct tcb *cur)
 	struct endpoint *e;
 	int nb = (tf->rdi & IPC_NB) != 0;
 	uint64_t idx = tf->rdi & 0xFFFFFFFFULL;
+
+	KASSERT(bkl_mine());			/* K2: IPC changes shared queues */
 
 	tf->rdi = idx;
 	switch (tf->rax) {

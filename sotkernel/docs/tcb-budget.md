@@ -313,8 +313,9 @@ por `k_lookup` en cada uso.
 - La descripción de la MADT (I/O APIC) se lee en el arranque, antes de que las tablas de firmware dejen de estar mapeadas.
 - Verificación de C4/C5: L0 (239 comprobaciones desde ring 3; 12 mutantes de `objs.c`/`ipc.c` atrapados), incluido el
   interrupt real del UART por el I/O APIC y la lectura del registro de capacidades del HPET.
-- Huecos: los mapeos de dispositivo sobreviven al borrado de su capability (sólo mueren con `UNMAP` o con el espacio);
-  `IOPort`/`DevFrame` no son revocables; sin MSI; un solo I/O APIC; sin BKL en las llamadas de objetos.
+- Huecos: sin MSI; un solo I/O APIC.  **Cerrados el 2026-10-28 (K1, K2 de docs/hardening.md):** los mapeos de
+  dispositivo mueren con la capability que los hizo, `IOPort`/`DevFrame` son revocables (tabla propia con generación: una
+  copia, un MINT o un ISSUE es un hijo), y las llamadas de objetos e IPC corren bajo el BKL (`KASSERT(bkl_mine())`).
 
 ## Kernel en la mitad alta (2026-09-30)
 
@@ -325,3 +326,26 @@ memoria del usuario ya no se toca con direcciones del usuario sino caminando sus
 provoca un fallo en ring 0. Un hallazgo del cambio: los programas hostiles que "leían memoria del kernel" en 0x100000 ahora
 leen la mitad alta y fallan con #PF de protección (err=5). Todo el conjunto (300 comprobaciones desde ring 3, SMP, KVM y el
 soak de 10^6 kill/create) sigue verde.
+
+## K3 y K5 (2026-10-28)
+
+**Qué cuenta.** `tools/loc.py` cuenta lo que `build_kernel.sh` enlaza (`KERNEL_SRCS`, y con `--full` también
+`SELFTEST_SRCS`) más los headers de `core/`.  Antes excluía todo `test_*.c` por nombre mientras la imagen enlazaba tres.
+La imagen que arranca sotOs es la de **producción** (`SOTK_PRODUCTION=1`): sin los programas de ring 3, las pruebas de
+portal/scheduler/IPC ni el estrés SMP en ring 0.
+
+| imagen | líneas de TCB |
+|---|---|
+| producción (la de sotOs) | 7077 |
+| completa (la de `qemu_test.sh`) | 8217 |
+
+**El presupuesto no alcanza para lo planeado:** 10000 − 7077 = 2923 libres; VMX root estaba previsto en 3000 y la IOMMU de
+H6 viene después.  Es una decisión (subir el tope, achicar VMX root o sacar de ring 0 algo de la decepción: `cpuid.c`,
+`vtsc.c`, `fbcon.c`), no algo que se resuelva contando distinto.
+
+**IBPB (K5).**  La cerca del portal era la única y el portal es de prueba.  Política nueva, en el camino que usa sotOs:
+IBPB + relleno de RSB en cada cambio de espacio de direcciones que deja un hilo invitado (interceptado), y IBRS siempre
+prendido en cada CPU con IBRS mejorado (`IBRS_ALL`).  Medido con `tools/guest-fence-gate.py --cost` (KVM, Core Ultra 7
+155H, ticks por `getpid` del invitado, mínimo de 3×5 corridas): **72 700 con la cerca, 70 214 sin ella (+3,5 %)**.  El
+costo es mayor que el IBPB solo porque orch arranca cada syscall con el predictor frío.  `ibpb=0` en la línea de comandos
+la apaga (solo para medir).

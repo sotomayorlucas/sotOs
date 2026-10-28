@@ -33,14 +33,14 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
 
 ## Solo sotKernel
 
-| # | Propiedad | Fuente |
-|---|---|---|
-| K1 | borrar la capability de un dispositivo desmapea sus mapeos; `IOPort`/`DevFrame` revocables | `sotkernel/docs/tcb-budget.md` (C5, huecos) |
-| K2 | las llamadas de objetos corren bajo el BKL (hoy no: carrera con SMP) | idem |
-| K3 | el presupuesto de TCB (10000) alcanza para VMX root (3000 previstas) e IOMMU (H6); `user_prog.S`/`smp_stress.c` no cuentan si son de prueba | `tcb-budget.md`, `tools/loc.py` |
-| K4 | L1 (CBMC) sobre las validaciones de `objs.c`, donde estaba el panic de GS base; `MUT_DELETE_ORPHANS` | `tcb-budget.md` |
-| K5 | politica de IBPB por cruce decidida y medida (622 vs 1694 ciclos) | `tcb-budget.md` |
-| K6 | segunda microarquitectura en metal (G1), idealmente AMD | `sotkernel/docs/baremetal.md` |
+| # | Propiedad | Gate / mutante | Estado |
+|---|---|---|---|
+| K1 | borrar la capability de un dispositivo desmapea lo que mapeo; `IOPort`/`DevFrame` revocables (copiar, acunar o emitir hace un hijo; revocar mata a los descendientes y sus mapeos; borrar pasa los hijos al padre) | root task de sotKernel (25 comprobaciones K1, `qemu_test.sh`) / `MUT_DEV_NO_SWEEP`, `MUT_DEV_NO_REVOKE` atrapados | hecho: tabla de capabilities de dispositivo en `objs.c` (mini-CDT con generacion) |
+| K2 | las llamadas de objetos e IPC corren bajo el BKL | `KASSERT(bkl_mine())` en `obj_syscall`/`ipc_syscall` / `MUT_NO_BKL`: panic en la primera llamada | hecho: el BKL se toma en la entrada de syscall (salvo el fast path del portal) y en toda trampa desde ring 3 (salvo la IPI de shootdown) |
+| K3 | lo que corre en ring 0 es lo que se cuenta, y el presupuesto se dice con numeros | `tools/loc.py` lee la lista de fuentes de `build_kernel.sh` | hecho: imagen de produccion (`SOTK_PRODUCTION=1`, la que arranca sotOs) **7077** lineas, sin las pruebas en ring 0; imagen completa 8217 (la cuenta vieja daba 7624: excluia los `test_*.c` que se enlazaban). **Decision pendiente de Lucas:** margen 2923 < VMX root (3000) + IOMMU de H6 |
+| K4 | L1 sobre las validaciones de registros de `objs.c` (donde estaba el panic de GS base); `MUT_DELETE_ORPHANS` | `tools/check_cbmc_regs.sh` (CBMC, simbolico total, sin cota) / `MUT_REGS_GS_ANY`, `MUT_REGS_RFLAGS_ALL` rechazados; `check_cbmc_delete.sh` / `MUT_DELETE_ORPHANS` rechazado | hecho: `regcheck.h` (lo que `objs.c` usa) demostrado para toda entrada |
+| K5 | politica de IBPB decidida y medida en el camino real | `tools/guest-fence-gate.py [--cost]` / `MUT_NO_GUEST_FENCE` | hecho: IBPB + RSB al dejar un invitado hacia otro espacio, eIBRS siempre prendido donde existe; costo medido +3,5 % por syscall del invitado (72 700 vs 70 214 ticks) |
+| K6 | segunda microarquitectura en metal (G1), idealmente AMD | ISO `sotOs-gate-logs/k6/sotk-k6-suite.iso` (la bateria del root en pantalla) | en curso: AMD emulado (TCG EPYC-Rome y Genoa) pasa las 1075 comprobaciones; **falta el metal** y aparecio un hueco: sin CPUID faulting en AMD |
 
 ## Notas
 
@@ -127,3 +127,16 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
     Los gates hoy lo ven solo porque la shell deja de contestar.
   El paso 2 es sacar src/sotnet a su propio proceso sin las caps de orch, con la RX por un anillo
   compartido.
+- **K · lo que salio haciendolos.**  K1: los mapeos de dispositivo se anotaban con un id comodin que
+  ningun barrido tocaba; ahora son de la capability que los hizo.  K2: el scheduler sigue siendo de
+  una CPU (las AP quedan ociosas), asi que hoy el BKL es un atomico sin contencion por entrada; es la
+  condicion para que otra CPU corra hilos.  K3: la imagen que arrancaba sotOs corria en cada arranque
+  las pruebas de ring 3 (programas hostiles, portal, scheduler, IPC) y el estres SMP, en ring 0; ahora
+  solo la imagen de pruebas las trae.  K5: la cerca del portal (`mitigate_cross`) era la unica, y el
+  portal es de prueba: el camino que usa sotOs (syscall interceptada -> IPC a orch -> otro espacio) no
+  tenia ninguna mitigacion; el 3,5 % es mas que el IBPB solo (~470 ciclos) porque orch arranca con el
+  predictor frio.  K6: sotKernel solo sabe el CPUID faulting de Intel; en AMD dice «no CPUID faulting:
+  ring 3 sees the real CPUID» y el perfil de CPU de la persona no tiene efecto (el hilo con perfil ve
+  «AMD EPYC»): en metal AMD la persona no esconde ni el procesador ni el hipervisor.  AMD tiene su
+  propio mecanismo (CpuidUserDis en HWCR, en las familias que lo traen) o hay que interceptar CPUID por
+  otro lado: es trabajo de K6.

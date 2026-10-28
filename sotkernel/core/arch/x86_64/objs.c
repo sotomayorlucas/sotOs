@@ -34,8 +34,10 @@
 #include "ipc.h"
 #include "objs.h"
 #include "percpu.h"
+#include "regcheck.h"
 #include "sched.h"
 #include "smp.h"
+#include "sync.h"
 #include "uspace.h"
 #include "../../arena.h"
 #include "../../bootalloc.h"
@@ -53,7 +55,25 @@
 #define ROOT_SLOTS	1024		/* the root task's capability space (a production image builds it with 1 << 17) */
 #endif
 #define SELF		(~0ULL)
-#define DEV_CID		(~0ULL)		/* the 'capability' of a device mapping: none, so the sweep leaves it alone */
+
+#ifndef MAX_DEVCAPS
+#define MAX_DEVCAPS	4096
+#endif
+#define DEV_TAG		(1ULL << 63)		/* never a kern.c id: those are small */
+#define DK_IOPORT	1
+#define DK_FRAME	2
+
+struct devcap {
+	uint64_t	base;			/* IOPort: first port; DevFrame: physical address */
+	uint64_t	n;			/* IOPort: last port; DevFrame: pages */
+	uint32_t	gen, parent, child, next;	/* 0 = none in every link (entry 0 is never used) */
+	uint8_t		kind;
+};
+static struct devcap dtab[MAX_DEVCAPS];
+static uint32_t dfree;
+
+static int64_t	dev_slot(struct cap_slot *, unsigned, uint64_t, uint64_t, uint32_t);
+
 
 /*
  * One record per mapped frame run.  It is on three chains: by capability id (delete/revoke of that capability finds it in
@@ -140,7 +160,11 @@ obj_boot(void)
 	root_slots[SOT_ROOT_UNTYPED_SLOT] = (struct cap_slot){ .type = CS_UNTYPED, .obj = 0 };
 	root_slots[SOT_ROOT_CNODE_SLOT].type = CS_ROOTCNODE;
 	root_slots[SOT_ROOT_VSPACE_SLOT].type = CS_ROOTVSPACE;
-	root_slots[SOT_ROOT_IOPORT_SLOT] = (struct cap_slot){ .type = CS_IOPORT, .obj = 0, .gen = 0xFFFF };
+	memset(dtab, 0, sizeof(dtab));
+	for (uint32_t i = 1; i < MAX_DEVCAPS; i++)
+		dtab[i].next = i + 1 < MAX_DEVCAPS ? i + 1 : 0;
+	dfree = 1;
+	KASSERT(dev_slot(&root_slots[SOT_ROOT_IOPORT_SLOT], DK_IOPORT, 0, 0xFFFF, 0) == 0);
 	root_slots[SOT_ROOT_IRQCTL_SLOT].type = CS_IRQCTL;
 	root_slots[SOT_ROOT_DEVMEM_SLOT].type = CS_DEVMEM;
 	memset(mtab, 0, sizeof(mtab));
@@ -372,11 +396,129 @@ free_slot(struct cap_slot *s)
 	return s != NULL && s->type == CS_NONE;
 }
 
+/*
+ * K1 · device capabilities (IOPort, DevFrame) are revocable.  They are not arena objects, so they do not live in kern.c's
+ * derivation tree; this is a small one of their own.  A slot names an entry by (index, generation): a dead entry bumps its
+ * generation, so every slot that still names it stops working at once, wherever it is.  An entry is a child of the one it was
+ * copied/minted/issued from.  Deleting a capability unmaps what IT mapped and hands its children to its parent (as kern.c's
+ * delete does); revoking one kills every descendant and everything they mapped.  A device mapping is recorded under
+ * DEV_TAG | gen << 32 | index, so it dies with the capability that made it, not with the space or an explicit UNMAP only.
+ */
+/* The live entry a slot names, if it is a device capability of `kind` and still alive. */
+static struct devcap *
+dev_of(const struct cap_slot *s, unsigned kind)
+{
+	unsigned want = kind == DK_IOPORT ? CS_IOPORT : CS_DEVFRAME;
+
+	if (s == NULL || s->type != want || s->obj == 0 || s->obj >= MAX_DEVCAPS)
+		return NULL;
+	if (dtab[s->obj].kind != kind || dtab[s->obj].gen != s->gen)
+		return NULL;
+	return &dtab[s->obj];
+}
+
+static uint64_t
+dev_tag(uint32_t i)
+{
+	return DEV_TAG | (uint64_t)dtab[i].gen << 32 | i;
+}
+
+/* A new entry under `parent` (0 = a root).  0 = the table is full. */
+static uint32_t
+dev_new(unsigned kind, uint64_t base, uint64_t n, uint32_t parent)
+{
+	uint32_t i = dfree;
+
+	if (i == 0)
+		return 0;
+	dfree = dtab[i].next;
+	dtab[i] = (struct devcap){ .base = base, .n = n, .gen = dtab[i].gen, .parent = parent, .kind = (uint8_t)kind };
+	if (parent != 0) {
+		dtab[i].next = dtab[parent].child;
+		dtab[parent].child = i;
+	}
+	return i;
+}
+
+/* Fill a slot with a fresh entry; -SOT_ENOMEM if the table is full. */
+static int64_t
+dev_slot(struct cap_slot *d, unsigned kind, uint64_t base, uint64_t n, uint32_t parent)
+{
+	uint32_t i = dev_new(kind, base, n, parent);
+
+	if (i == 0)
+		return -SOT_ENOMEM;
+	*d = (struct cap_slot){ .type = kind == DK_IOPORT ? CS_IOPORT : CS_DEVFRAME, .obj = i, .gen = dtab[i].gen };
+	return 0;
+}
+
+static void
+dev_unlink(uint32_t i)
+{
+	uint32_t *pp = dtab[i].parent != 0 ? &dtab[dtab[i].parent].child : NULL;
+
+	for (unsigned steps = 0; pp != NULL && *pp != 0 && steps < MAX_DEVCAPS; steps++, pp = &dtab[*pp].next)
+		if (*pp == i) {
+			*pp = dtab[i].next;
+			return;
+		}
+}
+
+/* Delete entry i: what it mapped goes, its children move to its parent, and every slot naming it goes stale. */
+static void
+dev_free(uint32_t i)
+{
+	uint32_t c = dtab[i].child;
+
+#ifndef MUT_DEV_NO_SWEEP
+	unmap_cid(dev_tag(i));
+#endif
+	dev_unlink(i);
+	for (unsigned steps = 0; c != 0 && steps < MAX_DEVCAPS; steps++) {	/* splice the children into the parent */
+		uint32_t nx = dtab[c].next;
+
+		dtab[c].parent = dtab[i].parent;
+		dtab[c].next = dtab[i].parent != 0 ? dtab[dtab[i].parent].child : 0;
+		if (dtab[i].parent != 0)
+			dtab[dtab[i].parent].child = c;
+		c = nx;
+	}
+	dtab[i] = (struct devcap){ .gen = dtab[i].gen + 1, .next = dfree };
+	dfree = i;
+}
+
+/* Revoke: every descendant of i dies (leaves first, so nobody is spliced), i itself stays. */
+static void
+dev_revoke(uint32_t i)
+{
+#ifdef MUT_DEV_NO_REVOKE
+	return;
+#endif
+	for (unsigned steps = 0; dtab[i].child != 0 && steps < MAX_DEVCAPS; steps++) {
+		uint32_t n = dtab[i].child;
+
+		for (unsigned d = 0; dtab[n].child != 0 && d < MAX_DEVCAPS; d++)
+			n = dtab[n].child;
+		dev_free(n);
+	}
+}
+
+static int
+is_dev_slot(const struct cap_slot *s)
+{
+	return s != NULL && (s->type == CS_IOPORT || s->type == CS_DEVFRAME);
+}
+
 /* Remove the capability a slot holds (its kern.c entry too) and empty the slot. */
 static int64_t
 slot_delete(struct cap_slot *s)
 {
-	if (is_obj_slot(s)) {
+	if (is_dev_slot(s)) {
+		struct devcap *d = dev_of(s, s->type == CS_IOPORT ? DK_IOPORT : DK_FRAME);
+
+		if (d != NULL)
+			dev_free(s->obj);			/* K1: what it mapped goes with it; a stale slot is just emptied */
+	} else if (is_obj_slot(s)) {
 		struct kcap *me = k_cap(s->cid);
 		struct kobj *o = me != NULL ? k_lookup(s->cid) : NULL;
 
@@ -419,7 +561,13 @@ slot_copy(struct cap_slot *dst, struct cap_slot *src, uint64_t rights, uint64_t 
 
 	if (src != NULL && src->type == CS_UNTYPED && src->obj < MAX_UT && ut_tab[src->obj].left != ut_tab[src->obj].total)
 		return -SOT_EBUSY;			/* an untyped that has been used cannot be copied (revoke first) */
-	if (src != NULL && free_slot(dst) && (src->type == CS_IOPORT || src->type == CS_DEVMEM || src->type == CS_DEVFRAME ||
+	if (is_dev_slot(src) && free_slot(dst)) {	/* K1: a copy is a child, revocable by the original */
+		unsigned k = src->type == CS_IOPORT ? DK_IOPORT : DK_FRAME;
+		struct devcap *d = dev_of(src, k);
+
+		return d == NULL ? -SOT_EINVAL : dev_slot(dst, k, d->base, d->n, src->obj);
+	}
+	if (src != NULL && free_slot(dst) && (src->type == CS_DEVMEM ||
 	    src->type == CS_IRQCTL || src->type == CS_UNTYPED || src->type == CS_ARENA || src->type == CS_ROOTCNODE || src->type == CS_ROOTVSPACE || src->type == CS_DUMMY || src->type == CS_IRQ)) {
 		*dst = *src;				/* authority that is not an arena object: copied as it is (not revocable) */
 		return 0;
@@ -479,7 +627,7 @@ tcb_resume(struct tcbobj *tb, unsigned cpu, uint32_t tcb_aid)
 		f->r13 = tb->regs.r13; f->r14 = tb->regs.r14; f->r15 = tb->regs.r15;
 		f->rip = tb->regs.rip;
 		f->rsp = tb->regs.rsp;
-		f->rflags = (tb->regs.rflags & 0x8D5) | 0x202;
+		f->rflags = rflags_user(tb->regs.rflags);
 	} else {
 		f->rdi = tb->arg;
 	}
@@ -744,6 +892,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 	uint32_t aid;
 	unsigned cpu = this_cpu()->cpu_id;
 
+	KASSERT(bkl_mine());			/* K2: object calls change shared state */
+
 	if (!booted || cur == NULL || cur->cs == NULL) {
 		tf->rax = (uint64_t)-SOT_EINVAL;
 		return tf;
@@ -846,7 +996,12 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		break;
 	case SOT_OBJ_REVOKE:
 		s = slot_at(cur, a1);
-		if (is_obj_slot(s) && k_cap(s->cid) != NULL) {
+		if (is_dev_slot(s)) {
+			if (dev_of(s, s->type == CS_IOPORT ? DK_IOPORT : DK_FRAME) != NULL) {
+				dev_revoke(s->obj);
+				r = 0;
+			}
+		} else if (is_obj_slot(s) && k_cap(s->cid) != NULL) {
 			unmap_descendants(s->cid);
 			k_revoke(s->cid);
 			r = 0;
@@ -884,6 +1039,11 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			r = ut_reset(cur, cpu, s->obj);		/* revoke on an untyped destroys everything made from it */
 		} else if (s->type == CS_ARENA) {
 			r = arena_reset(cur, cpu, s);
+		} else if (is_dev_slot(s)) {
+			if (dev_of(s, s->type == CS_IOPORT ? DK_IOPORT : DK_FRAME) != NULL) {
+				dev_revoke(s->obj);
+				r = 0;
+			}
 		} else if (is_obj_slot(s) && k_cap(s->cid) != NULL) {
 			unmap_descendants(s->cid);
 			k_revoke(s->cid);
@@ -899,16 +1059,17 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		s = slot_at(cur, a1);
 		if (s != NULL && s->type == CS_DEVFRAME) {	/* MMIO: read/write, uncached, never executable */
 			struct uas *das = vs_resolve(cur, a4);
+			struct devcap *dv = dev_of(s, DK_FRAME);
 			uint64_t dn;
 
 			prot &= UP_R | UP_W;			/* device memory is never executable: callers ask for it by default and get it without X */
-			if (das == NULL || (prot & UP_R) == 0 || (a2 & 0xFFF) ||
-			    !user_range_ok(a2, s->badge * PAGE))
+			if (dv == NULL || das == NULL || (prot & UP_R) == 0 || (a2 & 0xFFF) ||
+			    !user_range_ok(a2, dv->n * PAGE))
 				break;
-			for (dn = 0; dn < s->badge; dn++)
+			for (dn = 0; dn < dv->n; dn++)
 				if (uas_pte(das, a2 + dn * PAGE) & 1)
 					break;
-			if (dn != s->badge) {
+			if (dn != dv->n) {
 				r = -SOT_EEXIST;
 				break;
 			}
@@ -916,16 +1077,16 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 				r = -SOT_ENOMEM;
 				break;
 			}
-			for (dn = 0; dn < s->badge; dn++)
-				if (uas_map(das, a2 + dn * PAGE, s->cid + dn * PAGE, (unsigned)prot | UP_DEV) != 0)
+			for (dn = 0; dn < dv->n; dn++)
+				if (uas_map(das, a2 + dn * PAGE, dv->base + dn * PAGE, (unsigned)prot | UP_DEV) != 0)
 					break;
-			if (dn != s->badge) {
+			if (dn != dv->n) {
 				while (dn-- > 0)
 					uas_unmap(das, a2 + dn * PAGE);
 				r = -SOT_ENOMEM;
 				break;
 			}
-			(void)mrec_add(das, a2, DEV_CID, s->badge);
+			(void)mrec_add(das, a2, dev_tag(s->obj), dv->n);
 			r = 0;
 			break;
 		}
@@ -1035,7 +1196,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			    (cfg.ipcbuf & 0xFFF) + sizeof(struct sot_ipcbuf) > 4096))
 				break;
 		}
-		if ((cfg.mask & SOT_CFG_TLS) && cfg.tls != 0 && !user_range_ok(cfg.tls, 1))
+		if ((cfg.mask & SOT_CFG_TLS) && !fs_base_ok(cfg.tls))
 			break;
 		if (cfg.mask & SOT_CFG_SPACE) {
 			if ((csv = cn_resolve(cur, cfg.cnode, 3, &tmp)) == NULL || (as = vs_resolve(cur, cfg.vspace)) == NULL)
@@ -1231,15 +1392,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			r = -SOT_EFAULT;
 			break;
 		}
-#ifndef MUT_OBJ_NO_RIPCHECK
-		if (!user_range_ok(rg.rip, 1) || !user_range_ok(rg.rsp, 1))
-			break;				/* never a kernel or non-canonical address into a user frame */
-#endif
-		rg.rflags = (rg.rflags & 0x8D5) | 0x202;
-		if (rg.fs_base != 0 && !user_range_ok(rg.fs_base, 1))
-			break;
-		if (rg.gs_base > USER_TOP)
-			break;			/* loaded at every switch (wrmsr KERNEL_GS_BASE): a non-canonical one is a #GP in ring 0 */
+		if (!regs_user_ok(&rg))
+			break;				/* K4: regcheck.h, proved by cbmc_regs.c: nothing accepted here can fault in ring 0 */
 		if (f == NULL) {
 			tb->tls = rg.fs_base;
 			tb->regs = rg;			/* not started: these are its initial registers */
@@ -1429,12 +1583,13 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 	case SOT_OBJ_IOPORT_OUT: {
 		uint64_t port = a2, size = a3;
 
-		s = slot_at(cur, a1);
-		if (s == NULL || s->type != CS_IOPORT || (size != 1 && size != 2 && size != 4) || port + size - 1 > 0xFFFF ||
+		struct devcap *io = dev_of(slot_at(cur, a1), DK_IOPORT);
+
+		if (io == NULL || (size != 1 && size != 2 && size != 4) || port + size - 1 > 0xFFFF ||
 #ifdef MUT_IO_NO_RANGE
 		    0) {
 #else
-		    port < s->obj || port + size - 1 > s->gen) {
+		    port < io->base || port + size - 1 > io->n) {
 #endif
 			r = -SOT_EPERM;
 			break;
@@ -1481,10 +1636,11 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		if (sc == NULL || !free_slot(dslot))
 			break;
 		if (is.kind == SOT_ISSUE_IOPORT) {
-			if (sc->type != CS_IOPORT || is.a > is.b || is.b > 0xFFFF || is.a < sc->obj || is.b > sc->gen)
+			struct devcap *io = dev_of(sc, DK_IOPORT);
+
+			if (io == NULL || is.a > is.b || is.b > 0xFFFF || is.a < io->base || is.b > io->n)
 				break;
-			*dslot = (struct cap_slot){ .type = CS_IOPORT, .obj = (uint32_t)is.a, .gen = (uint32_t)is.b };
-			r = 0;
+			r = dev_slot(dslot, DK_IOPORT, is.a, is.b, sc->obj);	/* K1: revocable by the capability it came from */
 		} else if (is.kind == SOT_ISSUE_IRQ) {
 			if (sc->type != CS_IRQCTL || (is.a & 0xFF) >= IRQ_GSI_MAX)
 				break;
@@ -1496,10 +1652,13 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 	case SOT_OBJ_IOPORT_MINT:
 		s = slot_at(cur, a1);
 		d = slot_at(cur, a2);
-		if (s == NULL || s->type != CS_IOPORT || !free_slot(d) || a3 > a4 || a4 > 0xFFFF || a3 < s->obj || a4 > s->gen)
-			break;
-		*d = (struct cap_slot){ .type = CS_IOPORT, .obj = (uint32_t)a3, .gen = (uint32_t)a4 };
-		r = 0;
+		{
+			struct devcap *io = dev_of(s, DK_IOPORT);
+
+			if (io == NULL || !free_slot(d) || a3 > a4 || a4 > 0xFFFF || a3 < io->base || a4 > io->n)
+				break;
+			r = dev_slot(d, DK_IOPORT, a3, a4, s->obj);
+		}
 		break;
 	case SOT_OBJ_DEVFRAME: {
 		uint64_t end;
@@ -1524,8 +1683,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			r = -SOT_EPERM;
 		if (r == -SOT_EPERM)
 			break;
-		*d = (struct cap_slot){ .type = CS_DEVFRAME, .cid = a2, .badge = a3 };
-		r = 0;
+		r = dev_slot(d, DK_FRAME, a2, a3, 0);
 		break;
 	}
 	case SOT_OBJ_IRQ_BIND: {
@@ -1599,7 +1757,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		r = 0;
 		break;
 	case SOT_OBJ_SET_TLS:
-		if (a1 == 0 || user_range_ok(a1, 1)) {
+		if (fs_base_ok(a1)) {
 			cur->fs_base = a1;
 			wrmsr(0xC0000100, a1);
 			r = 0;

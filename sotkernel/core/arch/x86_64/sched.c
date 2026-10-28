@@ -9,6 +9,7 @@
 #include "apic.h"
 #include "cpu.h"
 #include "percpu.h"
+#include "portal.h"
 #include "sched.h"
 #include "smp.h"
 #include "sync.h"
@@ -289,8 +290,11 @@ sched_switch(struct trapframe *cur)
 		cpuid_switch(next);			/* ...and CPUID faulting on for a thread with a CPU profile: two axes, not one */
 		pc->kstack_top = next->kstack_top;	/* the next trap from ring 3 lands on ITS stack */
 		pc->tss.rsp[0] = next->kstack_top;
-		if (!prev || prev->as != next->as)
+		if (!prev || prev->as != next->as) {
+			if (prev && prev->intercept)
+				mitigate_guest_exit();	/* K5: what the guest trained does not reach the next space */
 			uas_switch(next->as);
+		}
 		if (next->compat32) {			/* 32-bit code addresses fs through the GDT: the descriptor carries the thread's base */
 			uint64_t b = next->fs_base & 0xFFFFFFFFULL;
 

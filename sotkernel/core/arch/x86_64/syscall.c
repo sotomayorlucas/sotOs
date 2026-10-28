@@ -16,6 +16,7 @@
 #include "portal.h"
 #include "sched.h"
 #include "smp.h"
+#include "sync.h"
 #include "syscall.h"
 #include "uspace.h"
 #include "../../bootalloc.h"
@@ -59,6 +60,13 @@ current_as(void)
 	return (sched_active && sched_current->as != NULL) ? sched_current->as : cur_thread.as;
 }
 
+static struct trapframe *syscall_locked(struct trapframe *);
+
+/*
+ * K2 · every syscall but the portal's fast path runs under the BKL.  The scheduler is still one CPU's, so today this is
+ * one uncontended atomic per entry; it is what makes object and IPC calls safe the day another CPU runs threads too
+ * (obj_syscall and ipc_syscall assert it).  The portal path touches only the calling thread's own migration stack.
+ */
 struct trapframe *
 syscall_dispatch(struct trapframe *tf)
 {
@@ -68,6 +76,19 @@ syscall_dispatch(struct trapframe *tf)
 		portal_migrate(tf);			/* the fast path: no lookup, no queue */
 		return tf;				/* rip is the dispatcher's entry: canonical by construction */
 	}
+#ifndef MUT_NO_BKL
+	bkl_lock();
+#endif
+	tf = syscall_locked(tf);
+#ifndef MUT_NO_BKL
+	bkl_unlock();
+#endif
+	return tf;
+}
+
+static struct trapframe *
+syscall_locked(struct trapframe *tf)
+{
 	if (sched_active && sched_current->intercept) {		/* a guest (checked FIRST: a Linux syscall 7..13 is not an IPC call): its kernel is somebody else's job */
 		struct trapframe *r = ipc_fault(tf, sched_current, 1, tf->rax, tf->rsp);
 
@@ -102,6 +123,7 @@ syscall_dispatch(struct trapframe *tf)
 			thread_exit();
 			return sched_switch(tf);	/* this thread's frame is dropped */
 		}
+		bkl_drop_mine();
 		user_leave(tf->rdi & 0xFFFF);	/* never returns */
 	case SYS_YIELD:
 		tf->rax = 0;
@@ -141,6 +163,7 @@ user_fault(struct trapframe *tf)
 	if (tf->vec == 14)
 		__asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
 	kprintf("user fault: vec %lu err=%lx rip=%lx cr2=%lx -> program ended\n", tf->vec, tf->err, tf->rip, cr2);
+	bkl_drop_mine();			/* K2: user_leave() does not come back through the entry that took it */
 	user_leave(tf->vec == 0x80 ? USER_FAULT(13) : USER_FAULT(tf->vec));
 }
 

@@ -10,6 +10,7 @@
 #include "idt.h"
 #include "mem.h"
 #include "percpu.h"
+#include "portal.h"
 #include "smp.h"
 #include "syscall.h"
 #include "uspace.h"
@@ -111,6 +112,10 @@ paging_selftest(void)
 	KASSERT(now.leaves > 0 && now.writable_exec == 0);
 }
 
+void	mitigate_init(void);
+void	root_run(uint64_t ram_top);
+
+#ifndef SOTK_PRODUCTION
 extern const uint8_t prog_hello_start[], prog_hello_end[], prog_peek_start[], prog_peek_end[], prog_cli_start[],
     prog_cli_end[], prog_wcode_start[], prog_wcode_end[], prog_xstack_start[], prog_xstack_end[],
     prog_ncrip_start[], prog_ncrip_end[], prog_badptr_start[], prog_badptr_end[], prog_nosched_start[], prog_nosched_end[], prog_cpuid_start[], prog_cpuid_end[];
@@ -118,9 +123,7 @@ extern const uint8_t prog_hello_start[], prog_hello_end[], prog_peek_start[], pr
 /* Ring 3.  The first program must run and exit normally; every FAULT program must be ended by the kernel
  * with the right exception and leave the kernel standing (a program that is NOT stopped is the failure). */
 void	portal_selftest(void);
-void	mitigate_init(void);
 void	sched_selftest(void);
-void	root_run(uint64_t ram_top);
 void	ipc_selftest(void);
 
 static void
@@ -156,6 +159,7 @@ user_selftest(void)
 	}
 	kprintf("user: 5 hostile programs ended by the kernel, 3 hostile pointers refused, none survived\n");
 }
+#endif /* SOTK_PRODUCTION */
 
 void	console_replay_bench(void);
 void	console_bench_freeze(void);
@@ -231,15 +235,20 @@ kmain(uint64_t start_info)
 	cpu_features();
 	tsc_init();
 	vtsc_enabled = cmdline_uint("vtsc_raw", 0) == 0;
+	guest_exit_ibpb = cmdline_uint("ibpb", 1) != 0;	/* K5: the fence on leaving a guest (ibpb=0 only to measure it) */
 	cpuid_hide_init(cmdline_uint("cpuid_raw", 0) == 0);	/* before the other CPUs start: they follow this decision */
 	kernel_cr3 = read_cr3();
 	smp_start();				/* before anything that reports or uses the CPU count */
 	KASSERT(cpus_online == cpus_expected);
 	mitigate_init();
+#ifdef SOTK_PRODUCTION
+	kprintf("boot: production image (K3): the ring-3 self-tests are not in ring 0\n");
+#else
 	user_selftest();
 	portal_selftest();
 	sched_selftest();
 	ipc_selftest();
+#endif
 	cpu_clock_report("before the root task");
 	console_bench_freeze();
 	if (nmodules > 0)
