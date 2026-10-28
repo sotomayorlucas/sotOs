@@ -21,7 +21,7 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
 | # | Propiedad | Capa | Gate / mutante | seL4 | sotKernel |
 |---|---|---|---|---|---|
 | H1 | orch no tiene el `IOPort` de todo el rango: solo 0xCF8-0xCFF, los BAR de virtio y el serial que usa | compartida | — | — | — |
-| H2 | un invitado Linux que ejecuta `syscall` con un numero del kernel (incluidas las `Debug*`) recibe un fault, nunca el servicio | kernel | — | — | — |
+| H2 | un invitado Linux que ejecuta `syscall` con un numero del kernel (incluidas las `Debug*`) recibe un fault, nunca el servicio | kernel | `tools/kernel-surface-gate.py` / kernel sin 0007 (FAIL: marcador en el serial y la maquina parada con -14) | hecho 4cfbe028 (kernel 0007), en demo f0b18c94 | — |
 | H3 | todo registro que el usuario escribe (fs/gs base, rip, rsp, rflags) se valida antes de llegar al kernel; uno no canonico da EPERM/EINVAL, nunca una excepcion del kernel | kernel | — | — | — |
 | H4 | `arc4random` regenera la clave antes de 1,6 MB de salida | compartida | — | — | — |
 | H5 | la regla de rafagas de sotGuard mide tiempo, no un contador por evento | compartida | — | — | — |
