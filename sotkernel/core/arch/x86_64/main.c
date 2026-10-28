@@ -26,6 +26,8 @@ void	tsc_init(void);
 
 #define QEMU_EXIT_PORT	0xF4
 
+static void	meltdown_check(const char *vendor, uint32_t leaf7_edx);
+
 static void
 cpu_features(void)
 {
@@ -38,7 +40,7 @@ cpu_features(void)
 	*(uint32_t *)&vendor[8] = r[2];
 	vendor[12] = '\0';
 	cpuid(1, 0, r);
-	r7[1] = r7[2] = 0;
+	r7[1] = r7[2] = r7[3] = 0;
 	if (max >= 7)
 		cpuid(7, 0, r7);
 	cpuid(0x80000000u, 0, r80);
@@ -50,12 +52,35 @@ cpu_features(void)
 		cpuid(0x80000007u, 0, r87);
 
 	cpu_enable_protections();
+	meltdown_check(vendor, r7[3]);
 
 	kprintf("cpu: %s  SMEP=%d SMAP=%d UMIP=%d\n", vendor, (int)((read_cr4() >> 20) & 1),
 	    (int)((read_cr4() >> 21) & 1), (int)((read_cr4() >> 11) & 1));
 	kprintf("cpu: PCID=%d INVPCID=%d FSGSBASE=%d PKU=%d VMX=%d x2APIC=%d RDTSCP=%d TSC-invariant=%d\n",
 	    (r[2] >> 17) & 1, (r7[1] >> 10) & 1, r7[1] & 1, (r7[2] >> 3) & 1, (r[2] >> 5) & 1,
 	    (r[2] >> 21) & 1, (r80[3] >> 27) & 1, (r87[3] >> 8) & 1);
+}
+
+/* H8 · Meltdown.  The kernel image and the direct map of all physical memory live in every address space (no separate
+ * user page tables), so on a CPU vulnerable to rogue data cache load any ring-3 thread reads every page of every cell.
+ * Boot only where the CPU says it is not vulnerable (IA32_ARCH_CAPABILITIES.RDCL_NO); an Intel CPU that does not say
+ * so is assumed vulnerable (the MSR postdates the bug), other vendors are not affected.  The verdict is printed on every
+ * boot so whoever runs the sensor can read it. */
+static void
+meltdown_check(const char *vendor, uint32_t leaf7_edx)
+{
+	int intel = vendor[0] == 'G' && vendor[7] == 'I';	/* "GenuineIntel" */
+
+	if (leaf7_edx & (1u << 29)) {				/* IA32_ARCH_CAPABILITIES exists */
+		if (rdmsr(0x10A) & 1u) {
+			kprintf("meltdown: no vulnerable (IA32_ARCH_CAPABILITIES.RDCL_NO)\n");
+			return;
+		}
+		panic("meltdown: VULNERABLE (IA32_ARCH_CAPABILITIES sin RDCL_NO): el mapa directo es legible desde ring 3 · no arranca");
+	}
+	if (intel)
+		panic("meltdown: Intel sin IA32_ARCH_CAPABILITIES, se asume vulnerable · no arranca");
+	kprintf("meltdown: no vulnerable (fabricante %s)\n", vendor);
 }
 
 static void
