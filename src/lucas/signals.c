@@ -667,6 +667,19 @@ int64_t lucas_signals_rt_sigreturn(lucas_state_t *st, sot_UserContext *regs) {
         return -1;
     }
 
+    /* El marco vive en memoria del invitado: rip es lo que el invitado quiera.
+     * Uno de la mitad alta (no canonico o del kernel) no se puede retomar; en
+     * Linux el regreso a usuario da #GP/#PF y el proceso muere con SIGSEGV.  Se
+     * decide aca y no en el kernel de abajo: uno lo sanea, otro rechaza la
+     * escritura, y en ese caso el hilo quedaba sobre su syscall repitiendo
+     * rt_sigreturn con orch girando (tools/kernel-regs-gate.py, H3). */
+    if (frame.saved_rip >= 0x0000800000000000ULL) {
+        printf("[signals] rt_sigreturn pid=%d · rip=0x%lx no es de usuario · SIGSEGV\n",
+               st->synthetic_pid, (unsigned long)frame.saved_rip);
+        st->in_signal_handler = 0;
+        return -1;
+    }
+
     regs->rip    = frame.saved_rip;
     regs->rsp    = frame.saved_rsp;
     regs->rflags = frame.saved_rflags;

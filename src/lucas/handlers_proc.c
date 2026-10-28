@@ -3097,8 +3097,14 @@ int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
 #endif
     err = gt_write_regs(rtcb, 18, &regs);
     if (err) {
-        printf("[signals] rt_sigreturn pid=%d · WriteRegisters err=%d\n",
+        /* Sin el contexto restaurado el hilo sigue sobre su syscall con rax=15:
+         * volveria a pedir rt_sigreturn para siempre, con orch girando.  Muere
+         * como en Linux (tools/kernel-regs-gate.py lo encontro: el kernel rechaza
+         * un rip no canonico en vez de sanearlo). */
+        printf("[signals] rt_sigreturn pid=%d · WriteRegisters err=%d · SIGSEGV\n",
                st->synthetic_pid, err);
+        lucas_proc_terminate_by_signal(st, 11 /* SIGSEGV */);
+        return 0;
     }
     return LUCAS_EXEC_REPLY_RAW;
 }
