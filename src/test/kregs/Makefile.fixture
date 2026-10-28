@@ -1,0 +1,8 @@
+# kregs · los registros que elige el invitado no tiran al kernel.
+# Como sysfuzz, NO va en la imagen: tools/kernel-regs-gate.py lo compila en el
+# host y la sesion del atacante lo baja por la red.
+kregs.bin: kregs.c
+	gcc -no-pie -nostdlib -static -ffreestanding -fno-builtin \
+	    -fno-tree-loop-distribute-patterns -fno-stack-protector \
+	    -Wl,--build-id=none -O2 -Wall -o kregs.bin kregs.c
+	strip kregs.bin

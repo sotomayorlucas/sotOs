@@ -22,7 +22,7 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
 |---|---|---|---|---|---|
 | H1 | orch no tiene el `IOPort` de todo el rango: solo 0xCF8-0xCFF, los BAR de virtio y el serial que usa | compartida | — | — | — |
 | H2 | un invitado Linux que ejecuta `syscall` con un numero del kernel (incluidas las `Debug*`) recibe un fault, nunca el servicio | kernel | `tools/kernel-surface-gate.py` / kernel sin 0007 (FAIL: marcador en el serial y la maquina parada con -14) | hecho 4cfbe028 (kernel 0007), en demo f0b18c94 | — |
-| H3 | todo registro que el usuario escribe (fs/gs base, rip, rsp, rflags) se valida antes de llegar al kernel; uno no canonico da EPERM/EINVAL, nunca una excepcion del kernel | kernel | — | — | — |
+| H3 | todo registro que el usuario escribe (fs/gs base, rip, rsp, rflags) se valida antes de llegar al kernel; uno no canonico da EPERM/EINVAL, nunca una excepcion del kernel | kernel | `tools/kernel-regs-gate.py` (src/test/kregs) / mutante pendiente: sin 0006 ni la guarda de orch | PASS sin cambios: el kernel sanea lo que lucAs restaura | — (sotKernel no sanea por si mismo como seL4: ver nota) |
 | H4 | `arc4random` regenera la clave antes de 1,6 MB de salida | compartida | — | — | — |
 | H5 | la regla de rafagas de sotGuard mide tiempo, no un contador por evento | compartida | — | — | — |
 | H6 | el DMA de virtio queda confinado por la IOMMU (VT-d): un driver no puede escribir fuera de sus buffers | kernel + drivers | — | — | — |
@@ -41,3 +41,13 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
 | K4 | L1 (CBMC) sobre las validaciones de `objs.c`, donde estaba el panic de GS base; `MUT_DELETE_ORPHANS` | `tcb-budget.md` |
 | K5 | politica de IBPB por cruce decidida y medida (622 vs 1694 ciclos) | `tcb-budget.md` |
 | K6 | segunda microarquitectura en metal (G1), idealmente AMD | `sotkernel/docs/baremetal.md` |
+
+## Notas
+
+- **H3 · el `rt_sigreturn` de lucAs restaura lo que el invitado escribe.** No lee un ucontext de
+  Linux: busca cerca de rsp su propio `struct lucas_sigframe` (src/lucas/signals.c) por un numero
+  magico constante, en memoria del invitado.  El invitado arma uno y elige rip/rsp/rflags (en Linux
+  pasa lo mismo: es SROP), y lucAs los pasa a WriteRegisters sin mirarlos: en seL4 los sanea el
+  kernel (`Mode_sanitiseRegister`, mascara de rflags).  Para migrar H3 a sotKernel no alcanza con
+  que pase el gate hoy: conviene que lucAs mismo rechace un rip/rsp no canonico o de la mitad del
+  kernel, asi la propiedad no depende del kernel de abajo.
