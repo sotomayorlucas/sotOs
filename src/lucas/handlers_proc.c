@@ -3167,8 +3167,11 @@ int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
 #endif
     err = seL4_TCB_WriteRegisters(rtcb, false, 0, 18, &regs);
     if (err) {
-        printf("[signals] rt_sigreturn pid=%d · WriteRegisters err=%d\n",
+        /* Sin el contexto restaurado el hilo sigue sobre su syscall con rax=15:
+         * volveria a pedir rt_sigreturn para siempre.  Muere como en Linux. */
+        printf("[signals] rt_sigreturn pid=%d · WriteRegisters err=%d · SIGSEGV\n",
                st->synthetic_pid, err);
+        lucas_terminate_by_signal(st, 11 /* SIGSEGV */);
     }
     return LUCAS_EXEC_REPLY_RAW;
 }
