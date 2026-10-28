@@ -27,6 +27,10 @@ extern "C" {
 void sotos_arc4random_init(const uint8_t *seed, size_t seed_len);
 
 /* Return 32 random bits.  Bootstrap MUST have been called first. */
+/* Fresh entropy for the periodic reseed (every 1.6 MB of output): fills `out`
+ * and returns 0, or returns nonzero when there is none right now. */
+void sotos_arc4random_set_reseed(int (*fn)(uint8_t *out, size_t len));
+
 uint32_t sotos_arc4random(void);
 
 /* Fill `buf` with `n` random bytes. */

@@ -70,6 +70,10 @@ test-sotshell-unit:
 test-orch-unit:
     python3 tests/host/orch/run_tests.py
 
+# H4 · arc4random: borrado rapido de la clave, reseed cada 1,6 MB, nada sin sembrar (con sus mutantes).
+test-sotos-unit:
+    python3 tests/host/sotos/run_tests.py
+
 test-gate-runtime:
     python3 tests/host/gate_runtime/run_tests.py
     python3 tests/host/gate_runtime/campaign_tests.py
