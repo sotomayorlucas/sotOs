@@ -21,6 +21,13 @@
 static sotguard_event_t g_ring[SOTGUARD_RING_CAPACITY];
 static size_t           g_head;   /* next slot to write */
 static uint64_t         g_total;  /* monotonic emit counter */
+static uint64_t       (*g_clock)(void);   /* H5 · stamps ev->timestamp */
+
+void
+sotguard_set_clock(uint64_t (*now)(void))
+{
+    g_clock = now;
+}
 
 void
 sotguard_event_init(void)
@@ -43,6 +50,12 @@ sotguard_emit(const sotguard_event_t *ev)
     }
 
     g_ring[g_head] = *ev;
+#ifndef MUT_PRODUCER_TS
+    if (g_clock) {
+        g_ring[g_head].timestamp = g_clock();
+    }
+#endif
+    ev = &g_ring[g_head];   /* the WAL mirror below carries the stamped copy */
     g_head = (g_head + 1) % SOTGUARD_RING_CAPACITY;
     g_total++;
 
@@ -133,4 +146,35 @@ uint64_t
 sotguard_total_emitted(void)
 {
     return g_total;
+}
+
+size_t
+sotguard_since(uint64_t *cursor, sotguard_event_t *out, size_t max,
+               uint64_t *lost)
+{
+    if (cursor == NULL || out == NULL) {
+        return 0;
+    }
+    uint64_t from = *cursor;
+    if (from > g_total) {
+        from = g_total;                 /* the bus was re-initialised */
+    }
+    uint64_t oldest = (g_total > SOTGUARD_RING_CAPACITY)
+                          ? g_total - SOTGUARD_RING_CAPACITY : 0;
+    if (from < oldest) {
+        if (lost) {
+            *lost += oldest - from;
+        }
+        from = oldest;
+    }
+#ifdef MUT_NO_CURSOR
+    from = (g_total > max) ? g_total - max : 0;   /* re-read the tail */
+#endif
+    size_t n = 0;
+    while (from < g_total && n < max) {
+        out[n++] = g_ring[from % SOTGUARD_RING_CAPACITY];
+        from++;
+    }
+    *cursor = from;
+    return n;
 }

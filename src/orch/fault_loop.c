@@ -38,6 +38,8 @@
 #include <vka/capops.h>
 #include <stdio.h>
 #include <sottrace/trace.h>
+#include <sotguard/engine.h>
+#include "sotguard_pump.h"
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 
 /* Defined in lucas/fault_loop.c (part of sotOs-lucas static lib). */
@@ -423,6 +425,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
           lucas_fault_begin(st); lucas_cpu_account_enter(st); }
         int result = lucas_handle_one_fault(st, info);
         { extern void lucas_fault_end(void); lucas_fault_end(); }
+        sotguard_pump_tick();   /* H5 · the attacker's events, as they happen */
         if (result == 0 || result == -3) { extern void lucas_cpu_mark_running(lucas_state_t *); lucas_cpu_mark_running(st); }
         orch_set_vspace_owner(NULL);
         if (result == -2) {
@@ -448,6 +451,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * consumes this zombie when it delivers the status. If no parent
              * is waiting, a later wait4 consumes it through the quick path. */
             fl_note_reap(st);   /* stamp BEFORE the slot is freed and the pid recycled */
+            sotguard_engine_reset_pid((uint32_t)st->synthetic_pid);   /* H5 · the pid gets recycled */
             {   /* su CPU consumida pasa al padre: getrusage(RUSAGE_CHILDREN) (jobctl.c) */
                 extern void lucas_cpu_child_reaped(lucas_state_t *, lucas_state_t *);
                 lucas_state_t *par0 = (st->parent_slot >= 0) ? sotbox_get_slot(st->parent_slot) : NULL;

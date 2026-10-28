@@ -14,9 +14,11 @@
  *     Correlation rules MUST tolerate dropped tail entries.
  *   - No malloc.  Static storage only.  Bounded path/domain fields use
  *     plain char arrays to keep events POD and copyable.
- *   - `timestamp` is a monotonic counter (per-emit), NOT wall-clock.
- *     The orch can mix in a real clock later by stamping events from
- *     the producer side.
+ *   - `timestamp` is stamped by the bus at emit time from the clock
+ *     registered with sotguard_set_clock() (orch: raw TSC), so rules that
+ *     measure time (the burst-write window) measure time.  What the
+ *     producer wrote there is overwritten; with no clock registered it
+ *     is kept as is (a per-site counter: order, not time).
  *
  * This batch only introduces the bus.  No producers are wired in yet;
  * sibling unit G2 adds the policy engine and future batches migrate
@@ -142,7 +144,7 @@ typedef struct {
     uint32_t pid;
     uint16_t type;          /* sotguard_event_type_t */
     uint16_t conn_id;
-    uint64_t timestamp;     /* monotonic counter · not wall-clock */
+    uint64_t timestamp;     /* clock ticks stamped by the bus (orch: TSC) · not wall-clock */
     union {
         struct { uint64_t fd; uint64_t bytes; char path[64]; } fs;
         struct { uint32_t ip_be; uint16_t port_be; uint16_t pad; uint64_t len; } net;
@@ -188,6 +190,17 @@ size_t sotguard_recent(sotguard_event_t *out, size_t want);
 
 /* Total events emitted since init (monotonic). */
 uint64_t sotguard_total_emitted(void);
+
+/* Clock the bus stamps every event with (H5).  NULL = keep the producer's
+ * timestamp.  Monotonic, in ticks; the engine is told ticks per ms. */
+void sotguard_set_clock(uint64_t (*now)(void));
+
+/* Events emitted after *cursor, OLDEST first, at most `max`; advances
+ * *cursor past what it returns.  A consumer that keeps its cursor sees each
+ * event exactly once.  If the ring lapped the cursor, the overwritten events
+ * are skipped and counted in *lost (may be NULL).  Start with cursor = 0. */
+size_t sotguard_since(uint64_t *cursor, sotguard_event_t *out, size_t max,
+                      uint64_t *lost);
 
 #ifdef __cplusplus
 }
