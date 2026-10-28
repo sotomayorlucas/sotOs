@@ -24,7 +24,7 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
 | H2 | un invitado Linux que ejecuta `syscall` con un numero del kernel (incluidas las `Debug*`) recibe un fault, nunca el servicio | kernel | `tools/kernel-surface-gate.py` (rdx -1..-40 y rax 1..14) / kernel sin 0007 (FAIL: marcador en el serial y la maquina parada con -14) | hecho 4cfbe028 (kernel 0007), en demo f0b18c94 | PASS sin cambios (la intercepcion se chequea antes del despacho) |
 | H3 | todo registro que el usuario escribe (fs/gs base, rip, rsp, rflags) se valida antes de llegar al kernel; uno no canonico da EPERM/EINVAL, nunca una excepcion del kernel | kernel | `tools/kernel-regs-gate.py` (src/test/kregs) / mutante pendiente: sin 0006 ni la guarda de orch | PASS; lucAs valida rip y muere si WriteRegisters falla | PASS (native: el bucle de rt_sigreturn colgaba orch, arreglado en lucAs) |
 | H4 | `arc4random` como OpenBSD: borrado rapido de la clave en cada recarga, entropia nueva (RDRAND) cada 1,6 MB, nada sin sembrar | compartida | `just test-sotos-unit` (host, ASan/UBSan) / MUT_NO_FKE, MUT_NO_RESEED, MUT_NO_INIT_GUARD (los tres atrapados) | hecho | hecho (sysfuzz y kernel-surface PASS sobre sotKernel) |
-| H5 | la regla de rafagas de sotGuard mide tiempo, no un contador por evento | compartida | — | — | — |
+| H5 | la regla de rafagas de sotGuard mide tiempo de reloj (mas de 10 escrituras en 100 ms), cada evento llega una vez al motor, y el pump corre mientras se atiende al atacante | compartida | `just test-sotos-unit` (host: MUT_PRODUCER_TS, MUT_NO_WINDOW, MUT_NO_CURSOR atrapados) + `tools/sotguard-burst-gate.py` (40 escrituras seguidas = 1 veredicto; 20 cada 50 ms = 0) / mutantes en la VM: sin el tick en `orch_fault_loop` (FAIL: rafaga sin veredicto) y MUT_PRODUCER_TS (FAIL: la escritura lenta da veredicto) | hecho | hecho (gate PASS sobre sotKernel: 40 en 80 ms = 1 veredicto, lenta = 0) |
 | H6 | el DMA de virtio queda confinado por la IOMMU (VT-d): un driver no puede escribir fuera de sus buffers | kernel + drivers | — | — | — |
 | H7 | lo que se presenta corre un kernel de release (sin `KernelDebugBuild`/`Printing`) y los gates detectan los faults del host sin depender de lo que imprime el kernel debug | config | — | — | n/a |
 | H8 | sin SKIM (ADR-005) el arranque comprueba que la CPU no es vulnerable a Meltdown y lo dice | config | — | — | — |
@@ -54,3 +54,12 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
   vez de sanear, y el hilo repetia rt_sigreturn para siempre con orch girando; ahora lucAs da SIGSEGV.
   Queda una diferencia de fidelidad: con rsp invalido sotKernel tambien rechaza, y el proceso muere
   aunque su rip no use la pila (en Linux y en seL4 sigue).
+- **H5 · la regla de rafagas no corria, y si hubiera corrido contaba eventos.**  Tres defectos
+  juntos: los productores sellaban `timestamp` con un contador por sitio (dos escrituras siempre a
+  "1 ns"), asi que once escrituras en la vida de un proceso eran una rafaga; el pump releia las 16
+  mas nuevas en cada tick y las volvia a contar; y el pump solo avanzaba en el loop principal de orch,
+  no en `orch_fault_loop`, que es donde se atiende al atacante: ningun log guardado tenia un
+  veredicto.  Ahora el bus sella con el TSC, el pump drena con cursor (`sotguard_since`) despues de
+  cada fault y el motor resetea el pid al cosecharlo.  La ventana de 1 ms no se habia medido: una
+  escritura servida cuesta ~2,2 ms en seL4 (kernel debug, KVM), once no cabian nunca; quedo en 100 ms.
+  Los veredictos siguen siendo solo observacion (Phase 3): se imprimen, no promueven de tier.

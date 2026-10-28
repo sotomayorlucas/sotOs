@@ -8,15 +8,12 @@
  *
  * Phase 4 will move promotion to be driven by these verdicts.
  *
- * NOTE: the engine's per-pid context table treats repeated events from
- * the same pid idempotently for non-counter rules, but the burst-write
- * and canary-read rules ARE counter-based.  Because the pump re-reads the
- * tail of the ring on every tick, the same write event may be replayed
- * across consecutive ticks and inflate the burst counter, producing a
- * verdict when no actual burst occurred.  This is acceptable for Phase 3
- * (observation only · the verdict is logged, never acted on).  Phase 4
- * will introduce per-pump cursoring (track last-seen monotonic g_total)
- * so promotion decisions only fire on freshly-emitted events.
+ * H5 · the pump keeps a cursor into the bus (sotguard_since), so each event
+ * reaches the engine exactly once and oldest first.  It used to re-read the
+ * newest 16 events on every tick, which replayed the same writes into the
+ * burst counter.  It ticks from orch_fault_loop too: that is where the
+ * attacker's syscalls are served, and the main IPC loop alone almost never
+ * reached a tick during a session.
  */
 #include <stdint.h>
 #include <stddef.h>
@@ -28,31 +25,41 @@
 
 #include "sotguard_pump.h"
 
-/* How many recent events to peek per tick.  Bounded · the ring is
- * 256 entries.  Each tick re-reads the most-recent N regardless of
- * whether they've been seen before (overlap is acceptable for Phase 3
- * observation · see file header for the cursoring TODO in Phase 4). */
-#define SG_PUMP_POLL_WINDOW 16
+/* Events handed to the engine per tick.  A tick that finds more drains them
+ * in several passes; the ring itself holds SOTGUARD_RING_CAPACITY. */
+#define SG_PUMP_BATCH 32
+
+static uint64_t g_cursor;
 
 void sotguard_pump_init(void)
 {
     sotguard_engine_init();
+    g_cursor = sotguard_total_emitted();
 }
 
 void sotguard_pump_tick(void)
 {
-    sotguard_event_t buf[SG_PUMP_POLL_WINDOW];
-    size_t n = sotguard_recent(buf, SG_PUMP_POLL_WINDOW);
-    for (size_t i = 0; i < n; ++i) {
-        sotguard_rule_result_t verdict;
-        memset(&verdict, 0, sizeof(verdict));
-        int hit = sotguard_engine_eval(&buf[i], &verdict);
-        if (hit) {
-            printf("[sotguard] verdict: rule=%u pid=%u target_tier=%u %s\n",
-                   (unsigned)verdict.rule,
-                   (unsigned)verdict.pid,
-                   (unsigned)verdict.target_tier,
-                   verdict.reason);
+    sotguard_event_t buf[SG_PUMP_BATCH];
+    uint64_t lost = 0;
+    size_t n;
+    if (g_cursor == sotguard_total_emitted()) {
+        return;                         /* nothing new · the common case */
+    }
+    while ((n = sotguard_since(&g_cursor, buf, SG_PUMP_BATCH, &lost)) > 0) {
+        for (size_t i = 0; i < n; ++i) {
+            sotguard_rule_result_t verdict;
+            memset(&verdict, 0, sizeof(verdict));
+            if (sotguard_engine_eval(&buf[i], &verdict)) {
+                printf("[sotguard] verdict: rule=%u pid=%u target_tier=%u %s\n",
+                       (unsigned)verdict.rule,
+                       (unsigned)verdict.pid,
+                       (unsigned)verdict.target_tier,
+                       verdict.reason);
+            }
         }
+    }
+    if (lost) {
+        printf("[sotguard] pump: %lu events overwritten before evaluation\n",
+               (unsigned long)lost);
     }
 }

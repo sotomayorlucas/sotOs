@@ -39,6 +39,8 @@
 #include <sot/mem.h>
 #include <stdio.h>
 #include <sottrace/trace.h>
+#include <sotguard/engine.h>
+#include "sotguard_pump.h"
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 
 /* ── SONDEO DEL ENTORNO · del contador del kernel al evento de telemetria ─────────────────────────────────────────
@@ -495,6 +497,7 @@ void orch_fault_loop(sot_cap_t shared_ep) {
          * RDTSC;CPUID;RDTSC son cientos de faltas, asi que cae dentro de una ventana. */
         if ((++st->probe_tick & (ORCH_PROBE_SAMPLE - 1)) == 0)
             orch_probe_sample(st);
+        sotguard_pump_tick();   /* H5 · the attacker's events, as they happen */
         if (result == -2) {
             /* L3b-T2: wait4 DEFERRED · sotBox is parked with a saved reply
              * cap.  Do NOT reply (handler already skipped it), do NOT free
@@ -521,6 +524,7 @@ void orch_fault_loop(sot_cap_t shared_ep) {
              * consumes this zombie when it delivers the status. If no parent
              * is waiting, a later wait4 consumes it through the quick path. */
             fl_note_reap(st);   /* stamp BEFORE the slot is freed and the pid recycled */
+            sotguard_engine_reset_pid((uint32_t)st->synthetic_pid);   /* H5 · the pid gets recycled */
             {   /* su CPU consumida pasa al padre: getrusage(RUSAGE_CHILDREN), tms_cutime (jobctl.c) · ANTES de destruir sus TCBs */
                 extern void lucas_cpu_child_reaped(lucas_state_t *, lucas_state_t *);
                 lucas_cpu_child_reaped((st->parent_slot >= 0) ? sotbox_get_slot(st->parent_slot) : NULL, st);

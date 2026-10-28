@@ -91,6 +91,8 @@ extern void orch_mgmt_poll(void);    /* mgmt_ro.c · atiende A LO SUMO una petic
 #include <sotnet/synth.h>
 #include <sotnet/bytepipe.h>
 #include "sotguard_pump.h"
+#include <sotguard/engine.h>
+#include <sotguard/event.h>
 #include <orch/virtio_gpu.h>   /* gpu_init · virtio-gpu probe + GET_DISPLAY_INFO spike */
 
 /* Set when a real virtio-keyboard is present (just run-interactive). Gates the
@@ -5083,6 +5085,13 @@ int main(int argc, char *argv[]) {
      * observation-only verdicts off the recent-events ring; promotion
      * decisions stay inline at the existing trigger sites until Phase 4. */
     sotguard_pump_init();
+    {   /* H5 · the bus stamps events with the TSC and the burst rule measures
+         * its 1 ms window in TSC ticks (before this, producer counters). */
+        uint64_t tsc_hz = 0; const char *tsc_src = "?";
+        lucas_clock_report(&tsc_hz, &tsc_src);
+        sotguard_set_clock(lucas_clock_now_tsc);
+        sotguard_engine_set_ticks_per_ms(tsc_hz / 1000ULL);
+    }
 
     bool bootstrapped = false;
     /* sotGuard Phase 3 · IPC-loop iteration counter.  We pump the policy

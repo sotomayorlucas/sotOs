@@ -14,9 +14,11 @@
  *     Correlation rules MUST tolerate dropped tail entries.
  *   - No malloc.  Static storage only.  Bounded path/domain fields use
  *     plain char arrays to keep events POD and copyable.
- *   - `timestamp` is a monotonic counter (per-emit), NOT wall-clock.
- *     The orch can mix in a real clock later by stamping events from
- *     the producer side.
+ *   - `timestamp` is stamped by the bus at emit time from the clock
+ *     registered with sotguard_set_clock() (orch: raw TSC), so rules that
+ *     measure time (the burst-write window) measure time.  What the
+ *     producer wrote there is overwritten; with no clock registered it
+ *     is kept as is (a per-site counter: order, not time).
  *
  * This batch only introduces the bus.  No producers are wired in yet;
  * sibling unit G2 adds the policy engine and future batches migrate
@@ -173,7 +175,7 @@ typedef struct {
     uint8_t  type;          /* sotguard_event_type_t (todos los valores caben en 8 bits) */
     uint8_t  os;            /* SOTGUARD_OS_*: la personalidad de la celda que lo origino */
     uint16_t conn_id;
-    uint64_t timestamp;     /* monotonic counter · not wall-clock */
+    uint64_t timestamp;     /* clock ticks stamped by the bus (orch: TSC) · not wall-clock */
     /* ── CAUSALIDAD · el id propio y el del evento que lo PRECEDE en su conexion ─────────────────────────────────
      *
      * Hasta aca el evento no tenia id ni padre: lo unico que relacionaba dos eventos era compartir `pid` (que es
@@ -258,6 +260,17 @@ size_t sotguard_recent(sotguard_event_t *out, size_t want);
 
 /* Total events emitted since init (monotonic). */
 uint64_t sotguard_total_emitted(void);
+
+/* Clock the bus stamps every event with (H5).  NULL = keep the producer's
+ * timestamp.  Monotonic, in ticks; the engine is told ticks per ms. */
+void sotguard_set_clock(uint64_t (*now)(void));
+
+/* Events emitted after *cursor, OLDEST first, at most `max`; advances
+ * *cursor past what it returns.  A consumer that keeps its cursor sees each
+ * event exactly once.  If the ring lapped the cursor, the overwritten events
+ * are skipped and counted in *lost (may be NULL).  Start with cursor = 0. */
+size_t sotguard_since(uint64_t *cursor, sotguard_event_t *out, size_t max,
+                      uint64_t *lost);
 
 #ifdef __cplusplus
 }
