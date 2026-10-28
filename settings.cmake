@@ -15,9 +15,15 @@ set(KernelPlatform      "pc99"  CACHE STRING "")
 # and the image is portable. (boot_sys.c:328 · default returns false unless GENERIC.)
 set(KernelX86MicroArch  "generic" CACHE STRING "" FORCE)
 
-# Debug builds: enable kernel printf + debug putchar (serial 0x3f8)
-set(KernelDebugBuild           ON  CACHE BOOL "")
-set(KernelPrinting             ON  CACHE BOOL "")
+# H7 (docs/hardening.md) · kernel de RELEASE con printing.  KernelDebugBuild
+# trae las syscalls de depuracion (DebugHalt, DebugNameThread, DebugSnapshot,
+# DebugCapIdentify...), el nombre de cada TCB y las aserciones: superficie que el
+# sensor no usa y que un invitado alcanzo (H2, parche 0007).  KernelPrinting no
+# depende de el: seL4_DebugPutChar (la salida de todo userland), los userError y
+# el volcado de KERNEL EXCEPTION siguen, y con ellos lo que leen los gates.
+# FORCE: un build/ configurado antes guarda ON en el cache.
+set(KernelDebugBuild           OFF CACHE BOOL "" FORCE)
+set(KernelPrinting             ON  CACHE BOOL "" FORCE)
 set(KernelVerificationBuild    OFF CACHE BOOL "")
 
 # sotOs ADR-005: disable KernelSkimWindow (Meltdown mitigation) so the

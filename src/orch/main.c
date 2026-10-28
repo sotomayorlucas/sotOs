@@ -6972,8 +6972,10 @@ int main(int argc, char *argv[]) {
                             /* If still alive (port unavailable) halt the CPU so
                              * we don't busy-spin · QEMU's timeout then reaps it. */
                             printf("[orch] POWEROFF · ACPI write returned · halting CPU\n");
+#ifdef CONFIG_DEBUG_BUILD
                             seL4_DebugHalt();
-                            for (;;) seL4_Yield();
+#endif
+                            for (;;) seL4_Yield();   /* kernel de release (H7): sin DebugHalt */
                         } else {
                             printf("[orch] sotShell sent unexpected op=%lu · NAK\n",
                                    (unsigned long)shell_op);

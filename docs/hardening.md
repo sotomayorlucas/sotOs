@@ -26,7 +26,7 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
 | H4 | `arc4random` como OpenBSD: borrado rapido de la clave en cada recarga, entropia nueva (RDRAND) cada 1,6 MB, nada sin sembrar | compartida | `just test-sotos-unit` (host, ASan/UBSan) / MUT_NO_FKE, MUT_NO_RESEED, MUT_NO_INIT_GUARD (los tres atrapados) | hecho | hecho (sysfuzz y kernel-surface PASS sobre sotKernel) |
 | H5 | la regla de rafagas de sotGuard mide tiempo de reloj (mas de 10 escrituras en 100 ms), cada evento llega una vez al motor, y el pump corre mientras se atiende al atacante | compartida | `just test-sotos-unit` (host: MUT_PRODUCER_TS, MUT_NO_WINDOW, MUT_NO_CURSOR atrapados) + `tools/sotguard-burst-gate.py` (40 escrituras seguidas = 1 veredicto; 20 cada 50 ms = 0) / mutantes en la VM: sin el tick en `orch_fault_loop` (FAIL: rafaga sin veredicto) y MUT_PRODUCER_TS (FAIL: la escritura lenta da veredicto) | hecho | hecho (gate PASS sobre sotKernel: 40 en 80 ms = 1 veredicto, lenta = 0) |
 | H6 | el DMA de virtio queda confinado por la IOMMU (VT-d): un driver no puede escribir fuera de sus buffers | kernel + drivers | — | — | — |
-| H7 | lo que se presenta corre un kernel de release (sin `KernelDebugBuild`/`Printing`) y los gates detectan los faults del host sin depender de lo que imprime el kernel debug | config | — | — | n/a |
+| H7 | lo que se presenta corre un kernel de release (sin `KernelDebugBuild`: sin syscalls de depuracion, sin nombres de TCB, sin aserciones) con `KernelPrinting`, y los gates siguen viendo los fallos del host | config | `tools/kernel-release-gate.py` (CONFIG, IMAGEN, FALLOS) / mutante: un build debug (`--build ../sotOs-sel4/build`: FAIL) | hecho: demo-auto, sysfuzz, kernel-surface, kernel-regs, io-authority, sotguard-burst y meltdown-boot PASS con el kernel de release | n/a: sotKernel no tiene build debug (no hay syscalls de depuracion; KASSERT queda prendido a proposito) |
 | H8 | sin SKIM (ADR-005) solo arranca una CPU que no es vulnerable a Meltdown, y lo dice en cada arranque | config + kernel | `tools/meltdown-boot-gate.py` (persona arranca y dice «no vulnerable»; `rdctl-no=off` y `-arch-capabilities` no arrancan) / mutante: kernel sin 0008 (FAIL: una Intel sin el MSR arranca con un warning) | hecho (kernel 0008) | hecho (`meltdown_check` en main.c; mutante sin la llamada: FAIL, arrancaba hasta con RDCL_NO=0) |
 | H9 | menos parches al kernel fuera de la prueba: 0006 aguas arriba (con OK de Lucas), 0003/0005 contra upstream, la lista en el paper | kernel | — | — | n/a |
 | H10 | una syscall del atacante no cuelga el orch entero: los parsers de red/SSH/TLS fuera del espacio que tiene las caps de orch | compartida | — | — | — |
@@ -70,3 +70,10 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
   orch, las otras celdas y las claves.  0008 lo convierte en fail-closed.  sotKernel no tenia
   ninguna comprobacion y tampoco separa tablas.  Aparte, y sin arreglar: TCG `-cpu max` (el camino
   sin KVM del justfile) no arranca seL4 porque el kernel pide PCID («PCIDs not supported»).
+- **H7 · release no quiere decir mudo.**  `KernelPrinting` no depende de `KernelDebugBuild`: con
+  debug apagado y printing prendido sigue `seL4_DebugPutChar` (la salida de todo userland) y siguen
+  `KERNEL EXCEPTION` y los `userError`, que es lo que buscan los gates en HOST_FAULTS.  Se van
+  DebugHalt, DebugNameThread, DebugSnapshot, DebugCapIdentify y el resto: con un kernel de release,
+  la clase entera de H2 deja de existir en vez de quedar bloqueada.  En el codigo de sotOs solo habia
+  un `seL4_DebugHalt` (el POWEROFF de orch), ahora detras de `CONFIG_DEBUG_BUILD`.  La demo de
+  Arsenal sigue con el kernel debug: entra despues de Londres o si Lucas lo pide.
