@@ -1,0 +1,42 @@
+From: sotOs <sotos@localhost>
+Subject: [PATCH] x86: without SKIM, refuse to boot on an Intel CPU that does not say RDCL_NO
+
+sotOs builds without KernelSkimWindow (ADR-005), so the kernel window and its
+physical-memory map stay mapped in every user page table.  Upstream refuses to
+boot only when IA32_ARCH_CAPABILITIES exists and lacks RDCL_NO; an Intel CPU
+that does not expose the MSR (pre-2018 microcode, or a hypervisor that hides
+it) only got a warning, and the guest could then read all of memory with
+Meltdown.  Refuse in that case too, and say the verdict on every boot.
+
+diff --git a/src/arch/x86/kernel/boot_sys.c b/src/arch/x86/kernel/boot_sys.c
+index 35b5c89..2b13e45 100644
+--- a/src/arch/x86/kernel/boot_sys.c
++++ b/src/arch/x86/kernel/boot_sys.c
+@@ -367,9 +367,27 @@ static BOOT_CODE bool_t try_boot_sys(void)
+         } else if (!ia32_arch_capabilities_msr_get_rdcl_no(cap_msr) && !config_set(CONFIG_KERNEL_SKIM_WINDOW)) {
+             printf("CPU reports vulnerable to Rogue Data Cache Load (aka Meltdown https://meltdownattack.com) "
+                    "yet SKIM window is *not* enabled. Please re-build with SKIM window enabled.");
++            printf("\nsotOs 0008 · Meltdown: VULNERABLE (IA32_ARCH_CAPABILITIES sin RDCL_NO) y sin SKIM · no arranca\n");
+             return false;
+         }
++        if (!config_set(CONFIG_KERNEL_SKIM_WINDOW)) {
++            printf("sotOs 0008 · Meltdown: no vulnerable (IA32_ARCH_CAPABILITIES.RDCL_NO) · sin SKIM\n");
++        }
+     } else {
++        /* sotOs 0008 · without SKIM the whole kernel window -- including the
++         * physical-memory map, i.e. every page of every process -- stays mapped in
++         * the user page tables.  On a Meltdown-vulnerable CPU any user thread reads
++         * it.  An Intel CPU that does not say RDCL_NO has to be assumed vulnerable
++         * (Meltdown-era microcode predates the MSR): refuse to boot instead of
++         * warning.  Other vendors are not affected by rogue data cache load. */
++        if (!config_set(CONFIG_KERNEL_SKIM_WINDOW)) {
++            if (x86_cpuid_get_identity()->vendor == X86_VENDOR_INTEL) {
++                printf("sotOs 0008 · Meltdown: Intel sin IA32_ARCH_CAPABILITIES, se asume vulnerable, "
++                       "y sin SKIM · no arranca\n");
++                return false;
++            }
++            printf("sotOs 0008 · Meltdown: no vulnerable (fabricante no Intel) · sin SKIM\n");
++        }
+         /* hardware doesn't tell us directly so guess based on CPU vendor */
+         if (config_set(CONFIG_KERNEL_SKIM_WINDOW) && x86_cpuid_get_identity()->vendor == X86_VENDOR_AMD) {
+             printf("SKIM window for mitigating Meltdown (https://www.meltdownattack.com) "

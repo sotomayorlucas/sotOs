@@ -27,7 +27,7 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
 | H5 | la regla de rafagas de sotGuard mide tiempo de reloj (mas de 10 escrituras en 100 ms), cada evento llega una vez al motor, y el pump corre mientras se atiende al atacante | compartida | `just test-sotos-unit` (host: MUT_PRODUCER_TS, MUT_NO_WINDOW, MUT_NO_CURSOR atrapados) + `tools/sotguard-burst-gate.py` (40 escrituras seguidas = 1 veredicto; 20 cada 50 ms = 0) / mutantes en la VM: sin el tick en `orch_fault_loop` (FAIL: rafaga sin veredicto) y MUT_PRODUCER_TS (FAIL: la escritura lenta da veredicto) | hecho | hecho (gate PASS sobre sotKernel: 40 en 80 ms = 1 veredicto, lenta = 0) |
 | H6 | el DMA de virtio queda confinado por la IOMMU (VT-d): un driver no puede escribir fuera de sus buffers | kernel + drivers | — | — | — |
 | H7 | lo que se presenta corre un kernel de release (sin `KernelDebugBuild`/`Printing`) y los gates detectan los faults del host sin depender de lo que imprime el kernel debug | config | — | — | n/a |
-| H8 | sin SKIM (ADR-005) el arranque comprueba que la CPU no es vulnerable a Meltdown y lo dice | config | — | — | — |
+| H8 | sin SKIM (ADR-005) solo arranca una CPU que no es vulnerable a Meltdown, y lo dice en cada arranque | config + kernel | `tools/meltdown-boot-gate.py` (persona arranca y dice «no vulnerable»; `rdctl-no=off` y `-arch-capabilities` no arrancan) / mutante: kernel sin 0008 (FAIL: una Intel sin el MSR arranca con un warning) | hecho (kernel 0008) | hecho (`meltdown_check` en main.c; mutante sin la llamada: FAIL, arrancaba hasta con RDCL_NO=0) |
 | H9 | menos parches al kernel fuera de la prueba: 0006 aguas arriba (con OK de Lucas), 0003/0005 contra upstream, la lista en el paper | kernel | — | — | n/a |
 | H10 | una syscall del atacante no cuelga el orch entero: los parsers de red/SSH/TLS fuera del espacio que tiene las caps de orch | compartida | — | — | — |
 
@@ -63,3 +63,10 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
   cada fault y el motor resetea el pid al cosecharlo.  La ventana de 1 ms no se habia medido: una
   escritura servida cuesta ~2,2 ms en seL4 (kernel debug, KVM), once no cabian nunca; quedo en 100 ms.
   Los veredictos siguen siendo solo observacion (Phase 3): se imprimen, no promueven de tier.
+- **H8 · upstream solo avisaba en el caso que importa.**  seL4 ya niega el arranque si
+  IA32_ARCH_CAPABILITIES existe sin RDCL_NO, pero una Intel que no publica el MSR (microcodigo
+  anterior a 2018, o un hipervisor que lo esconde) arrancaba con «probably vulnerable, consider
+  enabling».  Sin SKIM el mapa directo de toda la RAM esta en las tablas del usuario: eso es leer
+  orch, las otras celdas y las claves.  0008 lo convierte en fail-closed.  sotKernel no tenia
+  ninguna comprobacion y tampoco separa tablas.  Aparte, y sin arreglar: TCG `-cpu max` (el camino
+  sin KVM del justfile) no arranca seL4 porque el kernel pide PCID («PCIDs not supported»).
