@@ -647,15 +647,30 @@ int main(void)
      * It moved to orch's bootstrap, which is where it belongs: orch holds the lo
      * fragment now, and orch is the one whose egress pump blocks on that tick. */
     if (orch_ep != 0) {
-        const struct { uint16_t first, last; const char *what; uint64_t *dst; }
-        io_caps[] = {
-            { 0x0000, 0x03F7, "lo",        &bs.io_port_lo_slot     },
-            { 0x03F8, 0x03F8, "uart-data", &bs.uart_data_port_slot },
-            { 0x03F9, 0x03FC, "mid",       &bs.io_port_mid_slot    },
-            { 0x03FD, 0x03FD, "uart-lsr",  &bs.uart_lsr_port_slot  },
-            { 0x03FE, 0xFFFF, "hi",        &bs.io_port_hi_slot     },
+        /* H1 · only the ports orch drives (every IOPort access in orch goes
+         * through orch_io_cap_for_port; this is that list).  Not issued: the
+         * 8042 (0x60/0x64 · 0xFE to 0x64 resets the machine), 0x92 (fast reset),
+         * the PICs (0x20/0xA0), CMOS/NMI (0x70), DMA, VGA, IDE.  0xC000-0xFFFF
+         * is the PCI I/O window where the firmware places the virtio BARs; a
+         * cap per BAR, minted after enumeration, is the next step. */
+        const struct { uint16_t first, last; const char *what; } io_caps[] = {
+            { 0x0040, 0x0043, "pit"       },   /* egress pump tick (bootstrap.c) */
+            { 0x02F8, 0x02FF, "com2"      },   /* export channel (serial_aux.c) */
+            { 0x03F8, 0x03F8, "uart-data" },   /* child-visible (sotshell) */
+            { 0x03F9, 0x03FC, "uart-mid"  },   /* IER/IIR/LCR/MCR: orch only */
+            { 0x03FD, 0x03FD, "uart-lsr"  },   /* child-visible (sotshell) */
+            { 0x03FE, 0x03FF, "uart-msr"  },
+            { 0x0510, 0x0511, "fw_cfg"    },   /* egress policy, epoch (serial_aux.c) */
+            { 0x0604, 0x0605, "pm-q35"    },   /* ACPI poweroff (main.c) */
+            { 0x0CF8, 0x0CFF, "pci-cfg"   },   /* config mechanism #1 */
+            { 0xB004, 0xB005, "pm-piix"   },   /* ACPI poweroff (main.c) */
+            { 0xC000, 0xFFFF, "pci-io"    },   /* virtio-blk / virtio-net BARs */
         };
+        _Static_assert(sizeof(io_caps)/sizeof(io_caps[0]) <= ORCH_IO_PORT_CAPS,
+                       "io_caps does not fit orch_bootstrap_info_t");
         for (unsigned u = 0; u < sizeof(io_caps)/sizeof(io_caps[0]); ++u) {
+            bs.io_port_first[u] = io_caps[u].first;
+            bs.io_port_last[u]  = io_caps[u].last;
             if (orch_proc.cspace_next_free >= (1u << orch_proc.cspace_size)) {
                 printf("[root] IOPort %s · orch CSpace full · not issued\n",
                        io_caps[u].what);
@@ -671,7 +686,7 @@ int main(void)
                 continue;   /* slot untouched · next range reuses it */
             }
             orch_proc.cspace_next_free++;
-            *io_caps[u].dst = (uint64_t)slot;
+            bs.io_port_slot[u] = (uint64_t)slot;
             printf("[root] IOPort %s · 0x%04X-0x%04X · orch slot=%lu\n",
                    io_caps[u].what, io_caps[u].first, io_caps[u].last,
                    (unsigned long)slot);

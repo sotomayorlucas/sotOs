@@ -263,11 +263,16 @@ typedef struct orch_bootstrap_info {
      * interrupts. The minimal interval containing two ports is not the minimal
      * authority over two ports. Any of these may be 0 if its issue failed; the
      * effect is always less authority, never more. */
-    uint64_t  io_port_lo_slot;       /* 0x0000-0x03F7 */
-    uint64_t  uart_data_port_slot;   /* 0x03F8 only · RX/TX data   · child-visible */
-    uint64_t  io_port_mid_slot;      /* 0x03F9-0x03FC · IER/IIR/LCR/MCR */
-    uint64_t  uart_lsr_port_slot;    /* 0x03FD only · line status  · child-visible */
-    uint64_t  io_port_hi_slot;       /* 0x03FE-0xFFFF */
+    /* H1 (docs/hardening.md) · and orch no longer gets the rest of the space.
+     * The five fragments above still added up to 0x0000-0xFFFF: the 8042 (0x64,
+     * which resets the machine), port 0x92, both PICs, CMOS/NMI and the DMA
+     * controllers were orch's to write.  Now root issues only what orch drives,
+     * one cap per range, and a port outside them resolves to 0 in
+     * orch_io_cap_for_port.  slot 0 = that range was not issued. */
+#define ORCH_IO_PORT_CAPS 12
+    uint64_t  io_port_first[ORCH_IO_PORT_CAPS];
+    uint64_t  io_port_last [ORCH_IO_PORT_CAPS];
+    uint64_t  io_port_slot [ORCH_IO_PORT_CAPS];
     /* Path D · EP that orch sends anomaly events on, badged
      * BADGE_ORCH_ANOMALY_EVENT so anomaly can tell an event from orch apart
      * from one sent by anyone else holding a cap to its event endpoint. This

@@ -20,7 +20,7 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
 
 | # | Propiedad | Capa | Gate / mutante | seL4 | sotKernel |
 |---|---|---|---|---|---|
-| H1 | orch no tiene el `IOPort` de todo el rango: solo 0xCF8-0xCFF, los BAR de virtio y el serial que usa | compartida | — | — | — |
+| H1 | orch no tiene el `IOPort` de todo el rango: solo 0xCF8-0xCFF, los BAR de virtio y el serial que usa | compartida (root distinto en cada rama) | `tools/io-authority-gate.sh` (EMITE + ORCH) / mutante: el rango del PIT ensanchado a 0x0000-0x00FF (FAIL, 6 fugas) | hecho: 11 rangos; falta un cap por BAR acunado despues de enumerar (hoy la ventana 0xC000-0xFFFF) | — |
 | H2 | un invitado Linux que ejecuta `syscall` con un numero del kernel (incluidas las `Debug*`) recibe un fault, nunca el servicio | kernel | `tools/kernel-surface-gate.py` (rdx -1..-40 y rax 1..14) / kernel sin 0007 (FAIL: marcador en el serial y la maquina parada con -14) | hecho 4cfbe028 (kernel 0007), en demo f0b18c94 | PASS sin cambios (la intercepcion se chequea antes del despacho) |
 | H3 | todo registro que el usuario escribe (fs/gs base, rip, rsp, rflags) se valida antes de llegar al kernel; uno no canonico da EPERM/EINVAL, nunca una excepcion del kernel | kernel | `tools/kernel-regs-gate.py` (src/test/kregs) / mutante pendiente: sin 0006 ni la guarda de orch | PASS; lucAs valida rip y muere si WriteRegisters falla | PASS (native: el bucle de rt_sigreturn colgaba orch, arreglado en lucAs) |
 | H4 | `arc4random` regenera la clave antes de 1,6 MB de salida | compartida | — | — | — |

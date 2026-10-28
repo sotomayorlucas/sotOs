@@ -196,19 +196,13 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     /* virtio-blk Phase 2b: root may have placed extra caps (IOPort) into
      * orch's CSpace immediately after the untyped caps.  Advance free_start
      * past any such cap so allocman does not hand out an occupied slot. */
-    /* §5a · FIVE IOPort caps now, not one. Every slot root fills has to be
-     * stepped over or allocman hands it out again -- and the symptom of missing
-     * one is a cap silently overwritten, not an error. Kept as a table so
-     * adding a sixth cannot quietly forget this loop. */
-    {
-        const uint64_t io_slots[] = {
-            bs->io_port_lo_slot, bs->uart_data_port_slot, bs->io_port_mid_slot,
-            bs->uart_lsr_port_slot, bs->io_port_hi_slot,
-        };
-        for (unsigned i = 0; i < sizeof(io_slots)/sizeof(io_slots[0]); ++i) {
-            if (io_slots[i] != 0 && (seL4_CPtr)io_slots[i] >= free_start) {
-                free_start = (seL4_CPtr)io_slots[i] + 1;
-            }
+    /* §5a/H1 · one IOPort cap per range root issued. Every slot root fills has
+     * to be stepped over or allocman hands it out again -- and the symptom of
+     * missing one is a cap silently overwritten, not an error. Reading the
+     * whole io_port_slot[] table means a new range cannot forget this loop. */
+    for (unsigned i = 0; i < ORCH_IO_PORT_CAPS; ++i) {
+        if (bs->io_port_slot[i] != 0 && (seL4_CPtr)bs->io_port_slot[i] >= free_start) {
+            free_start = (seL4_CPtr)bs->io_port_slot[i] + 1;
         }
     }
     /* Path D: root may have placed the anomaly event EP into orch's CSpace.
@@ -672,28 +666,49 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     /* virtio-blk Phase 2b · capture the delegated x86 IOPort cap, then
      * probe PCI bus 0 to discover and identify the virtio-blk device. */
     {
-        /* §5a · orch holds all five fragments and routes each access to the one
-         * that covers the port. It does NOT hold a cap that covers everything
-         * any more, so a port it was never given is a lookup that returns 0 --
-         * an error at the call site rather than a successful access. */
-        extern void orch_set_io_port_caps(seL4_CPtr lo, seL4_CPtr uart_data,
-                                          seL4_CPtr mid, seL4_CPtr uart_lsr,
-                                          seL4_CPtr hi);
-        orch_set_io_port_caps((seL4_CPtr)bs->io_port_lo_slot,
-                              (seL4_CPtr)bs->uart_data_port_slot,
-                              (seL4_CPtr)bs->io_port_mid_slot,
-                              (seL4_CPtr)bs->uart_lsr_port_slot,
-                              (seL4_CPtr)bs->io_port_hi_slot);
-        printf("[orch] IOPort caps from root · lo=%lu data=%lu mid=%lu lsr=%lu hi=%lu\n",
-               (unsigned long)bs->io_port_lo_slot,
-               (unsigned long)bs->uart_data_port_slot,
-               (unsigned long)bs->io_port_mid_slot,
-               (unsigned long)bs->uart_lsr_port_slot,
-               (unsigned long)bs->io_port_hi_slot);
+        /* H1 · orch holds one cap per range it drives and routes each access
+         * to the one that covers the port; a port outside all of them is a
+         * lookup that returns 0 -- an error at the call site. */
+        extern void orch_set_io_port_caps(const uint64_t *first, const uint64_t *last,
+                                          const uint64_t *slot, int n);
+        orch_set_io_port_caps(bs->io_port_first, bs->io_port_last,
+                              bs->io_port_slot, ORCH_IO_PORT_CAPS);
+        for (int k = 0; k < ORCH_IO_PORT_CAPS; ++k)
+            if (bs->io_port_slot[k] != 0)
+                printf("[orch] IOPort 0x%04lx-0x%04lx · slot=%lu\n",
+                       (unsigned long)bs->io_port_first[k],
+                       (unsigned long)bs->io_port_last[k],
+                       (unsigned long)bs->io_port_slot[k]);
+
+        /* H1 · self-test: none of orch's caps reaches the ports it must not
+         * drive.  READS only (status of the 8042, port 0x92, PIC IRR, CMOS
+         * index, DMA): harmless even if one were allowed, and the kernel
+         * refuses an out-of-range port before it touches the bus.  Every
+         * (port, cap) pair has to fail; tools/io-authority-gate.sh checks
+         * allowed=0. */
+        {
+            static const uint16_t forbidden[] = { 0x0000, 0x0020, 0x0064, 0x0070, 0x0092, 0x00A0 };
+            unsigned denied = 0, allowed = 0;
+            for (unsigned f = 0; f < sizeof(forbidden)/sizeof(forbidden[0]); ++f) {
+                for (int k = 0; k < ORCH_IO_PORT_CAPS; ++k) {
+                    if (bs->io_port_slot[k] == 0) continue;
+                    seL4_X86_IOPort_In8_t r =
+                        seL4_X86_IOPort_In8((seL4_CPtr)bs->io_port_slot[k], forbidden[f]);
+                    if (r.error == 0) {
+                        allowed++;
+                        printf("[orch] io-authority LEAK · port 0x%04x via slot %lu\n",
+                               forbidden[f], (unsigned long)bs->io_port_slot[k]);
+                    } else {
+                        denied++;
+                    }
+                }
+            }
+            printf("[orch] io-authority selftest · forbidden ports denied=%u allowed=%u\n",
+                   denied, allowed);
+        }
 
         /* §5a · the PIT moved here from root. It was programmed there off the
-         * full-range cap, which no longer exists; 0x40-0x43 now lives in the lo
-         * fragment, which orch holds. And this is where it belongs anyway: the
+         * full-range cap, which no longer exists; 0x40-0x43 is its own cap now. And this is where it belongs anyway: the
          * ~100 Hz tick exists for orch's lwIP egress pump, which blocks on it.
          * Channel 0, mode 2 rate generator, divisor 11932 = 1193182/100. */
         extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
