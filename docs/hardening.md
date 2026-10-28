@@ -1,0 +1,43 @@
+# Endurecimiento · seL4 primero, sotKernel despues
+
+Cada punto es una **propiedad + un gate + un mutante**, no un parche: el gate prueba la
+propiedad desde donde ataca el adversario (la sesion del atacante, ring 3) y el mutante
+es la version rota que el gate TIENE que atrapar.  Un punto esta **migrado** cuando el
+mismo gate pasa sobre sotKernel (`sotkernel/tools/run_gate_sotk.sh`).
+
+- Rama: `sel4/hardening`, desde `arsenal-eu26-freeze-2026-10-28`.  No entra a
+  `demo/sel4-arsenal-eu` antes de Black Hat Arsenal (7-10 dic 2026) salvo que arregle la
+  estabilidad de la demo.
+- Capa **compartida** (orch, lucAs, daVE, red): el mismo codigo en las dos ramas; migrar es
+  un commit «port de <hash>».
+- Capa **kernel** (configuracion o parche de seL4): en sotKernel se reimplementa; el gate
+  es lo que prueba que quedo equivalente.
+- Ports pendientes entre ramas: `tools/port_status.py [origen] [destino]`.
+
+Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
+
+## Puntos
+
+| # | Propiedad | Capa | Gate / mutante | seL4 | sotKernel |
+|---|---|---|---|---|---|
+| H1 | orch no tiene el `IOPort` de todo el rango: solo 0xCF8-0xCFF, los BAR de virtio y el serial que usa | compartida | — | — | — |
+| H2 | un invitado Linux que ejecuta `syscall` con un numero del kernel (incluidas las `Debug*`) recibe un fault, nunca el servicio | kernel | — | — | — |
+| H3 | todo registro que el usuario escribe (fs/gs base, rip, rsp, rflags) se valida antes de llegar al kernel; uno no canonico da EPERM/EINVAL, nunca una excepcion del kernel | kernel | — | — | — |
+| H4 | `arc4random` regenera la clave antes de 1,6 MB de salida | compartida | — | — | — |
+| H5 | la regla de rafagas de sotGuard mide tiempo, no un contador por evento | compartida | — | — | — |
+| H6 | el DMA de virtio queda confinado por la IOMMU (VT-d): un driver no puede escribir fuera de sus buffers | kernel + drivers | — | — | — |
+| H7 | lo que se presenta corre un kernel de release (sin `KernelDebugBuild`/`Printing`) y los gates detectan los faults del host sin depender de lo que imprime el kernel debug | config | — | — | n/a |
+| H8 | sin SKIM (ADR-005) el arranque comprueba que la CPU no es vulnerable a Meltdown y lo dice | config | — | — | — |
+| H9 | menos parches al kernel fuera de la prueba: 0006 aguas arriba (con OK de Lucas), 0003/0005 contra upstream, la lista en el paper | kernel | — | — | n/a |
+| H10 | una syscall del atacante no cuelga el orch entero: los parsers de red/SSH/TLS fuera del espacio que tiene las caps de orch | compartida | — | — | — |
+
+## Solo sotKernel
+
+| # | Propiedad | Fuente |
+|---|---|---|
+| K1 | borrar la capability de un dispositivo desmapea sus mapeos; `IOPort`/`DevFrame` revocables | `sotkernel/docs/tcb-budget.md` (C5, huecos) |
+| K2 | las llamadas de objetos corren bajo el BKL (hoy no: carrera con SMP) | idem |
+| K3 | el presupuesto de TCB (10000) alcanza para VMX root (3000 previstas) e IOMMU (H6); `user_prog.S`/`smp_stress.c` no cuentan si son de prueba | `tcb-budget.md`, `tools/loc.py` |
+| K4 | L1 (CBMC) sobre las validaciones de `objs.c`, donde estaba el panic de GS base; `MUT_DELETE_ORPHANS` | `tcb-budget.md` |
+| K5 | politica de IBPB por cruce decidida y medida (622 vs 1694 ciclos) | `tcb-budget.md` |
+| K6 | segunda microarquitectura en metal (G1), idealmente AMD | `sotkernel/docs/baremetal.md` |
