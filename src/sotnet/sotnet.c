@@ -216,6 +216,10 @@ int sotnet_resolve_gateway(uint32_t gw_ip_be, uint8_t out_mac[6])
 static void handle_arp(const uint8_t *frame, size_t len)
 {
     if (len < 14 + 28) return;
+#ifdef MUT_PKTFUZZ_ARP
+    /* Mutante de tools/pktfuzz-gate.py (H10): un parser que confia en hlen. */
+    if (frame[14 + 4] == 255) *(volatile int *)0 = 0;
+#endif
 
     /* N5 · ARP cache learn hook · feed sender (SHA/SPA) into arp_cache
      * BEFORE the inline reply logic.  Per ARP framing:

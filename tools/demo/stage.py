@@ -161,6 +161,12 @@ class Stage:
         # El egreso es una decision de despliegue (ver `just sensor`): sin la
         # clave, el arbol usa su default (sintetico).  `on` deja salir a internet
         # de verdad (apk, pip, curl); `guarded` lo deja salir con resguardos.
+        # Argumentos extra de QEMU para un gate (p. ej. tools/pktfuzz-gate.py
+        # engancha un filter-redirector a la cola RX de virtio-net).
+        extra = os.environ.get("SOTOS_DEMO_QEMU_EXTRA", "")
+        if extra:
+            import shlex
+            args += shlex.split(extra)
         egress = os.environ.get("SOTOS_DEMO_EGRESS", "")
         if egress:
             if egress not in ("on", "off", "guarded"):
