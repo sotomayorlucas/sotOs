@@ -426,3 +426,56 @@ el invitado entienda (Windows no trae drivers virtio).  Eso son meses de trabajo
 que el mínimo con el exit escondido sea ≤ 300 y ≤ un tercio del de sin esconder. Mutantes: `MUT_VMX_NO_HIDE` (el invitado ve
 `hypervisor=1`) y `MUT_VMX_NO_TSC` (el invitado ve ~30 900 ticks); los dos quedan atrapados. Se saltea si el host no tiene VT-x anidado
 (`kvm_intel nested != Y`).
+
+## Un Linux de verdad sobre el módulo VMX (2026-10-29)
+
+Segundo paso del spike: de un invitado de juguete a **Linux 6.18.58 (Alpine `vmlinuz-virt`, 12,6 MB) arrancando hasta su `init`**.
+
+**Lo que se construyó**
+- *Ring 0* (módulo opcional, `SOTK_VMX=1`): una API de vCPU (`SOT_OBJ_VM_MAP/SET/GET/RUN`, `include/sotk/abi.h`). Estado completo de la
+  vCPU (segmentos, CR, registros), RAM del invitado bajo EPT desde un Frame del llamador, invitado sin restricción (arranca en
+  modo real o largo). El kernel sirve lo que es solo CPU: CPUID filtrado, los MSR que toca un kernel invitado (los demás dan
+  `#GP` como el hardware), `#UD` para VMX/MWAIT/XSETBV, la ventana de interrupción y la inyección. Devuelve al llamador lo que es un
+  *dispositivo*: E/S, HLT, EPT sin mapear. Una interrupción del host termina la corrida, así el scheduler conserva su tick.
+- *Ring 3* (`root/vmm_main.c`, 538 líneas, **no es TCB**): el VMM. Carga el bzImage y un initramfs, arma `boot_params`, el e820, la
+  GDT y las tablas, y entra por el protocolo de 64 bits (sin firmware). Es la máquina alrededor de la CPU: UART 16550 en COM1, PIC
+  8259, PIT 8254, CMOS. Todo otro puerto lee como unos y descarta lo escrito.
+- El `init` del invitado (`guest/init.c`, estático, 149 líneas) mira la máquina desde dentro y la cuenta por `/dev/kmsg`.
+
+**Tamaño medido del módulo en ring 0: 1070 líneas** (era 506 el spike; `loc.py --modules`). El VMM y el init no cuentan. El hook del
+módulo en `objs.c`/`main.c` (lines bajo `#ifdef SOTK_VMX`) sí está en el total base: 7083 → 7112.
+
+**Qué ve el invitado**
+
+| | |
+|---|---|
+| arranque | 0,55 s de tiempo del invitado hasta el `init`; 2,4 s de pared con QEMU. 95 mil exits de E/S (casi todo el UART del log) y ~900 de CPU atendidos por el kernel |
+| `/proc/cpuinfo` | sin `hypervisor`, sin `vmx`, sin `avx` |
+| CPUID | `hypervisor=0 vmx=0`, hojas `0x40000000` en cero; Linux dice «Booting paravirtualized kernel on bare hardware» |
+| TSC | 2995 MHz, calibrado por la hoja CPUID 0x15 que le servimos (sin PIT ni HPET) |
+| `rdtsc; cpuid; rdtsc` desde un proceso | **mínimo 1000–1500 ticks, media 5700–7400** (sin esconder: 35 000–42 000) |
+
+**Qué falló y se corrigió en el camino** (cada uno lo mostró una medición, no una lectura): un puntero que pisaba la tabla EPT
+(`host_msr = guest_msr + 256` eran 4096 bytes, no media página); la compensación del reloj se calculaba antes de trabajo del host
+que ocurría *después* (cambio de MSR, FPU, y el `vmwrite` del propio offset, que bajo KVM anidado es otro exit): se descuenta ahora
+en el último instante y el costo del `vmwrite` se mide y se resta por adelantado; la hoja `0x80000008` dejaba pasar los bits de
+IBRS/IBPB y Linux leía `SPEC_CTRL`; y el modelo de CPU del host (Meteor Lake) hizo que Linux enlazara el driver de uncore y leyera el
+MSR `0x396`.
+
+**Límites, dichos**
+- **Solo medido bajo KVM anidado.** En metal no se sabe cómo queda el reloj, y el jitter de la media es casi todo del anidado.
+- **La compensación nunca puede dar tiempo negativo**, así que se calibra con el *mínimo* observado: lo que queda por encima del
+  piso (la media) sigue visible. Solo se esconde el costo de CPUID; otros exits (E/S, MSR) no se compensan.
+- Una vCPU, sin APIC ni ACPI ni PCI (`noapic nolapic acpi=off pci=off`), sin disco ni red, 128 MiB, hojas EPT de 4 KiB, E/S de
+  cadena sin decodificar, XSAVE/AVX escondidos (el invitado usa FXSAVE).
+- El modelo de CPU que ve el invitado es el del host: arrastra MSR propios de ese modelo (0x396 se contesta con cero; habrá más).
+  Una persona de CPU distinta arrastraría los suyos.
+- El kernel de Linux no está en el repositorio. `LINUX_BZIMAGE=<bzImage>` activa la etapa de `qemu_test.sh`; esta se probó con
+  `vmlinuz-virt` de `dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/netboot/`, SHA-256
+  `17fbd3efd16f2e7cb1b945f06423b37399ba7d5ac8cdd3665e7f13f363500e85` (el `.sha256` publicado daba 404: no se pudo contrastar más allá de TLS).
+
+**Windows: no se probó, y no se puede con lo que hay.** Hace falta (1) una imagen de Windows (no hay ninguna en el disco, y bajarla
+exige aceptar una licencia), (2) firmware (UEFI/OVMF o BIOS), que espera una plataforma tipo QEMU: ACPI, APIC e IOAPIC, un host
+bridge PCI, HPET o temporizador ACPI, un controlador de disco (AHCI, NVMe o virtio-blk, y Windows no trae drivers virtio),
+una red, y E/S de cadena. Todo eso es modelo de dispositivos en el VMM (usuario, no TCB) y es la parte grande: meses, no días. El
+módulo de ring 0 que existe es necesario pero no suficiente.

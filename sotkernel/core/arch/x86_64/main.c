@@ -115,6 +115,7 @@ paging_selftest(void)
 void	mitigate_init(void);
 #ifdef SOTK_VMX
 void	vmx_selftest(void);
+void	vmx_vm_boot(void);
 #endif
 void	root_run(uint64_t ram_top);
 
@@ -254,6 +255,7 @@ kmain(uint64_t start_info)
 #endif
 #ifdef SOTK_VMX
 	vmx_selftest();
+	vmx_vm_boot();
 #endif
 	cpu_clock_report("before the root task");
 	console_bench_freeze();

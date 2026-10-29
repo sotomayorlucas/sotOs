@@ -145,3 +145,8 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
   (objetivo 100).  Honesto: baja el **mínimo**; la media (300–780) y el máximo (7 000–16 000) siguen visibles, medidos solo bajo KVM
   anidado, y solo se esconde el costo de CPUID.  Falta todo lo de un invitado real (MSR, E/S, EPT, interrupciones, vCPU como objeto):
   estimado, sin medir, 1100–1600 líneas más.  `SOTK_VMX=1`; detalle en `tcb-budget.md`.
+- **K3 · Linux sobre el módulo VMX (2026-10-29).**  Linux 6.18.58 (Alpine `vmlinuz-virt`) arranca hasta su `init` sobre la API de
+  vCPU de sotKernel, con un VMM en ring 3 (538 líneas, fuera del TCB) que hace de UART/PIC/PIT/CMOS.  Ve «bare hardware»: sin
+  `hypervisor`, `vmx` ni `avx`.  Su `rdtsc; cpuid; rdtsc` baja de 35 000–42 000 a un mínimo de 1000–1500 ticks (media 5700–7400),
+  medido solo bajo KVM anidado.  El módulo en ring 0 mide **1070 líneas**.  Windows no se probó: no hay imagen y falta toda la
+  plataforma (firmware, ACPI, APIC, PCI, disco, red).  Detalle y límites en `tcb-budget.md`.

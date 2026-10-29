@@ -1,0 +1,11 @@
+/* vmm_blobs.S -- the guest's kernel and initramfs, as read-only data of the VMM (paths from tools/build_vmm.sh). */
+	.section .rodata
+	.balign	4096
+	.globl	linux_img, linux_img_end, initrd_img, initrd_img_end
+linux_img:
+	.incbin	LINUX_IMG
+linux_img_end:
+	.balign	4096
+initrd_img:
+	.incbin	INITRD_IMG
+initrd_img_end:

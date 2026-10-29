@@ -50,7 +50,7 @@ estado: completo
 **Estado que toca:** lee `RC`; escribe `fail`.
 
 ### `stress`
-`stress() { # desc rc-wanted pattern extra-flags... }`  ·  `qemu_test.sh:183`
+`stress() { # desc rc-wanted pattern extra-flags... }`  ·  `qemu_test.sh:225`
 
 **Qué hace:** construye el kernel con `-DSELFTEST_SMP` más los flags extra a `/tmp/sotk-st.elf` (si no compila: `FAIL · build for: <desc>`), lo arranca con `-cpu max -smp 4` y llama a `expect` con el código y el patrón dados.
 

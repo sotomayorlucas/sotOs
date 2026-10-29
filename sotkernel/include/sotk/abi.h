@@ -202,6 +202,47 @@ struct sot_regs {
 #define SOT_X		4
 
 /* object types (same numbers as the kernel's enum obj_type) */
+/* ---- VMX (the optional module, SOTK_VMX=1): one guest machine with one vCPU.  rsi = the DEVMEM slot in every operation (the authority
+ * to run guests); a kernel without the module answers -SOT_ENOSYS.  The guest's devices are the caller's job: the kernel serves the
+ * exits that are only the CPU (CPUID, MSRs, the interrupt window) and hands back the rest. ---- */
+#define SOT_OBJ_VM_MAP	51	/* rdx = frame slot, r8 = guest-physical address (4 KiB aligned): the frame becomes guest RAM there (EPT, write-back) */
+#define SOT_OBJ_VM_SET	52	/* rdx = struct sot_vm_state *: the vCPU's whole state (segments, control registers, general registers) */
+#define SOT_OBJ_VM_GET	53	/* rdx = struct sot_vm_state *: the same, read back */
+#define SOT_OBJ_VM_RUN	54	/* rdx = struct sot_vm_run *: run the vCPU until something needs the caller; why comes back in *run */
+
+struct sot_vm_seg {
+	uint64_t	base;
+	uint32_t	limit, ar;	/* ar: the VMCS access-rights format (type, S, DPL, P, AVL, L, D/B, G; bit 16 = unusable) */
+	uint16_t	sel, pad[3];
+};
+
+struct sot_vm_state {
+	uint64_t	gpr[16];	/* hardware order: rax rcx rdx rbx rsp rbp rsi rdi r8..r15 */
+	uint64_t	rip, rflags, cr0, cr2, cr3, cr4, efer;
+	struct sot_vm_seg es, cs, ss, ds, fs, gs, ldtr, tr;
+	uint64_t	gdtr_base, idtr_base;
+	uint32_t	gdtr_limit, idtr_limit;
+};
+
+#define SOT_VMEXIT_IO		1	/* the guest did IN or OUT: io_port, io_size, io_in; for OUT io_value is what it wrote */
+#define SOT_VMEXIT_HLT		2	/* the guest executed HLT (rip is already past it) */
+#define SOT_VMEXIT_INTR		3	/* a host interrupt arrived while the guest ran: nothing to do but call again */
+#define SOT_VMEXIT_EPT		4	/* the guest touched a guest-physical address nothing maps: gpa, qual */
+#define SOT_VMEXIT_SHUTDOWN	5	/* triple fault */
+#define SOT_VMEXIT_ERROR	6	/* the module cannot go on: qual = the VMX exit reason (bit 31: the entry itself failed) */
+
+struct sot_vm_run {
+	int32_t		inject;		/* in: an external-interrupt vector to deliver as soon as the guest can take it, or -1 */
+	uint32_t	io_done;	/* in: 1 = the I/O exit last returned is now served (io_value is the result of an IN) */
+	uint64_t	io_value;	/* in: the IN result; out: the OUT value */
+	uint32_t	reason;		/* out: SOT_VMEXIT_* */
+	uint32_t	io_port, io_size, io_in;
+	uint64_t	qual, gpa;
+	uint32_t	injected;	/* out: 1 = the interrupt asked for in `inject` was delivered to the guest during this run */
+	uint32_t	pad;
+	uint64_t	exits_cpu;	/* out: exits the kernel served itself since the last return (CPUID, MSR, ...) */
+};
+
 #define SOT_T_FRAME	1
 #define SOT_T_CNODE	2
 #define SOT_T_TCB	3

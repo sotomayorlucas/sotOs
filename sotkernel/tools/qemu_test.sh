@@ -158,6 +158,48 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
     else
         echo "FAIL · broken VMX root (MUT_VMX_NO_TSC): not caught (hidden: ${hid:-?})"; fail=1
     fi
+    # ---- a real Linux on the VMX module: the VMM (root/vmm_main.c) boots a bzImage with the 64-bit boot protocol and serves its devices.  The
+    # kernel image is not in the repository: LINUX_BZIMAGE=<path to a bzImage> (e.g. Alpine's vmlinuz-virt) turns this stage on.
+    if [ -n "${LINUX_BZIMAGE:-}" ] && [ -r "$LINUX_BZIMAGE" ]; then
+        bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm.elf >/dev/null || fail=1
+        guest_boot() {  # kernel.elf
+            boot "$1" -initrd /tmp/sotk-vmm.elf -enable-kvm -cpu host -smp 1 -m 1024
+        }
+        guest_min() { echo "$1" | grep -a 'rdtsc;cpuid;rdtsc from a Linux process' | sed -E 's/.*min ([0-9]+).*/\1/' | head -1; }
+        SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk.elf >/dev/null || fail=1
+        out=$(guest_boot /tmp/sotk-vmk.elf); RC=$?
+        expect "Linux guest: boots to its init on the VMX module and sees no hypervisor, no VMX and no AVX" 33 "$out" \
+            "Linux version 6\." "init: hello from the Linux guest" "init: /proc/cpuinfo flags: hypervisor absent, vmx absent, avx absent" \
+            "init: CPUID.1:ECX hypervisor=0 vmx=0" "init: CPUID 0x40000000 eax=0" "vmm: the guest asked for a reset: done"
+        if echo "$out" | grep -qaE "unchecked MSR access error|Call Trace|Kernel panic"; then
+            echo "FAIL · Linux guest: its log has an MSR error, a call trace or a panic"; fail=1
+        else
+            echo "OK   · Linux guest: a clean log (no unchecked MSR access, no call trace, no panic)"
+        fi
+        m=$(guest_min "$out")
+        if [ -n "$m" ] && [ "$m" -le 4000 ]; then
+            echo "OK   · Linux guest: rdtsc;cpuid;rdtsc costs a process $m ticks at best (the exit costs ~35000 as it is)"
+        else
+            echo "FAIL · Linux guest: the exit's cost is not hidden from a process (best: ${m:-?}, wanted <= 4000)"; fail=1
+        fi
+        SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VMX_NO_HIDE >/dev/null || fail=1
+        out=$(guest_boot /tmp/sotk-vmkm.elf); RC=$?
+        if echo "$out" | grep -qa "init: /proc/cpuinfo flags: hypervisor PRESENT"; then
+            echo "OK   · broken VMX root (MUT_VMX_NO_HIDE): the Linux guest sees the hypervisor: caught"
+        else
+            echo "FAIL · broken VMX root (MUT_VMX_NO_HIDE) with a Linux guest: not caught"; fail=1
+        fi
+        SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VMX_NO_TSC >/dev/null || fail=1
+        out=$(guest_boot /tmp/sotk-vmkm.elf); RC=$?
+        m=$(guest_min "$out")
+        if [ -n "$m" ] && [ "$m" -gt 4000 ]; then
+            echo "OK   · broken VMX root (MUT_VMX_NO_TSC): a Linux process sees the exit's cost ($m ticks): caught"
+        else
+            echo "FAIL · broken VMX root (MUT_VMX_NO_TSC) with a Linux guest: not caught (best: ${m:-?})"; fail=1
+        fi
+    else
+        echo "SKIP · Linux guest on the VMX module: set LINUX_BZIMAGE=<bzImage> to run it"
+    fi
 elif [ "${QEMU_KVM:-0}" = 1 ]; then
     echo "SKIP · VMX root: this host has no nested VT-x (kvm_intel nested != Y)"
 fi

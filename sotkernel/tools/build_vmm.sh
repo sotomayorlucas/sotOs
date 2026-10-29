@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Build the VMM (root/vmm_main.c) with a Linux guest: a bzImage and the initramfs built from guest/init.c.
+#   build_vmm.sh <bzImage> [out.elf]          the VMM is the root task of a kernel built with SOTK_VMX=1
+set -euo pipefail
+cd "$(dirname "$0")/.."
+LINUX="$(realpath "${1:?usage: build_vmm.sh <bzImage> [out.elf]}")"
+OUT="${2:-/tmp/sotk-vmm.elf}"
+OBJ=$(mktemp -d); trap 'rm -rf "$OBJ"' EXIT
+CF=(-target x86_64-unknown-none-elf -ffreestanding -fPIE -mno-red-zone -mno-sse -mno-mmx -mno-avx
+    -fno-stack-protector -fno-builtin -Wall -Wextra -Werror -Wvla -O2 -Iinclude -Ilibsot)
+clang -target x86_64-unknown-none-elf -ffreestanding -fno-pic -fno-pie -nostdlib -static -fno-stack-protector -fno-builtin -O2 \
+    -Wall -Wextra -Werror -mno-sse -mno-mmx -c guest/init.c -o "$OBJ/ginit.o"
+ld -static -nostdlib --build-id=none -o "$OBJ/ginit.elf" "$OBJ/ginit.o"
+python3 tools/make_initramfs.py "$OBJ/ginit.elf" "$OBJ/initrd.cpio"
+clang "${CF[@]}" -c root/start.S -o "$OBJ/start.o"
+clang "${CF[@]}" -c root/vmm_main.c -o "$OBJ/vmm_main.o"
+clang "${CF[@]}" -DLINUX_IMG="\"$LINUX\"" -DINITRD_IMG="\"$OBJ/initrd.cpio\"" -c root/vmm_blobs.S -o "$OBJ/vmm_blobs.o"
+ld -T root/root.ld -z max-page-size=4096 -nostdlib -static -o "$OUT" "$OBJ/start.o" "$OBJ/vmm_main.o" "$OBJ/vmm_blobs.o"
+echo "built $OUT ($(stat -c %s "$OUT") bytes)"

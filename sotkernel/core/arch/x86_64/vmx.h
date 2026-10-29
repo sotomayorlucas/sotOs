@@ -18,6 +18,9 @@ extern char vmx_exit_entry[];				/* the host RIP of every VM exit */
 extern const uint8_t vmx_guest_start[], vmx_guest_end[];	/* vmx_guest.S: the 64-bit guest program */
 
 void	vmx_selftest(void);				/* boot: bring up VMX, run the guest, check what it saw */
+void	vmx_vm_boot(void);				/* boot, before the allocator freezes: the memory SOT_OBJ_VM_* needs */
+int64_t	vmx_vm_map(uint64_t phys, uint64_t bytes, uint64_t gpa);
+int64_t	vmx_vm_op(uint64_t op, uint64_t uptr);	/* SOT_OBJ_VM_SET / GET / RUN */
 
 #endif /* __ASSEMBLER__ */
 #endif /* SOTK_VMX_H */

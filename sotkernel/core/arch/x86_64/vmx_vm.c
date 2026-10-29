@@ -1,0 +1,608 @@
+/*
+ * vmx_vm.c -- the guest machine as an object a user task can drive: one VM, one vCPU, its RAM mapped from frames the caller owns.
+ *
+ * The kernel serves what is only the CPU: CPUID (with the hypervisor hidden), the MSRs a guest kernel touches, the interrupt window,
+ * the instructions a CPU without VMX would not have (#UD).  What is a DEVICE -- port I/O, memory the EPT does not map, an idle CPU
+ * (HLT) -- is returned to the caller, whose job is to be the machine around the CPU.  SOT_OBJ_VM_* in include/sotk/abi.h.
+ * Interrupts are delivered one at a time, when the guest can take them (the window exit); a host interrupt ends a run so the
+ * scheduler keeps its tick.  Not here yet: more than one vCPU, VPID, string I/O, MMIO decoding, the guest's own XSAVE state.
+ */
+#include <stddef.h>
+#include <stdint.h>
+#include <sotk/abi.h>
+
+#include "cpu.h"
+#include "mem.h"
+#include "uspace.h"
+#include "vmx.h"
+#include "vmx_priv.h"
+#include "../../bootalloc.h"
+#include "../../kassert.h"
+#include "../../kprintf.h"
+
+extern uint64_t tsc_hz;
+
+#define EPT_PAGES	128
+#define NMSR		6
+#define MSR_PAT		0x277
+
+struct msr_ent {
+	uint32_t index, rsv;
+	uint64_t val;
+};
+static const uint32_t msr_idx[NMSR] = { 0xC0000081, 0xC0000082, 0xC0000083, 0xC0000084, 0xC0000102, MSR_PAT };
+#define HOST_KGS	4		/* the entry of the host list that changes with the running thread */
+
+static struct {
+	int ready, on, state_set, launched;
+	uint32_t *vmxon_region, *vmcs;
+	uint8_t *msr_bitmap;
+	struct msr_ent *guest_msr, *host_msr;
+	uint64_t *ept_pool, *ept_root;
+	unsigned ept_used;
+	struct vmx_gregs g;
+	uint64_t cr2, offset;
+	uint32_t proc_base, entry_base;
+	int pending;			/* external-interrupt vector waiting for the guest to be able to take it, or -1 */
+	uint32_t proc_cur, entry_cur;	/* what the VMCS holds now, so an entry does not rewrite what did not change */
+	uint64_t cr3_cur, hmin, wmin;	/* wmin: the smallest time the TSC-offset vmwrite took (under nested VMX it is itself an exit) */
+		/* the smallest time seen between a resume and the next CPUID exit: the exit's cost the guest can see */
+	int intr_set;
+	int window;
+	int io_pending;
+	uint32_t io_size, io_in, io_len;
+	uint8_t guest_fpu[512] __attribute__((aligned(16)));
+	uint8_t host_fpu[512] __attribute__((aligned(16)));
+} vm;
+
+/* the boot-time half: memory the module needs, before the allocator is frozen */
+void
+vmx_vm_boot(void)
+{
+	uint32_t r[4];
+
+	cpuid(1, 0, r);
+	if (!(r[2] & (1u << 5)))
+		return;
+	vm.vmxon_region = boot_alloc(4096, 4096);
+	vm.vmcs = boot_alloc(4096, 4096);
+	vm.msr_bitmap = boot_alloc(4096, 4096);
+	vm.guest_msr = boot_alloc(4096, 4096);
+	vm.host_msr = vm.guest_msr + 128;			/* both lists in one page: 256 entries of 16 B; the host list is the second half */
+	vm.ept_pool = boot_alloc((uint64_t)EPT_PAGES * 4096, 4096);
+	vm.ept_root = vm.ept_pool;
+	vm.ept_used = 1;
+	vm.pending = -1;
+	vm.hmin = vm.wmin = ~0ULL;
+	vm.ready = 1;
+}
+
+static void
+clear_msr_bit(uint32_t msr, int write)
+{
+	uint32_t off = (msr >= 0xC0000000u ? 1024 : 0) + (write ? 2048 : 0), bit = msr & 0x1FFF;
+
+	vm.msr_bitmap[off + bit / 8] &= (uint8_t)~(1u << (bit % 8));
+}
+
+/* The guest touches these MSRs without an exit: the CPU swaps them (VMCS fields, or the entry/exit lists), so they are real. */
+static const uint32_t passthrough[] = { 0x174, 0x175, 0x176, 0xC0000080, 0xC0000100, 0xC0000101, 0xC0000102,
+	0xC0000081, 0xC0000082, 0xC0000083, 0xC0000084, MSR_PAT };
+
+static int
+vm_up(void)
+{
+	uint64_t basic, fc;
+
+	if (vm.on)
+		return 0;
+	if (!vm.ready)
+		return -SOT_ENOSYS;
+	fc = rdmsr(0x3A);
+	if (!(fc & 1))
+		wrmsr(0x3A, fc | 5);
+	else if (!(fc & 4))
+		return -SOT_ENOSYS;
+	basic = rdmsr(0x480);
+	vmx_use_true = (basic >> 55) & 1;
+	*vm.vmxon_region = *vm.vmcs = (uint32_t)basic & 0x7FFFFFFF;
+	__asm__ volatile("mov %0, %%cr0" :: "r"(fixed(read_cr0(), 0x486, 0x487)));
+	write_cr4(fixed(read_cr4() | (1ULL << 13), 0x488, 0x489));
+	if (vmxon(v2p(vm.vmxon_region)))
+		return -SOT_ENOSYS;
+	if (vmclear(v2p(vm.vmcs)) || vmptrld(v2p(vm.vmcs)))
+		return -SOT_ENOSYS;
+
+	vmx_ctl_bad = 0;
+	vmwrite(F_PIN, ctl(0x48D, 0x481, 1u << 0));						/* external-interrupt exiting */
+	vm.proc_base = ctl(0x48E, 0x482, (1u << 3) | (1u << 7) | (1u << 24) | (1u << 28) | (1u << 31));	/* TSC offset, HLT, all I/O, MSR bitmap, secondary */
+	vmwrite(F_PROC, vm.proc_base);
+	vmwrite(F_PROC2, ctl(0x48B, 0x48B, (1u << 1) | (1u << 7)));				/* EPT, unrestricted guest */
+	vmwrite(F_EXIT_CTL, ctl(0x48F, 0x483, (1u << 9) | (1u << 20) | (1u << 21)));	/* 64-bit host, save and load EFER */
+	vm.entry_base = ctl(0x490, 0x484, 1u << 15);						/* load EFER; bit 9 (64-bit guest) follows the guest's EFER */
+	if (vmx_ctl_bad)
+		return -SOT_ENOSYS;
+
+	for (unsigned i = 0; i < 4096; i++)
+		vm.msr_bitmap[i] = 0xFF;
+	for (unsigned i = 0; i < sizeof(passthrough) / sizeof(passthrough[0]); i++) {
+		clear_msr_bit(passthrough[i], 0);
+		clear_msr_bit(passthrough[i], 1);
+	}
+	vmwrite(0x2004, v2p(vm.msr_bitmap));
+	for (unsigned i = 0; i < NMSR; i++) {
+		vm.guest_msr[i] = (struct msr_ent){ .index = msr_idx[i], .val = msr_idx[i] == MSR_PAT ? 0x0007040600070406ULL : 0 };
+		vm.host_msr[i] = (struct msr_ent){ .index = msr_idx[i], .val = rdmsr(msr_idx[i]) };
+	}
+	vmwrite(0x2006, v2p(vm.guest_msr));							/* exit: store the guest's */
+	vmwrite(0x2008, v2p(vm.host_msr));							/* exit: load the host's */
+	vmwrite(0x200A, v2p(vm.guest_msr));							/* entry: load the guest's */
+	vmwrite(F_EXIT_MSR_STORE, NMSR);
+	vmwrite(F_EXIT_MSR_LOAD, NMSR);
+	vmwrite(F_ENTRY_MSR_LOAD, NMSR);
+
+	vmwrite(F_EXC_BITMAP, 0);								/* the guest handles its own exceptions */
+	vmwrite(F_PF_MASK, 0);
+	vmwrite(F_PF_MATCH, 0);
+	vmwrite(F_CR3_COUNT, 0);
+	vmwrite(F_ENTRY_INTR, 0);
+	vmwrite(F_EPTP, v2p(vm.ept_root) | 6 | (3ULL << 3));
+	vmwrite(F_TSC_OFFSET, 0);
+	vmwrite(F_LINK, ~0ULL);
+	vmwrite(F_CR0_MASK, 0);
+	vmwrite(F_CR4_MASK, 1ULL << 13);							/* the guest reads CR4.VMXE as 0 */
+	vmwrite(F_CR0_SHADOW, 0);
+	vmwrite(F_CR4_SHADOW, 0);
+	vmx_host_state();
+	vm.guest_fpu[0] = 0x7F;									/* FCW 0x037F, MXCSR 0x1F80: the state of a reset FPU */
+	vm.guest_fpu[1] = 0x03;
+	*(uint32_t *)(vm.guest_fpu + 24) = 0x1F80;
+	vm.on = 1;
+	return 0;
+}
+
+static uint64_t *
+ept_next(uint64_t *tab, unsigned idx)
+{
+	uint64_t *n;
+
+	if (!(tab[idx] & 7)) {
+		if (vm.ept_used >= EPT_PAGES)
+			return NULL;
+		n = vm.ept_pool + (uint64_t)vm.ept_used++ * 512;
+		tab[idx] = v2p(n) | 7;
+		return n;
+	}
+	return p2v(tab[idx] & 0x000FFFFFFFFFF000ULL);
+}
+
+static int64_t
+ept_map(uint64_t gpa, uint64_t phys, uint64_t bytes)
+{
+	if ((gpa | phys | bytes) & 0xFFF || gpa >= (1ULL << 39) || bytes == 0)
+		return -SOT_EINVAL;
+	for (uint64_t o = 0; o < bytes; o += 4096) {
+		uint64_t g = gpa + o, *l3 = ept_next(vm.ept_root, (g >> 39) & 511), *l2, *l1;
+
+		l2 = l3 ? ept_next(l3, (g >> 30) & 511) : NULL;
+		l1 = l2 ? ept_next(l2, (g >> 21) & 511) : NULL;
+		if (l1 == NULL)
+			return -SOT_ENOMEM;
+		l1[(g >> 12) & 511] = (phys + o) | 7 | (6ULL << 3) | (1ULL << 6);	/* rwx, write-back, ignore the guest's PAT: it is RAM */
+	}
+	if (vm.launched) {
+		struct { uint64_t eptp, zero; } desc = { 0, 0 };
+
+		__asm__ volatile("invept %0, %1" :: "m"(desc), "r"(2ULL) : "memory", "cc");	/* all contexts */
+	}
+	return 0;
+}
+
+int64_t
+vmx_vm_map(uint64_t phys, uint64_t bytes, uint64_t gpa)
+{
+	int64_t r = vm_up();
+
+	return r < 0 ? r : ept_map(gpa, phys, bytes);
+}
+
+static void
+inject_exc(unsigned vector, int has_err)
+{
+	vm.intr_set = 1;
+	vmwrite(F_ENTRY_INTR, 0x80000000u | (3u << 8) | vector | (has_err ? 1u << 11 : 0));
+	if (has_err)
+		vmwrite(0x4018, 0);
+}
+
+/* How much of a CPUID exit to hide beyond the time the handler itself took: the hardware's part (the transition, the MSR lists), which
+ * only a measurement tells -- first the selftest's, then the smallest gap seen between a resume and the next CPUID exit, less what
+ * the guest itself ran in between. */
+#define GUEST_SLACK	100
+static uint64_t
+cpuid_extra(void)
+{
+	if (vm.hmin == ~0ULL)
+		return vmx_cpuid_extra;
+	return vm.hmin > VMX_TARGET_TICKS + GUEST_SLACK ? vm.hmin - VMX_TARGET_TICKS - GUEST_SLACK : 0;
+}
+
+static void
+advance(void)
+{
+	vmwrite(F_G_RIP, vmread(F_G_RIP) + vmread(F_INSTR_LEN));
+}
+
+/* What CPUID tells a guest kernel: the CPU as it is, minus the hypervisor, VMX, the APIC, XSAVE and the other things this module
+ * does not virtualise.  A mask per register, so that a feature nobody thought of is hidden by default. */
+static void
+vm_cpuid(struct vmx_gregs *g)
+{
+	uint32_t leaf = (uint32_t)g->rax, sub = (uint32_t)g->rcx, r[4], hmax[4];
+
+	cpuid(0, 0, hmax);
+	if (leaf >= 0x40000000u && leaf <= 0x400000FFu) {
+		r[0] = r[1] = r[2] = r[3] = 0;
+	} else if (leaf == 0x15) {					/* TSC frequency: crystal = the TSC itself, ratio 1/1 */
+		r[0] = 1; r[1] = 1; r[2] = (uint32_t)tsc_hz; r[3] = 0;
+	} else if (leaf == 0x16) {
+		r[0] = (uint32_t)(tsc_hz / 1000000); r[1] = r[0]; r[2] = 100; r[3] = 0;
+	} else {
+		cpuid(leaf, sub, r);
+		switch (leaf) {
+		case 0:
+			if (r[0] > 0x16)
+				r[0] = 0x16;
+			break;
+		case 1: {
+			uint32_t seen = r[2] & ((1u << 31) | (1u << 5));
+
+			(void)seen;
+			r[1] = (r[1] & 0xFFFF) | (1u << 16);			/* APIC id 0, one logical processor */
+			r[2] &= (1u << 0) | (1u << 1) | (1u << 9) | (1u << 13) | (1u << 19) | (1u << 20) | (1u << 22) | (1u << 23) | (1u << 25) | (1u << 30);
+			r[3] &= (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 8) | (1u << 11) |
+			    (1u << 13) | (1u << 15) | (1u << 16) | (1u << 17) | (1u << 19) | (1u << 23) | (1u << 24) | (1u << 25) | (1u << 26);
+#ifdef MUT_VMX_NO_HIDE
+			r[2] |= seen;						/* the defect: the hypervisor and VMX bits stay */
+#endif
+			break;
+		}
+		case 4:
+			r[0] &= 0x00003FFFu;					/* no core or thread sharing */
+			break;
+		case 7:
+			if (sub == 0) {
+				r[0] = 0;
+				r[1] &= (1u << 0) | (1u << 3) | (1u << 7) | (1u << 8) | (1u << 9) | (1u << 18) | (1u << 19) | (1u << 20) | (1u << 23);
+				r[2] = r[3] = 0;
+			} else {
+				r[0] = r[1] = r[2] = r[3] = 0;
+			}
+			break;
+		case 0x80000000u:
+			if (r[0] > 0x80000008u)
+				r[0] = 0x80000008u;
+			break;
+		case 0x80000001u:
+			r[2] &= (1u << 0) | (1u << 5) | (1u << 8);
+			r[3] &= (1u << 11) | (1u << 20) | (1u << 26) | (1u << 29);
+			break;
+		case 0x80000007u:
+			r[0] = r[1] = r[2] = 0;
+			r[3] &= 1u << 8;					/* invariant TSC */
+			break;
+		case 0x80000008u:
+			r[1] = r[2] = r[3] = 0;					/* no IBPB/IBRS/STIBP/SSBD bits: nothing to program, no SPEC_CTRL to read */
+			break;
+		case 2: case 0x80000002u: case 0x80000003u: case 0x80000004u:
+			break;
+		default:
+			r[0] = r[1] = r[2] = r[3] = 0;				/* thermal, perfmon, topology, XSAVE, ...: not offered */
+		}
+		if (leaf > hmax[0] && leaf < 0x80000000u)
+			r[0] = r[1] = r[2] = r[3] = 0;
+	}
+	g->rax = r[0];
+	g->rbx = r[1];
+	g->rcx = r[2];
+	g->rdx = r[3];
+}
+
+/* returns 1 and fills *v if the guest may read it; 0 = #GP */
+static int
+vm_rdmsr(uint32_t msr, uint64_t *v)
+{
+	switch (msr) {
+	case 0x10: *v = rdtsc() + vm.offset; return 1;
+	case 0x8B: case 0x17: *v = 0; return 1;			/* microcode revision; platform id */
+	case 0x396: *v = 0; return 1;				/* Meteor Lake's uncore PMU: the model the guest sees is the host's, so its driver binds; nothing behind it */
+	case 0x1A0: *v = 0x1801; return 1;			/* fast strings; no BTS, no PEBS */
+	}
+	return 0;
+}
+
+static int
+vm_wrmsr(uint32_t msr, uint64_t v)
+{
+	switch (msr) {
+	case 0x10: vm.offset = v - rdtsc(); vmwrite(F_TSC_OFFSET, vm.offset); return 1;
+	case 0x8B: case 0x1A0: return 1;
+	}
+	return 0;
+}
+
+static void
+state_to_vmcs(const struct sot_vm_state *s)
+{
+	static const int32_t gmap[16] = { 0, 1, 2, 3, -1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };	/* gpr[] index -> vmx_gregs index (rsp lives in the VMCS) */
+	uint64_t *g = (uint64_t *)&vm.g;
+	const struct sot_vm_seg *sg = &s->es;
+
+	for (int i = 0; i < 16; i++)
+		if (gmap[i] >= 0)
+			g[gmap[i]] = s->gpr[i];
+	vmwrite(F_G_RSP, s->gpr[4]);
+	vmwrite(F_G_RIP, s->rip);
+	vmwrite(F_G_RFLAGS, (s->rflags & 0x3F7FD7) | 2);
+	vm.cr2 = s->cr2;
+	vmwrite(F_G_CR0, (s->cr0 | (rdmsr(0x486) & ~0x80000001ULL)) & rdmsr(0x487));	/* PE and PG are free: the guest is unrestricted */
+	vmwrite(F_G_CR3, s->cr3);
+	vmwrite(F_G_CR4, fixed(s->cr4, 0x488, 0x489));
+	vmwrite(F_G_EFER, s->efer);
+	vmwrite(F_G_DR7, 0x400);
+	for (int n = 0; n < 8; n++, sg++) {
+		vmwrite(G_SEL(n), sg->sel);
+		vmwrite(G_BASE(n), sg->base);
+		vmwrite(G_LIMIT(n), sg->limit);
+		vmwrite(G_AR(n), sg->ar);
+	}
+	vmwrite(F_G_GDTR_BASE, s->gdtr_base);
+	vmwrite(F_G_GDTR_LIMIT, s->gdtr_limit);
+	vmwrite(F_G_IDTR_BASE, s->idtr_base);
+	vmwrite(F_G_IDTR_LIMIT, s->idtr_limit);
+	vmwrite(F_G_INTERRUPTIBILITY, 0);
+	vmwrite(F_G_ACTIVITY, 0);
+	vmwrite(0x6822, 0);						/* pending debug exceptions */
+	vmwrite(0x482A, 0);						/* the guest's SYSENTER MSRs */
+	vmwrite(0x6824, 0);
+	vmwrite(0x6826, 0);
+	vm.state_set = 1;
+}
+
+static void
+state_from_vmcs(struct sot_vm_state *s)
+{
+	static const int32_t gmap[16] = { 0, 1, 2, 3, -1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
+	const uint64_t *g = (const uint64_t *)&vm.g;
+	struct sot_vm_seg *sg = &s->es;
+
+	for (int i = 0; i < 16; i++)
+		s->gpr[i] = gmap[i] >= 0 ? g[gmap[i]] : vmread(F_G_RSP);
+	s->rip = vmread(F_G_RIP);
+	s->rflags = vmread(F_G_RFLAGS);
+	s->cr0 = vmread(F_G_CR0);
+	s->cr2 = vm.cr2;
+	s->cr3 = vmread(F_G_CR3);
+	s->cr4 = vmread(F_G_CR4);
+	s->efer = vmread(F_G_EFER);
+	for (int n = 0; n < 8; n++, sg++) {
+		sg->sel = (uint16_t)vmread(G_SEL(n));
+		sg->base = vmread(G_BASE(n));
+		sg->limit = (uint32_t)vmread(G_LIMIT(n));
+		sg->ar = (uint32_t)vmread(G_AR(n));
+	}
+	s->gdtr_base = vmread(F_G_GDTR_BASE);
+	s->gdtr_limit = (uint32_t)vmread(F_G_GDTR_LIMIT);
+	s->idtr_base = vmread(F_G_IDTR_BASE);
+	s->idtr_limit = (uint32_t)vmread(F_G_IDTR_LIMIT);
+}
+
+static int64_t
+vm_run(uint64_t uptr)
+{
+	struct sot_vm_run run;
+	uint64_t cpu_exits = 0, t_exit = 0, t_resume = 0;
+	int comp = 0, timed = 0;
+
+	if (!vm.state_set)
+		return -SOT_EINVAL;
+	if (copy_from_user(&run, uptr, sizeof(run)) != 0)
+		return -SOT_EFAULT;
+	if (run.io_done && vm.io_pending) {
+		uint64_t m = vm.io_size == 1 ? 0xFFULL : vm.io_size == 2 ? 0xFFFFULL : 0xFFFFFFFFULL;
+
+		if (vm.io_in)
+			vm.g.rax = vm.io_size == 4 ? (run.io_value & m) : ((vm.g.rax & ~m) | (run.io_value & m));
+		vmwrite(F_G_RIP, vmread(F_G_RIP) + vm.io_len);
+		vm.io_pending = 0;
+	}
+	if (run.inject >= 0 && run.inject < 256)
+		vm.pending = run.inject;
+	run.reason = 0;
+	run.injected = 0;
+	for (;;) {
+		uint64_t reason, qual, t_in;
+		int rc;
+
+		if (vm.pending >= 0) {					/* an external interrupt: now if the guest can take it, else when it can */
+			int can = (vmread(F_G_RFLAGS) & 0x200) && !(vmread(F_G_INTERRUPTIBILITY) & 3) && !vm.intr_set;
+
+			if (can) {
+				vmwrite(F_ENTRY_INTR, 0x80000000u | (uint32_t)vm.pending);
+				vm.intr_set = 1;
+				vm.pending = -1;
+				run.injected = 1;
+				vm.window = 0;
+			} else {
+				vm.window = 1;
+			}
+		}
+		{
+			uint32_t proc = vm.proc_base | (vm.window ? 1u << 2 : 0);
+			uint64_t cr3 = read_cr3() & ~(1ULL << 63);
+			uint32_t ent = vm.entry_base | ((vmread(F_G_EFER) & (1ULL << 10)) ? 1u << 9 : 0);
+
+			if (proc != vm.proc_cur) {
+				vmwrite(F_PROC, proc);
+				vm.proc_cur = proc;
+			}
+			if (cr3 != vm.cr3_cur) {
+				vmwrite(F_H_CR3, cr3);
+				vm.cr3_cur = cr3;
+			}
+			if (ent != vm.entry_cur) {
+				vmwrite(F_ENTRY_CTL, ent);
+				vm.entry_cur = ent;
+			}
+			vm.host_msr[HOST_KGS].val = rdmsr(0xC0000102);
+		}
+		__asm__ volatile("fxsave64 %0" : "=m"(vm.host_fpu));
+		__asm__ volatile("fxrstor64 %0" :: "m"(vm.guest_fpu));
+		__asm__ volatile("mov %0, %%cr2" :: "r"(vm.cr2));
+#ifdef MUT_VMX_NO_TSC
+		comp = 0;
+#endif
+		if (comp) {					/* the CPUID exit's time, hidden at the last moment: everything this entry did counts */
+			uint64_t t1 = rdtsc();
+
+			/* ...including the write that carries it: under nested VMX that vmwrite is an exit too, and it happens after the
+			 * subtraction was computed, so its (smallest observed) cost is subtracted in advance */
+			vm.offset -= (t1 - t_exit) + (vm.wmin == ~0ULL ? 0 : vm.wmin) + cpuid_extra();
+			vmwrite(F_TSC_OFFSET, vm.offset);
+			t_resume = rdtsc();
+			if (t_resume - t1 < vm.wmin)
+				vm.wmin = t_resume - t1;
+			comp = 0;
+			timed = 1;
+		} else {
+			timed = 0;
+		}
+		rc = vm.launched ? vmx_resume(&vm.g) : vmx_launch(&vm.g);
+		__asm__ volatile("mov %%cr2, %0" : "=r"(vm.cr2));
+		__asm__ volatile("fxsave64 %0" : "=m"(vm.guest_fpu));
+		__asm__ volatile("fxrstor64 %0" :: "m"(vm.host_fpu));
+		if (rc) {
+			run.reason = SOT_VMEXIT_ERROR;
+			run.qual = (1ULL << 32) | vmread(F_INSTR_ERR);
+			break;
+		}
+		vm.launched = 1;
+		t_in = rdtsc();
+		reason = vmread(F_REASON);
+		qual = vmread(F_QUALIFICATION);
+		if (reason & (1u << 31)) {				/* the entry failed on the guest state */
+			run.reason = SOT_VMEXIT_ERROR;
+			run.qual = reason | 1ULL << 40;
+			break;
+		}
+		if (vm.intr_set) {
+			vmwrite(F_ENTRY_INTR, 0);
+			vm.intr_set = 0;
+		}
+		switch ((uint32_t)reason & 0xFFFF) {
+		case 1:
+			run.reason = SOT_VMEXIT_INTR;
+			break;
+		case 7:							/* interrupt window: the loop injects */
+			vm.window = 0;
+			cpu_exits++;
+			continue;
+		case 10:
+			if (timed && t_in - t_resume < vm.hmin)
+				vm.hmin = t_in - t_resume;
+			vm_cpuid(&vm.g);
+			advance();
+			comp = 1;
+			t_exit = t_in;
+			cpu_exits++;
+			continue;
+		case 31: {
+			uint64_t v;
+
+			if (vm_rdmsr((uint32_t)vm.g.rcx, &v)) {
+				vm.g.rax = (uint32_t)v;
+				vm.g.rdx = v >> 32;
+				advance();
+			} else {
+				inject_exc(13, 1);
+			}
+			cpu_exits++;
+			continue;
+		}
+		case 32:
+			if (vm_wrmsr((uint32_t)vm.g.rcx, (vm.g.rdx << 32) | (uint32_t)vm.g.rax))
+				advance();
+			else
+				inject_exc(13, 1);
+			cpu_exits++;
+			continue;
+		case 12:
+			advance();
+			run.reason = SOT_VMEXIT_HLT;
+			break;
+		case 13: case 54:					/* INVD, WBINVD */
+			__asm__ volatile("wbinvd" ::: "memory");
+			advance();
+			cpu_exits++;
+			continue;
+		case 18: case 19: case 20: case 21: case 22: case 23: case 24: case 25: case 26: case 27:
+		case 36: case 39: case 55:				/* VMCALL, VMX instructions, MWAIT, MONITOR, XSETBV: not on this CPU */
+			inject_exc(6, 0);
+			cpu_exits++;
+			continue;
+		case 30:
+			if (qual & 0x10) {				/* string I/O: not decoded */
+				run.reason = SOT_VMEXIT_ERROR;
+				run.qual = 30 | 1ULL << 41;
+				break;
+			}
+			vm.io_size = (uint32_t)(qual & 7) + 1;
+			vm.io_in = (qual >> 3) & 1;
+			vm.io_len = (uint32_t)vmread(F_INSTR_LEN);
+			vm.io_pending = 1;
+			run.reason = SOT_VMEXIT_IO;
+			run.io_port = (uint32_t)(qual >> 16) & 0xFFFF;
+			run.io_size = vm.io_size;
+			run.io_in = vm.io_in;
+			run.io_value = vm.g.rax & (vm.io_size == 1 ? 0xFFULL : vm.io_size == 2 ? 0xFFFFULL : 0xFFFFFFFFULL);
+			break;
+		case 48:
+			run.reason = SOT_VMEXIT_EPT;
+			run.qual = qual;
+			run.gpa = vmread(0x2400);
+			break;
+		case 2:
+			run.reason = SOT_VMEXIT_SHUTDOWN;
+			break;
+		default:
+			run.reason = SOT_VMEXIT_ERROR;
+			run.qual = reason;
+		}
+		break;
+	}
+	run.exits_cpu = cpu_exits;
+	return copy_to_user(uptr, &run, sizeof(run)) == 0 ? 0 : -SOT_EFAULT;
+}
+
+int64_t
+vmx_vm_op(uint64_t op, uint64_t uptr)
+{
+	struct sot_vm_state st;
+	int64_t r = vm_up();
+
+	if (r < 0)
+		return r;
+	switch (op) {
+	case SOT_OBJ_VM_SET:
+		if (copy_from_user(&st, uptr, sizeof(st)) != 0)
+			return -SOT_EFAULT;
+		state_to_vmcs(&st);
+		return 0;
+	case SOT_OBJ_VM_GET:
+		state_from_vmcs(&st);
+		return copy_to_user(uptr, &st, sizeof(st)) == 0 ? 0 : -SOT_EFAULT;
+	case SOT_OBJ_VM_RUN:
+		return vm_run(uptr);
+	}
+	return -SOT_EINVAL;
+}

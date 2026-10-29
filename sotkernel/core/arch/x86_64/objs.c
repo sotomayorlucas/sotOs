@@ -39,6 +39,9 @@
 #include "smp.h"
 #include "sync.h"
 #include "uspace.h"
+#ifdef SOTK_VMX
+#include "vmx.h"
+#endif
 #include "../../arena.h"
 #include "../../bootalloc.h"
 #include "../../kassert.h"
@@ -1538,6 +1541,31 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		r = (int64_t)((cyc / tsc_hz) * 1000000000ULL + (cyc % tsc_hz) * 1000000000ULL / tsc_hz);
 		break;
 	}
+#ifdef SOTK_VMX
+	case SOT_OBJ_VM_MAP:
+	case SOT_OBJ_VM_SET:
+	case SOT_OBJ_VM_GET:
+	case SOT_OBJ_VM_RUN: {
+		struct kobj *o;
+
+		s = slot_at(cur, a1);
+		if (s == NULL || s->type != CS_DEVMEM) {		/* the authority to run guests is the one to name device memory */
+			r = -SOT_EPERM;
+			break;
+		}
+		if (op == SOT_OBJ_VM_MAP) {
+			d = slot_at(cur, a2);
+			if (obj_cap(d) == NULL || (o = k_lookup(d->cid)) == NULL || o->k_type != T_FRAME) {
+				r = -SOT_EINVAL;
+				break;
+			}
+			r = vmx_vm_map(pool_paddr + o->k_off, o->k_size, a3);
+		} else {
+			r = vmx_vm_op(op, a2);
+		}
+		break;
+	}
+#endif
 	case SOT_OBJ_FRAME_ADDR: {
 		struct kobj *o;
 
