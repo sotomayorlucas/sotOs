@@ -92,7 +92,9 @@ static struct {
 static void pic_line(unsigned irq, int level);
 
 /* a byte arrives on COM1's receiver (the guest's "keyboard", through the serial console) */
-static void __attribute__((unused))
+static unsigned rx_poll;
+
+static void
 uart_rx_push(uint8_t b)
 {
 	uart.rx[uart.rx_tail++ & 15] = b;
@@ -652,6 +654,7 @@ _start_c(const struct sot_bootinfo *bi)
 		}
 		pit_poll();
 		apic_poll();
+		if ((++rx_poll & 63) == 0) { int c = host_serial_getc(); if (c >= 0) uart_rx_push(c == '\n' ? '\r' : (uint8_t)c); }
 #ifdef VMM_HOOKBIOS
 		if (ide_read_seen && !hooked)
 			hook_bios();

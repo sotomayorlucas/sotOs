@@ -150,3 +150,10 @@ blk_read(uint64_t lba512, void *dst, unsigned nsect)
 	}
 	return 0;
 }
+
+/* a byte typed on the host's COM1 (the operator's keyboard), or -1 */
+int
+host_serial_getc(void)
+{
+	return (inb(0x3FD) & 1) ? (int)(inb(0x3F8) & 0xFF) : -1;
+}
