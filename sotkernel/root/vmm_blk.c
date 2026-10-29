@@ -151,9 +151,14 @@ blk_read(uint64_t lba512, void *dst, unsigned nsect)
 	return 0;
 }
 
-/* a byte typed on the host's COM1 (the operator's keyboard), or -1 */
+/* a byte typed on the host's COM1 (the operator's keyboard), or -1 (also when the capability does not reach the port) */
 int
 host_serial_getc(void)
 {
-	return (inb(0x3FD) & 1) ? (int)(inb(0x3F8) & 0xFF) : -1;
+	int64_t lsr = sot_obj(SOT_OBJ_IOPORT_IN, IOP, 0x3FD, 1, 0), d;
+
+	if (lsr < 0 || !(lsr & 1) || lsr == 0xFF)
+		return -1;
+	d = sot_obj(SOT_OBJ_IOPORT_IN, IOP, 0x3F8, 1, 0);
+	return d < 0 ? -1 : (int)(d & 0xFF);
 }

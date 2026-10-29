@@ -52,6 +52,11 @@ static int64_t arena(uint64_t dst, uint64_t pages) { return sot_obj(SOT_OBJ_AREN
 static int64_t frame(uint64_t arena_slot, uint64_t pages, uint64_t dst) { return sot_obj(SOT_OBJ_RETYPE, arena_slot, SOT_T_FRAME, pages, dst); }
 
 /* ---- the console: COM1's transmitter, line by line ---- */
+#ifdef VMM_MODE_BIOS
+#define GUEST_SECS 3600		/* an installer is run by hand: no short leash */
+#else
+#define GUEST_SECS 120
+#endif
 static char sbuf[120];
 static unsigned sn;
 
@@ -706,8 +711,31 @@ _start_c(const struct sot_bootinfo *bi)
 		switch (run.reason) {
 		case SOT_VMEXIT_IO:
 			exits_user++;
+#ifdef VMM_HOOKBIOS
+			if ((exits_user & 0x3FFF) == 0) { sot_puts("vmm: exits "); sot_puthex(exits_user); sot_puts(" port "); sot_puthex(run.io_port); sot_puts("\n"); }
+#endif
 			last_port = run.io_port;
 			port_hist[run.io_port & 0xFFFF]++;
+#ifdef VMM_HOOKBIOS
+			if (hooked && exits_user < 3000 && (run.io_port == 0x1016 || run.io_port == 0x101A || run.io_port == 0x1010 || run.io_port == 0x1013 || run.io_port == 0x1015)) {
+				static uint32_t seen[64]; static unsigned nseen;
+				struct sot_vm_state g;
+
+				if (sot_obj(SOT_OBJ_VM_GET, DEVMEM, (uint64_t)&g, 0, 0) == 0) {
+					uint8_t *sp = ram + g.ss.base + (g.gpr[4] & 0xFFFF);
+					uint32_t key = (run.io_port << 20) ^ (sp[6] | sp[7] << 8 | sp[8] << 16 | (uint32_t)sp[9] << 24);
+					unsigned k;
+
+					for (k = 0; k < nseen && seen[k] != key; k++)
+						;
+					if (k == nseen && nseen < 64) {
+						seen[nseen++] = key;
+						sot_puts("vmm: BIOS call port "); sot_puthex(run.io_port); sot_puts(" ax "); sot_puthex(run.io_value & 0xFFFF);
+						sot_puts(" from "); sot_puthex(sp[8] | sp[9] << 8); sot_puts(":"); sot_puthex(sp[6] | sp[7] << 8); sot_puts("\n");
+					}
+				}
+			}
+#endif
 			if (run.io_str & 1) {							/* INS / OUTS: as many elements as the guest asked for */
 				uint64_t n = 0;
 				int64_t stride = (run.io_str & 4) ? -(int64_t)run.io_size : (int64_t)run.io_size;
@@ -750,7 +778,7 @@ _start_c(const struct sot_bootinfo *bi)
 			while (!guest_done && inflight < 0 && apic_pending() < 0 && !(apic_extint_ok() && pic_pending() >= 0)) {
 				pit_poll();
 				apic_poll();
-				if (rdtsc() - t0 > tsc_hz * 120)
+				if (rdtsc() - t0 > tsc_hz * GUEST_SECS)
 					die("the guest has been idle too long", 0);
 			}
 			break;
@@ -779,8 +807,8 @@ _start_c(const struct sot_bootinfo *bi)
 			dump_state();
 			sot_exit(2);
 		}
-		if (rdtsc() - t0 > tsc_hz * 120)
-			die("the guest did not finish in 120 s", iter);
+		if (rdtsc() - t0 > tsc_hz * GUEST_SECS)
+			die("the guest did not finish in time", iter);
 	}
 	serial_flush();
 	for (unsigned v = 0; v < 256; v++)
