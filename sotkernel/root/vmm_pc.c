@@ -1,0 +1,449 @@
+/*
+ * vmm_pc.c -- the rest of a PC's motherboard, as much as a BIOS and an OS probe for: PCI configuration space (an i440FX host
+ * bridge, a PIIX3 ISA bridge, a PIIX3 IDE function), the CMOS memory registers, the keyboard controller, port 0x92, the PIT's
+ * channel 2 behind port 0x61, the BIOS debug port, and fw_cfg (the firmware's window to the VM's configuration).
+ *
+ * Every probe that finds nothing reads as all ones.  Config space is plain bytes with a few read-only ranges and BARs that size the
+ * way real ones do (write ones, read back the mask).
+ */
+#include "vmm.h"
+
+extern void vmm_console_putc(char c);
+extern uint64_t guest_ram_bytes;
+extern int guest_done;
+
+/* ---- PCI configuration mechanism #1 ---- */
+struct pcidev {
+	uint8_t cfg[256];
+	uint32_t bar_size[6];						/* 0 = no BAR; I/O BARs are sized in bytes */
+	int present;
+};
+static struct pcidev pdev[3];						/* 0: host bridge, 1: ISA bridge, 2: IDE */
+static uint32_t cf8;
+
+static void
+put16(uint8_t *c, unsigned o, uint16_t v)
+{
+	c[o] = (uint8_t)v;
+	c[o + 1] = (uint8_t)(v >> 8);
+}
+
+static void
+pci_init(void)
+{
+	struct pcidev *h = &pdev[0], *i = &pdev[1], *d = &pdev[2];
+
+	h->present = 1;
+	put16(h->cfg, 0, 0x8086); put16(h->cfg, 2, 0x1237);			/* i440FX */
+	h->cfg[8] = 2; h->cfg[0xB] = 6;						/* host bridge */
+	h->cfg[0x72] = 0x02;							/* SMRAM: closed */
+	i->present = 1;
+	put16(i->cfg, 0, 0x8086); put16(i->cfg, 2, 0x7000);			/* PIIX3 ISA */
+	i->cfg[0xA] = 1; i->cfg[0xB] = 6; i->cfg[0xE] = 0x80;			/* ISA bridge, multi-function */
+	i->cfg[0x60] = i->cfg[0x61] = i->cfg[0x62] = i->cfg[0x63] = 0x80;	/* PIRQ routing: disabled */
+	d->present = 1;
+	put16(d->cfg, 0, 0x8086); put16(d->cfg, 2, 0x7010);			/* PIIX3 IDE */
+	d->cfg[9] = 0x80; d->cfg[0xA] = 1; d->cfg[0xB] = 1;			/* IDE, legacy ports, bus master */
+	d->cfg[0x20] = 1;							/* BAR4: I/O */
+	d->bar_size[4] = 16;
+	d->cfg[0x3D] = 1;
+}
+
+static struct pcidev *
+pci_find(uint32_t addr)
+{
+	unsigned bus = (addr >> 16) & 0xFF, devfn = (addr >> 8) & 0xFF;
+
+	if (!(addr & 0x80000000u) || bus != 0)
+		return NULL;
+	if (devfn == 0x00)
+		return &pdev[0];
+	if (devfn == 0x08)
+		return &pdev[1];
+	if (devfn == 0x09)
+		return &pdev[2];
+	return NULL;
+}
+
+static uint32_t
+pci_cfg_read(unsigned size)
+{
+	struct pcidev *p = pci_find(cf8);
+	unsigned reg = cf8 & 0xFC, sub = 0;
+	uint32_t v = 0;
+
+	if (p == NULL)
+		return size == 1 ? 0xFF : size == 2 ? 0xFFFF : 0xFFFFFFFFu;
+	(void)sub;
+	for (unsigned k = 0; k < 4; k++)
+		v |= (uint32_t)p->cfg[reg + k] << (8 * k);
+	return v;
+}
+
+static void
+pci_cfg_write(unsigned off, unsigned size, uint32_t v)
+{
+	struct pcidev *p = pci_find(cf8);
+	unsigned base = cf8 & 0xFC, reg = base + off;
+
+	if (p == NULL)
+		return;
+	if (size == 4 && off == 0 && base >= 0x10 && base < 0x28) {		/* a BAR, written whole: it sizes the way a real one does */
+		unsigned n = (base - 0x10) / 4;
+
+		if (p->bar_size[n]) {
+			v = (v & (~(p->bar_size[n] - 1) & 0xFFFFFFFCu)) | 1;
+			for (unsigned k = 0; k < 4; k++)
+				p->cfg[base + k] = (uint8_t)(v >> (8 * k));
+		}
+		return;
+	}
+	for (unsigned k = 0; k < size; k++) {
+		unsigned r = reg + k;
+
+		if (r < 4 || (r >= 6 && r < 0x10) || (r >= 0x10 && r < 0x28) || (r >= 0x30 && r < 0x34) || r == 0x3D)
+			continue;						/* ids, status, class, header, BARs, the expansion ROM BAR (none here), interrupt pin */
+		p->cfg[r] = (uint8_t)(v >> (8 * k));
+	}
+}
+
+uint32_t pci_bar4(void) { return (pdev[2].cfg[0x20] | pdev[2].cfg[0x21] << 8) & 0xFFFC; }
+
+/* ---- CMOS ---- */
+static uint8_t cmos_idx;
+
+static uint32_t
+cmos_read(void)
+{
+	uint64_t mib = guest_ram_bytes >> 20;
+	uint64_t ext = mib > 1 ? (mib - 1) * 1024 : 0;			/* KiB above 1 MiB */
+	uint64_t above16 = mib > 16 ? (mib - 16) * 16 : 0;		/* 64 KiB units above 16 MiB */
+
+	if (ext > 0xFFFF)
+		ext = 0xFFFF;
+	if (above16 > 0xFFFF)
+		above16 = 0xFFFF;
+	switch (cmos_idx & 0x7F) {
+	case 0: case 2: return 0x00;
+	case 4: return 0x12;
+	case 6: return 0x05;
+	case 7: return 0x29;
+	case 8: return 0x10;
+	case 9: return 0x26;
+	case 0x0A: return 0x26;
+	case 0x0B: return 0x02;
+	case 0x0D: return 0x80;
+	case 0x14: return 0x06;						/* equipment: FPU, no floppy */
+	case 0x15: return 0x80;						/* base memory 640 KiB */
+	case 0x16: return 0x02;
+	case 0x17: case 0x30: return (uint32_t)ext & 0xFF;
+	case 0x18: case 0x31: return (uint32_t)(ext >> 8) & 0xFF;
+	case 0x34: return (uint32_t)above16 & 0xFF;
+	case 0x35: return (uint32_t)(above16 >> 8) & 0xFF;
+	case 0x32: return 0x20;
+	}
+	return 0;
+}
+
+/* ---- the keyboard controller (i8042) and its keyboard ---- */
+static uint8_t kq[16], kq_head, kq_tail, kcfg = 0x45, kexpect;
+
+static void kpush(uint8_t b) { kq[kq_tail++ & 15] = b; }
+
+static uint32_t
+i8042_read(uint32_t port)
+{
+	if (port == 0x64)
+		return (kq_head != kq_tail ? 1u : 0u) | 4u;			/* output buffer full, system flag */
+	return kq_head != kq_tail ? kq[kq_head++ & 15] : 0;
+}
+
+static void
+i8042_write(uint32_t port, uint8_t v)
+{
+	if (port == 0x64) {
+		switch (v) {
+		case 0xAA: kpush(0x55); break;				/* self-test */
+		case 0x20: kpush(kcfg); break;
+		case 0x60: kexpect = 0x60; break;
+		case 0xAB: kpush(0x00); break;				/* port 1 test */
+		case 0xD1: kexpect = 0xD1; break;
+		case 0xD0: kpush(0x03); break;
+		case 0xC0: kpush(0x00); break;
+		case 0xFE: guest_done = 1; break;			/* CPU reset pulse */
+		}
+		return;
+	}
+	if (kexpect == 0x60) {
+		kcfg = v;
+		kexpect = 0;
+	} else if (kexpect == 0xD1) {
+		kexpect = 0;
+		if (!(v & 1))
+			guest_done = 1;
+	} else if (kexpect == 0xED || kexpect == 0xF3) {
+		kexpect = 0;
+		kpush(0xFA);
+	} else {
+		switch (v) {
+		case 0xFF: kpush(0xFA); kpush(0xAA); break;		/* reset */
+		case 0xF2: kpush(0xFA); kpush(0xAB); kpush(0x83); break;
+		case 0xED: case 0xF3: kexpect = v; kpush(0xFA); break;
+		case 0xEE: kpush(0xEE); break;
+		default: kpush(0xFA);
+		}
+	}
+}
+
+/* ---- the PIT's channel 2 and port 0x61 ---- */
+#define PIT_HZ	1193182ULL
+static struct {
+	int mode, access, hi_next, gate, loaded;
+	uint32_t count;
+	uint8_t lo;
+	uint64_t start;
+} p2;
+static uint8_t port61;
+
+static int
+out2(void)
+{
+	uint64_t el, per;
+
+	if (!p2.loaded || !p2.gate)
+		return p2.mode == 0 ? 0 : 1;
+	per = (uint64_t)p2.count * tsc_hz / PIT_HZ;
+	el = rdtsc() - p2.start;
+	if (p2.mode == 3 || p2.mode == 2) {
+		uint64_t half = per ? per / 2 : 1;
+
+		return ((el / half) & 1) == 0;
+	}
+	return el >= per;
+}
+
+void
+pit2_ctl(uint8_t v)
+{
+	p2.access = (v >> 4) & 3;
+	p2.mode = (v >> 1) & 7;
+	if (p2.mode >= 6)
+		p2.mode -= 4;
+	p2.hi_next = 0;
+	p2.loaded = 0;
+}
+
+void
+pit2_write(uint8_t v)
+{
+	uint32_t c = p2.count;
+
+	if (p2.access == 1) {
+		c = v;
+	} else if (p2.access == 2) {
+		c = (uint32_t)v << 8;
+	} else if (!p2.hi_next) {
+		p2.lo = v;
+		p2.hi_next = 1;
+		return;
+	} else {
+		c = p2.lo | ((uint32_t)v << 8);
+		p2.hi_next = 0;
+	}
+	p2.count = c ? c : 65536;
+	p2.loaded = 1;
+	p2.start = rdtsc();
+}
+
+uint32_t
+pit2_read(void)
+{
+	uint64_t el = rdtsc() - p2.start, per = (uint64_t)p2.count * tsc_hz / PIT_HZ, left;
+
+	if (!p2.loaded || per == 0)
+		return 0;
+	left = el >= per ? 0 : (per - el) * PIT_HZ / tsc_hz;
+	return (uint32_t)left & 0xFF;
+}
+
+/* ---- fw_cfg ---- */
+static uint16_t fw_sel;
+static uint32_t fw_pos;
+static uint8_t fw_scratch[64];
+
+/* the files: selector 0x20 + index; the directory (selector 0x19) lists them, all numbers big-endian */
+#define FW_MAXFILES	16
+static struct { char name[56]; const uint8_t *data; uint32_t len; } fw_file[FW_MAXFILES];
+static unsigned fw_nfiles;
+static uint8_t fw_dir[4 + FW_MAXFILES * 64];
+
+void
+fwcfg_add(const char *name, const uint8_t *data, uint32_t len)
+{
+	unsigned i;
+
+	if (fw_nfiles == FW_MAXFILES)
+		return;
+	for (i = 0; i < 55 && name[i]; i++)
+		fw_file[fw_nfiles].name[i] = name[i];
+	fw_file[fw_nfiles].data = data;
+	fw_file[fw_nfiles].len = len;
+	fw_nfiles++;
+}
+
+static const uint8_t *
+fw_item(uint16_t sel, uint32_t *len)
+{
+	*len = 0;
+	switch (sel) {
+	case 0x0000: memcpy(fw_scratch, "QEMU", 4); *len = 4; return fw_scratch;
+	case 0x0001: fw_scratch[0] = 1; fw_scratch[1] = fw_scratch[2] = fw_scratch[3] = 0; *len = 4; return fw_scratch;	/* the traditional interface only */
+	case 0x0005: case 0x000F: fw_scratch[0] = 1; fw_scratch[1] = 0; *len = 2; return fw_scratch;		/* one CPU */
+	case 0x0003: {								/* RAM size */
+		uint64_t b = guest_ram_bytes;
+
+		for (unsigned k = 0; k < 8; k++)
+			fw_scratch[k] = (uint8_t)(b >> (8 * k));
+		*len = 8;
+		return fw_scratch;
+	}
+	case 0x0019: {								/* the directory */
+		memset(fw_dir, 0, sizeof(fw_dir));
+		fw_dir[0] = (uint8_t)(fw_nfiles >> 24); fw_dir[1] = (uint8_t)(fw_nfiles >> 16);
+		fw_dir[2] = (uint8_t)(fw_nfiles >> 8); fw_dir[3] = (uint8_t)fw_nfiles;
+		for (unsigned f = 0; f < fw_nfiles; f++) {
+			uint8_t *e = fw_dir + 4 + f * 64;
+			uint16_t id = (uint16_t)(0x20 + f);
+
+			e[0] = (uint8_t)(fw_file[f].len >> 24); e[1] = (uint8_t)(fw_file[f].len >> 16);
+			e[2] = (uint8_t)(fw_file[f].len >> 8); e[3] = (uint8_t)fw_file[f].len;
+			e[4] = (uint8_t)(id >> 8); e[5] = (uint8_t)id;
+			memcpy(e + 8, fw_file[f].name, 56);
+		}
+		*len = 4 + fw_nfiles * 64;
+		return fw_dir;
+	}
+	}
+	if (sel >= 0x20 && sel < 0x20u + fw_nfiles) {
+		*len = fw_file[sel - 0x20].len;
+		return fw_file[sel - 0x20].data;
+	}
+	return NULL;
+}
+
+/* ---- the dispatch ---- */
+int
+pc_io_in(uint32_t port, uint32_t size, uint32_t *v)
+{
+	if (port == 0xCF8) {
+		*v = cf8;
+		return 1;
+	}
+	if (port >= 0xCFC && port <= 0xCFF) {
+		uint32_t w = pci_cfg_read(size);
+
+		*v = (size >= 4 ? w : (w >> ((port - 0xCFC) * 8)) & (size == 1 ? 0xFFu : 0xFFFFu));
+		if (pci_find(cf8) == NULL)
+			*v = size == 1 ? 0xFF : size == 2 ? 0xFFFF : 0xFFFFFFFFu;
+		return 1;
+	}
+	if (port == 0x60 || port == 0x64) {
+		*v = i8042_read(port);
+		return 1;
+	}
+	if (port == 0x92) {
+		*v = 0x02;							/* A20 enabled */
+		return 1;
+	}
+	if (port == 0x61) {
+		*v = (port61 & 0x0F) | (out2() ? 0x20u : 0) | ((rdtsc() >> 14) & 1 ? 0x10u : 0);
+		return 1;
+	}
+	if (port == 0x42) {
+		*v = pit2_read();
+		return 1;
+	}
+	if (port == 0x510 || port == 0x511) {
+		uint32_t len;
+		const uint8_t *d = fw_item(fw_sel, &len);
+
+		*v = (port == 0x511 && d && fw_pos < len) ? d[fw_pos++] : 0;
+		if (port == 0x510)
+			*v = fw_sel;
+		return 1;
+	}
+	if (port == 0x402) {
+		*v = 0xE9;							/* the BIOS debug port reads back its signature */
+		return 1;
+	}
+	if (port == 0x71) {
+		*v = cmos_read();
+		return 1;
+	}
+	return 0;
+}
+
+uint32_t bios_calls[256], bios_last_ax[256];
+
+int
+pc_io_out(uint32_t port, uint32_t size, uint32_t v)
+{
+	if (port >= 0x1000 && port < 0x1100) {					/* a hooked BIOS call: which, and with what AX */
+		bios_calls[port & 0xFF]++;
+		bios_last_ax[port & 0xFF] = v;
+		return 1;
+	}
+	if (port == 0xCF8) {
+		cf8 = v;
+		return 1;
+	}
+	if (port >= 0xCFC && port <= 0xCFF) {
+		pci_cfg_write(port - 0xCFC, size, v);
+		return 1;
+	}
+	if (port == 0x60 || port == 0x64) {
+		i8042_write(port, (uint8_t)v);
+		return 1;
+	}
+	if (port == 0x92) {
+		if (v & 1)
+			guest_done = 1;						/* fast reset */
+		return 1;
+	}
+	if (port == 0x61) {
+		int was = (port61 & 1) != 0;
+
+		port61 = (uint8_t)v;
+		p2.gate = v & 1;
+		if (!was && p2.gate)
+			p2.start = rdtsc();					/* a rising gate starts the count */
+		return 1;
+	}
+	if (port == 0x42) {
+		pit2_write((uint8_t)v);
+		return 1;
+	}
+	if (port == 0x510) {
+		fw_sel = (uint16_t)v;
+		fw_pos = 0;
+		return 1;
+	}
+	if (port == 0x402) {
+		vmm_console_putc((char)v);
+		return 1;
+	}
+	if (port == 0x70) {
+		cmos_idx = (uint8_t)v;
+		return 1;
+	}
+	return 0;
+}
+
+void
+pc_init(void)
+{
+	static const uint8_t sercon[2] = { 0xF8, 0x03 };			/* COM1: SeaBIOS (and what boots from it) writes its screen there */
+
+	pci_init();
+	fwcfg_add("etc/sercon-port", sercon, sizeof(sercon));
+}

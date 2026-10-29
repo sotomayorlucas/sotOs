@@ -516,3 +516,19 @@ en COM1.
 **La imagen:** Windows 10 Enterprise LTSC 2021 de evaluación (build 19044.1288), 4 898 582 528 bytes, SHA-256
 `e4ab2e3535be5748252a8d5d57539a6e59be8d6726345ee10e7afd2cb89fefb5`, bajada de `go.microsoft.com/fwlink/p/?LinkID=2195404` con tu
 autorización; está en `/home/lucas/sotOs/media/`, fuera de cualquier repositorio, y no se versiona ni se publica.
+
+## Hacia Windows, paso 2: una PC de verdad bajo el VMM (2026-10-29)
+
+Hecho (VMM en anillo 3, el módulo VMX crece de 1114 a 1148 líneas): bus PCI (mecanismo 1: i440FX, PIIX3, IDE PIIX3), CMOS, i8042, fw_cfg,
+IDE PIO con ATAPI sobre el virtio-blk del anfitrión (la ISO se lee en ejecución: 4,9 GB no caben embebidos), E/S de cadenas, hojas EPT de
+2 MiB y SeaBIOS (`etc/sercon-port`: consola por COM1). SeaBIOS arranca un CD El Torito propio (ticks y teclado verificados) y carga el
+`bootmgr` de la ISO de Windows 10 LTSC 2021 de evaluación (solo local, ver `media/`).
+
+**No hecho, dicho con todas las letras: Windows no pasó de `bootmgr`.** Queda en un bucle de `int 16h AX=1100h` + `int 1Ah AX=0` (más de
+120 s, 5,9 M salidas de E/S). La misma ISO en QEMU con VGA llega al logo de Windows sin tocar teclas, así que el bucle no es el «press any
+key» a secas. Sospechas sin probar: falta de VGA/VBE (`int 10h AX=4F00` se llama y no hay BIOS de video), RSDP/ACPI no entregados por
+`etc/table-loader`, o una espera calibrada con el PIT/TSC. Sigue: cargador ACPI de fw_cfg, VGA con VBE, DSDT completo, IRQ14 por el PIC
+esclavo, RAM de 2 GB.
+
+Pruebas: `qemu_test.sh` con `QEMU_KVM=1` y `LINUX_BZIMAGE=` sigue en verde (Linux llega a su init, sin hipervisor visible; mutantes
+atrapados). Los ayudantes de depuración (`HOOKBIOS=1`, `AUTOKEY=1` en `build_vmm.sh`) quedan detrás de banderas y no entran a la imagen normal.

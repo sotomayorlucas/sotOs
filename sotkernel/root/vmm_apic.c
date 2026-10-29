@@ -24,6 +24,14 @@ lapic_enabled(void)
 
 int apic_active(void) { return lapic_enabled(); }
 
+/* Does the 8259's INTR line reach the CPU?  With the local APIC off, directly.  With it on, only through LINT0 programmed as ExtINT
+ * (the "virtual wire" a BIOS sets up) and not masked. */
+int
+apic_extint_ok(void)
+{
+	return !lapic_enabled() || (!(L(0x350) & 0x10000) && ((L(0x350) >> 8) & 7) == 7);
+}
+
 void
 apic_init(void)
 {

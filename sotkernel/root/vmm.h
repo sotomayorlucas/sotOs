@@ -25,7 +25,8 @@ void *memcpy(void *d, const void *s, size_t n);
 #define LAPIC_BASE	0xFEE00000ULL
 #define IOAPIC_BASE	0xFEC00000ULL
 void		apic_init(void);
-int		apic_active(void);			/* the guest enabled its local APIC */
+int		apic_active(void);
+int		apic_extint_ok(void);			/* the 8259 can interrupt the CPU (LAPIC off, or LINT0 is an unmasked ExtINT) */			/* the guest enabled its local APIC */
 void		apic_poll(void);			/* time-driven events: the LAPIC timer */
 int		apic_pending(void);			/* a vector the guest can take now, or -1 */
 void		apic_taken(int vec);			/* it was injected */
@@ -37,9 +38,27 @@ void		ioapic_write(uint32_t off, uint32_t v);
 void		ioapic_irq(unsigned gsi, int level);	/* a device line changes */
 
 /* vmm_mmio.c: an EPT exit on a device's memory */
+int		guest_gva_to_gpa(const struct sot_vm_run *r, uint64_t va, uint64_t *pa);	/* through the guest's own page tables (or flat) */
 int		mmio_exit(const struct sot_vm_run *run, struct sot_vm_run *next);	/* 0 = served (next says how to resume) */
 
 /* vmm_acpi.c: the tables, in guest memory; returns the RSDP's guest-physical address */
 uint64_t	acpi_build(void);
+
+/* vmm_blk.c: the VMM's disk (a virtio-blk of the host machine) */
+int		blk_init(void);				/* 0, or negative: no such device */
+uint64_t	blk_bytes(void);
+int		blk_read(uint64_t lba512, void *dst, unsigned nsect);
+
+/* vmm_pc.c: PCI, CMOS, the keyboard controller, fw_cfg, ports 0x61/0x92/0x402; vmm_ide.c: the IDE channels.  io handlers return 1 if the port is theirs. */
+void		pc_init(void);
+int		pc_io_in(uint32_t port, uint32_t size, uint32_t *v);
+int		pc_io_out(uint32_t port, uint32_t size, uint32_t v);
+void		fwcfg_add(const char *name, const uint8_t *data, uint32_t len);	/* publish a file to the firmware */
+void		pit2_ctl(uint8_t v);
+void		pit2_write(uint8_t v);
+uint32_t	pit2_read(void);
+void		ide_init(int have_cd);
+int		ide_io_in(uint32_t port, uint32_t size, uint32_t *v);
+int		ide_io_out(uint32_t port, uint32_t size, uint32_t v);
 
 #endif /* VMM_H */

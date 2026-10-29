@@ -1559,7 +1559,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 				r = -SOT_EINVAL;
 				break;
 			}
-			r = vmx_vm_map(pool_paddr + o->k_off, o->k_size, a3);
+			r = a4 < o->k_size ? vmx_vm_map(pool_paddr + o->k_off + a4, o->k_size - a4, a3) : -SOT_EINVAL;	/* a4: where in the frame to start */
 		} else {
 			r = vmx_vm_op(op, a2);
 		}

@@ -9,3 +9,8 @@ linux_img_end:
 initrd_img:
 	.incbin	INITRD_IMG
 initrd_img_end:
+	.balign	4096
+	.globl	bios_img, bios_img_end
+bios_img:
+	.incbin	BIOS_IMG
+bios_img_end:

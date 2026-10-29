@@ -51,7 +51,7 @@ static struct {
 	uint32_t pt_shift;
 	int window;
 	int io_pending;
-	uint32_t io_size, io_in, io_len;
+	uint32_t io_size, io_in, io_len, io_str, io_asz;
 	uint8_t guest_fpu[512] __attribute__((aligned(16)));
 	uint8_t host_fpu[512] __attribute__((aligned(16)));
 } vm;
@@ -188,14 +188,22 @@ ept_map(uint64_t gpa, uint64_t phys, uint64_t bytes)
 {
 	if ((gpa | phys | bytes) & 0xFFF || gpa >= (1ULL << 39) || bytes == 0)
 		return -SOT_EINVAL;
-	for (uint64_t o = 0; o < bytes; o += 4096) {
-		uint64_t g = gpa + o, *l3 = ept_next(vm.ept_root, (g >> 39) & 511), *l2, *l1;
+	for (uint64_t o = 0; o < bytes;) {
+		uint64_t g = gpa + o, p = phys + o, *l3 = ept_next(vm.ept_root, (g >> 39) & 511), *l2, *l1;
 
 		l2 = l3 ? ept_next(l3, (g >> 30) & 511) : NULL;
-		l1 = l2 ? ept_next(l2, (g >> 21) & 511) : NULL;
+		if (l2 == NULL)
+			return -SOT_ENOMEM;
+		if (!((g | p) & 0x1FFFFF) && bytes - o >= 0x200000) {		/* 2 MiB aligned on both sides: one large page */
+			l2[(g >> 21) & 511] = p | 7 | (6ULL << 3) | (1ULL << 6) | (1ULL << 7);
+			o += 0x200000;
+			continue;
+		}
+		l1 = ept_next(l2, (g >> 21) & 511);
 		if (l1 == NULL)
 			return -SOT_ENOMEM;
-		l1[(g >> 12) & 511] = (phys + o) | 7 | (6ULL << 3) | (1ULL << 6);	/* rwx, write-back, ignore the guest's PAT: it is RAM */
+		l1[(g >> 12) & 511] = p | 7 | (6ULL << 3) | (1ULL << 6);	/* rwx, write-back, ignore the guest's PAT: it is RAM */
+		o += 4096;
 	}
 	if (vm.launched) {
 		struct { uint64_t eptp, zero; } desc = { 0, 0 };
@@ -406,6 +414,24 @@ state_from_vmcs(struct sot_vm_state *s)
 	s->idtr_limit = (uint32_t)vmread(F_G_IDTR_LIMIT);
 }
 
+/* The guest as the monitor needs it to decode what it asked for: control registers, general registers, the instruction's length */
+static void
+fill_state(struct sot_vm_run *run)
+{
+	const uint64_t *g = (const uint64_t *)&vm.g;
+	static const int32_t gmap[16] = { 0, 1, 2, 3, -1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
+
+	run->rip = vmread(F_G_RIP);
+	run->cr0 = vmread(F_G_CR0);
+	run->cr3 = vmread(F_G_CR3);
+	run->cr4 = vmread(F_G_CR4);
+	run->efer = vmread(F_G_EFER);
+	run->instr_len = (uint32_t)vmread(F_INSTR_LEN);
+	run->cs_ar = (uint32_t)vmread(G_AR(1));
+	for (int i = 0; i < 16; i++)
+		run->gpr[i] = gmap[i] >= 0 ? g[gmap[i]] : vmread(F_G_RSP);
+}
+
 static int64_t
 vm_run(uint64_t uptr)
 {
@@ -420,9 +446,27 @@ vm_run(uint64_t uptr)
 	if (run.io_done && vm.io_pending) {
 		uint64_t m = vm.io_size == 1 ? 0xFFULL : vm.io_size == 2 ? 0xFFFFULL : 0xFFFFFFFFULL;
 
-		if (vm.io_in)
-			vm.g.rax = vm.io_size == 4 ? (run.io_value & m) : ((vm.g.rax & ~m) | (run.io_value & m));
-		vmwrite(F_G_RIP, vmread(F_G_RIP) + vm.io_len);
+		if (vm.io_str & 1) {				/* INS/OUTS: the monitor did io_value elements */
+			uint64_t n = run.io_value, step = n * vm.io_size, am = vm.io_asz == 2 ? ~0ULL : vm.io_asz == 1 ? 0xFFFFFFFFULL : 0xFFFFULL;
+			uint64_t *reg = vm.io_in ? &vm.g.rdi : &vm.g.rsi;
+			uint64_t cur = *reg & am;
+
+			cur = (vm.io_str & 4) ? cur - step : cur + step;
+			*reg = vm.io_asz == 2 ? cur : (*reg & ~am) | (cur & am);
+			if (vm.io_str & 2) {			/* REP: rcx counts down by what was done */
+				uint64_t c = (vm.g.rcx & am) - n;
+
+				vm.g.rcx = vm.io_asz == 2 ? c : (vm.g.rcx & ~am) | (c & am);
+				if ((vm.g.rcx & am) == 0)
+					vmwrite(F_G_RIP, vmread(F_G_RIP) + vm.io_len);
+			} else {
+				vmwrite(F_G_RIP, vmread(F_G_RIP) + vm.io_len);
+			}
+		} else {
+			if (vm.io_in)
+				vm.g.rax = vm.io_size == 4 ? (run.io_value & m) : ((vm.g.rax & ~m) | (run.io_value & m));
+			vmwrite(F_G_RIP, vmread(F_G_RIP) + vm.io_len);
+		}
 		vm.io_pending = 0;
 	}
 	if (run.wr_valid && run.wr_reg < 16) {			/* an MMIO access the monitor served: the load's result, and past the instruction */
@@ -587,39 +631,34 @@ vm_run(uint64_t uptr)
 			cpu_exits++;
 			continue;
 		case 30:
-			if (qual & 0x10) {				/* string I/O: not decoded */
-				run.reason = SOT_VMEXIT_ERROR;
-				run.qual = 30 | 1ULL << 41;
-				break;
-			}
 			vm.io_size = (uint32_t)(qual & 7) + 1;
 			vm.io_in = (qual >> 3) & 1;
 			vm.io_len = (uint32_t)vmread(F_INSTR_LEN);
+			vm.io_str = 0;
 			vm.io_pending = 1;
 			run.reason = SOT_VMEXIT_IO;
 			run.io_port = (uint32_t)(qual >> 16) & 0xFFFF;
 			run.io_size = vm.io_size;
 			run.io_in = vm.io_in;
 			run.io_value = vm.g.rax & (vm.io_size == 1 ? 0xFFULL : vm.io_size == 2 ? 0xFFFFULL : 0xFFFFFFFFULL);
-			break;
-		case 48: {
-			const uint64_t *g = (const uint64_t *)&vm.g;
-			static const int32_t gmap[16] = { 0, 1, 2, 3, -1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
+			if (qual & 0x10) {				/* INS / OUTS */
+				uint64_t am;
 
+				vm.io_asz = (uint32_t)(vmread(0x440E) >> 7) & 7;	/* instruction information: address size, 0 = 16 bits, 1 = 32, 2 = 64 */
+				am = vm.io_asz == 2 ? ~0ULL : vm.io_asz == 1 ? 0xFFFFFFFFULL : 0xFFFFULL;
+				vm.io_str = 1 | ((qual & 0x20) ? 2u : 0) | ((vmread(F_G_RFLAGS) & 0x400) ? 4u : 0);
+				run.io_str = vm.io_str;
+				run.io_addr = vmread(0x640A);			/* the guest-linear address of the memory operand */
+				run.io_count = (qual & 0x20) ? (vm.g.rcx & am) : 1;
+			}
+			fill_state(&run);
+			break;
+		case 48:
 			run.reason = SOT_VMEXIT_EPT;
 			run.qual = qual;
 			run.gpa = vmread(0x2400);
-			run.rip = vmread(F_G_RIP);
-			run.cr0 = vmread(F_G_CR0);
-			run.cr3 = vmread(F_G_CR3);
-			run.cr4 = vmread(F_G_CR4);
-			run.efer = vmread(F_G_EFER);
-			run.instr_len = (uint32_t)vmread(F_INSTR_LEN);
-			run.cs_ar = (uint32_t)vmread(G_AR(1));
-			for (int i = 0; i < 16; i++)
-				run.gpr[i] = gmap[i] >= 0 ? g[gmap[i]] : vmread(F_G_RSP);
+			fill_state(&run);
 			break;
-		}
 		case 2:
 			run.reason = SOT_VMEXIT_SHUTDOWN;
 			break;

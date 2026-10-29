@@ -11,8 +11,8 @@
 
 #define PTE_ADDR	0x000FFFFFFFFFF000ULL
 
-static int
-gva_to_gpa(const struct sot_vm_run *r, uint64_t va, uint64_t *pa)
+int
+guest_gva_to_gpa(const struct sot_vm_run *r, uint64_t va, uint64_t *pa)
 {
 	uint64_t t;
 
@@ -51,7 +51,7 @@ fetch(const struct sot_vm_run *r, uint8_t *out, unsigned n)
 		uint64_t va = r->rip + i;
 
 		if (i == 0 || (va & 0xFFF) == 0) {
-			if (gva_to_gpa(r, va, &pa) != 0)
+			if (guest_gva_to_gpa(r, va, &pa) != 0)
 				return i ? 0 : -1;		/* past a page we cannot read: fine if the instruction ended before it */
 		} else {
 			pa++;
@@ -155,6 +155,11 @@ mmio_exit(const struct sot_vm_run *r, struct sot_vm_run *next)
 		write = op < 0x8A;
 		modrm = c[i];
 		reg = ((modrm >> 3) & 7) | ((rex & 4) ? 8 : 0);
+	} else if (op >= 0xA0 && op <= 0xA3) {				/* MOV AL/AX/EAX, moffs and back: the address is in the instruction */
+		size = (op & 1) ? dsz : 1;
+		write = op >= 0xA2;
+		reg = 0;
+		modrm = 0;
 	} else if (op == 0xC6 || op == 0xC7) {
 		size = op == 0xC6 ? 1 : dsz;
 		write = 1;

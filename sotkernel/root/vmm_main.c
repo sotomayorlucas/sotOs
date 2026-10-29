@@ -29,12 +29,12 @@
 #define KERNEL_GPA	0x1000000	/* 16 MiB, the kernel's preferred address */
 #define INITRD_GPA	0x4000000	/* 64 MiB: above where the kernel decompresses itself (init_size) */
 
-extern const uint8_t linux_img[], linux_img_end[], initrd_img[], initrd_img_end[];
+extern const uint8_t linux_img[], linux_img_end[], initrd_img[], initrd_img_end[], bios_img[], bios_img_end[];
 
 void *memset(void *d, int c, size_t n) { uint8_t *p = d; while (n--) *p++ = (uint8_t)c; return d; }
 void *memcpy(void *d, const void *s, size_t n) { uint8_t *p = d; const uint8_t *q = s; while (n--) *p++ = *q++; return d; }
 
-uint8_t *ram = (uint8_t *)RAM_VA;
+uint8_t *ram;
 uint64_t tsc_hz;
 
 static void
@@ -63,6 +63,8 @@ serial_flush(void)
 	sn = 0;
 }
 
+void vmm_console_putc(char c);
+
 static void
 serial_putc(char c)
 {
@@ -73,11 +75,30 @@ serial_putc(char c)
 		serial_flush();
 }
 
+void
+vmm_console_putc(char c)
+{
+	serial_putc(c);
+}
+
 /* ---- the 16550 on COM1 (0x3F8): enough for the kernel's early console, its probe and its console driver ---- */
 static struct {
 	uint8_t ier, lcr, mcr, scr, fcr, dll, dlm, loop_data;
 	int thre_pend, loop_ready;
+	uint8_t rx[16];
+	unsigned rx_head, rx_tail;
 } uart;
+
+static void pic_line(unsigned irq, int level);
+
+/* a byte arrives on COM1's receiver (the guest's "keyboard", through the serial console) */
+static void __attribute__((unused))
+uart_rx_push(uint8_t b)
+{
+	uart.rx[uart.rx_tail++ & 15] = b;
+	if (uart.ier & 1)
+		pic_line(4, 1);
+}
 
 /* ---- the 8259 pair: the master is real (IRQ0 timer, IRQ4 COM1); the slave only remembers what the kernel writes ---- */
 struct pic {
@@ -196,34 +217,33 @@ pit_poll(void)
 	}
 }
 
-/* ---- the CMOS clock: a fixed time, BCD, 24 hours ---- */
-static uint8_t cmos_idx;
-
-static uint32_t
-cmos_read(void)
-{
-	switch (cmos_idx & 0x7F) {
-	case 0: case 2: return 0x00;
-	case 4: return 0x12;
-	case 6: return 0x05;
-	case 7: return 0x29;
-	case 8: return 0x10;
-	case 9: return 0x26;
-	case 0x0A: return 0x26;
-	case 0x0B: return 0x02;
-	case 0x0D: return 0x80;
-	case 0x32: return 0x20;
-	}
-	return 0;
-}
-
-static int guest_done;
+int guest_done;
+uint64_t guest_ram_bytes;
 static uint32_t inj_hist[256];
+static uint32_t port_hist[65536];
+#define PROF_N 64
+static struct { uint32_t key, n; } prof[PROF_N];
+
+static void
+prof_add(uint32_t key)
+{
+	unsigned i = (key * 2654435761u >> 26) % PROF_N;
+
+	for (unsigned k = 0; k < PROF_N; k++, i = (i + 1) % PROF_N)
+		if (prof[i].n == 0 || prof[i].key == key) {
+			prof[i].key = key;
+			prof[i].n++;
+			return;
+		}
+}
 
 static uint32_t
 io_in(uint32_t port, uint32_t size)
 {
-	uint32_t ones = size == 1 ? 0xFF : size == 2 ? 0xFFFF : 0xFFFFFFFFu;
+	uint32_t ones = size == 1 ? 0xFF : size == 2 ? 0xFFFF : 0xFFFFFFFFu, hv;
+
+	if (ide_io_in(port, size, &hv) || pc_io_in(port, size, &hv))
+		return hv;
 
 	if (port >= 0x3F8 && port <= 0x3FF) {
 		switch (port - 0x3F8) {
@@ -234,11 +254,20 @@ io_in(uint32_t port, uint32_t size)
 				uart.loop_ready = 0;
 				return uart.loop_data;
 			}
+			if (uart.rx_head != uart.rx_tail) {
+				uint8_t b = uart.rx[uart.rx_head++ & 15];
+
+				if (uart.rx_head == uart.rx_tail)
+					pic_line(4, uart.thre_pend && (uart.ier & 2));
+				return b;
+			}
 			return 0;
 		case 1: return (uart.lcr & 0x80) ? uart.dlm : uart.ier;
 		case 2: {
 			uint32_t iir = (uart.fcr & 1) ? 0xC0 : 0;
 
+			if (uart.rx_head != uart.rx_tail && (uart.ier & 1))
+				return iir | 0x04;						/* received data available */
 			if (uart.thre_pend && (uart.ier & 2)) {
 				uart.thre_pend = 0;
 				pic_line(4, 0);
@@ -248,7 +277,7 @@ io_in(uint32_t port, uint32_t size)
 		}
 		case 3: return uart.lcr;
 		case 4: return uart.mcr;
-		case 5: return 0x60 | (uart.loop_ready ? 1 : 0);
+		case 5: return 0x60 | ((uart.loop_ready || uart.rx_head != uart.rx_tail) ? 1 : 0);
 		case 6:
 			if (uart.mcr & 0x10)
 				return ((uart.mcr & 2) << 3) | ((uart.mcr & 1) << 5) | ((uart.mcr & 4) << 4) | ((uart.mcr & 8) << 4);
@@ -260,22 +289,19 @@ io_in(uint32_t port, uint32_t size)
 		return port == 0x20 ? (pic0.ocw3_isr ? pic0.isr : pic0.irr) : pic0.imr;
 	if (port >= 0xA0 && port <= 0xA1)
 		return port == 0xA0 ? 0 : pic1.imr;
-	if (port == 0x71)
-		return cmos_read();
 	if (port == 0x40) {
 		uint64_t left = pit.running ? (pit.next_fire - rdtsc()) * PIT_HZ / tsc_hz : 0;
 
 		return (uint32_t)left & 0xFF;
 	}
-	if (port == 0x61)
-		return (uint32_t)(rdtsc() >> 14) & 0x20;			/* the refresh toggle some probes watch */
 	return ones;
 }
 
 static void
 io_out(uint32_t port, uint32_t size, uint32_t v)
 {
-	(void)size;
+	if (ide_io_out(port, size, v) || pc_io_out(port, size, v))
+		return;
 	if (port >= 0x3F8 && port <= 0x3FF) {
 		switch (port - 0x3F8) {
 		case 0:
@@ -310,11 +336,11 @@ io_out(uint32_t port, uint32_t size, uint32_t v)
 		pic_write(&pic0, port == 0x21, (uint8_t)v);
 	else if (port == 0xA0 || port == 0xA1)
 		pic_write(&pic1, port == 0xA1, (uint8_t)v);
-	else if (port == 0x70)
-		cmos_idx = (uint8_t)v;
 	else if (port == 0x43) {
 		int ch = (int)(v >> 6) & 3;
 
+		if (ch == 2)
+			pit2_ctl((uint8_t)v);
 		if (ch == 0) {
 			pit.access = (int)(v >> 4) & 3;
 			pit.mode = (int)(v >> 1) & 7;
@@ -336,14 +362,13 @@ io_out(uint32_t port, uint32_t size, uint32_t v)
 				pit_start(pit.lo | ((v & 0xFF) << 8));
 			}
 		}
-	} else if (port == 0x64 && (v & 0xFF) == 0xFE) {
-		guest_done = 1;								/* the keyboard controller's CPU reset pulse: the guest rebooted */
 	} else if (port == 0xCF9 && (v & 4)) {
 		guest_done = 1;
 	}
 }
 
 /* ---- loading Linux ---- */
+#ifndef VMM_MODE_BIOS
 static void
 put64(uint64_t gpa, uint64_t v)
 {
@@ -412,6 +437,101 @@ load_linux(struct sot_vm_state *s)
 	s->gdtr_base = GDT_GPA;
 	s->gdtr_limit = 0x27;
 }
+#endif
+
+#ifdef VMM_MODE_BIOS
+#define S_ROM_ARENA	12
+#define S_ROM		13
+#define ROM_VA		0x0000008300000000ULL
+
+/* SeaBIOS as the firmware: its image is the ROM at the top of the 4 GiB (where the CPU starts), and its copy in the legacy window
+ * at 0xE0000, which the chipset shadows over RAM; the CPU starts as after a reset, in real mode at F000:FFF0. */
+static void
+load_bios(struct sot_vm_state *s)
+{
+	uint64_t len = (uint64_t)(bios_img_end - bios_img), pages = (len + 4095) / 4096;
+	int64_t r;
+
+	if (len == 0 || len > 0x40000)
+		die("no BIOS image", (int64_t)len);
+	if ((r = sot_obj(SOT_OBJ_ARENA, UT, pages + 4, S_ROM_ARENA, 0)) <= 0 ||
+	    (r = frame(S_ROM_ARENA, pages, S_ROM)) != 0 ||
+	    (r = sot_obj(SOT_OBJ_MAP, S_ROM, ROM_VA, SOT_R | SOT_W, SOT_CNODE_SELF)) != 0)
+		die("the ROM frame", r);
+	memcpy((void *)ROM_VA, bios_img, len);
+	if ((r = sot_obj(SOT_OBJ_VM_MAP, DEVMEM, S_ROM, 0x100000000ULL - pages * 4096, 0)) != 0)
+		die("mapping the ROM into the guest", r);
+	memcpy(ram + 0x100000 - len, bios_img, len);
+
+	memset(s, 0, sizeof(*s));
+	s->gpr[2] = 0x663;								/* rdx: the CPU signature after a reset */
+	s->rip = 0xFFF0;
+	s->rflags = 2;
+	s->cr0 = 0x60000010;								/* ET, and the caches off, as at reset */
+	s->cs = (struct sot_vm_seg){ .base = 0xFFFF0000, .limit = 0xFFFF, .ar = 0x9B, .sel = 0xF000 };
+	s->ds = s->es = s->ss = s->fs = s->gs = (struct sot_vm_seg){ .base = 0, .limit = 0xFFFF, .ar = 0x93, .sel = 0 };
+	s->ldtr = (struct sot_vm_seg){ .ar = 0x10000 };
+	s->tr = (struct sot_vm_seg){ .base = 0, .limit = 0xFFFF, .ar = 0x8B, .sel = 0 };
+	s->gdtr_limit = 0xFFFF;
+	s->idtr_limit = 0xFFFF;
+}
+#endif
+
+/* the guest's text screen (VGA text mode memory is plain RAM here): what a monitor would show */
+static void
+dump_screen(void)
+{
+	char line[81];
+	int any = 0;
+
+	for (unsigned r = 0; r < 25; r++) {
+		unsigned last = 0;
+
+		for (unsigned c = 0; c < 80; c++) {
+			uint8_t ch = ram[0xB8000 + (r * 80 + c) * 2];
+
+			line[c] = ch >= 32 && ch < 127 ? (char)ch : ' ';
+			if (line[c] != ' ')
+				last = c + 1;
+		}
+		if (last) {
+			line[last] = 0;
+			if (!any)
+				sot_puts("vmm: --- guest screen ---\n");
+			any = 1;
+			sot_puts(line);
+			sot_puts("\n");
+		}
+	}
+}
+
+/* Hook the BIOS interrupts the loader may use: in the guest's vector table, each one points at a little stub that reports AX on a port
+ * of its own (0x1000 + vector) and jumps to the original handler.  Done once SeaBIOS has finished and the guest starts reading the disc. */
+extern uint32_t bios_calls[256], bios_last_ax[256];
+extern int ide_read_seen;
+static int hooked;
+
+static void __attribute__((unused))
+hook_bios(void)
+{
+	static const uint8_t vecs[] = { 0x10, 0x13, 0x15, 0x16, 0x1A };
+
+	for (unsigned k = 0; k < sizeof(vecs); k++) {
+		unsigned v = vecs[k];
+		uint8_t *ivt = ram + v * 4, *st = ram + 0x9E000 + v * 32;
+		uint16_t off = ivt[0] | ivt[1] << 8, seg = ivt[2] | ivt[3] << 8, port = 0x1000 + v;
+
+		st[0] = 0x9C; st[1] = 0x50; st[2] = 0x52;				/* pushf; push ax; push dx */
+		st[3] = 0xBA; st[4] = (uint8_t)port; st[5] = (uint8_t)(port >> 8);	/* mov dx, port */
+		st[6] = 0xEF;								/* out dx, ax */
+		st[7] = 0x5A; st[8] = 0x58; st[9] = 0x9D;				/* pop dx; pop ax; popf */
+		st[10] = 0xEA; st[11] = (uint8_t)off; st[12] = (uint8_t)(off >> 8);	/* jmp far orig */
+		st[13] = (uint8_t)seg; st[14] = (uint8_t)(seg >> 8);
+		ivt[0] = (uint8_t)((0x9E000 + v * 32) & 0xF); ivt[1] = 0;		/* offset */
+		ivt[2] = (uint8_t)(((0x9E000 + v * 32) >> 4) & 0xFF); ivt[3] = (uint8_t)((0x9E000 + v * 32) >> 12);
+	}
+	hooked = 1;
+}
 
 static void
 dump_state(void)
@@ -438,11 +558,13 @@ _start_c(const struct sot_bootinfo *bi)
 {
 	struct sot_vm_state st;
 	struct sot_vm_run run;
+	uint64_t ram_off;
 	int inflight = -1, src_apic = 0;
 	struct sot_vm_run mmio_next;
 	int mmio_pending = 0;
 	uint64_t t0, exits_user = 0, exits_cpu = 0, io_value = 0;
 	int io_done = 0;
+	uint32_t last_port = 0;
 	int64_t r;
 
 	if (bi->magic != SOT_BOOTINFO_MAGIC)
@@ -452,27 +574,105 @@ _start_c(const struct sot_bootinfo *bi)
 	sot_puthex(tsc_hz);
 	sot_puts(" Hz\n");
 
-	if ((r = arena(S_ARENA, RAM_PAGES + 16)) <= 0)
+	if ((r = arena(S_ARENA, RAM_PAGES + 512 + 16)) <= 0)
 		die("arena for the guest RAM", r);
-	if ((r = frame(S_ARENA, RAM_PAGES, S_RAM)) != 0)
+	if ((r = frame(S_ARENA, RAM_PAGES + 512, S_RAM)) != 0)			/* 512 pages of slack: to start the RAM on a 2 MiB boundary */
 		die("frame for the guest RAM", r);
+	if ((r = sot_obj(SOT_OBJ_FRAME_ADDR, S_RAM, 0, 0, 0)) < 0)
+		die("the frame's physical address", r);
+	ram_off = (0x200000 - ((uint64_t)r & 0x1FFFFF)) & 0x1FFFFF;
 	if ((r = sot_obj(SOT_OBJ_MAP, S_RAM, RAM_VA, SOT_R | SOT_W, SOT_CNODE_SELF)) != 0)
 		die("mapping the guest RAM here", r);
-	if ((r = sot_obj(SOT_OBJ_VM_MAP, DEVMEM, S_RAM, 0, 0)) != 0)
+	ram = (uint8_t *)(RAM_VA + ram_off);
+	if ((r = sot_obj(SOT_OBJ_VM_MAP, DEVMEM, S_RAM, 0, ram_off)) != 0)
 		die("mapping the guest RAM into the guest (no VMX?)", r);
 	apic_init();
+	guest_ram_bytes = RAM_BYTES_;
+	pc_init();
+	if ((r = blk_init()) == 0) {							/* the host's disk, if it attached one: read its first ISO descriptor */
+		static uint8_t sec[2048];
+
+		if (blk_read(16 * 4, sec, 4) == 0)
+			sot_puts(sec[1] == 'C' && sec[2] == 'D' && sec[3] == '0' ? "vmm: host disk: an ISO 9660 volume\n" : "vmm: host disk: not ISO\n");
+		else
+			sot_puts("vmm: host disk: read failed\n");
+		sot_puts("vmm: host disk MiB "); sot_puthex(blk_bytes() >> 20); sot_puts("\n");
+	}
+	ide_init(r == 0);
+#ifdef VMM_MODE_BIOS
+	load_bios(&st);
+	sot_puts("vmm: SeaBIOS loaded; the CPU starts at the reset vector\n");
+#else
 	load_linux(&st);
 	sot_puts("vmm: kernel and initramfs loaded; entering the guest\n");
+#endif
 	if ((r = sot_obj(SOT_OBJ_VM_SET, DEVMEM, (uint64_t)&st, 0, 0)) != 0)
 		die("setting the vCPU state", r);
 
 	t0 = rdtsc();
+	uint64_t beat = t0, sample_at = t0;
 	for (uint64_t iter = 0; !guest_done; iter++) {
+		if (rdtsc() - sample_at > tsc_hz / 50) {					/* a sample of where the guest is, 50 times a second */
+			struct sot_vm_state ps;
+
+			sample_at = rdtsc();
+			if (sot_obj(SOT_OBJ_VM_GET, DEVMEM, (uint64_t)&ps, 0, 0) == 0)
+				prof_add((uint32_t)(((uint64_t)ps.cs.sel << 16) + (ps.rip >> 4)) ^ (uint32_t)(ps.cr0 & 1) << 31);
+		}
+		if (rdtsc() - beat > tsc_hz * 3) {						/* a heartbeat: where the guest is, and what it has been asking for */
+			struct sot_vm_state hs;
+
+			beat = rdtsc();
+			serial_flush();
+			if (sot_obj(SOT_OBJ_VM_GET, DEVMEM, (uint64_t)&hs, 0, 0) == 0) {
+				dump_screen();
+				sot_puts("vmm: BDA ticks "); sot_puthex(*(volatile uint32_t *)(ram + 0x46C)); sot_puts(" kbd head/tail "); sot_puthex(*(volatile uint16_t *)(ram + 0x41A)); sot_puts("/"); sot_puthex(*(volatile uint16_t *)(ram + 0x41C)); sot_puts(" kbd buf "); sot_puthex(*(volatile uint16_t *)(ram + 0x41E)); sot_puts(" PIC base "); sot_puthex(pic0.base); sot_puts("\n");
+				if (hooked) { sot_puts("vmm: BIOS calls (vector:count:last AX):"); for (unsigned q = 0; q < 256; q++) if (bios_calls[q]) { sot_puts(" "); sot_puthex(q); sot_puts(":"); sot_puthex(bios_calls[q]); sot_puts(":"); sot_puthex(bios_last_ax[q]); bios_calls[q] = 0; } sot_puts("\n"); }
+				{ sot_puts("vmm: hot spots (cs:ip>>4, pe, samples):"); for (unsigned k = 0; k < 8; k++) { unsigned bi = 0, bn = 0; for (unsigned q = 0; q < PROF_N; q++) if (prof[q].n > bn) { bn = prof[q].n; bi = q; } if (!bn) break; sot_puts(" "); sot_puthex((prof[bi].key >> 16) & 0x7FFF); sot_puts(":"); sot_puthex((prof[bi].key & 0xFFFF) << 4); sot_puts(prof[bi].key >> 31 ? "p" : "r"); sot_puts("="); sot_puthex(bn); prof[bi].n = 0; } sot_puts("\n"); for (unsigned q = 0; q < PROF_N; q++) prof[q].n = 0; }
+				{ static int once; if (!once++) { sot_puts("vmm: code 0x20800:"); for (unsigned q = 0; q < 0x200; q++) { if (q % 32 == 0) sot_puts("\nvmm:  "); sot_puthex(ram[0x20800 + q]); sot_puts(" "); } sot_puts("\n"); } }
+				sot_puts("\nvmm: heartbeat rip "); sot_puthex(hs.rip); sot_puts(" cs "); sot_puthex(hs.cs.sel);
+				sot_puts(" cr0 "); sot_puthex(hs.cr0); sot_puts(" I/O exits "); sot_puthex(exits_user);
+				sot_puts(" last port "); sot_puthex(last_port); sot_puts(" if "); sot_puthex(hs.rflags & 0x200);
+				{
+					struct sot_vm_run tmp;
+					uint64_t lin = hs.cs.base + hs.rip, pa;
+
+					memset(&tmp, 0, sizeof(tmp));
+					tmp.cr0 = hs.cr0; tmp.cr3 = hs.cr3; tmp.efer = hs.efer;
+					sot_puts(" rflags "); sot_puthex(hs.rflags); sot_puts(" csbase "); sot_puthex(hs.cs.base); sot_puts(" csar "); sot_puthex(hs.cs.ar);
+					sot_puts("\nvmm: bytes @ "); sot_puthex(lin); sot_puts(":");
+					if (guest_gva_to_gpa(&tmp, lin, &pa) == 0 && pa + 24 < RAM_BYTES_)
+						for (unsigned q = 0; q < 24; q++) { sot_puts(" "); sot_puthex(ram[pa + q]); }
+					sot_puts("\nvmm:");
+				}
+				sot_puts(" | pic irr/isr/imr "); sot_puthex(pic0.irr); sot_puts("/"); sot_puthex(pic0.isr); sot_puts("/"); sot_puthex(pic0.imr);
+				{ unsigned top = 0, topn = 0; for (unsigned q = 0; q < 65536; q++) if (port_hist[q] > topn) { topn = port_hist[q]; top = q; } sot_puts(" top port "); sot_puthex(top); sot_puts(" x"); sot_puthex(topn); sot_puts(" [3f8 "); sot_puthex(port_hist[0x3f8]); sot_puts(" 60 "); sot_puthex(port_hist[0x60]); sot_puts(" 64 "); sot_puthex(port_hist[0x64]); sot_puts(" 1f0-7 "); { unsigned t = 0; for (unsigned q = 0x1f0; q < 0x1f8; q++) t += port_hist[q]; sot_puthex(t); } sot_puts(" 40-43 "); sot_puthex(port_hist[0x40] + port_hist[0x43]); sot_puts(" 402 "); sot_puthex(port_hist[0x402]); sot_puts("]"); for (unsigned q = 0; q < 65536; q++) port_hist[q] = 0; }
+				sot_puts(" base "); sot_puthex(pic0.base); sot_puts(" inj8 "); sot_puthex(inj_hist[8]); sot_puts(" pit "); sot_puthex(pit.running); sot_puts("/"); sot_puthex(pit.mode); sot_puts("/"); sot_puthex(pit.reload); sot_puts("\n");
+			}
+		}
 		pit_poll();
 		apic_poll();
+#ifdef VMM_HOOKBIOS
+		if (ide_read_seen && !hooked)
+			hook_bios();
+#endif
+#ifdef VMM_AUTOKEY
+		{								/* a key every 2 s once the firmware has handed over (the installer's "press any key") */
+			static uint64_t next_key;
+
+			if (next_key == 0)
+				next_key = t0 + tsc_hz * 6;
+			if (rdtsc() > next_key && uart.rx_head == uart.rx_tail) {
+				uart_rx_push(' ');
+				next_key += tsc_hz * 2;
+			}
+		}
+#endif
 		if (inflight < 0) {
-			src_apic = apic_active();
-			inflight = src_apic ? apic_pending() : pic_pending();
+			inflight = apic_pending();
+			src_apic = inflight >= 0;
+			if (inflight < 0 && apic_extint_ok())
+				inflight = pic_pending();
 		}
 		memset(&run, 0, sizeof(run));
 		if (mmio_pending) {
@@ -503,6 +703,37 @@ _start_c(const struct sot_bootinfo *bi)
 		switch (run.reason) {
 		case SOT_VMEXIT_IO:
 			exits_user++;
+			last_port = run.io_port;
+			port_hist[run.io_port & 0xFFFF]++;
+			if (run.io_str & 1) {							/* INS / OUTS: as many elements as the guest asked for */
+				uint64_t n = 0;
+				int64_t stride = (run.io_str & 4) ? -(int64_t)run.io_size : (int64_t)run.io_size;
+
+				for (; n < run.io_count; n++) {
+					uint64_t pa, v = 0;
+
+					if (guest_gva_to_gpa(&run, run.io_addr + (uint64_t)((int64_t)n * stride), &pa) != 0 || pa + run.io_size > RAM_BYTES_)
+						break;
+					if (run.io_in) {
+						v = io_in(run.io_port, run.io_size);
+						for (unsigned k = 0; k < run.io_size; k++)
+							ram[pa + k] = (uint8_t)(v >> (8 * k));
+					} else {
+						for (unsigned k = 0; k < run.io_size; k++)
+							v |= (uint64_t)ram[pa + k] << (8 * k);
+						io_out(run.io_port, run.io_size, (uint32_t)v);
+					}
+				}
+				if (n == 0) {
+					serial_flush();
+					sot_puts("vmm: string I/O on memory that cannot be reached, address "); sot_puthex(run.io_addr); sot_puts("\n");
+					dump_state();
+					sot_exit(2);
+				}
+				io_value = n;
+				io_done = 1;
+				break;
+			}
 			if (run.io_in) {
 				io_value = io_in(run.io_port, run.io_size);
 			} else {
@@ -513,7 +744,7 @@ _start_c(const struct sot_bootinfo *bi)
 			break;
 		case SOT_VMEXIT_HLT:
 			serial_flush();
-			while (!guest_done && inflight < 0 && (apic_active() ? apic_pending() : pic_pending()) < 0) {
+			while (!guest_done && inflight < 0 && apic_pending() < 0 && !(apic_extint_ok() && pic_pending() >= 0)) {
 				pit_poll();
 				apic_poll();
 				if (rdtsc() - t0 > tsc_hz * 120)
