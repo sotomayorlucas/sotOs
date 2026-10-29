@@ -224,6 +224,8 @@ struct sot_vm_state {
 	uint32_t	gdtr_limit, idtr_limit;
 };
 
+#define SOT_VM_CRYSTAL_HZ	25000000	/* the core crystal CPUID leaf 0x15 announces; the guest's local APIC timer counts at this rate */
+
 #define SOT_VMEXIT_IO		1	/* the guest did IN or OUT: io_port, io_size, io_in; for OUT io_value is what it wrote */
 #define SOT_VMEXIT_HLT		2	/* the guest executed HLT (rip is already past it) */
 #define SOT_VMEXIT_INTR		3	/* a host interrupt arrived while the guest ran: nothing to do but call again */
@@ -241,6 +243,16 @@ struct sot_vm_run {
 	uint32_t	injected;	/* out: 1 = the interrupt asked for in `inject` was delivered to the guest during this run */
 	uint32_t	pad;
 	uint64_t	exits_cpu;	/* out: exits the kernel served itself since the last return (CPUID, MSR, ...) */
+	/* out, on SOT_VMEXIT_EPT: the guest as the monitor needs it to decode the instruction that touched `gpa` (the access size and the
+	 * register are in the instruction; the address is `gpa`).  `qual` bit 1 is a write. */
+	uint64_t	rip, cr0, cr3, cr4, efer, gpr[16];
+	uint32_t	instr_len, cs_ar;
+	/* in: complete the MMIO access the last run returned: put wr_val in register wr_reg (hardware order, as gpr[]) and move rip on */
+	uint32_t	wr_valid, wr_reg, rip_adv, pad2;
+	uint64_t	wr_val;
+	/* in: the TSC value (the host's) at which this run must end with SOT_VMEXIT_INTR even if the guest keeps running: the monitor's
+	 * next timer.  0 = none.  Enforced by the VMX preemption timer where the CPU has one. */
+	uint64_t	deadline;
 };
 
 #define SOT_T_FRAME	1

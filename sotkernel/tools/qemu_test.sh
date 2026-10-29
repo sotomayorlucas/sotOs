@@ -170,7 +170,9 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         out=$(guest_boot /tmp/sotk-vmk.elf); RC=$?
         expect "Linux guest: boots to its init on the VMX module and sees no hypervisor, no VMX and no AVX" 33 "$out" \
             "Linux version 6\." "init: hello from the Linux guest" "init: /proc/cpuinfo flags: hypervisor absent, vmx absent, avx absent" \
-            "init: CPUID.1:ECX hypervisor=0 vmx=0" "init: CPUID 0x40000000 eax=0" "vmm: the guest asked for a reset: done"
+            "init: CPUID.1:ECX hypervisor=0 vmx=0" "init: CPUID 0x40000000 eax=0" "vmm: the guest asked for a reset: done" \
+            "ACPI: Using IOAPIC for interrupt routing" "tsc: Detected 2996\\.0+ MHz processor|tsc: Detected [0-9]+\\.[0-9]+ MHz processor" \
+            "vmm: vector 0x0*ec injected 0x0*[1-9a-f][0-9a-f]+ times"
         if echo "$out" | grep -qaE "unchecked MSR access error|Call Trace|Kernel panic"; then
             echo "FAIL · Linux guest: its log has an MSR error, a call trace or a panic"; fail=1
         else

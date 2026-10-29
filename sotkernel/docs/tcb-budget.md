@@ -479,3 +479,40 @@ exige aceptar una licencia), (2) firmware (UEFI/OVMF o BIOS), que espera una pla
 bridge PCI, HPET o temporizador ACPI, un controlador de disco (AHCI, NVMe o virtio-blk, y Windows no trae drivers virtio),
 una red, y E/S de cadena. Todo eso es modelo de dispositivos en el VMM (usuario, no TCB) y es la parte grande: meses, no días. El
 módulo de ring 0 que existe es necesario pero no suficiente.
+
+## Hacia Windows, paso 1: APIC, ACPI y MMIO (2026-10-29)
+
+El módulo de ring 0 y el VMM de Linux de arriba son necesarios para Windows pero no suficientes: Windows x64 exige ACPI y APIC, y
+accede al APIC por memoria (xAPIC), no por MSR. Este paso construye eso, **validado con Linux**, que ya no arranca con `noapic nolapic
+acpi=off`.
+
+- *Ring 0*: un exit de EPT devuelve lo que hace falta para decodificar la instrucción (rip, CR0/3/4, EFER, los 16 registros, su
+  longitud) y la siguiente corrida puede completar el acceso (`wr_reg`, `wr_val`, `rip_adv`). El APIC se anuncia en CPUID y el MSR
+  `IA32_APIC_BASE` se emula. Un deadline en TSC (`deadline`) lo hace cumplir el *VMX preemption timer*: sin él, el monitor solo veía
+  el timer del LAPIC cuando una interrupción del host terminaba la corrida.
+- *VMM (ring 3, fuera del TCB)*: `vmm_mmio.c` (decodifica MOV, MOVZX y MOVSX sobre el APIC: el tamaño y el registro salen de la
+  instrucción, la dirección ya es `gpa`, el inmediato son los últimos bytes), `vmm_apic.c` (un LAPIC con TPR, ISR/IRR/TMR, EOI, IPI a
+  sí mismo y timer periódico/one-shot; un IOAPIC de 24 pines, flanco y nivel con IRR remoto), `vmm_acpi.c` (RSDP, XSDT, FADT de
+  hardware reducido, MADT, y un DSDT con AML armado a mano: no hay `iasl`).
+
+**Qué se ve:** Linux lee las tablas y carga el AML («1 ACPI AML tables successfully acquired»), PnP encuentra el COM1, entra en
+«symmetric I/O mode», calcula `tsc: Detected 2996.000 MHz` y recibe del orden de 180 ticks del timer del LAPIC en medio segundo.
+
+**Dos fallas que mostró la medición:** el timer periódico quedaba en one-shot porque la máscara del LVT descartaba los bits 18:17; y
+el ritmo era 30 veces más lento porque yo anunciaba el TSC entero como «cristal» en la hoja 0x15 (Linux toma de ahí la frecuencia del
+timer del LAPIC) mientras mi LAPIC contaba a 100 MHz. Ahora el cristal es de 25 MHz, con la razón al TSC, y el LAPIC cuenta a ese rate.
+
+**Límites:** solo instrucciones MOV, MOVZX y MOVSX hacia el APIC (una lectura-modificación-escritura se rechaza e imprime sus bytes:
+también necesitaría RFLAGS); paginación de 4 niveles o plana (sin PAE de 32 bits); una CPU; sin HPET ni temporizador ACPI; no hay
+PCI, y por eso Linux sigue con `pci=off`.
+
+**Lo que falta para Windows (en orden):** (1) chipset y PCI: un host bridge i440FX y un puente ISA PIIX3, la memoria del CMOS y el
+`fw_cfg` que el firmware espera; (2) un controlador de disco y de CD: IDE PIIX con ATA y ATAPI (Windows trae `atapi`/`pciide`); (3) el
+firmware: hay un SeaBIOS en el host (`/usr/share/seabios/bios.bin`, 128 KB) y la ISO trae arranque BIOS (El Torito `etfsboot`) y UEFI;
+(4) pantalla y teclado: un VGA o un framebuffer y un i8042; (5) HPET o temporizador ACPI y un DSDT con `PCI0`, `_PRT` y el resto del
+árbol. Y para *ver* algo sin pantalla: una ISO aparte con un `autounattend.xml` que ejecute un comando en el pase `windowsPE` y escriba
+en COM1.
+
+**La imagen:** Windows 10 Enterprise LTSC 2021 de evaluación (build 19044.1288), 4 898 582 528 bytes, SHA-256
+`e4ab2e3535be5748252a8d5d57539a6e59be8d6726345ee10e7afd2cb89fefb5`, bajada de `go.microsoft.com/fwlink/p/?LinkID=2195404` con tu
+autorización; está en `/home/lucas/sotOs/media/`, fuera de cualquier repositorio, y no se versiona ni se publica.

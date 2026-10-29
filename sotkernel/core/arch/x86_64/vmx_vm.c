@@ -47,7 +47,8 @@ static struct {
 	uint32_t proc_cur, entry_cur;	/* what the VMCS holds now, so an entry does not rewrite what did not change */
 	uint64_t cr3_cur, hmin, wmin;	/* wmin: the smallest time the TSC-offset vmwrite took (under nested VMX it is itself an exit) */
 		/* the smallest time seen between a resume and the next CPUID exit: the exit's cost the guest can see */
-	int intr_set;
+	int intr_set, pt;		/* pt: the VMX preemption timer is available */
+	uint32_t pt_shift;
 	int window;
 	int io_pending;
 	uint32_t io_size, io_in, io_len;
@@ -114,7 +115,13 @@ vm_up(void)
 		return -SOT_ENOSYS;
 
 	vmx_ctl_bad = 0;
-	vmwrite(F_PIN, ctl(0x48D, 0x481, 1u << 0));						/* external-interrupt exiting */
+	{
+		uint64_t pm = rdmsr(vmx_use_true ? 0x48D : 0x481);
+
+		vm.pt = (int)((pm >> 32) >> 6 & 1);						/* the preemption timer: a deadline the guest cannot run past */
+		vm.pt_shift = (uint32_t)rdmsr(0x485) & 0x1F;
+		vmwrite(F_PIN, ctl(0x48D, 0x481, (1u << 0) | (vm.pt ? 1u << 6 : 0)));		/* external-interrupt exiting, the timer */
+	}
 	vm.proc_base = ctl(0x48E, 0x482, (1u << 3) | (1u << 7) | (1u << 24) | (1u << 28) | (1u << 31));	/* TSC offset, HLT, all I/O, MSR bitmap, secondary */
 	vmwrite(F_PROC, vm.proc_base);
 	vmwrite(F_PROC2, ctl(0x48B, 0x48B, (1u << 1) | (1u << 7)));				/* EPT, unrestricted guest */
@@ -243,8 +250,8 @@ vm_cpuid(struct vmx_gregs *g)
 	cpuid(0, 0, hmax);
 	if (leaf >= 0x40000000u && leaf <= 0x400000FFu) {
 		r[0] = r[1] = r[2] = r[3] = 0;
-	} else if (leaf == 0x15) {					/* TSC frequency: crystal = the TSC itself, ratio 1/1 */
-		r[0] = 1; r[1] = 1; r[2] = (uint32_t)tsc_hz; r[3] = 0;
+	} else if (leaf == 0x15) {					/* TSC frequency: a 25 MHz crystal and the ratio to the TSC; the local APIC timer counts at the crystal rate */
+		r[0] = 1000; r[1] = (uint32_t)((tsc_hz + SOT_VM_CRYSTAL_HZ / 2000) / (SOT_VM_CRYSTAL_HZ / 1000)); r[2] = SOT_VM_CRYSTAL_HZ; r[3] = 0;
 	} else if (leaf == 0x16) {
 		r[0] = (uint32_t)(tsc_hz / 1000000); r[1] = r[0]; r[2] = 100; r[3] = 0;
 	} else {
@@ -261,7 +268,8 @@ vm_cpuid(struct vmx_gregs *g)
 			r[1] = (r[1] & 0xFFFF) | (1u << 16);			/* APIC id 0, one logical processor */
 			r[2] &= (1u << 0) | (1u << 1) | (1u << 9) | (1u << 13) | (1u << 19) | (1u << 20) | (1u << 22) | (1u << 23) | (1u << 25) | (1u << 30);
 			r[3] &= (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 8) | (1u << 11) |
-			    (1u << 13) | (1u << 15) | (1u << 16) | (1u << 17) | (1u << 19) | (1u << 23) | (1u << 24) | (1u << 25) | (1u << 26);
+			    (1u << 13) | (1u << 15) | (1u << 16) | (1u << 17) | (1u << 19) | (1u << 23) | (1u << 24) | (1u << 25) | (1u << 26) |
+			    (1u << 9);						/* the local APIC: the monitor emulates it */
 #ifdef MUT_VMX_NO_HIDE
 			r[2] |= seen;						/* the defect: the hypervisor and VMX bits stay */
 #endif
@@ -314,6 +322,7 @@ vm_rdmsr(uint32_t msr, uint64_t *v)
 {
 	switch (msr) {
 	case 0x10: *v = rdtsc() + vm.offset; return 1;
+	case 0x1B: *v = 0xFEE00000ULL | (1 << 11) | (1 << 8); return 1;	/* APIC base: enabled, the boot processor, at the architectural address */
 	case 0x8B: case 0x17: *v = 0; return 1;			/* microcode revision; platform id */
 	case 0x396: *v = 0; return 1;				/* Meteor Lake's uncore PMU: the model the guest sees is the host's, so its driver binds; nothing behind it */
 	case 0x1A0: *v = 0x1801; return 1;			/* fast strings; no BTS, no PEBS */
@@ -326,7 +335,7 @@ vm_wrmsr(uint32_t msr, uint64_t v)
 {
 	switch (msr) {
 	case 0x10: vm.offset = v - rdtsc(); vmwrite(F_TSC_OFFSET, vm.offset); return 1;
-	case 0x8B: case 0x1A0: return 1;
+	case 0x8B: case 0x1A0: case 0x1B: return 1;
 	}
 	return 0;
 }
@@ -416,6 +425,17 @@ vm_run(uint64_t uptr)
 		vmwrite(F_G_RIP, vmread(F_G_RIP) + vm.io_len);
 		vm.io_pending = 0;
 	}
+	if (run.wr_valid && run.wr_reg < 16) {			/* an MMIO access the monitor served: the load's result, and past the instruction */
+		static const int32_t gmap[16] = { 0, 1, 2, 3, -1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
+
+		if (gmap[run.wr_reg] >= 0)
+			((uint64_t *)&vm.g)[gmap[run.wr_reg]] = run.wr_val;
+		else
+			vmwrite(F_G_RSP, run.wr_val);
+	}
+	if (run.rip_adv)
+		vmwrite(F_G_RIP, vmread(F_G_RIP) + run.rip_adv);
+	run.wr_valid = run.rip_adv = 0;
 	if (run.inject >= 0 && run.inject < 256)
 		vm.pending = run.inject;
 	run.reason = 0;
@@ -455,6 +475,22 @@ vm_run(uint64_t uptr)
 				vm.entry_cur = ent;
 			}
 			vm.host_msr[HOST_KGS].val = rdmsr(0xC0000102);
+		}
+		if (vm.pt) {
+			uint64_t d = 0xFFFFFFFFULL;
+
+			if (run.deadline) {
+				int64_t left = (int64_t)(run.deadline - rdtsc());
+
+				if (left <= 0) {				/* already due: do not even enter */
+					run.reason = SOT_VMEXIT_INTR;
+					break;
+				}
+				d = (uint64_t)left >> vm.pt_shift;
+				if (d > 0xFFFFFFFFULL)
+					d = 0xFFFFFFFFULL;
+			}
+			vmwrite(0x482E, d);
 		}
 		__asm__ volatile("fxsave64 %0" : "=m"(vm.host_fpu));
 		__asm__ volatile("fxrstor64 %0" :: "m"(vm.guest_fpu));
@@ -500,7 +536,7 @@ vm_run(uint64_t uptr)
 			vm.intr_set = 0;
 		}
 		switch ((uint32_t)reason & 0xFFFF) {
-		case 1:
+		case 1: case 52:					/* a host interrupt; the preemption timer: the monitor's deadline */
 			run.reason = SOT_VMEXIT_INTR;
 			break;
 		case 7:							/* interrupt window: the loop injects */
@@ -566,11 +602,24 @@ vm_run(uint64_t uptr)
 			run.io_in = vm.io_in;
 			run.io_value = vm.g.rax & (vm.io_size == 1 ? 0xFFULL : vm.io_size == 2 ? 0xFFFFULL : 0xFFFFFFFFULL);
 			break;
-		case 48:
+		case 48: {
+			const uint64_t *g = (const uint64_t *)&vm.g;
+			static const int32_t gmap[16] = { 0, 1, 2, 3, -1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
+
 			run.reason = SOT_VMEXIT_EPT;
 			run.qual = qual;
 			run.gpa = vmread(0x2400);
+			run.rip = vmread(F_G_RIP);
+			run.cr0 = vmread(F_G_CR0);
+			run.cr3 = vmread(F_G_CR3);
+			run.cr4 = vmread(F_G_CR4);
+			run.efer = vmread(F_G_EFER);
+			run.instr_len = (uint32_t)vmread(F_INSTR_LEN);
+			run.cs_ar = (uint32_t)vmread(G_AR(1));
+			for (int i = 0; i < 16; i++)
+				run.gpr[i] = gmap[i] >= 0 ? g[gmap[i]] : vmread(F_G_RSP);
 			break;
+		}
 		case 2:
 			run.reason = SOT_VMEXIT_SHUTDOWN;
 			break;

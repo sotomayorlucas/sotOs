@@ -1,0 +1,207 @@
+/*
+ * vmm_mmio.c -- serving a guest's load or store to a device's memory (the APICs).
+ *
+ * VMX tells us WHERE the access went (the guest-physical address) and how long the instruction was, but not what it was.  So the
+ * instruction is read from the guest (through its own page tables), and decoded just far enough: which of MOV / MOVZX / MOVSX it is,
+ * the operand size, and the register.  The address needs no decoding (it is `gpa`), and the immediate of MOV r/m, imm is the last
+ * bytes of the instruction.  Anything else (a read-modify-write like OR [mem], reg, which would also need RFLAGS) is refused, with
+ * its bytes printed: the list grows when a guest shows a new one.
+ */
+#include "vmm.h"
+
+#define PTE_ADDR	0x000FFFFFFFFFF000ULL
+
+static int
+gva_to_gpa(const struct sot_vm_run *r, uint64_t va, uint64_t *pa)
+{
+	uint64_t t;
+
+	if (!(r->cr0 & (1ULL << 31))) {					/* paging off: flat */
+		*pa = va;
+		return 0;
+	}
+	if (!(r->efer & (1ULL << 10)))
+		return -1;						/* legacy 32-bit paging: not decoded */
+	t = r->cr3 & PTE_ADDR;
+	for (int lvl = 3; lvl >= 0; lvl--) {
+		uint64_t idx = (va >> (12 + 9 * lvl)) & 511, e;
+
+		if (t + idx * 8 + 8 > RAM_BYTES_)
+			return -1;
+		e = *(volatile uint64_t *)(ram + t + idx * 8);
+		if (!(e & 1))
+			return -1;
+		if (lvl == 0 || (lvl <= 2 && (e & 0x80))) {
+			uint64_t sz = 1ULL << (12 + 9 * lvl);
+
+			*pa = (e & PTE_ADDR & ~(sz - 1)) | (va & (sz - 1));
+			return 0;
+		}
+		t = e & PTE_ADDR;
+	}
+	return -1;
+}
+
+static int
+fetch(const struct sot_vm_run *r, uint8_t *out, unsigned n)
+{
+	uint64_t pa = 0;
+
+	for (unsigned i = 0; i < n; i++) {
+		uint64_t va = r->rip + i;
+
+		if (i == 0 || (va & 0xFFF) == 0) {
+			if (gva_to_gpa(r, va, &pa) != 0)
+				return i ? 0 : -1;		/* past a page we cannot read: fine if the instruction ended before it */
+		} else {
+			pa++;
+		}
+		if (pa >= RAM_BYTES_)
+			return i ? 0 : -1;
+		out[i] = ram[pa];
+	}
+	return 0;
+}
+
+static uint64_t
+dev_read(uint64_t gpa, unsigned size)
+{
+	uint32_t w;
+
+	if (gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000)
+		w = lapic_read((uint32_t)(gpa - LAPIC_BASE) & ~3u);
+	else
+		w = ioapic_read((uint32_t)(gpa - IOAPIC_BASE) & ~3u);
+	return size >= 4 ? w : (w >> ((gpa & 3) * 8)) & (size == 1 ? 0xFFu : 0xFFFFu);
+}
+
+static void
+dev_write(uint64_t gpa, unsigned size, uint64_t v)
+{
+	uint32_t off = (uint32_t)(gpa & 0xFFF) & ~3u;
+
+	if (size < 4) {							/* a partial write of a 32-bit register: merge */
+		uint32_t old = (uint32_t)dev_read(gpa & ~3ULL, 4), sh = (uint32_t)(gpa & 3) * 8, m = (size == 1 ? 0xFFu : 0xFFFFu) << sh;
+
+		v = (old & ~m) | (((uint32_t)v << sh) & m);
+	}
+	if (gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000)
+		lapic_write(off, (uint32_t)v);
+	else
+		ioapic_write(off, (uint32_t)v);
+}
+
+static uint64_t
+getreg(const struct sot_vm_run *r, unsigned reg, unsigned size, int rex)
+{
+	if (size == 1 && !rex && reg >= 4 && reg < 8)
+		return (r->gpr[reg - 4] >> 8) & 0xFF;			/* AH CH DH BH */
+	return r->gpr[reg] & (size == 1 ? 0xFFULL : size == 2 ? 0xFFFFULL : size == 4 ? 0xFFFFFFFFULL : ~0ULL);
+}
+
+static uint64_t
+putreg(const struct sot_vm_run *r, unsigned reg, unsigned size, int rex, uint64_t v)
+{
+	uint64_t old = r->gpr[reg];
+
+	if (size == 1 && !rex && reg >= 4 && reg < 8)
+		return (r->gpr[reg - 4] & ~0xFF00ULL) | ((v & 0xFF) << 8);
+	if (size == 1)
+		return (old & ~0xFFULL) | (v & 0xFF);
+	if (size == 2)
+		return (old & ~0xFFFFULL) | (v & 0xFFFF);
+	return size == 4 ? v & 0xFFFFFFFFULL : v;			/* a 32-bit write clears the upper half */
+}
+
+int
+mmio_exit(const struct sot_vm_run *r, struct sot_vm_run *next)
+{
+	uint8_t c[16];
+	unsigned i = 0, size, reg, dsz;
+	int opsz16 = 0, rex = 0, write = 0, ext = 0, sign = 0;
+	uint8_t op, modrm;
+	uint64_t gpa = r->gpa, v;
+
+	if (!((gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000) || (gpa >= IOAPIC_BASE && gpa < IOAPIC_BASE + 0x1000)))
+		return -1;
+	memset(c, 0, sizeof(c));
+	if (fetch(r, c, 15) != 0 || r->instr_len == 0 || r->instr_len > 15)
+		return -1;
+	for (;; i++) {
+		if (c[i] == 0x66)
+			opsz16 = 1;
+		else if (c[i] == 0x67 || c[i] == 0xF2 || c[i] == 0xF3 || c[i] == 0xF0 || c[i] == 0x2E || c[i] == 0x36 || c[i] == 0x3E ||
+		    c[i] == 0x26 || c[i] == 0x64 || c[i] == 0x65)
+			;
+		else
+			break;
+	}
+	if ((c[i] & 0xF0) == 0x40)
+		rex = c[i++];
+	op = c[i++];
+	dsz = (rex & 8) ? 8 : opsz16 ? 2 : 4;
+	if (op == 0x0F) {						/* MOVZX / MOVSX */
+		uint8_t o2 = c[i++];
+
+		if (o2 != 0xB6 && o2 != 0xB7 && o2 != 0xBE && o2 != 0xBF)
+			goto unsupported;
+		size = (o2 & 1) ? 2 : 1;
+		sign = o2 >= 0xBE;
+		ext = 1;
+		modrm = c[i];
+		reg = ((modrm >> 3) & 7) | ((rex & 4) ? 8 : 0);
+	} else if (op == 0x88 || op == 0x89 || op == 0x8A || op == 0x8B) {
+		size = (op & 1) ? dsz : 1;
+		write = op < 0x8A;
+		modrm = c[i];
+		reg = ((modrm >> 3) & 7) | ((rex & 4) ? 8 : 0);
+	} else if (op == 0xC6 || op == 0xC7) {
+		size = op == 0xC6 ? 1 : dsz;
+		write = 1;
+		modrm = c[i];
+		if (((modrm >> 3) & 7) != 0)
+			goto unsupported;
+		reg = 0;
+	} else {
+		goto unsupported;
+	}
+	memset(next, 0, sizeof(*next));
+	if (write) {
+		if (op == 0xC6 || op == 0xC7) {				/* the immediate is the last bytes of the instruction */
+			unsigned isz = size == 1 ? 1 : size == 2 ? 2 : 4;
+			uint64_t imm = 0;
+
+			for (unsigned k = 0; k < isz; k++)
+				imm |= (uint64_t)c[r->instr_len - isz + k] << (8 * k);
+			if (size == 8 && (imm & 0x80000000ULL))
+				imm |= 0xFFFFFFFF00000000ULL;
+			v = imm;
+		} else {
+			v = getreg(r, reg, size, rex);
+		}
+		dev_write(gpa, size > 4 ? 4 : size, v);
+	} else {
+		v = dev_read(gpa, size > 4 ? 4 : size);
+		if (ext) {
+			if (sign)
+				v = size == 1 ? (uint64_t)(int64_t)(int8_t)v : (uint64_t)(int64_t)(int16_t)v;
+			next->wr_val = putreg(r, reg, dsz, rex, v);
+		} else {
+			next->wr_val = putreg(r, reg, size, rex, v);
+		}
+		next->wr_valid = 1;
+		next->wr_reg = reg;
+	}
+	next->rip_adv = r->instr_len;
+	return 0;
+unsupported:
+	sot_puts("vmm: MMIO instruction not decoded, bytes");
+	for (unsigned k = 0; k < r->instr_len && k < 12; k++) {
+		sot_puts(" ");
+		sot_puthex(c[k]);
+	}
+	sot_puts(" at gpa ");
+	sot_puthex(gpa);
+	sot_puts("\n");
+	return -1;
+}

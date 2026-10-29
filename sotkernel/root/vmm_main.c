@@ -9,7 +9,7 @@
  * It enters the kernel by the 64-bit boot protocol (Documentation/arch/x86/boot.rst): no firmware, already in long mode, an
  * identity map for the first GiB, the zero page in rsi.  The guest ends by asking for a reboot (the keyboard controller's reset).
  */
-#include <sot.h>
+#include "vmm.h"
 
 #define DEVMEM		SOT_ROOT_DEVMEM_SLOT
 #define UT		SOT_ROOT_UNTYPED_SLOT
@@ -34,17 +34,8 @@ extern const uint8_t linux_img[], linux_img_end[], initrd_img[], initrd_img_end[
 void *memset(void *d, int c, size_t n) { uint8_t *p = d; while (n--) *p++ = (uint8_t)c; return d; }
 void *memcpy(void *d, const void *s, size_t n) { uint8_t *p = d; const uint8_t *q = s; while (n--) *p++ = *q++; return d; }
 
-static uint8_t *ram = (uint8_t *)RAM_VA;
-static uint64_t tsc_hz;
-
-static inline uint64_t
-rdtsc(void)
-{
-	uint32_t lo, hi;
-
-	__asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-	return ((uint64_t)hi << 32) | lo;
-}
+uint8_t *ram = (uint8_t *)RAM_VA;
+uint64_t tsc_hz;
 
 static void
 die(const char *why, int64_t v)
@@ -99,6 +90,7 @@ static uint8_t line_prev;
 static void
 pic_line(unsigned irq, int level)
 {
+	ioapic_irq(irq == 0 ? 2 : irq, level);					/* the same line, on the I/O APIC (the PIT is on pin 2) */
 	if (level && !(line_prev & (1u << irq)))
 		pic0.irr |= (uint8_t)(1u << irq);			/* edge-triggered */
 	if (level)
@@ -226,6 +218,7 @@ cmos_read(void)
 }
 
 static int guest_done;
+static uint32_t inj_hist[256];
 
 static uint32_t
 io_in(uint32_t port, uint32_t size)
@@ -365,7 +358,7 @@ load_linux(struct sot_vm_state *s)
 	uint64_t kern_len = img_len - setup * 512, hdr_len = 0x202u + img[0x201] - 0x1F1u;
 	uint64_t rd_len = (uint64_t)(initrd_img_end - initrd_img);
 	uint8_t *bp = ram + BP_GPA;
-	static const char cmdline[] = "console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 rdinit=/init noapic nolapic acpi=off pci=off "
+	static const char cmdline[] = "console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 rdinit=/init pci=off "
 	    "nokaslr tsc=reliable mitigations=off loglevel=7 panic=-1 reboot=k";
 
 	if (img[0x202] != 'H' || img[0x203] != 'd' || img[0x204] != 'r' || img[0x205] != 'S')
@@ -384,6 +377,7 @@ load_linux(struct sot_vm_state *s)
 	bp[0x211] |= 0x80;								/* CAN_USE_HEAP */
 	*(uint16_t *)(bp + 0x224) = 0xFE00;						/* heap_end_ptr */
 	*(uint32_t *)(bp + 0x228) = CMDLINE_GPA;
+	*(uint64_t *)(bp + 0x70) = acpi_build();					/* acpi_rsdp_addr */
 	*(uint32_t *)(bp + 0x218) = INITRD_GPA;
 	*(uint32_t *)(bp + 0x21C) = (uint32_t)rd_len;
 	*(uint16_t *)(bp + 0x1FA) = 0xFFFF;						/* vid_mode: normal */
@@ -444,7 +438,9 @@ _start_c(const struct sot_bootinfo *bi)
 {
 	struct sot_vm_state st;
 	struct sot_vm_run run;
-	int inflight = -1;
+	int inflight = -1, src_apic = 0;
+	struct sot_vm_run mmio_next;
+	int mmio_pending = 0;
 	uint64_t t0, exits_user = 0, exits_cpu = 0, io_value = 0;
 	int io_done = 0;
 	int64_t r;
@@ -464,6 +460,7 @@ _start_c(const struct sot_bootinfo *bi)
 		die("mapping the guest RAM here", r);
 	if ((r = sot_obj(SOT_OBJ_VM_MAP, DEVMEM, S_RAM, 0, 0)) != 0)
 		die("mapping the guest RAM into the guest (no VMX?)", r);
+	apic_init();
 	load_linux(&st);
 	sot_puts("vmm: kernel and initramfs loaded; entering the guest\n");
 	if ((r = sot_obj(SOT_OBJ_VM_SET, DEVMEM, (uint64_t)&st, 0, 0)) != 0)
@@ -472,10 +469,23 @@ _start_c(const struct sot_bootinfo *bi)
 	t0 = rdtsc();
 	for (uint64_t iter = 0; !guest_done; iter++) {
 		pit_poll();
-		if (inflight < 0)
-			inflight = pic_pending();
+		apic_poll();
+		if (inflight < 0) {
+			src_apic = apic_active();
+			inflight = src_apic ? apic_pending() : pic_pending();
+		}
 		memset(&run, 0, sizeof(run));
+		if (mmio_pending) {
+			run.wr_valid = mmio_next.wr_valid;
+			run.wr_reg = mmio_next.wr_reg;
+			run.wr_val = mmio_next.wr_val;
+			run.rip_adv = mmio_next.rip_adv;
+			mmio_pending = 0;
+		}
 		run.inject = inflight;
+		run.deadline = apic_deadline();
+		if (pit.running && (run.deadline == 0 || pit.next_fire < run.deadline))
+			run.deadline = pit.next_fire;
 		run.io_done = (uint32_t)io_done;
 		run.io_value = io_value;
 		io_done = 0;
@@ -483,7 +493,11 @@ _start_c(const struct sot_bootinfo *bi)
 			die("VM_RUN", r);
 		exits_cpu += run.exits_cpu;
 		if (run.injected && inflight >= 0) {
-			pic_taken(inflight);
+			inj_hist[inflight & 255]++;
+			if (src_apic)
+				apic_taken(inflight);
+			else
+				pic_taken(inflight);
 			inflight = -1;
 		}
 		switch (run.reason) {
@@ -499,8 +513,9 @@ _start_c(const struct sot_bootinfo *bi)
 			break;
 		case SOT_VMEXIT_HLT:
 			serial_flush();
-			while (!guest_done && inflight < 0 && pic_pending() < 0) {
+			while (!guest_done && inflight < 0 && (apic_active() ? apic_pending() : pic_pending()) < 0) {
 				pit_poll();
+				apic_poll();
 				if (rdtsc() - t0 > tsc_hz * 120)
 					die("the guest has been idle too long", 0);
 			}
@@ -508,6 +523,11 @@ _start_c(const struct sot_bootinfo *bi)
 		case SOT_VMEXIT_INTR:
 			break;
 		case SOT_VMEXIT_EPT:
+			if (mmio_exit(&run, &mmio_next) == 0) {
+				mmio_pending = 1;
+				exits_user++;
+				break;
+			}
 			serial_flush();
 			sot_puts("vmm: the guest touched an unmapped address "); sot_puthex(run.gpa);
 			sot_puts(" (qualification "); sot_puthex(run.qual); sot_puts(")\n");
@@ -529,6 +549,11 @@ _start_c(const struct sot_bootinfo *bi)
 			die("the guest did not finish in 120 s", iter);
 	}
 	serial_flush();
+	for (unsigned v = 0; v < 256; v++)
+		if (inj_hist[v]) {
+			sot_puts("vmm: vector "); sot_puthex(v); sot_puts(" injected "); sot_puthex(inj_hist[v]); sot_puts(" times\n");
+		}
+	{ extern uint32_t st_fire, st_eoi, st_poll; sot_puts("vmm: lapic timer fired "); sot_puthex(st_fire); sot_puts(" eoi "); sot_puthex(st_eoi); sot_puts(" polls "); sot_puthex(st_poll); sot_puts("\n"); }
 	sot_puts("vmm: the guest asked for a reset: done. I/O exits served here ");
 	sot_puthex(exits_user);
 	sot_puts(", CPU exits served by the kernel ");
