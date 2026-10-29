@@ -65,11 +65,13 @@ Suma de los módulos: 8600; con la reserva, 10000. **Solo `core/arena` y libk pu
 
 ### Qué hay que escribir en cualquier texto público
 
-> TCB de ~10 mil líneas de C. La lógica de capacidades y arenas tiene modelo ejecutable, fuzzing
-> diferencial y verificación acotada (L1/L2); el resto (arranque, VMX, ensamblador) se valida por
-> prueba y fuzzing, no por demostración.
+> TCB de ~7 mil líneas de C y ensamblador (tope 10 mil, sin hipervisor: ver la enmienda del 2026-10-29).
+> La lógica de capacidades y arenas tiene modelo ejecutable, fuzzing diferencial y verificación
+> acotada (L1/L2); las validaciones de registros están demostradas con CBMC (L1) para toda entrada;
+> el resto (arranque, ensamblador) se valida por prueba y fuzzing, no por demostración.
 
-Sin esa aclaración, "verificado formalmente" sobreafirma.
+Sin esa aclaración, "verificado formalmente" sobreafirma.  (El texto del 2026-09-29 decía «~10 mil, VMX incluido»:
+VMX root no existe, así que decirlo era falso.)
 
 ## Escalera de "verificado" (qué se puede afirmar en cada nivel)
 
@@ -339,9 +341,7 @@ portal/scheduler/IPC ni el estrés SMP en ring 0.
 | producción (la de sotOs) | 7077 |
 | completa (la de `qemu_test.sh`) | 8217 |
 
-**El presupuesto no alcanza para lo planeado:** 10000 − 7077 = 2923 libres; VMX root estaba previsto en 3000 y la IOMMU de
-H6 viene después.  Es una decisión (subir el tope, achicar VMX root o sacar de ring 0 algo de la decepción: `cpuid.c`,
-`vtsc.c`, `fbcon.c`), no algo que se resuelva contando distinto.
+**Qué hacer con la reserva de VMX** → ver la enmienda de abajo (decidida el 2026-10-29).
 
 **IBPB (K5).**  La cerca del portal era la única y el portal es de prueba.  Política nueva, en el camino que usa sotOs:
 IBPB + relleno de RSB en cada cambio de espacio de direcciones que deja un hilo invitado (interceptado), y IBRS siempre
@@ -349,3 +349,37 @@ prendido en cada CPU con IBRS mejorado (`IBRS_ALL`).  Medido con `tools/guest-fe
 155H, ticks por `getpid` del invitado, mínimo de 3×5 corridas): **72 700 con la cerca, 70 214 sin ella (+3,5 %)**.  El
 costo es mayor que el IBPB solo porque orch arranca cada syscall con el predictor frío.  `ibpb=0` en la línea de comandos
 la apaga (solo para medir).
+
+## Enmienda 2026-10-29 · VMX root fuera del tope (K3)
+
+La decisión del 2026-09-29 (opción C) metía 3000 líneas de VMX root dentro de las 10000.  Medido hoy, **VMX root no existe**:
+sotKernel no ejecuta una sola instrucción VMX, y la decepción de CPU y de reloj se hace con CPUID faulting y TSC virtual
+(`cpuid.c`, `vtsc.c`).  Y la capa de objetos (`objs.c` y lo que la rodea, 2244 líneas, la mayor) no figuraba en el reparto.
+Las estimaciones `[EST]` de la tabla fallaron por más que la reserva.  Lucas eligió (opción 1):
+
+- **El tope de 10000 es del TCB base, sin hipervisor.**  Hoy 7077 (imagen de producción).  Se mide y se hace cumplir por
+  módulo: `just sotkernel-loc` corre `loc.py --modules`, que falla si un módulo pasa de su tope o si un archivo no está en
+  ningún módulo.  Los topes por módulo son un trinquete, no una estimación: lo medido el 2026-10-29 redondeado hacia
+  arriba; se suben con un commit que lo diga y por qué.
+- **VMX root es un módulo opcional, aparte, con tope nominal de 3000 líneas, estimado y sin medir.**  No cuenta en el 10000
+  hasta que exista.  Cuando haya un diseño se decide su tope con una medición, no con una estimación (primer paso previsto:
+  un invitado mínimo en modo largo bajo KVM anidado, con exits de CPUID y RDTSC).  Si se construye, el texto público dice
+  «TCB base de X líneas más un módulo de hipervisor de Y», nunca un solo número.
+- **El modelo de dispositivos de un invitado real** (APIC, ACPI, firmware, discos y redes que Windows entienda) va en espacio
+  de usuario, no cuenta en el TCB y es la parte grande del trabajo; el tope de VMX no lo refleja.
+- **Para la línea de seL4 que se presenta**: seL4 trae VT-x en su kernel (`vcpu.c`, 2065 líneas con su header), apagado en
+  nuestro build (`KernelVTX=OFF`) y fuera de la configuración de verificación.  Una exploración de kernels invitados reales
+  fusionados con sotOs puede hacerse allí sin tocar este presupuesto.
+
+| módulo | líneas | tope |
+|---|---|---|
+| Arenas, capacidades, CDT | 682 | 1300 |
+| Hilos, scheduler, IPC | 1235 | 1300 |
+| Portales y fast path | 190 | 500 |
+| Objetos de kernel | 2244 | 2400 |
+| Decepción (CPUID/RDTSC) | 218 | 300 |
+| Consola gráfica (con la fuente: 97 líneas son datos) | 216 | 250 |
+| Interrupciones, IPI, timers | 645 | 700 |
+| Arranque, CPU, memoria, E/S | 1530 | 1700 |
+| libk | 117 | 400 |
+| **Total** | **7077** | **10000** (los topes de módulo suman 8850: quedan 1150 sin asignar para la IOMMU de H6 y lo que venga) |

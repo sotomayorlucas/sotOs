@@ -2859,9 +2859,10 @@ test-sotkernel-cbmc:
 test-sotkernel-boot:
     QEMU_KVM=1 bash sotkernel/tools/qemu_test.sh
 
-# Cuántas líneas de TCB hay hoy (regla fija en sotkernel/tools/loc.py); falla si pasa de 10000.
+# Cuántas líneas de TCB hay hoy (regla fija en sotkernel/tools/loc.py); falla si pasa de 10000 o si un módulo pasa de su tope (K3).
 sotkernel-loc:
     python3 sotkernel/tools/loc.py -v --budget 10000
+    python3 sotkernel/tools/loc.py --modules --budget 10000
 
 test-sotkernel: test-sotkernel-spec test-sotkernel-tla test-sotkernel-core test-sotkernel-diff sotkernel-loc
 
