@@ -7,7 +7,9 @@
 extern uint8_t *ram;
 extern uint64_t tsc_hz;
 #define RAM_BYTES_		((uint64_t)RAM_MIB_ << 20)
+#ifndef RAM_MIB_
 #define RAM_MIB_		128
+#endif
 
 static inline uint64_t
 rdtsc(void)
@@ -63,4 +65,6 @@ int		ide_io_out(uint32_t port, uint32_t size, uint32_t v);
 
 int host_serial_getc(void);
 void acpi_fwcfg(void);
+void fwcfg_add_rw(const char *name, uint8_t *data, uint32_t len);
+uint8_t *gpa_ptr(uint64_t gpa, uint64_t n);
 #endif /* VMM_H */

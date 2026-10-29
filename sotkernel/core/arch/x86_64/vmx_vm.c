@@ -325,10 +325,36 @@ vm_cpuid(struct vmx_gregs *g)
 }
 
 /* returns 1 and fills *v if the guest may read it; 0 = #GP */
+/* the memory-type registers a firmware and an OS program but the VM does not act on (the EPT is write-back all the way; the type of a
+ * device window means nothing to a model device): kept as plain storage so a read gives back what was written */
+static uint64_t mtrr_val[0x30];
+
+static int
+mtrr_slot(uint32_t msr)
+{
+	if (msr >= 0x200 && msr <= 0x20F)
+		return (int)(msr - 0x200);
+	if (msr >= 0x268 && msr <= 0x26F)
+		return 0x10 + (int)(msr - 0x268);
+	switch (msr) {
+	case 0x250: return 0x18;
+	case 0x258: return 0x19;
+	case 0x259: return 0x1A;
+	case 0x2FF: return 0x1B;
+	}
+	return -1;
+}
+
 static int
 vm_rdmsr(uint32_t msr, uint64_t *v)
 {
+	int sl = mtrr_slot(msr);
+
+	if (sl >= 0) { *v = mtrr_val[sl]; return 1; }
 	switch (msr) {
+	case 0xFE: *v = 0x508; return 1;				/* MTRRCAP: 8 variable ranges, fixed ranges, write-combining */
+	case 0x3A: *v = 1; return 1;					/* IA32_FEATURE_CONTROL: locked, VMX not enabled */
+	case 0x34: *v = 0; return 1;					/* SMI count */
 	case 0x10: *v = rdtsc() + vm.offset; return 1;
 	case 0x1B: *v = 0xFEE00000ULL | (1 << 11) | (1 << 8); return 1;	/* APIC base: enabled, the boot processor, at the architectural address */
 	case 0x8B: case 0x17: *v = 0; return 1;			/* microcode revision; platform id */
@@ -341,7 +367,11 @@ vm_rdmsr(uint32_t msr, uint64_t *v)
 static int
 vm_wrmsr(uint32_t msr, uint64_t v)
 {
+	int sl = mtrr_slot(msr);
+
+	if (sl >= 0) { mtrr_val[sl] = v; return 1; }
 	switch (msr) {
+	case 0x3A: return 1;
 	case 0x10: vm.offset = v - rdtsc(); vmwrite(F_TSC_OFFSET, vm.offset); return 1;
 	case 0x8B: case 0x1A0: case 0x1B: return 1;
 	}

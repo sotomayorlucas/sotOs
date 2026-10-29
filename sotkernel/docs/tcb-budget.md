@@ -545,3 +545,18 @@ atrapados). Los ayudantes de depuración (`HOOKBIOS=1`, `AUTOKEY=1` en `build_vm
   `bootmgr` no lee el temporizador (0 accesos a 0x600-0x60B) y **sigue en el bucle**: lo que le falta de ACPI está en otro lado
   (MADT, un dispositivo PIIX4-PM, el DSDT). Sin pantalla no se ve el mensaje; el `screendump` de QEMU con ACPI apagado es un patrón
   gráfico ilegible. Pendiente.
+
+### UEFI: Windows llega al nucleo (2026-10-29, noche)
+
+Se cambio de ruta: firmware UEFI (OVMF, la imagen de 4 MiB en 0xFFC00000) en vez de SeaBIOS. Lo que hizo falta, en el VMM de anillo 3:
+funcion PCI de energia PIIX4 (el PMBA que la libreria de tiempo de OVMF lee), bloque PM con temporizador, MMIO sin dueno que lee como
+bus abierto (TPM, HPET), lectura de la ROM por el decodificador de instrucciones, fw_cfg con DMA (`etc/ramfb` escribible), lecturas
+ATAPI grandes en ventanas (OVMF pide 1,1 MB de una vez), RAM del invitado configurable (`RAM_MIB`, 1280 hoy) y, en el nucleo, los MSR de
+MTRR / IA32_FEATURE_CONTROL como almacen simple (+24 lineas del modulo VMX: 1172 de 3000; la base sigue en 7112).
+
+Resultado, medido: OVMF arranca, ve el CD (`BdsDxe: loading ... SOTK VMM CD-ROM`), `bootmgfw.efi` muestra «Press any key to boot from CD
+or DVD...» y, con una tecla, el Windows Boot Manager. Con 128 MiB falla con 0xc0000017 (sin memoria para el ramdisk); con 1280 MiB
+carga `winload` y **el nucleo de Windows (ntoskrnl, direcciones 0xfffff80...) corre**, hace la enumeracion PCI y se queda en un
+`jmp $` con interrupciones apagadas, el final de un bugcheck, sin pintar nada (el ramfb 800x600 sigue negro). No se sabe el codigo.
+Siguiente: sacar `KiBugCheckData` (extrayendo ntoskrnl.exe de boot.wim para localizarlo) o completar el DSDT (PCI0 `PNP0A03`,
+dispositivos ISA), lo que primero entregue un dato.

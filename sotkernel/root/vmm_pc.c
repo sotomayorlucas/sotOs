@@ -18,7 +18,7 @@ struct pcidev {
 	uint32_t bar_size[6];						/* 0 = no BAR; I/O BARs are sized in bytes */
 	int present;
 };
-static struct pcidev pdev[3];						/* 0: host bridge, 1: ISA bridge, 2: IDE */
+static struct pcidev pdev[4];						/* 0: host bridge, 1: ISA bridge, 2: IDE, 3: PIIX4 power management */
 static uint32_t cf8;
 
 static void
@@ -47,6 +47,10 @@ pci_init(void)
 	d->cfg[0x20] = 1;							/* BAR4: I/O */
 	d->bar_size[4] = 16;
 	d->cfg[0x3D] = 1;
+	pdev[3].present = 1;
+	put16(pdev[3].cfg, 0, 0x8086); put16(pdev[3].cfg, 2, 0x7113);		/* PIIX4 ACPI: the firmware (OVMF's timer library) finds the PM block through this */
+	pdev[3].cfg[8] = 3; pdev[3].cfg[0xA] = 0x80; pdev[3].cfg[0xB] = 6;	/* bridge, other */
+	pdev[3].cfg[0xE] = 0;
 }
 
 static struct pcidev *
@@ -62,6 +66,8 @@ pci_find(uint32_t addr)
 		return &pdev[1];
 	if (devfn == 0x09)
 		return &pdev[2];
+	if (devfn == 0x0B)
+		return &pdev[3];
 	return NULL;
 }
 
@@ -273,7 +279,7 @@ static uint8_t fw_scratch[64];
 
 /* the files: selector 0x20 + index; the directory (selector 0x19) lists them, all numbers big-endian */
 #define FW_MAXFILES	16
-static struct { char name[56]; const uint8_t *data; uint32_t len; } fw_file[FW_MAXFILES];
+static struct { char name[56]; const uint8_t *data; uint32_t len; int writable; } fw_file[FW_MAXFILES];
 static unsigned fw_nfiles;
 static uint8_t fw_dir[4 + FW_MAXFILES * 64];
 
@@ -288,7 +294,15 @@ fwcfg_add(const char *name, const uint8_t *data, uint32_t len)
 		fw_file[fw_nfiles].name[i] = name[i];
 	fw_file[fw_nfiles].data = data;
 	fw_file[fw_nfiles].len = len;
+	fw_file[fw_nfiles].writable = 0;
 	fw_nfiles++;
+}
+
+void
+fwcfg_add_rw(const char *name, uint8_t *data, uint32_t len)
+{
+	fwcfg_add(name, data, len);
+	fw_file[fw_nfiles - 1].writable = 1;
 }
 
 static const uint8_t *
@@ -297,7 +311,8 @@ fw_item(uint16_t sel, uint32_t *len)
 	*len = 0;
 	switch (sel) {
 	case 0x0000: memcpy(fw_scratch, "QEMU", 4); *len = 4; return fw_scratch;
-	case 0x0001: fw_scratch[0] = 1; fw_scratch[1] = fw_scratch[2] = fw_scratch[3] = 0; *len = 4; return fw_scratch;	/* the traditional interface only */
+	case 0x0001: fw_scratch[0] = 3; fw_scratch[1] = fw_scratch[2] = fw_scratch[3] = 0; *len = 4; return fw_scratch;	/* traditional and DMA */
+	case 0x000E: fw_scratch[0] = fw_scratch[1] = 0; *len = 2; return fw_scratch;				/* boot menu: none */
 	case 0x0005: case 0x000F: fw_scratch[0] = 1; fw_scratch[1] = 0; *len = 2; return fw_scratch;		/* one CPU */
 	case 0x0003: {								/* RAM size */
 		uint64_t b = guest_ram_bytes;
@@ -308,6 +323,13 @@ fw_item(uint16_t sel, uint32_t *len)
 		return fw_scratch;
 	}
 	case 0x0019: {								/* the directory */
+#ifdef VMM_HOOKBIOS
+		{
+			static int shown;
+
+			if (!shown++) { sot_puts("vmm: fw_cfg files:"); for (unsigned f = 0; f < fw_nfiles; f++) { sot_puts(" "); sot_puts(fw_file[f].name); } sot_puts("\n"); }
+		}
+#endif
 		memset(fw_dir, 0, sizeof(fw_dir));
 		fw_dir[0] = (uint8_t)(fw_nfiles >> 24); fw_dir[1] = (uint8_t)(fw_nfiles >> 16);
 		fw_dir[2] = (uint8_t)(fw_nfiles >> 8); fw_dir[3] = (uint8_t)fw_nfiles;
@@ -332,26 +354,105 @@ fw_item(uint16_t sel, uint32_t *len)
 }
 
 /* ---- the dispatch ---- */
+/* fw_cfg DMA (ports 0x514/0x518): the guest hands over the address of {control, length, address}, all big-endian.  OVMF's ramfb driver
+ * can only write its configuration this way; SeaBIOS and OVMF read their tables with it too. */
+static uint64_t dma_hi;
+
+static uint32_t bswap32(uint32_t v) { return v >> 24 | (v >> 8 & 0xFF00) | (v << 8 & 0xFF0000) | v << 24; }
+static uint64_t bswap64(uint64_t v) { return (uint64_t)bswap32((uint32_t)v) << 32 | bswap32((uint32_t)(v >> 32)); }
+
+static void
+fw_dma(uint64_t gpa)
+{
+	uint8_t *d = gpa_ptr(gpa, 16);
+	uint32_t ctl, len, flen = 0;
+	uint64_t addr;
+	const uint8_t *item;
+	uint8_t *dst;
+
+	if (!d)
+		return;
+	ctl = bswap32(*(uint32_t *)d);
+	len = bswap32(*(uint32_t *)(d + 4));
+	addr = bswap64(*(uint64_t *)(d + 8));
+	if (ctl & 8) {								/* select */
+		fw_sel = (uint16_t)(ctl >> 16);
+		fw_pos = 0;
+	}
+	item = fw_item(fw_sel, &flen);
+#ifdef VMM_HOOKBIOS
+	{
+		static unsigned nlog;
+
+		if (nlog++ < 0) {
+			sot_puts("vmm: fwcfg dma ctl "); sot_puthex(ctl); sot_puts(" sel "); sot_puthex(fw_sel); sot_puts(" len "); sot_puthex(len);
+			if (fw_sel >= 0x20 && fw_sel < 0x20u + fw_nfiles) { sot_puts(" "); sot_puts(fw_file[fw_sel - 0x20].name); }
+			sot_puts("\n");
+		}
+	}
+#endif
+	if (ctl & 2) {								/* read */
+		dst = gpa_ptr(addr, len);
+		if (!dst) {
+			*(uint32_t *)d = bswap32(1);
+			return;
+		}
+		for (uint32_t i = 0; i < len; i++)				/* an item that does not exist reads as zeros, as in QEMU */
+			dst[i] = (item && fw_pos < flen) ? item[fw_pos++] : 0;
+	} else if (ctl & 4) {							/* skip */
+		fw_pos += len;
+	} else if (ctl & 16) {							/* write: only a file made writable (ramfb's configuration) */
+		dst = gpa_ptr(addr, len);
+		if (!dst || !item || fw_sel < 0x20 || !fw_file[fw_sel - 0x20].writable || fw_pos + len > flen) {
+			*(uint32_t *)d = bswap32(1);
+			return;
+		}
+		for (uint32_t i = 0; i < len; i++)
+			((uint8_t *)item)[fw_pos++] = dst[i];
+	}
+#ifdef VMM_HOOKBIOS
+	if ((ctl & 2) && len == 0x38 && fw_sel == 0x19) {
+		static unsigned nn;
+		uint8_t *q = gpa_ptr(addr, 56);
+
+		if (q && nn++ < 12) { char t[57]; for (unsigned k = 0; k < 56; k++) t[k] = (char)q[k]; t[56] = 0; sot_puts("vmm: dir name served: "); sot_puts(t); sot_puts("\n"); }
+	}
+#endif
+	*(uint32_t *)d = 0;							/* done, no error */
+}
+
 /* the ACPI fixed-hardware block the BIOS-mode FADT points at: PM1a_EVT 0x600 (status, enable: nothing ever happens), PM1a_CNT 0x604
  * (SCI_EN reads back set), and the PM timer at 0x608, a free-running 24-bit counter at 3.579545 MHz */
 static uint32_t pm1_cnt;
 static uint64_t pm_t0;
 
+/* the block sits where the firmware put it (PMBA, config register 0x40, once PMREGMISC bit 0 enables it): SeaBIOS says 0x600, OVMF 0x600 too */
+static int
+pm_off(uint32_t port, uint32_t *off)
+{
+	uint32_t base = (pdev[3].cfg[0x40] | pdev[3].cfg[0x41] << 8) & 0xFFC0;
+
+	if (!(pdev[3].cfg[0x80] & 1) || base == 0 || port < base || port >= base + 0x10)
+		return 0;
+	*off = port - base;
+	return 1;
+}
+
 static uint32_t
-pm_read(uint32_t port)
+pm_read(uint32_t off)
 {
 	uint32_t w = 0;
 
-	if (port >= 0x604 && port <= 0x605)
-		w = (pm1_cnt | 1) >> ((port - 0x604) * 8);
-	else if (port >= 0x608 && port <= 0x60B) {
+	if (off >= 4 && off <= 5)
+		w = (pm1_cnt | 1) >> ((off - 4) * 8);
+	else if (off >= 8 && off <= 11) {
 		uint64_t d, q;
 
 		if (!pm_t0)
 			pm_t0 = rdtsc();
 		d = rdtsc() - pm_t0;
 		q = d / tsc_hz * 3579545 + (d % tsc_hz) * 3579545 / tsc_hz;
-		w = (uint32_t)(q & 0xFFFFFF) >> ((port - 0x608) * 8);
+		w = (uint32_t)(q & 0xFFFFFF) >> ((off - 8) * 8);
 	}
 	return w;
 }
@@ -359,8 +460,16 @@ pm_read(uint32_t port)
 int
 pc_io_in(uint32_t port, uint32_t size, uint32_t *v)
 {
-	if (port >= 0x600 && port <= 0x60B) {
-		*v = pm_read(port) & (size == 1 ? 0xFFu : size == 2 ? 0xFFFFu : 0xFFFFFFFFu);
+	{
+		uint32_t off;
+
+		if (pm_off(port, &off)) {
+			*v = pm_read(off) & (size == 1 ? 0xFFu : size == 2 ? 0xFFFFu : 0xFFFFFFFFu);
+			return 1;
+		}
+	}
+	if (port == 0xB2 || port == 0xB3) {					/* APM control/status: no SMM here */
+		*v = 0;
 		return 1;
 	}
 	if (port == 0xCF8) {
@@ -391,6 +500,15 @@ pc_io_in(uint32_t port, uint32_t size, uint32_t *v)
 		*v = pit2_read();
 		return 1;
 	}
+	if (port >= 0x514 && port <= 0x51B) {					/* the DMA address registers read back the signature */
+		static const char sig[] = "QEMU CFG";
+		uint32_t w = 0;
+
+		for (unsigned k = 0; k < size && port - 0x514 + k < 8; k++)
+			w |= (uint32_t)(uint8_t)sig[port - 0x514 + k] << (8 * k);
+		*v = w;
+		return 1;
+	}
 	if (port == 0x510 || port == 0x511) {
 		uint32_t len;
 		const uint8_t *d = fw_item(fw_sel, &len);
@@ -416,11 +534,17 @@ uint32_t bios_calls[256], bios_last_ax[256];
 int
 pc_io_out(uint32_t port, uint32_t size, uint32_t v)
 {
-	if (port >= 0x600 && port <= 0x60B) {
-		if (port == 0x604)
-			pm1_cnt = v & 0xFFFF;
-		return 1;
+	{
+		uint32_t off;
+
+		if (pm_off(port, &off)) {
+			if (off == 4)
+				pm1_cnt = v & 0xFFFF;
+			return 1;
+		}
 	}
+	if (port == 0xB2 || port == 0xB3)
+		return 1;
 	if (port >= 0x1000 && port < 0x1100) {					/* a hooked BIOS call: which, and with what AX */
 		bios_calls[port & 0xFF]++;
 		bios_last_ax[port & 0xFF] = v;
@@ -456,7 +580,22 @@ pc_io_out(uint32_t port, uint32_t size, uint32_t v)
 		pit2_write((uint8_t)v);
 		return 1;
 	}
+	if (port == 0x514 && size == 4) {
+		dma_hi = bswap32(v);
+		return 1;
+	}
+	if (port == 0x518 && size == 4) {
+		fw_dma(dma_hi << 32 | bswap32(v));
+		return 1;
+	}
 	if (port == 0x510) {
+#ifdef VMM_HOOKBIOS
+		{
+			static unsigned nsel;
+
+			if (nsel++ < 150) { sot_puts("vmm: fwcfg select "); sot_puthex(v & 0xFFFF); sot_puts("\n"); }
+		}
+#endif
 		fw_sel = (uint16_t)v;
 		fw_pos = 0;
 		return 1;
@@ -472,6 +611,10 @@ pc_io_out(uint32_t port, uint32_t size, uint32_t v)
 	return 0;
 }
 
+/* the display OVMF can drive without a PCI card: it writes {address, fourcc, flags, width, height, stride} (big-endian) here and the
+ * pixels appear in that guest memory */
+uint8_t ramfb_cfg[28];
+
 void
 pc_init(void)
 {
@@ -480,4 +623,5 @@ pc_init(void)
 	pci_init();
 	fwcfg_add("etc/sercon-port", sercon, sizeof(sercon));
 	acpi_fwcfg();
+	fwcfg_add_rw("etc/ramfb", ramfb_cfg, sizeof(ramfb_cfg));
 }

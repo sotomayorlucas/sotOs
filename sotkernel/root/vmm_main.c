@@ -13,7 +13,7 @@
 
 #define DEVMEM		SOT_ROOT_DEVMEM_SLOT
 #define UT		SOT_ROOT_UNTYPED_SLOT
-#define RAM_MIB		128
+#define RAM_MIB		RAM_MIB_
 #define RAM_PAGES	(RAM_MIB * 256)
 #define RAM_VA		0x0000008100000000ULL
 #define S_ARENA		10
@@ -102,6 +102,20 @@ static struct {
 static void pic_line(unsigned irq, int level);
 
 /* a byte arrives on COM1's receiver (the guest's "keyboard", through the serial console) */
+/* the firmware's ROM at the top of the 4 GiB is guest memory the instruction decoder and the string-I/O path must be able to read too */
+uint8_t *rom_ptr;
+uint64_t rom_gpa, rom_len;
+
+uint8_t *
+gpa_ptr(uint64_t gpa, uint64_t n)
+{
+	if (gpa + n <= RAM_BYTES_)
+		return ram + gpa;
+	if (rom_ptr && gpa >= rom_gpa && gpa + n <= rom_gpa + rom_len)
+		return rom_ptr + (gpa - rom_gpa);
+	return 0;
+}
+
 static unsigned rx_poll;
 
 static void
@@ -464,16 +478,18 @@ load_bios(struct sot_vm_state *s)
 	uint64_t len = (uint64_t)(bios_img_end - bios_img), pages = (len + 4095) / 4096;
 	int64_t r;
 
-	if (len == 0 || len > 0x40000)
+	if (len == 0 || len > 0x400000)
 		die("no BIOS image", (int64_t)len);
 	if ((r = sot_obj(SOT_OBJ_ARENA, UT, pages + 4, S_ROM_ARENA, 0)) <= 0 ||
 	    (r = frame(S_ROM_ARENA, pages, S_ROM)) != 0 ||
 	    (r = sot_obj(SOT_OBJ_MAP, S_ROM, ROM_VA, SOT_R | SOT_W, SOT_CNODE_SELF)) != 0)
 		die("the ROM frame", r);
 	memcpy((void *)ROM_VA, bios_img, len);
+	rom_ptr = (uint8_t *)ROM_VA; rom_gpa = 0x100000000ULL - pages * 4096; rom_len = pages * 4096;
 	if ((r = sot_obj(SOT_OBJ_VM_MAP, DEVMEM, S_ROM, 0x100000000ULL - pages * 4096, 0)) != 0)
 		die("mapping the ROM into the guest", r);
-	memcpy(ram + 0x100000 - len, bios_img, len);
+	if (len <= 0x40000)
+		memcpy(ram + 0x100000 - len, bios_img, len);			/* SeaBIOS also lives in the shadowed legacy window; UEFI firmware does not */
 
 	memset(s, 0, sizeof(*s));
 	s->gpr[2] = 0x663;								/* rdx: the CPU signature after a reset */
@@ -567,6 +583,54 @@ dump_loader(uint64_t rip, uint64_t esp)
 		ln[n++] = '\n'; ln[n] = 0;
 		sot_puts(ln);
 	}
+}
+#endif
+
+#ifdef VMM_HOOKBIOS
+extern uint8_t ramfb_cfg[28];
+
+/* the guest's framebuffer (ramfb), run-length encoded on the serial line: "FB:<y>:<rrggbb>*<n>,..." per row, for tools/fbdecode.py */
+static void
+dump_fb(void)
+{
+	static const char hx[] = "0123456789abcdef";
+	const uint8_t *c = ramfb_cfg;
+	uint64_t addr = (uint64_t)c[0] << 56 | (uint64_t)c[1] << 48 | (uint64_t)c[2] << 40 | (uint64_t)c[3] << 32 | (uint64_t)c[4] << 24 | c[5] << 16 | c[6] << 8 | c[7];
+	uint32_t w = (uint32_t)c[16] << 24 | c[17] << 16 | c[18] << 8 | c[19], h = (uint32_t)c[20] << 24 | c[21] << 16 | c[22] << 8 | c[23], st = (uint32_t)c[24] << 24 | c[25] << 16 | c[26] << 8 | c[27];
+
+	if (addr == 0 || w == 0 || h == 0 || w > 4096 || h > 4096)
+		return;
+	serial_flush();
+	sot_puts("\nFB:begin "); sot_puthex(w); sot_puts(" "); sot_puthex(h); sot_puts("\n");
+	for (uint32_t y = 0; y < h; y++) {
+		const uint32_t *row = (const uint32_t *)gpa_ptr(addr + (uint64_t)y * st, (uint64_t)w * 4);
+		char ln[160];
+		unsigned n = 0;
+
+		if (!row)
+			break;
+		ln[n++] = 'F'; ln[n++] = 'B'; ln[n++] = ':';
+		for (uint32_t x = 0; x < w;) {
+			uint32_t px = row[x] & 0xFFFFFF, run = 1;
+
+			while (x + run < w && (row[x + run] & 0xFFFFFF) == px)
+				run++;
+			if (n > 130) {
+				ln[n++] = '\n'; ln[n] = 0; sot_puts(ln); n = 0;
+				ln[n++] = 'F'; ln[n++] = 'B'; ln[n++] = ':';
+			}
+			for (int sh = 20; sh >= 0; sh -= 4)
+				ln[n++] = hx[(px >> sh) & 15];
+			ln[n++] = '*';
+			for (int sh = 12; sh >= 0; sh -= 4)
+				ln[n++] = hx[(run >> sh) & 15];
+			ln[n++] = ',';
+			x += run;
+		}
+		ln[n++] = '/'; ln[n++] = '\n'; ln[n] = 0;
+		sot_puts(ln);
+	}
+	sot_puts("FB:end\n");
 }
 #endif
 
@@ -670,6 +734,63 @@ _start_c(const struct sot_bootinfo *bi)
 				if (hooked) { sot_puts("vmm: BIOS calls (vector:count:last AX):"); for (unsigned q = 0; q < 256; q++) if (bios_calls[q]) { sot_puts(" "); sot_puthex(q); sot_puts(":"); sot_puthex(bios_calls[q]); sot_puts(":"); sot_puthex(bios_last_ax[q]); bios_calls[q] = 0; } sot_puts("\n"); }
 				{ sot_puts("vmm: hot spots (cs:ip>>4, pe, samples):"); for (unsigned k = 0; k < 8; k++) { unsigned bi = 0, bn = 0; for (unsigned q = 0; q < PROF_N; q++) if (prof[q].n > bn) { bn = prof[q].n; bi = q; } if (!bn) break; sot_puts(" "); sot_puthex((prof[bi].key >> 16) & 0x7FFF); sot_puts(":"); sot_puthex((prof[bi].key & 0xFFFF) << 4); sot_puts(prof[bi].key >> 31 ? "p" : "r"); sot_puts("="); sot_puthex(bn); prof[bi].n = 0; } sot_puts("\n"); for (unsigned q = 0; q < PROF_N; q++) prof[q].n = 0; }
 				{ static int once; if (!once++) { sot_puts("vmm: code 0x20800:"); for (unsigned q = 0; q < 0x200; q++) { if (q % 32 == 0) sot_puts("\nvmm:  "); sot_puthex(ram[0x20800 + q]); sot_puts(" "); } sot_puts("\n"); } }
+#ifdef VMM_HOOKBIOS
+				{
+					static uint64_t next_fb;
+					static unsigned nfb;
+
+					if (rdtsc() > next_fb && nfb < 8) {
+						next_fb = rdtsc() + tsc_hz * 40;
+						if (ramfb_cfg[0] | ramfb_cfg[7]) { nfb++; dump_fb(); }
+					}
+				}
+				{
+					static int parked;
+					uint64_t pa;
+					struct sot_vm_run tr = { .cr0 = hs.cr0, .cr3 = hs.cr3, .efer = hs.efer };
+
+					if (!parked && (hs.cr0 & 0x80000000) && guest_gva_to_gpa(&tr, hs.rip, &pa) == 0 && gpa_ptr(pa, 2) && gpa_ptr(pa, 2)[0] == 0xEB && gpa_ptr(pa, 2)[1] == 0xFE) {
+						parked = 1;
+						sot_puts("vmm: the guest is parked in a jmp $ (a bugcheck's end?) at "); sot_puthex(hs.rip); sot_puts("\nvmm: regs");
+						for (unsigned q = 0; q < 16; q++) { sot_puts(" r"); sot_puthex(q); sot_puts("="); sot_puthex(hs.gpr[q]); }
+						dump_fb();
+						for (uint64_t a = 0; a < RAM_BYTES_ - 8; a += 16)
+							if (*(uint64_t *)(ram + a) == 0x2052545020445352ULL && a != 0xE0000) {
+								sot_puts("\nvmm: RSDP-like at "); sot_puthex(a); sot_puts(" oem "); { char t[7]; for (unsigned k = 0; k < 6; k++) t[k] = (char)ram[a + 9 + k]; t[6] = 0; sot_puts(t); } sot_puts(" rev "); sot_puthex(ram[a + 15]); sot_puts(" xsdt "); sot_puthex(*(uint64_t *)(ram + a + 24)); sot_puts(" rsdt "); sot_puthex(*(uint32_t *)(ram + a + 16));
+							}
+						sot_puts("\n");
+						for (unsigned q = 0; q < 6; q++) {		/* the code before each return address on the stack: the call that led here, and with what */
+							uint64_t sa, ra, ca;
+							struct sot_vm_run t2 = tr, t3 = tr;
+							static const char hx[] = "0123456789abcdef";
+
+							if (guest_gva_to_gpa(&t2, hs.gpr[4] + q * 8, &sa) != 0 || !gpa_ptr(sa, 8))
+								continue;
+							ra = *(uint64_t *)gpa_ptr(sa, 8);
+							if ((ra >> 44) != 0xFFFFF)
+								continue;
+							sot_puts("CD:"); sot_puthex(ra - 96); sot_puts(":");
+							for (unsigned k = 0; k < 96; k++) {
+								char b[3];
+
+								if (guest_gva_to_gpa(&t3, ra - 96 + k, &ca) != 0 || !gpa_ptr(ca, 1))
+									break;
+								b[0] = hx[gpa_ptr(ca, 1)[0] >> 4]; b[1] = hx[gpa_ptr(ca, 1)[0] & 15]; b[2] = 0;
+								sot_puts(b);
+							}
+							sot_puts("\n");
+						}
+						sot_puts("\nvmm: stack");
+						for (unsigned q = 0; q < 48; q++) {
+							uint64_t sa;
+							struct sot_vm_run t2 = tr;
+
+							if (guest_gva_to_gpa(&t2, hs.gpr[4] + q * 8, &sa) == 0 && gpa_ptr(sa, 8)) { sot_puts(" "); sot_puthex(*(uint64_t *)gpa_ptr(sa, 8)); }
+						}
+						sot_puts("\n");
+					}
+				}
+#endif
 				sot_puts("\nvmm: heartbeat rip "); sot_puthex(hs.rip); sot_puts(" cs "); sot_puthex(hs.cs.sel);
 				sot_puts(" cr0 "); sot_puthex(hs.cr0); sot_puts(" I/O exits "); sot_puthex(exits_user);
 				sot_puts(" last port "); sot_puthex(last_port); sot_puts(" if "); sot_puthex(hs.rflags & 0x200);
@@ -694,7 +815,7 @@ _start_c(const struct sot_bootinfo *bi)
 		apic_poll();
 		if ((++rx_poll & 63) == 0) { int c = host_serial_getc(); if (c >= 0) uart_rx_push(c == '\n' ? '\r' : (uint8_t)c); }
 #ifdef VMM_HOOKBIOS
-		if (ide_read_seen && !hooked)
+		if (ide_read_seen && !hooked && rom_len <= 0x40000)
 			hook_bios();
 #endif
 #ifdef VMM_AUTOKEY
@@ -787,15 +908,17 @@ _start_c(const struct sot_bootinfo *bi)
 				for (; n < run.io_count; n++) {
 					uint64_t pa, v = 0;
 
-					if (guest_gva_to_gpa(&run, run.io_addr + (uint64_t)((int64_t)n * stride), &pa) != 0 || pa + run.io_size > RAM_BYTES_)
+					uint8_t *mp;
+
+					if (guest_gva_to_gpa(&run, run.io_addr + (uint64_t)((int64_t)n * stride), &pa) != 0 || (mp = gpa_ptr(pa, run.io_size)) == 0)
 						break;
 					if (run.io_in) {
 						v = io_in(run.io_port, run.io_size);
 						for (unsigned k = 0; k < run.io_size; k++)
-							ram[pa + k] = (uint8_t)(v >> (8 * k));
+							mp[k] = (uint8_t)(v >> (8 * k));
 					} else {
 						for (unsigned k = 0; k < run.io_size; k++)
-							v |= (uint64_t)ram[pa + k] << (8 * k);
+							v |= (uint64_t)mp[k] << (8 * k);
 						io_out(run.io_port, run.io_size, (uint32_t)v);
 					}
 				}

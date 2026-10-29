@@ -29,6 +29,8 @@ struct chan {
 	unsigned pkt_got;
 	uint32_t total, pos, block_end;					/* bytes of xfer: all, served, end of the current DRQ block */
 	uint32_t limit;							/* the byte count the host asked for */
+	int lazy;							/* a READ: xfer is a window on the data, refilled as the host reads (lba of byte 0 below) */
+	uint32_t rd_lba, win_start, win_len;
 	uint8_t sense_key, asc, ascq;
 	int irq;
 };
@@ -106,6 +108,20 @@ next_block(struct chan *c)
 		irq_set(c, 1);
 		return;
 	}
+	if (c->lazy && (c->pos < c->win_start || c->pos + n > c->win_start + c->win_len)) {	/* the block is not in the window: slide it here */
+		uint32_t st = c->pos & ~511u, w = c->total - st < MAXBUF ? c->total - st : MAXBUF;
+
+		if (blk_read((uint64_t)c->rd_lba * 4 + st / 512, xfer, w / 512) != 0) {
+			check_condition(c, 3, 0x11);
+			c->phase = IDLE;
+			c->status = ST_DRDY | ST_DSC | ST_ERR;
+			c->err = 0x30;
+			irq_set(c, 1);
+			return;
+		}
+		c->win_start = st;
+		c->win_len = w;
+	}
 	c->block_end = c->pos + n;
 	c->lcyl = (uint8_t)n;
 	c->hcyl = (uint8_t)(n >> 8);
@@ -122,6 +138,8 @@ scsi(struct chan *c)
 	uint32_t alloc, lba, cnt;
 
 	c->total = c->pos = 0;
+	c->lazy = 0;
+	c->win_start = 0;
 	c->sense_key = c->asc = c->ascq = 0;
 	switch (p[0]) {
 	case 0x00: case 0x1B: case 0x1E:					/* TEST UNIT READY, START STOP, PREVENT ALLOW */
@@ -150,12 +168,14 @@ scsi(struct chan *c)
 		cnt = p[0] == 0x28 ? (uint32_t)p[7] << 8 | p[8] : (uint32_t)p[6] << 24 | p[7] << 16 | p[8] << 8 | p[9];
 		if ((uint64_t)lba + cnt > media_sectors) {
 			check_condition(c, 5, 0x21);				/* illegal request: logical block address out of range */
-		} else if (cnt * SECT > MAXBUF) {
-			check_condition(c, 5, 0x24);
-		} else if (cnt && blk_read((uint64_t)lba * 4, xfer, cnt * 4) != 0) {
+		} else if (cnt && blk_read((uint64_t)lba * 4, xfer, cnt * SECT / 512 < MAXBUF / 512 ? cnt * SECT / 512 : MAXBUF / 512) != 0) {
 			check_condition(c, 3, 0x11);				/* medium error: unrecovered read error */
 		} else {
-			c->total = cnt * SECT;
+			c->total = cnt * SECT;					/* more than the buffer holds: served in windows (next_block) */
+			c->lazy = 1;
+			c->rd_lba = lba;
+			c->win_start = 0;
+			c->win_len = c->total < MAXBUF ? c->total : MAXBUF;
 		}
 		break;
 	case 0x43: {								/* READ TOC */
@@ -216,6 +236,15 @@ scsi(struct chan *c)
 	}
 	c->err = 0;
 	next_block(c);
+#ifdef VMM_HOOKBIOS
+	{
+		static unsigned n;
+
+		if (n++ < 1400) {
+			sot_puts("vmm: ATAPI op "); sot_puthex(p[0]); sot_puts(" lba "); sot_puthex((uint32_t)p[2] << 24 | p[3] << 16 | p[4] << 8 | p[5]); sot_puts(" len "); sot_puthex(c->total); sot_puts(" sense "); sot_puthex(c->sense_key); sot_puts("/"); sot_puthex(c->asc); { uint32_t h = 2166136261u; for (uint32_t q = 0; q < c->total && q < MAXBUF; q++) h = (h ^ xfer[q]) * 16777619u; sot_puts(" fnv "); sot_puthex(h); } sot_puts("\n");
+		}
+	}
+#endif
 }
 
 static void
@@ -246,6 +275,15 @@ identify_packet(struct chan *c)
 static void
 command(struct chan *c, uint8_t cmd)
 {
+#ifdef VMM_HOOKBIOS
+	{
+		static unsigned n;
+
+		if (n++ < 0) {
+			sot_puts("vmm: ATA cmd "); sot_puthex(cmd); sot_puts(" dev "); sot_puthex(c->dev); sot_puts(" present "); sot_puthex(c == &ch[0] && c->atapi); sot_puts("\n");
+		}
+	}
+#endif
 	c->err = 0;
 	irq_set(c, 0);
 	if (!drive_present(c)) {
@@ -290,7 +328,7 @@ data_read(struct chan *c, unsigned size)
 	if (c->phase != DATA_IN && c->phase != DATA_IDENT)
 		return 0;
 	for (unsigned k = 0; k < size && c->pos < c->block_end; k++)
-		v |= (uint32_t)xfer[c->pos++] << (8 * k);
+		v |= (uint32_t)xfer[c->pos++ - c->win_start] << (8 * k);
 	if (c->pos >= c->block_end) {
 		c->status = ST_DRDY | ST_DSC;
 		if (c->phase == DATA_IDENT) {

@@ -26,9 +26,11 @@ guest_gva_to_gpa(const struct sot_vm_run *r, uint64_t va, uint64_t *pa)
 	for (int lvl = 3; lvl >= 0; lvl--) {
 		uint64_t idx = (va >> (12 + 9 * lvl)) & 511, e;
 
-		if (t + idx * 8 + 8 > RAM_BYTES_)
+		const uint8_t *ep = gpa_ptr(t + idx * 8, 8);
+
+		if (!ep)
 			return -1;
-		e = *(volatile uint64_t *)(ram + t + idx * 8);
+		e = *(volatile const uint64_t *)ep;
 		if (!(e & 1))
 			return -1;
 		if (lvl == 0 || (lvl <= 2 && (e & 0x80))) {
@@ -56,9 +58,13 @@ fetch(const struct sot_vm_run *r, uint8_t *out, unsigned n)
 		} else {
 			pa++;
 		}
-		if (pa >= RAM_BYTES_)
-			return i ? 0 : -1;
-		out[i] = ram[pa];
+		{
+			const uint8_t *bp = gpa_ptr(pa, 1);
+
+			if (!bp)
+				return i ? 0 : -1;
+			out[i] = *bp;
+		}
 	}
 	return 0;
 }
@@ -70,8 +76,10 @@ dev_read(uint64_t gpa, unsigned size)
 
 	if (gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000)
 		w = lapic_read((uint32_t)(gpa - LAPIC_BASE) & ~3u);
-	else
+	else if (gpa >= IOAPIC_BASE && gpa < IOAPIC_BASE + 0x1000)
 		w = ioapic_read((uint32_t)(gpa - IOAPIC_BASE) & ~3u);
+	else
+		w = 0xFFFFFFFFu;						/* open bus: a TPM, an HPET, a device the firmware probes for and is not there */
 	return size >= 4 ? w : (w >> ((gpa & 3) * 8)) & (size == 1 ? 0xFFu : 0xFFFFu);
 }
 
@@ -87,7 +95,7 @@ dev_write(uint64_t gpa, unsigned size, uint64_t v)
 	}
 	if (gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000)
 		lapic_write(off, (uint32_t)v);
-	else
+	else if (gpa >= IOAPIC_BASE && gpa < IOAPIC_BASE + 0x1000)
 		ioapic_write(off, (uint32_t)v);
 }
 
@@ -122,7 +130,8 @@ mmio_exit(const struct sot_vm_run *r, struct sot_vm_run *next)
 	uint8_t op, modrm;
 	uint64_t gpa = r->gpa, v;
 
-	if (!((gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000) || (gpa >= IOAPIC_BASE && gpa < IOAPIC_BASE + 0x1000)))
+	if (!((gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000) || (gpa >= IOAPIC_BASE && gpa < IOAPIC_BASE + 0x1000) ||
+	    (gpa >= 0xC0000000ULL && gpa < 0x100000000ULL)))
 		return -1;
 	memset(c, 0, sizeof(c));
 	if (fetch(r, c, 15) != 0 || r->instr_len == 0 || r->instr_len > 15)
