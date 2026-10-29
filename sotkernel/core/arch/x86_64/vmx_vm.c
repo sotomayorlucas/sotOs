@@ -275,7 +275,7 @@ vm_cpuid(struct vmx_gregs *g)
 			(void)seen;
 			r[1] = (r[1] & 0xFFFF) | (1u << 16);			/* APIC id 0, one logical processor */
 			r[2] &= (1u << 0) | (1u << 1) | (1u << 9) | (1u << 13) | (1u << 19) | (1u << 20) | (1u << 22) | (1u << 23) | (1u << 25) | (1u << 30);
-			r[3] &= (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 8) | (1u << 11) |
+			r[3] &= (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 11) | (1u << 12) | (1u << 14) |
 			    (1u << 13) | (1u << 15) | (1u << 16) | (1u << 17) | (1u << 19) | (1u << 23) | (1u << 24) | (1u << 25) | (1u << 26) |
 			    (1u << 9);						/* the local APIC: the monitor emulates it */
 #ifdef MUT_VMX_NO_HIDE
@@ -362,7 +362,8 @@ vm_rdmsr(uint32_t msr, uint64_t *v)
 
 	if (sl >= 0) { *v = mtrr_val[sl]; return 1; }
 	switch (msr) {
-	case 0xFE: *v = 0x508; return 1;				/* MTRRCAP: 8 variable ranges, fixed ranges, write-combining */
+	case 0xFE: *v = 0x508; return 1;
+	case 0x179: case 0x17A: *v = 0; return 1;			/* MCG_CAP: no banks; MCG_STATUS */				/* MTRRCAP: 8 variable ranges, fixed ranges, write-combining */
 	case 0x3A: *v = 1; return 1;					/* IA32_FEATURE_CONTROL: locked, VMX not enabled */
 	case 0x34: *v = 0; return 1;					/* SMI count */
 	case 0x10: *v = rdtsc() + vm.offset; return 1;
@@ -381,7 +382,7 @@ vm_wrmsr(uint32_t msr, uint64_t v)
 
 	if (sl >= 0) { mtrr_val[sl] = v; return 1; }
 	switch (msr) {
-	case 0x3A: return 1;
+	case 0x3A: case 0x17A: return 1;
 	case 0x10: vm.offset = v - rdtsc(); vmwrite(F_TSC_OFFSET, vm.offset); return 1;
 	case 0x8B: case 0x1A0: case 0x1B: return 1;
 	}

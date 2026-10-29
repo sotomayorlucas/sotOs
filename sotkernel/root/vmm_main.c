@@ -785,9 +785,44 @@ _start_c(const struct sot_bootinfo *bi)
 					uint64_t pa;
 					struct sot_vm_run tr = { .cr0 = hs.cr0, .cr3 = hs.cr3, .efer = hs.efer };
 
-					if (!parked && (hs.cr0 & 0x80000000) && guest_gva_to_gpa(&tr, hs.rip, &pa) == 0 && gpa_ptr(pa, 2) && gpa_ptr(pa, 2)[0] == 0xEB && gpa_ptr(pa, 2)[1] == 0xFE) {
+					if (!parked && (hs.cr0 & 0x80000000) && guest_gva_to_gpa(&tr, hs.rip, &pa) == 0 && gpa_ptr(pa, 2) && ((gpa_ptr(pa, 2)[0] == 0xEB && gpa_ptr(pa, 2)[1] == 0xFE) || (hs.rip >> 44 == 0xFFFFF && rdtsc() - t0 > tsc_hz * 100))) {
 						parked = 1;
-						sot_puts("vmm: the guest is parked in a jmp $ (a bugcheck's end?) at "); sot_puthex(hs.rip); sot_puts("\nvmm: regs");
+						sot_puts("vmm: the guest is parked in a jmp $ (a bugcheck's end?) at "); sot_puthex(hs.rip); {	/* the kernel image: walk back from rip to its MZ header, then read KiBugCheckData (RVA 0xC2B2E0 in this build's ntoskrnl) and KeBugCheckCount */
+							uint64_t va = hs.rip & ~0xFFFULL, w0;
+
+							for (unsigned pg = 0; pg < 12000; pg++, va -= 0x1000) {
+								if (rd64(&tr, va, &w0) == 0 && (w0 & 0xFFFF) == 0x5A4D) {
+									uint64_t e;
+
+									if (rd64(&tr, va + 0x3C, &e) == 0 && (e & 0xFFFFFFFF) < 0x1000 && rd64(&tr, va + (e & 0xFFFFFFFF), &e) == 0 && (e & 0xFFFFFFFF) == 0x4550) {
+										sot_puts("\nvmm: kernel image at "); sot_puthex(va);
+										sot_puts("\nvmm: KiBugCheckData");
+										for (unsigned q = 0; q < 5; q++) { uint64_t x; if (rd64(&tr, va + 0xC2B2E0 + q * 8, &x) == 0) { sot_puts(" "); sot_puthex(x); } }
+										{ uint64_t x; if (rd64(&tr, va + 0xC3133C, &x) == 0) { sot_puts(" count "); sot_puthex(x & 0xFFFFFFFF); } }
+										break;
+									}
+								}
+							}
+						}
+						{	/* the thread's own kernel stack (KPCR.CurrentThread at gs:0x188, KTHREAD.InitialStack at +0x28): the first bugcheck's frame is there, KeBugCheck2 ran on another stack */
+							uint64_t cur, init;
+
+							if (rd64(&tr, hs.gs.base + 0x188, &cur) == 0 && rd64(&tr, cur + 0x28, &init) == 0) {
+								sot_puts("\nvmm: thread "); sot_puthex(cur); sot_puts(" initial stack "); sot_puthex(init);
+								for (uint64_t a = init - 0x8000; a < init; a += 8) {
+									uint64_t w0, w1;
+
+									if (rd64(&tr, a, &w0) == 0 && w0 == 0x5C && rd64(&tr, a + 8, &w1) == 0 && w1 == 0x8000) {
+										uint64_t ret;
+
+										sot_puts("\nvmm: 5C frame at "); sot_puthex(a);
+										if (rd64(&tr, a - 8, &ret) == 0) { sot_puts(" ret "); sot_puthex(ret); sot_puts("\n"); dump_code(&tr, "CB:", ret - 160, 192); }
+										break;
+									}
+								}
+							}
+						}
+						sot_puts("\nvmm: regs");
 						for (unsigned q = 0; q < 16; q++) { sot_puts(" r"); sot_puthex(q); sot_puts("="); sot_puthex(hs.gpr[q]); }
 						dump_fb();
 						for (uint64_t a = 0; a < RAM_BYTES_ - 8; a += 16)
@@ -870,7 +905,7 @@ _start_c(const struct sot_bootinfo *bi)
 														}
 													}
 												}
-												sot_puts("\nTQ:"); for (unsigned k = 0; k < 3000; k++) { uint64_t r; if (rd64(&tr, sp + k * 8, &r) == 0) { sot_puthex(r); sot_puts(","); } } sot_puts("\n");
+												sot_puts("\nTQ:"); for (unsigned k = 0; k < 12000; k++) { uint64_t r; if (rd64(&tr, sp + k * 8, &r) == 0) { sot_puthex(r); sot_puts(","); } } sot_puts("\n");
 												sot_puts("vmm: int3 trap frame rsp "); sot_puthex(sp); sot_puts(" frames:");
 												for (unsigned k = 0; k < 24; k++) {
 													uint64_t r;

@@ -573,3 +573,15 @@ dispositivos ISA), lo que primero entregue un dato.
   desconocido (el nucleo lo registra ahora con `vmx: guest RDMSR ... is not provided`).
 - Pendiente para ver pantalla: o un VGA de verdad (PCI 1234:1111 + VBE, para la ruta BIOS que si dibuja en QEMU) o encontrar el primer
   bugcheck (extraer ntoskrnl.exe de boot.wim para resolver `KiBugCheckData`; no hay herramienta WIM a mano).
+
+### El bugcheck, por fin (2026-10-29, madrugada)
+
+`ntoskrnl.exe` y `hal.dll` se extrajeron de `boot.wim` (`wimlib-imagex`, a `media/extract/`, fuera de los repos). Con la RVA de
+`KiBugCheckData` (0xC2B2E0, sacada de `KeBugCheck2`) el VMM lee el codigo del bugcheck de la memoria del invitado detenido.
+
+1. **0x5D UNSUPPORTED_PROCESSOR** (p1 = CPUID.1:EDX = 0x078BAB7F, p2 = EBX): el filtro de CPUID del modulo VMX no exponia MCE (7), MTRR (12)
+   ni MCA (14). Expuestos, con los MSR 0x179/0x17A (sin bancos) y los MTRR como almacen simple: el bugcheck cambia. (+10 lineas del modulo.)
+2. **0x5C HAL_INITIALIZATION_FAILED**, p1 = 0x8000, p2 = 0xB, p3 = p4 = 0: es el siguiente, **sin resolver**. Probado sin efecto: CMOS
+   con los registros A/B escribibles, el FADT con el bloque PM donde OVMF lo programa (0xB000; el FADT decia 0x600). El sitio de
+   `KeBugCheckEx(0x5C, ...)` con esos argumentos no se encontro por constantes en el ensamblador; la pila del primer bugcheck no esta
+   en la pila del hilo (KeBugCheck2 corre en otra) y el CONTEXT del PRCB lo pisa el 0x1E de la recursion.

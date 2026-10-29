@@ -117,6 +117,7 @@ uint32_t pci_bar4(void) { return (pdev[2].cfg[0x20] | pdev[2].cfg[0x21] << 8) & 
 
 /* ---- CMOS ---- */
 static uint8_t cmos_idx;
+static uint8_t cmos_wr[128], cmos_set[128];			/* what the guest wrote: status registers A and B, and the NVRAM */
 
 static uint32_t
 cmos_read(void)
@@ -136,8 +137,9 @@ cmos_read(void)
 	case 7: return 0x29;
 	case 8: return 0x10;
 	case 9: return 0x26;
-	case 0x0A: return 0x26;
-	case 0x0B: return 0x02;
+	case 0x0A: return cmos_set[0x0A] ? (uint32_t)(cmos_wr[0x0A] & 0x7F) : 0x26;			/* update-in-progress stays clear */
+	case 0x0B: return cmos_set[0x0B] ? cmos_wr[0x0B] : 0x02;
+	case 0x0C: return 0;						/* no interrupt flags pending */
 	case 0x0D: return 0x80;
 	case 0x14: return 0x06;						/* equipment: FPU, no floppy */
 	case 0x15: return 0x80;						/* base memory 640 KiB */
@@ -148,6 +150,8 @@ cmos_read(void)
 	case 0x35: return (uint32_t)(above16 >> 8) & 0xFF;
 	case 0x32: return 0x20;
 	}
+	if ((cmos_idx & 0x7F) >= 0x0E && cmos_set[cmos_idx & 0x7F])
+		return cmos_wr[cmos_idx & 0x7F];
 	return 0;
 }
 
@@ -606,6 +610,11 @@ pc_io_out(uint32_t port, uint32_t size, uint32_t v)
 	}
 	if (port == 0x70) {
 		cmos_idx = (uint8_t)v;
+		return 1;
+	}
+	if (port == 0x71) {
+		cmos_wr[cmos_idx & 0x7F] = (uint8_t)v;
+		cmos_set[cmos_idx & 0x7F] = 1;
 		return 1;
 	}
 	return 0;

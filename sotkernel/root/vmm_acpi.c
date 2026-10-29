@@ -135,7 +135,7 @@ dev_pnp(uint8_t *o, const char *nm, uint32_t hid, int uid, const uint8_t *crs, u
 
 /* the four tables laid out in blk; every pointer in them is gpa + offset (gpa = 0: the firmware's table loader adds the base) */
 static void
-tables(uint8_t *blk, uint64_t gpa, int hw_reduced)
+tables(uint8_t *blk, uint64_t gpa, int hw_reduced, uint32_t pm_base)
 {
 	uint8_t *xsdt = blk + TBL_XSDT, *fadt = blk + TBL_FADT, *madt = blk + TBL_MADT, *dsdt = blk + TBL_DSDT;
 	/* DSDT: \\_SB.COM1, a 16550 at 0x3F8 on IRQ 4, and \\_SB.PCI0 -- the PCI root an OS looks for first -- with the ISA bridge's devices */
@@ -222,7 +222,7 @@ tables(uint8_t *blk, uint64_t gpa, int hw_reduced)
 	if (hw_reduced) {
 		*(uint32_t *)(fadt + 112) = (1u << 20) | (1u << 10);		/* HW_REDUCED_ACPI | RESET_REG_SUP */
 	} else {								/* a PC's fixed hardware: what Windows' loader times itself with is the PM timer */
-		static const uint32_t blk_io[3] = { 0x600, 0x604, 0x608 };	/* PM1a_EVT (4), PM1a_CNT (2), PM_TMR (4) */
+		const uint32_t blk_io[3] = { pm_base, pm_base + 4, pm_base + 8 };	/* PM1a_EVT (4), PM1a_CNT (2), PM_TMR (4): where the firmware puts the PIIX4's block */
 
 		*(uint32_t *)(fadt + 48) = 0;					/* SMI_CMD 0: ACPI is always enabled */
 		*(uint32_t *)(fadt + 56) = blk_io[0];
@@ -284,7 +284,7 @@ rsdp_make(uint8_t *rsdp, uint64_t xsdt, uint32_t rsdt)
 uint64_t
 acpi_build(void)
 {
-	tables(ram + TBL_GPA, TBL_GPA, 1);
+	tables(ram + TBL_GPA, TBL_GPA, 1, 0x600);
 	rsdp_make(ram + RSDP_GPA, TBL_GPA, TBL_GPA + TBL_RSDT);
 	return RSDP_GPA;
 }
@@ -293,6 +293,7 @@ acpi_build(void)
  * tables in high memory, the RSDP in the F segment (where a loader like Windows' bootmgr looks for it), and patches the pointers and
  * checksums.  Each command is 128 bytes: u32 command, then ALLOC {file[56], align, zone}, ADD_POINTER {dest[56], src[56], offset, size},
  * ADD_CHECKSUM {file[56], result, start, length}. */
+extern uint64_t rom_len;
 static uint8_t blob_tables[TBL_LEN], blob_rsdp[36], blob_loader[20 * 128];
 static unsigned loader_n;
 
@@ -334,7 +335,7 @@ acpi_fwcfg(void)
 	static const char T[] = "etc/acpi/tables", R[] = "etc/acpi/rsdp";
 	uint8_t *c;
 
-	tables(blob_tables, 0, 0);
+	tables(blob_tables, 0, 0, rom_len > 0x40000 ? 0xB000 : 0x600);	/* OVMF programs PMBA to 0xB000, SeaBIOS to 0x600 */
 	rsdp_make(blob_rsdp, TBL_XSDT, TBL_RSDT);
 	c = loader_cmd(1, T); *(uint32_t *)(c + 60) = 64; c[64] = 1;		/* tables: 64-aligned, high memory */
 	c = loader_cmd(1, R); *(uint32_t *)(c + 60) = 16; c[64] = 2;		/* RSDP: 16-aligned, F segment */
