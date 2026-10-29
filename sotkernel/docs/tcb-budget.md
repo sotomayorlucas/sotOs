@@ -383,3 +383,46 @@ Las estimaciones `[EST]` de la tabla fallaron por más que la reserva.  Lucas el
 | Arranque, CPU, memoria, E/S | 1530 | 1700 |
 | libk | 117 | 400 |
 | **Total** | **7077** | **10000** (los topes de módulo suman 8850: quedan 1150 sin asignar para la IOMMU de H6 y lo que venga) |
+
+## Spike de VMX root (2026-10-29)
+
+`SOTK_VMX=1` enlaza `vmx.c`, `vmx.S`, `vmx_guest.S` y `vmx.h` (el módulo opcional de la enmienda) y llama a `vmx_selftest()` antes del root
+task.  Hace lo mínimo que pone un número a la reserva: enciende VMX (`VMXON`), programa un VMCS, corre **un invitado de 64 bits en modo
+largo con paginación propia** (su CR3, sus tablas, su memoria bajo EPT), atiende sus exits y lo apaga (`VMXOFF`).  El invitado pregunta
+CPUID y mide `rdtsc; cpuid; rdtsc` 256 veces por fase.
+
+**Tamaño medido: 506 líneas** (`loc.py --modules`), de las que 52 son el programa invitado de prueba.  El tope nominal era 3000.
+
+**Qué vio el invitado** (KVM anidado, Core Ultra 7 155H; la máquina real dice `hypervisor=1 vmx=1`):
+
+| | invitado |
+|---|---|
+| CPUID.1:ECX bit 31 (hipervisor) | 0 |
+| CPUID.1:ECX bit 5 (VMX) | 0 |
+| CPUID 0x40000000 (hojas del hipervisor) | 0 |
+| `rdtsc; cpuid; rdtsc`, mínimo | 34 600 ticks tal cual · 30 900 con el tiempo del handler descontado · **~85–115 con el exit entero escondido** (objetivo 100) |
+
+El CPUID faulting de `cpuid.c` esconde el hipervisor **solo a ring 3**; un kernel invitado corre CPUID en ring 0, así que el exit es el
+único lugar donde se lo puede esconder.  El costo se esconde con TSC offsetting: tras cada exit de CPUID se resta al offset el tiempo
+del handler más una constante calibrada (el costo restante de la transición, medido en una fase previa).
+
+**Lo que NO está resuelto, y se dice:**
+- **El mínimo se esconde; la cola no.** Sobre 256 muestras el invitado ve mínimo ~90, **media 300–780, máximo 7 000–16 000** ticks.
+  Un detector que mire el mínimo no ve nada; uno que mire la distribución, sí. Casi todo ese jitter es del anidado (cada exit pasa por L0,
+  L1 y L0), pero **no se midió en metal** y no se sabe cómo queda ahí.
+- **Solo se esconde el costo de CPUID.** Cualquier otro exit (MSR, E/S, EPT, interrupciones) también cuesta tiempo visible y no se compensa.
+- Una constante de compensación calibrada no sigue la variación del costo real de cada exit.
+
+**Lo que falta para un invitado real** (cuenta ring 0 y no está): exits de MSR con bitmap (hoy, sin bitmap, todo RDMSR/WRMSR sale y el
+spike aborta con «unexpected exit»), E/S y EPT violations reenviadas a un VMM en usuario, inyección de interrupciones, guest sin restricción
+para arrancar en modo real, VPID, objeto vCPU con ciclo de vida en `objs.c`, guardar y restaurar el estado del VMCS desde usuario, varias
+vCPU. **Estimación `[EST]`, sin medir:** 1100–1600 líneas más, o sea unas 1600–2100 en total, por debajo del nominal de 3000. El
+nominal de 3000 es unas 6 veces lo que mide este spike, que no es el módulo completo; la estimación nueva es otra apuesta, no una medición.
+
+**El modelo de dispositivos sigue siendo la parte grande** y no está en el TCB: firmware, ACPI, APIC, temporizadores y discos y redes que
+el invitado entienda (Windows no trae drivers virtio).  Eso son meses de trabajo en usuario; el spike no lo toca.
+
+**Cómo se prueba:** `qemu_test.sh` (KVM) construye con `SOTK_VMX=1` y exige que el invitado no vea el hipervisor ni VMX, que termine, y
+que el mínimo con el exit escondido sea ≤ 300 y ≤ un tercio del de sin esconder. Mutantes: `MUT_VMX_NO_HIDE` (el invitado ve
+`hypervisor=1`) y `MUT_VMX_NO_TSC` (el invitado ve ~30 900 ticks); los dos quedan atrapados. Se saltea si el host no tiene VT-x anidado
+(`kvm_intel nested != Y`).

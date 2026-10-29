@@ -18,8 +18,11 @@ KERNEL_SRCS="arch/x86_64/entry.S arch/x86_64/isr.S arch/x86_64/main.c arch/x86_6
     arch/x86_64/uspace.c arch/x86_64/syscall.c arch/x86_64/portal.c arch/x86_64/sched.c arch/x86_64/ipc.c arch/x86_64/root.c
     arch/x86_64/objs.c arch/x86_64/irq.c arena.c kern.c kprintf.c bootalloc.c"
 SELFTEST_SRCS="arch/x86_64/smp_stress.c arch/x86_64/test_portal.c arch/x86_64/test_sched.c arch/x86_64/test_ipc.c arch/x86_64/user_prog.S"
+# The VMX root module (SOTK_VMX=1) is optional and counted apart from the base TCB (docs/tcb-budget.md, amendment 2026-10-29).
+VMX_SRCS="arch/x86_64/vmx.c arch/x86_64/vmx.S arch/x86_64/vmx_guest.S"
 srcs="$KERNEL_SRCS"
 if [ "${SOTK_PRODUCTION:-0}" = 1 ]; then CF+=(-DSOTK_PRODUCTION); else srcs="$srcs $SELFTEST_SRCS"; fi
+if [ "${SOTK_VMX:-0}" = 1 ]; then CF+=(-DSOTK_VMX); srcs="$srcs $VMX_SRCS"; fi
 for f in $srcs; do
     o="$OBJ/$(echo "$f" | tr / _).o"; clang "${CF[@]}" -c "$f" -o "$o"; objs+=("$o")
 done

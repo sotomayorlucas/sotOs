@@ -39,7 +39,9 @@ def srclist(name):
     return m.group(1).split()
 
 srcs = srclist("KERNEL_SRCS") + (srclist("SELFTEST_SRCS") if a.full else [])
-headers = [p for p in root.rglob("*.h") if not p.name.startswith(("test_", "cbmc_"))]
+# The VMX root module is optional and counted apart (docs/tcb-budget.md, amendment 2026-10-29): not in the base total.
+VMX_FILES = srclist("VMX_SRCS") + ["arch/x86_64/vmx.h"]
+headers = [p for p in root.rglob("*.h") if not p.name.startswith(("test_", "cbmc_")) and str(p.relative_to(root)) not in VMX_FILES]
 files = sorted(set([root / f for f in srcs] + headers))
 # K3 · module -> (cap, files).  Caps are docs/tcb-budget.md's table, re-based on 2026-10-29 with what was measured; the "objects"
 # layer (objs.c: the capability objects over real memory, C1-C5) was written after the table and had no row.
@@ -62,6 +64,8 @@ MODULES = {
 }
 rows = [(count(p), p.relative_to(root)) for p in files]
 total = sum(n for n, _ in rows)
+vmx_total = sum(count(root / f) for f in VMX_FILES)
+VMX_NOMINAL = 3000		# the estimate the 2026-09-29 table had for it, never measured until the spike
 if a.modules:
     of = {f: m for m, (_, fs) in MODULES.items() for f in fs.split()}
     lost = [str(p) for _, p in rows if str(p) not in of]
@@ -73,6 +77,7 @@ if a.modules:
         bad += n > cap
         print(f"{n:5d} / {cap:<5d} {'OVER' if n > cap else '    '} {m}")
     print(f"{total:5d} / {a.budget or 10000:<5d}      total (modules sum their caps to {sum(c for c, _ in MODULES.values())})")
+    print(f"{vmx_total:5d} / {VMX_NOMINAL:<5d}      VMX root (optional module, apart from the total: SOTK_VMX=1)")
     sys.exit(1 if bad else 0)
 if a.v:
     for n, p in rows:

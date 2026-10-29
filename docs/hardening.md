@@ -140,3 +140,8 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
   «AMD EPYC»): en metal AMD la persona no esconde ni el procesador ni el hipervisor.  AMD tiene su
   propio mecanismo (CpuidUserDis en HWCR, en las familias que lo traen) o hay que interceptar CPUID por
   otro lado: es trabajo de K6.
+- **K3 · spike de VMX root (2026-10-29).**  El módulo opcional existe: 506 líneas (no 3000), un invitado de 64 bits con paginación
+  propia bajo EPT, que no ve el hipervisor, VMX ni las hojas 0x4000_0000, y cuyo `rdtsc; cpuid; rdtsc` baja de ~34 600 a ~90–115 ticks
+  (objetivo 100).  Honesto: baja el **mínimo**; la media (300–780) y el máximo (7 000–16 000) siguen visibles, medidos solo bajo KVM
+  anidado, y solo se esconde el costo de CPUID.  Falta todo lo de un invitado real (MSR, E/S, EPT, interrupciones, vCPU como objeto):
+  estimado, sin medir, 1100–1600 líneas más.  `SOTK_VMX=1`; detalle en `tcb-budget.md`.

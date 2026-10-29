@@ -125,6 +125,42 @@ if [ "${QEMU_KVM:-0}" = 1 ]; then      # CPUID faulting is a KVM feature: ring 3
     out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
     expect "broken kernel (MUT_CPUID_ALWAYS_HIDE) hides the hypervisor from every thread: caught" 33 "$out" "the machine as it is 0x0000000000000000"
 fi
+# ---- the VMX root module (optional, SOTK_VMX=1): needs nested VT-x on the host, so it is skipped where there is none.  A guest kernel
+# must not see the hypervisor (CPUID.1:ECX bit 31, the VMX bit, leaf 0x40000000), and `rdtsc; cpuid; rdtsc` must cost about what
+# it would on bare metal in spite of the VM exit.  The numbers are min/mean/max; the check is on the MINIMUM (the mean and the
+# maximum carry the host's own jitter and are reported, not enforced: see docs/tcb-budget.md).
+vmx_min() {  # out, column (1 = as it is, 3 = exit hidden)
+    echo "$1" | grep -a 'vmx:   as it is' | sed -E 's/.*as it is ([0-9]+)\/[0-9]+\/[0-9]+ . handler time hidden ([0-9]+)\/[0-9]+\/[0-9]+ . exit hidden ([0-9]+)\/.*/\1 \2 \3/' | cut -d' ' -f"$2" | head -1
+}
+if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 2>/dev/null)" = Y ]; then
+    SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-vmx.elf >/dev/null || fail=1
+    out=$(boot /tmp/sotk-vmx.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); RC=$?
+    expect "VMX root: a guest kernel does not see the hypervisor, VMX or the hypervisor leaves, and runs to its end" 33 "$out" \
+        "a guest kernel sees: CPUID.1:ECX hypervisor=0 vmx=0, leaf 0x40000000 eax=0" "guest ran to its end" "F1 boot ok"
+    raw=$(vmx_min "$out" 1); hid=$(vmx_min "$out" 3)
+    if [ -n "$raw" ] && [ -n "$hid" ] && [ "$hid" -le 300 ] && [ "$raw" -ge $((3 * hid)) ]; then
+        echo "OK   · VMX root: rdtsc;cpuid;rdtsc costs $hid ticks to the guest (the exit costs $raw as it is)"
+    else
+        echo "FAIL · VMX root: the exit cost is not hidden (as it is: ${raw:-?}, hidden: ${hid:-?}, wanted hidden <= 300 and <= a third of the other)"; fail=1
+    fi
+    SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-vmxm.elf -DMUT_VMX_NO_HIDE >/dev/null || fail=1
+    out=$(boot /tmp/sotk-vmxm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); RC=$?
+    if echo "$out" | grep -qa "a guest kernel sees: CPUID.1:ECX hypervisor=1"; then
+        echo "OK   · broken VMX root (MUT_VMX_NO_HIDE) lets the guest see the hypervisor: caught"
+    else
+        echo "FAIL · broken VMX root (MUT_VMX_NO_HIDE): not caught"; fail=1
+    fi
+    SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-vmxm.elf -DMUT_VMX_NO_TSC >/dev/null || fail=1
+    out=$(boot /tmp/sotk-vmxm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); RC=$?
+    raw=$(vmx_min "$out" 1); hid=$(vmx_min "$out" 3)
+    if [ -n "$hid" ] && [ "$hid" -gt 300 ]; then
+        echo "OK   · broken VMX root (MUT_VMX_NO_TSC) shows the exit's whole cost to the guest ($hid ticks): caught"
+    else
+        echo "FAIL · broken VMX root (MUT_VMX_NO_TSC): not caught (hidden: ${hid:-?})"; fail=1
+    fi
+elif [ "${QEMU_KVM:-0}" = 1 ]; then
+    echo "SKIP · VMX root: this host has no nested VT-x (kvm_intel nested != Y)"
+fi
 if [ "${QEMU_KVM:-0}" = 1 ]; then
     out=$(boot /tmp/sotk-good.elf -enable-kvm -cpu host); RC=$?
     expect "correct kernel boots under KVM (-cpu host)" 33 "$out" "F1 boot ok" "0 writable\+executable"
