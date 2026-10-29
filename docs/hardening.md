@@ -150,3 +150,7 @@ Estado: `—` sin empezar · `en curso` · `hecho <commit>` · `n/a`.
   `hypervisor`, `vmx` ni `avx`.  Su `rdtsc; cpuid; rdtsc` baja de 35 000–42 000 a un mínimo de 1000–1500 ticks (media 5700–7400),
   medido solo bajo KVM anidado.  El módulo en ring 0 mide **1070 líneas**.  Windows no se probó: no hay imagen y falta toda la
   plataforma (firmware, ACPI, APIC, PCI, disco, red).  Detalle y límites en `tcb-budget.md`.
+- **K3 · hacia Windows, paso 1 (2026-10-29).**  Linux arranca ahora con ACPI, LAPIC e IOAPIC (antes `noapic nolapic acpi=off`), sobre un
+  decodificador de MMIO y APIC/ACPI nuevos en el VMM (fuera del TCB).  La ISO de Windows 10 LTSC 2021 de evaluación está en
+  `/home/lucas/sotOs/media/` (no versionada).  Windows **no arrancó todavía**: faltan chipset y PCI, disco y CD, firmware, pantalla y
+  teclado, y un temporizador.  Orden y detalle en `tcb-budget.md`.
