@@ -58,7 +58,7 @@ static int64_t frame(uint64_t arena_slot, uint64_t pages, uint64_t dst) { return
 #define GUEST_SECS 120
 #endif
 #ifdef VMM_MODE_BIOS
-#define HB_SECS 30		/* a line every half minute is enough to see that the guest moves */
+#define HB_SECS 3		/* a line every half minute is enough to see that the guest moves */
 #else
 #define HB_SECS 3
 #endif
@@ -545,6 +545,31 @@ hook_bios(void)
 	hooked = 1;
 }
 
+#ifdef VMM_HOOKBIOS
+static void
+dump_loader(uint64_t rip, uint64_t esp)
+{
+	static const char hx[] = "0123456789abcdef";
+	uint64_t base = (rip & ~0x3FFULL) - 0x400;
+
+	sot_puts("vmm: DUMP rip "); sot_puthex(rip); sot_puts(" esp "); sot_puthex(esp); sot_puts(" base "); sot_puthex(base); sot_puts("\n");
+	for (uint64_t a = base; a < base + 0x1000; a += 32) {
+		char ln[80]; unsigned n = 0;
+		ln[n++] = 'D'; ln[n++] = 'D'; ln[n++] = ':';
+		for (unsigned q = 0; q < 32; q++) { ln[n++] = hx[ram[a + q] >> 4]; ln[n++] = hx[ram[a + q] & 15]; }
+		ln[n++] = '\n'; ln[n] = 0;
+		sot_puts(ln);
+	}
+	for (uint64_t a = esp; a < esp + 128; a += 32) {
+		char ln[80]; unsigned n = 0;
+		ln[n++] = 'S'; ln[n++] = 'S'; ln[n++] = ':';
+		for (unsigned q = 0; q < 32; q++) { ln[n++] = hx[ram[a + q] >> 4]; ln[n++] = hx[ram[a + q] & 15]; }
+		ln[n++] = '\n'; ln[n] = 0;
+		sot_puts(ln);
+	}
+}
+#endif
+
 static void
 dump_state(void)
 {
@@ -638,6 +663,9 @@ _start_c(const struct sot_bootinfo *bi)
 			serial_flush();
 			if (sot_obj(SOT_OBJ_VM_GET, DEVMEM, (uint64_t)&hs, 0, 0) == 0) {
 				dump_screen();
+				{ unsigned found = 0; for (uint64_t a = 0xE0000; a < 0x100000; a += 16) if (*(uint64_t *)(ram + a) == 0x2052545020445352ULL) { sot_puts("vmm: RSDP at "); sot_puthex(a); sot_puts(" xsdt "); sot_puthex(*(uint64_t *)(ram + a + 24)); sot_puts("\n"); found = 1; } if (!found) sot_puts("vmm: no RSDP in 0xE0000-0xFFFFF\n"); }
+				{ static int once; if (!once++) { static const char hx[] = "0123456789abcdef"; uint64_t xs = *(uint64_t *)(ram + 0xF0E40 + 24); for (unsigned part = 0; part < 2; part++) { uint64_t base = part ? xs : 0xF0E40; unsigned len = part ? 0x800 : 48; for (uint64_t a = base; a < base + len; a += 32) { char ln[80]; unsigned n = 0; ln[n++] = 'A'; ln[n++] = 'T'; ln[n++] = ':'; for (unsigned q = 0; q < 32; q++) { ln[n++] = hx[ram[a + q] >> 4]; ln[n++] = hx[ram[a + q] & 15]; } ln[n++] = '\n'; ln[n] = 0; sot_puts(ln); } sot_puts("AT:--\n"); } } }
+				sot_puts("vmm: int1A result seen by the loader (CX:DX) "); sot_puthex(*(volatile uint16_t *)(ram + 0x3000c)); sot_puts(":"); sot_puthex(*(volatile uint16_t *)(ram + 0x30010)); sot_puts(" calib "); sot_puthex(*(volatile uint32_t *)(ram + 0x4c1320)); sot_puts("\n");
 				sot_puts("vmm: BDA ticks "); sot_puthex(*(volatile uint32_t *)(ram + 0x46C)); sot_puts(" kbd head/tail "); sot_puthex(*(volatile uint16_t *)(ram + 0x41A)); sot_puts("/"); sot_puthex(*(volatile uint16_t *)(ram + 0x41C)); sot_puts(" kbd buf "); sot_puthex(*(volatile uint16_t *)(ram + 0x41E)); sot_puts(" PIC base "); sot_puthex(pic0.base); sot_puts("\n");
 				if (hooked) { sot_puts("vmm: BIOS calls (vector:count:last AX):"); for (unsigned q = 0; q < 256; q++) if (bios_calls[q]) { sot_puts(" "); sot_puthex(q); sot_puts(":"); sot_puthex(bios_calls[q]); sot_puts(":"); sot_puthex(bios_last_ax[q]); bios_calls[q] = 0; } sot_puts("\n"); }
 				{ sot_puts("vmm: hot spots (cs:ip>>4, pe, samples):"); for (unsigned k = 0; k < 8; k++) { unsigned bi = 0, bn = 0; for (unsigned q = 0; q < PROF_N; q++) if (prof[q].n > bn) { bn = prof[q].n; bi = q; } if (!bn) break; sot_puts(" "); sot_puthex((prof[bi].key >> 16) & 0x7FFF); sot_puts(":"); sot_puthex((prof[bi].key & 0xFFFF) << 4); sot_puts(prof[bi].key >> 31 ? "p" : "r"); sot_puts("="); sot_puthex(bn); prof[bi].n = 0; } sot_puts("\n"); for (unsigned q = 0; q < PROF_N; q++) prof[q].n = 0; }
@@ -658,7 +686,7 @@ _start_c(const struct sot_bootinfo *bi)
 					sot_puts("\nvmm:");
 				}
 				sot_puts(" | pic irr/isr/imr "); sot_puthex(pic0.irr); sot_puts("/"); sot_puthex(pic0.isr); sot_puts("/"); sot_puthex(pic0.imr);
-				{ unsigned top = 0, topn = 0; for (unsigned q = 0; q < 65536; q++) if (port_hist[q] > topn) { topn = port_hist[q]; top = q; } sot_puts(" top port "); sot_puthex(top); sot_puts(" x"); sot_puthex(topn); sot_puts(" [3f8 "); sot_puthex(port_hist[0x3f8]); sot_puts(" 60 "); sot_puthex(port_hist[0x60]); sot_puts(" 64 "); sot_puthex(port_hist[0x64]); sot_puts(" 1f0-7 "); { unsigned t = 0; for (unsigned q = 0x1f0; q < 0x1f8; q++) t += port_hist[q]; sot_puthex(t); } sot_puts(" 40-43 "); sot_puthex(port_hist[0x40] + port_hist[0x43]); sot_puts(" 402 "); sot_puthex(port_hist[0x402]); sot_puts("]"); for (unsigned q = 0; q < 65536; q++) port_hist[q] = 0; }
+				{ unsigned top = 0, topn = 0; for (unsigned q = 0; q < 65536; q++) if (port_hist[q] > topn) { topn = port_hist[q]; top = q; } sot_puts(" top port "); sot_puthex(top); sot_puts(" x"); sot_puthex(topn); sot_puts(" [3f8 "); sot_puthex(port_hist[0x3f8]); sot_puts(" 60 "); sot_puthex(port_hist[0x60]); sot_puts(" 64 "); sot_puthex(port_hist[0x64]); sot_puts(" 1f0-7 "); { unsigned t = 0; for (unsigned q = 0x1f0; q < 0x1f8; q++) t += port_hist[q]; sot_puthex(t); } sot_puts(" 40-43 "); sot_puthex(port_hist[0x40] + port_hist[0x43]); sot_puts(" 402 "); sot_puthex(port_hist[0x402]); sot_puts(" pm600-60b "); { unsigned t = 0; for (unsigned q = 0x600; q < 0x60C; q++) t += port_hist[q]; sot_puthex(t); } sot_puts("]"); for (unsigned q = 0; q < 65536; q++) port_hist[q] = 0; }
 				sot_puts(" base "); sot_puthex(pic0.base); sot_puts(" inj8 "); sot_puthex(inj_hist[8]); sot_puts(" pit "); sot_puthex(pit.running); sot_puts("/"); sot_puthex(pit.mode); sot_puts("/"); sot_puthex(pit.reload); sot_puts("\n");
 			}
 		}
@@ -722,12 +750,23 @@ _start_c(const struct sot_bootinfo *bi)
 			last_port = run.io_port;
 			port_hist[run.io_port & 0xFFFF]++;
 #ifdef VMM_HOOKBIOS
-			if (hooked && exits_user < 3000 && (run.io_port == 0x1016 || run.io_port == 0x101A || run.io_port == 0x1010 || run.io_port == 0x1013 || run.io_port == 0x1015)) {
+			if (hooked && exits_user < 300000 && (run.io_port == 0x1016 || run.io_port == 0x101A || run.io_port == 0x1010 || run.io_port == 0x1013 || run.io_port == 0x1015)) {
 				static uint32_t seen[64]; static unsigned nseen;
 				struct sot_vm_state g;
 
 				if (sot_obj(SOT_OBJ_VM_GET, DEVMEM, (uint64_t)&g, 0, 0) == 0) {
 					uint8_t *sp = ram + g.ss.base + (g.gpr[4] & 0xFFFF);
+					static int pmd;
+
+					if (!pmd && exits_user > 1500 && run.io_port == 0x101A) {	/* the loader's own stack: the thunk saved the 32-bit ESP on the real-mode stack at 0x147C */
+						uint32_t pe = *(uint32_t *)(ram + g.ss.base + 0x147C), w = 0;
+
+						pmd = 1;
+						for (unsigned q = 0; q < 40; q++) { uint32_t v = *(uint32_t *)(ram + pe + q * 4); if (v >= 0x418000 && v < 0x419000) { w = v; break; } }
+						sot_puts("vmm: loader TSC calibration [0x4c1320] "); sot_puthex(*(uint32_t *)(ram + 0x4c1320)); sot_puts("/"); sot_puthex(*(uint32_t *)(ram + 0x4c1324)); sot_puts(" host TSC Hz "); sot_puthex(tsc_hz); sot_puts("\nvmm: PM esp "); sot_puthex(pe); sot_puts(" ret "); sot_puthex(w); sot_puts("\n");
+						if (w)
+							dump_loader(w, pe);
+					}
 					uint32_t key = (run.io_port << 20) ^ (sp[6] | sp[7] << 8 | sp[8] << 16 | (uint32_t)sp[9] << 24);
 					unsigned k;
 

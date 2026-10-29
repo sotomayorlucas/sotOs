@@ -62,4 +62,5 @@ int		ide_io_in(uint32_t port, uint32_t size, uint32_t *v);
 int		ide_io_out(uint32_t port, uint32_t size, uint32_t v);
 
 int host_serial_getc(void);
+void acpi_fwcfg(void);
 #endif /* VMM_H */

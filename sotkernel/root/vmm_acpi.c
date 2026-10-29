@@ -7,11 +7,14 @@
  */
 #include "vmm.h"
 
-#define RSDP_GPA	0xE0000
-#define XSDT_GPA	0xE0100
-#define FADT_GPA	0xE0200
-#define MADT_GPA	0xE0400
-#define DSDT_GPA	0xE0800
+#define RSDP_GPA	0xE0000		/* Linux (no firmware): RSDP at 0xE0000 and the tables behind it */
+#define TBL_GPA		0xE0100
+#define TBL_XSDT	0x000		/* inside a table block: XSDT, FADT, MADT, DSDT */
+#define TBL_RSDT	0x080
+#define TBL_FADT	0x100
+#define TBL_MADT	0x300
+#define TBL_DSDT	0x700
+#define TBL_LEN		0x800
 
 static void
 header(uint8_t *t, const char *sig, uint32_t len, uint8_t rev)
@@ -115,10 +118,11 @@ aml_scope_sb(uint8_t *o, const uint8_t *body, unsigned n)
 
 #define EISA_PNP0501	0x0105D041u	/* a 16550 */
 
-uint64_t
-acpi_build(void)
+/* the four tables laid out in blk; every pointer in them is gpa + offset (gpa = 0: the firmware's table loader adds the base) */
+static void
+tables(uint8_t *blk, uint64_t gpa, int hw_reduced)
 {
-	uint8_t *rsdp = ram + RSDP_GPA, *xsdt = ram + XSDT_GPA, *fadt = ram + FADT_GPA, *madt = ram + MADT_GPA, *dsdt = ram + DSDT_GPA;
+	uint8_t *xsdt = blk + TBL_XSDT, *fadt = blk + TBL_FADT, *madt = blk + TBL_MADT, *dsdt = blk + TBL_DSDT;
 	uint8_t com1[64], dev[128], sb[160], res[16];
 	unsigned n, k;
 
@@ -157,29 +161,59 @@ acpi_build(void)
 	/* FADT: hardware-reduced, reset through port 0xCF9 */
 	header(fadt, "FACP", 276, 6);
 	memset(fadt + 36, 0, 276 - 36);
-	*(uint32_t *)(fadt + 40) = DSDT_GPA;
+	*(uint32_t *)(fadt + 40) = gpa + TBL_DSDT;
 	*(uint16_t *)(fadt + 46) = 9;
-	*(uint32_t *)(fadt + 112) = (1u << 20) | (1u << 10);			/* HW_REDUCED_ACPI | RESET_REG_SUP */
+	if (hw_reduced) {
+		*(uint32_t *)(fadt + 112) = (1u << 20) | (1u << 10);		/* HW_REDUCED_ACPI | RESET_REG_SUP */
+	} else {								/* a PC's fixed hardware: what Windows' loader times itself with is the PM timer */
+		static const uint32_t blk_io[3] = { 0x600, 0x604, 0x608 };	/* PM1a_EVT (4), PM1a_CNT (2), PM_TMR (4) */
+
+		*(uint32_t *)(fadt + 48) = 0;					/* SMI_CMD 0: ACPI is always enabled */
+		*(uint32_t *)(fadt + 56) = blk_io[0];
+		*(uint32_t *)(fadt + 64) = blk_io[1];
+		*(uint32_t *)(fadt + 76) = blk_io[2];
+		fadt[88] = 4; fadt[89] = 2; fadt[91] = 4;
+		*(uint16_t *)(fadt + 94) = 0x0FFF; *(uint16_t *)(fadt + 96) = 0x0FFF;	/* no C2/C3 */
+		*(uint16_t *)(fadt + 109) = 3;					/* IAPC_BOOT_ARCH: legacy devices, an 8042 */
+		*(uint32_t *)(fadt + 112) = (1u << 0) | (1u << 2) | (1u << 4) | (1u << 5) | (1u << 10);	/* WBINVD, PROC_C1, PWR/SLP_BUTTON (none fixed), RESET_REG_SUP */
+		for (unsigned k = 0; k < 3; k++) {
+			uint8_t *g = fadt + (k == 0 ? 148 : k == 1 ? 172 : 208);
+
+			g[0] = 1; g[1] = k == 1 ? 16 : 32; g[2] = 0; g[3] = 0;	/* system I/O */
+			*(uint64_t *)(g + 4) = blk_io[k];
+		}
+	}
 	fadt[116] = 1; fadt[117] = 8; fadt[118] = 0; fadt[119] = 1;			/* RESET_REG: system I/O, 8 bits */
 	*(uint64_t *)(fadt + 120) = 0xCF9;
 	fadt[128] = 0x06;								/* RESET_VALUE */
 	fadt[131] = 0;									/* minor version */
-	*(uint64_t *)(fadt + 140) = DSDT_GPA;
+	*(uint64_t *)(fadt + 140) = gpa + TBL_DSDT;
 	checksum(fadt, 276, 9);
+
+	/* RSDT: the same two, 32-bit (a loader that wants an RSDP's rsdt_address finds one) */
+	header(blk + TBL_RSDT, "RSDT", 36 + 8, 1);
+	*(uint32_t *)(blk + TBL_RSDT + 36) = (uint32_t)(gpa + TBL_FADT);
+	*(uint32_t *)(blk + TBL_RSDT + 40) = (uint32_t)(gpa + TBL_MADT);
+	checksum(blk + TBL_RSDT, 36 + 8, 9);
 
 	/* XSDT: FADT and MADT */
 	header(xsdt, "XSDT", 36 + 16, 1);
-	*(uint64_t *)(xsdt + 36) = FADT_GPA;
-	*(uint64_t *)(xsdt + 44) = MADT_GPA;
+	*(uint64_t *)(xsdt + 36) = gpa + TBL_FADT;
+	*(uint64_t *)(xsdt + 44) = gpa + TBL_MADT;
 	checksum(xsdt, 36 + 16, 9);
+}
 
+static void
+rsdp_make(uint8_t *rsdp, uint64_t xsdt, uint32_t rsdt)
+{
 	/* RSDP v2 */
 	memset(rsdp, 0, 36);
 	memcpy(rsdp, "RSD PTR ", 8);
 	memcpy(rsdp + 9, "SOTK  ", 6);
 	rsdp[15] = 2;
+	*(uint32_t *)(rsdp + 16) = rsdt;
 	*(uint32_t *)(rsdp + 20) = 36;
-	*(uint64_t *)(rsdp + 24) = XSDT_GPA;
+	*(uint64_t *)(rsdp + 24) = xsdt;
 	checksum(rsdp, 20, 8);
 	{
 		uint8_t s = 0;
@@ -189,5 +223,79 @@ acpi_build(void)
 			s = (uint8_t)(s + rsdp[i]);
 		rsdp[32] = (uint8_t)(0 - s);
 	}
+}
+
+uint64_t
+acpi_build(void)
+{
+	tables(ram + TBL_GPA, TBL_GPA, 1);
+	rsdp_make(ram + RSDP_GPA, TBL_GPA, TBL_GPA + TBL_RSDT);
 	return RSDP_GPA;
+}
+
+/* With a firmware (SeaBIOS) the tables travel the way QEMU's do: three fw_cfg files, and a loader script SeaBIOS runs -- it places the
+ * tables in high memory, the RSDP in the F segment (where a loader like Windows' bootmgr looks for it), and patches the pointers and
+ * checksums.  Each command is 128 bytes: u32 command, then ALLOC {file[56], align, zone}, ADD_POINTER {dest[56], src[56], offset, size},
+ * ADD_CHECKSUM {file[56], result, start, length}. */
+static uint8_t blob_tables[TBL_LEN], blob_rsdp[36], blob_loader[20 * 128];
+static unsigned loader_n;
+
+static uint8_t *
+loader_cmd(unsigned cmd, const char *a)
+{
+	uint8_t *c = blob_loader + loader_n++ * 128;
+
+	*(uint32_t *)c = cmd;
+	for (unsigned i = 0; a[i]; i++)
+		c[4 + i] = (uint8_t)a[i];
+	return c;
+}
+
+static void
+loader_ptr(const char *dest, const char *src, uint32_t off, uint8_t size)
+{
+	uint8_t *c = loader_cmd(2, dest);
+
+	for (unsigned i = 0; src[i]; i++)
+		c[60 + i] = (uint8_t)src[i];
+	*(uint32_t *)(c + 116) = off;
+	c[120] = size;
+}
+
+static void
+loader_sum(const char *file, uint32_t result, uint32_t start, uint32_t len)
+{
+	uint8_t *c = loader_cmd(3, file);
+
+	*(uint32_t *)(c + 60) = result;
+	*(uint32_t *)(c + 64) = start;
+	*(uint32_t *)(c + 68) = len;
+}
+
+void
+acpi_fwcfg(void)
+{
+	static const char T[] = "etc/acpi/tables", R[] = "etc/acpi/rsdp";
+	uint8_t *c;
+
+	tables(blob_tables, 0, 0);
+	rsdp_make(blob_rsdp, TBL_XSDT, TBL_RSDT);
+	c = loader_cmd(1, T); *(uint32_t *)(c + 60) = 64; c[64] = 1;		/* tables: 64-aligned, high memory */
+	c = loader_cmd(1, R); *(uint32_t *)(c + 60) = 16; c[64] = 2;		/* RSDP: 16-aligned, F segment */
+	loader_ptr(R, T, 24, 8);						/* RSDP.xsdt, RSDP.rsdt += where the tables went */
+	loader_ptr(R, T, 16, 4);
+	loader_ptr(T, T, TBL_RSDT + 36, 4);					/* RSDT entries */
+	loader_ptr(T, T, TBL_RSDT + 40, 4);
+	loader_ptr(T, T, TBL_XSDT + 36, 8);					/* XSDT entries */
+	loader_ptr(T, T, TBL_XSDT + 44, 8);
+	loader_ptr(T, T, TBL_FADT + 40, 4);					/* FADT.dsdt, FADT.x_dsdt */
+	loader_ptr(T, T, TBL_FADT + 140, 8);
+	fwcfg_add(T, blob_tables, TBL_LEN);
+	fwcfg_add(R, blob_rsdp, sizeof(blob_rsdp));
+	/* the checksums: the pointers moved, the sums with them (XSDT and FADT hold pointers; MADT and DSDT do not; the RSDP's extended sum too) */
+	loader_sum(T, TBL_XSDT + 9, TBL_XSDT, 52);
+	loader_sum(T, TBL_RSDT + 9, TBL_RSDT, 44);
+	loader_sum(T, TBL_FADT + 9, TBL_FADT, 276);
+	loader_sum(R, 32, 0, 36);
+	fwcfg_add("etc/table-loader", blob_loader, loader_n * 128);
 }

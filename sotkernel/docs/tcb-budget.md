@@ -532,3 +532,16 @@ esclavo, RAM de 2 GB.
 
 Pruebas: `qemu_test.sh` con `QEMU_KVM=1` y `LINUX_BZIMAGE=` sigue en verde (Linux llega a su init, sin hipervisor visible; mutantes
 atrapados). Los ayudantes de depuración (`HOOKBIOS=1`, `AUTOKEY=1` en `build_vmm.sh`) quedan detrás de banderas y no entran a la imagen normal.
+
+### Lo que se midió después (2026-10-29, tarde)
+
+- El invitado ya corre sin la correa de 5 s (el núcleo de prueba sin `ROOT_WAIT_FOREVER` lo cortaba) y llega a la hora entera: `bootmgr`
+  sigue pidiendo `int 16h AH=11h` + `int 1Ah` sin parar.
+- La calibración del TSC de `bootmgr` contra los ticks del BIOS termina bien (0xb2a29740 contra 0xb291cff4 del anfitrión): el reloj no es la causa.
+- **QEMU real con `-machine pc,acpi=off` se queda en el mismo bucle** (EIP 0x839 del puente a modo real, CR0=PE sin paginación a los 65 s);
+  con ACPI llega a Windows en ~40 s. Sin VGA (`-vga none`) llega igual: el vídeo no es el diferenciador.
+- Hecho: SeaBIOS entrega las tablas por `etc/acpi/tables`, `etc/acpi/rsdp` y `etc/table-loader` (RSDP en 0xF0E40, XSDT + RSDT, sumas
+  verificadas); en modo BIOS el FADT ya no es de hardware reducido: bloque PM1 en 0x600 y temporizador PM en 0x608 (24 bits, 3,579545 MHz).
+  `bootmgr` no lee el temporizador (0 accesos a 0x600-0x60B) y **sigue en el bucle**: lo que le falta de ACPI está en otro lado
+  (MADT, un dispositivo PIIX4-PM, el DSDT). Sin pantalla no se ve el mensaje; el `screendump` de QEMU con ACPI apagado es un patrón
+  gráfico ilegible. Pendiente.

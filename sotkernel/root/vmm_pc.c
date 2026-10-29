@@ -332,9 +332,37 @@ fw_item(uint16_t sel, uint32_t *len)
 }
 
 /* ---- the dispatch ---- */
+/* the ACPI fixed-hardware block the BIOS-mode FADT points at: PM1a_EVT 0x600 (status, enable: nothing ever happens), PM1a_CNT 0x604
+ * (SCI_EN reads back set), and the PM timer at 0x608, a free-running 24-bit counter at 3.579545 MHz */
+static uint32_t pm1_cnt;
+static uint64_t pm_t0;
+
+static uint32_t
+pm_read(uint32_t port)
+{
+	uint32_t w = 0;
+
+	if (port >= 0x604 && port <= 0x605)
+		w = (pm1_cnt | 1) >> ((port - 0x604) * 8);
+	else if (port >= 0x608 && port <= 0x60B) {
+		uint64_t d, q;
+
+		if (!pm_t0)
+			pm_t0 = rdtsc();
+		d = rdtsc() - pm_t0;
+		q = d / tsc_hz * 3579545 + (d % tsc_hz) * 3579545 / tsc_hz;
+		w = (uint32_t)(q & 0xFFFFFF) >> ((port - 0x608) * 8);
+	}
+	return w;
+}
+
 int
 pc_io_in(uint32_t port, uint32_t size, uint32_t *v)
 {
+	if (port >= 0x600 && port <= 0x60B) {
+		*v = pm_read(port) & (size == 1 ? 0xFFu : size == 2 ? 0xFFFFu : 0xFFFFFFFFu);
+		return 1;
+	}
 	if (port == 0xCF8) {
 		*v = cf8;
 		return 1;
@@ -388,6 +416,11 @@ uint32_t bios_calls[256], bios_last_ax[256];
 int
 pc_io_out(uint32_t port, uint32_t size, uint32_t v)
 {
+	if (port >= 0x600 && port <= 0x60B) {
+		if (port == 0x604)
+			pm1_cnt = v & 0xFFFF;
+		return 1;
+	}
 	if (port >= 0x1000 && port < 0x1100) {					/* a hooked BIOS call: which, and with what AX */
 		bios_calls[port & 0xFF]++;
 		bios_last_ax[port & 0xFF] = v;
@@ -446,4 +479,5 @@ pc_init(void)
 
 	pci_init();
 	fwcfg_add("etc/sercon-port", sercon, sizeof(sercon));
+	acpi_fwcfg();
 }
