@@ -24,7 +24,10 @@ for m in re.finditer(r"FB:begin 0x0*([0-9a-f]+) 0x0*([0-9a-f]+)\n(.*?)FB:end", t
             cur += bytes.fromhex(c) * int(k, 16)
         if done:
             rows.append(cur if len(cur) == w * 3 else (cur + bytes(w * 3))[: w * 3]); cur = bytearray()
-    if len(rows) == h:
+    while len(rows) < h:
+        rows.append(bytearray(w * 3))
+    if len(rows) >= h:
+        rows = rows[:h]
         n += 1
         png("%s%d.png" % (sys.argv[2], n), w, h, rows)
         print("wrote %s%d.png (%dx%d)" % (sys.argv[2], n, w, h))

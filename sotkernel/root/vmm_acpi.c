@@ -14,7 +14,7 @@
 #define TBL_FADT	0x100
 #define TBL_MADT	0x300
 #define TBL_DSDT	0x700
-#define TBL_LEN		0x800
+#define TBL_LEN		0x1800
 
 static void
 header(uint8_t *t, const char *sig, uint32_t len, uint8_t rev)
@@ -116,6 +116,21 @@ aml_scope_sb(uint8_t *o, const uint8_t *body, unsigned n)
 	return k + n;
 }
 
+/* a device with a PNP id, an optional unique id and an optional _CRS (resource template, already encoded, end tag included) */
+static unsigned
+dev_pnp(uint8_t *o, const char *nm, uint32_t hid, int uid, const uint8_t *crs, unsigned ncrs)
+{
+	static uint8_t body[256];
+	unsigned n = 0;
+
+	n += aml_name_dword(body + n, "_HID", hid);
+	if (uid >= 0)
+		n += aml_name_byte(body + n, "_UID", (uint8_t)uid);
+	if (ncrs)
+		n += aml_name_buf(body + n, "_CRS", crs, ncrs);
+	return aml_device(o, nm, body, n);
+}
+
 #define EISA_PNP0501	0x0105D041u	/* a 16550 */
 
 /* the four tables laid out in blk; every pointer in them is gpa + offset (gpa = 0: the firmware's table loader adds the base) */
@@ -123,21 +138,62 @@ static void
 tables(uint8_t *blk, uint64_t gpa, int hw_reduced)
 {
 	uint8_t *xsdt = blk + TBL_XSDT, *fadt = blk + TBL_FADT, *madt = blk + TBL_MADT, *dsdt = blk + TBL_DSDT;
-	uint8_t com1[64], dev[128], sb[160], res[16];
-	unsigned n, k;
+	/* DSDT: \\_SB.COM1, a 16550 at 0x3F8 on IRQ 4, and \\_SB.PCI0 -- the PCI root an OS looks for first -- with the ISA bridge's devices */
+	{
+		static uint8_t com1[64], dev[0x400], sb[0x1000], pci[0x600], isa[0x400], one[0x200];
+		static const uint8_t res[13] = { 0x47, 0x01, 0xF8, 0x03, 0xF8, 0x03, 0x01, 0x08, 0x22, 0x10, 0x00, 0x79, 0x00 };
+		static const uint8_t pic_crs[] = { 0x47,1,0x20,0,0x20,0,1,2, 0x47,1,0xA0,0,0xA0,0,1,2, 0x22,0x04,0, 0x79,0 };
+		static const uint8_t tmr_crs[] = { 0x47,1,0x40,0,0x40,0,1,4, 0x22,0x01,0, 0x79,0 };
+		static const uint8_t rtc_crs[] = { 0x47,1,0x70,0,0x70,0,1,2, 0x22,0x00,0x01, 0x79,0 };
+		static const uint8_t kbd_crs[] = { 0x47,1,0x60,0,0x60,0,1,1, 0x47,1,0x64,0,0x64,0,1,1, 0x22,0x02,0, 0x79,0 };
+		static const uint8_t pci_crs[] = {
+			0x88,0x0D,0, 2,0x0C,0, 0,0, 0,0xFF,0, 0,0, 0,1,					/* buses 0..255 */
+			0x47,1,0xF8,0x0C,0xF8,0x0C,1,8,							/* the configuration ports */
+			0x88,0x0D,0, 1,0x0C,3, 0,0, 0,0,0xF7,0x0C, 0,0, 0xF8,0x0C,				/* I/O below them */
+			0x88,0x0D,0, 1,0x0C,3, 0,0, 0,0x0D,0xFF,0xFF, 0,0, 0,0xF3,				/* and above */
+			0x87,0x17,0, 0,0x0C,3, 0,0,0,0, 0,0,0x0A,0, 0xFF,0xFF,0x0B,0, 0,0,0,0, 0,0,2,0,		/* the VGA window */
+			0x87,0x17,0, 0,0x0C,3, 0,0,0,0, 0,0,0,0xC0, 0xFF,0xFF,0xBF,0xFE, 0,0,0,0, 0,0,0xC0,0x3E,	/* PCI memory up to the APICs */
+			0x79,0 };
+		unsigned n, k, m;
 
-	/* DSDT: \_SB.COM1, a 16550 at 0x3F8 on IRQ 4 */
-	k = 0;
-	memcpy(res, "\x47\x01\xF8\x03\xF8\x03\x01\x08\x22\x10\x00\x79\x00", 13);
-	n = 0;
-	n += aml_name_dword(com1 + n, "_HID", EISA_PNP0501);
-	n += aml_name_byte(com1 + n, "_UID", 1);
-	n += aml_name_buf(com1 + n, "_CRS", res, 13);
-	k = aml_device(dev, "COM1", com1, n);
-	n = aml_scope_sb(sb, dev, k);
-	header(dsdt, "DSDT", 36 + n, 2);
-	memcpy(dsdt + 36, sb, n);
-	checksum(dsdt, 36 + n, 9);
+		n = 0;
+		n += aml_name_dword(com1 + n, "_HID", EISA_PNP0501);
+		n += aml_name_byte(com1 + n, "_UID", 1);
+		n += aml_name_buf(com1 + n, "_CRS", res, 13);
+		k = aml_device(dev, "COM1", com1, n);
+
+		m = 0;
+		m += dev_pnp(isa + m, "PIC_", 0x0000D041u, -1, pic_crs, sizeof(pic_crs));
+		m += dev_pnp(isa + m, "TMR_", 0x0001D041u, -1, tmr_crs, sizeof(tmr_crs));
+		m += dev_pnp(isa + m, "RTC_", 0x000BD041u, -1, rtc_crs, sizeof(rtc_crs));
+		m += dev_pnp(isa + m, "KBD_", 0x0303D041u, -1, kbd_crs, sizeof(kbd_crs));
+		{
+			static uint8_t ib[0x420];
+			unsigned q = aml_name_dword(ib, "_ADR", 0x00010000);
+
+			memcpy(ib + q, isa, m);
+			q = aml_device(one, "ISA_", ib, q + m);
+			n = 0;
+			n += aml_name_dword(pci + n, "_HID", 0x030AD041u);			/* PNP0A03: PCI */
+			n += aml_name_dword(pci + n, "_ADR", 0);
+			n += aml_name_byte(pci + n, "_UID", 0);
+			n += aml_name_byte(pci + n, "_BBN", 0);
+			n += aml_name_buf(pci + n, "_CRS", pci_crs, sizeof(pci_crs));
+			memcpy(pci + n, one, q);
+			n += q;
+		}
+		{
+			static uint8_t pdev[0x700];
+			unsigned pk = aml_device(pdev, "PCI0", pci, n);
+
+			memcpy(dev + k, pdev, pk);
+			k += pk;
+		}
+		n = aml_scope_sb(sb, dev, k);
+		header(dsdt, "DSDT", 36 + n, 2);
+		memcpy(dsdt + 36, sb, n);
+		checksum(dsdt, 36 + n, 9);
+	}
 
 	/* MADT */
 	{

@@ -562,6 +562,42 @@ hook_bios(void)
 }
 
 #ifdef VMM_HOOKBIOS
+/* read 8 bytes of guest virtual memory (or n bytes as hex into out) through the guest's own page tables */
+static int
+rd64(const struct sot_vm_run *tr, uint64_t gva, uint64_t *v)
+{
+	struct sot_vm_run t = *tr;
+	uint64_t pa;
+	uint8_t *p;
+
+	if (guest_gva_to_gpa(&t, gva, &pa) != 0 || (p = gpa_ptr(pa, 8)) == 0)
+		return -1;
+	*v = *(uint64_t *)p;
+	return 0;
+}
+
+static void
+dump_code(const struct sot_vm_run *tr, const char *tag, uint64_t from, unsigned n)
+{
+	static const char hx[] = "0123456789abcdef";
+
+	sot_puts(tag); sot_puthex(from); sot_puts(":");
+	for (unsigned k = 0; k < n; k++) {
+		struct sot_vm_run t = *tr;
+		uint64_t pa;
+		uint8_t *p;
+		char b[3];
+
+		if (guest_gva_to_gpa(&t, from + k, &pa) != 0 || (p = gpa_ptr(pa, 1)) == 0)
+			break;
+		b[0] = hx[p[0] >> 4]; b[1] = hx[p[0] & 15]; b[2] = 0;
+		sot_puts(b);
+	}
+	sot_puts("\n");
+}
+#endif
+
+#ifdef VMM_HOOKBIOS
 static void
 dump_loader(uint64_t rip, uint64_t esp)
 {
@@ -741,7 +777,7 @@ _start_c(const struct sot_bootinfo *bi)
 
 					if (rdtsc() > next_fb && nfb < 8) {
 						next_fb = rdtsc() + tsc_hz * 40;
-						if (ramfb_cfg[0] | ramfb_cfg[7]) { nfb++; dump_fb(); }
+						if (ramfb_cfg[19] | ramfb_cfg[18]) { nfb++; dump_fb(); }
 					}
 				}
 				{
@@ -780,8 +816,89 @@ _start_c(const struct sot_bootinfo *bi)
 							}
 							sot_puts("\n");
 						}
+						{
+							static const char hx[] = "0123456789abcdef";
+
+							for (unsigned q = 0; q < 600; q++) {	/* a KeBugCheckEx frame: code 0x1E, exception 0x80000003, then where the int3 was: dump that code */
+								uint64_t a[4], pa2;
+								struct sot_vm_run t4 = tr;
+								int ok = 1;
+
+								for (unsigned k = 0; k < 4 && ok; k++) {
+									struct sot_vm_run t5 = tr;
+
+									if (guest_gva_to_gpa(&t5, hs.gpr[4] + (q + k) * 8, &pa2) != 0 || !gpa_ptr(pa2, 8))
+										ok = 0;
+									else
+										a[k] = *(uint64_t *)gpa_ptr(pa2, 8);
+								}
+								(void)t4;
+								if (ok && a[0] == 0x1E && a[1] == 0xFFFFFFFF80000003ULL && (a[2] >> 44) == 0xFFFFF && a[3] == 0) {
+									sot_puts("\nvmm: BUGCHECK 0x1E, exception 0x80000003 at "); sot_puthex(a[2]); sot_puts("\nXC:"); sot_puthex(a[2] - 64); sot_puts(":");
+									for (unsigned k = 0; k < 192; k++) {
+										struct sot_vm_run t6 = tr;
+										uint64_t ca;
+										char b[3];
+
+										if (guest_gva_to_gpa(&t6, a[2] - 64 + k, &ca) != 0 || !gpa_ptr(ca, 1))
+											break;
+										b[0] = hx[gpa_ptr(ca, 1)[0] >> 4]; b[1] = hx[gpa_ptr(ca, 1)[0] & 15]; b[2] = 0;
+										sot_puts(b);
+									}
+									sot_puts("\n");
+									{	/* the trap frame of the int3: Rip (the next byte), CS 0x10, EFlags, Rsp -> the caller of DbgBreakPoint is at [Rsp] */
+										for (unsigned q2 = 0; q2 < 640; q2++) {
+											uint64_t w[5];
+											int g = 1;
+
+											for (unsigned k = 0; k < 5 && g; k++)
+												if (rd64(&tr, hs.gpr[4] + (q2 + k) * 8, &w[k]) != 0)
+													g = 0;
+											if (g && w[0] == a[2] + 1 && w[1] == 0x10 && w[3] >> 44 == 0xFFFFF) {
+												uint64_t sp = w[3];
+
+												{
+													uint64_t fr0 = 0;
+
+													for (unsigned k = 0; k < 40; k++) { uint64_t r; if (rd64(&tr, sp + k * 8, &r) == 0 && (r >> 44) == 0xFFFFF) { fr0 = r; break; } }
+													for (unsigned k = 900, d = 0; k < 1300 && d < 6; k++) {
+														uint64_t r;
+
+														if (rd64(&tr, sp + k * 8, &r) == 0 && fr0 && r > fr0 - 0x2000000 && r < fr0 + 0x2000000) {
+															dump_code(&tr, "CY:", r - 96, 128);
+															d++;
+														}
+													}
+												}
+												sot_puts("\nTQ:"); for (unsigned k = 0; k < 3000; k++) { uint64_t r; if (rd64(&tr, sp + k * 8, &r) == 0) { sot_puthex(r); sot_puts(","); } } sot_puts("\n");
+												sot_puts("vmm: int3 trap frame rsp "); sot_puthex(sp); sot_puts(" frames:");
+												for (unsigned k = 0; k < 24; k++) {
+													uint64_t r;
+
+													if (rd64(&tr, sp + k * 8, &r) == 0 && (r >> 44) == 0xFFFFF) { sot_puts(" "); sot_puthex(r); }
+												}
+												sot_puts("\n");
+												uint64_t first = 0;
+
+												for (unsigned k = 0, d = 0; k < 40 && d < 6; k++) {
+													uint64_t r;
+
+													if (rd64(&tr, sp + k * 8, &r) == 0 && (r >> 44) == 0xFFFFF && (first == 0 || (r > first - 0x2000000 && r < first + 0x2000000))) {
+														if (!first) first = r;
+														dump_code(&tr, "CC:", r - 96, 128);
+														d++;
+													}
+												}
+												break;
+											}
+										}
+									}
+									break;
+								}
+							}
+						}
 						sot_puts("\nvmm: stack");
-						for (unsigned q = 0; q < 48; q++) {
+						for (unsigned q = 0; q < 640; q++) {
 							uint64_t sa;
 							struct sot_vm_run t2 = tr;
 

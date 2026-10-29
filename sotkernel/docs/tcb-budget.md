@@ -560,3 +560,16 @@ carga `winload` y **el nucleo de Windows (ntoskrnl, direcciones 0xfffff80...) co
 `jmp $` con interrupciones apagadas, el final de un bugcheck, sin pintar nada (el ramfb 800x600 sigue negro). No se sabe el codigo.
 Siguiente: sacar `KiBugCheckData` (extrayendo ntoskrnl.exe de boot.wim para localizarlo) o completar el DSDT (PCI0 `PNP0A03`,
 dispositivos ISA), lo que primero entregue un dato.
+
+### Pantalla y bugcheck (2026-10-29, madrugada)
+
+- DSDT con `\_SB.PCI0` (PNP0A03) y el puente ISA (PIC, PIT, RTC, teclado): no cambio el resultado.
+- El framebuffer ramfb (800x600) se vuelca por serie y se decodifica con `tools/fbdecode.py`. Lo que muestra al final es el logo de
+  TianoCore con filas pisadas, no un BSOD. **QEMU real con OVMF (ramfb o VGA estandar) muestra ese mismo logo durante 270 s**: por
+  UEFI la pantalla no es una referencia util; por BIOS+VGA (QEMU) Windows dibuja su logo a los 45 s.
+- El bugcheck: pila del hilo parado = `KiBugCheckDebugBreak(4)` -> `int3` -> excepcion 0x80000003 sin depurador -> 0x1E
+  (KMODE_EXCEPTION_NOT_HANDLED), llamado desde un servicio del sistema (`KiSystemCall64` en la cadena): el nucleo ya corre
+  procesos de usuario. El bugcheck PRIMERO, el que explica todo, no se recupero (la pila de la recursion lo pisa). Ningun RDMSR/WRMSR
+  desconocido (el nucleo lo registra ahora con `vmx: guest RDMSR ... is not provided`).
+- Pendiente para ver pantalla: o un VGA de verdad (PCI 1234:1111 + VBE, para la ruta BIOS que si dibuja en QEMU) o encontrar el primer
+  bugcheck (extraer ntoskrnl.exe de boot.wim para resolver `KiBugCheckData`; no hay herramienta WIM a mano).

@@ -345,6 +345,16 @@ mtrr_slot(uint32_t msr)
 	return -1;
 }
 
+/* a guest asked for an MSR that is not there: say so (a few times), the guest is told #GP */
+static void
+note_msr(const char *op, uint32_t msr)
+{
+	static unsigned n;
+
+	if (n++ < 24)
+		kprintf("vmx: guest %s %lx is not provided: #GP\n", op, (unsigned long)msr);
+}
+
 static int
 vm_rdmsr(uint32_t msr, uint64_t *v)
 {
@@ -634,6 +644,7 @@ vm_run(uint64_t uptr)
 				vm.g.rdx = v >> 32;
 				advance();
 			} else {
+				note_msr("RDMSR", (uint32_t)vm.g.rcx);
 				inject_exc(13, 1);
 			}
 			cpu_exits++;
@@ -642,8 +653,10 @@ vm_run(uint64_t uptr)
 		case 32:
 			if (vm_wrmsr((uint32_t)vm.g.rcx, (vm.g.rdx << 32) | (uint32_t)vm.g.rax))
 				advance();
-			else
+			else {
+				note_msr("WRMSR", (uint32_t)vm.g.rcx);
 				inject_exc(13, 1);
+			}
 			cpu_exits++;
 			continue;
 		case 12:
