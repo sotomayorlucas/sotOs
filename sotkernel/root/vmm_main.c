@@ -57,6 +57,11 @@ static int64_t frame(uint64_t arena_slot, uint64_t pages, uint64_t dst) { return
 #else
 #define GUEST_SECS 120
 #endif
+#ifdef VMM_MODE_BIOS
+#define HB_SECS 30		/* a line every half minute is enough to see that the guest moves */
+#else
+#define HB_SECS 3
+#endif
 static char sbuf[120];
 static unsigned sn;
 
@@ -626,7 +631,7 @@ _start_c(const struct sot_bootinfo *bi)
 			if (sot_obj(SOT_OBJ_VM_GET, DEVMEM, (uint64_t)&ps, 0, 0) == 0)
 				prof_add((uint32_t)(((uint64_t)ps.cs.sel << 16) + (ps.rip >> 4)) ^ (uint32_t)(ps.cr0 & 1) << 31);
 		}
-		if (rdtsc() - beat > tsc_hz * 3) {						/* a heartbeat: where the guest is, and what it has been asking for */
+		if (rdtsc() - beat > tsc_hz * HB_SECS) {						/* a heartbeat: where the guest is, and what it has been asking for */
 			struct sot_vm_state hs;
 
 			beat = rdtsc();
