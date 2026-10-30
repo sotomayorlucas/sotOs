@@ -585,3 +585,18 @@ dispositivos ISA), lo que primero entregue un dato.
    con los registros A/B escribibles, el FADT con el bloque PM donde OVMF lo programa (0xB000; el FADT decia 0x600). El sitio de
    `KeBugCheckEx(0x5C, ...)` con esos argumentos no se encontro por constantes en el ensamblador; la pila del primer bugcheck no esta
    en la pila del hilo (KeBugCheck2 corre en otra) y el CONTEXT del PRCB lo pisa el 0x1E de la recursion.
+
+### El FADT que OVMF descartaba, y un HAL que ya arranca (2026-10-29, madrugada)
+
+- **Causa de 0x5C (0x8000, 0xB)**: `ntoskrnl` no encontraba la tabla MADT (la funcion que cuenta procesadores la busca por la RSDT
+  de la firmware), y de ahi el bugcheck. La RSDT que OVMF publica tenia la primera entrada en 0: **OVMF descartaba el FADT en silencio**.
+  El cargador de OVMF (`ADD_CHECKSUM`) escribe `0 - suma(rango)` con el byte viejo todavia dentro, asi que un campo que ya trae su suma
+  sale mal: las sumas del FADT y de la RSDT del blob tienen que ir en cero (QEMU las deja asi). Ademas: FADT de ACPI 3.0 (244 bytes) con
+  DSDT y FACS por punteros del cola del blob en vez de dentro del FADT, `SMI_CMD`/GPE0 como los de QEMU, bloque PM donde OVMF lo
+  programa (0xB000; el VMM decidia mal porque `pc_init` corre antes que `load_bios`), RSDP de ACPI 1.0 sin XSDT, FACS, y un HPET
+  (tabla + MMIO en 0xFED00000, contador de 64 bits a 14,318 MHz, temporizadores que no disparan).
+- INT3 del invitado: en la ruta de Windows se salta (`sot_vm_run.step_int3`, +5 lineas del modulo) para que el DbgBreakPoint de su
+  bugcheck no se convierta en un segundo bugcheck; Linux no lo pide (parchea su codigo con INT3). Y un tope de 250 ms por entrega de
+  la vCPU para que el latido y las interrupciones tengan turno aunque el invitado no pida nada.
+- Estado: el nucleo pasa el HAL, **llega a leer el temporizador PM con interrupciones habilitadas** y se detiene en un bugcheck nuevo,
+  `0x5C (0x110, ptr, 0x19, 0xC0000001)`: una consulta del HAL que devuelve STATUS_UNSUCCESSFUL; sin resolver. Sin pantalla todavia.

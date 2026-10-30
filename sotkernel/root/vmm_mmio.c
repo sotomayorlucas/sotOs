@@ -69,11 +69,84 @@ fetch(const struct sot_vm_run *r, uint8_t *out, unsigned n)
 	return 0;
 }
 
+/* ---- the HPET: a main counter at 14.318 MHz, three timers that store their programming and never fire (Windows' clock is the local APIC
+ * timer; the HPET is the performance counter) ---- */
+#define HPET_BASE	0xFED00000ULL
+#define HPET_FREQ	14318180ULL
+static uint64_t hpet_cfg, hpet_off, hpet_start, hpet_tcfg[3], hpet_tcmp[3];
+static int hpet_on;
+
+static uint64_t
+hpet_counter(void)
+{
+	uint64_t d, q;
+
+	if (!hpet_on)
+		return hpet_off;
+	d = rdtsc() - hpet_start;
+	q = d / tsc_hz * HPET_FREQ + (d % tsc_hz) * HPET_FREQ / tsc_hz;
+	return hpet_off + q;
+}
+
+static uint64_t
+hpet_read(uint64_t off, unsigned size)
+{
+	uint64_t v = 0, a = off & ~7ULL;
+
+	switch (a) {
+	case 0x00: v = 0x8086A201ULL | (69841279ULL << 32); break;	/* 3 timers, 64-bit counter, legacy route capable; 69841279 fs per tick */
+	case 0x10: v = hpet_cfg; break;
+	case 0x20: v = 0; break;
+	case 0xF0: v = hpet_counter(); break;
+	default:
+		if (a >= 0x100 && a < 0x160) {
+			unsigned n = (unsigned)(a - 0x100) / 0x20;
+
+			switch (a & 0x1F) {
+			case 0x00: v = hpet_tcfg[n] | (0x00F00000ULL << 32) | (1u << 4) | (1u << 5); break;	/* periodic and 64-bit capable; routes 20..23 */
+			case 0x08: v = hpet_tcmp[n]; break;
+			}
+		}
+	}
+	v >>= (off & 7) * 8;
+	return size >= 8 ? v : v & ((1ULL << (8 * size)) - 1);
+}
+
+static void
+hpet_write(uint64_t off, unsigned size, uint64_t v)
+{
+	uint64_t a = off & ~7ULL, cur = hpet_read(a, 8), sh = (off & 7) * 8, m = (size >= 8 ? ~0ULL : ((1ULL << (8 * size)) - 1)) << sh;
+
+	v = (cur & ~m) | ((v << sh) & m);
+	if (a == 0x10) {
+		int on = (v & 1) != 0;
+
+		if (on && !hpet_on)
+			hpet_start = rdtsc();
+		else if (!on && hpet_on)
+			hpet_off = hpet_counter();
+		hpet_on = on;
+		hpet_cfg = v & 3;
+	} else if (a == 0xF0) {
+		hpet_off = v;
+		hpet_start = rdtsc();
+	} else if (a >= 0x100 && a < 0x160) {
+		unsigned n = (unsigned)(a - 0x100) / 0x20;
+
+		if ((a & 0x1F) == 0x00)
+			hpet_tcfg[n] = v & 0xFFFFULL;
+		else if ((a & 0x1F) == 0x08)
+			hpet_tcmp[n] = v;
+	}
+}
+
 static uint64_t
 dev_read(uint64_t gpa, unsigned size)
 {
 	uint32_t w;
 
+	if (gpa >= HPET_BASE && gpa < HPET_BASE + 0x400)
+		return hpet_read(gpa - HPET_BASE, size);
 	if (gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000)
 		w = lapic_read((uint32_t)(gpa - LAPIC_BASE) & ~3u);
 	else if (gpa >= IOAPIC_BASE && gpa < IOAPIC_BASE + 0x1000)
@@ -88,6 +161,10 @@ dev_write(uint64_t gpa, unsigned size, uint64_t v)
 {
 	uint32_t off = (uint32_t)(gpa & 0xFFF) & ~3u;
 
+	if (gpa >= HPET_BASE && gpa < HPET_BASE + 0x400) {
+		hpet_write(gpa - HPET_BASE, size, v);
+		return;
+	}
 	if (size < 4) {							/* a partial write of a 32-bit register: merge */
 		uint32_t old = (uint32_t)dev_read(gpa & ~3ULL, 4), sh = (uint32_t)(gpa & 3) * 8, m = (size == 1 ? 0xFFu : 0xFFFFu) << sh;
 

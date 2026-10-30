@@ -148,7 +148,7 @@ vm_up(void)
 	vmwrite(F_EXIT_MSR_LOAD, NMSR);
 	vmwrite(F_ENTRY_MSR_LOAD, NMSR);
 
-	vmwrite(F_EXC_BITMAP, 0);								/* the guest handles its own exceptions */
+	vmwrite(F_EXC_BITMAP, 0);								/* the guest handles its own exceptions (an INT3 only when the run asks: step_int3) */
 	vmwrite(F_PF_MASK, 0);
 	vmwrite(F_PF_MATCH, 0);
 	vmwrite(F_CR3_COUNT, 0);
@@ -484,6 +484,7 @@ vm_run(uint64_t uptr)
 		return -SOT_EINVAL;
 	if (copy_from_user(&run, uptr, sizeof(run)) != 0)
 		return -SOT_EFAULT;
+	vmwrite(F_EXC_BITMAP, run.step_int3 ? 1u << 3 : 0);
 	if (run.io_done && vm.io_pending) {
 		uint64_t m = vm.io_size == 1 ? 0xFFULL : vm.io_size == 2 ? 0xFFFFULL : 0xFFFFFFFFULL;
 
@@ -621,6 +622,10 @@ vm_run(uint64_t uptr)
 			vm.intr_set = 0;
 		}
 		switch ((uint32_t)reason & 0xFFFF) {
+		case 0:							/* an exception the bitmap asks for: #BP only; stepped over */
+			advance();
+			cpu_exits++;
+			continue;
 		case 1: case 52:					/* a host interrupt; the preemption timer: the monitor's deadline */
 			run.reason = SOT_VMEXIT_INTR;
 			break;

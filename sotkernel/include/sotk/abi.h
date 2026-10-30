@@ -245,7 +245,7 @@ struct sot_vm_run {
 	uint64_t	io_addr, io_count;
 	uint64_t	qual, gpa;
 	uint32_t	injected;	/* out: 1 = the interrupt asked for in `inject` was delivered to the guest during this run */
-	uint32_t	pad;
+	uint32_t	step_int3;	/* in: 1 = an INT3 in the guest is stepped over instead of delivered (a guest that runs with no debugger and must not turn a debug break into a second crash) */
 	uint64_t	exits_cpu;	/* out: exits the kernel served itself since the last return (CPUID, MSR, ...) */
 	/* out, on SOT_VMEXIT_EPT: the guest as the monitor needs it to decode the instruction that touched `gpa` (the access size and the
 	 * register are in the instruction; the address is `gpa`).  `qual` bit 1 is a write. */

@@ -822,12 +822,85 @@ _start_c(const struct sot_bootinfo *bi)
 								}
 							}
 						}
+						{
+							extern struct pcitr { uint32_t cf8, val; uint8_t size, wr; } pci_trace[512];
+							extern unsigned pci_trace_n;
+
+							sot_puts("\nvmm: last PCI config accesses (cf8 size r/w value):");
+							for (unsigned k = 0; k < 400 && k < pci_trace_n; k++) {
+								struct pcitr *t = &pci_trace[k & 511];
+
+								sot_puts("\nPC: "); sot_puthex(t->cf8); sot_puts(" "); sot_puthex(t->size); sot_puts(t->wr ? " W " : " R "); sot_puthex(t->val);
+							}
+						}
 						sot_puts("\nvmm: regs");
 						for (unsigned q = 0; q < 16; q++) { sot_puts(" r"); sot_puthex(q); sot_puts("="); sot_puthex(hs.gpr[q]); }
 						dump_fb();
 						for (uint64_t a = 0; a < RAM_BYTES_ - 8; a += 16)
 							if (*(uint64_t *)(ram + a) == 0x2052545020445352ULL && a != 0xE0000) {
 								sot_puts("\nvmm: RSDP-like at "); sot_puthex(a); sot_puts(" oem "); { char t[7]; for (unsigned k = 0; k < 6; k++) t[k] = (char)ram[a + 9 + k]; t[6] = 0; sot_puts(t); } sot_puts(" rev "); sot_puthex(ram[a + 15]); sot_puts(" xsdt "); sot_puthex(*(uint64_t *)(ram + a + 24)); sot_puts(" rsdt "); sot_puthex(*(uint32_t *)(ram + a + 16));
+								{	/* the RSDT behind it: each table's signature, length and checksum as Windows will see them */
+									uint32_t rs = *(uint32_t *)(ram + a + 16);
+
+									if ((uint64_t)rs + 36 < RAM_BYTES_) {
+										uint32_t rl = *(uint32_t *)(ram + rs + 4);
+
+										{
+										uint64_t xs = *(uint64_t *)(ram + a + 0x14 + 24);
+
+										sot_puts("\nvmm: XSDT at "); sot_puthex(xs);
+										if (xs + 36 < RAM_BYTES_ && ram[xs] == 'X') {
+											uint32_t xl = *(uint32_t *)(ram + xs + 4);
+
+											for (uint32_t e = 36; e + 8 <= xl && e < 200; e += 8) {
+												uint64_t tp = *(uint64_t *)(ram + xs + e);
+
+												sot_puts(" "); sot_puthex(tp);
+												if (tp + 4 < RAM_BYTES_) { sot_puts(":"); char t[5]; for (unsigned k = 0; k < 4; k++) t[k] = (char)ram[tp + k]; t[4] = 0; sot_puts(t); }
+											}
+										}
+									}
+									{
+										sot_puts("\nvmm: FACP/FACS signatures in RAM:");
+										for (uint64_t z = 0x100000; z < RAM_BYTES_ - 8; z += 8)
+											if ((*(uint32_t *)(ram + z) == 0x50434146u || *(uint32_t *)(ram + z) == 0x53434146u) && *(uint32_t *)(ram + z + 4) >= 36 && *(uint32_t *)(ram + z + 4) < 0x400) {
+												sot_puts(" "); sot_puthex(z); sot_puts(*(uint32_t *)(ram + z) == 0x50434146u ? ":FACP/" : ":FACS/"); sot_puthex(*(uint32_t *)(ram + z + 4));
+												if (*(uint32_t *)(ram + z) == 0x50434146u) {
+													uint8_t sm = 0;
+													char hb[3];
+													static const char hx[] = "0123456789abcdef";
+
+													for (unsigned k = 0; k < 244; k++) sm = (uint8_t)(sm + ram[z + k]);
+													sot_puts(" sum244 "); sot_puthex(sm); sot_puts("\nFD:");
+													for (unsigned k = 0; k < 244; k++) { hb[0] = hx[ram[z + k] >> 4]; hb[1] = hx[ram[z + k] & 15]; hb[2] = 0; sot_puts(hb); }
+													sot_puts("\n");
+												}
+											}
+									}
+									sot_puts("\nvmm: pages near the RSDT:");
+										for (uint32_t pg = (rs & ~0xFFFu) - 0x8000; pg <= (rs & ~0xFFFu) + 0x2000; pg += 0x1000) {
+											char t[5];
+
+											for (unsigned k = 0; k < 4; k++) t[k] = ram[pg + k] >= 32 && ram[pg + k] < 127 ? (char)ram[pg + k] : '.';
+											t[4] = 0;
+											sot_puts(" "); sot_puthex(pg); sot_puts("="); sot_puts(t); sot_puts("/"); sot_puthex(*(uint32_t *)(ram + pg + 4));
+										}
+										sot_puts("\nvmm: RSDT len "); sot_puthex(rl);
+										for (uint32_t e = 36; e + 4 <= rl && e < 200; e += 4) {
+											uint32_t tp = *(uint32_t *)(ram + rs + e);
+
+											if ((uint64_t)tp + 36 < RAM_BYTES_) {
+												uint32_t tl = *(uint32_t *)(ram + tp + 4);
+												uint8_t sum = 0;
+
+												for (uint32_t z = 0; z < tl && tp + z < RAM_BYTES_; z++)
+													sum = (uint8_t)(sum + ram[tp + z]);
+												sot_puts("\nvmm:  table "); { char t[5]; for (unsigned k = 0; k < 4; k++) t[k] = (char)ram[tp + k]; t[4] = 0; sot_puts(t); }
+												sot_puts(" at "); sot_puthex(tp); sot_puts(" len "); sot_puthex(tl); sot_puts(" rev "); sot_puthex(ram[tp + 8]); sot_puts(" sum "); sot_puthex(sum);
+											}
+										}
+									}
+								}
 							}
 						sot_puts("\n");
 						for (unsigned q = 0; q < 6; q++) {		/* the code before each return address on the stack: the call that led here, and with what */
@@ -933,7 +1006,7 @@ _start_c(const struct sot_bootinfo *bi)
 							}
 						}
 						sot_puts("\nvmm: stack");
-						for (unsigned q = 0; q < 640; q++) {
+						for (unsigned q = 0; q < 6000; q++) {
 							uint64_t sa;
 							struct sot_vm_run t2 = tr;
 
@@ -997,9 +1070,18 @@ _start_c(const struct sot_bootinfo *bi)
 			mmio_pending = 0;
 		}
 		run.inject = inflight;
+#ifdef VMM_MODE_BIOS
+		run.step_int3 = 1;							/* Windows runs with no debugger: its DbgBreakPoint must not become a second bugcheck */
+#endif
 		run.deadline = apic_deadline();
 		if (pit.running && (run.deadline == 0 || pit.next_fire < run.deadline))
 			run.deadline = pit.next_fire;
+		{	/* never hand the vCPU over for longer than a quarter second: the heartbeat, the keyboard poll and the timers get their turn even when the guest asks for nothing */
+			uint64_t cap = rdtsc() + tsc_hz / 4;
+
+			if (run.deadline == 0 || run.deadline > cap)
+				run.deadline = cap;
+		}
 		run.io_done = (uint32_t)io_done;
 		run.io_value = io_value;
 		io_done = 0;
@@ -1095,6 +1177,18 @@ _start_c(const struct sot_bootinfo *bi)
 		case SOT_VMEXIT_HLT:
 			serial_flush();
 			while (!guest_done && inflight < 0 && apic_pending() < 0 && !(apic_extint_ok() && pic_pending() >= 0)) {
+#ifdef VMM_HOOKBIOS
+				{	/* an idle guest never comes back to the heartbeat: say what it waits for */
+					static uint64_t nxt;
+
+					if (rdtsc() > nxt) {
+						nxt = rdtsc() + tsc_hz * 10;
+						sot_puts("vmm: HLT-wait: LVT timer "); sot_puthex(lapic_read(0x320)); sot_puts(" init "); sot_puthex(lapic_read(0x380));
+						sot_puts(" cur "); sot_puthex(lapic_read(0x390)); sot_puts(" div "); sot_puthex(lapic_read(0x3E0)); sot_puts(" tpr "); sot_puthex(lapic_read(0x80));
+						sot_puts(" svr "); sot_puthex(lapic_read(0xF0)); sot_puts(" irr "); sot_puthex(lapic_read(0x200)); sot_puts(" isr "); sot_puthex(lapic_read(0x100)); sot_puts(" pit "); sot_puthex(pit.running); sot_puts("/"); sot_puthex(pit.reload); sot_puts("\n");
+					}
+				}
+#endif
 				pit_poll();
 				apic_poll();
 				if (rdtsc() - t0 > tsc_hz * GUEST_SECS)

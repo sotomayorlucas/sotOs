@@ -71,6 +71,24 @@ pci_find(uint32_t addr)
 	return NULL;
 }
 
+#ifdef VMM_HOOKBIOS
+/* the last PCI configuration accesses, for the park report: cf8, size, write?, value */
+struct pcitr { uint32_t cf8, val; uint8_t size, wr; } pci_trace[512];
+unsigned pci_trace_n;
+
+static void
+pci_log(uint32_t addr, unsigned size, int wr, uint32_t val)
+{
+	struct pcitr *t;
+
+	if (((addr >> 16) & 0xFF) != 0 && pci_trace_n > 400)
+		return;						/* the sweep over the other buses: not worth the room */
+	t = &pci_trace[pci_trace_n++ & 511];
+
+	t->cf8 = addr; t->val = val; t->size = (uint8_t)size; t->wr = (uint8_t)wr;
+}
+#endif
+
 static uint32_t
 pci_cfg_read(unsigned size)
 {
@@ -436,7 +454,13 @@ pm_off(uint32_t port, uint32_t *off)
 {
 	uint32_t base = (pdev[3].cfg[0x40] | pdev[3].cfg[0x41] << 8) & 0xFFC0;
 
-	if (!(pdev[3].cfg[0x80] & 1) || base == 0 || port < base || port >= base + 0x10)
+	if (!(pdev[3].cfg[0x80] & 1) || base == 0)
+		return 0;
+	if (port >= base - 0x20 && port < base - 0x1C) {			/* the GPE0 block: status and enable, all clear */
+		*off = 0x20 + (port - (base - 0x20));
+		return 1;
+	}
+	if (port < base || port >= base + 0x10)
 		return 0;
 	*off = port - base;
 	return 1;
@@ -486,6 +510,9 @@ pc_io_in(uint32_t port, uint32_t size, uint32_t *v)
 		*v = (size >= 4 ? w : (w >> ((port - 0xCFC) * 8)) & (size == 1 ? 0xFFu : 0xFFFFu));
 		if (pci_find(cf8) == NULL)
 			*v = size == 1 ? 0xFF : size == 2 ? 0xFFFF : 0xFFFFFFFFu;
+#ifdef VMM_HOOKBIOS
+		pci_log(cf8 + (port - 0xCFC), size, 0, *v);
+#endif
 		return 1;
 	}
 	if (port == 0x60 || port == 0x64) {
@@ -559,6 +586,9 @@ pc_io_out(uint32_t port, uint32_t size, uint32_t v)
 		return 1;
 	}
 	if (port >= 0xCFC && port <= 0xCFF) {
+#ifdef VMM_HOOKBIOS
+		pci_log(cf8 + (port - 0xCFC), size, 1, v);
+#endif
 		pci_cfg_write(port - 0xCFC, size, v);
 		return 1;
 	}
