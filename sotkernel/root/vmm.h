@@ -32,6 +32,9 @@ int		apic_extint_ok(void);			/* the 8259 can interrupt the CPU (LAPIC off, or LI
 void		apic_poll(void);			/* time-driven events: the LAPIC timer */
 int		apic_pending(void);			/* a vector the guest can take now, or -1 */
 void		apic_taken(int vec);			/* it was injected */
+int		apic_irr_cls(void);				/* 1 + the class of the highest vector waiting in the IRR, 0 = none */
+void		hpet_poll(void);				/* the HPET comparators */
+uint64_t	hpet_deadline(void);			/* the next comparator, as a TSC value; 0 = none */
 uint64_t	apic_deadline(void);			/* the LAPIC timer's next expiry, as a TSC value; 0 = none */
 uint32_t	lapic_read(uint32_t off);
 void		lapic_write(uint32_t off, uint32_t v);

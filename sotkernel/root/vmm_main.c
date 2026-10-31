@@ -782,6 +782,7 @@ _start_c(const struct sot_bootinfo *bi)
 				}
 				{
 					static int parked;
+					static uint64_t nt_base;
 					uint64_t pa;
 					struct sot_vm_run tr = { .cr0 = hs.cr0, .cr3 = hs.cr3, .efer = hs.efer };
 
@@ -795,7 +796,7 @@ _start_c(const struct sot_bootinfo *bi)
 									uint64_t e;
 
 									if (rd64(&tr, va + 0x3C, &e) == 0 && (e & 0xFFFFFFFF) < 0x1000 && rd64(&tr, va + (e & 0xFFFFFFFF), &e) == 0 && (e & 0xFFFFFFFF) == 0x4550) {
-										sot_puts("\nvmm: kernel image at "); sot_puthex(va);
+										sot_puts("\nvmm: kernel image at "); sot_puthex(va); nt_base = va;
 										sot_puts("\nvmm: KiBugCheckData");
 										for (unsigned q = 0; q < 5; q++) { uint64_t x; if (rd64(&tr, va + 0xC2B2E0 + q * 8, &x) == 0) { sot_puts(" "); sot_puthex(x); } }
 										{ uint64_t x; if (rd64(&tr, va + 0xC3133C, &x) == 0) { sot_puts(" count "); sot_puthex(x & 0xFFFFFFFF); } }
@@ -812,11 +813,12 @@ _start_c(const struct sot_bootinfo *bi)
 								for (uint64_t a = init - 0x8000; a < init; a += 8) {
 									uint64_t w0, w1;
 
-									if (rd64(&tr, a, &w0) == 0 && w0 == 0x5C && rd64(&tr, a + 8, &w1) == 0 && w1 == 0x8000) {
+									if (rd64(&tr, a, &w0) == 0 && w0 == 0x5C && rd64(&tr, a + 8, &w1) == 0 && (w1 == 0x8000 || w1 == 0x110)) {
 										uint64_t ret;
 
 										sot_puts("\nvmm: 5C frame at "); sot_puthex(a);
-										if (rd64(&tr, a - 8, &ret) == 0) { sot_puts(" ret "); sot_puthex(ret); sot_puts("\n"); dump_code(&tr, "CB:", ret - 160, 192); }
+										for (uint64_t b = a - 0x400; b < a + 0x400 && nt_base; b += 8) { uint64_t x; if (rd64(&tr, b, &x) == 0 && x > nt_base && x - nt_base < 0x1000000) { sot_puts("\nRV: "); sot_puthex(b - a); sot_puts(" rva "); sot_puthex(x - nt_base); } }
+						if (rd64(&tr, a - 8, &ret) == 0) { sot_puts(" ret "); sot_puthex(ret); sot_puts("\n"); dump_code(&tr, "CB:", ret - 160, 192); }
 										break;
 									}
 								}
@@ -832,6 +834,16 @@ _start_c(const struct sot_bootinfo *bi)
 
 								sot_puts("\nPC: "); sot_puthex(t->cf8); sot_puts(" "); sot_puthex(t->size); sot_puts(t->wr ? " W " : " R "); sot_puthex(t->val);
 							}
+						}
+						{ extern uint32_t st_fire, st_eoi, st_poll; sot_puts("\nvmm: LAPIC LVT timer "); sot_puthex(lapic_read(0x320)); sot_puts(" init "); sot_puthex(lapic_read(0x380)); sot_puts(" cur "); sot_puthex(lapic_read(0x390)); sot_puts(" div "); sot_puthex(lapic_read(0x3E0)); sot_puts(" svr "); sot_puthex(lapic_read(0xF0)); sot_puts(" irr "); sot_puthex(lapic_read(0x200)); sot_puts(" isr "); sot_puthex(lapic_read(0x100)); sot_puts(" fired "); sot_puthex(st_fire); sot_puts(" eoi "); sot_puthex(st_eoi); sot_puts(" polls "); sot_puthex(st_poll); }
+						{ extern void hpet_dump(void); hpet_dump(); }
+						if (nt_base) {	/* a spin: who called, and what the lock holds (RVA 0xCEBF70 in this build's ntoskrnl) */
+							uint64_t x, rsp = hs.gpr[4];
+
+							if (rd64(&tr, nt_base + 0xCEBF70, &x) == 0) { sot_puts("\nvmm: lock@CEBF70 "); sot_puthex(x); }
+							sot_puts("\nvmm: rip rva "); sot_puthex(hs.rip - nt_base); sot_puts(" cr8-ish rsp "); sot_puthex(rsp);
+							for (uint64_t b = rsp; b < rsp + 0x300; b += 8)
+								if (rd64(&tr, b, &x) == 0 && x > nt_base && x - nt_base < 0x1000000) { sot_puts("\nST: +"); sot_puthex(b - rsp); sot_puts(" rva "); sot_puthex(x - nt_base); }
 						}
 						sot_puts("\nvmm: regs");
 						for (unsigned q = 0; q < 16; q++) { sot_puts(" r"); sot_puthex(q); sot_puts("="); sot_puthex(hs.gpr[q]); }
@@ -1038,6 +1050,7 @@ _start_c(const struct sot_bootinfo *bi)
 		}
 		pit_poll();
 		apic_poll();
+		hpet_poll();
 		if ((++rx_poll & 63) == 0) { int c = host_serial_getc(); if (c >= 0) uart_rx_push(c == '\n' ? '\r' : (uint8_t)c); }
 #ifdef VMM_HOOKBIOS
 		if (ide_read_seen && !hooked && rom_len <= 0x40000)
@@ -1070,10 +1083,13 @@ _start_c(const struct sot_bootinfo *bi)
 			mmio_pending = 0;
 		}
 		run.inject = inflight;
+		run.tpr = (int32_t)(lapic_read(0x80) >> 4) & 15;			/* the guest's CR8 and the TPR of its local APIC are one register */
+		run.irr_cls = apic_irr_cls();
 #ifdef VMM_MODE_BIOS
 		run.step_int3 = 1;							/* Windows runs with no debugger: its DbgBreakPoint must not become a second bugcheck */
 #endif
 		run.deadline = apic_deadline();
+		{ uint64_t hd = hpet_deadline(); if (hd && (run.deadline == 0 || hd < run.deadline)) run.deadline = hd; }
 		if (pit.running && (run.deadline == 0 || pit.next_fire < run.deadline))
 			run.deadline = pit.next_fire;
 		{	/* never hand the vCPU over for longer than a quarter second: the heartbeat, the keyboard poll and the timers get their turn even when the guest asks for nothing */
@@ -1088,6 +1104,7 @@ _start_c(const struct sot_bootinfo *bi)
 		if ((r = sot_obj(SOT_OBJ_VM_RUN, DEVMEM, (uint64_t)&run, 0, 0)) != 0)
 			die("VM_RUN", r);
 		exits_cpu += run.exits_cpu;
+		lapic_write(0x80, (uint32_t)run.tpr << 4);
 		if (run.injected && inflight >= 0) {
 			inj_hist[inflight & 255]++;
 			if (src_apic)
@@ -1191,6 +1208,7 @@ _start_c(const struct sot_bootinfo *bi)
 #endif
 				pit_poll();
 				apic_poll();
+				hpet_poll();
 				if (rdtsc() - t0 > tsc_hz * GUEST_SECS)
 					die("the guest has been idle too long", 0);
 			}

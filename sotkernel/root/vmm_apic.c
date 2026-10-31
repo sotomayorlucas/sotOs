@@ -65,6 +65,14 @@ highest(uint32_t base)
 }
 
 int
+apic_irr_cls(void)							/* 1 + the class of the highest vector waiting, 0 = none */
+{
+	int v = highest(0x200);
+
+	return v < 0 ? 0 : (v >> 4) + 1;
+}
+
+int
 apic_pending(void)
 {
 	int v, isr, ppr;

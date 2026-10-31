@@ -600,3 +600,17 @@ dispositivos ISA), lo que primero entregue un dato.
   la vCPU para que el latido y las interrupciones tengan turno aunque el invitado no pida nada.
 - Estado: el nucleo pasa el HAL, **llega a leer el temporizador PM con interrupciones habilitadas** y se detiene en un bugcheck nuevo,
   `0x5C (0x110, ptr, 0x19, 0xC0000001)`: una consulta del HAL que devuelve STATUS_UNSUCCESSFUL; sin resolver. Sin pantalla todavia.
+
+### El reloj y la prioridad de tareas: Windows deja de caer y empieza a dibujar (2026-10-31)
+
+- **Causa de 0x5C (0x110, ..., 0x19, 0xC0000001)**: el HAL escoge como reloj del sistema el temporizador 0 del HPET (reemplazo heredado: IRQ0, pin 2 del
+  IOAPIC), lo arma a 15,6 ms y espera hasta 3 s a que llegue la interrupcion; el HPET del VMM guardaba la programacion y nunca disparaba. Ahora los comparadores
+  disparan (una vez o periodicos, valor inicial y periodo como pide la especificacion; timer 0/1 a los pines 2/8 con el reemplazo activo, los demas por su ruta),
+  y el plazo del HPET entra en el de la vCPU (`hpet_poll`, `hpet_deadline`, `root/vmm_mmio.c`). El temporizador del APIC local siempre funciono (60 disparos).
+- **Interbloqueo siguiente**: el DPC del reloj giraba en un spinlock (`[ntoskrnl+0xCEBF70] = 1`) que su propio dueno no podia soltar. Windows lleva su IRQL en
+  **CR8** y el modulo no interceptaba CR8: el guest escribia el CR8 real del anfitrion, el TPR del APIC emulado quedaba en 0 y la interrupcion de software del DPC
+  (vector 0x2F) entraba con el IRQL en 2. Ahora el modulo intercepta CR8 (carga y almacen), guarda el valor (`vm.tpr`) y lo intercambia con el VMM en
+  `sot_vm_run.tpr`; una interrupcion cuya clase no supera el TPR espera, y una escritura de CR8 que la deja pasar termina la corrida (`irr_cls`). (+39 lineas en `vmx_vm.c`, +4 en `abi.h`.)
+- Estado: sin bugcheck, el kernel de Windows avanza (6900 ticks de reloj a los 100 s, candado en 0) y **la pantalla cambia por primera vez**: fondo oscuro y un
+  panel con marco. El volcado sale con las filas desplazadas (stride o formato sin confirmar); sin imagen legible todavia. Linux sobre el modulo sigue arrancando
+  (91 comprobaciones de `qemu_test.sh` con `QEMU_KVM=1 SOTK_VMX=1 LINUX_BZIMAGE=vmlinuz-virt`, todas OK).

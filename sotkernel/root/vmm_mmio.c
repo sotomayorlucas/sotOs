@@ -73,7 +73,8 @@ fetch(const struct sot_vm_run *r, uint8_t *out, unsigned n)
  * timer; the HPET is the performance counter) ---- */
 #define HPET_BASE	0xFED00000ULL
 #define HPET_FREQ	14318180ULL
-static uint64_t hpet_cfg, hpet_off, hpet_start, hpet_tcfg[3], hpet_tcmp[3];
+static uint64_t hpet_cfg, hpet_off, hpet_start, hpet_tcfg[3], hpet_tcmp[3], hpet_tper[3];
+static int hpet_arm[3], hpet_second[3];			/* armed; the next comparator write of a periodic timer is its period */
 static int hpet_on;
 
 static uint64_t
@@ -133,11 +134,83 @@ hpet_write(uint64_t off, unsigned size, uint64_t v)
 	} else if (a >= 0x100 && a < 0x160) {
 		unsigned n = (unsigned)(a - 0x100) / 0x20;
 
-		if ((a & 0x1F) == 0x00)
+		if ((a & 0x1F) == 0x00) {
 			hpet_tcfg[n] = v & 0xFFFFULL;
-		else if ((a & 0x1F) == 0x08)
-			hpet_tcmp[n] = v;
+			if (v & (1u << 6))					/* "set accumulator": the next write is the absolute value, the one after it the period */
+				hpet_second[n] = 0;
+		} else if ((a & 0x1F) == 0x08) {
+			if ((hpet_tcfg[n] & (1u << 3)) && hpet_second[n]) {
+				hpet_tper[n] = v;				/* periodic: the period */
+				hpet_second[n] = 0;
+			} else {
+				hpet_tcmp[n] = v;
+				hpet_arm[n] = 1;
+				if (hpet_tcfg[n] & (1u << 3)) {
+					hpet_second[n] = 1;
+					hpet_tper[n] = v;
+				}
+				hpet_tcfg[n] &= ~(1ULL << 6);
+			}
+		}
 	}
+}
+
+/* The comparators fire: timer 0 and 1 go to the PIT's and the RTC's lines while legacy replacement is on, the others to the route they were
+ * given.  Windows' kernel clock is timer 0 (one shot or periodic), and its HAL checks that the interrupt arrives. */
+void
+hpet_poll(void)
+{
+	uint64_t c;
+
+	if (!hpet_on)
+		return;
+	c = hpet_counter();
+	for (unsigned n = 0; n < 3; n++) {
+		unsigned gsi;
+
+		if (!hpet_arm[n] || !(hpet_tcfg[n] & (1u << 2)) || (int64_t)(c - hpet_tcmp[n]) < 0)
+			continue;
+		if (hpet_tcfg[n] & (1u << 3)) {
+			if (hpet_tper[n] == 0)
+				hpet_tper[n] = 1;
+			do
+				hpet_tcmp[n] += hpet_tper[n];
+			while ((int64_t)(c - hpet_tcmp[n]) >= 0);
+		} else {
+			hpet_arm[n] = 0;
+		}
+		gsi = (hpet_cfg & 2) && n == 0 ? 2 : (hpet_cfg & 2) && n == 1 ? 8 : (unsigned)((hpet_tcfg[n] >> 9) & 31);
+		ioapic_irq(gsi, 1);
+		ioapic_irq(gsi, 0);
+	}
+}
+
+uint64_t
+hpet_deadline(void)
+{
+	uint64_t c, best = 0;
+
+	if (!hpet_on)
+		return 0;
+	c = hpet_counter();
+	for (unsigned n = 0; n < 3; n++) {
+		uint64_t d, t;
+
+		if (!hpet_arm[n] || !(hpet_tcfg[n] & (1u << 2)))
+			continue;
+		d = (int64_t)(hpet_tcmp[n] - c) > 0 ? hpet_tcmp[n] - c : 0;
+		t = rdtsc() + d / HPET_FREQ * tsc_hz + (d % HPET_FREQ) * tsc_hz / HPET_FREQ;
+		if (best == 0 || t < best)
+			best = t;
+	}
+	return best;
+}
+
+void
+hpet_dump(void)
+{
+	sot_puts("\nvmm: HPET cfg "); sot_puthex(hpet_cfg); sot_puts(" on "); sot_puthex((uint64_t)hpet_on); sot_puts(" count "); sot_puthex(hpet_counter());
+	for (unsigned n = 0; n < 3; n++) { sot_puts(" | t"); sot_puthex(n); sot_puts(" cfg "); sot_puthex(hpet_tcfg[n]); sot_puts(" cmp "); sot_puthex(hpet_tcmp[n]); }
 }
 
 static uint64_t

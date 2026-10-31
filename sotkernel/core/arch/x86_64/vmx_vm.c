@@ -43,6 +43,7 @@ static struct {
 	struct vmx_gregs g;
 	uint64_t cr2, offset;
 	uint32_t proc_base, entry_base;
+	uint32_t tpr;			/* the guest's CR8 */
 	int pending;			/* external-interrupt vector waiting for the guest to be able to take it, or -1 */
 	uint32_t proc_cur, entry_cur;	/* what the VMCS holds now, so an entry does not rewrite what did not change */
 	uint64_t cr3_cur, hmin, wmin;	/* wmin: the smallest time the TSC-offset vmwrite took (under nested VMX it is itself an exit) */
@@ -122,7 +123,7 @@ vm_up(void)
 		vm.pt_shift = (uint32_t)rdmsr(0x485) & 0x1F;
 		vmwrite(F_PIN, ctl(0x48D, 0x481, (1u << 0) | (vm.pt ? 1u << 6 : 0)));		/* external-interrupt exiting, the timer */
 	}
-	vm.proc_base = ctl(0x48E, 0x482, (1u << 3) | (1u << 7) | (1u << 24) | (1u << 28) | (1u << 31));	/* TSC offset, HLT, all I/O, MSR bitmap, secondary */
+	vm.proc_base = ctl(0x48E, 0x482, (1u << 3) | (1u << 7) | (1u << 19) | (1u << 20) | (1u << 24) | (1u << 28) | (1u << 31));	/* TSC offset, HLT, CR8 load and store, all I/O, MSR bitmap, secondary */
 	vmwrite(F_PROC, vm.proc_base);
 	vmwrite(F_PROC2, ctl(0x48B, 0x48B, (1u << 1) | (1u << 7)));				/* EPT, unrestricted guest */
 	vmwrite(F_EXIT_CTL, ctl(0x48F, 0x483, (1u << 9) | (1u << 20) | (1u << 21)));	/* 64-bit host, save and load EFER */
@@ -522,6 +523,7 @@ vm_run(uint64_t uptr)
 	if (run.rip_adv)
 		vmwrite(F_G_RIP, vmread(F_G_RIP) + run.rip_adv);
 	run.wr_valid = run.rip_adv = 0;
+	vm.tpr = (uint32_t)run.tpr & 15;
 	if (run.inject >= 0 && run.inject < 256)
 		vm.pending = run.inject;
 	run.reason = 0;
@@ -532,15 +534,16 @@ vm_run(uint64_t uptr)
 
 		if (vm.pending >= 0) {					/* an external interrupt: now if the guest can take it, else when it can */
 			int can = (vmread(F_G_RFLAGS) & 0x200) && !(vmread(F_G_INTERRUPTIBILITY) & 3) && !vm.intr_set;
+			int prio = (uint32_t)(vm.pending >> 4) > vm.tpr;		/* a task priority at or above its class holds it back until a CR8 write */
 
-			if (can) {
+			if (can && prio) {
 				vmwrite(F_ENTRY_INTR, 0x80000000u | (uint32_t)vm.pending);
 				vm.intr_set = 1;
 				vm.pending = -1;
 				run.injected = 1;
 				vm.window = 0;
 			} else {
-				vm.window = 1;
+				vm.window = prio;
 			}
 		}
 		{
@@ -665,6 +668,35 @@ vm_run(uint64_t uptr)
 			}
 			cpu_exits++;
 			continue;
+		case 28: {						/* CR8, the task priority: Windows' IRQL; the other registers are not intercepted */
+			static const int32_t gm[16] = { 0, 1, 2, 3, -1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
+			unsigned r = (unsigned)(qual >> 8) & 15;
+
+			if ((qual & 15) != 8) {
+				run.reason = SOT_VMEXIT_ERROR;
+				run.qual = reason;
+				break;
+			}
+			if (((qual >> 4) & 3) == 0) {			/* MOV CR8, r64 */
+				uint64_t x = gm[r] >= 0 ? ((uint64_t *)&vm.g)[gm[r]] : vmread(F_G_RSP);
+
+				vm.tpr = (uint32_t)x & 15;
+				advance();
+				cpu_exits++;
+				if (run.irr_cls > (int32_t)vm.tpr + 1) {	/* what the monitor holds can be taken now: it must hear of it */
+					run.reason = SOT_VMEXIT_INTR;
+					break;
+				}
+				continue;
+			}
+			if (gm[r] >= 0)					/* MOV r64, CR8 */
+				((uint64_t *)&vm.g)[gm[r]] = vm.tpr;
+			else
+				vmwrite(F_G_RSP, vm.tpr);
+			advance();
+			cpu_exits++;
+			continue;
+		}
 		case 12:
 			advance();
 			run.reason = SOT_VMEXIT_HLT;
@@ -718,6 +750,7 @@ vm_run(uint64_t uptr)
 		break;
 	}
 	run.exits_cpu = cpu_exits;
+	run.tpr = (int32_t)vm.tpr;
 	return copy_to_user(uptr, &run, sizeof(run)) == 0 ? 0 : -SOT_EFAULT;
 }
 

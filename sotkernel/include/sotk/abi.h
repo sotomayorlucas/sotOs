@@ -257,6 +257,10 @@ struct sot_vm_run {
 	/* in: the TSC value (the host's) at which this run must end with SOT_VMEXIT_INTR even if the guest keeps running: the monitor's
 	 * next timer.  0 = none.  Enforced by the VMX preemption timer where the CPU has one. */
 	uint64_t	deadline;
+	/* the guest's CR8, the task priority (bits 3:0), in and out: CR8 accesses exit to the kernel, which keeps the value.  irr_cls (in) is
+	 * 1 + the class (vector >> 4) of the highest interrupt the monitor holds, 0 = none: a CR8 write that lets it through ends the run with
+	 * SOT_VMEXIT_INTR.  An interrupt `inject` waits while its class is not above the priority. */
+	int32_t		tpr, irr_cls;
 };
 
 #define SOT_T_FRAME	1
