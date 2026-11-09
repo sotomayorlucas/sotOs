@@ -146,6 +146,12 @@ pic_line(unsigned irq, int level)
 		line_prev &= (uint8_t)~(1u << irq);
 }
 
+void
+kbd_irq(int level)
+{
+	pic_line(1, level);
+}
+
 static int
 pic_pending(void)
 {
@@ -623,6 +629,10 @@ dump_loader(uint64_t rip, uint64_t esp)
 #endif
 
 #ifdef VMM_HOOKBIOS
+static void kbd_report(void);
+#endif
+
+#ifdef VMM_HOOKBIOS
 extern uint8_t ramfb_cfg[28];
 
 /* the guest's framebuffer (ramfb), run-length encoded on the serial line: "FB:<y>:<rrggbb>*<n>,..." per row, for tools/fbdecode.py */
@@ -668,6 +678,12 @@ dump_fb(void)
 	}
 	sot_puts("FB:end\n");
 }
+#endif
+
+#ifdef VMM_HOOKBIOS
+static void
+kbd_report(void)
+{ extern uint32_t kb_rd, kb_wr, kb_irq1, kb_cmd, kb_dat, kb_keys; extern uint64_t ioapic_redir(unsigned); sot_puts(" dat "); sot_puthex(kb_dat); sot_puts(" keys "); sot_puthex(kb_keys); { extern uint64_t io_wl[]; extern uint32_t io_wn; sot_puts("\niowr:"); for (uint32_t i = 0; i < io_wn; i++) { sot_puts(" "); sot_puthex(io_wl[i]); } } sot_puts("\nioapic:"); for (unsigned q = 0; q < 24; q++) { uint64_t r = ioapic_redir(q); if ((r & 0xFF) != 0xFF || !((r >> 16) & 1)) { sot_puts(" pin"); sot_puthex(q); sot_puts("="); sot_puthex(r); } } sot_puts(" kbd rd "); sot_puthex(kb_rd); sot_puts(" wr "); sot_puthex(kb_wr); sot_puts(" irq1 "); sot_puthex(kb_irq1); sot_puts(" lastcmd "); sot_puthex(kb_cmd); { extern uint16_t kb_log[]; extern uint32_t kb_nlog; sot_puts("\nkbdlog:"); for (uint32_t i = kb_nlog > 256 ? kb_nlog - 256 : 0; i < kb_nlog; i++) { sot_puts(" "); sot_puthex(kb_log[i & 255]); if ((i & 7) == 7) sot_puts("\nkbdlog:"); } } }
 #endif
 
 static void
@@ -775,9 +791,9 @@ _start_c(const struct sot_bootinfo *bi)
 					static uint64_t next_fb;
 					static unsigned nfb;
 
-					if (rdtsc() > next_fb && nfb < 8) {
+					if (rdtsc() > next_fb && nfb < 24) {
 						next_fb = rdtsc() + tsc_hz * 40;
-						if (ramfb_cfg[19] | ramfb_cfg[18]) { nfb++; dump_fb(); }
+						if (ramfb_cfg[19] | ramfb_cfg[18]) { nfb++; dump_fb(); kbd_report(); }
 					}
 				}
 				{
@@ -835,7 +851,7 @@ _start_c(const struct sot_bootinfo *bi)
 								sot_puts("\nPC: "); sot_puthex(t->cf8); sot_puts(" "); sot_puthex(t->size); sot_puts(t->wr ? " W " : " R "); sot_puthex(t->val);
 							}
 						}
-						{ extern uint32_t st_fire, st_eoi, st_poll; sot_puts("\nvmm: LAPIC LVT timer "); sot_puthex(lapic_read(0x320)); sot_puts(" init "); sot_puthex(lapic_read(0x380)); sot_puts(" cur "); sot_puthex(lapic_read(0x390)); sot_puts(" div "); sot_puthex(lapic_read(0x3E0)); sot_puts(" svr "); sot_puthex(lapic_read(0xF0)); sot_puts(" irr "); sot_puthex(lapic_read(0x200)); sot_puts(" isr "); sot_puthex(lapic_read(0x100)); sot_puts(" fired "); sot_puthex(st_fire); sot_puts(" eoi "); sot_puthex(st_eoi); sot_puts(" polls "); sot_puthex(st_poll); }
+						{ extern uint32_t st_fire, st_eoi, st_poll; sot_puts("\nvmm: LAPIC LVT timer "); sot_puthex(lapic_read(0x320)); sot_puts(" init "); sot_puthex(lapic_read(0x380)); sot_puts(" cur "); sot_puthex(lapic_read(0x390)); sot_puts(" div "); sot_puthex(lapic_read(0x3E0)); sot_puts(" svr "); sot_puthex(lapic_read(0xF0)); sot_puts(" irr "); sot_puthex(lapic_read(0x200)); sot_puts(" isr "); sot_puthex(lapic_read(0x100)); sot_puts(" fired "); sot_puthex(st_fire); sot_puts(" eoi "); sot_puthex(st_eoi); sot_puts(" polls "); sot_puthex(st_poll); kbd_report(); }
 						{ extern void hpet_dump(void); hpet_dump(); }
 						if (nt_base) {	/* a spin: who called, and what the lock holds (RVA 0xCEBF70 in this build's ntoskrnl) */
 							uint64_t x, rsp = hs.gpr[4];
@@ -1051,7 +1067,7 @@ _start_c(const struct sot_bootinfo *bi)
 		pit_poll();
 		apic_poll();
 		hpet_poll();
-		if ((++rx_poll & 63) == 0) { int c = host_serial_getc(); if (c >= 0) uart_rx_push(c == '\n' ? '\r' : (uint8_t)c); }
+		if ((++rx_poll & 63) == 0) { int c = host_serial_getc(); if (c >= 0) { uart_rx_push(c == '\n' ? '\r' : (uint8_t)c); kbd_ascii((uint8_t)c); } }
 #ifdef VMM_HOOKBIOS
 		if (ide_read_seen && !hooked && rom_len <= 0x40000)
 			hook_bios();
@@ -1062,9 +1078,15 @@ _start_c(const struct sot_bootinfo *bi)
 
 			if (next_key == 0)
 				next_key = t0 + tsc_hz * 6;
+			static unsigned kstep;
+			static const struct { unsigned at; char key; } kseq[] = { { 150, 'S' }, { 200, '\r' } };	/* seconds after t0: a letter to see the combo change, then Enter */
+
+			if (kstep < 2 && rdtsc() > t0 + tsc_hz * kseq[kstep].at)
+				kbd_ascii((uint8_t)kseq[kstep++].key);
 			if (rdtsc() > next_key && uart.rx_head == uart.rx_tail) {
 				uart_rx_push(' ');
 				next_key += tsc_hz * 2;
+
 			}
 		}
 #endif

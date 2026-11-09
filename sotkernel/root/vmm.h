@@ -40,6 +40,8 @@ uint32_t	lapic_read(uint32_t off);
 void		lapic_write(uint32_t off, uint32_t v);
 uint32_t	ioapic_read(uint32_t off);
 void		ioapic_write(uint32_t off, uint32_t v);
+void		kbd_irq(int level);			/* the keyboard's IRQ1 line */
+void		kbd_ascii(uint8_t c);			/* a host key, as scancodes into the i8042 */
 void		ioapic_irq(unsigned gsi, int level);	/* a device line changes */
 
 /* vmm_mmio.c: an EPT exit on a device's memory */

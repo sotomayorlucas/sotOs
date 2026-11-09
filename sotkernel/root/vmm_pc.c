@@ -174,21 +174,113 @@ cmos_read(void)
 }
 
 /* ---- the keyboard controller (i8042) and its keyboard ---- */
-static uint8_t kq[16], kq_head, kq_tail, kcfg = 0x45, kexpect;
+uint16_t kb_log[256]; uint32_t kb_nlog;
+uint32_t kb_rd, kb_wr, kb_irq1, kb_cmd, kb_dat, kb_keys;
+static uint16_t kq[64];								/* bit 8: the byte comes from the mouse (the auxiliary port) */
+static uint8_t kq_head, kq_tail, kcfg = 0x45, kexpect, kto_aux;
 
-static void kpush(uint8_t b) { kq[kq_tail++ & 15] = b; }
+static void
+kline(int aux, int level)
+{
+	if (aux)
+		ioapic_irq(12, level);
+	else
+		kbd_irq(level);
+}
+
+static void
+kpush2(uint8_t b, int aux)
+{
+	if ((uint8_t)(kq_tail - kq_head) >= sizeof(kq))
+		return;
+	kq[kq_tail++ & 63] = (uint16_t)(b | (aux ? 0x100 : 0));
+	if (kcfg & (aux ? 2 : 1)) {						/* an edge per byte, on IRQ1 or IRQ12 */
+		kb_irq1++;
+		kline(aux, 0);
+		kline(aux, 1);
+	}
+}
+
+static void kpush(uint8_t b) { kpush2(b, 0); }
+
+/* a host key (ASCII from the serial line) as set-1 scancodes: make, then break; capitals and shifted symbols wrap it in left shift */
+void
+kbd_ascii(uint8_t c)
+{
+	static const char lo[] = "abcdefghijklmnopqrstuvwxyz";
+	static const uint8_t lsc[] = { 0x1e,0x30,0x2e,0x20,0x12,0x21,0x22,0x23,0x17,0x24,0x25,0x26,0x32,0x31,0x18,0x19,0x10,0x13,0x1f,0x14,0x16,0x2f,0x11,0x2d,0x15,0x2c };
+	static const char dg[] = "1234567890";
+	static const char sh[] = "!@#$%^&*()";
+	uint8_t sc = 0;
+	int shift = 0;
+
+	if (c >= 'a' && c <= 'z') sc = lsc[c - 'a'];
+	else if (c >= 'A' && c <= 'Z') { sc = lsc[c - 'A']; shift = 1; }
+	else if (c >= '0' && c <= '9') sc = (uint8_t)(0x02 + (c == '0' ? 9 : c - '1'));
+	else {
+		for (int i = 0; i < 10; i++)
+			if (c == (uint8_t)sh[i]) { sc = (uint8_t)(0x02 + i); shift = 1; }
+		(void)dg; (void)lo;
+		switch (c) {
+		case ' ': sc = 0x39; break;
+		case '\r': case '\n': sc = 0x1c; break;
+		case '\t': sc = 0x0f; break;
+		case 0x7f: case 0x08: sc = 0x0e; break;
+		case 0x1b: sc = 0x01; break;
+		case '-': sc = 0x0c; break;
+		case '_': sc = 0x0c; shift = 1; break;
+		case '=': sc = 0x0d; break;
+		case '+': sc = 0x0d; shift = 1; break;
+		case '.': sc = 0x34; break;
+		case ',': sc = 0x33; break;
+		case '/': sc = 0x35; break;
+		case ';': sc = 0x27; break;
+		case ':': sc = 0x27; shift = 1; break;
+		case '\'': sc = 0x28; break;
+		case '\\': sc = 0x2b; break;
+		}
+	}
+	if (!sc || (uint8_t)(kq_tail - kq_head) > sizeof(kq) - 6)
+		return;
+	kb_keys++;
+	if (shift) kpush(0x2A);
+	kpush(sc);
+	kpush(sc | 0x80);
+	if (shift) kpush(0xAA);
+}
 
 static uint32_t
 i8042_read(uint32_t port)
 {
+	kb_rd++;
 	if (port == 0x64)
-		return (kq_head != kq_tail ? 1u : 0u) | 4u;			/* output buffer full, system flag */
-	return kq_head != kq_tail ? kq[kq_head++ & 15] : 0;
+		return (kq_head != kq_tail ? 1u | ((kq[kq_head & 63] & 0x100) ? 0x20u : 0u) : 0u) | 4u;	/* output buffer full (and from the mouse), system flag */
+	{
+		uint16_t e = kq_head != kq_tail ? kq[kq_head++ & 63] : 0;
+		uint8_t b = (uint8_t)e;
+
+		kb_dat++;
+		kb_log[kb_nlog++ & 255] = (uint16_t)(0x200 | b);
+
+		kline(e & 0x100, 0);
+		if (kq_head != kq_tail) {
+			int aux = (kq[kq_head & 63] & 0x100) != 0;
+
+			if (kcfg & (aux ? 2 : 1)) {
+				kline(aux, 0);
+				kline(aux, 1);					/* more waiting: the next edge */
+			}
+		}
+		return b;
+	}
 }
 
 static void
 i8042_write(uint32_t port, uint8_t v)
 {
+	kb_wr++;
+	kb_log[kb_nlog++ & 255] = (uint16_t)((port == 0x64 ? 0x100 : 0) | v);
+	if (port == 0x64) kb_cmd = v;
 	if (port == 0x64) {
 		switch (v) {
 		case 0xAA: kpush(0x55); break;				/* self-test */
@@ -197,6 +289,8 @@ i8042_write(uint32_t port, uint8_t v)
 		case 0xAB: kpush(0x00); break;				/* port 1 test */
 		case 0xD1: kexpect = 0xD1; break;
 		case 0xD0: kpush(0x03); break;
+		case 0xD4: kto_aux = 1; break;				/* the next byte goes to the mouse */
+		case 0xA9: kpush(0x00); break;				/* aux port test */
 		case 0xC0: kpush(0x00); break;
 		case 0xFE: guest_done = 1; break;			/* CPU reset pulse */
 		}
@@ -209,6 +303,11 @@ i8042_write(uint32_t port, uint8_t v)
 		kexpect = 0;
 		if (!(v & 1))
 			guest_done = 1;
+	} else if (kto_aux) {							/* a mouse: acknowledges everything, answers a reset and an id request */
+		kto_aux = 0;
+		kpush2(0xFA, 1);
+		if (v == 0xFF) { kpush2(0xAA, 1); kpush2(0x00, 1); }
+		else if (v == 0xF2) kpush2(0x00, 1);
 	} else if (kexpect == 0xED || kexpect == 0xF3) {
 		kexpect = 0;
 		kpush(0xFA);

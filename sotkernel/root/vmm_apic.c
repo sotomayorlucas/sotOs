@@ -229,6 +229,7 @@ lapic_write(uint32_t off, uint32_t v)
 /* ---- the I/O APIC ---- */
 #define NPIN	24
 static uint32_t io_sel, io_lines;
+uint64_t io_wl[64]; uint32_t io_wn;
 static uint64_t redir[NPIN];
 
 static void
@@ -298,6 +299,7 @@ void
 ioapic_write(uint32_t off, uint32_t v)
 {
 	off &= 0xFF;
+	if (off == 0x10 && io_sel >= 0x10 && io_wn < 64) io_wl[io_wn++] = ((uint64_t)io_sel << 32) | v;
 	if (off == 0x00) {
 		io_sel = v & 0xFF;
 	} else if (off == 0x40) {
@@ -316,3 +318,5 @@ ioapic_write(uint32_t off, uint32_t v)
 		}
 	}
 }
+
+uint64_t ioapic_redir(unsigned p) { return p < NPIN ? redir[p] : 0; }

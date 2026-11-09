@@ -613,4 +613,10 @@ dispositivos ISA), lo que primero entregue un dato.
   `sot_vm_run.tpr`; una interrupcion cuya clase no supera el TPR espera, y una escritura de CR8 que la deja pasar termina la corrida (`irr_cls`). (+39 lineas en `vmx_vm.c`, +4 en `abi.h`.)
 - Estado: sin bugcheck, el kernel de Windows avanza (6900 ticks de reloj a los 100 s, candado en 0) y **la pantalla cambia por primera vez**: fondo oscuro y un
   panel con marco. El desfase del volcado era del volcado, no de Windows: SYS_WRITE descarta escrituras de mas de 128 bytes y las lineas del volcado llegaban a ~145; con el corte a 100, la pantalla sale entera: Windows Setup (asistente de idioma) se dibuja sobre el modulo VMX. Linux sobre el modulo sigue arrancando
+  **Teclado (2026-11-09).** El i8042 ahora tiene cola de scancodes (set 1), IRQ1, puerto auxiliar con un raton minimo (IRQ12) y traduce a
+  scancodes lo que llega por el serial del host (`kbd_ascii`). Windows solo lo enumera si `KBD_` y `MOU_` cuelgan directo de `\_SB` (como
+  COM1); bajo el puente ISA nunca tocaba el controlador (todas las lecturas eran del firmware). Con eso Windows programa IRQ1 (pin 1) e IRQ12
+  (pin 12) en el IOAPIC y lee el puerto de datos por cada tecla (+12 lecturas por una S con Shift, +6 por Enter). Falta ver el efecto en
+  pantalla: Setup alterna por su cuenta entre ventana activa, inactiva y negro (pasa igual sin teclas), y las teclas de prueba cayeron en
+  una fase en que no se veian. La verificacion de regresion se hizo con un `vmlinuz-virt` mas nuevo que el registrado (otro SHA-256).
   (91 comprobaciones de `qemu_test.sh` con `QEMU_KVM=1 SOTK_VMX=1 LINUX_BZIMAGE=vmlinuz-virt`, todas OK).
