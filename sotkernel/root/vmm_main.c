@@ -651,7 +651,7 @@ dump_fb(void)
 
 			while (x + run < w && (row[x + run] & 0xFFFFFF) == px)
 				run++;
-			if (n > 130) {
+			if (n > 100) {						/* SYS_WRITE drops anything over 128 bytes: a line stays under that */
 				ln[n++] = '\n'; ln[n] = 0; sot_puts(ln); n = 0;
 				ln[n++] = 'F'; ln[n++] = 'B'; ln[n++] = ':';
 			}

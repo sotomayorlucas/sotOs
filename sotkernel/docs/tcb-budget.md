@@ -612,5 +612,5 @@ dispositivos ISA), lo que primero entregue un dato.
   (vector 0x2F) entraba con el IRQL en 2. Ahora el modulo intercepta CR8 (carga y almacen), guarda el valor (`vm.tpr`) y lo intercambia con el VMM en
   `sot_vm_run.tpr`; una interrupcion cuya clase no supera el TPR espera, y una escritura de CR8 que la deja pasar termina la corrida (`irr_cls`). (+39 lineas en `vmx_vm.c`, +4 en `abi.h`.)
 - Estado: sin bugcheck, el kernel de Windows avanza (6900 ticks de reloj a los 100 s, candado en 0) y **la pantalla cambia por primera vez**: fondo oscuro y un
-  panel con marco. El volcado sale con las filas desplazadas (stride o formato sin confirmar); sin imagen legible todavia. Linux sobre el modulo sigue arrancando
+  panel con marco. El desfase del volcado era del volcado, no de Windows: SYS_WRITE descarta escrituras de mas de 128 bytes y las lineas del volcado llegaban a ~145; con el corte a 100, la pantalla sale entera: Windows Setup (asistente de idioma) se dibuja sobre el modulo VMX. Linux sobre el modulo sigue arrancando
   (91 comprobaciones de `qemu_test.sh` con `QEMU_KVM=1 SOTK_VMX=1 LINUX_BZIMAGE=vmlinuz-virt`, todas OK).
