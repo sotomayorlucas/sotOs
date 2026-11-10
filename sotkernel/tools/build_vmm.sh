@@ -11,6 +11,8 @@ if [ -n "${BIOS:-}" ]; then BIOS_PATH="$(realpath "$BIOS")"; MODE_DEF=(-DVMM_MOD
 [ -n "${RAM_MIB:-}" ] && MODE_DEF+=(-DRAM_MIB_=$RAM_MIB)
 [ -n "${AUTOKEY:-}" ] && MODE_DEF+=(-DVMM_AUTOKEY)
 [ -n "${HOOKBIOS:-}" ] && MODE_DEF+=(-DVMM_HOOKBIOS)
+[ -n "${AHCI:-}" ] && MODE_DEF+=(-DVMM_AHCI)
+[ "${AHCI:-}" = only ] && MODE_DEF+=(-DVMM_AHCI_ONLY)	# AHCI=1: an AHCI controller beside the IDE; AHCI=only: instead of it
 OUT="${2:-/tmp/sotk-vmm.elf}"
 OBJ=$(mktemp -d); trap 'rm -rf "$OBJ"' EXIT
 CF=(-target x86_64-unknown-none-elf -ffreestanding -fPIE -mno-red-zone -mno-sse -mno-mmx -mno-avx
@@ -21,7 +23,7 @@ ld -static -nostdlib --build-id=none -o "$OBJ/ginit.elf" "$OBJ/ginit.o"
 python3 tools/make_initramfs.py "$OBJ/ginit.elf" "$OBJ/initrd.cpio"
 clang "${CF[@]}" -c root/start.S -o "$OBJ/start.o"
 clang "${CF[@]}" "${MODE_DEF[@]}" -c root/vmm_main.c -o "$OBJ/vmm_main.o"
-for f in vmm_apic vmm_mmio vmm_acpi vmm_blk vmm_pc vmm_ide; do clang "${CF[@]}" "${MODE_DEF[@]}" -c root/$f.c -o "$OBJ/$f.o"; done
+for f in vmm_apic vmm_mmio vmm_acpi vmm_blk vmm_pc vmm_ide vmm_ahci; do clang "${CF[@]}" "${MODE_DEF[@]}" -c root/$f.c -o "$OBJ/$f.o"; done
 clang "${CF[@]}" -DLINUX_IMG="\"$LINUX\"" -DINITRD_IMG="\"$OBJ/initrd.cpio\"" -DBIOS_IMG="\"$BIOS_PATH\"" -c root/vmm_blobs.S -o "$OBJ/vmm_blobs.o"
-ld -T root/root.ld -z max-page-size=4096 -nostdlib -static -o "$OUT" "$OBJ/start.o" "$OBJ/vmm_main.o" "$OBJ/vmm_apic.o" "$OBJ/vmm_mmio.o" "$OBJ/vmm_acpi.o" "$OBJ/vmm_blk.o" "$OBJ/vmm_pc.o" "$OBJ/vmm_ide.o" "$OBJ/vmm_blobs.o"
+ld -T root/root.ld -z max-page-size=4096 -nostdlib -static -o "$OUT" "$OBJ/start.o" "$OBJ/vmm_main.o" "$OBJ/vmm_apic.o" "$OBJ/vmm_mmio.o" "$OBJ/vmm_acpi.o" "$OBJ/vmm_blk.o" "$OBJ/vmm_pc.o" "$OBJ/vmm_ide.o" "$OBJ/vmm_ahci.o" "$OBJ/vmm_blobs.o"
 echo "built $OUT ($(stat -c %s "$OUT") bytes)"

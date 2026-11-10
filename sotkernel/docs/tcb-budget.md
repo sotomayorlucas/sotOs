@@ -641,4 +641,17 @@ dispositivos ISA), lo que primero entregue un dato.
   arrancan el canal (ACPI del IDE, recursos de BAR4, interrupcion 14), o presentar el medio por un controlador con driver en el arbol
   (AHCI, bastante mas trabajo). El guion de AUTOKEY ya hace los dos clics. La prueba de costo de salida volvio a fallar 2 de 3 corridas seguidas
   (444 y 762) y paso la tercera (114): sigue siendo ruido de la maquina (gobernador `powersave`), no del codigo; sin resolver.
+  **El medio de instalacion: IDE y AHCI (2026-11-10).** Medido con contadores en el VMM (todo en el informe de depuracion): el IDE del PIIX3
+  funciona para el firmware (OVMF lee `boot.wim` por ATAPI con sondeo, ~6600 comandos) pero **Windows no emite ni una operacion** sobre
+  sus puertos; si lee su configuracion PCI ~400 mil veces. Descartado sin efecto: IDETIM, el pin de interrupcion PCI, `IAPC_BOOT_ARCH`
+  del FADT, la interrupcion 14 (nunca se habilita en el IOAPIC). Se escribio un **controlador AHCI** (`vmm_ahci.c`: ICH9 8086:2922, un
+  puerto ATAPI con el CD, PRDT, PIO Setup y D2H FIS, MSI) detras de `AHCI=1` (junto al IDE) o `AHCI=only` (en lugar de el). OVMF lo
+  maneja bien: con `AHCI=only` arranca Windows entero desde el CD por AHCI (~3300 comandos). **Windows tampoco lo toca** (cero accesos a su
+  MMIO desde direcciones de kernel), asi que el bloqueo no esta en el modelo del dispositivo sino en que Windows no inicia ningun
+  controlador de almacenamiento PCI; sin explicacion todavia (el IDE ocupado en un bucle no es la causa: oculto, el AHCI sigue sin
+  iniciarse). Pistas que si se confirmaron y quedan: (1) el VMM mapea en el guest el marco de RAM **con sus 512 paginas de margen**, asi
+  que con `RAM_MIB=2048` el margen cae en `0x80000000`, donde OVMF pone los BAR, y los accesos leian memoria sin salir al VMM: usar
+  `RAM_MIB=2000`; (2) la ventana de memoria PCI del DSDT empezaba en `0xC0000000` y ahora en `0x80000000`, donde el firmware pone los BAR;
+  (3) `ahci_init` corre antes de abrir el disco: el tamano se pregunta en cada uso (con 0, el ultimo LBA era `0xFFFFFFFF` y OVMF pedia READ
+  CAPACITY(16) en bucle). Sin `AHCI` el VMM es el de antes. Suite: 91 OK.
   (91 comprobaciones de `qemu_test.sh` con `QEMU_KVM=1 SOTK_VMX=1 LINUX_BZIMAGE=vmlinuz-virt`, todas OK).

@@ -214,6 +214,7 @@ hpet_dump(void)
 }
 
 uint32_t mm_cnt[8], mm_lr[64], mm_lw[64], mm_hr[64];
+uint64_t mmio_rip, ahci_win_rd, ahci_win_wr, ahci_win_log[16], ahci_win_n;	/* mmio_rip: where the guest was when it touched the device (Windows' kernel is in the upper half) */
 
 static uint64_t
 dev_read(uint64_t gpa, unsigned size)
@@ -225,6 +226,15 @@ dev_read(uint64_t gpa, unsigned size)
 	else if (gpa >= IOAPIC_BASE && gpa < IOAPIC_BASE + 0x1000) mm_cnt[2]++;
 	else mm_cnt[3]++;
 
+	if (ahci_owns(gpa)) {
+		extern uint64_t pci_ahci_bar(void);
+		uint32_t x;
+
+		if (mmio_rip >> 47) ahci_win_rd++;
+		x = ahci_read((uint32_t)(gpa - (pci_ahci_bar() & ~0xFULL)) & ~3u);
+
+		return size >= 4 ? x : (x >> ((gpa & 3) * 8)) & (size == 1 ? 0xFFu : 0xFFFFu);
+	}
 	if (gpa >= HPET_BASE && gpa < HPET_BASE + 0x400)
 		return hpet_read(gpa - HPET_BASE, size);
 	if (gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000)
@@ -241,6 +251,13 @@ dev_write(uint64_t gpa, unsigned size, uint64_t v)
 {
 	uint32_t off = (uint32_t)(gpa & 0xFFF) & ~3u;
 
+	if (ahci_owns(gpa)) {
+		extern uint64_t pci_ahci_bar(void);
+
+		if (mmio_rip >> 47) { ahci_win_wr++; ahci_win_log[ahci_win_n++ & 15] = ((gpa - (pci_ahci_bar() & ~0xFULL)) << 32) | (uint32_t)v; }
+		ahci_write((uint32_t)(gpa - (pci_ahci_bar() & ~0xFULL)) & ~3u, (uint32_t)v);
+		return;
+	}
 	if (gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000) mm_lw[((gpa - LAPIC_BASE) >> 4) & 63]++;
 	mm_cnt[4 + (gpa >= HPET_BASE && gpa < HPET_BASE + 0x400 ? 0 : gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000 ? 1 : 2)]++;
 	if (gpa >= HPET_BASE && gpa < HPET_BASE + 0x400) {
@@ -283,13 +300,14 @@ putreg(const struct sot_vm_run *r, unsigned reg, unsigned size, int rex, uint64_
 int
 mmio_exit(const struct sot_vm_run *r, struct sot_vm_run *next)
 {
+	mmio_rip = r->rip;
 	uint8_t c[16];
 	unsigned i = 0, size, reg, dsz;
 	int opsz16 = 0, rex = 0, write = 0, ext = 0, sign = 0;
 	uint8_t op, modrm;
 	uint64_t gpa = r->gpa, v;
 
-	if (!((gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000) || (gpa >= IOAPIC_BASE && gpa < IOAPIC_BASE + 0x1000) ||
+	if (!(ahci_owns(gpa) || (gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000) || (gpa >= IOAPIC_BASE && gpa < IOAPIC_BASE + 0x1000) ||
 	    (gpa >= 0xC0000000ULL && gpa < 0x100000000ULL)))
 		return -1;
 	memset(c, 0, sizeof(c));

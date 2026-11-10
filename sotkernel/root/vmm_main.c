@@ -271,9 +271,12 @@ prof_add(uint32_t key)
 		}
 }
 
+uint32_t port_hits[2][65536];
+
 static uint32_t
 io_in(uint32_t port, uint32_t size)
 {
+	port_hits[0][port & 0xFFFF]++;
 	uint32_t ones = size == 1 ? 0xFF : size == 2 ? 0xFFFF : 0xFFFFFFFFu, hv;
 
 	if (ide_io_in(port, size, &hv) || pc_io_in(port, size, &hv))
@@ -337,6 +340,7 @@ io_in(uint32_t port, uint32_t size)
 static void
 io_out(uint32_t port, uint32_t size, uint32_t v)
 {
+	port_hits[1][port & 0xFFFF]++;
 	if (ide_io_out(port, size, v) || pc_io_out(port, size, v))
 		return;
 	if (port >= 0x3F8 && port <= 0x3FF) {
@@ -687,9 +691,102 @@ dump_fb(void)
 #endif
 
 #ifdef VMM_HOOKBIOS
+/* the debug report of the devices Windows talks to: the keyboard and mouse controller, the I/O APIC, the 16550, the MMIO devices, the IDE and the SCSI commands behind it */
+extern uint32_t kb_rd, kb_wr, kb_irq1, kb_cmd, kb_dat, kb_keys, kb_nlog, io_wn, u_in[], u_out[], u_irq4, u_iir[], mm_cnt[], mm_lr[], mm_lw[], mm_hr[];
+extern uint32_t ide_n[2][2], ide_pci_hits, ide_off_r[], ide_off_w[], ide_ring[], ide_ring_n, sc_op[], sc_err[], sc_last[], sc_nlast, dev_hits[], port_hits[2][65536];
+extern uint16_t kb_log[];
+extern uint64_t io_wl[];
+uint64_t ioapic_redir(unsigned p);
+uint32_t ide_pci_cmd(void);
+
+static void
+put_kv(const char *k, uint64_t v)
+{
+	sot_puts(" "); sot_puts(k); sot_puts(" "); sot_puthex(v);
+}
+
+static void
+report_kbd(void)
+{
+	put_kv("kbd rd", kb_rd); put_kv("wr", kb_wr); put_kv("dat", kb_dat); put_kv("keys", kb_keys); put_kv("irq1", kb_irq1); put_kv("lastcmd", kb_cmd);
+	sot_puts("\nkbdlog:");
+	for (uint32_t i = kb_nlog > 256 ? kb_nlog - 256 : 0; i < kb_nlog; i++) {
+		sot_puts(" "); sot_puthex(kb_log[i & 255]);
+		if ((i & 7) == 7)
+			sot_puts("\nkbdlog:");
+	}
+}
+
+static void
+report_ioapic(void)
+{
+	sot_puts("\niowr:");
+	for (uint32_t i = 0; i < io_wn; i++) { sot_puts(" "); sot_puthex(io_wl[i]); }
+	sot_puts("\nioapic:");
+	for (unsigned q = 0; q < 24; q++) {
+		uint64_t r = ioapic_redir(q);
+
+		if ((r & 0xFF) != 0xFF || !((r >> 16) & 1)) { sot_puts(" pin"); sot_puthex(q); sot_puts("="); sot_puthex(r); }
+	}
+}
+
+static void
+report_uart_mmio(void)
+{
+	sot_puts("\nuart:");
+	for (unsigned q = 0; q < 8; q++) { sot_puts(" "); sot_puthex(u_in[q]); sot_puts("/"); sot_puthex(u_out[q]); }
+	put_kv("iir none", u_iir[0]); put_kv("rx", u_iir[1]); put_kv("thre", u_iir[2]); put_kv("irq4", u_irq4);
+	sot_puts("\nmmio rd hpet/lapic/ioapic/other");
+	for (unsigned q = 0; q < 4; q++) { sot_puts(" "); sot_puthex(mm_cnt[q]); }
+	sot_puts(" wr hpet/lapic/ioapic");
+	for (unsigned q = 4; q < 7; q++) { sot_puts(" "); sot_puthex(mm_cnt[q]); }
+	sot_puts("\nhot:");
+	for (unsigned q = 0; q < 64; q++) {
+		if (mm_hr[q] > 2000) { put_kv("hpet+", q * 8); put_kv("=", mm_hr[q]); }
+		if (mm_lr[q] > 2000) { put_kv("lapic-r+", q * 16); put_kv("=", mm_lr[q]); }
+		if (mm_lw[q] > 2000) { put_kv("lapic-w+", q * 16); put_kv("=", mm_lw[q]); }
+	}
+}
+
+static void
+report_ide(void)
+{
+	{ extern uint32_t ahci_cmds, ahci_irqs, ahci_pci_hits, pci_ahci_cmd(void); extern uint64_t pci_ahci_bar(void); sot_puts("\nahci:"); put_kv("pci hits", ahci_pci_hits); put_kv("bar", pci_ahci_bar()); put_kv("cmd|msi<<16", pci_ahci_cmd()); put_kv("cmds", ahci_cmds); put_kv("irqs", ahci_irqs); { extern uint64_t ahci_win_rd, ahci_win_wr, ahci_win_log[], ahci_win_n; put_kv("win rd", ahci_win_rd); put_kv("win wr", ahci_win_wr); sot_puts("\nahciwin (off<<32|val):"); for (unsigned q = ahci_win_n > 16 ? ahci_win_n - 16 : 0; q < ahci_win_n; q++) { sot_puts(" "); sot_puthex(ahci_win_log[q & 15]); } } { extern uint32_t ahci_rd, ahci_wr, ahci_wlog[], ahci_wn; put_kv("mmio rd", ahci_rd); put_kv("wr", ahci_wr); sot_puts("\nahcilog (last 16 writes, off val):"); for (unsigned q = ahci_wn > 32 ? ahci_wn - 32 : 0; q < ahci_wn; q++) { sot_puts(" "); sot_puthex(ahci_wlog[q & 31]); } { extern uint32_t ahci_ops[], ahci_nops; sot_puts("\nahciops (last 16, cmd<<8|cdb0):"); for (unsigned q = ahci_nops > 16 ? ahci_nops - 16 : 0; q < ahci_nops; q++) { sot_puts(" "); sot_puthex(ahci_ops[q & 15]); } } } }
+	sot_puts("\nide: pri in/out "); sot_puthex(ide_n[0][0]); sot_puts("/"); sot_puthex(ide_n[0][1]);
+	sot_puts(" sec "); sot_puthex(ide_n[1][0]); sot_puts("/"); sot_puthex(ide_n[1][1]);
+	put_kv("pci cmd", ide_pci_cmd());
+	sot_puts("\npci hits host/isa/ide/pm/absent:");
+	for (unsigned q = 0; q < 5; q++) { sot_puts(" "); sot_puthex(q == 2 ? ide_pci_hits : dev_hits[q]); }
+	sot_puts("\nidecfg:");
+	for (unsigned q = 0; q < 64; q++) {
+		if (ide_off_r[q]) { sot_puts(" r"); sot_puthex(q * 4); sot_puts("="); sot_puthex(ide_off_r[q]); }
+		if (ide_off_w[q]) { sot_puts(" w"); sot_puthex(q * 4); sot_puts("="); sot_puthex(ide_off_w[q]); }
+	}
+	sot_puts("\nidelog (chan kind val dev; kind 1 cmd, 2 ctl):");
+	for (uint32_t i = ide_ring_n > 64 ? ide_ring_n - 64 : 0; i < ide_ring_n; i++) { sot_puts(" "); sot_puthex(ide_ring[i & 127]); }
+	put_kv("total", ide_ring_n);
+	sot_puts("\nscsi ops (op:count/errors):");
+	for (unsigned q = 0; q < 256; q++)
+		if (sc_op[q]) { sot_puts(" "); sot_puthex(q); sot_puts(":"); sot_puthex(sc_op[q]); sot_puts("/"); sot_puthex(sc_err[q]); }
+	sot_puts("\nscsi last (op key asc):");
+	for (uint32_t i = sc_nlast > 16 ? sc_nlast - 16 : 0; i < sc_nlast; i++) { sot_puts(" "); sot_puthex(sc_last[i & 15]); }
+	sot_puts("\nports (in/out, all but the 16550, the PIC, the PIT and the keyboard):");
+	for (unsigned q = 0; q < 65536; q++) {
+		if ((q >= 0x3F8 && q <= 0x3FF) || q == 0x20 || q == 0x21 || q == 0xA0 || q == 0xA1 || (q >= 0x40 && q <= 0x43) || q == 0x60 || q == 0x64)
+			continue;
+		if (port_hits[0][q] + port_hits[1][q] >= 20) { sot_puts(" "); sot_puthex(q); sot_puts(":"); sot_puthex(port_hits[0][q]); sot_puts("/"); sot_puthex(port_hits[1][q]); }
+	}
+}
+
 static void
 kbd_report(void)
-{ extern uint32_t kb_rd, kb_wr, kb_irq1, kb_cmd, kb_dat, kb_keys; extern uint64_t ioapic_redir(unsigned); sot_puts(" dat "); sot_puthex(kb_dat); sot_puts(" keys "); sot_puthex(kb_keys); { extern uint64_t io_wl[]; extern uint32_t io_wn; { extern uint32_t u_in[], u_out[], u_irq4, u_iir[]; sot_puts("\nuart:"); for (unsigned q = 0; q < 8; q++) { sot_puts(" "); sot_puthex(u_in[q]); sot_puts("/"); sot_puthex(u_out[q]); } sot_puts(" iir none/rx/thre "); sot_puthex(u_iir[0]); sot_puts("/"); sot_puthex(u_iir[1]); sot_puts("/"); sot_puthex(u_iir[2]); sot_puts(" irq4 "); sot_puthex(u_irq4); } { extern uint32_t mm_cnt[], mm_lr[], mm_lw[], mm_hr[]; sot_puts("\nmmio rd hpet/lapic/ioapic/other "); for (unsigned q = 0; q < 4; q++) { sot_puthex(mm_cnt[q]); sot_puts(" "); } sot_puts("wr hpet/lapic/ioapic "); for (unsigned q = 4; q < 7; q++) { sot_puthex(mm_cnt[q]); sot_puts(" "); } sot_puts("\nhot:"); for (unsigned q = 0; q < 64; q++) { if (mm_hr[q] > 2000) { sot_puts(" hpet+"); sot_puthex(q * 8); sot_puts("="); sot_puthex(mm_hr[q]); } if (mm_lr[q] > 2000) { sot_puts(" lapic-r+"); sot_puthex(q * 16); sot_puts("="); sot_puthex(mm_lr[q]); } if (mm_lw[q] > 2000) { sot_puts(" lapic-w+"); sot_puthex(q * 16); sot_puts("="); sot_puthex(mm_lw[q]); } } } { extern uint32_t ide_n[2][2], ide_pci_hits, ide_pci_cmd(void); sot_puts("\nide: pri in/out "); sot_puthex(ide_n[0][0]); sot_puts("/"); sot_puthex(ide_n[0][1]); sot_puts(" sec "); sot_puthex(ide_n[1][0]); sot_puts("/"); sot_puthex(ide_n[1][1]); sot_puts(" pci hits "); sot_puthex(ide_pci_hits); sot_puts(" cmd "); sot_puthex(ide_pci_cmd()); { extern uint32_t ide_off_r[], ide_off_w[]; sot_puts("\nidecfg:"); for (unsigned q = 0; q < 64; q++) { if (ide_off_r[q]) { sot_puts(" r"); sot_puthex(q * 4); sot_puts("="); sot_puthex(ide_off_r[q]); } if (ide_off_w[q]) { sot_puts(" w"); sot_puthex(q * 4); sot_puts("="); sot_puthex(ide_off_w[q]); } } } } sot_puts("\niowr:"); for (uint32_t i = 0; i < io_wn; i++) { sot_puts(" "); sot_puthex(io_wl[i]); } } sot_puts("\nioapic:"); for (unsigned q = 0; q < 24; q++) { uint64_t r = ioapic_redir(q); if ((r & 0xFF) != 0xFF || !((r >> 16) & 1)) { sot_puts(" pin"); sot_puthex(q); sot_puts("="); sot_puthex(r); } } sot_puts(" kbd rd "); sot_puthex(kb_rd); sot_puts(" wr "); sot_puthex(kb_wr); sot_puts(" irq1 "); sot_puthex(kb_irq1); sot_puts(" lastcmd "); sot_puthex(kb_cmd); { extern uint16_t kb_log[]; extern uint32_t kb_nlog; sot_puts("\nkbdlog:"); for (uint32_t i = kb_nlog > 256 ? kb_nlog - 256 : 0; i < kb_nlog; i++) { sot_puts(" "); sot_puthex(kb_log[i & 255]); if ((i & 7) == 7) sot_puts("\nkbdlog:"); } } }
+{
+	report_uart_mmio();
+	report_ide();
+	report_ioapic();
+	report_kbd();
+	sot_puts("\n");
+}
 #endif
 
 static void

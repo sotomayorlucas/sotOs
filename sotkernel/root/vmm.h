@@ -69,6 +69,14 @@ void		pit2_ctl(uint8_t v);
 void		pit2_write(uint8_t v);
 uint32_t	pit2_read(void);
 void		ide_init(int have_cd);
+/* vmm_ahci.c: an AHCI controller with the CD on it, behind a PCI function of vmm_pc.c */
+void		ahci_init(void);
+int		ahci_present(void);
+uint32_t	ahci_read(uint32_t off);
+void		ahci_write(uint32_t off, uint32_t v);
+int		ahci_owns(uint64_t gpa);		/* the guest-physical address is in its BAR */
+void		pci_ahci_irq(void);
+void		apic_msi(unsigned vec);
 int		ide_io_in(uint32_t port, uint32_t size, uint32_t *v);
 int		ide_io_out(uint32_t port, uint32_t size, uint32_t v);
 

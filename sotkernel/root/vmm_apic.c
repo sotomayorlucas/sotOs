@@ -64,6 +64,12 @@ highest(uint32_t base)
 	return -1;
 }
 
+void
+apic_msi(unsigned vec)							/* a message-signalled interrupt: the vector goes straight to the IRR */
+{
+	irr_set(vec & 0xFF, 0);
+}
+
 int
 apic_irr_cls(void)							/* 1 + the class of the highest vector waiting, 0 = none */
 {

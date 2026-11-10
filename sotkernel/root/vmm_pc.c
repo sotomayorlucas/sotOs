@@ -15,10 +15,11 @@ extern int guest_done;
 /* ---- PCI configuration mechanism #1 ---- */
 struct pcidev {
 	uint8_t cfg[256];
-	uint32_t bar_size[6];						/* 0 = no BAR; I/O BARs are sized in bytes */
+	uint32_t bar_size[6];						/* 0 = no BAR; sized in bytes */
+	uint8_t bar_mem;						/* bit n: BAR n is a memory BAR (the others are I/O) */
 	int present;
 };
-static struct pcidev pdev[4];						/* 0: host bridge, 1: ISA bridge, 2: IDE, 3: PIIX4 power management */
+static struct pcidev pdev[5];						/* 0: host bridge, 1: ISA bridge, 2: IDE, 3: PIIX4 power management */
 static uint32_t cf8;
 
 static void
@@ -51,9 +52,27 @@ pci_init(void)
 	put16(pdev[3].cfg, 0, 0x8086); put16(pdev[3].cfg, 2, 0x7113);		/* PIIX4 ACPI: the firmware (OVMF's timer library) finds the PM block through this */
 	pdev[3].cfg[8] = 3; pdev[3].cfg[0xA] = 0x80; pdev[3].cfg[0xB] = 6;	/* bridge, other */
 	pdev[3].cfg[0xE] = 0;
+#ifdef VMM_AHCI
+	{								/* an ICH9 AHCI at 00:02.0: BAR5 is its registers; MSI, because no ACPI routing table is needed for it */
+		struct pcidev *q = &pdev[4];
+
+		q->present = 1;
+		put16(q->cfg, 0, 0x8086); put16(q->cfg, 2, 0x2922);
+		q->cfg[8] = 2; q->cfg[9] = 0x01; q->cfg[0xA] = 0x06; q->cfg[0xB] = 0x01;	/* SATA, AHCI 1.0 */
+		put16(q->cfg, 0x2C, 0x1AF4); put16(q->cfg, 0x2E, 0x1100);
+		q->bar_size[5] = 0x1000;
+		q->bar_mem = 1u << 5;
+		q->cfg[6] = 0x10;							/* status: capabilities list */
+		q->cfg[0x34] = 0x80;
+		q->cfg[0x3C] = 10; q->cfg[0x3D] = 0;				/* MSI only: INTA would need an ACPI _PRT */
+		q->cfg[0x80] = 0x05;							/* MSI: 64-bit capable, no masking */
+		q->cfg[0x82] = 0x80;
+		ahci_init();
+	}
+#endif
 }
 
-uint32_t ide_pci_hits, ide_off_r[64], ide_off_w[64];
+uint32_t ahci_pci_hits, dev_hits[5], ide_pci_hits, ide_off_r[64], ide_off_w[64];
 uint32_t ide_pci_cmd(void) { return pdev[2].cfg[4] | pdev[2].cfg[5] << 8; }
 
 static struct pcidev *
@@ -63,16 +82,30 @@ pci_find(uint32_t addr)
 
 	if (!(addr & 0x80000000u) || bus != 0)
 		return NULL;
-	if (devfn == 0x00)
+	if (devfn == 0x00) {
+		dev_hits[0]++;
 		return &pdev[0];
-	if (devfn == 0x08)
+	}
+	if (devfn == 0x08) {
+		dev_hits[1]++;
 		return &pdev[1];
+	}
 	if (devfn == 0x09) {
+#ifdef VMM_AHCI_ONLY
+		return NULL;							/* the AHCI is the only storage controller the guest sees */
+#endif
 		ide_pci_hits++;
 		return &pdev[2];
 	}
-	if (devfn == 0x0B)
+	if (devfn == 0x10 && pdev[4].present) {
+		ahci_pci_hits++;
+		return &pdev[4];
+	}
+	if (devfn == 0x0B) {
+		dev_hits[3]++;
 		return &pdev[3];
+	}
+	dev_hits[4]++;
 	return NULL;
 }
 
@@ -123,7 +156,10 @@ pci_cfg_write(unsigned off, unsigned size, uint32_t v)
 		unsigned n = (base - 0x10) / 4;
 
 		if (p->bar_size[n]) {
-			v = (v & (~(p->bar_size[n] - 1) & 0xFFFFFFFCu)) | 1;
+			if (p->bar_mem & (1u << n))
+				v = v & (~(p->bar_size[n] - 1) & 0xFFFFFFF0u);			/* a 32-bit memory BAR */
+			else
+				v = (v & (~(p->bar_size[n] - 1) & 0xFFFFFFFCu)) | 1;
 			for (unsigned k = 0; k < 4; k++)
 				p->cfg[base + k] = (uint8_t)(v >> (8 * k));
 		}
@@ -135,6 +171,10 @@ pci_cfg_write(unsigned off, unsigned size, uint32_t v)
 		if (r < 4 || (r >= 6 && r < 0x10) || (r >= 0x10 && r < 0x28) || (r >= 0x30 && r < 0x34) || r == 0x3D)
 			continue;						/* ids, status, class, header, BARs, the expansion ROM BAR (none here), interrupt pin */
 		p->cfg[r] = (uint8_t)(v >> (8 * k));
+	}
+	if (p == &pdev[4]) {
+		p->cfg[0x82] = (uint8_t)((p->cfg[0x82] & 1) | 0x80);			/* MSI control: enable is writable, 64-bit capable is not */
+		p->cfg[0x83] = 0;
 	}
 }
 
@@ -808,3 +848,32 @@ pc_init(void)
 	acpi_fwcfg();
 	fwcfg_add_rw("etc/ramfb", ramfb_cfg, sizeof(ramfb_cfg));
 }
+
+#ifdef VMM_AHCI
+uint64_t pci_ahci_bar(void) { return pdev[4].cfg[0x24] | pdev[4].cfg[0x25] << 8 | pdev[4].cfg[0x26] << 16 | (uint32_t)pdev[4].cfg[0x27] << 24; }
+
+int
+ahci_owns(uint64_t gpa)
+{
+	uint64_t b = pci_ahci_bar() & ~0xFULL;
+
+	return pdev[4].present && (pdev[4].cfg[4] & 2) && b && gpa >= b && gpa < b + 0x1000;
+}
+
+/* the controller's interrupt: an MSI if the OS enabled one, else INTx on ISA IRQ 10 */
+void
+pci_ahci_irq(void)
+{
+	if (pdev[4].cfg[0x82] & 1) {
+		apic_msi(pdev[4].cfg[0x8C]);
+	} else {
+		ioapic_irq(10, 1);
+		ioapic_irq(10, 0);
+	}
+}
+#else
+int ahci_owns(uint64_t gpa) { (void)gpa; return 0; }
+void pci_ahci_irq(void) {}
+uint64_t pci_ahci_bar(void) { return 0; }
+#endif
+uint32_t pci_ahci_cmd(void) { return pdev[4].cfg[4] | pdev[4].cfg[5] << 8 | (pdev[4].cfg[0x82] & 1) << 16; }

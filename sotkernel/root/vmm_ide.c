@@ -36,6 +36,9 @@ struct chan {
 };
 static struct chan ch[2];
 uint32_t ide_n[2][2];
+uint32_t ide_ring[128], ide_ring_n;
+uint32_t sc_op[256], sc_err[256], sc_last[16], sc_nlast;
+#define IDE_LOG(kind, val) (ide_ring[ide_ring_n++ & 127] = ((uint32_t)n << 24) | ((uint32_t)(kind) << 16) | ((uint32_t)(val) << 8) | c->dev)
 int ide_read_seen;							/* the guest has read the disc: its BIOS is up */
 static uint64_t media_sectors;						/* 2048-byte sectors of the CD */
 
@@ -227,6 +230,10 @@ scsi(struct chan *c)
 	default:
 		check_condition(c, 5, 0x20);					/* illegal request: invalid command operation code */
 	}
+	sc_op[p[0]]++;
+	if (c->sense_key)
+		sc_err[p[0]]++;
+	sc_last[sc_nlast++ & 15] = (uint32_t)p[0] << 16 | (uint32_t)c->sense_key << 8 | c->asc;
 	if (c->sense_key) {
 		c->err = (uint8_t)(c->sense_key << 4);
 		c->status = ST_DRDY | ST_DSC | ST_ERR;
@@ -416,8 +423,9 @@ ide_io_out(uint32_t port, uint32_t size, uint32_t v)
 	case 4: c->lcyl = (uint8_t)v; break;
 	case 5: c->hcyl = (uint8_t)v; break;
 	case 6: c->dev = (uint8_t)v & 0x10; break;
-	case 7: command(c, (uint8_t)v); break;
+	case 7: IDE_LOG(1, v); command(c, (uint8_t)v); break;
 	case 8:									/* device control: nIEN, SRST */
+		IDE_LOG(2, v);
 		if ((v & 4) && !(c->ctl & 4))
 			signature(c);
 		c->ctl = (uint8_t)v;
