@@ -272,6 +272,7 @@ prof_add(uint32_t key)
 }
 
 uint32_t port_hits[2][65536];
+extern uint64_t pio_rip;
 
 static uint32_t
 io_in(uint32_t port, uint32_t size)
@@ -755,6 +756,7 @@ report_ide(void)
 	sot_puts("\nide: pri in/out "); sot_puthex(ide_n[0][0]); sot_puts("/"); sot_puthex(ide_n[0][1]);
 	sot_puts(" sec "); sot_puthex(ide_n[1][0]); sot_puts("/"); sot_puthex(ide_n[1][1]);
 	put_kv("pci cmd", ide_pci_cmd());
+	{ extern uint32_t win_cfg_r[32], win_cfg_w[32], win_cfg_log[16], win_cfg_n; sot_puts("\nwin cfg rd by dev:"); for (unsigned q = 0; q < 32; q++) if (win_cfg_r[q] || win_cfg_w[q]) { sot_puts(" "); sot_puthex(q); sot_puts(":"); sot_puthex(win_cfg_r[q]); sot_puts("/"); sot_puthex(win_cfg_w[q]); } sot_puts("\nwin cfg last writes (dev<<24|reg<<16|val16):"); for (unsigned q = win_cfg_n > 16 ? win_cfg_n - 16 : 0; q < win_cfg_n; q++) { sot_puts(" "); sot_puthex(win_cfg_log[q & 15]); } }
 	sot_puts("\npci hits host/isa/ide/pm/absent:");
 	for (unsigned q = 0; q < 5; q++) { sot_puts(" "); sot_puthex(q == 2 ? ide_pci_hits : dev_hits[q]); }
 	sot_puts("\nidecfg:");
@@ -1288,6 +1290,7 @@ _start_c(const struct sot_bootinfo *bi)
 				}
 			}
 #endif
+			pio_rip = run.rip;
 			if (run.io_str & 1) {							/* INS / OUTS: as many elements as the guest asked for */
 				uint64_t n = 0;
 				int64_t stride = (run.io_str & 4) ? -(int64_t)run.io_size : (int64_t)run.io_size;

@@ -72,6 +72,8 @@ pci_init(void)
 #endif
 }
 
+uint64_t pio_rip;
+uint32_t win_cfg_r[32], win_cfg_w[32], win_cfg_log[16], win_cfg_n;
 uint32_t ahci_pci_hits, dev_hits[5], ide_pci_hits, ide_off_r[64], ide_off_w[64];
 uint32_t ide_pci_cmd(void) { return pdev[2].cfg[4] | pdev[2].cfg[5] << 8; }
 
@@ -691,6 +693,9 @@ pc_io_in(uint32_t port, uint32_t size, uint32_t *v)
 	if (port >= 0xCFC && port <= 0xCFF) {
 		uint32_t w = pci_cfg_read(size);
 
+		if (pio_rip >> 47)
+			win_cfg_r[(cf8 >> 11) & 31]++;
+
 		*v = (size >= 4 ? w : (w >> ((port - 0xCFC) * 8)) & (size == 1 ? 0xFFu : 0xFFFFu));
 		if (pci_find(cf8) == NULL)
 			*v = size == 1 ? 0xFF : size == 2 ? 0xFFFF : 0xFFFFFFFFu;
@@ -773,6 +778,10 @@ pc_io_out(uint32_t port, uint32_t size, uint32_t v)
 #ifdef VMM_HOOKBIOS
 		pci_log(cf8 + (port - 0xCFC), size, 1, v);
 #endif
+		if (pio_rip >> 47) {
+			win_cfg_w[(cf8 >> 11) & 31]++;
+			win_cfg_log[win_cfg_n++ & 15] = ((cf8 >> 11) & 31) << 24 | ((cf8 & 0xFC) + (port - 0xCFC)) << 16 | (v & 0xFFFF);
+		}
 		pci_cfg_write(port - 0xCFC, size, v);
 		return 1;
 	}

@@ -152,7 +152,7 @@ tables(uint8_t *blk, uint64_t gpa, int hw_reduced, uint32_t pm_base)
 		static const uint8_t kbd_crs[] = { 0x47,1,0x60,0,0x60,0,1,1, 0x47,1,0x64,0,0x64,0,1,1, 0x22,0x02,0, 0x79,0 };
 		static const uint8_t mou_crs[] = { 0x22,0x00,0x10, 0x79,0 };					/* PS/2 mouse: IRQ 12 */
 		static const uint8_t pci_crs[] = {
-			0x88,0x0D,0, 2,0x0C,0, 0,0, 0,0xFF,0, 0,0, 0,1,					/* buses 0..255 */
+			0x88,0x0D,0, 2,0x0C,0, 0,0, 0,0, 0xFF,0, 0,0, 0,1,					/* buses 0..255 */
 			0x47,1,0xF8,0x0C,0xF8,0x0C,1,8,							/* the configuration ports */
 			0x88,0x0D,0, 1,0x0C,3, 0,0, 0,0,0xF7,0x0C, 0,0, 0xF8,0x0C,				/* I/O below them */
 			0x88,0x0D,0, 1,0x0C,3, 0,0, 0,0x0D,0xFF,0xFF, 0,0, 0,0xF3,				/* and above */
@@ -173,13 +173,13 @@ tables(uint8_t *blk, uint64_t gpa, int hw_reduced, uint32_t pm_base)
 			k += dev_pnp(dev + k, "HPET", 0x0301D041u, 0, hpet_crs, sizeof(hpet_crs));	/* PNP0103 */
 		}
 
-		k += dev_pnp(dev + k, "KBD_", 0x0303D041u, 0, kbd_crs, sizeof(kbd_crs));		/* PNP0303 and PNP0F13 straight under \\_SB, like COM1 */
-		k += dev_pnp(dev + k, "MOU_", 0x130FD041u, 0, mou_crs, sizeof(mou_crs));
 
 		m = 0;
 		m += dev_pnp(isa + m, "PIC_", 0x0000D041u, -1, pic_crs, sizeof(pic_crs));
 		m += dev_pnp(isa + m, "TMR_", 0x0001D041u, -1, tmr_crs, sizeof(tmr_crs));
 		m += dev_pnp(isa + m, "RTC_", 0x000BD041u, -1, rtc_crs, sizeof(rtc_crs));
+		m += dev_pnp(isa + m, "KBD_", 0x0303D041u, -1, kbd_crs, sizeof(kbd_crs));		/* PS/2 under the ISA bridge, as on a PC: PCI0's I/O window covers 0x60 */
+		m += dev_pnp(isa + m, "MOU_", 0x130FD041u, -1, mou_crs, sizeof(mou_crs));
 
 		{
 			static uint8_t ib[0x420];

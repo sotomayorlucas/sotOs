@@ -655,3 +655,11 @@ dispositivos ISA), lo que primero entregue un dato.
   (3) `ahci_init` corre antes de abrir el disco: el tamano se pregunta en cada uso (con 0, el ultimo LBA era `0xFFFFFFFF` y OVMF pedia READ
   CAPACITY(16) en bucle). Sin `AHCI` el VMM es el de antes. Suite: 91 OK.
   (91 comprobaciones de `qemu_test.sh` con `QEMU_KVM=1 SOTK_VMX=1 LINUX_BZIMAGE=vmlinuz-virt`, todas OK).
+  **La causa: el DSDT (2026-11-10).** El descriptor del rango de buses del `_CRS` de `\_SB.PCI0` tenia 12 bytes de carga en vez de 13 (faltaba un
+  byte del minimo): Windows lo leia mal y **nunca inicio el bus PCI**. De ahi que no arrancara ni el IDE ni el AHCI, y que los dispositivos ISA
+  bajo `ISA_` nunca se enumeraran (el rodeo de poner `KBD_`/`MOU_` bajo `\_SB` era un sintoma de lo mismo). Medido con un contador de accesos
+  a la configuracion PCI desde direcciones de kernel (`win cfg rd by dev`): antes solo barrido de lectura, sin una escritura; despues Windows
+  configura el AHCI (escribe comando, BAR, MSI), hace ~1600 lecturas y ~1050 escrituras de MMIO y recibe ~340 MSI, y consulta el estado del
+  medio (GET EVENT STATUS). Corregido el byte, `KBD_`/`MOU_` vuelven bajo `ISA_` (con PCI0 sano, su ventana de E/S cubre 0x60 y los hijos
+  de `\_SB` chocaban); Windows habilita los pines 1 y 12 del IOAPIC. **Setup lee `install.wim` y muestra las ediciones de Windows 10
+  Enterprise LTSC Evaluation** (`AHCI=only RAM_MIB=2000`; con IDE solo falta comprobarlo). Queda: disco de destino escribible.
