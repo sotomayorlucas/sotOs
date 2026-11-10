@@ -1085,8 +1085,17 @@ _start_c(const struct sot_bootinfo *bi)
 			if (next_key == 0)
 				next_key = t0 + tsc_hz * 6;
 			static unsigned kstep;
-			static const struct { unsigned at; char key; } kseq[] = { { 130, 'S' }, { 190, 'S' }, { 250, 'S' }, { 310, '\r' } };	/* seconds after t0: a letter to see the combo change, then Enter */
+			static const struct { unsigned at; char key; } kseq[] = { { 900, 'S' }, { 901, 'S' }, { 902, 'S' }, { 903, '\r' } };	/* seconds after t0: a letter to see the combo change, then Enter */
 
+			static unsigned mstep;
+			static const struct { unsigned at; int dx, dy, b; } mseq[] = { { 130, -900, -700, 0 }, { 150, 769, 515, 0 }, { 160, 0, 0, 1 }, { 162, 0, 0, 0 } };	/* to the corner, then a known distance: where the cursor lands gives the pointer's gain */
+
+			if (mstep < 4 && rdtsc() > t0 + tsc_hz * mseq[mstep].at) {
+				mouse_move(mseq[mstep].dx, mseq[mstep].dy);
+				mouse_button(mseq[mstep].b);
+				mstep++;
+			}
+			mouse_pump();
 			if (kstep < 4 && rdtsc() > t0 + tsc_hz * kseq[kstep].at)
 				kbd_ascii((uint8_t)kseq[kstep++].key);
 			if (rdtsc() > next_key && uart.rx_head == uart.rx_tail) {
@@ -1118,6 +1127,7 @@ _start_c(const struct sot_bootinfo *bi)
 #endif
 		run.deadline = apic_deadline();
 		{ uint64_t hd = hpet_deadline(); if (hd && (run.deadline == 0 || hd < run.deadline)) run.deadline = hd; }
+		{ uint64_t md = mouse_deadline(); if (md && (run.deadline == 0 || md < run.deadline)) run.deadline = md; }
 		if (pit.running && (run.deadline == 0 || pit.next_fire < run.deadline))
 			run.deadline = pit.next_fire;
 		{	/* never hand the vCPU over for longer than a quarter second: the heartbeat, the keyboard poll and the timers get their turn even when the guest asks for nothing */

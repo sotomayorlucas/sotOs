@@ -626,4 +626,10 @@ dispositivos ISA), lo que primero entregue un dato.
   siempre ocioso (`sti; hlt` en `ntoskrnl+0x3F2FAF`, EOI del APIC en `+0x3F32A7`, insercion de temporizadores): Setup espera un evento, no
   esta atascado ni sin CPU. La prueba «VMX root: the exit cost is not hidden» (tope 300 ticks) fallo 2 de 5 corridas (432 y 468) justo
   despues de corridas pesadas de Windows y paso las otras 3 (86-120); es de `vmx.c`, que no se toco: ruido, no arreglado. Suite: 91 OK.
+  **Raton (2026-11-09).** El raton PS/2 genera paquetes de 3 bytes (movimiento y botones) a 125 por segundo, 4 cuentas como maximo cada uno
+  (con saltos de 127 la aceleracion del puntero deforma el recorrido), y el bucle del VMM se despierta a tiempo para cada paquete
+  (`mouse_deadline`). Con AUTOKEY el guion lleva el cursor a la esquina, de ahi a «Next» y hace clic: **Windows Setup pasa de la pagina de
+  idioma a «Install now»**; sin ganancia exacta (la punta cae en ~0,86 x / ~0,91 y de lo pedido, se compenso a ojo con 769x515 para 659x467).
+  El cursor no sale en los volcados hasta que hay movimiento y desaparece despues de unos minutos de reposo. Las teclas de prueba quedaron
+  fuera del guion (llegan a Windows, pero Setup solo muestra efecto con el foco en su ventana). Suite: 91 OK.
   (91 comprobaciones de `qemu_test.sh` con `QEMU_KVM=1 SOTK_VMX=1 LINUX_BZIMAGE=vmlinuz-virt`, todas OK).

@@ -177,7 +177,9 @@ cmos_read(void)
 uint16_t kb_log[256]; uint32_t kb_nlog;
 uint32_t kb_rd, kb_wr, kb_irq1, kb_cmd, kb_dat, kb_keys;
 static uint16_t kq[64];								/* bit 8: the byte comes from the mouse (the auxiliary port) */
-static uint8_t kq_head, kq_tail, kcfg = 0x45, kexpect, kto_aux;
+static uint8_t kq_head, kq_tail, kcfg = 0x45, kexpect, kto_aux, mstream;
+static int32_t mdx, mdy;
+static uint8_t mbtn, mbtn_sent;
 
 static void
 kline(int aux, int level)
@@ -202,6 +204,40 @@ kpush2(uint8_t b, int aux)
 }
 
 static void kpush(uint8_t b) { kpush2(b, 0); }
+
+/* the mouse: movement in screen pixels (down is positive) and the button state pile up here, and go out as 3-byte packets once the guest
+ * has enabled streaming (the controller's queue is short, so one packet at a time and only into an almost empty queue) */
+static uint64_t next_pkt;
+
+uint64_t
+mouse_deadline(void)						/* when the next packet is due, 0 if the mouse has nothing to say */
+{
+	return mstream && (mdx || mdy || mbtn != mbtn_sent) ? next_pkt : 0;
+}
+
+void mouse_move(int dx, int dy) { mdx += dx; mdy += dy; }
+void mouse_button(int b) { mbtn = (uint8_t)(b & 7); }
+
+void
+mouse_pump(void)
+{
+	int32_t dx, dy;
+	uint8_t st;
+
+	if (!mstream || (uint8_t)(kq_tail - kq_head) > 8 || (!mdx && !mdy && mbtn == mbtn_sent) || rdtsc() < next_pkt)
+		return;
+	next_pkt = rdtsc() + tsc_hz / 125;						/* 125 packets a second, at most 4 counts each: slow enough that the pointer's acceleration stays out of it */
+	dx = mdx > 4 ? 4 : mdx < -4 ? -4 : mdx;
+	dy = mdy > 4 ? 4 : mdy < -4 ? -4 : mdy;
+	mdx -= dx;
+	mdy -= dy;
+	dy = -dy;									/* PS/2: up is positive */
+	mbtn_sent = mbtn;
+	st = (uint8_t)(0x08 | mbtn | (dx < 0 ? 0x10 : 0) | (dy < 0 ? 0x20 : 0));
+	kpush2(st, 1);
+	kpush2((uint8_t)dx, 1);
+	kpush2((uint8_t)dy, 1);
+}
 
 /* a host key (ASCII from the serial line) as set-1 scancodes: make, then break; capitals and shifted symbols wrap it in left shift */
 void
@@ -306,7 +342,9 @@ i8042_write(uint32_t port, uint8_t v)
 	} else if (kto_aux) {							/* a mouse: acknowledges everything, answers a reset and an id request */
 		kto_aux = 0;
 		kpush2(0xFA, 1);
-		if (v == 0xFF) { kpush2(0xAA, 1); kpush2(0x00, 1); }
+		if (v == 0xF4) mstream = 1;
+		else if (v == 0xF5) mstream = 0;
+		if (v == 0xFF) { mstream = 0; kpush2(0xAA, 1); kpush2(0x00, 1); }
 		else if (v == 0xF2) kpush2(0x00, 1);
 	} else if (kexpect == 0xED || kexpect == 0xF3) {
 		kexpect = 0;

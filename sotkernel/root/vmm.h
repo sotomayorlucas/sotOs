@@ -41,6 +41,10 @@ void		lapic_write(uint32_t off, uint32_t v);
 uint32_t	ioapic_read(uint32_t off);
 void		ioapic_write(uint32_t off, uint32_t v);
 void		kbd_irq(int level);			/* the keyboard's IRQ1 line */
+void		mouse_move(int dx, int dy);		/* the mouse, in pixels; down is positive */
+void		mouse_button(int b);			/* bit 0 left, 1 right, 2 middle */
+uint64_t	mouse_deadline(void);			/* the TSC of the next packet, 0 if none is waiting */
+void		mouse_pump(void);			/* one packet into the controller, when it has room */
 void		kbd_ascii(uint8_t c);			/* a host key, as scancodes into the i8042 */
 void		ioapic_irq(unsigned gsi, int level);	/* a device line changes */
 
