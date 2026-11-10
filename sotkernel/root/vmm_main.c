@@ -117,6 +117,7 @@ gpa_ptr(uint64_t gpa, uint64_t n)
 }
 
 static unsigned rx_poll;
+uint32_t u_in[8], u_out[8], u_irq4, u_iir[4];
 
 static void
 uart_rx_push(uint8_t b)
@@ -137,6 +138,7 @@ static uint8_t line_prev;
 static void
 pic_line(unsigned irq, int level)
 {
+	if (irq == 4 && level) u_irq4++;
 	ioapic_irq(irq == 0 ? 2 : irq, level);					/* the same line, on the I/O APIC (the PIT is on pin 2) */
 	if (level && !(line_prev & (1u << irq)))
 		pic0.irr |= (uint8_t)(1u << irq);			/* edge-triggered */
@@ -278,6 +280,7 @@ io_in(uint32_t port, uint32_t size)
 		return hv;
 
 	if (port >= 0x3F8 && port <= 0x3FF) {
+		u_in[port - 0x3F8]++;
 		switch (port - 0x3F8) {
 		case 0:
 			if (uart.lcr & 0x80)
@@ -297,6 +300,8 @@ io_in(uint32_t port, uint32_t size)
 		case 1: return (uart.lcr & 0x80) ? uart.dlm : uart.ier;
 		case 2: {
 			uint32_t iir = (uart.fcr & 1) ? 0xC0 : 0;
+
+			u_iir[(uart.rx_head != uart.rx_tail && (uart.ier & 1)) ? 1 : (uart.thre_pend && (uart.ier & 2)) ? 2 : 0]++;
 
 			if (uart.rx_head != uart.rx_tail && (uart.ier & 1))
 				return iir | 0x04;						/* received data available */
@@ -335,6 +340,7 @@ io_out(uint32_t port, uint32_t size, uint32_t v)
 	if (ide_io_out(port, size, v) || pc_io_out(port, size, v))
 		return;
 	if (port >= 0x3F8 && port <= 0x3FF) {
+		u_out[port - 0x3F8]++;
 		switch (port - 0x3F8) {
 		case 0:
 			if (uart.lcr & 0x80) {
@@ -683,7 +689,7 @@ dump_fb(void)
 #ifdef VMM_HOOKBIOS
 static void
 kbd_report(void)
-{ extern uint32_t kb_rd, kb_wr, kb_irq1, kb_cmd, kb_dat, kb_keys; extern uint64_t ioapic_redir(unsigned); sot_puts(" dat "); sot_puthex(kb_dat); sot_puts(" keys "); sot_puthex(kb_keys); { extern uint64_t io_wl[]; extern uint32_t io_wn; sot_puts("\niowr:"); for (uint32_t i = 0; i < io_wn; i++) { sot_puts(" "); sot_puthex(io_wl[i]); } } sot_puts("\nioapic:"); for (unsigned q = 0; q < 24; q++) { uint64_t r = ioapic_redir(q); if ((r & 0xFF) != 0xFF || !((r >> 16) & 1)) { sot_puts(" pin"); sot_puthex(q); sot_puts("="); sot_puthex(r); } } sot_puts(" kbd rd "); sot_puthex(kb_rd); sot_puts(" wr "); sot_puthex(kb_wr); sot_puts(" irq1 "); sot_puthex(kb_irq1); sot_puts(" lastcmd "); sot_puthex(kb_cmd); { extern uint16_t kb_log[]; extern uint32_t kb_nlog; sot_puts("\nkbdlog:"); for (uint32_t i = kb_nlog > 256 ? kb_nlog - 256 : 0; i < kb_nlog; i++) { sot_puts(" "); sot_puthex(kb_log[i & 255]); if ((i & 7) == 7) sot_puts("\nkbdlog:"); } } }
+{ extern uint32_t kb_rd, kb_wr, kb_irq1, kb_cmd, kb_dat, kb_keys; extern uint64_t ioapic_redir(unsigned); sot_puts(" dat "); sot_puthex(kb_dat); sot_puts(" keys "); sot_puthex(kb_keys); { extern uint64_t io_wl[]; extern uint32_t io_wn; { extern uint32_t u_in[], u_out[], u_irq4, u_iir[]; sot_puts("\nuart:"); for (unsigned q = 0; q < 8; q++) { sot_puts(" "); sot_puthex(u_in[q]); sot_puts("/"); sot_puthex(u_out[q]); } sot_puts(" iir none/rx/thre "); sot_puthex(u_iir[0]); sot_puts("/"); sot_puthex(u_iir[1]); sot_puts("/"); sot_puthex(u_iir[2]); sot_puts(" irq4 "); sot_puthex(u_irq4); } { extern uint32_t mm_cnt[], mm_lr[], mm_lw[], mm_hr[]; sot_puts("\nmmio rd hpet/lapic/ioapic/other "); for (unsigned q = 0; q < 4; q++) { sot_puthex(mm_cnt[q]); sot_puts(" "); } sot_puts("wr hpet/lapic/ioapic "); for (unsigned q = 4; q < 7; q++) { sot_puthex(mm_cnt[q]); sot_puts(" "); } sot_puts("\nhot:"); for (unsigned q = 0; q < 64; q++) { if (mm_hr[q] > 2000) { sot_puts(" hpet+"); sot_puthex(q * 8); sot_puts("="); sot_puthex(mm_hr[q]); } if (mm_lr[q] > 2000) { sot_puts(" lapic-r+"); sot_puthex(q * 16); sot_puts("="); sot_puthex(mm_lr[q]); } if (mm_lw[q] > 2000) { sot_puts(" lapic-w+"); sot_puthex(q * 16); sot_puts("="); sot_puthex(mm_lw[q]); } } } sot_puts("\niowr:"); for (uint32_t i = 0; i < io_wn; i++) { sot_puts(" "); sot_puthex(io_wl[i]); } } sot_puts("\nioapic:"); for (unsigned q = 0; q < 24; q++) { uint64_t r = ioapic_redir(q); if ((r & 0xFF) != 0xFF || !((r >> 16) & 1)) { sot_puts(" pin"); sot_puthex(q); sot_puts("="); sot_puthex(r); } } sot_puts(" kbd rd "); sot_puthex(kb_rd); sot_puts(" wr "); sot_puthex(kb_wr); sot_puts(" irq1 "); sot_puthex(kb_irq1); sot_puts(" lastcmd "); sot_puthex(kb_cmd); { extern uint16_t kb_log[]; extern uint32_t kb_nlog; sot_puts("\nkbdlog:"); for (uint32_t i = kb_nlog > 256 ? kb_nlog - 256 : 0; i < kb_nlog; i++) { sot_puts(" "); sot_puthex(kb_log[i & 255]); if ((i & 7) == 7) sot_puts("\nkbdlog:"); } } }
 #endif
 
 static void
@@ -791,8 +797,8 @@ _start_c(const struct sot_bootinfo *bi)
 					static uint64_t next_fb;
 					static unsigned nfb;
 
-					if (rdtsc() > next_fb && nfb < 24) {
-						next_fb = rdtsc() + tsc_hz * 40;
+					if (rdtsc() > next_fb && nfb < 40) {
+						next_fb = rdtsc() + tsc_hz * 15;
 						if (ramfb_cfg[19] | ramfb_cfg[18]) { nfb++; dump_fb(); kbd_report(); }
 					}
 				}
@@ -1079,9 +1085,9 @@ _start_c(const struct sot_bootinfo *bi)
 			if (next_key == 0)
 				next_key = t0 + tsc_hz * 6;
 			static unsigned kstep;
-			static const struct { unsigned at; char key; } kseq[] = { { 150, 'S' }, { 200, '\r' } };	/* seconds after t0: a letter to see the combo change, then Enter */
+			static const struct { unsigned at; char key; } kseq[] = { { 130, 'S' }, { 190, 'S' }, { 250, 'S' }, { 310, '\r' } };	/* seconds after t0: a letter to see the combo change, then Enter */
 
-			if (kstep < 2 && rdtsc() > t0 + tsc_hz * kseq[kstep].at)
+			if (kstep < 4 && rdtsc() > t0 + tsc_hz * kseq[kstep].at)
 				kbd_ascii((uint8_t)kseq[kstep++].key);
 			if (rdtsc() > next_key && uart.rx_head == uart.rx_tail) {
 				uart_rx_push(' ');

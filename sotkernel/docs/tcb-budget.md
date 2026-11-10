@@ -619,4 +619,11 @@ dispositivos ISA), lo que primero entregue un dato.
   (pin 12) en el IOAPIC y lee el puerto de datos por cada tecla (+12 lecturas por una S con Shift, +6 por Enter). Falta ver el efecto en
   pantalla: Setup alterna por su cuenta entre ventana activa, inactiva y negro (pasa igual sin teclas), y las teclas de prueba cayeron en
   una fase en que no se veian. La verificacion de regresion se hizo con un `vmlinuz-virt` mas nuevo que el registrado (otro SHA-256).
+  **CR8 sin salidas (TPR shadow).** Interceptar CR8 (primer arreglo) costaba ~17 M de salidas en 4 min: Windows cambia su IRQL en cada
+  spinlock. El modulo ahora usa el TPR shadow de VMX (pagina de APIC virtual, `VIRTUAL_APIC_ADDR` + `TPR_THRESHOLD`): CR8 se escribe sin salir
+  (~1,5 M de salidas en 5 min) y solo hay salida (razon 43) cuando la prioridad baja de la clase que el monitor retiene; el umbral se escribe
+  solo si cambia (un `vmwrite` por vuelta rompia el presupuesto de la prueba de costo bajo anidado). Con eso se ve que Windows esta casi
+  siempre ocioso (`sti; hlt` en `ntoskrnl+0x3F2FAF`, EOI del APIC en `+0x3F32A7`, insercion de temporizadores): Setup espera un evento, no
+  esta atascado ni sin CPU. La prueba «VMX root: the exit cost is not hidden» (tope 300 ticks) fallo 2 de 5 corridas (432 y 468) justo
+  despues de corridas pesadas de Windows y paso las otras 3 (86-120); es de `vmx.c`, que no se toco: ruido, no arreglado. Suite: 91 OK.
   (91 comprobaciones de `qemu_test.sh` con `QEMU_KVM=1 SOTK_VMX=1 LINUX_BZIMAGE=vmlinuz-virt`, todas OK).

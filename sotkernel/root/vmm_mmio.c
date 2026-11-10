@@ -213,10 +213,17 @@ hpet_dump(void)
 	for (unsigned n = 0; n < 3; n++) { sot_puts(" | t"); sot_puthex(n); sot_puts(" cfg "); sot_puthex(hpet_tcfg[n]); sot_puts(" cmp "); sot_puthex(hpet_tcmp[n]); }
 }
 
+uint32_t mm_cnt[8], mm_lr[64], mm_lw[64], mm_hr[64];
+
 static uint64_t
 dev_read(uint64_t gpa, unsigned size)
 {
 	uint32_t w;
+
+	if (gpa >= HPET_BASE && gpa < HPET_BASE + 0x400) { mm_cnt[0]++; mm_hr[((gpa - HPET_BASE) >> 3) & 63]++; }
+	else if (gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000) { mm_cnt[1]++; mm_lr[((gpa - LAPIC_BASE) >> 4) & 63]++; }
+	else if (gpa >= IOAPIC_BASE && gpa < IOAPIC_BASE + 0x1000) mm_cnt[2]++;
+	else mm_cnt[3]++;
 
 	if (gpa >= HPET_BASE && gpa < HPET_BASE + 0x400)
 		return hpet_read(gpa - HPET_BASE, size);
@@ -234,6 +241,8 @@ dev_write(uint64_t gpa, unsigned size, uint64_t v)
 {
 	uint32_t off = (uint32_t)(gpa & 0xFFF) & ~3u;
 
+	if (gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000) mm_lw[((gpa - LAPIC_BASE) >> 4) & 63]++;
+	mm_cnt[4 + (gpa >= HPET_BASE && gpa < HPET_BASE + 0x400 ? 0 : gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000 ? 1 : 2)]++;
 	if (gpa >= HPET_BASE && gpa < HPET_BASE + 0x400) {
 		hpet_write(gpa - HPET_BASE, size, v);
 		return;

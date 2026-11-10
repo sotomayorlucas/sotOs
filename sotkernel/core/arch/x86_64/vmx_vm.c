@@ -36,7 +36,7 @@ static const uint32_t msr_idx[NMSR] = { 0xC0000081, 0xC0000082, 0xC0000083, 0xC0
 static struct {
 	int ready, on, state_set, launched;
 	uint32_t *vmxon_region, *vmcs;
-	uint8_t *msr_bitmap;
+	uint8_t *msr_bitmap, *vapic;	/* vapic: the TPR shadow's page (byte 0x80 is the guest's CR8 << 4) */
 	struct msr_ent *guest_msr, *host_msr;
 	uint64_t *ept_pool, *ept_root;
 	unsigned ept_used;
@@ -44,6 +44,7 @@ static struct {
 	uint64_t cr2, offset;
 	uint32_t proc_base, entry_base;
 	uint32_t tpr;			/* the guest's CR8 */
+	uint32_t thr_cur;		/* the TPR threshold in the VMCS */
 	int pending;			/* external-interrupt vector waiting for the guest to be able to take it, or -1 */
 	uint32_t proc_cur, entry_cur;	/* what the VMCS holds now, so an entry does not rewrite what did not change */
 	uint64_t cr3_cur, hmin, wmin;	/* wmin: the smallest time the TSC-offset vmwrite took (under nested VMX it is itself an exit) */
@@ -69,6 +70,7 @@ vmx_vm_boot(void)
 	vm.vmxon_region = boot_alloc(4096, 4096);
 	vm.vmcs = boot_alloc(4096, 4096);
 	vm.msr_bitmap = boot_alloc(4096, 4096);
+	vm.vapic = boot_alloc(4096, 4096);
 	vm.guest_msr = boot_alloc(4096, 4096);
 	vm.host_msr = vm.guest_msr + 128;			/* both lists in one page: 256 entries of 16 B; the host list is the second half */
 	vm.ept_pool = boot_alloc((uint64_t)EPT_PAGES * 4096, 4096);
@@ -123,7 +125,7 @@ vm_up(void)
 		vm.pt_shift = (uint32_t)rdmsr(0x485) & 0x1F;
 		vmwrite(F_PIN, ctl(0x48D, 0x481, (1u << 0) | (vm.pt ? 1u << 6 : 0)));		/* external-interrupt exiting, the timer */
 	}
-	vm.proc_base = ctl(0x48E, 0x482, (1u << 3) | (1u << 7) | (1u << 19) | (1u << 20) | (1u << 24) | (1u << 28) | (1u << 31));	/* TSC offset, HLT, CR8 load and store, all I/O, MSR bitmap, secondary */
+	vm.proc_base = ctl(0x48E, 0x482, (1u << 3) | (1u << 7) | (1u << 21) | (1u << 24) | (1u << 28) | (1u << 31));	/* TSC offset, HLT, TPR shadow (CR8 without exits), all I/O, MSR bitmap, secondary */
 	vmwrite(F_PROC, vm.proc_base);
 	vmwrite(F_PROC2, ctl(0x48B, 0x48B, (1u << 1) | (1u << 7)));				/* EPT, unrestricted guest */
 	vmwrite(F_EXIT_CTL, ctl(0x48F, 0x483, (1u << 9) | (1u << 20) | (1u << 21)));	/* 64-bit host, save and load EFER */
@@ -138,6 +140,9 @@ vm_up(void)
 		clear_msr_bit(passthrough[i], 1);
 	}
 	vmwrite(0x2004, v2p(vm.msr_bitmap));
+	vmwrite(0x2012, v2p(vm.vapic));
+	vmwrite(0x401C, 0);
+	vm.thr_cur = 0;
 	for (unsigned i = 0; i < NMSR; i++) {
 		vm.guest_msr[i] = (struct msr_ent){ .index = msr_idx[i], .val = msr_idx[i] == MSR_PAT ? 0x0007040600070406ULL : 0 };
 		vm.host_msr[i] = (struct msr_ent){ .index = msr_idx[i], .val = rdmsr(msr_idx[i]) };
@@ -524,6 +529,7 @@ vm_run(uint64_t uptr)
 		vmwrite(F_G_RIP, vmread(F_G_RIP) + run.rip_adv);
 	run.wr_valid = run.rip_adv = 0;
 	vm.tpr = (uint32_t)run.tpr & 15;
+	*(volatile uint32_t *)(vm.vapic + 0x80) = vm.tpr << 4;
 	if (run.inject >= 0 && run.inject < 256)
 		vm.pending = run.inject;
 	run.reason = 0;
@@ -532,6 +538,19 @@ vm_run(uint64_t uptr)
 		uint64_t reason, qual, t_in;
 		int rc;
 
+		vm.tpr = (*(volatile uint32_t *)(vm.vapic + 0x80) >> 4) & 15;		/* the guest's CR8 moves without an exit */
+		{
+			int32_t held = vm.pending >= 0 ? (vm.pending >> 4) : 0;
+
+			if (run.irr_cls - 1 > held)
+				held = run.irr_cls - 1;
+			uint32_t thr = held && (uint32_t)held <= vm.tpr ? (uint32_t)held : 0;	/* exit when the task priority falls below the class held back */
+
+			if (thr != vm.thr_cur) {
+				vmwrite(0x401C, thr);
+				vm.thr_cur = thr;
+			}
+		}
 		if (vm.pending >= 0) {					/* an external interrupt: now if the guest can take it, else when it can */
 			int can = (vmread(F_G_RFLAGS) & 0x200) && !(vmread(F_G_INTERRUPTIBILITY) & 3) && !vm.intr_set;
 			int prio = (uint32_t)(vm.pending >> 4) > vm.tpr;		/* a task priority at or above its class holds it back until a CR8 write */
@@ -668,35 +687,9 @@ vm_run(uint64_t uptr)
 			}
 			cpu_exits++;
 			continue;
-		case 28: {						/* CR8, the task priority: Windows' IRQL; the other registers are not intercepted */
-			static const int32_t gm[16] = { 0, 1, 2, 3, -1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
-			unsigned r = (unsigned)(qual >> 8) & 15;
-
-			if ((qual & 15) != 8) {
-				run.reason = SOT_VMEXIT_ERROR;
-				run.qual = reason;
-				break;
-			}
-			if (((qual >> 4) & 3) == 0) {			/* MOV CR8, r64 */
-				uint64_t x = gm[r] >= 0 ? ((uint64_t *)&vm.g)[gm[r]] : vmread(F_G_RSP);
-
-				vm.tpr = (uint32_t)x & 15;
-				advance();
-				cpu_exits++;
-				if (run.irr_cls > (int32_t)vm.tpr + 1) {	/* what the monitor holds can be taken now: it must hear of it */
-					run.reason = SOT_VMEXIT_INTR;
-					break;
-				}
-				continue;
-			}
-			if (gm[r] >= 0)					/* MOV r64, CR8 */
-				((uint64_t *)&vm.g)[gm[r]] = vm.tpr;
-			else
-				vmwrite(F_G_RSP, vm.tpr);
-			advance();
-			cpu_exits++;
-			continue;
-		}
+		case 43:						/* the task priority fell below the class the monitor holds: it can be taken now */
+			run.reason = SOT_VMEXIT_INTR;
+			break;
 		case 12:
 			advance();
 			run.reason = SOT_VMEXIT_HLT;
@@ -750,7 +743,7 @@ vm_run(uint64_t uptr)
 		break;
 	}
 	run.exits_cpu = cpu_exits;
-	run.tpr = (int32_t)vm.tpr;
+	run.tpr = (int32_t)((*(volatile uint32_t *)(vm.vapic + 0x80) >> 4) & 15);
 	return copy_to_user(uptr, &run, sizeof(run)) == 0 ? 0 : -SOT_EFAULT;
 }
 
