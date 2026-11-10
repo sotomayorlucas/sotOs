@@ -155,6 +155,17 @@ hpet_write(uint64_t off, unsigned size, uint64_t v)
 	}
 }
 
+/* how far the counter is past a timer's comparator (negative: not yet).  A timer in 32-bit mode (Tn_32MODE_CNF) compares the low 32 bits only: Windows'
+ * HAL writes the comparator as a dword and reads the counter as one, so after 2^32 ticks (five minutes at 14.3 MHz) a 64-bit compare left every
+ * comparator in the past and the clock interrupt fired without end. */
+static int64_t
+hpet_past(unsigned n, uint64_t c)
+{
+	if (hpet_tcfg[n] & (1u << 8))
+		return (int32_t)((uint32_t)c - (uint32_t)hpet_tcmp[n]);
+	return (int64_t)(c - hpet_tcmp[n]);
+}
+
 /* The comparators fire: timer 0 and 1 go to the PIT's and the RTC's lines while legacy replacement is on, the others to the route they were
  * given.  Windows' kernel clock is timer 0 (one shot or periodic), and its HAL checks that the interrupt arrives. */
 void
@@ -168,14 +179,14 @@ hpet_poll(void)
 	for (unsigned n = 0; n < 3; n++) {
 		unsigned gsi;
 
-		if (!hpet_arm[n] || !(hpet_tcfg[n] & (1u << 2)) || (int64_t)(c - hpet_tcmp[n]) < 0)
+		if (!hpet_arm[n] || !(hpet_tcfg[n] & (1u << 2)) || hpet_past(n, c) < 0)
 			continue;
 		if (hpet_tcfg[n] & (1u << 3)) {
 			if (hpet_tper[n] == 0)
 				hpet_tper[n] = 1;
 			do
 				hpet_tcmp[n] += hpet_tper[n];
-			while ((int64_t)(c - hpet_tcmp[n]) >= 0);
+			while (hpet_past(n, c) >= 0);
 		} else {
 			hpet_arm[n] = 0;
 		}
@@ -198,7 +209,7 @@ hpet_deadline(void)
 
 		if (!hpet_arm[n] || !(hpet_tcfg[n] & (1u << 2)))
 			continue;
-		d = (int64_t)(hpet_tcmp[n] - c) > 0 ? hpet_tcmp[n] - c : 0;
+		d = hpet_past(n, c) < 0 ? (uint64_t)-hpet_past(n, c) : 0;
 		t = rdtsc() + d / HPET_FREQ * tsc_hz + (d % HPET_FREQ) * tsc_hz / HPET_FREQ;
 		if (best == 0 || t < best)
 			best = t;

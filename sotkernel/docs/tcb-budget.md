@@ -662,4 +662,19 @@ dispositivos ISA), lo que primero entregue un dato.
   configura el AHCI (escribe comando, BAR, MSI), hace ~1600 lecturas y ~1050 escrituras de MMIO y recibe ~340 MSI, y consulta el estado del
   medio (GET EVENT STATUS). Corregido el byte, `KBD_`/`MOU_` vuelven bajo `ISA_` (con PCI0 sano, su ventana de E/S cubre 0x60 y los hijos
   de `\_SB` chocaban); Windows habilita los pines 1 y 12 del IOAPIC. **Setup lee `install.wim` y muestra las ediciones de Windows 10
-  Enterprise LTSC Evaluation** (`AHCI=only RAM_MIB=2000`; con IDE solo falta comprobarlo). Queda: disco de destino escribible.
+  Enterprise LTSC Evaluation** (`AHCI=only RAM_MIB=2000`; con IDE solo falta comprobarlo).
+  **El disco de destino (2026-11-10).** `run_windows.sh` acepta `DISK=<imagen raw>` (o `DISK=new`: `media/scratch.img`, 24 GiB, dispersa, fuera del
+  repo): un segundo virtio-blk que el VMM presenta como disco ATA en el **puerto 1 del AHCI** (`vmm_blk.c` ahora maneja dos unidades, la 1 con
+  escritura; `vmm_ahci.c` con dos puertos: IDENTIFY DEVICE, READ/WRITE DMA y PIO de 28 y 48 bits incluida la escritura FUA 0x3D, READ VERIFY,
+  READ LOG, vaciado y los comandos de mantenimiento). Setup lista «Drive 0 Unallocated Space, 24,0 GB», escribe una GPT valida (protectora, cabecera
+  primaria y de respaldo al final de los 24 GiB) y crea la particion de sistema EFI de 100 MiB. Dos fallos propios que costaron horas, ambos
+  medidos: (1) Windows lee el disco con **READ SECTORS por PIO (0x20)**; abortarlo lo deja reintentando sin fin y Setup queda en «Setup is
+  starting»; (2) el **HPET ignoraba el modo de 32 bits** (`Tn_32MODE_CNF`, bit 8; el HAL escribe el comparador y lee el contador como dwords): a los
+  2^32 ticks (5 minutos a 14,3 MHz) todo comparador quedaba «en el pasado» y el reloj disparaba sin parar (~8000 interrupciones por segundo, 50 millones de
+  lecturas del HPET); el invitado parecia colgado y no atendia el raton. Corregido (`hpet_past` en `vmm_mmio.c`). Medido tambien: el multiplexor de
+  QEMU (`-serial mon:stdio`) se come el byte 0x01 (Ctrl-A): el raton en vivo por el serial usa ASCII (0x0E + 8 digitos hexadecimales mueve, 0x0F
+  pulsa, 0x10 suelta, 0x11 va a la esquina); el puntero de Windows escala 0,75 px por cuenta en un solo eje y no es lineal si se mueven los dos a la
+  vez. Con eso Setup se maneja de punta a punta (ediciones, licencia, tipo Custom, disco). **Abierto**: tras crear la particion EFI, Setup dice
+  «This partition is too small. Make the size of this partition at least 8936 MB» (y antes, sin la escritura de respaldo, 0x80070057); en el primer
+  sector de esa particion hay datos que no son un sector de arranque FAT. Sospecha: la ruta de escritura (comprobar contenido contra lo que Windows
+  envia) o un comando que se aborta; el informe de depuracion lista los ultimos 64 comandos del disco (los no implementados llevan el bit 0x100).

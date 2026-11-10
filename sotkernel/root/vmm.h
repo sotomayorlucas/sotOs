@@ -58,6 +58,10 @@ uint64_t	acpi_build(void);
 /* vmm_blk.c: the VMM's disk (a virtio-blk of the host machine) */
 int		blk_init(void);				/* 0, or negative: no such device */
 uint64_t	blk_bytes(void);
+int		blkd_init(void);			/* the second disk: the one the guest installs to */
+uint64_t	blkd_bytes(void);
+int		blkd_read(uint64_t lba512, void *dst, unsigned nsect);
+int		blkd_write(uint64_t lba512, const void *src, unsigned nsect);
 int		blk_read(uint64_t lba512, void *dst, unsigned nsect);
 
 /* vmm_pc.c: PCI, CMOS, the keyboard controller, fw_cfg, ports 0x61/0x92/0x402; vmm_ide.c: the IDE channels.  io handlers return 1 if the port is theirs. */

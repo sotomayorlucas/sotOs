@@ -752,7 +752,7 @@ report_uart_mmio(void)
 static void
 report_ide(void)
 {
-	{ extern uint32_t ahci_cmds, ahci_irqs, ahci_pci_hits, pci_ahci_cmd(void); extern uint64_t pci_ahci_bar(void); sot_puts("\nahci:"); put_kv("pci hits", ahci_pci_hits); put_kv("bar", pci_ahci_bar()); put_kv("cmd|msi<<16", pci_ahci_cmd()); put_kv("cmds", ahci_cmds); put_kv("irqs", ahci_irqs); { extern uint64_t ahci_win_rd, ahci_win_wr, ahci_win_log[], ahci_win_n; put_kv("win rd", ahci_win_rd); put_kv("win wr", ahci_win_wr); sot_puts("\nahciwin (off<<32|val):"); for (unsigned q = ahci_win_n > 16 ? ahci_win_n - 16 : 0; q < ahci_win_n; q++) { sot_puts(" "); sot_puthex(ahci_win_log[q & 15]); } } { extern uint32_t ahci_rd, ahci_wr, ahci_wlog[], ahci_wn; put_kv("mmio rd", ahci_rd); put_kv("wr", ahci_wr); sot_puts("\nahcilog (last 16 writes, off val):"); for (unsigned q = ahci_wn > 32 ? ahci_wn - 32 : 0; q < ahci_wn; q++) { sot_puts(" "); sot_puthex(ahci_wlog[q & 31]); } { extern uint32_t ahci_ops[], ahci_nops; sot_puts("\nahciops (last 16, cmd<<8|cdb0):"); for (unsigned q = ahci_nops > 16 ? ahci_nops - 16 : 0; q < ahci_nops; q++) { sot_puts(" "); sot_puthex(ahci_ops[q & 15]); } } } }
+	{ extern uint32_t ahci_cmds, ahci_irqs, ahci_pci_hits, pci_ahci_cmd(void); extern uint64_t pci_ahci_bar(void); sot_puts("\nahci:"); put_kv("pci hits", ahci_pci_hits); put_kv("bar", pci_ahci_bar()); put_kv("cmd|msi<<16", pci_ahci_cmd()); put_kv("cmds", ahci_cmds); { extern uint32_t ahci_dsk_ops, ahci_dsk_rd, ahci_dsk_wr; put_kv("disk ops", ahci_dsk_ops); { extern uint32_t ahci_dlog[64][3], ahci_dn; sot_puts("\ndisk cmds (cmd lba cnt):"); for (unsigned q = ahci_dn > 64 ? ahci_dn - 64 : 0; q < ahci_dn; q++) { sot_puts(" "); sot_puthex(ahci_dlog[q & 63][0]); sot_puts(","); sot_puthex(ahci_dlog[q & 63][1]); sot_puts(","); sot_puthex(ahci_dlog[q & 63][2]); } } put_kv("sectors rd", ahci_dsk_rd); put_kv("wr", ahci_dsk_wr); } put_kv("irqs", ahci_irqs); { extern uint64_t ahci_win_rd, ahci_win_wr, ahci_win_log[], ahci_win_n; put_kv("win rd", ahci_win_rd); put_kv("win wr", ahci_win_wr); sot_puts("\nahciwin (off<<32|val):"); for (unsigned q = ahci_win_n > 16 ? ahci_win_n - 16 : 0; q < ahci_win_n; q++) { sot_puts(" "); sot_puthex(ahci_win_log[q & 15]); } } { extern uint32_t ahci_rd, ahci_wr, ahci_wlog[], ahci_wn; put_kv("mmio rd", ahci_rd); put_kv("wr", ahci_wr); sot_puts("\nahcilog (last 16 writes, off val):"); for (unsigned q = ahci_wn > 32 ? ahci_wn - 32 : 0; q < ahci_wn; q++) { sot_puts(" "); sot_puthex(ahci_wlog[q & 31]); } { extern uint32_t ahci_ops[], ahci_nops; sot_puts("\nahciops (last 16, cmd<<8|cdb0):"); for (unsigned q = ahci_nops > 16 ? ahci_nops - 16 : 0; q < ahci_nops; q++) { sot_puts(" "); sot_puthex(ahci_ops[q & 15]); } } } }
 	sot_puts("\nide: pri in/out "); sot_puthex(ide_n[0][0]); sot_puts("/"); sot_puthex(ide_n[0][1]);
 	sot_puts(" sec "); sot_puthex(ide_n[1][0]); sot_puts("/"); sot_puthex(ide_n[1][1]);
 	put_kv("pci cmd", ide_pci_cmd());
@@ -856,6 +856,9 @@ _start_c(const struct sot_bootinfo *bi)
 			sot_puts("vmm: host disk: read failed\n");
 		sot_puts("vmm: host disk MiB "); sot_puthex(blk_bytes() >> 20); sot_puts("\n");
 	}
+	if (blkd_init() == 0) {								/* a second host disk, if there is one: the guest's target disk (AHCI port 1) */
+		sot_puts("vmm: scratch disk MiB "); sot_puthex(blkd_bytes() >> 20); sot_puts("\n");
+	}
 	ide_init(r == 0);
 #ifdef VMM_MODE_BIOS
 	load_bios(&st);
@@ -896,18 +899,21 @@ _start_c(const struct sot_bootinfo *bi)
 					static uint64_t next_fb;
 					static unsigned nfb;
 
-					if (rdtsc() > next_fb && nfb < 40) {
-						next_fb = rdtsc() + tsc_hz * 15;
+					if (rdtsc() > next_fb && nfb < 120) {
+						next_fb = rdtsc() + tsc_hz * 30;
 						if (ramfb_cfg[19] | ramfb_cfg[18]) { nfb++; dump_fb(); kbd_report(); }
 					}
 				}
 				{
 					static int parked;
-					static uint64_t nt_base;
+					static uint64_t nt_base, last_rip;
+					static unsigned same_rip;
 					uint64_t pa;
 					struct sot_vm_run tr = { .cr0 = hs.cr0, .cr3 = hs.cr3, .efer = hs.efer };
 
-					if (!parked && (hs.cr0 & 0x80000000) && guest_gva_to_gpa(&tr, hs.rip, &pa) == 0 && gpa_ptr(pa, 2) && ((gpa_ptr(pa, 2)[0] == 0xEB && gpa_ptr(pa, 2)[1] == 0xFE) || (hs.rip >> 44 == 0xFFFFF && rdtsc() - t0 > tsc_hz * 100))) {
+					same_rip = hs.rip == last_rip ? same_rip + 1 : 0;
+					last_rip = hs.rip;
+					if ((!parked || same_rip == 6) && (hs.cr0 & 0x80000000) && guest_gva_to_gpa(&tr, hs.rip, &pa) == 0 && gpa_ptr(pa, 2) && ((gpa_ptr(pa, 2)[0] == 0xEB && gpa_ptr(pa, 2)[1] == 0xFE) || (hs.rip >> 44 == 0xFFFFF && rdtsc() - t0 > tsc_hz * 100))) {
 						parked = 1;
 						sot_puts("vmm: the guest is parked in a jmp $ (a bugcheck's end?) at "); sot_puthex(hs.rip); {	/* the kernel image: walk back from rip to its MZ header, then read KiBugCheckData (RVA 0xC2B2E0 in this build's ntoskrnl) and KeBugCheckCount */
 							uint64_t va = hs.rip & ~0xFFFULL, w0;
@@ -1172,7 +1178,20 @@ _start_c(const struct sot_bootinfo *bi)
 		pit_poll();
 		apic_poll();
 		hpet_poll();
-		if ((++rx_poll & 63) == 0) { int c = host_serial_getc(); if (c >= 0) { uart_rx_push(c == '\n' ? '\r' : (uint8_t)c); kbd_ascii((uint8_t)c); } }
+		if ((++rx_poll & 63) == 0) { int c = host_serial_getc(); if (c >= 0) {
+			static unsigned mst_n; static uint16_t mst_v[2]; static unsigned mst_k;	/* the operator's mouse over the serial line (QEMU's multiplexer eats 0x01, so ASCII): 0x0E then 8 hex digits move by (dx, dy), 0x0F presses, 0x10 releases, 0x11 goes to the corner */
+			int hx = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+
+			if (mst_n) {
+				if (hx >= 0) { mst_v[mst_k >> 2] = (uint16_t)(mst_v[mst_k >> 2] << 4 | hx); mst_k++; }
+				if (--mst_n == 0) mouse_move((int16_t)mst_v[0], (int16_t)mst_v[1]);
+			}
+			else if (c == 0x0E) { mst_n = 8; mst_k = 0; mst_v[0] = mst_v[1] = 0; }
+			else if (c == 0x0F) mouse_button(1);
+			else if (c == 0x10) mouse_button(0);
+			else if (c == 0x11) mouse_move(-900, -700);
+			else { uart_rx_push(c == '\n' ? '\r' : (uint8_t)c); kbd_ascii((uint8_t)c); }
+		} }
 #ifdef VMM_HOOKBIOS
 		if (ide_read_seen && !hooked && rom_len <= 0x40000)
 			hook_bios();

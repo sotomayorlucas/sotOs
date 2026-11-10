@@ -16,11 +16,15 @@
 #define BOUNCE_OFF	(4 * 4096)
 #define BOUNCE_BYTES	(8 * 4096)
 
-static uint32_t io_base;
-static uint16_t qsize;
-static uint64_t dma_pa, capacity512;
-static volatile uint8_t *dma;
-static uint16_t avail_idx, last_used;
+/* two devices: unit 0 is the install ISO (read only), unit 1 the scratch disk Windows installs to (read and write) */
+struct bdev {
+	uint32_t io_base;
+	uint16_t qsize;
+	uint64_t dma_pa, capacity512;
+	volatile uint8_t *dma;
+	uint16_t avail_idx, last_used;
+};
+static struct bdev B[2];
 
 static void outl(uint32_t p, uint32_t v) { (void)sot_obj(SOT_OBJ_IOPORT_OUT, IOP, p, 4, v); }
 static uint32_t inl(uint32_t p) { return (uint32_t)sot_obj(SOT_OBJ_IOPORT_IN, IOP, p, 4, 0); }
@@ -43,104 +47,112 @@ cfg_write(unsigned dev, unsigned fn, unsigned off, uint32_t v)
 	outl(0xCFC, v);
 }
 
-uint64_t blk_bytes(void) { return capacity512 * 512; }
-
-int
-blk_init(void)
+static int
+bd_init(unsigned unit)
 {
-	unsigned dev = 32;
+	struct bdev *b = &B[unit];
+	unsigned dev = 32, seen = 0;
 	uint64_t desc, avail_end, used_off;
 	int64_t r;
 
 	for (unsigned d = 0; d < 32 && dev == 32; d++) {
 		uint32_t id = cfg_read(d, 0, 0);
 
-		if ((id & 0xFFFF) == 0x1AF4 && (id >> 16) == 0x1001)		/* virtio-blk, legacy */
+		if ((id & 0xFFFF) == 0x1AF4 && (id >> 16) == 0x1001 && seen++ == unit)	/* the unit-th legacy virtio-blk, in bus order */
 			dev = d;
 	}
 	if (dev == 32)
 		return -1;
-	io_base = cfg_read(dev, 0, 0x10) & ~3u;
+	b->io_base = cfg_read(dev, 0, 0x10) & ~3u;
 	cfg_write(dev, 0, 0x04, (cfg_read(dev, 0, 0x04) & 0xFFFF) | 5);	/* I/O space, bus master */
 
-	if ((r = sot_obj(SOT_OBJ_ARENA, SOT_ROOT_UNTYPED_SLOT, DMA_PAGES + 4, S_DMA_ARENA, 0)) <= 0)
+	if ((r = sot_obj(SOT_OBJ_ARENA, SOT_ROOT_UNTYPED_SLOT, DMA_PAGES + 4, S_DMA_ARENA + 2 * unit, 0)) <= 0)
 		return -2;
-	if (sot_obj(SOT_OBJ_RETYPE, S_DMA_ARENA, SOT_T_FRAME, DMA_PAGES, S_DMA) != 0)
+	if (sot_obj(SOT_OBJ_RETYPE, S_DMA_ARENA + 2 * unit, SOT_T_FRAME, DMA_PAGES, S_DMA + 2 * unit) != 0)
 		return -3;
-	if (sot_obj(SOT_OBJ_MAP, S_DMA, DMA_VA, SOT_R | SOT_W, SOT_CNODE_SELF) != 0)
+	if (sot_obj(SOT_OBJ_MAP, S_DMA + 2 * unit, DMA_VA + (uint64_t)unit * 0x100000, SOT_R | SOT_W, SOT_CNODE_SELF) != 0)
 		return -4;
-	if ((r = sot_obj(SOT_OBJ_FRAME_ADDR, S_DMA, 0, 0, 0)) < 0)
+	if ((r = sot_obj(SOT_OBJ_FRAME_ADDR, S_DMA + 2 * unit, 0, 0, 0)) < 0)
 		return -5;
-	dma_pa = (uint64_t)r;
-	dma = (volatile uint8_t *)DMA_VA;
+	b->dma_pa = (uint64_t)r;
+	b->dma = (volatile uint8_t *)(DMA_VA + (uint64_t)unit * 0x100000);
 
-	outb(io_base + 0x12, 0);						/* reset */
-	outb(io_base + 0x12, 1);						/* ACKNOWLEDGE */
-	outb(io_base + 0x12, 3);						/* DRIVER */
-	outl(io_base + 0x04, 0);						/* no features */
-	outw(io_base + 0x0E, 0);						/* queue 0 */
-	qsize = (uint16_t)inw(io_base + 0x0C);
-	if (qsize == 0 || qsize > 256)
+	outb(b->io_base + 0x12, 0);						/* reset */
+	outb(b->io_base + 0x12, 1);						/* ACKNOWLEDGE */
+	outb(b->io_base + 0x12, 3);						/* DRIVER */
+	outl(b->io_base + 0x04, 0);						/* no features */
+	outw(b->io_base + 0x0E, 0);						/* queue 0 */
+	b->qsize = (uint16_t)inw(b->io_base + 0x0C);
+	if (b->qsize == 0 || b->qsize > 256)
 		return -6;
-	desc = (uint64_t)qsize * 16;
-	avail_end = desc + 6 + 2 * (uint64_t)qsize;
+	desc = (uint64_t)b->qsize * 16;
+	avail_end = desc + 6 + 2 * (uint64_t)b->qsize;
 	used_off = (avail_end + 4095) & ~4095ULL;
-	if (used_off + 6 + 8 * (uint64_t)qsize > BOUNCE_OFF)
+	if (used_off + 6 + 8 * (uint64_t)b->qsize > BOUNCE_OFF)
 		return -7;
-	outl(io_base + 0x08, (uint32_t)(dma_pa >> 12));
-	outb(io_base + 0x12, 7);						/* DRIVER_OK */
-	capacity512 = inl(io_base + 0x14) | ((uint64_t)inl(io_base + 0x18) << 32);
+	outl(b->io_base + 0x08, (uint32_t)(b->dma_pa >> 12));
+	outb(b->io_base + 0x12, 7);						/* DRIVER_OK */
+	b->capacity512 = inl(b->io_base + 0x14) | ((uint64_t)inl(b->io_base + 0x18) << 32);
 	return 0;
 }
 
-/* read nsect 512-byte sectors, at most BOUNCE_BYTES / 512 at a time */
+int blk_init(void) { return bd_init(0); }
+int blkd_init(void) { return bd_init(1); }
+uint64_t blk_bytes(void) { return B[0].capacity512 * 512; }
+uint64_t blkd_bytes(void) { return B[1].capacity512 * 512; }
+
+/* move nsect 512-byte sectors, at most BOUNCE_BYTES / 512 at a time: wr 0 reads into buf, 1 writes from it */
 static int
-blk_read_chunk(uint64_t lba, unsigned nsect, void *dst)
+bd_chunk(struct bdev *b, int wr, uint64_t lba, unsigned nsect, void *buf)
 {
-	volatile uint8_t *d = dma;
-	uint64_t desc = (uint64_t)qsize * 16, avail_off = desc, used_off = ((desc + 6 + 2 * (uint64_t)qsize) + 4095) & ~4095ULL;
-	uint64_t req_pa = dma_pa + 3 * 4096, data_pa = dma_pa + BOUNCE_OFF;
+	volatile uint8_t *d = b->dma;
+	uint64_t desc = (uint64_t)b->qsize * 16, avail_off = desc, used_off = ((desc + 6 + 2 * (uint64_t)b->qsize) + 4095) & ~4095ULL;
+	uint64_t req_pa = b->dma_pa + 3 * 4096, data_pa = b->dma_pa + BOUNCE_OFF;
 	volatile uint32_t *hdr = (volatile uint32_t *)(d + 3 * 4096);
 	volatile uint8_t *status = d + 3 * 4096 + 64;
 	volatile uint64_t *descs = (volatile uint64_t *)d;
 	volatile uint16_t *av = (volatile uint16_t *)(d + avail_off), *used = (volatile uint16_t *)(d + used_off);
 	uint64_t t0 = rdtsc();
 
-	hdr[0] = 0;									/* VIRTIO_BLK_T_IN */
+	if (wr)
+		memcpy((void *)(d + BOUNCE_OFF), buf, (size_t)nsect * 512);
+	hdr[0] = wr ? 1 : 0;								/* VIRTIO_BLK_T_OUT / T_IN */
 	hdr[1] = 0;
 	hdr[2] = (uint32_t)lba;
 	hdr[3] = (uint32_t)(lba >> 32);
 	*status = 0xFF;
 	descs[0] = req_pa;		descs[1] = 16 | (1ULL << 32) | (1ULL << 48);			/* header: next = 1 */
-	descs[2] = data_pa;		descs[3] = (uint64_t)nsect * 512 | (3ULL << 32) | (2ULL << 48);	/* data: write-only for the device (2) and chained (1), next = 2 */
+	descs[2] = data_pa;		descs[3] = (uint64_t)nsect * 512 | ((wr ? 1ULL : 3ULL) << 32) | (2ULL << 48);	/* data: chained (1), write-only for the device (2) when it is a read, next = 2 */
 	descs[4] = req_pa + 64;		descs[5] = 1 | (2ULL << 32);					/* status: write-only */
-	av[2 + (avail_idx % qsize)] = 0;
+	av[2 + (b->avail_idx % b->qsize)] = 0;
 	__asm__ volatile("" ::: "memory");
-	avail_idx++;
-	av[1] = avail_idx;
-	outw(io_base + 0x10, 0);							/* notify */
-	while (used[1] == last_used) {
+	b->avail_idx++;
+	av[1] = b->avail_idx;
+	outw(b->io_base + 0x10, 0);							/* notify */
+	while (used[1] == b->last_used) {
 		if (rdtsc() - t0 > tsc_hz * 5)
 			return -1;
 	}
-	last_used++;
-	(void)inb(io_base + 0x13);							/* ISR: acknowledge */
+	b->last_used++;
+	(void)inb(b->io_base + 0x13);							/* ISR: acknowledge */
 	if (*status != 0)
 		return -2;
-	memcpy(dst, (const void *)(d + BOUNCE_OFF), (size_t)nsect * 512);
+	if (!wr)
+		memcpy(buf, (const void *)(d + BOUNCE_OFF), (size_t)nsect * 512);
 	return 0;
 }
 
-int
-blk_read(uint64_t lba512, void *dst, unsigned nsect)
+static int
+bd_xfer(unsigned unit, int wr, uint64_t lba512, void *buf, unsigned nsect)
 {
-	uint8_t *p = dst;
+	struct bdev *b = &B[unit];
+	uint8_t *p = buf;
 
-	if (!io_base || lba512 + nsect > capacity512)
+	if (!b->io_base || lba512 + nsect > b->capacity512)
 		return -1;
 	while (nsect) {
 		unsigned n = nsect > BOUNCE_BYTES / 512 ? BOUNCE_BYTES / 512 : nsect;
-		int rc = blk_read_chunk(lba512, n, p);
+		int rc = bd_chunk(b, wr, lba512, n, p);
 
 		if (rc)
 			return rc;
@@ -150,6 +162,10 @@ blk_read(uint64_t lba512, void *dst, unsigned nsect)
 	}
 	return 0;
 }
+
+int blk_read(uint64_t lba512, void *dst, unsigned nsect) { return bd_xfer(0, 0, lba512, dst, nsect); }
+int blkd_read(uint64_t lba512, void *dst, unsigned nsect) { return bd_xfer(1, 0, lba512, dst, nsect); }
+int blkd_write(uint64_t lba512, const void *src, unsigned nsect) { return bd_xfer(1, 1, lba512, (void *)(uintptr_t)src, nsect); }
 
 /* a byte typed on the host's COM1 (the operator's keyboard), or -1 (also when the capability does not reach the port) */
 int
