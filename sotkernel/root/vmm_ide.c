@@ -35,6 +35,7 @@ struct chan {
 	int irq;
 };
 static struct chan ch[2];
+uint32_t ide_n[2][2];
 int ide_read_seen;							/* the guest has read the disc: its BIOS is up */
 static uint64_t media_sectors;						/* 2048-byte sectors of the CD */
 
@@ -373,6 +374,7 @@ ide_io_in(uint32_t port, uint32_t size, uint32_t *v)
 
 	if (n < 0)
 		return 0;
+	ide_n[n][0]++;
 	c = &ch[n];
 	if (reg == 0) {
 		*v = drive_present(c) ? data_read(c, size) : 0;
@@ -404,6 +406,7 @@ ide_io_out(uint32_t port, uint32_t size, uint32_t v)
 
 	if (n < 0)
 		return 0;
+	ide_n[n][1]++;
 	c = &ch[n];
 	switch (reg) {
 	case 0: if (drive_present(c)) data_write(c, size, v); break;

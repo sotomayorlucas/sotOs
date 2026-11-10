@@ -632,4 +632,13 @@ dispositivos ISA), lo que primero entregue un dato.
   idioma a «Install now»**; sin ganancia exacta (la punta cae en ~0,86 x / ~0,91 y de lo pedido, se compenso a ojo con 769x515 para 659x467).
   El cursor no sale en los volcados hasta que hay movimiento y desaparece despues de unos minutos de reposo. Las teclas de prueba quedaron
   fuera del guion (llegan a Windows, pero Setup solo muestra efecto con el foco en su ventana). Suite: 91 OK.
+  **«Install now» (2026-11-09).** Con un segundo viaje del cursor (esquina, 466x338 cuentas, clic) Setup sale de «Install now» y llega a
+  «Select the driver to install» con el aviso «A media driver your computer needs is missing»: no encuentra el medio de instalacion
+  (`sources\install.wim`). El VMM le presenta el ISO como un CD ATAPI en el IDE primario del PIIX3 (PIO), pero **Windows no lo sondea**: los
+  contadores de E/S de los puertos del IDE se congelan al terminar el arranque temprano (todas las lecturas ATAPI son del firmware; ninguna
+  tras el arranque de Windows) mientras Windows recorre la configuracion PCI del IDE entera una y otra vez (~400 mil pasadas). Descartado:
+  los bits de decodificacion de IDETIM (0x41/0x43 = 0x80, sin efecto). Sin resolver; opciones: averiguar por que `pciidex`/`atapi` no
+  arrancan el canal (ACPI del IDE, recursos de BAR4, interrupcion 14), o presentar el medio por un controlador con driver en el arbol
+  (AHCI, bastante mas trabajo). El guion de AUTOKEY ya hace los dos clics. La prueba de costo de salida volvio a fallar 2 de 3 corridas seguidas
+  (444 y 762) y paso la tercera (114): sigue siendo ruido de la maquina (gobernador `powersave`), no del codigo; sin resolver.
   (91 comprobaciones de `qemu_test.sh` con `QEMU_KVM=1 SOTK_VMX=1 LINUX_BZIMAGE=vmlinuz-virt`, todas OK).

@@ -53,6 +53,9 @@ pci_init(void)
 	pdev[3].cfg[0xE] = 0;
 }
 
+uint32_t ide_pci_hits, ide_off_r[64], ide_off_w[64];
+uint32_t ide_pci_cmd(void) { return pdev[2].cfg[4] | pdev[2].cfg[5] << 8; }
+
 static struct pcidev *
 pci_find(uint32_t addr)
 {
@@ -64,8 +67,10 @@ pci_find(uint32_t addr)
 		return &pdev[0];
 	if (devfn == 0x08)
 		return &pdev[1];
-	if (devfn == 0x09)
+	if (devfn == 0x09) {
+		ide_pci_hits++;
 		return &pdev[2];
+	}
 	if (devfn == 0x0B)
 		return &pdev[3];
 	return NULL;
@@ -99,6 +104,7 @@ pci_cfg_read(unsigned size)
 	if (p == NULL)
 		return size == 1 ? 0xFF : size == 2 ? 0xFFFF : 0xFFFFFFFFu;
 	(void)sub;
+	if (p == &pdev[2]) ide_off_r[(reg >> 2) & 63]++;
 	for (unsigned k = 0; k < 4; k++)
 		v |= (uint32_t)p->cfg[reg + k] << (8 * k);
 	return v;
@@ -112,6 +118,7 @@ pci_cfg_write(unsigned off, unsigned size, uint32_t v)
 
 	if (p == NULL)
 		return;
+	if (p == &pdev[2]) ide_off_w[(base >> 2) & 63]++;
 	if (size == 4 && off == 0 && base >= 0x10 && base < 0x28) {		/* a BAR, written whole: it sizes the way a real one does */
 		unsigned n = (base - 0x10) / 4;
 
