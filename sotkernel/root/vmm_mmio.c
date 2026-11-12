@@ -430,9 +430,17 @@ mmio_exit(const struct sot_vm_run *r, struct sot_vm_run *next)
 		} else {
 			v = getreg(r, reg, size, rex);
 		}
-		dev_write(gpa, size > 4 ? 4 : size, v);
+		if (size == 8 && !(gpa >= HPET_BASE && gpa < HPET_BASE + 0x400)) {		/* a qword to a device that takes dwords: low then high */
+			dev_write(gpa, 4, v & 0xFFFFFFFFu);
+			dev_write(gpa + 4, 4, v >> 32);
+		} else {
+			dev_write(gpa, size, v);					/* the HPET has 64-bit registers: Linux reads and writes them with one MOV */
+		}
 	} else {
-		v = dev_read(gpa, size > 4 ? 4 : size);
+		if (size == 8 && !(gpa >= HPET_BASE && gpa < HPET_BASE + 0x400))
+			v = dev_read(gpa, 4) | (uint64_t)dev_read(gpa + 4, 4) << 32;
+		else
+			v = dev_read(gpa, size);
 		if (ext) {
 			if (sign)
 				v = size == 1 ? (uint64_t)(int64_t)(int8_t)v : (uint64_t)(int64_t)(int16_t)v;

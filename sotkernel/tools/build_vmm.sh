@@ -15,6 +15,7 @@ if [ -n "${BIOS:-}" ]; then BIOS_PATH="$(realpath "$BIOS")"; MODE_DEF=(-DVMM_MOD
 [ -n "${HOOKBIOS:-}" ] && MODE_DEF+=(-DVMM_HOOKBIOS)
 [ -n "${AHCI:-}" ] && MODE_DEF+=(-DVMM_AHCI)
 [ -n "${INITRD:-}" ] && MODE_DEF+=(-DVMM_INTERACTIVE)
+[ "${STEP_INT3:-1}" = 0 ] && MODE_DEF+=(-DVMM_NO_STEP_INT3)	# STEP_INT3=0: the guest's own INT3 is delivered to it (the default skips them: Windows without a debugger, see vmm_main.c)
 [ -n "${TRACE:-}" ] && MODE_DEF+=(-DVMM_TRACE)	# TRACE=1: every system call of the guest on the console (vmm_trace.c, docs/vmi-design.md)
 [ "${AHCI:-}" = only ] && MODE_DEF+=(-DVMM_AHCI_ONLY)	# AHCI=1: an AHCI controller beside the IDE; AHCI=only: instead of it
 OUT="${2:-/tmp/sotk-vmm.elf}"

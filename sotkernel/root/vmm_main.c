@@ -1219,7 +1219,7 @@ _start_c(const struct sot_bootinfo *bi)
 		apic_poll();
 		hpet_poll();
 		if ((++rx_poll & 63) == 0) { int c = host_serial_getc(); if (c >= 0) {
-			static unsigned mst_n; static uint16_t mst_v[2]; static unsigned mst_k;	/* the operator's mouse over the serial line (QEMU's multiplexer eats 0x01, so ASCII): 0x0E then 8 hex digits move by (dx, dy), 0x0F presses, 0x10 releases, 0x11 goes to the corner */
+			static unsigned kb_off, mst_n; static uint16_t mst_v[2]; static unsigned mst_k;	/* the operator's mouse over the serial line (QEMU's multiplexer eats 0x01, so ASCII): 0x0E then 8 hex digits move by (dx, dy), 0x0F presses, 0x10 releases, 0x11 goes to the corner */
 			int hx = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 
 			if (mst_n) {
@@ -1230,7 +1230,9 @@ _start_c(const struct sot_bootinfo *bi)
 			else if (c == 0x0F) mouse_button(1);
 			else if (c == 0x10) mouse_button(0);
 			else if (c == 0x11) mouse_move(-900, -700);
-			else { uart_rx_push(c == '\n' ? '\r' : (uint8_t)c); kbd_ascii((uint8_t)c); }
+			else if (c == 0x12) kb_off = 1;						/* 0x12: host text goes to the serial port only (UEFI's console reads both, so GRUB would see every key twice); 0x13: to both again */
+			else if (c == 0x13) kb_off = 0;
+			else { uart_rx_push(c == '\n' ? '\r' : (uint8_t)c); if (!kb_off) kbd_ascii((uint8_t)c); }
 		} }
 #ifdef VMM_HOOKBIOS
 		if (ide_read_seen && !hooked && rom_len <= 0x40000)
@@ -1281,7 +1283,7 @@ _start_c(const struct sot_bootinfo *bi)
 		run.inject = inflight;
 		run.tpr = (int32_t)(lapic_read(0x80) >> 4) & 15;			/* the guest's CR8 and the TPR of its local APIC are one register */
 		run.irr_cls = apic_irr_cls();
-#ifdef VMM_MODE_BIOS
+#if defined(VMM_MODE_BIOS) && !defined(VMM_NO_STEP_INT3)
 		run.step_int3 = 1;							/* Windows runs with no debugger: its DbgBreakPoint must not become a second bugcheck */
 #endif
 		run.deadline = apic_deadline();

@@ -723,3 +723,18 @@ se corrió después del cambio: `vm_cpu.c`, el modo Linux con HPET y timer PM, y
 Encontrado de paso, **en el kernel base**: `STAR[63:48]` valía 0x18.  Intel le pone RPL 3 al SS que carga SYSRET, AMD no: en AMD el hilo
 quedaba con SS = 0x20 y el siguiente IRETQ hacia él era un #GP en ring 0.  TCG no lo comprueba; KVM en AMD sí (`qemu_test.sh` con
 QEMU_KVM=1: de 54 OK y 15 FAIL a 68 OK y 0 FAIL).  Ahora 0x1B.
+
+## Ubuntu Server 26.04 sobre el VMM (2026-11-12)
+
+La ISO de Ubuntu Server arranca por el mismo camino que Windows (OVMF, CD por AHCI, GRUB 2.14) y el kernel 7.0 llega a systemd.  Tres cosas en el
+VMM lo impedían, ninguna de Ubuntu:
+
+1. **`step_int3`**: con `BIOS=` (OVMF) el VMM saltaba todo `int3` del invitado (parche para `DbgBreakPoint` de Windows); la autoprueba de Linux
+   (`int3_selftest`) nunca veía su manejador y hacía BUG.  `STEP_INT3=0` en el entorno de `build_vmm.sh`/`run_windows.sh` lo apaga (por defecto sigue igual).
+2. **Accesos MMIO de 8 bytes**: el decodificador los recortaba a 4.  Linux lee el registro de capacidades del HPET con un solo `mov` de 64 bits, y
+   `periodo = reg >> 32` daba 0: división por cero a los 0,39 s.  Ahora el HPET recibe el acceso entero y el resto de los dispositivos, dos dwords.
+3. **Teclado doble en GRUB**: la consola de UEFI lee a la vez el PS/2 y el puerto serie, y cada tecla del host llegaba por los dos.  El byte 0x12 por
+   el serie manda el texto solo al puerto serie (0x13 vuelve a los dos).
+
+Para ver el arranque: GRUB, `c`, `linux /casper/vmlinuz console=ttyS0,115200n8 earlycon=uart8250,io,0x3f8 loglevel=7 ---`, `initrd /casper/initrd`, `boot`
+(tecleados por el serie a 0,3 s por carácter).
