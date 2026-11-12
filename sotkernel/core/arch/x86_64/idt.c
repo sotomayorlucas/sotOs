@@ -217,7 +217,9 @@ void
 syscall_init(void)
 {
 	wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1);				/* SCE */
-	wrmsr(0xC0000081, (0x18ULL << 48) | (0x08ULL << 32));		/* STAR */
+	/* STAR: SYSRET base 0x1B, with RPL 3 in the selector.  Intel ORs RPL 3 into the SS that SYSRET loads, AMD takes base + 8 as it
+	 * is: with 0x18 an AMD CPU left SS = 0x20 (RPL 0) in ring 3, and the next IRETQ back to that thread was a #GP in ring 0. */
+	wrmsr(0xC0000081, (0x1BULL << 48) | (0x08ULL << 32));
 	wrmsr(0xC0000082, (uint64_t)syscall_entry);			/* LSTAR */
 	wrmsr(0xC0000084, 0x200 | 0x400 | 0x100 | 0x40000);		/* SFMASK: IF, DF, TF, AC */
 }

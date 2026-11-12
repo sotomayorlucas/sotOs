@@ -205,6 +205,80 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
 elif [ "${QEMU_KVM:-0}" = 1 ]; then
     echo "SKIP · VMX root: this host has no nested VT-x (kvm_intel nested != Y)"
 fi
+# ---- the same module on AMD (svm.c, svm_vm.c): needs nested SVM (kvm_amd nested = 1).  The same claims as above, the SVM bit
+# (CPUID 0x80000001:ECX bit 2) in place of the VMX one.  The hidden cost is checked against SOTK_HIDE_MAX (default 300 ticks, the VMX
+# guard) and, for a Linux process, SOTK_GUEST_HIDE_MAX (default 4000): under a nested hypervisor that is itself a guest (WSL2 on
+# Hyper-V) an exit costs ~180000 ticks and its jitter alone is above both -- there they are reported as FAIL, not relaxed in place.
+svm_min() {  # out, column (1 = as it is, 3 = exit hidden)
+    echo "$1" | grep -a 'svm:   as it is' | sed -E 's/.*as it is ([0-9]+)\/[0-9]+\/[0-9]+ . handler time hidden ([0-9]+)\/[0-9]+\/[0-9]+ . exit hidden ([0-9]+)\/.*/\1 \2 \3/' | cut -d' ' -f"$2" | head -1
+}
+HIDE_MAX=${SOTK_HIDE_MAX:-300}; GUEST_HIDE_MAX=${SOTK_GUEST_HIDE_MAX:-4000}
+if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_amd/parameters/nested 2>/dev/null)" = 1 ]; then
+    SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-svm.elf >/dev/null || fail=1
+    out=$(boot /tmp/sotk-svm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); RC=$?
+    expect "SVM root: a guest kernel does not see the hypervisor, SVM or the hypervisor leaves, and runs to its end" 33 "$out" \
+        "a guest kernel sees: CPUID.1:ECX hypervisor=0 svm=0, leaf 0x40000000 eax=0" "svm: .*guest ran to its end" "F1 boot ok"
+    raw=$(svm_min "$out" 1); hid=$(svm_min "$out" 3)
+    if [ -n "$raw" ] && [ -n "$hid" ] && [ "$hid" -le "$HIDE_MAX" ] && [ "$raw" -ge $((3 * hid)) ]; then
+        echo "OK   · SVM root: rdtsc;cpuid;rdtsc costs $hid ticks to the guest (the exit costs $raw as it is)"
+    else
+        echo "FAIL · SVM root: the exit cost is not hidden enough (as it is: ${raw:-?}, hidden: ${hid:-?}, wanted hidden <= $HIDE_MAX and <= a third of the other)"; fail=1
+    fi
+    SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-svmm.elf -DMUT_VMX_NO_HIDE >/dev/null || fail=1
+    out=$(boot /tmp/sotk-svmm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); RC=$?
+    if echo "$out" | grep -qa "a guest kernel sees: CPUID.1:ECX hypervisor=1 svm=1"; then
+        echo "OK   · broken SVM root (MUT_VMX_NO_HIDE) lets the guest see the hypervisor and SVM: caught"
+    else
+        echo "FAIL · broken SVM root (MUT_VMX_NO_HIDE): not caught"; fail=1
+    fi
+    SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-svmm.elf -DMUT_VMX_NO_TSC >/dev/null || fail=1
+    out=$(boot /tmp/sotk-svmm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); RC=$?
+    raw=$(svm_min "$out" 1); hid=$(svm_min "$out" 3)
+    if [ -n "$raw" ] && [ -n "$hid" ] && [ "$((3 * hid))" -gt "$raw" ]; then
+        echo "OK   · broken SVM root (MUT_VMX_NO_TSC) shows the exit's whole cost to the guest ($hid of $raw ticks): caught"
+    else
+        echo "FAIL · broken SVM root (MUT_VMX_NO_TSC): not caught (as it is: ${raw:-?}, hidden: ${hid:-?})"; fail=1
+    fi
+    # ---- a real Linux on the SVM module: the same VMM, the same bzImage (LINUX_BZIMAGE).  On AMD Linux calibrates the TSC against the
+    # PIT, HPET and PM timer (there is no CPUID leaf 0x15 for it): the VMM's machine is a PC with both, which is what this stage needs.
+    if [ -n "${LINUX_BZIMAGE:-}" ] && [ -r "$LINUX_BZIMAGE" ]; then
+        bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm.elf >/dev/null || fail=1
+        sguest_boot() {  # kernel.elf: a nested guest is slow, so no 5 s root leash and a longer timeout than boot()'s
+            timeout 300 qemu-system-x86_64 -kernel "$1" -initrd /tmp/sotk-vmm.elf -display none -serial stdio \
+                -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -enable-kvm -cpu host -smp 1 -m 1024 2>&1
+        }
+        guest_min() { echo "$1" | grep -a 'rdtsc;cpuid;rdtsc from a Linux process' | sed -E 's/.*min ([0-9]+).*/\1/' | head -1; }
+        SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-svk.elf -DROOT_WAIT_FOREVER >/dev/null || fail=1
+        out=$(sguest_boot /tmp/sotk-svk.elf); RC=$?
+        expect "Linux guest: boots to its init on the SVM module and sees no hypervisor, no VMX, no SVM and no AVX" 33 "$out" \
+            "Linux version 6\." "init: hello from the Linux guest" "init: /proc/cpuinfo flags: hypervisor absent, vmx absent, avx absent" \
+            "init: /proc/cpuinfo flags: svm absent" "init: CPUID 0x80000001:ECX svm=0" "init: CPUID.1:ECX hypervisor=0 vmx=0" \
+            "init: CPUID 0x40000000 eax=0" "vmm: the guest asked for a reset: done" "ACPI: Using IOAPIC for interrupt routing" \
+            "clocksource: Switched to clocksource (tsc|hpet)" "vmm: vector 0x0*ec injected 0x0*[1-9a-f][0-9a-f]+ times"
+        if echo "$out" | grep -qaE "unchecked MSR access error|Call Trace|Kernel panic"; then
+            echo "FAIL · Linux guest on SVM: its log has an MSR error, a call trace or a panic"; fail=1
+        else
+            echo "OK   · Linux guest on SVM: a clean log (no unchecked MSR access, no call trace, no panic)"
+        fi
+        m=$(guest_min "$out")
+        if [ -n "$m" ] && [ "$m" -le "$GUEST_HIDE_MAX" ]; then
+            echo "OK   · Linux guest on SVM: rdtsc;cpuid;rdtsc costs a process $m ticks at best"
+        else
+            echo "FAIL · Linux guest on SVM: the exit's cost is not hidden from a process enough (best: ${m:-?}, wanted <= $GUEST_HIDE_MAX)"; fail=1
+        fi
+        SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-svkm.elf -DROOT_WAIT_FOREVER -DMUT_VMX_NO_HIDE >/dev/null || fail=1
+        out=$(sguest_boot /tmp/sotk-svkm.elf); RC=$?
+        if echo "$out" | grep -qa "init: /proc/cpuinfo flags: hypervisor PRESENT" && echo "$out" | grep -qa "init: CPUID 0x80000001:ECX svm=1"; then
+            echo "OK   · broken SVM root (MUT_VMX_NO_HIDE): the Linux guest sees the hypervisor and SVM: caught"
+        else
+            echo "FAIL · broken SVM root (MUT_VMX_NO_HIDE) with a Linux guest: not caught"; fail=1
+        fi
+    else
+        echo "SKIP · Linux guest on the SVM module: set LINUX_BZIMAGE=<bzImage> to run it"
+    fi
+elif [ "${QEMU_KVM:-0}" = 1 ] && grep -qw svm /proc/cpuinfo; then
+    echo "SKIP · SVM root: this host has no nested SVM (kvm_amd nested != 1)"
+fi
 if [ "${QEMU_KVM:-0}" = 1 ]; then
     out=$(boot /tmp/sotk-good.elf -enable-kvm -cpu host); RC=$?
     expect "correct kernel boots under KVM (-cpu host)" 33 "$out" "F1 boot ok" "0 writable\+executable"

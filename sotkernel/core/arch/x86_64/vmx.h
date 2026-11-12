@@ -1,4 +1,4 @@
-/* vmx.h -- the VMX root module (optional, SOTK_VMX=1; its own budget line in docs/tcb-budget.md, not part of the base TCB). */
+/* vmx.h -- the VMX root module and its AMD twin, SVM (optional, SOTK_VMX=1; its own budget line in docs/tcb-budget.md, not part of the base TCB). */
 #ifndef SOTK_VMX_H
 #define SOTK_VMX_H
 
@@ -21,6 +21,17 @@ void	vmx_selftest(void);				/* boot: bring up VMX, run the guest, check what it 
 void	vmx_vm_boot(void);				/* boot, before the allocator freezes: the memory SOT_OBJ_VM_* needs */
 int64_t	vmx_vm_map(uint64_t phys, uint64_t bytes, uint64_t gpa);
 int64_t	vmx_vm_op(uint64_t op, uint64_t uptr);	/* SOT_OBJ_VM_SET / GET / RUN */
+
+/* the same module on AMD (svm.c, svm_vm.c) */
+void	svm_selftest(void);
+void	svm_vm_boot(void);
+int	svm_vm_ready(void);
+int64_t	svm_vm_map(uint64_t phys, uint64_t bytes, uint64_t gpa);
+int64_t	svm_vm_op(uint64_t op, uint64_t uptr);
+
+/* vm.c: what objs.c calls -- the module that fits the CPU */
+int64_t	vm_map(uint64_t phys, uint64_t bytes, uint64_t gpa);
+int64_t	vm_op(uint64_t op, uint64_t uptr);
 
 #endif /* __ASSEMBLER__ */
 #endif /* SOTK_VMX_H */
