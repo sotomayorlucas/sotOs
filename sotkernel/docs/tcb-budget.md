@@ -678,3 +678,42 @@ dispositivos ISA), lo que primero entregue un dato.
   «This partition is too small. Make the size of this partition at least 8936 MB» (y antes, sin la escritura de respaldo, 0x80070057); en el primer
   sector de esa particion hay datos que no son un sector de arranque FAT. Sospecha: la ruta de escritura (comprobar contenido contra lo que Windows
   envia) o un comando que se aborta; el informe de depuracion lista los ultimos 64 comandos del disco (los no implementados llevan el bit 0x100).
+
+## SVM: el mismo módulo en AMD (2026-11-12)
+
+`SOTK_VMX=1` enlaza ahora también `svm.c`, `svm_vm.c`, `svm.S`, `svm_guest.S` (el programa de prueba de `vmx_guest.S` con VMMCALL),
+`svm_priv.h`, `vm_cpu.c` (la política de CPUID/MSR, sacada de `vmx_vm.c` para que Intel y AMD muestren la misma máquina) y `vm.c`, que
+lleva `SOT_OBJ_VM_*` al módulo que corresponde a la CPU: **una sola imagen**, en tiempo de ejecución.  El contrato con el monitor no cambió
+(`include/sotk/abi.h`); la única diferencia visible es que un `SOT_VMEXIT_EPT` llega sin longitud de instrucción (`instr_len = 0`: SVM no
+la da en un nested page fault) y el monitor la decodifica (`modrm_insn_len` en `vmm_mmio.c`).
+
+**Tamaño medido: 2182 líneas** las dos extensiones juntas (`loc.py --modules`), dentro del tope nominal de 3000.
+
+Dónde difiere SVM de VMX (comentado en `svm_vm.c`): EFER sale al kernel, porque VMRUN exige `EFER.SVME` en el invitado y leerlo delataría al
+hipervisor; una interrupción virtual (`V_IRQ` con su prioridad) hace de ventana de interrupción y de umbral de TPR a la vez; no hay
+preemption timer, el tick del host (1 kHz) corta cada corrida y el deadline se mira en cada entrada; el estado oculto del host lo guardan
+VMSAVE/VMLOAD, y GIF en cero cubre el hueco en que la base de GS del kernel es la del invitado.
+
+**Medido** (Ryzen 5 PRO 5650U, KVM anidado dentro de WSL2, que a su vez corre sobre Hyper-V: tres niveles):
+
+| | |
+|---|---|
+| spike: CPUID.1:ECX hipervisor / CPUID 0x80000001:ECX SVM / hoja 0x40000000 | 0 / 0 / 0 (la máquina real: 1 / 1) |
+| spike: `rdtsc; cpuid; rdtsc` mín. tal cual · costo de la salida oculto | ~180000 · 1112–2607 ticks |
+| mutantes `MUT_VMX_NO_HIDE` / `MUT_VMX_NO_TSC` | detectados (el invitado ve `hypervisor=1 svm=1` / ~196000 ticks) |
+| Alpine 6.12 (`vmlinuz-virt`) | arranca hasta su init, IOAPIC, HPET como clocksource, reboot pedido y atendido |
+
+Dos cosas que en Intel no hacían falta: **el TSC de Linux en AMD** no sale de CPUID 0x15/0x16 (esa ruta es solo para Intel) sino de calibrarlo
+contra el PIT, el HPET o el timer PM; el ACPI *hardware-reduced* que el VMM daba en modo Linux apaga los timers legacy en Linux
+(`acpi_generic_reduced_hw_init`), así que el modo Linux presenta ahora una PC con timer PM y HPET (`tables(..., fw = 0, ...)`).  Y los MSR
+de AMD que Linux lee sin `_safe`: SYSCFG (0xC0010010) y NB_CFG (0xC001001F).
+
+**Abierto**: (1) bajo tres niveles de anidamiento cada salida cuesta ~180000 ticks y el TSC de Linux no calibra (`tsc_read_refs` descarta
+lecturas de más de 50000 ciclos): Linux usa el HPET; los topes de 300 y 4000 ticks no se cumplen aquí y `qemu_test.sh` lo informa como
+FAIL (`SOTK_HIDE_MAX`, `SOTK_GUEST_HIDE_MAX`) en vez de aflojarlos.  Hay que medirlo con un L0 de metal.  (2) El lado Intel compila pero no
+se corrió después del cambio: `vm_cpu.c`, el modo Linux con HPET y timer PM, y `vmx_guest.S` (que sin `GUEST_SVM` arma los mismos bytes).
+(3) OVMF/Windows sobre SVM, sin probar.
+
+Encontrado de paso, **en el kernel base**: `STAR[63:48]` valía 0x18.  Intel le pone RPL 3 al SS que carga SYSRET, AMD no: en AMD el hilo
+quedaba con SS = 0x20 y el siguiente IRETQ hacia él era un #GP en ring 0.  TCG no lo comprueba; KVM en AMD sí (`qemu_test.sh` con
+QEMU_KVM=1: de 54 OK y 15 FAIL a 68 OK y 0 FAIL).  Ahora 0x1B.

@@ -54,6 +54,7 @@ int		mmio_exit(const struct sot_vm_run *run, struct sot_vm_run *next);	/* 0 = se
 
 /* vmm_acpi.c: the tables, in guest memory; returns the RSDP's guest-physical address */
 uint64_t	acpi_build(void);
+void	pc_pm_preset(uint32_t base);		/* vmm_pc.c: the PIIX4 PM block programmed as a firmware would */
 
 /* vmm_blk.c: the VMM's disk (a virtio-blk of the host machine) */
 int		blk_init(void);				/* 0, or negative: no such device */

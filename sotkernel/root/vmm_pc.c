@@ -634,6 +634,15 @@ fw_dma(uint64_t gpa)
 static uint32_t pm1_cnt;
 static uint64_t pm_t0;
 
+/* a guest booted with no firmware (Linux): the PM block where SeaBIOS would have put it, enabled */
+void
+pc_pm_preset(uint32_t base)
+{
+	pdev[3].cfg[0x40] = (uint8_t)(base | 1);
+	pdev[3].cfg[0x41] = (uint8_t)(base >> 8);
+	pdev[3].cfg[0x80] |= 1;
+}
+
 /* the block sits where the firmware put it (PMBA, config register 0x40, once PMREGMISC bit 0 enables it): SeaBIOS says 0x600, OVMF 0x600 too */
 static int
 pm_off(uint32_t port, uint32_t *off)
