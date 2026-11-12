@@ -400,7 +400,7 @@ static unsigned pend_next;
 uint64_t trace_calls, trace_returns, trace_lost;
 
 /* ---- a line buffer, written to the console in one go ---- */
-static char line[320];
+static char line[1024];
 static unsigned ll;
 
 static void
@@ -473,10 +473,197 @@ lstr(const struct sot_vm_run *r, uint64_t va, uint64_t max, int is_buf)
 	return 1;
 }
 
+
+#ifdef VMM_TRACE_JSON
+/* ---- the same events as sottrace's OCSF 1.3.0 NDJSON (src/sottrace/trace.c), one object per line, for the system calls of a guest the monitor cannot
+ * see into otherwise.  The classes follow sottrace's: File System Activity 1001 (Open 14, Delete 4, Rename 5), Network Activity 4001 (Open 1,
+ * Traffic 6), Process Activity 1007 (Launch 1, Terminate 2), and everything else as an `Other` with the system call in `syscall`.  No `time`: the
+ * guest has no wall clock the monitor trusts; the TSC goes in `unmapped.tsc`, as sottrace does. ---- */
+static uint64_t jseq;
+
+static void
+ju(uint64_t v)
+{
+	char t[21];
+	int n = 0;
+
+	do {
+		t[n++] = (char)('0' + v % 10);
+		v /= 10;
+	} while (v && n < 20);
+	while (n && ll < sizeof(line) - 2)
+		line[ll++] = t[--n];
+}
+
+/* a string of the guest as JSON text (without the quotes), at most `max` bytes, up to its NUL */
+static void
+jstr(const struct sot_vm_run *r, uint64_t va, unsigned max)
+{
+	uint64_t pa = 0;
+
+	for (unsigned i = 0; i < max; i++) {
+		const uint8_t *b;
+		uint8_t c;
+
+		if (i == 0 || ((va + i) & 0xFFF) == 0) {
+			if (guest_gva_to_gpa(r, va + i, &pa) != 0)
+				return;
+		} else {
+			pa++;
+		}
+		b = gpa_ptr(pa, 1);
+		if (b == 0 || *b == 0)
+			return;
+		c = *b;
+		if (c == '"' || c == '\\') {
+			lput(c == '"' ? "\\\"" : "\\\\");
+		} else if (c < 0x20 || c >= 0x7F) {
+			static const char hx[] = "0123456789abcdef";
+
+			lput("\\u00");
+			if (ll < sizeof(line) - 3) {
+				line[ll++] = hx[c >> 4];
+				line[ll++] = hx[c & 15];
+			}
+		} else if (ll < sizeof(line) - 2) {
+			line[ll++] = (char)c;
+		}
+	}
+}
+
+static int
+gread(const struct sot_vm_run *r, uint64_t va, uint8_t *out, unsigned n)
+{
+	uint64_t pa = 0;
+
+	for (unsigned i = 0; i < n; i++) {
+		const uint8_t *b;
+
+		if (i == 0 || ((va + i) & 0xFFF) == 0) {
+			if (guest_gva_to_gpa(r, va + i, &pa) != 0)
+				return -1;
+		} else {
+			pa++;
+		}
+		b = gpa_ptr(pa, 1);
+		if (b == 0)
+			return -1;
+		out[i] = *b;
+	}
+	return 0;
+}
+
+/* an AF_INET sockaddr at va: " ,\"dst_endpoint\":{...}" ; 0 = it was not one */
+static int
+jsockaddr(const struct sot_vm_run *r, uint64_t va, const char *key)
+{
+	uint8_t sa[8];
+
+	if (va == 0 || gread(r, va, sa, 8) != 0 || sa[0] != 2 || sa[1] != 0)
+		return 0;
+	lput(",\""); lput(key); lput("\":{\"ip\":\"");
+	for (unsigned k = 0; k < 4; k++) {
+		if (k)
+			lput(".");
+		ju(sa[4 + k]);
+	}
+	lput("\",\"port\":");
+	ju((uint64_t)sa[2] << 8 | sa[3]);
+	lput("}");
+	return 1;
+}
+
+static void
+print_json(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64_t ret)
+{
+	uint32_t cls = 1007, act = 6, sev = 1;
+	const char *cname = "Process Activity", *aname = "Other";
+	uint64_t nr = p->nr, pid = p->has_task ? (uint64_t)(uint32_t)p->task.tgid : 0;
+	int pathcall = 0;
+
+	switch (nr) {
+	case 2: case 257: cls = 1001; cname = "File System Activity"; act = 14; aname = "Open"; pathcall = nr == 2 ? 1 : 2; break;
+	case 87: case 263: cls = 1001; cname = "File System Activity"; act = 4; aname = "Delete"; pathcall = nr == 87 ? 1 : 2; break;
+	case 82: case 264: cls = 1001; cname = "File System Activity"; act = 5; aname = "Rename"; pathcall = nr == 82 ? 1 : 2; break;
+	case 42: cls = 4001; cname = "Network Activity"; act = 1; aname = "Open"; sev = 2; break;
+	case 43: case 288: cls = 4001; cname = "Network Activity"; act = 1; aname = "Open"; sev = 2; break;
+	case 44: cls = 4001; cname = "Network Activity"; act = 6; aname = "Traffic"; break;
+	case 56: case 57: case 58: case 435: cls = 1007; act = 1; aname = "Launch"; break;
+	case 59: case 322: cls = 1007; act = 1; aname = "Launch"; pathcall = nr == 59 ? 1 : 2; break;
+	case 60: case 231: cls = 1007; act = 2; aname = "Terminate"; break;
+	default: break;
+	}
+	if ((nr == 56 || nr == 57 || nr == 58 || nr == 435) && (!has_ret || ret == 0 || (int64_t)ret < 0))
+		return;							/* the child's own return, or a failure: nothing launched */
+	ll = 0;
+	lput("{\"class_uid\":"); ju(cls); lput(",\"class_name\":\""); lput(cname);
+	lput("\",\"activity_id\":"); ju(act); lput(",\"activity_name\":\""); lput(aname);
+	lput("\",\"category_uid\":"); ju(cls / 1000); lput(",\"type_uid\":"); ju((uint64_t)cls * 100 + act); lput(",\"severity_id\":"); ju(sev);
+	lput(",\"metadata\":{\"uid\":"); ju(++jseq);
+	lput(",\"version\":\"1.3.0\",\"product\":{\"name\":\"sotOS\",\"vendor_name\":\"BASE4\",\"feature\":{\"name\":\"sottrace\"}}}");
+	lput(",\"actor\":{\"process\":{\"pid\":"); ju(pid);
+	if (p->has_task) {
+		lput(",\"name\":\"");
+		for (unsigned k = 0; k < 16 && p->task.comm[k]; k++)
+			if (p->task.comm[k] >= 0x20 && p->task.comm[k] < 0x7F && p->task.comm[k] != '"' && p->task.comm[k] != '\\' && ll < sizeof(line) - 2)
+				line[ll++] = p->task.comm[k];
+		lput("\"");
+	}
+	lput("}},\"device\":{\"os\":{\"type_id\":200}}");
+	if (cls == 1001 || (cls == 1007 && pathcall)) {
+		uint64_t va = p->a[pathcall == 2 ? 1 : 0];
+
+		lput(cls == 1001 ? ",\"file\":{\"type_id\":1,\"path\":\"" : ",\"process\":{\"file\":{\"path\":\"");
+		jstr(r, va, 256);
+		lput(cls == 1001 ? "\"}" : "\"}}");
+	}
+	if (nr == 42)
+		(void)jsockaddr(r, p->a[1], "dst_endpoint");
+	else if (nr == 44)
+		(void)jsockaddr(r, p->a[4], "dst_endpoint");
+	else if ((nr == 43 || nr == 288) && has_ret && (int64_t)ret >= 0)
+		(void)jsockaddr(r, p->a[1], "src_endpoint");
+	if (cls == 4001) {
+		lput(nr == 43 || nr == 288 ? ",\"connection_info\":{\"direction_id\":1,\"direction\":\"Inbound\"}" : ",\"connection_info\":{\"direction_id\":2,\"direction\":\"Outbound\"}");
+		if (nr == 44) {
+			lput(",\"traffic\":{\"bytes\":"); ju(p->a[2]); lput("}");
+		}
+	}
+	if (cls == 1007 && act == 1 && !pathcall && has_ret) {		/* clone, fork, vfork: the child is the return value */
+		lput(",\"process\":{\"pid\":"); ju(ret); lput("}");
+	}
+	if (cls == 1007 && act == 6) {
+		lput(",\"syscall\":{\"nr\":"); ju(nr); lput(",\"name\":\"");
+		lput(nr < NNAMES && lx_name[nr] ? lx_name[nr] : "unknown");
+		lput("\",\"args\":[");
+		for (unsigned k = 0; k < 6; k++) {
+			if (k)
+				lput(",");
+			ju(p->a[k]);
+		}
+		lput("]");
+		if (has_ret) {
+			lput(",\"ret\":"); lnum((int64_t)ret);
+		}
+		lput("}");
+	} else if (has_ret && (int64_t)ret < 0 && (int64_t)ret > -4096) {
+		lput(",\"status_id\":2,\"status_code\":\""); lnum((int64_t)ret); lput("\"");
+	}
+	lput(",\"unmapped\":{\"tsc\":"); ju(rdtsc()); lput(",\"sot_kind\":0,\"vm\":1}}\n");
+	for (unsigned o = 0; o < ll; o += 128)			/* the kernel's write takes at most 128 bytes at a time */
+		(void)sot_write(line + o, ll - o > 128 ? 128 : ll - o);
+}
+#endif
+
 static void
 print_call(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64_t ret)
 {
 	unsigned pa = path_arg(p->nr), nargs = 3;
+
+#ifdef VMM_TRACE_JSON
+	print_json(r, p, has_ret, ret);
+	return;
+#endif
 
 	ll = 0;
 	lput("sys: ");
@@ -529,8 +716,8 @@ print_call(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64
 		lput(" = ?");
 	}
 	line[ll++] = '\n';
-	line[ll] = 0;
-	sot_puts(line);
+	for (unsigned o = 0; o < ll; o += 128)			/* the kernel's write takes at most 128 bytes at a time: a longer line was dropped whole */
+		(void)sot_write(line + o, ll - o > 128 ? 128 : ll - o);
 }
 
 int guest_fetch(const struct sot_vm_run *r, uint8_t *out, unsigned n);	/* vmm_mmio.c */
@@ -564,7 +751,11 @@ trace_ud(const struct sot_vm_run *r)
 		(void)proc_name(cr3);					/* a new address space is named now, before an execve of its own */
 		if (p->nr == 59 || p->nr == 322)			/* execve, execveat: the program a new address space will be */
 			note_exec(r, p->nr == 59 ? p->a[0] : p->a[1]);
-		if (p->nr == 60 || p->nr == 231) {			/* exit, exit_group: no return to wait for */
+		if (p->nr == 60 || p->nr == 231
+#ifdef VMM_TRACE_JSON
+		    || p->nr == 59 || p->nr == 322
+#endif
+		    ) {					/* exit, exit_group: no return to wait for (a successful execve neither) */
 			print_call(r, p, 0, 0);
 			p->used = 0;
 		}

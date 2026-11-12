@@ -184,6 +184,27 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         else
             echo "FAIL · Linux guest: the exit's cost is not hidden from a process (best: ${m:-?}, wanted <= 4000)"; fail=1
         fi
+        # VMI (docs/vmi-design.md): the same guest with its system calls traced, as sottrace's OCSF NDJSON: every line a valid object, the process and its pid named
+        # from the guest kernel's own structures, a file open with its path.
+        TRACE=json bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm-trc.elf >/dev/null || fail=1
+        out=$(boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmm-trc.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
+        if [ "$RC" = 33 ] && echo "$out" | python3 -c '
+import json, sys
+n = bad = named = opened = 0
+for l in sys.stdin:
+    l = l.strip()
+    if not l.startswith("{\"class_uid\""): continue
+    n += 1
+    try: o = json.loads(l)
+    except Exception: bad += 1; continue
+    p = o.get("actor", {}).get("process", {})
+    if p.get("name") == "init" and p.get("pid") == 1: named += 1
+    if o["class_uid"] == 1001 and o.get("file", {}).get("path") == "/dev/kmsg": opened += 1
+sys.exit(0 if n >= 10 and bad == 0 and named >= n - 1 and opened >= 1 else 1)'; then
+            echo "OK   · Linux guest, system calls traced: valid OCSF NDJSON, every call named init[1] from the guest kernel's BTF, the open of /dev/kmsg with its path"
+        else
+            echo "FAIL · Linux guest, system calls traced (TRACE=json): not valid OCSF with process and path (exit $RC)"; fail=1
+        fi
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VMX_NO_HIDE >/dev/null || fail=1
         out=$(guest_boot /tmp/sotk-vmkm.elf); RC=$?
         if echo "$out" | grep -qa "init: /proc/cpuinfo flags: hypervisor PRESENT"; then

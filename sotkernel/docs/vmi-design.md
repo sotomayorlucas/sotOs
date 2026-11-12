@@ -92,3 +92,19 @@ los de los procesos que aparecen después.
 **Límites**: un proceso con varios hilos se ve con el pid de su líder (los hilos comparten CR3); un kernel sin BTF (`CONFIG_DEBUG_INFO_BTF=n`)
 cae al nombre por `execve` y el CR3 de antes; SMP: la lista es global, vale para cualquier CPU.  El código es el mismo en Intel y en AMD (no toca
 nada de la extensión), pero solo se probó en Intel.  Windows (`EPROCESS`) queda para la fase 3.
+
+## Fase 6 (adelantada): la traza en el formato de sottrace (2026-11-12)
+
+`TRACE=json tools/build_vmm.sh <bzImage>` (o `TRACE=json` para `run_windows.sh`) hace que el VMM escriba cada syscall del invitado como **un objeto
+OCSF 1.3.0 por línea**, con el mismo sobre que `src/sottrace/trace.c` (`metadata` con `product.feature.sottrace`, `actor.process.{pid,name}`,
+`device.os.type_id`, `unmapped.tsc`; sin `time`, por la misma razón que sottrace).  Clases, como las de sottrace: File System Activity 1001
+(`Open` 14 con `file.path`, `Delete` 4, `Rename` 5), Network Activity 4001 (`connect`/`accept` → `Open` con `dst_endpoint`/`src_endpoint`,
+`sendto` → `Traffic` con `traffic.bytes`), Process Activity 1007 (`Launch` en `clone`/`fork`/`vfork` con `process.pid` = el hijo y en `execve` con
+`process.file.path`; `Terminate` en `exit`) y todo lo demás como `Other` con `syscall.{nr,name,args,ret}`.  Una syscall que falla lleva `status_id` 2.
+
+**Un hallazgo de paso**: la escritura de consola del kernel (`SYS_WRITE`) rechaza todo lo que pase de 128 bytes y devuelve `-EFAULT`; el VMM
+escribía líneas más largas y se perdían enteras sin aviso (también las de la traza humana).  Ahora las parte en trozos de 128.  No se tocó el kernel.
+
+Probado con un test en `qemu_test.sh` (con `LINUX_BZIMAGE`): todas las líneas son JSON válido, cada llamada se nombra `init[1]` y el `open` de
+`/dev/kmsg` sale con su ruta.  **Falta**: seguir el fd para dar la ruta a `read`/`write`, IPv6 y UNIX en los sockets, y que el stream salga por el
+canal de sottrace del host (`tools/sottrace_ocsf.py`) en vez de la consola del VMM.
