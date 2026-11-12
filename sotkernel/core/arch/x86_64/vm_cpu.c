@@ -97,7 +97,36 @@ vm_cpuid(struct vmx_gregs *g)
 /* the memory-type registers a firmware and an OS program but the VM does not act on (the second-level tables are write-back all the
  * way; the type of a device window means nothing to a model device): kept as plain storage so a read gives back what was written */
 static uint64_t mtrr_val[0x30];
-static uint64_t amd_nb_cfg;		/* plain storage, as the MTRRs: nothing behind it */
+/* The AMD MSRs a guest kernel reads on a Zen without asking first (Windows takes a #GP in early boot as a bugcheck 0x139/4; Linux as an
+ * "unchecked MSR access"): plain storage, as the MTRRs -- a read gives back what was last written, nothing behind it.  The values are a
+ * Zen's after its firmware ran; ro = writes are dropped (the firmware locked it). */
+static struct amd_msr {
+	uint32_t msr, ro;
+	uint64_t val;
+} amd_msrs[] = {
+	{ 0xC0010000, 0, 0 }, { 0xC0010001, 0, 0 }, { 0xC0010002, 0, 0 }, { 0xC0010003, 0, 0 },	/* PERF_CTL0..3: the legacy counters, stopped */
+	{ 0xC0010004, 0, 0 }, { 0xC0010005, 0, 0 }, { 0xC0010006, 0, 0 }, { 0xC0010007, 0, 0 },	/* PERF_CTR0..3 */
+	{ 0xC0010010, 1, 0 },			/* SYSCFG: no memory encryption, no fixed-MTRR DRAM bits */
+	{ 0xC0010015, 0, 0x1000011 },		/* HWCR: SMM locked, INVD acts as WBINVD, the TSC counts at P0 */
+	{ 0xC001001F, 0, 0 },			/* NB_CFG (Linux sets bit 46, extended config space through CF8) */
+	{ 0xC0010058, 1, 0 },			/* MMIO_CFG_BASE: no ECAM window (the VM's PCI is CF8/CFC) */
+	{ 0xC0010061, 1, 0 }, { 0xC0010062, 0, 0 }, { 0xC0010063, 1, 0 },	/* P-state limit, control, status: P0, nothing else */
+	{ 0xC0010114, 1, 0x18 },		/* VM_CR: LOCK | SVMDIS -- SVM off and locked by the firmware, as CPUID without the SVM bit says */
+	{ 0xC0010140, 0, 0 }, { 0xC0010141, 0, 0 },	/* OSVW length and status: no erratum to work around */
+	{ 0xC0011020, 0, 0 }, { 0xC0011021, 0, 0 }, { 0xC0011022, 0, 0 },	/* LS_CFG, IC_CFG, DC_CFG */
+	{ 0xC0011029, 0, 0x2 },			/* DE_CFG: LFENCE is dispatch-serialising */
+	{ 0xC001102A, 0, 0 },			/* BU_CFG2 */
+};
+
+/* The AMD-only MSRs answer only on an AMD host: on Intel the guest sees Intel's CPU, where they do not exist (#GP). */
+static int
+host_amd(void)
+{
+	uint32_t r[4];
+
+	cpuid(0, 0, r);
+	return r[1] == 0x68747541u;		/* "Auth" of AuthenticAMD */
+}
 
 static int
 mtrr_slot(uint32_t msr)
@@ -140,8 +169,14 @@ vm_rdmsr(uint32_t msr, uint64_t *v, uint64_t tsc_offset)
 	case 0x8B: case 0x17: *v = 0; return 1;			/* microcode revision (AMD: patch level); platform id */
 	case 0x396: *v = 0; return 1;				/* Meteor Lake's uncore PMU: the model the guest sees is the host's, so its driver binds; nothing behind it */
 	case 0x1A0: *v = 0x1801; return 1;			/* fast strings; no BTS, no PEBS */
-	case 0xC0010010: *v = 0; return 1;			/* AMD SYSCFG: no memory encryption, no fixed-MTRR DRAM bits (Linux reads it unchecked) */
-	case 0xC001001F: *v = amd_nb_cfg; return 1;		/* AMD NB_CFG: Linux reads and sets it unchecked (bit 46, extended config space through CF8) */
+	}
+	if (host_amd()) {
+		for (unsigned i = 0; i < sizeof(amd_msrs) / sizeof(amd_msrs[0]); i++) {
+			if (amd_msrs[i].msr == msr) {
+				*v = amd_msrs[i].val;
+				return 1;
+			}
+		}
 	}
 	return 0;
 }
@@ -156,7 +191,15 @@ vm_wrmsr(uint32_t msr, uint64_t v, uint64_t *tsc_offset)
 	case 0x3A: case 0x17A: return 1;
 	case 0x10: *tsc_offset = v - rdtsc(); return 2;
 	case 0x8B: case 0x1A0: case 0x1B: return 1;
-	case 0xC001001F: amd_nb_cfg = v; return 1;
+	}
+	if (host_amd()) {
+		for (unsigned i = 0; i < sizeof(amd_msrs) / sizeof(amd_msrs[0]); i++) {
+			if (amd_msrs[i].msr == msr) {
+				if (!amd_msrs[i].ro)
+					amd_msrs[i].val = v;
+				return 1;
+			}
+		}
 	}
 	return 0;
 }

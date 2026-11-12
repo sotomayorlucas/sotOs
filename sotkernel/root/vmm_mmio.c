@@ -69,6 +69,13 @@ fetch(const struct sot_vm_run *r, uint8_t *out, unsigned n)
 	return 0;
 }
 
+/* the instruction at the guest's rip (vmm_trace.c) */
+int
+guest_fetch(const struct sot_vm_run *r, uint8_t *out, unsigned n)
+{
+	return fetch(r, out, n);
+}
+
 /* ---- the HPET: a main counter at 14.318 MHz, three timers that store their programming and never fire (Windows' clock is the local APIC
  * timer; the HPET is the performance counter) ---- */
 #define HPET_BASE	0xFED00000ULL
