@@ -13,6 +13,8 @@
  *   - the deadline: no preemption timer, but the host's tick (1 kHz) ends a run with an INTR exit, and every entry checks the deadline.
  *   - the host's hidden state (FS/GS/TR, KernelGSBase, the SYSCALL MSRs) is VMSAVE/VMLOAD's, not a list of MSRs to swap (svm.S).
  *   - the VMCB is cached nowhere (clean bits 0) and the nested TLB is flushed when the VM changes CPU, so the VM may run on any CPU.
+ * System-call tracing (trace_sys, docs/vmi-design.md): the guest's real EFER.SCE is cleared, so SYSCALL and SYSRET fault with #UD,
+ * which exits to the monitor; it reads the instruction and asks the kernel to run it (ud_action).  The guest reads the SCE it wrote.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -33,6 +35,7 @@
 #define NPT_PS		(1ULL << 7)
 #define RFLAGS_IF	(1ULL << 9)
 #define EFER_LMA	(1ULL << 10)
+#define EFER_SCE	(1ULL << 0)
 #define EFER_GUEST	((1ULL << 0) | (1ULL << 8) | (1ULL << 11))	/* SCE, LME, NXE: what a guest may write (LMA is the CPU's) */
 #ifndef VMX_TARGET_TICKS
 #define VMX_TARGET_TICKS	100
@@ -50,6 +53,8 @@ static struct {
 	int pending;			/* external-interrupt vector waiting for the guest to be able to take it, or -1 */
 	int io_pending;
 	uint32_t io_size, io_in, io_len, io_str, io_asz;
+	int trace, ud_pending;		/* trace: system calls exit (#UD); ud_pending: the monitor owes an ud_action */
+	uint64_t guest_sce;		/* EFER.SCE as the guest set it; the real one is clear while tracing */
 	uint8_t guest_fpu[512] __attribute__((aligned(16)));
 	uint8_t host_fpu[512] __attribute__((aligned(16)));
 } vm;
@@ -199,10 +204,20 @@ inject_exc(unsigned vector, int has_err)
 	V64(vm.vmcb, C_EVENTINJ) = (1u << 31) | (3u << 8) | vector | (has_err ? 1u << 11 : 0);	/* error code 0, in 63:32 */
 }
 
+/* The guest moves past an instruction the kernel or the monitor ran for it: and out of any interrupt shadow, as the CPU would be.  An
+ * STI; HLT left INT_STATE set at the HLT exit; kept past the HLT it blocked every injection, and the VINTR asked for instead came
+ * back before a single instruction ran -- a guest spinning at the RET after its idle HLT for ever (Windows, 2026-11-12). */
+static void
+set_rip(uint64_t rip)
+{
+	V64(vm.vmcb, S_RIP) = rip;
+	V64(vm.vmcb, C_INT_STATE) &= ~1ULL;
+}
+
 static void
 advance(void)
 {
-	V64(vm.vmcb, S_RIP) = V64(vm.vmcb, C_NRIP);
+	set_rip(V64(vm.vmcb, C_NRIP));
 }
 
 static uint64_t
@@ -240,7 +255,8 @@ state_to_vmcb(const struct sot_vm_state *s)
 	V64(c, S_CR0) = s->cr0 | 0x10;					/* ET is wired to 1 */
 	V64(c, S_CR3) = s->cr3;
 	V64(c, S_CR4) = s->cr4;
-	V64(c, S_EFER) = s->efer | EFER_SVME;
+	vm.guest_sce = s->efer & EFER_SCE;
+	V64(c, S_EFER) = (s->efer & ~EFER_SCE) | EFER_SVME | (vm.trace ? 0 : vm.guest_sce);
 	V64(c, S_DR6) = 0xFFFF0FF0ULL;
 	V64(c, S_DR7) = 0x400;
 	for (int n = 0; n < 8; n++, sg++) {
@@ -276,7 +292,7 @@ state_from_vmcb(struct sot_vm_state *s)
 	s->cr2 = V64(c, S_CR2);
 	s->cr3 = V64(c, S_CR3);
 	s->cr4 = V64(c, S_CR4);
-	s->efer = V64(c, S_EFER) & ~EFER_SVME;
+	s->efer = (V64(c, S_EFER) & ~(EFER_SVME | EFER_SCE)) | vm.guest_sce;
 	for (int n = 0; n < 8; n++, sg++) {
 		int k = segidx[n];
 
@@ -301,7 +317,7 @@ fill_state(struct sot_vm_run *run, uint32_t instr_len)
 	run->cr0 = V64(c, S_CR0);
 	run->cr3 = V64(c, S_CR3);
 	run->cr4 = V64(c, S_CR4);
-	run->efer = V64(c, S_EFER) & ~EFER_SVME;
+	run->efer = (V64(c, S_EFER) & ~(EFER_SVME | EFER_SCE)) | vm.guest_sce;
 	run->instr_len = instr_len;
 	run->cs_ar = attrib_to_ar(V16(c, S_SEG(SEG_CS) + 2));
 	for (int i = 0; i < 16; i++)
@@ -324,13 +340,58 @@ efer_access(int write, uint64_t *v)
 	uint64_t cur = V64(vm.vmcb, S_EFER);
 
 	if (!write) {
-		*v = cur & ~EFER_SVME;
+		*v = (cur & ~(EFER_SVME | EFER_SCE)) | vm.guest_sce;
 		return 1;
 	}
 	if (*v & ~(EFER_GUEST | EFER_LMA))
 		return 0;						/* a reserved bit, or a feature CPUID does not offer: #GP */
-	V64(vm.vmcb, S_EFER) = (*v & EFER_GUEST) | (cur & EFER_LMA) | EFER_SVME;
+	vm.guest_sce = *v & EFER_SCE;
+	V64(vm.vmcb, S_EFER) = (*v & EFER_GUEST & ~EFER_SCE) | (cur & EFER_LMA) | EFER_SVME | (vm.trace ? 0 : vm.guest_sce);
 	return 1;
+}
+
+/* SYSCALL in 64-bit mode, as the CPU does it (AMD64 APM vol. 3): the return address and the flags to RCX and R11, CS and SS from
+ * STAR[47:32], RIP from LSTAR, the flags masked by SFMASK, CPL 0. */
+static void
+emul_syscall(void)
+{
+	uint8_t *c = vm.vmcb;
+	uint64_t star = V64(c, S_STAR), fl = V64(c, S_RFLAGS);
+	uint16_t sel = (uint16_t)((star >> 32) & 0xFFFC);
+
+	vm.g.rcx = V64(c, S_RIP) + 2;					/* 0F 05 */
+	vm.g.r11 = fl & ~(1ULL << 16);
+	V16(c, S_SEG(SEG_CS)) = sel;
+	V16(c, S_SEG(SEG_CS) + 2) = 0xA9B;				/* 64-bit code, DPL 0 */
+	V32(c, S_SEG(SEG_CS) + 4) = 0xFFFFFFFFu;
+	V64(c, S_SEG(SEG_CS) + 8) = 0;
+	V16(c, S_SEG(SEG_SS)) = (uint16_t)(sel + 8);
+	V16(c, S_SEG(SEG_SS) + 2) = 0xC93;				/* data, DPL 0 */
+	V32(c, S_SEG(SEG_SS) + 4) = 0xFFFFFFFFu;
+	V64(c, S_SEG(SEG_SS) + 8) = 0;
+	V8(c, S_CPL) = 0;
+	set_rip(V64(c, S_LSTAR));
+	V64(c, S_RFLAGS) = (fl & ~V64(c, S_SFMASK) & ~(1ULL << 16)) | 2;
+}
+
+/* SYSRETQ: back to 64-bit ring 3 at RCX with the flags in R11; CS = STAR[63:48] + 16, SS = STAR[63:48] + 8, both RPL 3 */
+static void
+emul_sysret(void)
+{
+	uint8_t *c = vm.vmcb;
+	uint16_t base = (uint16_t)(V64(c, S_STAR) >> 48);
+
+	V16(c, S_SEG(SEG_CS)) = (uint16_t)((base + 16) | 3);
+	V16(c, S_SEG(SEG_CS) + 2) = 0xAFB;				/* 64-bit code, DPL 3 */
+	V32(c, S_SEG(SEG_CS) + 4) = 0xFFFFFFFFu;
+	V64(c, S_SEG(SEG_CS) + 8) = 0;
+	V16(c, S_SEG(SEG_SS)) = (uint16_t)((base + 8) | 3);
+	V16(c, S_SEG(SEG_SS) + 2) = 0xCF3;				/* data, DPL 3 */
+	V32(c, S_SEG(SEG_SS) + 4) = 0xFFFFFFFFu;
+	V64(c, S_SEG(SEG_SS) + 8) = 0;
+	V8(c, S_CPL) = 3;
+	set_rip(vm.g.rcx);
+	V64(c, S_RFLAGS) = (vm.g.r11 & 0x3C7FD7) | 2;
 }
 
 static int64_t
@@ -345,7 +406,20 @@ vm_run(uint64_t uptr)
 		return -SOT_EINVAL;
 	if (copy_from_user(&run, uptr, sizeof(run)) != 0)
 		return -SOT_EFAULT;
-	V32(c, C_ICPT_EXC) = run.step_int3 ? 1u << 3 : 0;
+	if ((run.trace_sys != 0) != vm.trace) {			/* tracing on or off: the real SCE follows */
+		vm.trace = run.trace_sys != 0;
+		V64(c, S_EFER) = (V64(c, S_EFER) & ~EFER_SCE) | (vm.trace ? 0 : vm.guest_sce);
+	}
+	V32(c, C_ICPT_EXC) = (run.step_int3 ? 1u << 3 : 0) | (vm.trace ? 1u << 6 : 0);
+	if (vm.ud_pending) {					/* the #UD the last run returned, as the monitor read it */
+		if (run.ud_action == SOT_VM_UD_SYSCALL)
+			emul_syscall();
+		else if (run.ud_action == SOT_VM_UD_SYSRET)
+			emul_sysret();
+		else
+			inject_exc(6, 0);
+		vm.ud_pending = 0;
+	}
 	if (run.io_done && vm.io_pending) {
 		uint64_t m = vm.io_size == 1 ? 0xFFULL : vm.io_size == 2 ? 0xFFFFULL : 0xFFFFFFFFULL;
 
@@ -361,14 +435,14 @@ vm_run(uint64_t uptr)
 
 				vm.g.rcx = vm.io_asz == 2 ? k : (vm.g.rcx & ~am) | (k & am);
 				if ((vm.g.rcx & am) == 0)
-					V64(c, S_RIP) = V64(c, S_RIP) + vm.io_len;
+					set_rip(V64(c, S_RIP) + vm.io_len);
 			} else {
-				V64(c, S_RIP) = V64(c, S_RIP) + vm.io_len;
+				set_rip(V64(c, S_RIP) + vm.io_len);
 			}
 		} else {
 			if (vm.io_in)
 				vm.g.rax = vm.io_size == 4 ? (run.io_value & m) : ((vm.g.rax & ~m) | (run.io_value & m));
-			V64(c, S_RIP) = V64(c, S_RIP) + vm.io_len;
+			set_rip(V64(c, S_RIP) + vm.io_len);
 		}
 		vm.io_pending = 0;
 	}
@@ -379,7 +453,7 @@ vm_run(uint64_t uptr)
 			V64(c, S_RSP) = run.wr_val;
 	}
 	if (run.rip_adv)
-		V64(c, S_RIP) = V64(c, S_RIP) + run.rip_adv;
+		set_rip(V64(c, S_RIP) + run.rip_adv);
 	run.wr_valid = run.rip_adv = 0;
 	V32(c, C_INT_CTL) = (V32(c, C_INT_CTL) & ~0xFu) | ((uint32_t)run.tpr & 15);
 	if (run.inject >= 0 && run.inject < 256)
@@ -458,9 +532,19 @@ vm_run(uint64_t uptr)
 		}
 		switch (code) {
 		case SVM_EXIT_EXC(3):					/* #BP, only when the run asks: stepped over */
-			V64(c, S_RIP) = V64(c, S_RIP) + 1;
+			set_rip(V64(c, S_RIP) + 1);
 			cpu_exits++;
 			continue;
+		case SVM_EXIT_EXC(6):					/* #UD while tracing: a SYSCALL or SYSRET, or a real one; the monitor reads which */
+			if (!vm.trace) {
+				inject_exc(6, 0);
+				cpu_exits++;
+				continue;
+			}
+			run.reason = SOT_VMEXIT_UD;
+			vm.ud_pending = 1;
+			fill_state(&run, 0);
+			break;
 		case SVM_EXIT_INTR:
 		case SVM_EXIT_NMI:
 			run.reason = SOT_VMEXIT_INTR;

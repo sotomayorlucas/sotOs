@@ -822,6 +822,7 @@ _start_c(const struct sot_bootinfo *bi)
 	int inflight = -1, src_apic = 0;
 	struct sot_vm_run mmio_next;
 	int mmio_pending = 0;
+	uint32_t ud_next = 0;			/* how the kernel completes the last SOT_VMEXIT_UD (vmm_trace.c) */
 	uint64_t t0, exits_user = 0, exits_cpu = 0, io_value = 0;
 	int io_done = 0;
 	uint32_t last_port = 0;
@@ -917,6 +918,43 @@ _start_c(const struct sot_bootinfo *bi)
 					last_rip = hs.rip;
 					if ((!parked || same_rip == 6) && (hs.cr0 & 0x80000000) && guest_gva_to_gpa(&tr, hs.rip, &pa) == 0 && gpa_ptr(pa, 2) && ((gpa_ptr(pa, 2)[0] == 0xEB && gpa_ptr(pa, 2)[1] == 0xFE) || (hs.rip >> 44 == 0xFFFFF && rdtsc() - t0 > tsc_hz * 100))) {
 						parked = 1;
+#ifdef VMM_HOOKBIOS
+						{	/* a Linux that panicked before it had a console: its log is still in RAM (the printk ring).  Print what is around the panic */
+							static const char *const pat[] = { "Kernel panic - not syncing", "BUG: ", "RIP: 0010:", "Oops: " };
+							static unsigned shown;
+
+							for (unsigned k = 0; k < 4 && shown < 6; k++)
+								for (uint64_t a = 0x100000; a + 64 < RAM_BYTES_ && shown < 6; a++) {
+									unsigned m = 0;
+
+									while (pat[k][m] && ram[a + m] == (uint8_t)pat[k][m])
+										m++;
+									if (pat[k][m])
+										continue;
+									{
+										char t[1100];
+										unsigned n = 0;
+										uint64_t s0 = a > 600 ? a - 600 : 0;
+
+										for (uint64_t q = s0; q < a + 480 && q < RAM_BYTES_ && n < sizeof(t) - 1; q++)
+											t[n++] = ram[q] >= 0x20 && ram[q] < 0x7F ? (char)ram[q] : ram[q] == '\n' ? '\n' : '|';
+										t[n] = 0;
+										sot_puts("\nvmm: guest log near \""); sot_puts(pat[k]); sot_puts("\":\n");
+										for (unsigned o = 0; o < n; o += 100) {	/* SYS_WRITE takes a line at a time: short pieces */
+											char pc[101];
+											unsigned l = n - o < 100 ? n - o : 100;
+
+											memcpy(pc, t + o, l);
+											pc[l] = 0;
+											sot_puts(pc);
+										}
+										sot_puts("\n");
+									}
+									shown++;
+									a += 480;
+								}
+						}
+#endif
 						sot_puts("vmm: the guest is parked in a jmp $ (a bugcheck's end?) at "); sot_puthex(hs.rip); {	/* the kernel image: walk back from rip to its MZ header, then read KiBugCheckData (RVA 0xC2B2E0 in this build's ntoskrnl) and KeBugCheckCount */
 							uint64_t va = hs.rip & ~0xFFFULL, w0;
 
@@ -1259,6 +1297,11 @@ _start_c(const struct sot_bootinfo *bi)
 		}
 		run.io_done = (uint32_t)io_done;
 		run.io_value = io_value;
+#ifdef VMM_TRACE
+		run.trace_sys = 1;							/* every system call of the guest exits here: docs/vmi-design.md */
+#endif
+		run.ud_action = ud_next;
+		ud_next = 0;
 		io_done = 0;
 		if ((r = sot_obj(SOT_OBJ_VM_RUN, DEVMEM, (uint64_t)&run, 0, 0)) != 0)
 			die("VM_RUN", r);
@@ -1375,6 +1418,10 @@ _start_c(const struct sot_bootinfo *bi)
 			break;
 		case SOT_VMEXIT_INTR:
 			break;
+		case SOT_VMEXIT_UD:
+			{ uint32_t trace_ud(const struct sot_vm_run *); ud_next = trace_ud(&run); }
+			exits_user++;
+			break;
 		case SOT_VMEXIT_EPT:
 			if (mmio_exit(&run, &mmio_next) == 0) {
 				mmio_pending = 1;
@@ -1407,6 +1454,9 @@ _start_c(const struct sot_bootinfo *bi)
 			sot_puts("vmm: vector "); sot_puthex(v); sot_puts(" injected "); sot_puthex(inj_hist[v]); sot_puts(" times\n");
 		}
 	{ extern uint32_t st_fire, st_eoi, st_poll; sot_puts("vmm: lapic timer fired "); sot_puthex(st_fire); sot_puts(" eoi "); sot_puthex(st_eoi); sot_puts(" polls "); sot_puthex(st_poll); sot_puts("\n"); }
+#ifdef VMM_TRACE
+	{ extern uint64_t trace_calls, trace_returns, trace_lost; sot_puts("vmm: system calls traced "); sot_puthex(trace_calls); sot_puts(", returns matched "); sot_puthex(trace_returns); sot_puts(", never returned "); sot_puthex(trace_lost); sot_puts("\n"); }
+#endif
 	sot_puts("vmm: the guest asked for a reset: done. I/O exits served here ");
 	sot_puthex(exits_user);
 	sot_puts(", CPU exits served by the kernel ");

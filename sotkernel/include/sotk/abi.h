@@ -235,6 +235,11 @@ struct sot_vm_state {
 #define SOT_VMEXIT_EPT		4	/* the guest touched a guest-physical address nothing maps: gpa, qual */
 #define SOT_VMEXIT_SHUTDOWN	5	/* triple fault */
 #define SOT_VMEXIT_ERROR	6	/* the module cannot go on: qual = the VMX exit reason (bit 31: the entry itself failed) */
+#define SOT_VMEXIT_UD		7	/* only with trace_sys: the guest hit #UD -- maybe a SYSCALL or SYSRET it cannot run with EFER.SCE off.  The state is filled as for
+				 * SOT_VMEXIT_EPT (rip, cr3, cs_ar, gpr); complete it with ud_action on the next run.  docs/vmi-design.md */
+#define SOT_VM_UD_SYSCALL	1	/* ud_action: the instruction was SYSCALL (0F 05, CPL 3): the kernel runs it */
+#define SOT_VM_UD_SYSRET	2	/* ud_action: it was SYSRETQ (48 0F 07, CPL 0): the kernel runs it */
+#define SOT_VM_UD_DELIVER	3	/* ud_action: neither: the guest gets its #UD */
 
 struct sot_vm_run {
 	int32_t		inject;		/* in: an external-interrupt vector to deliver as soon as the guest can take it, or -1 */
@@ -261,6 +266,9 @@ struct sot_vm_run {
 	 * 1 + the class (vector >> 4) of the highest interrupt the monitor holds, 0 = none: a CR8 write that lets it through ends the run with
 	 * SOT_VMEXIT_INTR.  An interrupt `inject` waits while its class is not above the priority. */
 	int32_t		tpr, irr_cls;
+	/* in: 1 = intercept the guest's system calls (SOT_VMEXIT_UD); in: how to complete the SOT_VMEXIT_UD the last run returned (SOT_VM_UD_*).
+	 * The guest keeps seeing EFER.SCE as it set it.  Served by the SVM module; the VMX module ignores trace_sys for now. */
+	uint32_t	trace_sys, ud_action;
 };
 
 #define SOT_T_FRAME	1

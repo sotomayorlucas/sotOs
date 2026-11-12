@@ -112,6 +112,9 @@
 #define S_RIP			0x578
 #define S_RSP			0x5D8
 #define S_RAX			0x5F8
+#define S_STAR			0x600		/* the SYSCALL MSRs: VMSAVE leaves the guest's here (svm.S) */
+#define S_LSTAR			0x608
+#define S_SFMASK		0x618
 #define S_SYSENTER_CS		0x628
 #define S_SYSENTER_ESP		0x630
 #define S_SYSENTER_EIP		0x638
