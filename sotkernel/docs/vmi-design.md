@@ -106,5 +106,21 @@ OCSF 1.3.0 por línea**, con el mismo sobre que `src/sottrace/trace.c` (`metadat
 escribía líneas más largas y se perdían enteras sin aviso (también las de la traza humana).  Ahora las parte en trozos de 128.  No se tocó el kernel.
 
 Probado con un test en `qemu_test.sh` (con `LINUX_BZIMAGE`): todas las líneas son JSON válido, cada llamada se nombra `init[1]` y el `open` de
-`/dev/kmsg` sale con su ruta.  **Falta**: seguir el fd para dar la ruta a `read`/`write`, IPv6 y UNIX en los sockets, y que el stream salga por el
-canal de sottrace del host (`tools/sottrace_ocsf.py`) en vez de la consola del VMM.
+`/dev/kmsg` sale con su ruta.  
+### Descriptores, sockets y la hora (2026-11-12)
+
+- **Descriptores**: el VMM lleva una tabla por espacio de direcciones (`open`/`openat`/`creat`/`openat2` → archivo con su ruta; `socket`, `accept` → socket;
+  `connect` guarda el destino; `dup`, `dup2`, `dup3` copian; `close` borra).  Con ella `read`/`pread64`/`readv` salen como File System Activity `Read` y
+  `write`/`pwrite64`/`writev` como `Update`, con la ruta y los bytes en `unmapped.bytes` (OCSF no tiene un campo de bytes en esa clase); en un
+  socket salen como Network Activity `Traffic` con `traffic.bytes` y el extremo conocido.  `sendto`, `sendmsg`, `recvfrom`, `recvmsg` igual.
+- **Sockets**: AF_INET (`ip`, `port`), AF_INET6 (`ip` en grupos hexadecimales, `port`) y AF_UNIX (`name`, con `@` delante si es abstracto).
+- **La hora**: cada dos segundos el VMM escribe un evento `Clock Anchor` (clase 0, actividad 3) como el de sottrace, y
+  `tools/sottrace_ocsf.py` le pone `time` y `time_dt` a cada evento con el reloj del host:
+  `tools/run_windows.sh 2>&1 | tools/sottrace_ocsf.py --stats` (o, sin anclas suficientes, `--tsc-hz <Hz>`).
+
+**Medido en Ubuntu Server 26.04** (3 minutos de arranque, sin red): 77.936 objetos, todos JSON válido y todos con `time` (104 anclas); `Open` 20.242,
+`Read` 851, `Update` 331, `Launch` 85, `Terminate` 44, `Delete` 5, `Rename` 1, un `connect` AF_UNIX a `/dev/log` de `modprobe`; 8 procesos con nombre.
+
+**Límites**: tras un `fork` el hijo tiene un CR3 nuevo y la tabla no sabe los descriptores que heredó (sus `read`/`write` salen como `Other` hasta que abra
+algo); un registro de más de 128 bytes se escribe en varios trozos y puede intercalarse con otra salida de la consola (7 de 78 mil líneas llegaron cortadas;
+la herramienta del host las descarta); falta `epoll`/`io_uring` y los sockets de netlink.

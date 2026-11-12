@@ -184,26 +184,31 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         else
             echo "FAIL · Linux guest: the exit's cost is not hidden from a process (best: ${m:-?}, wanted <= 4000)"; fail=1
         fi
-        # VMI (docs/vmi-design.md): the same guest with its system calls traced, as sottrace's OCSF NDJSON: every line a valid object, the process and its pid named
-        # from the guest kernel's own structures, a file open with its path.
+        # VMI (docs/vmi-design.md): the same guest with its system calls traced, as sottrace's OCSF NDJSON, through the host tool that stamps the time: every line a
+        # valid object with its time, the process and its pid named from the guest kernel's own structures, descriptors followed to their paths.
         TRACE=json bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm-trc.elf >/dev/null || fail=1
         out=$(boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmm-trc.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
-        if [ "$RC" = 33 ] && echo "$out" | python3 -c '
+        if [ "$RC" = 33 ] && echo "$out" | python3 ../../tools/sottrace_ocsf.py --tsc-hz 3000000000 | python3 -c '
 import json, sys
-n = bad = named = opened = 0
+n = bad = named = opened = rd = wr = timed = 0
 for l in sys.stdin:
     l = l.strip()
     if not l.startswith("{\"class_uid\""): continue
     n += 1
     try: o = json.loads(l)
     except Exception: bad += 1; continue
+    if "time" in o: timed += 1
     p = o.get("actor", {}).get("process", {})
+    if o["class_uid"] == 0: continue
     if p.get("name") == "init" and p.get("pid") == 1: named += 1
-    if o["class_uid"] == 1001 and o.get("file", {}).get("path") == "/dev/kmsg": opened += 1
-sys.exit(0 if n >= 10 and bad == 0 and named >= n - 1 and opened >= 1 else 1)'; then
-            echo "OK   · Linux guest, system calls traced: valid OCSF NDJSON, every call named init[1] from the guest kernel's BTF, the open of /dev/kmsg with its path"
+    f = o.get("file", {}).get("path")
+    if o["class_uid"] == 1001 and f == "/dev/kmsg" and o["activity_name"] == "Open": opened += 1
+    if o["class_uid"] == 1001 and f == "/proc/cpuinfo" and o["activity_name"] == "Read" and o["unmapped"].get("bytes", 0) > 0: rd += 1
+    if o["class_uid"] == 1001 and f == "/dev/kmsg" and o["activity_name"] == "Update" and o["unmapped"].get("bytes", 0) > 0: wr += 1
+sys.exit(0 if n >= 10 and bad == 0 and timed == n and named >= n - 2 and opened and rd and wr else 1)'; then
+            echo "OK   · Linux guest, system calls traced: valid OCSF NDJSON with its time, every call named init[1] from the guest kernel's BTF, descriptors followed (open, read /proc/cpuinfo, write /dev/kmsg)"
         else
-            echo "FAIL · Linux guest, system calls traced (TRACE=json): not valid OCSF with process and path (exit $RC)"; fail=1
+            echo "FAIL · Linux guest, system calls traced (TRACE=json): not valid OCSF with time, process and paths (exit $RC)"; fail=1
         fi
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VMX_NO_HIDE >/dev/null || fail=1
         out=$(guest_boot /tmp/sotk-vmkm.elf); RC=$?

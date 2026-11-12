@@ -476,9 +476,10 @@ lstr(const struct sot_vm_run *r, uint64_t va, uint64_t max, int is_buf)
 
 #ifdef VMM_TRACE_JSON
 /* ---- the same events as sottrace's OCSF 1.3.0 NDJSON (src/sottrace/trace.c), one object per line, for the system calls of a guest the monitor cannot
- * see into otherwise.  The classes follow sottrace's: File System Activity 1001 (Open 14, Delete 4, Rename 5), Network Activity 4001 (Open 1,
- * Traffic 6), Process Activity 1007 (Launch 1, Terminate 2), and everything else as an `Other` with the system call in `syscall`.  No `time`: the
- * guest has no wall clock the monitor trusts; the TSC goes in `unmapped.tsc`, as sottrace does. ---- */
+ * see into otherwise.  The classes follow sottrace's: File System Activity 1001 (Open 14, Read 2, Update 3, Delete 4, Rename 5), Network Activity 4001
+ * (Open 1, Traffic 6), Process Activity 1007 (Launch 1, Terminate 2), and everything else as an `Other` with the system call in `syscall`.  No `time`:
+ * the guest has no wall clock the monitor trusts; the TSC goes in `unmapped.tsc` and a `Clock Anchor` event every two seconds lets
+ * tools/sottrace_ocsf.py stamp the time on the host, as it does for sottrace itself. ---- */
 static uint64_t jseq;
 
 static void
@@ -495,40 +496,30 @@ ju(uint64_t v)
 		line[ll++] = t[--n];
 }
 
-/* a string of the guest as JSON text (without the quotes), at most `max` bytes, up to its NUL */
+/* one byte as JSON text inside quotes */
 static void
-jstr(const struct sot_vm_run *r, uint64_t va, unsigned max)
+jchar(uint8_t c)
 {
-	uint64_t pa = 0;
+	if (c == '"' || c == '\\') {
+		lput(c == '"' ? "\\\"" : "\\\\");
+	} else if (c < 0x20 || c >= 0x7F) {
+		static const char hx[] = "0123456789abcdef";
 
-	for (unsigned i = 0; i < max; i++) {
-		const uint8_t *b;
-		uint8_t c;
-
-		if (i == 0 || ((va + i) & 0xFFF) == 0) {
-			if (guest_gva_to_gpa(r, va + i, &pa) != 0)
-				return;
-		} else {
-			pa++;
+		lput("\\u00");
+		if (ll < sizeof(line) - 3) {
+			line[ll++] = hx[c >> 4];
+			line[ll++] = hx[c & 15];
 		}
-		b = gpa_ptr(pa, 1);
-		if (b == 0 || *b == 0)
-			return;
-		c = *b;
-		if (c == '"' || c == '\\') {
-			lput(c == '"' ? "\\\"" : "\\\\");
-		} else if (c < 0x20 || c >= 0x7F) {
-			static const char hx[] = "0123456789abcdef";
-
-			lput("\\u00");
-			if (ll < sizeof(line) - 3) {
-				line[ll++] = hx[c >> 4];
-				line[ll++] = hx[c & 15];
-			}
-		} else if (ll < sizeof(line) - 2) {
-			line[ll++] = (char)c;
-		}
+	} else if (ll < sizeof(line) - 2) {
+		line[ll++] = (char)c;
 	}
+}
+
+static void
+jtext(const char *s)
+{
+	for (; *s; s++)
+		jchar((uint8_t)*s);
 }
 
 static int
@@ -541,36 +532,199 @@ gread(const struct sot_vm_run *r, uint64_t va, uint8_t *out, unsigned n)
 
 		if (i == 0 || ((va + i) & 0xFFF) == 0) {
 			if (guest_gva_to_gpa(r, va + i, &pa) != 0)
-				return -1;
+				return i ? (int)i : -1;
 		} else {
 			pa++;
 		}
 		b = gpa_ptr(pa, 1);
 		if (b == 0)
-			return -1;
+			return i ? (int)i : -1;
 		out[i] = *b;
+	}
+	return (int)n;
+}
+
+/* a NUL-terminated string of the guest, at most max-1 bytes, into out */
+static void
+gstring(const struct sot_vm_run *r, uint64_t va, char *out, unsigned max)
+{
+	unsigned i = 0;
+
+	if (va)
+		for (; i + 1 < max; i++) {
+			uint8_t c;
+
+			if (gread(r, va + i, &c, 1) != 1 || c == 0)
+				break;
+			out[i] = (char)c;
+		}
+	out[i] = 0;
+}
+
+/* what the monitor knows about a descriptor of a process: a file with its path, or a socket with the peer it was connected to */
+struct fdent {
+	uint64_t cr3;
+	int32_t fd;
+	uint8_t kind, fam;			/* kind: 0 free, 1 file, 2 socket; fam: AF_INET 2, AF_UNIX 1, AF_INET6 10, 0 unknown */
+	uint16_t port;
+	uint8_t addr[16];
+	char path[72];				/* the file's path, or an AF_UNIX socket's name */
+};
+#define NFD	768
+static struct fdent fdt[NFD];
+static unsigned fdn;
+
+static struct fdent *
+fd_find(uint64_t cr3, int64_t fd)
+{
+	for (unsigned i = 0; i < NFD; i++)
+		if (fdt[i].kind && fdt[i].cr3 == cr3 && fdt[i].fd == (int32_t)fd)
+			return &fdt[i];
+	return 0;
+}
+
+static struct fdent *
+fd_new(uint64_t cr3, int64_t fd, unsigned kind)
+{
+	struct fdent *e = fd_find(cr3, fd);
+
+	if (!e)
+		e = &fdt[fdn++ % NFD];
+	memset(e, 0, sizeof(*e));
+	e->cr3 = cr3;
+	e->fd = (int32_t)fd;
+	e->kind = (uint8_t)kind;
+	return e;
+}
+
+/* a sockaddr of the guest into e: AF_INET, AF_INET6 and AF_UNIX; 0 = it was none of them */
+static int
+sa_decode(const struct sot_vm_run *r, uint64_t va, uint64_t len, struct fdent *e)
+{
+	uint8_t sa[110];
+	int n;
+
+	if (va == 0 || len < 2 || (n = gread(r, va, sa, len > sizeof(sa) ? (unsigned)sizeof(sa) : (unsigned)len)) < 2)
+		return 0;
+	if (sa[0] == 2 && sa[1] == 0 && n >= 8) {
+		e->fam = 2;
+		e->port = (uint16_t)(sa[2] << 8 | sa[3]);
+		memcpy(e->addr, sa + 4, 4);
+		return 1;
+	}
+	if (sa[0] == 10 && sa[1] == 0 && n >= 24) {
+		e->fam = 10;
+		e->port = (uint16_t)(sa[2] << 8 | sa[3]);
+		memcpy(e->addr, sa + 8, 16);
+		return 1;
+	}
+	if (sa[0] == 1 && sa[1] == 0 && n > 2) {
+		unsigned k = 0;
+
+		e->fam = 1;
+		for (; k + 1 < sizeof(e->path) && 2 + k < (unsigned)n; k++) {
+			uint8_t c = sa[2 + k];
+
+			if (c == 0 && k > 0)
+				break;						/* an abstract name starts with a NUL: shown with an @ */
+			e->path[k] = c ? (char)c : '@';
+		}
+		e->path[k] = 0;
+		return 1;
 	}
 	return 0;
 }
 
-/* an AF_INET sockaddr at va: " ,\"dst_endpoint\":{...}" ; 0 = it was not one */
-static int
-jsockaddr(const struct sot_vm_run *r, uint64_t va, const char *key)
+/* ,"<key>":{...} for what a descriptor is connected to */
+static void
+jpeer(const char *key, const struct fdent *e)
 {
-	uint8_t sa[8];
+	static const char hx[] = "0123456789abcdef";
 
-	if (va == 0 || gread(r, va, sa, 8) != 0 || sa[0] != 2 || sa[1] != 0)
-		return 0;
-	lput(",\""); lput(key); lput("\":{\"ip\":\"");
-	for (unsigned k = 0; k < 4; k++) {
-		if (k)
-			lput(".");
-		ju(sa[4 + k]);
+	if (e->fam == 0)
+		return;
+	lput(",\""); lput(key); lput("\":{");
+	if (e->fam == 2) {
+		lput("\"ip\":\"");
+		for (unsigned k = 0; k < 4; k++) {
+			if (k)
+				lput(".");
+			ju(e->addr[k]);
+		}
+		lput("\",\"port\":"); ju(e->port);
+	} else if (e->fam == 10) {
+		lput("\"ip\":\"");
+		for (unsigned k = 0; k < 8; k++) {
+			unsigned w = (unsigned)e->addr[2 * k] << 8 | e->addr[2 * k + 1], sh = 12;
+			int started = 0;
+
+			if (k)
+				lput(":");
+			for (; ; sh -= 4) {
+				unsigned d = (w >> sh) & 15;
+
+				if (d || started || sh == 0) {
+					started = 1;
+					if (ll < sizeof(line) - 2)
+						line[ll++] = hx[d];
+				}
+				if (sh == 0)
+					break;
+			}
+		}
+		lput("\",\"port\":"); ju(e->port);
+	} else {
+		lput("\"name\":\""); jtext(e->path); lput("\"");
 	}
-	lput("\",\"port\":");
-	ju((uint64_t)sa[2] << 8 | sa[3]);
 	lput("}");
-	return 1;
+}
+
+static void
+jbegin(uint32_t cls, const char *cname, uint32_t act, const char *aname, uint32_t sev, uint64_t pid, const char *comm)
+{
+	ll = 0;
+	lput("{\"class_uid\":"); ju(cls); lput(",\"class_name\":\""); lput(cname);
+	lput("\",\"activity_id\":"); ju(act); lput(",\"activity_name\":\""); lput(aname);
+	lput("\",\"category_uid\":"); ju(cls / 1000); lput(",\"type_uid\":"); ju(cls ? (uint64_t)cls * 100 + act : act); lput(",\"severity_id\":"); ju(sev);
+	lput(",\"metadata\":{\"uid\":"); ju(++jseq);
+	lput(",\"version\":\"1.3.0\",\"product\":{\"name\":\"sotOS\",\"vendor_name\":\"BASE4\",\"feature\":{\"name\":\"sottrace\"}}}");
+	lput(",\"actor\":{\"process\":{\"pid\":"); ju(pid);
+	if (comm) {
+		lput(",\"name\":\"");
+		for (unsigned k = 0; k < 16 && comm[k]; k++)
+			jchar((uint8_t)comm[k]);
+		lput("\"");
+	}
+	lput("}}");
+}
+
+static int jhasbytes;
+static uint64_t jbytes;
+
+static void
+jend(void)
+{
+	lput(",\"unmapped\":{\"tsc\":"); ju(rdtsc()); lput(",\"sot_kind\":0,\"vm\":1");
+	if (jhasbytes) {
+		lput(",\"bytes\":"); ju(jbytes);
+		jhasbytes = 0;
+	}
+	lput("}}\n");
+	for (unsigned o = 0; o < ll; o += 128)			/* the kernel's write takes at most 128 bytes at a time */
+		(void)sot_write(line + o, ll - o > 128 ? 128 : ll - o);
+}
+
+/* the clock anchor sottrace writes (activity 3, class 0): tools/sottrace_ocsf.py fits the TSC to the host's clock with two of them */
+static void
+janchor(void)
+{
+	static uint64_t next;
+
+	if (rdtsc() < next)
+		return;
+	next = rdtsc() + tsc_hz * 2;
+	jbegin(0, "Base Event", 3, "Clock Anchor", 1, 0, 0);
+	jend();
 }
 
 static void
@@ -578,56 +732,141 @@ print_json(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64
 {
 	uint32_t cls = 1007, act = 6, sev = 1;
 	const char *cname = "Process Activity", *aname = "Other";
-	uint64_t nr = p->nr, pid = p->has_task ? (uint64_t)(uint32_t)p->task.tgid : 0;
-	int pathcall = 0;
+	uint64_t nr = p->nr, pid = p->has_task ? (uint64_t)(uint32_t)p->task.tgid : 0, bytes = 0;
+	int pathcall = 0, ok = has_ret && (int64_t)ret >= 0;
+	struct fdent *fe = 0, tmp;
+	int io = 0;							/* 1 read, 2 write, 3 send, 4 receive on a descriptor the monitor knows */
 
+	janchor();
+	/* what the call did to the descriptor table, before it is described */
 	switch (nr) {
-	case 2: case 257: cls = 1001; cname = "File System Activity"; act = 14; aname = "Open"; pathcall = nr == 2 ? 1 : 2; break;
-	case 87: case 263: cls = 1001; cname = "File System Activity"; act = 4; aname = "Delete"; pathcall = nr == 87 ? 1 : 2; break;
-	case 82: case 264: cls = 1001; cname = "File System Activity"; act = 5; aname = "Rename"; pathcall = nr == 82 ? 1 : 2; break;
-	case 42: cls = 4001; cname = "Network Activity"; act = 1; aname = "Open"; sev = 2; break;
-	case 43: case 288: cls = 4001; cname = "Network Activity"; act = 1; aname = "Open"; sev = 2; break;
-	case 44: cls = 4001; cname = "Network Activity"; act = 6; aname = "Traffic"; break;
-	case 56: case 57: case 58: case 435: cls = 1007; act = 1; aname = "Launch"; break;
-	case 59: case 322: cls = 1007; act = 1; aname = "Launch"; pathcall = nr == 59 ? 1 : 2; break;
-	case 60: case 231: cls = 1007; act = 2; aname = "Terminate"; break;
+	case 2: case 257: case 85: case 437:				/* open, openat, creat, openat2 */
+		if (ok) {
+			fe = fd_new(p->cr3, (int64_t)ret, 1);
+			gstring(r, p->a[nr == 2 || nr == 85 ? 0 : 1], fe->path, sizeof(fe->path));
+		}
+		break;
+	case 41:							/* socket */
+		if (ok) {
+			fe = fd_new(p->cr3, (int64_t)ret, 2);
+			fe->fam = 0;
+		}
+		break;
+	case 42:							/* connect: kept for the sends that follow, whether it finished or is in progress */
+		if (has_ret && ((int64_t)ret >= 0 || (int64_t)ret == -115) && (fe = fd_find(p->cr3, (int64_t)p->a[0])) != 0)
+			(void)sa_decode(r, p->a[1], p->a[2], fe);
+		fe = 0;
+		break;
+	case 43: case 288:						/* accept: the new descriptor is a socket with the peer's address */
+		if (ok) {
+			uint32_t alen = 0;
+			uint8_t lb[4];
+
+			fe = fd_new(p->cr3, (int64_t)ret, 2);
+			if (p->a[2] && gread(r, p->a[2], lb, 4) == 4)
+				alen = (uint32_t)lb[0] | (uint32_t)lb[1] << 8 | (uint32_t)lb[2] << 16 | (uint32_t)lb[3] << 24;
+			(void)sa_decode(r, p->a[1], alen, fe);
+		}
+		break;
+	case 3: {							/* close */
+		struct fdent *c = fd_find(p->cr3, (int64_t)p->a[0]);
+
+		if (c)
+			c->kind = 0;
+		break;
+	}
+	case 32: case 33: case 292: {					/* dup, dup2, dup3 */
+		struct fdent *src = fd_find(p->cr3, (int64_t)p->a[0]);
+
+		if (ok && src) {
+			struct fdent c = *src;
+
+			fe = fd_new(p->cr3, (int64_t)(nr == 32 ? ret : p->a[1]), c.kind);
+			c.fd = fe->fd;
+			*fe = c;
+		}
+		break;
+	}
+	default:
+		break;
+	}
+	fe = 0;
+	switch (nr) {
+	case 0: case 17: case 19: io = 1; break;			/* read, pread64, readv */
+	case 1: case 18: case 20: io = 2; break;			/* write, pwrite64, writev */
+	case 44: case 46: io = 3; break;				/* sendto, sendmsg */
+	case 45: case 47: io = 4; break;				/* recvfrom, recvmsg */
 	default: break;
+	}
+	if (io && ok && (fe = fd_find(p->cr3, (int64_t)p->a[0])) != 0) {
+		bytes = ret;
+		if (fe->kind == 1) {
+			cls = 1001; cname = "File System Activity";
+			if (io == 1) { act = 2; aname = "Read"; } else { act = 3; aname = "Update"; }
+		} else {
+			cls = 4001; cname = "Network Activity"; act = 6; aname = "Traffic";
+		}
+	} else if (io) {
+		fe = 0;
+		if (!(nr == 44 && has_ret))				/* a send to an address the monitor never saw connect: still traffic */
+			io = 0;
+	}
+	if (cls == 1007) {
+		switch (nr) {
+		case 2: case 257: case 85: case 437: cls = 1001; cname = "File System Activity"; act = 14; aname = "Open"; pathcall = (nr == 2 || nr == 85) ? 1 : 2; break;
+		case 87: case 263: cls = 1001; cname = "File System Activity"; act = 4; aname = "Delete"; pathcall = nr == 87 ? 1 : 2; break;
+		case 82: case 264: cls = 1001; cname = "File System Activity"; act = 5; aname = "Rename"; pathcall = nr == 82 ? 1 : 2; break;
+		case 42: case 43: case 288: cls = 4001; cname = "Network Activity"; act = 1; aname = "Open"; sev = 2; break;
+		case 44: cls = 4001; cname = "Network Activity"; act = 6; aname = "Traffic"; bytes = p->a[2]; break;
+		case 56: case 57: case 58: case 435: act = 1; aname = "Launch"; break;
+		case 59: case 322: act = 1; aname = "Launch"; pathcall = nr == 59 ? 1 : 2; break;
+		case 60: case 231: act = 2; aname = "Terminate"; break;
+		default: break;
+		}
 	}
 	if ((nr == 56 || nr == 57 || nr == 58 || nr == 435) && (!has_ret || ret == 0 || (int64_t)ret < 0))
 		return;							/* the child's own return, or a failure: nothing launched */
-	ll = 0;
-	lput("{\"class_uid\":"); ju(cls); lput(",\"class_name\":\""); lput(cname);
-	lput("\",\"activity_id\":"); ju(act); lput(",\"activity_name\":\""); lput(aname);
-	lput("\",\"category_uid\":"); ju(cls / 1000); lput(",\"type_uid\":"); ju((uint64_t)cls * 100 + act); lput(",\"severity_id\":"); ju(sev);
-	lput(",\"metadata\":{\"uid\":"); ju(++jseq);
-	lput(",\"version\":\"1.3.0\",\"product\":{\"name\":\"sotOS\",\"vendor_name\":\"BASE4\",\"feature\":{\"name\":\"sottrace\"}}}");
-	lput(",\"actor\":{\"process\":{\"pid\":"); ju(pid);
-	if (p->has_task) {
-		lput(",\"name\":\"");
-		for (unsigned k = 0; k < 16 && p->task.comm[k]; k++)
-			if (p->task.comm[k] >= 0x20 && p->task.comm[k] < 0x7F && p->task.comm[k] != '"' && p->task.comm[k] != '\\' && ll < sizeof(line) - 2)
-				line[ll++] = p->task.comm[k];
-		lput("\"");
-	}
-	lput("}},\"device\":{\"os\":{\"type_id\":200}}");
-	if (cls == 1001 || (cls == 1007 && pathcall)) {
-		uint64_t va = p->a[pathcall == 2 ? 1 : 0];
+	jbegin(cls, cname, act, aname, sev, pid, p->has_task ? p->task.comm : 0);
+	lput(",\"device\":{\"os\":{\"type_id\":200}}");
+	if (cls == 1001) {
+		lput(",\"file\":{\"type_id\":1,\"path\":\"");
+		if (fe) {
+			jtext(fe->path);
+		} else {
+			char path[160];
 
-		lput(cls == 1001 ? ",\"file\":{\"type_id\":1,\"path\":\"" : ",\"process\":{\"file\":{\"path\":\"");
-		jstr(r, va, 256);
-		lput(cls == 1001 ? "\"}" : "\"}}");
-	}
-	if (nr == 42)
-		(void)jsockaddr(r, p->a[1], "dst_endpoint");
-	else if (nr == 44)
-		(void)jsockaddr(r, p->a[4], "dst_endpoint");
-	else if ((nr == 43 || nr == 288) && has_ret && (int64_t)ret >= 0)
-		(void)jsockaddr(r, p->a[1], "src_endpoint");
-	if (cls == 4001) {
-		lput(nr == 43 || nr == 288 ? ",\"connection_info\":{\"direction_id\":1,\"direction\":\"Inbound\"}" : ",\"connection_info\":{\"direction_id\":2,\"direction\":\"Outbound\"}");
-		if (nr == 44) {
-			lput(",\"traffic\":{\"bytes\":"); ju(p->a[2]); lput("}");
+			gstring(r, p->a[pathcall == 2 ? 1 : 0], path, sizeof(path));
+			jtext(path);
 		}
+		lput("\"}");
+	} else if (cls == 1007 && pathcall) {
+		char path[160];
+
+		gstring(r, p->a[pathcall == 2 ? 1 : 0], path, sizeof(path));
+		lput(",\"process\":{\"file\":{\"path\":\""); jtext(path); lput("\"}}");
+	}
+	if (cls == 4001) {
+		memset(&tmp, 0, sizeof(tmp));
+		if (nr == 42 && sa_decode(r, p->a[1], p->a[2], &tmp))
+			jpeer("dst_endpoint", &tmp);
+		else if (nr == 44 && sa_decode(r, p->a[4], p->a[5], &tmp))
+			jpeer("dst_endpoint", &tmp);
+		else if ((nr == 43 || nr == 288) && fe == 0 && ok) {
+			struct fdent *nf = fd_find(p->cr3, (int64_t)ret);
+
+			if (nf)
+				jpeer("src_endpoint", nf);
+		} else if (fe) {
+			jpeer(io == 4 ? "src_endpoint" : "dst_endpoint", fe);
+		}
+		lput(nr == 43 || nr == 288 ? ",\"connection_info\":{\"direction_id\":1,\"direction\":\"Inbound\"}" : ",\"connection_info\":{\"direction_id\":2,\"direction\":\"Outbound\"}");
+		if (act == 6) {
+			lput(",\"traffic\":{\"bytes\":"); ju(bytes); lput("}");
+		}
+	}
+	if (cls == 1001 && fe && (act == 2 || act == 3)) {
+		jhasbytes = 1;						/* OCSF's File System Activity has no byte count: it goes in `unmapped` */
+		jbytes = bytes;
 	}
 	if (cls == 1007 && act == 1 && !pathcall && has_ret) {		/* clone, fork, vfork: the child is the return value */
 		lput(",\"process\":{\"pid\":"); ju(ret); lput("}");
@@ -649,9 +888,7 @@ print_json(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64
 	} else if (has_ret && (int64_t)ret < 0 && (int64_t)ret > -4096) {
 		lput(",\"status_id\":2,\"status_code\":\""); lnum((int64_t)ret); lput("\"");
 	}
-	lput(",\"unmapped\":{\"tsc\":"); ju(rdtsc()); lput(",\"sot_kind\":0,\"vm\":1}}\n");
-	for (unsigned o = 0; o < ll; o += 128)			/* the kernel's write takes at most 128 bytes at a time */
-		(void)sot_write(line + o, ll - o > 128 ? 128 : ll - o);
+	jend();
 }
 #endif
 
