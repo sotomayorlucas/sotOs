@@ -50,9 +50,292 @@ path_arg(uint64_t nr)
 	return 0;
 }
 
+
+/* ---- who: the task behind a system call, read from outside (docs/vmi-design.md, phase 2) ----
+ * The guest kernel carries its own type information (BTF, CONFIG_DEBUG_INFO_BTF): the layout of task_struct and mm_struct.  The monitor finds
+ * that blob in the guest's memory once and learns the offsets of pid, tgid, comm, the list of tasks, mm and pgd.  Then it finds the boot task
+ * (the one named "swapper/0"), which gives the base of the kernel's direct map (randomised) and the head of the list of tasks, and for each
+ * address space a call comes from it walks that list for the task whose mm->pgd is the CR3.  No agent in the guest, no symbol file, nothing
+ * per-CPU (a kernel may leave those variables out of its BTF). */
+struct btf_hdr { uint16_t magic; uint8_t ver, flags; uint32_t hdr_len, type_off, type_len, str_off, str_len; };
+
+extern uint64_t guest_ram_bytes;					/* vmm_main.c */
+
+#define BTF_MAXID	(1u << 19)
+static uint32_t tix[BTF_MAXID];						/* type id -> offset of its record in the type section */
+
+static struct {
+	int state;				/* 0 not tried, 1 found, -1 gave up */
+	unsigned tries;
+	uint32_t o_pid, o_tgid, o_comm, o_tasks, o_mm, o_pgd;	/* byte offsets: task_struct pid, tgid, comm, the list `tasks`, `mm`; mm_struct pgd */
+	uint64_t base, init_pa;			/* the direct map's base; where the boot task is in guest memory */
+} W;
+
+struct task { char comm[16]; int32_t pid, tgid; };
+
+static int
+streq(const char *a, const char *b)
+{
+	while (*a && *a == *b) {
+		a++;
+		b++;
+	}
+	return *a == *b;
+}
+
+/* a guest virtual address through the page tables the kernel itself uses: with page-table isolation the CR3 of user mode has no kernel
+ * mappings, but the two roots are the halves of one 8 KiB pair (kernel first) */
+static int
+kxlat(const struct sot_vm_run *r, uint64_t va, uint64_t *pa)
+{
+	struct sot_vm_run t = *r;
+
+	t.cr3 = r->cr3 & 0x000FFFFFFFFFF000ULL;
+	if (guest_gva_to_gpa(&t, va, pa) == 0)
+		return 0;
+	t.cr3 &= ~0x1000ULL;
+	return guest_gva_to_gpa(&t, va, pa);
+}
+
+/* ---- BTF ---- */
+static const uint8_t *btf_t, *btf_str;
+static uint32_t btf_strlen;
+
+static const char *
+bname(uint32_t off)
+{
+	return off < btf_strlen ? (const char *)btf_str + off : "";
+}
+
+/* the byte offset of member `want` in struct `id`, looking inside anonymous structs and unions; -1 if absent */
+static int64_t
+member_off(uint32_t id, const char *want, unsigned depth)
+{
+	const uint8_t *t;
+	uint32_t info, kind, vlen;
+
+	if (id == 0 || id >= BTF_MAXID || depth > 6)
+		return -1;
+	t = btf_t + tix[id];
+	info = *(const uint32_t *)(t + 4);
+	kind = (info >> 24) & 0x1F;
+	vlen = info & 0xFFFF;
+	if (kind != 4 && kind != 5)
+		return -1;
+	for (uint32_t k = 0; k < vlen; k++) {
+		const uint8_t *m = t + 12 + k * 12;
+		uint32_t mn = *(const uint32_t *)m, mt = *(const uint32_t *)(m + 4), mo = *(const uint32_t *)(m + 8) & ((info >> 31) ? 0xFFFFFFu : 0xFFFFFFFFu);
+
+		if (mn != 0 && streq(bname(mn), want))
+			return mo / 8;
+		if (mn == 0) {						/* an anonymous struct or union: its members count as ours */
+			uint32_t ty = mt;
+
+			for (unsigned g = 0; g < 8 && ty && ty < BTF_MAXID; g++) {	/* through typedef, volatile, const, restrict */
+				uint32_t ki = (*(const uint32_t *)(btf_t + tix[ty] + 4) >> 24) & 0x1F;
+
+				if (ki != 8 && ki != 9 && ki != 10 && ki != 11)
+					break;
+				ty = *(const uint32_t *)(btf_t + tix[ty] + 8);
+			}
+			{
+				int64_t r = member_off(ty, want, depth + 1);
+
+				if (r >= 0)
+					return r + mo / 8;
+			}
+		}
+	}
+	return -1;
+}
+
+/* index the type section and learn the offsets; 0 = all found */
+static int
+btf_parse(const uint8_t *base, const struct btf_hdr *h)
+{
+	const uint8_t *t = base + h->hdr_len + h->type_off, *te = t + h->type_len;
+	uint32_t id = 0, task_id = 0, mm_id = 0, task_vlen = 0, mm_vlen = 0;
+	int64_t o;
+
+	btf_t = t;
+	btf_str = base + h->hdr_len + h->str_off;
+	btf_strlen = h->str_len;
+	while (t + 12 <= te && id + 1 < BTF_MAXID) {
+		uint32_t name = *(const uint32_t *)t, info = *(const uint32_t *)(t + 4), kind = (info >> 24) & 0x1F, vlen = info & 0xFFFF, extra = 0;
+
+		id++;
+		tix[id] = (uint32_t)(t - btf_t);
+		switch (kind) {
+		case 1: case 14: case 17: extra = 4; break;
+		case 3: extra = 12; break;
+		case 4: case 5: case 15: case 19: extra = vlen * 12; break;
+		case 6: case 13: extra = vlen * 8; break;
+		default: break;
+		}
+		if (kind == 4 && streq(bname(name), "task_struct") && vlen > task_vlen) { task_id = id; task_vlen = vlen; }
+		if (kind == 4 && streq(bname(name), "mm_struct") && vlen > mm_vlen) { mm_id = id; mm_vlen = vlen; }
+		t += 12 + extra;
+	}
+	if (!task_id || !mm_id)
+		return -1;
+	if ((o = member_off(task_id, "pid", 0)) < 0) return -1;
+	W.o_pid = (uint32_t)o;
+	if ((o = member_off(task_id, "tgid", 0)) < 0) return -1;
+	W.o_tgid = (uint32_t)o;
+	if ((o = member_off(task_id, "comm", 0)) < 0) return -1;
+	W.o_comm = (uint32_t)o;
+	if ((o = member_off(task_id, "tasks", 0)) < 0) return -1;
+	W.o_tasks = (uint32_t)o;
+	if ((o = member_off(task_id, "mm", 0)) < 0) return -1;
+	W.o_mm = (uint32_t)o;
+	if ((o = member_off(mm_id, "pgd", 0)) < 0) return -1;
+	W.o_pgd = (uint32_t)o;
+	return 0;
+}
+
+/* look for the BTF blob in the kernel image around `anchor`, a guest physical address inside the image (the SYSRET instruction) */
+static int
+btf_locate(uint64_t anchor)
+{
+	uint64_t from = anchor > (32ULL << 20) ? anchor - (32ULL << 20) : 0, to = anchor + (160ULL << 20);
+
+	if (to > guest_ram_bytes)
+		to = guest_ram_bytes;
+	for (uint64_t a = from; a + sizeof(struct btf_hdr) < to; a++) {
+		const uint8_t *b = gpa_ptr(a, 2);
+		const struct btf_hdr *h;
+
+		if (b[0] != 0x9F || b[1] != 0xEB)
+			continue;
+		h = (const struct btf_hdr *)gpa_ptr(a, sizeof(*h));
+		if (h->ver != 1 || h->hdr_len != 24 || h->type_off != 0 || h->str_off != h->type_len || h->str_len == 0 || h->str_len > (32u << 20) ||
+		    h->type_len < 4096 || h->type_len > (64u << 20) || (h->type_len & 3) || a + h->hdr_len + h->type_len + h->str_len > guest_ram_bytes)
+			continue;
+		if (*(gpa_ptr(a + h->hdr_len + h->str_off, 1)) != 0)	/* the string section starts with the empty string */
+			continue;
+		if (btf_parse(gpa_ptr(a, h->hdr_len + h->type_len + h->str_len), h) == 0) {
+			sot_puts("vmi: BTF of the guest kernel at "); sot_puthex(a);
+			sot_puts(", task_struct pid/tgid/comm/tasks/mm at "); sot_puthex(W.o_pid); sot_puts("/"); sot_puthex(W.o_tgid); sot_puts("/");
+			sot_puthex(W.o_comm); sot_puts("/"); sot_puthex(W.o_tasks); sot_puts("/"); sot_puthex(W.o_mm); sot_puts(", mm_struct pgd at "); sot_puthex(W.o_pgd); sot_puts("\n");
+			return 0;
+		}
+	}
+	return -1;
+}
+
+/* ---- the boot task, the direct map, the list of tasks ---- */
+static int
+printable_name(const uint8_t *c)
+{
+	return c && c[0] > 0x20 && c[0] < 0x7F && c[1] >= 0x20 && c[1] < 0x7F;
+}
+
+static uint64_t
+rd64g(uint64_t pa)
+{
+	const uint8_t *q = gpa_ptr(pa, 8);
+
+	return q ? *(const uint64_t *)q : 0;
+}
+
+/* the task "swapper/0" (pid 0, no mm, a list of tasks that points into the direct map): where it is, and the base of the direct map under
+ * which the task that follows it has a readable name and a pid */
+static int
+tasks_find(void)
+{
+	static const char pat[] = "swapper/0";
+
+	for (uint64_t y = 0; y + 16 <= guest_ram_bytes; y += 8) {
+		const uint8_t *c = gpa_ptr(y, 16);
+		uint64_t x, next;
+
+		if (c == 0 || c[0] != 's' || c[8] != '0')
+			continue;
+		{
+			unsigned k = 0;
+
+			while (pat[k] && c[k] == (uint8_t)pat[k])
+				k++;
+			if (pat[k] || c[9] != 0)
+				continue;
+		}
+		if (y < W.o_comm)
+			continue;
+		x = y - W.o_comm;
+		if (x + W.o_tasks + 16 > guest_ram_bytes || *(const int32_t *)gpa_ptr(x + W.o_pid, 4) != 0 || rd64g(x + W.o_mm) != 0)
+			continue;
+		next = rd64g(x + W.o_tasks);
+		if (next < 0xFFFF800000000000ULL)
+			continue;
+		for (uint64_t b = next & ~0x3FFFFFFFULL; b >= 0xFFFF800000000000ULL && next - b < guest_ram_bytes; b -= 0x40000000ULL) {
+			uint64_t t = next - W.o_tasks - b;			/* the next task's place in guest memory */
+			int32_t pid;
+
+			if (t + W.o_comm + 16 > guest_ram_bytes)
+				continue;
+			pid = *(const int32_t *)gpa_ptr(t + W.o_pid, 4);
+			if (pid > 0 && pid < 4194304 && printable_name(gpa_ptr(t + W.o_comm, 16))) {
+				W.init_pa = x;
+				W.base = b;
+				sot_puts("vmi: boot task at "); sot_puthex(x); sot_puts(", direct map at "); sot_puthex(b); sot_puts("\n");
+				return 0;
+			}
+		}
+	}
+	return -1;
+}
+
+#define NWHO	128
+static struct { uint64_t cr3; struct task t; } who[NWHO];
+static unsigned nwho;
+
+/* the task behind an address space: the one on the list whose mm->pgd is this CR3 (PTI: the user root is the second half of the pair) */
+static int
+find_task(const struct sot_vm_run *r, struct task *out)
+{
+	uint64_t want = r->cr3 & 0x000FFFFFFFFFF000ULL, x = W.init_pa;
+
+	for (unsigned i = 0; i < nwho && i < NWHO; i++)
+		if (who[i].cr3 == want) {
+			*out = who[i].t;
+			return 0;
+		}
+	if (W.state != 1)
+		return -1;
+	for (unsigned n = 0; n < 16384; n++) {
+		uint64_t next = rd64g(x + W.o_tasks), t, mm, pgd;
+
+		if (next < W.base || (t = next - W.base - W.o_tasks) + W.o_comm + 16 > guest_ram_bytes)
+			return -1;
+		if (t == W.init_pa)
+			break;
+		x = t;
+		mm = rd64g(x + W.o_mm);
+		if (mm < W.base || mm - W.base + W.o_pgd + 8 > guest_ram_bytes)
+			continue;						/* a kernel thread */
+		pgd = rd64g(mm - W.base + W.o_pgd);
+		if (pgd >= W.base && ((pgd - W.base) & ~0x1FFFULL) == (want & ~0x1FFFULL)) {
+			struct task k;
+
+			k.pid = *(const int32_t *)gpa_ptr(x + W.o_pid, 4);
+			k.tgid = *(const int32_t *)gpa_ptr(x + W.o_tgid, 4);
+			for (unsigned i = 0; i < 16; i++)
+				k.comm[i] = (char)*gpa_ptr(x + W.o_comm + i, 1);
+			k.comm[15] = 0;
+			who[nwho % NWHO].cr3 = want;
+			who[nwho % NWHO].t = k;
+			nwho++;
+			*out = k;
+			return 0;
+		}
+	}
+	return -1;
+}
+
 struct pend {
 	uint64_t cr3, ret, nr, a[6];
-	int used;
+	int used, has_task;
+	struct task task;
 };
 
 /* the names of address spaces */
@@ -197,10 +480,21 @@ print_call(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64
 
 	ll = 0;
 	lput("sys: ");
-	lput(proc_name(p->cr3));
-	lput("[");
-	lhex(p->cr3);
-	lput("] ");
+	if (p->has_task) {						/* who, from the guest kernel's own structures */
+		lput(p->task.comm[0] ? p->task.comm : "?");
+		lput("[");
+		lnum(p->task.tgid);
+		if (p->task.pid != p->task.tgid) {
+			lput(":");
+			lnum(p->task.pid);
+		}
+		lput("] ");
+	} else {
+		lput(proc_name(p->cr3));
+		lput("[");
+		lhex(p->cr3);
+		lput("] ");
+	}
 	if (p->nr < NNAMES && lx_name[p->nr])
 		lput(lx_name[p->nr]);
 	else {
@@ -260,6 +554,7 @@ trace_ud(const struct sot_vm_run *r)
 			trace_lost++;
 		}
 		p->used = 1;
+		p->has_task = find_task(r, &p->task) == 0;
 		p->cr3 = cr3;
 		p->ret = r->rip + 2;
 		p->nr = r->gpr[0];
@@ -276,10 +571,24 @@ trace_ud(const struct sot_vm_run *r)
 		return SOT_VM_UD_SYSCALL;
 	}
 	if (cpl == 0 && c[0] == 0x48 && c[1] == 0x0F && c[2] == 0x07) {	/* SYSRETQ */
+		static uint64_t next_try = 0;				/* once the guest has run user code for a while, find its kernel's BTF (a few tries) */
+
+		if (W.state == 0 && trace_returns >= next_try) {
+			uint64_t pa;
+
+			if (kxlat(r, r->rip, &pa) == 0 && btf_locate(pa) == 0 && tasks_find() == 0) {
+				W.state = 1;
+			}
+			else if (++W.tries >= 3)
+				W.state = -1;
+			next_try = trace_returns + 3000;
+		}
 		for (unsigned k = 0; k < sizeof(pend) / sizeof(pend[0]); k++) {
 			struct pend *p = &pend[(pend_next - 1 - k) % (sizeof(pend) / sizeof(pend[0]))];
 
 			if (p->used && p->cr3 == cr3 && p->ret == r->gpr[1]) {	/* rcx: where it returns to */
+				if (!p->has_task)
+					p->has_task = find_task(r, &p->task) == 0;	/* the BTF was found at this very return: name the call now */
 				print_call(r, p, 1, r->gpr[0]);
 				if (p->nr == 59 || p->nr == 322)	/* an execve that came back failed: it started nothing */
 					exec_pending[0] = 0;

@@ -25,7 +25,7 @@ puertos, MMIO) y unas pocas instrucciones (CPUID, MSR, HLT).  Para traer al invi
 | # | Qué | Mecanismo | Dónde |
 |---|---|---|---|
 | 1 | **Syscalls de un Linux invitado** (número, argumentos, retorno, CR3) | `EFER.SCE` apagado en el EFER real, mostrado encendido; `SYSCALL` y `SYSRET` dan `#UD`, que se intercepta; el monitor decodifica y el kernel emula la instrucción | SVM: hecho.  VMX: pendiente (EFER tiene que dejar de pasar sin salida) |
-| 2 | **Quién**: proceso e hilo de cada evento | salidas en escrituras de CR3; lectura de `task_struct` (Linux) y `EPROCESS`/`ETHREAD` (Windows) desde `gs:` del invitado | VMM |
+| 2 | **Quién**: proceso e hilo de cada evento | lectura de `task_struct` (Linux, con el BTF del propio kernel) y `EPROCESS`/`ETHREAD` (Windows) | VMM |
 | 3 | **Windows**: syscalls con nombre | los números de `Nt*` de la build, leídos del `ntdll.dll` del propio invitado (daVE ya los conoce) | VMM |
 | 4 | **Integridad**: código nuevo en el kernel, páginas escritas y ejecutadas | permisos en NPT/EPT (salida al ejecutar o escribir páginas vigiladas) | kernel (bits) + VMM (política) |
 | 5 | **Contención**: red del invitado por el fabric de sotOs, pausa, recorte, políticas por proceso | un dispositivo de red en el VMM detrás del egress de sotOs; las decisiones de fases 1-4 como entradas de la política | VMM + orch |
@@ -67,3 +67,28 @@ Medido con `TRACE=1 build_vmm.sh <bzImage>` sobre un Linux 6.18 (Alpine `virt`),
 `uname`, `mount`, `read("/proc/cpuinfo")` con sus retornos, y sigue viendo `hypervisor=0`; `qemu_test.sh` con `LINUX_BZIMAGE`: 90 OK. De las
 dos pasadas, cada una tuvo un FAIL distinto e intermitente (el costo de la salida 416 > 300 ticks; un log sin «Linux version 6.»); 6 arranques
 seguidos del invitado dan lo mismo, así que es ruido del entorno.  En AMD no se pudo probar aquí (no hay hardware): lo de SVM es de la otra rama.
+
+## Fase 2 en Linux: quién hace cada syscall (2026-11-12)
+
+Hecha entera en el VMM (`vmm_trace.c`), sin tocar el kernel de sotKernel.  Cada línea de la traza sale con el proceso y su pid: `sys: systemd-udevd[120] openat(...)`.
+
+**Cómo**, sin agente en el invitado ni archivo de símbolos:
+1. Al primer retorno de syscall el VMM busca en la memoria del invitado el **BTF** del kernel (la cabecera `0xEB9F`, en una ventana alrededor de
+   la instrucción `SYSRET`, que está en la imagen) e indexa sus tipos.  De `task_struct` y `mm_struct` salen, con miembros dentro de structs
+   anónimos, los offsets de `pid`, `tgid`, `comm`, `tasks`, `mm` y `pgd`.
+2. Busca la tarea de arranque, la que se llama `swapper/0` (pid 0, sin `mm`): su lista `tasks` apunta a la primera tarea de usuario, y de ese puntero
+   sale la **base del mapa directo** (aleatoria, múltiplo de 1 GiB: `0xffff888000000000` en Alpine, `0xffff88b340000000` en Ubuntu).
+3. Para cada espacio de direcciones nuevo recorre la lista de tareas y toma la que tiene `mm->pgd` igual al CR3 (con PTI, la raíz de usuario es la
+   segunda mitad del par de 8 KiB).  El resultado queda por CR3; un `execve` crea un CR3 nuevo y por tanto una entrada nueva.
+
+**Medido**: Alpine 6.18 (14 de 14 syscalls nombradas: `init[1]`) y **Ubuntu Server 26.04 (kernel 7.0, PTI, systemd)** desde OVMF: 279 mil syscalls en
+los primeros minutos, ninguna sin nombre (`init[1]`, `udevadm[119]`, `systemd-udevd[120..134]`), y los pids que devuelve `clone` (69, 70, ...) son
+los de los procesos que aparecen después.
+
+**Lo que no se pudo y por qué**: la primera idea fue leer `current` por CPU (`KERNEL_GS_BASE` + el offset de `current_task`).  En Alpine el
+`KERNEL_GS_BASE` no es una dirección del mapa directo (es el área por-CPU menos el inicio de la sección por-CPU) y en Ubuntu 7.0 el BTF no trae
+`current_task` ni `this_cpu_off` (solo 442 variables por-CPU).  Recorrer la lista de tareas no depende de nada por-CPU.
+
+**Límites**: un proceso con varios hilos se ve con el pid de su líder (los hilos comparten CR3); un kernel sin BTF (`CONFIG_DEBUG_INFO_BTF=n`)
+cae al nombre por `execve` y el CR3 de antes; SMP: la lista es global, vale para cualquier CPU.  El código es el mismo en Intel y en AMD (no toca
+nada de la extensión), pero solo se probó en Intel.  Windows (`EPROCESS`) queda para la fase 3.
