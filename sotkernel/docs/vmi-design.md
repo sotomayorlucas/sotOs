@@ -52,4 +52,18 @@ modelo de amenazas (ocultar el costo) aplica igual que a CPUID.
 **Límites conocidos de la fase 1**: (1) syscalls de 32 bits (`int 0x80`, `SYSCALL` en modo compatible) no se ven; (2) un retorno
 que no sale por `SYSRETQ` (execve, señales, `IRET`) queda sin `= ret`; (3) un `ud2` en ring 3 se entrega como `#UD` (el
 monitor mira los bytes); (4) con KPTI el CR3 de usuario y el de kernel difieren (el cmdline del VMM usa `mitigations=off` y en
-AMD Linux no activa KPTI); (5) VMX: `trace_sys` se ignora hasta que se haga la fase 1 allí.
+AMD Linux no activa KPTI); (5) VMX: hecho el 2026-11-12 con el mismo contrato (ver abajo).
+
+## Fase 1 en VMX (2026-11-12)
+
+Mismo contrato que en SVM (`trace_sys`, `ud_action`, `SOT_VMEXIT_UD`), distinto mecanismo de bajo nivel (`core/arch/x86_64/vmx_vm.c`):
+con `trace_sys` el EFER del VMCS lleva `SCE = 0` y el bitmap de excepciones intercepta #UD (bit 6); como en VMX el EFER no tiene sombra, las
+lecturas y escrituras de EFER (MSR 0xC0000080) dejan de ser de paso y salen, y `efer_access` le devuelve al invitado el `SCE` que escribió.
+`SYSCALL`/`SYSRETQ` se emulan con STAR/LSTAR/SFMASK de la lista de MSR de entrada/salida (el invitado los escribe sin salir; la salida
+los guarda) y los segmentos del VMCS (CS `0xA09B`/`0xA0FB`, SS `0xC093`/`0xC0F3`; el CPL sale del DPL de SS).  Fuera de la traza, EFER vuelve a
+ser de paso y no cuesta nada.
+
+Medido con `TRACE=1 build_vmm.sh <bzImage>` sobre un Linux 6.18 (Alpine `virt`), KVM: el init imprime `open("/dev/kmsg")`, `write(...)`,
+`uname`, `mount`, `read("/proc/cpuinfo")` con sus retornos, y sigue viendo `hypervisor=0`; `qemu_test.sh` con `LINUX_BZIMAGE`: 90 OK. De las
+dos pasadas, cada una tuvo un FAIL distinto e intermitente (el costo de la salida 416 > 300 ticks; un log sin «Linux version 6.»); 6 arranques
+seguidos del invitado dan lo mismo, así que es ruido del entorno.  En AMD no se pudo probar aquí (no hay hardware): lo de SVM es de la otra rama.

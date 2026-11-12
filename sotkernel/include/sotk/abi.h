@@ -267,7 +267,7 @@ struct sot_vm_run {
 	 * SOT_VMEXIT_INTR.  An interrupt `inject` waits while its class is not above the priority. */
 	int32_t		tpr, irr_cls;
 	/* in: 1 = intercept the guest's system calls (SOT_VMEXIT_UD); in: how to complete the SOT_VMEXIT_UD the last run returned (SOT_VM_UD_*).
-	 * The guest keeps seeing EFER.SCE as it set it.  Served by the SVM module; the VMX module ignores trace_sys for now. */
+	 * The guest keeps seeing EFER.SCE as it set it.  Served by the SVM and the VMX modules. */
 	uint32_t	trace_sys, ud_action;
 };
 

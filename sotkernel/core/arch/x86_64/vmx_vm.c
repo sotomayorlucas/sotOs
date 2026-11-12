@@ -53,6 +53,8 @@ static struct {
 	int intr_set, pt;		/* pt: the VMX preemption timer is available */
 	uint32_t pt_shift;
 	int window;
+	int trace, ud_pending;		/* trace: system calls exit (#UD); ud_pending: the monitor owes an ud_action (docs/vmi-design.md) */
+	uint64_t guest_sce;		/* EFER.SCE as the guest set it; the real one is clear while tracing */
 	int io_pending;
 	uint32_t io_size, io_in, io_len, io_str, io_asz;
 	uint8_t guest_fpu[512] __attribute__((aligned(16)));
@@ -88,6 +90,54 @@ clear_msr_bit(uint32_t msr, int write)
 	uint32_t off = (msr >= 0xC0000000u ? 1024 : 0) + (write ? 2048 : 0), bit = msr & 0x1FFF;
 
 	vm.msr_bitmap[off + bit / 8] &= (uint8_t)~(1u << (bit % 8));
+}
+
+static void
+set_msr_bit(uint32_t msr, int write)
+{
+	uint32_t off = (msr >= 0xC0000000u ? 1024 : 0) + (write ? 2048 : 0), bit = msr & 0x1FFF;
+
+	vm.msr_bitmap[off + bit / 8] |= (uint8_t)(1u << (bit % 8));
+}
+
+#define EFER_SCE	(1ULL << 0)
+#define EFER_LMA	(1ULL << 10)
+#define EFER_GUEST	((1ULL << 0) | (1ULL << 8) | (1ULL << 11))	/* SCE, LME, NXE: what a guest may write (LMA is the CPU's) */
+
+/* While tracing, the real EFER.SCE is clear (SYSCALL and SYSRET fault with #UD, which exits) and the guest's reads and writes of EFER
+ * exit so it keeps seeing the SCE it set.  Off, EFER is a passthrough MSR again. */
+static void
+trace_set(int on)
+{
+	uint64_t e = vmread(F_G_EFER);
+
+	vm.trace = on;
+	if (on) {
+		set_msr_bit(0xC0000080, 0);
+		set_msr_bit(0xC0000080, 1);
+		vmwrite(F_G_EFER, e & ~EFER_SCE);
+	} else {
+		clear_msr_bit(0xC0000080, 0);
+		clear_msr_bit(0xC0000080, 1);
+		vmwrite(F_G_EFER, (e & ~EFER_SCE) | vm.guest_sce);
+	}
+}
+
+/* the guest's EFER, as it may see and set it */
+static int
+efer_access(int write, uint64_t *v)
+{
+	uint64_t cur = vmread(F_G_EFER);
+
+	if (!write) {
+		*v = (cur & ~EFER_SCE) | vm.guest_sce;
+		return 1;
+	}
+	if (*v & ~(EFER_GUEST | EFER_LMA))
+		return 0;						/* a reserved bit, or a feature CPUID does not offer: #GP */
+	vm.guest_sce = *v & EFER_SCE;
+	vmwrite(F_G_EFER, (*v & EFER_GUEST & ~EFER_SCE) | (cur & EFER_LMA) | (vm.trace ? 0 : vm.guest_sce));
+	return 1;
 }
 
 /* The guest touches these MSRs without an exit: the CPU swaps them (VMCS fields, or the entry/exit lists), so they are real. */
@@ -272,7 +322,8 @@ state_to_vmcs(const struct sot_vm_state *s)
 	vmwrite(F_G_CR0, (s->cr0 | (rdmsr(0x486) & ~0x80000001ULL)) & rdmsr(0x487));	/* PE and PG are free: the guest is unrestricted */
 	vmwrite(F_G_CR3, s->cr3);
 	vmwrite(F_G_CR4, fixed(s->cr4, 0x488, 0x489));
-	vmwrite(F_G_EFER, s->efer);
+	vm.guest_sce = s->efer & EFER_SCE;
+	vmwrite(F_G_EFER, (s->efer & ~EFER_SCE) | (vm.trace ? 0 : vm.guest_sce));
 	vmwrite(F_G_DR7, 0x400);
 	for (int n = 0; n < 8; n++, sg++) {
 		vmwrite(G_SEL(n), sg->sel);
@@ -308,7 +359,7 @@ state_from_vmcs(struct sot_vm_state *s)
 	s->cr2 = vm.cr2;
 	s->cr3 = vmread(F_G_CR3);
 	s->cr4 = vmread(F_G_CR4);
-	s->efer = vmread(F_G_EFER);
+	s->efer = (vmread(F_G_EFER) & ~EFER_SCE) | vm.guest_sce;
 	for (int n = 0; n < 8; n++, sg++) {
 		sg->sel = (uint16_t)vmread(G_SEL(n));
 		sg->base = vmread(G_BASE(n));
@@ -332,11 +383,51 @@ fill_state(struct sot_vm_run *run)
 	run->cr0 = vmread(F_G_CR0);
 	run->cr3 = vmread(F_G_CR3);
 	run->cr4 = vmread(F_G_CR4);
-	run->efer = vmread(F_G_EFER);
+	run->efer = (vmread(F_G_EFER) & ~EFER_SCE) | vm.guest_sce;
 	run->instr_len = (uint32_t)vmread(F_INSTR_LEN);
 	run->cs_ar = (uint32_t)vmread(G_AR(1));
 	for (int i = 0; i < 16; i++)
 		run->gpr[i] = gmap[i] >= 0 ? g[gmap[i]] : vmread(F_G_RSP);
+}
+
+/* SYSCALL in 64-bit mode, as the CPU does it (SDM vol. 2): the return address and the flags to RCX and R11, CS and SS from STAR[47:32],
+ * RIP from LSTAR, the flags masked by SFMASK, CPL 0.  The guest's STAR, LSTAR and SFMASK are in the entry/exit list (indexes 0, 1, 3). */
+static void
+emul_syscall(void)
+{
+	uint64_t star = vm.guest_msr[0].val, fl = vmread(F_G_RFLAGS);
+	uint16_t sel = (uint16_t)((star >> 32) & 0xFFFC);
+
+	vm.g.rcx = vmread(F_G_RIP) + 2;					/* 0F 05 */
+	vm.g.r11 = fl & ~(1ULL << 16);
+	vmwrite(G_SEL(1), sel);
+	vmwrite(G_AR(1), 0xA09B);					/* 64-bit code, DPL 0 */
+	vmwrite(G_BASE(1), 0);
+	vmwrite(G_LIMIT(1), 0xFFFFFFFFu);
+	vmwrite(G_SEL(2), (uint16_t)(sel + 8));
+	vmwrite(G_AR(2), 0xC093);					/* data, DPL 0 */
+	vmwrite(G_BASE(2), 0);
+	vmwrite(G_LIMIT(2), 0xFFFFFFFFu);
+	vmwrite(F_G_RIP, vm.guest_msr[1].val);
+	vmwrite(F_G_RFLAGS, (fl & ~vm.guest_msr[3].val & ~(1ULL << 16)) | 2);
+}
+
+/* SYSRETQ: back to 64-bit ring 3 at RCX with the flags in R11; CS = STAR[63:48] + 16, SS = STAR[63:48] + 8, both RPL 3 */
+static void
+emul_sysret(void)
+{
+	uint16_t base = (uint16_t)(vm.guest_msr[0].val >> 48);
+
+	vmwrite(G_SEL(1), (uint16_t)((base + 16) | 3));
+	vmwrite(G_AR(1), 0xA0FB);					/* 64-bit code, DPL 3 */
+	vmwrite(G_BASE(1), 0);
+	vmwrite(G_LIMIT(1), 0xFFFFFFFFu);
+	vmwrite(G_SEL(2), (uint16_t)((base + 8) | 3));
+	vmwrite(G_AR(2), 0xC0F3);					/* data, DPL 3 */
+	vmwrite(G_BASE(2), 0);
+	vmwrite(G_LIMIT(2), 0xFFFFFFFFu);
+	vmwrite(F_G_RIP, vm.g.rcx);
+	vmwrite(F_G_RFLAGS, (vm.g.r11 & 0x3C7FD7) | 2);
 }
 
 static int64_t
@@ -350,7 +441,18 @@ vm_run(uint64_t uptr)
 		return -SOT_EINVAL;
 	if (copy_from_user(&run, uptr, sizeof(run)) != 0)
 		return -SOT_EFAULT;
-	vmwrite(F_EXC_BITMAP, run.step_int3 ? 1u << 3 : 0);
+	if ((run.trace_sys != 0) != vm.trace)			/* tracing on or off: the real SCE follows */
+		trace_set(run.trace_sys != 0);
+	vmwrite(F_EXC_BITMAP, (run.step_int3 ? 1u << 3 : 0) | (vm.trace ? 1u << 6 : 0));
+	if (vm.ud_pending) {					/* the #UD the last run returned, as the monitor read it */
+		if (run.ud_action == SOT_VM_UD_SYSCALL)
+			emul_syscall();
+		else if (run.ud_action == SOT_VM_UD_SYSRET)
+			emul_sysret();
+		else
+			inject_exc(6, 0);
+		vm.ud_pending = 0;
+	}
 	if (run.io_done && vm.io_pending) {
 		uint64_t m = vm.io_size == 1 ? 0xFFULL : vm.io_size == 2 ? 0xFFFFULL : 0xFFFFFFFFULL;
 
@@ -504,7 +606,18 @@ vm_run(uint64_t uptr)
 			vm.intr_set = 0;
 		}
 		switch ((uint32_t)reason & 0xFFFF) {
-		case 0:							/* an exception the bitmap asks for: #BP only; stepped over */
+		case 0:							/* an exception the bitmap asks for: #BP (stepped over) or, while tracing, #UD */
+			if ((vmread(F_INTR_INFO) & 0xFF) == 6) {
+				if (!vm.trace) {
+					inject_exc(6, 0);
+					cpu_exits++;
+					continue;
+				}
+				run.reason = SOT_VMEXIT_UD;		/* a SYSCALL or SYSRET, or a real #UD: the monitor reads which */
+				vm.ud_pending = 1;
+				fill_state(&run);
+				break;
+			}
 			advance();
 			cpu_exits++;
 			continue;
@@ -527,7 +640,7 @@ vm_run(uint64_t uptr)
 		case 31: {
 			uint64_t v;
 
-			if (vm_rdmsr((uint32_t)vm.g.rcx, &v, vm.offset)) {
+			if ((uint32_t)vm.g.rcx == 0xC0000080 ? efer_access(0, &v) : vm_rdmsr((uint32_t)vm.g.rcx, &v, vm.offset)) {
 				vm.g.rax = (uint32_t)v;
 				vm.g.rdx = v >> 32;
 				advance();
@@ -539,7 +652,8 @@ vm_run(uint64_t uptr)
 			continue;
 		}
 		case 32: {
-			int w = vm_wrmsr((uint32_t)vm.g.rcx, (vm.g.rdx << 32) | (uint32_t)vm.g.rax, &vm.offset);
+			uint64_t wv = (vm.g.rdx << 32) | (uint32_t)vm.g.rax;
+			int w = (uint32_t)vm.g.rcx == 0xC0000080 ? efer_access(1, &wv) : vm_wrmsr((uint32_t)vm.g.rcx, wv, &vm.offset);
 
 			if (w == 2)
 				vmwrite(F_TSC_OFFSET, vm.offset);
