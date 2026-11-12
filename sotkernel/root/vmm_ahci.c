@@ -190,6 +190,7 @@ d2h(struct port *q, uint8_t status, uint8_t err, int atapi)
 }
 
 /* an ATA disk's commands: IDENTIFY, the DMA reads and writes (28- and 48-bit), flush, and the housekeeping a driver sends */
+uint32_t ahci_wlog2[160][6], ahci_wn2;				/* the disk's writes only: cmd, lba, count */
 uint32_t ahci_dlog[64][3], ahci_dn;				/* the disk port's commands: cmd, lba, count */
 
 static void
@@ -248,6 +249,16 @@ run_ata(struct port *q, uint32_t *h, uint64_t ct, const uint8_t *t, unsigned prd
 		if (lba + cnt > cap || prdt_xfer(ct, prdtl, lba * 512, (uint64_t)cnt * 512, wr, 1, &got) != 0) {
 			d2h(q, 0x51, 0x04, 0);				/* aborted */
 			break;
+		}
+		if (wr) {
+			ahci_wlog2[ahci_wn2 % 160][0] = cmd; ahci_wlog2[ahci_wn2 % 160][1] = (uint32_t)lba; ahci_wlog2[ahci_wn2 % 160][2] = cnt;
+			{
+				const uint32_t *e = (const uint32_t *)gp(ct + 0x80, 16);
+				const uint32_t *dd = e ? (const uint32_t *)gp(e[0] | (uint64_t)e[1] << 32, 8) : 0;
+
+				ahci_wlog2[ahci_wn2 % 160][3] = e ? e[0] : 0; ahci_wlog2[ahci_wn2 % 160][4] = dd ? dd[0] : 0; ahci_wlog2[ahci_wn2 % 160][5] = prdtl;
+			}
+			ahci_wn2++;
 		}
 		if (wr)
 			ahci_dsk_wr += cnt;

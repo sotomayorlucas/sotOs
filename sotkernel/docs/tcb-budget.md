@@ -678,3 +678,9 @@ dispositivos ISA), lo que primero entregue un dato.
   «This partition is too small. Make the size of this partition at least 8936 MB» (y antes, sin la escritura de respaldo, 0x80070057); en el primer
   sector de esa particion hay datos que no son un sector de arranque FAT. Sospecha: la ruta de escritura (comprobar contenido contra lo que Windows
   envia) o un comando que se aborta; el informe de depuracion lista los ultimos 64 comandos del disco (los no implementados llevan el bit 0x100).
+
+## Windows 10 instalado y arrancado (2026-11-12)
+
+Setup particionando y formateando el disco AHCI por su cuenta no terminaba (0x80070057; el primer sector de la ESP quedaba con datos de memoria y la partición NTFS no se creaba). El camino que funciona: `tools/make_target_disk.sh` arma en el host el GPT con la ESP FAT32, el MSR y una partición NTFS, y Setup solo elige esa partición y copia.
+
+Medido con ese disco: Copying Windows files, Getting files ready, Installing features, Installing updates y Finishing up pasan; Windows pide el reinicio (el VMM termina con «the guest asked for a reset: done», sotKernel se detiene en el `hlt` de `kmain`), y volver a lanzar la VM con el mismo disco y un CD vacío (`ISO=<archivo vacío>`) arranca Windows desde `EFI\BOOT\BOOTX64.EFI` de la ESP: «Getting ready» y la pantalla de región del OOBE. La imagen crece a unos 8 GB. Abierto: el formato por Setup (probable causa: una consulta de geometría/alineación del disco que mi AHCI responde mal); el reinicio del VMM no es un reinicio de la máquina, hay que relanzar.
