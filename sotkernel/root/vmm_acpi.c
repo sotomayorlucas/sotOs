@@ -136,9 +136,11 @@ dev_pnp(uint8_t *o, const char *nm, uint32_t hid, int uid, const uint8_t *crs, u
 
 #define EISA_PNP0501	0x0105D041u	/* a 16550 */
 
-/* the four tables laid out in blk; every pointer in them is gpa + offset (gpa = 0: the firmware's table loader adds the base) */
+/* the four tables laid out in blk; every pointer in them is gpa + offset (gpa = 0: the firmware's table loader adds the base).
+ * hw_reduced: a machine with no ACPI fixed hardware (no PM timer, no HPET).  fw: a firmware places the tables and patches the DSDT and
+ * FACS pointers itself; with no firmware (a Linux booted directly) the FADT carries them. */
 static void
-tables(uint8_t *blk, uint64_t gpa, int hw_reduced, uint32_t pm_base)
+tables(uint8_t *blk, uint64_t gpa, int hw_reduced, int fw, uint32_t pm_base)
 {
 	uint8_t *xsdt = blk + TBL_XSDT, *fadt = blk + TBL_FADT, *madt = blk + TBL_MADT, *dsdt = blk + TBL_DSDT;
 	unsigned flen;
@@ -232,7 +234,7 @@ tables(uint8_t *blk, uint64_t gpa, int hw_reduced, uint32_t pm_base)
 	flen = hw_reduced ? 276 : 244;						/* a PC's FADT is the ACPI 3.0 one QEMU gives (revision 3, 244 bytes): the firmware accepts it */
 	header(fadt, "FACP", flen, hw_reduced ? 6 : 3);
 	memset(fadt + 36, 0, flen - 36);
-	if (hw_reduced)								/* the firmware path leaves DSDT and FACS to the firmware (see acpi_fwcfg): a pointer patched inside the FADT would need a checksum the loader's script does not get right */
+	if (hw_reduced || !fw)							/* the firmware path leaves DSDT and FACS to the firmware (see acpi_fwcfg): a pointer patched inside the FADT would need a checksum the loader's script does not get right */
 		*(uint32_t *)(fadt + 40) = gpa + TBL_DSDT;
 	*(uint16_t *)(fadt + 46) = 9;
 	if (hw_reduced) {
@@ -272,31 +274,33 @@ tables(uint8_t *blk, uint64_t gpa, int hw_reduced, uint32_t pm_base)
 		memcpy(f, "FACS", 4);
 		*(uint32_t *)(f + 4) = 64;
 		f[32] = 2;								/* version */
+		if (!fw)
+			*(uint32_t *)(fadt + 36) = (uint32_t)(gpa + TBL_FACS);		/* FIRMWARE_CTRL */
 	}
 	checksum(fadt, flen, 9);
 
-	/* RSDT: the same, 32-bit (a loader that wants an RSDP's rsdt_address finds one); a PC's also lists the HPET */
+	/* RSDT: the same, 32-bit (a loader that wants an RSDP's rsdt_address finds one).  Both list the HPET: a PC has one, and on AMD a Linux
+	 * guest needs it -- with no CPUID leaf 0x15 there, the TSC is calibrated against the PIT, whose 15000-poll minimum a VM's port exits do not
+	 * reach, and the HPET is the reference it falls back to (on Intel the leaf gives the frequency and the HPET is one more clock source). */
 	{
-		unsigned ne = hw_reduced ? 2 : 3;
+		unsigned ne = 3;
 
 		header(blk + TBL_RSDT, "RSDT", 36 + 4 * ne, 1);
 		*(uint32_t *)(blk + TBL_RSDT + 36) = (uint32_t)(gpa + TBL_FADT);
 		*(uint32_t *)(blk + TBL_RSDT + 40) = (uint32_t)(gpa + TBL_MADT);
-		if (!hw_reduced)
-			*(uint32_t *)(blk + TBL_RSDT + 44) = (uint32_t)(gpa + TBL_HPET);
+		*(uint32_t *)(blk + TBL_RSDT + 44) = (uint32_t)(gpa + TBL_HPET);
 		checksum(blk + TBL_RSDT, 36 + 4 * ne, 9);
 
 		/* XSDT */
 		header(xsdt, "XSDT", 36 + 8 * ne, 1);
 		*(uint64_t *)(xsdt + 36) = gpa + TBL_FADT;
 		*(uint64_t *)(xsdt + 44) = gpa + TBL_MADT;
-		if (!hw_reduced)
-			*(uint64_t *)(xsdt + 52) = gpa + TBL_HPET;
+		*(uint64_t *)(xsdt + 52) = gpa + TBL_HPET;
 		checksum(xsdt, 36 + 8 * ne, 9);
 	}
 
 	/* HPET: one block, 64-bit counter, three timers; the MMIO model is in vmm_mmio.c */
-	if (!hw_reduced) {
+	{
 		uint8_t *h = blk + TBL_HPET;
 
 		header(h, "HPET", 56, 1);
@@ -337,7 +341,8 @@ rsdp_make(uint8_t *rsdp, uint64_t xsdt, uint32_t rsdt, int v2)
 uint64_t
 acpi_build(void)
 {
-	tables(ram + TBL_GPA, TBL_GPA, 1, 0x600);
+	pc_pm_preset(0x600);				/* what a firmware would have done: the PIIX4's PM block at 0x600, enabled */
+	tables(ram + TBL_GPA, TBL_GPA, 0, 0, 0x600);	/* a PC: the PM timer and the HPET (on AMD, Linux has no CPUID leaf to read the TSC rate from) */
 	rsdp_make(ram + RSDP_GPA, TBL_GPA, TBL_GPA + TBL_RSDT, 1);
 	return RSDP_GPA;
 }
@@ -388,7 +393,7 @@ acpi_fwcfg(void)
 	static const char T[] = "etc/acpi/tables", R[] = "etc/acpi/rsdp";
 	uint8_t *c;
 
-	tables(blob_tables, 0, 0, (unsigned long)(bios_img_end - bios_img) > 0x40000 ? 0xB000 : 0x600);	/* OVMF programs PMBA to 0xB000, SeaBIOS to 0x600 */
+	tables(blob_tables, 0, 0, 1, (unsigned long)(bios_img_end - bios_img) > 0x40000 ? 0xB000 : 0x600);	/* OVMF programs PMBA to 0xB000, SeaBIOS to 0x600 */
 	rsdp_make(blob_rsdp, TBL_XSDT, TBL_RSDT, 0);
 	blob_tables[TBL_FADT + 9] = 0;						/* the loader's ADD_CHECKSUM writes 0 - sum(range) with the old byte still in it: a field that carries its own sum comes out wrong */
 	blob_tables[TBL_RSDT + 9] = 0;

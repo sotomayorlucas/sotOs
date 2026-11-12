@@ -308,13 +308,39 @@ putreg(const struct sot_vm_run *r, unsigned reg, unsigned size, int rex, uint64_
 	return size == 4 ? v & 0xFFFFFFFFULL : v;			/* a 32-bit write clears the upper half */
 }
 
+/*
+ * The length of a ModRM-encoded instruction, for a CPU that does not report it: AMD's SVM gives no instruction length for a nested
+ * page fault (instr_len = 0), Intel's VMX does.  c[] holds the instruction's bytes from rip, `at` is the index of its ModRM byte
+ * (prefixes, REX and opcode come before it), `imm` is the size of the immediate that follows the operand (0, 1, 2 or 4).  The address
+ * size is 32 or 64 bits: the ModRM forms are the same for both (in 64-bit mode mod 00 r/m 101 is rip + disp32).  Returns the whole
+ * length, `at` included.
+ */
+static unsigned
+modrm_insn_len(const uint8_t *c, unsigned at, unsigned imm)
+{
+	unsigned mod = c[at] >> 6, rm = c[at] & 7, n = at + 1;		/* past the ModRM byte */
+
+	if (mod == 3)
+		return n + imm;						/* a register: nothing more */
+	if (rm == 4 && (c[n++] & 7) == 5 && mod == 0)
+		n += 4;							/* SIB with no base: disp32 */
+	if (mod == 0 && rm == 5)
+		n += 4;							/* disp32 (rip-relative in 64-bit mode) */
+	else if (mod == 1)
+		n += 1;
+	else if (mod == 2)
+		n += 4;
+	return n + imm;
+}
+
 int
 mmio_exit(const struct sot_vm_run *r, struct sot_vm_run *next)
 {
 	mmio_rip = r->rip;
 	uint8_t c[16];
-	unsigned i = 0, size, reg, dsz;
-	int opsz16 = 0, rex = 0, write = 0, ext = 0, sign = 0;
+	unsigned i = 0, size, reg, dsz, len, immsz = 0;
+	int opsz16 = 0, asz = 0, rex = 0, write = 0, ext = 0, sign = 0, moffs = 0;
+	int code64 = (r->cs_ar >> 13) & 1, code32 = !code64 && ((r->cs_ar >> 14) & 1);
 	uint8_t op, modrm;
 	uint64_t gpa = r->gpa, v;
 
@@ -322,12 +348,14 @@ mmio_exit(const struct sot_vm_run *r, struct sot_vm_run *next)
 	    (gpa >= 0xC0000000ULL && gpa < 0x100000000ULL)))
 		return -1;
 	memset(c, 0, sizeof(c));
-	if (fetch(r, c, 15) != 0 || r->instr_len == 0 || r->instr_len > 15)
+	if (fetch(r, c, 15) != 0 || r->instr_len > 15)
 		return -1;
 	for (;; i++) {
 		if (c[i] == 0x66)
 			opsz16 = 1;
-		else if (c[i] == 0x67 || c[i] == 0xF2 || c[i] == 0xF3 || c[i] == 0xF0 || c[i] == 0x2E || c[i] == 0x36 || c[i] == 0x3E ||
+		else if (c[i] == 0x67)
+			asz = 1;
+		else if (c[i] == 0xF2 || c[i] == 0xF3 || c[i] == 0xF0 || c[i] == 0x2E || c[i] == 0x36 || c[i] == 0x3E ||
 		    c[i] == 0x26 || c[i] == 0x64 || c[i] == 0x65)
 			;
 		else
@@ -357,8 +385,10 @@ mmio_exit(const struct sot_vm_run *r, struct sot_vm_run *next)
 		write = op >= 0xA2;
 		reg = 0;
 		modrm = 0;
+		moffs = 1;
 	} else if (op == 0xC6 || op == 0xC7) {
 		size = op == 0xC6 ? 1 : dsz;
+		immsz = size == 1 ? 1 : size == 2 ? 2 : 4;
 		write = 1;
 		modrm = c[i];
 		if (((modrm >> 3) & 7) != 0)
@@ -367,6 +397,18 @@ mmio_exit(const struct sot_vm_run *r, struct sot_vm_run *next)
 	} else {
 		goto unsupported;
 	}
+	if (r->instr_len)
+		len = r->instr_len;
+	else if (!code64 && !code32)
+		goto unsupported;				/* 16-bit code: its ModRM forms are another table, and no firmware does MMIO from it here */
+	else if (moffs)
+		len = i + (code64 ? (asz ? 4 : 8) : (asz ? 2 : 4));
+	else if (code32 && asz)
+		goto unsupported;				/* 16-bit addressing from 32-bit code */
+	else
+		len = modrm_insn_len(c, i, immsz);
+	if (len == 0 || len > 15)
+		goto unsupported;
 	memset(next, 0, sizeof(*next));
 	if (write) {
 		if (op == 0xC6 || op == 0xC7) {				/* the immediate is the last bytes of the instruction */
@@ -374,7 +416,7 @@ mmio_exit(const struct sot_vm_run *r, struct sot_vm_run *next)
 			uint64_t imm = 0;
 
 			for (unsigned k = 0; k < isz; k++)
-				imm |= (uint64_t)c[r->instr_len - isz + k] << (8 * k);
+				imm |= (uint64_t)c[len - isz + k] << (8 * k);
 			if (size == 8 && (imm & 0x80000000ULL))
 				imm |= 0xFFFFFFFF00000000ULL;
 			v = imm;
@@ -394,11 +436,11 @@ mmio_exit(const struct sot_vm_run *r, struct sot_vm_run *next)
 		next->wr_valid = 1;
 		next->wr_reg = reg;
 	}
-	next->rip_adv = r->instr_len;
+	next->rip_adv = len;
 	return 0;
 unsupported:
 	sot_puts("vmm: MMIO instruction not decoded, bytes");
-	for (unsigned k = 0; k < r->instr_len && k < 12; k++) {
+	for (unsigned k = 0; k < 12; k++) {
 		sot_puts(" ");
 		sot_puthex(c[k]);
 	}

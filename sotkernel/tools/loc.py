@@ -40,7 +40,7 @@ def srclist(name):
 
 srcs = srclist("KERNEL_SRCS") + (srclist("SELFTEST_SRCS") if a.full else [])
 # The VMX root module is optional and counted apart (docs/tcb-budget.md, amendment 2026-10-29): not in the base total.
-VMX_FILES = srclist("VMX_SRCS") + ["arch/x86_64/vmx.h", "arch/x86_64/vmx_priv.h"]
+VMX_FILES = srclist("VMX_SRCS") + ["arch/x86_64/vmx.h", "arch/x86_64/vmx_priv.h", "arch/x86_64/svm_priv.h", "arch/x86_64/vm_cpu.h"]
 headers = [p for p in root.rglob("*.h") if not p.name.startswith(("test_", "cbmc_")) and str(p.relative_to(root)) not in VMX_FILES]
 files = sorted(set([root / f for f in srcs] + headers))
 # K3 · module -> (cap, files).  Caps are docs/tcb-budget.md's table, re-based on 2026-10-29 with what was measured; the "objects"

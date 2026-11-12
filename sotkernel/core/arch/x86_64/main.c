@@ -116,6 +116,8 @@ void	mitigate_init(void);
 #ifdef SOTK_VMX
 void	vmx_selftest(void);
 void	vmx_vm_boot(void);
+void	svm_selftest(void);
+void	svm_vm_boot(void);
 #endif
 void	root_run(uint64_t ram_top);
 
@@ -254,8 +256,10 @@ kmain(uint64_t start_info)
 	ipc_selftest();
 #endif
 #ifdef SOTK_VMX
-	vmx_selftest();
+	vmx_selftest();				/* Intel; says it skipped on any other CPU */
 	vmx_vm_boot();
+	svm_selftest();				/* AMD; silent on any other CPU */
+	svm_vm_boot();
 #endif
 	cpu_clock_report("before the root task");
 	console_bench_freeze();

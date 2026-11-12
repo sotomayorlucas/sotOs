@@ -113,7 +113,14 @@ cmain(void)
 		put(", avx ");
 		put(has(buf, n, " avx") ? "present" : "absent");
 		flush();
+		put("<6>init: /proc/cpuinfo flags: svm ");		/* AMD's extension; a line of its own so the one above reads as it did */
+		put(has(buf, n, " svm") ? "PRESENT" : "absent");
+		flush();
 	}
+	cpuid(0x80000001u, r);
+	put("<6>init: CPUID 0x80000001:ECX svm=");
+	num((r[2] >> 2) & 1);
+	flush();
 	cpuid(1, r);
 	put("<6>init: CPUID.1:ECX hypervisor=");
 	num((r[2] >> 31) & 1);

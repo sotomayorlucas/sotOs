@@ -1,28 +1,41 @@
 /*
  * vmx_guest.S -- the guest vmx.c runs: a 64-bit program at guest-virtual 0x1000, with its stack at 0x2ff8.  It reports to the
- * host through VMCALL (eax = op): 1 = CPUID leaf 1 ecx (in ebx), 2 = CPUID leaf 0x40000000 eax (in ebx), 3 = the smallest
+ * host through VMCALL (eax = op): 1 = CPUID leaf 1 ecx (in ebx), 2 = CPUID leaf 0x40000000 eax (in ebx), (AMD only) 5 = CPUID 0x80000001 ecx, 3 = the smallest
  * `rdtsc; cpuid; rdtsc` it measured (min in rbx, sum in r8, max in r9, over VMX_SAMPLES samples), 4 = done.  The third report
  * is made three times: the host changes how it hides the VM exit's cost between them.
  */
 #include "vmx.h"
+#ifndef GUEST_SVM			/* svm_guest.S includes this file with GUEST_SVM: the same program, VMMCALL instead of VMCALL */
+#define HCALL		vmcall
+#define G_START		vmx_guest_start
+#define G_END		vmx_guest_end
+#endif
 	.intel_syntax noprefix
 	.text
 
-	.globl	vmx_guest_start, vmx_guest_end
-vmx_guest_start:
+	.globl	G_START, G_END
+G_START:
 	mov	eax, 1
 	xor	ecx, ecx
 	cpuid
 	mov	ebx, ecx
 	mov	eax, 1
-	vmcall
+	HCALL
 
 	mov	eax, 0x40000000
 	xor	ecx, ecx
 	cpuid
 	mov	ebx, eax
 	mov	eax, 2
-	vmcall
+	HCALL
+#ifdef GUEST_SVM
+	mov	eax, 0x80000001			/* 5 = CPUID 0x80000001 ecx (in ebx): bit 2 is SVM */
+	xor	ecx, ecx
+	cpuid
+	mov	ebx, ecx
+	mov	eax, 5
+	HCALL
+#endif
 
 	mov	r13d, 3				/* three measurements */
 phase:
@@ -53,11 +66,11 @@ sample:
 	jnz	sample
 	mov	rbx, r15
 	mov	eax, 3
-	vmcall
+	HCALL
 	dec	r13d
 	jnz	phase
 
 	mov	eax, 4
-	vmcall
+	HCALL
 	hlt
-vmx_guest_end:
+G_END:

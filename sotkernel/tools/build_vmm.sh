@@ -2,6 +2,8 @@
 # Build the VMM (root/vmm_main.c) with a Linux guest: a bzImage and the initramfs built from guest/init.c.
 #   build_vmm.sh <bzImage|-> [out.elf]        the VMM is the root task of a kernel built with SOTK_VMX=1
 #   BIOS=<bios.bin> build_vmm.sh - [out.elf]   boot SeaBIOS (and whatever it finds on the CD) instead of a Linux kernel
+#   INITRD=<cpio> build_vmm.sh <bzImage>        the Linux guest gets this initramfs instead of guest/init.c's (tools/run_linux.sh), with the
+#                                              VMM's one-hour leash for a guest driven by hand
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ARG="${1:?usage: build_vmm.sh <bzImage|-> [out.elf]}"
@@ -12,6 +14,7 @@ if [ -n "${BIOS:-}" ]; then BIOS_PATH="$(realpath "$BIOS")"; MODE_DEF=(-DVMM_MOD
 [ -n "${AUTOKEY:-}" ] && MODE_DEF+=(-DVMM_AUTOKEY)
 [ -n "${HOOKBIOS:-}" ] && MODE_DEF+=(-DVMM_HOOKBIOS)
 [ -n "${AHCI:-}" ] && MODE_DEF+=(-DVMM_AHCI)
+[ -n "${INITRD:-}" ] && MODE_DEF+=(-DVMM_INTERACTIVE)
 [ "${AHCI:-}" = only ] && MODE_DEF+=(-DVMM_AHCI_ONLY)	# AHCI=1: an AHCI controller beside the IDE; AHCI=only: instead of it
 OUT="${2:-/tmp/sotk-vmm.elf}"
 OBJ=$(mktemp -d); trap 'rm -rf "$OBJ"' EXIT
@@ -20,7 +23,7 @@ CF=(-target x86_64-unknown-none-elf -ffreestanding -fPIE -mno-red-zone -mno-sse 
 clang -target x86_64-unknown-none-elf -ffreestanding -fno-pic -fno-pie -nostdlib -static -fno-stack-protector -fno-builtin -O2 \
     -Wall -Wextra -Werror -mno-sse -mno-mmx -c guest/init.c -o "$OBJ/ginit.o"
 ld -static -nostdlib --build-id=none -o "$OBJ/ginit.elf" "$OBJ/ginit.o"
-python3 tools/make_initramfs.py "$OBJ/ginit.elf" "$OBJ/initrd.cpio"
+if [ -n "${INITRD:-}" ]; then cp "$INITRD" "$OBJ/initrd.cpio"; else python3 tools/make_initramfs.py "$OBJ/ginit.elf" "$OBJ/initrd.cpio"; fi
 clang "${CF[@]}" -c root/start.S -o "$OBJ/start.o"
 clang "${CF[@]}" "${MODE_DEF[@]}" -c root/vmm_main.c -o "$OBJ/vmm_main.o"
 for f in vmm_apic vmm_mmio vmm_acpi vmm_blk vmm_pc vmm_ide vmm_ahci; do clang "${CF[@]}" "${MODE_DEF[@]}" -c root/$f.c -o "$OBJ/$f.o"; done

@@ -52,12 +52,14 @@ static int64_t arena(uint64_t dst, uint64_t pages) { return sot_obj(SOT_OBJ_AREN
 static int64_t frame(uint64_t arena_slot, uint64_t pages, uint64_t dst) { return sot_obj(SOT_OBJ_RETYPE, arena_slot, SOT_T_FRAME, pages, dst); }
 
 /* ---- the console: COM1's transmitter, line by line ---- */
-#ifdef VMM_MODE_BIOS
-#define GUEST_SECS 3600		/* an installer is run by hand: no short leash */
+#if defined(VMM_MODE_BIOS) || defined(VMM_INTERACTIVE)
+#define GUEST_SECS 3600		/* an installer, or a shell, is run by hand: no short leash */
 #else
 #define GUEST_SECS 120
 #endif
-#ifdef VMM_MODE_BIOS
+#if defined(VMM_INTERACTIVE)
+#define HB_SECS 86400		/* a shell on the console: the monitor's own lines would land in the middle of it */
+#elif defined(VMM_MODE_BIOS)
 #define HB_SECS 3		/* a line every half minute is enough to see that the guest moves */
 #else
 #define HB_SECS 3
