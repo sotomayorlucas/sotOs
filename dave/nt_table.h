@@ -27,7 +27,7 @@
  *   · nuestra ntdll.dll (mingw-w64) llama por el ID interno · siempre correcto;
  *   · un binario que hace `syscall` crudo con un numero en rax —tecnica comun
  *     en malware para saltear hooks de userland— llega por
- *     seL4_Fault_UnknownSyscall con el numero de SU build.
+ *     sot_Fault_UnknownSyscall con el numero de SU build.
  *
  * El segundo camino necesita la tabla real.  Rellenarla de memoria haria que
  * daVE despachara la funcion EQUIVOCADA para una muestra que usa syscalls
@@ -220,6 +220,7 @@ void dave_nt_set_trace(dave_nt_trace_t trace, void *sink);
  * no existe.  Pasar NULL la devuelve a STUB · sirve para las pruebas y para
  * desactivar una implementacion sin borrarla. */
 int dave_nt_register(uint16_t id, dave_nt_handler_t fn);
+dave_nt_handler_t dave_nt_handler_of(uint16_t id);
 
 /* Despacha por ID interno. */
 uint32_t dave_nt_dispatch(void *ctx, uint16_t id, const uint64_t *args,

@@ -1,6 +1,6 @@
 # SOTOS vDSO build — host gcc, freestanding PIC shared object.
 #
-# Uses the HOST gcc (not the seL4 cross-compiler) to produce a
+# Uses the HOST gcc (not the sotKernel cross-compiler) to produce a
 # position-independent linux-vdso.so.1 stub that a real libc can
 # resolve __vdso_clock_gettime / __vdso_gettimeofday / … from.
 #

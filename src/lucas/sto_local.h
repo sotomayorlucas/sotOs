@@ -2,13 +2,13 @@
  * sotOs · sotFS-β · STO transaction tracker · IPC with an in-process fallback.
  *
  * WHAT THIS SAYS NOW, AND WHY IT CHANGED.  This header used to describe a
- * placeholder: "the STO server (src/sto/) runs in a separate seL4 image and its
+ * placeholder: "the STO server (src/sto/) runs in a separate sotKernel image and its
  * endpoint cap is not currently delegated to the lucas-orchestrator", with the
  * real thing "deferred" and a "future swap to real IPC" described as a one-line
  * change still to come.
  *
  * That swap happened.  orch_get_sto_ep() returns a live badged endpoint and
- * sto_local_begin/commit/abort take the seL4_Call path; a headless boot logs
+ * sto_local_begin/commit/abort take the sot_Call path; a headless boot logs
  * 133 transactions, every one of them tagged `(real IPC)`:
  *
  *   [sto] tx=1 BEGIN op=sotfs:install path=/welcome (real IPC)

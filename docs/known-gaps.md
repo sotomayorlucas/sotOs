@@ -698,6 +698,10 @@ The original finding follows.
 > broke the boot in a way that is *not* about I/O ports. What follows is what a
 > second attempt needs to know, so it does not rediscover any of it.
 >
+> **Fe de erratas (plano de gestión, Fase 2).** Los dos «hechos del kernel» de abajo son del kernel anterior. **sotKernel sí estrecha un cap de IOPort
+> por derivación** (`SOT_OBJ_IOPORT_MINT`, que rechaza ensancharlo) y **no exige rangos disjuntos**. Medido: `orch_spawn_mgmtd` estrecha el fragmento
+> `lo` a `0x2E8–0x2EF` y el kernel le niega los 12 puertos ajenos que `mgmtd` prueba al arrancar. Lo demás de esta nota se conserva por el razonamiento.
+>
 > **Two kernel facts fix the shape of any solution.** An IOPort cap cannot be
 > narrowed: seL4 has no derivation that shrinks its `[first,last]`, and mint
 > keeps the range — so every narrow cap must be born from

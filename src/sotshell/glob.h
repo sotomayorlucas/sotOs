@@ -9,7 +9,7 @@
 #define SOTSHELL_GLOB_H
 
 #include <stddef.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
 
 #define MAX_GLOB_EXPANSIONS 32
 #define MAX_GLOB_PATH_LEN 128
@@ -41,7 +41,7 @@ struct glob_result {
  * available for wildcard queries; the parser skips glob when its endpoint is 0.
  */
 int glob_expand(const char *pattern,
-    seL4_CPtr orch_ep,
+    sot_cap_t orch_ep,
     struct glob_result *result,
     char *buf,
     size_t bufsz);

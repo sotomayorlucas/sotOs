@@ -27,9 +27,9 @@ def run(argv):
 
 def compile_test(source, binary, fixture="operator_fs_test.c"):
     run(shlex.split(os.environ.get("CC", "cc")) + [
-        "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+        "-std=c11", "-DSOT_HOST_IPC=1", "-Wall", "-Wextra", "-Werror", "-O2",
         "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-        "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
+        "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"), "-I" + str(ROOT / "sotkernel" / "include"),
         "-I" + str(SOURCE), str(source), str(HERE / fixture),
         "-o", str(binary)])
 
@@ -118,9 +118,9 @@ class DemoCommandsTest(unittest.TestCase):
         sources = [*sorted((SOURCE / "demo").glob("*.c")),
                    SOURCE / "launch_pool.c", SOURCE / "launch_env.c"]
         run(shlex.split(os.environ.get("CC", "cc")) + [
-            "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+            "-std=c11", "-DSOT_HOST_IPC=1", "-Wall", "-Wextra", "-Werror", "-O2",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
+            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"), "-I" + str(ROOT / "sotkernel" / "include"),
             "-I" + str(SOURCE), *map(str, sources),
             str(HERE / "demo_test.c"), "-o", str(cls.binary)])
         cls.baseline = json.loads((HERE / "legacy-demos.json").read_text())
@@ -164,9 +164,9 @@ class DeferredLaunchTest(unittest.TestCase):
         sources = [SOURCE / name for name in
                    ("deferred_launch.c", "launch_pool.c", "launch_env.c")]
         run(shlex.split(os.environ.get("CC", "cc")) + [
-            "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+            "-std=c11", "-DSOT_HOST_IPC=1", "-Wall", "-Wextra", "-Werror", "-O2",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
+            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"), "-I" + str(ROOT / "sotkernel" / "include"),
             "-I" + str(SOURCE), *map(str, sources),
             str(HERE / "deferred_launch_test.c"), "-o", str(cls.binary)])
         cls.baseline = json.loads((HERE / "legacy-deferred-launch.json").read_text())
@@ -204,9 +204,9 @@ class ProcessEventsTest(unittest.TestCase):
         sources = [SOURCE / "anomaly_log.c", SOURCE / "procd_events.c",
                    ROOT / "src/procd/event_ring.c"]
         run(shlex.split(os.environ.get("CC", "cc")) + [
-            "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+            "-std=c11", "-DSOT_HOST_IPC=1", "-Wall", "-Wextra", "-Werror", "-O2",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
+            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"), "-I" + str(ROOT / "sotkernel" / "include"),
             "-I" + str(SOURCE), *map(str, sources),
             str(HERE / "events_test.c"), "-o", str(cls.binary)])
         cls.baseline = json.loads((HERE / "legacy-events.json").read_text())

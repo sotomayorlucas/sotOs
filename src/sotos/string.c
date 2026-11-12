@@ -17,7 +17,7 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  *
  * Vendored into sotOs 2026-05-22.  Renamed to sotos_strlcpy/sotos_strlcat
- * to avoid collisions with libc when libsel4muslcsys is linked; the
+ * to avoid collisions with libc when libsotmuslcsys is linked; the
  * <sotos/string.h> header re-aliases to the unprefixed names so call
  * sites read naturally.
  */

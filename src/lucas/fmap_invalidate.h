@@ -11,7 +11,7 @@
  *
  * La DECISION (que paginas, de que proceso) es aritmetica sobre tipos planos y
  * vive aca, con prueba de host.  La EJECUCION (desmapear en el vspace ajeno)
- * vive en handlers_mem.c, porque necesita seL4.  Esa division es a proposito:
+ * vive en handlers_mem.c, porque necesita sotKernel.  Esa division es a proposito:
  * la parte que se puede equivocar en silencio es la aritmetica, y es la que se
  * puede probar en un segundo sin arrancar la maquina.
  */

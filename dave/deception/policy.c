@@ -1,10 +1,11 @@
 /*
  * daVE · cadena de deception · el porque y el contrato estan en policy.h.
- * Sin dependencias de seL4: se compila igual dentro de daVE y en el host.
+ * Sin dependencias de sotKernel: se compila igual dentro de daVE y en el host.
  */
 #include "policy.h"
 #include "../nt/io.h"
 #include <string.h>
+#include "hw_persona.h"
 
 /* Escribe `n` bytes en la memoria de la caja que hizo la llamada.
  *
@@ -157,7 +158,9 @@ static uint32_t f_normal_machine(void *u, const dave_deception_ctx_t *ctx,
     if (!ctx->args || ctx->argc < 4) return st;
     if (ctx->args[0] != 0 /* SystemBasicInformation */) return st;
     if (ctx->args[2] < 64) return st;
-    uint8_t nproc = 8;
+    uint8_t nproc = u ? (uint8_t)*(const uint32_t *)u : 8;
+    uint64_t mask = (nproc >= 64) ? ~0ull : ((1ull << nproc) - 1);   /* ActiveProcessorsAffinityMask · coherente con la cuenta */
+    if (box_write(ctx, ctx->args[1] + 48, &mask, 8) != 0) return st;
     if (box_write(ctx, ctx->args[1] + 56, &nproc, 1) != 0) return st;
     return st;
 }
@@ -173,6 +176,8 @@ static uint32_t f_analyst_machine(void *u, const dave_deception_ctx_t *ctx,
     if (ctx->args[0] != 0) return st;
     if (ctx->args[2] < 64) return st;
     uint8_t nproc = 1;
+    uint64_t mask = 1;
+    if (box_write(ctx, ctx->args[1] + 48, &mask, 8) != 0) return st;
     if (box_write(ctx, ctx->args[1] + 56, &nproc, 1) != 0) return st;
     return st;
 }
@@ -211,54 +216,53 @@ static uint32_t f_yes_debugger(void *u, const dave_deception_ctx_t *ctx,
 struct timing_state { uint64_t tick; uint64_t step; };
 static struct timing_state g_clean_timing = { 0x1000000ull, 10000ull };
 
+/* LOS RELOJES SE SINCRONIZAN HACIA ADELANTE · `uptime_100ns` (lo mueve dormir y el planificador) y `qpc` (lo mueve consultarlo) son la
+ * misma magnitud: cada uno se lleva al maximo de los dos.  Antes la coherencia COPIABA uno sobre el otro segun quien preguntaba, y el
+ * QPC arrancaba en cero: la primera consulta borraba la hora de uptime inicial, y una consulta despues de un Sleep (antes de reescribir
+ * la pagina KUSER) hacia retroceder el reloj. */
+static void clocks_sync(dave_io_ctx_t *c)
+{
+    uint64_t freq = c->qpc_freq ? c->qpc_freq : 10000000ull;
+    uint64_t qd = (c->uptime_100ns / 10000000ull) * freq + ((c->uptime_100ns % 10000000ull) * freq) / 10000000ull;
+    if (c->qpc < qd) c->qpc = qd;
+    uint64_t ud = (c->qpc / freq) * 10000000ull + ((c->qpc % freq) * 10000000ull) / freq;
+    if (c->uptime_100ns < ud) c->uptime_100ns = ud;
+}
+
+/* RUIDO, NO OTRO RELOJ · el jitter SUMA una variacion chica (menos de 64 unidades) al valor real, y cada reloj es monotono.  Antes
+ * REEMPLAZABA el valor por un contador sintetico que arrancaba en cero y avanzaba un paso por consulta: el tick decia «encendida hace 0
+ * minutos», GlobalMemoryStatusEx devolvia su cache vacia (RAM 0: cachea si el tick < 1000), y Sleep(1500) duraba 107 ms de tick y 5 ms
+ * de QPC — el chequeo anti-sandbox de «Sleep acelerado» (medido con evadeprobe.exe).  Una defensa contra el reloj que delataba. */
 static uint32_t f_timing_jitter(void *u, const dave_deception_ctx_t *ctx,
                                 uint32_t st, uint64_t *out)
 {
     struct timing_state *s = u;
-    if (!s || !out) return st;
-    (void)ctx;
-    /* Avance determinista con una variacion chica · reproducible para el
-     * analisis, y sin el escalon perfecto que delata un contador sintetico. */
-    s->tick += s->step + (s->tick & 0x3F);
-    *out = s->tick;
+    if (!s || !out || !ctx || !ctx->box || !ctx->name) return st;
+    dave_io_ctx_t *c = ctx->box;
+    int kuser = ctx->name[0] == 'K';
+    int qpc = ctx->name[0] == 'N' && ctx->name[1] == 't' && ctx->name[2] == 'Q' && ctx->name[7] == 'P';   /* NtQueryPerformanceCounter */
+    if (!kuser && !qpc) return st;                     /* las demas (Delay, TimerResolution) no son una lectura de reloj */
+    clocks_sync(c);
+    s->tick = s->tick * 6364136223846793005ull + 1442695040888963407ull;
+    uint64_t v = (kuser ? c->uptime_100ns : c->qpc) + ((s->tick >> 33) & 0x3F);
+    uint64_t *last = kuser ? &c->clk_last_k : &c->clk_last_q;   /* por CAJA: la siguiente arranca con su propio reloj */
+    if (v <= *last) v = *last + 1;
+    *last = v;
+    *out = v;
     return DAVE_NT_STATUS_SUCCESS;
 }
 
 /* COHERENCIA DE RELOJES · los cuatro caminos cuentan lo mismo ──────────────
  *
- * En Windows, `QPC`, `GetTickCount`, `NtQuerySystemTime` y `KUSER_SHARED_DATA`
- * avanzan al MISMO ritmo — son la misma magnitud en distintas unidades.  Si
- * uno se separa, la resta entre dos caminos delata la instrumentacion.
- *
- * En daVE los relojes viven en `dave_io_ctx_t`:
- *   · `uptime_100ns`  · el reloj de pared (avanza al dormir)
- *   · `qpc`           · el contador de rendimiento (avanza al consultarlo)
- *
- * Sin este funtor, `qpc` avanza por su cuenta y `uptime_100ns` por la suya:
- * dormir un segundo mueve uno y no el otro, y un binario que mida ambos
- * encuentra la trampa.
- *
- * Este funtor SINCRONIZA LOS CAMPOS DEL CONTEXTO, no el valor de retorno.
- * El valor de retorno lo genera `f_timing_jitter` (que va ANTES en la cadena);
- * este se asegura de que `qpc` y `uptime_100ns` no se separen.  Tocar `*out`
- * aqui pisaria el jitter y dejaria un contador que no avanza. */
+ * En Windows, `QPC`, `GetTickCount`, `NtQuerySystemTime` y `KUSER_SHARED_DATA` avanzan al MISMO ritmo — son la misma magnitud en
+ * distintas unidades.  Este funtor sincroniza los campos del contexto (hacia adelante, clocks_sync); el valor de retorno lo pone el
+ * jitter si esta, y si no, el que traia la llamada. */
 static uint32_t f_timing_coherent(void *u, const dave_deception_ctx_t *ctx,
                                   uint32_t st, uint64_t *out)
 {
     (void)u; (void)out;
-    if (!ctx || !ctx->box || !ctx->name) return st;
-    dave_io_ctx_t *c = ctx->box;
-    uint64_t freq = c->qpc_freq ? c->qpc_freq : 10000000ull;
-    if (!freq) return st;
-
-    /* "KUSER_SHARED_DATA" → el uptime viene en el contexto, se recalcula qpc.
-     * "NtQueryPerformanceCounter" → el qpc viene en el contexto, se recalcula
-     * uptime.  Se decide por el nombre para no tocar la magnitud equivocada. */
-    if (ctx->name[0] == 'K') {
-        c->qpc = (c->uptime_100ns * freq) / 10000000ull;
-    } else if (ctx->name[0] == 'N' && ctx->name[1] == 't') {
-        c->uptime_100ns = (c->qpc * 10000000ull) / freq;
-    }
+    if (!ctx || !ctx->box) return st;
+    clocks_sync(ctx->box);
     return st;
 }
 
@@ -328,10 +332,139 @@ static void read_oa_name(const dave_deception_ctx_t *ctx, uint64_t oa,
     out[n] = 0;
 }
 
+/* ── LOS VALORES de VM · no solo las claves ───────────────────────────────
+ *
+ * Esconder la clave `Software\VMware` no alcanza: `HARDWARE\DESCRIPTION\System` existe en TODA maquina Windows, y sus valores
+ * (`SystemBiosVersion`, `Identifier`) son lo que una muestra lee para saber en que firmware corre.  Si dicen «QEMU», la politica
+ * «sandbox limpio» mentiria con las claves y diria la verdad con los valores, que es el tipo de incoherencia que delata.
+ *
+ * Despues de un NtQueryValueKey exitoso sobre uno de estos nombres, si el dato nombra a un hipervisor, se REESCRIBE EN SITIO con
+ * lo que contesta una maquina fisica comun.  En sitio y sin cambiar `DataLength` a proposito: el llamador ya dimensiono su buffer
+ * con el largo verdadero (por eso la semilla trae relleno de ceros: ver dave_reg_seed), y cambiarlo rompe el protocolo de
+ * dos llamadas (primero el tamaño, luego el dato).  Si lo que va a escribir no cabe, no toca nada. */
+/* `when` (opcional, en minusculas) desempata cuando DOS claves distintas usan el MISMO nombre de valor: `Identifier` es el de la
+ * maquina en HARDWARE\DESCRIPTION\System y el del DISCO en HARDWARE\DEVICEMAP\Scsi\...  El funtor ve el nombre del valor, no la ruta
+ * de la clave, asi que se mira el DATO: el del disco dice «harddisk».  Las entradas con `when` van primero. */
+typedef struct { const char *name; const char *persona; const char *when; } vm_value_t;
+static const vm_value_t g_vm_values[] = {
+    { "Identifier",        DHW_DISK_PERSONA,      "harddisk" },
+    { "DriverDesc",        DHW_NIC_PERSONA,       NULL },
+    { "Description",       DHW_NIC_PERSONA,       NULL },
+    { "ProviderName",      DHW_NIC_PROVIDER_PERSONA, NULL },
+    { "ComponentId",       DHW_NIC_COMPONENT_PERSONA, NULL },
+    { "NetworkAddress",    DHW_NIC_MAC_PERSONA,   NULL },
+    { "SystemBiosVersion", DHW_REG_BIOS_VERSION,  NULL },  /* de hw_persona.h · la MISMA maquina que describe la tabla SMBIOS (dave/nt/info.c) */
+    { "Identifier",        DHW_REG_IDENTIFIER,    NULL },
+    { NULL, NULL, NULL },
+};
+/* `ven_1af4` es el fabricante PCI de virtio (Red Hat) y `525400` es el OUI de QEMU en la MAC: el `ComponentId` y el
+ * `NetworkAddress` no nombran a ningun hipervisor en letras, lo nombran en numeros, y sin estos marcadores los dos valores
+ * pasarian el filtro diciendo la verdad. */
+static const char *g_vm_data_markers[] = { "qemu", "vbox", "vmware", "xen", "bochs", "virtual", "hyper-v", "virtio",
+                                           "red hat", "ven_1af4", "525400", NULL };
+
+static void read_us_name(const dave_deception_ctx_t *ctx, uint64_t us, char *out, size_t cap)
+{
+    out[0] = 0;
+    if (!ctx || !ctx->box || !us) return;
+    dave_io_ctx_t *c = ctx->box;
+    uint16_t len = 0; uint64_t buf = 0;
+    if (c->mem.read(c->mem.user, us, &len, 2) != 0) return;
+    if (c->mem.read(c->mem.user, us + 8, &buf, 8) != 0) return;
+    if (!buf || !len) return;
+    size_t n = len / 2;
+    if (n >= cap) n = cap - 1;
+    for (size_t i = 0; i < n; ++i) {
+        uint16_t w = 0;
+        if (c->mem.read(c->mem.user, buf + i * 2, &w, 2) != 0) break;
+        out[i] = w < 0x80 ? (char)w : '?';
+    }
+    out[n] = 0;
+}
+
+/* ¿El dato (UTF-16LE con relleno) contiene `needle` (en minusculas)? */
+static int data_contains(const uint8_t *d, size_t n, const char *needle)
+{
+    char low[96]; size_t m = 0;
+    for (size_t i = 0; i + 1 < n && m < sizeof(low) - 1; i += 2) {
+        char ch = d[i + 1] == 0 ? (char)d[i] : '?';
+        if (ch >= 'A' && ch <= 'Z') ch += 32;
+        low[m++] = ch;
+    }
+    low[m] = 0;
+    size_t l = 0; while (needle[l]) l++;
+    for (size_t i = 0; i + l <= m; ++i) {
+        size_t j = 0; while (j < l && low[i + j] == needle[j]) j++;
+        if (j == l) return 1;
+    }
+    return 0;
+}
+
+static int data_names_a_vm(const uint8_t *d, size_t n)
+{
+    char low[96]; size_t m = 0;
+    for (size_t i = 0; i + 1 < n && m < sizeof(low) - 1; i += 2) {      /* UTF-16LE -> ASCII en minuscula; el resto es relleno */
+        char ch = d[i + 1] == 0 ? (char)d[i] : '?';
+        if (ch >= 'A' && ch <= 'Z') ch += 32;
+        low[m++] = ch;
+    }
+    low[m] = 0;
+    for (int k = 0; g_vm_data_markers[k]; ++k) {
+        size_t l = 0; while (g_vm_data_markers[k][l]) l++;
+        for (size_t i = 0; i + l <= m; ++i) {
+            size_t j = 0; while (j < l && low[i + j] == g_vm_data_markers[k][j]) j++;
+            if (j == l) return 1;
+        }
+    }
+    return 0;
+}
+
+/* NtQueryValueKey(KeyHandle, ValueName*, Class, Buffer, Length, ResultLength*)
+ *   Class 1 (Full):    TitleIndex(4) Type(4) DataOffset(4) DataLength(4) NameLength(4) Name...  ; el dato en Buffer+DataOffset
+ *   Class 2 (Partial): TitleIndex(4) Type(4) DataLength(4) Data...                              ; el dato en Buffer+12 */
+static uint32_t scrub_vm_value(const dave_deception_ctx_t *ctx, uint32_t st)
+{
+    if (st != DAVE_NT_STATUS_SUCCESS || !ctx->args || ctx->argc < 6 || !ctx->box) return st;
+    dave_io_ctx_t *c = ctx->box;
+    char name[64];
+    read_us_name(ctx, ctx->args[1], name, sizeof(name));
+    uint64_t cls = ctx->args[2], buf = ctx->args[3];
+    uint32_t hdr[5] = {0};
+    uint64_t data_at; uint32_t dlen;
+    if (cls == 2) {
+        if (c->mem.read(c->mem.user, buf, hdr, 12) != 0) return st;
+        data_at = buf + 12; dlen = hdr[2];
+    } else if (cls == 1) {
+        if (c->mem.read(c->mem.user, buf, hdr, 20) != 0) return st;
+        data_at = buf + hdr[2]; dlen = hdr[3];
+    } else {
+        return st;
+    }
+    if (dlen == 0 || dlen > 256) return st;
+    uint8_t d[256];
+    if (c->mem.read(c->mem.user, data_at, d, dlen) != 0) return st;
+    if (!data_names_a_vm(d, dlen)) return st;
+    const char *persona = NULL;
+    for (int i = 0; g_vm_values[i].name && !persona; ++i) {
+        if (!(str_ieq_prefix(name, g_vm_values[i].name) && name[strlen(g_vm_values[i].name)] == 0)) continue;
+        if (g_vm_values[i].when && !data_contains(d, dlen, g_vm_values[i].when)) continue;
+        persona = g_vm_values[i].persona;
+    }
+    if (!persona) return st;
+    size_t pl = strlen(persona);
+    if (dlen < (pl + 1) * 2) return st;                                  /* no cabe: no se toca */
+    memset(d, 0, dlen);
+    for (size_t i = 0; i < pl; ++i) d[i * 2] = (uint8_t)persona[i];
+    (void)box_write(ctx, data_at, d, dlen);
+    return st;
+}
+
 static uint32_t f_hide_vm_registry(void *u, const dave_deception_ctx_t *ctx,
                                    uint32_t st, uint64_t *out)
 {
     (void)u; (void)out;
+    if (ctx->name && !strcmp(ctx->name, "NtQueryValueKey"))
+        return scrub_vm_value(ctx, st);
     /* NtOpenKey(*Key, Access, OA) · NtCreateKey(*Key, Access, OA, ...)
      * El OA esta en args[2] en las dos. */
     if (!ctx->args || ctx->argc < 3) return st;
@@ -395,8 +528,10 @@ static uint32_t f_hide_vm_files(void *u, const dave_deception_ctx_t *ctx,
 void dave_policy_clean_sandbox(dave_policy_t *p)
 {
     dave_policy_init(p, "sandbox-limpio");
+    p->ncpu = 8;     /* el orquestador lo pisa con el de la persona Windows */
+    p->ram_bytes = 16ull << 30;   /* idem · un escritorio comun */
     dave_policy_add(p, DAVE_HOOK_PROCINFO, f_no_debugger, NULL, "sin-depurador");
-    dave_policy_add(p, DAVE_HOOK_SYSINFO,  f_normal_machine, NULL, "maquina-normal");
+    dave_policy_add(p, DAVE_HOOK_SYSINFO,  f_normal_machine, &p->ncpu, "maquina-normal");
     dave_policy_add(p, DAVE_HOOK_TIMING,   f_timing_jitter,
                     &g_clean_timing, "timing-coherente");
     dave_policy_add(p, DAVE_HOOK_TIMING,   f_timing_coherent,
@@ -410,6 +545,7 @@ void dave_policy_clean_sandbox(dave_policy_t *p)
 void dave_policy_honey(dave_policy_t *p)
 {
     dave_policy_init(p, "honey-environment");
+    p->ncpu = 1;     /* «la maquina de un analista»: una VM de un nucleo */
     dave_policy_add(p, DAVE_HOOK_PROCINFO, f_yes_debugger, NULL, "con-depurador");
     dave_policy_add(p, DAVE_HOOK_SYSINFO,  f_analyst_machine, NULL, "maquina-analista");
     /* El timing NO se toca a proposito · la politica honey quiere que el
@@ -462,7 +598,12 @@ int dave_policy_add_feature(dave_policy_t *p, int idx)
     if (!m) return -1;
     const functor_binding_t *b = binding_for(m->key);
     if (!b) return -1;      /* feature sin funtor · el registro y el binding se separaron */
-    return dave_policy_add(p, m->cat, b->fn, b->user, b->audit) ? 0 : -2;
+    /* La maquina que se presenta es un HECHO de la politica, no solo de un funtor: con «maquina-normal» o «maquina-analista» la caja
+     * fija ese numero en el PEB, la pagina compartida y el entorno (dave_policy_n_processors). */
+    void *user = b->user;
+    if (b->fn == f_normal_machine)  { if (!p->ncpu) p->ncpu = 8; if (!p->ram_bytes) p->ram_bytes = 16ull << 30; user = &p->ncpu; }
+    if (b->fn == f_analyst_machine) p->ncpu = 1;
+    return dave_policy_add(p, m->cat, b->fn, user, b->audit) ? 0 : -2;
 }
 
 void dave_policy_from_mask(dave_policy_t *p, uint64_t mask)
@@ -472,18 +613,27 @@ void dave_policy_from_mask(dave_policy_t *p, uint64_t mask)
         if (mask & (1ull << i)) dave_policy_add_feature(p, i);
 }
 
+uint32_t dave_policy_n_processors(const dave_policy_t *p) { return p ? p->ncpu : 0; }
+uint64_t dave_policy_ram_bytes(const dave_policy_t *p) { return p ? p->ram_bytes : 0; }
+int dave_policy_desktop(const dave_policy_t *p)
+{
+    for (int i = 0; p && i < p->n[DAVE_HOOK_SYSINFO]; ++i)
+        if (p->f[DAVE_HOOK_SYSINFO][i].fn == f_normal_machine) return 1;
+    return 0;
+}
+
 void dave_policy_peb_values(dave_policy_t *p,
                             uint8_t *being_debugged, uint32_t *nt_global_flag)
 {
     /* Sin politica: proceso normal. */
     uint8_t bd = 0; uint32_t ngf = 0;
-    if (p && p->name) {
-        if (strcmp(p->name, "honey-environment") == 0) {
+    /* Por el FUNTOR y no por el nombre: una politica compuesta por el operador con «con-depurador» tiene que decir lo mismo en el PEB
+     * que en ProcessDebugPort.  La honey lo trae; la limpia y cualquier otra sin el: 0, 0. */
+    for (int i = 0; p && i < p->n[DAVE_HOOK_PROCINFO]; ++i)
+        if (p->f[DAVE_HOOK_PROCINFO][i].fn == f_yes_debugger) {
             bd = 1;    /* «si me estan depurando» */
             ngf = 0x70; /* FLG_HEAP_ENABLE_TAIL_CHECK|FREE_CHECK|VALIDATE_PARAMETERS */
         }
-        /* «sandbox-limpio» y cualquier otra: 0, 0 · ya es el default. */
-    }
     if (being_debugged)   *being_debugged = bd;
     if (nt_global_flag)   *nt_global_flag = ngf;
 }

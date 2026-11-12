@@ -583,17 +583,19 @@ static HANDLE WINAPI ds_GetProcessHeap(void)
     if (!g_heap_base) (void)ds_alloc(16);
     return (HANDLE)g_heap_base;
 }
+/* HeapAlloc/HeapFree/HeapReAlloc/HeapSize van al monton de ntdll (RtlAllocateHeap y
+ * companyia), NO al bump de arriba.  El motivo es medible: env.c compara
+ * `HeapSize(params)` y `HeapSize(env)` con lo que RtlCreateProcessParameters y
+ * RtlSetEnvironmentVariable pusieron en EnvironmentSize, y esos bloques los
+ * asigna ntdll; si el arnes mide su propio bump sobre un bloque ajeno lee
+ * basura (asi fallaban 12 aserciones de env.c, 468-641).  El bump queda solo
+ * para lo interno del arnes (ds_widen, cadenas, el handle de GetProcessHeap). */
 static void * WINAPI ds_HeapAlloc(HANDLE h, DWORD fl, SIZE_T n)
-{
-    (void)h;
-    void *p = ds_alloc(n);
-    if (p && (fl & 8 /*HEAP_ZERO_MEMORY*/)) memset(p, 0, n);
-    return p;
-}
+{ return RtlAllocateHeap(h, fl, n); }
 static BOOL  WINAPI ds_HeapFree(HANDLE h, DWORD fl, void *p)
-{ (void)h; (void)fl; (void)p; return TRUE; }   /* el bump no libera · ver arriba */
+{ return RtlFreeHeap(h, fl, p); }
 static void *WINAPI ds_HeapReAlloc(HANDLE h, DWORD fl, void *p, SIZE_T n)
-{ void *q = ds_HeapAlloc(h, fl, n); if (q && p) memcpy(q, p, n); return q; }
+{ return RtlReAllocateHeap(h, fl, p, n); }
 
 static BOOL WINAPI ds_CloseHandle(HANDLE h) { return NtClose(h) == DS_SUCCESS; }
 
@@ -767,6 +769,45 @@ static HANDLE WINAPI ds_CreateMutexA(void *sa, BOOL owner, const char *nm)
     return ds_named_result(st, h);
 }
 static BOOL WINAPI ds_ReleaseMutex(HANDLE h) { return NtReleaseMutant(h, 0) == DS_SUCCESS; }
+/* SEMAFOROS · los pide rtl.c (sus pruebas de colas de trabajo).  daVE los tiene (sync.c); aca solo se traduce Win32 → Nt. */
+NTSYSAPI NTSTATUS WINAPI NtCreateSemaphore(HANDLE *, ACCESS_MASK, const OBJECT_ATTRIBUTES *, LONG, LONG);
+NTSYSAPI NTSTATUS WINAPI NtReleaseSemaphore(HANDLE, ULONG, ULONG *);
+static HANDLE WINAPI ds_CreateSemaphoreW(void *sa, LONG init, LONG max, const unsigned short *nm)
+{
+    (void)sa;
+    HANDLE h = 0;
+    /* con nombre: el nombre ancho tal cual (ds_oa_named es para el ANSI) */
+    UNICODE_STRING us; OBJECT_ATTRIBUTES oa, *poa = 0;
+    if (nm && nm[0]) {
+        size_t n = 0; while (nm[n]) ++n;
+        us.Length = (USHORT)(n * 2); us.MaximumLength = (USHORT)(n * 2 + 2); us.Buffer = (WCHAR *)nm;
+        memset(&oa, 0, sizeof oa); oa.Length = sizeof oa; oa.ObjectName = &us; oa.Attributes = 0x40; poa = &oa;
+    }
+    NTSTATUS st = NtCreateSemaphore(&h, 0x1F0003 /*SEMAPHORE_ALL_ACCESS*/, poa, init, max);
+    return ds_named_result(st, h);
+}
+/* InitializeAcl · RtlCreateAcl (advapi32 la traduce asi en Windows) */
+NTSYSAPI NTSTATUS WINAPI RtlCreateAcl(PACL, DWORD, DWORD);
+static BOOL WINAPI ds_InitializeAcl(PACL acl, DWORD size, DWORD rev)
+{
+    NTSTATUS st = RtlCreateAcl(acl, size, rev);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st)); return FALSE; }
+    return TRUE;
+}
+static BOOL WINAPI ds_ReleaseSemaphore(HANDLE h, LONG n, LONG *prev)
+{
+    NTSTATUS st = NtReleaseSemaphore(h, (ULONG)n, (ULONG *)prev);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st)); return FALSE; }
+    return TRUE;
+}
+/* SECCIONES CRITICAS · las de ntdll, que son las mismas que exporta kernel32 en Windows (son reenvios). */
+static void WINAPI ds_InitializeCriticalSection(RTL_CRITICAL_SECTION *cs) { RtlInitializeCriticalSection(cs); }
+static void WINAPI ds_EnterCriticalSection(RTL_CRITICAL_SECTION *cs)      { RtlEnterCriticalSection(cs); }
+static void WINAPI ds_LeaveCriticalSection(RTL_CRITICAL_SECTION *cs)      { RtlLeaveCriticalSection(cs); }
+static void WINAPI ds_DeleteCriticalSection(RTL_CRITICAL_SECTION *cs)     { RtlDeleteCriticalSection(cs); }
+/* La ventana del escritorio · daVE no tiene win32k: no hay escritorio, y decirlo es 0 (atom.c lo usa para la tabla de atomos de
+ * usuario, que sin escritorio no existe). */
+static HWND WINAPI ds_GetDesktopWindow(void) { return 0; }
 
 static DWORD WINAPI ds_GetCurrentProcessId(void)
 {
@@ -787,13 +828,25 @@ static BOOL  WINAPI ds_SetConsoleMode(HANDLE h, DWORD m)  { (void)h; (void)m; re
 static UINT  WINAPI ds_SetErrorMode(UINT m) { (void)m; return 0; }
 static void *WINAPI ds_SetUnhandledExceptionFilter(void *f) { (void)f; return 0; }
 
+/* EL ENTORNO EXISTE · vive en PEB->ProcessParameters->Environment, lo arma la caja y lo administra el ntdll sintetizado
+ * (RtlQueryEnvironmentVariable_U / RtlSetEnvironmentVariable con env NULL = el del proceso).  Esto es la traduccion de Win32, como kernelbase:
+ * ANSI → UTF-16, consulta, y el contrato de dos respuestas de GetEnvironmentVariable (si entra, el largo sin el cero; si no, con el). */
+static unsigned ds_widen(const char *a, unsigned short *w, unsigned cap);
+static unsigned ds_narrow(const unsigned short *w, char *a, unsigned cap);
 static DWORD WINAPI ds_GetEnvironmentVariableA(const char *n, char *b, DWORD c)
 {
-    /* Sin bloque de entorno todavia · «no existe» es la verdad, y es ademas lo
-     * que el arnes necesita para tomar sus valores por defecto. */
-    (void)n; (void)b; (void)c;
-    ds_SetLastError(203 /*ERROR_ENVVAR_NOT_FOUND*/);
-    return 0;
+    if (!n) { ds_SetLastError(87); return 0; }
+    unsigned short wn[260], wv[1024];
+    unsigned nl = ds_widen(n, wn, 260);
+    UNICODE_STRING un = { (USHORT)(nl * 2), (USHORT)(nl * 2 + 2), wn };
+    UNICODE_STRING uv = { 0, sizeof(wv), wv };
+    NTSTATUS st = RtlQueryEnvironmentVariable_U(0, &un, &uv);
+    if (st != DS_SUCCESS) { ds_SetLastError(203 /*ERROR_ENVVAR_NOT_FOUND*/); return 0; }
+    unsigned vl = uv.Length / 2;
+    if (!b || c <= vl) return vl + 1;
+    wv[vl] = 0;
+    ds_narrow(wv, b, c);
+    return vl;
 }
 
 /* TLS · los slots viven en el propio arnes.  El TEB de verdad los tiene en
@@ -876,6 +929,13 @@ IMP(CreateEventA, ds_CreateEventA);
 IMP(SetEvent, ds_SetEvent);
 IMP(CreateMutexA, ds_CreateMutexA);
 IMP(ReleaseMutex, ds_ReleaseMutex);
+IMP(CreateSemaphoreW, ds_CreateSemaphoreW);
+IMP(ReleaseSemaphore, ds_ReleaseSemaphore);
+IMP(InitializeCriticalSection, ds_InitializeCriticalSection);
+IMP(EnterCriticalSection, ds_EnterCriticalSection);
+IMP(LeaveCriticalSection, ds_LeaveCriticalSection);
+IMP(DeleteCriticalSection, ds_DeleteCriticalSection);
+IMP(GetDesktopWindow, ds_GetDesktopWindow);
 IMP(GetCurrentProcessId, ds_GetCurrentProcessId);
 IMP(GetProcessId, ds_GetProcessId);
 IMP(GetConsoleMode, ds_GetConsoleMode);
@@ -893,13 +953,28 @@ IMP(SetUnhandledExceptionFilter, ds_SetUnhandledExceptionFilter);
  * la funcion existe y el sistema no la soporta.  La divergencia queda
  * DECLARADA en vez de escondida, y el dia que daVE arme el bloque esto se
  * borra entero. */
-static BOOL WINAPI ds_SetEnvironmentVariableA(const char *n, const char *v)
-{ (void)n; (void)v; ds_SetLastError(120 /*ERROR_CALL_NOT_IMPLEMENTED*/); return FALSE; }
-IMP(SetEnvironmentVariableA, ds_SetEnvironmentVariableA);
 static BOOL WINAPI ds_SetEnvironmentVariableW(const unsigned short *n,
                                               const unsigned short *v)
-{ (void)n; (void)v; ds_SetLastError(120); return FALSE; }
+{
+    if (!n) { ds_SetLastError(87); return FALSE; }
+    unsigned nl = 0; while (n[nl]) ++nl;
+    unsigned vl = 0; if (v) while (v[vl]) ++vl;
+    UNICODE_STRING un = { (USHORT)(nl * 2), (USHORT)(nl * 2 + 2), (unsigned short *)n };
+    UNICODE_STRING uv = { (USHORT)(vl * 2), (USHORT)(vl * 2 + 2), (unsigned short *)v };
+    NTSTATUS st = RtlSetEnvironmentVariable(0, &un, v ? &uv : 0);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st)); return FALSE; }
+    return TRUE;
+}
 IMP(SetEnvironmentVariableW, ds_SetEnvironmentVariableW);
+static BOOL WINAPI ds_SetEnvironmentVariableA(const char *n, const char *v)
+{
+    unsigned short wn[260], wv[1024];
+    if (!n) { ds_SetLastError(87); return FALSE; }
+    ds_widen(n, wn, 260);
+    if (v) ds_widen(v, wv, 1024);
+    return ds_SetEnvironmentVariableW(wn, v ? wv : 0);
+}
+IMP(SetEnvironmentVariableA, ds_SetEnvironmentVariableA);
 
 IMP(GetEnvironmentVariableA, ds_GetEnvironmentVariableA);
 IMP(TlsAlloc, ds_TlsAlloc);
@@ -1040,6 +1115,13 @@ static void *WINAPI ds_GetModuleHandleW(const unsigned short *n)
     for (; i < sizeof(buf) - 1 && n[i]; ++i) buf[i] = n[i] < 0x80 ? (char)n[i] : '?';
     buf[i] = 0;
     return ds_get_module(buf);
+}
+/* LoadLibraryW · como GetModuleHandleW: solo lo YA cargado (ver ds_LoadLibraryA). */
+static void *WINAPI ds_LoadLibraryW(const unsigned short *n)
+{
+    void *m = n ? ds_GetModuleHandleW(n) : 0;
+    if (!m) ds_SetLastError(126 /*ERROR_MOD_NOT_FOUND*/);
+    return m;
 }
 /* ── LA RUTA DE LA PROPIA IMAGEN ─────────────────────────────────────────
  *
@@ -1366,6 +1448,7 @@ static HANDLE WINAPI ds_CreateEventW(void *sa, BOOL man, BOOL init, const unsign
 
 IMP(LoadLibraryA, ds_LoadLibraryA);
 IMP(GetModuleHandleW, ds_GetModuleHandleW);
+IMP(LoadLibraryW, ds_LoadLibraryW);
 IMP(GetModuleFileNameW, ds_GetModuleFileNameW);
 
 /* La forma ESTRECHA · el nombre sale del mismo sitio (la entrada del PEB), y
@@ -1613,7 +1696,9 @@ static BOOL WINAPI ds_DeleteFileW(const unsigned short *name)
     /* Borrar en NT es abrir con DELETE y poner la disposicion · no hay una
      * `NtDeleteFile` que Win32 use.  Y el `FILE_DISPOSITION` se aplica al
      * CERRAR, asi que el NtClose es parte del borrado y no una limpieza. */
-    HANDLE h = ds_CreateFileW(name, 0x00010000u /*DELETE*/, 0, 0,
+    /* COMPARTIENDO TODO · es lo que hace kernelbase (FILE_SHARE_READ|WRITE|DELETE): borrar un archivo que otro tiene abierto con
+     * FILE_SHARE_DELETE tiene que funcionar (file.c:3503-3529), y sin compartir nada el open chocaba con el handle del otro. */
+    HANDLE h = ds_CreateFileW(name, 0x00010000u /*DELETE*/, 0x7u, 0,
                               3 /*OPEN_EXISTING*/, 0, 0);
     if (h == DS_INVALID_HANDLE) return FALSE;
     IO_STATUS_BLOCK iosb;
@@ -1641,7 +1726,7 @@ static BOOL WINAPI ds_DeleteFileW(const unsigned short *name)
  * otra funcion de prueba. */
 static BOOL WINAPI ds_RemoveDirectoryW(const unsigned short *name)
 {
-    HANDLE h = ds_CreateFileW(name, 0x00010000u /*DELETE*/, 0, 0,
+    HANDLE h = ds_CreateFileW(name, 0x00010000u /*DELETE*/, 0x7u /*comparte todo, como kernelbase*/, 0,
                               3 /*OPEN_EXISTING*/,
                               0x02000000u /*BACKUP_SEMANTICS*/, 0);
     if (h == DS_INVALID_HANDLE) return FALSE;
@@ -2233,7 +2318,7 @@ IMP(WaitForDebugEvent, ds_not_impl);
 IMP(DuplicateTokenEx, ds_not_impl);
 IMP(GetTokenInformation, ds_GetTokenInformation);
 IMP(OpenProcessToken, ds_OpenProcessToken);
-IMP(InitializeAcl, ds_not_impl);
+IMP(InitializeAcl, ds_InitializeAcl);
 IMP(InitializeSecurityDescriptor, ds_not_impl);
 IMP(SetSecurityDescriptorDacl, ds_not_impl);
 IMP(SetHandleInformation, ds_SetHandleInformation);
@@ -2861,14 +2946,13 @@ static BOOL WINAPI ds_SetCurrentDirectoryA(const char *path)
 }
 IMP(SetCurrentDirectoryA, ds_SetCurrentDirectoryA);
 
-/* `HeapSize` · lo que el llamador PIDIO, no lo que se redondeo.  Es lo que
- * devuelve Windows, y la diferencia importa: un programa que use el valor
- * para copiar escribiria en el relleno. */
+/* `HeapSize` · lo que el llamador PIDIO, no lo que se redondeo (es lo que
+ * devuelve Windows, y un programa que use el valor para copiar escribiria en el
+ * relleno).  Lo contesta RtlSizeHeap sobre el monton de ntdll · ver HeapAlloc. */
 static SIZE_T WINAPI ds_HeapSize(HANDLE h, DWORD fl, const void *p)
 {
-    (void)h; (void)fl;
     if (!p) { ds_SetLastError(87); return (SIZE_T)-1; }
-    return *(const SIZE_T *)((const char *)p - DS_HEAP_HDR);
+    return RtlSizeHeap(h, fl, (void *)p);
 }
 IMP(HeapSize, ds_HeapSize);
 
@@ -2931,30 +3015,44 @@ static int WINAPI ds_lstrcmpW(const unsigned short *a, const unsigned short *b)
 IMP(lstrcmpW, ds_lstrcmpW);
 /* ── `MultiByteToWideChar` / `WideCharToMultiByte` ───────────────────────
  *
- * El arnes trabaja en ASCII, asi que la conversion es directa: un byte por
- * caracter.  Con una pagina de codigos de verdad esto seria otra cosa, y el
- * dia que haga falta va en `ds_widen`/`ds_narrow`, que es donde ya esta.
+ * Como en Windows de verdad, kernelbase NO convierte: llama a ntdll.  `CP_UTF8` va a `RtlUTF8ToUnicodeN` /
+ * `RtlUnicodeToUTF8N` y cualquier otra pagina a `RtlMultiByteToUnicodeN` / `RtlUnicodeToMultiByteN` (la ANSI, que en
+ * daVE es la 1252).  Asi lo que mide el oraculo con estas dos es LA CONVERSION DE daVE y no la del arnes: antes esto
+ * ensanchaba byte a byte e ignoraba la pagina, y una tercera parte de los «hallazgos» de rtlstr.c eran el arnes
+ * midiendose a si mismo (`\xC2\x80` salia como dos caracteres).
  *
- * NO son cosmeticas.  `nt_get_file_attrs` (file.c) empieza convirtiendo el
- * nombre y, si la conversion devuelve cero, se va con STATUS_UNSUCCESSFUL
- * sin llegar a llamar a `NtQueryAttributesFile`.  O sea que un stub aqui
- * hacia que dos docenas de aserciones midieran el ARNES y no a daVE, con un
- * codigo —c0000001— que no menciona ni rutas ni conversiones.
+ * NO son cosmeticas.  `nt_get_file_attrs` (file.c) empieza convirtiendo el nombre y, si la conversion devuelve cero, se
+ * va con STATUS_UNSUCCESSFUL sin llegar a llamar a `NtQueryAttributesFile`.
  *
- * `cch == -1` quiere decir «hasta el terminador, y cuentalo»; con `cap == 0`
- * se contesta cuanto haria falta sin escribir nada, que es como se pregunta
- * el tamaño. */
+ * `cch == -1` quiere decir «hasta el terminador, y cuentalo»; con `cap == 0` se contesta cuanto haria falta sin escribir
+ * nada, que es como se pregunta el tamaño.  Con `MB_ERR_INVALID_CHARS` (8) una entrada UTF-8 invalida da 0 y
+ * ERROR_NO_UNICODE_TRANSLATION (1113) —y el buffer queda escrito, como en Windows. */
+typedef LONG (WINAPI *ds_mb2wc_fn)(unsigned short *, ULONG, ULONG *, const char *, ULONG);
+typedef LONG (WINAPI *ds_wc2mb_fn)(char *, ULONG, ULONG *, const unsigned short *, ULONG);
+typedef LONG (WINAPI *ds_mb2size_fn)(ULONG *, const char *, ULONG);
+typedef LONG (WINAPI *ds_wc2size_fn)(ULONG *, const unsigned short *, ULONG);
+static void *ds_ntdll_fn(const char *name) { return ds_get_proc(ds_GetModuleHandleA("ntdll.dll"), name); }
+
 static int WINAPI ds_MultiByteToWideChar(UINT cp, DWORD fl, const char *in,
                                          int cch, unsigned short *out, int cap)
 {
-    (void)cp; (void)fl;
-    if (!in) { ds_SetLastError(87); return 0; }
+    if (!in || !cch || cap < 0 || (cap && !out)) { ds_SetLastError(87); return 0; }
     int n = cch;
     if (n < 0) { n = 0; while (in[n]) n++; n++; }   /* con el terminador */
-    if (cap == 0) return n;
-    if (!out || cap < n) { ds_SetLastError(122 /*INSUFFICIENT_BUFFER*/); return 0; }
-    for (int i = 0; i < n; ++i) out[i] = (unsigned char)in[i];
-    return n;
+    int utf8 = (cp == 65001);
+    ds_mb2wc_fn f = (ds_mb2wc_fn)ds_ntdll_fn(utf8 ? "RtlUTF8ToUnicodeN" : "RtlMultiByteToUnicodeN");
+    if (!f) { ds_SetLastError(120); return 0; }
+    ULONG bytes = 0;
+    LONG st;
+    if (!cap && !utf8) {                              /* preguntar el tamaño: la funcion de conversion no cuenta, la de `...Size` si */
+        ds_mb2size_fn g = (ds_mb2size_fn)ds_ntdll_fn("RtlMultiByteToUnicodeSize");
+        st = g ? g(&bytes, in, (ULONG)n) : (LONG)0xC0000002;
+    } else
+        st = f(cap ? out : 0, (ULONG)cap * 2, &bytes, in, (ULONG)n);
+    if (st == (LONG)0xC0000023 || st == (LONG)0x80000005) { ds_SetLastError(122 /*INSUFFICIENT_BUFFER*/); return 0; }
+    if (st == 0x107 && utf8 && (fl & 8)) { ds_SetLastError(1113 /*NO_UNICODE_TRANSLATION*/); return 0; }
+    if (st < 0) { ds_SetLastError(87); return 0; }
+    return (int)(bytes / 2);
 }
 IMP(MultiByteToWideChar, ds_MultiByteToWideChar);
 
@@ -2963,16 +3061,25 @@ static int WINAPI ds_WideCharToMultiByte(UINT cp, DWORD fl,
                                          char *out, int cap,
                                          const char *def, BOOL *used)
 {
-    (void)cp; (void)fl; (void)def;
+    (void)def;
     if (used) *used = FALSE;
-    if (!in) { ds_SetLastError(87); return 0; }
+    if (!in || !cch || cap < 0 || (cap && !out)) { ds_SetLastError(87); return 0; }
     int n = cch;
     if (n < 0) { n = 0; while (in[n]) n++; n++; }
-    if (cap == 0) return n;
-    if (!out || cap < n) { ds_SetLastError(122); return 0; }
-    for (int i = 0; i < n; ++i)
-        out[i] = (in[i] < 256) ? (char)in[i] : '?';
-    return n;
+    int utf8 = (cp == 65001);
+    ds_wc2mb_fn f = (ds_wc2mb_fn)ds_ntdll_fn(utf8 ? "RtlUnicodeToUTF8N" : "RtlUnicodeToMultiByteN");
+    if (!f) { ds_SetLastError(120); return 0; }
+    ULONG bytes = 0;
+    LONG st;
+    if (!cap && !utf8) {
+        ds_wc2size_fn g = (ds_wc2size_fn)ds_ntdll_fn("RtlUnicodeToMultiByteSize");
+        st = g ? g(&bytes, in, (ULONG)n * 2) : (LONG)0xC0000002;
+    } else
+        st = f(cap ? out : 0, (ULONG)cap, &bytes, in, (ULONG)n * 2);
+    if (st == (LONG)0xC0000023 || st == (LONG)0x80000005) { ds_SetLastError(122); return 0; }
+    if (st == 0x107 && utf8 && (fl & 0x80 /*WC_ERR_INVALID_CHARS*/)) { ds_SetLastError(1113 /*NO_UNICODE_TRANSLATION*/); return 0; }
+    if (st < 0) { ds_SetLastError(87); return 0; }
+    return (int)bytes;
 }
 IMP(WideCharToMultiByte, ds_WideCharToMultiByte);
 
@@ -3049,7 +3156,7 @@ int wcsnicmp(const unsigned short *a, const unsigned short *b, size_t n)
     return 0;
 }
 
-/* swprintf MINIMO · om.c solo usa %u y %s (ancho).  Cualquier otra conversion
+/* swprintf MINIMO · om.c solo usa %u y %s (ancho), y el bucle de RtlFormatMessage de rtlstr.c usa %c.  Cualquier otra conversion
  * se copia TAL CUAL en vez de inventarse un formato: una cadena con un `%d`
  * literal es rara y visible; una conversion adivinada produce texto plausible
  * y equivocado, que es peor.
@@ -3076,6 +3183,9 @@ static int ds_swprintf_v(unsigned short *out, size_t cap, const unsigned short *
             const unsigned short *p = __builtin_va_arg(ap, const unsigned short *);
             while (p && *p && o + 1 < cap) out[o++] = *p++;
             ++i;
+        } else if (c == 'c') {                       /* rtlstr.c arma las respuestas esperadas del bucle de RtlFormatMessage con `%c` */
+            unsigned v = __builtin_va_arg(ap, unsigned);
+            out[o++] = (unsigned short)v; ++i;
         } else if (c == '%') {
             out[o++] = '%'; ++i;
         } else {

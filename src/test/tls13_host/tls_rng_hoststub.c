@@ -3,10 +3,10 @@
  * The TLS 1.3 driver (tls13.c) takes its randomness through tls_rng_fill, so
  * the host unit tests have to link something that provides it.  Linking the
  * real tls_rng.c does not work and never did: it reaches orch's entropy
- * service over IPC and therefore includes <sel4/sel4.h>, which does not exist
+ * service over IPC and therefore includes <sotapi/sotapi.h>, which does not exist
  * on the host.  `just test-tls13-unit` has been failing on
  *
- *     tls_rng.c:9:10: fatal error: sel4/sel4.h: No such file or directory
+ *     tls_rng.c:9:10: fatal error: sotapi/sotapi.h: No such file or directory
  *
  * for long enough that the v1.0 certification simply carried it as a FAIL.
  *
@@ -18,7 +18,7 @@
  * into a build that serves anything.
  *
  * The real file stays as it is.  Splitting it the way pledge_classify.c was
- * split would mean carving the seL4 IPC out of a file whose whole job is that
+ * split would mean carving the sotKernel IPC out of a file whose whole job is that
  * IPC; there is no pure half to keep.
  */
 #include "tls_rng.h"

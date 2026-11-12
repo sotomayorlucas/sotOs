@@ -12,7 +12,7 @@
  *      exista la caja que lo contiene.  Un offset mal acotado aca no es un bug
  *      de compatibilidad, es lectura fuera de buffer en el supervisor.
  *
- * Sin QEMU y sin seL4.  `just test-dave-pe`.
+ * Sin QEMU y sin sotKernel.  `just test-dave-pe`.
  */
 #include "../../../dave/pe/pe.h"
 #include <stdio.h>
@@ -157,8 +157,10 @@ static void test_clases_de_pe(void)
 {
     grp("4b · un PE32 de 32 bits · YA SE CARGA · el Hito 7 desbloqueo el modo");
     size_t len = 0;
-    uint8_t *b = slurp("src/test/dave-pe/fixtures/pe32.exe", &len);
-    if (!b) { chk(0, "falta el fixture pe32.exe"); return; }
+    /* Los PE reales de Microsoft NO estan en el repo (no se exponen): los escenifica tools/dave-stage-winbins.sh desde una
+     * instalacion de Windows en build/dave-winbins/.  Sin ellos, SKIP. */
+    uint8_t *b = slurp("build/dave-winbins/pe32.exe", &len);
+    if (!b) { printf("    SKIP · sin build/dave-winbins/pe32.exe (tools/dave-stage-winbins.sh)\n"); return; }
     dave_pe_image_t img;
     memset(&img, 0, sizeof(img));
     int rc = dave_pe_parse(b, len, &img);
@@ -175,8 +177,8 @@ static void test_clases_de_pe(void)
     free(b);
 
     grp("4c · un ensamblado .NET · se carga, y se DICE que es .NET");
-    b = slurp("src/test/dave-pe/fixtures/dotnet64.exe", &len);
-    if (!b) { chk(0, "falta el fixture dotnet64.exe"); return; }
+    b = slurp("build/dave-winbins/dotnet64.exe", &len);
+    if (!b) { printf("    SKIP · sin build/dave-winbins/dotnet64.exe (tools/dave-stage-winbins.sh)\n"); return; }
     memset(&img, 0, sizeof(img));
     rc = dave_pe_parse(b, len, &img);
     chk(rc == DAVE_PE_OK, "parsea · es PE32+ AMD64 como cualquier otro");

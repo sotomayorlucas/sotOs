@@ -10,24 +10,28 @@
  */
 
 #include "../bench_common.h"
-#include <sel4/sel4.h>
+#include <sot/types.h>
+#include <sot/ipc.h>
 #include <sto/protocol.h>
 #include <sto/cap_ext.h>
 #include <sto/status.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-static seL4_CPtr g_session_ep;
+static sot_cap_t g_session_ep;
 
 static uint64_t call_op(uint64_t op, uint64_t a0, uint64_t a1, uint64_t a2,
                          int nargs)
 {
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(op, 0, 0, nargs);
-    if (nargs >= 1) seL4_SetMR(0, a0);
-    if (nargs >= 2) seL4_SetMR(1, a1);
-    if (nargs >= 3) seL4_SetMR(2, a2);
-    info = seL4_Call(g_session_ep, info);
-    return seL4_GetMR(0);
+    sot_msg_t _m = {0};
+        sot_msg_init(&_m, 0);
+    if (nargs >= 1) sot_msg_set(&_m, 0, (uint64_t)(a0));
+    if (nargs >= 2) sot_msg_set(&_m, 1, (uint64_t)(a1));
+    if (nargs >= 3) sot_msg_set(&_m, 2, (uint64_t)(a2));
+    _m.label = op;
+    _m.len = nargs;
+    sot_msg_call(g_session_ep, &_m);
+    return sot_msg_get(&_m, 0);
 }
 
 static const int sweep_sizes[] = {1, 2, 4, 8, 16};
@@ -37,9 +41,9 @@ int main(int argc, char *argv[])
 {
     if (argc < 2) {
         printf("[bench_sweep_cost] no session cap · halting\n");
-        while (1) seL4_Yield();
+        while (1) sot_yield();
     }
-    g_session_ep = (seL4_CPtr)strtoul(argv[1], NULL, 10);
+    g_session_ep = (sot_cap_t)strtoul(argv[1], NULL, 10);
 
     static uint64_t samples[SWEEP_RUNS_PER_SIZE];
     bench_run_t run;
@@ -61,9 +65,10 @@ int main(int argc, char *argv[])
                 call_op(STO_OP_WRAP, tx, j, STO_CAP_ACTIVE_OK, 3);
             }
             uint64_t t0 = bench_rdtscp();
-            seL4_MessageInfo_t info = seL4_MessageInfo_new(STO_OP_ROLLBACK, 0, 0, 1);
-            seL4_SetMR(0, tx);
-            seL4_Send(g_session_ep, info);
+            sot_msg_t m;
+            sot_msg_init(&m, STO_OP_ROLLBACK);
+            sot_msg_put(&m, tx);
+            sot_msg_send(g_session_ep, &m);
             uint64_t t1 = bench_rdtscp();
             bench_run_record(&run, t1 - t0);
         }
@@ -78,10 +83,10 @@ int main(int argc, char *argv[])
 
     /* Isolation · signal orch on the done EP (argv[2]) · see micro_baseline. */
     if (argc >= 3) {
-        seL4_CPtr done_ep = (seL4_CPtr)strtoul(argv[2], NULL, 10);
-        if (done_ep) seL4_Send(done_ep, seL4_MessageInfo_new(0, 0, 0, 0));
+        sot_cap_t done_ep = (sot_cap_t)strtoul(argv[2], NULL, 10);
+        if (done_ep) { sot_msg_t _d; sot_msg_init(&_d, 0); sot_msg_send(done_ep, &_d); }
     }
 
-    while (1) seL4_Yield();
+    while (1) sot_yield();
     return 0;
 }

@@ -1,64 +1,36 @@
 #ifndef SOTOS_ORCH_ARENA_H
 #define SOTOS_ORCH_ARENA_H
 
-#include <sel4/sel4.h>
-#include <vka/vka.h>
+#include <sot/types.h>
+#include <sot/guest.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-/* Per-sotbox arena: one WHOLE delegated untyped + a contiguous cslot range in
- * orch's CNode.  A custom minimal vka allocates the sotbox's objects from here;
- * sotbox_arena_revoke() reclaims everything in O(1) via seL4_CNode_Revoke. */
+/* Per-sotbox arena: one WHOLE delegated untyped + a contiguous range of orch's CNode slots, as a libsot guest (sot/guest.h): the guest's
+ * memory (frames and kernel objects retyped from the untyped into those slots), its address space, and the frames it gave back.
+ * sotbox_arena_revoke() reclaims everything in O(1): the untyped is reset (every object made from it dies) and the slots swept. */
 typedef struct sotbox_arena {
-    seL4_CPtr  ut;            /* the whole arena untyped cap (orch cspace) */
+    sot_cap_t  ut;            /* the whole arena untyped cap (orch cspace) */
     size_t     ut_size_bits;  /* its size_bits (>= SOTBOX_ARENA_MIN_BITS) */
-    seL4_CPtr  cslot_base;    /* base of this arena's reserved contiguous cslot range */
-    seL4_Word  cslot_n;       /* range size (SOTBOX_ARENA_CSLOTS) */
-    seL4_Word  cslot_bump;    /* high-water mark of allocated cslots; reset to 0 on revoke.
-                               * The revoke sweep deletes [base, base+bump), so this stays the
-                               * max-ever-used even with free-list reuse below. */
-    vka_t      vka;           /* the vka_t handed to the sotbox (data = this struct) */
     bool       in_use;
-    /* In-life cslot reuse · without this, cspace_free was a no-op and every
-     * sel4utils_dup_and_map (write/copy/mmap) permanently consumed a slot —
-     * a long-lived sotbox (e.g. an interactive shell writing a prompt per
-     * keystroke) exhausted the 768-slot range during startup. The LIFO holds
-     * freed cslot OFFSETS (relative to cslot_base) for re-handout. */
-    seL4_Word  cslot_free_n;
-    bool       is_heavy;      /* heavy arena · borrows allocman cslots + an on-demand
-                              * untyped (both freed at revoke); does NOT use cslot_free */
-    uint16_t   cslot_free[8192 /* SOTBOX_ARENA_CSLOTS */];
-    /* In-LIFE FRAME RECLAIM (the arena reclaim).  seL4's untyped watermark can't
-     * roll back, so a freed 4 KiB frame's memory is lost until the wholesale
-     * revoke — UNLESS the frame is REUSED.  munmap (handlers_mem.c) unmaps a page
-     * keeping its cap (vspace_unmap_pages with vka=NULL), zeros it, and pushes the
-     * cap-cslot here; arena_utspace_alloc pops one for the next 4 KiB-frame request
-     * (CNode_Move into the dest slot) instead of retyping fresh from the untyped.
-     * Bounds a churning heavy guest (python import / pip) that would otherwise
-     * exhaust the arena via alloc→free→alloc even with a tiny live set. */
-    seL4_CPtr  frame_free[2048];
-    int        frame_free_n;
-    /* APT-INSTALL-DIAG · untyped-consumption instrumentation.  Each FRESH 4 KiB
-     * retype advances the untyped watermark by 4 KiB and can NEVER roll back;
-     * free-list reuse does NOT advance it.  So retyped_frames*4 KiB == the live
-     * untyped high-water → tells us how much of the 256 MiB arena apt actually
-     * consumed at the exhaustion abort.  Reset to 0 on acquire/revoke. */
-    uint32_t   retyped_frames;   /* fresh retypes (watermark advances) */
-    uint32_t   reused_frames;    /* free-list hits (watermark unchanged) */
-    /* Salud del reclaim, no solo su resultado. `reused` sola no distingue
-     * "nadie devolvio frames" de "se devolvieron y nadie los tomo": la
-     * primera es una carga sin churn, la segunda es el reclaim roto. Con
-     * estas dos, empujados~=reused dice que la free-list se drena.
-     * (Fueron la sonda que ubico el falso rojo del gate · known-gaps 9y.) */
-    uint32_t   pushed_frames;    /* empujes a la free-list (desde munmap) */
-    uint32_t   frame_allocs;     /* pedidos de frame de 4 KiB a esta arena */
+    bool       is_heavy;      /* heavy arena: bigger, slots taken from the native heavy region and given back at revoke */
+    uint64_t   slot_first;    /* first slot of its range (a regular arena's range is fixed at bootstrap) */
+    uint64_t   slot_n;        /* how many */
+    sot_guest_t guest;        /* its memory and address space */
+    /* its page records and reservations: caller-provided storage of the guest's address space */
+    struct sot_pg   *pg_tab;
+    size_t           pg_cap;
+    sot_va_range_t  *va_tab;
+    size_t           va_cap;
+    uint64_t        *free_slots;   /* freelist of the slot allocator */
+    size_t           free_cap;
 } sotbox_arena_t;
 
 /* 25 (was 23 = 8 MiB): Chocolate Doom + SDL2 needs a ~16 MiB zone + 2.2 MiB
  * binary + SDL surfaces + stacks + client-vspace bookkeeping = ~24 MiB, which
  * overflowed a 16 MiB (24-bit) arena untyped → "Untyped Retype: 0 bytes
- * available" → libsel4utils perform_reservation ASSERT → root abort. A 32 MiB
+ * available" → libsotutils perform_reservation ASSERT → root abort. A 32 MiB
  * floor leaves comfortable headroom. The delegated untypeds are 24-29 bits;
  * floor 25 strands only the lone 24-bit (16 MiB) block to the allocman, which
  * keeps a 29-bit (512 MiB) block — plenty for orch's 28 MiB staging. */
@@ -89,7 +61,7 @@ typedef struct sotbox_arena {
 
 /* Register one reserved arena (called by bootstrap once per reserved untyped).
  * ut = the delegated untyped cap; cslot_base = first cslot of its reserved range. */
-void sotbox_arena_pool_add(seL4_CPtr ut, size_t ut_size_bits, seL4_CPtr cslot_base);
+void sotbox_arena_pool_add(sot_cap_t ut, size_t ut_size_bits, sot_cap_t cslot_base);
 
 /* Pop a free arena (sets up its vka) or NULL if the pool is exhausted. */
 sotbox_arena_t *sotbox_arena_acquire(void);
@@ -109,11 +81,9 @@ void sotbox_arena_revoke(sotbox_arena_t *a, int pid);
 
 int  sotbox_arena_pool_count_free(void);   /* diagnostics */
 
-/* Arena in-life FRAME RECLAIM (see sotbox_arena.frame_free).  munmap unmaps a page
- * keeping its cap (vspace_unmap_pages, vka=NULL) + zeros it, then hands the cap here
- * for arena_utspace_alloc to reuse.  Heavy-arena-gated (returns 1 recycled / 0 not). */
-int  sotbox_arena_recycle_frame(vka_t *vka, seL4_CPtr frame_cap);
-int  sotbox_arena_vka_is_heavy(vka_t *vka);
+/* Is this arena a heavy one?  fork checks parent-is-heavy to route a heavy guest's fork children into the heavy pool too (apt's transport
+ * method, whose library closure would exhaust a regular arena). */
+int  sotbox_arena_is_heavy(const sotbox_arena_t *a);
 
 /* NOTE (adversarial review): we deliberately do NOT introduce a g_active_arena_vka
  * to route orch_parent_new_pages/map_pages through the arena.  Doing so would pull

@@ -65,7 +65,7 @@ say() { if [ "$2" -eq 1 ]; then echo "PASS · $1"; else echo "FAIL · $1"; fail=
 say "export turned itself on (no operator)" \
     "$(LC_ALL=C grep -aq 'structured export ON at boot' "$SER" && echo 1 || echo 0)"
 say "nobody authenticated at the console" \
-    "$(LC_ALL=C grep -aq 'sin acceso\|OPERATOR CONSOLE' "$SER" && echo 0 || echo 1)"
+    "$(LC_ALL=C grep -aq 'no access\|OPERATOR CONSOLE' "$SER" && echo 0 || echo 1)"
 
 LC_ALL=C tr -d '\r' < "$AUD" 2>/dev/null | LC_ALL=C grep -a '^{"class_uid"' > "$AUD.clean"
 n=$(wc -l < "$AUD.clean")

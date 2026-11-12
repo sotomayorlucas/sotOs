@@ -8,6 +8,7 @@
  * Phase 5: enter fault loop until client exits (Tasks 11-21).
  */
 
+#include <sot/io.h>
 #include "lucas_l1.h"
 #include <lucas/persona_session.h>
 #include "state.h"
@@ -17,8 +18,8 @@
 #include "fault_loop.h"
 
 #include <lucas/vfs.h>
-#include <sel4utils/vspace.h>
-#include <vka/object.h>
+#include <lucas/gm.h>
+#include <orch/arena.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -36,43 +37,20 @@ extern void *orch_spawn_stage(size_t bytes);
 extern long  binstore_lookup(const char *name, uint64_t *offset_out);
 extern long  binstore_read(const char *name, void *buf, size_t cap);
 
+/* The sotbox's VSpace object, from its arena.  Page tables live inside it (a pool of GM_VSPACE_PAGES pages), and what is mapped where is the
+ * arena guest's table (lucas/gm.h): there is nothing else to bootstrap. */
+#define GM_VSPACE_PAGES 512
+
 int create_client_vspace(lucas_state_t *st) {
-    /* Allocate VSpace root (PML4 on x86_64). */
-    vka_object_t vspace_root_obj;
-    int err = vka_alloc_vspace_root(st->vka, &vspace_root_obj);
-    if (err) {
-        printf("[lucas] vka_alloc_vspace_root failed (err=%d)\n", err);
-        return err;
+    if (!st->arena) {
+        printf("[lucas] create_client_vspace: no arena\n");
+        return -1;
     }
-    st->client_vspace = vspace_root_obj.cptr;
-    st->client_vspace_obj = vspace_root_obj;   /* P2a · capture for teardown (needs .ut) */
-
-    /* Assign an ASID to the PML4 so the kernel marks it as valid.
-     * seL4_X86_ASIDPool_Assign sets capPML4IsMapped=1 which is required
-     * by isValidNativeRoot() before any page can be mapped into this vspace.
-     * process.c skips this for x86_64 (it configures ASID via TCBSetSpace),
-     * but we need it here because we map pages before creating a TCB. */
-    seL4_CPtr asid_pool = simple_get_init_cap(st->simple,
-                                              seL4_CapInitThreadASIDPool);
-    seL4_Error asid_err = seL4_X86_ASIDPool_Assign(asid_pool, st->client_vspace);
-    if (asid_err != seL4_NoError) {
-        printf("[lucas] seL4_X86_ASIDPool_Assign failed (err=%d)\n", (int)asid_err);
-        return (int)asid_err;
+    if (st->client_vspace == 0 && gm_vspace_new(st, GM_VSPACE_PAGES)) {
+        printf("[lucas] VSpace alloc failed\n");
+        return -1;
     }
-
-    err = sel4utils_get_vspace(st->parent_vspace,
-                               &st->client_vspace_abs,
-                               &st->client_vspace_data,
-                               st->vka,
-                               st->client_vspace,
-                               NULL, NULL);
-    if (err) {
-        printf("[lucas] sel4utils_get_vspace failed (err=%d)\n", err);
-        return err;
-    }
-
-    printf("[lucas] client vspace ready (cptr=%lu)\n",
-           (unsigned long)st->client_vspace);
+    printf("[lucas] client vspace ready (cptr=%lu)\n", (unsigned long)st->client_vspace);
     return 0;
 }
 
@@ -83,7 +61,7 @@ int create_client_vspace(lucas_state_t *st) {
  *
  * Shared by lucas_run_l1 (initial slot-0 boot) and sotbox_init (spawn.c, the
  * fixture-spawn path) so both honour PT_INTERP.  Static path is unchanged
- * (sel4utils_elf_load at fixed vaddrs); dynamic path loads the PIE at
+ * (sotutils_elf_load at fixed vaddrs); dynamic path loads the PIE at
  * LUCAS_DYN_BIN_BASE + ld-musl at LUCAS_DYN_INTERP_BASE and jumps to ld-musl.
  */
 int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
@@ -92,7 +70,7 @@ int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
     st->is_dynamic = lucas_elf_is_dynamic(elf_bytes);
 
     if (!st->is_dynamic) {
-        /* Static ET_EXEC: unchanged path (sel4utils_elf_load, fixed vaddrs). */
+        /* Static ET_EXEC: unchanged path (sotutils_elf_load, fixed vaddrs). */
         st->entry_point = lucas_elf_entry(elf_bytes);
         if (lucas_elf_load_into_client(st, elf_bytes, elf_size) != 0) {
             printf("[lucas] segment mapping failed\n");
@@ -110,6 +88,14 @@ int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
         return -1;
     }
     printf("[lucas] dynamic ELF · interp='%s'\n", interp);
+    /* Un espacio nuevo: sin el tramo de la imagen anterior ni sus protecciones.  El tramo lo anota solo el cargador
+     * estatico (lucas_elf_load_into_client); sin esto un dinamico se quedaba con el del programa anterior (busybox:
+     * 0x400000..0x714000), que fork y lucas_copy_to_client leen.  En cero fork usa su ventana por omision, donde un
+     * dinamico no tiene nada mapeado (su imagen va en LUCAS_DYN_BIN_BASE), y el chequeo de texto no aplica. */
+    st->img_lo = st->img_hi = st->img_rw_lo = 0;
+    st->ro_shared_lo = st->ro_shared_hi = 0;
+    memset(st->prot_ranges, 0, sizeof(st->prot_ranges));
+    st->prot_overflow = 0;
     /* SE GUARDA · `st->interp_path` existia, lo LEIA /proc/self/maps y NADIE lo
      * escribia nunca.  Un campo leido y jamas asignado: la lectura caia siempre
      * al valor por omision, que estaba escrito a mano como
@@ -228,18 +214,17 @@ int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
     return 0;
 }
 
-int lucas_run_l1(simple_t *simple,
-                 vka_t *vka,
-                 vspace_t *parent_vspace,
-                 const void *elf_bytes,
+int lucas_run_l1(const void *elf_bytes,
                  unsigned long elf_size,
                  const char *const argv[])
 {
     lucas_state_t st;
     memset(&st, 0, sizeof(st));
-    st.simple        = simple;
-    st.vka           = vka;
-    st.parent_vspace = parent_vspace;
+    st.arena         = sotbox_arena_acquire();
+    if (!st.arena) {
+        printf("[lucas] no free arena for the first sotbox\n");
+        return -1;
+    }
 
     int slot = sotbox_alloc_slot(&st);
     if (slot < 0) {
@@ -290,7 +275,7 @@ int lucas_run_l1(simple_t *simple,
 
     /* Pre-install stdin/stdout/stderr in the fd table.  Their is_std
      * flag short-circuits the read/write handlers to the stdio path
-     * (write goes straight to seL4_DebugPutChar). */
+     * (write goes straight to sot_putc). */
     for (int i = 0; i < 3; ++i) {
         st.fds[i].kind   = LUCAS_FD_STDIO;
         st.fds[i].is_std = true;

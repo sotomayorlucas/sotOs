@@ -21,12 +21,12 @@
  *
  * Scope reductions (PR 3 · "Scope reductions allowed" path #2):
  *   - procd_handle_spawn is announce-only in the current procd build
- *     (PR 5/6 of procd's series · the seL4 mechanics still live in orch).
+ *     (PR 5/6 of procd's series · the sotKernel mechanics still live in orch).
  *     sotinit's announce is sufficient to demonstrate the activation
  *     pipeline end-to-end: procd allocates the slot, publishes
  *     PROC_BORN, and prints the [procd] spawn line.  The actual ELF
  *     loader integration arrives when procd takes ownership of the
- *     seL4 mechanics (post-Stage-7 procd PR 16+).
+ *     sotKernel mechanics (post-Stage-7 procd PR 16+).
  *   - ExecStart= is tokenised on whitespace and the argv array is built,
  *     but argv isn't currently shipped to procd (no SHM scratch for
  *     argv blobs yet · PR 7+ adds SHM cross-mapping).  The tokenisation
@@ -34,14 +34,15 @@
  *     surfaces in the log.
  *   - CPIO ELF resolution is deliberately skipped because sotinit does
  *     not bundle a CPIO archive (only orch does · sotinit is a small ELF
- *     by design).  When procd starts owning the seL4 mechanics it will
+ *     by design).  When procd starts owning the sotKernel mechanics it will
  *     read the ELF from the sotfs storage backend (PR 16+).
  *
  * Spec: init-cron-scheduler-design §3, §5.
  */
 #include <stdio.h>
 #include <string.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
+#include <sot/ipc.h>
 #include <procd/proto.h>
 #include <procd/proc.h>
 #include <sotinit/unit.h>
@@ -51,7 +52,7 @@
 /* procd listen EP in sotinit's CSpace · set from argv[2] in main().  0 means
  * root either did not configure procd or the mint failed · activate_service
  * marks the unit FAILED and prints "[sotinit] <name> · procd EP unavailable". */
-extern seL4_CPtr g_procd_listen_ep;
+extern sot_cap_t g_procd_listen_ep;
 
 /* Split "/usr/sbin/sshd -D" into argv tokens (whitespace, no shell metachars).
  * Mutates the input buffer in place · caller passes a private copy of
@@ -77,7 +78,8 @@ static int split_exec(char *line, char **argv, int max) {
 int sotinit_procd_spawn(uint32_t caller_slot, uint32_t initial_tier,
                          uint64_t pledge, const char *comm,
                          uint32_t *out_slot, uint32_t *out_synthetic_pid) {
-    if (g_procd_listen_ep == 0) return -1;
+    sot_msg_t _m = {0};
+        if (g_procd_listen_ep == 0) return -1;
 
     /* ABI v2 · pack comm[16] into MR5,MR6 · must match the message-count
      * (7) procd_handle_spawn's dispatcher unpacks, else MR5/MR6 read stale
@@ -93,21 +95,23 @@ int sotinit_procd_spawn(uint32_t caller_slot, uint32_t initial_tier,
     memcpy(&comm_lo, commbuf,     8);
     memcpy(&comm_hi, commbuf + 8, 8);
 
-    seL4_SetMR(0, PROCD_OP_SPAWN);
-    seL4_SetMR(1, (seL4_Word)caller_slot);
-    seL4_SetMR(2, (seL4_Word)initial_tier);
-    seL4_SetMR(3, (seL4_Word)(pledge & 0xFFFFFFFFull));
-    seL4_SetMR(4, (seL4_Word)((pledge >> 32) & 0xFFFFFFFFull));
-    seL4_SetMR(5, (seL4_Word)comm_lo);
-    seL4_SetMR(6, (seL4_Word)comm_hi);
+    sot_msg_init(&_m, 0);
 
-    seL4_MessageInfo_t r = seL4_Call(g_procd_listen_ep,
-        seL4_MessageInfo_new(0, 0, 0, 7));
-    (void)r;
+    sot_msg_set(&_m, 0, (uint64_t)(PROCD_OP_SPAWN));
+    sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)caller_slot));
+    sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)initial_tier));
+    sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)(pledge & 0xFFFFFFFFull)));
+    sot_msg_set(&_m, 4, (uint64_t)((sot_word_t)((pledge >> 32) & 0xFFFFFFFFull)));
+    sot_msg_set(&_m, 5, (uint64_t)((sot_word_t)comm_lo));
+    sot_msg_set(&_m, 6, (uint64_t)((sot_word_t)comm_hi));
 
-    int32_t result = (int32_t)seL4_GetMR(0);
-    if (out_slot)     *out_slot     = (uint32_t)seL4_GetMR(1);
-    if (out_synthetic_pid) *out_synthetic_pid = (uint32_t)seL4_GetMR(2);
+    _m.label = 0;
+    _m.len = 7;
+    sot_msg_call(g_procd_listen_ep, &_m);
+
+    int32_t result = (int32_t)sot_msg_get(&_m, 0);
+    if (out_slot)     *out_slot     = (uint32_t)sot_msg_get(&_m, 1);
+    if (out_synthetic_pid) *out_synthetic_pid = (uint32_t)sot_msg_get(&_m, 2);
     return result;
 }
 

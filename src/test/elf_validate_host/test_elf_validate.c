@@ -3,7 +3,7 @@
  *
  * Builds crafted ELF images in memory and asserts that lucas_elf_validate()
  * accepts the well-formed ones and rejects every out-of-bounds shape.  Runs on
- * the host with no QEMU and no seL4 — elf_loader.c depends only on string.h
+ * the host with no QEMU and no sotKernel — elf_loader.c depends only on string.h
  * and stdio.h.
  *
  *   cc -std=c11 -Wall -Wextra -I src/lucas \

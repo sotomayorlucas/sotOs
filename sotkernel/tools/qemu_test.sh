@@ -1,0 +1,284 @@
+#!/usr/bin/env bash
+# Boots the kernel image under QEMU and checks what it printed AND how it exited.
+#   * the correct kernel must print every expected line and exit 33 (isa-debug-exit 0x10);
+#   * two deliberately broken kernels must DIE with exit 35 and the right diagnosis:
+#       -DSELFTEST_PANIC    boot_alloc() after boot_handoff()  -> "kassert failed: !ba_frozen"
+#       -DSELFTEST_WX_BUG   .text mapped writable+executable   -> the W^X audit must trip
+# Runs under TCG by default; QEMU_KVM=1 also runs the correct kernel under KVM with -cpu host.
+set -uo pipefail
+cd "$(dirname "$0")"
+fail=0
+boot() {  # elf [extra qemu args]
+    local elf=$1; shift
+    timeout 30 qemu-system-x86_64 -kernel "$elf" -display none -serial stdio \
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -m 256 "$@" 2>&1
+}
+expect() {  # desc rc-wanted output pattern...
+    local desc=$1 want=$2 out=$3; shift 3
+    if [ "$RC" != "$want" ]; then echo "FAIL · $desc: exit $RC, wanted $want"; fail=1; return; fi
+    for pat in "$@"; do
+        if ! echo "$out" | grep -qE -- "$pat"; then echo "FAIL · $desc: missing /$pat/"; fail=1; return; fi
+    done
+    echo "OK   · $desc"
+}
+bash build_kernel.sh /tmp/sotk-good.elf >/dev/null || { echo "FAIL · build"; exit 1; }
+out=$(boot /tmp/sotk-good.elf -cpu max); RC=$?
+expect "correct kernel boots, exits 33" 33 "$out" \
+    "long mode|sotkernel F1" "memmap\[[0-9]\] .*RAM" "#BP and #UD delivered and returned" \
+    "boot tables have [0-9]+ leaves, [1-9][0-9]* writable\+executable" \
+    "kernel tables have [1-9][0-9]* leaves, 0 writable\+executable" "SMEP=1" "tsc: [0-9]+ Hz" \
+    "hello from ring 3" "user: hello exited with 42" \
+    "user fault: vec 14 err=5 .*cr2=ffff800008000000" "user fault: vec 13" "user fault: vec 14 err=7" "user fault: vec 14 err=15" \
+    "user fault: vec 128 .*rip=800000000000" "three hostile syscall pointers -> exit code ffd6" \
+    "5 hostile programs ended by the kernel, 3 hostile pointers refused, none survived" \
+    "hello via portal!" "portal: registers preserved, isolation both ways, faults/forged frames/mret misuse contained" \
+    "sched: preemption, yield, sleep/wake and strict priority order verified" \
+    "ipc: rendezvous both ways, -EPIPE on a dead server, misuse refused, notifications, dead receivers skipped" \
+    "ipc: call\+reply round trip" \
+    "MITIGATION LEVEL 0 \(none\)" "MITIGATION LEVEL 2 \(RSB \+ IBPB\)" \
+    "allocator frozen" "F1 boot ok"
+for n in 1 4 8; do
+    out=$(boot /tmp/sotk-good.elf -cpu max -smp $n); RC=$?
+    expect "SMP: -smp $n, every CPU comes up" 33 "$out" "ACPI MADT lists $n CPU" "smp: $n of $n CPUs online" "F1 boot ok"
+    if [ "$n" -gt 1 ]; then
+        for c in $(seq 1 $((n - 1))); do echo "$out" | grep -q "cpu $c: online" || { echo "FAIL · -smp $n: cpu $c never printed"; fail=1; }
+        done
+    fi
+done
+if [ "${QEMU_KVM:-0}" = 1 ]; then
+    out=$(boot /tmp/sotk-good.elf -enable-kvm -cpu host -smp 4); RC=$?
+    expect "SMP under KVM (-smp 4, -cpu host)" 33 "$out" "smp: 4 of 4 CPUs online" "F1 boot ok"
+fi
+# EL ROOT TASK SE CONSTRUYE ACA, NO MAS ABAJO.  La etapa de KVM de abajo lo ARRANCA (-initrd /tmp/sotk-root.elf) y
+# la construccion estaba despues: cada comprobacion de root bajo KVM medía el ELF que habia dejado una corrida
+# ANTERIOR, y en un /tmp limpio no habia ninguno.  Se vio cuando una asercion nueva fallo contra un root viejo que
+# todavia no la tenia, mientras otra de la misma funcion pasaba porque ese root si la traia.
+bash build_root.sh /tmp/sotk-root.elf >/dev/null || { echo "FAIL · build root task"; fail=1; }
+if [ "${QEMU_KVM:-0}" = 1 ]; then      # CPUID faulting is a KVM feature: ring 3 must see no hypervisor, on every CPU; the broken kernel must be caught
+    out=$(boot /tmp/sotk-good.elf -enable-kvm -cpu host -smp 2); RC=$?
+    expect "ring 3's CPUID shows no hypervisor under KVM (-smp 2)" 33 "$out" "cpuid: ring 3 no longer sees the hypervisor" "user: CPUID from ring 3 shows no hypervisor" "F1 boot ok"
+    bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_CPUID_NOHIDE >/dev/null || fail=1
+    out=$(boot /tmp/sotk-mut.elf -enable-kvm -cpu host -smp 2); RC=$?
+    expect "broken kernel (MUT_CPUID_NOHIDE) shows the hypervisor: caught" 35 "$out" "PANIC: kassert failed: rc == 77"
+    out=$(boot /tmp/sotk-good.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
+    expect "the CPU profile is per thread: the machine as it is shows the hypervisor, the virtual profile does not (KVM)" 33 "$out" "CPUID hypervisor bit: the machine as it is 0x0000000000000001, a thread with the virtual profile 0x0000000000000000"
+    # ...and the profile carries the MODEL, not just the hypervisor bit: a thread with a profile reports ITS processor and one
+    # without a profile reports the host's.  "sotKernel Test CPU" cannot come from any hardware, so reading it proves where it
+    # came from; the host's own brand is whatever this machine is, so what is checked is that the two DIFFER.
+    expect "the CPU profile carries the processor MODEL: the thread with a profile reports its own, not the host's (KVM)" 33 "$out" \
+        'cpuid: the thread with the test profile sees "sotKernel Test CPU @ 1.00GHz"'
+    echo "$out" | grep -qE 'cpuid: this thread \(no profile\) sees "sotKernel Test CPU' \
+        && { echo "FAIL · a thread WITHOUT a profile is given the profile's model anyway"; fail=1; } \
+        || echo "OK   · a thread without a profile still sees the real processor"
+    bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_CPUID_HOST_MODEL >/dev/null || fail=1
+    out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
+    # El mutante contesta con el modelo del ANFITRION, que depende de la maquina: lo que se comprueba es que YA NO aparece la
+    # marca del perfil, no cual aparece en su lugar -- una asercion sobre «Intel» fallaria en un anfitrion AMD.
+    if echo "$out" | grep -qE 'the thread with the test profile sees "sotKernel Test CPU'; then
+        echo "FAIL · broken kernel (MUT_CPUID_HOST_MODEL) still answers with the profile's model: not caught"; fail=1
+    elif [ "$RC" != 33 ]; then
+        echo "FAIL · broken kernel (MUT_CPUID_HOST_MODEL): exit $RC, wanted 33"; fail=1
+    else
+        echo "OK   · broken kernel (MUT_CPUID_HOST_MODEL) ignores the profile and answers with the host's model: caught"
+    fi
+    # EL SONDEO DEL ENTORNO SE CUENTA · el hilo de prueba corre pares de RDTSC y RDTSC;CPUID;RDTSC en bucle, que es
+    # lo que hace una muestra evasiva.  Antes no dejaba rastro.  Se exige que NINGUNA de las dos cuentas sea cero;
+    # el valor exacto depende de cuantas veces entro el bucle, asi que lo que se fija es que haya rastro.
+    # `0x0{16}` y no `0x0+$`: la linea del serial termina en CR, asi que un ancla de fin de linea nunca pega -- se
+    # fija la forma EXACTA de un cero (sot_puthex imprime 16 digitos) en vez de un prefijo, que tambien pegaria
+    # dentro de 0x...01.
+    if echo "$out" | grep -qE 'el hilo de prueba pregunto por el hipervisor · cpuid=0x0{16} '; then
+        echo "FAIL · el sondeo por CPUID no se cuenta (cpuid=0)"; fail=1
+    elif echo "$out" | grep -qE 'pregunto por el hipervisor · cpuid=0x[0-9a-f]+ rdtsc=0x0{16}'; then
+        echo "FAIL · el sondeo por RDTSC no se cuenta (rdtsc=0)"; fail=1
+    elif ! echo "$out" | grep -q 'pregunto por el hipervisor'; then
+        echo "FAIL · el root task no informo el conteo de sondeo"; fail=1
+    else
+        echo "OK   · el sondeo del entorno (RDTSC y CPUID) queda contado por hilo (KVM)"
+    fi
+    # UN HILO RECICLADO EMPIEZA SIN CUENTAS · el hilo de prueba de arriba murio con cuentas de sondeo distintas de cero y su posicion del pool es la primera libre:
+    # el hilo siguiente la ocupa y, si el kernel no las reinicia, hereda un sondeo que no hizo.  (Bajo TCG las cuentas valen cero con razon, asi que esto solo
+    # dice algo aca, con KVM.)
+    out=$(boot /tmp/sotk-good.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
+    if echo "$out" | grep -qE 'un hilo RECICLADO empieza con la cuenta en cero · cpuid=0x0{16} rdtsc=0x0{16}'; then
+        echo "OK   · un hilo que ocupa una posicion reciclada del pool empieza con las cuentas de sondeo en cero (KVM)"
+    else
+        echo "FAIL · un hilo reciclado HEREDA las cuentas de sondeo del anterior"; fail=1
+    fi
+    bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_PROBE_STALE >/dev/null || fail=1
+    out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
+    if echo "$out" | grep -qE 'un hilo RECICLADO empieza con la cuenta en cero · cpuid=0x0{16} rdtsc=0x0{16}'; then
+        echo "FAIL · broken kernel (MUT_PROBE_STALE) deja las cuentas del hilo anterior en el nuevo: not caught"; fail=1
+    elif echo "$out" | grep -q 'un hilo RECICLADO empieza con la cuenta en cero'; then
+        echo "OK   · broken kernel (MUT_PROBE_STALE) hereda las cuentas de sondeo en un hilo reciclado: caught"
+    else
+        echo "FAIL · broken kernel (MUT_PROBE_STALE): la prueba no llego a imprimir"; fail=1
+    fi
+    bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_NO_PROBE_COUNT >/dev/null || fail=1
+    out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
+    if echo "$out" | grep -qE 'pregunto por el hipervisor · cpuid=0x0{16} rdtsc=0x0{16}'; then
+        echo "OK   · broken kernel (MUT_NO_PROBE_COUNT) emulates in silence and counts nothing: caught"
+    else
+        echo "FAIL · broken kernel (MUT_NO_PROBE_COUNT) still counts the probing: not caught"; fail=1
+    fi
+    bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_CPUID_ALWAYS_HIDE >/dev/null || fail=1
+    out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
+    expect "broken kernel (MUT_CPUID_ALWAYS_HIDE) hides the hypervisor from every thread: caught" 33 "$out" "the machine as it is 0x0000000000000000"
+fi
+# ---- the VMX root module (optional, SOTK_VMX=1): needs nested VT-x on the host, so it is skipped where there is none.  A guest kernel
+# must not see the hypervisor (CPUID.1:ECX bit 31, the VMX bit, leaf 0x40000000), and `rdtsc; cpuid; rdtsc` must cost about what
+# it would on bare metal in spite of the VM exit.  The numbers are min/mean/max; the check is on the MINIMUM (the mean and the
+# maximum carry the host's own jitter and are reported, not enforced: see docs/tcb-budget.md).
+vmx_min() {  # out, column (1 = as it is, 3 = exit hidden)
+    echo "$1" | grep -a 'vmx:   as it is' | sed -E 's/.*as it is ([0-9]+)\/[0-9]+\/[0-9]+ . handler time hidden ([0-9]+)\/[0-9]+\/[0-9]+ . exit hidden ([0-9]+)\/.*/\1 \2 \3/' | cut -d' ' -f"$2" | head -1
+}
+if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 2>/dev/null)" = Y ]; then
+    SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-vmx.elf >/dev/null || fail=1
+    out=$(boot /tmp/sotk-vmx.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); RC=$?
+    expect "VMX root: a guest kernel does not see the hypervisor, VMX or the hypervisor leaves, and runs to its end" 33 "$out" \
+        "a guest kernel sees: CPUID.1:ECX hypervisor=0 vmx=0, leaf 0x40000000 eax=0" "guest ran to its end" "F1 boot ok"
+    raw=$(vmx_min "$out" 1); hid=$(vmx_min "$out" 3)
+    if [ -n "$raw" ] && [ -n "$hid" ] && [ "$hid" -le 300 ] && [ "$raw" -ge $((3 * hid)) ]; then
+        echo "OK   · VMX root: rdtsc;cpuid;rdtsc costs $hid ticks to the guest (the exit costs $raw as it is)"
+    else
+        echo "FAIL · VMX root: the exit cost is not hidden (as it is: ${raw:-?}, hidden: ${hid:-?}, wanted hidden <= 300 and <= a third of the other)"; fail=1
+    fi
+    SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-vmxm.elf -DMUT_VMX_NO_HIDE >/dev/null || fail=1
+    out=$(boot /tmp/sotk-vmxm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); RC=$?
+    if echo "$out" | grep -qa "a guest kernel sees: CPUID.1:ECX hypervisor=1"; then
+        echo "OK   · broken VMX root (MUT_VMX_NO_HIDE) lets the guest see the hypervisor: caught"
+    else
+        echo "FAIL · broken VMX root (MUT_VMX_NO_HIDE): not caught"; fail=1
+    fi
+    SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-vmxm.elf -DMUT_VMX_NO_TSC >/dev/null || fail=1
+    out=$(boot /tmp/sotk-vmxm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); RC=$?
+    raw=$(vmx_min "$out" 1); hid=$(vmx_min "$out" 3)
+    if [ -n "$hid" ] && [ "$hid" -gt 300 ]; then
+        echo "OK   · broken VMX root (MUT_VMX_NO_TSC) shows the exit's whole cost to the guest ($hid ticks): caught"
+    else
+        echo "FAIL · broken VMX root (MUT_VMX_NO_TSC): not caught (hidden: ${hid:-?})"; fail=1
+    fi
+    # ---- a real Linux on the VMX module: the VMM (root/vmm_main.c) boots a bzImage with the 64-bit boot protocol and serves its devices.  The
+    # kernel image is not in the repository: LINUX_BZIMAGE=<path to a bzImage> (e.g. Alpine's vmlinuz-virt) turns this stage on.
+    if [ -n "${LINUX_BZIMAGE:-}" ] && [ -r "$LINUX_BZIMAGE" ]; then
+        bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm.elf >/dev/null || fail=1
+        guest_boot() {  # kernel.elf
+            boot "$1" -initrd /tmp/sotk-vmm.elf -enable-kvm -cpu host -smp 1 -m 1024
+        }
+        guest_min() { echo "$1" | grep -a 'rdtsc;cpuid;rdtsc from a Linux process' | sed -E 's/.*min ([0-9]+).*/\1/' | head -1; }
+        SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk.elf >/dev/null || fail=1
+        out=$(guest_boot /tmp/sotk-vmk.elf); RC=$?
+        expect "Linux guest: boots to its init on the VMX module and sees no hypervisor, no VMX and no AVX" 33 "$out" \
+            "Linux version 6\." "init: hello from the Linux guest" "init: /proc/cpuinfo flags: hypervisor absent, vmx absent, avx absent" \
+            "init: CPUID.1:ECX hypervisor=0 vmx=0" "init: CPUID 0x40000000 eax=0" "vmm: the guest asked for a reset: done" \
+            "ACPI: Using IOAPIC for interrupt routing" "tsc: Detected 2996\\.0+ MHz processor|tsc: Detected [0-9]+\\.[0-9]+ MHz processor" \
+            "vmm: vector 0x0*ec injected 0x0*[1-9a-f][0-9a-f]+ times"
+        if echo "$out" | grep -qaE "unchecked MSR access error|Call Trace|Kernel panic"; then
+            echo "FAIL · Linux guest: its log has an MSR error, a call trace or a panic"; fail=1
+        else
+            echo "OK   · Linux guest: a clean log (no unchecked MSR access, no call trace, no panic)"
+        fi
+        m=$(guest_min "$out")
+        if [ -n "$m" ] && [ "$m" -le 4000 ]; then
+            echo "OK   · Linux guest: rdtsc;cpuid;rdtsc costs a process $m ticks at best (the exit costs ~35000 as it is)"
+        else
+            echo "FAIL · Linux guest: the exit's cost is not hidden from a process (best: ${m:-?}, wanted <= 4000)"; fail=1
+        fi
+        SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VMX_NO_HIDE >/dev/null || fail=1
+        out=$(guest_boot /tmp/sotk-vmkm.elf); RC=$?
+        if echo "$out" | grep -qa "init: /proc/cpuinfo flags: hypervisor PRESENT"; then
+            echo "OK   · broken VMX root (MUT_VMX_NO_HIDE): the Linux guest sees the hypervisor: caught"
+        else
+            echo "FAIL · broken VMX root (MUT_VMX_NO_HIDE) with a Linux guest: not caught"; fail=1
+        fi
+        SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VMX_NO_TSC >/dev/null || fail=1
+        out=$(guest_boot /tmp/sotk-vmkm.elf); RC=$?
+        m=$(guest_min "$out")
+        if [ -n "$m" ] && [ "$m" -gt 4000 ]; then
+            echo "OK   · broken VMX root (MUT_VMX_NO_TSC): a Linux process sees the exit's cost ($m ticks): caught"
+        else
+            echo "FAIL · broken VMX root (MUT_VMX_NO_TSC) with a Linux guest: not caught (best: ${m:-?})"; fail=1
+        fi
+    else
+        echo "SKIP · Linux guest on the VMX module: set LINUX_BZIMAGE=<bzImage> to run it"
+    fi
+elif [ "${QEMU_KVM:-0}" = 1 ]; then
+    echo "SKIP · VMX root: this host has no nested VT-x (kvm_intel nested != Y)"
+fi
+if [ "${QEMU_KVM:-0}" = 1 ]; then
+    out=$(boot /tmp/sotk-good.elf -enable-kvm -cpu host); RC=$?
+    expect "correct kernel boots under KVM (-cpu host)" 33 "$out" "F1 boot ok" "0 writable\+executable"
+    p50=$(echo "$out" | tr -d '\000' | sed -n 's/.*MITIGATION LEVEL 0 (none): portal round trip net p50=\([0-9]*\).*/\1/p')
+    RC=33; [ -n "$p50" ] && [ "$p50" -lt 3000 ] || RC=1
+    ip50=$(echo "$out" | tr -d '\000' | sed -n 's/.*ipc: call+reply round trip.*p50=\([0-9]*\) .*/\1/p')
+    RC=33; [ -n "$ip50" ] && [ "$ip50" -lt 5000 ] || RC=1
+    expect "IPC under KVM: call+reply round trip p50 = ${ip50:-?} cycles, guard < 5000" 33 "$out"
+    expect "fast path under KVM: portal round trip p50 (no mitigations) = ${p50:-?} cycles, guard < 3000" 33 "$out"
+fi
+bash build_kernel.sh /tmp/sotk-panic.elf -DSELFTEST_PANIC >/dev/null || fail=1
+out=$(boot /tmp/sotk-panic.elf -cpu max); RC=$?
+expect "boot_alloc after handoff is a panic, exit 35" 35 "$out" "PANIC: kassert failed: !ba_frozen"
+bash build_kernel.sh /tmp/sotk-wx.elf -DSELFTEST_WX_BUG >/dev/null || fail=1
+out=$(boot /tmp/sotk-wx.elf -cpu max); RC=$?
+expect "a W+X .text is caught by the audit, exit 35" 35 "$out" "PANIC: kassert failed: now.leaves > 0 && now.writable_exec == 0"
+
+# ---- SMP stress (F2's deadlock test, with real concurrency): CPU 0 watchdog, CPU 1 kills/creates arenas, the rest
+# enter and leave the kernel on the BKL.  The correct designs must pass; the forbidden ones must FAIL.
+stress() {  # desc rc-wanted pattern extra-flags...
+    local desc=$1 want=$2 pat=$3; shift 3
+    bash build_kernel.sh /tmp/sotk-st.elf -DSELFTEST_SMP "$@" >/dev/null 2>&1 || { echo "FAIL · build for: $desc"; fail=1; return; }
+    out=$(boot /tmp/sotk-st.elf -cpu max -smp 4); RC=$?
+    expect "$desc" "$want" "$out" "$pat"
+}
+stress "SMP stress: async kill, polling spin (the design)" 33 "smp-stress: ok"
+stress "SMP stress: kill waits for acks but the spin polls (the other fix): passes" 33 "smp-stress: ok" -DSELFTEST_KILL_WAITS
+stress "SMP stress: blind spin with async kill: passes (only the waiting kill deadlocks)" 33 "smp-stress: ok" -DSELFTEST_BLIND_SPIN
+stress "SMP stress: kill waits + BLIND spin DEADLOCKS and the watchdog says so" 35 "PANIC: deadlock: cpu [0-9]+ made no progress" -DSELFTEST_KILL_WAITS -DSELFTEST_BLIND_SPIN
+stress "SMP stress: no epoch check on entry -> use-after-free is caught" 35 "PANIC: use-after-free" -DSELFTEST_NO_EPOCH_CHECK
+stress "SMP stress: reap ignores the acks -> use-after-free is caught" 35 "PANIC: use-after-free" -DMUT_REAP_NO_ACK
+stress "SMP stress: reap keeps the dead arena's caps -> the leak is caught" 35 "kassert failed: k_retype" -DMUT_REAP_KEEP_CAPS
+if [ "${QEMU_KVM:-0}" = 1 ]; then
+    bash build_kernel.sh /tmp/sotk-soak.elf -DSELFTEST_SMP -DSTRESS_ITERS=1000000 >/dev/null || fail=1
+    out=$(boot /tmp/sotk-soak.elf -enable-kvm -cpu host -smp 6); RC=$?
+    expect "SMP soak under KVM: 10^6 kill/create cycles on 6 CPUs" 33 "$out" "smp-stress: 1000000 kills, 1000000 reaps" "smp-stress: ok"
+fi
+if [ "${SOAK:-0}" = 1 ]; then
+    bash build_kernel.sh /tmp/sotk-soak7.elf -DSELFTEST_SMP -DSTRESS_ITERS=10000000 >/dev/null || fail=1
+    out=$(timeout 900 qemu-system-x86_64 -kernel /tmp/sotk-soak7.elf -enable-kvm -cpu host -smp 8 -display none -serial stdio \
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -m 256 2>&1); RC=$?
+    expect "SMP soak under KVM: 10^7 kill/create cycles on 8 CPUs (SOAK=1, ~1 min)" 33 "$out" "smp-stress: 10000000 kills, 10000000 reaps" "smp-stress: ok"
+fi
+
+# ---- the root task: a boot module loaded as an ELF, run in ring 3, handed the boot info
+# (el root task ya se construyo arriba, antes de la etapa de KVM que lo arranca)
+out=$(boot /tmp/sotk-good.elf -initrd /tmp/sotk-root.elf -cpu max -smp 2); RC=$?
+expect "root task: loaded from the boot module, sees the boot info, exits" 33 "$out" \
+    "root: module .* loaded, entry 8000400000, starting" "root: hello from the root task; 0x[0-9a-f]+ MiB" \
+    "0x0000000000000002 CPU\(s\)" "root: kernel objects ok, 0x[0-9a-f]+ checks" "io: bytes written through an IOPort capability" "irq: I/O APIC at fec00000" "root: exited" "F1 boot ok"
+python3 make_bad_elfs.py /tmp/sotk-root.elf /tmp/sotk-bad >/dev/null || fail=1
+for f in /tmp/sotk-bad/*.elf; do
+    out=$(boot /tmp/sotk-good.elf -initrd "$f" -cpu max); RC=$?
+    expect "hostile boot module '$(basename "$f" .elf)' is refused and the kernel carries on" 33 "$out" \
+        "root: the boot module is not a loadable ELF64 executable: refused" "F1 boot ok"
+done
+for m in "MUT_OBJ_NO_ZERO:zero on reuse" "MUT_OBJ_NO_SWEEP:the copy's mapping was torn down" "MUT_OBJ_NO_SPLICE:chain: C still valid" "MUT_OBJ_NO_WAKE:the caller blocked on B" "MUT_OBJ_NO_TCBKILL:...no thread of A is left" "MUT_OBJ_NO_RIPCHECK:a kernel rip is refused" "MUT_FAULT_REPLY_CLOBBER:...number 41 in rax" "MUT_SYSRET_NO_ADVANCE:...number 41 in rax" "MUT_VTSC_NO_COMPENSATE:two RDTSC in a row show native cost" "MUT_UT_RESET_FORGETS:...and was told the budget could not be emptied" "MUT_TCB_START_KEEPS_REGS:...at the entry TCB_START gave" "MUT_RECV_KEEPS_REPLY:caller A was told its call failed" "MUT_SYSRET_ANY_LABEL:the long-way answer arrived untouched" "MUT_FF_NO_WRITE_CHECK:a read-only frame is no fault frame" "MUT_FF_STALE_USE:...its frame is gone" "MUT_OBJ_KEEP_CNODE_CAPS:cnode create/copy/kill round" "MUT_IPC_NO_GRANT_CHECK:...the capability did not" "MUT_IO_NO_RANGE:...refuses the keyboard controller" "MUT_DEV_ALLOW_RAM:RAM is not device memory" "MUT_DEV_NO_SWEEP:K1: ...and its mapping went with it" "MUT_DEV_NO_REVOKE:K1: ...the copy can no longer map" "MUT_SUSPEND_NO_RESTART:...with the label we sent|still running after 5 s"; do
+    bash build_kernel.sh /tmp/sotk-mut.elf -D"${m%%:*}" >/dev/null || fail=1
+    out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -cpu max -smp 2); RC=$?
+    expect "broken objs (${m%%:*}) is caught by the root task" 33 "$out" "CHECK FAILED: ${m#*:}"
+done
+# ---- defects that used to stop the kernel (a panic, not a failed check): the root task must not reach them, and the broken kernels must
+for m in "MUT_NO_BKL:PANIC: kassert failed: bkl_mine()" "MUT_WQ_NO_COMPACT:PANIC: kassert failed: w->len < MAX_THREADS" "MUT_SETPRIO_STALE:PANIC: kassert failed: rq_len\\[t->prio\\] < MAX_THREADS"; do
+    bash build_kernel.sh /tmp/sotk-mut.elf -D"${m%%:*}" >/dev/null || fail=1
+    out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -cpu max -smp 2); RC=$?
+    expect "broken kernel (${m%%:*}) stops with the old panic" 35 "$out" "${m#*:}"
+done
+bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_NOSCHED_YIELD >/dev/null || fail=1
+out=$(boot /tmp/sotk-mut.elf -cpu max -smp 1); RC=$?
+expect "Yield with no scheduler (MUT_NOSCHED_YIELD) is a page fault in ring 0, as it was" 35 "$out" "PANIC: exception 14 \\(page fault\\)"
+bash build_kernel.sh /tmp/sotk-sipi.elf -DSELFTEST_BAD_SIPI >/dev/null || fail=1
+out=$(boot /tmp/sotk-sipi.elf -cpu max -smp 4); RC=$?
+expect "a wrong SIPI vector: the AP never comes up and the kernel says so, exit 35" 35 "$out" "PANIC: kassert failed: cpus_online >= want"
+# ---- the real-hardware boot path rehearsed under UEFI: GRUB -> Multiboot2 -> framebuffer console, result read off the screen
+bash ./baremetal_boot_test.sh 2 || fail=1
+for m in nox2apic notsc; do bash ./baremetal_boot_test.sh 1 $m || fail=1; done      # the ways a real machine can differ from QEMU: the kernel must say what is wrong, on the screen
+exit $fail

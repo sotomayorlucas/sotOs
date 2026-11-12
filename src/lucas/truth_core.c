@@ -91,7 +91,7 @@ int truth_proc_fd_target(const struct lucas_state *st, int fd, char *out, size_t
     if (!truth_proc_fd_open(st, fd) || !out || cap == 0) return -1;
     const lucas_fd_t *e = &st->fds[fd];
     /* A stable-ish synthetic inode per fd (real /proc shows socket:[N]/pipe:[N]
-     * with the kernel inode; we don't expose seL4 identity, so derive it). */
+     * with the kernel inode; we don't expose sotKernel identity, so derive it). */
     unsigned long ino = 30000UL + (unsigned long)fd;
     int n;
     switch (e->kind) {
@@ -108,6 +108,11 @@ int truth_proc_fd_target(const struct lucas_state *st, int fd, char *out, size_t
     case LUCAS_FD_EPOLL:
         n = snprintf(out, cap, "anon_inode:[eventpoll]");
         break;
+    case LUCAS_FD_EVENTFD:  n = snprintf(out, cap, "anon_inode:[eventfd]");  break;
+    case LUCAS_FD_TIMERFD:  n = snprintf(out, cap, "anon_inode:[timerfd]");  break;
+    case LUCAS_FD_SIGNALFD: n = snprintf(out, cap, "anon_inode:[signalfd]"); break;
+    case LUCAS_FD_INOTIFY:  n = snprintf(out, cap, "anon_inode:inotify");    break;
+    case LUCAS_FD_PIDFD:    n = snprintf(out, cap, "anon_inode:[pidfd]");    break;
     case LUCAS_FD_FB:
         n = snprintf(out, cap, "/dev/fb0");
         break;
@@ -145,8 +150,15 @@ void truth_get_process(const struct lucas_state *st, struct truth_process *out)
     memset(out, 0, sizeof(*out));
     out->pid     = st ? (int)st->display_pid : 1;
     out->ppid    = 1;            /* the honey shell's parent is the sshd persona (pid 1 default) */
-    out->uid     = 0;            /* the honey session logs in as root */
-    out->gid     = 0;
+    /* UID/GID · la MISMA pregunta que contesta getuid()/getgid(), no un 0 fijo.  Era «la sesion señuelo entra como root» escrito como constante, y
+     * para cualquier proceso que no es de esa sesion (la consola del operador, un binario de la imagen) getuid() decia 1000 mientras la linea
+     * `Uid:` de /proc/self/status decia 0: dos puertas al mismo hecho, y la que miraba un binario evasivo cruzaba una contra la otra. */
+    {
+        extern uint32_t lucas_persona_guest_uid(struct lucas_state *);
+        extern uint32_t lucas_persona_guest_gid(struct lucas_state *);
+        out->uid = st ? (int)lucas_persona_guest_uid((struct lucas_state *)st) : 0;
+        out->gid = st ? (int)lucas_persona_guest_gid((struct lucas_state *)st) : 0;
+    }
     out->state   = 'R';
     out->threads = 1;
 
@@ -214,7 +226,7 @@ static int truth_pid_for_slot(uint32_t procd_slot, uint32_t procd_pid)
  * would leave `ps` showing processes whose parent does not exist -- a different
  * incoherence, not a smaller one. Scans procd's table; `ps` is a cold path and
  * the guest's own processes are the only ones that can be found this way. */
-static int truth_pid_for_procd_pid(uint32_t procd_pid)
+int truth_pid_for_procd_pid(uint32_t procd_pid)
 {
     if (procd_pid == 0) return 1;                 /* no parent -> init */
     for (uint32_t s = 1; s < 256; ++s) {
@@ -223,7 +235,11 @@ static int truth_pid_for_procd_pid(uint32_t procd_pid)
         if (pv.synthetic_pid != procd_pid) continue;
         return truth_pid_for_slot(s, procd_pid);
     }
-    return (int)sotos_pid_display(procd_pid);     /* not in the table · as before */
+    /* Not in the table: it died.  Its display pid is remembered (a process group outlives its leader, and its pgid is still
+     * the dead leader's pid); only a pid nobody ever showed falls back to the map. */
+    extern uint32_t sotbox_display_pid_for_dead_procd_pid(uint32_t procd_pid);
+    uint32_t d = sotbox_display_pid_for_dead_procd_pid(procd_pid);
+    return d ? (int)d : (int)sotos_pid_display(procd_pid);
 }
 
 int truth_list_processes(struct truth_proc_entry *out, int max)
@@ -247,8 +263,11 @@ int truth_list_processes(struct truth_proc_entry *out, int max)
         struct truth_proc_entry *e = &out[count++];
         e->pid   = truth_pid_for_slot(slot, v.synthetic_pid);
         e->ppid  = truth_pid_for_procd_pid(v.ppid);
-        /* proc_state_t → R/S/D/Z (default S like a parked sotbox). */
+        /* proc_state_t → R/S/D/Z (default S like a parked sotbox) · T si la caja esta parada (jobctl.c). */
         e->state = (v.state == 0) ? 'R' : (v.state == 4 /* ZOMBIE */) ? 'Z' : 'S';
+        { extern int lucas_procd_slot_is_stopped(uint32_t); if (lucas_procd_slot_is_stopped(slot)) e->state = 'T'; }
+        { extern void lucas_procd_slot_cpu_ticks(uint32_t, uint64_t *, uint64_t *); uint64_t ut = 0, stm = 0;
+          lucas_procd_slot_cpu_ticks(slot, &ut, &stm); e->utime = (unsigned long)ut; e->stime = (unsigned long)stm; }
         e->tier  = v.tier;
         /* ABI v2 · carry comm + owning SSH session (Task 5 does the filtering). */
         memcpy(e->comm, v.comm, sizeof(e->comm));
@@ -280,6 +299,9 @@ int truth_list_session_processes(unsigned cow_session,
         e->pid   = truth_pid_for_slot(slot, v.synthetic_pid);
         e->ppid  = truth_pid_for_procd_pid(v.ppid);
         e->state = (v.state == 0) ? 'R' : (v.state == 4 /* ZOMBIE */) ? 'Z' : 'S';
+        { extern int lucas_procd_slot_is_stopped(uint32_t); if (lucas_procd_slot_is_stopped(slot)) e->state = 'T'; }
+        { extern void lucas_procd_slot_cpu_ticks(uint32_t, uint64_t *, uint64_t *); uint64_t ut = 0, stm = 0;
+          lucas_procd_slot_cpu_ticks(slot, &ut, &stm); e->utime = (unsigned long)ut; e->stime = (unsigned long)stm; }
         e->tier  = v.tier;
         memcpy(e->comm, v.comm, sizeof(e->comm));
         e->comm[sizeof(e->comm) - 1] = '\0';
@@ -300,7 +322,7 @@ unsigned long long orch_ram_committed_bytes(void);
 extern void lucas_now_realtime(int64_t *sec, int64_t *nsec);
 extern uint64_t lucas_clock_now_tsc(void);
 
-/* CPUs visibles.  Hoy es 1 y es la VERDAD, no una huella: seL4 corre aqui sin
+/* CPUs visibles.  Hoy es 1 y es la VERDAD, no una huella: sotKernel corre aqui sin
  * SMP y no hay planificador multi-core detras.  Vive en truth-core igual, con
  * nombre, para que el dia que la caja tenga vCPUs de verdad haya UN lugar que
  * cambiar — y no cinco constantes repartidas como paso con la RAM.
@@ -405,14 +427,12 @@ void truth_get_machine(const struct lucas_state *st, struct truth_machine *out)
     out->mem_max     = 0;
     out->mem_current = used;
 
-    /* Identidad en la jerarquia unificada.  Una raiz pelada ("0::/") le dice a
-     * systemd-detect-virt y a cualquier heuristica anti-analisis que algo no
-     * esta bien; una caja modelada como contenedor OCI tiene su propio nodo. */
-    {
-        unsigned pid = (st != NULL) ? (unsigned)truth_display_pid((struct lucas_state *)st) : 1u;
-        snprintf(out->cgroup_path, sizeof(out->cgroup_path),
-                 "/docker/%016llx", (unsigned long long)pid * 0x9E3779B97F4A7C15ULL);
-    }
+    /* Identidad en la jerarquia unificada.  La persona es una MAQUINA (DMI de DigitalOcean, /sbin/init
+     * como pid 1, sin /.dockerenv, postgres nativo): su cgroup es la raiz, que es lo que un Alpine con
+     * OpenRC muestra.  Antes decia "/docker/<16 hex>" -- un id de Docker tiene 64 -- y contradecia todo
+     * lo demas en la primera lectura de /proc/self/cgroup (medido en la sesion de pentest). */
+    (void)st;
+    snprintf(out->cgroup_path, sizeof(out->cgroup_path), "/");
 }
 
 unsigned long long truth_cpu_mask(const struct lucas_state *st)

@@ -16,7 +16,7 @@
 #define SOTOS_SOTSHELL_COMPLETION_H
 
 #include <stddef.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
 
 /* Result codes for diagnostics · readline uses the return value only to
  * decide whether the line needs a redraw. */
@@ -37,6 +37,6 @@ completion_result_t completion_complete(char *buf,
     size_t buf_size,
     size_t *inout_len,
     size_t *inout_cursor,
-    seL4_CPtr orch_ep);
+    sot_cap_t orch_ep);
 
 #endif /* SOTOS_SOTSHELL_COMPLETION_H */

@@ -77,7 +77,7 @@ transport works for GTK's libwayland) · spawns GLib worker pthreads
 rsp=0x0` right after a futex WAIT returns `-EAGAIN` — a thread running libc/pthread
 code with a **zero stack pointer**, faulting on a `call` (writes `[rsp-8]` →
 `0xfffffffffffffff8`).  Thread *creation* sets `rsp=newsp` correctly
-(`threading.c:639`) and futex-wake uses `seL4_Send` (kernel preserves regs), so
+(`threading.c:639`) and futex-wake uses `sot_Send` (kernel preserves regs), so
 the bug is in the **multi-threaded Linux-ABI worker-thread syscall/futex resume
 path** — something single-threaded SDL2/doomgeneric never exercised.  Needs a
 focused threading arc (the procd-cond/futex gates depend on that path — do not

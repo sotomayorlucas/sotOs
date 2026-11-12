@@ -1,7 +1,7 @@
 ---
 tipo: referencia
 area: referencia
-tags: [referencia, ipc, sel4]
+tags: [referencia, ipc, sotkernel]
 estado: completo
 ---
 
@@ -26,13 +26,13 @@ El IPC de sotOs usa **endpoints badgeados** y **Message Registers** (MRs). El `o
 - `badge = slot_index + 1` — identifica el sotBox en el fault EP (badge 0 = protocol error).
 - Badges fijos (`BADGE_*` `0xA000-0xA009`) — distinguen sesiones y orígenes en root.
 
-## Las syscalls seL4
+## Las llamadas de IPC
 
-`seL4_Call` (request/reply síncrono), `seL4_Reply`, `seL4_Recv`/`seL4_NBRecv` (bloqueante/no bloqueante), `seL4_NBSend` (one-way), `seL4_Signal` (NTF), `seL4_Yield`.
+`sot_msg_call` (request/reply síncrono), `sot_msg_reply`, `sot_msg_recv`/`sot_msg_nbrecv` (bloqueante/no bloqueante), `sot_msg_nbsend` (one-way), `sot_signal` (NTF), `sot_yield`. Un mensaje es un valor (`sot_msg_t`): palabras 0-2 por registros, el resto por el buffer IPC del hilo.
 
 ## SHM cross-vspace
 
-frame físico → cap-copy RO (`seL4_CanRead`) → `sel4utils_map_page`. Ver [[Modelo de capacidades]].
+frame físico → copia RO (`COPY` con `SOT_R`) → `MAP`. Ver [[Modelo de capacidades]].
 
 ## Audit
 

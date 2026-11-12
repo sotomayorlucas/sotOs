@@ -15,12 +15,37 @@ orch_anomaly_log_append(
 	e->pid = pid;
 	e->kind = kind;
 	e->seq = ++g_anomaly_log_seq;
+	e->path_len = 0;
 	e->arg0 = arg0;
 	e->arg1 = arg1;
 	g_anomaly_log_head =
 	    (uint16_t)((g_anomaly_log_head + 1) % ORCH_ANOMALY_LOG_MAX);
 	if (g_anomaly_log_head == 0)
 		g_anomaly_log_full = 1;
+}
+
+void
+orch_anomaly_log_append_path(uint32_t pid, uint16_t kind, const char *path)
+{
+	if (!path)
+		return;
+	size_t len = strlen(path);
+	uint64_t a[2] = {0, 0};
+	size_t n = len < sizeof(a) ? len : sizeof(a);
+	memcpy(a, path + len - n, n);
+
+	uint16_t last = (uint16_t)((g_anomaly_log_head + ORCH_ANOMALY_LOG_MAX - 1) %
+	    ORCH_ANOMALY_LOG_MAX);
+	const orch_anomaly_log_entry_t *p = &g_anomaly_log[last];
+	if ((g_anomaly_log_full || g_anomaly_log_head != 0) && p->pid == pid &&
+	    p->kind == kind && p->path_len == (uint32_t)len && p->arg0 == a[0] &&
+	    p->arg1 == a[1])
+		return;
+
+	orch_anomaly_log_append(pid, kind, a[0], a[1]);
+	last = (uint16_t)((g_anomaly_log_head + ORCH_ANOMALY_LOG_MAX - 1) %
+	    ORCH_ANOMALY_LOG_MAX);
+	g_anomaly_log[last].path_len = (uint32_t)len;
 }
 
 int

@@ -57,6 +57,9 @@ static int put_context(dave_io_ctx_t *c, uint64_t at, const dave_exc_regs_t *r)
     return c->mem.write(c->mem.user, at, ctx, sizeof(ctx));
 }
 
+int dave_exc_put_context(dave_io_ctx_t *c, uint64_t at, const dave_exc_regs_t *r)
+{ return put_context(c, at, r); }
+
 static int get_context(dave_io_ctx_t *c, uint64_t at, dave_exc_regs_t *r)
 {
     uint8_t ctx[DAVE_CONTEXT_SIZE];
@@ -79,7 +82,7 @@ int dave_exc_raise(dave_io_ctx_t *c, dave_exc_t *e, uint32_t code,
      * despachador que no tiene a quien llamar deja al binario corriendo
      * codigo de ntdll que va a terminar matandolo igual, pero DESPUES de
      * pisar su pila.  La caja muere mas limpia si muere aqui. */
-    if (e->n_veh == 0 || !dispatcher) return 0;
+    if ((e->n_veh == 0 && !e->seh_frames) || !dispatcher) return 0;
 
     /* La pila: se baja, se alinea a 16, y se dejan el CONTEXT y el
      * EXCEPTION_RECORD.  El orden es el de NT (el CONTEXT mas abajo) y no da

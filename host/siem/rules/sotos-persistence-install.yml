@@ -1,0 +1,28 @@
+title: sotOs - el atacante instala persistencia
+id: 72e24938-7388-4925-82ad-3e90774bba51
+status: experimental
+description: >
+    Una sesion escribio en un lugar de persistencia conocido (cron, unidades de systemd, rc.local...). La escritura queda CONTENIDA en el senuelo (el atacante cree que persistio) y
+    el evento lleva la ruta. Un atacante que ya tiene shell y quiere volver es el comportamiento mas comun tras el acceso.
+    Alcance, dicho: la lista de lugares la decide el invitado, no esta regla. Se midio que /etc/crontab produce el evento y que escribir /root/.ssh/authorized_keys NO lo produce
+    (la tecnica T1098.004 queda sin cobertura).
+author: sotOs (BASE4)
+date: 2026/10/03
+tags:
+    - sotos.deception.persistence
+    - attack.persistence
+    - attack.t1053.003
+logsource:
+    product: sotos
+    category: sottrace
+detection:
+    selection:
+        sot_kind: 23
+    condition: selection
+fields:
+    - instance
+    - conn_id
+    - file_path
+falsepositives:
+    - ninguno conocido
+level: high

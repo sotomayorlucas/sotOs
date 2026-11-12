@@ -1,7 +1,7 @@
 /* Source selection and borrowed byte storage for program loading. */
 #include "program_image.h"
 #include "spawn.h"
-#include <cpio/cpio.h>
+#include <sot/cpio.h>
 #include <lucas/operator_fs.h>
 #include <sotfs/binstore.h>
 #include <sotfs/rwbinstore.h>

@@ -38,8 +38,8 @@ extern "C" {
 typedef struct {
     uint32_t pid;
     uint32_t recon_score;     /* read of /etc/passwd, /proc/self/maps, etc */
-    uint32_t burst_writes;    /* consecutive writes within burst window */
-    uint64_t last_write_ts;
+    uint32_t burst_writes;    /* writes since burst_start_ts, within the window */
+    uint64_t burst_start_ts;  /* clock ticks of the first write of the window */
     uint32_t canary_reads;
     uint8_t  in_use;
     uint8_t  pad[3];
@@ -50,7 +50,7 @@ typedef struct {
 typedef enum {
     SG_RULE_NONE          = 0,
     SG_RULE_RECON_EXFIL   = 1,  /* read /etc/passwd then connect non-local */
-    SG_RULE_BURST_WRITES  = 2,  /* >10 writes in <1ms */
+    SG_RULE_BURST_WRITES  = 2,  /* >10 writes in 100 ms of clock time */
     SG_RULE_CANARY_TRIPPED  = 3,  /* read >=2 canary files */
 } sotguard_rule_id_t;
 
@@ -66,6 +66,11 @@ typedef struct {
 
 /* Initialize the engine.  Called once at orch startup.  Idempotent. */
 void sotguard_engine_init(void);
+
+/* H5 · ticks of the bus clock (sotguard_set_clock) per millisecond.  Until
+ * it is set (0) the burst-write rule does not fire: without a clock it
+ * cannot tell a burst from a long, slow stream of writes. */
+void sotguard_engine_set_ticks_per_ms(uint64_t ticks);
 
 /* Process an incoming event.  Updates the per-pid context, applies
  * the rule set, and either:

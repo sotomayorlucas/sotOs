@@ -7,6 +7,7 @@
  * obsd-: guard pages + ASLR jitter in lucas_sys_mmap (spec §12.7.3).
  */
 
+#include <lucas/gm.h>
 #include "handlers.h"
 #include "state.h"
 #include "fmap_invalidate.h"
@@ -14,21 +15,17 @@
 #include <lucas/mpk.h>
 #include <sotos/random.h>
 #include <orch/arena.h>   /* SOTBOX_ARENA_CSLOTS · the per-sotbox frame budget */
-#include <stdint.h>       /* UINTPTR_MAX · sel4utils's RESERVED marker */
+#include <stdint.h>       /* UINTPTR_MAX · sotutils's RESERVED marker */
 
 
 
-#include <sel4utils/mapping.h>
-#include <sel4utils/vspace.h>
-#include <vspace/vspace.h>
-#include <vka/object.h>
 #include <stdio.h>
 #include <string.h>
 extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-mmap spam) */
 
 /* DOOM-DBG · write-path paddr watch (defined in handlers_fs.c).  Flags any
  * client-frame WRITE whose dest physical frame == the chocodoom text frame. */
-void lucas_doom_watch_frame(seL4_CPtr frame, uintptr_t client_vaddr, const char *tag);
+void lucas_doom_watch_frame(sot_cap_t frame, uintptr_t client_vaddr, const char *tag);
 
 #define LUCAS_BRK_BASE  0x10000000UL    /* fixed location for heap */
 
@@ -76,7 +73,7 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
         /* Se reserva desde donde REALMENTE llega la memoria, no desde donde
          * esta el break.  Si el programa achico y vuelve a crecer, las paginas
          * de esa franja ya son suyas: pedirlas de nuevo es pedir un rango que
-         * ya tiene, y sel4utils contesta "Range not available". */
+         * ya tiene, y sotutils contesta "Range not available". */
         uintptr_t cur_top    = (st->brk_mapped_top + 4095) & ~4095UL;
         uintptr_t target_top = (new_brk + 4095) & ~4095UL;
         size_t bytes_needed = (target_top > cur_top) ? (target_top - cur_top) : 0;
@@ -89,12 +86,12 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
          * fuga que el agujero de archivo que devolvia bytes de otro archivo:
          * memoria que el programa cree virgen y no lo es. */
         {
-            extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+            extern int lucas_copy_to_client_raw(lucas_state_t *, uintptr_t, const void *, size_t);
             static const uint8_t zero_pg[4096];
             uintptr_t reuse_lo = (st->brk_top + 4095) & ~4095UL;
             uintptr_t reuse_hi = target_top < cur_top ? target_top : cur_top;
             for (uintptr_t va = reuse_lo; va < reuse_hi; va += 4096u)
-                (void)lucas_copy_to_client(st, va, zero_pg, 4096);
+                (void)lucas_copy_to_client_raw(st, va, zero_pg, 4096);
         }
 
         if (bytes_needed > 0) {
@@ -102,20 +99,15 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
              * registered in vspace_t metadata, allowing copy_from/to_client
              * to find frame caps via vspace_get_cap. */
             size_t pages = bytes_needed / 4096;
-            reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
-                                                          (void *)cur_top,
-                                                          bytes_needed,
-                                                          seL4_ReadWrite, 1);
+            gm_res_t res = gm_reserve(st, (uintptr_t)((void *)cur_top), bytes_needed, sot_ReadWrite, 1);
             if (res.res == NULL) {
                 printf("[lucas] sys_brk: vspace_reserve_range_at failed\n");
                 return (int64_t)st->brk_top;
             }
-            int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
-                                                 (void *)cur_top,
-                                                 pages, 12, res);
+            int err = gm_new_pages(st, (uintptr_t)((void *)cur_top), pages, res);
             if (err) {
                 printf("[lucas] sys_brk: vspace_new_pages_at_vaddr failed (err=%d)\n", err);
-                vspace_free_reservation(&st->client_vspace_abs, res);
+                gm_unreserve(st, res);
                 return (int64_t)st->brk_top;
             }
         }
@@ -187,12 +179,12 @@ static int lucas_pick_32bit(lucas_state_t *st, size_t length, uintptr_t *out)
  *     that, an mprotect(RW) over a previously PROT_NONE span would leave the
  *     old entry standing and fork would re-apply a protection the guest had
  *     already lifted -- a lie that only shows up in the child.
- *   - Only departures from seL4_ReadWrite are stored. A lookup that finds
+ *   - Only departures from sot_ReadWrite are stored. A lookup that finds
  *     nothing means "the default", which is what the overwhelming majority of
  *     pages are.
  */
-static inline int prot_is_rw(seL4_CapRights_t r) {
-    return r.words[0] == seL4_ReadWrite.words[0];
+static inline int prot_is_rw(sot_CapRights_t r) {
+    return r == sot_ReadWrite;
 }
 
 /* Remove [vs,ve) from every recorded span · trimming, splitting or freeing as
@@ -223,7 +215,7 @@ static int lucas_prot_punch(lucas_state_t *st, uintptr_t vs, uintptr_t ve) {
 }
 
 void lucas_prot_note(lucas_state_t *st, uintptr_t vstart, uintptr_t vend,
-                     seL4_CapRights_t rights) {
+                     sot_CapRights_t rights) {
     if (!st || vend <= vstart) return;
     vstart &= ~0xFFFUL;
     vend    = (vend + 0xFFFUL) & ~0xFFFUL;
@@ -250,8 +242,8 @@ void lucas_prot_note(lucas_state_t *st, uintptr_t vstart, uintptr_t vend,
 }
 
 /* The rights a page should be mapped with in a fresh copy of this vspace.
- * Defaults to seL4_ReadWrite, which is what every unrecorded page is. */
-seL4_CapRights_t lucas_prot_lookup(const lucas_state_t *st, uintptr_t vaddr) {
+ * Defaults to sot_ReadWrite, which is what every unrecorded page is. */
+sot_CapRights_t lucas_prot_lookup(const lucas_state_t *st, uintptr_t vaddr) {
     if (st) {
         for (int i = 0; i < LUCAS_MAX_PROT_RANGES; ++i) {
             const lucas_prot_range_t *p = &st->prot_ranges[i];
@@ -259,13 +251,13 @@ seL4_CapRights_t lucas_prot_lookup(const lucas_state_t *st, uintptr_t vaddr) {
                 return p->rights;
         }
     }
-    return seL4_ReadWrite;
+    return sot_ReadWrite;
 }
 
 /* N3/D3 · register a lazy file-backed region (span reserved, no frames yet). */
 static int lucas_lazy_register(lucas_state_t *st, uintptr_t vstart, uintptr_t vend,
                                uint64_t file_off, uint64_t file_len,
-                               seL4_CapRights_t rights, reservation_t res,
+                               sot_CapRights_t rights, gm_res_t res,
                                const void *mount, void *handle) {
     for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
         if (st->lazy_regions[i].in_use) continue;
@@ -431,17 +423,16 @@ int lucas_lazy_back_page_ex(lucas_state_t *st, uintptr_t fault_vaddr, int is_wri
          * (e.g. a relocation into a GOT/.data.rel.ro slot on an R|X-mapped page)
          * would silently fail to land → NULL function pointer.  Surface it (this
          * fires only on the bug; verified silent on the GTK/dynamic path). */
-        if (is_write && r->rights.words[0] != seL4_ReadWrite.words[0])
+        if (is_write && r->rights != sot_ReadWrite)
             printf("[lazy] WARN WRITE-fault to RO lazy region · vaddr=0x%lx page=0x%lx rights=0x%lx\n",
                    (unsigned long)fault_vaddr, (unsigned long)page,
-                   (unsigned long)r->rights.words[0]);
+                   (unsigned long)r->rights);
 
         /* Already backed? (second fault on the same page) → just succeed. */
-        if (vspace_get_cap(&st->client_vspace_abs, (void *)page) != seL4_CapNull)
+        if (gm_frame(st, (uintptr_t)((void *)page)) != sot_CapNull)
             return 0;
 
-        int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
-                                            (void *)page, 1, 12, r->res);
+        int err = gm_new_pages(st, (uintptr_t)((void *)page), 1, r->res);
         if (err) {
             printf("[lazy] back page 0x%lx · new_pages err=%d · region [0x%lx,0x%lx) slot=%d owner=%d me=%d res=%p\n",
                    (unsigned long)page, err, (unsigned long)r->vstart,
@@ -455,10 +446,9 @@ int lucas_lazy_back_page_ex(lucas_state_t *st, uintptr_t fault_vaddr, int is_wri
              * termine en SIGSEGV como uno real. */
             return -1;
         }
-        seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page);
+        sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)page));
         lucas_doom_watch_frame(frame, page, "lazy-back");
-        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                            frame, seL4_PageBits);
+        void *local = gm_peek(st, frame);
         if (local) {
             memset(local, 0, 4096);
             uint64_t off_in_region = (uint64_t)(page - r->vstart);
@@ -495,7 +485,7 @@ int lucas_lazy_back_page_ex(lucas_state_t *st, uintptr_t fault_vaddr, int is_wri
                            (unsigned long)r->vstart, (unsigned long)r->file_len);
                 }
             }
-            sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+            gm_unpeek(st, local);
         }
         return 0;
     }
@@ -532,33 +522,29 @@ int lucas_brk_back_page(lucas_state_t *st, uintptr_t fault_vaddr) {
     if (page < st->brk_base || page >= st->brk_top) return -1;
 
     /* Already mapped (the common, non-hole case)?  Nothing to do. */
-    if (lucas_is_real_frame(vspace_get_cap(&st->client_vspace_abs, (void *)page)))
+    if (lucas_is_real_frame(gm_frame(st, (uintptr_t)((void *)page))))
         return 0;
 
-    reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
-                                                (void *)page, 4096,
-                                                seL4_ReadWrite, 1);
+    gm_res_t res = gm_reserve(st, (uintptr_t)((void *)page), 4096, sot_ReadWrite, 1);
     if (res.res == NULL) {
         printf("[brk-back] pid=%d reserve_at(0x%lx) failed\n",
                st->synthetic_pid, (unsigned long)page);
         return -1;
     }
-    int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
-                                        (void *)page, 1, 12, res);
+    int err = gm_new_pages(st, (uintptr_t)((void *)page), 1, res);
     if (err) {
         printf("[brk-back] pid=%d new_pages(0x%lx) err=%d\n",
                st->synthetic_pid, (unsigned long)page, err);
-        vspace_free_reservation(&st->client_vspace_abs, res);
+        gm_unreserve(st, res);
         return -1;
     }
     /* Zero the fresh page · a heap page the guest believes it already owns
      * must read as zero, not as whatever frame the vka just handed back. */
-    seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page);
-    void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                        frame, seL4_PageBits);
+    sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)page));
+    void *local = gm_peek(st, frame);
     if (local) {
         memset(local, 0, 4096);
-        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+        gm_unpeek(st, local);
     }
     printf("[brk-back] pid=%d backed heap page @ 0x%lx %s (base=0x%lx top=0x%lx)\n",
            st->synthetic_pid, (unsigned long)page,
@@ -787,28 +773,25 @@ int lucas_mmap_commit_reserved(lucas_state_t *st, uintptr_t va, uint64_t prot) {
     if (prot == 0) return 1;                          /* mprotect(PROT_NONE) · queda reservado */
     int can_read  = (prot & (LX_PROT_READ | LX_PROT_EXEC)) ? 1 : 0;
     int can_write = (prot & LX_PROT_WRITE) ? 1 : 0;
-    seL4_CapRights_t rights = seL4_CapRights_new(0, 0, can_read, can_write);
-    if (lucas_is_real_frame(vspace_get_cap(&st->client_vspace_abs, (void *)va))) {
-        seL4_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)va);
-        (void)seL4_X86_Page_Map(fr, st->client_vspace, (seL4_Word)va, rights,
-                                seL4_X86_Default_VMAttributes);
+    sot_CapRights_t rights = sot_CapRights_new(0, 0, can_read, can_write);
+    if (lucas_is_real_frame(gm_frame(st, (uintptr_t)((void *)va)))) {
+        sot_cap_t fr = gm_frame(st, (uintptr_t)((void *)va));
+        (void)gm_map_frame(st, fr, (uintptr_t)(va), rights, sot_X86_Default_VMAttributes);
         return 1;
     }
-    reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs, (void *)va,
-                                                4096, rights, 1);
+    gm_res_t res = gm_reserve(st, (uintptr_t)((void *)va), 4096, rights, 1);
     if (!res.res) {
         printf("[mmap-commit] reserve @0x%lx failed (consuming)\n", (unsigned long)va);
         return 1;   /* in-reservation but couldn't back · don't fall to EACCES */
     }
-    int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs, (void *)va, 1, 12, res);
+    int err = gm_new_pages(st, (uintptr_t)((void *)va), 1, res);
     if (err) {
         printf("[mmap-commit] new_page @0x%lx err=%d\n", (unsigned long)va, err);
-        vspace_free_reservation(&st->client_vspace_abs, res);
+        gm_unreserve(st, res);
         return 1;
     }
-    seL4_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)va);
-    (void)seL4_X86_Page_Map(fr, st->client_vspace, (seL4_Word)va, rights,
-                            seL4_X86_Default_VMAttributes);
+    sot_cap_t fr = gm_frame(st, (uintptr_t)((void *)va));
+    (void)gm_map_frame(st, fr, (uintptr_t)(va), rights, sot_X86_Default_VMAttributes);
     return 1;
 }
 
@@ -1047,13 +1030,13 @@ static void fmap_reseed_range(lucas_file_map_t *r, uintptr_t va_start,
     const int64_t fsize = fmap_size(r);
     if (fsize < 0) return;
 
-    extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+    extern int lucas_copy_to_client_raw(lucas_state_t *, uintptr_t, const void *, size_t);
 
     static uint8_t buf[4096];
     for (uintptr_t va = va_start; va < va_end; va += 4096u) {
         /* Sin frame no hay nada que re-sembrar · la pagina todavia no se toco
          * y el proximo acceso la traera por el camino de siempre. */
-        if (!lucas_is_real_frame(vspace_get_cap(&own->client_vspace_abs, (void *)va)))
+        if (!lucas_is_real_frame(gm_frame(own, (uintptr_t)((void *)va))))
             continue;
 
         const uint64_t foff = r->file_off + (uint64_t)(va - r->vstart);
@@ -1067,7 +1050,7 @@ static void fmap_reseed_range(lucas_file_map_t *r, uintptr_t va_start,
          * lucas_fmap_reback_on_fault y la pagina vuelve.
          * (MMapFileTest.{Read,Write}SharedTruncateSIGBUS.) */
         if (foff >= (uint64_t)((fsize + 4095) & ~(int64_t)4095)) {
-            seL4_CPtr cap = vspace_get_cap(&own->client_vspace_abs, (void *)va);
+            sot_cap_t cap = gm_frame(own, (uintptr_t)((void *)va));
             if (lucas_is_real_frame(cap)) {
                 /* Se DESPRENDE, no se libera · el mismo idioma que mprotect
                  * PROT_NONE (handlers_proc.c): sacarle el bit de presente sin
@@ -1077,7 +1060,7 @@ static void fmap_reseed_range(lucas_file_map_t *r, uintptr_t va_start,
                  * reserva del mmap original sigue viva y reservarlo de nuevo da
                  * "Range not available" — el mismo defecto que se acaba de
                  * arreglar en brk. */
-                (void)seL4_X86_Page_Unmap(cap);
+                (void)gm_unmap_frame(cap);
                 if (foff < r->detached_from) r->detached_from = foff;
             }
             continue;
@@ -1092,7 +1075,7 @@ static void fmap_reseed_range(lucas_file_map_t *r, uintptr_t va_start,
                                       buf, want, (int64_t)foff);
             lucas_set_current_caller(NULL);
         }
-        (void)lucas_copy_to_client(own, va, buf, 4096);
+        (void)lucas_copy_to_client_raw(own, va, buf, 4096);
     }
 }
 
@@ -1146,7 +1129,7 @@ static void fmap_truncate_range(lucas_file_map_t *r, uint64_t new_size)
 {
     lucas_state_t *own = r->owner;
     if (!own) return;
-    extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+    extern int lucas_copy_to_client_raw(lucas_state_t *, uintptr_t, const void *, size_t);
     static const uint8_t zeros[4096];
 
     const uint64_t eof_pg = (new_size + 4095u) & ~(uint64_t)4095u;
@@ -1155,17 +1138,17 @@ static void fmap_truncate_range(lucas_file_map_t *r, uint64_t new_size)
         const uint64_t foff = r->file_off + (uint64_t)(va - r->vstart);
         if (foff + 4096u <= eof_pg && foff + 4096u <= new_size) continue;  /* intacta */
 
-        seL4_CPtr cap = vspace_get_cap(&own->client_vspace_abs, (void *)va);
+        sot_cap_t cap = gm_frame(own, (uintptr_t)((void *)va));
         if (!lucas_is_real_frame(cap)) continue;
 
         if (foff >= eof_pg) {                 /* enteramente detras del fin */
-            (void)seL4_X86_Page_Unmap(cap);
+            (void)gm_unmap_frame(cap);
             if (foff < r->detached_from) r->detached_from = foff;
             continue;
         }
         if (foff < new_size && new_size < foff + 4096u) {   /* la del corte */
             const size_t keep = (size_t)(new_size - foff);
-            (void)lucas_copy_to_client(own, (uintptr_t)(va + keep), zeros, 4096u - keep);
+            (void)lucas_copy_to_client_raw(own, (uintptr_t)(va + keep), zeros, 4096u - keep);
         }
     }
 }
@@ -1222,14 +1205,13 @@ int lucas_fmap_reback_on_fault(lucas_state_t *st, uintptr_t va)
         if (foff >= (uint64_t)((fsize + 4095) & ~(int64_t)4095))
             return 0;                                   /* sigue mas alla del fin · es SIGBUS */
 
-        seL4_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
+        sot_cap_t cap = gm_frame(st, (uintptr_t)((void *)va));
         if (!lucas_is_real_frame(cap)) return 0;        /* no hay frame que devolver */
 
         int can_read  = (r->prot & (LX_PROT_READ | LX_PROT_EXEC)) ? 1 : 0;
         int can_write = (r->prot & LX_PROT_WRITE) ? 1 : 0;
-        seL4_CapRights_t rights = seL4_CapRights_new(0, 0, can_read, can_write);
-        if (seL4_X86_Page_Map(cap, st->client_vspace, (seL4_Word)va, rights,
-                              seL4_X86_Default_VMAttributes) != 0)
+        sot_CapRights_t rights = sot_CapRights_new(0, 0, can_read, can_write);
+        if (gm_map_frame(st, cap, (uintptr_t)(va), rights, sot_X86_Default_VMAttributes) != 0)
             return 0;
 
         fmap_reseed_range(r, va, va + 4096);
@@ -1503,13 +1485,13 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
     }
 
     /* OBSD- XONLY / W⊕X enforcement.  Reject contradictory combos
-     * outright; downgrade EXEC-only to read-only (closest seL4 has
+     * outright; downgrade EXEC-only to read-only (closest sotKernel has
      * to pure execute-only on x86_64).  Mirror of OpenBSD mprotect
      * semantics adapted for capability-based MMU.  File-backed seeding
-     * via sel4utils_dup_and_map(parent_vspace, frame, ...) is independent
+     * via sotutils_dup_and_map(parent_vspace, frame, ...) is independent
      * of the client-side rights stored in the reservation, so applying
      * the W^X policy here does not break the seed loop below. */
-    seL4_CapRights_t rights;
+    sot_CapRights_t rights;
     {
         const uint64_t W = LX_PROT_WRITE;
         const uint64_t X = LX_PROT_EXEC;
@@ -1522,7 +1504,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                  * pages stay executable via the default (no-NX) VMAttributes
                  * the mapping path already uses.  Untrusted sotboxes keep the
                  * W^X rejection below. */
-                rights = seL4_ReadWrite;
+                rights = sot_ReadWrite;
             } else {
                 /* W⊕X violation · OpenBSD rejects this outright.  We log + reject
                  * with -EINVAL.  Anomaly logs this as an exploit indicator. */
@@ -1532,24 +1514,24 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
             }
         } else if (prot & X) {
             /* Execute-only request · we don't have pure XO on x86_64
-             * but seL4_CanRead is the closest (still readable, but at least
+             * but sot_CanRead is the closest (still readable, but at least
              * not writable · same as OpenBSD's fallback on non-XO archs). */
-            rights = seL4_CanRead;
+            rights = sot_CanRead;
         } else if (prot & W) {
             /* Writable (with or without R · userland always implicitly R) */
-            rights = seL4_ReadWrite;
+            rights = sot_ReadWrite;
         } else if (prot & R) {
             /* Pure read-only */
-            rights = seL4_CanRead;
+            rights = sot_CanRead;
         } else {
-            /* PROT_NONE · map but make unreadable.  seL4 forces at least
+            /* PROT_NONE · map but make unreadable.  sotKernel forces at least
              * CanRead; fault-on-access is the userland-visible effect via
-             * a guard-page handler.  Use seL4_CanRead and document. */
-            rights = seL4_CanRead;
+             * a guard-page handler.  Use sot_CanRead and document. */
+            rights = sot_CanRead;
         }
     }
 
-    /* TIER1-MMAP-RO · disabled · forcing seL4_CanRead on every Tier-1
+    /* TIER1-MMAP-RO · disabled · forcing sot_CanRead on every Tier-1
      * mmap broke the L6·silenced smoke (busybox couldn't allocate writable
      * heap and crashed before reaching its silent-success write path).
      * Tier-1 hardening at the mmap level is too aggressive: the sotbox
@@ -1576,10 +1558,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
      * 0x9ef04000 y la corrida cortada en el caso 663 de 715. */
     if (!(flags & LX_MAP_FIXED) && length >= LUCAS_LAZY_THRESHOLD &&
         !register_shared) {
-        reservation_t lres = vspace_reserve_range_at(&st->client_vspace_abs,
-                                                     (void *)chosen_vaddr,
-                                                     pages * 4096,
-                                                     rights, 1 /*cacheable*/);
+        gm_res_t lres = gm_reserve(st, (uintptr_t)((void *)chosen_vaddr), pages * 4096, rights, 1 /*cacheable*/);
         if (lres.res == NULL) {
             printf("[mmap] lazy · reserve_range_at failed at 0x%lx (pages=%zu)\n",
                    (unsigned long)chosen_vaddr, pages);
@@ -1589,7 +1568,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                                 offset, length, rights, lres,
                                 fde->mount, fde->handle) != 0) {
             printf("[mmap] lazy · region table full · -ENOMEM\n");
-            vspace_free_reservation(&st->client_vspace_abs, lres);
+            gm_unreserve(st, lres);
             return -(int64_t)LX_ENOMEM;
         }
         fde->lazy_pinned = true;   /* close() must not free the handle */
@@ -1608,7 +1587,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
      * (e.g. the RW data segment) onto that span.  Those target pages are
      * already mapped, so vspace_reserve_range_at would fail with "Range not
      * available".  Detect the overlay and RE-MAP the existing frames with the
-     * new prot's rights (seL4_X86_Page_Map · the mprotect idiom) instead of
+     * new prot's rights (sot_X86_Page_Map · the mprotect idiom) instead of
      * reserving fresh; the seed loop below then overwrites their content. */
     /* Find a lazy region covering chosen_vaddr (a MAP_FIXED segment overlay
      * onto a lazily-reserved .so span · e.g. the RW data segment). */
@@ -1622,7 +1601,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
     }
     bool overlay = false;
     if ((flags & LX_MAP_FIXED) &&
-        vspace_get_cap(&st->client_vspace_abs, (void *)chosen_vaddr) != seL4_CapNull) {
+        gm_frame(st, (uintptr_t)((void *)chosen_vaddr)) != sot_CapNull) {
         overlay = true;
     }
 
@@ -1632,7 +1611,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
      * cleanup just below).  The overlay / lazy_hit paths re-use PRE-EXISTING
      * frames owned by another mapping/reservation, so they leave this false and
      * the seed_fail label must NOT free on their behalf. */
-    reservation_t fresh_res;
+    gm_res_t fresh_res;
     fresh_res.res = NULL;
     bool    fresh_reserved = false;
     int64_t seed_rc = 0;
@@ -1640,7 +1619,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
     if (overlay) {
         for (size_t i = 0; i < pages; ++i) {
             uintptr_t pv = chosen_vaddr + i * 4096;
-            seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)pv));
             if (!frame) {
                 /* UNA PAGINA SIN MARCO EN EL MEDIO NO ES UN ERROR · ES UNA
                  * PAGINA QUE HAY QUE TRAER.
@@ -1668,18 +1647,17 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                  * `lazy_hit` exige que el rango ENTERO este dentro de una
                  * region perezosa; un segmento que la desborda por una pagina
                  * —lo normal cuando memsz > filesz, o sea cualquier .bss— no
-                 * calza y quedaba sin reserva.  Y sin reserva, seL4 contesta
+                 * calza y quedaba sin reserva.  Y sin reserva, sotKernel contesta
                  * «reservation is required» y la caja se queda colgada. */
-                reservation_t pres = { NULL };
+                gm_res_t pres = { NULL };
                 for (int k = 0; k < LUCAS_MAX_LAZY_REGIONS; ++k) {
                     lucas_lazy_region_t *r = &st->lazy_regions[k];
                     if (r->in_use && pv >= r->vstart && pv < r->vend) { pres = r->res; break; }
                 }
                 if (pres.res == NULL && lazy_hit) pres = lazy_hit->res;
                 if (pres.res != NULL) {
-                    int e = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
-                                                      (void *)pv, 1, 12, pres);
-                    if (e == 0) frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+                    int e = gm_new_pages(st, (uintptr_t)((void *)pv), 1, pres);
+                    if (e == 0) frame = gm_frame(st, (uintptr_t)((void *)pv));
                 }
                 if (!frame) {
                     /* LA PAGINA ESTA UNA MAS ALLA DEL FINAL · ES EL .bss.
@@ -1698,12 +1676,10 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                      * vspace.  Un marco mapeado a mano funciona y es invisible
                      * ahi — el mapeo sale bien y la siembra falla, que fue
                      * exactamente lo que paso al intentarlo. */
-                    reservation_t gres = vspace_reserve_range_at(
-                        &st->client_vspace_abs, (void *)pv, 4096, rights, 1);
+                    gm_res_t gres = gm_reserve(st, (uintptr_t)((void *)pv), 4096, rights, 1);
                     if (gres.res != NULL &&
-                        vspace_new_pages_at_vaddr(&st->client_vspace_abs,
-                                                  (void *)pv, 1, 12, gres) == 0) {
-                        frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+                        gm_new_pages(st, (uintptr_t)((void *)pv), 1, gres) == 0) {
+                        frame = gm_frame(st, (uintptr_t)((void *)pv));
                     }
                 }
                 if (!frame) {
@@ -1717,8 +1693,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                 }
             }
             lucas_doom_watch_frame(frame, pv, "mmap-overlay");
-            int merr = seL4_X86_Page_Map(frame, st->client_vspace, (seL4_Word)pv,
-                                         rights, seL4_X86_Default_VMAttributes);
+            int merr = gm_map_frame(st, frame, (uintptr_t)(pv), rights, sot_X86_Default_VMAttributes);
             if (merr) {
                 printf("[mmap] file-backed overlay · Page_Map failed at 0x%lx (err=%d)\n",
                        (unsigned long)pv, merr);
@@ -1732,25 +1707,20 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
          * fills their file content. */
         for (size_t i = 0; i < pages; ++i) {
             uintptr_t pv = chosen_vaddr + i * 4096;
-            if (vspace_get_cap(&st->client_vspace_abs, (void *)pv) == seL4_CapNull) {
-                int e = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
-                                                  (void *)pv, 1, 12, lazy_hit->res);
+            if (gm_frame(st, (uintptr_t)((void *)pv)) == sot_CapNull) {
+                int e = gm_new_pages(st, (uintptr_t)((void *)pv), 1, lazy_hit->res);
                 if (e) {
                     printf("[mmap] lazy-overlay · new_pages err=%d at 0x%lx\n",
                            e, (unsigned long)pv);
                     return -(int64_t)LX_ENOMEM;
                 }
             }
-            seL4_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
-            (void)seL4_X86_Page_Map(fr, st->client_vspace, (seL4_Word)pv, rights,
-                                    seL4_X86_Default_VMAttributes);
+            sot_cap_t fr = gm_frame(st, (uintptr_t)((void *)pv));
+            (void)gm_map_frame(st, fr, (uintptr_t)(pv), rights, sot_X86_Default_VMAttributes);
         }
     } else {
         /* Reserve + allocate fresh frames at chosen_vaddr. */
-        reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
-                                                     (void *)chosen_vaddr,
-                                                     pages * 4096,
-                                                     rights, 1 /*cacheable*/);
+        gm_res_t res = gm_reserve(st, (uintptr_t)((void *)chosen_vaddr), pages * 4096, rights, 1 /*cacheable*/);
         if (res.res == NULL) {
             printf("[mmap] file-backed · reserve_range_at failed at 0x%lx (pages=%zu)\n",
                    (unsigned long)chosen_vaddr, pages);
@@ -1759,12 +1729,10 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
         /* Solo las paginas que el archivo alcanza · la reserva cubre el rango
          * entero (el guest lo pidio) pero mas alla del fin no hay frames, y
          * por eso tocar ahi faulta.  Ver el bloque de SIGBUS arriba. */
-        int err = backed_pages ? vspace_new_pages_at_vaddr(&st->client_vspace_abs,
-                                             (void *)chosen_vaddr,
-                                             backed_pages, 12, res) : 0;
+        int err = backed_pages ? gm_new_pages(st, (uintptr_t)((void *)chosen_vaddr), backed_pages, res) : 0;
         if (err) {
             printf("[mmap] file-backed · new_pages_at_vaddr failed (err=%d)\n", err);
-            vspace_free_reservation(&st->client_vspace_abs, res);
+            gm_unreserve(st, res);
             return -(int64_t)LX_ENOMEM;
         }
         /* #3 · own this reservation+frames: a later seed-read error frees them. */
@@ -1796,7 +1764,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
     size_t total_filled = 0;
     for (size_t i = 0; i < backed_pages; ++i) {
         uintptr_t pv = chosen_vaddr + i * 4096;
-        seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+        sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)pv));
         if (!frame) {
             printf("[mmap] file-backed · no frame at 0x%lx after alloc\n",
                    (unsigned long)pv);
@@ -1804,8 +1772,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
             goto seed_fail;
         }
         lucas_doom_watch_frame(frame, pv, "mmap-seed");
-        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                             frame, seL4_PageBits);
+        void *local = gm_peek(st, frame);
         if (!local) {
             printf("[mmap] file-backed · dup_and_map failed at 0x%lx\n",
                    (unsigned long)pv);
@@ -1847,7 +1814,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                     printf("[mmap] file-backed · op_read failed at off=%lu (rc=%ld) · fd=%d kind=%d handle=%p pinned=%d memfd=%d\n",
                            (unsigned long)(offset + page_start_in_map), (long)got,
                            fd, (int)fde->kind, fde->handle, fde->lazy_pinned ? 1 : 0, fde->is_memfd);
-                    sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+                    gm_unpeek(st, local);
                     seed_rc = (int64_t)got;
                     goto seed_fail;
                 }
@@ -1881,25 +1848,9 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                        st->synthetic_pid);
             }
         }
-        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+        gm_unpeek(st, local);
     }
 
-#ifdef CONFIG_X86_MPK
-    /* OBSD- · attach protection key 1 to execute-only mappings.
-     * Combined with the orch-startup PKRU config that sets key 1 = AD,
-     * this gives pure execute-only: malware can jump to .text but
-     * cannot read its bytes back (defeats ROP gadget scouting). */
-    if ((prot & LX_PROT_EXEC) && !(prot & LX_PROT_WRITE)) {
-        for (size_t i = 0; i < pages; ++i) {
-            uintptr_t pv = chosen_vaddr + i * 4096;
-            seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs,
-                                              (void *)pv);
-            if (frame) {
-                (void)seL4_X86_Frame_SetProtectionKey(frame, 1);
-            }
-        }
-    }
-#endif
 
     /* C1 · one line per successful file-backed mmap (entry+ok coalesced) ·
      * Python/busybox startup maps many files, so a single summary line per
@@ -1936,9 +1887,8 @@ seed_fail:
             if (r->in_use && r->vstart == chosen_vaddr && r->mount == NULL)
                 { r->in_use = false; break; }
         }
-        vspace_unmap_pages(&st->client_vspace_abs, (void *)chosen_vaddr, pages,
-                           seL4_PageBits, st->vka);
-        vspace_free_reservation(&st->client_vspace_abs, fresh_res);
+        gm_unmap_pages(st, (uintptr_t)((void *)chosen_vaddr), pages, 1);
+        gm_unreserve(st, fresh_res);
     }
     return seed_rc;
 }
@@ -1951,9 +1901,9 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     if (fd < LUCAS_MAX_FDS && st->fds[fd].is_memfd && (flags & LX_MAP_SHARED)) {
         int pid = st->fds[fd].shm_pool_id;
         if (pid < 0) return -22;                  /* -EINVAL: ftruncate must precede mmap */
-        extern uintptr_t orch_shm_pool_map_guest(int, vspace_t *, uintptr_t, size_t);
+        extern uintptr_t orch_shm_pool_map_guest(int, lucas_state_t *, uintptr_t, size_t);
         /* pass the mmap length so the pool grows to cover what the guest maps. */
-        uintptr_t va = orch_shm_pool_map_guest(pid, &st->client_vspace_abs,
+        uintptr_t va = orch_shm_pool_map_guest(pid, st,
                                                LUCAS_SHM_POOL_BASE, (size_t)length);
         if (!va) return -12;                       /* -ENOMEM */
         st->fds[fd].shm_guest_vaddr = va;
@@ -2085,14 +2035,14 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      *
      * Esto estaba condicionado a `length >= LUCAS_MMAP_RESERVE_MIN`, con el
      * comentario "las PROT_NONE chicas (guard pages) siguen por el camino
-     * eager de abajo".  Ese camino las mapea con seL4_CanRead — LEGIBLES —
+     * eager de abajo".  Ese camino las mapea con sot_CanRead — LEGIBLES —
      * justificandolo con
      *
-     *     PROT_NONE · map but make unreadable.  seL4 forces at least
+     *     PROT_NONE · map but make unreadable.  sotKernel forces at least
      *     CanRead; fault-on-access is the userland-visible effect via
      *     a guard-page handler.
      *
-     * y eso es falso en las dos mitades: seL4 no fuerza nada (la forma de
+     * y eso es falso en las dos mitades: sotKernel no fuerza nada (la forma de
      * hacer una pagina inaccesible es NO MAPEARLA, que es lo que hace este
      * bloque) y no hay ningun guard-page handler que convierta el acceso en
      * fault, porque la pagina esta mapeada y el acceso simplemente funciona.
@@ -2229,10 +2179,10 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     }
 
     /* OBSD- XONLY / W⊕X enforcement.  Reject contradictory combos
-     * outright; downgrade EXEC-only to read-only (closest seL4 has
+     * outright; downgrade EXEC-only to read-only (closest sotKernel has
      * to pure execute-only on x86_64).  Mirror of OpenBSD mprotect
      * semantics adapted for capability-based MMU. */
-    seL4_CapRights_t rights;
+    sot_CapRights_t rights;
     const uint64_t W = LX_PROT_WRITE;
     const uint64_t X = LX_PROT_EXEC;
     const uint64_t R = LX_PROT_READ;
@@ -2244,7 +2194,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
              * stay executable via the default (no-NX) VMAttributes the mapping
              * path already uses.  Untrusted sotboxes keep the W^X rejection
              * below. */
-            rights = seL4_ReadWrite;
+            rights = sot_ReadWrite;
         } else {
             /* W⊕X violation · OpenBSD rejects this outright.  We log + reject
              * with -EINVAL.  Anomaly logs this as an exploit indicator. */
@@ -2254,22 +2204,22 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         }
     } else if (prot & X) {
         /* Execute-only request · we don't have pure XO on x86_64
-         * but seL4_CanRead is the closest (still readable, but at least
+         * but sot_CanRead is the closest (still readable, but at least
          * not writable · same as OpenBSD's fallback on non-XO archs). */
-        rights = seL4_CanRead;
+        rights = sot_CanRead;
     } else if (prot & W) {
         /* Writable (with or without R · userland always implicitly R) */
-        rights = seL4_ReadWrite;
+        rights = sot_ReadWrite;
     } else if (prot & R) {
         /* Pure read-only */
-        rights = seL4_CanRead;
+        rights = sot_CanRead;
     } else {
         /* PROT_NONE · genuinely inaccessible.
          *
-         * This used to be seL4_CanRead, justified by "seL4 forces at least
+         * This used to be sot_CanRead, justified by "sotKernel forces at least
          * CanRead". That is not true, and the tree refutes it twice over.
          *
-         * The kernel, first. maskVMRights(VMReadWrite, seL4_NoRights) --
+         * The kernel, first. maskVMRights(VMReadWrite, sot_NoRights) --
          * external/kernel/src/arch/x86/kernel/vspace.c:673 -- tries three
          * guards: VMReadOnly (no), VMReadWrite && capAllowRead (no, NoRights
          * has none), !read && write (no). It falls through to VMKernelOnly at
@@ -2294,10 +2244,10 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
          * masks from the frame cap's own capFVMRights (still VMReadWrite) and
          * never narrows it, so musl's mmap(PROT_NONE) + mprotect(RW) guard-page
          * idiom keeps working exactly as before. */
-        rights = seL4_NoRights;
+        rights = sot_NoRights;
     }
 
-    /* TIER1-MMAP-RO · disabled · forcing seL4_CanRead on every Tier-1
+    /* TIER1-MMAP-RO · disabled · forcing sot_CanRead on every Tier-1
      * mmap broke the L6·silenced smoke (busybox couldn't allocate writable
      * heap and crashed before reaching its silent-success write path).
      * Tier-1 hardening at the mmap level is too aggressive: the sotbox
@@ -2309,16 +2259,16 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * See docs/star-tier2-hardening.md for the cap-revoke audit. */
 
     /* L2 fix: use vspace_reserve_range_at + vspace_new_pages_at_vaddr
-     * (rather than sel4utils_map_page_leaky) so the mapping is registered
+     * (rather than sotutils_map_page_leaky) so the mapping is registered
      * in the vspace_t metadata · this is what vspace_get_cap relies on
      * for the companion to be able to read/write client buffers via
-     * dup_and_map.  sel4utils_map_page_leaky was "leaky" in the sense
+     * dup_and_map.  sotutils_map_page_leaky was "leaky" in the sense
      * that it bypassed this bookkeeping. */
     /* N3/D3 · anonymous MAP_FIXED overlay onto a lazy span (the .so's bss tail:
      * musl maps the zero-fill bss as a separate MAP_ANONYMOUS|MAP_FIXED region
      * at the end of the data segment, INSIDE the lazily-reserved span).  Those
      * vaddrs are owned by the lazy reservation, so reserve_range_at would fail.
-     * Alloc the pages into the lazy region's reservation (seL4 zero-fills) +
+     * Alloc the pages into the lazy region's reservation (sotKernel zero-fills) +
      * map with the rights · no seeding (anonymous = zero). */
     lucas_lazy_region_t *anon_lazy_hit = NULL;
     bool anon_fixed_premapped = false;
@@ -2337,43 +2287,40 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
          * available" (e.g. libeconf/libblkid/libz · the GTK closure's small libs).
          * Mirror the file-backed `overlay` detection (cap-present, not lazy). */
         if (!anon_lazy_hit &&
-            vspace_get_cap(&st->client_vspace_abs, (void *)chosen_vaddr) != seL4_CapNull)
+            gm_frame(st, (uintptr_t)((void *)chosen_vaddr)) != sot_CapNull)
             anon_fixed_premapped = true;
     }
     if (anon_fixed_premapped) {
-        extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+        extern int lucas_copy_to_client_raw(lucas_state_t *, uintptr_t, const void *, size_t);
         static const uint8_t zero_pg2[4096];
         for (size_t i = 0; i < pages; ++i) {
             uintptr_t pv = chosen_vaddr + i * 4096;
-            seL4_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            sot_cap_t fr = gm_frame(st, (uintptr_t)((void *)pv));
             if (!fr) {   /* a gap inside the overlay (bss beyond the mapped span) */
                 printf("[lucas] sys_mmap: anon fixed-overlay gap at 0x%lx · -ENOMEM\n",
                        (unsigned long)pv);
                 return -(int64_t)LX_ENOMEM;
             }
-            (void)seL4_X86_Page_Map(fr, st->client_vspace, (seL4_Word)pv, rights,
-                                    seL4_X86_Default_VMAttributes);
-            (void)lucas_copy_to_client(st, pv, zero_pg2, 4096);   /* anon ≡ zero */
+            (void)gm_map_frame(st, fr, (uintptr_t)(pv), rights, sot_X86_Default_VMAttributes);
+            (void)lucas_copy_to_client_raw(st, pv, zero_pg2, 4096);   /* anon ≡ zero */
         }
     } else if (anon_lazy_hit) {
-        extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+        extern int lucas_copy_to_client_raw(lucas_state_t *, uintptr_t, const void *, size_t);
         static const uint8_t zero_pg[4096];
         for (size_t i = 0; i < pages; ++i) {
             uintptr_t pv = chosen_vaddr + i * 4096;
             int preexisting =
-                (vspace_get_cap(&st->client_vspace_abs, (void *)pv) != seL4_CapNull);
+                (gm_frame(st, (uintptr_t)((void *)pv)) != sot_CapNull);
             if (!preexisting) {
-                int e = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
-                                                  (void *)pv, 1, 12, anon_lazy_hit->res);
+                int e = gm_new_pages(st, (uintptr_t)((void *)pv), 1, anon_lazy_hit->res);
                 if (e) {
                     printf("[lucas] sys_mmap: anon lazy-overlay new_pages err=%d at 0x%lx\n",
                            e, (unsigned long)pv);
                     return -(int64_t)LX_ENOMEM;
                 }
             }
-            seL4_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
-            (void)seL4_X86_Page_Map(fr, st->client_vspace, (seL4_Word)pv, rights,
-                                    seL4_X86_Default_VMAttributes);
+            sot_cap_t fr = gm_frame(st, (uintptr_t)((void *)pv));
+            (void)gm_map_frame(st, fr, (uintptr_t)(pv), rights, sot_X86_Default_VMAttributes);
             /* N3 · anonymous MAP_FIXED ≡ zero-fill.  A FRESH vspace page is
              * already zero, but a page that PRE-EXISTED at this vaddr was seeded
              * by musl's whole-segment file-backed over-map (map_library maps
@@ -2383,30 +2330,35 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
              * file bytes here, else .bss globals (e.g. SDL_generic_TLS_mutex)
              * hold garbage → a non-canonical pointer → #GP. */
             if (preexisting)
-                (void)lucas_copy_to_client(st, pv, zero_pg, 4096);
+                (void)lucas_copy_to_client_raw(st, pv, zero_pg, 4096);
         }
     } else {
-    reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
-                                                  (void *)chosen_vaddr,
-                                                  pages * 4096,
-                                                  rights, 1 /*cacheable*/);
+    gm_res_t res = gm_reserve(st, (uintptr_t)((void *)chosen_vaddr), pages * 4096, rights, 1 /*cacheable*/);
     if (res.res == NULL) {
-        printf("[lucas] sys_mmap: vspace_reserve_range_at failed at 0x%lx (pages=%zu)\n",
-               (unsigned long)chosen_vaddr, pages);
+        {
+            const sot_vareserve_t *vr = &gm_g(st)->space->va;
+            /* el rango que SOLAPA el pedido, no solo el que cubre su comienzo */
+            const sot_va_range_t *hit = NULL;
+            uint64_t q0 = chosen_vaddr, q1 = chosen_vaddr + (uint64_t)pages * 4096u;
+            for (size_t k = 0; k < vr->n && !hit; ++k)
+                if (vr->r[k].start < q1 && vr->r[k].end > q0) hit = &vr->r[k];
+            printf("[lucas] sys_mmap: vspace_reserve_range_at failed at 0x%lx (pages=%zu) · "
+                   "rangos %zu/%zu · choca con [0x%lx,0x%lx)\n",
+                   (unsigned long)chosen_vaddr, pages, vr->n, vr->cap,
+                   hit ? (unsigned long)hit->start : 0UL, hit ? (unsigned long)hit->end : 0UL);
+        }
         return -(int64_t)LX_ENOMEM;
     }
-    int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
-                                         (void *)chosen_vaddr,
-                                         pages, 12 /*page_bits*/, res);
+    int err = gm_new_pages(st, (uintptr_t)((void *)chosen_vaddr), pages, res);
     if (err) {
         printf("[lucas] sys_mmap: vspace_new_pages_at_vaddr failed (err=%d)\n", err);
-        vspace_free_reservation(&st->client_vspace_abs, res);
+        gm_unreserve(st, res);
         return -(int64_t)LX_ENOMEM;
     }
 
     /* W^X · sin PROT_EXEC, la pagina NO se ejecuta.
      *
-     * seL4 en x86_64 escribia el bit NX de la PTE como constante cero (ver el
+     * sotKernel en x86_64 escribia el bit NX de la PTE como constante cero (ver el
      * PARCHE sotOs en external/kernel/.../vspace.c makeUserPTE), asi que TODA
      * pagina de usuario era ejecutable sin importar el prot que el programa
      * pidio.  Eso no es un caso de test: es DEP apagado.  Un buffer de datos
@@ -2426,11 +2378,9 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     if (!(prot & LX_PROT_EXEC)) {
         for (size_t i = 0; i < pages; ++i) {
             uintptr_t pv = chosen_vaddr + i * 4096;
-            seL4_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            sot_cap_t fr = gm_frame(st, (uintptr_t)((void *)pv));
             if (!lucas_is_real_frame(fr)) continue;
-            (void)seL4_X86_Page_Map(fr, st->client_vspace, (seL4_Word)pv, rights,
-                                    seL4_X86_Default_VMAttributes |
-                                    seL4_X86_ExecuteNever);
+            (void)gm_map_frame(st, fr, (uintptr_t)(pv), rights, sot_X86_Default_VMAttributes | sot_X86_ExecuteNever);
         }
     }
 #ifdef SOTOS_DIAG_PAGE_RIGHTS
@@ -2439,7 +2389,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * Cinco hipotesis sobre por que mprotect(PROT_READ) no restringe fueron
      * refutadas por medicion.  La unica que queda: esa cap no es con la que la
      * pagina esta mapeada de verdad, asi que Unmap/Map sobre ella son
-     * operaciones validas sobre OTRA cosa — y seL4 devuelve 0 con razon
+     * operaciones validas sobre OTRA cosa — y sotKernel devuelve 0 con razon
      * mientras la PTE del guest no se toca.
      *
      * La prueba mas simple es desmapear y NO volver a mapear.  Si la cap es la
@@ -2449,8 +2399,8 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * Solo para mapeos PROT_READ chicos, que es lo que usa
      * MMapTest.ReadOnlyDeath, para no tocar nada mas. */
     if (prot == LX_PROT_READ && pages == 1) {
-        seL4_CPtr c = vspace_get_cap(&st->client_vspace_abs, (void *)chosen_vaddr);
-        int ue = lucas_is_real_frame(c) ? seL4_X86_Page_Unmap(c) : -1;
+        sot_cap_t c = gm_frame(st, (uintptr_t)((void *)chosen_vaddr));
+        int ue = lucas_is_real_frame(c) ? gm_unmap_frame(c) : -1;
         printf("[diag-cap] va=0x%lx cap=0x%lx unmap_err=%d · si el acceso "
                "siguiente NO faulta, la cap no es la del mapeo\n",
                (unsigned long)chosen_vaddr, (unsigned long)c, ue);
@@ -2463,27 +2413,6 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     lucas_prot_note(st, chosen_vaddr, chosen_vaddr + pages * 4096, rights);
     }
 
-#ifdef CONFIG_X86_MPK
-    /* OBSD- · attach protection key 1 to execute-only mappings.
-     * Combined with the orch-startup PKRU config that sets key 1 = AD,
-     * this gives pure execute-only: malware can jump to .text but
-     * cannot read its bytes back (defeats ROP gadget scouting).
-     *
-     * Iterate frames in the new mapping and set key 1 on each.  The
-     * X86_Frame_SetProtectionKey invocation comes from sibling Unit M1
-     * (KernelLucasMPK cmake flag → CONFIG_X86_MPK).  Block is dead code
-     * when the kernel patch isn't applied. */
-    if ((prot & X) && !(prot & W)) {
-        for (size_t i = 0; i < pages; ++i) {
-            uintptr_t pv = chosen_vaddr + i * 4096;
-            seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs,
-                                              (void *)pv);
-            if (frame) {
-                (void)seL4_X86_Frame_SetProtectionKey(frame, 1);
-            }
-        }
-    }
-#endif
 
     /* obsd-: log every successful anonymous mmap for visibility.
      * guard@ is the first byte of the unmapped guard page past the
@@ -2573,20 +2502,17 @@ int lucas_mmap_extend_inplace(lucas_state_t *st, uint64_t addr,
     uintptr_t new_end = (base + new_size + 0xFFFUL) & ~0xFFFUL;
     if (new_end <= old_end) return 0;
     for (uintptr_t va = old_end; va < new_end; va += 4096) {
-        if (vspace_get_cap(&st->client_vspace_abs, (void *)va) != seL4_CapNull)
+        if (gm_frame(st, (uintptr_t)((void *)va)) != sot_CapNull)
             return -1;                            /* occupied · must relocate */
         if (lucas_va_in_lazy_or_resv(st, va))
             return -1;                            /* reserved/lazy · must relocate */
     }
     size_t bytes = (size_t)(new_end - old_end);
     size_t pages = bytes / 4096;
-    reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
-                                                (void *)old_end, bytes,
-                                                seL4_ReadWrite, 1);
+    gm_res_t res = gm_reserve(st, (uintptr_t)((void *)old_end), bytes, sot_ReadWrite, 1);
     if (res.res == NULL) return -1;
-    if (vspace_new_pages_at_vaddr(&st->client_vspace_abs, (void *)old_end,
-                                  pages, 12, res) != 0) {
-        vspace_free_reservation(&st->client_vspace_abs, res);
+    if (gm_new_pages(st, (uintptr_t)((void *)old_end), pages, res) != 0) {
+        gm_unreserve(st, res);
         return -1;
     }
     if (new_end + 4096 > st->mmap_high_water) st->mmap_high_water = new_end + 4096;
@@ -2645,20 +2571,13 @@ int lucas_madvise_dontneed(lucas_state_t *st, uintptr_t addr, size_t len)
     if (st->vfork_parent_slot1 != 0) return -1;
     if ((end - start) >> 12 > LUCAS_MUNMAP_MAX_PAGES) return -1;
 
-    extern int sotbox_arena_recycle_frame(vka_t *vka, seL4_CPtr frame_cap);
-    extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
-                                    const void *src_buf, size_t size);
-    static const uint8_t zero4k[4096];
     int freed = 0;
     for (uintptr_t va = start; va < end; va += 4096u) {
         if (lucas_va_in_lazy(st, va)) continue;      /* file-backed · not ours to drop */
-        seL4_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
-        if (!lucas_is_real_frame(cap)) continue;     /* absent, or a RESERVED marker */
-        /* Zero while still mapped, so a frame that gets reused elsewhere before
-         * this range is touched again carries no residue. */
-        (void)lucas_copy_to_client(st, va, zero4k, 4096);
-        if (sotbox_arena_recycle_frame(st->vka, cap)) freed++;
-        vspace_unmap_pages(&st->client_vspace_abs, (void *)va, 1, seL4_PageBits, NULL);
+        if (!lucas_is_real_frame(gm_frame(st, (uintptr_t)((void *)va)))) continue;     /* absent */
+        /* The frame is zeroed while still mapped and goes on the recycle list, so a frame reused elsewhere before this range is touched
+         * again carries no residue. */
+        if (gm_release_pages(st, va, 1)) freed++;
     }
     /* Keep the address range claimed so the next touch is re-backed rather than
      * faulting into nothing.  If the reservation table is full, the pages simply
@@ -2674,19 +2593,15 @@ int lucas_madvise_dontneed(lucas_state_t *st, uintptr_t addr, size_t len)
 
 static void lucas_free_reclaimed_reservations(lucas_state_t *st,
                                               uintptr_t start, uintptr_t end) {
-    sel4utils_alloc_data_t *data =
-        (sel4utils_alloc_data_t *)st->client_vspace_abs.data;
-    if (data == NULL) return;
-    sel4utils_res_t *cur = data->reservation_head;
-    while (cur != NULL) {
-        sel4utils_res_t *next = cur->next;   /* free_reservation unlinks cur */
-        if (cur->start >= start && cur->end <= end &&
-            !lucas_va_in_lazy_or_resv(st, cur->start)) {
-            reservation_t r;
-            r.res = cur;
-            vspace_free_reservation(&st->client_vspace_abs, r);
+    sot_vareserve_t *v = &st->arena->guest.space->va;
+    /* walk backwards: freeing a range shifts the ones after it */
+    for (size_t i = v->n; i-- > 0; ) {
+        if (v->r[i].start >= start && v->r[i].end <= end &&
+            !lucas_va_in_lazy_or_resv(st, v->r[i].start)) {
+            gm_res_t r;
+            r.res = (void *)v->r[i].start;
+            gm_unreserve(st, r);
         }
-        cur = next;
     }
 }
 
@@ -2722,11 +2637,10 @@ static void lucas_mmap_trim_tail(lucas_state_t *st)
     const uintptr_t page = 4096;
     uintptr_t old = st->mmap_high_water, floor = LUCAS_MMAP_BASE;
     if (old <= floor || old > LUCAS_SHM_POOL_BASE) return;
-    sel4utils_alloc_data_t *data =
-        (sel4utils_alloc_data_t *)st->client_vspace_abs.data;
-    if (!data) return;
+    const sot_vareserve_t *vr = &st->arena->guest.space->va;
 
-    for (sel4utils_res_t *r = data->reservation_head; r; r = r->next) {
+    for (size_t k = 0; k < vr->n; ++k) {
+        const sot_va_range_t *r = &vr->r[k];
         if (r->start >= old || r->end <= LUCAS_MMAP_BASE) continue;
         uintptr_t end = r->end >= old - page ? old : r->end + page;
         if (end > floor) floor = end;
@@ -2747,7 +2661,7 @@ static void lucas_mmap_trim_tail(lucas_state_t *st)
     uintptr_t va = old - page;
     for (unsigned scanned = 0; va >= floor && scanned < 4096; ++scanned) {
         /* Check the old guard too: MAP_FIXED can have populated it. */
-        if (vspace_get_cap(&st->client_vspace_abs, (void *)va) != seL4_CapNull)
+        if (gm_frame(st, (uintptr_t)((void *)va)) != sot_CapNull)
             break;
         va -= page;
     }
@@ -2771,10 +2685,10 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * a later mmap that lands on the same address would have its pages narrowed
      * in a forked child to whatever the PREVIOUS tenant had asked for -- a
      * protection the guest never requested, appearing only after a fork. */
-    lucas_prot_note(st, addr, addr + length, seL4_ReadWrite);
+    lucas_prot_note(st, addr, addr + length, sot_ReadWrite);
 
     /* ARENA IN-LIFE RECLAIM.  Historically munmap was a NO-OP that LEAKED the pages
-     * (seL4's untyped watermark can't roll back, so a freed frame's memory is lost
+     * (sotKernel's untyped watermark can't roll back, so a freed frame's memory is lost
      * until the wholesale arena revoke).  For a CHURNING heavy guest (python import
      * / pip: mmap→munmap→mmap a moving heap) that exhausts the 128 MiB arena even
      * with a tiny live set.  Reclaim by REUSE: unmap each page keeping its cap
@@ -2786,9 +2700,8 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * fork child's RO-shared frames alias the parent's, so zeroing + reusing one
      * would corrupt the parent.  Pages outside that window keep the historical no-op
      * (a benign leak reclaimed wholesale at teardown). */
-    extern int sotbox_arena_recycle_frame(vka_t *vka, seL4_CPtr frame_cap);
-    extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
-                                    const void *src_buf, size_t size);
+    extern int lucas_copy_to_client_raw(lucas_state_t *st, uintptr_t client_vaddr,
+                                        const void *src_buf, size_t size);
     /* UNCONDITIONAL for ALL arenas — heavy AND regular ("light").  This reclaim is
      * what stops musl's mmap->munmap->mmap churn from growing without bound; light
      * boxes (busybox-static `ls`, the persistent canary shell) churn just as hard as
@@ -2859,7 +2772,7 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         /* Nada que reciclar, pero el rango SI se solto: la contabilidad va
          * igual, sobre lo que el proceso pidio.
          *
-         * Las DOS tablas de sotOs, si.  La lista de reservas de sel4utils NO:
+         * Las DOS tablas de sotOs, si.  La lista de reservas de sotutils NO:
          * esa es del vspace y el recorte de arriba la protege — soltar una
          * reserva de TEXT/DATA porque el guest desmapeo algo debajo de
          * 0x40000000 rompe el vspace del proceso, no su contabilidad. */
@@ -2867,71 +2780,25 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         lucas_resv_release(st, req_start, req_end);
         return 0;
     }
-    static const uint8_t zero4k[4096];   /* .bss · all-zero */
     int recycled = 0;
 
-    /* Does this munmap range touch a lazy/reservation region?  If not (the common
-     * pure-anon churn case · python/pip), take the FAST path: zero+recycle every
-     * page then ONE bulk unmap.  If it does, go per-page so lazy/resv pages are
-     * left completely untouched (historical no-op · reclaimed at the wholesale
-     * revoke) while the interleaved anon pages are still recycled+unmapped. */
+    /* Does this munmap range touch a lazy/reservation region?  If not (the common pure-anon churn case · python/pip), every page is
+     * released.  If it does, only a LAZY (file-backed) page is left intact: its frame may be shared with the backing mapping.  A committed
+     * page inside an anonymous reservation is private memory and is reclaimed like any other (skipping it leaked every exited thread's
+     * stack).  An uncommitted reservation page has no frame at all and is skipped by the check below.
+     *
+     * One page at a time, and only pages that have a real frame: a large PROT_NONE mmap (each pthread's stack) leaves its whole range reserved
+     * with only a piece committed (gVisor FcntlTest.SetFlSetOwnSetSigDoNotRace: 40 threads, 40 stacks). */
     int has_special = 0;
     for (uintptr_t va = start; va < end && !has_special; va += 4096u)
         has_special = lucas_va_in_lazy_or_resv(st, va);
 
-    if (!has_special) {
-        for (uintptr_t va = start; va < end; va += 4096u) {
-            seL4_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
-            if (!lucas_is_real_frame(cap)) continue;         /* unmapped, or RESERVED */
-            /* zero the frame WHILE still mapped here, so the reused frame is clean for
-             * the next MAP_ANONYMOUS (POSIX zero-fill · musl calloc-via-mmap relies on
-             * it).  lucas_copy_to_client maps the frame into orch, memsets, unmaps. */
-            (void)lucas_copy_to_client(st, va, zero4k, 4096);
-            if (sotbox_arena_recycle_frame(st->vka, cap)) recycled++;
-            /* PAGINA POR PAGINA, DENTRO DEL GUARD.  Antes esto era UNA sola
-             * llamada sobre todo el rango, despues del bucle:
-             *
-             *   vspace_unmap_pages(&st->client_vspace_abs, (void *)start,
-             *                      npages, seL4_PageBits, NULL);
-             *
-             * El guard de arriba protegia el RECICLADO pero no ese barrido, y
-             * sel4utils_unmap_pages recorre todas las paginas del rango con el
-             * get_cap INTERNO — no con sel4utils_get_cap(), que es el unico que
-             * mapea RESERVED a 0 (vspace.c:418-424).  Sobre una entrada
-             * RESERVED (= UINTPTR_MAX) el chequeo `if (cap != 0)` da verdadero
-             * y la biblioteca invoca:
-             *
-             *   seL4_ARCH_Page_Unmap(0xFFFFFFFFFFFFFFFF)
-             *   -> seL4: "Invocation of invalid cap #18446744073709551615"
-             *
-             * y despues vka_cspace_free(vka, RESERVED) mete un slot inventado
-             * en el asignador.  Un mmap PROT_NONE grande (el stack de cada
-             * pthread) deja el rango entero RESERVED, se compromete un pedazo,
-             * y al munmap del rango completo la biblioteca se come los
-             * marcadores.  Es el bloqueo del caso 537 de la suite gVisor
-             * (FcntlTest.SetFlSetOwnSetSigDoNotRace: 40 hilos, 40 stacks).
-             *
-             * La rama has_special de abajo ya desmapeaba por pagina DESPUES del
-             * guard y por eso nunca fallaba.  Las dos ramas hacen ahora lo
-             * mismo: la biblioteca solo ve paginas con un frame real. */
-            vspace_unmap_pages(&st->client_vspace_abs, (void *)va, 1,
-                               seL4_PageBits, NULL);
-        }
-    } else {
-        for (uintptr_t va = start; va < end; va += 4096u) {
-            /* Only a LAZY (file-backed) page is left intact — its frame may be
-             * shared with the backing mapping.  A committed page inside an
-             * anonymous reservation is private memory and is reclaimed like any
-             * other; skipping it is what leaked every exited thread's stack.
-             * An UNcommitted reservation page has no cap at all, so the check
-             * below already skips it without needing an address test. */
-            if (lucas_va_in_lazy(st, va)) continue;
-            seL4_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
-            if (!lucas_is_real_frame(cap)) continue;
-            (void)lucas_copy_to_client(st, va, zero4k, 4096);
-            if (sotbox_arena_recycle_frame(st->vka, cap)) recycled++;
-            vspace_unmap_pages(&st->client_vspace_abs, (void *)va, 1, seL4_PageBits, NULL);
-        }
+    for (uintptr_t va = start; va < end; va += 4096u) {
+        if (has_special && lucas_va_in_lazy(st, va)) continue;
+        if (!lucas_is_real_frame(gm_frame(st, (uintptr_t)((void *)va)))) continue;
+        /* zeroed WHILE still mapped here (the release does it), so the reused frame is clean for the next MAP_ANONYMOUS: POSIX zero-fill, which
+         * musl's calloc-via-mmap relies on */
+        if (gm_release_pages(st, va, 1)) recycled++;
     }
     /* #7 · also reclaim the reservation nodes the unmap left RESERVED on the list,
      * so the python/pip mmap→munmap→mmap churn doesn't grow the vspace book-keeping

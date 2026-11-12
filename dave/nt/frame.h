@@ -1,7 +1,7 @@
 /*
  * daVE · del frame de una syscall CRUDA a los argumentos · Hito 1a
  *
- * Es el eslabon que falta entre `seL4_Fault_UnknownSyscall` y
+ * Es el eslabon que falta entre `sot_Fault_UnknownSyscall` y
  * `dave_nt_dispatch`: el kernel entrega registros, la tabla Nt* espera un
  * array de `argc` enteros.
  *

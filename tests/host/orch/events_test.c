@@ -11,7 +11,7 @@
 
 void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0);
 
-static seL4_Word signal_badge = 1, words[3];
+static sot_word_t signal_badge = 1, words[3];
 static unsigned translations, pid_offset = 100;
 static int wal_result;
 _Alignas(64) static unsigned char shm[PROCD_SHM_BYTES];
@@ -23,26 +23,33 @@ sotbox_synthetic_to_display_pid(uint32_t pid)
 	return pid ? pid + pid_offset : 0;
 }
 
-seL4_MessageInfo_t
-seL4_Poll(seL4_CPtr cap, seL4_Word *badge)
+sot_word_t
+sot_GetMR(int i)
+{
+	(void)i;
+	return 0;
+}
+
+sot_MessageInfo_t
+sot_Poll(sot_cap_t cap, sot_word_t *badge)
 {
 	printf("poll cap=%llu badge=%llu\n",
 	    (unsigned long long)cap,
 	    (unsigned long long)signal_badge);
 	*badge = signal_badge;
 	signal_badge = 0;
-	return seL4_MessageInfo_new(0, 0, 0, 0);
+	return sot_MessageInfo_new(0, 0, 0, 0);
 }
 
 void
-seL4_SetMR(int i, seL4_Word word)
+sot_SetMR(int i, sot_word_t word)
 {
 	assert(i >= 0 && i < 3);
 	words[i] = word;
 }
 
 void
-seL4_NBSend(seL4_CPtr ep, seL4_MessageInfo_t info)
+sot_NBSend(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(info.label == 0 && info.length == 3);
 	printf("send ep=%llu op=%llu slot=%llu extra=%llu\n",

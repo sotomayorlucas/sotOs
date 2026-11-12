@@ -1,3 +1,7 @@
+#ifndef VIRTIO_INPUT_HOST_TEST       /* el test de host compila solo la parte pura: gm.h trae el estado de lucAs */
+#include <lucas/gm.h>
+#include <orch/oframe.h>
+#endif
 #include <orch/virtio_input.h>
 #include <stdint.h>
 #include <string.h>
@@ -25,13 +29,8 @@ char kbd_translate(uint16_t keycode, int shift){
 
 #ifndef VIRTIO_INPUT_HOST_TEST
 #include <sotfs/virtio_modern.h>
-#include <sel4/sel4.h>
-#include <vka/vka.h>
-#include <vka/object.h>
-#include <sel4utils/mapping.h>
-#include <sel4utils/process.h>
+#include <sot/types.h>
 #include <stdio.h>
-extern vka_t *orch_vka(void);
 
 #define VIRTIO_INPUT_DEVID 0x1052
 #define EV_KEY 1
@@ -64,12 +63,9 @@ int kbd_present(void){ return g_inited; }
 
 static void *kbd_alloc_page(uintptr_t *pa){
     static uintptr_t va=0x31000000UL;
-    vka_t *vka=orch_vka(); vka_object_t f;
-    if (vka_alloc_frame(vka, seL4_PageBits, &f)) return NULL;
-    void *v=(void*)va;
-    vka_object_t pg[VSPACE_MAP_PAGING_OBJECTS]; int np=VSPACE_MAP_PAGING_OBJECTS;
-    if (sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, f.cptr, v, seL4_AllRights, 1, pg, &np)) return NULL;
-    va+=0x1000; *pa=(uintptr_t)seL4_X86_Page_GetAddress(f.cptr).paddr; memset(v,0,0x1000); return v;
+    void *v=orch_page_at(va,pa);
+    if (!v) return NULL;
+    va+=0x1000; return v;
 }
 
 int kbd_init(void){
@@ -138,8 +134,20 @@ int kbd_getbyte(void){
     uint8_t c=g_ring[g_rt]; g_rt=(g_rt+1)&255; return (int)c;
 }
 int kbd_ready(void){ kbd_poll(); return (g_rt!=g_rh); }
+/* Disciplina de linea (lucas_tty_isig_scan): busca en lo ya tecleado el primer
+ * byte que `match` acepte; si lo hay, descarta todo hasta el inclusive y lo
+ * devuelve.  Descartar lo anterior es lo que hace Linux con VINTR/VQUIT/VSUSP
+ * (sin NOFLSH vacia la cola de entrada), y ademas es lo unico posible: el byte
+ * puede estar detras de texto que el proceso en primer plano nunca va a leer. */
+int kbd_take_first(int (*match)(uint8_t c, const void *ctx), const void *ctx){
+    if (!g_inited) return -1;
+    for (int i = g_rt; i != g_rh; i = (i + 1) & 255)
+        if (match(g_ring[i], ctx)) { int c = g_ring[i]; g_rt = (i + 1) & 255; return c; }
+    return -1;
+}
 int kbd_f12_take(void){ int v=g_f12_pending; g_f12_pending=0; return v; }
 #else
 void kbd_poll(void){} int kbd_getbyte(void){return -1;} int kbd_ready(void){return 0;}
+int kbd_take_first(int (*match)(uint8_t c, const void *ctx), const void *ctx){ (void)match; (void)ctx; return -1; }
 int kbd_init(void){return -1;} int kbd_f12_take(void){return 0;}
 #endif

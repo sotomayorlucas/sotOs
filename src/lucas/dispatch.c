@@ -1,3 +1,5 @@
+#include <sot/io.h>
+#include <sot/ipc.h>
 #include "dispatch.h"
 #include "state.h"
 #include "lucas/fault_inject.h"
@@ -138,6 +140,19 @@ int64_t lucas_sys_getgroups       (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_mremap          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_clock_getres    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_umask           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* handlers_misc.c · las syscalls chicas que faltaban */
+int64_t lucas_sys_eventfd         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_fadvise64       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getpriority     (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_mlock2          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_mlockall        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_munlockall      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_personality     (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_readahead       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setpriority     (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_sync            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_syncfs          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_times           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_setrlimit       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getrusage       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* sotNet- · socket-syscall ABI stubs (spec §12.8.4) */
@@ -248,6 +263,34 @@ int64_t lucas_sys_adjtimex           (lucas_state_t *, uint64_t, uint64_t, uint6
 int64_t lucas_sys_sendfile           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_copy_file_range    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_epoll_pwait        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* segunda tanda · signals.c / timers.c / handlers_proc.c / handlers_misc.c / inotify.c */
+int64_t lucas_sys_rt_sigpending      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_rt_sigsuspend      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_pause              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_rt_sigqueueinfo    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_rt_tgsigqueueinfo  (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_timer_create       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_timer_settime      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_timer_gettime      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_timer_getoverrun   (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_timer_delete       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_timerfd_create     (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_timerfd_settime    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_timerfd_gettime    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_waitid             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_pidfd_open         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_pidfd_send_signal  (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_pidfd_getfd        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_process_vm_readv   (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_process_vm_writev  (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_preadv2            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_pwritev2           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_sync_file_range    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_epoll_pwait2       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_inotify_init       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_inotify_init1      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_inotify_add_watch  (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_inotify_rm_watch   (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 /* ENOSYS stub · logs which syscall hit it (need rax/sysno · plumbed from fault_loop). */
 extern unsigned int lucas_last_enosys_sysno;  /* set by fault_loop before calling */
@@ -280,6 +323,7 @@ static int64_t sys_enosys(lucas_state_t *st,
 int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                              uint64_t a0, uint64_t a1, uint64_t a2,
                              uint64_t a3, uint64_t a4, uint64_t a5) {
+    sot_msg_t _m = {0};
     /* obsd-δ: pledge check + category census.
      *
      * OBSD--2 · use pledge_check_args() instead of plain pledge_category()
@@ -338,14 +382,16 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                        st->synthetic_pid, (unsigned int)st->pledge_violations);
             }
             {
-                extern seL4_CPtr orch_get_anomaly_ep(void);
-                seL4_CPtr anomaly_ep = orch_get_anomaly_ep();
+                extern sot_cap_t orch_get_anomaly_ep(void);
+                sot_cap_t anomaly_ep = orch_get_anomaly_ep();
                 if (anomaly_ep != 0) {
-                    seL4_SetMR(0, (seL4_Word)st->synthetic_pid);
-                    seL4_SetMR(1, ANOMALY_EV_PLEDGE_VIOLATION);
-                    seL4_SetMR(2, (seL4_Word)sysno);
-                    seL4_Call(anomaly_ep,
-                              seL4_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 3));
+                    sot_msg_init(&_m, 0);
+                    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)st->synthetic_pid));
+                    sot_msg_set(&_m, 1, (uint64_t)(ANOMALY_EV_PLEDGE_VIOLATION));
+                    sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)sysno));
+                    _m.label = ORCH_OP_ANOMALY_EVENT;
+                    _m.len = 3;
+                    sot_msg_call(anomaly_ep, &_m);
                 }
             }
             /* SG-FAULT Phase 2 · also emit into the sotGuard event bus.
@@ -395,7 +441,7 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
     /* Every syscall that comes back an errno, and nothing else.  Errors are
      * rare enough that this costs nothing on the normal path -- the property
      * that matters, because printing per-syscall closes the very race being
-     * hunted (one seL4_DebugPutChar per character was enough to hide it). */
+     * hunted (one sot_putc per character was enough to hide it). */
     if (r < 0 && r > -4096)
         printf("[syserr] sysno=%u -> %d (a0=0x%lx a1=0x%lx a2=0x%lx)\n",
                sysno, (int)r, (unsigned long)a0, (unsigned long)a1,
@@ -410,7 +456,7 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
  * default, which would mask real gaps with synthetic success. */
 static const unsigned int safe_noop[] = {
     LX_SYS_madvise,     /* 28  · memory-use advice · hint only */
-    LX_SYS_fadvise64,   /* 221 · file-access advice · hint only */
+    /* fadvise64 ya no esta aca: como fsync (abajo), el consejo se ignora pero el fd se valida — handlers_misc.c */
     LX_SYS_sched_yield, /* 24  · cooperative yield · returning 0 is valid */
     LX_SYS_mlock,       /* 149 · best-effort page lock · no swap in sotOs */
     LX_SYS_munlock,     /* 150 · inverse of mlock */
@@ -590,6 +636,18 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_mremap:          return lucas_sys_mremap;
         case LX_SYS_clock_getres:    return lucas_sys_clock_getres;
         case LX_SYS_umask:           return lucas_sys_umask;
+        case LX_SYS_personality:      return lucas_sys_personality;
+        case LX_SYS_getpriority:      return lucas_sys_getpriority;
+        case LX_SYS_setpriority:      return lucas_sys_setpriority;
+        case LX_SYS_times:            return lucas_sys_times;
+        case LX_SYS_sync:             return lucas_sys_sync;
+        case LX_SYS_syncfs:           return lucas_sys_syncfs;
+        case LX_SYS_fadvise64:        return lucas_sys_fadvise64;
+        case LX_SYS_readahead:        return lucas_sys_readahead;
+        case LX_SYS_mlockall:         return lucas_sys_mlockall;
+        case LX_SYS_munlockall:       return lucas_sys_munlockall;
+        case LX_SYS_mlock2:           return lucas_sys_mlock2;
+        case LX_SYS_eventfd:          return lucas_sys_eventfd;
         case LX_SYS_setrlimit:       return lucas_sys_setrlimit;
         case LX_SYS_getrusage:       return lucas_sys_getrusage;
         /* L11--4 · close the 3 ENOSYS gaps for CPython hello-world. */
@@ -693,6 +751,34 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_sendfile:             return lucas_sys_sendfile;
         case LX_SYS_copy_file_range:      return lucas_sys_copy_file_range;
         case LX_SYS_epoll_pwait:          return lucas_sys_epoll_pwait;
+        /* segunda tanda · señales entre procesos, esperas de señal, timers, pidfd, inotify */
+        case LX_SYS_rt_sigpending:        return lucas_sys_rt_sigpending;
+        case LX_SYS_rt_sigsuspend:        return lucas_sys_rt_sigsuspend;
+        case LX_SYS_pause:                return lucas_sys_pause;
+        case LX_SYS_rt_sigqueueinfo:      return lucas_sys_rt_sigqueueinfo;
+        case LX_SYS_rt_tgsigqueueinfo:    return lucas_sys_rt_tgsigqueueinfo;
+        case LX_SYS_timer_create:         return lucas_sys_timer_create;
+        case LX_SYS_timer_settime:        return lucas_sys_timer_settime;
+        case LX_SYS_timer_gettime:        return lucas_sys_timer_gettime;
+        case LX_SYS_timer_getoverrun:     return lucas_sys_timer_getoverrun;
+        case LX_SYS_timer_delete:         return lucas_sys_timer_delete;
+        case LX_SYS_timerfd_create:       return lucas_sys_timerfd_create;
+        case LX_SYS_timerfd_settime:      return lucas_sys_timerfd_settime;
+        case LX_SYS_timerfd_gettime:      return lucas_sys_timerfd_gettime;
+        case LX_SYS_waitid:               return lucas_sys_waitid;
+        case LX_SYS_pidfd_open:           return lucas_sys_pidfd_open;
+        case LX_SYS_pidfd_send_signal:    return lucas_sys_pidfd_send_signal;
+        case LX_SYS_pidfd_getfd:          return lucas_sys_pidfd_getfd;
+        case LX_SYS_process_vm_readv:     return lucas_sys_process_vm_readv;
+        case LX_SYS_process_vm_writev:    return lucas_sys_process_vm_writev;
+        case LX_SYS_preadv2:              return lucas_sys_preadv2;
+        case LX_SYS_pwritev2:             return lucas_sys_pwritev2;
+        case LX_SYS_sync_file_range:      return lucas_sys_sync_file_range;
+        case LX_SYS_epoll_pwait2:         return lucas_sys_epoll_pwait2;
+        case LX_SYS_inotify_init:         return lucas_sys_inotify_init;
+        case LX_SYS_inotify_init1:        return lucas_sys_inotify_init1;
+        case LX_SYS_inotify_add_watch:    return lucas_sys_inotify_add_watch;
+        case LX_SYS_inotify_rm_watch:     return lucas_sys_inotify_rm_watch;
         default:
             /* PR 4 · consult the hint-only allowlist before ENOSYS.  An
              * explicit case above (e.g. madvise) still takes precedence;

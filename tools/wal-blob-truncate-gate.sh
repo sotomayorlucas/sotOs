@@ -170,12 +170,15 @@ if [ -z "$WBIG" ]; then
 echo "  JOURNALÓ  · $WBIG"
 
 echo "[blob-trunc] apagado limpio (checkpoint+flush)…"
-# EL PRIMER CARÁCTER SE CONSUME · sotshell cierra su demo horneado en un bucle
-# de idle-poweroff que llama serial_getchar(); el primer byte pone got_input y
-# se descarta al entrar a la consola de operador (src/sotshell/main.c). Mandar
-# 'poweroff\n' directo deja 'oweroff' como comando -- medido en el gate de
-# heap-leak: 'interactive input detected'=1, 'oweroff'=3, y ningún apagado.
-printf '\n' >&3
+# HAY QUE PASAR EL LOGIN DEL OPERADOR para llegar a la consola: contraseña y
+# después el asistente de engaño, que se recorre con Enter. Sin eso 'poweroff'
+# entra como intento de contraseña y no hay checkpoint+flush, o sea que este gate
+# mediría un corte y no el journal. Misma receta que tools/dataset-capture.sh.
+# El primer byte ya no se pierde (sotshell_console_ungetchar), así que la
+# contraseña llega entera y sirve de despertador del bucle de idle.
+printf '%s\r' "${SOTOS_OP_PW:-sotdeception}" >&3
+sleep 3
+for _ in 1 2 3 4 5 6; do printf '\r' >&3; sleep 2; done
 waitfor 'operator console' "$OUT/boot1.log" 240 || true
 printf 'poweroff\n' >&3
 if waitfor 'POWEROFF · WAL checkpoint' "$OUT/boot1.log" 90; then

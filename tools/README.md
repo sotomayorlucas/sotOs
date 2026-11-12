@@ -17,8 +17,7 @@ recetas `just test-*` siguen vigentes.
 
 Los gates y parsers sueltos todavía conservan sus rutas operativas. Su próxima
 mudanza requiere revisar imports, comandos publicados y propiedad de procesos;
-no todos tienen adoptado el supervisor común. `cmake-tool`, cuando existe, es
-un enlace del bootstrap hacia seL4 y no una herramienta propia para reorganizar.
+no todos tienen adoptado el supervisor común. El build propio vive en `cmake/` (no en `tools/`).
 
 Consultar comandos y alcance en el [inventario de gates](../docs/gate-inventory.md).
 Los outputs de trabajo van en `tmp/`, los entregables en `output/` y las

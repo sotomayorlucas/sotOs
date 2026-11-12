@@ -3,7 +3,7 @@
  *
  * Split out of pledge.c so it can be compiled and tested on the host.  The
  * syscall handler (lucas_sys_pledge) needs a lucas_state_t, which drags in
- * state.h and therefore <sel4/sel4.h>; the classification does not need any
+ * state.h and therefore <sotapi/sotapi.h>; the classification does not need any
  * of that, and the classification is where the defects were.
  *
  * WHY THAT MATTERED.  pledge_category() is the map from a syscall number to
@@ -128,6 +128,46 @@ uint64_t pledge_category(uint64_t sysno) {
         case LX_SYS_sched_setscheduler:
         case LX_SYS_sched_get_priority_max:
         case LX_SYS_sched_get_priority_min:
+        /* Lo que entro con los ports de señales, timers, inotify y pidfd sin pasar por esta tabla (51 syscalls que
+         * el gate dejaba pasar bajo cualquier mascara).  STDIO por la misma regla que sus parientes de arriba: las
+         * variantes de pread/readv/fsync/epoll/eventfd, esperar y consultar señales propias, los relojes y timers
+         * del proceso, consultar la propia identidad y prioridad. */
+        case LX_SYS_preadv:
+        case LX_SYS_pwritev:
+        case LX_SYS_preadv2:
+        case LX_SYS_pwritev2:
+        case LX_SYS_msync:
+        case LX_SYS_sync:
+        case LX_SYS_syncfs:
+        case LX_SYS_sync_file_range:
+        case LX_SYS_readahead:
+        case LX_SYS_copy_file_range:
+        case LX_SYS_epoll_create:
+        case LX_SYS_epoll_pwait2:
+        case LX_SYS_eventfd:
+        case LX_SYS_signalfd4:
+        case LX_SYS_inotify_init:
+        case LX_SYS_inotify_init1:
+        case LX_SYS_inotify_rm_watch:
+        case LX_SYS_rt_sigtimedwait:
+        case LX_SYS_rt_sigpending:
+        case LX_SYS_rt_sigsuspend:
+        case LX_SYS_pause:
+        case LX_SYS_alarm:
+        case LX_SYS_time:
+        case LX_SYS_times:
+        case LX_SYS_timer_create:
+        case LX_SYS_timer_settime:
+        case LX_SYS_timer_gettime:
+        case LX_SYS_timer_getoverrun:
+        case LX_SYS_timer_delete:
+        case LX_SYS_timerfd_create:
+        case LX_SYS_timerfd_settime:
+        case LX_SYS_timerfd_gettime:
+        case LX_SYS_capget:
+        case LX_SYS_getpriority:
+        case LX_SYS_setpriority:
+        case LX_SYS_personality:
             return PLEDGE_STDIO;
 
         /* RPATH · read a path.  open/openat appear here as the default;
@@ -157,6 +197,9 @@ uint64_t pledge_category(uint64_t sysno) {
         case LX_SYS_listxattr:
         case LX_SYS_llistxattr:
         case LX_SYS_flistxattr:
+        /* getdents es getdents64 con otro formato; inotify_add_watch resuelve una ruta. */
+        case LX_SYS_getdents:
+        case LX_SYS_inotify_add_watch:
             return PLEDGE_RPATH;
 
         /* WPATH · modify a path.  WPATH used to be reachable ONLY through
@@ -245,6 +288,12 @@ uint64_t pledge_category(uint64_t sysno) {
         case LX_SYS_tgkill:
         case LX_SYS_setpgid:
         case LX_SYS_setsid:
+        /* esperar, señalar y referir a OTRO proceso, como wait4 y kill */
+        case LX_SYS_waitid:
+        case LX_SYS_pidfd_open:
+        case LX_SYS_pidfd_send_signal:
+        case LX_SYS_rt_sigqueueinfo:
+        case LX_SYS_rt_tgsigqueueinfo:
             return PLEDGE_PROC;
 
         /* EXEC · program replacement only (spec section 3 bit 6).  Split from
@@ -263,6 +312,9 @@ uint64_t pledge_category(uint64_t sysno) {
         case LX_SYS_brk:
         case LX_SYS_mlock:
         case LX_SYS_munlock:
+        case LX_SYS_mlock2:
+        case LX_SYS_mlockall:
+        case LX_SYS_munlockall:
             return PLEDGE_VMINFO;
 
         /* SETID · credential changes.  setuid/setgid alone left the tripwire
@@ -278,6 +330,8 @@ uint64_t pledge_category(uint64_t sysno) {
         case LX_SYS_setfsuid:
         case LX_SYS_setfsgid:
         case LX_SYS_setgroups:
+        /* capset cambia credenciales igual que setresuid */
+        case LX_SYS_capset:
             return PLEDGE_SETID;
 
         /* LUCAS · the sotOs-private syscall range (1000..).  unveil was
@@ -312,6 +366,12 @@ uint64_t pledge_category(uint64_t sysno) {
         case LX_SYS_adjtimex:
         case LX_SYS_sethostname:
         case LX_SYS_setdomainname:
+        /* Leer o escribir la memoria de otro proceso y robarle un descriptor piden en Linux el mismo acceso que
+         * ptrace (PTRACE_MODE_ATTACH); syslog es el anillo del kernel (dmesg) y su control. */
+        case LX_SYS_process_vm_readv:
+        case LX_SYS_process_vm_writev:
+        case LX_SYS_pidfd_getfd:
+        case LX_SYS_syslog:
             return PLEDGE_PRIVOP;
 
         /* Genuinely unknown to this table, so allowed.  Keep this empty in

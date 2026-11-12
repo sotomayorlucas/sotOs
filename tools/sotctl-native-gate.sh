@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # sotctl-native-gate · prove the world-#3 NATIVE sotctl binary RUNS at runtime
-# with the sotcrt + sotlibc + sel4runtime C runtime (NOT muslc / sel4muslcsys).
+# with the sotcrt + sotlibc + sotruntime C runtime (NOT muslc / sotmuslcsys).
 #
 # LA PREMISA DE ESTE GATE ERA FALSA Y POR ESO NO PODIA PASAR NUNCA.
 #
 #   Decia: "the sotShell scripted demo runs `sotctl sessions`, which
 #   execve-launches the native sotctl seL4 binary".  No lo hace.  `sotctl
 #   sessions` en el prompt sotos> es un builtin de sotshell que manda
-#   seL4_Call(orch_ep, ORCH_OP_SOTCTL) (src/sotshell/commands_system.c). La ruta execve
+#   sot_Call(orch_ep, ORCH_OP_SOTCTL) (src/sotshell/commands_system.c). La ruta execve
 #   es otra: se dispara cuando un invitado EJECUTA /usr/bin/sotctl
 #   (orch/execve.c:870).
 #
@@ -73,7 +73,7 @@ sleep 1
 kill "$QPID" 2>/dev/null
 
 say ""
-say "==== sotctl-native runtime proof (sotcrt + sotlibc + sel4runtime · NO sel4muslcsys) ===="
+say "==== sotctl-native runtime proof (sotcrt + sotlibc + sotruntime · NO sotmuslcsys) ===="
 fail=0
 # ANCLAR SIN EL PREFIJO [tag].  El serial no tiene arbitraje y empalma lineas:
 # `spawning the NATIVE sotctl` ESTA en el log, pero un grep anclado en

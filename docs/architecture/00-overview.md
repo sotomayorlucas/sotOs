@@ -10,11 +10,11 @@
 ├──────────────────────────────────────────────────────────┤
 │  Root task (bootstrap + spawning)                        │
 ├──────────────────────────────────────────────────────────┤
-│  Utility libs (libsel4utils, allocman, vka, simple)      │
+│  libsot (sot/guest.h, space.h, load.h · guest spaces)    │
 ├──────────────────────────────────────────────────────────┤
-│  libsel4 (kernel syscall bindings)                       │
+│  sot/types.h, ipc.h (kernel calls: objects, IPC)         │
 ├──────────────────────────────────────────────────────────┤
-│  seL4 microkernel (capability-based, formally verified)  │
+│  sotKernel (capability-based, per-module verification)   │
 └──────────────────────────────────────────────────────────┘
 ```
 

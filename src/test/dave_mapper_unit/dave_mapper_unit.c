@@ -4,14 +4,14 @@
  * Los dos defectos reales de lucAs en este mismo terreno no fueron de
  * aritmetica:
  *
- *   · mapear todo con seL4_AllRights en el cargador · el binario arrancaba
+ *   · mapear todo con sot_AllRights en el cargador · el binario arrancaba
  *     igual, y por eso nadie lo noto durante meses: NO HABIA DEP;
  *   · liberar y despues reservar un rango ya reservado · perdio 15 casos del
  *     oraculo, con el idiom correcto ya escrito en otro handler.
  *
  * Los dos son de SECUENCIA y de DERECHOS, y los dos se prueban contra un
  * backend falso que registra lo que le pidieron.  Eso es lo que este test
- * hace: no comprueba que seL4 funcione, comprueba que daVE le pida lo
+ * hace: no comprueba que sotKernel funcione, comprueba que daVE le pida lo
  * correcto y en el orden correcto.
  */
 #include "../../../dave/vm/mapper.h"

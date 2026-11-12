@@ -24,7 +24,7 @@
  *
  * LA MEMORIA DE LA CAJA SE TOCA POR UN SOLO CAMINO
  *
- * `dave_nt_mem_t` es la unica via.  En el host es un memcpy y en seL4 apunta a
+ * `dave_nt_mem_t` es la unica via.  En el host es un memcpy y en sotKernel apunta a
  * `lucas_copy_{to,from}_client`, que ya honran `lucas_client_page_denied`.
  * No hay —ni va a haber— una copia propia de daVE: en lucAs existian DOS
  * implementaciones de copy_from_client y la segunda dejaba que el kernel
@@ -95,6 +95,11 @@ _Static_assert(sizeof(dave_io_status_block_t) == 16,
 #define DAVE_SESSION_ID 0u
 /* De cuanto en cuanto van los ids de cliente de NT · ver `pid` mas abajo. */
 #define DAVE_NT_ID_STRIDE 4u
+/* LOS TIDS NO SON LOS PIDS · en NT los dos salen de la MISMA tabla de ids de cliente, asi que un hilo nunca tiene el numero de un
+ * proceso.  daVE le daba al hilo principal el pid de su proceso (y RtlQueryProcessDebugInformation, que rechaza un id de hilo, lo
+ * aceptaba: rtl.c:193).  Los hilos de la caja `n` van en su propio rango, lejos de todo pid (que es n*4): 0x2000 + n*0x400, de 4 en 4. */
+#define DAVE_NT_TID_BASE   0x2000u
+#define DAVE_NT_TID_SPAN   0x400u
 /* NtCompareObjects · «son handles distintos a objetos distintos».  NO es
  * un error de handle: los dos son validos.  0xC00001AC es el valor REAL de
  * STATUS_NOT_SAME_OBJECT; 0xC0000238 era STATUS_ADDRESS_ALREADY_ASSOCIATED
@@ -170,9 +175,11 @@ typedef struct {
     uint64_t cap;              /* la cap que respalda al objeto */
     uint64_t bytes_written;
     uint32_t n_writes;
+    uint32_t mode;             /* GetConsoleMode/SetConsoleMode · 0 = sin tocar (se contesta el de fabrica) */
+    uint32_t n_ioctls;
 } dave_console_t;
 
-typedef struct {
+typedef struct dave_io_ctx {
     dave_handle_table_t *ht;
     dave_console_t      *con;
     dave_prov_t         *prov;    /* puede ser NULL */
@@ -212,6 +219,13 @@ typedef struct {
      * memoria entregan los MISMOS bytes, que es lo que el oraculo mide.  La
      * señal de inyeccion no se pierde: `n_cross_process` sigue contando. */
     uint64_t child_process_id;   /* 0 = no hay hijo */
+    uint64_t job_obj_id;               /* el job al que se asigno este proceso (NtAssignProcessToJobObject) · 0 = ninguno */
+    uint64_t clk_last_k, clk_last_q;   /* el ultimo valor entregado de cada reloj con jitter (policy.c): monotonos por caja */
+    /* LA ZONA HORARIA de la persona · indice en DAVE_TZ[] (tz.h), 0 = UTC.  La leen KUSER_SHARED_DATA.TimeZoneBias, las clases
+     * 44/102 y SystemTimeOfDayInformation: una sola fuente para las tres puertas. */
+    uint32_t tz_index;
+    /* La politica presenta un ESCRITORIO (dave_policy_desktop): la lista de procesos lleva los de dave/deception/desktop_procs.h */
+    uint8_t desktop_procs;
 
     /* El NOMBRE del binario que corre en esta caja, sin ruta · lo pone el que
      * lanza.  Con el se arma la ruta que pide ProcessImageFileName, y por eso
@@ -219,6 +233,9 @@ typedef struct {
      * caja (esta en el binstore), y copiarlo seria una segunda copia que
      * puede quedarse vieja. */
     const char *image_name;
+    /* El DIRECTORIO de la imagen, en Win32 y con barra final («C:\\Windows\\System32\\»).  NULL = DAVE_NT_WIN32_PREFIX (C:\\sotOs\\).
+     * Un .exe de Windows que se corre desde su sitio (whoami.exe en System32) busca ahi su .mui y su propio archivo. */
+    const char *image_dir;
 
     /* Donde arranca la imagen · base y punto de entrada absoluto.
      *
@@ -249,8 +266,25 @@ typedef struct {
      * Es una tabla y no dos campos sueltos porque el numero de modulos crece
      * en cuanto haya LoadLibrary, y dos campos se convierten en cuatro y
      * despues en una tabla con la mitad de los usos sin migrar. */
-    struct { uint64_t base, size; const char *name; } mod[8];
+    struct { uint64_t base, size; const char *name; } mod[24];
     uint32_t n_mod;
+
+    /* ── LOS ARCHIVOS NLS, YA MAPEADOS ───────────────────────────────────
+     *
+     * kernelbase (la de Wine, y la de Windows) mapea locale.nls en su
+     * DllMain (RtlGetLocaleFileMappingAddress → NtInitializeNlsFiles) y las
+     * tablas de ordenacion, mayusculas, paginas de codigo y normalizacion
+     * por NtGetNlsSectionPtr(tipo, id), y desreferencia lo que vuelve sin
+     * mirar el estado.  La caja los mapea al arrancar desde el binstore y
+     * aqui queda donde cayo cada uno: la syscall solo contesta. */
+    struct { uint32_t type, id; uint64_t base, size; } nls[16];
+    uint32_t n_nls;
+    /* Lo que no esta se pide a la caja · lee el archivo del binstore, lo mapea
+     * y contesta donde cayo (0 = exito).  Lo pidio msvcrt: su locale «C» usa
+     * la pagina 20127 y una lista fija la dejaba afuera. */
+    int  (*nls_load)(void *user, uint32_t type, uint32_t id, uint64_t *base, uint64_t *size);
+    void  *nls_user;
+    uint64_t locale_nls_base, locale_nls_size;
 
     /* Terminacion · la marca NtTerminateProcess y la consume el bucle de
      * faults, que es el unico que sabe desmontar una caja.  Matar desde el
@@ -284,7 +318,7 @@ typedef struct {
      *
      * El hijo tiene ahora su VAD propio (arranca BAJO, como en Windows) y un
      * respaldo propio.  Como el hijo NUNCA corre —es el relaunch «sleep» de la
-     * suite— el respaldo es un BUFFER, no el vspace de seL4: solo se mapea y se
+     * suite— el respaldo es un BUFFER, no el vspace de sotKernel: solo se mapea y se
      * lee, y `NtReadVirtualMemory` contesta desde el.  `0` = sin hijo. */
     struct dave_vm *child_vm;
     /* read/write del hijo · traducen direccion logica → child_mem_base. */
@@ -297,7 +331,7 @@ typedef struct {
      * El modelo de VADs dice quien reservo que y con que proteccion; estas
      * funciones son las que ponen frames de verdad detras.  Estan inyectadas
      * por la misma razon que el backend del mapeador: en el host se prueban
-     * contra un doble, y en seL4 apuntan al vspace de la caja.
+     * contra un doble, y en sotKernel apuntan al vspace de la caja.
      *
      * Sin ellas, NtAllocateVirtualMemory devuelve una direccion PERFECTAMENTE
      * valida en el modelo y el primer acceso se lleva un VMFault — que fue
@@ -398,6 +432,13 @@ typedef struct {
     uint32_t thread_start_rva;
     void *cont_regs;
     int   continue_requested;
+    /* LOS REGISTROS DE UN HILO (NtGetContextThread/NtSetContextThread) · solo la caja puede leer y escribir un TCB: lo da como callback.
+     * `regs` es un dave_exc_regs_t (except.h).  Devuelve 0 si pudo; -1 si el hilo no existe o no se puede tocar (esta esperando). */
+    int  (*thr_regs)(void *user, uint64_t tid, int write, void *regs);
+    void *thr_regs_user;
+    /* Los registros de depuracion de cada hilo · VIRTUALES: GetThreadContext los devuelve como el programa los dejo (en cero si nunca
+     * los toco: un DR distinto de cero es lo que busca la deteccion de breakpoints por hardware) y no ponen ningun breakpoint real. */
+    struct { uint32_t tid; uint64_t dr[6]; } dbgregs[16];
 
     /* Un APC LISTO PARA ENTREGAR · lo deja la espera alertable o NtTestAlert,
      * y lo consume la caja reescribiendo los registros del hilo.  Es el mismo
@@ -474,6 +515,11 @@ typedef struct {
     uint64_t debug_object;     /* 0 · sin objeto de depuracion */
     uint32_t debug_flags;      /* bit 0 = NO heredar el depurador */
     uint32_t n_processors;
+    /* LA MEMORIA FISICA que la caja presenta, en bytes · total y disponible.  Sin politica es la de la maquina (lo que mide orch:
+     * orch_ram_total_bytes, y libre = total - comprometido), con politica la que ELLA declara.  Una sola fuente para
+     * SystemBasicInformation, KUSER_SHARED_DATA y SystemPerformanceInformation (de donde GlobalMemoryStatusEx saca total, libre y
+     * carga): decian 0 las tres, o sea «esta maquina no tiene RAM». */
+    uint64_t ram_total, ram_avail;
     uint64_t boot_time_100ns, uptime_100ns;
 
     /* ── LA RESOLUCION DEL RELOJ QUE EL PROGRAMA PIDIO ───────────────────
@@ -534,6 +580,11 @@ typedef struct {
      * operacion igual).  Y un cero ahi es una huella: ningun proceso real
      * tiene cero operaciones «otras». */
     uint64_t n_io_other;
+    /* Las aperturas de archivo que FALLARON y el ultimo estado · cuando una muestra no hace lo que se espera, saber que NtCreateFile/NtOpenFile le contesto
+     * es lo primero que hace falta, y sin esto habia que deducirlo del almacen vacio.  El estado es el de la ULTIMA que fallo, con la ruta canonica. */
+    uint32_t n_open_failed;
+    uint32_t last_open_status;
+    char     last_open_path[96];
     /* ── «CUANTAS» NO ALCANZA · HACE FALTA «CUALES» ──────────────────────
      *
      * `n_info_unmodeled` cuenta las clases de informacion que daVE recibe y
@@ -556,6 +607,11 @@ typedef struct {
     /* ThreadHideFromDebugger · pedirlo ES la señal, aunque no haya nada que
      * ocultar. */
     uint32_t n_hide_from_debugger;
+
+    /* LOS HILOS QUE IMPERSONAN · NtSetInformationThread(ThreadImpersonationToken) los anota y NtOpenThreadToken los consulta: un hilo
+     * que no impersona NO tiene token propio (STATUS_NO_TOKEN), que es lo primero que un programa prueba antes de caer al del proceso.
+     * Contestar siempre con un token era un delator.  `level` es el SECURITY_IMPERSONATION_LEVEL del token asignado. */
+    struct { uint32_t tid, level; } imp[16];
     /* NtSystemDebugControl · «¿hay un depurador de KERNEL en esta maquina?».
      * La respuesta de daVE es que no, y es la verdad; la PREGUNTA es lo que
      * se cuenta.  Un binario normal no la hace nunca. */
@@ -771,6 +827,8 @@ uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args);
  * `args` es el marco de `NtReadFile`/`NtWriteFile` (Handle, Event, ApcRoutine,
  * ApcContext, IoStatusBlock, …), que es el mismo en las dos. */
 void dave_nt_io_complete(dave_io_ctx_t *c, const uint64_t *args);
+void dave_nt_io_complete_ex(dave_io_ctx_t *c, const uint64_t *args, int with_apc);
+void dave_nt_io_event_reset(dave_io_ctx_t *c, uint64_t event_handle);
 /* Y la mitad que se mira ANTES · un aviso que no se va a poder dar cancela la
  * E/S en vez de dejarla ocurrir sin avisar. */
 uint32_t dave_nt_io_notify_check(dave_io_ctx_t *c, const uint64_t *args);
@@ -802,6 +860,11 @@ uint32_t dave_nt_put_unicode_string_n(dave_io_ctx_t *c, uint64_t buf,
  * que hay dos volumenes. */
 #define DAVE_NT_DEVICE_PREFIX   "\\Device\\HarddiskVolume1\\"
 #define DAVE_NT_WIN32_PREFIX    "C:\\sotOs\\"
+/* La ruta de la imagen de la caja, en UN solo sitio (antes se armaba en cuatro, y cuatro copias de un nombre son cuatro maquinas
+ * posibles): Win32 «C:\\dir\\nombre» o NT «\\Device\\HarddiskVolume1\\dir\\nombre».  La de un MODULO que no es la imagen
+ * (ntdll, las DLL) va en System32. */
+void dave_nt_image_path(const dave_io_ctx_t *c, int nt_space, char *out, size_t cap);
+void dave_nt_module_path(const dave_io_ctx_t *c, const char *name, int nt_space, char *out, size_t cap);
 
 void dave_nt_path_join(char *out, size_t cap, const char *pfx, const char *name);
 

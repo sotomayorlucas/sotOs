@@ -1,13 +1,13 @@
 # sotOs
 
-**State Of Truth OS** es un prototipo de sistema operativo sobre seL4 para
+**State Of Truth OS** es un prototipo de sistema operativo sobre sotKernel, un kernel propio, para
 estudiar ejecución aislada y engaño defensivo. Ejecuta binarios Linux mediante
 LucAs, una capa de compatibilidad de ABI, y ofrece al operador una vista de las
 acciones y recursos de cada sesión.
 
 El proyecto combina C, interfaces explícitas de capabilities y servicios
 nativos. El alcance demostrado corresponde a escenarios y configuraciones
-concretos; los componentes propios y los cambios sobre seL4 tienen sus propios
+concretos; los componentes propios y el kernel tienen sus propios
 límites de validación.
 
 [Estado actual](docs/status/current.md) · [Documentación](docs/README.md) ·
@@ -38,7 +38,7 @@ del entorno.
 
 | Componente | Responsabilidad |
 | --- | --- |
-| seL4 y root | Substrato de capabilities, arranque y delegación de recursos |
+| sotKernel y root | Substrato de capabilities, arranque y delegación de recursos |
 | orch y procd | Ejecución de sotBoxes, ciclo de vida y contabilidad de procesos |
 | LucAs | ABI Linux, carga ELF, memoria, señales y VFS del guest |
 | sotFS, sotNet y net-synth | Filesystem, red y respuestas de sesiones |

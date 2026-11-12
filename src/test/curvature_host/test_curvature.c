@@ -289,7 +289,7 @@ int main(void)
          * la regla dejo de ser codigo muerto. Y si nadie la cambia, deja
          * constancia de que sigue muerta.
          *
-         * Corre en host con cc, sin seL4 y sin QEMU: `just test-curvature-unit`. */
+         * Corre en host con cc, sin sotKernel y sin QEMU: `just test-curvature-unit`. */
         sotfs_graph_t *g = &g_graph;
         int worst_seen = 1, edges_seen = 0;
         double min_all = 1e9;

@@ -16,7 +16,7 @@ orch_demo_acquire(const char *who)
      * a second box for the same demo would leave the first one's heavy arena
      * orphaned. */
 	for (int i = 0; i < ORCH_DEMO_BOXES; ++i) {
-		if (!g_demo_box[i].seL4_objects_owned)
+		if (!g_demo_box[i].sot_objects_owned)
 			continue;
 		const char *o = g_demo_owner[i];
 		if (o && __builtin_strcmp(o, who) == 0) {
@@ -28,7 +28,7 @@ orch_demo_acquire(const char *who)
 		}
 	}
 	for (int i = 0; i < ORCH_DEMO_BOXES; ++i) {
-		if (g_demo_box[i].seL4_objects_owned)
+		if (g_demo_box[i].sot_objects_owned)
 			continue;
 		memset(&g_demo_box[i], 0, sizeof g_demo_box[i]);
 		g_demo_owner[i] = who;

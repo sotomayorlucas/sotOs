@@ -11,7 +11,7 @@ Tres piezas de soporte para **binarios nativos** (sin musl) y cripto.
 
 ## sotcrt (`src/sotcrt/`)
 
-**crt0** para binarios nativos: puente que enlaza símbolos estándar C (`printf`, `puts`, `snprintf`, `strtoul`, `vprintf`…) a las implementaciones `sot_*` de sotlibc. `stdout = seL4_DebugPutChar`.
+**crt0** para binarios nativos: puente que enlaza símbolos estándar C (`printf`, `puts`, `snprintf`, `strtoul`, `vprintf`…) a las implementaciones `sot_*` de sotlibc. `stdout = sot_putc` (consola de depuración del kernel).
 
 ## sotabi (`src/sotabi/`)
 

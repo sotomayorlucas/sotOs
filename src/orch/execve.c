@@ -12,6 +12,10 @@
  * Other paths return -ENOENT.
  */
 
+#include <lucas/internal_names.h>
+#include <lucas/hw_identity.h>
+#include <lucas/gt.h>
+#include <lucas/gm.h>
 #include "deferred_launch.h"
 #include <orch/sotbox.h>
 #include <orch/pipe.h>
@@ -27,12 +31,8 @@
 #include <string.h>
 #include <stdbool.h>
 #include <stdio.h>
-#include <sel4/sel4.h>
-#include <sel4utils/api.h>
-#include <sel4utils/vspace.h>
-#include <sel4utils/mapping.h>
-#include <vspace/vspace.h>
-#include <cpio/cpio.h>
+#include <sot/types.h>
+#include <sot/cpio.h>
 #include <sotfs/binstore.h>    /* SP2-migración · binstore_lookup/read for busybox re-exec */
 /* GENERADO desde src/test/personas/*.manifest en tiempo de compilacion ·
  * ver scripts/gen-persona-packages.sh y src/lucas/CMakeLists.txt. */
@@ -66,8 +66,9 @@ extern int  lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
  * the original static path (which must NOT touch st->is_dynamic). */
 extern bool lucas_elf_is_dynamic(const void *elf_bytes);
 
-#define LUCAS_EXEC_ARGV_MAX  16
-#define LUCAS_EXEC_ENVP_MAX  64   /* env is bigger than argv · see the envp read below */
+/* LUCAS_EXEC_ARGV_MAX / _ENVP_MAX viven en state.h (4096 / 256, la UNICA definicion).  Aca quedaba una copia vieja
+ * de 16 / 64 que, al venir despues del include, GANABA (el warning "redefined" en cada build): `which` con 17
+ * nombres o un `ls *.c` sobre 17 archivos daban "Argument list too long" (medido en la sesion de pentest). */
 #define LUCAS_EXEC_PATH_MAX  256
 
 /* Read one 64-bit pointer value from the client's vspace at client_vaddr.
@@ -86,20 +87,19 @@ static int read_client_ptr(lucas_state_t *st, uintptr_t client_vaddr,
         return -1;
     }
 
-    seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+    sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)page_base));
     if (!frame) {
         printf("[execve] read_client_ptr: no frame at 0x%lx\n",
                (unsigned long)page_base);
         return -1;
     }
-    void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                         frame, seL4_PageBits);
+    void *local = gm_peek_ro(st, frame);
     if (!local) {
         printf("[execve] read_client_ptr: dup_and_map failed\n");
         return -1;
     }
     memcpy(out_ptr, (const uint8_t *)local + off, 8);
-    sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+    gm_unpeek(st, local);
     return 0;
 }
 
@@ -196,18 +196,20 @@ static const void *resolve_path_vfs(lucas_state_t *st, const char *path,
         return NULL;
 
     lucas_set_current_caller(st);   /* session-visible upper for stat+read */
+    extern int g_static_exec_probe;
+    g_static_exec_probe = 1;        /* backends_static.c · un stub de /bin le sigue dando EOF a execve */
 
     struct lx_stat sb; memset(&sb, 0, sizeof(sb));
     if (m->ops->stat(m->backend_state, suffix, &sb) != 0 || sb.st_size <= 0) {
-        lucas_set_current_caller(NULL); return NULL;
+        lucas_set_current_caller(NULL); g_static_exec_probe = 0; return NULL;
     }
     size_t want = (size_t)sb.st_size;
     void *buf = orch_spawn_stage(want);
-    if (!buf) { lucas_set_current_caller(NULL); return NULL; }
+    if (!buf) { lucas_set_current_caller(NULL); g_static_exec_probe = 0; return NULL; }
 
     void *h = NULL;
     if (m->ops->open(m->backend_state, suffix, 0 /*O_RDONLY*/, 0, &h) != 0) {
-        lucas_set_current_caller(NULL); return NULL;
+        lucas_set_current_caller(NULL); g_static_exec_probe = 0; return NULL;
     }
     size_t got = 0;
     while (got < want) {
@@ -217,7 +219,7 @@ static const void *resolve_path_vfs(lucas_state_t *st, const char *path,
         got += (size_t)n;
     }
     if (m->ops->close) m->ops->close(m->backend_state, h);
-    lucas_set_current_caller(NULL);
+    lucas_set_current_caller(NULL); g_static_exec_probe = 0;
 
     if (got != want)
         return NULL;   /* short read = not a full ELF in the upper (e.g. an applet
@@ -235,7 +237,57 @@ static const void *resolve_path_vfs(lucas_state_t *st, const char *path,
 static int execve_caller_is_debian(lucas_state_t *st);  /* fwd · persona gate (apk deny) */
 static int execve_caller_persona(lucas_state_t *st, lucas_persona_t *out);  /* fwd */
 
+static const void *resolve_path_inner(lucas_state_t *st, const char *path, unsigned long *out_size);
+
+/* Un enlace que la sesion instalo (apk: git-core/git-remote-https -> git-remote-http,
+ * /usr/bin/vi -> vim) vive en su tabla de enlaces, que open() no sigue a proposito.
+ * execve si lo sigue, como el kernel: el destino se ejecuta con las mismas reglas
+ * que si se lo hubiera nombrado directo (hasta 8 saltos, ELOOP despues). */
 static const void *resolve_path(lucas_state_t *st, const char *path, unsigned long *out_size) {
+    extern const char *lucas_symlink_get(uint32_t session, const char *linkpath);
+    static char hop[2][256];
+    const char *cur = path;
+    for (int n = 0; st && st->cow_session != 0 && n < 8; ++n) {
+        const char *t = lucas_symlink_get(st->cow_session, cur);
+        if (!t) break;
+        char *nx = hop[n & 1];
+        if (t[0] == '/') {
+            snprintf(nx, sizeof hop[0], "%s", t);
+        } else {
+            const char *sl = strrchr(cur, '/');
+            int dl = sl ? (int)(sl - cur) : 0;
+            snprintf(nx, sizeof hop[0], "%.*s/%s", dl, cur, t);
+        }
+        /* normalizar "." y ".." (los enlaces de git-core son relativos) */
+        {
+            char tmp[256]; int o = 0;
+            const char *p = nx;
+            while (*p) {
+                while (*p == '/') ++p;
+                if (!*p) break;
+                const char *e = p; while (*e && *e != '/') ++e;
+                int L = (int)(e - p);
+                if (L == 1 && p[0] == '.') { p = e; continue; }
+                if (L == 2 && p[0] == '.' && p[1] == '.') {
+                    while (o > 0 && tmp[o - 1] != '/') --o;
+                    if (o > 0) --o;
+                    p = e; continue;
+                }
+                if (o + 1 + L >= (int)sizeof tmp) break;
+                tmp[o++] = '/'; memcpy(tmp + o, p, (size_t)L); o += L;
+                p = e;
+            }
+            if (o == 0) tmp[o++] = '/';
+            tmp[o] = '\0';
+            memcpy(nx, tmp, (size_t)o + 1);
+        }
+        printf("[execve] enlace de la sesion %s -> %s\n", cur, nx);
+        cur = nx;
+    }
+    return resolve_path_inner(st, cur, out_size);
+}
+
+static const void *resolve_path_inner(lucas_state_t *st, const char *path, unsigned long *out_size) {
     extern void *orch_spawn_stage(size_t bytes);
 
     /* basename of the path */
@@ -259,7 +311,31 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
      * las cuatro personas — con una sola distro el camino no se pisaba. */
     {
         lucas_persona_t pcm;
-        if (path_is_busybox_applet(path) && execve_caller_persona(st, &pcm) &&
+        /* Salvo los binarios musl de verdad que trae el binstore (compilados en
+         * Alpine): no son applets del multi-call, y mandarlos ahi daba
+         * «curl: applet not found» con el binario presente en la imagen, que
+         * ningun Alpine contesta. */
+        static const char *const musl_bins[] = { "curl", "git", "openssl", NULL };
+        int musl_bin = 0;
+        for (int i = 0; musl_bins[i]; ++i) if (strcmp(base, musl_bins[i]) == 0) musl_bin = 1;
+        /* ...ni lo que la sesion instalo ella misma: `apk add jq` deja un ELF real en
+         * /usr/bin/jq (inodo etiquetado con la sesion) y mandarlo al multi-call daba
+         * «jq: applet not found».  Lo de la base (sysroot de otra distro) no esta
+         * etiquetado y sigue al applet. */
+        if (!musl_bin && st && st->cow_session != 0 && path_is_busybox_applet(path)) {
+            extern uint32_t lucas_sotfs_session_owner(int inode_id);
+            const char *sfx = NULL;
+            const vfs_mount_t *vm = vfs_resolve(st, path, &sfx);
+            struct lx_stat vsb; memset(&vsb, 0, sizeof(vsb));
+            lucas_set_current_caller(st);
+            int vrc = (vm && vm->ops && vm->ops->stat)
+                    ? vm->ops->stat(vm->backend_state, sfx, &vsb) : -1;
+            lucas_set_current_caller(NULL);
+            if (vrc == 0 && vsb.st_ino != 0 && vsb.st_size > 64 &&
+                lucas_sotfs_session_owner((int)vsb.st_ino) == st->cow_session)
+                musl_bin = 1;
+        }
+        if (!musl_bin && path_is_busybox_applet(path) && execve_caller_persona(st, &pcm) &&
             strcmp(pcm.libc, "musl") == 0) {
             goto applet_path;          /* al multi-call, como en su distro */
         }
@@ -454,7 +530,9 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
      * + in-place-restart cache live below). */
     if (strcmp(base, "busybox-static.bin") != 0) {
         uint64_t off = 0;
-        long sz = binstore_lookup(base, &off);
+        /* Los nativos de sotOs (sotOs-mgmtd, sotOs-sto, sotOs-shell) comparten el binstore pero NO son del invitado: escribir su nombre no
+         * puede cargarlos ni distinguirse de un programa que no existe (R1).  Ver lucas/internal_names.h. */
+        long sz = lucas_binstore_name_is_internal(base) ? -1 : binstore_lookup(base, &off);
         /* PERSONA glibc · CUALQUIER binario importado como `<os_id>-<base>`, no
          * solo la lista cu[] de arriba: strace, tcpdump, nano, vim, file, gpg,
          * rsync, lsof, htop, ...  Asi todo lo bajado con persona-import.sh corre
@@ -492,6 +570,34 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
             void *buf = orch_spawn_stage((size_t)sz);
             if (buf) {
                 long n = binstore_read(base, buf, (size_t)sz);
+                /* PERSONA musl · un binario GNU de glibc del binstore (el gzip/tar/sed/grep que trae la persona
+                 * Debian) no corre en una sesion Alpine -- no hay libc de glibc -- y un Alpine de verdad tiene ahi
+                 * el applet de busybox.  Medido: `tar czf - /etc` ejecutaba `gzip` por PATH, caia en
+                 * /usr/local/sbin/gzip → este gzip de glibc, que moria al cargar, y tar entregaba 0 bytes.  Si hay
+                 * applet con ese nombre: en su ruta canonica se usa el applet, en cualquier otra ruta no existe
+                 * (ENOENT, y el PATH sigue hasta /bin). */
+                if (n == sz) {
+                    lucas_persona_t pm;
+                    const char *rawbase = strrchr(path, '/'); rawbase = rawbase ? rawbase + 1 : path;
+                    size_t scan = (size_t)n < 4096 ? (size_t)n : 4096;
+                    int glibc_elf = 0;
+                    for (size_t k = 0; k + 15 < scan && !glibc_elf; ++k)
+                        if (memcmp((const char *)buf + k, "/lib64/ld-linux", 15) == 0) glibc_elf = 1;
+                    if (glibc_elf && execve_caller_persona(st, &pm) && strcmp(pm.libc, "glibc") != 0) {
+                        static const char *const dirs[] = { "/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/" };
+                        int applet = 0;
+                        for (size_t d = 0; d < sizeof(dirs) / sizeof(dirs[0]) && !applet; ++d) {
+                            char cand[128];
+                            if (snprintf(cand, sizeof cand, "%s%s", dirs[d], rawbase) < (int)sizeof cand)
+                                applet = path_is_busybox_applet(cand);
+                        }
+                        if (applet) {
+                            printf("[execve] '%s' · binstore '%s' es de glibc y la persona es musl → applet de busybox\n", path, base);
+                            if (path_is_busybox_applet(path)) goto applet_path;
+                            return NULL;
+                        }
+                    }
+                }
                 if (n == sz) {
                     *out_size = (unsigned long)n;
                     printf("[execve] '%s' → binstore '%s' · %ld bytes\n", path, base, n);
@@ -1259,10 +1365,10 @@ static int execve_ip_facade(lucas_state_t *st, const char *const argv[]) {
             "    inet6 ::1/128 scope host \n"
             "       valid_lft forever preferred_lft forever\n"
             "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast state UP qlen 1000\n"
-            "    link/ether 52:54:00:12:34:56 brd ff:ff:ff:ff:ff:ff\n"
+            "    link/ether " HWID_MAC " brd ff:ff:ff:ff:ff:ff\n"
             "    inet 10.0.2.15/24 scope global eth0\n"
             "       valid_lft forever preferred_lft forever\n"
-            "    inet6 fe80::5054:ff:fe12:3456/64 scope link \n"
+            "    inet6 " HWID_LINKLOCAL6 "/64 scope link \n"
             "       valid_lft forever preferred_lft forever\n");
         return 0;
     }
@@ -1271,7 +1377,7 @@ static int execve_ip_facade(lucas_state_t *st, const char *const argv[]) {
             "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN qlen 1000\n"
             "    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\n"
             "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast state UP qlen 1000\n"
-            "    link/ether 52:54:00:12:34:56 brd ff:ff:ff:ff:ff:ff\n");
+            "    link/ether " HWID_MAC " brd ff:ff:ff:ff:ff:ff\n");
         return 0;
     }
     if (obj && obj[0] == 'r') {            /* route */
@@ -1328,7 +1434,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
          * in a honey session (a real Alpine has no `sotctl`).  Slice 3: this is now
          * an isolated LAUNCHER (like doom/python) — it selects the op from the
          * subcommand, flags g_sotctl_request, and exits THIS child.  The orch fault
-         * loop then spawns the NATIVE sotctl binary (a real seL4 sotbox) which pulls
+         * loop then spawns the NATIVE sotctl binary (a real sotKernel sotbox) which pulls
          * the rendered truth-plane back over sotabi IPC and prints it.  No more
          * in-orch formatting: the operator-facing process is the native binary. */
         if (strcmp(base, "sotctl") == 0 && st->trusted) {
@@ -1413,6 +1519,8 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             printf("[execve] pid=%d · 'python' → request orch CPython spawn + exit\n", st->synthetic_pid);
             orch_record_python_argv(argv);
             orch_record_python_session(st->cow_session);   /* la salida vuelve por ahi */
+            { extern void orch_record_python_term(const char *const envp[]);
+              orch_record_python_term(envp); }             /* y el TERM de su terminal */
             /* EL HIJO ESPERA AL INTERPRETE en vez de salir enseguida · ver
              * lucas_pool_waiter_release.  Se suspende el TCB YA (mismo patron
              * que lucas_sys_exit() cuando muere un solo thread: "do NOT reply
@@ -1427,7 +1535,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 extern void orch_record_python_waiter(int slot, int pid);
                 orch_record_python_waiter(st->slot_index, st->synthetic_pid);
             }
-            seL4_TCB_Suspend(st->client_tcb);
+            gt_suspend(st->client_tcb);
             g_python_request = 1;
             return LUCAS_WAIT4_DEFERRED;
         }
@@ -1463,7 +1571,14 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             extern void orch_record_python_session(uint32_t);
             extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                 uint64_t, uint64_t, uint64_t, uint64_t);
-            if (g_shell_trusted_egress) {
+            /* Con la red del atacante en ON (asistente de deception) el pip es el
+             * de verdad: baja de PyPI e instala en el overlay de la sesion.  En
+             * GUARDED/OFF sigue la transcripcion de engaño (sin salida real). */
+            extern int lucas_net_policy_get(void);
+            extern int lucas_egress_guarded_get(void);
+            int pip_real = g_shell_trusted_egress ||
+                           (lucas_net_policy_get() && !lucas_egress_guarded_get());
+            if (pip_real) {
                 const char *pyargv[18];
                 int n = 0;
                 pyargv[n++] = "python3";
@@ -1471,14 +1586,17 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 pyargv[n++] = "pip";
                 if (argv) for (int i = 1; argv[i] && n < 16; i++) pyargv[n++] = argv[i];
                 pyargv[n] = NULL;
-                printf("[execve] pid=%d · 'pip' (trusted) → real python3 -m pip\n", st->synthetic_pid);
+                printf("[execve] pid=%d · 'pip' (%s) → real python3 -m pip\n", st->synthetic_pid,
+                       g_shell_trusted_egress ? "trusted" : "canary · red ON");
                 orch_record_python_argv(pyargv);
                 orch_record_python_session(st->cow_session);
+                { extern void orch_record_python_term(const char *const envp[]);
+                  orch_record_python_term(envp); }
                 {   /* igual que arriba · el hijo espera al interprete */
                     extern void orch_record_python_waiter(int slot, int pid);
                     orch_record_python_waiter(st->slot_index, st->synthetic_pid);
                 }
-                seL4_TCB_Suspend(st->client_tcb);
+                gt_suspend(st->client_tcb);
                 g_python_request = 1;
                 return LUCAS_WAIT4_DEFERRED;
             }
@@ -1556,7 +1674,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 orch_record_apt_waiter(st->slot_index, st->synthetic_pid);
             }
             g_apt_request = 1;
-            seL4_TCB_Suspend(st->client_tcb);
+            gt_suspend(st->client_tcb);
             return LUCAS_WAIT4_DEFERRED;
         }
         /* apk arc · the Alpine attacker's apk is the mirror image of apt: it mmaps
@@ -1585,7 +1703,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
              * dropped the request do we exit at once, so a dropped request never hangs. */
             if (orch_enqueue_apk(argv, st->cow_session, st->slot_index, st->synthetic_pid)) {
                 g_apk_request = 1;
-                seL4_TCB_Suspend(st->client_tcb);
+                gt_suspend(st->client_tcb);
                 return LUCAS_WAIT4_DEFERRED;
             }
             g_apk_request = 1;
@@ -1616,13 +1734,74 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             extern void    lucas_console_emit_kstr(lucas_state_t *st, const char *s);
             extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                 uint64_t, uint64_t, uint64_t, uint64_t);
+            /* argv como lo parsea ssh(1): las opciones que llevan VALOR consumen el siguiente argumento (antes
+             * `-o StrictHostKeyChecking=no` hacia que el destino fuera el valor de -o), el primer no-opcion es el
+             * destino y TODO lo que sigue es el comando remoto. */
+            /* `ssh -V` es la version, no un destino: caia en el pivote y
+             * contestaba «host: Permission denied (publickey).».  Y `ssh` sin
+             * destino imprime el uso, como el binario.  La version es la que
+             * trae cada distro (stderr y salida 0/255, como OpenSSH). */
+            {
+                int want_v = 0, has_dest = 0;
+                for (int i = 1; argv && argv[i]; ++i) {
+                    if (strcmp(argv[i], "-V") == 0) want_v = 1;
+                    else if (argv[i][0] != '-') has_dest = 1;
+                }
+                if (strcmp(base, "ssh") == 0 && (want_v || !has_dest)) {
+                    lucas_persona_t pv;
+                    const char *os = (execve_caller_persona(st, &pv) && pv.os_id[0]) ? pv.os_id : "alpine";
+                    const char *ver =
+                        strcmp(os, "debian") == 0 ? "OpenSSH_10.0p2 Debian-7, OpenSSL 3.5.1 1 Jul 2025\n" :
+                        strcmp(os, "fedora") == 0 ? "OpenSSH_9.9p1, OpenSSL 3.2.4 11 Feb 2025\n" :
+                        (strncmp(os, "opensuse", 8) == 0 || strcmp(os, "sles") == 0)
+                                                  ? "OpenSSH_9.6p1, OpenSSL 3.1.4 24 Oct 2023\n" :
+                                                    "OpenSSH_9.7p1, OpenSSL 3.3.2 3 Sep 2024\n";
+                    if (want_v) {
+                        lucas_console_emit_kstr(st, ver);
+                        return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
+                    }
+                    lucas_console_emit_kstr(st,
+                        "usage: ssh [-46AaCfGgKkMNnqsTtVvXxYy] [-B bind_interface] [-b bind_address]\n"
+                        "           [-c cipher_spec] [-D [bind_address:]port] [-E log_file]\n"
+                        "           [-e escape_char] [-F configfile] [-I pkcs11] [-i identity_file]\n"
+                        "           [-J destination] [-L address] [-l login_name] [-m mac_spec]\n"
+                        "           [-O ctl_cmd] [-o option] [-P tag] [-p port] [-R address]\n"
+                        "           [-S ctl_path] [-W host:port] [-w local_tun[:remote_tun]]\n"
+                        "           destination [command [argument ...]]\n"
+                        "       ssh [-Q query_option]\n");
+                    return lucas_sys_exit_group(st, 255, 0, 0, 0, 0, 0);
+                }
+            }
             const char *target = NULL;
+            int cmd_i = -1;
             for (int i = 1; argv && argv[i]; ++i) {
-                if (argv[i][0] == '-') continue;       /* skip flags (best-effort) */
-                if (!target) target = argv[i];
-                if (strchr(argv[i], '@')) { target = argv[i]; break; }  /* prefer user@host */
+                const char *a = argv[i];
+                if (a[0] == '-' && a[1]) {
+                    if (strcmp(a, "--") == 0) { if (argv[i + 1]) { target = argv[i + 1]; if (argv[i + 2]) cmd_i = i + 2; } break; }
+                    /* `-o X`, `-p 22`, `-i key`, `-l user`…: el valor va aparte solo si la opcion vino sola
+                     * (`-p22`, `-oFoo=bar` lo traen pegado) */
+                    if (a[2] == '\0' && strchr("BbcDEeFIiJLlmOoPpQRSWw", a[1]) && argv[i + 1]) ++i;
+                    continue;
+                }
+                target = a;
+                if (argv[i + 1]) cmd_i = i + 1;
+                break;
+            }
+            if (strcmp(base, "scp") == 0) {           /* scp origen destino: el remoto es el que lleva @ o : */
+                cmd_i = -1;
+                for (int i = 1; argv && argv[i]; ++i)
+                    if (argv[i][0] != '-' && (strchr(argv[i], '@') || strchr(argv[i], ':'))) { target = argv[i]; break; }
             }
             if (!target) target = "host";
+            char remote_cmd[512]; remote_cmd[0] = '\0';
+            if (cmd_i > 0 && strcmp(base, "ssh") == 0) {
+                size_t rn = 0;
+                for (int i = cmd_i; argv[i] && rn < sizeof(remote_cmd) - 2; ++i) {
+                    int k = snprintf(remote_cmd + rn, sizeof(remote_cmd) - rn, "%s%s", rn ? " " : "", argv[i]);
+                    if (k < 0) break;
+                    rn += (size_t)k;
+                }
+            }
             /* host part only (strip a scp ':path' suffix and any user@) */
             char host[128]; size_t hn = 0;
             const char *hp = strchr(target, '@');
@@ -1635,10 +1814,22 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
              * known_hosts, .pgpass).  Keep this table in step with those files:
              * a host that answers but is not referenced anywhere is as much of a
              * tell as one that is referenced and does not answer. */
-            static const struct { const char *ip; uint8_t profile; } neighbours[] = {
-                { "10.0.4.12", LUCAS_PROFILE_DEBIAN },   /* deploy@ · app box   */
-                { "10.0.4.20", LUCAS_PROFILE_SUSE   },   /* ops@    · ci box    */
-                { "10.0.4.30", LUCAS_PROFILE_FEDORA },   /* backup@ · web box   */
+            /* Y con QUE USUARIO se entra: el del /etc/passwd del vecino.  Antes
+             * el pivot cambiaba hostname, kernel y /etc pero dejaba root, y
+             * `ssh deploy@10.0.4.12` aterrizaba en uid=0(root) con prompt `#`. */
+            /* groups: los de un login real (initgroups), primario primero y despues
+             * los del /etc/group del vecino en su orden. */
+            static const struct {
+                const char *ip; uint8_t profile;
+                const char *user; uint32_t uid, gid; const char *home;
+                uint32_t groups[4]; int n_groups;
+            } neighbours[] = {
+                { "10.0.4.12", LUCAS_PROFILE_DEBIAN, "deploy", 1000, 1000, "/home/deploy",
+                  { 1000, 27, 998, 100 }, 4 },                                  /* app box */
+                { "10.0.4.20", LUCAS_PROFILE_SUSE,   "ops",    1001,  100, "/home/ops",
+                  { 100 }, 1 },                                                 /* ci box  */
+                { "10.0.4.30", LUCAS_PROFILE_FEDORA, "backup", 1001, 1001, "/home/backup",
+                  { 1001 }, 1 },                                                /* web box */
             };
             int nb = -1;
             for (size_t i = 0; i < sizeof(neighbours)/sizeof(neighbours[0]); ++i)
@@ -1659,6 +1850,13 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                            dst->os_id, dst->host);
                     extern void trace_emit_lateral_pivot(uint16_t, const char *, const char *);
                     trace_emit_lateral_pivot((uint16_t)st->cow_session, host, dst->host);
+                    {   /* y en el journal que mira el operador (anomaly-log) */
+                        extern void orch_anomaly_log_append_path(uint32_t, uint16_t, const char *);
+                        char what[160];
+                        snprintf(what, sizeof what, "%s → %s", target, dst->host);
+                        orch_anomaly_log_append_path((uint32_t)st->synthetic_pid,
+                                                     ANOMALY_EV_LATERAL_PIVOT, what);
+                    }
 
                     /* the persona swap IS the pivot · everything the attacker can
                      * look at (uname, /etc, hostname, ps) follows from it */
@@ -1669,6 +1867,10 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                      * loosen containment and serve the wrong /etc. */
                     next.tier = 2;
                     lucas_persona_session_set(st->cow_session, &next);
+                    lucas_persona_session_set_login(st->cow_session,
+                                                    neighbours[nb].uid, neighbours[nb].gid);
+                    lucas_persona_session_set_groups(st->cow_session, neighbours[nb].groups,
+                                                     neighbours[nb].n_groups);
                     if (had) {                 /* remember where to come back to */
                         st->pivot_restore_valid = 1;
                         st->pivot_prev_profile  = cur.profile;
@@ -1677,6 +1879,21 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                     }
 
                     char line[320];
+                    if (remote_cmd[0]) {
+                        /* `ssh host cmd`: sin pty ni login -- ni banner ni "Last login", solo el aviso de
+                         * known_hosts, el comando, y su codigo de salida como el de ssh.  Antes abria una
+                         * shell interactiva: `ssh deploy@10.0.4.12 id` colgaba el script del atacante
+                         * (medido en la sesion de pentest).  Al salir, la persona vuelve sola (el exit de
+                         * pivot_owner_pid la restaura, handlers_proc.c). */
+                        snprintf(line, sizeof line,
+                                 "Warning: Permanently added '%s' (ED25519) to the list of known hosts.\n", host);
+                        lucas_console_emit_kstr(st, line);
+                        printf("[execve] pid=%d · LATERAL-PIVOT con comando remoto: %s\n", st->synthetic_pid, remote_cmd);
+                        static char rc_buf[512];
+                        snprintf(rc_buf, sizeof rc_buf, "%s", remote_cmd);
+                        const char *c_argv[] = { "sh", "-c", rc_buf, NULL };
+                        return sotbox_execve(st, "/bin/sh", c_argv, envp);
+                    }
                     snprintf(line, sizeof line,
                              "Warning: Permanently added '%s' (ED25519) to the list of known hosts.\n"
                              "Linux %s %s %s\n\n"
@@ -1685,11 +1902,32 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                              host, dst->host, dst->kernel_release, dst->os_name);
                     lucas_console_emit_kstr(st, line);
 
+                    /* Un login: el entorno y el directorio son los del usuario
+                     * remoto, no los del root que corrio ssh. */
+                    static char pv_home[96], pv_user[48], pv_logname[48];
+                    snprintf(pv_home, sizeof pv_home, "HOME=%s", neighbours[nb].home);
+                    snprintf(pv_user, sizeof pv_user, "USER=%s", neighbours[nb].user);
+                    snprintf(pv_logname, sizeof pv_logname, "LOGNAME=%s", neighbours[nb].user);
+                    static const char *pv_env[64];
+                    int ne = 0;
+                    for (int k = 0; envp && envp[k] && ne < 60; ++k) {
+                        if (!strncmp(envp[k], "HOME=", 5) || !strncmp(envp[k], "USER=", 5) ||
+                            !strncmp(envp[k], "LOGNAME=", 8) || !strncmp(envp[k], "PWD=", 4))
+                            continue;
+                        pv_env[ne++] = envp[k];
+                    }
+                    pv_env[ne++] = pv_home; pv_env[ne++] = pv_user; pv_env[ne++] = pv_logname;
+                    pv_env[ne] = NULL;
+                    {
+                        extern int64_t lucas_chdir_resolve(lucas_state_t *, const char *);
+                        (void)lucas_chdir_resolve(st, neighbours[nb].home);
+                    }
+
                     /* replace this process with the remote shell · `exit` there
                      * returns to the first host, because the parent shell that
                      * forked to run ssh is untouched */
                     static const char *const sh_argv[] = { "sh", "-i", NULL };
-                    return sotbox_execve(st, "/bin/sh", sh_argv, envp);
+                    return sotbox_execve(st, "/bin/sh", sh_argv, pv_env);
                 }
             }
 
@@ -1698,6 +1936,11 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             {
                 extern void trace_emit_lateral_pivot(uint16_t, const char *, const char *);
                 trace_emit_lateral_pivot((uint16_t)st->cow_session, host, "");
+                extern void orch_anomaly_log_append_path(uint32_t, uint16_t, const char *);
+                char what[160];
+                snprintf(what, sizeof what, "%s %s → rejected", base, target);
+                orch_anomaly_log_append_path((uint32_t)st->synthetic_pid,
+                                             ANOMALY_EV_LATERAL_PIVOT, what);
             }
             char line[192];
             snprintf(line, sizeof line, "%s: Permission denied (publickey).\n", host);
@@ -2070,7 +2313,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
          *    LIVE parent's borrowed PML4, NOT ours — reclaiming it would tear
          *    down the parent's address space.  Never reclaim; just drop it.
          *  - TEXT owner with a live forked sharer: the sharer holds RO cap-
-         *    copies of OUR owned (cookie != 0) TEXT frames.  sel4utils
+         *    copies of OUR owned (cookie != 0) TEXT frames.  sotutils
          *    free_page frees frames with a non-zero cookie via vka_utspace_free
          *    (returning the untyped) and SKIPS cookie==0 pages; so reclaiming
          *    here would dangle the sharer's copy.  Skip while a sharer is live —
@@ -2081,7 +2324,6 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
          * OWN DATA/heap/stack (cookie != 0) are freed back to its arena. */
         if (st->client_vspace != 0 && st->vfork_parent_slot1 == 0 &&
             !sotbox_has_live_text_sharer(st->slot_index)) {
-            extern void orch_reclaim_client_vspace(vspace_t *client_abs);
             printf("[execve] pid=%d reclaiming old vspace before full reload\n",
                    st->synthetic_pid);
 
@@ -2112,12 +2354,17 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 extern void lucas_release_lazy_regions_unreferenced(lucas_state_t *st);
                 lucas_release_lazy_regions_unreferenced(st);
             }
-            orch_reclaim_client_vspace(&st->client_vspace_abs);
+            gm_space_reset(st, 1);          /* the pages are reclaimed; the VSpace object is kept for the new image */
+        } else {
+            gm_space_reset(st, 0);          /* not ours to reclaim: forget the records; a new VSpace follows */
         }
-
-        st->client_vspace = 0;
-        memset(&st->client_vspace_abs,  0, sizeof(st->client_vspace_abs));
-        memset(&st->client_vspace_data, 0, sizeof(st->client_vspace_data));
+        /* Y DEJA DE COMPARTIR EL TEXTO DEL DUEÑO.  Un hijo de fork ejecutaba el TEXT del padre (caps derivadas RO
+         * de la arena del dueño, share_region_ro) hasta este exec; con la imagen nueva ya no le debe nada.  Seguir
+         * anotado como compartidor hacia que el desmontaje del dueño lo tratara como tal, y sus propios hijos
+         * heredaban ese dueño (text_owner_slot transitivo en fork.c) aunque su texto fuera de ESTA arena: cuando
+         * esta caja salia, nadie los desmontaba antes del revoke y morian en el primer ifetch. */
+        st->text_owner_slot = -1;
+        st->ro_shared_lo = st->ro_shared_hi = 0;
         st->brk_base          = 0;
         st->brk_top           = 0;
         /* HASTA DONDE LLEGA LA MEMORIA DEL HEAP TAMBIEN SE REINICIA.
@@ -2283,6 +2530,15 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             lucas_pipe_close_writer(e->pipe);
             e->pipe = NULL;
             e->kind = LUCAS_FD_INVALID;
+        } else if (e->kind == LUCAS_FD_SOCKET && (e->flags & LX_O_CLOEXEC)) {
+            /* Un socket con O_CLOEXEC/SOCK_CLOEXEC tambien se cierra (POSIX): antes
+             * sobrevivia al exec, y el programa nuevo heredaba una conexion o un
+             * listener que no sabia que tenia. */
+            extern void lucas_socket_close_conn(lucas_state_t *, uint64_t);
+            extern void lucas_unix_close_fd(lucas_state_t *, int);
+            lucas_socket_close_conn(st, (uint64_t)i);
+            lucas_unix_close_fd(st, i);
+            memset(e, 0, sizeof(*e));
         } else if (e->kind == LUCAS_FD_VFS &&
                    (is_apt_method || (e->flags & LX_O_CLOEXEC))) {
             /* POSIX O_CLOEXEC close (every guest) + the apt-method clean-table. */
@@ -2291,8 +2547,34 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             e->handle = NULL;
             e->mount  = NULL;
             e->kind   = LUCAS_FD_INVALID;
+        } else if ((e->kind == LUCAS_FD_TIMERFD || e->kind == LUCAS_FD_SIGNALFD ||
+                    e->kind == LUCAS_FD_INOTIFY || e->kind == LUCAS_FD_PIDFD ||
+                    e->kind == LUCAS_FD_EVENTFD) && (e->flags & LX_O_CLOEXEC)) {
+            /* Descriptores de eventos con CLOEXEC: close() sabe soltar cada uno. */
+            extern int64_t lucas_sys_close(lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+            (void)lucas_sys_close(st, (uint64_t)i, 0, 0, 0, 0, 0);
         }
     }
+
+    /* execve(2) y las señales (POSIX): un handler instalado vuelve a SIG_DFL (el
+     * codigo ya no existe en la imagen nueva), SIG_IGN se conserva, la mascara y
+     * las pendientes se conservan, la pila alternativa se pierde y los timers
+     * POSIX se borran.  Antes todo sobrevivia al exec: un `trap` del shell seguia
+     * "instalado" en el programa que lanzaba. */
+    for (int sg = 0; sg < 64; ++sg) {
+        if (st->signal_handlers[sg] != 1 /*SIG_IGN*/) {
+            st->signal_handlers[sg]  = 0;
+            st->signal_flags[sg]     = 0;
+            st->signal_restorers[sg] = 0;
+            st->signal_sa_mask[sg]   = 0;
+        }
+    }
+    st->sigaltstack_sp = 0; st->sigaltstack_size = 0;
+    st->suspend_restore = 0;
+    { extern void lucas_ptimers_drop_posix(lucas_state_t *); lucas_ptimers_drop_posix(st); }
+    /* ITIMER_VIRTUAL/PROF se borran en exec (ITIMER_REAL no); la CPU consumida sigue contando (Linux). */
+    st->itimer_cpu_deadline_ns[0] = st->itimer_cpu_deadline_ns[1] = 0;
+    st->itimer_cpu_interval_ns[0] = st->itimer_cpu_interval_ns[1] = 0;
 
     /* Build the new stack with the new argv/envp. */
     if (lucas_stack_setup(st, argv, envp) != 0) {
@@ -2305,14 +2587,9 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
      *
      * fault_ep_slot = 1: the badged fault EP was copied into client_cnode[1]
      * by lucas_client_setup.  This matches CLIENT_FAULT_EP_SLOT in client_setup.c.
-     * Must pass 1 (not 0) so seL4 keeps delivering faults to orch's shared EP.
+     * Must pass 1 (not 0) so sotKernel keeps delivering faults to orch's shared EP.
      * Passing 0 would unbind the fault EP and cause "cap fault in send phase". */
-    seL4_Word cspace_root_data = api_make_guard_skip_word(
-        seL4_WordBits - 4);  /* CLIENT_CNODE_BITS = 4 */
-    int err = seL4_TCB_SetSpace(st->client_tcb,
-                                 1 /* CLIENT_FAULT_EP_SLOT */,
-                                 st->client_cnode, cspace_root_data,
-                                 st->client_vspace, seL4_NilData);
+    int err = gt_set_space(st->client_tcb, st->client_cnode, st->client_vspace, 1 /* CLIENT_FAULT_EP_SLOT */, st->hide_vm);
     if (err) {
         printf("[execve] TCB_SetSpace failed (err=%d)\n", err);
         return -(int64_t)5;   /* -EIO */
@@ -2333,12 +2610,12 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
      * directly, not via a syscall return path).
      * rcx = rip mirrors rip for the sysret path (belt-and-suspenders).
      * fs_base = 0: the new image will call arch_prctl to set up its own TLS. */
-    seL4_UserContext regs;
+    sot_UserContext regs;
     memset(&regs, 0, sizeof(regs));
-    regs.rip    = (seL4_Word)st->entry_point;
-    regs.rsp    = (seL4_Word)st->stack_top;
+    regs.rip    = (sot_word_t)st->entry_point;
+    regs.rsp    = (sot_word_t)st->stack_top;
     regs.rax    = 0;
-    regs.rcx    = (seL4_Word)st->entry_point;
+    regs.rcx    = (sot_word_t)st->entry_point;
     regs.rflags = 0x202;   /* IF set, reserved bit 1 */
     /* fs_base = 0 · new musl startup will call arch_prctl SET_FS */
 
@@ -2348,11 +2625,15 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
            (unsigned long)regs.rax,
            (unsigned long)regs.rip);
 #endif
-    err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
-                                   sizeof(regs)/sizeof(seL4_Word), &regs);
+    err = gt_write_regs(st->client_tcb, sizeof(regs)/sizeof(sot_word_t), &regs);
     if (err) {
         printf("[execve] WriteRegisters failed (err=%d)\n", err);
         return -(int64_t)5;
+    }
+    {   /* la imagen nueva arranca con el estado x87/SSE limpio (Linux lo descarta en exec), no con los xmm de la vieja */
+        uint8_t fpu[GT_FPU_BYTES] __attribute__((aligned(16)));
+        gt_fpu_clean(fpu);
+        (void)gt_write_fpu(st->client_tcb, fpu);
     }
 
     printf("[execve] pid=%d image replaced · entry=0x%lx stack=0x%lx\n",
@@ -2363,7 +2644,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
     /* PR 7 · shadow-announce the image replacement to procd so its proc_t
      * view flips to RUNNING and EV_EXEC_OK lands on the ring.  Procd
      * keeps the same slot · POSIX-correct identity is preserved across
-     * the image swap.  Orch retains the seL4 mechanics above (vspace,
+     * the image swap.  Orch retains the sotKernel mechanics above (vspace,
      * ELF map, register reset); the announce is informational for
      * procd's accounting + subscribers.
      *
@@ -2386,7 +2667,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         orch_procd_set_session(st->procd_slot, st->cow_session, ebase);
     }
 
-    /* Return LUCAS_EXEC_REPLY_RAW: the fault loop sends seL4_Reply (unblocking
+    /* Return LUCAS_EXEC_REPLY_RAW: the fault loop sends sot_Reply (unblocking
      * the client's syscall entry) but does NOT overwrite our fresh registers. */
     return LUCAS_EXEC_REPLY_RAW;
 }
@@ -2410,6 +2691,20 @@ int64_t lucas_sys_execve(lucas_state_t *st,
                                      path, sizeof(path)) < 0) {
         printf("[execve] failed to copy path from client\n");
         return -(int64_t)14;  /* -EFAULT */
+    }
+
+    /* Un camino relativo se resuelve contra el cwd, como en Linux: apk corre sus
+     * triggers con fchdir(raiz) + execve("lib/apk/exec/<pkg>.trigger"), y aca eso
+     * caia en la busqueda por basename y daba ENOENT («script exited with error
+     * 127» en cada `apk add` que traia ca-certificates). */
+    if (path[0] != '\0' && path[0] != '/' && strchr(path, '/') != NULL) {
+        extern void lucas_resolve_path(lucas_state_t *, const char *, char *, size_t);
+        char abs[LUCAS_EXEC_PATH_MAX];
+        lucas_resolve_path(st, path, abs, sizeof abs);
+        if (abs[0] == '/') {
+            printf("[execve] camino relativo '%s' → '%s'\n", path, abs);
+            snprintf(path, sizeof path, "%s", abs);
+        }
     }
 
     /* /proc/self/exe como objetivo de execve · un binario que se RE-EJECUTA.

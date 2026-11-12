@@ -10,9 +10,8 @@ target_include_directories(sotOs-sto PRIVATE
 )
 
 target_link_libraries(sotOs-sto
-    sel4
+    
     muslc
-    sel4muslcsys
-    sel4debug
-    utils
+    sotsys sotrt
+
 )

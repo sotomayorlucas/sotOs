@@ -13,8 +13,8 @@ Las decisiones de arquitectura están en `docs/decisions/*.md` (formato ADR).
 
 | ADR | Decisión |
 |---|---|
-| `0001` | usar **seL4** como base de kernel |
-| `0002` | **libsel4 crudo**, sin framework |
+| `0001` | usar **seL4** como base de kernel *(histórico: reemplazado por sotKernel)* |
+| `0002` | **libsel4 crudo**, sin framework *(histórico: hoy libsot)* |
 | `0003` | **STO** como abstracción central |
 | `0004` | **OCC** (optimistic concurrency) en vez de locking |
 | `0005` | **Isabelle, no Coq** |

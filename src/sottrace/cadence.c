@@ -1,4 +1,4 @@
-/* sotOs · sottrace · per-line typing cadence. seL4-free (host-testable). */
+/* sotOs · sottrace · per-line typing cadence. sotKernel-free (host-testable). */
 #include <sottrace/cadence.h>
 #include <sottrace/trace.h>
 #include <sotguard/event.h>
@@ -17,6 +17,13 @@ typedef struct {
     uint64_t prev_line_end;  /* last byte of the PREVIOUS line (idle baseline) */
     uint64_t last_seg_tsc;   /* arrival of the previous inbound segment         */
     uint32_t bound;          /* monotonic bind order, for eviction             */
+    /* LAS RESPUESTAS DEL TERMINAL NO SE TIPEAN · el emulador contesta la consulta de cursor (ESC[6n) con ESC[fila;colR, y la shell la
+     * lee de su entrada como si fueran teclas.  Contarlas inflaba los bytes de cada linea (medido: una persona en tmux daba 0,59
+     * segmentos por byte en vez de ~1,0).  Se reconocen y no se cuentan; una secuencia que resulta ser otra cosa se devuelve al conteo. */
+    uint8_t  esc_st;
+    uint8_t  esc_n;
+    uint8_t  esc_buf[24];
+    uint64_t esc_tsc[24];
 } cad_slot_t;
 
 static cad_slot_t g_cad[SOTTRACE_CADENCE_SLOTS];
@@ -63,10 +70,34 @@ static void cad_flush(cad_slot_t *s, uint32_t extra_flags) {
     s->max_gap = 0;
 }
 
+static void cad_count(cad_slot_t *s, uint8_t ch, uint64_t tsc);
+
 void sottrace_cadence_byte_at(uint16_t conn_id, uint8_t ch, uint64_t tsc) {
     cad_slot_t *s = cad_slot(conn_id);
     if (!s) return;
+    /* ESC [ digitos ; digitos R */
+    for (;;) {
+        uint8_t st = s->esc_st, next = 0xFF;
+        if (st == 0 && ch == 0x1b) next = 1;
+        else if (st == 1 && ch == '[') next = 2;
+        else if ((st == 2 || st == 3) && ch >= '0' && ch <= '9') next = 3;
+        else if (st == 3 && ch == ';') next = 4;
+        else if ((st == 4 || st == 5) && ch >= '0' && ch <= '9') next = 5;
+        else if (st == 5 && ch == 'R') { s->esc_st = 0; s->esc_n = 0; return; }   /* una respuesta del terminal: no se tipeo */
+        if (next != 0xFF && s->esc_n < sizeof s->esc_buf) {
+            s->esc_buf[s->esc_n] = ch; s->esc_tsc[s->esc_n] = tsc; s->esc_n++;
+            s->esc_st = next;
+            return;
+        }
+        if (st == 0) break;                                   /* nada pendiente: se cuenta como siempre */
+        /* no era una respuesta: lo retenido vuelve al conteo, en orden, y el byte actual se re-examina desde cero */
+        uint8_t n = s->esc_n; s->esc_st = 0; s->esc_n = 0;
+        for (uint8_t i = 0; i < n; ++i) cad_count(s, s->esc_buf[i], s->esc_tsc[i]);
+    }
+    cad_count(s, ch, tsc);
+}
 
+static void cad_count(cad_slot_t *s, uint8_t ch, uint64_t tsc) {
     if (!s->active) {
         s->active = 1;
         s->first_tsc = tsc;

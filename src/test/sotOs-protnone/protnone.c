@@ -6,7 +6,7 @@
  *   B · mmap(READ|WRITE) then mprotect(PROT_NONE)
  *
  * On Linux both reads are fatal. In sotOs they used to differ -- mmap installed
- * the page with seL4_CanRead, so it stayed READABLE, while mprotect used
+ * the page with sot_CanRead, so it stayed READABLE, while mprotect used
  * NoRights, which the kernel maps to VMKernelOnly and is genuinely inaccessible.
  * A guest measured that divergence in two lines, with no privilege and no
  * timing.
@@ -82,7 +82,7 @@ static void emit_dec(long_ v)
  * is the discriminator between two very different faults, and the first version
  * of this fixture could not tell them apart: reading in a child tests the page
  * AFTER fork copied it, and src/orch/fork.c copies every region into the child
- * with seL4_ReadWrite unconditionally (copy_region / copy_page_res), without
+ * with sot_ReadWrite unconditionally (copy_region / copy_page_res), without
  * consulting the parent's per-page rights. So a surviving read might mean mmap
  * never protected the page -- or that it did and fork handed the child a
  * writable copy. Probe C maps inside the child, where no fork copy is involved,
@@ -156,7 +156,7 @@ void _start(void)
      * copy sits between the mapping and the read.
      *
      * A and B both read a page that fork COPIED, and src/orch/fork.c reserves
-     * the child's regions with seL4_ReadWrite unconditionally -- it never looks
+     * the child's regions with sot_ReadWrite unconditionally -- it never looks
      * at the parent's per-page rights. So "the child survived" is ambiguous: it
      * could mean mmap never protected the page, or that it did and fork handed
      * over a writable copy. Without C the fixture reports a failure without

@@ -15,8 +15,9 @@ This guide contains the longer environment and development walkthrough.
 
 **sotOs is a capability-based operating system that runs unmodified
 Linux binaries inside transactional deception containers.** The
-substrate is [seL4](https://sel4.systems/) (the formally verified
-microkernel). The container is called a **sotBox**. Every sotBox
+substrate is **sotKernel**, sotOs's own kernel (per-module
+verification, each with its declared level: L0 tests/fuzz, L1 CBMC,
+L2 Frama-C). The container is called a **sotBox**. Every sotBox
 gets a Linux-shaped ABI through a userland translator called
 **LucAs**, and a three-tier deception state machine called **STAR**
 decides whether the binary sees real state (Tier 0), silenced
@@ -55,8 +56,8 @@ without it.
 ```bash
 git clone <repo-url> sotOs
 cd sotOs
-just bootstrap          # installs deps · clones 6 seL4 repos into external/ (~5 GB)
-just configure          # CMake (idempotent · uses settings.cmake)
+just bootstrap          # installs deps · clones musl and lwIP into external/
+just configure          # CMake + Ninja (idempotent)
 just build              # ninja-builds kernel + orch + sotShell + busybox + tests
 just run                # boots in QEMU · serial stdio shows the L1-L10 demo
 ```
@@ -90,9 +91,9 @@ scripts/smoke-l1-l8.sh` to get the machine-checked 46/46 count.
 
 ## 3 · Repository layout
 
-The repository is a flat seL4-style layout: source-of-truth lives
-under `src/` and is exposed to the seL4 cmake-tool via the
-`projects/sotOs` symlink that `bootstrap.sh` creates.
+The repository is a flat layout: source-of-truth lives under `src/`
+(userland), `sotkernel/` (the kernel, libsot, the runtime `sotrt`),
+and `cmake/` (the build).
 
 ### Top-level
 
@@ -100,12 +101,13 @@ under `src/` and is exposed to the seL4 cmake-tool via the
 |---|---|
 | `src/` | All sotOs userland source · one subdirectory per process / library. See subsystem table below. |
 | `include/` | Public protocol headers (`include/orch/proto.h`, `include/lucas/...`, etc.). Anyone IPC-ing with a server depends on these. |
-| `external/` | seL4 kernel + seL4_libs + util_libs + musllibc + seL4_tools + sel4runtime. **Not versioned.** Populated by `just bootstrap`. ~5 GB after clone. |
+| `external/` | musllibc and lwIP sources, the BearSSL tarball, the CPython build. **Not versioned.** Populated by `just bootstrap`. |
 | `formal/` | TLA+ specs (STO concurrency · `formal/tla/STO.tla`) and Isabelle proofs (refinement · `formal/isabelle/`). |
 | `docs/` | All architecture / design / ADR / cert documents. See `docs/PITCH.md`, `docs/papers/overview/sotos-paper.md`, `docs/decisions/`. |
-| `patches/` | Local patches to upstream code · `kernel/` (ADR-005 user-RSP-save + ADR-006 Linux-ABI syscall route), `bearssl/` (TLS server ext + EMS), `sdl2/` (dynapi-off + wl_shm framebuffer). Applied at bootstrap. |
+| `patches/` | Local patches to upstream code · `bearssl/` (TLS server ext + EMS), `sdl2/` (dynapi-off + wl_shm framebuffer), `chocolate-doom/`. Applied at bootstrap. |
 | `scripts/` | Build / smoke helpers · `smoke-l1-l8.sh` is the regression gate. |
-| `kernel`, `init-build.sh`, `tools/`, `projects/` | Symlinks into `external/`. Do not edit; do not delete. `bootstrap.sh` rebuilds them idempotently. |
+| `sotkernel/` | The kernel (`core/`), libsot (`include/sot/`), the runtime (`rt/`), the root task's entry glue, the kernel's specs and proofs. |
+| `cmake/` | The build: compile and link environment, musl, cpio packing. |
 | `build/` | Build output. Disposable. `just clean` wipes it. |
 
 ### Subsystems under `src/`
@@ -155,22 +157,19 @@ near the top of `bootstrap.sh`.
 for "fedora"). The closest reference for Ubuntu deps is
 `.github/workflows/smoke.yml` · the `Install system dependencies`
 step lists the Debian/Ubuntu package names that match the Fedora
-DEPS array. Translate them as needed. The seL4-source-clone and
-symlink-layout sections of `bootstrap.sh` are distro-independent and
-can be re-used verbatim once apt has installed the equivalents.
+DEPS array. Translate them as needed. The source-clone sections of
+`bootstrap.sh` are distro-independent and can be re-used verbatim
+once apt has installed the equivalents.
 
 ### Other distros
 
-Read `bootstrap.sh` sections 4-7 (clone seL4 repos + symlink
-canonical layout). The package-install step (section 2) needs
+Read `bootstrap.sh` section 4 (clone musl and lwIP). The package-install step (section 2) needs
 distro-specific adaptation; the rest is portable shell.
 
 ### Python deps
 
-The seL4 build system needs `future`, `sel4-deps`, `camkes-deps`
-from PyPI. `bootstrap.sh` installs them via `pip3 --user
---break-system-packages`. If you prefer a venv, see
-`.github/workflows/smoke.yml` for the venv-based pattern.
+The build itself needs no Python packages from PyPI; the helper
+scripts under `tools/` and the host tests use the standard library.
 
 ### `just`
 
@@ -269,16 +268,17 @@ gates are **hard** on a real KVM box.
 
 ### Language
 
-- **C11.** All sotOs userland is plain C, no C++. (Some seL4_libs
-  pieces are C99 / C11 mixed; we follow upstream there.)
-- **No frameworks.** libsel4 is the only "framework"; everything
+- **C11.** All sotOs userland is plain C, no C++. (musl and lwIP, which we build
+  from their sources, are C99 / C11; we follow upstream there.)
+- **No frameworks.** libsot is the only "framework" (a few
+  header-only files over the kernel's calls); everything
   else is hand-rolled or vendored from a known-audited source
   (OpenBSD via `obsd-α/β/γ`, musllibc for the libc, etc.).
 - **No dynamic allocation in `sotOs/`-tree code.** The orch's
   allocator is a bounded static pool; LucAs handlers should
   allocate from per-sotBox arenas. `malloc`/`free` calls in our
-  code are a smell · grep before adding one. (External seL4_libs
-  uses them internally · that's fine.)
+  code are a smell · grep before adding one. (musl and lwIP
+  use them internally · that's fine.)
 - **`<stddef.h>` over `<string.h>`** where possible to keep the
   dependency surface tight.
 

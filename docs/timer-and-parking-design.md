@@ -119,11 +119,47 @@ Two structural facts from the sweep worth keeping:
   arbitrary.
 
 Dead or unreachable states the sweep also turned up, recorded so they are not
-mistaken for working machinery: `SOTBOX_STATE_WAITING_FOR_SIGNAL` (value 7) is
+mistaken for working machinery: ~~`SOTBOX_STATE_WAITING_FOR_SIGNAL` (value 7) is
 never set and never tested anywhere — `rt_sigtimedwait` and `rt_sigsuspend` have
-no dispatch entry at all; `SOTBOX_STATE_EXITED` is never passed to
-`sotbox_set_state`; and `REAPING`, `REAPED` and `FAILED` are set but never
-tested.
+no dispatch entry at all~~ (2026-10-10: `rt_sigsuspend`/`pause` park in it with
+`LUCAS_PARK_SIGNAL`, and a signal with a handler wakes it — see the note below);
+`SOTBOX_STATE_EXITED` is never passed to `sotbox_set_state`; and `REAPING`,
+`REAPED` and `FAILED` are set but never tested.
+
+**2026-10-10 · what changed in the park/wake map.** Three things, all measured
+with `tools/lucas-abi-probe-gate.py` (the same libc-less binary on this Linux
+and inside the guest, 44 checks identical):
+
+- *A signal wakes a park.* `lucas_signals_wake_parked()` (signals.c) is the one
+  place that interrupts whatever the target is parked in when a handler will
+  run: `sigsuspend`/`pause` (-EINTR), `wait4` (-EINTR, or restarted in place
+  under `SA_RESTART` by leaving `rip` on the `syscall` and `rax` on the number —
+  the ERESTARTSYS shape), `nanosleep` (-EINTR with `rem` written), a blocking
+  `read` on timerfd/signalfd/inotify, recv and the console. `kill()` from
+  another process finally honours the target's disposition (handler → queue +
+  wake; `SIG_IGN` → nothing; default → terminate or ignore as Linux does); it
+  used to terminate on SIGTERM regardless of a `trap`, and ignore SIGUSR1.
+- *Parks have deadlines.* `parks[].deadline_ms` is set by `poll`/`ppoll`/
+  `epoll_wait`/`epoll_pwait2`/`(p)select` with a finite timeout and
+  `iomux_park_timeout_scan()` (idle branch, next to the futex scan) resumes
+  them with 0. Before this an `epoll_wait(…, 100 ms)` with nothing ready parked
+  until a pipe or socket happened to wake it. A new park family,
+  `WAITING_FOR_FDEVENT` / `lucas_fdevent_park()` (parks.c), carries the
+  blocking reads of timerfd, signalfd and inotify; the producer copies the
+  bytes and resumes with the length.
+- *One more fork bug of the "field copied wholesale" family.* `fork` copied
+  `timer_reply_cslot` and `console_reply_cslot` — the PERMANENT reply cslots —
+  into the child, so a child's first `nanosleep` did `gm_cap_delete` +
+  `SaveCaller` on the parent's slot while the parent was asleep in it. The
+  parent's wake wrote its registers and sent to a cap that now belonged to the
+  child: the child re-ran its syscall, the parent never came back. Seen as a
+  parent that forks, sleeps 100 ms and hangs forever (abi_probe,
+  `kill-default-terminates`). `fork.c` now zeroes both cslots and `parks[]`.
+  Same family, outside the parks: the per-box open-file-description table
+  (`ofd_cursor[]`) was also copied, so parent and child wrote from the same
+  offset over each other — `(echo a; echo b) > f` kept only `b`. The offset
+  now lives in a global table (`src/lucas/ofd.c`) that fork references and the
+  last close releases.
 
 **2 · Wakes are O(slots) per pass, at 65 kHz.** Every `*_resume_parked()`
 rescans all eight slots on every pass — about half a million scans a second to
@@ -264,3 +300,261 @@ it is already demonstrated — `tools/tcp-retx-gate.sh` shows retransmits pacing
 at 1.000 s with the guest asleep, and `main()` ticks with no sotbox alive at
 all. The untested half is **hours**. That is an endurance run, not a design, and
 it should be run before anything here is called done.
+
+## 2026-10-10 · the limits the code declared, closed
+
+The round after this one took the limits the code stated and measured each
+against Linux with the same probe (`just test-lucas-abi-probe`: 42 `CHECK`
+lines identical, plus the busybox checks).  What changed, and what it cost:
+
+**Stop and continue** (`src/lucas/jobctl.c`).  `SIGSTOP`/`SIGTSTP`/`SIGTTIN`/
+`SIGTTOU` suspend every thread of the box in the kernel and cancel its waits;
+`SIGCONT` resumes them.  The cancel is the kernel's own `TCB_SUSPEND` semantics:
+a thread blocked on its fault keeps `rip` on the `syscall` instruction, so on
+resume it re-executes the call and parks again.  Stated consequence: a
+`nanosleep` that was half way through sleeps the whole period again, and a
+`poll` with a timeout restarts it.  The parent sees `wait4`/`waitid` with
+`WUNTRACED`/`WCONTINUED` (`0x7f|sig<<8`, `0xffff`, `CLD_STOPPED`/`CLD_CONTINUED`),
+`SIGCHLD` with those codes, and a `T` in `/proc`.  A box that stops itself gets
+its `kill` return written before the suspend so it does not re-execute it.
+
+**A signal to a process that makes no syscalls.**  Delivery was sewn to the
+return of a syscall or the wake of a park.  Now, when nobody is waiting, the
+target's main thread is suspended, the frame is built over its registers, and
+it is resumed in the handler.  Correct because the box and this loop share one
+vCPU: when this code runs, no guest thread is executing, so `REGS_READ`
+returns the real frame.  If the thread was blocked on a fault this loop had not
+received yet, the cancel leaves it on the `syscall`: the handler runs and the
+call re-executes afterwards (`SA_RESTART` always, in that window — stated).  The
+box whose fault is being served is excluded (its registers get written at the
+end of the fault), which is what `lucas_fault_current()` is for.
+
+**The frame now carries the FPU state.**  A handler that uses SSE (any libc
+`memcpy`) clobbered the `xmm` registers the interrupted code had live; with
+asynchronous delivery the interrupted code is any instruction, so this stopped
+being theoretical.  Two kernel operations were added for it, `SOT_OBJ_FPU_READ`
+and `SOT_OBJ_FPU_WRITE` (the FXSAVE area of a thread that is not running, 512
+bytes), and the same pair fixed a bug the probe found first: **fork copied the
+18 general registers and nothing else**, so a child started with `xmm` zeroed.
+gcc keeps constants in `xmm` across a `syscall`; the probe's child passed an
+`itimerspec` that arrived as zeros.  The child now inherits the parent's FPU
+state, and execve writes the clean one.  TCB budget after: 7578 of 10000 lines.
+
+**fork's RO/RW split.**  The read-only half shared between parent and child was
+cut 2 MiB after the image start, a busybox habit (`.data` at `0x711fe0`).  A
+small static binary with `.bss` at `0x4098e0` was shared read-only in its
+entirety and the child died with `SIGSEGV` on its first global.  The split is
+now the first writable `PT_LOAD` (`img_rw_lo`, `elf_segments.c`).
+
+**Park deadlines on every pass.**  `nanosleep`, timed `FUTEX_WAIT` and
+`poll`/`epoll`/`select` with a timeout were expired only in the idle branch;
+with another box faulting without pause they never expired.  The three scans
+run next to `lucas_timers_tick` now, every iteration.
+
+**CPU time.**  `times()` and `getrusage()` said zero while
+`clock_gettime(CLOCK_PROCESS_CPUTIME_ID)` said the monotonic clock since boot:
+two answers to one question.  Now one count, the time the box spends running in
+user mode (closed at every fault, reopened at every reply and every wake, with
+`sotbox_set_state(RUNNING)` as the single chokepoint for the wakes).  It does
+not separate user from system, and on one vCPU it counts as CPU the time the
+loop spent serving another box — stated in `state.h`.  It feeds `times`,
+`getrusage` (`RUSAGE_CHILDREN` accumulates at reap), `clock_gettime`,
+`timer_create` on the CPU clocks (were `EINVAL`) and `setitimer(ITIMER_VIRTUAL/
+PROF)` (were accepted and ignored).
+
+**timerfd shared after fork.**  The object lives in a global table in `timers.c`
+and the fd's shared cursor names it, like the file offset in `ofd.c`; a settime
+in the child moves the parent's read.  Freed when no fd of any box names it,
+including the exit path that bypasses `close`.
+
+**pidfd_getfd** was `EPERM` for everyone, root included.  Now Linux's rule under
+`ptrace_scope=1`: root, or a descendant of the caller.  The new fd shares the
+description through the global table.  Sockets, eventfd, signalfd and inotify
+keep per-box state and stay `EPERM`, said in the log.
+
+**inotify** gained `IN_ACCESS` (gated on any live instance), `IN_CREATE` for
+symlink/link, `IN_ATTRIB` for chown/utimes/utimensat, sendfile's access and
+modify, and `IN_ISDIR` on a directory rename.
+
+What is still declared, not solved: `SIGSTOP` on a daVE (NT) box is accepted and
+not modelled; a stopped box restarts an interrupted `nanosleep` from zero; the
+CPU count is one per box, not per thread; a timerfd read by two parked readers
+serves the first.
+
+## 2026-10-10 · the limits the previous round declared, closed (third round)
+
+Measured by the same differential probe (`just test-lucas-abi-probe`); every new
+`CHECK` line is identical on the host Linux and in the decoy.
+
+**A stopped box resumes its deadline.**  `SIGSTOP` cancels the kernel wait and
+leaves `rip` on the `syscall`; on `SIGCONT` the syscall re-executes.  Before, a
+`nanosleep(1 s)` stopped at 200 ms for 600 ms slept the whole second again
+(1.8 s total); Linux keeps the absolute expiry (`restart_block`) and wakes at
+1.0 s.  Now `cancel_all_waits` saves (thread, rip of the syscall, deadline) in
+`stop_restart[]` for `nanosleep` and for `poll`/`select` with a timeout, and the
+re-executed syscall takes that deadline when thread and rip match
+(`lucas_stop_restart_take`); a stale entry (the thread did something else) is
+dropped.  `epoll_wait` is the exception Linux has: never restarted, it returns
+`EINTR` after a stop/cont, and so does ours (the register fix-up is written while
+the thread is suspended).  `poll`/`ppoll`/`select`/`epoll_wait` are now also
+interrupted by a signal with a handler (`EINTR`, with or without `SA_RESTART`,
+like Linux); they were not woken at all.
+
+**The not-yet-received-fault window.**  Async delivery suspends a thread that
+may have been blocked in a fault the loop had not received yet; the suspension
+cancels that wait and leaves `rip` on the `syscall`.  Building the frame there
+meant the handler ran first and the syscall re-executed afterwards, which is
+`SA_RESTART` whether asked or not.  Now, if the two bytes at `rip` are `0f 05`,
+the thread is resumed untouched: the syscall runs (or re-arrives), and the
+signal is delivered on its return, or, if the syscall parks with the signal
+already pending, the fault loop interrupts that park at once (`EINTR` or restart
+by `SA_RESTART`).  That is the order Linux has.
+
+**CPU time, user and system, per thread, from the kernel.**  The scheduler now
+closes each thread's TSC cycles at every switch (`tcb.tsc_run`,
+`percpu.switch_tsc`, one `rdtsc` per switch) and `SOT_OBJ_TCB_CPUTIME` (50)
+returns them in ns.  That is the process's user time with nothing of orch in it,
+and nothing of another box that ran meanwhile; a suspended (stopped) thread stops
+counting by itself.  System time is what orch spends serving the box's faults
+(`lucas_cpu_sys_begin/end` around `lucas_handle_one_fault`), attributed to the
+faulting thread too.  A thread that exits hands its count to the box before its
+TCB is retired; a reaped child hands user and system to the parent.  Feeds
+`times` (all four fields), `getrusage` (`SELF`, `CHILDREN`, `THREAD`, with
+`ru_stime`), `clock_gettime(PROCESS/THREAD_CPUTIME_ID)`, `/proc/<pid>/stat`
+fields 14 and 15 (so `ps` shows a real TIME), `ITIMER_VIRTUAL` (user) and
+`ITIMER_PROF` (both).  Kernel TCB: 7605 of 10000 lines.  Measured in the probe: a 200 ms user-only spin
+adds 219 ms of user and 0 ms of system time in the decoy (211 and 0 on the host);
+the ~10 k syscalls the probe had issued by then had cost 395 ms of system time in
+the decoy against 5 ms on Linux.  Every syscall here is a fault served by the
+orchestrator and costs tens of microseconds; the accounting now says so instead
+of hiding it, and `time dd if=/dev/zero of=/dev/null bs=1 count=N` shows the
+same fact without any accounting at all.
+
+**pidfd_getfd for everything Linux duplicates.**  eventfd and signalfd needed
+nothing: counter and mask already live in the shared description's cursor (a
+signalfd reads the signals of whoever reads, as in Linux).  inotify instances
+moved to a global table like the timerfds, named by the cursor, so fork, dup and
+`pidfd_getfd` share ONE queue (before, a fork gave each side a private copy) and
+the instance is freed when no fd of any box names it.  TCP sockets: the
+connection now counts its descriptors (`tcp_conn.fd_refs`, `oeg_session.fd_refs`);
+dup/dup2, fork and `pidfd_getfd` add, close subtracts, only the last close sends
+the FIN.  That also fixes `nc -e`-style `dup2(sock, 0/1/2); close(sock)`, which
+used to close the connection before the exec.  AF_UNIX/netlink/wayland sockets
+keep per-box routing state and stay `EPERM`, said in the log.
+
+**eventfd blocking read** parks like timerfd/signalfd/inotify and is served by
+the write that fills the counter, from any box sharing the description; it
+returned `EAGAIN` to a blocking caller before.  The write also wakes
+poll/epoll/select waiters on the eventfd, which it did not.
+
+**Two parked readers of one object**: the one that parked first is served
+(`fdevent_wait_seq`), like Linux's FIFO wait queue, for timerfd, inotify and
+eventfd.
+
+**SIGSTOP on a daVE (NT) box** suspends its threads like any other box and
+cancels its own park table (`dave_box_cancel_parks`); on `SIGCONT` each thread
+re-executes its `NtDelayExecution`/`NtWaitFor*` with the full relative timeout
+(Windows would keep the absolute one: stated).  The parent sees it through
+`wait4`/`waitid`/`SIGCHLD` exactly as for a Linux child.
+
+Still declared, not solved: a stopped daVE wait restarts its relative timeout;
+`RUSAGE_THREAD` splits user and system exactly but `/proc/<pid>/task/<tid>/stat`
+does not exist.  (A futex wait and a pipe read were on this list until
+2026-10-21; see the last section.)
+
+## 2026-10-11 · what a simulated pentest found, and what it fixed
+
+A scripted attacker session (`tools/lucas-pentest-gate.py`, `just test-lucas-pentest`) walks the first minutes of
+an intrusion: recon, sandbox tells, time/CPU, privilege escalation, persistence, network, reverse shell, tools,
+cleanup.  Run against the decoy it died in phase 4 the first time.  In order of severity:
+
+**Containment.**  Files an attacker created in one session were visible to the NEXT VM boot: `/tmp/.bb` and
+`/root/.ash_history.15955.new` from an earlier run were there before anyone logged in.  Session operations are not
+journalled, but WAL compaction re-serialises the whole graph, session inodes included, and on replay they came
+back without an owner (the owner table lives in memory) — as base, visible to everyone.  Compaction now skips
+inodes with a session owner (`wal_inode_is_session`, a weak hook so sotfs does not depend on lucAs).  A session
+`rename` was journalled too, and when its destination was a base inode it unlinked that inode from the shared
+graph; now the new content goes to the session's COW overlay for that path and the base is left alone.  The gate
+boots twice and checks that nothing survives.
+
+**Hangs that killed the session.**  `find /root` never ended: the static table's directory listing re-appended
+the session's route children on every `getdents`, so it never returned 0 (`ls` ran out of memory).  Python's
+`time.sleep` after a `SIGALRM` never woke: `clock_gettime(CLOCK_MONOTONIC)` and the vDSO add the persona's
+declared uptime (two days), but absolute deadlines in `clock_nanosleep`, `FUTEX_WAIT_BITSET` and the POSIX/timerfd
+rebase were compared against the raw clock — a deadline two days in the future.  All three now compare against
+the guest-visible clock, and `CLOCK_BOOTTIME` no longer falls into the wall-clock branch.  The ABI probe gained
+the two missing tests (an absolute sleep resumed after `EINTR`, a futex with an absolute timeout).
+
+**The attacker's persistence did not work.**  `>> /etc/passwd` produced a one-line file: the session's first
+write started from an empty overlay (the `/etc` content lives in the honey static layer, the sotfs inode is
+empty).  Session files created over a base name, and the first COW write, now copy up the base content.
+`mkdir -p /root/.ssh` created a route directory whose `stat` had no `S_IFDIR`, so a file inside it was
+`ENOTDIR`.  `crontab -` and `crontab FILE` did not install (the facade only knew `-l/-e/-r`).
+
+**Tells.**  `cat /dev/urandom | head` printed "write error: Broken pipe": no `SIGPIPE` was raised on `EPIPE`
+(now raised in the write path and when a parked writer loses its reader).  `which` with 17 names said "Argument
+list too long": a stale `#define LUCAS_EXEC_ARGV_MAX 16` in `execve.c` overrode the 4096 of `state.h`.
+`tar czf` produced 0 bytes: busybox runs `gzip` by PATH and the execve resolved it to the glibc GNU gzip of the
+Debian persona; a musl persona now gets the applet.  `/bin/busybox` read as 0 bytes while `stat` said 841392; guest
+reads of `/bin` stubs now return the real binstore bytes (execve keeps its EOF).  `ssh host cmd` opened an
+interactive shell; it now runs the command.  The cgroup said `/docker/<16 hex>` on a "DigitalOcean droplet";
+dmesg said 2 CPUs and 2 GiB next to `nproc` 4 and `free` 3968 MiB; `/proc/swaps` listed a swap file `free` did not
+have; `/proc/stat` showed zero user/system time over two days; `time` printed hours (wait4 ignored `rusage`);
+`kill %1` was `ESRCH` (no process-group kill); `ls /var/log` listed a hidden `apt`; `/proc/self/root`,
+`/proc/interrupts`, `/proc/net/arp`, `randomize_va_space`, `kptr_restrict`, `/etc/hosts` and `/boot` were missing.
+A session's hangup now sends `SIGHUP` to its boxes, so a hung command no longer holds process slots after the
+client leaves.
+
+**Capacity: 16 processes per VM (was 8).**  Ten `timeout 5 find` in a row left four `timeout` watchers sleeping
+and the next `fork` was `EAGAIN`; a booth with an agent hammering the shell hits that in seconds.  The real
+limits were not the slot table but memory layout: root split its 1728 MiB pool into 15 uneven untypeds (~117 MiB)
+that orch uses as powers of two (64 MiB each, 960 MiB used), and orch's 2^18-slot CNode held 8192 cslots per
+process arena starting at slot 44, colliding with libsot's share at 98304 past 11 arenas (processes already use
+up to 7772 of their 8192 cslots, so the per-arena range cannot shrink).  Now root splits the pool into 27 exact
+64 MiB untypeds, orch's CNode is 2^19 (`ORCH_CNODE_BITS`, one definition used by root and orch), 16 process
+arenas plus 11 heavy ones (CPython, apt, apk; were 7), libsot's share and the heavy region measured from the new
+top.  Three files that looped over boxes (`handlers_misc.c`, `inotify.c`, `timers.c`) did not see
+`SOTBOX_MAX_SLOTS` and used a private fallback of 8; they include the real one now.
+
+**Still declared.**  A finished child is not shown as a zombie in `/proc` before its parent waits.  `/var/log` is empty
+although `syslogd` appears in `ps`.  `mkfifo` is `EPERM`.  The lateral pivot runs as root whatever user the
+attacker names.  The reverse shells connect to the egress sinkhole, which is the intended containment.
+
+## 2026-10-21 · what the seL4 branch fixed after the port, back here
+
+The seL4 branch (`demo/sel4-arsenal-eu`) took the third batch above and found more while running it under
+`sysfuzz` and the probe.  Each piece below was checked on this branch first, against the same test.
+
+**A pipe read/write and `FUTEX_WAIT` are interrupted by a handler.**  Linux restarts both with `SA_RESTART`
+and returns `EINTR` otherwise (signal(7)), with one exception: a `FUTEX_WAIT` with a timeout goes through
+`restart_block`, which after a handler is `EINTR` even with `SA_RESTART`.  Here a handler waited for data or a
+`FUTEX_WAKE`.  `lucas_signals_wake_parked` now cuts them (`lucas_pipe_cut_for_signal`,
+`lucas_futex_cut_for_signal`), with the register fix-up shared with the other parks (`lucas_signal_cut_regs`:
+`EINTR` and `rip` past the syscall, or untouched for a restart, then the signal frame with the waiting thread's
+mask).  A pipe only parks before moving a byte, so there is no partial count to return.  Probe cases
+`pipe-signal-*`, `futex-signal-*`.
+
+**`rt_sigreturn` without a frame is `SIGSEGV`.**  It kept the registers, so the thread re-ran `rt_sigreturn`
+forever (`sysfuzz`, seed 0x5201: ten children at once, each until the watchdog killed it).  Probe case
+`sigreturn-noframe`.
+
+**`kill(1, sig)` reaches init, not slot 0.**  A raw 1..16 was taken as an internal pid: a fuzz child's
+`kill(1, SIGHUP)` killed the attacker's shell, the ordered teardown took every process sharing its text, and
+the session fell back to the operator console.  Now a small pid is the persona's (init, kernel threads): 0
+without effect for root, `EPERM` otherwise, `ESRCH` if the persona does not show it.  The same teardown freed a
+sleeping sharer's permanent nanosleep cslot twice (`capinv double-free-cslot`): it has the guard
+`lucas_proc_terminate_by_signal` already had.
+
+**A syscall writing into the program's text is `EFAULT`,** as `copy_to_user` would be, unless the guest made
+that page writable with `mprotect`.  orch's own fills (zeroing, file-map reseeds, text repair) use
+`lucas_copy_to_client_raw`.  Probe case `read-into-text`.
+
+**A non-canonical FS/GS base is `EPERM`** in `arch_prctl` and `clone(CLONE_SETTLS)` (`LX_TASK_SIZE_MAX`).  The
+kernel validated the FS base on every path but took a GS base through `REGS_WRITE` unchecked and loaded it with
+`wrmsr` at the next switch; it now refuses one above `USER_TOP`.  Probe case `archprctl-noncanon`.
+
+**A child outlives the owner of its text** (`sotbox_fork_text_detach`, see `docs/v1.0-known-limitations.md`),
+and **the lowest free descriptor includes 0..2**: `close(0); open("/dev/null")` returned 3, and ash runs every
+background job of a non-interactive shell with exactly that, so each `cmd &` in a script died with "can't open
+'/dev/null'".  Probe cases `orphan-survives-owner`, `open-lowest-fd`.
+

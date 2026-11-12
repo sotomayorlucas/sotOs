@@ -41,7 +41,7 @@ La suite de Wine se relanza a sí misma con un token de más («sleep»/«debugg
 Antes: el hijo **compartía** el vspace del padre (divergencia anotada). Ahora tiene **VAD + buffer propios** (`child_vm` + `child_mem`):
 
 - `dave_nt_vm_of(c, who)` / `dave_nt_mem_of(c, who)` seleccionan el VAD/memoria según `who`.
-- El respaldo del hijo es un **buffer**, no el vspace de seL4 — el hijo nunca corre, solo se mapea y se lee.
+- El respaldo del hijo es un **buffer**, no el espacio del kernel — el hijo nunca corre, solo se mapea y se lee.
 
 > El oráculo lo mide con `get_zero_bits(ptr)` sobre la dirección que devuelve `NtMapViewOfSection` para el HIJO (`virtual.c:1538`): una dirección alta (la del bump del padre) hace que el `zero_bits` salga mal y la respuesta se vaya a `MAPPED_ALIGNMENT` en vez de `INVALID_PARAMETER_4`.
 

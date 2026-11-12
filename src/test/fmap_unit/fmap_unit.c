@@ -1,7 +1,7 @@
 /*
  * sotOs · prueba de host para la aritmetica de invalidacion de mapeos.
  *
- * Sin QEMU y sin seL4: lo que se prueba aca es la DECISION (que paginas, de
+ * Sin QEMU y sin sotKernel: lo que se prueba aca es la DECISION (que paginas, de
  * que proceso), que es la parte que se equivoca en silencio.  El defecto que
  * cubre — un write(2) que no se ve en un MAP_SHARED del mismo archivo — no se
  * manifiesta como un error sino como un dato viejo, y eso en el oraculo cuesta

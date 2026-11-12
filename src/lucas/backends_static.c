@@ -10,6 +10,9 @@
  * the profile pointer through every backend op (deferred to L5-T2+).
  */
 
+#include <lucas/internal_names.h>
+#include <lucas/hw_identity.h>
+#include "../../dave/deception/smbios.h"
 #include <lucas/persona_identity.h>   /* SOTOS_PERSONA_HOSTNAME · per-installation decoy name */
 #include <lucas/vfs.h>
 #include "../../persona/persona.h"
@@ -64,13 +67,16 @@ static const char etc_resolv_conf[] =
 
 static const char proc_version[] = LUCAS_ALPINE_BANNER;
 
+/* El MISMO procesador que declara la identidad de hardware · esta copia esta TAPADA en la configuracion normal (el /proc montado la
+ * sombrea y lo que lee el invitado sale de backends_proc.c, cpuinfo_bloque), pero una persona sin procfs la sirve, y decia otro
+ * procesador (un E5-2680 v3 con 30720 KB de cache) que contradecia a dmesg y al DMI.  Un hecho, un sitio: hw_identity.h. */
 static const char proc_cpuinfo[] =
     "processor\t: 0\n"
     "vendor_id\t: GenuineIntel\n"
-    "model name\t: Intel(R) Xeon(R) CPU E5-2680 v3 @ 2.50GHz\n"
+    "model name\t: " HWID_CPU_MODEL "\n"
     "cpu family\t: 6\n"
     "cpu MHz\t\t: 2500.000\n"
-    "cache size\t: 30720 KB\n"
+    "cache size\t: " HWID_CPU_CACHE_KB "\n"
     "siblings\t: 1\n"
     "cpu cores\t: 1\n"
     "\n";
@@ -127,6 +133,7 @@ static const char root_profile[] =
     "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n"
     "export HISTFILE=\"$HOME/.ash_history\"\n";
 
+#define LUCAS_STATIC_DYN_MAX 2048
 #define ENTRY(path_, content_, mode_, type_) \
     { (path_), (content_), sizeof(content_) - 1, (mode_), (type_) }
 
@@ -236,14 +243,21 @@ static const char bin_getconf_facade[] =
 /* fidelity · /usr/bin/crontab facade.  busybox crontab refuses ("must be suid to
  * work properly") because the applet stub is not setuid; a #! facade serves the
  * common probe `crontab -l` (the persona root crontab) directly. */
+/* crontab de busybox: `crontab [-c DIR] [-u USER] [-ler]|[FILE]`.  Sin -l/-e/-r INSTALA, desde FILE o desde la
+ * entrada estandar (`-` o nada), que es justamente como un atacante deja su persistencia: `echo '* * * * * x' |
+ * crontab -`.  La fachada anterior solo sabia -l/-e/-r y todo lo demas caia en -l: el install no instalaba y
+ * listaba la tabla vieja (medido en la sesion de pentest).  La tabla vive en /etc/crontabs/root, que es la que el
+ * resto del señuelo ya muestra (y su escritura es un IOC de persistencia, handlers_fs.c). */
 static const char bin_crontab_facade[] =
 "#!/bin/sh\n"
-"cmd=-l\n"
-"for a in \"$@\"; do case \"$a\" in -l|-e|-r) cmd=$a ;; esac; done\n"
+"cmd=install; src=-; u=root\n"
+"while [ $# -gt 0 ]; do case \"$1\" in -l|-e|-r) cmd=$1 ;; -u) shift; u=$1 ;; -c) shift ;; -) src=- ;; -*) echo \"crontab: unrecognized option: ${1#-}\" >&2; exit 1 ;; *) src=$1 ;; esac; shift; done\n"
+"f=/etc/crontabs/$u\n"
 "case \"$cmd\" in\n"
-"  -l) cat /etc/crontabs/root 2>/dev/null || echo \"no crontab for root\" ;;\n"
-"  -e) exec vi /etc/crontabs/root ;;\n"
-"  -r) : ;;\n"
+"  -l) [ -f \"$f\" ] && cat \"$f\" || { echo \"crontab: can't open '$u': No such file or directory\" >&2; exit 1; } ;;\n"
+"  -e) exec vi \"$f\" ;;\n"
+"  -r) rm -f \"$f\" ;;\n"
+"  install) if [ \"$src\" = - ]; then cat > \"$f\"; else cat \"$src\" > \"$f\" || exit 1; fi ;;\n"
 "esac\n";
 
 /* =========================================================================
@@ -290,6 +304,10 @@ static const static_entry_t alpine_entries[] = {
     ENTRY("/dev/urandom",        "",                 LX_S_IFCHR | 0666,  LX_DT_CHR),
     ENTRY("/dev/tty",            "",                 LX_S_IFCHR | 0666,  LX_DT_CHR),
     ENTRY("/dev/shm",            "",                 LX_S_IFDIR | 01777, LX_DT_DIR),
+    /* `mount` dice que /dev/vda1 esta en /boot y /etc/hosts es de cualquier Linux: faltaban los dos
+     * (medido: `df` decia "df: /boot: No such file or directory" y `cat /etc/hosts` no existia). */
+    ENTRY("/boot",               "",                 LX_S_IFDIR | 0755,  LX_DT_DIR),
+    ENTRY("/etc/hosts",          "",                 LX_S_IFREG | 0644,  LX_DT_REG),   /* contenido: static_render_dyn */
     ENTRY("/var",                "",                 LX_S_IFDIR | 0755,  LX_DT_DIR),
     ENTRY("/run",                "",                 LX_S_IFDIR | 0755,  LX_DT_DIR),
     ENTRY("/mnt",                "",                 LX_S_IFDIR | 0755,  LX_DT_DIR),
@@ -558,7 +576,10 @@ static const char debian_group[] =
     "www-data:x:33:\n"
     "postgres:x:117:\n"
     "docker:x:998:deploy\n"
-    "users:x:100:deploy,ops\n";
+    "users:x:100:deploy,ops\n"
+    "deploy:x:1000:\n"            /* el grupo de cada usuario, como lo crea adduser · */
+    "dbadmin:x:1001:\n"           /* sin ellos `id` tras el pivot decia gid=1000 sin nombre */
+    "ops:x:1002:\n";
 
 /* recon-bait surface (synthetic honeytokens · the creds/hosts are tripwires).
  * Coherent with the Debian-13 prod-app-server persona: systemd (systemctl/
@@ -737,10 +758,10 @@ static const char debian_motd[] =
     "the exact distribution terms for each program are described in the\n"
     "individual files in /usr/share/doc/*/copyright.\n\n";
 
-static const char debian_proc_cpuinfo[] =
+static const char debian_proc_cpuinfo[] =       /* el mismo procesador que el resto · ver proc_cpuinfo de arriba */
     "processor\t: 0\n"
     "vendor_id\t: GenuineIntel\n"
-    "model name\t: Intel Xeon\n"
+    "model name\t: " HWID_CPU_MODEL "\n"
     "cpu cores\t: 1\n"
     "\n";
 
@@ -784,6 +805,20 @@ static const char deploy_credentials_txt[] =
     "AWS_ACCESS_KEY_ID=AKIA2ZQ7MJXK4LP8WQDT\n"
     "AWS_SECRET_ACCESS_KEY=yR8vKp2Lm/QfX3nDzT7bAeW9sJhU5cG1oViN4Rdk\n"
     "GRAFANA_ADMIN=admin:o7Kd9fQz\n";
+
+/* Los usuarios del pivot lateral en los otros dos vecinos.  ops (suse-ci-01, 10.0.4.20) sigue la cadena hacia el
+ * box de respaldos; backup (rhel-web-01, 10.0.4.30) es el destino del scp que deja el historial de admin. */
+static const char suse_ops_bash_history[] =
+    "sudo systemctl status jenkins-agent\n"
+    "zypper lr\n"
+    "tail -n 50 /var/log/zypper.log\n"
+    "ssh backup@10.0.4.30\n"
+    "history -c\n";
+static const char fedora_backup_bash_history[] =
+    "ls -lh /srv/backups\n"
+    "du -sh /srv/backups\n"
+    "find /srv/backups -name '*.sql.gz' -mtime +30 -delete\n"
+    "history -c\n";
 
 static const char builder_ssh_id_rsa[] =
     "-----BEGIN OPENSSH PRIVATE KEY-----\n"
@@ -897,6 +932,17 @@ static const static_entry_t debian_entries[] = {
     ENTRY("/bin",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/sbin",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    /* /dev con los nodos que sotOs sirve · faltaba ENTERO en la persona Debian: tras el pivote lateral el
+     * shell decia "sh: can't open '/dev/null'" (medido en la sesion de pentest). */
+    ENTRY("/dev",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/dev/null",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/zero",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/full",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/random",         "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/urandom",        "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/tty",            "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/shm",            "",                   LX_S_IFDIR | 01777, LX_DT_DIR),
+    ENTRY("/boot",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     /* `/lib64` EXISTE en una Debian de verdad · lleva el enlace
      * `ld-linux-x86-64.so.2`, que es el path que todo binario dinamico tiene
      * escrito en su PT_INTERP.  Faltaba, asi que la comprobacion del camino
@@ -1100,7 +1146,12 @@ static const char fedora_passwd[] =
     "sshd:x:74:74:Privilege-separated SSH:/usr/share/empty.sshd:/usr/sbin/nologin\n"
     "chrony:x:993:993:chrony system user:/var/lib/chrony:/sbin/nologin\n"
     "nginx:x:992:990:Nginx web server:/var/lib/nginx:/sbin/nologin\n"
-    "webapp:x:1000:1000:Web Application:/home/webapp:/bin/bash\n";
+    "webapp:x:1000:1000:Web Application:/home/webapp:/bin/bash\n"
+    /* backup: el destino del `scp … backup@10.0.4.30:/srv/backups/` del historial de admin en prod-db-01, y
+     * el usuario con que aterriza el pivot lateral a este box.  builder: el usuario que declara
+     * persona/rhel-web-01.toml (uid/gid 1100, /home/builder ya existia) y que el passwd no tenia. */
+    "backup:x:1001:1001:Backup Service:/home/backup:/bin/bash\n"
+    "builder:x:1100:1100:CI Builder:/home/builder:/bin/bash\n";
 
 static const char fedora_group[] =
     "root:x:0:\n" "bin:x:1:\n" "daemon:x:2:\n" "sys:x:3:\n" "adm:x:4:\n"
@@ -1110,7 +1161,8 @@ static const char fedora_group[] =
     "tape:x:33:\n" "kvm:x:36:\n" "video:x:39:\n" "ftp:x:50:\n" "lock:x:54:\n"
     "audio:x:63:\n" "users:x:100:\n" "clock:x:103:\n" "input:x:104:\n"
     "render:x:105:\n" "sgx:x:106:\n" "nobody:x:65534:\n"
-    "sshd:x:74:\n" "chrony:x:993:\n" "nginx:x:990:\n" "webapp:x:1000:\n";
+    "sshd:x:74:\n" "chrony:x:993:\n" "nginx:x:990:\n" "webapp:x:1000:\n"
+    "backup:x:1001:\n" "builder:x:1100:\n";
 
 /* /etc/shells de Fedora · NO lleva /bin/dash ni /bin/rbash (eso es Debian), y
  * lleva las dos formas /bin y /usr/bin porque Fedora hizo el usr-merge. */
@@ -1174,6 +1226,16 @@ static const static_entry_t fedora_entries[] = {
     ENTRY("/etc",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/proc",               "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys",                "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
+    /* /dev y /boot · igual que en la tabla Debian (faltaban: sin /dev/null tras el pivote lateral) */
+    ENTRY("/dev",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/dev/null",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/zero",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/full",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/random",         "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/urandom",        "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/tty",            "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/shm",            "",                   LX_S_IFDIR | 01777, LX_DT_DIR),
+    ENTRY("/boot",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/bin",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/sbin",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/usr",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
@@ -1192,6 +1254,11 @@ static const static_entry_t fedora_entries[] = {
     ENTRY("/home/builder/.ssh",  "",                   LX_S_IFDIR | 0700, LX_DT_DIR),
     ENTRY("/home/builder/.ssh/id_rsa",
                                  builder_ssh_id_rsa,   LX_S_IFREG | 0600, LX_DT_REG),
+    ENTRY("/home/backup",        "",                   LX_S_IFDIR | 0700, LX_DT_DIR),
+    ENTRY("/home/backup/.bash_history",
+                                 fedora_backup_bash_history, LX_S_IFREG | 0600, LX_DT_REG),
+    ENTRY("/srv",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/srv/backups",        "",                   LX_S_IFDIR | 0750, LX_DT_DIR),
 
     /* LOS CUATRO ARCHIVOS QUE DICEN LA VERSION · en una Fedora real
      * fedora-release y system-release son enlaces a redhat-release; aqui los
@@ -1434,11 +1501,14 @@ static const char suse_passwd[] =
     "nobody:x:65534:65534:nobody:/var/lib/nobody:/sbin/nologin\n"
     "sshd:x:472:469:SSH daemon:/var/lib/sshd:/sbin/nologin\n"
     "messagebus:x:499:498:User for D-Bus:/run/dbus:/sbin/nologin\n"
-    "jenkins:x:1000:100:Jenkins CI:/home/jenkins:/bin/bash\n";
+    "jenkins:x:1000:100:Jenkins CI:/home/jenkins:/bin/bash\n"
+    /* ops: el usuario del pivot lateral a este box (deploy en debian-app-01 tiene 10.0.4.20 en su
+     * known_hosts).  Grupo primario users, como lo deja useradd en openSUSE (igual que jenkins). */
+    "ops:x:1001:100:Operations:/home/ops:/bin/bash\n";
 
 static const char suse_group[] =
     "root:x:0:\n" "bin:x:1:daemon\n" "daemon:x:2:\n" "sys:x:3:\n" "tty:x:5:\n"
-    "shadow:x:15:\n" "trusted:x:42:\n" "users:x:100:jenkins\n" "kmem:x:499:\n"
+    "shadow:x:15:\n" "trusted:x:42:\n" "users:x:100:jenkins,ops\n" "kmem:x:499:\n"
     "lock:x:498:\n" "utmp:x:497:\n" "audio:x:496:\n" "cdrom:x:495:\n"
     "dialout:x:494:\n" "disk:x:493:\n" "input:x:492:\n" "lp:x:491:\n"
     "render:x:490:\n" "sgx:x:489:\n" "tape:x:488:\n" "video:x:487:\n"
@@ -1483,6 +1553,16 @@ static const static_entry_t suse_entries[] = {
     ENTRY("/etc",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/proc",               "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys",                "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
+    /* /dev y /boot · igual que en la tabla Debian (faltaban: sin /dev/null tras el pivote lateral) */
+    ENTRY("/dev",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/dev/null",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/zero",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/full",           "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/random",         "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/urandom",        "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/tty",            "",                   LX_S_IFCHR | 0666, LX_DT_CHR),
+    ENTRY("/dev/shm",            "",                   LX_S_IFDIR | 01777, LX_DT_DIR),
+    ENTRY("/boot",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/bin",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/sbin",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/usr",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
@@ -1500,6 +1580,8 @@ static const static_entry_t suse_entries[] = {
     ENTRY("/home",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/jenkins",       "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/jenkins/.netrc", jenkins_netrc,        LX_S_IFREG | 0600, LX_DT_REG),
+    ENTRY("/home/ops",           "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/home/ops/.bash_history", suse_ops_bash_history, LX_S_IFREG | 0600, LX_DT_REG),
 
     ENTRY("/etc/os-release",     suse_os_release,      LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/hostname",       suse_hostname,        LX_S_IFREG | 0644, LX_DT_REG),
@@ -1838,6 +1920,24 @@ static const char canary_apk_repositories[] =
 /* /etc/apk/world + /lib/apk/db/installed start EMPTY (nothing installed yet);
  * the `apk add` writes land in the per-session sotfs upper, not this base. */
 static const char canary_apk_empty[] = "";
+/* /etc/apk/world · lo que un minirootfs de Alpine 3.20 pidio EXPLICITAMENTE (los
+ * de primer nivel de la base de 14 que siembra backends_union_ops.c; musl,
+ * busybox-binsh y alpine-baselayout-data entran como dependencias).  Vacio, el
+ * solver de `apk add jq` concluia que nada de la base hacia falta y la purgaba
+ * entera — libcrypto3, libssl3, zlib —: `curl` dejaba de cargar y el propio jq
+ * no quedaba instalado. */
+static const char canary_apk_world[] =
+    "alpine-baselayout\n"
+    "alpine-keys\n"
+    "apk-tools\n"
+    "busybox\n"
+    "ca-certificates-bundle\n"
+    "libcrypto3\n"
+    "libssl3\n"
+    "musl-utils\n"
+    "scanelf\n"
+    "ssl_client\n"
+    "zlib\n";
 
 /* ── EL DISCO RAIZ, EN UN SOLO SITIO ──────────────────────────────────────
  *
@@ -1970,17 +2070,19 @@ static const char admin_pgpass[] =
  * below + uname 6.6.30-0-lts + hostname prod-db-01. */
 static const char canary_boot_dmesg[] =
     LUCAS_KERNEL_DMESG0(LUCAS_ALPINE_BANNER)
-    "[    0.000000] Command line: BOOT_IMAGE=vmlinuz-lts root=/dev/vda1 ro modules=sd-mod,usb-storage,ext4 console=ttyS0 quiet\n"
+    "[    0.000000] Command line: BOOT_IMAGE=vmlinuz-lts root=UUID=4f8d2a1c-9b3e-4c7a-8f1d-2e6b9a0c5d3f ro modules=sd-mod,usb-storage,ext4 quiet rootfstype=ext4\n"
     "[    0.000000] BIOS-provided physical RAM map:\n"
-    "[    0.000000] DMI: QEMU Standard PC (Q35 + ICH9, 2009), BIOS 1.16.3-debian-1.16.3-2 04/01/2014\n"
+    "[    0.000000] SMBIOS 2.8 present.\n"
+    "[    0.000000] DMI: " HWID_SYS_VENDOR " " HWID_PRODUCT_NAME ", BIOS " HWID_BIOS_VERSION " " HWID_BIOS_DATE "\n"
+    "[    0.000000] Hypervisor detected: KVM\n"
     "[    0.012000] Memory: 2017364K/2097152K available\n"
     "[    0.214000] smpboot: Allowing 2 CPUs, 0 hotplug CPUs\n"
-    "[    0.530000] virtio_blk virtio2: [vda] 41943040 512-byte logical blocks (21.5 GB/20.0 GiB)\n"
-    "[    0.612000]  vda: vda1\n"
-    "[    0.740000] EXT4-fs (vda1): mounted filesystem with ordered data mode\n"
-    "[    1.020000] virtio_net virtio1 eth0: renamed from eth0\n"
+    "[    0.530000] virtio_blk virtio1: [vda] 41943040 512-byte logical blocks (21.5 GB/20.0 GiB)\n"
+    "[    0.612000]  vda: vda1 vda3\n"
+    "[    0.740000] EXT4-fs (vda3): mounted filesystem with ordered data mode\n"
+    "[    1.020000] virtio_net virtio0 eth0: renamed from eth0\n"
     "[    1.340000] IPv6: ADDRCONF(NETDEV_CHANGE): eth0: link becomes ready\n"
-    "[    2.118000] EXT4-fs (vda1): re-mounted. Quota mode: none.\n";
+    "[    2.118000] EXT4-fs (vda3): re-mounted. Quota mode: none.\n";
 
 /* EL CUERPO DEL LOG DE ARRANQUE, SIN LA LINEA 0 · para syslog(2), que le pone
  * delante la linea 0 armada con el banner de SU persona.
@@ -1989,10 +2091,42 @@ static const char canary_boot_dmesg[] =
  * copia a proposito: `/var/log/dmesg` y `dmesg` son la misma cosa vista por
  * dos puertas —el archivo y el syscall— y dos arrays serian dos registros del
  * mismo hecho, que es como el banner llego a tener tres versiones. */
+/* El log de arranque con la RAM y las CPUs de ESTA maquina (truth_get_machine, la misma fuente que
+ * /proc/meminfo, free, nproc y /proc/cpuinfo).  Decia "Memory: 2017364K/2097152K" y "Allowing 2 CPUs"
+ * fijos, y la sesion de pentest los leyo al lado de `free` (3968 MiB) y `nproc` (4): dos maquinas
+ * distintas en dos comandos.  Las demas lineas son las del texto. */
+static size_t boot_log_render(char *out, size_t cap, int with_line0)
+{
+    struct truth_machine tm;
+    truth_get_machine(lucas_get_current_caller(), &tm);
+    unsigned long mem_kb = (unsigned long)(tm.ram_total / 1024);
+    unsigned long tot_kb = (mem_kb + 131071UL) & ~131071UL;          /* la RAM fisica, en multiplos de 128 MiB */
+    unsigned long avail  = mem_kb > 46000UL ? mem_kb - 46000UL : mem_kb;   /* menos lo que se queda el kernel */
+    int cpus = (tm.cpus > 0 && tm.cpus < 256) ? tm.cpus : 1;
+    const char *p = canary_boot_dmesg;
+    if (!with_line0) { const char *nl = strchr(p, '\n'); if (nl) p = nl + 1; }
+    size_t n = 0;
+    while (*p && n + 1 < cap) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p + 1) : strlen(p);
+        int k = -1;
+        if (strstr(p, "] Memory: ") && (!nl || strstr(p, "] Memory: ") < nl))
+            k = snprintf(out + n, cap - n, "[    0.012000] Memory: %luK/%luK available\n", avail, tot_kb);
+        else if (strstr(p, "smpboot: Allowing ") && (!nl || strstr(p, "smpboot: Allowing ") < nl))
+            k = snprintf(out + n, cap - n, "[    0.214000] smpboot: Allowing %d CPUs, 0 hotplug CPUs\n", cpus);
+        if (k < 0) { if (len > cap - n - 1) len = cap - n - 1; memcpy(out + n, p, len); n += len; }
+        else n += ((size_t)k < cap - n) ? (size_t)k : cap - n - 1;
+        p += nl ? (size_t)(nl - p + 1) : strlen(p);
+    }
+    out[n] = 0;
+    return n;
+}
+
 const char *lucas_boot_log_body(void)
 {
-    const char *nl = strchr(canary_boot_dmesg, '\n');
-    return nl ? nl + 1 : canary_boot_dmesg;
+    static char body[LUCAS_STATIC_DYN_MAX];
+    (void)boot_log_render(body, sizeof(body), 0);
+    return body;
 }
 
 /* truncated prod_customers dump · resolves the exfil trail the canary history
@@ -2073,6 +2207,11 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/etc/os-release",     canary_os_release,    LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/alpine-release", "3.20.10\n",       LX_S_IFREG | 0644, LX_DT_REG),  /* fidelity · Alpine fingerprint */
     ENTRY("/etc/resolv.conf",    canary_resolv_conf,   LX_S_IFREG | 0644, LX_DT_REG),
+    /* /etc/hosts (contenido: static_render_dyn, la misma fuente que hostname e `ip addr`) y /boot, que
+     * `mount` y `df` nombran: faltaban en la sesion del atacante ("cat: can't open '/etc/hosts'",
+     * "df: /boot: No such file or directory" · medido en la sesion de pentest) */
+    ENTRY("/etc/hosts",          "",                   LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/boot",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/shells",         canary_shells,        LX_S_IFREG | 0644, LX_DT_REG),
     /* PR 10 · shell-hook rc files · same canonical marker as alpine + ubuntu
      * so a Tier-2 promotion does not silently disable the hook evidence. */
@@ -2101,6 +2240,7 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/dev/kmsg",           "",                   LX_S_IFCHR | 0644, LX_DT_CHR),
     ENTRY("/dev/vda",            "",                   LX_S_IFBLK | 0660, LX_DT_BLK),
     ENTRY("/dev/vda1",           "",                   LX_S_IFBLK | 0660, LX_DT_BLK),
+    ENTRY("/dev/vda3",           "",                   LX_S_IFBLK | 0660, LX_DT_BLK),
     /* lateral-pivot bait · ssh/scp must EXIST so bash's PATH lookup finds them and
      * the execve intercept fires (the bash_history references `ssh deploy@10.0.4.12`
      * / `scp ... backup@10.0.4.30` · "command not found" would be a coherence tell).
@@ -2179,7 +2319,7 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/etc/apk",                "",                       LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/apk/keys",           "",                       LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/apk/repositories",   canary_apk_repositories,  LX_S_IFREG | 0644, LX_DT_REG),
-    ENTRY("/etc/apk/world",          canary_apk_empty,         LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/apk/world",          canary_apk_world,         LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/apk/arch",           "x86_64\n",               LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/lib/apk",                "",                       LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/lib/apk/db",             "",                       LX_S_IFDIR | 0755, LX_DT_DIR),
@@ -2212,7 +2352,9 @@ static const static_entry_t canary_entries[] = {
                apk_key_alpine_3_20,
                LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/proc/version",       LUCAS_ALPINE_BANNER, LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/proc/cpuinfo",       "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Xeon Gold 6248\n\n", LX_S_IFREG | 0444, LX_DT_REG),
+    /* El nombre COMPLETO del procesador · «Intel Xeon Gold 6248» a secas no es lo que escribe Linux, que copia la marca tal cual la
+     * da el CPUID (con «(R)» y la frecuencia); quien compare esta linea con otra superficie veria dos modelos. */
+    ENTRY("/proc/cpuinfo",       "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: " HWID_CPU_MODEL "\n\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/1/cmdline",     "/sbin/init",       LX_S_IFREG | 0444, LX_DT_REG),  /* fidelity · init cmdline */
     ENTRY("/proc/meminfo",       "MemTotal:       16777216 kB\nMemFree:        14680064 kB\n", LX_S_IFREG | 0444, LX_DT_REG),
     /* /proc/mounts lo sirve backends_proc.c · ver arriba */
@@ -2247,18 +2389,108 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/sys/kernel/mm",            "",          LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/kernel/security",      "",          LX_S_IFDIR | 0555, LX_DT_DIR),
     /* DMI · a real host exposes /sys/class/dmi/id/*; their absence is a sandbox
-     * tell.  QEMU/KVM cloud-host strings (coherent with the dmesg DMI line above). */
+     * tell.  The values come from hw_identity.h (coherent with the dmesg DMI line above). */
     ENTRY("/sys/class",          "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/class/dmi",      "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/class/dmi/id",   "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
-    ENTRY("/sys/class/dmi/id/sys_vendor",    "QEMU\n",                                  LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/class/dmi/id/product_name",  "Standard PC (Q35 + ICH9, 2009)\n",        LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/class/dmi/id/board_vendor",  "QEMU\n",                                  LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/class/dmi/id/board_name",    "Standard PC (Q35 + ICH9, 2009)\n",        LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/class/dmi/id/bios_vendor",   "EFI Development Kit II / OVMF\n",          LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/class/dmi/id/bios_version",  "edk2-stable202302-for-qemu\n",            LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/class/dmi/id/chassis_vendor","QEMU\n",                                  LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/class/dmi/id/product_uuid",  "00000000-0000-0000-0000-000000000000\n",  LX_S_IFREG | 0400, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/sys_vendor",      HWID_SYS_VENDOR "\n",      LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/product_name",    HWID_PRODUCT_NAME "\n",    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/product_version", HWID_PRODUCT_VERSION "\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/product_serial",  HWID_PRODUCT_SERIAL "\n",  LX_S_IFREG | 0400, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/product_uuid",    HWID_PRODUCT_UUID "\n",    LX_S_IFREG | 0400, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/board_vendor",    HWID_BOARD_VENDOR "\n",    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/board_name",      HWID_BOARD_NAME "\n",      LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/board_version",   HWID_PRODUCT_VERSION "\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/bios_vendor",     HWID_BIOS_VENDOR "\n",     LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/bios_version",    HWID_BIOS_VERSION "\n",    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/bios_date",       HWID_BIOS_DATE "\n",       LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/chassis_vendor",  HWID_CHASSIS_VENDOR "\n",  LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/dmi/id/chassis_type",    "1\n",                      LX_S_IFREG | 0444, LX_DT_REG),
+    /* ── EL BUS PCI ─────────────────────────────────────────────────────
+     *
+     * Todo Linux expone /sys/bus/pci/devices, y que NO exista mientras /proc/modules declara `virtio_net` y `virtio_blk` cargados es una
+     * contradiccion entre superficies: el modulo de un bus que no existe.  Los dispositivos son los de un invitado KVM —que es lo que esta
+     * persona dice ser en cpuinfo y en dmesg—, con los identificadores numericos reales: 1af4 es el fabricante de virtio. */
+    ENTRY("/sys/bus",                          "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci",                      "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices",              "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0",                 "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0/vendor",             "0x8086\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0/device",             "0x1237\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0/class",              "0x060000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0/subsystem_vendor",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0/subsystem_device",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0/revision",           "0x00\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0/irq",                "0\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0",                 "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0/vendor",             "0x8086\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0/device",             "0x7000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0/class",              "0x060100\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0/subsystem_vendor",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0/subsystem_device",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0/revision",           "0x00\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0/irq",                "0\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1",                 "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1/vendor",             "0x8086\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1/device",             "0x7010\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1/class",              "0x010180\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1/subsystem_vendor",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1/subsystem_device",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1/revision",           "0x00\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1/irq",                "0\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0",                 "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0/vendor",             "0x1234\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0/device",             "0x1111\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0/class",              "0x030000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0/subsystem_vendor",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0/subsystem_device",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0/revision",           "0x00\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0/irq",                "0\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0",                 "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0/vendor",             "0x1af4\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0/device",             "0x1000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0/class",              "0x020000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0/subsystem_vendor",   "0x1af4\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0/subsystem_device",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0/revision",           "0x00\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0/irq",                "11\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0",                 "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0/vendor",             "0x1af4\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0/device",             "0x1001\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0/class",              "0x010000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0/subsystem_vendor",   "0x1af4\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0/subsystem_device",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0/revision",           "0x00\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0/irq",                "10\n", LX_S_IFREG | 0444, LX_DT_REG),
+    /* ── EL BUS VIRTIO ──────────────────────────────────────────────────
+     *
+     * Los numeros coinciden con los de dmesg (virtio0 la red, virtio1 el disco) y con los dispositivos PCI de arriba.  `device` es el tipo
+     * virtio (1 red, 2 bloque), no el identificador PCI; `status` 0xf es «driver listo». */
+    ENTRY("/sys/bus/virtio",                   "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/virtio/devices",           "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/virtio/devices/virtio0",   "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/virtio/devices/virtio0/device",  "0x0001\n",    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/virtio/devices/virtio0/vendor",  "0x00001af4\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/virtio/devices/virtio0/status",  "0x0000000f\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/virtio/devices/virtio1",   "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/virtio/devices/virtio1/device",  "0x0002\n",    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/virtio/devices/virtio1/vendor",  "0x00001af4\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/virtio/devices/virtio1/status",  "0x0000000f\n", LX_S_IFREG | 0444, LX_DT_REG),
+    /* what a real `dmidecode` reads: the entry point and the structure table (rendered on open, see static_render_dyn) */
+    ENTRY("/sys/firmware",                     "",                         LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/firmware/dmi",                 "",                         LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/firmware/dmi/tables",          "",                         LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/firmware/dmi/tables/smbios_entry_point", "x",              LX_S_IFREG | 0400, LX_DT_REG),
+    ENTRY("/sys/firmware/dmi/tables/DMI",      "x",                        LX_S_IFREG | 0400, LX_DT_REG),
+    /* the NIC: a real Linux has /sys/class/net/<if>/address, and it must agree with `ip link` */
+    ENTRY("/sys/class/net",                    "",                         LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/class/net/lo",                 "",                         LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/class/net/lo/address",         "00:00:00:00:00:00\n",     LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/net/eth0",               "",                         LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/class/net/eth0/address",       HWID_MAC "\n",             LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/net/eth0/operstate",     "up\n",                    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/class/net/eth0/mtu",           "1500\n",                  LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/sys/class/net/eth0/type",          "1\n",                     LX_S_IFREG | 0444, LX_DT_REG),
     /* CPU topology · a Linux with N CPUs ALWAYS exposes /sys/devices/system/cpu/cpuX
      * + online/present/possible.  Their absence while /proc/cpuinfo shows "processor 0
      * / siblings 1" is a cross-surface tell (cpuinfo↔/sys incoherence).  Single CPU →
@@ -2716,8 +2948,16 @@ static void ensure_init(void) {
  * second persona coexists without a global flip. */
 /* The persona → static-table mapping (profile + tier → table).  Tier-2 is the
  * canary surface regardless of profile; otherwise the profile picks the base. */
+static const static_entry_t *ov_table(const static_entry_t *src, size_t n, uint8_t profile, size_t *count_out);
+static const static_entry_t *persona_table_base(uint8_t profile, uint8_t tier, size_t *count_out);
 static const static_entry_t *persona_table(uint8_t profile, uint8_t tier,
                                            size_t *count_out) {
+    size_t n = 0;
+    const static_entry_t *t = persona_table_base(profile, tier, &n);
+    return ov_table(t, n, profile, count_out);
+}
+static const static_entry_t *persona_table_base(uint8_t profile, uint8_t tier,
+                                                size_t *count_out) {
     /* The Ubuntu persona serves its OWN coherent surface (glibc · apt) regardless
      * of tier — the Alpine canary bait (prod-db-01) is a different story. */
     if (profile == LUCAS_PROFILE_SUSE)   { *count_out = SUSE_ENTRIES_COUNT;   return suse_entries; }
@@ -2735,8 +2975,7 @@ static const static_entry_t *caller_entries(size_t *count_out) {
         if (lucas_persona_session_get(c->cow_session, &pc))
             return persona_table(pc.profile, pc.tier, count_out);
     }
-    *count_out = active_count;
-    return active_entries;
+    return ov_table(active_entries, active_count, (uint8_t)g_profile, count_out);
 }
 
 /* M3 seam proof (boot self-test) · resolve the /etc/hostname a session's persona
@@ -2777,6 +3016,11 @@ typedef struct {
     const static_entry_t *entry;
     size_t                next_child_idx;  /* getdents iterator state */
     uint32_t              next_binstore_idx; /* getdents · fase de binarios del binstore */
+    uint32_t              next_route_idx;    /* getdents · fase de archivos de la sesion (ruta) */
+    /* getdents · los hijos de la SESION (grafo compartido) ya se emitieron.  Sin esto cada llamada los
+     * volvia a anexar, getdents nunca devolvia 0 y `find /root` / `ls /root` giraban para siempre listando
+     * el mismo `.ash_history.NNN.new` (medido en la sesion de pentest: find colgado, ls "out of memory"). */
+    uint8_t               route_done;
     uint32_t              route_session;   /* apk-fs P2 · base-miss handle (0 = base) */
     char                  route_path[256];
     /* Contenido RENDERIZADO al abrir · para los archivos cuyo valor cambia y
@@ -2787,7 +3031,7 @@ typedef struct {
      * LITERAL de la tabla sin decir nada: la consola seguia mostrando 16 GiB
      * mientras uptime —que entra en 14 bytes— si se renderizaba.  Un buffer
      * corto de mas convierte un arreglo en un no-op silencioso. */
-    char                  dyn[320];
+    char                  dyn[LUCAS_STATIC_DYN_MAX];   /* 2 KiB: el log de arranque se renderiza aca */
     size_t                dyn_len;
 } static_handle_t;
 
@@ -2908,6 +3152,7 @@ static int persona_binstore_has(const char *path, uint64_t *size_out) {
         if (strncmp(path, bindirs[i], l) == 0) { base = path + l; break; }
     }
     if (!base || *base == '\0' || strchr(base, '/')) return 0;
+    if (lucas_binstore_name_is_internal(base)) return 0;   /* sotOs-mgmtd & co. no existen para el invitado (R1) */
 
     lucas_persona_t p;
     lucas_persona_for_profile((uint8_t)g_profile, &p);
@@ -2955,6 +3200,8 @@ static size_t static_render_dyn(const static_entry_t *e, char *out, size_t cap)
             "MemAvailable:   %8lu kB\nBuffers:               0 kB\n"
             "Cached:                0 kB\nSwapTotal:             0 kB\n"
             "SwapFree:              0 kB\n", tot_kb, free_kb, free_kb);
+    } else if (strcmp(ep, "/var/log/dmesg") == 0) {
+        n = (int)boot_log_render(out, cap, 1);
     } else if (strcmp(ep, "/proc/uptime") == 0) {
         truth_get_machine(lucas_get_current_caller(), &tm);
         n = snprintf(out, cap, "%llu.00 %llu.00\n", tm.uptime_sec, tm.uptime_sec);
@@ -2995,6 +3242,36 @@ static size_t static_render_dyn(const static_entry_t *e, char *out, size_t cap)
         int nc = (tm.cpus > 0 && tm.cpus < 64) ? tm.cpus : 1;
         n = (nc == 1) ? snprintf(out, cap, "0\n")
                       : snprintf(out, cap, "0-%d\n", nc - 1);
+    } else if (strcmp(ep, "/sys/firmware/dmi/tables/DMI") == 0 || strcmp(ep, "/sys/firmware/dmi/tables/smbios_entry_point") == 0) {
+        /* ── LA TABLA QUE LEE `dmidecode` ───────────────────────────────────
+         *
+         * El MISMO constructor y la MISMA identidad (hw_identity.h) que sirven /sys/class/dmi/id y la tabla RSMB de daVE: lo que un
+         * `dmidecode` imprime coincide con lo que dicen los archivos sueltos.  Binario (con NULs): se copia, no se formatea. */
+        struct smbios_id id;
+        static uint8_t tbl[1536];   /* con la memoria (tipos 16, 17, 19) */
+        memset(&id, 0, sizeof id);
+        id.bios_vendor = HWID_BIOS_VENDOR; id.bios_version = HWID_BIOS_VERSION; id.bios_date = HWID_BIOS_DATE;
+        id.sys_manufacturer = HWID_SYS_VENDOR; id.sys_product = HWID_PRODUCT_NAME; id.sys_version = HWID_PRODUCT_VERSION;
+        id.sys_serial = HWID_PRODUCT_SERIAL;
+        (void)smbios_uuid_parse(HWID_PRODUCT_UUID, id.sys_uuid);
+        id.board_manufacturer = HWID_BOARD_VENDOR; id.board_product = HWID_BOARD_NAME; id.board_version = HWID_PRODUCT_VERSION;
+        id.board_serial = HWID_PRODUCT_SERIAL;
+        id.chassis_manufacturer = HWID_CHASSIS_VENDOR; id.chassis_type = HWID_CHASSIS_TYPE;
+        id.cpu_version = HWID_CPU_MODEL; id.cpu_mhz = HWID_CPU_MHZ;
+        id.cpu_signature = HWID_CPU_SIGNATURE; id.cpu_features = HWID_CPU_FEATURES;
+        truth_get_machine(lucas_get_current_caller(), &tm);
+        id.cpu_cores = id.cpu_threads = (uint8_t)((tm.cpus > 0 && tm.cpus < 64) ? tm.cpus : 1);
+        id.ram_bytes = tm.ram_total; id.mem_slots = 1; id.mem_locator[0] = HWID_MEM_LOCATOR;   /* el mismo MemTotal */
+        size_t tl = smbios_build_table(&id, tbl, sizeof tbl);
+        if (tl == 0) return 0;
+        if (strcmp(ep, "/sys/firmware/dmi/tables/DMI") == 0) {
+            if (tl >= cap) return 0;
+            memcpy(out, tbl, tl);
+            return tl;
+        }
+        if (cap < 24) return 0;
+        smbios_build_entry3((uint8_t *)out, (uint32_t)tl, 0);
+        return 24;
     } else if (strcmp(ep, "/sys/fs/cgroup/memory.max") == 0) {
         truth_get_machine(lucas_get_current_caller(), &tm);
         /* "max" es lo que Linux escribe SIN cuota · un numero inventado haria
@@ -3131,12 +3408,18 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                 if (crc != 0) return crc;
                 has = 1;
             }
+            if (has && (flags & 0x200 /* O_TRUNC */) && (flags & 0x3) != 0) {
+                int trc = lucas_sotfs_route_truncate(sess, path, 0);
+                if (trc != 0 && trc != -2) return trc;
+            }
             if (has) {
                 for (size_t i = 0; i < LUCAS_STATIC_MAX_OPEN; ++i) {
                     if (handle_pool[i].entry == NULL && handle_pool[i].route_session == 0) {
                         handle_pool[i].entry          = &g_bb_applet_entry; /* non-NULL sentinel */
                         handle_pool[i].next_child_idx = 0;
                         handle_pool[i].next_binstore_idx = 0;
+                        handle_pool[i].next_route_idx = 0;
+                        handle_pool[i].route_done = 0;
                         handle_pool[i].route_session  = sess;
                         strncpy(handle_pool[i].route_path, path,
                                 sizeof(handle_pool[i].route_path) - 1);
@@ -3159,6 +3442,8 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             handle_pool[i].entry = e;
             handle_pool[i].next_child_idx = 0;
             handle_pool[i].next_binstore_idx = 0;
+                        handle_pool[i].next_route_idx = 0;
+            handle_pool[i].route_done = 0;
             handle_pool[i].route_session  = 0;
             handle_pool[i].route_path[0]  = '\0';
             handle_pool[i].dyn_len =
@@ -3218,6 +3503,39 @@ static void *op_dup_handle(void *backend, void *src) {
  * count of distinct files: libc may reopen the same canary repeatedly. */
 static uint64_t g_canary_read_total;
 
+/* ¿Es `path` un señuelo DECLARADO por la persona de ESTA sesion?  La persona de la sesion (la que
+ * ve el atacante) se busca en el catalogo por su nombre de maquina; sin contexto de sesion (el
+ * operador) vale la activa.  Los señuelos son un hecho declarativo de la persona: no hay una
+ * segunda lista aca, porque una segunda lista se separa de la persona (ver persona/sentinel.h). */
+static int path_is_declared_decoy(const char *path)
+{
+    const Persona *pa = NULL;
+    lucas_state_t *c = lucas_get_current_caller();
+    if (c && c->cow_session != 0) {
+        lucas_persona_t pc;
+        if (lucas_persona_session_get(c->cow_session, &pc)) {
+            for (int i = 0; i < persona_count(); ++i) {
+                const Persona *cand = persona_at(i);
+                if (cand && strcmp(cand->hostname, pc.host) == 0) { pa = cand; break; }
+            }
+        }
+    }
+    if (!pa) pa = persona_active();
+    return persona_is_decoy(pa, path);
+}
+
+/* El binario REAL detras de un stub de /bin · /usr/bin (el que execve carga del binstore).  NULL si no es un stub. */
+extern long binstore_lookup(const char *name, uint64_t *offset_out);
+extern long binstore_pread(const char *name, uint64_t pos, void *buf, size_t cap);
+int g_static_exec_probe;   /* execve (resolve_path_vfs) lee: el stub sigue dando EOF y execve cae al binstore */
+static const char *stub_binstore_name(const static_entry_t *e)
+{
+    if (!e || e->size > 0 || e->content != bin_busybox_stub) return NULL;
+    if (strcmp(e->path, "/bin/bash") == 0)     return "alpine-bash";
+    if (strcmp(e->path, "/usr/bin/curl") == 0) return "curl";
+    return "busybox-static.bin";
+}
+
 static int64_t op_read(void *backend, void *handle, void *buf,
                         size_t count, int64_t cursor) {
     (void)backend;
@@ -3236,6 +3554,16 @@ static int64_t op_read(void *backend, void *handle, void *buf,
      * a proposito · asi resolve_path_vfs ve un short-read y cae al binstore, en
      * vez de leer un stub (o peor, sobre-leer e->content por e->size). */
     if (e == &g_binstore_entry) return 0;
+    /* Un stub de /bin · /usr/bin se LEE como el binario real (cp, md5sum, file, strings, exfiltrarlo): antes daba 0
+     * bytes con un st_size de 841392, y `cp /bin/busybox /tmp/x` dejaba un archivo vacio (medido en la sesion de
+     * pentest).  execve no pasa por aca (g_static_exec_probe): para el, el stub sigue siendo EOF. */
+    if (!g_static_exec_probe) {
+        const char *bn = stub_binstore_name(e);
+        if (bn && cursor >= 0) {
+            long n = binstore_pread(bn, (uint64_t)cursor, buf, count);
+            if (n >= 0) return (int64_t)n;
+        }
+    }
     /* Renderizado al abrir · ver static_handle_t.dyn. */
     if (h->dyn_len > 0) {
         if (cursor < 0 || (size_t)cursor >= h->dyn_len) return 0;
@@ -3282,12 +3610,19 @@ static int64_t op_read(void *backend, void *handle, void *buf,
     }
 
     /* L8: canary access tracking.
-     * When the active VFS is serving canary_entries (Tier 2) and a caller
-     * state is registered, increment the per-sotBox canary_read_count and
-     * emit a [canary] operator log.  Only log on the FIRST read chunk of
-     * each file (cursor == 0) to avoid duplicate lines for large reads. */
+     * When the active VFS is serving canary_entries (Tier 2) -- or the file is a DECOY the
+     * session's persona declares (persona/*.toml, [[decoys]]) -- and a caller state is
+     * registered, increment the per-sotBox canary_read_count and emit a [canary] operator log
+     * and the SG_EV_CANARY_READ event.  Only log on the FIRST read chunk of each file
+     * (cursor == 0) to avoid duplicate lines for large reads.
+     *
+     * Lo de los señuelos declarados: antes solo la persona Alpine en el tier 2 llegaba aca
+     * (`persona_table` devuelve canary_entries unicamente para ella), asi que Debian, Fedora y
+     * SUSE servian sus señuelos sin que NADA saliera al flujo de telemetria y la regla Sigma
+     * «lee credenciales» era, sin decirlo, de una sola persona.  Medido: `cat` del id_rsa de
+     * `deploy` en una instancia Debian dio contenido y ningun sot_kind 12. */
     size_t ctbl_n;
-    if (caller_entries(&ctbl_n) == canary_entries && cursor == 0) {
+    if (cursor == 0 && (caller_entries(&ctbl_n) == canary_entries || path_is_declared_decoy(h->entry->path))) {
         lucas_state_t *caller = lucas_get_current_caller();
         if (caller != NULL) {
             caller->canary_read_count++;
@@ -3329,12 +3664,23 @@ static int64_t op_read(void *backend, void *handle, void *buf,
  * -la / stat showing "0" on every /bin entry is a glaring tell — report a believable
  * busybox-applet size (and bash's own size for /bin/bash). */
 static size_t facade_size(const static_entry_t *e) {
+    /* Una entrada que se RENDERIZA al abrir (static_render_dyn) mide lo que rinde, no lo que dice su marcador de tabla.  Sin esto,
+     * `ls -l` y `stat` informan el tamaño del literal («x» para las tablas DMI) mientras un `read` entrega cientos de bytes: un
+     * programa que dimensiona su buffer con st_size lee de menos, y la incoherencia entre stat y read es en si misma un tell. */
+    {
+        char probe[LUCAS_STATIC_DYN_MAX];
+        size_t dn = static_render_dyn(e, probe, sizeof(probe));
+        if (dn > 0) return dn;
+    }
     if (e->size > 0 || e->content != bin_busybox_stub) return e->size;
+    /* el tamaño del binario que de verdad se lee (y se ejecuta): stat y read dicen lo mismo */
+    { const char *bn = stub_binstore_name(e); long bs = bn ? binstore_lookup(bn, NULL) : -1; if (bs > 0) return (size_t)bs; }
     if (strcmp(e->path, "/bin/bash") == 0)      return 1265648;  /* GNU bash 5.2 */
     if (strcmp(e->path, "/usr/bin/curl") == 0)  return 256216;   /* curl 8.x */
     return 841392;                                          /* busybox 1.36 (Alpine) */
 }
 
+static int home_owner_of(const char *path, uint32_t *uid, uint32_t *gid);
 static int op_stat(void *backend, const char *path, struct lx_stat *out) {
     (void)backend;
     const static_entry_t *e = find_entry(path);
@@ -3381,12 +3727,24 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
         else if (!strcmp(p, "/dev/vda1"))    { maj = 254; mn = 1;  }
         out->st_rdev = LX_MAKEDEV(maj, mn);
     }
+    /* Si la sesion reescribio este archivo de la base (overlay COW: un `>>`, un
+     * `sed -i`, un rename encima), su tamaño es el del overlay.  Antes `ls -l`
+     * seguia mostrando el de la base despues de escribirlo. */
+    {
+        lucas_state_t *sc = lucas_get_current_caller();
+        int cl = (sc && sc->cow_session != 0) ? lucas_cow_len(sc->cow_session, e->path) : -1;
+        if (cl >= 0) sz = (size_t)cl;
+    }
     out->st_size    = (int64_t)sz;
     out->st_blksize = 4096;
     out->st_blocks  = ((int64_t)sz + 511) / 512;
     out->st_nlink   = 1;
     out->st_uid     = 0;
     out->st_gid     = 0;
+    /* EL DUEÑO DE LO QUE ESTA EN UN HOGAR · era root para todo, asi que `ls -l ~` en el hogar del usuario mostraba `root root` —un
+     * delator de arbol sintetizado—.  Lo de /home/<nombre>/… es de <nombre>, con el uid y gid que dice el /etc/passwd de ESTA tabla
+     * (la misma fuente que `id` y `getent`): una sola verdad. */
+    { uint32_t ou, og; if (home_owner_of(path, &ou, &og)) { out->st_uid = ou; out->st_gid = og; } }
     out->st_dev     = 1;
     /* M3 · inode = index within the CALLER's table (the same table find_entry
      * resolved `e` from), so it stays stable per-caller across stat calls. */
@@ -3406,6 +3764,17 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
       out->st_mtime = mt;
       out->st_ctime = mt;
       out->st_atime = mt + ((h >> 11) % (3ull * 86400ull));        /* read 0..3d later */
+    }
+    /* LO QUE LA PERSONA DECLARA, CON SU FECHA · un señuelo o archivo de la persona tiene `mtime` en el TOML (y la validacion exige que
+     * no sea futuro); el reparto de arriba le inventaba otra.  Dos fechas para el mismo archivo es el cruce mas barato que hay. */
+    {
+        const Persona *pa = persona_active();
+        if (pa) {
+            for (int i = 0; i < pa->n_decoy; ++i) if (strcmp(pa->decoy[i].path, path) == 0 && pa->decoy[i].mtime > 0) {
+                out->st_mtime = out->st_ctime = (uint64_t)pa->decoy[i].mtime; out->st_atime = (uint64_t)pa->decoy[i].mtime; }
+            for (int i = 0; i < pa->n_file; ++i) if (strcmp(pa->file[i].path, path) == 0 && pa->file[i].mtime > 0) {
+                out->st_mtime = out->st_ctime = (uint64_t)pa->file[i].mtime; out->st_atime = (uint64_t)pa->file[i].mtime; }
+        }
     }
     return 0;
 }
@@ -3465,7 +3834,7 @@ int lucas_static_read_file(const char *path, void *buf, size_t max) {
      * nivel mas abajo: dos caminos para el mismo hecho y solo uno corregido.
      * Por eso el render vive en UNA funcion y no duplicado en cada lector. */
     {
-        char dyn[320];
+        char dyn[LUCAS_STATIC_DYN_MAX];
         size_t dn = static_render_dyn(e, dyn, sizeof(dyn));
         if (dn > 0) {
             size_t n = dn < max ? dn : max;
@@ -3500,10 +3869,14 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
         uint8_t types[96];
         int total = lucas_sotfs_route_list_children(h->route_session, h->route_path,
                                                     names, types, 0, 96);
-        for (int i = 0; i < total; i++) {
+        /* Con cursor: cada llamada sigue donde quedo la anterior y la ultima
+         * devuelve 0.  Sin el, getdents devolvia siempre todo y `ls` (o el
+         * os.scandir de python) no terminaba nunca. */
+        for (int i = (int)h->next_route_idx; i < total; i++) {
             size_t name_len = strlen(names[i]) + 1;
             size_t reclen = (offsetof(struct lx_dirent64, d_name) + name_len + 7) & ~7UL;
             if (written + reclen > count) break;
+            h->next_route_idx = (uint32_t)(i + 1);
             struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
             de->d_ino    = (uint64_t)(300000 + i);
             /* d_off here is a byte offset into the output buffer; the static loop
@@ -3577,23 +3950,28 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
      * base dir approaches that today (largest is well under 96).  Revisit if a
      * base dir grows, or if route filenames exceed 31 chars (names[][32]). */
     uint32_t sess = tier2_route_session();
-    if (sess != 0 && h->entry && h->entry->path) {
+    if (sess != 0 && h->entry && h->entry->path &&
+        h->next_child_idx >= gd_n + COMMON_ENTRIES_COUNT) {   /* solo cuando la tabla ya se agoto · con cursor (next_route_idx) */
         char    names[96][32];
         uint8_t types[96];
-        int have = 0; size_t scan = 0;
-        while (scan < written && have < 96) {
-            struct lx_dirent64 *de = (struct lx_dirent64 *)(out + scan);
-            if (de->d_reclen == 0) break;
-            strncpy(names[have], de->d_name, 31); names[have][31] = '\0';
-            types[have] = de->d_type; have++;
-            scan += de->d_reclen;
+        /* el conjunto para deduplicar sale de la TABLA (los hijos estaticos de este directorio), no del buffer:
+         * la tabla pudo haberse entregado en una llamada anterior */
+        int have = 0;
+        for (size_t k = 0; k < gd_n + COMMON_ENTRIES_COUNT && have < 96; ++k) {
+            const static_entry_t *c = (k < gd_n) ? &gd_tbl[k] : &common_entries[k - gd_n];
+            if (!is_direct_child_of(h->entry->path, c->path)) continue;
+            strncpy(names[have], basename_of(c->path), 31); names[have][31] = '\0';
+            types[have] = c->dirent_type; have++;
         }
         int total = lucas_sotfs_route_list_children(sess, h->entry->path,
                                                     names, types, have, 96);
-        for (int i = have; i < total; i++) {
+        /* con cursor: un buffer que se llena a mitad de la fase sigue en la proxima
+         * llamada (con route_done una sola vez, lo que no entraba se perdia) */
+        for (int i = have + (int)h->next_route_idx; i < total; i++) {
             size_t name_len = strlen(names[i]) + 1;
             size_t reclen = (offsetof(struct lx_dirent64, d_name) + name_len + 7) & ~7UL;
             if (written + reclen > count) break;
+            h->next_route_idx++;
             struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
             de->d_ino    = (uint64_t)(300000 + i);
             de->d_off    = (int64_t)(written + reclen);
@@ -3680,6 +4058,14 @@ static int64_t op_write_stub(void *backend, void *handle, const void *buf,
             int got = lucas_cow_read(caller->cow_session, h->entry->path,
                                      cow_merge, sizeof(cow_merge));
             if (got > 0) cur_len = (uint32_t)got;
+        } else {
+            /* COPY-UP · la primera escritura de la sesion parte de la BASE entera (la rendida al abrir si
+             * la entrada es dinamica): `echo x >> /root/.profile` dejaba un .profile de UNA linea (medido). */
+            const char *base = h->dyn_len ? h->dyn : h->entry->content;
+            size_t bl = h->dyn_len ? h->dyn_len : (base ? strlen(base) : 0);
+            if (bl > sizeof(cow_merge)) bl = sizeof(cow_merge);
+            if (bl) memcpy(cow_merge, base, bl);
+            cur_len = (uint32_t)bl;
         }
         uint64_t off = (cursor > 0) ? (uint64_t)cursor : 0;
         uint64_t end = off + (uint64_t)count;
@@ -3699,9 +4085,8 @@ static int64_t op_write_stub(void *backend, void *handle, const void *buf,
 static int op_truncate(void *backend, void *handle, int64_t newlen) {
     (void)backend;
     static_handle_t *h = handle;
-    /* apk-fs P2 · route handle truncation not yet needed (route files are small);
-     * treat as success to avoid breaking the ftruncate contract. */
-    if (h && h->route_session != 0) return 0;
+    if (h && h->route_session != 0)
+        return lucas_sotfs_route_truncate(h->route_session, h->route_path, newlen);
     if (!h || !h->entry) return -9;  /* -EBADF */
     /* F3 · COW shrink-on-resave · a Tier-2 session caller truncates its per-session
      * overlay entry (keyed by the full path h->entry->path — the SAME key op_read's
@@ -3731,6 +4116,34 @@ static int op_unlink(void *backend, const char *path)
     return lucas_sotfs_route_unlink(sess, path);
 }
 
+static int op_rename(void *backend, const char *oldp, const char *newp)
+{
+    (void)backend;
+    uint32_t sess = tier2_route_session();
+    if (sess == 0) return -30;   /* -EROFS · base immutable */
+    if (!lucas_sotfs_route_has(sess, oldp)) return -30; /* la base no se mueve */
+    /* El destino es un archivo de la BASE (`sed -i ~/.profile`, ssh-keygen que
+     * reescribe known_hosts: escriben un temporal y lo renombran encima).  Las
+     * escrituras de la sesion sobre la base van al overlay COW, asi que el
+     * rename deja ahi el contenido nuevo y borra el temporal.  Antes la clave
+     * de la ruta se renombraba a un nombre que op_open nunca consulta (la base
+     * gana): devolvia exito, el archivo seguia con lo viejo y el temporal
+     * desaparecia. */
+    const static_entry_t *dst = find_entry(newp);
+    if (dst) {
+        if ((dst->mode & 0170000u) == 0040000u || dst->dirent_type == 4) return -21; /* -EISDIR */
+        static uint8_t rn_buf[LUCAS_COW_MAX_BYTES + 1];
+        int64_t n = lucas_sotfs_route_read(sess, oldp, rn_buf, sizeof(rn_buf), 0);
+        if (n < 0) return (int)n;
+        if (n > LUCAS_COW_MAX_BYTES) return -18;          /* -EXDEV · mv copia por su cuenta */
+        int wrc = lucas_cow_write(sess, dst->path, rn_buf, (uint32_t)n);
+        if (wrc != 0) return wrc;
+        (void)lucas_sotfs_route_unlink(sess, oldp);
+        return 0;
+    }
+    return lucas_sotfs_route_rename(sess, oldp, newp);
+}
+
 const vfs_ops_t vfs_static_ops = {
     .open     = op_open,
     .close    = op_close,
@@ -3743,6 +4156,7 @@ const vfs_ops_t vfs_static_ops = {
     .truncate = op_truncate,
     .mkdir    = op_mkdir,
     .unlink   = op_unlink,
+    .rename   = op_rename,
     .dup_handle = op_dup_handle,
 };
 
@@ -3750,4 +4164,288 @@ void *vfs_static_state(void) {
     /* Backend state is file-scope global (handle_pool, entries).
      * Return non-NULL so 'absent backend' checks don't fire. */
     return (void *)1;
+}
+
+
+/* ══ LA PERSONA DISEÑADA · una capa sobre la tabla de su distro ══════════════════════════════════════════════════════════════════
+ *
+ * Una persona que el operador diseña en el panel llega por fw_cfg (src/orch/main.c) y trae lo que NO esta en ninguna tabla compilada:
+ * otro nombre de maquina, otro usuario, otros señuelos con su contenido.  Si eso se proyectara solo por `uname` y `id`, el resto del
+ * arbol —/etc/hostname, /etc/hosts, /etc/passwd, el hogar, el señuelo que nadie sirve— contestaria lo de la distro de base: dos
+ * verdades, y la primera que un reconocimiento cruza.
+ *
+ * Por eso no es una tabla aparte sino una CAPA sobre la de la distro, armada una vez por tabla de origen: lo que nombra el hostname
+ * viejo se reescribe con el nuevo (cada archivo de texto, no una lista a mano), passwd/shadow/group ganan la linea del usuario si no la
+ * tienen, los directorios del hogar y de cada señuelo existen, y cada señuelo se sirve con el contenido que mando el panel.  find_entry,
+ * stat, getdents, read y el disparo del canario ven la capa sin saberlo: todos piden la tabla por persona_table/caller_entries. */
+#define OV_MAX_ENTRIES 1600
+#define OV_ARENA       (256u * 1024u)
+static struct {
+    int      on;
+    uint8_t  profile;
+    char     old_host[64], host[64];
+    char     user[96], home[96], shell[96];
+    uint32_t uid, gid;
+    const uint8_t *decoys; uint32_t decoys_len;
+    struct { const static_entry_t *src; size_t n; } built[3];
+    int      nbuilt;
+} g_ov;
+static static_entry_t g_ov_tbl[3][OV_MAX_ENTRIES];
+static char           g_ov_arena[OV_ARENA];
+static size_t         g_ov_used;
+
+static char *ov_alloc(size_t n)
+{
+    if (g_ov_used + n > sizeof(g_ov_arena)) return NULL;
+    char *p = g_ov_arena + g_ov_used; g_ov_used += n; return p;
+}
+static const char *ov_strdup(const char *s)
+{ size_t n = strlen(s) + 1; char *p = ov_alloc(n); if (p) memcpy(p, s, n); return p; }
+
+static const char *ov_find(const char *hay, size_t n, const char *needle)
+{
+    size_t k = strlen(needle);
+    if (!k || k > n) return NULL;
+    for (size_t i = 0; i + k <= n; ++i) if (hay[i] == needle[0] && memcmp(hay + i, needle, k) == 0) return hay + i;
+    return NULL;
+}
+/* Una linea de passwd/group/shadow que empieza con «<nombre>:». */
+static int ov_has_line(const char *c, size_t n, const char *name)
+{
+    size_t k = strlen(name);
+    for (size_t i = 0; i < n; ) {
+        if (i + k < n && memcmp(c + i, name, k) == 0 && c[i + k] == ':') return 1;
+        while (i < n && c[i] != '\n') ++i;
+        ++i;
+    }
+    return 0;
+}
+static int ov_index(static_entry_t *t, size_t n, const char *path)
+{ for (size_t i = 0; i < n; ++i) if (t[i].path && strcmp(t[i].path, path) == 0) return (int)i; return -1; }
+
+static void ov_put(static_entry_t *t, size_t *n, const char *path, const char *content, size_t size, uint32_t mode, uint8_t type)
+{
+    int i = ov_index(t, *n, path);
+    if (i < 0) {
+        if (*n >= OV_MAX_ENTRIES) return;
+        const char *pp = ov_strdup(path);
+        if (!pp) return;
+        i = (int)(*n)++;
+        t[i].path = pp;
+    }
+    t[i].content = content; t[i].size = size; t[i].mode = mode; t[i].dirent_type = type;
+}
+/* Los directorios de una ruta, de la raiz hacia abajo, que no esten: `mkdir -p` de la tabla. */
+static void ov_mkdirs(static_entry_t *t, size_t *n, const char *path, uint32_t leaf_mode, int include_leaf)
+{
+    char buf[256]; size_t L = strlen(path);
+    if (L >= sizeof(buf)) return;
+    memcpy(buf, path, L + 1);
+    for (size_t i = 1; i <= L; ++i) {
+        if (buf[i] != '/' && buf[i] != 0) continue;
+        if (buf[i] == 0 && !include_leaf) break;
+        char c = buf[i]; buf[i] = 0;
+        if (ov_index(t, *n, buf) < 0)
+            ov_put(t, n, buf, "", 0, LX_S_IFDIR | ((c == 0) ? leaf_mode : 0755), LX_DT_DIR);
+        buf[i] = c;
+        if (c == 0) break;
+    }
+}
+/* El numero (uid en passwd, gid en group) de una linea «nombre:x:N:…» · -1 si no tiene. */
+static long ov_line_num(const char *l, size_t L)
+{
+    int f = 0; long v = 0; int any = 0;
+    for (size_t i = 0; i < L; ++i) {
+        if (l[i] == ':') { if (f == 2) return any ? v : -1; ++f; continue; }
+        if (f == 2) { if (l[i] < '0' || l[i] > '9') return -1; v = v * 10 + (l[i] - '0'); any = 1; }
+    }
+    return (f == 2 && any) ? v : -1;
+}
+/* QUITA las lineas de OTRO usuario con el mismo numero · el de la persona lo reemplaza.  Sin esto, `id carla` contestaba
+ * `uid=1002(ops)` (medido): Debian ya tenia un `ops` en 1002 y la primera linea gana.  Devuelve los nombres quitados en `gone`. */
+static void ov_drop_same_num(static_entry_t *t, size_t n, const char *path, long num, char gone[][64], int *ngone, int maxgone)
+{
+    int i = ov_index(t, n, path);
+    if (i < 0 || !t[i].content || num < 0) return;
+    const char *c = t[i].content, *e = c + t[i].size;
+    char *out = ov_alloc(t[i].size + 1);
+    if (!out) return;
+    size_t w = 0;
+    while (c < e) {
+        const char *eol = memchr(c, '\n', (size_t)(e - c)); size_t L = (size_t)((eol ? eol : e) - c);
+        size_t un = strlen(g_ov.user);
+        int mine = (L > un && memcmp(c, g_ov.user, un) == 0 && c[un] == ':');
+        if (!mine && ov_line_num(c, L) == num) {
+            if (gone && *ngone < maxgone) { size_t k = 0; while (k < L && k < 63 && c[k] != ':') { gone[*ngone][k] = c[k]; ++k; } gone[*ngone][k] = 0; ++*ngone; }
+        } else { memcpy(out + w, c, L); w += L; if (eol) out[w++] = '\n'; }
+        c = eol ? eol + 1 : e;
+    }
+    out[w] = 0;
+    t[i].content = out; t[i].size = w;
+}
+static void ov_drop_names(static_entry_t *t, size_t n, const char *path, char gone[][64], int ngone)
+{
+    int i = ov_index(t, n, path);
+    if (i < 0 || !t[i].content || !ngone) return;
+    const char *c = t[i].content, *e = c + t[i].size;
+    char *out = ov_alloc(t[i].size + 1);
+    if (!out) return;
+    size_t w = 0;
+    while (c < e) {
+        const char *eol = memchr(c, '\n', (size_t)(e - c)); size_t L = (size_t)((eol ? eol : e) - c);
+        int drop = 0;
+        for (int g = 0; g < ngone && !drop; ++g) { size_t k = strlen(gone[g]); if (k && L > k && memcmp(c, gone[g], k) == 0 && c[k] == ':') drop = 1; }
+        if (!drop) { memcpy(out + w, c, L); w += L; if (eol) out[w++] = '\n'; }
+        c = eol ? eol + 1 : e;
+    }
+    out[w] = 0;
+    t[i].content = out; t[i].size = w;
+}
+/* passwd/group/shadow + la linea del usuario, si no la tiene. */
+static void ov_append_line(static_entry_t *t, size_t *n, const char *path, const char *line)
+{
+    int i = ov_index(t, *n, path);
+    if (i < 0 || !t[i].content) return;
+    if (ov_has_line(t[i].content, t[i].size, g_ov.user)) return;
+    size_t a = t[i].size, b = strlen(line);
+    char *c = ov_alloc(a + b + 2);
+    if (!c) return;
+    memcpy(c, t[i].content, a);
+    if (a && c[a - 1] != '\n') c[a++] = '\n';
+    memcpy(c + a, line, b); c[a + b] = 0;
+    t[i].content = c; t[i].size = a + b;
+}
+
+static const static_entry_t *ov_build(const static_entry_t *src, size_t n_src, size_t *count_out, static_entry_t *t)
+{
+    size_t n = n_src < OV_MAX_ENTRIES ? n_src : OV_MAX_ENTRIES;
+    memcpy(t, src, n * sizeof(*t));
+    /* 1 · el nombre de maquina viejo, en cada archivo de texto que lo diga (hostname, hosts, motd, prompts, configs) */
+    if (g_ov.old_host[0] && g_ov.host[0] && strcmp(g_ov.old_host, g_ov.host) != 0) {
+        size_t ko = strlen(g_ov.old_host), kn = strlen(g_ov.host);
+        for (size_t i = 0; i < n; ++i) {
+            if (!t[i].content || !t[i].size || t[i].size > 65536) continue;
+            if ((t[i].mode & LX_S_IFMT) != LX_S_IFREG) continue;
+            if (!ov_find(t[i].content, t[i].size, g_ov.old_host)) continue;
+            if (memchr(t[i].content, 0, t[i].size)) continue;           /* binario: no se toca */
+            size_t cnt = 0; const char *q = t[i].content, *e = t[i].content + t[i].size;
+            while ((q = ov_find(q, (size_t)(e - q), g_ov.old_host))) { ++cnt; q += ko; }
+            size_t nsz = t[i].size + cnt * kn - cnt * ko;
+            char *c = ov_alloc(nsz + 1);
+            if (!c) break;
+            size_t w = 0; q = t[i].content;
+            const char *h;
+            while ((h = ov_find(q, (size_t)(e - q), g_ov.old_host))) {
+                memcpy(c + w, q, (size_t)(h - q)); w += (size_t)(h - q);
+                memcpy(c + w, g_ov.host, kn); w += kn; q = h + ko;
+            }
+            memcpy(c + w, q, (size_t)(e - q)); w += (size_t)(e - q); c[w] = 0;
+            t[i].content = c; t[i].size = w;
+        }
+    }
+    if (g_ov.host[0] && ov_index(t, n, "/etc/hostname") < 0) {
+        char *c = ov_alloc(strlen(g_ov.host) + 2);
+        if (c) { size_t k = strlen(g_ov.host); memcpy(c, g_ov.host, k); c[k] = '\n'; c[k + 1] = 0; ov_put(t, &n, "/etc/hostname", c, k + 1, LX_S_IFREG | 0644, LX_DT_REG); }
+    }
+    /* 2 · el usuario: passwd, group y shadow (con un hash de la forma que usa la distro, que nadie puede invertir), y su hogar */
+    if (g_ov.user[0] && strcmp(g_ov.user, "root") != 0) {
+        char line[384];
+        snprintf(line, sizeof line, "%s:x:%u:%u:%s,,,:%s:%s\n", g_ov.user, g_ov.uid, g_ov.gid, g_ov.user,
+                 g_ov.home[0] ? g_ov.home : "/home", g_ov.shell[0] ? g_ov.shell : "/bin/sh");
+        const char *l1 = ov_strdup(line);
+        snprintf(line, sizeof line, "%s:x:%u:\n", g_ov.user, g_ov.gid);
+        const char *l2 = ov_strdup(line);
+        snprintf(line, sizeof line, "%s:$y$j9T$Qm4Hc1vXo2Lr8sTe0Wk7f.$hB3nY5uQ9rZ2vC6xL1mN8pT4sA7dE0fG3jK6oI9wR2:19980:0:99999:7:::\n", g_ov.user);
+        const char *l3 = ov_strdup(line);
+        char gone[8][64]; int ngone = 0;
+        ov_drop_same_num(t, n, "/etc/passwd", (long)g_ov.uid, gone, &ngone, 8);
+        ov_drop_names(t, n, "/etc/shadow", gone, ngone);
+        ov_drop_same_num(t, n, "/etc/group", (long)g_ov.gid, NULL, NULL, 0);
+        for (int g = 0; g < ngone; ++g) printf("[persona] el usuario %s (uid %u de la distro) cede su numero a %s\n", gone[g], g_ov.uid, g_ov.user);
+        if (l1) ov_append_line(t, &n, "/etc/passwd", l1);
+        if (l2) ov_append_line(t, &n, "/etc/group", l2);
+        if (l3) ov_append_line(t, &n, "/etc/shadow", l3);
+        if (g_ov.home[0]) ov_mkdirs(t, &n, g_ov.home, 0750, 1);
+    }
+    /* 3 · los señuelos, con el contenido del panel.  Blob «SDCY1\n» + registros { u16 largo_ruta; ruta; u32 modo; u32 largo; datos }. */
+    if (g_ov.decoys && g_ov.decoys_len >= 6 && memcmp(g_ov.decoys, "SDCY1\n", 6) == 0) {
+        uint32_t o = 6;
+        while (o + 2 <= g_ov.decoys_len) {
+            uint32_t pl = (uint32_t)g_ov.decoys[o] | ((uint32_t)g_ov.decoys[o + 1] << 8); o += 2;
+            if (!pl || pl > 200 || o + pl + 8 > g_ov.decoys_len) break;
+            char path[208]; memcpy(path, g_ov.decoys + o, pl); path[pl] = 0; o += pl;
+            uint32_t mode = 0, dl = 0;
+            for (int k = 0; k < 4; ++k) mode |= (uint32_t)g_ov.decoys[o + k] << (8 * k);
+            for (int k = 0; k < 4; ++k) dl   |= (uint32_t)g_ov.decoys[o + 4 + k] << (8 * k);
+            o += 8;
+            if (o + dl > g_ov.decoys_len || path[0] != '/') break;
+            ov_mkdirs(t, &n, path, 0755, 0);
+            ov_put(t, &n, path, (const char *)g_ov.decoys + o, dl, LX_S_IFREG | (mode & 07777), LX_DT_REG);
+            o += dl;
+        }
+    }
+    *count_out = n;
+    return t;
+}
+
+static const static_entry_t *ov_table(const static_entry_t *src, size_t n, uint8_t profile, size_t *count_out)
+{
+    if (!g_ov.on || profile != g_ov.profile || !src) { *count_out = n; return src; }
+    for (int i = 0; i < g_ov.nbuilt; ++i)
+        if (g_ov.built[i].src == src) { *count_out = g_ov.built[i].n; return g_ov_tbl[i]; }
+    if (g_ov.nbuilt >= 3) { *count_out = n; return src; }
+    int k = g_ov.nbuilt;
+    size_t out = 0;
+    ov_build(src, n, &out, g_ov_tbl[k]);
+    g_ov.built[k].src = src; g_ov.built[k].n = out; g_ov.nbuilt = k + 1;
+    printf("[persona] capa de la persona diseñada sobre la tabla %d · %zu entradas (%zu de base) · arena %zu B\n",
+           k, out, n, g_ov_used);
+    *count_out = out;
+    return g_ov_tbl[k];
+}
+
+/* La instala orch al arrancar, ANTES de que corra ninguna sesion.  `decoys` tiene que vivir para siempre (el buffer de fw_cfg). */
+void lucas_static_overlay_install(uint8_t profile, const char *old_host, const char *host, const char *user, uint32_t uid,
+                                  uint32_t gid, const char *home, const char *shell, const void *decoys, uint32_t decoys_len)
+{
+    memset(&g_ov, 0, sizeof g_ov);
+    g_ov_used = 0;
+    g_ov.profile = profile;
+    snprintf(g_ov.old_host, sizeof g_ov.old_host, "%s", old_host ? old_host : "");
+    snprintf(g_ov.host, sizeof g_ov.host, "%s", host ? host : "");
+    snprintf(g_ov.user, sizeof g_ov.user, "%s", user ? user : "");
+    snprintf(g_ov.home, sizeof g_ov.home, "%s", home ? home : "");
+    snprintf(g_ov.shell, sizeof g_ov.shell, "%s", shell ? shell : "");
+    g_ov.uid = uid; g_ov.gid = gid;
+    g_ov.decoys = (const uint8_t *)decoys; g_ov.decoys_len = decoys ? decoys_len : 0;
+    g_ov.on = 1;
+}
+
+/* /home/<nombre>/… es de <nombre> · uid y gid del /etc/passwd de la tabla del que pregunta. */
+static int home_owner_of(const char *path, uint32_t *uid, uint32_t *gid)
+{
+    if (!path || strncmp(path, "/home/", 6) != 0) return 0;
+    const char *nm = path + 6; size_t k = 0;
+    while (nm[k] && nm[k] != '/') ++k;
+    if (!k || k > 63) return 0;
+    size_t n; const static_entry_t *t = caller_entries(&n);
+    const static_entry_t *pw = NULL;
+    for (size_t i = 0; i < n; ++i) if (t[i].path && strcmp(t[i].path, "/etc/passwd") == 0) { pw = &t[i]; break; }
+    if (!pw || !pw->content) return 0;
+    const char *c = pw->content, *e = c + pw->size;
+    while (c < e) {
+        const char *eol = memchr(c, '\n', (size_t)(e - c)); if (!eol) eol = e;
+        if ((size_t)(eol - c) > k && memcmp(c, nm, k) == 0 && c[k] == ':') {
+            const char *f = c + k + 1; int field = 1; uint32_t v[2] = { 0, 0 };
+            while (f < eol && field < 4) {
+                if (*f == ':') { ++field; ++f; continue; }
+                if (field == 2 || field == 3) { if (*f < '0' || *f > '9') return 0; v[field - 2] = v[field - 2] * 10u + (uint32_t)(*f - '0'); }
+                ++f;
+            }
+            *uid = v[0]; *gid = v[1];
+            return 1;
+        }
+        c = eol + 1;
+    }
+    return 0;
 }

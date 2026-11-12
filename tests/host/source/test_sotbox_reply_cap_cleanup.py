@@ -42,7 +42,7 @@ def fn_body(text: str, name: str) -> tuple[int, int, str]:
 helper_text = HELPER_FILE.read_text()
 start, end, helper = fn_body(helper_text, "sotbox_drop_waiting_reply_cap")
 for needle in (
-    "seL4_CNode_Delete",
+    "sot_CNode_Delete",
     "vka_cspace_free(st->vka, st->waiting_reply_cap)",
     "st->waiting_reply_cap = 0",
 ):

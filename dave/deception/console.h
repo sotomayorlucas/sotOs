@@ -12,7 +12,7 @@
  * instala la politica.  Recibe teclas ya normalizadas, emite texto por un
  * callback, y cuando el operador confirma, COMPILA su seleccion a un
  * dave_policy_t y a un indice de persona.  Quien la maneja (el sotshell, o el
- * fixture de prueba) pone el serial, el ANSI, el secreto y el seL4.
+ * fixture de prueba) pone el serial, el ANSI, el secreto y el sotKernel.
  *
  * Ese corte es el que deja probar TODO el flujo en el host con `cc`: el test
  * empuja teclas y mira el estado, sin UART y sin microkernel.  Es el mismo

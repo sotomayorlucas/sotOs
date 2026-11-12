@@ -64,7 +64,9 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
 [ "$(sg 'fs-gate] scale 50MB.*MATCH')" -ge 1 ] && echo "PASS · 50 MB write+readback checksum matches" || { echo "FAIL · scale checksum"; fail=1; }
 [ "$(sg 'fs-gate] df blocks=')" -ge 1 ] && echo "PASS · df reports real blkdev geometry" || { echo "FAIL · df"; fail=1; }
 [ "$(sg 'fs-gate] persist read-back: SOTFS-PERSIST-OK')" -ge 1 ] && echo "PASS · write→simreboot→read persists" || { echo "FAIL · persistence"; fail=1; }
-nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139' "$SLOG")
+# only what happened up to the persistence marker: the boot carries on into the demos (daVE's deliberate NT probe faults) in the
+# second the gate still waits, and how far it gets in that second is a race, not a filesystem property
+nf=$(LC_ALL=C awk '/fs-gate\] persist read-back/{exit} {print}' "$SLOG" | LC_ALL=C grep -acE 'CapFault|VMFault|code=139')
 [ "$nf" -eq 0 ] && echo "PASS · 0 faults" || { echo "FAIL · $nf faults"; fail=1; }
 echo "=== $( [ $fail -eq 0 ] && echo 'FS-PHASE1B: PASS' || echo 'FS-PHASE1B: FAIL' ) ==="
 exit $fail

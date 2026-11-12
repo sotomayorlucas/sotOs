@@ -173,6 +173,8 @@ typedef struct {
 int  lucas_persona_layout_owns(const lucas_persona_t *p, const char *path);
 
 int  lucas_persona_count(void);
+/* La persona diseñada (fw_cfg) le pone su nombre de maquina a la fila de su distro · 0 si entro, -2 si no cabe. */
+int  lucas_persona_set_host(int idx, const char *host, char *old, int old_cap);
 const lucas_persona_t *lucas_persona_at(int i);
 
 /* Resuelve un NOMBRE a un indice del catalogo · devuelve -1 si no hay ninguna,
@@ -203,6 +205,19 @@ int  lucas_persona_session_get(uint32_t session, lucas_persona_t *out);
 
 /* Reap a session's persona context (SSH disconnect).  No-op for session 0. */
 void lucas_persona_session_clear(uint32_t session);
+
+/* The user the session is logged in as · uid/gid 0 (root@) unless a lateral
+ * pivot landed it on a neighbour as another user (deploy@10.0.4.12 → 1000).
+ * set_login is a no-op for a session with no persona; get returns 0 for one. */
+void     lucas_persona_session_set_login(uint32_t session, uint32_t uid, uint32_t gid);
+uint32_t lucas_persona_session_uid(uint32_t session);
+uint32_t lucas_persona_session_gid(uint32_t session);
+/* ...and its group list as initgroups(3) builds it: the primary group, then
+ * the supplementary ones in /etc/group order.  Up to LUCAS_PERSONA_LOGIN_GROUPS;
+ * get returns how many it wrote (0 for root@ or a session with no persona). */
+#define LUCAS_PERSONA_LOGIN_GROUPS 8
+void lucas_persona_session_set_groups(uint32_t session, const uint32_t *groups, int n);
+int  lucas_persona_session_groups(uint32_t session, uint32_t *out, int cap);
 
 /* The canonical persona (Alpine).  The SINGLE definition the SSH spawn stamps
  * onto each new session — "what Alpine looks like" lives in ONE place. */

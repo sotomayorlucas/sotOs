@@ -2,13 +2,13 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include <arch_stdio.h>
+#include <sot/rt.h>
 #include <orch/proto.h>
 #include "console.h"
 #include "readline.h"
 
 enum { DATA_CAP = 11, LSR_CAP = 12, ORCH_EP = 13 };
-static seL4_Word mrs[128];
+static sot_word_t mrs[128];
 static unsigned probes, data_reads, lsr_reads, keyboard_reads, fb_calls;
 static int lsr_error, data_error, uart_byte, key_label, key_byte;
 static int readline_result;
@@ -18,26 +18,26 @@ static char frame[256];
 static size_t frame_size, serial_size;
 static int (*input_callback)(void);
 
-seL4_Word
-seL4_GetMR(int i)
+sot_word_t
+sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 128);
 	return mrs[i];
 }
 void
-seL4_SetMR(int i, seL4_Word v)
+sot_SetMR(int i, sot_word_t v)
 {
 	assert(i >= 0 && i < 128);
 	mrs[i] = v;
 }
 void
-seL4_Yield(void)
+sot_Yield(void)
 {
 	assert(!"unexpected wait for test input");
 }
 
-seL4_X86_IOPort_In8_t
-seL4_X86_IOPort_In8(seL4_CPtr cap, uint16_t port)
+sot_X86_IOPort_In8_t
+sot_X86_IOPort_In8(sot_cap_t cap, uint16_t port)
 {
 	if (initializing) {
 		static const uint16_t ports[] = {
@@ -46,28 +46,28 @@ seL4_X86_IOPort_In8(seL4_CPtr cap, uint16_t port)
 		assert(port == ports[probes]);
 		assert(cap == (probes == 3 ? LSR_CAP : DATA_CAP));
 		probes++;
-		return (seL4_X86_IOPort_In8_t){1, 0};
+		return (sot_X86_IOPort_In8_t){1, 0};
 	}
 	if (cap == LSR_CAP && port == 0x3fd) {
 		lsr_reads++;
-		return (seL4_X86_IOPort_In8_t){lsr_error, uart_byte != 0};
+		return (sot_X86_IOPort_In8_t){lsr_error, uart_byte != 0};
 	}
 	assert(cap == DATA_CAP && port == 0x3f8);
 	data_reads++;
 	int byte = uart_byte;
 	uart_byte = 0;
-	return (seL4_X86_IOPort_In8_t){data_error, byte};
+	return (sot_X86_IOPort_In8_t){data_error, byte};
 }
 
-seL4_MessageInfo_t
-seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
+sot_MessageInfo_t
+sot_Call(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(ep == ORCH_EP);
 	if (info.label == ORCH_OP_GETKEY) {
 		assert(info.length == 0);
 		keyboard_reads++;
 		mrs[0] = key_byte;
-		return seL4_MessageInfo_new(key_label, 0, 0, key_label == 1);
+		return sot_MessageInfo_new(key_label, 0, 0, key_label == 1);
 	}
 	assert(info.label == ORCH_OP_FB_PUTS && info.length == 9);
 	assert(mrs[0] > 0 && mrs[0] <= 64);
@@ -82,7 +82,7 @@ seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
 	/* Model a reply overwriting all registers the transport promises to save. */
 	for (unsigned i = 0; i < 16; i++)
 		mrs[i] = 0xbad000 + i;
-	return seL4_MessageInfo_new(0, 0, 0, 0);
+	return sot_MessageInfo_new(0, 0, 0, 0);
 }
 
 static size_t
@@ -95,7 +95,7 @@ serial_write(void *data, size_t count)
 }
 
 write_buf_fn
-sel4muslcsys_register_stdio_write_fn(write_buf_fn writer)
+sotrt_stdio_hook(write_buf_fn writer)
 {
 	assert(tee == NULL); /* Initialization is once per process. */
 	tee = writer;
@@ -103,7 +103,7 @@ sel4muslcsys_register_stdio_write_fn(write_buf_fn writer)
 }
 
 void
-sotshell_readline_init(sotshell_getchar_fn callback, seL4_CPtr ep)
+sotshell_readline_init(sotshell_getchar_fn callback, sot_cap_t ep)
 {
 	assert(ep == ORCH_EP || ep == 0);
 	input_callback = callback;
@@ -165,11 +165,8 @@ main(int argc, char **argv)
 	assert(input_callback() == 0);
 	assert(sotshell_console_f12_pending() == endpoint);
 
-	seL4_Word saved[16];
-	for (unsigned i = 0; i < 16; i++)
-		saved[i] = mrs[i] = 0xcafe000 + i;
+	/* a message is a value now: there are no shared message registers for the console to preserve */
 	assert(tee(output, sizeof(output)) == (no_writer ? 130u : 129u));
-	assert(memcmp(saved, mrs, sizeof(saved)) == 0);
 	assert(frame_size == (endpoint ? 130u : 0u));
 	assert(fb_calls == (endpoint ? 3u : 0u));
 	if (endpoint)
@@ -194,6 +191,32 @@ main(int argc, char **argv)
 		assert(sotshell_console_read_line(line, sizeof(line)) == 0 &&
 		    line[0] == 0);
 	}
+	/* UN BYTE DEVUELTO · quien lee un byte solo para detectar actividad no es su
+	 * dueño, y devolverlo tiene que hacer que el siguiente lector lo reciba ANTES
+	 * de mirar el hardware.  Era el defecto: el loop de idle se comia la primera
+	 * letra de la contraseña del operador. */
+	{
+		unsigned reads_before = data_reads;
+
+		uart_byte = 0;
+		sotshell_console_ungetchar('s');
+		assert(sotshell_console_getchar() == 's');
+		assert(data_reads == reads_before);   /* salio del canal, no del puerto */
+		/* y se consume: no se entrega dos veces */
+		assert(sotshell_console_getchar() == 0);
+		/* un 0 no es un byte: devolverlo no deja nada pendiente */
+		sotshell_console_ungetchar(0);
+		assert(sotshell_console_getchar() == 0);
+		/* el byte devuelto va PRIMERO, aunque el hardware ya tenga otro listo */
+		if (data && lsr) {
+			sotshell_console_ungetchar('o');
+			uart_byte = 'X';
+			assert(sotshell_console_getchar() == 'o');
+			assert(sotshell_console_getchar() == 'X');
+		}
+		uart_byte = 0;
+	}
+
 	puts("console transport: PASS");
 	return 0;
 }

@@ -234,6 +234,8 @@ static const char *sot_anomaly_kind_name(uint16_t kind)
     case ANOMALY_EV_CRED_ACCESS:      return "CRED_ACCESS";
     case ANOMALY_EV_UNLINK:           return "UNLINK";
     case ANOMALY_EV_EXEC:             return "EXEC";
+    case ANOMALY_EV_CONTAINED_WRITE:  return "WRITE_CONTAINED";
+    case ANOMALY_EV_LATERAL_PIVOT:    return "LATERAL_PIVOT";
     case ANOMALY_EV_PROCD_PROC_BORN:        return "PROC_BORN";
     case ANOMALY_EV_PROCD_PROC_EXITED:      return "PROC_EXITED";
     case ANOMALY_EV_PROCD_TIER_CHANGED:     return "TIER_CHANGED";
@@ -256,6 +258,18 @@ void sot_anomaly_print(void)
     printf("[sotctl] ANOMALY (security events · oldest→newest)\n");
     if (n == 0) { printf("[sotctl]   (no anomaly events yet)\n"); return; }
     for (int i = 0; i < n; ++i) {
+        if (ev[i].path_len != 0) {
+            char tail[17];
+            uint64_t a[2] = { ev[i].arg0, ev[i].arg1 };
+            memcpy(tail, a, 16);
+            tail[16] = '\0';
+            printf("[sotctl]   seq=%-4u pid=%-6u %-16s path=%s%s\n",
+                   ev[i].seq,
+                   ev[i].display_pid ? ev[i].display_pid : ev[i].pid,
+                   sot_anomaly_kind_name(ev[i].kind),
+                   ev[i].path_len > 16 ? "..." : "", tail);
+            continue;
+        }
         printf("[sotctl]   seq=%-4u pid=%-6u %-16s arg0=0x%llx arg1=0x%llx\n",
                ev[i].seq,
                ev[i].display_pid ? ev[i].display_pid : ev[i].pid,
@@ -404,7 +418,7 @@ void sot_sentinel_print(uint32_t arg)
      * cosa.  Un volcado que no avisa de eso invita a concluir que no paso
      * nada mas — que es peor que no volcar. */
     if (tot > (uint32_t)n)
-        printf("[sentinel] el anillo perdio los %u mas viejos (capacidad %d)\n",
+        printf("[sentinel] the ring dropped the %u oldest (capacity %d)\n",
                tot - (uint32_t)n, SENTINEL_MAX_EV);
     /* ── COBERTURA POR DOMINIO · NO SE CUENTA SOBRE EL ANILLO ─────────────
      *
@@ -431,6 +445,23 @@ void sot_sentinel_print(uint32_t arg)
     }
 }
 
+/* LA UNICA definicion de «fijar la persona».  Mueve el PIN (la identidad de las sesiones NUEVAS) Y los HECHOS (lo que `uname`/`hostname` contestan AHORA):
+ * cambiar la proyeccion sin cambiar los hechos deja las dos mitades describiendo maquinas distintas, que es lo primero que un reconocimiento cruzado encuentra.
+ * La usan `sotctl persona set` y el motor de transacciones de configuracion (src/orch/mgmt_cfg.c): ninguna de las dos duplica esto, y ninguna imprime desde aca.
+ *   idx >= 0 : indice del catalogo · idx < 0 : round-robin (solo el pin; los hechos no cambian)
+ * 0 = ok · 1 = el pin quedo puesto pero NO hay hechos declarativos para esa persona · <0 = indice fuera del catalogo (no se cambio nada). */
+int sot_persona_apply(int idx)
+{
+    extern void orch_persona_pin_set(int);
+    if (idx < 0) { orch_persona_pin_set(-1); return 0; }
+    if (idx >= lucas_persona_count()) return -1;
+    orch_persona_pin_set(idx);
+    lucas_persona_t pn;
+    lucas_persona_for_profile((uint8_t)idx, &pn);
+    if (persona_select(pn.host) != 0 && persona_select(pn.os_id) != 0) return 1;
+    return 0;
+}
+
 /* sotctl persona list/set · la politica de persona para las sesiones NUEVAS +
  * las personas del catalogo + las asignaciones vivas.  `arg` es el INDICE de la
  * distro a fijar, o SOTABI_PERSONA_AUTO / SOTABI_PERSONA_LIST. */
@@ -447,30 +478,25 @@ void sot_persona_print(uint32_t arg)
          * pidio una distro y obtuvo «todas por turnos» sin aviso es peor que
          * un error. */
         if ((int)arg >= lucas_persona_count()) {
-            printf("[sotctl] persona set: no hay distro con indice %u "
-                   "(el catalogo tiene %d) · no se cambio nada\n",
+            printf("[sotctl] persona set: no distro with index %u "
+                   "(the catalog has %d) · nothing changed\n",
                    arg, lucas_persona_count());
             arg = SOTABI_PERSONA_LIST;
         } else {
-            orch_persona_pin_set((int)arg);
             /* ── Y LOS HECHOS, CON LA MISMA ORDEN ─────────────────────────
-             *
-             * Cambiar la proyeccion sin cambiar los hechos deja las dos mitades
-             * describiendo maquinas distintas — que es exactamente lo que un
-             * reconocimiento cruzado encuentra primero.  Una sola orden mueve
-             * las dos, o no mueve ninguna. */
-            {
-                lucas_persona_t pn;
-                lucas_persona_for_profile((uint8_t)arg, &pn);
-                if (persona_select(pn.host) != 0 && persona_select(pn.os_id) != 0)
-                    printf("[sotctl] persona set: la proyeccion cambio a %s pero "
-                           "NO hay hechos declarativos para ella · la caja queda "
-                           "describiendo %s\n", pn.os_id,
-                           persona_active() ? persona_active()->hostname : "nada");
-                else
-                    printf("[sotctl] persona set: hechos puestos en %s\n",
-                           persona_active()->hostname);
-            }
+             * (sot_persona_apply mueve el pin y los hechos: una sola orden
+             * mueve las dos mitades, o no mueve ninguna.) */
+            const int rc = sot_persona_apply((int)arg);
+            lucas_persona_t pn;
+            lucas_persona_for_profile((uint8_t)arg, &pn);
+            if (rc != 0)
+                printf("[sotctl] persona set: the projection changed to %s but "
+                       "there are NO declarative facts for it · the box keeps "
+                       "describing %s\n", pn.os_id,
+                       persona_active() ? persona_active()->hostname : "nothing");
+            else
+                printf("[sotctl] persona set: facts installed on %s\n",
+                       persona_active()->hostname);
         }
     }
 
@@ -488,10 +514,10 @@ void sot_persona_print(uint32_t arg)
         lucas_persona_t pn;
         lucas_persona_for_profile((uint8_t)orch_persona_pin_default(), &pn);
         if (persona_select(pn.host) != 0 && persona_select(pn.os_id) != 0)
-            printf("[sotctl] persona default: NO hay hechos declarativos para "
-                   "la persona de despliegue (%s)\n", pn.os_id);
+            printf("[sotctl] persona default: there are NO declarative facts for "
+                   "the deployment persona (%s)\n", pn.os_id);
         else
-            printf("[sotctl] persona default: hechos puestos en %s\n",
+            printf("[sotctl] persona default: facts installed on %s\n",
                    persona_active()->hostname);
     }
 
@@ -516,7 +542,7 @@ void sot_persona_print(uint32_t arg)
     int pin = orch_persona_pin_get();
     if (pin < 0) {
         printf("[sotctl] PERSONA selection for NEW sessions: round-robin "
-               "(alternating · DEMO de la costura por sesion)\n");
+               "(alternating · per-session seam DEMO)\n");
     } else {
         /* El nombre sale del catalogo · un `pin == 0 ? "alpine" : "debian"`
          * vuelve a fijar la lista aqui adentro. */
@@ -613,6 +639,33 @@ void sot_policy_net_print(uint32_t arg)
            "interactive SSH attacker session)\n");
 }
 
+/* sotctl policy dave <mascara> · CONTROL (Hito 5) · la politica de deception de las cajas Windows de la sesion: la mascara de features
+ * que arma la consola `deception`.  La toma toda caja daVE que se lance sin politica explicita (dave_box.c).  query la muestra. */
+#include "../../dave/deception/features.h"
+void sot_policy_dave_print(uint32_t arg)
+{
+    extern void dave_box_session_mask_set(uint32_t);
+    extern uint32_t dave_box_session_mask_get(void);
+    if (arg != SOTABI_POLICY_DAVE_QUERY) dave_box_session_mask_set(arg);
+    uint32_t m = dave_box_session_mask_get();
+    printf("[sotctl] POLICY dave = 0x%x%s ·", (unsigned)m, arg == SOTABI_POLICY_DAVE_QUERY ? " (query)" : " (set by operator)");
+    int any = 0;
+    for (int i = 0; i < dave_feature_count() && i < 32; ++i)
+        if (m & (1u << i)) { const dave_feature_meta_t *f = dave_feature_at(i); if (f) { printf(" %s", f->key); any = 1; } }
+    printf("%s\n", any ? "" : " (none · Windows boxes tell the truth)");
+    printf("[sotctl]   (every new Windows box without an explicit policy takes it · demo/gate runs set their own)\n");
+}
+
+/* sotctl policy ssh on|off|status · CONTROL · el SSH del honeypot.  Apagado, el :22 contesta como puerto cerrado (src/sotnet/tcp.c). */
+void sot_policy_ssh_print(uint32_t arg)
+{
+    extern void sotnet_ssh_enable(int);
+    extern int  sotnet_ssh_enabled(void);
+    if (arg == 0 || arg == 1) sotnet_ssh_enable((int)arg);
+    printf("[sotctl] POLICY ssh = %s%s\n", sotnet_ssh_enabled() ? "ON (el :22 atiende al atacante)" : "OFF (el :22 es un puerto cerrado · RST)",
+           arg == 2 ? " (query)" : " (set by operator)");
+}
+
 /* sotctl promote/quarantine <pid> · CONTROL · escalate a LIVE sotbox's
  * containment tier by its display pid.  promote = +1 tier (capped 2); quarantine
  * = tier 2 (max canary containment).  never-downgrade (orch_tier_control). */
@@ -660,6 +713,8 @@ int sot_render(int op, uint32_t arg, char *buf, int cap)
     case SOTABI_OP_WAL:      sot_wal_print();           break;
     case SOTABI_OP_REAP:       sot_reap_print(arg);       break;
     case SOTABI_OP_POLICY_NET: sot_policy_net_print(arg); break;
+    case SOTABI_OP_POLICY_DAVE: sot_policy_dave_print(arg); break;
+    case SOTABI_OP_POLICY_SSH:  sot_policy_ssh_print(arg);  break;
     case SOTABI_OP_PROMOTE:    sot_promote_print(arg);    break;
     case SOTABI_OP_QUARANTINE: sot_quarantine_print(arg); break;
     case SOTABI_OP_REPLAY:     sot_replay_print();        break;

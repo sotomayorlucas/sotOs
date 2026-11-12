@@ -9,7 +9,7 @@
 int dns_lookup(uint32_t pid, const char *domain, uint32_t *out_ip_be);
 /* Pure canary-table lookup (no anomaly/sotguard/trace side effects) + the
  * deferred audit emit · used by the data-path UDP:53 interceptor so it can
- * enqueue the synth reply BEFORE the audit notify's synchronous orch seL4_Call. */
+ * enqueue the synth reply BEFORE the audit notify's synchronous orch sot_Call. */
 int  dns_lookup_quiet(const char *domain, uint32_t *out_ip_be);
 void dns_lookup_audit(uint32_t pid, const char *domain, uint32_t ip_be);
 int dns_install(const char *domain, uint32_t ip_be);

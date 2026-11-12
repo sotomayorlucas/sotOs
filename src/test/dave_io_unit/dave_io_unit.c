@@ -109,9 +109,9 @@ int main(void)
         dave_nt_coverage(cov);
         chk(cov[DAVE_NT_IMPL] == 0, "antes de registrar no hay ninguna implementada");
         int n = dave_io_register();
-        chk(n == 3, "se registran tres · NtWriteFile, NtFlushBuffersFile, NtClose");
+        chk(n == 5, "se registran cinco · NtWriteFile, NtFlushBuffersFile, NtClose, NtDuplicateObject, NtDeviceIoControlFile (la consola, K3)");
         dave_nt_coverage(cov);
-        chk(cov[DAVE_NT_IMPL] == 3, "la cobertura lo DERIVA, no se declara");
+        chk(cov[DAVE_NT_IMPL] == 5, "la cobertura lo DERIVA, no se declara");
         printf("      cobertura · sin soporte=%zu stub=%zu parcial=%zu impl=%zu\n",
                cov[0], cov[1], cov[2], cov[3]);
     }
@@ -355,6 +355,47 @@ int main(void)
         dave_nt_dispatch(&c2, dave_nt_by_name("NtWriteFile")->id, a, &o);
         chk(sink_n == n, "lo que escribe la caja 2 NO sale por la consola de la 1");
         chk(con2.bytes_written == n, "salio por la suya");
+    }
+
+    grp("10 · K3 · la consola es un DISPOSITIVO · GetConsoleMode, WriteConsoleW y la informacion de salida por IOCTL");
+    {
+        reset_all(); dave_io_register();
+        dave_handle_t h = 0;
+        dave_io_console_open(&C, DAVE_GENERIC_WRITE | DAVE_GENERIC_READ, &h);
+        const uint16_t io = dave_nt_by_name("NtDeviceIoControlFile")->id;
+        #define IOC(fn, acc) ((0x50u << 16) | ((uint32_t)(acc) << 14) | ((uint32_t)(fn) << 2))
+        uint64_t o = 0;
+        /* GET_MODE · 4 bytes, el modo de fabrica de una consola de salida */
+        { uint64_t a[10] = { h, 0, 0, 0, IOSB, IOC(0, 1), 0, 0, BUF, 4 };
+          chk(dave_nt_dispatch(&C, io, a, &o) == DAVE_STATUS_SUCCESS && iosb_info() == 4, "GET_MODE contesta 4 bytes");
+          uint32_t m; memcpy(&m, gmem + 0x100, 4);
+          chk(m == 3, "ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT"); }
+        /* SET_MODE y se relee */
+        { uint32_t m = 7; memcpy(gmem + 0x100, &m, 4);
+          uint64_t a[10] = { h, 0, 0, 0, IOSB, IOC(1, 2), BUF, 4, 0, 0 };
+          chk(dave_nt_dispatch(&C, io, a, &o) == DAVE_STATUS_SUCCESS, "SET_MODE se acepta");
+          uint64_t b[10] = { h, 0, 0, 0, IOSB, IOC(0, 1), 0, 0, BUF + 0x40, 4 };
+          dave_nt_dispatch(&C, io, b, &o); memcpy(&m, gmem + 0x140, 4);
+          chk(m == 7, "y GET_MODE devuelve el que se puso"); }
+        /* WRITE_CONSOLE · UTF-16 a la misma salida que NtWriteFile, en UTF-8 */
+        { const uint16_t w[] = { 'h', 'o', 'l', 'a', ' ', 0x00F1, '\n' };
+          memcpy(gmem + 0x100, w, sizeof(w)); sink_n = 0;
+          uint64_t a[10] = { h, 0, 0, 0, IOSB, IOC(30, 2), BUF, sizeof(w), 0, 0 };
+          chk(dave_nt_dispatch(&C, io, a, &o) == DAVE_STATUS_SUCCESS && iosb_status() == 0 && iosb_info() == sizeof(w),
+              "WRITE_CONSOLE contesta los bytes que recibio");
+          chk(sink_n == 8, "y salen 8 bytes de UTF-8 («ñ» son dos)"); }
+        /* GET_OUTPUT_INFO · ancho y alto */
+        { uint64_t a[10] = { h, 0, 0, 0, IOSB, IOC(34, 1), 0, 0, BUF, 100 };
+          chk(dave_nt_dispatch(&C, io, a, &o) == DAVE_STATUS_SUCCESS && iosb_info() == 100, "GET_OUTPUT_INFO llena la estructura entera");
+          int16_t wd; memcpy(&wd, gmem + 0x100 + 8, 2); chk(wd == 120, "120 columnas"); }
+        /* IS_UNIX es de Wine · en Windows no existe */
+        { uint64_t a[10] = { h, 0, 0, 0, IOSB, IOC(2, 0), 0, 0, 0, 0 };
+          chk(dave_nt_dispatch(&C, io, a, &o) == 0xC0000010u, "IS_UNIX (de Wine) es INVALID_DEVICE_REQUEST, como en Windows"); }
+        /* Otro handle no es la consola · sigue sin modelar */
+        { dave_handle_t ev = 0; dave_ht_create(&HT, DAVE_OBJ_FILE, 0, 0x7777, DAVE_GENERIC_READ, 0, &ev);
+          uint64_t a[10] = { ev, 0, 0, 0, IOSB, IOC(0, 1), 0, 0, BUF, 4 };
+          chk(dave_nt_dispatch(&C, io, a, &o) == DAVE_STATUS_NOT_IMPLEMENTED, "un archivo que no es la consola sigue NOT_IMPLEMENTED"); }
+        #undef IOC
     }
 
     printf("dave_io_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

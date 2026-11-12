@@ -73,6 +73,14 @@ static void     prep_header(sotfs_wal_record_t *r, uint16_t kind, uint64_t tx);
 static uint32_t g_attach_why[6];
 static uint32_t g_alias_named;
 static int      wal_try_compact(const char *why);
+/* LOS INODOS DE UNA SESION DE ATACANTE NO SE COMPACTAN.  Son de vida de sesion: se cosechan al desconectar, y sus
+ * operaciones ya no se escriben al WAL (backends_sotfs.c).  Pero la compactacion re-serializa el grafo ENTERO, y un
+ * inodo de sesion vivo en ese momento volvia en el arranque siguiente SIN dueño (la tabla de dueños esta en memoria):
+ * como BASE, visible para todos.  Medido: `/tmp/.bb` y `/root/.ash_history.15955.new` de una sesion de pentest
+ * aparecian en una VM recien arrancada, antes de que nadie entrara.  La tabla es de lucAs (sotfs_session.c); aca se
+ * la consulta por un simbolo debil para que sotfs no dependa de lucAs (los tests de host no la enlazan). */
+extern uint32_t lucas_sotfs_session_owner(int inode_id) __attribute__((weak));
+static int wal_inode_is_session(int id) { return lucas_sotfs_session_owner && lucas_sotfs_session_owner(id) != 0; }
 static uint64_t        g_wal_seq = 1;  /* v2 outer header seq counter · 0 reserved as end-of-log anomaly */
 static int             g_initialised;
 
@@ -160,6 +168,9 @@ static void wal_note_full(uint64_t cursor, uint32_t len, uint64_t cap, uint32_t 
 
 /* Public getter · PR 3-4 writer hooks use this rather than the file-static. */
 uint64_t sotfs_wal_cursor(void) { return g_wal_cursor; }
+/* Donde empieza el log vigente (la mitad activa, o la region entera en el formato legado).  Con sotfs_wal_cursor()
+ * delimita lo que hay que leer: lo que esta despues del cursor es de una generacion anterior. */
+uint64_t sotfs_wal_active_base(void) { return g_wal_base; }
 /* libsot · the WAL record sequence counter (== total records appended + 1) ·
  * read by `sotctl wal` for the deception-timeline status. */
 uint64_t sotfs_wal_seq(void) { return g_wal_seq; }
@@ -271,7 +282,7 @@ static void wal_tear_point(uint64_t seq)
          *
          * An orderly exit would flush, and the torn state would never reach the
          * disk -- which is the whole point. `cli; hlt` is privileged and would
-         * fault out of a seL4 userspace task, killing the box for a different
+         * fault out of a sotKernel userspace task, killing the box for a different
          * reason than the one under test. Spinning stops all further writes and
          * lets the gate kill QEMU on the marker above, which is the state a real
          * power cut leaves. */
@@ -386,6 +397,41 @@ static int wal_raw_frame(uint32_t kind, const void *pl, uint32_t len)
  * whole region including the half being written INTO, and reading frames out of
  * an area that is being overwritten reads garbage. So the scan stops where the
  * target half begins, and says how many frames that put out of reach. */
+/* LA CONFIGURACION PERSISTENTE NO COMPITE POR EL PRESUPUESTO.  Un registro CONFIG lleva el estado entero, asi que basta con los ULTIMOS: se llevan siempre, aparte del
+ * presupuesto de la historia.  Si compitieran con los demas (eventos de anomalia, mutaciones de procd, que son muchos mas), una persona fijada hace dias podria quedar
+ * entre lo que "no entro" y el siguiente reinicio volveria a la de fabrica sin avisar. */
+#define WAL_CONFIG_KEEP 4u
+#ifndef MUT_CONFIG_BUDGETED
+#define WAL_IS_NOT_CONFIG(k) ((k) != (uint32_t)SOTFS_WAL_KIND_CONFIG)
+#else
+#define WAL_IS_NOT_CONFIG(k) 1          /* MUTANTE: la configuracion compite con la historia por el presupuesto, como los demas registros no-FS */
+#endif
+static uint32_t wal_carry_config(uint64_t old_base, uint64_t safe_limit)
+{
+    uint8_t buf[sizeof(sotfs_wal_payload_config_t)];
+    uint32_t total = 0, seen = 0, carried = 0;
+    uint64_t off;
+    for (off = old_base; off + sizeof(sotfs_wal_v2_header_t) <= safe_limit; ) {
+        sotfs_wal_v2_header_t h;
+        if (g_storage.ops->read_block(g_storage.backend_state, off, &h, sizeof(h)) < 0) break;
+        if (h.seq == 0 || h.len < sizeof(h) || off + h.len > safe_limit) break;
+        if (h.kind == (uint32_t)SOTFS_WAL_KIND_CONFIG && h.len - sizeof(h) == sizeof(buf)) total++;
+        off += h.len;
+    }
+    const uint32_t skip = total > WAL_CONFIG_KEEP ? total - WAL_CONFIG_KEEP : 0;
+    for (off = old_base; off + sizeof(sotfs_wal_v2_header_t) <= safe_limit; ) {
+        sotfs_wal_v2_header_t h;
+        if (g_storage.ops->read_block(g_storage.backend_state, off, &h, sizeof(h)) < 0) break;
+        if (h.seq == 0 || h.len < sizeof(h) || off + h.len > safe_limit) break;
+        if (h.kind == (uint32_t)SOTFS_WAL_KIND_CONFIG && h.len - sizeof(h) == sizeof(buf) && seen++ >= skip &&
+            g_storage.ops->read_block(g_storage.backend_state, off + sizeof(h), buf, sizeof(buf)) >= 0 &&
+            sotfs_crc64(buf, sizeof(buf)) == h.crc64 && wal_raw_frame(h.kind, buf, sizeof(buf)) == 0)
+            carried++;
+        off += h.len;
+    }
+    return carried;
+}
+
 static void wal_carry_nonfs(uint64_t old_base, uint64_t safe_limit,
                             uint32_t *out_carried, uint32_t *out_dropped)
 {
@@ -402,6 +448,7 @@ static void wal_carry_nonfs(uint64_t old_base, uint64_t safe_limit,
         if (h.seq == 0 || h.len < sizeof(h) || off + h.len > safe_limit) break;
         if (h.kind >= (uint32_t)SOTFS_WAL_KIND_PROCD_MUT &&
             h.kind != (uint32_t)SOTFS_WAL_KIND_EPOCH &&
+            WAL_IS_NOT_CONFIG(h.kind) &&      /* la configuracion se conserva aparte, SIEMPRE (wal_carry_config) */
             h.kind != (uint32_t)SOTFS_WAL_KIND_CHECKPOINT)
             total += h.len;
         off += h.len;
@@ -416,6 +463,7 @@ static void wal_carry_nonfs(uint64_t old_base, uint64_t safe_limit,
         const uint32_t plen = h.len - (uint32_t)sizeof(h);
         if (h.kind >= (uint32_t)SOTFS_WAL_KIND_PROCD_MUT &&
             h.kind != (uint32_t)SOTFS_WAL_KIND_EPOCH &&
+            WAL_IS_NOT_CONFIG(h.kind) &&
             h.kind != (uint32_t)SOTFS_WAL_KIND_CHECKPOINT &&
             plen <= sizeof(buf)) {
             seen += h.len;
@@ -431,6 +479,9 @@ static void wal_carry_nonfs(uint64_t old_base, uint64_t safe_limit,
         }
         off += h.len;
     }
+#ifndef MUT_CONFIG_BUDGETED
+    carried += wal_carry_config(old_base, safe_limit);
+#endif
     *out_carried = carried;
     *out_dropped = dropped;
 }
@@ -460,11 +511,25 @@ int sotfs_wal_compact(void)
             g_compacting = 0; return -5;
         }
     }
+    /* Y EL RESTO DE LA MITAD.  Esta mitad tiene el log de hace DOS compactaciones, frames con seq y CRC validos.  Lo nuevo
+     * se escribe desde el principio y deja esa cola detras del cursor; como los registros del grafo miden todos lo mismo,
+     * el primer frame viejo queda alineado justo donde termina el nuevo y el replay lo aplicaba: un unlink o un create de
+     * otra epoca sobre el arbol vigente (tests/host: sotfs_wal_compact_unit, 2471 registros en vez de ~20).  El replay
+     * tambien corta donde el seq deja de crecer, para las imagenes que ya tienen esa cola. */
+    {
+        static const uint8_t zero[4096];
+        for (uint64_t o = nbase + sizeof(sotfs_wal_v2_header_t); o < nlimit; o += sizeof(zero)) {
+            const uint64_t n = nlimit - o < sizeof(zero) ? nlimit - o : sizeof(zero);
+            if (g_storage.ops->write_block(g_storage.backend_state, o, zero, (uint32_t)n) < 0) {
+                g_compacting = 0; return -5;
+            }
+        }
+    }
 
     g_wal_base = nbase; g_wal_limit = nlimit;
     g_wal_cursor = nbase + WAL_EPOCH_FRAME_BYTES;   /* epoch frame goes at nbase, last */
 
-    uint32_t recs = 0, inodes = 0;
+    uint32_t recs = 0, inodes = 0, skipped_session = 0;
     char path[SOTFS_WAL_NAME_BYTES];
     int rc = 0, i, b;
 
@@ -472,6 +537,7 @@ int sotfs_wal_compact(void)
     for (i = 0; i < SOTFS_MAX_INODES && rc == 0; ++i) {
         const sotfs_inode_t *in = &g->inodes[i];
         if (in->id == 0 || in->kind != SOTFS_KIND_DIR || in->id == g->root_id) continue;
+        if (wal_inode_is_session(in->id)) { skipped_session++; continue; }
         if (!wal_path_of(g, in->id, path, sizeof(path))) continue;
         sotfs_wal_record_t r;
         prep_header(&r, SOTFS_WAL_KIND_MKDIRP, 0);
@@ -488,6 +554,7 @@ int sotfs_wal_compact(void)
     for (i = 0; i < SOTFS_MAX_INODES && rc == 0; ++i) {
         const sotfs_inode_t *in = &g->inodes[i];
         if (in->id == 0 || in->kind != SOTFS_KIND_FILE) continue;
+        if (wal_inode_is_session(in->id)) { skipped_session++; continue; }
         if (!wal_path_of(g, in->id, path, sizeof(path))) continue;
         sotfs_wal_blkmap_ent_t ents[SOTFS_WAL_BLKMAP_PER_REC];
         uint32_t n = 0;
@@ -528,6 +595,7 @@ int sotfs_wal_compact(void)
         const sotfs_edge_t *e = &g->edges[i];
         if (e->id == 0 || e->child_id <= 0 || e->child_id > SOTFS_MAX_INODES) continue;
         if (g->inodes[e->child_id - 1].kind != SOTFS_KIND_FILE) continue;
+        if (wal_inode_is_session(e->child_id)) continue;
         int first = -1, j;
         for (j = 0; j < SOTFS_MAX_EDGES; ++j)
             if (g->edges[j].id != 0 && g->edges[j].child_id == e->child_id) { first = j; break; }
@@ -571,7 +639,8 @@ int sotfs_wal_compact(void)
     uint32_t carried = 0, cdropped = 0;
     {
         const uint64_t safe = (o_base < nbase && o_limit > nbase) ? nbase : o_limit;
-        wal_carry_nonfs(o_base, safe, &carried, &cdropped);
+        /* hasta el cursor: lo que sigue es de una generacion anterior y entraria al log nuevo con seq nuevo */
+        wal_carry_nonfs(o_base, safe < o_cur ? safe : o_cur, &carried, &cdropped);
     }
 
     /* THE EPOCH FRAME, LAST. Until it lands this half is not current. */
@@ -597,8 +666,8 @@ int sotfs_wal_compact(void)
 
     g_wal_half = other; g_wal_legacy = 0;
     printf("[wal] COMPACTED · gen=%lu half=%u · %u record(s) for %u inode(s) · "
-           "%u non-FS carried, %u aged out · %lu -> %lu bytes used\n",
-           (unsigned long)g_wal_gen, other, recs, inodes, carried, cdropped,
+           "%u non-FS carried, %u aged out, %u de sesion omitidos · %lu -> %lu bytes used\n",
+           (unsigned long)g_wal_gen, other, recs, inodes, carried, cdropped, skipped_session,
            (unsigned long)(o_cur - o_base),
            (unsigned long)(g_wal_cursor - g_wal_base));
     g_compacting = 0;
@@ -1022,6 +1091,12 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
      * and the summary line said "applied N" as if nothing had happened. */
     uint32_t failed = 0;
     uint64_t last_seq = 0;
+    /* EL LOG TERMINA DONDE EL SEQ DEJA DE CRECER.  Los seq son globales y cada frame lleva uno mayor que el anterior; un
+     * frame con uno menor es de una generacion vieja que quedo detras del ultimo (ver la compactacion).  La excepcion es
+     * el frame de EPOCA, que se escribe ULTIMO al principio de la mitad: lleva el seq mas alto de la compactacion y no
+     * entra en la cuenta.  max_seq es lo que sigue el contador al terminar. */
+    uint64_t max_seq = 0;
+    int stale = 0;
 
     while (off + sizeof(sotfs_wal_v2_header_t) <= cap) {
         sotfs_wal_v2_header_t hdr;
@@ -1030,6 +1105,11 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
         if (rc < 0) break;
         if (hdr.seq == 0 || hdr.len < sizeof(hdr)) break;  /* end of WAL · zeroed/unwritten slot */
         if (off + hdr.len > cap) break;
+        if (hdr.seq > max_seq) max_seq = hdr.seq;
+        if (hdr.kind != (uint32_t)SOTFS_WAL_KIND_EPOCH) {
+            if (last_seq && hdr.seq <= last_seq) { stale = 1; break; }
+        }
+        if (hdr.kind == (uint32_t)SOTFS_WAL_KIND_EPOCH) { off += hdr.len; continue; }
 
         /*  · skip non-FS kinds · PR 6 routes them to per-subsystem replays. */
         if (hdr.kind >= SOTFS_WAL_KIND_PROCD_MUT) {
@@ -1074,7 +1154,10 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
     /* Position the write cursor past the last good record · future
      * appends overwrite the partial / zeroed tail. */
     g_wal_cursor = off;
-    if (last_seq >= g_wal_seq) g_wal_seq = last_seq + 1;
+    if (max_seq >= g_wal_seq) g_wal_seq = max_seq + 1;
+    if (stale)
+        printf("[wal] replay · el log termina en seq=%lu · detras queda un log de una generacion anterior (ignorado; "
+               "la proxima compactacion lo borra)\n", (unsigned long)last_seq);
 
 #ifdef SOTOS_WAL_TEAR_NTH
     /* Arm the tear only on a virgin WAL · see wal_tear_point() for why. This
@@ -1219,6 +1302,7 @@ static const char *wal_kind_name(uint32_t kind) {
     case SOTFS_WAL_KIND_PROCD_MUT:   return "PROCD_MUT";
     case SOTFS_WAL_KIND_ANOMALY_EV:  return "ANOMALY";
     case SOTFS_WAL_KIND_SOTNET_SYNTH:return "SYNTH_NET";
+    case SOTFS_WAL_KIND_CONFIG:      return "CONFIG";
     case SOTFS_WAL_KIND_CHECKPOINT:  return "CHECKPOINT";
     default:                         return "OTHER";
     }
@@ -1244,7 +1328,7 @@ int sotfs_wal_export(char *buf, int cap, int max_records) {
      * is the tool the carry-forward in compaction exists to protect, so it had
      * better read what compaction actually wrote. */
     uint64_t off = g_wal_base;
-    const uint64_t end = g_wal_limit;
+    const uint64_t end = g_wal_cursor;   /* despues del cursor: otra generacion */
     int n = 0;
     while (off + sizeof(sotfs_wal_v2_header_t) <= end &&
            n < max_records && pos < cap - 96) {
@@ -1297,7 +1381,7 @@ uint64_t sotfs_wal_find_last_checkpoint(void) {
      * honest answer on a compacted half is 'the start of it'. */
     if (!g_initialised) return g_wal_base;
     uint64_t off = g_wal_base;
-    const uint64_t cap = g_wal_limit;
+    const uint64_t cap = g_wal_cursor;   /* despues del cursor: otra generacion */
     uint64_t last_ck = g_wal_base;
     while (off + sizeof(sotfs_wal_v2_header_t) <= cap) {
         sotfs_wal_v2_header_t hdr;
@@ -1621,6 +1705,36 @@ int sotfs_wal_log_procd_mut(const sotfs_wal_payload_procd_mut_t *p) {
                (unsigned)p->state, (unsigned long long)p->pledge_mask);
     }
     return rc;
+}
+
+int sotfs_wal_log_config(const sotfs_wal_payload_config_t *p) {
+    int rc = sotfs_wal_log_payload(SOTFS_WAL_KIND_CONFIG, p, sizeof(*p));
+    if (rc == 0)
+        printf("[wal] kind=config cfg_id=%lu persona=%lu egress=%lu (%s)\n", (unsigned long)p->cfg_id, (unsigned long)p->persona,
+               (unsigned long)p->egress, p->kind ? "revert" : "cambio");
+    return rc;
+}
+
+/* La ULTIMA configuracion persistente de la mitad VIGENTE del log.  Lee hasta el cursor; un registro con el CRC malo no cuenta. */
+int sotfs_wal_last_config(sotfs_wal_payload_config_t *out, uint32_t *total) {
+    uint32_t n = 0;
+    int found = -2;
+    uint64_t off;
+    if (!g_initialised || !out) return -22;
+    for (off = g_wal_base; off + sizeof(sotfs_wal_v2_header_t) <= g_wal_cursor; ) {
+        sotfs_wal_v2_header_t h;
+        if (g_storage.ops->read_block(g_storage.backend_state, off, &h, sizeof(h)) < 0) break;
+        if (h.seq == 0 || h.len < sizeof(h) || off + h.len > g_wal_cursor) break;
+        if (h.kind == (uint32_t)SOTFS_WAL_KIND_CONFIG && h.len - sizeof(h) == sizeof(*out)) {
+            sotfs_wal_payload_config_t p;
+            if (g_storage.ops->read_block(g_storage.backend_state, off + sizeof(h), &p, sizeof(p)) >= 0 && sotfs_crc64(&p, sizeof(p)) == h.crc64) {
+                *out = p; found = 0; n++;
+            }
+        }
+        off += h.len;
+    }
+    if (total) *total = n;
+    return found;
 }
 
 int sotfs_wal_log_anomaly_ev(const sotfs_wal_payload_anomaly_ev_t *p) {

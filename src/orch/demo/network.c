@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* DNS containment and an explicit HTTPS egress command. The DNS scenario
  * exercises only the local canary; HTTPS requires live connectivity. */
 #include <stdio.h>
@@ -51,6 +52,7 @@ egress_dns_run(orch_demo_context_t *demo,
 void
 orch_handle_egress_dns(orch_demo_context_t *demo)
 {
+    sot_msg_t _m = {0};
 	printf("[egress-dns] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;
@@ -59,12 +61,17 @@ orch_handle_egress_dns(orch_demo_context_t *demo)
 	    orch_program_load("dnsprobe", &elf, &sz, &src) != 0) {
 		printf(
 		    "[egress-dns] 'dnsprobe' not found in binstore/sotfs/CPIO · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
 	printf("[egress-dns] dnsprobe found via %s · %lu bytes\n", src, sz);
-	seL4_Reply(seL4_MessageInfo_new(
-	    0, 0, 0, 0)); /* unblock sotShell · run the sequence below */
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m); /* unblock sotShell · run the sequence below */
 
 	/* Tier-2 canary DNS is hermetic and completes without Internet access. */
 	/* Keep this name in sotnet/dns.c. A name outside the canary table
@@ -89,6 +96,7 @@ orch_handle_egress_dns(orch_demo_context_t *demo)
 void
 orch_handle_egress_http(orch_demo_context_t *demo)
 {
+    sot_msg_t _m = {0};
 	printf("[egress-http] handler START\n");
 	const void *e = NULL;
 	unsigned long s = 0;
@@ -97,12 +105,17 @@ orch_handle_egress_http(orch_demo_context_t *demo)
 	    orch_program_load("busybox", &e, &s, &sr) != 0) {
 		printf(
 		    "[egress-http] 'busybox' not found in binstore · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
 	printf("[egress-http] busybox found via %s · %lu bytes\n", sr, s);
-	seL4_Reply(seL4_MessageInfo_new(
-	    0, 0, 0, 0)); /* unblock sotShell · run below */
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m); /* unblock sotShell · run below */
 	if (demo->used[0]) {
 		printf("[egress-http] pool slot 0 busy · ABORT\n");
 		return;

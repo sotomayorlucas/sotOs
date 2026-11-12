@@ -49,7 +49,7 @@ Knobs APPLIED: governor=performance, **turbo OFF**, SMT siblings offline, `tasks
 
 1. **Trivial fast-path** (getpid/getppid/getuid/getgid/geteuid/getegid/gettid, single-thread,
    in-text, no pending signal): bypasses the per-syscall deception instrumentation AND the
-   `seL4_TCB_ReadRegisters` round-trip; frame reconstructed from the fault IPC MRs, resumed via
+   `sot_TCB_ReadRegisters` round-trip; frame reconstructed from the fault IPC MRs, resumed via
    the proven `WriteRegisters`+`Reply`. → ~36% for these syscalls.
 2. **Single-thread ReadRegisters elision** (ALL single-thread syscalls): reconstructs the
    register frame from the fault MR snapshot instead of `ReadRegisters`, keeping the full
@@ -57,7 +57,7 @@ Knobs APPLIED: governor=performance, **turbo OFF**, SMT siblings offline, `tasks
 
 ## Cost breakdown (the finding)
 
-The controlled A/B (extension on vs off, same binary) isolates `seL4_TCB_ReadRegisters` at
+The controlled A/B (extension on vs off, same binary) isolates `sot_TCB_ReadRegisters` at
 **~759 cyc (~4%)**.  The fast-path saves ~5,000 cyc, so the remaining **~4,200 cyc is the
 deception instrumentation** — anomaly scoring, the sotTrace syscall ring, and the RIP-in-text
 validation heuristic — NOT the microkernel fault/IPC/register mechanics.
@@ -84,7 +84,7 @@ DEFAULT OFF; bench result is garbage under a toggle, only the cycle delta counts
 **`T5_ELIDE_WRITEREGS` implementation note**: the seL4 SYSRETQ kernel exit path (taken when
 `registers[Error] == -1`, which handle_fastsyscall sets for every syscall entry) explicitly zeroes
 RSP before `sysretq`.  Only IRETQ correctly restores RSP from `registers[RSP]`.
-`seL4_TCB_WriteRegisters` triggers `Mode_postModifyRegisters` → `registers[Error] = 0`, forcing
+`sot_TCB_WriteRegisters` triggers `Mode_postModifyRegisters` → `registers[Error] = 0`, forcing
 IRETQ.  Skipping WriteRegisters entirely causes RSP=0 → VMFault at the first CALL after the loop.
 Fix: use `WriteRegisters(count=1)` (writes FaultIP only, triggers Mode_postModifyRegisters) +
 `Reply(length=0)`.  Delta (baseline(18) − elide(1)) measures marginal cost of 17 extra writes.
@@ -109,7 +109,7 @@ Reference: official baremetal run 20260628T132259Z reported baseline min=**8706*
 
 ### Conclusion
 
-Both `seL4_TCB_WriteRegisters` and `lucas_dispatch_call` contribute **< 1% each** to the
+Both `sot_TCB_WriteRegisters` and `lucas_dispatch_call` contribute **< 1% each** to the
 getpid fast-path latency.  The **seL4 fault round-trip is the irreducible ~99% floor**.
 
 This confirms: optimizing the orch-side C code (dispatch lookup, register writes) yields

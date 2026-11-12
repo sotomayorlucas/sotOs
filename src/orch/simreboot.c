@@ -4,7 +4,7 @@
  *
  *   Phase 1: checkpoint WAL · sotfs writes CHECKPOINT record + flush
  *   Phase 2: suspend Path D children · banner (see scope note below)
- *   Phase 3: free seL4 objects · banner (see scope note below)
+ *   Phase 3: free sotKernel objects · banner (see scope note below)
  *   Phase 4: respawn Path D children · banner (see scope note below)
  *   Phase 5: replay-apply WAL · re-run sotfs_wal_replay_apply()
  *
@@ -31,9 +31,10 @@
  * The function returns 0 on full success, negative on Phase 1 failure.
  */
 
+#include <sot/ipc.h>
 #include <stdio.h>
 #include <string.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
 #include <sotfs/wal.h>
 #include <sotfs/graph.h>
 #include <orch/proto.h>
@@ -92,16 +93,16 @@ int orch_simreboot_cascade(void)
 
     /* Phase 2 · suspend Path D children.
      *
-     * Scope-reduced: orch cannot seL4_TCB_Suspend its peers · those
+     * Scope-reduced: orch cannot sot_TCB_Suspend its peers · those
      * TCB caps live in root's CSpace.  A full PR 7 would route an IPC
      * to root here.  For now we yield once so any in-flight peer IPC
      * completes (a courteous "drain" before the conceptual teardown). */
     printf("[root] simreboot · phase 2/5 · suspend Path D children\n");
-    seL4_Yield();
+    sot_yield();
 
-    /* Phase 3 · free seL4 objects (sel4utils_destroy_process per child).
+    /* Phase 3 · free sotKernel objects (sotutils_destroy_process per child).
      * Scope-reduced: same root-ownership constraint as Phase 2. */
-    printf("[root] simreboot · phase 3/5 · free seL4 objects\n");
+    printf("[root] simreboot · phase 3/5 · free kernel objects\n");
 
     /* Phase 4 · respawn Path D children (re-run boot Phase 1+2 per peer).
      * Scope-reduced: respawn requires the destroy from Phase 3 first.

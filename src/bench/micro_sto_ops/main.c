@@ -9,31 +9,38 @@
  */
 
 #include "../bench_common.h"
-#include <sel4/sel4.h>
+#include <sot/types.h>
+#include <sot/ipc.h>
 #include <sto/protocol.h>
 #include <sto/cap_ext.h>
 #include <sto/status.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-static seL4_CPtr g_session_ep;
+static sot_cap_t g_session_ep;
 
 static uint64_t call_op(uint64_t op, uint64_t a0, uint64_t a1, uint64_t a2,
                          int nargs)
 {
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(op, 0, 0, nargs);
-    if (nargs >= 1) seL4_SetMR(0, a0);
-    if (nargs >= 2) seL4_SetMR(1, a1);
-    if (nargs >= 3) seL4_SetMR(2, a2);
-    info = seL4_Call(g_session_ep, info);
-    return seL4_GetMR(0);
+    sot_msg_t _m = {0};
+        sot_msg_init(&_m, 0);
+    if (nargs >= 1) sot_msg_set(&_m, 0, (uint64_t)(a0));
+    if (nargs >= 2) sot_msg_set(&_m, 1, (uint64_t)(a1));
+    if (nargs >= 3) sot_msg_set(&_m, 2, (uint64_t)(a2));
+    _m.label = op;
+    _m.len = nargs;
+    sot_msg_call(g_session_ep, &_m);
+    return sot_msg_get(&_m, 0);
 }
 
 static void send_rollback(uint64_t tx)
 {
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(STO_OP_ROLLBACK, 0, 0, 1);
-    seL4_SetMR(0, tx);
-    seL4_Send(g_session_ep, info);
+    sot_msg_t _m = {0};
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)(tx));
+    _m.label = STO_OP_ROLLBACK;
+    _m.len = 1;
+    sot_msg_send(g_session_ep, &_m);
 }
 
 static void measure_begin(uint64_t *samples)
@@ -202,19 +209,22 @@ static void measure_wrap(uint64_t *samples)
 
 static void measure_invoke(uint64_t *samples)
 {
-    bench_run_t run;
+    sot_msg_t _m = {0};
+        bench_run_t run;
     bench_run_init(&run, "invoke", samples, BENCH_MAX_SAMPLES);
     printf(",");
 
     /* Setup: begin a tx, wrap one obj, then invoke that cap repeatedly.
      * The cap stays LIVE while tx is ACTIVE under ACTIVE_OK mode. */
     uint64_t tx = call_op(STO_OP_BEGIN, 0, 0, 0, 0);
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(STO_OP_WRAP, 0, 0, 3);
-    seL4_SetMR(0, tx);
-    seL4_SetMR(1, 1234);
-    seL4_SetMR(2, STO_CAP_ACTIVE_OK);
-    info = seL4_Call(g_session_ep, info);
-    uint64_t wid = seL4_GetMR(1);
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)(tx));
+    sot_msg_set(&_m, 1, (uint64_t)(1234));
+    sot_msg_set(&_m, 2, (uint64_t)(STO_CAP_ACTIVE_OK));
+    _m.label = STO_OP_WRAP;
+    _m.len = 3;
+    sot_msg_call(g_session_ep, &_m);
+    uint64_t wid = sot_msg_get(&_m, 1);
 
     for (int i = 0; i < BENCH_WARMUP_ITERATIONS; ++i) {
         call_op(STO_OP_INVOKE, wid, 0, 0, 2);
@@ -236,9 +246,9 @@ int main(int argc, char *argv[])
 {
     if (argc < 2) {
         printf("[bench_sto_ops] no session cap · halting\n");
-        while (1) seL4_Yield();
+        while (1) sot_yield();
     }
-    g_session_ep = (seL4_CPtr)strtoul(argv[1], NULL, 10);
+    g_session_ep = (sot_cap_t)strtoul(argv[1], NULL, 10);
 
     static uint64_t samples[BENCH_MAX_SAMPLES];
 
@@ -258,10 +268,10 @@ int main(int argc, char *argv[])
 
     /* Isolation · signal orch on the done EP (argv[2]) · see micro_baseline. */
     if (argc >= 3) {
-        seL4_CPtr done_ep = (seL4_CPtr)strtoul(argv[2], NULL, 10);
-        if (done_ep) seL4_Send(done_ep, seL4_MessageInfo_new(0, 0, 0, 0));
+        sot_cap_t done_ep = (sot_cap_t)strtoul(argv[2], NULL, 10);
+        if (done_ep) { sot_msg_t _d; sot_msg_init(&_d, 0); sot_msg_send(done_ep, &_d); }
     }
 
-    while (1) seL4_Yield();
+    while (1) sot_yield();
     return 0;
 }

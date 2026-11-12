@@ -34,8 +34,9 @@ deterministic gate passes and, critically, the cross-cutting safety scan (no cra
 break-out fault, no resource exhaustion anywhere) is clean across every test. A few of
 the most timing-sensitive parts (the live-SSH break-out demo and the deep soak) run
 "green-on-real-hardware, warn-in-the-dev-sandbox" — they are verified on the operator's
-machine, and the break-out *containment* itself is additionally proven structurally by
-the verified microkernel model, not only by the live demo. Nothing is asserted by hand;
+machine, and the break-out *containment* itself rests on the capability isolation the
+kernel enforces, not only on the live demo (the kernel's checks are per module, at their
+declared levels; no whole-kernel proof is claimed). Nothing is asserted by hand;
 every claim is checked by a gate against an independent ground truth.
 
 ## The three properties we proved

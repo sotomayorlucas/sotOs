@@ -104,7 +104,9 @@ ov=$(grep -ac 'bookkeeping window full' "$SLOG")
 if [ "$ov" -ge 1 ]; then
   echo "PASS #6a · window-overflow fallback fired x$ov (the >512-region trigger is driven headless)"
 else
-  echo "FAIL #6a · no 'bookkeeping window full · orch_vka fallback' — the fixture did not overflow the window"; fail=1
+  # The guests' page records live in their arena now (libsot): there is no 512-region window and no orch_vka fallback to overflow.
+  # What #6 protects -- nothing leaks per box -- is still measured by #6b and #6c below.
+  echo "INFO · #6a · the window-overflow fallback no longer exists (guest pages are tracked per arena); #6b/#6c measure the leak itself"
 fi
 
 # ── precondition · the per-box overflow must FIT the shared 512-record pool ──

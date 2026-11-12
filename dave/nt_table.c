@@ -219,6 +219,16 @@ static dave_nt_entry_t g_tbl[] = {
     E("NtSetSystemInformation",    3, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtQueryPerformanceCounter", 2, DAVE_NT_STUB, DAVE_HOOK_TIMING),
 
+    /* K1 · LO QUE kernelbase PIDE AL ARRANCAR · los NLS (locale.nls, tablas de
+     * ordenacion, mayusculas, paginas de codigo, normalizacion) y el idioma.
+     * Son SYSINFO: el idioma y la configuracion regional son parte de la
+     * identidad de la maquina, y una politica puede querer cambiarlos. */
+    E("NtInitializeNlsFiles",      3, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+    E("NtGetNlsSectionPtr",        5, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+    E("NtQueryDefaultLocale",      2, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+    E("NtQueryDefaultUILanguage",  1, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+    E("NtQueryInstallUILanguage",  1, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+
     /* LAS DOS QUE NO SON SYSCALLS EN x64.
      *
      * Estan exportadas por ntdll, pero su implementacion es un `jmp` a codigo
@@ -330,6 +340,41 @@ static dave_nt_entry_t g_tbl[] = {
      * tools/dave-argc-check.py, igual que los 121 de arriba. */
     E("NtNotifyChangeKey",        10, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
     E("NtLoadKeyEx",               8, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    /* Los atomos GLOBALES y la hora del sistema · kernelbase los importa (GlobalAddAtom, SetSystemTime) y eran el stub
+     * NOT_IMPLEMENTED.  Implementados en dave/nt/atom.c: la tabla es una sola para todas las cajas, como en Windows. */
+    E("NtAddAtom",                 3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtFindAtom",                3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtDeleteAtom",              1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueryInformationAtom",    5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtSetSystemTime",           2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    /* las que kernelbase importa y no tenian fila (lote de syscalls de la etapa 4 · seguridad, jobs, archivos, registro, varias) */
+    E("NtAccessCheck",              8, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtPrivilegeCheck",           3, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtAllocateLocallyUniqueId",  1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQuerySecurityObject",      5, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
+    E("NtSetSecurityObject",        3, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
+    E("NtSetInformationToken",      4, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtFilterToken",              6, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtAdjustGroupsToken",        6, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtImpersonateAnonymousToken", 1, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtIsProcessInJob",           2, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtAssignProcessToJobObject", 2, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtQueryInformationJobObject", 5, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtSetInformationJobObject",  4, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtTerminateJobObject",       2, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtCancelSynchronousIoFile",  3, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
+    E("NtNotifyChangeDirectoryFile", 9, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
+    E("NtReadFileScatter",          9, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
+    E("NtWriteFileGather",          9, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
+    E("NtFlushWriteBuffer",         0, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtUnmapViewOfSectionEx",     3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtLoadKey",                  2, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtSaveKey",                  2, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtUnloadKey",                1, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtSetThreadExecutionState",  2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtSerializeBoot",            0, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtDrawText",                 1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtIsUILanguageComitted",     0, DAVE_NT_STUB, DAVE_HOOK_NONE),
 };
 
 #define NTBL_N (sizeof(g_tbl) / sizeof(g_tbl[0]))
@@ -440,6 +485,14 @@ uint32_t dave_nt_apply_hook(void *call_ctx, dave_hook_cat_t cat,
     return st;
 }
 void dave_nt_set_trace(dave_nt_trace_t t, void *s){ g_trace = t; g_sink = s; }
+
+/* El manejador registrado de un id (NULL si no hay) · para las Nt* que son variaciones de otra (scatter/gather sobre ReadFile/WriteFile,
+ * UnmapViewOfSectionEx sobre UnmapViewOfSection): llamar al mismo manejador es una sola implementacion del mismo hecho. */
+dave_nt_handler_t dave_nt_handler_of(uint16_t id)
+{
+    if (id == 0 || id > NTBL_N) return 0;
+    return g_handlers[id - 1];
+}
 
 int dave_nt_register(uint16_t id, dave_nt_handler_t fn)
 {

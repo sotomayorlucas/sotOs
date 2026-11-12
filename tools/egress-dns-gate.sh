@@ -81,7 +81,7 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
   && echo "PASS · dnsprobe recibio la IP controlada 10.0.2.15 (sin cable real)" \
   || { echo "FAIL · dnsprobe no recibio la IP del canario"; fail=1; }
 # EL ESLABON QUE ESTE GATE NO MIRABA: que la alerta LLEGUE al motor de
-# anomalia. El aviso viaja por un seL4_NBSend fire-and-forget, que entrega
+# anomalia. El aviso viaja por un sot_NBSend fire-and-forget, que entrega
 # solo si hay alguien bloqueado en el endpoint en ese instante; medido sobre el
 # probe del bootstrap, se pierde ~1 de cada 12 (docs/known-gaps.md §9i). Este es
 # el camino que pisaria un atacante, y hasta ahora nadie estaba contando su

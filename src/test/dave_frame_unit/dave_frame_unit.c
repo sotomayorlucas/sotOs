@@ -215,7 +215,7 @@ int main(void)
 
     grp("8 · DE PUNTA A PUNTA · un `syscall` crudo imprime por la consola");
     {
-        /* Esto es el camino que el goal pide entero, menos la capa de seL4:
+        /* Esto es el camino que el goal pide entero, menos la capa de sotKernel:
          * un binario que hace `syscall` con rax=8 para saltear los hooks de
          * userland termina en la MISMA implementacion de NtWriteFile que
          * habria alcanzado llamando a ntdll. */

@@ -28,14 +28,15 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
+#include <sot/ipc.h>
 #include <sotnet/tcp_conn.h>
 #include <orch/proto.h>
 #include <sotguard/event.h>
 
 /* Anomaly EP accessor lives in src/orch/sotbox_table.c · same pattern as
  * src/sotnet/sotnet.c's pre-commit hook (line 43). */
-extern seL4_CPtr orch_get_anomaly_ep(void);
+extern sot_cap_t orch_get_anomaly_ep(void);
 
 /* SG-NET Phase 2 · per-emit monotonic timestamp for sotGuard event bus.
  * sotguard_event_t.timestamp is documented as a monotonic counter, NOT
@@ -46,6 +47,8 @@ static uint64_t g_sg_tcp_open_ts = 0;
 
 void tcp_audit_open(struct tcp_conn *conn)
 {
+    sot_msg_t _m = {0};
+    uint64_t _len_reply = 0;
     if (conn == NULL) {
         return;
     }
@@ -60,7 +63,7 @@ void tcp_audit_open(struct tcp_conn *conn)
     printf("[tcp-audit] open · remote=%u.%u.%u.%u:%u local=:%u\n",
            rip[0], rip[1], rip[2], rip[3], rport_h, lport_h);
 
-    seL4_CPtr anomaly_ep = orch_get_anomaly_ep();
+    sot_cap_t anomaly_ep = orch_get_anomaly_ep();
     if (anomaly_ep != 0) {
         /* Pack ports as (remote_be << 16) | local_be · upper 16 = remote,
          * lower 16 = local.  Both stay in network byte order;
@@ -69,21 +72,24 @@ void tcp_audit_open(struct tcp_conn *conn)
         uint32_t ports_packed =
             ((uint32_t)rport_be << 16) | (uint32_t)lport_be;
 
-        seL4_SetMR(0, (seL4_Word)conn->origin_pid);  /* -2: per-sotbox attribution */
-        seL4_SetMR(1, ANOMALY_EV_TCP_OPEN);
-        seL4_SetMR(2, (seL4_Word)conn->remote_ip_be);
-        seL4_SetMR(3, (seL4_Word)ports_packed);
+        sot_msg_init(&_m, 0);
+
+        sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)conn->origin_pid));  /* -2: per-sotbox attribution */
+        sot_msg_set(&_m, 1, (uint64_t)(ANOMALY_EV_TCP_OPEN));
+        sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)conn->remote_ip_be));
+        sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)ports_packed));
 
         /* Synchronous · matches the graph_curvature / DNS anomaly events.
          * REPLY-DRIVEN promote: anomaly-ext returns the target tier in MR(0)
-         * (0 = audit-only).  It NO LONGER does seL4_Call(orch_ep, PROMOTE_TIER)
+         * (0 = audit-only).  It NO LONGER does sot_Call(orch_ep, PROMOTE_TIER)
          * — that re-entrant Call deadlocks when the connect originates inside
          * orch (e.g. a nested egress fault loop).  We apply the promotion here,
          * in the orch address space, with a plain function call. */
-        seL4_MessageInfo_t reply = seL4_Call(anomaly_ep,
-                  seL4_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 4));
-        int promote_tier = (seL4_MessageInfo_get_length(reply) > 0)
-                         ? (int)seL4_GetMR(0) : 0;
+        _m.label = ORCH_OP_ANOMALY_EVENT;
+        _m.len = 4;
+        sot_msg_call(anomaly_ep, &_m); _len_reply = _m.len;
+        int promote_tier = (_len_reply > 0)
+                         ? (int)sot_msg_get(&_m, 0) : 0;
         if (promote_tier > 0 && conn->origin_pid >= 1) {
             extern void orch_anomaly_apply_promote(uint32_t pid, int tier);
             orch_anomaly_apply_promote((uint32_t)conn->origin_pid, promote_tier);

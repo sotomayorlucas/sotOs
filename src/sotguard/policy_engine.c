@@ -16,9 +16,14 @@
  *     fits in static BSS; rule verdicts are written into a caller-owned
  *     sotguard_rule_result_t.
  *
- *   - The burst-write window is 1 ms = 1_000_000 ns of monotonic time.
- *     `last_write_ts == 0` means "no prior write seen"; the very first
- *     write therefore never extends the burst counter.
+ *   - Burst writes (H5): more than SG_BURST_THRESHOLD writes from one pid
+ *     inside a fixed window of SG_BURST_WINDOW_MS of CLOCK time, from the first
+ *     write of the window.  Timestamps are stamped by the bus
+ *     (sotguard_set_clock) and the window is converted with the ticks per ms
+ *     orch gives us.  The verdict fires once per window, on the write that
+ *     crosses the threshold.  Producer timestamps used to be per-site
+ *     counters (each write 1 "ns" after the previous one), so ANY eleven
+ *     writes in the life of a process were a burst.
  *
  *   - Recon scoring is additive across reads of sensitive paths:
  *     /etc/passwd and /proc/self/maps each contribute +5.  A score
@@ -91,9 +96,19 @@ static void sg_strcpy_bounded(char *dst, const char *src, size_t cap)
 
 static sotguard_pid_ctx_t g_ctxs[SOTGUARD_MAX_TRACKED_PIDS];
 
-/* Burst-write window: 1 ms in nanoseconds. */
-#define SG_BURST_WINDOW_NS    1000000ULL
+/* Burst-write window, in ms of the bus clock.  It was 1 ms, never measured:
+ * one write served to a guest costs ~2.2 ms on seL4 (debug kernel, KVM;
+ * tools/sotguard-burst-gate.py), so eleven never fit and the rule could not
+ * fire.  10 in 100 ms = more than 100 writes/s sustained. */
+#define SG_BURST_WINDOW_MS    100u
 #define SG_BURST_THRESHOLD    10u
+
+static uint64_t g_ticks_per_ms;
+
+void sotguard_engine_set_ticks_per_ms(uint64_t ticks)
+{
+    g_ticks_per_ms = ticks;
+}
 #define SG_RECON_THRESHOLD    3u
 #define SG_CANARY_READ_THRESHOLD    2u
 #define SG_RECON_INCREMENT    5u
@@ -104,7 +119,7 @@ void sotguard_engine_init(void)
         g_ctxs[i].pid           = 0;
         g_ctxs[i].recon_score   = 0;
         g_ctxs[i].burst_writes  = 0;
-        g_ctxs[i].last_write_ts = 0;
+        g_ctxs[i].burst_start_ts = 0;
         g_ctxs[i].canary_reads   = 0;
         g_ctxs[i].in_use        = 0;
         g_ctxs[i].pad[0]        = 0;
@@ -133,7 +148,7 @@ static sotguard_pid_ctx_t *get_or_alloc_ctx(uint32_t pid)
             g_ctxs[i].pid           = pid;
             g_ctxs[i].recon_score   = 0;
             g_ctxs[i].burst_writes  = 0;
-            g_ctxs[i].last_write_ts = 0;
+            g_ctxs[i].burst_start_ts = 0;
             g_ctxs[i].canary_reads   = 0;
             g_ctxs[i].in_use        = 1;
             return &g_ctxs[i];
@@ -152,7 +167,7 @@ void sotguard_engine_reset_pid(uint32_t pid)
             g_ctxs[i].pid           = 0;
             g_ctxs[i].recon_score   = 0;
             g_ctxs[i].burst_writes  = 0;
-            g_ctxs[i].last_write_ts = 0;
+            g_ctxs[i].burst_start_ts = 0;
             g_ctxs[i].canary_reads   = 0;
             g_ctxs[i].in_use        = 0;
             return;
@@ -239,17 +254,24 @@ int sotguard_engine_eval(const sotguard_event_t *ev,
     }
 
     case SG_EV_FS_WRITE: {
+        uint64_t window = g_ticks_per_ms * SG_BURST_WINDOW_MS;
         uint64_t now = ev->timestamp;
-        if (ctx->last_write_ts != 0 &&
-            (now - ctx->last_write_ts) < SG_BURST_WINDOW_NS) {
+        if (window == 0) {
+            break;                      /* no clock: cannot measure a burst */
+        }
+#ifdef MUT_NO_WINDOW
+        window = UINT64_MAX;            /* count writes, ignore time */
+#endif
+        if (ctx->burst_writes != 0 && now >= ctx->burst_start_ts &&
+            now - ctx->burst_start_ts < window) {
             if (ctx->burst_writes < UINT32_MAX) {
                 ctx->burst_writes += 1;
             }
         } else {
             ctx->burst_writes = 1;
+            ctx->burst_start_ts = now;
         }
-        ctx->last_write_ts = now;
-        if (ctx->burst_writes > SG_BURST_THRESHOLD) {
+        if (ctx->burst_writes == SG_BURST_THRESHOLD + 1) {
             fill_verdict(out, SG_RULE_BURST_WRITES, ctx->pid, 1,
                          "burst-writes");
             return 1;

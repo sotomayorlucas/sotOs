@@ -1,3 +1,5 @@
+#include <lucas/gt.h>
+#include <sot/ipc.h>
 /*
  * sotOs · LUCAS · the one implementation of "resume a parked thread".
  *
@@ -8,8 +10,9 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-void lucas_park_resume(seL4_CPtr tcb, seL4_CPtr reply_cap, int64_t retval)
+void lucas_park_resume(sot_cap_t tcb, sot_cap_t reply_cap, int64_t retval)
 {
+    sot_msg_t _m = {0};
     /* Invoking cptr 0 is a fault, not an error return, so a caller that lost
      * track of its thread or its cap must not reach the kernel.  This is a
      * quiet no-op on the cap and a loud one on the TCB: a missing reply cap
@@ -23,13 +26,13 @@ void lucas_park_resume(seL4_CPtr tcb, seL4_CPtr reply_cap, int64_t retval)
     }
     if (reply_cap == 0) return;
 
-    seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(tcb, false, 0, 18, &regs) == 0) {
+    sot_UserContext regs;
+    if (gt_read_regs(tcb, 18, &regs) == 0) {
         /* The x86-64 sysret contract, in full.  rax carries the syscall's
          * return value; rip advances past the two-byte `syscall`; sysret
          * restores rip from rcx and rflags from r11, so both must be reloaded
          * or the thread resumes at whatever those happened to hold. */
-        regs.rax  = (seL4_Word)retval;
+        regs.rax  = (sot_word_t)retval;
         regs.rip += 2;
         regs.rcx  = regs.rip;
         regs.r11  = regs.rflags;
@@ -38,7 +41,10 @@ void lucas_park_resume(seL4_CPtr tcb, seL4_CPtr reply_cap, int64_t retval)
                (unsigned long)tcb, (unsigned long)regs.rax,
                (unsigned long)regs.rip);
 #endif
-        seL4_TCB_WriteRegisters(tcb, false, 0, 18, &regs);
+        gt_write_regs(tcb, 18, &regs);
     }
-    seL4_Send(reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_send(reply_cap, &_m);
 }

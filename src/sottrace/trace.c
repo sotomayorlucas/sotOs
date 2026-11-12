@@ -1,4 +1,5 @@
-/* sotOs · sottrace · ring + non-blocking emit + consumers. seL4-free. */
+/* sotOs · sottrace · ring + non-blocking emit + consumers. sotKernel-free. */
+#include <sot/io.h>
 #include <sottrace/trace.h>
 #include <stdint.h>
 #include <string.h>
@@ -9,7 +10,7 @@ int g_trace_live = 0;
 int g_trace_to_fb = 0;   /* live drain also renders the clean dashboard to the framebuffer */
 int g_orch_quiet = 0;    /* v2.9 · suppress the per-packet/syscall/mmap debug firehose (operator `watch`) */
 
-/* Optional framebuffer sink for the dashboard feed.  trace.c stays seL4-/orch-free
+/* Optional framebuffer sink for the dashboard feed.  trace.c stays sotKernel-/orch-free
  * (so the host unit test links): orch registers a sink that paints the line to the
  * framebuffer console.  NULL → no fb render (host test, or before registration). */
 static void (*g_trace_fb_sink)(const char *line) = 0;
@@ -26,7 +27,7 @@ int  sottrace_has_text_sink(void) { return g_trace_text_sink != 0; }
 
 static void sottrace_emit_line(const char *line) {
     if (g_trace_text_sink) g_trace_text_sink(line);
-    else printf("%s\n", line);   /* default · COM1 (orch stdio → seL4_DebugPutChar) */
+    else printf("%s\n", line);   /* default · COM1 (orch stdio → sot_putc) */
 }
 
 /* TSC cycle clock. The =A form bootstrap.c uses is 32-bit (EAX:EDX); use the
@@ -49,9 +50,39 @@ static inline uint64_t sottrace_rdtsc(void) {
 #endif
 
 static sottrace_ring_t g_trace_rings[SOTTRACE_NRINGS];
+
+/* El tier de la caja que emitio cada entrada, tomado al publicarla.  Va
+ * aparte del evento (que tiene que seguir midiendo 96 B) y solo lo lee el
+ * grafo: sin esto el grafo buscaba un SG_EV_TIER_ASSIGN del pid, que no
+ * existe para una caja que NACE en Tier 2 (la shell del atacante), y la
+ * mostraba en tier 0. */
+static uint8_t g_trace_tier[SOTTRACE_NRINGS][SOTTRACE_RING_N];
+
+/* orch la reemplaza (sotbox_table.c): el tier vigente de la caja en esa
+ * ranura.  Ring == ranura; el ring del sistema no tiene caja. */
+__attribute__((weak)) int sottrace_slot_tier(int slot) { (void)slot; return 0; }
 static uint64_t        g_trace_tail[SOTTRACE_NRINGS];   /* live-drain owned cursors */
-static uint64_t __attribute__((unused))
-                       g_trace_seq = 0;         /* global monotonic order · no reader yet */
+/* ── CAUSALIDAD · el id propio y el ultimo evento de cada conexion ───────────────────────────────────────────────
+ *
+ * `g_trace_seq` estaba declarado `unused` con el comentario «no reader yet»: existia el contador y no lo usaba
+ * nadie, asi que el evento salia sin id y sin padre. Ahora es la fuente de ids. Arranca en 0 y se PRE-incrementa,
+ * o sea que el primer id es 1 y el 0 queda libre para significar «sin padre».
+ *
+ * La tabla de ultimos es de mapeo directo por `conn_id` y guarda el conn_id en la ranura para DETECTAR la colision:
+ * dos conexiones vivas cuyos ids difieran en un multiplo de SOTTRACE_CONN_SLOTS caerian en la misma ranura, y
+ * encadenar una a la otra seria peor que no encadenar nada -- cruzaria dos conversaciones distintas. Cuando pasa, la
+ * cadena de la conexion desalojada se corta (su proximo evento queda sin padre) y se CUENTA: una cadena cortada en
+ * silencio es justo lo que hace que un grafo mienta. 64 ranuras porque una sesion de honeypot tiene un puñado de
+ * conexiones, y la tabla entra en 1 KiB. */
+#define SOTTRACE_CONN_SLOTS 64u
+static uint64_t g_trace_seq;                    /* fuente de ids · 0 nunca es un id valido */
+static struct { uint16_t conn; uint64_t last; } g_conn_last[SOTTRACE_CONN_SLOTS];
+static uint64_t g_conn_chain_breaks;            /* cadenas cortadas por colision de ranura */
+/* La conexion de cada celda · lo que el emisor no dice, lo pone la celda: solo 8 de los 19 emisores llevan
+ * `conn_id`, asi que sin esto los eventos que importan (archivos, syscalls, el canario) saldrian sin conexion y la
+ * cadena solo tendria los de red.  Lo setea orch desde `cow_session`, que ES el conn_id de la sesion SSH. */
+static uint16_t g_slot_conn[SOTTRACE_NRINGS];
+static uint8_t  g_slot_os[SOTTRACE_NRINGS];      /* SOTGUARD_OS_*: 0 = Linux · lo sella stamp_causal, junto con la conexion */
 
 /* Map any slot to a valid ring index; out-of-range → system ring. */
 static int ring_of(int slot) {
@@ -69,6 +100,9 @@ static int sottrace_event_is_critical(uint16_t type) {
     case SG_EV_FORKBOMB_QUARANTINED:
     case SG_EV_DNS_LOOKUP:
     case SG_EV_NET_CONNECT:
+    /* Un sondeo del entorno es de los que NO pueden perderse en una inundacion: llega poquisimo y vale mucho
+     * (quien pregunta por el hipervisor es un humano o un agente, no una carga normal). */
+    case SG_EV_ENV_PROBE:
         return 1;
     default:
         return 0;
@@ -136,7 +170,7 @@ static void sottrace_snapshot_insert(sotguard_event_t *out, uint32_t max,
 
 /* SPSC publish (procd_event_publish pattern): RELAXED-load head, write the
  * entry, RELEASE-store head+1 so a reader sees the payload before the bump.
- * NO printf/malloc/lock/seL4_Call/WAL — this is the mid-fault-safe invariant. */
+ * NO printf/malloc/lock/sot_Call/WAL — this is the mid-fault-safe invariant. */
 /* Fold one event into the chain.  Twelve 64-bit words, not 96 bytes: this runs
  * on every trace event including the per-syscall flood, and ring_publish is the
  * mid-fault-safe path -- no printf, no allocation, no lock, and no loop long
@@ -196,8 +230,52 @@ void sottrace_forensic_integrity(int ring_idx, uint64_t *emitted,
     if (chain_evicted) *chain_evicted = f->chain_evicted;
 }
 
-static void ring_publish(int ring_idx, const sotguard_event_t *ev) {
+/* Le pone al evento su conexion (si el emisor no la dijo), su id y su padre.  Corre dentro de ring_publish, que es
+ * el camino seguro-en-media-falta: solo aritmetica sobre arrays, sin printf, sin reserva, sin lock. */
+static void stamp_causal(int ring_idx, sotguard_event_t *ev) {
+    if (ev->conn_id == 0 && ring_idx >= 0 && ring_idx < SOTTRACE_NRINGS)
+        ev->conn_id = g_slot_conn[ring_idx];
+    if (ev->os == SOTGUARD_OS_LINUX && ring_idx >= 0 && ring_idx < SOTTRACE_NRINGS)
+        ev->os = g_slot_os[ring_idx];          /* la personalidad la pone la CELDA, no el emisor; ANTES del fold, que cubre todo el evento */
+    /* ATOMICO · si dos hilos emiten a la vez, un `++` comun les puede dar el MISMO id y el grafo se corrompe en
+     * silencio (dos eventos distintos con un solo nodo).  Cuesta un `lock xadd`.  No se pudo demostrar que orch
+     * emita desde un solo hilo (sotnet_poll se llama desde el loop principal y desde fault_loop.c), asi que no se
+     * apuesta a eso para los ids.  La TABLA DE ULTIMOS de abajo si lo supone: dos hilos sobre la misma conexion
+     * podrian perder un enlace (no cruzarlo), y eso queda anotado en docs/management-plane.md. */
+    ev->id = __atomic_add_fetch(&g_trace_seq, 1, __ATOMIC_RELAXED);
+    if (ev->conn_id == 0) {
+        ev->parent = 0;                 /* sin conexion no hay cadena · no se le inventa un padre */
+        return;
+    }
+    unsigned i = (unsigned)ev->conn_id & (SOTTRACE_CONN_SLOTS - 1u);
+    if (g_conn_last[i].conn == ev->conn_id) {
+        ev->parent = g_conn_last[i].last;
+    } else {
+        if (g_conn_last[i].conn != 0)
+            g_conn_chain_breaks++;      /* otra conexion ocupaba la ranura: su cadena se corta, y se cuenta */
+        ev->parent = 0;                 /* primero de esta conexion */
+        g_conn_last[i].conn = ev->conn_id;
+    }
+    g_conn_last[i].last = ev->id;
+}
+
+void sottrace_set_slot_os(int slot, unsigned os) {
+    int r = ring_of(slot);
+    if (r >= 0 && r < SOTTRACE_NRINGS)
+        g_slot_os[r] = (uint8_t)(os <= SOTGUARD_OS_MACOS ? os : SOTGUARD_OS_LINUX);
+}
+
+void sottrace_set_slot_conn(int slot, uint16_t conn_id) {
+    int r = ring_of(slot);
+    if (r >= 0 && r < SOTTRACE_NRINGS)
+        g_slot_conn[r] = conn_id;
+}
+
+uint64_t sottrace_conn_chain_breaks(void) { return g_conn_chain_breaks; }
+
+static void ring_publish(int ring_idx, sotguard_event_t *ev) {
     sottrace_ring_t *r = &g_trace_rings[ring_idx];
+    stamp_causal(ring_idx, ev);         /* ANTES del fold: el id y el padre son parte de lo que la cadena protege */
     /* Aditivo: el ring general sigue recibiendo todo, sin cambios. El forense
      * recibe ademas lo que no es caudal, para que el material no dependa de
      * cuantas syscalls hizo el invitado. */
@@ -220,6 +298,8 @@ static void ring_publish(int ring_idx, const sotguard_event_t *ev) {
         r->chain_evicted = sottrace_chain_fold(
             r->chain_evicted, &r->entries[head & (SOTTRACE_RING_N - 1)]);
     r->entries[head & (SOTTRACE_RING_N - 1)] = *ev;   /* POD struct copy */
+    g_trace_tier[ring_idx][head & (SOTTRACE_RING_N - 1)] =
+        ring_idx == SOTTRACE_SYS_RING ? 0 : (uint8_t)sottrace_slot_tier(ring_idx);
     if (sottrace_event_is_critical(ev->type)) {
         r->critical_latest = *ev;
         r->critical_valid = 1;
@@ -263,6 +343,51 @@ void trace_emit_tier(int slot, uint32_t synthetic_pid, uint32_t old_tier,
     ev.timestamp = sottrace_rdtsc();
     ev.detail.tier.old_tier = old_tier;
     ev.detail.tier.new_tier = new_tier;
+    ring_publish(ring_of(slot), &ev);
+}
+
+void trace_emit_env_probe(int slot, uint32_t synthetic_pid, uint32_t rdtsc,
+                          uint32_t cpuid) {
+    sotguard_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.pid = synthetic_pid;
+    ev.type = SG_EV_ENV_PROBE;
+    ev.timestamp = sottrace_rdtsc();
+    ev.detail.probe.rdtsc = rdtsc;
+    ev.detail.probe.cpuid = cpuid;
+    ring_publish(ring_of(slot), &ev);
+}
+
+void trace_emit_proc_spawn(int slot, uint32_t parent_pid, uint32_t child_pid, int synth) {
+    sotguard_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.pid = parent_pid;
+    ev.type = SG_EV_PROC_SPAWN;
+    ev.timestamp = sottrace_rdtsc();
+    ev.detail.spawn.child_pid = child_pid;
+    ev.detail.spawn.synth = synth ? 1u : 0u;
+    ring_publish(ring_of(slot), &ev);
+}
+
+void trace_emit_dave_prov(int slot, uint32_t synthetic_pid, uint64_t dseq, uint32_t nt_id, uint32_t pred, uint32_t objkind,
+                          uint32_t status, uint64_t object, uint64_t capset, uint64_t extra, uint32_t npid, uint32_t tid, uint64_t plost) {
+    sotguard_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.pid = synthetic_pid;
+    ev.type = SG_EV_DAVE_PROV;
+    ev.timestamp = sottrace_rdtsc();
+    ev.detail.dprov.dseq = dseq;
+    ev.detail.dprov.nt_id = (uint16_t)nt_id;
+    ev.detail.dprov.pred = (uint8_t)pred;
+    ev.detail.dprov.objkind = (uint8_t)objkind;
+    ev.detail.dprov.status = status;
+    ev.detail.dprov.object = object;
+    ev.detail.dprov.capset = capset;
+    ev.detail.dprov.extra = extra;
+    ev.detail.dprov.npid = npid;
+    ev.detail.dprov.tid = tid;
+    ev.detail.dprov.plost = plost;
+    ev.os = SOTGUARD_OS_WINDOWS;          /* la procedencia de daVE es, por definicion, de una personalidad Windows (la celda tambien lo sella) */
     ring_publish(ring_of(slot), &ev);
 }
 
@@ -326,6 +451,23 @@ void trace_emit_response_profile(int slot, uint16_t conn_id, uint16_t local_port
     ev.detail.net.port_be = local_port;        /* host-order local port, stored as-is */
     ev.detail.net.len = reply_len;             /* bytes served back to the adversary */
     ring_publish(ring_of(slot), &ev);
+}
+/* La huella del cliente SSH · por conn_id, al anillo del sistema como la cadencia (net-synth no tiene sotbox). */
+void trace_emit_ssh_client(uint16_t conn_id, const uint8_t *fp, uint32_t len) {
+    if (!fp || len < 80) return;
+    sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.type = SG_EV_SSH_CLIENT;
+    ev.conn_id = conn_id; ev.timestamp = sottrace_rdtsc();
+    ev.detail.sshcli.flags = fp[0];
+    ev.detail.sshcli.cols  = (uint16_t)(fp[2] | (fp[3] << 8));
+    ev.detail.sshcli.rows  = (uint16_t)(fp[4] | (fp[5] << 8));
+    ev.detail.sshcli.dsr   = (uint16_t)(fp[6] | (fp[7] << 8));
+    ev.detail.sshcli.winch = (uint16_t)(fp[8] | (fp[9] << 8));
+    ev.detail.sshcli.dsrq  = (uint16_t)(fp[10] | (fp[11] << 8));
+    memcpy(ev.detail.sshcli.hassh, fp + 12, 16);
+    memcpy(ev.detail.sshcli.term, fp + 28, 15);
+    memcpy(ev.detail.sshcli.version, fp + 44, 35);
+    ring_publish(ring_of(-1), &ev);
 }
 /* Hito 1 · one attacker input LINE and the shape of how it was typed.  Keyed by
  * conn_id only (the cadence aggregator has no sotbox slot), so it rides the
@@ -488,6 +630,21 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
                 (unsigned long long)e->timestamp, e->pid,
                 e->detail.tier.old_tier, e->detail.tier.new_tier);
             break;
+        case SG_EV_PROC_SPAWN:
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u SPAWN child=%u%s",
+                (unsigned long long)e->timestamp, e->pid, e->detail.spawn.child_pid,
+                e->detail.spawn.synth ? " (fantasma)" : "");
+            break;
+        case SG_EV_DAVE_PROV:
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u PROV  nt=%u pred=%u obj=%llx",
+                (unsigned long long)e->timestamp, e->pid, e->detail.dprov.nt_id, e->detail.dprov.pred,
+                (unsigned long long)e->detail.dprov.object);
+            break;
+        case SG_EV_ENV_PROBE:
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u PROBE rdtsc=%u cpuid=%u",
+                (unsigned long long)e->timestamp, e->pid,
+                e->detail.probe.rdtsc, e->detail.probe.cpuid);
+            break;
         case SG_EV_LIFECYCLE_STATE:
             snprintf(buf, n, "[sottrace] tsc=%llu pid=%u STATE  %u->%u",
                 (unsigned long long)e->timestamp, e->pid,
@@ -572,6 +729,14 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
                 (unsigned long long)e->timestamp, e->conn_id, e->detail.fs.path,
                 e->detail.fs.bytes ? "landed on decoy" : "refused");
             break;
+        case SG_EV_SSH_CLIENT: {
+            char hx[33]; for (int i = 0; i < 16; ++i) snprintf(hx + 2 * i, 3, "%02x", e->detail.sshcli.hassh[i]);
+            snprintf(buf, n, "[sottrace] tsc=%llu conn=%u SSH_CLIENT %s hassh=%s term=%s %ux%u dsr=%u/%u winch=%u%s%s%s",
+                (unsigned long long)e->timestamp, e->conn_id, e->detail.sshcli.version, hx, e->detail.sshcli.term,
+                e->detail.sshcli.cols, e->detail.sshcli.rows, e->detail.sshcli.dsr, e->detail.sshcli.dsrq, e->detail.sshcli.winch,
+                (e->detail.sshcli.flags & SOT_SSHCLI_F_PTY) ? " pty" : "", (e->detail.sshcli.flags & SOT_SSHCLI_F_EXEC) ? " exec" : "",
+                (e->detail.sshcli.flags & SOT_SSHCLI_F_FINAL) ? " final" : "");
+            break; }
         case SG_EV_INPUT_CADENCE:
             snprintf(buf, n, "[sottrace] tsc=%llu conn=%u INPUT_LINE bytes=%llu span=%llu "
                              "maxgap=%llu idle=%llu bs=%u flags=0x%x",
@@ -607,24 +772,93 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
  */
 int g_trace_json = 0;
 
+/* El bloque `metadata` del sobre, en UN sitio: lo usan el serializador de eventos y los avisos del canal.  Un %llu: el
+ * id propio (`metadata.uid`). */
+#define OCSF_METADATA \
+    "\"metadata\":{\"uid\":%llu,\"version\":\"1.3.0\",\"product\":{\"name\":\"sotOS\"," \
+    "\"vendor_name\":\"BASE4\",\"feature\":{\"name\":\"sottrace\"}}}"
+
+/* Un AVISO del canal de auditoria: algo que el pipe quiere decir de si mismo, no un evento del invitado.  Va como
+ * JSON valido (clase 0, `sot_kind` 0) para que el flujo NDJSON sea PURO: antes el aviso de perdida y el ancla de
+ * reloj salian como texto plano, y el ancla ni siquiera salia por este canal (printf a COM1), asi que quien leia solo
+ * el archivo de auditoria no podia fijar la hora.  `extra` es un fragmento `,"k":v` ya formateado. */
+__attribute__((format(printf, 7, 8)))
+static void notice_json(char *buf, size_t n, unsigned act, const char *aname, unsigned sev, uint64_t tsc,
+                        const char *extra, ...) {
+    char tail[96];
+    tail[0] = '\0';
+    if (extra) {
+        va_list ap;
+        va_start(ap, extra);
+        vsnprintf(tail, sizeof tail, extra, ap);
+        va_end(ap);
+    }
+    snprintf(buf, n,
+             "{\"class_uid\":0,\"class_name\":\"Base Event\",\"activity_id\":%u,\"activity_name\":\"%s\","
+             "\"category_uid\":0,\"type_uid\":%u,\"severity_id\":%u," OCSF_METADATA ","
+             "\"actor\":{\"process\":{\"pid\":0}},"
+             "\"unmapped\":{\"tsc\":%llu,\"sot_kind\":0,\"conn_id\":0,\"parent_uid\":0%s}}",
+             act, aname, act, sev, (unsigned long long)__atomic_add_fetch(&g_trace_seq, 1, __ATOMIC_RELAXED),
+             (unsigned long long)tsc, tail);
+}
+
 /* Append `src` JSON-escaped, reading at most `cap` bytes of a possibly
  * unterminated fixed char array.  Truncates rather than overflowing. */
+/* Cuantos bytes mide la secuencia UTF-8 BIEN FORMADA que empieza en s[i], o 0 si no lo es.  Estricta: rechaza los
+ * continuadores sueltos, los largos no minimales (C0/C1, E0 80..9F, F0 80..8F), los sustitutos (U+D800..DFFF) y lo
+ * que pase de U+10FFFF -- que es lo que RFC 3629 llama no valido, y lo que un parser estricto va a rechazar. */
+static size_t j_u8len(const unsigned char *s, size_t i, size_t cap) {
+    unsigned char c = s[i];
+    size_t need, k;
+    uint32_t cp;
+    if (c < 0x80) return 1;
+    if      (c >= 0xC2 && c <= 0xDF) { need = 2; cp = c & 0x1Fu; }
+    else if (c >= 0xE0 && c <= 0xEF) { need = 3; cp = c & 0x0Fu; }
+    else if (c >= 0xF0 && c <= 0xF4) { need = 4; cp = c & 0x07u; }
+    else return 0;
+    if (i + need > cap) return 0;
+    for (k = 1; k < need; ++k) {
+        if ((s[i + k] & 0xC0u) != 0x80u) return 0;      /* incluye el NUL: 0x00 & 0xC0 != 0x80 */
+        cp = (cp << 6) | (s[i + k] & 0x3Fu);
+    }
+    if (need == 3 && (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu))) return 0;
+    if (need == 4 && (cp < 0x10000u || cp > 0x10FFFFu)) return 0;
+    return need;
+}
+
+/* Append `src` as the BODY of a JSON string (no surrounding quotes), reading at most `cap` bytes of a possibly
+ * unterminated fixed char array.  Truncates rather than overflowing.
+ *
+ * Lo que sale es SIEMPRE un string JSON valido Y UTF-8 valido, sea lo que sea que el atacante haya puesto en un
+ * nombre de archivo o de dominio: comillas, barras y bytes de control se escapan; una secuencia UTF-8 bien formada
+ * pasa tal cual (un archivo llamado «café» se lee «café», no mojibake); y un byte que NO forma UTF-8 valido --
+ * legal en Linux, y lo primero que prueba quien quiere romper un parser -- sale como U+FFFD.  Se pierde el valor
+ * del byte; a cambio la linea nunca deja de ser JSON.  El peor caso por byte de entrada son 6 bytes de salida
+ * (`\u0001`, `\ufffd`), el mismo que ya cubria SOTTRACE_JSON_LINE_MAX. */
 static void j_str(char *buf, size_t n, size_t *off, const char *src, size_t cap) {
-    for (size_t i = 0; i < cap && src[i]; ++i) {
-        unsigned char c = (unsigned char)src[i];
+    const unsigned char *u = (const unsigned char *)src;
+    size_t i = 0;
+    while (i < cap && u[i]) {
+        unsigned char c = u[i];
         char esc[8];
         const char *rep = esc;
-        size_t rl;
+        size_t rl, adv = 1;
         if (c == '"')       { rep = "\\\""; rl = 2; }
         else if (c == '\\') { rep = "\\\\"; rl = 2; }
         else if (c < 0x20 || c == 0x7F) {
             int w = snprintf(esc, sizeof(esc), "\\u%04x", c);
             rl = (w > 0) ? (size_t)w : 0;
-        } else { esc[0] = (char)c; rl = 1; }
+        } else if (c < 0x80) { esc[0] = (char)c; rl = 1; }
+        else {
+            size_t l = j_u8len(u, i, cap);
+            if (l) { rep = src + i; rl = l; adv = l; }
+            else   { rep = "\\ufffd"; rl = 6; }         /* un byte suelto: no es UTF-8 */
+        }
         if (rl == 0 || *off + rl + 1 >= n) return;   /* leave room for the NUL */
         memcpy(buf + *off, rep, rl);
         *off += rl;
         buf[*off] = '\0';
+        i += adv;
     }
 }
 
@@ -692,6 +926,22 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
             /* this one IS a finding, not raw input: someone tried to move
              * sideways, which is a stage of an intrusion, not a measurement */
             cls = 2004; cname = "Detection Finding"; act = 1; aname = "Create"; sev = 4; break;
+        case SG_EV_ENV_PROBE:
+            /* Tambien es un HALLAZGO, no una medicion: preguntarle al procesador si hay un hipervisor no es algo
+             * que haga una carga de trabajo normal.  Severidad alta siempre -- el valor de la senal no esta en
+             * CUANTAS veces pregunto sino en QUE pregunto. */
+            cls = 2004; cname = "Detection Finding"; act = 1; aname = "Create"; sev = 4; break;
+        case SG_EV_PROC_SPAWN:
+            /* Process Activity / Launch: el estandar de OCSF para «un proceso lanzo otro».  El hijo va en `process.pid`, el padre en `actor.process.pid`. */
+            cls = 1007; cname = "Process Activity"; act = 1; aname = "Launch"; sev = 1; break;
+        case SG_EV_DAVE_PROV:
+            /* OCSF no tiene una clase para «un sujeto actuo sobre un objeto» a este nivel; forzarla en Process Activity o File System Activity
+             * describiria mal acciones sobre handles, mapas de memoria y STOs.  Base Event es el hogar honesto (como INPUT_CADENCE): el sobre sigue valido
+             * y los campos de procedencia van en `unmapped`, donde OCSF pone los del fabricante. */
+            cls = 0; cname = "Base Event"; act = 4; aname = "Provenance"; sev = 1; break;
+        case SG_EV_SSH_CLIENT:
+            /* Como la cadencia: la ENTRADA del clasificador, no un hallazgo.  Base Event y los campos en su bloque propio. */
+            cls = 0; cname = "Base Event"; act = 1; aname = "SSH Client"; sev = 1; break;
         case SG_EV_INPUT_CADENCE:
             /* OCSF has no class for "the shape of how a line was typed", and
              * forcing it into Network Activity would misdescribe it.  Base Event
@@ -707,10 +957,13 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
           "{\"class_uid\":%u,\"class_name\":\"%s\","
           "\"activity_id\":%u,\"activity_name\":\"%s\","
           "\"category_uid\":%u,\"type_uid\":%u,\"severity_id\":%u,"
-          "\"metadata\":{\"version\":\"1.3.0\",\"product\":{\"name\":\"sotOS\","
-          "\"vendor_name\":\"BASE4\",\"feature\":{\"name\":\"sottrace\"}}},"
-          "\"actor\":{\"process\":{\"pid\":%u}}",
-          cls, cname, act, aname, cls / 1000, cls * 100 + act, sev, e->pid);
+          OCSF_METADATA ","
+          "\"actor\":{\"process\":{\"pid\":%u}},"
+          /* La personalidad es el SO que la celda afirma ser, en el campo estandar de OCSF (`device.os.type_id`): Windows 100, Linux 200, macOS 300. */
+          "\"device\":{\"os\":{\"type_id\":%u}}",
+          cls, cname, act, aname, cls / 1000, cls * 100 + act, sev,
+          (unsigned long long)e->id, e->pid,
+          e->os == SOTGUARD_OS_WINDOWS ? 100u : e->os == SOTGUARD_OS_MACOS ? 300u : 200u);
 
     switch (e->type) {
         case SG_EV_FS_OPEN: case SG_EV_FS_READ: case SG_EV_FS_WRITE:
@@ -766,6 +1019,17 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
                   ",\"finding_info\":{\"title\":\"fork bomb quarantined\","
                   "\"types\":[\"resource-abuse\"]}");
             break;
+        case SG_EV_PROC_SPAWN:
+            j_add(buf, n, &off, ",\"process\":{\"pid\":%u}", e->detail.spawn.child_pid);
+            break;
+        case SG_EV_ENV_PROBE:
+            /* Las dos cuentas van en el cuerpo del hallazgo y tambien crudas en `unmapped`: el titulo es para que
+             * un analista lo lea de un vistazo, los numeros son para que una regla los compare. */
+            j_add(buf, n, &off,
+                  ",\"finding_info\":{\"title\":\"hypervisor probing: %u rdtsc, %u cpuid\","
+                  "\"types\":[\"sandbox-evasion\"]}",
+                  e->detail.probe.rdtsc, e->detail.probe.cpuid);
+            break;
         case SG_EV_SYSCALL_ENTER:
             j_add(buf, n, &off, ",\"syscall\":{\"nr\":%u,\"args\":["
                   "%llu,%llu,%llu,%llu,%llu,%llu],\"rip\":%llu}",
@@ -784,11 +1048,31 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
                   (unsigned long long)e->detail.syscall.rip);
             break;
         case SG_EV_LATERAL_PIVOT:
+            /* El destino y si «aterrizo» van en `unmapped`, no aca: antes salian como claves de PRIMER NIVEL
+             * (`unmapped_target`, `landed`), que no son OCSF y ensuciaban el sobre justo donde ya existe el
+             * bloque para los campos de fabricante.  Se movieron ANTES de congelar el esquema v1 porque no las
+             * leia nadie (se busco en todo el arbol) y despues de congelarlo habria costado un v2. */
             j_add(buf, n, &off, ",\"finding_info\":{\"title\":\"lateral movement attempt\","
-                  "\"types\":[\"lateral-movement\"]},\"unmapped_target\":\"");
-            j_str(buf, n, &off, e->detail.fs.path, sizeof(e->detail.fs.path));
-            j_add(buf, n, &off, "\",\"landed\":%s", e->detail.fs.bytes ? "true" : "false");
+                  "\"types\":[\"lateral-movement\"]}");
             break;
+        case SG_EV_SSH_CLIENT: {
+            char hx[33]; for (int i = 0; i < 16; ++i) snprintf(hx + 2 * i, 3, "%02x", e->detail.sshcli.hassh[i]);
+            char ver[40], term[18]; size_t k = 0;
+            /* la version y el TERM los eligio el cliente: solo imprimibles, sin comillas ni barras (van dentro de una cadena JSON) */
+            for (size_t i = 0; i < sizeof e->detail.sshcli.version && e->detail.sshcli.version[i] && k < sizeof ver - 1; ++i) {
+                char ch = e->detail.sshcli.version[i]; ver[k++] = (ch >= 0x20 && ch < 0x7f && ch != '"' && ch != '\\') ? ch : '?'; }
+            ver[k] = 0; k = 0;
+            for (size_t i = 0; i < sizeof e->detail.sshcli.term && e->detail.sshcli.term[i] && k < sizeof term - 1; ++i) {
+                char ch = e->detail.sshcli.term[i]; term[k++] = (ch >= 0x20 && ch < 0x7f && ch != '"' && ch != '\\') ? ch : '?'; }
+            term[k] = 0;
+            j_add(buf, n, &off,
+                  ",\"ssh_client\":{\"version\":\"%s\",\"hassh\":\"%s\",\"term\":\"%s\",\"cols\":%u,\"rows\":%u,"
+                  "\"dsr_replies\":%u,\"dsr_queries\":%u,\"window_changes\":%u,\"pty\":%s,\"exec\":%s,\"final\":%s}",
+                  ver, hx, term, e->detail.sshcli.cols, e->detail.sshcli.rows, e->detail.sshcli.dsr, e->detail.sshcli.dsrq, e->detail.sshcli.winch,
+                  (e->detail.sshcli.flags & SOT_SSHCLI_F_PTY) ? "true" : "false",
+                  (e->detail.sshcli.flags & SOT_SSHCLI_F_EXEC) ? "true" : "false",
+                  (e->detail.sshcli.flags & SOT_SSHCLI_F_FINAL) ? "true" : "false");
+            break; }
         case SG_EV_INPUT_CADENCE:
             /* raw ticks: a ratio of two is TSC-frequency independent, so the
              * classifier needs no calibration (see include/sottrace/cadence.h) */
@@ -810,8 +1094,12 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
 
     /* vendor block: the monotonic TSC (see the header on why no OCSF `time`),
      * the raw sotOS event kind, and the connection it belongs to. */
-    j_add(buf, n, &off, ",\"unmapped\":{\"tsc\":%llu,\"sot_kind\":%u,\"conn_id\":%u",
-          (unsigned long long)e->timestamp, e->type, e->conn_id);
+    /* `parent_uid` va en `unmapped` y no en una clave OCSF: OCSF no tiene causalidad evento-a-evento (su
+     * `metadata.correlation_uid` agrupa, no ordena), y forzarla en un campo que significa otra cosa seria describir
+     * mal el dato.  `metadata.uid` si es estandar y es el id propio.  parent 0 = sin padre. */
+    j_add(buf, n, &off, ",\"unmapped\":{\"tsc\":%llu,\"sot_kind\":%u,\"conn_id\":%u,\"parent_uid\":%llu",
+          (unsigned long long)e->timestamp, e->type, e->conn_id,
+          (unsigned long long)e->parent);
     if (e->type == SG_EV_TIER_ASSIGN || e->type == SG_EV_LIFECYCLE_STATE)
         j_add(buf, n, &off, ",\"old\":%u,\"new\":%u",
               e->detail.tier.old_tier, e->detail.tier.new_tier);
@@ -819,6 +1107,25 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
         j_add(buf, n, &off, ",\"honeytoken\":true");
     if (e->type == SG_EV_PERSISTENCE_INSTALL)
         j_add(buf, n, &off, ",\"contained\":true");
+    if (e->type == SG_EV_LATERAL_PIVOT) {
+        j_add(buf, n, &off, ",\"target\":\"");
+        j_str(buf, n, &off, e->detail.fs.path, sizeof(e->detail.fs.path));
+        j_add(buf, n, &off, "\",\"landed\":%s", e->detail.fs.bytes ? "true" : "false");
+    }
+    if (e->type == SG_EV_PROC_SPAWN)
+        j_add(buf, n, &off, ",\"synth\":%s", e->detail.spawn.synth ? "true" : "false");
+    if (e->type == SG_EV_DAVE_PROV)
+        /* Sujeto-predicado-objeto de daVE, crudo.  `object` es un handle, un id de STO, el hash de un camino (el texto no entra) o una direccion segun
+         * `objk`; `capset` es el id (ranura+generacion) del conjunto de capabilities, no su contenido. */
+        j_add(buf, n, &off, ",\"dseq\":%llu,\"nt\":%u,\"pred\":%u,\"objk\":%u,\"status\":%u,\"object\":%llu,\"capset\":%llu,\"extra\":%llu,\"npid\":%u,\"tid\":%u,\"plost\":%llu",
+              (unsigned long long)e->detail.dprov.dseq, (unsigned)e->detail.dprov.nt_id, (unsigned)e->detail.dprov.pred,
+              (unsigned)e->detail.dprov.objkind, e->detail.dprov.status, (unsigned long long)e->detail.dprov.object,
+              (unsigned long long)e->detail.dprov.capset, (unsigned long long)e->detail.dprov.extra, e->detail.dprov.npid,
+              e->detail.dprov.tid, (unsigned long long)e->detail.dprov.plost);
+    if (e->type == SG_EV_ENV_PROBE)
+        /* Crudas, ademas del titulo del hallazgo · una regla compara numeros, no texto. */
+        j_add(buf, n, &off, ",\"probe_rdtsc\":%u,\"probe_cpuid\":%u",
+              e->detail.probe.rdtsc, e->detail.probe.cpuid);
     j_add(buf, n, &off, "}}");
 }
 
@@ -904,11 +1211,33 @@ void sottrace_format_dashboard_line(char *buf, size_t n, const sotguard_event_t 
     }
 }
 
+/* ANCLA DE RELOJ por el canal de auditoria.  El host sella cada evento con SU reloj (la verdad autoritativa: el TSC
+ * del invitado se manipula a proposito), y para estimar CUANDO paso un evento -- no cuando llego -- necesita pares
+ * (tsc, hora del host).  Hasta aca el ancla era un printf a COM1 emitido DOS veces por boot: medido, el archivo de
+ * auditoria (COM2) no traia ninguna, asi que el consejo de `just sensor` («stamp it with wall-clock») no podia
+ * funcionar, y en una corrida de 60 minutos dos anclas dejan el ajuste flojo.  Ahora sale una al encender el export
+ * y despues cada 2^35 ticks (~11 s a 3 GHz).
+ *
+ * MEDIDO, y por eso no es cada 3 s como fue la primera vez: con 2^33 el gate de NDJSON paso de 337 a 386 lineas, o sea 49
+ * anclas = ~12% de un canal casi ocioso.  El TSC es lineal e invariante, asi que lo que mejora el ajuste es la LONGITUD
+ * de la linea de base, no la densidad de puntos: cada ~11 s son ~330 B (~30 B/s), nada frente a una sesion activa. */
+#define SOTTRACE_ANCHOR_TICKS (1ULL << 35)
+static uint64_t g_anchor_last;
+static void sottrace_anchor_json(void) {
+    uint64_t now = sottrace_rdtsc();
+    if (g_anchor_last != 0 && now - g_anchor_last < SOTTRACE_ANCHOR_TICKS) return;
+    g_anchor_last = now;
+    char a[SOTTRACE_JSON_LINE_MAX];
+    notice_json(a, sizeof a, 3, "Clock Anchor", 1, now, NULL);
+    sottrace_emit_line(a);
+}
+
 void sottrace_drain_to_serial(void) {
     if (!g_trace_live) return;
-    /* text ENTER worst-case ~201 chars; the JSON envelope plus an escaped
-     * 64-byte path runs longer, so size for the wider of the two. */
-    char line[512];
+    if (g_trace_json) sottrace_anchor_json();
+    /* text ENTER worst-case ~201 chars; the JSON envelope plus an escaped 64-byte path runs far longer, so size for
+     * the wider of the two -- and for the JSON one MEASURED, not guessed: ver SOTTRACE_JSON_LINE_MAX. */
+    char line[SOTTRACE_JSON_LINE_MAX];
     for (int rdx = 0; rdx < SOTTRACE_NRINGS; ++rdx) {
         sottrace_ring_t *r = &g_trace_rings[rdx];
         uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
@@ -918,9 +1247,17 @@ void sottrace_drain_to_serial(void) {
         if (lag > SOTTRACE_RING_N) {
             /* consumer lapped · snap to the freshest N and report the drop */
             uint64_t dropped = lag - SOTTRACE_RING_N;
-            char lost[64];
-            snprintf(lost, sizeof(lost), "[sottrace] (lost %llu events on ring %d)",
-                     (unsigned long long)dropped, rdx);
+            char lost[SOTTRACE_JSON_LINE_MAX];
+            if (g_trace_json) {
+                /* En modo JSON el aviso de perdida TAMBIEN es JSON. Antes salia como texto plano
+                 * («[sottrace] (lost N events on ring R)») dentro del flujo NDJSON: justo la linea que dice que se
+                 * perdieron eventos no parseaba.  Es un aviso del CANAL (clase 0, actividad 2), no un hallazgo. */
+                notice_json(lost, sizeof lost, 2, "Events Lost", 3, sottrace_rdtsc(),
+                            ",\"lost\":%llu,\"ring\":%d", (unsigned long long)dropped, rdx);
+            } else {
+                snprintf(lost, sizeof(lost), "[sottrace] (lost %llu events on ring %d)",
+                         (unsigned long long)dropped, rdx);
+            }
             sottrace_emit_line(lost);
             *tail = head - SOTTRACE_RING_N;
         }
@@ -930,6 +1267,12 @@ void sottrace_drain_to_serial(void) {
              * (it would swamp the serial and stall the boot demo). `sottrace
              * recent` still shows ENTER/EXIT from the snapshot path. */
             if (e->type == SG_EV_SYSCALL_ENTER || e->type == SG_EV_SYSCALL_EXIT) {
+                (*tail)++;
+                continue;
+            }
+            /* La procedencia de daVE sale en el flujo JSON (Fase 3), no en el texto: es una por llamada NT y el texto va a la consola compartida (COM1), donde
+             * se mezclaba, caracter a caracter, con la salida de un PE.  Sigue en el anillo (`sottrace recent`). */
+            if (e->type == SG_EV_DAVE_PROV && !g_trace_json) {
                 (*tail)++;
                 continue;
             }
@@ -955,58 +1298,115 @@ void sottrace_drain_to_serial(void) {
     }
 }
 
-/* Resolve the latest tier for a pid by scanning every ring for the most recent
- * (highest-TSC) SG_EV_TIER_ASSIGN naming that pid. Default 0 if none seen. */
-static int graph_tier_of(uint32_t pid) {
-    int tier = 0;
-    uint64_t best_ts = 0;
-    for (int rdx = 0; rdx < SOTTRACE_NRINGS; ++rdx) {
-        sottrace_ring_t *r = &g_trace_rings[rdx];
-        uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
-        uint64_t used = head < SOTTRACE_RING_N ? head : SOTTRACE_RING_N;
-        for (uint64_t s = head - used; s < head; ++s) {
-            const sotguard_event_t *e = &r->entries[s & (SOTTRACE_RING_N - 1)];
-            if (e->type == SG_EV_TIER_ASSIGN && e->pid == pid &&
-                e->timestamp >= best_ts) {
-                best_ts = e->timestamp;
-                tier = (int)e->detail.tier.new_tier;
-            }
-        }
-    }
-    return tier;
+static int graph_put(char *out, size_t cap, size_t *used, uint32_t pid,
+                     int tier, const char *op, uint64_t bytes, const char *path) {
+    char line[160];
+    int ln = snprintf(line, sizeof(line),
+        "G pid=%u tier=%d op=%s bytes=%llu path=%s\n",
+        pid, tier, op, (unsigned long long)bytes, path);
+    if (ln < 0) return 0;
+    if (*used + (size_t)ln >= cap) return -1;          /* leave room for NUL */
+    memcpy(out + *used, line, (size_t)ln);
+    *used += (size_t)ln;
+    return 0;
 }
 
-/* Build a process->file disk-mutation graph: one "G pid= tier= op= bytes=
- * path=" line per SG_EV_FS_OPEN/READ/WRITE across all rings (newest-first walk,
- * matching sottrace_peek_recent's idiom). Returns bytes written (NUL-included
- * not guaranteed past cap). For the host tools/sottrace_graph.py consumer. */
-size_t sottrace_graph_build(char *out, size_t cap) {
+static const char *graph_op_name(uint16_t type) {
+    switch (type) {
+    case SG_EV_FS_OPEN:             return "OPEN";
+    case SG_EV_FS_READ:             return "READ";
+    case SG_EV_FS_WRITE:            return "WRITE";
+    case SG_EV_CANARY_READ:         return "CANARY";
+    case SG_EV_ISOLATED_WRITE_DROP: return "CONTAINED";
+    default:                        return NULL;
+    }
+}
+
+/* Process->file graph, one "G pid= tier= op= bytes= path=" line per edge
+ * (the format tools/sottrace_graph.py parses).
+ *
+ * all != 0: the raw dump, one line per FS_OPEN/READ/WRITE event, newest-first,
+ * system ring included.
+ *
+ * all == 0 (what the operator sees): only the sotboxes (pid != 0), one line per
+ * (pid, op, path) with the bytes summed, oldest-first, plus the canary reads and
+ * the contained writes.  OPEN only survives where nothing else touched that
+ * file (an exec).  Measured on the Arsenal take: the raw dump was 26 KB, led by
+ * the attacker's last commands and closed by pid 0's boot writes (CA certs,
+ * dpkg), so the screen ended on the system instead of on the attacker. */
+size_t sottrace_graph_build(char *out, size_t cap, int all) {
     if (!out || cap == 0) return 0;
     size_t used_out = 0;
     out[0] = '\0';
+    if (all) {
+        for (int rdx = 0; rdx < SOTTRACE_NRINGS; ++rdx) {
+            sottrace_ring_t *r = &g_trace_rings[rdx];
+            uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
+            uint64_t ring_used = head < SOTTRACE_RING_N ? head : SOTTRACE_RING_N;
+            for (uint64_t k = 0; k < ring_used; ++k) {
+                uint64_t s = head - 1 - k;
+                const sotguard_event_t *e = &r->entries[s & (SOTTRACE_RING_N - 1)];
+                if (e->type != SG_EV_FS_OPEN && e->type != SG_EV_FS_READ &&
+                    e->type != SG_EV_FS_WRITE) continue;
+                if (graph_put(out, cap, &used_out, e->pid,
+                              g_trace_tier[rdx][s & (SOTTRACE_RING_N - 1)],
+                              graph_op_name(e->type), e->detail.fs.bytes,
+                              e->detail.fs.path) < 0)
+                    goto done;
+            }
+        }
+        goto done;
+    }
+
+    enum { GRAPH_EDGES = 96 };
+    static struct {
+        uint32_t pid; uint16_t type; uint8_t tier; uint64_t bytes, first;
+        char path[sizeof(((sotguard_event_t *)0)->detail.fs.path)];
+    } edge[GRAPH_EDGES];
+    int ne = 0;
     for (int rdx = 0; rdx < SOTTRACE_NRINGS; ++rdx) {
         sottrace_ring_t *r = &g_trace_rings[rdx];
         uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
         uint64_t ring_used = head < SOTTRACE_RING_N ? head : SOTTRACE_RING_N;
-        /* newest-first: walk from the freshest entry backwards */
-        for (uint64_t k = 0; k < ring_used; ++k) {
-            uint64_t s = head - 1 - k;
+        for (uint64_t s = head - ring_used; s < head; ++s) {
             const sotguard_event_t *e = &r->entries[s & (SOTTRACE_RING_N - 1)];
-            if (e->type != SG_EV_FS_OPEN && e->type != SG_EV_FS_READ &&
-                e->type != SG_EV_FS_WRITE) continue;
-            const char *op = e->type == SG_EV_FS_OPEN  ? "OPEN"  :
-                             e->type == SG_EV_FS_READ   ? "READ"  : "WRITE";
-            int tier = graph_tier_of(e->pid);
-            char line[160];
-            int ln = snprintf(line, sizeof(line),
-                "G pid=%u tier=%d op=%s bytes=%llu path=%s\n",
-                e->pid, tier, op,
-                (unsigned long long)e->detail.fs.bytes, e->detail.fs.path);
-            if (ln < 0) continue;
-            if (used_out + (size_t)ln >= cap) goto done;  /* leave room for NUL */
-            memcpy(out + used_out, line, (size_t)ln);
-            used_out += (size_t)ln;
+            if (e->pid == 0 || !graph_op_name(e->type) || !e->detail.fs.path[0])
+                continue;
+            uint8_t tier = g_trace_tier[rdx][s & (SOTTRACE_RING_N - 1)];
+            int k = 0;
+            while (k < ne && !(edge[k].pid == e->pid && edge[k].type == e->type &&
+                               strcmp(edge[k].path, e->detail.fs.path) == 0))
+                ++k;
+            if (k == ne) {
+                if (ne == GRAPH_EDGES) continue;
+                ++ne;
+                edge[k].pid = e->pid; edge[k].type = e->type;
+                edge[k].tier = tier; edge[k].bytes = 0;
+                edge[k].first = e->timestamp;
+                memcpy(edge[k].path, e->detail.fs.path, sizeof(edge[k].path));
+                edge[k].path[sizeof(edge[k].path) - 1] = '\0';
+            }
+            edge[k].bytes += e->type == SG_EV_FS_READ || e->type == SG_EV_FS_WRITE
+                             ? e->detail.fs.bytes : 0;
+            if (tier > edge[k].tier) edge[k].tier = tier;
+            if (e->timestamp < edge[k].first) edge[k].first = e->timestamp;
         }
+    }
+    for (int k = 1; k < ne; ++k)                       /* oldest-first; ne <= 96 */
+        for (int m = k; m > 0 && edge[m - 1].first > edge[m].first; --m) {
+            __typeof__(edge[0]) t = edge[m]; edge[m] = edge[m - 1]; edge[m - 1] = t;
+        }
+    for (int k = 0; k < ne; ++k) {
+        if (edge[k].type == SG_EV_FS_OPEN) {
+            int other = 0;
+            for (int m = 0; m < ne && !other; ++m)
+                other = m != k && edge[m].pid == edge[k].pid &&
+                        strcmp(edge[m].path, edge[k].path) == 0;
+            if (other) continue;
+        }
+        if (graph_put(out, cap, &used_out, edge[k].pid, edge[k].tier,
+                      graph_op_name(edge[k].type), edge[k].bytes, edge[k].path) < 0)
+            break;
     }
 done:
     out[used_out] = '\0';

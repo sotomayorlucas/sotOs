@@ -18,6 +18,10 @@
  *   LUCAS routes socket ops via badged IPC to net-stack.
  */
 
+#include <lucas/clock.h>
+#include <sot/io.h>
+#include <lucas/gt.h>
+#include <lucas/gm.h>
 #include <lucas/park.h>
 #include "handlers.h"
 #include <lucas/truth.h>   /* lucas_net_identity */
@@ -39,23 +43,22 @@
 extern int orch_bytepipe_ready(void);
 /* L12-beta · Wayland route readiness, defined in orch/main.c. */
 extern int orch_wayland_ready(void);
-extern seL4_CPtr orch_wayland_listen_ep(void);
-extern seL4_CPtr orch_wayland_ctl_ep(void);
+extern sot_cap_t orch_wayland_listen_ep(void);
+extern sot_cap_t orch_wayland_ctl_ep(void);
 /* L13-A1 · compositor PD cap (PML4) minted by root, defined in orch/main.c. */
 /* L14a-A1 · shadow compositor listen EP minted by root, defined in orch/main.c. */
-extern seL4_CPtr orch_wayland_canary_ep(void);
+extern sot_cap_t orch_wayland_canary_ep(void);
 /*  · PR 4 · WAL writer for synth redirects.  sotos-sotfs is linked
  * into the orch ELF (via sotOs-lucas) so this is an in-process call ·
  * gated by g_wal_attached from <sotfs/wal_ipc.h>. */
 #include <sotfs/wal.h>
 #include <sotfs/wal_ipc.h>
 
-#include <sel4/sel4.h>
-#include <vka/vka.h>
-#include <vka/capops.h>
+#include <sot/types.h>
+#include <sot/ipc.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 
-/* Byte-swap helpers (no <arpa/inet.h> in seL4 muslc env). */
+/* Byte-swap helpers (no <arpa/inet.h> in sotKernel muslc env). */
 static inline uint16_t net_htons(uint16_t v) {
     return (uint16_t)((v << 8) | (v >> 8));
 }
@@ -149,7 +152,7 @@ void lucas_wl_scratch_detach(lucas_state_t *st, lucas_fd_t *e)
 static int lucas_net_park_wake_ret(lucas_state_t *st, int kind, int64_t retval)
 {
     int idx = lucas_park_find(st, kind);
-    seL4_CPtr rcap, rtcb;
+    sot_cap_t rcap, rtcb;
     if (idx >= 0) {
         rcap = st->parks[idx].reply_cap;
         rtcb = st->parks[idx].tcb;
@@ -303,7 +306,7 @@ int lucas_copy_to_client(struct lucas_state *st, uintptr_t client_vaddr,
  * Returns the new fd index, or -(int)LX_EMFILE on exhaustion. */
 static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol)
 {
-    for (int i = 3; i < lucas_fd_limit(st); ++i) {
+    for (int i = 0; i < lucas_fd_limit(st); ++i) {
         if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) {
             st->fds[i].kind   = LUCAS_FD_SOCKET;
             st->fds[i].pipe   = NULL;
@@ -315,9 +318,15 @@ static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol
              * can't clobber the socket type (the bug that made a non-blocking
              * TCP socket connect() as UDP, no SYN).  `flags` starts clear and
              * holds O_NONBLOCK/O_CLOEXEC like any other fd. */
-            st->fds[i].sock_typefam = (family << 16) | (type & 0xFFFF);
+            /* El tipo BASE (SOCK_TYPE_MASK = 0xf): SOCK_NONBLOCK (0x800) y
+             * SOCK_CLOEXEC (0x80000) vienen en el mismo argumento y son flags,
+             * no tipo.  Con ellos adentro, el SOCK_STREAM|SOCK_NONBLOCK de curl
+             * (0x801) no era SOCK_STREAM y se conectaba como UDP: sin SYN, y
+             * curl colgado para siempre. */
+            st->fds[i].sock_typefam = (family << 16) | (type & 0xF);
             st->fds[i].sock_protocol = (uint8_t)protocol;
-            st->fds[i].flags  = 0;
+            st->fds[i].flags  = ((type & 0x800) ? 0x800 : 0)        /* SOCK_NONBLOCK → O_NONBLOCK */
+                              | ((type & 0x80000) ? 0x80000 : 0);   /* SOCK_CLOEXEC → O_CLOEXEC (execve lo cierra) */
             st->fds[i].synth_recv_consumed = 0;
             st->fds[i].wayland_connected     = 0;
             st->fds[i].wayland_route_ep      = 0;
@@ -801,6 +810,7 @@ typedef struct {
     int  in_use;
     char path[LUCAS_UNIX_PATH_MAX];
     int  owner_slot;                          /* sotbox slot that listen()ed */
+    int  refs;                                /* fds que nombran el listener (dup/fork) · el ultimo close lo libera */
     int  backlog[LUCAS_UNIX_BACKLOG];         /* channel idxs pending accept */
     int  bl_head, bl_count;
 } unix_listener_t;
@@ -867,6 +877,18 @@ struct lucas_pipe;
 extern void lucas_pipe_close_reader(struct lucas_pipe *);
 extern void lucas_pipe_close_writer(struct lucas_pipe *);
 extern void iomux_check_epoll_waiters(struct lucas_pipe *p);
+extern void iomux_check_poll_waiters(struct lucas_pipe *p);
+extern void iomux_check_select_waiters(struct lucas_pipe *p);
+/* Un cambio de un canal unix o de loopback (datos, cierre, SHUT_WR, conexion
+ * nueva) re-evalua las TRES esperas: epoll, poll y select.  Solo epoll se miraba
+ * en el cierre y el SHUT_WR, y un poll/select estacionado sobre el canal no veia
+ * el EOF hasta la vuelta ociosa siguiente. */
+static void unix_wake_iomux(void)
+{
+    iomux_check_epoll_waiters(NULL);
+    iomux_check_poll_waiters(NULL);
+    iomux_check_select_waiters(NULL);
+}
 
 static inline uint32_t uring_used(uint32_t h, uint32_t t) { return t - h; }
 static inline uint32_t uring_free(uint32_t h, uint32_t t) { return LUCAS_UNIX_RING - (t - h); }
@@ -937,7 +959,7 @@ static void unix_scm_deliver(lucas_state_t *st, int ci, uint8_t server_end,
          * time — no extra add / no release).  A socket-channel end also re-homes
          * its owner slot to the receiver. */
         int nf = -1;
-        for (int m = 3; m < LUCAS_MAX_FDS; ++m)
+        for (int m = 0; m < LUCAS_MAX_FDS; ++m)
             if (st->fds[m].kind == LUCAS_FD_INVALID && !st->fds[m].is_std) { nf = m; break; }
         if (nf >= 0) {
             st->fds[nf] = ch->scm[E][i].held_fd;     /* full transfer */
@@ -1047,8 +1069,10 @@ static void unix_scm_enqueue(lucas_state_t *st, int ci, uint8_t sender_server_en
  * empty but peer still open (caller parks), or -errno on copy fault. */
 static int64_t do_unix_recv(lucas_state_t *st, int ci, uint8_t server_end,
                             uintptr_t buf_vaddr, uint64_t count) {
-    if (ci < 0 || ci >= LUCAS_UNIX_MAX_CHANNELS || !g_unix_channels[ci].in_use)
+    if (ci < 0 || ci >= LUCAS_UNIX_MAX_CHANNELS || !g_unix_channels[ci].in_use) {
+        printf("[unix] pid=%d recv chan[%d] · EOF (canal inexistente)\n", st->synthetic_pid, ci);
         return 0;  /* channel gone → EOF */
+    }
     unix_channel_t *ch = &g_unix_channels[ci];
     uint8_t *ring; uint32_t *h, *t;
     if (server_end) { ring = ch->c2s; h = &ch->c2s_h; t = &ch->c2s_t; }  /* server reads c2s */
@@ -1086,6 +1110,7 @@ static int64_t do_unix_recv(lucas_state_t *st, int ci, uint8_t server_end,
 /* Wake a sotbox parked in WAITING_FOR_UNIX on (chan_idx, reader_is_server_end).
  * Re-drains the ring into its stashed buffer and Sends the saved reply cap. */
 void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
+    sot_msg_t _m = {0};
     extern lucas_state_t *sotbox_get_slot(int idx);
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *w = sotbox_get_slot(i);
@@ -1095,12 +1120,12 @@ void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
         int64_t r = do_unix_recv(w, chan_idx, reader_is_server_end,
                                  w->waiting_unix_buf_vaddr, w->waiting_unix_count);
         if (r == LUCAS_UNIX_EAGAIN) return;   /* spurious · stay parked */
-        seL4_CPtr wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
+        sot_cap_t wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
                                                : w->client_tcb;
-        seL4_UserContext regs;
-        if (seL4_TCB_ReadRegisters(wtcb, false, 0, 18, &regs) == 0) {
+        sot_UserContext regs;
+        if (gt_read_regs(wtcb, 18, &regs) == 0) {
             regs.rax = (uint64_t)r; regs.rip += 2; regs.rcx = regs.rip; regs.r11 = regs.rflags;
-            seL4_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
+            gt_write_regs(wtcb, 18, &regs);
         }
         /* WINE-M1 · if this was a recvmsg park, also deliver any SCM_RIGHTS fds
          * into the stashed msghdr before resuming the client. */
@@ -1113,7 +1138,10 @@ void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
          * lucas_park_wake devuelve 0 y cae al camino de siempre. */
         if (!lucas_park_wake(w, LUCAS_PARK_UNIX)) {
             SOTOS_ASSERT_CAP_LIVE(w, w->waiting_reply_cap, "unix/wake reader Send");
-            seL4_Send(w->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_init(&_m, 0);
+            _m.label = 0;
+            _m.len = 0;
+            sot_msg_send(w->waiting_reply_cap, &_m);
             sotbox_drop_waiting_reply_cap(w);
         }
         w->waiting_unix_chan1    = 0;
@@ -1142,7 +1170,31 @@ int64_t lucas_unix_send(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint
     if (server) { ring = ch->s2c; h = &ch->s2c_h; t = &ch->s2c_t; }  /* server writes s2c */
     else        { ring = ch->c2s; h = &ch->c2s_h; t = &ch->c2s_t; }  /* client writes c2s */
     uint32_t freeb = uring_free(*h, *t);
-    if (freeb == 0) return -(int64_t)11;  /* EAGAIN · ring full */
+    if (freeb == 0) {
+        /* Ring lleno.  No bloqueante: EAGAIN.  Bloqueante: esperar a que el lector
+         * libere espacio, como un socket de Linux.  Antes devolvia EAGAIN siempre:
+         * http.server sirviendo mas de 64 KiB moria con BlockingIOError en su
+         * sendall, y el write de nc fallaba. */
+        if ((st->fds[fd].flags & 0x800) || lucas_park_find(st, LUCAS_PARK_USEND) >= 0)
+            return -(int64_t)11;  /* EAGAIN */
+        sot_cap_t cslot;
+        if (gm_slot_alloc(st, &cslot) == 0) {
+            if (gm_save_caller(st, cslot) == 0) {
+                sotos_cap_alloc(st, cslot, "usend/park");
+                st->waiting_reply_cap = cslot;
+                lucas_park_record(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                                  cslot, LUCAS_PARK_USEND, 1);
+                st->waiting_parked_tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+                st->waiting_usend_fd  = (int)fd;
+                st->waiting_usend_buf = (uintptr_t)buf_vaddr;
+                st->waiting_usend_len = len;
+                sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_UNIX);
+                return LUCAS_WAIT4_DEFERRED;
+            }
+            gm_slot_free(st, cslot);
+        }
+        return -(int64_t)11;
+    }
     uint32_t want = (len > freeb) ? freeb : (uint32_t)len;
     uint32_t done = 0;
     uint8_t tmp[2048];
@@ -1154,8 +1206,63 @@ int64_t lucas_unix_send(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint
     }
     if (done == 0) return -(int64_t)LX_EFAULT;
     lucas_unix_wake_reader(ci, (uint8_t)(server ? 0 : 1));   /* wake the PEER end */
-    iomux_check_epoll_waiters(NULL);                         /* …or epoll-parked on it */
+    unix_wake_iomux();                                       /* …o estacionado en epoll/poll/select sobre el */
     return (int64_t)done;
+}
+
+/* Completa los send() estacionados sobre un canal lleno cuando el lector libero
+ * espacio o el par cerro (EPIPE).  Desde la rama ociosa del fault loop. */
+void lucas_unix_send_resume_parked(void)
+{
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st || st->exited || lucas_park_find(st, LUCAS_PARK_USEND) < 0) continue;
+        int fd = st->waiting_usend_fd;
+        int64_t r;
+        if (fd < 0 || fd >= LUCAS_MAX_FDS || !st->fds[fd].unix_chan_idx1) {
+            r = -(int64_t)32;   /* EPIPE */
+        } else {
+            int ci = st->fds[fd].unix_chan_idx1 - 1;
+            if (ci < 0 || ci >= LUCAS_UNIX_MAX_CHANNELS || !g_unix_channels[ci].in_use) {
+                r = -(int64_t)32;
+            } else {
+                unix_channel_t *ch = &g_unix_channels[ci];
+                uint8_t server = st->fds[fd].unix_server_end;
+                uint8_t peer_closed = server ? ch->client_closed : ch->server_closed;
+                uint32_t fb = server ? uring_free(ch->s2c_h, ch->s2c_t) : uring_free(ch->c2s_h, ch->c2s_t);
+                if (!peer_closed && fb == 0) {
+                    if (st->n_pending == 0) continue;      /* sigue lleno */
+                    r = -(int64_t)4;                      /* EINTR · una señal con handler */
+                } else {
+                    r = peer_closed ? -(int64_t)32
+                                    : lucas_unix_send(st, (uint64_t)fd, st->waiting_usend_buf,
+                                                      st->waiting_usend_len);
+                    if (r == LUCAS_WAIT4_DEFERRED) r = -(int64_t)11;
+                }
+            }
+        }
+        (void)lucas_net_park_wake_ret(st, LUCAS_PARK_USEND, r);
+        st->waiting_usend_fd = 0;
+        sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+    }
+}
+
+int lucas_unix_poll_writable(const lucas_state_t *st, int fd)
+{
+    /* Escribible si el ring del sentido de escritura tiene lugar (o el par cerro:
+     * el write devuelve EPIPE enseguida). */
+    const lucas_fd_t *e = &st->fds[fd];
+    /* Un socket en listen no es escribible (Linux: ni tcp_poll ni unix_poll dan
+     * POLLOUT en LISTEN).  Decia que si, y un poll(POLLIN|POLLOUT) sobre el
+     * listener de python volvia enseguida con POLLOUT en vez de esperar. */
+    if (e->unix_listener_idx1) return 0;
+    if (!e->unix_chan_idx1) return 1;
+    int ci = e->unix_chan_idx1 - 1;
+    if (ci < 0 || ci >= LUCAS_UNIX_MAX_CHANNELS || !g_unix_channels[ci].in_use) return 1;
+    const unix_channel_t *ch = &g_unix_channels[ci];
+    uint8_t peer_closed = e->unix_server_end ? ch->client_closed : ch->server_closed;
+    uint32_t fb = e->unix_server_end ? uring_free(ch->s2c_h, ch->s2c_t) : uring_free(ch->c2s_h, ch->c2s_t);
+    return peer_closed || fb > 0;
 }
 
 /* lucas_unix_recv · read ring half into client buffer; park if empty + open. */
@@ -1174,11 +1281,10 @@ int64_t lucas_unix_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint
     if (st->fds[fd].flags & 0x800)
         return -(int64_t)11;   /* -EAGAIN */
     /* Empty + peer open · park (SaveCaller) until the peer writes/closes. */
-    seL4_CPtr cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11;
-    cspacepath_t cp; vka_cspace_make_path(st->vka, cslot, &cp);
-    if (seL4_CNode_SaveCaller(cp.root, cp.capPtr, cp.capDepth) != 0) {
-        vka_cspace_free(st->vka, cslot); return -(int64_t)11;
+    sot_cap_t cslot;
+    if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)11;
+    if (gm_save_caller(st, cslot) != 0) {
+        gm_slot_free(st, cslot); return -(int64_t)11;
     }
     sotos_cap_alloc(st, cslot, "unix/park");
     SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "unix/park publish");
@@ -1199,6 +1305,15 @@ int64_t lucas_unix_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint
     return LUCAS_WAIT4_DEFERRED;
 }
 
+/* Loopback TCP · un listen() INET sobre un puerto propio (no los señuelos 22/80/443,
+ * que atiende net-synth) se registra en el MISMO rendezvous que AF_UNIX con esta
+ * clave, y un connect() a 127.0.0.0/8 que encuentra la clave se enchufa ahi: la
+ * pila propia no entrega segmentos de loopback a un listener, asi que `nc -l` +
+ * `nc 127.0.0.1` o `python3 -m http.server` + `curl localhost` daban REFUSED. */
+static void inet_loop_key(char *out, size_t cap, uint16_t port_be) {
+    snprintf(out, cap, "inet-loop:%u", (unsigned)net_htons(port_be));
+}
+
 /* do_unix_accept · dequeue one pending connection from an AF_UNIX listener,
  * mint the server-side endpoint fd.  Returns new fd, -EAGAIN (empty), -errno. */
 static int64_t do_unix_accept(lucas_state_t *st, int listen_fd,
@@ -1211,12 +1326,27 @@ static int64_t do_unix_accept(lucas_state_t *st, int listen_fd,
     int ci = L->backlog[L->bl_head];
     L->bl_head = (L->bl_head + 1) % LUCAS_UNIX_BACKLOG;
     L->bl_count--;
-    int nf = alloc_sotnet_fd(st, LUCAS_AF_UNIX, LUCAS_SOCK_STREAM, 0);
+    int lfam = lucas_socket_family(st, listen_fd);
+    int inet = (lfam == LUCAS_AF_INET || lfam == LUCAS_AF_INET6);
+    int nf = alloc_sotnet_fd(st, inet ? lfam : LUCAS_AF_UNIX, LUCAS_SOCK_STREAM, 0);
     if (nf < 0) return (int64_t)nf;
     st->fds[nf].unix_chan_idx1  = ci + 1;
     st->fds[nf].unix_server_end = 1;
-    if (ci >= 0 && ci < LUCAS_UNIX_MAX_CHANNELS) g_unix_channels[ci].server_slot = st->slot_index;
-    if (addr_vaddr && addrlen_vaddr) {
+    if (ci >= 0 && ci < LUCAS_UNIX_MAX_CHANNELS) {
+        g_unix_channels[ci].server_slot = st->slot_index;
+        g_unix_channels[ci].server_refs = 1;   /* contado como el cliente: dup/fork suman, close resta */
+    }
+    if (inet && addr_vaddr && addrlen_vaddr) {
+        /* loopback TCP: el par es 127.0.0.1 con un puerto efimero */
+        struct { uint16_t family; uint16_t port_be; uint32_t addr_be; uint8_t pad[8]; }
+            __attribute__((packed)) sa = { 2, net_htons((uint16_t)(40000 + ci)), 0x0100007Fu, {0} };
+        uint32_t ulen = sizeof(sa);
+        (void)lucas_copy_from_client(st, addrlen_vaddr, &ulen, sizeof(ulen));
+        if (ulen > sizeof(sa)) ulen = sizeof(sa);
+        (void)lucas_copy_to_client(st, addr_vaddr, &sa, ulen);
+        uint32_t alen = sizeof(sa);
+        (void)lucas_copy_to_client(st, addrlen_vaddr, &alen, sizeof(alen));
+    } else if (addr_vaddr && addrlen_vaddr) {
         uint16_t fam = LUCAS_AF_UNIX; uint32_t alen = sizeof(fam);  /* unnamed peer */
         (void)lucas_copy_to_client(st, addr_vaddr, &fam, sizeof(fam));
         (void)lucas_copy_to_client(st, addrlen_vaddr, &alen, sizeof(alen));
@@ -1228,6 +1358,7 @@ static int64_t do_unix_accept(lucas_state_t *st, int listen_fd,
 
 /* Wake the listener owner if it is parked in accept (called from connect). */
 void lucas_unix_accept_wake(int listener_idx) {
+    sot_msg_t _m = {0};
     extern lucas_state_t *sotbox_get_slot(int idx);
     if (listener_idx < 0 || listener_idx >= LUCAS_UNIX_MAX_LISTENERS) return;
     int owner = g_unix_listeners[listener_idx].owner_slot;
@@ -1243,19 +1374,22 @@ void lucas_unix_accept_wake(int listener_idx) {
      * wakes resume a DIFFERENT sotbox than the one that caused the wake, which
      * is why they read w-> rather than st-> -- and why they were missed when
      * the other waking paths were corrected. */
-    seL4_CPtr wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
+    sot_cap_t wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
                                            : w->client_tcb;
-    seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(wtcb, false, 0, 18, &regs) == 0) {
+    sot_UserContext regs;
+    if (gt_read_regs(wtcb, 18, &regs) == 0) {
         regs.rax = (uint64_t)nf; regs.rip += 2; regs.rcx = regs.rip; regs.r11 = regs.rflags;
-        seL4_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
+        gt_write_regs(wtcb, 18, &regs);
     }
     /* La cap sale de la entrada del park · el campo compartido pudo
      * haberlo pisado un hermano.  Si la tabla estaba llena al parkear,
      * lucas_park_wake devuelve 0 y cae al camino de siempre. */
     if (!lucas_park_wake(w, LUCAS_PARK_ACCEPT)) {
         SOTOS_ASSERT_CAP_LIVE(w, w->waiting_reply_cap, "unix/wake acceptor Send");
-        seL4_Send(w->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 0;
+        _m.len = 0;
+        sot_msg_send(w->waiting_reply_cap, &_m);
         sotbox_drop_waiting_reply_cap(w);
     }
     sotbox_set_state(w, SOTBOX_STATE_RUNNING);
@@ -1269,23 +1403,48 @@ void lucas_unix_close_fd(lucas_state_t *st, int fd) {
     lucas_fd_t *e = &st->fds[fd];
     if (e->unix_listener_idx1) {
         int li = e->unix_listener_idx1 - 1;
-        if (li >= 0 && li < LUCAS_UNIX_MAX_LISTENERS) g_unix_listeners[li].in_use = 0;
+        if (li >= 0 && li < LUCAS_UNIX_MAX_LISTENERS && g_unix_listeners[li].in_use) {
+            unix_listener_t *L = &g_unix_listeners[li];
+            /* El listener vive mientras algun fd lo nombre: busybox httpd y los
+             * servidores con fork cierran su copia en el hijo, y antes ese close
+             * lo liberaba para todos (el segundo pedido fallaba). */
+            if (L->refs > 1) {
+                L->refs--;
+            } else {
+                /* Las conexiones que nadie llego a aceptar se cierran del lado del
+                 * servidor: el cliente ve EOF en vez de colgarse sobre un backlog
+                 * muerto, y el canal no se pierde. */
+                for (int k = 0; k < L->bl_count; ++k) {
+                    int bci = L->backlog[(L->bl_head + k) % LUCAS_UNIX_BACKLOG];
+                    if (bci >= 0 && bci < LUCAS_UNIX_MAX_CHANNELS && g_unix_channels[bci].in_use) {
+                        g_unix_channels[bci].server_closed = 1;
+                        lucas_unix_wake_reader(bci, 0);
+                    }
+                }
+                L->bl_count = 0;
+                L->in_use = 0;
+                unix_wake_iomux();
+            }
+        }
         e->unix_listener_idx1 = 0;
     }
     if (e->unix_chan_idx1) {
         int ci = e->unix_chan_idx1 - 1;
         if (ci >= 0 && ci < LUCAS_UNIX_MAX_CHANNELS && g_unix_channels[ci].in_use) {
             unix_channel_t *ch = &g_unix_channels[ci];
-            /* WINE-M1 · refcounted (socketpair) ends: decrement and only mark
-             * the end closed when the last holder drops it.  Legacy rendezvous
-             * channels (refs==0) keep the old semantics: the first close marks
-             * the end closed (the guard below collapses to that case). */
+            /* Todos los extremos estan contados (socketpair, connect, accept):
+             * close resta y solo el ultimo que lo nombra lo cierra.  Con un
+             * extremo sin cuenta (refs==0) el primer close lo cerraba aunque otro
+             * proceso todavia lo tuviera — un hijo de fork que salia le cortaba la
+             * conexion al padre. */
             int *refs = e->unix_server_end ? &ch->server_refs : &ch->client_refs;
             if (*refs > 0) (*refs)--;
             if (*refs <= 0) {
+                printf("[unix] pid=%d close chan[%d] end=%s · ultimo fd · extremo cerrado\n",
+                       st->synthetic_pid, ci, e->unix_server_end ? "srv" : "cli");
                 if (e->unix_server_end) ch->server_closed = 1; else ch->client_closed = 1;
                 lucas_unix_wake_reader(ci, (uint8_t)(e->unix_server_end ? 0 : 1));
-                iomux_check_epoll_waiters(NULL);   /* peer's fd is now readable (EOF/HUP) */
+                unix_wake_iomux();   /* peer's fd is now readable (EOF/HUP) */
                 if (ch->client_closed && ch->server_closed) {
                     /* Release any still-held (undelivered) SCM fds so their pipe /
                      * channel-end refcounts don't leak when the channel is torn
@@ -1310,28 +1469,33 @@ void lucas_unix_close_fd(lucas_state_t *st, int fd) {
  * add_writer bumps).  No-op for legacy rendezvous channels (refs==0) and for
  * non-channel sockets. */
 void lucas_unix_inherit_fd(lucas_state_t *child, int fd) {
+    /* Solo re-apunta el dueño del extremo al hijo (informativo · ver abajo).
+     * La CUENTA la lleva lucas_socket_addref, que llaman fork/vfork/dup/F_DUPFD
+     * para cualquier socket: antes se contaba aca solo si el canal ya tenia
+     * cuenta, y F_DUPFD no contaba nada. */
     if (!child || fd < 0 || fd >= LUCAS_MAX_FDS) return;
     lucas_fd_t *e = &child->fds[fd];
     if (e->kind != LUCAS_FD_SOCKET || !e->unix_chan_idx1) return;
     int ci = e->unix_chan_idx1 - 1;
     if (ci < 0 || ci >= LUCAS_UNIX_MAX_CHANNELS || !g_unix_channels[ci].in_use) return;
-    /* Bump the inherited end's refcount AND retarget its owner slot to the child.
-     * wine's CreateProcess creates the socketpair in the parent, fork()s, then the
-     * parent closes its copy — handing the end to the child.  The owner slot is
-     * informational here (delivery installs into whoever recvmsg's, since SCM fds
-     * are held by the channel, not routed by slot), but keeping it pointed at the
-     * live holder is correct.  Only refcounted (socketpair) channels are touched;
-     * legacy rendezvous channels (refs==0) are left alone. */
-    if (e->unix_server_end) {
-        if (g_unix_channels[ci].server_refs > 0) {
-            g_unix_channels[ci].server_refs++;
-            g_unix_channels[ci].server_slot = child->slot_index;
+    if (e->unix_server_end) g_unix_channels[ci].server_slot = child->slot_index;
+    else                    g_unix_channels[ci].client_slot = child->slot_index;
+}
+
+/* Un unix: el extremo del canal o el listener que nombra `e`. */
+static void unix_addref(lucas_fd_t *e)
+{
+    if (e->unix_chan_idx1) {
+        int ci = e->unix_chan_idx1 - 1;
+        if (ci >= 0 && ci < LUCAS_UNIX_MAX_CHANNELS && g_unix_channels[ci].in_use) {
+            if (e->unix_server_end) g_unix_channels[ci].server_refs++;
+            else                    g_unix_channels[ci].client_refs++;
         }
-    } else {
-        if (g_unix_channels[ci].client_refs > 0) {
-            g_unix_channels[ci].client_refs++;
-            g_unix_channels[ci].client_slot = child->slot_index;
-        }
+    }
+    if (e->unix_listener_idx1) {
+        int li = e->unix_listener_idx1 - 1;
+        if (li >= 0 && li < LUCAS_UNIX_MAX_LISTENERS && g_unix_listeners[li].in_use)
+            g_unix_listeners[li].refs++;
     }
 }
 
@@ -1355,7 +1519,9 @@ int lucas_inet_poll_readable(const lucas_state_t *st, int fd) {
         extern int orch_lwip_egress_poll_in(void *handle);
         return orch_lwip_egress_poll_in(st->fds[fd].lwip_sess);
     }
+    if (st->fds[fd].tcp_gone && st->fds[fd].tcp_conn == NULL) return 1;   /* EOF legible */
     const struct tcp_conn *c = st->fds[fd].tcp_conn;
+    if (c && c->state == TCP_STATE_SYN_SENT) return 0;   /* conectando: nada que leer todavia */
     if (c) {
         /* Connected TCP socket (the TLS client's fd): readability is ITS OWN rx
          * buffer / close state — NOT the pid-global queued-datagram flag.  THE
@@ -1511,8 +1677,20 @@ int64_t lucas_sys_bind(lucas_state_t *st,
         return 0;
     }
 
-    printf("[sotnet-] pid=%d bind(fd=%lu, addrlen=%lu) → 0 (stub)\n",
-           st->synthetic_pid, (unsigned long)fd, (unsigned long)addrlen);
+    /* AF_INET: el puerto queda en el descriptor para que listen() lo abra.
+     * Antes se descartaba y listen() abria SIEMPRE el 80 — que ya ocupa el
+     * nginx señuelo —, asi que todo `nc -l -p 9999` o servidor de python
+     * contestaba «Address in use».  sockaddr_in = { u16 family; u16 port(BE); ... }. */
+    if (addr_vaddr && addrlen >= 4) {
+        uint16_t sa[2] = {0, 0};
+        if (lucas_copy_from_client(st, (uintptr_t)addr_vaddr, sa, sizeof(sa)) != 0)
+            return -(int64_t)LX_EFAULT;
+        if (sa[0] == 2 /*AF_INET*/ || sa[0] == 10 /*AF_INET6: busybox nc abre IPv6*/)
+            st->fds[fd].bound_port_be = sa[1];
+    }
+    printf("[sotnet-] pid=%d bind(fd=%lu, addrlen=%lu) → 0 · port=%u\n",
+           st->synthetic_pid, (unsigned long)fd, (unsigned long)addrlen,
+           (unsigned)net_htons(st->fds[fd].bound_port_be));
     return 0;
 }
 
@@ -1548,6 +1726,7 @@ int64_t lucas_sys_listen(lucas_state_t *st,
                 memset(&g_unix_listeners[i], 0, sizeof(g_unix_listeners[i]));
                 g_unix_listeners[i].in_use     = 1;
                 g_unix_listeners[i].owner_slot = st->slot_index;
+                g_unix_listeners[i].refs       = 1;
                 strncpy(g_unix_listeners[i].path, st->fds[fd].unix_path,
                         LUCAS_UNIX_PATH_MAX - 1);
                 st->fds[fd].unix_listener_idx1 = i + 1;
@@ -1562,15 +1741,43 @@ int64_t lucas_sys_listen(lucas_state_t *st,
         return -(int64_t)98;
     }
 
-    uint16_t local_port_be = lucas_default_local_port_be();
+    {
+        uint16_t bp = net_htons(st->fds[fd].bound_port_be);
+        if (bp != 0 && bp != 22 && bp != 80 && bp != 443) {
+            char key[LUCAS_UNIX_PATH_MAX];
+            inet_loop_key(key, sizeof(key), st->fds[fd].bound_port_be);
+            if (unix_listener_find(key) >= 0) {
+                printf("[listen] pid=%d port=%u · loopback en uso · -EADDRINUSE\n",
+                       st->synthetic_pid, (unsigned)bp);
+                return -(int64_t)98;
+            }
+            for (int i = 0; i < LUCAS_UNIX_MAX_LISTENERS; ++i) {
+                if (!g_unix_listeners[i].in_use) {
+                    memset(&g_unix_listeners[i], 0, sizeof(g_unix_listeners[i]));
+                    g_unix_listeners[i].in_use     = 1;
+                    g_unix_listeners[i].owner_slot = st->slot_index;
+                    g_unix_listeners[i].refs       = 1;
+                    strncpy(g_unix_listeners[i].path, key, LUCAS_UNIX_PATH_MAX - 1);
+                    st->fds[fd].unix_listener_idx1 = i + 1;
+                    printf("[listen] pid=%d port=%u backlog=%d · loopback[%d]\n",
+                           st->synthetic_pid, (unsigned)bp, (int)backlog, i);
+                    return 0;
+                }
+            }
+            return -(int64_t)98;
+        }
+    }
+
+    uint16_t local_port_be = st->fds[fd].bound_port_be ? st->fds[fd].bound_port_be
+                                                       : lucas_default_local_port_be();
     struct tcp_conn *lc = tcp_passive_open(local_port_be);
     if (!lc) {
-        printf("[listen] pid=%d port=80 backlog=%lu · tcp_passive_open FAILED\n",
-               st->synthetic_pid, (unsigned long)backlog);
+        printf("[listen] pid=%d port=%u backlog=%lu · tcp_passive_open FAILED\n",
+               st->synthetic_pid, (unsigned)net_htons(local_port_be), (unsigned long)backlog);
         return -(int64_t)98;   /* EADDRINUSE · all TCP conn slots taken or port already LISTEN */
     }
     printf("[listen] pid=%d port=%u backlog=%d\n",
-           st->synthetic_pid, 80, (int)backlog);
+           st->synthetic_pid, (unsigned)net_htons(local_port_be), (int)backlog);
     return 0;
 }
 
@@ -1680,11 +1887,10 @@ int64_t lucas_sys_accept(lucas_state_t *st,
         int64_t ur = do_unix_accept(st, (int)fd,
                                     (uintptr_t)addr_vaddr, (uintptr_t)addrlen_vaddr);
         if (ur != -(int64_t)11) return ur;   /* got a conn or hard error */
-        seL4_CPtr ucslot;
-        if (vka_cspace_alloc(st->vka, &ucslot) != 0) return -(int64_t)11;
-        cspacepath_t ucp; vka_cspace_make_path(st->vka, ucslot, &ucp);
-        if (seL4_CNode_SaveCaller(ucp.root, ucp.capPtr, ucp.capDepth) != 0) {
-            vka_cspace_free(st->vka, ucslot); return -(int64_t)11;
+        sot_cap_t ucslot;
+        if (gm_slot_alloc(st, &ucslot) != 0) return -(int64_t)11;
+        if (gm_save_caller(st, ucslot) != 0) {
+            gm_slot_free(st, ucslot); return -(int64_t)11;
         }
         sotos_cap_alloc(st, ucslot, "accept/park");
         SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, ucslot, "accept/park publish");
@@ -1711,17 +1917,15 @@ int64_t lucas_sys_accept(lucas_state_t *st,
     /* Accept queue empty · park the sotbox (mirror the recvfrom BG2 park).
      * SaveCaller stashes the reply cap · lucas_accept_wake_waiter Sends to it
      * once a handshake reaches ESTABLISHED. */
-    seL4_CPtr cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) {
+    sot_cap_t cslot;
+    if (gm_slot_alloc(st, &cslot) != 0) {
         printf("[sotnet] pid=%d accept park · vka_cspace_alloc FAILED · -EAGAIN\n",
                st->synthetic_pid);
         return -(int64_t)11;  /* EAGAIN · best-effort fall back */
     }
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    int err = gm_save_caller(st, cslot);
     if (err) {
-        vka_cspace_free(st->vka, cslot);
+        gm_slot_free(st, cslot);
         printf("[sotnet] pid=%d accept park · SaveCaller FAILED (err=%d) · -EAGAIN\n",
                st->synthetic_pid, err);
         return -(int64_t)11;
@@ -1849,6 +2053,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
                     g_unix_channels[i].in_use      = 1;
                     g_unix_channels[i].client_slot = st->slot_index;
                     g_unix_channels[i].server_slot = -1;
+                    g_unix_channels[i].client_refs = 1;   /* contado: dup/fork suman, close resta */
                     ci = i; break;
                 }
             }
@@ -1866,7 +2071,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
             printf("[unix] pid=%d connect path='%s' → listener[%d] chan[%d] (queued)\n",
                    st->synthetic_pid, usa.path, li, ci);
             lucas_unix_accept_wake(li);       /* wake a server parked in accept */
-            iomux_check_epoll_waiters(NULL);  /* …or parked in epoll_wait on the listen fd */
+            unix_wake_iomux();  /* …or parked in epoll_wait on the listen fd */
             return 0;   /* SOCK_STREAM connect completes once queued (Linux) */
         }
 
@@ -1890,6 +2095,22 @@ int64_t lucas_sys_connect(lucas_state_t *st,
                (unsigned long)st->fds[fd].wayland_route_ep);
         return 0;
     }
+
+    /* Un segundo connect() sobre un socket TCP que ya esta conectando o conectado
+     * (lo hacen los clientes no bloqueantes para preguntar como termino). */
+    if (st->fds[fd].tcp_connecting) {
+        if (st->fds[fd].tcp_conn && st->fds[fd].tcp_conn->state == TCP_STATE_SYN_SENT)
+            return -(int64_t)114;                      /* EALREADY */
+        if (st->fds[fd].tcp_conn && st->fds[fd].tcp_conn->state == TCP_STATE_ESTABLISHED) {
+            st->fds[fd].tcp_connecting = 0;
+            return -(int64_t)106;                      /* EISCONN */
+        }
+        int err = st->fds[fd].tcp_err ? st->fds[fd].tcp_err : 111;
+        st->fds[fd].tcp_connecting = 0; st->fds[fd].tcp_err = 0;
+        return -(int64_t)err;
+    }
+    if (st->fds[fd].tcp_conn && st->fds[fd].tcp_conn->state == TCP_STATE_ESTABLISHED)
+        return -(int64_t)106;                          /* EISCONN */
 
     /* Parse sockaddr_in from client. */
     struct {
@@ -1931,6 +2152,46 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     uint8_t  d = (uint8_t)(sa.addr_be >> 24);
     uint16_t port_host = (uint16_t)(((sa.port_be & 0xFF) << 8) |
                                     ((sa.port_be >> 8) & 0xFF));
+
+    /* Loopback TCP hacia un listen() propio (ver inet_loop_key).  Sin listener
+     * registrado sigue el camino de siempre. */
+    if (a == 127) {
+        int st_typel = lucas_socket_type(st, fd);
+        char key[LUCAS_UNIX_PATH_MAX];
+        inet_loop_key(key, sizeof(key), sa.port_be);
+        int li = (st_typel < 0 || (st_typel & LUCAS_SOCK_TYPEMASK) == LUCAS_SOCK_STREAM)
+               ? unix_listener_find(key) : -1;
+        if (li >= 0) {
+            unix_listener_t *L = &g_unix_listeners[li];
+            int ci = -1;
+            if (L->bl_count < LUCAS_UNIX_BACKLOG) {
+                for (int i = 0; i < LUCAS_UNIX_MAX_CHANNELS; ++i) {
+                    if (!g_unix_channels[i].in_use) {
+                        memset(&g_unix_channels[i], 0, sizeof(g_unix_channels[i]));
+                        g_unix_channels[i].in_use      = 1;
+                        g_unix_channels[i].client_slot = st->slot_index;
+                        g_unix_channels[i].server_slot = -1;
+                        /* con referencias: nc hace dup2(conexion, 3) + close() y
+                         * sin contar el primer close cerraba el extremo (EPIPE) */
+                        g_unix_channels[i].client_refs = 1;
+                        ci = i; break;
+                    }
+                }
+            }
+            if (ci < 0) return -(int64_t)111;
+            L->backlog[(L->bl_head + L->bl_count) % LUCAS_UNIX_BACKLOG] = ci;
+            L->bl_count++;
+            st->fds[fd].unix_chan_idx1       = ci + 1;
+            st->fds[fd].unix_server_end      = 0;
+            st->fds[fd].connect_peer_ip_be   = sa.addr_be;
+            st->fds[fd].connect_peer_port_be = sa.port_be;
+            printf("[connect] pid=%d → 127.0.0.1:%u loopback → listener[%d] chan[%d]\n",
+                   st->synthetic_pid, port_host, li, ci);
+            lucas_unix_accept_wake(li);
+            unix_wake_iomux();
+            return 0;
+        }
+    }
 
     /* N-CONNECT-AUTO-T2 · Outbound connect to a non-local IP is the
      * canonical "exfiltration in progress" trigger.  If the sotbox isn't
@@ -2073,44 +2334,89 @@ int64_t lucas_sys_connect(lucas_state_t *st,
         return -(int64_t)105;  /* ENOBUFS */
     }
 
-    /* Synchronous poll · drive RX + timer until ESTABLISHED/CLOSED or budget.
-     * N1 · a Tier-0e egress connect must wait for a REAL internet SYN-ACK
-     * (~ms = thousands of polls), not the µs a synthetic/local connect needs,
-     * so widen the spin for egress.  Early-breaks on ESTABLISHED, so a fast
-     * connect is unaffected; a non-egress connect keeps the original 100. */
-    int spin = lucas_real_wire(st) ? 200000 : 100;
-    for (int i = 0; i < spin; ++i) {
-        (void)sotnet_poll();
-        tcp_timer_tick();
-        /* KVM host-CPU YIELD · a real-wire connect waits for the internet SYN-ACK,
-         * which QEMU's iothread only DMAs into the RX ring when it gets the host
-         * CPU — a tight sotnet_poll spin never yields it (demo-ssh-watch).  A paced
-         * UART write (VM-exit → serial chardev) is the load-bearing yield; without
-         * it the SYN-ACK never arrives and a real egress connect TIMEOUTs. */
-        if (lucas_real_wire(st) && (i & 0x3FF) == 0) seL4_DebugPutChar('.');
-
-        /* conn struct may be cleared by tcp_conn_free on RST · state
-         * field then reads as 0 = TCP_STATE_CLOSED, which is what we
-         * want for the refused branch. */
-        if (conn->state == TCP_STATE_ESTABLISHED) {
-            st->fds[fd].tcp_conn = conn;   /* N1 · -2 · bind conn to fd for write/read */
-            printf("[connect] pid=%d → %u.%u.%u.%u:%u ESTABLISHED · fd=%lu bound\n",
-                   st->synthetic_pid, a, b, c, d, port_host, (unsigned long)fd);
-            return 0;
+    /* Sin cable real (destino local o sintetico) la respuesta llega en microsegundos:
+     * se espera aca mismo, como siempre. */
+    if (!lucas_real_wire(st)) {
+        for (int i = 0; i < 100; ++i) {
+            (void)sotnet_poll();
+            tcp_timer_tick();
+            if (conn->state == TCP_STATE_ESTABLISHED) {
+                st->fds[fd].tcp_conn = conn;
+                conn->app_owned = 1;
+                printf("[connect] pid=%d → %u.%u.%u.%u:%u ESTABLISHED · fd=%lu bound\n",
+                       st->synthetic_pid, a, b, c, d, port_host, (unsigned long)fd);
+                return 0;
+            }
+            if (conn->state == TCP_STATE_CLOSED) {
+                printf("[connect] pid=%d → %u.%u.%u.%u:%u REFUSED\n",
+                       st->synthetic_pid, a, b, c, d, port_host);
+                return -(int64_t)111;  /* ECONNREFUSED */
+            }
         }
-        if (conn->state == TCP_STATE_CLOSED) {
-            printf("[connect] pid=%d → %u.%u.%u.%u:%u REFUSED\n",
-                   st->synthetic_pid, a, b, c, d, port_host);
-            return -(int64_t)111;  /* ECONNREFUSED */
-        }
-        /* else still SYN_SENT · continue spinning. */
+        printf("[connect] pid=%d → %u.%u.%u.%u:%u TIMEOUT\n",
+               st->synthetic_pid, a, b, c, d, port_host);
+        sotnet_tcp_close(conn);
+        return -(int64_t)110;  /* ETIMEDOUT */
     }
 
-    printf("[connect] pid=%d → %u.%u.%u.%u:%u TIMEOUT\n",
-           st->synthetic_pid, a, b, c, d, port_host);
-    /* Free the still-pending conn so we don't leak the slot. */
-    sotnet_tcp_close(conn);
-    return -(int64_t)110;  /* ETIMEDOUT */
+    /* HACIA INTERNET EL CONNECT NO GIRA DENTRO DE ORCH.
+     *
+     * orch es un solo hilo: esperar aca el SYN-ACK congelaba TODAS las cajas, la
+     * consola del operador y las otras sesiones SSH mientras durara — hasta 10 s
+     * por cada puerto filtrado, asi que un `nmap -sT` era un DoS del sensor.  La
+     * conexion queda ligada al fd y la termina la pila en la rama ociosa:
+     *  - socket no bloqueante (curl): EINPROGRESS, poll lo marca escribible
+     *    cuando el handshake termina y SO_ERROR dice como (como Linux);
+     *  - socket bloqueante (nc, wget): se estaciona y la rama ociosa lo completa
+     *    (lucas_tcp_connect_resume_parked).
+     * El SYN se retransmite y, sin respuesta, el tope de retransmisiones de
+     * tcp_timer.c la libera: ETIMEDOUT.  Un RST: ECONNREFUSED. */
+    st->fds[fd].tcp_conn       = conn;
+    conn->app_owned            = 1;
+    st->fds[fd].tcp_connecting = 1;
+    st->fds[fd].tcp_err        = 0;
+    st->fds[fd].tcp_gone       = 0;
+    for (int i = 0; i < 2000 && st->fds[fd].tcp_conn &&
+                    conn->state == TCP_STATE_SYN_SENT; ++i) {
+        (void)sotnet_poll();          /* un vecino de la LAN contesta enseguida */
+        tcp_timer_tick();
+    }
+    if (st->fds[fd].tcp_conn && conn->state == TCP_STATE_ESTABLISHED) {
+        st->fds[fd].tcp_connecting = 0;
+        printf("[connect] pid=%d → %u.%u.%u.%u:%u ESTABLISHED · fd=%lu bound\n",
+               st->synthetic_pid, a, b, c, d, port_host, (unsigned long)fd);
+        return 0;
+    }
+    if (!st->fds[fd].tcp_conn || conn->state != TCP_STATE_SYN_SENT) {
+        int err = st->fds[fd].tcp_err ? st->fds[fd].tcp_err : 111;
+        st->fds[fd].tcp_connecting = 0; st->fds[fd].tcp_err = 0; st->fds[fd].tcp_gone = 0;
+        if (st->fds[fd].tcp_conn) { st->fds[fd].tcp_conn = NULL; sotnet_tcp_close(conn); }
+        printf("[connect] pid=%d → %u.%u.%u.%u:%u %s\n", st->synthetic_pid, a, b, c, d,
+               port_host, err == 110 ? "TIMEOUT" : "REFUSED");
+        return -(int64_t)err;
+    }
+    if (st->fds[fd].flags & 0x800) {
+        printf("[connect] pid=%d → %u.%u.%u.%u:%u EINPROGRESS · fd=%lu (no bloqueante)\n",
+               st->synthetic_pid, a, b, c, d, port_host, (unsigned long)fd);
+        return -(int64_t)115;  /* EINPROGRESS */
+    }
+    {
+        sot_cap_t cslot;
+        if (gm_slot_alloc(st, &cslot) == 0) {
+            if (gm_save_caller(st, cslot) == 0) {
+                sotos_cap_alloc(st, cslot, "connect/park");
+                st->waiting_reply_cap = cslot;
+                lucas_park_record(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                                  cslot, LUCAS_PARK_CONNECT, 1);
+                st->waiting_parked_tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+                st->waiting_connect_fd = (int)fd;
+                sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_RECV);
+                return LUCAS_WAIT4_DEFERRED;
+            }
+            gm_slot_free(st, cslot);
+        }
+    }
+    return -(int64_t)115;   /* sin ranura para estacionarse: que espere con poll */
 }
 
 /* ------------------------------------------------------------------ */
@@ -2139,7 +2445,7 @@ int64_t lucas_tcp_send(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
     }
 
     if (st->fds[fd].tcp_conn == NULL)
-        return -(int64_t)LX_EBADF;
+        return st->fds[fd].tcp_gone ? -(int64_t)32 /* EPIPE */ : -(int64_t)LX_EBADF;
     struct tcp_conn *conn = st->fds[fd].tcp_conn;
     /* ESTABLISHED or CLOSE_WAIT can still SEND: the peer's FIN (→ CLOSE_WAIT)
      * only half-closes ITS send direction; our local side may keep transmitting
@@ -2190,7 +2496,7 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
     }
 
     if (st->fds[fd].tcp_conn == NULL)
-        return -(int64_t)LX_EBADF;
+        return st->fds[fd].tcp_gone ? 0 /* EOF */ : -(int64_t)LX_EBADF;
     struct tcp_conn *conn = st->fds[fd].tcp_conn;
 
     /* Drain any already-buffered segment first; else spin RX until a data
@@ -2200,14 +2506,14 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
      * initial burst (the scan-hack only kicked on delivery → QEMU stayed dry →
      * the response was never delivered).  Wide budget for a real-internet RTT. */
     extern void virtio_net_rx_kick(void);
-    extern seL4_CPtr orch_vnet_irq_ntf(void);
-    extern seL4_CPtr orch_vnet_irq_handler(void);
+    extern sot_cap_t orch_vnet_irq_ntf(void);
+    extern sot_cap_t orch_vnet_irq_handler(void);
     extern uint8_t   virtio_net_ack_isr(void);
-    seL4_CPtr vnet_ntf  = orch_vnet_irq_ntf();
-    seL4_CPtr vnet_irqh = orch_vnet_irq_handler();
+    sot_cap_t vnet_ntf  = orch_vnet_irq_ntf();
+    sot_cap_t vnet_irqh = orch_vnet_irq_handler();
     /* O_NONBLOCK (0x800) · a non-blocking reader (e.g. libfetch/openssl checking
      * for an early response BETWEEN request writes, or a select()-driven relay)
-     * MUST get a prompt EAGAIN — blocking it in seL4_Wait stalls the caller's own
+     * MUST get a prompt EAGAIN — blocking it in sot_Wait stalls the caller's own
      * request send (it can't issue the next write while we hold it in read), which
      * made the peer time out the half-sent request and FIN with no response.  So
      * the IRQ block applies ONLY to genuinely-blocking reads; non-blocking reads
@@ -2216,7 +2522,7 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
     if (conn->rx_len == 0 && vnet_ntf != 0 && !fd_nonblock) {
         /* IRQ-driven RX (the egress-throughput fix) · instead of burning a 200k
          * busy-poll that never yields the host CPU under KVM, BLOCK on the
-         * virtio-net IRQ notification.  seL4_Wait idles the vCPU (HLT) → QEMU's
+         * virtio-net IRQ notification.  sot_Wait idles the vCPU (HLT) → QEMU's
          * iothread gets the host CPU → the inbound frame DMAs into the RX ring →
          * the device raises GSI 11 → the kernel Signals the notification → we wake.
          * Every received frame (data/ACK/FIN) raises the IRQ, so an active transfer
@@ -2225,13 +2531,15 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
         for (int w = 0; w < 4 && conn->rx_len == 0; ++w) {
             (void)sotnet_poll();
             if (conn->rx_len > 0) break;
-            if (conn->state != TCP_STATE_ESTABLISHED &&
-                conn->state != TCP_STATE_CLOSE_WAIT) break;   /* peer done */
+            /* Sin datos y el par ya mando FIN (CLOSE_WAIT) es EOF: no hay nada
+             * que esperar.  Seguir esperando la interrupcion de la NIC aca
+             * bloqueaba a orch entero en una red quieta. */
+            if (conn->state != TCP_STATE_ESTABLISHED) break;   /* peer done */
             tcp_timer_tick();
             (void)virtio_net_ack_isr();                       /* deassert handled INTx */
-            if (vnet_irqh != 0) seL4_IRQHandler_Ack(vnet_irqh); /* re-arm (unmask) */
-            seL4_Word irqb = 0;
-            seL4_Wait(vnet_ntf, &irqb);                        /* BLOCK → vCPU idles */
+            if (vnet_irqh != 0) sot_irq_ack(vnet_irqh); /* re-arm (unmask) */
+            sot_word_t irqb = 0;
+            sot_wait(vnet_ntf, &irqb);                        /* BLOCK → vCPU idles */
         }
         (void)sotnet_poll();   /* drain whatever the wake delivered */
     } else if (conn->rx_len == 0) {
@@ -2242,8 +2550,10 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
             virtio_net_rx_kick();                /* re-arm QEMU while waiting */
             if ((i & 0xFF) == 0) tcp_timer_tick();
             if (conn->rx_len > 0) break;
-            if (conn->state != TCP_STATE_ESTABLISHED &&
-                conn->state != TCP_STATE_CLOSE_WAIT) break;   /* peer done */
+            /* Sin datos y el par ya mando FIN (CLOSE_WAIT) es EOF: no hay nada
+             * que esperar.  Seguir esperando la interrupcion de la NIC aca
+             * bloqueaba a orch entero en una red quieta. */
+            if (conn->state != TCP_STATE_ESTABLISHED) break;   /* peer done */
         }
     }
     if (conn->rx_len == 0) {
@@ -2255,8 +2565,36 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
          * relay loop keeps going: read the request from stdin, send it, then a
          * later socket read (whose spin pumps RX) catches the response.  Only a
          * peer FIN (CLOSE_WAIT / closed) is a true EOF. */
-        if (conn->state == TCP_STATE_ESTABLISHED) {
-            return -(int64_t)11;  /* EAGAIN · open, no data yet */
+        if (conn->state == TCP_STATE_ESTABLISHED || conn->state == TCP_STATE_SYN_SENT) {
+            /* Un read() BLOQUEANTE no puede devolver EAGAIN: apk (libfetch) y el
+             * recv() de python lo tomaban como error («Permission denied»,
+             * BlockingIOError).  Esperar mas aca congelaria a orch entero, asi
+             * que el lector se estaciona y la rama ociosa del fault loop
+             * completa la lectura cuando llegan datos o el FIN
+             * (lucas_tcp_recv_resume_parked). */
+            /* Una sola espera de RECV por caja: los campos waiting_recv_* son de la
+             * caja, no del hilo, y un segundo hilo los pisaba (el primero quedaba
+             * con el resultado del otro).  El segundo recibe EAGAIN. */
+            if (!fd_nonblock && lucas_park_find(st, LUCAS_PARK_RECV) < 0) {
+                sot_cap_t cslot;
+                if (gm_slot_alloc(st, &cslot) == 0) {
+                    if (gm_save_caller(st, cslot) == 0) {
+                        sotos_cap_alloc(st, cslot, "tcp-recv/park");
+                        st->waiting_reply_cap = cslot;
+                        lucas_park_record(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                                          cslot, LUCAS_PARK_RECV, 1);
+                        st->waiting_parked_tcb     = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+                        st->waiting_recv_fd        = (int)fd;
+                        st->waiting_recv_buf_vaddr = (uintptr_t)buf_vaddr;
+                        st->waiting_recv_buf_size  = (size_t)count;
+                        st->waiting_recv_tcp       = 1;
+                        sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_RECV);
+                        return LUCAS_WAIT4_DEFERRED;
+                    }
+                    gm_slot_free(st, cslot);
+                }
+            }
+            return -(int64_t)11;  /* EAGAIN · open, no data yet (O_NONBLOCK) */
         }
         printf("[egress] pid=%d read fd=%lu · 0 bytes (EOF · state=%d · peer closed)\n",
                st->synthetic_pid, (unsigned long)fd, (int)conn->state);
@@ -2309,23 +2647,38 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
     return (int64_t)n;
 }
 
+/* Un segundo descriptor pasa a nombrar la conexion de `e` (dup/dup2, fork, pidfd_getfd).
+ * Antes la copia del struct ALIASABA la conexion sin contarla, y el close de cualquiera de
+ * los dos la cerraba: `nc -e` (dup2 del socket sobre 0/1/2 y close del original) se
+ * quedaba sin conexion antes del exec, y lo mismo cualquier `dup2(sock, 0)`. */
+static void unix_addref(lucas_fd_t *e);
+void lucas_socket_addref(lucas_fd_t *e)
+{
+    if (!e || e->kind != LUCAS_FD_SOCKET) return;
+    if (e->tcp_conn)  e->tcp_conn->fd_refs = e->tcp_conn->fd_refs ? e->tcp_conn->fd_refs + 1 : 2;
+    if (e->lwip_sess) { extern void orch_lwip_egress_addref(void *); orch_lwip_egress_addref(e->lwip_sess); }
+    unix_addref(e);   /* canal AF_UNIX / loopback y listener */
+}
+
 void lucas_socket_close_conn(lucas_state_t *st, uint64_t fd)
 {
     if (fd >= LUCAS_MAX_FDS) return;
-    if (st->fds[fd].lwip_sess) {   /* SOCKET DEMUX · lwIP egress session */
+    if (st->fds[fd].lwip_sess) {   /* SOCKET DEMUX · lwIP egress session (lleva su propia cuenta de fds) */
         extern void orch_lwip_egress_close(void *handle);
         orch_lwip_egress_close(st->fds[fd].lwip_sess);
         st->fds[fd].lwip_sess = NULL;
     }
     if (st->fds[fd].tcp_conn) {
-        sotnet_tcp_close(st->fds[fd].tcp_conn);
+        struct tcp_conn *c = st->fds[fd].tcp_conn;
         st->fds[fd].tcp_conn = NULL;
+        if (c->fd_refs > 1) c->fd_refs--;           /* otro fd la sigue usando */
+        else sotnet_tcp_close(c);
     }
 }
 
 /* ------------------------------------------------------------------ */
 /* L12-gamma · Wayland wire transport over the compositor route EP.    */
-/* One 32-bit wire word per message register.  Synchronous seL4_Call;  */
+/* One 32-bit wire word per message register.  Synchronous sot_Call;  */
 /* the compositor parses MR0/MR1 and replies with the event words.     */
 /* ------------------------------------------------------------------ */
 /* L13-B3 · forward a Wayland wire frame to the compositor, optionally appending
@@ -2367,10 +2720,10 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
         uint32_t obj    = req[0];
         uint32_t opcode = req[1] & 0xFFFFu;
         /* L14a-C1 · canary screenshot map (RO view into the Tier-2 client). */
-        extern uintptr_t orch_canary_screenshot_map_view(vspace_t*, uintptr_t, uint32_t*, uint32_t*, uint32_t*);
+        extern uintptr_t orch_canary_screenshot_map_view(lucas_state_t*, uintptr_t, uint32_t*, uint32_t*, uint32_t*);
         extern int orch_canary_screenshot_ready(void);
         /* L14b · orch xkb keymap pool (mirrors the canary externs above). */
-        extern uintptr_t orch_keymap_map_view(vspace_t*, uintptr_t, uint32_t*);
+        extern uintptr_t orch_keymap_map_view(lucas_state_t*, uintptr_t, uint32_t*);
         extern int orch_keymap_ready(void);
         extern void trace_emit_input_inject(int, uint16_t, uint32_t);
 
@@ -2434,7 +2787,7 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
             (void)pool_sz;
             if (memfd_fd < LUCAS_MAX_FDS && st->fds[memfd_fd].is_memfd
                 && st->fds[memfd_fd].shm_pool_id >= 0) {
-                extern uintptr_t orch_shm_pool_send_to_compositor(int, seL4_CPtr);
+                extern uintptr_t orch_shm_pool_send_to_compositor(int, sot_cap_t);
                 extern size_t    orch_shm_pool_size(int);
                 int pid = st->fds[memfd_fd].shm_pool_id;
                 /* §5f · the compositor maps its own memory now: orch sends the
@@ -2467,7 +2820,7 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                 static int s_scanout_tried = 0;
                 if (!s_scanout_tried) {
                     s_scanout_tried = 1;
-                    extern uintptr_t gpu_send_to_compositor(seL4_CPtr, int *, int *, int *);
+                    extern uintptr_t gpu_send_to_compositor(sot_cap_t, int *, int *, int *);
                     s_scanout_va = gpu_send_to_compositor(orch_wayland_ctl_ep(),
                                                     &s_scanout_w, &s_scanout_h, &s_scanout_stride);
                 }
@@ -2526,7 +2879,7 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                  && obj == st->fds[fd].wl_capture_obj_id
                  && opcode == 0 && orch_canary_screenshot_ready()) {
             uint32_t cw=0, ch=0, cstride=0;
-            uintptr_t va = orch_canary_screenshot_map_view(&st->client_vspace_abs, LUCAS_CANARY_SCREENSHOT_VIEW_BASE, &cw, &ch, &cstride);
+            uintptr_t va = orch_canary_screenshot_map_view(st, LUCAS_CANARY_SCREENSHOT_VIEW_BASE, &cw, &ch, &cstride);
             if (va) {
                 /* va is >32-bit (0x210000000) → send BOTH halves. 5 words = 20 bytes. */
                 uint32_t reply[5] = { (uint32_t)va, (uint32_t)(va >> 32), cw, ch, cstride };
@@ -2596,7 +2949,7 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                  && obj == st->fds[fd].wl_seat_obj_id
                  && opcode == 2 && orch_keymap_ready()) {
             uint32_t ksize = 0;
-            uintptr_t kva = orch_keymap_map_view(&st->client_vspace_abs, LUCAS_KEYMAP_VIEW_BASE, &ksize);
+            uintptr_t kva = orch_keymap_map_view(st, LUCAS_KEYMAP_VIEW_BASE, &ksize);
             if (kva) {
                 uint32_t reply[4] = { (uint32_t)kva, (uint32_t)(kva >> 32), ksize, 1 /* XKB_V1 */ };
                 memcpy(st->fds[fd].wl->rx, reply, sizeof reply);
@@ -2617,14 +2970,15 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                                  req[1] & 0xFFFFu, nwords >= 3 ? req[2] : 0);
     }
 
+    sot_msg_t wm;
+    sot_msg_init(&wm, 0);
     for (size_t i = 0; i < nwords; ++i)
-        seL4_SetMR(i, (seL4_Word)req[i]);
+        sot_msg_set(&wm, (unsigned)i, (uint64_t)req[i]);
     for (size_t i = 0; i < n_extra; ++i)
-        seL4_SetMR(nwords + i, (seL4_Word)extra[i]);
-
-    seL4_MessageInfo_t info  = seL4_MessageInfo_new(0, 0, 0, nwords + n_extra);
-    seL4_MessageInfo_t reply = seL4_Call(st->fds[fd].wayland_route_ep, info);
-    seL4_Word status = seL4_MessageInfo_get_label(reply);
+        sot_msg_set(&wm, (unsigned)(nwords + i), (uint64_t)extra[i]);
+    wm.len = nwords + n_extra;
+    sot_msg_call(st->fds[fd].wayland_route_ep, &wm);
+    sot_word_t status = (sot_word_t)wm.label;
     if (status != 0) {
         printf("[wayland] pid=%d write fd=%lu · compositor status=%lu -> error\n",
                st->synthetic_pid, (unsigned long)fd, (unsigned long)status);
@@ -2642,12 +2996,12 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
         extern void gpu_mark_dirty(void);
         gpu_mark_dirty();
     }
-    size_t rwords = (size_t)seL4_MessageInfo_get_length(reply);
+    size_t rwords = (size_t)wm.len;
     if (rwords * 4 > sizeof(st->fds[fd].wl->rx))
         rwords = sizeof(st->fds[fd].wl->rx) / 4;   /* clamp · never overflow wl->rx */
 
     for (size_t i = 0; i < rwords; ++i) {
-        uint32_t w = (uint32_t)seL4_GetMR(i);
+        uint32_t w = (uint32_t)sot_msg_get(&wm, (unsigned)i);
         memcpy(&st->fds[fd].wl->rx[i * 4], &w, 4);
     }
     st->fds[fd].wl->rx_len    = (uint16_t)(rwords * 4);
@@ -2666,7 +3020,7 @@ int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
 
 /* v2-wl-transport · real libwayland sends a sendmsg byte stream that may pack
  * MULTIPLE Wayland wire messages back-to-back (e.g. get_registry + the
- * roundtrip sync); the compositor parses exactly one message per seL4_Call.
+ * roundtrip sync); the compositor parses exactly one message per sot_Call.
  * Split the stream on wire-header boundaries (size = hdr>>16) and forward each
  * message via forward_ex, ACCUMULATING the per-message replies into `acc` (the
  * caller publishes acc into wl->rx once — forward_ex writes wl->rx[0..] per call,
@@ -2757,7 +3111,7 @@ struct wl_cmsghdr { uint64_t cmsg_len; int32_t cmsg_level; int32_t cmsg_type; };
  * of the wayland fd: when the cursor changes we synthesize REAL wl_pointer wire
  * events into wl->rx (iomux then reports the fd readable → libwayland reads +
  * dispatches them).  Pointer-only — keyboard needs a keymap fd we cannot pass
- * over seL4_Call.  Events are committed at POLL time (lucas_wl_try_stage_input
+ * over sot_Call.  Events are committed at POLL time (lucas_wl_try_stage_input
  * is called from iomux_fd_ready), so a polled-readable fd always has bytes to
  * read — no read()==0 EOF/disconnect race. */
 
@@ -2913,6 +3267,12 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
             return -(int64_t)LX_EFAULT;
         return netlink_handle_send(st, (int)fd, kb, n);
     }
+
+    /* send() sobre un canal de rendezvous (AF_UNIX o loopback TCP): local, no
+     * toca la red.  write() ya iba por lucas_unix_send. */
+    if (fd < LUCAS_MAX_FDS && st->fds[fd].kind == LUCAS_FD_SOCKET &&
+        st->fds[fd].unix_chan_idx1)
+        return lucas_unix_send(st, fd, buf_vaddr, len);
 
     /* Silenced Connection · sotNet- Phase 1.  Bytes never reach wire.
      * TIER1-REVOKE-GATES · also bump cap_revoke_count so the operator
@@ -3175,7 +3535,7 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
             uint32_t answer_ip_be = 0;
             /* Quiet table lookup · enqueue the synth reply + print FIRST so the
              * probe's recvfrom is unblocked, THEN emit the audit side effects.
-             * dns_lookup_audit does a synchronous seL4_Call to orch's anomaly EP;
+             * dns_lookup_audit does a synchronous sot_Call to orch's anomaly EP;
              * deferring it until after the enqueue keeps the DNS reply delivery
              * independent of that Call (which otherwise stalled the data path
              * when orch was captive in the demo fault-loop). */
@@ -3296,7 +3656,7 @@ static int64_t recvfrom_deliver(lucas_state_t *st, int fd,
     /* -3--2b · TLS/stream mode: a Tier-2 (shadow) sotbox's recv drains the
      * p2c ring directly — multi-KB, partial reads, no 256-byte queue cap, no
      * one-shot EOF.  When the ring is momentarily empty we SPIN-WITH-YIELD:
-     * seL4_Yield() lets the equal-priority responder run (it processes the
+     * sot_yield() lets the equal-priority responder run (it processes the
      * client's flight and fills p2c), then we re-drain.  This is required
      * because orch services this recv inside orch_fault_loop (blocking on the
      * fault EP) — it would NOT reach its main loop to drain p2c / wake a parked
@@ -3360,7 +3720,7 @@ static int64_t recvfrom_deliver(lucas_state_t *st, int fd,
              * return 0 (EOF), every subsequent recv() on THIS fd returns 0
              * IMMEDIATELY without re-entering the 1M-yield spin.  Without this
              * the client (e.g. ping's recv loop) calls recv() N times and each
-             * call burns 1M seL4_Yield() rounds — 18 EOFs × 1M yields = 18M
+             * call burns 1M sot_yield() rounds — 18 EOFs × 1M yields = 18M
              * wasted cycles and a serial console flooded with "p2c idle after
              * spin" lines.
              *
@@ -3379,7 +3739,7 @@ static int64_t recvfrom_deliver(lucas_state_t *st, int fd,
             for (int spin = 0; spin < 1000000; spin++) {
                 got = orch_bytepipe_p2c_pull(sbuf, scap);
                 if (got > 0) break;
-                seL4_Yield();  /* let the responder run + fill p2c */
+                sot_yield();  /* let the responder run + fill p2c */
             }
             if (got == 0) {
                 if (eof) *eof = 1;
@@ -3481,9 +3841,39 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
                                    (size_t)buf_size, flags);
     }
 
+    /* recv() sobre un canal de rendezvous (AF_UNIX o loopback TCP), con sus
+     * flags: MSG_PEEK (0x2) mira sin consumir y MSG_DONTWAIT (0x40) no espera.
+     * Antes los dos se ignoraban: el peek consumia los datos y el DONTWAIT se
+     * estacionaba. */
+    if (st->fds[fd].unix_chan_idx1) {
+        int ci = st->fds[fd].unix_chan_idx1 - 1;
+        int nb = (flags & 0x40) || (st->fds[fd].flags & 0x800);
+        if (flags & 0x2) {
+            if (ci < 0 || ci >= LUCAS_UNIX_MAX_CHANNELS || !g_unix_channels[ci].in_use) return 0;
+            uint32_t *hp = st->fds[fd].unix_server_end ? &g_unix_channels[ci].c2s_h
+                                                       : &g_unix_channels[ci].s2c_h;
+            uint32_t h0 = *hp;
+            int64_t r = do_unix_recv(st, ci, st->fds[fd].unix_server_end,
+                                     (uintptr_t)buf_vaddr, buf_size);
+            if (r > 0) { *hp = h0; return r; }               /* los datos siguen ahi */
+            if (r != LUCAS_UNIX_EAGAIN) return r;            /* EOF o falta */
+            return -(int64_t)11;   /* EAGAIN · un peek bloqueante sin datos no se estaciona (limite) */
+        }
+        if (nb && !(st->fds[fd].flags & 0x800)) {
+            st->fds[fd].flags |= 0x800;
+            int64_t r = lucas_unix_recv(st, fd, buf_vaddr, buf_size);
+            st->fds[fd].flags &= ~0x800;
+            return r;
+        }
+        return lucas_unix_recv(st, fd, buf_vaddr, buf_size);   /* puede estacionar */
+    }
+
     /* MSG_DONTWAIT = 0x40 on Linux x86_64. */
     const uint64_t MSG_DONTWAIT = 0x40;
-    int nonblock = (flags & MSG_DONTWAIT) ? 1 : 0;
+    /* MSG_DONTWAIT de la llamada O el O_NONBLOCK del descriptor: c-ares (el DNS de
+     * curl) abre su UDP con SOCK_NONBLOCK y recibe con poll + recvfrom; un
+     * recvfrom estacionado ahi colgaba a curl. */
+    int nonblock = ((flags & MSG_DONTWAIT) || (st->fds[fd].flags & 0x800)) ? 1 : 0;
 
     /* SOCKET DEMUX · lwIP-backed egress fd → recv from the mature stack.  curl/wget
      * read the response via recvfrom() (NOT read()), so without this the recv falls
@@ -3500,6 +3890,31 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
         if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, lwrxb, (size_t)got) != 0)
             return -(int64_t)LX_EFAULT;
         return got;
+    }
+
+    /* Conexion TCP real de la pila propia: los segmentos quedan en conn->rx_buf y
+     * solo lucas_tcp_recv los drena.  read() ya venia por aca; recv() no, y curl
+     * (TLS de openssl, que lee con recv) recibia EAGAIN para siempre con la
+     * respuesta del servidor ya ACKeada.  MSG_DONTWAIT se traduce al O_NONBLOCK
+     * que mira lucas_tcp_recv mientras dura la llamada. */
+    if ((st->fds[fd].tcp_conn != NULL || st->fds[fd].tcp_gone) && !is_synth_redirected(st, fd)) {
+        if ((flags & 0x2) && st->fds[fd].tcp_conn) {          /* MSG_PEEK: copiar sin consumir */
+            struct tcp_conn *pc = st->fds[fd].tcp_conn;
+            if (pc->rx_len == 0) {
+                (void)sotnet_poll();
+                if (pc->rx_len == 0)
+                    return (pc->state == TCP_STATE_ESTABLISHED) ? -(int64_t)11 : 0;
+            }
+            size_t pn = (buf_size < pc->rx_len) ? (size_t)buf_size : pc->rx_len;
+            if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, pc->rx_buf, pn) != 0)
+                return -(int64_t)LX_EFAULT;
+            return (int64_t)pn;
+        }
+        int saved = st->fds[fd].flags;
+        if (nonblock) st->fds[fd].flags |= 0x800;
+        int64_t rr = lucas_tcp_recv(st, fd, buf_vaddr, buf_size);
+        st->fds[fd].flags = saved;
+        return rr;
     }
 
     /* N-SYNTH · synth-redirected fd · synthesize an HTTP 200 OK
@@ -3601,17 +4016,15 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
     /* BG2 · blocking recvfrom: park the sotbox.  SaveCaller mirrors the
      * pattern in src/orch/pipe.c (pipe_read parking) · the wake-up path
      * Sends to this cap once a synth response lands. */
-    seL4_CPtr cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) {
+    sot_cap_t cslot;
+    if (gm_slot_alloc(st, &cslot) != 0) {
         printf("[sotnet-] pid=%d recvfrom park · vka_cspace_alloc FAILED · -EAGAIN\n",
                st->synthetic_pid);
         return -(int64_t)11;  /* EAGAIN · best-effort fall back */
     }
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    int err = gm_save_caller(st, cslot);
     if (err) {
-        vka_cspace_free(st->vka, cslot);
+        gm_slot_free(st, cslot);
         printf("[sotnet-] pid=%d recvfrom park · SaveCaller FAILED (err=%d) · -EAGAIN\n",
                st->synthetic_pid, err);
         return -(int64_t)11;
@@ -3678,22 +4091,30 @@ bool lucas_egress_inflight(void)
  * Returns true if it woke a parked receiver. */
 bool lucas_recv_wake_parked_eintr(lucas_state_t *st)
 {
-    extern int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs);
-    if (!st || lucas_park_find(st, LUCAS_PARK_RECV) < 0) return false;
+    sot_msg_t _m = {0};
+    extern int lucas_signals_try_deliver(lucas_state_t *st, sot_UserContext *regs);
+    int rpidx = st ? lucas_park_find(st, LUCAS_PARK_RECV) : -1;
+    if (rpidx < 0) return false;
+    /* Los registros del hilo que se estaciono, no los del principal: en una caja
+     * con hilos son distintos, y escribir el EINTR en el principal lo corrompe. */
+    sot_cap_t rtcb = st->parks[rpidx].tcb ? st->parks[rpidx].tcb : st->client_tcb;
 
-    seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
+    sot_UserContext regs;
+    if (gt_read_regs(rtcb, 18, &regs) == 0) {
         regs.rax = (uint64_t)(int64_t)(-4);   /* -EINTR */
         regs.rip += 2;                        /* advance past the syscall instruction */
         regs.rcx  = regs.rip;
         regs.r11  = regs.rflags;
         /* this wake path bypasses the fault loop's own post-syscall try_deliver */
         if (st->n_pending > 0) (void)lucas_signals_try_deliver(st, &regs);
-        seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+        gt_write_regs(rtcb, 18, &regs);
     }
     if (!lucas_park_wake(st, LUCAS_PARK_RECV)) {
         SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "recv/eintr Send");
-        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 0;
+        _m.len = 0;
+        sot_msg_send(st->waiting_reply_cap, &_m);
         sotbox_drop_waiting_reply_cap(st);
     }
     st->waiting_recv_fd            = 0;
@@ -3711,7 +4132,7 @@ int lucas_recv_wake_waiter(uint32_t pid)
 {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
         if (lucas_park_find(st, LUCAS_PARK_RECV) < 0) continue;
         if ((uint32_t)st->synthetic_pid != pid) continue;
 
@@ -3758,11 +4179,110 @@ int lucas_recv_waiter_present(uint32_t pid)
 {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
         if (lucas_park_find(st, LUCAS_PARK_RECV) < 0) continue;
         if ((uint32_t)st->synthetic_pid == pid) return 1;
     }
     return 0;
+}
+
+/* sotnet libera una conexion que un fd del invitado todavia nombra (RST del par,
+ * tope de retransmisiones): el fd suelta el puntero y lee EOF / escribe EPIPE,
+ * como un socket de Linux despues de un reset. */
+void tcp_conn_guest_gone(struct tcp_conn *conn)
+{
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st) continue;
+        for (int fd = 0; fd < LUCAS_MAX_FDS; ++fd) {
+            if (st->fds[fd].kind == LUCAS_FD_SOCKET && st->fds[fd].tcp_conn == conn) {
+                st->fds[fd].tcp_conn = NULL;
+                st->fds[fd].tcp_gone = 1;
+                /* Murio antes de establecerse: el connect fallo.  Sin respuesta al
+                 * SYN es ETIMEDOUT (tope de retransmisiones de tcp_timer.c, 8);
+                 * un RST es ECONNREFUSED. */
+                if (st->fds[fd].tcp_connecting)
+                    st->fds[fd].tcp_err = (conn->retx_count >= 8) ? 110 : 111;
+            }
+        }
+    }
+}
+
+/* Completa los connect() bloqueantes estacionados (ver lucas_sys_connect).  Desde
+ * la rama ociosa del fault loop, que ya bombea la pila y los timers. */
+void lucas_tcp_connect_resume_parked(void)
+{
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st || st->exited || lucas_park_find(st, LUCAS_PARK_CONNECT) < 0) continue;
+        int fd = st->waiting_connect_fd;
+        if (fd < 0 || fd >= LUCAS_MAX_FDS) {
+            (void)lucas_net_park_wake_ret(st, LUCAS_PARK_CONNECT, -(int64_t)LX_EBADF);
+            sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+            continue;
+        }
+        lucas_fd_t *e = &st->fds[fd];
+        int64_t r;
+        if (e->tcp_conn && e->tcp_conn->state == TCP_STATE_ESTABLISHED) {
+            r = 0;
+            e->tcp_connecting = 0;
+            printf("[connect] pid=%d fd=%d ESTABLISHED (estacionado)\n", st->synthetic_pid, fd);
+        } else if (!e->tcp_conn || e->tcp_conn->state != TCP_STATE_SYN_SENT) {
+            r = -(int64_t)(e->tcp_err ? e->tcp_err : 111);
+            if (e->tcp_conn) { struct tcp_conn *c = e->tcp_conn; e->tcp_conn = NULL; sotnet_tcp_close(c); }
+            e->tcp_connecting = 0; e->tcp_err = 0; e->tcp_gone = 0;
+            printf("[connect] pid=%d fd=%d %s (estacionado)\n", st->synthetic_pid, fd,
+                   r == -110 ? "TIMEOUT" : "REFUSED");
+        } else if (st->n_pending > 0) {
+            r = -(int64_t)4;   /* EINTR · una señal con handler; la conexion sigue en curso */
+        } else {
+            continue;          /* todavia SYN_SENT */
+        }
+        (void)lucas_net_park_wake_ret(st, LUCAS_PARK_CONNECT, r);
+        st->waiting_connect_fd = 0;
+        sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+    }
+}
+
+int lucas_inet_poll_writable(const lucas_state_t *st, int fd)
+{
+    /* Un connect en curso no es escribible: el cliente no bloqueante espera POLLOUT
+     * para saber que el handshake termino (y despues mira SO_ERROR). */
+    if (fd < 0 || fd >= LUCAS_MAX_FDS) return 1;
+    const struct tcp_conn *c = st->fds[fd].tcp_conn;
+    return !(st->fds[fd].tcp_connecting && c && c->state == TCP_STATE_SYN_SENT);
+}
+
+/* Completa los read() bloqueantes de TCP estacionados por lucas_tcp_recv cuando
+ * su conexion ya tiene datos o el par cerro.  Desde la rama ociosa del fault
+ * loop (punto seguro: no se esta atendiendo a ninguna caja). */
+void lucas_tcp_recv_resume_parked(void)
+{
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st || st->exited || !st->waiting_recv_tcp) continue;
+        if (lucas_park_find(st, LUCAS_PARK_RECV) < 0) { st->waiting_recv_tcp = 0; continue; }
+        int fd = st->waiting_recv_fd;
+        if (fd < 0 || fd >= LUCAS_MAX_FDS || st->fds[fd].tcp_conn == NULL) {
+            int64_t er = (fd >= 0 && fd < LUCAS_MAX_FDS && st->fds[fd].tcp_gone) ? 0 : -(int64_t)LX_EBADF;
+            (void)lucas_net_park_wake_ret(st, LUCAS_PARK_RECV, er);
+        } else {
+            struct tcp_conn *conn = st->fds[fd].tcp_conn;
+            (void)sotnet_poll();
+            if (conn->rx_len == 0 && (conn->state == TCP_STATE_ESTABLISHED ||
+                                      conn->state == TCP_STATE_SYN_SENT)) continue;  /* todavia nada */
+            st->waiting_recv_tcp = 0;   /* que lucas_tcp_recv no se vuelva a estacionar */
+            int64_t r = lucas_tcp_recv(st, (uint64_t)fd, st->waiting_recv_buf_vaddr,
+                                       st->waiting_recv_buf_size);
+            if (r == LUCAS_WAIT4_DEFERRED) r = -(int64_t)11;
+            (void)lucas_net_park_wake_ret(st, LUCAS_PARK_RECV, r);
+        }
+        st->waiting_recv_tcp       = 0;
+        st->waiting_recv_fd        = 0;
+        st->waiting_recv_buf_vaddr = 0;
+        st->waiting_recv_buf_size  = 0;
+        sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -3779,7 +4299,7 @@ int lucas_accept_wake_waiter(void)
 {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
         if (lucas_park_find(st, LUCAS_PARK_ACCEPT) < 0) continue;
 
         /* Dequeue one completed conn into a fresh fd.  do_accept returns the
@@ -4266,7 +4786,7 @@ int64_t lucas_sys_shutdown(lucas_state_t *st,
             if (st->fds[fd].unix_server_end) g_unix_channels[ci].server_wr_shut = 1;
             else                             g_unix_channels[ci].client_wr_shut = 1;
             lucas_unix_wake_reader(ci, (uint8_t)(st->fds[fd].unix_server_end ? 0 : 1));
-            iomux_check_epoll_waiters(NULL);
+            unix_wake_iomux();
             printf("[sotnet-] pid=%d shutdown(fd=%lu, how=%lu) → 0 (channel write half-close · peer EOF)\n",
                    st->synthetic_pid, (unsigned long)fd, (unsigned long)how);
             return 0;
@@ -4325,6 +4845,36 @@ int64_t lucas_sys_getsockname(lucas_state_t *st,
         uint32_t back = (uint32_t)sizeof nl;
         if (lucas_copy_to_client(st, (uintptr_t)addrlen, &back, sizeof back) != 0)
             return -(int64_t)LX_EFAULT;
+        return 0;
+    }
+
+    /* Socket enlazado y sin conectar (un servidor): su direccion es la del bind,
+     * no la de la interfaz con puerto 0.  `python3 -m http.server` anunciaba
+     * «Serving HTTP on 10.0.2.15 port 0»; Linux dice «:: port 8000».  Se guarda
+     * solo el puerto, y un servidor escucha en la direccion comodin. */
+    if (st->fds[fd].bound_port_be != 0 && st->fds[fd].tcp_conn == NULL &&
+        st->fds[fd].lwip_sess == NULL && st->fds[fd].connect_peer_ip_be == 0 &&
+        !st->fds[fd].unix_chan_idx1) {
+        int fam = lucas_socket_family(st, (int)fd);
+        uint8_t b[28];
+        memset(b, 0, sizeof b);
+        uint32_t blen;
+        if (fam == LUCAS_AF_INET6) {
+            uint16_t f6 = LUCAS_AF_INET6; memcpy(b, &f6, 2);
+            blen = 28;                                  /* sockaddr_in6, [::] */
+        } else {
+            uint16_t f4 = LUCAS_AF_INET; memcpy(b, &f4, 2);
+            blen = 16;                                  /* sockaddr_in, 0.0.0.0 */
+        }
+        memcpy(b + 2, &st->fds[fd].bound_port_be, 2);
+        if (addr && addrlen) {
+            uint32_t ulen = 0;
+            (void)lucas_copy_from_client(st, (uintptr_t)addrlen, &ulen, sizeof(ulen));
+            uint32_t w = ulen < blen ? ulen : blen;
+            if (w && lucas_copy_to_client(st, (uintptr_t)addr, b, w) != 0)
+                return -(int64_t)LX_EFAULT;
+            (void)lucas_copy_to_client(st, (uintptr_t)addrlen, &blen, sizeof(blen));
+        }
         return 0;
     }
 
@@ -4433,6 +4983,15 @@ int64_t lucas_sys_getsockopt(lucas_state_t *st,
             val = orch_lwip_egress_so_error(st->fds[fd].lwip_sess);
         } else {
             val = 0;                                   /* SO_ERROR · no pending error */
+            /* ...salvo el de un connect no bloqueante que fallo (ECONNREFUSED,
+             * ETIMEDOUT): se informa una vez y se limpia, como en Linux. */
+            if (st->fds[fd].tcp_err) {
+                val = st->fds[fd].tcp_err;
+                st->fds[fd].tcp_err = 0; st->fds[fd].tcp_connecting = 0;
+            } else if (st->fds[fd].tcp_conn &&
+                       st->fds[fd].tcp_conn->state == TCP_STATE_ESTABLISHED) {
+                st->fds[fd].tcp_connecting = 0;
+            }
         }
         if (optval && optlen) {
             uint32_t ulen = 0;

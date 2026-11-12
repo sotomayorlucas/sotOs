@@ -2,13 +2,13 @@
  *                  OP_WAIT, OP_EXEC).
  *
  * PR 5 scope reduction (carried forward into PR 6 unchanged):
- *   The plan called for procd to take over the seL4 mechanics of sotbox
+ *   The plan called for procd to take over the sotKernel mechanics of sotbox
  *   creation (TCB + CSpace + VSpace + retypes from delegated untypeds).
  *   That requires root to delegate a separate untyped budget into
  *   procd's CSpace, mirroring how it delegates to orch via BOOTSTRAP.
  *   Cross-process untyped delegation is intricate enough to deserve
  *   its own PR; PR 5 stopped at procd owning the *proc_t accounting*
- *   (slot, synthetic_pid, tier, functor binding, pledge_mask).  The seL4
+ *   (slot, synthetic_pid, tier, functor binding, pledge_mask).  The sotKernel
  *   mechanics stay in orch's existing sotbox_init for PR 5+.
  *
  * PR 6 adds the same shadow-announce treatment for fork/exit/wait:
@@ -19,7 +19,7 @@
  *     · inherits ppid (parent->synthetic_pid) + pgid + sid + tier + functors
  *       + pledge from the parent,
  *     · publishes PROCD_EV_PROC_BORN.
- *     The real seL4 vspace copy + TCB resume stays in orch/fork.c.
+ *     The real sotKernel vspace copy + TCB resume stays in orch/fork.c.
  *
  *   procd_handle_exit
  *     · flips the slot to PROC_STATE_ZOMBIE and records exit_code,
@@ -79,7 +79,7 @@ procd_reply_t procd_handle_spawn(const procd_request_t *req) {
     if (!p) return fail;
 
     /* PR 5 scope reduction: procd owns the *accounting* (tier / functor
-     * binding / pledge / parent linkage); orch still owns the seL4
+     * binding / pledge / parent linkage); orch still owns the sotKernel
      * mechanics (TCB / CSpace / VSpace).  cap fields stay zero · orch
      * fills them via a follow-up OP_BIND in PR 6/7. */
     procd_seqlock_begin(p);
@@ -155,7 +155,7 @@ procd_reply_t procd_handle_spawn(const procd_request_t *req) {
  *
  * Tier 0 / Tier 1 · do_fork_real: same as PR 6.  Procd allocates a
  *   fresh slot, inherits the "Linux process composition" fields from
- *   the parent, publishes PROCD_EV_PROC_BORN.  The seL4 caps stay zero
+ *   the parent, publishes PROCD_EV_PROC_BORN.  The sotKernel caps stay zero
  *   · orch/fork.c continues to do the eager-vspace-copy + TCB setup.
  *
  * Tier 2 · do_fork_synth: procd allocates a slot in NASCENT state but
@@ -220,7 +220,7 @@ static procd_reply_t do_fork_real(proc_t *parent, const procd_request_t *req) {
 }
 
 /* PR 11 · do_fork_synth · allocate a silenced slot that the malware can
- * see (positive synthetic_pid return) but which has no real TCB / seL4 caps
+ * see (positive synthetic_pid return) but which has no real TCB / sotKernel caps
  * behind it.  Subsequent syscalls on the synth child route through
  * F_proc · FPROC_SYNTH_FORK and return shaped lies.  The operator
  * sees EV_SYNTH_FORK and no new sotbox shows up in `sotinfo`. */
@@ -260,7 +260,7 @@ static procd_reply_t do_fork_synth(proc_t *parent,
     strncpy(child->comm, parent->comm, sizeof(child->comm) - 1);
     child->comm[sizeof(child->comm) - 1] = '\0';
     child->cow_session   = parent->cow_session;
-    /* seL4 caps stay 0 · this is a silenced in the table only.  No TCB,
+    /* sotKernel caps stay 0 · this is a silenced in the table only.  No TCB,
      * no CSpace, no VSpace will ever be allocated for this slot. */
     PROCD_SEQLOCK_END_LOGGED(child);
 
@@ -367,7 +367,19 @@ procd_reply_t procd_handle_wait(const procd_request_t *req) {
         return (procd_reply_t){ .result = -3 /* -ESRCH */ };
     }
 
-    proc_t *zombie = procd_table_first_zombie_child(caller->synthetic_pid);
+    /* Un pid CONCRETO que orch ya cosecho: se cosecha ese, aunque procd no lo
+     * tenga como hijo de quien llama.  orch es quien sabe el parentesco; aca los
+     * hijos del shell del atacante se anuncian con ppid=0, asi que "el primer
+     * zombie hijo del que llama" no encontraba nunca nada y cada comando quedaba
+     * como ZOMBIE para siempre: `ps` y `top` listaban whoami, id, cat... en
+     * estado Z, cosa que un Linux no hace con hijos ya esperados. */
+    proc_t *zombie = NULL;
+    if (req->wait.which > 0) {
+        extern proc_t *procd_table_lookup_by_synthetic_pid(uint32_t);
+        proc_t *p = procd_table_lookup_by_synthetic_pid((uint32_t)req->wait.which);
+        if (p && p->state == PROC_STATE_ZOMBIE) zombie = p;
+    }
+    if (!zombie) zombie = procd_table_first_zombie_child(caller->synthetic_pid);
     if (!zombie) {
         if (req->wait.options & 1) {
             /* WNOHANG · 0 means "no child reapable right now". */
@@ -440,7 +452,7 @@ procd_reply_t procd_handle_wait(const procd_request_t *req) {
  * inherits the existing sotbox identity (Tier 1 stays Tier 1, etc.).
  * Future PR 10+ may add a flag for anomaly-driven functor re-binding.
  *
- * The real seL4 mechanics (vspace tear-down + new ELF mapping + reg
+ * The real sotKernel mechanics (vspace tear-down + new ELF mapping + reg
  * reset) stay in orch's sotbox_execve · procd is announce-only here. */
 procd_reply_t procd_handle_exec(const procd_request_t *req) {
     proc_t *p = procd_table_get(req->caller_slot);
@@ -647,7 +659,7 @@ static procd_reply_t procd_clone_fork_like(const procd_request_t *req) {
     /* CLONE_VFORK · caller suspends until child does exec/exit.  Procd
      * publishes a second PROC_BORN event with the 0xFF000000 high-byte
      * marker so orch (the only TCB-suspending authority) can find this slot and
-     * apply seL4_TCB_Suspend on the parent.  PR 14 scope reduction ·
+     * apply sot_TCB_Suspend on the parent.  PR 14 scope reduction ·
      * we just record the intent; the resume side rides on the
      * existing wait4 / SIGCHLD path that already runs at child
      * exec/exit. */
@@ -745,7 +757,7 @@ procd_reply_t procd_handle_clone(const procd_request_t *req) {
 }
 
 /* PR 9 · OP_SETSID / OP_SETPGID / OP_GETPGID · process group + session
- * bookkeeping.  Pure proc_t accounting · no seL4 mechanics involved.
+ * bookkeeping.  Pure proc_t accounting · no sotKernel mechanics involved.
  *
  * Linux semantics (relevant subset):
  *   setsid() · caller becomes the leader of a new session AND a new
@@ -818,6 +830,30 @@ procd_reply_t procd_handle_setpgid(const procd_request_t *req,
     /* new_pgid == 0 means "use the target's own pid" (the target becomes
      * a process group leader of a group named after itself). */
     uint32_t pgid = (new_pgid == 0) ? target->synthetic_pid : new_pgid;
+
+    /* LAS REGLAS DE LINUX QUE ESTA TABLA SI PUEDE COMPROBAR (setpgid(2)) · antes no se comprobaba ninguna y `setpgid(0, N)` con un N
+     * que no es ningun grupo contestaba 0, cuando Linux contesta EPERM: una sonda que lo prueba distingue la caja en una llamada.
+     *   · un lider de SESION no puede cambiar de grupo                                   → EPERM
+     *   · el objetivo tiene que estar en la sesion de quien llama                       → EPERM
+     *   · unirse a un grupo AJENO exige que ese grupo exista en la misma sesion          → EPERM
+     * Un grupo sobrevive a su lider: existe mientras quede un miembro (vivo o zombi).  Lo que sigue SIN comprobarse, dicho: que el
+     * objetivo sea hijo de quien llama y que no haya hecho execve (EACCES); procd no lleva la lista de hijos ni el execve. */
+    if (target->sid == target->synthetic_pid)
+        return (procd_reply_t){ .result = -1 /* -EPERM */ };
+    if (target->sid != caller->sid)
+        return (procd_reply_t){ .result = -1 /* -EPERM */ };
+    if (pgid != target->synthetic_pid) {
+        int found = 0;
+        for (uint32_t i = 1; i < PROCD_MAX_PROCS && !found; ++i) {
+            proc_t *q = procd_table_get(i);
+            if (!q || q->state == PROC_STATE_FREE || q->state == PROC_STATE_DEAD) continue;
+            if (q->pgid == pgid && q->sid == target->sid) found = 1;
+        }
+        if (!found) {
+            printf("[procd] setpgid · EPERM · no hay grupo %u en la sesion %u\n", pgid, target->sid);
+            return (procd_reply_t){ .result = -1 /* -EPERM */ };
+        }
+    }
     procd_seqlock_begin(target);
     target->pgid = pgid;
     PROCD_SEQLOCK_END_LOGGED(target);
@@ -947,19 +983,19 @@ procd_reply_t procd_handle_thread_exit(const procd_request_t *req) {
 /* Who may mutate tier / rebind functors. Both are trusted system components;
  * the value of naming them is that a THIRD caller cannot appear by acquiring a
  * badge, and that the log says which one acted. */
-static int principal_may_set_tier(seL4_Word badge)
+static int principal_may_set_tier(sot_word_t badge)
 {
     return badge == BADGE_PRINCIPAL_ANOMALY || badge == BADGE_PRINCIPAL_ORCH;
 }
 
-static const char *principal_name(seL4_Word badge)
+static const char *principal_name(sot_word_t badge)
 {
     if (badge == BADGE_PRINCIPAL_ANOMALY) return "anomaly";
     if (badge == BADGE_PRINCIPAL_ORCH)    return "orch";
     return "unknown";
 }
 
-procd_reply_t procd_handle_set_tier(seL4_Word badge, const procd_request_t *req,
+procd_reply_t procd_handle_set_tier(sot_word_t badge, const procd_request_t *req,
                                       uint32_t new_tier_arg) {
     if (!principal_may_set_tier(badge)) {
         procd_event_ring_t *ring = procd_shm_ring();
@@ -1122,7 +1158,7 @@ procd_reply_t procd_handle_set_robust(const procd_request_t *req) {
  *   - REBIND_FUNCTOR mutates functors only; tier is preserved.
  *
  * On success publishes EV_FUNCTOR_REBOUND only (no EV_TIER_CHANGED). */
-procd_reply_t procd_handle_rebind_functor(seL4_Word badge,
+procd_reply_t procd_handle_rebind_functor(sot_word_t badge,
                                             const procd_request_t *req,
                                             uint32_t new_fs,
                                             uint32_t new_net,

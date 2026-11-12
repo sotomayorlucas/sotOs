@@ -70,8 +70,8 @@ static int build_shm_path(const char *user_name, char *out, size_t out_sz) {
 /* Locate a free fd ≥ 3 in the state's fd table.  Matches the helper
  * pattern used by lucas_sys_open. */
 static int alloc_fd(lucas_state_t *st) {
-    for (int i = 3; i < lucas_fd_limit(st); ++i) {
-        if (st->fds[i].kind == LUCAS_FD_INVALID) return i;
+    for (int i = 0; i < lucas_fd_limit(st); ++i) {
+        if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) return i;   /* el mas bajo · ver alloc_fd */
     }
     return -1;
 }

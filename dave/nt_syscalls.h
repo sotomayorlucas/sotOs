@@ -4,7 +4,7 @@
  * El camino de entrada que esto habilita es el que el goal pide explicitamente:
  * un binario que ejecuta `syscall` crudo con un numero en rax —la tecnica
  * estandar para saltear los hooks de userland— llega por
- * seL4_Fault_UnknownSyscall y tiene que caer en la MISMA tabla Nt* que usa
+ * sot_Fault_UnknownSyscall y tiene que caer en la MISMA tabla Nt* que usa
  * ntdll.
  *
  * NO EXISTE "EL NUMERO DE NtWriteFile"

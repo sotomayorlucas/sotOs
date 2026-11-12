@@ -9,18 +9,19 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
+#include <sot/ipc.h>
 #include <orch/wl_ctl.h>
 
-#define SEL4UTILS_INITIAL_EP_SLOT 1
-/* §5f · the rest of the sel4utils child-CSpace layout this process sits in.
+#define SOTUTILS_INITIAL_EP_SLOT 1
+/* §5f · the rest of the sotutils child-CSpace layout this process sits in.
  * Declared here rather than pulled in, because this binary deliberately does not
- * link sel4utils -- it is a Recv loop, and the existing EP-slot define above set
- * that precedent. Values from libsel4utils/include/sel4utils/process.h; the
+ * link sotutils -- it is a Recv loop, and the existing EP-slot define above set
+ * that precedent. Values from libsotutils/include/sotutils/process.h; the
  * PD slot is the one that matters, it is this process's OWN vspace root. */
-#define SEL4UTILS_CNODE_SLOT      1
-#define SEL4UTILS_PD_SLOT         3
-#define SEL4UTILS_FIRST_FREE      8
+#define SOTUTILS_CNODE_SLOT      1
+#define SOTUTILS_PD_SLOT         3
+#define SOTUTILS_FIRST_FREE      8
 
 /* L12-delta · advertised registry globals (name / interface / len-incl-NUL / version). */
 struct wl_global { uint32_t name; const char *iface; uint32_t ifacelen; uint32_t version; };
@@ -100,17 +101,17 @@ static uint32_t fnv1a(const uint8_t *p, size_t n){ uint32_t h=2166136261u; for(s
  * message registers starting at word index `mr`; return the next free index.
  * One 32-bit wire word per MR; the interface string is NUL-terminated and
  * zero-padded to a 4-byte boundary. */
-static size_t emit_global(size_t mr, uint32_t registry, const struct wl_global *g)
+static size_t emit_global(sot_msg_t *m, size_t mr, uint32_t registry, const struct wl_global *g)
 {
     uint32_t slen   = g->ifacelen;             /* string length incl NUL */
     uint32_t padded = (slen + 3u) & ~3u;
     uint32_t nstr   = padded / 4;
     uint32_t words  = 2 + 1 + 1 + nstr + 1;    /* hdr + name + strlen + string + version */
     uint32_t size   = words * 4;
-    seL4_SetMR(mr + 0, (seL4_Word)registry);
-    seL4_SetMR(mr + 1, ((seL4_Word)size << 16) | 0);   /* opcode 0 = wl_registry.global */
-    seL4_SetMR(mr + 2, (seL4_Word)g->name);
-    seL4_SetMR(mr + 3, (seL4_Word)slen);
+    sot_msg_set(m, (unsigned)(mr + 0), (uint64_t)(registry));
+    sot_msg_set(m, (unsigned)(mr + 1), (uint64_t)(((sot_word_t)size << 16) | 0));   /* opcode 0 = wl_registry.global */
+    sot_msg_set(m, (unsigned)(mr + 2), (uint64_t)(g->name));
+    sot_msg_set(m, (unsigned)(mr + 3), (uint64_t)(slen));
     for (uint32_t w = 0; w < nstr; ++w) {
         uint32_t word = 0;
         for (uint32_t bi = 0; bi < 4; ++bi) {
@@ -118,9 +119,9 @@ static size_t emit_global(size_t mr, uint32_t registry, const struct wl_global *
             uint8_t  c   = (idx < slen) ? (uint8_t)g->iface[idx] : 0;
             word |= (uint32_t)c << (8 * bi);
         }
-        seL4_SetMR(mr + 4 + w, (seL4_Word)word);
+        sot_msg_set(m, (unsigned)(mr + 4 + w), (uint64_t)(word));
     }
-    seL4_SetMR(mr + 4 + nstr, (seL4_Word)g->version);
+    sot_msg_set(m, (unsigned)(mr + 4 + nstr), (uint64_t)(g->version));
     return mr + words;
 }
 
@@ -128,10 +129,10 @@ static size_t emit_global(size_t mr, uint32_t registry, const struct wl_global *
  * incl NUL, then the padded bytes little-endian) starting at MR index `mr`;
  * return the next free index.  Mirrors emit_global's inner string loop — used
  * by the wl_output.geometry event (make/model strings). */
-static size_t emit_str(size_t mr, const char *s, uint32_t slen)
+static size_t emit_str(sot_msg_t *m, size_t mr, const char *s, uint32_t slen)
 {
     uint32_t padded = (slen + 3u) & ~3u, nstr = padded / 4;
-    seL4_SetMR(mr++, (seL4_Word)slen);
+    sot_msg_set(m, (unsigned)(mr++), (uint64_t)(slen));
     for (uint32_t w = 0; w < nstr; ++w) {
         uint32_t word = 0;
         for (uint32_t bi = 0; bi < 4; ++bi) {
@@ -139,7 +140,7 @@ static size_t emit_str(size_t mr, const char *s, uint32_t slen)
             uint8_t  c   = (idx < slen) ? (uint8_t)s[idx] : 0;
             word |= (uint32_t)c << (8 * bi);
         }
-        seL4_SetMR(mr++, (seL4_Word)word);
+        sot_msg_set(m, (unsigned)(mr++), (uint64_t)(word));
     }
     return mr;
 }
@@ -147,9 +148,9 @@ static size_t emit_str(size_t mr, const char *s, uint32_t slen)
 /* ---------------------------------------------------------------------------
  * §5f · MEMORY OF ITS OWN, so the compositor can map instead of being mapped.
  *
- * Today orch holds this process's PML4 with seL4_AllRights and installs frames
+ * Today orch holds this process's PML4 with sot_AllRights and installs frames
  * into it. That is the power to map anywhere in this address space, permanently,
- * and this process holds no cap that constrains it. seL4 x86 offers no narrower
+ * and this process holds no cap that constrains it. sotKernel x86 offers no narrower
  * form -- X86PageMap takes the vspace root -- so the only fix is to invert:
  * orch hands over a FRAME and this process maps it.
  *
@@ -163,18 +164,18 @@ static size_t emit_str(size_t mr, const char *s, uint32_t slen)
  * compositor faces hostile clients; a general allocator in here would be a
  * larger thing to defend than the problem being solved.
  * ------------------------------------------------------------------------- */
-static seL4_CPtr g_ut[8];          /* delegated untyped caps                  */
+static sot_cap_t g_ut[8];          /* delegated untyped caps                  */
 static unsigned  g_ut_n;           /* how many arrived                        */
 static unsigned  g_ut_cur;         /* which one we are carving from           */
-static seL4_CPtr g_slot_next;      /* bump cursor into our own CNode          */
-static seL4_CPtr g_recv_slot;      /* where an arriving cap lands             */
+static sot_cap_t g_slot_next;      /* bump cursor into our own CNode          */
+static sot_cap_t g_recv_slot;      /* where an arriving cap lands             */
 
 /* Our CNode is one level and cptrs address it directly, so a slot is named at
- * full word depth from SEL4UTILS_CNODE_SLOT. */
-#define WL_CNODE      SEL4UTILS_CNODE_SLOT
-#define WL_CNODE_D    seL4_WordBits
+ * full word depth from SOTUTILS_CNODE_SLOT. */
+#define WL_CNODE      SOTUTILS_CNODE_SLOT
+#define WL_CNODE_D    sot_WordBits
 
-static seL4_CPtr wl_slot_alloc(void)
+static sot_cap_t wl_slot_alloc(void)
 {
     /* The bump region is for paging structures only and ends where the pool
      * windows begin (wl_ctl.h). Running past it would start overwriting the
@@ -187,22 +188,19 @@ static seL4_CPtr wl_slot_alloc(void)
     return g_slot_next++;
 }
 
-/* Retype one object out of the current untyped, advancing to the next when one
- * is exhausted. Returns the slot, or 0. */
-static seL4_CPtr wl_retype(seL4_Word type, seL4_Word size_bits)
+/* Retype one frame out of the current untyped, advancing to the next when one is exhausted. Returns the slot, or 0. */
+static sot_cap_t wl_retype_frame(void)
 {
     while (g_ut_cur < g_ut_n) {
-        seL4_CPtr slot = wl_slot_alloc();
+        sot_cap_t slot = wl_slot_alloc();
         if (slot == 0) return 0;
-        int e = seL4_Untyped_Retype(g_ut[g_ut_cur], type, size_bits,
-                                    WL_CNODE, 0, 0, slot, 1);
-        if (e == seL4_NoError) return slot;
-        /* seL4_NotEnoughMemory (10) means this block is spent · move on. Any
-         * other error is a real fault and retrying elsewhere would only hide
-         * it, so it is reported once and given up on. */
-        if (e != seL4_NotEnoughMemory) {
-            printf("[wl-compositor] retype type=%lu err=%d · giving up\n",
-                   (unsigned long)type, e);
+        struct sot_retype rt = { .src = g_ut[g_ut_cur], .type = SOT_T_FRAME, .pages = 1, .dst_cnode = SOT_CNODE_SELF, .dst_idx = slot };
+        int64_t e = sot_obj(SOT_OBJ_RETYPE2, (uint64_t)&rt, 0, 0, 0);
+        if (e >= 0) return slot;
+        /* ENOMEM means this block is spent · move on. Any other error is a real fault and retrying elsewhere would only hide it, so it
+         * is reported once and given up on. */
+        if (e != -SOT_ENOMEM) {
+            printf("[wl-compositor] retype err=%ld · giving up\n", (long)e);
             return 0;
         }
         g_ut_cur++;
@@ -211,39 +209,16 @@ static seL4_CPtr wl_retype(seL4_Word type, seL4_Word size_bits)
     return 0;
 }
 
-/* Map `frame` at `vaddr`, building whatever paging structures are missing.
- *
- * seL4 reports a missing level as seL4_FailedLookup, and does not say WHICH
- * level, so the recovery tries them outermost-first: a PDPT, then a PD, then a
- * PT, retrying the map after each. That converges in at most three rounds
- * because each success fills exactly one level. Returns 0 on success. */
-static int wl_map_frame(seL4_CPtr frame, uintptr_t vaddr, seL4_CapRights_t rights)
+/* Map `frame` at `vaddr` with `rights` (SOT_R / SOT_W): the kernel builds the paging levels it needs itself. Returns 0 on success. */
+static int wl_map_frame(sot_cap_t frame, uintptr_t vaddr, uint64_t rights)
 {
-    for (int round = 0; round < 4; ++round) {
-        int e = seL4_X86_Page_Map(frame, SEL4UTILS_PD_SLOT, vaddr, rights,
-                                  seL4_X86_Default_VMAttributes);
-        if (e == seL4_NoError) return 0;
-        if (e != seL4_FailedLookup) {
-            printf("[wl-compositor] map @0x%lx err=%d\n", (unsigned long)vaddr, e);
-            return e;
-        }
-        seL4_CPtr pdpt = wl_retype(seL4_X86_PDPTObject, 0);
-        if (pdpt && seL4_X86_PDPT_Map(pdpt, SEL4UTILS_PD_SLOT, vaddr,
-                                      seL4_X86_Default_VMAttributes) == seL4_NoError)
-            continue;
-        seL4_CPtr pd = wl_retype(seL4_X86_PageDirectoryObject, 0);
-        if (pd && seL4_X86_PageDirectory_Map(pd, SEL4UTILS_PD_SLOT, vaddr,
-                                             seL4_X86_Default_VMAttributes) == seL4_NoError)
-            continue;
-        seL4_CPtr pt = wl_retype(seL4_X86_PageTableObject, 0);
-        if (pt && seL4_X86_PageTable_Map(pt, SEL4UTILS_PD_SLOT, vaddr,
-                                         seL4_X86_Default_VMAttributes) == seL4_NoError)
-            continue;
-        printf("[wl-compositor] map @0x%lx · could not build paging levels\n",
-               (unsigned long)vaddr);
-        return -1;
+    int64_t e = sot_obj(SOT_OBJ_MAP, frame, vaddr, rights, SOT_CNODE_SELF);
+
+    if (e < 0) {
+        printf("[wl-compositor] map @0x%lx err=%ld\n", (unsigned long)vaddr, (long)e);
+        return (int)-e;
     }
-    return -1;
+    return 0;
 }
 
 /* Prove the machinery before anything depends on it: allocate a frame, map it,
@@ -260,9 +235,9 @@ static void wl_selfmap_selftest(void)
                "cannot map its own memory\n");
         return;
     }
-    seL4_CPtr f = wl_retype(seL4_X86_4K, 12);
+    sot_cap_t f = wl_retype_frame();
     if (f == 0) { printf("[wl-compositor] self-map · frame retype failed\n"); return; }
-    if (wl_map_frame(f, WL_SELFTEST_VA, seL4_ReadWrite) != 0) {
+    if (wl_map_frame(f, WL_SELFTEST_VA, SOT_R | SOT_W) != 0) {
         printf("[wl-compositor] self-map · FAILED to map\n"); return;
     }
     volatile uint32_t *p = (volatile uint32_t *)WL_SELFTEST_VA;
@@ -276,7 +251,7 @@ static void wl_selfmap_selftest(void)
  * §5f step 2 · RECEIVING A CAPABILITY.
  *
  * The first cap transfer in sotOs: nothing in the tree called
- * seL4_SetCapReceivePath before this. orch sends one frame per message and this
+ * sot_SetCapReceivePath before this. orch sends one frame per message and this
  * maps it into our own vspace, so the authority that arrives is a specific
  * frame rather than the key to this address space that orch holds today.
  *
@@ -293,19 +268,19 @@ static void wl_selfmap_selftest(void)
  * ------------------------------------------------------------------------- */
 static unsigned g_ctl_pool_frames, g_ctl_scanout_frames;
 
-static seL4_Word wl_ctl(seL4_Word op, seL4_Word len, unsigned ncaps, uintptr_t *out_va)
+static sot_word_t wl_ctl(const sot_msg_t *in, sot_word_t op, sot_word_t len, unsigned ncaps, uintptr_t *out_va)
 {
     /* DROP is the teardown half and carries no capability. It exists because an
      * IPC cap transfer makes a SIBLING, not a child: orch cannot revoke away
      * what it handed us, so the frames stay live for the kernel until WE delete
      * them, and orch's allocator runs dry (see include/orch/wl_ctl.h). */
     if (op == WL_CTL_POOL_DROP && len >= 3) {
-        seL4_Word id = seL4_GetMR(1), n = seL4_GetMR(2);
+        sot_word_t id = sot_msg_get(in, 1), n = sot_msg_get(in, 2);
         if (ncaps != 0 || id >= WL_MAX_POOLS || n > WL_POOL_SLOTS) return 22;
-        for (seL4_Word i = 0; i < n; ++i) {
-            seL4_CPtr slot = (seL4_CPtr)WL_POOL_SLOT(id, i);
-            seL4_X86_Page_Unmap(slot);
-            seL4_CNode_Delete(WL_CNODE, slot, WL_CNODE_D);
+        for (sot_word_t i = 0; i < n; ++i) {
+            sot_cap_t slot = (sot_cap_t)WL_POOL_SLOT(id, i);
+            (void)sot_obj(SOT_OBJ_UNMAP_FRAME, slot, 0, 0, 0);
+            (void)sot_obj(SOT_OBJ_DELETE, slot, 0, 0, 0);
         }
         g_ctl_pool_frames -= (g_ctl_pool_frames < n) ? g_ctl_pool_frames : (unsigned)n;
         printf("[wl-compositor] ctl drop pool=%lu · %lu frame(s) unmapped + deleted\n",
@@ -319,28 +294,28 @@ static seL4_Word wl_ctl(seL4_Word op, seL4_Word len, unsigned ncaps, uintptr_t *
                (unsigned long)op, ncaps);
         return 22;   /* EINVAL */
     }
-    seL4_CPtr dst; uintptr_t va; seL4_CapRights_t rights;
+    sot_cap_t dst; uintptr_t va; uint64_t rights;
 
     if (op == WL_CTL_POOL_FRAME && len >= 4) {
-        seL4_Word id = seL4_GetMR(1), idx = seL4_GetMR(2);
+        sot_word_t id = sot_msg_get(in, 1), idx = sot_msg_get(in, 2);
         if (id >= WL_MAX_POOLS || idx >= WL_POOL_SLOTS) {
             printf("[wl-compositor] ctl pool frame out of range · id=%lu idx=%lu\n",
                    (unsigned long)id, (unsigned long)idx);
             return 22;
         }
-        dst    = (seL4_CPtr)WL_POOL_SLOT(id, idx);
+        dst    = (sot_cap_t)WL_POOL_SLOT(id, idx);
         va     = WL_POOL_VA(id) + (uintptr_t)idx * 4096;
-        rights = seL4_CanRead;          /* the client draws · we only read */
+        rights = SOT_R;          /* the client draws · we only read */
         g_ctl_pool_frames++;
     } else if (op == WL_CTL_SCANOUT && len >= 3) {
-        seL4_Word idx = seL4_GetMR(1);
+        sot_word_t idx = sot_msg_get(in, 1);
         if (idx >= WL_SCANOUT_SLOTS) {
             printf("[wl-compositor] ctl scanout idx=%lu out of range\n", (unsigned long)idx);
             return 22;
         }
-        dst    = (seL4_CPtr)(WL_SCANOUT_SLOT_BASE + idx);
+        dst    = (sot_cap_t)(WL_SCANOUT_SLOT_BASE + idx);
         va     = WL_SCANOUT_VA + (uintptr_t)idx * 4096;
-        rights = seL4_ReadWrite;        /* we composite INTO the scanout */
+        rights = SOT_R | SOT_W;        /* we composite INTO the scanout */
         g_ctl_scanout_frames++;
     } else {
         printf("[wl-compositor] ctl unknown op=%lu len=%lu\n",
@@ -348,18 +323,18 @@ static seL4_Word wl_ctl(seL4_Word op, seL4_Word len, unsigned ncaps, uintptr_t *
         return 22;
     }
 
-    seL4_CNode_Delete(WL_CNODE, dst, WL_CNODE_D);
-    int e = seL4_CNode_Move(WL_CNODE, dst, WL_CNODE_D,
-                            WL_CNODE, g_recv_slot, WL_CNODE_D);
-    if (e != seL4_NoError) {
-        printf("[wl-compositor] ctl move -> slot %lu err=%d\n", (unsigned long)dst, e);
-        seL4_CNode_Delete(WL_CNODE, g_recv_slot, WL_CNODE_D);
+    (void)sot_obj(SOT_OBJ_DELETE, dst, 0, 0, 0);
+    struct sot_cnode_op mv = { SOT_CNODE_SELF, dst, SOT_CNODE_SELF, g_recv_slot, SOT_R | SOT_W | SOT_X | SOT_GRANT, SOT_KEEP_BADGE };
+    int e = sot_obj(SOT_OBJ_CNODE_COPY, (uint64_t)&mv, 0, 0, 0) < 0 ? -1 : 0;
+    (void)sot_obj(SOT_OBJ_DELETE, g_recv_slot, 0, 0, 0);      /* a move: the landing slot is empty again */
+    if (e != 0) {
+        printf("[wl-compositor] ctl move -> slot %lu failed\n", (unsigned long)dst);
         return 5;    /* EIO */
     }
     e = wl_map_frame(dst, va, rights);
     if (e != 0) {
         printf("[wl-compositor] ctl map @0x%lx err=%d\n", (unsigned long)va, e);
-        seL4_CNode_Delete(WL_CNODE, dst, WL_CNODE_D);
+        (void)sot_obj(SOT_OBJ_DELETE, dst, 0, 0, 0);
         return 5;
     }
     *out_va = va;
@@ -368,25 +343,27 @@ static seL4_Word wl_ctl(seL4_Word op, seL4_Word len, unsigned ncaps, uintptr_t *
 
 int main(int argc, char *argv[])
 {
-    seL4_CPtr listen_ep = SEL4UTILS_INITIAL_EP_SLOT;
+    sot_msg_t _m = {0};
+    uint64_t _len_info = 0;
+    sot_cap_t listen_ep = SOTUTILS_INITIAL_EP_SLOT;
     if (argc > 1 && argv[1]) {
-        seL4_CPtr slot = (seL4_CPtr)atol(argv[1]);
+        sot_cap_t slot = (sot_cap_t)atol(argv[1]);
         if (slot != 0) listen_ep = slot;
     }
 
     /* §5f · argv[2] = first delegated untyped slot, argv[3] = count. */
     if (argc > 3 && argv[2] && argv[3]) {
-        seL4_CPtr first = (seL4_CPtr)atol(argv[2]);
+        sot_cap_t first = (sot_cap_t)atol(argv[2]);
         unsigned  n     = (unsigned)atol(argv[3]);
         if (n > (sizeof(g_ut)/sizeof(g_ut[0]))) n = sizeof(g_ut)/sizeof(g_ut[0]);
         for (unsigned i = 0; first != 0 && i < n; ++i) g_ut[g_ut_n++] = first + i;
         /* Our own free slots start after everything root placed: the untypeds
          * are the last of those, so the bump cursor starts past them. */
-        g_slot_next = (first != 0) ? (first + g_ut_n) : SEL4UTILS_FIRST_FREE;
+        g_slot_next = (first != 0) ? (first + g_ut_n) : SOTUTILS_FIRST_FREE;
         printf("[wl-compositor] untypeds: %u (first=%lu) · free slots from %lu\n",
                g_ut_n, (unsigned long)first, (unsigned long)g_slot_next);
     } else {
-        g_slot_next = SEL4UTILS_FIRST_FREE;
+        g_slot_next = SOTUTILS_FIRST_FREE;
     }
     /* The landing slot comes from OUR OWN free range, never a fixed number:
      * root's caps end wherever its layout says, and a receive path aimed at an
@@ -405,10 +382,11 @@ int main(int argc, char *argv[])
          * message carrying a cap with no path set has the cap DROPPED silently
          * -- the mapping would then fail far from here, on a frame that never
          * arrived. */
-        seL4_SetCapReceivePath(WL_CNODE, g_recv_slot, WL_CNODE_D);
-        seL4_Word badge = 0;
-        seL4_MessageInfo_t info = seL4_Recv(listen_ep, &badge);
-        seL4_Word len = seL4_MessageInfo_get_length(info);
+        sot_msg_recv_slot(WL_CNODE, g_recv_slot, WL_CNODE_D);
+        sot_word_t badge = 0;
+        sot_msg_recv(listen_ep, &_m);
+        badge = (sot_word_t)_m.badge; _len_info = _m.len;
+        sot_word_t len = _len_info;
 
         /* Two things guard this branch and they guard different failures. The
          * BADGE says the sender used orch's control cap, which root minted and
@@ -417,39 +395,48 @@ int main(int argc, char *argv[])
          * sender's MessageInfo, and it is what tells a transfer that DELIVERED a
          * cap apart from one whose receive path was bad; that distinction was
          * missing once and a dropped transfer read as success. */
-        unsigned ncaps = (unsigned)seL4_MessageInfo_get_extraCaps(info);
+        unsigned ncaps = (unsigned)_m.ncaps;
         if (badge == BADGE_WL_ORCH_CTL) {
             uintptr_t mapped = 0;
-            seL4_Word st = wl_ctl(len >= 1 ? seL4_GetMR(0) : 0, len, ncaps, &mapped);
-            seL4_SetMR(0, (seL4_Word)mapped);
-            seL4_Reply(seL4_MessageInfo_new(st, 0, 0, WL_CTL_REPLY_WORDS));
+            sot_word_t st = wl_ctl(&_m, len >= 1 ? sot_msg_get(&_m, 0) : 0, len, ncaps, &mapped);
+            sot_msg_init(&_m, 0);
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)mapped));
+            _m.label = st;
+            _m.len = WL_CTL_REPLY_WORDS;
+            sot_msg_reply(&_m);
             continue;
         }
 
         if (len < 2) {   /* min valid request = object id + header word (e.g. wl_surface.commit) */
             printf("[wl-compositor] short frame len=%lu · status EPROTO\n",
                    (unsigned long)len);
-            seL4_Reply(seL4_MessageInfo_new(71, 0, 0, 0));   /* EPROTO */
+            sot_msg_init(&_m, 0);
+            _m.label = 71;
+            _m.len = 0;
+            sot_msg_reply(&_m);   /* EPROTO */
             continue;
         }
 
-        uint32_t obj    = (uint32_t)seL4_GetMR(0);
-        uint32_t hdr1   = (uint32_t)seL4_GetMR(1);
+        uint32_t obj    = (uint32_t)sot_msg_get(&_m, 0);
+        uint32_t hdr1   = (uint32_t)sot_msg_get(&_m, 1);
         uint16_t opcode = (uint16_t)(hdr1 & 0xFFFF);
         uint16_t size   = (uint16_t)(hdr1 >> 16);
-        uint32_t arg2   = (uint32_t)seL4_GetMR(2);   /* sync/get_registry: new_id · bind: name */
+        uint32_t arg2   = (uint32_t)sot_msg_get(&_m, 2);   /* sync/get_registry: new_id · bind: name */
 
         if (obj == 1 && opcode == 0) {        /* wl_display.sync(new_id) */
             uint32_t s = ++serial;
-            seL4_SetMR(0, (seL4_Word)arg2);                /* wl_callback.done on new_id */
-            seL4_SetMR(1, ((seL4_Word)12 << 16) | 0);
-            seL4_SetMR(2, (seL4_Word)s);
-            seL4_SetMR(3, (seL4_Word)1);                   /* wl_display.delete_id(new_id) */
-            seL4_SetMR(4, ((seL4_Word)12 << 16) | 1);
-            seL4_SetMR(5, (seL4_Word)arg2);
+            sot_msg_init(&_m, 0);
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)arg2));                /* wl_callback.done on new_id */
+            sot_msg_set(&_m, 1, (uint64_t)(((sot_word_t)12 << 16) | 0));
+            sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)s));
+            sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)1));                   /* wl_display.delete_id(new_id) */
+            sot_msg_set(&_m, 4, (uint64_t)(((sot_word_t)12 << 16) | 1));
+            sot_msg_set(&_m, 5, (uint64_t)((sot_word_t)arg2));
             printf("[wl-compositor] sync obj=%u new_id=%u · done serial=%u + delete_id\n",
                    obj, arg2, s);
-            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 6));
+            _m.label = 0;
+            _m.len = 6;
+            sot_msg_reply(&_m);
             continue;
         }
 
@@ -458,10 +445,13 @@ int main(int argc, char *argv[])
             obj_add(registry, WL_REGISTRY);
             size_t mr = 0;
             for (size_t i = 0; i < N_GLOBALS; ++i)
-                mr = emit_global(mr, registry, &GLOBALS[i]);
+                mr = emit_global(&_m, mr, registry, &GLOBALS[i]);
             printf("[wl-compositor] get_registry registry=%u · %u globals, %zu words\n",
                    registry, (unsigned)N_GLOBALS, mr);
-            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, mr));
+            sot_msg_init(&_m, 0);
+            _m.label = 0;
+            _m.len = mr;
+            sot_msg_reply(&_m);
             continue;
         }
 
@@ -474,25 +464,34 @@ int main(int argc, char *argv[])
                 if (len < 4) {
                     printf("[wl-compositor] bind short frame len=%lu · status EPROTO\n",
                            (unsigned long)len);
-                    seL4_Reply(seL4_MessageInfo_new(71, 0, 0, 0));
+                    sot_msg_init(&_m, 0);
+                    _m.label = 71;
+                    _m.len = 0;
+                    sot_msg_reply(&_m);
                     continue;
                 }
-                uint32_t slen = (uint32_t)seL4_GetMR(3);
+                uint32_t slen = (uint32_t)sot_msg_get(&_m, 3);
                 uint32_t nstr = ((slen + 3u) & ~3u) / 4;
-                if (slen > 64 || len < (seL4_Word)(4 + nstr + 2)) {
+                if (slen > 64 || len < (sot_word_t)(4 + nstr + 2)) {
                     printf("[wl-compositor] bind name=%u bad iface len=%u (frame %lu words) · status EINVAL\n",
                            name, slen, (unsigned long)len);
-                    seL4_Reply(seL4_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */
+                    sot_msg_init(&_m, 0);
+                    _m.label = 22;
+                    _m.len = 0;
+                    sot_msg_reply(&_m);   /* EINVAL */
                     continue;
                 }
-                uint32_t version = (uint32_t)seL4_GetMR(4 + nstr);
-                uint32_t bound   = (uint32_t)seL4_GetMR(4 + nstr + 1);
+                uint32_t version = (uint32_t)sot_msg_get(&_m, 4 + nstr);
+                uint32_t bound   = (uint32_t)sot_msg_get(&_m, 4 + nstr + 1);
                 const struct wl_global *g = 0;
                 for (size_t i = 0; i < N_GLOBALS; ++i)
                     if (GLOBALS[i].name == name) g = &GLOBALS[i];
                 if (!g) {
                     printf("[wl-compositor] bind name=%u UNKNOWN · status EINVAL\n", name);
-                    seL4_Reply(seL4_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */
+                    sot_msg_init(&_m, 0);
+                    _m.label = 22;
+                    _m.len = 0;
+                    sot_msg_reply(&_m);   /* EINVAL */
                     continue;
                 }
                 obj_add(bound, name == 1 ? WL_COMPOSITOR_OBJ
@@ -502,66 +501,75 @@ int main(int argc, char *argv[])
                             : name == 8 ? WL_DATA_DEVICE_MANAGER : WL_SHM);
                 printf("[wl-compositor] bind name=%u interface=%s version=%u new_id=%u\n",
                        name, g->iface, version, bound);
-                if (name == 2) {                  /* wl_shm: advertise supported formats */
-                    seL4_SetMR(0, (seL4_Word)bound);
-                    seL4_SetMR(1, ((seL4_Word)12 << 16) | 0);   /* wl_shm.format */
-                    seL4_SetMR(2, (seL4_Word)0);                /* ARGB8888 */
-                    seL4_SetMR(3, (seL4_Word)bound);
-                    seL4_SetMR(4, ((seL4_Word)12 << 16) | 0);
-                    seL4_SetMR(5, (seL4_Word)1);                /* XRGB8888 */
-                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 6));
-                } else if (name == 6) {           /* wl_seat.capabilities(POINTER) + name */
+                if (name == 2) {                  sot_msg_init(&_m, 0);                  /* wl_shm: advertise supported formats */
+                    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)bound));
+                    sot_msg_set(&_m, 1, (uint64_t)(((sot_word_t)12 << 16) | 0));   /* wl_shm.format */
+                    sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)0));                /* ARGB8888 */
+                    sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)bound));
+                    sot_msg_set(&_m, 4, (uint64_t)(((sot_word_t)12 << 16) | 0));
+                    sot_msg_set(&_m, 5, (uint64_t)((sot_word_t)1));                /* XRGB8888 */
+                _m.label = 0;
+                _m.len = 6;
+                sot_msg_reply(&_m);
+                } else if (name == 6) {           sot_msg_init(&_m, 0);           /* wl_seat.capabilities(POINTER) + name */
                     /* v2.7 · capabilities=POINTER(1): advertise a pointer so a real
                      * toolkit calls wl_seat.get_pointer and accepts live
                      * wl_pointer.enter/motion/button (LUCAS synthesizes those from the
                      * virtio-tablet · see lucas_wl_try_stage_input).  KEYBOARD(2) is
                      * deliberately NOT set: wl_keyboard.keymap must pass the xkb map as
-                     * an fd via SCM_RIGHTS, which the synchronous seL4_Call transport
+                     * an fd via SCM_RIGHTS, which the synchronous sot_Call transport
                      * cannot carry — every toolkit would hang waiting for the keymap.
                      * With pointer-only, d->input is still allocated (Wayland_InitMouse
                      * happy) and GDK (v>=2) keeps its built-in default xkb keymap. */
-                    seL4_SetMR(0, (seL4_Word)bound);
-                    seL4_SetMR(1, ((seL4_Word)12 << 16) | 0);   /* wl_seat.capabilities · 12 B */
-                    seL4_SetMR(2, (seL4_Word)1);                /* caps = WL_SEAT_CAPABILITY_POINTER */
-                    seL4_SetMR(3, (seL4_Word)bound);            /* wl_seat.name (opcode 1) */
+                    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)bound));
+                    sot_msg_set(&_m, 1, (uint64_t)(((sot_word_t)12 << 16) | 0));   /* wl_seat.capabilities · 12 B */
+                    sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)1));                /* caps = WL_SEAT_CAPABILITY_POINTER */
+                    sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)bound));            /* wl_seat.name (opcode 1) */
                     size_t nhdr = 4;                            /* header word placeholder */
-                    size_t mr = emit_str(5, "seat0", 6);        /* name string from MR5 */
-                    seL4_SetMR(nhdr, ((seL4_Word)((mr - 3) * 4) << 16) | 1);
-                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, mr));
+                    size_t mr = emit_str(&_m, 5, "seat0", 6);        /* name string from MR5 */
+                    sot_msg_set(&_m, nhdr, (uint64_t)(((sot_word_t)((mr - 3) * 4) << 16) | 1));
+                    _m.label = 0;
+                    _m.len = mr;
+                    sot_msg_reply(&_m);
                 } else if (name == 7) {           /* M3 · wl_output: one 1280x720 display */
                     /* geometry(0) + mode(1) + scale(3) + done(2): one atomic update
                      * the client finalizes on `done` → SDL_AddVideoDisplay. */
                     size_t mr = 0;
-                    size_t g0 = mr;                              /* geometry */
-                    seL4_SetMR(mr++, (seL4_Word)bound);
+                    size_t g0 = mr;                              sot_msg_init(&_m, 0);                              /* geometry */
+                    sot_msg_set(&_m, mr++, (uint64_t)((sot_word_t)bound));
                     size_t ghdr = mr++;                          /* size/opcode placeholder */
-                    seL4_SetMR(mr++, 0);                         /* x */
-                    seL4_SetMR(mr++, 0);                         /* y */
-                    seL4_SetMR(mr++, 300);                       /* phys_width  mm */
-                    seL4_SetMR(mr++, 190);                       /* phys_height mm */
-                    seL4_SetMR(mr++, 0);                         /* subpixel unknown */
-                    mr = emit_str(mr, "sotOS", 6);              /* make */
-                    mr = emit_str(mr, "HONEY0", 7);             /* model */
-                    seL4_SetMR(mr++, 0);                         /* transform normal */
-                    seL4_SetMR(ghdr, ((seL4_Word)((mr - g0) * 4) << 16) | 0);
+                    sot_msg_set(&_m, mr++, (uint64_t)(0));                         /* x */
+                    sot_msg_set(&_m, mr++, (uint64_t)(0));                         /* y */
+                    sot_msg_set(&_m, mr++, (uint64_t)(300));                       /* phys_width  mm */
+                    sot_msg_set(&_m, mr++, (uint64_t)(190));                       /* phys_height mm */
+                    sot_msg_set(&_m, mr++, (uint64_t)(0));                         /* subpixel unknown */
+                    mr = emit_str(&_m, mr, "sotOS", 6);              /* make */
+                    mr = emit_str(&_m, mr, "HONEY0", 7);             /* model */
+                    sot_msg_set(&_m, mr++, (uint64_t)(0));                         /* transform normal */
+                    sot_msg_set(&_m, ghdr, (uint64_t)(((sot_word_t)((mr - g0) * 4) << 16) | 0));
                     size_t m0 = mr;                              /* mode */
-                    seL4_SetMR(mr++, (seL4_Word)bound);
-                    seL4_SetMR(mr++, ((seL4_Word)(6 * 4) << 16) | 1);
-                    seL4_SetMR(mr++, 0x3);                       /* current|preferred */
-                    seL4_SetMR(mr++, 1280);                      /* width  px */
-                    seL4_SetMR(mr++, 720);                       /* height px */
-                    seL4_SetMR(mr++, 60000);                     /* refresh mHz */
+                    sot_msg_set(&_m, mr++, (uint64_t)((sot_word_t)bound));
+                    sot_msg_set(&_m, mr++, (uint64_t)(((sot_word_t)(6 * 4) << 16) | 1));
+                    sot_msg_set(&_m, mr++, (uint64_t)(0x3));                       /* current|preferred */
+                    sot_msg_set(&_m, mr++, (uint64_t)(1280));                      /* width  px */
+                    sot_msg_set(&_m, mr++, (uint64_t)(720));                       /* height px */
+                    sot_msg_set(&_m, mr++, (uint64_t)(60000));                     /* refresh mHz */
                     (void)m0;
-                    seL4_SetMR(mr++, (seL4_Word)bound);          /* scale (opcode 3) */
-                    seL4_SetMR(mr++, ((seL4_Word)(3 * 4) << 16) | 3);
-                    seL4_SetMR(mr++, 1);                         /* factor 1 */
-                    seL4_SetMR(mr++, (seL4_Word)bound);          /* done (opcode 2) */
-                    seL4_SetMR(mr++, ((seL4_Word)(2 * 4) << 16) | 2);
+                    sot_msg_set(&_m, mr++, (uint64_t)((sot_word_t)bound));          /* scale (opcode 3) */
+                    sot_msg_set(&_m, mr++, (uint64_t)(((sot_word_t)(3 * 4) << 16) | 3));
+                    sot_msg_set(&_m, mr++, (uint64_t)(1));                         /* factor 1 */
+                    sot_msg_set(&_m, mr++, (uint64_t)((sot_word_t)bound));          /* done (opcode 2) */
+                    sot_msg_set(&_m, mr++, (uint64_t)(((sot_word_t)(2 * 4) << 16) | 2));
                     printf("[wl-compositor] wl_output %u · 1280x720 geometry+mode+scale+done (%zu words)\n",
                            bound, mr);
-                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, mr));
+                    _m.label = 0;
+                    _m.len = mr;
+                    sot_msg_reply(&_m);
                 } else {
-                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));    /* ack · no events */
+                    sot_msg_init(&_m, 0);
+                    _m.label = 0;
+                    _m.len = 0;
+                    sot_msg_reply(&_m);    /* ack · no events */
                 }
                 continue;
             }
@@ -579,34 +587,40 @@ int main(int argc, char *argv[])
                  * create_pool is forwarded RAW (no append) → vaddr unknown: track the
                  * pool but mark it unmappable (vaddr=0).  Such a pool is never
                  * committed as a window surface, so it is never blitted/read. */
-                uint32_t pool_id = (uint32_t)seL4_GetMR(2);
+                uint32_t pool_id = (uint32_t)sot_msg_get(&_m, 2);
                 uintptr_t vaddr; uint32_t size;
                 if (len >= 8) {                /* wire(>=2) + 6-word present block */
-                    vaddr = (uintptr_t)seL4_GetMR(len - 6);
-                    size  = (uint32_t)seL4_GetMR(len - 5);
+                    vaddr = (uintptr_t)sot_msg_get(&_m, len - 6);
+                    size  = (uint32_t)sot_msg_get(&_m, len - 5);
                     if (!g_scanout_va) {       /* learn the present-target once */
-                        g_scanout_va     = (uintptr_t)seL4_GetMR(len - 4);
-                        g_scanout_w      = (uint32_t)seL4_GetMR(len - 3);
-                        g_scanout_h      = (uint32_t)seL4_GetMR(len - 2);
-                        g_scanout_stride = (uint32_t)seL4_GetMR(len - 1);
+                        g_scanout_va     = (uintptr_t)sot_msg_get(&_m, len - 4);
+                        g_scanout_w      = (uint32_t)sot_msg_get(&_m, len - 3);
+                        g_scanout_h      = (uint32_t)sot_msg_get(&_m, len - 2);
+                        g_scanout_stride = (uint32_t)sot_msg_get(&_m, len - 1);
                         if (g_scanout_va)
                             printf("[wl-compositor] scanout present-target @0x%lx %ux%u stride=%u\n",
                                    (unsigned long)g_scanout_va, g_scanout_w, g_scanout_h, g_scanout_stride);
                     }
                 } else {                       /* raw forward · unmappable pool */
                     vaddr = 0;
-                    size  = (uint32_t)seL4_GetMR(len - 1);
+                    size  = (uint32_t)sot_msg_get(&_m, len - 1);
                 }
                 struct wl_obj *o2 = obj_add(pool_id, WL_POOL);
                 if (!o2) {
                     printf("[wl-compositor] create_pool id=%u · object table full · status EINVAL\n", pool_id);
-                    seL4_Reply(seL4_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */
+                    sot_msg_init(&_m, 0);
+                    _m.label = 22;
+                    _m.len = 0;
+                    sot_msg_reply(&_m);   /* EINVAL */
                     continue;
                 }
                 o2->vaddr = vaddr; o2->size = size;
                 printf("[wl-compositor] create_pool id=%u vaddr=0x%lx size=%u\n",
                        pool_id, (unsigned long)vaddr, size);
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                sot_msg_init(&_m, 0);
+                _m.label = 0;
+                _m.len = 0;
+                sot_msg_reply(&_m);
                 continue;
             }
 
@@ -615,26 +629,35 @@ int main(int argc, char *argv[])
                 if (len < 8) {
                     printf("[wl-compositor] create_buffer short frame len=%lu · status EPROTO\n",
                            (unsigned long)len);
-                    seL4_Reply(seL4_MessageInfo_new(71, 0, 0, 0));
+                    sot_msg_init(&_m, 0);
+                    _m.label = 71;
+                    _m.len = 0;
+                    sot_msg_reply(&_m);
                     continue;
                 }
-                uint32_t buffer_id = (uint32_t)seL4_GetMR(2);
-                uint32_t offset    = (uint32_t)seL4_GetMR(3);
-                uint32_t w         = (uint32_t)seL4_GetMR(4);
-                uint32_t h         = (uint32_t)seL4_GetMR(5);
-                uint32_t stride    = (uint32_t)seL4_GetMR(6);
-                uint32_t format    = (uint32_t)seL4_GetMR(7);
+                uint32_t buffer_id = (uint32_t)sot_msg_get(&_m, 2);
+                uint32_t offset    = (uint32_t)sot_msg_get(&_m, 3);
+                uint32_t w         = (uint32_t)sot_msg_get(&_m, 4);
+                uint32_t h         = (uint32_t)sot_msg_get(&_m, 5);
+                uint32_t stride    = (uint32_t)sot_msg_get(&_m, 6);
+                uint32_t format    = (uint32_t)sot_msg_get(&_m, 7);
                 if ((uint64_t)offset + (uint64_t)h * stride > o->size) {
                     printf("[wl-compositor] create_buffer id=%u out of pool bounds "
                            "(off=%u h=%u stride=%u pool=%u) · status EPROTO\n",
                            buffer_id, offset, h, stride, o->size);
-                    seL4_Reply(seL4_MessageInfo_new(71, 0, 0, 0));   /* EPROTO */
+                    sot_msg_init(&_m, 0);
+                    _m.label = 71;
+                    _m.len = 0;
+                    sot_msg_reply(&_m);   /* EPROTO */
                     continue;
                 }
                 struct wl_obj *b = obj_add(buffer_id, WL_BUFFER);
                 if (!b) {
                     printf("[wl-compositor] create_buffer id=%u · object table full · status EINVAL\n", buffer_id);
-                    seL4_Reply(seL4_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */
+                    sot_msg_init(&_m, 0);
+                    _m.label = 22;
+                    _m.len = 0;
+                    sot_msg_reply(&_m);   /* EINVAL */
                     continue;
                 }
                 b->offset = offset; b->w = w; b->h = h;
@@ -642,7 +665,10 @@ int main(int argc, char *argv[])
                 b->vaddr = o->vaddr + offset;
                 printf("[wl-compositor] create_buffer id=%u %ux%u stride=%u fmt=%u off=%u\n",
                        buffer_id, w, h, stride, format, offset);
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                sot_msg_init(&_m, 0);
+                _m.label = 0;
+                _m.len = 0;
+                sot_msg_reply(&_m);
                 continue;
             }
 
@@ -665,13 +691,16 @@ int main(int argc, char *argv[])
                      * offset wrongly trips the out-of-pool-bounds EPROTO —
                      * libwayland-cursor resizes its shared cursor pool as it loads
                      * each cursor image (observed 4096->8832->18624, off>4096). */
-                    uint32_t newsz = (uint32_t)seL4_GetMR(2);
+                    uint32_t newsz = (uint32_t)sot_msg_get(&_m, 2);
                     if (newsz > o->size) {
                         printf("[wl-compositor] pool resize id=%u %u->%u\n", obj, o->size, newsz);
                         o->size = newsz;
                     }
                 }
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                sot_msg_init(&_m, 0);
+                _m.label = 0;
+                _m.len = 0;
+                sot_msg_reply(&_m);
                 continue;
             }
 
@@ -680,7 +709,10 @@ int main(int argc, char *argv[])
                                           * destroys/recreates buffers across frames
                                           * and on teardown). */
                 if (opcode == 0) obj_del(obj);   /* M4 · wl_buffer.destroy → free slot */
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+   sot_msg_init(&_m, 0);
+   _m.label = 0;
+   _m.len = 0;
+   sot_msg_reply(&_m);
                 continue;
             }
 
@@ -688,7 +720,10 @@ int main(int argc, char *argv[])
                 uint32_t surface_id = arg2;       /* MR2 */
                 obj_add(surface_id, WL_SURFACE);
                 printf("[wl-compositor] create_surface id=%u\n", surface_id);
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                sot_msg_init(&_m, 0);
+                _m.label = 0;
+                _m.len = 0;
+                sot_msg_reply(&_m);
                 continue;
             }
             if (o->type == WL_COMPOSITOR_OBJ && opcode == 1) {  /* wl_compositor.create_region */
@@ -698,41 +733,59 @@ int main(int argc, char *argv[])
                 uint32_t region_id = arg2;        /* MR2 */
                 obj_add(region_id, WL_REGION);
                 printf("[wl-compositor] create_region id=%u\n", region_id);
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                sot_msg_init(&_m, 0);
+                _m.label = 0;
+                _m.len = 0;
+                sot_msg_reply(&_m);
                 continue;
             }
             if (o->type == WL_REGION) {           /* add(1)/subtract(2)/destroy(0) · no-op */
                 if (opcode == 0) obj_del(obj);   /* M4 · wl_region.destroy → free slot */
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+   sot_msg_init(&_m, 0);
+   _m.label = 0;
+   _m.len = 0;
+   sot_msg_reply(&_m);
                 continue;
             }
 
             if (o->type == WL_SURFACE && opcode == 1) {    /* wl_surface.attach(buffer,x,y) */
                 o->pending_buffer = arg2;         /* MR2 = buffer id */
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+         sot_msg_init(&_m, 0);
+         _m.label = 0;
+         _m.len = 0;
+         sot_msg_reply(&_m);
                 continue;
             }
 
             /* M2 · xdg_shell ----------------------------------------------- */
             if (o->type == WL_XDG_WM_BASE && opcode == 2) { /* get_xdg_surface(new_id, wl_surface) */
                 uint32_t xs_id = arg2;                       /* MR2 */
-                uint32_t surf  = (uint32_t)seL4_GetMR(3);    /* MR3 */
+                uint32_t surf  = (uint32_t)sot_msg_get(&_m, 3);    /* MR3 */
                 struct wl_obj *xs = obj_add(xs_id, WL_XDG_SURFACE);
                 if (xs) { xs->xs_wl_surface = surf; xs->xs_needs_cfg = 1; }
                 struct wl_obj *s = obj_find(surf);
                 if (s) s->role_xdg = xs_id;
                 printf("[wl-compositor] get_xdg_surface xdg=%u surf=%u\n", xs_id, surf);
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                sot_msg_init(&_m, 0);
+                _m.label = 0;
+                _m.len = 0;
+                sot_msg_reply(&_m);
                 continue;
             }
             if (o->type == WL_XDG_WM_BASE && opcode == 3) { /* pong */
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+ sot_msg_init(&_m, 0);
+ _m.label = 0;
+ _m.len = 0;
+ sot_msg_reply(&_m);
                 continue;
             }
             if (o->type == WL_XDG_WM_BASE) {  /* destroy(0)/create_positioner(1): no-op
                                                * ack (teardown must not EPROTO). */
                 if (opcode == 0) obj_del(obj);   /* M4 · xdg_wm_base.destroy → free slot */
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+   sot_msg_init(&_m, 0);
+   _m.label = 0;
+   _m.len = 0;
+   sot_msg_reply(&_m);
                 continue;
             }
             if (o->type == WL_XDG_SURFACE && opcode == 1) { /* get_toplevel(new_id) */
@@ -740,17 +793,26 @@ int main(int argc, char *argv[])
                 obj_add(tl_id, WL_XDG_TOPLEVEL);
                 o->xs_toplevel = tl_id;
                 printf("[wl-compositor] get_toplevel toplevel=%u xdg=%u\n", tl_id, obj);
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                sot_msg_init(&_m, 0);
+                _m.label = 0;
+                _m.len = 0;
+                sot_msg_reply(&_m);
                 continue;
             }
             if (o->type == WL_XDG_SURFACE) {                /* ack_configure / set_window_geometry / destroy */
                 if (opcode == 0) obj_del(obj);   /* M4 · xdg_surface.destroy → free slot */
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+   sot_msg_init(&_m, 0);
+   _m.label = 0;
+   _m.len = 0;
+   sot_msg_reply(&_m);
                 continue;
             }
             if (o->type == WL_XDG_TOPLEVEL) {               /* set_title/app_id/min/max/... · all no-op */
                 if (opcode == 0) obj_del(obj);   /* M4 · xdg_toplevel.destroy → free slot */
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+   sot_msg_init(&_m, 0);
+   _m.label = 0;
+   _m.len = 0;
+   sot_msg_reply(&_m);
                 continue;
             }
 
@@ -764,20 +826,23 @@ int main(int argc, char *argv[])
                 if (xs && xs->xs_needs_cfg) {
                     uint32_t s = ++serial;
                     size_t mr = 0;
+                    sot_msg_init(&_m, 0);
                     /* xdg_toplevel.configure(width=0, height=0, states=empty) · opcode 0 */
-                    seL4_SetMR(mr++, (seL4_Word)xs->xs_toplevel);
-                    seL4_SetMR(mr++, ((seL4_Word)(5 * 4) << 16) | 0);
-                    seL4_SetMR(mr++, 0);                 /* width  (0 = client picks) */
-                    seL4_SetMR(mr++, 0);                 /* height */
-                    seL4_SetMR(mr++, 0);                 /* states wl_array length = 0 */
+                    sot_msg_set(&_m, mr++, (uint64_t)((sot_word_t)xs->xs_toplevel));
+                    sot_msg_set(&_m, mr++, (uint64_t)(((sot_word_t)(5 * 4) << 16) | 0));
+                    sot_msg_set(&_m, mr++, (uint64_t)(0));                 /* width  (0 = client picks) */
+                    sot_msg_set(&_m, mr++, (uint64_t)(0));                 /* height */
+                    sot_msg_set(&_m, mr++, (uint64_t)(0));                 /* states wl_array length = 0 */
                     /* xdg_surface.configure(serial) · opcode 0 */
-                    seL4_SetMR(mr++, (seL4_Word)xs->id);
-                    seL4_SetMR(mr++, ((seL4_Word)(3 * 4) << 16) | 0);
-                    seL4_SetMR(mr++, (seL4_Word)s);
+                    sot_msg_set(&_m, mr++, (uint64_t)((sot_word_t)xs->id));
+                    sot_msg_set(&_m, mr++, (uint64_t)(((sot_word_t)(3 * 4) << 16) | 0));
+                    sot_msg_set(&_m, mr++, (uint64_t)((sot_word_t)s));
                     xs->xs_needs_cfg = 0;
                     printf("[wl-compositor] xdg configure surf=%u xdg=%u toplevel=%u serial=%u\n",
                            obj, xs->id, xs->xs_toplevel, s);
-                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, mr));
+                    _m.label = 0;
+                    _m.len = mr;
+                    sot_msg_reply(&_m);
                     continue;
                 }
                 struct wl_obj *buf = obj_find(o->pending_buffer);
@@ -812,13 +877,19 @@ int main(int argc, char *argv[])
                             memcpy(d, s, rowb);
                         }
                     }
+                    sot_msg_init(&_m, 0);
                     /* wl_buffer.release event on the buffer id */
-                    seL4_SetMR(0, (seL4_Word)buf->id);
-                    seL4_SetMR(1, ((seL4_Word)8 << 16) | 0);
-                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 2));
+                    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)buf->id));
+                    sot_msg_set(&_m, 1, (uint64_t)(((sot_word_t)8 << 16) | 0));
+                    _m.label = 0;
+                    _m.len = 2;
+                    sot_msg_reply(&_m);
                 } else {
                     printf("[wl-compositor] commit surf=%u · no attached buffer\n", obj);
-                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                    sot_msg_init(&_m, 0);
+                    _m.label = 0;
+                    _m.len = 0;
+                    sot_msg_reply(&_m);
                 }
                 continue;
             }
@@ -834,12 +905,18 @@ int main(int argc, char *argv[])
                                   : opcode == 1 ? WL_KEYBOARD : WL_TOUCH);
                     printf("[wl-compositor] wl_seat op=%u new_id=%u\n", opcode, new_id);
                 }
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                sot_msg_init(&_m, 0);
+                _m.label = 0;
+                _m.len = 0;
+                sot_msg_reply(&_m);
                 continue;
             }
             if (o->type == WL_POINTER || o->type == WL_KEYBOARD ||
                 o->type == WL_TOUCH || o->type == WL_OUTPUT) { /* release/... no-op */
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+ sot_msg_init(&_m, 0);
+ _m.label = 0;
+ _m.len = 0;
+ sot_msg_reply(&_m);
                 continue;
             }
             /* v2.4 · wl_data_device_manager: create_data_source(op=0, new_id) +
@@ -854,11 +931,17 @@ int main(int argc, char *argv[])
                     printf("[wl-compositor] wl_data_device_manager op=%u new_id=%u\n",
                            opcode, new_id);
                 }
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                sot_msg_init(&_m, 0);
+                _m.label = 0;
+                _m.len = 0;
+                sot_msg_reply(&_m);
                 continue;
             }
             if (o->type == WL_DATA_DEVICE) {  /* set_selection/release/... no-op ack */
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+  sot_msg_init(&_m, 0);
+  _m.label = 0;
+  _m.len = 0;
+  sot_msg_reply(&_m);
                 continue;
             }
 
@@ -872,14 +955,16 @@ int main(int argc, char *argv[])
                  * expects the id reclaimed).  Firing immediately = "ready to draw",
                  * which paces the client without a real vblank clock. */
                 uint32_t cb = arg2;                 /* MR2 = new wl_callback id */
-                uint32_t t  = ++serial;             /* monotonic-ish ms stand-in */
-                seL4_SetMR(0, (seL4_Word)cb);
-                seL4_SetMR(1, ((seL4_Word)12 << 16) | 0);   /* wl_callback.done */
-                seL4_SetMR(2, (seL4_Word)t);
-                seL4_SetMR(3, (seL4_Word)1);                /* wl_display.delete_id */
-                seL4_SetMR(4, ((seL4_Word)12 << 16) | 1);
-                seL4_SetMR(5, (seL4_Word)cb);
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 6));
+                uint32_t t  = ++serial;             sot_msg_init(&_m, 0);             /* monotonic-ish ms stand-in */
+                sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)cb));
+                sot_msg_set(&_m, 1, (uint64_t)(((sot_word_t)12 << 16) | 0));   /* wl_callback.done */
+                sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)t));
+                sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)1));                /* wl_display.delete_id */
+                sot_msg_set(&_m, 4, (uint64_t)(((sot_word_t)12 << 16) | 1));
+                sot_msg_set(&_m, 5, (uint64_t)((sot_word_t)cb));
+                _m.label = 0;
+                _m.len = 6;
+                sot_msg_reply(&_m);
                 continue;
             }
 
@@ -888,14 +973,20 @@ int main(int argc, char *argv[])
                                             * state-setting requests · accept as no-op so a
                                             * real libwayland client's commit sequence flows. */
                 if (opcode == 0) obj_del(obj);   /* M4 · wl_surface.destroy → free slot */
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+   sot_msg_init(&_m, 0);
+   _m.label = 0;
+   _m.len = 0;
+   sot_msg_reply(&_m);
                 continue;
             }
         }
 
         printf("[wl-compositor] unhandled obj=%u op=%u size=%u · status EPROTO\n",
                obj, opcode, size);
-        seL4_Reply(seL4_MessageInfo_new(71, 0, 0, 0));   /* EPROTO */
+        sot_msg_init(&_m, 0);
+        _m.label = 71;
+        _m.len = 0;
+        sot_msg_reply(&_m);   /* EPROTO */
     }
 }
 

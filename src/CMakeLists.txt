@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16.0)
 
-# Project-level CMakeLists exposed to the seL4 build via the symlink
-# projects/sotOs -> ../src. The seL4 cmake-tool's projects.cmake GLOBs
+# Project-level CMakeLists exposed to the sotKernel build via the symlink
+# projects/sotOs -> ../src. The sotKernel cmake-tool's projects.cmake GLOBs
 # projects/*/CMakeLists.txt and add_subdirectory()s each.
 #
 # Order matters: root/ bundles sto and test ELFs into a CPIO archive via
@@ -26,8 +26,8 @@ add_subdirectory(${CMAKE_SOURCE_DIR}/persona ${CMAKE_BINARY_DIR}/persona)
 # Warning + hardening flags for sotOs's OWN code.
 #
 # add_compile_options() here scopes to this directory and every
-# add_subdirectory() below it — i.e. exactly src/*, and never the seL4 kernel
-# or seL4_libs (those are added by all.cmake from the top-level CMakeLists).
+# add_subdirectory() below it — i.e. exactly src/*, and never the sotKernel kernel
+# or sot_libs (those are added by all.cmake from the top-level CMakeLists).
 # Target-level options are emitted AFTER directory-level ones, so bearssl's
 # existing -Wno-unused-function/-Wno-sign-compare/-Wno-unused-parameter still
 # win for the vendored tree — its CMakeLists already says it silences those
@@ -55,29 +55,34 @@ add_compile_options(-Wall -Wextra)
 # warned, so they took (void) casts (the idiom already used across handlers_*)
 # rather than a scoped -Wno- or 194 rewrites.
 #
-# seL4_libs reached sotOs translation units through plain -I, so the 9
+# sot_libs reached sotOs translation units through plain -I, so the 9
 # warnings upstream's headers emit under -Wall -Wextra — 2 sign-compare and 4
-# unused-parameter in libsel4utils/include/sel4utils/vspace_internal.h, 3
-# unused-parameter in libsel4allocman/include/allocman/utspace/twinkle.h —
+# unused-parameter in libsotutils/include/sotutils/vspace_internal.h, 3
+# unused-parameter in libsotallocman/include/allocman/utspace/twinkle.h —
 # were attributed to whichever sotOs file included them. They are not sotOs's
 # to fix, and while they counted as sotOs warnings neither -Werror=sign-compare
 # nor SotOsWerror could be turned on at all.
 #
 # Promoting those targets' INTERFACE include dirs to SYSTEM gives consumers
 # -isystem, which is what upstream would have used. It does not modify the
-# seL4_libs tree and does not change how seL4_libs compiles ITSELF — only how
+# sot_libs tree and does not change how sot_libs compiles ITSELF — only how
 # its headers are seen from here. Verified: the 9 warnings go to zero and the
 # build is unchanged otherwise.
-foreach(_sel4lib sel4utils sel4allocman sel4vka sel4platsupport sel4simple
-                 sel4simple-default sel4muslcsys sel4debug utils)
-    if(TARGET ${_sel4lib})
-        get_target_property(_sel4inc ${_sel4lib} INTERFACE_INCLUDE_DIRECTORIES)
-        if(_sel4inc)
-            set_target_properties(${_sel4lib} PROPERTIES
-                INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_sel4inc}")
+# (Deferred to the end of the top-level directory: the order in which projects/* are added is alphabetical, and the libraries' directory
+# name no longer sorts before sotOs.)
+function(sot_promote_system_includes)
+    foreach(_sotlib sotutils sotallocman sotvka  sotsimple
+                     sotsimple-default sotsys sotrt  )
+        if(TARGET ${_sotlib})
+            get_target_property(_sotinc ${_sotlib} INTERFACE_INCLUDE_DIRECTORIES)
+            if(_sotinc)
+                set_target_properties(${_sotlib} PROPERTIES
+                    INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_sotinc}")
+            endif()
         endif()
-    endif()
-endforeach()
+    endforeach()
+endfunction()
+cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL sot_promote_system_includes)
 
 add_compile_options(
     -Werror=sign-compare
@@ -170,7 +175,7 @@ if(SotOsFaultEpRights)
 endif()
 
 #   cmake -DSotOsSetFlagsFailNth=1 ..
-# Makes the Nth seL4_TCB_SetFlags(linuxABI) report failure without touching the
+# Makes the Nth sot_TCB_SetFlags(linuxABI) report failure without touching the
 # kernel. The three call sites used to print and continue to the Resume, i.e.
 # start a thread the kernel would NOT route through handleUnknownSyscall. They
 # now fail closed, and this is what proves it: without an injector the branch is
@@ -218,9 +223,11 @@ add_subdirectory(sotguard)
 add_subdirectory(sottrace)
 add_subdirectory(sotfs)
 add_subdirectory(sto)
+add_subdirectory(lwip)     # lwIP for orch's outbound connections
 add_subdirectory(sotlibc)  # world-#3 native C runtime (freestanding · NO muslc symbols)
-add_subdirectory(sotcrt)   # world-#3 crt0/bridge (over sel4runtime)
+add_subdirectory(sotcrt)   # world-#3 C-runtime bridge (over sotrt)
 add_subdirectory(sotctl)   # native operator CLI (sotabi · M4/M5)
+add_subdirectory(mgmtd)    # el agente del plano de gestion (solo lectura · COM4)
 add_subdirectory(test)
 add_subdirectory(bench)
 add_subdirectory(lucas)
@@ -392,7 +399,7 @@ set(SOTFS_DAVE_ANTIVM "${CMAKE_SOURCE_DIR}/src/test/dave-pe/antivm.exe")
 # daVE · el criterio global · la muestra que cifra.  Hace el ciclo de un
 # cifrador de mercado por `syscall` crudo sobre los documentos que daVE siembra.
 set(SOTFS_DAVE_RANSOM "${CMAKE_SOURCE_DIR}/src/test/dave-pe/ransom.exe")
-# daVE · EL ORACULO sobre seL4 · sync.c de la suite ntdll de Wine, compilado
+# daVE · EL ORACULO sobre sotKernel · sync.c de la suite ntdll de Wine, compilado
 # freestanding (la CRT y kernel32 van DENTRO del binario, apoyados en Nt*), asi
 # que el .exe importa SOLO ntdll.dll — la superficie que daVE presenta.
 set(SOTFS_DAVE_NTDLL_SYNC "${CMAKE_SOURCE_DIR}/src/test/dave-pe/ntdll_sync.exe")
@@ -436,6 +443,13 @@ set(SOTFS_DAVE_NTDLL_PATH "${CMAKE_SOURCE_DIR}/src/test/dave-pe/ntdll_path.exe")
 set(SOTFS_DAVE_NTDLL_ENV "${CMAKE_SOURCE_DIR}/src/test/dave-pe/ntdll_env.exe")
 set(SOTFS_DAVE_NTDLL_TIME "${CMAKE_SOURCE_DIR}/src/test/dave-pe/ntdll_time.exe")
 set(SOTFS_DAVE_NTDLL_DIR "${CMAKE_SOURCE_DIR}/src/test/dave-pe/ntdll_directory.exe")
+# SEH de x64 · unwind.c (RtlVirtualUnwind y las tablas de funciones) y rtlbitmap.c (los bitmaps de K1).
+set(SOTFS_DAVE_NTDLL_UNWIND "${CMAKE_SOURCE_DIR}/src/test/dave-pe/ntdll_unwind.exe")
+set(SOTFS_DAVE_NTDLL_BITMAP "${CMAKE_SOURCE_DIR}/src/test/dave-pe/ntdll_rtlbitmap.exe")
+# rtl.c (accesos, aleatorios, conversiones, ACL, colas de trabajo) y atom.c (tablas de atomos y NtAddAtom) · los que miden la
+# superficie de ntdll que kernelbase importa y daVE no tenia.
+set(SOTFS_DAVE_NTDLL_RTL "${CMAKE_SOURCE_DIR}/src/test/dave-pe/ntdll_rtl.exe")
+set(SOTFS_DAVE_NTDLL_ATOM "${CMAKE_SOURCE_DIR}/src/test/dave-pe/ntdll_atom.exe")
 # daVE · HITO 7 · un PE32 DE 32 BITS de verdad · Machine=i386, Magic=0x10B,
 # base por debajo de 4 GiB, y `int 0x2E` como puerta de syscall — que es LA
 # puerta de la NT de 32 bits, no una inventada para la ocasion.
@@ -451,7 +465,34 @@ set(SOTFS_DAVE_WOW32I "${CMAKE_SOURCE_DIR}/src/test/dave-pe/wow32i.exe")
 # daVE · un .exe CONOCIDO y REAL · whoami.exe de Windows 11, sin tocar.  No se
 # espera que termine: importa de once DLLs y daVE solo presenta ntdll, asi que
 # lo que mide es HASTA DONDE LLEGA y POR QUE PARA — con su procedencia.
-set(SOTFS_DAVE_WHOAMI "${CMAKE_SOURCE_DIR}/src/test/dave-pe/real/whoami.exe")
+set(SOTFS_DAVE_WHOAMI "${CMAKE_BINARY_DIR}/dave-winbins/whoami.exe")   # fuera del repo · tools/dave-stage-winbins.sh
+set(SOTFS_DAVE_WHOAMI_MUI "${CMAKE_BINARY_DIR}/dave-winbins/whoami.exe.mui")   # su .mui en es-ES · idem
+# daVE · K1 · las DLL PE de Wine (kernelbase, kernel32, msvcrt…) y los NLS
+# que necesitan, escenificadas por tools/dave-stage-windlls.sh en
+# build/dave-windlls/ (gitignorado).  Opcionales: sin Wine en el host el packer
+# las salta («skip (absent)») y el gate correspondiente da SKIP.  Ver el
+# comentario del script.
+set(SOTFS_DAVE_WIN_KERNELBASE_DLL "${CMAKE_BINARY_DIR}/dave-windlls/kernelbase.dll")
+set(SOTFS_DAVE_WIN_KERNEL32_DLL "${CMAKE_BINARY_DIR}/dave-windlls/kernel32.dll")
+set(SOTFS_DAVE_WIN_MSVCRT_DLL "${CMAKE_BINARY_DIR}/dave-windlls/msvcrt.dll")
+set(SOTFS_DAVE_WIN_UCRTBASE_DLL "${CMAKE_BINARY_DIR}/dave-windlls/ucrtbase.dll")
+set(SOTFS_DAVE_WIN_ADVAPI32_DLL "${CMAKE_BINARY_DIR}/dave-windlls/advapi32.dll")
+set(SOTFS_DAVE_WIN_SECHOST_DLL "${CMAKE_BINARY_DIR}/dave-windlls/sechost.dll")
+set(SOTFS_DAVE_WIN_VERSION_DLL "${CMAKE_BINARY_DIR}/dave-windlls/version.dll")
+set(SOTFS_DAVE_WIN_SSPICLI_DLL "${CMAKE_BINARY_DIR}/dave-windlls/sspicli.dll")
+set(SOTFS_DAVE_WIN_NETUTILS_DLL "${CMAKE_BINARY_DIR}/dave-windlls/netutils.dll")
+set(SOTFS_DAVE_WIN_USER32_DLL "${CMAKE_BINARY_DIR}/dave-windlls/user32.dll")   # propia · dave/dlls/user32/
+set(SOTFS_DAVE_WIN_LOCALE_NLS "${CMAKE_BINARY_DIR}/dave-windlls/locale.nls")
+set(SOTFS_DAVE_WIN_SORTDEFAULT_NLS "${CMAKE_BINARY_DIR}/dave-windlls/sortdefault.nls")
+set(SOTFS_DAVE_WIN_L_INTL_NLS "${CMAKE_BINARY_DIR}/dave-windlls/l_intl.nls")
+set(SOTFS_DAVE_WIN_C_1252_NLS "${CMAKE_BINARY_DIR}/dave-windlls/c_1252.nls")
+set(SOTFS_DAVE_WIN_C_437_NLS "${CMAKE_BINARY_DIR}/dave-windlls/c_437.nls")
+set(SOTFS_DAVE_WIN_NORMNFC_NLS "${CMAKE_BINARY_DIR}/dave-windlls/normnfc.nls")
+set(SOTFS_DAVE_WIN_C_1251_NLS "${CMAKE_BINARY_DIR}/dave-windlls/c_1251.nls")
+set(SOTFS_DAVE_WIN_C_1250_NLS "${CMAKE_BINARY_DIR}/dave-windlls/c_1250.nls")
+set(SOTFS_DAVE_WIN_C_850_NLS "${CMAKE_BINARY_DIR}/dave-windlls/c_850.nls")
+set(SOTFS_DAVE_WIN_C_28591_NLS "${CMAKE_BINARY_DIR}/dave-windlls/c_28591.nls")
+set(SOTFS_DAVE_WIN_C_20127_NLS "${CMAKE_BINARY_DIR}/dave-windlls/c_20127.nls")
 # daVE · banner.exe · un PE32+ compilado con mingw-w64 de verdad (no a mano,
 # byte a byte, como el resto de este bloque), importando NtWriteFile y
 # NtTerminateProcess de ntdll.dll por TABLA DE IMPORTACIONES.  Escribe un
@@ -459,6 +500,22 @@ set(SOTFS_DAVE_WHOAMI "${CMAKE_SOURCE_DIR}/src/test/dave-pe/real/whoami.exe")
 # —no fabricado a proposito para daVE— corre sin tocarlo, mientras se quede
 # en la superficie de ntdll.  Fuente en src/test/dave-pe/banner-src/.
 set(SOTFS_DAVE_BANNER "${CMAKE_SOURCE_DIR}/src/test/dave-pe/banner.exe")
+# daVE · cpuevade.exe · lo que una muestra evasiva le pregunta a la CPU (CPUID, RDTSC): mingw-w64, sin CRT.  Fuente en src/test/dave-pe/cpuevade-src/.
+set(SOTFS_DAVE_CPUEVADE "${CMAKE_SOURCE_DIR}/src/test/dave-pe/cpuevade.exe")
+# daVE · hwident.exe · los valores de registro con los que una muestra averigua en que firmware corre (SystemBiosVersion, Identifier).  Fuente en src/test/dave-pe/hwident-src/.
+set(SOTFS_DAVE_HWIDENT "${CMAKE_SOURCE_DIR}/src/test/dave-pe/hwident.exe")
+# daVE · K1/K3 · k1hello.exe · un programa de consola NORMAL (mingw-w64 con su CRT, kernel32 y msvcrt) · src/test/dave-pe/k1hello-src/.
+set(SOTFS_DAVE_K1HELLO "${CMAKE_SOURCE_DIR}/src/test/dave-pe/k1hello.exe")
+# rtlprobe.exe · la superficie de ntdll que kernelbase usa, por la API publica (mingw-w64, kernel32 + msvcrt) · src/test/dave-pe/rtlprobe-src/.
+set(SOTFS_DAVE_RTLPROBE "${CMAKE_SOURCE_DIR}/src/test/dave-pe/rtlprobe.exe")
+# daVE · evadeprobe.exe · lo que una muestra evasiva pregunta antes de correr (pafish/al-khaser sin GUI) · src/test/dave-pe/evadeprobe-src/.
+set(SOTFS_DAVE_EVADEPROBE "${CMAKE_SOURCE_DIR}/src/test/dave-pe/evadeprobe.exe")
+# daVE · K2 · winedetect.exe · las detecciones de Wine de una muestra · src/test/dave-pe/winedetect-src/.
+set(SOTFS_DAVE_WINEDETECT "${CMAKE_SOURCE_DIR}/src/test/dave-pe/winedetect.exe")
+# daVE · SEH de x64 · sehtest.exe · __try/__except/__finally como los arma el compilador · src/test/dave-pe/sehtest-src/.
+set(SOTFS_DAVE_SEHTEST "${CMAKE_SOURCE_DIR}/src/test/dave-pe/sehtest.exe")
+# daVE · mgmtprobe.exe · lo que una muestra de Windows averigua de los puertos serie y de los procesos: la sonda de invisibilidad del canal de control (COM4 + mgmtd).  Fuente en src/test/dave-pe/mgmtprobe-src/.
+set(SOTFS_DAVE_MGMTPROBE "${CMAKE_SOURCE_DIR}/src/test/dave-pe/mgmtprobe.exe")
 # daVE · recon, la mitad Windows · probes/recon_dave_nt.c + recon_dave_rt.c,
 # contra Nt/Zw directo y sin CRT (el recon.exe de siempre pide kernel32/CRT,
 # que daVE no tiene · ver el comentario de cabecera de probes/recon.c).  Se
@@ -470,7 +527,7 @@ set(SOTFS_DAVE_RECON "${CMAKE_SOURCE_DIR}/src/test/dave-pe/recon_dave.exe")
 # que se mide es que daVE lo CARACTERICE entero (COR20, version del runtime,
 # banderas, token, flujos de metadatos) antes de decir que le falta, que es la
 # diferencia entre «no soportado» y saber exactamente que hay que escribir.
-set(SOTFS_DAVE_DOTNET "${CMAKE_SOURCE_DIR}/src/test/dave-clr/dotnet64.exe")
+set(SOTFS_DAVE_DOTNET "${CMAKE_BINARY_DIR}/dave-winbins/dotnet64.exe")   # fuera del repo · tools/dave-stage-winbins.sh
 # OCI · el busybox DEL CONTENEDOR (alpine:3.20), byte por byte.  No es el
 # busybox de sotOs: es el que venia dentro de la imagen OCI.
 set(SOTFS_OCI_BUSYBOX "${CMAKE_SOURCE_DIR}/src/test/sotOs-oci/bin/oci-busybox")
@@ -566,7 +623,7 @@ set(SOTFS_SYSROOT_BIN     "${CMAKE_BINARY_DIR}/sysroot-bin")
 set(SOTFS_SYSROOT_SHARE "${CMAKE_BINARY_DIR}/sysroot-share")
 # tcc-libc · musl sysroot packer.  Sources a SEPARATE STANDARD x86_64 musl
 # (raw `syscall` · vendored under src/test/musl-x86_64/lib) — NOT the OS's
-# x86_64_sel4 musl, whose syscalls route through a sel4 `__sysinfo` shim that a
+# x86_64_sot musl, whose syscalls route through a  `__sysinfo` shim that a
 # LUCAS Linux guest has no AT_SYSINFO for (→ SIGSEGV in __init_tp).  The OS
 # musllibc build is left untouched (no OS relink).  libc.a + crt1/crti/crtn.o +
 # the vendored libtcc1.a are assembled into a build-staging lib dir, packed
@@ -609,7 +666,7 @@ add_custom_target(sotfs-img ALL
         truncate -s \"$MiB\"M '${SOTFS_IMG_PATH}'; \
         echo \"[sotfs-img] tamaño segun layout.h: $MiB MiB\""
     COMMAND bash "${SOTFS_PACKER}" "${SOTFS_IMG_PATH}"
-    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}" "$<TARGET_FILE:sotOs-sto>" "$<TARGET_FILE:sotctl>" "$<TARGET_FILE:sotOs-shell>" "${LUCAS_LD_MUSL}" "${LUCAS_HELLO_DYN}" "${LUCAS_HELLO_DYN2}" "${LUCAS_HELLO_SSL}" "${DOOM_BIN}" "${DOOM_WAD}" "${DOOMSDL_BIN}" "${CHOCODOOM_BIN}" "${LUCAS_VFSPROBE_BIN}" "${SOTFS_SDL_SPIKE_BIN}" "${DOOMWL_BIN}" "${SOTFS_GTK_SPIKE_BIN}" "${SOTFS_GTK3DEMO_BIN}" "${SOTFS_WIDGETFACTORY_BIN}" "${SOTFS_MAPFIXED_BIN}" "${SOTFS_PROTNONE_BIN}" "${SOTFS_DNSPROBE_BIN}" "${SOTFS_WINE_LOADER}" "${SOTFS_WINE_PRELOADER}" "${SOTFS_WINE_SERVER}" "${SOTFS_GIT_BIN}" "${SOTFS_GLIBC_PROBE}" "${SOTFS_GNU_COREUTILS}" "${SOTFS_GNU_GREP}" "${SOTFS_GNU_SED}" "${SOTFS_GNU_GAWK}" "${SOTFS_GLIBCDYN_HELLO}" "${SOTFS_GLIBCDYN_LD}" "${SOTFS_GLIBCDYN_LS}" "${SOTFS_GLIBCDYN_DIR}/bin/debian-cat" "${SOTFS_GLIBCDYN_DIR}/bin/debian-head" "${SOTFS_GLIBCDYN_DIR}/bin/debian-uname" "${SOTFS_GLIBCDYN_DIR}/bin/debian-sort" "${SOTFS_GLIBCDYN_DIR}/bin/debian-env" "${SOTFS_GLIBCDYN_DIR}/bin/debian-date" "${SOTFS_GLIBCDYN_DIR}/bin/fedora-uname" "${SOTFS_GLIBCDYN_DIR}/bin/fedora-cat" "${SOTFS_GLIBCDYN_DIR}/bin/debian-bash" ${SOTFS_DEBIAN_COREUTILS} "${SOTFS_TUI_LESS}" "${SOTFS_TUI_NANO}" "${SOTFS_TUI_VIM}" "${SOTFS_DPKG_DPKG}" "${SOTFS_DPKG_DPKGDEB}" "${SOTFS_DPKG_DPKGSPLIT}" "${SOTFS_DPKG_TAR}" "${SOTFS_DPKG_XZ}" "${SOTFS_DPKG_GZIP}" "${SOTFS_DPKG_ZSTD}" "${SOTFS_OPENSSL_BIN}" "${SOTFS_CACERT}" "${SOTFS_CURL_BIN}" "${SOTFS_APK_BIN}" "${SOTFS_BASH_BIN}" "${SOTFS_APT_APT}" "${SOTFS_APT_APTGET}" "${SOTFS_APT_APTCACHE}" "${SOTFS_DAVE_HELLO}" "${SOTFS_DAVE_ANTIVM}" "${SOTFS_DAVE_RANSOM}" "${SOTFS_DAVE_INJECT}" "${SOTFS_DAVE_SEH}" "${SOTFS_DAVE_GUI}" "${SOTFS_DAVE_NTDLL_SYNC}" "${SOTFS_DAVE_NTDLL_VIRT}" "${SOTFS_DAVE_NTDLL_INFO}" "${SOTFS_DAVE_NTDLL_REG}" "${SOTFS_DAVE_NTDLL_OM}" "${SOTFS_DAVE_NTDLL_FILE}" "${SOTFS_DAVE_NTDLL_ERR}" "${SOTFS_DAVE_NTDLL_LI}" "${SOTFS_DAVE_NTDLL_STR}" "${SOTFS_DAVE_NTDLL_RTLSTR}" "${SOTFS_DAVE_NTDLL_PATH}" "${SOTFS_DAVE_NTDLL_ENV}" "${SOTFS_DAVE_NTDLL_TIME}" "${SOTFS_DAVE_NTDLL_DIR}" "${SOTFS_DAVE_WOW32}" "${SOTFS_DAVE_MACHO}" "${SOTFS_DAVE_WOW32I}" "${SOTFS_DAVE_WHOAMI}" "${SOTFS_DAVE_BANNER}" "${SOTFS_DAVE_RECON}" "${SOTFS_DAVE_DOTNET}" "${SOTFS_OCI_BUSYBOX}" "${SOTFS_RECON}" ${SOTFS_GVISOR_ORACLE}
+    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}" "$<TARGET_FILE:sotOs-sto>" "$<TARGET_FILE:sotctl>" "$<TARGET_FILE:sotOs-shell>" "$<TARGET_FILE:sotOs-mgmtd>" "${LUCAS_LD_MUSL}" "${LUCAS_HELLO_DYN}" "${LUCAS_HELLO_DYN2}" "${LUCAS_HELLO_SSL}" "${DOOM_BIN}" "${DOOM_WAD}" "${DOOMSDL_BIN}" "${CHOCODOOM_BIN}" "${LUCAS_VFSPROBE_BIN}" "${SOTFS_SDL_SPIKE_BIN}" "${DOOMWL_BIN}" "${SOTFS_GTK_SPIKE_BIN}" "${SOTFS_GTK3DEMO_BIN}" "${SOTFS_WIDGETFACTORY_BIN}" "${SOTFS_MAPFIXED_BIN}" "${SOTFS_PROTNONE_BIN}" "${SOTFS_DNSPROBE_BIN}" "${SOTFS_WINE_LOADER}" "${SOTFS_WINE_PRELOADER}" "${SOTFS_WINE_SERVER}" "${SOTFS_GIT_BIN}" "${SOTFS_GLIBC_PROBE}" "${SOTFS_GNU_COREUTILS}" "${SOTFS_GNU_GREP}" "${SOTFS_GNU_SED}" "${SOTFS_GNU_GAWK}" "${SOTFS_GLIBCDYN_HELLO}" "${SOTFS_GLIBCDYN_LD}" "${SOTFS_GLIBCDYN_LS}" "${SOTFS_GLIBCDYN_DIR}/bin/debian-cat" "${SOTFS_GLIBCDYN_DIR}/bin/debian-head" "${SOTFS_GLIBCDYN_DIR}/bin/debian-uname" "${SOTFS_GLIBCDYN_DIR}/bin/debian-sort" "${SOTFS_GLIBCDYN_DIR}/bin/debian-env" "${SOTFS_GLIBCDYN_DIR}/bin/debian-date" "${SOTFS_GLIBCDYN_DIR}/bin/fedora-uname" "${SOTFS_GLIBCDYN_DIR}/bin/fedora-cat" "${SOTFS_GLIBCDYN_DIR}/bin/debian-bash" ${SOTFS_DEBIAN_COREUTILS} "${SOTFS_TUI_LESS}" "${SOTFS_TUI_NANO}" "${SOTFS_TUI_VIM}" "${SOTFS_DPKG_DPKG}" "${SOTFS_DPKG_DPKGDEB}" "${SOTFS_DPKG_DPKGSPLIT}" "${SOTFS_DPKG_TAR}" "${SOTFS_DPKG_XZ}" "${SOTFS_DPKG_GZIP}" "${SOTFS_DPKG_ZSTD}" "${SOTFS_OPENSSL_BIN}" "${SOTFS_CACERT}" "${SOTFS_CURL_BIN}" "${SOTFS_APK_BIN}" "${SOTFS_BASH_BIN}" "${SOTFS_APT_APT}" "${SOTFS_APT_APTGET}" "${SOTFS_APT_APTCACHE}" "${SOTFS_DAVE_HELLO}" "${SOTFS_DAVE_ANTIVM}" "${SOTFS_DAVE_RANSOM}" "${SOTFS_DAVE_INJECT}" "${SOTFS_DAVE_SEH}" "${SOTFS_DAVE_GUI}" "${SOTFS_DAVE_NTDLL_SYNC}" "${SOTFS_DAVE_NTDLL_VIRT}" "${SOTFS_DAVE_NTDLL_INFO}" "${SOTFS_DAVE_NTDLL_REG}" "${SOTFS_DAVE_NTDLL_OM}" "${SOTFS_DAVE_NTDLL_FILE}" "${SOTFS_DAVE_NTDLL_ERR}" "${SOTFS_DAVE_NTDLL_LI}" "${SOTFS_DAVE_NTDLL_STR}" "${SOTFS_DAVE_NTDLL_RTLSTR}" "${SOTFS_DAVE_NTDLL_PATH}" "${SOTFS_DAVE_NTDLL_ENV}" "${SOTFS_DAVE_NTDLL_TIME}" "${SOTFS_DAVE_NTDLL_DIR}" "${SOTFS_DAVE_NTDLL_UNWIND}" "${SOTFS_DAVE_NTDLL_BITMAP}" "${SOTFS_DAVE_NTDLL_RTL}" "${SOTFS_DAVE_NTDLL_ATOM}" "${SOTFS_DAVE_WOW32}" "${SOTFS_DAVE_MACHO}" "${SOTFS_DAVE_WOW32I}" "${SOTFS_DAVE_WHOAMI}" "${SOTFS_DAVE_WHOAMI_MUI}" "${SOTFS_DAVE_WIN_KERNELBASE_DLL}" "${SOTFS_DAVE_WIN_KERNEL32_DLL}" "${SOTFS_DAVE_WIN_MSVCRT_DLL}" "${SOTFS_DAVE_WIN_UCRTBASE_DLL}" "${SOTFS_DAVE_WIN_ADVAPI32_DLL}" "${SOTFS_DAVE_WIN_SECHOST_DLL}" "${SOTFS_DAVE_WIN_VERSION_DLL}" "${SOTFS_DAVE_WIN_SSPICLI_DLL}" "${SOTFS_DAVE_WIN_NETUTILS_DLL}" "${SOTFS_DAVE_WIN_USER32_DLL}" "${SOTFS_DAVE_WIN_LOCALE_NLS}" "${SOTFS_DAVE_WIN_SORTDEFAULT_NLS}" "${SOTFS_DAVE_WIN_L_INTL_NLS}" "${SOTFS_DAVE_WIN_C_1252_NLS}" "${SOTFS_DAVE_WIN_C_437_NLS}" "${SOTFS_DAVE_WIN_NORMNFC_NLS}" "${SOTFS_DAVE_WIN_C_20127_NLS}" "${SOTFS_DAVE_WIN_C_28591_NLS}" "${SOTFS_DAVE_WIN_C_850_NLS}" "${SOTFS_DAVE_WIN_C_1250_NLS}" "${SOTFS_DAVE_WIN_C_1251_NLS}" "${SOTFS_DAVE_BANNER}" "${SOTFS_DAVE_CPUEVADE}" "${SOTFS_DAVE_HWIDENT}" "${SOTFS_DAVE_K1HELLO}" "${SOTFS_DAVE_RTLPROBE}" "${SOTFS_DAVE_EVADEPROBE}" "${SOTFS_DAVE_WINEDETECT}" "${SOTFS_DAVE_SEHTEST}" "${SOTFS_DAVE_MGMTPROBE}" "${SOTFS_DAVE_RECON}" "${SOTFS_DAVE_DOTNET}" "${SOTFS_OCI_BUSYBOX}" "${SOTFS_RECON}" ${SOTFS_GVISOR_ORACLE}
     # tcc-libc · assemble the standard x86_64 musl (libc.a + crt1/crti/crtn.o)
     # + the vendored libtcc1.a into a build-staging lib dir, then bake the
     # sysroot tree (/usr/include + /usr/lib) into [64,112 MiB).  v2-real-vfs:

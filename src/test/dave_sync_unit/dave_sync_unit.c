@@ -128,7 +128,7 @@ static void set_harr(int i, dave_handle_t h)
 int main(void)
 {
     printf("dave_sync_unit\n");
-    chk(dave_sync_register() == 24, "se registran las 24 Nt* de sincronizacion");
+    chk(dave_sync_register() == 27, "se registran las 27 Nt* de sincronizacion (24 + NtSetTimer, NtCancelTimer, NtQueryTimer)");
 
     grp("1 · eventos · manual y automatico son cosas distintas");
     {

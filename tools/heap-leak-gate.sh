@@ -88,16 +88,22 @@ boot() {   # boot <n> · arranca, espera LISTEN, apaga LIMPIO
     # mide -- y de hecho la primera versión de este gate midió eso: los tres
     # arranques leyeron used=0 y el gate dio PASS sin haber medido nada.
     #
-    # EL PRIMER CARÁCTER SE CONSUME. sotshell termina su demo horneado en un
-    # bucle de idle-poweroff que llama serial_getchar(); el primer byte que
-    # llega pone got_input y lo tira para entrar a la consola de operador
-    # (src/sotshell/main.c). Mandar 'poweroff\n' de una deja 'oweroff' como
-    # comando -- medido: 'interactive input detected'=1, 'oweroff'=3.
+    # HAY QUE PASAR EL LOGIN DEL OPERADOR. Después del bucle de idle corre
+    # sotshell_deception_startup: primero la contraseña, después el asistente
+    # (checklist → familia → persona → confirmar), que se recorre con Enter. Sin
+    # eso 'poweroff' entra como intento de contraseña, no hay apagado limpio y el
+    # gate mide un corte -- justo la variación que dice no medir. Misma receta que
+    # tools/dataset-capture.sh.
     #
-    # Va un '\n' de despertar primero. Se manda YA, sin esperar: queda en el
-    # buffer del serial y lo consume el getchar cuando corresponde, en vez de
-    # depender de acertarle a la ventana de ~5 s del countdown.
-    printf '\n' >&3
+    # El primer byte ya no se pierde: el bucle de idle devuelve al canal el byte
+    # con que detecta actividad (sotshell_console_ungetchar), así que la
+    # contraseña llega entera y sirve además de despertador. El comentario viejo
+    # mandaba un '\n' de sacrificio y decía que 'poweroff\n' directo dejaba
+    # 'oweroff' como comando: las dos cosas describen un sotshell anterior.
+    printf '%s\r' "${SOTOS_OP_PW:-sotdeception}" >&3
+    sleep 3
+    local e
+    for e in 1 2 3 4 5 6; do printf '\r' >&3; sleep 2; done
     local j
     for j in $(seq 1 240); do
         LC_ALL=C grep -qa 'operator console' "$slog" 2>/dev/null && break

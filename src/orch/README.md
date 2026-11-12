@@ -110,7 +110,7 @@ Wine se pasa por parámetro, sin configurar una variable global alrededor de
 cada llamada. La lista de opcodes se define una sola vez.
 
 `launch_pool.c` posee las otras tres cajas y los nombres de sus dueños. Una
-caja viva se identifica por `seL4_objects_owned`; sólo el reap normal libera
+caja viva se identifica por `sot_objects_owned`; sólo el reap normal libera
 sus recursos. El préstamo de una caja libre no la reserva: el llamador debe
 consumirlo con un spawn antes de otra adquisición. El nombre del dueño debe
 vivir tanto como el proceso. Los handlers no destruyen recursos por su cuenta.

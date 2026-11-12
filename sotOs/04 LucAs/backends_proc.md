@@ -7,7 +7,7 @@ estado: completo
 
 # backends_proc · /proc sintético
 
-**`backends_proc.c`** sintetiza las entradas per-pid bajo `/proc`, para que el invitado vea un `/proc/self` **coherente y creíble** — sin filtrar frames seL4.
+**`backends_proc.c`** sintetiza las entradas per-pid bajo `/proc`, para que el invitado vea un `/proc/self` **coherente y creíble** — sin filtrar frames del kernel.
 
 ## Qué sirve
 
@@ -19,7 +19,7 @@ estado: completo
 - `proc_render_net_tcp` — la misma tabla `lucas_net_socks[]` que responde a `ss` por netlink (así `ss` y `netstat` no se contradicen).
 - Pid **sintético** / *display pid* estables, independientes de ASLR.
 
-> `/proc/self/maps` se sintetiza: nunca expone los frames reales de seL4. Es la *cara atacante* del truth-core.
+> `/proc/self/maps` se sintetiza: nunca expone los frames reales del kernel. Es la *cara atacante* del truth-core.
 
 ## El porqué de la coherencia
 

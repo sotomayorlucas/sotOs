@@ -6,25 +6,25 @@
 #include <orch/proto.h>
 #include "commands_system.h"
 
-static seL4_Word mrs[256];
+static sot_word_t mrs[256];
 static unsigned calls;
 static int error;
 
-seL4_Word
-seL4_GetMR(int i)
+sot_word_t
+sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 256);
 	return mrs[i];
 }
 void
-seL4_SetMR(int i, seL4_Word v)
+sot_SetMR(int i, sot_word_t v)
 {
 	assert(i >= 0 && i < 256);
 	mrs[i] = v;
 }
 
-seL4_MessageInfo_t
-seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
+sot_MessageInfo_t
+sot_Call(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(ep == 54 && ++calls == 1 && info.length <= 120);
 	printf("@IPC %lu %lu",
@@ -40,11 +40,11 @@ seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
 		reply.data_len = 5;
 		memcpy(reply.data, "alpha", 5);
 		memcpy(mrs, &reply, sizeof(reply));
-		return seL4_MessageInfo_new(
-		    error, 0, 0, sizeof(reply) / sizeof(seL4_Word));
+		return sot_MessageInfo_new(
+		    error, 0, 0, sizeof(reply) / sizeof(sot_word_t));
 	}
 	mrs[0] = error;
-	return seL4_MessageInfo_new(error, 0, 0, 1);
+	return sot_MessageInfo_new(error, 0, 0, 1);
 }
 
 int

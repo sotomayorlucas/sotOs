@@ -2,8 +2,8 @@
 # sotOs · ¿llega ENTERO el BOOTSTRAP que root le manda a orch?  (§5a)
 #
 # EL DEFECTO, y por qué nadie lo vio. orch_bootstrap_info_t creció hasta 123
-# palabras; seL4_MsgMaxLength es 120. root llenaba 123 MRs y el kernel entregaba
-# 120. No falla nada: seL4_SetMR más allá del límite escribe en la cola del
+# palabras; sot_MsgMaxLength es 120. root llenaba 123 MRs y el kernel entregaba
+# 120. No falla nada: sot_SetMR más allá del límite escribe en la cola del
 # propio IPC buffer (userData, después caps_or_badges) y el receptor lee ceros
 # en los últimos tres campos. Tres ceros son indistinguibles de "root no delegó
 # esto", que es exactamente la lectura que hizo orch.
@@ -16,7 +16,7 @@
 #     llenado. Tres de esos reportes eran los perdidos: free_start=52 mientras
 #     root había llenado 52, 53 y 54. El primer retype de arena apuntó al 52 y
 #     el kernel contestó "Untyped Retype: Slot #52 in destination window
-#     non-empty" -> seL4_DeleteFirst, el MISMO código que devuelve un untyped
+#     non-empty" -> sot_DeleteFirst, el MISMO código que devuelve un untyped
 #     con hijos. La sonda de arena culpó al untyped y excluyó un bloque sano de
 #     32 MiB del pool de sotboxes.
 #
@@ -133,7 +133,7 @@ if [ -z "${FREE:-}" ] || [ "$MAX" -eq 0 ]; then
 if [ "$FREE" -le "$MAX" ]; then
     echo "FAIL · FRONTERA · free_start=$FREE pero root llenó hasta el slot $MAX ($WHO)."
     echo "       El allocman de orch va a repartir slots que ya tienen un cap:"
-    echo "       el retype falla con seL4_DeleteFirst y el error nombra al untyped,"
+    echo "       el retype falla con sot_DeleteFirst y el error nombra al untyped,"
     echo "       no al slot. Así se excluyó un bloque sano de 32 MiB del pool."
     fail=1
 else

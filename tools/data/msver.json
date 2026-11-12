@@ -1,0 +1,149 @@
+{
+ "_origen": "MEDIDO por tools/dave-measure-msver.py · Windows\\System32 de la instalacion montada",
+ "dll": {
+  "kernelbase.dll": {
+   "version": [
+    10,
+    0,
+    26100,
+    9444
+   ],
+   "CompanyName": "Microsoft Corporation",
+   "FileDescription": "Windows NT BASE API Client DLL",
+   "FileVersion": "10.0.26100.9444 (WinBuild.160101.0800)",
+   "InternalName": "Kernelbase.dll",
+   "LegalCopyright": "© Microsoft Corporation. All rights reserved.",
+   "OriginalFilename": "Kernelbase.dll",
+   "ProductName": "Microsoft® Windows® Operating System",
+   "ProductVersion": "10.0.26100.9444"
+  },
+  "kernel32.dll": {
+   "version": [
+    10,
+    0,
+    26100,
+    9444
+   ],
+   "CompanyName": "Microsoft Corporation",
+   "FileDescription": "Windows NT BASE API Client DLL",
+   "FileVersion": "10.0.26100.9444 (WinBuild.160101.0800)",
+   "InternalName": "kernel32",
+   "LegalCopyright": "© Microsoft Corporation. All rights reserved.",
+   "OriginalFilename": "kernel32",
+   "ProductName": "Microsoft® Windows® Operating System",
+   "ProductVersion": "10.0.26100.9444"
+  },
+  "msvcrt.dll": {
+   "version": [
+    7,
+    0,
+    26100,
+    9444
+   ],
+   "CompanyName": "Microsoft Corporation",
+   "FileDescription": "Windows NT CRT DLL",
+   "FileVersion": "7.0.26100.9444 (WinBuild.160101.0800)",
+   "InternalName": "msvcrt.dll",
+   "LegalCopyright": "© Microsoft Corporation. All rights reserved.",
+   "OriginalFilename": "msvcrt.dll",
+   "ProductName": "Microsoft® Windows® Operating System",
+   "ProductVersion": "7.0.26100.9444"
+  },
+  "ucrtbase.dll": {
+   "version": [
+    10,
+    0,
+    26100,
+    9444
+   ],
+   "CompanyName": "Microsoft Corporation",
+   "FileDescription": "Microsoft® C Runtime Library",
+   "FileVersion": "10.0.26100.9444 (WinBuild.160101.0800)",
+   "InternalName": "ucrtbase.dll",
+   "LegalCopyright": "© Microsoft Corporation. All rights reserved.",
+   "OriginalFilename": "ucrtbase.dll",
+   "ProductName": "Microsoft® Windows® Operating System",
+   "ProductVersion": "10.0.26100.9444"
+  },
+  "advapi32.dll": {
+   "version": [
+    10,
+    0,
+    26100,
+    9278
+   ],
+   "CompanyName": "Microsoft Corporation",
+   "FileDescription": "Advanced Windows 32 Base API",
+   "FileVersion": "10.0.26100.9278 (WinBuild.160101.0800)",
+   "InternalName": "advapi32.dll",
+   "LegalCopyright": "© Microsoft Corporation. All rights reserved.",
+   "OriginalFilename": "advapi32.dll",
+   "ProductName": "Microsoft® Windows® Operating System",
+   "ProductVersion": "10.0.26100.9278"
+  },
+  "sechost.dll": {
+   "version": [
+    10,
+    0,
+    26100,
+    9444
+   ],
+   "CompanyName": "Microsoft Corporation",
+   "FileDescription": "Host for SCM/SDDL/LSA Lookup APIs",
+   "FileVersion": "10.0.26100.9444 (WinBuild.160101.0800)",
+   "InternalName": "sechost.dll",
+   "LegalCopyright": "© Microsoft Corporation. All rights reserved.",
+   "OriginalFilename": "sechost.dll",
+   "ProductName": "Microsoft® Windows® Operating System",
+   "ProductVersion": "10.0.26100.9444"
+  },
+  "version.dll": {
+   "version": [
+    10,
+    0,
+    26100,
+    1150
+   ],
+   "CompanyName": "Microsoft Corporation",
+   "FileDescription": "Version Checking and File Installation Libraries",
+   "FileVersion": "10.0.26100.1150 (WinBuild.160101.0800)",
+   "InternalName": "version",
+   "LegalCopyright": "© Microsoft Corporation. All rights reserved.",
+   "OriginalFilename": "VERSION.DLL",
+   "ProductName": "Microsoft® Windows® Operating System",
+   "ProductVersion": "10.0.26100.1150"
+  },
+  "sspicli.dll": {
+   "version": [
+    10,
+    0,
+    26100,
+    9278
+   ],
+   "CompanyName": "Microsoft Corporation",
+   "FileDescription": "Security Support Provider Interface",
+   "FileVersion": "10.0.26100.9278 (WinBuild.160101.0800)",
+   "InternalName": "sspicli.dll",
+   "LegalCopyright": "© Microsoft Corporation. All rights reserved.",
+   "OriginalFilename": "sspicli.dll",
+   "ProductName": "Microsoft® Windows® Operating System",
+   "ProductVersion": "10.0.26100.9278"
+  },
+  "netutils.dll": {
+   "version": [
+    10,
+    0,
+    26100,
+    1882
+   ],
+   "CompanyName": "Microsoft Corporation",
+   "FileDescription": "Net Win32 API Helpers DLL",
+   "FileVersion": "10.0.26100.1882 (WinBuild.160101.0800)",
+   "InternalName": "NETUTILS.DLL",
+   "LegalCopyright": "© Microsoft Corporation. All rights reserved.",
+   "OriginalFilename": "NETUTILS.DLL",
+   "ProductName": "Microsoft® Windows® Operating System",
+   "ProductVersion": "10.0.26100.1882"
+  }
+ }
+}

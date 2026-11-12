@@ -6,7 +6,7 @@
  *   procd  -- ring publish --> orch (orch_procd_drain in src/orch/main.c)
  *                                |
  *                                +-- forward as SOTINIT_OP_PROC_EXITED -->
- *                                              (seL4_NBSend, no reply)
+ *                                              (sot_NBSend, no reply)
  *                                                                       |
  *                                                                       v
  *                                                            sotinit_on_proc_exited

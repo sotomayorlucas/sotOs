@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* Prepare native command lines and execute the existing redirection subset.
  * Pipes execute only their first command. cat/tail/grep redirection uses CAT
  * then INSTALL, bounded by the IPC payload; it is not a libc stdout capture.
@@ -10,13 +11,16 @@
 #include "parser.h"
 
 static int dispatch_argv(
-    seL4_CPtr orch_ep, const struct cmd *c, sotshell_dispatch_fn dispatch);
+    sot_cap_t orch_ep, const struct cmd *c, sotshell_dispatch_fn dispatch);
 
 static int
-execute_pipeline(seL4_CPtr orch_ep,
+execute_pipeline(sot_cap_t orch_ep,
     const struct parsed_pipeline *pl,
     sotshell_dispatch_fn dispatch)
 {
+    sot_msg_t _m = {0};
+    uint64_t _len_info = 0;
+    uint64_t _lbl_pinfo = 0;
 	if (pl->n_cmds == 0)
 		return 0;
 
@@ -52,23 +56,24 @@ execute_pipeline(seL4_CPtr orch_ep,
 			orch_sotfs_path_req_t req;
 			memset(&req, 0, sizeof(req));
 			strncpy(req.path, src_path, ORCH_SOTFS_PATH_MAX - 1);
-			size_t nwords = sizeof(req) / sizeof(seL4_Word);
-			seL4_Word *src = (seL4_Word *)&req;
+			size_t nwords = sizeof(req) / sizeof(sot_word_t);
+			sot_word_t *src = (sot_word_t *)&req;
+			sot_msg_init(&_m, 0);
 			for (size_t i = 0; i < nwords; ++i)
-				seL4_SetMR(i, src[i]);
-			seL4_MessageInfo_t info = seL4_MessageInfo_new(
-			    ORCH_OP_SOTFS_CAT, 0, 0, nwords);
-			info = seL4_Call(orch_ep, info);
+				sot_msg_set(&_m, i, (uint64_t)(src[i]));
+			_m.label = ORCH_OP_SOTFS_CAT;
+			_m.len = nwords;
+			sot_msg_call(orch_ep, &_m); _len_info = _m.len;
 
 			orch_sotfs_cat_reply_t reply;
 			memset(&reply, 0, sizeof(reply));
-			size_t rlen = seL4_MessageInfo_get_length(info);
-			size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+			size_t rlen = _len_info;
+			size_t rnwords = sizeof(reply) / sizeof(sot_word_t);
 			if (rlen > rnwords)
 				rlen = rnwords;
-			seL4_Word *dst = (seL4_Word *)&reply;
+			sot_word_t *dst = (sot_word_t *)&reply;
 			for (size_t i = 0; i < rlen; ++i)
-				dst[i] = seL4_GetMR(i);
+				dst[i] = sot_msg_get(&_m, i);
 
 			if (reply.rc < 0) {
 				printf(
@@ -123,14 +128,16 @@ execute_pipeline(seL4_CPtr orch_ep,
 			memcpy(preq.content, to_write, wlen);
 			preq.content_len = (uint32_t)wlen;
 
-			size_t pnw = sizeof(preq) / sizeof(seL4_Word);
-			seL4_Word *psrc = (seL4_Word *)&preq;
+			size_t pnw = sizeof(preq) / sizeof(sot_word_t);
+			sot_word_t *psrc = (sot_word_t *)&preq;
+			sot_msg_init(&_m, 0);
 			for (size_t i = 0; i < pnw; ++i)
-				seL4_SetMR(i, psrc[i]);
-			seL4_MessageInfo_t pinfo = seL4_MessageInfo_new(
-			    ORCH_OP_SOTFS_INSTALL, 0, 0, pnw);
-			pinfo = seL4_Call(orch_ep, pinfo);
-			seL4_Word rc = seL4_MessageInfo_get_label(pinfo);
+				sot_msg_set(&_m, i, (uint64_t)(psrc[i]));
+			_m.label = ORCH_OP_SOTFS_INSTALL;
+			_m.len = pnw;
+			sot_msg_call(orch_ep, &_m);
+			_lbl_pinfo = _m.label;
+			sot_word_t rc = _lbl_pinfo;
 			printf("[parser] redir %s → %s · %zu bytes · rc=%lu\n",
 			    src_path,
 			    c->stdout_path,
@@ -152,7 +159,7 @@ execute_pipeline(seL4_CPtr orch_ep,
  * command dispatch.  Avoids duplicating dispatch logic. */
 static int
 dispatch_argv(
-    seL4_CPtr orch_ep, const struct cmd *c, sotshell_dispatch_fn dispatch)
+    sot_cap_t orch_ep, const struct cmd *c, sotshell_dispatch_fn dispatch)
 {
 	char line[MAX_LINE_LEN];
 	size_t pos = 0;
@@ -185,7 +192,7 @@ dispatch_argv(
  * retains the raw-line fallback; this extraction does not change shell syntax. */
 int
 sotshell_execute(
-    seL4_CPtr orch_ep, const char *line, sotshell_dispatch_fn dispatch)
+    sot_cap_t orch_ep, const char *line, sotshell_dispatch_fn dispatch)
 {
 	struct parsed_pipeline pl;
 	/* Suppress recursive parsing only while the parser itself is active. */

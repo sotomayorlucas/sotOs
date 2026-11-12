@@ -15,7 +15,7 @@
 #define SOTOS_SOTSHELL_READLINE_H
 
 #include <stddef.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
 
 /* Type of the serial-poll callback.  Returns 0 if no byte is available,
  * otherwise the byte (0x01-0xFF).  Matches sotshell_console_getchar(). */
@@ -23,7 +23,7 @@ typedef int (*sotshell_getchar_fn)(void);
 
 /* Install the borrowed input callback and completion endpoint at startup.
  * The console serializes initialization and reads. No capabilities are created. */
-void sotshell_readline_init(sotshell_getchar_fn getchar_fn, seL4_CPtr orch_ep);
+void sotshell_readline_init(sotshell_getchar_fn getchar_fn, sot_cap_t orch_ep);
 
 /* Read into caller-owned buf. Returns the length excluding NUL on Enter or
  * when capacity is reached; remaining input bytes stay pending in the backend.

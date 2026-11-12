@@ -5,7 +5,7 @@ SRC := ../../net-synth/tls13_wire.c ../../net-synth/tls13_keysched.c
 SRC_AEAD := $(SRC) ../../net-synth/tls13_aead.c
 # tls13.c now contains the inbound_feed driver → it needs the AEAD + RNG units.
 # tls_rng_hoststub.c, NOT ../../net-synth/tls_rng.c: the real one reaches
-# orch's entropy service over IPC and includes <sel4/sel4.h>, which does not
+# orch's entropy service over IPC and includes <sotapi/sotapi.h>, which does not
 # exist on the host -- this target had been failing to compile for that reason
 # alone.  The stub is deterministic on purpose; see its header comment.
 SRC_DRV   := $(SRC) ../../net-synth/tls13.c ../../net-synth/tls13_sign.c \

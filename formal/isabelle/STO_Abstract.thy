@@ -198,7 +198,7 @@ definition action_invoke_fails :: "client_id \<Rightarrow> cap_id \<Rightarrow> 
     cap_mode s' = cap_mode s \<and>
     next_cap s' = next_cap s)"
 
-(* RevokeFor as a state transformer · model of seL4_CNode_Revoke. *)
+(* RevokeFor as a state transformer · model of sot_CNode_Revoke. *)
 definition revoke_for :: "tx_id \<Rightarrow> sto_state \<Rightarrow> (cap_id \<Rightarrow> cap_state)" where
   "revoke_for t s = (\<lambda>k. if cap_tx s k = Some t \<and> caps s k = CLive
                           then CRevoked

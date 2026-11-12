@@ -3,7 +3,7 @@
  *
  * POR QUE EXISTE
  * --------------
- * fork() copiaba cada region al hijo con seL4_ReadWrite INCONDICIONAL
+ * fork() copiaba cada region al hijo con sot_ReadWrite INCONDICIONAL
  * (src/orch/fork.c), sin mirar el prot del padre.  Efecto: despues de un fork
  * toda la proteccion de memoria del proceso desaparece — W^X, las paginas de
  * guarda y los mapeos de solo lectura vuelven a ser RW en el hijo, en

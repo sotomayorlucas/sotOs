@@ -10,9 +10,9 @@
  * via ORCH_OP_PROMOTE_TIER over the delegated callback EP.
  *
  * argv[0] = "sotOs-anomaly"
- * argv[1] = event EP cap slot (anomaly seL4_Recvs on this)
- * argv[2] = callback EP cap slot (anomaly seL4_Calls this for PROMOTE_TIER)
- * argv[3] = (PR 10) procd badged EP cap slot · anomaly seL4_Calls this
+ * argv[1] = event EP cap slot (anomaly sot_Recvs on this)
+ * argv[2] = callback EP cap slot (anomaly sot_Calls this for PROMOTE_TIER)
+ * argv[3] = (PR 10) procd badged EP cap slot · anomaly sot_Calls this
  *           for OP_SET_TIER / OP_REBIND_FUNCTOR.  Badge is
  *           BADGE_ANOMALY_OP_SET_TIER (0xA009) so procd accepts the
  *           mutation.  0 if procd is not configured or the mint failed
@@ -25,7 +25,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdbool.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
+#include <sot/ipc.h>
 #include <orch/proto.h>
 #include <procd/proto.h>
 /*  · PR 4 · anomaly writer · mirror events to the sotfs WAL over the
@@ -35,25 +36,28 @@
 #include <sotfs/wal_ipc.h>
 
 /* anomaly-side WAL writer state · gated by g_wal_attached, populated
- * at startup from argv[4].  The IPC stub seL4_Calls orch's listen EP
+ * at startup from argv[4].  The IPC stub sot_Calls orch's listen EP
  * with SOTFS_OP_WAL_LOG and packs the 24 B anomaly_ev payload into
  * 3 MRs (MR(2..4)).  Mirrors the procd writer in src/procd/main.c. */
 int g_wal_attached = 0;
-static seL4_CPtr g_sotfs_wal_ep = 0;
+static sot_cap_t g_sotfs_wal_ep = 0;
 
 static void __attribute__((unused))
 anomaly_wal_log_ev(const sotfs_wal_payload_anomaly_ev_t *p) {
+    sot_msg_t _m = {0};
     if (!g_wal_attached || g_sotfs_wal_ep == 0 || p == NULL) return;
     _Static_assert(sizeof(sotfs_wal_payload_anomaly_ev_t) == 24,
                    "anomaly_ev must remain 24 B for 3-MR packing");
     const uint64_t *src = (const uint64_t *)p;
-    seL4_SetMR(0, (seL4_Word)SOTFS_OP_WAL_LOG);
-    seL4_SetMR(1, (seL4_Word)SOTFS_WAL_KIND_ANOMALY_EV);
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)SOTFS_OP_WAL_LOG));
+    sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)SOTFS_WAL_KIND_ANOMALY_EV));
     for (int i = 0; i < 3; i++) {
-        seL4_SetMR(2 + i, (seL4_Word)src[i]);
+        sot_msg_set(&_m, 2 + i, (uint64_t)((sot_word_t)src[i]));
     }
-    (void)seL4_Call(g_sotfs_wal_ep,
-                    seL4_MessageInfo_new(SOTFS_OP_WAL_LOG, 0, 0, 5));
+    _m.label = SOTFS_OP_WAL_LOG;
+    _m.len = 5;
+    sot_msg_call(g_sotfs_wal_ep, &_m);
 }
 
 /* Spec B · unified weighted suspicion score thresholds.  score[pid]
@@ -147,7 +151,7 @@ static uint32_t anomaly_procd_slots[16];
 static bool     anomaly_promoted[16];
 static uint32_t anomaly_unlink_run[16];          /* consecutive-unlink burst counter */
 static uint32_t anomaly_events_since_unlink[16]; /* events since last unlink · burst window */
-static seL4_CPtr anomaly_procd_ep = 0;
+static sot_cap_t anomaly_procd_ep = 0;
 
 /* Fold one event into pid's score and return the authoritative target
  * tier (0/1/2).  burst_bonus is the unlink-specific extra weight (0 for
@@ -190,22 +194,26 @@ static inline void anomaly_fold_async(int pid, int kind) {
  *     usually because the sotbox spawned before procd came up).
  * Failure to deliver the procd write is non-fatal · the legacy path has
  * already done the work for the demo. */
-static void anomaly_procd_set_tier(seL4_CPtr procd_ep,
+static void anomaly_procd_set_tier(sot_cap_t procd_ep,
                                     uint32_t procd_slot,
                                     uint32_t target_tier) {
+    sot_msg_t _m = {0};
     if (procd_ep == 0 || procd_slot == 0) return;
-    seL4_SetMR(0, PROCD_OP_SET_TIER);
-    seL4_SetMR(1, procd_slot);     /* caller_slot · sotbox procd slot */
-    seL4_SetMR(2, target_tier);
-    seL4_Call(procd_ep, seL4_MessageInfo_new(0, 0, 0, 3));
-    int32_t result = (int32_t)seL4_GetMR(0);
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)(PROCD_OP_SET_TIER));
+    sot_msg_set(&_m, 1, (uint64_t)(procd_slot));     /* caller_slot · sotbox procd slot */
+    sot_msg_set(&_m, 2, (uint64_t)(target_tier));
+    _m.label = 0;
+    _m.len = 3;
+    sot_msg_call(procd_ep, &_m);
+    int32_t result = (int32_t)sot_msg_get(&_m, 0);
     printf("[anomaly-ext] OP_SET_TIER slot=%u new_tier=%u rc=%d\n",
            procd_slot, target_tier, result);
 }
 
 /* Handle a sync-origin event (rides a lucas Call · reply carries tier).
  * Returns the authoritative target tier (0 = no change). */
-static int anomaly_handle_sync(int pid, int kind, seL4_Word mr2,
+static int anomaly_handle_sync(int pid, int kind, sot_word_t mr2,
                                 uint32_t lucas_count, uint32_t pd_slot) {
     if (pid < 1 || pid >= 16) return 0;
     /* FRESH-TENANT RESET · dos senales, y hasta 2026-08-26 habia UNA sola.
@@ -287,9 +295,11 @@ static int anomaly_handle_sync(int pid, int kind, seL4_Word mr2,
 }
 
 int main(int argc, char *argv[]) {
-    seL4_CPtr recv_ep    = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
-    seL4_CPtr orch_ep    = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
-    seL4_CPtr procd_ep   = (argc > 3) ? (seL4_CPtr)atol(argv[3]) : 0;
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0;
+    sot_cap_t recv_ep    = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
+    sot_cap_t orch_ep    = (argc > 2) ? (sot_cap_t)atol(argv[2]) : 0;
+    sot_cap_t procd_ep   = (argc > 3) ? (sot_cap_t)atol(argv[3]) : 0;
     /* Spec B · mirror procd_ep to file scope so anomaly_handle_sync can
      * dual-write OP_SET_TIER without threading the cap through the dispatch
      * loop.  The local procd_ep stays in use by the async branches below. */
@@ -297,12 +307,12 @@ int main(int argc, char *argv[]) {
     /*  · PR 4 · WAL EP slot (orch listen, unbadged copy minted by root).
      * 0 = WAL IPC disabled · g_wal_attached stays 0 and the mirror call
      * inside the dispatch loop becomes a no-op. */
-    seL4_CPtr wal_ep     = (argc > 4) ? (seL4_CPtr)atol(argv[4]) : 0;
+    sot_cap_t wal_ep     = (argc > 4) ? (sot_cap_t)atol(argv[4]) : 0;
 
     if (recv_ep == 0) {
         printf("[anomaly-ext] FATAL · no event EP in argv[1]\n");
         /* Suspend rather than return so the process stays alive. */
-        while (1) seL4_Yield();
+        while (1) sot_yield();
         return 1;
     }
 
@@ -310,7 +320,7 @@ int main(int argc, char *argv[]) {
         g_sotfs_wal_ep = wal_ep;
         /* PR 4 · DEFER the gate flip · synchronous WAL IPC back into orch
          * would deadlock during anomaly-event handling because orch /
-         * lucas invokes anomaly via seL4_Call and blocks waiting for
+         * lucas invokes anomaly via sot_Call and blocks waiting for
          * anomaly's reply.  A anomaly→orch WAL call inside that window
          * cannot complete.  Coverage parity is achieved by the
          * sotguard_emit hook (in orch's address space, direct call · no
@@ -329,56 +339,64 @@ int main(int argc, char *argv[]) {
            (unsigned long)procd_ep, (unsigned long)wal_ep);
 
     while (1) {
-        seL4_Word badge = 0;
-        seL4_MessageInfo_t info = seL4_Recv(recv_ep, &badge);
-        seL4_Word op = seL4_MessageInfo_get_label(info);
+        sot_word_t badge = 0;
+        sot_msg_recv(recv_ep, &_m);
+        badge = (sot_word_t)_m.badge;
+        _lbl_info = _m.label;
+        sot_word_t op = _lbl_info;
 
-        /* §5e · the badge came out of seL4_Recv and was thrown away. root
+        /* §5e · the badge came out of sot_Recv and was thrown away. root
          * mints this endpoint into orch carrying BADGE_ORCH_ANOMALY_EVENT, so
          * anything arriving without it is not orch · and this process decides
          * tier promotions, so who is telling it is not a detail. */
         if (badge != BADGE_ORCH_ANOMALY_EVENT) {
             printf("[anomaly-ext] event badge=0x%lx (expected 0x%x) · refused\n",
                    (unsigned long)badge, BADGE_ORCH_ANOMALY_EVENT);
-            seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+            sot_msg_init(&_m, 0);
+            _m.label = 1;
+            _m.len = 0;
+            sot_msg_reply(&_m);
             continue;
         }
 
         if (op != ORCH_OP_ANOMALY_EVENT) {
             printf("[anomaly-ext] unknown op=%lu · ignoring\n", (unsigned long)op);
-            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_init(&_m, 0);
+            _m.label = 0;
+            _m.len = 0;
+            sot_msg_reply(&_m);
             continue;
         }
 
         /* Event payload: MR(0) = pid, MR(1) = event_kind, MR(2) = arg */
-        int pid  = (int)seL4_GetMR(0);
-        int kind = (int)seL4_GetMR(1);
-        seL4_Word arg = seL4_GetMR(2);
+        int pid  = (int)sot_msg_get(&_m, 0);
+        int kind = (int)sot_msg_get(&_m, 1);
+        sot_word_t arg = sot_msg_get(&_m, 2);
 
         printf("[anomaly-ext] event pid=%d kind=%d(%s) arg=%lu\n",
                pid, kind, anomaly_kind_name(kind), (unsigned long)arg);
 
         /*  · PR 4 · WAL mirror is INTENTIONALLY NOT performed here.
-         * Calling seL4_Call(g_sotfs_wal_ep) inside this loop would
+         * Calling sot_Call(g_sotfs_wal_ep) inside this loop would
          * deadlock because orch is blocked waiting for OUR reply (the
          * ANOMALY_EVENT IPC is a synchronous call from orch / lucas).
-         * Orch's listen-EP is not in seL4_Recv during that window so a
+         * Orch's listen-EP is not in sot_Recv during that window so a
          * anomaly→orch WAL call would never complete.  The equivalent
          * coverage is achieved by the sotguard_emit hook in
          * src/sotguard/event_bus.c · lucas-side emitters call it
-         * BEFORE seL4_Call(anomaly_ep), so the WAL append happens in
+         * BEFORE sot_Call(anomaly_ep), so the WAL append happens in
          * orch's address space (direct sotos-sotfs link) where no IPC
          * is needed.  anomaly-ext's g_wal_attached + g_sotfs_wal_ep
          * stay populated for future post-reply mirror points (e.g.
          * tier-promote decisions) once the IPC ordering can guarantee
-         * orch is back in seL4_Recv. */
+         * orch is back in sot_Recv. */
 
         /* sotNet- Phase 3 · NET_PRECOMMIT must reply with a decision
          * BEFORE the caller can proceed.  Handle it first, then continue
          * to skip the default fire-and-forget reply below. */
         if (kind == ANOMALY_EV_NET_PRECOMMIT) {
-            uint32_t dst_ip_be = (uint32_t)seL4_GetMR(2);
-            uint32_t len       = (uint32_t)seL4_GetMR(3);
+            uint32_t dst_ip_be = (uint32_t)sot_msg_get(&_m, 2);
+            uint32_t len       = (uint32_t)sot_msg_get(&_m, 3);
             /* Per-pid byte counter · cumulative per session. */
             static uint32_t pid_bytes_out[16] = {0};
             if (pid >= 0 && pid < 16) {
@@ -420,7 +438,7 @@ int main(int argc, char *argv[]) {
                 decision = 2;  /* SYNTH */
                 reason   = "sustained-exfil-synth";
 
-                /* REPLY-DRIVEN promote (NO seL4_Call(orch_ep) · that re-entrant
+                /* REPLY-DRIVEN promote (NO sot_Call(orch_ep) · that re-entrant
                  * Call deadlocks when the send originates inside orch — e.g. a
                  * nested egress fault loop).  The tier rides the reply in MR(1);
                  * the in-orch sotnet emitter applies it via
@@ -443,18 +461,21 @@ int main(int argc, char *argv[]) {
                                  : (decision == 2 ? "SYNTH" : "ABORT"),
                    reason,
                    (pid >= 0 && pid < 16) ? pid_bytes_out[pid] : 0);
+            sot_msg_init(&_m, 0);
             /* Reply · MR(0) = decision, MR(1) = reply-driven promote tier (0 = none). */
-            seL4_SetMR(0, (seL4_Word)decision);
-            seL4_SetMR(1, (seL4_Word)promote_tier);
-            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 2));
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)decision));
+            sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)promote_tier));
+            _m.label = 0;
+            _m.len = 2;
+            sot_msg_reply(&_m);
             continue;  /* skip default reply at end of loop */
         }
 
         /* sotFS- · CURVATURE event · audit-log rule firings from graph_curvature.c. */
         if (kind == ANOMALY_EV_CURVATURE) {
             /* MR(2) = rule kind (1=RANSOMWARE, 2=LATERAL), MR(3) = severity */
-            uint32_t rule_kind = (uint32_t)seL4_GetMR(2);
-            uint32_t severity  = (uint32_t)seL4_GetMR(3);
+            uint32_t rule_kind = (uint32_t)sot_msg_get(&_m, 2);
+            uint32_t severity  = (uint32_t)sot_msg_get(&_m, 3);
             const char *rule_name = (rule_kind == 1) ? "RANSOMWARE"
                                   : (rule_kind == 2) ? "LATERAL"
                                                       : "UNKNOWN";
@@ -479,9 +500,12 @@ int main(int argc, char *argv[]) {
                        pid, rule_name);
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
             }
+            sot_msg_init(&_m, 0);
             /* Reply · MR(0) = reply-driven promote tier (0 = audit-only, no change). */
-            seL4_SetMR(0, (seL4_Word)curv_promote);
-            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 1));
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)curv_promote));
+            _m.label = 0;
+            _m.len = 1;
+            sot_msg_reply(&_m);
             continue;  /* skip default reply at end of loop */
         }
 
@@ -490,11 +514,11 @@ int main(int argc, char *argv[]) {
          * MR(2) = ip_be (synth A record, network byte order)
          * MR(3..9) = domain bytes 0..55, packed 8 bytes per word (null-padded). */
         if (kind == ANOMALY_EV_DNS_HIT) {
-            uint32_t ip_be = (uint32_t)seL4_GetMR(2);
+            uint32_t ip_be = (uint32_t)sot_msg_get(&_m, 2);
             char     domain[57];
             memset(domain, 0, sizeof(domain));
             for (int i = 0; i < 7; ++i) {
-                seL4_Word w = seL4_GetMR(3 + i);
+                sot_word_t w = sot_msg_get(&_m, 3 + i);
                 memcpy(domain + i * 8, &w, 8);
             }
             domain[56] = '\0';
@@ -528,9 +552,12 @@ int main(int argc, char *argv[]) {
                        pid);
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
             }
+            sot_msg_init(&_m, 0);
             /* Reply · MR(0) = reply-driven promote tier (0 = audit-only, no change). */
-            seL4_SetMR(0, (seL4_Word)dns_promote);
-            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 1));
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)dns_promote));
+            _m.label = 0;
+            _m.len = 1;
+            sot_msg_reply(&_m);
             continue;  /* skip default reply at end of loop */
         }
 
@@ -539,8 +566,8 @@ int main(int argc, char *argv[]) {
          * MR(0) = pid, MR(2) = rip, MR(3) = sysno.  Single-fire per pid
          * via promoted[].  Audit-log when pid is unattributed (0). */
         if (kind == ANOMALY_EV_MSYSCALL) {
-            uint32_t rip   = (uint32_t)seL4_GetMR(2);
-            uint32_t sysno = (uint32_t)seL4_GetMR(3);
+            uint32_t rip   = (uint32_t)sot_msg_get(&_m, 2);
+            uint32_t sysno = (uint32_t)sot_msg_get(&_m, 3);
             printf("[anomaly-ext] MSYSCALL · pid=%d rip=0x%x sysno=%u\n",
                    pid, rip, sysno);
             int msys_promote = 0;  /* reply MR(0) · reply-driven tier (no orch_ep callback) */
@@ -553,9 +580,12 @@ int main(int argc, char *argv[]) {
                        (unsigned int)pid, rip);
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
             }
+            sot_msg_init(&_m, 0);
             /* Reply · MR(0) = reply-driven promote tier (0 = audit-only, no change). */
-            seL4_SetMR(0, (seL4_Word)msys_promote);
-            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 1));
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)msys_promote));
+            _m.label = 0;
+            _m.len = 1;
+            sot_msg_reply(&_m);
             continue;
         }
 
@@ -575,25 +605,28 @@ int main(int argc, char *argv[]) {
             kind == ANOMALY_EV_CRED_ACCESS || kind == ANOMALY_EV_EXEC ||
             kind == ANOMALY_EV_PRIVOP_ATTEMPT || kind == ANOMALY_EV_CRED_CHANGE ||
             kind == ANOMALY_EV_PERSISTENCE_INSTALL) {
-            uint32_t lucas_count = (uint32_t)seL4_GetMR(3);
-            uint32_t pd_slot     = (uint32_t)seL4_GetMR(4);
-            int sync_target = anomaly_handle_sync(pid, kind, seL4_GetMR(2),
+            uint32_t lucas_count = (uint32_t)sot_msg_get(&_m, 3);
+            uint32_t pd_slot     = (uint32_t)sot_msg_get(&_m, 4);
+            int sync_target = anomaly_handle_sync(pid, kind, sot_msg_get(&_m, 2),
                                                    lucas_count, pd_slot);
-            seL4_SetMR(0, (seL4_Word)sync_target);
-            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 1));
+            sot_msg_init(&_m, 0);
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)sync_target));
+            _m.label = 0;
+            _m.len = 1;
+            sot_msg_reply(&_m);
             continue;
         }
 
         /* sotNet--2 · TCP open audit + auto-promote on non-local connect.
          *   MR(0) = origin_pid · MR(2) = remote_ip_be (NBO)
          *   MR(3) = (remote_port_be << 16) | local_port_be (both BE, packed)
-         * REPLY-DRIVEN: returns the promote tier in MR(0) (NO seL4_Call(orch_ep)
+         * REPLY-DRIVEN: returns the promote tier in MR(0) (NO sot_Call(orch_ep)
          * · that re-entrant Call deadlocks when the connect originates inside
          * orch, e.g. a nested egress fault loop).  The in-orch tcp_audit emitter
          * applies it via orch_anomaly_apply_promote(). */
         if (kind == ANOMALY_EV_TCP_OPEN) {
-            uint32_t rip_be     = (uint32_t)seL4_GetMR(2);
-            uint32_t ports_pack = (uint32_t)seL4_GetMR(3);
+            uint32_t rip_be     = (uint32_t)sot_msg_get(&_m, 2);
+            uint32_t ports_pack = (uint32_t)sot_msg_get(&_m, 3);
             uint16_t rport_be   = (uint16_t)((ports_pack >> 16) & 0xFFFF);
             uint16_t lport_be   = (uint16_t)( ports_pack        & 0xFFFF);
             uint16_t rport_h    = (uint16_t)(((rport_be & 0xFF) << 8) | ((rport_be >> 8) & 0xFF));
@@ -615,21 +648,27 @@ int main(int argc, char *argv[]) {
                 anomaly_procd_set_tier(procd_ep, anomaly_procd_slots[pid], 2);
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
             }
+            sot_msg_init(&_m, 0);
             /* Reply · MR(0) = reply-driven promote tier (0 = audit-only, no change). */
-            seL4_SetMR(0, (seL4_Word)tcp_promote);
-            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 1));
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)tcp_promote));
+            _m.label = 0;
+            _m.len = 1;
+            sot_msg_reply(&_m);
             continue;
         }
 
         /* Reply immediately so orch is not blocked (non-precommit events). */
-        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 0;
+        _m.len = 0;
+        sot_msg_reply(&_m);
 
         if (kind == ANOMALY_EV_OPERATOR_PROMOTE) {
             printf("[anomaly-ext] operator promoted pid=%d to tier=%lu\n",
                    pid, (unsigned long)arg);
         } else if (kind == ANOMALY_EV_PLEDGE_VIOLATION) {
             printf("[anomaly-ext] pid=%d pledge violation · sysno=%lu (tier already promoted by dispatcher)\n",
-                   pid, (unsigned long)seL4_GetMR(2));
+                   pid, (unsigned long)sot_msg_get(&_m, 2));
         }
     }
     return 0;

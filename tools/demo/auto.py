@@ -19,6 +19,7 @@ tiene que haber mostrado su propio marcador en el serial.
 """
 
 import argparse
+import os
 import json
 from pathlib import Path
 import re
@@ -106,26 +107,26 @@ def run_beat(stage, beat, shots_dir):
 
 
 def narrate(beat, index, total, paint):
-    where = "atacante" if beat.view == "attacker" else "operador"
-    head = "[%02d/%02d] acto %d · %s" % (index, total, beat.act, where)
+    where = "attacker" if beat.view == "attacker" else "operator"
+    head = "[%02d/%02d] act %d · %s" % (index, total, beat.act, where)
     print(paint.act(head))
     if beat.send:
         print("   $ " + beat.send)
     elif beat.keys:
-        print("   " + paint.dim("tecla: " + " ".join(beat.keys)))
+        print("   " + paint.dim("key: " + " ".join(beat.keys)))
     print("   " + beat.say)
 
 
 def report_line(record, paint):
     if record["result"] == "match":
-        return "   " + paint.ok("visto") + paint.dim(" (%ss)" % record["seconds"])
+        return "   " + paint.ok("seen") + paint.dim(" (%ss)" % record["seconds"])
     if record["result"] == "sent":
-        return "   " + paint.dim("enviado · este beat no afirma nada")
+        return "   " + paint.dim("sent · this beat asserts nothing")
     if record["result"] == "view":
-        return "   " + paint.bad("VISTA NO ALCANZADA") + paint.dim(
-            " · no se tecleo nada (la pantalla no estaba en '%s')" % record["view"])
-    tag = paint.bad("NO APARECIO") if record["required"] else paint.warn("no aparecio")
-    return "   %s %s" % (tag, paint.dim("tras %ss esperando %s"
+        return "   " + paint.bad("VIEW NOT REACHED") + paint.dim(
+            " · nothing typed (the screen was not on '%s')" % record["view"])
+    tag = paint.bad("NOT SEEN") if record["required"] else paint.warn("not seen")
+    return "   %s %s" % (tag, paint.dim("after %ss waiting for %s"
                                         % (record["seconds"], record["expect"])))
 
 
@@ -150,15 +151,18 @@ def play(args, out_dir, requested, paint, round_number):
     if shots:
         shots.mkdir(parents=True, exist_ok=True)
 
+    missing = demo_script.missing_prerequisites(chosen, ROOT)
+    if missing:
+        raise StageError("missing in build/: " + "; ".join(missing))
     stage = Stage(ROOT, live, display=args.display, mem=args.mem,
                   forward=not args.no_forward, key_delay=args.key_delay,
                   kvm=not args.no_kvm, res=args.res)
     records = []
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    print(paint.act("sotOs · DEMO AUTOMATICA") + paint.dim(
-        "  perfil=%s  beats=%d  cota=%d min"
+    print(paint.act("sotOs · AUTOMATIC DEMO") + paint.dim(
+        "  profile=%s  beats=%d  bound=%d min"
         % (args.profile, len(chosen), round(demo_script.budget_seconds(chosen) / 60))))
-    print(paint.dim("evidencia: %s" % out_dir))
+    print(paint.dim("evidence: %s" % out_dir))
     print()
 
     stage.start()
@@ -166,23 +170,25 @@ def play(args, out_dir, requested, paint, round_number):
     try:
         # Precondicion, no beat: sin esto una seleccion que no empiece en el
         # acto 1 teclea contra un invitado a medio arrancar.
-        print(paint.dim("esperando el arranque…"))
-        booted = stage.wait(demo_script.BOOT_READY, 240)
+        print(paint.dim("waiting for boot…"))
+        booted = stage.boot(
+            240, demo_script.BOOT_READY, demo_script.SETUP_LOGIN,
+            demo_script.OPERATOR_PASSWORD, demo_script.OPERATOR_VIEW)
         if booted is None:
             raise StageError(
-                "el invitado no llego a la shell canary en 240 s · revisa %s"
+                "the guest did not finish booting in 240 s · check %s"
                 % (out_dir / "serial.log"))
-        print(paint.ok("arrancado") + paint.dim(" (byte %d)\n" % booted))
+        print(paint.ok("booted") + paint.dim(" (byte %d)\n" % booted))
         for index, beat in enumerate(chosen, start=1):
             if requested:
-                raise InterruptedError("cancelado por senal %s" % requested[0])
+                raise InterruptedError("cancelled by signal %s" % requested[0])
             narrate(beat, index, len(chosen), paint)
             record = run_beat(stage, beat, shots)
             records.append(record)
             print(report_line(record, paint))
             print()
         if args.hold:
-            print(paint.dim("sosteniendo la ventana %ds…" % args.hold))
+            print(paint.dim("holding the window %ds…" % args.hold))
             time.sleep(args.hold)
     finally:
         # El serial se conserva antes de bajar QEMU: un Ctrl-C a mitad tiene
@@ -212,8 +218,8 @@ def print_verdict(verdict, report, paint):
     rule = "=" * 64
     print(rule)
     if verdict == "PASS":
-        print(paint.ok("DEMO AUTOMATICA: PASS") +
-              " · cada beat obligatorio mostro su marcador, cero faults.")
+        print(paint.ok("AUTOMATIC DEMO: PASS") +
+              " · every required beat showed its marker, zero faults.")
     elif verdict == "INCOMPLETE":
         missed = [r["key"] for r in report["beats"]
                   if r["result"] == "miss" and r["required"]]
@@ -221,27 +227,27 @@ def print_verdict(verdict, report, paint):
                   if r["result"] == "view" and r["required"]]
         parts = []
         if missed:
-            parts.append("sin marcador: " + ", ".join(missed))
+            parts.append("no marker: " + ", ".join(missed))
         if unseen:
-            parts.append("sin llegar a la vista (no se tecleo): " + ", ".join(unseen))
-        print(paint.warn("DEMO AUTOMATICA: INCOMPLETE") + " · " + " · ".join(parts))
+            parts.append("view not reached (nothing typed): " + ", ".join(unseen))
+        print(paint.warn("AUTOMATIC DEMO: INCOMPLETE") + " · " + " · ".join(parts))
         if unseen:
-            print("Un F12 no llego a destino. Eso es del escenario, no del "
-                  "arbol: repetir. No se tecleo nada en la vista equivocada.")
+            print("An F12 did not land. That is the stage, not the "
+                  "tree: repeat. Nothing was typed into the wrong view.")
         missed = missed + unseen
         if any(key.startswith("a2.") or key.startswith("a3.") for key in missed):
-            print("Los actos 2 y 3 dependen de red y de Wine preparado. "
-                  "Para la mesa: --profile safe (o short), que estan verificados.")
+            print("Acts 2 and 3 need network and a prepared Wine. "
+                  "For the booth: --profile safe (or short), which are verified.")
         else:
-            print("Repetir. Si vuelve a pasar en el mismo beat, revisa el "
-                  "serial que quedo en la carpeta de evidencia.")
+            print("Repeat. If it happens again on the same beat, check the "
+                  "serial left in the evidence folder.")
     else:
-        print(paint.bad("DEMO AUTOMATICA: FAIL") +
-              " · fault del host: " + ", ".join(report["host_faults"]))
+        print(paint.bad("AUTOMATIC DEMO: FAIL") +
+              " · host fault: " + ", ".join(report["host_faults"]))
     if report["contained_faults"]:
         print(paint.dim(
-            "nota · un cliente agoto su cap de faults y fue contenido (%s). "
-            "El host sobrevivio: eso es la contencion funcionando, no un fallo."
+            "note · a client exhausted its fault cap and was contained (%s). "
+            "The host survived: that is containment working, not a failure."
             % ", ".join(report["contained_faults"])))
     print(rule)
 
@@ -263,8 +269,10 @@ def main():
                         help="MiB; medido: con 2816 no arranca, con 3072 si")
     parser.add_argument("--key-delay", type=float, default=0.07,
                         help="segundos entre teclas enviadas al invitado")
-    parser.add_argument("--res", help="resolucion del invitado, p. ej. 1920x1080 para grabar "
-                                            "(por defecto 1280x800; el tope es 1920x1080)")
+    # Sin --res QEMU arranca la virtio-gpu a 640x480: a escala 2 (SOTOS_CONSOLE_SCALE,
+    # la de este build) quedan 40 columnas.  1280x800 da 80; con escala 3 usar 1920x1080.
+    parser.add_argument("--res", default="1280x800",
+                        help="resolucion del invitado (por defecto 1280x800; el tope es 1920x1080)")
     parser.add_argument("--shots", action="store_true",
                         help="screendump del framebuffer en cada beat")
     parser.add_argument("--hold", type=int, default=0,
@@ -278,7 +286,12 @@ def main():
     parser.add_argument("--no-kvm", action="store_true",
                         help="sin aceleracion; solo para probar en una maquina sin /dev/kvm")
     parser.add_argument("--no-color", action="store_true")
+    parser.add_argument("--egress", choices=("on", "off", "guarded"),
+                        help="egreso del invitado (por defecto el del arbol: sintetico); "
+                             "`on` = internet de verdad")
     args = parser.parse_args()
+    if args.egress:
+        os.environ["SOTOS_DEMO_EGRESS"] = args.egress
     if args.hold < 0 or args.hold > 600:
         parser.error("--hold va de 0 a 600")
     if args.loop < 0:
@@ -288,7 +301,7 @@ def main():
     base = args.out or (ROOT / "evidence/demo" /
                         ("auto-%s" % time.strftime("%Y%m%d-%H%M%S")))
     if base.exists() and any(base.iterdir()):
-        print("la carpeta de evidencia ya tiene contenido: %s" % base, file=sys.stderr)
+        print("the evidence folder already has content: %s" % base, file=sys.stderr)
         return 2
 
     verdicts = []
@@ -307,14 +320,14 @@ def main():
                 if args.loop != 1:
                     print()
     except InterruptedError as error:
-        print("\ncancelado: %s · la evidencia queda en %s" % (error, base))
+        print("\ncancelled: %s · evidence kept in %s" % (error, base))
         return 130
     except StageError as error:
-        print("ESCENARIO: %s" % error, file=sys.stderr)
+        print("STAGE: %s" % error, file=sys.stderr)
         return 2
 
     if len(verdicts) > 1:
-        print("rondas: " + " ".join(verdicts))
+        print("rounds: " + " ".join(verdicts))
     if "FAIL" in verdicts:
         return 1
     return 0 if all(v == "PASS" for v in verdicts) else 2

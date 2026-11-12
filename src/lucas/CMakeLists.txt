@@ -15,7 +15,8 @@ set(PERSONA_PKGS_HEADER
 # La caja no tiene de donde leer archivos del host, asi que los hechos
 # declarativos viajan como arreglos C.  Se GENERAN: una copia a mano se
 # separaria del .toml el dia que alguien edite uno de los dos.
-file(GLOB PERSONA_TOMLS "${CMAKE_SOURCE_DIR}/persona/*.toml")
+# CONFIGURE_DEPENDS: un .toml NUEVO entra sin reconfigurar a mano (la persona Windows quedo afuera en silencio: «4 cargadas»).
+file(GLOB PERSONA_TOMLS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/persona/*.toml")
 set(PERSONA_BLOBS_HEADER "${CMAKE_BINARY_DIR}/include/lucas/persona_blobs.h")
 add_custom_command(
     OUTPUT "${PERSONA_BLOBS_HEADER}"
@@ -309,15 +310,15 @@ else()
 endif()
 
 # ── daVE ───────────────────────────────────────────────────────────────────
-# Los modulos PORTABLES de daVE (sin dependencias de seL4) se compilan aqui
+# Los modulos PORTABLES de daVE (sin dependencias de sotKernel) se compilan aqui
 # ademas de en sus pruebas de host, para que no se separen: un archivo que solo
 # construye el test de host se rompe en el build real sin que nadie lo note.
-# mapper_sel4.c es el unico que toca seL4.
+# mapper_sot.c es el unico que toca sotKernel.
 set(DAVE_SOURCES
     ${CMAKE_SOURCE_DIR}/dave/pe/pe.c
     ${CMAKE_SOURCE_DIR}/dave/vm/map_plan.c
     ${CMAKE_SOURCE_DIR}/dave/vm/mapper.c
-    ${CMAKE_SOURCE_DIR}/dave/vm/mapper_sel4.c
+    ${CMAKE_SOURCE_DIR}/dave/vm/mapper_sot.c
     ${CMAKE_SOURCE_DIR}/dave/handle/handle_table.c
     ${CMAKE_SOURCE_DIR}/dave/nt_table.c
     ${CMAKE_SOURCE_DIR}/dave/nt_thunks.c
@@ -329,6 +330,9 @@ set(DAVE_SOURCES
     ${CMAKE_SOURCE_DIR}/dave/nt/proc.c
     ${CMAKE_SOURCE_DIR}/dave/nt/object.c
     ${CMAKE_SOURCE_DIR}/dave/nt/token.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/atom.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/job.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/misc_nt.c
     ${CMAKE_SOURCE_DIR}/dave/nt/om.c
     ${CMAKE_SOURCE_DIR}/dave/pe/clr.c
     ${CMAKE_SOURCE_DIR}/dave/mach/macho.c
@@ -344,13 +348,17 @@ set(DAVE_SOURCES
     ${CMAKE_SOURCE_DIR}/dave/nt_syscalls_win32k.c
     ${CMAKE_SOURCE_DIR}/dave/reg/store.c
     ${CMAKE_SOURCE_DIR}/dave/nt/peb.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/nls.c
     ${CMAKE_SOURCE_DIR}/dave/nt/file.c
     ${CMAKE_SOURCE_DIR}/dave/nt/module.c
     ${CMAKE_SOURCE_DIR}/dave/fs/store.c
+    ${CMAKE_SOURCE_DIR}/dave/fs/wintree.c
     ${CMAKE_SOURCE_DIR}/dave/telemetry/detect.c
     ${CMAKE_SOURCE_DIR}/src/orch/dave_box.c
+    ${CMAKE_SOURCE_DIR}/src/orch/dave_dll.c
     ${CMAKE_SOURCE_DIR}/dave/deception/policy.c
     ${CMAKE_SOURCE_DIR}/dave/deception/features.c
+    ${CMAKE_SOURCE_DIR}/dave/deception/smbios.c
     ${CMAKE_SOURCE_DIR}/dave/telemetry/prov.c
 )
 
@@ -386,6 +394,10 @@ add_library(sotOs-lucas STATIC
     handlers_mem.c
     handlers_net.c
     handlers_python.c
+    handlers_misc.c
+    timers.c
+    inotify.c
+    ofd.c
     handlers_sched.c
     iomux.c
     vfs.c
@@ -411,6 +423,7 @@ add_library(sotOs-lucas STATIC
     signals.c
     threading.c
     parks.c
+    jobctl.c
     fasync.c
     fasync_table.c
     vma_table.c
@@ -447,21 +460,14 @@ target_link_libraries(sotOs-lucas
     sotos-sotfs
     sotos-sotguard
     sotos-sottrace
-    sel4
+    
     muslc
-    sel4muslcsys
-    sel4platsupport
-    sel4simple
-    sel4allocman
-    sel4vka
-    sel4utils
-    sel4debug
-    utils
-    cpio
+    sotsys sotrt
+
     sotos-sotguard      # SG-FS Phase 2 · sotGuard event bus producers
  sotos-persona)
 
-# Diagnostico de una corrida · ver src/orch/page_rights_diag.c y el bloque
+# Diagnostico de una corrida · ver el bloque
 # SOTOS_DIAG_PAGE_RIGHTS en handlers_mem.c.  Apagado por defecto.
 if(SOTOS_DIAG)
     target_compile_definitions(sotOs-lucas PRIVATE SOTOS_DIAG_PAGE_RIGHTS)

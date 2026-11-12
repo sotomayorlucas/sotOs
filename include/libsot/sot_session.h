@@ -50,6 +50,7 @@ void sot_replay_print(void);             /* sotctl replay-export · WAL deceptio
 void sot_canary_print(void);             /* sotctl canary list · tripwire inventory + live hits */
 void sot_sentinel_print(uint32_t arg);   /* sotctl sentinel · verdad · mostrado · observado */
 void sot_persona_print(uint32_t arg);    /* sotctl persona list/set · selection policy + assignments */
+int  sot_persona_apply(int idx);          /* LA definicion de «fijar la persona» (pin + hechos), sin imprimir · 0 ok · 1 sin hechos · <0 fuera del catalogo */
 void sot_help_print(void);               /* sotctl help */
 
 /* A live canary-read hit · a sotbox that touched a honeytoken (an IOC).  Filled

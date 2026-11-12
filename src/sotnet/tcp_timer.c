@@ -29,7 +29,7 @@
 
 #include <sotnet/tcp.h>
 #include <sotnet/tcp_conn.h>
-#include <lucas/clock.h>   /* the calibrated TSC rate · pure header, no seL4 */
+#include <lucas/clock.h>   /* the calibrated TSC rate · pure header, no sotKernel */
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -58,7 +58,7 @@ static inline uint64_t tcp_rdtsc(void) {
  * the comment accepting that across a 1-5 GHz range it maps the retransmit
  * interval to anywhere in 0.4-2 s.  That was the only option when it was
  * written: nothing in the image knew the real TSC rate.  Something does now.
- * The seL4 kernel measures it against the PIT at boot and orch installs it
+ * The sotKernel kernel measures it against the PIT at boot and orch installs it
  * (see src/lucas/clock.c), so a tick can be an actual millisecond instead of a
  * guess that happens to be 20% off on this host -- 2400000 cycles at the
  * measured 2.995 GHz is 0.80 ms, which made TCP_RETX_TICKS=1000 a 0.8 s
@@ -213,7 +213,10 @@ void tcp_timer_tick(void)
             }
             /* IDLE REAP · ESTABLISHED with no unACKed data, silent for too long, and
              * not the protected live shell → a stuck/abandoned conn leaking a slot. */
-            else if (conn->state == TCP_STATE_ESTABLISHED &&
+            /* Una conexion de un fd del invitado no es un handshake abandonado: la
+             * cierra el invitado (o su exit).  Antes un SSH a github abierto, un
+             * keep-alive o un read() que esperaba mas de 30 s recibian un RST. */
+            else if (conn->state == TCP_STATE_ESTABLISHED && !conn->app_owned &&
                      conn->snd_una == conn->snd_nxt &&
                      ((now - conn->last_tx_ms) > TCP_PROTECTED_MAX_IDLE_TICKS ||
                       ((now - conn->last_tx_ms) > TCP_IDLE_TICKS &&
@@ -234,7 +237,7 @@ void tcp_timer_tick(void)
              * peer's FIN), but the app never calls close — so complete the passive close
              * here: send our FIN (→ LAST_ACK).  Otherwise the conn leaks in CLOSE_WAIT,
              * where rapid sequential recon sessions (T3) accumulated.  Live shell exempt. */
-            if ((now - conn->last_tx_ms) > TCP_CLOSE_WAIT_TICKS &&
+            if ((now - conn->last_tx_ms) > TCP_CLOSE_WAIT_TICKS && !conn->app_owned &&
                 !tcp_conn_protected(conn->conn_id)) {
                 extern void sotnet_tcp_close(struct tcp_conn *);
                 sotnet_tcp_close(conn);          /* CLOSE_WAIT → LAST_ACK (FIN sent) */

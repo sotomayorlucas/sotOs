@@ -163,15 +163,15 @@ static uint64_t clock_calibrate_tsc(const char **src) {
 
 /* Install a rate measured by someone with better instruments than CPUID.
  *
- * The seL4 kernel calibrates the TSC against the PIT at boot -- a real interval
+ * The sotKernel kernel calibrates the TSC against the PIT at boot -- a real interval
  * against a real 1.193182 MHz reference -- and publishes the result in the extra
- * bootinfo (SEL4_BOOTINFO_HEADER_X86_TSC_FREQ).  Only the root task can read
- * that, and this file must stay free of <sel4/sel4.h>: it is linked into host
- * unit tests, and dragging seL4 headers into a file the tests need is exactly
+ * bootinfo (SOT_BOOTINFO_HEADER_X86_TSC_FREQ).  Only the root task can read
+ * that, and this file must stay free of <sotapi/sotapi.h>: it is linked into host
+ * unit tests, and dragging sotKernel headers into a file the tests need is exactly
  * what left eleven TLS 1.3 tests unrun for two releases.  So root reads the
  * chunk and calls in here.
  *
- * The band check is not paranoia about seL4.  It is that a rate of 0 makes
+ * The band check is not paranoia about sotKernel.  It is that a rate of 0 makes
  * lucas_clock_walltime report a stopped clock, and this is the one function
  * that can install one. */
 void lucas_clock_set_tsc_hz(uint64_t hz, const char *source)
@@ -227,8 +227,19 @@ int64_t lucas_persona_uptime_offset(void) {
     return d > 0 ? d : 0;   /* el invariante ya lo valida; aqui no se confia */
 }
 
+/* La fecha de pared en el arranque.  Fija (LUCAS_CLOCK_EPOCH_SEC) para que los
+ * gates sean reproducibles; con red real el stage pasa la hora del host
+ * (fw_cfg opt/sotos/epoch), porque TLS valida certificados contra este reloj y
+ * los de vida corta (Google, Let's Encrypt) emitidos despues de la fecha fija
+ * daban «certificate is not yet valid»: curl a ifconfig.me salia con 60. */
+static uint64_t g_epoch_override;
+void lucas_clock_set_epoch(uint64_t epoch_sec) { g_epoch_override = epoch_sec; }
+uint64_t lucas_clock_epoch(void) {
+    return g_epoch_override ? g_epoch_override : LUCAS_CLOCK_EPOCH_SEC;
+}
+
 void lucas_now_realtime(int64_t *sec, int64_t *nsec) {
-    lucas_clock_walltime(g_boot_tsc, g_tsc_per_second, LUCAS_CLOCK_EPOCH_SEC,
+    lucas_clock_walltime(g_boot_tsc, g_tsc_per_second, lucas_clock_epoch(),
                          clock_rdtsc(), sec, nsec);
 }
 

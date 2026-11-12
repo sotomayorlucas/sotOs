@@ -2,7 +2,7 @@
  *
  * Raw-syscall, -nostdlib · same build/print convention as leak_probe.c.
  * Maps REGIONS scattered MAP_FIXED anon pages, each at a distinct 2 MiB-aligned
- * vaddr, so each forces sel4utils to allocate a fresh bottom-level client-vspace
+ * vaddr, so each forces sotutils to allocate a fresh bottom-level client-vspace
  * bookkeeping page in the orchestrator.  Once that sotbox's 2 MiB bookkeeping
  * window (one x86 PT · 512 leaf pages) fills, orch_parent_new_pages degrades to
  * the global-bump + orch_vka() fallback and logs:

@@ -1,4 +1,4 @@
-# Exercise the production demo build rule without the seL4 toolchain.
+# Exercise the production demo build rule without the sotKernel toolchain.
 cmake_minimum_required(VERSION 3.16)
 project(sotshell_demo_host C)
 

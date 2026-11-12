@@ -6,31 +6,34 @@
  */
 
 #include <sto/protocol.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
+#include <sot/ipc.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 int main(int argc, char *argv[])
 {
-    printf("[hello] sto_hello starting\n");
+    sot_msg_t _m = {0};
+        printf("[hello] sto_hello starting\n");
 
-    seL4_CPtr server_ep = 0;
+    sot_cap_t server_ep = 0;
     if (argc >= 2) {
-        server_ep = (seL4_CPtr)strtoul(argv[1], NULL, 10);
+        server_ep = (sot_cap_t)strtoul(argv[1], NULL, 10);
     }
     if (server_ep == 0) {
         printf("[hello] no session cap in argv[1] · halting\n");
-        while (1) seL4_Yield();
+        while (1) sot_yield();
         return -1;
     }
+    sot_msg_init(&_m, 0);
+    _m.label = STO_OP_BEGIN;
+    _m.len = 0;
+    sot_msg_call(server_ep, &_m);
 
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(STO_OP_BEGIN, 0, 0, 0);
-    info = seL4_Call(server_ep, info);
-
-    seL4_Word tx_id = seL4_GetMR(0);
+    sot_word_t tx_id = sot_msg_get(&_m, 0);
     printf("[hello] received tx_id=%lu\n", (unsigned long)tx_id);
     printf("[hello] sto_test · OK\n");
 
-    while (1) seL4_Yield();
+    while (1) sot_yield();
     return 0;
 }

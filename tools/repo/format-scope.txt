@@ -11,7 +11,7 @@ src/sotshell/sotnano_session.c
 tests/host/sotshell/console_test.c
 tests/host/sotshell/editor_session_test.c
 tests/host/sotshell/stubs/arch_stdio.h
-tests/host/sotshell/stubs/sel4/sel4.h
+tests/host/sotshell/stubs/sotapi/sotapi.h
 src/sotshell/execute.c
 src/sotshell/execute.h
 src/sotshell/commands_services.c
@@ -64,7 +64,7 @@ include/lucas/operator_fs.h
 src/orch/operator_fs.c
 src/orch/operator_fs.h
 tests/host/orch/operator_fs_test.c
-tests/host/orch/stubs/sel4/sel4.h
+tests/host/orch/stubs/sotapi/sotapi.h
 
 src/orch/program_image.c
 src/orch/program_image.h

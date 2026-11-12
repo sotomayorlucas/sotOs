@@ -10,7 +10,6 @@
 #define SOTOS_ROOT_PROCD_SHM_MAP_H
 
 #include "bootstrap.h"            /* sotos_env_t */
-#include <sel4utils/process.h>    /* sel4utils_process_t */
 #include <stdint.h>
 
 /* Map the procd SHM: RW into *procd, RO into *orch.  On success returns 0
@@ -18,8 +17,8 @@
  * vaddr to *out_orch_ro.  On any failure returns negative and leaves the
  * out-vaddrs 0 (caller falls back to NTF-only mode). */
 int root_map_procd_shm(sotos_env_t *env,
-                       sel4utils_process_t *procd,
-                       sel4utils_process_t *orch,
+                       sotos_proc_t *procd,
+                       sotos_proc_t *orch,
                        uintptr_t *out_procd_rw,
                        uintptr_t *out_orch_ro);
 

@@ -4,9 +4,9 @@
 #ifndef ORCH_KEYMAP_H
 #define ORCH_KEYMAP_H
 #include <stdint.h>
-#include <sel4utils/vspace.h>
+struct lucas_state;
 int       orch_keymap_init(const uint8_t *blob, uint32_t len);
-uintptr_t orch_keymap_map_view(vspace_t *cv, uintptr_t base, uint32_t *size);
+uintptr_t orch_keymap_map_view(struct lucas_state *st, uintptr_t base, uint32_t *size);
 uint32_t  orch_keymap_checksum(void);
 int       orch_keymap_ready(void);
 uint32_t  orch_keymap_size(void);

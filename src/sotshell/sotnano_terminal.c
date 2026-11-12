@@ -1,4 +1,5 @@
 /* ANSI rendering, status prompts and terminal size queries. */
+#include <sot/ipc.h>
 #include "sotnano_internal.h"
 #include <string.h>
 #include <stdio.h>
@@ -76,7 +77,7 @@ sotnano_prompt(const sotnano_editor_t *e,
 		fflush(stdout);
 		int c = 0;
 		while ((c = getch()) == 0)
-			seL4_Yield();
+			sot_yield();
 		if (c == 0x0D || c == 0x0A) {
 			out[n] = '\0';
 			return 1;

@@ -76,12 +76,12 @@ grep -A6 "badge == $BADGE" "$ORCH" \
   | grep -oE '(ORCH|SOTFS)_OP_[A-Z_]+' | sort -u > /tmp/badge_allow.txt
 
 # What net-synth sends through the badged cap. Its Call/NBSend sites name the op
-# on the seL4_MessageInfo_new that follows, so read the two lines after each.
-grep -rn -A2 'seL4_\(NB\)\?Send(g_orch_callback_ep\|seL4_Call(g_orch_callback_ep' \
+# on the sot_MessageInfo_new that follows, so read the two lines after each.
+grep -rn -A2 'sot_\(NB\)\?Send(g_orch_callback_ep\|sot_Call(g_orch_callback_ep' \
   --include=*.c src/net-synth/ 2>/dev/null \
   | grep -oE '(ORCH|SOTFS)_OP_[A-Z_]+' | sort -u > /tmp/badge_sent.txt
 # tls_rng.c reaches the same cap through a parameter, not the global.
-grep -rn -A2 'seL4_Call((seL4_CPtr)orch_ep' --include=*.c src/net-synth/ 2>/dev/null \
+grep -rn -A2 'sot_Call((sot_cap_t)orch_ep' --include=*.c src/net-synth/ 2>/dev/null \
   | grep -oE '(ORCH|SOTFS)_OP_[A-Z_]+' | sort -u >> /tmp/badge_sent.txt
 sort -u -o /tmp/badge_sent.txt /tmp/badge_sent.txt
 

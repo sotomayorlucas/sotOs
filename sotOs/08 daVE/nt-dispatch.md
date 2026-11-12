@@ -27,7 +27,7 @@ El número de una `Nt*` cambia entre builds de Windows. Por eso la tabla se inde
 Hay **dos caminos de entrada**:
 
 - **nuestra ntdll.dll** llama por el ID interno → siempre correcto.
-- un binario que hace `syscall` crudo con un número en `rax` (técnica de malware para saltarse hooks de userland) llega por `seL4_Fault_UnknownSyscall` con el número de *su build*.
+- un binario que hace `syscall` crudo con un número en `rax` (técnica de malware para saltarse hooks de userland) llega como fallo de syscall (`sot_UnknownSyscall_*`) con el número de *su build*.
 
 El segundo camino necesita la tabla real, extraída por `tools/dave-extract-syscalls.py` de un ntdll.dll real (con versión y sha256 por tabla).
 

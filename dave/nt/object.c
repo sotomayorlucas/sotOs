@@ -377,6 +377,14 @@ dave_nt_obj_t *dave_objs_create_long_cs(dave_nt_objstore_t *s, dave_obj_type_t t
  *
  * Un objeto ANONIMO tambien se destruye: nadie puede volver a encontrarlo, asi
  * que dejarlo vivo es solo ocupar ranura hasta agotar el almacen. */
+int dave_objs_file_mapped(const dave_nt_objstore_t *s, uint64_t file_id)
+{
+    if (!s || !file_id) return 0;
+    for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i)
+        if (s->o[i].in_use && s->o[i].type == DAVE_OBJ_SECTION && s->o[i].sec_file_id == file_id) return 1;
+    return 0;
+}
+
 void dave_objs_release(dave_nt_objstore_t *s, uint64_t obj_id)
 {
     dave_nt_obj_t *o = dave_objs_by_id(s, obj_id);
@@ -469,6 +477,25 @@ void dave_ioc_drop_port(dave_nt_objstore_t *s, uint64_t port)
     for (int i = 0; i < DAVE_IOC_MAX; ++i)
         if (s->ioc[i].in_use && s->ioc[i].port == port)
             memset(&s->ioc[i], 0, sizeof(s->ioc[i]));
+}
+
+uint64_t dave_timers_tick(dave_nt_objstore_t *s, uint64_t now)
+{
+    uint64_t next = 0;
+    if (!s) return 0;
+    for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
+        dave_nt_obj_t *o = &s->o[i];
+        if (!o->in_use || o->type != DAVE_OBJ_TIMER || !o->tmr_due) continue;
+        if (now >= o->tmr_due) {
+            o->signaled = 1;
+            if (o->tmr_period) {
+                uint64_t k = (now - o->tmr_due) / o->tmr_period + 1;   /* los vencimientos perdidos no se acumulan (como NT) */
+                o->tmr_due += k * o->tmr_period;
+            } else o->tmr_due = 0;
+        }
+        if (o->tmr_due && (!next || o->tmr_due < next)) next = o->tmr_due;
+    }
+    return next;
 }
 
 int dave_obj_signaled_for(const dave_nt_obj_t *o, uint64_t tid)
@@ -990,7 +1017,9 @@ static uint32_t nt_query_object(void *ctx, const uint64_t *args, uint64_t *out)
         static char fp[DAVE_NT_OBJ_NAME_MAX];
         dave_fs_file_t *f = c->fs ? dave_fs_by_id(c->fs, e->obj_id) : NULL;
         if (f) {
-            dave_nt_path_join(fp, sizeof(fp), DAVE_NT_DEVICE_PREFIX, f->name);
+            /* `f->name` es la ruta completa con unidad (`C:\a\b`) · el volumen ya esta en el prefijo, asi que se le quita. */
+            dave_nt_path_join(fp, sizeof(fp), DAVE_NT_DEVICE_PREFIX,
+                              (f->name[1] == ':' && f->name[2] == '\\') ? f->name + 3 : f->name);
             name = fp;
             size_t n = 0; while (fp[n]) n++;
             nch = (uint32_t)n;

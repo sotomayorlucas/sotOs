@@ -4,10 +4,11 @@
  * only the glue: raw serial/keyboard -> normalised keys, text -> printf (which
  * orch forwards to the operator framebuffer), and applying a confirmed
  * selection.  Local operator console only, never reachable over SSH. */
+#include <sot/ipc.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
 #include <lucas/persona_session.h>
 #include "../../dave/deception/console.h"  /* `deception` · armado de sesion (TUI) */
 #include "../../dave/deception/opcred.h"   /* la puerta · verificador endurecido   */
@@ -57,7 +58,7 @@ static int deception_getch_block(void)
         int c = sotshell_console_getchar();
         if (sotshell_console_f12_pending()) return -1;
         if (c != 0) return c;
-        seL4_Yield();
+        sot_yield();
     }
 }
 
@@ -68,7 +69,7 @@ static int deception_getch_poll(int spins)
     for (int i = 0; i < spins; ++i) {
         int c = sotshell_console_getchar();
         if (c != 0) return c;
-        seL4_Yield();
+        sot_yield();
     }
     return 0;
 }
@@ -99,7 +100,7 @@ static int deception_read_key(void)
 
 /* Aplica una seleccion CONFIRMADA (stage DONE): registra el mask/PEB, anuncia,
  * y fija la persona por el mismo IPC que `persona set`. */
-static void deception_apply(const dsetup_t *c, seL4_CPtr orch_ep)
+static void deception_apply(const dsetup_t *c, sot_cap_t orch_ep)
 {
     uint64_t mask = 0;
     int      pidx = -1;
@@ -111,7 +112,7 @@ static void deception_apply(const dsetup_t *c, seL4_CPtr orch_ep)
     g_session_being_debugged = bd;
     g_session_nt_global_flag = ngf;
 
-    printf("\n[deception] seleccion de la sesion · features:");
+    printf("\n[deception] session selection · features:");
     {
         int any = 0;
         for (int i = 0; i < dave_feature_count() && i < 64; ++i) {
@@ -119,16 +120,21 @@ static void deception_apply(const dsetup_t *c, seL4_CPtr orch_ep)
             const dave_feature_meta_t *m = dave_feature_at(i);
             if (m) { printf(" %s", m->key); any = 1; }
         }
-        if (!any) printf(" (ninguna · sesion transparente)");
+        if (!any) printf(" (none · transparent session)");
         printf("\n");
     }
     printf("[deception] PEB · BeingDebugged=%u NtGlobalFlag=0x%x\n",
            (unsigned)bd, (unsigned)ngf);
-    /* El motor de deception vive en el dave box; el envio del mask al box para
-     * que llame dave_policy_from_mask es el IPC de install (Hito 5, pendiente).
-     * Hoy la seleccion queda registrada y la persona SI se aplica por IPC. */
-    printf("[deception] mask=0x%llx · install-en-box: pendiente (Hito 5)\n",
-           (unsigned long long)mask);
+    /* El motor de deception vive en el dave box · la mascara viaja a orch por
+     * `sotctl policy dave` (SOTABI_OP_POLICY_DAVE) y la toma toda caja Windows
+     * nueva sin politica explicita (dave_box.c llama dave_policy_from_mask). */
+    {
+        char sub[48];
+        snprintf(sub, sizeof sub, "policy dave 0x%llx", (unsigned long long)mask);
+        sotshell_system_sotctl(orch_ep, sub);
+        printf("[deception] mask=0x%llx · installed for new Windows boxes\n",
+               (unsigned long long)mask);
+    }
 
     /* Servicios · la red del atacante SI se aplica (policy net, real). */
     {
@@ -137,37 +143,36 @@ static void deception_apply(const dsetup_t *c, seL4_CPtr orch_ep)
         char sub[64];
         snprintf(sub, sizeof sub, "policy net %s", nm);
         sotshell_system_sotctl(orch_ep, sub);
-        printf("[deception] red del atacante: %s\n", nm);
+        printf("[deception] attacker network: %s\n", nm);
     }
-    /* SSH del honeypot · no hay IPC de enable/disable todavia · pendiente. */
-    printf("[deception] SSH del honeypot: %s%s\n",
-           c->svc_ssh ? "activo" : "APAGADO",
-           c->svc_ssh ? "" : " · (toggle real: IPC pendiente)");
+    /* SSH del honeypot · se aplica (sotctl policy ssh): apagado, el :22 es un puerto cerrado. */
+    sotshell_system_sotctl(orch_ep, c->svc_ssh ? "policy ssh on" : "policy ssh off");
+    printf("[deception] honeypot SSH: %s\n", c->svc_ssh ? "on" : "OFF (:22 answers as a closed port)");
 
     /* Persona · respeta el on/off de servicios. */
     if (!c->svc_persona) {
-        printf("[deception] persona · desactivada (sesion transparente)\n");
+        printf("[deception] persona · disabled (transparent session)\n");
     } else if (pidx >= 0) {
         const lucas_persona_t *p = lucas_persona_at(pidx);
         if (p) {
             char sub[96];
             snprintf(sub, sizeof sub, "persona set %s", p->os_id);
             sotshell_system_sotctl(orch_ep, sub);
-            printf("[deception] persona de sesiones nuevas: %s · %s · %s\n",
+            printf("[deception] persona for new sessions: %s · %s · %s\n",
                    p->name, p->host, p->os_name);
         }
     } else if (c->family == LUCAS_PERSONA_FAM_WINDOWS) {
-        printf("[deception] persona Windows · EN CONSTRUCCION con daVE · "
-               "todavia no se aplica; la politica de deception SI quedo instalada\n");
+        printf("[deception] Windows persona · daVE's (persona/win-desk-01.toml) · "
+               "the deception policy is installed\n");
     } else {
-        printf("[deception] persona · sin cambios\n");
+        printf("[deception] persona · unchanged\n");
     }
     fflush(stdout);
 }
 
 /* Corre SOLO la etapa de login.  Devuelve 1 si autentico (stage → FEATURES),
  * 0 si se quedo sin intentos o cancelo, -1 si interrumpio (F12). */
-static int deception_login_gate(dsetup_t *c, seL4_CPtr orch_ep)
+static int deception_login_gate(dsetup_t *c, sot_cap_t orch_ep)
 {
     (void)orch_ep;
     while (c->stage == DC_STAGE_LOGIN) {
@@ -186,7 +191,7 @@ static int deception_login_gate(dsetup_t *c, seL4_CPtr orch_ep)
 
 /* Corre el asistente DESPUES del login (checklist → familia → persona →
  * confirmar).  Devuelve 1 si confirmo (DONE), 0 si cancelo, -1 si interrumpio. */
-static int deception_wizard(dsetup_t *c, seL4_CPtr orch_ep)
+static int deception_wizard(dsetup_t *c, sot_cap_t orch_ep)
 {
     (void)orch_ep;
     while (c->stage != DC_STAGE_DONE && c->stage != DC_STAGE_ABORT) {
@@ -207,14 +212,14 @@ static int deception_wizard(dsetup_t *c, seL4_CPtr orch_ep)
  * saltea con ESC) y recien ahi aparece el prompt.
  *
  * Devuelve 1 = entrar a la consola · 0 = acceso denegado (no entrar). */
-int sotshell_deception_startup(seL4_CPtr orch_ep)
+int sotshell_deception_startup(sot_cap_t orch_ep)
 {
     dsetup_t c;
     dsetup_init(&c);
 
     int g = deception_login_gate(&c, orch_ep);
     if (g <= 0) {   /* 0 = sin intentos / cancelo · -1 = interrumpio */
-        printf("\n[deception] acceso denegado · la consola del operador queda cerrada\n");
+        printf("\n[deception] access denied · the operator console stays closed\n");
         fflush(stdout);
         return 0;
     }
@@ -223,7 +228,7 @@ int sotshell_deception_startup(seL4_CPtr orch_ep)
     if (w == 1) {
         deception_apply(&c, orch_ep);
     } else {
-        printf("\n[deception] sesion sin armar · la orquestacion queda transparente\n");
+        printf("\n[deception] session not armed · orchestration stays transparent\n");
         fflush(stdout);
     }
     return 1;   /* autenticado · se entra a la consola */
@@ -232,7 +237,7 @@ int sotshell_deception_startup(seL4_CPtr orch_ep)
 /* Comando `deception` · re-armar la sesion DESDE una consola ya abierta.  No
  * re-pide login: la puerta ya se paso al entrar a la consola.  Empieza en el
  * checklist. */
-int sotshell_deception_rearm(seL4_CPtr orch_ep)
+int sotshell_deception_rearm(sot_cap_t orch_ep)
 {
     dsetup_t c;
     dsetup_init(&c);
@@ -240,7 +245,7 @@ int sotshell_deception_rearm(seL4_CPtr orch_ep)
 
     int w = deception_wizard(&c, orch_ep);
     if (w == 1) deception_apply(&c, orch_ep);
-    else { printf("\n[deception] cancelado · sin cambios\n"); fflush(stdout); }
+    else { printf("\n[deception] cancelled · unchanged\n"); fflush(stdout); }
     return 0;
 }
 

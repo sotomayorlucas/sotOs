@@ -136,6 +136,7 @@ struct tcp_conn *tcp_conn_alloc(void)
     return &g_tcp_conns[slot];
 }
 
+void tcp_conn_guest_gone(struct tcp_conn *conn);
 void tcp_conn_free(struct tcp_conn *conn)
 {
     if (!conn) return;
@@ -151,6 +152,12 @@ void tcp_conn_free(struct tcp_conn *conn)
      * without it every egress teardown and every listener would push a frame
      * naming a connection the responder never heard of. */
     if (conn->conn_id) tcp_conn_closed_notify(conn->conn_id);
+    /* Una conexion de un fd del invitado (connect/accept) puede morir sin que el
+     * invitado la cierre: RST del par, tope de retransmisiones.  El fd que la
+     * nombra se entera aca, antes del memset; si no, quedaba apuntando a una
+     * ranura libre que la proxima conexion reusa, y el lector estacionado se
+     * llevaba los datos de OTRA caja. */
+    if (conn->app_owned) tcp_conn_guest_gone(conn);
     memset(conn, 0, sizeof(*conn));
     conn->listen_slot = -1;
 }
@@ -453,6 +460,11 @@ static void send_rst(const uint8_t *in_frame, size_t in_len)
 /* Dispatcher · called from sotnet_poll IPv4 branch.                  */
 /* ------------------------------------------------------------------ */
 
+/* El SSH del honeypot · prendido de arranque.  Lo apaga el operador (consola `deception` → sotctl policy ssh off). */
+static int g_sotnet_ssh_enabled = 1;
+int  sotnet_ssh_enabled(void) { return g_sotnet_ssh_enabled; }
+void sotnet_ssh_enable(int on) { g_sotnet_ssh_enabled = on ? 1 : 0; }
+
 void tcp_handle_packet(const uint8_t *frame, size_t len)
 {
     if (len < 14 + 20 + 20) return;
@@ -470,6 +482,9 @@ void tcp_handle_packet(const uint8_t *frame, size_t len)
 
     if (!conn) {
         int has_listener = (tcp_conn_find_listen(tcp->dst_port) != NULL);
+        /* EL SSH DEL HONEYPOT APAGADO (sotctl policy ssh off) · el :22 contesta como un puerto CERRADO, el mismo RST que cualquier
+         * puerto sin servicio: un host sin sshd, no un sshd que rechaza.  Las sesiones ya abiertas siguen (como al detener sshd). */
+        if (tcp->dst_port == __builtin_bswap16(22) && !sotnet_ssh_enabled()) has_listener = 0;
         switch (sotfp_unsolicited_action(flags, has_listener)) {
         case SOTFP_ACT_SYN_ACCEPT:
             tcp_server_on_syn(frame, len);
@@ -618,6 +633,13 @@ __attribute__((weak)) int tcp_conn_protected(uint16_t conn_id)
 __attribute__((weak)) void tcp_conn_closed_notify(uint16_t conn_id)
 {
     (void)conn_id;
+}
+
+/* Weak default · nadie nombra la conexion desde un fd.  lucas lo sobreescribe
+ * (handlers_net.c) para soltar el puntero del fd y que lea EOF. */
+__attribute__((weak)) void tcp_conn_guest_gone(struct tcp_conn *conn)
+{
+    (void)conn;
 }
 
 __attribute__((weak)) struct tcp_conn *tcp_active_open(uint32_t dst_ip_be, uint16_t dst_port_be,

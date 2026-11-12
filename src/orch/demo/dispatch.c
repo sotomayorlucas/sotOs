@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 #include "../demo.h"
 #include "internal.h"
 
@@ -25,7 +26,7 @@ wine_gui(orch_demo_context_t *demo)
 }
 
 static const struct {
-	seL4_Word op;
+	sot_word_t op;
 	void (*run)(orch_demo_context_t *);
 } commands[] = {
     {ORCH_OP_VALIDATE, orch_handle_validate},
@@ -58,13 +59,13 @@ static const struct {
 };
 
 bool
-orch_demo_dispatch(seL4_Word op, bool ready)
+orch_demo_dispatch(sot_word_t op, bool ready)
 {
 	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
 		if (commands[i].op != op)
 			continue;
 		if (!ready)
-			seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+			{ sot_msg_t m; sot_msg_init(&m, 1); sot_msg_reply(&m); }
 		else
 			commands[i].run(&context);
 		return true;

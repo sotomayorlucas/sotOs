@@ -24,7 +24,7 @@ int  lucas_elf_get_interp(const void *bytes, size_t n, char *out, size_t cap);
 
 ## `elf_segments.c` — mapeo de segmentos
 
-- Mapea los `PT_LOAD` al vspace del cliente vía `sel4utils_elf_load`.
+- Mapea los `PT_LOAD` al vspace del cliente vía libsot (`sot_elf_parse` + `sot_guest_elf_load`).
 - Reserva páginas/frames, copia datos, y registra el *span real* de la imagen (`img_lo`/`img_hi`) y el **triple PHDR** (para glibc-static).
 
 ```c

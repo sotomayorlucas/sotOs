@@ -33,7 +33,7 @@ def compile_test(source, test, binary, full=False, scenario="default"):
     header, _ = demo_scenario.render(demo_scenario.load_scenarios(), scenario, "FULL" if full else "LEAN")
     demo_scenario.write_if_changed(binary.parent / "demo-prefix.inc", header)
     compiler = shlex.split(os.environ.get("CC", "cc"))
-    run(compiler + ["-std=c11", "-Wall", "-Wextra", "-Werror",
+    run(compiler + ["-std=c11", "-DSOT_HOST_IPC=1", "-DSOT_HOST_HAS_IOPORT=1", "-Wall", "-Wextra", "-Werror",
                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                    "-I" + str(SOURCE), "-I" + str(binary.parent)] + (["-DSOTOS_DEMO_FULL=1"] if full else [])
         + [str(source), str(test), "-o", str(binary)])
@@ -41,9 +41,9 @@ def compile_test(source, test, binary, full=False, scenario="default"):
 
 def compile_native(sources, binary):
     compiler = shlex.split(os.environ.get("CC", "cc"))
-    run(compiler + ["-std=c11", "-Wall", "-Wextra", "-Werror",
+    run(compiler + ["-std=c11", "-DSOT_HOST_IPC=1", "-DSOT_HOST_HAS_IOPORT=1", "-Wall", "-Wextra", "-Werror",
                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                   "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
+                   "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"), "-I" + str(ROOT / "sotkernel" / "include"),
                    "-I" + str(SOURCE)] + list(map(str, sources)) + ["-o", str(binary)])
 
 
@@ -121,7 +121,7 @@ class ShellModulesTest(unittest.TestCase):
             "commands_observe", "commands_system", "commands_services")]
         with tempfile.TemporaryDirectory(prefix="sotos-dispatch-") as temp:
             binary = Path(temp) / "dispatch"
-            compile_native(sources + [ROOT / "src/sotos/string.c", HERE / "dispatch_test.c"], binary)
+            compile_native(sources + [ROOT / "src/sotos/string.c", HERE / "persona_stub.c", HERE / "dispatch_test.c"], binary)
             for case in baseline["cases"]:
                 with self.subTest(line=case["line"], mode=case["mode"], error=case["error"]):
                     output = run([str(binary), str(case["error"]), case["mode"], case["line"]])
@@ -145,7 +145,8 @@ class ShellModulesTest(unittest.TestCase):
         baseline = json.loads((HERE / "legacy-system.json").read_text())
         with tempfile.TemporaryDirectory(prefix="sotos-system-") as temp:
             binary = Path(temp) / "system"
-            compile_native([SOURCE / "command_catalog.c", SOURCE / "commands_system.c", HERE / "system_test.c"], binary)
+            compile_native([SOURCE / "command_catalog.c", SOURCE / "commands_system.c", HERE / "persona_stub.c",
+                            HERE / "system_test.c"], binary)
             for case in baseline["cases"]:
                 with self.subTest(command=case["command"], args=case["args"], error=case["error"]):
                     output = run([str(binary), str(case["error"]), case["command"], case["args"]])
@@ -298,7 +299,7 @@ class ShellModulesTest(unittest.TestCase):
         for generator in ("Ninja", "Unix Makefiles"):
             with self.subTest(generator=generator), tempfile.TemporaryDirectory(prefix="sotos-demo-build-") as temp:
                 build = Path(temp)
-                # seL4 includes this module through projects/sotOs -> src.
+                # sotKernel includes this module through projects/sotOs -> src.
                 # Relative generator paths must resolve from the real source.
                 alias = build / "layout/projects/sotOs"
                 alias.parent.mkdir(parents=True)
@@ -347,7 +348,7 @@ class ShellModulesTest(unittest.TestCase):
                 'static const char *s[] = {\n#include "prefix.inc"\n};\n'
                 'int main(void) { fwrite(s[0], 1, strlen(s[0]), stdout); return 0; }\n')
             binary = directory / "escape"
-            run(shlex.split(os.environ.get("CC", "cc")) + ["-std=c11", "-Wall", "-Wextra", "-Werror",
+            run(shlex.split(os.environ.get("CC", "cc")) + ["-std=c11", "-DSOT_HOST_IPC=1", "-DSOT_HOST_HAS_IOPORT=1", "-Wall", "-Wextra", "-Werror",
                 str(directory / "main.c"), "-o", str(binary)])
             self.assertEqual(run([str(binary)]), text.encode())
             path = directory / "scenarios.json"

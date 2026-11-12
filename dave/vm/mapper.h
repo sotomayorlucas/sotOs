@@ -3,7 +3,7 @@
  *
  * `dave_map_plan` decide QUE va donde y con que derechos.  Esto lo EJECUTA.
  *
- * POR QUE HAY UN BACKEND INYECTADO Y NO LLAMADAS A seL4 AQUI
+ * POR QUE HAY UN BACKEND INYECTADO Y NO LLAMADAS A sotKernel AQUI
  *
  * La secuencia —reservar, respaldar con frames, copiar a traves de un mapeo
  * temporal del cargador, deshacer si algo falla— es donde estuvieron los
@@ -12,12 +12,12 @@
  *   · liberar el frame y despues reservar un rango que ya estaba reservado
  *     (perdio 15 casos del oraculo, y el idiom correcto ya estaba escrito
  *     quince lineas mas arriba en otro handler);
- *   · mapear todo con seL4_AllRights en el cargador · el binario arrancaba
+ *   · mapear todo con sot_AllRights en el cargador · el binario arrancaba
  *     igual, y por eso nadie lo noto: NO HABIA DEP en todo el puerto.
  *
  * Los dos son defectos de SECUENCIA y de DERECHOS, no de calculo, y los dos
  * se pueden probar contra un backend falso que registre lo que le pidieron.
- * Lo que queda del lado de seL4 es una traduccion de tres funciones.
+ * Lo que queda del lado de sotKernel es una traduccion de tres funciones.
  *
  * TODO O NADA
  *
@@ -56,7 +56,7 @@ typedef struct {
     void (*unmap_run)(void *user, uint64_t vaddr, uint64_t n_pages);
 
     /* SECCIONES · las paginas son de la SECCION, no de la vista.  Ver el
-     * comentario en dave/nt/io.h · aqui son la traduccion a seL4. */
+     * comentario en dave/nt/io.h · aqui son la traduccion a sotKernel. */
     int (*sec_map)(void *user, uint64_t sec_id, uint64_t off, uint64_t base,
                    uint64_t n_pages, int prot);
     int (*sec_unmap)(void *user, uint64_t sec_id, uint64_t base, uint64_t n_pages);

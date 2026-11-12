@@ -19,9 +19,10 @@ extern "C" {
 /* Initialize the policy engine.  Call once at orch startup. */
 void sotguard_pump_init(void);
 
-/* Run the policy engine over the most-recent events on the bus.
- * Log any verdicts to stdout.  No promotion side-effects (Phase 3
- * is observation only).  Called periodically from orch's main loop. */
+/* Run the policy engine over the events emitted since the last tick (each
+ * one exactly once).  Log any verdicts to stdout.  No promotion side-effects
+ * (Phase 3 is observation only).  Called from orch's main loop and after
+ * every fault orch_fault_loop serves; free when nothing new was emitted. */
 void sotguard_pump_tick(void);
 
 #ifdef __cplusplus

@@ -5,6 +5,8 @@ int  kbd_init(void);     /* probe virtio-keyboard + post eventq buffers; -1 if n
 void kbd_poll(void);     /* drain pending events → ASCII ring (call often) */
 int  kbd_getbyte(void);  /* pop one ASCII byte, or -1 if none */
 int  kbd_ready(void);    /* kbd_poll() then 1 if the ring has a byte */
+int  kbd_take_first(int (*match)(uint8_t c, const void *ctx), const void *ctx);
+                         /* first pending byte `match` accepts, dropping it and all before it; -1 if none */
 char kbd_translate(uint16_t keycode, int shift);  /* pure; 0 if none */
 int  kbd_raw_get(uint8_t *code, int *down);  /* raw event for Doom; 0 ok / -1 none */
 int  kbd_present(void);                       /* 1 if a virtio-keyboard is live */

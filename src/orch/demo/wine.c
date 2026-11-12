@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* Wine launcher scenarios with explicit prefix and PE selection. Memory
  * capacity and wineboot completeness remain separate compatibility work. */
 #include <stdio.h>
@@ -10,6 +11,7 @@
 void
 orch_handle_wine(orch_demo_context_t *demo, int baked, int pe_mode)
 {
+    sot_msg_t _m = {0};
 	printf("[wine] handler START%s\n",
 	    baked
 		? " · BAKED PREFIX MODE (Track M1 · PE execution · wineboot SKIPPED)"
@@ -20,7 +22,10 @@ orch_handle_wine(orch_demo_context_t *demo, int baked, int pe_mode)
 	if (orch_program_load("wine", &elf, &sz, &src) != 0) {
 		printf(
 		    "[wine] `wine` loader not found in binstore · run tools/wine-stage.sh + rebuild · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
 	printf("[wine] wine loader found via %s · %lu bytes\n", src, sz);
@@ -28,7 +33,10 @@ orch_handle_wine(orch_demo_context_t *demo, int baked, int pe_mode)
 	int p = 0;
 	if (demo->used[p]) {
 		printf("[wine] pool slot 0 busy · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
 
@@ -102,7 +110,10 @@ orch_handle_wine(orch_demo_context_t *demo, int baked, int pe_mode)
 	    /*trusted=*/true);
 	if (rc != 0) {
 		printf("[wine] sotbox_spawn_into rc=%d · ABORT\n", rc);
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
 	demo->used[p] = true;
@@ -113,7 +124,10 @@ orch_handle_wine(orch_demo_context_t *demo, int baked, int pe_mode)
 	    baked ? "PRE-BAKED (wineboot skipped · Track M1)"
 		  : "fresh (real wineboot path)");
 
-	seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m);
 
 	orch_fault_loop(orch_get_fault_ep());
 	printf("[wine] handler DONE alive=%d\n", sotbox_alive_count());

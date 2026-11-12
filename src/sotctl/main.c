@@ -1,7 +1,7 @@
 /*
  * sotOs · sotctl — the NATIVE operator control CLI (sotabi · M4/M5).
  *
- * A native seL4 binary — NOT a Linux guest, NOT Wine.  Runs as its OWN sotbox
+ * A native sotKernel binary — NOT a Linux guest, NOT Wine.  Runs as its OWN sotbox
  * and reaches truth-core over the formal sotabi ABI (the libsot endpoint passed
  * in argv[1]), never /proc.  A Linux program sees the persona-curated /proc;
  * this native program sees the operative truth.
@@ -12,7 +12,7 @@
  * The wire format lives in ONE shared place (sotabi/{proto,wire}.h) — no
  * hand-rolled IPC.
  */
-#include <sel4/sel4.h>
+#include <sot/types.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sotabi/proto.h>
@@ -26,7 +26,7 @@ static void emit_chunk(const char *chunk, int nbytes, void *ctx)
 
 int main(int argc, char *argv[])
 {
-    seL4_CPtr ep = (argc >= 2) ? (seL4_CPtr)strtoul(argv[1], NULL, 10) : 0;
+    sot_cap_t ep = (argc >= 2) ? (sot_cap_t)strtoul(argv[1], NULL, 10) : 0;
     if (!ep) {
         printf("[sotctl-native] no libsot endpoint · cannot reach truth-core · exiting\n");
         return 1;

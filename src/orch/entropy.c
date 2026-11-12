@@ -167,6 +167,12 @@ int orch_entropy_init(const uint64_t *ut_paddr, uint32_t ut_count)
         memcpy(seed + 32, d, 8);
 
         sotos_arc4random_init(seed, sizeof(seed));
+#ifndef SOTOS_DETERMINISM_SEED
+        /* H4 · fresh entropy every 1.6 MB of output (a replayable run must
+         * not reseed, so determinism mode leaves the stream as it is). */
+        extern int orch_entropy_reseed(uint8_t *out, size_t len);
+        sotos_arc4random_set_reseed(orch_entropy_reseed);
+#endif
         memset(seed, 0, sizeof(seed));
         memset(d, 0, sizeof(d));
         memset(&h, 0, sizeof(h));
@@ -181,6 +187,35 @@ int orch_entropy_init(const uint64_t *ut_paddr, uint32_t ut_count)
     printf("[entropy] *** TLS/SSH key material will be REFUSED "
            "(orch_entropy_fill fails closed) ***\n");
     return -1;
+}
+
+/* H4 · the periodic reseed of arc4random: RDRAND drawn now (the pool key is
+ * a boot-time constant, so deriving from it would add nothing new), hashed
+ * with the TSC.  No RDRAND, no reseed: arc4random keeps rekeying from its own
+ * stream, which still erases the old key. */
+int orch_entropy_reseed(uint8_t *out, size_t len)
+{
+    uint64_t rr[4];
+    if (!out || len > 2 * SOTOS_SHA256_DIGEST_SIZE || !rdrand_pool(rr)) return -1;
+    uint8_t d[SOTOS_SHA256_DIGEST_SIZE];
+    size_t done = 0;
+    for (uint8_t blk = 0; done < len; ++blk) {
+        sotos_sha256_t h;
+        uint64_t t = rdtsc64();
+        sotos_sha256_init(&h);
+        sotos_sha256_update(&h, "sotos/arc4/reseed", 17);
+        sotos_sha256_update(&h, &blk, 1);
+        sotos_sha256_update(&h, rr, sizeof(rr));
+        sotos_sha256_update(&h, &t, sizeof(t));
+        sotos_sha256_final(&h, d);
+        size_t m = len - done < sizeof(d) ? len - done : sizeof(d);
+        memcpy(out + done, d, m);
+        done += m;
+        memset(&h, 0, sizeof(h));
+    }
+    memset(d, 0, sizeof(d));
+    memset(rr, 0, sizeof(rr));
+    return 0;
 }
 
 int orch_entropy_is_hw(void)

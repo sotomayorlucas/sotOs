@@ -20,7 +20,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-TIMEOUT="${1:-130}"
+TIMEOUT="${1:-180}"
 PORT=18022
 LOG=/tmp/lateral-pivot-gate.log
 OUT=/tmp/lateral-pivot-gate.client.log
@@ -39,12 +39,20 @@ rm -f "$LOG" "$OUT"
     printf 'hostname; uname -a\n';            sleep 4
     printf 'ssh deploy@10.0.4.12\n';          sleep 6
     printf 'hostname; uname -a\n';            sleep 4
+    printf 'id; pwd\n';                       sleep 4
     printf 'cat /etc/os-release | head -2\n'; sleep 4
     printf 'exit\n';                          sleep 4
     printf 'hostname; uname -a\n';            sleep 4
+    printf 'id\n';                            sleep 3
     printf 'cat /etc/os-release | head -2\n'; sleep 4
+    printf 'ssh ops@10.0.4.20\n';             sleep 6
+    printf 'id; pwd\n';                       sleep 4
+    printf 'exit\n';                          sleep 4
+    printf 'ssh backup@10.0.4.30\n';          sleep 6
+    printf 'id; pwd\n';                       sleep 4
+    printf 'exit\n';                          sleep 4
     printf 'exit\n';                          sleep 3
-  ) | timeout 100 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
+  ) | timeout 140 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
       ssh -tt -p "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
         -o PreferredAuthentications=password -o PubkeyAuthentication=no \
         -o NumberOfPasswordPrompts=3 -o LogLevel=ERROR root@127.0.0.1 > "$OUT" 2>&1
@@ -93,6 +101,15 @@ say "uname release is the decoy's kernel" \
     "$(echo "$after" | grep -q 'Linux debian-app-01 6\.12\.' && echo 1 || echo 0)"
 say "/etc came with it" \
     "$(echo "$after" | grep -qi 'Debian GNU/Linux' && echo 1 || echo 0)"
+# the user is part of the identity: a login as deploy@ that lands as root (uid=0, prompt `#`)
+# was the tell that the first recording of the pivot showed on screen
+say "logged in as the user named in ssh (uid=1000(deploy))" \
+    "$(echo "$after" | grep -q 'uid=1000(deploy)' && echo 1 || echo 0)"
+# and with that user's groups, as initgroups would build them from the decoy's /etc/group
+say "with that user's groups (gid=1000(deploy), then sudo, docker, users)" \
+    "$(echo "$after" | grep -q 'gid=1000(deploy) groups=1000(deploy),27(sudo),998(docker),100(users)' && echo 1 || echo 0)"
+say "landed in that user's home" \
+    "$(echo "$after" | grep -qx '/home/deploy' && echo 1 || echo 0)"
 # the tell that started all this: banner says one host, uname says another
 say "no split identity on the decoy (no Alpine left behind)" \
     "$(echo "$after" | grep -q 'Linux prod-db-01 ' && echo 0 || echo 1)"
@@ -107,13 +124,22 @@ say "returned to the origin host" \
 # input but the parent's read cursor stayed behind and replayed it) -- two would mean replay.
 say "origin /etc restored (typed here, not replayed)" \
     "$([ "$(echo "$back" | grep -ci 'Alpine Linux')" = 1 ] && echo 1 || echo 0)"
+say "root again on the origin host" \
+    "$(echo "$back" | grep -q 'uid=0(root)' && echo 1 || echo 0)"
 say "no decoy identity leaked back" \
     "$(echo "$back" | grep -q 'debian-app-01' && echo 0 || echo 1)"
 
-# ---- the restore must fire ONCE, by the pivoting process only ----
+# ---- the other two neighbours: each one's user exists in ITS persona's /etc/passwd ----
+# (ops@ and backup@ used to land on boxes whose passwd had no such account)
+say "ops@10.0.4.20 lands as ops (uid=1001(ops) gid=100(users)) in /home/ops" \
+    "$(grep -q 'uid=1001(ops) gid=100(users) groups=100(users)' "$CLEAN" && grep -qx '/home/ops' "$CLEAN" && echo 1 || echo 0)"
+say "backup@10.0.4.30 lands as backup (uid=1001(backup) gid=1001(backup)) in /home/backup" \
+    "$(grep -q 'uid=1001(backup) gid=1001(backup) groups=1001(backup)' "$CLEAN" && grep -qx '/home/backup' "$CLEAN" && echo 1 || echo 0)"
+
+# ---- the restore must fire ONCE PER PIVOT, by the pivoting process only ----
 n_restore=$(LC_ALL=C grep -ac 'lateral pivot · sesion' "$LOG")
-say "persona restored exactly once (got $n_restore · children must not restore)" \
-    "$([ "$n_restore" -eq 1 ] && echo 1 || echo 0)"
+say "persona restored once per pivot (3 pivots, got $n_restore · children must not restore)" \
+    "$([ "$n_restore" -eq 3 ] && echo 1 || echo 0)"
 
 echo ""
 if [ $fail -eq 0 ]; then echo "=== LATERAL PIVOT: PASS ==="; else

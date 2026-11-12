@@ -111,13 +111,108 @@ static void sto_registry_gc(sto_registry_t *r)
     if (live_active == 0) r->commit_log_count = 0;
 }
 
+static sto_obj_t *find_obj(sto_registry_t *r, uint64_t obj_id)
+{
+    for (size_t i = 0; i < STO_MAX_OBJECTS; ++i)
+        if (r->objects[i].live && r->objects[i].obj_id == obj_id) return &r->objects[i];
+    return NULL;
+}
+
+static sto_obj_t *alloc_obj(sto_registry_t *r, uint64_t obj_id)
+{
+    for (size_t i = 0; i < STO_MAX_OBJECTS; ++i) {
+        if (!r->objects[i].live) {
+            memset(&r->objects[i], 0, sizeof r->objects[i]);
+            r->objects[i].obj_id = obj_id;
+            r->objects[i].live   = true;
+            return &r->objects[i];
+        }
+    }
+    return NULL;
+}
+
+static size_t live_objects(const sto_registry_t *r)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < STO_MAX_OBJECTS; ++i) n += r->objects[i].live ? 1u : 0u;
+    return n;
+}
+
+/* El anillo del historial: se reserva la proxima entrada, olvidando la mas vieja si esta llena. */
+static sto_hist_t *hist_alloc(sto_registry_t *r)
+{
+    sto_hist_t *h = &r->history[r->hist_next];
+    memset(h, 0, sizeof *h);
+    r->hist_next = (r->hist_next + 1) % STO_MAX_HISTORY;
+    if (r->hist_count < STO_MAX_HISTORY) r->hist_count++;
+    return h;
+}
+
 int sto_registry_commit(sto_registry_t *r, sto_transaction_t *tx)
 {
+    return sto_registry_commit_ex(r, tx, NULL);
+}
+
+int sto_registry_commit_checked(sto_registry_t *r, sto_transaction_t *tx, uint64_t *out_seq)
+{
+    if (out_seq) *out_seq = 0;
+    if (!sto_registry_can_commit(r, tx)) {
+        sto_registry_abort(r, tx);
+        return STO_CONFLICT;
+    }
+    return sto_registry_commit_ex(r, tx, out_seq);
+}
+
+int sto_registry_commit_ex(sto_registry_t *r, sto_transaction_t *tx, uint64_t *out_seq)
+{
+    if (out_seq) *out_seq = 0;
     if (r->commit_log_count >= STO_MAX_COMMIT_LOG) return STO_QUOTA;
+
+    /* Todo o nada: se comprueba ANTES de tocar nada que el almacen tenga lugar para los objetos NUEVOS. */
+    {
+        size_t creates = 0;
+        for (size_t i = 0; i < tx->staged_count; ++i)
+            if (!find_obj(r, tx->staged[i].obj_id)) creates++;
+#ifndef MUT_NO_QUOTA_PRECHECK
+        if (creates && live_objects(r) + creates > STO_MAX_OBJECTS) return STO_QUOTA;
+#else
+        (void)creates; (void)live_objects;
+#endif
+    }
 
     sto_commit_entry_t *entry = &r->commit_log[r->commit_log_count++];
     entry->tx_id     = tx->tx_id;
     entry->write_set = tx->write_set;
+
+    /* Instalacion del contenido en etapa: la tx deja la imagen ANTERIOR (para poder deshacerla) y la POSTERIOR en el historial. */
+    if (tx->staged_count) {
+        const uint64_t seq = ++r->commit_seq;
+        sto_hist_t *h = hist_alloc(r);
+        h->tx_id = tx->tx_id;
+        h->seq = seq;
+        h->owner_badge = tx->owner_badge;
+        h->nobj = tx->staged_count;
+        for (size_t i = 0; i < tx->staged_count; ++i) {
+            const sto_staged_t *st = &tx->staged[i];
+            sto_obj_t *o = find_obj(r, st->obj_id);
+            sto_hist_obj_t *ho = &h->objs[i];
+            ho->obj_id = st->obj_id;
+#ifndef MUT_NO_BEFORE_IMAGE
+            if (o) { ho->had_before = true; ho->bver = o->version; ho->bn = o->n; memcpy(ho->bw, o->w, sizeof ho->bw); }
+#else
+            if (o) { /* MUTANTE: no se guarda la imagen anterior */ }
+#endif
+            else   { o = alloc_obj(r, st->obj_id); }       /* no puede fallar: la comprobacion de arriba lo garantiza */
+#ifdef MUT_NO_QUOTA_PRECHECK
+            if (!o) continue;                                /* MUTANTE: sin la comprobacion previa, instala a medias y en silencio */
+#endif
+            o->version = seq;
+            o->n = st->n;
+            memcpy(o->w, st->w, sizeof o->w);
+            ho->has_after = true; ho->an = st->n; memcpy(ho->aw, st->w, sizeof ho->aw);
+        }
+        if (out_seq) *out_seq = seq;
+    }
 
     /* Sweep ACTIVE_OK caps only · COMMIT_ONLY caps become invocable
      * exactly here and must remain LIVE. A naive
@@ -238,7 +333,7 @@ void sto_registry_sweep_wrapped(sto_registry_t *r, sto_transaction_t *tx)
             }
         }
     }
-    /* TODO(lucas): real implementation also calls seL4_CNode_Revoke on
+    /* TODO(lucas): real implementation also calls sot_CNode_Revoke on
      * the kernel cap that backs each wrapped slot. For v1 model the
      * software revoke is sufficient to validate the spec. */
 }
@@ -257,4 +352,152 @@ void sto_registry_sweep_wrapped_by_mode(sto_registry_t *r,
             }
         }
     }
+}
+
+/* === v4 · plano de datos === */
+
+int sto_registry_put(sto_registry_t *r, sto_transaction_t *tx, uint64_t obj_id, unsigned n, const uint64_t *w)
+{
+    (void)r;
+    if (n < 1 || n > STO_OBJ_WORDS || !w) return STO_PROTOCOL;
+    sto_staged_t *slot = NULL;
+    for (size_t i = 0; i < tx->staged_count; ++i)
+        if (tx->staged[i].obj_id == obj_id) { slot = &tx->staged[i]; break; }
+    if (!slot) {
+        if (tx->staged_count >= STO_MAX_VAL_PER_TX) return STO_QUOTA;
+        int rc = obj_set_add(&tx->write_set, obj_id);       /* el objeto entra al write set (lo ve la validacion OCC de los demas) */
+        if (rc != STO_OK) return rc;
+        slot = &tx->staged[tx->staged_count++];
+        slot->obj_id = obj_id;
+    }
+    slot->n = (uint8_t)n;
+    memset(slot->w, 0, sizeof slot->w);
+    for (unsigned i = 0; i < n; ++i) slot->w[i] = w[i];
+    return STO_OK;
+}
+
+int sto_registry_get(sto_registry_t *r, sto_transaction_t *tx, uint64_t obj_id, sto_obj_view_t *out)
+{
+    int rc = obj_set_add(&tx->read_set, obj_id);
+    if (rc != STO_OK) return rc;
+    memset(out, 0, sizeof *out);
+    const sto_obj_t *o = find_obj(r, obj_id);
+    if (o) out->version = o->version;
+#ifndef MUT_RYW_OFF
+    for (size_t i = 0; i < tx->staged_count; ++i) {
+        if (tx->staged[i].obj_id == obj_id) {              /* read-your-writes */
+            out->exists = true;
+            out->n = tx->staged[i].n;
+            memcpy(out->w, tx->staged[i].w, sizeof out->w);
+            return STO_OK;
+        }
+    }
+#endif
+    if (o) { out->exists = true; out->n = o->n; memcpy(out->w, o->w, sizeof out->w); }
+    return STO_OK;
+}
+
+const sto_obj_t *sto_registry_obj(const sto_registry_t *r, uint64_t obj_id)
+{
+    for (size_t i = 0; i < STO_MAX_OBJECTS; ++i)
+        if (r->objects[i].live && r->objects[i].obj_id == obj_id) return &r->objects[i];
+    return NULL;
+}
+
+const sto_hist_t *sto_registry_hist_nth(const sto_registry_t *r, size_t k)
+{
+    if (k >= r->hist_count) return NULL;
+    return &r->history[(r->hist_next + STO_MAX_HISTORY - 1 - k) % STO_MAX_HISTORY];
+}
+
+const sto_hist_t *sto_registry_hist_find(const sto_registry_t *r, uint64_t tx_id)
+{
+    for (size_t k = 0; k < r->hist_count; ++k) {
+        const sto_hist_t *h = sto_registry_hist_nth(r, k);
+        if (h->tx_id == tx_id) return h;
+    }
+    return NULL;
+}
+
+int sto_registry_undo(sto_registry_t *r, uint64_t owner_badge, uint64_t target_tx, uint64_t *out_seq)
+{
+    if (out_seq) *out_seq = 0;
+    const sto_hist_t *found = sto_registry_hist_find(r, target_tx);
+    if (!found) return STO_NOT_UNDOABLE;                    /* nunca existio, o ya se olvido: no hay imagen anterior que restaurar */
+#ifndef MUT_UNDO_NO_OWNER
+    if (found->owner_badge != owner_badge) return STO_INVALID_TX;
+#endif
+#ifndef MUT_UNDO_REUSABLE
+    if (found->undone || found->is_undo) return STO_NOT_UNDOABLE;
+#else
+    if (found->is_undo) return STO_NOT_UNDOABLE;
+#endif
+
+    /* Comparar-y-cambiar: cada objeto tiene que seguir en la version que ESA tx le dejo.  Si no, restaurar pisaria una escritura posterior. */
+#ifdef MUT_UNDO_NO_CAS
+    if (0)
+#endif
+    for (size_t i = 0; i < found->nobj; ++i) {
+#ifdef MUT_UNDO_PARTIAL_CAS
+        if (i > 0) break;                                   /* MUTANTE: solo comprueba el primer objeto */
+#endif
+        const sto_hist_obj_t *ho = &found->objs[i];
+        const sto_obj_t *cur = sto_registry_obj(r, ho->obj_id);
+        if (ho->has_after) {
+            if (!cur || cur->version != found->seq) return STO_UNDO_CONFLICT;
+        } else if (cur) {
+            return STO_UNDO_CONFLICT;
+        }
+    }
+    if (r->commit_log_count >= STO_MAX_COMMIT_LOG) return STO_QUOTA;
+
+    const sto_hist_t target = *found;                       /* copia: reservar la entrada del deshacer puede olvidar a `found` */
+    const uint64_t seq = ++r->commit_seq;
+    sto_hist_t *u = hist_alloc(r);
+    u->tx_id = r->next_tx_id++;
+    u->seq = seq;
+    u->owner_badge = owner_badge;
+    u->is_undo = true;
+    u->link = target.tx_id;
+    u->nobj = target.nobj;
+
+#ifndef MUT_UNDO_NO_LOG
+    sto_commit_entry_t *entry = &r->commit_log[r->commit_log_count++];
+    entry->tx_id = u->tx_id;
+    entry->write_set.count = 0;
+#endif
+
+    for (size_t i = 0; i < target.nobj; ++i) {
+        const sto_hist_obj_t *ho = &target.objs[i];
+        sto_hist_obj_t *uo = &u->objs[i];
+        uo->obj_id = ho->obj_id;
+        /* lo que el deshacer ENCUENTRA es la imagen posterior de la tx, y lo que DEJA es su imagen anterior */
+        uo->had_before = ho->has_after; uo->bver = target.seq; uo->bn = ho->an; memcpy(uo->bw, ho->aw, sizeof uo->bw);
+        uo->has_after = ho->had_before; uo->an = ho->bn; memcpy(uo->aw, ho->bw, sizeof uo->aw);
+        sto_obj_t *cur = find_obj(r, ho->obj_id);
+        if (ho->had_before) {
+            if (!cur) cur = alloc_obj(r, ho->obj_id);       /* solo si la tx habia BORRADO el objeto: no pasa con PUT, pero el invariante no depende de eso */
+#ifndef MUT_UNDO_KEEP_VERSION
+            if (cur) { cur->version = ho->bver; cur->n = ho->bn; memcpy(cur->w, ho->bw, sizeof cur->w); }
+#else
+            if (cur) { cur->version = seq; cur->n = ho->bn; memcpy(cur->w, ho->bw, sizeof cur->w); }   /* MUTANTE: la version no vuelve */
+#endif
+        } else if (cur) {
+            cur->live = false;                              /* la tx lo habia creado: deshacerla es borrarlo */
+        }
+#ifndef MUT_UNDO_NO_LOG
+        if (entry->write_set.count < STO_MAX_OBJ_PER_TX) entry->write_set.obj_ids[entry->write_set.count++] = ho->obj_id;
+#endif
+    }
+    for (size_t k = 0; k < r->hist_count; ++k) {            /* marca a la deshecha, si todavia esta en el historial */
+        sto_hist_t *t = &r->history[(r->hist_next + STO_MAX_HISTORY - 1 - k) % STO_MAX_HISTORY];
+#ifndef MUT_UNDO_REUSABLE
+        if (t->tx_id == target.tx_id) { t->undone = true; t->link = u->tx_id; break; }
+#else
+        (void)t;
+#endif
+    }
+    if (out_seq) *out_seq = seq;
+    sto_registry_gc(r);
+    return STO_OK;
 }

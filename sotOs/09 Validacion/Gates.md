@@ -28,8 +28,14 @@ Los *gates* son los scripts de prueba que aseguran que sotOs no retrocede. El in
 
 `tools/dave-gate.sh` corre la suite `ntdll` de Wine sobre daVE. Ver [[08 daVE/oracle|oráculo]].
 
+## Las pruebas del kernel
+
+Aparte de los gates de sotOs, `sotkernel/` tiene su propia batería (nivel L0 salvo donde se indica): `sotkernel/tools/qemu_test.sh` (arranca el kernel en QEMU, 60 comprobaciones, con kernels rotos a propósito (mutantes) que deben detectarse —incluidos los que reintroducen un `panic` del kernel—, y arranques UEFI que leen el resultado de la pantalla, también con una CPU sin x2APIC y sin reloj calibrable, ver [[Hardware real]]), `check_core.sh`, `spec/difftest.py`, el modelo TLA+ del protocolo BKL/IPI, y CBMC (L1): el paso inductivo (`check_cbmc.sh`) más el harness dirigido de `k_delete` (`check_cbmc_delete.sh`). Detalle en [[sotKernel y libsot]].
+
 ## El inventario
 
 Para la lista completa de gates, fixtures y binarios del oráculo: `docs/gate-inventory.md`.
 
 Ver [[09 Validacion/TLA+ e Isabelle|TLA+]], [[09 Validacion/ADRs|ADRs]], [[09 Validacion/Certificados de validacion|Certificados]].
+
+**El código de las pruebas del kernel:** [[tools-qemu_test.sh]] (la batería y sus mutantes), [[tools-check_cbmc.sh]] y [[tools-check_cbmc_delete.sh]] (L1), [[tools-baremetal_boot_test.sh]] (el arranque UEFI leído de la pantalla), [[spec-difftest.py]] (el fuzz diferencial) · [[Referencia de codigo|referencia de código]].

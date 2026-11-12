@@ -1,0 +1,8 @@
+# spcost · lo que cuesta una syscall del invitado (K5).
+# Como sysfuzz, NO va en la imagen: tools/guest-fence-gate.py lo compila en el
+# host y la sesion del atacante lo baja por la red.
+spcost.bin: spcost.c
+	gcc -no-pie -nostdlib -static -ffreestanding -fno-builtin \
+	    -fno-tree-loop-distribute-patterns -fno-stack-protector \
+	    -Wl,--build-id=none -O2 -Wall -o spcost.bin spcost.c
+	strip spcost.bin

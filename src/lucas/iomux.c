@@ -16,17 +16,17 @@
  * and are reported as "never ready" per the U3 spec.
  */
 
+#include <lucas/gm.h>
 #include <lucas/park.h>
 #include "state.h"
+#include <lucas/clock.h>
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
 #include <orch/pipe.h>
 #include <orch/sotbox.h>
 #include <sotnet/bytepipe.h>
 
-#include <sel4/sel4.h>
-#include <vka/vka.h>
-#include <vka/capops.h>
+#include <sot/types.h>
 
 #include <stdint.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
@@ -105,6 +105,13 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
              * pending ANSI-DSR reply (dsr_emit), otherwise busybox's poll(stdin)
              * parks forever while net-synth's commands sit in the ring. */
             int mask = IOMUX_WRITABLE;
+            /* Lo que la disciplina de linea ya junto (una linea lista) tambien es
+             * legible, aunque la cola cruda este vacia: el builtin `read` de
+             * busybox hace poll() antes de cada read() y no despertaba nunca. */
+            { extern int lucas_tty_pending(const lucas_state_t *st);
+              extern void lucas_tty_strip(const lucas_state_t *st);
+              if (fd == 0 || e->is_console_tty) lucas_tty_strip(st);   /* un ^C no es legible */
+              if ((fd == 0 || e->is_console_tty) && lucas_tty_pending(st)) mask |= IOMUX_READABLE; }
             if (fd == 0 || e->is_console_tty) {   /* fd0, or /dev/tty (bash readline) */
                 if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
                     bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
@@ -197,7 +204,8 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
                 extern int lucas_unix_is_rendezvous(const lucas_state_t *st, int fd);
                 extern int lucas_unix_poll_readable(const lucas_state_t *st, int fd);
                 if (lucas_unix_is_rendezvous(st, fd)) {
-                    int mask = IOMUX_WRITABLE;
+                    extern int lucas_unix_poll_writable(const lucas_state_t *st, int fd);
+                    int mask = lucas_unix_poll_writable(st, fd) ? IOMUX_WRITABLE : 0;
                     if (lucas_unix_poll_readable(st, fd)) mask |= IOMUX_READABLE;
                     return mask;
                 }
@@ -218,7 +226,8 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
                     extern int orch_lwip_egress_poll_out(void *handle);
                     if (orch_lwip_egress_poll_out(st->fds[fd].lwip_sess)) mask |= IOMUX_WRITABLE;
                 } else {
-                    mask |= IOMUX_WRITABLE;   /*  socket · send buffer always ready */
+                    extern int lucas_inet_poll_writable(const lucas_state_t *st, int fd);
+                    if (lucas_inet_poll_writable(st, fd)) mask |= IOMUX_WRITABLE;   /* salvo un connect en curso */
                 }
                 if (lucas_inet_poll_readable(st, fd)) mask |= IOMUX_READABLE;
                 return mask;
@@ -251,8 +260,89 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
              * pending events.  This lets epoll_wait on an epoll fd work
              * (uncommon but legal). */
             return 0;
+        /* Descriptores de eventos · legibles cuando hay algo que read() entregaria;
+         * nunca escribibles (write es EINVAL).  Los tres tienen quien despierte un
+         * park: timers.c, signals.c e inotify.c llaman a iomux_check_*_waiters. */
+        case LUCAS_FD_TIMERFD: {
+            extern int lucas_timerfd_readable(const lucas_state_t *, int);
+            return lucas_timerfd_readable(st, fd) ? IOMUX_READABLE : 0;
+        }
+        case LUCAS_FD_SIGNALFD: {
+            extern int lucas_signalfd_readable(const lucas_state_t *, int);
+            return lucas_signalfd_readable(st, fd) ? IOMUX_READABLE : 0;
+        }
+        case LUCAS_FD_INOTIFY: {
+            extern int lucas_inotify_readable(const lucas_state_t *, int);
+            return lucas_inotify_readable(st, fd) ? IOMUX_READABLE : 0;
+        }
+        case LUCAS_FD_PIDFD: {
+            extern int lucas_pidfd_readable(const lucas_state_t *, int);
+            return lucas_pidfd_readable(st, fd) ? IOMUX_READABLE : 0;
+        }
         default:
             return 0;
+    }
+}
+
+/* ¿Un fd sobre el que se puede PARKEAR una espera de lectura?  Un pipe (lo
+ * despierta pipe.c), un descriptor de eventos con su propio despertador, o un
+ * socket LOCAL: un canal unix o de loopback, o su listener (send, close, shutdown
+ * y accept re-evaluan, y la rama ociosa del fault loop cada ~1 ms).  Sin el socket
+ * local un poll(-1) sobre loopback volvia en 0 al instante, y busybox nc lee un 0
+ * como plazo vencido: a los dos se iba («net timeout», en silencio) sin leer la
+ * respuesta — `nc -e /bin/cat` no hacia eco.  La consola y los sockets de egress
+ * no estan: siguen por el camino de siempre. */
+static int iomux_fd_parkable_read(const lucas_state_t *st, int fd) {
+    if (fd < 0 || fd >= LUCAS_MAX_FDS) return 0;
+    switch (st->fds[fd].kind) {
+        case LUCAS_FD_PIPE_READ: case LUCAS_FD_TIMERFD: case LUCAS_FD_SIGNALFD:
+        case LUCAS_FD_INOTIFY:   case LUCAS_FD_PIDFD:
+            return 1;
+        case LUCAS_FD_SOCKET:
+            return st->fds[fd].unix_chan_idx1 || st->fds[fd].unix_listener_idx1;
+        default:
+            return 0;
+    }
+}
+
+/* Olvida los campos laterales de una espera de poll/epoll/select cuyo park YA
+ * se despierta (o se cancela) por otro camino: una señal con handler
+ * (signals.c escribe EINTR y el frame, y despierta la entrada de parks[]) o una
+ * parada (jobctl.c tira la reply cap).  Solo el estado de aca: ni caps ni rip. */
+void iomux_forget_wait(lucas_state_t *st, int kind)
+{
+    if (!st) return;
+    if (kind == LUCAS_PARK_POLL)   { st->poll_wait_fds_vaddr = 0; st->poll_wait_nfds = 0; }
+    if (kind == LUCAS_PARK_EPOLL)  { st->epoll_wait_slot = -1; st->epoll_wait_events_vaddr = 0; st->epoll_wait_maxevents = 0; }
+    if (kind == LUCAS_PARK_SELECT) { st->sel_wait_nfds = 0; st->sel_wait_rfds_vaddr = 0; st->sel_wait_wfds_vaddr = 0; st->sel_wait_efds_vaddr = 0; }
+}
+
+/* Vence los parks de poll/epoll/select con plazo (parks[].deadline_ms): el
+ * invitado ve 0, "no hubo nada listo", que es lo que Linux devuelve al expirar
+ * el timeout.  Lo llama la rama ociosa del fault loop junto a
+ * lucas_futex_timeout_scan. */
+static void epoll_resume_sotbox(lucas_state_t *st, int64_t retval);
+static void poll_resume_sotbox(lucas_state_t *st, int64_t retval);
+static void select_resume_sotbox(lucas_state_t *st, int64_t retval);
+void iomux_park_timeout_scan(void) {
+    int64_t sec = 0, nsec = 0;
+    lucas_now_monotonic(&sec, &nsec);
+    uint64_t now_ms = (uint64_t)sec * 1000ULL + (uint64_t)(nsec / 1000000LL);
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
+        for (int k = 0; k < LUCAS_PARKS_MAX; ++k) {
+            uint64_t dl = st->parks[k].deadline_ms;
+            if (st->parks[k].kind == LUCAS_PARK_NONE || dl == 0) continue;
+            if ((int64_t)(now_ms - dl) < 0) continue;
+            int kind = st->parks[k].kind;
+            printf("[iomux] pid=%d park kind=%d · timeout vencido → 0\n", st->synthetic_pid, kind);
+            if      (kind == LUCAS_PARK_POLL)   poll_resume_sotbox(st, 0);
+            else if (kind == LUCAS_PARK_EPOLL)  epoll_resume_sotbox(st, 0);
+            else if (kind == LUCAS_PARK_SELECT) select_resume_sotbox(st, 0);
+            else st->parks[k].deadline_ms = 0;
+            break;   /* la tabla cambio · esta caja en la proxima pasada */
+        }
     }
 }
 
@@ -353,13 +443,11 @@ static int64_t epoll_drain_ready(lucas_state_t *st, int slot,
  * Returns LUCAS_WAIT4_DEFERRED on success · negative errno on cap-alloc fail. */
 static int64_t epoll_park(lucas_state_t *st, int slot,
                           uintptr_t events_vaddr, int maxevents) {
-    seL4_CPtr cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)LX_ENOMEM;
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    sot_cap_t cslot;
+    if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)LX_ENOMEM;
+    int err = gm_save_caller(st, cslot);
     if (err) {
-        vka_cspace_free(st->vka, cslot);
+        gm_slot_free(st, cslot);
         return -(int64_t)LX_ENOMEM;
     }
     /* modelo · pool[s]="alloc" /\ live[s]=TRUE */
@@ -391,9 +479,9 @@ static void epoll_resume_sotbox(lucas_state_t *st, int64_t retval) {
      * camino compartido de siempre (waiting_parked_tcb / waiting_reply_cap). */
     {
         int pidx = lucas_park_find(st, LUCAS_PARK_EPOLL);
-        seL4_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+        sot_cap_t rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
                                      : st->waiting_reply_cap;
-        seL4_CPtr rtcb = (pidx >= 0) ? st->parks[pidx].tcb
+        sot_cap_t rtcb = (pidx >= 0) ? st->parks[pidx].tcb
                        : (st->waiting_parked_tcb ? st->waiting_parked_tcb
                                                  : st->client_tcb);
         SOTOS_ASSERT_CAP_LIVE(st, rcap, "iomux/wake Send");
@@ -431,7 +519,7 @@ void iomux_check_epoll_waiters(struct lucas_pipe *p) {
                  inspects state->fds[].pipe directly. */
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
         if (lucas_park_find(st, LUCAS_PARK_EPOLL) < 0) continue;
         int slot = st->epoll_wait_slot;
         if (slot < 0) continue;
@@ -463,13 +551,11 @@ int64_t iomux_poll_scan(lucas_state_t *st, uintptr_t fds_vaddr,
  * Returns LUCAS_WAIT4_DEFERRED on success · negative errno on cap-alloc fail. */
 static int64_t poll_park(lucas_state_t *st, uintptr_t fds_vaddr,
                          unsigned int nfds) {
-    seL4_CPtr cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)LX_ENOMEM;
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    sot_cap_t cslot;
+    if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)LX_ENOMEM;
+    int err = gm_save_caller(st, cslot);
     if (err) {
-        vka_cspace_free(st->vka, cslot);
+        gm_slot_free(st, cslot);
         return -(int64_t)LX_ENOMEM;
     }
     /* modelo · pool[s]="alloc" /\ live[s]=TRUE */
@@ -482,7 +568,7 @@ static int64_t poll_park(lucas_state_t *st, uintptr_t fds_vaddr,
     st->poll_wait_fds_vaddr  = fds_vaddr;
     st->poll_wait_nfds       = nfds;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_POLL);
-    printf("[poll] PARK pid=%d nfds=%u (pipe-read)\n", st->synthetic_pid, nfds);
+    printf("[poll] PARK pid=%d nfds=%u (pipe o socket local)\n", st->synthetic_pid, nfds);
     return LUCAS_WAIT4_DEFERRED;
 }
 
@@ -509,13 +595,11 @@ static size_t fdset_bytes(int nfds);
 static int64_t select_park(lucas_state_t *st, int nfds, uintptr_t rfds_vaddr,
                            uintptr_t wfds_vaddr, uintptr_t efds_vaddr,
                            const uint64_t *rfds_orig) {
-    seL4_CPtr cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)LX_ENOMEM;
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    sot_cap_t cslot;
+    if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)LX_ENOMEM;
+    int err = gm_save_caller(st, cslot);
     if (err) {
-        vka_cspace_free(st->vka, cslot);
+        gm_slot_free(st, cslot);
         return -(int64_t)LX_ENOMEM;
     }
     /* modelo · pool[s]="alloc" /\ live[s]=TRUE */
@@ -532,7 +616,7 @@ static int64_t select_park(lucas_state_t *st, int nfds, uintptr_t rfds_vaddr,
     for (unsigned i = 0; i < sizeof(st->sel_wait_rfds_orig)/sizeof(uint64_t); ++i)
         st->sel_wait_rfds_orig[i] = rfds_orig ? rfds_orig[i] : 0;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_SELECT);
-    printf("[select] PARK pid=%d nfds=%d (pipe-read)\n", st->synthetic_pid, nfds);
+    printf("[select] PARK pid=%d nfds=%d (pipe o socket local)\n", st->synthetic_pid, nfds);
     return LUCAS_WAIT4_DEFERRED;
 }
 
@@ -553,9 +637,9 @@ static void select_resume_sotbox(lucas_state_t *st, int64_t retval) {
      * camino compartido de siempre (waiting_parked_tcb / waiting_reply_cap). */
     {
         int pidx = lucas_park_find(st, LUCAS_PARK_SELECT);
-        seL4_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+        sot_cap_t rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
                                      : st->waiting_reply_cap;
-        seL4_CPtr rtcb = (pidx >= 0) ? st->parks[pidx].tcb
+        sot_cap_t rtcb = (pidx >= 0) ? st->parks[pidx].tcb
                        : (st->waiting_parked_tcb ? st->waiting_parked_tcb
                                                  : st->client_tcb);
         SOTOS_ASSERT_CAP_LIVE(st, rcap, "iomux/wake Send");
@@ -584,7 +668,7 @@ void iomux_check_select_waiters(struct lucas_pipe *p) {
     (void)p;
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
         if (lucas_park_find(st, LUCAS_PARK_SELECT) < 0) continue;
 
         /* Restore the ORIGINAL read-set into the client before the scan — the
@@ -639,10 +723,10 @@ int iomux_select_has_pipe_read_block(lucas_state_t *st, int nfds,
         if (wfds_vaddr && fdset_get(win, fd)) return 0;   /* any write interest → no park */
         if (efds_vaddr && fdset_get(ein, fd)) return 0;   /* any except interest → no park */
         if (!fdset_get(rin, fd)) continue;
-        if (fd < LUCAS_MAX_FDS && st->fds[fd].kind == LUCAS_FD_PIPE_READ) {
+        if (iomux_fd_parkable_read(st, fd)) {
             pipe_in = 1;
         } else {
-            return 0;   /* a non-pipe fd wants to read → not a pure pipe-read block */
+            return 0;   /* otro fd quiere leer (consola, egress) → sin park */
         }
     }
     return pipe_in;
@@ -661,9 +745,9 @@ static void poll_resume_sotbox(lucas_state_t *st, int64_t retval) {
      * camino compartido de siempre (waiting_parked_tcb / waiting_reply_cap). */
     {
         int pidx = lucas_park_find(st, LUCAS_PARK_POLL);
-        seL4_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+        sot_cap_t rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
                                      : st->waiting_reply_cap;
-        seL4_CPtr rtcb = (pidx >= 0) ? st->parks[pidx].tcb
+        sot_cap_t rtcb = (pidx >= 0) ? st->parks[pidx].tcb
                        : (st->waiting_parked_tcb ? st->waiting_parked_tcb
                                                  : st->client_tcb);
         SOTOS_ASSERT_CAP_LIVE(st, rcap, "iomux/wake Send");
@@ -692,7 +776,7 @@ void iomux_check_poll_waiters(struct lucas_pipe *p) {
     (void)p;  /* iomux_poll_scan inspects state->fds[].pipe directly. */
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
         if (lucas_park_find(st, LUCAS_PARK_POLL) < 0) continue;
 
         int64_t ready = iomux_poll_scan(st, st->poll_wait_fds_vaddr,
@@ -805,11 +889,20 @@ int64_t iomux_epoll_wait(lucas_state_t *st, int epfd, uintptr_t events_vaddr,
     if (timeout == 0) {
         return 0;   /* immediate timeout · don't park */
     }
-    /* timeout > 0 (real timeout) and timeout < 0 (infinite) both park.
-     * We don't implement timed wake-ups yet · the caller will be parked
-     * until a pipe event wakes them.  Future U3-extension: hook into a
-     * monotonic-clock tick to enforce timeout. */
-    return epoll_park(st, slot, events_vaddr, maxevents);
+    /* timeout > 0 (finito) y < 0 (infinito) parkean los dos; el finito con
+     * plazo: iomux_park_timeout_scan lo despierta con 0 al vencer.  Antes un
+     * epoll_wait(…, 100 ms) sin evento se quedaba parkeado hasta que un pipe o
+     * un socket lo despertara — un bucle de eventos con timers (asyncio,
+     * libuv, tokio) no avanzaba. */
+    int64_t pk = epoll_park(st, slot, events_vaddr, maxevents);
+    if (pk == LUCAS_WAIT4_DEFERRED && timeout > 0) {
+        int64_t sec = 0, nsec = 0;
+        lucas_now_monotonic(&sec, &nsec);
+        uint64_t now_ms = (uint64_t)sec * 1000ULL + (uint64_t)(nsec / 1000000LL);
+        extern void lucas_park_set_deadline(lucas_state_t *, int, uint64_t);
+        lucas_park_set_deadline(st, LUCAS_PARK_EPOLL, now_ms + (uint64_t)timeout + 1);
+    }
+    return pk;
 }
 
 /* ---- select / pselect6 bitmap scan -------------------------------------- */
@@ -971,11 +1064,10 @@ int iomux_poll_has_pipe_read_block(lucas_state_t *st, uintptr_t fds_vaddr,
     for (unsigned int i = 0; i < nfds; ++i) {
         if (pfds[i].fd < 0) continue;
         if (!(pfds[i].events & LX_POLLIN)) continue;   /* only readable interest matters */
-        if (pfds[i].fd < LUCAS_MAX_FDS &&
-            st->fds[pfds[i].fd].kind == LUCAS_FD_PIPE_READ) {
+        if (iomux_fd_parkable_read(st, pfds[i].fd)) {
             pipe_in = 1;
         } else {
-            return 0;   /* a non-pipe fd wants to read → not a pure pipe-read block */
+            return 0;   /* otro fd quiere leer (consola, egress) → sin park */
         }
     }
     return pipe_in;

@@ -25,7 +25,7 @@ typedef enum {
  * sotcron's non-blocking IPC drain (src/sotcron/main.c) uses the badge
  * to distinguish "real message arrived" from "no message pending" · the
  * kernel zeroes the badge register on doNBRecvFailedTransfer but writes
- * the cap badge into it on a successful seL4_NBRecv.  An unbadged listen
+ * the cap badge into it on a successful sot_NBRecv.  An unbadged listen
  * EP (badge==0 for both states) leaves no way to disambiguate.
  *
  * Distinct from BADGE_ORCH_ANOMALY_EVENT (0xA004) / SET_TIER (0xA009)

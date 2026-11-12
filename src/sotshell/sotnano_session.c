@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* Native editor session: chunked file IPC, terminal keys and save status.
  * Buffer, editing and terminal operations have separate implementation modules. */
 #include <stdio.h>
@@ -10,6 +11,8 @@
 static void
 sotnano_load(sotnano_editor_t *e)
 {
+    sot_msg_t _m = {0};
+    uint64_t _len_info = 0;
 	sotnano_gap_init(&e->gap);
 	uint32_t off = 0;
 	while (off < SOTNANO_BUF_MAX) {
@@ -18,21 +21,23 @@ sotnano_load(sotnano_editor_t *e)
 		strncpy(req.path, e->path, ORCH_SOTFS_PATH_MAX - 1);
 		req.offset = off;
 		req.max = ORCH_SOTFS_READ_AT_CHUNK;
-		size_t nw = sizeof(req) / sizeof(seL4_Word);
-		seL4_Word *src = (seL4_Word *)&req;
+		size_t nw = sizeof(req) / sizeof(sot_word_t);
+		sot_word_t *src = (sot_word_t *)&req;
+		sot_msg_init(&_m, 0);
 		for (size_t i = 0; i < nw; ++i)
-			seL4_SetMR(i, src[i]);
-		seL4_MessageInfo_t info = seL4_Call(e->orch_ep,
-		    seL4_MessageInfo_new(ORCH_OP_SOTFS_READ_AT, 0, 0, nw));
+			sot_msg_set(&_m, i, (uint64_t)(src[i]));
+		_m.label = ORCH_OP_SOTFS_READ_AT;
+		_m.len = nw;
+		sot_msg_call(e->orch_ep, &_m); _len_info = _m.len;
 		orch_sotfs_read_at_reply_t rep;
 		memset(&rep, 0, sizeof(rep));
-		size_t rl = seL4_MessageInfo_get_length(info);
-		size_t rn = sizeof(rep) / sizeof(seL4_Word);
+		size_t rl = _len_info;
+		size_t rn = sizeof(rep) / sizeof(sot_word_t);
 		if (rl > rn)
 			rl = rn;
-		seL4_Word *dst = (seL4_Word *)&rep;
+		sot_word_t *dst = (sot_word_t *)&rep;
 		for (size_t i = 0; i < rl; ++i)
-			dst[i] = seL4_GetMR(i);
+			dst[i] = sot_msg_get(&_m, i);
 		if (rep.rc < 0 || rep.len == 0)
 			break; /* ENOENT or EOF */
 		for (uint32_t i = 0; i < rep.len; ++i)
@@ -49,6 +54,8 @@ sotnano_load(sotnano_editor_t *e)
 static int
 sotnano_save(sotnano_editor_t *e)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0;
 	static char linear[SOTNANO_BUF_MAX];
 	uint32_t total =
 	    sotnano_gap_serialize(&e->gap, linear, SOTNANO_BUF_MAX);
@@ -66,13 +73,16 @@ sotnano_save(sotnano_editor_t *e)
 		req.truncate = (uint8_t)truncate;
 		if (n)
 			memcpy(req.data, linear + off, n);
-		size_t nw = sizeof(req) / sizeof(seL4_Word);
-		seL4_Word *src = (seL4_Word *)&req;
+		size_t nw = sizeof(req) / sizeof(sot_word_t);
+		sot_word_t *src = (sot_word_t *)&req;
+		sot_msg_init(&_m, 0);
 		for (size_t i = 0; i < nw; ++i)
-			seL4_SetMR(i, src[i]);
-		seL4_MessageInfo_t info = seL4_Call(e->orch_ep,
-		    seL4_MessageInfo_new(ORCH_OP_SOTFS_WRITE_AT, 0, 0, nw));
-		unsigned rc = seL4_MessageInfo_get_label(info);
+			sot_msg_set(&_m, i, (uint64_t)(src[i]));
+		_m.label = ORCH_OP_SOTFS_WRITE_AT;
+		_m.len = nw;
+		sot_msg_call(e->orch_ep, &_m);
+		_lbl_info = _m.label;
+		unsigned rc = _lbl_info;
 		if (rc != 0)
 			return -(int)rc;
 		truncate = 0;
@@ -119,7 +129,7 @@ sotnano_save_status(const sotnano_editor_t *e, int rc)
 /* Movement and edit operations are declared by sotnano.h. */
 /* ------------------------------------------------------------------ */
 int
-sotnano_run(seL4_CPtr orch_ep, const char *path)
+sotnano_run(sot_cap_t orch_ep, const char *path)
 {
 	static sotnano_editor_t e;
 	memset(&e, 0, sizeof(e));
@@ -137,19 +147,19 @@ sotnano_run(seL4_CPtr orch_ep, const char *path)
 	while (running) {
 		int c = sotshell_console_getchar();
 		if (c == 0) {
-			seL4_Yield();
+			sot_yield();
 			continue;
 		}
 
 		if (c == 0x1B) { /* ESC · arrows/Home/End/Pg/paste */
 			int b1 = 0;
 			while ((b1 = sotshell_console_getchar()) == 0)
-				seL4_Yield();
+				sot_yield();
 			if (b1 != '[')
 				continue;
 			int b2 = 0;
 			while ((b2 = sotshell_console_getchar()) == 0)
-				seL4_Yield();
+				sot_yield();
 			/* CSI parser.  If b2 is a digit, accumulate the
 			 * full number and read the final byte; numeric-CSI ends in '~'
 			 * (5~/6~ PgUp/PgDn · 200~/201~ bracketed-paste markers).  A
@@ -162,14 +172,14 @@ sotnano_run(seL4_CPtr orch_ep, const char *path)
 				got_num = 1;
 				int d;
 				while ((d = sotshell_console_getchar()) == 0)
-					seL4_Yield();
+					sot_yield();
 				while (d >= '0' && d <= '9') {
 					num =
 					    sotnano_decimal_digit(num, d - '0');
 					while (
 					    (d = sotshell_console_getchar()) ==
 					    0)
-						seL4_Yield();
+						sot_yield();
 				}
 				fb = d; /* final byte after the digits */
 			}
@@ -245,7 +255,7 @@ sotnano_run(seL4_CPtr orch_ep, const char *path)
 				fflush(stdout);
 				int k = 0;
 				while ((k = sotshell_console_getchar()) == 0)
-					seL4_Yield();
+					sot_yield();
 				if (k == 'y' || k == 'Y') {
 					int rc = sotnano_save(&e);
 					/* On failure stay open so the buffer isn't lost silently. */

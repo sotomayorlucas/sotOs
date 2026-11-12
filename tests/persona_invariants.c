@@ -137,6 +137,11 @@ int main(void)
                     continue;
                 }
                 check(nombre, persona_validate(&q), PERSONA_OK);
+                for (int di = 0; di < q.n_decoy; ++di) {
+                    char nd[800];
+                    snprintf(nd, sizeof nd, "%s · el señuelo %s lo reconoce persona_is_decoy", ruta, q.decoy[di].path);
+                    check(nd, persona_is_decoy(&q, q.decoy[di].path) ? PERSONA_OK : PERSONA_ERR_EMPTY, PERSONA_OK);
+                }
             }
             closedir(d);
             /* Y que el recorrido haya encontrado algo: un glob vacio pasaria
@@ -145,6 +150,17 @@ int main(void)
                   vistas > 0 ? PERSONA_OK : PERSONA_ERR_EMPTY, PERSONA_OK);
         }
     }
+
+    /* persona_is_decoy · la pregunta que hace el camino de lectura para decidir si tocar un archivo es un hallazgo */
+    base(&p);
+    check("persona_is_decoy: la ruta declarada es un señuelo", persona_is_decoy(&p, "/home/deploy/Documents/credentials.txt") ? PERSONA_OK : PERSONA_ERR_EMPTY, PERSONA_OK);
+    check("persona_is_decoy: un prefijo de la ruta NO lo es", persona_is_decoy(&p, "/home/deploy/Documents") ? PERSONA_ERR_EMPTY : PERSONA_OK, PERSONA_OK);
+    check("persona_is_decoy: la ruta con algo de mas NO lo es", persona_is_decoy(&p, "/home/deploy/Documents/credentials.txt.bak") ? PERSONA_ERR_EMPTY : PERSONA_OK, PERSONA_OK);
+    check("persona_is_decoy: otro archivo NO lo es", persona_is_decoy(&p, "/etc/hostname") ? PERSONA_ERR_EMPTY : PERSONA_OK, PERSONA_OK);
+    check("persona_is_decoy: ruta vacia NO", persona_is_decoy(&p, "") ? PERSONA_ERR_EMPTY : PERSONA_OK, PERSONA_OK);
+    check("persona_is_decoy: sin ruta o sin persona NO", (persona_is_decoy(&p, NULL) || persona_is_decoy(NULL, "/x")) ? PERSONA_ERR_EMPTY : PERSONA_OK, PERSONA_OK);
+    p.n_decoy = 0;
+    check("persona_is_decoy: una persona sin señuelos declarados no tiene ninguno", persona_is_decoy(&p, "/home/deploy/Documents/credentials.txt") ? PERSONA_ERR_EMPTY : PERSONA_OK, PERSONA_OK);
 
     printf("\n%d invariants, %d passed, %d failed\n", total, passed, total - passed);
     return (passed == total) ? 0 : 1;

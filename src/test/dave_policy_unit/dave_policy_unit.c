@@ -17,7 +17,7 @@
 /* Memoria simulada de la caja · los funtores escriben AHI, que es donde la
  * Nt* dejo su respuesta y donde el binario la lee. */
 #define GBASE 0x50000u
-#define GSIZE 512u
+#define GSIZE 2048u
 #define BUF   ((uint64_t)GBASE + 0x40)
 static uint8_t gm[GSIZE];
 static int gw(void *u, uint64_t a, const void *s, size_t n)
@@ -306,6 +306,116 @@ int main(void)
             "la honey la MUESTRA · un analista real la tiene");
     }
 
+    grp("10b · REGISTRY · los VALORES de VM tambien (SystemBiosVersion, Identifier)");
+    {
+        dave_policy_t C, H;
+        dave_policy_clean_sandbox(&C);
+        dave_policy_honey(&H);
+        const dave_nt_entry_t *q = dave_nt_by_name("NtQueryValueKey");
+        chk(q && q->hook == DAVE_HOOK_REGISTRY, "NtQueryValueKey es REGISTRY");
+        uint64_t us = GBASE + 0x140, nm = GBASE + 0x160, buf = GBASE + 0x200, retlen = GBASE + 0x1f0;
+        /* ValueName = "Identifier" (UNICODE_STRING: Len(2) Max(2) pad(4) Buffer(8)) */
+        { const char *v = "Identifier"; uint16_t ulen = 20, umax = 22;
+          memcpy(gm + (us - GBASE), &ulen, 2); memcpy(gm + (us + 2 - GBASE), &umax, 2); memcpy(gm + (us + 8 - GBASE), &nm, 8);
+          for (int i = 0; v[i]; ++i) { uint16_t w = (uint8_t)v[i]; memcpy(gm + (nm - GBASE) + i * 2, &w, 2); } }
+        /* KeyValuePartialInformation con el dato verdadero «QEMU» en un campo de 36 bytes (el relleno de la semilla) */
+        uint32_t partial[3] = { 0, 1 /* REG_SZ */, 36 };
+        memset(gm + (buf - GBASE), 0, 12 + 36);
+        memcpy(gm + (buf - GBASE), partial, 12);
+        { const char *v = "QEMU"; for (int i = 0; v[i]; ++i) gm[(buf - GBASE) + 12 + i * 2] = (uint8_t)v[i]; }
+        uint64_t args[6] = { 0, us, 2 /* Partial */, buf, 12 + 36, retlen };
+        uint64_t out = 0;
+        dave_deception_ctx_t c = { DAVE_HOOK_REGISTRY, q->id, q->name, args, q->argc, &BOX };
+        uint32_t st = dave_policy_apply(&H, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        chk(st == DAVE_NT_STATUS_SUCCESS && gm[(buf - GBASE) + 12] == 'Q', "la honey deja ver «QEMU» · un analista real lo tiene");
+        st = dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        chk(st == DAVE_NT_STATUS_SUCCESS, "la limpia no cambia el estado");
+        chk(memcmp(gm + (buf - GBASE) + 12, "A\0T\0/\0A\0T\0", 10) == 0, "la limpia reescribe el valor: «AT/AT COMPATIBLE»");
+        { uint32_t dl; memcpy(&dl, gm + (buf - GBASE) + 8, 4); chk(dl == 36, "y NO cambia DataLength (el protocolo de dos llamadas sigue valiendo)"); }
+        /* un valor que no es de VM no se toca: otro nombre */
+        { const char *v = "Other"; uint16_t ulen = 10; memcpy(gm + (us - GBASE), &ulen, 2);
+          memset(gm + (nm - GBASE), 0, 32); for (int i = 0; v[i]; ++i) { uint16_t w = (uint8_t)v[i]; memcpy(gm + (nm - GBASE) + i * 2, &w, 2); } }
+        memset(gm + (buf - GBASE) + 12, 0, 36); { const char *v = "QEMU"; for (int i = 0; v[i]; ++i) gm[(buf - GBASE) + 12 + i * 2] = (uint8_t)v[i]; }
+        (void)dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        chk(gm[(buf - GBASE) + 12] == 'Q', "un valor con otro nombre no se toca");
+        /* un campo demasiado corto para la persona: no se toca (no se escribe fuera del dato) */
+        { const char *v = "Identifier"; uint16_t ulen = 20; memcpy(gm + (us - GBASE), &ulen, 2);
+          for (int i = 0; v[i]; ++i) { uint16_t w = (uint8_t)v[i]; memcpy(gm + (nm - GBASE) + i * 2, &w, 2); } }
+        uint32_t shortp[3] = { 0, 1, 10 }; memcpy(gm + (buf - GBASE), shortp, 12);
+        memset(gm + (buf - GBASE) + 12, 0, 36); { const char *v = "QEMU"; for (int i = 0; v[i]; ++i) gm[(buf - GBASE) + 12 + i * 2] = (uint8_t)v[i]; }
+        (void)dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        chk(gm[(buf - GBASE) + 12] == 'Q' && gm[(buf - GBASE) + 12 + 12] == 0, "un dato demasiado corto no se toca ni se escribe fuera de el");
+    }
+
+    grp("10c · REGISTRY · la PLACA DE RED (DriverDesc, ComponentId) · el fabricante en letras y en numeros");
+    {
+        dave_policy_t C, H;
+        dave_policy_clean_sandbox(&C);
+        dave_policy_honey(&H);
+        const dave_nt_entry_t *q = dave_nt_by_name("NtQueryValueKey");
+        uint64_t us = GBASE + 0x140, nm = GBASE + 0x160, buf = GBASE + 0x200, retlen = GBASE + 0x1f0;
+        uint64_t args[6] = { 0, us, 2 /* Partial */, buf, 0, retlen };
+        uint64_t out = 0;
+        dave_deception_ctx_t c = { DAVE_HOOK_REGISTRY, q->id, q->name, args, q->argc, &BOX };
+        /* Pone el nombre del valor y el dato VERDADERO en un campo de `cap` bytes · el mismo relleno que siembra dave_reg_seed. */
+        #define SETV(name, truth, cap) do {                                                                            \
+            size_t _n = strlen(name); uint16_t _ul = (uint16_t)(_n * 2), _um = (uint16_t)(_n * 2 + 2);                  \
+            memcpy(gm + (us - GBASE), &_ul, 2); memcpy(gm + (us + 2 - GBASE), &_um, 2);                                 \
+            memcpy(gm + (us + 8 - GBASE), &nm, 8); memset(gm + (nm - GBASE), 0, 64);                                    \
+            for (size_t _i = 0; _i < _n; ++_i) { uint16_t _w = (uint8_t)(name)[_i];                                     \
+                memcpy(gm + (nm - GBASE) + _i * 2, &_w, 2); }                                                           \
+            uint32_t _p[3] = { 0, 1 /* REG_SZ */, (cap) };                                                              \
+            memset(gm + (buf - GBASE), 0, 12 + (cap)); memcpy(gm + (buf - GBASE), _p, 12);                              \
+            for (size_t _i = 0; (truth)[_i]; ++_i) gm[(buf - GBASE) + 12 + _i * 2] = (uint8_t)(truth)[_i];              \
+            args[4] = 12 + (cap);                                                                                       \
+        } while (0)
+        /* Lee el dato del buffer como ASCII (UTF-16 de un byte por caracter). */
+        #define GETV(dst, cap) do { size_t _m = 0;                                                                      \
+            for (size_t _i = 0; _i + 1 < (size_t)(cap) && _m + 1 < sizeof(dst); _i += 2) {                              \
+                if (!gm[(buf - GBASE) + 12 + _i]) break;                                                                \
+                (dst)[_m++] = (char)gm[(buf - GBASE) + 12 + _i]; }                                                      \
+            (dst)[_m] = 0; } while (0)
+        char got[128];
+
+        SETV("DriverDesc", "Red Hat VirtIO Ethernet Adapter", 96);
+        (void)dave_policy_apply(&H, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        GETV(got, 96);
+        chk(strcmp(got, "Red Hat VirtIO Ethernet Adapter") == 0, "la honey deja ver la placa virtio · un analista real la tiene");
+        SETV("DriverDesc", "Red Hat VirtIO Ethernet Adapter", 96);
+        uint32_t st = dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        GETV(got, 96);
+        chk(st == DAVE_NT_STATUS_SUCCESS && strcmp(got, "Intel(R) Ethernet Connection (2) I219-V") == 0,
+            "la limpia reescribe la descripcion: la integrada de la placa madre de la persona");
+        { uint32_t dl; memcpy(&dl, gm + (buf - GBASE) + 8, 4); chk(dl == 96, "y NO cambia DataLength"); }
+        /* `Description` es el MISMO dato en NetworkCards · las dos claves tienen que contar lo mismo. */
+        SETV("Description", "Red Hat VirtIO Ethernet Adapter", 96);
+        (void)dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        GETV(got, 96);
+        chk(strcmp(got, "Intel(R) Ethernet Connection (2) I219-V") == 0, "NetworkCards cuenta lo mismo que Control\\Class");
+        /* El ID de dispositivo PCI · no nombra al hipervisor en letras, lo nombra en numeros (1af4 = Red Hat/virtio). */
+        SETV("ComponentId", "PCI\\VEN_1AF4&DEV_1000", 48);
+        (void)dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        GETV(got, 48);
+        chk(strcmp(got, "PCI\\VEN_8086&DEV_15BC") == 0, "la limpia reescribe el ID PCI con el par VEN/DEV de LA MISMA placa que nombra");
+        /* La MAC · el OUI de QEMU en los tres primeros bytes es un veredicto, no un indicio. */
+        SETV("NetworkAddress", "525400123456", 32);
+        (void)dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        GETV(got, 32);
+        chk(strcmp(got, "7A5C14E0399B") == 0, "la limpia reescribe la MAC · el OUI deja de ser el de QEMU");
+        SETV("NetworkAddress", "525400123456", 32);
+        (void)dave_policy_apply(&H, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        GETV(got, 32);
+        chk(strcmp(got, "525400123456") == 0, "la honey deja ver la MAC de QEMU");
+        /* Un `Description` que NO habla de una VM se queda como esta · el filtro es el DATO, no solo el nombre, y
+         * `Description` es un nombre de valor comunisimo: transformarlo siempre reescribiria media maquina. */
+        SETV("Description", "Intel Management Engine", 96);
+        (void)dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        GETV(got, 96);
+        chk(strcmp(got, "Intel Management Engine") == 0, "un dato que no nombra una VM no se toca");
+        #undef SETV
+        #undef GETV
+    }
+
     grp("11 · FILESYSTEM · los drivers de VM desaparecen");
     {
         dave_policy_t C;
@@ -348,6 +458,44 @@ int main(void)
         dave_policy_peb_values(NULL, &bd, &ngf);
         chk(bd == 0 && ngf == 0,
             "sin politica: proceso normal");
+    }
+
+    grp("12b · UN SOLO NUMERO DE PROCESADORES · la politica lo declara, y SystemBasicInformation dice cuenta Y mascara");
+    {
+        dave_policy_t C, H, O;
+        dave_policy_clean_sandbox(&C);
+        dave_policy_honey(&H);
+        chk(dave_policy_n_processors(&C) == 8 && dave_policy_n_processors(&H) == 1,
+            "limpia 8, honey 1 · es lo que la caja pone en PEB, pagina compartida y entorno");
+        chk(dave_policy_n_processors(NULL) == 0, "sin politica: 0 · la caja dice su verdad");
+        C.ncpu = 6;                                 /* el orquestador pone el de la persona */
+        const dave_nt_entry_t *q = dave_nt_by_name("NtQuerySystemInformation");
+        uint64_t args[4] = { 0 /*SystemBasicInformation*/, BUF, 64, 0 };
+        uint64_t out = 0;
+        memset(gm, 0, sizeof(gm));
+        gm[(BUF - GBASE) + 56] = 1;
+        dave_deception_ctx_t c = { DAVE_HOOK_SYSINFO, q->id, q->name, args, q->argc, &BOX };
+        dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        uint64_t m = 0; memcpy(&m, &gm[(BUF - GBASE) + 48], 8);
+        chk(gm[(BUF - GBASE) + 56] == 6 && m == 0x3F, "el funtor usa el numero de la politica · 6 nucleos, mascara 0x3F");
+        dave_policy_apply(&H, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        memcpy(&m, &gm[(BUF - GBASE) + 48], 8);
+        chk(gm[(BUF - GBASE) + 56] == 1 && m == 1, "honey · 1 nucleo, mascara 1");
+        /* Compuesta por el operador · la feature fija el numero de la politica */
+        int in = -1, dbg = -1;
+        for (int i = 0; i < dave_feature_count(); ++i) {
+            if (!strcmp(dave_feature_at(i)->key, "normal-machine")) in = i;
+            if (!strcmp(dave_feature_at(i)->key, "reveal-debugger")) dbg = i;
+        }
+        chk(in >= 0 && dbg >= 0, "las features existen");
+        dave_policy_from_mask(&O, (1ull << in) | (1ull << dbg));
+        chk(dave_policy_n_processors(&O) == 8, "«maquina-normal» compuesta por el operador tambien fija 8");
+        chk(dave_policy_ram_bytes(&C) == (16ull << 30) && dave_policy_ram_bytes(&H) == 0 && dave_policy_ram_bytes(NULL) == 0,
+            "la limpia declara 16 GiB; la honey y sin politica dicen la RAM de la maquina (0 = la verdad)");
+        chk(dave_policy_ram_bytes(&O) == (16ull << 30), "y «maquina-normal» compuesta tambien declara la RAM de un escritorio");
+        uint8_t bd = 0; uint32_t ngf = 0;
+        dave_policy_peb_values(&O, &bd, &ngf);
+        chk(bd == 1 && ngf == 0x70, "y con «con-depurador» el PEB dice lo mismo que ProcessDebugPort (por funtor, no por nombre)");
     }
 
     grp("13 · TIMING COHERENCE · qpc y uptime no se separan");

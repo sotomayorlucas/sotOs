@@ -178,6 +178,21 @@ static uint32_t om_parent_ok(dave_io_ctx_t *c, const char *n, uint32_t stored,
                              uint32_t name_len)
 {
     if (name_len + 1 > DAVE_NT_OBJ_NAME_MAX) return DAVE_STATUS_SUCCESS;
+    /* BAJO UN DISPOSITIVO DE TUBERIAS O MAILSLOTS NO HAY DIRECTORIOS · `\Device\MailSlot\R:\FRED` es un mailslot que se llama `R:\FRED`: el
+     * nombre entero se lo queda el controlador y la barra de en medio no separa nada.  Es lo que mide file.c (nt_mailslot_test), y es tambien
+     * como se nombran las tuberias con «carpeta» (`\\.\pipe\dir\x`).  El padre, entonces, es el dispositivo, y existe desde el arranque. */
+    { static const char *const DEV[] = { "\\device\\namedpipe\\", "\\device\\mailslot\\" };
+      for (unsigned k = 0; k < 2; ++k) {
+          size_t dl = strlen(DEV[k]);
+          if (stored <= dl) continue;
+          int same = 1;
+          for (size_t i = 0; i < dl && same; ++i) {
+              char a = n[i], b = DEV[k][i];
+              if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+              if (a != b) same = 0;
+          }
+          if (same) return DAVE_STATUS_SUCCESS;
+      } }
     size_t l = stored;
     size_t cut = 0;
     for (size_t i = 0; i < l; ++i) if (n[i] == '\\') cut = i;
@@ -1497,6 +1512,39 @@ static uint32_t nt_set_completion(void *ctx, const uint64_t *args, uint64_t *out
     return DAVE_STATUS_SUCCESS;
 }
 
+/* NtSetIoCompletionEx(CompletionHandle, ReserveHandle, Key, Value, Status, Information)
+ *
+ * La misma cola que NtSetIoCompletion, con un OBJETO DE RESERVA (NtAllocateReserveObject) que garantiza que el aviso tiene sitio aunque no
+ * quede memoria.  Aqui la reserva no reserva nada —la cola es fija— pero el CONTRATO de los dos handles se mide (file.c, test_set_io_completion_ex)
+ * y es de tres respuestas: NULL es INVALID_HANDLE, el pseudo-handle -1 (un proceso) y un objeto de otro tipo —incluida una reserva de APC— son
+ * OBJECT_TYPE_MISMATCH, y solo una reserva DE PUERTO sirve. */
+static uint32_t om_handle_of_type(dave_io_ctx_t *c, uint64_t h, dave_obj_type_t want)
+{
+    if (!h) return DAVE_STATUS_INVALID_HANDLE;
+    if (h == ~0ull || h == 0xFFFFFFFFull) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)h);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    if (e->type != want) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+    return DAVE_STATUS_SUCCESS;
+}
+
+static uint32_t nt_set_completion_ex(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t st = om_handle_of_type(c, args[0], DAVE_OBJ_COMPLETION);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    st = om_handle_of_type(c, args[1], DAVE_OBJ_IOC_RESERVE);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    uint32_t err;
+    dave_nt_obj_t *o = om_ioc_from_handle(c, args[0], DAVE_IO_COMPLETION_MODIFY_STATE, &err);
+    if (!o) return err;
+    if (!dave_ioc_push(c->objs, o->obj_id, args[2], args[3], DAVE_ARG_U32(args[4]), args[5]))
+        return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+    return DAVE_STATUS_SUCCESS;
+}
+
 /* Saca UNO · comun a las dos formas de quitar. */
 static uint32_t om_ioc_remove_one(dave_io_ctx_t *c, dave_nt_obj_t *o,
                                   int alertable, uint64_t timeout_ptr,
@@ -1597,6 +1645,8 @@ static uint32_t nt_remove_completion_ex(void *ctx, const uint64_t *args, uint64_
             /* NUMERO DE ENTRADAS SIN TOCAR cuando no sale nada · el llamante
              * lo usa como indice, y escribir cero seria decirle que mire un
              * arreglo que no se lleno. */
+            /* Sin nada que sacar, la CUENTA se escribe igual (cero): file.c:1113-1118 la pone en 0xdeadbeef antes de llamar y exige <= 1. */
+            if (args[3]) { uint32_t z = 0; if (c->mem.write(c->mem.user, args[3], &z, 4) != 0) return DAVE_STATUS_ACCESS_VIOLATION; }
             return st;
         }
         uint64_t rec[4] = { e.key, e.value, e.status, e.info };
@@ -1657,6 +1707,7 @@ int dave_om_register(void)
         { "NtMakePermanentObject",      nt_make_permanent   },
         { "NtAllocateReserveObject",    nt_alloc_reserve    },
         { "NtSetIoCompletion",          nt_set_completion   },
+        { "NtSetIoCompletionEx",        nt_set_completion_ex },
         { "NtRemoveIoCompletion",       nt_remove_completion },
         { "NtRemoveIoCompletionEx",     nt_remove_completion_ex },
         { "NtQueryIoCompletion",        nt_query_completion },

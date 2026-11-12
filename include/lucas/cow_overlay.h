@@ -10,4 +10,5 @@ int  lucas_cow_write(uint32_t session, const char *path, const uint8_t *src, uin
 int  lucas_cow_read (uint32_t session, const char *path, uint8_t *dst, uint32_t max);       /* bytes / -1 */
 int  lucas_cow_truncate(uint32_t session, const char *path, uint32_t newlen); /* 0 / -errno */
 void lucas_cow_reap (uint32_t session);                                                     /* free all entries for session */
+int  lucas_cow_len  (uint32_t session, const char *path);                                  /* bytes / -1 */
 #endif

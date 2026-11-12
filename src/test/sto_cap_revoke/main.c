@@ -16,49 +16,57 @@
 #include <sto/protocol.h>
 #include <sto/status.h>
 #include <sto/cap_ext.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
+#include <sot/ipc.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-static uint64_t call_op(seL4_CPtr ep, uint64_t op,
+static uint64_t call_op(sot_cap_t ep, uint64_t op,
                          uint64_t a0, uint64_t a1, uint64_t a2)
 {
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(op, 0, 0, 3);
-    seL4_SetMR(0, a0);
-    seL4_SetMR(1, a1);
-    seL4_SetMR(2, a2);
-    info = seL4_Call(ep, info);
-    return seL4_GetMR(0);
+    sot_msg_t _m = {0};
+        sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)(a0));
+    sot_msg_set(&_m, 1, (uint64_t)(a1));
+    sot_msg_set(&_m, 2, (uint64_t)(a2));
+    _m.label = op;
+    _m.len = 3;
+    sot_msg_call(ep, &_m);
+    return sot_msg_get(&_m, 0);
 }
 
-static void call_op2(seL4_CPtr ep, uint64_t op,
+static void call_op2(sot_cap_t ep, uint64_t op,
                       uint64_t a0, uint64_t a1, uint64_t a2,
                       uint64_t *out0, uint64_t *out1)
 {
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(op, 0, 0, 3);
-    seL4_SetMR(0, a0);
-    seL4_SetMR(1, a1);
-    seL4_SetMR(2, a2);
-    info = seL4_Call(ep, info);
-    *out0 = seL4_GetMR(0);
-    *out1 = seL4_GetMR(1);
+    sot_msg_t _m = {0};
+        sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)(a0));
+    sot_msg_set(&_m, 1, (uint64_t)(a1));
+    sot_msg_set(&_m, 2, (uint64_t)(a2));
+    _m.label = op;
+    _m.len = 3;
+    sot_msg_call(ep, &_m);
+    *out0 = sot_msg_get(&_m, 0);
+    *out1 = sot_msg_get(&_m, 1);
 }
 
 int main(int argc, char *argv[])
 {
+    sot_msg_t _m = {0};
     printf("[cap_revoke] starting\n");
 
     if (argc < 2) {
         printf("[cap_revoke] no session cap in argv[1] · halting\n");
-        while (1) seL4_Yield();
+        while (1) sot_yield();
     }
-    seL4_CPtr session_ep = (seL4_CPtr)strtoul(argv[1], NULL, 10);
+    sot_cap_t session_ep = (sot_cap_t)strtoul(argv[1], NULL, 10);
 
     uint64_t tx = call_op(session_ep, STO_OP_BEGIN, 0, 0, 0);
     printf("[cap_revoke] tx_id=%lu\n", (unsigned long)tx);
     if (tx == 0) {
         printf("[cap_revoke] FAIL · begin returned 0\n");
-        while (1) seL4_Yield();
+        while (1) sot_yield();
     }
 
     uint64_t status, wid;
@@ -66,7 +74,7 @@ int main(int argc, char *argv[])
     if (status != STO_OK) {
         printf("[cap_revoke] FAIL · wrap returned %lu\n",
                (unsigned long)status);
-        while (1) seL4_Yield();
+        while (1) sot_yield();
     }
     printf("[cap_revoke] wrapped_id=%lu\n", (unsigned long)wid);
 
@@ -75,13 +83,13 @@ int main(int argc, char *argv[])
     if (inv1 != STO_OK) {
         printf("[cap_revoke] FAIL · invoke during ACTIVE returned %lu\n",
                (unsigned long)inv1);
-        while (1) seL4_Yield();
+        while (1) sot_yield();
     }
-
-    /* Rollback (no reply) */
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(STO_OP_ROLLBACK, 0, 0, 1);
-    seL4_SetMR(0, tx);
-    seL4_Send(session_ep, info);
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)(tx));
+    _m.label = STO_OP_ROLLBACK;
+    _m.len = 1;
+    sot_msg_send(session_ep, &_m);
 
     /* Now invoke must fail · cap was swept */
     uint64_t inv2 = call_op(session_ep, STO_OP_INVOKE, wid, 0, 0);
@@ -89,10 +97,10 @@ int main(int argc, char *argv[])
         printf("[cap_revoke] FAIL · invoke post-rollback returned %lu "
                "(expected INVALID_STATE or INVALID_TX)\n",
                (unsigned long)inv2);
-        while (1) seL4_Yield();
+        while (1) sot_yield();
     }
 
     printf("[cap_revoke] sto_cap_revoke · OK · cap revoked on abort\n");
-    while (1) seL4_Yield();
+    while (1) sot_yield();
     return 0;
 }

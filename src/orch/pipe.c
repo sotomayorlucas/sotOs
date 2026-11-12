@@ -11,6 +11,7 @@
  * Same pattern in reverse for blocked writers.
  */
 
+#include <lucas/gm.h>
 #include <lucas/park.h>
 #include <orch/sotbox.h>
 #include <orch/pipe.h>
@@ -21,11 +22,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#include <sel4/sel4.h>
-#include <vka/vka.h>
-#include <vka/capops.h>
-#include <vspace/vspace.h>
-#include <sel4utils/mapping.h>
+#include <sot/types.h>
+#include <sot/ipc.h>
 
 /* ---- Pool ---------------------------------------------------------------- */
 
@@ -99,24 +97,27 @@ extern void iomux_check_select_waiters(struct lucas_pipe *p);
 /* ---- Ring-buffer helpers -------------------------------------------------- */
 
 /* Drain up to `count` bytes from ring buffer into local staging, then copy
- * to client.  Returns bytes actually copied. */
-static size_t pipe_read_drain(lucas_state_t *st, struct lucas_pipe *p,
+ * to client.  Returns the bytes copied, or -EFAULT with the ring untouched:
+ * el buffer del cliente no se puede escribir (no esta mapeado, o es el texto
+ * del programa) y Linux deja los bytes en el pipe.  Antes se consumian igual y
+ * se devolvia la cuenta, como si el read hubiera andado: read(p, main + 1, 4)
+ * contestaba 4 y los cuatro bytes se perdian. */
+static int64_t pipe_read_drain(lucas_state_t *st, struct lucas_pipe *p,
                                uintptr_t client_vaddr, size_t count) {
     static uint8_t stage[LUCAS_PIPE_BUF_SIZE];
     size_t available = p->count;
     if (available == 0) return 0;
     size_t to_read = (count < available) ? count : available;
+    size_t t = p->tail;
     for (size_t i = 0; i < to_read; ++i) {
-        stage[i] = p->buf[p->tail];
-        p->tail   = (p->tail + 1) % LUCAS_PIPE_BUF_SIZE;
+        stage[i] = p->buf[t];
+        t = (t + 1) % LUCAS_PIPE_BUF_SIZE;
     }
+    if (lucas_copy_to_client(st, client_vaddr, stage, to_read) != 0)
+        return -(int64_t)14;   /* -EFAULT */
+    p->tail   = t;
     p->count -= to_read;
-    if (lucas_copy_to_client(st, client_vaddr, stage, to_read) != 0) {
-        /* Partial copy failure: data already consumed from ring.  Return
-         * what we attempted so the caller at least advances. */
-        return to_read;
-    }
-    return to_read;
+    return (int64_t)to_read;
 }
 
 /* Llena el anillo desde el vspace del cliente.
@@ -188,26 +189,27 @@ static int pipe_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                 return -1;
             }
         }
-        seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)page_base));
         if (!frame) {
             printf("[pipe] copy_from_client: no frame at 0x%lx\n",
                    (unsigned long)page_base);
             return -1;
         }
-        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                             frame, seL4_PageBits);
+        void *local = gm_peek_ro(st, frame);
         if (!local) {
             printf("[pipe] copy_from_client: dup_and_map failed\n");
             return -1;
         }
         memcpy(dst + copied, (const uint8_t *)local + off, in_page);
-        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+        gm_unpeek(st, local);
         copied += in_page;
     }
     return 0;
 }
 
 /* ---- Waiter wake-ups ------------------------------------------------------ */
+
+static void pipe_park_forget(lucas_state_t *st);
 
 /* Unblock register write + Send pattern: shared by wake_readers/writers. */
 static void pipe_resume_sotbox(lucas_state_t *st, int64_t retval) {
@@ -217,7 +219,34 @@ static void pipe_resume_sotbox(lucas_state_t *st, int64_t retval) {
      * thread entirely (see state.h pipe_reply_cap / pipe_parked_tcb). */
     lucas_park_resume(st->pipe_parked_tcb ? st->pipe_parked_tcb : st->client_tcb,
                       st->pipe_reply_cap, retval);
-    vka_cspace_free(st->vka, st->pipe_reply_cap);
+    pipe_park_forget(st);
+}
+
+/* Una señal con handler corta la espera de un lector o un escritor estacionado: EINTR, o con SA_RESTART la syscall
+ * se reejecuta al volver del handler (y se vuelve a estacionar si el pipe sigue igual).  Solo se estaciona sin haber
+ * movido un byte (lucas_pipe_read/write devuelven lo parcial antes), asi que no hay cuenta parcial que devolver. */
+int lucas_pipe_cut_for_signal(lucas_state_t *st, int sig, int restart) {
+    extern void lucas_signal_cut_regs(lucas_state_t *, sot_cap_t, sot_UserContext *, int64_t, int);
+    extern int  lucas_signal_runs_on(lucas_state_t *, sot_cap_t, int);
+    if (!st || !st->waiting_pipe || !st->pipe_reply_cap) return 0;
+    sot_cap_t tcb = st->pipe_parked_tcb ? st->pipe_parked_tcb : st->client_tcb;
+    if (!lucas_signal_runs_on(st, tcb, sig)) return 0;
+    sot_UserContext regs;
+    if (gt_read_regs(tcb, 18, &regs) == 0) {
+        lucas_signal_cut_regs(st, tcb, &regs, -(int64_t)4 /* EINTR */, restart);
+        gt_write_regs(tcb, 18, &regs);
+    }
+    sot_msg_t m = {0};
+    sot_msg_init(&m, 0);
+    sot_msg_send(st->pipe_reply_cap, &m);
+    printf("[pipe] pid=%d · espera de %s %s por una señal\n", st->synthetic_pid,
+           st->pipe_wait_kind == 2 ? "escritura" : "lectura", restart ? "reiniciada (SA_RESTART)" : "cortada (EINTR)");
+    pipe_park_forget(st);
+    return 1;
+}
+
+static void pipe_park_forget(lucas_state_t *st) {
+    gm_slot_free(st, st->pipe_reply_cap);
     st->pipe_reply_cap     = 0;
     st->pipe_parked_tcb    = 0;
     st->waiting_pipe       = NULL;
@@ -233,17 +262,15 @@ static void pipe_resume_sotbox(lucas_state_t *st, int64_t retval) {
 void lucas_pipe_wake_readers(struct lucas_pipe *p) {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
         if (st->pipe_wait_kind != 1) continue;   /* 1 = read · independent of st->state */
         if (st->waiting_pipe != p) continue;
 
         /* Try to drain bytes into the waiting reader. */
-        size_t  got   = 0;
         int64_t retval = 0;
         if (p->count > 0) {
-            got    = pipe_read_drain(st, p, st->waiting_pipe_buf,
+            retval = pipe_read_drain(st, p, st->waiting_pipe_buf,
                                      st->waiting_pipe_count);
-            retval = (int64_t)got;
         } else if (p->writers_open == 0) {
             retval = 0;  /* EOF */
         } else {
@@ -261,7 +288,7 @@ void lucas_pipe_wake_readers(struct lucas_pipe *p) {
 void lucas_pipe_wake_writers(struct lucas_pipe *p) {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada: su reply cap ya no existe */
         if (st->pipe_wait_kind != 2) continue;   /* 2 = write · independent of st->state */
         if (st->waiting_pipe != p) continue;
 
@@ -280,6 +307,8 @@ void lucas_pipe_wake_writers(struct lucas_pipe *p) {
         printf("[pipe] WAKE writer pid=%d · %lld bytes\n",
                st->synthetic_pid, (long long)retval);
         pipe_resume_sotbox(st, retval);
+        /* el escritor que esperaba lugar y se quedo sin lector: EPIPE Y SIGPIPE, como en Linux (`yes | head`) */
+        if (retval == -(int64_t)32) { extern int lucas_raise_sigpipe(lucas_state_t *); (void)lucas_raise_sigpipe(st); }
 
         /* If we successfully filled space, wake any blocked reader too. */
         if (retval > 0) lucas_pipe_wake_readers(p);
@@ -294,7 +323,8 @@ int64_t lucas_pipe_read(lucas_state_t *st, struct lucas_pipe *p,
     if (count == 0) return 0;
 
     if (p->count > 0) {
-        size_t got = pipe_read_drain(st, p, client_vaddr, count);
+        int64_t got = pipe_read_drain(st, p, client_vaddr, count);
+        if (got < 0) return got;
         /* Draining freed space: wake any blocked writer. */
         lucas_pipe_wake_writers(p);
         /* kill_fasync() · el extremo de ESCRITURA quedo listo. */
@@ -307,13 +337,11 @@ int64_t lucas_pipe_read(lucas_state_t *st, struct lucas_pipe *p,
     }
 
     /* Block: park this sotBox until a writer puts data in. */
-    seL4_CPtr cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11; /* -ENOMEM */
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    sot_cap_t cslot;
+    if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)11; /* -ENOMEM */
+    int err = gm_save_caller(st, cslot);
     if (err) {
-        vka_cspace_free(st->vka, cslot);
+        gm_slot_free(st, cslot);
         return -(int64_t)11;
     }
     st->pipe_reply_cap     = cslot;   /* dedicated · futex/wait4 won't clobber it */
@@ -380,13 +408,11 @@ int64_t lucas_pipe_write(lucas_state_t *st, struct lucas_pipe *p,
     }
 
     /* Buffer full: park this sotBox. */
-    seL4_CPtr cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11;
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    sot_cap_t cslot;
+    if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)11;
+    int err = gm_save_caller(st, cslot);
     if (err) {
-        vka_cspace_free(st->vka, cslot);
+        gm_slot_free(st, cslot);
         return -(int64_t)11;
     }
     st->pipe_reply_cap     = cslot;   /* dedicated · futex/wait4 won't clobber it */

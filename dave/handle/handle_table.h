@@ -30,7 +30,7 @@
  *   · indirección a una entrada compartida, que es lo que NtDuplicateObject
  *     necesita para que dos handles nombren el mismo objeto.
  *
- * Sin dependencias de seL4: la cap es un entero opaco.  Se compila igual
+ * Sin dependencias de sotKernel: la cap es un entero opaco.  Se compila igual
  * dentro de daVE y en el test de host.
  */
 #ifndef DAVE_HANDLE_TABLE_H
@@ -203,7 +203,7 @@ typedef uint32_t dave_access_t;
 typedef struct {
     int             in_use;
     dave_obj_type_t type;
-    uint64_t        cap;         /* seL4_CPtr · opaco aca */
+    uint64_t        cap;         /* sot_cap_t · opaco aca */
     uint64_t        obj_id;      /* id del STO que respalda al objeto */
     dave_access_t   access;      /* ACCESS_MASK ya expandido */
     uint32_t        attrs;       /* DAVE_OBJ_* */
@@ -292,6 +292,7 @@ typedef struct {
     /* Contadores · la telemetria del goal los necesita y ademas hacen visible
      * el agotamiento, que si no se nota se diagnostica como otra cosa. */
     uint32_t n_open;
+    uint32_t epoch;            /* numero de inicializacion · ver dave_ht_init */
     uint32_t n_exhausted;      /* veces que la tabla estaba llena */
     uint32_t n_escalation_att; /* intentos de duplicar PIDIENDO MAS derechos */
 } dave_handle_table_t;

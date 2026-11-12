@@ -97,7 +97,7 @@ bool lucas_elf_walk_pt_load(const void *elf_bytes,
                              lucas_pt_load_cb cb,
                              void *user);
 
-/* Forward declaration so we don't pull seL4 headers into a pure-ELF API. */
+/* Forward declaration so we don't pull sotKernel headers into a pure-ELF API. */
 struct lucas_state;
 
 /* Allocate a fresh client vspace inside `st->client_vspace_abs`, then

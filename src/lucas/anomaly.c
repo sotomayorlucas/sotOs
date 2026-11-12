@@ -17,11 +17,12 @@
 #include "state.h"
 #include <stdio.h>
 #include <string.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
+#include <sot/ipc.h>
 #include <orch/proto.h>
 #include <sotguard/event.h>
 
-extern seL4_CPtr orch_get_anomaly_ep(void);
+extern sot_cap_t orch_get_anomaly_ep(void);
 
 /* SG-FS Phase 2 · monotonic per-emit counter for sotGuard event timestamps.
  * event.h documents the timestamp field as "monotonic counter · not wall-clock"
@@ -34,15 +35,19 @@ static uint64_t sg_anomaly_monotonic = 0;
  * FORWARD_LIMIT cap: promotion is reply-driven, so there is no
  * anomaly→orch callback to deadlock against. */
 int anomaly_forward_sync(lucas_state_t *st, int kind, uint64_t magnitude) {
-    seL4_CPtr sent_ep = orch_get_anomaly_ep();
+    sot_msg_t _m = {0};
+    sot_cap_t sent_ep = orch_get_anomaly_ep();
     if (sent_ep == 0 || st->synthetic_pid < 1) return -1;
-    seL4_SetMR(0, (seL4_Word)st->synthetic_pid);
-    seL4_SetMR(1, (seL4_Word)kind);
-    seL4_SetMR(2, (seL4_Word)magnitude);
-    seL4_SetMR(3, (seL4_Word)st->write_count);
-    seL4_SetMR(4, (seL4_Word)st->procd_slot);
-    seL4_Call(sent_ep, seL4_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 5));
-    return (int)seL4_GetMR(0); /* authoritative target tier · 0 = no change */
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)st->synthetic_pid));
+    sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)kind));
+    sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)magnitude));
+    sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)st->write_count));
+    sot_msg_set(&_m, 4, (uint64_t)((sot_word_t)st->procd_slot));
+    _m.label = ORCH_OP_ANOMALY_EVENT;
+    _m.len = 5;
+    sot_msg_call(sent_ep, &_m);
+    return (int)sot_msg_get(&_m, 0); /* authoritative target tier · 0 = no change */
 }
 
 /* Human-readable trust-tier label for the operator-visible transition line. */
@@ -104,7 +109,7 @@ void anomaly_on_write(lucas_state_t *st, uint64_t fd, uint64_t bytes) {
      * local threshold rule, no FORWARD_LIMIT cap.
      * N1 · SKIP the blocking forward for TRUSTED sotboxes: lucas_set_tier
      * suppresses promotion for them anyway (the reply is a no-op), AND the
-     * blocking seL4_Call DEADLOCKS when the anomaly is stuck in its own
+     * blocking sot_Call DEADLOCKS when the anomaly is stuck in its own
      * TCP_OPEN auto-escalation Call to orch (which orch_fault_loop doesn't
      * service) — this is what hung the trusted Tier-0e egress probe after its
      * GET write, so its read() never ran. */

@@ -6,7 +6,7 @@
  *   [ heap_off..   ] g_total_blocks data blocks, id 1..g_total_blocks
  *
  * Pure host-testable: depends only on <string.h>/<stdint.h> + the storage
- * vtable.  No seL4.  Allocation is lowest-clear-bit (1-based ids); reads/writes
+ * vtable.  No sotKernel.  Allocation is lowest-clear-bit (1-based ids); reads/writes
  * go through a fixed-size LRU RAM buffer cache with write-back on eviction/flush.
  */
 #include <stdint.h>

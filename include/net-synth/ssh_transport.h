@@ -127,6 +127,34 @@ typedef struct {
     uint8_t  stdin_eof;      /* client sent CHANNEL_EOF: no more input for the command (sticky) */
     uint32_t our_window_left; /* bytes the client may still send us before a WINDOW_ADJUST (we replenish, like sshd) */
     uint32_t peer_window;    /* client's advertised receive window (we decrement as we send DATA) */
+    /* LA HUELLA DEL CLIENTE (Hito 1, evasion) · lo que separa a un TERMINAL de un programa que maneja la sesion, sin mirar el tiempo:
+     * HASSH (el MD5 de sus algoritmos), el TERM y el tamaño del pty-req, cuantas veces contesto la consulta de cursor (DSR, que solo
+     * contesta un emulador de terminal) y cuantas veces cambio el tamaño de la ventana.  Ver ssh_client_fp. */
+    uint8_t  fp_hassh[16];
+    char     fp_term[16];
+    uint16_t fp_cols, fp_rows;
+    uint16_t fp_dsr;         /* respuestas ESC [ fila ; col R recibidas */
+    uint16_t fp_winch;       /* window-change recibidos */
+    uint8_t  fp_flags;       /* SSH_FP_F_* */
+    uint8_t  fp_dsr_st;      /* el automata que reconoce la respuesta DSR entre trozos */
+    uint16_t fp_dsrq;        /* consultas de cursor (ESC[6n) que SALIERON hacia el cliente: sin consulta, la falta de respuesta no dice nada */
+    uint8_t  fp_out_st;      /* el automata que las reconoce en la salida */
+    uint8_t  fp_inj;         /* 0 · 1 = se inyecto una consulta y su respuesta todavia no llego (se traga) · 2 = hecho */
+    uint8_t  fp_final_sent;  /* la huella de cierre ya salio (hay tres caminos de cierre: no se repite) */
+    uint8_t  fp_update;      /* hay una huella intermedia para mandar (al primer dato de entrada tras la consulta, y a la 8.ª consulta) */
+    uint8_t  fp_upd_first;   /* la del primer dato de entrada ya se pidio */
 } ssh_conn_t;
+
+#define SSH_FP_F_PTY   0x01u   /* pidio pty-req */
+#define SSH_FP_F_EXEC  0x02u   /* fue `ssh host cmd` (exec), no shell interactivo */
+#define SSH_FP_F_FINAL 0x04u   /* la de cierre: los contadores ya no cambian */
+#define SSH_FP_F_SHELL 0x08u   /* pidio shell interactivo */
+#define SSH_FP_BYTES   80u     /* = sotguard_event_t.detail.sshcli */
+/* La trama de huella para orch (BYTEPIPE_PORT_SSH_CLIENT) · 80 bytes, 0 si no existe la conexion.
+ * flags u8, 0, cols u16, rows u16, dsr u16, winch u16, dsr_queries u16 (LE), hassh[16], term[16], version[36]. */
+uint32_t ssh_client_fp(uint16_t conn_id, uint8_t out[SSH_FP_BYTES], int final);
+/* La huella INTERMEDIA, si hay una pendiente · un cliente que muere de golpe no avisa (el guest no lo ve irse), y sin esto su
+ * sesion quedaria sin contadores. */
+uint32_t ssh_client_fp_update(uint16_t conn_id, uint8_t out[SSH_FP_BYTES]);
 
 #endif /* NET_SYNTH_SSH_TRANSPORT_H */

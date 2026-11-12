@@ -29,14 +29,14 @@ BUILD_DIR  := "build"
 # virtualization); otherwise TCG software emulation so boots still work.
 KVM_FLAGS  := `test -w /dev/kvm 2>/dev/null && echo "-enable-kvm -cpu host" || echo "-accel tcg -cpu max"`
 
-# PCID needs the vCPU to expose CPUID.1:ECX.PCID; seL4's head.S pcid_check HANGS
+# PCID needs the vCPU to expose CPUID.1:ECX.PCID; sotKernel's head.S pcid_check HANGS
 # the boot ("PCIDs not supported by the processor") when it's absent. Two hosts
 # lack it: (a) TCG software emulation (no /dev/kvm), and (b) WSL2 — Hyper-V
 # nested virtualization does NOT pass PCID/INVPCID through to the L2 guest even
-# with -enable-kvm -cpu host (the WSL2 /proc/cpuinfo shows pcid, the nested seL4
+# with -enable-kvm -cpu host (the WSL2 /proc/cpuinfo shows pcid, the nested sotKernel
 # vCPU does not). In both cases compile PCID out (slightly more TLB flushing,
 # boots anywhere). Only native Linux + real KVM keeps PCID on.
-KERNEL_ACCEL_OPTS := `if test -w /dev/kvm 2>/dev/null && ! grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then echo ""; else echo "-DKernelSupportPCID=OFF"; fi`
+KERNEL_ACCEL_OPTS := ""
 
 default:
     @just --list
@@ -67,6 +67,11 @@ test-sotshell-unit:
 test-orch-unit:
     python3 tests/host/orch/run_tests.py
 
+# H4 · arc4random: borrado rapido de la clave, reseed cada 1,6 MB, nada sin sembrar (con sus mutantes).
+test-sotos-unit:
+    python3 tests/host/sotos/run_tests.py
+    python3 tests/host/sotguard/run_tests.py
+
 test-gate-runtime:
     python3 tests/host/gate_runtime/run_tests.py
     python3 tests/host/gate_runtime/campaign_tests.py
@@ -76,22 +81,21 @@ test-gate-runtime:
 demo-scenarios:
     python3 tools/build/demo_scenario.py list
 
-# Full bootstrap: install deps, clone seL4 stack, prepare external/
+# Full bootstrap: install deps, clone musl and lwIP, prepare external/
 bootstrap:
     ./bootstrap.sh
 
-# Configure CMake (idempotent). Uses the seL4 init-build.sh helper which
-# sets the toolchain, generator, and -C settings.cmake correctly.
+# Configure CMake (idempotent).
 configure:
-    @test -d external/kernel || (echo "Run 'just bootstrap' first"; exit 1)
-    @test -L init-build.sh || (echo "Layout symlinks missing — re-run 'just bootstrap'"; exit 1)
-    mkdir -p {{BUILD_DIR}}
-    cd {{BUILD_DIR}} && ../init-build.sh {{KERNEL_ACCEL_OPTS}}
+    @test -d external/musllibc || (echo "Run 'just bootstrap' first"; exit 1)
+    cmake -G Ninja -S . -B {{BUILD_DIR}} {{KERNEL_ACCEL_OPTS}}
 
 # Build everything. Usage: just build [target]
 # Command-local SOTOS_DEMO_SCENARIO selects a headless prefix; see demo-scenarios.
 build target="all":
     @test -d {{BUILD_DIR}} || just configure
+    @bash tools/dave-stage-windlls.sh
+    @bash tools/dave-stage-winbins.sh
     @bash scripts/assert-image-not-in-use.sh {{BUILD_DIR}}/images/sotfs.img
     ninja -C {{BUILD_DIR}} {{target}}
     @# Stamp what produced these images. Without it a gate can only report the
@@ -515,6 +519,41 @@ demo-live profile="safe" *args:
 demo-live-cue profile="safe" *args:
     python3 tools/demo/live.py --profile {{profile}} --cue {{args}}
 
+# Vuelve sotfs.img al estado limpio entre visitantes: cada corrida deja el
+# `pwned` del atacante y su capa de sesion, y con eso a1.recheck falla.
+# La copia limpia aporta el ESTADO del FS (rwbin, WAL y datos); las regiones de
+# solo lectura que arma el build (stdlib, binstore y sysroot: todo lo que esta
+# antes de SOTFS_RWBIN_OFFSET) se conservan de la imagen actual.  Antes salian
+# tambien de la copia limpia: un demo-reset despues de `just build` devolvia los
+# binarios del dia en que se guardo la copia, en silencio (en la rama seL4 la
+# demo y los gates corrieron asi un sotshell viejo y un binstore sin las DLL de
+# daVE; aca, ver el commit).
+# `demo-reset save` sigue siendo la forma de cambiar el estado limpio.
+demo-reset mode="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    img={{BUILD_DIR}}/images/sotfs.img
+    clean={{BUILD_DIR}}/images/sotfs.img.clean-en
+    if pgrep -f "^[^ ]*qemu-system[^ ]* .*sotfs.img" >/dev/null; then
+        echo "hay un QEMU usando sotfs.img · cerralo primero (q en el apuntador, Ctrl-A X en la consola)"; exit 1
+    fi
+    if [[ "{{mode}}" == save ]]; then
+        cp --sparse=always "$img" "$clean"; echo "copia limpia actualizada: $clean"; exit 0
+    fi
+    [[ -z "{{mode}}" ]] || { echo "uso: just demo-reset [save]"; exit 2; }
+    [[ -f "$clean" ]] || { echo "falta $clean"; exit 1; }
+    if [[ ! -f "$img" ]]; then
+        cp --sparse=always "$clean" "$img"
+        echo "sotfs.img limpia · OJO: no habia imagen armada, los binarios son los de la copia limpia (corre just build)"; exit 0
+    fi
+    mib=$(sed -n 's/^#define SOTFS_RWBIN_OFFSET *(\([0-9]*\)u \* 1024u \* 1024u).*/\1/p' include/sotfs/layout.h)
+    [[ -n "$mib" ]] || { echo "no pude leer SOTFS_RWBIN_OFFSET de include/sotfs/layout.h"; exit 1; }
+    cp --sparse=always "$clean" "$img.reset"
+    # sin conv=sparse: un bloque en cero del build tiene que pisar lo que hubiera en la copia limpia
+    dd if="$img" of="$img.reset" bs=1M count="$mib" conv=notrunc status=none
+    mv "$img.reset" "$img"
+    echo "sotfs.img limpia (binarios del ultimo build, primeros $mib MiB) · listo para just demo-live arsenal"
+
 # Contratos del guion y del escenario · no arranca QEMU.
 test-demo-script:
     python3 tests/host/demo/script_tests.py
@@ -774,7 +813,7 @@ run-gtk-window mem="4096":
 build-tcg:
     @echo "Configuring + building a PCID-off (TCG) image in build-tcg/ …"
     rm -rf build-tcg && mkdir -p build-tcg
-    cd build-tcg && ../init-build.sh -DKernelSupportPCID=OFF
+    cmake -G Ninja -S . -B build-tcg
     ninja -C build-tcg
 
 # INTERACTIVE graphical boot under TCG software emulation (NOT KVM).  Why: with
@@ -808,7 +847,7 @@ gate-gtk3-window:
     @bash tools/gtk3-demo-window-gate.sh
 
 # §5 capability-graph gate · ¿llega entero el BOOTSTRAP de root a orch?
-# La struct son 123 palabras y seL4_MsgMaxLength es 120: el desborde no falla,
+# La struct son 123 palabras y sot_MsgMaxLength es 120: el desborde no falla,
 # entrega 120 y el receptor lee ceros. Ver la nota sobre ORCH_OP_BOOTSTRAP_TAIL
 # en include/orch/proto.h por lo que costaron esos tres ceros.
 #   cd build && cmake -DSotOsBootstrapNoTail=ON .. && cd .. && just build
@@ -1087,9 +1126,9 @@ test:
              test-mmap-watermark test-virtio-blk-completion test-udp-fixture \
              test-sottrace-chain \
              test-sotlibc-unit \
-             test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit \
+             test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit test-sothostd \
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
-             test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit \
+             test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit test-tty-ldisc-unit \
              test-tty-session-unit test-tty-fg-unit test-clock-unit \
              test-cow-overlay-unit test-sotfs-session-unit test-persona-session-unit \
              test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit \
@@ -1175,7 +1214,7 @@ test-path-matcher-unit:
 
 test-curvature-unit:
     cc -std=c11 -Wall -Wextra -I include src/sotfs/graph.c src/sotfs/graph_curvature.c \
-       src/sotfs/blkdev.c src/sotos/string.c \
+       src/sotfs/blkdev.c src/sotos/string.c src/sotfs/op_log.c \
        src/test/curvature_host/test_curvature.c -o /tmp/test_curvature
     /tmp/test_curvature
 
@@ -1266,6 +1305,7 @@ test-fmap-unit:
 # ceros y el defecto es invisible; y el test usaba calloc, asi que no cerar
 # tampoco se veia.  Un corpus real no cubre esos casos por casualidad.
 test-dave-pe:
+    bash tools/dave-stage-winbins.sh
     cc -O1 -Wall -o /tmp/dave_pe_unit src/test/dave_pe_unit/dave_pe_unit.c dave/pe/pe.c
     /tmp/dave_pe_unit
 
@@ -1315,18 +1355,18 @@ test-dave-nt:
 # invertir el orden de composicion, 2; contar "mintio" sin haber cambiado
 # nada, 2; congelar el reloj, 3.
 test-dave-policy:
-    cc -O1 -Wall -o /tmp/dave_policy_unit src/test/dave_policy_unit/dave_policy_unit.c dave/deception/policy.c dave/deception/features.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/handle/handle_table.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
+    cc -O1 -Wall -o /tmp/dave_policy_unit src/test/dave_policy_unit/dave_policy_unit.c dave/deception/policy.c dave/deception/features.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/handle/handle_table.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
     /tmp/dave_policy_unit
 
 # daVE · la consola de armado de sesion · la maquina de estados pura.
 #
 # El operador entra por la puerta (login), arma el checklist modular de la
 # deception y elige la persona (linux/windows) de la sesion.  Toda esa maquina
-# de estados corre en el host sin UART ni seL4: el fixture empuja teclas y mira
+# de estados corre en el host sin UART ni sotKernel: el fixture empuja teclas y mira
 # el estado.  Ataca la exclusion por grupo (ocultar XOR mostrar depurador), el
 # filtro de familia, y que compilar CERO features siga siendo la identidad F_0.
 test-dave-console:
-    cc -O1 -Wall -Iinclude -o /tmp/dave_console_unit src/test/dave_console_unit/dave_console_unit.c dave/deception/console.c dave/deception/features.c dave/deception/opcred.c src/sotos/sha256.c dave/deception/policy.c src/lucas/persona_session.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/handle/handle_table.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
+    cc -O1 -Wall -Iinclude -o /tmp/dave_console_unit src/test/dave_console_unit/dave_console_unit.c dave/deception/console.c dave/deception/features.c dave/deception/opcred.c src/sotos/sha256.c dave/deception/policy.c src/lucas/persona_session.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/handle/handle_table.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
     /tmp/dave_console_unit
 
 # daVE · el exportador de procedencia · que el grafo NO MIENTA.
@@ -1361,7 +1401,7 @@ test-dave-map:
 # un duplicado recortado no recupera los derechos del origen, y lo que no esta
 # implementado (Event, APC) lo DICE en vez de ignorarlo y devolver exito.
 test-dave-io:
-    cc -O1 -Wall -o /tmp/dave_io_unit src/test/dave_io_unit/dave_io_unit.c dave/nt/io.c dave/vm/vad.c dave/nt/proc.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_io_unit src/test/dave_io_unit/dave_io_unit.c dave/nt/io.c dave/vm/vad.c dave/nt/proc.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_io_unit
 
 # daVE · ORACULO de la columna argc · compara la tabla Nt* contra los
@@ -1386,16 +1426,16 @@ check-dave-argc:
 # rellenar con ceros lo que no se pudo leer de la pila convierte una escritura
 # de 4 KiB en un exito vacio.
 #
-# El grupo 8 es el camino entero menos seL4: un `syscall` con rax=8 imprime
+# El grupo 8 es el camino entero menos sotKernel: un `syscall` con rax=8 imprime
 # por la consola, por la MISMA implementacion que alcanzaria ntdll.
 test-dave-frame:
-    cc -O1 -Wall -o /tmp/dave_frame_unit src/test/dave_frame_unit/dave_frame_unit.c dave/nt/frame.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_frame_unit src/test/dave_frame_unit/dave_frame_unit.c dave/nt/frame.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_frame_unit
 
 # daVE · aplicar el plan sobre un backend falso.
 #
 # Los dos defectos reales de lucAs en este terreno no fueron de aritmetica:
-# mapear todo con seL4_AllRights (el binario arranca igual · por eso nadie
+# mapear todo con sot_AllRights (el binario arranca igual · por eso nadie
 # noto que NO HABIA DEP) y liberar antes de reservar un rango ya reservado.
 # Los dos son de SECUENCIA y DERECHOS, y contra un backend que registra lo
 # que le piden se prueban sin arrancar una maquina.
@@ -1413,7 +1453,7 @@ dave-pe:
     @python3 tools/dave-make-wow32-pe.py src/test/dave-pe/wow32.exe
     @python3 tools/dave-make-wow32-imp-pe.py src/test/dave-pe/wow32i.exe
 
-# daVE · HITO 1a · la prueba de aceptacion del hito, menos la capa de seL4.
+# daVE · HITO 1a · la prueba de aceptacion del hito, menos la capa de sotKernel.
 #
 # PE real -> parse -> materializar -> plan -> mapear -> el frame que el propio
 # codigo del PE deja en la pila -> despacho por numero de syscall -> el texto
@@ -1423,7 +1463,7 @@ dave-pe:
 # numeros de syscall del binario y los resuelve contra la tabla extraida del
 # ntdll real.  Si uno de los dos se mueve, esto falla.
 test-dave-hito1a:
-    cc -O1 -Wall -o /tmp/dave_hito1a src/test/dave_hito1a/dave_hito1a.c dave/pe/pe.c dave/vm/mapper.c dave/vm/map_plan.c dave/nt/frame.c dave/nt/io.c dave/vm/vad.c dave/nt/proc.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_hito1a src/test/dave_hito1a/dave_hito1a.c dave/pe/pe.c dave/vm/mapper.c dave/vm/map_plan.c dave/nt/frame.c dave/nt/io.c dave/vm/vad.c dave/nt/proc.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_hito1a
 
 # daVE · Hito 2 · objetos de sincronizacion (Event/Mutant/Semaphore + Wait).
@@ -1439,7 +1479,7 @@ test-dave-hito1a:
 # EVENT_TYPE y WAIT_TYPE se decodificaron de KernelBase.dll · no estan en las
 # cabeceras publicas de Microsoft de este disco.
 test-dave-sync:
-    cc -O1 -Wall -o /tmp/dave_sync_unit src/test/dave_sync_unit/dave_sync_unit.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_sync_unit src/test/dave_sync_unit/dave_sync_unit.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_sync_unit
 
 # daVE · Hito 2 · memoria virtual NT (reserve/commit/protect/query).
@@ -1454,7 +1494,7 @@ test-dave-sync:
 #   · sobre OTRO proceso se dice NOT_IMPLEMENTED · decir que si sin escribir
 #     nada haria que el analisis reporte una inyeccion que nunca ocurrio.
 test-dave-vmem:
-    cc -O1 -Wall -o /tmp/dave_vmem_unit src/test/dave_vmem_unit/dave_vmem_unit.c dave/nt/vmem.c dave/nt/section.c dave/vm/vad.c dave/nt/io.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_vmem_unit src/test/dave_vmem_unit/dave_vmem_unit.c dave/nt/vmem.c dave/nt/section.c dave/vm/vad.c dave/nt/io.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_vmem_unit
 
 # daVE · archivos + DETECCION sobre el grafo · el criterio global del goal.
@@ -1464,7 +1504,8 @@ test-dave-vmem:
 # repartida en el tiempo.  Un detector que marca todo es tan inutil como uno
 # que no marca nada, y mas caro.
 test-dave-fs:
-    cc -O1 -Wall -o /tmp/dave_fs_unit src/test/dave_fs_unit/dave_fs_unit.c dave/nt/file.c dave/nt/io.c dave/vm/vad.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/telemetry/detect.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c
+    python3 tools/dave-nt-names-table.py /tmp/dave_nt_names_table.h
+    cc -O1 -Wall -Wno-trigraphs -DNT_NAMES_TABLE='"/tmp/dave_nt_names_table.h"' -o /tmp/dave_fs_unit src/test/dave_fs_unit/dave_fs_unit.c dave/nt/file.c dave/nt/io.c dave/vm/vad.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/telemetry/detect.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c
     /tmp/dave_fs_unit
 
 # daVE · el ntdll que daVE le PRESENTA a la caja.
@@ -1519,6 +1560,7 @@ gen-dave-thunks:
 # asi que un solo artefacto no probaria nada sobre el otro: leeria otra cosa y
 # la informaria con toda confianza.
 test-dave-clr:
+    bash tools/dave-stage-winbins.sh
     cc -O1 -Wall -o /tmp/dave_clr_unit src/test/dave_clr_unit/dave_clr_unit.c dave/pe/clr.c dave/pe/pe.c
     /tmp/dave_clr_unit
 
@@ -1529,38 +1571,89 @@ test-dave-clr:
 # pruebas, `FullDllName` estuvo OCHO BYTES antes de donde va durante toda la
 # vida del modulo — y no lo cazo nadie porque el ARNES copiaba el mismo error.
 test-dave-peb:
-    cc -O1 -Wall -I . -o /tmp/dave_peb_unit src/test/dave_peb_unit/dave_peb_unit.c dave/nt/peb.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/nt/om.c dave/fs/store.c dave/reg/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c persona/persona.c persona/invariants.c persona/catalog.c
+    cc -O1 -Wall -I . -o /tmp/dave_peb_unit src/test/dave_peb_unit/dave_peb_unit.c dave/nt/peb.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/reg/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c persona/persona.c persona/invariants.c persona/catalog.c
     /tmp/dave_peb_unit
 
 test-dave-om:
-    cc -O1 -Wall -o /tmp/dave_om_unit src/test/dave_om_unit/dave_om_unit.c dave/nt/om.c dave/nt/object.c dave/reg/store.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_om_unit src/test/dave_om_unit/dave_om_unit.c dave/nt/om.c dave/nt/object.c dave/reg/store.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_om_unit
 
 test-dave-win:
-    cc -O1 -Wall -o /tmp/dave_win_unit src/test/dave_win_unit/dave_win_unit.c dave/nt/win.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_win_unit src/test/dave_win_unit/dave_win_unit.c dave/nt/win.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_win_unit
 
 test-dave-except:
-    cc -O1 -Wall -o /tmp/dave_except_unit src/test/dave_except_unit/dave_except_unit.c dave/nt/except.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_except_unit src/test/dave_except_unit/dave_except_unit.c dave/nt/except.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_except_unit
 
 test-dave-thread:
-    cc -O1 -Wall -o /tmp/dave_thread_unit src/test/dave_thread_unit/dave_thread_unit.c dave/nt/thread.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_thread_unit src/test/dave_thread_unit/dave_thread_unit.c dave/nt/thread.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_thread_unit
 
 test-dave-reg:
-    cc -O1 -Wall -o /tmp/dave_reg_unit src/test/dave_reg_unit/dave_reg_unit.c dave/nt/reg.c dave/reg/store.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_reg_unit src/test/dave_reg_unit/dave_reg_unit.c dave/nt/reg.c dave/reg/store.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_reg_unit
 
 test-dave-section:
-    cc -O1 -Wall -o /tmp/dave_section_unit src/test/dave_section_unit/dave_section_unit.c dave/nt/section.c dave/nt/io.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/nt/vmem.c dave/vm/vad.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_section_unit src/test/dave_section_unit/dave_section_unit.c dave/nt/section.c dave/nt/io.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/nt/vmem.c dave/vm/vad.c dave/fs/store.c dave/fs/wintree.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_section_unit
 
+# daVE · las funciones de CADENA del ntdll nativo (tabla de mayusculas/minusculas de NT, la asimetria de Windows, comparaciones que devuelven la
+# DIFERENCIA): compila el MISMO ntdll_native.c para el host y corre las formulas de string.c y rtlstr.c de Wine (3,7 millones de comprobaciones).
+test-dave-strings:
+    cc -std=gnu11 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c dave/nt/native/ntdll_native.c -o /tmp/ntdll_native_host.o
+    python3 tools/dave_wine_tables.py external/wine-tests/dlls/ntdll/tests/string.c /tmp/wine_ctype_tables.h
+    python3 tools/dave_wine_tables.py external/wine-tests/dlls/ntdll/tests/string.c /tmp/wine_printf_tables.h printf
+    cc -std=gnu11 -O1 -Wall -Wextra -fno-builtin -DHAVE_WINE_TABLES -o /tmp/dave_strings_unit src/test/dave_strings_unit/dave_strings_unit.c /tmp/ntdll_native_host.o
+    /tmp/dave_strings_unit
+    python3 tools/dave_wine_tables.py external/wine-tests/dlls/ntdll/tests/rtlstr.c /tmp/wine_rtlstr_tables.h rtlstr
+    cc -std=gnu11 -O1 -Wall -Wextra -fno-builtin -DWINE_RTLSTR_TABLES='"/tmp/wine_rtlstr_tables.h"' -o /tmp/dave_rtlstr_unit src/test/dave_rtlstr_unit/dave_rtlstr_unit.c /tmp/ntdll_native_host.o
+    /tmp/dave_rtlstr_unit
+    python3 tools/dave-fmt-diff.py check
+
+# daVE · el MONTON del ntdll nativo (RtlAllocateHeap/RtlFreeHeap/RtlReAllocateHeap/RtlSizeHeap): reciclado de millones de reservas, tamaños, ceros, grandes, ajenos.
+test-dave-heap:
+    cc -std=gnu11 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c dave/nt/native/ntdll_native.c -o /tmp/ntdll_native_host.o
+    cc -std=gnu11 -O1 -Wall -Wextra -fno-builtin -o /tmp/dave_heap_unit src/test/dave_heap_unit/dave_heap_unit.c /tmp/ntdll_native_host.o
+    /tmp/dave_heap_unit
+
+# daVE · las funciones de RUTA del ntdll nativo (RtlGetFullPathName_U, RtlDosPathNameToNtPathName_U, RtlDetermineDosPathNameType_U...): el oraculo es la tabla de
+# casos de path.c de Wine corrida contra el MISMO ntdll_native.c compilado para el host; el techo (2) son los dos hallazgos conocidos de 'C:\\nonexistent\\nul' (Windows
+# falla con OBJECT_NAME_INVALID porque el directorio no existe; para decidirlo la conversion necesita ver el arbol de archivos, que el ntdll nativo no tiene).
+test-dave-path:
+    python3 tools/dave-path-oracle.py --max 2
+
+# daVE · el ARBOL de archivos de Windows (dave/fs/wintree.c): resolucion de rutas, orden de enumeracion, contenido sintetizado y la regla de comodines.  El dato de
+# esta prueba es un fixture con resultados conocidos de antemano; los comodines se comparan contra el corpus que Wine contesto (4680 patrones × 130 nombres; sin Wine).
+test-dave-wintree:
+    python3 tools/dave-gen-wintree.py src/test/dave_wintree_unit/fixture.tsv /tmp/dave_wt_fixture.h
+    cc -O1 -Wall -Wextra -I dave/fs -DDAVE_WT_DATA_H='"/tmp/dave_wt_fixture.h"' -o /tmp/dave_wintree_unit src/test/dave_wintree_unit/dave_wintree_unit.c dave/fs/wintree.c
+    /tmp/dave_wintree_unit
+    cc -O1 -Wall -Wextra -Wno-trigraphs -I dave/fs -DDAVE_WT_DATA_H='"/tmp/dave_wt_fixture.h"' -o /tmp/dave_fstree_unit src/test/dave_fstree_unit/dave_fstree_unit.c dave/fs/store.c dave/fs/wintree.c
+    /tmp/dave_fstree_unit
+    python3 tools/dave-wildcard-diff.py check
+    python3 tools/dave-wildcard-diff.py windows
+
+# daVE · el ENTORNO del ntdll nativo (consulta, expansion con el buffer envenenado, RtlCreateProcessParameters, poner/borrar) contra lo que mide env.c
+# en Windows.  El blob llega al bloque por gs:[0x30]; la prueba arma un TEB falso y fija la base de GS con arch_prctl.
+# K1 · el cargador de DLL (src/orch/dave_dll.c) contra las DLL PE de Wine de verdad (build/dave-windlls, tools/dave-stage-windlls.sh):
+# la clausura de whoami.exe carga, en orden, sin colgarse (alarma de 20 s), y lo que whoami pide resuelve.  Sin Wine: SKIP.
+test-dave-dll:
+    bash tools/dave-stage-windlls.sh
+    bash tools/dave-stage-winbins.sh
+    cc -std=gnu11 -O1 -Wall -I include -I . -o /tmp/dave_dll_unit src/test/dave_dll_unit/dave_dll_unit.c src/orch/dave_dll.c dave/pe/pe.c dave/vm/map_plan.c dave/vm/mapper.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
+    /tmp/dave_dll_unit
+
+test-dave-env:
+    cc -std=gnu11 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c dave/nt/native/ntdll_native.c -o /tmp/ntdll_native_host.o
+    cc -std=gnu11 -O1 -Wall -Wextra -fno-builtin -o /tmp/dave_env_unit src/test/dave_env_unit/dave_env_unit.c /tmp/ntdll_native_host.o
+    /tmp/dave_env_unit
+
 test-dave-info:
-    cc -O1 -Wall -o /tmp/dave_info_unit src/test/dave_info_unit/dave_info_unit.c dave/nt/info.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_info_unit src/test/dave_info_unit/dave_info_unit.c dave/nt/info.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/fs/wintree.c dave/deception/smbios.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_info_unit
 
-test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-section test-dave-reg test-dave-thread test-dave-except test-dave-win test-dave-om test-dave-peb test-dave-clr test-dave-macho test-dave-hito1a
+test-dave: test-dave-strings test-dave-heap test-dave-path test-dave-wintree test-dave-env test-dave-dll test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-section test-dave-reg test-dave-thread test-dave-except test-dave-win test-dave-om test-dave-peb test-dave-clr test-dave-macho test-dave-hito1a
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #
@@ -1587,8 +1680,176 @@ test-ssh-kex-unit:
     /tmp/ssh_kex_unit
 
 # Pillar 3 · host unit test for the sottrace ring + the v2.8 deception-monitor formatter.
+# sothostd · el daemon del host del plano de gestion (Fase 1): pruebas unitarias y de ciclo de vida contra un QEMU de
+# mentira.  La prueba contra la VM REAL y la del navegador son tools/sothostd-gate.sh y tools/sothostd-ui-gate.py.
+test-sothostd:
+    command -v cargo >/dev/null || { echo "SKIP · no hay cargo"; exit 0; }
+    cd host/sothostd && cargo test --offline
+
+# Protocolo del canal de control (Fase 2): el parser en C bajo ASan+UBSan sobre los vectores de una implementacion
+# independiente en Python.  `tools/mgmt-fuzz-gate.sh` agrega el fuzzer; el lado Rust consume los mismos vectores (test-sothostd).
+test-mgmt-unit:
+    python3 tools/mgmt_vectors.py --check
+    mkdir -p /tmp/mgmt-unit
+    clang -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wpedantic -Werror -Iinclude src/mgmtd/mgmt_core.c src/test/mgmt_unit/mgmt_unit.c -o /tmp/mgmt-unit/mgmt_unit
+    /tmp/mgmt-unit/mgmt_unit
+    clang -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wpedantic -Werror -Iinclude -Isrc/mgmtd src/mgmtd/mgmt_core.c src/mgmtd/cfg_parse.c src/test/cfg_parse_unit/cfg_parse_unit.c -o /tmp/mgmt-unit/cfg_parse_unit
+    /tmp/mgmt-unit/cfg_parse_unit
+    rm -rf /tmp/mgmt-unit
+
+# Fase 2 · el parser del canal de control bajo libFuzzer (+ vectores de Python, test unitario en C, regresiones).  Solo host.
+# Usage: just test-mgmt-fuzz [segundos]
+test-mgmt-fuzz secs="60":
+    tools/mgmt-fuzz-gate.sh {{secs}}
+
+# Fase 2 · mgmtd contra la VM real: UART COM4, solo lectura (DENIED en 9..16), robustez del canal, sesion de atacante viva.
+test-mgmt:
+    tools/mgmt-gate.sh
+
+# Fase 2 · R1 · el canal de control es invisible para lucAs y daVE (la VM arranca dos veces, con y sin la UART, y las sondas dan lo mismo).
+test-mgmt-invisibility:
+    tools/mgmt-invisibility-gate.sh
+
+# Fase 6 · el plano de DATOS del STO (v4): contenido en etapa, todo-o-nada, versiones, UNDO.  Test unitario + 9 mutantes + modelo TLA+ (TLC).  Solo host.
+test-sto-data:
+    tools/sto-data-gate.sh
+
+# Fase 6 · el motor de transacciones de configuracion (validar -> aplicar -> commit/rollback) contra el STO real y un backend falso.  Test + aleatoria + 10 mutantes.  Solo host.
+test-mgmt-cfg:
+    tools/mgmt-cfg-gate.sh
+
+# Fase 6 · el criterio de salida en vivo: cambiar un parametro del engano en caliente, revertirlo y ver ambas acciones en la auditoria (VM real + sothostd + SSH).
+test-mgmt-write:
+    tools/mgmt-write-gate.sh
+
+# Fase 6 · lo mismo desde el navegador (Chrome real): el panel «Engano» con la escritura habilitada.
+test-mgmt-write-ui:
+    tools/sothostd-ui-gate.sh --write
+
+# Fase 7 · la autenticacion (mTLS) y los roles de sothostd SIN VM: pruebas + listener TLS real + 22 mutantes + escaner de secretos.  `just test-sothostd-auth --quick` salta los mutantes.
+test-sothostd-auth *args:
+    tools/sothostd-auth-gate.sh {{args}}
+
+# Fase 7 · el engano NO alcanza el panel (VM real, atacante SSH dentro del senuelo), con y sin `[net] restrict`.
+test-mgmt-exposure:
+    tools/mgmt-exposure-gate.sh
+
+# Fase 7 · el criterio de salida: otra persona con rol de solo lectura, en vivo (VM real + mTLS).
+test-mgmt-roles:
+    tools/mgmt-roles-gate.sh
+
+# Fase 7 · secretos fuera del repositorio: escaner con autoprueba, y los almacenes locales (0600).
+test-secrets:
+    python3 tools/secrets-gate.py
+
+# Fase 8 · la flota de sothostd SIN VM: pruebas contra un QEMU de mentira + el instalador del host.  `just test-sothostd-fleet --mutants` agrega los mutantes de la flota (~35 min).
+test-sothostd-fleet *args:
+    tools/sothostd-fleet-gate.sh {{args}}
+
+# Fase 8 · el instalador del host en un prefijo temporal (sin VM): disposicion, permisos, el daemon instalado arranca, idempotencia, KillMode=process con systemd de verdad.
+test-install-host:
+    tools/install-host-gate.sh
+
+# Fase 8 · el criterio de salida EN VIVO: tres instancias desde una plantilla en UNA accion, vistas en un panel comun (VM real, ~9 GiB de RAM libre).
+test-fleet-live:
+    tools/fleet-live-gate.sh
+
+# Fase 8 · los señuelos de CADA persona emiten el evento de lectura (sot_kind 12) y la regla Sigma «lee credenciales» los ve (VM real; 4 personas).  `CANARY_PERSONAS="debian"` limita a una.
+test-canary-personas:
+    tools/canary-personas-gate.sh
+
+# El diseñador de personas de punta a punta: una persona nueva por la API → lanzar con ella → el atacante SSH la ve entera (VM real + daemon).
+test-persona-designer:
+    tools/persona-designer-gate.sh
+
+# lucAs · las syscalls chicas que faltaban (src/lucas/handlers_misc.c): nice/renice, sync -f, times, posix_fadvise sobre un fd cerrado,
+# por las herramientas reales de la distro y sin un ENOSYS en el log.  VM real; una a la vez; usa el ssh del host (no bajo bwrap).
+test-lucas-misc-syscalls:
+    python3 tools/lucas-misc-syscalls-gate.py
+
+# lucAs · sonda diferencial de la ABI (señales entre procesos, sigsuspend/pause, timers POSIX, timerfd, pidfd/waitid,
+# inotify, signalfd, timeouts de poll/epoll/select): el MISMO binario sin libc corre en este Linux y en el señuelo por SSH
+# y cada `CHECK` tiene que ser identico.  ~3 min, una VM a la vez.
+test-lucas-abi-probe:
+    python3 tools/lucas-abi-probe-gate.py
+
+# lucAs · una sesion de pentest como puerta (recon, persistencia, huellas) y un SEGUNDO arranque que comprueba que
+# nada de la sesion sobrevivio al reinicio (contencion).  ~4 min, una VM a la vez; usa el ssh del host (no bajo bwrap).
+test-lucas-pentest:
+    python3 tools/lucas-pentest-gate.py
+
+# Fuzzing de la superficie de syscalls desde la sesion del atacante (ver tools/sysfuzz-gate.py).
+test-sysfuzz:
+    python3 tools/sysfuzz-gate.py
+
+# Fase 8 · instala el plano de gestion en el usuario actual (sin root): `just install-host --dry-run` muestra que haria.  Ver docs/operations.md.
+install-host *args:
+    tools/install-host.sh {{args}}
+
+# Fase 4 · el SIEM del lab (OpenSearch + Dashboards + Security Analytics, en contenedores; solo loopback).  Las credenciales se generan en ~/.local/state/sotos-siem.
+siem-up:
+    python3 host/siem/siemctl.py up
+
+# Carga lo de sotOs en el SIEM (idempotente): plantilla estricta, pipeline, tipo de log, reglas Sigma, detector y dashboard.
+siem-setup interval="10":
+    python3 host/siem/siemctl.py setup --interval {{interval}}
+
+# El shipper (Fluent Bit): lee el NDJSON que exporta sothostd y lo manda al SIEM.  Usage: just siem-ship ~/.local/state/sothostd/lab-01/export
+siem-ship export_dir:
+    python3 host/siem/siemctl.py ship {{export_dir}}
+
+siem-down *ARGS:
+    python3 host/siem/siemctl.py down {{ARGS}}
+
+# Fase 4 · CI de las reglas Sigma con Zircolite sobre sesiones grabadas de la VM real.  Sin VM, sin Docker.
+test-siem-rules:
+    tools/siem-rules-gate.sh
+
+# Fase 4 · el criterio de salida EN VIVO: actividad del engano -> hallazgo en OpenSearch, con la latencia medida.  VM real + Docker + Chrome (~15 min); NO entra en el barrido paralelo.
+test-siem:
+    tools/siem-gate.sh
+
+# Fase 4 · regraba las sesiones de host/siem/fixtures desde la VM real (la unica forma sana de actualizarlas).
+siem-record:
+    python3 tools/siem-record.py --bin host/sothostd/target/release/sothostd --profile host/profiles/lab.toml --out host/siem/fixtures
+
+# Fase 5 · la plataforma de inteligencia (MISP, en contenedores; solo loopback).  Las credenciales se generan en ~/.local/state/sotos-intel (0600, fuera del repositorio).
+intel-up:
+    python3 host/intel/mispctl.py up
+
+intel-down *ARGS:
+    python3 host/intel/mispctl.py down {{ARGS}}
+
+# Fase 5 · de las sesiones de atacante de una instancia a STIX 2.1 (+ MISP con --misp), reglas Sigma generadas y grafo de procedencia.  Usage: just intel-process ~/.local/state/sothostd/lab-01/export /tmp/intel-out --misp
+intel-process export_dir out_dir *ARGS:
+    python3 host/intel/intelctl.py process --export {{export_dir}} --out {{out_dir}} {{ARGS}}
+
+# Fase 5 · carga en Security Analytics las reglas generadas (la de logsource sotos al detector; la de network, como regla del tipo `network`).
+siem-setup-extra rules_dir interval="10":
+    python3 host/siem/siemctl.py setup --interval {{interval}} --extra-rules {{rules_dir}}
+
+# Fase 5 · el gate OFFLINE de la cadena engano -> inteligencia -> deteccion (STIX 2.1 validado, ATT&CK oficial, reglas generadas con Zircolite, Graph Hunter).  Sin VM ni Docker.
+test-intel:
+    tools/intel-gate.sh
+
+# Fase 5 · el criterio de salida EN VIVO: atacante por SSH -> hallazgo -> IoC en MISP -> regla Sigma generada -> Graph Hunter.  VM real + OpenSearch + MISP (~10 min); NO entra en el barrido paralelo.
+test-intel-live:
+    tools/intel-live-gate.sh
+
+# Fase 3 · la telemetria en vivo contra la VM real: base, archivos NDJSON, syslog y WebSocket son el MISMO flujo, aun matando al daemon.
+test-telemetry:
+    tools/telemetry-gate.sh
+
+# Fase 3 · EXPERIMENTO (~6 min, no entra en la linea de base): ritmo sostenido del canal de auditoria, costo para el atacante y cierre de la cuenta.
+telemetry-flood *ARGS:
+    tools/telemetry-flood.sh {{ARGS}}
+
 test-sottrace-unit:
-    cc -I include src/sottrace/trace.c src/test/sottrace_unit/sottrace_unit.c -o /tmp/sottrace_unit
+    # `-I sotkernel/include` hace falta desde que la migracion le puso <sot/io.h> a trace.c (325f8ab2): ese header
+    # vive en sotkernel/include y la receta solo pasaba `-I include`, asi que este test NO COMPILABA -- o sea que el
+    # unico L0 del formateador NDJSON estuvo apagado todo ese tiempo y nadie lo noto porque falla al compilar, no al
+    # comprobar.  Si vuelve a romperse, el error es «sot/io.h: No such file or directory».
+    cc -I include -I sotkernel/include src/sottrace/trace.c src/test/sottrace_unit/sottrace_unit.c -o /tmp/sottrace_unit
     /tmp/sottrace_unit
     # Hito 1 · the structured export is validated by a real JSON parser, not by
     # string matching: every sample line must round-trip and carry its OCSF keys.
@@ -1604,6 +1865,15 @@ test-sottrace-unit:
       assert os[2]['query']['hostname']=='mirrors.fedoraproject.org'; \
       assert os[4]['action_id']==2, 'contained write must report Denied'; \
       print(f'sottrace_json OK ({len(os)} events round-tripped through json.loads)')"
+    # EL CONTRATO (docs/management-plane.md, Fase 0).  Tres cosas, y las tres leen BYTES con UTF-8 estricto:
+    #   1. la tabla del contrato y el enum SG_EV_* de event.h coinciden, y el schema commiteado es el generado;
+    #   2. los 30 tipos x 5 contenidos hostiles (control, 0xFF, comillas, UTF-8 valido y cortado) cumplen el schema;
+    #   3. el drenaje en modo JSON con perdida es NDJSON PURO -- el aviso de perdida tambien es un evento.
+    python3 tools/sottrace_schema.py sync
+    python3 tools/sottrace_schema.py selftest
+    python3 tools/sottrace_schema.py check /tmp/sottrace_json_sample.ndjson
+    python3 tools/sottrace_schema.py check /tmp/sottrace_json_all.ndjson --require-kinds $(seq -s, 1 32)
+    python3 tools/sottrace_schema.py check /tmp/sottrace_drain_json.txt --strict-stream --require-kinds 0,15
 
 # Hito 1 · typing-cadence aggregator + the host classifier that runs on it.
 # Asserts the real chain: C aggregator → C JSON formatter → Python classifier,
@@ -1657,6 +1927,7 @@ sensor minutes="60" egress="" dir="/var/tmp/sotos-evidence":
         -serial file:{{dir}}/console-$stamp.log \
         -serial file:{{dir}}/audit-$stamp.ndjson \
         {{ if egress == "" { "" } else { "-fw_cfg name=opt/sotos/egress,string=" + egress } }} \
+        {{ if egress == "on" { "-fw_cfg name=opt/sotos/epoch,string=$(date +%s)" } else if egress == "guarded" { "-fw_cfg name=opt/sotos/epoch,string=$(date +%s)" } else { "" } }} \
         {{KVM_FLAGS}} \
         -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
         -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
@@ -1692,7 +1963,7 @@ test-unattended timeout="115":
 # Lateral pivot · the decoy second host must be coherent in both directions
 # (prompt, hostname, uname nodename+release, /etc) and must restore on exit.
 # Usage: just test-lateral-pivot [timeout_s]
-test-lateral-pivot timeout="130":
+test-lateral-pivot timeout="180":
     tools/lateral-pivot-gate.sh {{timeout}}
 
 # Hito 1 · capture a LABELLED attacker dataset and score the classifier on it.
@@ -1751,6 +2022,10 @@ test-virtio-mouse-unit:
 test-tty-termios-unit:
     cc -I include src/test/tty_termios_unit/tty_termios_unit.c -o /tmp/ttu && /tmp/ttu
 
+# host unit · disciplina de linea: ^C/^\\/^Z → señal con ISIG, ^D → EOF con ICANON
+test-tty-ldisc-unit:
+    cc -I include src/test/tty_ldisc_unit/tty_ldisc_unit.c -o /tmp/tlu && /tmp/tlu
+
 # host unit · SSH pty-req/window-change winsize decoders
 test-tty-session-unit:
     cc -I include src/test/tty_session_unit/tty_session_unit.c src/lucas/tty_session.c -o /tmp/tsu && /tmp/tsu
@@ -1781,7 +2056,7 @@ test-sysroot-lnk-unit:
     cc -I include src/test/sysroot_lnk_unit/sysroot_lnk_unit.c src/lucas/backends_sysroot.c src/lucas/clock.c persona/persona.c persona/invariants.c persona/catalog.c -o /tmp/srlnk
     /tmp/srlnk
 
-# host unit · lucas_clock TSC->walltime conversion (no seL4)
+# host unit · lucas_clock TSC->walltime conversion (no sotKernel)
 test-clock-unit:
     cc -I include src/test/clock_unit/clock_unit.c src/lucas/clock.c persona/persona.c persona/invariants.c persona/catalog.c -o /tmp/clock_unit && /tmp/clock_unit
 
@@ -2020,11 +2295,11 @@ test-t3-recon-artifact:
 test-sntrup761-unit:
     cc -O2 -DUSE_SNTRUP761X25519 -DSNTRUP_HOST_KAT -I src/net-synth/sntrup761 src/net-synth/sntrup761/sntrup761.c src/test/sntrup761_unit/sntrup761_unit.c -lcrypto -o /tmp/sntrup && /tmp/sntrup
 
-# host unit · sotfs_blkdev bitmap allocator + LRU buffer cache (no seL4)
+# host unit · sotfs_blkdev bitmap allocator + LRU buffer cache (no sotKernel)
 test-blkdev-unit:
     cc -I include src/test/blkdev_unit/blkdev_unit.c src/sotfs/blkdev.c -o /tmp/blkdev_unit && /tmp/blkdev_unit
 
-# host unit · pure /usr union resolution + whiteout + getdents-merge (no seL4)
+# host unit · pure /usr union resolution + whiteout + getdents-merge (no sotKernel)
 test-union-unit:
     cc -I include src/test/union_unit/union_unit.c src/lucas/backends_union.c -o /tmp/uu && /tmp/uu
 
@@ -2415,18 +2690,18 @@ clean:
 # Wipe external/ too. Use with care.
 clean-deps:
     # Wipe EVERYTHING bootstrap.sh creates.  This used to remove 5 of the 9
-    # trees, leaving an already-patched bearssl, plus lwip, sel4runtime and
+    # trees, leaving an already-patched bearssl, plus lwip, sotruntime and
     # python behind — so a "clean" rebuild silently reused them, and re-running
     # bootstrap skipped them because clone_if_missing only checked for .git.
-    rm -rf external/kernel external/seL4_libs external/util_libs \
-        external/musllibc external/seL4_tools external/sel4runtime \
+    rm -rf \
+        external/musllibc \
         external/lwip external/bearssl external/python
     # projects/musllibc is a real directory (see bootstrap.sh), not a symlink
     # like its siblings, so it survives an external/ wipe and would otherwise
-    # be reused stale.  .sel4_cache short-circuits the musllibc build entirely,
+    # be reused stale.  .sot_cache short-circuits the musllibc build entirely,
     # which is what let a broken from-clean path go unnoticed — drop it too.
-    rm -rf projects/musllibc projects/.musllibc.rev .sel4_cache
-    @echo "external/ wiped (9 trees) + projects/musllibc + .sel4_cache. Run 'just bootstrap' to repopulate."
+    rm -rf projects/musllibc projects/.musllibc.rev .sot_cache
+    @echo "external/ wiped (9 trees) + projects/musllibc + .sot_cache. Run 'just bootstrap' to repopulate."
 
 # Check host prerequisites. On Windows this runs inside WSL — if it fails to
 # even start, the default WSL distro is wrong (see the header of this file).
@@ -2442,9 +2717,9 @@ doctor:
 # Show project status.
 status:
     @echo "=== sotOs status ==="
-    @test -d external/kernel && echo "✓ seL4 kernel cloned" || echo "✗ kernel missing"
-    @test -d external/seL4_libs && echo "✓ seL4_libs present"  || echo "✗ seL4_libs missing"
-    @test -d external/util_libs && echo "✓ util_libs present"  || echo "✗ util_libs missing"
+    @test -d sotkernel/vendor/kernel && echo "✓ seL4 kernel cloned" || echo "✗ kernel missing"
+    @test -d sotkernel/vendor/sot_libs && echo "✓ sot_libs present"  || echo "✗ sot_libs missing"
+    @test -d sotkernel/vendor/util_libs && echo "✓ util_libs present"  || echo "✗ util_libs missing"
     @test -d external/musllibc && echo "✓ musllibc present"   || echo "✗ musllibc missing"
     @test -d {{BUILD_DIR}}     && echo "✓ Build dir present"  || echo "✗ Build dir absent"
     @git status --short
@@ -2547,3 +2822,51 @@ papers:
 # puede perder por suerte.
 ssh-slot-eviction:
     bash tools/ssh-slot-eviction-gate.sh
+
+# ── sotKernel (F0) ──────────────────────────────────────────────────────────
+# Spec ejecutable + fuzzer + mutaciones (cada defecto reconstruido DEBE ser detectado).
+test-sotkernel-spec:
+    python3 sotkernel/spec/test_arena_spec.py
+
+# Protocolo BKL/IPI/ack en TLA+: los dos diseños correctos pasan y los tres defectos fallan.
+test-sotkernel-tla:
+    bash sotkernel/tools/check_tla.sh
+
+# El núcleo en C compilado como librería hosted, bajo ASan+UBSan y con -Werror -Wvla.
+test-sotkernel-core:
+    clang -std=c11 -Wall -Wextra -Werror -Wvla -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+        sotkernel/core/test_arena.c sotkernel/core/arena.c -o /tmp/sotk_test_arena
+    /tmp/sotk_test_arena
+    bash sotkernel/tools/check_core.sh
+
+# F2 · el núcleo en C y la spec Python deben coincidir en CADA paso (resultado y estado completo);
+# y cuatro variantes rotas del C (-DMUT_*) DEBEN ser detectadas: sin eso "coincide" no significa nada.
+test-sotkernel-diff:
+    python3 sotkernel/spec/difftest.py --ncpu 2
+    python3 sotkernel/spec/difftest.py --ncpu 4 --seeds 100
+    for m in RETYPE_NO_ZERO REVOKE_SKIP KILL_NO_EPOCH REAP_NO_ACK REAP_KEEP_CAPS DELETE_ORPHANS; do python3 sotkernel/spec/difftest.py --mutant $m --seeds 100 || exit 1; done
+
+# L2 con Frama-C/WP sobre core/arena.c: 262 objetivos demostrados + 5 variantes rotas que NO deben demostrarse (~3 min).
+test-sotkernel-l2:
+    bash sotkernel/tools/prove_l2.sh
+
+# L1 con CBMC: paso inductivo de las 13 operaciones + 4 nucleos rotos que deben rechazarse (~20 min, opt-in).
+test-sotkernel-cbmc:
+    bash sotkernel/tools/check_cbmc.sh
+
+# F1 · el kernel arranca en QEMU (TCG, y KVM si QEMU_KVM=1): modo largo, IDT, paginacion W^X auditada, TSC; y dos
+# kernels rotos (allocator tras el handoff, .text W+X) DEBEN morir con codigo 35 y el diagnostico correcto.
+test-sotkernel-boot:
+    QEMU_KVM=1 bash sotkernel/tools/qemu_test.sh
+
+# Cuántas líneas de TCB hay hoy (regla fija en sotkernel/tools/loc.py); falla si pasa de 10000 o si un módulo pasa de su tope (K3).
+sotkernel-loc:
+    python3 sotkernel/tools/loc.py -v --budget 10000
+    python3 sotkernel/tools/loc.py --modules --budget 10000
+
+test-sotkernel: test-sotkernel-spec test-sotkernel-tla test-sotkernel-core test-sotkernel-diff sotkernel-loc
+
+# daVE · el constructor de SMBIOS (la tabla DMI que sirven las personas Linux y daVE) · host, sin QEMU.
+test-dave-smbios:
+    cc -O1 -Wall -Werror -o /tmp/dave_smbios_unit src/test/dave_smbios_unit/dave_smbios_unit.c dave/deception/smbios.c
+    /tmp/dave_smbios_unit

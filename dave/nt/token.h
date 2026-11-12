@@ -17,7 +17,16 @@
  */
 #ifndef DAVE_NT_TOKEN_H
 #define DAVE_NT_TOKEN_H
+#include <stdint.h>
 
 int dave_token_register(void);
+/* Las tres subautoridades del dominio de la maquina (S-1-5-21-d0-d1-d2) · las del SID del usuario en el token, derivadas del hostname
+ * de la persona.  Las usa tambien el cargador de DLL para que advapi32 reconozca su propio dominio (src/orch/dave_dll.c). */
+void dave_token_domain(uint32_t d[3]);
+/* El RID de la cuenta de la persona (el ultimo componente del SID del usuario). */
+uint32_t dave_token_rid(void);
+/* NtSetInformationThread(ThreadImpersonationToken) · asigna (o con token 0 quita) el token de impersonacion del hilo. */
+struct dave_io_ctx;
+uint32_t dave_token_set_thread(struct dave_io_ctx *c, uint64_t thread, uint64_t token);
 
 #endif

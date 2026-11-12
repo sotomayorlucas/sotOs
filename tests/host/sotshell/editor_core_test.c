@@ -10,7 +10,7 @@ static size_t input_size, consumed;
 static unsigned polls, yields;
 
 void
-seL4_Yield(void)
+sot_Yield(void)
 {
 	yields++;
 }

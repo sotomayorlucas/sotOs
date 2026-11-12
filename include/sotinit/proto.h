@@ -28,7 +28,7 @@ typedef enum {
      * procd slot and applies the unit's Restart= policy (no /
      * on-failure / always) with a 500 ms backoff.  Fired via NBSend
      * (orch must not block on sotinit) · the listen-loop reads
-     * MR(1)=slot, MR(2)=exit_code and does NOT seL4_Reply. */
+     * MR(1)=slot, MR(2)=exit_code and does NOT sot_Reply. */
     SOTINIT_OP_PROC_EXITED = 0x07,
 } sotinit_op_t;
 

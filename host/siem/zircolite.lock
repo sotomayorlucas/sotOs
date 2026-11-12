@@ -1,0 +1,11 @@
+{
+ "_nota": "Zircolite se usa SOLO como herramienta de CI de las reglas Sigma (LGPL-3.0; no se enlaza ni se distribuye). Version y hash fijados: el gate se niega a correr con un archivo cuyo sha256 no sea este.",
+ "repo": "https://github.com/wagga40/Zircolite",
+ "version": "4.2.0",
+ "url": "https://github.com/wagga40/Zircolite/archive/refs/tags/v4.2.0.tar.gz",
+ "sha256": "778b65f2c2705b91ee4f5dcbf7b0758f8d0fec0928cc6c8b4e522c2fd677a91c",
+ "python": "3.12",
+ "deps": ["orjson>=3.9.15", "rich>=14.2.0", "rich-argparse>=1.7.2", "chardet>=5.0,<6", "RestrictedPython>=7.4", "requests>=2.32.4", "jinja2>=2.11.3",
+          "evtx>=0.6.2", "lxml>=4.9", "pysigma>=1.5.1,<2", "pysigma-pipeline-sysmon>=2.0.0", "pysigma-pipeline-windows>=2.0.0", "pysigma-backend-sqlite>=2.0.0,<3",
+          "pyyaml>=6.0", "psutil>=5.9.0", "urllib3>=2.6.3", "py7zr>=1.1.0", "ijson>=3.5.1", "pyahocorasick>=2.3.1", "pyroaring>=1.1.0", "regex>=2024.11.6"]
+}

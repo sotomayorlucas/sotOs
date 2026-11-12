@@ -1,5 +1,8 @@
 # sotOs targets Linux: every text file must check out with LF, also on Windows.
-# CRLF breaks shebangs ("env: bash\r"), shell scripts, and the seL4 build.
+# CRLF breaks shebangs ("env: bash\r"), shell scripts, and the sotKernel build.
 * text=auto eol=lf
 # Immutable source snapshots retain the bytes identified by their recorded hash.
 docs/archive/*.md.txt -text
+# Los textos conocidos de Windows (hosts, win.ini, system.ini) llevan CRLF A PROPOSITO: su tamaño en el manifiesto (824, 92, 54) es el de Windows, y
+# con la conversion a LF del `* text=auto` de arriba el generador (tools/dave-gen-wintree.py) se negaria a generar el dato por no coincidir el tamaño.
+tools/data/wintree-text/*.txt -text

@@ -29,7 +29,7 @@ FcntlLockTest.SetReadLockThenBlockingReadLock
 # It used to be here for two much worse reasons, both now fixed and written up
 # in docs/gvisor-oracle-findings.md:
 #   * it ABORTED THE ROOT SERVER.  The client exhausted its arena, orch's own
-#     bookkeeping allocation failed, and libsel4utils asserts on that — so a
+#     bookkeeping allocation failed, and libsotutils asserts on that — so a
 #     contained client took the supervisor down.  orch now falls back to its own
 #     memory and reaps the over-budget client instead.
 #   * it exhausted the arena at all, because anonymous mmap is committed
@@ -75,7 +75,7 @@ ReadvTestNoFixture.TruncatedAtMax
 #
 # En el mismo fork aparecen otras dos quejas de la biblioteca de vspace que
 # apuntan al mismo lugar:
-#   sel4utils_reserve_range_at_no_alloc@vspace.c:595
+#   sotutils_reserve_range_at_no_alloc@vspace.c:595
 #       Range not available at 0x10080000, size 0x180000
 #   clear_entries_mid@vspace_internal.h:169
 #       Cannot clear reserved entries mid level

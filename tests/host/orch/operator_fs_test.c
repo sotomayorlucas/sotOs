@@ -1,4 +1,5 @@
 /* Deterministic IPC/backend boundary for the production operator dispatcher. */
+#include <sot/ipc.h>
 #include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -9,7 +10,7 @@
 #include <sottrace/trace.h>
 #include "operator_fs.h"
 
-static seL4_Word registers[120];
+static sot_word_t registers[120];
 static unsigned int gets, sets, replies, calls, traces;
 static size_t request_words;
 static int static_result, sotfs_result, sysroot_result;
@@ -22,8 +23,8 @@ hex(const void *data, size_t size)
 		printf("%02x", bytes[i]);
 }
 
-seL4_Word
-seL4_GetMR(int index)
+sot_word_t
+sot_GetMR(int index)
 {
 	assert(index >= 0 && (size_t)index < request_words);
 	assert((unsigned int)index == gets++ && replies == 0);
@@ -31,7 +32,7 @@ seL4_GetMR(int index)
 }
 
 void
-seL4_SetMR(int index, seL4_Word value)
+sot_SetMR(int index, sot_word_t value)
 {
 	assert(index >= 0 && index < 120 && replies == 0);
 	assert((unsigned int)index == sets++);
@@ -39,13 +40,13 @@ seL4_SetMR(int index, seL4_Word value)
 }
 
 void
-seL4_Reply(seL4_MessageInfo_t info)
+sot_Reply(sot_MessageInfo_t info)
 {
 	assert(replies++ == 0 && info.length == sets && info.length <= 120);
 	printf("@REPLY label=%" PRIu64 " words=%" PRIu64 " bytes=",
 	    info.label,
 	    info.length);
-	hex(registers, info.length * sizeof(seL4_Word));
+	hex(registers, info.length * sizeof(sot_word_t));
 	putchar('\n');
 }
 
@@ -217,7 +218,7 @@ int
 main(int argc, char **argv)
 {
 	assert(argc == 11);
-	seL4_Word op = strtoul(argv[1], NULL, 0);
+	sot_word_t op = strtoul(argv[1], NULL, 0);
 	request_words = strtoul(argv[3], NULL, 0);
 	assert(request_words <= 120);
 	static_result = atoi(argv[4]);
@@ -255,9 +256,14 @@ main(int argc, char **argv)
 	}
 	memset(registers, (int)poison, sizeof(registers));
 	memcpy(registers, &req, sizeof(req));
-	seL4_Word before[120];
+	sot_word_t before[120];
 	memcpy(before, registers, sizeof(before));
-	int handled = orch_operator_fs_dispatch(op, request_words);
+	sot_msg_t in;
+	sot_msg_init(&in, 0);
+	for (size_t i = 0; i < 120; i++)
+		in.w[i] = registers[i];
+	in.len = request_words;
+	int handled = orch_operator_fs_dispatch(op, request_words, &in);
 	if (!handled) {
 		assert(gets == 0 && sets == 0 && replies == 0 && calls == 0 &&
 		    traces == 0);

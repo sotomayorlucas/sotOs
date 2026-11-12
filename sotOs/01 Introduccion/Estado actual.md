@@ -27,6 +27,12 @@ El oráculo es la suite `ntdll` de Wine corriendo sobre **daVE** (el emulador NT
 
 No queda trabajo "real" pendiente en `virtual.c`: lo restante es paridad con Wine (`todo_wine`) o la ausencia deliberada de DLLs.
 
+## Migración a sotKernel (2026-10-01)
+
+sotOs corre sobre **sotKernel** con una API nativa; ya no usa seL4. Hecho en esta tanda, con los gates de humo en verde tras cada paso: memoria de invitados, root y orch sobre libsot; IPC nativo; E/S nativa; runtime propio (`sotrt`/`sotsys`); build propio; y se borraron `vendor`, `compat`, `kernel/` y los parches de seL4.
+
+**Falta:** repetir el barrido de 30 gates sobre el último commit y hacer el merge; re-fijar musl y lwIP a upstream; el marco de fallo compartido; limpiar menciones a seL4 en documentos. Detalle en [[sotKernel y libsot]].
+
 ## Historial reciente de la sesión
 
 El oráculo pasó de **91 → 62 fallos** en una sola tanda de trabajo sobre daVE:

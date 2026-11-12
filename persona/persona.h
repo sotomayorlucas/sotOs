@@ -30,12 +30,14 @@
  * un error de memoria — se quedo quieto, que es peor.
  *
  * Los topes son los que hacen falta para describir una maquina creible, no los
- * que entrarian «por las dudas». */
+ * que entrarian «por las dudas».  Subieron una vez, medido: 12 programas y 8
+ * señuelos para las personas que se diseñan fuera del arbol (seis personas,
+ * ~41 KB, contra los ~116 KB del catalogo que colgaba). */
 #define PERSONA_STR_MAX     96
 #define PERSONA_MAX_IFACES   2
-#define PERSONA_MAX_PROCS    8
+#define PERSONA_MAX_PROCS   12
 #define PERSONA_MAX_FILES    8
-#define PERSONA_MAX_DECOYS   4
+#define PERSONA_MAX_DECOYS   8
 
 /* Una interfaz de red · direccion, salida y resolutor. */
 typedef struct {
@@ -76,6 +78,8 @@ typedef struct {
 
 typedef struct {
     char name[PERSONA_STR_MAX];        /* como se llama ESTA persona */
+    char os[PERSONA_STR_MAX];          /* "windows" para la que proyecta daVE · vacio = Linux */
+    char distro[PERSONA_STR_MAX];      /* de que distro es la maquina («debian», «fedora»…) · vacio = la que corresponda al nombre */
 
     /* identidad */
     char hostname[PERSONA_STR_MAX];
@@ -88,6 +92,7 @@ typedef struct {
     /* tiempo · dos instantes absolutos, no una duracion */
     int64_t boot_time;
     int64_t wall_clock;
+    char timezone[PERSONA_STR_MAX];    /* la zona de Windows por su nombre de clave («Central Standard Time (Mexico)») · vacio = UTC */
 
     /* maquina */
     int32_t  ncpu;
@@ -124,15 +129,26 @@ PersonaVerdict persona_validate(const Persona *p);
 /* El motivo, en palabras. */
 const char *persona_verdict_str(PersonaVerdict v);
 
+/* ¿`path` es un señuelo DECLARADO por esta persona (seccion [[decoys]])?  Ruta exacta, sin globs: la
+ * pregunta que hace el camino de lectura para decidir si tocarlo es un hallazgo.  Pura, para poder
+ * probarla en el host sin levantar el servidor lucAs. */
+int persona_is_decoy(const Persona *p, const char *path);
+
 /* ── EL CATALOGO · cual esta puesta ahora ────────────────────────────────
  * Ver catalog.c.  La eleccion vive en un solo lugar a proposito: si cada
  * consumidor eligiera por su cuenta, dos podrian proyectar personas distintas
  * al mismo tiempo, y esa contradiccion es lo primero que encuentra un
  * reconocimiento cruzado. */
 int            persona_load(const char *text, uint32_t len);
+/* La que eligio quien despliega · mismas reglas que persona_load, y queda puesta (o es LA Windows). */
+int            persona_load_preferred(const char *text, uint32_t len);
+const Persona *persona_preferred(void);
 const char    *persona_load_err(int rc);
 int            persona_select(const char *name);
 const Persona *persona_active(void);
+/* La persona WINDOWS (os = "windows") · la que proyecta daVE: usuario, maquina, dominio, perfil.  NULL si no hay.  No es nunca la
+ * activa por defecto: las sesiones Linux no la ven. */
+const Persona *persona_windows(void);
 int            persona_count(void);
 const Persona *persona_at(int i);
 

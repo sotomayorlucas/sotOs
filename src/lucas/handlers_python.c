@@ -17,6 +17,8 @@
  * L11- will replace these with real implementations.  Phase L11- needs
  * real futex for threading; epoll/eventfd for asyncio.
  */
+#include <lucas/gt.h>
+#include <lucas/gm.h>
 #include <lucas/clock.h>
 #include "state.h"
 #include <lucas/syscalls.h>
@@ -25,6 +27,7 @@
 #include "sotfs/blkdev.h"
 #include <orch/sotbox.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
+#include <lucas/persona_session.h> /* getgroups · los grupos del login tras un pivot lateral */
 #include <stdint.h>
 #include <stdio.h>
 
@@ -53,8 +56,8 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
      *
      * PR 12 · enqueue gained a bitset parameter, and we now call into
      * three new helpers (wake_bitset / requeue / wake_op). */
-    extern int lucas_futex_enqueue(lucas_state_t *, uint64_t, seL4_CPtr, int,
-                                    uint32_t, seL4_CPtr, uint64_t);
+    extern int lucas_futex_enqueue(lucas_state_t *, uint64_t, sot_cap_t, int,
+                                    uint32_t, sot_cap_t, uint64_t);
     extern int lucas_futex_wake_bitset(lucas_state_t *, uint64_t, int,
                                         uint32_t);
     extern int lucas_futex_requeue(lucas_state_t *, uint64_t, int,
@@ -138,7 +141,9 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                      * compares against; CLOCK_REALTIME here is the synthetic
                      * wall clock, which advances at the same rate, so the
                      * rebase is a subtraction rather than a conversion. */
-                    uint64_t base_ms = now_ms;
+                    /* el monotonico del invitado lleva el uptime de la persona (ver nanosleep_park) */
+                    extern int64_t lucas_persona_uptime_offset(void);
+                    uint64_t base_ms = now_ms + (uint64_t)lucas_persona_uptime_offset() * 1000ull;
                     if (op & (uint64_t)LX_FUTEX_CLOCK_REALTIME) {
                         int64_t r_s = 0, r_ns = 0;
                         lucas_now_realtime(&r_s, &r_ns);
@@ -157,21 +162,19 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
             }
 
             /* Block · SaveCaller + enqueue on the futex waiter queue.
-             * A later FUTEX_WAKE on this addr will seL4_Send to the saved
+             * A later FUTEX_WAKE on this addr will sot_Send to the saved
              * cap; the orch fault loop honours LUCAS_WAIT4_DEFERRED to
              * suppress its own reply. */
-            seL4_CPtr cslot;
-            int err = vka_cspace_alloc(st->vka, &cslot);
+            sot_cap_t cslot;
+            int err = gm_slot_alloc(st, &cslot);
             if (err) {
                 printf("[futex] vka_cspace_alloc failed err=%d · -EAGAIN\n", err);
                 return -(int64_t)11;
             }
-            cspacepath_t cpath;
-            vka_cspace_make_path(st->vka, cslot, &cpath);
-            err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+            err = gm_save_caller(st, cslot);
             if (err) {
                 printf("[futex] SaveCaller failed err=%d · -EAGAIN\n", err);
-                vka_cspace_free(st->vka, cslot);
+                gm_slot_free(st, cslot);
                 return -(int64_t)11;
             }
             /* modelo · pool[s]="alloc" /\ live[s]=TRUE */
@@ -179,7 +182,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
             /* Record the THREAD that's parking (cur_fault_tcb, set by the fault
              * loop to the SP-matched faulting TCB) so the wake restores ITS
              * registers — in a multi-thread box this is not always client_tcb. */
-            seL4_CPtr parking_tcb = st->cur_fault_tcb ? st->cur_fault_tcb
+            sot_cap_t parking_tcb = st->cur_fault_tcb ? st->cur_fault_tcb
                                                       : st->client_tcb;
             /* INSTRUMENTATION · nine consecutive parks on nine different
              * addresses were observed sharing one cslot, with no successful
@@ -191,7 +194,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
              * duplicate is real and the allocator is the culprit; if not, the
              * log ordering misled me and the fault is elsewhere. */
             {
-                extern int lucas_futex_cap_already_parked(lucas_state_t *, seL4_CPtr);
+                extern int lucas_futex_cap_already_parked(lucas_state_t *, sot_cap_t);
                 if (lucas_futex_cap_already_parked(st, cslot))
                     printf("[futex] BUG · cslot=%lu handed out while STILL PARKED "
                            "(addr=0x%lx, n_threads=%d) · reply caps have collided\n",
@@ -203,17 +206,15 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 sotos_cap_release(st, cslot, "futex/park enqueue-failed");
                 /* DELETE before free.  Every other vka_cspace_free on this
                  * path is reached either because SaveCaller FAILED (the slot is
-                 * empty, so a bare free is right) or after seL4_Send consumed
+                 * empty, so a bare free is right) or after sot_Send consumed
                  * the reply cap (same).  This one is neither: SaveCaller
                  * succeeded just above, nothing was ever sent, so the slot
                  * still holds a live reply capability and returning it to the
                  * allocator hands the next caller a dirty slot -- on which
                  * SaveCaller then fails, turning one full queue into a
                  * permanent inability to park. */
-                cspacepath_t dead;
-                vka_cspace_make_path(st->vka, cslot, &dead);
-                seL4_CNode_Delete(dead.root, dead.capPtr, dead.capDepth);
-                vka_cspace_free(st->vka, cslot);
+                gm_cap_delete(st, cslot);
+                gm_slot_free(st, cslot);
                 return -(int64_t)11;
             }
             sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_FUTEX);
@@ -319,7 +320,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                     printf("[futex] WAKE-vacant streak limit (%d) on slot=%d addr=0x%lx · suspending client (Python pthread stuck)\n",
                            MUSL_VACANT_LIMIT, slot,
                            (unsigned long)addr);
-                    seL4_TCB_Suspend(st->client_tcb);
+                    gt_suspend(st->client_tcb);
                     st->exited    = 1;
                     st->exit_code = 139;   /* SIGSEGV-ish · matches baseline */
                     /* L7 · also stop any leftover pthread children whose
@@ -617,7 +618,7 @@ int64_t lucas_sys_signalfd4(lucas_state_t *st,
     }
 
     fd = -1;
-    for (int i = 3; i < lucas_fd_limit(st); ++i)
+    for (int i = 0; i < lucas_fd_limit(st); ++i)
         if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) { fd = i; break; }
     if (fd < 0) return -(int64_t)24;  /* -EMFILE */
 
@@ -648,7 +649,7 @@ int64_t lucas_sys_eventfd2(lucas_state_t *st,
         return -(int64_t)LX_EINVAL;
 
     int fd = -1;
-    for (int i = 3; i < lucas_fd_limit(st); ++i) {
+    for (int i = 0; i < lucas_fd_limit(st); ++i) {
         if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) { fd = i; break; }
     }
     if (fd < 0) return -(int64_t)24;  /* -EMFILE */
@@ -681,9 +682,7 @@ int lucas_eventfd_readable(const lucas_state_t *st, int fd)
     if (e->kind != LUCAS_FD_EVENTFD) return 0;
     /* Read-only on purpose: a readiness QUERY must not allocate an open file
      * description as a side effect — poll/epoll ask this constantly. */
-    if (e->ofd1 != 0 && e->ofd1 <= LUCAS_MAX_FDS)
-        return (st->ofd_cursor[e->ofd1 - 1] != 0) ? 1 : 0;
-    return (e->cursor != 0) ? 1 : 0;
+    return (*lucas_fd_cursor_peek(st, e) != 0) ? 1 : 0;
 }
 
 /* read(2) on an eventfd.  Contract (man 2 eventfd):
@@ -700,11 +699,13 @@ int64_t lucas_eventfd_read(lucas_state_t *st, lucas_fd_t *e,
     int64_t *cnt = lucas_fd_cursor(st, e);
     uint64_t cur = (uint64_t)*cnt;
     if (cur == 0) {
-        /* No blocking wait here: a sotbox that blocks forever on an empty
-         * eventfd would hold the orchestrator's fault loop.  Report EAGAIN,
-         * which is the truth for the non-blocking case and an honest refusal
-         * for the blocking one — better than parking the whole system. */
-        return -(int64_t)LX_EAGAIN;
+        /* Vacio: EAGAIN sin bloqueo, y si no un park como el de timerfd/signalfd/inotify
+         * (parks.c), que el write que lo llene sirve -- desde esta caja o desde otra que
+         * comparta la descripcion (fork, pidfd_getfd).  Antes era EAGAIN tambien para el
+         * bloqueante, "para no colgar el orquestador": el park no lo cuelga. */
+        if (e->flags & 04000) return -(int64_t)LX_EAGAIN;
+        extern int64_t lucas_fdevent_park(lucas_state_t *, int, int, uint64_t, uint64_t);
+        return lucas_fdevent_park(st, LUCAS_PARK_EVENTFD, (int)(e - st->fds), buf_vaddr, count);
     }
     uint64_t out;
     if (e->flags & LX_EFD_SEMAPHORE) { out = 1; *cnt = (int64_t)(cur - 1); }
@@ -712,6 +713,36 @@ int64_t lucas_eventfd_read(lucas_state_t *st, lucas_fd_t *e,
     if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, &out, sizeof(out)) != 0)
         return -(int64_t)LX_EFAULT;
     return (int64_t)sizeof(uint64_t);
+}
+
+/* El contador `cnt` (la descripcion compartida) acaba de dejar de ser cero: si algun
+ * read() esta parkeado sobre un fd que la nombra, en la caja que sea, se le entrega.
+ * El que parkeo primero (fdevent_wait_seq) cobra, como la cola FIFO de Linux. */
+static void eventfd_serve_parked(int64_t *cnt)
+{
+    extern lucas_state_t *sotbox_get_slot(int);
+    extern int lucas_fdevent_resume(lucas_state_t *, int, int64_t);
+    extern int lucas_park_find(lucas_state_t *, int);
+    for (;;) {
+        if (*cnt == 0) return;
+        lucas_state_t *best = NULL;
+        for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
+            lucas_state_t *o = sotbox_get_slot(s);
+            if (!o || o->exited || o->fdevent_wait_fd < 0 || o->fdevent_wait_fd >= LUCAS_MAX_FDS) continue;
+            lucas_fd_t *oe = &o->fds[o->fdevent_wait_fd];
+            if (oe->kind != LUCAS_FD_EVENTFD || lucas_fd_cursor(o, oe) != cnt) continue;
+            if (lucas_park_find(o, LUCAS_PARK_EVENTFD) < 0) continue;
+            if (!best || o->fdevent_wait_seq < best->fdevent_wait_seq) best = o;
+        }
+        if (!best) return;
+        lucas_fd_t *be = &best->fds[best->fdevent_wait_fd];
+        uint64_t cur = (uint64_t)*cnt, out;
+        if (be->flags & LX_EFD_SEMAPHORE) { out = 1; *cnt = (int64_t)(cur - 1); }
+        else                              { out = cur; *cnt = 0; }
+        int64_t rc = lucas_copy_to_client(best, (uintptr_t)best->fdevent_wait_buf_vaddr, &out, sizeof(out)) == 0
+                   ? (int64_t)sizeof(uint64_t) : -(int64_t)LX_EFAULT;
+        if (!lucas_fdevent_resume(best, LUCAS_PARK_EVENTFD, rc)) return;
+    }
 }
 
 /* write(2) on an eventfd.  Contract:
@@ -732,6 +763,11 @@ int64_t lucas_eventfd_write(lucas_state_t *st, lucas_fd_t *e,
     uint64_t cur = (uint64_t)*cnt;
     if (add > 0xFFFFFFFFFFFFFFFEULL - cur) return -(int64_t)LX_EAGAIN;
     *cnt = (int64_t)(cur + add);
+    if (add) {
+        eventfd_serve_parked(cnt);                   /* un read() bloqueado sobre esta descripcion */
+        extern void iomux_check_epoll_waiters(void *), iomux_check_poll_waiters(void *), iomux_check_select_waiters(void *);
+        iomux_check_poll_waiters(NULL); iomux_check_epoll_waiters(NULL); iomux_check_select_waiters(NULL);
+    }
     return (int64_t)sizeof(uint64_t);
 }
 
@@ -902,6 +938,7 @@ int64_t lucas_sys_ftruncate(lucas_state_t *st,
                                          (int64_t)length);
         lucas_set_current_caller(NULL);
         if (rc == 0 && (int64_t)length >= 0) *lucas_fd_cursor(st, e) = 0;  /* O_TRUNC resets cursor */
+        if (rc == 0 && e->fd_path[0]) { extern void lucas_inotify_modified(const char *); lucas_inotify_modified(e->fd_path); }
         /* Un mapeo del archivo deja de nombrar lo que nombraba a partir del
          * nuevo tamaño: mas alla del fin no hay datos viejos, hay cero (o
          * SIGBUS).  Sin este aviso el MAP_SHARED seguia sirviendo los bytes de
@@ -951,7 +988,30 @@ int64_t lucas_sys_fallocate(lucas_state_t *st,
                (unsigned long)fd, (unsigned long)size, pid);
         return 0;
     }
-    return 0;   /* non-memfd · success-silently */
+    /* Archivo comun: posix_fallocate AGRANDA el archivo (salvo KEEP_SIZE, bit 0).
+     * apk extrae todo archivo de mas de 128 KiB con posix_fallocate + mmap
+     * MAP_SHARED + memcpy; devolviendo 0 sin agrandar, el mmap veia tamaño 0, no
+     * respaldaba ninguna pagina y `apk add` moria con SIGSEGV en la primera
+     * biblioteca grande (libonig de jq). */
+    if (fd < LUCAS_MAX_FDS && !(mode & 1)) {
+        lucas_fd_t *e = &st->fds[fd];
+        if (e->kind == LUCAS_FD_VFS && e->mount && e->mount->ops->truncate &&
+            e->mount->ops->fstat) {
+            struct lx_stat sb;
+            memset(&sb, 0, sizeof(sb));
+            if (e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb) == 0 &&
+                (uint64_t)sb.st_size < size) {
+                lucas_set_current_caller(st);
+                int rc = e->mount->ops->truncate(e->mount->backend_state, e->handle,
+                                                 (int64_t)size);
+                lucas_set_current_caller(NULL);
+                printf("[fallocate] fd=%lu %lu -> %lu · rc=%d\n", (unsigned long)fd,
+                       (unsigned long)sb.st_size, (unsigned long)size, rc);
+                return (rc < 0) ? (int64_t)rc : 0;
+            }
+        }
+    }
+    return 0;
 }
 
 /* get_robust_list(pid, head_ptr, len_ptr) → write the stored head/len back
@@ -988,12 +1048,22 @@ int64_t lucas_sys_getgroups(lucas_state_t *st,
     /* root(0) bin(1) daemon(2) sys(3) adm(4) disk(6) wheel(10) floppy(11)
      * dialout(20) tape(26) video(27) — Alpine root's group set. */
     static const uint32_t ROOT_GROUPS[] = { 0,1,2,3,4,6,10,11,20,26,27 };
-    int n = lucas_persona_uid0(st)
-            ? (int)(sizeof(ROOT_GROUPS) / sizeof(ROOT_GROUPS[0])) : 0;
+    /* Tras un pivot lateral la sesion es la de un usuario comun (deploy@): su
+     * grupo primario, como el `id` de un login real.  Fuera de toda sesion, el
+     * 1000 de siempre sin grupos suplementarios. */
+    extern uint32_t lucas_persona_guest_gid(lucas_state_t *);
+    uint32_t login[LUCAS_PERSONA_LOGIN_GROUPS];
+    int root = lucas_persona_uid0(st), nl = 0;
+    if (!root && st->cow_session != 0) {
+        nl = lucas_persona_session_groups(st->cow_session, login, LUCAS_PERSONA_LOGIN_GROUPS);
+        if (nl == 0) { login[0] = lucas_persona_guest_gid(st); nl = 1; }
+    }
+    const uint32_t *set = root ? ROOT_GROUPS : login;
+    int n = root ? (int)(sizeof(ROOT_GROUPS) / sizeof(ROOT_GROUPS[0])) : nl;
     if (size == 0) return n;                       /* query the count */
     if ((int)size < n) return -(int64_t)LX_EINVAL;
     if (n > 0 && list_vaddr) {
-        if (lucas_copy_to_client(st, (uintptr_t)list_vaddr, ROOT_GROUPS,
+        if (lucas_copy_to_client(st, (uintptr_t)list_vaddr, set,
                                  (size_t)n * sizeof(uint32_t)) != 0)
             return -(int64_t)LX_EFAULT;
     }
@@ -1181,12 +1251,32 @@ int64_t lucas_sys_getrusage(lucas_state_t *st,
                              uint64_t who, uint64_t usage_vaddr,
                              uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)who; (void)_2; (void)_3; (void)_4; (void)_5;
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    /* RUSAGE_SELF 0 · RUSAGE_CHILDREN -1 · RUSAGE_THREAD 1.  ru_utime es el tiempo de
+     * usuario que el kernel cuenta por hilo y ru_stime lo que orch tardo en servir las
+     * faltas (jobctl.c: la misma cuenta que times(), clock_gettime(CPUTIME) y
+     * /proc/pid/stat).  THREAD es lo del hilo que pregunta.  El resto de los campos
+     * (faltas, cambios de contexto, maxrss) siguen en cero. */
+    const int64_t w = (int64_t)(int32_t)who;
+    if (w != 0 && w != -1 && w != 1) return -(int64_t)LX_EINVAL;
     if (!usage_vaddr) return -(int64_t)LX_EFAULT;
-    uint8_t zero[144];
-    for (size_t i = 0; i < sizeof(zero); ++i) zero[i] = 0;
-    if (lucas_copy_to_client(st, (uintptr_t)usage_vaddr,
-                              zero, sizeof(zero)) != 0)
+    extern int64_t lucas_cpu_user_ns(const lucas_state_t *);
+    extern int64_t lucas_cpu_sys_ns(const lucas_state_t *);
+    extern int64_t lucas_cpu_thread_ns(const lucas_state_t *, sot_cap_t);
+    int64_t ut, stm;
+    if (w == -1)     { ut = st->cpu_children_ns; stm = st->cpu_children_sys_ns; }
+    else if (w == 1) {   /* el hilo: usuario del kernel + su sistema (jobctl.c lo da junto; aca se reparte) */
+        sot_cap_t t = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+        int64_t all = lucas_cpu_thread_ns(st, t);
+        stm = (t == st->client_tcb) ? st->cpu_sys_main_ns : 0;
+        if (t != st->client_tcb) for (int i = 0; i < LUCAS_MAX_THREADS; ++i) if (st->thread_list[i].tcb == t) { stm = st->thread_list[i].cpu_sys_ns; break; }
+        ut = all - stm;
+    }
+    else             { ut = lucas_cpu_user_ns(st); stm = lucas_cpu_sys_ns(st); }
+    int64_t ru[18]; for (size_t i = 0; i < sizeof(ru) / sizeof(ru[0]); ++i) ru[i] = 0;
+    ru[0] = ut / 1000000000LL;  ru[1] = (ut % 1000000000LL) / 1000;    /* ru_utime {sec, usec} */
+    ru[2] = stm / 1000000000LL; ru[3] = (stm % 1000000000LL) / 1000;   /* ru_stime */
+    if (lucas_copy_to_client(st, (uintptr_t)usage_vaddr, ru, sizeof(ru)) != 0)
         return -(int64_t)LX_EFAULT;
     return 0;
 }

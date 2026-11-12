@@ -27,7 +27,7 @@ extern int sotfs_mount_make_root(const char *name);
 
 static int g_root = 0;
 static int route_root(void) {
-    /* orch is single-threaded (guest syscalls serialize through the seL4 fault
+    /* orch is single-threaded (guest syscalls serialize through the sotKernel fault
      * loop), so this check-then-set lazy init needs no mutex. */
     if (g_root <= 0) g_root = sotfs_mount_make_root("tier2_routes");
     return g_root;
@@ -141,6 +141,18 @@ int64_t lucas_sotfs_route_read(uint32_t session, const char *path,
     return (int64_t)rd;
 }
 
+/* chmod de un archivo de ruta: solo los permisos, el tipo queda. */
+int lucas_sotfs_route_chmod(uint32_t session, const char *path, uint32_t mode) {
+    if (session == 0 || !path) return -2;
+    if (!lucas_sotfs_route_has(session, path)) return -2;
+    sotfs_graph_t *g = backends_sotfs_get_graph();
+    int id = g ? route_inode(session, path) : 0;
+    if (id == 0) return -2;
+    sotfs_inode_t *in = &g->inodes[id - 1];
+    in->mode = (in->mode & ~07777u) | (mode & 07777u);
+    return 0;
+}
+
 int lucas_sotfs_route_stat(uint32_t session, const char *path, struct lx_stat *out) {
     if (session == 0 || !path || !out) return -2;
     if (!lucas_sotfs_route_has(session, path)) return -2;
@@ -155,11 +167,17 @@ int lucas_sotfs_route_stat(uint32_t session, const char *path, struct lx_stat *o
      * st_blocks (int64_t), st_nlink (uint64_t), st_dev (uint64_t),
      * st_ino (uint64_t), st_mtime (uint64_t), st_atime (uint64_t),
      * st_ctime (uint64_t) — all direct fields, no nested tv_sec. */
-    out->st_mode    = in->mode ? in->mode : 0100644u;
+    /* el TIPO sale del inodo: `mode` guarda solo los permisos para un directorio creado por mkdir (0755), y sin
+     * S_IFDIR `ls` lo mostraba como "?rwxr-xr-x" y un open(O_CREAT) adentro daba ENOTDIR -- `mkdir -p /root/.ssh`
+     * seguido de `>> /root/.ssh/authorized_keys` fallaba (medido en la sesion de pentest) */
+    uint32_t perm = in->mode ? in->mode : 0644u;
+    if ((perm & 0170000u) == 0) perm |= (in->kind == SOTFS_KIND_DIR) ? 0040000u : 0100000u;
+    out->st_mode    = perm;
+    if (in->kind == SOTFS_KIND_DIR) out->st_nlink = 2;
     out->st_size    = (int64_t)in->size;
     out->st_blksize = 4096;
     out->st_blocks  = ((int64_t)in->size + 511) / 512;
-    out->st_nlink   = 1;
+    if (out->st_nlink == 0) out->st_nlink = 1;
     out->st_dev     = 1;
     out->st_ino     = (uint64_t)id + 300000u;
     out->st_mtime   = (uint64_t)in->mtime_sec;
@@ -223,4 +241,58 @@ int lucas_sotfs_route_list_children(uint32_t session, const char *dirpath,
         count++;
     }
     return count;
+}
+
+/* rename dentro de la ruta de la sesion: las entradas son planas (una clave por
+ * ruta completa), asi que mover un ARCHIVO es renombrar su clave; si el destino
+ * existe se reemplaza, como rename(2).  Un directorio arrastraria todas las
+ * claves de sus hijos: -EXDEV, y mv cae a copiar+borrar como entre montajes.
+ * Sin esto pip moria en el os.replace de su cache (/root/.cache) con EROFS y
+ * el retry que lo envuelve dejaba la instalacion colgada. */
+int lucas_sotfs_route_rename(uint32_t session, const char *oldp, const char *newp) {
+    if (session == 0 || !oldp || !newp) return -2;
+    if (!lucas_sotfs_route_has(session, oldp)) return -2;
+    sotfs_graph_t *g = backends_sotfs_get_graph();
+    if (!g) return -2;
+    int root = route_root();
+    int id = route_inode(session, oldp);
+    if (id <= 0) return -2;
+    if (g->inodes[id - 1].kind == SOTFS_KIND_DIR) return -18;   /* -EXDEV */
+    if (lucas_sotfs_route_has(session, newp)) {
+        int nid = route_inode(session, newp);
+        if (nid > 0 && g->inodes[nid - 1].kind == SOTFS_KIND_DIR) return -21; /* -EISDIR */
+        (void)lucas_sotfs_route_unlink(session, newp);
+    }
+    char ok[256], nk[256];
+    if (route_key(session, oldp, ok, sizeof(ok)) != 0) return -22;
+    if (route_key(session, newp, nk, sizeof(nk)) != 0) return -36;  /* -ENAMETOOLONG */
+    int rc = sotfs_rewrite_rename(g, root, ok, root, nk);
+    return rc == 0 ? 0 : -5;
+}
+
+/* truncate de un archivo de la ruta de la sesion, cobrando/devolviendo la
+ * diferencia contra la cuota igual que route_write.  No existia: ftruncate y
+ * O_TRUNC sobre /root/x devolvian exito sin tocar nada, y un `echo corto > x`
+ * sobre un x mas largo dejaba la cola vieja. */
+int lucas_sotfs_route_truncate(uint32_t session, const char *path, int64_t newlen) {
+    if (session == 0 || !path) return -22;
+    if (newlen < 0) return -22;
+    if (newlen > (int64_t)UINT32_MAX) return -27;   /* -EFBIG */
+    sotfs_graph_t *g = backends_sotfs_get_graph();
+    if (!g) return -5;
+    int id = route_inode(session, path);
+    if (id == 0 || !lucas_sotfs_session_visible(id, session)) return -2;
+    uint32_t old_size = (uint32_t)g->inodes[id - 1].size;
+    uint32_t nl = (uint32_t)newlen;
+    if (nl > old_size) {
+        int crc = lucas_sotfs_session_charge(session, nl - old_size);
+        if (crc != 0) return crc;
+    }
+    int rc = sotfs_file_truncate(g, id, nl);
+    if (rc < 0) {
+        if (nl > old_size) lucas_sotfs_session_uncharge(session, nl - old_size);
+        return -5;
+    }
+    if (nl < old_size) lucas_sotfs_session_uncharge(session, old_size - nl);
+    return 0;
 }

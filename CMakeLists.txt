@@ -1,9 +1,12 @@
 cmake_minimum_required(VERSION 3.16.0)
-project(sotOs NONE)
+project(sotOs C ASM)
 
-# Loaded via -C settings.cmake by init-build.sh; reload here so direct cmake
-# invocations also see the kernel/platform selection.
-include(settings.cmake)
+# Options sotOs's own code takes (the justfile sets them with -D).
+set(KernelLucAsTrace   OFF CACHE BOOL "Enable verbose LucAs kernel-side tracing for the Python text range")
+set(KernelLucAsFsTrace OFF CACHE BOOL "Enable verbose LucAs fs syscall tracing")
+set(KernelLucAsMPK     OFF CACHE BOOL "Enable Intel MPK (OBSD-eta)")
+set(LibLwip            ON  CACHE BOOL "")
+set(LWIP_PATH "${CMAKE_CURRENT_LIST_DIR}/external/lwip" CACHE STRING "")
 
 # sotOs PY7 · propagate KernelLucAsTrace (see settings.cmake) into the kernel
 # compile.  Must run before all.cmake adds the kernel subdirectory, otherwise
@@ -38,7 +41,7 @@ endif()
 # build if you need the residual fault-round-trip directly.
 #
 #   cmake -DT5ElideWriteRegs=ON ..   → T5_ELIDE_WRITEREGS: skip WriteRegisters; use
-#                                        the seL4 fault-reply IPC path instead.
+#                                        the sotKernel fault-reply IPC path instead.
 #                                        Delta (baseline − this) ≈ WriteRegisters cost.
 #   cmake -DT5ElideDispatch=ON ..    → T5_ELIDE_DISPATCH: skip lucas_dispatch_call;
 #                                        stub fp_ret=1.
@@ -52,23 +55,29 @@ if(T5ElideDispatch)
     message(STATUS "T5 measurement: T5_ELIDE_DISPATCH ON (dispatch elided · bench is garbage)")
 endif()
 
-# Canonical seL4 build composition. all.cmake:
-#   - sets CMAKE_MODULE_PATH (helpers/, projects/musllibc)
-#   - find_file(KERNEL_PATH kernel ...) and add_subdirectory(kernel)
-#   - add_subdirectory(elfloader-tool)
-#   - find_package(musllibc REQUIRED) + musllibc_set_environment_flags()
-#   - add_subdirectory(libsel4)
-#   - file(GLOB projects/*/CMakeLists.txt) and add_subdirectory each
-#
-# Our user code lives in src/, exposed to projects.cmake as projects/sotOs/
-# via symlink. Sort order: musllibc, seL4_libs, sotOs, util_libs.
-# CMake resolves target_link_libraries at link time, so projects/util_libs
-# coming after projects/sotOs in the GLOB is fine.
-include(tools/cmake-tool/all.cmake)
+# The compile and link environment, the C library, and the runtime.
+include(cmake/environment.cmake)
+include(cmake/musl.cmake)
+include(cmake/cpio.cmake)
+add_subdirectory(sotkernel/rt projects/sotrt)
 
-# Compose the boot image AFTER projects/* have been processed and all
-# executables are defined. DeclareRootserver bundles them into the image.
-include(tools/cmake-tool/helpers/rootserver.cmake)
-DeclareRootserver(sotOs-root)
+# sotOs's own programs and libraries (the binary directory keeps the name the scripts know)
+add_subdirectory(src projects/sotOs)
+
+# The images: the root task is an ELF module for sotKernel, entered at _sot_start (src/root/start.S) ...
+set_property(TARGET sotOs-root APPEND_STRING PROPERTY LINK_FLAGS
+             " -Wl,-T ${CMAKE_SOURCE_DIR}/sotkernel/rt/root.lds -Wl,-e_sot_start ")
+add_custom_target(sotk_root_image ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/images
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:sotOs-root> ${CMAKE_BINARY_DIR}/images/sotk-root.elf
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:sotOs-root> ${CMAKE_BINARY_DIR}/images/sotOs-root-image-x86_64-pc99
+    DEPENDS sotOs-root)
+# ...and the kernel itself, under the name every gate boots (production table sizes: see sotkernel/tools/sotk_image.sh;
+# SOTK_PRODUCTION=1: no ring-3 self-tests in ring 0, K3 in docs/hardening.md)
+add_custom_target(sotk_kernel_image ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/images
+    COMMAND ${CMAKE_COMMAND} -E env SOTK_MEM_PAGES=524288 SOTK_MAX_CAPS=262144 SOTK_ARENA_MAX=1024 SOTK_ROOT_SLOTS=131072 SOTK_EXTRA=-DROOT_WAIT_FOREVER SOTK_PRODUCTION=1
+            bash ${CMAKE_SOURCE_DIR}/sotkernel/tools/build_kernel.sh ${CMAKE_BINARY_DIR}/images/kernel-x86_64-pc99
+    VERBATIM)
 
 # Final image lives at build/images/sotOs-image-x86_64-pc99

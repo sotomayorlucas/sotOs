@@ -60,4 +60,10 @@ void lucas_capture_privop(struct lucas_state *st, unsigned int sysno);
  * answer -ESRCH for a pid that is not there instead of -EPERM, which would be
  * a process-existence oracle. */
 int lucas_pid_visible(int pid);
+
+/* Aviso de instalacion de persistencia (printf, AUDIT, anomalias, sottrace)
+ * para un camino que path_matcher marca.  `via` dice por donde entro
+ * ("openat", "rename").  Definida en handlers_fs.c. */
+void lucas_persistence_install_emit(struct lucas_state *st, const char *path,
+                                    const char *via);
 #endif

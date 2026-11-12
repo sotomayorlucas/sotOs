@@ -1,6 +1,7 @@
 /* daVE · KUSER_SHARED_DATA · el porque esta en kuser.h */
 #include "kuser.h"
 #include "../nt_table.h"
+#include "tz.h"
 #include <string.h>
 
 /* KSYSTEM_TIME · `{ ULONG LowPart; LONG High1Time; LONG High2Time; }`.
@@ -50,7 +51,8 @@ uint32_t dave_kuser_write(dave_io_ctx_t *c, uint64_t base)
     put32(pg + 0x004, DAVE_KUSER_TICK_MULT);        /* TickCountMultiplier */
     put_ksystime(pg + 0x008, up);                   /* InterruptTime       */
     put_ksystime(pg + 0x014, now);                  /* SystemTime          */
-    put_ksystime(pg + 0x020, 0);                    /* TimeZoneBias · UTC  */
+    /* TimeZoneBias · la zona de la caja (tz.h), en 100 ns: UTC sin persona */
+    put_ksystime(pg + 0x020, (uint64_t)((int64_t)dave_tz_at(c->tz_index)->bias * 600000000ll));
     /* TickCount · la MISMA magnitud que InterruptTime, en otra unidad.  Si
      * salieran de dos sitios se separarian, y una maquina cuyo contador de
      * ticks no cuadra con su tiempo de interrupcion no existe. */
@@ -95,13 +97,11 @@ uint32_t dave_kuser_write(dave_io_ctx_t *c, uint64_t base)
     put32(pg + 0x3c0, c->n_processors);             /* ActiveProcessorCount */
     pg[0x3c4] = 1;                                  /* ActiveGroupCount    */
 
-    /* `NumberOfPhysicalPages` @0x2e8 queda en CERO, y es una DIVERGENCIA
-     * anotada: daVE no modela la memoria fisica de la maquina —su arena es
-     * por caja— y un numero inventado aqui seria indistinguible de una
-     * medicion para quien lo lea.  Es justo el dato que mira un anti-sandbox,
-     * asi que el dia que daVE tenga una respuesta honesta va aqui.
-     *
-     * `XState` @0x3d8 tambien en cero · sin caracteristicas extendidas
+    /* `NumberOfPhysicalPages` @0x2e8 · la MISMA cuenta que SystemBasicInformation (c->ram_total): la de la maquina, que orch mide
+     * (orch_ram_total_bytes), o la que declara la politica.  Iba en cero «hasta tener una respuesta honesta»: la respuesta honesta
+     * es la que /proc/meminfo de lucAs ya da. */
+    put32(pg + 0x2e8, (uint32_t)(c->ram_total >> 12));
+    /* `XState` @0x3d8 tambien en cero · sin caracteristicas extendidas
      * habilitadas, que es literalmente cierto en esta caja. */
 
     if (c->mem.write(c->mem.user, base, pg, sizeof(pg)) != 0)

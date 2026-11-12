@@ -93,6 +93,9 @@ int persona_parse(const char *text, uint32_t len, Persona *out)
 
         if (sec == SEC_ROOT) {
             if      (s_eq(k, "name"))          s_cpy(out->name, v, PERSONA_STR_MAX);
+            else if (s_eq(k, "os"))            s_cpy(out->os, v, PERSONA_STR_MAX);
+            else if (s_eq(k, "distro"))        s_cpy(out->distro, v, PERSONA_STR_MAX);
+            else if (s_eq(k, "timezone"))      s_cpy(out->timezone, v, PERSONA_STR_MAX);
             else if (s_eq(k, "hostname"))      s_cpy(out->hostname, v, PERSONA_STR_MAX);
             else if (s_eq(k, "user"))          s_cpy(out->user, v, PERSONA_STR_MAX);
             else if (s_eq(k, "home"))          s_cpy(out->home, v, PERSONA_STR_MAX);
@@ -131,6 +134,18 @@ int persona_parse(const char *text, uint32_t len, Persona *out)
             else if (s_eq(k, "mtime")) f->mtime = num;
             else if (s_eq(k, "size"))  f->size = num;
         }
+    }
+    return 0;
+}
+
+int persona_is_decoy(const Persona *p, const char *path)
+{
+    if (!p || !path) return 0;
+    for (int i = 0; i < p->n_decoy && i < PERSONA_MAX_DECOYS; ++i) {
+        const char *d = p->decoy[i].path;
+        int k = 0;
+        while (d[k] && d[k] == path[k]) ++k;
+        if (d[0] && d[k] == 0 && path[k] == 0) return 1;
     }
     return 0;
 }

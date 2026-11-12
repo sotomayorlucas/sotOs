@@ -10,7 +10,7 @@
 #include "readline.h"
 #include "history.h"
 
-static seL4_Word mrs[512];
+static sot_word_t mrs[512];
 static unsigned calls, yields, consumed, input_length;
 static unsigned char input[8192];
 static int fixture;
@@ -26,33 +26,33 @@ hex(const char *s)
 		printf("%02x", (unsigned char)*s);
 }
 
-seL4_Word
-seL4_GetMR(int i)
+sot_word_t
+sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 512);
 	return mrs[i];
 }
 
 void
-seL4_SetMR(int i, seL4_Word v)
+sot_SetMR(int i, sot_word_t v)
 {
 	assert(i >= 0 && i < 512);
 	mrs[i] = v;
 }
 
 void
-seL4_Yield(void)
+sot_Yield(void)
 {
 	yields++;
 }
 
-seL4_MessageInfo_t
-seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
+sot_MessageInfo_t
+sot_Call(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(ep == 54 || ep == 0);
 	assert(info.label == ORCH_OP_SOTFS_LS);
 	assert(
-	    info.length == sizeof(orch_sotfs_path_req_t) / sizeof(seL4_Word));
+	    info.length == sizeof(orch_sotfs_path_req_t) / sizeof(sot_word_t));
 	orch_sotfs_path_req_t req;
 	memcpy(&req, mrs, sizeof(req));
 	assert(memchr(req.path, 0, sizeof(req.path)));
@@ -86,8 +86,8 @@ seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
 	if (fixture == 3)
 		memset(&reply, 0xff, sizeof(reply));
 	memcpy(mrs, &reply, sizeof(reply));
-	size_t words = sizeof(reply) / sizeof(seL4_Word);
-	return seL4_MessageInfo_new(37,
+	size_t words = sizeof(reply) / sizeof(sot_word_t);
+	return sot_MessageInfo_new(37,
 	    0,
 	    0,
 	    fixture == 4       ? 0

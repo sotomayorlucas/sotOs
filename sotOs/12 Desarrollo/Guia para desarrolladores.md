@@ -92,7 +92,7 @@ int dave_mi_register(void) {
 | Invariante | Dónde | Qué pasa si lo rompés |
 |---|---|---|
 | `I_vad` (regiones ordenadas sin solape) | `dave/vm/vad.c` | `VirtualQuery` miente |
-| `I_map` (reservas vivas rastreadas) | `dave/vm/mapper_sel4.c` | cspace agotado / páginas huérfanas |
+| `I_map` (reservas vivas rastreadas) | `dave/vm/mapper_sot.c` | cspace agotado / páginas huérfanas |
 | `I_export` (tabla ordenada) | `dave/nt/module.c` | búsqueda binaria falla |
 | `I_wal` (frames append-only + crc) | `src/sotfs/wal.c` | replay corrupto |
 | atomicidad de `WaitAll` | `dave/nt/object.c` | interbloqueo «se cuelga a veces» |

@@ -10,7 +10,7 @@
  * The PR 8 baseline ships a single demo-tick.timer fixture · 30 s
  * interval pointing at demo-noop.service · which fires once during the
  * smoke window (~35 s after boot, well inside the 120 s smoke timeout).
- * The fire event reaches sotinit via seL4_Call(g_sotinit_ep,
+ * The fire event reaches sotinit via sot_Call(g_sotinit_ep,
  * SOTINIT_OP_ACTIVATE) and the operator-visible evidence is the
  * "[sotcron] fire demo-tick.timer · target=demo-noop.service" line.
  *

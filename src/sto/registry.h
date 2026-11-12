@@ -46,6 +46,13 @@ typedef struct {
     size_t   count;
 } sto_obj_set_t;
 
+/* v4 · contenido en ETAPA: la escritura es privada de la tx hasta COMMIT (ni otra tx ni el almacen la ven antes). */
+typedef struct {
+    uint64_t obj_id;
+    uint8_t  n;                          /* palabras de contenido: 1..STO_OBJ_WORDS */
+    uint64_t w[STO_OBJ_WORDS];
+} sto_staged_t;
+
 typedef struct {
     uint64_t          tx_id;
     uint64_t          owner_badge;
@@ -55,7 +62,51 @@ typedef struct {
     /* New in v3: wrapped caps owned by this tx, tracked for O(1)-ish sweep. */
     sto_wrapped_id_t  wrapped_caps[STO_MAX_WRAPPED_PER_TX];
     size_t            wrapped_count;
+    /* New in v4 */
+    sto_staged_t      staged[STO_MAX_VAL_PER_TX];
+    size_t            staged_count;
 } sto_transaction_t;
+
+/* v4 · el almacen: lo CONFIRMADO.  `version` es el commit_seq de la tx que lo escribio por ultima vez (0 = nunca). */
+typedef struct {
+    uint64_t obj_id;
+    uint64_t version;
+    bool     live;                       /* false = slot libre (o un objeto que un UNDO borro) */
+    uint8_t  n;
+    uint64_t w[STO_OBJ_WORDS];
+} sto_obj_t;
+
+/* Una vista de un objeto, para GET. */
+typedef struct {
+    bool     exists;
+    uint64_t version;                    /* la CONFIRMADA (0 si no existe) */
+    uint8_t  n;
+    uint64_t w[STO_OBJ_WORDS];
+} sto_obj_view_t;
+
+/* v4 · el historial de lo confirmado con contenido: la imagen ANTERIOR y la POSTERIOR de cada objeto.  Es lo que hace
+ * posible deshacer: sin imagen anterior no hay a que volver. */
+typedef struct {
+    uint64_t obj_id;
+    bool     had_before;
+    uint64_t bver;                       /* la version que tenia la imagen anterior: deshacer la RESTAURA, para que deshacer en orden funcione */
+    uint8_t  bn;
+    uint64_t bw[STO_OBJ_WORDS];
+    bool     has_after;
+    uint8_t  an;
+    uint64_t aw[STO_OBJ_WORDS];
+} sto_hist_obj_t;
+
+typedef struct {
+    uint64_t       tx_id;
+    uint64_t       seq;                  /* commit_seq que esta tx dejo en cada objeto que escribio */
+    uint64_t       owner_badge;
+    bool           undone;               /* otra tx la deshizo */
+    bool           is_undo;              /* ella misma es un deshacer */
+    uint64_t       link;                 /* is_undo: la tx que deshizo · undone: el deshacer que la deshizo */
+    size_t         nobj;
+    sto_hist_obj_t objs[STO_MAX_VAL_PER_TX];
+} sto_hist_t;
 
 typedef struct {
     uint64_t       tx_id;
@@ -83,6 +134,13 @@ typedef struct sto_registry {
     /* New in v3 */
     sto_wrapped_cap_t   wrapped_pool[STO_MAX_WRAPPED_CAPS];
     sto_wrapped_id_t    next_wrapped_id;  /* monotone, starts at 1 */
+
+    /* New in v4: el plano de datos */
+    sto_obj_t           objects[STO_MAX_OBJECTS];
+    uint64_t            commit_seq;       /* monotono; 0 = todavia no se confirmo nada con contenido */
+    sto_hist_t          history[STO_MAX_HISTORY];   /* anillo: se olvida la mas vieja al llenarse */
+    size_t              hist_next;        /* donde va la proxima */
+    size_t              hist_count;
 } sto_registry_t;
 
 /* === Existing API (v2) === */
@@ -128,5 +186,39 @@ void sto_registry_sweep_wrapped(sto_registry_t *r, sto_transaction_t *tx);
 void sto_registry_sweep_wrapped_by_mode(sto_registry_t *r,
                                          sto_transaction_t *tx,
                                          enum sto_cap_mode mode);
+
+/* === v4 · plano de datos ===
+ *
+ * Es ADITIVO: READ/STAGE de v3 (rastreo de conjuntos, sin contenido) y la validacion OCC contra el commit_log no cambian.
+ * Una tx que solo usa v3 no deja nada en el almacen ni en el historial. */
+
+/* Deja en etapa `n` palabras (1..STO_OBJ_WORDS) para `obj_id`; escribir dos veces el mismo objeto reemplaza lo anterior.
+ * STO_QUOTA si la tx ya tiene STO_MAX_VAL_PER_TX objetos con contenido (o 32 en su write set), STO_PROTOCOL si n es invalido. */
+int  sto_registry_put(sto_registry_t *r, sto_transaction_t *tx, uint64_t obj_id, unsigned n, const uint64_t *w);
+
+/* Lee `obj_id` y lo anota en el read set.  Si la tx lo escribio, devuelve LO SUYO (read-your-writes); `version` es siempre la confirmada. */
+int  sto_registry_get(sto_registry_t *r, sto_transaction_t *tx, uint64_t obj_id, sto_obj_view_t *out);
+
+/* Como sto_registry_commit, pero devuelve el commit_seq (0 si la tx no llevaba contenido).  Instala TODO el contenido en etapa o nada:
+ * si el almacen no tiene lugar para los objetos nuevos devuelve STO_QUOTA sin tocar nada. */
+int  sto_registry_commit_ex(sto_registry_t *r, sto_transaction_t *tx, uint64_t *out_seq);
+
+/* El camino que sigue un COMMIT del servidor, en una sola funcion para que las pruebas ejerciten lo mismo: valida contra el commit_log
+ * (si falla, ABORTA la tx y devuelve STO_CONFLICT) y, si pasa, instala (sto_registry_commit_ex). */
+int  sto_registry_commit_checked(sto_registry_t *r, sto_transaction_t *tx, uint64_t *out_seq);
+
+/* Deshace una tx YA confirmada (compensacion): restaura la imagen anterior de cada objeto que escribio.  Exige que sea del mismo dueno
+ * (STO_INVALID_TX si no), que este en el historial y no haya sido deshecha ni sea ella un deshacer (STO_NOT_UNDOABLE), y que NINGUN objeto
+ * haya cambiado desde entonces (compara la version; si cambio, STO_UNDO_CONFLICT y no se toca nada).  Restaura TAMBIEN la version anterior: tras deshacer la tx 2, la 1 vuelve a ser
+ * deshacible.  El deshacer es a su vez una tx
+ * confirmada: entra al commit_log (una tx activa que leyo esos objetos conflictua) y al historial. */
+int  sto_registry_undo(sto_registry_t *r, uint64_t owner_badge, uint64_t target_tx, uint64_t *out_seq);
+
+/* Historial, de la mas nueva (k = 0) a la mas vieja.  NULL fuera de rango. */
+const sto_hist_t *sto_registry_hist_nth(const sto_registry_t *r, size_t k);
+const sto_hist_t *sto_registry_hist_find(const sto_registry_t *r, uint64_t tx_id);
+
+/* El objeto confirmado, o NULL si no existe. */
+const sto_obj_t *sto_registry_obj(const sto_registry_t *r, uint64_t obj_id);
 
 #endif /* SOTOS_STO_REGISTRY_H */

@@ -478,7 +478,7 @@ declare -a CHECKS=(
   # eso SI es el puente roto, que es lo que este chequeo tiene que medir.
   #
   # Aviso para el dia que se ponga intermitente: el aviso viaja por un
-  # seL4_NBSend fire-and-forget (backends_sotnet.c:62). Si el receptor no esta
+  # sot_NBSend fire-and-forget (backends_sotnet.c:62). Si el receptor no esta
   # parado en su Recv, el mensaje se pierde en silencio. El probe corre en el
   # bootstrap de orch, despues de que root resume el proceso anomaly
   # (root/main.c:876) y le entrega BOOTSTRAP (root/main.c:1663), asi que el
@@ -533,7 +533,7 @@ declare -a CHECKS=(
 # COMO SE ELIGE UN ANCLA EN ESTE ARCHIVO, y por que no es una preferencia.
 #
 # El serial tiene dos escritores y nada que los arbitre (docs/known-gaps.md
-# §9g): seL4_DebugPutChar es una syscall POR CARACTER, sin buffer ni lock, y
+# §9g): sot_DebugPutChar es una syscall POR CARACTER, sin buffer ni lock, y
 # cada PD la llama por su cuenta. Medido: ~230 lineas empalmadas por arranque
 # sobre ~85000, estable en cuatro arranques. Una linea puede salir como la
 # cabeza de una y la cola de otra.

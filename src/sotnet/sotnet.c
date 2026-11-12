@@ -35,7 +35,8 @@
 #include <sto_local.h>
 #include <orch/proto.h>
 #include <sotguard/event.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
+#include <sot/ipc.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -48,7 +49,7 @@ static uint64_t g_sg_net_send_ts = 0;
 
 /* sotNet- Phase 2 · anomaly EP accessor (defined in orch/sotbox_table.c,
  * linked into the same orch image as sotnet.c). */
-extern seL4_CPtr orch_get_anomaly_ep(void);
+extern sot_cap_t orch_get_anomaly_ep(void);
 
 /* -------------------------------------------------------------------------
  * sotNet- · STS (Secure Transactional Sockets) Phase 1 counters.
@@ -92,7 +93,7 @@ void     sotnet_inbound_activity_bump(void) { g_inbound_activity++; }
 static sotnet_flow_entry_t g_flows[SOTNET_MAX_FLOWS];
 
 /* -------------------------------------------------------------------------
- * Byte-swap helpers (no <arpa/inet.h> available in seL4 muslc env).
+ * Byte-swap helpers (no <arpa/inet.h> available in sotKernel muslc env).
  * -------------------------------------------------------------------------*/
 static inline uint16_t htons_(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
 static inline uint16_t ntohs_(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
@@ -215,6 +216,10 @@ int sotnet_resolve_gateway(uint32_t gw_ip_be, uint8_t out_mac[6])
 static void handle_arp(const uint8_t *frame, size_t len)
 {
     if (len < 14 + 28) return;
+#ifdef MUT_PKTFUZZ_ARP
+    /* Mutante de tools/pktfuzz-gate.py (H10): un parser que confia en hlen. */
+    if (frame[14 + 4] == 255) *(volatile int *)0 = 0;
+#endif
 
     /* N5 · ARP cache learn hook · feed sender (SHA/SPA) into arp_cache
      * BEFORE the inline reply logic.  Per ARP framing:
@@ -270,6 +275,27 @@ static void handle_arp(const uint8_t *frame, size_t len)
     virtio_net_tx(reply, sizeof(reply));
 }
 
+/* TTL con el que una respuesta de internet PODRIA haber llegado.
+ *
+ * La red de usuario de QEMU (libslirp) no reenvia el paquete del host remoto:
+ * manda el echo por un socket ICMP del host y arma la respuesta de cero, con
+ * TTL 255 (MAXTTL, icmp_reflect).  El TTL de verdad no llega nunca al guest, y
+ * `ping 8.8.8.8` mostraba `ttl=255` — la firma conocida de una VM con NAT de
+ * usuario.  Una respuesta que cruzo aunque sea un router no puede llegar con
+ * 255 (cada salto resta uno), asi que 255 desde fuera de la red local es
+ * siempre ese artefacto, y la regla no toca nada sobre tap/bridge.
+ *
+ * El valor de reemplazo es el de un Linux (TTL inicial 64) a 7-15 saltos,
+ * fijo por destino: ping a un mismo host muestra siempre el mismo TTL, y dos
+ * hosts distintos no comparten uno sospechosamente igual.  Es un valor
+ * verosimil, no medido: el real no se puede conocer desde aca. */
+static uint8_t plausible_remote_ttl(uint32_t src_be)
+{
+    uint32_t h = 2166136261u;                       /* FNV-1a sobre los 4 octetos */
+    for (int i = 0; i < 4; ++i) { h ^= (src_be >> (8 * i)) & 0xFFu; h *= 16777619u; }
+    return (uint8_t)(64u - (7u + h % 9u));          /* 49..57 */
+}
+
 /* -------------------------------------------------------------------------
  * handle_icmp: respond to an ICMP echo request targeted at our IP.
  * -------------------------------------------------------------------------*/
@@ -316,6 +342,19 @@ static void handle_icmp(const uint8_t *frame, size_t len)
         size_t total  = ((size_t)((const uint8_t *)&ip->total_len)[0] << 8) |
                          (size_t)((const uint8_t *)&ip->total_len)[1];
         if (total >= (size_t)ihl + 8 && total < ip_len) ip_len = total;
+        /* 255 desde fuera de nuestra /24 = el TTL que escribe el NAT de usuario
+         * (ver plausible_remote_ttl).  Se corrige en una copia y con la suma de
+         * la cabecera rehecha: una raw de Linux entrega una cabecera valida. */
+        static uint8_t fixed[1514];
+        if (ip->ttl == 255 && ((ip->src ^ g_our_ip) & 0x00FFFFFFu) != 0 &&
+            ip_len <= sizeof(fixed)) {
+            memcpy(fixed, ip_bytes, ip_len);
+            struct ipv4_hdr *fip = (struct ipv4_hdr *)fixed;
+            fip->ttl      = plausible_remote_ttl(ip->src);
+            fip->hdr_csum = 0;
+            fip->hdr_csum = inet_csum(fip, (size_t)ihl);
+            ip_bytes = fixed;
+        }
         if (ip_len > (size_t)ihl) {
             uint8_t src_ip[4];
             src_ip[0] = (uint8_t)(ip->src);
@@ -336,7 +375,7 @@ static void handle_icmp(const uint8_t *frame, size_t len)
     /* Total reply frame size equals incoming frame size. */
     if (len > 1500) return;   /* sanity: virtio_net_tx won't accept > 1500 */
 
-    /* Build reply in a static buffer (avoids large stack alloc in seL4). */
+    /* Build reply in a static buffer (avoids large stack alloc in sotKernel). */
     static uint8_t reply[1514];
     memcpy(reply, frame, len);
 
@@ -399,6 +438,8 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
                     uint16_t src_port_be, const void *data, size_t data_len,
                     uint32_t pid)
 {
+    sot_msg_t _m = {0};
+    uint64_t _len_reply_info = 0;
     /* sotNet- · STS Phase 1 · wrap the send in an STO transaction. */
     sto_local_tx_t tx = sto_local_begin("sotnet:send_udp", "");
 
@@ -453,23 +494,24 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     /* sotNet- Phase 2 · anomaly pre-commit hook.
      * Ask anomaly-ext whether this packet may go to wire.
      * Decisions: 0 = COMMIT (default), 1 = ABORT, 2 = SYNTH (redirect). */
-    seL4_CPtr anomaly_ep = orch_get_anomaly_ep();
+    sot_cap_t anomaly_ep = orch_get_anomaly_ep();
     int decision = 0;
     int promote_tier = 0;   /* reply MR(1) · reply-driven Tier-2 (NO orch_ep callback) */
     if (anomaly_ep != 0) {
-        seL4_SetMR(0, (seL4_Word)pid);
-        seL4_SetMR(1, ANOMALY_EV_NET_PRECOMMIT);
-        seL4_SetMR(2, (seL4_Word)dst_ip_be);
-        seL4_SetMR(3, (seL4_Word)pkt_len);
-        seL4_MessageInfo_t reply_info =
-            seL4_Call(anomaly_ep,
-                      seL4_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 4));
-        seL4_Word rlen = seL4_MessageInfo_get_length(reply_info);
-        if (rlen > 0) decision = (int)seL4_GetMR(0);
-        if (rlen > 1) promote_tier = (int)seL4_GetMR(1);
+        sot_msg_init(&_m, 0);
+        sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)pid));
+        sot_msg_set(&_m, 1, (uint64_t)(ANOMALY_EV_NET_PRECOMMIT));
+        sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)dst_ip_be));
+        sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)pkt_len));
+        _m.label = ORCH_OP_ANOMALY_EVENT;
+        _m.len = 4;
+        sot_msg_call(anomaly_ep, &_m); _len_reply_info = _m.len;
+        sot_word_t rlen = _len_reply_info;
+        if (rlen > 0) decision = (int)sot_msg_get(&_m, 0);
+        if (rlen > 1) promote_tier = (int)sot_msg_get(&_m, 1);
     }
     /* Apply any reply-driven promotion IN-PROCESS (anomaly no longer re-enters
-     * orch via seL4_Call(orch_ep) · that deadlocks from orch-resident sends). */
+     * orch via sot_Call(orch_ep) · that deadlocks from orch-resident sends). */
     if (promote_tier > 0) {
         extern void orch_anomaly_apply_promote(uint32_t pid, int tier);
         orch_anomaly_apply_promote(pid, promote_tier);
@@ -556,6 +598,8 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
 int sotnet_send_raw(uint32_t dst_ip_be, uint8_t protocol,
                     const void *data, size_t data_len, uint32_t pid)
 {
+    sot_msg_t _m = {0};
+    uint64_t _len_reply_info = 0;
     sto_local_tx_t tx = sto_local_begin("sotnet:send_raw", "");
 
     if (data_len > 1400) data_len = 1400;
@@ -585,20 +629,21 @@ int sotnet_send_raw(uint32_t dst_ip_be, uint8_t protocol,
     off += data_len;
     size_t pkt_len = off;
 
-    seL4_CPtr anomaly_ep = orch_get_anomaly_ep();
+    sot_cap_t anomaly_ep = orch_get_anomaly_ep();
     int decision = 0;
     int promote_tier = 0;
     if (anomaly_ep != 0) {
-        seL4_SetMR(0, (seL4_Word)pid);
-        seL4_SetMR(1, ANOMALY_EV_NET_PRECOMMIT);
-        seL4_SetMR(2, (seL4_Word)dst_ip_be);
-        seL4_SetMR(3, (seL4_Word)pkt_len);
-        seL4_MessageInfo_t reply_info =
-            seL4_Call(anomaly_ep,
-                      seL4_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 4));
-        seL4_Word rlen = seL4_MessageInfo_get_length(reply_info);
-        if (rlen > 0) decision = (int)seL4_GetMR(0);
-        if (rlen > 1) promote_tier = (int)seL4_GetMR(1);
+        sot_msg_init(&_m, 0);
+        sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)pid));
+        sot_msg_set(&_m, 1, (uint64_t)(ANOMALY_EV_NET_PRECOMMIT));
+        sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)dst_ip_be));
+        sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)pkt_len));
+        _m.label = ORCH_OP_ANOMALY_EVENT;
+        _m.len = 4;
+        sot_msg_call(anomaly_ep, &_m); _len_reply_info = _m.len;
+        sot_word_t rlen = _len_reply_info;
+        if (rlen > 0) decision = (int)sot_msg_get(&_m, 0);
+        if (rlen > 1) promote_tier = (int)sot_msg_get(&_m, 1);
     }
     if (promote_tier > 0) {
         extern void orch_anomaly_apply_promote(uint32_t pid, int tier);

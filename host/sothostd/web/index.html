@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{CSRF}}">
+<title>sotOs · panel</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/xterm.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <h1>sotOs</h1>
+  <span id="vm-name" class="muted">{{VM}}</span>
+  <span id="state" class="badge" data-state="unknown">…</span>
+  <span id="meta" class="muted"></span>
+  <span id="who" class="badge" data-role="" title="tu identidad (certificado de cliente) y tu rol">…</span>
+</header>
+
+<section id="fleet-panel" aria-label="Flota" hidden>
+  <div class="panel-head">
+    <h2>Flota</h2>
+    <span id="fleet-totals" class="muted"></span>
+    <span id="fleet-msg" role="status" aria-live="polite"></span>
+  </div>
+  <table id="fleet-table" class="dec"></table>
+  <div class="row fleet-forms">
+    <label>Lanzar <input id="launch-count" type="number" min="1" max="64" value="3" size="3" aria-label="cantidad"> desde
+      <select id="launch-tpl" aria-label="plantilla"></select></label>
+    <label>prefijo <input id="launch-prefix" type="text" maxlength="29" size="10" placeholder="(la plantilla)" autocomplete="off" spellcheck="false"></label>
+    <label><input id="launch-start" type="checkbox" checked> arrancarlas</label>
+    <button type="button" id="launch-go">Lanzar</button>
+  </div>
+  <div class="row fleet-forms">
+    <label>Clonar <select id="clone-src" aria-label="origen (detenida)"></select></label>
+    <label>desde <select id="clone-snap" aria-label="snapshot"><option value="">(sin snapshot: solo el disco)</option></select></label>
+    <label>como <input id="clone-name" type="text" maxlength="32" size="14" placeholder="nombre nuevo" autocomplete="off" spellcheck="false"></label>
+    <label><input id="clone-start" type="checkbox" checked> arrancarlo</label>
+    <button type="button" id="clone-go">Clonar</button>
+  </div>
+</section>
+
+<section id="designer-panel" aria-label="Diseñador de personas" hidden>
+  <div class="panel-head">
+    <h2>Diseñador de personas</h2>
+    <span id="dz-state" class="badge">…</span>
+    <span id="dz-msg" role="status" aria-live="polite"></span>
+  </div>
+  <div class="row">
+    <label>Persona <select id="dz-list" aria-label="personas guardadas"></select></label>
+    <button type="button" id="dz-save">Guardar</button>
+    <button type="button" id="dz-del" class="danger">Borrar</button>
+  </div>
+  <div id="dz-form"></div>
+  <ul id="dz-issues" class="dz-issues"></ul>
+  <details><summary>Lo que viaja al invitado (opt/sotos/persona)</summary><pre id="dz-toml" class="mono dz-toml"></pre></details>
+  <div class="row fleet-forms">
+    <label>Lanzar <input id="dz-count" type="number" min="1" max="64" value="1" size="3" aria-label="cantidad"> con esta persona desde
+      <select id="dz-tpl" aria-label="plantilla"></select></label>
+    <label>prefijo <input id="dz-prefix" type="text" maxlength="29" size="12" placeholder="(la persona)" autocomplete="off" spellcheck="false"></label>
+    <button type="button" id="dz-launch">Lanzar</button>
+  </div>
+</section>
+
+<section id="controls" aria-label="Ciclo de vida">
+  <button type="button" data-op="start">Iniciar</button>
+  <button type="button" data-op="start-fresh" title="Recrea el disco desde la imagen dorada: se pierden los snapshots">Iniciar desde cero</button>
+  <button type="button" data-op="pause">Pausar</button>
+  <button type="button" data-op="resume">Reanudar</button>
+  <button type="button" data-op="reset" class="warn">Reiniciar</button>
+  <button type="button" data-op="poweroff" class="warn">Apagar (ACPI)</button>
+  <button type="button" data-op="kill" class="danger">Matar</button>
+  <span id="msg" role="status" aria-live="polite"></span>
+</section>
+
+<main>
+  <section id="console-panel" aria-label="Consola">
+    <div class="panel-head">
+      <h2>Consola</h2>
+      <span><a id="console-text" href="/api/v1/console/text?lines=200" target="_blank" rel="noopener">ver como texto</a> · <span id="console-flag" class="muted"></span></span>
+    </div>
+    <div id="term"></div>
+  </section>
+
+  <aside>
+    <section aria-label="Snapshots">
+      <h2>Snapshots</h2>
+      <div class="row">
+        <input id="snap-tag" type="text" maxlength="64" placeholder="etiqueta (a-z 0-9 _ . -)" autocomplete="off" spellcheck="false">
+        <button type="button" id="snap-save">Guardar</button>
+      </div>
+      <ul id="snaps" class="list"></ul>
+    </section>
+    <section aria-label="Eventos">
+      <h2>Eventos</h2>
+      <ul id="events" class="list mono"></ul>
+    </section>
+  </aside>
+</main>
+
+<section id="tel-panel" aria-label="Telemetría en vivo" hidden>
+  <div class="panel-head">
+    <h2>Telemetría · sottrace</h2>
+    <span><span id="tel-link" class="muted"></span> · <span id="tel-count" class="muted"></span> · <a href="/api/v1/telemetry/stats" target="_blank" rel="noopener">estadísticas</a> · <a href="/api/v1/telemetry/metrics" target="_blank" rel="noopener">métricas</a></span>
+  </div>
+  <div id="tel-stats" class="kv mono"></div>
+  <div class="toolbar">
+    <label>personalidad
+      <select id="tel-os"><option value="">todas</option><option value="L">Linux (lucAs)</option><option value="W">Windows (daVE)</option></select>
+    </label>
+    <label>tipo <select id="tel-kind"><option value="">todos</option></select></label>
+    <label>conexión <input id="tel-conn" type="text" inputmode="numeric" maxlength="5" size="5" placeholder="todas" autocomplete="off"></label>
+    <button type="button" id="tel-pause">Pausar</button>
+    <button type="button" id="tel-clear">Limpiar</button>
+    <span id="tel-tabs" class="tabs"><button type="button" class="on" data-view="events">Eventos</button><button type="button" data-view="tree">Árbol de procesos</button><button type="button" data-view="chain">Cadena causal</button></span>
+  </div>
+  <div id="view-events" class="view scroll">
+    <table class="tel"><thead><tr><th>seq</th><th>hora (host)</th><th>pers</th><th>tipo</th><th>pid</th><th>conn</th><th>id</th><th>detalle</th></tr></thead><tbody id="tel-rows"></tbody></table>
+  </div>
+  <div id="view-tree" class="view scroll" hidden>
+    <div class="muted" id="tel-tree-meta"></div>
+    <svg id="tel-tree" class="graph" width="400" height="120"></svg>
+  </div>
+  <div id="view-chain" class="view scroll" hidden>
+    <svg id="tel-chain" class="graph" width="400" height="120"></svg>
+  </div>
+</section>
+
+<section id="guest-panel" aria-label="Estado del guest" hidden>
+  <div class="panel-head">
+    <h2>Guest · mgmtd (solo lectura)</h2>
+    <span id="guest-link" class="muted"></span>
+  </div>
+  <div id="guest-health" class="kv mono"></div>
+  <div class="tables">
+    <div><h3>Sesiones</h3><table id="t-sessions"></table></div>
+    <div><h3>Procesos</h3><table id="t-processes"></table></div>
+    <div><h3>Cadena de functores (lucAs)</h3><table id="t-chain"></table></div>
+    <div><h3>Cadena de engaño de daVE</h3><table id="t-dave"></table></div>
+    <div><h3>STOs</h3><div id="sto-stats" class="kv mono"></div><table id="t-stos"></table></div>
+  </div>
+</section>
+
+<section id="dec-panel" aria-label="Engaño: cambios transaccionales" hidden>
+  <div class="panel-head">
+    <h2>Engaño · cambios transaccionales</h2>
+    <span id="dec-link" class="muted"></span>
+  </div>
+  <div id="dec-state" class="kv mono"></div>
+  <div class="tables">
+    <div>
+      <h3>Persona de las sesiones nuevas</h3>
+      <div class="row"><select id="dec-persona" aria-label="persona"></select><button type="button" id="dec-persona-apply">Aplicar</button></div>
+      <h3>Egreso del atacante</h3>
+      <div class="row">
+        <select id="dec-egress" aria-label="egreso"><option value="off">off · sin salida real</option><option value="guarded">guarded · deja salir DNS real</option></select>
+        <button type="button" id="dec-egress-apply" class="warn">Aplicar</button>
+      </div>
+      <h3>Nivel de contención de un proceso del atacante</h3>
+      <table id="dec-tiers"></table>
+    </div>
+    <div>
+      <h3>Escenarios</h3>
+      <div class="row">
+        <input id="dec-scn-name" type="text" maxlength="32" placeholder="nombre (a-z 0-9 _ -)" autocomplete="off" spellcheck="false">
+        <button type="button" id="dec-scn-save">Guardar el estado actual</button>
+      </div>
+      <table id="dec-scn"></table>
+    </div>
+  </div>
+  <h3>Cambios confirmados (este arranque del guest)</h3>
+  <table id="dec-hist" class="dec"></table>
+  <h3>Auditoría <span id="dec-audit-flag" class="muted"></span></h3>
+  <table id="dec-audit" class="dec"></table>
+</section>
+
+<dialog id="fleet-confirm" aria-labelledby="fc-title">
+  <h3 id="fc-title"></h3>
+  <p id="fc-text"></p>
+  <p><input id="fc-input" type="text" autocomplete="off" spellcheck="false" aria-label="repeti el nombre para confirmar"></p>
+  <div class="row"><button type="button" id="fc-cancel">Cancelar</button><button type="button" id="fc-ok" class="danger" disabled>Confirmar</button></div>
+</dialog>
+<dialog id="confirm" aria-labelledby="c-title">
+  <h2 id="c-title"></h2>
+  <p id="c-text"></p>
+  <div class="row end">
+    <button type="button" id="c-cancel">Cancelar</button>
+    <button type="button" id="c-ok" class="danger">Confirmar</button>
+  </div>
+</dialog>
+
+<script src="/static/base.js"></script>
+<script src="/static/xterm.js"></script>
+<script src="/static/app.js"></script>
+<script src="/static/telemetry.js"></script>
+<script src="/static/deception.js"></script>
+<script src="/static/fleet.js"></script>
+<script src="/static/designer.js"></script>
+</body>
+</html>

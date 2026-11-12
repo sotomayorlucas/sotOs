@@ -67,6 +67,7 @@ int main(void)
     memset(&C, 0, sizeof(C));
     C.mem.read = g_read; C.mem.write = g_write;
     C.image_name = "muestra.exe";
+    C.n_processors = 8;   /* lo que la politica le pasa a la caja (dave_box.c) · sin esto el PEB escribe 1 */
 
     dave_peb_t P;
     memset(&P, 0, sizeof(P));

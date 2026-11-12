@@ -23,11 +23,10 @@ target_include_directories(sotOs-net-synth PRIVATE
 
 target_link_libraries(sotOs-net-synth
     sotos-string
-    sel4
+    
     muslc
-    sel4muslcsys
-    sel4debug
-    utils
+    sotsys sotrt
+
     bearssl)
 
 # Per-installation SSH credentials (scripts/gen-ssh-creds.sh).  CONFIGURE_DEPENDS

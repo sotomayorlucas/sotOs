@@ -4753,3 +4753,59 @@ página de guarda**. Todo programa que use `PROT_NONE` para aislar un secreto
 través de cualquier syscall que copie desde el usuario.
 
 Arreglado: `sotOs = 0 tells`, el mismo veredicto que Linux real.
+
+### Los números de proceso · pid, grupo y sesión hablaban dos idiomas
+
+`getpid()`, `fork()`, `wait4()` y `kill()` le hablan al invitado en el espacio de **pantalla** (`display_pid`: el
+que no delata una caja que arranca en el pid 1). Pero `getpgrp()`, `getpgid()`, `getsid()` y `setsid()` devolvían lo
+que procd guarda —un pid de **procd**, otro contador— tal cual, y `setpgid/getpgid/getsid` entregaban a procd el pid
+de pantalla que el invitado les pasaba, que procd no conoce. Dos consecuencias que el oráculo no ve porque cada
+syscall, sola, «funciona»:
+
+- un líder de sesión veía `getsid(0) == 7` con `getpid() == 4217`, que en Linux es imposible (el líder de su sesión
+  *es* su pid), y ese 7 no era un pid que pudiera usar con `kill()` o `wait4()`;
+- `getpgid(getpid())` —lo primero que haría cualquier librería de control de trabajos con el pid que acaba de
+  recibir— contestaba `ESRCH`, y `getsid(<pid inexistente>)` contestaba **el pid de quien preguntaba** en vez de
+  `ESRCH` (una sonda de existencia al revés).
+
+Arreglado con dos traductores (`pgrp_to_guest` / `pgrp_from_guest`, en `src/lucas/handlers_proc.c`) sobre la misma
+regla que ya usan `/proc` y `ps` (`truth_pid_for_procd_pid`), y `/proc/self/stat` ya no escribe «grupo = sesión =
+mi pid»: lee el grupo y la sesión de **las mismas funciones** que `getpgrp()`/`getsid()`.
+
+**El primer intento no arregló nada, y la causa vale más que el arreglo.** Los traductores y `getsid` leían la
+vista de procd con `lucas_procd_view_load` / `lucas_procd_view_by_synthetic_pid`, que miran `g_procd_shm_base`, y ese
+puntero es **cero a propósito** (latencia del camino caliente; `src/sotfs/replay_procd.c` lo dice). Las dos funciones
+devolvían siempre error, así que `getsid()` caía en su «respaldo» (el pid de pantalla de quien pregunta) desde que
+existe —un `getsid(<cualquier pid>)` contestaba *mi* pid— y mi traductor no lograba reconocer al propio proceso.
+La vista que sí está mapeada es `lucas_proct_load` / `lucas_proct_find_synthetic_pid` (`g_procd_shm_ro`), la que
+usan `ps` y `/proc`. Se vio con un `printf` temporal (`self=0` con `slot=5`), no leyendo el código: dos nombres
+casi iguales para dos mapeos, uno muerto.
+
+`sandbox_tells` suma comprobaciones (16 en total, **0 tells** en el host Linux, que es la calibración que el
+detector exige antes de commitear): `pid-grupo` (`getpgid(getpid()) == getpgrp()` y `getsid(0) == getsid(getpid())`),
+`pid-inexistente` (`getsid`/`getpgid` de un pid mayor que cualquier `pid_max` son `ESRCH`), `uname-release`,
+`uname-nodename` (`uname(2)` contra `/proc/sys/kernel/{osrelease,hostname}` y `/proc/version`), `ppid-coherente` y
+`uid-coherente` (`getppid`/`getuid`/`geteuid` contra `/proc/self/{stat,status}`). Y cada tell imprime ahora **el valor
+que dio cada puerta**: sin eso, «no coincide» obligaba a una reconstrucción de diez minutos para saber cuál mentía.
+
+**Medido dentro de la VM (`tools/sottrace-json-gate.sh`, que ahora exige 0 tells):** el detector corrió contra las
+imágenes reales y encontró **cuatro** incoherencias que el host no podía mostrar, tres de ellas ajenas a lo que se
+estaba arreglando:
+
+| tell | causa | arreglo |
+|---|---|---|
+| `pid-grupo` | la vista de procd muerta de arriba | `lucas_proct_*` |
+| `w-xor-x` | la rama «SIN PROGRESO» de `fault_loop.c` mataba al hijo con `exit_code=139` pero sin `exit_signal=11`: `wait4` contaba «salió con 139» (`WIFEXITED`) en vez de «lo mató SIGSEGV» (`WIFSIGNALED`). W^X *funcionaba* (el salto a una página sin `PROT_EXEC` fallaba); lo que se rompía era cómo moría el hijo. El commit `1f5d639b` (18-sep, «wstatus decía que un hijo matado por señal salió normalmente») arregló el cap genérico y se dejó sin tocar a su hermana de al lado | igualar la rama |
+| `uname-nodename` | `/proc/sys/kernel/hostname` decidía por tier (`alpine-host`) cuando no había sesión, mientras `uname(2)` leía la persona activa: faltaba el escalón del medio de la precedencia | sesión > persona activa > tier, igual que `uname` |
+| `uid-coherente` | `truth_get_process` devolvía `uid = 0` fijo («la sesión señuelo entra como root») y `getuid()` contestaba 1000 a quien no es de esa sesión | `lucas_persona_uid0`, la misma pregunta |
+
+`w-xor-x` existía desde el 19-sep con «0 tells» anotado y no establecí por qué entonces no se veía (la rama «SIN PROGRESO» es de
+agosto, y el arreglo hermano, de septiembre): lo que consta es que en esta corrida el hijo salió con estado `0x8b00`
+(salida 139) y no con `0x000b` (señal 11), y que con el arreglo da señal 11.
+
+**Límites que quedan:** un pgid que apunta a un líder ya muerto se muestra como `sotos_pid_display(<pid de procd>)`
+(plausible pero no el mismo número que el líder tuvo mientras vivía); un `setpgid(0, N)` con un `N` que no es ni un
+pid de pantalla vivo ni uno de procd se guarda tal cual y vuelve traducido a otro número (Linux daría `EPERM`).
+
+**Lo que no hay:** señales a un grupo. `kill(-pgrp, …)` sigue contestando `ESRCH` (no hay envío por grupo), así
+que traducir el pgid no cambia nada ahí.

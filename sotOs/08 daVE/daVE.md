@@ -23,7 +23,7 @@ dave/
 │   ├── vmem.c · section.c · object.c · om.c · sync.c · thread.c · proc.c
 │   ├── info.c · file.c · reg.c · except.c · token.c · win.c
 │   ├── io.c · kuser.c · peb.c · frame.c
-├── vm/             # memoria: vad.c (VAD), mapper_sel4.c (seL4), map_plan.c
+├── vm/             # memoria: vad.c (VAD), mapper_sot.c (respaldo del kernel), map_plan.c
 ├── pe/             # loader PE + clr.c (.NET)
 ├── mach/           # reconocimiento Mach-O
 ├── fs/             # store de archivos
@@ -53,7 +53,7 @@ dave/
 
 daVE tiene una distinción fundamental que recorre todo el código:
 
-> **Sintético vs. real.** Lo que se presenta al binario (un `ntdll` con `Nt*` coherentes) nunca filtra el mecanismo real (frames seL4, el VAD, el store). Es la misma disciplina que LucAs.
+> **Sintético vs. real.** Lo que se presenta al binario (un `ntdll` con `Nt*` coherentes) nunca filtra el mecanismo real (frames del kernel, el VAD, el store). Es la misma disciplina que LucAs.
 
 ## El oráculo
 

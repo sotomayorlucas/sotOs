@@ -53,7 +53,7 @@ log "Distro: ${PRETTY_NAME:-$ID} · package manager: $PKG"
 
 # --- 2. Dependencies ---
 # Algunas son obligatorias para CMake/Ninja/QEMU; otras son para el build
-# de musllibc y libsel4 (libxml2 para tools, etc).
+# de musllibc (libxml2 para tools, etc).
 if [[ "$PKG" == dnf ]]; then
     DEPS=(
         git make cmake ninja-build
@@ -134,7 +134,7 @@ fi
 # --- 3. Carpeta external/ ---
 mkdir -p "$EXT_DIR"
 
-# --- 4. Clonar los repos seL4, FIJADOS a los SHAs de deps.lock ---
+# --- 4. Clonar musl y lwIP, FIJADOS a los SHAs de deps.lock ---
 #
 # The old clone_if_missing() took only (url, path) and ran `git clone --depth 1`
 # with no ref, so it tracked whatever the default branch pointed at that day and
@@ -176,44 +176,15 @@ clone_pinned() {
         || die "$name: no se pudo checkoutear $rev"
 }
 
-for dep in kernel seL4_libs util_libs musllibc seL4_tools sel4runtime lwip; do
+for dep in musllibc lwip; do
     clone_pinned "$dep"
 done
 
-# sotOs lwIP config · external/ is gitignored (cloned above), so drop our
-# tracked lwipopts.h into the cloned liblwip include dir (liblwip's CMake puts
-# that dir on the lwip target's include path).  Source of truth: src/sotnet/lwip.
-[[ -d "$EXT_DIR/util_libs/liblwip/include" ]] \
-    || die "liblwip/include ausente tras clonar util_libs · layout inesperado."
-cp "$SCRIPT_DIR/src/sotnet/lwip/lwipopts.h" \
-   "$EXT_DIR/util_libs/liblwip/include/lwipopts.h" \
-    || die "no se pudo instalar lwipopts.h"
-log "lwIP egress config installed (lwipopts.h → liblwip/include)"
-# liblwip glue references a config target `liblwip_config`, but seL4's
-# add_config_library(lwip) creates `lwip_Config` → fix the name so a
-# direct link of the `lwip` target resolves (else ld: -lliblwip_config).
-#
-# Fail-closed.  This used to be `2>/dev/null || true` behind an `if -d` guard,
-# so an upstream rename, a moved file or a changed line silently produced a
-# tree that configures and then fails at link with an error naming a library
-# nobody searches for.
-LWIP_CM="$EXT_DIR/util_libs/liblwip/CMakeLists.txt"
-[[ -f "$LWIP_CM" ]] || die "falta $LWIP_CM"
-if grep -q 'target_link_libraries(lwip muslc lwip_Config)' "$LWIP_CM"; then
-    log "liblwip config-target ya corregido, omitiendo."
-elif grep -q 'target_link_libraries(lwip muslc liblwip_config)' "$LWIP_CM"; then
-    sed -i 's/target_link_libraries(lwip muslc liblwip_config)/target_link_libraries(lwip muslc lwip_Config)/' \
-        "$LWIP_CM" || die "sed sobre liblwip/CMakeLists.txt falló"
-    grep -q 'target_link_libraries(lwip muslc lwip_Config)' "$LWIP_CM" \
-        || die "el fix de liblwip_config no quedó aplicado"
-    log "liblwip config-target corregido (liblwip_config → lwip_Config)"
-else
-    die "liblwip/CMakeLists.txt no matchea ninguna forma conocida de target_link_libraries(lwip …) · upstream cambió, revisá el pin de util_libs en deps.lock"
-fi
+# lwIP's configuration (lwipopts.h) is src/lwip/include/lwipopts.h.
 
 # --- 4b. BearSSL 0.6 · vendored TLS lib (sotNet γ-3-γ-2) ---
 # Not a git repo upstream · fetched as the release tarball (sha256-pinned).
-# The seL4/musl build glue is tracked at src/bearssl/CMakeLists.txt, which
+# The musl build glue is tracked at src/bearssl/CMakeLists.txt, which
 # globs external/bearssl/src — so only the upstream source is fetched here.
 BEARSSL_VER="0.6"
 BEARSSL_URL="$(dep_url sha256 bearssl)"
@@ -246,144 +217,8 @@ else
     done
 fi
 
-# sotOs kernel customizations (ADR-005 RSP-save, ADR-006 Linux-ABI syscall route,
-# 0003 = NX/W^X · ver docs/gvisor-oracle-findings.md).
-# Tracked under patches/kernel/ (external/kernel is gitignored).
-#
-# FAIL-CLOSED.  This loop used to end in `|| true`.  ADR-006 fails loudly if it
-# does not land (seL4_TCBFlag_linuxABI is referenced from three sotOs sources,
-# so the build breaks), but ADR-005 defines only x64KS_user_rsp_save, a symbol
-# no sotOs source names — with `|| true` a rejected 0001 produced a build that
-# SUCCEEDED and booted a kernel that never restores the user RSP on a syscall
-# trap.  That is the single worst failure mode in this script: a silently
-# wrong kernel under a green build.
-#
-# --forward keeps it idempotent (an already-applied patch is skipped, and
-# `patch` exits non-zero for that case, which --dry-run below distinguishes).
-# Idempotency is decided by a MARKER SYMBOL, not by `patch -R --dry-run`.
-# Reverse-dry-run looks like the obvious "is it already applied?" test and it is
-# wrong: `patch` applies hunks with an offset when upstream context has shifted,
-# and afterwards the pristine patch no longer reverses cleanly either — so a
-# fully-applied patch reports "neither applies nor is applied" and a fail-closed
-# script kills a perfectly good tree on its second run.  Observed exactly that
-# with 0002 on seL4 @1326364b.  The marker is also what the post-condition needs
-# anyway, so this collapses two checks into one.
-apply_kernel_patch() {
-    local p="$1" file="$2" sym="$3" base; base="$(basename "$p")"
-    if grep -q "$sym" "$EXT_DIR/kernel/$file" 2>/dev/null; then
-        log "kernel patch $base ya aplicado ($sym presente), omitiendo."
-        return 0
-    fi
-    ( cd "$EXT_DIR/kernel" && patch -p1 --forward --silent < "$p" ) \
-        || die "kernel patch $base falló al aplicar · el pin de kernel en deps.lock quedó desalineado con patches/kernel/."
-    grep -q "$sym" "$EXT_DIR/kernel/$file" \
-        || die "kernel patch $base aplicó pero $sym no quedó en $file."
-    log "kernel patch $base aplicado ($sym verificado en $file)."
-}
-for p in "$SCRIPT_DIR"/patches/kernel/*.patch; do
-    [ -e "$p" ] || continue
-    case "$(basename "$p")" in
-        0001-*) apply_kernel_patch "$p" "src/arch/x86/64/traps.S" \
-                                   "x64KS_user_rsp_save" ;;      # ADR-005
-        0002-*) apply_kernel_patch "$p" "libsel4/include/sel4/constants.h" \
-                                   "seL4_TCBFlag_linuxABI" ;;    # ADR-006
-        0003-*) apply_kernel_patch "$p" "libsel4/arch_include/x86/sel4/arch/types.h" \
-                                   "seL4_X86_ExecuteNever" ;;    # 0003 · NX/W^X
-        # A new kernel patch with no marker registered here is a hard error,
-        # not a silent skip: ADR-005 taught us that a kernel patch with no
-        # build-time consumer can vanish without anything noticing.
-        *) die "patches/kernel/$(basename "$p") no tiene marcador registrado en bootstrap.sh · agregá uno antes de shipearlo." ;;
-    esac
-done
-log "ADR-005 + ADR-006 + 0003 (NX/W^X) verificados en el árbol del kernel."
-
-# sotOs seL4_libs customization · make the top of the userspace vspace
-# available to guests (prerequisite for the Wine preloader's low reservations).
-#
-# This patch was tracked but NEVER applied by anything: its paths are
-# a/external/seL4_libs/... so it needs -p1 from the REPO ROOT, not from inside
-# external/seL4_libs like the kernel patches.  Grepping the tree for
-# "userspace-top-available" returned hits only in the patch file itself.
-# Marker-driven for the same reason as the kernel patches above.
-SEL4LIBS_VSPACE="$EXT_DIR/seL4_libs/libsel4utils/src/vspace/bootstrap.c"
-for p in "$SCRIPT_DIR"/patches/seL4_libs/*.patch; do
-    [ -e "$p" ] || continue
-    base="$(basename "$p")"
-    if grep -q 'Wine M1 (Phase 5j)' "$SEL4LIBS_VSPACE" 2>/dev/null; then
-        log "seL4_libs patch $base ya aplicado, omitiendo."
-        continue
-    fi
-    ( cd "$SCRIPT_DIR" && patch -p1 --forward --silent < "$p" ) \
-        || die "seL4_libs patch $base falló al aplicar · revisá el pin de seL4_libs en deps.lock."
-    grep -q 'Wine M1 (Phase 5j)' "$SEL4LIBS_VSPACE" \
-        || die "seL4_libs patch $base aplicó pero el marcador no quedó en $SEL4LIBS_VSPACE."
-    log "seL4_libs patch $base aplicado."
-done
-
-# --- 5. Python dependencies para el build de seL4 ---
-# `future` no está empaquetado en Fedora 44 como rpm; sel4-deps lo trae
-# como transitive dep. Si pip mete un PEP 668 break, usamos --break-system-packages
-# explícito porque estamos en --user y no en system site-packages.
-log "Verificando Python deps de seL4..."
-pip3 install --user --upgrade --break-system-packages \
-    future \
-    sel4-deps \
-    camkes-deps \
-    || pip3 install --user --upgrade future sel4-deps camkes-deps \
-    || warn "Algunos pip packages fallaron; el build puede igualmente funcionar."
-
-# --- 6. Sanity ---
-test -f "$EXT_DIR/kernel/CMakeLists.txt" || die "kernel clone parece roto."
-test -f "$EXT_DIR/seL4_libs/CMakeLists.txt" || die "seL4_libs clone parece roto."
-
-# --- 7. Canonical seL4 layout via symlinks ---
-# The seL4 cmake-tool expects kernel/, tools/cmake-tool/, projects/<lib>/
-# and projects/<app>/ as path-literal subdirs of the source root. We keep
-# the upstream clones isolated in external/ and surface them under the
-# canonical names via relative symlinks. Idempotent.
-log "Materializando layout canónico de seL4 (symlinks)..."
-cd "$SCRIPT_DIR"
-mkdir -p tools projects
-ln -snf external/kernel                           kernel
-ln -snf external/seL4_tools/cmake-tool/init-build.sh init-build.sh
-ln -snf ../external/seL4_tools/cmake-tool         tools/cmake-tool
-ln -snf ../external/util_libs                     projects/util_libs
-ln -snf ../external/seL4_libs                     projects/seL4_libs
-ln -snf ../external/sel4runtime                   projects/sel4runtime
-ln -snf ../src                                    projects/sotOs
-
-# projects/musllibc must be a REAL directory, not a symlink like its siblings.
-#
-# seL4's musllibc build glue runs `cp -a ${MUSLLIBC_PATH} src/`, and `cp -a`
-# implies -d (preserve links).  With MUSLLIBC_PATH pointing at a symlink, cp
-# tries to RECREATE the symlink under the name `src/` and dies with
-#
-#     cp: cannot create symbolic link 'src/': No such file or directory
-#
-# so `just build` cannot get past target 4 of 791 on any tree where musllibc is
-# not already populated in .sel4_cache/ — i.e. on every clean checkout.  A tree
-# that has built before hides this completely, because the cache short-circuits
-# the musllibc build entirely.  Every other projects/* entry is consumed as a
-# CMake subdirectory and is fine as a symlink; only this one is copied.
-#
-# 15 MB, re-copied only when the pin moves.
-musl_rev="$(git -C "$EXT_DIR/musllibc" rev-parse HEAD)"
-if [[ -L projects/musllibc || ! -f projects/.musllibc.rev ]] ||
-   [[ "$(cat projects/.musllibc.rev 2>/dev/null)" != "$musl_rev" ]]; then
-    rm -rf projects/musllibc
-    cp -a "$EXT_DIR/musllibc" projects/musllibc \
-        || die "no se pudo materializar projects/musllibc"
-    # Drop .git as well.  The same glue then runs `rm -f src/.git`, which
-    # assumes .git is a FILE — true under Google's `repo` tool (where it is a
-    # pointer into .repo/) and false for an ordinary clone, where it is a
-    # directory and `rm -f` fails with "Is a directory".  The musllibc build
-    # needs the source, not the history.
-    rm -rf projects/musllibc/.git
-    printf '%s' "$musl_rev" > projects/.musllibc.rev
-    log "projects/musllibc materializado como directorio real (${musl_rev:0:12})"
-else
-    log "projects/musllibc ya materializado en ${musl_rev:0:12}, omitiendo."
-fi
+# musl is built by cmake/musl.cmake straight from external/musllibc; the one change sotOs makes to it (the system-call hook) is
+# sotkernel/rt/musl/syscall_arch.h, tracked in this repository.
 
 # --- 8. Static CPython 3.12 para el binstore ---
 # El runtime intercepta `python` y spawnea python3.12-static desde el binstore

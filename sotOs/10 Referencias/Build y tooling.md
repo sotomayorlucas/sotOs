@@ -7,7 +7,7 @@ estado: completo
 
 # Build y tooling
 
-sotOs se construye con **just + CMake + Ninja** (no cargo). Es C puro sobre `libsel4`.
+sotOs se construye con **just + CMake + Ninja** (no cargo). Es C puro sobre libsot; el build propio vive en `cmake/` (musl y lwIP se compilan desde sus fuentes).
 
 ## Comandos
 

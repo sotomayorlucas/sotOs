@@ -7,8 +7,8 @@ linked against musl). It is baked into the sotfs.img `/usr/lib` sysroot region
 
 ## Why a separate musl (not the OS `musllibc`)
 
-The OS's musl (`external/musllibc`, built with `ARCH=x86_64_sel4`) routes its
-syscalls through a **sel4 `__sysinfo` shim** — `arch/x86_64_sel4/syscall_arch.h`
+The OS's musl (`external/musllibc`, built with `ARCH=x86_64_sot`) routes its
+syscalls through a **sotapi `__sysinfo` shim** — `arch/x86_64_sot/syscall_arch.h`
 defines `CALL_SYSINFO(...) = (*__sysinfo)(...)`, and `__sysinfo` is filled by
 `__init_libc` from `aux[AT_SYSINFO]`. That works for sotOs's own seL4-native
 binaries (the seL4 runtime supplies the shim) but is **wrong for a LucAs Linux

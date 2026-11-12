@@ -6,7 +6,7 @@
  * Header-only, pure (no seL4, no malloc): packs a byte chunk into 64-bit message
  * words (8 bytes/word, little-endian) and back.  Both orch (server) and the
  * native client include it and agree byte-for-byte; a host unit test exercises
- * the round-trip with plain `cc`.  Uses uint64_t (== seL4_Word on x86_64); the
+ * the round-trip with plain `cc`.  Uses uint64_t (== sot_word_t on x86_64); the
  * caller casts to/from seL4 message registers.
  */
 #include <stdint.h>

@@ -31,8 +31,10 @@
 extern void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0);
 
 int sotnet_wal_replay(void) {
-    uint64_t off = SOTFS_WAL_OFFSET;
-    const uint64_t cap = SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
+    /* el log vigente: la mitad activa hasta el cursor que dejo sotfs_wal_replay_files (corre antes, wal_replay.c).
+     * Recorrer la region entera desde la mitad 0 mezclaba la generacion vigente con la anterior. */
+    uint64_t off = sotfs_wal_active_base();
+    const uint64_t cap = sotfs_wal_cursor();
     uint32_t restored = 0;
     uint32_t skipped_torn = 0;
 

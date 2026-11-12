@@ -8,7 +8,7 @@
 # both failures were in the observing, not the code:
 #
 #   · the first blamed orch being parked, and recorded that as the diagnosis.
-#     It was wrong.  orch_fault_loop uses seL4_NBRecv and calls tcp_timer_tick()
+#     It was wrong.  orch_fault_loop uses sot_NBRecv and calls tcp_timer_tick()
 #     on every pass, including while a session is idle.
 #   · the second built its idle window on `sleep 10`, and nanosleep was a stub
 #     that returned 0 immediately.  There was never an idle window to observe.

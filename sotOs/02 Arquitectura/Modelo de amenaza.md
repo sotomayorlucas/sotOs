@@ -18,7 +18,7 @@ sotOs es un *honeypot de alta interacción*: deja que el atacante entre, se muev
 
 | Mecanismo | Qué contiene |
 |---|---|
-| **capabilities (seL4)** | sin token infalsificable no hay acceso a un recurso |
+| **capabilities (sotKernel)** | sin token infalsificable no hay acceso a un recurso |
 | **pledge** | compuerta de clases de operación estilo OpenBSD, estrechada monotónicamente |
 | **tiers (funtores)** | 0 real · 1 silenciado · 2 aislado — la vista se falsifica sin que el proceso lo note |
 

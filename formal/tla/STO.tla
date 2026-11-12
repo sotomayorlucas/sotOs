@@ -155,7 +155,7 @@ InvokeFails(c, k) ==
     /\ UNCHANGED <<txs, owners, reads, writes, commit_log, next_id,
                    caps, cap_obj, cap_tx, cap_mode, next_cap>>
 
-(* Sweep all caps belonging to tx t. Models seL4_CNode_Revoke on tx root. *)
+(* Sweep all caps belonging to tx t. Models sot_CNode_Revoke on tx root. *)
 RevokeFor(t) ==
     caps' = [k \in 1..MaxCaps |-> IF cap_tx[k] = t /\ caps[k] = "LIVE"
                                    THEN "REVOKED"

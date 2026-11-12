@@ -296,20 +296,20 @@ static const char *family_name(uint8_t f)
 static void render_login(const dsetup_t *c,
                          void (*out)(void *, const char *), void *u)
 {
-    emit(out, u, "  Ingreso del operador.\r\n\r\n");
-    emit(out, u, "  Contrasena: ");
+    emit(out, u, "  Operator login.\r\n\r\n");
+    emit(out, u, "  Password: ");
     for (int i = 0; i < c->pw_len; ++i) emit(out, u, "*");
     emit(out, u, "\r\n\r\n");
     if (c->tries_left < DC_LOGIN_TRIES)
-        emit(out, u, "  Contrasena incorrecta.\r\n");
-    emit(out, u, "  [Enter] confirmar  ·  [ESC] cancelar\r\n");
+        emit(out, u, "  Wrong password.\r\n");
+    emit(out, u, "  [Enter] confirm  ·  [ESC] cancel\r\n");
 }
 
 static void render_features(const dsetup_t *c,
                             void (*out)(void *, const char *), void *u)
 {
-    emit(out, u, "  Features de deception de ESTA sesion:\r\n");
-    emit(out, u, "  (cada una es una mentira que se audita por separado)\r\n\r\n");
+    emit(out, u, "  Deception features for THIS session:\r\n");
+    emit(out, u, "  (each one is a lie, audited separately)\r\n\r\n");
     for (int i = 0; i < feat_n(); ++i) {
         const dave_feature_meta_t *m = dave_feature_at(i);
         if (!m) continue;
@@ -320,15 +320,15 @@ static void render_features(const dsetup_t *c,
         emit(out, u, m->desc);
         emit(out, u, "\r\n");
     }
-    emit(out, u, "\r\n  [j/k] mover · [Espacio] marcar  ·  [c] limpio  [h] honey  [n] nada\r\n");
-    emit(out, u, "  [Enter] servicios  ·  [ESC] cancelar\r\n");
+    emit(out, u, "\r\n  [j/k] move · [Space] toggle  ·  [c] clean  [h] honey  [n] none\r\n");
+    emit(out, u, "  [Enter] services  ·  [ESC] cancel\r\n");
 }
 
 static const char *net_mode_name(uint8_t m)
 {
     switch (m) {
     case DC_NET_OFF:     return "OFF (synth-only)";
-    case DC_NET_ON:      return "ON (salida real)";
+    case DC_NET_ON:      return "ON (real egress)";
     case DC_NET_GUARDED: return "GUARDED (engagement-safe)";
     default:             return "?";
     }
@@ -337,29 +337,29 @@ static const char *net_mode_name(uint8_t m)
 static void render_services(const dsetup_t *c,
                             void (*out)(void *, const char *), void *u)
 {
-    emit(out, u, "  Servicios de la sesion:\r\n\r\n");
+    emit(out, u, "  Session services:\r\n\r\n");
 
     emit(out, u, (c->svc_cursor == 0) ? "  > " : "    ");
     emit(out, u, c->svc_persona ? "[x] " : "[ ] ");
-    emit(out, u, "Persona (proyectar una identidad)\r\n");
+    emit(out, u, "Persona (project an identity)\r\n");
 
     emit(out, u, (c->svc_cursor == 1) ? "  > " : "    ");
     emit(out, u, c->svc_ssh ? "[x] " : "[ ] ");
-    emit(out, u, "SSH del honeypot (puerta del atacante)\r\n");
+    emit(out, u, "Honeypot SSH (the attacker's door)\r\n");
 
     emit(out, u, (c->svc_cursor == 2) ? "  > " : "    ");
-    emit(out, u, "Red del atacante: ");
+    emit(out, u, "Attacker network: ");
     emit(out, u, net_mode_name(c->net_mode));
     emit(out, u, "\r\n\r\n");
 
-    emit(out, u, "  [j/k] mover · [Espacio] cambiar  ·  [Enter] persona/confirmar\r\n");
-    emit(out, u, "  [b] volver  ·  [ESC] cancelar\r\n");
+    emit(out, u, "  [j/k] move · [Space] change  ·  [Enter] persona/confirm\r\n");
+    emit(out, u, "  [b] back  ·  [ESC] cancel\r\n");
 }
 
 static void render_family(const dsetup_t *c,
                           void (*out)(void *, const char *), void *u)
 {
-    emit(out, u, "  Familia de la persona:\r\n\r\n");
+    emit(out, u, "  Persona family:\r\n\r\n");
 
     emit(out, u, (c->family == LUCAS_PERSONA_FAM_LINUX) ? "  > (o) " : "    ( ) ");
     emit(out, u, "Linux\r\n");
@@ -368,12 +368,12 @@ static void render_family(const dsetup_t *c,
 
     if (dsetup_family_size(c->family) == 0) {
         if (c->family == LUCAS_PERSONA_FAM_WINDOWS)
-            emit(out, u, "  Windows: EN CONSTRUCCION con daVE · persona no disponible todavia.\r\n\r\n");
+            emit(out, u, "  Windows: daVE's persona (persona/win-desk-01.toml) · seen by Windows boxes.\r\n\r\n");
         else
-            emit(out, u, "  (el catalogo no tiene personas de esta familia todavia)\r\n\r\n");
+            emit(out, u, "  (the catalog has no personas of this family yet)\r\n\r\n");
     }
-    emit(out, u, "  [j/k] elegir  ·  [Enter] ver personas\r\n");
-    emit(out, u, "  [b] volver  ·  [ESC] cancelar\r\n");
+    emit(out, u, "  [j/k] choose  ·  [Enter] list personas\r\n");
+    emit(out, u, "  [b] back  ·  [ESC] cancel\r\n");
 }
 
 static void render_persona(const dsetup_t *c,
@@ -385,16 +385,15 @@ static void render_persona(const dsetup_t *c,
     emit(out, u, ":\r\n\r\n");
     if (n == 0) {
         if (c->family == LUCAS_PERSONA_FAM_WINDOWS) {
-            /* Stub anunciado · la familia Windows se esta trabajando en daVE.
-             * Se muestra la fila, pero no es elegible (no hay hechos que
-             * proyectar todavia); el eje queda listo para cuando entre. */
-            emit(out, u, "    [~] windows-wip  ·  (EN CONSTRUCCION · daVE)\r\n\r\n");
-            emit(out, u, "  La persona Windows todavia no se puede aplicar.\r\n");
-            emit(out, u, "  Podes largar la sesion con las features y sin cambiar la persona,\r\n");
-            emit(out, u, "  o volver con [b] y elegir Linux.\r\n\r\n");
+            /* La persona Windows es UNA y la fija daVE (persona/win-desk-01.toml): no hay fila que elegir en el catalogo de
+             * proyecciones Linux.  Lo que si se elige aca son las features, y llegan a las cajas Windows (sotctl policy dave). */
+            emit(out, u, "    [*] win-desk-01  ·  (daVE · used by every Windows box)\r\n\r\n");
+            emit(out, u, "  The Windows persona is fixed: daVE boxes present it.\r\n");
+            emit(out, u, "  The features you chose apply to those boxes when the session launches;\r\n");
+            emit(out, u, "  shell sessions keep their Linux persona. [b] to pick one.\r\n\r\n");
         } else {
-            emit(out, u, "  No hay personas de esta familia en el catalogo.\r\n");
-            emit(out, u, "  Elegi otra familia con [b].\r\n\r\n");
+            emit(out, u, "  No personas of this family in the catalog.\r\n");
+            emit(out, u, "  Pick another family with [b].\r\n\r\n");
         }
     } else {
         for (int k = 0; k < n; ++k) {
@@ -409,16 +408,16 @@ static void render_persona(const dsetup_t *c,
             emit(out, u, p->os_name);
             emit(out, u, "\r\n");
         }
-        emit(out, u, "\r\n  [j/k] mover · [Enter] elegir esta\r\n");
+        emit(out, u, "\r\n  [j/k] move · [Enter] pick this one\r\n");
     }
-    emit(out, u, "  [b] volver  ·  [ESC] cancelar\r\n");
+    emit(out, u, "  [b] back  ·  [ESC] cancel\r\n");
 }
 
 static void render_confirm(const dsetup_t *c,
                            void (*out)(void *, const char *), void *u)
 {
-    emit(out, u, "  Resumen de la sesion:\r\n\r\n");
-    emit(out, u, "  Features activas:\r\n");
+    emit(out, u, "  Session summary:\r\n\r\n");
+    emit(out, u, "  Active features:\r\n");
     int any = 0;
     for (int i = 0; i < feat_n(); ++i) {
         if (!(c->feat_mask & (1ull << i))) continue;
@@ -429,18 +428,18 @@ static void render_confirm(const dsetup_t *c,
         emit(out, u, "\r\n");
         any = 1;
     }
-    if (!any) emit(out, u, "    (ninguna · sesion transparente)\r\n");
+    if (!any) emit(out, u, "    (none · transparent session)\r\n");
 
-    emit(out, u, "\r  Servicios:\r\n");
-    emit(out, u, "    - SSH del honeypot: ");
-    emit(out, u, c->svc_ssh ? "activo\r\n" : "APAGADO\r\n");
-    emit(out, u, "    - Red del atacante: ");
+    emit(out, u, "\r  Services:\r\n");
+    emit(out, u, "    - Honeypot SSH: ");
+    emit(out, u, c->svc_ssh ? "on\r\n" : "OFF\r\n");
+    emit(out, u, "    - Attacker network: ");
     emit(out, u, net_mode_name(c->net_mode));
     emit(out, u, "\r\n");
 
     emit(out, u, "    - Persona: ");
     if (!c->svc_persona) {
-        emit(out, u, "desactivada (transparente)");
+        emit(out, u, "disabled (transparent)");
     } else if (c->persona_index >= 0) {
         const lucas_persona_t *p = lucas_persona_at(c->persona_index);
         if (p) {
@@ -452,11 +451,11 @@ static void render_confirm(const dsetup_t *c,
             emit(out, u, ")");
         }
     } else if (c->family == LUCAS_PERSONA_FAM_WINDOWS) {
-        emit(out, u, "Windows (EN CONSTRUCCION · daVE) · sin aplicar");
+        emit(out, u, "Windows (daVE · win-desk-01) · policy for Windows boxes");
     } else {
-        emit(out, u, "(sin cambios)");
+        emit(out, u, "(unchanged)");
     }
-    emit(out, u, "\r\n\r\n  [Enter] largar la sesion  ·  [b] volver  ·  [ESC] cancelar\r\n");
+    emit(out, u, "\r\n\r\n  [Enter] launch the session  ·  [b] back  ·  [ESC] cancel\r\n");
 }
 
 void dsetup_render(const dsetup_t *c,
@@ -464,7 +463,7 @@ void dsetup_render(const dsetup_t *c,
 {
     /* Limpia pantalla + cursor arriba · el unico ANSI que el modulo asume. */
     emit(out, u, "\x1b[2J\x1b[H");
-    emit(out, u, "  === daVE · armado de sesion de deception ===\r\n\r\n");
+    emit(out, u, "  === daVE · deception session setup ===\r\n\r\n");
     switch (c->stage) {
     case DC_STAGE_LOGIN:    render_login(c, out, u);    break;
     case DC_STAGE_FEATURES: render_features(c, out, u); break;
@@ -472,8 +471,8 @@ void dsetup_render(const dsetup_t *c,
     case DC_STAGE_FAMILY:   render_family(c, out, u);   break;
     case DC_STAGE_PERSONA:  render_persona(c, out, u);  break;
     case DC_STAGE_CONFIRM:  render_confirm(c, out, u);  break;
-    case DC_STAGE_DONE:     emit(out, u, "  Sesion armada.\r\n"); break;
-    case DC_STAGE_ABORT:    emit(out, u, "  Cancelado.\r\n");     break;
+    case DC_STAGE_DONE:     emit(out, u, "  Session armed.\r\n"); break;
+    case DC_STAGE_ABORT:    emit(out, u, "  Cancelled.\r\n");     break;
     }
 }
 

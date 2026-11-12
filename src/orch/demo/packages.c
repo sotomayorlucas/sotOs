@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* Exercise the staged dpkg toolchain and installed binaries on writable sotFS. */
 #include <stdio.h>
 #include <lucas/vfs.h>
@@ -53,17 +54,24 @@ install_run(orch_demo_context_t *demo,
 void
 orch_handle_install(orch_demo_context_t *demo)
 {
+    sot_msg_t _m = {0};
 	printf("[install] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;
 	const char *src = "?";
 	if (orch_program_load("dpkg-deb", &elf, &sz, &src) != 0) {
 		printf("[install] 'dpkg-deb' not in binstore · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
 	printf("[install] dpkg-deb found via %s · %lu bytes\n", src, sz);
-	seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m);
 
 	vfs_set_profile(LUCAS_PROFILE_ALPINE);
 	vfs_set_tier(0);

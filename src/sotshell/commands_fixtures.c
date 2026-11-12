@@ -257,6 +257,21 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
+	.id = SHELL_CMD_SYNTH_FORK,
+	.request = {.binname = "synth_fork.bin",
+	    .argc = 1,
+	    .profile = 0,
+	    .initial_tier = 2,
+	    .trusted = 0,
+	    .pledge = UINT64_MAX,
+	    .argv_pool = "synth_fork\000"},
+	.before = "",
+	.success =
+	    "[synth-fork] spawn OK · Tier-2 sotbox forking (phantom fork)\n",
+	.failure = "[synth-fork] spawn failed · rc=%lu\n",
+	.failure_status = 0,
+    },
+    {
 	.id = SHELL_CMD_HELLO_DYN,
 	.request = {.binname = "hello_dyn.bin",
 	    .argc = 1,
@@ -568,7 +583,7 @@ static const struct fixture_launch launches[] = {
 #define VSPACE_CHURN_N 30
 
 static int
-cmd_churn(seL4_CPtr orch_ep)
+cmd_churn(sot_cap_t orch_ep)
 {
 	static orch_spawn_msg_t ch_msg;
 	for (int i = 1; i <= CHURN_M; i++) {
@@ -584,7 +599,7 @@ cmd_churn(seL4_CPtr orch_ep)
 		ch_msg.pledge = (uint64_t)-1; /* PLEDGE_ALL */
 		size_t l = strlen(ch_argv[0]) + 1;
 		memcpy(ch_msg.argv_pool, ch_argv[0], l);
-		seL4_Word rc = sotshell_spawn(orch_ep, &ch_msg);
+		sot_word_t rc = sotshell_spawn(orch_ep, &ch_msg);
 		printf("[churn] iter %d/%d spawn=%s rc=%ld\n",
 		    i,
 		    CHURN_M,
@@ -603,7 +618,7 @@ cmd_churn(seL4_CPtr orch_ep)
 }
 
 static int
-cmd_soak(seL4_CPtr orch_ep)
+cmd_soak(sot_cap_t orch_ep)
 {
 	static orch_spawn_msg_t s_msg;
 	printf(
@@ -637,7 +652,7 @@ cmd_soak(seL4_CPtr orch_ep)
 
 static int
 cmd_spawn_named(
-    seL4_CPtr orch_ep, const char *binname, const char *argv0, const char *tag)
+    sot_cap_t orch_ep, const char *binname, const char *argv0, const char *tag)
 {
 	static orch_spawn_msg_t qp_msg;
 	memset(&qp_msg, 0, sizeof(qp_msg));
@@ -648,13 +663,13 @@ cmd_spawn_named(
 	qp_msg.pledge = (uint64_t)-1; /* PLEDGE_ALL */
 	size_t l = strlen(argv0) + 1;
 	memcpy(qp_msg.argv_pool, argv0, l);
-	seL4_Word rc = sotshell_spawn(orch_ep, &qp_msg);
+	sot_word_t rc = sotshell_spawn(orch_ep, &qp_msg);
 	printf("[orch] %s spawn rc=%lu\n", tag, (unsigned long)rc);
 	return rc == 0 ? 0 : -1;
 }
 
 static int
-cmd_vspace_churn(seL4_CPtr orch_ep)
+cmd_vspace_churn(sot_cap_t orch_ep)
 {
 	printf("[vspace-churn] start n=%d\n", VSPACE_CHURN_N);
 	for (int i = 1; i <= VSPACE_CHURN_N; i++)
@@ -667,7 +682,7 @@ cmd_vspace_churn(seL4_CPtr orch_ep)
 }
 
 static int
-cmd_udp_send(seL4_CPtr orch_ep)
+cmd_udp_send(sot_cap_t orch_ep)
 {
 	int rc = cmd_spawn_named(orch_ep,
 	    "udp_send.bin",
@@ -675,13 +690,13 @@ cmd_udp_send(seL4_CPtr orch_ep)
 	    "udp-send (sotNet-β-4 · un datagrama)");
 	if (rc == 0)
 		printf(
-		    "[udp-send] spawned · un datagrama por la pila sotnet\n");
+		    "[udp-send] spawned · one datagram through the sotnet stack\n");
 	return rc;
 }
 
 struct fixture_loop {
 	enum sotshell_command_id id;
-	int (*run)(seL4_CPtr);
+	int (*run)(sot_cap_t);
 };
 
 static const struct fixture_loop loops[] = {
@@ -692,7 +707,7 @@ static const struct fixture_loop loops[] = {
 };
 
 bool
-sotshell_fixtures_dispatch(seL4_CPtr orch_ep, const char *name, int *status)
+sotshell_fixtures_dispatch(sot_cap_t orch_ep, const char *name, int *status)
 {
 	enum sotshell_command_id id = sotshell_catalog_find(name);
 
@@ -701,7 +716,7 @@ sotshell_fixtures_dispatch(seL4_CPtr orch_ep, const char *name, int *status)
 		if (id != launch->id)
 			continue;
 		printf("%s", launch->before);
-		seL4_Word result = sotshell_spawn(orch_ep, &launch->request);
+		sot_word_t result = sotshell_spawn(orch_ep, &launch->request);
 		if (result == 0) {
 			printf("%s", launch->success);
 			*status = 0;

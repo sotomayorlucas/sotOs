@@ -1,0 +1,55 @@
+# sotOs · Fase 4 · shipper: el NDJSON exportado por sothostd -> OpenSearch.
+#
+# Lee SOLO lo que sothostd ya sello y guardo (los archivos de exportacion), asi que UI, archivo y SIEM ven el mismo evento.  La exportacion es «al menos una
+# vez» (si el daemon muere entre escribir y mover el cursor, esa tanda sale dos veces); el `_id` de cada documento es `<instancia>-<seq>` y la operacion es `create`:
+# el segundo envio recibe un 409 que Fluent Bit cuenta como aceptado y el documento original NO se toca.  Importa que no se toque: con `index` el documento tambien
+# quedaba unico, pero reindexarlo le da un `seq_no` nuevo y el monitor de documentos de Security Analytics lo evalua DE NUEVO -- medido: 4 hallazgos pasaban a 8 al
+# reenviar todo.  Lo mismo vale si Fluent Bit relee un archivo.
+service:
+  flush: 1                       # el tramo shipper cuenta en la latencia evento -> hallazgo: nada de lotes de 5 s
+  log_level: info
+  http_server: on
+  http_listen: 0.0.0.0
+  http_port: 2020
+
+# El parser hay que DECLARARLO: sin esto `parser: json` no existe, el registro queda como {"log": "<linea cruda>"} y OpenSearch (dynamic=strict) lo rechaza.
+parsers:
+  - name: sotos_json
+    format: json
+
+pipeline:
+  inputs:
+    - name: tail
+      tag: sotos
+      path: /export/events-*.ndjson
+      read_from_head: true
+      refresh_interval: 1
+      db: /state/tail.db           # el desplazamiento: reiniciar el shipper no reenvia todo
+      db.sync: normal
+      buffer_chunk_size: 64k
+      buffer_max_size: 256k        # una linea mide <= ~2 KiB; un limite bajo y claro, y que una linea enorme se vea como error y no se trunque en silencio
+      skip_long_lines: off
+      parser: sotos_json
+
+  filters:
+    - name: lua
+      match: sotos
+      script: /fb/sotos_id.lua
+      call: add_id
+
+  outputs:
+    - name: opensearch
+      match: sotos
+      host: opensearch
+      port: 9200
+      tls: on
+      tls.verify: off              # certificado de demostracion autofirmado, dentro de la red del compose; en un despliegue separado, la CA propia (Fase 7)
+      http_user: ${SOTOS_SHIPPER_USER}
+      http_passwd: ${SOTOS_SHIPPER_PASSWORD}
+      index: sotos-events
+      suppress_type_name: on
+      id_key: doc_id
+      write_operation: create
+      replace_dots: off
+      trace_error: on              # un documento rechazado (mapping strict) se ve en el log, con su razon
+      retry_limit: 10

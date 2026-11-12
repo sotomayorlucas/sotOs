@@ -23,9 +23,18 @@
  * Simplifications vs. upstream OpenBSD:
  *   - No per-thread state (single-threaded orch; no pthreads).
  *   - No rekey-on-fork via MAP_INHERIT_ZERO (orch controls fork).
- *   - No /dev/urandom fallback; seed is supplied explicitly via
- *     sotos_arc4random_init().  Caller MUST seed before consuming.
+ *   - No getentropy(): the seed comes from sotos_arc4random_init() and the
+ *     periodic reseed from the callback set with sotos_arc4random_set_reseed().
  *   - Uses __builtin_memcpy / __builtin_memset to avoid libc dependency.
+ *
+ * Kept from upstream (H4 of docs/hardening.md; this copy had lost them):
+ *   - fast key erasure: every buffer refill goes through _rs_rekey, so the
+ *     state after an output cannot reproduce that output;
+ *   - fresh entropy every RSREKEYBYTES, not just a rekey from the same stream;
+ *   - no output before seeding: an unseeded generator runs from an all-zero
+ *     key, so a draw before sotos_arc4random_init() traps instead.
+ * Mutants for tests/host/sotos (each must be caught): MUT_NO_FKE,
+ * MUT_NO_RESEED, MUT_NO_INIT_GUARD.
  */
 
 #include <sotos/random.h>
@@ -45,7 +54,8 @@ static int           rs_initialized;
 static chacha_ctx    rs;
 static uint8_t       rs_buf[RSBUFSZ];
 static size_t        rs_have;   /* bytes available in rs_buf */
-static size_t        rs_count;  /* bytes generated since last rekey */
+static size_t        rs_count;  /* bytes generated since last reseed */
+static int         (*rs_reseed)(uint8_t *out, size_t len);   /* fresh entropy, or 0 */
 
 static void
 _rs_rekey(const uint8_t *dat, size_t datlen)
@@ -85,11 +95,24 @@ _rs_stir(const uint8_t *buf, size_t n)
     __builtin_memset(rs_buf, 0, sizeof(rs_buf));
 }
 
+/* Every RSREKEYBYTES: fresh entropy into the key, as upstream does with
+ * getentropy().  Without a source (no RDRAND), the rekey from the stream
+ * still erases the old key. */
 static void
 _rs_stir_if_needed(void)
 {
-    if (rs_count >= RSREKEYBYTES)
-        _rs_rekey((void *)0, 0);
+    if (rs_count < RSREKEYBYTES)
+        return;
+#ifndef MUT_NO_RESEED
+    uint8_t rnd[KEYSZ + IVSZ];
+    if (rs_reseed != (void *)0 && rs_reseed(rnd, sizeof(rnd)) == 0) {
+        _rs_stir(rnd, sizeof(rnd));
+        __builtin_memset(rnd, 0, sizeof(rnd));
+        rs_count = 0;
+        return;
+    }
+#endif
+    _rs_rekey((void *)0, 0);
 }
 
 static void
@@ -98,13 +121,26 @@ _rs_random_buf(void *_buf, size_t n)
     uint8_t *buf = (uint8_t *)_buf;
     size_t m;
 
+    if (!rs_initialized) {
+#ifndef MUT_NO_INIT_GUARD
+        __builtin_trap();   /* the key would be all zeros: every output predictable */
+#endif
+    }
     while (n > 0) {
         _rs_stir_if_needed();
         if (rs_have == 0) {
+#ifndef MUT_NO_FKE
+            /* fast key erasure: the new key comes out of the same block as
+             * this output, and the block that produced it is gone */
+            size_t keep = rs_count;
+            _rs_rekey((void *)0, 0);
+            rs_count = keep;
+#else
             uint8_t zero[RSBUFSZ];
             __builtin_memset(zero, 0, sizeof(zero));
             chacha_encrypt_bytes(&rs, zero, rs_buf, sizeof(rs_buf));
             rs_have  = sizeof(rs_buf);
+#endif
         }
         m = n < rs_have ? n : rs_have;
         if (m > RSREKEYBYTES - rs_count)
@@ -157,6 +193,12 @@ sotos_arc4random_init(const uint8_t *seed, size_t seed_len)
     __builtin_memset(keybuf, 0, sizeof(keybuf));
 
     rs_initialized = 1;
+}
+
+void
+sotos_arc4random_set_reseed(int (*fn)(uint8_t *out, size_t len))
+{
+    rs_reseed = fn;
 }
 
 uint32_t

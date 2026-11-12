@@ -1,5 +1,5 @@
 /*
- * sotOs · SHA-256 · vendored from seL4_tools/elfloader-tool/src/utils/crypt_sha256.c
+ * sotOs · SHA-256 · vendored from sot_tools/elfloader-tool/src/utils/crypt_sha256.c
  *
  * The original is "public domain sha256 implementation based on fips180-3"
  * (DornerWorks SPDX: GPL-2.0-only header preserved in sha256.c).  We rename

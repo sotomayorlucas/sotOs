@@ -6,7 +6,7 @@
  * forjable: un cliente solo puede invocar caps que él tiene legítimamente
  * en su CSpace.
  *
- * El opcode de la operación va en seL4_MessageInfo_get_label.
+ * El opcode de la operación va en sot_MessageInfo_get_label.
  * Los argumentos van en message registers (MRs).
  *
  * Mapeo a la spec formal (formal/tla/STO.tla):
@@ -35,8 +35,15 @@ enum sto_op {
     STO_OP_WRAP     = 6,
     STO_OP_UNWRAP   = 7,
     STO_OP_INVOKE   = 8,
+    /* New in v4: plano de DATOS.  READ y STAGE (1..3) siguen siendo el rastreo de conjuntos de lectura/escritura de siempre;
+     * estos cuatro llevan CONTENIDO, versiones y deshacer.  Un cliente que no los usa ve exactamente el comportamiento de v3. */
+    STO_OP_PUT      = 9,    /* deja en etapa el contenido de un objeto (la escritura es privada de la tx hasta COMMIT) */
+    STO_OP_GET      = 10,   /* lee un objeto (el de la propia tx si lo escribio, si no el confirmado) y lo anota en el read set */
+    STO_OP_UNDO     = 11,   /* deshace una tx YA confirmada: restaura sus imagenes anteriores, si nadie escribio despues */
+    STO_OP_HIST     = 12,   /* historial de txs confirmadas con contenido (solo lectura) */
+    STO_OP_HIST_OBJ = 13,   /* los objetos de una de ellas, con imagen anterior y posterior (solo lectura) */
     /* Benchmark ping · the micro_baseline harness sends this to measure pure
-     * seL4_Call→reply IPC roundtrip cost.  The server replies STO_OK
+     * sot_Call→reply IPC roundtrip cost.  The server replies STO_OK
      * immediately and SILENTLY (no per-call print → no serial flood, and the
      * timed path is pure IPC, not IPC+printf).  Value matches the harness's
      * literal BASELINE_INVALID_OP (0xFFFF). */
@@ -84,11 +91,41 @@ enum sto_op {
  *     out: [status, result]
  *     server checks Invocable(cap) predicate from TLA+ spec.
  *
+ *   put (v4)
+ *     in:  [tx_id, obj_id, n, w0..w(n-1)]        n = 1..STO_OBJ_WORDS
+ *     out: [status]
+ *
+ *   get (v4)
+ *     in:  [tx_id, obj_id]
+ *     out: [status, exists, version, n, w0..w3]  version = la CONFIRMADA (0 si no existe); si la tx escribio el objeto,
+ *                                                 devuelve LO SUYO (read-your-writes) y `version` sigue siendo la confirmada
+ *
+ *   commit (v4: ademas instala el contenido en etapa, todo o nada)
+ *     in:  [tx_id]
+ *     out: [status, commit_seq]                  commit_seq = 0 si la tx no llevaba contenido
+ *
+ *   undo (v4)
+ *     in:  [target_tx_id]                        solo el dueno (badge) de esa tx puede deshacerla
+ *     out: [status, new_seq]
+ *
+ *   hist (v4)
+ *     in:  [cursor]
+ *     out: [status, total, cursor, n, rows...]   fila = [tx_id, seq, owner_badge, flags, link, nobj]
+ *                                                 flags: bit0 deshecha, bit1 ella misma es un deshacer; link = la tx
+ *                                                 deshecha (si es un deshacer) o el deshacer que la deshizo (si esta deshecha)
+ *   hist_obj (v4)
+ *     in:  [tx_id, idx]
+ *     out: [status, obj_id, had_before, bn, bw0..bw3, has_after, an, aw0..aw3]
+ *
  * Invariantes que el server debe mantener (matchean docs/architecture/02):
  *   I1. OnlyOwnerMutates: el badge del endpoint identifica al owner.
  *       Un client con badge B solo puede operar sobre tx que él creó.
  *   I2. CommittedIsTerminal: tx en estado COMMITTED no transita.
  *   I3. NoLostUpdate: commit valida read set contra el commit log.
+ *   I4. (v4) AtomicInstall: COMMIT instala TODO el contenido en etapa o nada.
+ *   I5. (v4) UndoRestores / UndoCAS: UNDO restaura exactamente las imagenes anteriores de esa tx, y solo si ningun objeto
+ *       cambio desde que ella lo escribio (compara la version): si cambio, STO_UNDO_CONFLICT y no se toca nada.
+ *   Modelo formal del plano de datos: formal/tla/STOData.tla.
  */
 
 #endif /* SOTOS_STO_PROTOCOL_H */

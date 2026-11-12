@@ -71,6 +71,10 @@ typedef enum {
 
 struct tcp_conn {
     int          in_use;
+    /* Cuantos descriptores (de cualquier caja) nombran esta conexion: dup/dup2, fork y
+     * pidfd_getfd suman, close resta y solo el ULTIMO cierra de verdad (handlers_net.c).
+     * 0 vale como 1: la conexion recien ligada a su primer fd no pasa por addref. */
+    int          fd_refs;
     uint16_t     conn_id;     /* v1 · monotonic per-connection id for sottrace session correlation */
     tcp_state_t  state;
 

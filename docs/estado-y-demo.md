@@ -1,6 +1,6 @@
 # sotOs · estado, qué falta, y cómo correrlo interactivo
 
-Última actualización: sesión del 2026 (frente NT/daVE al día, 37 stubs de syscall).
+Última actualización: sesión del 2026 (frente NT/daVE al día, 37 stubs de syscall; kernel: sotKernel).
 
 Este documento responde tres preguntas de una:
 
@@ -12,7 +12,7 @@ Este documento responde tres preguntas de una:
 
 ## 0 · El mapa de una frase
 
-- **sotOs** es un host de engaño sobre **seL4** (microkernel verificado). Cada
+- **sotOs** es un host de engaño sobre **sotKernel** (microkernel propio, de ≤ 10 000 líneas de núcleo; verificación por módulo y con nivel, ver `sotkernel/docs/tcb-budget.md`). Cada
   programa corre en un **sotBox** (arena aislada con 3 *tiers*), y el host
   puede moverlo de tier sin que el programa lo note.
 - **Linux** corre software **real sin modificar** (busybox, CPython 3.12, DOOM,

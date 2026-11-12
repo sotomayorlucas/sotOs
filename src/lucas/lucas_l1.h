@@ -10,10 +10,7 @@
 #ifndef SOTOS_LUCAS_L1_H
 #define SOTOS_LUCAS_L1_H
 
-#include <sel4/sel4.h>
-#include <vka/vka.h>
-#include <vspace/vspace.h>
-#include <simple/simple.h>
+#include <sot/types.h>
 
 /* Run one Linux ELF to completion under LUCAS.
  *
@@ -28,10 +25,7 @@
  * For L1 this is single-shot: one ELF, one client TCB, the function
  * returns when exit_group is called.
  */
-int lucas_run_l1(simple_t *simple,
-                 vka_t *vka,
-                 vspace_t *parent_vspace,
-                 const void *elf_bytes,
+int lucas_run_l1(const void *elf_bytes,
                  unsigned long elf_size,
                  const char *const argv[]);
 

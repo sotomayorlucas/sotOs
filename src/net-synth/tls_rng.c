@@ -9,7 +9,8 @@
 #include <orch/proto.h>
 #include <sotos/random.h>
 
-#include <sel4/sel4.h>
+#include <sot/types.h>
+#include <sot/ipc.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -18,6 +19,8 @@ static int           g_refusals;
 
 int tls_rng_seed_from_orch(unsigned long orch_ep)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
     if (g_ready) return 0;
 
     if (orch_ep == 0) {
@@ -25,11 +28,13 @@ int tls_rng_seed_from_orch(unsigned long orch_ep)
         return -1;
     }
 
-    seL4_MessageInfo_t info =
-        seL4_Call((seL4_CPtr)orch_ep,
-                  seL4_MessageInfo_new(ORCH_OP_ENTROPY_REQUEST, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = ORCH_OP_ENTROPY_REQUEST;
+    _m.len = 0;
+    sot_msg_call((sot_cap_t)orch_ep, &_m);
+    _lbl_info = _m.label; _len_info = _m.len;
 
-    if (seL4_MessageInfo_get_label(info) != 0) {
+    if (_lbl_info != 0) {
         /* Log the first refusal and then go quiet: root spawns net-synth before
          * orch's bootstrap has seeded its pool, so the first request on every
          * boot is refused as a matter of course and the retry below picks it up
@@ -39,16 +44,16 @@ int tls_rng_seed_from_orch(unsigned long orch_ep)
             printf("[tls-rng] orch not ready yet · will retry before serving\n");
         return -1;
     }
-    if (seL4_MessageInfo_get_length(info) < ORCH_ENTROPY_WORDS) {
+    if (_len_info < ORCH_ENTROPY_WORDS) {
         printf("[tls-rng] short entropy reply · %lu words (want %d)\n",
-               (unsigned long)seL4_MessageInfo_get_length(info),
+               (unsigned long)_len_info,
                ORCH_ENTROPY_WORDS);
         return -1;
     }
 
-    uint8_t seed[ORCH_ENTROPY_WORDS * sizeof(seL4_Word)];   /* 40 bytes */
+    uint8_t seed[ORCH_ENTROPY_WORDS * sizeof(sot_word_t)];   /* 40 bytes */
     for (int i = 0; i < ORCH_ENTROPY_WORDS; ++i) {
-        seL4_Word w = seL4_GetMR(i);
+        sot_word_t w = sot_msg_get(&_m, i);
         memcpy(seed + (size_t)i * sizeof(w), &w, sizeof(w));
     }
 
@@ -64,8 +69,8 @@ int tls_rng_seed_from_orch(unsigned long orch_ep)
 /* PURE predicate.  This deliberately does NOT retry seeding.
  *
  * An earlier revision made tls_rng_ready() perform the retry itself, and the
- * caller in main()'s event loop sat between seL4_Recv() and the seL4_GetMR()
- * reads that decode the message.  The seL4_Call inside the retry overwrote
+ * caller in main()'s event loop sat between sot_Recv() and the sot_GetMR()
+ * reads that decode the message.  The sot_Call inside the retry overwrote
  * those message registers and consumed the reply capability, so EVERY inbound
  * operation broke — not just the TLS ones.  Measured against the pre-change
  * tree on the honeypot face: :80 served 321 bytes before, 0 bytes after, with
@@ -103,14 +108,14 @@ void tls_rng_fill(uint8_t *buf, size_t len)
          * is a visible, diagnosable fault; a predictable X25519 scalar is not. */
         printf("[tls-rng] FATAL · key material requested before seeding · "
                "refusing to emit a predictable stream\n");
-        for (;;) seL4_Yield();
+        for (;;) sot_yield();
     }
 
     sotos_arc4random_buf(buf, len);
 }
 
 /* sotOs · net-synth · musl libc's random()/getrandom() open /dev/urandom on
- * first call.  On seL4 the muslcsys open() only resolves CPIO-backed files,
+ * first call.  On sotKernel the muslcsys open() only resolves CPIO-backed files,
  * so the open fails with -ENOENT and logs "Failed to open file /dev/urandom".
  * Override the three entry points so musl never reaches open().
  *

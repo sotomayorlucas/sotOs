@@ -1,0 +1,24 @@
+{
+ "description": "sotOs: renombres exigidos por Security Analytics + hora de ingesta (GENERADO por tools/sottrace_schema.py)",
+ "processors": [
+  {
+   "rename": {
+    "field": "query",
+    "target_field": "dns_query",
+    "ignore_missing": true
+   }
+  },
+  {
+   "script": {
+    "lang": "painless",
+    "source": "def u = ctx.unmapped; if (u != null && u.sot_kind == 30 && u.probe_rdtsc != null) { u.probe_timing = u.probe_rdtsc >= 2; }"
+   }
+  },
+  {
+   "set": {
+    "field": "ingested_at",
+    "value": "{{{_ingest.timestamp}}}"
+   }
+  }
+ ]
+}

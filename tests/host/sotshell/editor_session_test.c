@@ -6,27 +6,27 @@
 #include "console.h"
 #include "sotnano.h"
 
-static seL4_Word mrs[128];
+static sot_word_t mrs[128];
 static char file_data[SOTNANO_BUF_MAX];
 static size_t file_size, read_offset, write_offset;
 static unsigned reads, writes, truncates;
 static bool missing, fail_save;
 static const char *keys;
 
-seL4_Word
-seL4_GetMR(int i)
+sot_word_t
+sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 128);
 	return mrs[i];
 }
 void
-seL4_SetMR(int i, seL4_Word v)
+sot_SetMR(int i, sot_word_t v)
 {
 	assert(i >= 0 && i < 128);
 	mrs[i] = v;
 }
 void
-seL4_Yield(void)
+sot_Yield(void)
 {
 	assert(!"test session unexpectedly ran out of input");
 }
@@ -37,14 +37,14 @@ sotshell_console_getchar(void)
 	return (unsigned char)*keys++;
 }
 
-seL4_MessageInfo_t
-seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
+sot_MessageInfo_t
+sot_Call(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(ep == 41);
 	if (info.label == ORCH_OP_SOTFS_READ_AT) {
 		orch_sotfs_read_at_req_t req;
 		memcpy(&req, mrs, sizeof(req));
-		assert(info.length == sizeof(req) / sizeof(seL4_Word));
+		assert(info.length == sizeof(req) / sizeof(sot_word_t));
 		assert(!strcmp(req.path, "/tmp/session-test"));
 		assert(req.offset == read_offset &&
 		    req.max == ORCH_SOTFS_READ_AT_CHUNK);
@@ -61,20 +61,20 @@ seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
 			read_offset += n;
 		}
 		memcpy(mrs, &reply, sizeof(reply));
-		return seL4_MessageInfo_new(
-		    0, 0, 0, sizeof(reply) / sizeof(seL4_Word));
+		return sot_MessageInfo_new(
+		    0, 0, 0, sizeof(reply) / sizeof(sot_word_t));
 	}
 	assert(info.label == ORCH_OP_SOTFS_WRITE_AT);
 	orch_sotfs_write_at_req_t req;
 	memcpy(&req, mrs, sizeof(req));
-	assert(info.length == sizeof(req) / sizeof(seL4_Word));
+	assert(info.length == sizeof(req) / sizeof(sot_word_t));
 	assert(!strcmp(req.path, "/tmp/session-test"));
 	assert(req.len <= ORCH_SOTFS_WRITE_AT_CHUNK);
 	writes++;
 	if (fail_save) {
 		fail_save = false;
 		assert(req.offset == 0 && req.truncate == 1);
-		return seL4_MessageInfo_new(28, 0, 0, 0);
+		return sot_MessageInfo_new(28, 0, 0, 0);
 	}
 	if (req.truncate) {
 		assert(req.offset == 0);
@@ -85,7 +85,7 @@ seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
 	assert(req.offset + req.len <= sizeof(file_data));
 	memcpy(file_data + req.offset, req.data, req.len);
 	file_size = write_offset = req.offset + req.len;
-	return seL4_MessageInfo_new(0, 0, 0, 0);
+	return sot_MessageInfo_new(0, 0, 0, 0);
 }
 
 static void

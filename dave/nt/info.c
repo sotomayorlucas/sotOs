@@ -29,7 +29,16 @@
  */
 #include "peb.h"
 #include "io.h"
+#include "tz.h"
+#include "../deception/desktop_procs.h"
+#include "../deception/smbios.h"
+#include "../deception/hw_persona.h"
+
+/* La mascara de afinidad de `n` procesadores (un bit cada uno) · la MISMA cuenta que NumberOfProcessors, en todas las clases que la
+ * informan: decia 1 fija mientras la cuenta podia ser 8. */
+static uint64_t dave_cpu_mask(uint32_t n) { if (!n) n = 1; return n >= 64 ? ~0ull : ((1ull << n) - 1); }
 #include "../reg/store.h"
+#include "token.h"
 #include "object.h"     /* la lista de procesos enumera los HILOS vivos */
 #include "../nt_table.h"
 #include "../vm/vad.h"   /* los totales de `ProcessVmCounters` salen del modelo */
@@ -61,6 +70,8 @@
  * que interesa que daVE conteste de verdad. */
 #define DAVE_SystemExtendedProcessInformation 57
 #define DAVE_SystemTimeOfDayInformation 3
+#define DAVE_SystemCurrentTimeZoneInformation 44
+#define DAVE_SystemDynamicTimeZoneInformation 102
 #define DAVE_SystemHandleInformation   16
 #define DAVE_SystemFileCacheInformation 21
 /* Los numeros salen del enum de `external/wine-tests/include/winternl.h`, que
@@ -78,6 +89,7 @@
 #define DAVE_SystemEmulationProcessorInformation   63    /* :1980 */
 #define DAVE_SystemProcessIdInformation            88    /* :2005 */
 #define DAVE_SystemKernelDebuggerInformationEx    149    /* :2066 */
+#define DAVE_SystemFirmwareTableInformation        76    /* lo que hay detras de GetSystemFirmwareTable */
 
 /* `fixed` = la clase tiene un tamaño FIJO.
  *
@@ -164,13 +176,8 @@ static uint32_t put_ptr(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
  * arbol lleva pagando; aqui se corta antes de que aparezca. */
 static void image_path(dave_io_ctx_t *c, int nt_space, char *out, size_t cap)
 {
-    const char *nm = c->image_name ? c->image_name : "sotos.exe";
-    /* El prefijo del volumen sale de `io.h` · el mismo que usa
-     * `NtQueryObject` para nombrar un archivo.  Escrito aqui otra vez, el dia
-     * que cambie uno la maquina tendria dos volumenes. */
-    dave_nt_path_join(out, cap,
-                      nt_space ? DAVE_NT_DEVICE_PREFIX "sotOs\\"
-                               : DAVE_NT_WIN32_PREFIX, nm);
+    /* Una sola funcion arma la ruta (io.c) · con el directorio de la corrida, que ya no es siempre C:\sotOs. */
+    dave_nt_image_path(c, nt_space, out, cap);
 }
 
 /* NtQueryInformationProcess(ProcessHandle, Class, Buffer, Length, *ReturnLength)
@@ -493,6 +500,61 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
  *   → NumberOfProcessors en el offset 24 + 4*8 = 56. */
 #define DAVE_SBI_SIZE 64
 #define DAVE_SBI_NPROC_OFF 56
+
+/* ── LOS PROCESOS DEL ESCRITORIO (dave/deception/desktop_procs.h) · SystemProcessInformation con la politica de escritorio ── */
+static uint64_t desk_entry_size(const dave_desktop_proc_t *p, uint32_t sti)
+{
+    uint32_t n = 0; while (p->name[n]) n++;
+    uint64_t sz = 0x100u + (uint64_t)p->threads * sti + (n ? (n + 1u) * 2u : 0u);
+    return (sz + 7u) & ~7ull;                   /* NextEntryOffset alineado a 8, como NT */
+}
+/* un pid de la lista que choque con el de la caja (o su hijo) se corre: dos procesos con el mismo id no existen */
+static uint64_t desk_pid(const dave_io_ctx_t *c, uint32_t pid)
+{
+    if (pid && (pid == c->pid || (uint64_t)pid == c->child_process_id)) return (uint64_t)pid + 0x40000u;
+    return pid;
+}
+static uint32_t desk_write_all(dave_io_ctx_t *c, uint64_t base, uint32_t sti)
+{
+    static uint8_t buf[0x100 + 200 * 0x88 + 128];
+    uint64_t off = 0, tid = 0x30000u;
+    for (unsigned i = 0; i < DAVE_DESKTOP_N; ++i) {
+        const dave_desktop_proc_t *p = &DAVE_DESKTOP_PROCS[i];
+        uint64_t sz = desk_entry_size(p, sti);
+        if (sz > sizeof(buf)) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+        memset(buf, 0, (size_t)sz);
+        uint32_t n = 0; while (p->name[n]) n++;
+        uint32_t next = (uint32_t)sz;            /* el propio va detras: ninguna de estas es la ultima */
+        uint32_t th = p->threads;
+        uint64_t ct = c->boot_time_100ns + (uint64_t)p->start_s * 10000000ull;
+        memcpy(buf + 0x00, &next, 4);
+        memcpy(buf + 0x04, &th, 4);
+        memcpy(buf + 0x20, &ct, 8);                                   /* CreateTime */
+        if (n) { uint16_t l = (uint16_t)(n * 2), m = (uint16_t)(n * 2 + 2); uint64_t pn = base + off + 0x100u + (uint64_t)th * sti;
+                 memcpy(buf + 0x38, &l, 2); memcpy(buf + 0x3A, &m, 2); memcpy(buf + 0x40, &pn, 8);
+                 for (uint32_t k = 0; k < n; ++k) buf[0x100 + th * sti + 2 * k] = (uint8_t)p->name[k]; }
+        { uint32_t prio = 8; memcpy(buf + 0x48, &prio, 4); }
+        { uint64_t v = desk_pid(c, p->pid);  memcpy(buf + 0x50, &v, 8); }
+        { uint64_t v = desk_pid(c, p->ppid); memcpy(buf + 0x58, &v, 8); }
+        { uint32_t h = 40u + 12u * th; memcpy(buf + 0x60, &h, 4); }  /* HandleCount */
+        { uint32_t sid = p->session; memcpy(buf + 0x64, &sid, 4); }
+        { uint64_t ws = (uint64_t)(2u + th) << 20; memcpy(buf + 0x90, &ws, 8); memcpy(buf + 0x88, &ws, 8); }   /* WorkingSet / Peak */
+        for (uint32_t k = 0; k < th; ++k) {
+            uint8_t *t = buf + 0x100 + k * sti;
+            uint64_t pid = desk_pid(c, p->pid);
+            memcpy(t + 0x10, &ct, 8);                                 /* CreateTime del hilo */
+            memcpy(t + 0x28, &pid, 8);
+            memcpy(t + 0x30, &tid, 8); tid += 4;
+            uint32_t prio = 8; memcpy(t + 0x38, &prio, 4); memcpy(t + 0x3C, &prio, 4);
+            uint32_t state = 5; memcpy(t + 0x44, &state, 4);          /* Waiting · casi todos los hilos de un escritorio esperan */
+        }
+        if (c->mem.write(c->mem.user, base + off, buf, (size_t)sz) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        off += sz;
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
+
 static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
@@ -512,17 +574,95 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
          * ES SUPERFICIE DE HUELLA · `ProcessorLevel` y `ProcessorRevision`
          * identifican el modelo, y coinciden con lo que ya dice
          * `PROCESSOR_IDENTIFIER` del entorno.  Un procesador que el entorno
-         * llama «Family 6 Model 154 Stepping 3» y que aqui dijera otra cosa
+         * llama de una forma y que aqui dijera otra
          * es una contradiccion que un analista cruza en dos lineas. */
         uint8_t sci[12];
         memset(sci, 0, sizeof(sci));
         { uint16_t arch = 9;        /* PROCESSOR_ARCHITECTURE_AMD64 */
-          uint16_t lvl  = 6;        /* Family 6 · como el entorno       */
-          uint16_t rev  = (uint16_t)((154u << 8) | 3u);  /* Model|Stepping */
+          uint16_t lvl  = (uint16_t)DHW_CPU_FAMILY;                                  /* como el entorno y SMBIOS */
+          uint16_t rev  = (uint16_t)((DHW_CPU_MODEL << 8) | DHW_CPU_STEPPING);       /* Model|Stepping           */
           uint16_t maxp = (uint16_t)c->n_processors;
           memcpy(sci + 0, &arch, 2); memcpy(sci + 2, &lvl, 2);
           memcpy(sci + 4, &rev, 2);  memcpy(sci + 6, &maxp, 2); }
         return put_out(c, args[1], args[2], sci, sizeof(sci), args[3]);
+    }
+    case DAVE_SystemFirmwareTableInformation: {
+        /* ── LA TABLA DE FIRMWARE · 'RSMB' ──────────────────────────────────
+         *
+         * Es lo que hay debajo de `GetSystemFirmwareTable` y de WMI (Win32_BIOS, Win32_ComputerSystem): la via por la que una muestra
+         * lee el fabricante, el modelo y el numero de serie de la maquina.  Sin ella, media deteccion de VM no tiene de que agarrarse —
+         * y con una tabla que dijera «QEMU» diria lo contrario que el registro, que es peor que no tenerla.
+         *
+         * SYSTEM_FIRMWARE_TABLE_INFORMATION: ProviderSignature(4) Action(4) TableID(4) TableBufferLength(4) TableBuffer[].
+         * Action 0 = enumerar (la lista de IDs; para RSMB es una sola, 0), 1 = traer.  Para RSMB el buffer lleva un RawSMBIOSData:
+         * Used20CallingMethod(1) Major(1) Minor(1) DmiRevision(1) Length(4) y la tabla de estructuras.
+         *
+         * La identidad sale de dave/deception/hw_persona.h, la misma que el registro: una sola maquina contada por dos puertas. */
+        uint8_t hdr[16];
+        uint32_t sig, action, want;
+        struct smbios_id id;
+        static uint8_t raw[8 + 1536];   /* con la memoria (tipos 16, 17×4, 19) ya no entra en 512 */
+        size_t tl;
+
+        if (DAVE_ARG_U32(args[2]) < 16) {
+            uint32_t need = 16;
+            if (args[3]) c->mem.write(c->mem.user, args[3], &need, RETLEN_W);
+            return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        }
+        if (c->mem.read(c->mem.user, args[1], hdr, 16) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        memcpy(&sig, hdr, 4); memcpy(&action, hdr + 4, 4);
+        /* 'RSMB' es una constante MULTICARACTER de C: vale 0x52534D42, que en memoria son los bytes 42 4D 53 52.  Compararla con los
+         * bytes "R","S","M","B" en orden (0x424D5352) es el error que hace que toda consulta de firmware conteste "no implementada". */
+        if (sig != 0x52534D42u)
+            return DAVE_STATUS_NOT_IMPLEMENTED;  /* ACPI y FIRM: no modeladas, y decirlo es mejor que inventar una tabla */
+        memset(&id, 0, sizeof id);
+        id.bios_vendor = DHW_BIOS_VENDOR; id.bios_version = DHW_BIOS_VERSION; id.bios_date = DHW_BIOS_DATE;
+        id.sys_manufacturer = DHW_SYS_MANUFACTURER; id.sys_product = DHW_SYS_PRODUCT; id.sys_version = DHW_SYS_VERSION;
+        id.sys_serial = DHW_SYS_SERIAL;
+        (void)smbios_uuid_parse(DHW_SYS_UUID, id.sys_uuid);
+        id.board_manufacturer = DHW_BOARD_MANUFACTURER; id.board_product = DHW_BOARD_PRODUCT;
+        id.board_version = DHW_BOARD_VERSION; id.board_serial = DHW_BOARD_SERIAL;
+        id.chassis_manufacturer = DHW_CHASSIS_MANUFACTURER; id.chassis_type = DHW_CHASSIS_TYPE;
+        id.cpu_version = DHW_CPU_VERSION; id.cpu_mhz = DHW_CPU_MHZ;
+        id.cpu_signature = DHW_CPU_SIGNATURE; id.cpu_features = DHW_CPU_FEATURES;
+        id.cpu_cores = id.cpu_threads = (uint8_t)(c->n_processors ? c->n_processors : 1);
+        id.cpu_family = DHW_CPU_SMBIOS_FAMILY;
+        /* la memoria: la MISMA que SystemBasicInformation y KUSER_SHARED_DATA (c->ram_total) */
+        { static const char *const LOC[4] = DHW_MEM_LOCATORS, *const BNK[4] = DHW_MEM_BANKS, *const SER[4] = DHW_MEM_SERIALS;
+          id.ram_bytes = c->ram_total; id.mem_slots = DHW_MEM_SLOTS; id.mem_type = DHW_MEM_TYPE; id.mem_speed = DHW_MEM_SPEED;
+          id.mem_manufacturer = DHW_MEM_MANUFACTURER; id.mem_part = DHW_MEM_PART;
+          for (int k = 0; k < 4; ++k) { id.mem_locator[k] = LOC[k]; id.mem_bank[k] = BNK[k]; id.mem_serial[k] = SER[k]; } }
+        tl = smbios_build_table(&id, raw + 8, sizeof(raw) - 8);
+        if (tl == 0) return DAVE_STATUS_INVALID_PARAMETER;
+        raw[0] = 0; raw[1] = 3; raw[2] = 0; raw[3] = 0;          /* no 2.0 calling method; SMBIOS 3.0; DMI revision 0 */
+        { uint32_t l = (uint32_t)tl; memcpy(raw + 4, &l, 4); }
+        if (action == 0) {                                        /* enumerar: para RSMB hay UNA tabla, con identificador 0 */
+            uint32_t four = 4, zero = 0;
+
+            want = 16 + 4;
+            if (DAVE_ARG_U32(args[2]) < want) {
+                (void)c->mem.write(c->mem.user, args[1] + 12, &four, 4);
+                if (args[3]) c->mem.write(c->mem.user, args[3], &want, RETLEN_W);
+                return DAVE_STATUS_BUFFER_TOO_SMALL;
+            }
+            if (c->mem.write(c->mem.user, args[1] + 12, &four, 4) != 0 ||     /* TableBufferLength */
+                c->mem.write(c->mem.user, args[1] + 16, &zero, 4) != 0)       /* el unico identificador */
+                return DAVE_STATUS_ACCESS_VIOLATION;
+            if (args[3] && c->mem.write(c->mem.user, args[3], &want, RETLEN_W) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+            return DAVE_STATUS_SUCCESS;
+        }
+        want = (uint32_t)(16 + 8 + tl);
+        if (DAVE_ARG_U32(args[2]) < want) {                       /* el protocolo de dos llamadas: primero el tamaño */
+            uint32_t bl = (uint32_t)(8 + tl);
+            (void)c->mem.write(c->mem.user, args[1] + 12, &bl, 4);
+            if (args[3]) c->mem.write(c->mem.user, args[3], &want, RETLEN_W);
+            return DAVE_STATUS_BUFFER_TOO_SMALL;
+        }
+        { uint32_t bl = (uint32_t)(8 + tl);
+          if (c->mem.write(c->mem.user, args[1] + 12, &bl, 4) != 0) return DAVE_STATUS_ACCESS_VIOLATION; }
+        if (c->mem.write(c->mem.user, args[1] + 16, raw, 8 + tl) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        if (args[3] && c->mem.write(c->mem.user, args[3], &want, RETLEN_W) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        return DAVE_STATUS_SUCCESS;
     }
     case DAVE_SystemInterruptInformation: {
         /* `SYSTEM_INTERRUPT_INFORMATION` · SEIS ULONG **POR PROCESADOR**.
@@ -566,6 +706,14 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
          * nucleos» es una de las comprobaciones anti-sandbox mas comunes, y
          * es la politica —no esta funcion— la que decide que numero mostrar. */
         sbi[DAVE_SBI_NPROC_OFF] = (uint8_t)c->n_processors;
+        /* Y su MASCARA (ActiveProcessorsAffinityMask, +48) · iba en cero: «ningun procesador activo» al lado de «hay N». */
+        { uint64_t m = dave_cpu_mask(c->n_processors); memcpy(sbi + 48, &m, 8); }
+        /* LA MEMORIA FISICA · NumberOfPhysicalPages (+12), Lowest (+16) y HighestPhysicalPageNumber (+20).  Iban en cero: «esta maquina
+         * no tiene RAM», que es de donde GlobalMemoryStatusEx saca ullTotalPhys.  La pagina mas alta deja el hueco PCI que toda maquina
+         * de mas de 3 GiB remapea por encima de 4 GiB (2 GiB · un numero de pagina igual a la cuenta solo existe sin ese hueco). */
+        { uint32_t np = (uint32_t)(c->ram_total >> 12), lo = np ? 1 : 0;
+          uint32_t hi = np ? np - 1 + ((c->ram_total > (3ull << 30)) ? 0x80000u : 0u) : 0;
+          memcpy(sbi + 12, &np, 4); memcpy(sbi + 16, &lo, 4); memcpy(sbi + 20, &hi, 4); }
         /* ── `PageSize` VA EN +8, NO EN +0 ───────────────────────────────
          *
          * `SYSTEM_BASIC_INFORMATION` empieza con un DWORD sin nombre y con
@@ -600,6 +748,20 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
           memcpy(sbi + DAVE_SBI_HIGHADDR_OFF, &hi, 8); }
         return put_out(c, args[1], args[2], sbi, sizeof(sbi), args[3]);
     }
+    case DAVE_SystemCurrentTimeZoneInformation:
+    case DAVE_SystemDynamicTimeZoneInformation: {
+        /* LA ZONA HORARIA · RTL_TIME_ZONE_INFORMATION (172 B) y su forma dinamica (432 B: + TimeZoneKeyName[128] y
+         * DynamicDaylightTimeDisabled).  Es la UNICA fuente: RtlQueryTimeZoneInformation del ntdll de daVE la pide aca, y time.c compara
+         * las dos puertas byte a byte.  La verdad de la caja es UTC (sesgo 0, como KUSER_SHARED_DATA.TimeZoneBias y
+         * SystemTimeOfDayInformation), y los nombres son los de Windows 11 para UTC: cadenas INDIRECTAS a tzres.dll (MUI_Std -932,
+         * MUI_Dlt -931 en HKLM\...\Time Zones\UTC), no el texto — una muestra que lee «Coordinated Universal Time» en claro ve otra cosa
+         * que un Windows. */
+        /* Y CON UNA PERSONA, la zona de la persona (tz.h): la misma tabla que siembra el registro y KUSER_SHARED_DATA */
+        uint8_t tz[432];
+        dave_tz_rtl(dave_tz_at(c->tz_index), tz);
+        uint32_t n = (DAVE_ARG_U32(args[0]) == DAVE_SystemCurrentTimeZoneInformation) ? 172u : 432u;
+        return put_out(c, args[1], args[2], tz, n, args[3]);
+    }
     case DAVE_SystemTimeOfDayInformation: {
         /* SE ACEPTA UN PREFIJO, Y SOLO EN CIERTOS CORTES.
          *
@@ -622,8 +784,9 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
         uint64_t now  = boot + (uint64_t)c->uptime_100ns;
         memcpy(tod + 0, &boot, 8);
         memcpy(tod + 8, &now, 8);
-        /* TimeZoneBias queda en 0 (UTC) y TimeZoneId tambien · es la VERDAD
-         * de esta caja.  Una zona horaria inventada es otro tell. */
+        /* TimeZoneBias (+16, en 100 ns) · la zona de la caja: UTC si no hay persona, la de la persona si la hay (tz.h).  TimeZoneId
+         * (+24) queda en 0 (TIME_ZONE_ID_UNKNOWN): ninguna zona de la tabla esta EN horario de verano en la fecha de la persona. */
+        { int64_t tb = (int64_t)dave_tz_at(c->tz_index)->bias * 600000000ll; memcpy(tod + 16, &tb, 8); }
         uint32_t want = DAVE_ARG_U32(args[2]);
         if (want != 0 && want != 24 && want != 32 && want != 48) {
             if (args[3]) { uint64_t z = 0;
@@ -689,12 +852,22 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
 
         uint32_t namebytes = (nch + 1) * 2;
         uint32_t entry = SPI_HDR + nthr * STI;
-        uint64_t need = entry + namebytes;
+        /* CON LA POLITICA DE ESCRITORIO, los procesos de un Windows con sesion abierta van DELANTE (dave/deception/desktop_procs.h): la
+         * decision es de la politica (dave_policy_desktop), aca solo se escriben.  El propio va ultimo, hijo de explorer.exe. */
+        uint64_t own_off = 0;
+        if (c->desktop_procs)
+            for (unsigned i = 0; i < DAVE_DESKTOP_N; ++i) own_off += desk_entry_size(&DAVE_DESKTOP_PROCS[i], STI);
+        uint64_t need = own_off + entry + namebytes;
 
         if (DAVE_ARG_U32(args[2]) < need) {
             if (args[3]) c->mem.write(c->mem.user, args[3], &need, RETLEN_W);
             return DAVE_STATUS_INFO_LENGTH_MISMATCH;
         }
+        if (c->desktop_procs) {
+            uint32_t r = desk_write_all(c, args[1], STI);
+            if (r != DAVE_STATUS_SUCCESS) return r;
+        }
+        const uint64_t ob = args[1] + own_off;   /* donde va la entrada del propio proceso */
 
         uint8_t hdr[SPI_HDR];
         memset(hdr, 0, sizeof(hdr));
@@ -703,7 +876,7 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
         memcpy(hdr + 0x04, &nthr, 4);
         { uint16_t l = (uint16_t)(nch * 2), m = (uint16_t)namebytes;
           memcpy(hdr + 0x38, &l, 2); memcpy(hdr + 0x3A, &m, 2); }
-        { uint64_t p = args[1] + entry; memcpy(hdr + 0x40, &p, 8); }
+        { uint64_t p = ob + entry; memcpy(hdr + 0x40, &p, 8); }
         { uint32_t prio = 8; memcpy(hdr + 0x48, &prio, 4); }
         /* El PID · el oraculo comprueba que los dos bits bajos son CERO
          * (info.c:595), porque NT reparte los ids de cliente de cuatro en
@@ -718,13 +891,13 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
          * y aqui la consecuencia era que el proceso no existiera para si
          * mismo. */
         { uint64_t pid = c->pid; memcpy(hdr + 0x50, &pid, 8); }
-        { uint64_t ppid = 0; memcpy(hdr + 0x58, &ppid, 8); }
+        { uint64_t ppid = c->desktop_procs ? desk_pid(c, DAVE_DESKTOP_EXPLORER_PID) : 0; memcpy(hdr + 0x58, &ppid, 8); }
         uint32_t nh = 0;
         for (int i = 0; i < DAVE_HANDLE_MAX; ++i)
             if (c->ht && c->ht->e[i].in_use) nh++;
         memcpy(hdr + 0x60, &nh, 4);
         { uint32_t sid = DAVE_SESSION_ID; memcpy(hdr + 0x64, &sid, 4); }
-        if (c->mem.write(c->mem.user, args[1], hdr, sizeof(hdr)) != 0)
+        if (c->mem.write(c->mem.user, ob, hdr, sizeof(hdr)) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
 
         /* Los hilos · cada uno con SU direccion de arranque, que es el dato
@@ -760,7 +933,7 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
                      * Decir cero es mejor que inventar una direccion
                      * plausible: una herramienta que la siga leeria basura. */
                 }
-                if (c->mem.write(c->mem.user, args[1] + SPI_HDR + k * STI,
+                if (c->mem.write(c->mem.user, ob + SPI_HDR + k * STI,
                                  ti, STI) != 0)
                     return DAVE_STATUS_ACCESS_VIOLATION;
                 k++;
@@ -785,18 +958,18 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
                 memcpy(ti + 0x60, &c->image_entry, 8);
                 memcpy(ti + 0x68, &c->teb_base, 8);
             }
-            if (c->mem.write(c->mem.user, args[1] + SPI_HDR + k * STI,
+            if (c->mem.write(c->mem.user, ob + SPI_HDR + k * STI,
                              ti, STI) != 0)
                 return DAVE_STATUS_ACCESS_VIOLATION;
         }
 
         for (uint32_t i = 0; i < nch; ++i) {
             uint16_t w = (uint8_t)nm[i];
-            if (c->mem.write(c->mem.user, args[1] + entry + i * 2, &w, 2) != 0)
+            if (c->mem.write(c->mem.user, ob + entry + i * 2, &w, 2) != 0)
                 return DAVE_STATUS_ACCESS_VIOLATION;
         }
         { uint16_t z = 0;
-          if (c->mem.write(c->mem.user, args[1] + entry + nch * 2, &z, 2) != 0)
+          if (c->mem.write(c->mem.user, ob + entry + nch * 2, &z, 2) != 0)
               return DAVE_STATUS_ACCESS_VIOLATION; }
 
         if (args[3] && c->mem.write(c->mem.user, args[3], &need, RETLEN_W) != 0)
@@ -820,6 +993,14 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
          * largo exacto. */
         uint8_t spi[312];
         memset(spi, 0, sizeof(spi));
+        /* SALVO LA MEMORIA · AvailablePages (+44), CommittedPages (+48), CommitLimit (+52), PeakCommitment (+56): de aca salen
+         * ullAvailPhys, ullTotalPageFile y la carga de GlobalMemoryStatusEx.  En cero decian «sin memoria libre, carga 100%» al lado de
+         * un total de varios GiB.  Salen del MISMO total y libre que SystemBasicInformation (c->ram_*): lo comprometido es lo usado y el
+         * limite es la RAM, sin archivo de paginacion (en la verdad no lo hay). */
+        { uint32_t tot = (uint32_t)(c->ram_total >> 12), av = (uint32_t)(c->ram_avail >> 12);
+          if (av > tot) av = tot;
+          uint32_t com = tot - av;
+          memcpy(spi + 44, &av, 4); memcpy(spi + 48, &com, 4); memcpy(spi + 52, &tot, 4); memcpy(spi + 56, &com, 4); }
         return put_out_ex(c, args[1], args[2], spi, sizeof(spi), args[3], 0);
     }
     case DAVE_SystemFileCacheInformation: {
@@ -1359,12 +1540,12 @@ static uint32_t nt_qit(void *ctx, const uint64_t *args, uint64_t *out)
         if (th && th->thr_exited) {
             uint32_t es = th->thr_exit_status; memcpy(tbi + 0, &es, 4);
         }
-        { uint64_t aff = 1; memcpy(tbi + 32, &aff, 8); }   /* un procesador */
+        { uint64_t aff = dave_cpu_mask(c->n_processors); memcpy(tbi + 32, &aff, 8); }   /* los que la caja presenta */
         { int32_t pr = 8; memcpy(tbi + 40, &pr, 4); memcpy(tbi + 44, &pr, 4); }
         return put_fixed_quiet(c, args[2], args[3], tbi, sizeof(tbi), args[4]);
     }
     case DAVE_ThreadAffinityMask: {
-        uint64_t aff = 1;
+        uint64_t aff = dave_cpu_mask(c->n_processors);
         return put_fixed_quiet(c, args[2], args[3], &aff, 8, args[4]);
     }
     case DAVE_ThreadQuerySetWin32StartAddr: {
@@ -1427,7 +1608,13 @@ static uint32_t nt_sit(void *ctx, const uint64_t *args, uint64_t *out)
         }
         return DAVE_STATUS_SUCCESS;
     }
-    dave_nt_unmodeled(c, "NtSetInformationProcess", DAVE_ARG_U32(args[1]));
+    if (DAVE_ARG_U32(args[1]) == 5 /* ThreadImpersonationToken */) {
+        uint64_t tok = 0;
+        if (DAVE_ARG_U32(args[3]) != 8) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        if (c->mem.read(c->mem.user, args[2], &tok, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        return dave_token_set_thread(c, args[0], tok);
+    }
+    dave_nt_unmodeled(c, "NtSetInformationThread", DAVE_ARG_U32(args[1]));
     return DAVE_STATUS_INVALID_INFO_CLASS;
 }
 

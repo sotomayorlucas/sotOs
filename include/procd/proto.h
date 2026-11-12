@@ -94,7 +94,7 @@ typedef struct {
             /* PR 13 · the procd-assigned tid for the calling thread ·
              * 0 is the "main thread" anomaly (procd falls back to the
              * proc's first thread_t entry).  Sits adjacent to the head
-             * so both fields are read with two seL4_GetMR calls on the
+             * so both fields are read with two sot_GetMR calls on the
              * receive side. */
             uint32_t tid;
             uint32_t _pad;

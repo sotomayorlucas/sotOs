@@ -6,8 +6,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include <sel4/sel4.h>
-#include <sel4utils/process.h> /* SEL4UTILS_TCB_SLOT */
+#include <sot/types.h>
+#include <sot/ipc.h>
+#include <sot/cspace.h>       /* SOT_CS_TCB */
 #include <orch/proto.h>
 #include "parser.h"
 
@@ -21,13 +22,13 @@
 #include "commands_deception.h"
 #include "demo.h"
 
-static int cmd_interactive(seL4_CPtr orch_ep);
-static int run_command(seL4_CPtr orch_ep, const char *line);
+static int cmd_interactive(sot_cap_t orch_ep);
+static int run_command(sot_cap_t orch_ep, const char *line);
 
 /* Entered on F12 from the canary shell. Check the console's F12 latch on
  * every input poll so another F12 can return control to the caller. */
 static int
-cmd_console_kbd(seL4_CPtr orch_ep)
+cmd_console_kbd(sot_cap_t orch_ep)
 {
 	sotshell_console_set_keyboard(true);
 	/* Wipe the stale canary-shell frame from the window (console_fb parses ANSI). */
@@ -63,7 +64,7 @@ cmd_console_kbd(seL4_CPtr orch_ep)
 				goto done;
 			}
 			if (c == 0) {
-				seL4_Yield();
+				sot_yield();
 				continue;
 			}
 			if (c == '\r' || c == '\n') {
@@ -102,7 +103,7 @@ done:
 
 /* Serial operator input loop. */
 static int
-cmd_interactive(seL4_CPtr orch_ep)
+cmd_interactive(sot_cap_t orch_ep)
 {
 	printf("\nsotOs operator console · type 'help' or 'quit'\n");
 	if (!sotshell_console_has_uart_data()) {
@@ -130,7 +131,7 @@ cmd_interactive(seL4_CPtr orch_ep)
 }
 
 static int
-run_command(seL4_CPtr orch_ep, const char *line)
+run_command(sot_cap_t orch_ep, const char *line)
 {
 	return sotshell_execute(orch_ep, line, sotshell_dispatch);
 }
@@ -138,18 +139,21 @@ run_command(seL4_CPtr orch_ep, const char *line)
 int
 main(int argc, char *argv[])
 {
-	seL4_CPtr orch_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
+    sot_msg_t _m = {0};
+    uint64_t _len_ni = 0;
+    uint64_t _lbl_qi = 0;
+	sot_cap_t orch_ep = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
 	if (!orch_ep) {
 		printf("[sotshell] FATAL · no orch EP cap provided\n");
 		return 1;
 	}
 
 	/* Root delegates two single-port UART capabilities. */
-	seL4_CPtr data_cap = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
-	seL4_CPtr lsr_cap = (argc > 5) ? (seL4_CPtr)atol(argv[5]) : 0;
+	sot_cap_t data_cap = (argc > 2) ? (sot_cap_t)atol(argv[2]) : 0;
+	sot_cap_t lsr_cap = (argc > 5) ? (sot_cap_t)atol(argv[5]) : 0;
 	/* Missing services keep zero slots; cron retains its operator badge. */
-	seL4_CPtr init_ep = (argc > 3) ? (seL4_CPtr)atol(argv[3]) : 0;
-	seL4_CPtr cron_ep = (argc > 4) ? (seL4_CPtr)atol(argv[4]) : 0;
+	sot_cap_t init_ep = (argc > 3) ? (sot_cap_t)atol(argv[3]) : 0;
+	sot_cap_t cron_ep = (argc > 4) ? (sot_cap_t)atol(argv[4]) : 0;
 	sotshell_services_init(init_ep, cron_ep);
 	sotshell_parser_init(orch_ep);
 	sotshell_console_init(orch_ep, data_cap, lsr_cap);
@@ -163,9 +167,12 @@ main(int argc, char *argv[])
 	 * console. Serial operator mode skips the demo; headless mode runs it. */
 	int imode = 0;
 	{
-		seL4_MessageInfo_t qi = seL4_Call(orch_ep,
-		    seL4_MessageInfo_new(ORCH_OP_QUERY_INTERACTIVE, 0, 0, 0));
-		imode = (int)seL4_MessageInfo_get_label(qi);
+		sot_msg_init(&_m, 0);
+		_m.label = ORCH_OP_QUERY_INTERACTIVE;
+		_m.len = 0;
+		sot_msg_call(orch_ep, &_m);
+		_lbl_qi = _m.label;
+		imode = (int)_lbl_qi;
 		if (imode == 1) {
 			/* THE ADMINISTRATOR FIRST.  Before any shell the operator sees
 			 * THEIR console: login + deception panel (features, services,
@@ -175,13 +182,13 @@ main(int argc, char *argv[])
 			 * cmd_console_kbd) so each F12 round trip does not ask for login
 			 * again. */
 			printf(
-			    "[sotshell] interactive boot · consola del OPERADOR primero "
-			    "(login + panel de deception · F12 alterna con la vista del atacante)\n");
+			    "[sotshell] interactive boot · OPERATOR console first "
+			    "(login + deception panel · F12 toggles the attacker view)\n");
 			sotshell_console_set_keyboard(true); /* GTK keyboard for the login/panel */
 			int entered = sotshell_deception_startup(orch_ep);
 			sotshell_console_set_keyboard(false);
 			if (!entered) { /* failed login: the session is not opened */
-				printf("[sotshell] sin acceso · apagando\n");
+				printf("[sotshell] no access · shutting down\n");
 				sotshell_system_poweroff(orch_ep);
 			} else {
 				/* F12 toggle: operator (the truth) <-> canary shell (what the
@@ -205,14 +212,14 @@ main(int argc, char *argv[])
 			 * boot). */
 			if (sotshell_console_has_uart_data() &&
 			    !sotshell_deception_startup(orch_ep))
-				printf("[sotshell] sin acceso · consola cerrada\n");
+				printf("[sotshell] no access · console closed\n");
 			else
 				cmd_interactive(orch_ep);
 		}
 	}
 	if (imode != 0) { /* Interactive boot has already run its console. */
 		sotshell_system_poweroff(orch_ep);
-		seL4_TCB_Suspend(SEL4UTILS_TCB_SLOT);
+		(void)sot_obj(SOT_OBJ_TCB_SUSPEND, SOT_CS_TCB, 0, 0, 0);
 		return 0;
 	}
 
@@ -248,7 +255,7 @@ main(int argc, char *argv[])
 		if (ret < 0) {
 			demo_failed++;
 			printf(
-			    "[demo] paso %zu/%zu FALLO (rc=%d) · %s · la bateria sigue\n",
+			    "[demo] step %zu/%zu FAILED (rc=%d) · %s · the run continues\n",
 			    i + 1,
 			    demo_count,
 			    ret,
@@ -257,7 +264,7 @@ main(int argc, char *argv[])
 	}
 	if (demo_failed)
 		printf(
-		    "[demo] %d paso(s) del guion fallaron · el resto corrio igual\n",
+		    "[demo] %d script step(s) failed · the rest ran anyway\n",
 		    demo_failed);
 
 		/* FULL persistence gates exercise ten checkpoint/replay cycles.
@@ -302,15 +309,24 @@ main(int argc, char *argv[])
 	for (;;) {
 		int c = sotshell_console_getchar();
 		if (c > 0) {
+			/* El byte se DEVUELVE al canal · este loop lo leyo solo para saber
+			 * que hay alguien tecleando, y el que lo necesita es el login de
+			 * operador que viene justo despues.  Sin esto el login recibia
+			 * la contrasena sin su primera letra y cerraba la consola a los
+			 * tres intentos; los gates no lo veian porque arrancan con dos
+			 * `-serial` (imode=2) y ese camino no pasa por aca. */
+			sotshell_console_ungetchar(c);
 			got_input = 1;
 			break;
 		}
 		/* Sample the inbound watermark every 65,536 iterations. */
 		if ((iter++ & 0xFFFF) == 0) {
-			seL4_MessageInfo_t ni = seL4_Call(orch_ep,
-			    seL4_MessageInfo_new(ORCH_OP_QUERY_NET, 0, 0, 0));
-			uint32_t net = (seL4_MessageInfo_get_length(ni) >= 1)
-			    ? (uint32_t)seL4_GetMR(0)
+			sot_msg_init(&_m, 0);
+			_m.label = ORCH_OP_QUERY_NET;
+			_m.len = 0;
+			sot_msg_call(orch_ep, &_m); _len_ni = _m.len;
+			uint32_t net = (_len_ni >= 1)
+			    ? (uint32_t)sot_msg_get(&_m, 0)
 			    : 0;
 			if (net != last_net) {
 				last_net = net;
@@ -319,24 +335,24 @@ main(int argc, char *argv[])
 		}
 		if (--countdown <= 0)
 			break;
-		seL4_Yield();
+		sot_yield();
 	}
 
 	if (got_input) {
 		printf(
-		    "[sotshell] interactive input detected · login del operador primero\n");
+		    "[sotshell] interactive input detected · operator login first\n");
 		if (sotshell_deception_startup(orch_ep))
 			cmd_interactive(orch_ep);
 		else
-			printf("[sotshell] sin acceso · consola cerrada\n");
+			printf("[sotshell] no access · console closed\n");
 	} else {
 		/* Persist state and request ACPI poweroff after an unattended idle boot. */
 		printf("[sotshell] network idle · clean poweroff\n");
 		sotshell_system_poweroff(orch_ep);
 	}
 
-	/* sotShell is a sel4utils child: its TCB is SEL4UTILS_TCB_SLOT.
+	/* sotShell is a spawned child: its TCB is SOT_CS_TCB.
 	 * The initial-thread capability slot belongs to a different layout. */
-	seL4_TCB_Suspend(SEL4UTILS_TCB_SLOT);
+	(void)sot_obj(SOT_OBJ_TCB_SUSPEND, SOT_CS_TCB, 0, 0, 0);
 	return 0;
 }

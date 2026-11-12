@@ -1,17 +1,18 @@
 /* Polling line editor for the operator console. State belongs to one call;
  * the input callback and completion endpoint are borrowed at startup. */
+#include <sot/ipc.h>
 #include "readline.h"
 #include "history.h"
 #include "completion.h"
 #include <stdio.h>
 #include <string.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
 
 /* Redraw keeps the historical prompt, distinct from main's cwd prompt. */
 #define SOTSHELL_PROMPT "sotos> "
 
 static sotshell_getchar_fn input_getchar;
-static seL4_CPtr completion_ep;
+static sot_cap_t completion_ep;
 
 struct line_state {
 	char *buf;
@@ -23,7 +24,7 @@ struct line_state {
 enum escape_state { INPUT_NORMAL, INPUT_ESCAPE, INPUT_CSI };
 
 void
-sotshell_readline_init(sotshell_getchar_fn getchar_fn, seL4_CPtr orch_ep)
+sotshell_readline_init(sotshell_getchar_fn getchar_fn, sot_cap_t orch_ep)
 {
 	input_getchar = getchar_fn;
 	completion_ep = orch_ep;
@@ -172,7 +173,7 @@ sotshell_readline(char *buf, size_t buf_size)
 	while (line.length < line.capacity - 1) {
 		int c = input_getchar();
 		if (c == 0) {
-			seL4_Yield();
+			sot_yield();
 			continue;
 		}
 		if (state == INPUT_ESCAPE) {

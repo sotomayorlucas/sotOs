@@ -35,20 +35,18 @@
  *   Phase B: map ALL frames into orch's address space.
  * -------------------------------------------------------------------------
  */
-#include <sel4/sel4.h>
+#include <sot/io.h>
+#include <sot/types.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sel4utils/mapping.h>      /* sel4utils_map_page */
-#include <sel4utils/process.h>      /* SEL4UTILS_PD_SLOT */
-#include <vka/vka.h>
-#include <vka/object.h>
+#include <sot/mem.h>
 extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-packet spam) */
 
 extern uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev,
                                          uint8_t func, uint8_t off);
-extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
-extern vka_t    *orch_vka(void);
+extern sot_cap_t orch_io_cap_for_port(uint16_t port);
+extern sot_mem_t *orch_native(void);
 
 #define VIRTIO_VENDOR_ID    0x1AF4
 #define VIRTIO_NET_LEGACY   0x1000
@@ -137,7 +135,7 @@ uint8_t virtio_net_irq_pin(void)  { return g_virtio_net.irq_pin; }
 #define VNET_FRAME_RX_BUF0    7
 #define VNET_TOTAL_FRAMES     (2 * VNET_QUEUE_PAGES + 1 + VNET_NUM_RX_BUFS)   /* = 11 */
 
-static vka_object_t  g_vnet_objs[VNET_TOTAL_FRAMES];
+static uint64_t      g_vnet_objs[VNET_TOTAL_FRAMES];   /* frame slots in orch's CNode */
 static uintptr_t     g_vnet_paddrs[VNET_TOTAL_FRAMES];
 static void         *g_vnet_vaddrs[VNET_TOTAL_FRAMES];
 
@@ -157,28 +155,28 @@ static uint16_t g_vn_iobase = 0;
 static uint8_t  g_vn_mac[6] = {0};
 
 static void vn_out8(uint16_t off, uint8_t v) {
-    seL4_X86_IOPort_Out8(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
+    sot_io_out8(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
 }
 static void vn_out16(uint16_t off, uint16_t v) {
-    seL4_X86_IOPort_Out16(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
+    sot_io_out16(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
 }
 static void vn_out32(uint16_t off, uint32_t v) {
-    seL4_X86_IOPort_Out32(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
+    sot_io_out32(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
 }
 static uint8_t vn_in8(uint16_t off) {
-    seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)),
+    sot_io_in_t r = sot_io_in8(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)),
                                                     (uint16_t)(g_vn_iobase + off));
     return r.error ? 0xFFu : (uint8_t)r.result;
 }
 static uint16_t vn_in16(uint16_t off) {
-    seL4_X86_IOPort_In16_t r = seL4_X86_IOPort_In16(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)),
+    sot_io_in_t r = sot_io_in16(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)),
                                                       (uint16_t)(g_vn_iobase + off));
     return r.error ? 0xFFFFu : (uint16_t)r.result;
 }
 
 /* IRQ-driven RX · read the legacy ISR status register (BAR0+0x13).  The READ
  * itself deasserts the device's level-triggered INTx line (virtio legacy spec),
- * so the orch IRQ handler MUST call this before seL4_IRQHandler_Ack — otherwise
+ * so the orch IRQ handler MUST call this before sot_irq_ack — otherwise
  * the line stays high and the IRQ re-fires immediately (storm).  Returns the ISR
  * bits: 0x1 = used-ring progressed (RX/TX), 0x2 = config changed.  Returns 0 if
  * the device isn't initialised (g_vn_iobase==0) so a stray early call is inert. */
@@ -235,23 +233,22 @@ int virtio_net_init_queues(void)
            g_vn_mac[0], g_vn_mac[1], g_vn_mac[2],
            g_vn_mac[3], g_vn_mac[4], g_vn_mac[5]);
 
-    vka_t *vka = orch_vka();
+    sot_mem_t *nm = orch_native();
+    if (!nm) { printf("[virtio-net] no libsot share\n"); return -1; }
 
-    /* Phase A: Allocate ALL frames in one batch before ANY mapping.
-     * Prevents PT-object allocations from interleaving with frame
-     * allocations and breaking contiguity / paddr expectations. */
+    /* Phase A: Allocate ALL frames in one batch before ANY mapping, so the
+     * paddr contiguity expectations below hold. */
     for (int i = 0; i < VNET_TOTAL_FRAMES; ++i) {
-        int err = vka_alloc_frame(vka, seL4_PageBits, &g_vnet_objs[i]);
-        if (err) {
-            printf("[virtio-net] vka_alloc_frame[%d] failed (err=%d)\n", i, err);
+        if (sot_frame_new(nm, &g_vnet_objs[i]) != 0) {
+            printf("[virtio-net] sot_frame_new[%d] failed\n", i);
             return -1;
         }
-        seL4_X86_Page_GetAddress_t pa = seL4_X86_Page_GetAddress(g_vnet_objs[i].cptr);
-        if (pa.error) {
-            printf("[virtio-net] Page_GetAddress[%d] failed (err=%d)\n", i, pa.error);
+        int64_t pa = SOT_OBJ_FN(SOT_OBJ_FRAME_ADDR, g_vnet_objs[i], 0, 0, 0);
+        if (pa < 0) {
+            printf("[virtio-net] FRAME_ADDR[%d] failed (err=%ld)\n", i, (long)pa);
             return -1;
         }
-        g_vnet_paddrs[i] = (uintptr_t)pa.paddr;
+        g_vnet_paddrs[i] = (uintptr_t)pa;
     }
 
     /* The two queue regions (RX frames 0..2, TX frames 3..5) must each be
@@ -270,23 +267,16 @@ int virtio_net_init_queues(void)
 
     /* Phase B: Map ALL frames into orch's address space. */
     uintptr_t vaddr = VNET_DMA_BASE;
+    if (sot_vareserve_at(&nm->va, VNET_DMA_BASE, (uint64_t)VNET_TOTAL_FRAMES * 4096) != 0) {
+        printf("[virtio-net] DMA window 0x%lx is taken\n", (unsigned long)VNET_DMA_BASE);
+        return -1;
+    }
     for (int i = 0; i < VNET_TOTAL_FRAMES; ++i) {
-        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
-        int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        int err = sel4utils_map_page(vka,
-                                      SEL4UTILS_PD_SLOT,
-                                      g_vnet_objs[i].cptr,
-                                      (void *)vaddr,
-                                      seL4_AllRights,
-                                      1 /* cacheable */,
-                                      paging, &npaging);
-        if (err) {
-            printf("[virtio-net] map_page[%d] @0x%lx failed (err=%d)\n",
-                   i, (unsigned long)vaddr, err);
+        if (SOT_OBJ_FN(SOT_OBJ_MAP, g_vnet_objs[i], vaddr, SOT_R | SOT_W, SOT_CNODE_SELF) < 0) {
+            printf("[virtio-net] map_page[%d] @0x%lx failed\n", i, (unsigned long)vaddr);
             return -1;
         }
         g_vnet_vaddrs[i] = (void *)vaddr;
-        memset((void *)vaddr, 0, 4096);
         vaddr += 4096;
     }
 

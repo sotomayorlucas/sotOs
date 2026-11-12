@@ -13,6 +13,7 @@ serial para sincronizar) que ya usa tools/cine-capture.sh.
 """
 
 from pathlib import Path
+import os
 import re
 import socket
 import subprocess
@@ -62,7 +63,7 @@ def keystrokes(text):
             keys.append("shift-" + _SHIFTED[char])
         else:
             raise ValueError(
-                "caracter no tecleable en %r: %r (agregalo a stage._PUNCT/_SHIFTED)"
+                "untypeable character in %r: %r (add it to stage._PUNCT/_SHIFTED)"
                 % (text, char))
     return keys
 
@@ -81,13 +82,13 @@ def parse_resolution(text):
     try:
         width, height = (int(part) for part in text.lower().split("x", 1))
     except ValueError:
-        raise ValueError("resolucion invalida: %r (se espera ANCHOxALTO)" % text)
+        raise ValueError("invalid resolution: %r (expected WIDTHxHEIGHT)" % text)
     if width <= 0 or height <= 0:
-        raise ValueError("resolucion invalida: %r" % text)
+        raise ValueError("invalid resolution: %r" % text)
     if width * height * 4 > Stage.MAX_FB_BYTES:
         raise ValueError(
-            "%dx%d no entra en el framebuffer del invitado (8 MiB a 4 B/pixel); "
-            "1920x1080 es lo mas grande que entra" % (width, height))
+            "%dx%d does not fit the guest framebuffer (8 MiB at 4 B/pixel); "
+            "1920x1080 is the largest that fits" % (width, height))
     return width, height
 
 
@@ -131,7 +132,7 @@ class Stage:
         missing = [str(p) for p in images.values() if not p.is_file()]
         if missing:
             raise StageError(
-                "faltan imagenes: %s · corre 'just build-lean'" % ", ".join(missing))
+                "missing images: %s · run 'just build-lean'" % ", ".join(missing))
         net = "user,id=net0"
         if self.forward:
             net += ",hostfwd=tcp::18022-:22,hostfwd=tcp::18080-:80,hostfwd=tcp::18443-:443"
@@ -157,6 +158,25 @@ class Stage:
         ]
         if self.kvm:
             args[1:1] = ["-enable-kvm", "-cpu", "host"]
+        # El egreso es una decision de despliegue (ver `just sensor`): sin la
+        # clave, el arbol usa su default (sintetico).  `on` deja salir a internet
+        # de verdad (apk, pip, curl); `guarded` lo deja salir con resguardos.
+        # Argumentos extra de QEMU para un gate (p. ej. tools/pktfuzz-gate.py
+        # engancha un filter-redirector a la cola RX de virtio-net).
+        extra = os.environ.get("SOTOS_DEMO_QEMU_EXTRA", "")
+        if extra:
+            import shlex
+            args += shlex.split(extra)
+        egress = os.environ.get("SOTOS_DEMO_EGRESS", "")
+        if egress:
+            if egress not in ("on", "off", "guarded"):
+                raise StageError("SOTOS_DEMO_EGRESS must be on|off|guarded (got %r)" % egress)
+            args += ["-fw_cfg", "name=opt/sotos/egress,string=%s" % egress]
+            if egress != "off":
+                # Con red real el reloj tiene que ser el de verdad: TLS valida
+                # certificados de vida corta contra el.
+                import time as _time
+                args += ["-fw_cfg", "name=opt/sotos/epoch,string=%d" % int(_time.time())]
         return args
 
     def start(self):
@@ -165,8 +185,8 @@ class Stage:
                                capture_output=True)
         if probe.returncode == 0:
             raise StageError(
-                "ya hay un QEMU vivo · cerralo (Ctrl-A X) antes de empezar; "
-                "tiene tomado sotfs.img")
+                "a QEMU is already running · close it (Ctrl-A X) before starting; "
+                "it holds sotfs.img")
         self.live.mkdir(parents=True, exist_ok=True)
         self.serial.write_bytes(b"")
         argv = self.argv()
@@ -200,7 +220,7 @@ class Stage:
         last = None
         while time.monotonic() < deadline:
             if not self.alive():
-                raise StageError("QEMU murio antes de exponer el monitor")
+                raise StageError("QEMU died before exposing the monitor")
             try:
                 sock = socket.socket(socket.AF_UNIX)
                 sock.settimeout(5)
@@ -215,7 +235,7 @@ class Stage:
             except (OSError, socket.timeout) as error:
                 last = error
                 time.sleep(0.3)
-        raise StageError("no se pudo abrir el monitor de QEMU: %s" % last)
+        raise StageError("could not open the QEMU monitor: %s" % last)
 
     def monitor(self, command):
         sock = self._monitor_socket()
@@ -285,6 +305,62 @@ class Stage:
         self._flip_start = None
         return True
 
+    def boot(self, budget, ready, login, password, operator_marker):
+        """Espera el arranque y deja la pantalla lista para el primer beat.
+
+        Dos arranques posibles. El viejo abria directo la shell canary
+        (`ready`). El actual abre antes el armado de sesion del operador
+        (`login`): se teclea la contrasena, se avanza el asistente con Enter
+        hasta que aparece la consola del operador, y la vista queda en
+        "operator"; el F12 a la shell canary lo manda despues ensure_view, como
+        cualquier otro cambio de vista. Devuelve el offset del marcador final, o
+        None si no se llego.
+        """
+        either = "(?:%s)|(?:%s)" % (ready, login)
+        at = self.wait(either, budget)
+        if at is None:
+            return None
+        if re.search(ready.encode(), self.serial_bytes()[at:at + 200]):
+            self.view = "attacker"
+            return at
+        time.sleep(1.0)               # el prompt ya se dibujo; la tecla no se pierde
+        base = self.offset()
+        self.type_line(password)
+        if os.environ.get("SOTOS_DEMO_EGRESS") == "on":
+            # Con internet de verdad la red del ATACANTE tambien tiene que estar
+            # en ON: el asistente la arranca en GUARDED (sinkhole del TCP).  En
+            # la pantalla de servicios es la tercera opcion y espacio la rota
+            # GUARDED -> OFF -> ON.
+            # Cada paso tiene que verse: si el asistente cambia, mejor fallar aca
+            # que grabar una demo "con internet" con la red del atacante en GUARDED.
+            if self.wait(r"Deception features", 20, start=base) is None:
+                raise StageError("the session wizard never showed 'Deception features'")
+            time.sleep(0.5)
+            self.sendkey("ret")
+            if self.wait(r"Session services", 20, start=base) is None:
+                raise StageError("the session wizard never showed 'Session services'")
+            time.sleep(0.5)
+            for k in ("j", "j", "spc", "spc"):
+                self.sendkey(k)
+                time.sleep(0.4)
+            if self.wait(r"Attacker network: ON", 10, start=base) is None:
+                raise StageError("could not set the attacker network to ON")
+        # Cada etapa del asistente avanza con Enter; un Enter de mas en la
+        # consola del operador es una linea vacia, inofensivo.
+        for _ in range(10):
+            found = self.wait(operator_marker, 3, start=base)
+            if found is not None:
+                self.view = "operator"
+                return found
+            if b"Wrong password" in self.serial_bytes()[base:]:
+                raise StageError("the operator login rejected the password "
+                                 "(SOTOS_OP_PW)")
+            self.sendkey("ret")
+        found = self.wait(operator_marker, 20)
+        if found is not None:
+            self.view = "operator"
+        return found
+
     def screendump(self, path):
         """Captura el framebuffer. Devuelve el destino o None si no salio."""
         target = Path(path)
@@ -322,12 +398,12 @@ class Stage:
         deadline = time.monotonic() + budget
         while True:
             if requested:
-                raise InterruptedError("cancelado por senal %s" % requested[0])
+                raise InterruptedError("cancelled by signal %s" % requested[0])
             found = needle.search(self.serial_bytes()[start:])
             if found:
                 return start + found.start()
             if not self.alive():
-                raise StageError("QEMU salio antes de que apareciera: %s" % pattern)
+                raise StageError("QEMU exited before this appeared: %s" % pattern)
             if time.monotonic() >= deadline:
                 return None
             time.sleep(0.25)

@@ -1,4 +1,3 @@
-include(${CMAKE_SOURCE_DIR}/tools/cmake-tool/helpers/cpio.cmake)
 
 # Bundle child binaries into orch's own CPIO archive so sotbox_spawn
 # can locate them via cpio_get_file at runtime.
@@ -69,6 +68,8 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     "${CANARY_SERVICE_BIN}"
     # sottrace-v1 · T11 · canary-read Tier-2 fixture (exercises trace_emit_canary).
     "${CANARY_READ_BIN}"
+    # Fase 4 · synth-fork · un proceso de nivel 2 que hace fork(): el phantom fork REAL (SG_EV_PROC_SPAWN synth=1).
+    "${SYNTH_FORK_BIN}"
     # Pillar-2 P2a · churn-harness fixture (basename hello-linux.bin) · the
     # trivial L1 static-Linux ELF cmd_churn spawns in a tight loop to measure
     # the per-spawn capability leak (baseline before the teardown fix).
@@ -112,7 +113,7 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # fast-path arc · Task 9 · sched_yield fast-path gate probe: calls
     # sched_yield (sysno 24) in a timed lfence;rdtsc loop, emits:
     #   [fastpath-probe] sched_yield_cycles=<min> ret=<ret>
-    # Gate asserts min < 2000 (fast-path, no seL4_Yield IPC) and ret==0.
+    # Gate asserts min < 2000 (fast-path, no sot_Yield IPC) and ret==0.
     "${CMAKE_SOURCE_DIR}/tools/eval/t5-syscall/fastpath_probe.bin"
     # qa-gates · resource-leak regression fixtures (raw-syscall, -nostdlib).
     #  · leak_probe.bin (#3): loops a directory-fd MAP_PRIVATE mmap (EISDIR seed
@@ -173,6 +174,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${EGRESS_PROBE_BIN}"
             "${CANARY_SERVICE_BIN}"
             "${CANARY_READ_BIN}"
+            "${SYNTH_FORK_BIN}"
             "${LUCAS_HELLO_BIN}"
             "${LUCAS_FORK_BOMB_BIN}"
             "${LUCAS_ANTIDBG_BIN}"
@@ -210,8 +212,7 @@ add_custom_command(
     COMMENT "Embed vdso.so into orch (vdso_blob.o · .incbin)"
 )
 
-# Diagnostico de una corrida · -DSOTOS_DIAG=ON activa page_rights_diag.c, que
-# puede matar a orch a proposito.  Apagado por defecto.
+# Diagnostico de una corrida · -DSOTOS_DIAG=ON activa el bloque SOTOS_DIAG_PAGE_RIGHTS de handlers_mem.c.  Apagado por defecto.
 option(SOTOS_DIAG "diagnosticos de una corrida (pueden tumbar orch)" OFF)
 
 add_executable(sotOs-lucas-orch
@@ -234,9 +235,11 @@ add_executable(sotOs-lucas-orch
     bootstrap.c
     arena.c
     cap_invariants.c
-    page_rights_diag.c
     spawn.c
     spawn_native.c
+    mgmt_ro.c
+    mgmt_cfg.c
+    mgmt_cfg_core.c
     sotbox_table.c
     fork.c
     fault_loop.c
@@ -267,7 +270,7 @@ add_executable(sotOs-lucas-orch
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/virtio_pci_modern.c
     # PR 6 · per-subsystem WAL replay-applies · procd path needs
-    # procd/proc.h (which transitively pulls autoconf via sel4/sel4.h)
+    # procd/proc.h
     # so it builds inside orch's autoconf-aware translation unit set.
     # replay_anomaly.c + replay_sotnet.c live in sotos-sotfs (no
     # autoconf deps); only replay_procd.c lives here.
@@ -288,8 +291,8 @@ add_executable(sotOs-lucas-orch
     ${CMAKE_SOURCE_DIR}/src/sotnet/arp.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/route.c)
 # virtio-blk Phase 2b · compile the PCI discovery source at -Os alongside
-# the other sotfs storage files.  It needs seL4 syscall headers which orch
-# already has via target_link_libraries(... sel4 ...).
+# the other sotfs storage files.  It needs sotKernel syscall headers which orch
+# already has via target_link_libraries(...  ...).
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # PR 6 · procd WAL replay-applies · same -Os discipline as the rest of
@@ -391,23 +394,11 @@ target_link_libraries(sotOs-lucas-orch
     sotos-sottrace
     sotos-procd-lib    # PR 4 · procd_event_drain for the procd→orch NTF channel
     sotOs-lucas
-    sel4
+    
     muslc
-    sel4muslcsys
-    sel4platsupport
-    sel4simple
-    sel4simple-default
-    sel4allocman
-    sel4vka
-    sel4utils
-    sel4debug
-    utils
-    cpio
-    # lwIP egress spike · mature TCP/IP for outbound (apk/apt/pip).  liblwip stack
-    # + libethdrivers virtio_pci driver + the lwIP netif glue + util_libs platsupport.
-    lwip
-    ethdrivers
-    platsupport
+    sotsys sotrt
+
+    sotlwip
     sotos-sotguard)      # SG-NET Phase 2 · sotGuard event-bus producers
 
 if(SOTOS_DIAG)

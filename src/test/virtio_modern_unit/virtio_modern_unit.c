@@ -1,7 +1,7 @@
 /* Host unit test for virtio_pci_parse_caps (pure cap-chain logic).
  *   cc -I include src/test/virtio_modern_unit/virtio_modern_unit.c \
  *      src/sotfs/virtio_pci_modern.c -o /tmp/vmu && /tmp/vmu
- * NOTE: virtio_pci_modern.c must compile on host — guard seL4-only code with
+ * NOTE: virtio_pci_modern.c must compile on host — guard sotKernel-only code with
  * #ifndef VIRTIO_MODERN_HOST_TEST around the BAR-map/queue/request functions so
  * only the pure parser links here. */
 #include <sotfs/virtio_modern.h>

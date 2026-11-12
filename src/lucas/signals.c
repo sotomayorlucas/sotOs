@@ -18,8 +18,9 @@
 #include "handlers.h"
 #include <lucas/linux_abi.h>
 #include <lucas/clock.h>
+#include <lucas/gt.h>
 
-#include <sel4/sel4.h>
+#include <sot/types.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -234,7 +235,7 @@ int64_t lucas_signals_sigaltstack(lucas_state_t *st,
  * haria que el SIG_SETMASK del handler se perdiera al volver. */
 uint64_t *lucas_thread_sigmask(lucas_state_t *st)
 {
-    seL4_CPtr t = st->cur_fault_tcb;
+    sot_cap_t t = st->cur_fault_tcb;
     if (t) {
         for (int i = 0; i < LUCAS_MAX_THREADS; ++i) {
             if (st->thread_list[i].tcb != t) continue;
@@ -291,21 +292,49 @@ static int siginfo_is_fault(int signo)
            signo == 4  /*ILL*/  || signo == 8 /*FPE*/;
 }
 
+/* si_code · uapi/asm-generic/siginfo.h */
+#define LUCAS_SI_USER     0
+#define LUCAS_SI_QUEUE   (-1)
+#define LUCAS_SI_TIMER   (-2)
+#define LUCAS_SI_TKILL   (-6)
+#define LUCAS_CLD_EXITED  1
+#define LUCAS_CLD_KILLED  2
+#define LUCAS_SIGCHLD    17
+
+typedef __typeof__(((lucas_state_t *)0)->pending_info[0]) lucas_pending_info_t;
+
+/* Serializa un siginfo_t de 128 bytes con los offsets que espera la libc del
+ * invitado.  La union _sifields se elige por (signo, code), como hace el nucleo:
+ *   fallo (SEGV/BUS/ILL/FPE)      si_addr@16
+ *   SIGCHLD                       si_pid@16 si_uid@20 si_status@24 (utime/stime en 0)
+ *   SI_TIMER                      si_tid@16 si_overrun@20 si_value@24
+ *   SI_USER / SI_QUEUE / SI_TKILL si_pid@16 si_uid@20 si_value@24
+ *   POLL_* (SIGIO)                si_band@16 si_fd@24 */
 static void siginfo_build(uint8_t buf[LUCAS_SIGINFO_BYTES], int signo,
-                          int code, int fd, long band, uint64_t addr)
+                          const lucas_pending_info_t *pi)
 {
     memset(buf, 0, LUCAS_SIGINFO_BYTES);
     int32_t v32;
     int64_t v64;
+    const int code = pi ? pi->code : LUCAS_SI_KERNEL;
     v32 = (int32_t)signo; memcpy(buf + LUCAS_SI_OFF_SIGNO, &v32, 4);
     v32 = 0;              memcpy(buf + LUCAS_SI_OFF_ERRNO, &v32, 4);
     v32 = (int32_t)code;  memcpy(buf + LUCAS_SI_OFF_CODE,  &v32, 4);
+    if (!pi) return;
     if (siginfo_is_fault(signo)) {
-        memcpy(buf + LUCAS_SI_OFF_ADDR, &addr, 8);   /* si_addr */
+        memcpy(buf + LUCAS_SI_OFF_ADDR, &pi->addr, 8);   /* si_addr */
         return;
     }
-    v64 = (int64_t)band;  memcpy(buf + LUCAS_SI_OFF_BAND,  &v64, 8);
-    v32 = (int32_t)fd;    memcpy(buf + LUCAS_SI_OFF_FD,    &v32, 4);
+    if (signo == LUCAS_SIGCHLD || code == LUCAS_SI_TIMER || code <= 0) {
+        v32 = pi->pid;  memcpy(buf + 16, &v32, 4);     /* si_pid · si_tid */
+        v32 = (code == LUCAS_SI_TIMER) ? pi->overrun : pi->uid;
+        memcpy(buf + 20, &v32, 4);                      /* si_uid · si_overrun */
+        if (signo == LUCAS_SIGCHLD) { v32 = pi->status; memcpy(buf + 24, &v32, 4); }
+        else                        { memcpy(buf + 24, &pi->value, 8); }   /* si_value */
+        return;
+    }
+    v64 = pi->band;       memcpy(buf + LUCAS_SI_OFF_BAND,  &v64, 8);
+    v32 = pi->fd;         memcpy(buf + LUCAS_SI_OFF_FD,    &v32, 4);
 }
 
 /* === Signal frame layout =============================================
@@ -369,6 +398,13 @@ struct lucas_sigframe {
     uint64_t saved_r15;
     uint64_t saved_signal_mask;
     uint64_t magic;
+    /* El estado x87/SSE del codigo interrumpido (area FXSAVE).  Linux lo guarda en
+     * su rt_sigframe (fpstate) y lo restaura en sigreturn: un handler que use SSE
+     * (cualquier memcpy de la libc) pisaria los xmm que el codigo interrumpido
+     * tenia vivos -- y con la entrega asincrona (jobctl.c) el codigo interrumpido
+     * puede ser cualquier instruccion, no solo el retorno de una syscall. */
+    uint8_t  fpu[512];
+    uint64_t fpu_valid;
 };
 
 /* === Delivery dispatcher ==============================================
@@ -378,7 +414,7 @@ struct lucas_sigframe {
  * handler.  Returns 1 if a signal was delivered (caller should NOT
  * advance RIP / set RAX; we already did), 0 otherwise.
  */
-int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
+int lucas_signals_try_deliver(lucas_state_t *st, sot_UserContext *regs) {
     if (st->in_signal_handler) return 0;     /* nested delivery suppressed */
     if (st->n_pending <= 0)    return 0;
 
@@ -411,11 +447,8 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
     if (picked_sig == 0) return 0;
 
     /* El payload de la entrada elegida, ANTES de compactar. */
-    int32_t  pi_code    = st->pending_info[picked_idx].code;
-    uint64_t pi_addr    = st->pending_info[picked_idx].addr;
-    int32_t  pi_fd      = st->pending_info[picked_idx].fd;
-    int64_t  pi_band    = st->pending_info[picked_idx].band;
-    uint8_t  pi_present = st->pending_info[picked_idx].present;
+    const lucas_pending_info_t pi = st->pending_info[picked_idx];
+    const uint8_t pi_present = pi.present;
 
     /* Compact the queue · remove picked entry.  El payload viaja con su
      * señal: compactar uno sin el otro los desalinea y una señal se lleva el
@@ -507,8 +540,21 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
     frame.saved_r13        = regs->r13;
     frame.saved_r14        = regs->r14;
     frame.saved_r15        = regs->r15;
-    frame.saved_signal_mask = *lucas_thread_sigmask(st);
+    /* rt_sigsuspend/pause: la mascara que sigreturn restaura es la de ANTES de
+     * la sigsuspend (Linux: saved_sigmask + restore_saved_sigmask), no la
+     * temporal con la que se espero.  Sin esto la mascara temporal quedaba
+     * puesta despues del handler. */
+    if (st->suspend_restore) {
+        frame.saved_signal_mask = st->suspend_saved_mask;
+        st->suspend_restore = 0;
+    } else {
+        frame.saved_signal_mask = *lucas_thread_sigmask(st);
+    }
     frame.magic            = LUCAS_SIGFRAME_MAGIC;
+    {   /* los xmm del hilo interrumpido (esta parado o bloqueado: su area FXSAVE es la real) */
+        sot_cap_t ftcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+        frame.fpu_valid = (ftcb && gt_read_fpu(ftcb, frame.fpu) == 0) ? 1 : 0;
+    }
 
     if (lucas_copy_to_client(st, (uintptr_t)frame_addr, &frame, sizeof(frame)) != 0) {
         printf("[signals] deliver pid=%d sig=%d · frame copy_to_client FAILED · skip\n",
@@ -531,10 +577,7 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
      * no puede dereferenciar. */
     {
         uint8_t si[LUCAS_SIGINFO_BYTES];
-        if (pi_present)
-            siginfo_build(si, picked_sig, pi_code, pi_fd, (long)pi_band, pi_addr);
-        else
-            siginfo_build(si, picked_sig, LUCAS_SI_KERNEL, 0, 0, 0);
+        siginfo_build(si, picked_sig, pi_present ? &pi : NULL);
         if (lucas_copy_to_client(st, (uintptr_t)siginfo_addr, si, sizeof(si)) != 0) {
             printf("[signals] deliver pid=%d sig=%d · siginfo copy_to_client FAILED · skip\n",
                    st->synthetic_pid, picked_sig);
@@ -563,7 +606,7 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
      * mcontext entero; el siginfo si se puede dar exacto y es lo que los
      * handlers SA_SIGINFO leen. */
     regs->rdx = 0;
-    /* Mirror RIP into RCX in case seL4 returns via sysret. */
+    /* Mirror RIP into RCX in case sotKernel returns via sysret. */
     regs->rcx = regs->rip;
     regs->r11 = regs->rflags;
 
@@ -592,7 +635,7 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
  * restore registers from there.  This tolerates small ABI variations
  * (e.g. whether the trampoline does an extra `add` before syscall).
  */
-int64_t lucas_signals_rt_sigreturn(lucas_state_t *st, seL4_UserContext *regs) {
+int64_t lucas_signals_rt_sigreturn(lucas_state_t *st, sot_UserContext *regs) {
     /* Search for the frame within a small window of current RSP. */
     uint64_t scan_base = regs->rsp;
     struct lucas_sigframe frame;
@@ -612,10 +655,29 @@ int64_t lucas_signals_rt_sigreturn(lucas_state_t *st, seL4_UserContext *regs) {
         }
     }
     if (!found) {
-        printf("[signals] rt_sigreturn pid=%d · frame not found near rsp=0x%lx · keep regs\n",
+        /* Sin marco no hay contexto que restaurar.  "Seguir con los mismos
+         * registros" dejaba rip sobre la instruccion syscall con rax=15: el hilo
+         * repetia rt_sigreturn para siempre y tenia al orquestador girando por
+         * el (sysfuzz, semilla 0x5201: diez hijos a la vez, cada uno hasta que lo
+         * mataba el perro guardian).  Linux, con un marco invalido, mata con
+         * SIGSEGV; el que llama hace lo mismo. */
+        printf("[signals] rt_sigreturn pid=%d · frame not found near rsp=0x%lx · SIGSEGV\n",
                st->synthetic_pid, (unsigned long)regs->rsp);
         st->in_signal_handler = 0;
-        return 0;
+        return -1;
+    }
+
+    /* El marco vive en memoria del invitado: rip es lo que el invitado quiera.
+     * Uno de la mitad alta (no canonico o del kernel) no se puede retomar; en
+     * Linux el regreso a usuario da #GP/#PF y el proceso muere con SIGSEGV.  Se
+     * decide aca y no en el kernel de abajo: uno lo sanea, otro rechaza la
+     * escritura, y en ese caso el hilo quedaba sobre su syscall repitiendo
+     * rt_sigreturn con orch girando (tools/kernel-regs-gate.py, H3). */
+    if (frame.saved_rip >= 0x0000800000000000ULL) {
+        printf("[signals] rt_sigreturn pid=%d · rip=0x%lx no es de usuario · SIGSEGV\n",
+               st->synthetic_pid, (unsigned long)frame.saved_rip);
+        st->in_signal_handler = 0;
+        return -1;
     }
 
     regs->rip    = frame.saved_rip;
@@ -638,6 +700,11 @@ int64_t lucas_signals_rt_sigreturn(lucas_state_t *st, seL4_UserContext *regs) {
     regs->r15    = frame.saved_r15;
     *lucas_thread_sigmask(st) = frame.saved_signal_mask;
     st->in_signal_handler = 0;
+    if (frame.fpu_valid) {   /* los xmm que el handler haya pisado vuelven a lo que tenia el codigo interrumpido */
+        sot_cap_t ftcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+        if (ftcb && gt_write_fpu(ftcb, frame.fpu) != 0)
+            printf("[signals] rt_sigreturn pid=%d · FPU_WRITE fallo · los xmm quedan como los dejo el handler\n", st->synthetic_pid);
+    }
 
     printf("[signals] rt_sigreturn pid=%d · restored rip=0x%lx rsp=0x%lx\n",
            st->synthetic_pid,
@@ -895,6 +962,10 @@ static int sig_would_run_handler(lucas_state_t *st, int sig) {
 
 extern lucas_state_t *sotbox_get_slot(int i);
 extern bool lucas_recv_wake_parked_eintr(lucas_state_t *st);
+extern bool lucas_console_wake_parked_eintr(lucas_state_t *st);
+extern bool lucas_timer_wake_parked_eintr(lucas_state_t *st);
+extern void lucas_ptimers_tick(int64_t now_ns, int have_now);
+void lucas_signals_wake_parked(lucas_state_t *st, int sig);
 #ifndef SOTBOX_MAX_SLOTS
 #define SOTBOX_MAX_SLOTS 8  /* fall-back · matches include/orch/sotbox.h */
 #endif
@@ -920,6 +991,425 @@ void lucas_timers_tick(void) {
         if (!sig_would_run_handler(st, LX_SIGALRM)) continue;
 
         lucas_signals_queue_pending(st, LX_SIGALRM);
-        (void)lucas_recv_wake_parked_eintr(st);
+        lucas_signals_wake_parked(st, LX_SIGALRM);
     }
+    /* ITIMER_VIRTUAL → SIGVTALRM (26) · ITIMER_PROF → SIGPROF (27) · en CPU consumida
+     * (jobctl.c).  Sin handler la accion por defecto es terminar, como en Linux. */
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st || st->exited || (st->itimer_cpu_deadline_ns[0] == 0 && st->itimer_cpu_deadline_ns[1] == 0)) continue;
+        extern int64_t lucas_cpu_ns(const lucas_state_t *);
+        extern int64_t lucas_cpu_user_ns(const lucas_state_t *);
+        extern void lucas_proc_terminate_by_signal(lucas_state_t *, int);
+        for (int k = 0; k < 2 && !st->exited; ++k) {
+            int64_t dl = st->itimer_cpu_deadline_ns[k];
+            if (dl == 0) continue;
+            const int64_t cpu = k == 0 ? lucas_cpu_user_ns(st) : lucas_cpu_ns(st);   /* VIRTUAL: usuario · PROF: usuario+sistema */
+            if (cpu < dl) continue;
+            if (st->itimer_cpu_interval_ns[k] > 0) {
+                do { dl += st->itimer_cpu_interval_ns[k]; } while (dl <= cpu);
+                st->itimer_cpu_deadline_ns[k] = dl;
+            } else st->itimer_cpu_deadline_ns[k] = 0;
+            const int sig = k == 0 ? 26 : 27;
+            uint64_t h = st->signal_handlers[sig - 1];
+            if (h == LUCAS_SIG_IGN) continue;
+            if (h == LUCAS_SIG_DFL) { lucas_proc_terminate_by_signal(st, sig); break; }
+            lucas_signals_queue_pending(st, sig);
+            lucas_signals_wake_parked(st, sig);
+        }
+    }
+    lucas_ptimers_tick(now, have_now);   /* timer_create / timerfd · timers.c */
+}
+
+/* === Señales entre procesos y esperas de señal =========================
+ *
+ * Hasta aca una señal solo llegaba a un proceso desde adentro de el mismo
+ * (SIGXFSZ, SIGWINCH, SIGSEGV, SIGALRM) y la unica espera que interrumpia era
+ * un recvfrom.  kill(2) desde OTRO proceso terminaba o ignoraba: un `trap`
+ * instalado no corria nunca, `kill -USR1` no mataba a quien no lo manejaba, y
+ * rt_sigsuspend/pause no existian.  Lo de abajo cierra eso con un solo camino:
+ * encolar con payload → despertar el park que haya → entregar al retornar. */
+
+#include <lucas/gt.h>
+#include <lucas/gm.h>
+#include <lucas/park.h>
+#include <lucas/syscalls.h>
+#include <sot/ipc.h>
+#include <orch/sotbox.h>
+#include <orch/cap_invariants.h>
+
+#define LX_EAGAIN_   11
+
+/* Encola `sig` con un siginfo completo (ver siginfo_build). */
+void lucas_signals_queue_with(lucas_state_t *st, int sig, int code,
+                              int pid, int uid, int status, int overrun, uint64_t value)
+{
+    if (!st) return;
+    int before = st->n_pending;
+    lucas_signals_queue_pending(st, sig);
+    int i = -1;
+    if (st->n_pending != before) i = st->n_pending - 1;
+    else for (int k = 0; k < st->n_pending; ++k) if (st->pending_signals[k] == (uint8_t)sig) { i = k; break; }
+    if (i < 0) return;   /* cola llena · ya se dijo en el log */
+    /* Una estandar que coalescio conserva el payload de la PRIMERA (Linux:
+     * la segunda instancia se pierde entera).  Excepto SI_TIMER, donde lo que
+     * importa es el overrun acumulado. */
+    if (st->n_pending == before && st->pending_info[i].present && code != LUCAS_SI_TIMER) return;
+    st->pending_info[i].code    = (int32_t)code;
+    st->pending_info[i].pid     = (int32_t)pid;
+    st->pending_info[i].uid     = (int32_t)uid;
+    st->pending_info[i].status  = (int32_t)status;
+    st->pending_info[i].overrun = (int32_t)overrun;
+    st->pending_info[i].value   = value;
+    st->pending_info[i].present = 1;
+}
+
+/* ¿La accion por defecto de `sig` es ignorarla?  (exportado para kill) */
+int lucas_sig_default_is_ignore(int sig) { return default_is_ignore(sig); }
+
+/* ¿Hay alguna pendiente que ESTE hilo entregaria ahora mismo? */
+static int any_deliverable_pending(lucas_state_t *st)
+{
+    for (int i = 0; i < st->n_pending; ++i)
+        if (sig_would_run_handler(st, st->pending_signals[i])) return 1;
+    return 0;
+}
+int lucas_signals_any_deliverable(lucas_state_t *st) { return st ? any_deliverable_pending(st) : 0; }   /* jobctl.c */
+
+/* Una escritura dio EPIPE (pipe sin lectores, socket cerrado) · SIGPIPE con la semantica de Linux: ignorada, solo
+ * EPIPE; con handler o bloqueada, se encola (y el handler corre); por defecto, TERMINA el proceso, en silencio.
+ * Antes no se generaba: `cat /dev/urandom | head` imprimia "cat: write error: Broken pipe" y `yes | head` un
+ * "yes: Broken pipe" que ningun Linux muestra (medido en la sesion de pentest).  1 si el proceso termino. */
+int lucas_raise_sigpipe(lucas_state_t *st)
+{
+    extern void lucas_proc_terminate_by_signal(lucas_state_t *, int);
+    if (!st || st->exited) return 0;
+    uint64_t h = st->signal_handlers[13 - 1];
+    if (h == LUCAS_SIG_IGN) return 0;
+    const int blocked = (*lucas_thread_sigmask(st) & sigmask_bit(13)) != 0;
+    if (h == LUCAS_SIG_DFL && !blocked) {
+        printf("[signals] pid=%d · EPIPE → SIGPIPE (accion por defecto: termina)\n", st->synthetic_pid);
+        lucas_proc_terminate_by_signal(st, 13);
+        return 1;
+    }
+    lucas_signals_queue_pending(st, 13);
+    if (!blocked) lucas_signals_wake_parked(st, 13);
+    return 0;
+}
+/* La primera pendiente que correria un handler (0 si ninguna) · fault_loop.c la usa para interrumpir un park
+ * que se arma con la señal YA pendiente (le llego sobre la instruccion syscall, antes de servirse la falta). */
+int lucas_signals_first_deliverable(lucas_state_t *st)
+{
+    if (!st) return 0;
+    for (int i = 0; i < st->n_pending; ++i)
+        if (sig_would_run_handler(st, st->pending_signals[i])) return st->pending_signals[i];
+    return 0;
+}
+
+/* Despierta el hilo parkeado en `kind` para que corra el handler de una señal.
+ * rc es el retorno de la syscall interrumpida (-EINTR).  Con restart=1 (SA_RESTART)
+ * no se toca ni rax ni rip: el hilo vuelve del handler SOBRE la instruccion
+ * syscall con el numero todavia en rax y la reejecuta, que es exactamente como
+ * Linux implementa ERESTARTSYS.  nanosleep y sigsuspend nunca se reinician. */
+/* Los registros de un hilo cuya espera corta una señal: sin SA_RESTART la syscall vuelve rc (-EINTR); con SA_RESTART
+ * rax y rip quedan como estaban y el hilo reejecuta la syscall al volver del handler.  Despues el marco de la señal,
+ * con la mascara del hilo que esperaba (no la del ultimo que fallo).  La usan las esperas de lucas_park_* (abajo), la
+ * de pipe (orch/pipe.c) y la de futex (threading.c): una sola vez esta logica, que es la parte facil de escribir mal. */
+void lucas_signal_cut_regs(lucas_state_t *st, sot_cap_t tcb, sot_UserContext *regs, int64_t rc, int restart)
+{
+    if (!restart) {
+        regs->rax  = (uint64_t)rc;
+        regs->rip += 2;
+    }
+    regs->rcx = regs->rip;
+    regs->r11 = regs->rflags;
+    sot_cap_t saved = st->cur_fault_tcb;
+    st->cur_fault_tcb = tcb;
+    if (st->n_pending > 0) (void)lucas_signals_try_deliver(st, regs);
+    st->cur_fault_tcb = saved;
+}
+
+/* ¿Corre el handler de `sig` en el hilo `tcb`?  Con SU mascara: un hilo que la bloquea sigue esperando. */
+int lucas_signal_runs_on(lucas_state_t *st, sot_cap_t tcb, int sig)
+{
+    sot_cap_t saved = st->cur_fault_tcb;
+    st->cur_fault_tcb = tcb;
+    const int r = sig_would_run_handler(st, sig);
+    st->cur_fault_tcb = saved;
+    return r;
+}
+
+static int park_wake_for_signal(lucas_state_t *st, int kind, int64_t rc, int restart)
+{
+    sot_msg_t _m = {0};
+    int idx = lucas_park_find(st, kind);
+    if (idx < 0) return 0;
+    sot_cap_t tcb = st->parks[idx].tcb ? st->parks[idx].tcb : st->client_tcb;
+    sot_UserContext regs;
+    if (gt_read_regs(tcb, 18, &regs) == 0) {
+        lucas_signal_cut_regs(st, tcb, &regs, rc, restart);
+        gt_write_regs(tcb, 18, &regs);
+    }
+    if (!lucas_park_wake(st, kind)) {
+        SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "signal/park Send");
+        sot_msg_init(&_m, 0);
+        _m.label = 0;
+        _m.len = 0;
+        sot_msg_send(st->waiting_reply_cap, &_m);
+        sotbox_drop_waiting_reply_cap(st);
+    }
+    sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+    printf("[signals] pid=%d · park kind=%d %s por una señal\n", st->synthetic_pid, kind,
+           restart ? "reiniciado (SA_RESTART)" : "interrumpido (EINTR)");
+    return 1;
+}
+
+extern int  lucas_signalfd_serve_park(lucas_state_t *st, int sig);   /* abajo */
+extern void iomux_check_epoll_waiters(void *p);
+extern void iomux_check_poll_waiters(void *p);
+extern void iomux_check_select_waiters(void *p);
+
+/* `sig` acaba de encolarse en `st`: si un hilo esta parkeado, que se entere.
+ *   1. un signalfd parkeado cuya mascara la incluye la LEE (no la entrega);
+ *   2. si un handler va a correr, la espera que haya se interrumpe (o se reinicia);
+ *   3. poll/epoll/select sobre un signalfd pasan a ver el fd legible. */
+void lucas_signals_wake_parked(lucas_state_t *st, int sig)
+{
+    if (!st || st->exited) return;
+    if (!sig_would_run_handler(st, sig)) {
+        if (lucas_signalfd_serve_park(st, sig)) return;
+        iomux_check_poll_waiters(NULL); iomux_check_epoll_waiters(NULL); iomux_check_select_waiters(NULL);
+        return;
+    }
+    const int restart = (st->signal_flags[sig - 1] & LUCAS_SA_RESTART) != 0;
+    if (park_wake_for_signal(st, LUCAS_PARK_SIGNAL, -(int64_t)LX_EINTR, 0)) return;
+    if (park_wake_for_signal(st, LUCAS_PARK_CHILD, -(int64_t)LX_EINTR, restart)) {
+        st->waiting_for_pid = 0; st->waiting_status_vaddr = 0;
+        st->waiting_infop_vaddr = 0; st->waiting_waitid = 0; st->waiting_parked_tcb = 0;
+        return;
+    }
+    for (int k = LUCAS_PARK_TIMERFD; k <= LUCAS_PARK_EVENTFD; ++k)
+        if (park_wake_for_signal(st, k, -(int64_t)LX_EINTR, restart)) {
+            st->fdevent_wait_buf_vaddr = 0; st->fdevent_wait_count = 0;
+            st->fdevent_wait_fd = -1; st->fdevent_wait_tcb = 0;
+            return;
+        }
+    /* poll/ppoll/select/pselect/epoll_wait · Linux NUNCA los reinicia tras un handler, ni con SA_RESTART: EINTR.
+     * Antes no se interrumpian: un programa bloqueado en poll() con un handler instalado no lo corria hasta que
+     * el poll volviera por si solo. */
+    { extern void iomux_forget_wait(lucas_state_t *, int);
+      static const int iok[3] = { LUCAS_PARK_POLL, LUCAS_PARK_EPOLL, LUCAS_PARK_SELECT };
+      for (int i = 0; i < 3; ++i)
+          if (park_wake_for_signal(st, iok[i], -(int64_t)LX_EINTR, 0)) { iomux_forget_wait(st, iok[i]); return; } }
+    if (lucas_timer_wake_parked_eintr(st)) return;        /* nanosleep · EINTR + resto */
+    if (lucas_recv_wake_parked_eintr(st)) return;
+    { extern bool lucas_console_wake_any_eintr(lucas_state_t *st);
+      if (lucas_console_wake_any_eintr(st)) return; }   /* read, y tambien poll/select de consola */
+    /* read/write de un pipe y FUTEX_WAIT: Linux los reinicia con SA_RESTART y si no devuelven EINTR (signal(7)).  No
+     * se cortaban: el handler esperaba a que llegaran datos o un WAKE, y un `sleep 100 | cat` con un SIGALRM armado no
+     * veia nunca su alarma. */
+    { extern int lucas_pipe_cut_for_signal(lucas_state_t *, int, int);
+      if (lucas_pipe_cut_for_signal(st, sig, restart)) return; }
+    { extern int lucas_futex_cut_for_signal(lucas_state_t *, int, int);
+      if (lucas_futex_cut_for_signal(st, sig, restart)) return; }
+    /* Nadie la estaba esperando: si la caja corre en usuario sin hacer syscalls, el
+     * fault loop no la va a ver.  Se le entrega sobre sus registros (jobctl.c). */
+    extern void lucas_signals_deliver_async(lucas_state_t *);
+    lucas_signals_deliver_async(st);
+}
+
+/* Parkea esperando una señal (rt_sigsuspend / pause).  Si ya hay una que se
+ * entregaria, -EINTR ahora: el fault loop la entrega al retornar y el handler
+ * ve la mascara de la espera.  Dentro de un handler no hay entrega anidada en
+ * este modelo, asi que ahi se restaura la mascara y se contesta EINTR igual:
+ * la señal sigue pendiente y corre cuando el handler actual retorne. */
+static int64_t suspend_park(lucas_state_t *st)
+{
+    if (any_deliverable_pending(st)) {
+        if (st->in_signal_handler && st->suspend_restore) {
+            *lucas_thread_sigmask(st) = st->suspend_saved_mask;
+            st->suspend_restore = 0;
+        }
+        return -(int64_t)LX_EINTR;
+    }
+    sot_cap_t cslot;
+    if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)LX_EAGAIN_;
+    if (gm_save_caller(st, cslot) != 0) { gm_slot_free(st, cslot); return -(int64_t)LX_EAGAIN_; }
+    sotos_cap_alloc(st, cslot, "sigsuspend/park");
+    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "sigsuspend/park publish");
+    st->waiting_reply_cap  = cslot;
+    sot_cap_t tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    lucas_park_record(st, tcb, cslot, LUCAS_PARK_SIGNAL, 1);
+    st->waiting_parked_tcb = tcb;
+    sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_SIGNAL);
+    printf("[signals] pid=%d PARKED en sigsuspend · mascara=0x%lx\n",
+           st->synthetic_pid, (unsigned long)*lucas_thread_sigmask(st));
+    return LUCAS_WAIT4_DEFERRED;
+}
+
+/* rt_sigsuspend(set, sigsetsize) · pone `set` como mascara, duerme hasta que corra
+ * un handler y vuelve con -EINTR y la mascara ANTERIOR puesta. */
+int64_t lucas_sys_rt_sigsuspend(lucas_state_t *st, uint64_t set_vaddr, uint64_t sigsetsize,
+                                uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    if (sigsetsize != 8) return -(int64_t)LX_EINVAL;
+    uint64_t set = 0;
+    if (!set_vaddr || lucas_copy_from_client(st, (uintptr_t)set_vaddr, &set, sizeof(set)) != 0)
+        return -(int64_t)LX_EFAULT;
+    set &= ~(sigmask_bit(9) | sigmask_bit(19));
+    uint64_t *maskp = lucas_thread_sigmask(st);
+    st->suspend_saved_mask = *maskp;
+    st->suspend_restore    = 1;
+    *maskp = set;
+    return suspend_park(st);
+}
+
+/* pause() · sigsuspend con la mascara actual */
+int64_t lucas_sys_pause(lucas_state_t *st, uint64_t _0, uint64_t _1, uint64_t _2,
+                        uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_0; (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    st->suspend_restore = 0;
+    return suspend_park(st);
+}
+
+/* rt_sigpending(set, sigsetsize) · el conjunto de las encoladas */
+int64_t lucas_sys_rt_sigpending(lucas_state_t *st, uint64_t set_vaddr, uint64_t sigsetsize,
+                                uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    if (sigsetsize != 8) return -(int64_t)LX_EINVAL;
+    uint64_t set = 0;
+    for (int i = 0; i < st->n_pending; ++i) {
+        int sig = st->pending_signals[i];
+        if (sig >= 1 && sig <= 64) set |= sigmask_bit(sig);
+    }
+    if (!set_vaddr || lucas_copy_to_client(st, (uintptr_t)set_vaddr, &set, sizeof(set)) != 0)
+        return -(int64_t)LX_EFAULT;
+    return 0;
+}
+
+/* Un hijo salio: SIGCHLD al padre (si lo maneja) y los poll sobre un pidfd se
+ * reevaluan.  Se llama DESPUES de despertar un wait4 parkeado, para que ese
+ * retorne el pid y no EINTR. */
+void lucas_signals_child_exited(lucas_state_t *parent, int child_display, int wstatus)
+{
+    iomux_check_poll_waiters(NULL); iomux_check_epoll_waiters(NULL); iomux_check_select_waiters(NULL);
+    if (!parent || parent->exited) return;
+    uint64_t h = parent->signal_handlers[LUCAS_SIGCHLD - 1];
+    if (h == LUCAS_SIG_DFL || h == LUCAS_SIG_IGN) return;
+    const int killed = (wstatus & 0x7f) != 0;
+    lucas_signals_queue_with(parent, LUCAS_SIGCHLD,
+                             killed ? LUCAS_CLD_KILLED : LUCAS_CLD_EXITED,
+                             child_display, 0,
+                             killed ? (wstatus & 0x7f) : ((wstatus >> 8) & 0xff), 0, 0);
+    lucas_signals_wake_parked(parent, LUCAS_SIGCHLD);
+}
+
+/* === signalfd(2) · la lectura ============================================
+ *
+ * struct signalfd_siginfo (128 bytes): ssi_signo@0 ssi_errno@4 ssi_code@8
+ * ssi_pid@12 ssi_uid@16 ssi_fd@20 ssi_tid@24 ssi_band@28 ssi_overrun@32
+ * ssi_trapno@36 ssi_status@40 ssi_int@44 ssi_ptr@48 ssi_utime@56 ssi_stime@64
+ * ssi_addr@72. */
+static void signalfd_record(uint8_t out[128], int sig, const lucas_pending_info_t *pi)
+{
+    memset(out, 0, 128);
+    uint32_t u; int32_t i; uint64_t q;
+    u = (uint32_t)sig;              memcpy(out + 0, &u, 4);
+    i = pi->present ? pi->code : 0; memcpy(out + 8, &i, 4);
+    if (!pi->present) return;
+    if (siginfo_is_fault(sig)) { memcpy(out + 72, &pi->addr, 8); return; }
+    if (sig == LUCAS_SIGCHLD || pi->code <= 0) {
+        if (pi->code == LUCAS_SI_TIMER) { u = (uint32_t)pi->pid; memcpy(out + 24, &u, 4);
+                                          u = (uint32_t)pi->overrun; memcpy(out + 32, &u, 4); }
+        else { u = (uint32_t)pi->pid; memcpy(out + 12, &u, 4); u = (uint32_t)pi->uid; memcpy(out + 16, &u, 4); }
+        i = pi->status; memcpy(out + 40, &i, 4);
+        i = (int32_t)pi->value; memcpy(out + 44, &i, 4);
+        q = pi->value; memcpy(out + 48, &q, 8);
+        return;
+    }
+    u = (uint32_t)pi->band; memcpy(out + 28, &u, 4);
+    i = pi->fd;             memcpy(out + 20, &i, 4);
+}
+
+static void pending_remove_at(lucas_state_t *st, int idx)
+{
+    for (int i = idx; i + 1 < st->n_pending; ++i) {
+        st->pending_signals[i] = st->pending_signals[i + 1];
+        st->pending_info[i]    = st->pending_info[i + 1];
+    }
+    st->n_pending--;
+    st->pending_signals[st->n_pending] = 0;
+    memset(&st->pending_info[st->n_pending], 0, sizeof(st->pending_info[0]));
+}
+
+/* Saca de la cola hasta `count/128` señales de `mask` y las serializa en `out`.
+ * Devuelve bytes producidos. */
+static size_t signalfd_drain(lucas_state_t *st, uint64_t mask, uint8_t *out, size_t cap)
+{
+    size_t n = 0;
+    for (int i = 0; i < st->n_pending && n + 128 <= cap; ) {
+        int sig = st->pending_signals[i];
+        if (sig >= 1 && sig <= 64 && (mask & sigmask_bit(sig))) {
+            signalfd_record(out + n, sig, &st->pending_info[i]);
+            n += 128;
+            pending_remove_at(st, i);
+            continue;
+        }
+        ++i;
+    }
+    return n;
+}
+
+int lucas_signalfd_readable(const lucas_state_t *st, int fd)
+{
+    if (!st || fd < 0 || fd >= LUCAS_MAX_FDS) return 0;
+    const lucas_fd_t *e = &st->fds[fd];
+    if (e->kind != LUCAS_FD_SIGNALFD) return 0;
+    uint64_t mask = (uint64_t)*lucas_fd_cursor_peek(st, e);
+    for (int i = 0; i < st->n_pending; ++i) {
+        int sig = st->pending_signals[i];
+        if (sig >= 1 && sig <= 64 && (mask & sigmask_bit(sig))) return 1;
+    }
+    return 0;
+}
+
+extern int64_t lucas_fdevent_park(lucas_state_t *st, int kind, int fd, uint64_t buf_vaddr, uint64_t count);
+extern int     lucas_fdevent_resume(lucas_state_t *st, int kind, int64_t rc);
+
+/* read(2) sobre un signalfd · < 128 bytes es EINVAL; sin señal en la mascara,
+ * EAGAIN con O_NONBLOCK y si no se parkea hasta que llegue una. */
+int64_t lucas_signalfd_read(lucas_state_t *st, lucas_fd_t *e, int fd, uint64_t buf_vaddr, uint64_t count)
+{
+    if (count < 128) return -(int64_t)LX_EINVAL;
+    uint64_t mask = (uint64_t)*lucas_fd_cursor(st, e);
+    uint8_t out[512];
+    size_t cap = count < sizeof(out) ? (count / 128) * 128 : sizeof(out);
+    size_t n = signalfd_drain(st, mask, out, cap);
+    if (n == 0) {
+        if (e->flags & 04000) return -(int64_t)LX_EAGAIN_;
+        return lucas_fdevent_park(st, LUCAS_PARK_SIGNALFD, fd, buf_vaddr, count);
+    }
+    if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, out, n) != 0) return -(int64_t)LX_EFAULT;
+    return (int64_t)n;
+}
+
+/* Un read() parkeado en un signalfd cuya mascara incluye `sig`: se le entrega
+ * la señal como dato y se lo despierta.  1 si lo hizo. */
+int lucas_signalfd_serve_park(lucas_state_t *st, int sig)
+{
+    if (lucas_park_find(st, LUCAS_PARK_SIGNALFD) < 0) return 0;
+    int fd = st->fdevent_wait_fd;
+    if (fd < 0 || fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SIGNALFD) return 0;
+    uint64_t mask = (uint64_t)*lucas_fd_cursor(st, &st->fds[fd]);
+    if (!(mask & sigmask_bit(sig))) return 0;
+    uint8_t out[512];
+    size_t cap = st->fdevent_wait_count < sizeof(out) ? (st->fdevent_wait_count / 128) * 128 : sizeof(out);
+    size_t n = signalfd_drain(st, mask, out, cap);
+    if (n == 0) return 0;
+    int64_t rc = (lucas_copy_to_client(st, (uintptr_t)st->fdevent_wait_buf_vaddr, out, n) == 0)
+               ? (int64_t)n : -(int64_t)LX_EFAULT;
+    return lucas_fdevent_resume(st, LUCAS_PARK_SIGNALFD, rc);
 }

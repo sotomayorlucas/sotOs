@@ -18,8 +18,9 @@
 #            separate box. It is now held until that box ends and takes its REAL code.
 #   files    A file called "fixture.apk" in root's home says "test bench".
 #
-# The TTL fix (raw ICMP now delivers the IP header, so ttl= is the network's own and not
-# a payload byte read as one) needs a REAL reply, so it is opt-in like every other check
+# The TTL fixes (raw ICMP delivers the IP header, so ttl= is not a payload byte read as
+# one; and the 255 that QEMU's user-mode NAT writes on every reply is replaced by a
+# plausible value) need a REAL reply, so they are opt-in like every other check
 # that touches the internet:   SOTOS_GATE_REAL_WIRE=1 tools/fidelity-tells-gate.sh
 #
 # Runs with egress OFF, so nothing leaves the host unless you opt in.
@@ -118,7 +119,8 @@ echo ""
 echo "── booting again to drive apt (Debian persona, via the lateral pivot) ──"
 boot_and_drive off drive_apt 120
 C=/tmp/fidelity-gate.client.txt
-ORDER=$(awk '/^debian-app-01:\/# apt-get badcmd/{seen=1; next} seen && NF {print; exit}' "$C")
+# el prompt es el del usuario con que se entro al vecino (deploy@ → `debian-app-01:~$`), no uno fijo de root
+ORDER=$(awk '/^debian-app-01:[^ ]*[#$] apt-get badcmd/{seen=1; next} seen && NF {print; exit}' "$C")
 say "apt: the line after the command is its output, not a prompt" \
     "$(echo "$ORDER" | grep -qE "^E: Invalid operation badcmd" && echo 1 || echo 0)"
 say "apt: \$? is apt's REAL exit code (100)"               "$(has $C 'APT_RC=100')"
@@ -140,6 +142,11 @@ if [ "${SOTOS_GATE_REAL_WIRE:-0}" = 1 ]; then
     TTLS=$(grep -aoE 'ttl=[0-9]+' "$C" | sort -u | wc -l)
     say "ttl is one coherent value across replies (not a payload byte per packet)" \
         "$([ "$TTLS" -eq 1 ] && echo 1 || echo 0)"
+    # La red de usuario de QEMU arma la respuesta con TTL 255 (MAXTTL); una respuesta
+    # que cruzo un router no puede traer 255.  sotnet la corrige a un valor verosimil.
+    TTL=$(grep -aoE 'ttl=[0-9]+' "$C" | head -1 | cut -d= -f2)
+    say "ttl is not the user-mode NAT's 255 and looks like a host some hops away (got ${TTL:-none})" \
+        "$([ -n "$TTL" ] && [ "$TTL" -ne 255 ] && [ "$TTL" -ge 32 ] && [ "$TTL" -le 128 ] && echo 1 || echo 0)"
 else
     echo "SKIP · needs a real reply (sends 3 ICMP packets to 1.1.1.1); SOTOS_GATE_REAL_WIRE=1 to opt in"
 fi

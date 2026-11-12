@@ -7,13 +7,13 @@ estado: completo
 
 # Arquitectura general
 
-sotOs es un grafo de **procesos seL4** sobre el microkernel verificado. No hay un monolito: cada responsabilidad es un proceso con un *endpoint* (EP) y *badges* para distinguir orígenes.
+sotOs es un grafo de **procesos sobre sotKernel**, el kernel propio (ver [[sotKernel y libsot]]). No hay un monolito: cada responsabilidad es un proceso con un *endpoint* (EP) y *badges* para distinguir orígenes.
 
 ## Los procesos
 
 ```mermaid
 flowchart TD
-    K[seL4 kernel] --> ROOT[root]
+    K[sotKernel] --> ROOT[root]
     ROOT --> ORCH[orch · orquestador]
     ROOT --> PROCD[procd · tabla de procesos]
     ROOT --> SOTINIT[sotinit · launcher]
@@ -36,15 +36,15 @@ flowchart TD
 
 ## La división de responsabilidades
 
-> **orch** conserva la *mecánica* seL4 (spawn, fork, mapeo, faults); **procd** conserva el *accounting* (slot, synthetic_pid, tier, functor, pledge).
+> **orch** conserva la *mecánica* (spawn, fork, mapeo, faults); **procd** conserva el *accounting* (slot, synthetic_pid, tier, functor, pledge).
 
 Esta separación es un principio repetido en todo el código: **un hecho, un dueño**.
 
 ## Principios transversales
 
 - **Un hecho, un dueño** — nunca dos fuentes de verdad para lo mismo (de ahí el *truth-core*).
-- **Sintético vs. real** — lo que se presenta al invitado (fachada Linux) nunca filtra el mecanismo real (frames seL4, grafo sotfs).
-- **Freestanding, pools estáticos** — cada módulo de estado es un pool acotado, host-testable sin deps seL4.
+- **Sintético vs. real** — lo que se presenta al invitado (fachada Linux) nunca filtra el mecanismo real (frames del kernel, grafo sotfs).
+- **Freestanding, pools estáticos** — cada módulo de estado es un pool acotado, host-testable sin dependencias del kernel.
 - **Aritmética separada de ejecución** — la lógica que falla en silencio vive en módulos puros testables.
 
 Ver [[Modelo de amenaza]], [[Modelo de capacidades]], [[03 Nucleo/orch|orch]].

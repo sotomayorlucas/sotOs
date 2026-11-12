@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /*
  * sotOs · LUCAS · sotFS VFS backend · DPO graph mounted at /tmp.
  *
@@ -37,9 +38,10 @@
 #include <lucas/operator_fs.h>
 #include <lucas/sotfs_mount.h>   /* Install-arc · per-mount root state */
 #include <orch/proto.h>
+#include <orch/anomaly_log.h>
 #include "lucas/cow_overlay.h"   /* Phase C · per-session COW-lite read-merge */
 #include "lucas/sotfs_session.h" /* apk-fs · per-session sotfs-upper ownership + reap */
-/* apk-fs · the per-session owner map (sotfs_session.h, kept seL4-dep-free for the
+/* apk-fs · the per-session owner map (sotfs_session.h, kept sotKernel-dep-free for the
  * host unit test) hand-mirrors SOTFS_MAX_INODES; assert they stay in lockstep so a
  * future graph bump can't silently leave high inodes untaggable (ownership leak). */
 _Static_assert(LUCAS_SOTFS_SESS_MAX_INODES == SOTFS_MAX_INODES,
@@ -246,6 +248,14 @@ sotfs_graph_t *backends_sotfs_get_graph(void)
 {
     if (!g_initialised) return NULL;
     return &g_sotfs;
+}
+
+/* Fase 6 · levanta el sotfs (el grafo, el WAL y el replay) SIN esperar al primer acceso al sistema de archivos.  Normalmente se inicializa perezosamente, asi que en un
+ * arranque que todavia no toco el FS del senuelo el WAL "no esta inicializado" -- y la configuracion persistente del plano de gestion (src/orch/mgmt_cfg.c) ni se puede
+ * restaurar al arrancar ni journalear.  Lo llama orch solo cuando el despliegue habilito la escritura. */
+void backends_sotfs_ensure_init(void)
+{
+    lazy_init();
 }
 
 /* apk-fs Phase 1 · free a session's entire sotfs-upper subtree.
@@ -1259,6 +1269,7 @@ int lucas_sotfs_chmod(const char *path, uint32_t mode)
     sotfs_inode_t *ino = sotfs_inode_by_id(id);
     if (!ino) return -2;                         /* -ENOENT */
     ino->mode = (ino->mode & ~07777u) | (mode & 07777u);
+    { extern void lucas_inotify_attrib(const char *); lucas_inotify_attrib(path); }
     return 0;
 }
 
@@ -1344,6 +1355,8 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                 const char *display_path = wal_qualify(root, path, evidence_path, sizeof(evidence_path));
                 printf("[isolated] pid=%d tier=2 sess=%u · sotfs create %s → session upper (tagged, base intact)\n",
                        caller->synthetic_pid, caller->cow_session, display_path);
+                orch_anomaly_log_append_path((uint32_t)caller->synthetic_pid,
+                                             ANOMALY_EV_CONTAINED_WRITE, display_path);
                 /* TODO(apk-fs P4/C5): trace_emit_isolated_write_drop renders as
                  * "write denied" on the operator dashboard, but this path is a
                  * SUCCESSFUL contained create, not a drop.  Re-emit as the proper
@@ -1489,8 +1502,31 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
          * (= base, visible). */
         {
             lucas_state_t *tag_caller = lucas_get_current_caller();
-            if (tag_caller && tag_caller->cow_session != 0)
+            if (tag_caller && tag_caller->cow_session != 0) {
                 lucas_sotfs_session_tag(inode_id, tag_caller->cow_session);
+                /* COPY-UP · si el nombre EXISTE en la base estatica (el /etc, el /root de la persona) y no se pidio
+                 * O_TRUNC, el archivo de la sesion arranca con ese contenido: es el MISMO archivo, ahora escribible.
+                 * Antes nacia vacio y `echo x >> /etc/passwd` dejaba un passwd de una sola linea, precedida por los
+                 * ceros del offset de O_APPEND (que se calcula sobre el tamaño de la base) -- medido en la sesion
+                 * de pentest.  La escritura mas comun de un atacante borraba el archivo que queria extender. */
+                if (!(flags & 0x200 /* O_TRUNC */)) {
+                    char qbuf[SOTFS_MAX_NAME * 2];
+                    const char *qpath = wal_qualify(root, path, qbuf, sizeof(qbuf));
+                    extern const vfs_ops_t vfs_static_ops;
+                    extern void *vfs_static_state(void);
+                    void *bh = NULL;
+                    if (qpath && vfs_static_ops.open && vfs_static_ops.read &&
+                        vfs_static_ops.open(vfs_static_state(), qpath, 0 /*O_RDONLY*/, 0, &bh) == 0 && bh) {
+                        static uint8_t seed[16384];
+                        int64_t got = vfs_static_ops.read(vfs_static_state(), bh, seed, sizeof(seed), 0);
+                        if (vfs_static_ops.close) vfs_static_ops.close(vfs_static_state(), bh);
+                        if (got > 0 && lucas_sotfs_session_charge(tag_caller->cow_session, (uint32_t)got) == 0 &&
+                            sotfs_file_write(&g_sotfs, inode_id, 0, seed, (uint32_t)got) >= 0)
+                            printf("[isolated] pid=%d sess=%u · copy-up %s · %lld bytes de la base\n",
+                                   tag_caller->synthetic_pid, tag_caller->cow_session, qpath, (long long)got);
+                    }
+                }
+            }
         }
 
         /*  · PR 3 · stamp F_persistence at create time so an
@@ -1515,10 +1551,15 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             *out_handle = &g_handles[i];
             /* sottrace · P3 · FS_OPEN with the resolved VFS path. */
             {
+                /* h->path queda relativo al montaje (es la clave del COW);
+                 * la traza lleva la ruta que ve el invitado, /etc/passwd y
+                 * no /passwd. */
+                char tq[SOTFS_MAX_NAME * 2];
                 lucas_state_t *caller = lucas_get_current_caller();
                 trace_emit_fs(caller ? caller->slot_index : -1,
                               caller ? (uint32_t)caller->synthetic_pid : 0u,
-                              SG_EV_FS_OPEN, 0, g_handles[i].path);
+                              SG_EV_FS_OPEN, 0,
+                              wal_qualify(root, g_handles[i].path, tq, sizeof(tq)));
             }
             return 0;
         }
@@ -1632,10 +1673,12 @@ static int64_t op_read(void *backend, void *handle, void *buf,
     if (rc < 0) return (int64_t)rc;
     /* sottrace · P3 · FS_READ once per open (cursor==0), path from the handle. */
     if (cursor == 0) {
+        char tq[SOTFS_MAX_NAME * 2];
         lucas_state_t *rc_caller = lucas_get_current_caller();
         trace_emit_fs(rc_caller ? rc_caller->slot_index : -1,
                       rc_caller ? (uint32_t)rc_caller->synthetic_pid : 0u,
-                      SG_EV_FS_READ, (uint64_t)rc, h->path);
+                      SG_EV_FS_READ, (uint64_t)rc,
+                      wal_qualify(backend_root(backend), h->path, tq, sizeof(tq)));
     }
     return (int64_t)rc;
 }
@@ -1683,8 +1726,12 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
             if (++s_iso_w <= 4 || (s_iso_w & 0x1FFUL) == 0)
                 printf("[isolated] pid=%d tier=2 · sotfs write inode=%d len=%zu → session overlay (base intact) (#%lu)\n",
                        caller->synthetic_pid, h->inode_id, count, s_iso_w);
-            if (caller) trace_emit_isolated_write_drop(caller->slot_index,
-                                               (uint32_t)caller->synthetic_pid, h->path);
+            {
+                char tq[SOTFS_MAX_NAME * 2];
+                trace_emit_isolated_write_drop(caller->slot_index,
+                    (uint32_t)caller->synthetic_pid,
+                    wal_qualify(backend_root(backend), h->path, tq, sizeof(tq)));
+            }
 
             /* Tier-0 fork children with no SSH session (cow_session==0) cannot
              * have an overlay (keyed on a 0 session would alias all sessions);
@@ -1728,6 +1775,30 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
             if (lucas_cow_has(caller->cow_session, h->path)) {
                 int got = lucas_cow_read(caller->cow_session, h->path,
                                          cow_merge, sizeof(cow_merge));
+                if (got > 0) cur_len = (uint32_t)got;
+            } else {
+                /* COPY-UP · la primera escritura de la sesion arranca de la BASE entera, no
+                 * de un overlay vacio: `echo x >> archivo` escribia x detras de ceros y el
+                 * archivo "perdia" todo lo anterior (medido: tail -2 /etc/passwd daba una
+                 * linea).  Linux escribe sobre el contenido que habia; esto tambien.  La base
+                 * es el inodo sotfs si tiene contenido; si esta vacio, la capa honey estatica
+                 * (el /etc de la persona vive ahi, y en el grafo hay un /passwd vacio). */
+                int64_t got = (g_sotfs.inodes[h->inode_id - 1].size > 0)
+                            ? sotfs_file_read(&g_sotfs, h->inode_id, 0, cow_merge,
+                                              (uint32_t)sizeof(cow_merge))
+                            : 0;
+                if (got <= 0) {
+                    char qbuf[SOTFS_MAX_NAME * 2];
+                    const char *qpath = wal_qualify(backend_root(backend), h->path, qbuf, sizeof(qbuf));
+                    extern const vfs_ops_t vfs_static_ops;
+                    extern void *vfs_static_state(void);
+                    void *bh = NULL;
+                    got = 0;
+                    if (qpath && vfs_static_ops.open(vfs_static_state(), qpath, 0, 0, &bh) == 0 && bh) {
+                        got = vfs_static_ops.read(vfs_static_state(), bh, cow_merge, sizeof(cow_merge), 0);
+                        if (vfs_static_ops.close) vfs_static_ops.close(vfs_static_state(), bh);
+                    }
+                }
                 if (got > 0) cur_len = (uint32_t)got;
             }
             uint64_t off = (cursor > 0) ? (uint64_t)cursor : 0;
@@ -1836,10 +1907,12 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
                sot_burst_muted(SOT_BURST_SOTFS_WR) ? " · racha en curso" : "");
     /* sottrace · P3 · FS_WRITE once per open (cursor==0), path from the handle. */
     if (cursor == 0) {
+        char tq[SOTFS_MAX_NAME * 2];
         lucas_state_t *fs_caller = lucas_get_current_caller();
         trace_emit_fs(fs_caller ? fs_caller->slot_index : -1,
                       fs_caller ? (uint32_t)fs_caller->synthetic_pid : 0u,
-                      SG_EV_FS_WRITE, (uint64_t)rc, h->path);
+                      SG_EV_FS_WRITE, (uint64_t)rc,
+                      wal_qualify(backend_root(backend), h->path, tq, sizeof(tq)));
     }
     return (int64_t)rc;
 }
@@ -2031,6 +2104,19 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
          * and then stat ENOENTs (the `find /` exit-1 phantom).  Skip it. */
         { int has_slash = 0; for (const char *c = name; *c; ++c) if (*c == '/') { has_slash = 1; break; }
           if (has_slash) continue; }
+        /* LO QUE LA PERSONA OCULTA TAMPOCO SE LISTA · open/stat ya contestan ENOENT para una ruta de otra persona
+         * del catalogo (lucas_persona_hides); el listado de sotfs no preguntaba, y `ls /var/log` en Alpine
+         * mostraba el `apt` de la persona Debian para despues decir "No such file or directory" (medido en la
+         * sesion de pentest).  La tabla estatica ya filtraba asi. */
+        {
+            extern bool lucas_persona_hides(const struct lucas_state *, const char *);
+            char dq[SOTFS_MAX_NAME * 2], full[SOTFS_MAX_NAME * 3];
+            const char *dpath = wal_qualify(backend_root(backend), h->path[0] ? h->path : "/", dq, sizeof(dq));
+            size_t dl = strlen(dpath);
+            if (snprintf(full, sizeof full, "%s%s%s", dpath, (dl && dpath[dl - 1] == '/') ? "" : "/", name) < (int)sizeof full &&
+                lucas_persona_hides(lucas_get_current_caller(), full))
+                continue;
+        }
         size_t      name_len = strlen(name) + 1; /* include NUL */
         size_t      reclen   = (offsetof(struct lx_dirent64, d_name)
                                 + name_len + 7) & ~(size_t)7;
@@ -2216,6 +2302,19 @@ static int sotfs_err_to_errno(int rc)
  * Accepts either a raw VFS path (/tmp/...) from the lucas_sys_unlink
  * handler or an already-root-relative path from orch (orch_strip_tmp) ·
  * strip_tmp_prefix is idempotent on a path with no /tmp prefix. */
+/* sotfs_find_edge devuelve el id de la ARISTA; la etiqueta de sesion y el tamaño
+ * son del inodo HIJO.  Comparar el dueño contra el id de la arista hacia que un
+ * archivo que la sesion acababa de crear contara como «de la base»: el unlink era
+ * un no-op que decia exito, el config.lock de git seguia ahi y `git clone` moria
+ * en el siguiente O_EXCL con «could not lock config file: File exists». */
+static int edge_child_inode(int edge_id)
+{
+    if (edge_id <= 0) return 0;
+    for (int i = 0; i < SOTFS_MAX_EDGES; i++)
+        if (g_sotfs.edges[i].id == edge_id) return g_sotfs.edges[i].child_id;
+    return 0;
+}
+
 static int lucas_sotfs_unlink_root(int root, const char *path)
 {
     lazy_init();
@@ -2255,7 +2354,7 @@ static int lucas_sotfs_unlink_root(int root, const char *path)
      * touch the base graph). */
     uint32_t ul_credit_bytes = 0, ul_credit_session = 0;
     if (ul_session && ul_caller->functor && ul_caller->functor->is_isolated) {
-        int tgt = sotfs_find_edge(&g_sotfs, parent_id, leaf);
+        int tgt = edge_child_inode(sotfs_find_edge(&g_sotfs, parent_id, leaf));
         if (tgt == 0) return -2;   /* -ENOENT */
         if (lucas_sotfs_session_owner(tgt) != ul_caller->cow_session) {
             printf("[isolated] pid=%d tier=2 sess=%u · sotfs unlink %s → base inode · contained no-op (base intact)\n",
@@ -2363,7 +2462,7 @@ static int lucas_sotfs_rmdir_root(int root, const char *path)
     int parent_id = sotfs_resolve_path_from(&g_sotfs, root, parent_path);
     if (parent_id == 0) return -2;
     if (session_rmdir && caller->functor && caller->functor->is_isolated) {
-        int tgt = sotfs_find_edge(&g_sotfs, parent_id, leaf);
+        int tgt = edge_child_inode(sotfs_find_edge(&g_sotfs, parent_id, leaf));
         if (tgt == 0) return -2;
         if (lucas_sotfs_session_owner(tgt) != caller->cow_session) {
             printf("[isolated] pid=%d tier=2 sess=%u · sotfs rmdir %s → base inode · contained no-op (base intact)\n",
@@ -2548,15 +2647,52 @@ static int lucas_sotfs_rename_root(int root, const char *oldpath, const char *ne
      * rewrite.  sotfs_rewrite_unlink refuses a directory (SOTFS_ERR_ISDIR) — so
      * a clobber failure is surfaced (EISDIR/EINVAL) rather than silently leaving
      * the dest in place and letting the rename fail EXISTS. */
+    /* CONTENCION · una sesion que renombra SU archivo sobre uno de la BASE (`sed -i` sobre /etc/passwd, un editor
+     * que guarda por temporal+rename) no puede borrar el inodo de la base: el grafo es compartido y ese borrado
+     * se veia desde las demas sesiones y el operador.  El contenido nuevo va al overlay COW de esa ruta -- que es
+     * lo que las lecturas de la sesion ya consultan primero -- y el temporal de la sesion se borra.  Antes la
+     * base se borraba Y las lecturas seguian viendo la entrada COW vieja: `sed -i '/x/d'` no cambiaba nada
+     * visible y dejaba un hueco en la base (medido en la sesion de pentest). */
+    {
+        lucas_state_t *rc_caller = lucas_get_current_caller();
+        if (rc_caller && rc_caller->cow_session != 0 && rc_caller->functor && rc_caller->functor->is_isolated) {
+            const int d_ino = sotfs_resolve_path_from(&g_sotfs, root, dst);
+            const int s_ino = sotfs_resolve_path_from(&g_sotfs, root, src);
+            if (d_ino > 0 && lucas_sotfs_session_owner((uint32_t)d_ino) != rc_caller->cow_session) {
+                sto_local_abort(tx);
+                if (s_ino <= 0) return -2;
+                if (g_sotfs.inodes[s_ino - 1].kind != SOTFS_KIND_FILE ||
+                    g_sotfs.inodes[d_ino - 1].kind != SOTFS_KIND_FILE) return -18;   /* -EXDEV: un dir sobre la base */
+                uint32_t sz = (uint32_t)g_sotfs.inodes[s_ino - 1].size;
+                if (sz > LUCAS_COW_MAX_BYTES) return -28;                            /* -ENOSPC */
+                static uint8_t rn_buf[LUCAS_COW_MAX_BYTES];
+                int got = sz ? sotfs_file_read(&g_sotfs, s_ino, 0, rn_buf, sz) : 0;
+                if (got < 0) return sotfs_err_to_errno(got);
+                int wrc = lucas_cow_write(rc_caller->cow_session, newpath, rn_buf, (uint32_t)got);
+                if (wrc != 0) return wrc;
+                if (lucas_sotfs_session_owner((uint32_t)s_ino) == rc_caller->cow_session) {
+                    uint32_t credit = (uint32_t)g_sotfs.inodes[s_ino - 1].size;
+                    if (sotfs_rewrite_unlink(&g_sotfs, p_src, sleaf) == SOTFS_OK && credit)
+                        lucas_sotfs_session_uncharge(rc_caller->cow_session, credit);
+                }
+                printf("[isolated] pid=%d sess=%u · rename %s -> %s sobre la BASE · %d bytes al overlay COW (base intacta)\n",
+                       rc_caller->synthetic_pid, rc_caller->cow_session, oldpath, newpath, got);
+                return 0;
+            }
+        }
+    }
     int dst_tgt = sotfs_find_edge(&g_sotfs, p_dst, dleaf);
     int had_dst = (dst_tgt != 0);
     uint32_t rn_credit_bytes = 0, rn_credit_session = 0;
     if (had_dst) {
         /* Credit the clobbered destination's bytes back (apt renames a fresh
          * ~50 MiB cache temp OVER the prior cache file) so the cap tracks LIVE. */
-        rn_credit_session = lucas_sotfs_session_owner(dst_tgt);
+        /* dst_tgt es el id de la ARISTA: el dueño y el tamaño son del inodo hijo
+         * (el mismo error que tenian unlink/rmdir · ver edge_child_inode). */
+        int dst_ino = edge_child_inode(dst_tgt);
+        rn_credit_session = dst_ino ? lucas_sotfs_session_owner(dst_ino) : 0;
         if (rn_credit_session != 0)
-            rn_credit_bytes = (uint32_t)g_sotfs.inodes[dst_tgt - 1].size;
+            rn_credit_bytes = (uint32_t)g_sotfs.inodes[dst_ino - 1].size;
         int ru = sotfs_rewrite_unlink(&g_sotfs, p_dst, dleaf);
         /* Un DIRECTORIO puede pisar a otro DIRECTORIO si el destino esta
          * vacio · es rename(2), no unlink: "si newpath es un directorio vacio
@@ -2608,10 +2744,14 @@ static int lucas_sotfs_rename_root(int root, const char *oldpath, const char *ne
      * que puede ser un mount, y el path que ve el replay tiene que ser el
      * absoluto del grafo. */
     {
-        char qsrc[SOTFS_WAL_NAME_BYTES], qdst[SOTFS_WAL_NAME_BYTES];
-        sotfs_wal_log_renamep((uint64_t)tx,
-                              wal_qualify(root, src, qsrc, sizeof(qsrc)),
-                              wal_qualify(root, dst, qdst, sizeof(qdst)));
+        /* el rename de una SESION es de vida de sesion, como su create (que no se escribe): no al WAL */
+        lucas_state_t *wc = lucas_get_current_caller();
+        if (!(wc && wc->cow_session != 0)) {
+            char qsrc[SOTFS_WAL_NAME_BYTES], qdst[SOTFS_WAL_NAME_BYTES];
+            sotfs_wal_log_renamep((uint64_t)tx,
+                                  wal_qualify(root, src, qsrc, sizeof(qsrc)),
+                                  wal_qualify(root, dst, qdst, sizeof(qdst)));
+        }
     }
     sto_local_commit(tx);
     if (rn_credit_session != 0 && rn_credit_bytes != 0)
@@ -2711,7 +2851,12 @@ static int op_truncate(void *backend, void *handle, int64_t newlen)
     sotfs_handle_t *h = handle;
     if (!h || !h->in_use) return -9; /* -EBADF */
     lucas_state_t *caller = lucas_get_current_caller();
-    if (caller && caller->cow_session != 0)
+    /* Un archivo que la sesion creo (inodo etiquetado con ella) vive en el grafo
+     * y se trunca de verdad, como sus write(); el overlay COW es solo para los
+     * archivos de la base. */
+    extern uint32_t lucas_sotfs_session_owner(int inode_id);
+    if (caller && caller->cow_session != 0 &&
+        lucas_sotfs_session_owner((int)h->inode_id) != caller->cow_session)
         return lucas_cow_truncate(caller->cow_session, h->path,
                                   newlen > 0 ? (uint32_t)newlen : 0);
     /* Tier-0/1 · a REAL truncation of the graph.  This used to return 0 without
@@ -2719,8 +2864,28 @@ static int op_truncate(void *backend, void *handle, int64_t newlen)
      * and left the file exactly as it was — the caller then appended to content
      * it believed it had just discarded. */
     if (newlen < 0) return -22;                          /* -EINVAL */
+    if (newlen > (int64_t)UINT32_MAX) return -27;        /* -EFBIG */
+    /* Un archivo de la sesion se cobra por su TAMAÑO, igual que en op_write: crecer
+     * con ftruncate/fallocate cobra la diferencia y achicar la devuelve.  Antes el
+     * truncate movia el tamaño sin cobrar, las escrituras dentro de lo agrandado
+     * no costaban nada y el unlink devolvia el tamaño entero: `truncate -s 3G`
+     * + escribir llenaba el disco compartido salteando la cuota. */
+    uint32_t tr_sess = (caller && caller->cow_session != 0 &&
+                        lucas_sotfs_session_owner((int)h->inode_id) == caller->cow_session)
+                       ? caller->cow_session : 0;
+    uint32_t old_sz = (uint32_t)g_sotfs.inodes[h->inode_id - 1].size;
+    if (tr_sess && (uint32_t)newlen > old_sz) {
+        int crc = lucas_sotfs_session_charge(tr_sess, (uint32_t)newlen - old_sz);
+        if (crc != 0) return crc;                        /* -ENOSPC sobre la cuota */
+    }
     int rc = sotfs_file_truncate(&g_sotfs, h->inode_id, (uint32_t)newlen);
-    if (rc < 0) return sotfs_err_to_errno(rc);
+    if (rc < 0) {
+        if (tr_sess && (uint32_t)newlen > old_sz)
+            lucas_sotfs_session_uncharge(tr_sess, (uint32_t)newlen - old_sz);
+        return sotfs_err_to_errno(rc);
+    }
+    if (tr_sess && (uint32_t)newlen < old_sz)
+        lucas_sotfs_session_uncharge(tr_sess, old_sz - (uint32_t)newlen);
     sotfs_stamp_write(h->inode_id);
     return 0;
 }
@@ -3133,16 +3298,18 @@ vfs_mount_t lucas_sotfs_var_mount(void)
 /* Strong override of the weak stub in graph_curvature.c.
  * Called when a RANSOMWARE (rule_kind=1) or LATERAL (rule_kind=2) rule fires.
  * Sends ANOMALY_EV_CURVATURE to anomaly-ext for audit + correlation.
- * This function lives here (not in graph_curvature.c) so it can use seL4 IPC headers
- * without polluting sotos-sotfs with autoconf/seL4 include requirements.
+ * This function lives here (not in graph_curvature.c) so it can use sotKernel IPC headers
+ * without polluting sotos-sotfs with autoconf/sotKernel include requirements.
  *
  * CURVATURE-AUTOPROMOTE · pid attributes the alert to the calling sotbox so
  * anomaly-ext can auto-promote it to Tier-2.  pid=0 = "system" (operator
  * / bootstrap commit · no per-sotbox context). */
 void sotfs_graph_curvature_anomaly_notify(uint32_t pid, int rule_kind, int severity)
 {
-    extern seL4_CPtr orch_get_anomaly_ep(void);
-    seL4_CPtr ep = orch_get_anomaly_ep();
+    sot_msg_t _m = {0};
+    uint64_t _len_cr = 0;
+    extern sot_cap_t orch_get_anomaly_ep(void);
+    sot_cap_t ep = orch_get_anomaly_ep();
     if (ep == 0) return;
 
     /* CURVATURE-AUTOPROMOTE · bump the per-sotbox curvature-alert counter when
@@ -3155,15 +3322,19 @@ void sotfs_graph_curvature_anomaly_notify(uint32_t pid, int rule_kind, int sever
         }
     }
 
-    seL4_SetMR(0, (seL4_Word)pid);          /* pid · 0 = system, >0 = sotbox synthetic_pid */
-    seL4_SetMR(1, ANOMALY_EV_CURVATURE);
-    seL4_SetMR(2, (seL4_Word)rule_kind);
-    seL4_SetMR(3, (seL4_Word)severity);
+    sot_msg_init(&_m, 0);
+
+    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)pid));          /* pid · 0 = system, >0 = sotbox synthetic_pid */
+    sot_msg_set(&_m, 1, (uint64_t)(ANOMALY_EV_CURVATURE));
+    sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)rule_kind));
+    sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)severity));
     /* REPLY-DRIVEN promote · anomaly returns the tier in MR(0) (no re-entrant
-     * seL4_Call(orch_ep) · that deadlocks from a captive-orch context). */
-    seL4_MessageInfo_t cr = seL4_Call(ep, seL4_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 4));
+     * sot_Call(orch_ep) · that deadlocks from a captive-orch context). */
+    _m.label = ORCH_OP_ANOMALY_EVENT;
+    _m.len = 4;
+    sot_msg_call(ep, &_m); _len_cr = _m.len;
     {
-        int pt = (seL4_MessageInfo_get_length(cr) > 0) ? (int)seL4_GetMR(0) : 0;
+        int pt = (_len_cr > 0) ? (int)sot_msg_get(&_m, 0) : 0;
         if (pt > 0 && pid >= 1) {
             extern void orch_anomaly_apply_promote(uint32_t pid, int tier);
             orch_anomaly_apply_promote(pid, pt);

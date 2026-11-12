@@ -40,19 +40,20 @@ static uint8_t MOD[DAVE_MODULE_MIN_SIZE];
 static dave_module_info_t INFO;
 
 /* Lo que ve el lector · un espejo de la tabla de exportaciones. */
-#define MAXE 512   /* ntdll exporta 285 y el numero crece · el tope estaba en 256 y
+#define MAXE 2048  /* ntdll exporta ~790 (K1: un stub por cada syscall del build + lo que piden las DLL) · el tope estaba en 256, despues 512, y
                      * el recorrido se cortaba EN SILENCIO: el grupo contaba 101
                      * nativas donde hay 130, y la asercion culpaba al
                      * constructor. */
 static struct { char name[64]; uint16_t ord; uint32_t rva; } E[MAXE];
 static int EN;
+static int g_espejo_lleno;   /* si se llena, el grupo FALLA en voz alta en vez de cortar en silencio */
 static int prev_cmp_ok = 1;
 static char prev_name[64];
 
 static int visit(void *u, const char *name, uint16_t ord, uint32_t rva)
 {
     (void)u;
-    if (EN >= MAXE) return 0;
+    if (EN >= MAXE) { static int dicho; if (!dicho++) printf("  FALLA · el espejo de exportaciones se lleno (MAXE=%d) · subirlo\n", MAXE); g_espejo_lleno = 1; return 0; }
     snprintf(E[EN].name, sizeof(E[EN].name), "%s", name);
     E[EN].ord = ord; E[EN].rva = rva;
     if (EN && strcmp(prev_name, name) >= 0) prev_cmp_ok = 0;
@@ -97,6 +98,7 @@ int main(void)
 
         EN = 0; prev_cmp_ok = 1;
         int n = dave_pe_exports_foreach(MOD, sizeof(MOD), &img, visit, NULL);
+        chk(!g_espejo_lleno, "el espejo vio TODAS las exportaciones (no se corto en silencio)");
         chk(n > 0, "las exportaciones se recorren");
         chk((uint32_t)n == INFO.n_exported,
             "y son EXACTAMENTE las que el constructor dijo haber puesto");
@@ -278,7 +280,9 @@ int main(void)
             size_t cov[4];
             dave_nt_coverage(cov);
             size_t ntab = cov[0] + cov[1] + cov[2] + cov[3];
-            chk(INFO.n_stubs + INFO.n_no_syscall + INFO.n_win32k == ntab,
+            { const dave_syscall_build_t *bb = dave_syscalls_for_build(BUILD);
+              chk(bb && INFO.n_stubs == bb->n, "K1 · un stub por CADA syscall del build · kernelbase las importa por nombre"); }
+            chk(INFO.n_stubs - INFO.n_unmodeled + INFO.n_no_syscall + INFO.n_win32k == ntab,
                 "stubs + excluidas + win32k = la tabla Nt* entera · ninguna "
                 "se pierde "
                 "por el camino sin que nadie lo sepa");
@@ -313,8 +317,10 @@ int main(void)
         /* RtlNtStatusToDosError ESTABA aqui y se GRADUO: ahora se compila.
            Que esta asercion se rompiera al graduarla es lo correcto — mide
            quien esta en la lista, no un nombre cualquiera. */
-        uint32_t a = getproc("LdrProcessRelocationBlock");
-        uint32_t bq = getproc("DbgUiGetThreadDebugObject");
+        /* LdrProcessRelocationBlock tambien se graduo (rtl.c la mide), y DbgUiGet/SetThreadDebugObject (lote 11): el ejemplo es
+           otra de la lista. */
+        uint32_t a = getproc("RtlInitializeResource");
+        uint32_t bq = getproc("RtlDeleteResource");
         chk(a != 0 && bq != 0, "las no-implementadas se exportan igual");
         chk(a == bq && a == dave_module_notimpl_rva(),
             "y todas apuntan al mismo stub · comparten respuesta");
@@ -328,6 +334,7 @@ int main(void)
     grp("5b2 · RtlImageNtHeader · y se EJECUTA, no se mira");
     {
         uint32_t r = getproc("RtlImageNtHeader");
+        if (!r) { chk(0, "RtlImageNtHeader no aparece · no se ejecuta nada (saltar a MOD+0 es saltar a la cabecera MZ)"); goto sin_ejecutar; }
         chk(r != 0, "se exporta");
         chk(r != dave_module_notimpl_rva(),
             "y NO es el stub de «no implementada» · ahi devolvia 0xC0000002, "
@@ -417,6 +424,7 @@ int main(void)
             "daria base+0xFFFFFFC0, que son 4 GiB mas arriba");
     }
 
+    sin_ejecutar:;
     grp("5c · ALIAS · dos nombres, UNA direccion");
     {
         /* En el ntdll real de este disco (10.0.26100) las dos exportaciones
@@ -642,7 +650,7 @@ int main(void)
         const uint64_t B32 = 0x7C900000ull;
         chk(dave_module_build_ntdll_ex(M32, sizeof(M32), B32, BUILD, 32, &i32) == 0,
             "se construye");
-        chk(i32.n_stubs == INFO.n_stubs,
+        chk(i32.n_stubs == INFO.n_stubs - INFO.n_unmodeled && i32.n_unmodeled == 0,
             "con LOS MISMOS stubs de syscall que el de 64 · una sola tabla, "
             "que es la restriccion del goal");
         chk(i32.n_native < INFO.n_native,

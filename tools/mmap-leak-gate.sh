@@ -23,7 +23,7 @@
 #        seed_fail allocations · identifies the leak_probe box).  Asserts:
 #          (#3a) the leak_probe box (max U) swept K < 1000 cslots
 #                (post-fix K≈the setup footprint; PRE-fix K≈3000+footprint → FAIL)
-#          (#3b) NO orch abort / sel4 assertion during the run (the box ran clean)
+#          (#3b) NO orch abort / sotapi assertion during the run (the box ran clean)
 #          (#3c) `[leak-probe] DONE` reached        (the loop completed · box reaped)
 #        NOTE the loop is bounded at 3000 (< the ~8147-frame arena untyped-
 #        exhaustion point): the arena utspace_free is a no-op, so every seed_fail
@@ -141,7 +141,7 @@ else
   echo "FAIL #3a · leak_probe box swept $LP_SWEPT cslots (≈retyped=$LP_RETYPED) — seed_fail leaked one cslot per call"; fail=1
 fi
 
-# ── #3b · no orch abort / sel4 assertion during the run ──────────────────────
+# ── #3b · no orch abort / sotapi assertion during the run ──────────────────────
 abort=$(grep -acE 'root server abort|Assertion failed|Insufficient memory|EXHAUSTED' "$SLOG")
 if [ "$abort" -eq 0 ]; then
   echo "PASS #3b · no orch abort / arena-exhaustion during the run"

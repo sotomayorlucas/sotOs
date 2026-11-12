@@ -7,8 +7,8 @@
  * read-back is coherent within the session, while the base stays pristine; the
  * VFS layer reaps the session's entries when the SSH session ends.
  *
- * The orch is a freestanding seL4 process: NO host malloc.  This module is a
- * fixed static pool (16 * 64 KiB = 1 MiB BSS), pure C string/mem ops, no seL4
+ * The orch is a freestanding sotKernel process: NO host malloc.  This module is a
+ * fixed static pool (16 * 64 KiB = 1 MiB BSS), pure C string/mem ops, no sotKernel
  * deps — so it compiles standalone with `cc` for the host unit test.
  *
  * An attacker controls both `path` and `content`, so EVERY copy is bounded.
@@ -122,4 +122,11 @@ void lucas_cow_reap(uint32_t session)
             g_cow[i].used = 0;
         }
     }
+}
+
+/* Largo del contenido de la sesion para `path`, o -1 si no lo reescribio. */
+int lucas_cow_len(uint32_t session, const char *path)
+{
+    cow_entry_t *e = lucas_cow_find(session, path);
+    return e ? (int)e->len : -1;
 }

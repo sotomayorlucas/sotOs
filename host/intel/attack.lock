@@ -1,0 +1,7 @@
+{
+ "_nota": "Datos OFICIALES de MITRE ATT&CK (STIX 2.1) fijados: version y sha256. attack.validate() se niega a correr con otro archivo. Se baja a ~/.cache/sotos-intel.",
+ "repo": "https://github.com/mitre-attack/attack-stix-data",
+ "version": "19.2",
+ "url": "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack-19.2.json",
+ "sha256": "dc1639caa5501d720e280cf1cbd8fbe009884a0c9b3e6e9ed9d0c25166c3d8f4"
+}

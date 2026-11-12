@@ -1,11 +1,11 @@
 /* /usr union backend.
  *
- * P1.1: the PURE decision core — host-testable, NO seL4 deps (string.h/stddef.h
+ * P1.1: the PURE decision core — host-testable, NO sotKernel deps (string.h/stddef.h
  * only).  Given the three booleans "does upper have P?", "is P whitened in the
  * upper?", "does base have P?", decide which layer serves a read; and merge two
  * directory listings (upper ∪ base, upper shadows, whiteouts hide).
  *
- * The seL4 vfs_ops (open/read/write/getdents over the real sotfs upper +
+ * The sotKernel vfs_ops (open/read/write/getdents over the real sotfs upper +
  * sysroot base) GROW into this file in P1.2 — keep this TU standalone-buildable
  * with cc for the host unit until then.
  */

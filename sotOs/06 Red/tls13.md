@@ -25,7 +25,7 @@ estado: completo
 
 ## RNG (`tls_rng.c`)
 
-RNG de jitter `rdtsc` (entropía honeypot-grade) + overrides de `random()/getrandom()` de musl (evita abrir `/dev/urandom` en seL4).
+RNG de jitter `rdtsc` (entropía honeypot-grade) + overrides de `random()/getrandom()` de musl (evita abrir `/dev/urandom`, que no existe en el runtime).
 
 ## Autotest (`tls_selftest.c`)
 

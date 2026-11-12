@@ -22,4 +22,5 @@ const char *lucas_symlink_get(uint32_t session, const char *linkpath);  /* targe
 /* Remove one link · unlink(2) on a symlink removes the LINK, never its target. */
 int  lucas_symlink_del (uint32_t session, const char *linkpath);            /* 0 / -errno */
 void lucas_symlink_reap(uint32_t session);
+int lucas_symlink_next(uint32_t session, int *cursor, const char **path, const char **target);
 #endif

@@ -54,6 +54,8 @@ int64_t lucas_persona_uptime_offset(void);
 /* Realtime (advancing wall clock) and monotonic (since boot) readers. */
 void lucas_now_realtime(int64_t *sec, int64_t *nsec);
 void lucas_now_monotonic(int64_t *sec, int64_t *nsec);
+void lucas_clock_set_epoch(uint64_t epoch_sec);
+uint64_t lucas_clock_epoch(void);
 
 /* Compute the standard clocksource mult/shift for vDSO fast-path:
  *   ns = (cyc * mult) >> shift
@@ -62,7 +64,7 @@ void lucas_now_monotonic(int64_t *sec, int64_t *nsec);
 void lucas_clock_tsc_mult_shift(uint64_t tsc_per_second,
                                 uint32_t *mult, uint32_t *shift);
 
-/* Install an externally measured TSC rate (the seL4 kernel PIT calibration,
+/* Install an externally measured TSC rate (the kernel PIT calibration,
  * read from extra bootinfo by the root task).  Call BEFORE lucas_clock_init.
  * Ignored under a determinism seed, and rejected outside [0.5, 10] GHz. */
 void lucas_clock_set_tsc_hz(uint64_t hz, const char *source);

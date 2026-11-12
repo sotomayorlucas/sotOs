@@ -180,6 +180,54 @@ def classify(sess):
     return out
 
 
+def terminal(ssh):
+    """La huella del cliente SSH (sot_kind 33) de una conexion → lo que dice de su TERMINAL.  La ultima huella manda (las
+    intermedias y la de cierre traen los contadores al dia).
+
+    La señal que NO es de tiempo: el emulador de terminal contesta la consulta de cursor (ESC[6n) solo, sin que nadie tipee nada; un
+    programa que maneja la sesion por un pipe no la contesta, por mas que tipee con jitter humano.  Solo vale si la consulta SALIO
+    (dsr_queries > 0) y la sesion siguio (hay una huella posterior a la primera)."""
+    if not ssh:
+        return None
+    last = ssh[-1]
+    t = {"term": last.get("term", ""), "cols": last.get("cols", 0), "rows": last.get("rows", 0), "pty": last.get("pty", False),
+         "exec": last.get("exec", False), "hassh": last.get("hassh", ""), "client": last.get("version", ""),
+         "dsr_queries": last.get("dsr_queries", 0), "dsr_replies": last.get("dsr_replies", 0),
+         "window_changes": last.get("window_changes", 0), "updates": len(ssh), "emulator": None}
+    if t["exec"] or not t["pty"]:
+        return t                                       # sin shell interactivo no hay terminal que medir
+    if t["dsr_queries"] > 0 and len(ssh) > 1:
+        t["emulator"] = t["dsr_replies"] > 0
+    return t
+
+
+def fuse(out, term):
+    """Une la cadencia con el terminal.  La cadencia se evade tipeando lento (medido: agent-mimic sale «human-like»); el terminal se
+    evade solo emulando uno de verdad (un agente que maneja tmux), que cuesta mas y se mide aparte (perfil agent-tmux)."""
+    out["terminal"] = term
+    if term is None or term["emulator"] is None or out["verdict"] == "agent-confirmed":
+        return out
+    if term["emulator"] is False:
+        out["reasons"].append(
+            f"no terminal answered {term['dsr_queries']} cursor-position queries (ESC[6n) — the session is driven through a pipe, "
+            "not typed into a terminal emulator" + (f"; window {term['cols']}x{term['rows']}" if not term["cols"] else ""))
+        if out["verdict"] in ("human-like", "inconclusive", "insufficient-evidence"):
+            out["reasons"].append("typed like a person but without a terminal: cadence evasion (or a script that types slowly)")
+            out["verdict"] = "agent-like"
+            out["confidence"] = "medium"
+        elif out["verdict"] == "agent-like":
+            out["confidence"] = "high"
+    else:
+        out["reasons"].append(
+            f"a terminal emulator answered {term['dsr_replies']}/{term['dsr_queries']} cursor-position queries"
+            + (f" and the window was resized {term['window_changes']} time(s)" if term["window_changes"] else ""))
+        if out["verdict"] == "agent-like":
+            out["verdict"] = "hybrid-or-uncertain"
+            out["confidence"] = "low"
+            out["reasons"].append("scripted arrival THROUGH a real terminal: a pasted block, or automation driving a terminal emulator")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -198,12 +246,17 @@ def main():
             o = json.loads(raw[start:])
         except json.JSONDecodeError:
             continue
+        sc = o.get("ssh_client")
+        if isinstance(sc, dict):
+            conn = o.get("unmapped", {}).get("conn_id", 0)
+            sessions.setdefault(conn, {"arrival": [], "lines": [], "ssh": []}).setdefault("ssh", []).append(sc)
+            continue
         c = o.get("cadence")
         if not isinstance(c, dict):
             continue
         conn = o.get("unmapped", {}).get("conn_id", 0)
         tsc = o.get("unmapped", {}).get("tsc", 0)
-        s = sessions.setdefault(conn, {"arrival": [], "lines": []})
+        s = sessions.setdefault(conn, {"arrival": [], "lines": [], "ssh": []})
         if c.get("sample") == "arrival":
             s["arrival"].append({"bytes": c.get("bytes", 0),
                                  "gap": c.get("idle_ticks", 0), "tsc": tsc})
@@ -213,7 +266,7 @@ def main():
     if args.input:
         src.close()
 
-    report = {conn: classify(s) for conn, s in sorted(sessions.items())}
+    report = {conn: fuse(classify(s), terminal(s.get("ssh", []))) for conn, s in sorted(sessions.items())}
 
     if args.json:
         print(json.dumps(report, indent=2))
@@ -240,6 +293,13 @@ def main():
             print(f"  gap spread   : {r['gap_spread']:.2f} (relative stdev)")
         if r["correction_rate"] is not None:
             print(f"  corrections  : {r['correction_rate']:.0%} of lines")
+        t = r.get("terminal")
+        if t:
+            print(f"  client       : {t['client']} · hassh {t['hassh']} · TERM {t['term'] or '-'} {t['cols']}x{t['rows']}"
+                  f"{' · exec' if t['exec'] else ''}")
+            if t["emulator"] is not None:
+                print(f"  terminal     : {'yes' if t['emulator'] else 'NO'} ({t['dsr_replies']}/{t['dsr_queries']} cursor queries answered,"
+                      f" {t['window_changes']} resize(s))")
         for why in r["reasons"]:
             print(f"  · {why}")
         print()

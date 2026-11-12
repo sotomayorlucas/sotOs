@@ -1,0 +1,44 @@
+# sotOs · Fase 8 · plantilla de la flota: Senuelo Alpine, sin salida a la red
+#
+# Una plantilla es un perfil de VM SIN nombre, SIN MAC y con los reenvios por NUMERO (la flota pone nombre, MAC y puertos unicos del pool).  La cura un admin: `control.write`, `net.egress` y
+# `net.restrict` salen de AQUI y no se pueden pedir por la API.  `[template]` es lo unico que no es de un perfil.
+[template]
+description = "Senuelo Alpine, sin salida a la red"
+persona = 0
+
+[vm]
+memory_mb = 4096        # un invitado NO arranca con menos de 4 GiB (medido: 1 y 2 GiB no levantan el canal de control) y ocupa ~2,2 GiB reales del host
+cpus = 1
+accel = "kvm"
+cpu = "host"
+
+[boot]
+kernel = "../../build/images/kernel-x86_64-pc99"
+initrd = "../../build/images/sotOs-root-image-x86_64-pc99"
+
+[disk]
+image = "../../build/images/sotfs.img"
+
+[net]
+mac = "da:3f:8b:00:00:00"       # solo el prefijo (OUI) cuenta: la flota genera el resto, distinto para cada instancia
+egress = "off"
+restrict = false
+
+[[net.forward]]                 # el SSH senuelo, SOLO en loopback; el puerto del host sale del pool de la flota
+host_port = 1
+guest_port = 22
+
+[serial]
+audit = "file"
+
+[console]
+input = false
+
+[control]
+enabled = true
+write = true
+
+[telemetry]
+enabled = true
+rotate_mib = 64
+export_keep = 8

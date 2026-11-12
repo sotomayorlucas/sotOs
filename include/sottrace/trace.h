@@ -1,7 +1,7 @@
 /* sotOs · sottrace · native observability plane (v0).
  *
  * Per-sandbox lock-free rings of sotguard_event_t, written by a non-blocking
- * trace_emit (ring store only — NO printf/malloc/lock/seL4_Call/WAL). Single
+ * trace_emit (ring store only — NO printf/malloc/lock/sot_Call/WAL). Single
  * writer = the orch thread, so the SPSC discipline (procd_event_ring_t) is
  * race-free. Consumers: a gated live serial drain + an on-demand snapshot.
  */
@@ -67,7 +67,7 @@ const sottrace_capture_t *sottrace_capture_get(uint16_t conn_id);  /* NULL if no
  * (DNS resolved in the poll loop, future system lifecycle). Keep
  * SOTTRACE_MAX_SLOTS == SOTBOX_MAX_SLOTS (include/orch/sotbox.h); a
  * _Static_assert in src/orch/main.c pins this equality. */
-#define SOTTRACE_MAX_SLOTS   8
+#define SOTTRACE_MAX_SLOTS   16
 #define SOTTRACE_NRINGS      (SOTTRACE_MAX_SLOTS + 1)
 #define SOTTRACE_SYS_RING    SOTTRACE_MAX_SLOTS   /* index of the system ring */
 _Static_assert((uint64_t)SOTTRACE_NRINGS * SOTTRACE_RING_N <= 0xFFFFFFFFull,
@@ -181,8 +181,48 @@ void trace_emit_enter(int slot, uint32_t synthetic_pid, uint32_t sysno,
                       const uint64_t args[6], uint64_t rip);
 void trace_emit_exit (int slot, uint32_t synthetic_pid, uint32_t sysno,
                       int64_t ret, uint64_t rip);
+/* ── EL LARGO DE UNA LINEA NDJSON ─────────────────────────────────────────────────────────────────────────────────
+ *
+ * Toda linea que sale en modo JSON TIENE que ser JSON valido: una linea cortada a mitad no es un evento perdido, es
+ * un evento que MIENTE (o que rompe al consumidor).  Con el buffer de 512 B que usaba el drenaje, el atacante podia
+ * provocarlo con un nombre de archivo: cada byte de control se escapa a 6 caracteres (`\u0001`), asi que 63 de esos
+ * dan ~380 B solo de ruta, la linea pasa de ~900 B y el corte se come el bloque `unmapped` del FINAL -- `sot_kind`,
+ * `conn_id`, `parent_uid`.  Un `touch $'\x01...'` le borraba a su propio evento los atributos forenses.
+ *
+ * 1024 sale de MEDIR el peor caso de los 30 tipos con todos los campos en su maximo y la peor cadena que puede
+ * elegir el atacante (894-908 B), mas margen.  El test de sottrace_unit repite esa medicion y falla si el peor caso
+ * pasa de SOTTRACE_JSON_LINE_MAX - 64: asi un campo nuevo que lo acerque al limite rompe el test ANTES que la linea. */
+#define SOTTRACE_JSON_LINE_MAX 1024
+
+/* ── CAUSALIDAD ──────────────────────────────────────────────────────────────────────────────────────────────────
+ *
+ * `sottrace_set_slot_conn` le dice a sottrace a que CONEXION pertenece una celda, y desde ahi todos sus eventos la
+ * llevan -- no solo los 8 emisores que la reciben por parametro.  Sin esto la cadena causal (`parent` = el ultimo
+ * evento de la misma conexion) solo encadenaria los eventos de red, y lo que el atacante HACE (archivos, syscalls,
+ * el canario) quedaria sin padre.  `conn_id` 0 limpia la celda.
+ *
+ * `sottrace_conn_chain_breaks` son las cadenas CORTADAS por colision de ranura en la tabla de ultimos.  Se expone
+ * porque una cadena cortada en silencio hace que el grafo mienta: si esto no es 0, hay eventos cuyo padre existe y
+ * no se registro. */
+void sottrace_set_slot_conn(int slot, uint16_t conn_id);
+
+/* Y la PERSONALIDAD de la celda (SOTGUARD_OS_*): lucAs (Linux) o daVE (Windows).  Desde ahi sottrace sella `os` en cada evento que la celda publica, y
+ * el serializador lo escribe como `device.os.type_id`.  Una celda que nadie etiqueto es Linux. */
+void sottrace_set_slot_os(int slot, unsigned os);
+uint64_t sottrace_conn_chain_breaks(void);
+
 void trace_emit_tier (int slot, uint32_t synthetic_pid, uint32_t old_tier,
                       uint32_t new_tier);
+/* SONDEO DEL ENTORNO · lo que el hilo le pregunto al procesador sobre el hipervisor, ACUMULADO (lo lee
+ * SOT_OBJ_TCB_PROBES).  El llamador emite solo cuando alguna de las dos cuentas crecio; el evento lleva el total y
+ * no el delta, para que un consumidor que llegue tarde reconstruya la cuenta sin haber visto los anteriores. */
+void trace_emit_env_probe(int slot, uint32_t synthetic_pid, uint32_t rdtsc,
+                          uint32_t cpuid);
+/* NACE UN PROCESO · `parent_pid` es el pid del evento (el sujeto); `synth` = 1 para el fork FANTASMA de una celda de tier 2. */
+void trace_emit_proc_spawn(int slot, uint32_t parent_pid, uint32_t child_pid, int synth);
+/* PROCEDENCIA DE daVE · una accion de una caja NT.  Los campos son los de `dave_prov_event_t` (el nivel 2 de caps viaja como id). */
+void trace_emit_dave_prov(int slot, uint32_t synthetic_pid, uint64_t dseq, uint32_t nt_id, uint32_t pred, uint32_t objkind,
+                          uint32_t status, uint64_t object, uint64_t capset, uint64_t extra, uint32_t npid, uint32_t tid, uint64_t plost);
 void trace_emit_lifecycle_state(int slot, uint32_t synthetic_pid,
                                 uint32_t old_state, uint32_t new_state);
 void trace_emit_canary(int slot, uint32_t synthetic_pid, const char *path);
@@ -206,6 +246,8 @@ void trace_emit_forkbomb_quarantined(int slot, uint32_t synthetic_pid, uint32_t 
 /* sottrace · Hito 1 · one attacker input LINE plus the shape of how it was typed
  * (see include/sottrace/cadence.h for why this is the classifier's raw signal).
  * Carries no content — the transcript is captured separately. */
+/* La huella del cliente SSH (net-synth → orch, BYTEPIPE_PORT_SSH_CLIENT) · `fp` son los 80 bytes de ssh_client_fp. */
+void trace_emit_ssh_client(uint16_t conn_id, const uint8_t *fp, uint32_t len);
 void trace_emit_input_cadence(uint16_t conn_id, uint64_t bytes, uint64_t span_ticks,
                               uint64_t max_gap_ticks, uint64_t idle_ticks,
                               uint32_t backspaces, uint32_t flags);
@@ -290,10 +332,15 @@ int sottrace_has_text_sink(void);
  * with its own wall-clock on read, giving a coarse per-boot TSC<->wall map. */
 void sottrace_emit_tsc_anchor(void);
 
-/* Build a process->file disk-mutation graph into out (cap bytes): one
- * "G pid= tier= op= bytes= path=\n" line per SG_EV_FS_OPEN/READ/WRITE across all
- * rings. Returns bytes written. Consumed by tools/sottrace_graph.py. */
-size_t sottrace_graph_build(char *out, size_t cap);
+/* Build a process->file graph into out (cap bytes): "G pid= tier= op= bytes=
+ * path=\n" lines. all=0: sotboxes only, one line per (pid, op, path), oldest-
+ * first, canary reads and contained writes included. all=1: every
+ * SG_EV_FS_OPEN/READ/WRITE event of every ring, newest-first. Returns bytes
+ * written. Consumed by tools/sottrace_graph.py. */
+size_t sottrace_graph_build(char *out, size_t cap, int all);
+
+/* Tier of the sotbox currently in `slot` (weak 0 in sottrace; orch overrides). */
+int sottrace_slot_tier(int slot);
 
 #ifdef __cplusplus
 }

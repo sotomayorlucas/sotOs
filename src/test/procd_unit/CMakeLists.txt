@@ -12,8 +12,8 @@ target_include_directories(sotOs-procd-unit PRIVATE
 target_link_libraries(sotOs-procd-unit
     sotos-procd-lib
     sotos-string
-    sel4
+    
     muslc
-    sel4muslcsys
-    sel4debug
-    utils)
+    sotsys sotrt
+
+    )

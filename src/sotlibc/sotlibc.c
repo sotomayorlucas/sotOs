@@ -1,8 +1,8 @@
 /*
  * sotlibc · the freestanding C runtime core (mem / string / parse / format).
  *
- * No seL4, no muslc, no host libc — pure C, host-unit-testable with plain `cc`.
- * The serial sink (sot_putchar / sot_printf) lives in sotlibc_serial.c (seL4
+ * No sotKernel, no muslc, no host libc — pure C, host-unit-testable with plain `cc`.
+ * The serial sink (sot_putchar / sot_printf) lives in sotlibc_serial.c (sotKernel
  * only); everything here is platform-free.
  */
 #include "sotlibc/sotlibc.h"

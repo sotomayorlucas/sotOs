@@ -18,15 +18,18 @@
 #
 # POR QUÉ NO SE ARREGLA EN ORCH. Un cap de IOPort no se puede estrechar: seL4 no
 # tiene derivación que achique su [first,last], y mint conserva el rango. La
-# única fuente de uno más angosto es seL4_X86_IOPortControl_Issue contra el cap
+# única fuente de uno más angosto es sot_X86_IOPortControl_Issue contra el cap
 # IOPortControl, que vive sólo en root. Y los rangos tienen que ser DISJUNTOS:
 # decodeX86PortControlInvocation llama a isIOPortRangeFree() y devuelve
-# seL4_RevokeFirst si algún puerto del pedido ya está emitido -- medido: emitir
+# sot_RevokeFirst si algún puerto del pedido ya está emitido -- medido: emitir
 # 0x3F8 con el rango completo vivo falló con err=9.
 #
 # QUÉ AFIRMA
-#   EMITE     · root emite los cinco rangos disjuntos. Sin esto no hay nada
-#               angosto que repartir y el resto no significa nada.
+#   EMITE     · root emite los doce rangos que orch maneja (H1 de
+#               docs/hardening.md; antes eran cinco fragmentos que sumaban
+#               0x0000-0xFFFF). Sin esto no hay nada angosto que repartir.
+#   ORCH      · ningun cap de orch alcanza 0x00, 0x20, 0x64, 0x70, 0x92, 0xA0
+#               (DMA, PICs, 8042, CMOS/NMI, reset rapido): autotest de orch.
 #   DOS       · LA ASERCIÓN CUANTITATIVA · sotOs-shell recibe exactamente 2
 #               puertos. Un número, a propósito: "el shell sigue andando" es
 #               compatible con darle 65536, que es como el permiso viejo
@@ -65,6 +68,8 @@ timeout 300 qemu-system-x86_64 -m 4096 -display none -vga none \
   -device virtio-blk-pci,drive=sd0 \
   -netdev user,id=net0 \
   -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+  -chardev "socket,id=ctl0,path=$OUT/control.sock,server=on,wait=off" \
+  -device isa-serial,chardev=ctl0,iobase=0x2e8,irq=3 \
   < "$IN" > "$L" 2>&1 &
 Q=$!
 exec 3>"$IN"
@@ -77,7 +82,12 @@ for i in $(seq 1 240); do
     kill -0 "$Q" 2>/dev/null || break
     sleep 1
 done
-# El primer byte lo consume serial_getchar para entrar a la consola.
+# Un '\n' para DESPERTAR el bucle de idle antes de que se agote su presupuesto · ya NO es un byte de
+# sacrificio: desde que el bucle devuelve al canal el byte con que detecta actividad
+# (sotshell_console_ungetchar), este '\n' LLEGA, y llega al login del operador como un envio vacio que
+# gasta uno de los tres intentos.  Da igual para lo que mide este gate: las lineas 'IOPort ...' las
+# imprime el self-test de autoridad al arrancar, no la consola, asi que la espera de 'operator console'
+# de abajo es solo para dejar asentar la corrida.
 printf '\n' >&3
 for i in $(seq 1 240); do
     LC_ALL=C grep -qa 'operator console' "$L" 2>/dev/null && break
@@ -92,17 +102,34 @@ g() { LC_ALL=C grep -ac "$1" "$L" 2>/dev/null; }
 
 fail=0
 
-RANGES=$(g 'IOPort lo ')
-[ "$(g 'IOPort uart-data')" -gt 0 ] && RANGES=$((RANGES+1))
-[ "$(g 'IOPort mid ')"      -gt 0 ] && RANGES=$((RANGES+1))
-[ "$(g 'IOPort uart-lsr')"  -gt 0 ] && RANGES=$((RANGES+1))
-[ "$(g 'IOPort hi ')"       -gt 0 ] && RANGES=$((RANGES+1))
-if [ "$RANGES" -lt 5 ]; then
-    echo "INCONCLUSIVE · root emitió $RANGES de 5 rangos · sin los cinco no hay"
+# H1 (docs/hardening.md) · root ya no emite cinco fragmentos que suman el espacio
+# entero: emite solo los rangos que orch maneja, uno por cap.
+RANGES=0
+for r in pit com4 com2 uart-data uart-mid uart-lsr uart-msr fw_cfg pm-q35 pci-cfg pm-piix pci-io; do
+    [ "$(g "IOPort $r ")" -gt 0 ] && RANGES=$((RANGES+1)); done
+if [ "$RANGES" -lt 12 ]; then
+    echo "INCONCLUSIVE · root emitió $RANGES de 12 rangos · sin ellos no hay"
     echo "               nada angosto que repartir y el resto no significa nada."
-    LC_ALL=C grep -ao "IOPort [a-z-]*[^|]\{0,50\}" "$L" | head -6 | sed 's/^/               /'
+    LC_ALL=C grep -ao "IOPort [a-z_-]*[^|]\{0,50\}" "$L" | head -13 | sed 's/^/               /'
     exit 2; fi
-echo "  EMITE    · los 5 rangos disjuntos"
+if [ "$(g 'IOPort lo ')" -gt 0 ] || [ "$(g 'IOPort hi ')" -gt 0 ]; then
+    echo "FAIL · EMITE · volvieron los fragmentos lo/hi: orch tiene el espacio entero otra vez"
+    fail=1; fi
+echo "  EMITE    · los 12 rangos de orch, ninguno de los fragmentos viejos"
+
+OSELF=$(LC_ALL=C grep -ao "io-authority selftest · forbidden ports[^|]\{0,40\}" "$L" | head -1)
+ODEN=$(printf '%s' "$OSELF" | grep -o 'denied=[0-9]*' | cut -d= -f2)
+OALW=$(printf '%s' "$OSELF" | grep -o 'allowed=[0-9]*' | cut -d= -f2)
+if [ -z "${ODEN:-}" ]; then
+    echo "INCONCLUSIVE · orch no corrió su autotest de puertos prohibidos."
+    exit 2; fi
+if [ "${OALW:-1}" -eq 0 ] && [ "$ODEN" -ge 6 ]; then
+    echo "  ORCH     · $ODEN/$ODEN accesos a 0x00 0x20 0x64 0x70 0x92 0xA0 rechazados con cada cap de orch"
+else
+    echo "FAIL · ORCH · orch alcanza puertos que no maneja ($OALW permitidos):"
+    LC_ALL=C grep -ao "io-authority LEAK · port[^|]\{0,30\}" "$L" | head -4 | sed 's/^/       /'
+    fail=1
+fi
 
 SHELL_PORTS=$(LC_ALL=C grep -ao "spawn_native(sotOs-shell): io-authority ports=[0-9]*" "$L" \
               | head -1 | grep -o '[0-9]*$')
@@ -118,8 +145,9 @@ else
     fail=1
 fi
 
+# El gate arranca CON la UART de control (COM4, 0x2E8): asi mgmtd existe y se cuenta lo suyo aparte.  Cualquier OTRO binario con puertos falla.
 OTHERS_BAD=$(LC_ALL=C grep -ao "spawn_native(sotOs-[a-z]*): io-authority ports=[0-9]*" "$L" \
-             | grep -v "sotOs-shell" | grep -v "ports=0" | head -3)
+             | grep -v "sotOs-shell" | grep -v "sotOs-mgmtd" | grep -v "ports=0" | head -3)
 if [ -z "$OTHERS_BAD" ]; then
     echo "  CERO     · ningún otro binario nativo recibe puertos"
 else
@@ -128,7 +156,28 @@ else
     fail=1
 fi
 
-SELF=$(LC_ALL=C grep -ao "io-authority selftest[^|]\{0,50\}" "$L" | head -1)
+MGMT_PORTS=$(LC_ALL=C grep -ao "spawn_native(sotOs-mgmtd): io-authority ports=[0-9]*" "$L" | head -1 | grep -o '[0-9]*$')
+if [ -z "${MGMT_PORTS:-}" ]; then
+    echo "INCONCLUSIVE · mgmtd no se lanzó con la UART de control presente: no hay nada que contar."
+    exit 2
+elif [ "$MGMT_PORTS" -eq 8 ]; then
+    echo "  OCHO     · sotOs-mgmtd recibe exactamente 8 puertos (0x2E8-0x2EF, su UART) y ninguno más"
+else
+    echo "FAIL · OCHO · sotOs-mgmtd recibe $MGMT_PORTS puertos, no 8."
+    fail=1
+fi
+MG_AUTH=$(LC_ALL=C grep -ao "mgmtd\] arriba[^|]\{0,120\}autoridad: [0-9]*/[0-9]* puertos ajenos negados" "$L" | head -1)
+MG_DEN=$(printf '%s' "$MG_AUTH" | grep -o 'autoridad: [0-9]*/[0-9]*' | grep -o '[0-9]*' | sed -n 1p)
+MG_ALL=$(printf '%s' "$MG_AUTH" | grep -o 'autoridad: [0-9]*/[0-9]*' | grep -o '[0-9]*' | sed -n 2p)
+if [ -n "${MG_DEN:-}" ] && [ "$MG_DEN" = "$MG_ALL" ] && [ "$MG_ALL" -ge 8 ]; then
+    echo "  MGMTD    · $MG_DEN/$MG_ALL sondas de lectura fuera de 0x2E8-0x2EF negadas por el kernel (0x2E7 0x2F0 0x2F8 0x3F8 0x3FD 0x3E8 0xCF8 0xCFC ...)"
+else
+    echo "FAIL · MGMTD · mgmtd no reportó que el kernel le niega los puertos ajenos (${MG_AUTH:-sin línea})"
+    fail=1
+fi
+
+# el del SHELL: orch imprime tambien un «io-authority selftest» (el de H1), antes
+SELF=$(LC_ALL=C grep -ao "\[sotshell\] io-authority selftest[^|]\{0,50\}" "$L" | head -1)
 DEN=$(printf '%s' "$SELF" | grep -o 'denied=[0-9]*' | cut -d= -f2)
 ALW=$(printf '%s' "$SELF" | grep -o 'allowed=[0-9]*' | cut -d= -f2)
 if [ -z "${DEN:-}" ]; then

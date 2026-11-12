@@ -1,0 +1,67 @@
+# Perfil de laboratorio de sotOs para sothostd.  Las rutas son relativas a ESTE archivo.
+#
+#   sothostd serve --profile host/profiles/lab.toml
+#
+# El daemon NO toca la imagen dorada: la VM trabaja sobre un overlay qcow2 por instancia (habilita los snapshots).
+
+[vm]
+name = "lab-01"
+memory_mb = 4096
+cpus = 1
+accel = "kvm"      # CPUID faulting (el perfil de CPU por celda, el sondeo del entorno) es una funcion de KVM
+cpu = "host"
+
+[boot]
+kernel = "../../build/images/kernel-x86_64-pc99"
+initrd = "../../build/images/sotOs-root-image-x86_64-pc99"
+
+[disk]
+image = "../../build/images/sotfs.img"
+
+[net]
+# La MAC que el invitado AFIRMA tener es HWID_MAC (src/lucas/hw_identity.h); la que sale al cable es la de ESTE perfil, y
+# hw_identity.h dice que en un despliegue real conviene igualarlas.  El 52:54:00 de los gates es el OUI de QEMU: un tell.
+mac = "da:3f:8b:61:2c:94"
+
+# El SSH señuelo, SOLO en loopback.  Exponerlo a la red es `expose = true` a proposito (ver docs/management-plane.md).
+[[net.forward]]
+host_port = 18022
+guest_port = 22
+
+[serial]
+# ¡OJO! COM2 presente cambia el modo de arranque de sotOs: `imode` pasa a 2 (login de operador en lugar de la demo con
+# guion) y el export estructurado se enciende solo.  Es lo que mantiene al invitado vivo esperando en el login.
+audit = "file"
+
+[console]
+# El contrato (docs/management-plane.md §3.1) pone console.input en `admin`: la consola de operador no tiene roles
+# internos, quien teclea ahi puede todo.  Por eso nace apagada.
+input = false
+
+[control]
+# El canal de control (Fase 2): una UART NUEVA en COM4 (0x2E8) para mgmtd, el agente de solo lectura dentro del guest.
+# A diferencia de COM2 NO cambia el modo de arranque, y la persona no la ve (tests/ de invisibilidad: tools/mgmt-gate.sh).
+enabled = true
+
+[telemetry]
+# La telemetria en vivo (Fase 3): el daemon sigue el NDJSON de COM2 (audit-NNNN.ndjson, uno por arranque), lo sella con SU reloj, lo guarda en SQLite
+# (telemetry.sqlite, modo WAL) y lo exporta a export/ como NDJSON rotado.  Requiere serial.audit = "file".
+enabled = true
+rotate_mib = 64
+export_keep = 8
+# Opcional: tambien a syslog (RFC 5424).  udp://host:puerto · tcp://host:puerto · unix:///dev/log
+# syslog = "udp://127.0.0.1:514"
+
+[fleet]
+# Fase 8 · la flota.  Las plantillas (`*.toml`, relativas a este perfil) las cura un admin; ademas se leen las de <estado>/templates/.
+templates = "../templates"
+# Instancias como maximo (incluida esta).  Un invitado ocupa ~2,2 GiB reales del host: en una maquina de 16 GiB caben 3-4.
+max_instances = 6
+# Memoria del host que tiene que quedar LIBRE despues de reservar la del invitado para dejar arrancar otra instancia.
+min_free_mb = 1024
+# Que parte de la RAM del invitado se reserva al decidir si cabe otra VM (25..100).  Medido: un invitado de 4 GiB ocupa ~2,2 GiB reales (55 %).  La guarda descuenta ademas lo que las VM YA arrancadas todavia
+# no ocuparon, asi que 60 es seguro aun lanzando varias de una vez; 100 = no sobreasignar nada (en una maquina de 15 GiB con otras cargas, entra UNA).
+reserve_pct = 60
+# Pool de puertos del host (loopback) para los reenvios de las instancias nuevas.
+port_base = 18100
+port_count = 400

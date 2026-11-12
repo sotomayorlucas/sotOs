@@ -1,3 +1,7 @@
+#ifndef VIRTIO_MOUSE_HOST_TEST       /* el test de host compila solo la parte pura: gm.h trae el estado de lucAs */
+#include <lucas/gm.h>
+#include <orch/oframe.h>
+#endif
 #include <orch/virtio_mouse.h>
 #include <stdint.h>
 
@@ -20,16 +24,11 @@ int mouse_abs_to_screen(uint32_t absval, int screen_dim)
 /* ======================================================================== */
 
 #include <sotfs/virtio_modern.h>
-#include <sel4/sel4.h>
-#include <vka/vka.h>
-#include <vka/object.h>
-#include <sel4utils/mapping.h>
-#include <sel4utils/process.h>
+#include <sot/types.h>
 #include <orch/virtio_gpu.h>
 #include <stdio.h>
 #include <string.h>
 
-extern vka_t *orch_vka(void);
 
 #define VIRTIO_INPUT_DEVID 0x1052
 
@@ -82,18 +81,9 @@ static int      g_have_under;
 static void *mouse_alloc_page(uintptr_t *pa)
 {
     static uintptr_t va = 0x32000000UL;
-    vka_t *vka = orch_vka();
-    vka_object_t f;
-    if (vka_alloc_frame(vka, seL4_PageBits, &f)) return NULL;
-    void *v = (void *)va;
-    vka_object_t pg[VSPACE_MAP_PAGING_OBJECTS];
-    int np = VSPACE_MAP_PAGING_OBJECTS;
-    if (sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, f.cptr, v,
-                           seL4_AllRights, 1, pg, &np))
-        return NULL;
+    void *v = orch_page_at(va, pa);
+    if (!v) return NULL;
     va += 0x1000;
-    *pa = (uintptr_t)seL4_X86_Page_GetAddress(f.cptr).paddr;
-    memset(v, 0, 0x1000);
     return v;
 }
 

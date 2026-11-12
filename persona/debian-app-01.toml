@@ -71,3 +71,15 @@ path  = "/home/deploy/Documents/credentials.txt"
 owner = "deploy"
 mtime = 1757980800
 size  = 271
+
+[[decoys]]
+path  = "/home/deploy/.ssh/id_rsa"
+owner = "deploy"
+mtime = 1757980800
+size  = 2602
+
+[[decoys]]
+path  = "/home/dbadmin/.pgpass"
+owner = "dbadmin"
+mtime = 1757980800
+size  = 142

@@ -133,13 +133,13 @@
 #define LX_SYS_accept4      288
 
 /* L3b-T2: anomaly returned by lucas_sys_wait4 when it parks the caller.
- * orch_fault_loop sees this and skips seL4_Reply (the wakeup path sends
+ * orch_fault_loop sees this and skips sot_Reply (the wakeup path sends
  * to the saved reply cap when the child exits). */
 #define LUCAS_WAIT4_DEFERRED    ((int64_t)INT64_MIN)
 
 /* L3b-T3: anomaly returned by lucas_sys_execve when the handler has already
  * set up fresh registers via TCB_WriteRegisters.  The fault loop must call
- * seL4_Reply (to unblock the client's syscall entry) but must NOT touch the
+ * sot_Reply (to unblock the client's syscall entry) but must NOT touch the
  * registers (rax/rip), because the new image starts at entry directly.
  * Distinct from LUCAS_WAIT4_DEFERRED which suppresses Reply entirely. */
 #define LUCAS_EXEC_REPLY_RAW    ((int64_t)(INT64_MIN + 1))
@@ -166,6 +166,13 @@
 #define LX_CLONE_NEWNS          0x00020000ull
 #define LX_CLONE_SYSVSEM        0x00040000ull
 #define LX_CLONE_SETTLS         0x00080000ull
+/* TASK_SIZE_MAX de Linux x86-64 (paginacion de 4 niveles).  Una base FS/GS desde
+ * aca para arriba es EPERM en arch_prctl y en clone(CLONE_SETTLS).  No es solo
+ * semantica: el kernel valida la base FS (SET_TLS, TCB_CONFIGURE) pero la de GS
+ * viaja en REGS_WRITE, y una base no canonica en IA32_KERNEL_GS_BASE es un #GP en
+ * el wrmsr del cambio de contexto.  En la rama seL4 lo encontro sysfuzz (semilla
+ * 0x520b: clone con tls=0xec5ef429739019a2 tiraba el kernel por la base FS). */
+#define LX_TASK_SIZE_MAX        0x00007ffffffff000ull
 #define LX_CLONE_PARENT_SETTID  0x00100000ull
 #define LX_CLONE_CHILD_CLEARTID 0x00200000ull
 #define LX_CLONE_DETACHED       0x00400000ull
@@ -391,5 +398,47 @@
 #define LX_SYS_perf_event_open   298
 #define LX_SYS_bpf               321
 #define LX_SYS_finit_module      313
+
+/* las syscalls chicas que faltaban · src/lucas/handlers_misc.c */
+#define LX_SYS_personality       135  /* handlers_misc.c */
+#define LX_SYS_getpriority       140  /* handlers_misc.c */
+#define LX_SYS_setpriority       141  /* handlers_misc.c */
+#define LX_SYS_times             100  /* handlers_misc.c */
+#define LX_SYS_sync              162  /* handlers_misc.c */
+#define LX_SYS_syncfs            306  /* handlers_misc.c */
+#define LX_SYS_readahead         187  /* handlers_misc.c */
+#define LX_SYS_mlockall          151  /* handlers_misc.c */
+#define LX_SYS_munlockall        152  /* handlers_misc.c */
+#define LX_SYS_mlock2            325  /* handlers_misc.c */
+#define LX_SYS_eventfd           284  /* handlers_misc.c */
+
+/* segunda tanda · señales entre procesos, timers POSIX, timerfd, pidfd, inotify y companía */
+#define LX_SYS_rt_sigpending     127  /* signals.c */
+#define LX_SYS_rt_sigqueueinfo   129  /* handlers_proc.c */
+#define LX_SYS_rt_sigsuspend     130  /* signals.c */
+#define LX_SYS_pause              34  /* signals.c */
+#define LX_SYS_timer_create      222  /* timers.c */
+#define LX_SYS_timer_settime     223
+#define LX_SYS_timer_gettime     224
+#define LX_SYS_timer_getoverrun  225
+#define LX_SYS_timer_delete      226
+#define LX_SYS_timerfd_create    283
+#define LX_SYS_timerfd_settime   286
+#define LX_SYS_timerfd_gettime   287
+#define LX_SYS_waitid            247  /* handlers_misc.c */
+#define LX_SYS_rt_tgsigqueueinfo 297  /* handlers_proc.c */
+#define LX_SYS_sync_file_range   277  /* handlers_misc.c */
+#define LX_SYS_process_vm_readv  310
+#define LX_SYS_process_vm_writev 311
+#define LX_SYS_preadv2           327
+#define LX_SYS_pwritev2          328
+#define LX_SYS_pidfd_send_signal 424
+#define LX_SYS_pidfd_open        434
+#define LX_SYS_pidfd_getfd       438
+#define LX_SYS_epoll_pwait2      441
+#define LX_SYS_inotify_init      253  /* inotify.c */
+#define LX_SYS_inotify_add_watch 254
+#define LX_SYS_inotify_rm_watch  255
+#define LX_SYS_inotify_init1     294
 
 #endif /* SOTOS_LUCAS_SYSCALLS_H */

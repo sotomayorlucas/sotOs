@@ -54,7 +54,7 @@ sotbox_spawn_into(struct lucas_state *state,
     uint64_t pledge,
     bool trusted)
 {
-	assert(!state->seL4_objects_owned);
+	assert(!state->sot_objects_owned);
 	assert(elf == image && size == sizeof(image));
 	printf("spawn image=%s tier=%d pledge=%llu trusted=%d rc=%d\n",
 	    (const char *)elf,
@@ -69,7 +69,7 @@ sotbox_spawn_into(struct lucas_state *state,
 		return spawn_result;
 	assert(live_count < 3);
 	state->slot_index = live_count;
-	state->seL4_objects_owned = true;
+	state->sot_objects_owned = true;
 	live[live_count++] = state;
 	return 0;
 }
@@ -119,7 +119,7 @@ poll(bool trusted, bool ssh, bool reap)
 		    s->console_src,
 		    s->pkg_install);
 		if (reap)
-			s->seL4_objects_owned = false;
+			s->sot_objects_owned = false;
 	}
 	if (reap)
 		live_count = 0;

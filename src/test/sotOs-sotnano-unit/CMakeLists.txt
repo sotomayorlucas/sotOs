@@ -16,8 +16,8 @@ target_include_directories(sotOs-sotnano-unit PRIVATE
 
 target_link_libraries(sotOs-sotnano-unit
     sotos-string
-    sel4
+    
     muslc
-    sel4muslcsys
-    sel4debug
-    utils)
+    sotsys sotrt
+
+    )

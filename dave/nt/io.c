@@ -9,6 +9,7 @@
 #include "../pe/pe.h"    /* DAVE_PROT_* · la traduccion que espera el respaldo */
 #include "except.h"   /* dave_apc_queue · la APC de una E/S terminada */
 #include <string.h>
+#include <stdio.h>
 
 #define CHUNK 256
 
@@ -141,7 +142,24 @@ uint32_t dave_nt_io_notify_check(dave_io_ctx_t *c, const uint64_t *args)
     return DAVE_STATUS_SUCCESS;
 }
 
-void dave_nt_io_complete(dave_io_ctx_t *c, const uint64_t *args)
+void dave_nt_io_complete(dave_io_ctx_t *c, const uint64_t *args) { dave_nt_io_complete_ex(c, args, 1); }
+
+/* Apaga el evento de una E/S que ARRANCA · NT lo pone en no-señalado al aceptar la peticion, antes de saber si va a poder hacerla.  Se ve
+ * en file.c:4947-4949: un NtWriteFile con el buffer en NULL falla con INVALID_USER_BUFFER y el evento, que estaba señalado, queda apagado. */
+void dave_nt_io_event_reset(dave_io_ctx_t *c, uint64_t event_handle)
+{
+    if (!c || !event_handle || !c->ht || !c->objs) return;
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)event_handle);
+    if (e && e->type == DAVE_OBJ_EVENT) {
+        dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
+        if (o) o->signaled = 0;
+    }
+}
+
+/* `with_apc` · NO toda finalizacion encola la APC, y esto esta MEDIDO (file.c:700-750): una lectura sobre un handle SINCRONO que termina en
+ * el acto no la encola (Windows la resuelve por el camino rapido, sin IRP), y una lectura que falla con END_OF_FILE tampoco, en ningun modo.
+ * Una escritura si, en los dos modos.  El evento se señala siempre: es la otra mitad del aviso y no depende del camino. */
+void dave_nt_io_complete_ex(dave_io_ctx_t *c, const uint64_t *args, int with_apc)
 {
     if (!c || !args) return;
 
@@ -158,7 +176,7 @@ void dave_nt_io_complete(dave_io_ctx_t *c, const uint64_t *args)
      * `void (*)(void *ApcContext, IO_STATUS_BLOCK *iosb, ULONG reserved)`.
      * Pasarle otra cosa en el segundo argumento haria que el manejador lea el
      * resultado de la E/S de una direccion cualquiera. */
-    if (args[2] && c->exc)
+    if (with_apc && args[2] && c->exc)
         (void)dave_apc_queue((dave_exc_t *)c->exc, c->tid, args[2],
                              args[3], args[4], 0);
 }
@@ -263,6 +281,14 @@ static uint32_t nt_write_file(void *ctx, const uint64_t *args, uint64_t *out)
         if (c->mem.read(c->mem.user, buf + off, tmp, n) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;   /* no puede pasar · ver arriba */
         if (c->con->out) c->con->out(c->con->user, tmp, n);
+        /* Con el eco encendido, los primeros bytes en hexadecimal: la consola los muestra ya interpretados, y un byte de una pagina de
+         * codigos mal puesta se ve como un espacio (whoami.exe escribia «   » y no se sabia que habia ahi). */
+        { extern int dave_prov_echo_on(void);
+          if (!off && dave_prov_echo_on()) {
+              printf("[dave] nt ·   escribe %u B ·", length);
+              for (uint32_t i = 0; i < n && i < 32; ++i) printf(" %02x", tmp[i]);
+              printf("\n");
+          } }
     }
 
     c->con->bytes_written += length;
@@ -293,10 +319,14 @@ static uint32_t nt_flush_buffers_file(void *ctx, const uint64_t *args,
     if (!c || !c->ht || !args) return DAVE_STATUS_INVALID_PARAMETER;
 
     const dave_handle_entry_t *e = NULL;
-    uint32_t st = file_handle(c, args[0], DAVE_FILE_WRITE_DATA, &e);
+    uint32_t st = file_handle(c, args[0], 0, &e);
     if (st != DAVE_STATUS_SUCCESS) return st;
-
-    if (args[1] && iosb_write(c, args[1], DAVE_STATUS_SUCCESS, 0) != 0)
+    /* Vaciar los buffers pide poder ESCRIBIR, y «solo agregar» es escribir (file.c:5724-5727: un handle con FILE_APPEND_DATA vacia; uno de
+     * solo lectura es ACCESS_DENIED). */
+    if (!(e->access & (DAVE_FILE_WRITE_DATA | DAVE_FILE_APPEND_DATA))) return DAVE_STATUS_ACCESS_DENIED;
+    /* El IOSB es obligatorio · con NULL Windows contesta ACCESS_VIOLATION (o INVALID_PARAMETER segun la version), nunca exito. */
+    if (!args[1]) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (iosb_write(c, args[1], DAVE_STATUS_SUCCESS, 0) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     return DAVE_STATUS_SUCCESS;
 }
@@ -352,12 +382,218 @@ static uint32_t nt_close(void *ctx, const uint64_t *args, uint64_t *out)
     return st;
 }
 
+/* ── NtDuplicateObject ───────────────────────────────────────────────────
+ *   0 SourceProcessHandle  1 SourceHandle  2 TargetProcessHandle  3 TargetHandle*
+ *   4 DesiredAccess  5 HandleAttributes  6 Options
+ *
+ * En daVE un handle ES una capacidad: duplicarlo es otra entrada de la tabla apuntando al MISMO objeto, con los derechos que se pidan
+ * (nunca mas que los del origen: ver dave_ht_duplicate).  `DuplicateHandle` de Win32 es esto mismo.  Antes no existia —la tabla lo declaraba
+ * STUB y nadie lo registraba— y la suite de Wine, que duplica handles para casi todo, fallaba con INVALID_HANDLE sobre la copia.
+ *
+ * LO QUE SE HACE:
+ *   · `DUPLICATE_SAME_ACCESS` (2) ignora DesiredAccess · sin el, un cero ahi quiere decir «ningun derecho».
+ *   · `DUPLICATE_SAME_ATTRIBUTES` (4) copia los atributos del handle de origen.
+ *   · `DUPLICATE_CLOSE_SOURCE` (1) cierra el origen DESPUES de crear la copia (al reves, un fallo dejaria al proceso sin ninguno).
+ *   · sin TargetHandle solo se puede cerrar el origen (CLOSE_SOURCE) · es como se cierra un handle de otro proceso.
+ *   · un objeto con nombre cuenta UNA referencia mas por cada copia, y su NtClose suelta la suya: si no, cerrar la copia lo destruiria
+ *     mientras el original sigue vivo.
+ *   · lo que es del ARCHIVO y no del handle (modo de E/S, comparticion, puntero) y el estado del listado de un directorio pasan a la copia.
+ *
+ * LO QUE NO: otro proceso.  daVE corre UNO por caja, asi que solo el pseudo-handle `-1` (el propio) es un proceso valido; cualquier otro
+ * es INVALID_HANDLE, que es lo que NT contesta ante un handle de proceso que no existe. */
+extern void dave_file_dup_state(dave_io_ctx_t *c, dave_handle_t src, uint32_t src_gen, dave_handle_t dst);
+
+static int is_self_process(uint64_t h) { return h == ~0ull || h == 0xFFFFFFFFull; }
+
+static uint32_t nt_duplicate_object(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = (dave_io_ctx_t *)ctx;
+    if (!c || !c->ht || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t options = (uint32_t)args[6];
+    if (!is_self_process(args[0])) return DAVE_STATUS_INVALID_HANDLE;
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[1]);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+
+    int have_target = args[2] != 0 && args[3] != 0;
+    if (args[2] && !is_self_process(args[2])) return DAVE_STATUS_INVALID_HANDLE;
+    if (!have_target) {
+        /* Sin destino solo vale para CERRAR el origen · es lo unico que se puede hacer con un handle y ningun sitio donde ponerlo. */
+        if (!(options & DAVE_DUP_CLOSE_SOURCE)) return DAVE_STATUS_INVALID_PARAMETER;
+        uint64_t a[1] = { args[1] };
+        return nt_close(ctx, a, NULL);
+    }
+
+    uint32_t attrs = (options & 0x4u /*SAME_ATTRIBUTES*/) ? e->attrs : (uint32_t)args[5];
+    const dave_handle_entry_t src_copy = *e;                 /* el origen puede cerrarse en la llamada */
+    dave_handle_t nh = DAVE_HANDLE_NULL;
+    uint32_t st = dave_ht_duplicate(c->ht, (dave_handle_t)args[1], c->ht, (dave_access_t)(uint32_t)args[4],
+                                    options & (DAVE_DUP_CLOSE_SOURCE | DAVE_DUP_SAME_ACCESS), attrs, &nh);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    if (src_copy.type == DAVE_OBJ_FILE) {
+        /* Es el MISMO archivo: el modo, la comparticion y el puntero son del objeto, no de cada nombre del handle. */
+        dave_ht_set_file_mode(c->ht, nh, src_copy.file_mode);
+        dave_ht_set_file_share(c->ht, nh, src_copy.file_share);
+        dave_ht_set_file_pos(c->ht, nh, src_copy.file_pos);
+        dave_file_dup_state(c, (dave_handle_t)args[1], src_copy.generation, nh);
+    } else if (c->objs && src_copy.obj_id && src_copy.type != DAVE_OBJ_PROCESS &&
+               !(options & DAVE_DUP_CLOSE_SOURCE)) {
+        /* Una referencia mas · con CLOSE_SOURCE el origen se fue y la copia lo reemplaza, asi que la cuenta queda igual. */
+        dave_nt_obj_t *o = dave_objs_by_id(c->objs, src_copy.obj_id);
+        if (o) o->refs++;
+    }
+    if (c->mem.write(c->mem.user, args[3], &nh, sizeof(nh)) != 0) {
+        (void)dave_ht_close(c->ht, nh);
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    io_prov(c, DAVE_PRED_DUPLICATE, id_of("NtDuplicateObject"), nh, src_copy.cap, DAVE_STATUS_SUCCESS, args[1]);
+    return DAVE_STATUS_SUCCESS;
+}
+
+
+/* ── NtDeviceIoControlFile SOBRE LA CONSOLA · \Device\ConDrv ─────────────
+ *
+ * K3.  La consola de Windows 8+ es un DISPOSITIVO: kernelbase (la de Windows y
+ * la de Wine) no llama a nada que se llame «consola», manda IOCTL al handle.
+ * GetConsoleMode es IOCTL_CONDRV_GET_MODE, WriteConsoleW es
+ * IOCTL_CONDRV_WRITE_CONSOLE con el texto en UTF-16, GetConsoleScreenBufferInfo
+ * es IOCTL_CONDRV_GET_OUTPUT_INFO.  Sin esto GetConsoleMode fallaba y cualquier
+ * programa de consola caia a WriteFile, que es otra rama observable (whoami.exe
+ * la tomo: medido en el eco de syscalls).
+ *
+ * Los codigos son CTL_CODE(FILE_DEVICE_CONSOLE=0x50, n, METHOD_BUFFERED,
+ * acceso) de include/wine/condrv.h.  La salida es la MISMA que la de
+ * NtWriteFile (c->con->out), en UTF-8.  Lo que la consola de daVE no modela
+ * (leer, el buffer de pantalla, el titulo de la ventana) contesta como una
+ * consola sin ventana: INVALID_DEVICE_REQUEST para lo que no existe.
+ *
+ *   0 FileHandle  1 Event  2 ApcRoutine  3 ApcContext  4 IoStatusBlock
+ *   5 IoControlCode  6 InputBuffer  7 InputLength  8 OutputBuffer  9 OutputLength */
+#define CON_CTL(fn, acc) ((0x50u << 16) | ((uint32_t)(acc) << 14) | ((uint32_t)(fn) << 2))
+#define IOCTL_CONDRV_GET_MODE        CON_CTL(0, 1)
+#define IOCTL_CONDRV_SET_MODE        CON_CTL(1, 2)
+#define IOCTL_CONDRV_IS_UNIX         CON_CTL(2, 0)
+#define IOCTL_CONDRV_GET_INPUT_INFO  CON_CTL(15, 1)
+#define IOCTL_CONDRV_GET_TITLE       CON_CTL(17, 1)
+#define IOCTL_CONDRV_SET_TITLE       CON_CTL(18, 2)
+#define IOCTL_CONDRV_WRITE_CONSOLE   CON_CTL(30, 2)
+#define IOCTL_CONDRV_WRITE_FILE      CON_CTL(31, 2)
+#define IOCTL_CONDRV_GET_OUTPUT_INFO CON_CTL(34, 1)
+#define IOCTL_CONDRV_FLUSH           CON_CTL(21, 0)
+#define DAVE_STATUS_INVALID_DEVICE_REQUEST_ 0xC0000010u
+/* ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT · lo que trae una consola recien abierta */
+#define CON_MODE_DEFAULT 0x3u
+
+static int con_put_u16_as_utf8(dave_io_ctx_t *c, uint64_t src, uint32_t nchars)
+{
+    uint8_t out[256]; uint32_t o = 0;
+    uint16_t w[64];
+    for (uint32_t i = 0; i < nchars; ) {
+        uint32_t k = nchars - i < 64 ? nchars - i : 64;
+        if (c->mem.read(c->mem.user, src + (uint64_t)i * 2, w, k * 2) != 0) return -1;
+        for (uint32_t j = 0; j < k; ++j) {
+            uint32_t cp = w[j];
+            if (cp >= 0xD800 && cp < 0xDC00 && j + 1 < k && w[j + 1] >= 0xDC00 && w[j + 1] < 0xE000) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (w[j + 1] - 0xDC00); ++j; }
+            if (o + 4 > sizeof(out)) { if (c->con->out) c->con->out(c->con->user, out, o); o = 0; }
+            if (cp < 0x80) out[o++] = (uint8_t)cp;
+            else if (cp < 0x800) { out[o++] = (uint8_t)(0xC0 | (cp >> 6)); out[o++] = (uint8_t)(0x80 | (cp & 0x3F)); }
+            else if (cp < 0x10000) { out[o++] = (uint8_t)(0xE0 | (cp >> 12)); out[o++] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F)); out[o++] = (uint8_t)(0x80 | (cp & 0x3F)); }
+            else { out[o++] = (uint8_t)(0xF0 | (cp >> 18)); out[o++] = (uint8_t)(0x80 | ((cp >> 12) & 0x3F)); out[o++] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F)); out[o++] = (uint8_t)(0x80 | (cp & 0x3F)); }
+        }
+        i += k;
+    }
+    if (o && c->con->out) c->con->out(c->con->user, out, o);
+    return 0;
+}
+
+static uint32_t nt_device_io_control_file(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = (dave_io_ctx_t *)ctx;
+    if (!c || !c->ht || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    /* Solo la consola esta modelada · cualquier otro dispositivo sigue
+     * contestando NOT_IMPLEMENTED, trazado, como antes. */
+    if (!c->con || e->type != DAVE_OBJ_FILE || e->obj_id != c->con->obj_id) {
+        dave_nt_unmodeled(c, "NtDeviceIoControlFile · no es la consola", e->type);
+        return DAVE_STATUS_NOT_IMPLEMENTED;
+    }
+    const uint64_t iosb = args[4];
+    const uint32_t code = DAVE_ARG_U32(args[5]);
+    const uint64_t in = args[6], outb = args[8];
+    const uint32_t inlen = DAVE_ARG_U32(args[7]), outlen = DAVE_ARG_U32(args[9]);
+    uint32_t st = DAVE_STATUS_SUCCESS; uint64_t info = 0;
+    c->con->n_ioctls++;
+    switch (code) {
+    case IOCTL_CONDRV_GET_MODE: {
+        if (outlen < 4 || !outb) { st = DAVE_STATUS_INVALID_PARAMETER; break; }
+        uint32_t m = c->con->mode ? c->con->mode : CON_MODE_DEFAULT;
+        if (c->mem.write(c->mem.user, outb, &m, 4) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        info = 4; break; }
+    case IOCTL_CONDRV_SET_MODE: {
+        uint32_t m = 0;
+        if (inlen < 4 || !in || c->mem.read(c->mem.user, in, &m, 4) != 0) { st = DAVE_STATUS_INVALID_PARAMETER; break; }
+        c->con->mode = m ? m : CON_MODE_DEFAULT; break; }
+    case IOCTL_CONDRV_WRITE_CONSOLE:
+        if (inlen & 1) { st = DAVE_STATUS_INVALID_PARAMETER; break; }
+        if (in && inlen && con_put_u16_as_utf8(c, in, inlen / 2) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        c->con->bytes_written += inlen; c->con->n_writes++;
+        info = inlen; break;
+    case IOCTL_CONDRV_WRITE_FILE: {
+        uint8_t tmp[256];
+        for (uint32_t off = 0; off < inlen; off += sizeof(tmp)) {
+            uint32_t k = inlen - off < sizeof(tmp) ? inlen - off : (uint32_t)sizeof(tmp);
+            if (c->mem.read(c->mem.user, in + off, tmp, k) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+            if (c->con->out) c->con->out(c->con->user, tmp, k);
+        }
+        c->con->bytes_written += inlen; c->con->n_writes++;
+        info = inlen; break; }
+    case IOCTL_CONDRV_GET_OUTPUT_INFO: {
+        /* struct condrv_output_info · 18 shorts + color_map[16] · una consola de 120x30 sin desplazar */
+        uint8_t oi[100]; memset(oi, 0, sizeof(oi));
+        int16_t *s = (int16_t *)oi;
+        s[0] = 25; s[1] = 1;              /* cursor_size, cursor_visible */
+        s[2] = 0;  s[3] = 0;              /* cursor x, y */
+        s[4] = 120; s[5] = 9001;          /* width, height (el buffer de conhost) */
+        s[6] = 0x07; s[7] = 0xF5;         /* attr, popup_attr */
+        s[8] = 0; s[9] = 0; s[10] = 119; s[11] = 29;   /* ventana */
+        s[12] = 120; s[13] = 30;          /* max */
+        s[14] = 8; s[15] = 16; s[16] = 400; s[17] = 0x36;
+        static const uint32_t cmap[16] = { 0x0C0C0C, 0xDA3700, 0x0EA113, 0xDD963A, 0x1F0FC5, 0x981788, 0x009CC1, 0xCCCCCC,
+                                           0x767676, 0xFF783B, 0x0CC616, 0xD6D661, 0x5648E7, 0x9E00B4, 0xA5F1F9, 0xF2F2F2 };
+        memcpy(oi + 36, cmap, sizeof(cmap));
+        uint32_t n = outlen < sizeof(oi) ? outlen : (uint32_t)sizeof(oi);
+        if (!outb || n < 36) { st = DAVE_STATUS_INVALID_PARAMETER; break; }
+        if (c->mem.write(c->mem.user, outb, oi, n) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        info = n; break; }
+    case IOCTL_CONDRV_GET_INPUT_INFO: {
+        uint32_t ii[2] = { 850, 850 };    /* input_cp, output_cp · la OEM de es-MX (Control\\Nls\\CodePage OEMCP=850, medido) */
+        if (!outb || outlen < 8) { st = DAVE_STATUS_INVALID_PARAMETER; break; }
+        if (c->mem.write(c->mem.user, outb, ii, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        info = 8; break; }
+    case IOCTL_CONDRV_GET_TITLE: info = 0; break;   /* sin ventana · titulo vacio */
+    case IOCTL_CONDRV_SET_TITLE: case IOCTL_CONDRV_FLUSH: break;
+    default:   /* IS_UNIX (es de Wine, no existe en Windows), leer, el buffer de pantalla… */
+        st = DAVE_STATUS_INVALID_DEVICE_REQUEST_;
+        dave_nt_unmodeled(c, "NtDeviceIoControlFile · IOCTL de consola sin modelar", (int)code);
+        break;
+    }
+    if (iosb_write(c, iosb, st, info) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (st == DAVE_STATUS_SUCCESS) dave_nt_io_complete(c, args);
+    return st;
+}
+
 int dave_io_register(void)
 {
     static const struct { const char *name; dave_nt_handler_t fn; } m[] = {
         { "NtWriteFile",        nt_write_file },
         { "NtFlushBuffersFile", nt_flush_buffers_file },
         { "NtClose",            nt_close },
+        { "NtDuplicateObject",  nt_duplicate_object },
+        { "NtDeviceIoControlFile", nt_device_io_control_file },
     };
     int n = 0;
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {
@@ -398,7 +634,7 @@ int dave_nt_process_self(dave_io_ctx_t *c, uint64_t h)
 /* ── EL RESPALDO DEL HIJO · un buffer, no el vspace ────────────────────────
  *
  * El hijo NUNCA corre (es el relaunch «sleep» de la suite), asi que su memoria
- * no vive en el vspace de seL4: vive en un BUFFER.  La direccion logica del
+ * no vive en el vspace de sotKernel: vive en un BUFFER.  La direccion logica del
  * hijo (desde `child_vm->lo`) se traduce a `child_mem_base` + offset.  Fuera
  * del rango es un fallo, no un truncado silencioso: leer de mas es como un
  * AV en memoria real. */
@@ -561,6 +797,27 @@ void dave_nt_path_join(char *out, size_t cap, const char *pfx, const char *name)
     for (; pfx[i] && i + 1 < cap; ++i) out[i] = pfx[i];
     for (size_t j = 0; name[j] && i + 1 < cap; ++j, ++i) out[i] = name[j];
     out[i] = 0;
+}
+
+/* Win32 «C:\dir\x» → NT «\Device\HarddiskVolume1\dir\x» (la unidad C: es el volumen 1). */
+static void win32_to_nt(const char *w, int nt_space, char *out, size_t cap)
+{
+    if (nt_space && w[0] && w[1] == ':' && w[2] == '\\') dave_nt_path_join(out, cap, DAVE_NT_DEVICE_PREFIX, w + 3);
+    else dave_nt_path_join(out, cap, "", w);
+}
+void dave_nt_image_path(const dave_io_ctx_t *c, int nt_space, char *out, size_t cap)
+{
+    char w[260];
+    dave_nt_path_join(w, sizeof(w), (c && c->image_dir) ? c->image_dir : DAVE_NT_WIN32_PREFIX,
+                      (c && c->image_name) ? c->image_name : "sotos.exe");
+    win32_to_nt(w, nt_space, out, cap);
+}
+void dave_nt_module_path(const dave_io_ctx_t *c, const char *name, int nt_space, char *out, size_t cap)
+{
+    if (c && c->image_name && name && name == c->image_name) { dave_nt_image_path(c, nt_space, out, cap); return; }
+    char w[260];
+    dave_nt_path_join(w, sizeof(w), "C:\\Windows\\System32\\", name ? name : "?");
+    win32_to_nt(w, nt_space, out, cap);
 }
 
 void dave_nt_unmodeled(dave_io_ctx_t *c, const char *who, uint32_t cls)

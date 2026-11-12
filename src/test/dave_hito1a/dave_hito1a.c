@@ -2,7 +2,7 @@
  * daVE · Hito 1a · la prueba de aceptacion, del lado del host.
  *
  * El criterio del hito es «el cargador carga y el .exe imprime por un
- * NtWriteFile minimo».  Esto lo comprueba entero MENOS la capa de seL4:
+ * NtWriteFile minimo».  Esto lo comprueba entero MENOS la capa de sotKernel:
  *
  *   PE real  →  parse  →  materializar  →  plan  →  mapear (backend falso)
  *            →  el frame que el propio codigo del PE deja en la pila
@@ -200,7 +200,7 @@ int main(void)
         C.ht = &HT; C.con = &CON; C.prov = &PROV;
         C.mem.read = m_read; C.mem.write = m_write;
         C.pid = 1; C.tid = 1; C.self_process_id = 0x9001;
-        chk(dave_io_register() == 3, "se registran las tres de E/S");
+        chk(dave_io_register() == 5, "se registran las cinco de E/S (con NtDeviceIoControlFile, la consola · K3)");
         chk(dave_proc_register() == 3, "y NtTerminateProcess + NtOpenProcess + NtCreateUserProcess");
         dave_prov_install(&PROV, 1, 1);
 

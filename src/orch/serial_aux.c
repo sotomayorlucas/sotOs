@@ -12,11 +12,12 @@
  *
  * Each putc is port I/O (a VM-exit), so the KVM host-CPU yield that COM1 writes
  * gave the inbound-DMA path is preserved on these channels too. */
-#include <sel4/sel4.h>
+#include <sot/io.h>
+#include <sot/types.h>
 #include <stddef.h>
 #include <stdint.h>
 
-extern seL4_CPtr orch_io_cap_for_port(uint16_t port);   /* src/orch/sotbox_table.c */
+extern sot_cap_t orch_io_cap_for_port(uint16_t port);   /* src/orch/sotbox_table.c */
 
 /* §5a · the cap covering an aux UART's whole 8-register window.
  *
@@ -24,8 +25,8 @@ extern seL4_CPtr orch_io_cap_for_port(uint16_t port);   /* src/orch/sotbox_table
  * straddle FOUR fragments and one lookup would silently address the wrong cap
  * for five of the eight registers. COM2 (0x2F8) and COM3 (0x3E8) sit entirely
  * below the cut; a base that does not is refused rather than half-served. */
-static seL4_CPtr aux_uart_cap(uint16_t base) {
-    seL4_CPtr c = orch_io_cap_for_port(base);
+static sot_cap_t aux_uart_cap(uint16_t base) {
+    sot_cap_t c = orch_io_cap_for_port(base);
     if (c == 0 || orch_io_cap_for_port((uint16_t)(base + 7)) != c) return 0;
     return c;
 }
@@ -42,26 +43,26 @@ static seL4_CPtr aux_uart_cap(uint16_t base) {
 /* 16550 scratch-register probe: write/read-back two patterns.  A real,
  * QEMU-backed UART round-trips them; an absent ISA port reads back 0xFF. */
 static int uart_present(uint16_t base) {
-    seL4_CPtr io = aux_uart_cap(base);
+    sot_cap_t io = aux_uart_cap(base);
     if (io == 0) return 0;
-    seL4_X86_IOPort_Out8(io, base + UART_SCR, 0xAE);
-    seL4_X86_IOPort_In8_t a = seL4_X86_IOPort_In8(io, base + UART_SCR);
+    sot_io_out8(io, base + UART_SCR, 0xAE);
+    sot_io_in_t a = sot_io_in8(io, base + UART_SCR);
     if (a.error || a.result != 0xAE) return 0;
-    seL4_X86_IOPort_Out8(io, base + UART_SCR, 0x55);
-    seL4_X86_IOPort_In8_t b = seL4_X86_IOPort_In8(io, base + UART_SCR);
+    sot_io_out8(io, base + UART_SCR, 0x55);
+    sot_io_in_t b = sot_io_in8(io, base + UART_SCR);
     return (!b.error && b.result == 0x55);
 }
 
 static void uart_init(uint16_t base) {
-    seL4_CPtr io = aux_uart_cap(base);
+    sot_cap_t io = aux_uart_cap(base);
     if (io == 0) return;
-    seL4_X86_IOPort_Out8(io, base + UART_IER, 0x00);   /* poll-only · no interrupts */
-    seL4_X86_IOPort_Out8(io, base + UART_LCR, 0x80);   /* DLAB on */
-    seL4_X86_IOPort_Out8(io, base + UART_DLL, 0x01);   /* divisor = 1 (QEMU ignores rate) */
-    seL4_X86_IOPort_Out8(io, base + UART_IER, 0x00);   /* divisor latch high */
-    seL4_X86_IOPort_Out8(io, base + UART_LCR, 0x03);   /* 8N1, DLAB off */
-    seL4_X86_IOPort_Out8(io, base + UART_FCR, 0xC7);   /* FIFO enable + clear, 14-byte trigger */
-    seL4_X86_IOPort_Out8(io, base + UART_MCR, 0x0B);   /* DTR | RTS | OUT2 */
+    sot_io_out8(io, base + UART_IER, 0x00);   /* poll-only · no interrupts */
+    sot_io_out8(io, base + UART_LCR, 0x80);   /* DLAB on */
+    sot_io_out8(io, base + UART_DLL, 0x01);   /* divisor = 1 (QEMU ignores rate) */
+    sot_io_out8(io, base + UART_IER, 0x00);   /* divisor latch high */
+    sot_io_out8(io, base + UART_LCR, 0x03);   /* 8N1, DLAB off */
+    sot_io_out8(io, base + UART_FCR, 0xC7);   /* FIFO enable + clear, 14-byte trigger */
+    sot_io_out8(io, base + UART_MCR, 0x0B);   /* DTR | RTS | OUT2 */
 }
 
 /* At the divisor we program (115200 8N1) a 16550 empties THR in ~87us, so a few
@@ -78,17 +79,17 @@ static void uart_init(uint16_t base) {
  * never drained (the byte is still written, to stay closest to the old
  * behaviour when LSR itself is unreliable — but the caller is told). */
 static int uart_putc(uint16_t base, char c) {
-    seL4_CPtr io = aux_uart_cap(base);
+    sot_cap_t io = aux_uart_cap(base);
     if (io == 0) return 0;
     for (int i = 0; i < UART_THRE_SPINS; ++i) {
-        seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(io, base + UART_LSR);
+        sot_io_in_t lsr = sot_io_in8(io, base + UART_LSR);
         if (lsr.error) return 0;
         if (lsr.result & LSR_THRE) {
-            seL4_X86_IOPort_Out8(io, base, (uint8_t)c);
+            sot_io_out8(io, base, (uint8_t)c);
             return 1;
         }
     }
-    seL4_X86_IOPort_Out8(io, base, (uint8_t)c);
+    sot_io_out8(io, base, (uint8_t)c);
     return 0;
 }
 
@@ -134,7 +135,7 @@ void com3_init(void)    { if ((g_com3 = uart_present(COM3_BASE))) uart_init(COM3
 int  com3_present(void) { return g_com3; }
 
 /* muslc stdio write_buf_fn: orch's printf/writev → COM3, byte for byte, when COM3
- * is present.  Registered via sel4muslcsys_register_stdio_write_fn so the whole
+ * is present.  Registered via sotrt_stdio_hook so the whole
  * orch debug firehose leaves COM1, freeing the operator console.  Returns count
  * so writev reports every byte consumed (the bytes still go out a UART → the
  * VM-exit yield the firehose provided for inbound DMA is preserved). */
@@ -178,17 +179,17 @@ size_t com3_stdio_write(void *data, size_t count) {
 #define FWCFG_NAME_MAX     56
 #define FWCFG_DIR_MAX      512     /* sanity bound on the file count */
 
-static int fwcfg_sel(seL4_CPtr io, uint16_t sel) {
-    return seL4_X86_IOPort_Out16(io, FWCFG_SEL, sel) == 0 ? 0 : -1;
+static int fwcfg_sel(sot_cap_t io, uint16_t sel) {
+    return sot_io_out16(io, FWCFG_SEL, sel) == 0 ? 0 : -1;
 }
-static int fwcfg_u8(seL4_CPtr io, uint8_t *out) {
-    seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(io, FWCFG_DATA);
+static int fwcfg_u8(sot_cap_t io, uint8_t *out) {
+    sot_io_in_t r = sot_io_in8(io, FWCFG_DATA);
     if (r.error) return -1;
     *out = (uint8_t)r.result;
     return 0;
 }
 /* big-endian, which is how fw_cfg encodes every integer in its directory */
-static int fwcfg_be(seL4_CPtr io, int nbytes, uint32_t *out) {
+static int fwcfg_be(sot_cap_t io, int nbytes, uint32_t *out) {
     uint32_t v = 0;
     for (int i = 0; i < nbytes; ++i) {
         uint8_t b;
@@ -204,7 +205,7 @@ static int fwcfg_be(seL4_CPtr io, int nbytes, uint32_t *out) {
  *   -1  fw_cfg is not present (the normal case for a plain boot),
  *   -2  fw_cfg is present but has no such file. */
 int fwcfg_read_file(const char *name, char *buf, unsigned long cap) {
-    seL4_CPtr io = orch_io_cap_for_port(FWCFG_SEL);
+    sot_cap_t io = orch_io_cap_for_port(FWCFG_SEL);
     if (io == 0 || !name || !buf || cap == 0) return -1;
     buf[0] = '\0';
 

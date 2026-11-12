@@ -4,17 +4,20 @@
  * L1 only handles fd in {1, 2} for write (stdout/stderr → serial)
  * and fd == 0 for read (always returns 0 / EOF). No real fd table yet.
  *
- * NOTE: sel4utils_copy_from_vspace does not exist in this version of
- * seL4_libs. We use the manual fallback (Option B):
- *   1. vspace_get_cap(&st->client_vspace_abs, page_vaddr) → frame cap
- *   2. sel4utils_dup_and_map(vka, parent_vspace, cap, seL4_PageBits) → local ptr
+ * NOTE: sotutils_copy_from_vspace does not exist in this version of
+ * sot_libs. We use the manual fallback (Option B):
+ *   1. gm_frame(st, (uintptr_t)(page_vaddr)) → frame cap
+ *   2. sotutils_dup_and_map(vka, parent_vspace, cap, sot_PageBits) → local ptr
  *   3. memcpy the relevant bytes
- *   4. sel4utils_unmap_dup to release the temporary mapping
+ *   4. sotutils_unmap_dup to release the temporary mapping
  *
  * This is done one 4 KiB page at a time, spanning the exact byte range
  * [buf_vaddr, buf_vaddr + count).
  */
 
+#include <sot/io.h>
+#include <lucas/gt.h>
+#include <lucas/gm.h>
 #include <stddef.h>   /* offsetof · the dirent64 header size the transcoder walks */
 #include <persona/sentinel.h>
 #include <persona/persona.h>
@@ -24,6 +27,8 @@
 #include "handlers.h"
 #include "state.h"
 #include <lucas/linux_abi.h>
+#include <lucas/tty_termios.h>   /* tty por terminal · disciplina de linea */
+#include <lucas/procd_view.h>    /* pgid de cada caja · ^C al grupo en primer plano */
 #include <lucas/vfs.h>
 #include <lucas/syscalls.h>
 #include <lucas/anomaly.h>
@@ -43,6 +48,7 @@
 #endif
 #include <orch/pipe.h>
 #include <orch/proto.h>
+#include <orch/anomaly_log.h>
 #include <orch/sotbox.h>
 #include <sotos/random.h>
 #include <sotos/path_matcher.h>
@@ -60,11 +66,8 @@
 #define LUCAS_O_ACCMODE  0x3
 #define LUCAS_EACCES_VAL 13
 
-#include <sel4utils/vspace.h>
-#include <sel4utils/mapping.h>
-#include <sel4utils/process.h>   /* SEL4UTILS_PD_SLOT · round-10 anomaly raw read */
-#include <vspace/vspace.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
+#include <sot/ipc.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 #include <stdio.h>
 #include <string.h>
@@ -92,15 +95,10 @@ lucas_state_t *lucas_get_current_caller(void)    { return g_current_caller_st; }
 int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                           const void *src_buf, size_t size);
 
-/* Output one byte to the serial console. seL4 debug build provides
- * seL4_DebugPutChar. */
+/* Output one byte to the serial console. */
 static void serial_putc(char c)
 {
-#ifdef CONFIG_PRINTING
-    seL4_DebugPutChar(c);
-#else
-    (void)c;
-#endif
+    sot_putc(c);
     console_fb_putc(c);      /* mirror to the on-screen console (no-op if headless) */
 }
 
@@ -108,19 +106,19 @@ static void serial_putc(char c)
  * IO_Port cap.  Returns 0..255, or -1 if none. Mirrors sotshell serial_getchar
  * (LSR 0x3FD bit0 → data 0x3F8). LUCAS handlers run in orch's CSpace, so the
  * cap is directly usable. */
-extern seL4_CPtr orch_io_cap_for_port(uint16_t port);   /* src/orch/sotbox_table.c */
+extern sot_cap_t orch_io_cap_for_port(uint16_t port);   /* src/orch/sotbox_table.c */
 static int lucas_console_getbyte(void)
 {
     int kb = kbd_getbyte();
     if (kb >= 0) return kb;
     /* §5a · one cap per register. They are separate caps now precisely so that
      * holding the status register does not imply holding the data register. */
-    seL4_CPtr lsr_cap  = orch_io_cap_for_port(0x3FD);
-    seL4_CPtr data_cap = orch_io_cap_for_port(0x3F8);
+    sot_cap_t lsr_cap  = orch_io_cap_for_port(0x3FD);
+    sot_cap_t data_cap = orch_io_cap_for_port(0x3F8);
     if (lsr_cap == 0 || data_cap == 0) return -1;
-    seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(lsr_cap, 0x3FD);
+    sot_io_in_t lsr = sot_io_in8(lsr_cap, 0x3FD);
     if (lsr.error || !(lsr.result & 0x01)) return -1;
-    seL4_X86_IOPort_In8_t data = seL4_X86_IOPort_In8(data_cap, 0x3F8);
+    sot_io_in_t data = sot_io_in8(data_cap, 0x3F8);
     return data.error ? -1 : (int)data.result;
 }
 
@@ -128,13 +126,17 @@ static int lucas_console_getbyte(void)
  * else 0.  Used by poll/select on stdin so an interactive shell's blocking
  * poll(stdin,-1) returns once the operator types — without draining the byte
  * (the subsequent read() consumes it via lucas_console_getbyte). */
+static void tty_take_signals(int ti);
 int lucas_console_data_ready(void)
 {
-    if (kbd_ready()) return 1;
+    if (kbd_ready()) {
+        tty_take_signals(0);           /* un ^C no es un dato legible */
+        if (kbd_ready()) return 1;
+    }
     mouse_poll();   /* drain tablet events + redraw cursor; does not affect stdin */
-    seL4_CPtr lsr_cap = orch_io_cap_for_port(0x3FD);
+    sot_cap_t lsr_cap = orch_io_cap_for_port(0x3FD);
     if (lsr_cap == 0) return 0;
-    seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(lsr_cap, 0x3FD);
+    sot_io_in_t lsr = sot_io_in8(lsr_cap, 0x3FD);
     return (!lsr.error && (lsr.result & 0x01)) ? 1 : 0;
 }
 
@@ -155,33 +157,31 @@ int lucas_copy_cstr_from_client(lucas_state_t *st, uintptr_t client_vaddr,
             in_page_remaining = buf_size - 1 - out;
         }
 
-        seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)page_base));
         if (!frame) {
             printf("[lucas] copy_cstr: no frame at 0x%lx\n",
                    (unsigned long)page_base);
             return -1;
         }
-        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                             frame, seL4_PageBits);
+        void *local = gm_peek_ro(st, frame);
         if (!local) return -1;
         const char *src = (const char *)local + off_in_page;
         for (size_t i = 0; i < in_page_remaining; ++i) {
             char c = src[i];
             buf[out++] = c;
             if (c == '\0') {
-                sel4utils_unmap_dup(st->vka, st->parent_vspace,
-                                    local, seL4_PageBits);
+                gm_unpeek(st, local);
                 return (int)(out - 1);
             }
         }
-        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+        gm_unpeek(st, local);
     }
     buf[buf_size - 1] = '\0';
     return (int)(buf_size - 1);
 }
 
 /* Emit a NUL-terminated string DIRECTLY to the console (byte-by-byte via
- * serial_putc · seL4_DebugPutChar). */
+ * serial_putc · sot_putc). */
 static void serial_puts(const char *s) { while (*s) { serial_putc(*s); ++s; } }
 
 /* C2 #3 (v2) · flush one complete guest stdout/stderr line with a per-sotbox
@@ -194,6 +194,10 @@ static void serial_puts(const char *s) { while (*s) { serial_putc(*s); ++s; } }
  * Non-static: lucas_sys_exit_group flushes any trailing partial line at exit. */
 void lucas_guest_line_flush(lucas_state_t *st) {
     if (st == NULL || st->guest_line_len == 0) return;
+    /* En la pantalla del operador la linea se recorta al ancho (con '>' al
+     * borde) en vez de partirse: la salida de gtest del acto 4 ocupaba tres
+     * renglones por linea.  El serial la sigue llevando entera. */
+    console_fb_set_clip(1);
     serial_puts("\xe2\x94\x82guest:");          /* "│guest:" (UTF-8) */
     int v = st->synthetic_pid;
     if (v <= 0) {
@@ -206,6 +210,7 @@ void lucas_guest_line_flush(lucas_state_t *st) {
     serial_puts("\xe2\x94\x82 ");                /* "│ " (UTF-8 + space) */
     for (uint16_t k = 0; k < st->guest_line_len; ++k) serial_putc(st->guest_line[k]);
     serial_putc('\n');
+    console_fb_set_clip(0);
     st->guest_line_len = 0;
 }
 
@@ -404,7 +409,7 @@ void lucas_console_emit_kstr(lucas_state_t *st, const char *s) {
 
 static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t count) {
     if (count == 0) return 0;
-    const size_t page_sz = (size_t)1 << seL4_PageBits;
+    const size_t page_sz = (size_t)1 << sot_PageBits;
     size_t total_written = 0;
     while (total_written < (size_t)count) {
         uintptr_t cur_vaddr  = buf_vaddr + total_written;
@@ -413,17 +418,15 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
         size_t    remaining  = (size_t)count - total_written;
         size_t    this_chunk = remaining < (page_sz - page_off)
                                ? remaining : (page_sz - page_off);
-        seL4_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs,
-                                              (void *)page_base);
-        if (frame_cap == seL4_CapNull) {
-            ZF_LOGE("[lucas] sys_write: vspace_get_cap failed for vaddr 0x%lx",
+        sot_cap_t frame_cap = gm_frame(st, (uintptr_t)((void *)page_base));
+        if (frame_cap == sot_CapNull) {
+            printf("[lucas] sys_write: no frame for vaddr 0x%lx\n",
                     (unsigned long)page_base);
             return -(int64_t)LX_EFAULT;
         }
-        void *mapped = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                              frame_cap, seL4_PageBits);
+        void *mapped = gm_peek_ro(st, frame_cap);
         if (mapped == NULL) {
-            ZF_LOGE("[lucas] sys_write: sel4utils_dup_and_map failed");
+            printf("[lucas] sys_write: peek of the page failed\n");
             return -(int64_t)LX_EFAULT;
         }
         const char *src = (const char *)mapped + page_off;
@@ -456,7 +459,7 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
         } else {
             for (size_t i = 0; i < this_chunk; ++i) lucas_stdio_emit_byte(st, src[i]);
         }
-        sel4utils_unmap_dup(st->vka, st->parent_vspace, mapped, seL4_PageBits);
+        gm_unpeek(st, mapped);
         total_written += this_chunk;
     }
     return (int64_t)total_written;
@@ -672,6 +675,15 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
             *lucas_fd_cursor(st, ein) = cursor;
         }
         anomaly_on_write(st, fd_out, (uint64_t)total);
+        {   /* inotify · lo que sendfile leyo y escribio, como lo verian read/write */
+            extern int  lucas_inotify_any(void);
+            extern void lucas_inotify_accessed(const char *);
+            extern void lucas_inotify_modified(const char *);
+            if (lucas_inotify_any()) {
+                if (ein->fd_path[0]) lucas_inotify_accessed(ein->fd_path);
+                if (out_is_vfs && eout->fd_path[0]) lucas_inotify_modified(eout->fd_path);
+            }
+        }
     }
     return total;
 }
@@ -736,6 +748,9 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     if (fd_not_writable(&st->fds[fd])) return -(int64_t)LX_EBADF;
     if (st->fds[fd].kind == LUCAS_FD_EVENTFD)
         return lucas_eventfd_write(st, &st->fds[fd], buf_vaddr, count);
+    if (st->fds[fd].kind == LUCAS_FD_TIMERFD || st->fds[fd].kind == LUCAS_FD_SIGNALFD ||
+        st->fds[fd].kind == LUCAS_FD_INOTIFY || st->fds[fd].kind == LUCAS_FD_PIDFD)
+        return -(int64_t)LX_EINVAL;      /* solo se leen · Linux: EINVAL */
 
     /* RLIMIT_FSIZE · el limite de tamaño de archivo se aplica ACA, y de dos
      * formas distintas segun donde caiga el cursor:
@@ -892,6 +907,10 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 }
                 lucas_set_current_caller(NULL);
                 fmap_wrote(st, (int)fd, wr_off0, (int64_t)total);
+                if (total > 0 && e->fd_path[0]) {
+                    extern void lucas_inotify_modified(const char *);
+                    lucas_inotify_modified(e->fd_path);
+                }
                 break;
             }
             return -(int64_t)LX_EBADF;
@@ -921,11 +940,20 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 ret = lucas_unix_send(st, fd, buf_vaddr, count);
                 break;
             }
-            if (e->tcp_conn != NULL || e->lwip_sess != NULL) {  /*  TCP or lwIP egress (demux) */
+            if (e->tcp_conn != NULL || e->lwip_sess != NULL || e->tcp_gone) {  /*  TCP or lwIP egress (demux) */
                 ret = lucas_tcp_send(st, fd, buf_vaddr, count);  /* routes to the right stack */
                 break;
             }
-            return -(int64_t)LX_EBADF;
+            {
+                /* write() sobre un socket ES send() sin flags (un UDP conectado: sendto() al peer del
+                 * connect).  El resolver de busybox manda la consulta DNS asi, y recibia EBADF --
+                 * "nslookup: write to '10.0.0.1': Bad file descriptor" (medido); y OpenSSL y wget
+                 * escriben a sus sockets TCP con write() tambien. */
+                extern int64_t lucas_sys_sendto(lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+                ret = lucas_sys_sendto(st, fd, buf_vaddr, count, 0, 0, 0);
+                if (ret == LUCAS_WAIT4_DEFERRED) return ret;
+                break;
+            }
         default:
             /* Legacy path: treat fd 1/2 as stdio for old-style initialised fds
              * (is_std == true but kind may still be INVALID in pre-T4 sotBoxes). */
@@ -969,7 +997,140 @@ void lucas_console_clear_focus(int slot) { if (g_console_focus_slot == slot) g_c
 
 #define LUCAS_CONSOLE_EOF (-2)   /* getbyte(): SHELL_IN drained and the client closed stdin */
 
-static int lucas_console_src_getbyte(lucas_state_t *st)
+/* ── DISCIPLINA DE LINEA MINIMA ─────────────────────────────────────────────
+ *
+ * No habia ninguna: el byte que llegaba del teclado o del SSH iba tal cual al
+ * proximo read(fd0).  ^C era un 0x03 en la cola, y el que corria en primer
+ * plano (`sleep`, `ping` sin -c, `tail -f`) no lee la consola, asi que nunca se
+ * enteraba: la shell quedaba tomada hasta que el comando terminara solo.  Lo
+ * mismo con ^D para `cat`.  Un visitante en la mesa lo hace en el primer minuto,
+ * y en un Linux de verdad funciona: tambien era una huella.
+ *
+ * Lo que hace un tty, reducido a lo que hace falta:
+ *   · termios POR TERMINAL (la consola local, y uno por ranura de SSH), fijado
+ *     por cualquier proceso de la sesion: ash apaga ISIG en el prompt (maneja ^C
+ *     el mismo) y lo prende antes de lanzar un comando;
+ *   · el grupo en primer plano, de TIOCSPGRP;
+ *   · con ISIG, ^C/^\/^Z se sacan de la entrada CUANDO LLEGAN (lucas_tty_isig_scan,
+ *     desde la rama ociosa del fault loop, que es un punto seguro: no se esta
+ *     atendiendo a ninguna caja), se hace eco de "^C" y se manda la señal a
+ *     cada caja de ese grupo;
+ *   · con ICANON, VEOF (^D) es fin de archivo para el que lee.
+ * La edicion de linea canonica (borrar, buffer por linea) sigue sin existir:
+ * los lectores reciben byte a byte, como hasta ahora. */
+#define LUCAS_TTY_MAX ((int)(1 + BYTEPIPE_SHELL_SLOTS))   /* 0 = consola local · 1+n = ranura SSH n */
+typedef struct {
+    uint8_t           init;
+    uint8_t           pending_sig;   /* señal ya sacada de la entrada, por entregar */
+    uint8_t           nopty;         /* `ssh host cmd`: un pipe, no un tty · sin disciplina */
+    uint32_t          fg_pgid;       /* TIOCSPGRP · 0 = nadie lo fijo */
+    uint32_t          fg_guest;      /* el mismo, tal cual lo paso el invitado */
+    struct lx_termios t;
+    lucas_tty_line_t  line;          /* la linea canonica en edicion */
+} lucas_tty_t;
+static lucas_tty_t g_tty[LUCAS_TTY_MAX];
+
+static lucas_tty_t *tty_get(int ti)
+{
+    if (ti < 0 || ti >= LUCAS_TTY_MAX) ti = 0;
+    lucas_tty_t *t = &g_tty[ti];
+    if (!t->init) {
+        lucas_tty_termios_default(&t->t);
+        t->fg_pgid = 0; t->fg_guest = 0; t->pending_sig = 0; t->nopty = 0;
+        lucas_tty_line_reset(&t->line);
+        t->init = 1;
+    }
+    return t;
+}
+static int lucas_tty_index(const lucas_state_t *st)
+{
+    return (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING &&
+            st->ssh_ring_slot < BYTEPIPE_SHELL_SLOTS) ? 1 + (int)st->ssh_ring_slot : 0;
+}
+void lucas_tty_note_termios(const lucas_state_t *st, const struct lx_termios *in)
+{
+    tty_get(lucas_tty_index(st))->t = *in;
+}
+void lucas_tty_note_fg(const lucas_state_t *st, uint32_t pgid)
+{
+    tty_get(lucas_tty_index(st))->fg_pgid = pgid;
+}
+void lucas_tty_note_fg_guest(const lucas_state_t *st, uint32_t pgid)
+{
+    tty_get(lucas_tty_index(st))->fg_guest = pgid;
+}
+
+/* ¿La caja esta en el grupo en primer plano del tty?  Las que viven en procd se
+ * comparan por su pgid de procd; las que no (el shell de la ventana no se
+ * anuncia) por el pgid que ellas mismas ven (getpgrp).  Sin el segundo caso, ^C
+ * con el shell en primer plano (en el builtin `wait`) no le llegaba a nadie. */
+static int tty_in_fg(lucas_state_t *st, const lucas_tty_t *t)
+{
+    if (st->procd_slot) {
+        lucas_proc_view_t v;
+        return t->fg_pgid && lucas_proct_load(st->procd_slot, &v) == 0 && v.valid &&
+               v.pgid == t->fg_pgid;
+    }
+    extern int64_t lucas_sys_getpgrp(lucas_state_t *, uint64_t, uint64_t, uint64_t,
+                                     uint64_t, uint64_t, uint64_t);
+    int64_t g = lucas_sys_getpgrp(st, 0, 0, 0, 0, 0, 0);
+    return g > 0 && t->fg_guest && (uint32_t)g == t->fg_guest;
+}
+/* ¿Lector en segundo plano?  En Linux un proceso que lee del tty fuera del grupo
+ * en primer plano recibe SIGTTIN y se detiene; aca se queda estacionado sin
+ * recibir teclas hasta que `fg` lo pase adelante.  Sin esto `nc -l -p 9999 &`
+ * le robaba al shell una tecla de cada dos («cat» llegaba como «ct»).  Solo
+ * cuenta si OTRA caja de ese tty esta en primer plano: un calculo de grupo que
+ * falle nunca deja al terminal sin nadie que lea. */
+/* python/apk/apt corren en una caja del pool y el hijo del shell espera en su
+ * execve (lucas_pool_waiter_release): el grupo de trabajo es el de esa caja que
+ * espera, no el de la que corre. */
+static lucas_state_t *tty_job_box(lucas_state_t *st)
+{
+    extern lucas_state_t *sotbox_get_slot(int i);
+    if (st->pool_waiter_pid != 0) {
+        lucas_state_t *w = sotbox_get_slot(st->pool_waiter_slot);
+        if (w && !w->exited && w->synthetic_pid == st->pool_waiter_pid) return w;
+    }
+    return st;
+}
+
+static int tty_bg_reader(lucas_state_t *st)
+{
+    extern lucas_state_t *sotbox_get_slot(int i);
+    int ti = lucas_tty_index(st);
+    lucas_tty_t *t = tty_get(ti);
+    if (!t->fg_pgid && !t->fg_guest) return 0;
+    lucas_state_t *job = tty_job_box(st);
+    if (tty_in_fg(job, t)) return 0;
+    for (int k = 0; k < SOTBOX_MAX_SLOTS; ++k) {
+        lucas_state_t *o = sotbox_get_slot(k);
+        if (!o || o == st || o == job || o->exited || lucas_tty_index(o) != ti) continue;
+        if (o->pool_waiter_pid != 0) continue;   /* cuenta por su caja que espera */
+        if (tty_in_fg(o, t)) {
+            static uint32_t s_seen[8];   /* una vez por lector, no por tecla */
+            int seen = 0;
+            for (int q = 0; q < 8; ++q) if (s_seen[q] == (uint32_t)st->synthetic_pid) seen = 1;
+            if (!seen) {
+                static int s_i;
+                s_seen[s_i++ & 7] = (uint32_t)st->synthetic_pid;
+                printf("[tty] pid=%d lee fuera del primer plano (pid=%d lo tiene) · espera su fg\n",
+                       st->synthetic_pid, o->synthetic_pid);
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Una sesion SSH nueva en la ranura: su tty arranca de cero, sin el termios ni
+ * el grupo de la sesion anterior. */
+void lucas_tty_reset(int ti)
+{
+    if (ti >= 0 && ti < LUCAS_TTY_MAX) g_tty[ti].init = 0;
+}
+
+static int lucas_console_src_getbyte_raw(lucas_state_t *st)
 {
     /* ANSI DSR responder: if busybox just wrote ESC[6n (detected in write_serial),
      * feed back "\x1b[1;1R" before any real input so its lineedit doesn't eat the
@@ -990,7 +1151,10 @@ static int lucas_console_src_getbyte(lucas_state_t *st)
     if (g_console_focus_slot >= 0 && st->slot_index != g_console_focus_slot) {
         extern lucas_state_t *sotbox_get_slot(int i);
         lucas_state_t *fg = sotbox_get_slot(g_console_focus_slot);
-        if (fg && fg->console_src == st->console_src) {
+        /* El foco lo toma toda caja del pool al arrancar (deferred_launch), tambien
+         * la de un job en segundo plano: `python3 -m http.server &` dejaba al shell
+         * sin una sola tecla.  Un job de fondo no retiene el foco. */
+        if (fg && fg->console_src == st->console_src && !tty_bg_reader(fg)) {
             /* Se va a esperar · soltar lo acumulado antes de dormir. */
             if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING)
                 { g_so_why = 2; lucas_shell_out_flush(st->ssh_ring_slot); }
@@ -1034,17 +1198,192 @@ static int lucas_console_src_getbyte(lucas_state_t *st)
     return lucas_console_getbyte();   /* existing UART path */
 }
 
+/* El byte que ve el lector, despues de la disciplina de linea.  Un caracter de
+ * señal no llega nunca al lector: queda pendiente para el barrido, y el lector
+ * se estaciona como si la cola estuviera vacia (el barrido lo termina o lo
+ * despierta con EINTR, segun su disposicion). */
+/* ¿Hay algo ya juntado para este lector?  Una linea lista en canonico, o lo que
+ * quedo tecleado si esta en crudo.  poll/select lo cuentan como legible. */
+int lucas_tty_pending(const lucas_state_t *st)
+{
+    if (st->no_onlcr) return 0;
+    const lucas_tty_t *t = &g_tty[lucas_tty_index(st)];
+    if (!t->init || t->line.rpos >= t->line.len) return 0;
+    return (t->t.c_lflag & LUCAS_TTY_ICANON) ? t->line.ready : 1;
+}
+
+static void tty_echo(int ti, const char *e, int n)
+{
+    if (n <= 0) return;
+    if (ti == 0) { for (int i = 0; i < n; ++i) serial_putc(e[i]); }
+    else lucas_shell_out_push(ti - 1, (const uint8_t *)e, (uint32_t)n);   /* sale al estacionarse */
+}
+
+static int lucas_console_src_getbyte(lucas_state_t *st)
+{
+    /* La respuesta al ESC[6n de lineedit es del terminal, no tecleo: no pasa por la linea. */
+    if (st->dsr_emit > 0) return lucas_console_src_getbyte_raw(st);
+    const int ti = lucas_tty_index(st);
+    lucas_tty_t *t = tty_get(ti);
+    /* `ssh host cmd` sin pty: en Linux es un pipe.  Un 0x03 o un CR dentro de lo
+     * que se sube (`ssh host 'cat > f' < binario`) son datos, no ^C ni Enter. */
+    if (st->no_onlcr) { t->nopty = 1; return lucas_console_src_getbyte_raw(st); }
+    const int canon = (t->t.c_lflag & LUCAS_TTY_ICANON) != 0;
+    for (;;) {
+        /* Lo ya juntado primero: una linea lista, o lo que quedo tecleado si el
+         * lector paso a modo crudo. */
+        int c = lucas_tty_line_take(&t->line, canon);
+        if (c >= 0) return c;
+        int b = lucas_console_src_getbyte_raw(st);
+        if (b == LUCAS_CONSOLE_EOF && canon && t->line.len) { t->line.ready = 1; continue; }
+        if (b < 0) return b;
+        int sig = lucas_tty_input_signal(&t->t, (uint8_t)b);
+        if (sig) { t->pending_sig = (uint8_t)sig; lucas_tty_line_reset(&t->line); return -1; }
+        uint8_t ch = lucas_tty_input_map(&t->t, (uint8_t)b);
+        if (!canon) return ch;
+        static char echo[3 * LUCAS_TTY_LINE_MAX];
+        int n = 0;
+        int r = lucas_tty_canon_feed(&t->line, &t->t, ch, echo, &n);
+        tty_echo(ti, echo, n);
+        if (r == 2) return LUCAS_CONSOLE_EOF;
+    }
+}
+
+static int tty_match_signal(uint8_t c, const void *ctx)
+{
+    return lucas_tty_input_signal((const struct lx_termios *)ctx, c) != 0;
+}
+
+/* Eco de la señal y entrega a cada caja del grupo en primer plano del tty. */
+static void tty_deliver(int ti, int sig)
+{
+    extern void lucas_tty_signal_box(lucas_state_t *target, int sig);
+    lucas_tty_t *t = &g_tty[ti];
+    lucas_tty_line_reset(&t->line);          /* VINTR descarta la linea a medio escribir */
+    const char *e = lucas_tty_signal_echo(sig);
+    if (t->t.c_lflag & LUCAS_TTY_ECHO) {
+        if (ti == 0) {
+            for (const char *c = e; *c; ++c) serial_putc(*c);
+        } else {
+            lucas_shell_out_push(ti - 1, (const uint8_t *)e, (uint32_t)strlen(e));
+            g_so_why = 1; lucas_shell_out_flush(ti - 1);
+        }
+    }
+    int hit = 0, focus_done = 0;
+    /* ¿El foco es un job de fondo?  Se decide ANTES de entregar: despues de matar
+     * al job en primer plano (el `sleep` del ^C) ya no queda nadie «en primer
+     * plano» con quien comparar, y el `http.server &` de fondo recibia la señal. */
+    int focus_is_bg = 0;
+    if (g_console_focus_slot >= 0) {
+        lucas_state_t *f0 = sotbox_get_slot(g_console_focus_slot);
+        if (f0 && !f0->exited) focus_is_bg = tty_bg_reader(f0);
+    }
+    for (int slot = 0; slot < SOTBOX_MAX_SLOTS && (t->fg_pgid || t->fg_guest); ++slot) {
+        lucas_state_t *st = sotbox_get_slot(slot);
+        if (!st || st->exited || lucas_tty_index(st) != ti) continue;
+        /* La caja del pool es parte del job de la caja que la espera: la señal le
+         * llega por ella (abajo), o no le llega si ese job esta en el fondo.  Sola,
+         * con su propio pgid, figuraba en primer plano y un ^C a `sleep` mataba
+         * al `python3 -m http.server &` de fondo. */
+        if (st->pool_waiter_pid != 0) continue;
+        if (!tty_in_fg(st, t)) continue;
+        /* python/apk/apt corren en una caja del pool, y el hijo del shell solo
+         * ESPERA en su execve hasta que esa caja termine (lucas_pool_waiter_release).
+         * La señal es para la caja que corre: al terminar, libera al que espera
+         * con su codigo, y el traceback de KeyboardInterrupt sale antes del prompt. */
+        lucas_state_t *runner = NULL;
+        for (int k = 0; k < SOTBOX_MAX_SLOTS; ++k) {
+            lucas_state_t *p = sotbox_get_slot(k);
+            if (p && !p->exited && p->pool_waiter_pid == st->synthetic_pid &&
+                p->pool_waiter_slot == st->slot_index) { runner = p; break; }
+        }
+        if (runner) {
+            lucas_tty_signal_box(runner, sig);
+            if (runner->slot_index == g_console_focus_slot) focus_done = 1;
+        } else {
+            lucas_tty_signal_box(st, sig);
+        }
+        hit++;
+    }
+    /* La caja con el foco (el REPL de python) aunque no figure por su grupo. */
+    if (!focus_done && g_console_focus_slot >= 0) {
+        lucas_state_t *f = sotbox_get_slot(g_console_focus_slot);
+        lucas_proc_view_t v;
+        int in_fg = f && f->procd_slot && lucas_proct_load(f->procd_slot, &v) == 0 &&
+                    v.valid && v.pgid == t->fg_pgid;
+        /* ...salvo que sea un job de fondo: `python3 -m http.server &` se queda
+         * con el foco al arrancar, y un ^C en el prompt (o a otro comando en
+         * primer plano) lo mataba.  Linux no le manda la señal del teclado a
+         * nadie fuera del grupo en primer plano. */
+        if (f && !f->exited && lucas_tty_index(f) == ti && !in_fg && !focus_is_bg) {
+            lucas_tty_signal_box(f, sig);
+            hit++;
+        }
+    }
+    printf("[tty] %s tty=%d sig=%d → pgrp %u · %d proceso(s)\n", e, ti, sig,
+           (unsigned)t->fg_pgid, hit);
+}
+
+/* Llamado desde la rama ociosa del fault loop. */
+/* Saca de la entrada de un tty el primer caracter de señal y lo deja pendiente.
+ * Se llama en el barrido Y antes de cada consulta de "hay algo para leer": un ^C
+ * nunca es legible en un tty real (la disciplina lo consume al llegar), y si
+ * select/poll lo contaba como dato, el REPL de python despertaba por datos en
+ * vez de por EINTR y nunca veia el KeyboardInterrupt. */
+static void tty_take_signals(int ti)
+{
+    lucas_tty_t *t = &g_tty[ti];
+    if (ti == 0) {
+        t = tty_get(0);
+        if (!(t->t.c_lflag & LUCAS_TTY_ISIG) || t->pending_sig) return;
+        int c = kbd_take_first(tty_match_signal, &t->t);
+        if (c >= 0) t->pending_sig = (uint8_t)lucas_tty_input_signal(&t->t, (uint8_t)c);
+        return;
+    }
+    /* Solo las ranuras SSH cuyo tty ya uso alguien: su SHELL_IN esta mapeado. */
+    if (ti >= LUCAS_TTY_MAX || !t->init || t->nopty ||
+        !(t->t.c_lflag & LUCAS_TTY_ISIG) || t->pending_sig) return;
+    const unsigned n = (unsigned)(ti - 1);
+    bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(n);
+    if (__atomic_load_n(&in->magic, __ATOMIC_ACQUIRE) != BYTEPIPE_MAGIC) return;
+    uint32_t *rd = lucas_shell_in_rd_slot(n);
+    uint32_t w = __atomic_load_n(&in->w, __ATOMIC_ACQUIRE);
+    for (uint32_t p = *rd; p != w; ++p) {
+        int sig = lucas_tty_input_signal(&t->t, in->data[p & (BYTEPIPE_DATA_BYTES - 1u)]);
+        if (sig) {
+            *rd = p + 1;                       /* VINTR vacia la cola, como Linux */
+            lucas_shell_in_publish(n);
+            t->pending_sig = (uint8_t)sig;
+            return;
+        }
+    }
+}
+
+void lucas_tty_strip(const lucas_state_t *st)
+{
+    if (!st->no_onlcr) tty_take_signals(lucas_tty_index(st));
+}
+
+void lucas_tty_isig_scan(void)
+{
+    for (int ti = 0; ti < LUCAS_TTY_MAX; ++ti) tty_take_signals(ti);
+    for (int ti = 0; ti < LUCAS_TTY_MAX; ++ti) {
+        if (!g_tty[ti].pending_sig) continue;
+        int sig = g_tty[ti].pending_sig;
+        g_tty[ti].pending_sig = 0;
+        tty_deliver(ti, sig);
+    }
+}
+
 static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
                                           uint64_t count)
 {
     if (count == 0) return 0;
-    int b = lucas_console_src_getbyte(st);
-    /* VEOF · Ctrl-D (0x04) → read returns 0 (EOF) for the FOCUSED interactive box
-     * (the `python` REPL · which clears ICANON but doesn't treat 0x04 as EOF
-     * itself).  busybox is never the focused box → it gets the raw 0x04 and runs
-     * its own Ctrl-D (exit-shell) logic. */
-    if (b == 0x04 && g_console_focus_slot >= 0 && st->slot_index == g_console_focus_slot)
-        return 0;
+    int b = tty_bg_reader(st) ? -1 : lucas_console_src_getbyte(st);
+    /* ^D lo resuelve la disciplina de linea: en canonico es EOF (read = 0); en
+     * crudo llega como el byte 0x04 y el programa decide, como en Linux.  Aca habia
+     * un atajo que devolvia EOF al REPL enfocado aunque estuviera en crudo, y el
+     * REPL de python (readline) no salia: espera el 0x04, no un read de 0. */
     if (b == LUCAS_CONSOLE_EOF) return 0;
     if (b >= 0) {
         uint8_t ch = (uint8_t)b;
@@ -1071,12 +1410,10 @@ static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
      * Con un cslot por park los cuatro primitivos migrados comparten una sola
      * disciplina de propiedad (owns = 1), y la mezcla permanente/de-vka que el
      * campo compartido escondia deja de existir. */
-    seL4_CPtr cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11 /*EAGAIN*/;
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError) {
-        vka_cspace_free(st->vka, cslot);
+    sot_cap_t cslot;
+    if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)11 /*EAGAIN*/;
+    if (gm_save_caller(st, cslot) != 0) {
+        gm_slot_free(st, cslot);
         return -(int64_t)11;
     }
     sotos_cap_alloc(st, cslot, "console/park");
@@ -1110,12 +1447,10 @@ int64_t lucas_console_poll_park(lucas_state_t *st, uint64_t fds_vaddr,
                                 uint32_t nfds)
 {
     /* un cslot por park · ver el comentario en lucas_console_read_or_park */
-    seL4_CPtr cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return 0; /* fall back to scan */
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError) {
-        vka_cspace_free(st->vka, cslot);
+    sot_cap_t cslot;
+    if (gm_slot_alloc(st, &cslot) != 0) return 0; /* fall back to scan */
+    if (gm_save_caller(st, cslot) != 0) {
+        gm_slot_free(st, cslot);
         return 0;   /* fall back to immediate scan */
     }
     sotos_cap_alloc(st, cslot, "console/park");
@@ -1147,12 +1482,10 @@ int64_t lucas_console_select_park(lucas_state_t *st, uint32_t nfds,
                                   uint64_t rfds, uint64_t wfds, uint64_t efds)
 {
     /* un cslot por park · ver el comentario en lucas_console_read_or_park */
-    seL4_CPtr cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return 0;
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError) {
-        vka_cspace_free(st->vka, cslot);
+    sot_cap_t cslot;
+    if (gm_slot_alloc(st, &cslot) != 0) return 0;
+    if (gm_save_caller(st, cslot) != 0) {
+        gm_slot_free(st, cslot);
         return 0;
     }
     sotos_cap_alloc(st, cslot, "console/park");
@@ -1192,6 +1525,27 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     switch (e->kind) {
         case LUCAS_FD_EVENTFD:
             rc = lucas_eventfd_read(st, e, buf_vaddr, count);
+            goto out;
+        case LUCAS_FD_TIMERFD: {
+            extern int64_t lucas_timerfd_read(lucas_state_t *, lucas_fd_t *, int, uint64_t, uint64_t);
+            rc = lucas_timerfd_read(st, e, (int)fd, buf_vaddr, count);
+            if (rc == LUCAS_WAIT4_DEFERRED) return rc;
+            goto out;
+        }
+        case LUCAS_FD_SIGNALFD: {
+            extern int64_t lucas_signalfd_read(lucas_state_t *, lucas_fd_t *, int, uint64_t, uint64_t);
+            rc = lucas_signalfd_read(st, e, (int)fd, buf_vaddr, count);
+            if (rc == LUCAS_WAIT4_DEFERRED) return rc;
+            goto out;
+        }
+        case LUCAS_FD_INOTIFY: {
+            extern int64_t lucas_inotify_read(lucas_state_t *, lucas_fd_t *, int, uint64_t, uint64_t);
+            rc = lucas_inotify_read(st, e, (int)fd, buf_vaddr, count);
+            if (rc == LUCAS_WAIT4_DEFERRED) return rc;
+            goto out;
+        }
+        case LUCAS_FD_PIDFD:
+            rc = -(int64_t)LX_EINVAL;   /* un pidfd no se lee (Linux: EINVAL) */
             goto out;
         case LUCAS_FD_STDIO:
             if (fd == 0 || e->is_console_tty) {   /* fd0, or /dev/tty (bash readline) */
@@ -1322,6 +1676,13 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                     if ((size_t)got < want) break;             /* short read · EOF */
                 }
                 rc = (int64_t)total;
+                /* inotify · IN_ACCESS.  Solo si alguien vigila algo: la pregunta es
+                 * 16 bytes por read, el evento recorre las tablas. */
+                if (total > 0 && e->fd_path[0]) {
+                    extern int  lucas_inotify_any(void);
+                    extern void lucas_inotify_accessed(const char *);
+                    if (lucas_inotify_any()) lucas_inotify_accessed(e->fd_path);
+                }
                 goto out;
             }
         case LUCAS_FD_SOCKET:
@@ -1340,12 +1701,18 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 rc = lucas_unix_recv(st, fd, buf_vaddr, count);  /* may park (DEFERRED) */
                 goto out;
             }
-            if (e->tcp_conn != NULL || e->lwip_sess != NULL) {  /*  TCP or lwIP egress (demux) */
+            if (e->tcp_conn != NULL || e->lwip_sess != NULL || e->tcp_gone) {  /*  TCP or lwIP egress (demux) */
                 rc = lucas_tcp_recv(st, fd, buf_vaddr, count);  /* routes to the right stack */
                 goto out;
             }
-            rc = -(int64_t)LX_EBADF;
-            goto out;
+            /* read(2) sobre un socket ES recv(2) sin flags (ver el write). */
+            {
+                extern int64_t lucas_sys_recvfrom(lucas_state_t *, uint64_t, uint64_t,
+                                                  uint64_t, uint64_t, uint64_t, uint64_t);
+                rc = lucas_sys_recvfrom(st, fd, buf_vaddr, count, 0, 0, 0);
+                if (rc == LUCAS_WAIT4_DEFERRED) return rc;   /* park: propagar */
+                goto out;
+            }
         default:
             break;
     }
@@ -1384,10 +1751,15 @@ void lucas_console_resume_parked(void)
                                    unsigned int nfds);
     for (int slot = 0; slot < SOTBOX_MAX_SLOTS; ++slot) {
         lucas_state_t *st = sotbox_get_slot(slot);
-        if (!st) continue;
+        if (!st || st->exited) continue;   /* terminada por ^C: su teardown la barre */
         if (lucas_park_find(st, LUCAS_PARK_CONSOLE) < 0) continue;
         /* Focus: don't wake a non-focused box (the shell parked behind a REPL). */
-        if (g_console_focus_slot >= 0 && slot != g_console_focus_slot) continue;
+        if (g_console_focus_slot >= 0 && slot != g_console_focus_slot) {
+            extern lucas_state_t *sotbox_get_slot(int i);
+            lucas_state_t *fh = sotbox_get_slot(g_console_focus_slot);
+            if (!fh || fh->exited || !tty_bg_reader(fh)) continue;   /* foco de un job de fondo: no cuenta */
+        }
+        if (tty_bg_reader(st)) continue;   /* job en segundo plano: espera su `fg` */
 
         int64_t r;
         if (st->console_wait_kind == LUCAS_CONSOLE_WAIT_POLL) {
@@ -1396,7 +1768,10 @@ void lucas_console_resume_parked(void)
              * so revents is written back; wake with the ready-count.  SSH canary
              * shell (Phase B): an SSH_RING box's readiness is the SHELL_IN ring,
              * not the UART. */
-            if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
+            lucas_tty_strip(st);
+            if (lucas_tty_pending(st)) {
+                /* una linea ya juntada · legible aunque la cola cruda este vacia */
+            } else if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
                 bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
                 if (__atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == *lucas_shell_in_rd_slot(st->ssh_ring_slot) &&
                     !__atomic_load_n(&in->eof, __ATOMIC_ACQUIRE))
@@ -1412,7 +1787,10 @@ void lucas_console_resume_parked(void)
              * console byte is ready.  The initial scan already wrote the result
              * sets EMPTY; the wait is on fd0, so report fd0 readable directly
              * (set bit 0 of rfds; wfds/efds stay empty) + return 1. */
-            if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
+            lucas_tty_strip(st);
+            if (lucas_tty_pending(st)) {
+                /* una linea ya juntada · legible aunque la cola cruda este vacia */
+            } else if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
                 bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
                 if (st->dsr_emit == 0 &&
                     __atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == *lucas_shell_in_rd_slot(st->ssh_ring_slot) &&
@@ -1432,8 +1810,6 @@ void lucas_console_resume_parked(void)
             if (b < 0 && b != LUCAS_CONSOLE_EOF) continue;
             if (b == LUCAS_CONSOLE_EOF) {
                 r = 0;   /* the client closed stdin and the ring is drained: read() = 0 */
-            } else if (b == 0x04 && g_console_focus_slot >= 0 && st->slot_index == g_console_focus_slot) {
-                r = 0;   /* VEOF · Ctrl-D → EOF for the focused REPL (exits it) */
             } else {
                 uint8_t ch = (uint8_t)b;
                 r = (lucas_copy_to_client(st, st->console_buf_vaddr, &ch, 1) == 0)
@@ -1443,11 +1819,11 @@ void lucas_console_resume_parked(void)
 
         {
             int pidx = lucas_park_find(st, LUCAS_PARK_CONSOLE);
-            seL4_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+            sot_cap_t rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
                                          : st->waiting_reply_cap;
             /* El HILO que parkeo, no el principal: lucas_park_resume escribe el
              * retorno en SUS registros. */
-            seL4_CPtr rtcb = (pidx >= 0) ? st->parks[pidx].tcb
+            sot_cap_t rtcb = (pidx >= 0) ? st->parks[pidx].tcb
                            : (st->waiting_parked_tcb ? st->waiting_parked_tcb
                                                      : st->client_tcb);
             SOTOS_ASSERT_CAP_LIVE(st, rcap, "console/resume Send");
@@ -1456,7 +1832,7 @@ void lucas_console_resume_parked(void)
             if (pidx >= 0) lucas_park_clear(st, pidx);
         }
         /* El cslot lo libera lucas_park_clear (owns = 1), DESPUES del Send:
-         * seL4 consume la reply cap al enviar, asi que liberar antes seria
+         * sotKernel consume la reply cap al enviar, asi que liberar antes seria
          * invocar una cap muerta.  Aca solo se baja el marcador compartido. */
         st->waiting_reply_cap      = 0;
         st->waiting_parked_tcb     = 0;
@@ -1476,7 +1852,7 @@ void lucas_console_resume_parked(void)
  * Returns true if it woke a parked reader, false if the sotbox wasn't parked.
  *
  * Mirrors lucas_console_resume_parked's reply path EXACTLY (register-inject +
- * seL4_Send on the SaveCaller'd console_reply_cslot), but instead of delivering
+ * sot_Send on the SaveCaller'd console_reply_cslot), but instead of delivering
  * a byte it returns -EINTR (Linux errno 4 → the syscall returns -4) and does NOT
  * consume any input.  Because that resume path bypasses the fault loop's own
  * post-syscall try_deliver (fault_loop.c:501-504), we MUST call try_deliver here
@@ -1486,26 +1862,39 @@ void lucas_console_resume_parked(void)
  * with rax=-4 — exactly Linux's "handler ran, the interrupted read() returns
  * EINTR" semantics.  Only ever called for the WAIT_READ park (SHELL_WINCH); the
  * normal keystroke read-park/resume path is untouched. */
+static bool console_wake_eintr(lucas_state_t *st, bool any_wait);
 bool lucas_console_wake_parked_eintr(lucas_state_t *st)
 {
+    return console_wake_eintr(st, false);
+}
+/* Para una señal con handler (^C al REPL de python, que espera en select): en
+ * Linux un poll/select interrumpido por un handler tambien vuelve con EINTR. */
+bool lucas_console_wake_any_eintr(lucas_state_t *st)
+{
+    return console_wake_eintr(st, true);
+}
+static bool console_wake_eintr(lucas_state_t *st, bool any_wait)
+{
+    sot_msg_t _m = {0};
     extern int lucas_signals_try_deliver(lucas_state_t *st,
-                                          seL4_UserContext *regs);
+                                          sot_UserContext *regs);
     if (!st || lucas_park_find(st, LUCAS_PARK_CONSOLE) < 0) return false;
     /* Only EINTR a plain read(fd0) park.  A poll-park's contract is a ready-count,
      * not -EINTR; leave it parked (the SIGWINCH still delivers on the next syscall
-     * return through the fault loop). */
-    if (st->console_wait_kind != LUCAS_CONSOLE_WAIT_READ) return false;
+     * return through the fault loop).  `any_wait` (una señal con handler)
+     * despierta tambien poll/select. */
+    if (!any_wait && st->console_wait_kind != LUCAS_CONSOLE_WAIT_READ) return false;
     if (st->waiting_reply_cap == 0) return false;
 
     /* The thread that parked on the read, not the box's main thread.  This
      * path cannot use lucas_park_resume because lucas_signals_try_deliver
      * rewrites `regs` in place between the fixup and the write. */
     int epidx = lucas_park_find(st, LUCAS_PARK_CONSOLE);
-    seL4_CPtr etcb = (epidx >= 0) ? st->parks[epidx].tcb
+    sot_cap_t etcb = (epidx >= 0) ? st->parks[epidx].tcb
                    : (st->waiting_parked_tcb ? st->waiting_parked_tcb
                                              : st->client_tcb);
-    seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(etcb, false, 0, 18, &regs) == 0) {
+    sot_UserContext regs;
+    if (gt_read_regs(etcb, 18, &regs) == 0) {
         regs.rax = (uint64_t)(int64_t)(-4);  /* -EINTR · the interrupted read */
         regs.rip += 2;                       /* advance past the syscall instruction */
         regs.rcx  = regs.rip;
@@ -1517,14 +1906,17 @@ bool lucas_console_wake_parked_eintr(lucas_state_t *st)
         if (st->n_pending > 0) {
             (void)lucas_signals_try_deliver(st, &regs);
         }
-        seL4_TCB_WriteRegisters(etcb, false, 0, 18, &regs);
+        gt_write_regs(etcb, 18, &regs);
     }
     {
         int pidx = lucas_park_find(st, LUCAS_PARK_CONSOLE);
-        seL4_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+        sot_cap_t rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
                                      : st->waiting_reply_cap;
         SOTOS_ASSERT_CAP_LIVE(st, rcap, "console/eintr Send");
-        seL4_Send(rcap, seL4_MessageInfo_new(0, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 0;
+        _m.len = 0;
+        sot_msg_send(rcap, &_m);
         if (pidx >= 0) lucas_park_clear(st, pidx);
     }
     /* El cslot lo libera lucas_park_clear (owns = 1) · igual que en el resume. */
@@ -1533,6 +1925,8 @@ bool lucas_console_wake_parked_eintr(lucas_state_t *st)
     st->console_buf_vaddr      = 0;
     st->console_poll_fds_vaddr = 0;
     st->console_poll_nfds      = 0;
+    st->console_sel_wfds_vaddr = 0;
+    st->console_sel_efds_vaddr = 0;
     st->console_wait_kind      = LUCAS_CONSOLE_WAIT_READ;
     sotbox_set_state(st, SOTBOX_STATE_RUNNING);
     return true;
@@ -1591,11 +1985,17 @@ int lucas_console_winch_foreground(uint32_t session, uint16_t cols, uint16_t row
  * MAYOR que el anterior — con el azar, un open temprano se llevaba el 104 y el
  * dup siguiente contestaba 3.
  *
- * stdio 0/1/2 sigue reservado y no se toca aca. */
+ * Y el mas bajo INCLUYE 0, 1 y 2.  Esto empezaba en 3 ("stdio 0/1/2 sigue reservado"), con lo que el idioma de
+ * arriba no andaba nunca: tras `close(0)` el open devolvia 3.  ash, en un shell NO interactivo, lanza cada trabajo
+ * en segundo plano con `close(0); if (open("/dev/null", O_RDONLY) != 0) error`, asi que todo `cmd &` de un script
+ * o de un `sh -c` moria con «sh: can't open '/dev/null': No error information» (el errno era 0: el open no habia
+ * fallado, solo devolvio otro numero).  Lo encontro la sonda (orphan-survives-owner).  Lo unico que sigue sin
+ * darse es una entrada vieja con is_std y sin kind: esa es la consola, no un hueco.  Los otros asignadores de fds
+ * (socket, eventfd, signalfd, timerfd, inotify, pidfd, memfd, SCM_RIGHTS) tenian el mismo 3 y lo mismo. */
 static int alloc_fd(lucas_state_t *st) {
     const int limit = lucas_fd_limit(st);
-    for (int i = 3; i < limit; ++i)
-        if (st->fds[i].kind == LUCAS_FD_INVALID) return i;
+    for (int i = 0; i < limit; ++i)
+        if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) return i;
     return -1;
 }
 
@@ -2120,6 +2520,38 @@ static int lucas_persona_lib_private(const lucas_state_t *st, char *path, size_t
 
 static const char *g_open_path_override = NULL;
 
+/* El aviso de instalacion de persistencia, compartido: lo da el openat que
+ * abre un camino de persistencia para escribir, y tambien el rename que deja
+ * un archivo en uno (`sed -i ~/.profile` escribe un temporal y lo renombra:
+ * nunca abre el destino, y la instalacion pasaba sin aviso). */
+void lucas_persistence_install_emit(lucas_state_t *st, const char *path,
+                                    const char *via)
+{
+    printf("[lucas] persistence install · path=%s · slot=%d (%s)\n",
+           path, st->slot_index, via);
+    sotos_audit_emit(SOTGUARD_KIND_PERSISTENCE_INSTALL,
+                     (uint32_t)st->slot_index, /*arg0=*/0);
+    /* Y AL STREAM DE ANOMALIAS, que es donde no estaba.
+     *
+     * Este sitio emitia el printf, el AUDIT y el sottrace de abajo, y
+     * ninguno de los tres es el stream que consume el proceso de
+     * anomalias. Medido sobre una sesion de atacante real, el stream
+     * completo era 2x tcp-open, 7x write (todas de .ash_history) y 5x
+     * exec: el unico IOC de la sesion no figuraba, y la sesion se leia
+     * como ruido de shell.
+     *
+     * Va despues del AUDIT a proposito: si el forward falla (no hay EP
+     * de anomalias, o el pid no es de un sotbox) el registro forense ya
+     * quedo hecho. Ver docs/known-gaps.md 9q. */
+    (void)anomaly_forward_sync(st, ANOMALY_EV_PERSISTENCE_INSTALL,
+                               (uint64_t)st->slot_index);
+    /* Surface the persistence attempt as a distinct event so the
+     * operator `watch` monitor flags it (⛔ PERSIST) instead of letting
+     * it read as a generic CYAN "RECON open". */
+    trace_emit_persistence(st->slot_index,
+                           (uint32_t)st->synthetic_pid, path);
+}
+
 int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
                        uint64_t flags, uint64_t mode,
                        uint64_t _a3, uint64_t _a4, uint64_t _a5) {
@@ -2128,6 +2560,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     int slen = lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath));
     if (slen < 0) return -(int64_t)LX_EFAULT;
     char path[LUCAS_PATH_MAX];
+    int created_hint = 0, isdir_hint = 0;                  /* inotify · IN_CREATE / IN_ISDIR */
     if (g_open_path_override) {                            /* openat dir-fd path */
         strncpy(path, g_open_path_override, sizeof(path) - 1);
         path[sizeof(path) - 1] = '\0';
@@ -2227,6 +2660,8 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
         int have = (vm && vm->ops->stat &&
                     vm->ops->stat(vm->backend_state, sfx, &sb) >= 0);
         int isdir = have && (sb.st_mode & LX_S_IFMT) == LX_S_IFDIR;
+        created_hint = (o_creat && !have);
+        isdir_hint   = isdir;
 
         /* O_CREAT|O_EXCL on ANYTHING that already exists is EEXIST, and that
          * is decided before the directory rules: the caller asked to create
@@ -2409,6 +2844,11 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
                    st->synthetic_pid, path);
         } else {
             printf("[lucas] cred-access · pid=%d path=%s\n", st->synthetic_pid, path);
+            /* anomaly-ext lleva su propio stream; el journal que ve el
+             * operador (anomaly-log) es el de orch, y sin esto la lectura
+             * del canario no figuraba ahi. */
+            orch_anomaly_log_append_path((uint32_t)st->synthetic_pid,
+                                         ANOMALY_EV_CRED_ACCESS, path);
             int target = anomaly_forward_sync(st, ANOMALY_EV_CRED_ACCESS, 0);
             if (target > 0) anomaly_apply_reply_tier(st, target);
         }
@@ -2465,29 +2905,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
         if (st->tier == 2 && writeable &&
             sotos_path_is_persistence_sensitive(path)) {
             st->pending_sotfs_hint |= SOTFS_HINT_FUNCTOR_PERSISTENCE;
-            printf("[lucas] persistence install · path=%s · slot=%d (openat)\n",
-                   path, st->slot_index);
-            sotos_audit_emit(SOTGUARD_KIND_PERSISTENCE_INSTALL,
-                             (uint32_t)st->slot_index, /*arg0=*/0);
-            /* Y AL STREAM DE ANOMALIAS, que es donde no estaba.
-             *
-             * Este sitio emitia el printf, el AUDIT y el sottrace de abajo, y
-             * ninguno de los tres es el stream que consume el proceso de
-             * anomalias. Medido sobre una sesion de atacante real, el stream
-             * completo era 2x tcp-open, 7x write (todas de .ash_history) y 5x
-             * exec: el unico IOC de la sesion no figuraba, y la sesion se leia
-             * como ruido de shell.
-             *
-             * Va despues del AUDIT a proposito: si el forward falla (no hay EP
-             * de anomalias, o el pid no es de un sotbox) el registro forense ya
-             * quedo hecho. Ver docs/known-gaps.md 9q. */
-            (void)anomaly_forward_sync(st, ANOMALY_EV_PERSISTENCE_INSTALL,
-                                       (uint64_t)st->slot_index);
-            /* Surface the persistence attempt as a distinct event so the
-             * operator `watch` monitor flags it (⛔ PERSIST) instead of letting
-             * it read as a generic CYAN "RECON open". */
-            trace_emit_persistence(st->slot_index,
-                                   (uint32_t)st->synthetic_pid, path);
+            lucas_persistence_install_emit(st, path, "openat");
         }
         /* P4 Task 7 · apk DB write → PACKAGE_INSTALL IOC.
          * Fires for /lib/apk/db/installed* and /etc/apk/world only.
@@ -2568,6 +2986,8 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     st->fds[fd].fd_path[sizeof(st->fds[fd].fd_path) - 1] = '\0';
     LUCAS_FS_TRACE("open path=%s flags=0x%lx -> fd=%d", path,
                    (unsigned long)flags, fd);
+    { extern void lucas_inotify_opened(const char *, int, int);
+      lucas_inotify_opened(path, created_hint, isdir_hint); }
     return (int64_t)fd;
 }
 
@@ -2622,6 +3042,10 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
              * inode is still resolvable. */
             { int rli = reclock_inode_of(st, fd);
               if (rli >= 0) lucas_reclock_release_inode(st->synthetic_pid, rli); }
+            if (e->fd_path[0]) {
+                extern void lucas_inotify_closed(const char *, int);
+                lucas_inotify_closed(e->fd_path, (e->flags & 3) != 0);
+            }
             /* N3/D3 · a lazy file-backed mmap region pinned this fd's VFS
              * handle; lazy faults read through it AFTER the guest closes the
              * .so fd.  Skip op_close so the backend handle stays alive (the
@@ -2641,6 +3065,22 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
             /* OBSD- OMALLOC · junk on free. */
             memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return (int64_t)rc;
+        case LUCAS_FD_TIMERFD: {
+            extern void lucas_timerfd_close(lucas_state_t *, lucas_fd_t *, int);
+            lucas_timerfd_close(st, e, (int)fd);
+            lucas_fd_release_cursor(st, e);
+            memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
+            return 0;
+        }
+        case LUCAS_FD_INOTIFY: {
+            extern void lucas_inotify_close(lucas_state_t *, lucas_fd_t *, int);
+            lucas_inotify_close(st, e, (int)fd);
+            lucas_fd_release_cursor(st, e);
+            memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
+            return 0;
+        }
+        case LUCAS_FD_SIGNALFD:
+        case LUCAS_FD_PIDFD:
         case LUCAS_FD_EVENTFD:
             /* An eventfd has no backend handle, so it must be closed HERE: the
              * fall-through below ends in `if (!e->mount) return -EBADF`, and a
@@ -2749,32 +3189,18 @@ static int     g_doom_probe_done = 0;
 uint8_t g_rd_bounce[4096];
 
 /* ROUND 11 · reliable client-frame read (no dup_and_map window): cnode_copy the
- * frame cap → sel4utils_map_page to a fresh bumped orch vaddr (allocates PTs) →
+ * frame cap → sotutils_map_page to a fresh bumped orch vaddr (allocates PTs) →
  * read → explicit unmap. Ground truth, unlike copy_from_client. -1 on failure. */
 int lucas_reliable_read(lucas_state_t *st, uintptr_t vaddr, void *buf, size_t n) {
     uintptr_t base = vaddr & ~0xFFFUL; size_t off = (size_t)(vaddr - base);
     if (off + n > 4096) n = 4096 - off;
-    seL4_CPtr fc = vspace_get_cap(&st->client_vspace_abs, (void *)base);
+    sot_cap_t fc = gm_frame(st, (uintptr_t)((void *)base));
     if (!fc) return -1;
-    cspacepath_t src, dst;
-    vka_cspace_make_path(st->vka, fc, &src);
-    if (vka_cspace_alloc_path(st->vka, &dst) != 0) return -1;
-    int rc = -1;
-    if (seL4_CNode_Copy(dst.root, dst.capPtr, dst.capDepth,
-                        src.root, src.capPtr, src.capDepth, seL4_AllRights) == seL4_NoError) {
-        static uintptr_t va_bump = 0x2E000000UL;
-        if (va_bump > 0x2FE00000UL) va_bump = 0x2E000000UL;   /* bounded window */
-        void *va = (void *)va_bump; va_bump += 0x10000;
-        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int np = VSPACE_MAP_PAGING_OBJECTS;
-        if (sel4utils_map_page(st->vka, SEL4UTILS_PD_SLOT, dst.capPtr, va,
-                               seL4_AllRights, 1, paging, &np) == 0) {
-            memcpy(buf, (uint8_t *)va + off, n); rc = 0;
-            seL4_X86_Page_Unmap(dst.capPtr);
-        }
-        seL4_CNode_Delete(dst.root, dst.capPtr, dst.capDepth);
-    }
-    vka_cspace_free(st->vka, dst.capPtr);
-    return rc;
+    void *p = gm_peek_ro(st, fc);              /* the frame, mapped into orch for the duration of the read */
+    if (!p) return -1;
+    memcpy(buf, (uint8_t *)p + off, n);
+    gm_unpeek(st, p);
+    return 0;
 }
 
 /* ROUND 10 · ANOMALY TEST. Write a unique marker into the orch staging buffer
@@ -2796,28 +3222,14 @@ void lucas_doom_sentinel_probe(const char *tag) {
 
     /* (2) reliable read: copy cap376, map to a dedicated fresh vaddr, read, unmap. */
     uint8_t b[8] = {0}; int rc_b = -1; uint64_t pa = 0;
-    seL4_CPtr fc = vspace_get_cap(&g_doom_st->client_vspace_abs, (void *)0x54b000UL);
+    sot_cap_t fc = gm_frame(g_doom_st, (uintptr_t)((void *)0x54b000UL));
     if (fc) {
-        seL4_X86_Page_GetAddress_t r = seL4_X86_Page_GetAddress(fc);
+        gm_paddr_t r = gm_paddr(fc);
         if (!r.error) pa = (uint64_t)r.paddr;
-        cspacepath_t src, dst;
-        vka_cspace_make_path(g_doom_st->vka, fc, &src);
-        if (vka_cspace_alloc_path(g_doom_st->vka, &dst) == 0) {
-            if (seL4_CNode_Copy(dst.root, dst.capPtr, dst.capDepth,
-                                src.root, src.capPtr, src.capDepth, seL4_AllRights) == seL4_NoError) {
-                /* fresh vaddr per call (avoids PT-reuse conflict); sel4utils_map_page
-                 * allocates the intermediate page tables, then explicit unmap flushes. */
-                static uintptr_t va_bump = 0x2E000000UL;
-                void *va = (void *)va_bump; va_bump += 0x10000;
-                vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int np = VSPACE_MAP_PAGING_OBJECTS;
-                if (sel4utils_map_page(g_doom_st->vka, SEL4UTILS_PD_SLOT, dst.capPtr, va,
-                                       seL4_AllRights, 1, paging, &np) == 0) {
-                    memcpy(b, va, 8); rc_b = 0;
-                    seL4_X86_Page_Unmap(dst.capPtr);   /* flush this mapping */
-                }
-                seL4_CNode_Delete(dst.root, dst.capPtr, dst.capDepth);
-            }
-            vka_cspace_free(g_doom_st->vka, dst.capPtr);
+        void *pv = gm_peek(g_doom_st, fc);
+        if (pv) {
+            memcpy(b, pv, 8); rc_b = 0;
+            gm_unpeek(g_doom_st, pv);
         }
     }
     int hit_a = (rc_a==0 && memcmp(a, SENT, 8)==0);
@@ -2841,9 +3253,9 @@ int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr, void *dst_
  * to, so we can tell a real physical change of 0x3158000 from a stale-window
  * read or an abs-view↔real-PTE divergence. */
 static void doom_trip_report(const char *tag, const uint8_t *cur) {
-    seL4_CPtr c = vspace_get_cap(&g_doom_st->client_vspace_abs, (void *)0x54b000UL);
+    sot_cap_t c = gm_frame(g_doom_st, (uintptr_t)((void *)0x54b000UL));
     uint64_t pa = 0;
-    if (c) { seL4_X86_Page_GetAddress_t r = seL4_X86_Page_GetAddress(c);
+    if (c) { gm_paddr_t r = gm_paddr(c);
              if (!r.error) pa = (uint64_t)r.paddr; }
     printf("[doom-dbg] PROBE-TRIP tag=%s · abs-view 0x54b000 → cap=%lu paddr=0x%lx · bytes %02x %02x %02x %02x %02x %02x %02x %02x\n",
            tag, (unsigned long)c, (unsigned long)pa,
@@ -2871,9 +3283,9 @@ void lucas_doom_probe_sys(unsigned long sysno, int pid) {
         doom_trip_report(t, cur);
     }
 }
-void lucas_doom_watch_frame(seL4_CPtr frame, uintptr_t client_vaddr, const char *tag) {
+void lucas_doom_watch_frame(sot_cap_t frame, uintptr_t client_vaddr, const char *tag) {
     if (!g_doom_wp_on || !frame) return;
-    seL4_X86_Page_GetAddress_t r = seL4_X86_Page_GetAddress(frame);
+    gm_paddr_t r = gm_paddr(frame);
     if (!r.error && (uint64_t)r.paddr == g_doom_watch_pa)
         printf("[doom-dbg] CLOBBER %s WRITE client_vaddr=0x%lx paddr=0x%lx (==text) frame=%lu\n",
                tag, (unsigned long)client_vaddr, (unsigned long)r.paddr,
@@ -2906,13 +3318,12 @@ int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
         size_t off = (size_t)(addr - page_base);
         size_t in_page = 4096 - off;
         if (in_page > size - copied) in_page = size - copied;
-        seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)page_base));
         if (!frame) return -1;
-        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                             frame, seL4_PageBits);
+        void *local = gm_peek_ro(st, frame);
         if (!local) return -1;
         memcpy(dst + copied, (const uint8_t *)local + off, in_page);
-        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+        gm_unpeek(st, local);
         copied += in_page;
     }
     return 0;
@@ -2932,8 +3343,22 @@ int lucas_client_page_denied(const lucas_state_t *st, uintptr_t page_base) {
     return 0;
 }
 
-int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
-                         const void *src_buf, size_t size) {
+/* ¿Esta pagina es una cap derivada sin escritura en el espacio del cliente?  Es el
+ * texto que fork le comparte al hijo (gm_share_page_ro).  gm_peek la pide con
+ * escritura y el kernel no la amplia, asi que la copia ya fallaba; esto lo dice
+ * antes de intentarlo y sin depender de eso. */
+static int client_page_rocap(const lucas_state_t *st, uintptr_t page_base)
+{
+    return st->ro_shared_hi > st->ro_shared_lo &&
+           page_base >= st->ro_shared_lo && page_base < st->ro_shared_hi;
+}
+
+/* Copia interna del orch (rellenos con ceros, resiembra de mapeos de archivo,
+ * reparacion de texto): escribe aunque el INVITADO no pueda, como un kernel
+ * que llena sus propias paginas.  Lo unico que no hace es escribir donde la
+ * cap no lo permite.  Las syscalls usan lucas_copy_to_client. */
+int lucas_copy_to_client_raw(lucas_state_t *st, uintptr_t client_vaddr,
+                             const void *src_buf, size_t size) {
     const uint8_t *src = src_buf;
     size_t copied = 0;
     while (copied < size) {
@@ -2943,20 +3368,44 @@ int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
          * here onto -EFAULT, which is what Linux returns for a write into an
          * unwritable page — and is what lets a guard page do its job. */
         if (lucas_client_page_denied(st, page_base)) return -1;
+        if (client_page_rocap(st, page_base)) return -1;
         size_t off = (size_t)(addr - page_base);
         size_t in_page = 4096 - off;
         if (in_page > size - copied) in_page = size - copied;
-        seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)page_base));
         if (!frame) return -1;
         lucas_doom_watch_frame(frame, addr, "copy_to_client");
-        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                             frame, seL4_PageBits);
+        void *local = gm_peek(st, frame);
         if (!local) return -1;
         memcpy((uint8_t *)local + off, src + copied, in_page);
-        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+        gm_unpeek(st, local);
         copied += in_page;
     }
     return 0;
+}
+
+/* Lo que una SYSCALL escribe en la memoria del invitado: ademas de lo de arriba,
+ * EFAULT sobre el texto y los datos de solo lectura de la imagen
+ * [img_lo, img_rw_lo), como copy_to_user en Linux.  Antes orch escribia ahi sin
+ * fallar (el frame del dueño tiene todos los derechos): read(fd, main, n)
+ * pisaba el codigo del propio proceso.  Una pagina de ese tramo que el invitado
+ * hizo escribible con mprotect (un empaquetador que descomprime sobre su propio
+ * texto) se escribe, como en Linux: lo que cuenta es el permiso del mapeo. */
+int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
+                         const void *src_buf, size_t size) {
+    if (size == 0) return 0;
+    const uintptr_t end = client_vaddr + size - 1;
+    if (end < client_vaddr) return -1;                 /* da la vuelta: no es una direccion de usuario */
+    /* Por bytes, no por paginas redondeadas: read(fd, main + 1, 4) tambien cae adentro. */
+    if (st->img_rw_lo > st->img_lo && client_vaddr < st->img_rw_lo && end >= st->img_lo) {
+        uintptr_t p = (client_vaddr > st->img_lo ? client_vaddr : st->img_lo) & ~0xFFFUL;
+        const uintptr_t hi = end < st->img_rw_lo ? end : st->img_rw_lo - 1;
+        for (; p <= hi; p += 4096) {
+            const struct sot_pg *pg = sot_space_find(gm_g(st)->space, p);
+            if (!pg || !(pg->rights & SOT_W)) return -1;
+        }
+    }
+    return lucas_copy_to_client_raw(st, client_vaddr, src_buf, size);
 }
 
 /* creat(path, mode) · the legacy create syscall (85) · GNU tar creates its
@@ -3297,6 +3746,10 @@ int64_t lucas_fstat_fill(lucas_state_t *st, uint64_t fd, struct lx_stat *out) {
     if (fd >= LUCAS_MAX_FDS) { rc = -(int64_t)LX_EBADF; goto out; }
     lucas_fd_t *e = &st->fds[fd];
     switch (e->kind) {
+        case LUCAS_FD_TIMERFD:
+        case LUCAS_FD_SIGNALFD:
+        case LUCAS_FD_INOTIFY:
+        case LUCAS_FD_PIDFD:
         case LUCAS_FD_EVENTFD:
             /* Linux backs an eventfd with an anonymous inode, and fstat on it
              * SUCCEEDS — that is half of what makes O_PATH and eventfd usable
@@ -3718,7 +4171,8 @@ int64_t lucas_sys_lseek(lucas_state_t *st, uint64_t fd, uint64_t offset,
     if (e->kind == LUCAS_FD_INVALID && !e->mount && !e->is_std)
         return -(int64_t)LX_EBADF;
     if (e->kind == LUCAS_FD_STDIO   || e->is_std)     return -(int64_t)29; /* -ESPIPE */
-    if (e->kind == LUCAS_FD_EVENTFD) return -(int64_t)LX_ESPIPE;
+    if (e->kind == LUCAS_FD_EVENTFD || e->kind == LUCAS_FD_TIMERFD || e->kind == LUCAS_FD_SIGNALFD ||
+        e->kind == LUCAS_FD_INOTIFY || e->kind == LUCAS_FD_PIDFD) return -(int64_t)LX_ESPIPE;
     if (e->kind == LUCAS_FD_PIPE_READ || e->kind == LUCAS_FD_PIPE_WRITE)
         return -(int64_t)29;  /* -ESPIPE */
     int64_t new_cursor;
@@ -3929,14 +4383,15 @@ static size_t emit_mount_children(lucas_state_t *st, lucas_fd_t *e,
                 ++idx; continue;
             }
         }
-        /* tipo: el que declara el propio montaje sobre su raiz */
+        /* tipo: el que declara el propio montaje sobre su raiz.  Un montaje cuya raiz NO se puede
+         * stat-ear es un PREFIJO de ruteo, no un nombre (el de las pty, "/dev/p", cubre /dev/ptmx y
+         * /dev/pts/N): no se lista.  Se listaba, y `ls /dev` decia "ls: /dev/p: No such file" (medido). */
         uint8_t dt = LX_DT_REG;
         {
             struct lx_stat sb;
             memset(&sb, 0, sizeof(sb));
-            if (mp->ops && mp->ops->stat && mp->ops->stat(mp->backend_state, "/", &sb) >= 0 &&
-                (sb.st_mode & LX_S_IFMT) == LX_S_IFDIR)
-                dt = LX_DT_DIR;
+            if (!mp->ops || !mp->ops->stat || mp->ops->stat(mp->backend_state, "/", &sb) < 0) { ++idx; continue; }
+            if ((sb.st_mode & LX_S_IFMT) == LX_S_IFDIR) dt = LX_DT_DIR;
         }
         size_t nlen = strlen(nm);
         size_t reclen = (19 + nlen + 1 + 7) & ~(size_t)7;
@@ -4530,6 +4985,7 @@ int64_t lucas_sys_unlink(lucas_state_t *st, uint64_t path_vaddr,
     int rc = m->ops->unlink(m->backend_state, suffix);
     lucas_set_current_caller(NULL);
     if (rc != 0) return (int64_t)rc;
+    { extern void lucas_inotify_deleted(const char *, int); lucas_inotify_deleted(path, 0); }
     /* Spec B · unlink suspicion.  Forward EV_UNLINK with bit0 set when
      * the deleted path is credential/canary (weighs higher · mass-delete
      * of decoys is a strong ransomware tell).  Burst escalation is
@@ -4668,6 +5124,7 @@ int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vadd
         lucas_set_current_caller(st);
         int rc = m->ops->rmdir(m->backend_state, suffix);
         lucas_set_current_caller(NULL);
+        if (rc == 0) { extern void lucas_inotify_deleted(const char *, int); lucas_inotify_deleted(path, 1); }
         return (rc == 0) ? 0 : (int64_t)rc;
     }
     printf("[vfs] unlinkat %s\n", path);
@@ -4676,6 +5133,7 @@ int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vadd
     int rc = m->ops->unlink(m->backend_state, suffix);
     lucas_set_current_caller(NULL);
     if (rc != 0) return (int64_t)rc;
+    { extern void lucas_inotify_deleted(const char *, int); lucas_inotify_deleted(path, 0); }
     /* Spec B · unlink suspicion.  Forward EV_UNLINK with bit0 set when
      * the deleted path is credential/canary (weighs higher · mass-delete
      * of decoys is a strong ransomware tell).  Burst escalation is
@@ -4709,7 +5167,8 @@ int64_t lucas_sys_pread64(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
      * blocking recv, which parked forever on a socketpair with nothing in it.
      * That one call hung the whole suite — Pread64TestNoTempFile.CantReadSocketPair
      * is 387 cases in, and everything after it never ran. */
-    if (e->kind == LUCAS_FD_EVENTFD    ||
+    if (e->kind == LUCAS_FD_EVENTFD    || e->kind == LUCAS_FD_TIMERFD || e->kind == LUCAS_FD_SIGNALFD ||
+        e->kind == LUCAS_FD_INOTIFY    || e->kind == LUCAS_FD_PIDFD   ||
         e->kind == LUCAS_FD_SOCKET     ||
         e->kind == LUCAS_FD_PIPE_READ  ||
         e->kind == LUCAS_FD_PIPE_WRITE ||
@@ -4721,8 +5180,11 @@ int64_t lucas_sys_pread64(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     int64_t saved = *curp;
     *curp = (int64_t)offset;
     int64_t n = lucas_sys_read(st, fd, buf_vaddr, count, 0, 0, 0);
-    /* Restore cursor only if read failed (on success cursor already advanced). */
-    if (n < 0) *curp = saved;
+    /* pread NO mueve el offset del descriptor (POSIX), ni en exito ni en error.
+     * Lo dejaba avanzado al tener exito, asi que un readv posterior leia desde
+     * donde el pread termino: medido contra Linux con abi_probe (preadv2-sync,
+     * r_cursor=0 donde Linux da 5). */
+    *curp = saved;
     return n;
 }
 
@@ -4743,7 +5205,8 @@ int64_t lucas_sys_pwrite64(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     if (fd_is_opath(e))              return -(int64_t)LX_EBADF;
     /* Same rule as pread: no seekable offset, no positional I/O.
      * (gVisor: WriteTest.PwriteToPipe.) */
-    if (e->kind == LUCAS_FD_EVENTFD    ||
+    if (e->kind == LUCAS_FD_EVENTFD    || e->kind == LUCAS_FD_TIMERFD || e->kind == LUCAS_FD_SIGNALFD ||
+        e->kind == LUCAS_FD_INOTIFY    || e->kind == LUCAS_FD_PIDFD   ||
         e->kind == LUCAS_FD_SOCKET     ||
         e->kind == LUCAS_FD_PIPE_READ  ||
         e->kind == LUCAS_FD_PIPE_WRITE ||
@@ -5007,6 +5470,9 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
                 lucas_pipe_add_reader(src->pipe);
             } else if (src->kind == LUCAS_FD_PIPE_WRITE && src->pipe) {
                 lucas_pipe_add_writer(src->pipe);
+            } else if (src->kind == LUCAS_FD_SOCKET) {
+                extern void lucas_socket_addref(lucas_fd_t *);
+                lucas_socket_addref(dst);            /* el socket se cuenta como un pipe (ver dup2) */
             } else if (src->kind == LUCAS_FD_VFS && src->mount &&
                        src->mount->ops->dup_handle && src->handle) {
                 /* Give the dup its OWN backend handle (same open file) so closing
@@ -5288,7 +5754,16 @@ int64_t lucas_sys_writev(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
                                    &iov, sizeof(iov)) != 0)
             return (total > 0) ? total : -(int64_t)LX_EFAULT;
         if (iov.iov_len == 0) continue;
-        int64_t n = lucas_sys_write(st, fd, iov.iov_base, iov.iov_len, 0, 0, 0);
+        /* Igual que readv: con bytes ya escritos, un iovec que se estacionaria
+         * (canal lleno) devuelve EAGAIN y writev entrega lo que ya escribio. */
+        int64_t n;
+        if (total > 0 && fd < LUCAS_MAX_FDS && !(st->fds[fd].flags & 0x800)) {
+            st->fds[fd].flags |= 0x800;
+            n = lucas_sys_write(st, fd, iov.iov_base, iov.iov_len, 0, 0, 0);
+            st->fds[fd].flags &= ~0x800;
+        } else {
+            n = lucas_sys_write(st, fd, iov.iov_base, iov.iov_len, 0, 0, 0);
+        }
         if (n < 0) return (total > 0) ? total : n;   /* partial → return so far */
         total += n;
         if ((uint64_t)n < iov.iov_len) break;          /* short write · stop */
@@ -5326,7 +5801,19 @@ int64_t lucas_sys_readv(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
                                    &iov, sizeof(iov)) != 0)
             return (total > 0) ? total : -(int64_t)LX_EFAULT;
         if (iov.iov_len == 0) continue;
-        int64_t n = lucas_sys_read(st, fd, iov.iov_base, iov.iov_len, 0, 0, 0);
+        /* Con datos ya leidos, los iovecs siguientes NO pueden estacionarse:
+         * un read que se estaciona guarda el reply y la respuesta de este readv
+         * (con `total`) ya no llega a nadie; mas tarde la reanudacion contesta
+         * con la cuenta de un solo iovec.  Linux devuelve lo que ya habia: se
+         * leen como no bloqueantes y un EAGAIN corta el bucle. */
+        int64_t n;
+        if (total > 0 && fd < LUCAS_MAX_FDS && !(st->fds[fd].flags & 0x800)) {
+            st->fds[fd].flags |= 0x800;
+            n = lucas_sys_read(st, fd, iov.iov_base, iov.iov_len, 0, 0, 0);
+            st->fds[fd].flags &= ~0x800;
+        } else {
+            n = lucas_sys_read(st, fd, iov.iov_base, iov.iov_len, 0, 0, 0);
+        }
         if (n < 0) return (total > 0) ? total : n;
         total += n;
         if ((uint64_t)n < iov.iov_len) break;          /* short read (EOF) · stop */
@@ -5473,6 +5960,10 @@ int64_t lucas_sys_pipe2(lucas_state_t *st, uint64_t fds_vaddr,
 
 /* Close fd entry · helper for dup2 (which must close newfd if open). */
 static void close_fd_entry(lucas_state_t *st, lucas_fd_t *e) {
+    if (e->kind == LUCAS_FD_TIMERFD) {        /* el objeto global se suelta si nadie mas lo nombra · ANTES de soltar el cursor que lo nombra */
+        extern void lucas_timerfd_close(lucas_state_t *, lucas_fd_t *, int);
+        lucas_timerfd_close(st, e, (int)(e - st->fds));
+    }
     /* Release the open file description BEFORE the memset below: that memset
      * clears ofd1, so without this the reference is leaked and the description
      * table fills up over a long-running process. */
@@ -5489,6 +5980,18 @@ static void close_fd_entry(lucas_state_t *st, lucas_fd_t *e) {
                 e->mount->ops->close(e->mount->backend_state, e->handle);
             }
             break;
+        case LUCAS_FD_SOCKET: {
+            /* Lo mismo que close(): un proceso que termina sin cerrar sus sockets
+             * (exit, return de main) dejaba la conexion TCP abierta, el listener
+             * de loopback ocupado y al par esperando un EOF que no llegaba —
+             * openssl, hijo de `wget https://`, salia y wget quedaba colgado. */
+            extern void lucas_socket_close_conn(lucas_state_t *, uint64_t);
+            extern void lucas_unix_close_fd(lucas_state_t *, int);
+            int fdi = (int)(e - st->fds);
+            lucas_socket_close_conn(st, (uint64_t)fdi);
+            lucas_unix_close_fd(st, fdi);
+            break;
+        }
         default:
             break;
     }
@@ -5543,16 +6046,12 @@ int64_t lucas_sys_dup2(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
         lucas_pipe_add_reader(src->pipe);
     } else if (src->kind == LUCAS_FD_PIPE_WRITE && src->pipe) {
         lucas_pipe_add_writer(src->pipe);
-    } else if (src->kind == LUCAS_FD_SOCKET && src->unix_chan_idx1) {
-        /* A socketpair channel end (busybox wget's https path: dup2(sp,0)→dup2(0,1)
-         * then close the original) is refcounted exactly like a pipe.  A plain
-         * struct-copy ALIASES the end without bumping the channel refcount → when
-         * the caller closes oldfd the refcount drops while newfd still holds the
-         * end; the peer's last close then takes it to 0 and the channel is marked
-         * closed prematurely → the still-open holder gets EPIPE ("Broken pipe").
-         * Bump the inherited end's refcount, mirroring lucas_unix_inherit_fd. */
-        extern void lucas_unix_inherit_fd(lucas_state_t *, int);
-        lucas_unix_inherit_fd(st, (int)newfd);
+    } else if (src->kind == LUCAS_FD_SOCKET) {
+        /* Un socket se cuenta como un pipe: la conexion TCP (`nc -e` hace dup2(sock,
+         * 0/1/2) y close(sock) antes del exec, y sin la cuenta ese close mandaba el
+         * FIN), el canal AF_UNIX y el listener (handlers_net.c, lucas_socket_addref). */
+        extern void lucas_socket_addref(lucas_fd_t *);
+        lucas_socket_addref(dst);
     } else if (src->kind == LUCAS_FD_VFS && src->mount &&
                src->mount->ops->dup_handle && src->handle) {
         /* A VFS fd carries a backend handle whose lifetime is the fd's.  A plain
@@ -5645,8 +6144,8 @@ int64_t lucas_sys_fchmod(lucas_state_t *st, uint64_t a0, uint64_t a1,
         printf("[lucas] fchmod fd=%d (O_PATH) → EBADF\n", fd);
         return -(int64_t)LX_EBADF;
     }
-    { extern int lucas_sotfs_chmod(const char *p, uint32_t m);
-      int rc = lucas_sotfs_chmod(st->fds[fd].fd_path, (uint32_t)mode);
+    { extern int lucas_chmod_persist(lucas_state_t *st, const char *path, uint32_t mode);
+      int rc = lucas_chmod_persist(st, st->fds[fd].fd_path, (uint32_t)mode);
       printf("[lucas] fchmod fd=%d %s mode=0%o rc=%d\n",
              fd, st->fds[fd].fd_path, mode, rc);
       /* A path outside the sotfs graph (persona/read-only layers) stays a
@@ -5658,12 +6157,16 @@ int64_t lucas_sys_fchmod(lucas_state_t *st, uint64_t a0, uint64_t a1,
 
 int64_t lucas_sys_fchown(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t a2,
                           uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a3; (void)_a4; (void)_a5;
     int fd = (int)a0;
     unsigned int uid = (unsigned int)a1;
     unsigned int gid = (unsigned int)a2;
+    if (fd < 0 || fd >= LUCAS_MAX_FDS || (st->fds[fd].kind == LUCAS_FD_INVALID && !st->fds[fd].is_std))
+        return -(int64_t)LX_EBADF;
     printf("[lucas] fchown fd=%d uid=%u gid=%u (no-op · sotFS doesn't track owners)\n",
            fd, uid, gid);
+    /* inotify · IN_ATTRIB: el dueño no se guarda, pero el aviso de que alguien lo toco si sale */
+    if (st->fds[fd].fd_path[0]) { extern void lucas_inotify_attrib(const char *); lucas_inotify_attrib(st->fds[fd].fd_path); }
     return 0;  /* accept silently · let tar proceed */
 }
 
@@ -5677,12 +6180,20 @@ int64_t lucas_sys_utimensat(lucas_state_t *st, uint64_t a0, uint64_t a1,
      * ones that were never there, so stat said -ENOENT and utimensat said fine
      * about the same path.  sotFS still does not track timestamps and the call
      * is still a no-op; it is the ERRNO that was wrong. */
+    char ipath[LUCAS_PATH_MAX]; ipath[0] = '\0';            /* inotify · IN_ATTRIB sobre la ruta tocada */
     if (a1) {
         int64_t ex = lucas_path_exists_at(st, (int64_t)dirfd, a1);
         if (ex < 0) return ex;
+        extern int64_t u7_resolve_at(lucas_state_t *, int64_t, const char *, char *, size_t);
+        char raw[LUCAS_PATH_MAX];
+        if (lucas_copy_cstr_from_client(st, (uintptr_t)a1, raw, sizeof raw) >= 0 && raw[0] &&
+            u7_resolve_at(st, (int64_t)dirfd, raw, ipath, sizeof ipath) < 0) ipath[0] = '\0';
+    } else if (dirfd >= 0 && dirfd < LUCAS_MAX_FDS && st->fds[dirfd].fd_path[0]) {
+        snprintf(ipath, sizeof ipath, "%s", st->fds[dirfd].fd_path);
     }
     printf("[lucas] utimensat dirfd=%d path_vaddr=0x%lx flags=0x%lx (no-op · sotFS doesn't track timestamps)\n",
            dirfd, (unsigned long)a1, (unsigned long)a3);
+    if (ipath[0]) { extern void lucas_inotify_attrib(const char *); lucas_inotify_attrib(ipath); }
     return 0;  /* accept · let tar proceed */
 }
 
@@ -5722,4 +6233,18 @@ void lucas_shell_in_publish(unsigned slot)
 {
     if (slot >= BYTEPIPE_SHELL_SLOTS) slot = 0;
     bytepipe_publish_peer_rd((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(slot), g_shell_in_rd[slot]);
+}
+
+
+/* Modo (st_mode) de una ruta absoluta, por el VFS · inotify_add_watch lo usa para
+ * exigir que la ruta exista y para IN_ONLYDIR.  0 si existe, -1 si no. */
+int lucas_path_stat_mode(lucas_state_t *st, const char *path, uint32_t *mode_out)
+{
+    const char *sfx = NULL;
+    const vfs_mount_t *vm = vfs_resolve(st, path, &sfx);
+    struct lx_stat sb;
+    memset(&sb, 0, sizeof(sb));
+    if (!vm || !vm->ops->stat || vm->ops->stat(vm->backend_state, sfx, &sb) < 0) return -1;
+    if (mode_out) *mode_out = (uint32_t)sb.st_mode;
+    return 0;
 }

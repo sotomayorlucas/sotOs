@@ -29,7 +29,7 @@ contraejemplo. Un invariante vacío también se verifica; esto es lo que
 distingue "verificado" de "no encontró nada".
 
 Tiene espejo ejecutable en `include/orch/cap_invariants.h`: los mismos
-invariantes como chequeos en `orch`, pegados al `seL4_Send` que vigilan. Ver
+invariantes como chequeos en `orch`, pegados al `sot_Send` que vigilan. Ver
 `formal/tla/TLC-STATUS.md` para qué se verifica y qué no.
 
 `ThreadFacts.tla` modela la **familia** de defectos en vez de un subsistema: el

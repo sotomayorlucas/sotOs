@@ -12,13 +12,13 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <sel4/sel4.h>
+#include <sot/types.h>
 #include "../../src/lucas/state.h"   /* gets lucas_state_t */
 #include <orch/proto.h>              /* gets orch_status_entry_t for L4 */
 
 typedef lucas_state_t sotbox_t;
 
-#define SOTBOX_MAX_SLOTS 8
+#define SOTBOX_MAX_SLOTS 16   /* procesos por VM · cada uno una arena (bootstrap.c) y un lucas_state_t (~670 KB) */
 
 typedef struct sotbox_table {
     sotbox_t slots[SOTBOX_MAX_SLOTS];
@@ -28,11 +28,11 @@ typedef struct sotbox_table {
 /* L3a-T7: slot allocator + lookup-by-badge (implemented in sotbox_table.c). */
 int             sotbox_alloc_slot(lucas_state_t *st);
 void            sotbox_free_slot(int slot);
-lucas_state_t  *sotbox_lookup_by_badge(seL4_Word badge);
+lucas_state_t  *sotbox_lookup_by_badge(sot_word_t badge);
 
 /* P2a · zero-leak teardown.  Manually reclaim all of a reaped sotbox's owned
  * seL4 objects (vspace + TCB + CNode + IPC frame + badged fault-EP cslot) so
- * the allocman pool returns to baseline.  No-op unless st->seL4_objects_owned.
+ * the allocman pool returns to baseline.  No-op unless st->sot_objects_owned.
  * Called from orch_fault_loop immediately before sotbox_free_slot at reap. */
 void            sotbox_destroy(int slot);
 void            sotbox_drop_waiting_reply_cap(lucas_state_t *st);
@@ -51,15 +51,15 @@ uint64_t        sotbox_zombies_evicted(void);
 void            sotbox_reaper_selftest(void);
 
 /* L3b-T1: shared fault EP singleton (implemented in sotbox_table.c). */
-void            orch_set_fault_ep(seL4_CPtr ep);
-seL4_CPtr       orch_get_fault_ep(void);
+void            orch_set_fault_ep(sot_cap_t ep);
+sot_cap_t       orch_get_fault_ep(void);
 
 /* L3b-T1: count of live sotBoxes (for orch_fault_loop termination). */
 int             sotbox_alive_count(void);
 
 /* L3b-T1: orchestrator's shared-EP fault loop (implemented in orch/fault_loop.c).
  * Blocks until all sotBoxes have exited. */
-void            orch_fault_loop(seL4_CPtr shared_ep);
+void            orch_fault_loop(sot_cap_t shared_ep);
 
 /* SESSION OWNER · arm the NEXT orch_fault_loop to end when `pid` exits, reaping
  * whatever the session left resident, instead of waiting for alive_count==0.

@@ -102,7 +102,7 @@ for key in "${!LOGS[@]}"; do
     flood=$(LC_ALL=C grep -ac 'DNS_INSTALL domain= rc' "$f" 2>/dev/null)   # EMPTY domain = the synth flood
     if [ "${n:-0}" -eq 0 ] && [ "${flood:-0}" -lt 20 ]; then
         # A zero from grep is not yet an absence.  Every component formats to the
-        # UART one seL4_DebugPutChar at a time, so another writer can land inside
+        # UART one sot_DebugPutChar at a time, so another writer can land inside
         # a line and tear it -- a fault string would then be PRESENT yet
         # unfindable, and this scan would call that clean.  Prove it instead: the
         # string is absent only if no line holds it AND no tear could carry it.

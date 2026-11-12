@@ -1,0 +1,33 @@
+title: sotOs - el atacante intenta salir de la sesion (conexion saliente)
+id: ad8c0128-9e63-47fc-9731-687d01185c38
+status: experimental
+description: >
+    Dentro de una sesion de atacante (conn_id distinto de 0) se abrio una conexion SALIENTE a un destino que no es un resolvedor DNS: un atacante bajando una carga util o llamando
+    a su infraestructura. Nadie legitimo sale desde un senuelo. El destino es el IoC que la Fase 5 extrae y publica (docs/management-plane.md §10). El atacante elige el destino, asi
+    que es exactamente el dato que sirve para detectarlo en la red real.
+    Alcance, dicho: el evento trae IP y puerto, NO el nombre que el atacante resolvio (el DNS de una shell Linux no pasa por el emisor de DNS_LOOKUP), ni la linea de comandos, ni el
+    contenido descargado.
+author: sotOs (BASE4)
+date: 2026/10/03
+tags:
+    - sotos.deception.egress_attempt
+    - attack.command_and_control
+logsource:
+    product: sotos
+    category: sottrace
+detection:
+    selection:
+        sot_kind: 4
+    filter_dns:
+        dst_port: 53
+    filter_sin_sesion:
+        conn_id: 0
+    condition: selection and not filter_dns and not filter_sin_sesion
+fields:
+    - instance
+    - conn_id
+    - dst_ip
+    - dst_port
+falsepositives:
+    - ninguno conocido; el senuelo no inicia conexiones por su cuenta (las del operador no tienen conn_id)
+level: high

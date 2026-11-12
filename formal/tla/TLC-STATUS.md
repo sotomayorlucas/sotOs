@@ -23,6 +23,19 @@
 - Invariants checked: above 3 plus `NoEffectsFromAborted`, `CommitOnlyVisibility`
 - Constraint `InvocationsBounded == Len(invocations) <= 5` added because the `invocations` sequence grows unbounded with each `Invoke`/`InvokeFails`, producing an infinite state space.
 
+## STOData.tla (Phase 6: staged contents, all-or-nothing install, UNDO)
+
+**Status: ✓ verified in its bounds** (`tools/sto-data-gate.sh`, ~33 s with the unit test and the mutants)
+
+- Config: `Objects={o1,o2}, Values={1,2}, MaxTx=3, MaxSeq=4, UseCAS=TRUE, RestoreVersion=TRUE`
+- Result: 2,763,877 distinct states, exhaustive within those bounds. No violations.
+- Invariants checked: `TypeOK`, `StoreEqualsReplay`, `SeqStrictlyIncreasing`, `UndoRestores`, `UndoAtMostOnce`, `NoLostUpdate`.
+- **The invariants have teeth.** With the compare-and-swap on versions removed (`STOData-nocas.cfg`, `UseCAS=FALSE`) or with undo not restoring the previous version
+  (`STOData-keepver.cfg`, `RestoreVersion=FALSE`) TLC finds a violation of `UndoRestores`; the gate fails if it does not. The second one is the bug that was caught in review: with
+  version-CAS and no version restore, undoing in order failed.
+- What this is NOT: a proof that `src/sto/registry.c` implements the model. That is covered by `src/test/sto_unit` (ASan+UBSan, a random run against a separately written
+  reference model, 2,092,869 checks) and by 9 mutants of `registry.c` that must each fail it. The model is small (2 objects, 2 values, 3 transactions): it argues the DESIGN of undo, not the C.
+
 ## Honest caveat
 
 TLC against v3 on this host machine does not terminate in reasonable wall time for any non-trivial configuration. The state space explosion comes from:
@@ -152,7 +165,7 @@ las ocho fueron erróneas.
 ### Espejo ejecutable
 
 `include/orch/cap_invariants.h` + `src/orch/cap_invariants.c` bajan `SendFault`
-y `NoOrphanSlot` a chequeos en `orch`, cada uno pegado al `seL4_Send` o a la
+y `NoOrphanSlot` a chequeos en `orch`, cada uno pegado al `sot_Send` o a la
 escritura que vigila. Reportan y siguen en vez de abortar: un `assert` en el
 root server se lleva puesto al supervisor, que es el incidente ya registrado en
 `src/test/gvisor-syscalls/SKIP`. El gate exige `sotos_cap_violations() == 0`.

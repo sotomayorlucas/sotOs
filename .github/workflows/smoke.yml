@@ -78,8 +78,8 @@ jobs:
       # interactive package prompt (the reason this used to be inlined).
       # bootstrap.sh installs the Debian dependency set, clones every repo at
       # its locked SHA, applies patches/kernel + patches/bearssl +
-      # patches/seL4_libs fail-closed, asserts ADR-005/ADR-006 landed in the
-      # kernel tree, materialises the canonical seL4 symlink layout, and
+      # patches/sotKernel_libs fail-closed, asserts ADR-005/ADR-006 landed in the
+      # kernel tree, materialises the canonical sotKernel symlink layout, and
       # fetches the sha256-verified CPython tarball.
       # ----------------------------------------------------------------
       - name: Bootstrap (deps + pinned sources + patches)

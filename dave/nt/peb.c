@@ -3,7 +3,10 @@
  */
 #include "peb.h"
 #include <persona/persona.h>   /* los hechos declarativos */
+#include "dave_persona.h"
+#include "../deception/hw_persona.h"   /* la firma de la CPU · la misma que SMBIOS */
 #include <string.h>
+#include <stdio.h>
 
 /* EL TEB · uno por HILO, y un solo escritor para todos.
  *
@@ -51,6 +54,9 @@ uint32_t dave_teb_write(dave_io_ctx_t *c, uint64_t teb_base, uint64_t peb_base,
      * (+0x1250) y hay que dejarla EN CERO: un TEB reciclado con el status del
      * hilo anterior hace que `RtlGetLastNtStatus` conteste un error que nunca
      * ocurrio en este hilo. */
+    /* EN CERO DE VERDAD · este bucle escribia el MISMO buffer de la primera pagina (stack, Self, ids, PEB) sobre la cola, y
+     * dejaba basura en teb+0x1008, +0x1030, +0x1060…  Nadie lo miraba hasta que una DLL de verdad uso la cola. */
+    memset(teb, 0, sizeof(teb));
     for (uint64_t off = 0x1000; off < DAVE_TEB_SIZE; off += sizeof(teb)) {
         uint64_t n = DAVE_TEB_SIZE - off;
         if (n > sizeof(teb)) n = sizeof(teb);
@@ -62,6 +68,14 @@ uint32_t dave_teb_write(dave_io_ctx_t *c, uint64_t teb_base, uint64_t peb_base,
     if (c->mem.write(c->mem.user, teb_base + DAVE_TEB_DEALLOC_STACK_OFF,
                      &dealloc_stack, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
+    /* `StaticUnicodeString` (+0x1258) · un UNICODE_STRING vacio con MaximumLength 0x20A sobre `StaticUnicodeBuffer[261]`
+     * (+0x1268), como lo deja NT al crear el hilo.  kernelbase lo usa de buffer para pasar a ancho los nombres de archivo de
+     * las APIs «A» (file_name_AtoW): sin el, GetModuleHandleA/LoadLibraryA/CreateFileA fallaban con ERROR_MOD_NOT_FOUND
+     * (medido con winedetect.exe: GetModuleHandleA("kernel32.dll") daba NULL). */
+    { uint8_t us[16] = { 0 }; uint16_t max = 0x20A; uint64_t buf = teb_base + DAVE_TEB_STATIC_UNICODE_BUF_OFF;
+      memcpy(us + 2, &max, 2); memcpy(us + 8, &buf, 8);
+      if (c->mem.write(c->mem.user, teb_base + DAVE_TEB_STATIC_UNICODE_OFF, us, sizeof(us)) != 0)
+          return DAVE_STATUS_ACCESS_VIOLATION; }
     return DAVE_STATUS_SUCCESS;
 }
 
@@ -89,41 +103,73 @@ uint32_t dave_teb_write(dave_io_ctx_t *c, uint64_t teb_base, uint64_t peb_base,
  *
  * Y por eso pasan por `dave_nt_apply_hook`: este es el sitio donde una
  * politica de deception miente sobre el entorno, no un `if` desperdigado. */
-/* Indice de la entrada que se completa en tiempo de ejecucion. */
-#define DAVE_ENV_COMPUTERNAME_IDX 2
-
+/* LA IDENTIDAD NO SE ESCRIBE AQUI · `{h}` es el nombre de la maquina (en mayusculas, como lo presenta el sistema), `{u}` el usuario
+ * de la persona Windows (dave/nt/dave_persona.h, persona/win-desk-01.toml), y `{n}` los procesadores que la caja presenta.  Estaban escritos a
+ * mano —USERNAME=user, USERDOMAIN=DESKTOP-7QK2M1R, NUMBER_OF_PROCESSORS=8— mientras COMPUTERNAME salia de la persona: dos
+ * nombres de maquina distintos en el mismo bloque, que es lo primero que cruza una muestra.  Se arman en dave_env_expand(). */
 static const char *const DAVE_ENV[] = {
     "ALLUSERSPROFILE=C:\\ProgramData",
-    "APPDATA=C:\\Users\\user\\AppData\\Roaming",
-    /* EL NOMBRE DE LA MAQUINA NO SE ESCRIBE AQUI · sale de los hechos
-     * declarativos (persona/persona.h), igual que en la otra proyeccion.  Dos
-     * proyecciones con el nombre escrito adentro es el defecto exacto que esto
-     * viene a impedir: contestan distinto y quien pregunta por las dos puertas
-     * lo ve sin buscarlo.  La entrada se arma en dave_env_build(). */
-    NULL,   /* COMPUTERNAME= · se completa desde la persona puesta */
+    "APPDATA=C:\\Users\\{u}\\AppData\\Roaming",
+    "COMPUTERNAME={h}",
     "ComSpec=C:\\windows\\system32\\cmd.exe",
     "HOMEDRIVE=C:",
-    "HOMEPATH=\\Users\\user",
-    "LOCALAPPDATA=C:\\Users\\user\\AppData\\Local",
-    "NUMBER_OF_PROCESSORS=8",
+    "HOMEPATH=\\Users\\{u}",
+    "LOCALAPPDATA=C:\\Users\\{u}\\AppData\\Local",
+    "NUMBER_OF_PROCESSORS={n}",
     "OS=Windows_NT",
     "Path=C:\\windows\\system32;C:\\windows;C:\\windows\\System32\\Wbem",
     "PATHEXT=.COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC",
     "PROCESSOR_ARCHITECTURE=AMD64",
-    "PROCESSOR_IDENTIFIER=Intel64 Family 6 Model 154 Stepping 3",
-    "PROCESSOR_LEVEL=6",
+    "PROCESSOR_IDENTIFIER={p}",
+    "PROCESSOR_LEVEL={l}",
+    "PROCESSOR_REVISION={r}",
     "ProgramData=C:\\ProgramData",
     "ProgramFiles=C:\\Program Files",
     "PUBLIC=C:\\Users\\Public",
     "SystemDrive=C:",
     "SystemRoot=C:\\windows",
-    "TEMP=C:\\Users\\user\\AppData\\Local\\Temp",
-    "TMP=C:\\Users\\user\\AppData\\Local\\Temp",
-    "USERDOMAIN=DESKTOP-7QK2M1R",
-    "USERNAME=user",
-    "USERPROFILE=C:\\Users\\user",
+    "TEMP=C:\\Users\\{u}\\AppData\\Local\\Temp",
+    "TMP=C:\\Users\\{u}\\AppData\\Local\\Temp",
+    "USERDOMAIN={h}",
+    "USERNAME={u}",
+    "USERPROFILE=C:\\Users\\{u}",
     "windir=C:\\windows",
 };
+
+/* Una entrada de DAVE_ENV con la identidad de la persona puesta · devuelve el largo (sin el cero).  `{n}` NO sale de la persona: es
+ * el MISMO numero que la caja presenta en el PEB (NumberOfProcessors) y en la pagina compartida (ActiveProcessorCount), y que el
+ * oraculo compara entre si.  Escrito a mano decia 8 con la caja diciendo 1 por las otras dos puertas. */
+static uint32_t dave_env_expand(const char *t, char *o, uint32_t cap, uint32_t nproc)
+{
+    const Persona *pa = dave_persona();
+    const char *host = (pa && pa->hostname[0]) ? pa->hostname : "DESKTOP";
+    const char *user = (pa && pa->user[0]) ? pa->user : "user";
+    char ncpu[12]; { unsigned v = nproc ? nproc : 1u, n = 0; char r[12];
+                     do { r[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+                     for (unsigned i = 0; i < n; ++i) ncpu[i] = r[n - 1 - i]; ncpu[n] = 0; }
+    /* La CPU sale de la firma de hw_persona.h, la misma que SMBIOS y SystemCpuInformation · en el formato de Windows:
+     * «Intel64 Family 6 Model 158 Stepping 13, GenuineIntel», nivel 6, revision 9e0d (modelo y stepping en hexadecimal). */
+    char cpu_id[64], cpu_lvl[4], cpu_rev[8];
+    snprintf(cpu_id, sizeof cpu_id, "Intel64 Family %u Model %u Stepping %u, GenuineIntel",
+             (unsigned)DHW_CPU_FAMILY, (unsigned)DHW_CPU_MODEL, (unsigned)DHW_CPU_STEPPING);
+    snprintf(cpu_lvl, sizeof cpu_lvl, "%u", (unsigned)DHW_CPU_FAMILY);
+    snprintf(cpu_rev, sizeof cpu_rev, "%02x%02x", (unsigned)DHW_CPU_MODEL, (unsigned)DHW_CPU_STEPPING);
+    uint32_t k = 0;
+    for (; *t && k + 1 < cap; ++t) {
+        if (t[0] == '{' && t[1] && t[2] == '}') {
+            const char *v = t[1] == 'h' ? host : t[1] == 'u' ? user : t[1] == 'n' ? ncpu
+                          : t[1] == 'p' ? cpu_id : t[1] == 'l' ? cpu_lvl : t[1] == 'r' ? cpu_rev : 0;
+            if (v) {
+                for (; *v && k + 1 < cap; ++v)   /* el nombre de la maquina va en mayusculas */
+                    o[k++] = (t[1] == 'h' && *v >= 'a' && *v <= 'z') ? (char)(*v - 32) : *v;
+                t += 2; continue;
+            }
+        }
+        o[k++] = *t;
+    }
+    o[k] = 0;
+    return k;
+}
 
 /* Escribe una cadena ASCII como UTF-16 en `at` y deja el UNICODE_STRING
  * correspondiente en `us` (Length sin el terminador, MaximumLength con el).
@@ -156,34 +202,31 @@ uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p)
 
     uint64_t at = p->params_base + DAVE_RUPP_SIZE;
 
-    /* El camino de la imagen · el MISMO que informa `NtQueryInformationProcess`
-     * y por la misma constante.  Armarlo aqui otra vez daria dos rutas para un
-     * solo archivo, y el programa que las compare no coincidiria consigo. */
+    /* EL ORDEN DE LAS CADENAS ESTA MEDIDO (env.c:518-535): el directorio actual primero (con su reserva de MAX_PATH), y despues
+     * DllPath, ImagePathName, CommandLine, WindowTitle, Desktop, ShellInfo y RuntimeInfo CONTIGUAS, cada una con MaximumLength exacto
+     * (su largo mas el cero), de modo que el buffer de cada una es el final de la anterior.  WindowTitle era un alias del buffer de
+     * ImagePathName —el mismo texto, sin copia— y eso rompia la cadena: la suite recorre las ocho sumando MaximumLength y exige que cada
+     * buffer este donde termina la anterior.  ShellInfo y RuntimeInfo no vienen: MaximumLength 0 y Buffer NULL, como en Windows. */
+    {
+        uint16_t maxres = DAVE_RUPP_CURDIR_RESERVE;
+        uint32_t n0 = put_ustr(c, at, DAVE_NT_WIN32_PREFIX, rupp + DAVE_RUPP_CURDIR_OFF);
+        if (!n0) return 0;
+        memcpy(rupp + DAVE_RUPP_CURDIR_OFF + 2, &maxres, 2);
+        at += DAVE_RUPP_CURDIR_RESERVE;
+    }
+
     char img[256];
-    /* EL NOMBRE SALE DEL CONTEXTO, NO DE UNA COPIA EN EL DESCRIPTOR.
-     *
-     * `c->image_name` es de donde lo toma `NtQueryInformationProcess`.  Tener
-     * un segundo campo en `dave_peb_t` habria sido comodo y habria creado la
-     * unica condicion que hace falta para que el PEB y las Nt* nombren
-     * archivos distintos: dos sitios donde escribirlo. */
-    { const char *nm = c->image_name ? c->image_name : "sotos.exe";
-      size_t i = 0;
-      const char *pre = DAVE_NT_WIN32_PREFIX;
-      while (pre[i] && i < sizeof(img) - 1) { img[i] = pre[i]; ++i; }
-      size_t j = 0;
-      while (nm[j] && i < sizeof(img) - 1) img[i++] = nm[j++];
-      img[i] = 0; }
+    dave_nt_image_path(c, 0, img, sizeof(img));
 
     uint32_t n;
-    n = put_ustr(c, at, img, rupp + DAVE_RUPP_IMAGEPATH_OFF);
+    n = put_ustr(c, at, "C:\\windows\\system32", rupp + DAVE_RUPP_DLLPATH_OFF);
     if (!n) return 0;
-    uint64_t img_at = at;
     at += n;
 
-    /* La LINEA DE COMANDOS lleva el camino ENTRECOMILLADO · es lo que hace el
-     * cargador de Windows, y un `argv[0]` sin comillas se parte en el primer
-     * espacio del camino.  Aca no hay espacios, pero la regla no depende de
-     * que el caso de hoy no los tenga. */
+    n = put_ustr(c, at, img, rupp + DAVE_RUPP_IMAGEPATH_OFF);
+    if (!n) return 0;
+    at += n;
+
     char cmd[260];
     { size_t i = 0; cmd[i++] = '"';
       for (size_t j = 0; img[j] && i < sizeof(cmd) - 2; ++j) cmd[i++] = img[j];
@@ -192,25 +235,7 @@ uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p)
     if (!n) return 0;
     at += n;
 
-    /* CurrentDirectory es el UNICO de estos campos que un programa MUTA
-     * despues (SetCurrentDirectoryA) · los demas se escriben una vez y
-     * quedan.  `put_ustr` le da a MaximumLength el tamaño EXACTO del valor
-     * inicial (`DAVE_NT_WIN32_PREFIX`, 9 caracteres) — asi que cualquier
-     * directorio mas largo que eso se truncaba en silencio: SetCurrentDirectoryA
-     * respeta MaximumLength (correctamente) y escribia hasta ahi y paraba,
-     * y "C:\windows\" salia "C:\windo".  Se ve de verdad: la suite de path.c
-     * de Wine hace exactamente ese cambio de directorio y esa es la causa
-     * raiz detras de buena parte de sus fallas.  El resto de los campos NO
-     * necesita esto: nadie les vuelve a escribir. */
-    {
-        uint16_t maxres = DAVE_RUPP_CURDIR_RESERVE;
-        n = put_ustr(c, at, DAVE_NT_WIN32_PREFIX, rupp + DAVE_RUPP_CURDIR_OFF);
-        if (!n) return 0;
-        memcpy(rupp + DAVE_RUPP_CURDIR_OFF + 2, &maxres, 2);
-        at += DAVE_RUPP_CURDIR_RESERVE;
-    }
-
-    n = put_ustr(c, at, "C:\\windows\\system32", rupp + DAVE_RUPP_DLLPATH_OFF);
+    n = put_ustr(c, at, img, rupp + DAVE_RUPP_WINDOWTITLE_OFF);      /* el titulo es la imagen · su PROPIA copia */
     if (!n) return 0;
     at += n;
 
@@ -218,39 +243,10 @@ uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p)
     if (!n) return 0;
     at += n;
 
-    /* El titulo de ventana ES el camino de la imagen · el bloque ya lo tiene
-     * escrito, asi que se APUNTA en vez de copiarlo otra vez. */
-    { uint16_t len = 0, max = 0;
-      memcpy(&len, rupp + DAVE_RUPP_IMAGEPATH_OFF + 0, 2);
-      memcpy(&max, rupp + DAVE_RUPP_IMAGEPATH_OFF + 2, 2);
-      memcpy(rupp + DAVE_RUPP_WINDOWTITLE_OFF + 0, &len, 2);
-      memcpy(rupp + DAVE_RUPP_WINDOWTITLE_OFF + 2, &max, 2);
-      memcpy(rupp + DAVE_RUPP_WINDOWTITLE_OFF + 8, &img_at, 8); }
-
-    /* ── EL ENTORNO · `NAME=VALOR\0` … `\0` ────────────────────────────── */
     uint64_t env_at = at;
-    /* La entrada del nombre de maquina se arma AHORA, desde los hechos
-     * declarativos, y no vive escrita en este archivo · ver arriba. */
-    static char cname[160];
-    {
-        const Persona *pa = persona_active();
-        const char *h = (pa && pa->hostname[0]) ? pa->hostname : 0;
-        unsigned k = 0;
-        const char *pre = "COMPUTERNAME=";
-        while (pre[k] && k < sizeof cname - 1) { cname[k] = pre[k]; ++k; }
-        if (h) { unsigned j = 0;
-                 while (h[j] && k < sizeof cname - 1) {
-                     char c2 = h[j++];
-                     /* el nombre va en mayusculas, como lo presenta el sistema */
-                     cname[k++] = (c2 >= 'a' && c2 <= 'z') ? (char)(c2 - 32) : c2;
-                 } }
-        cname[k] = 0;
-    }
     for (size_t i = 0; i < sizeof(DAVE_ENV) / sizeof(DAVE_ENV[0]); ++i) {
-        const char *e = (i == DAVE_ENV_COMPUTERNAME_IDX) ? cname : DAVE_ENV[i];
-        if (!e) continue;
-        uint32_t k = 0;
-        while (e[k]) ++k;
+        char e[256];
+        uint32_t k = dave_env_expand(DAVE_ENV[i], e, sizeof e, c->n_processors);
         for (uint32_t j = 0; j <= k; ++j) {
             uint16_t wc = (uint16_t)(uint8_t)e[j];
             if (c->mem.write(c->mem.user, at + j * 2, &wc, 2) != 0) return 0;
@@ -267,8 +263,15 @@ uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p)
     { uint64_t sz = at - env_at;
       memcpy(rupp + DAVE_RUPP_ENVSIZE_OFF, &sz, 8); }
 
+    /* `Size` y `AllocationSize` son EL BLOQUE ENTERO (estructura + cadenas + entorno) MIENTRAS el bloque es este: en la primera
+     * asignacion de su monton, ntdll lo ADOPTA (dn_params_adopt en ntdll_native.c): lo copia al monton, con el entorno en un bloque aparte,
+     * y desde ahi `Size` es donde terminan las cadenas y el PEB apunta a la copia.  Este bloque sigue mapeado y valido.
+     * La suite exige que el final del entorno sea
+     * `params + Size` (env.c:535) y que los dos coincidan (env.c:518).  Solo la estructura (0x410) decia que el bloque terminaba antes de sus
+     * propias cadenas. */
     { uint32_t alloc = (uint32_t)(at - p->params_base);
-      memcpy(rupp + DAVE_RUPP_ALLOC_SIZE_OFF, &alloc, 4); }
+      memcpy(rupp + DAVE_RUPP_ALLOC_SIZE_OFF, &alloc, 4);
+      memcpy(rupp + DAVE_RUPP_SIZE_OFF, &alloc, 4); }
 
     if (c->mem.write(c->mem.user, p->params_base, rupp, sizeof(rupp)) != 0)
         return 0;
@@ -289,6 +292,10 @@ uint32_t dave_peb_write(dave_io_ctx_t *c, const dave_peb_t *p)
      * que busca su propia imagen lo lee, y se anota como NO VERIFICADO. */
     memcpy(peb + 0x10, &p->image_base, 8);
 
+    /* Las tablas NLS · ver peb.h.  0 deja el campo en NULL (lo que habia). */
+    memcpy(peb + 0xA0, &p->ansi_cp_data, 8);
+    memcpy(peb + 0xA8, &p->oem_cp_data, 8);
+    memcpy(peb + 0xB0, &p->case_table_data, 8);
     /* PEB.Ldr · sin el, GetModuleHandleA no tiene donde mirar. */
     memcpy(peb + DAVE_PEB_LDR_OFF, &p->ldr_base, 8);
 
@@ -340,92 +347,87 @@ uint32_t dave_peb_write(dave_io_ctx_t *c, const dave_peb_t *p)
  * del arnes lleva ademas un tope de vueltas. */
 uint32_t dave_peb_write_ldr(dave_io_ctx_t *c, const dave_peb_t *p)
 {
-    uint8_t ldr[0x40];
+    /* Las entradas: la imagen principal, ntdll y despues cada DLL cargada (K1)
+     * en orden de carga.  Las TRES listas (carga, memoria, inicializacion):
+     * las dos primeras llevan todo en ese orden; la de inicializacion lleva
+     * ntdll y las DLL —no la imagen principal, que no se inicializa como
+     * modulo—, y es la que recorre LdrInitializeThunk para llamar a cada
+     * DllMain.  Es exactamente lo que NT deja en el PEB de un proceso recien
+     * arrancado, y lo que una muestra recorre para encontrar kernel32. */
+    uint32_t n_dll = p->n_dll > DAVE_PEB_MAX_DLL ? DAVE_PEB_MAX_DLL : p->n_dll;
+    uint32_t n = 2 + n_dll;
+    uint8_t ldr[0x100];
     memset(ldr, 0, sizeof(ldr));
+    { uint32_t len = DAVE_LDR_DATA_LEN; memcpy(ldr + 0, &len, 4); }
+    ldr[4] = 1;                                           /* Initialized */
 
-    uint64_t e0 = p->ldr_base + 0x100;                 /* la imagen principal */
-    uint64_t e1 = p->ldr_base + 0x100 + DAVE_LDRE_SIZE; /* ntdll */
-    uint64_t head = p->ldr_base + DAVE_LDR_MODULE_LIST_OFF;
-    uint64_t l0 = e0 + DAVE_LDRE_LINKS_OFF;
-    uint64_t l1 = e1 + DAVE_LDRE_LINKS_OFF;
+    uint64_t ent_at[2 + DAVE_PEB_MAX_DLL];
+    for (uint32_t i = 0; i < n; ++i) ent_at[i] = p->ldr_base + 0x100 + (uint64_t)i * DAVE_LDRE_SIZE;
+    uint64_t names_at = p->ldr_base + 0x100 + 16ull * DAVE_LDRE_SIZE;
 
-    memcpy(ldr + DAVE_LDR_MODULE_LIST_OFF + 0, &l0, 8);   /* Flink */
-    memcpy(ldr + DAVE_LDR_MODULE_LIST_OFF + 8, &l1, 8);   /* Blink */
+    /* cabeceras de lista: carga y memoria con todo; inicializacion sin la imagen */
+    uint64_t hl = p->ldr_base + DAVE_LDR_LOAD_LIST_OFF;
+    uint64_t hm = p->ldr_base + DAVE_LDR_MODULE_LIST_OFF;
+    uint64_t hi = p->ldr_base + DAVE_LDR_INIT_LIST_OFF;
+    { uint64_t f = ent_at[0] + 0x00, bk = ent_at[n - 1] + 0x00;
+      memcpy(ldr + DAVE_LDR_LOAD_LIST_OFF, &f, 8); memcpy(ldr + DAVE_LDR_LOAD_LIST_OFF + 8, &bk, 8); }
+    { uint64_t f = ent_at[0] + 0x10, bk = ent_at[n - 1] + 0x10;
+      memcpy(ldr + DAVE_LDR_MODULE_LIST_OFF, &f, 8); memcpy(ldr + DAVE_LDR_MODULE_LIST_OFF + 8, &bk, 8); }
+    { uint64_t f = ent_at[1] + 0x20, bk = ent_at[n - 1] + 0x20;
+      memcpy(ldr + DAVE_LDR_INIT_LIST_OFF, &f, 8); memcpy(ldr + DAVE_LDR_INIT_LIST_OFF + 8, &bk, 8); }
     if (c->mem.write(c->mem.user, p->ldr_base, ldr, sizeof(ldr)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
 
-    /* Los nombres, en UTF-16, detras de las dos entradas. */
-    uint64_t nm0 = p->ldr_base + 0x100 + 2 * DAVE_LDRE_SIZE;
-    uint64_t nm1 = nm0 + 0x80;
-    /* LOS NOMBRES SON RUTAS COMPLETAS, y el de la imagen sale del MISMO
-     * prefijo que `ProcessImageFileNameWin32` (io.h).  Decia
-     * `C:\daVE\image.exe` — una TERCERA forma de escribir la ruta de la
-     * propia imagen, distinta de las otras dos.  Un analista que cruce el PEB
-     * con `QueryFullProcessImageName` veria dos programas. */
     static char N0buf[160];
-    dave_nt_path_join(N0buf, sizeof(N0buf), DAVE_NT_WIN32_PREFIX,
-                      c->image_name ? c->image_name : "sotos.exe");
-    const char *N0 = N0buf;
-    static const char *N1 = "C:\\windows\\system32\\ntdll.dll";
+    dave_nt_image_path(c, 0, N0buf, sizeof(N0buf));
 
-    struct { uint64_t at, base, links_next, links_prev, name_at; const char *name; }
-    ent[2] = {
-        { e0, p->image_base, l1, head, nm0, N0 },
-        { e1, p->ntdll_base, head, l0, nm1, N1 },
-    };
+    for (uint32_t i = 0; i < n; ++i) {
+        uint64_t base, entry; uint32_t size; char name[64];
+        if (i == 0)      { base = p->image_base; entry = 0; size = p->image_size; strncpy(name, N0buf, sizeof(name) - 1); name[63] = 0; }
+        else if (i == 1) { base = p->ntdll_base; entry = 0; size = p->ntdll_size; strcpy(name, "C:\\windows\\system32\\ntdll.dll"); }
+        else { const char *dn = p->dll[i - 2].name ? p->dll[i - 2].name : "?.dll";
+               base = p->dll[i - 2].base; entry = p->dll[i - 2].entry; size = p->dll[i - 2].size;
+               snprintf(name, sizeof(name), "C:\\windows\\system32\\%s", dn); }
+        size_t ln = strlen(name);
+        if (ln * 2 + 2 > DAVE_LDR_NAME_SLOT) ln = (DAVE_LDR_NAME_SLOT - 2) / 2;
+        uint64_t name_at = names_at + (uint64_t)i * DAVE_LDR_NAME_SLOT;
 
-    for (int i = 0; i < 2; ++i) {
         uint8_t e[DAVE_LDRE_SIZE];
         memset(e, 0, sizeof(e));
-        memcpy(e + DAVE_LDRE_LINKS_OFF + 0, &ent[i].links_next, 8);
-        memcpy(e + DAVE_LDRE_LINKS_OFF + 8, &ent[i].links_prev, 8);
-        memcpy(e + DAVE_LDRE_DLLBASE_OFF, &ent[i].base, 8);
-
-        size_t n = strlen(ent[i].name);
-        uint16_t blen = (uint16_t)(n * 2);
-        uint16_t bmax = (uint16_t)(n * 2 + 2);
-        /* Length en BYTES, no en caracteres · es el mismo error que costo una
-         * mutacion entera en el lado de los objetos con nombre. */
-        memcpy(e + DAVE_LDRE_FULLNAME_OFF + 0, &blen, 2);
-        memcpy(e + DAVE_LDRE_FULLNAME_OFF + 2, &bmax, 2);
-        memcpy(e + DAVE_LDRE_FULLNAME_OFF + 8, &ent[i].name_at, 8);
-
-        /* ── `BaseDllName` · EL CAMPO CON EL QUE UNA MUESTRA COMPARA ──────
-         *
-         * Recorrer la lista del PEB es como un binario encuentra `ntdll` sin
-         * importar nada, y compara contra el nombre CORTO.  daVE no escribia
-         * este campo: quedaba en cero, asi que ninguna muestra real encontraba
-         * un modulo.
-         *
-         * Su `Buffer` APUNTA DENTRO del de `FullDllName`, al ultimo
-         * componente — que es lo que hace Windows y lo que evita tener el
-         * nombre guardado dos veces.  Con dos copias, renombrar una dejaria la
-         * otra, y el modulo se llamaria distinto segun por donde se mire. */
-        size_t leaf = 0;
-        for (size_t k = 0; k < n; ++k) if (ent[i].name[k] == '\\') leaf = k + 1;
-        uint16_t slen = (uint16_t)((n - leaf) * 2);
-        uint16_t smax = (uint16_t)((n - leaf) * 2 + 2);
-        uint64_t sat  = ent[i].name_at + leaf * 2;
-        memcpy(e + DAVE_LDRE_BASENAME_OFF + 0, &slen, 2);
-        memcpy(e + DAVE_LDRE_BASENAME_OFF + 2, &smax, 2);
-        memcpy(e + DAVE_LDRE_BASENAME_OFF + 8, &sat, 8);
-
-        /* Y `SizeOfImage` · el campo que el largo del nombre estaba pisando.
-         * Es un dato que daVE tiene, y un cero ahi hace que quien recorra la
-         * lista crea que el modulo mide nada. */
-        { uint32_t si = (ent[i].base == p->ntdll_base) ? p->ntdll_size
-                                                       : p->image_size;
-          memcpy(e + DAVE_LDRE_SIZEOFIMAGE_OFF, &si, 4); }
-        if (c->mem.write(c->mem.user, ent[i].at, e, sizeof(e)) != 0)
+        /* enlaces · carga y memoria: anterior/siguiente circular con la cabecera */
+        { uint64_t nx = (i + 1 < n) ? ent_at[i + 1] + 0x00 : hl, pv = (i > 0) ? ent_at[i - 1] + 0x00 : hl;
+          memcpy(e + 0x00, &nx, 8); memcpy(e + 0x08, &pv, 8); }
+        { uint64_t nx = (i + 1 < n) ? ent_at[i + 1] + 0x10 : hm, pv = (i > 0) ? ent_at[i - 1] + 0x10 : hm;
+          memcpy(e + 0x10, &nx, 8); memcpy(e + 0x18, &pv, 8); }
+        if (i >= 1) {   /* inicializacion: desde ntdll */
+            uint64_t nx = (i + 1 < n) ? ent_at[i + 1] + 0x20 : hi, pv = (i > 1) ? ent_at[i - 1] + 0x20 : hi;
+            memcpy(e + 0x20, &nx, 8); memcpy(e + 0x28, &pv, 8); }
+        memcpy(e + DAVE_LDRE_DLLBASE_OFF, &base, 8);
+        memcpy(e + DAVE_LDRE_ENTRY_OFF, &entry, 8);
+        memcpy(e + DAVE_LDRE_SIZEOFIMAGE_OFF, &size, 4);
+        { uint16_t blen = (uint16_t)(ln * 2), bmax = (uint16_t)(ln * 2 + 2);
+          memcpy(e + DAVE_LDRE_FULLNAME_OFF + 0, &blen, 2);
+          memcpy(e + DAVE_LDRE_FULLNAME_OFF + 2, &bmax, 2);
+          memcpy(e + DAVE_LDRE_FULLNAME_OFF + 8, &name_at, 8); }
+        /* `BaseDllName` apunta DENTRO de `FullDllName`, al ultimo componente ·
+         * como Windows, y asi el nombre esta una sola vez. */
+        { size_t leaf = 0;
+          for (size_t k = 0; k < ln; ++k) if (name[k] == '\\') leaf = k + 1;
+          uint16_t slen = (uint16_t)((ln - leaf) * 2), smax = (uint16_t)((ln - leaf) * 2 + 2);
+          uint64_t sat = name_at + leaf * 2;
+          memcpy(e + DAVE_LDRE_BASENAME_OFF + 0, &slen, 2);
+          memcpy(e + DAVE_LDRE_BASENAME_OFF + 2, &smax, 2);
+          memcpy(e + DAVE_LDRE_BASENAME_OFF + 8, &sat, 8); }
+        /* Flags · LDRP_IMAGE_DLL (0x4) en las DLL, LDRP_ENTRY_PROCESSED (0x4000)
+         * en todo lo que ya paso por el cargador; LoadCount -1 en lo estatico. */
+        { uint32_t fl = (i == 0) ? 0x4000u : 0x4004u; uint16_t lc = 0xFFFF;
+          memcpy(e + DAVE_LDRE_FLAGS_OFF, &fl, 4); memcpy(e + DAVE_LDRE_LOADCOUNT_OFF, &lc, 2); }
+        if (c->mem.write(c->mem.user, ent_at[i], e, sizeof(e)) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
-
-        for (size_t k = 0; k < n; ++k) {
-            uint16_t wc = (uint16_t)(unsigned char)ent[i].name[k];
-            if (c->mem.write(c->mem.user, ent[i].name_at + k * 2, &wc, 2) != 0)
-                return DAVE_STATUS_ACCESS_VIOLATION;
-        }
-        uint16_t z = 0;
-        if (c->mem.write(c->mem.user, ent[i].name_at + n * 2, &z, 2) != 0)
+        uint16_t w[DAVE_LDR_NAME_SLOT / 2];
+        memset(w, 0, sizeof(w));
+        for (size_t k = 0; k < ln; ++k) w[k] = (uint8_t)name[k];
+        if (c->mem.write(c->mem.user, name_at, w, (ln + 1) * 2) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
     }
     return DAVE_STATUS_SUCCESS;

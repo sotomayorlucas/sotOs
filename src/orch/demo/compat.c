@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* Git and GNU/glibc compatibility sequences. Each step runs a fresh process;
  * writes in the shared filesystem remain visible to subsequent steps. */
 #include <stdio.h>
@@ -47,6 +48,7 @@ gitdemo_run(
 void
 orch_handle_gitdemo(orch_demo_context_t *demo)
 {
+    sot_msg_t _m = {0};
 	printf("[gitdemo] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;
@@ -54,12 +56,17 @@ orch_handle_gitdemo(orch_demo_context_t *demo)
 	if (orch_program_load("git", &elf, &sz, &src) != 0) {
 		printf(
 		    "[gitdemo] 'git' not found in binstore/sotfs/CPIO · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
 	printf("[gitdemo] git found via %s · %lu bytes\n", src, sz);
-	seL4_Reply(seL4_MessageInfo_new(
-	    0, 0, 0, 0)); /* unblock sotShell · run the sequence below */
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m); /* unblock sotShell · run the sequence below */
 
 	vfs_set_profile(LUCAS_PROFILE_ALPINE);
 	vfs_set_tier(0); /* Tier-0 · real writes + sysroot libs */
@@ -116,7 +123,7 @@ orch_handle_gitdemo(orch_demo_context_t *demo)
 	 * Overwrites on a re-boot (WAL-persisted repo) — harmless. */
 	{
 		static const char README[] =
-		    "sotOs - a capability-based deception & compatibility host on seL4.\n"
+		    "sotOs - a capability-based deception & compatibility host on a capability microkernel.\n"
 		    "This file is tracked by REAL git running as a Tier-0 sotbox.\n";
 		int ir = lucas_sotfs_install_at(
 		    "/tmp/gitrepo/README", README, sizeof(README) - 1);
@@ -136,6 +143,7 @@ done:
 void
 orch_handle_glibc(orch_demo_context_t *demo)
 {
+    sot_msg_t _m = {0};
 	printf("[glibc] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;
@@ -143,11 +151,17 @@ orch_handle_glibc(orch_demo_context_t *demo)
 	if (orch_program_load("glibc-probe", &elf, &sz, &src) != 0) {
 		printf(
 		    "[glibc] 'glibc-probe' not found in binstore/sotfs/CPIO · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
 	printf("[glibc] glibc-probe found via %s · %lu bytes\n", src, sz);
-	seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0)); /* unblock sotShell */
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m); /* unblock sotShell */
 
 	vfs_set_profile(LUCAS_PROFILE_ALPINE);
 	vfs_set_tier(0); /* Tier-0 trusted compat workload */
@@ -218,16 +232,23 @@ gnu_run(orch_demo_context_t *demo,
 void
 orch_handle_gnu(orch_demo_context_t *demo)
 {
+    sot_msg_t _m = {0};
 	printf("[gnu] handler START\n");
 	const void *e = NULL;
 	unsigned long s = 0;
 	const char *sr = "?";
 	if (orch_program_load("grep", &e, &s, &sr) != 0) {
 		printf("[gnu] GNU tools not staged in binstore · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
-	seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m);
 	vfs_set_profile(LUCAS_PROFILE_ALPINE);
 	vfs_set_tier(0);
 	gnu_run(demo,
@@ -303,13 +324,16 @@ glibcdyn_run(orch_demo_context_t *demo,
 void
 orch_handle_toolsfs(orch_demo_context_t *demo)
 {
+    sot_msg_t _m = {0};
 	static const char *const TOOLSFS_ENVP[] = {
 	    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 	    "HOME=/root",
 	    NULL};
 	printf("[tools-fs] handler START\n");
-	seL4_Reply(seL4_MessageInfo_new(
-	    0, 0, 0, 0)); /* unblock sotShell · run below */
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m); /* unblock sotShell · run below */
 	static const char *const BASH_ARGV[] = {"bash",
 	    "-c",
 	    "set -e\n"
@@ -343,6 +367,7 @@ orch_handle_toolsfs(orch_demo_context_t *demo)
 void
 orch_handle_glibcdyn(orch_demo_context_t *demo)
 {
+    sot_msg_t _m = {0};
 	printf("[glibcdyn] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;
@@ -350,12 +375,18 @@ orch_handle_glibcdyn(orch_demo_context_t *demo)
 	if (orch_program_load("hello-glibc-dyn", &elf, &sz, &src) != 0) {
 		printf(
 		    "[glibcdyn] 'hello-glibc-dyn' not in binstore · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
 	printf(
 	    "[glibcdyn] hello-glibc-dyn found via %s · %lu bytes\n", src, sz);
-	seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m);
 
 	vfs_set_profile(LUCAS_PROFILE_ALPINE);
 	vfs_set_tier(0);
