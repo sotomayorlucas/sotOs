@@ -92,6 +92,20 @@ aml_name_buf(uint8_t *o, const char *nm, const uint8_t *d, unsigned n)
 	return k + n;
 }
 
+#ifdef VMM_NET
+/* Name (_PRT, Package () { Package () { <addr>, 0, 0, <gsi> } }): the interrupt routing of one PCI device -- pin INTA goes straight to a global system interrupt */
+static unsigned
+aml_name_prt(uint8_t *o, uint32_t addr, uint8_t gsi)
+{
+	static const uint8_t t[] = { 0x08, '_', 'P', 'R', 'T', 0x12, 0x0E, 0x01, 0x12, 0x0B, 0x04, 0x0C, 0, 0, 0, 0, 0x00, 0x00, 0x0A, 0 };
+
+	memcpy(o, t, sizeof(t));
+	memcpy(o + 12, &addr, 4);
+	o[19] = gsi;
+	return sizeof(t);
+}
+#endif
+
 static unsigned
 aml_device(uint8_t *o, const char *nm, const uint8_t *body, unsigned n)
 {
@@ -195,6 +209,9 @@ tables(uint8_t *blk, uint64_t gpa, int hw_reduced, int fw, uint32_t pm_base)
 			n += aml_name_byte(pci + n, "_UID", 0);
 			n += aml_name_byte(pci + n, "_BBN", 0);
 			n += aml_name_buf(pci + n, "_CRS", pci_crs, sizeof(pci_crs));
+#ifdef VMM_NET
+			n += aml_name_prt(pci + n, 0x0003FFFFu, 11);				/* the network card: device 3, any function, INTA -> GSI 11 */
+#endif
 			memcpy(pci + n, one, q);
 			n += q;
 		}

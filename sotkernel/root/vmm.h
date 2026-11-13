@@ -89,4 +89,21 @@ int host_serial_getc(void);
 void acpi_fwcfg(void);
 void fwcfg_add_rw(const char *name, uint8_t *data, uint32_t len);
 uint8_t *gpa_ptr(uint64_t gpa, uint64_t n);
+/* the JSON event builder of vmm_trace.c (OCSF 1.3.0 NDJSON, as sottrace writes it): begin an event, append fields with lput/ju/jtext, then jend */
+void		lput(const char *s);
+void		ju(uint64_t v);
+void		jtext(const char *s);
+void		jbegin(uint32_t cls, const char *cname, uint32_t act, const char *aname, uint32_t sev, uint64_t pid, const char *comm);
+void		jend(void);
+void		janchor(void);
+extern int	jhasbytes;
+extern uint64_t	jbytes;
+extern const char *jextra;
+
+/* the virtual network card (vmm_net.c): a legacy virtio-net behind a synthetic network (ARP, DHCP, DNS, ICMP, a TCP sink), every flow logged */
+void		net_init(void);
+int		net_io_in(uint32_t port, uint32_t size, uint32_t *v);
+int		net_io_out(uint32_t port, uint32_t size, uint32_t v);
+uint32_t	pci_net_bar(void);
+
 #endif /* VMM_H */

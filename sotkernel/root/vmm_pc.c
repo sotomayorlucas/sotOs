@@ -19,7 +19,7 @@ struct pcidev {
 	uint8_t bar_mem;						/* bit n: BAR n is a memory BAR (the others are I/O) */
 	int present;
 };
-static struct pcidev pdev[5];						/* 0: host bridge, 1: ISA bridge, 2: IDE, 3: PIIX4 power management */
+static struct pcidev pdev[6];						/* 0: host bridge, 1: ISA bridge, 2: IDE, 3: PIIX4 power management */
 static uint32_t cf8;
 
 static void
@@ -28,6 +28,10 @@ put16(uint8_t *c, unsigned o, uint16_t v)
 	c[o] = (uint8_t)v;
 	c[o + 1] = (uint8_t)(v >> 8);
 }
+
+#ifdef VMM_NET
+static void nic_init(void);
+#endif
 
 static void
 pci_init(void)
@@ -70,7 +74,38 @@ pci_init(void)
 		ahci_init();
 	}
 #endif
+#ifdef VMM_NET
+	nic_init();
+#endif
 }
+
+#ifdef VMM_NET
+/* the virtual network card: a legacy virtio-net at 00:03.0 (vmm_net.c); its interrupt is INTA, routed to GSI 11 by the _PRT of vmm_acpi.c */
+static void
+nic_init(void)
+{
+	struct pcidev *n = &pdev[5];
+
+	n->present = 1;
+	put16(n->cfg, 0, 0x1AF4); put16(n->cfg, 2, 0x1000);
+	n->cfg[8] = 0; n->cfg[0xA] = 0; n->cfg[0xB] = 2;			/* an Ethernet controller */
+	put16(n->cfg, 0x2C, 0x1AF4); put16(n->cfg, 0x2E, 1);			/* subsystem: virtio-net */
+	n->cfg[0x10] = 1;							/* BAR0: I/O, 0x20 bytes */
+	n->bar_size[0] = 0x20;
+	n->cfg[0x3C] = 11; n->cfg[0x3D] = 1;					/* INTA, GSI 11 */
+	net_init();
+}
+
+uint32_t
+pci_net_bar(void)
+{
+	if (!pdev[5].present || !(pdev[5].cfg[4] & 1))
+		return 0;							/* not there, or I/O decoding off */
+	return (pdev[5].cfg[0x10] | pdev[5].cfg[0x11] << 8) & 0xFFFC;
+}
+#else
+uint32_t pci_net_bar(void) { return 0; }
+#endif
 
 uint64_t pio_rip;
 uint32_t win_cfg_r[32], win_cfg_w[32], win_cfg_log[16], win_cfg_n;
@@ -98,6 +133,9 @@ pci_find(uint32_t addr)
 #endif
 		ide_pci_hits++;
 		return &pdev[2];
+	}
+	if (devfn == 0x18 && pdev[5].present) {
+		return &pdev[5];
 	}
 	if (devfn == 0x10 && pdev[4].present) {
 		ahci_pci_hits++;

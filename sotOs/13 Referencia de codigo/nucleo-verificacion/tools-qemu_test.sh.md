@@ -36,21 +36,21 @@ estado: completo
 ## Funciones
 
 ### `boot`
-`boot() { # elf [extra qemu args] }`  ·  `qemu_test.sh:11`
+`boot() { # elf [extra qemu args] }`  ·  `qemu_test.sh:18`
 
 **Qué hace:** ejecuta `timeout 30 qemu-system-x86_64 -kernel <elf> -display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -m 256 <extra>` con stderr a stdout.
 **Parámetros:** `$1` — imagen del kernel; el resto, argumentos extra (`-cpu`, `-smp`, `-initrd`, `-enable-kvm`).
 **Devuelve:** la salida; el código de salida lo toma el llamador (`RC=$?`).
 
 ### `expect`
-`expect() { # desc rc-wanted output pattern... }`  ·  `qemu_test.sh:16`
+`expect() { # desc rc-wanted output pattern... }`  ·  `qemu_test.sh:23`
 
 **Qué hace:** si el global `RC` es distinto de `rc-wanted` imprime `FAIL · <desc>: exit RC, wanted N`; si no, comprueba cada patrón con `grep -qE` y a la primera ausencia imprime `FAIL · <desc>: missing /pat/`; si todo está, `OK   · <desc>`. En fallo pone `fail=1`.
 **Parámetros:** `$1` descripción, `$2` código esperado, `$3` salida, el resto patrones (regex extendidas).
 **Estado que toca:** lee `RC`; escribe `fail`.
 
 ### `stress`
-`stress() { # desc rc-wanted pattern extra-flags... }`  ·  `qemu_test.sh:327`
+`stress() { # desc rc-wanted pattern extra-flags... }`  ·  `qemu_test.sh:334`
 
 **Qué hace:** construye el kernel con `-DSELFTEST_SMP` más los flags extra a `/tmp/sotk-st.elf` (si no compila: `FAIL · build for: <desc>`), lo arranca con `-cpu max -smp 4` y llama a `expect` con el código y el patrón dados.
 

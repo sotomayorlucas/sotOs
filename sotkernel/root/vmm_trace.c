@@ -403,7 +403,7 @@ uint64_t trace_calls, trace_returns, trace_lost;
 static char line[1024];
 static unsigned ll;
 
-static void
+void
 lput(const char *s)
 {
 	while (*s && ll < sizeof(line) - 2)
@@ -474,7 +474,7 @@ lstr(const struct sot_vm_run *r, uint64_t va, uint64_t max, int is_buf)
 }
 
 
-#ifdef VMM_TRACE_JSON
+#if defined(VMM_TRACE_JSON) || defined(VMM_NET)
 /* ---- the same events as sottrace's OCSF 1.3.0 NDJSON (src/sottrace/trace.c), one object per line, for the system calls of a guest the monitor cannot
  * see into otherwise.  The classes follow sottrace's: File System Activity 1001 (Open 14, Read 2, Update 3, Delete 4, Rename 5), Network Activity 4001
  * (Open 1, Traffic 6), Process Activity 1007 (Launch 1, Terminate 2), and everything else as an `Other` with the system call in `syscall`.  No `time`:
@@ -482,7 +482,7 @@ lstr(const struct sot_vm_run *r, uint64_t va, uint64_t max, int is_buf)
  * tools/sottrace_ocsf.py stamp the time on the host, as it does for sottrace itself. ---- */
 static uint64_t jseq;
 
-static void
+void
 ju(uint64_t v)
 {
 	char t[21];
@@ -515,13 +515,69 @@ jchar(uint8_t c)
 	}
 }
 
-static void
+void
 jtext(const char *s)
 {
 	for (; *s; s++)
 		jchar((uint8_t)*s);
 }
 
+void
+jbegin(uint32_t cls, const char *cname, uint32_t act, const char *aname, uint32_t sev, uint64_t pid, const char *comm)
+{
+	ll = 0;
+	lput("{\"class_uid\":"); ju(cls); lput(",\"class_name\":\""); lput(cname);
+	lput("\",\"activity_id\":"); ju(act); lput(",\"activity_name\":\""); lput(aname);
+	lput("\",\"category_uid\":"); ju(cls / 1000); lput(",\"type_uid\":"); ju(cls ? (uint64_t)cls * 100 + act : act); lput(",\"severity_id\":"); ju(sev);
+	lput(",\"metadata\":{\"uid\":"); ju(++jseq);
+	lput(",\"version\":\"1.3.0\",\"product\":{\"name\":\"sotOS\",\"vendor_name\":\"BASE4\",\"feature\":{\"name\":\"sottrace\"}}}");
+	lput(",\"actor\":{\"process\":{\"pid\":"); ju(pid);
+	if (comm) {
+		lput(",\"name\":\"");
+		for (unsigned k = 0; k < 16 && comm[k]; k++)
+			jchar((uint8_t)comm[k]);
+		lput("\"");
+	}
+	lput("}}");
+}
+
+int jhasbytes;
+uint64_t jbytes;
+const char *jextra;						/* a JSON fragment ("key":value) for `unmapped`, set by the caller before jend */
+
+void
+jend(void)
+{
+	lput(",\"unmapped\":{\"tsc\":"); ju(rdtsc()); lput(",\"sot_kind\":0,\"vm\":1");
+	if (jhasbytes) {
+		lput(",\"bytes\":"); ju(jbytes);
+		jhasbytes = 0;
+	}
+	if (jextra) {
+		lput(","); lput(jextra);
+		jextra = 0;
+	}
+	lput("}}\n");
+	for (unsigned o = 0; o < ll; o += 128)			/* the kernel's write takes at most 128 bytes at a time */
+		(void)sot_write(line + o, ll - o > 128 ? 128 : ll - o);
+}
+
+/* the clock anchor sottrace writes (activity 3, class 0): tools/sottrace_ocsf.py fits the TSC to the host's clock with two of them */
+void
+janchor(void)
+{
+	static uint64_t next;
+
+	if (rdtsc() < next)
+		return;
+	next = rdtsc() + tsc_hz * 2;
+	jbegin(0, "Base Event", 3, "Clock Anchor", 1, 0, 0);
+	jend();
+}
+
+/* what follows is only for the system-call trace */
+#endif
+#ifdef VMM_TRACE_JSON
 static int
 gread(const struct sot_vm_run *r, uint64_t va, uint8_t *out, unsigned n)
 {
@@ -677,54 +733,6 @@ jpeer(const char *key, const struct fdent *e)
 		lput("\"name\":\""); jtext(e->path); lput("\"");
 	}
 	lput("}");
-}
-
-static void
-jbegin(uint32_t cls, const char *cname, uint32_t act, const char *aname, uint32_t sev, uint64_t pid, const char *comm)
-{
-	ll = 0;
-	lput("{\"class_uid\":"); ju(cls); lput(",\"class_name\":\""); lput(cname);
-	lput("\",\"activity_id\":"); ju(act); lput(",\"activity_name\":\""); lput(aname);
-	lput("\",\"category_uid\":"); ju(cls / 1000); lput(",\"type_uid\":"); ju(cls ? (uint64_t)cls * 100 + act : act); lput(",\"severity_id\":"); ju(sev);
-	lput(",\"metadata\":{\"uid\":"); ju(++jseq);
-	lput(",\"version\":\"1.3.0\",\"product\":{\"name\":\"sotOS\",\"vendor_name\":\"BASE4\",\"feature\":{\"name\":\"sottrace\"}}}");
-	lput(",\"actor\":{\"process\":{\"pid\":"); ju(pid);
-	if (comm) {
-		lput(",\"name\":\"");
-		for (unsigned k = 0; k < 16 && comm[k]; k++)
-			jchar((uint8_t)comm[k]);
-		lput("\"");
-	}
-	lput("}}");
-}
-
-static int jhasbytes;
-static uint64_t jbytes;
-
-static void
-jend(void)
-{
-	lput(",\"unmapped\":{\"tsc\":"); ju(rdtsc()); lput(",\"sot_kind\":0,\"vm\":1");
-	if (jhasbytes) {
-		lput(",\"bytes\":"); ju(jbytes);
-		jhasbytes = 0;
-	}
-	lput("}}\n");
-	for (unsigned o = 0; o < ll; o += 128)			/* the kernel's write takes at most 128 bytes at a time */
-		(void)sot_write(line + o, ll - o > 128 ? 128 : ll - o);
-}
-
-/* the clock anchor sottrace writes (activity 3, class 0): tools/sottrace_ocsf.py fits the TSC to the host's clock with two of them */
-static void
-janchor(void)
-{
-	static uint64_t next;
-
-	if (rdtsc() < next)
-		return;
-	next = rdtsc() + tsc_hz * 2;
-	jbegin(0, "Base Event", 3, "Clock Anchor", 1, 0, 0);
-	jend();
 }
 
 static void

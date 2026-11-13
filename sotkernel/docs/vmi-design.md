@@ -124,3 +124,25 @@ Probado con un test en `qemu_test.sh` (con `LINUX_BZIMAGE`): todas las líneas s
 **Límites**: tras un `fork` el hijo tiene un CR3 nuevo y la tabla no sabe los descriptores que heredó (sus `read`/`write` salen como `Other` hasta que abra
 algo); un registro de más de 128 bytes se escribe en varios trozos y puede intercalarse con otra salida de la consola (7 de 78 mil líneas llegaron cortadas;
 la herramienta del host las descarta); falta `epoll`/`io_uring` y los sockets de netlink.
+
+## Fase 5, primera mitad: una red sintética para el invitado (2026-11-12)
+
+El invitado necesita una tarjeta de red para tener qué contener.  `NET=1` en `build_vmm.sh` (y por tanto en `run_windows.sh`) le da un **virtio-net
+legacy** en 00:03.0 (`root/vmm_net.c`): registros en un BAR de E/S, dos colas, interrupción INTA enrutada a la GSI 11 por un `_PRT` que se añade al
+DSDT (`vmm_acpi.c`).  Linux ya trae el controlador (`virtio_net virtio0 enp0s3`); Windows no (haría falta un e1000).
+
+Detrás no hay cable: una **red que el monitor posee**.  Responde ARP por todas las direcciones salvo la del invitado (y no a las sondas de
+dirección, o el cliente DHCP rechazaría el préstamo), da una concesión DHCP (10.0.2.15, router 10.0.2.2, DNS 10.0.2.3), resuelve **todo nombre
+a 10.0.2.100**, responde pings y **acepta una conexión TCP a cualquier dirección y puerto** (un sumidero: reconoce los datos, no contesta).
+Nada sale de la máquina: nada de lo que haga el invitado puede alcanzar a un tercero.  Cada flujo es un evento de sottrace: DHCP Activity 4004,
+DNS Activity 4003 (nombre, tipo, respuesta), Network Activity 4001 (`Open`, `Traffic` con los primeros bytes en `unmapped.preview`, `Close`), y del
+`ClientHello` TLS o de la cabecera `Host` sale **el nombre al que iba** (`dst_endpoint.hostname`), que es lo que de otro modo se perdería: todos los
+nombres apuntan a la misma dirección.
+
+**Medido con Ubuntu Server 26.04**, dos minutos y medio tras GRUB y sin ninguna intervención: el kernel detecta la tarjeta, recibe la concesión, y se
+ven 62 consultas DNS (`*.ntp.ubuntu.com`, `api.snapcraft.io`, `geoip.ubuntu.com`), 21 conexiones al sumidero (TLS al 443 y NTS-KE al 4460) y su cierre.
+`tools/net_selftest.sh` ejercita lo mismo en el host (27 comprobaciones, con ASan y UBSan, y todos los eventos como JSON válido); está en `qemu_test.sh`.
+
+**Lo que sigue en esta fase**: la política `guarded` (dejar pasar a la red real solo lo permitido, con DNS y lista de destinos) y `on`, la **pausa** de la
+VM por política y el contenido que el sumidero devuelve (un banner, una página) para engañar de verdad: los ganchos están (`do_tcp` ve cada flujo
+con su nombre) pero hoy el sumidero solo escucha.

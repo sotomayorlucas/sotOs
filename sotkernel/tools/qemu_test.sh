@@ -8,6 +8,13 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 fail=0
+# the virtual network card and the synthetic network behind it (root/vmm_net.c), against a driver written like a guest's, on the host
+if out=$(bash net_selftest.sh 2>&1); then
+    echo "OK   · virtual network: virtio-net registers and rings, ARP, DHCP, DNS, ICMP and a TCP sink with the TLS server name, every event valid OCSF ($(echo "$out" | grep -c '^ok:') checks)"
+else
+    echo "$out" | grep -a -E "^FAIL|runtime error|error:" | head -5
+    echo "FAIL · virtual network (tools/net_selftest.sh)"; fail=1
+fi
 boot() {  # elf [extra qemu args]
     local elf=$1; shift
     timeout 30 qemu-system-x86_64 -kernel "$elf" -display none -serial stdio \

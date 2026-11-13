@@ -282,7 +282,7 @@ io_in(uint32_t port, uint32_t size)
 	port_hits[0][port & 0xFFFF]++;
 	uint32_t ones = size == 1 ? 0xFF : size == 2 ? 0xFFFF : 0xFFFFFFFFu, hv;
 
-	if (ide_io_in(port, size, &hv) || pc_io_in(port, size, &hv))
+	if (ide_io_in(port, size, &hv) || pc_io_in(port, size, &hv) || net_io_in(port, size, &hv))
 		return hv;
 
 	if (port >= 0x3F8 && port <= 0x3FF) {
@@ -344,7 +344,7 @@ static void
 io_out(uint32_t port, uint32_t size, uint32_t v)
 {
 	port_hits[1][port & 0xFFFF]++;
-	if (ide_io_out(port, size, v) || pc_io_out(port, size, v))
+	if (ide_io_out(port, size, v) || pc_io_out(port, size, v) || net_io_out(port, size, v))
 		return;
 	if (port >= 0x3F8 && port <= 0x3FF) {
 		u_out[port - 0x3F8]++;
