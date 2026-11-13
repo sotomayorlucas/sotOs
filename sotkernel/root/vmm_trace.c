@@ -1011,7 +1011,7 @@ ju(uint64_t v)
 /* one byte as JSON text inside quotes */
 /* the operator's list ("quiet add <name>"): the same, at run time */
 static char rq[8][16];
-static int
+static int __attribute__((unused))
 rquiet(const char *c)
 {
 	for (unsigned i = 0; i < 8; i++)
