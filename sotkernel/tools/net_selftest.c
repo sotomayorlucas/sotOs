@@ -94,6 +94,10 @@ collect(void)
 			gotlen[ngot++] = len - 10;
 		}
 		rx_seen++;
+		w16(RXQ + 16 * QN + 4 + 2 * (rx_avail % QN), id);			/* the buffer goes back to the card, as a driver gives it back */
+		rx_avail++;
+		w16(RXQ + 16 * QN + 2, rx_avail);
+		net_io_out(BASE + 0x10, 2, 0);
 	}
 }
 
@@ -175,6 +179,65 @@ tcp_ok(const uint8_t *f, unsigned len)
 
 	for (int k = 12; k < 20; k += 2) s += (unsigned)(ip[k] << 8 | ip[k + 1]);
 	return csum(ip + 20, n, s) == 0 && csum(ip, 20, 0) == 0;
+}
+
+
+/* resolve a name through the DNS of the network behind the card: the address the guest is given for it */
+static int
+resolve(const char *name, uint8_t *ip_out)
+{
+	static const uint8_t gip[4] = { 10, 0, 2, 15 }, dnsip[4] = { 10, 0, 2, 3 };
+	uint8_t d[300], f[600];
+	unsigned o = 12, n, l;
+	const char *s = name;
+
+	memset(d, 0, sizeof(d)); d[0] = 0x77; d[1] = 0x88; d[2] = 1; d[5] = 1;
+	while (*s) {
+		const char *e = s;
+
+		while (*e && *e != '.') e++;
+		l = (unsigned)(e - s);
+		d[o++] = (uint8_t)l; memcpy(d + o, s, l); o += l;
+		s = *e ? e + 1 : e;
+	}
+	d[o++] = 0; d[o++] = 0; d[o++] = 1; d[o++] = 0; d[o++] = 1;
+	n = ip_udp(f, rmac, gip, dnsip, 40100, 53, d, o);
+	send_frame(f, n);
+	if (ngot != 1)
+		return -1;
+	memcpy(ip_out, got[0] + 14 + 28 + o + 12, 4);
+	return 0;
+}
+
+/* a GET over a fresh connection to ip:80: the data frames the server sends back, concatenated into out; returns their length */
+static unsigned
+http_get(const uint8_t *ip, unsigned sport, uint8_t *out)
+{
+	static const uint8_t gip[4] = { 10, 0, 2, 15 };
+	uint8_t f[1600];
+	uint32_t sseq;
+	unsigned n, len = 0;
+	static const char req[] = "GET /connecttest.txt HTTP/1.1\r\nHost: x\r\n\r\n";
+
+	n = ip_tcp(f, gip, ip, sport, 80, 7000, 0, 0x02, 0, 0);
+	send_frame(f, n);
+	if (ngot != 1)
+		return 0;
+	sseq = (uint32_t)(got[0][38] << 24 | got[0][39] << 16 | got[0][40] << 8 | got[0][41]);
+	n = ip_tcp(f, gip, ip, sport, 80, 7001, sseq + 1, 0x10, 0, 0);
+	send_frame(f, n);
+	n = ip_tcp(f, gip, ip, sport, 80, 7001, sseq + 1, 0x18, (const uint8_t *)req, sizeof(req) - 1);
+	send_frame(f, n);
+	for (unsigned k = 0; k < ngot; k++) {
+		unsigned dl = gotlen[k] - 14 - 20 - 20;
+
+		if (gotlen[k] > 54 && !(got[k][14 + 20 + 13] & 0x11 && dl == 0)) {
+			memcpy(out + len, got[k] + 54, dl);
+			len += dl;
+		}
+	}
+	out[len] = 0;
+	return len;
 }
 
 int
@@ -290,7 +353,7 @@ main(void)
 	/* the policy: services, refusals, silence, names that do not exist, a pause */
 	{
 		static const char pol[] =
-			"nxdomain *.evil.test\n# a comment\nrefuse * 23\ndrop * 3389\nserve * 22 ssh\nserve * 25 smtp\nserve web.corp.test 80 http\npause canary.corp.test *\nsink * *\n";
+			"nxdomain *.evil.test\n# a comment\nrefuse * 23\ndrop * 3389\nserve * 22 ssh\nserve * 25 smtp\nserve web.corp.test 80 http\nserve www.msftconnecttest.com 80 ncsi\nserve connectivity-check.ubuntu.com 80 204\npause canary.corp.test *\nsink * *\n";
 		uint8_t ip[4];
 		uint32_t sseq = 0;
 
@@ -341,6 +404,20 @@ main(void)
 		send_frame(f, n);
 		CHECK(ngot == 0, "drop * 3389: no answer at all");
 
+		{
+			static uint8_t page[1200];
+			uint8_t pip[4];
+			unsigned pl;
+
+			CHECK(resolve("www.msftconnecttest.com", pip) == 0, "www.msftconnecttest.com resolves");
+			pl = http_get(pip, 52000, page);
+			CHECK(pl > 0 && strstr((char *)page, "HTTP/1.1 200 OK") != 0 && strstr((char *)page, "Content-Length: 22") != 0 && strstr((char *)page, "\r\n\r\nMicrosoft Connect Test") != 0,
+			    "serve ... ncsi: Windows' connectivity probe reads exactly \"Microsoft Connect Test\" (%u bytes)", pl);
+			CHECK(resolve("connectivity-check.ubuntu.com", pip) == 0, "connectivity-check.ubuntu.com resolves");
+			pl = http_get(pip, 52001, page);
+			CHECK(pl > 0 && strstr((char *)page, "HTTP/1.1 204 No Content") != 0 && strstr((char *)page, "Content-Length") == 0, "serve ... 204: the empty answer Ubuntu's check waits for (%u bytes)", pl);
+		}
+
 		memset(d, 0, sizeof(d)); d[0] = 0x55; d[1] = 0x66; d[2] = 1; d[5] = 1;
 		o = 12; d[o++] = 6; memcpy(d + o, "canary", 6); o += 6; d[o++] = 4; memcpy(d + o, "corp", 4); o += 4; d[o++] = 4; memcpy(d + o, "test", 4); o += 4; d[o++] = 0; d[o++] = 0; d[o++] = 1; d[o++] = 0; d[o++] = 1;
 		n = ip_udp(f, rmac, gip, dnsip, 40003, 53, d, o);
@@ -349,7 +426,7 @@ main(void)
 		CHECK(!vm_paused(), "the guest is running before it touches the canary");
 		n = ip_tcp(f, gip, ip, 51005, 443, 400, 0, 0x02, 0, 0);
 		send_frame(f, n);
-		CHECK(vm_paused(), "pause canary.corp.test: the guest is stopped");
+		CHECK(vm_paused(), "pause canary.corp.test: the guest is stopped (it resolved to %u.%u.%u.%u, %u frames back)", ip[0], ip[1], ip[2], ip[3], ngot);
 		vm_resume();
 		CHECK(!vm_paused(), "the operator resumes it");
 	}

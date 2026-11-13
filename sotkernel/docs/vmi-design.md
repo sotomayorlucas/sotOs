@@ -225,3 +225,15 @@ nombra la llamada (`open`, `openat`, `execve`, `unlink`, `rename`, `stat`...).  
 
 **Límites**: solo llamadas de 64 bits por `SYSCALL`; los argumentos que no son rutas (un `connect` a una dirección) no se pueden filtrar todavía (para la red está la política de red); un
 `execve` denegado devuelve el error al programa que lo llamó, no mata al proceso.  Con una política activa el costo de dos salidas por syscall es el mismo que el de la traza.
+
+### Perfiles de conectividad: que el invitado crea que tiene internet (2026-11-13)
+
+`serve <host> 80 ncsi` contesta lo que la comprobación de conectividad de Windows quiere leer (`GET /connecttest.txt` → `200 OK`, `Microsoft-IIS/10.0`, cuerpo exacto `Microsoft Connect Test`),
+y `serve <host> 80 204` lo que esperan las de Ubuntu, Android y Chrome (un `204 No Content` vacío).  Con `serve www.msftconnecttest.com 80 ncsi` Windows 10 (21H2, OOBE) **cambia de
+comportamiento**: sin el perfil la página «Let's connect you to a network» se queda; con él Windows se da por conectado, salta esa página sola y pasa a «Now we have some important setup
+to do», y empieza a llamar a Microsoft.  Lo que se ve en el OOBE de un Windows recién instalado, dos minutos después de llegar a él, todo por TLS al sumidero y con su SNI:
+`www.msftconnecttest.com` (la comprobación), `settings-win.data.microsoft.com` (telemetría), `login.live.com` (cuenta Microsoft), `fs.microsoft.com` y `slscr.update.microsoft.com`
+(Windows Update); más las difusiones NBNS, mDNS, LLMNR y SSDP de arranque.  Es la huella de red de un Windows 10 «en línea» sin haberle dejado salir.
+
+Para reproducirlo: `NET=e1000 NET_POLICY=<archivo con esas reglas> ISO=<vacío> DISK=media/premade.img DISK_SNAPSHOT=1 DEBUG=1 AHCI=only RAM_MIB=2000 tools/run_windows.sh`, y Enter tres veces por la
+consola (`mouse.py key '\r'`) desde la página de la región.

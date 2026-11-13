@@ -1,0 +1,6 @@
+# A Windows 10 that believes it is online, without being let out (root/vmm_net.c; see docs/vmi-design.md).  Build with NET=e1000 NET_POLICY=tools/net_policy.windows.
+# The connectivity probe reads "Microsoft Connect Test"; with that answered the OOBE skips its network page and Windows starts calling Microsoft, and every call is a sottrace event
+# with its server name.  Everything else is accepted and read (sink), nothing leaves the machine.
+serve  www.msftconnecttest.com        80   ncsi
+serve  connectivity-check.ubuntu.com  80   204
+sink   *  *

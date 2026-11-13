@@ -37,14 +37,15 @@ same(const uint8_t *a, const uint8_t *b, unsigned n)
 /* ---- the policy: what the synthetic network does with a destination ----
  * One rule per line, first match wins:   <action> <host> [<port>|*] [<profile>]      (# starts a comment)
  *   sink     accept the connection and read what comes (the default)
- *   serve    accept it and play a service: profile http answers a request; ssh, smtp and ftp send their banner
+ *   serve    accept it and play a service: profile http answers a request with a page; ncsi answers what Windows' connectivity probe wants to read ("Microsoft Connect Test"), 204
+ *            what Ubuntu's and Android's want (an empty 204); ssh, smtp and ftp send their banner
  *   refuse   answer with a reset: "connection refused"
  *   drop     do not answer: the client times out
  *   nxdomain make the name not exist (a DNS rule; the port is ignored)
  *   pause    accept, and stop the guest (the operator resumes it with 0x14 on the console)
  * <host> is *, *.suffix (the suffix and everything under it) or an exact name; a destination reached by a bare address has no name and matches only *. */
 enum { A_SINK, A_SERVE, A_REFUSE, A_DROP, A_NXDOMAIN, A_PAUSE };
-enum { P_NONE, P_HTTP, P_SSH, P_SMTP, P_FTP };
+enum { P_NONE, P_HTTP, P_SSH, P_SMTP, P_FTP, P_NCSI, P_204 };
 struct rule {
 	char host[48];
 	uint16_t port;				/* 0 = any */
@@ -145,7 +146,7 @@ netpol_load(const char *p, unsigned n)
 			}
 			if (nt >= 4)
 				r->profile = word_is(tok[3], tl[3], "http") ? P_HTTP : word_is(tok[3], tl[3], "ssh") ? P_SSH : word_is(tok[3], tl[3], "smtp") ? P_SMTP :
-				    word_is(tok[3], tl[3], "ftp") ? P_FTP : P_NONE;
+				    word_is(tok[3], tl[3], "ftp") ? P_FTP : word_is(tok[3], tl[3], "ncsi") ? P_NCSI : word_is(tok[3], tl[3], "204") ? P_204 : P_NONE;
 			nrules++;
 		}
 	}
@@ -205,7 +206,7 @@ name_of(const uint8_t *ip)
 static const char *
 act_label(unsigned act, unsigned prof)
 {
-	static const char *const prof_name[] = { "", ":http", ":ssh", ":smtp", ":ftp" };
+	static const char *const prof_name[] = { "", ":http", ":ssh", ":smtp", ":ftp", ":ncsi", ":204" };
 	static char b[24];
 	static const char *const an[] = { "sink", "serve", "refuse", "drop", "nxdomain", "pause" };
 	unsigned o = 0;
@@ -639,6 +640,53 @@ struct conn {
 static struct conn conns[NCONN];
 static unsigned conn_next;
 
+/* the page a serving profile answers a request with, into out; returns its length */
+static unsigned
+put_str(uint8_t *out, unsigned o, const char *t)
+{
+	while (*t)
+		out[o++] = (uint8_t)*t++;
+	return o;
+}
+
+static unsigned
+http_page(uint8_t *out, unsigned prof)
+{
+	const char *status, *server, *ctype, *body;
+	unsigned o = 0, bl;
+
+	if (prof == P_NCSI) {						/* Windows reads exactly this to decide it is online */
+		status = "200 OK"; server = "Microsoft-IIS/10.0"; ctype = "text/plain"; body = "Microsoft Connect Test";
+	} else if (prof == P_204) {					/* the empty answer the connectivity checks of Ubuntu, Android and Chrome wait for */
+		status = "204 No Content"; server = "nginx"; ctype = 0; body = 0;
+	} else {
+		status = "200 OK"; server = "Apache/2.4.58 (Ubuntu)"; ctype = "text/html"; body = "<html><head><title>Welcome</title></head><body><h1>It works!</h1></body></html>\n";
+	}
+	o = put_str(out, o, "HTTP/1.1 ");
+	o = put_str(out, o, status);
+	o = put_str(out, o, "\r\nServer: ");
+	o = put_str(out, o, server);
+	if (prof == P_NCSI)
+		o = put_str(out, o, "\r\nCache-Control: no-cache");
+	if (ctype) {
+		o = put_str(out, o, "\r\nContent-Type: ");
+		o = put_str(out, o, ctype);
+	}
+	if (body) {
+		bl = (unsigned)sot_strlen(body);
+		o = put_str(out, o, "\r\nContent-Length: ");
+		if (bl >= 100)
+			out[o++] = (uint8_t)('0' + bl / 100);
+		if (bl >= 10)
+			out[o++] = (uint8_t)('0' + bl / 10 % 10);
+		out[o++] = (uint8_t)('0' + bl % 10);
+	}
+	o = put_str(out, o, "\r\nConnection: close\r\n\r\n");
+	if (body)
+		o = put_str(out, o, body);
+	return o;
+}
+
 static char polbuf[48];
 
 static void
@@ -811,23 +859,11 @@ do_tcp(const uint8_t *smac, const uint8_t *ip, unsigned ihl, unsigned tot)
 			ev_flow(6, "Traffic", "tcp", c->gip, c->gport, c->rip, c->rport, plen, c->host);
 		}
 		tcp_send(c, 0x10, 0, 0);
-		if (c->act == A_SERVE && c->prof == P_HTTP && !c->fin_sent && plen >= 4 &&
+		if (c->act == A_SERVE && (c->prof == P_HTTP || c->prof == P_NCSI || c->prof == P_204) && !c->fin_sent && plen >= 4 &&
 		    (same(pay, (const uint8_t *)"GET ", 4) || same(pay, (const uint8_t *)"POST", 4) || same(pay, (const uint8_t *)"HEAD", 4))) {
 			static uint8_t resp[400];
-			static const char body[] = "<html><head><title>Welcome</title></head><body><h1>It works!</h1></body></html>\n";
-			static const char head1[] = "HTTP/1.1 200 OK\r\nServer: Apache/2.4.58 (Ubuntu)\r\nContent-Type: text/html\r\nContent-Length: ";
-			static const char head2[] = "\r\nConnection: close\r\n\r\n";
-			unsigned o = 0, bl = sizeof(body) - 1;
+			unsigned o = http_page(resp, c->prof);
 
-			for (unsigned k = 0; head1[k]; k++)
-				resp[o++] = (uint8_t)head1[k];
-			resp[o++] = (uint8_t)('0' + bl / 100);
-			resp[o++] = (uint8_t)('0' + bl / 10 % 10);
-			resp[o++] = (uint8_t)('0' + bl % 10);
-			for (unsigned k = 0; head2[k]; k++)
-				resp[o++] = (uint8_t)head2[k];
-			for (unsigned k = 0; k < bl; k++)
-				resp[o++] = (uint8_t)body[k];
 			tcp_send(c, 0x18, resp, o);
 			c->seq += o;
 			tcp_send(c, 0x11, 0, 0);
