@@ -145,6 +145,11 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
     expect "VMX root: a guest kernel does not see the hypervisor, VMX or the hypervisor leaves, and runs to its end" 33 "$out" \
         "a guest kernel sees: CPUID.1:ECX hypervisor=0 vmx=0, leaf 0x40000000 eax=0" "guest ran to its end" "F1 boot ok"
     raw=$(vmx_min "$out" 1); hid=$(vmx_min "$out" 3)
+    for try in 2 3; do	# a reading is the minimum of 256 samples, and a loaded host can lift every one of them: measure again before calling it a failure (the mutants below always fail)
+        if [ -n "$raw" ] && [ -n "$hid" ] && [ "$hid" -le 300 ] && [ "$raw" -ge $((3 * hid)) ]; then break; fi
+        again=$(boot /tmp/sotk-vmx.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); r2=$(vmx_min "$again" 1); h2=$(vmx_min "$again" 3)
+        if [ -n "$h2" ] && { [ -z "$hid" ] || [ "$h2" -lt "$hid" ]; }; then raw=$r2; hid=$h2; fi
+    done
     if [ -n "$raw" ] && [ -n "$hid" ] && [ "$hid" -le 300 ] && [ "$raw" -ge $((3 * hid)) ]; then
         echo "OK   · VMX root: rdtsc;cpuid;rdtsc costs $hid ticks to the guest (the exit costs $raw as it is)"
     else
@@ -216,6 +221,38 @@ sys.exit(0 if n >= 10 and bad == 0 and timed == n and named >= n - 2 and opened 
             echo "OK   · Linux guest, system calls traced: valid OCSF NDJSON with its time, every call named init[1] from the guest kernel's BTF, descriptors followed (open, read /proc/cpuinfo, write /dev/kmsg)"
         else
             echo "FAIL · Linux guest, system calls traced (TRACE=json): not valid OCSF with time, process and paths (exit $RC)"; fail=1
+        fi
+        # A guest held stopped by the operator (0x15 on the console, 0x14 resumes) must not see the pause in its clocks: its own TSC, read by a process that prints it every
+        # 100 ms, has no gap.  The pause starts when the guest says tick 8, and lasts four seconds of real time.  The same monitor without the compensation must show the gap.
+        SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk-wait.elf -DROOT_WAIT_FOREVER >/dev/null || fail=1
+        hold_run() {  # vmm-elf: prints the largest gap between two ticks, in tenths of a second of the guest's TSC
+            local f log; f=$(mktemp -u); log=$(mktemp); mkfifo "$f"
+            ( timeout 40 qemu-system-x86_64 -kernel /tmp/sotk-vmk-wait.elf -initrd "$1" -enable-kvm -cpu host -smp 1 -m 1024 -display none -serial stdio \
+                -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot < "$f" > "$log" 2>&1 & )
+            exec 8>"$f"
+            for _ in $(seq 1 150); do grep -aq "init: tick 8 " "$log" && break; sleep 0.2; done
+            printf '\x15' >&8; sleep 4; printf '\x14' >&8
+            for _ in $(seq 1 150); do grep -aq "init: done" "$log" && break; sleep 0.2; done
+            exec 8>&-; rm -f "$f"
+            python3 -c '
+import re, sys
+t = [int(m.group(1)) for l in open(sys.argv[1], errors="replace") if l.startswith("sys:") for m in [re.search(r"init: tick \d+ tsc (\d+)", l)] if m]
+print(max((b - a for a, b in zip(t, t[1:])), default=0) * 10 // 3000000000 if len(t) > 30 else -1)' "$log"
+            rm -f "$log"
+        }
+        TRACE=1 TICKS=1 bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm-tick.elf >/dev/null || fail=1
+        TRACE=1 TICKS=1 MUT_NO_HOLD=1 bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm-tickm.elf >/dev/null || fail=1
+        gap=$(hold_run /tmp/sotk-vmm-tick.elf)
+        if [ "${gap:-99}" -ge 0 ] && [ "${gap:-99}" -le 10 ]; then
+            echo "OK   · Linux guest held stopped for four seconds: its TSC shows no gap (the largest between two ticks: ${gap}/10 s)"
+        else
+            echo "FAIL · Linux guest held stopped: its clock saw the pause (largest gap ${gap}/10 s, wanted <= 10)"; fail=1
+        fi
+        gap=$(hold_run /tmp/sotk-vmm-tickm.elf)
+        if [ "${gap:-0}" -ge 20 ]; then
+            echo "OK   · broken monitor (MUT_VMM_NO_HOLD): the guest sees the pause in its clock (${gap}/10 s): caught"
+        else
+            echo "FAIL · broken monitor (MUT_VMM_NO_HOLD): not caught (largest gap ${gap}/10 s)"; fail=1
         fi
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VMX_NO_HIDE >/dev/null || fail=1
         out=$(guest_boot /tmp/sotk-vmkm.elf); RC=$?

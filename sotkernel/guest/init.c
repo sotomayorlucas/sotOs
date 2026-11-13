@@ -146,6 +146,19 @@ cmain(void)
 	num(sum / 256);
 	put(" ticks");
 	flush();
+#ifdef INIT_TICKS
+	for (int i = 0; i < 40; i++) {			/* a clock the host can read from outside: this process's TSC every 100 ms (the pause test) */
+		u64 t0 = rdtsc();
+
+		put("<6>init: tick ");
+		num((u64)i);
+		put(" tsc ");
+		num(t0);
+		flush();
+		while (rdtsc() - t0 < 300000000UL)	/* about 100 ms of this process's own clock, spinning: a sleep would need the guest's timers, which are not what is measured */
+			;
+	}
+#endif
 	put("<6>init: done, asking for a reboot");
 	flush();
 	sys(169, 0xfee1dead, 672274793, 0x01234567, 0, 0);	/* LINUX_REBOOT_CMD_RESTART */

@@ -22,8 +22,9 @@
 #define F_MAC		(1u << 5)
 #define F_STATUS	(1u << 16)
 
-static const uint8_t nic_mac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
-static const uint8_t gw_mac[6]  = { 0x52, 0x54, 0x00, 0x12, 0x35, 0x02 };	/* the router every address is behind */
+/* MACs of real makers (Dell, TP-Link), not QEMU's 52:54:00 prefix, which sandbox detectors look for */
+static const uint8_t nic_mac[6] = { 0xD4, 0xBE, 0xD9, 0x4A, 0x9E, 0x21 };
+static const uint8_t gw_mac[6]  = { 0xF4, 0xF2, 0x6D, 0x8B, 0x31, 0xA0 };	/* the router every address is behind */
 static const uint8_t guest_ip[4] = { 10, 0, 2, 15 };
 static const uint8_t gw_ip[4]    = { 10, 0, 2, 2 };
 static const uint8_t dns_ip[4]   = { 10, 0, 2, 3 };
@@ -221,20 +222,6 @@ act_label(unsigned act, unsigned prof)
 			b[o++] = *a;
 	b[o] = 0;
 	return b;
-}
-
-/* ---- the guest-visible pause ---- */
-static int paused;
-
-int net_paused(void) { return paused; }
-
-void
-net_resume(void)
-{
-	if (paused) {
-		paused = 0;
-		sot_puts("vmm: the guest resumes\n");
-	}
 }
 
 /* ---- the device: registers and queues ---- */
@@ -595,7 +582,6 @@ ev_pause(const char *nm, unsigned port)
 	jtext(nm ? nm : "(an address)");
 	lput(":"); ju(port); lput("\",\"types\":[\"policy-pause\"]}");
 	jend();
-	sot_puts("vmm: the guest is paused by the network policy (send 0x14 on the console to resume it)\n");
 }
 
 /* ---- ARP, ICMP ---- */
@@ -948,7 +934,7 @@ do_tcp(const uint8_t *smac, const uint8_t *ip, unsigned ihl, unsigned tot)
 			set_policy(act, prof);
 			ev_flow(1, "Open", "tcp", ip + 12, gport, ip + 16, rport, 0, e->host);
 			if (act == A_PAUSE) {
-				paused = 1;
+				vm_pause();
 				ev_pause(nm, rport);
 			}
 		}
@@ -1205,7 +1191,5 @@ net_init(void)
 int net_io_in(uint32_t port, uint32_t size, uint32_t *v) { (void)port; (void)size; (void)v; return 0; }
 int net_io_out(uint32_t port, uint32_t size, uint32_t v) { (void)port; (void)size; (void)v; return 0; }
 void net_init(void) {}
-int net_paused(void) { return 0; }
-void net_resume(void) {}
 void netpol_load(const char *text, unsigned n) { (void)text; (void)n; }
 #endif

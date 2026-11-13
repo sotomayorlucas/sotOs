@@ -11,6 +11,7 @@
 char host_out[1 << 20];
 size_t host_out_n;
 uint64_t tsc_hz = 3000000000ULL;
+uint64_t vtsc_skew;
 uint64_t guest_ram_bytes = 1 << 20;
 const uint8_t netpol_img[1] = { 0 };
 extern const uint8_t netpol_img_end[1] __attribute__((alias("netpol_img")));
@@ -22,6 +23,10 @@ static int fails;
 uint8_t *gpa_ptr(uint64_t gpa, uint64_t n) { return gpa + n <= sizeof(mem) ? mem + gpa : 0; }
 void ioapic_irq(unsigned gsi, int level) { (void)gsi; irq_level = level; }
 uint32_t pci_net_bar(void) { return 0x6000; }
+static int held_flag;
+void vm_pause(void) { held_flag = 1; }
+int vm_paused(void) { return held_flag; }
+void vm_resume(void) { held_flag = 0; }
 int guest_fetch(const struct sot_vm_run *r, uint8_t *o, unsigned n) { (void)r; (void)o; (void)n; return -1; }
 int guest_gva_to_gpa(const struct sot_vm_run *r, uint64_t va, uint64_t *pa) { (void)r; (void)va; (void)pa; return -1; }
 
@@ -54,9 +59,9 @@ setup(void)
 	(void)net_io_in(BASE + 0x00, 4, &v);
 	CHECK(v == ((1u << 5) | (1u << 16)), "features: MAC and STATUS (got 0x%x)", v);
 	(void)net_io_in(BASE + 0x14, 4, &v);
-	CHECK(v == 0x12005452u, "mac bytes 0..3 (got 0x%x)", v);
+	CHECK(v == 0x4AD9BED4u, "mac bytes 0..3 (got 0x%x)", v);
 	(void)net_io_in(BASE + 0x18, 4, &v);
-	CHECK((v & 0xFFFF) == 0x5634 && (v >> 16) == 1, "mac bytes 4..5 and link up (got 0x%x)", v);
+	CHECK((v & 0xFFFF) == 0x219E && (v >> 16) == 1, "mac bytes 4..5 and link up (got 0x%x)", v);
 	net_io_out(BASE + 0x0E, 2, 0); (void)net_io_in(BASE + 0x0C, 2, &v);
 	CHECK(v == QN, "queue 0 has %u entries", v);
 	net_io_out(BASE + 0x0E, 2, 2); (void)net_io_in(BASE + 0x0C, 2, &v);
@@ -109,8 +114,8 @@ send_frame(const uint8_t *f, unsigned n)
 	collect();
 }
 
-static const uint8_t gmac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
-static const uint8_t rmac[6] = { 0x52, 0x54, 0x00, 0x12, 0x35, 0x02 };
+static const uint8_t gmac[6] = { 0xD4, 0xBE, 0xD9, 0x4A, 0x9E, 0x21 };
+static const uint8_t rmac[6] = { 0xF4, 0xF2, 0x6D, 0x8B, 0x31, 0xA0 };
 static const uint8_t bc[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 static unsigned
@@ -341,12 +346,12 @@ main(void)
 		n = ip_udp(f, rmac, gip, dnsip, 40003, 53, d, o);
 		send_frame(f, n);
 		memcpy(ip, got[0] + 14 + 28 + o + 12, 4);
-		CHECK(!net_paused(), "the guest is running before it touches the canary");
+		CHECK(!vm_paused(), "the guest is running before it touches the canary");
 		n = ip_tcp(f, gip, ip, 51005, 443, 400, 0, 0x02, 0, 0);
 		send_frame(f, n);
-		CHECK(net_paused(), "pause canary.corp.test: the guest is stopped");
-		net_resume();
-		CHECK(!net_paused(), "the operator resumes it");
+		CHECK(vm_paused(), "pause canary.corp.test: the guest is stopped");
+		vm_resume();
+		CHECK(!vm_paused(), "the operator resumes it");
 	}
 
 	/* the events */

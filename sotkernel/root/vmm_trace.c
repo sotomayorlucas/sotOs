@@ -548,7 +548,7 @@ const char *jextra;						/* a JSON fragment ("key":value) for `unmapped`, set by
 void
 jend(void)
 {
-	lput(",\"unmapped\":{\"tsc\":"); ju(rdtsc()); lput(",\"sot_kind\":0,\"vm\":1");
+	lput(",\"unmapped\":{\"tsc\":"); ju(host_rdtsc()); lput(",\"sot_kind\":0,\"vm\":1");
 	if (jhasbytes) {
 		lput(",\"bytes\":"); ju(jbytes);
 		jhasbytes = 0;
@@ -568,9 +568,9 @@ janchor(void)
 {
 	static uint64_t next;
 
-	if (rdtsc() < next)
+	if (host_rdtsc() < next)
 		return;
-	next = rdtsc() + tsc_hz * 2;
+	next = host_rdtsc() + tsc_hz * 2;
 	jbegin(0, "Base Event", 3, "Clock Anchor", 1, 0, 0);
 	jend();
 }
@@ -651,6 +651,50 @@ fd_new(uint64_t cr3, int64_t fd, unsigned kind)
 	e->fd = (int32_t)fd;
 	e->kind = (uint8_t)kind;
 	return e;
+}
+
+/* A new address space starts with the descriptors of the one it came from: a forked child, and a program after execve (which also gets a new CR3).  The
+ * monitor writes down "the task with this pid will inherit from that CR3" and copies at the first call it sees of a different CR3 for that pid. */
+#define NINH	32
+static struct { uint32_t pid; uint64_t from; } inh[NINH];
+static unsigned inh_n;
+
+static void
+fd_inherit_now(uint64_t from, uint64_t to)
+{
+	for (unsigned i = 0; i < NFD; i++) {
+		struct fdent *src = &fdt[i];
+
+		if (src->kind && src->cr3 == from && !fd_find(to, src->fd)) {
+			struct fdent c = *src;
+			struct fdent *e = fd_new(to, c.fd, c.kind);
+
+			c.cr3 = to;
+			*e = c;
+		}
+	}
+}
+
+static void
+inherit_note(uint32_t pid, uint64_t from_cr3)
+{
+	for (unsigned i = 0; i < nwho && i < NWHO; i++)				/* the child may have run first: it is already known */
+		if (who[i].t.tgid == (int32_t)pid && who[i].cr3 != from_cr3) {
+			fd_inherit_now(from_cr3, who[i].cr3);
+			return;
+		}
+	inh[inh_n++ % NINH].pid = pid;
+	inh[(inh_n - 1) % NINH].from = from_cr3;
+}
+
+static void
+inherit_check(uint32_t tgid, uint64_t cr3)
+{
+	for (unsigned i = 0; i < NINH; i++)
+		if (inh[i].pid == tgid && inh[i].from && inh[i].from != cr3) {
+			fd_inherit_now(inh[i].from, cr3);
+			inh[i].from = 0;
+		}
 }
 
 /* a sockaddr of the guest into e: AF_INET, AF_INET6 and AF_UNIX; 0 = it was none of them */
@@ -746,6 +790,12 @@ print_json(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64
 	int io = 0;							/* 1 read, 2 write, 3 send, 4 receive on a descriptor the monitor knows */
 
 	janchor();
+	if (p->has_task)
+		inherit_check((uint32_t)p->task.tgid, p->cr3);
+	if (p->has_task && ok && (nr == 56 || nr == 57 || nr == 58 || nr == 435) && ret > 0)
+		inherit_note((uint32_t)ret, p->cr3);			/* fork, vfork, clone, clone3: the child (a thread shares the table: same CR3, nothing to copy) */
+	if (p->has_task && (nr == 59 || nr == 322))
+		inherit_note((uint32_t)p->task.tgid, p->cr3);		/* execve: the same task, a new address space */
 	/* what the call did to the descriptor table, before it is described */
 	switch (nr) {
 	case 2: case 257: case 85: case 437:				/* open, openat, creat, openat2 */

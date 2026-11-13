@@ -254,6 +254,11 @@ pit_poll(void)
 }
 
 int guest_done;
+static int held;
+void vm_pause(void) { if (!held) { held = 1; sot_puts("vmm: the guest is held stopped (send 0x14 on the console to resume it)\n"); } }
+int vm_paused(void) { return held; }
+void vm_resume(void) { if (held) { held = 0; sot_puts("vmm: the guest resumes\n"); } }
+uint64_t vtsc_skew, tsc_hold_pending;			/* the time the guest was held stopped (host TSC ticks), in all, and not yet told to the kernel */
 uint64_t guest_ram_bytes;
 static uint32_t inj_hist[256];
 static uint32_t port_hist[65536];
@@ -876,11 +881,22 @@ _start_c(const struct sot_bootinfo *bi)
 	t0 = rdtsc();
 	uint64_t beat = t0, sample_at = t0;
 	for (uint64_t iter = 0; !guest_done; iter++) {
-		while (net_paused() && !guest_done) {						/* the network policy stopped the guest: it stays stopped until the operator sends 0x14 on the console */
-			int pc = host_serial_getc();
+		if (vm_paused() && !guest_done) {						/* the network policy stopped the guest: it stays stopped until the operator sends 0x14 on the console */
+			uint64_t p0 = host_rdtsc(), held;
 
-			if (pc == 0x14)
-				net_resume();
+			while (vm_paused() && !guest_done) {
+				int pc = host_serial_getc();
+
+				if (pc == 0x14)
+					vm_resume();
+			}
+			held = host_rdtsc() - p0;						/* none of it happened, as far as the guest can tell */
+#ifndef MUT_VMM_NO_HOLD
+			vtsc_skew += held;
+			tsc_hold_pending += held;
+#else
+			(void)held;							/* the broken monitor: the guest's clocks run on through the pause */
+#endif
 		}
 		if (rdtsc() - sample_at > tsc_hz / 50) {					/* a sample of where the guest is, 50 times a second */
 			struct sot_vm_state ps;
@@ -1236,6 +1252,7 @@ _start_c(const struct sot_bootinfo *bi)
 			else if (c == 0x0F) mouse_button(1);
 			else if (c == 0x10) mouse_button(0);
 			else if (c == 0x11) mouse_move(-900, -700);
+			else if (c == 0x15) vm_pause();						/* the operator holds the guest stopped (0x14 resumes it) */
 			else if (c == 0x12) kb_off = 1;						/* 0x12: host text goes to the serial port only (UEFI's console reads both, so GRUB would see every key twice); 0x13: to both again */
 			else if (c == 0x13) kb_off = 0;
 			else { uart_rx_push(c == '\n' ? '\r' : (uint8_t)c); if (!kb_off) kbd_ascii((uint8_t)c); }
@@ -1303,6 +1320,9 @@ _start_c(const struct sot_bootinfo *bi)
 			if (run.deadline == 0 || run.deadline > cap)
 				run.deadline = cap;
 		}
+		run.deadline += vtsc_skew;							/* the kernel counts in the host's TSC */
+		run.tsc_hold = tsc_hold_pending;
+		tsc_hold_pending = 0;
 		run.io_done = (uint32_t)io_done;
 		run.io_value = io_value;
 #ifdef VMM_TRACE

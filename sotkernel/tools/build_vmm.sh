@@ -19,6 +19,7 @@ if [ -n "${BIOS:-}" ]; then BIOS_PATH="$(realpath "$BIOS")"; MODE_DEF=(-DVMM_MOD
 [ "${STEP_INT3:-1}" = 0 ] && MODE_DEF+=(-DVMM_NO_STEP_INT3)	# STEP_INT3=0: the guest's own INT3 is delivered to it (the default skips them: Windows without a debugger, see vmm_main.c)
 [ "${TRACE:-}" = json ] && MODE_DEF+=(-DVMM_TRACE_JSON)	# TRACE=json: the same events as one OCSF NDJSON object per line, as sottrace writes them
 [ -n "${TRACE:-}" ] && MODE_DEF+=(-DVMM_TRACE)	# TRACE=1: every system call of the guest on the console (vmm_trace.c, docs/vmi-design.md)
+[ -n "${MUT_NO_HOLD:-}" ] && MODE_DEF+=(-DMUT_VMM_NO_HOLD)	# a broken monitor for the test: the pause is not taken off the guest's clocks
 [ -n "${NET:-}" ] && MODE_DEF+=(-DVMM_NET)	# NET=1: a virtio-net card on a synthetic network (vmm_net.c, docs/vmi-design.md phase 5)
 [ "${AHCI:-}" = only ] && MODE_DEF+=(-DVMM_AHCI_ONLY)	# AHCI=1: an AHCI controller beside the IDE; AHCI=only: instead of it
 OUT="${2:-/tmp/sotk-vmm.elf}"
@@ -26,7 +27,7 @@ OBJ=$(mktemp -d); trap 'rm -rf "$OBJ"' EXIT
 CF=(-target x86_64-unknown-none-elf -ffreestanding -fPIE -mno-red-zone -mno-sse -mno-mmx -mno-avx
     -fno-stack-protector -fno-builtin -Wall -Wextra -Werror -Wvla -O2 -Iinclude -Ilibsot)
 clang -target x86_64-unknown-none-elf -ffreestanding -fno-pic -fno-pie -nostdlib -static -fno-stack-protector -fno-builtin -O2 \
-    -Wall -Wextra -Werror -mno-sse -mno-mmx -c guest/init.c -o "$OBJ/ginit.o"
+    -Wall -Wextra -Werror -mno-sse -mno-mmx ${TICKS:+-DINIT_TICKS} -c guest/init.c -o "$OBJ/ginit.o"
 ld -static -nostdlib --build-id=none -o "$OBJ/ginit.elf" "$OBJ/ginit.o"
 if [ -n "${INITRD:-}" ]; then cp "$INITRD" "$OBJ/initrd.cpio"; else python3 tools/make_initramfs.py "$OBJ/ginit.elf" "$OBJ/initrd.cpio"; fi
 clang "${CF[@]}" -c root/start.S -o "$OBJ/start.o"

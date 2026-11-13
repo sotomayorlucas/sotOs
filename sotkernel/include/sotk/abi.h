@@ -269,6 +269,8 @@ struct sot_vm_run {
 	/* in: 1 = intercept the guest's system calls (SOT_VMEXIT_UD); in: how to complete the SOT_VMEXIT_UD the last run returned (SOT_VM_UD_*).
 	 * The guest keeps seeing EFER.SCE as it set it.  Served by the SVM and the VMX modules. */
 	uint32_t	trace_sys, ud_action;
+	/* in: host TSC ticks during which the guest did not run (the monitor held it); taken off the guest's TSC so that its clocks do not see the pause */
+	uint64_t	tsc_hold;
 };
 
 #define SOT_T_FRAME	1

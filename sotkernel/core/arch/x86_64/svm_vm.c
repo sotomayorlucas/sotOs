@@ -406,6 +406,10 @@ vm_run(uint64_t uptr)
 		return -SOT_EINVAL;
 	if (copy_from_user(&run, uptr, sizeof(run)) != 0)
 		return -SOT_EFAULT;
+	if (run.tsc_hold) {
+		vm.offset -= run.tsc_hold;
+		V64(c, C_TSC_OFFSET) = vm.offset;
+	}
 	if ((run.trace_sys != 0) != vm.trace) {			/* tracing on or off: the real SCE follows */
 		vm.trace = run.trace_sys != 0;
 		V64(c, S_EFER) = (V64(c, S_EFER) & ~EFER_SCE) | (vm.trace ? 0 : vm.guest_sce);

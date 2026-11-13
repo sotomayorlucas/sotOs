@@ -441,6 +441,10 @@ vm_run(uint64_t uptr)
 		return -SOT_EINVAL;
 	if (copy_from_user(&run, uptr, sizeof(run)) != 0)
 		return -SOT_EFAULT;
+	if (run.tsc_hold) {
+		vm.offset -= run.tsc_hold;
+		vmwrite(F_TSC_OFFSET, vm.offset);
+	}
 	if ((run.trace_sys != 0) != vm.trace)			/* tracing on or off: the real SCE follows */
 		trace_set(run.trace_sys != 0);
 	vmwrite(F_EXC_BITMAP, (run.step_int3 ? 1u << 3 : 0) | (vm.trace ? 1u << 6 : 0));

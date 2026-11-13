@@ -11,13 +11,24 @@ extern uint64_t tsc_hz;
 #define RAM_MIB_		128
 #endif
 
+extern uint64_t vtsc_skew;
+
+/* the host's TSC */
 static inline uint64_t
-rdtsc(void)
+host_rdtsc(void)
 {
 	uint32_t lo, hi;
 
 	__asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
 	return ((uint64_t)hi << 32) | lo;
+}
+
+/* the guest machine's time: the host's TSC less the time the monitor held the guest stopped, so that every device clock (PIT, HPET, the APIC timer)
+ * stands still during a pause, like the guest's own TSC (SOT_OBJ_VM_RUN's tsc_hold).  Deadlines handed to the kernel go back to host time. */
+static inline uint64_t
+rdtsc(void)
+{
+	return host_rdtsc() - vtsc_skew;
 }
 
 void *memset(void *d, int c, size_t n);
@@ -100,10 +111,13 @@ extern int	jhasbytes;
 extern uint64_t	jbytes;
 extern const char *jextra;
 
+/* holding the guest stopped (vmm_main.c): the network policy does it, or the operator with 0x15 on the console; 0x14 resumes.  The time it was held is taken off its clocks. */
+void		vm_pause(void);
+int		vm_paused(void);
+void		vm_resume(void);
+
 /* the virtual network card (vmm_net.c): a legacy virtio-net behind a synthetic network (ARP, DHCP, DNS, ICMP, a TCP sink), every flow logged */
 void		net_init(void);
-int		net_paused(void);				/* the policy stopped the guest: the monitor must not run it until net_resume() */
-void		net_resume(void);
 void		netpol_load(const char *text, unsigned n);
 int		net_io_in(uint32_t port, uint32_t size, uint32_t *v);
 int		net_io_out(uint32_t port, uint32_t size, uint32_t v);
