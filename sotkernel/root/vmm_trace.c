@@ -585,8 +585,77 @@ syspol_init(void)
 		sot_puts(" rules\n");
 	}
 }
+
+/* the operator's console ("sys ..."): a rule in front of the others, the rules as text, none */
+int
+syspol_add(const char *text, unsigned n)
+{
+	static struct srule old[NSRULE];
+	unsigned on = nsrules, k;
+
+	memcpy(old, srules, sizeof(old));
+	syspol_load(text, n);
+	k = nsrules;
+	if (k == 0) {
+		memcpy(srules, old, sizeof(old));
+		nsrules = on;
+		return -1;
+	}
+	for (unsigned i = 0; i < on && k < NSRULE; i++)
+		srules[k++] = old[i];
+	nsrules = k;
+	return 0;
+}
+
+void syspol_clear(void) { nsrules = 0; }
+
+int
+syspol_text(unsigned i, char *out, unsigned max)
+{
+	static const char *const an[] = { "allow", "deny", "pause" };
+	unsigned o = 0;
+	const char *s;
+	char d[12];
+	unsigned nd = 0, v;
+
+	if (i >= nsrules)
+		return -1;
+	for (s = an[srules[i].action]; *s && o + 1 < max; s++)
+		out[o++] = *s;
+	if (o + 1 < max)
+		out[o++] = ' ';
+	if (srules[i].nr < 0) {
+		if (o + 1 < max)
+			out[o++] = '*';
+	} else {
+		for (s = lx_name[srules[i].nr]; s && *s && o + 1 < max; s++)
+			out[o++] = *s;
+	}
+	if (srules[i].action == SA_DENY) {
+		if (o + 1 < max)
+			out[o++] = ' ';
+		v = srules[i].err;
+		while (v) {
+			d[nd++] = (char)('0' + v % 10);
+			v /= 10;
+		}
+		while (nd && o + 1 < max)
+			out[o++] = d[--nd];
+	}
+	if (srules[i].pat[0]) {
+		if (o + 1 < max)
+			out[o++] = ' ';
+		for (s = srules[i].pat; *s && o + 1 < max; s++)
+			out[o++] = *s;
+	}
+	out[o] = 0;
+	return 0;
+}
 #else
 void syspol_init(void) {}
+int syspol_add(const char *text, unsigned n) { (void)text; (void)n; return -1; }
+void syspol_clear(void) {}
+int syspol_text(unsigned i, char *out, unsigned max) { (void)i; (void)out; (void)max; return -1; }
 #endif
 
 
@@ -931,6 +1000,17 @@ ju(uint64_t v)
 }
 
 /* one byte as JSON text inside quotes */
+/* the operator's list ("quiet add <name>"): the same, at run time */
+static char rq[8][16];
+static int
+rquiet(const char *c)
+{
+	for (unsigned i = 0; i < 8; i++)
+		if (rq[i][0] && streq(rq[i], c))
+			return 1;
+	return 0;
+}
+
 /* Processes whose events are not written (TRACE_QUIET="udevadm systemd-udevd ..." at build time): a guest that boots under the trace spends most of its time printing, and the noisy ones (udev, multipath) say little.  They are still followed (file descriptors, the tree), only the line is not written; trace_muted counts them. */
 static int jmute;
 uint64_t trace_muted;
@@ -1573,9 +1653,11 @@ print_call(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64
 		return;							/* only the policy is on: the calls it refuses are the only ones written */
 #endif
 #ifdef VMM_TRACE_JSON
+	jmute = p->has_task && (rquiet(p->task.comm)
 #ifdef VMM_QUIET
-	jmute = p->has_task && quiet_comm(p->task.comm);
+	    || quiet_comm(p->task.comm)
 #endif
+	    );
 	print_json(r, p, has_ret, ret);
 	jmute = 0;
 	return;
@@ -1738,4 +1820,324 @@ trace_ud(const struct sot_vm_run *r)
 		return SOT_VM_UD_SYSRET;
 	}
 	return SOT_VM_UD_DELIVER;				/* a real #UD (ud2, a 32-bit SYSCALL, a SYSRETL) */
+}
+
+/* ---- the operator's console ----
+ * The parallel of sotShell for a guest that runs under the monitor: 0x1D on the console opens a command line (up to the Enter), the monitor answers in lines that start with "op: ".  It works
+ * while the guest is held stopped, and it needs nothing from the guest: what it says about the guest it reads from outside, the way the trace does.  docs/vmi-design.md */
+#ifdef VMM_TRACE_JSON
+#define OP_MUTED	trace_muted
+#define OP_FDN		fdn
+#else
+#define OP_MUTED	0
+#define OP_FDN		0
+static char rq[8][16];
+#endif
+static char ob[120];
+static unsigned on_;
+
+static void
+ob_s(const char *s)
+{
+	while (*s && on_ + 1 < sizeof(ob))
+		ob[on_++] = *s++;
+}
+
+static void
+ob_u(uint64_t v)
+{
+	char d[20];
+	unsigned n = 0;
+
+	if (v == 0)
+		d[n++] = '0';
+	while (v) {
+		d[n++] = (char)('0' + v % 10);
+		v /= 10;
+	}
+	while (n && on_ + 1 < sizeof(ob))
+		ob[on_++] = d[--n];
+}
+
+static void
+ob_end(void)
+{
+	char head[] = "op: ";
+
+	(void)sot_write(head, 4);
+	ob[on_++] = '\n';
+	(void)sot_write(ob, on_);
+	on_ = 0;
+}
+
+static void
+say(const char *s)
+{
+	ob_s(s);
+	ob_end();
+}
+
+static unsigned
+words(char *l, char **w, unsigned max)
+{
+	unsigned n = 0;
+
+	while (*l && n < max) {
+		while (*l == ' ' || *l == '\t')
+			*l++ = 0;
+		if (!*l)
+			break;
+		w[n++] = l;
+		while (*l && *l != ' ' && *l != '\t')
+			l++;
+	}
+	return n;
+}
+
+static unsigned
+num_of(const char *s)
+{
+	unsigned v = 0;
+
+	while (*s >= '0' && *s <= '9')
+		v = v * 10 + (unsigned)(*s++ - '0');
+	return v;
+}
+
+static void
+op_ps(void)
+{
+	unsigned n = 0;
+
+#ifdef VMM_GUEST_WINDOWS
+	uint64_t ep = WN.system_ep;
+
+	if (WN.state != 1) {
+		say("the Windows process list is not found yet (the guest has to run first)");
+		return;
+	}
+	for (unsigned i = 0; i < 400 && ep; i++) {
+		char nm[16];
+		uint64_t next;
+
+		kread(ep + EP_NAME, nm, 15);
+		nm[15] = 0;
+		ob_u(k32(ep + EP_PID)); ob_s("  "); ob_s(nm);
+		ob_end();
+		n++;
+		next = k64(ep + EP_LINKS);
+		if (next < 0xFFFF800000000000ULL)
+			break;
+		ep = next - EP_LINKS;
+		if (ep == WN.system_ep)
+			break;
+	}
+#else
+	uint64_t x = W.init_pa;
+
+	if (W.state != 1) {
+		say("the guest kernel's task list is not found (no BTF yet, or not a Linux guest)");
+		return;
+	}
+	for (unsigned i = 0; i < 4096; i++) {
+		uint64_t next = rd64g(x + W.o_tasks), t;
+		char cm[16];
+
+		if (next < W.base || (t = next - W.base - W.o_tasks) + W.o_comm + 16 > guest_ram_bytes)
+			break;
+		if (t == W.init_pa)
+			break;
+		x = t;
+		for (unsigned k = 0; k < 16; k++)
+			cm[k] = (char)*gpa_ptr(x + W.o_comm + k, 1);
+		cm[15] = 0;
+		if (rd64g(x + W.o_mm) < W.base)
+			continue;						/* a kernel thread: not listed */
+		ob_u((uint64_t)*(const int32_t *)gpa_ptr(x + W.o_pid, 4)); ob_s(" tgid "); ob_u((uint64_t)*(const int32_t *)gpa_ptr(x + W.o_tgid, 4)); ob_s("  "); ob_s(cm);
+		ob_end();
+		n++;
+	}
+#endif
+	ob_u(n); ob_s(" processes");
+	ob_end();
+}
+
+static void
+op_fds(unsigned pid)
+{
+#ifndef VMM_TRACE_JSON
+	(void)pid;
+	say("the descriptor table is kept by the JSON trace (build with TRACE=json)");
+#else
+	uint64_t cr3 = 0;
+	unsigned n = 0;
+
+	for (unsigned i = 0; i < NWHO && i < nwho; i++)
+		if (who[i].cr3 && (who[i].t.pid == (int32_t)pid || who[i].t.tgid == (int32_t)pid))
+			cr3 = who[i].cr3;
+	if (!cr3) {
+		say("that process has not made a system call the monitor saw (or the pid is wrong)");
+		return;
+	}
+	for (unsigned i = 0; i < NFD; i++) {
+		const struct fdent *e = &fdt[i];
+
+		if (!e->kind || e->cr3 != cr3)
+			continue;
+		ob_u((uint64_t)(uint32_t)e->fd); ob_s("  ");
+		if (e->kind == 2 && e->fam == 2) {
+			ob_s("socket "); ob_u(e->addr[0]); ob_s("."); ob_u(e->addr[1]); ob_s("."); ob_u(e->addr[2]); ob_s("."); ob_u(e->addr[3]); ob_s(":"); ob_u(e->port);
+		} else if (e->kind == 2) {
+			ob_s("socket "); ob_s(e->path[0] ? e->path : "?");
+		} else {
+			ob_s(e->kind == 3 ? "key " : "file "); ob_s(e->path);
+		}
+		ob_end();
+		n++;
+	}
+	ob_u(n); ob_s(" descriptors");
+	ob_end();
+#endif
+}
+
+static void
+op_run(char *line)
+{
+	char *w[8];
+	unsigned nw = words(line, w, 8);
+
+	if (nw == 0)
+		return;
+	if (streq(w[0], "help")) {
+		say("status | ps | fds <pid> | pause | resume");
+		say("sys list | sys clear | sys <deny|allow|pause> <syscall|*> [errno] [glob]");
+		say("net list | net clear | net <sink|serve|refuse|drop|nxdomain|pause> <host> [port|*] [profile]");
+		say("quiet list | quiet add <name> | quiet del <name>   (processes whose trace lines are not written)");
+	} else if (streq(w[0], "status")) {
+		ob_s(vm_paused() ? "guest: held stopped" : "guest: running");
+		ob_s(WINGUEST ? ", windows" : ", linux");
+		ob_s(WINGUEST ? "" : (W.state == 1 ? ", kernel structures found" : W.state < 0 ? ", kernel structures not found" : ", looking for the kernel structures"));
+		ob_end();
+		ob_s("system calls "); ob_u(trace_calls); ob_s(", returns "); ob_u(trace_returns); ob_s(", never came back "); ob_u(trace_lost);
+		ob_s(", lines not written "); ob_u(OP_MUTED);
+		ob_end();
+		ob_s("address spaces named "); ob_u(nprocs); ob_s(", descriptors "); ob_u(OP_FDN); ob_s(", network rules "); ob_u(net_backend_rules());
+		ob_end();
+	} else if (streq(w[0], "ps")) {
+		op_ps();
+	} else if (streq(w[0], "fds") && nw >= 2) {
+		op_fds(num_of(w[1]));
+	} else if (streq(w[0], "pause")) {
+		vm_pause();
+		say("held");
+	} else if (streq(w[0], "resume")) {
+		vm_resume();
+		say("resumed");
+	} else if (streq(w[0], "sys") && nw >= 2) {
+		if (streq(w[1], "list")) {
+			char t[100];
+
+			for (unsigned i = 0; syspol_text(i, t, sizeof(t)) == 0; i++) {
+				ob_u(i); ob_s("  "); ob_s(t);
+				ob_end();
+			}
+			say("end of rules");
+		} else if (streq(w[1], "clear")) {
+			syspol_clear();
+			say("no rules");
+		} else {
+			char t[100];
+			unsigned o = 0;
+
+			for (unsigned i = 1; i < nw; i++) {
+				for (const char *s = w[i]; *s && o + 2 < sizeof(t); s++)
+					t[o++] = *s;
+				t[o++] = ' ';
+			}
+			t[o++] = '\n';
+			say(syspol_add(t, o) == 0 ? "rule added in front" : "the rule meant nothing (action, call name, errno, glob), or this build has no trace");
+		}
+	} else if (streq(w[0], "net") && nw >= 2) {
+		if (streq(w[1], "list")) {
+			char t[100];
+
+			for (unsigned i = 0; netpol_text(i, t, sizeof(t)) == 0; i++) {
+				ob_u(i); ob_s("  "); ob_s(t);
+				ob_end();
+			}
+			say("end of rules");
+		} else if (streq(w[1], "clear")) {
+			netpol_clear();
+			say("no rules");
+		} else {
+			char t[100];
+			unsigned o = 0;
+
+			for (unsigned i = 1; i < nw; i++) {
+				for (const char *s = w[i]; *s && o + 2 < sizeof(t); s++)
+					t[o++] = *s;
+				t[o++] = ' ';
+			}
+			t[o++] = '\n';
+			say(netpol_add(t, o) == 0 ? "rule added in front" : "the rule meant nothing (action, host, port, profile), or this build has no synthetic network (NET=)");
+		}
+	} else if (streq(w[0], "quiet") && nw >= 2) {
+		if (streq(w[1], "list")) {
+			for (unsigned i = 0; i < 8; i++)
+				if (rq[i][0])
+					say(rq[i]);
+			say("end of list");
+		} else if (nw >= 3 && streq(w[1], "add")) {
+			unsigned i = 0;
+
+			while (i < 8 && rq[i][0])
+				i++;
+			if (i == 8) {
+				say("the list is full");
+			} else {
+				for (unsigned k = 0; k < 15 && w[2][k]; k++)
+					rq[i][k] = w[2][k];
+				say("added");
+			}
+		} else if (nw >= 3 && streq(w[1], "del")) {
+			for (unsigned i = 0; i < 8; i++)
+				if (streq(rq[i], w[2]))
+					rq[i][0] = 0;
+			say("removed");
+		} else {
+			say("quiet list | quiet add <name> | quiet del <name>");
+		}
+	} else {
+		say("unknown command (help)");
+	}
+}
+
+/* a byte from the console: 1 if the command line took it.  0x1D opens a line; Enter runs it; 0x03 drops it */
+int
+op_feed(int c)
+{
+	static char buf[96];
+	static unsigned n;
+	static int open;
+
+	if (!open) {
+		if (c != 0x1D)
+			return 0;
+		open = 1;
+		n = 0;
+		return 1;
+	}
+	if (c == '\n' || c == '\r') {
+		buf[n] = 0;
+		open = 0;
+		op_run(buf);
+		return 1;
+	}
+	if (c == 0x03) {
+		open = 0;
+		return 1;
+	}
+	if (n + 1 < sizeof(buf))
+		buf[n++] = (char)c;
+	return 1;
 }

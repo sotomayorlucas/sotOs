@@ -254,6 +254,28 @@ print(max((b - a for a, b in zip(t, t[1:])), default=0) * 10 // 3000000000 if le
         else
             echo "FAIL · broken monitor (MUT_VMM_NO_HOLD): not caught (largest gap ${gap}/10 s)"; fail=1
         fi
+        # The operator's console: 0x1D on the serial line opens a command line, the monitor answers "op: ...".  It must work while the guest runs and while it is held stopped, and what it
+        # says about the guest comes from outside (ps: the kernel's task list).  A rule added at run time must be listed.
+        op_run() {  # prints the monitor's answers
+            local f log; f=$(mktemp -u); log=$(mktemp); mkfifo "$f"
+            ( timeout 60 qemu-system-x86_64 -kernel /tmp/sotk-vmk-wait.elf -initrd /tmp/sotk-vmm-tick.elf -enable-kvm -cpu host -smp 1 -m 1024 -display none -serial stdio \
+                -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot < "$f" > "$log" 2>&1 & )
+            exec 8>"$f"
+            for _ in $(seq 1 150); do grep -aq "init: tick 8 " "$log" && break; sleep 0.2; done
+            for c in status ps pause status "sys deny getpid" "sys list" "quiet add foo" "quiet list" resume; do printf '\x1d%s\n' "$c" >&8; sleep 0.8; done
+            for _ in $(seq 1 150); do grep -aq "init: done" "$log" && break; sleep 0.2; done
+            exec 8>&-; rm -f "$f"
+            grep -a "^op: " "$log"; grep -aq "init: done" "$log" && echo "op: (the guest finished)"
+            rm -f "$log"
+        }
+        ans=$(op_run)
+        if echo "$ans" | grep -q "^op: guest: running, linux" && echo "$ans" | grep -q "^op: 1 tgid 1  init" && echo "$ans" | grep -q "^op: held" \
+            && echo "$ans" | grep -q "^op: guest: held stopped" && echo "$ans" | grep -q "^op: 0  deny getpid" && echo "$ans" | grep -q "^op: foo" \
+            && echo "$ans" | grep -q "^op: resumed" && echo "$ans" | grep -q "the guest finished"; then
+            echo "OK   · operator console (0x1D): status, ps (init from the guest kernel's task list), pause/status while held, a system-call rule added at run time, the quiet list, resume; the guest finished"
+        else
+            echo "FAIL · operator console: the answers are missing or wrong:"; echo "$ans" | head -20; fail=1
+        fi
         # The system-call policy: a call the monitor refuses does not run, and the guest sees the error at once.  The policy denies the open of /proc/cpuinfo with EACCES: the guest's
         # init (which prints what it finds there when the open works, as the tests above show) must say nothing about it, the rest of its output must be there, and the trace must
         # carry the refused call as a Blocked event with the status -13.

@@ -19,7 +19,7 @@ if [ -n "${BIOS:-}" ]; then BIOS_PATH="$(realpath "$BIOS")"; MODE_DEF=(-DVMM_MOD
 [ -n "${INITRD:-}" ] && MODE_DEF+=(-DVMM_INTERACTIVE)
 [ "${STEP_INT3:-1}" = 0 ] && MODE_DEF+=(-DVMM_NO_STEP_INT3)	# STEP_INT3=0: the guest's own INT3 is delivered to it (the default skips them: Windows without a debugger, see vmm_main.c)
 [ "${TRACE:-}" = json ] && MODE_DEF+=(-DVMM_TRACE_JSON)	# TRACE=json: the same events as one OCSF NDJSON object per line, as sottrace writes them
-[ -n "${TRACE:-}" ] && MODE_DEF+=(-DVMM_TRACE)	# TRACE=1: every system call of the guest on the console (vmm_trace.c, docs/vmi-design.md)
+[ -n "${TRACE:-}" ] && MODE_DEF+=(-DVMM_TRACE -DVMM_SYSPOL)	# TRACE=1: every system call of the guest on the console (vmm_trace.c, docs/vmi-design.md); -DVMM_SYSPOL: and the operator console can add system-call rules at run time
 [ -n "${MUT_NO_HOLD:-}" ] && MODE_DEF+=(-DMUT_VMM_NO_HOLD)	# a broken monitor for the test: the pause is not taken off the guest's clocks
 [ "${GUEST_OS:-}" = windows ] && MODE_DEF+=(-DVMM_GUEST_WINDOWS)	# GUEST_OS=windows: the trace of a Windows guest (Windows' calling convention and names: root/vmm_ntnames.h)
 [ -n "${NET:-}" ] && MODE_DEF+=(-DVMM_NET)	# NET=1: a virtio-net card on a synthetic network (vmm_net.c, docs/vmi-design.md phase 5); NET=e1000: an Intel e1000 instead (vmm_e1000.c)

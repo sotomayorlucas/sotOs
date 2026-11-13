@@ -948,6 +948,66 @@ net_backend_init(void)
 
 unsigned net_backend_rules(void) { return nrules; }
 
+/* the operator's console (vmm_trace.c, "net ..."): one rule in front of the others (first match wins), the rules as text, none */
+int
+netpol_add(const char *text, unsigned n)
+{
+	static struct rule old[NRULE];
+	unsigned on = nrules, k;
+
+	memcpy(old, rules, sizeof(old));
+	netpol_load(text, n);
+	k = nrules;
+	if (k == 0) {
+		memcpy(rules, old, sizeof(old));
+		nrules = on;
+		return -1;						/* the line meant nothing */
+	}
+	for (unsigned i = 0; i < on && k < NRULE; i++)
+		rules[k++] = old[i];
+	nrules = k;
+	return 0;
+}
+
+void netpol_clear(void) { nrules = 0; }
+
+int
+netpol_text(unsigned i, char *out, unsigned max)
+{
+	static const char *const an[] = { "sink", "serve", "refuse", "drop", "nxdomain", "pause" };
+	static const char *const pn[] = { "", " http", " ssh", " smtp", " ftp", " ncsi", " 204" };
+	unsigned o = 0;
+
+	if (i >= nrules)
+		return -1;
+	for (const char *s = an[rules[i].action]; *s && o + 1 < max; s++)
+		out[o++] = *s;
+	if (o + 1 < max)
+		out[o++] = ' ';
+	for (const char *s = rules[i].host; *s && o + 1 < max; s++)
+		out[o++] = *s;
+	if (o + 1 < max)
+		out[o++] = ' ';
+	if (rules[i].port == 0) {
+		if (o + 1 < max)
+			out[o++] = '*';
+	} else {
+		char d[6];
+		unsigned nd = 0, v = rules[i].port;
+
+		while (v) {
+			d[nd++] = (char)('0' + v % 10);
+			v /= 10;
+		}
+		while (nd && o + 1 < max)
+			out[o++] = d[--nd];
+	}
+	for (const char *s = pn[rules[i].profile]; *s && o + 1 < max; s++)
+		out[o++] = *s;
+	out[o] = 0;
+	return 0;
+}
+
 #else
 void netpol_load(const char *text, unsigned n) { (void)text; (void)n; }
 const uint8_t *net_rx_peek(unsigned *len) { (void)len; return 0; }
@@ -956,4 +1016,7 @@ void net_rx_reset(void) {}
 void net_backend_tx(const uint8_t *f, unsigned len) { (void)f; (void)len; }
 void net_backend_init(void) {}
 unsigned net_backend_rules(void) { return 0; }
+int netpol_add(const char *text, unsigned n) { (void)text; (void)n; return -1; }
+void netpol_clear(void) {}
+int netpol_text(unsigned i, char *out, unsigned max) { (void)i; (void)out; (void)max; return -1; }
 #endif

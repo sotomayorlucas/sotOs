@@ -129,6 +129,13 @@ void		net_init(void);
 extern const uint8_t net_guest_mac[6];
 void		net_backend_init(void);
 unsigned	net_backend_rules(void);
+int		netpol_add(const char *text, unsigned n);	/* the operator's console: a rule in front of the others (-1: the line meant nothing) */
+void		netpol_clear(void);
+int		netpol_text(unsigned i, char *out, unsigned max);	/* rule i as a line, -1 past the last */
+int		syspol_add(const char *text, unsigned n);
+void		syspol_clear(void);
+int		syspol_text(unsigned i, char *out, unsigned max);
+int		op_feed(int c);					/* the operator's byte from the console: 1 if the command line consumed it (0x1D opens one) */
 void		net_backend_tx(const uint8_t *f, unsigned len);
 const uint8_t	*net_rx_peek(unsigned *len);		/* the next frame waiting for the guest, or 0 */
 void		net_rx_drop(void);			/* ...which the front end has delivered */

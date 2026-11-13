@@ -889,6 +889,8 @@ _start_c(const struct sot_bootinfo *bi)
 			while (vm_paused() && !guest_done) {
 				int pc = host_serial_getc();
 
+				if (pc >= 0 && op_feed(pc))
+					continue;							/* the operator's command line works while the guest is held */
 				if (pc == 0x14)
 					vm_resume();
 			}
@@ -1246,7 +1248,9 @@ _start_c(const struct sot_bootinfo *bi)
 			static unsigned kb_off, mst_n; static uint16_t mst_v[2]; static unsigned mst_k;	/* the operator's mouse over the serial line (QEMU's multiplexer eats 0x01, so ASCII): 0x0E then 8 hex digits move by (dx, dy), 0x0F presses, 0x10 releases, 0x11 goes to the corner */
 			int hx = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 
-			if (mst_n) {
+			if (op_feed(c)) {
+			}
+			else if (mst_n) {
 				if (hx >= 0) { mst_v[mst_k >> 2] = (uint16_t)(mst_v[mst_k >> 2] << 4 | hx); mst_k++; }
 				if (--mst_n == 0) mouse_move((int16_t)mst_v[0], (int16_t)mst_v[1]);
 			}

@@ -241,3 +241,23 @@ consola (`mouse.py key '\r'`) desde la página de la región.
 ## Windows: traza de syscalls con proceso (nivel: medido en una corrida, Windows 10 LTSC 19044, VMX)
 
 `GUEST_OS=windows TRACE=json`: los números de servicio se nombran con `root/vmm_ntnames.h` (generado por `tools/gen_ntnames.py ntdll.dll win32u.dll`; 5412 entradas, incluye NtUser*/NtGdi*), y el proceso sale de la lista EPROCESS: con KVA shadow el CR3 de usuario no mapea el kernel, así que el monitor recuerda el último CR3 visto en modo kernel (salidas de E/S, EPT), busca ntoskrnl.exe en memoria (imagen PE con directorio de exportación «ntoskrnl.exe»), lee `PsInitialSystemProcess` y recorre `ActiveProcessLinks` comparando DirectoryTableBase/UserDirectoryTableBase con el CR3 de la syscall. Offsets de builds 19041-19045. Medido: 46 408 eventos, procesos reales (smss, csrss, wininit, services, lsass, winlogon) con pid y nombre; los eventos con pid 0 son syscalls cuyo CR3 aún no se resuelve. No probado en otras builds ni en AMD.
+
+## La consola del operador (el paralelo de sotShell para un guest bajo el hipervisor)
+
+Nivel: probada con un guest Linux (Alpine) bajo VMX en la suite (`tools/qemu_test.sh`, etapa «operator console»); no probada con Windows, ni con `fds` y `net`, ni en AMD.
+
+`Ctrl-]` (byte `0x1D`) en la consola serie abre una línea de comando; Enter la ejecuta (`0x03` la descarta). El VMM contesta con líneas que empiezan con `op: `. Funciona con el guest corriendo y con el guest detenido (`pause`), y lo que dice del guest lo lee desde afuera, igual que la traza. Es un canal dentro de la misma serie, no un COM2: un segundo puerto necesitaría código en el kernel, que está cerca de su presupuesto.
+
+| Comando | Qué hace |
+|---|---|
+| `status` | estado (corriendo / detenido), SO, si se encontraron las estructuras del kernel, contadores de la traza, líneas no escritas, reglas de red |
+| `ps` | procesos del guest: Linux por la lista de tareas del kernel (sin hilos del kernel); Windows por la lista EPROCESS |
+| `fds <pid>` | descriptores que el monitor conoce de ese proceso (necesita `TRACE=json`; sólo procesos que hicieron alguna syscall que el monitor vio) |
+| `pause`, `resume` | lo mismo que `0x15` y `0x14` |
+| `sys list`, `sys clear`, `sys <deny\|allow\|pause> <syscall\|*> [errno] [glob]` | reglas de syscalls en caliente, delante de las demás (la primera que coincide gana); necesita `TRACE=` |
+| `net list`, `net clear`, `net <acción> <host> [puerto\|*] [perfil]` | reglas de la red sintética en caliente; necesita `NET=` |
+| `quiet list`, `quiet add <nombre>`, `quiet del <nombre>` | procesos cuyas líneas de la traza JSON no se escriben (hasta 8; se suman a `TRACE_QUIET=` de compilación) |
+
+Para usarla de forma interactiva con Ubuntu: `INTERACTIVE=1 tools/run_ubuntu.sh <log>` reenvía el teclado a la serie después de GRUB; la consola del guest se lee en otra terminal con `tail -f <log> | grep --line-buffered -a -v '^{'`.
+
+Límites: `ps` y `fds` en Linux dependen de que el monitor haya encontrado el BTF del kernel; `fds` no ve procesos que aún no hicieron syscalls; las reglas añadidas en caliente no se guardan; los comandos no tienen autenticación (quien tiene la serie del VMM tiene la consola).
