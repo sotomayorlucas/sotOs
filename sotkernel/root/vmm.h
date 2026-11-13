@@ -4,6 +4,21 @@
 
 #include <sot.h>
 
+/* VMM_TAG (TAG=1 in build_vmm.sh): every line the monitor itself writes (its messages, the OCSF events, the operator console's answers) starts with the byte 0x1E, and the guest's console output
+ * does not, so that tools/guest_view.py can tell the two streams apart without cutting the guest's own bytes (a full-screen installer is not made of lines). */
+static inline int64_t vmm_raw_write(const void *b, size_t n) { return sot_write(b, n); }
+#ifdef VMM_TAG
+int64_t vmm_write_tagged(const void *b, size_t n);
+void vmm_puts_tagged(const char *s);
+void vmm_puthex_tagged(uint64_t v);
+void vmm_tag_end_line(void);
+#define sot_write(b, n)	vmm_write_tagged((b), (n))
+#define sot_puts(s)	vmm_puts_tagged(s)
+#define sot_puthex(v)	vmm_puthex_tagged(v)
+#else
+static inline void vmm_tag_end_line(void) {}
+#endif
+
 extern uint8_t *ram;
 extern uint64_t tsc_hz;
 #define RAM_BYTES_		((uint64_t)RAM_MIB_ << 20)

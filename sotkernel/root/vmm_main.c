@@ -67,11 +67,66 @@ static int64_t frame(uint64_t arena_slot, uint64_t pages, uint64_t dst) { return
 static char sbuf[120];
 static unsigned sn;
 
+#ifdef VMM_TAG
+static int tag_bol = 1;
+
+int64_t
+vmm_write_tagged(const void *b, size_t n)
+{
+	const char *p = b;
+	size_t i = 0;
+
+	while (i < n) {
+		size_t j = i;
+
+		if (tag_bol) {
+			static const char mark = 0x1E;
+
+			(void)vmm_raw_write(&mark, 1);
+			tag_bol = 0;
+		}
+		while (j < n && p[j] != '\n')
+			j++;
+		if (j < n)
+			j++;
+		(void)vmm_raw_write(p + i, j - i);
+		if (p[j - 1] == '\n')
+			tag_bol = 1;
+		i = j;
+	}
+	return (int64_t)n;
+}
+
+void vmm_puts_tagged(const char *s) { (void)vmm_write_tagged(s, sot_strlen(s)); }
+
+void
+vmm_puthex_tagged(uint64_t v)
+{
+	char b[19] = "0x";
+	int n = 2;
+
+	for (int sh = 60; sh >= 0; sh -= 4)
+		b[n++] = "0123456789abcdef"[(v >> sh) & 15];
+	(void)vmm_write_tagged(b, (size_t)n);
+}
+
+void
+vmm_tag_end_line(void)
+{
+	if (!tag_bol) {
+		(void)vmm_raw_write("\n", 1);
+		tag_bol = 1;
+	}
+}
+#endif
+
 static void
 serial_flush(void)
 {
-	if (sn)
-		(void)sot_write(sbuf, sn);
+	if (sn) {
+		vmm_tag_end_line();						/* the guest's bytes follow a complete line of the monitor's, not the middle of one */
+		(void)vmm_raw_write(sbuf, sn);
+	}
 	sn = 0;
 }
 

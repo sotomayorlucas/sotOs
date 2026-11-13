@@ -11,6 +11,7 @@
 #   tail -f <log> | grep --line-buffered -a -v '^{'
 set -e
 cd "$(dirname "$0")"
+export TAG=${TAG:-1}		# the monitor's lines are marked, tools/guest_view.py shows only the guest's
 : "${ISO:?set ISO=<path of the installer ISO>}"
 LOG=${1:-/tmp/run_ubuntu.log}
 exec 4<&0			# INTERACTIVE=1: what you type here goes to the guest's serial console once GRUB has been typed (the original stdin)
