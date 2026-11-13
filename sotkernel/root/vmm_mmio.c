@@ -234,10 +234,21 @@ hpet_dump(void)
 uint32_t mm_cnt[8], mm_lr[64], mm_lw[64], mm_hr[64];
 uint64_t mmio_rip, ahci_win_rd, ahci_win_wr, ahci_win_log[16], ahci_win_n;	/* mmio_rip: where the guest was when it touched the device (Windows' kernel is in the upper half) */
 
+static int
+nic_owns(uint64_t gpa)
+{
+	uint64_t b = pci_nic_mem_bar();
+
+	return b && gpa >= b && gpa < b + NIC_MMIO_SIZE;
+}
+
 static uint64_t
 dev_read(uint64_t gpa, unsigned size)
 {
 	uint32_t w;
+
+	if (nic_owns(gpa))
+		return e1000_mmio_read((uint32_t)(gpa - pci_nic_mem_bar()), size);
 
 	if (gpa >= HPET_BASE && gpa < HPET_BASE + 0x400) { mm_cnt[0]++; mm_hr[((gpa - HPET_BASE) >> 3) & 63]++; }
 	else if (gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000) { mm_cnt[1]++; mm_lr[((gpa - LAPIC_BASE) >> 4) & 63]++; }
@@ -268,6 +279,11 @@ static void
 dev_write(uint64_t gpa, unsigned size, uint64_t v)
 {
 	uint32_t off = (uint32_t)(gpa & 0xFFF) & ~3u;
+
+	if (nic_owns(gpa)) {
+		e1000_mmio_write((uint32_t)(gpa - pci_nic_mem_bar()), size, (uint32_t)v);
+		return;
+	}
 
 	if (ahci_owns(gpa)) {
 		extern uint64_t pci_ahci_bar(void);
@@ -351,7 +367,7 @@ mmio_exit(const struct sot_vm_run *r, struct sot_vm_run *next)
 	uint8_t op, modrm;
 	uint64_t gpa = r->gpa, v;
 
-	if (!(ahci_owns(gpa) || (gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000) || (gpa >= IOAPIC_BASE && gpa < IOAPIC_BASE + 0x1000) ||
+	if (!(ahci_owns(gpa) || nic_owns(gpa) || (gpa >= LAPIC_BASE && gpa < LAPIC_BASE + 0x1000) || (gpa >= IOAPIC_BASE && gpa < IOAPIC_BASE + 0x1000) ||
 	    (gpa >= 0xC0000000ULL && gpa < 0x100000000ULL)))
 		return -1;
 	memset(c, 0, sizeof(c));

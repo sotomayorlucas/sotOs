@@ -87,11 +87,20 @@ nic_init(void)
 	struct pcidev *n = &pdev[5];
 
 	n->present = 1;
+#ifdef VMM_NET_E1000
+	put16(n->cfg, 0, 0x8086); put16(n->cfg, 2, 0x100E);			/* Intel 82540EM, the PRO/1000 MT Desktop */
+	n->cfg[8] = 3; n->cfg[0xA] = 0; n->cfg[0xB] = 2;			/* revision 3; an Ethernet controller */
+	put16(n->cfg, 0x2C, 0x8086); put16(n->cfg, 0x2E, 0x001E);		/* subsystem: the Intel board */
+	n->cfg[0x10] = 0;							/* BAR0: 32-bit memory, 128 KiB */
+	n->bar_size[0] = NIC_MMIO_SIZE;
+	n->bar_mem = 1;
+#else
 	put16(n->cfg, 0, 0x1AF4); put16(n->cfg, 2, 0x1000);
 	n->cfg[8] = 0; n->cfg[0xA] = 0; n->cfg[0xB] = 2;			/* an Ethernet controller */
 	put16(n->cfg, 0x2C, 0x1AF4); put16(n->cfg, 0x2E, 1);			/* subsystem: virtio-net */
 	n->cfg[0x10] = 1;							/* BAR0: I/O, 0x20 bytes */
 	n->bar_size[0] = 0x20;
+#endif
 	n->cfg[0x3C] = 11; n->cfg[0x3D] = 1;					/* INTA, GSI 11 */
 	net_init();
 }
@@ -99,12 +108,29 @@ nic_init(void)
 uint32_t
 pci_net_bar(void)
 {
+#ifdef VMM_NET_E1000
+	return 0;
+#else
 	if (!pdev[5].present || !(pdev[5].cfg[4] & 1))
 		return 0;							/* not there, or I/O decoding off */
 	return (pdev[5].cfg[0x10] | pdev[5].cfg[0x11] << 8) & 0xFFFC;
+#endif
+}
+
+uint64_t
+pci_nic_mem_bar(void)
+{
+#ifdef VMM_NET_E1000
+	if (!pdev[5].present || !(pdev[5].cfg[4] & 2))
+		return 0;							/* not there, or memory decoding off */
+	return (uint64_t)(pdev[5].cfg[0x10] | pdev[5].cfg[0x11] << 8 | pdev[5].cfg[0x12] << 16 | (uint32_t)pdev[5].cfg[0x13] << 24) & 0xFFFFFFF0ULL;
+#else
+	return 0;
+#endif
 }
 #else
 uint32_t pci_net_bar(void) { return 0; }
+uint64_t pci_nic_mem_bar(void) { return 0; }
 #endif
 
 uint64_t pio_rip;

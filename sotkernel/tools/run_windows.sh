@@ -8,10 +8,10 @@ cd "$(dirname "$0")"
 MEDIA=${MEDIA:-/home/lucas/sotOs/media}	# where the ISO and the scratch disk live (outside the repo)
 ISO=${ISO:-$MEDIA/win10-ltsc2021-eval.iso}
 RAM_MIB=${RAM_MIB:-1280}
-DISK=${DISK:-}		# DISK=<raw image>: a second virtio-blk the VMM presents to the guest as an AHCI disk (port 1) to install to; DISK=new makes media/scratch.img (24 GiB, sparse)
+DISK=${DISK:-}		# DISK_SNAPSHOT=1: QEMU keeps the guest's writes in a temporary file, the image stays as it was.  DISK=<raw image>: a second virtio-blk the VMM presents to the guest as an AHCI disk (port 1) to install to; DISK=new makes media/scratch.img (24 GiB, sparse)
 [ "$DISK" = new ] && DISK=$MEDIA/scratch.img && { [ -e "$DISK" ] || truncate -s 24G "$DISK"; }
 DISKARGS=()
-[ -n "$DISK" ] && DISKARGS=(-drive file="$DISK",if=none,id=sd,format=raw -device virtio-blk-pci,drive=sd,disable-modern=on)
+[ -n "$DISK" ] && DISKARGS=(-drive file="$DISK",if=none,id=sd,format=raw${DISK_SNAPSHOT:+,snapshot=on} -device virtio-blk-pci,drive=sd,disable-modern=on)
 PAGES=$(( (RAM_MIB + 70) * 256 ))
 EXTRA=()
 [ -n "${DEBUG:-}" ] && export HOOKBIOS=1

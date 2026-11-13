@@ -166,3 +166,34 @@ nombre y solo casa con `*`.  Cada evento lleva `unmapped.policy` con lo que se h
 
 `tools/net_selftest.sh` ejercita cada acción en el host (45 comprobaciones, con ASan y UBSan).  **Límites**: al reanudar, el invitado ve que el reloj
 saltó (el TSC siguió); el servicio `http` no habla TLS (a un 443 con perfil `http` el `ClientHello` queda sin respuesta); no hay IPv6.
+
+### Una tarjeta Intel para el invitado (2026-11-13)
+
+`NET=e1000` en `build_vmm.sh` cambia la tarjeta virtio por un **Intel 82540EM** (`8086:100e`, «PRO/1000 MT Desktop», `root/vmm_e1000.c`): la tarjeta para la
+que Windows trae controlador y que el `e1000` de Linux conoce, y que no dice «virtio» a quien mire el PCI.  El invitado ve un archivo de registros de 128 KiB en un BAR
+de memoria, un **EEPROM microwire** leído bit a bit por `EECD` (de él saca la MAC y la configuración, y comprueba que sus 64 palabras sumen `0xBABA`), un **PHY**
+Marvell 88E1011 tras `MDIC` (enlace arriba, 1000 Mb/s full duplex, autonegociación hecha), los anillos de recepción y transmisión, el **offload de checksum** y la
+**segmentación TCP** (TSO) que el controlador de Linux activa, y las causas de interrupción en `ICR`/`IMS`; su interrupción es INTA, a la GSI 11 por el mismo `_PRT`.
+
+Para compartir la red sintética, `vmm_net.c` quedó como el **backend** (ARP, DHCP, DNS, ICMP, el sumidero TCP, la política y los eventos), con una interfaz de tres
+llamadas (`net_backend_tx`, `net_rx_peek`/`net_rx_drop`), y cada tarjeta es una **cara** distinta: `vmm_vnet.c` (virtio-net) y `vmm_e1000.c`.
+
+`tools/net_selftest.sh` ejercita la e1000 en el host con un controlador escrito como el de Linux (`net_selftest_e1000.c`: EEPROM por `EECD`, PHY por `MDIC`, reset,
+anillos, interrupciones, offload, TSO contra el backend real; 28 comprobaciones, con ASan y UBSan).  **Límites**: no hay filtro de recepción (llega todo lo que el
+backend envía), ni moderación de interrupciones, ni VLAN, ni PHY para otros modos; las estadísticas leen cero.
+
+### Pendiente y a decidir: dejar pasar a la red real (`guarded` y `on`)
+
+Hoy todo lo que el invitado manda lo contesta el monitor (modo `off`: nada sale de la máquina).  Para `guarded` (pasa solo lo permitido, con DNS y lista) y `on`
+(todo pasa, para laboratorio) hay que sacar tráfico por una tarjeta del **anfitrión**.  Esto publica tráfico del invitado en una red real: la regla de sotOs es que la contención
+va arriba (firewall, VLAN) y el sensor solo declara su modo (`egress-config`), así que **no se activa sin que tú lo pidas**.  El diseño que propongo:
+
+- **Un puente filtrante transparente**, no un NAT.  El VMM maneja una segunda tarjeta (un virtio-net del anfitrión, como ya maneja el virtio-blk del disco; ~250 líneas de
+  controlador) y reenvía las tramas del invitado sin reescribirlas.  Con la red de usuario de QEMU detrás (`-netdev user`), esa red hace de router, DHCP y DNS y no hace falta una pila IP
+  en el VMM para el camino real.
+- **La política decide por flujo**, con las mismas reglas de hoy (`NET_POLICY`): ARP y DHCP pasan; las respuestas DNS que vuelven se leen para aprender nombre↔dirección (así la regla
+  por nombre sigue valiendo aunque ahora resuelva la red real); al SYN, `pass` reenvía y recuerda el flujo, y `sink`/`serve`/`refuse`/`drop`/`pause` lo siguen contestando el monitor
+  (la dirección de destino real ya no es el sumidero, pero el flujo se desvía a él).  Las tramas de vuelta solo llegan al invitado si su flujo pasa.
+- **Modos**: `off` (hoy), `guarded` (`pass` solo para lo que la política lista, el resto al sumidero), `on` (todo `pass`); el modo lo elige el despliegue, como en lucAs.
+- **Lo que hace falta para probarlo**: una máquina cuya salida a internet puedas permitir (el anfitrión de pruebas tiene la suya), y que confirmes que quieres tráfico real desde un invitado
+  con Windows o Ubuntu sin parchear.  Un invitado hostil con salida real es un riesgo para terceros: `guarded` con lista corta de destinos es el modo con el que empezaría.

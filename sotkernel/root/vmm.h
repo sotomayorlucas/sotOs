@@ -111,6 +111,13 @@ extern int	jhasbytes;
 extern uint64_t	jbytes;
 extern const char *jextra;
 
+/* the e1000 front end (vmm_e1000.c): a 128 KiB register file in a memory BAR, found by the guest's own PCI enumeration */
+#define NIC_MMIO_SIZE	0x20000
+uint32_t	e1000_mmio_read(uint32_t off, unsigned size);
+void		e1000_mmio_write(uint32_t off, unsigned size, uint32_t v);
+void		e1000_rx_flush(void);
+uint64_t	pci_nic_mem_bar(void);			/* where the guest put it, or 0 (not there, or memory decoding off) */
+
 /* holding the guest stopped (vmm_main.c): the network policy does it, or the operator with 0x15 on the console; 0x14 resumes.  The time it was held is taken off its clocks. */
 void		vm_pause(void);
 int		vm_paused(void);
@@ -118,6 +125,14 @@ void		vm_resume(void);
 
 /* the virtual network card (vmm_net.c): a legacy virtio-net behind a synthetic network (ARP, DHCP, DNS, ICMP, a TCP sink), every flow logged */
 void		net_init(void);
+/* the synthetic network behind a card (vmm_net.c): a front end hands it each frame the guest sends and takes the frames it has for the guest */
+extern const uint8_t net_guest_mac[6];
+void		net_backend_init(void);
+unsigned	net_backend_rules(void);
+void		net_backend_tx(const uint8_t *f, unsigned len);
+const uint8_t	*net_rx_peek(unsigned *len);		/* the next frame waiting for the guest, or 0 */
+void		net_rx_drop(void);			/* ...which the front end has delivered */
+void		net_rx_reset(void);
 void		netpol_load(const char *text, unsigned n);
 int		net_io_in(uint32_t port, uint32_t size, uint32_t *v);
 int		net_io_out(uint32_t port, uint32_t size, uint32_t v);

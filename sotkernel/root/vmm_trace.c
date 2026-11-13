@@ -286,7 +286,7 @@ tasks_find(void)
 }
 
 #define NWHO	128
-static struct { uint64_t cr3; struct task t; } who[NWHO];
+static struct { uint64_t cr3, tpa; struct task t; } who[NWHO];		/* tpa: where the task was in guest memory when it was found */
 static unsigned nwho;
 
 /* the task behind an address space: the one on the list whose mm->pgd is this CR3 (PTI: the user root is the second half of the pair) */
@@ -295,13 +295,21 @@ find_task(const struct sot_vm_run *r, struct task *out)
 {
 	uint64_t want = r->cr3 & 0x000FFFFFFFFFF000ULL, x = W.init_pa;
 
-	for (unsigned i = 0; i < nwho && i < NWHO; i++)
-		if (who[i].cr3 == want) {
-			*out = who[i].t;
-			return 0;
-		}
 	if (W.state != 1)
 		return -1;
+	for (unsigned i = 0; i < nwho && i < NWHO; i++)
+		if (who[i].cr3 == want) {
+			/* the page may have been freed and used for another process's page tables: the task found for it must still be that task, with this pgd */
+			uint64_t t = who[i].tpa, mm = rd64g(t + W.o_mm), pgd;
+
+			if (*(const int32_t *)gpa_ptr(t + W.o_pid, 4) == who[i].t.pid && *(const int32_t *)gpa_ptr(t + W.o_tgid, 4) == who[i].t.tgid &&
+			    mm >= W.base && mm - W.base + W.o_pgd + 8 <= guest_ram_bytes && (pgd = rd64g(mm - W.base + W.o_pgd)) >= W.base &&
+			    ((pgd - W.base) & ~0x1FFFULL) == (want & ~0x1FFFULL)) {
+				*out = who[i].t;
+				return 0;
+			}
+			who[i].cr3 = 0;						/* stale: look it up again */
+		}
 	for (unsigned n = 0; n < 16384; n++) {
 		uint64_t next = rd64g(x + W.o_tasks), t, mm, pgd;
 
@@ -322,9 +330,18 @@ find_task(const struct sot_vm_run *r, struct task *out)
 			for (unsigned i = 0; i < 16; i++)
 				k.comm[i] = (char)*gpa_ptr(x + W.o_comm + i, 1);
 			k.comm[15] = 0;
-			who[nwho % NWHO].cr3 = want;
-			who[nwho % NWHO].t = k;
-			nwho++;
+			{
+				unsigned slot = nwho % NWHO;
+
+				for (unsigned i = 0; i < nwho && i < NWHO; i++)
+					if (who[i].cr3 == 0)
+						slot = i;				/* reuse a stale entry first */
+				who[slot].cr3 = want;
+				who[slot].tpa = x;
+				who[slot].t = k;
+				if (slot == nwho % NWHO)
+					nwho++;
+			}
 			*out = k;
 			return 0;
 		}
@@ -679,7 +696,7 @@ static void
 inherit_note(uint32_t pid, uint64_t from_cr3)
 {
 	for (unsigned i = 0; i < nwho && i < NWHO; i++)				/* the child may have run first: it is already known */
-		if (who[i].t.tgid == (int32_t)pid && who[i].cr3 != from_cr3) {
+		if (who[i].cr3 && who[i].t.tgid == (int32_t)pid && who[i].cr3 != from_cr3) {
 			fd_inherit_now(from_cr3, who[i].cr3);
 			return;
 		}

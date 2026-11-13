@@ -5,7 +5,10 @@ set -e
 cd "$(dirname "$0")/.."
 O=$(mktemp -d); trap 'rm -rf "$O"' EXIT
 gcc -std=gnu11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -DVMM_NET -Itools/hostinc -Iroot -Iinclude -Ilibsot \
-    tools/net_selftest.c root/vmm_net.c root/vmm_trace.c -o "$O/net_selftest"
+    tools/net_selftest.c root/vmm_vnet.c root/vmm_net.c root/vmm_trace.c -o "$O/net_selftest"
+gcc -std=gnu11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -DVMM_NET -DVMM_NET_E1000 -Itools/hostinc -Iroot -Iinclude -Ilibsot \
+    -Wl,--wrap=net_backend_tx tools/net_selftest_e1000.c root/vmm_e1000.c root/vmm_net.c root/vmm_trace.c -o "$O/net_selftest_e1000"
+"$O/net_selftest_e1000"
 "$O/net_selftest"
 python3 - <<'P'
 import json
