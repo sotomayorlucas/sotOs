@@ -1529,7 +1529,13 @@ static void
 print_call(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64_t ret)
 {
 	unsigned pa = path_arg(p->nr), nargs = 3;
+	static struct sot_vm_run lost;
 
+	if (r == 0) {							/* a call that never came back: its text is read through the address space it ran in, as it is now (no run is at hand) */
+		lost.cr0 = 0x80050033; lost.cr4 = 0x20; lost.efer = 0x500;
+		lost.cr3 = p->cr3;
+		r = &lost;
+	}
 #ifndef VMM_TRACE
 	if (!trace_blocked)
 		return;							/* only the policy is on: the calls it refuses are the only ones written */
