@@ -26,6 +26,8 @@ void ioapic_irq(unsigned gsi, int level) { (void)gsi; irq_level = level; }
 void vm_pause(void) { held_flag = 1; }
 int vm_paused(void) { return held_flag; }
 void vm_resume(void) { held_flag = 0; }
+uint32_t pci_net_bar(void) { return 0x7000; }
+uint64_t pci_nic_mem_bar(void) { return 0x80000000; }
 int guest_fetch(const struct sot_vm_run *r, uint8_t *o, unsigned n) { (void)r; (void)o; (void)n; return -1; }
 int guest_gva_to_gpa(const struct sot_vm_run *r, uint64_t va, uint64_t *pa) { (void)r; (void)va; (void)pa; return -1; }
 
@@ -211,6 +213,17 @@ main(void)
 	v = rd(0x14);
 	CHECK((v & 0x10) && (v >> 16) == 0x0000, "EERD also answers (done, word 3)");
 
+	/* the I/O BAR: IOADDR names a register, IODATA reads or writes it */
+	{
+		uint32_t x;
+
+		CHECK(net_io_out(0x7000, 4, 0x8) == 1 && net_io_in(0x7004, 4, &x) == 1 && x == rd(0x8), "I/O BAR: IOADDR=STATUS, IODATA reads it (0x%x)", x);
+		(void)net_io_out(0x7000, 4, 0xD0); (void)net_io_out(0x7004, 4, 0x80);
+		CHECK(rd(0xD0) == 0x80, "I/O BAR: IODATA writes the register IOADDR names (IMS)");
+		wr(IMC, 0xFFFFFFFF);
+		CHECK(net_io_in(0x6000, 4, &x) == 0, "I/O BAR: ports outside the BAR are not the card's");
+	}
+
 	/* the PHY */
 	wr(MDIC, (2u << 26) | (2u << 16) | (1u << 21)); v = rd(MDIC);
 	CHECK((v & (1u << 28)) && (v & 0xFFFF) == 0x0141, "MDIC: PHY ID1 is 0x0141 (0x%x)", v & 0xFFFF);
@@ -249,6 +262,13 @@ main(void)
 	collect();
 	CHECK(ngot == 1 && !irq_level, "with the mask clear the frame still arrives, and the line stays down");
 	(void)rd(ICR);
+
+	/* SECRC: with CRC stripping on, the length is the frame without the 4 bytes */
+	wr(RCTL, 2 | (1u << 15) | (1u << 26));
+	tx_legacy(f, 42);
+	collect();
+	CHECK(ngot == 1 && gotlen[0] == 60, "RCTL.SECRC: the received length has no CRC (%u)", gotlen[0]);
+	wr(RCTL, 2 | (1u << 15));
 
 	/* the receive ring runs out of buffers: the frame waits, and comes when the driver gives one back */
 	wr(RDT, rd(RDH));						/* tail = head: nothing free */

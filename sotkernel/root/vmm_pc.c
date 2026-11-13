@@ -94,6 +94,11 @@ nic_init(void)
 	n->cfg[0x10] = 0;							/* BAR0: 32-bit memory, 128 KiB */
 	n->bar_size[0] = NIC_MMIO_SIZE;
 	n->bar_mem = 1;
+	n->cfg[0x18] = 1;							/* BAR2: I/O, 64 bytes (IOADDR and IODATA) */
+	n->bar_size[2] = 0x40;
+	n->cfg[6] = 0x10;							/* status: there is a capabilities list */
+	n->cfg[0x34] = 0xDC;
+	n->cfg[0xDC] = 0x01; n->cfg[0xDD] = 0x00; n->cfg[0xDE] = 0x22; n->cfg[0xDF] = 0x00;	/* power management, version 2; no next capability; PMCSR (+4) is in D0 */
 #else
 	put16(n->cfg, 0, 0x1AF4); put16(n->cfg, 2, 0x1000);
 	n->cfg[8] = 0; n->cfg[0xA] = 0; n->cfg[0xB] = 2;			/* an Ethernet controller */
@@ -109,7 +114,9 @@ uint32_t
 pci_net_bar(void)
 {
 #ifdef VMM_NET_E1000
-	return 0;
+	if (!pdev[5].present || !(pdev[5].cfg[4] & 1))
+		return 0;							/* not there, or I/O decoding off */
+	return (pdev[5].cfg[0x18] | pdev[5].cfg[0x19] << 8) & 0xFFFC;
 #else
 	if (!pdev[5].present || !(pdev[5].cfg[4] & 1))
 		return 0;							/* not there, or I/O decoding off */

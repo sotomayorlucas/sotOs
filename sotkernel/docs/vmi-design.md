@@ -197,3 +197,16 @@ va arriba (firewall, VLAN) y el sensor solo declara su modo (`egress-config`), a
 - **Modos**: `off` (hoy), `guarded` (`pass` solo para lo que la política lista, el resto al sumidero), `on` (todo `pass`); el modo lo elige el despliegue, como en lucAs.
 - **Lo que hace falta para probarlo**: una máquina cuya salida a internet puedas permitir (el anfitrión de pruebas tiene la suya), y que confirmes que quieres tráfico real desde un invitado
   con Windows o Ubuntu sin parchear.  Un invitado hostil con salida real es un riesgo para terceros: `guarded` con lista corta de destinos es el modo con el que empezaría.
+
+### La e1000 con Windows 10 (2026-11-13)
+
+Windows 10 LTSC trae el controlador de esta tarjeta: `nete1g3e.inf` de la ISO lista `PCI\VEN_8086&DEV_100E&SUBSYS_001E8086`, el id exacto que presenta el VMM.  La primera vez la
+página de red del OOBE salió vacía y Windows **no mandó ni un DHCP**: el controlador cargaba pero no activaba la tarjeta.  Lo que faltaba, y que la tarjeta real tiene, eran dos cosas
+de la configuración PCI: un **BAR de E/S** de 64 bytes (BAR2, el acceso indirecto IOADDR/IODATA) y la **capacidad de gestión de energía** (cap. 0x01 en 0xDC, con PMCSR en D0).  Con
+ellas el controlador de Windows arranca la tarjeta en la primera vuelta (se vio un bucle de unas mil lecturas de los registros 10 y 21 del PHY, que termina) y el VMM registra, solo con
+llegar al OOBE: la concesión DHCP, las difusiones NBNS (`10.0.2.255:137`), mDNS (`224.0.0.251:5353`) y LLMNR (`224.0.0.252:5355`) que Windows lanza al iniciar la red, y su
+comprobación de conectividad (DNS de `www.msftconnecttest.com` y una petición HTTP al puerto 80 que el sumidero no contesta).
+
+Cómo depurarlo otra vez: `ISO=<archivo vacío> DISK=media/premade.img DISK_SNAPSHOT=1 NET=e1000 DEBUG=1 AHCI=only RAM_MIB=2000 tools/run_windows.sh` arranca el Windows ya instalado hasta el OOBE
+en un minuto y medio sin tocar la imagen; el informe que el VMM imprime cada 30 s incluye `e1000: reads/writes/io` y las últimas 32 escrituras a registros.  El teclado por la consola
+(`mouse.py key '\r'`) mueve el OOBE: Enter, Enter, Enter (Skip) llega a «Let's connect you to a network».

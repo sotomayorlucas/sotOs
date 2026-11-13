@@ -52,6 +52,8 @@
 #define IC_RXDMT0	0x10
 #define IC_RXT0		0x80
 
+uint32_t e1000_nrd, e1000_nwr, e1000_nio, e1000_wlog[32][2], e1000_wn;	/* how much the driver touched the card, and its last writes (offset, value) */
+static uint32_t io_addr;						/* the I/O BAR's IOADDR: IODATA reaches the register it names */
 static uint32_t r[NREG];
 static uint16_t eeprom[64];
 static uint16_t phy[32];
@@ -217,7 +219,7 @@ e1000_rx_flush(void)
 	unsigned any = 0;
 
 	for (;;) {
-		unsigned len, n = r[RDLEN / 4] / 16, flen;
+		unsigned len, n = r[RDLEN / 4] / 16, flen, crc;
 		const uint8_t *fr = net_rx_peek(&len);
 		uint64_t desc, buf;
 		uint8_t *d, *b;
@@ -228,9 +230,10 @@ e1000_rx_flush(void)
 		if (r[RDH / 4] == r[RDT / 4])				/* head caught the tail: no buffer free */
 			break;
 		flen = len < 60 ? 60 : len;
+		crc = (r[RCTL / 4] & (1u << 26)) ? 0 : 4;		/* SECRC: the card strips the CRC itself (Windows asks for that); otherwise it is there and the driver cuts it off */
 		memset(pad, 0, sizeof(pad));
 		memcpy(pad, fr, len);					/* short frames are padded to 60 and a (zero) CRC follows: the driver cuts the last 4 bytes */
-		if (flen + 4 > rx_bufsize()) {
+		if (flen + crc > rx_bufsize()) {
 			net_rx_drop();
 			continue;
 		}
@@ -239,12 +242,12 @@ e1000_rx_flush(void)
 			break;
 		buf = (uint64_t)d[0] | (uint64_t)d[1] << 8 | (uint64_t)d[2] << 16 | (uint64_t)d[3] << 24 | (uint64_t)d[4] << 32 | (uint64_t)d[5] << 40 |
 		    (uint64_t)d[6] << 48 | (uint64_t)d[7] << 56;
-		if ((b = gpa_ptr(buf, flen + 4)) == 0) {
+		if ((b = gpa_ptr(buf, flen + crc)) == 0) {
 			net_rx_drop();
 			continue;
 		}
-		memcpy(b, pad, flen + 4);
-		d[8] = (uint8_t)(flen + 4); d[9] = (uint8_t)((flen + 4) >> 8);	/* length, with the CRC */
+		memcpy(b, pad, flen + crc);
+		d[8] = (uint8_t)(flen + crc); d[9] = (uint8_t)((flen + crc) >> 8);	/* length, with the CRC if it is there */
 		d[10] = d[11] = 0;						/* packet checksum */
 		d[12] = 0x03;							/* status: descriptor done, end of packet */
 		d[13] = 0;							/* no errors */
@@ -436,6 +439,7 @@ e1000_mmio_read(uint32_t off, unsigned size)
 {
 	uint32_t v, idx = (off & ~3u) / 4;
 
+	e1000_nrd++;
 	if (idx >= NREG)
 		return 0;
 	switch (off & ~3u) {
@@ -471,6 +475,9 @@ e1000_mmio_write(uint32_t off, unsigned size, uint32_t v)
 {
 	uint32_t idx = (off & ~3u) / 4;
 
+	e1000_nwr++;
+	e1000_wlog[e1000_wn % 32][0] = off;
+	e1000_wlog[e1000_wn++ % 32][1] = v;
 	if (idx >= NREG)
 		return;
 	if (size < 4) {							/* a partial write: merge into the register */
@@ -511,6 +518,36 @@ e1000_mmio_write(uint32_t off, unsigned size, uint32_t v)
 	}
 }
 
+/* the I/O BAR: IOADDR at +0 names a register, IODATA at +4 reads or writes it (what a driver uses when it does not map the memory BAR for a register) */
+int
+net_io_in(uint32_t port, uint32_t size, uint32_t *v)
+{
+	uint32_t base = pci_net_bar();
+
+	if (base == 0 || port < base || port + size > base + 0x40)
+		return 0;
+	e1000_nio++;
+	*v = port - base < 4 ? io_addr : (port - base) < 8 ? e1000_mmio_read(io_addr & 0x1FFFC, 4) : 0;
+	if (size < 4)
+		*v &= (1u << (8 * size)) - 1;
+	return 1;
+}
+
+int
+net_io_out(uint32_t port, uint32_t size, uint32_t v)
+{
+	uint32_t base = pci_net_bar();
+
+	if (base == 0 || port < base || port + size > base + 0x40)
+		return 0;
+	e1000_nio++;
+	if (port - base < 4)
+		io_addr = v;
+	else if (port - base < 8)
+		e1000_mmio_write(io_addr & 0x1FFFC, 4, v);
+	return 1;
+}
+
 void
 net_init(void)
 {
@@ -524,6 +561,7 @@ net_init(void)
 }
 
 #else
+uint32_t e1000_nrd, e1000_nwr, e1000_nio, e1000_wlog[32][2], e1000_wn;
 uint32_t e1000_mmio_read(uint32_t off, unsigned size) { (void)off; (void)size; return 0; }
 void e1000_mmio_write(uint32_t off, unsigned size, uint32_t v) { (void)off; (void)size; (void)v; }
 void e1000_rx_flush(void) {}

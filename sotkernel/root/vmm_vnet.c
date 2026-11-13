@@ -313,7 +313,7 @@ net_init(void)
 	sot_puts(")\n");
 }
 
-#else
+#elif !defined(VMM_NET)
 int net_io_in(uint32_t port, uint32_t size, uint32_t *v) { (void)port; (void)size; (void)v; return 0; }
 int net_io_out(uint32_t port, uint32_t size, uint32_t v) { (void)port; (void)size; (void)v; return 0; }
 #endif
