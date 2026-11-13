@@ -16,7 +16,7 @@
  */
 #include "vmm.h"
 
-static const char *const lx_name[] = {
+static const char *const lx_name[] __attribute__((unused)) = {
 	[0] = "read", [1] = "write", [2] = "open", [3] = "close", [4] = "stat", [5] = "fstat", [6] = "lstat", [7] = "poll",
 	[8] = "lseek", [9] = "mmap", [10] = "mprotect", [11] = "munmap", [12] = "brk", [13] = "rt_sigaction",
 	[14] = "rt_sigprocmask", [15] = "rt_sigreturn", [16] = "ioctl", [17] = "pread64", [18] = "pwrite64", [19] = "readv",
@@ -36,6 +36,24 @@ static const char *const lx_name[] = {
 	[435] = "clone3", [439] = "faccessat2",
 };
 #define NNAMES	(sizeof(lx_name) / sizeof(lx_name[0]))
+
+#ifdef VMM_GUEST_WINDOWS
+#include "vmm_ntnames.h"						/* tools/gen_ntnames.py, from the ntdll.dll of the guest's build */
+#define WINGUEST	1
+#else
+#define WINGUEST	0
+#endif
+
+/* the name of a system-call number of the guest, or 0 */
+static const char *
+sysname(uint64_t nr)
+{
+#ifdef VMM_GUEST_WINDOWS
+	return nr < NT_NAMES ? nt_name[nr] : 0;
+#else
+	return nr < NNAMES ? lx_name[nr] : 0;
+#endif
+}
 
 /* which argument (1-based) is a path to read from the guest, 0 = none */
 static unsigned
@@ -349,6 +367,18 @@ find_task(const struct sot_vm_run *r, struct task *out)
 	return -1;
 }
 
+/* 8 bytes of the guest's memory at a virtual address of the current address space, or 0 */
+static uint64_t __attribute__((unused))
+rd64u(const struct sot_vm_run *r, uint64_t va)
+{
+	uint64_t pa;
+	const uint8_t *q;
+
+	if (guest_gva_to_gpa(r, va, &pa) != 0 || (q = gpa_ptr(pa, 8)) == 0)
+		return 0;
+	return *(const uint64_t *)q;
+}
+
 struct pend {
 	uint64_t cr3, ret, nr, a[6];
 	int used, has_task;
@@ -557,6 +587,189 @@ syspol_init(void)
 }
 #else
 void syspol_init(void) {}
+#endif
+
+
+#ifdef VMM_GUEST_WINDOWS
+/* ---- who, on Windows (docs/vmi-design.md): the EPROCESS list ----
+ * With kernel page-table isolation the CR3 of user mode does not map the kernel, but the monitor sees the kernel's own CR3 at any exit taken in kernel mode (an I/O port, a memory-mapped
+ * register): the kernel half of every address space is the same.  Through it the monitor finds ntoskrnl.exe in memory (a PE image whose export directory is named ntoskrnl.exe, below a kernel
+ * address the guest was seen executing), reads the export PsInitialSystemProcess, and walks ActiveProcessLinks.  The CR3 of a system call is the process's DirectoryTableBase or its
+ * UserDirectoryTableBase.  The offsets are those of Windows 10 builds 19041-19045 (the LTSC 2021 ISO is 19044). */
+#define EP_DIRBASE	0x28		/* KPROCESS.DirectoryTableBase */
+#define EP_USERDIR	0x280		/* KPROCESS.UserDirectoryTableBase */
+#define EP_PID		0x440		/* EPROCESS.UniqueProcessId */
+#define EP_LINKS	0x448		/* EPROCESS.ActiveProcessLinks */
+#define EP_NAME		0x5A8		/* EPROCESS.ImageFileName[15] */
+
+static struct sot_vm_run krun;		/* the guest as it was at the last exit in kernel mode */
+static int have_k;
+static struct { int state; unsigned tries; uint64_t ntbase, system_ep; } WN;
+
+void
+trace_note_exit(const struct sot_vm_run *r)
+{
+	if (((r->cs_ar >> 5) & 3) == 0 && (r->rip >> 47) == 0x1FFFF && (r->cr0 & 0x80000000u)) {
+		krun = *r;
+		have_k = 1;
+	}
+}
+
+static int
+kread(uint64_t va, void *out, unsigned n)
+{
+	uint8_t *o = out;
+
+	for (unsigned i = 0; i < n; i++) {
+		uint64_t pa;
+		const uint8_t *b;
+
+		if (!have_k || guest_gva_to_gpa(&krun, va + i, &pa) != 0 || (b = gpa_ptr(pa, 1)) == 0)
+			return -1;
+		o[i] = *b;
+	}
+	return 0;
+}
+
+static uint64_t
+k64(uint64_t va)
+{
+	uint64_t v = 0;
+
+	return kread(va, &v, 8) == 0 ? v : 0;
+}
+
+static uint32_t
+k32(uint64_t va)
+{
+	uint32_t v = 0;
+
+	return kread(va, &v, 4) == 0 ? v : 0;
+}
+
+/* is there a PE image at this address, and is its export directory called `want`? returns its size, or 0 */
+static uint32_t
+pe_named(uint64_t base, const char *want)
+{
+	uint32_t lfa, exp, nrva;
+	char nm[16];
+
+	if ((k32(base) & 0xFFFF) != 0x5A4D)
+		return 0;
+	lfa = k32(base + 0x3C);
+	if (lfa < 0x40 || lfa > 0x400 || k32(base + lfa) != 0x4550)
+		return 0;
+	exp = k32(base + lfa + 24 + 112);
+	if (exp == 0)
+		return 0;
+	nrva = k32(base + exp + 12);
+	if (kread(base + nrva, nm, sizeof(nm)) != 0)
+		return 0;
+	for (unsigned i = 0; want[i]; i++)
+		if (nm[i] != want[i])
+			return 0;
+	return k32(base + lfa + 24 + 56);
+}
+
+/* an export of the image at base, by name: its address, or 0 */
+static uint64_t
+pe_export(uint64_t base, const char *want)
+{
+	uint32_t lfa = k32(base + 0x3C), exp = k32(base + lfa + 24 + 112), nn = k32(base + exp + 24), fa = k32(base + exp + 28), na = k32(base + exp + 32), oa = k32(base + exp + 36);
+
+	for (uint32_t i = 0; i < nn && i < 20000; i++) {
+		char nm[32];
+		uint32_t rva = k32(base + na + 4 * i);
+		unsigned j = 0;
+
+		if (kread(base + rva, nm, sizeof(nm)) != 0)
+			continue;
+		for (; want[j] && nm[j] == want[j]; j++)
+			;
+		if (!want[j] && nm[j] == 0) {
+			uint16_t ord = 0;
+
+			kread(base + oa + 2 * i, &ord, 2);
+			return base + k32(base + fa + 4 * ord);
+		}
+	}
+	return 0;
+}
+
+static int
+win_locate(void)
+{
+	uint64_t top = krun.rip & ~0xFFFULL, a;
+
+	if (!have_k)
+		return -1;
+	for (a = top; a > top - (96ULL << 20); a -= 0x1000)	/* walk down the pages below a kernel address until the image of ntoskrnl.exe starts */
+		if (pe_named(a, "ntoskrnl.exe"))
+			break;
+	if (a <= top - (96ULL << 20))
+		return -1;
+	WN.ntbase = a;
+	WN.system_ep = k64(pe_export(a, "PsInitialSystemProcess"));
+	if (!WN.system_ep)
+		return -1;
+	sot_puts("vmi: ntoskrnl.exe at "); sot_puthex(WN.ntbase); sot_puts(", the System process at "); sot_puthex(WN.system_ep); sot_puts("\n");
+	return 0;
+}
+
+static struct { uint64_t cr3, ep; struct task t; } wwho[NWHO];
+static unsigned nwwho;
+
+static int
+win_find_task(const struct sot_vm_run *r, struct task *out)
+{
+	uint64_t want = r->cr3 & 0x000FFFFFFFFFF000ULL, ep;
+
+	if (WN.state == 0 && have_k && WN.tries < 4) {
+		WN.tries++;
+		if (win_locate() == 0)
+			WN.state = 1;
+	}
+	if (WN.state != 1)
+		return -1;
+	for (unsigned i = 0; i < nwwho && i < NWHO; i++)
+		if (wwho[i].cr3 == want && k32(wwho[i].ep + EP_PID) == (uint32_t)wwho[i].t.pid) {
+			*out = wwho[i].t;
+			return 0;
+		}
+	ep = WN.system_ep;
+	for (unsigned n = 0; n < 2048 && ep; n++) {
+		uint64_t d = k64(ep + EP_DIRBASE) & 0x000FFFFFFFFFF000ULL, u = k64(ep + EP_USERDIR) & 0x000FFFFFFFFFF000ULL, next;
+
+		if (d == want || (u && u == want)) {
+			struct task k;
+
+			k.pid = (int32_t)k32(ep + EP_PID);
+			k.tgid = k.pid;
+			kread(ep + EP_NAME, k.comm, 15);
+			k.comm[15] = 0;
+			{
+				unsigned slot = nwwho % NWHO;
+
+				wwho[slot].cr3 = want;
+				wwho[slot].ep = ep;
+				wwho[slot].t = k;
+				if (slot == nwwho % NWHO)
+					nwwho++;
+			}
+			*out = k;
+			return 0;
+		}
+		next = k64(ep + EP_LINKS);
+		if (next < 0xFFFF800000000000ULL)
+			return -1;
+		ep = next - EP_LINKS;
+		if (ep == WN.system_ep)
+			break;
+	}
+	return -1;
+}
+#else
+void trace_note_exit(const struct sot_vm_run *r) { (void)r; }
 #endif
 
 /* the names of address spaces */
@@ -1000,9 +1213,148 @@ jpeer(const char *key, const struct fdent *e)
 	lput("}");
 }
 
+#ifdef VMM_GUEST_WINDOWS
+/* ---- a Windows guest: the same events, with Windows' calling convention and names (docs/vmi-design.md).  There is no process identity yet (it would be the
+ * EPROCESS list, read through the kernel's page tables): events carry the address space (`unmapped.cr3`).  The files and keys a call names are in an OBJECT_ATTRIBUTES; the
+ * handle a successful open returns is kept, so that the reads and writes on it are known by their path. ---- */
+static void
+win_oa_path(const struct sot_vm_run *r, uint64_t oa, char *out, unsigned max)
+{
+	uint64_t us = oa ? rd64u(r, oa + 16) : 0, buf;			/* OBJECT_ATTRIBUTES.ObjectName: a UNICODE_STRING */
+	uint8_t ub[2];
+	unsigned len, i = 0;
+
+	out[0] = 0;
+	if (!us || gread(r, us, ub, 2) != 2)
+		return;
+	len = (unsigned)(ub[0] | ub[1] << 8);
+	buf = rd64u(r, us + 8);
+	for (; buf && i < len / 2 && i + 1 < max; i++) {
+		uint8_t c[2];
+
+		if (gread(r, buf + 2 * i, c, 2) != 2)
+			break;
+		out[i] = (c[1] == 0 && c[0] >= 0x20 && c[0] < 0x7F) ? (char)c[0] : '?';
+	}
+	out[i] = 0;
+}
+
+static void
+print_json_win(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64_t ret)
+{
+	const char *nm = sysname(p->nr);
+	uint32_t cls = 1007, act = 6;
+	const char *cname = "Process Activity", *aname = "Other";
+	char path[200], cr3s[40];
+	int haspath = 0, isreg = 0, io = 0;
+	struct fdent *fe = 0;
+	unsigned o = 0;
+
+	janchor();
+	path[0] = 0;
+	if (nm && (streq(nm, "NtCreateFile") || streq(nm, "NtOpenFile"))) {
+		cls = 1001; cname = "File System Activity"; act = 14; aname = "Open";
+		win_oa_path(r, p->a[2], path, sizeof(path));
+		haspath = 1;
+	} else if (nm && (streq(nm, "NtOpenKey") || streq(nm, "NtOpenKeyEx") || streq(nm, "NtCreateKey"))) {
+		int create = streq(nm, "NtCreateKey");
+
+		cls = 201001; cname = "Registry Key Activity"; act = create ? 1 : 2; aname = create ? "Create" : "Read";
+		win_oa_path(r, p->a[2], path, sizeof(path));
+		isreg = 1;
+	} else if (nm && (streq(nm, "NtReadFile") || streq(nm, "NtWriteFile"))) {
+		io = streq(nm, "NtReadFile") ? 1 : 2;
+		fe = fd_find(p->cr3, (int64_t)p->a[0]);
+		if (fe && fe->kind == 1) {
+			cls = 1001; cname = "File System Activity"; act = io == 1 ? 2 : 3; aname = io == 1 ? "Read" : "Update";
+			haspath = 1;
+		} else {
+			fe = 0;
+		}
+	} else if (nm && streq(nm, "NtTerminateProcess")) {
+		act = 2; aname = "Terminate";
+	} else if (nm && streq(nm, "NtCreateUserProcess")) {
+		act = 1; aname = "Launch";
+	} else if (nm && streq(nm, "NtClose")) {
+		struct fdent *c = fd_find(p->cr3, (int64_t)p->a[0]);
+
+		if (c)
+			c->kind = 0;
+		return;								/* thousands a second, and nothing to say */
+	}
+	if ((haspath || isreg) && !io && has_ret && (int32_t)ret >= 0) {		/* a handle the call opened: remember what it is */
+		uint64_t h = rd64u(r, p->a[0]);
+
+		if (h) {
+			struct fdent *e = fd_new(p->cr3, (int64_t)h, isreg ? 3 : 1);
+
+			for (unsigned k = 0; k + 1 < sizeof(e->path) && path[k]; k++)
+				e->path[k] = path[k];
+		}
+	}
+	jbegin(cls, cname, act, aname, 1, p->has_task ? (uint64_t)(uint32_t)p->task.pid : 0, p->has_task ? p->task.comm : 0);
+	lput(",\"device\":{\"os\":{\"type_id\":100}}");
+	if (haspath) {
+		lput(",\"file\":{\"type_id\":1,\"path\":\"");
+		jtext(fe ? fe->path : path);
+		lput("\"}");
+	} else if (isreg) {
+		lput(",\"reg_key\":{\"path\":\"");
+		jtext(path);
+		lput("\"}");
+	} else if (cls == 1007 && act == 6) {
+		lput(",\"syscall\":{\"nr\":"); ju(p->nr); lput(",\"name\":\"");
+		lput(nm ? nm : "unknown");
+		lput("\",\"args\":[");
+		for (unsigned k = 0; k < 6; k++) {
+			if (k)
+				lput(",");
+			ju(p->a[k]);
+		}
+		lput("]");
+		if (has_ret) {
+			lput(",\"ret\":"); ju(ret & 0xFFFFFFFFu);
+		}
+		lput("}");
+	}
+	if (has_ret && ret != 0) {
+		lput(",\"status_id\":");
+		lput((int32_t)ret < 0 ? "2" : "1");
+		lput(",\"status_code\":\"0x");
+		for (int sh = 28; sh >= 0; sh -= 4) {
+			static const char hx[] = "0123456789abcdef";
+
+			if (ll < sizeof(line) - 2)
+				line[ll++] = hx[(ret >> sh) & 15];
+		}
+		lput("\"");
+	}
+	{
+		static const char hx[] = "0123456789abcdef";
+
+		o = 0;
+		cr3s[o++] = '"'; cr3s[o++] = 'c'; cr3s[o++] = 'r'; cr3s[o++] = '3'; cr3s[o++] = '"'; cr3s[o++] = ':'; cr3s[o++] = '"'; cr3s[o++] = '0'; cr3s[o++] = 'x';
+		for (int sh = 36; sh >= 0; sh -= 4)
+			cr3s[o++] = hx[(p->cr3 >> sh) & 15];
+		cr3s[o++] = '"'; cr3s[o] = 0;
+		jextra = cr3s;
+	}
+	jend();
+}
+#endif
+
 static void
 print_json(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64_t ret)
 {
+#ifdef VMM_GUEST_WINDOWS
+	print_json_win(r, p, has_ret, ret);
+	return;
+}
+
+static void __attribute__((unused))
+print_json_linux(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64_t ret)
+{
+#endif
 	uint32_t cls = 1007, act = 6, sev = 1;
 	const char *cname = "Process Activity", *aname = "Other";
 	uint64_t nr = p->nr, pid = p->has_task ? (uint64_t)(uint32_t)p->task.tgid : 0, bytes = 0;
@@ -1152,7 +1504,7 @@ print_json(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64
 	}
 	if (cls == 1007 && act == 6) {
 		lput(",\"syscall\":{\"nr\":"); ju(nr); lput(",\"name\":\"");
-		lput(nr < NNAMES && lx_name[nr] ? lx_name[nr] : "unknown");
+		lput(sysname(nr) ? sysname(nr) : "unknown");
 		lput("\",\"args\":[");
 		for (unsigned k = 0; k < 6; k++) {
 			if (k)
@@ -1204,8 +1556,8 @@ print_call(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64
 		lhex(p->cr3);
 		lput("] ");
 	}
-	if (p->nr < NNAMES && lx_name[p->nr])
-		lput(lx_name[p->nr]);
+	if (sysname(p->nr))
+		lput(sysname(p->nr));
 	else {
 		lput("syscall_");
 		lnum((int64_t)p->nr);
@@ -1265,12 +1617,24 @@ trace_ud(const struct sot_vm_run *r)
 			trace_lost++;
 		}
 		p->used = 1;
+#ifdef VMM_GUEST_WINDOWS
+		p->has_task = win_find_task(r, &p->task) == 0;
+#else
 		p->has_task = find_task(r, &p->task) == 0;
+#endif
 		p->cr3 = cr3;
 		p->ret = r->rip + 2;
+#ifdef VMM_GUEST_WINDOWS
+		p->nr = r->gpr[0] & 0xFFFF;						/* the service number: the table in bits 12 and 13, the index below */
+		p->a[0] = r->gpr[10]; p->a[1] = r->gpr[2]; p->a[2] = r->gpr[8]; p->a[3] = r->gpr[9];	/* r10 (rcx), rdx, r8, r9; the rest are on the stack, after the return address and the shadow space */
+		p->a[4] = rd64u(r, r->gpr[4] + 0x28);
+		p->a[5] = rd64u(r, r->gpr[4] + 0x30);
+		(void)argreg;
+#else
 		p->nr = r->gpr[0];
 		for (unsigned k = 0; k < 6; k++)
 			p->a[k] = r->gpr[argreg[k]];
+#endif
 #ifdef VMM_SYSPOL
 		{
 			uint64_t ret = 0;
@@ -1305,7 +1669,7 @@ trace_ud(const struct sot_vm_run *r)
 	if (cpl == 0 && c[0] == 0x48 && c[1] == 0x0F && c[2] == 0x07) {	/* SYSRETQ */
 		static uint64_t next_try = 0;				/* once the guest has run user code for a while, find its kernel's BTF (a few tries) */
 
-		if (W.state == 0 && trace_returns >= next_try) {
+		if (!WINGUEST && W.state == 0 && trace_returns >= next_try) {
 			uint64_t pa;
 
 			if (kxlat(r, r->rip, &pa) == 0 && btf_locate(pa) == 0 && tasks_find() == 0) {

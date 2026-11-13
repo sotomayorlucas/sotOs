@@ -237,3 +237,7 @@ to do», y empieza a llamar a Microsoft.  Lo que se ve en el OOBE de un Windows 
 
 Para reproducirlo: `NET=e1000 NET_POLICY=<archivo con esas reglas> ISO=<vacío> DISK=media/premade.img DISK_SNAPSHOT=1 DEBUG=1 AHCI=only RAM_MIB=2000 tools/run_windows.sh`, y Enter tres veces por la
 consola (`mouse.py key '\r'`) desde la página de la región.
+
+## Windows: traza de syscalls con proceso (nivel: medido en una corrida, Windows 10 LTSC 19044, VMX)
+
+`GUEST_OS=windows TRACE=json`: los números de servicio se nombran con `root/vmm_ntnames.h` (generado por `tools/gen_ntnames.py ntdll.dll win32u.dll`; 5412 entradas, incluye NtUser*/NtGdi*), y el proceso sale de la lista EPROCESS: con KVA shadow el CR3 de usuario no mapea el kernel, así que el monitor recuerda el último CR3 visto en modo kernel (salidas de E/S, EPT), busca ntoskrnl.exe en memoria (imagen PE con directorio de exportación «ntoskrnl.exe»), lee `PsInitialSystemProcess` y recorre `ActiveProcessLinks` comparando DirectoryTableBase/UserDirectoryTableBase con el CR3 de la syscall. Offsets de builds 19041-19045. Medido: 46 408 eventos, procesos reales (smss, csrss, wininit, services, lsass, winlogon) con pid y nombre; los eventos con pid 0 son syscalls cuyo CR3 aún no se resuelve. No probado en otras builds ni en AMD.

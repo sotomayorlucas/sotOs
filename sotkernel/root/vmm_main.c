@@ -1336,6 +1336,11 @@ _start_c(const struct sot_bootinfo *bi)
 		io_done = 0;
 		if ((r = sot_obj(SOT_OBJ_VM_RUN, DEVMEM, (uint64_t)&run, 0, 0)) != 0)
 			die("VM_RUN", r);
+		{
+			extern void trace_note_exit(const struct sot_vm_run *);
+
+			trace_note_exit(&run);	/* the kernel's CR3, for reading a Windows guest's process list */
+		}
 		exits_cpu += run.exits_cpu;
 		lapic_write(0x80, (uint32_t)run.tpr << 4);
 		if (run.injected && inflight >= 0) {

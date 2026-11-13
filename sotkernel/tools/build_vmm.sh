@@ -21,6 +21,7 @@ if [ -n "${BIOS:-}" ]; then BIOS_PATH="$(realpath "$BIOS")"; MODE_DEF=(-DVMM_MOD
 [ "${TRACE:-}" = json ] && MODE_DEF+=(-DVMM_TRACE_JSON)	# TRACE=json: the same events as one OCSF NDJSON object per line, as sottrace writes them
 [ -n "${TRACE:-}" ] && MODE_DEF+=(-DVMM_TRACE)	# TRACE=1: every system call of the guest on the console (vmm_trace.c, docs/vmi-design.md)
 [ -n "${MUT_NO_HOLD:-}" ] && MODE_DEF+=(-DMUT_VMM_NO_HOLD)	# a broken monitor for the test: the pause is not taken off the guest's clocks
+[ "${GUEST_OS:-}" = windows ] && MODE_DEF+=(-DVMM_GUEST_WINDOWS)	# GUEST_OS=windows: the trace of a Windows guest (Windows' calling convention and names: root/vmm_ntnames.h)
 [ -n "${NET:-}" ] && MODE_DEF+=(-DVMM_NET)	# NET=1: a virtio-net card on a synthetic network (vmm_net.c, docs/vmi-design.md phase 5); NET=e1000: an Intel e1000 instead (vmm_e1000.c)
 [ "${NET:-}" = e1000 ] && MODE_DEF+=(-DVMM_NET_E1000)
 [ "${AHCI:-}" = only ] && MODE_DEF+=(-DVMM_AHCI_ONLY)	# AHCI=1: an AHCI controller beside the IDE; AHCI=only: instead of it
