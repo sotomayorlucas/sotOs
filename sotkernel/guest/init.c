@@ -93,6 +93,24 @@ cmain(void)
 	kmsg = (int)sys(2, (i64)"/dev/kmsg", 1, 0, 0, 0);
 	put("<6>init: hello from the Linux guest, running on sotKernel's VMX module");
 	flush();
+#ifdef INIT_BENCH
+	{						/* what a system call costs this process: 3000 getpid calls, timed by its own TSC (first, before the kernel starts to drop this process's log lines) */
+		u64 t0, t;
+
+		for (int i = 0; i < 300; i++)
+			sys(39, 0, 0, 0, 0, 0);
+		t0 = rdtsc();
+		for (int i = 0; i < 3000; i++)
+			sys(39, 0, 0, 0, 0, 0);
+		t = rdtsc() - t0;
+		put("<6>init: syscall bench: 3000 getpid calls, ");
+		num(t);
+		put(" ticks, ");
+		num(t / 3000);
+		put(" ticks per call");
+		flush();
+	}
+#endif
 	if (sys(63, (i64)uts, 0, 0, 0, 0) == 0) {
 		put("<6>init: uname: ");
 		put(uts + 65 * 0);

@@ -32,7 +32,7 @@ OBJ=$(mktemp -d); trap 'rm -rf "$OBJ"' EXIT
 CF=(-target x86_64-unknown-none-elf -ffreestanding -fPIE -mno-red-zone -mno-sse -mno-mmx -mno-avx
     -fno-stack-protector -fno-builtin -Wall -Wextra -Werror -Wvla -O2 -Iinclude -Ilibsot)
 clang -target x86_64-unknown-none-elf -ffreestanding -fno-pic -fno-pie -nostdlib -static -fno-stack-protector -fno-builtin -O2 \
-    -Wall -Wextra -Werror -mno-sse -mno-mmx ${TICKS:+-DINIT_TICKS} -c guest/init.c -o "$OBJ/ginit.o"
+    -Wall -Wextra -Werror -mno-sse -mno-mmx ${TICKS:+-DINIT_TICKS} ${BENCH:+-DINIT_BENCH} -c guest/init.c -o "$OBJ/ginit.o"
 ld -static -nostdlib --build-id=none -o "$OBJ/ginit.elf" "$OBJ/ginit.o"
 if [ -n "${INITRD:-}" ]; then cp "$INITRD" "$OBJ/initrd.cpio"; else python3 tools/make_initramfs.py "$OBJ/ginit.elf" "$OBJ/initrd.cpio"; fi
 clang "${CF[@]}" -c root/start.S -o "$OBJ/start.o"
