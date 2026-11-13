@@ -276,6 +276,26 @@ print(max((b - a for a, b in zip(t, t[1:])), default=0) * 10 // 3000000000 if le
         else
             echo "FAIL · operator console: the answers are missing or wrong:"; echo "$ans" | head -20; fail=1
         fi
+        # The same console with the JSON trace and the synthetic network: fds (the descriptors the monitor follows) and net (rules at run time, in front of the others).
+        NET=e1000 TRACE=json TICKS=1 NET_POLICY=tools/net_policy.example bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm-opj.elf >/dev/null || fail=1
+        opj_run() {
+            local f log; f=$(mktemp -u); log=$(mktemp); mkfifo "$f"
+            ( timeout 40 qemu-system-x86_64 -kernel /tmp/sotk-vmk-wait.elf -initrd /tmp/sotk-vmm-opj.elf -enable-kvm -cpu host -smp 1 -m 1024 -display none -serial stdio \
+                -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot < "$f" > "$log" 2>&1 & )
+            exec 8>"$f"
+            for _ in $(seq 1 150); do grep -aq "init: hello" "$log" && break; sleep 0.1; done
+            sleep 0.3
+            for c in "fds 1" "net refuse bad.example 443" "net list" "net clear" "net list"; do printf '\x1d%s\n' "$c" >&8; sleep 0.5; done
+            sleep 5; exec 8>&-; rm -f "$f"
+            grep -a "^op: " "$log"; rm -f "$log"
+        }
+        ans=$(opj_run)
+        if echo "$ans" | grep -q "^op: 3  file /dev/kmsg" && echo "$ans" | grep -q "^op: rule added in front" && echo "$ans" | grep -q "^op: 0  refuse bad.example 443" \
+            && echo "$ans" | grep -q "^op: no rules"; then
+            echo "OK   · operator console with the JSON trace and the synthetic network: fds (init's /dev/kmsg), a network rule added in front, listed, cleared"
+        else
+            echo "FAIL · operator console (fds, net): the answers are missing or wrong:"; echo "$ans" | head -20; fail=1
+        fi
         # The system-call policy: a call the monitor refuses does not run, and the guest sees the error at once.  The policy denies the open of /proc/cpuinfo with EACCES: the guest's
         # init (which prints what it finds there when the open works, as the tests above show) must say nothing about it, the rest of its output must be there, and the trace must
         # carry the refused call as a Blocked event with the status -13.

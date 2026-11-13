@@ -666,7 +666,7 @@ int syspol_text(unsigned i, char *out, unsigned max) { (void)i; (void)out; (void
  * address the guest was seen executing), reads the export PsInitialSystemProcess, and walks ActiveProcessLinks.  The CR3 of a system call is the process's DirectoryTableBase or its
  * UserDirectoryTableBase.  The offsets are those of Windows 10 builds 19041-19045 (the LTSC 2021 ISO is 19044). */
 #define EP_DIRBASE	0x28		/* KPROCESS.DirectoryTableBase */
-#define EP_USERDIR	0x280		/* KPROCESS.UserDirectoryTableBase */
+#define EP_USERDIR	0x388		/* KPROCESS.UserDirectoryTableBase (found by looking for the value next to DirectoryTableBase in a process with KVA shadow) */
 #define EP_PID		0x440		/* EPROCESS.UniqueProcessId */
 #define EP_LINKS	0x448		/* EPROCESS.ActiveProcessLinks */
 #define EP_NAME		0x5A8		/* EPROCESS.ImageFileName[15] */
@@ -675,12 +675,21 @@ static struct sot_vm_run krun;		/* the guest as it was at the last exit in kerne
 static int have_k;
 static struct { int state; unsigned tries; uint64_t ntbase, system_ep; } WN;
 
+static uint32_t k32(uint64_t va);
+
 void
 trace_note_exit(const struct sot_vm_run *r)
 {
-	if (((r->cs_ar >> 5) & 3) == 0 && (r->rip >> 47) == 0x1FFFF && (r->cr0 & 0x80000000u)) {
-		krun = *r;
+	if (((r->cs_ar >> 5) & 3) == 0 && (r->rip >> 47) == 0x1FFFF && (r->cr0 & 0x80000000u) && (!have_k || r->cr3 != krun.cr3)) {
+		struct sot_vm_run save = krun;
+		int had = have_k;
+
+		krun = *r;						/* a kernel-mode exit under another CR3: use it if the kernel's image can be read through it (a CR3 of a process that has exited, or the page-table root of the entry trampoline, cannot) */
 		have_k = 1;
+		if (WN.state == 1 && (k32(WN.ntbase) & 0xFFFF) != 0x5A4D) {
+			krun = save;
+			have_k = had;
+		}
 	}
 }
 
@@ -1859,6 +1868,18 @@ ob_u(uint64_t v)
 		ob[on_++] = d[--n];
 }
 
+static void __attribute__((unused))
+ob_x(uint64_t v)
+{
+	ob_s("0x");
+	for (int sh = 60; sh >= 0; sh -= 4) {
+		unsigned x = (unsigned)(v >> sh) & 15;
+
+		if (on_ + 1 < sizeof(ob) && (x || sh == 0 || on_ > 2))
+			ob[on_++] = (char)(x < 10 ? '0' + x : 'a' + x - 10);
+	}
+}
+
 static void
 ob_end(void)
 {
@@ -1922,14 +1943,14 @@ op_ps(void)
 
 		kread(ep + EP_NAME, nm, 15);
 		nm[15] = 0;
-		ob_u(k32(ep + EP_PID)); ob_s("  "); ob_s(nm);
+		ob_u(k32(ep + EP_PID)); ob_s("  "); ob_s(nm); ob_s("  dir "); ob_x(k64(ep + EP_DIRBASE)); ob_s(" user "); ob_x(k64(ep + EP_USERDIR));
 		ob_end();
 		n++;
 		next = k64(ep + EP_LINKS);
 		if (next < 0xFFFF800000000000ULL)
 			break;
 		ep = next - EP_LINKS;
-		if (ep == WN.system_ep)
+		if (ep == WN.system_ep || (ep >= WN.ntbase && ep < WN.ntbase + (64ULL << 20)))	/* back at the list's head, which lives in ntoskrnl's data */
 			break;
 	}
 #else
