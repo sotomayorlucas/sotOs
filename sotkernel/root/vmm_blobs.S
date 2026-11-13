@@ -10,6 +10,11 @@ initrd_img:
 	.incbin	INITRD_IMG
 initrd_img_end:
 	.balign	4096
+	.globl	netpol_img, netpol_img_end
+netpol_img:
+	.incbin	NETPOL_IMG
+netpol_img_end:
+	.balign	4096
 	.globl	bios_img, bios_img_end
 bios_img:
 	.incbin	BIOS_IMG

@@ -102,6 +102,9 @@ extern const char *jextra;
 
 /* the virtual network card (vmm_net.c): a legacy virtio-net behind a synthetic network (ARP, DHCP, DNS, ICMP, a TCP sink), every flow logged */
 void		net_init(void);
+int		net_paused(void);				/* the policy stopped the guest: the monitor must not run it until net_resume() */
+void		net_resume(void);
+void		netpol_load(const char *text, unsigned n);
 int		net_io_in(uint32_t port, uint32_t size, uint32_t *v);
 int		net_io_out(uint32_t port, uint32_t size, uint32_t v);
 uint32_t	pci_net_bar(void);

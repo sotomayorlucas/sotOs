@@ -1,0 +1,15 @@
+# What the synthetic network does with each destination (root/vmm_net.c).  Build with NET=1 NET_POLICY=tools/net_policy.example.
+#   <action> <host> [<port>|*] [<profile>]        first match wins; no match = sink
+#   actions   sink | serve | refuse | drop | nxdomain | pause
+#   profiles  (serve) http | ssh | smtp | ftp
+#   host      * | *.suffix | exact.name            a destination reached by a bare address has no name and matches only *
+
+nxdomain  *.malware-c2.test            # the name does not exist
+refuse    *            23              # telnet: connection refused
+drop      *            3389            # rdp: nobody answers, the client times out
+serve     *            22   ssh        # something that says it is OpenSSH
+serve     *            25   smtp
+serve     *            21   ftp
+serve     intranet.corp.test  80  http # a web server that always says "It works!"
+pause     canary.corp.test    *        # reaching the canary stops the guest for the operator
+sink      *            *

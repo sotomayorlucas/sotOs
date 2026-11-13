@@ -143,6 +143,26 @@ nombres apuntan a la misma dirección.
 ven 62 consultas DNS (`*.ntp.ubuntu.com`, `api.snapcraft.io`, `geoip.ubuntu.com`), 21 conexiones al sumidero (TLS al 443 y NTS-KE al 4460) y su cierre.
 `tools/net_selftest.sh` ejercita lo mismo en el host (27 comprobaciones, con ASan y UBSan, y todos los eventos como JSON válido); está en `qemu_test.sh`.
 
-**Lo que sigue en esta fase**: la política `guarded` (dejar pasar a la red real solo lo permitido, con DNS y lista de destinos) y `on`, la **pausa** de la
-VM por política y el contenido que el sumidero devuelve (un banner, una página) para engañar de verdad: los ganchos están (`do_tcp` ve cada flujo
-con su nombre) pero hoy el sumidero solo escucha.
+**Lo que sigue en esta fase**: la política `guarded` (dejar pasar a la red real solo lo permitido, con DNS y lista de destinos) y `on`.
+
+### La política: qué hace la red con cada destino (2026-11-12)
+
+`NET_POLICY=<archivo>` en `build_vmm.sh` (ejemplo: `tools/net_policy.example`) embebe una política en el VMM.  Una regla por línea, gana la primera
+que coincide, sin coincidencia es `sink`: `<acción> <host> [<puerto>|*] [<perfil>]`.
+
+| Acción | Qué ve el invitado |
+|---|---|
+| `sink` | la conexión se acepta y se lee lo que manda (por defecto) |
+| `serve` + perfil | un servicio falso: `http` contesta a un `GET`/`POST`/`HEAD` con una página 200 de «Apache/2.4.58 (Ubuntu)» y cierra; `ssh`, `smtp` y `ftp` dicen su banner (`SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5`, `220 mail.example.com ESMTP Postfix`, `220 (vsFTPd 3.0.5)`) al terminar el saludo |
+| `refuse` | un RST: «conexión rehusada» |
+| `drop` | silencio: el cliente agota el tiempo |
+| `nxdomain` | el nombre no existe (rcode 3, sin respuesta) |
+| `pause` | la conexión se acepta y **la VM se detiene**; el operador la reanuda con el byte `0x14` por la consola |
+
+`host` es `*`, `*.sufijo` o un nombre exacto.  Para poder decidir **antes** del primer byte, cada nombre que el invitado resuelve recibe una dirección
+propia (10.1.x.y, en vez de una sola para todos): al llegar el SYN, la dirección dice el nombre.  Un destino alcanzado por una dirección «pelada» no tiene
+nombre y solo casa con `*`.  Cada evento lleva `unmapped.policy` con lo que se hizo (`serve:http`, `refuse`, ...); `refuse` sale como `Refuse` (5) y
+`drop` como `Fail` (4) de Network Activity, y `pause` como un Detection Finding (2004) con el nombre y el puerto.
+
+`tools/net_selftest.sh` ejercita cada acción en el host (45 comprobaciones, con ASan y UBSan).  **Límites**: al reanudar, el invitado ve que el reloj
+saltó (el TSC siguió); el servicio `http` no habla TLS (a un 443 con perfil `http` el `ClientHello` queda sin respuesta); no hay IPv6.

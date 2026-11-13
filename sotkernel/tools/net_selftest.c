@@ -12,6 +12,8 @@ char host_out[1 << 20];
 size_t host_out_n;
 uint64_t tsc_hz = 3000000000ULL;
 uint64_t guest_ram_bytes = 1 << 20;
+const uint8_t netpol_img[1] = { 0 };
+extern const uint8_t netpol_img_end[1] __attribute__((alias("netpol_img")));
 
 static uint8_t mem[1 << 20];
 static int irq_level;
@@ -220,7 +222,7 @@ main(void)
 	send_frame(f, n);
 	{
 		const uint8_t *r = got[0] + 14 + 28;
-		CHECK(ngot == 1 && r[0] == 0xAB && r[1] == 0xCD && (r[2] & 0x80) && r[7] == 1 && memcmp(r + o + 12, (const uint8_t[]){ 10, 0, 2, 100 }, 4) == 0, "DNS A example.com: resolves to the sinkhole 10.0.2.100");
+		CHECK(ngot == 1 && r[0] == 0xAB && r[1] == 0xCD && (r[2] & 0x80) && r[7] == 1 && r[o + 12] == 10 && r[o + 13] == 1 && r[o + 14] == 0 && r[o + 15] == 1, "DNS A example.com: resolves to an address of its own, 10.1.0.1");
 	}
 	d[o - 3] = 28;
 	n = ip_udp(f, rmac, gip, dnsip, 40000, 53, d, o);
@@ -280,14 +282,85 @@ main(void)
 		CHECK(ngot == 1 && (got[0][14 + 20 + 13] & 0x04), "data on a connection the sink never saw: a reset");
 	}
 
+	/* the policy: services, refusals, silence, names that do not exist, a pause */
+	{
+		static const char pol[] =
+			"nxdomain *.evil.test\n# a comment\nrefuse * 23\ndrop * 3389\nserve * 22 ssh\nserve * 25 smtp\nserve web.corp.test 80 http\npause canary.corp.test *\nsink * *\n";
+		uint8_t ip[4];
+		uint32_t sseq = 0;
+
+		netpol_load(pol, sizeof(pol) - 1);
+		memset(d, 0, sizeof(d)); d[0] = 0x11; d[1] = 0x22; d[2] = 1; d[5] = 1;
+		o = 12; d[o++] = 1; d[o++] = 'x'; d[o++] = 4; memcpy(d + o, "evil", 4); o += 4; d[o++] = 4; memcpy(d + o, "test", 4); o += 4; d[o++] = 0; d[o++] = 0; d[o++] = 1; d[o++] = 0; d[o++] = 1;
+		n = ip_udp(f, rmac, gip, dnsip, 40001, 53, d, o);
+		send_frame(f, n);
+		CHECK(ngot == 1 && (got[0][14 + 28 + 3] & 15) == 3 && got[0][14 + 28 + 7] == 0, "nxdomain *.evil.test: the name does not exist (rcode 3, no answer)");
+
+		memset(d, 0, sizeof(d)); d[0] = 0x33; d[1] = 0x44; d[2] = 1; d[5] = 1;
+		o = 12; d[o++] = 3; memcpy(d + o, "web", 3); o += 3; d[o++] = 4; memcpy(d + o, "corp", 4); o += 4; d[o++] = 4; memcpy(d + o, "test", 4); o += 4; d[o++] = 0; d[o++] = 0; d[o++] = 1; d[o++] = 0; d[o++] = 1;
+		n = ip_udp(f, rmac, gip, dnsip, 40002, 53, d, o);
+		send_frame(f, n);
+		memcpy(ip, got[0] + 14 + 28 + o + 12, 4);
+		CHECK(ngot == 1 && ip[0] == 10 && ip[1] == 1 && ip[3] == 2, "web.corp.test resolves to its own address 10.1.0.2");
+
+		n = ip_tcp(f, gip, ip, 51000, 80, 5000, 0, 0x02, 0, 0);
+		send_frame(f, n);
+		sseq = (uint32_t)(got[0][38] << 24 | got[0][39] << 16 | got[0][40] << 8 | got[0][41]);
+		CHECK(ngot == 1 && (got[0][14 + 20 + 13] & 0x12) == 0x12, "serve web.corp.test 80 http: the connection is accepted");
+		n = ip_tcp(f, gip, ip, 51000, 80, 5001, sseq + 1, 0x10, 0, 0);
+		send_frame(f, n);
+		CHECK(ngot == 0, "an http service does not speak first");
+		n = ip_tcp(f, gip, ip, 51000, 80, 5001, sseq + 1, 0x18, (const uint8_t *)"GET / HTTP/1.1\r\nHost: web.corp.test\r\n\r\n", 37);
+		send_frame(f, n);
+		CHECK(ngot == 3 && memcmp(got[1] + 14 + 20 + 20, "HTTP/1.1 200 OK", 15) == 0 && (got[2][14 + 20 + 13] & 1), "the request is answered with a 200 page and the connection closes (%u frames)", ngot);
+		CHECK(tcp_ok(got[1], gotlen[1]), "the HTTP response has a valid TCP checksum");
+
+		n = ip_tcp(f, gip, far, 51001, 22, 9000, 0, 0x02, 0, 0);
+		send_frame(f, n);
+		sseq = (uint32_t)(got[0][38] << 24 | got[0][39] << 16 | got[0][40] << 8 | got[0][41]);
+		n = ip_tcp(f, gip, far, 51001, 22, 9001, sseq + 1, 0x10, 0, 0);
+		send_frame(f, n);
+		CHECK(ngot == 1 && memcmp(got[0] + 14 + 20 + 20, "SSH-2.0-OpenSSH", 15) == 0, "serve * 22 ssh: the banner arrives after the handshake");
+
+		n = ip_tcp(f, gip, far, 51002, 25, 100, 0, 0x02, 0, 0);
+		send_frame(f, n);
+		sseq = (uint32_t)(got[0][38] << 24 | got[0][39] << 16 | got[0][40] << 8 | got[0][41]);
+		n = ip_tcp(f, gip, far, 51002, 25, 101, sseq + 1, 0x10, 0, 0);
+		send_frame(f, n);
+		CHECK(ngot == 1 && memcmp(got[0] + 14 + 20 + 20, "220 mail", 8) == 0, "serve * 25 smtp: a 220 greeting");
+
+		n = ip_tcp(f, gip, far, 51003, 23, 200, 0, 0x02, 0, 0);
+		send_frame(f, n);
+		CHECK(ngot == 1 && (got[0][14 + 20 + 13] & 0x04), "refuse * 23: a reset (connection refused)");
+		n = ip_tcp(f, gip, far, 51004, 3389, 300, 0, 0x02, 0, 0);
+		send_frame(f, n);
+		CHECK(ngot == 0, "drop * 3389: no answer at all");
+
+		memset(d, 0, sizeof(d)); d[0] = 0x55; d[1] = 0x66; d[2] = 1; d[5] = 1;
+		o = 12; d[o++] = 6; memcpy(d + o, "canary", 6); o += 6; d[o++] = 4; memcpy(d + o, "corp", 4); o += 4; d[o++] = 4; memcpy(d + o, "test", 4); o += 4; d[o++] = 0; d[o++] = 0; d[o++] = 1; d[o++] = 0; d[o++] = 1;
+		n = ip_udp(f, rmac, gip, dnsip, 40003, 53, d, o);
+		send_frame(f, n);
+		memcpy(ip, got[0] + 14 + 28 + o + 12, 4);
+		CHECK(!net_paused(), "the guest is running before it touches the canary");
+		n = ip_tcp(f, gip, ip, 51005, 443, 400, 0, 0x02, 0, 0);
+		send_frame(f, n);
+		CHECK(net_paused(), "pause canary.corp.test: the guest is stopped");
+		net_resume();
+		CHECK(!net_paused(), "the operator resumes it");
+	}
+
 	/* the events */
 	host_out[host_out_n] = 0;
 	CHECK(strstr(host_out, "\"class_name\":\"DHCP Activity\"") != 0, "event: DHCP Activity");
 	CHECK(strstr(host_out, "\"hostname\":\"example.com\",\"type\":\"A\"") != 0, "event: DNS query for example.com");
-	CHECK(strstr(host_out, "\"rdata\":\"10.0.2.100\"") != 0, "event: the DNS answer");
+	CHECK(strstr(host_out, "\"rdata\":\"10.1.0.1\"") != 0, "event: the DNS answer");
 	CHECK(strstr(host_out, "\"hostname\":\"api.snapcraft.io\",\"port\":443") != 0, "event: the TLS server name api.snapcraft.io on the flow");
 	CHECK(strstr(host_out, "\"activity_name\":\"Close\"") != 0, "event: the connection's close");
 	CHECK(strstr(host_out, "\"activity_name\":\"Clock Anchor\"") != 0, "event: a clock anchor");
+	CHECK(strstr(host_out, "\"policy\":\"serve:http\"") != 0 && strstr(host_out, "\"hostname\":\"web.corp.test\"") != 0, "event: a flow served by policy, with its name");
+	CHECK(strstr(host_out, "\"activity_name\":\"Refuse\"") != 0 && strstr(host_out, "\"policy\":\"refuse\"") != 0, "event: a refused connection");
+	CHECK(strstr(host_out, "\"rcode\":\"NXDomain\"") != 0, "event: a name that does not exist");
+	CHECK(strstr(host_out, "guest paused by network policy: canary.corp.test:443") != 0, "event: the guest paused, with the name and the port");
 	{
 		FILE *fp = fopen("/tmp/net_selftest.events", "w");
 

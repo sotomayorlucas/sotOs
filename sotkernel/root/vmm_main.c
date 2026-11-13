@@ -876,6 +876,12 @@ _start_c(const struct sot_bootinfo *bi)
 	t0 = rdtsc();
 	uint64_t beat = t0, sample_at = t0;
 	for (uint64_t iter = 0; !guest_done; iter++) {
+		while (net_paused() && !guest_done) {						/* the network policy stopped the guest: it stays stopped until the operator sends 0x14 on the console */
+			int pc = host_serial_getc();
+
+			if (pc == 0x14)
+				net_resume();
+		}
 		if (rdtsc() - sample_at > tsc_hz / 50) {					/* a sample of where the guest is, 50 times a second */
 			struct sot_vm_state ps;
 

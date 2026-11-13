@@ -38,6 +38,205 @@ same(const uint8_t *a, const uint8_t *b, unsigned n)
 	return 1;
 }
 
+/* ---- the policy: what the synthetic network does with a destination ----
+ * One rule per line, first match wins:   <action> <host> [<port>|*] [<profile>]      (# starts a comment)
+ *   sink     accept the connection and read what comes (the default)
+ *   serve    accept it and play a service: profile http answers a request; ssh, smtp and ftp send their banner
+ *   refuse   answer with a reset: "connection refused"
+ *   drop     do not answer: the client times out
+ *   nxdomain make the name not exist (a DNS rule; the port is ignored)
+ *   pause    accept, and stop the guest (the operator resumes it with 0x14 on the console)
+ * <host> is *, *.suffix (the suffix and everything under it) or an exact name; a destination reached by a bare address has no name and matches only *. */
+enum { A_SINK, A_SERVE, A_REFUSE, A_DROP, A_NXDOMAIN, A_PAUSE };
+enum { P_NONE, P_HTTP, P_SSH, P_SMTP, P_FTP };
+struct rule {
+	char host[48];
+	uint16_t port;				/* 0 = any */
+	uint8_t action, profile;
+};
+#define NRULE	64
+static struct rule rules[NRULE];
+static unsigned nrules;
+
+static char
+lower(char c)
+{
+	return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+}
+
+static int
+word_is(const char *a, unsigned an, const char *b)
+{
+	unsigned i = 0;
+
+	for (; i < an && b[i]; i++)
+		if (lower(a[i]) != b[i])
+			return 0;
+	return i == an && b[i] == 0;
+}
+
+/* *, *.suffix or an exact name, without regard to case; a missing name matches only * */
+static int
+host_match(const char *pat, const char *name)
+{
+	unsigned pl = (unsigned)sot_strlen(pat), nl;
+
+	if (pl == 1 && pat[0] == '*')
+		return 1;
+	if (!name)
+		return 0;
+	nl = (unsigned)sot_strlen(name);
+	if (pl > 2 && pat[0] == '*' && pat[1] == '.') {
+		const char *suf = pat + 2;
+		unsigned sl = pl - 2;
+
+		if (nl == sl || (nl > sl && name[nl - sl - 1] == '.')) {
+			for (unsigned i = 0; i < sl; i++)
+				if (lower(name[nl - sl + i]) != lower(suf[i]))
+					return 0;
+			return 1;
+		}
+		return 0;
+	}
+	if (nl != pl)
+		return 0;
+	for (unsigned i = 0; i < nl; i++)
+		if (lower(name[i]) != lower(pat[i]))
+			return 0;
+	return 1;
+}
+
+void
+netpol_load(const char *p, unsigned n)
+{
+	nrules = 0;
+	for (unsigned i = 0; i < n && nrules < NRULE;) {
+		const char *tok[4];
+		unsigned tl[4], nt = 0;
+
+		while (i < n && p[i] != '\n') {
+			while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\r'))
+				i++;
+			if (i >= n || p[i] == '\n' || p[i] == '#')
+				break;
+			tok[nt] = p + i;
+			while (i < n && p[i] != ' ' && p[i] != '\t' && p[i] != '\r' && p[i] != '\n')
+				i++;
+			tl[nt] = (unsigned)(p + i - tok[nt]);
+			if (nt < 4)
+				nt++;
+		}
+		while (i < n && p[i] != '\n')
+			i++;
+		i++;
+		if (nt >= 2) {
+			struct rule *r = &rules[nrules];
+			int act = word_is(tok[0], tl[0], "sink") ? A_SINK : word_is(tok[0], tl[0], "serve") ? A_SERVE : word_is(tok[0], tl[0], "refuse") ? A_REFUSE :
+			    word_is(tok[0], tl[0], "drop") ? A_DROP : word_is(tok[0], tl[0], "nxdomain") ? A_NXDOMAIN : word_is(tok[0], tl[0], "pause") ? A_PAUSE : -1;
+
+			if (act < 0 || tl[1] >= sizeof(r->host))
+				continue;
+			memset(r, 0, sizeof(*r));
+			r->action = (uint8_t)act;
+			for (unsigned k = 0; k < tl[1]; k++)
+				r->host[k] = tok[1][k];
+			if (nt >= 3 && !(tl[2] == 1 && tok[2][0] == '*')) {
+				unsigned v = 0;
+
+				for (unsigned k = 0; k < tl[2]; k++)
+					v = v * 10 + (unsigned)(tok[2][k] - '0');
+				r->port = (uint16_t)v;
+			}
+			if (nt >= 4)
+				r->profile = word_is(tok[3], tl[3], "http") ? P_HTTP : word_is(tok[3], tl[3], "ssh") ? P_SSH : word_is(tok[3], tl[3], "smtp") ? P_SMTP :
+				    word_is(tok[3], tl[3], "ftp") ? P_FTP : P_NONE;
+			nrules++;
+		}
+	}
+}
+
+static const struct rule *
+policy_find(const char *name, unsigned port)
+{
+	for (unsigned i = 0; i < nrules; i++)
+		if (rules[i].action != A_NXDOMAIN && host_match(rules[i].host, name) && (rules[i].port == 0 || rules[i].port == port))
+			return &rules[i];
+	return 0;
+}
+
+static int
+policy_nxdomain(const char *name)
+{
+	for (unsigned i = 0; i < nrules; i++)
+		if (rules[i].action == A_NXDOMAIN && host_match(rules[i].host, name))
+			return 1;
+	return 0;
+}
+
+/* every name the guest resolves gets an address of its own (10.1.x.y), so that a connection to it is known by name before a byte is sent */
+#define NNAME	256
+static char names[NNAME][64];
+static unsigned nnames;
+
+static void
+name_ip(const char *name, uint8_t *ip)
+{
+	unsigned i;
+
+	for (i = 0; i < nnames; i++)
+		if (host_match(names[i], name) && sot_strlen(names[i]) == sot_strlen(name))
+			break;
+	if (i == nnames) {
+		if (nnames == NNAME) {
+			memcpy(ip, sink_ip, 4);					/* the table is full: the rest share the sinkhole */
+			return;
+		}
+		for (unsigned k = 0; k < 63 && name[k]; k++)
+			names[nnames][k] = lower(name[k]);
+		nnames++;
+	}
+	ip[0] = 10; ip[1] = 1; ip[2] = (uint8_t)((i + 1) >> 8); ip[3] = (uint8_t)(i + 1);
+}
+
+static const char *
+name_of(const uint8_t *ip)
+{
+	unsigned i = (unsigned)(ip[2] << 8 | ip[3]);
+
+	return ip[0] == 10 && ip[1] == 1 && i >= 1 && i <= nnames ? names[i - 1] : 0;
+}
+
+static const char *
+act_label(unsigned act, unsigned prof)
+{
+	static const char *const prof_name[] = { "", ":http", ":ssh", ":smtp", ":ftp" };
+	static char b[24];
+	static const char *const an[] = { "sink", "serve", "refuse", "drop", "nxdomain", "pause" };
+	unsigned o = 0;
+
+	for (const char *a = an[act]; *a; a++)
+		b[o++] = *a;
+	if (act == A_SERVE)
+		for (const char *a = prof_name[prof]; *a; a++)
+			b[o++] = *a;
+	b[o] = 0;
+	return b;
+}
+
+/* ---- the guest-visible pause ---- */
+static int paused;
+
+int net_paused(void) { return paused; }
+
+void
+net_resume(void)
+{
+	if (paused) {
+		paused = 0;
+		sot_puts("vmm: the guest resumes\n");
+	}
+}
+
 /* ---- the device: registers and queues ---- */
 struct vq {
 	uint64_t desc, avail, used;
@@ -335,7 +534,7 @@ jmac(const uint8_t *m)
 static char pvbuf[200];
 
 static void
-set_preview(const uint8_t *d, unsigned n)
+set_preview(const uint8_t *d, unsigned n, const char *pol)
 {
 	unsigned o = 0;
 	static const char key[] = "\"preview\":\"";
@@ -355,6 +554,15 @@ set_preview(const uint8_t *d, unsigned n)
 		}
 	}
 	pvbuf[o++] = '"';
+	if (pol && pol[0]) {
+		static const char k2[] = ",\"policy\":\"";
+
+		for (unsigned k = 0; k2[k]; k++)
+			pvbuf[o++] = k2[k];
+		for (; *pol && o + 4 < sizeof(pvbuf); pol++)
+			pvbuf[o++] = *pol;
+		pvbuf[o++] = '"';
+	}
 	pvbuf[o] = 0;
 	jextra = pvbuf;
 }
@@ -362,7 +570,11 @@ set_preview(const uint8_t *d, unsigned n)
 static void
 ev_flow(unsigned act, const char *aname, const char *proto, const uint8_t *src, unsigned sport, const uint8_t *dst, unsigned dport, uint64_t bytes, const char *host)
 {
+	const char *ex = jextra;
+
+	jextra = 0;						/* the anchor is its own event: it must not take this one's fields */
 	janchor();
+	jextra = ex;
 	jbegin(4001, "Network Activity", act, aname, act == 1 ? 2 : 1, 0, 0);
 	lput(",\"device\":{\"os\":{\"type_id\":200}}");
 	jendpoint("src_endpoint", src, sport, 0);
@@ -372,6 +584,18 @@ ev_flow(unsigned act, const char *aname, const char *proto, const uint8_t *src, 
 		lput(",\"traffic\":{\"bytes\":"); ju(bytes); lput("}");
 	}
 	jend();
+}
+
+static void
+ev_pause(const char *nm, unsigned port)
+{
+	janchor();
+	jbegin(2004, "Detection Finding", 1, "Create", 4, 0, 0);
+	lput(",\"device\":{\"os\":{\"type_id\":200}},\"finding_info\":{\"title\":\"guest paused by network policy: ");
+	jtext(nm ? nm : "(an address)");
+	lput(":"); ju(port); lput("\",\"types\":[\"policy-pause\"]}");
+	jend();
+	sot_puts("vmm: the guest is paused by the network policy (send 0x14 on the console to resume it)\n");
 }
 
 /* ---- ARP, ICMP ---- */
@@ -475,6 +699,8 @@ do_dns(const uint8_t *smac, const uint8_t *ip, const uint8_t *u, unsigned n)
 	char name[96];
 	unsigned dn = n - 8, p = 12, k = 0, qtype, qend, o;
 	uint16_t flags;
+	uint8_t ans[4];
+	int nx;
 
 	if (n < 8 + 17 || (d[2] & 0xF8) != 0 || d[4] != 0 || d[5] != 1)	/* a standard query with one question */
 		return;
@@ -494,16 +720,19 @@ do_dns(const uint8_t *smac, const uint8_t *ip, const uint8_t *u, unsigned n)
 		return;
 	qtype = (unsigned)(d[p + 1] << 8 | d[p + 2]);
 	qend = p + 5;
-	flags = (uint16_t)(0x8180 | ((d[2] & 1) << 8));
+	nx = policy_nxdomain(name);
+	if (qtype == 1 && !nx)
+		name_ip(name, ans);					/* an address of its own for this name */
+	flags = (uint16_t)((nx ? 0x8183 : 0x8180) | ((d[2] & 1) << 8));
 	memcpy(r, d, 2);
 	r[2] = (uint8_t)(flags >> 8); r[3] = (uint8_t)flags;
-	r[4] = 0; r[5] = 1; r[6] = 0; r[7] = qtype == 1 ? 1 : 0; r[8] = r[9] = r[10] = r[11] = 0;
+	r[4] = 0; r[5] = 1; r[6] = 0; r[7] = (qtype == 1 && !nx) ? 1 : 0; r[8] = r[9] = r[10] = r[11] = 0;
 	memcpy(r + 12, d + 12, qend - 12);
 	o = qend;
-	if (qtype == 1) {						/* A: everything resolves to the sinkhole */
+	if (qtype == 1 && !nx) {					/* A: every name resolves, to an address the monitor will recognise */
 		r[o++] = 0xC0; r[o++] = 0x0C; r[o++] = 0; r[o++] = 1; r[o++] = 0; r[o++] = 1;
 		r[o++] = 0; r[o++] = 0; r[o++] = 0; r[o++] = 60; r[o++] = 0; r[o++] = 4;
-		memcpy(r + o, sink_ip, 4); o += 4;
+		memcpy(r + o, ans, 4); o += 4;
 	}
 	udp_send(smac, ip + 16, ip + 12, 53, (unsigned)(u[0] << 8 | u[1]), r, o);
 	janchor();
@@ -514,9 +743,12 @@ do_dns(const uint8_t *smac, const uint8_t *ip, const uint8_t *u, unsigned n)
 	lput(",\"query\":{\"hostname\":\""); jtext(name); lput("\",\"type\":\"");
 	lput(qtype == 1 ? "A" : qtype == 28 ? "AAAA" : qtype == 12 ? "PTR" : qtype == 15 ? "MX" : qtype == 16 ? "TXT" : qtype == 5 ? "CNAME" : "other");
 	lput("\"}");
-	if (qtype == 1) {
-		lput(",\"answers\":[{\"rdata\":\""); jip(sink_ip); lput("\",\"type\":\"A\"}]");
+	if (qtype == 1 && !nx) {
+		lput(",\"answers\":[{\"rdata\":\""); jip(ans); lput("\",\"type\":\"A\"}]");
 	}
+	if (nx)
+		lput(",\"rcode\":\"NXDomain\",\"rcode_id\":3");
+	jextra = nx ? "\"policy\":\"nxdomain\"" : 0;
 	jend();
 }
 
@@ -581,11 +813,30 @@ struct conn {
 	uint64_t bytes_in;
 	uint8_t seen_data;
 	uint8_t gmac[6];
-	char host[72];					/* the name the client asked for: the TLS server name, or the HTTP Host header */
+	char host[72];					/* the name the client asked for: known from the address it resolved to, refined by the TLS server name or the Host header */
+	uint8_t act, prof, banner_sent, fin_sent;
 };
 #define NCONN	64
 static struct conn conns[NCONN];
 static unsigned conn_next;
+
+static char polbuf[48];
+
+static void
+set_policy(unsigned act, unsigned prof)
+{
+	static const char key[] = "\"policy\":\"";
+	unsigned o = 0;
+	const char *l = act_label(act, prof);
+
+	for (unsigned k = 0; key[k]; k++)
+		polbuf[o++] = key[k];
+	for (; *l; l++)
+		polbuf[o++] = *l;
+	polbuf[o++] = '"';
+	polbuf[o] = 0;
+	jextra = polbuf;
+}
 
 static void
 tcp_send(const struct conn *c, uint8_t flags, const uint8_t *data, unsigned n)
@@ -653,20 +904,53 @@ do_tcp(const uint8_t *smac, const uint8_t *ip, unsigned ihl, unsigned tot)
 	pay = t + doff;
 	plen = n - doff;
 	c = conn_find(ip + 12, gport, ip + 16, rport);
-	if ((flags & 2) && !(flags & 0x10)) {				/* SYN: the sink accepts */
+	if ((flags & 2) && !(flags & 0x10)) {				/* SYN: the policy decides */
 		struct conn *e = c;
 
 		if (!e) {
+			const char *nm = name_of(ip + 16);
+			const struct rule *ru = policy_find(nm, rport);
+			unsigned act = ru ? ru->action : A_SINK, prof = ru ? ru->profile : P_NONE;
+
+			if (act == A_DROP) {					/* no answer: the client times out */
+				set_policy(act, prof);
+				ev_flow(4, "Fail", "tcp", ip + 12, gport, ip + 16, rport, 0, nm);
+				return;
+			}
+			if (act == A_REFUSE) {					/* a reset: "connection refused" */
+				struct conn r;
+
+				memset(&r, 0, sizeof(r));
+				memcpy(r.gip, ip + 12, 4);
+				memcpy(r.rip, ip + 16, 4);
+				r.gport = (uint16_t)gport;
+				r.rport = (uint16_t)rport;
+				memcpy(r.gmac, smac, 6);
+				r.ack = seq + 1;
+				tcp_send(&r, 0x14, 0, 0);
+				set_policy(act, prof);
+				ev_flow(5, "Refuse", "tcp", ip + 12, gport, ip + 16, rport, 0, nm);
+				return;
+			}
 			e = &conns[conn_next++ % NCONN];
 			memset(e, 0, sizeof(*e));
 			e->used = 1;
+			e->act = (uint8_t)act;
+			e->prof = (uint8_t)prof;
 			memcpy(e->gip, ip + 12, 4);
 			memcpy(e->rip, ip + 16, 4);
 			e->gport = (uint16_t)gport;
 			e->rport = (uint16_t)rport;
 			memcpy(e->gmac, smac, 6);
+			for (unsigned k = 0; nm && k + 1 < sizeof(e->host) && nm[k]; k++)
+				e->host[k] = nm[k];
 			e->seq = 0x10000000u + conn_next * 0x01000193u;
-			ev_flow(1, "Open", "tcp", ip + 12, gport, ip + 16, rport, 0, 0);
+			set_policy(act, prof);
+			ev_flow(1, "Open", "tcp", ip + 12, gport, ip + 16, rport, 0, e->host);
+			if (act == A_PAUSE) {
+				paused = 1;
+				ev_pause(nm, rport);
+			}
 		}
 		e->ack = seq + 1;
 		tcp_send(e, 0x12, 0, 0);				/* SYN ACK */
@@ -698,19 +982,61 @@ do_tcp(const uint8_t *smac, const uint8_t *ip, unsigned ihl, unsigned tot)
 		c->ack += plen;
 		c->bytes_in += plen;
 		if (!c->seen_data) {					/* the first bytes of the first request are the interesting ones */
+			char hn[72];
+
 			c->seen_data = 1;
-			host_of(pay, plen, c->host, sizeof(c->host));
-			set_preview(pay, plen);
+			host_of(pay, plen, hn, sizeof(hn));
+			if (hn[0])						/* the name the client itself used wins over the one its address came from */
+				memcpy(c->host, hn, sizeof(c->host));
+			set_preview(pay, plen, act_label(c->act, c->prof));
 			ev_flow(6, "Traffic", "tcp", c->gip, c->gport, c->rip, c->rport, plen, c->host);
 		}
 		tcp_send(c, 0x10, 0, 0);
+		if (c->act == A_SERVE && c->prof == P_HTTP && !c->fin_sent && plen >= 4 &&
+		    (same(pay, (const uint8_t *)"GET ", 4) || same(pay, (const uint8_t *)"POST", 4) || same(pay, (const uint8_t *)"HEAD", 4))) {
+			static uint8_t resp[400];
+			static const char body[] = "<html><head><title>Welcome</title></head><body><h1>It works!</h1></body></html>\n";
+			static const char head1[] = "HTTP/1.1 200 OK\r\nServer: Apache/2.4.58 (Ubuntu)\r\nContent-Type: text/html\r\nContent-Length: ";
+			static const char head2[] = "\r\nConnection: close\r\n\r\n";
+			unsigned o = 0, bl = sizeof(body) - 1;
+
+			for (unsigned k = 0; head1[k]; k++)
+				resp[o++] = (uint8_t)head1[k];
+			resp[o++] = (uint8_t)('0' + bl / 100);
+			resp[o++] = (uint8_t)('0' + bl / 10 % 10);
+			resp[o++] = (uint8_t)('0' + bl % 10);
+			for (unsigned k = 0; head2[k]; k++)
+				resp[o++] = (uint8_t)head2[k];
+			for (unsigned k = 0; k < bl; k++)
+				resp[o++] = (uint8_t)body[k];
+			tcp_send(c, 0x18, resp, o);
+			c->seq += o;
+			tcp_send(c, 0x11, 0, 0);
+			c->seq++;
+			c->fin_sent = 1;
+		}
 	} else if (plen) {
 		tcp_send(c, 0x10, 0, 0);				/* out of order: say what we expect */
+	} else if (!(flags & 1) && c->act == A_SERVE && !c->banner_sent) {	/* the last ACK of the handshake: a service that speaks first says hello */
+		const char *b = c->prof == P_SSH ? "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5\r\n" : c->prof == P_SMTP ? "220 mail.example.com ESMTP Postfix (Ubuntu)\r\n" :
+		    c->prof == P_FTP ? "220 (vsFTPd 3.0.5)\r\n" : 0;
+
+		if (b) {
+			unsigned bl = (unsigned)sot_strlen(b);
+
+			c->banner_sent = 1;
+			tcp_send(c, 0x18, (const uint8_t *)b, bl);
+			c->seq += bl;
+		}
 	}
 	if (flags & 1) {						/* FIN: close our side too */
 		c->ack++;
-		tcp_send(c, 0x11, 0, 0);
-		c->seq++;
+		if (c->fin_sent) {
+			tcp_send(c, 0x10, 0, 0);
+		} else {
+			tcp_send(c, 0x11, 0, 0);
+			c->seq++;
+		}
 		ev_flow(2, "Close", "tcp", c->gip, c->gport, c->rip, c->rport, c->bytes_in, c->host);
 		c->used = 0;
 	}
@@ -863,15 +1189,23 @@ net_io_out(uint32_t port, uint32_t size, uint32_t v)
 	return 1;
 }
 
+extern const uint8_t netpol_img[], netpol_img_end[];		/* vmm_blobs.S: the policy file given at build time (NET_POLICY=), or nothing */
+
 void
 net_init(void)
 {
 	dev_reset();
-	sot_puts("vmm: virtual network: a virtio-net at 00:03.0, GSI 11; the network behind it is synthetic (DHCP 10.0.2.15, every name -> 10.0.2.100, a TCP sink)\n");
+	netpol_load((const char *)netpol_img, (unsigned)(netpol_img_end - netpol_img));
+	sot_puts("vmm: virtual network: a virtio-net at 00:03.0, GSI 11; the network behind it is synthetic (DHCP 10.0.2.15, every name gets an address of its own, a TCP sink; policy rules: ");
+	sot_puthex(nrules);
+	sot_puts(")\n");
 }
 
 #else
 int net_io_in(uint32_t port, uint32_t size, uint32_t *v) { (void)port; (void)size; (void)v; return 0; }
 int net_io_out(uint32_t port, uint32_t size, uint32_t v) { (void)port; (void)size; (void)v; return 0; }
 void net_init(void) {}
+int net_paused(void) { return 0; }
+void net_resume(void) {}
+void netpol_load(const char *text, unsigned n) { (void)text; (void)n; }
 #endif

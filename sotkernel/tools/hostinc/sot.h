@@ -18,6 +18,7 @@ static inline int64_t sot_write(const void *b, size_t n)
 	return (int64_t)n;
 }
 
+static inline size_t sot_strlen(const char *s) { return strlen(s); }
 static inline void sot_puts(const char *s) { (void)sot_write(s, strlen(s)); }
 
 static inline void

@@ -8,7 +8,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ARG="${1:?usage: build_vmm.sh <bzImage|-> [out.elf]}"
 if [ "$ARG" = - ]; then LINUX=/dev/null; else LINUX="$(realpath "$ARG")"; fi
-BIOS_PATH=/dev/null; MODE_DEF=()
+BIOS_PATH=/dev/null; NETPOL_PATH=/dev/null; MODE_DEF=()
+[ -n "${NET_POLICY:-}" ] && NETPOL_PATH="$(realpath "$NET_POLICY")"	# NET_POLICY=<file>: what the synthetic network does with each destination (tools/net_policy.example)
 if [ -n "${BIOS:-}" ]; then BIOS_PATH="$(realpath "$BIOS")"; MODE_DEF=(-DVMM_MODE_BIOS); fi
 [ -n "${RAM_MIB:-}" ] && MODE_DEF+=(-DRAM_MIB_=$RAM_MIB)
 [ -n "${AUTOKEY:-}" ] && MODE_DEF+=(-DVMM_AUTOKEY)
@@ -31,6 +32,6 @@ if [ -n "${INITRD:-}" ]; then cp "$INITRD" "$OBJ/initrd.cpio"; else python3 tool
 clang "${CF[@]}" -c root/start.S -o "$OBJ/start.o"
 clang "${CF[@]}" "${MODE_DEF[@]}" -c root/vmm_main.c -o "$OBJ/vmm_main.o"
 for f in vmm_apic vmm_mmio vmm_acpi vmm_blk vmm_pc vmm_ide vmm_ahci vmm_trace vmm_net; do clang "${CF[@]}" "${MODE_DEF[@]}" -c root/$f.c -o "$OBJ/$f.o"; done
-clang "${CF[@]}" -DLINUX_IMG="\"$LINUX\"" -DINITRD_IMG="\"$OBJ/initrd.cpio\"" -DBIOS_IMG="\"$BIOS_PATH\"" -c root/vmm_blobs.S -o "$OBJ/vmm_blobs.o"
+clang "${CF[@]}" -DLINUX_IMG="\"$LINUX\"" -DINITRD_IMG="\"$OBJ/initrd.cpio\"" -DBIOS_IMG="\"$BIOS_PATH\"" -DNETPOL_IMG="\"$NETPOL_PATH\"" -c root/vmm_blobs.S -o "$OBJ/vmm_blobs.o"
 ld -T root/root.ld -z max-page-size=4096 -nostdlib -static -o "$OUT" "$OBJ/start.o" "$OBJ/vmm_main.o" "$OBJ/vmm_apic.o" "$OBJ/vmm_mmio.o" "$OBJ/vmm_acpi.o" "$OBJ/vmm_blk.o" "$OBJ/vmm_pc.o" "$OBJ/vmm_ide.o" "$OBJ/vmm_ahci.o" "$OBJ/vmm_trace.o" "$OBJ/vmm_net.o" "$OBJ/vmm_blobs.o"
 echo "built $OUT ($(stat -c %s "$OUT") bytes)"
