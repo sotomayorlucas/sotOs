@@ -1387,7 +1387,7 @@ _start_c(const struct sot_bootinfo *bi)
 		run.io_done = (uint32_t)io_done;
 		run.io_value = io_value;
 #if defined(VMM_TRACE) || defined(VMM_SYSPOL)
-		run.trace_sys = 1;							/* every system call of the guest exits here: docs/vmi-design.md */
+		run.trace_sys = (uint32_t)trace_armed;					/* every system call of the guest exits here (while the trace is armed): docs/vmi-design.md */
 #endif
 		run.ud_action = ud_next;
 		run.ud_ret = ud_ret_next;

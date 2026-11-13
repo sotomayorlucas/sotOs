@@ -77,5 +77,5 @@ No se puede afirmar:
 
 1. La fila DRAKVUF/LibVMI en el mismo equipo (o su costo publicado, citado).
 2. Medir sin anidamiento (hardware real) para separar el costo del mecanismo del costo del anidamiento.
-3. Una salida de traza que no cueste 90 veces el mecanismo.
+3. Una salida de traza que no cueste 90 veces el mecanismo.  (Lo que sí se hizo: la traza bajo demanda, `TRACE_START=off` y `trace on|off`, que quita el costo durante el arranque; `docs/vmi-design.md`.)
 4. Arreglar los rastros propios de §3 y medir con un conjunto de pruebas de evasión contra QEMU/KVM.

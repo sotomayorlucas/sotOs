@@ -296,6 +296,28 @@ print(max((b - a for a, b in zip(t, t[1:])), default=0) * 10 // 3000000000 if le
         else
             echo "FAIL · operator console (fds, net): the answers are missing or wrong:"; echo "$ans" | head -20; fail=1
         fi
+        # Trace on demand: a monitor built with TRACE_START=off lets the guest boot untraced (no "sys:" line at all), "trace on" on the operator console arms the interception while the guest
+        # runs, "trace off" stops it again.  The guest keeps writing a line every 100 ms the whole time, so any line the trace would have written shows up as a "sys:" line.
+        TRACE=1 TICKS=1 TRACE_START=off bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm-tstart.elf >/dev/null || fail=1
+        tstart_run() {  # prints: <sys lines before> <after trace on> <after trace off> <a second later>, then the monitor's answers
+            local f log c0 c1 c2 c3; f=$(mktemp -u); log=$(mktemp); mkfifo "$f"
+            ( timeout 60 qemu-system-x86_64 -kernel /tmp/sotk-vmk-wait.elf -initrd /tmp/sotk-vmm-tstart.elf -enable-kvm -cpu host -smp 1 -m 1024 -display none -serial stdio \
+                -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot < "$f" > "$log" 2>&1 & )
+            exec 8>"$f"
+            for _ in $(seq 1 150); do grep -aq "init: hello" "$log" && break; sleep 0.1; done
+            sleep 0.5; c0=$(grep -ac "^sys:" "$log")
+            printf '\x1dtrace on\n' >&8; sleep 0.8; c1=$(grep -ac "^sys:" "$log")
+            printf '\x1dtrace off\n' >&8; sleep 0.4; c2=$(grep -ac "^sys:" "$log")
+            sleep 0.8; c3=$(grep -ac "^sys:" "$log")
+            exec 8>&-; rm -f "$f"
+            echo "$c0 $c1 $c2 $c3"; grep -a "^op: " "$log"; rm -f "$log"
+        }
+        ans=$(tstart_run); read -r c0 c1 c2 c3 <<< "$(echo "$ans" | head -1)"
+        if [ "${c0:-1}" = 0 ] && [ "${c1:-0}" -gt 0 ] && [ "${c2:-0}" = "${c3:-1}" ] && echo "$ans" | grep -q "^op: trace armed" && echo "$ans" | grep -q "^op: trace off"; then
+            echo "OK   · trace on demand (TRACE_START=off): no system call traced during the boot ($c0 lines), 'trace on' arms it ($c1 lines), 'trace off' stops it (it stays at $c3)"
+        else
+            echo "FAIL · trace on demand: lines before/after on/after off/later = $c0 $c1 $c2 $c3 (wanted 0, >0, equal, equal)"; echo "$ans" | head -6; fail=1
+        fi
         # The system-call policy: a call the monitor refuses does not run, and the guest sees the error at once.  The policy denies the open of /proc/cpuinfo with EACCES: the guest's
         # init (which prints what it finds there when the open works, as the tests above show) must say nothing about it, the rest of its output must be there, and the trace must
         # carry the refused call as a Blocked event with the status -13.

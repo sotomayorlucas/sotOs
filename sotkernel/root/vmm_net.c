@@ -511,6 +511,31 @@ do_dhcp(const uint8_t *smac, const uint8_t *d, unsigned n)
 }
 
 /* ---- DNS ---- */
+/* A trigger for the system-call trace (the operator's "trace on-name <host>"): the trace is armed the first time the guest resolves that name.  The network is seen without any system call being
+ * intercepted, so waiting for it costs the guest nothing. */
+static char trigger[48];
+
+void
+net_trigger_set(const char *host)
+{
+	unsigned i = 0;
+
+	for (; host && host[i] && i + 1 < sizeof(trigger); i++)
+		trigger[i] = host[i];
+	trigger[i] = 0;
+}
+
+const char *net_trigger_get(void) { return trigger; }
+
+static void
+net_trigger_check(const char *name)
+{
+	if (trigger[0] && host_match(trigger, name)) {
+		trigger[0] = 0;
+		trace_arm(1);
+	}
+}
+
 static void
 do_dns(const uint8_t *smac, const uint8_t *ip, const uint8_t *u, unsigned n)
 {
@@ -538,6 +563,7 @@ do_dns(const uint8_t *smac, const uint8_t *ip, const uint8_t *u, unsigned n)
 	name[k] = 0;
 	if (p + 5 > dn)
 		return;
+	net_trigger_check(name);
 	qtype = (unsigned)(d[p + 1] << 8 | d[p + 2]);
 	qend = p + 5;
 	nx = policy_nxdomain(name);
@@ -1017,6 +1043,9 @@ void net_backend_tx(const uint8_t *f, unsigned len) { (void)f; (void)len; }
 void net_backend_init(void) {}
 unsigned net_backend_rules(void) { return 0; }
 int netpol_add(const char *text, unsigned n) { (void)text; (void)n; return -1; }
+static char trigger_off[1];
+void net_trigger_set(const char *host) { (void)host; }
+const char *net_trigger_get(void) { return trigger_off; }
 void netpol_clear(void) {}
 int netpol_text(unsigned i, char *out, unsigned max) { (void)i; (void)out; (void)max; return -1; }
 #endif

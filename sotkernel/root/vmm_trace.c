@@ -1842,6 +1842,21 @@ trace_ud(const struct sot_vm_run *r)
 #define OP_FDN		0
 static char rq[8][16];
 #endif
+#ifdef VMM_TRACE_START_OFF
+int trace_armed = 0;				/* TRACE_START=off: the guest boots untraced; "trace on" (or a network trigger) arms it */
+#else
+int trace_armed = 1;
+#endif
+
+void
+trace_arm(int on)
+{
+	if (trace_armed != on) {
+		trace_armed = on;
+		sot_puts(on ? "vmm: the trace is armed\n" : "vmm: the trace is off\n");
+	}
+}
+
 static char ob[120];
 static unsigned on_;
 
@@ -2034,10 +2049,12 @@ op_run(char *line)
 		say("sys list | sys clear | sys <deny|allow|pause> <syscall|*> [errno] [glob]");
 		say("net list | net clear | net <sink|serve|refuse|drop|nxdomain|pause> <host> [port|*] [profile]");
 		say("quiet list | quiet add <name> | quiet del <name>   (processes whose trace lines are not written)");
+		say("trace on | trace off | trace status | trace on-name <host>   (arm the system-call trace now, or when the guest resolves <host>)");
 	} else if (streq(w[0], "status")) {
 		ob_s(vm_paused() ? "guest: held stopped" : "guest: running");
 		ob_s(WINGUEST ? ", windows" : ", linux");
 		ob_s(WINGUEST ? "" : (W.state == 1 ? ", kernel structures found" : W.state < 0 ? ", kernel structures not found" : ", looking for the kernel structures"));
+		ob_s(trace_armed ? ", trace armed" : ", trace off");
 		ob_end();
 		ob_s("system calls "); ob_u(trace_calls); ob_s(", returns "); ob_u(trace_returns); ob_s(", never came back "); ob_u(trace_lost);
 		ob_s(", lines not written "); ob_u(OP_MUTED);
@@ -2101,6 +2118,25 @@ op_run(char *line)
 			}
 			t[o++] = '\n';
 			say(netpol_add(t, o) == 0 ? "rule added in front" : "the rule meant nothing (action, host, port, profile), or this build has no synthetic network (NET=)");
+		}
+	} else if (streq(w[0], "trace") && nw >= 2) {
+		if (streq(w[1], "on")) {
+			trace_arm(1);
+			say("trace armed");
+		} else if (streq(w[1], "off")) {
+			trace_arm(0);
+			say("trace off (the system-call rules do not apply while it is off: they need the interception)");
+		} else if (streq(w[1], "status")) {
+			ob_s(trace_armed ? "armed" : "off");
+			if (net_trigger_get()[0]) {
+				ob_s("; arms when the guest resolves "); ob_s(net_trigger_get());
+			}
+			ob_end();
+		} else if (streq(w[1], "on-name") && nw >= 3) {
+			net_trigger_set(w[2]);
+			say(net_trigger_get()[0] ? "armed on that name (a build with NET= sees the guest's names)" : "no trigger");
+		} else {
+			say("trace on | trace off | trace status | trace on-name <host>");
 		}
 	} else if (streq(w[0], "quiet") && nw >= 2) {
 		if (streq(w[1], "list")) {

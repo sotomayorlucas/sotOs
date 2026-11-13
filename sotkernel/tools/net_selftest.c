@@ -431,6 +431,19 @@ main(void)
 		CHECK(!vm_paused(), "the operator resumes it");
 	}
 
+	/* the trace trigger: armed when the guest resolves the name, not before, and once */
+	{
+		uint8_t tip[4];
+
+		trace_arm(0);
+		net_trigger_set("*.evil.example");
+		CHECK(resolve("harmless.example", tip) == 0 && !trace_armed, "trace trigger *.evil.example: another name does not arm the trace");
+		CHECK(resolve("c2.evil.example", tip) == 0 && trace_armed, "trace trigger *.evil.example: resolving c2.evil.example arms the trace");
+		CHECK(net_trigger_get()[0] == 0, "the trigger fires once and is gone");
+		trace_arm(0);
+		CHECK(resolve("c2.evil.example", tip) == 0 && !trace_armed, "the same name again does not arm it");
+	}
+
 	/* the events */
 	host_out[host_out_n] = 0;
 	CHECK(strstr(host_out, "\"class_name\":\"DHCP Activity\"") != 0, "event: DHCP Activity");

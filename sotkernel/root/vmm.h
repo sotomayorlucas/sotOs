@@ -150,6 +150,10 @@ int		netpol_text(unsigned i, char *out, unsigned max);	/* rule i as a line, -1 p
 int		syspol_add(const char *text, unsigned n);
 void		syspol_clear(void);
 int		syspol_text(unsigned i, char *out, unsigned max);
+extern int	trace_armed;					/* is the system-call interception on? (the operator's "trace on|off", a network trigger) */
+void		trace_arm(int on);
+void		net_trigger_set(const char *host);		/* arm the trace when the guest resolves this name ("" = none) */
+const char	*net_trigger_get(void);
 int		op_feed(int c);					/* the operator's byte from the console: 1 if the command line consumed it (0x1D opens one) */
 void		net_backend_tx(const uint8_t *f, unsigned len);
 const uint8_t	*net_rx_peek(unsigned *len);		/* the next frame waiting for the guest, or 0 */

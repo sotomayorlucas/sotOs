@@ -257,6 +257,7 @@ Nivel: probada con un guest Linux (Alpine) bajo VMX en la suite (`tools/qemu_tes
 | `sys list`, `sys clear`, `sys <deny\|allow\|pause> <syscall\|*> [errno] [glob]` | reglas de syscalls en caliente, delante de las demás (la primera que coincide gana); necesita `TRACE=` |
 | `net list`, `net clear`, `net <acción> <host> [puerto\|*] [perfil]` | reglas de la red sintética en caliente; necesita `NET=` |
 | `quiet list`, `quiet add <nombre>`, `quiet del <nombre>` | procesos cuyas líneas de la traza JSON no se escriben (hasta 8; se suman a `TRACE_QUIET=` de compilación) |
+| `trace on`, `trace off`, `trace status`, `trace on-name <host>` | arma o apaga la intercepción de syscalls con el guest corriendo; `on-name` la arma la primera vez que el guest resuelve ese nombre (acepta `*.suffix`; necesita `NET=`). `trace off` también detiene las reglas `sys`, que dependen de la intercepción |
 
 Para usarla de forma interactiva con Ubuntu, en una sola terminal: `ISO=<iso> tools/ubuntu_console.sh [log]` arranca la VM, muestra lo que dice el guest (`tools/guest_view.py`) y le manda tu teclado; `Ctrl-]` y un comando hablan con el monitor, `Ctrl-\` sale y apaga la VM. Las teclas se retienen hasta que la VM termina de escribir la línea de GRUB (cerca de un minuto). Probado con un terminal simulado (teclas retenidas y luego reenviadas, `op:` en pantalla, salida limpia); con Ubuntu real, pendiente. A mano, en dos terminales: `INTERACTIVE=1 tools/run_ubuntu.sh <log>` y `tools/guest_view.py <log>`.
 
@@ -265,3 +266,9 @@ Por qué un visor y no `grep`: la consola serie lleva dos flujos mezclados (lo q
 Límites: `ps` y `fds` en Linux dependen de que el monitor haya encontrado el BTF del kernel; `fds` no ve procesos que aún no hicieron syscalls; las reglas añadidas en caliente no se guardan; los comandos no tienen autenticación (quien tiene la serie del VMM tiene la consola).
 
 Evaluación (costo por syscall, tamaño de la base de confianza, rastros que ve un guest, y qué se puede y qué no afirmar): `docs/vmi-evaluation.md`.
+
+### Traza bajo demanda
+
+`TRACE_START=off` arranca el monitor con la intercepción apagada: el guest arranca sin ninguna salida por syscall (el costo medido es el de QEMU/KVM sin monitor, 203 contra 202 ciclos por syscall: `docs/vmi-evaluation.md`), y se arma con `trace on` de la consola del operador, o sola la primera vez que el guest resuelve un nombre (`trace on-name`): la red sintética se ve sin interceptar ninguna syscall, así que esperar ese evento no cuesta nada. El kernel ya soportaba encender y apagar `trace_sys` en cada `VM_RUN` (VMX y SVM); el cambio es del VMM. Medido con un guest Alpine bajo VMX en la suite (etapa «trace on demand»): 0 líneas durante el arranque, líneas tras `trace on`, ninguna más tras `trace off`.
+
+Límites: una syscall que ya había entrado cuando se arma puede devolver sin entrada pareada (cuenta como «never came back»); los nombres de proceso tardan unos segundos en aparecer hasta que el monitor encuentra el BTF; no está probado armar a mitad de camino con Ubuntu ni con Windows.
