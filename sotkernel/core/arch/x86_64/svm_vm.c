@@ -394,6 +394,18 @@ emul_sysret(void)
 	V64(c, S_RFLAGS) = (vm.g.r11 & 0x3C7FD7) | 2;
 }
 
+/* a SYSCALL the monitor refused: the guest sees it return `ret` at once, without the kernel it is running ever hearing of it */
+static void
+emul_skip(uint64_t ret)
+{
+	uint8_t *c = vm.vmcb;
+
+	vm.g.rcx = V64(c, S_RIP) + 2;
+	vm.g.r11 = V64(c, S_RFLAGS) & ~(1ULL << 16);
+	vm.g.rax = ret;
+	set_rip(vm.g.rcx);
+}
+
 static int64_t
 vm_run(uint64_t uptr)
 {
@@ -420,6 +432,8 @@ vm_run(uint64_t uptr)
 			emul_syscall();
 		else if (run.ud_action == SOT_VM_UD_SYSRET)
 			emul_sysret();
+		else if (run.ud_action == SOT_VM_UD_SKIP)
+			emul_skip(run.ud_ret);
 		else
 			inject_exc(6, 0);
 		vm.ud_pending = 0;

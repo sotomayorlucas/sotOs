@@ -828,6 +828,7 @@ _start_c(const struct sot_bootinfo *bi)
 	struct sot_vm_run mmio_next;
 	int mmio_pending = 0;
 	uint32_t ud_next = 0;			/* how the kernel completes the last SOT_VMEXIT_UD (vmm_trace.c) */
+	uint64_t ud_ret_next = 0;		/* ...and, for SOT_VM_UD_SKIP, what the refused call returns */
 	uint64_t t0, exits_user = 0, exits_cpu = 0, io_value = 0;
 	int io_done = 0;
 	uint32_t last_port = 0;
@@ -864,6 +865,7 @@ _start_c(const struct sot_bootinfo *bi)
 			sot_puts("vmm: host disk: read failed\n");
 		sot_puts("vmm: host disk MiB "); sot_puthex(blk_bytes() >> 20); sot_puts("\n");
 	}
+	{ extern void syspol_init(void); syspol_init(); }
 	if (blkd_init() == 0) {								/* a second host disk, if there is one: the guest's target disk (AHCI port 1) */
 		sot_puts("vmm: scratch disk MiB "); sot_puthex(blkd_bytes() >> 20); sot_puts("\n");
 	}
@@ -1325,10 +1327,11 @@ _start_c(const struct sot_bootinfo *bi)
 		tsc_hold_pending = 0;
 		run.io_done = (uint32_t)io_done;
 		run.io_value = io_value;
-#ifdef VMM_TRACE
+#if defined(VMM_TRACE) || defined(VMM_SYSPOL)
 		run.trace_sys = 1;							/* every system call of the guest exits here: docs/vmi-design.md */
 #endif
 		run.ud_action = ud_next;
+		run.ud_ret = ud_ret_next;
 		ud_next = 0;
 		io_done = 0;
 		if ((r = sot_obj(SOT_OBJ_VM_RUN, DEVMEM, (uint64_t)&run, 0, 0)) != 0)
@@ -1447,7 +1450,7 @@ _start_c(const struct sot_bootinfo *bi)
 		case SOT_VMEXIT_INTR:
 			break;
 		case SOT_VMEXIT_UD:
-			{ uint32_t trace_ud(const struct sot_vm_run *); ud_next = trace_ud(&run); }
+			{ uint32_t trace_ud(const struct sot_vm_run *); extern uint64_t trace_ud_ret; ud_next = trace_ud(&run); ud_ret_next = trace_ud_ret; }
 			exits_user++;
 			break;
 		case SOT_VMEXIT_EPT:

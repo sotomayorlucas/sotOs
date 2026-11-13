@@ -355,6 +355,210 @@ struct pend {
 	struct task task;
 };
 
+
+/* ---- the system-call policy (docs/vmi-design.md): what the monitor does with a call before the guest's kernel hears of it ----
+ * One rule per line, first match wins:   <action> <syscall|*> [<errno>] [<glob>]        (# starts a comment)
+ *   deny    the call does not run: the guest sees it return -errno (EPERM by default) at once
+ *   pause   the guest is held stopped (the operator resumes it with 0x14 on the console); the call goes on
+ *   allow   the call goes on, and no later rule is looked at
+ * <syscall> is a name (open, execve, ptrace ...), a number or *.  <glob> (with * wildcards) is matched against the path the call names (open, openat, execve, unlink,
+ * rename, stat ... : the arguments the trace prints as paths); a rule with no glob matches the call whatever it names. */
+enum { SA_ALLOW, SA_DENY, SA_PAUSE };
+struct srule {
+	int16_t nr;				/* -1 = any */
+	uint8_t action;
+	uint32_t err;
+	char pat[72];
+};
+#define NSRULE	48
+#ifdef VMM_SYSPOL
+static struct srule srules[NSRULE];
+static unsigned nsrules;
+#endif
+uint64_t trace_ud_ret;				/* what a denied call returns: vmm_main.c hands it to the kernel with SOT_VM_UD_SKIP */
+int trace_blocked;				/* set while the event of a denied call is written */
+
+#ifdef VMM_SYSPOL
+static int
+glob(const char *p, const char *s)
+{
+	for (;;) {
+		if (*p == '*') {
+			while (*p == '*')
+				p++;
+			if (!*p)
+				return 1;
+			for (; *s; s++)
+				if (glob(p, s))
+					return 1;
+			return 0;
+		}
+		if (*p != *s)
+			return 0;
+		if (!*p)
+			return 1;
+		p++;
+		s++;
+	}
+}
+
+static void
+sp_string(const struct sot_vm_run *r, uint64_t va, char *out, unsigned max)
+{
+	uint64_t pa = 0;
+	unsigned i = 0;
+
+	for (; va && i + 1 < max; i++) {
+		const uint8_t *b;
+
+		if (i == 0 || ((va + i) & 0xFFF) == 0) {
+			if (guest_gva_to_gpa(r, va + i, &pa) != 0)
+				break;
+		} else {
+			pa++;
+		}
+		b = gpa_ptr(pa, 1);
+		if (b == 0 || *b == 0)
+			break;
+		out[i] = (char)*b;
+	}
+	out[i] = 0;
+}
+
+static int
+tok_is(const char *a, unsigned an, const char *b)
+{
+	unsigned i = 0;
+
+	for (; i < an && b[i]; i++)
+		if (a[i] != b[i])
+			return 0;
+	return i == an && b[i] == 0;
+}
+
+static int
+errno_of(const char *a, unsigned an)
+{
+	static const struct { const char *n; int v; } e[] = {
+		{ "EPERM", 1 }, { "ENOENT", 2 }, { "EIO", 5 }, { "EBADF", 9 }, { "EAGAIN", 11 }, { "EACCES", 13 }, { "EEXIST", 17 }, { "EINVAL", 22 },
+		{ "ENOSYS", 38 }, { "ENETUNREACH", 101 }, { "ETIMEDOUT", 110 }, { "ECONNREFUSED", 111 },
+	};
+
+	for (unsigned i = 0; i < sizeof(e) / sizeof(e[0]); i++)
+		if (tok_is(a, an, e[i].n))
+			return e[i].v;
+	return -1;
+}
+
+void
+syspol_load(const char *p, unsigned n)
+{
+	nsrules = 0;
+	for (unsigned i = 0; i < n && nsrules < NSRULE;) {
+		const char *tok[4];
+		unsigned tl[4], nt = 0;
+
+		while (i < n && p[i] != '\n') {
+			while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\r'))
+				i++;
+			if (i >= n || p[i] == '\n' || p[i] == '#')
+				break;
+			tok[nt] = p + i;
+			while (i < n && p[i] != ' ' && p[i] != '\t' && p[i] != '\r' && p[i] != '\n')
+				i++;
+			tl[nt] = (unsigned)(p + i - tok[nt]);
+			if (nt < 4)
+				nt++;
+		}
+		while (i < n && p[i] != '\n')
+			i++;
+		i++;
+		if (nt >= 2) {
+			struct srule *q = &srules[nsrules];
+			int act = tok_is(tok[0], tl[0], "deny") ? SA_DENY : tok_is(tok[0], tl[0], "pause") ? SA_PAUSE : tok_is(tok[0], tl[0], "allow") ? SA_ALLOW : -1;
+			unsigned k = 2;
+
+			if (act < 0)
+				continue;
+			memset(q, 0, sizeof(*q));
+			q->action = (uint8_t)act;
+			q->err = 1;
+			q->nr = -1;
+			if (!(tl[1] == 1 && tok[1][0] == '*')) {
+				unsigned v = 0;
+				int found = -1;
+
+				if (tok[1][0] >= '0' && tok[1][0] <= '9') {
+					for (unsigned c = 0; c < tl[1]; c++)
+						v = v * 10 + (unsigned)(tok[1][c] - '0');
+					found = (int)v;
+				} else {
+					for (unsigned c = 0; c < NNAMES; c++)
+						if (lx_name[c] && tok_is(tok[1], tl[1], lx_name[c]))
+							found = (int)c;
+				}
+				if (found < 0)
+					continue;						/* a call this table does not know: the rule is ignored */
+				q->nr = (int16_t)found;
+			}
+			if (k < nt && errno_of(tok[k], tl[k]) > 0) {
+				q->err = (uint32_t)errno_of(tok[k], tl[k]);
+				k++;
+			}
+			if (k < nt && tl[k] < sizeof(q->pat))
+				for (unsigned c = 0; c < tl[k]; c++)
+					q->pat[c] = tok[k][c];
+			nsrules++;
+		}
+	}
+}
+
+static int
+syspol_eval(const struct sot_vm_run *r, const struct pend *p, uint64_t *ret)
+{
+	char path[128];
+	int have = 0;
+
+	for (unsigned i = 0; i < nsrules; i++) {
+		const struct srule *q = &srules[i];
+
+		if (q->nr >= 0 && (uint64_t)q->nr != p->nr)
+			continue;
+		if (q->pat[0]) {
+			unsigned pa = path_arg(p->nr);
+
+			if (!pa)
+				continue;
+			if (!have) {
+				sp_string(r, p->a[pa - 1], path, sizeof(path));
+				have = 1;
+			}
+			if (!glob(q->pat, path))
+				continue;
+		}
+		if (q->action == SA_DENY)
+			*ret = (uint64_t)-(int64_t)q->err;
+		return q->action;
+	}
+	return SA_ALLOW;
+}
+
+extern const uint8_t syspol_img[], syspol_img_end[];		/* vmm_blobs.S: the policy file given at build time (SYS_POLICY=) */
+
+void
+syspol_init(void)
+{
+	syspol_load((const char *)syspol_img, (unsigned)(syspol_img_end - syspol_img));
+	if (nsrules) {
+		sot_puts("vmm: system-call policy: ");
+		sot_puthex(nsrules);
+		sot_puts(" rules\n");
+	}
+}
+#else
+void syspol_init(void) {}
+#endif
+
 /* the names of address spaces */
 #define NPROC	64
 static struct {
@@ -963,6 +1167,8 @@ print_json(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64
 	} else if (has_ret && (int64_t)ret < 0 && (int64_t)ret > -4096) {
 		lput(",\"status_id\":2,\"status_code\":\""); lnum((int64_t)ret); lput("\"");
 	}
+	if (trace_blocked)
+		lput(",\"disposition_id\":2,\"disposition\":\"Blocked\"");		/* the monitor refused it: OCSF's Blocked */
 	jend();
 }
 #endif
@@ -972,6 +1178,10 @@ print_call(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64
 {
 	unsigned pa = path_arg(p->nr), nargs = 3;
 
+#ifndef VMM_TRACE
+	if (!trace_blocked)
+		return;							/* only the policy is on: the calls it refuses are the only ones written */
+#endif
 #ifdef VMM_TRACE_JSON
 	print_json(r, p, has_ret, ret);
 	return;
@@ -1027,6 +1237,8 @@ print_call(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64
 	} else {
 		lput(" = ?");
 	}
+	if (trace_blocked)
+		lput(" BLOCKED");
 	line[ll++] = '\n';
 	for (unsigned o = 0; o < ll; o += 128)			/* the kernel's write takes at most 128 bytes at a time: a longer line was dropped whole */
 		(void)sot_write(line + o, ll - o > 128 ? 128 : ll - o);
@@ -1059,6 +1271,23 @@ trace_ud(const struct sot_vm_run *r)
 		p->nr = r->gpr[0];
 		for (unsigned k = 0; k < 6; k++)
 			p->a[k] = r->gpr[argreg[k]];
+#ifdef VMM_SYSPOL
+		{
+			uint64_t ret = 0;
+			int a = syspol_eval(r, p, &ret);
+
+			if (a == SA_DENY) {					/* the call does not run: it returns at once, and the guest's kernel never hears of it */
+				trace_blocked = 1;
+				print_call(r, p, 1, ret);
+				trace_blocked = 0;
+				p->used = 0;
+				trace_ud_ret = ret;
+				return SOT_VM_UD_SKIP;
+			}
+			if (a == SA_PAUSE)
+				vm_pause();
+		}
+#endif
 		trace_calls++;
 		(void)proc_name(cr3);					/* a new address space is named now, before an execve of its own */
 		if (p->nr == 59 || p->nr == 322)			/* execve, execveat: the program a new address space will be */

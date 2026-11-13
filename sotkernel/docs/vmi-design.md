@@ -210,3 +210,18 @@ comprobación de conectividad (DNS de `www.msftconnecttest.com` y una petición 
 Cómo depurarlo otra vez: `ISO=<archivo vacío> DISK=media/premade.img DISK_SNAPSHOT=1 NET=e1000 DEBUG=1 AHCI=only RAM_MIB=2000 tools/run_windows.sh` arranca el Windows ya instalado hasta el OOBE
 en un minuto y medio sin tocar la imagen; el informe que el VMM imprime cada 30 s incluye `e1000: reads/writes/io` y las últimas 32 escrituras a registros.  El teclado por la consola
 (`mouse.py key '\r'`) mueve el OOBE: Enter, Enter, Enter (Skip) llega a «Let's connect you to a network».
+
+### Control a nivel de syscall: la política de llamadas (2026-11-13)
+
+Cada syscall de un Linux invitado ya sale al VMM (el `#UD` de `SYSCALL` con `EFER.SCE` apagado), así que el monitor puede **contestarla él** sin que el kernel invitado se entere:
+`SOT_VM_UD_SKIP` (`ud_action` 4, con `ud_ret`) hace que el invitado vea `SYSCALL` volver al instante con `RAX = ud_ret` (y `RCX`/`R11` como los deja la instrucción).  Son 12 líneas en
+el kernel, repartidas entre los dos módulos (VMX y SVM).  Una política (`SYS_POLICY=<archivo>` en `build_vmm.sh`; ejemplo `tools/sys_policy.example`) decide qué se hace con cada llamada:
+
+    <acción> <syscall|*> [<errno>] [<glob>]       deny | pause | allow; gana la primera regla que casa
+
+`deny` devuelve `-errno` (EPERM por defecto), `pause` detiene al invitado (0x14 por la consola lo reanuda) y la llamada sigue, `allow` corta la búsqueda.  El glob se compara con la ruta que
+nombra la llamada (`open`, `openat`, `execve`, `unlink`, `rename`, `stat`...).  Una llamada denegada sale en la traza con `status_code` `-errno` y `disposition` **Blocked** (OCSF); sin
+`TRACE` solo se escriben las denegadas.  Probado con Alpine: negar el `open` de `/proc/cpuinfo` hace que el `init` no vea nada y siga (test en `qemu_test.sh`).
+
+**Límites**: solo llamadas de 64 bits por `SYSCALL`; los argumentos que no son rutas (un `connect` a una dirección) no se pueden filtrar todavía (para la red está la política de red); un
+`execve` denegado devuelve el error al programa que lo llamó, no mata al proceso.  Con una política activa el costo de dos salidas por syscall es el mismo que el de la traza.

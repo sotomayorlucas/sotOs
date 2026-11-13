@@ -1,0 +1,11 @@
+# What the monitor does with each system call of a Linux guest before its kernel hears of it (root/vmm_trace.c).  Build with SYS_POLICY=tools/sys_policy.example.
+#   <action> <syscall|*> [<errno>] [<glob>]        first match wins; no match = the call goes on
+#   actions   deny (returns -errno at once, EPERM unless one is named) | pause (the guest is held; 0x14 on the console resumes it) | allow
+#   <glob>    matched against the path the call names (open, openat, execve, unlink, rename, stat ...); * is a wildcard
+
+deny   ptrace                                  # nobody traces anything
+deny   open     EACCES  /etc/shadow            # the password hashes are not readable
+deny   openat   EACCES  /etc/shadow
+deny   execve   EPERM   /usr/bin/nmap*         # and that tool does not run
+pause  execve           /tmp/*                 # a program started from /tmp stops the guest for the operator
+allow  *

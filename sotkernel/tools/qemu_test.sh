@@ -254,6 +254,26 @@ print(max((b - a for a, b in zip(t, t[1:])), default=0) * 10 // 3000000000 if le
         else
             echo "FAIL · broken monitor (MUT_VMM_NO_HOLD): not caught (largest gap ${gap}/10 s)"; fail=1
         fi
+        # The system-call policy: a call the monitor refuses does not run, and the guest sees the error at once.  The policy denies the open of /proc/cpuinfo with EACCES: the guest's
+        # init (which prints what it finds there when the open works, as the tests above show) must say nothing about it, the rest of its output must be there, and the trace must
+        # carry the refused call as a Blocked event with the status -13.
+        printf 'deny open EACCES /proc/cpuinfo\nallow *\n' > /tmp/sotk-syspol.txt
+        SYS_POLICY=/tmp/sotk-syspol.txt TRACE=json bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm-pol.elf >/dev/null || fail=1
+        out=$(boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmm-pol.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
+        if [ "$RC" = 33 ] && echo "$out" | grep -qa "init: hello from the Linux guest" && echo "$out" | grep -qa "init: CPUID.1:ECX hypervisor=0" \
+            && ! echo "$out" | grep -qa "init: /proc/cpuinfo flags" \
+            && echo "$out" | python3 -c '
+import json, sys
+for l in sys.stdin:
+    if l.startswith("{\"class_uid\""):
+        o = json.loads(l)
+        if o.get("file", {}).get("path") == "/proc/cpuinfo" and o.get("disposition") == "Blocked" and o.get("status_code") == "-13":
+            sys.exit(0)
+sys.exit(1)'; then
+            echo "OK   · system-call policy: the open of /proc/cpuinfo is refused (the guest saw EACCES and went on; the trace has it as Blocked)"
+        else
+            echo "FAIL · system-call policy: the refused open was not refused, or not reported (exit $RC)"; fail=1
+        fi
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VMX_NO_HIDE >/dev/null || fail=1
         out=$(guest_boot /tmp/sotk-vmkm.elf); RC=$?
         if echo "$out" | grep -qa "init: /proc/cpuinfo flags: hypervisor PRESENT"; then

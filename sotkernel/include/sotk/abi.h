@@ -240,6 +240,7 @@ struct sot_vm_state {
 #define SOT_VM_UD_SYSCALL	1	/* ud_action: the instruction was SYSCALL (0F 05, CPL 3): the kernel runs it */
 #define SOT_VM_UD_SYSRET	2	/* ud_action: it was SYSRETQ (48 0F 07, CPL 0): the kernel runs it */
 #define SOT_VM_UD_DELIVER	3	/* ud_action: neither: the guest gets its #UD */
+#define SOT_VM_UD_SKIP		4	/* ud_action: it was SYSCALL, and it does not run: the guest sees it return ud_ret at once (RAX = ud_ret, RCX and R11 as SYSCALL leaves them) */
 
 struct sot_vm_run {
 	int32_t		inject;		/* in: an external-interrupt vector to deliver as soon as the guest can take it, or -1 */
@@ -271,6 +272,8 @@ struct sot_vm_run {
 	uint32_t	trace_sys, ud_action;
 	/* in: host TSC ticks during which the guest did not run (the monitor held it); taken off the guest's TSC so that its clocks do not see the pause */
 	uint64_t	tsc_hold;
+	/* in, with SOT_VM_UD_SKIP: what the skipped system call returns to the guest (an error is -errno) */
+	uint64_t	ud_ret;
 };
 
 #define SOT_T_FRAME	1

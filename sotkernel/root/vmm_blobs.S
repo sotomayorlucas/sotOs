@@ -10,6 +10,10 @@ initrd_img:
 	.incbin	INITRD_IMG
 initrd_img_end:
 	.balign	4096
+	.globl	syspol_img, syspol_img_end
+syspol_img:
+	.incbin	SYSPOL_IMG
+syspol_img_end:
 	.globl	netpol_img, netpol_img_end
 netpol_img:
 	.incbin	NETPOL_IMG
