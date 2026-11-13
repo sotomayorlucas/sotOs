@@ -25,6 +25,7 @@ if [ -n "${BIOS:-}" ]; then BIOS_PATH="$(realpath "$BIOS")"; MODE_DEF=(-DVMM_MOD
 [ -n "${NET:-}" ] && MODE_DEF+=(-DVMM_NET)	# NET=1: a virtio-net card on a synthetic network (vmm_net.c, docs/vmi-design.md phase 5); NET=e1000: an Intel e1000 instead (vmm_e1000.c)
 [ "${NET:-}" = e1000 ] && MODE_DEF+=(-DVMM_NET_E1000)
 [ "${AHCI:-}" = only ] && MODE_DEF+=(-DVMM_AHCI_ONLY)	# AHCI=1: an AHCI controller beside the IDE; AHCI=only: instead of it
+[ -n "${TRACE_QUIET:-}" ] && MODE_DEF+=("-DVMM_QUIET=\"$TRACE_QUIET\"")	# TRACE_QUIET="udevadm systemd-udevd": processes (by name) whose events the JSON trace does not write
 OUT="${2:-/tmp/sotk-vmm.elf}"
 OBJ=$(mktemp -d); trap 'rm -rf "$OBJ"' EXIT
 CF=(-target x86_64-unknown-none-elf -ffreestanding -fPIE -mno-red-zone -mno-sse -mno-mmx -mno-avx

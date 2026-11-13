@@ -931,6 +931,34 @@ ju(uint64_t v)
 }
 
 /* one byte as JSON text inside quotes */
+/* Processes whose events are not written (TRACE_QUIET="udevadm systemd-udevd ..." at build time): a guest that boots under the trace spends most of its time printing, and the noisy ones (udev, multipath) say little.  They are still followed (file descriptors, the tree), only the line is not written; trace_muted counts them. */
+static int jmute;
+uint64_t trace_muted;
+#ifdef VMM_QUIET
+static int
+quiet_comm(const char *c)
+{
+	const char *q = VMM_QUIET;
+
+	while (*q) {
+		unsigned n = 0;
+
+		while (q[n] && q[n] != ' ')
+			n++;
+		if (n && c[0]) {
+			unsigned i = 0;
+
+			while (i < n && c[i] == q[i])
+				i++;
+			if (i == n && (c[i] == 0 || n >= 15))
+				return 1;
+		}
+		q += n + (q[n] == ' ');
+	}
+	return 0;
+}
+#endif
+
 static void
 jchar(uint8_t c)
 {
@@ -992,6 +1020,10 @@ jend(void)
 		jextra = 0;
 	}
 	lput("}}\n");
+	if (jmute) {
+		trace_muted++;
+		return;
+	}
 	for (unsigned o = 0; o < ll; o += 128)			/* the kernel's write takes at most 128 bytes at a time */
 		(void)sot_write(line + o, ll - o > 128 ? 128 : ll - o);
 }
@@ -1541,7 +1573,11 @@ print_call(const struct sot_vm_run *r, const struct pend *p, int has_ret, uint64
 		return;							/* only the policy is on: the calls it refuses are the only ones written */
 #endif
 #ifdef VMM_TRACE_JSON
+#ifdef VMM_QUIET
+	jmute = p->has_task && quiet_comm(p->task.comm);
+#endif
 	print_json(r, p, has_ret, ret);
+	jmute = 0;
 	return;
 #endif
 
