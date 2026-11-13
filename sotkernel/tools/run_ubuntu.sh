@@ -7,10 +7,13 @@
 # The console goes to <log> (default /tmp/run_ubuntu.log); follow it with tail -f.  Timeout 3000 s.  What the guest does on the network and on the system call
 # interface comes out as OCSF NDJSON in the same log (decode with tools/sottrace_ocsf.py, summarise with tools/sottrace_tree.py).  Operator bytes on the console:
 # 0x15 holds the guest stopped, 0x14 resumes it.  KERNEL_ARGS adds to the kernel's command line.
+# INTERACTIVE=1 forwards your keyboard to the guest's serial console after GRUB (Ctrl-D ends it); the console output still goes to <log>: read it in another terminal with
+#   tail -f <log> | grep --line-buffered -a -v '^{'
 set -e
 cd "$(dirname "$0")"
 : "${ISO:?set ISO=<path of the installer ISO>}"
 LOG=${1:-/tmp/run_ubuntu.log}
+exec 4<&0			# INTERACTIVE=1: what you type here goes to the guest's serial console once GRUB has been typed (the original stdin)
 D=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$D"' EXIT
 mkfifo "$D/in"
 : > "$LOG"
@@ -34,6 +37,6 @@ typ("initrd /casper/initrd\n"); time.sleep(5)
 typ("boot\n")
 P
 	echo "run_ubuntu: GRUB typed; the guest is booting (log: $LOG)" >&2
-	sleep 100000
+	if [ -n "${INTERACTIVE:-}" ]; then cat <&4 >&3; else sleep 100000; fi
 ) &
 DEBUG=1 AHCI=only RAM_MIB=${RAM_MIB:-2000} STEP_INT3=0 timeout 3000 bash ./run_windows.sh < "$D/in" > "$LOG" 2>&1
