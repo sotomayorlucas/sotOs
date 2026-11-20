@@ -86,3 +86,11 @@ Lo que este ensayo **no** muestra:
 - Son diez corridas **cortas** y seguidas: no prueba una sesión larga (dos horas en bucle) ni la carga de un host con otras cosas abiertas.
 - No se ensayaron `demo-live` (el apuntador con una persona) ni el atacante real por SSH.
 - Corrió en esta laptop y en esta red, no en el lugar.
+
+### Sesión larga (2026-11-20, 14:46–16:47, sobre `d6c0ed0a`)
+
+`just demo-auto short --loop 0` **sin ventana** durante dos horas.  Registros: `/home/lucas/sotOs/sotOs-gate-logs/arsenal-longrun-2026-11-20/` (`evidence/round-NN/report.json`, `samples.csv`).
+
+- **125 vueltas completas, 125 PASS, 0 fallos del host.**  La vuelta 126 la cortó el límite de dos horas y no se cuenta.
+- **Sin fugas visibles:** QEMU ocupó 2.114–2.123 MiB en todas las muestras (sin crecer entre la primera y la segunda hora), la memoria disponible del host se mantuvo entre 7.595 y 9.750 MiB sin tendencia, y `/tmp` quedó en 2 MiB.
+- Lo que **no** cubre: es sin ventana (no prueba el dibujado), fue sólo el perfil `short`, en esta laptop sin otras cargas pesadas, y sin el cambio a `demo-live`.
