@@ -144,7 +144,8 @@ def main():
                         help="recorte por acto, p. ej. --acts 1,3")
     parser.add_argument("--cue", action="store_true",
                         help="solo apuntar; teclea el operador en la ventana")
-    parser.add_argument("--display", default="gtk", choices=("gtk", "none"))
+    parser.add_argument("--display", default="auto", choices=("auto", "gtk", "sdl", "none"),
+                        help="auto (defecto): SDL si QEMU lo tiene (con GTK el invitado queda a 640x480)")
     # Sin --res QEMU arranca la virtio-gpu a 640x480, y con la consola a escala 3
     # (SOTOS_CONSOLE_SCALE, la de este build) quedan 26 columnas: ilegible.
     parser.add_argument("--res", default="1920x1080",

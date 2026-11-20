@@ -72,6 +72,29 @@ class StageError(RuntimeError):
     pass
 
 
+def choose_display(requested, qemu_display_help=None):
+    """Que ventana de QEMU usar: 'auto' elige SDL si QEMU lo tiene, y si no GTK.
+
+    Con la ventana GTK, QEMU le contesta al invitado (GET_DISPLAY_INFO) el
+    tamano de la ventana en vez del xres/yres pedido: medido el 2026-11-20 con
+    QEMU 10.2.1 en GNOME/Wayland, el invitado queda en 640x480 aunque se pida
+    1920x1080 (con zoom-to-fit=off, con GDK_BACKEND=x11 y con edid=off tambien),
+    y con la consola a escala 3 eso son 26 columnas: lineas partidas y texto
+    enorme. Con -display sdl el invitado recibe 1920x1080.  none y los nombres
+    explicitos se respetan tal cual.
+    """
+    if requested != "auto":
+        return requested
+    if qemu_display_help is None:
+        try:
+            qemu_display_help = subprocess.run(
+                ["qemu-system-x86_64", "-display", "help"], capture_output=True,
+                text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            qemu_display_help = ""
+    return "sdl" if re.search(r"^sdl\s*$", qemu_display_help, re.M) else "gtk"
+
+
 def parse_resolution(text):
     """'1920x1080' -> (1920, 1080). Rechaza lo que el invitado no puede mapear.
 
@@ -105,7 +128,7 @@ class Stage:
     # de 2 millones de pixeles: 1920x1080 entra (2025 paginas), 2560x1440 no.
     MAX_FB_BYTES = 2048 * 4096
 
-    def __init__(self, root, live_dir, display="gtk", mem=4096,
+    def __init__(self, root, live_dir, display="auto", mem=4096,
                  forward=True, key_delay=0.07, kvm=True, res=None):
         # El arranque cae siempre en la shell canary. Se lleva la cuenta aca
         # porque el F12 es un TOGGLE: mandarlo sin saber donde estas te deja en
@@ -114,7 +137,7 @@ class Stage:
         self._flip_start = None   # offset del ultimo F12 cuyo marcador no llego
         self.root = Path(root)
         self.live = Path(live_dir)
-        self.display = display
+        self.display = choose_display(display)
         self.mem = int(mem)
         self.forward = forward
         self.key_delay = float(key_delay)

@@ -263,8 +263,9 @@ def main():
                              "gtk3-demo)")
     parser.add_argument("--acts", type=lambda s: tuple(int(x) for x in s.split(",")),
                         help="recorte por acto, p. ej. --acts 1,3")
-    parser.add_argument("--display", default="gtk", choices=("gtk", "none"),
-                        help="gtk: la ventana que mira el publico · none: ensayo headless")
+    parser.add_argument("--display", default="auto", choices=("auto", "gtk", "sdl", "none"),
+                        help="auto (defecto): la ventana que mira el publico, SDL si QEMU lo tiene "
+                             "(con GTK el invitado queda a 640x480) · gtk · sdl · none: ensayo headless")
     parser.add_argument("--mem", type=int, default=4096,
                         help="MiB; medido: con 2816 no arranca, con 3072 si")
     parser.add_argument("--key-delay", type=float, default=0.07,
