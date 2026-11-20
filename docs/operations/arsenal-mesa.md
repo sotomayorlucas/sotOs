@@ -94,3 +94,13 @@ Lo que este ensayo **no** muestra:
 - **125 vueltas completas, 125 PASS, 0 fallos del host.**  La vuelta 126 la cortó el límite de dos horas y no se cuenta.
 - **Sin fugas visibles:** QEMU ocupó 2.114–2.123 MiB en todas las muestras (sin crecer entre la primera y la segunda hora), la memoria disponible del host se mantuvo entre 7.595 y 9.750 MiB sin tendencia, y `/tmp` quedó en 2 MiB.
 - Lo que **no** cubre: es sin ventana (no prueba el dibujado), fue sólo el perfil `short`, en esta laptop sin otras cargas pesadas, y sin el cambio a `demo-live`.
+
+### Pasada con ventana y la resolución (2026-11-20, rama congelada `1958a919`)
+
+La demo se veía **enorme y con las líneas partidas** en esta laptop.  Causa medida: con la ventana GTK, QEMU 10.2.1 (GNOME/Wayland) le contesta al invitado el tamaño de la ventana y no el `xres/yres` pedido, así que el invitado quedaba a **640x480** (26 columnas con la consola a escala 3) aunque se pidiera 1920x1080.  Tampoco lo arreglaban `zoom-to-fit=off`, `GDK_BACKEND=x11` ni `edid=off`; con **`-display sdl`** el invitado recibe 1920x1080.
+
+Arreglo (sólo el arnés de la demo): `--display auto` (el defecto de `demo-auto` y `demo-live`) elige SDL si QEMU lo tiene y si no GTK; `--display gtk|sdl|none` fuerza uno.  Con él, en esta laptop y con ventana: `short` PASS (`anomaly-log` sale entera) y `arsenal` PASS (17 beats, 0 fallos del host, `set_scanout 1920x1080`).
+
+- La ventana de SDL es de 1920x1080: en la pantalla de la laptop (2880x1800 con escala 1,5, ≈1920x1200 lógicos) ocupa casi todo el alto.  En un monitor externo de 1080p entra justo.
+- Una ventana más chica con las mismas 80 columnas exigiría compilar la demo con la consola a escala 2 y usar `--res 1280x720`: **no se hizo** (rama congelada).  Bajar sólo `--res` achica las columnas y vuelve a partir las líneas.
+- SDL captura el ratón al hacer clic en la ventana; se suelta con `Ctrl+Alt+G`.  No probado `demo-live` con una persona delante.
