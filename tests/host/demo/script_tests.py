@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tools'))
 
 from demo import script as demo_script          # noqa: E402
-from demo.stage import Stage, keystrokes, parse_resolution   # noqa: E402
+from demo.stage import Stage, choose_display, keystrokes, parse_resolution   # noqa: E402
 
 
 class ScriptContracts(unittest.TestCase):
@@ -285,6 +285,33 @@ class Resolution(unittest.TestCase):
             with self.subTest(value=bad):
                 with self.assertRaises(ValueError):
                     parse_resolution(bad)
+
+
+class DisplayChoice(unittest.TestCase):
+    """Con GTK el invitado queda a 640x480 (26 columnas a escala 3): auto prefiere SDL."""
+
+    HELP_WITH_SDL = "Available display backend types:\nnone\ngtk\nsdl\negl-headless\ncurses\n"
+    HELP_WITHOUT_SDL = "Available display backend types:\nnone\ngtk\ncurses\n"
+
+    def test_auto_prefers_sdl_when_qemu_has_it(self):
+        self.assertEqual(choose_display("auto", self.HELP_WITH_SDL), "sdl")
+
+    def test_auto_falls_back_to_gtk(self):
+        self.assertEqual(choose_display("auto", self.HELP_WITHOUT_SDL), "gtk")
+        self.assertEqual(choose_display("auto", ""), "gtk")
+
+    def test_explicit_choices_are_kept(self):
+        for name in ("gtk", "sdl", "none"):
+            with self.subTest(display=name):
+                self.assertEqual(choose_display(name, self.HELP_WITH_SDL), name)
+
+    def test_the_default_is_auto(self):
+        """El defecto de los dos modos es auto, no gtk: es lo que arregla la mesa."""
+        from demo import auto as demo_auto, live as demo_live
+        for module in (demo_auto, demo_live):
+            with self.subTest(module=module.__name__):
+                src = Path(module.__file__).read_text()
+                self.assertIn('"--display", default="auto"', src)
 
 
 class _FakeProcess:
