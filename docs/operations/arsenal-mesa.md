@@ -104,3 +104,5 @@ Arreglo (sólo el arnés de la demo): `--display auto` (el defecto de `demo-auto
 - La ventana de SDL es de 1920x1080: en la pantalla de la laptop (2880x1800 con escala 1,5, ≈1920x1200 lógicos) ocupa casi todo el alto.  En un monitor externo de 1080p entra justo.
 - Una ventana más chica con las mismas 80 columnas exigiría compilar la demo con la consola a escala 2 y usar `--res 1280x720`: **no se hizo** (rama congelada).  Bajar sólo `--res` achica las columnas y vuelve a partir las líneas.
 - SDL captura el ratón al hacer clic en la ventana; se suelta con `Ctrl+Alt+G`.  No probado `demo-live` con una persona delante.
+
+**Bucle con ventana (2026-11-20, 17:25–17:46, rama `1958a919`, con Lucas delante):** `just demo-auto short --loop 0` con la ventana de SDL durante 20 minutos: **20 vueltas, 20 PASS, 0 fallos del host**; QEMU ocupó 2.201 MiB en todas las muestras.  Lucas: «nada raro se vio» (tamaño del texto, encaje de la ventana, foco).  Registros: `/home/lucas/sotOs/sotOs-gate-logs/arsenal-longrun-window-2026-11-20/`.  Falta: `demo-live` con una persona, el monitor externo real, y una sesión larga con ventana (sólo se hicieron 20 minutos).
