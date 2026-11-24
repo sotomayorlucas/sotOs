@@ -699,6 +699,12 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->waiting_pipe             = NULL;
     child->pipe_reply_cap           = 0;     /* don't inherit a parent's pipe-park */
     child->pipe_wait_kind           = 0;
+    /* Un FUTEX_WAIT parado es de un hilo del PADRE: `*child = *parent` le copiaba al hijo
+     * las entradas con la misma reply cap y el mismo plazo, y al vencer el plazo el barrido
+     * despertaba las dos -> Send sobre una cap consumida + doble free del cslot (pentest
+     * 2026-11-24, tools/lucas-fork-futex-gate.py). */
+    memset(child->futex_waiters, 0, sizeof(child->futex_waiters));
+    child->n_futex_waiters          = 0;
     child->waiting_pipe_buf         = 0;
     child->waiting_pipe_count       = 0;
 
@@ -1303,6 +1309,12 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     child->waiting_pipe             = NULL;
     child->pipe_reply_cap           = 0;     /* don't inherit a parent's pipe-park */
     child->pipe_wait_kind           = 0;
+    /* Un FUTEX_WAIT parado es de un hilo del PADRE: `*child = *parent` le copiaba al hijo
+     * las entradas con la misma reply cap y el mismo plazo, y al vencer el plazo el barrido
+     * despertaba las dos -> Send sobre una cap consumida + doble free del cslot (pentest
+     * 2026-11-24, tools/lucas-fork-futex-gate.py). */
+    memset(child->futex_waiters, 0, sizeof(child->futex_waiters));
+    child->n_futex_waiters          = 0;
     child->waiting_pipe_buf         = 0;
     child->waiting_pipe_count       = 0;
     /* `forked` skips the OWNER-only lazy-region release at reap while the

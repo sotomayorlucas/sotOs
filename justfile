@@ -1794,6 +1794,10 @@ test-fidelity-vm:
 test-lucas-abi-probe:
     python3 tools/lucas-abi-probe-gate.py
 
+# fork con hilos en un FUTEX_WAIT con plazo (pentest 2026-11-24): `--expect-crash` = gate A, antes del arreglo
+test-lucas-fork-futex *args:
+    python3 tools/lucas-fork-futex-gate.py {{args}}
+
 # lucAs · una sesion de pentest como puerta (recon, persistencia, huellas) y un SEGUNDO arranque que comprueba que
 # nada de la sesion sobrevivio al reinicio (contencion).  ~4 min, una VM a la vez; usa el ssh del host (no bajo bwrap).
 test-lucas-pentest:
