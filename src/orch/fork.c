@@ -705,6 +705,13 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * 2026-11-24, tools/lucas-fork-futex-gate.py). */
     memset(child->futex_waiters, 0, sizeof(child->futex_waiters));
     child->n_futex_waiters          = 0;
+    /* Los HILOS son del padre.  El hijo de un fork tiene uno solo (el que llamo), pero heredaba thread_list[] con
+     * los TCB de los hilos del padre, y lucas_threads_suspend_all -- que corre en SU exec y en SU exit -- los
+     * suspendia: los hilos DEL PADRE quedaban parados para siempre.  Un proceso con hilos que lanza un subproceso
+     * (subprocess.run desde un hilo) se colgaba entero: el «deadlock» de fork+exec+pipe+wait del pentest del
+     * 2026-11-24 (hallazgo 3). */
+    memset(child->thread_list, 0, sizeof(child->thread_list));
+    child->n_threads                = 0;
     child->waiting_pipe_buf         = 0;
     child->waiting_pipe_count       = 0;
 
@@ -1315,6 +1322,13 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
      * 2026-11-24, tools/lucas-fork-futex-gate.py). */
     memset(child->futex_waiters, 0, sizeof(child->futex_waiters));
     child->n_futex_waiters          = 0;
+    /* Los HILOS son del padre.  El hijo de un fork tiene uno solo (el que llamo), pero heredaba thread_list[] con
+     * los TCB de los hilos del padre, y lucas_threads_suspend_all -- que corre en SU exec y en SU exit -- los
+     * suspendia: los hilos DEL PADRE quedaban parados para siempre.  Un proceso con hilos que lanza un subproceso
+     * (subprocess.run desde un hilo) se colgaba entero: el «deadlock» de fork+exec+pipe+wait del pentest del
+     * 2026-11-24 (hallazgo 3). */
+    memset(child->thread_list, 0, sizeof(child->thread_list));
+    child->n_threads                = 0;
     child->waiting_pipe_buf         = 0;
     child->waiting_pipe_count       = 0;
     /* `forked` skips the OWNER-only lazy-region release at reap while the
