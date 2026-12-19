@@ -7,7 +7,8 @@
  * test moves by hand in place of rdtsc.  What is asserted is what a guest sees through the two register windows -- priority, the
  * timer, edge and level pins -- with the sequences Linux and Windows drive them with.
  *
- * -DMUT_LAPIC_READ_NO_BOUND brings back the defect the first case is about, and the test must then die. */
+ * -DMUT_LAPIC_READ_NO_BOUND brings back the defect the first case is about, and -DMUT_IOAPIC_UNMASK_IGNORES_RIRR the one the last
+ * case is about: the test must die on each. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -298,6 +299,29 @@ main(void)
 	apic_taken(0x60);
 	lapic_write(0xB0, 0);
 	CHECK(ioapic_redir(3) & (1ULL << 14));			/* so this EOI is not broadcast */
+
+	/* ---- 13 · a level pin rewritten while its interrupt is in service (mask at the top of the handler, unmask at the bottom): the
+	 * unmask must not deliver the vector a second time; the EOI does, if the device still holds the line. */
+	reset(); enable();
+	redir_set(9, 0x8000 | 0x39);
+	ioapic_irq(9, 1);
+	apic_taken(0x39);
+	ioapic_write(0x00, 0x10 + 2 * 9);
+	ioapic_write(0x10, 0x8000 | 0x10000 | 0x39);		/* masked */
+	ioapic_write(0x10, 0x8000 | 0x39);			/* unmasked: line high, remote IRR set */
+	CHECK(apic_irr_cls() == 0);				/* nothing new in the IRR */
+	CHECK(ioapic_redir(9) & (1ULL << 14));
+	ioapic_irq(9, 0);					/* the handler quietened the device */
+	lapic_write(0xB0, 0);
+	CHECK(apic_pending() == -1);				/* one interrupt, one handler run */
+	CHECK(!(ioapic_redir(9) & (1ULL << 14)));
+	ioapic_irq(9, 1);					/* and the pin still works afterwards */
+	CHECK(apic_pending() == 0x39);
+	apic_taken(0x39);
+	ioapic_write(0x10, 0x8000 | 0x39);			/* rewritten in service with the line STILL high at the EOI: delivered once, by the EOI */
+	CHECK(apic_irr_cls() == 0);
+	lapic_write(0xB0, 0);
+	CHECK(apic_pending() == 0x39);
 
 	if (SOT_VM_CRYSTAL_HZ != 25000000) return 1;
 	printf("[vmm-apic-unit] ALL PASS · %d checks\n", checks);

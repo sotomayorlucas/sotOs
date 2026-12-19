@@ -1131,7 +1131,7 @@ test:
              test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit test-tty-ldisc-unit \
              test-tty-session-unit test-tty-fg-unit test-clock-unit \
              test-cow-overlay-unit test-sotfs-session-unit test-persona-session-unit \
-             test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit test-vmm-apic-unit \
+             test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit \
              test-union-unit test-execve-resolve-unit test-apk-ioc-unit \
              test-sysroot-lnk-unit test-sotfs-session-route-unit \
              test-sysroot-pack test-tcp-retx-unit; do \
@@ -2219,12 +2219,35 @@ test-virtio-blk-completion:
 test-virtio-net-rx-ring:
     python3 tests/host/source/test_virtio_net_rx_ring.py
 
+# sotHyper · una persona en la consola del invitado: arranca Linux sobre el modulo de VM, teclea y mide cuanto tarda la respuesta.
+# Necesita LINUX_BZIMAGE (o tools/night/night.env) y virtualizacion anidada; sin ellos dice SKIP (rc 77), que NO es un OK.
+# No esta en `test`: arranca dos invitados (el bueno y el mutante con el ritmo viejo de la consola), unos 3 minutos.
+test-vmm-console:
+    python3 sotkernel/tools/guest_console_check.py
+    @if VMM_DEFS=-DMUT_RX_ONE_IN_64 python3 sotkernel/tools/guest_console_check.py --fail-fast >/dev/null 2>&1; then \
+        echo "[vmm-console] FAIL · el mutante MUT_RX_ONE_IN_64 no fue detectado"; exit 1; fi
+    @echo "[vmm-console] mutante MUT_RX_ONE_IN_64 detectado"
+
+# sotHyper · un Linux invitado con un interprete en esta terminal (Ctrl-A X sale).  LINUX= y BUSYBOX= lo cambian.
+linux-guest:
+    bash sotkernel/tools/run_linux.sh
+
+# sotHyper · la aritmetica del reloj CMOS del VMM (sotkernel/root/vmm_rtc.h) contra gmtime, dia por dia de 1970 a 2099.
+test-vmm-rtc-unit:
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra src/test/vmm_rtc_unit/vmm_rtc_unit.c -o /tmp/vmm_rtc_unit && /tmp/vmm_rtc_unit
+    @clang -fsanitize=address,undefined -fno-sanitize-recover=all -DMUT_RTC_NO_LEAP src/test/vmm_rtc_unit/vmm_rtc_unit.c -o /tmp/vmm_rtc_unit_mut
+    @if /tmp/vmm_rtc_unit_mut >/dev/null 2>&1; then echo "[vmm-rtc-unit] FAIL · el mutante MUT_RTC_NO_LEAP no fue detectado"; exit 1; fi
+    @echo "[vmm-rtc-unit] mutante MUT_RTC_NO_LEAP detectado"
+
 # sotHyper · el LAPIC y el I/O APIC del VMM (sotkernel/root/vmm_apic.c) sin invitado: prioridad, TPR, temporizador, pines de flanco
 # y de nivel, y la lectura fuera de los registros que devolvia memoria del monitor (el mutante la trae de vuelta y DEBE morir).
 test-vmm-apic-unit:
     clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -I sotkernel/include src/test/vmm_apic_unit/vmm_apic_unit.c -o /tmp/vmm_apic_unit && /tmp/vmm_apic_unit
-    @clang -fsanitize=address,undefined -fno-sanitize-recover=all -DMUT_LAPIC_READ_NO_BOUND -I sotkernel/include src/test/vmm_apic_unit/vmm_apic_unit.c -o /tmp/vmm_apic_unit_mut
-    @if /tmp/vmm_apic_unit_mut >/dev/null 2>&1; then echo "[vmm-apic-unit] FAIL · el mutante MUT_LAPIC_READ_NO_BOUND no fue detectado"; exit 1; else echo "[vmm-apic-unit] mutante MUT_LAPIC_READ_NO_BOUND detectado"; fi
+    @for m in MUT_LAPIC_READ_NO_BOUND MUT_IOAPIC_UNMASK_IGNORES_RIRR; do \
+        clang -fsanitize=address,undefined -fno-sanitize-recover=all -D$m -I sotkernel/include src/test/vmm_apic_unit/vmm_apic_unit.c -o /tmp/vmm_apic_unit_mut || exit 1; \
+        if /tmp/vmm_apic_unit_mut >/dev/null 2>&1; then echo "[vmm-apic-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[vmm-apic-unit] mutante $m detectado"; \
+    done
 
 test-udp-fixture:
     python3 tests/host/source/test_udp_fixture.py

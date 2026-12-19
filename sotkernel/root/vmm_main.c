@@ -118,7 +118,6 @@ gpa_ptr(uint64_t gpa, uint64_t n)
 	return 0;
 }
 
-static unsigned rx_poll;
 uint32_t u_in[8], u_out[8], u_irq4, u_iir[4];
 
 static void
@@ -813,6 +812,59 @@ dump_state(void)
 	sot_puts("\n");
 }
 
+/* What the operator types on the host's serial line, handed to the guest: its COM1 receiver, its PS/2 keyboard, and the mouse escapes.
+ *
+ * By TIME, not by count of trips round the monitor's loop.  It used to be one byte every 64 trips, and an idle guest makes few: it sits
+ * in HLT, where the loop below spins without coming back here.  Measured with a shell on the guest's console: a third of a second per
+ * typed character.  Now the line is looked at every half millisecond, from the main loop AND from the HLT wait, and what is there is
+ * taken at once -- but only while the 16550's sixteen bytes have room: uart_rx_push does not check, and a byte pushed onto a full queue
+ * overwrites one the guest has not read.  What does not fit stays in the host's UART for the next look. */
+/* How often the guest leaves, by reason: what docs/hybrid-guest-plan.md (F0.2) asks to measure before choosing where to trap.  The
+ * operator byte 0x12 prints them (tools/guest_exit_rates.py takes two prints and divides). */
+static uint64_t exit_n[8], exit_kernel, exit_t0;
+
+static void
+host_rx_poll(void)
+{
+	static uint64_t next;
+	static unsigned mst_n; static uint16_t mst_v[2]; static unsigned mst_k;	/* the operator's mouse over the serial line (QEMU's multiplexer eats 0x01, so ASCII): 0x0E then 8 hex digits move by (dx, dy), 0x0F presses, 0x10 releases, 0x11 homes */
+	uint64_t now = rdtsc();
+
+#ifdef MUT_RX_ONE_IN_64						/* the defect as it was: by count, and (below) never from the HLT wait; tools/guest_console_check.py must see it */
+	{ static unsigned n64; (void)now; (void)next; if ((++n64 & 63) != 0) return; }
+#else
+	if (now < next)
+		return;
+	next = now + tsc_hz / 2000;
+#endif
+#ifdef MUT_RX_ONE_IN_64
+	for (unsigned n = 0; n < 1; n++) {				/* and one byte a look */
+#else
+	for (unsigned n = 0; n < 8 && uart.rx_tail - uart.rx_head < 12; n++) {
+#endif
+		int c = host_serial_getc(), hx;
+
+		if (c < 0)
+			break;
+		hx = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+		if (mst_n) {
+			if (hx >= 0) { mst_v[mst_k >> 2] = (uint16_t)(mst_v[mst_k >> 2] << 4 | hx); mst_k++; }
+			if (--mst_n == 0) mouse_move((int16_t)mst_v[0], (int16_t)mst_v[1]);
+		}
+		else if (c == 0x0E) { mst_n = 8; mst_k = 0; mst_v[0] = mst_v[1] = 0; }
+		else if (c == 0x0F) mouse_button(1);
+		else if (c == 0x10) mouse_button(0);
+		else if (c == 0x11) mouse_move(-900, -700);
+		else if (c == 0x12) {
+			sot_puts("vmm: exits ms "); sot_puthex((rdtsc() - exit_t0) / (tsc_hz / 1000));
+			sot_puts(" io "); sot_puthex(exit_n[SOT_VMEXIT_IO]); sot_puts(" hlt "); sot_puthex(exit_n[SOT_VMEXIT_HLT]);
+			sot_puts(" intr "); sot_puthex(exit_n[SOT_VMEXIT_INTR]); sot_puts(" ept "); sot_puthex(exit_n[SOT_VMEXIT_EPT]);
+			sot_puts(" kernel "); sot_puthex(exit_kernel); sot_puts(" end\n");
+		}
+		else { uart_rx_push(c == '\n' ? '\r' : (uint8_t)c); kbd_ascii((uint8_t)c); }
+	}
+}
+
 void
 _start_c(const struct sot_bootinfo *bi)
 {
@@ -1180,20 +1232,7 @@ _start_c(const struct sot_bootinfo *bi)
 		pit_poll();
 		apic_poll();
 		hpet_poll();
-		if ((++rx_poll & 63) == 0) { int c = host_serial_getc(); if (c >= 0) {
-			static unsigned mst_n; static uint16_t mst_v[2]; static unsigned mst_k;	/* the operator's mouse over the serial line (QEMU's multiplexer eats 0x01, so ASCII): 0x0E then 8 hex digits move by (dx, dy), 0x0F presses, 0x10 releases, 0x11 goes to the corner */
-			int hx = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
-
-			if (mst_n) {
-				if (hx >= 0) { mst_v[mst_k >> 2] = (uint16_t)(mst_v[mst_k >> 2] << 4 | hx); mst_k++; }
-				if (--mst_n == 0) mouse_move((int16_t)mst_v[0], (int16_t)mst_v[1]);
-			}
-			else if (c == 0x0E) { mst_n = 8; mst_k = 0; mst_v[0] = mst_v[1] = 0; }
-			else if (c == 0x0F) mouse_button(1);
-			else if (c == 0x10) mouse_button(0);
-			else if (c == 0x11) mouse_move(-900, -700);
-			else { uart_rx_push(c == '\n' ? '\r' : (uint8_t)c); kbd_ascii((uint8_t)c); }
-		} }
+		host_rx_poll();
 #ifdef VMM_HOOKBIOS
 		if (ide_read_seen && !hooked && rom_len <= 0x40000)
 			hook_bios();
@@ -1263,6 +1302,10 @@ _start_c(const struct sot_bootinfo *bi)
 		if ((r = sot_obj(SOT_OBJ_VM_RUN, DEVMEM, (uint64_t)&run, 0, 0)) != 0)
 			die("VM_RUN", r);
 		exits_cpu += run.exits_cpu;
+		exit_kernel += run.exits_cpu;
+		exit_n[run.reason & 7]++;
+		if (!exit_t0)
+			exit_t0 = rdtsc();
 		lapic_write(0x80, (uint32_t)run.tpr << 4);
 		if (run.injected && inflight >= 0) {
 			inj_hist[inflight & 255]++;
@@ -1369,6 +1412,9 @@ _start_c(const struct sot_bootinfo *bi)
 				pit_poll();
 				apic_poll();
 				hpet_poll();
+#ifndef MUT_RX_ONE_IN_64
+				host_rx_poll();						/* a key wakes an idle guest: uart_rx_push raises its line and this wait ends */
+#endif
 				if (rdtsc() - t0 > tsc_hz * GUEST_SECS)
 					die("the guest has been idle too long", 0);
 			}

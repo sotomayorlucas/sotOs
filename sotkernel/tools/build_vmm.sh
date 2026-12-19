@@ -2,6 +2,7 @@
 # Build the VMM (root/vmm_main.c) with a Linux guest: a bzImage and the initramfs built from guest/init.c.
 #   build_vmm.sh <bzImage|-> [out.elf]        the VMM is the root task of a kernel built with SOTK_VMX=1
 #   BIOS=<bios.bin> build_vmm.sh - [out.elf]   boot SeaBIOS (and whatever it finds on the CD) instead of a Linux kernel
+#   EPOCH=<seconds> build_vmm.sh ...          the guest's clock starts at that second since 1970 and runs (default: a fixed date)
 #   INITRD=<cpio> build_vmm.sh <bzImage>        the Linux guest gets this initramfs instead of guest/init.c's (tools/run_linux.sh), with the
 #                                              VMM's one-hour leash for a guest driven by hand
 set -euo pipefail
@@ -15,6 +16,9 @@ if [ -n "${BIOS:-}" ]; then BIOS_PATH="$(realpath "$BIOS")"; MODE_DEF=(-DVMM_MOD
 [ -n "${HOOKBIOS:-}" ] && MODE_DEF+=(-DVMM_HOOKBIOS)
 [ -n "${AHCI:-}" ] && MODE_DEF+=(-DVMM_AHCI)
 [ -n "${INITRD:-}" ] && MODE_DEF+=(-DVMM_INTERACTIVE)
+[ -n "${EPOCH:-}" ] && MODE_DEF+=(-DVMM_EPOCH=${EPOCH}ULL)	# the guest's CMOS clock starts at this second (UTC) and runs; without it, a fixed date
+# shellcheck disable=SC2206
+[ -n "${VMM_DEFS:-}" ] && MODE_DEF+=($VMM_DEFS)			# extra -D for a mutant build (tools/guest_console_check.py)
 [ "${AHCI:-}" = only ] && MODE_DEF+=(-DVMM_AHCI_ONLY)	# AHCI=1: an AHCI controller beside the IDE; AHCI=only: instead of it
 OUT="${2:-/tmp/sotk-vmm.elf}"
 OBJ=$(mktemp -d); trap 'rm -rf "$OBJ"' EXIT

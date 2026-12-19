@@ -7,6 +7,7 @@
  * way real ones do (write ones, read back the mask).
  */
 #include "vmm.h"
+#include "vmm_rtc.h"
 
 extern void vmm_console_putc(char c);
 extern uint64_t guest_ram_bytes;
@@ -197,6 +198,33 @@ cmos_read(void)
 		ext = 0xFFFF;
 	if (above16 > 0xFFFF)
 		above16 = 0xFFFF;
+#ifdef VMM_EPOCH
+	/* A clock that runs: the second the monitor was BUILT (build_vmm.sh, EPOCH=) plus what the TSC says has passed since the first read.
+	 * A monitor built just before it runs (tools/run_linux.sh) gives the guest today's date; without EPOCH the date is the fixed one
+	 * below, which is what the automated stages want: the same boot every time. */
+	{
+		static uint64_t rtc_t0;
+		unsigned i = cmos_idx & 0x7F;
+
+		if (i <= 9 || i == 0x32) {
+			struct rtc_time r;
+
+			if (!rtc_t0)
+				rtc_t0 = rdtsc();
+			r = rtc_from_epoch((uint64_t)VMM_EPOCH + (rdtsc() - rtc_t0) / tsc_hz);
+			switch (i) {
+			case 0: return r.sec;
+			case 2: return r.min;
+			case 4: return r.hour;
+			case 6: return r.wday;
+			case 7: return r.mday;
+			case 8: return r.mon;
+			case 9: return r.year;
+			case 0x32: return r.century;
+			}
+		}
+	}
+#endif
 	switch (cmos_idx & 0x7F) {
 	case 0: case 2: return 0x00;
 	case 4: return 0x12;

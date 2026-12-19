@@ -323,8 +323,16 @@ ioapic_write(uint32_t off, uint32_t v)
 			uint64_t keep = redir[p] & ((1ULL << 12) | (1ULL << 14));		/* delivery status and remote IRR are read-only */
 
 			redir[p] = (redir[p] & ~0xFFFFFFFFULL) | (v & ~((1u << 12) | (1u << 14))) | keep;
-			if (!((v >> 16) & 1) && (io_lines & (1u << p)) && ((v >> 15) & 1))
-				ioapic_deliver(p);					/* unmasked a level pin that is high */
+			/* Unmasked a level pin that is high: deliver it -- unless it is already delivered and waiting for its EOI.  A guest that
+			 * masks the pin at the top of its handler and unmasks it at the bottom (Linux does, for a threaded handler) rewrites
+			 * this entry with remote IRR still set; delivering then put the vector in the IRR a second time, and the guest took
+			 * one interrupt more after its EOI.  The EOI is what delivers again, if the line is still high. */
+			if (!((v >> 16) & 1) && (io_lines & (1u << p)) && ((v >> 15) & 1)
+#ifndef MUT_IOAPIC_UNMASK_IGNORES_RIRR
+			    && !((redir[p] >> 14) & 1)
+#endif
+			    )
+				ioapic_deliver(p);
 		}
 	}
 }

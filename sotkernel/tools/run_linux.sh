@@ -6,7 +6,13 @@
 # The initramfs is built here: /bin/busybox, its applets as links, and an /init that mounts /proc, /sys and /dev and starts a shell.
 set -e
 cd "$(dirname "$0")"
-: "${LINUX:?set LINUX=<bzImage>}" "${BUSYBOX:?set BUSYBOX=<static busybox>}"
+# Defaults: the kernel the automated stage uses (LINUX_BZIMAGE, as tools/night/night.env sets it) and the static busybox the repository
+# already carries for its own tests.
+[ -z "${LINUX:-}" ] && [ -z "${LINUX_BZIMAGE:-}" ] && [ -f ../../tools/night/night.env ] && . ../../tools/night/night.env
+LINUX=${LINUX:-${LINUX_BZIMAGE:-}}
+BUSYBOX=${BUSYBOX:-$(realpath ../../src/test/lucas_busybox/busybox-static.bin 2>/dev/null || true)}
+: "${LINUX:?set LINUX=<bzImage> (or LINUX_BZIMAGE)}" "${BUSYBOX:?set BUSYBOX=<static busybox>}"
+[ -r "$LINUX" ] || { echo "run_linux.sh: cannot read the kernel image $LINUX" >&2; exit 2; }
 OUT=${OUT:-/tmp/sotk-run}
 mkdir -p "$OUT"
 python3 - "$BUSYBOX" "$OUT/initrd.cpio" <<'EOF'
@@ -46,7 +52,7 @@ blob += entry("TRAILER!!!", 0)
 blob += b"\0" * (-len(blob) % 512)
 open(sys.argv[2], "wb").write(blob)
 EOF
-INITRD="$OUT/initrd.cpio" bash build_vmm.sh "$LINUX" "$OUT/vmm.elf" >/dev/null
+INITRD="$OUT/initrd.cpio" EPOCH="${EPOCH:-$(date +%s)}" bash build_vmm.sh "$LINUX" "$OUT/vmm.elf" >/dev/null	# the guest's clock starts now
 SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh "$OUT/vmk.elf" -DROOT_WAIT_FOREVER >/dev/null
 echo "booting: the kernel's own self-tests first, then the guest (Ctrl-A X quits)"
 exec qemu-system-x86_64 -kernel "$OUT/vmk.elf" -initrd "$OUT/vmm.elf" -enable-kvm -cpu host -smp 1 -m 1024 \
