@@ -29,7 +29,9 @@ describen su propio corte de código y entorno.
 - Diseños de trabajo abierto, cada uno en pasos con criterio comprobable: [`MAP_SHARED` escribible entre procesos](architecture/04-mmap-compartido.md),
   [bloques sin dueño en sotFS](architecture/05-sotfs-bloques-huerfanos.md),
   [el hipervisor dentro de sotOs](../sotkernel/docs/vm-integration-design.md) e
-  [hilos de usuario en varias CPU](../sotkernel/docs/smp-design.md).
+  [hilos de usuario en varias CPU](../sotkernel/docs/smp-design.md) y
+  [el plan de invitados híbridos](../sotkernel/docs/hybrid-guest-plan.md) (Linux propio y Windows
+  real), con sus decisiones abiertas en el [ADR 0009](decisions/0009-hybrid-guests.md).
 - [Timers y parking](timer-and-parking-design.md).
 - [Wine](wine-spike.md): alcance y evidencia histórica de compatibilidad.
 - [Capturas](assets/captures/README.md): fuentes y reproducción de las figuras existentes.

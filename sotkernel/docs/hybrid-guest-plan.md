@@ -1,0 +1,289 @@
+# sotHyper híbrido: Linux y Windows con control donde importa · plan para Claude Code
+
+Estado al 2026-12-19. Escrito leyendo `sotomayorlucas/sotOs` en `2cb43ef` (main) y fuentes
+públicas citadas al final. Destino sugerido en el repo: `sotkernel/docs/hybrid-guest-plan.md`.
+Nada de esto se compiló ni se corrió: es diseño, y cada paso trae el criterio que lo valida.
+
+---
+
+## 0 · Respuesta corta a «¿y Windows?»
+
+Con Windows perdés la palanca de compilar el kernel invitado, así que el control se arma en
+tres planos que no necesitan tocar el código de Microsoft, ordenados de más a menos robusto:
+
+1. **Debajo del SO (agnóstico).** Disco, red, firmware y CPU los sirve sotOs. El tier 2
+   (escrituras efímeras por sesión + Internet sintético) sale de acá, igual para Linux y
+   Windows, y es lo que menos se puede detectar o romper desde adentro.
+2. **Introspección sin agente (VMI).** Trampas de EPT en un puñado de funciones de
+   `ntoskrnl.exe`, ubicadas con los símbolos públicos (PDB) del build exacto. Es lo que hace
+   DRAKVUF sobre Xen. No modifica la memoria del invitado, así que PatchGuard no tiene qué ver.
+3. **Agente dentro del invitado (opcional, acotado).** Un minifilter + callbacks documentados
+   (`PsSetCreateProcessNotifyRoutineEx`, `CmRegisterCallbackEx`, WFP) es el «LSM de Windows».
+   Pero la firma lo limita: en Windows Server ≥2016 solo cargan drivers firmados vía HLK/WHQL,
+   y la firma por attestation (que pide certificado EV) solo vale en Windows 10/11 de
+   escritorio. No es el primer camino.
+
+daVE queda para detonar muestras sueltas, donde querés decidir cada `Nt*` y la
+compatibilidad que hace falta es chica. Para que un señuelo Windows «sea» un servidor, el
+camino es una VM con Windows real.
+
+Lo que propuso Gemini de deshuesar la PC legacy **no aplica a Windows**. Windows no arranca
+por PVH, necesita UEFI, ACPI y un controlador de disco con driver inbox (AHCI o NVMe). Por eso
+`vmm_pc.c`, `vmm_acpi.c` y `vmm_ahci.c` se quedan. La micro-VM PVH + virtio puede ser un
+segundo perfil, solo para Linux.
+
+---
+
+## 1 · Lo que hay hoy (leído del código)
+
+- sotHyper = módulo VMX/SVM en `sotkernel/core/arch/x86_64/{vm,vm_cpu,vmx,vmx_vm,svm,svm_vm}.c`
+  (≈1935 líneas en esos seis archivos; `vm-integration-design.md` dice 2182 contando `.S`/`.h`,
+  tope nominal 3000) más el VMM de anillo 3 `sotkernel/root/vmm_*.c` (≈4660 líneas).
+- Ya resuelto: el invitado no ve el hipervisor (CPUID), el costo de las salidas está
+  descontado del TSC, Intel y AMD comparten `struct sot_vm_run`, Linux llega a init.
+- **Windows**: `tools/run_windows.sh` arranca Win10 LTSC 2021 por OVMF (UEFI) y Setup llega a
+  particionar. No instala ni arranca un sistema instalado.
+- La ABI de VM (`include/sotk/abi.h`, `SOT_OBJ_VM_*`) tiene una sola razón de salida de
+  memoria: `SOT_VMEXIT_EPT` = «el invitado tocó una GPA sin mapear» (MMIO). **No hay permisos
+  por página, ni salida por violación de permisos, ni single-step.** Sin eso no hay VMI.
+- Una VM, una vCPU, estado estático, el VMM reemplaza a root (pasos V1–V7 del diseño vigente).
+- No hay NIC emulada en el VMM.
+- daVE tiene hitos hasta win32k, .NET/CoreCLR y Mach-O: es el mismo pozo de compatibilidad que
+  LucAs, más hondo. El hallazgo F1 (`KUSER_SHARED_DATA`) muestra que hay engaño que ninguna
+  `Nt*` puede cubrir.
+
+---
+
+## 2 · Arquitectura propuesta
+
+```
+            ┌─────────── política / engaño (sotguard, orch, net-synth, sotFS) ───────────┐
+            │                                                                             │
+   Linux propio (LSM sot) ── hypercall autenticada ─┐                                     │
+   Windows real ─────────── trampas EPT + símbolos ─┼─> VMM (anillo 3): introspección ────┘
+                                                    │        decodifica, decide, aplica
+                    sotKernel (anillo 0): permisos EPT, salida por violación, single-step
+   Debajo de ambos: disco (sotFS, CoW por sesión) · NIC → net-synth · ACPI/SMBIOS de la persona
+```
+
+Principio: **el anillo 0 gana mecanismo, nunca política ni parseo.** Toda la interpretación
+del invitado (page walk de CR3, `UNICODE_STRING`, `OBJECT_ATTRIBUTES`, tablas de offsets)
+vive en el VMM, que es anillo 3 y no cuenta en el TCB. El PDB se parsea **offline en el host**
+(Python propone) y el VMM solo consume una tabla chica y cerrada que valida contra la imagen
+real del kernel invitado (verificador exacto).
+
+### Linux
+Kernel propio con un LSM mínimo (`security_file_open`, `security_bprm_check`,
+`security_socket_connect`, `security_mmap_file`) que hace `VMCALL`/`VMMCALL`. Dos condiciones
+que hoy no están:
+- Una hypercall que no venga de la página de código del LSM tiene que recibir `#UD`, igual que
+  en hierro. Si no, cualquier proceso detecta el hipervisor con un `VMCALL`. Esto choca con el
+  invariante 1 y necesita su gate y su mutante.
+- Las páginas del LSM quedan protegidas por EPT (solo ejecución o de solo lectura) contra un
+  root hostil dentro del invitado.
+
+Alternativa sin hypercall: la misma trampa EPT que para Windows, sobre los hooks LSM. Los
+símbolos se conocen porque el kernel es tuyo. Conviene que Linux y Windows compartan el camino
+de trampas y que la hypercall sea una optimización medida, no el diseño base.
+
+### Windows
+- Objetivos realistas: **Windows Server 2022/2025** (la doc de Microsoft dice que TPM y
+  Secure Boot solo hacen falta para ciertas funciones) y **Win10 LTSC 2021** (ya probado en
+  `run_windows.sh`). Windows 11 exige TPM 2.0 y Secure Boot: hace falta un vTPM en el VMM.
+  Se posterga.
+- VBS/HVCI: con VMX oculto, Windows no puede levantar su propio Hyper-V y VBS queda apagado.
+  Es coherente con un servidor sin Secured-core, pero delata en un señuelo que diga ser
+  Secured-core. Lo decide la persona.
+- Puntos de trampa, todos en `ntoskrnl` y no en ntdll (el `syscall` directo saltea ntdll):
+  creación de proceso (`PspInsertProcess` o el callback interno equivalente), carga de imagen,
+  apertura de archivo (`IopCreateFile`/`IoCreateFileEx`), registro (`CmpCallCallBacks` o
+  similar), red (`AFD`/`tcpip` es más difícil, porque son drivers aparte). **Los nombres
+  internos cambian entre builds: la tabla por build es obligatoria y se elige midiendo.**
+- El engaño activo vía VMI se limita a lo que se puede hacer en una frontera de función:
+  forzar el valor de retorno (`STATUS_ACCESS_DENIED`, `STATUS_OBJECT_NAME_NOT_FOUND`), reescribir
+  un argumento (redirigir una ruta) o registrar. El **contenido** falso (archivos señuelo,
+  historial, credenciales trampa) se planta **offline** en la imagen de disco de la persona y
+  se sirve por bloques con CoW por sesión.
+
+---
+
+## 3 · Lo que no se sostiene o hay que medir antes (abogado del diablo)
+
+1. **AMD rompe el invariante 4 para VMI.** AMD RVI no separa lectura de ejecución (no hay
+   páginas solo-ejecución), no tiene Monitor Trap Flag ni altp2m (Dangl, Sentanoe, Reiser,
+   2023). El workaround es single-step con `RFLAGS.TF` + intercepción de `#DB`, con cuidado de
+   PUSHF/POPF y DR6. Ese trabajo reporta overhead ≈2.6× mayor en AMD que en Intel en su
+   microbenchmark. Hay parches de KVM para GMET/MBEC en 2026 que no revisé en detalle: verificar
+   si cambian esto. **Decisión necesaria:** o VMI se hace con un mecanismo común a los dos
+   (NX por página + single-step, sin breakpoints), o se escribe la excepción al invariante 4.
+2. **Granularidad 4 KiB.** Una trampa en una página caliente de `ntoskrnl` dispara salidas por
+   cualquier código vecino. En el mismo trabajo, `getpid` con un breakpoint VMI pasó de ≈17,8 M
+   a ≈7,4 k llamadas/s (UnixBench, Intel). Ese es el orden de magnitud a temer. Hay que medirlo
+   en sotHyper con carga real antes de elegir puntos.
+3. **«Indetectable» no.** El TSC compensado cubre `rdtsc` local. No cubre el tiempo medido
+   desde afuera (un atacante que cronometra respuestas por la red) ni el HPET/ACPI PM timer si
+   no se compensan también. El NIC emulado y el controlador de disco tienen IDs PCI que hay que
+   elegir para que coincidan con la persona. Lo honesto es medir con oráculos públicos (pafish,
+   al-khaser) y hablar de «no detectado por X en N corridas».
+4. **PatchGuard.** No ve trampas que no escriben memoria (NX o permisos de EPT). Si en Intel se
+   pasa a breakpoints en página sombra, hay que garantizar que una lectura nunca vea el `int3`.
+   No sé si PatchGuard mide timing o verifica MSRs como `LSTAR`: no tocar `LSTAR`.
+5. **Instalar Windows bajo sotHyper es el cuello de botella real**, no la introspección. Atajo a
+   probar: instalar bajo QEMU/KVM con **el mismo modelo de dispositivos** (OVMF, AHCI, la misma
+   NIC) y arrancar la imagen instalada en sotHyper. Es una hipótesis: Windows suele tolerar el
+   cambio de ACPI/SMBIOS, pero hay que comprobarlo.
+6. **Una vCPU.** Un servidor Windows con 1 vCPU es raro y delata. Varias vCPU dependen de
+   `smp-design.md` (V5b).
+7. **Presupuesto de anillo 0.** 2182/3000 hoy. V4 suma ≈200. Permisos EPT, salida por violación
+   y single-step en los dos fabricantes tienen que entrar en lo que queda. Se mide con
+   `just sotkernel-loc`, no se estima.
+8. **Estado del arte.** VMI sin agente sobre Windows ya existe (DRAKVUF, LibVMI). El aporte de
+   sotOs no es la técnica, es la integración con tiers, sotFS y net-synth bajo un TCB medido.
+   Antes de escribir el lector de PDB, evaluar reutilizar los perfiles ISF de volatility3 como
+   formato de entrada.
+
+---
+
+## 4 · Fases
+
+Se apoya en V1–V7 de `sotkernel/docs/vm-integration-design.md` (no se rehacen). Agrega tres
+series: **I** (primitivas de introspección), **W** (Windows), **L** (Linux propio). Cada ítem es
+de un commit o de una serie corta, con su gate y su mutante.
+
+### F0 · Medir y decidir (sin código de anillo 0)
+- F0.1 Escribir el ADR `docs/decisions/0009-hybrid-guests.md` con las decisiones de §5.
+- F0.2 Línea base: tasa de salidas por razón con Linux invitado bajo carga (`exits_cpu` + las
+  que llegan al VMM), en la PC de desarrollo (Intel, KVM anidado). Anotar la máquina.
+- Hecho cuando: el ADR existe y tiene una tabla de salidas/s medida.
+
+### V1 → V3 tal como están diseñados
+Son prerequisito: módulo en la imagen apagado, VMM como programa de libsot, pruebas de host
+del modelo de dispositivos (en particular AHCI, ACPI y HPET, porque Windows los usa).
+
+### W1 · Un Windows instalado arranca en sotHyper
+- W1.1 Probar el atajo de §3.5: imagen instalada bajo QEMU/KVM con OVMF + AHCI, arrancada
+  con `run_windows.sh DISK=<img>`. Registrar dónde se cae (serie, `fbdecode.py`).
+- W1.2 Arreglar dispositivo por dispositivo, un commit `K3 ·` por cada uno, con prueba de host.
+- W1.3 NIC emulada con driver inbox de Windows (candidata: Intel e1000e/82574L; **verificar** que
+  Server 2022/2025 la traiga inbox). Lógica pura en `vmm_net.c`, con prueba de host.
+- Hecho cuando: Windows llega al login con red, y pafish y al-khaser corridos adentro no marcan
+  hipervisor por CPUID ni por timing de `rdtsc`. Control negativo: con `-DMUT_VMX_NO_HIDE` los
+  dos lo detectan. Si el control negativo no detecta nada, el gate no vale.
+- Es manual (ISO local, interactivo), no un ítem de night-shift.
+
+### I1 · Permisos por página en EPT/NPT (anillo 0, cambia la ABI)
+- `SOT_OBJ_VM_PROT(gpa, len, perms)` y razón de salida nueva `SOT_VMEXIT_EPT_PERM` con `gpa`,
+  `gla` si existe, `rip`, tipo de acceso. Intel: bits R/W/X de EPT. AMD: NX y escritura de NPT
+  (sin solo-ejecución).
+- Hecho cuando: un invitado de prueba (`guest/init.c`) ejecuta en una página marcada NX y el
+  VMM recibe la salida con la RIP exacta, en Intel. AMD queda «compila, sin ejecutar» si la
+  máquina es Intel, y se dice así. Mutante: `MUT_VM_PROT_IGNORED` tiene que ser detectado.
+- Necesita la decisión de §5.1.
+
+### I2 · Single-step invisible
+- Intel: MTF. AMD: TF + intercepción de `#DB`, reinyectando si el invitado ya hacía single-step y
+  limpiando DR6.BS cuando no (Dangl et al.).
+- Hecho cuando: un invitado que se auto-depura con TF ve exactamente las mismas `#DB` que sin
+  monitor (prueba diferencial), y el costo de un paso entra en la compensación de TSC
+  (invariante 2), dentro de `SOTK_GUEST_HIDE_MAX` sin relajarlo.
+
+### I3 · Biblioteca de introspección en el VMM (anillo 3, lógica pura)
+- Page walk de 4 niveles desde CR3 del invitado, lectura acotada de memoria del invitado,
+  decodificación de `UNICODE_STRING`/`OBJECT_ATTRIBUTES`/`EPROCESS` por offsets de tabla.
+- Todo valida longitudes y direcciones (invariante 3). Fuzz en host con ASan/UBSan.
+- Hecho cuando: `just test-vmm-introspect` corre con tablas de páginas sintéticas y un mutante
+  que no chequea el bit Present es detectado.
+
+### I4 · Tablas de símbolos por build (host, Python → JSON canónico)
+- `tools/winsym/` descarga el PDB de `ntoskrnl.exe` por GUID+age (fuera del invitado y fuera del
+  anillo 0) y emite una tabla mínima: RVA de cada función trampa y offsets de los campos usados,
+  más `TimeDateStamp`/`SizeOfImage` del PE.
+- El VMM ubica la base del kernel en el invitado, lee el encabezado PE y **se niega a armar
+  trampas** si no coincide con una tabla conocida (falla cerrada, evento a anomaly).
+- Hecho cuando: con dos builds distintos el VMM elige la tabla correcta, y con un PE alterado
+  rechaza. Formato validado con las mismas reglas que PRISM: sin claves duplicadas ni campos
+  desconocidos.
+
+### I5 · Observación primero
+- Trampas solo de lectura en 4–6 puntos, con eventos a sottrace/anomaly en el formato de daVE
+  (evento fijo de 96 B).
+- Oráculo: en una VM de laboratorio (no el señuelo), Sysmon dentro del invitado registra lo
+  mismo. Se comparan conjuntos de eventos: todo `ProcessCreate` de Sysmon tiene su evento VMI.
+- Hecho cuando: cobertura ≥ lo que fijes al medir por primera vez, y salidas/s medidas bajo una
+  carga real (instalar un paquete, compilar algo, un escaneo SMB). Si una página caliente hunde
+  el rendimiento, se mueve el punto, no se relaja el umbral.
+
+### I6 · Engaño activo en frontera de función
+- Política por tier: tier 0 observa; tier 1 hace que la escritura «funcione» contra la capa
+  efímera (eso ya lo hace el disco, W2); tier 2 fuerza retornos o redirige rutas según sotguard.
+- Hecho cuando: un programa que abre `C:\secreto.txt` recibe lo que la política diga, en N
+  corridas, y el mismo programa con el monitor apagado ve el archivo real (control).
+
+### W2 · Disco servido por sotOs (= V6 para Windows)
+- Imagen base de la persona en sotFS, CoW por sesión. Contenido señuelo plantado offline con
+  una herramienta de host (por ejemplo `ntfs-3g`/`wimlib`, fuera del TCB).
+- Hecho cuando: tras una sesión que escribe y borra, el archivo base tiene el mismo hash.
+
+### W3 · Red a net-synth (= V6)
+- La NIC de W1.3 con el otro extremo en sotNet, con la política de egreso de la caja.
+
+### L1–L3 · Linux propio
+- L1 Perfil micro-VM: PVH + virtio-blk/virtio-net (o virtio-fs si querés granularidad por
+  archivo en sotFS), sin PIC/PIT/IDE. Solo para Linux.
+- L2 LSM `sot` en el kernel invitado, con los mismos eventos que I5.
+- L3 Hypercall autenticada por página de código, con `#UD` para todo lo demás, y su mutante.
+
+### V7 · Plano de gestión
+Como está diseñado, más: la persona elige SO, build, IDs PCI, DMI y si hay VBS.
+
+---
+
+## 5 · Decisiones que necesita Lucas antes de I1
+
+1. **Cambio de ABI** en `abi.h` (`VM_PROT`, `SOT_VMEXIT_EPT_PERM`, single-step). Las reglas del
+   agente prohíben tocarla sin que el ítem lo diga explícitamente.
+2. **Paridad Intel/AMD para VMI.** Mecanismo común (NX + single-step) o excepción escrita al
+   invariante 4.
+3. **Builds de Windows objetivo** (Server 2022/2025, Win10 LTSC 2021) y si Windows 11 entra
+   (implica vTPM).
+4. **Agente firmado sí o no.** Si sí: solo escritorio, con attestation (certificado EV de quién).
+5. **Alcance de daVE.** Congelar en detonación de muestras y dejar de perseguir compatibilidad
+   amplia (win32k, .NET), o no.
+
+---
+
+## 6 · Prompt de arranque para Claude Code
+
+> Trabajás en `sotomayorlucas/sotOs`. Antes de nada leé `.claude/skills/sothyper/SKILL.md`,
+> `.claude/agents/sothyper-dev.md`, `sotkernel/docs/vm-integration-design.md`,
+> `sotkernel/docs/tcb-budget.md` y este plan (`sotkernel/docs/hybrid-guest-plan.md`).
+> Tarea: F0 completa y después V1. No toques `sotkernel/include/sotk/abi.h` ni empieces I1
+> hasta que el ADR 0009 tenga las cinco decisiones de §5 firmadas por Lucas. Un ítem por
+> commit, con su gate y su mutante. Compilá con y sin `SOTK_VMX=1`. Informá con el formato de
+> `sothyper-dev.md`, diciendo qué etapas dieron `SKIP` (un SKIP no es un OK). No uses las
+> palabras «indetectable», «verificado» u «óptimo» sin la prueba que las respalde. No arranques
+> Windows en un turno desatendido. No hagas push.
+
+---
+
+## Fuentes
+
+- Repo `sotomayorlucas/sotOs` @ `2cb43ef`: `sotkernel/docs/vm-integration-design.md`,
+  `.claude/skills/sothyper/SKILL.md`, `sotkernel/include/sotk/abi.h`,
+  `sotkernel/tools/run_windows.sh`, `docs/dave-findings.md`, `docs/dave-lucAs-shared.md`.
+- Microsoft, *Driver signing offerings*:
+  https://learn.microsoft.com/windows-hardware/drivers/dashboard/driver-signing-offerings
+  (attestation solo en Windows 10+ de escritorio, requiere EV; Server ≥2016 solo HLK).
+- Microsoft, *Windows Server system requirements*:
+  https://learn.microsoft.com/windows-server/get-started/System-Requirements
+  (UEFI/Secure Boot y TPM solo para ciertas funciones).
+- Microsoft Tech Community, *Removing trust for the cross-signed driver program*:
+  https://techcommunity.microsoft.com/blog/windows-itpro-blog/advancing-windows-driver-security-removing-trust-for-the-cross-signed-driver-pro/4504818
+  (solo pude leer el título y el resumen; verificar fechas).
+- Xen Project, *Stealthy monitoring with Xen altp2m* (2016, puede estar desactualizado):
+  https://xenproject.org/blog/stealthy-monitoring-with-xen-altp2m/
+- T. Dangl, S. Sentanoe, H. P. Reiser, *Retrofitting AMD x86 processors with active virtual
+  machine introspection capabilities*, DOI 10.1007/978-3-031-42785-5_12,
+  https://hreiser.github.io/pdf/dangl2023retrofitting.pdf
+- Parches KVM MBEC/GMET (2026, no revisados en detalle):
+  https://patchew.org/linux/20260408154217.458420-1-pbonzini@redhat.com/

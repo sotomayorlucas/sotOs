@@ -11,6 +11,16 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotHyper · the VM module is in the production kernel, off (V1).** `just build` builds the kernel with `SOTK_VMX=1`; the module's
+  boot self-tests stay out of a production image and VMX/SVM is turned on only by the first `SOT_OBJ_VM_*`. One new serial line.
+- **sotHyper · typing at a guest's console no longer takes a third of a second per character.** The monitor looked at the host's serial
+  line once every 64 trips round its loop and never while the guest sat in HLT; it now looks every half millisecond, from both places,
+  and never pushes onto a full 16550 queue. `just test-vmm-console` types at a Linux guest and times the answers (mutant: the old pace).
+- **sotHyper · the I/O APIC no longer delivers a level interrupt twice** when the guest rewrites the entry while it is in service.
+- **sotHyper · the guest's CMOS clock can run** (`EPOCH=` in `build_vmm.sh`; `run_linux.sh` sets it to now). `just linux-guest` boots a
+  Linux guest with a shell; `sotkernel/tools/guest_exit_rates.py` measures its exits per second by reason.
+- `tools/tlc.sh`, `sotkernel/tools/tlc.sh` and `tools/sto-data-gate.sh` find a system-installed `tla2tools.jar`; `just doctor` reports
+  Java, the jar, `LINUX_BZIMAGE`, PIL and nested virtualisation.
 - **sotKernel is now the default kernel.** `just build` / `just configure` build sotOs for sotKernel (`-DSOTK=ON` is the CMake default) and
   `build/images/` holds the sotKernel image every gate boots. The legacy seL4 tree is `just build-sel4` (`-DSOTK=OFF`, `build-sel4/`), kept
   only to compare behaviour while the migration is verified; its last images are in `build-sel4-archive/`.

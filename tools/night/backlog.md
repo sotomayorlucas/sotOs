@@ -18,22 +18,31 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ## sotHyper
 
-### H-001 · Prueba de host del decodificador de instrucciones MMIO
+### H-001 · Incorporar el parche del decodificador de instrucciones MMIO
 - área: sothyper
 - estado: todo
-- riesgo: bajo
-- evidencia: `sotkernel/root/vmm_mmio.c` decodifica a mano la instrucción que provocó la
-  salida (`mmio_exit`, con varios `goto unsupported`). Ninguna prueba de `tests/host/` lo
-  compila: hoy solo se ejercita arrancando un invitado.
-- objetivo: separar el decodificador en una función pura (bytes de la instrucción y modo →
-  registro, tamaño, dirección, lectura o escritura, longitud) sin cambiar su comportamiento,
-  y probarla en el host bajo ASan/UBSan con una tabla de codificaciones (`mov` de 8/16/32/64
-  bits con y sin REX, `movzx`, prefijo de tamaño, las formas que hoy se rechazan).
-- hecho cuando: receta `just test-vmm-mmio-decode` en la lista de `test`, con un mutante que
-  la prueba detecte; `SOTK_VMX=1 bash sotkernel/tools/build_kernel.sh` compila y el VMM
-  compila con `sotkernel/tools/build_vmm.sh` (leer su cabecera: necesita un `bzImage` o un `BIOS=`;
-  si no hay ninguno, se informa «VMM sin compilar» y el ítem queda `needs-human`); `just test-sotkernel-boot` sin etapas que
-  antes pasaran y ahora fallen.
+- riesgo: medio
+- evidencia: el turno 2026-12-19 lo implementó y lo dejó sin confirmar, con veredicto
+  INCONCLUSIVE: la única etapa que ejecuta el VMM modificado daba `SKIP` por falta de kernel
+  invitado. El parche está en `build/night/2026-12-19/H-001.patch` (6 archivos: el
+  decodificador pasa a `sotkernel/root/vmm_mmio_decode.{c,h}`, prueba en
+  `tests/host/source/vmm_mmio_decode_test.c`). Comprobado el 2026-12-19 sobre `2cb43ef1`:
+  `git apply --check --exclude=justfile` pasa; el trozo de `justfile` no aplica porque el
+  archivo cambió. Desde ese día hay kernel invitado y la etapa corre (77 OK en la base).
+- objetivo: aplicar el parche sin su trozo de `justfile` y reescribir a mano la receta
+  `test-vmm-mmio-decode` y su entrada en la lista de `test`. Añadir a la prueba una
+  comparación del decodificador nuevo contra el de `HEAD` (`git show HEAD:sotkernel/root/vmm_mmio.c`,
+  compilado aparte) sobre la misma familia pseudoaleatoria de instrucciones.
+- único cambio de comportamiento admitido: con `len < immsz` el decodificador nuevo rechaza
+  donde el viejo leía fuera del búfer. Cualquier otra diferencia entre los dos es un fallo.
+- hecho cuando, los cuatro con rc 0:
+  1. `just test-vmm-mmio-decode` (los 3 mutantes `MUT_MMIO_DECODE_*` detectados y la
+     comparación sin diferencias fuera del caso admitido);
+  2. `just test`;
+  3. `bash sotkernel/tools/build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm-h001.elf`;
+  4. `just test-sotkernel-boot`, con las cinco líneas «Linux guest» y «broken VMX root … Linux»
+     en `OK` y la misma cuenta de `OK` que la línea de base del turno.
+  `LINUX_BZIMAGE` y `TLA2TOOLS` salen de `tools/night/night.env`. Si la etapa del invitado dice `SKIP`, el ítem no se confirma.
 
 ### H-002 · Tabla de paridad Intel/AMD de las salidas del invitado
 - área: sothyper
@@ -60,17 +69,26 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   distinto de cero y el mensaje, **sin arrancar QEMU** (el turno no arranca Windows); no queda
   ninguna ruta `/home/` en `sotkernel/tools/`.
 
-### H-004 · Prueba de host del comparador del HPET en modo de 32 bits
+### H-004 · Prueba de host del HPET del VMM (comparador y modo de 32 bits)
 - área: sothyper
 - estado: todo
 - riesgo: bajo
-- evidencia: `sotkernel/root/vmm_mmio.c:158` calcula cuánto pasó el contador del comparador,
-  con un caso aparte para `Tn_32MODE_CNF` que se añadió para Windows (commit `8e3bad99`).
-  Es aritmética con vuelta de contador y no tiene prueba.
-- objetivo: prueba de host de esa función: comparador delante y detrás, vuelta de 32 bits,
-  temporizador periódico, modo de 64 bits.
-- hecho cuando: receta `just test-vmm-hpet` en `test`, con mutante (comparar los 64 bits en
-  modo de 32) detectado.
+- depende de: H-001 (los dos tocan `sotkernel/root/vmm_mmio.c`; si H-001 no se confirmó esta
+  noche, este ítem se salta).
+- evidencia: el HPET vive en `sotkernel/root/vmm_mmio.c` (`hpet_cfg`, `hpet_tcfg[3]`,
+  `hpet_tcmp[3]`, `hpet_poll`, `hpet_deadline`). El cálculo de cuánto pasó el contador del
+  comparador tiene un caso aparte para `Tn_32MODE_CNF`, añadido para Windows (commit
+  `8e3bad99`). Es aritmética con vuelta de contador y no tiene prueba.
+- modelo a seguir: `src/test/vmm_apic_unit/vmm_apic_unit.c` (el modelo compilado dentro de la
+  prueba, con un `vmm.h` propio y un reloj que la prueba mueve a mano; ASan y UBSan).
+- objetivo: prueba de host con estos casos: contador parado y en marcha; comparador delante y
+  detrás del contador; un disparo y periódico; vuelta del contador de 32 bits con
+  `Tn_32MODE_CNF`; el mismo caso en 64 bits; `hpet_deadline` devuelve el vencimiento más
+  cercano de los tres temporizadores. Sin cambiar el comportamiento del HPET: si hace falta
+  mover código para poder compilarlo aparte, el movimiento va sin cambios de lógica.
+- hecho cuando, con rc 0: `just test-vmm-hpet-unit` (receta nueva, en la lista de `test`, con
+  el mutante `MUT_HPET_32BIT_AS_64` —comparar los 64 bits en modo de 32— detectado);
+  `just test`; `just test-sotkernel-boot` con la misma cuenta de `OK` que la línea de base.
 
 ### H-005 · Regresión nocturna del hipervisor
 - área: sothyper
@@ -85,12 +103,14 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-006 · Etapa «Linux sobre el hipervisor» sin núcleo invitado
 - área: sothyper
-- estado: needs-human
+- estado: done
 - riesgo: bajo
-- evidencia: la etapa necesita `LINUX_BZIMAGE` y la imagen no está en el repositorio ni en
-  esta máquina; hoy esa etapa dice `SKIP` en cada corrida.
-- falta: poner un `vmlinuz-virt` de Alpine en la máquina y su ruta en `tools/night/night.env`
-  (`LINUX_BZIMAGE=…`). El turno no descarga nada.
+- resuelto el 2026-12-19 por una persona, sin commit: `vmlinuz-virt` de Alpine v3.23
+  (Linux 6.18.60, sha256 `0c41150f…7978`) en `~/.local/share/sotos-guest/`, y su ruta en
+  `tools/night/night.env`. Con él, `just test-sotkernel-boot` da 77 `OK` y las cinco líneas del
+  invitado Linux sobre VMX pasan, mutantes incluidos.
+- ojo: la etapa exige `Linux version 6\.` en el registro del invitado. Un kernel 7.x (el de
+  esta Debian, o un Alpine posterior) la hace fallar por esa comprobación, no por el VMM.
 
 ### H-007 · SVM no se puede ejecutar en esta máquina
 - área: sothyper
@@ -151,20 +171,25 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-012 · El I/O APIC reentrega un pin de nivel que está en servicio
 - área: sothyper
-- estado: proposed
+- estado: done
 - riesgo: medio
-- evidencia: `sotkernel/root/vmm_apic.c`, `ioapic_write`: al escribir la mitad baja de una
-  entrada de nivel, desenmascarada y con la línea alta, llama a `ioapic_deliver` sin mirar el
-  bit de remote IRR. Comprobado el 2026-12-19 con una sonda sobre la prueba de host: con el
-  vector en servicio, reescribir la entrada deja el vector otra vez en el IRR
-  (`irr_cls=4 remote_irr=1`). En el chip, con remote IRR puesto no hay entrega hasta el EOI.
-  Efecto: una interrupción de más tras el EOI cuando el invitado enmascara y desenmascara
-  dentro del manejador.
-- objetivo: no entregar si remote IRR está puesto; la entrega ocurre en el EOI, que ya
-  reentrega si la línea sigue alta.
-- hecho cuando: un caso nuevo en `src/test/vmm_apic_unit/` falla con el código de hoy y pasa
-  con el cambio; `just test-sotkernel-boot` con `LINUX_BZIMAGE` definido arranca Linux igual
-  que antes. Sin esa etapa el cambio no se puede aprobar: cambia lo que ve un invitado real.
+- resuelto el 2026-12-19 en sesión con una persona, sin commit todavía: `ioapic_write` no
+  entrega si remote IRR está puesto (`sotkernel/root/vmm_apic.c`); la entrega ocurre en el EOI.
+  Caso 13 de `src/test/vmm_apic_unit/` y mutante `MUT_IOAPIC_UNMASK_IGNORES_RIRR` en
+  `just test-vmm-apic-unit`. `just test-sotkernel-boot` con el invitado Linux: 77 `OK`, igual
+  que antes del cambio.
+
+### H-013 · Qué accesos son las ~2 000 salidas por EPT por segundo de un invitado con la CPU ocupada
+- área: sothyper
+- estado: proposed
+- riesgo: bajo
+- evidencia: `docs/decisions/0009-hybrid-guests.md`, tabla de la línea base: con el invitado
+  ocupado y sin E/S hay unas 2 000 salidas `SOT_VMEXIT_EPT` y unas 1 900 `SOT_VMEXIT_INTR` por
+  segundo. No se midió a qué direcciones van; el LAPIC emulado es el candidato, sin confirmar.
+- objetivo: un histograma por GPA (página) en el VMM, impreso con el byte de operador `0x12`
+  junto a los contadores que ya hay, y una fila por dirección en el ADR. Solo medir.
+- hecho cuando: `python3 sotkernel/tools/guest_exit_rates.py` imprime las cinco páginas más
+  tocadas por carga; `just test-vmm-console` sigue en PASS.
 
 ## Kernel
 
@@ -280,16 +305,37 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: `just test-page-cache-unit` en `test`, bajo ASan/UBSan, con dos mutantes
   detectados (soltar sin decrementar; truncar sin desprender).
 
-### S-008 · B1 del diseño: separar «nombrado por el WAL» de «de nadie»
+### S-008 · B1a: la auditoría de bloques distingue «nombrado por el WAL» de «de nadie»
 - área: sotos
 - estado: todo
+- riesgo: bajo
+- evidencia: `docs/architecture/05-sotfs-bloques-huerfanos.md`, paso B1. La auditoría de
+  `src/sotfs/blkdev.c` (`sotfs_blk_audit_begin`, `_claim`, `_orphans`) da una sola cifra:
+  bloques marcados en el mapa que el grafo no reclama. Para poder liberar hay que saber cuáles
+  de esos nombra todavía algún registro del WAL.
+- objetivo: solo la parte pura, en `src/sotfs/blkdev.c` e `include/sotfs/blkdev.h`: una
+  función `sotfs_blk_audit_name(int blk)` que marca un bloque como nombrado por el WAL, y una
+  consulta que devuelve las dos cifras por separado (nombrados sin dueño, y de nadie) con una
+  muestra de cada clase. `sotfs_blk_audit_orphans` conserva su firma y su resultado.
+  **No se toca la reproducción del WAL ni la línea de arranque, y no se libera nada**: eso es
+  S-010.
+- hecho cuando, con rc 0: `just test-blkdev-unit`, con casos nuevos en
+  `src/test/blkdev_unit/blkdev_unit.c` (un bloque reclamado y nombrado no es huérfano; uno
+  nombrado y sin reclamar cuenta como «nombrado»; uno marcado que nadie nombra ni reclama
+  cuenta como «de nadie»; nombrar un bloque fuera de rango o sin marcar no cambia las cifras)
+  y el mutante `MUT_BLK_AUDIT_IGNORES_NAMES` detectado, además del que ya existe; `just test`.
+
+### S-010 · B1b: la reproducción del WAL nombra sus bloques y el arranque da las dos cifras
+- área: sotos
+- estado: needs-human
 - riesgo: medio
-- evidencia: `docs/architecture/05-sotfs-bloques-huerfanos.md`, paso B1. La auditoría
-  (`sotfs_blk_audit_*`) ya existe y da una sola cifra.
-- objetivo: durante la reproducción del WAL, anotar cada bloque que un registro de bloques
-  nombra, se aplique o no; la línea `post-init` da las dos cifras. **No se libera nada.**
-- hecho cuando: prueba de host con un registro que falla al aplicarse y un bloque que nadie
-  nombra; `just test` pasa; `just demo-ssh` PASS y la línea nueva aparece en el serial;
+- depende de: S-008.
+- evidencia: mismo paso B1. Entra en la imagen: cambia la reproducción del WAL
+  (`src/sotfs/wal_replay.c`) y la línea `[sotfs] blkdev · post-init` de
+  `src/lucas/backends_sotfs.c`, que lee `tools/wine-prefix-persist-gate.sh`.
+- falta: decidir el formato de la línea. Hoy es `used= live= orphaned= aliased=`; añadir un
+  campo no rompe al gate, cambiar el significado de `orphaned=` sí.
+- hecho cuando: `just demo-ssh` PASS con la línea nueva en el serial;
   `tools/wine-prefix-persist-gate.sh` sigue leyendo `orphaned=` y `aliased=`.
 
 ### S-009 · B3 del diseño: liberar al arrancar los bloques de nadie
@@ -304,14 +350,17 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### E-001 · Las comprobaciones TLA+ no corren en esta máquina
 - área: sotos
-- estado: needs-human
+- estado: done
 - riesgo: bajo
-- evidencia: `just test-sotkernel-tla` falla con «sin java o tla2tools.jar»: falta
-  `~/.local/share/tla2tools.jar` (medido el 2026-12-19). Arrastra a `just test-sotkernel`,
-  `just verify` y `just verify-cspace`.
-- falta: descargar `tla2tools.jar` (la ruta la da `tools/tlc.sh`). Hasta entonces el turno
-  cuenta TLA+ como **no evaluado** en su línea de base, y no acepta ítems que toquen
-  `formal/` o `sotkernel/spec/*.tla`.
+- resuelto el 2026-12-19 por una persona, sin commit: TLA+ instalado en
+  `/usr/local/share/tla/tla2tools.jar`. Los tres `tlc.sh` lo buscan en
+  `~/.local/share/tla2tools.jar`, así que hace falta `TLA2TOOLS` (está en
+  `tools/night/night.env`) o un enlace en esa ruta. Con la variable: `just test-sotkernel-tla`
+  (5 de 5), `just verify` (13 min, 68 M de estados), `just verify-cspace`,
+  `just verify-cspace-regression`, `just verify-threadfacts` y `tools/sto-data-gate.sh` dan lo
+  esperado.
+- ojo: las corridas de TLC dejan `*_TTrace_*.tla` y `sotkernel/spec/states/` sin seguimiento;
+  hay que borrarlos antes de un commit. `just doctor` no comprueba ni Java ni TLA+.
 
 ### E-002 · `just format-check` no puede evaluar
 - área: sotos
