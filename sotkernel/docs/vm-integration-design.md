@@ -58,6 +58,12 @@ enciende VMX/SVM solo si alguien pide una VM, y si no hay extensión responde `-
   `just sotkernel-loc` sigue dentro de los topes; en una máquina sin virtualización anidada el
   arranque no cambia.
 - Riesgo: bajo. Hay que comprobar que nada del módulo corre en el arranque en producción.
+- Estado (2026-12-19, en el árbol de trabajo): hecho. `CMakeLists.txt` construye el kernel con
+  `SOTK_VMX=1`; con `SOTK_PRODUCTION` quedan fuera `vmx_selftest` y `svm_selftest`, y quedan
+  `vmx_vm_boot`/`svm_vm_boot`, que solo reservan memoria. El encendido ya era perezoso
+  (`vm_up`, en el primer `SOT_OBJ_VM_*`). La línea nueva del serial es
+  `boot: VM module present, off until a monitor asks for a VM`. **Sin comprobar:** el arranque
+  de la imagen en una máquina sin la extensión, y cualquier cosa en AMD.
 
 ### V2 · El VMM como programa de libsot, no como tarea raíz
 

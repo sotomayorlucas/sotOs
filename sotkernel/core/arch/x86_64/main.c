@@ -257,10 +257,20 @@ kmain(uint64_t start_info)
 	ipc_selftest();
 #endif
 #ifdef SOTK_VMX
+	/* The module's boot self-tests turn VMX/SVM on and run a guest: not in a production image, where nothing of the module runs until
+	 * a monitor asks for a VM (vm_up, on the first SOT_OBJ_VM_*).  What stays is the memory the module needs, which has to be taken
+	 * before the allocator freezes; on a CPU with neither extension that is nothing, and SOT_OBJ_VM_* answer -SOT_ENOSYS. */
+#ifndef SOTK_PRODUCTION
 	vmx_selftest();				/* Intel; says it skipped on any other CPU */
+#endif
 	vmx_vm_boot();
+#ifndef SOTK_PRODUCTION
 	svm_selftest();				/* AMD; silent on any other CPU */
+#endif
 	svm_vm_boot();
+#ifdef SOTK_PRODUCTION
+	kprintf("boot: VM module present, off until a monitor asks for a VM\n");
+#endif
 #endif
 	cpu_clock_report("before the root task");
 	console_bench_freeze();
