@@ -15,24 +15,30 @@
 #include <stdarg.h>
 #include <stddef.h>
 
-/* the native binary's stdout is the sotKernel debug serial. */
-static void serial_emit(char c, void *ctx) { (void)ctx; sot_putc(c); }
+/* the native binary's stdout is the sotKernel debug serial.  A call's output is gathered on its own stack and written a line at a
+ * time (sot_linebuf): one sot_putc per character made every character a point where another writer's line could land. */
 
 /* the standard-name libc symbols sotctl (and the sotKernel support libs) reference,
  * bridged to sotlibc's sot_* implementations. */
+int vprintf(const char *fmt, va_list ap);
 int printf(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
-    int n = sot_vformat(serial_emit, (void *)0, fmt, ap);
+    int n = vprintf(fmt, ap);
     va_end(ap);
     return n;
 }
 int vprintf(const char *fmt, va_list ap) {
-    return sot_vformat(serial_emit, (void *)0, fmt, ap);
+    struct sot_linebuf lb = { .n = 0 };
+    int n = sot_vformat(sot_linebuf_emit, &lb, fmt, ap);
+    sot_linebuf_flush(&lb);
+    return n;
 }
 int putchar(int c) { sot_putc((char)c); return c; }
 int puts(const char *s) {
-    while (*s) sot_putc(*s++);
-    sot_putc('\n');
+    struct sot_linebuf lb = { .n = 0 };
+    while (*s) sot_linebuf_emit(*s++, &lb);
+    sot_linebuf_emit('\n', &lb);
+    sot_linebuf_flush(&lb);
     return 0;
 }
 int snprintf(char *buf, size_t cap, const char *fmt, ...) {

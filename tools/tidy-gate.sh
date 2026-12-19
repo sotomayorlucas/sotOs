@@ -28,14 +28,23 @@ GAPS=docs/known-gaps.md
 # Baseline: our own TODO/FIXME/XXX/HACK markers.  Vendored third-party sources
 # are excluded -- upstream's TODOs are not our backlog and we must not "fix"
 # them.  Raise this only together with a reason in the commit message.
-TODO_BASELINE=${TODO_BASELINE:-21}
+TODO_BASELINE=${TODO_BASELINE:-8}
 VENDORED='src/test/musl-x86_64/'
 
 fail=0
 
 # ---------------------------------------------------------------- references
 # Every docs/<something>.md mentioned anywhere in the tree.
-refs=$(grep -rhoE 'docs/[A-Za-z0-9._/-]+\.md' \
+#
+# Two things are NOT references to a document that should exist:
+#   · a longer path that merely ends the same way.  The kernel keeps its own docs directory under sotkernel/,
+#     and its TCB budget, read without that first component, was reported as a document missing from the
+#     top-level docs.  The lookbehind requires the match to START the path.  (The example is not spelled out:
+#     this gate scans tools/ too, and would report its own comment.)
+#   · history.  The relocation map and the reconciliation table record where files USED to be, and the
+#     archived README and legacy drafts are kept as they were written: old paths are the record, not a promise.
+HISTORY='--exclude-dir=archive --exclude=relocations-*.json --exclude=RECONCILIATION.md'
+refs=$(grep -rhoP $HISTORY '(?<![A-Za-z0-9._/-])docs/[A-Za-z0-9._/-]+\.md' \
          src include tools scripts docs justfile 2>/dev/null | sort -u)
 
 # Everything the gap list admits is missing: a table row whose first cell is a
@@ -56,7 +65,7 @@ while read -r d; do
     printf '  known    %s\n' "$d"
   else
     printf '  NEW GAP  %s\n' "$d"
-    grep -rn --include='*' -F "$(basename "$d")" src include tools scripts docs justfile 2>/dev/null \
+    grep -rn $HISTORY -F "$(basename "$d")" src include tools scripts docs justfile 2>/dev/null \
       | head -2 | sed 's/^/             cited: /'
     newgaps=$((newgaps+1))
   fi
@@ -85,44 +94,45 @@ while read -r d; do
 done <<< "$closed"
 
 # ---------------------------------------------------------------- constants
-# Four translation units carry `#ifndef SOTBOX_MAX_SLOTS / #define ... 8` as a
-# fallback for not including <orch/sotbox.h>, each with a comment saying it MUST
-# equal the real one.  The comment is the only thing enforcing it, and the
-# failure it guards against is silent: the header's own words are that a stale
-# copy makes the loops "walk 8 of 12 slots and simply not see" the rest.  A
-# comment cannot fail a build; this can.
+# Eight places carried `#ifndef SOTBOX_MAX_SLOTS / #define ... 8` as a fallback for not including
+# <orch/sotbox.h>, each with a comment saying it MUST equal the real one.  The real one went to 16 and the
+# copies stayed at 8.  Seven were dead (the header was already included above them); the eighth sat ABOVE its
+# include in signals.c, so lucas_timers_tick walked 8 of the 16 boxes and alarm()/setitimer never fired for a
+# process in slots 8..15.  The copies are gone; this keeps them gone.  One definition, one place.
 echo
-echo "=== SOTBOX_MAX_SLOTS · fallback copies vs the real definition ==="
+echo "=== SOTBOX_MAX_SLOTS · defined once ==="
 real=$(grep -oE '^#define SOTBOX_MAX_SLOTS +[0-9]+' include/orch/sotbox.h 2>/dev/null \
        | grep -oE '[0-9]+$')
 if [ -z "$real" ]; then
   echo "  FAIL · no SOTBOX_MAX_SLOTS in include/orch/sotbox.h"; fail=1
 else
   echo "  real   include/orch/sotbox.h = $real"
-  bad=0
-  while IFS= read -r hit; do
-    [ -n "$hit" ] || continue
-    f=${hit%%:*}; rest=${hit#*:}; ln=${rest%%:*}
-    v=$(echo "$hit" | grep -oE 'SOTBOX_MAX_SLOTS +[0-9]+' | grep -oE '[0-9]+$')
-    if [ "$v" = "$real" ]; then printf '  ok     %s:%s = %s\n' "$f" "$ln" "$v"
-    else printf '  FAIL   %s:%s = %s · disagrees with %s\n' "$f" "$ln" "$v" "$real"; bad=1; fi
-  done <<EOF
-$(grep -rn '^#define SOTBOX_MAX_SLOTS  *[0-9]' --include=*.c --include=*.h src include \
-   | grep -v '^include/orch/sotbox\.h:')
-EOF
-  [ "$bad" -eq 0 ] || fail=1
+  copies=$(grep -rnE '^[[:space:]]*#[[:space:]]*define[[:space:]]+SOTBOX_MAX_SLOTS\b' --include=*.c --include=*.h src include dave persona 2>/dev/null \
+           | grep -v '^include/orch/sotbox\.h:')
+  if [ -n "$copies" ]; then
+    echo "$copies" | cut -c1-140 | sed 's/^/  FAIL   second definition · /'
+    fail=1
+  else
+    echo "  ok     no other definition"
+  fi
 fi
 
 # ---------------------------------------------------------------- markers
+# A marker is the word FOLLOWED BY `(` or `:` -- `TODO(tag): ...`, `FIXME: ...`.  The bare word cannot be the
+# rule in this tree: half its comments are in Spanish, where "TODO" is "everything" ("TODO O NADA", "TODO
+# proceso"), and the count had drifted to 62 against a baseline of 21 without one real marker being added.
+# A gate that is red for a reason nobody can act on is a gate nobody reads.  The price of the stricter form is
+# written down: a marker spelled any other way is not counted, so CONTRIBUTING.md asks for this spelling.
+MARKER='\b(TODO|FIXME|XXX|HACK)(\([^)]*\))?:'
 echo
-echo "=== TODO / FIXME / XXX / HACK (ours only) ==="
-count=$(grep -rn --include=*.c --include=*.h -E '\b(TODO|FIXME|XXX|HACK)\b' src include 2>/dev/null \
+echo "=== TODO( ): / FIXME: / XXX: / HACK: (ours only) ==="
+count=$(grep -rn --include=*.c --include=*.h -E "$MARKER" src include 2>/dev/null \
         | grep -v "$VENDORED" | wc -l)
 printf '  %d markers · baseline %d\n' "$count" "$TODO_BASELINE"
 if [ "$count" -gt "$TODO_BASELINE" ]; then
-  echo "  FAIL · grew by $((count-TODO_BASELINE)); the new ones:"
-  grep -rn --include=*.c --include=*.h -E '\b(TODO|FIXME|XXX|HACK)\b' src include 2>/dev/null \
-    | grep -v "$VENDORED" | tail -$((count-TODO_BASELINE)) | sed 's/^/    /'
+  echo "  FAIL · grew by $((count-TODO_BASELINE)); all of them:"
+  grep -rn --include=*.c --include=*.h -E "$MARKER" src include 2>/dev/null \
+    | grep -v "$VENDORED" | cut -c1-160 | sed 's/^/    /'
   fail=1
 elif [ "$count" -lt "$TODO_BASELINE" ]; then
   echo "  note · $((TODO_BASELINE-count)) fewer than baseline · lower TODO_BASELINE in this file"

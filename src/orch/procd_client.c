@@ -117,8 +117,11 @@ int orch_procd_spawn(uint64_t elf_offset, uint32_t elf_size,
 
     sot_msg_set(&_m, 0, (uint64_t)(PROCD_OP_SPAWN));
     /* PR 6 fix · caller_slot now flows from the caller.  Root-driven
-     * SPAWN passes 0 (init); sotShell-nested SPAWN passes 0 too until
-     * PR 8 plumbs sotShell's procd slot through (TODO). */
+     * SPAWN passes 0 (init); sotShell-nested SPAWN passes 0 too.
+     * TODO(procd-parent): sotShell is a native process with no procd slot, so
+     * what it spawns is parented to init.  Giving it one is a decision about
+     * the process table (does the operator's shell show up in the guest's
+     * view?), not plumbing. */
     sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)caller_slot));
     sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)initial_tier));
     sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)(pledge & 0xFFFFFFFFull)));

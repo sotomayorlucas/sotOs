@@ -49,11 +49,16 @@ CLAIMS = [
     re.compile(r"(\d+)\s+(?:Linux syscall )?dispatch cases[^(]*\((\d+) distinct handlers\)"),
     re.compile(r"\*\*(\d+)\*\* dispatch cases → (\d+) distinct syscall handlers"),
     re.compile(r"(\d+) casos de despacho \((\d+) manejadores distintos\)"),
+    # src/lucas/README.md · this shape went unchecked and sat at 205 / 194.
+    re.compile(r"\*\*(\d+) dispatch cases → (\d+) distinct handlers\*\*"),
 ]
 
 # Historical by design -- see docs/terminology.md.  A changelog records what
 # shipped under the numbers of the day.
 EXCLUDE = {"CHANGELOG.md"}
+# Same reason, by directory: the archived paper drafts are kept for comparison
+# and say so in their first line; they record the numbers of their day.
+EXCLUDE_DIRS = ("docs/papers/archive/",)
 
 
 def measure():
@@ -81,7 +86,8 @@ def main():
     cases, distinct = measure()
     print(f"[syscall-count] dispatch.c - {cases} cases, {distinct} distinct handlers")
 
-    docs = list(documentation_paths(ROOT, EXCLUDE))
+    docs = [d for d in documentation_paths(ROOT, EXCLUDE)
+            if not d.relative_to(ROOT).as_posix().startswith(EXCLUDE_DIRS)]
 
     bad, seen = [], 0
     for doc in sorted(docs):

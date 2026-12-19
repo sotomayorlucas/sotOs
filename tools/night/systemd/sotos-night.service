@@ -1,0 +1,11 @@
+[Unit]
+Description=sotOs · turno nocturno (Claude Code sobre tools/night/backlog.md)
+
+[Service]
+Type=oneshot
+# @REPO@ lo sustituye `just night-install`.
+WorkingDirectory=@REPO@
+ExecStart=@REPO@/tools/night/night-shift.sh
+# El turno tiene su propio plazo (NIGHT_HOURS); esto es solo la red de seguridad.
+TimeoutStartSec=10h
+Nice=5

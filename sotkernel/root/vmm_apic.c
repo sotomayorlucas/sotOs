@@ -163,6 +163,10 @@ uint32_t
 lapic_read(uint32_t off)
 {
 	off &= 0xFF0;
+#ifndef MUT_LAPIC_READ_NO_BOUND
+	if (off >= sizeof(lreg))						/* the window is a page, the registers end at 0x400: the rest reads zero, not what follows lreg */
+		return 0;
+#endif
 	if (off == 0x390) {							/* current count */
 		uint64_t now = rdtsc();
 

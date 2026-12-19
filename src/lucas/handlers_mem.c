@@ -1397,8 +1397,11 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
 
         if (prot & LX_PROT_WRITE) {
             /* WINE-M1 · writable MAP_SHARED file-backed.  TRUE cross-process
-             * shared-frame write-back is a larger feature (a global inode→frames
-             * registry · TODO).  But wine's __wine_user_shared_data section only
+             * shared-frame write-back is a larger feature.
+             * TODO(mmap-shared): a global inode→frames registry (a page cache), so two
+             * processes mapping the same inode writable share frames
+             * (docs/architecture/04-mmap-compartido.md).  Until then the
+             * second mapper gets the honest -ENOSYS below.  But wine's __wine_user_shared_data section only
              * needs the map to SUCCEED; a per-process seeded copy of the (zeroed)
              * backing is enough to unblock the SCM.  GATE to the wine chain so
              * every OTHER guest keeps the honest -ENOSYS: a genuine MAP_SHARED IPC

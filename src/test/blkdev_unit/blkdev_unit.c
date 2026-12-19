@@ -80,6 +80,40 @@ int main(void){
     assert(sotfs_blkdev_init(&st, 0, g_disk_bytes, 0) == 0);
     assert(sotfs_blk_used() == 1);                            /* the z alloc persisted */
 
+    /* AUDIT · a set bit nobody claims is an orphan; a claimed one is not; a
+     * clear bit is never one, claimed or not.  State here: only z is set. */
+    {
+        int a = sotfs_blk_alloc(), b = sotfs_blk_alloc(), c = sotfs_blk_alloc();
+        assert(a > 0 && b > 0 && c > 0 && sotfs_blk_used() == 4);
+        int sample[8]; memset(sample, 0, sizeof(sample));
+
+        sotfs_blk_audit_begin();
+        assert(sotfs_blk_audit_orphans(sample, 8) == 4);        /* nothing claimed: all four */
+        assert(sample[0] == z && sample[3] == c);
+
+        sotfs_blk_audit_begin();
+        assert(sotfs_blk_audit_claim(z) == 0 && sotfs_blk_audit_claim(b) == 0);
+        memset(sample, 0, sizeof(sample));
+        assert(sotfs_blk_audit_orphans(sample, 8) == 2);
+        assert(sample[0] == a && sample[1] == c && sample[2] == 0);
+
+        assert(sotfs_blk_audit_orphans(sample, 1) == 2);        /* the count is not capped by the sample */
+        assert(sotfs_blk_audit_orphans(NULL, 0) == 2);
+
+        sotfs_blk_free(a);                                      /* a clear bit is not an orphan... */
+        assert(sotfs_blk_audit_orphans(NULL, 0) == 1);
+        int never = (int)sotfs_blk_total();                     /* ...even if somebody claims it */
+        assert(sotfs_blk_audit_claim(never) == 0);
+        assert(sotfs_blk_audit_orphans(NULL, 0) == 1);
+
+        assert(sotfs_blk_audit_claim(0) < 0 && sotfs_blk_audit_claim(-3) < 0);
+        assert(sotfs_blk_audit_claim((int)sotfs_blk_total() + 1) < 0);
+
+        sotfs_blk_audit_begin();                                /* begin forgets the claims */
+        assert(sotfs_blk_audit_orphans(NULL, 0) == 3);
+        assert(sotfs_blk_used() == 3);                          /* and none of it moved the bitmap */
+    }
+
     printf("[blkdev-unit] ALL PASS\n");
     return 0;
 }

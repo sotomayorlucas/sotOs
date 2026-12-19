@@ -180,13 +180,16 @@ int lucas_copy_cstr_from_client(lucas_state_t *st, uintptr_t client_vaddr,
     return (int)(buf_size - 1);
 }
 
-/* Emit a NUL-terminated string DIRECTLY to the console (byte-by-byte via
- * serial_putc · sot_putc). */
-static void serial_puts(const char *s) { while (*s) { serial_putc(*s); ++s; } }
+/* A sink for a whole line: the bytes reach the kernel in one write (sot_linebuf), the screen as they come. */
+static void serial_line_putc(struct sot_linebuf *lb, char c)
+{
+    sot_linebuf_emit(c, lb);
+    console_fb_putc(c);
+}
 
 /* C2 #3 (v2) · flush one complete guest stdout/stderr line with a per-sotbox
  * "│guest:<pid>│ " prefix.  CRITICAL: the ENTIRE line (prefix + content + \n)
- * is emitted via serial_putc (DIRECT), never printf.  printf in this build is
+ * is emitted through ONE line buffer (DIRECT), never printf.  printf in this build is
  * line-buffered (flushes on \n); mixing a no-newline printf prefix with
  * serial_putc'd content left the prefix in printf's buffer to be prepended to
  * the next [subsystem] line — exactly the mis-attribution that sank the
@@ -198,18 +201,22 @@ void lucas_guest_line_flush(lucas_state_t *st) {
      * borde) en vez de partirse: la salida de gtest del acto 4 ocupaba tres
      * renglones por linea.  El serial la sigue llevando entera. */
     console_fb_set_clip(1);
-    serial_puts("\xe2\x94\x82guest:");          /* "│guest:" (UTF-8) */
+    /* One write per line (up to the kernel's limit per write): with one sot_putc per character another writer's line
+     * could land inside this one, and the framed channel held one record per byte. */
+    struct sot_linebuf lb = { .n = 0 };
+    for (const char *p = "\xe2\x94\x82guest:"; *p; ++p) serial_line_putc(&lb, *p);   /* "│guest:" (UTF-8) */
     int v = st->synthetic_pid;
     if (v <= 0) {
-        serial_putc('0');
+        serial_line_putc(&lb, '0');
     } else {
         char d[12]; int n = 0;
         while (v > 0 && n < 12) { d[n++] = (char)('0' + (v % 10)); v /= 10; }
-        while (n > 0) serial_putc(d[--n]);
+        while (n > 0) serial_line_putc(&lb, d[--n]);
     }
-    serial_puts("\xe2\x94\x82 ");                /* "│ " (UTF-8 + space) */
-    for (uint16_t k = 0; k < st->guest_line_len; ++k) serial_putc(st->guest_line[k]);
-    serial_putc('\n');
+    for (const char *p = "\xe2\x94\x82 "; *p; ++p) serial_line_putc(&lb, *p);         /* "│ " (UTF-8 + space) */
+    for (uint16_t k = 0; k < st->guest_line_len; ++k) serial_line_putc(&lb, st->guest_line[k]);
+    serial_line_putc(&lb, '\n');
+    sot_linebuf_flush(&lb);
     console_fb_set_clip(0);
     st->guest_line_len = 0;
 }
@@ -1730,13 +1737,6 @@ out:
 }
 
 extern lucas_state_t *sotbox_get_slot(int i);
-#ifndef SOTBOX_MAX_SLOTS
-#define SOTBOX_MAX_SLOTS 8  /* fall-back · MUST equal include/orch/sotbox.h.
-                              * Only reached in a TU that does not include that
-                              * header, so a stale copy here is silent: the loops
-                              * below would walk 8 of 12 slots and simply not see
-                              * the rest. */
-#endif
 
 /* Called from orch_fault_loop's idle branch. If a sotbox is parked in
  * WAITING_FOR_CONSOLE and a UART byte is ready, deliver it and unblock the

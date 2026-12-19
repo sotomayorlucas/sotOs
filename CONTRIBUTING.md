@@ -59,6 +59,12 @@ los demás módulos conservan el estilo local hasta su lote. Los helpers
 compartidos deben expresar una responsabilidad concreta y evitar copiar
 políticas con diferencias sutiles entre procesos o tiers.
 
+Un pendiente en el código se escribe `TODO(etiqueta): qué falta` (o `FIXME:`,
+`XXX:`, `HACK:`), con los dos puntos. Es la única forma que cuenta
+`just tidy`: la palabra suelta no sirve de regla en un árbol con comentarios
+en español, donde «TODO» también es «todo». Agregar uno sube la línea base del
+gate y pide un motivo en el commit.
+
 ## Validar
 
 ```sh

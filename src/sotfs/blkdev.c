@@ -302,5 +302,43 @@ void sotfs_blk_flush(void) {
     if (g_st.ops && g_st.ops->flush) g_st.ops->flush(g_st.backend_state);
 }
 
+/* ---- audit: set bits that nobody names ----------------------------------
+ *
+ * The bitmap outlives a boot and the graph does not, so a block whose owner
+ * never comes back from the WAL stays set for good.  Replay closes the case it
+ * was written for (it re-attaches what the log names).  It cannot close the
+ * rest: a session's files are deliberately NOT journalled, so after a crash
+ * with a session open -- or in the middle of its reap -- their blocks are set
+ * on disk and no record anywhere says whose they were.
+ *
+ * This only COUNTS.  The caller claims every block its graph names, and what
+ * is set and unclaimed is an orphan.  Freeing them is a separate decision
+ * (docs/architecture/05-sotfs-bloques-huerfanos.md): a mapping that failed to
+ * attach this boot may attach on the next one. */
+static uint8_t g_audit[BLKDEV_BITMAP_MAX];
+
+void sotfs_blk_audit_begin(void) { memset(g_audit, 0, sizeof(g_audit)); }
+
+int sotfs_blk_audit_claim(int blk) {
+    if (blk <= 0 || (uint64_t)blk > g_total_blocks) return -22;
+    uint64_t i = (uint64_t)blk - 1;
+    g_audit[i >> 3] |= (uint8_t)(1u << (i & 7));
+    return 0;
+}
+
+uint64_t sotfs_blk_audit_orphans(int *sample, int max_sample) {
+    uint64_t n = 0;
+    for (uint64_t i = 0; i < g_total_blocks; i++) {
+#ifndef MUT_BLK_AUDIT_IGNORES_CLAIMS
+        if (!bit_get(i) || ((g_audit[i >> 3] >> (i & 7)) & 1)) continue;
+#else
+        if (!bit_get(i)) continue;
+#endif
+        if (sample && n < (uint64_t)(max_sample > 0 ? max_sample : 0)) sample[n] = (int)(i + 1);
+        n++;
+    }
+    return n;
+}
+
 uint64_t sotfs_blk_total(void) { return g_total_blocks; }
 uint64_t sotfs_blk_used(void)  { return g_used; }

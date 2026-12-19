@@ -25,7 +25,13 @@ def shell_ready(client, operator=None):
                  for line in lines_of(rendered))
     if operator is None:
         return prompt
-    launched = any(re.fullmatch(r'\[orch\] ssh-shell: busybox sh -i Tier-2 over SSH '
+    # orch names what it actually spawned: `busybox ash` or `glibc bash`, and `-i`
+    # for an interactive session.  This pattern said `busybox sh -i` after orch
+    # stopped printing that, and the standalone demo could never become ready:
+    # the prompt was on the client and the tool waited 60 s for a line that no
+    # longer existed.  tests/host/serial/test_demo_ssh_evidence.py now builds the
+    # line from orch's own format string, so the two cannot drift apart again.
+    launched = any(re.fullmatch(r'\[orch\] ssh-shell: (?:busybox ash|glibc bash) -i Tier-2 over SSH '
                                 r'conn=[0-9]+ · entering fault loop', line)
                    for line in lines_of(operator))
     return prompt and launched

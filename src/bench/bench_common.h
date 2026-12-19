@@ -7,7 +7,8 @@
  * Disclaimer: en QEMU sin KVM accel, los números TSC no corresponden
  * 1:1 con tiempo wall-clock real, pero SÍ son reproducibles y útiles
  * para comparar configuraciones bajo la misma máquina virtual. Para
- * absolute timing, hay que correr en bare metal — TODO post-paper.
+ * absolute timing, hay que correr en bare metal.
+ * TODO(bench): estos harnesses no se corrieron en una maquina fisica (solo root_bench del kernel, una vez).
  */
 
 #ifndef SOTOS_BENCH_COMMON_H

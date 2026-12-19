@@ -19,6 +19,9 @@ gate_archive_disk() {
   fi
 }
 
+# Every boot also records the kernel's framed console channel next to the raw
+# serial log: who wrote each line, and whether all of it arrived
+# (tools/serial-frames.py).  The raw log stays what the assertions read.
 gate_start_qemu() {
   local limit=$1
   local -a deadline=()
@@ -28,7 +31,8 @@ gate_start_qemu() {
     --record "${GATE_QEMU_RECORD:-$GATE_DIR/qemu.json}" \
     --image build/images/kernel-x86_64-pc99 \
     --image build/images/sotOs-root-image-x86_64-pc99 \
-    --image build/images/sotfs.img -- qemu-system-x86_64 "$@" <&0 &
+    --image build/images/sotfs.img -- qemu-system-x86_64 \
+    -debugcon "file:${GATE_FRAMES:-$GATE_DIR/frames.log}" "$@" <&0 &
   QPID=$!
 }
 

@@ -97,7 +97,14 @@ def main():
             for seg in re.split(r"\|\||&&|;", s):
                 if "grep" not in seg:
                     continue
+                # Y solo lo que viene DESPUES de la palabra grep.  En
+                #     echo "[mi-gate] vistos: $(grep -ac 'X' "$LOG")"
+                # el grep vive dentro de la cadena del echo, y la cadena que abre
+                # antes que el es el mensaje del gate, no un patron.
+                first = seg.index("grep")
                 for q in re.finditer(r"'([^']*)'|\"([^\"]*)\"", seg):
+                    if q.start() < first:
+                        continue
                     pat = q.group(1) if q.group(1) is not None else q.group(2)
                     tags |= {m.group(1) for m in TAG.finditer(pat)}
         for t in sorted(tags):

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# sotOs · adds the kernel's framed console channel to a QEMU a gate launches itself.
+#
+# Most gates call `qemu-system-x86_64` directly instead of going through
+# tools/run/gate-runtime.sh.  tools/run/with-frames.sh puts this directory first
+# in PATH for one gate run, so each boot of that gate also records
+# `-debugcon file:$SOTOS_FRAMES_DIR/frames-N.log` (see tools/serial-frames.py),
+# with `frames.log` pointing at the latest.  It `exec`s the real binary: the
+# process keeps the name the gates' `ps -C` / `pkill` guards look for.
+set -u
+here="$(cd "$(dirname "$0")" && pwd)"
+real=""
+IFS=: read -ra dirs <<< "$PATH"
+for d in "${dirs[@]}"; do
+    [ "$d" = "$here" ] && continue
+    if [ -x "$d/qemu-system-x86_64" ]; then real="$d/qemu-system-x86_64"; break; fi
+done
+[ -n "$real" ] || { echo "[frames-shim] no real qemu-system-x86_64 in PATH" >&2; exit 127; }
+dir="${SOTOS_FRAMES_DIR:-}"
+for a in "$@"; do [ "$a" = "-debugcon" ] && dir=""; done    # the caller already records it
+if [ -z "$dir" ] || ! mkdir -p "$dir" 2>/dev/null; then exec "$real" "$@"; fi
+n=1; while [ -e "$dir/frames-$n.log" ]; do n=$((n + 1)); done
+: > "$dir/frames-$n.log"
+ln -sfn "frames-$n.log" "$dir/frames.log"
+exec "$real" -debugcon "file:$dir/frames-$n.log" "$@"

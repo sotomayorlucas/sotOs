@@ -70,6 +70,15 @@ void sotos_arc4random_init(const uint8_t *seed, size_t seed_len)
     memcpy(g_arc4_seed, seed, seed_len);
 }
 
+/* H4 · init() also registers the periodic reseed callback; record which one. */
+static int (*g_arc4_reseed)(uint8_t *out, size_t len);
+int orch_entropy_reseed(uint8_t *out, size_t len); /* src/orch/entropy.c; not in the public header */
+
+void sotos_arc4random_set_reseed(int (*fn)(uint8_t *out, size_t len))
+{
+    g_arc4_reseed = fn;
+}
+
 /* ---- helpers ---------------------------------------------------------- */
 
 static int all_zero(const uint8_t *p, size_t n)
@@ -109,6 +118,8 @@ int main(void)
     ok("init() seeded the arc4random pool", g_arc4_seeded == 1);
     ok("the arc4random seed is not all-zero",
        !all_zero(g_arc4_seed, sizeof(g_arc4_seed)));
+    ok("init() registered the arc4random reseed callback",
+       g_arc4_reseed == orch_entropy_reseed);
 
     /* --- draws --------------------------------------------------------- */
     memset(a, 0, sizeof(a));

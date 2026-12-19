@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute the production zombie/wakeup functions with mocked seL4 transport.
+"""Execute the production zombie/wakeup functions with mocked kernel transport.
 
 The queue and waiter selection are real C from sotbox_table.c; only register
 IPC, reply caps and the procd transport are replaced for a host execution.
@@ -38,12 +38,17 @@ header = r'''
 #define PROCD_MAX_PROCS 256
 #define SOTBOX_STATE_RUNNING 0
 #define SOTBOX_STATE_WAITING_FOR_CHILD 1
+#define LUCAS_PARK_CHILD 1
+/* The production check records a violation instead of aborting; count them. */
+#define SOTOS_ASSERT_CAP_LIVE(st, slot, site) ((void)(st), (void)(site), cap_violations += (slot) == 0)
+static int cap_violations;
 typedef unsigned long sot_cap_t;
 typedef struct { uint64_t rax, rip, rcx, r11, rflags; } sot_UserContext;
 typedef struct {
-    int synthetic_pid, state, fork_attempts;
+    int synthetic_pid, state, fork_attempts, tier, slot_index, waiting_waitid;
+    uint64_t waiting_rusage_vaddr, waiting_infop_vaddr;
     uint32_t proc_id, procd_slot, parent_proc_id;
-    int64_t waiting_for_pid;
+    int waiting_for_pid; /* same type as src/lucas/state.h */
     uintptr_t waiting_status_vaddr;
     sot_cap_t waiting_parked_tcb, client_tcb, waiting_reply_cap;
 } lucas_state_t;
@@ -52,17 +57,27 @@ static lucas_state_t *g_slots[SOTBOX_MAX_SLOTS];
 static uint64_t g_zombie_seq, g_zombies_evicted;
 static struct { uint32_t pid, display; } g_procd_displays[PROCD_MAX_PROCS];
 static int sends, pd_which;
+static int g_pending_exit_signal, g_last_reap_signal;
+typedef struct { uint64_t label, len; } sot_msg_t;
+static void dead_pid_remember(uint32_t pid, uint32_t display) { (void)pid; (void)display; }
 static uint32_t pd_identity = 7777;
 static sot_UserContext written;
 static int lucas_copy_to_client(lucas_state_t *st, uintptr_t p, const void *v, size_t n)
 { (void)st; memcpy((void *)p, v, n); return 0; }
-static int sot_TCB_ReadRegisters(sot_cap_t t, bool s, int a, int b, sot_UserContext *r)
-{ (void)t; (void)s; (void)a; (void)b; *r = (sot_UserContext){.rip=100}; return 0; }
-static void sot_TCB_WriteRegisters(sot_cap_t t, bool s, int a, int b, sot_UserContext *r)
-{ (void)t; (void)s; (void)a; (void)b; written = *r; }
-static int sot_MessageInfo_new(int a, int b, int c, int d)
-{ (void)a; (void)b; (void)c; (void)d; return 0; }
-static void sot_Send(sot_cap_t c, int m) { (void)c; (void)m; ++sends; }
+static int gt_read_regs(sot_cap_t t, size_t n, sot_UserContext *r)
+{ (void)t; (void)n; *r = (sot_UserContext){.rip=100}; return 0; }
+static void gt_write_regs(sot_cap_t t, size_t n, sot_UserContext *r)
+{ (void)t; (void)n; written = *r; }
+static void sot_msg_init(sot_msg_t *m, uint64_t label) { *m = (sot_msg_t){.label=label}; }
+static void sot_msg_send(sot_cap_t c, const sot_msg_t *m) { (void)c; (void)m; ++sends; }
+/* A waiter is parked exactly while it is WAITING_FOR_CHILD; the park table is
+ * reported full (wake returns 0) so the saved-reply-cap fallback is what runs. */
+static int lucas_park_find(lucas_state_t *s, int kind)
+{ (void)kind; return s->state == SOTBOX_STATE_WAITING_FOR_CHILD ? 0 : -1; }
+static int lucas_park_wake(lucas_state_t *s, int kind) { (void)s; (void)kind; return 0; }
+void lucas_wait_write_rusage(lucas_state_t *s, uint64_t v) { (void)s; (void)v; }
+int lucas_waitid_write_info(lucas_state_t *s, uint64_t v, int pid, int status)
+{ (void)s; (void)v; (void)pid; (void)status; return 0; }
 static void sotbox_drop_waiting_reply_cap(lucas_state_t *s) { s->waiting_reply_cap = 0; }
 static void sotbox_set_state(lucas_state_t *s, int state) { s->state = state; }
 static int lucas_proct_load(uint32_t slot, lucas_proc_view_t *v)
@@ -123,7 +138,7 @@ int main(void) {
     lucas_state_t stranger = {.synthetic_pid=1, .proc_id=89, .state=SOTBOX_STATE_WAITING_FOR_CHILD,
                              .waiting_for_pid=90};
     lucas_state_t owner = {.synthetic_pid=2, .proc_id=87, .state=SOTBOX_STATE_WAITING_FOR_CHILD,
-                          .waiting_for_pid=-1};
+                          .waiting_for_pid=-1, .waiting_reply_cap=98};
     g_slots[0] = &stranger; g_slots[1] = &owner;
     sends = 0;
     late_child.proc_id = 90;
@@ -142,6 +157,7 @@ int main(void) {
     assert(sotbox_reap_x(-1, 2, &code, &display) == -1);
     assert(!sotbox_has_children(1, -1));
     assert(sotbox_reap_x(89, 0, &code, &display) == 1); /* selftest */
+    assert(cap_violations == 0); /* every wake sent through a live reply cap */
     puts("wait4: exact-once, stable parent ownership, selected children and zombie PIDs OK");
 }
 '''

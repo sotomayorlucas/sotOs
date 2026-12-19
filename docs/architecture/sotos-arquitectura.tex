@@ -1,0 +1,1046 @@
+% sotOs · arquitectura del sistema, con diagramas.
+% Compilar:  cd docs/architecture && latexmk -pdf sotos-arquitectura.tex   (o dos pasadas de pdflatex)
+% Fuente unica: este archivo.  Las cifras salen del arbol en la fecha del corte (ver la portada).
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[spanish,es-noquoting,es-tabla,es-noshorthands]{babel}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper,margin=2.3cm,headheight=14pt]{geometry}
+\usepackage{xcolor}
+\usepackage{booktabs,tabularx,array,longtable}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,backgrounds,shapes.geometric,shapes.misc,decorations.pathreplacing,babel}
+\usepackage[colorlinks=true,linkcolor=acento,urlcolor=acento,citecolor=acento]{hyperref}
+
+% ---- paleta: un acento, grises, y dos colores con significado fijo en todo el documento
+\definecolor{acento}{HTML}{1F4E79}      % estructura, kernel
+\definecolor{tinta}{HTML}{1B1F24}
+\definecolor{gris}{HTML}{6B7280}
+\definecolor{fondo}{HTML}{F3F5F8}
+\definecolor{borde}{HTML}{9AA5B1}
+\definecolor{verdad}{HTML}{1E6B4F}      % lo que ve el operador
+\definecolor{fverdad}{HTML}{E4F2EC}
+\definecolor{engano}{HTML}{A34A1B}      % lo que ve el invitado / el atacante
+\definecolor{fengano}{HTML}{FAECE3}
+\definecolor{fkernel}{HTML}{DCE7F3}
+\definecolor{faviso}{HTML}{FFF6DB}
+
+\color{tinta}
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{0pt}
+\setlist{itemsep=0.15em,topsep=0.3em,leftmargin=1.4em}
+\captionsetup{font=small,labelfont={bf,color=acento},skip=6pt}
+\titleformat{\section}{\Large\bfseries\color{acento}}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\large\bfseries\color{tinta}}{\thesubsection}{0.6em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries\color{tinta}}{\thesubsubsection}{0.5em}{}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\color{gris}sotOs · arquitectura}
+\fancyhead[R]{\small\color{gris}\nouppercase{\leftmark}}
+\fancyfoot[C]{\small\color{gris}\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces=true,frame=single,
+  rulecolor=\color{borde},backgroundcolor=\color{fondo},xleftmargin=4pt,xrightmargin=4pt,
+  aboveskip=6pt,belowskip=6pt,breaklines=true}
+\newcommand{\cod}[1]{\texttt{\small #1}}
+\newcommand{\ruta}[1]{\texttt{\small\color{acento}#1}}
+
+% ---- cajas de nota
+\newcommand{\nota}[2]{\par\smallskip\noindent\colorbox{#1}{\parbox{\dimexpr\linewidth-2\fboxsep}{\small #2}}\par\smallskip}
+\newcommand{\limite}[1]{\nota{faviso}{\textbf{Límite.} #1}}
+\newcommand{\clave}[1]{\nota{fondo}{\textbf{Idea.} #1}}
+
+% ---- estilos de diagrama
+\tikzset{
+  >={Stealth[length=2.2mm]},
+  caja/.style={draw=borde,fill=fondo,rounded corners=2pt,align=center,font=\small,inner sep=5pt,minimum height=8mm},
+  kern/.style={caja,draw=acento,fill=fkernel},
+  op/.style={caja,draw=verdad,fill=fverdad},
+  inv/.style={caja,draw=engano,fill=fengano},
+  rot/.style={font=\scriptsize\color{gris},align=center},
+  et/.style={rot,fill=white,inner sep=1.5pt},
+  fl/.style={->,draw=tinta,line width=0.5pt},
+  fld/.style={->,draw=gris,dashed,line width=0.5pt},
+  grupo/.style={draw=borde,dashed,rounded corners=3pt,inner sep=7pt},
+}
+
+\begin{document}
+
+% =====================================================================================
+\begin{titlepage}
+\vspace*{3cm}
+{\color{acento}\rule{\linewidth}{1.2pt}}\\[0.6cm]
+{\Huge\bfseries sotOs}\\[0.25cm]
+{\LARGE Arquitectura del sistema}\\[0.5cm]
+{\large\color{gris}State Of Truth OS · kernel de capacidades, compatibilidad Linux y NT, y engaño defensivo}\\[0.6cm]
+{\color{acento}\rule{\linewidth}{1.2pt}}
+
+\vfill
+\begin{tabular}{@{}ll@{}}
+\textbf{Corte del árbol} & 2026-12-19 · rama \cod{main}, base \cod{c76daae1} más cambios locales \\
+\textbf{Plataforma} & x86\_64 · QEMU/KVM y arranque UEFI en hardware \\
+\textbf{Lenguaje} & C11 (kernel y sistema), Rust (daemon del host), Python (herramientas) \\
+\textbf{Alcance} & lo que el código hace hoy; cada sección dice qué está probado y qué no \\
+\end{tabular}
+
+\vspace{1.2cm}
+{\small\color{gris}Las cifras (líneas, casos, comprobaciones) se tomaron del árbol en la fecha del corte.
+Donde el documento afirma que algo está verificado dice con qué nivel; donde no se probó, lo dice.}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+% =====================================================================================
+\section{Qué es sotOs}
+
+sotOs es un sistema operativo de investigación para \emph{ejecución contenida y engaño defensivo}.
+Corre programas Linux y Windows sin modificar dentro de cajas aisladas (\emph{sotBoxes}) y controla
+todo lo que esos programas ven: archivos, procesos, red, reloj y hasta la CPU. Un intruso que entra por
+SSH encuentra una distribución Linux coherente; el operador ve, al mismo tiempo, cada llamada al
+sistema que el intruso hace.
+
+El sistema se apoya en cuatro piezas propias:
+
+\begin{description}[leftmargin=2.6cm,style=nextline,font=\normalfont\bfseries]
+\item[sotKernel] Un microkernel de capacidades de unas 7200 líneas en el anillo~0. Da objetos,
+  espacios de direcciones, hilos e IPC; no contiene sistema de archivos, red ni personalidad de sistema
+  operativo.
+\item[orch] El proceso orquestador. Es el dueño de las sotBoxes y atiende sus llamadas al sistema:
+  una syscall del invitado no la ejecuta el kernel, llega a orch como un mensaje.
+\item[LucAs y daVE] Las dos personalidades. LucAs implementa la ABI de Linux; daVE, la superficie
+  \cod{Nt*} de Windows. Son bibliotecas enlazadas en orch, no procesos.
+\item[STAR y los tiers] El mecanismo que decide cuánta verdad recibe cada caja: real, silenciada o
+  fabricada.
+\end{description}
+
+\clave{La asimetría es el diseño. El invitado no puede saber en qué tier está, porque toda su interfaz
+con el mundo pasa por orch. El operador sí lo sabe, porque lee el estado de orch directamente.}
+
+\subsection{Principios que se repiten en todo el código}
+
+\begin{itemize}
+\item \textbf{Un hecho, un dueño.} Cada dato tiene un único sitio autoritativo. orch tiene la
+  mecánica (hilos, mapeos, fallos); procd tiene la contabilidad (pid, tier, pledge).
+\item \textbf{Sintético frente a real.} Lo que se le presenta al invitado nunca deja ver el mecanismo:
+  \cod{/proc/self/maps} se sintetiza desde el modelo, no desde los frames del kernel.
+\item \textbf{Aritmética separada de ejecución.} La lógica que puede fallar en silencio (offsets,
+  índices, decisiones de capas) vive en módulos puros que se prueban en el host, sin kernel.
+\item \textbf{Pools estáticos.} No hay asignación dinámica en el anillo~0 después del arranque, y los
+  servicios usan tablas acotadas. Un límite que se alcanza devuelve un error; no degrada.
+\item \textbf{Un invariante sin dientes no cuenta.} Cada prueba se corre también contra el defecto que
+  debería detectar (mutantes). Una prueba que nunca se vio fallar no acredita nada.
+\end{itemize}
+
+% =====================================================================================
+\section{Vista general}
+
+La figura~\ref{fig:capas} muestra el sistema completo. Por debajo de la línea del kernel hay una sola
+pieza privilegiada. Todo lo demás son procesos de usuario que se comunican por IPC síncrono sobre
+\emph{endpoints}, y lo único que distingue a uno de otro son las capacidades que tiene.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=5mm and 4mm]
+  % hardware
+  \node[caja,minimum width=14.9cm] (hw) {Hardware x86\_64 \quad·\quad QEMU/KVM (PVH) \quad·\quad UEFI + GRUB (Multiboot2)};
+  \node[kern,minimum width=14.9cm,above=of hw] (k) {\textbf{sotKernel} (anillo 0) \\[-1pt]
+     \scriptsize capacidades · arenas · hilos y planificador · IPC · fallos como mensajes · CPUID/TSC virtuales};
+  % servicios
+  \node[caja,above=7mm of k.north west,anchor=south west,minimum width=2.1cm] (root) {root};
+  \node[caja,right=of root,minimum width=2.1cm] (procd) {procd};
+  \node[caja,right=of procd,minimum width=2.1cm] (sto) {sto};
+  \node[caja,right=of sto,minimum width=2.1cm] (anom) {anomaly};
+  \node[caja,right=of anom,minimum width=2.3cm] (init) {sotinit\\[-2pt]sotcron};
+  \node[caja,right=of init,minimum width=2.2cm] (synth) {net-synth};
+  % orch
+  \node[caja,above=7mm of root.north west,anchor=south west,minimum width=14.9cm,minimum height=27mm,
+        label={[rot,anchor=north west,xshift=4pt,yshift=-3pt]north west:\textbf{orch} (un proceso)}] (orch) {};
+  \node[caja,fill=white,anchor=south west,minimum width=2.7cm] (lucas) at ($(orch.south west)+(3mm,3mm)$) {LucAs\\[-2pt]\scriptsize ABI Linux};
+  \node[caja,fill=white,right=3mm of lucas,minimum width=2.3cm] (dave) {daVE\\[-2pt]\scriptsize ABI NT};
+  \node[caja,fill=white,right=3mm of dave,minimum width=2.3cm] (fs) {sotFS\\[-2pt]\scriptsize grafo + WAL};
+  \node[caja,fill=white,right=3mm of fs,minimum width=2.2cm] (net) {sotNet\\[-2pt]\scriptsize TCP/IP};
+  \node[caja,fill=white,right=3mm of net,minimum width=3.0cm] (obs) {sotguard, sottrace\\[-2pt]\scriptsize política y registro};
+  % sotboxes
+  \node[inv,above=8mm of orch.north west,anchor=south west,minimum width=2.7cm] (b1) {sotBox 0\\[-2pt]\scriptsize bash (Alpine)};
+  \node[inv,right=of b1,minimum width=2.7cm] (b2) {sotBox 1\\[-2pt]\scriptsize sshd · sesión};
+  \node[inv,right=of b2,minimum width=2.7cm] (b3) {sotBox 2\\[-2pt]\scriptsize \cod{.exe} (NT)};
+  \node[rot,right=1mm of b3] (pts) {\dots\ hasta 16};
+  \node[op,anchor=south east,minimum width=3.0cm] (shell) at ($(orch.north east)+(0,8mm)$) {sotShell · sotctl\\[-2pt]\scriptsize operador};
+  % flechas
+  \foreach \b in {b1,b2,b3} \draw[fl,engano] (\b.south) -- ++(0,-8mm);
+  \draw[fl,verdad] (shell.south) -- ++(0,-8mm);
+  \node[rot,anchor=west] at ($(b3.south)+(2mm,-4mm)$) {syscalls como fallos (IPC)};
+  \node[rot,anchor=east] at ($(shell.south)+(-2mm,-4mm)$) {estado real};
+\end{tikzpicture}
+\caption{Capas del sistema. En naranja, lo que corre código no confiable; en verde, el lado del
+operador. LucAs, daVE, sotFS, sotNet, sotguard y sottrace son bibliotecas dentro del proceso orch.}
+\label{fig:capas}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l >{\raggedright\arraybackslash}p{3.9cm} X@{}}
+\toprule
+\textbf{Componente} & \textbf{Dónde} & \textbf{Responsabilidad} \\
+\midrule
+sotKernel & \ruta{sotkernel/core} & Objetos, capacidades, hilos, IPC, fallos, decepción de CPU y reloj \\
+libsot · sotrt & \ruta{sotkernel/include/sot}, \ruta{sotkernel/rt} & Cabeceras sin dependencias sobre la ABI del kernel; arranque de un programa y capa de syscalls para musl \\
+root & \ruta{src/root} & Primer proceso: parte la memoria, crea los demás, reparte capacidades \\
+orch & \ruta{src/orch} & Dueño de las sotBoxes; bucle de fallos; aloja LucAs, daVE, sotFS y sotNet \\
+procd & \ruta{src/procd} & Tabla de procesos autoritativa y anillo de eventos \\
+LucAs & \ruta{src/lucas} & ABI de Linux: 258 casos de despacho, VFS, memoria, señales, red \\
+daVE & \ruta{dave} & ABI de Windows NT: cargador PE, \cod{ntdll} sintético, VAD, objetos \\
+sotFS & \ruta{src/sotfs} & Sistema de archivos como grafo con reescritura y WAL; drivers virtio \\
+sotNet · net-synth & \ruta{src/sotnet}, \ruta{src/net-synth} & Pila TCP/IP con huella de Linux; servidor del Internet sintético (TLS, SSH, HTTP) \\
+sto & \ruta{src/sto} & Transacciones optimistas sobre objetos, con deshacer \\
+anomaly · sotguard & \ruta{src/anomaly}, \ruta{src/sotguard} & Puntuación de sospecha y cambio de tier \\
+sotinit · sotcron & \ruta{src/sotinit}, \ruta{src/sotcron} & Lanzador de servicios con dependencias; tareas periódicas \\
+sotShell · sotctl & \ruta{src/sotshell}, \ruta{src/sotctl} & Consola y CLI del operador \\
+sothostd & \ruta{host/sothostd} & Daemon del host (Rust): flota de instancias, panel, telemetría \\
+\bottomrule
+\end{tabularx}
+\caption{Mapa de componentes.}
+\label{tab:componentes}
+\end{table}
+
+% =====================================================================================
+\section{sotKernel}
+
+sotKernel reemplazó a seL4 como base del sistema. Es un microkernel de capacidades escrito en C con
+disciplina de estilo OpenBSD (KNF, sin VLAs, sin recursión sin cota, aritmética de tamaños con
+comprobación de desbordamiento). No tiene controladores de dispositivo, salvo la consola serie y el
+framebuffer de arranque: los discos y la red los maneja orch desde el anillo~3 con capacidades de
+puertos, de memoria de dispositivo y de interrupciones.
+
+\subsection{Presupuesto de la base de confianza}
+
+El anillo~0 tiene un tope duro de 10\,000 líneas, repartido por módulo. \cod{just sotkernel-loc}
+falla si un módulo pasa su tope o si un archivo no pertenece a ninguno.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lrrl@{}}
+\toprule
+\textbf{Módulo} & \textbf{Líneas} & \textbf{Tope} & \textbf{Nivel de verificación que admite} \\
+\midrule
+Arenas, capacidades, árbol de derivación & 682 & 1300 & L1 (CBMC) y fuzz diferencial contra la spec \\
+Hilos, planificador, IPC & 1235 & 1300 & L0, L1 en validaciones de registros \\
+Objetos de kernel (\cod{objs.c}) & 2272 & 2400 & L0 con mutantes \\
+Arranque, CPU, memoria, E/S & 1615 & 1700 & L0 (depende del hardware) \\
+Interrupciones, IPI, timers & 645 & 700 & L0 y modelo TLA+ del protocolo BKL/IPI \\
+Decepción (CPUID, RDTSC) & 218 & 300 & L0 con mutantes \\
+Consola gráfica & 216 & 250 & L0 \\
+Portales y camino rápido & 190 & 500 & L0 \\
+libk & 121 & 400 & L1 \\
+\midrule
+\textbf{Total, imagen de producción} & \textbf{7194} & \textbf{10\,000} & \\
+Hipervisor (VMX/SVM), módulo opcional & 2182 & 3000 & L0; fuera del total, \cod{SOTK\_VMX=1} \\
+\bottomrule
+\end{tabular}
+\caption{Líneas del anillo 0 por módulo (\cod{sotkernel/tools/loc.py --modules}), sin comentarios ni
+líneas vacías.}
+\label{tab:tcb}
+\end{table}
+
+Los niveles tienen un significado fijo: \textbf{L0} es especificación ejecutable, pruebas y fuzzing, con
+mutantes que deben detectarse; \textbf{L1} es verificación acotada con CBMC; \textbf{L2} son contratos
+con Frama-C. Ningún módulo se describe como «verificado» sin decir el nivel.
+
+\subsection{Objetos y capacidades}
+
+Toda la memoria empieza como \emph{untyped}: un presupuesto de páginas sin tipo. De un untyped se
+cortan \emph{arenas}, y dentro de una arena se crean objetos con tipo (\emph{retype}). Un proceso no
+nombra objetos por dirección sino por \emph{slot}: un índice en su espacio de capacidades (CNode).
+Una capacidad es la pareja de un objeto y unos derechos, y se puede derivar (\cod{COPY}) con menos
+derechos o con un \emph{badge}.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=6mm and 7mm]
+  \node[kern,minimum width=2.4cm] (ut) {Untyped\\[-2pt]\scriptsize páginas sin tipo};
+  \node[kern,right=10mm of ut,minimum width=1.9cm] (ar) {Arena\\[-2pt]\scriptsize época};
+  \node[caja,right=9mm of ar,yshift=13mm,minimum width=2.2cm] (fr) {Frame};
+  \node[caja,below=2mm of fr,minimum width=2.2cm] (tcb) {TCB (hilo)};
+  \node[caja,below=2mm of tcb,minimum width=2.2cm] (ep) {Endpoint};
+  \node[caja,below=2mm of ep,minimum width=2.2cm] (vs) {VSpace · CNode};
+  \node[caja,right=8mm of tcb,yshift=-5mm,minimum width=2.4cm] (cap) {capacidad\\[-2pt]\scriptsize objeto + derechos\\[-3pt]\scriptsize + badge};
+  \node[caja,right=8mm of cap,minimum width=2.0cm] (der) {derivada\\[-2pt]\scriptsize menos derechos};
+  \draw[fl] (ut) -- node[rot,above]{\tiny ARENA} (ar);
+  \foreach \o in {fr,tcb,ep,vs} \draw[fl] (ar.east) -- (\o.west);
+  \node[rot] at ($(ar.north)+(0,3.5mm)$) {RETYPE};
+  \draw[fl] (ep.east) -- (cap.west);
+  \draw[fl] (cap) -- node[rot,above]{COPY} (der);
+  \draw[fld] (ar.south) |- ++(0,-19mm) -| node[rot,pos=0.25,below]{KILL / REAP: todo lo de la arena muere a la vez} (der.south);
+\end{tikzpicture}
+\caption{De la memoria sin tipo a una capacidad. Matar una arena invalida todas las capacidades
+que apuntan a sus objetos, sin recorrerlas: cada capacidad lleva la época de la arena y se compara al usarla.}
+\label{fig:objetos}
+\end{figure}
+
+Dos reglas hacen que la revocación sea barata y completa:
+
+\begin{itemize}
+\item \textbf{Épocas.} Una arena tiene un contador de época. \cod{KILL} lo incrementa; una capacidad
+  con la época vieja deja de valer en el siguiente uso. No hay que encontrar las copias.
+\item \textbf{Presupuestos que no vuelven.} \cod{UT\_SPLIT} es permanente: el presupuesto cedido no
+  se recupera. Lo que se recicla es lo construido (\cod{UT\_RESET}, \cod{ARENA\_RESET}). Así un proceso
+  no puede recuperar memoria que ya delegó.
+\end{itemize}
+
+Cada sotBox tiene su arena. Cuando el proceso invitado termina, orch mata la arena y todos sus
+frames, tablas de páginas, hilos y capacidades desaparecen juntos.
+
+\subsection{Interfaz de llamadas}
+
+El kernel tiene catorce números de llamada. Las operaciones sobre objetos van todas por una sola
+entrada, \cod{SOT\_SYS\_OBJ}, con un código de operación.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l l X@{}}
+\toprule
+\textbf{Grupo} & \textbf{Llamadas} & \textbf{Qué hacen} \\
+\midrule
+IPC & \cod{CALL RECV REPLY SEND} & Mensajes síncronos sobre endpoints; \cod{SOT\_IPC\_NB} los vuelve no bloqueantes \\
+Notificaciones & \cod{SIGNAL WAIT} & Aviso asíncrono de un bit (interrupciones, despertares) \\
+Hilos & \cod{YIELD SLEEP EXIT KILL} & Ceder la CPU, dormir por ticks, terminar \\
+Objetos & \cod{OBJ} + operación & Unas 45 operaciones: \cod{ARENA}, \cod{RETYPE2}, \cod{COPY}, \cod{MAP}, \cod{TCB\_CONFIGURE}, \cod{REGS\_READ}, \cod{IOPORT\_IN}, \cod{IRQ\_SET}\dots \\
+Consola & \cod{WRITE} & Hasta 128 bytes a la consola de depuración, sin otro escritor en medio \\
+Portales & \cod{MRET} & Retorno de una migración de hilo (camino rápido de prueba) \\
+\bottomrule
+\end{tabularx}
+\caption{La ABI del kernel (\ruta{sotkernel/include/sotk/abi.h}).}
+\end{table}
+
+Todo argumento que viene del anillo~3 se valida. El kernel no lee memoria de usuario por la dirección
+que el usuario le da: \cod{uas\_copy} recorre las tablas de páginas del proceso, exige que cada página
+esté presente, sea de usuario y, para escribir, escribible, y copia a través del mapeo propio del
+kernel. Un puntero malo devuelve un error en vez de un fallo de página en el anillo~0.
+
+\subsection{IPC y fallos como mensajes}
+
+Un mensaje (\cod{sot\_msg\_t}) lleva una etiqueta, un badge y palabras. Las tres primeras palabras
+viajan en registros; el resto y las capacidades, por el buffer IPC del hilo. \cod{CALL} bloquea al
+emisor hasta la respuesta, y el receptor contesta con \cod{REPLY} sin necesitar una capacidad hacia el
+emisor.
+
+El badge es lo que da identidad. Un servidor crea su endpoint, deriva una copia con un número
+distinto para cada cliente y reparte las copias. Cuando llega un mensaje, el kernel adjunta el badge
+de la capacidad usada: el cliente no puede falsificarlo porque no eligió el número.
+
+El mecanismo central del sistema es que \textbf{una syscall de un invitado es un fallo, y un fallo es
+un mensaje}. Un hilo marcado con el flag de ABI Linux (\cod{SOT\_OBJ\_TCB\_FLAGS}) no ejecuta
+ninguna llamada del kernel: cuando hace \cod{syscall}, el kernel guarda sus registros y envía un
+mensaje al endpoint de fallos del hilo. El manejador (orch) decide el resultado y responde.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \foreach \x/\n/\s in {0/Invitado (sotBox)/inv, 4.4/sotKernel/kern, 8.8/orch · bucle de fallos/caja, 13.0/LucAs/caja}
+    { \node[\s,minimum width=2.9cm] (h\x) at (\x,0) {\n}; \draw[borde,line width=0.4pt] (\x,-0.45) -- (\x,-7.0); }
+  \draw[fl,engano] (0,-1.1) -- node[et,above=1pt]{\cod{syscall} · rax = número} (4.4,-1.1);
+  \draw[fl] (4.4,-2.0) -- node[et,above=1pt]{fallo · badge = ranura + 1} (8.8,-2.0);
+  \node[et] at (6.6,-2.4) {registros en la página compartida};
+  \draw[fl] (8.8,-3.2) -- node[et,above=1pt]{\cod{lucas\_dispatch\_call}} (13.0,-3.2);
+  \node[et,anchor=east] at (12.85,-3.75) {pledge · manejador · VFS · tier};
+  \draw[fl] (13.0,-4.4) -- node[et,above=1pt]{resultado} (8.8,-4.4);
+  \draw[fl] (8.8,-5.4) -- node[et,above=1pt]{\cod{REPLY} · \cod{SOT\_REPLY\_SYSRET}} (4.4,-5.4);
+  \draw[fl,engano] (4.4,-6.4) -- node[et,above=1pt]{rax = resultado · rip += 2} (0,-6.4);
+\end{tikzpicture}
+\caption{Camino de una llamada al sistema de un invitado. El kernel no interpreta la llamada:
+la convierte en un mensaje y, a la vuelta, deja el resultado en \cod{rax} como haría \cod{SYSRET}.}
+\label{fig:syscall}
+\end{figure}
+
+Dos optimizaciones acortan este camino, cada una con sus mutantes y su medición:
+
+\begin{itemize}
+\item \textbf{\cod{SOT\_REPLY\_SYSRET}.} Una respuesta con esta etiqueta completa la syscall en una
+  sola entrada al kernel: pone la palabra~0 en \cod{rax}, avanza \cod{rip} y reanuda. Sustituye a la
+  pareja escribir registros y responder.
+\item \textbf{Página compartida del marco de fallo.} orch registra un frame
+  (\cod{SOT\_OBJ\_SET\_FAULTFRAME}); el kernel escribe allí los registros del hilo en vez de copiarlos
+  al buffer IPC. El kernel guarda solo el identificador de la capacidad y la resuelve con su época en
+  cada uso: si el frame muere, el mensaje vuelve a viajar por el buffer.
+\end{itemize}
+
+Medidas aisladas, en mediana de ticks de TSC por syscall de invitado: el camino original 1713, con
+\cod{SOT\_REPLY\_SYSRET} 1471 ($-$14\,\%) y con la página compartida 1398 ($-$18\,\%), bajo KVM. En
+una máquina física (Core Ultra~7~155H, una sola corrida) la mejora relativa fue $-$15\,\% y
+$-$20\,\%.
+
+\subsection{Planificador, cerrojo global y varias CPU}
+
+El planificador es por prioridades con colas de listos y una lista de durmientes por ticks. Todas las
+llamadas, salvo el camino rápido de portales, corren bajo un cerrojo global del kernel (BKL). Las CPU
+secundarias se levantan y atienden IPI, pero los hilos de usuario se planifican hoy en una sola CPU.
+El protocolo de BKL, IPI y acuse está modelado en TLA+ (\ruta{sotkernel/spec/BklIpi.tla}) con
+configuraciones de defecto que deben fallar, y ejercitado por una prueba de estrés SMP.
+
+\limite{El kernel arranca varias CPU, pero el sistema no ejecuta invitados en paralelo. Las cifras de
+rendimiento son de una CPU.}
+
+\subsection{Memoria y aislamiento de CPU}
+
+Cada espacio de direcciones tiene su PML4. La mitad alta es la del kernel, sin el bit de usuario, y
+se comparte entre todos los espacios. Los mapeos de usuario son W\^{}X: una página no puede ser
+escribible y ejecutable a la vez, salvo en un espacio cuyo dueño lo pidió expresamente
+(\cod{VS\_ALLOW\_WX}, para invitados que generan código). Los cambios de espacio usan PCID para no
+vaciar la TLB. Al dejar un hilo invitado, el kernel emite IBPB y rellena el RSB; el costo medido es
+de un 3,5\,\% por syscall de invitado.
+
+\subsection{Decepción en la CPU}
+
+Un programa que busca una máquina virtual pregunta primero a la CPU. El kernel controla esas
+respuestas por hilo:
+
+\begin{itemize}
+\item \textbf{CPUID.} Con \emph{CPUID faulting}, cada \cod{CPUID} del anillo~3 es una trampa. El
+  kernel contesta desde un perfil por hilo: puede ocultar el bit de hipervisor y la hoja
+  \cod{0x40000000}, y presentar la firma y la marca del procesador que declara la persona de la caja.
+\item \textbf{Reloj.} Los hilos con el flag \cod{SOT\_TCB\_VTSC} tienen \cod{RDTSC} trampeado y
+  reciben un reloj virtual que no avanza mientras trabaja el kernel. Dos \cod{RDTSC} seguidos dan 24
+  ticks; sin compensar, la trampa costaría miles.
+\end{itemize}
+
+El perfil se elige por caja, y con un criterio: una caja NT se presenta como una máquina física; una
+caja Linux admite ser un invitado KVM, porque eso es lo que dicen su \cod{/proc/cpuinfo} y su
+\cod{dmesg}. Mentir en una superficie y decir la verdad en otra es lo que delata.
+
+\subsection{Arranque}
+
+El kernel acepta dos protocolos con la misma entrada de 32 bits: PVH, que usa QEMU con
+\cod{-kernel}, y Multiboot2, que usa GRUB en UEFI. En hardware sin puerto serie escribe en el
+framebuffer.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=3.2mm]
+  \node[kern,minimum width=2.7cm] (a) {entrada 32 bits\\[-2pt]\scriptsize PVH / Multiboot2};
+  \node[kern,right=of a,minimum width=2.5cm] (b) {modo largo\\[-2pt]\scriptsize GDT, IDT, TSS};
+  \node[kern,right=of b,minimum width=2.6cm] (c) {mapa de memoria\\[-2pt]\scriptsize paginación W\^{}X};
+  \node[kern,right=of c,minimum width=2.5cm] (d) {TSC, APIC\\[-2pt]\scriptsize CPU secundarias};
+  \node[kern,right=of d,minimum width=2.4cm] (e) {tarea raíz\\[-2pt]\scriptsize untypeds + módulos};
+  \foreach \u/\v in {a/b,b/c,c/d,d/e} \draw[fl] (\u) -- (\v);
+  \node[caja,below=9mm of a,minimum width=2.7cm] (r1) {root\\[-2pt]\scriptsize parte la memoria};
+  \node[caja,right=of r1,minimum width=2.5cm] (r2) {anomaly};
+  \node[caja,right=of r2,minimum width=2.6cm] (r3) {orch\\[-2pt]\scriptsize sotFS, red, WAL};
+  \node[caja,right=of r3,minimum width=2.5cm] (r4) {procd, sto\\[-2pt]\scriptsize sotinit, sotcron};
+  \node[op,right=of r4,minimum width=2.4cm] (r5) {sotShell\\[-2pt]\scriptsize \cod{sotos>}};
+  \foreach \u/\v in {r1/r2,r2/r3,r3/r4,r4/r5} \draw[fl] (\u) -- (\v);
+  \draw[fl] (e.south) -- ++(0,-4.5mm) -| (r1.north);
+\end{tikzpicture}
+\caption{Secuencia de arranque: arriba el kernel, abajo los procesos que crea root.}
+\label{fig:arranque}
+\end{figure}
+
+\subsection{Consola de depuración y canal enmarcado}
+
+La consola serie (COM1) es un flujo de bytes que comparten todos los escritores. Una línea ahí no
+dice quién la imprimió, y una línea que falta no se distingue de una que nunca se imprimió. Por eso el
+kernel emite además, por un puerto aparte (el \emph{debugcon} de QEMU, \cod{0xE9}), un registro
+estampado por cada escritura de consola.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,every node/.style={font=\scriptsize,align=center}]
+  \def\campos{0/0.8/SOH/fondo, 0.8/1.7/seq\\8 hex/fkernel, 2.5/0.5/\textvisiblespace/fondo, 3.0/1.7/ranura\\4 hex/fkernel,
+              4.7/0.4/./fondo, 5.1/1.7/gen\\4 hex/fkernel, 6.8/0.5/\textvisiblespace/fondo, 7.3/1.4/len\\2 hex/fkernel,
+              8.7/0.8/STX/fondo, 9.5/2.6/carga\\hasta 128 bytes/fengano, 12.1/0.8/ETX/fondo, 12.9/1.5/suma\\2 hex/fkernel, 14.4/0.7/LF/fondo}
+  \foreach \x/\w/\t/\c in \campos { \draw[draw=borde,fill=\c] (\x,0) rectangle ++(\w,0.95); \node at (\x+\w/2,0.475) {\t}; }
+  \draw[decorate,decoration={brace,mirror,amplitude=4pt}] (3.0,-0.1) -- node[below=5pt]{escritor: el hilo (ranura, generación) o el kernel} (6.8,-0.1);
+\end{tikzpicture}
+\caption{Un registro del canal enmarcado. La secuencia cuenta registros de todo el arranque; un
+registro que no se pudo emitir consume igualmente su número, de modo que una pérdida es un hueco.}
+\label{fig:trama}
+\end{figure}
+
+\ruta{tools/serial-frames.py} lee el canal y clasifica un arranque como íntegro o dañado. Cuando el
+canal está íntegro y reproduce el log crudo byte a byte, las herramientas que buscan una cadena en el
+serial pueden afirmar que \emph{ningún} escritor la imprimió; con el canal dañado el veredicto sigue
+siendo «inconcluso».
+
+\limite{El canal existe solo bajo QEMU. En hardware real el puerto lee \cod{0xFF} y el canal queda
+apagado.}
+
+% =====================================================================================
+\section{Los procesos del sistema}
+
+\subsection{root}
+
+root es la tarea que el kernel arranca. Recibe toda la memoria libre como untypeds y la imagen de los
+demás programas como módulos. Hace tres cosas: parte la memoria (una parte para sus propios objetos,
+el resto en untypeds grandes para orch), crea los procesos del sistema con libsot y fabrica los
+endpoints con badge que los conectan. Crea a anomaly primero: es quien recibe los eventos de sospecha
+y tiene que existir antes de que alguien los emita.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[caja,minimum width=2.4cm] (root) at (0,2.1) {root};
+  \node[caja,minimum width=2.8cm,minimum height=11mm] (orch) at (0,0) {orch};
+  \node[caja,minimum width=2.4cm] (procd) at (-6.3,0) {procd};
+  \node[caja,minimum width=2.4cm] (anom) at (6.3,0) {anomaly};
+  \node[caja,minimum width=2.4cm] (sto) at (-4.1,-2.7) {sto};
+  \node[inv,minimum width=2.3cm] (box) at (-1.35,-2.7) {sotBoxes};
+  \node[op,minimum width=2.3cm] (sh) at (1.35,-2.7) {sotShell};
+  \node[caja,minimum width=2.4cm] (synth) at (4.1,-2.7) {net-synth};
+  \draw[fld] (root) -- (orch);
+  \draw[fld] (root.west) -| ($(procd.north)+(4mm,0)$);
+  \draw[fld] (root.east) -| ($(anom.north)+(-4mm,0)$);
+  \draw[fl] (orch) -- node[et,above=2pt]{SPAWN · FORK\\EXIT · WAIT} (procd);
+  \draw[fl] (orch) -- node[et,above=2pt]{evento\\(tipo, magnitud)} (anom);
+  \draw[fl] ($(anom.north)+(4mm,0)$) -- ++(0,2.6) -| node[et,pos=0.25]{SET\_TIER} ($(procd.north)+(-4mm,0)$);
+  \draw[fl] ($(orch.south)+(-11mm,0)$) -- node[et,left=3pt,pos=0.72]{BEGIN \dots\ COMMIT} (sto.north);
+  \draw[fl] ($(orch.south)+(11mm,0)$) -- node[et,right=3pt,pos=0.72]{tráfico desviado} (synth.north);
+  \draw[fl,engano] (box.north) -- node[et,left=1pt,pos=0.4]{fallos} ($(orch.south)+(-4mm,0)$);
+  \draw[fl,verdad] (sh.north) -- node[et,right=1pt,pos=0.4]{órdenes} ($(orch.south)+(4mm,0)$);
+\end{tikzpicture}
+\caption{Procesos y canales de IPC. Las líneas a trazos son creación; las continuas, llamadas. El
+texto de cada flecha son las operaciones del protocolo de ese endpoint.}
+\label{fig:procesos}
+\end{figure}
+
+\subsection{orch}
+
+orch tiene dos bucles. El primero atiende su endpoint de servicio, con las operaciones de la API del
+orquestador: arrancar un programa, apagar, consultar estado, y las de WAL, auditoría y anomalías. El
+segundo es el \textbf{bucle de fallos}: un único endpoint recibe las syscalls de todas las cajas, y el
+badge del mensaje (número de ranura más uno) dice cuál la hizo.
+
+La tabla de cajas tiene 16 ranuras (\cod{SOTBOX\_MAX\_SLOTS}). Cada ranura lleva un
+\cod{lucas\_state\_t} de unos 670~KB: descriptores, mapa de memoria virtual, señales, identidad de
+sesión y tier. Cada caja tiene además su propia arena del kernel, su espacio de direcciones, su hilo y
+un CNode de 16 slots con la copia del endpoint de fallos que lleva su badge.
+
+orch es un solo hilo. No hay cerrojos entre LucAs, sotFS y sotNet: se turnan en el mismo bucle. Eso
+elimina una clase entera de errores y fija un costo: una operación lenta de una caja retrasa a las
+demás.
+
+\subsection{procd}
+
+procd es la fuente de verdad de la tabla de procesos: ranura, pid sintético, padre, grupo, sesión,
+tier, funtores y máscara de pledge. orch le anuncia cada nacimiento, \cod{fork}, \cod{exec} y salida.
+procd publica los cambios en un anillo de eventos en memoria compartida que orch y anomaly leen sin
+llamadas, con un \emph{seqlock} y un cursor propio por lector. Si un lector se atrasa más de medio
+anillo recibe un evento de desbordamiento: un lector lento no frena al escritor.
+
+\subsection{Memoria compartida entre procesos}
+
+El patrón es siempre el mismo y no copia datos: se crea un frame, se deriva una capacidad de solo
+lectura (\cod{COPY} con derecho \cod{SOT\_R}) y se mapea en el otro espacio de direcciones. Así
+comparten memoria procd con orch, el compositor gráfico con sus clientes, y un padre con su hijo tras
+\cod{fork}.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Dirección virtual} & \textbf{En} & \textbf{Uso} \\
+\midrule
+\cod{0x29000000} & orch & Ventana DMA de virtio-blk \\
+\cod{0x2A000000} & orch & Ventana DMA de virtio-net (colas y buffers) \\
+\cod{0x40000000}--\cod{0x200000000} & invitado & Ventana de \cod{mmap} anónimo privado \\
+\cod{0x200000000} & invitado & Pools de memoria compartida gráfica (\cod{wl\_shm}) \\
+\cod{0x800000000}, \cod{0x900000000} & hijos de root & Tabla de procd y anillos de bytes \\
+\cod{0x6e0000000000} & orch & Página compartida del marco de fallo \\
+\bottomrule
+\end{tabular}
+\caption{Regiones de dirección fija.}
+\end{table}
+
+% =====================================================================================
+\section{LucAs: la ABI de Linux}
+
+LucAs hace que una caja parezca Linux. No es un kernel Linux ni una traducción a otro kernel: es una
+implementación de la interfaz, llamada por llamada, sobre los servicios de orch. El despacho tiene
+258 casos y 250 manejadores distintos; una prueba del repositorio recuenta ambos desde
+\ruta{src/lucas/dispatch.c} y falla si la documentación dice otra cosa.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=4mm and 5mm]
+  \node[caja,minimum width=14.6cm] (d) {\textbf{dispatch.c} \quad compuerta pledge \quad·\quad llamador actual \quad·\quad tabla número $\rightarrow$ manejador};
+  \node[caja,below=of d.south west,anchor=north west,minimum width=2.6cm] (hfs) {handlers\_fs};
+  \node[caja,right=of hfs,minimum width=2.6cm] (hmem) {handlers\_mem};
+  \node[caja,right=of hmem,minimum width=2.6cm] (hproc) {handlers\_proc};
+  \node[caja,right=of hproc,minimum width=2.6cm] (hnet) {handlers\_net};
+  \node[caja,right=of hnet,minimum width=2.2cm] (hsig) {señales\\[-2pt]timers};
+  \node[caja,below=of hfs.south west,anchor=north west,minimum width=8.3cm] (vfs) {\textbf{vfs.c} \quad resolución por prefijo más largo \quad·\quad funtor del tier};
+  \node[caja,right=of vfs,minimum width=5.8cm] (ses) {persona · sesión · \cod{cow\_overlay}};
+  \node[caja,below=of vfs.south west,anchor=north west,minimum width=2.2cm] (b1) {static\\[-2pt]\scriptsize \cod{/etc}};
+  \node[caja,right=3mm of b1,minimum width=2.2cm] (b2) {proc\\[-2pt]\scriptsize \cod{/proc}};
+  \node[caja,right=3mm of b2,minimum width=2.2cm] (b3) {union\\[-2pt]\scriptsize \cod{/usr}};
+  \node[caja,right=3mm of b3,minimum width=2.2cm] (b4) {sotfs\\[-2pt]\scriptsize \cod{/tmp}, upper};
+  \node[caja,right=3mm of b4,minimum width=2.2cm] (b5) {binstore\\[-2pt]\scriptsize ejecutables};
+  \node[caja,right=3mm of b5,minimum width=2.2cm] (b6) {pty · shm\\[-2pt]\scriptsize \cod{/dev}};
+  \draw[fl] (hfs.south) -- (hfs.south |- vfs.north);
+  \draw[fl] (d.south -| hfs) -- (hfs.north);
+  \foreach \h in {hmem,hproc,hnet,hsig} \draw[fl] (d.south -| \h) -- (\h.north);
+  \foreach \b in {b1,b2,b3} \draw[fl] (vfs.south -| \b) -- (\b.north);
+  \draw[fl] (vfs.south -| b4) -- (b4.north);
+\end{tikzpicture}
+\caption{Capas de LucAs. Toda llamada entra por el despacho; las de archivos bajan por el VFS hasta
+un \emph{backend} elegido por la ruta.}
+\label{fig:lucas}
+\end{figure}
+
+\subsection{Despacho}
+
+Antes de llamar al manejador, el despacho aplica dos pasos. Primero, la compuerta \textbf{pledge}:
+una máscara de clases de operación al estilo de OpenBSD que solo puede estrecharse; un proceso que
+prometió \cod{stdio rpath} ya no puede abrir un socket. Después fija el \emph{llamador actual}, para
+que los backends resuelvan \cod{/proc/self} y la visibilidad por sesión contra el proceso correcto.
+
+Una llamada no implementada devuelve \cod{ENOSYS} y queda anotada. El sistema no simula éxito por
+defecto: un éxito falso corrompe al programa más adelante y esconde el hueco.
+
+\subsection{Sistema de archivos virtual}
+
+Cada backend se registra con un prefijo y una tabla de operaciones. Lo que el invitado ve como un
+árbol único son varias fuentes: contenido sintético por persona (\cod{/etc}, \cod{/proc}), un
+sysroot de solo lectura, el grafo de sotFS y, sobre \cod{/usr}, una unión de una capa superior
+escribible con la base. La decisión de capas de la unión (qué capa gana, qué hace una marca de
+borrado) es una función pura probada aparte.
+
+\subsection{Memoria, procesos y señales}
+
+\cod{mmap} y \cod{brk} se resuelven contra un mapa de regiones por caja; las páginas se crean en la
+arena de la caja y se mapean con capacidades. \cod{fork} copia el espacio de direcciones de forma
+inmediata y comparte el texto de solo lectura. \cod{execve} reemplaza la imagen conservando hilo,
+CNode y pid. El cargador ELF admite binarios estáticos y dinámicos, con el enlazador de musl y con el
+de glibc.
+
+Los temporizadores y las señales se revisan en cada vuelta del bucle de orch: \cod{lucas\_timers\_tick}
+recorre las cajas, vence \cod{alarm} e \cod{itimer}, encola la señal y despierta al hilo si estaba
+aparcado en una espera.
+
+\limite{El mapeo compartido escribible entre dos procesos no existe todavía: no hay caché de páginas.
+Un segundo proceso que mapea el mismo archivo con \cod{MAP\_SHARED} y escritura recibe \cod{ENOSYS}.
+Tampoco hay \emph{copy-on-write} real en \cod{fork}.}
+
+\subsection{Personas}
+
+Una persona es la identidad de distribución que presenta una sesión: \cod{os-release}, \cod{uname},
+nombre de máquina, lista de paquetes, disposición de rutas, modelo de CPU. Hay cuatro (Alpine,
+Debian, Fedora, openSUSE) y sus listas de paquetes salen de manifiestos importados de los
+repositorios oficiales. Todos los generadores leen el mismo registro, de modo que \cod{uname},
+\cod{/proc/version} y \cod{rpm -qa} no pueden contradecirse.
+
+% =====================================================================================
+\section{Tiers y STAR}
+
+Cada caja corre en un tier. El tier selecciona un \emph{funtor}: la transformación que se aplica entre
+el estado real y lo que el invitado observa.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=22mm]
+  \node[op,minimum width=3.0cm,minimum height=14mm] (t0) {\textbf{Tier 0}\\[-1pt]\scriptsize identidad: estado real};
+  \node[caja,right=of t0,minimum width=3.0cm,minimum height=14mm] (t1) {\textbf{Tier 1}\\[-1pt]\scriptsize silenciado:\\[-3pt]\scriptsize escrituras revertidas};
+  \node[inv,right=of t1,minimum width=3.0cm,minimum height=14mm] (t2) {\textbf{Tier 2}\\[-1pt]\scriptsize aislado:\\[-3pt]\scriptsize lecturas fabricadas};
+  \draw[fl] (t0) -- node[rot,above]{puntaje $\ge$ 20} (t1);
+  \draw[fl] (t1) -- node[rot,above]{puntaje $\ge$ 40} (t2);
+  \draw[fl] (t0.north) to[bend left=18] node[rot,above]{sesión entrante por SSH · cuarentena por abuso de \cod{fork}} (t2.north);
+  \node[rot,below=3mm of t1] {No existe la transición inversa automática. Una caja marcada como confiable no se promueve.};
+\end{tikzpicture}
+\caption{Tiers. El cambio es la reasignación de un puntero en el estado de la caja: no se migra ni se
+reinicia nada, y el proceso no recibe ninguna señal de que ocurrió.}
+\label{fig:tiers}
+\end{figure}
+
+\begin{description}[leftmargin=1.8cm,style=nextline,font=\normalfont\bfseries]
+\item[Tier 0] Las llamadas tienen su efecto real. Es el tier de los programas del operador.
+\item[Tier 1] Las escrituras devuelven éxito y no ocurren.
+\item[Tier 2] Las lecturas sensibles devuelven señuelos (un \cod{/etc/passwd} fabricado, claves
+  plantadas) y las escrituras van a una capa por sesión. La red se desvía al Internet sintético.
+\end{description}
+
+\subsection{Contención de escrituras}
+
+En tier~2 la base nunca cambia. Lo que el intruso escribe queda en una capa propia de su sesión
+(\cod{cow\_overlay} y los inodos de sotFS marcados con la sesión), así que al releerlo ve lo que
+escribió; sin eso, un archivo escrito que al leerse muestra el contenido viejo delataría el engaño.
+Al desconectarse la sesión, todo lo suyo se libera.
+
+\subsection{Decisión de escalado}
+
+La decisión no la toma orch. LucAs envía eventos (escritura en ruta sensible, lectura de credenciales,
+ejecución, apertura de conexión) al proceso anomaly, que mantiene un puntaje ponderado por proceso y
+contesta el tier que corresponde. LucAs aplica la respuesta solo si sube. Que la decisión viva en otro
+proceso evita que orch se llame a sí mismo, y deja la política en un programa pequeño.
+
+sotguard es una segunda fuente de veredictos dentro de orch: un bus de eventos y un motor de reglas
+de correlación (ráfaga de escrituras, lectura de señuelo, reconocimiento seguido de exfiltración).
+Hoy observa y registra; la promoción efectiva sigue en los puntos de disparo.
+
+Una tercera señal viene de la forma del sistema de archivos: sotFS calcula una curvatura discreta
+sobre su grafo, y un cifrado masivo o una acumulación en \cod{/tmp} cambian esa curvatura de un modo
+reconocible sin mirar el contenido.
+
+% =====================================================================================
+\section{sotFS}
+
+sotFS representa el sistema de archivos como un grafo: inodos, aristas de directorio y bloques. Cada
+operación (crear, enlazar, renombrar, borrar) es una regla de reescritura del grafo que se aplica
+entera o no se aplica. Antes de aplicarse se anota en un registro de escritura anticipada (WAL).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=5mm and 9mm]
+  \node[caja,minimum width=3.6cm] (rw) {reglas de reescritura\\[-2pt]\scriptsize \cod{rewrite.c} · todo o nada};
+  \node[caja,below=of rw,minimum width=3.6cm] (g) {grafo en memoria\\[-2pt]\scriptsize inodos · aristas · bloques};
+  \node[caja,below=of g,minimum width=3.6cm] (blk) {dispositivo de bloques\\[-2pt]\scriptsize superbloque · bitmap · caché};
+  \node[caja,below=of blk,minimum width=3.6cm] (st) {almacenamiento\\[-2pt]\scriptsize RAM · virtio-blk};
+  \node[caja,right=of g,minimum width=3.4cm] (wal) {WAL\\[-2pt]\scriptsize marcos con CRC-64};
+  \node[caja,right=of wal,minimum width=3.2cm] (rep) {reproducción\\[-2pt]\scriptsize al arrancar};
+  \node[caja,left=of g,minimum width=3.0cm] (cur) {curvatura\\[-2pt]\scriptsize firmas en el grafo};
+  \draw[fl] (rw) -- (g); \draw[fl] (g) -- (blk); \draw[fl] (blk) -- (st);
+  \draw[fl] (g) -- (wal); \draw[fl] (wal) -- (rep);
+  \draw[fl] (rep.north) -- ++(0,2.5mm) -| ($(g.north)+(12mm,0)$);
+  \draw[fl] (g) -- (cur);
+  \draw[fl] (wal.south) |- (st.east);
+\end{tikzpicture}
+\caption{Capas de sotFS.}
+\label{fig:sotfs}
+\end{figure}
+
+El WAL es de solo agregado. Cada marco lleva secuencia, tipo, longitud y un CRC-64; un marco rasgado
+se detecta y la reproducción se detiene en el último válido. El mismo registro lleva, con otros
+tipos, las mutaciones de la tabla de procesos y los eventos de anomalía, que son rastro de auditoría
+y no fuente de restauración. La durabilidad real la da el driver de virtio-blk sobre
+\cod{sotfs.img}.
+
+La especificación del WAL tiene un modelo formal propio, y hay pruebas dirigidas para el marco
+rasgado, la compactación y el truncado.
+
+\limite{La liberación de los archivos de una sesión al desconectarse no se anota en el WAL como una
+unidad. Una caída a mitad de esa liberación puede dejar el grafo a medio limpiar.}
+
+% =====================================================================================
+\section{Red}
+
+\subsection{Pila y huella}
+
+sotNet es una pila propia y mínima: Ethernet, ARP, IPv4, ICMP, IPv6 básico, DHCP, DNS y TCP con una
+tabla acotada de conexiones. Su SYN-ACK reproduce las opciones, la ventana y el patrón de
+identificadores IP de un Linux real, de modo que una herramienta de huellas ve Linux. Para la salida
+real de programas de confianza (gestores de paquetes) se usa además lwIP.
+
+\subsection{Driver de virtio-net}
+
+Los drivers virtio viven en orch, en el anillo~3. Usan capacidades de puertos de E/S, frames con
+dirección física conocida (\cod{FRAME\_ADDR}) para DMA y una interrupción entregada como
+notificación.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,every node/.style={font=\scriptsize}]
+  \draw[draw=acento,fill=fkernel] (0,0) rectangle (4.6,1.4); \node[align=center] at (2.3,0.7) {descriptores\\16 bytes × 256\\{\color{gris}desde 0}};
+  \draw[draw=acento,fill=fkernel] (4.6,0) rectangle (9.2,1.4); \node[align=center] at (6.9,0.7) {anillo \emph{avail}\\flags · idx · ids\\{\color{gris}desde 4096}};
+  \draw[draw=acento,fill=fkernel] (9.2,0) rectangle (13.8,1.4); \node[align=center] at (11.5,0.7) {anillo \emph{used}\\flags · idx · (id, longitud)\\{\color{gris}desde 8192}};
+  \node[caja,minimum width=3.4cm] (dev) at (9.2,3.4) {dispositivo (QEMU)};
+  \node[caja,minimum width=3.4cm] (drv) at (9.2,-2.0) {driver (orch)};
+  \draw[fl] (6.9,1.4) -- node[et,left=3pt,align=right]{2 · toma un buffer} (dev.south west);
+  \draw[fl] (dev.south east) -- node[et,right=3pt,align=left]{3 · escribe la trama\\y después avanza idx} (11.5,1.4);
+  \draw[fl] (drv.north west) -- node[et,left=3pt,align=right]{1 · publica los buffers\\5 · devuelve el buffer} (6.9,0);
+  \draw[fl] (11.5,0) -- node[et,right=3pt,align=left]{4 · lee (id, longitud)\\en orden de llegada} (drv.north east);
+\end{tikzpicture}
+\caption{Cola de recepción de virtio-net (formato heredado, 256 entradas, tres páginas contiguas) y
+el ciclo de un buffer.}
+\label{fig:vring}
+\end{figure}
+
+La recepción consume el anillo \emph{used} (\ruta{include/sotfs/virtio\_ring.h}): el dispositivo
+escribe ahí qué buffer llenó y con cuántos bytes, y avanza el índice solo cuando la trama está entera.
+El driver entrega las tramas en ese orden y devuelve cada buffer al anillo \emph{avail}. El índice
+del dispositivo no es de confianza: una entrada que nombra un buffer inexistente o una longitud mayor
+que el buffer se descarta y se cuenta.
+
+Hasta este corte, la recepción buscaba tramas recorriendo los buffers en busca de un tipo Ethernet
+distinto de cero, una solución provisional de cuando la cola tenía una sola página. Ese recorrido no
+podía conocer el orden de llegada ni la longitud, y podía leer un buffer que el dispositivo todavía
+estaba escribiendo. La aritmética del anillo es ahora un módulo puro con una prueba de host contra un
+modelo de dispositivo (orden, longitudes y reciclado a través del desborde de los índices de 16 bits,
+y entradas forjadas), con su mutante.
+
+\subsection{Internet sintético}
+
+En tier~2 una conexión saliente no llega a la red. sotNet la desvía por IPC a net-synth, que contesta
+según el destino: un apretón TLS~1.3 real, un servidor SSH-2 con intercambio de claves real, o
+respuestas HTTP por ruta. Las consultas DNS de nombres señuelo resuelven a ese servidor. El intruso
+ve un servicio que responde; nada sale de la máquina.
+
+Hacia adentro, el servicio SSH es lo que el intruso encuentra primero. Su huella de servidor coincide
+con la de OpenSSH~9.7, y una prueba lo compara exactamente.
+
+% =====================================================================================
+\section{daVE: la ABI de Windows NT}
+
+daVE ejecuta binarios PE en la misma ranura de sotBox que usa LucAs. La diferencia es la ABI:
+convención de llamada de Microsoft, sin \cod{argv} ni vector auxiliar, y despacho a una tabla de
+servicios \cod{Nt*} con los números de syscall de una compilación concreta de Windows.
+
+daVE no incluye las DLL de Windows. Sintetiza un \cod{ntdll.dll} con la superficie nativa y sus
+exportaciones; un programa que solo importa de ntdll corre, y uno que pide una DLL que no existe se
+detiene diciendo qué pidió.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l X@{}}
+\toprule
+\textbf{Módulo} & \textbf{Contenido} \\
+\midrule
+\ruta{dave/pe} & Cargador PE: validación de un archivo hostil, relocalizaciones, importaciones, metadatos de .NET \\
+\ruta{dave/vm} & Memoria: árbol de regiones (VAD), plan de mapeo y su ejecución sobre el kernel \\
+\ruta{dave/nt} & La superficie \cod{Nt*}: memoria virtual, secciones, objetos y espacio de nombres, sincronización, hilos, procesos, archivos, registro, excepciones, tokens, ventanas \\
+\ruta{dave/handle}, \ruta{dave/fs}, \ruta{dave/reg} & Tabla de handles, almacén de archivos, registro \\
+\ruta{dave/telemetry} & Procedencia (sujeto, objeto, capacidad) y detección de inyección \\
+\ruta{dave/deception} & Políticas de respuesta a comprobaciones anti-máquina-virtual \\
+\bottomrule
+\end{tabularx}
+\caption{Estructura de daVE.}
+\end{table}
+
+La cobertura se mide con un oráculo: la suite de pruebas de \cod{ntdll} de Wine corre sobre daVE, y
+el gate exige a la vez un tope de fallos y un piso de llamadas ejecutadas. El piso existe porque una
+suite que se corta pronto también tiene pocos fallos.
+
+Los modelos de memoria (VAD, plan de mapeo), esperas y exportaciones PE tienen especificación formal
+propia en la documentación del proyecto.
+
+% =====================================================================================
+\section{STO: objetos transaccionales}
+
+sto es un servidor de transacciones con control de concurrencia optimista. Un cliente abre una
+transacción, declara qué objetos lee y cuáles escribe, y confirma. La confirmación falla si otra
+transacción confirmó antes sobre un objeto que esta leyó. No hay cerrojos.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[caja,minimum width=2.2cm] (free) at (0,0) {FREE};
+  \node[caja,minimum width=2.4cm] (act) at (4.8,0) {ACTIVE};
+  \node[op,minimum width=2.6cm] (com) at (10.6,0) {COMMITTED};
+  \node[inv,minimum width=2.4cm] (ab) at (4.8,-2.3) {ABORTED};
+  \draw[fl] (free) -- node[et,above=2pt]{BEGIN} (act);
+  \draw[fl] (act) -- node[et,above=2pt]{COMMIT\\sin conflicto} (com);
+  \draw[fl] (act) -- node[et,right=3pt]{ROLLBACK\\o conflicto al confirmar} (ab);
+  \draw[fl] ($(act.north)+(-4mm,0)$) to[out=110,in=70,looseness=6] node[et,above=1pt]{READ · WRITE · PUT} ($(act.north)+(4mm,0)$);
+  \draw[fld] (com.north) -- ++(0,1.9) -| node[et,pos=0.25]{la ranura se recicla} (free.north);
+  \draw[fld] (ab.west) -| (free.south);
+\end{tikzpicture}
+\caption{Fases de una transacción STO.}
+\label{fig:sto}
+\end{figure}
+
+La identidad del dueño no es un campo del mensaje: es el badge del endpoint de la sesión. Un cliente
+solo puede operar sobre transacciones abiertas con su badge, y eso lo garantiza el kernel.
+
+La versión~4 añadió un plano de datos: objetos de cuatro palabras cuyas escrituras quedan en etapa
+dentro de la transacción y se instalan todas o ninguna al confirmar, un historial, y \cod{UNDO}, que
+compara la versión antes de restaurar la imagen anterior. Lo usa el motor de configuración del plano
+de gestión. El protocolo está modelado en TLA+ (\ruta{formal/tla/STO.tla}, \ruta{STOData.tla}) con
+configuraciones de defecto.
+
+\limite{Las capacidades «envueltas» por una transacción son hoy identificadores que valida el
+servidor, no capacidades del kernel derivadas: la revocación es lógica.}
+
+% =====================================================================================
+\section{Observabilidad y plano de gestión}
+
+\subsection{Dentro del invitado}
+
+\begin{itemize}
+\item \textbf{sottrace} registra cada syscall y evento en anillos por caja y uno del sistema, con una
+  cadena de integridad que detecta alteración, reordenamiento y pérdida. Tiene dos salidas: el monitor
+  \cod{watch} de la consola del operador y un puerto serie de auditoría.
+\item \textbf{Puertos serie.} COM1 lleva la consola; COM2, la auditoría en vivo; COM3, el flujo
+  completo de eventos. El canal enmarcado (sección 3.9) acompaña a COM1.
+\item \textbf{sotShell y sotctl} consultan el estado real: cajas, tiers, recursos, anomalías.
+\end{itemize}
+
+\subsection{En el host}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=6mm and 10mm]
+  \node[inv,minimum width=2.8cm] (q1) {QEMU · señuelo 1};
+  \node[inv,below=3mm of q1,minimum width=2.8cm] (q2) {QEMU · señuelo 2};
+  \node[inv,below=3mm of q2,minimum width=2.8cm] (q3) {QEMU · señuelo 3};
+  \node[op,right=22mm of q2,minimum width=3.2cm,minimum height=16mm] (d) {\textbf{sothostd}\\[-1pt]\scriptsize instancias · auditoría\\[-3pt]\scriptsize transacciones};
+  \node[op,right=18mm of d,yshift=9mm,minimum width=3.0cm] (web) {panel web\\[-2pt]\scriptsize mTLS · roles};
+  \node[op,right=18mm of d,yshift=-9mm,minimum width=3.0cm] (siem) {SIEM\\[-2pt]\scriptsize OCSF · reglas Sigma};
+  \foreach \q in {q1,q2,q3} \draw[fl] (\q.east) -- (d.west);
+  \node[rot] at ($(q3.east)!0.5!(d.west)+(0,-13mm)$) {telemetría · canal de control · QMP};
+  \draw[fl] (d) -- (web); \draw[fl] (d) -- (siem);
+\end{tikzpicture}
+\caption{Plano de gestión. Un daemon por host administra varias instancias.}
+\label{fig:gestion}
+\end{figure}
+
+sothostd (Rust) lanza instancias desde plantillas, cada una con su QEMU, su dirección MAC, sus puertos
+y su carpeta. Habla con cada invitado por un canal de control cuyo protocolo está implementado tres
+veces (C, Rust, Python) contra los mismos vectores. Ingiere la telemetría, la normaliza a OCSF y la
+exporta a un SIEM. Los cambios de configuración son transacciones con plazo y deshacer sobre sto.
+
+El panel exige TLS~1.3 con certificado de cliente y aplica tres roles. Una guarda de memoria se niega
+a arrancar una instancia que no cabe: cada invitado necesita 4~GiB, de modo que en una máquina de
+15~GiB caben tres.
+
+\limite{El panel es de un solo host. La superficie del plano de gestión no tuvo una revisión
+adversarial independiente; el documento del proyecto la deja como pendiente.}
+
+% =====================================================================================
+\section{Verificación y validación}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l l X@{}}
+\toprule
+\textbf{Capa} & \textbf{Cómo se corre} & \textbf{Qué acredita} \\
+\midrule
+Spec ejecutable del kernel & \cod{just test-sotkernel} & El C y la especificación de arenas y capacidades coinciden paso a paso; cuatro variantes rotas se detectan \\
+CBMC & \cod{just test-sotkernel-cbmc} & Paso inductivo acotado y validación de registros (L1) \\
+Arranque del kernel & \cod{just test-sotkernel-boot} & Unas 60 comprobaciones en QEMU, con kernels rotos que deben morir, y arranque UEFI leído de la pantalla \\
+TLA+ & \cod{just verify*} & STO, ciclo de vida de capacidades de respuesta, protocolo BKL/IPI; cada modelo con una configuración que debe fallar \\
+Batería de host & \cod{just test} & 56 suites: módulos puros compilados para el host con ASan y UBSan, herramientas y contratos del repositorio \\
+Gates de arranque & \cod{just gate-*} & Escenarios completos en QEMU: SSH, paquetes, red, gráficos, persistencia \\
+Oráculos & gVisor, Wine & Suites de terceros corridas contra LucAs y daVE \\
+\bottomrule
+\end{tabularx}
+\caption{Capas de validación.}
+\end{table}
+
+Tres reglas del proyecto condicionan cómo se lee un resultado:
+
+\begin{itemize}
+\item Un gate distingue \textbf{PASS}, \textbf{FAIL} e \textbf{INCONCLUSIVE}. No poder evaluar no es
+  aprobar.
+\item Un resultado vale para el commit, la configuración y la fecha en que se obtuvo. Las imágenes
+  llevan un sello con el commit que las produjo.
+\item Los modelos formales cubren protocolos y módulos concretos. No hay una prueba de extremo a
+  extremo del sistema, y los modelos de Isabelle heredados de la etapa seL4 no se han rehecho sobre
+  sotKernel.
+\end{itemize}
+
+% =====================================================================================
+\section{Mapa del repositorio}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l X@{}}
+\toprule
+\textbf{Ruta} & \textbf{Contenido} \\
+\midrule
+\ruta{sotkernel/} & El kernel, su runtime, sus cabeceras, su especificación y sus pruebas \\
+\ruta{src/} & Procesos y bibliotecas del sistema; \ruta{src/test} contiene programas invitados y pruebas unitarias \\
+\ruta{dave/}, \ruta{persona/} & La personalidad NT y el catálogo de personas \\
+\ruta{include/} & Interfaces compartidas entre componentes \\
+\ruta{host/} & Daemon del host, plantillas de flota, reglas e inteligencia para el SIEM \\
+\ruta{formal/} & Modelos TLA+ e Isabelle \\
+\ruta{tests/host/} & Pruebas de host en Python que compilan y ejercitan módulos puros \\
+\ruta{tools/}, \ruta{scripts/} & Gates, herramientas de evidencia, build y demo \\
+\ruta{docs/} & Estado, decisiones, evidencia, publicaciones y este documento \\
+\ruta{sotOs/} & Bóveda de notas por componente y referencia de código \\
+\bottomrule
+\end{tabularx}
+\caption{Árbol de primer nivel. \cod{just repo-check} exige que todo archivo tenga una clasificación.}
+\end{table}
+
+% =====================================================================================
+\appendix
+\section{Auditoría del corte 2026-12-19}
+
+Este apéndice registra lo que se revisó y cambió al preparar el documento.
+
+\subsection{Defectos encontrados y corregidos}
+
+\begin{description}[leftmargin=0.6cm,style=nextline,font=\normalfont\bfseries]
+\item[Temporizadores que no vencían en la mitad de las cajas.]
+  Ocho archivos de LucAs llevaban una copia de respaldo de \cod{SOTBOX\_MAX\_SLOTS} con el valor 8; el
+  valor real pasó a 16. En siete la copia era código muerto. En \ruta{src/lucas/signals.c} estaba
+  \emph{antes} de la inclusión de la cabecera real, así que \cod{lucas\_timers\_tick} recorría 8 de las
+  16 ranuras: \cod{alarm}, \cod{setitimer} y los temporizadores de CPU no disparaban para un proceso
+  en las ranuras 8 a 15. Se eliminaron las ocho copias y el gate de orden ahora rechaza cualquier
+  segunda definición.
+\item[Recepción de red por recorrido de buffers.]
+  Descrito en la sección de red. Reemplazado por el consumo del anillo \emph{used}, con módulo puro,
+  prueba de host y mutante. El driver rechaza además una cola cuyo tamaño no cabe en las páginas
+  mapeadas, cosa que antes no comprobaba en ninguna de las dos colas.
+\item[\cod{just repo-check} en rojo.]
+  El inventario no conocía los árboles \ruta{sotkernel/}, \ruta{dave/}, \ruta{host/}, \ruta{persona/},
+  \ruta{probes/} ni la bóveda: 790 archivos sin clasificar. Se añadieron las reglas.
+\item[\cod{just tidy} en rojo por tres causas ajenas al código.]
+  Contaba la palabra española «TODO» como marcador (62 contra una línea base de 21); tomaba el final
+  de una ruta más larga por una referencia a un documento inexistente; y trataba las rutas antiguas
+  de los registros históricos como referencias vivas. Su autoprueba restauraba archivos con
+  \cod{git checkout}, lo que le impedía correr sobre un árbol con trabajo sin confirmar.
+\item[La demo SSH autónoma nunca se declaraba lista.]
+  \ruta{tools/demo-ssh-evidence.py} esperaba en el serial la línea «\cod{busybox sh -i}»; orch pasó
+  a imprimir lo que realmente lanza («\cod{busybox ash -i}» o «\cod{glibc bash -i}»). El cliente tenía
+  el prompt y la herramienta agotaba su plazo: \cod{just demo-ssh} terminaba en INCONCLUSIVE sin
+  enviar un solo comando. La prueba de host fijaba el texto viejo, así que pasaba. Ahora construye la
+  línea a partir de la cadena de formato de orch.
+\end{description}
+
+\subsection{Comprobaciones hechas sobre este corte}
+
+\begin{itemize}
+\item Compilación completa del árbol (\cod{just build}): correcta.
+\item Batería de host (\cod{just test}): 56 de 56 suites, incluida la nueva del anillo de recepción.
+\item \cod{just tidy}, su autoprueba (8 de 8 direcciones de fallo provocadas) y \cod{just repo-check}: en verde.
+\item Arranque bajo QEMU/KVM con una sesión SSH real (\cod{just demo-ssh}): intercambio de claves
+  híbrido, autenticación, intérprete en tier~2, lectura del \cod{/etc/passwd} señuelo y escritura
+  contenida. Resultado PASS, sin fallos de capacidad en el serial. Es la comprobación de extremo a
+  extremo del driver de red nuevo.
+\end{itemize}
+
+No se repitieron en este corte los gates largos (oráculos de gVisor y Wine, campañas de resistencia,
+CBMC) ni las pruebas en hardware físico.
+
+\subsection{Estado de los marcadores TODO}
+
+De los marcadores propios, tres estaban obsoletos y se retiraron o reescribieron: el de la cola de
+recepción de virtio-net (hecho en este corte), el del contenido de \cod{STAGE} en sto (resuelto por
+\cod{PUT} en la versión~4) y la referencia a un TODO inexistente en el backend de memoria compartida.
+Quedan ocho, todos con la forma \cod{TODO(etiqueta):} que el gate cuenta:
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l X@{}}
+\toprule
+\textbf{Etiqueta y sitio} & \textbf{Qué falta} \\
+\midrule
+\cod{mmap-shared} · \ruta{handlers\_mem.c} & Caché de páginas para \cod{MAP\_SHARED} escribible entre procesos \\
+\cod{sotfs-session} · \ruta{backends\_sotfs.c} & Anotar en el WAL la liberación de una sesión como una unidad \\
+\cod{apk-fs} · \ruta{backends\_sotfs.c} & Un evento propio para la creación contenida; hoy se muestra como escritura denegada \\
+\cod{procd-parent} · \ruta{procd\_client.c} & Decidir si sotShell tiene entrada en la tabla de procesos \\
+\cod{lucas} (3) · \ruta{src/sto} & Capacidades del kernel para las capacidades envueltas, su invocación y su revocación \\
+\cod{bench} · \ruta{bench\_common.h} & Correr los bancos de pruebas en hardware físico \\
+\bottomrule
+\end{tabularx}
+\caption{Marcadores abiertos.}
+\end{table}
+
+\subsection{Pendientes que este corte no cierra}
+
+\begin{itemize}
+\item \textbf{M-BLK.} La causa del \emph{timeout} histórico de escritura en virtio-blk. El driver
+  ahora anota vueltas y salto máximo entre muestras, que distinguen un dispositivo lento de un
+  invitado sin CPU, pero falta la reproducción que discrimine.
+\item \textbf{M-FULL.} El fallo histórico de arranque con la batería completa. Requiere una campaña
+  de arranques independientes.
+\item \textbf{M-TAGS.} Qué etiquetas se publican; es decisión del propietario.
+\end{itemize}
+
+\end{document}

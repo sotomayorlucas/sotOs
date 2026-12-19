@@ -203,6 +203,7 @@ kmain(uint64_t start_info)
 	uint32_t proto = boot_proto;
 
 	serial_init();
+	frame_init();
 	kprintf("sotkernel F1 x86_64\n");
 	if (memmap_parse(start_info, proto))
 		panic("no usable boot memory map (PVH hvm_start_info or Multiboot2)");

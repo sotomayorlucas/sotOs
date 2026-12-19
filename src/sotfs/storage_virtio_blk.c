@@ -450,29 +450,42 @@ static int blk_wait_used(volatile uint8_t *status_p, const char *op, uint64_t se
                              6 + (uintptr_t)g_queue_size * 2 + 4095) & ~(uintptr_t)4095;
     volatile uint16_t *used = (volatile uint16_t *)((uintptr_t)g_queue_vbase + used_offset);
     uint64_t spin = 0, t0 = blk_rdtsc();
+    /* M-BLK · que distingue una espera larga de otra.  El tiempo se mide con el
+     * TSC, que sigue corriendo aunque ESTE invitado no corra: una espera de 7000
+     * Mciclos puede ser el dispositivo tardando (el bucle giro todo ese tiempo) o
+     * la maquina virtual sin CPU (el bucle casi no giro, y el tiempo aparecio de
+     * golpe entre dos muestras).  Las vueltas y el salto mas largo entre dos
+     * muestras seguidas van en las lineas de abajo: con solo los Mciclos las dos
+     * cosas se leian igual. */
+    uint64_t last = t0, max_gap = 0;
     int warned = 0;
     while (used[1] == g_last_used) {
         if ((++spin & 0xFFFu) == 0) {
             io_out16(0x10, 0);   /* re-notify: el VM-exit deja correr al iothread */
             if (t0) {
-                uint64_t dt = blk_rdtsc() - t0;
+                uint64_t now = blk_rdtsc(), dt = now - t0;
+                if (now - last > max_gap) max_gap = now - last;
+                last = now;
                 if (!warned && dt > BLK_BUDGET_CYCLES) {
                     warned = 1;
                     if (s_blk_slow_budget > 0) {
                         s_blk_slow_budget--;
                         printf("[virtio-blk] %s sector %lu lento · paso el presupuesto de"
-                               " %llu Mciclos · sigo esperando\n",
+                               " %llu Mciclos · sigo esperando · vueltas=%llu salto_max=%llu Mciclos\n",
                                op, (unsigned long)sector,
-                               (unsigned long long)(BLK_BUDGET_CYCLES / 1000000ULL));
+                               (unsigned long long)(BLK_BUDGET_CYCLES / 1000000ULL),
+                               (unsigned long long)spin, (unsigned long long)(max_gap / 1000000ULL));
                     }
                 }
                 if (dt > BLK_HARD_CYCLES) {
                     printf("[virtio-blk] %s sector %lu COLGADO · status=%u used=%u"
-                           " expected=%u despues de %llu Mciclos · queue disabled\n",
+                           " expected=%u despues de %llu Mciclos · vueltas=%llu salto_max=%llu Mciclos"
+                           " · queue disabled\n",
                            op, (unsigned long)sector,
                            (unsigned)*status_p, (unsigned)used[1],
                            (unsigned)(uint16_t)(g_last_used + 1),
-                           (unsigned long long)(dt / 1000000ULL));
+                           (unsigned long long)(dt / 1000000ULL),
+                           (unsigned long long)spin, (unsigned long long)(max_gap / 1000000ULL));
                     /* Keep outstanding DMA storage untouched.  A later caller
                      * must not overwrite a request the device still owns. */
                     g_virtio_inited = 0;
@@ -498,12 +511,25 @@ static int blk_wait_used(volatile uint8_t *status_p, const char *op, uint64_t se
         return -1;
     }
     g_last_used = expected;
+    /* M-BLK · el tiempo se mira TAMBIEN al salir.  Las muestras de arriba se toman cada 4096 vueltas: si el invitado
+     * estuvo detenido y al volver la peticion ya estaba completa, el bucle sale sin haber tomado ninguna y una espera
+     * de segundos no dejaba linea.  Medido con tools/blk-wait-repro.py: deteniendo QEMU 3 s una y otra vez, 3 de 4
+     * arranques no informaron nada.  Era justo el caso que `salto_max` existe para reconocer. */
+    uint64_t end = t0 ? blk_rdtsc() : 0;
+#ifndef MUT_BLK_NO_EXIT_SAMPLE
+    if (t0 && !warned && end - t0 > BLK_BUDGET_CYCLES && s_blk_slow_budget > 0) {
+        s_blk_slow_budget--;
+        warned = 1;
+    }
+#endif
     if (warned) {
         /* La linea que contesta la pregunta: cruzo el presupuesto y aun asi
          * completo. Con el codigo viejo esto era una escritura perdida. */
-        printf("[virtio-blk] %s sector %lu completo igual · %llu Mciclos\n",
+        if (end - last > max_gap) max_gap = end - last;
+        printf("[virtio-blk] %s sector %lu completo igual · %llu Mciclos · vueltas=%llu salto_max=%llu Mciclos\n",
                op, (unsigned long)sector,
-               (unsigned long long)((blk_rdtsc() - t0) / 1000000ULL));
+               (unsigned long long)((end - t0) / 1000000ULL),
+               (unsigned long long)spin, (unsigned long long)(max_gap / 1000000ULL));
     }
     return 0;
 }

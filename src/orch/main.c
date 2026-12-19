@@ -7017,8 +7017,8 @@ int main(int argc, char *argv[]) {
                                     /* PR 6 carry-over · sotShell-nested
                                      * SPAWN should pass sotShell's procd slot
                                      * as the parent, but sotShell's slot is
-                                     * not yet tracked in orch (TODO PR 8 ·
-                                     * clone path adds the wiring).  Pass 0
+                                     * not tracked: it has none (see
+                                     * TODO(procd-parent) in procd_client.c).  Pass 0
                                      * for now so the new sotbox parents to
                                      * init; procd treats 0 as "no parent". */
                                     int pd_rc = orch_procd_spawn(
@@ -7026,7 +7026,7 @@ int main(int argc, char *argv[]) {
                                         (int)s_msg.argc, s_argv,
                                         (proc_tier_t)s_msg.initial_tier,
                                         pledge_effective(s_msg.pledge),  /* 0 means PLEDGE_ALL */
-                                        /* caller_slot · 0 = init (TODO PR 8) */ 0,
+                                        /* caller_slot · 0 = init */ 0,
                                         s_spawn_comm,
                                         &procd_slot, &procd_synthetic_pid);
                                     if (pd_rc < 0) {

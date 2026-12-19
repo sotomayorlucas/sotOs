@@ -25,6 +25,7 @@
     "sotcrt": "src/lib/sotcrt",
     "sotlibc": "src/lib/sotlibc",
     "sotos": "src/lib/sotos",
+    "lwip": "src/lib/lwip-port",
     "vdso": "src/lib/vdso"
   },
   "imported_trees": {
@@ -73,7 +74,16 @@
     "easy-settings.cmake": "build",
     "justfile": "build",
     "bootstrap.sh": "build",
-    "demo.sh": "host-tool"
+    "demo.sh": "host-tool",
+    "sotOS-demo-reel.mp4": "document-asset"
+  },
+  "root_trees": {
+    "sotkernel": "kernel",
+    "dave": "component",
+    "persona": "component",
+    "host": "host-service",
+    "probes": "guest-source",
+    "sotOs": "documentation"
   },
   "managed_roots": {
     ".git": "git-metadata",
@@ -106,6 +116,12 @@
     "conf",
     "ports",
     "vendor",
-    "bench"
+    "bench",
+    "sotkernel",
+    "dave",
+    "persona",
+    "host",
+    "probes",
+    "sotOs"
   ]
 }

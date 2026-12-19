@@ -16,6 +16,48 @@ ABI compatibility.
   only to compare behaviour while the migration is verified; its last images are in `build-sel4-archive/`.
 - User space still speaks the seL4 API through `sotkernel/compat` (real libsel4/seL4_libs headers); removing that dependency is the next step.
 - `tools/fs-gate.sh` counts faults only up to its persistence marker (what follows is a race with the demos).
+- **M-SERIAL · framed console channel.** The kernel also emits every console write as a stamped record (sequence, writer thread,
+  length, checksum) on QEMU's debugcon; `tools/serial-frames.py` reads it and `tools/serial-absent.py` uses it when it is intact and
+  reproduces the serial log. sotcrt/sotlibc `printf`, the LucAs guest-line flush and the runtime's `writev` now write a line per call
+  instead of a character per call. Gates run through the common runner record `frames.log`; `tools/run/with-frames.sh` records it
+  for the rest. See `docs/evidence/serial-framing-2026-12-18.md` for what it does not cover.
+- `bootstrap.sh` installs what a clean machine was missing to build and run `just test` (`clang`, `xxd`, `strace`, `cargo`,
+  `python3-jsonschema`) and fetches sothostd's locked crates; `just doctor` checks `clang` and `xxd`.
+- Host suites that had drifted from the code they test pass again (`test-wait4-reap`, `test-mmap-watermark`, `test-entropy-unit`,
+  `test-gate-runtime`, `test-gate-markers`, `test-doc-syscall-count`).
+- **virtio-net receives through the used ring.** The driver no longer scans its buffers for a non-zero ethertype: it takes
+  used entries in the order the device completed them, with the length the device reported, and recycles each buffer
+  (`include/sotfs/virtio_ring.h`, a pure module; `just test-virtio-net-rx-ring` runs it against a device model, with a mutant).
+  A queue whose size does not fit the three mapped pages is refused, for RX and TX.
+- `tools/tidy-gate.sh` counts a marker only in the form `TODO(tag):` / `FIXME:` (the Spanish word "TODO" was being counted:
+  62 against a baseline of 21), ignores historical path records, and requires `SOTBOX_MAX_SLOTS` to be defined once. Its self
+  test restores from copies instead of `git checkout`, so it runs on a tree with uncommitted work. Baseline: 8 markers.
+- `tools/repo/inventory.py` classifies `sotkernel/`, `dave/`, `persona/`, `host/`, `probes/`, the vault and `src/lwip`
+  (`just repo-check` had 790 unclassified files).
+- `docs/architecture/sotos-arquitectura.tex` (+ PDF): the architecture of the whole system, with diagrams.
+- sotFS counts the blocks nobody owns bit by bit (`sotfs_blk_audit_*`) and the boot line `post-init … orphaned=` names the first
+  ones; it was a subtraction of two counts. Nothing is freed yet: `docs/architecture/05-sotfs-bloques-huerfanos.md` says why.
+- Designs for the open structural work, each in steps with a machine-checkable criterion: the hypervisor inside sotOs
+  (`sotkernel/docs/vm-integration-design.md`), user threads on several CPUs (`sotkernel/docs/smp-design.md`), writable
+  `MAP_SHARED` across processes (`docs/architecture/04-mmap-compartido.md`). `docs/architecture/00-overview.md` and
+  `sotkernel/docs/roadmap.md` describe the tree as it is.
+- Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
+
+### Fixed
+- **sotHyper · a guest could read the monitor's memory through the local APIC window.** `lapic_read` indexed a 0x400-byte
+  register array with any offset of the 4 KiB page, so a read at `0xFEE00400`..`0xFEE00FFC` returned what follows the array in
+  the VMM. It reads zero now. `just test-vmm-apic-unit` (880 checks on priority, TPR, the timer, edge and level pins; the
+  unbounded read is its mutant) is the first host test of the device model.
+- **virtio-blk · a request that was slow because the guest was stopped left no line.** The wait loop sampled the clock only
+  every 4096 turns; a request already complete when the guest resumed left the loop unsampled. The time is now read on the way
+  out too. Found with `tools/blk-wait-repro.py` (`just blk-wait-repro`), which provokes a slow device and a stopped guest and
+  checks the driver's line tells them apart: 24 of 24 and 11 of 11 (`docs/evidence/blk-wait-2026-12-19.md`). M-BLK stays open.
+- **Timers never fired for half the boxes.** A stale fallback `#define SOTBOX_MAX_SLOTS 8` sat above the include of the real
+  header (16) in `src/lucas/signals.c`, so `lucas_timers_tick` walked 8 of the 16 slots: `alarm()`, `setitimer()` and the
+  CPU-time timers did nothing for a process in slots 8..15. The eight fallback copies are gone.
+- `just demo-ssh` (standalone) could never become ready: its evidence tool waited for the line `busybox sh -i` that orch no
+  longer prints (`busybox ash -i` / `glibc bash -i`). The host test pinned the old text; it now builds the line from orch's
+  format string.
 
 Phases referenced below:
 

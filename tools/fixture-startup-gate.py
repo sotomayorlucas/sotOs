@@ -15,7 +15,10 @@ import subprocess
 import tempfile
 import time
 
+import os
+
 ROOT = Path(__file__).resolve().parents[1]
+OPERATOR_PASSWORD = os.environ.get("SOTOS_OP_PW", "sotdeception")  # as the other gates
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--pairs", type=int, default=12)
 parser.add_argument("--out", type=Path, default=ROOT / "evidence/maintenance-fixtures")
@@ -60,18 +63,33 @@ with serial.open("wb") as output:
         raise RuntimeError("serial file temporarily unavailable after 20 reads")
 
     def wait_prompt(start, seconds):
+        # The operator boot opens on the deception session setup (login, then a
+        # wizard whose every step advances with Enter; dave/deception/console.c).
+        # The banner "sotOs operator console" is printed BEFORE it, so waiting
+        # for the banner and typing put the first command into the password
+        # field.  Log in, walk the wizard, and only then report the prompt.
         deadline = time.monotonic() + seconds
+        logged_in, last_enter = False, 0.0
         while time.monotonic() < deadline:
             chunk = raw_bytes()[start:]
-            # The non-newline prompt may remain in libc's stdio buffer while
-            # readline polls raw UART. The newline-terminated banner proves
-            # selection of the operator console even before its first input.
-            if b"sotOs operator console" in chunk:
+            if b"Wrong password" in chunk:
+                raise RuntimeError("operator login rejected (set SOTOS_OP_PW)")
+            if not logged_in:
+                if b"deception session setup" in chunk:
+                    time.sleep(1)
+                    vm.stdin.write(OPERATOR_PASSWORD.encode() + b"\r")
+                    vm.stdin.flush()
+                    logged_in, last_enter = True, time.monotonic()
+            elif re.search(rb"sotos:/[^ \r\n]*[#>] ", chunk[chunk.index(b"deception session setup"):]):
                 return chunk
+            elif time.monotonic() - last_enter >= 2:
+                vm.stdin.write(b"\r")
+                vm.stdin.flush()
+                last_enter = time.monotonic()
             if vm.poll() is not None:
                 raise RuntimeError("QEMU exited before the operator prompt")
             time.sleep(0.2)
-        raise TimeoutError("operator prompt not observed")
+        raise TimeoutError("operator prompt not observed" if logged_in else "operator login never showed")
 
     def send(line):
         for value in (line + "\n").encode():

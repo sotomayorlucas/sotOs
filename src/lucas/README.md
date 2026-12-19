@@ -13,12 +13,10 @@ syscalls ago and had not been touched since.
 
 ## What it is now
 
-- **205 dispatch cases → 194 distinct handlers** (`dispatch.c`). The cardinal
-  rule is that a real Linux almost never answers `ENOSYS` for a common call, so
-  the supervisor closes gaps aggressively. Twelve syscalls stay unhandled on
-  purpose — `waitid`, `recvmmsg`, the `timerfd`/`signalfd`/`inotify` families
-  and three `rt_sig*` calls — because libc falls back cleanly and an inert
-  timerfd or inotify fd risks hanging a guest poll loop. That list is the one
+- **258 dispatch cases → 250 distinct handlers** (`dispatch.c`; `just
+  test-doc-syscall-count` recounts this). The cardinal rule is that a real Linux
+  almost never answers `ENOSYS` for a common call, so the supervisor closes gaps
+  aggressively. The few syscalls that stay unhandled on purpose are the ones
   `tools/abi-gate.sh` allows; anything else reaching the ENOSYS stub fails the
   gate.
 - **A VFS with 11 backend vtables over 12 mounts** (`vfs.c`), resolved by

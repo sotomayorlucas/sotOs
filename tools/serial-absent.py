@@ -49,6 +49,16 @@ endurance log, 'exited code=139' matched a line holding 'exited code=1' and
 another 5,700 lines later starting '39' -- not a tear, a coincidence.  Override
 with SOTOS_TEAR_WINDOW when a log's writers are slower than these.
 
+THE FRAMED CHANNEL.  Since M-SERIAL the kernel also records every console
+write as a stamped record (tools/serial-frames.py), and the gate runner keeps
+that file as `frames.log` beside the serial log.  When it is there, INTACT, and
+reproduces this log byte for byte, the question has an exact answer: each
+writer's lines are rebuilt from its own records, so a tear cannot hide anything.
+Then -- and only then -- an INCONCLUSIVE here is settled as ABSENT or PRESENT,
+and an ABSENT is double-checked.  A damaged, empty or foreign frames file
+changes nothing: the verdict stays what the raw log supports.  Point at another
+file with SOTOS_FRAMES; SOTOS_FRAMES=none ignores it.
+
   serial-absent.py LOG NEEDLE [NEEDLE...]
 
 Needles are LITERAL strings, not regexes -- the split reasoning is only sound
@@ -88,6 +98,35 @@ def classify(lines, needle, window=TEAR_WINDOW):
     return ABSENT, 'no line holds it; no tear within %d lines could carry it' % window
 
 
+def framed_lines(path, raw):
+    """Per-writer text from the framed channel, or (None, why) when it cannot be trusted."""
+    choice = os.environ.get('SOTOS_FRAMES', '')
+    if choice == 'none':
+        return None, 'ignored (SOTOS_FRAMES=none)'
+    beside = os.path.join(os.path.dirname(os.path.abspath(path)), 'frames.log')
+    frames = choice if choice and os.path.isfile(choice) else beside
+    if not os.path.isfile(frames):
+        return None, 'no frames.log beside the log'
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'serial_frames', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'serial-frames.py'))
+    sf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sf)
+    with open(frames, 'rb') as f:
+        data = f.read()
+    report, lines = sf.analyse(data)
+    if report['status'] != 'INTACT':
+        return None, 'frames are %s' % report['status']
+    same, why, tail = sf.agrees_with_raw(sf.parse(data)[0], raw)
+    if not same:
+        return None, 'frames are not this log: ' + why
+    texts = ['%s | %s' % (writer, text) for _seq, writer, text in lines]
+    texts += ['%s | %s' % (writer, text) for writer, text in sorted(report['open_tails'].items())]
+    if tail:   # the write in flight when the boot was cut: on the console, in no record
+        texts.append('unrecorded | ' + tail.decode('utf-8', 'replace').replace('\r', ''))
+    return texts, '%d records · %s' % (report['records'], why)
+
+
 def main():
     if len(sys.argv) < 3:
         sys.stderr.write(__doc__)
@@ -95,16 +134,28 @@ def main():
     path, needles = sys.argv[1], sys.argv[2:]
     try:
         with open(path, 'rb') as f:
-            text = f.read().decode('utf-8', 'surrogateescape')
+            raw = f.read()
+            text = raw.decode('utf-8', 'surrogateescape')
     except OSError as e:
         sys.stderr.write('[serial-absent] cannot read %s: %s\n' % (path, e))
         return 2
     # Serial carries CRLF; the CR belongs to no needle.
     lines = [ln.rstrip('\r') for ln in text.split('\n')]
 
+    framed, framed_why = framed_lines(path, raw)
+    if framed is not None:
+        sys.stderr.write('[serial-absent] framed channel usable · %s\n' % framed_why)
+
     worst = ABSENT
     for n in needles:
         verdict, why = classify(lines, n)
+        if framed is not None and verdict != PRESENT:
+            hit = next((ln for ln in framed if n in ln.split(' | ', 1)[1]), None)
+            if hit is not None:
+                verdict, why = PRESENT, 'framed channel, writer ' + hit[:110]
+            elif verdict == INCONCLUSIVE:
+                verdict, why = ABSENT, ('no writer printed it (framed channel); the raw log alone was '
+                                        'inconclusive: ' + why)
         tag = {ABSENT: 'ABSENT', PRESENT: 'PRESENT',
                INCONCLUSIVE: 'INCONCLUSIVE'}[verdict]
         sys.stderr.write('[serial-absent] %-12s %r · %s\n' % (tag, n, why))

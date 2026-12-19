@@ -1,41 +1,73 @@
-# sotOs · Architecture overview
+# sotOs · resumen de arquitectura
 
-## Layers
+Una página. El documento completo, con diagramas, es
+[sotos-arquitectura.pdf](sotos-arquitectura.pdf) (fuente: `sotos-arquitectura.tex`). Este
+resumen describe el árbol al 2026-12-19; el prototipo STO sobre seL4 con que empezó el
+proyecto está en el historial de git y en `docs/archive/`.
 
-```
-┌──────────────────────────────────────────────────────────┐
-│  Test clients (sto_hello, sto_conflict, sto_attacker)    │
-├──────────────────────────────────────────────────────────┤
-│  STO server (own task)                                   │
-├──────────────────────────────────────────────────────────┤
-│  Root task (bootstrap + spawning)                        │
-├──────────────────────────────────────────────────────────┤
-│  libsot (sot/guest.h, space.h, load.h · guest spaces)    │
-├──────────────────────────────────────────────────────────┤
-│  sot/types.h, ipc.h (kernel calls: objects, IPC)         │
-├──────────────────────────────────────────────────────────┤
-│  sotKernel (capability-based, per-module verification)   │
-└──────────────────────────────────────────────────────────┘
-```
+## Qué es
 
-## Communication model
+Un sistema operativo de engaño. Ejecuta programas que no son de confianza (un intruso por
+SSH, una muestra de malware, un binario de Linux o de Windows) y decide, por caja y en cada
+llamada, si lo que el programa ve es el estado real o uno fabricado. El programa no recibe
+ninguna señal de que eso cambió.
 
-Cada sesión cliente-servidor es un seL4 endpoint capability con un badge único. El kernel garantiza:
+## Capas
 
-- El badge no es forjable: solo el server (que mintió el cap original) o un cap derivado autorizado puede portar ese badge.
-- La identidad del caller se manifiesta como `seL4_Recv(..., &badge)` en el server. El server NO necesita confiar en el cliente; el kernel adjunta el badge a la invocación.
+| Capa | Qué es | Dónde |
+| --- | --- | --- |
+| Hardware | x86_64 · QEMU/KVM (PVH) o UEFI + GRUB | — |
+| **sotKernel** | microkernel de capacidades, anillo 0, 7194 líneas de un tope de 10000 | `sotkernel/core` |
+| Servicios | root, procd, sto, anomaly, sotinit/sotcron, net-synth | `src/` |
+| **orch** | dueño de las sotBoxes; un proceso que aloja LucAs, daVE, sotFS y sotNet | `src/orch` |
+| sotBoxes | hasta 16 cajas con código no confiable | — |
+| Operador | sotShell, sotctl; en el host, sothostd y el SIEM | `src/sotshell`, `host/` |
 
-Esto da por construcción la propiedad **OnlyOwnerMutates**: un cliente solo puede operar sobre transacciones que él creó vía su badge.
+## Las ideas que sostienen el resto
 
-## Research contribution
+- **Una syscall de invitado es un mensaje.** El kernel no interpreta las llamadas de una
+  caja: las entrega como fallo al endpoint de orch, y orch responde con el resultado. Por eso
+  la misma caja puede hablar Linux (LucAs, 258 casos de despacho) o Windows NT (daVE).
+- **Revocación por épocas.** Cada caja tiene su arena. Matar la arena invalida todas sus
+  capacidades sin buscarlas: cada una lleva la época y se compara al usarla.
+- **Tiers.** Tier 0 ve el estado real. Tier 1 cree que escribe y no escribe. Tier 2 lee
+  señuelos, escribe en una capa propia de su sesión y su red va a un Internet sintético.
+  Subir de tier es cambiar un puntero; no hay transición automática hacia abajo.
+- **La decisión no la toma quien ejecuta.** LucAs emite eventos; anomaly, otro proceso,
+  puntúa y contesta el tier.
+- **Coherencia del engaño.** CPUID, TSC, `/proc`, DMI, `uname` y la lista de paquetes salen de
+  una misma persona. Mentir en una superficie y decir la verdad en otra es lo que delata.
 
-1. **STO como abstracción:** transacciones con semántica capability-bound. Una transacción es un objeto cuyo lifetime se ata al cap del session.
-2. **Capability extensions:** futuro. Composición STO + caps de seL4 con preservation invariantes formales.
+## Componentes
 
-## Out of scope intencional
+| Componente | Responsabilidad |
+| --- | --- |
+| LucAs | ABI de Linux: VFS, memoria, procesos, señales, red, personas |
+| daVE | ABI de NT: cargador PE, `ntdll` sintético, objetos |
+| sotFS | sistema de archivos como grafo con reglas de reescritura y WAL |
+| sotNet / net-synth | pila TCP/IP con huella de Linux; servidor del Internet sintético |
+| sto | transacciones optimistas con deshacer, usadas por el plano de gestión |
+| sotguard / sottrace | correlación de eventos; registro con cadena de integridad |
+| sotHyper | hipervisor: módulo VMX/SVM opcional del kernel y su VMM. **Hoy fuera de la imagen de sotOs** |
 
-- Drivers reales (usamos lo mínimo de seL4 platsupport).
-- Filesystem (sotFS vive en su propio repo).
-- VMM / deception (fase posterior).
-- Networking.
-- LKL / Linux ABI emulation.
+## Qué no hace todavía
+
+- Los hilos de usuario corren en una sola CPU, aunque el kernel arranca varias
+  (`sotkernel/docs/smp-design.md`).
+- El hipervisor es un programa de prueba aparte, con una VM y una vCPU
+  (`sotkernel/docs/vm-integration-design.md`).
+- `MAP_SHARED` escribible entre dos procesos devuelve `-ENOSYS`
+  ([04-mmap-compartido.md](04-mmap-compartido.md)).
+- Una caída con una sesión abierta deja bloques de sotFS sin dueño
+  ([05-sotfs-bloques-huerfanos.md](05-sotfs-bloques-huerfanos.md)).
+- No hay `copy-on-write` real en `fork`.
+
+## Dónde seguir
+
+| Para | Leer |
+| --- | --- |
+| El modelo de amenazas | [01-threat-model.md](01-threat-model.md), `sotkernel/docs/threat-model.md` |
+| STO | [02-sto-design.md](02-sto-design.md) |
+| Qué está validado hoy | [../status/current.md](../status/current.md) |
+| El presupuesto de TCB y los niveles de verificación | `sotkernel/docs/tcb-budget.md` |
+| Lo que sigue | `sotkernel/docs/roadmap.md` |

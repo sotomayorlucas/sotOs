@@ -116,8 +116,22 @@ class DemoEvidenceTest(unittest.TestCase):
     def test_standalone_readiness_also_requires_raw_guest_launch(self):
         prompt = b'prod-db-01:/# '
         self.assertFalse(demo.shell_ready(prompt, b'N2 inbound LISTEN\n'))
-        launched = '[orch] ssh-shell: busybox sh -i Tier-2 over SSH conn=1 · entering fault loop\n'.encode()
-        self.assertTrue(demo.shell_ready(prompt, launched))
+        # The line is built from orch's own printf, not retyped here: retyped, it kept
+        # saying `busybox sh -i` after orch changed, and this test passed against a
+        # marker the product no longer printed.
+        source = (ROOT / 'src/orch/main.c').read_text(encoding='utf-8')
+        fmt = re.search(r'printf\("(\[orch\] ssh-shell: %s %s Tier-2 over SSH conn=%u · entering fault loop)\\n"', source)
+        self.assertIsNotNone(fmt, 'orch no longer prints the ssh-shell launch marker in this form')
+        shells = re.search(r'use_bash \? "([^"]+)" : "([^"]+)"', source[fmt.end():])   # the arguments of that printf
+        self.assertIsNotNone(shells)
+        for shell in shells.groups():
+            line = fmt.group(1).replace('%s', shell, 1).replace('%s', '-i', 1).replace('%u', '1')
+            self.assertTrue(demo.shell_ready(prompt, (line + '\n').encode()), line)
+            self.assertTrue(demo.shell_ready(prompt, (line + '\r\n').encode()), line)
+            exec_line = fmt.group(1).replace('%s', shell, 1).replace('%s', '-c <exec>', 1).replace('%u', '1')
+            self.assertFalse(demo.shell_ready(prompt, (exec_line + '\n').encode()), 'an exec session is not an interactive shell')
+        self.assertFalse(demo.shell_ready(
+            prompt, '[orch] ssh-shell: busybox sh -i Tier-2 over SSH conn=1 · entering fault loop\n'.encode()))
 
     def test_attack_script_with_fake_transport_never_claims_containment(self):
         with tempfile.TemporaryDirectory() as tmp:

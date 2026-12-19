@@ -1,8 +1,8 @@
 # sotKernel
 
 Microkernel de ciberengaño y ejecución contenida, en C puro bajo disciplina OpenBSD, que
-reemplazaría a seL4 en sotOs.  Hoja de ruta completa: `docs/roadmap.md` (F0–F10).  Estado:
-**F0 hecho, F2 hosted con L1 (CBMC), F1 con SMP en QEMU** (falta metal).
+es el kernel por defecto de sotOs desde que reemplazó a seL4.  Qué está hecho y qué sigue:
+`docs/roadmap.md`; diseños abiertos: `docs/smp-design.md` y `docs/vm-integration-design.md`.
 
 | Dónde | Qué |
 |---|---|

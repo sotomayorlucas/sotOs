@@ -99,6 +99,12 @@ def classify(name, policy):
                   "ports": "port-recipe", "vendor": "imported-source"}
     if parts[0] in categories:
         return categories[parts[0]], "upstream" if parts[0] == "vendor" else "project", parts[0]
+    # Top-level trees that are their own subproject: the kernel, the NT port, the host side,
+    # the personas and the documentation vault.  They arrived after the first inventory and
+    # every file of theirs was "unclassified": the check was red for reasons nobody read.
+    tree = policy.get("root_trees", {}).get(parts[0])
+    if tree:
+        return tree, "project", parts[0]
     if parts[0] in policy["managed_roots"]:
         return policy["managed_roots"][parts[0]], "local-or-materialized", parts[0]
     return "unclassified", "unknown", None

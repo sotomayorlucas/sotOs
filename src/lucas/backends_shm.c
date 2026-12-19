@@ -20,8 +20,9 @@
  * The backend provides op_open / op_close / op_read / op_write / op_lseek
  * (no-op for VFS layer · seek-via-cursor is handled by lucas_sys_lseek
  * which mutates lucas_fd_t.cursor before the next read/write) / op_stat /
- * op_fstat.  No op_mmap is wired through VFS yet · MAP_SHARED is still
- * rejected by lucas_sys_mmap (see TODO at the bottom of this file).
+ * op_fstat.  No op_mmap is wired through VFS: a mapping of one of these
+ * objects takes the file-backed path of lucas_sys_mmap, with the limits of
+ * its MAP_SHARED block (handlers_mem.c, TODO(mmap-shared)).
  *
  * No state.h modification: the existing fd table (LUCAS_FD_VFS kind) is
  * sufficient.  Per-pair state lives in a file-scope static pool, matching

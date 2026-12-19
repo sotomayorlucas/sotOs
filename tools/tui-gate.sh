@@ -388,7 +388,7 @@ else
   echo "       [tty] winch lines (orch consumed · shell was live):"
   LC_ALL=C grep -aE '\[tty\] winch' "$SLOG" | head -4 | sed 's/^/         /'
   echo "       ssh-shell spawn trail (busybox must be live for orch to honor a winch):"
-  LC_ALL=C grep -aE 'ssh-shell START|busybox sh -i.*entering fault loop|already active' "$SLOG" | head -4 | sed 's/^/         /'
+  LC_ALL=C grep -aE 'ssh-shell START|(busybox ash|glibc bash) -i.*entering fault loop|already active' "$SLOG" | head -4 | sed 's/^/         /'
   fail=1
 fi
 

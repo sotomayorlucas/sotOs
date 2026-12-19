@@ -27,7 +27,10 @@ class ComboTest(unittest.TestCase):
         self.images()
         self.live = self.root / 'live logs'
         self.env['FIXTURE_ROOT'] = str(self.root)
-        for name in (SCRIPT, 'tools/demo-ssh.sh', 'tools/demo-ssh-evidence.py', 'tools/serial-absent.py'):
+        # bbsh-gate.sh: gate.py resolves the script before taking the lock (571c990e), so the
+        # lock test needs it present to reach the lock at all.
+        for name in (SCRIPT, 'tools/demo-ssh.sh', 'tools/demo-ssh-evidence.py', 'tools/serial-absent.py',
+                     'tools/bbsh-gate.sh'):
             shutil.copyfile(ROOT / name, self.root / name)
         (self.root / 'build/images/PROVENANCE').write_bytes(b'fixture provenance\n')
         (self.root / 'build/images/DEMO.json').write_text('{"scenario":"default","profile":"LEAN"}\n')

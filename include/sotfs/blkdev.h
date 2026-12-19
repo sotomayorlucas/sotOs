@@ -64,4 +64,17 @@ int  sotfs_blk_dirty(int blk);
 uint64_t sotfs_blk_total(void);
 uint64_t sotfs_blk_used(void);
 
+/* AUDIT · blocks the bitmap holds that no mapping names.
+ *
+ *   sotfs_blk_audit_begin();
+ *   for every mapping the graph has: sotfs_blk_audit_claim(disk_blk);
+ *   n = sotfs_blk_audit_orphans(sample, 8);
+ *
+ * It changes nothing: it counts, and writes the first `max_sample` orphan ids
+ * to `sample` (which may be NULL).  claim returns negative for an id outside
+ * the region.  Why it exists and why it does not free: blkdev.c. */
+void     sotfs_blk_audit_begin(void);
+int      sotfs_blk_audit_claim(int blk);
+uint64_t sotfs_blk_audit_orphans(int *sample, int max_sample);
+
 #endif

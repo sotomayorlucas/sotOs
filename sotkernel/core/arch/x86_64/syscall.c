@@ -111,10 +111,12 @@ syscall_locked(struct trapframe *tf)
 			break;
 		}
 		for (uint64_t i = 0; i < n; i++) {
-			console_putc(buf[i]);
+			console_putc_raw(buf[i]);
 			if (cap_buf != NULL && cap_len < cap_cap)
 				cap_buf[cap_len++] = buf[i];
 		}
+		/* the same bytes as one record naming the thread: 0xFFFE.0000 is a boot-time program, which is no thread yet */
+		console_frame(sched_active ? (sched_current->id << 16) | (sched_current->gen & 0xFFFF) : 0xFFFE0000u, buf, (unsigned)n);
 		tf->rax = n;
 		break;
 	}

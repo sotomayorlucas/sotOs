@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise production mmap tail reclaim with mapped-cap and reservation mocks."""
+"""Exercise production mmap tail reclaim with mapped-frame mocks and the real VA-reservation types."""
 from pathlib import Path
 import re
 import subprocess
@@ -15,16 +15,18 @@ header = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sot/vareserve.h>
 #define LUCAS_MMAP_BASE 0x40000000UL
 #define LUCAS_SHM_POOL_BASE 0x200000000UL
 #define LUCAS_MAX_LAZY_REGIONS 2
 #define LUCAS_MAX_RESV_REGIONS 2
 #define sot_CapNull 0
-typedef struct res { uintptr_t start, end; struct res *next; } sotutils_res_t;
-typedef struct { sotutils_res_t *reservation_head; } sotutils_alloc_data_t;
+typedef unsigned long sot_cap_t;
+/* Only the path trim_tail walks: st->arena->guest.space->va. */
+struct sotbox_arena { struct { struct { sot_vareserve_t va; } *space; } guest; };
 typedef struct { bool in_use; uintptr_t vstart, vend; } lucas_lazy_region_t;
 typedef struct {
-    struct { void *data; } client_vspace_abs;
+    struct sotbox_arena *arena;
     uintptr_t mmap_high_water;
     lucas_lazy_region_t lazy_regions[LUCAS_MAX_LAZY_REGIONS];
     struct lucas_resv_region { bool in_use; uintptr_t vstart, vend; }
@@ -32,17 +34,20 @@ typedef struct {
 } lucas_state_t;
 static uintptr_t live[3];
 static unsigned lookups;
-static unsigned vspace_get_cap(void *v, void *va) {
-    (void)v; ++lookups;
-    for (int i=0; i<3; ++i) if (live[i] && live[i] == (uintptr_t)va) return 1;
+static sot_cap_t gm_frame(lucas_state_t *st, uintptr_t va) {
+    (void)st; ++lookups;
+    for (int i=0; i<3; ++i) if (live[i] && live[i] == va) return 1;
     return 0;
 }
 '''
 tests = r'''
 int main(void) {
     const uintptr_t b=LUCAS_MMAP_BASE, p=4096;
-    sotutils_alloc_data_t d={0};
-    lucas_state_t s={.client_vspace_abs={&d}, .mmap_high_water=b+100*p};
+    sot_va_range_t r={0};
+    struct { sot_vareserve_t va; } space={{&r,0,1,0}};
+    struct sotbox_arena arena={{(void *)&space}};
+    sot_vareserve_t *d=&space.va;
+    lucas_state_t s={.arena=&arena, .mmap_high_water=b+100*p};
     lucas_mmap_trim_tail(&s); assert(s.mmap_high_water==b);
     /* A forked child has live mappings whose reservations were already freed. */
     live[0]=b+6*p; s.mmap_high_water=b+100*p;
@@ -52,10 +57,10 @@ int main(void) {
     lucas_mmap_trim_tail(&s); assert(s.mmap_high_water==b+100*p);
     live[1]=0;
     /* Neither uncommitted reservations nor lazy spans may disappear. */
-    sotutils_res_t r={b+20*p,b+30*p,0}; d.reservation_head=&r;
+    r=(sot_va_range_t){b+20*p,b+30*p,0}; d->n=1;
     s.mmap_high_water=b+100*p;
     lucas_mmap_trim_tail(&s); assert(s.mmap_high_water==b+31*p);
-    d.reservation_head=0;
+    d->n=0;
     s.lazy_regions[0]=(lucas_lazy_region_t){true,b+40*p,b+50*p};
     s.mmap_high_water=b+100*p;
     lucas_mmap_trim_tail(&s); assert(s.mmap_high_water==b+51*p);
@@ -68,11 +73,11 @@ int main(void) {
     /* Unrelated image/stack reservations above this allocator do not pin it. */
     memset(s.lazy_regions,0,sizeof(s.lazy_regions));
     memset(s.resv_regions,0,sizeof(s.resv_regions));
-    r=(sotutils_res_t){b+200*p,b+300*p,0}; d.reservation_head=&r;
+    r=(sot_va_range_t){b+200*p,b+300*p,0}; d->n=1;
     s.mmap_high_water=b+100*p;
     lucas_mmap_trim_tail(&s); assert(s.mmap_high_water==b+8*p);
     /* Sparse malicious windows have a fixed lookup budget, and converge. */
-    d.reservation_head=0; live[0]=0; s.mmap_high_water=b+10000*p; lookups=0;
+    d->n=0; live[0]=0; s.mmap_high_water=b+10000*p; lookups=0;
     lucas_mmap_trim_tail(&s);
     assert(lookups==4096 && s.mmap_high_water==b+5905*p);
     lucas_mmap_trim_tail(&s); lucas_mmap_trim_tail(&s);
@@ -83,5 +88,6 @@ int main(void) {
 with tempfile.TemporaryDirectory(prefix="sotos-mmap-watermark-") as temp:
     src, exe = Path(temp)/"test.c", Path(temp)/"test"
     src.write_text(header + match.group() + tests)
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    "-I" + str(root / "sotkernel/include"), str(src), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

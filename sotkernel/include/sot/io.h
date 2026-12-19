@@ -73,6 +73,44 @@ sot_putc(char c)
 	(void)sot_syscall3(SOT_SYS_WRITE, (uint64_t)&c, 1, 0);
 }
 
+/* The kernel takes at most this many bytes per console write, prints them without another writer in between, and records them as ONE
+ * record of the framed channel (tools/serial-frames.py). */
+#define SOT_CONSOLE_WRITE_MAX	128
+
+/* `n` bytes to the debug console, in as few writes as the kernel allows: a line of up to SOT_CONSOLE_WRITE_MAX bytes cannot be torn. */
+static inline void
+sot_console_write(const char *p, uint64_t n)
+{
+	while (n > 0) {
+		uint64_t k = n > SOT_CONSOLE_WRITE_MAX ? SOT_CONSOLE_WRITE_MAX : n;
+
+		(void)sot_syscall3(SOT_SYS_WRITE, (uint64_t)p, k, 0);
+		p += k;
+		n -= k;
+	}
+}
+
+/* A formatter's sink that gathers what it is given and writes it whole: start with n = 0, hand sot_linebuf_emit to the formatter with
+ * the buffer as its context, and call sot_linebuf_flush at the end.  A full buffer or a newline writes what there is. */
+struct sot_linebuf { unsigned n; char b[SOT_CONSOLE_WRITE_MAX]; };
+
+static inline void
+sot_linebuf_flush(struct sot_linebuf *lb)
+{
+	sot_console_write(lb->b, lb->n);
+	lb->n = 0;
+}
+
+static inline void
+sot_linebuf_emit(char c, void *ctx)
+{
+	struct sot_linebuf *lb = ctx;
+
+	lb->b[lb->n++] = c;
+	if (c == '\n' || lb->n == sizeof lb->b)
+		sot_linebuf_flush(lb);
+}
+
 #endif /* SOT_HOST_IPC */
 
 #endif

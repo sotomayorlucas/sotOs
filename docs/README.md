@@ -9,7 +9,7 @@ describen su propio corte de código y entorno.
 | Compilar, ejecutar y contribuir | [Contribuir](../CONTRIBUTING.md) y [onboarding](development/onboarding.md) |
 | Preparar la demostración | [Runbook de la demo](arsenal-demo-runbook.md) |
 | Ver qué está validado ahora | [Estado actual](status/current.md) |
-| Entender componentes y fronteras | [Arquitectura](architecture/00-overview.md), [amenazas](architecture/01-threat-model.md), [dependencias IPC](ipc-dependency-audit.md) |
+| Entender componentes y fronteras | [Arquitectura del sistema, con diagramas (PDF)](architecture/sotos-arquitectura.pdf), [resumen de una página](architecture/00-overview.md), [amenazas](architecture/01-threat-model.md), [dependencias IPC](ipc-dependency-audit.md) |
 | Encontrar código y herramientas | [Mapa del repositorio](reference/repository-layout.md) |
 | Encontrar pruebas host | [Carpetas, comandos y alcance](../tests/host/README.md) |
 | Aplicar el estilo de código | [Convenciones y formateador](development/style.md) |
@@ -26,6 +26,10 @@ describen su propio corte de código y entorno.
 ## Lecturas específicas
 
 - [Diseño STO](architecture/02-sto-design.md) y [extensiones de capabilities](architecture/03-cap-extensions.md).
+- Diseños de trabajo abierto, cada uno en pasos con criterio comprobable: [`MAP_SHARED` escribible entre procesos](architecture/04-mmap-compartido.md),
+  [bloques sin dueño en sotFS](architecture/05-sotfs-bloques-huerfanos.md),
+  [el hipervisor dentro de sotOs](../sotkernel/docs/vm-integration-design.md) e
+  [hilos de usuario en varias CPU](../sotkernel/docs/smp-design.md).
 - [Timers y parking](timer-and-parking-design.md).
 - [Wine](wine-spike.md): alcance y evidencia histórica de compatibilidad.
 - [Capturas](assets/captures/README.md): fuentes y reproducción de las figuras existentes.

@@ -89,6 +89,9 @@ build/wine-sysroot/
 # Local agent/editor state (session caches, personal overrides — never commit)
 .superpowers/
 .claude/*
+# ...except the project's agents and skills, which are shared configuration (see tools/night/README.md)
+!.claude/agents/
+!.claude/skills/
 .codex-home/
 .codex/
 
@@ -132,3 +135,6 @@ host/sothostd/target/
 src/test/dave-pe/real/
 src/test/dave-pe/fixtures/*.exe
 src/test/dave-clr/*.exe
+
+# Ajustes locales del turno nocturno (rutas de esta maquina)
+tools/night/night.env

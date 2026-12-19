@@ -6,6 +6,7 @@
 #include <limits.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include <string.h>
 #include <stdint.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
@@ -118,8 +119,35 @@ sys_writev(va_list ap)
 	}
 	if (!sum)
 		return 0;
+	/* The vectors are gathered and written together.  stdio hands a line over as two of them (what it had buffered, then the rest
+	 * with the newline): written one by one, every line was two console writes, and another writer's line could land between
+	 * its text and its newline. */
+	char gather[128];
+	size_t have = 0;
+
 	for (int i = 0; i < iovcnt; i++) {
-		long r = write_one(fd, iov[i].iov_base, iov[i].iov_len);
+		const char *p = iov[i].iov_base;
+		size_t left = iov[i].iov_len;
+
+		while (left > 0) {
+			size_t k = sizeof gather - have < left ? sizeof gather - have : left;
+
+			memcpy(gather + have, p, k);
+			have += k;
+			p += k;
+			left -= k;
+			if (have == sizeof gather || (left == 0 && i == iovcnt - 1)) {
+				long r = write_one(fd, gather, have);
+
+				if (r < 0)
+					return r;
+				ret += r;
+				have = 0;
+			}
+		}
+	}
+	if (have > 0) {		/* the last vectors were empty */
+		long r = write_one(fd, gather, have);
 
 		if (r < 0)
 			return r;

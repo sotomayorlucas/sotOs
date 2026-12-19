@@ -1,0 +1,10 @@
+[Unit]
+Description=sotOs · turno nocturno, cada noche a las 23:30
+
+[Timer]
+OnCalendar=*-*-* 23:30:00
+# Si la maquina estaba apagada a esa hora no se recupera el turno al encender: de dia molesta.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

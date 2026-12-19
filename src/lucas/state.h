@@ -124,7 +124,7 @@ typedef enum {
  * Linux admite ~2 MB combinados (ARG_MAX) y al pasarse devuelve E2BIG.  Lo que
  * lo destapo fue un `ls` sobre un glob de 145 archivos: «Bad address».  Con
  * esto tampoco andaban `ls *.c` en un directorio con 17 archivos, ni
- * `gcc a.c b.c …`, ni `tar czf x.tgz dir/*`.
+ * `gcc a.c b.c …`, ni `tar czf x.tgz dir/[a-z]*`.
  *
  * NO son los 2 MB de Linux, y es a proposito.  Cada byte estatico del orch lo
  * respalda un frame fisico al arrancar, y el arranque corre con un margen

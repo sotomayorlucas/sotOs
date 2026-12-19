@@ -54,9 +54,6 @@ struct lucas_pipe;
 extern void iomux_check_epoll_waiters(struct lucas_pipe *p);
 extern void iomux_check_poll_waiters(struct lucas_pipe *p);
 extern void iomux_check_select_waiters(struct lucas_pipe *p);
-#ifndef SOTBOX_MAX_SLOTS
-#define SOTBOX_MAX_SLOTS 8
-#endif
 
 struct lx_itimerspec { int64_t iv_s, iv_ns, v_s, v_ns; };
 

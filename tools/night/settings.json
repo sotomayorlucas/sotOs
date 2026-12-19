@@ -1,0 +1,50 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(just *)",
+      "Bash(bash tools/*)",
+      "Bash(bash sotkernel/tools/*)",
+      "Bash(python3 tools/*)",
+      "Bash(python3 tests/*)",
+      "Bash(python3 sotkernel/*)",
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)",
+      "Bash(git show*)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git stash*)",
+      "Bash(git revert *)",
+      "Bash(git bisect *)"
+    ],
+    "deny": [
+      "Bash(git push*)",
+      "Bash(git remote *)",
+      "Bash(git fetch*)",
+      "Bash(git pull*)",
+      "Bash(git checkout main*)",
+      "Bash(git switch *)",
+      "Bash(git worktree *)",
+      "Bash(git branch -D *)",
+      "Bash(git branch -d *)",
+      "Bash(git config *)",
+      "Bash(gh *)",
+      "Bash(sudo *)",
+      "Bash(curl *)",
+      "Bash(wget *)",
+      "Bash(ssh *)",
+      "Bash(scp *)",
+      "Bash(apt *)",
+      "Bash(apt-get *)",
+      "Bash(pip install *)",
+      "Bash(cargo install *)",
+      "Bash(bash bootstrap.sh*)",
+      "Bash(bash sotkernel/tools/run_windows.sh*)",
+      "Bash(bash sotkernel/tools/run_linux.sh*)",
+      "Bash(systemctl *)",
+      "Bash(crontab *)",
+      "WebFetch",
+      "WebSearch"
+    ]
+  }
+}

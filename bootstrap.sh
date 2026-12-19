@@ -57,6 +57,11 @@ log "Distro: ${PRETTY_NAME:-$ID} · package manager: $PKG"
 if [[ "$PKG" == dnf ]]; then
     DEPS=(
         git make cmake ninja-build
+        # clang: sotkernel/tools/build_kernel.sh compila el kernel con el (-target x86_64-unknown-none-elf).
+        clang
+        # `just test`: test-udp-fixture corre el ELF bajo strace, test-sothostd es
+        # un crate de Rust y test-sottrace-unit valida contra un JSON Schema.
+        strace cargo python3-jsonschema
         gcc gcc-c++ binutils-devel
         # Host C module tests use AddressSanitizer and UndefinedBehaviorSanitizer.
         libasan libubsan
@@ -81,6 +86,9 @@ if [[ "$PKG" == dnf ]]; then
         sshpass
         # Útiles
         util-linux
+        # xxd: src/lucas/CMakeLists.txt embebe fixtures con `xxd -i`; sin el,
+        # `just build` falla con codigo 127 en una instalacion limpia.
+        xxd
     )
     pkg_installed() { rpm -q "$1" >/dev/null 2>&1; }
     pkg_install()   { sudo dnf install -y "$@"; }
@@ -89,6 +97,11 @@ else
     # pero Ubuntu (sobre todo WSL minimal) no: curl, patch, libxml2-utils (xmllint).
     DEPS=(
         git make cmake ninja-build
+        # clang: sotkernel/tools/build_kernel.sh compila el kernel con el (-target x86_64-unknown-none-elf).
+        clang
+        # `just test`: test-udp-fixture corre el ELF bajo strace, test-sothostd es
+        # un crate de Rust y test-sottrace-unit valida contra un JSON Schema.
+        strace cargo python3-jsonschema
         gcc g++ binutils-dev
         python3 python3-pip python3-venv
         libxml2-dev libxml2-utils
@@ -98,6 +111,10 @@ else
         cpio
         util-linux
         curl patch
+        # xxd: src/lucas/CMakeLists.txt embebe fixtures con `xxd -i`; sin el,
+        # `just build` falla con codigo 127 en una instalacion limpia (Debian
+        # no lo trae de base; en Fedora venia con vim).
+        xxd
         # Packers de sotfs.img (stdlib zip + tarball python-build-standalone)
         # unzip: build-python-stdlib-zip.sh unpacks the stdlib wheel cache with it.
         zip unzip zstd
@@ -245,6 +262,14 @@ if [[ $fetch_rc -eq 3 ]]; then
     die "fetch-python: el tarball no matchea deps.lock · abortando (supply-chain)."
 elif [[ $fetch_rc -ne 0 ]]; then
     warn "fetch-python falló (rc=$fetch_rc · ¿sin red?); corré 'just fetch-python' antes de 'just build' o python no andará."
+fi
+
+# --- Crates de sothostd · `just test-sothostd` corre `cargo test --offline`, asi
+# que las dependencias de Cargo.lock tienen que estar descargadas de antemano.
+if command -v cargo >/dev/null 2>&1; then
+    log "Descargando los crates fijados de host/sothostd (Cargo.lock)..."
+    (cd "$SCRIPT_DIR/host/sothostd" && cargo fetch --locked) \
+        || warn "cargo fetch falló (¿sin red?); 'just test-sothostd' va a fallar hasta que corra."
 fi
 
 log "Bootstrap completo."

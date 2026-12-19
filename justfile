@@ -1122,8 +1122,8 @@ test:
              test-doc-gate-refs \
              test-doc-syscall-count \
              test-gate-markers \
-             test-serial-absent test-serial-normalize test-serial-positive test-demo-ssh-evidence test-ls-churn-workload test-wait4-reap \
-             test-mmap-watermark test-virtio-blk-completion test-udp-fixture \
+             test-serial-absent test-serial-frames test-blk-wait-repro test-serial-normalize test-serial-positive test-demo-ssh-evidence test-ls-churn-workload test-wait4-reap \
+             test-mmap-watermark test-virtio-blk-completion test-virtio-net-rx-ring test-udp-fixture \
              test-sottrace-chain \
              test-sotlibc-unit \
              test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit test-sothostd \
@@ -1131,7 +1131,7 @@ test:
              test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit test-tty-ldisc-unit \
              test-tty-session-unit test-tty-fg-unit test-clock-unit \
              test-cow-overlay-unit test-sotfs-session-unit test-persona-session-unit \
-             test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit \
+             test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit test-vmm-apic-unit \
              test-union-unit test-execve-resolve-unit test-apk-ioc-unit \
              test-sysroot-lnk-unit test-sotfs-session-route-unit \
              test-sysroot-pack test-tcp-retx-unit; do \
@@ -2214,12 +2214,38 @@ test-mmap-watermark:
 test-virtio-blk-completion:
     python3 tests/host/source/test_virtio_blk_completion.py
 
+# virtio-net RX · el anillo `used` (include/sotfs/virtio_ring.h) contra un modelo de dispositivo: orden, longitud,
+# reciclado mas alla del wrap de 16 bits y entradas que el dispositivo no debio escribir; con su mutante.
+test-virtio-net-rx-ring:
+    python3 tests/host/source/test_virtio_net_rx_ring.py
+
+# sotHyper · el LAPIC y el I/O APIC del VMM (sotkernel/root/vmm_apic.c) sin invitado: prioridad, TPR, temporizador, pines de flanco
+# y de nivel, y la lectura fuera de los registros que devolvia memoria del monitor (el mutante la trae de vuelta y DEBE morir).
+test-vmm-apic-unit:
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -I sotkernel/include src/test/vmm_apic_unit/vmm_apic_unit.c -o /tmp/vmm_apic_unit && /tmp/vmm_apic_unit
+    @clang -fsanitize=address,undefined -fno-sanitize-recover=all -DMUT_LAPIC_READ_NO_BOUND -I sotkernel/include src/test/vmm_apic_unit/vmm_apic_unit.c -o /tmp/vmm_apic_unit_mut
+    @if /tmp/vmm_apic_unit_mut >/dev/null 2>&1; then echo "[vmm-apic-unit] FAIL · el mutante MUT_LAPIC_READ_NO_BOUND no fue detectado"; exit 1; else echo "[vmm-apic-unit] mutante MUT_LAPIC_READ_NO_BOUND detectado"; fi
+
 test-udp-fixture:
     python3 tests/host/source/test_udp_fixture.py
 
 # host gate · the absence checks must stay sound against a torn serial log
 test-serial-absent:
     python3 tests/host/serial/test_serial_absent.py
+
+# M-BLK · el lector de tools/blk-wait-repro.py contra las lineas que imprime el driver (armadas desde sus cadenas de formato).
+test-blk-wait-repro:
+    python3 tests/host/serial/test_blk_wait_repro.py
+
+# M-BLK · provoca una espera larga de virtio-blk de dos maneras (dispositivo lento, vCPU detenida) y comprueba que el
+# diagnostico del driver las distingue; ademas mide arranques sobre imagenes nuevas.  ~12 min, QEMU/KVM.
+blk-wait-repro out="evidence/blk-wait":
+    python3 tools/blk-wait-repro.py --out {{out}}
+
+# M-SERIAL · el canal enmarcado: el emisor del kernel (serial.c, compilado para el host) contra su lector
+# (tools/serial-frames.py): escritores, intercalado, perdida, truncado, corrupcion y veredictos; con su mutante.
+test-serial-frames:
+    python3 tests/host/serial/test_serial_frames.py
 
 # host gate · the forensic ring's integrity chain must detect alteration,
 # reordering and loss -- not merely be a checksum of the bytes it saw
@@ -2297,7 +2323,10 @@ test-sntrup761-unit:
 
 # host unit · sotfs_blkdev bitmap allocator + LRU buffer cache (no sotKernel)
 test-blkdev-unit:
-    cc -I include src/test/blkdev_unit/blkdev_unit.c src/sotfs/blkdev.c -o /tmp/blkdev_unit && /tmp/blkdev_unit
+    cc -fsanitize=address,undefined -fno-sanitize-recover=all -I include src/test/blkdev_unit/blkdev_unit.c src/sotfs/blkdev.c -o /tmp/blkdev_unit && /tmp/blkdev_unit
+    @# el mutante: una auditoria que no mira los reclamos cuenta todo bloque usado como huerfano, y la prueba DEBE caerse
+    @cc -DMUT_BLK_AUDIT_IGNORES_CLAIMS -I include src/test/blkdev_unit/blkdev_unit.c src/sotfs/blkdev.c -o /tmp/blkdev_unit_mut
+    @if /tmp/blkdev_unit_mut >/dev/null 2>&1; then echo "[blkdev-unit] FAIL · el mutante MUT_BLK_AUDIT_IGNORES_CLAIMS no fue detectado"; exit 1; else echo "[blkdev-unit] mutante MUT_BLK_AUDIT_IGNORES_CLAIMS detectado"; fi
 
 # host unit · pure /usr union resolution + whiteout + getdents-merge (no sotKernel)
 test-union-unit:
@@ -2707,7 +2736,7 @@ clean-deps:
 # even start, the default WSL distro is wrong (see the header of this file).
 doctor:
     @echo "=== sotOs doctor · $(uname -srm) ==="
-    @for c in bash git cmake ninja qemu-system-x86_64 python3 cc just; do \
+    @for c in bash git cmake ninja qemu-system-x86_64 python3 cc clang just xxd; do \
         command -v $c >/dev/null 2>&1 && echo "✓ $c" || echo "✗ $c missing"; done
     @test -w /dev/kvm 2>/dev/null && echo "✓ /dev/kvm (hardware accel)" || \
         echo "△ /dev/kvm absent → QEMU will use TCG software emulation (slow)"
@@ -2822,6 +2851,28 @@ papers:
 # puede perder por suerte.
 ssh-slot-eviction:
     bash tools/ssh-slot-eviction-gate.sh
+
+# ── Turno nocturno (tools/night/README.md) ──────────────────────────────────
+# Una sesion desatendida trabaja tools/night/backlog.md en la rama night/<fecha>, en un arbol aparte.  No toca main ni hace push.
+night:
+    bash tools/night/night-shift.sh
+
+# Prepara la rama y el arbol del turno y muestra la orden, sin lanzar la sesion.
+night-dry:
+    bash tools/night/night-shift.sh --dry-run
+
+# El ultimo turno: rama, commits, informe.
+night-status:
+    @bash tools/night/night-shift.sh --status
+
+# Instala (sin activar) el temporizador de usuario de systemd que lanza el turno a las 23:30.
+night-install:
+    mkdir -p ~/.config/systemd/user
+    sed "s#@REPO@#$(pwd)#g" tools/night/systemd/sotos-night.service > ~/.config/systemd/user/sotos-night.service
+    cp tools/night/systemd/sotos-night.timer ~/.config/systemd/user/sotos-night.timer
+    systemctl --user daemon-reload
+    @echo "instalado. Para activarlo: systemctl --user enable --now sotos-night.timer"
+    @echo "para que corra sin sesion abierta: loginctl enable-linger $USER"
 
 # ── sotKernel (F0) ──────────────────────────────────────────────────────────
 # Spec ejecutable + fuzzer + mutaciones (cada defecto reconstruido DEBE ser detectado).

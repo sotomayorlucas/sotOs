@@ -1,6 +1,22 @@
 {
   "version": 1,
   "description": "Captured from the pre-runner snapshot; do not regenerate from current gates.",
+  "amendments": [
+    {
+      "date": "2026-12-17",
+      "gate": "tools/mmap-leak-gate.sh",
+      "field": "assertions_sha256",
+      "was": "3b0ddc9331dce45a65c1ad2a437df1b790458320527353dcfd1270754615dba1",
+      "reason": "bed125c6 renamed 'sel4 assertion' to 'sotapi assertion' in two comments; no assertion changed."
+    },
+    {
+      "date": "2026-12-17",
+      "gate": "tools/orch-vspace-leak-gate.sh",
+      "field": "assertions_sha256",
+      "was": "5b8459d78f9e84eca27c6f5bd4ebec0794b845ee3fc88cc369a731ed98565bc5",
+      "reason": "f4071b04 turned #6a (window-overflow fallback fired) from FAIL into INFO: on sotKernel guest pages are tracked per arena and that fallback no longer exists; #6b/#6c still measure the leak."
+    }
+  ],
   "gates": {
     "tools/bbsh-gate.sh": {
       "assertions_sha256": "7c17e287d985336ebf1e71a6769973a764d8c7aa12c00874c74bb79b68563f71",
@@ -61,7 +77,7 @@
       "script_sha256": "3cb9b8bb3bd86dbae23a530d2cc56f75ac26addafdf7cfee03e731b8c3475002"
     },
     "tools/mmap-leak-gate.sh": {
-      "assertions_sha256": "3b0ddc9331dce45a65c1ad2a437df1b790458320527353dcfd1270754615dba1",
+      "assertions_sha256": "4aa93c74672b23bbe15a4b8e186e0369a0f917782164f33cbfda05180d98daa8",
       "qemu_argv": [
         "-m",
         "4096",
@@ -91,7 +107,7 @@
       "script_sha256": "0b21b81938f126dacc888372e2a19bd3761e9a26e6e01f1885061376c5ba5c00"
     },
     "tools/orch-vspace-leak-gate.sh": {
-      "assertions_sha256": "5b8459d78f9e84eca27c6f5bd4ebec0794b845ee3fc88cc369a731ed98565bc5",
+      "assertions_sha256": "afb9209bf766d28e8ac21c165b4de4a6b0a5e88957164745c285c5baabb2e1b8",
       "qemu_argv": [
         "-m",
         "4096",

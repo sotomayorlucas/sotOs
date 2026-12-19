@@ -264,13 +264,20 @@ void backends_sotfs_ensure_init(void)
  * blocks via sotfs_free_block — which releases the disk bitmap, unlike the raw
  * memset in sotfs_rewrite_unlink — then its parent edge, then the inode).  The
  * whole subtree is session-owned, so no base inode can reference a freed node.
- * Until Phase 2 wires create-site tagging, no inode is owned and this is a
- * no-op, so it is safe to wire into the disconnect path now.
+ * Create-site tagging is wired (a Tier-2 create lands in the session upper,
+ * tagged: see the `[isolated] ... sotfs create` path below), so this does real
+ * work at every disconnect.
  *
  * Precondition: every child of every owned directory is itself session-owned
- * (guaranteed by Phase 2 create-site tagging) — else a freed dir could leave an
- * edge dangling to a live base child.  Phase 2 TODO: WAL-log the reap so a
- * mid-disconnect crash replays a consistent graph. */
+ * (guaranteed by create-site tagging) — else a freed dir could leave an
+ * edge dangling to a live base child.
+ * Crash consistency.  The GRAPH needs nothing: a session's creates and writes
+ * are not journalled, so after a crash replay rebuilds a graph that never had
+ * them, whether the crash fell before, during or after this function.  What a
+ * crash does leave behind is their data blocks, set in the on-disk bitmap with
+ * no owner; the boot line "post-init ... orphaned=N" counts and names them.
+ * TODO(sotfs-session): reclaim those blocks at boot (the decision and its
+ * hazard: docs/architecture/05-sotfs-bloques-huerfanos.md). */
 void lucas_sotfs_session_reap(uint32_t session)
 {
     if (session == 0) return;
@@ -915,8 +922,21 @@ static void lazy_init(void)
                 }
         }
         const unsigned long usd = (unsigned long)sotfs_blk_used();
-        printf("[sotfs] blkdev · post-init · used=%lu live=%lu orphaned=%lu aliased=%lu\n",
-               usd, live, usd > live ? usd - live : 0UL, aliased);
+        /* WHICH blocks, not only how many.  `used - live` is a subtraction of two
+         * counts: it cannot name a block, and an aliased pair hides an orphan in
+         * it (two mappings, one bit).  The audit asks the bitmap bit by bit, so
+         * the count is exact and the first ids are there to be looked at.  The
+         * ids are what a reclaim would need; nothing is freed here
+         * (docs/architecture/05-sotfs-bloques-huerfanos.md).  The session files
+         * a crash leaves behind land in this number: they are never journalled. */
+        int muestra[4] = { 0, 0, 0, 0 };
+        sotfs_blk_audit_begin();
+        for (int i = 0; i < SOTFS_MAX_BLOCKS; i++)
+            if (g_sotfs.blocks[i].id != 0 && g_sotfs.blocks[i].disk_blk > 0)
+                (void)sotfs_blk_audit_claim(g_sotfs.blocks[i].disk_blk);
+        const unsigned long huerfanos = (unsigned long)sotfs_blk_audit_orphans(muestra, 4);
+        printf("[sotfs] blkdev · post-init · used=%lu live=%lu orphaned=%lu aliased=%lu · primeros sin dueño: %d %d %d %d\n",
+               usd, live, huerfanos, aliased, muestra[0], muestra[1], muestra[2], muestra[3]);
     }
     printf("[sotfs] mounted /tmp · root_id=%d\n", g_sotfs.root_id);
 }

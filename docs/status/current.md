@@ -27,10 +27,28 @@ de componentes y verificación como publicaciones diferentes.
 
 | ID | Pendiente | Condición de cierre |
 | --- | --- | --- |
-| M-SERIAL | Framing y atribución del serial; porcentaje histórico no recuperado de forma general | Canal/registro inequívoco con pruebas de intercalado, pérdida, truncado y escritores; conservar el crudo y no promover reconstrucciones a PASS |
-| M-BLK | Causa exacta del timeout de escritura histórico | Reproducción que discrimine la causa; los arreglos del contrato de completion no prueban retroactivamente ese incidente |
-| M-FULL | Fallo histórico de arranque de fixtures bajo FULL | Campaña de arranques independientes con configuración, intervalos y resultado de cada intento |
+| M-BLK | Causa exacta del timeout de escritura histórico | Reproducción que discrimine la causa; los arreglos del contrato de completion no prueban retroactivamente ese incidente  Al 2026-12-19 el diagnóstico distingue dispositivo lento de invitado detenido cuando se provocan (`docs/evidence/blk-wait-2026-12-19.md`); la causa de aquel día sigue sin poder clasificarse y el cierre o la reformulación es decisión del propietario |
+| M-FULL | Fallo histórico de arranque de fixtures bajo FULL | Campaña de arranques independientes con configuración, intervalos y resultado de cada intento  Hechas el 2026-12-18 (36 de 36) y el 2026-12-19 (100 de 100) sobre la imagen actual, sin reproducir el fallo (`docs/evidence/full-campaign-2026-12-19.md`); no son la imagen de aquel día. Cerrar o pedir la campaña sobre el commit original es decisión del propietario |
 | M-TAGS | Tags que se publicarán en origin | Selección del propietario; no se ha publicado ninguno en esta tarea |
+
+**M-SERIAL cerrado el 2026-12-18** para arranques bajo QEMU: el kernel emite
+cada escritura de consola como registro estampado (secuencia, hilo escritor,
+longitud, checksum) por un canal aparte, con 45 comprobaciones host de
+intercalado, pérdida, truncado, corrupción y escritores, y once arranques
+reales con el canal íntegro. El crudo se conserva y un canal dañado da
+INCONCLUSIVE. Sigue sin canal el hardware real, la salida de orch por COM3 en
+modo operador y los logs históricos; ver el
+[reporte](../evidence/serial-framing-2026-12-18.md).
+
+**Auditoría del 2026-12-19.** Corregidos: los temporizadores (`alarm`,
+`setitimer`) no vencían en las ranuras 8..15 por una copia vieja de
+`SOTBOX_MAX_SLOTS`; la recepción de virtio-net pasa a consumir el anillo `used`
+(orden, longitud y reciclado, con prueba de host y mutante); `just repo-check`
+y `just tidy` vuelven a verde; `just demo-ssh` autónomo esperaba una línea que
+orch ya no imprime. Build completo, batería host y un arranque QEMU/KVM con
+sesión SSH (PASS) sobre el árbol resultante; no se repitieron oráculos,
+campañas ni hardware. M-BLK, M-FULL y M-TAGS siguen abiertos. Detalle en el
+apéndice de la [arquitectura](../architecture/sotos-arquitectura.pdf).
 
 Wait por grupos, el límite de la cola de salidas, una medición vfork guest
 independiente y los demás límites de compatibilidad conservan su alcance en

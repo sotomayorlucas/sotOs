@@ -9,17 +9,22 @@
 # everything is fine.
 #
 # So each failure direction is provoked on purpose and the tree is restored.
-# Uses `git checkout --` and explicit moves, so a crash mid-run leaves at worst
-# an untracked file, never a lost edit.
+# The two source files it touches are restored from a COPY taken at the start,
+# by a trap, whatever way the script ends.  The first version restored with
+# `git checkout --`, which is only the file "as it was" when the file had no
+# uncommitted work in it -- so it refused to run on a tree in progress, which is
+# when a gate is most worth checking, and on any other tree it would have thrown
+# the work away.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
 
-# Refuse to run against a dirty working tree: the restores below would discard
-# real edits.
-if ! git diff --quiet -- src/lucas/clock.c src/lucas/iomux.c docs/ 2>/dev/null; then
-  echo "[tidy-test] BLOCKED: uncommitted changes in src/lucas/clock.c, iomux.c or docs/"
-  exit 2
-fi
+KEEP=$(mktemp -d) || exit 2
+cp -p src/lucas/clock.c "$KEEP/clock.c" && cp -p src/lucas/iomux.c "$KEEP/iomux.c" || exit 2
+restore() {
+  cp -p "$KEEP/clock.c" src/lucas/clock.c
+  cp -p "$KEEP/iomux.c" src/lucas/iomux.c
+}
+trap 'restore; rm -rf "$KEEP"; rm -f docs/sysret-align-audit.md' EXIT
 
 pass=0; fails=0
 chk() {
@@ -39,7 +44,7 @@ bash tools/tidy-gate.sh >/dev/null 2>&1; chk "clean tree passes" $? 0
 FAKE="docs/$(printf 'no-such-%s' 'doc-xyz').md"
 echo "/* see $FAKE */" >> src/lucas/clock.c
 bash tools/tidy-gate.sh >/dev/null 2>&1; chk "new dangling reference fails" $? 1
-git checkout -- src/lucas/clock.c
+restore
 
 # 2 · a listed gap that comes back · the direction most gap lists never check
 echo 'placeholder' > docs/sysret-align-audit.md
@@ -49,7 +54,13 @@ rm -f docs/sysret-align-audit.md
 # 3 · one more marker than the baseline
 echo '/* TODO: added by the tidy-gate self test */' >> src/lucas/clock.c
 bash tools/tidy-gate.sh >/dev/null 2>&1; chk "TODO growth fails" $? 1
-git checkout -- src/lucas/clock.c
+restore
+
+# 3b · the Spanish word is not a marker ("TODO O NADA" is "all or nothing").  Counting it is what took the
+#      gate to 62 against a baseline of 21 with no marker added, and left it red for a reason nobody could fix.
+echo '/* TODO O NADA: o entra TODO el lote o no entra nada */' >> src/lucas/clock.c
+bash tools/tidy-gate.sh >/dev/null 2>&1; chk "the Spanish word TODO is not a marker" $? 0
+restore
 
 # 4 · a row marked CLOSED whose file is gone
 TMP=$(mktemp -d)
@@ -57,14 +68,12 @@ mv docs/eval/results-template.md "$TMP/rt.md"
 bash tools/tidy-gate.sh >/dev/null 2>&1; chk "CLOSED entry with no file fails" $? 1
 mv "$TMP/rt.md" docs/eval/results-template.md; rmdir "$TMP"
 
-# 5 · a fallback SOTBOX_MAX_SLOTS that drifts from the real one.  This is the
-#     check whose first version silently passed: it excluded the real header by
-#     matching its PATH as text, and every fallback line names that path in its
-#     own comment, so the filter deleted exactly the lines under test.  A check
-#     that finds nothing looks identical to a check that finds nothing wrong.
-sed -i 's/^#define SOTBOX_MAX_SLOTS 8/#define SOTBOX_MAX_SLOTS 9/' src/lucas/iomux.c
-bash tools/tidy-gate.sh >/dev/null 2>&1; chk "drifted SOTBOX_MAX_SLOTS fails" $? 1
-git checkout -- src/lucas/iomux.c
+# 5 · a second definition of SOTBOX_MAX_SLOTS.  Eight fallback copies said 8 while the real one said 16, and one
+#     of them made the timer tick skip half the boxes.  There are none now; one coming back must fail, even
+#     with the right value -- the next change of the real one would leave it behind again.
+printf '#ifndef SOTBOX_MAX_SLOTS\n#define SOTBOX_MAX_SLOTS 16\n#endif\n' >> src/lucas/iomux.c
+bash tools/tidy-gate.sh >/dev/null 2>&1; chk "a second SOTBOX_MAX_SLOTS fails" $? 1
+restore
 
 bash tools/tidy-gate.sh >/dev/null 2>&1; chk "tree restored, passes again" $? 0
 

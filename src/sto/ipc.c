@@ -52,8 +52,9 @@ static void handle_stage(const sot_msg_t *req) {
     if (!tx) { reply_status(STO_INVALID_TX); return; }
     if (tx->phase != STO_PHASE_ACTIVE) { reply_status(STO_INVALID_STATE); return; }
 
-    /* TODO(lucas): si la message info trae extra cap, mapearlo, copiar el
-     * contenido a un staging buffer. Por ahora solo trackeamos obj_id. */
+    /* STAGE (v3) solo anota el obj_id en el conjunto de escritura.  El contenido
+     * viaja por PUT (v4, handle_put mas abajo), que lo deja en etapa dentro de
+     * la transaccion y se instala todo o nada en COMMIT. */
 
     int rc = sto_registry_add_write(&g_registry, tx, (uint64_t)obj_id);
     reply_status(rc);
