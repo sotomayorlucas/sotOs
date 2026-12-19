@@ -190,6 +190,16 @@ ept_next(uint64_t *tab, unsigned idx)
 	return p2v(tab[idx] & 0x000FFFFFFFFFF000ULL);
 }
 
+static void
+ept_flush(void)
+{
+	if (vm.launched) {
+		struct { uint64_t eptp, zero; } desc = { 0, 0 };
+
+		__asm__ volatile("invept %0, %1" :: "m"(desc), "r"(2ULL) : "memory", "cc");	/* all contexts */
+	}
+}
+
 static int64_t
 ept_map(uint64_t gpa, uint64_t phys, uint64_t bytes)
 {
@@ -212,11 +222,7 @@ ept_map(uint64_t gpa, uint64_t phys, uint64_t bytes)
 		l1[(g >> 12) & 511] = p | 7 | (6ULL << 3) | (1ULL << 6);	/* rwx, write-back, ignore the guest's PAT: it is RAM */
 		o += 4096;
 	}
-	if (vm.launched) {
-		struct { uint64_t eptp, zero; } desc = { 0, 0 };
-
-		__asm__ volatile("invept %0, %1" :: "m"(desc), "r"(2ULL) : "memory", "cc");	/* all contexts */
-	}
+	ept_flush();
 	return 0;
 }
 
@@ -226,6 +232,16 @@ vmx_vm_map(uint64_t phys, uint64_t bytes, uint64_t gpa)
 	int64_t r = vm_up();
 
 	return r < 0 ? r : ept_map(gpa, phys, bytes);
+}
+
+int64_t
+vmx_vm_prot(uint64_t gpa, uint64_t bytes, uint64_t perms)
+{
+	int64_t r = vm_up();
+
+	if (r == 0 && (r = vm_tab_prot(vm.ept_root, vm.ept_pool, &vm.ept_used, EPT_PAGES, gpa, bytes, perms, 0)) == 0)
+		ept_flush();
+	return r;
 }
 
 static void
@@ -350,6 +366,10 @@ vm_run(uint64_t uptr)
 		return -SOT_EINVAL;
 	if (copy_from_user(&run, uptr, sizeof(run)) != 0)
 		return -SOT_EFAULT;
+	if (run.step)
+		return -SOT_ENOSYS;				/* single-step: the ABI has it, the module does not yet */
+	run.gla = 0;
+	run.gla_valid = 0;
 	vmwrite(F_EXC_BITMAP, run.step_int3 ? 1u << 3 : 0);
 	if (run.io_done && vm.io_pending) {
 		uint64_t m = vm.io_size == 1 ? 0xFFULL : vm.io_size == 2 ? 0xFFFFULL : 0xFFFFFFFFULL;
@@ -593,8 +613,14 @@ vm_run(uint64_t uptr)
 			fill_state(&run);
 			break;
 		case 48:
-			run.reason = SOT_VMEXIT_EPT;
+			run.reason = SOT_VMEXIT_EPT;				/* qualification bits 5:3: what the entry allows; none = nothing maps it */
 			run.qual = qual;
+			if ((qual >> 3) & 7) {
+				run.reason = SOT_VMEXIT_EPT_PERM;
+				run.qual = qual & 7;
+				run.gla_valid = (uint32_t)(qual >> 7) & 1;
+				run.gla = run.gla_valid ? vmread(0x640A) : 0;
+			}
 			run.gpa = vmread(0x2400);
 			fill_state(&run);
 			break;

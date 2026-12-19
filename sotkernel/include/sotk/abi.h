@@ -210,6 +210,10 @@ struct sot_regs {
 #define SOT_OBJ_VM_SET	52	/* rdx = struct sot_vm_state *: the vCPU's whole state (segments, control registers, general registers) */
 #define SOT_OBJ_VM_GET	53	/* rdx = struct sot_vm_state *: the same, read back */
 #define SOT_OBJ_VM_RUN	54	/* rdx = struct sot_vm_run *: run the vCPU until something needs the caller; why comes back in *run */
+#define SOT_OBJ_VM_PROT	55	/* rdx = guest-physical address, r8 = bytes (both 4 KiB aligned), r9 = SOT_R | SOT_W | SOT_X: what the guest may do with
+			 * that memory from now on.  It must be mapped (VM_MAP); a 2 MiB page is split.  SOT_R is required: nested paging on AMD
+			 * cannot take read away and leave the page present, so the contract is the common part (read-only, no-execute, or both).
+			 * An access the permissions forbid ends the run with SOT_VMEXIT_EPT_PERM.  -SOT_EINVAL changes nothing. */
 
 struct sot_vm_seg {
 	uint64_t	base;
@@ -235,6 +239,10 @@ struct sot_vm_state {
 #define SOT_VMEXIT_EPT		4	/* the guest touched a guest-physical address nothing maps: gpa, qual */
 #define SOT_VMEXIT_SHUTDOWN	5	/* triple fault */
 #define SOT_VMEXIT_ERROR	6	/* the module cannot go on: qual = the VMX exit reason (bit 31: the entry itself failed) */
+#define SOT_VMEXIT_EPT_PERM	7	/* the guest touched mapped memory in a way SOT_OBJ_VM_PROT forbids: gpa; qual bit 0 a read, bit 1 a write, bit 2 an
+				 * instruction fetch; rip and the rest of the state as on SOT_VMEXIT_EPT; gla where the CPU gives it.  Nothing was done:
+				 * the instruction runs again when the run is called again, so the caller changes the permissions first */
+#define SOT_VMEXIT_STEP		8	/* reserved for `step` (below): the guest executed one instruction */
 
 struct sot_vm_run {
 	int32_t		inject;		/* in: an external-interrupt vector to deliver as soon as the guest can take it, or -1 */
@@ -261,6 +269,11 @@ struct sot_vm_run {
 	 * 1 + the class (vector >> 4) of the highest interrupt the monitor holds, 0 = none: a CR8 write that lets it through ends the run with
 	 * SOT_VMEXIT_INTR.  An interrupt `inject` waits while its class is not above the priority. */
 	int32_t		tpr, irr_cls;
+	/* out, on SOT_VMEXIT_EPT_PERM: the guest-linear address of the access, where the CPU reports one (gla_valid = 1; Intel does, for
+	 * most accesses; AMD never does).  in, `step`: 1 = run exactly one guest instruction and come back with SOT_VMEXIT_STEP, without
+	 * the guest being able to tell.  Not implemented yet (docs/hybrid-guest-plan.md, I2): a run that asks for it answers -SOT_ENOSYS. */
+	uint64_t	gla;
+	uint32_t	gla_valid, step;
 };
 
 #define SOT_T_FRAME	1

@@ -193,6 +193,16 @@ svm_vm_map(uint64_t phys, uint64_t bytes, uint64_t gpa)
 	return r < 0 ? r : npt_map(gpa, phys, bytes);
 }
 
+int64_t
+svm_vm_prot(uint64_t gpa, uint64_t bytes, uint64_t perms)
+{
+	int64_t r = vm_up();
+
+	if (r == 0 && (r = vm_tab_prot(vm.npt_root, vm.npt_pool, &vm.npt_used, NPT_PAGES, gpa, bytes, perms, 1)) == 0)
+		vm.flush = 1;
+	return r;
+}
+
 static void
 inject_exc(unsigned vector, int has_err)
 {
@@ -345,6 +355,10 @@ vm_run(uint64_t uptr)
 		return -SOT_EINVAL;
 	if (copy_from_user(&run, uptr, sizeof(run)) != 0)
 		return -SOT_EFAULT;
+	if (run.step)
+		return -SOT_ENOSYS;				/* single-step: the ABI has it, the module does not yet */
+	run.gla = 0;
+	run.gla_valid = 0;
 	V32(c, C_ICPT_EXC) = run.step_int3 ? 1u << 3 : 0;
 	if (run.io_done && vm.io_pending) {
 		uint64_t m = vm.io_size == 1 ? 0xFFULL : vm.io_size == 2 ? 0xFFFFULL : 0xFFFFFFFFULL;
@@ -549,8 +563,8 @@ vm_run(uint64_t uptr)
 			break;
 		}
 		case SVM_EXIT_NPF:
-			run.reason = SOT_VMEXIT_EPT;
-			run.qual = ((info1 & 2) ? 2 : 1) | ((info1 & 0x10) ? 4 : 0);	/* EPT's bits: 0 read, 1 write, 2 fetch */
+			run.reason = (info1 & 1) ? SOT_VMEXIT_EPT_PERM : SOT_VMEXIT_EPT;	/* error code bit 0: the nested entry was present */
+			run.qual = ((info1 & 0x10) ? 4 : (info1 & 2) ? 2 : 1);		/* EPT's bits: 0 read, 1 write, 2 fetch */
 			run.gpa = info2;
 			fill_state(&run, 0);					/* no instruction length on SVM: the monitor decodes it */
 			break;

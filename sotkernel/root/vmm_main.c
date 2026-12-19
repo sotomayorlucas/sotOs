@@ -275,9 +275,21 @@ prof_add(uint32_t key)
 uint32_t port_hits[2][65536];
 extern uint64_t pio_rip;
 
+#ifdef VMM_TEST_PROT
+/* A test's window onto SOT_OBJ_VM_PROT, for guest/init.c and NOT in any monitor a real guest runs under (three ports that answer are a
+ * hypervisor a guest can find): the guest names one of its own page frames and how to protect it, touches it, and reads back what the
+ * monitor saw.  v[]: 0 a magic number, 1 permission exits so far, 2/3 the last one's rip, 4 its frame number, 5 its access bits,
+ * 6 what the last SOT_OBJ_VM_PROT answered, 7/8 its guest-linear address, 9 whether the CPU gave one. */
+static struct { uint32_t idx, v[10]; } pt = { 0, { 0x534F5450 } };
+#endif
+
 static uint32_t
 io_in(uint32_t port, uint32_t size)
 {
+#ifdef VMM_TEST_PROT
+	if (port == 0x5E8 && size == 4)
+		return pt.v[pt.idx % 10];
+#endif
 	port_hits[0][port & 0xFFFF]++;
 	uint32_t ones = size == 1 ? 0xFF : size == 2 ? 0xFFFF : 0xFFFFFFFFu, hv;
 
@@ -342,6 +354,16 @@ io_in(uint32_t port, uint32_t size)
 static void
 io_out(uint32_t port, uint32_t size, uint32_t v)
 {
+#ifdef VMM_TEST_PROT
+	if (size == 4 && (port == 0x5E0 || port == 0x5E4)) {		/* the page with this frame number: no-execute (0x5E0) or read-only (0x5E4) */
+		pt.v[6] = (uint32_t)sot_obj(SOT_OBJ_VM_PROT, DEVMEM, (uint64_t)v << 12, 4096, port == 0x5E0 ? SOT_R | SOT_W : SOT_R | SOT_X);
+		return;
+	}
+	if (size == 4 && port == 0x5E8) {
+		pt.idx = v;
+		return;
+	}
+#endif
 	port_hits[1][port & 0xFFFF]++;
 	if (ide_io_out(port, size, v) || pc_io_out(port, size, v))
 		return;
@@ -428,7 +450,7 @@ load_linux(struct sot_vm_state *s)
 	uint64_t rd_len = (uint64_t)(initrd_img_end - initrd_img);
 	uint8_t *bp = ram + BP_GPA;
 	static const char cmdline[] = "console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 rdinit=/init pci=off "
-	    "nokaslr tsc=reliable mitigations=off loglevel=7 panic=-1 reboot=k";
+	    "nokaslr tsc=reliable mitigations=off loglevel=7 panic=-1 reboot=k printk.devkmsg=on";	/* devkmsg=on: init reports through /dev/kmsg, which the kernel otherwise cuts at ten lines in five seconds */
 
 	if (img[0x202] != 'H' || img[0x203] != 'd' || img[0x204] != 'r' || img[0x205] != 'S')
 		die("not a bzImage", 0);
@@ -1421,6 +1443,16 @@ _start_c(const struct sot_bootinfo *bi)
 			break;
 		case SOT_VMEXIT_INTR:
 			break;
+#ifdef VMM_TEST_PROT
+		case SOT_VMEXIT_EPT_PERM:					/* note it, give the page back whole, and let the instruction run again */
+			pt.v[1]++;
+			pt.v[2] = (uint32_t)run.rip; pt.v[3] = (uint32_t)(run.rip >> 32);
+			pt.v[4] = (uint32_t)(run.gpa >> 12); pt.v[5] = (uint32_t)run.qual;
+			pt.v[7] = (uint32_t)run.gla; pt.v[8] = (uint32_t)(run.gla >> 32); pt.v[9] = run.gla_valid;
+			if (sot_obj(SOT_OBJ_VM_PROT, DEVMEM, run.gpa & ~0xFFFULL, 4096, SOT_R | SOT_W | SOT_X) != 0)
+				die("VM_PROT (restore)", run.gpa);
+			break;
+#endif
 		case SOT_VMEXIT_EPT:
 			if (mmio_exit(&run, &mmio_next) == 0) {
 				mmio_pending = 1;

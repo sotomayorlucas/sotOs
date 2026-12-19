@@ -179,6 +179,15 @@ del modelo de dispositivos (en particular AHCI, ACPI y HPET, porque Windows los 
   VMM recibe la salida con la RIP exacta, en Intel. AMD queda «compila, sin ejecutar» si la
   máquina es Intel, y se dice así. Mutante: `MUT_VM_PROT_IGNORED` tiene que ser detectado.
 - Necesita la decisión de §5.1.
+- Estado (2026-12-19): hecho, en Intel. `SOT_OBJ_VM_PROT` (55) y `SOT_VMEXIT_EPT_PERM` (7) en
+  `abi.h`; el recorrido es uno para EPT y NPT (`vm_tab_prot`, en `vm.c`). El invitado Linux
+  ejecuta en una página sin permiso de ejecución y el VMM recibe una salida con la RIP y la GPA
+  exactas; lo mismo con una escritura en una página de solo lectura. Etapa nueva en
+  `just test-sotkernel-boot`, con `MUT_VM_PROT_IGNORED` detectado. Prueba de host
+  `just test-vm-prot-unit` sobre los dos formatos de tabla. Módulo: 2282 de 3000 líneas.
+  **AMD: compila, sin ejecutar**; de la rama NPT solo está probada en host la codificación de
+  los bits, no la salida `NPF` ni el vaciado de TLB. El paso a paso (`step`,
+  `SOT_VMEXIT_STEP`) está en la ABI y responde `-SOT_ENOSYS` hasta I2.
 
 ### I2 · Single-step invisible
 - Intel: MTF. AMD: TF + intercepción de `#DB`, reinyectando si el invitado ya hacía single-step y

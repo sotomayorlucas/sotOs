@@ -11,6 +11,10 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotHyper · page permissions on guest memory (I1 of the hybrid-guest plan; ABI change).** `SOT_OBJ_VM_PROT` makes mapped guest
+  memory read-only, no-execute or both, and a forbidden access ends the run with `SOT_VMEXIT_EPT_PERM` (address, access type, RIP).
+  Run on Intel with a Linux guest; the AMD branch compiles and its table encoding is host-tested, not executed. `struct sot_vm_run`
+  grows `gla`, `gla_valid` and `step` (single-step: reserved, answers `-SOT_ENOSYS`).
 - **sotHyper · the VM module is in the production kernel, off (V1).** `just build` builds the kernel with `SOTK_VMX=1`; the module's
   boot self-tests stay out of a production image and VMX/SVM is turned on only by the first `SOT_OBJ_VM_*`. One new serial line.
 - **sotHyper · typing at a guest's console no longer takes a third of a second per character.** The monitor looked at the host's serial

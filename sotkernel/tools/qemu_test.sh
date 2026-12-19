@@ -199,6 +199,22 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         else
             echo "FAIL · broken VMX root (MUT_VMX_NO_TSC) with a Linux guest: not caught (best: ${m:-?})"; fail=1
         fi
+        # ---- I1 (docs/hybrid-guest-plan.md): page permissions from outside.  The monitor is built with its test window (VMM_TEST_PROT:
+        # three ports a real guest's monitor never has); init finds the frame of a page of its own and asks for it to lose execute, then
+        # write.  One exit each, at that page, with the access that was forbidden, and the instruction still completes.
+        VMM_DEFS=-DVMM_TEST_PROT bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmmp.elf >/dev/null || fail=1
+        out=$(boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
+        expect "Linux guest on VMX: a page made no-execute traps one fetch at its own address, read-only traps one write; an unmapped range is refused" 33 "$out" \
+            "init: prot nx: rc=0 read_hits=0 hits=1 rip_ok=1 gpa_ok=1 qual=4 ret=310" \
+            "init: prot ro: rc=0 read_hits=0 hits=1 gpa_ok=1 qual=2 gla_ok=[12] ret=43 value=181" \
+            "init: prot unmapped: rc=4294967274" "vmm: the guest asked for a reset: done"
+        SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkp.elf -DMUT_VM_PROT_IGNORED >/dev/null || fail=1
+        out=$(boot /tmp/sotk-vmkp.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
+        if echo "$out" | grep -qa "init: prot nx: rc=0 read_hits=0 hits=0"; then
+            echo "OK   · broken VMX module (MUT_VM_PROT_IGNORED): the call answers 0 and the page still executes: caught"
+        else
+            echo "FAIL · broken VMX module (MUT_VM_PROT_IGNORED): not caught"; fail=1
+        fi
     else
         echo "SKIP · Linux guest on the VMX module: set LINUX_BZIMAGE=<bzImage> to run it"
     fi
@@ -272,6 +288,22 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_amd/parameters/nested 2>
             echo "OK   · broken SVM root (MUT_VMX_NO_HIDE): the Linux guest sees the hypervisor and SVM: caught"
         else
             echo "FAIL · broken SVM root (MUT_VMX_NO_HIDE) with a Linux guest: not caught"; fail=1
+        fi
+        # ---- I1 (docs/hybrid-guest-plan.md): page permissions from outside.  The monitor is built with its test window (VMM_TEST_PROT:
+        # three ports a real guest's monitor never has); init finds the frame of a page of its own and asks for it to lose execute, then
+        # write.  One exit each, at that page, with the access that was forbidden, and the instruction still completes.
+        VMM_DEFS=-DVMM_TEST_PROT bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmmp.elf >/dev/null || fail=1
+        out=$(timeout 300 qemu-system-x86_64 -kernel /tmp/sotk-svk.elf -initrd /tmp/sotk-vmmp.elf -display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -enable-kvm -cpu host -smp 1 -m 1024 2>&1); RC=$?
+        expect "Linux guest on SVM: a page made no-execute traps one fetch at its own address, read-only traps one write; an unmapped range is refused" 33 "$out" \
+            "init: prot nx: rc=0 read_hits=0 hits=1 rip_ok=1 gpa_ok=1 qual=4 ret=310" \
+            "init: prot ro: rc=0 read_hits=0 hits=1 gpa_ok=1 qual=2 gla_ok=[12] ret=43 value=181" \
+            "init: prot unmapped: rc=4294967274" "vmm: the guest asked for a reset: done"
+        SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkp.elf -DROOT_WAIT_FOREVER -DMUT_VM_PROT_IGNORED >/dev/null || fail=1
+        out=$(timeout 300 qemu-system-x86_64 -kernel /tmp/sotk-vmkp.elf -initrd /tmp/sotk-vmmp.elf -display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -enable-kvm -cpu host -smp 1 -m 1024 2>&1); RC=$?
+        if echo "$out" | grep -qa "init: prot nx: rc=0 read_hits=0 hits=0"; then
+            echo "OK   · broken SVM module (MUT_VM_PROT_IGNORED): the call answers 0 and the page still executes: caught"
+        else
+            echo "FAIL · broken SVM module (MUT_VM_PROT_IGNORED): not caught"; fail=1
         fi
     else
         echo "SKIP · Linux guest on the SVM module: set LINUX_BZIMAGE=<bzImage> to run it"

@@ -1131,7 +1131,7 @@ test:
              test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit test-tty-ldisc-unit \
              test-tty-session-unit test-tty-fg-unit test-clock-unit \
              test-cow-overlay-unit test-sotfs-session-unit test-persona-session-unit \
-             test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit \
+             test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit test-vm-prot-unit \
              test-union-unit test-execve-resolve-unit test-apk-ioc-unit \
              test-sysroot-lnk-unit test-sotfs-session-route-unit \
              test-sysroot-pack test-tcp-retx-unit; do \
@@ -2218,6 +2218,16 @@ test-virtio-blk-completion:
 # reciclado mas alla del wrap de 16 bits y entradas que el dispositivo no debio escribir; con su mutante.
 test-virtio-net-rx-ring:
     python3 tests/host/source/test_virtio_net_rx_ring.py
+
+# sotHyper · SOT_OBJ_VM_PROT: el recorrido de tablas de segundo nivel del kernel (sotkernel/core/arch/x86_64/vm.c) sobre tablas en
+# memoria del host, en los dos formatos: EPT y el de AMD, que una maquina Intel nunca ejecuta.
+test-vm-prot-unit:
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -I sotkernel/include src/test/vm_prot_unit/vm_prot_unit.c -o /tmp/vm_prot_unit && /tmp/vm_prot_unit
+    @for m in MUT_VM_PROT_IGNORED MUT_VM_PROT_NO_HOLE_CHECK; do \
+        clang -fsanitize=address,undefined -fno-sanitize-recover=all -D$m -I sotkernel/include src/test/vm_prot_unit/vm_prot_unit.c -o /tmp/vm_prot_unit_mut || exit 1; \
+        if /tmp/vm_prot_unit_mut >/dev/null 2>&1; then echo "[vm-prot-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[vm-prot-unit] mutante $m detectado"; \
+    done
 
 # sotHyper · una persona en la consola del invitado: arranca Linux sobre el modulo de VM, teclea y mide cuanto tarda la respuesta.
 # Necesita LINUX_BZIMAGE (o tools/night/night.env) y virtualizacion anidada; sin ellos dice SKIP (rc 77), que NO es un OK.

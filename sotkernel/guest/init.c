@@ -80,6 +80,90 @@ has(const char *hay, i64 n, const char *needle)
 	return 0;
 }
 
+/* ---- page protection from outside (SOT_OBJ_VM_PROT), seen from inside.  Only a monitor built for this test answers on port 0x5E8
+ * (root/vmm_main.c, VMM_TEST_PROT); under any other this prints one line and does nothing.  The process finds the guest-physical frame
+ * of a page of its own (/proc/self/pagemap), asks the monitor to take execute away from it, and calls into it: the monitor must see ONE
+ * exit, an instruction fetch, at exactly that address, and the call must still return what the code returns. ---- */
+static void outl(unsigned port, unsigned v) { __asm__ volatile("outl %0, %w1" :: "a"(v), "d"(port)); }
+static unsigned inl(unsigned port) { unsigned v; __asm__ volatile("inl %w1, %0" : "=a"(v) : "d"(port)); return v; }
+static unsigned ptv(unsigned i) { outl(0x5E8, i); return inl(0x5E8); }
+
+static void
+prot_test(void)
+{
+	static const unsigned char code[] = { 0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3 };	/* mov $42, %eax; ret */
+	volatile unsigned char *p;
+	u64 ent = 0, pfn, fn;
+	unsigned read_hits, hits, ret;
+	int fd;
+
+	if (sys(172, 3, 0, 0, 0, 0) != 0 || ptv(0) != 0x534F5450) {			/* iopl(3) */
+		put("<6>init: prot: the monitor has no test port (not built with VMM_TEST_PROT): skipped");
+		flush();
+		return;
+	}
+	p = (volatile unsigned char *)sys(9, 0, 4096, 7, 0x22 | 0x2000 | 0x8000, -1);	/* mmap: rwx, private anonymous, locked, populated */
+	fd = (int)sys(2, (i64)"/proc/self/pagemap", 0, 0, 0, 0);
+	if ((i64)p < 0 || fd < 0 || sys(17, fd, (i64)&ent, 8, (i64)((u64)p / 4096 * 8), 0) != 8 || !(ent >> 63)) {
+		put("<6>init: prot: could not find the page's frame");
+		flush();
+		return;
+	}
+	pfn = ent & ((1UL << 55) - 1);
+	fn = (u64)p + 0x123;
+	for (unsigned i = 0; i < sizeof(code); i++)
+		p[0x123 + i] = code[i];
+	ret = ((unsigned (*)(void))fn)();						/* before any protection: it is just code */
+	outl(0x5E0, (unsigned)pfn);							/* no-execute */
+	ret += p[0x123];								/* a read: allowed */
+	p[0x800] = 1;									/* a write: allowed */
+	read_hits = ptv(1);
+	ret += ((unsigned (*)(void))fn)();						/* a fetch: one exit, then it runs */
+	ret += ((unsigned (*)(void))fn)();						/* the monitor gave the page back: no second exit */
+	hits = ptv(1);
+	put("<6>init: prot nx: rc=");
+	num(ptv(6));
+	put(" read_hits=");
+	num(read_hits);
+	put(" hits=");
+	num(hits);
+	put(" rip_ok=");
+	num((((u64)ptv(3) << 32) | ptv(2)) == fn);
+	put(" gpa_ok=");
+	num(ptv(4) == (unsigned)pfn);
+	put(" qual=");
+	num(ptv(5));
+	put(" ret=");
+	num(ret);
+	flush();
+	outl(0x5E4, (unsigned)pfn);							/* read-only */
+	ret = p[0x800] + ((unsigned (*)(void))fn)();					/* a read and a fetch: allowed */
+	read_hits = ptv(1) - hits;
+	p[0x800] = 0x5A;								/* a write: one exit, then it lands */
+	p[0x801] = 0x5B;
+	put("<6>init: prot ro: rc=");
+	num(ptv(6));
+	put(" read_hits=");
+	num(read_hits);
+	put(" hits=");
+	num(ptv(1) - hits);
+	put(" gpa_ok=");
+	num(ptv(4) == (unsigned)pfn);
+	put(" qual=");
+	num(ptv(5));
+	put(" gla_ok=");
+	num(ptv(9) ? ((((u64)ptv(8) << 32) | ptv(7)) & ~0xFFFUL) == (u64)p : 2);	/* 2: the CPU gave no linear address (AMD) */
+	put(" ret=");
+	num(ret);
+	put(" value=");
+	num((u64)p[0x800] + p[0x801]);
+	flush();
+	outl(0x5E0, 0xFFFFFFF);								/* a frame nothing maps: refused, nothing changes */
+	put("<6>init: prot unmapped: rc=");
+	num(ptv(6));
+	flush();
+}
+
 __attribute__((used, noreturn)) void cmain(void);
 void
 cmain(void)
@@ -146,6 +230,7 @@ cmain(void)
 	num(sum / 256);
 	put(" ticks");
 	flush();
+	prot_test();
 	put("<6>init: done, asking for a reboot");
 	flush();
 	sys(169, 0xfee1dead, 672274793, 0x01234567, 0, 0);	/* LINUX_REBOOT_CMD_RESTART */

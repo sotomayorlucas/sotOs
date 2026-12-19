@@ -1545,7 +1545,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 	case SOT_OBJ_VM_MAP:
 	case SOT_OBJ_VM_SET:
 	case SOT_OBJ_VM_GET:
-	case SOT_OBJ_VM_RUN: {
+	case SOT_OBJ_VM_RUN:
+	case SOT_OBJ_VM_PROT: {
 		struct kobj *o;
 
 		s = slot_at(cur, a1);
@@ -1560,6 +1561,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 				break;
 			}
 			r = a4 < o->k_size ? vm_map(pool_paddr + o->k_off + a4, o->k_size - a4, a3) : -SOT_EINVAL;	/* a4: where in the frame to start */
+		} else if (op == SOT_OBJ_VM_PROT) {
+			r = vm_prot(a2, a3, a4);
 		} else {
 			r = vm_op(op, a2);
 		}
