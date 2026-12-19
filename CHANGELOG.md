@@ -34,7 +34,7 @@ ABI compatibility.
   test restores from copies instead of `git checkout`, so it runs on a tree with uncommitted work. Baseline: 8 markers.
 - `tools/repo/inventory.py` classifies `sotkernel/`, `dave/`, `persona/`, `host/`, `probes/`, the vault and `src/lwip`
   (`just repo-check` had 790 unclassified files).
-- `docs/architecture/sotos-arquitectura.tex` (+ PDF): the architecture of the whole system, with diagrams.
+- `docs/architecture/sotos-arquitectura.tex` (+ PDF): the architecture of the whole system, with diagrams, including the hypervisor (sotHyper) and the open work that has a design.
 - sotFS counts the blocks nobody owns bit by bit (`sotfs_blk_audit_*`) and the boot line `post-init … orphaned=` names the first
   ones; it was a subtraction of two counts. Nothing is freed yet: `docs/architecture/05-sotfs-bloques-huerfanos.md` says why.
 - Designs for the open structural work, each in steps with a machine-checkable criterion: the hypervisor inside sotOs

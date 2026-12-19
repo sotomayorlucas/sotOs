@@ -85,7 +85,7 @@
 
 \vfill
 \begin{tabular}{@{}ll@{}}
-\textbf{Corte del árbol} & 2026-12-19 · rama \cod{main}, base \cod{c76daae1} más cambios locales \\
+\textbf{Corte del árbol} & 2026-12-19 · rama \cod{main}, commit \cod{405fd7e8} \\
 \textbf{Plataforma} & x86\_64 · QEMU/KVM y arranque UEFI en hardware \\
 \textbf{Lenguaje} & C11 (kernel y sistema), Rust (daemon del host), Python (herramientas) \\
 \textbf{Alcance} & lo que el código hace hoy; cada sección dice qué está probado y qué no \\
@@ -228,7 +228,7 @@ falla si un módulo pasa su tope o si un archivo no pertenece a ninguno.
 
 \begin{table}[H]
 \centering\small
-\begin{tabular}{@{}lrrl@{}}
+\begin{tabularx}{\linewidth}{@{}lrr>{\raggedright\arraybackslash}X@{}}
 \toprule
 \textbf{Módulo} & \textbf{Líneas} & \textbf{Tope} & \textbf{Nivel de verificación que admite} \\
 \midrule
@@ -245,7 +245,7 @@ libk & 121 & 400 & L1 \\
 \textbf{Total, imagen de producción} & \textbf{7194} & \textbf{10\,000} & \\
 Hipervisor (VMX/SVM), módulo opcional & 2182 & 3000 & L0; fuera del total, \cod{SOTK\_VMX=1} \\
 \bottomrule
-\end{tabular}
+\end{tabularx}
 \caption{Líneas del anillo 0 por módulo (\cod{sotkernel/tools/loc.py --modules}), sin comentarios ni
 líneas vacías.}
 \label{tab:tcb}
@@ -386,8 +386,10 @@ secundarias se levantan y atienden IPI, pero los hilos de usuario se planifican 
 El protocolo de BKL, IPI y acuse está modelado en TLA+ (\ruta{sotkernel/spec/BklIpi.tla}) con
 configuraciones de defecto que deben fallar, y ejercitado por una prueba de estrés SMP.
 
-\limite{El kernel arranca varias CPU, pero el sistema no ejecuta invitados en paralelo. Las cifras de
-rendimiento son de una CPU.}
+\limite{El kernel arranca varias CPU, pero el sistema no ejecuta invitados en paralelo: las CPU
+secundarias quedan en \cod{hlt}, el estado del planificador es global y el temporizador solo late en
+la primera. Las cifras de rendimiento son de una CPU. El camino para cambiarlo está en la
+sección~\ref{sec:abierto}.}
 
 \subsection{Memoria y aislamiento de CPU}
 
@@ -471,6 +473,201 @@ siendo «inconcluso».
 
 \limite{El canal existe solo bajo QEMU. En hardware real el puerto lee \cod{0xFF} y el canal queda
 apagado.}
+
+% =====================================================================================
+\section{sotHyper: el hipervisor}
+\label{sec:sothyper}
+
+sotHyper es el nombre del hipervisor de sotOs. No tiene directorio propio: son dos piezas que viven
+dentro de sotKernel. La primera es un módulo opcional del anillo~0 que solo sabe manejar la CPU
+virtual; la segunda es un monitor (VMM) en anillo~3 que construye la máquina alrededor de esa CPU.
+El reparto sigue la regla del resto del kernel: en el anillo~0 queda lo que no puede estar en otro
+sitio.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  % invitado
+  \node[inv,minimum width=14.2cm,minimum height=9mm] (g) at (0,6.5) {Invitado: Linux (bzImage) o Windows Setup · no ve el hipervisor};
+  % monitor
+  \node[caja,minimum width=3.3cm] (main) at (-5.4,3.4) {bucle de salidas\\\ruta{vmm\_main.c}};
+  \node[caja,minimum width=3.3cm] (mmio) at (-1.8,3.4) {decodificador MMIO\\\ruta{vmm\_mmio.c}};
+  \node[caja,minimum width=3.3cm] (apic) at (1.8,3.4) {LAPIC, I/O APIC\\\ruta{vmm\_apic.c}};
+  \node[caja,minimum width=3.3cm] (pc) at (5.4,3.4) {PCI, CMOS, teclado\\\ruta{vmm\_pc.c}};
+  \node[caja,minimum width=3.3cm] (acpi) at (-5.4,2.0) {tablas ACPI\\\ruta{vmm\_acpi.c}};
+  \node[caja,minimum width=3.3cm] (ide) at (-1.8,2.0) {IDE, ATAPI\\\ruta{vmm\_ide.c}};
+  \node[caja,minimum width=3.3cm] (ahci) at (1.8,2.0) {AHCI\\\ruta{vmm\_ahci.c}};
+  \node[caja,minimum width=3.3cm] (blk) at (5.4,2.0) {disco del monitor\\\ruta{vmm\_blk.c}};
+  \begin{scope}[on background layer]
+    \node[grupo,fit=(main)(pc)(acpi)(blk),label={[rot]above:VMM · anillo 3, hoy tarea raíz}] (vmm) {};
+  \end{scope}
+  % kernel
+  \node[kern,minimum width=4.3cm] (vm) at (-4.9,-1.3) {contrato común\\\ruta{vm.c}, \ruta{vm\_cpu.c}};
+  \node[kern,minimum width=4.3cm] (vmx) at (0,-1.3) {Intel VMX · EPT\\\ruta{vmx*.c}};
+  \node[kern,minimum width=4.3cm] (svm) at (4.9,-1.3) {AMD SVM · NPT\\\ruta{svm*.c}};
+  \begin{scope}[on background layer]
+    \node[grupo,draw=acento,fit=(vm)(vmx)(svm),label={[rot]below:módulo de VM · anillo 0, \cod{SOTK\_VMX=1}}] (mod) {};
+  \end{scope}
+  \draw[fl] ($(vmm.south)+(-3.9,0)$) -- node[et,pos=0.5]{\cod{VM\_MAP} · \cod{VM\_SET} · \cod{VM\_GET} · \cod{VM\_RUN}} ($(mod.north)+(-3.9,0)$);
+  \draw[fl] ($(mod.north)+(3.9,0)$) -- node[et,pos=0.5]{motivo de la salida, en \cod{struct sot\_vm\_run}} ($(vmm.south)+(3.9,0)$);
+  \draw[fl,engano] ($(g.south)+(-4.8,0)$) -- node[et,pos=0.5]{puertos, MMIO, CPUID, MSR} ($(vmm.north)+(-4.8,0)$);
+  \draw[fl,engano] ($(vmm.north)+(4.8,0)$) -- node[et,pos=0.5]{interrupciones, datos} ($(g.south)+(4.8,0)$);
+\end{tikzpicture}
+\caption{sotHyper hoy. El módulo del kernel corre la vCPU y devuelve cada salida que no sabe atender;
+el monitor emula la placa y los dispositivos. Intel y AMD comparten el contrato de arriba.}
+\label{fig:sothyper}
+\end{figure}
+
+\subsection{El módulo del kernel}
+
+Se enlaza solo con \cod{SOTK\_VMX=1} y cuenta aparte del presupuesto del anillo~0: 2182 líneas de un
+tope de 3000. Ofrece cuatro operaciones:
+
+\begin{description}[leftmargin=0.6cm,style=nextline,font=\normalfont\bfseries]
+\item[\cod{VM\_MAP}] instala un frame en las tablas de segundo nivel (EPT o NPT) en una dirección
+  física del invitado.
+\item[\cod{VM\_SET}, \cod{VM\_GET}] escriben y leen el estado entero de la vCPU: segmentos, registros
+  de control y registros generales.
+\item[\cod{VM\_RUN}] corre la vCPU hasta que algo necesita al monitor o vence un plazo. El motivo
+  vuelve en \cod{struct sot\_vm\_run}, con el mismo formato en los dos fabricantes.
+\end{description}
+
+El módulo atiende por sí mismo lo que sostiene el engaño: el invitado no ve el bit de hipervisor y
+el costo de cada salida se descuenta del TSC que lee, con el mismo mecanismo de TSC virtual que usan
+las sotBoxes.
+
+\subsection{El monitor}
+
+Son ocho archivos en \ruta{sotkernel/root/}. El bucle principal llama a \cod{VM\_RUN}, mira el motivo
+de la salida y lo reparte: un puerto de E/S va al dispositivo que lo posee; un acceso a memoria de
+dispositivo pasa antes por el decodificador, que lee la instrucción del invitado a través de sus
+propias tablas de páginas para saber qué registro y qué tamaño; el resultado vuelve al invitado y el
+bucle sigue. Las interrupciones pendientes se inyectan según la prioridad que calcula el LAPIC.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l r >{\raggedright\arraybackslash}X l@{}}
+\toprule
+\textbf{Archivo} & \textbf{Líneas} & \textbf{Qué presenta al invitado} & \textbf{Prueba de host} \\
+\midrule
+\ruta{vmm\_main.c} & 1276 & RAM, protocolo de arranque, UART, PIC 8259, PIT 8254, reloj CMOS & no \\
+\ruta{vmm\_pc.c} & 809 & PCI (i440FX, PIIX3), teclado, puerto 0x92, \cod{fw\_cfg} & no \\
+\ruta{vmm\_ahci.c} & 471 & Controladora AHCI con un CD-ROM ATAPI (lo que usa Windows) & no \\
+\ruta{vmm\_mmio.c} & 404 & Decodificación de \cod{MOV}, \cod{MOVZX}, \cod{MOVSX} sobre memoria de dispositivo; HPET & parche pendiente \\
+\ruta{vmm\_ide.c} & 401 & Canales IDE del PIIX3, CD-ROM por E/S programada & no \\
+\ruta{vmm\_acpi.c} & 386 & RSDP, XSDT, FADT, MADT y un DSDT ensamblado a mano & no \\
+\ruta{vmm\_apic.c} & 288 & Un LAPIC (xAPIC) y un I/O APIC de 24 pines & sí, 880 comprobaciones \\
+\ruta{vmm\_blk.c} & 161 & Nada: es el disco del que el monitor lee la imagen ISO & no \\
+\bottomrule
+\end{tabularx}
+\caption{El modelo de dispositivos, con líneas no vacías por archivo. La prueba del decodificador
+MMIO existe como parche del turno nocturno, sin incorporar.}
+\label{tab:vmm}
+\end{table}
+
+\subsection{Ciclo de una entrada al invitado}
+
+El monitor es un bucle. Cada vuelta prepara una entrada, cede la CPU al invitado y atiende el motivo
+por el que volvió. Todo lo que cruza entre monitor y kernel va en una sola estructura,
+\cod{struct sot\_vm\_run}.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \foreach \x/\n/\s in {0/Invitado/inv, 4.6/módulo de VM/kern, 9.4/monitor (VMM)/caja}
+    { \node[\s,minimum width=3.0cm] (h\x) at (\x,0) {\n}; \draw[borde,line width=0.4pt] (\x,-0.45) -- (\x,-8.9); }
+  \node[et,anchor=west,align=left] at (9.6,-1.0) {1 · elige la interrupción:\\LAPIC, y si no, PIC};
+  \node[et,anchor=west,align=left] at (9.6,-2.0) {2 · calcula el plazo: el menor de\\LAPIC, HPET, PIT y 250 ms};
+  \draw[fl] (9.4,-2.9) -- node[et,above=1pt]{\cod{VM\_RUN} · inyectar, TPR, plazo} (4.6,-2.9);
+  \draw[fl] (4.6,-3.8) -- node[et,above=1pt]{entrada (VMRESUME o VMRUN)} (0,-3.8);
+  \node[et] at (2.3,-4.45) {el invitado corre};
+  \draw[fl,engano] (0,-5.2) -- node[et,above=1pt]{salida: puerto, MMIO, HLT, plazo} (4.6,-5.2);
+  \node[et,anchor=east,align=right] at (4.45,-5.95) {CPUID, MSR y TSC\\se atienden aquí};
+  \draw[fl] (4.6,-6.8) -- node[et,above=1pt]{motivo: \cod{IO}, \cod{EPT}, \cod{HLT}, \cod{INTR}} (9.4,-6.8);
+  \node[et,anchor=west,align=left] at (9.6,-7.6) {3 · anota la interrupción tomada\\4 · atiende el dispositivo};
+  \node[et,anchor=west,align=left] at (9.6,-8.5) {y vuelve al paso 1};
+\end{tikzpicture}
+\caption{Una vuelta del monitor. Lo que el módulo puede resolver sin ayuda no llega al anillo~3.}
+\label{fig:vmloop}
+\end{figure}
+
+\begin{enumerate}
+\item \textbf{Qué interrupción toca.} Si no hay una a medio entregar, el monitor le pregunta al LAPIC
+  cuál es la de mayor prioridad que supera al TPR y a la que está en servicio. Si el LAPIC no tiene
+  ninguna y su línea externa está habilitada, le pregunta al PIC 8259.
+\item \textbf{Hasta cuándo.} El plazo es el vencimiento más cercano entre el temporizador del LAPIC,
+  el HPET y el PIT, con un techo de un cuarto de segundo para que el teclado y los temporizadores
+  tengan su turno aunque el invitado no pida nada.
+\item \textbf{Entrada.} \cod{VM\_RUN} lleva el vector a inyectar, el TPR (el \cod{CR8} del invitado y el
+  TPR de su LAPIC son un solo registro), el plazo y, si la vuelta anterior fue una lectura de
+  puerto o de memoria de dispositivo, el valor que hay que dejar en el registro del invitado.
+\item \textbf{Salida.} Si el invitado tomó la interrupción, el monitor la pasa de pendiente a en
+  servicio. Después atiende el motivo: una E/S de puerto va al dispositivo dueño del puerto; una
+  falta de segundo nivel pasa por el decodificador y llega al LAPIC, al I/O APIC o al HPET; un
+  \cod{HLT} deja al monitor sondeando temporizadores hasta que haya algo que inyectar; un triple
+  fallo termina la corrida con el estado volcado.
+\end{enumerate}
+
+Un acceso a una dirección que no es ni RAM ni un dispositivo conocido no se ignora: el monitor
+imprime la dirección, vuelca el estado y termina. Preferir un error visible a un valor inventado es
+lo que permitió encontrar qué sondea cada sistema invitado.
+
+\subsection{Qué está probado}
+
+\begin{itemize}
+\item Un Linux arranca hasta su \cod{init} sobre VMX y sobre SVM con la misma imagen del kernel, y
+  Windows Setup llega a particionar un disco. Son resultados de las etapas de arranque de
+  \cod{just test-sotkernel-boot} registrados en los commits del módulo.
+\item El LAPIC y el I/O APIC tienen prueba de host (\cod{just test-vmm-apic-unit}): prioridad, TPR,
+  temporizador de un disparo y periódico, pines de flanco y de nivel. Detecta diez defectos
+  inyectados a mano y su mutante.
+\end{itemize}
+
+Esa prueba encontró un defecto real: el LAPIC ocupa una página de 4\,KiB pero el modelo guarda
+0x400 bytes de registros, y una lectura del invitado más allá devolvía memoria del monitor. Ahora
+lee cero.
+
+\limite{En este corte no se arrancó ningún invitado con el monitor corregido: la máquina de
+desarrollo no tiene configurada una imagen de Linux para esa etapa, que queda en SKIP. Es Intel, así
+que el código de SVM se compila y no se ejecuta. Queda anotado sin corregir que el I/O APIC vuelve a
+entregar un pin de nivel si el invitado reescribe su entrada mientras la interrupción está en
+servicio.}
+
+\subsection{Lo que falta para que sea parte de sotOs}
+
+Hoy el hipervisor es un programa de prueba y no un servicio del sistema, por cuatro razones que se
+leen en el código:
+
+\begin{itemize}
+\item La imagen de producción de sotOs se construye sin el módulo.
+\item El monitor ocupa el lugar de \cod{root}: donde corre, no corren orch ni ninguna sotBox.
+\item Hay una sola VM en todo el kernel, con una vCPU, guardada en una estructura estática. No existe
+  un objeto VM; las cuatro operaciones se autorizan con una capacidad de memoria de dispositivo.
+\item \cod{VM\_RUN} corre con el cerrojo global tomado: mientras el invitado corre, nada más lo hace.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[caja,minimum width=3.6cm] (v1) at (-5.1,1.4) {\textbf{V1} módulo en la imagen,\\apagado};
+  \node[caja,minimum width=3.6cm] (v2) at (0,1.4) {\textbf{V2} monitor como\\programa de libsot};
+  \node[caja,minimum width=3.6cm] (v3) at (5.1,1.4) {\textbf{V3} pruebas de host\\de cada dispositivo};
+  \node[kern,minimum width=3.6cm] (v4) at (5.1,-0.4) {\textbf{V4} la VM como objeto\\del kernel, en una arena};
+  \node[kern,minimum width=3.6cm] (v5) at (0,-0.4) {\textbf{V5} el invitado no\\congela el sistema};
+  \node[caja,minimum width=3.6cm] (v6) at (-5.1,-0.4) {\textbf{V6} disco, red y consola\\servidos por sotOs};
+  \node[op,minimum width=3.6cm] (v7) at (-5.1,-2.2) {\textbf{V7} la VM en el plano\\de gestión};
+  \draw[fl] (v1) -- (v2); \draw[fl] (v2) -- (v3); \draw[fl] (v3) -- (v4);
+  \draw[fl] (v4) -- (v5); \draw[fl] (v5) -- (v6); \draw[fl] (v6) -- (v7);
+  \node[rot,anchor=west] at (-2.9,-2.2) {Los tres primeros no cambian ninguna interfaz. V4 cambia la ABI del kernel\\y el anillo 0; V5 tiene una variante sin SMP y otra con SMP.};
+\end{tikzpicture}
+\caption{Pasos para integrar el hipervisor, de \ruta{sotkernel/docs/vm-integration-design.md}. En
+azul, los que tocan el anillo~0. Ninguno está implementado; V3 empezó con el APIC.}
+\label{fig:vmpasos}
+\end{figure}
+
+El destino es que una VM sea un recurso más de una sotBox: se crea con una capacidad, toma memoria
+de la arena de la caja y muere con ella, y su disco y su red siguen la misma política de tiers que
+una caja Linux.
 
 % =====================================================================================
 \section{Los procesos del sistema}
@@ -624,8 +821,14 @@ Los temporizadores y las señales se revisan en cada vuelta del bucle de orch: \
 recorre las cajas, vence \cod{alarm} e \cod{itimer}, encola la señal y despierta al hilo si estaba
 aparcado en una espera.
 
+La entrega ocurre a la vuelta de una syscall: antes de responder, el bucle mira si la caja tiene
+una señal encolada y no bloqueada. Si hay manejador, LucAs construye en la pila del invitado (o en
+su pila alternativa) el marco que espera la ABI de Linux y cambia \cod{rip} al manejador;
+\cod{rt\_sigreturn} restaura los registros guardados. Sin manejador se aplica la acción por omisión,
+que para la mayoría es terminar la caja.
+
 \limite{El mapeo compartido escribible entre dos procesos no existe todavía: no hay caché de páginas.
-Un segundo proceso que mapea el mismo archivo con \cod{MAP\_SHARED} y escritura recibe \cod{ENOSYS}.
+Un segundo proceso que mapea el mismo archivo con \cod{MAP\_SHARED} y escritura recibe \cod{ENOSYS} (sección~\ref{sec:abierto}).
 Tampoco hay \emph{copy-on-write} real en \cod{fork}.}
 
 \subsection{Personas}
@@ -723,8 +926,50 @@ y no fuente de restauración. La durabilidad real la da el driver de virtio-blk 
 La especificación del WAL tiene un modelo formal propio, y hay pruebas dirigidas para el marco
 rasgado, la compactación y el truncado.
 
-\limite{La liberación de los archivos de una sesión al desconectarse no se anota en el WAL como una
-unidad. Una caída a mitad de esa liberación puede dejar el grafo a medio limpiar.}
+\subsection{Disposición del disco}
+
+Todo lo persistente vive en una imagen, \cod{sotfs.img}, de 780~MiB, con regiones de posición fija
+(\ruta{include/sotfs/layout.h}). Solo las tres últimas se escriben en marcha.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,every node/.style={font=\scriptsize}]
+  \draw[draw=borde,fill=fondo] (0,0) rectangle (1.3,1.3); \node[align=center] at (0.65,0.65) {stdlib\\28};
+  \draw[draw=borde,fill=fondo] (1.3,0) rectangle (5.0,1.3); \node[align=center] at (3.15,0.65) {binstore\\ejecutables · 160};
+  \draw[draw=borde,fill=fondo] (5.0,0) rectangle (10.3,1.3); \node[align=center] at (7.65,0.65) {sysroot de solo lectura\\montado en \cod{/usr} · 320};
+  \draw[draw=engano,fill=fengano] (10.3,0) rectangle (11.2,1.3); \node[align=center] at (10.75,0.65) {rwbin\\12};
+  \draw[draw=acento,fill=fkernel] (11.2,0) rectangle (12.0,1.3); \node[align=center] at (11.6,0.65) {WAL\\4};
+  \draw[draw=engano,fill=fengano] (12.0,0) rectangle (15.4,1.3); \node[align=center] at (13.7,0.65) {datos · bloques 4 KiB\\256};
+  \foreach \x/\t in {0/0, 1.3/28, 5.0/188, 10.3/508, 11.2/520, 12.0/524, 15.4/780}
+    \node[rot,anchor=north] at (\x,-0.05) {\t};
+  \node[rot,anchor=north] at (7.7,-0.5) {desplazamiento en MiB};
+  \draw[decorate,decoration={brace,amplitude=4pt}] (11.2,1.4) -- node[rot,above=4pt]{dos mitades de 2 MiB} (12.0,1.4);
+\end{tikzpicture}
+\caption{Regiones de \cod{sotfs.img}, con su tamaño en MiB. En naranja lo que se escribe en marcha; en
+azul, el WAL.}
+\label{fig:disco}
+\end{figure}
+
+El WAL usa una de sus dos mitades. Cuando se llena, la compactación vuelve a serializar el grafo
+en memoria dentro de la otra mitad y la hace vigente escribiendo al final un marco de época. Si la
+máquina se cae a mitad de la compactación, ese marco no existe y la mitad anterior sigue siendo la
+válida.
+
+\subsection{Bloques sin dueño}
+
+Lo que una sesión de tier~2 crea y escribe no se anota en el WAL, a propósito: es contenido del
+atacante y no debe sobrevivir a la sesión. El grafo, entonces, no necesita nada al reiniciar. Lo que
+sí persiste es el mapa de bits de bloques en disco: una caída con una sesión abierta deja marcados
+bloques que ningún inodo reclama.
+
+Al arrancar, sotFS recorre el grafo, reclama cada bloque que encuentra y compara bit a bit con el
+mapa (\cod{sotfs\_blk\_audit\_begin}, \cod{\_claim}, \cod{\_orphans}). La línea de arranque
+\cod{[sotfs] blkdev · post-init · used= live= orphaned= aliased=} da la cuenta y nombra los primeros.
+En la imagen de este corte hay uno, el bloque 212.
+
+\limite{Los bloques sin dueño se cuentan y se nombran, pero todavía no se liberan. Liberar exige
+probar que tampoco los nombra ningún registro del WAL pendiente de reproducir; el diseño está en
+\ruta{docs/architecture/05-sotfs-bloques-huerfanos.md}.}
 
 % =====================================================================================
 \section{Red}
@@ -901,6 +1146,246 @@ a arrancar una instancia que no cabe: cada invitado necesita 4~GiB, de modo que 
 adversarial independiente; el documento del proyecto la deja como pendiente.}
 
 % =====================================================================================
+\section{Flujos de extremo a extremo}
+\label{sec:flujos}
+
+Las secciones anteriores describen cada pieza. Esta sigue seis recorridos completos a través de
+ellas. Los pasos salen del código y del registro serie de un arranque real con una sesión SSH
+(\cod{just demo-ssh}, corte de este documento).
+
+\subsection{Vida de una sotBox}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[caja,minimum width=3.2cm] (a) at (0,0) {ranura libre};
+  \node[kern,minimum width=3.2cm] (b) at (4.1,0) {arena propia\\{\scriptsize normal o pesada}};
+  \node[caja,minimum width=3.2cm] (c) at (8.2,0) {imagen cargada\\{\scriptsize ELF, PE o intérprete}};
+  \node[kern,minimum width=3.2cm] (d) at (12.3,0) {hilo, CNode y\\endpoint con badge};
+  \node[caja,minimum width=3.2cm] (e) at (12.3,-2.0) {anuncio a procd\\{\scriptsize pid, tier, pledge}};
+  \node[inv,minimum width=3.2cm] (f) at (8.2,-2.0) {corriendo\\{\scriptsize bucle de fallos}};
+  \node[caja,minimum width=3.2cm] (g) at (4.1,-2.0) {salida o fallo\\{\scriptsize código o 139}};
+  \node[kern,minimum width=3.2cm] (h) at (0,-2.0) {arena revocada};
+  \draw[fl] (a) -- (b); \draw[fl] (b) -- (c); \draw[fl] (c) -- (d); \draw[fl] (d) -- (e);
+  \draw[fl] (e) -- (f); \draw[fl] (f) -- (g); \draw[fl] (g) -- (h); \draw[fl] (h) -- (a);
+\end{tikzpicture}
+\caption{Ciclo de una ranura. En azul, los pasos que son operaciones del kernel.}
+\label{fig:vidabox}
+\end{figure}
+
+\begin{enumerate}
+\item \textbf{Ranura y arena.} \cod{sotbox\_spawn\_into} toma una ranura y una arena del pool. Un
+  programa grande (CPython, un binario de Go, una aplicación GTK) pide la arena pesada; si no hay,
+  el arranque falla en vez de degradar a una arena que se sabe pequeña.
+\item \textbf{Imagen.} Según el formato: un ELF se carga con su intérprete dinámico si lo pide; un
+  PE32+ va por el cargador de daVE en la misma ranura. Se fija el inicio del montón después de la
+  imagen, con un desplazamiento aleatorio por arranque, y se mapea el vDSO.
+\item \textbf{Hilo.} \cod{lucas\_client\_setup} crea el espacio de direcciones, el hilo, un CNode y
+  una copia del endpoint de fallos cuyo badge es la ranura más uno. Se preinstalan los descriptores
+  0, 1 y 2.
+\item \textbf{Anuncio.} orch informa a procd el nacimiento con pid sintético, tier y máscara de
+  pledge. Si la caja pertenece a una sesión, también su identificador de sesión.
+\item \textbf{Corriendo.} El hilo se reanuda. Desde aquí cada syscall llega al bucle de fallos.
+\item \textbf{Fin.} Por \cod{exit\_group} o por un fallo que no es una syscall (se anota como código
+  139). Toda destrucción pasa por una sola función, \cod{sotbox\_destroy}, que despierta a quien
+  esperaba a la caja, devuelve el estado NT si lo había y revoca la arena. Con la arena mueren
+  frames, tablas, hilo y capacidades. procd registra la salida para el \cod{wait} del padre.
+\end{enumerate}
+
+\cod{fork} repite los pasos 1, 3 y 4 con una copia: nueva ranura, copia inmediata del espacio de
+direcciones del padre, registros del padre con \cod{rax}~=~0 y \cod{rip} avanzado. El padre recibe
+el pid en la misma respuesta y los dos quedan atendidos por el mismo bucle. \cod{execve} conserva
+hilo, CNode y pid, y reemplaza espacio de direcciones, pila y registros; si falla, devuelve el error
+al programa viejo, que sigue existiendo.
+
+\subsection{Una sesión SSH de principio a fin}
+
+Es el recorrido que el sistema existe para hacer bien. El servidor SSH no es un programa del
+invitado: lo implementa net-synth, y el intérprete que recibe el intruso es una sotBox en tier~2.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \foreach \x/\n/\s in {0/Intruso/inv, 3.6/net-synth/caja, 7.2/orch · LucAs/caja, 10.6/procd/caja, 13.7/operador/op}
+    { \node[\s,minimum width=2.4cm] (h\x) at (\x,0) {\n}; \draw[borde,line width=0.4pt] (\x,-0.45) -- (\x,-10.9); }
+  \draw[fl,engano] (0,-1.0) -- node[et,above=1pt]{TCP a :22} (3.6,-1.0);
+  \draw[fl] (3.6,-1.8) -- node[et,above=1pt]{banner y claves} (0,-1.8);
+  \draw[fl,engano] (0,-2.6) -- node[et,above=1pt]{usuario y contraseña} (3.6,-2.6);
+  \draw[fl,verdad] (3.6,-3.3) -- node[et,above=1pt,pos=0.72]{credencial y huella del cliente} (13.7,-3.3);
+  \draw[fl] (3.6,-4.2) -- node[et,above=1pt]{\cod{ssh-shell START}} (7.2,-4.2);
+  \node[et,anchor=west] at (7.4,-4.75) {elige persona, crea la caja};
+  \draw[fl] (7.2,-5.5) -- node[et,above=1pt]{tier 2 · sesión} (10.6,-5.5);
+  \draw[fl,engano] (0,-6.4) -- node[et,above=1pt,pos=0.25]{\cod{cat /etc/passwd}} (7.2,-6.4);
+  \node[et,anchor=west] at (7.4,-6.95) {funtor: contenido señuelo};
+  \draw[fl,verdad] (7.2,-7.7) -- node[et,above=1pt,pos=0.72]{\cod{CANARY} · cada syscall} (13.7,-7.7);
+  \draw[fl,engano] (0,-8.6) -- node[et,above=1pt,pos=0.25]{escribe un archivo} (7.2,-8.6);
+  \node[et,anchor=west] at (7.4,-9.15) {capa de la sesión, base intacta};
+  \draw[fl,engano] (0,-9.9) -- node[et,above=1pt,pos=0.25]{desconecta} (7.2,-9.9);
+  \node[et,anchor=west] at (7.4,-10.4) {libera todo lo de la sesión};
+\end{tikzpicture}
+\caption{Una intrusión por SSH. Los bytes del terminal viajan entre net-synth y la caja por dos
+anillos de bytes en memoria compartida; orch no copia la sesión.}
+\label{fig:ssh}
+\end{figure}
+
+\begin{enumerate}
+\item \textbf{Conexión.} sotNet acepta el TCP en el puerto 22 y entrega los bytes a net-synth, que
+  habla SSH-2 de verdad: banner con la huella de OpenSSH, intercambio de claves híbrido
+  (\cod{sntrup761x25519}) y cifrado del canal.
+\item \textbf{Autenticación.} net-synth registra el usuario y la contraseña probados. Acepta las
+  credenciales débiles configuradas: el señuelo tiene que dejarse entrar. La huella del cliente
+  (versión, \emph{hassh}, terminal) queda en sottrace.
+\item \textbf{Intérprete.} net-synth pide a orch un intérprete para esa conexión
+  (\cod{ssh-shell START}). orch elige la persona de la sesión, crea una caja con el intérprete de esa
+  distribución \emph{directamente en tier~2} y le asigna un identificador de sesión, que procd
+  guarda. Hay cuatro ranuras de sesión simultáneas.
+\item \textbf{Trabajo del intruso.} Cada orden es un \cod{fork} y un \cod{execve} dentro de la misma
+  sesión: los hijos heredan sesión y tier. Una lectura de \cod{/etc/passwd} devuelve el archivo
+  fabricado y dispara un evento \cod{CANARY}; una escritura va a la capa de la sesión y la base no
+  cambia.
+\item \textbf{Lo que ve el operador.} Al mismo tiempo, en la consola y en los puertos de auditoría:
+  la credencial usada, cada apertura y lectura con su ruta y tamaño, cada proceso creado.
+  \cod{sotctl sessions} lista las sesiones con su persona.
+\item \textbf{Desconexión.} orch termina las cajas que quedaban de la sesión y LucAs recorre los
+  inodos marcados con ella y los libera. La ranura de sesión vuelve al pool.
+\end{enumerate}
+
+\subsection{Una escritura que persiste}
+
+Lo que sigue es una escritura de un programa de confianza (tier~0) sobre sotFS. En tier~1 la
+llamada contesta éxito y no ocurre; en tier~2 va a la capa de la sesión y no se anota.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[inv,minimum width=2.4cm] (p) at (0,0) {programa\\\cod{write()}};
+  \node[caja,minimum width=2.6cm] (v) at (3.3,0) {LucAs · VFS\\{\scriptsize backend sotfs}};
+  \node[caja,minimum width=2.2cm] (s) at (6.5,0) {sto\\{\scriptsize BEGIN}};
+  \node[caja,minimum width=2.7cm] (g) at (9.8,0) {bloques de datos\\{\scriptsize bitmap, contenido}};
+  \node[kern,minimum width=2.7cm] (w) at (13.2,0) {WAL\\{\scriptsize mapa de bloques}};
+  \node[caja,minimum width=2.7cm] (c) at (13.2,-2.2) {sto\\{\scriptsize COMMIT}};
+  \node[caja,minimum width=4.4cm] (d) at (7.6,-2.2) {virtio-blk\\{\scriptsize cabecera · datos · estado}};
+  \node[caja,minimum width=2.6cm] (q) at (0.6,-2.2) {\cod{sotfs.img}};
+  \draw[fl] (p) -- (v); \draw[fl] (v) -- (s); \draw[fl] (s) -- (g); \draw[fl] (g) -- (w); \draw[fl] (w) -- (c);
+  \draw[fl] (g.south) -- ++(0,-0.7) -| node[et,pos=0.2]{1.º} ($(d.north)+(1.2,0)$);
+  \draw[fl] ($(w.south)+(-0.9,0)$) -- ++(0,-0.35) -| node[et,pos=0.2]{2.º} ($(d.north)+(1.9,0)$);
+  \draw[fl] (d) -- node[et,above=1pt]{sectores de 512 bytes} (q);
+\end{tikzpicture}
+\caption{Camino de una escritura duradera. Los datos llegan al disco primero; el registro dice
+después qué bloques forman el archivo.}
+\label{fig:escritura}
+\end{figure}
+
+\begin{enumerate}
+\item El despacho de LucAs pasa la compuerta pledge, y el VFS resuelve la ruta al backend de sotFS
+  por el prefijo más largo.
+\item Se abre una transacción en sto (\cod{BEGIN op=sotfs:write}), que es un mensaje IPC real a otro
+  proceso.
+\item Los datos se escriben en bloques de 4~KiB del montón de datos, que se marcan en el mapa de
+  bits (\cod{sotfs\_file\_write\_mapped}).
+\item Se anota en el WAL un marco con el mapa de bloques de esa escritura: la ruta del archivo, el
+  desplazamiento y qué bloques lo contienen. La clave es la ruta y no el número de inodo, porque
+  los inodos cambian de número al reproducir.
+\item \cod{COMMIT} cierra la transacción, y la escritura cuenta para la curvatura del grafo.
+\end{enumerate}
+
+El contenido no pasa por el registro: el WAL guarda \emph{dónde} quedó. Por eso una caída entre los
+pasos 3 y 4 no corrompe nada, pero deja bloques marcados que ningún registro nombra. Son los bloques
+sin dueño de la sección de sotFS.
+
+Cada sector que llega al disco es una petición de tres descriptores en la cola de virtio-blk: una
+cabecera de 16 bytes con el tipo y el número de sector, el buffer de 512 bytes y un byte de estado
+que escribe el dispositivo. El driver notifica y espera a que el índice del anillo \emph{used}
+avance; el byte de estado solo no basta, porque el dispositivo lo escribe \emph{antes} de publicar
+el índice. Si la espera pasa de un presupuesto, el driver no abandona: sigue hasta un límite duro e
+informa cuánto tardó, cuántas vueltas dio y el salto más largo entre dos muestras, que es lo que
+separa un dispositivo lento de un invitado que no estaba corriendo.
+
+\textbf{Al arrancar}, el camino se recorre al revés: se localiza la mitad vigente del WAL, se
+reproducen los marcos en orden hasta el primero inválido, se reconstruye el grafo y se compara el
+mapa de bits con lo que el grafo reclama. En el arranque de este corte: 383 registros aplicados,
+ninguno rasgado, 212 bloques en uso de 65\,533.
+
+\subsection{De un evento de sospecha a un cambio de tier}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \foreach \x/\n/\s in {0/sotBox/inv, 4.0/LucAs en orch/caja, 8.6/anomaly/caja, 13.0/procd/caja}
+    { \node[\s,minimum width=2.8cm] (h\x) at (\x,0) {\n}; \draw[borde,line width=0.4pt] (\x,-0.45) -- (\x,-6.3); }
+  \draw[fl,engano] (0,-1.0) -- node[et,above=1pt]{syscall sospechosa} (4.0,-1.0);
+  \draw[fl] (4.0,-1.9) -- node[et,above=1pt]{evento (tipo, pid, magnitud)} (8.6,-1.9);
+  \node[et,anchor=west] at (8.8,-2.5) {puntaje[pid] += peso};
+  \draw[fl] (8.6,-3.3) -- node[et,above=1pt]{\cod{SET\_TIER}} (13.0,-3.3);
+  \draw[fl] (8.6,-4.2) -- node[et,above=1pt]{tier objetivo} (4.0,-4.2);
+  \node[et,anchor=west] at (4.2,-4.8) {se aplica solo si sube};
+  \draw[fl] (4.0,-5.7) -- node[et,above=1pt]{resultado normal de la syscall} (0,-5.7);
+\end{tikzpicture}
+\caption{Escalado. La caja recibe la respuesta a su syscall como siempre; el cambio de tier afecta a
+las siguientes.}
+\label{fig:escalado}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l r X@{}}
+\toprule
+\textbf{Evento} & \textbf{Peso} & \textbf{Comentario} \\
+\midrule
+Escritura en ruta sensible & 1 & Solo una ráfaga sostenida llega a contar \\
+Borrado & 2 & Sube con las ráfagas: un borrado masivo escala más que borrados espaciados \\
+Ejecución & 8 & \\
+Cambio de credenciales & 8 & Un \cod{su} hace tres (24): sospechoso, sin llegar a tier 2 \\
+Lectura de credenciales & 15 & \\
+Instalación de persistencia & 20 & El sitio que lo emite ya está en tier 2: marca la sesión, no promueve \\
+Señal de red, DNS señuelo, curvatura, \cod{msyscall} & 40 & Escalan con un solo evento \\
+Operación privilegiada (módulos, montajes, reinicio) & 40 & Ninguna carga legítima de un señuelo lo hace \\
+\bottomrule
+\end{tabularx}
+\caption{Pesos del puntaje (\ruta{src/anomaly/main.c}). Umbrales: 20 para tier~1, 40 para tier~2.}
+\label{tab:pesos}
+\end{table}
+
+El puntaje es acumulado por pid sintético y se pone a cero cuando una caja nueva ocupa ese pid.
+Como una ranura se reutiliza, el tier que produce un evento depende de lo que ese pid ya acumuló en
+la vida de la caja actual, no de la ranura.
+
+\subsection{Una conexión saliente desde tier 2}
+
+\begin{enumerate}
+\item El programa llama a \cod{connect} o \cod{sendto}. LucAs lo entrega a sotNet.
+\item sotNet ve que la caja está en tier~2 y no arma el paquete: registra el desvío (total y por
+  pid) y lo reenvía por IPC a net-synth con dirección, puerto y longitud.
+\item net-synth contesta según el destino y el puerto: apretón TLS~1.3, SSH-2 o HTTP. El programa
+  lee la respuesta en su socket como si viniera de la red.
+\item El evento llega a anomaly como señal de red y a sottrace como \cod{RESPONSE\_PROFILE}.
+\end{enumerate}
+
+Una consulta DNS sigue el mismo criterio: un nombre que está en la tabla de señuelos resuelve al
+servidor sintético y cuenta como \cod{dns-hit}; uno que no está queda registrado como fallo de la
+tabla.
+
+\subsection{Una llamada de Windows}
+
+Una caja NT usa la misma ranura, la misma arena, el mismo hilo y el mismo bucle de fallos que una
+caja Linux. Cambian tres cosas: cómo se carga la imagen, cómo arranca la pila y adónde sale el
+despacho.
+
+\begin{enumerate}
+\item El programa llama a una función de \cod{ntdll}. El \cod{ntdll} es sintético y cada exportación
+  es el mismo trozo que en Windows: \cod{mov r10, rcx}, \cod{mov eax, número}, \cod{syscall}.
+\item El kernel convierte el \cod{syscall} en un mensaje de fallo, igual que para Linux.
+\item daVE arma los argumentos desde el marco. El primero está en \cod{r10} y no en \cod{rcx}, porque
+  \cod{syscall} pisa \cod{rcx} con la dirección de retorno; del quinto en adelante están en la pila,
+  en \cod{rsp+0x28}.
+\item El número selecciona una entrada de la tabla \cod{Nt*}, que corresponde a una compilación
+  concreta de Windows. El manejador opera sobre la tabla de handles, el árbol de regiones o el
+  almacén de archivos, y deja un \cod{NTSTATUS}.
+\item La respuesta vuelve por el mismo camino que en Linux, y la telemetría anota sujeto, objeto y
+  capacidad.
+\end{enumerate}
+
+% =====================================================================================
 \section{Verificación y validación}
 
 \begin{table}[H]
@@ -932,6 +1417,179 @@ Tres reglas del proyecto condicionan cómo se lee un resultado:
   extremo del sistema, y los modelos de Isabelle heredados de la etapa seL4 no se han rehecho sobre
   sotKernel.
 \end{itemize}
+
+% =====================================================================================
+\section{Cómo se trabaja}
+\label{sec:trabajo}
+
+\subsection{Del árbol a una imagen que arranca}
+
+\begin{lstlisting}
+just doctor      # que herramienta falta en esta maquina
+just bootstrap   # dependencias externas
+just configure   # CMake + Ninja
+just build       # kernel, imagen raiz y sotfs.img
+just run         # arranca bajo QEMU/KVM con la consola en la terminal
+just demo-ssh    # arranca, entra por SSH y comprueba el engano
+\end{lstlisting}
+
+\cod{just build} deja cuatro cosas en \ruta{build/images/}: el kernel, la imagen raíz (root con los
+demás programas como módulos), el disco \cod{sotfs.img} y dos sellos. \cod{PROVENANCE} dice de qué
+commit salió la imagen y cuántos archivos tenían cambios sin confirmar; \cod{DEMO.json} dice con
+qué perfil se construyó. El perfil \textbf{LEAN} es el de trabajo y arranca rápido; \textbf{FULL}
+(\cod{just build-full}) añade la batería completa de demostraciones que exigen algunos gates. Un
+gate que necesita FULL se niega a correr sobre una imagen LEAN.
+
+\subsection{Ciclo de un cambio}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[caja,minimum width=3.1cm] (a) at (0,0) {cambio pequeño\\{\scriptsize un problema, un motivo}};
+  \node[caja,minimum width=3.1cm] (b) at (4.2,0) {prueba de host\\{\scriptsize con su mutante}};
+  \node[caja,minimum width=3.1cm] (c) at (8.4,0) {\cod{just test}\\{\scriptsize tidy · repo-check}};
+  \node[caja,minimum width=3.1cm] (d) at (12.6,0) {\cod{just build}\\{\scriptsize imagen sellada}};
+  \node[inv,minimum width=3.1cm] (e) at (12.6,-2.1) {gate de arranque\\{\scriptsize QEMU propio}};
+  \node[op,minimum width=3.1cm] (f) at (8.4,-2.1) {evidencia\\{\scriptsize serial, hashes, veredicto}};
+  \node[caja,minimum width=3.1cm] (g) at (4.2,-2.1) {estado y cambios\\{\scriptsize qué se verificó y qué no}};
+  \node[caja,minimum width=3.1cm] (h) at (0,-2.1) {commit};
+  \draw[fl] (a) -- (b); \draw[fl] (b) -- (c); \draw[fl] (c) -- (d); \draw[fl] (d) -- (e);
+  \draw[fl] (e) -- (f); \draw[fl] (f) -- (g); \draw[fl] (g) -- (h);
+  \draw[fld] (e.south) -- ++(0,-0.8) -- node[et,pos=0.45]{FAIL o INCONCLUSIVE: se vuelve con el registro crudo} (-2.0,-3.4) |- (a.west);
+\end{tikzpicture}
+\caption{De una edición a un commit. Los dos primeros pasos no necesitan el kernel ni QEMU.}
+\label{fig:ciclo}
+\end{figure}
+
+La regla que ordena el ciclo es separar la aritmética de la ejecución. La lógica que puede fallar en
+silencio se escribe como un módulo sin dependencias, y ese mismo archivo se compila para el host
+bajo ASan y UBSan y se ejercita contra un modelo. Después se compila una segunda vez con el defecto
+que la prueba debería detectar: si esa variante pasa, la prueba no vale.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l >{\raggedright\arraybackslash}X r@{}}
+\toprule
+\textbf{Escalón} & \textbf{Qué corre} & \textbf{Tarda} \\
+\midrule
+T0 · dirigido & Las recetas \cod{test-…} de lo tocado, \cod{just tidy}, \cod{just repo-check} & 1 a 2 min \\
+T1 · host & \cod{just test}, \cod{just test-sotkernel}, tidy y su autoprueba, \cod{repo-check} & unos 15 min \\
+T2 · imagen & T1, \cod{just build}, \cod{just test-sotkernel-boot} y el gate de arranque de la zona & 10 a 20 min más \\
+T3 · largo & CBMC, Frama-C, modelos TLA+, oráculos de terceros y campañas & horas \\
+\bottomrule
+\end{tabularx}
+\caption{Escalera de verificación.}
+\label{tab:escalera}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{5.6cm} l >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Se tocó} & \textbf{Mínimo} & \textbf{Además} \\
+\midrule
+Documentos y comentarios & T0 & Referencias de documentos; un \cod{.tex} se compila y se mira la página \\
+Herramientas y pruebas de host & T0 & La autoprueba de la herramienta, si tiene \\
+Lógica pura con prueba de host & T1 & \\
+LucAs, orch, sotFS, sotNet, procd, sto & T2 & Un gate de arranque: \cod{demo-ssh} para red, sesión o tiers; \cod{gate-fs} para sotFS \\
+\ruta{sotkernel/core} & T2 & Presupuesto de líneas; T3 si se tocan arenas o capacidades \\
+Hipervisor (módulo o monitor) & T2 & Las etapas de arranque del invitado, que exigen el fabricante de CPU correspondiente \\
+Especificaciones y modelos formales & T1 & El modelo tocado con su configuración de defecto, que debe fallar \\
+\bottomrule
+\end{tabularx}
+\caption{Qué escalón exige cada zona.}
+\label{tab:zona}
+\end{table}
+
+\subsection{Anatomía de un gate de arranque}
+
+Un gate es un escenario completo: arranca el sistema, hace algo desde fuera y decide leyendo el
+registro serie.
+
+\begin{enumerate}
+\item \textbf{Carpeta propia.} El supervisor (\ruta{tools/run/}) crea una carpeta nueva bajo
+  \ruta{evidence/}, toma el cerrojo del build y anota los hashes de las imágenes y los argumentos
+  exactos de QEMU.
+\item \textbf{QEMU propio.} Cada gate lanza su proceso, con el disco en modo instantánea para no
+  escribir la imagen, y lo termina él mismo. No mata procesos ajenos; si hay otro QEMU vivo, algunos
+  gates se niegan a correr y lo dicen.
+\item \textbf{Dos registros.} El serie crudo y el canal enmarcado. Del segundo sale el veredicto de
+  integridad: si faltan registros, se sabe.
+\item \textbf{Evaluación.} Marcadores que deben estar y cadenas que deben faltar. Para afirmar que
+  una cadena de fallo \emph{no} aparece, \ruta{tools/serial-absent.py} exige poder probarlo: con el
+  canal dañado contesta «inconcluso» en lugar de «ausente».
+\item \textbf{Veredicto.} PASS, FAIL o INCONCLUSIVE, con código de salida distinto para cada uno.
+\end{enumerate}
+
+Las campañas repiten un gate muchas veces con arranques independientes, sin reintentar ni descartar
+intentos: uno que falla o queda inconcluso es una fila como cualquier otra.
+
+\subsection{Qué queda escrito}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Dónde} & \textbf{Qué} \\
+\midrule
+\ruta{evidence/} & Registros crudos de cada corrida. Fuera de git, y no por eso descartables \\
+\ruta{docs/evidence/} & Una nota fechada por resultado: qué se corrió, sobre qué imagen, qué dio y qué no prueba \\
+\ruta{docs/status/current.md} & Estado vigente y pendientes abiertos, cada uno con su condición de cierre \\
+\ruta{CHANGELOG.md} & Qué cambió y por qué \\
+\ruta{tools/night/backlog.md} & Trabajo en ítems pequeños, cada uno con un «hecho cuando» que es un comando \\
+\bottomrule
+\end{tabularx}
+\caption{Dónde se registra el trabajo.}
+\end{table}
+
+Un pendiente en el código se escribe \cod{TODO(etiqueta): qué falta}. \cod{just tidy} cuenta esos
+marcadores contra una línea base: agregar uno la sube y pide un motivo.
+
+\subsection{Turno nocturno}
+
+\cod{just night} lanza una sesión desatendida que trabaja la lista de ítems mientras nadie mira. Está
+hecha para que lo peor que pueda pasar sea una rama que no se incorpora.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[caja,minimum width=3.3cm] (a) at (0,0) {instantánea del\\árbol de trabajo};
+  \node[caja,minimum width=3.3cm] (b) at (4.3,0) {rama \cod{night/fecha}\\en un árbol aparte};
+  \node[caja,minimum width=3.3cm] (c) at (8.6,0) {línea de base\\{\scriptsize escalón T1}};
+  \node[caja,minimum width=3.3cm] (d) at (12.9,0) {ítem de la lista};
+  \node[caja,minimum width=3.3cm] (e) at (12.9,-2.1) {agente que\\implementa};
+  \node[caja,minimum width=3.3cm] (f) at (8.6,-2.1) {verificador\\independiente};
+  \node[op,minimum width=3.3cm] (g) at (4.3,-2.1) {commit\\{\scriptsize solo con PASS}};
+  \node[op,minimum width=3.3cm] (h) at (0,-2.1) {informe y revisión\\por la mañana};
+  \draw[fl] (a) -- (b); \draw[fl] (b) -- (c); \draw[fl] (c) -- (d); \draw[fl] (d) -- (e);
+  \draw[fl] (e) -- (f); \draw[fl] (f) -- (g); \draw[fl] (g) -- (h);
+  \draw[fld] (f.south) -- ++(0,-0.7) -| node[et,pos=0.25]{FAIL o INCONCLUSIVE: sin commit, parche guardado, ítem bloqueado} (h.south);
+  \draw[fld] (g.north) -- ++(0,0.55) -| node[et,pos=0.25]{siguiente ítem} ($(d.south)+(-1.0,0)$);
+\end{tikzpicture}
+\caption{Un turno nocturno. El verificador no edita código: corre las comprobaciones y lee el cambio.}
+\label{fig:noche}
+\end{figure}
+
+\begin{itemize}
+\item La sesión corre en un árbol de trabajo separado; el de \cod{main} y su índice no se tocan.
+\item No puede publicar: las órdenes de \cod{push}, la red y \cod{sudo} están denegadas en su
+  configuración, y no tiene conectores.
+\item Quien implementa y quien aprueba son agentes distintos. Solo un PASS se confirma; lo demás
+  queda como parche con el motivo.
+\item Nada entra en \cod{main} sin una persona: la mañana siguiente se lee el informe, se revisa
+  cada commit y se decide.
+\end{itemize}
+
+En el primer turno (2026-12-19) la máquina se suspendió cuatro horas; desde entonces el lanzador
+inhibe la suspensión. Se confirmó un ítem, otro quedó para una persona porque la única etapa que
+ejecutaba el código cambiado no podía correr en esa máquina, y un tercero resultó mal planteado.
+
+\subsection{Lo que no se hace para pasar}
+
+Bajar una línea base, subir un tope de líneas del kernel, alargar un plazo, añadir una exclusión
+para un archivo que no se quiso clasificar o marcar una prueba como omitida. Si un cambio solo pasa
+así, no pasa. Y una herramienta ausente en la máquina es «no evaluado», no un aprobado ni un fallo
+del cambio.
 
 % =====================================================================================
 \section{Mapa del repositorio}
@@ -991,22 +1649,36 @@ Este apéndice registra lo que se revisó y cambió al preparar el documento.
   el prompt y la herramienta agotaba su plazo: \cod{just demo-ssh} terminaba en INCONCLUSIVE sin
   enviar un solo comando. La prueba de host fijaba el texto viejo, así que pasaba. Ahora construye la
   línea a partir de la cadena de formato de orch.
+\item[El invitado del hipervisor podía leer memoria del monitor.]
+  Descrito en la sección~\ref{sec:sothyper}. Una lectura en la ventana del LAPIC más allá de sus
+  registros salía del arreglo. Corregido, con la primera prueba de host del modelo de dispositivos.
+\item[Una espera larga de virtio-blk por invitado detenido no dejaba línea.]
+  El driver muestreaba el reloj cada 4096 vueltas del bucle de espera. Si la petición ya estaba
+  completa cuando el invitado volvía a correr, el bucle salía sin muestrear y una espera de segundos
+  no se informaba. Ahora el tiempo se mira también al salir. Lo encontró la herramienta de
+  reproducción de M-BLK: en tres de cuatro arranques con el invitado detenido no había ninguna línea.
 \end{description}
 
 \subsection{Comprobaciones hechas sobre este corte}
 
 \begin{itemize}
 \item Compilación completa del árbol (\cod{just build}): correcta.
-\item Batería de host (\cod{just test}): 56 de 56 suites, incluida la nueva del anillo de recepción.
+\item Batería de host (\cod{just test}): 58 de 58 suites, incluidas las nuevas del anillo de recepción, del APIC del monitor y del lector de esperas de virtio-blk.
 \item \cod{just tidy}, su autoprueba (8 de 8 direcciones de fallo provocadas) y \cod{just repo-check}: en verde.
 \item Arranque bajo QEMU/KVM con una sesión SSH real (\cod{just demo-ssh}): intercambio de claves
   híbrido, autenticación, intérprete en tier~2, lectura del \cod{/etc/passwd} señuelo y escritura
   contenida. Resultado PASS, sin fallos de capacidad en el serial. Es la comprobación de extremo a
   extremo del driver de red nuevo.
+\item Campaña de 100 arranques independientes con el perfil completo
+  (\ruta{tools/full-boot-campaign.py}): 100 de 100 con los dos \emph{fixtures} arriba, el canal
+  enmarcado íntegro y sin fallos de capacidad. Sumada a la del día anterior son 136 sin fallo.
+\item Reproducción de esperas largas de virtio-blk (\cod{just blk-wait-repro}): 24 de 24 esperas con
+  el dispositivo frenado y 11 de 11 con el invitado detenido quedan clasificadas como lo que son.
 \end{itemize}
 
 No se repitieron en este corte los gates largos (oráculos de gVisor y Wine, campañas de resistencia,
-CBMC) ni las pruebas en hardware físico.
+CBMC) ni las pruebas en hardware físico. Tampoco se evaluaron los modelos TLA+ (falta la herramienta
+en la máquina de desarrollo) ni se arrancó un invitado sobre el hipervisor.
 
 \subsection{Estado de los marcadores TODO}
 
@@ -1022,7 +1694,7 @@ Quedan ocho, todos con la forma \cod{TODO(etiqueta):} que el gate cuenta:
 \textbf{Etiqueta y sitio} & \textbf{Qué falta} \\
 \midrule
 \cod{mmap-shared} · \ruta{handlers\_mem.c} & Caché de páginas para \cod{MAP\_SHARED} escribible entre procesos \\
-\cod{sotfs-session} · \ruta{backends\_sotfs.c} & Anotar en el WAL la liberación de una sesión como una unidad \\
+\cod{sotfs-session} · \ruta{backends\_sotfs.c} & Liberar los bloques que una sesión cortada deja marcados sin dueño \\
 \cod{apk-fs} · \ruta{backends\_sotfs.c} & Un evento propio para la creación contenida; hoy se muestra como escritura denegada \\
 \cod{procd-parent} · \ruta{procd\_client.c} & Decidir si sotShell tiene entrada en la tabla de procesos \\
 \cod{lucas} (3) · \ruta{src/sto} & Capacidades del kernel para las capacidades envueltas, su invocación y su revocación \\
@@ -1035,12 +1707,40 @@ Quedan ocho, todos con la forma \cod{TODO(etiqueta):} que el gate cuenta:
 \subsection{Pendientes que este corte no cierra}
 
 \begin{itemize}
-\item \textbf{M-BLK.} La causa del \emph{timeout} histórico de escritura en virtio-blk. El driver
-  ahora anota vueltas y salto máximo entre muestras, que distinguen un dispositivo lento de un
-  invitado sin CPU, pero falta la reproducción que discrimine.
-\item \textbf{M-FULL.} El fallo histórico de arranque con la batería completa. Requiere una campaña
-  de arranques independientes.
+\item \textbf{M-BLK.} La causa del \emph{timeout} histórico de escritura en virtio-blk. El
+  diagnóstico ya distingue un dispositivo lento de un invitado detenido cuando se provocan, y diez
+  arranques sobre imagen nueva no dieron ninguna petición lenta. El registro de aquel día no tiene
+  los datos para clasificarlo hacia atrás: cerrar o reformular es decisión del propietario
+  (\ruta{docs/evidence/blk-wait-2026-12-19.md}).
+\item \textbf{M-FULL.} El fallo histórico de arranque con la batería completa. Las campañas existen
+  y no lo reproducen, pero corren sobre la imagen de hoy y no sobre la de aquel día. Detalle en
+  \ruta{docs/evidence/full-campaign-2026-12-19.md}.
 \item \textbf{M-TAGS.} Qué etiquetas se publican; es decisión del propietario.
 \end{itemize}
+
+\subsection{Trabajo abierto que ya tiene diseño}
+\label{sec:abierto}
+
+Cuatro piezas son demasiado grandes para un cambio y tienen un documento que las parte en pasos, cada
+uno con un criterio que una máquina puede comprobar. Ninguna está implementada.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{3.3cm} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}p{5.5cm}@{}}
+\toprule
+\textbf{Pieza} & \textbf{Idea central} & \textbf{Documento} \\
+\midrule
+Hipervisor dentro de sotOs & La VM como objeto del kernel dentro de la arena de una caja; siete pasos (figura~\ref{fig:vmpasos}) & \ruta{sotkernel/docs/ vm-integration-design.md} \\
+\addlinespace
+Hilos de usuario en varias CPU & Estado del planificador por CPU y temporizador en cada una, sin soltar todavía el cerrojo global; cinco pasos & \ruta{sotkernel/docs/ smp-design.md} \\
+\addlinespace
+\cod{MAP\_SHARED} escribible entre procesos & Una caché de páginas cuyos frames son de orch y no de la caja, compartida solo dentro de la misma sesión y tier; cinco pasos & \ruta{docs/architecture/ 04-mmap-compartido.md} \\
+\addlinespace
+Bloques sin dueño en sotFS & Liberar solo lo que no reclama el grafo ni nombra ningún registro del WAL; tres pasos & \ruta{docs/architecture/ 05-sotfs-bloques-huerfanos.md} \\
+\bottomrule
+\end{tabularx}
+\caption{Diseños de trabajo abierto. Sus pasos están como ítems en la lista de trabajo nocturna,
+\ruta{tools/night/backlog.md}.}
+\end{table}
 
 \end{document}
