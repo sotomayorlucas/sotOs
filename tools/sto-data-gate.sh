@@ -26,6 +26,10 @@ for m in MUT_NO_QUOTA_PRECHECK MUT_NO_BEFORE_IMAGE MUT_RYW_OFF MUT_UNDO_NO_OWNER
 done
 
 JAR="${TLA2TOOLS:-$HOME/.local/share/tla2tools.jar}"
+# Donde suele quedar el jar: la variable, la carpeta personal, y las dos rutas de una instalacion de sistema.
+for _j in "${TLA2TOOLS:-}" "$HOME/.local/share/tla2tools.jar" /usr/local/share/tla/tla2tools.jar /usr/share/java/tla2tools.jar; do
+    if [ -n "$_j" ] && [ -f "$_j" ]; then JAR="$_j"; break; fi
+done
 if command -v java >/dev/null && [ -f "$JAR" ]; then
 	tlc() { ( cd formal/tla && java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -deadlock -workers 4 -metadir "$out/tlc-$1" -config "$2" STOData.tla 2>&1 ); }
 	r=$(tlc base STOData.cfg); echo "$r" | grep -q "No error has been found"; check "TLC: STOData se sostiene (exhaustivo: $(echo "$r" | grep -o '[0-9]* distinct states found' | tail -1))" $?

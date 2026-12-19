@@ -2740,6 +2740,17 @@ doctor:
         command -v $c >/dev/null 2>&1 && echo "✓ $c" || echo "✗ $c missing"; done
     @test -w /dev/kvm 2>/dev/null && echo "✓ /dev/kvm (hardware accel)" || \
         echo "△ /dev/kvm absent → QEMU will use TCG software emulation (slow)"
+    @# Lo que no impide compilar pero deja comprobaciones sin evaluar: se dice aqui para que un SKIP no sorprenda despues.
+    @command -v java >/dev/null 2>&1 && echo "✓ java" || echo "△ java absent → los modelos TLA+ no se evaluan"
+    @j=""; for c in "${TLA2TOOLS:-}" "$HOME/.local/share/tla2tools.jar" /usr/local/share/tla/tla2tools.jar /usr/share/java/tla2tools.jar; do \
+        if [ -n "$c" ] && [ -f "$c" ]; then j="$c"; break; fi; done; \
+        if [ -n "$j" ]; then echo "✓ tla2tools.jar ($j)"; else echo "△ tla2tools.jar absent → just verify*, test-sotkernel-tla no evaluan (ver tools/tlc.sh)"; fi
+    @if [ -n "${LINUX_BZIMAGE:-}" ] && [ -r "${LINUX_BZIMAGE:-}" ]; then echo "✓ LINUX_BZIMAGE ($LINUX_BZIMAGE)"; \
+        else echo "△ LINUX_BZIMAGE sin definir → la etapa «Linux sobre el hipervisor» de test-sotkernel-boot dice SKIP"; fi
+    @python3 -c "import PIL" 2>/dev/null && echo "✓ python PIL" || echo "△ python PIL absent → las etapas UEFI de test-sotkernel-boot dicen SKIP"
+    @case "$(cat /sys/module/kvm_intel/parameters/nested 2>/dev/null)$(cat /sys/module/kvm_amd/parameters/nested 2>/dev/null)" in \
+        *Y*|*1*) echo "✓ virtualizacion anidada (hipervisor ejecutable en esta maquina)";; \
+        *) echo "△ sin virtualizacion anidada → las etapas del hipervisor dicen SKIP";; esac
     @case "$(pwd)" in /mnt/*) echo "△ repo under /mnt/* (9p) — builds will be slow; consider cloning into ~/";; \
         *) echo "✓ repo on native filesystem";; esac
 

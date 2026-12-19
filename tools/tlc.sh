@@ -10,6 +10,10 @@ set -euo pipefail
 CFG="${1:?uso: tlc.sh <config.cfg> <spec.tla>}"
 SPEC="${2:?uso: tlc.sh <config.cfg> <spec.tla>}"
 JAR="${TLA2TOOLS:-$HOME/.local/share/tla2tools.jar}"
+# Donde suele quedar el jar: la variable, la carpeta personal, y las dos rutas de una instalacion de sistema.
+for _j in "${TLA2TOOLS:-}" "$HOME/.local/share/tla2tools.jar" /usr/local/share/tla/tla2tools.jar /usr/share/java/tla2tools.jar; do
+    if [ -n "$_j" ] && [ -f "$_j" ]; then JAR="$_j"; break; fi
+done
 
 if command -v java >/dev/null 2>&1; then
     JAVA=java

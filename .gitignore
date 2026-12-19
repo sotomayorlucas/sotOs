@@ -62,6 +62,10 @@ cmake_install.cmake
 
 # Formal verification artifacts
 formal/tla/states/
+# TLC deja una traza por cada contraejemplo (las configuraciones de defecto DEBEN dar uno) y su carpeta de estados
+formal/tla/*_TTrace_*
+sotkernel/spec/*_TTrace_*
+sotkernel/spec/states/
 formal/tla/*.toolbox/
 
 # Logs
