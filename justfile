@@ -1131,7 +1131,7 @@ test:
              test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit test-tty-ldisc-unit \
              test-tty-session-unit test-tty-fg-unit test-clock-unit \
              test-cow-overlay-unit test-sotfs-session-unit test-persona-session-unit \
-             test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit test-vm-prot-unit test-vmm-introspect \
+             test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit test-vm-prot-unit test-vmm-introspect test-vmm-winsym \
              test-union-unit test-execve-resolve-unit test-apk-ioc-unit \
              test-sysroot-lnk-unit test-sotfs-session-route-unit \
              test-sysroot-pack test-tcp-retx-unit; do \
@@ -2227,6 +2227,18 @@ test-vmm-introspect:
         clang -fsanitize=address,undefined -fno-sanitize-recover=all -D$m -I sotkernel/root src/test/vmm_vmi_unit/vmm_vmi_unit.c -o /tmp/vmm_vmi_unit_mut || exit 1; \
         if /tmp/vmm_vmi_unit_mut >/dev/null 2>&1; then echo "[vmm-vmi-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
         echo "[vmm-vmi-unit] mutante $m detectado"; \
+    done
+
+# sotHyper · tablas de simbolos por build de Windows (tools/winsym/winsym.py las arma en el host; sotkernel/root/vmm_winsym.c decide en
+# el VMM cual corresponde a la imagen que hay en el invitado, o ninguna).  Formato cerrado, C generado al dia, dos builds, PE alterado.
+# Con WINSYM_IMAGE=<ntoskrnl.exe> compara ademas la tabla generada con la imagen real; sin ella ese caso da SKIP.
+test-vmm-winsym:
+    python3 tools/winsym/test_winsym.py
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -I sotkernel/root src/test/vmm_winsym_unit/vmm_winsym_unit.c -o /tmp/vmm_winsym_unit && /tmp/vmm_winsym_unit
+    @for m in MUT_WINSYM_STAMP_ONLY MUT_WINSYM_FIND_ANY_BASE; do \
+        clang -fsanitize=address,undefined -fno-sanitize-recover=all -D$m -I sotkernel/root src/test/vmm_winsym_unit/vmm_winsym_unit.c -o /tmp/vmm_winsym_unit_mut || exit 1; \
+        if /tmp/vmm_winsym_unit_mut >/dev/null 2>&1; then echo "[vmm-winsym-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[vmm-winsym-unit] mutante $m detectado"; \
     done
 
 # sotHyper · SOT_OBJ_VM_PROT: el recorrido de tablas de segundo nivel del kernel (sotkernel/core/arch/x86_64/vm.c) sobre tablas en

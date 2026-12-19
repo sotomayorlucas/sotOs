@@ -237,6 +237,20 @@ del modelo de dispositivos (en particular AHCI, ACPI y HPET, porque Windows los 
 - Hecho cuando: con dos builds distintos el VMM elige la tabla correcta, y con un PE alterado
   rechaza. Formato validado con las mismas reglas que PRISM: sin claves duplicadas ni campos
   desconocidos.
+- Estado (2026-12-19): hecho en host, sin armar nada todavía. `tools/winsym/winsym.py`
+  (`ident`, `fetch`, `table`, `emit-c`, `check`) y `sotkernel/root/vmm_winsym.{c,h}`
+  (`winsym_match`, `winsym_find`). Hay una tabla real, la de Windows 10 Enterprise LTSC 2021
+  de evaluación (19044.1288): `sotkernel/root/winsym/win10-ltsc2021-19044.1288.json`, 14
+  funciones, 4 datos, 8 campos, armada dos veces con el mismo resultado byte a byte.
+  `just test-vmm-winsym`: formato cerrado, C generado al día, dos builds, PE alterado campo por
+  campo, fuzz; mutantes `MUT_WINSYM_STAMP_ONLY` y `MUT_WINSYM_FIND_ANY_BASE` detectados. Con
+  `WINSYM_IMAGE=` la primera página del `ntoskrnl.exe` real coincide con la tabla generada.
+  La identidad compara también `CheckSum`: mismo sello y tamaño con otra suma es otro binario.
+  **Sin comprobar:** el segundo build de la prueba es sintético (una sola imagen real en la
+  máquina); los RVA no se contrastaron con un Windows en marcha; el VMM todavía no llama a
+  `winsym_find` ni emite el evento de rechazo, eso entra con la primera trampa (I5) y W1.
+  La ISO, la imagen y el PDB son de Microsoft y quedan fuera del repositorio
+  (`~/.local/share/sotos-guest/`); la tabla son números.
 
 ### I5 · Observación primero
 - Trampas solo de lectura en 4–6 puntos, con eventos a sottrace/anomaly en el formato de daVE

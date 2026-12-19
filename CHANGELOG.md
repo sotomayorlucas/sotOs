@@ -11,6 +11,11 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotHyper · per-build symbol tables for Windows guests (I4).** `tools/winsym/winsym.py` builds, on the host, a table of function
+  RVAs and field offsets from a kernel image and Microsoft's public symbols; `sotkernel/root/vmm_winsym.c` picks the table that
+  matches the image found in the guest (TimeDateStamp, SizeOfImage, CheckSum) or none. One real table (Windows 10 LTSC 2021,
+  19044.1288); `just test-vmm-winsym`. Nothing is armed with it yet, and no RVA has been checked against a running Windows.
+- `sotkernel/tools/run_windows.sh` looks for its media in `~/.local/share/sotos-guest/` instead of a path from another machine.
 - **sotHyper · an introspection library in the monitor (I3).** `sotkernel/root/vmm_vmi.c` walks a guest's page tables, reads its
   memory with bounds, and decodes `UNICODE_STRING`, `OBJECT_ATTRIBUTES` and `EPROCESS` (offsets from a table). Host-tested with a
   synthetic guest and a fuzz pass (`just test-vmm-introspect`); the Windows structures have not met a real Windows yet.

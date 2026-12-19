@@ -1,0 +1,51 @@
+{
+ "data": {
+  "KdDebuggerDataBlock": 12585760,
+  "PsActiveProcessHead": 12705632,
+  "PsInitialSystemProcess": 13616160,
+  "PsLoadedModuleList": 12755568
+ },
+ "fields": {
+  "_EPROCESS.ActiveProcessLinks": 1096,
+  "_EPROCESS.ImageFileName": 1448,
+  "_EPROCESS.InheritedFromUniqueProcessId": 1344,
+  "_EPROCESS.Peb": 1360,
+  "_EPROCESS.UniqueProcessId": 1088,
+  "_ETHREAD.Cid": 1144,
+  "_KPROCESS.DirectoryTableBase": 40,
+  "_KTHREAD.Process": 544
+ },
+ "functions": {
+  "CmpCallCallBacks": 6214516,
+  "IoCreateFileEx": 6380080,
+  "IopCreateFile": 6380672,
+  "KeBugCheckEx": 4157872,
+  "MiMapViewOfImageSection": 6296176,
+  "NtCreateFile": 6380528,
+  "NtCreateUserProcess": 6375840,
+  "NtLoadDriver": 7790064,
+  "NtOpenFile": 6380416,
+  "NtSetValueKey": 6174288,
+  "PsCallImageNotifyRoutines": 6302656,
+  "PspExitProcess": 6411764,
+  "PspInsertProcess": 6389916,
+  "PspInsertThread": 7004612
+ },
+ "image": {
+  "checksum": 10887220,
+  "size_of_image": 17063936,
+  "time_date_stamp": 789193631
+ },
+ "missing": [],
+ "pdb": {
+  "age": 1,
+  "guid": "CA8E2F01B822EDE6357898BFBF862997",
+  "name": "ntkrnlmp.pdb"
+ },
+ "schema": 1,
+ "sizes": {
+  "_EPROCESS": 2624,
+  "_ETHREAD": 2200,
+  "_KPROCESS": 1080
+ }
+}
