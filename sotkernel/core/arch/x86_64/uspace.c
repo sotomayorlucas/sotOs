@@ -1,8 +1,8 @@
 /*
- * uspace.c -- user page tables.  The kernel half is PML4[0] copied from the kernel's own tables (entries
- * without the U bit, so ring 3 cannot touch any of it); user mappings live in the other slots and carry the
- * U bit at every level.  Table pages come from boot_alloc: F5 runs before the allocator freezes; the retype
- * based allocation of page tables belongs to F4.
+ * uspace.c -- user page tables.  The kernel half is PML4[256..511] copied from the kernel's own tables (entries
+ * without the U bit, so ring 3 cannot touch any of it); user mappings live in the lower slots and carry the
+ * U bit at every level.  Table pages come from the space's own pool when it has one (uas_init_pool: a VSpace
+ * object), else from boot_alloc (uas_init: spaces made before the allocator freezes).
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -177,9 +177,9 @@ user_range_ok(uint64_t va, uint64_t len)
 
 	if (ck_add(va, len, &end))
 		return 0;
-	/* User space is [USER_BASE, USER_TOP].  The kernel is identity-mapped BELOW USER_BASE, in the same lower half:
-	 * accepting any lower-half address would let a user pointer make the kernel copy kernel memory out (SMAP
-	 * only stops the kernel reading USER pages; kernel pages are fair game for a supervisor-mode load). */
+	/* User space is [USER_BASE, USER_TOP]: the lower half minus a null-pointer guard.  The kernel lives ABOVE
+	 * USER_TOP, in the upper half: accepting an address there would let a user pointer make the kernel copy kernel
+	 * memory out (SMAP only stops the kernel reading USER pages; kernel pages are fair game for a supervisor load). */
 	return va >= USER_BASE && va <= USER_TOP && (len == 0 || end - 1 <= USER_TOP);
 }
 

@@ -182,7 +182,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### K-002 · Comentarios de `uspace.c` que ya no describen el código
 - área: kernel
-- estado: todo
+- estado: done
+- turno 2026-12-19: commit «noche · K-002 · …» en `night/2026-12-19`. Dos comentarios
+  corregidos (cabecera y `user_range_ok`); binario idéntico en 4 configuraciones. Sin arranque.
 - riesgo: bajo
 - evidencia: nota de la auditoría del 2026-12-19: comentarios desfasados en
   `sotkernel/core/arch/x86_64/uspace.c`. Sin detalle: el primer paso es comprobar cada
