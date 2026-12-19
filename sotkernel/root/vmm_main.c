@@ -10,6 +10,7 @@
  * identity map for the first GiB, the zero page in rsi.  The guest ends by asking for a reboot (the keyboard controller's reset).
  */
 #include "vmm.h"
+#include "vmm_vmi.h"
 
 #define DEVMEM		SOT_ROOT_DEVMEM_SLOT
 #define UT		SOT_ROOT_UNTYPED_SLOT
@@ -284,7 +285,7 @@ extern uint64_t pio_rip;
  * And onto single-step, the way an introspecting monitor uses the two together: port 0x5EC names a frame to TRACE.  It loses execute;
  * each fetch from it is noted (v[10] fetches, v[11]/v[12] a bit for each of the 64 bytes from offset 0x200 whose instruction ran), the
  * page gets execute back for ONE instruction (`step`, v[13] steps), and loses it again.  0xFFFFFFFF ends the trace. */
-static struct { uint32_t idx, v[14]; uint64_t trace; int tracing, step; } pt = { 0, { 0x534F5450 }, 0, 0, 0 };
+static struct { uint32_t idx, v[15]; uint64_t trace; int tracing, step; } pt = { 0, { 0x534F5450 }, 0, 0, 0 };	/* v[14]: see the permission exit */
 #endif
 
 static uint32_t
@@ -292,7 +293,7 @@ io_in(uint32_t port, uint32_t size)
 {
 #ifdef VMM_TEST_PROT
 	if (port == 0x5E8 && size == 4)
-		return pt.v[pt.idx % 14];
+		return pt.v[pt.idx % 15];
 #endif
 	port_hits[0][port & 0xFFFF]++;
 	uint32_t ones = size == 1 ? 0xFF : size == 2 ? 0xFFFF : 0xFFFFFFFFu, hv;
@@ -1488,6 +1489,15 @@ _start_c(const struct sot_bootinfo *bi)
 				break;
 			}
 			pt.v[1]++;
+			if (run.qual & 4) {					/* v[14]: the introspection library (vmm_vmi.c) reads, through the guest's own page
+										 * tables, the six bytes init put where it is now executing: mov $42, %eax; ret */
+				struct vmi_cpu vc = { run.cr0, run.cr3, run.cr4, run.efer };
+				uint8_t ib[6] = { 0 };
+				uint64_t pa = 0;
+
+				pt.v[14] = vmi_read(&vc, run.rip, ib, 6) == VMI_OK && ib[0] == 0xB8 && ib[1] == 0x2A && ib[5] == 0xC3 &&
+				    vmi_gva_to_gpa(&vc, run.rip, &pa, 0) == VMI_OK && pa == run.gpa;
+			}
 			pt.v[2] = (uint32_t)run.rip; pt.v[3] = (uint32_t)(run.rip >> 32);
 			pt.v[4] = (uint32_t)(run.gpa >> 12); pt.v[5] = (uint32_t)run.qual;
 			pt.v[7] = (uint32_t)run.gla; pt.v[8] = (uint32_t)(run.gla >> 32); pt.v[9] = run.gla_valid;

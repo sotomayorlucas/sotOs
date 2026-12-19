@@ -1131,7 +1131,7 @@ test:
              test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit test-tty-ldisc-unit \
              test-tty-session-unit test-tty-fg-unit test-clock-unit \
              test-cow-overlay-unit test-sotfs-session-unit test-persona-session-unit \
-             test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit test-vm-prot-unit \
+             test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit test-vm-prot-unit test-vmm-introspect \
              test-union-unit test-execve-resolve-unit test-apk-ioc-unit \
              test-sysroot-lnk-unit test-sotfs-session-route-unit \
              test-sysroot-pack test-tcp-retx-unit; do \
@@ -2218,6 +2218,16 @@ test-virtio-blk-completion:
 # reciclado mas alla del wrap de 16 bits y entradas que el dispositivo no debio escribir; con su mutante.
 test-virtio-net-rx-ring:
     python3 tests/host/source/test_virtio_net_rx_ring.py
+
+# sotHyper · la biblioteca de introspeccion del VMM (sotkernel/root/vmm_vmi.c): recorrido de las tablas de paginas del invitado,
+# lectura acotada de su memoria y las estructuras de Windows que una trampa necesita leer.  Invitado sintetico y una pasada de fuzz.
+test-vmm-introspect:
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -I sotkernel/root src/test/vmm_vmi_unit/vmm_vmi_unit.c -o /tmp/vmm_vmi_unit && /tmp/vmm_vmi_unit
+    @for m in MUT_VMI_NO_PRESENT MUT_VMI_NO_CANONICAL MUT_VMI_NO_PAGE_CROSS MUT_VMI_NO_LEN_CHECK; do \
+        clang -fsanitize=address,undefined -fno-sanitize-recover=all -D$m -I sotkernel/root src/test/vmm_vmi_unit/vmm_vmi_unit.c -o /tmp/vmm_vmi_unit_mut || exit 1; \
+        if /tmp/vmm_vmi_unit_mut >/dev/null 2>&1; then echo "[vmm-vmi-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[vmm-vmi-unit] mutante $m detectado"; \
+    done
 
 # sotHyper · SOT_OBJ_VM_PROT: el recorrido de tablas de segundo nivel del kernel (sotkernel/core/arch/x86_64/vm.c) sobre tablas en
 # memoria del host, en los dos formatos: EPT y el de AMD, que una maquina Intel nunca ejecuta.

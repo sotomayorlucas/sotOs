@@ -11,6 +11,9 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotHyper · an introspection library in the monitor (I3).** `sotkernel/root/vmm_vmi.c` walks a guest's page tables, reads its
+  memory with bounds, and decodes `UNICODE_STRING`, `OBJECT_ATTRIBUTES` and `EPROCESS` (offsets from a table). Host-tested with a
+  synthetic guest and a fuzz pass (`just test-vmm-introspect`); the Windows structures have not met a real Windows yet.
 - **sotHyper · single-step a guest without it noticing (I2; Intel only).** `step` in `SOT_OBJ_VM_RUN` runs one guest instruction
   (`SOT_VMEXIT_STEP`). The guest's own single-stepping traps as before, and the time of a step or of a permission exit is taken off
   its TSC. On AMD `step` answers `-SOT_ENOSYS`: an open Intel/AMD difference (backlog H-014).

@@ -135,6 +135,8 @@ prot_test(void)
 	num(ptv(5));
 	put(" ret=");
 	num(ret);
+	put(" vmi=");									/* the monitor read this code through this process's page tables */
+	num(ptv(14));
 	flush();
 	outl(0x5E4, (unsigned)pfn);							/* read-only */
 	ret = p[0x800] + ((unsigned (*)(void))fn)();					/* a read and a fetch: allowed */

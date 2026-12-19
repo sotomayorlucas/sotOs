@@ -217,6 +217,16 @@ del modelo de dispositivos (en particular AHCI, ACPI y HPET, porque Windows los 
 - Todo valida longitudes y direcciones (invariante 3). Fuzz en host con ASan/UBSan.
 - Hecho cuando: `just test-vmm-introspect` corre con tablas de páginas sintéticas y un mutante
   que no chequea el bit Present es detectado.
+- Estado (2026-12-19): hecho. `sotkernel/root/vmm_vmi.{c,h}`: recorrido de 4 niveles
+  (dirección canónica, páginas de 2 MiB y 1 GiB, permisos acumulados; rechaza paginación
+  apagada, heredada y de 5 niveles), lectura acotada que cruza páginas, `UNICODE_STRING`,
+  `OBJECT_ATTRIBUTES` y `EPROCESS` por tabla de offsets. `just test-vmm-introspect`: invitado
+  sintético, fuzz con ASan/UBSan y cuatro mutantes detectados (`MUT_VMI_NO_PRESENT`,
+  `_NO_CANONICAL`, `_NO_PAGE_CROSS`, `_NO_LEN_CHECK`). Además, en la etapa de arranque el VMM
+  lee con ella el código del proceso Linux a través de sus tablas reales (`vmi=1`).
+  **Sin comprobar:** las tres estructuras de Windows contra un Windows real; sus disposiciones
+  salen de la documentación pública de x64, y los offsets de `EPROCESS` de la prueba son
+  inventados. Eso llega con I4 y W1.
 
 ### I4 · Tablas de símbolos por build (host, Python → JSON canónico)
 - `tools/winsym/` descarga el PDB de `ntoskrnl.exe` por GUID+age (fuera del invitado y fuera del

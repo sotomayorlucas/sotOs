@@ -30,7 +30,7 @@ ld -static -nostdlib --build-id=none -o "$OBJ/ginit.elf" "$OBJ/ginit.o"
 if [ -n "${INITRD:-}" ]; then cp "$INITRD" "$OBJ/initrd.cpio"; else python3 tools/make_initramfs.py "$OBJ/ginit.elf" "$OBJ/initrd.cpio"; fi
 clang "${CF[@]}" -c root/start.S -o "$OBJ/start.o"
 clang "${CF[@]}" "${MODE_DEF[@]}" -c root/vmm_main.c -o "$OBJ/vmm_main.o"
-for f in vmm_apic vmm_mmio vmm_acpi vmm_blk vmm_pc vmm_ide vmm_ahci; do clang "${CF[@]}" "${MODE_DEF[@]}" -c root/$f.c -o "$OBJ/$f.o"; done
+for f in vmm_apic vmm_mmio vmm_acpi vmm_blk vmm_pc vmm_ide vmm_ahci vmm_vmi; do clang "${CF[@]}" "${MODE_DEF[@]}" -c root/$f.c -o "$OBJ/$f.o"; done
 clang "${CF[@]}" -DLINUX_IMG="\"$LINUX\"" -DINITRD_IMG="\"$OBJ/initrd.cpio\"" -DBIOS_IMG="\"$BIOS_PATH\"" -c root/vmm_blobs.S -o "$OBJ/vmm_blobs.o"
-ld -T root/root.ld -z max-page-size=4096 -nostdlib -static -o "$OUT" "$OBJ/start.o" "$OBJ/vmm_main.o" "$OBJ/vmm_apic.o" "$OBJ/vmm_mmio.o" "$OBJ/vmm_acpi.o" "$OBJ/vmm_blk.o" "$OBJ/vmm_pc.o" "$OBJ/vmm_ide.o" "$OBJ/vmm_ahci.o" "$OBJ/vmm_blobs.o"
+ld -T root/root.ld -z max-page-size=4096 -nostdlib -static -o "$OUT" "$OBJ/start.o" "$OBJ/vmm_main.o" "$OBJ/vmm_apic.o" "$OBJ/vmm_mmio.o" "$OBJ/vmm_acpi.o" "$OBJ/vmm_blk.o" "$OBJ/vmm_pc.o" "$OBJ/vmm_ide.o" "$OBJ/vmm_ahci.o" "$OBJ/vmm_vmi.o" "$OBJ/vmm_blobs.o"
 echo "built $OUT ($(stat -c %s "$OUT") bytes)"
