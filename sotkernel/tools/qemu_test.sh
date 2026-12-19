@@ -215,6 +215,38 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         else
             echo "FAIL · broken VMX module (MUT_VM_PROT_IGNORED): not caught"; fail=1
         fi
+        # ---- I2: single-step.  The monitor traces a page (no-execute; on each fetch, execute for one stepped instruction; no-execute
+        # again).  It must see every instruction; a process that single-steps ITSELF over the traced code must take the traps it takes
+        # untraced, at the same addresses; and a traced instruction must cost the process no more than a hidden CPUID exit may.
+        step_per() { echo "$1" | grep -a 'init: step trace' | sed -E 's/.*per_instruction=([0-9]+).*/\1/' | head -1; }
+        step_same() { echo "$1" | grep -qaE "init: step tf: traps_plain=1900 traps_traced=1900 same_addresses=1"; }
+        out=$(boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
+        expect "Linux guest on VMX: a traced page gives the monitor every instruction, one step each; a self-debugging process takes the same 1900 traps" 33 "$out" \
+            "init: step trace: rc=0 fetches=[0-9]+ steps_match=1 all_seen=1" "init: step tf: traps_plain=1900 traps_traced=1900 same_addresses=1" \
+            "vmm: the guest asked for a reset: done"
+        m=$(step_per "$out")
+        if [ -n "$m" ] && [ "$m" -le 4000 ]; then
+            echo "OK   · Linux guest on VMX: a traced instruction (two exits to the monitor) costs the process $m ticks at best"
+        else
+            echo "FAIL · Linux guest on VMX: tracing is not hidden from the process's clock (per instruction: ${m:-?}, wanted <= 4000)"; fail=1
+        fi
+        SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkp.elf -DMUT_VMX_NO_TSC >/dev/null || fail=1
+        out=$(boot /tmp/sotk-vmkp.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
+        m=$(step_per "$out")
+        if [ -n "$m" ] && [ "$m" -gt 4000 ]; then
+            echo "OK   · broken VMX module (MUT_VMX_NO_TSC): the process sees what tracing costs ($m ticks an instruction): caught"
+        else
+            echo "FAIL · broken VMX module (MUT_VMX_NO_TSC) with a traced page: not caught (per instruction: ${m:-?})"; fail=1
+        fi
+        for mut in MUT_VM_STEP_EATS_DB MUT_VM_STEP_INTR_OVER_DB; do
+            SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkp.elf -D$mut >/dev/null || fail=1
+            out=$(boot /tmp/sotk-vmkp.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
+            if echo "$out" | grep -qa "init: step tf: traps_plain=1900" && ! step_same "$out"; then
+                echo "OK   · broken VMX module ($mut): the self-debugging process loses traps of its own: caught"
+            else
+                echo "FAIL · broken VMX module ($mut): not caught"; fail=1
+            fi
+        done
     else
         echo "SKIP · Linux guest on the VMX module: set LINUX_BZIMAGE=<bzImage> to run it"
     fi
@@ -305,6 +337,7 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_amd/parameters/nested 2>
         else
             echo "FAIL · broken SVM module (MUT_VM_PROT_IGNORED): not caught"; fail=1
         fi
+        echo "SKIP · Linux guest on SVM: single-step (I2) is not implemented on AMD: the module answers -SOT_ENOSYS"
     else
         echo "SKIP · Linux guest on the SVM module: set LINUX_BZIMAGE=<bzImage> to run it"
     fi

@@ -195,6 +195,21 @@ del modelo de dispositivos (en particular AHCI, ACPI y HPET, porque Windows los 
 - Hecho cuando: un invitado que se auto-depura con TF ve exactamente las mismas `#DB` que sin
   monitor (prueba diferencial), y el costo de un paso entra en la compensación de TSC
   (invariante 2), dentro de `SOTK_GUEST_HIDE_MAX` sin relajarlo.
+- Estado (2026-12-19): hecho **solo en Intel** (bandera de trampa del monitor). La prueba usa
+  I1 e I2 juntos, como lo haría la introspección: el VMM traza una página (sin ejecución; en
+  cada búsqueda, ejecución para un paso; sin ejecución otra vez). Ve las 64 instrucciones de la
+  página; un proceso que se autodepura con TF recibe las mismas 1900 trampas, en las mismas
+  direcciones, trazado y sin trazar; y una instrucción trazada (dos salidas al VMM) le cuesta
+  al proceso entre 1300 y 2400 ticks en diez arranques, bajo el tope de 4000 (KVM anidado,
+  Core Ultra 7 155H). No es cero: un invitado que cronometre un bucle cerrado sobre código
+  trazado lo nota. La prueba diferencial encontró un defecto antes de darse por buena: una
+  interrupción inyectada en la misma entrada descartaba la trampa pendiente del invitado; ahora
+  la trampa va primero. Mutantes detectados: `MUT_VMX_NO_TSC`, `MUT_VM_STEP_EATS_DB`,
+  `MUT_VM_STEP_INTR_OVER_DB`. Módulo: 2330 de 3000 líneas.
+  **AMD: sin implementar**; `step` responde `-SOT_ENOSYS` y el tiempo de una salida por
+  permisos no se oculta allí. Es una diferencia Intel/AMD abierta contra el invariante 4 y la
+  decisión 2 del ADR 0009: no se escribe a ciegas porque exige llevar bien el TF del invitado,
+  PUSHF/POPF y DR6, y aquí no hay máquina donde ejecutarlo (ítem H-014).
 
 ### I3 · Biblioteca de introspección en el VMM (anillo 3, lógica pura)
 - Page walk de 4 niveles desde CR3 del invitado, lectura acotada de memoria del invitado,

@@ -356,7 +356,9 @@ vm_run(uint64_t uptr)
 	if (copy_from_user(&run, uptr, sizeof(run)) != 0)
 		return -SOT_EFAULT;
 	if (run.step)
-		return -SOT_ENOSYS;				/* single-step: the ABI has it, the module does not yet */
+		return -SOT_ENOSYS;				/* single-step is Intel's only so far: on AMD it is RFLAGS.TF and a #DB intercept, with the guest's own
+								 * TF, PUSHF/POPF and DR6 to keep straight, and no machine here to run it on (docs/hybrid-guest-plan.md, I2).
+								 * Nor is the time of a permission exit hidden from the guest's TSC on AMD yet. */
 	run.gla = 0;
 	run.gla_valid = 0;
 	V32(c, C_ICPT_EXC) = run.step_int3 ? 1u << 3 : 0;

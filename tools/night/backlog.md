@@ -191,6 +191,20 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: `python3 sotkernel/tools/guest_exit_rates.py` imprime las cinco páginas más
   tocadas por carga; `just test-vmm-console` sigue en PASS.
 
+### H-014 · Paso a paso en AMD (I2 del plan híbrido)
+- área: sothyper
+- estado: needs-human
+- riesgo: alto
+- evidencia: `sotkernel/core/arch/x86_64/svm_vm.c`, `vm_run`: una corrida con `step` responde
+  `-SOT_ENOSYS`, y la salida por permisos (`NPF` con la entrada presente) no pasa por la
+  compensación del TSC. En Intel las dos cosas están hechas y probadas (commit de I2).
+- falta: una máquina AMD con `kvm_amd nested=1`. El mecanismo es `RFLAGS.TF` más intercepción
+  de `#DB`: hay que conservar el TF propio del invitado, que PUSHF/POPF/IRET no lo delaten, y
+  limpiar o reinyectar según DR6.BS. Sin ejecutarlo no se puede dar por bueno.
+- hecho cuando: en AMD, `just test-sotkernel-boot` pasa la misma etapa de traza que en Intel
+  (1900 trampas iguales, costo por instrucción bajo `SOTK_GUEST_HIDE_MAX`) con los tres
+  mutantes detectados, y desaparece el `SKIP` de «single-step (I2) is not implemented on AMD».
+
 ## Kernel
 
 ### K-001 · `SYS_SLEEP` suma los ticks sin comprobar desborde
@@ -337,6 +351,20 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   campo no rompe al gate, cambiar el significado de `orphaned=` sí.
 - hecho cuando: `just demo-ssh` PASS con la línea nueva en el serial;
   `tools/wine-prefix-persist-gate.sh` sigue leyendo `orphaned=` y `aliased=`.
+
+### S-011 · Una prueba de la flota depende de la memoria libre del host y falla a veces
+- área: sotos
+- estado: proposed
+- riesgo: bajo
+- evidencia: `host/sothostd/tests/fleet.rs`,
+  `lanzar_varias_de_una_vez_no_pasa_la_guarda_con_la_misma_ram_libre`: lee `MemAvailable` real
+  y fija `min_free_mb` con 120 MiB de holgura. El 2026-12-19 falló una vez dentro de
+  `just test` (la segunda VM arrancó) y pasó tres veces sola y en la corrida siguiente; la
+  memoria disponible del host se había movido entre la lectura y el lanzamiento.
+- objetivo: que la prueba no lea la memoria real: inyectar el valor de memoria disponible en
+  la guarda (ya hay `host_available_mb`) o ensanchar la holgura con una cota razonada.
+- hecho cuando: `cd host/sothostd && cargo test --offline --test fleet` pasa 20 veces seguidas
+  con otra carga de memoria corriendo a la vez, y `just test` pasa.
 
 ### S-009 · B3 del diseño: liberar al arrancar los bloques de nadie
 - área: sotos

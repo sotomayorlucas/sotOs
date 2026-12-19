@@ -48,6 +48,9 @@ static struct {
 	uint32_t thr_cur;		/* the TPR threshold in the VMCS */
 	int pending;			/* external-interrupt vector waiting for the guest to be able to take it, or -1 */
 	uint32_t proc_cur, entry_cur;	/* what the VMCS holds now, so an entry does not rewrite what did not change */
+	uint64_t hide_t;		/* the TSC at an exit that went to the monitor and must not show on the guest's clock (a permission exit, a step), or 0 */
+	uint64_t smin, pmin;		/* the smallest time seen from an entry to a step exit, and to a permission exit: what the hardware's part costs */
+	uint64_t hide_x;		/* with hide_t: the hardware's part of that exit (the entry before it and the exit itself), or ~0 = not known */
 	uint64_t cr3_cur, hmin, wmin;	/* wmin: the smallest time the TSC-offset vmwrite took (under nested VMX it is itself an exit) */
 		/* the smallest time seen between a resume and the next CPUID exit: the exit's cost the guest can see */
 	int intr_set, pt;		/* pt: the VMX preemption timer is available */
@@ -78,7 +81,7 @@ vmx_vm_boot(void)
 	vm.ept_root = vm.ept_pool;
 	vm.ept_used = 1;
 	vm.pending = -1;
-	vm.hmin = vm.wmin = ~0ULL;
+	vm.hmin = vm.wmin = vm.smin = vm.pmin = ~0ULL;
 	vm.ready = 1;
 }
 
@@ -265,6 +268,18 @@ cpuid_extra(void)
 	return vm.hmin > VMX_TARGET_TICKS + GUEST_SLACK ? vm.hmin - VMX_TARGET_TICKS - GUEST_SLACK : 0;
 }
 
+/* How much of a step or a permission exit to hide beyond the monitor's own time: the entry that led to it and the exit itself.  From
+ * that entry to this exit the guest ran one instruction (a step) or, in the pattern these exits exist for, none (a fetch from a page
+ * that was just re-protected), so the gap IS the hardware's part and all of it is hidden.  A gap much longer than the shortest seen
+ * means the guest really ran in between: then only the shortest is hidden, never the guest's own time. */
+static uint64_t
+hide_gap(uint64_t gap, uint64_t *min)
+{
+	if (gap < *min)
+		*min = gap;
+	return gap <= 2 * *min ? gap : *min;
+}
+
 static void
 advance(void)
 {
@@ -360,14 +375,21 @@ vm_run(uint64_t uptr)
 {
 	struct sot_vm_run run;
 	uint64_t cpu_exits = 0, t_exit = 0, t_resume = 0;
+	uint64_t t_ent = 0, hx = ~0ULL;
 	int comp = 0, timed = 0;
 
 	if (!vm.state_set)
 		return -SOT_EINVAL;
 	if (copy_from_user(&run, uptr, sizeof(run)) != 0)
 		return -SOT_EFAULT;
-	if (run.step)
-		return -SOT_ENOSYS;				/* single-step: the ABI has it, the module does not yet */
+	if (run.step && !((rdmsr(vmx_use_true ? 0x48E : 0x482) >> 32) & (1u << 27)))
+		return -SOT_ENOSYS;				/* a CPU without the monitor trap flag */
+	if (vm.hide_t) {					/* the last run ended in an exit the guest must not be able to time: hide it all */
+		comp = 1;
+		hx = vm.hide_x;
+		t_exit = vm.hide_t;
+		vm.hide_t = 0;
+	}
 	run.gla = 0;
 	run.gla_valid = 0;
 	vmwrite(F_EXC_BITMAP, run.step_int3 ? 1u << 3 : 0);
@@ -433,6 +455,13 @@ vm_run(uint64_t uptr)
 		}
 		if (vm.pending >= 0) {					/* an external interrupt: now if the guest can take it, else when it can */
 			int can = (vmread(F_G_RFLAGS) & 0x200) && !(vmread(F_G_INTERRUPTIBILITY) & 3) && !vm.intr_set;
+
+#ifndef MUT_VM_STEP_INTR_OVER_DB
+			/* The guest's own single-step trap may be waiting behind a step exit (pending debug exceptions, BS).  An entry that
+			 * injects an event does not deliver it, and the guest would lose a #DB it is owed: the trap goes first. */
+			if (vmread(0x6822) & (1u << 14))
+				can = 0;
+#endif
 			int prio = (uint32_t)(vm.pending >> 4) > vm.tpr;		/* a task priority at or above its class holds it back until a CR8 write */
 
 			if (can && prio) {
@@ -446,7 +475,7 @@ vm_run(uint64_t uptr)
 			}
 		}
 		{
-			uint32_t proc = vm.proc_base | (vm.window ? 1u << 2 : 0);
+			uint32_t proc = vm.proc_base | (vm.window ? 1u << 2 : 0) | (run.step ? 1u << 27 : 0);	/* bit 27: the monitor trap flag, an exit after one instruction */
 			uint64_t cr3 = read_cr3() & ~(1ULL << 63);
 			uint32_t ent = vm.entry_base | ((vmread(F_G_EFER) & (1ULL << 10)) ? 1u << 9 : 0);
 
@@ -491,7 +520,10 @@ vm_run(uint64_t uptr)
 
 			/* ...including the write that carries it: under nested VMX that vmwrite is an exit too, and it happens after the
 			 * subtraction was computed, so its (smallest observed) cost is subtracted in advance */
-			vm.offset -= (t1 - t_exit) + (vm.wmin == ~0ULL ? 0 : vm.wmin) + cpuid_extra();
+			/* ...and the hardware's part of the exit itself, which only a measurement tells: CPUID's, or what the step or the
+			 * permission exit being hidden measured for itself (hide_gap) */
+			vm.offset -= (t1 - t_exit) + (vm.wmin == ~0ULL ? 0 : vm.wmin) + (hx != ~0ULL ? hx : cpuid_extra());
+			hx = ~0ULL;
 			vmwrite(F_TSC_OFFSET, vm.offset);
 			t_resume = rdtsc();
 			if (t_resume - t1 < vm.wmin)
@@ -501,6 +533,7 @@ vm_run(uint64_t uptr)
 		} else {
 			timed = 0;
 		}
+		t_ent = rdtsc();
 		rc = vm.launched ? vmx_resume(&vm.g) : vmx_launch(&vm.g);
 		__asm__ volatile("mov %%cr2, %0" : "=r"(vm.cr2));
 		__asm__ volatile("fxsave64 %0" : "=m"(vm.guest_fpu));
@@ -527,6 +560,8 @@ vm_run(uint64_t uptr)
 		case 0:							/* an exception the bitmap asks for: #BP only; stepped over */
 			advance();
 			cpu_exits++;
+			if (run.step)
+				goto stepped;
 			continue;
 		case 1: case 52:					/* a host interrupt; the preemption timer: the monitor's deadline */
 			run.reason = SOT_VMEXIT_INTR;
@@ -543,6 +578,8 @@ vm_run(uint64_t uptr)
 			comp = 1;
 			t_exit = t_in;
 			cpu_exits++;
+			if (run.step)
+				goto stepped;
 			continue;
 		case 31: {
 			uint64_t v;
@@ -551,6 +588,8 @@ vm_run(uint64_t uptr)
 				vm.g.rax = (uint32_t)v;
 				vm.g.rdx = v >> 32;
 				advance();
+				if (run.step)
+					goto stepped;
 			} else {
 				vm_note_msr("RDMSR", (uint32_t)vm.g.rcx);
 				inject_exc(13, 1);
@@ -563,9 +602,11 @@ vm_run(uint64_t uptr)
 
 			if (w == 2)
 				vmwrite(F_TSC_OFFSET, vm.offset);
-			if (w)
+			if (w) {
 				advance();
-			else {
+				if (run.step)
+					goto stepped;
+			} else {
 				vm_note_msr("WRMSR", (uint32_t)vm.g.rcx);
 				inject_exc(13, 1);
 			}
@@ -583,6 +624,8 @@ vm_run(uint64_t uptr)
 			__asm__ volatile("wbinvd" ::: "memory");
 			advance();
 			cpu_exits++;
+			if (run.step)
+				goto stepped;
 			continue;
 		case 18: case 19: case 20: case 21: case 22: case 23: case 24: case 25: case 26: case 27:
 		case 36: case 39: case 55:				/* VMCALL, VMX instructions, MWAIT, MONITOR, XSETBV: not on this CPU */
@@ -620,8 +663,23 @@ vm_run(uint64_t uptr)
 				run.qual = qual & 7;
 				run.gla_valid = (uint32_t)(qual >> 7) & 1;
 				run.gla = run.gla_valid ? vmread(0x640A) : 0;
+				vm.hide_t = t_in;
+				vm.hide_x = hide_gap(t_in - t_ent, &vm.pmin);
 			}
 			run.gpa = vmread(0x2400);
+			fill_state(&run);
+			break;
+		case 37:						/* the monitor trap flag: one instruction ran (or one event was delivered) */
+			vm.hide_x = hide_gap(t_in - t_ent, &vm.smin);
+			if (0) {
+		stepped:
+				vm.hide_x = ~0ULL;			/* an instruction the kernel emulated: its exit is hidden as CPUID's is */
+			}						/* ...or the kernel emulated one itself: the same thing to the monitor */
+#ifdef MUT_VM_STEP_EATS_DB
+			vmwrite(0x6822, 0);				/* the guest's own single-step trap, pending behind this exit: dropped */
+#endif
+			run.reason = SOT_VMEXIT_STEP;
+			vm.hide_t = t_in;
 			fill_state(&run);
 			break;
 		case 2:

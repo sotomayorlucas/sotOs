@@ -164,6 +164,110 @@ prot_test(void)
 	flush();
 }
 
+/* ---- single-step from outside (`step` in SOT_OBJ_VM_RUN), seen from inside.  The monitor TRACES a page of this process: every
+ * instruction in it costs an exit for the fetch and one for the step.  Three things must hold.  The monitor saw every instruction
+ * (it reports the bytes whose instruction ran).  The process cannot time it: rdtsc around 64 traced NOPs.  And a process that
+ * single-steps ITSELF over traced code (RFLAGS.TF, a SIGTRAP after each instruction) takes exactly the traps it takes untraced. ---- */
+static unsigned trap_n;
+static u64 trap_hash, trap_base;
+
+static void
+on_trap(int sig, void *info, void *uc)
+{
+	(void)sig; (void)info;
+	trap_n++;
+	trap_hash = trap_hash * 31 + (*(u64 *)((char *)uc + 168) - trap_base);		/* uc_mcontext's rip */
+}
+
+__asm__(".globl sig_return\nsig_return:\n  mov $15, %eax\n  syscall\n");
+extern void sig_return(void);
+
+static void
+step_test(void)
+{
+	static const unsigned char tf_on[] = { 0x9C, 0x48, 0x81, 0x0C, 0x24, 0x00, 0x01, 0x00, 0x00, 0x9D };	/* pushfq; orq $0x100,(%rsp); popfq */
+	static const unsigned char tf_off[] = { 0x9C, 0x48, 0x81, 0x24, 0x24, 0xFF, 0xFE, 0xFF, 0xFF, 0x9D, 0xC3 };	/* pushfq; andq $~0x100,(%rsp); popfq; ret */
+	struct { void *handler; u64 flags; void *restorer; u64 mask; } sa = { (void *)on_trap, 4 | 0x04000000, (void *)sig_return, 0 };
+	volatile unsigned char *p;
+	u64 ent = 0, plain = ~0UL, traced = ~0UL, h_plain;
+	unsigned n = 0, n_plain, pfn, fetches, steps;
+	int fd;
+
+	if (ptv(0) != 0x534F5450)
+		return;										/* prot_test said so already */
+	p = (volatile unsigned char *)sys(9, 0, 4096, 7, 0x22 | 0x2000 | 0x8000, -1);
+	fd = (int)sys(2, (i64)"/proc/self/pagemap", 0, 0, 0, 0);
+	if ((i64)p < 0 || fd < 0 || sys(17, fd, (i64)&ent, 8, (i64)((u64)p / 4096 * 8), 0) != 8 || !(ent >> 63))
+		return;
+	pfn = (unsigned)(ent & ((1UL << 55) - 1));
+	for (unsigned i = 0; i < 64; i++)
+		p[0x200 + i] = 0x90;								/* 64 NOPs... */
+	p[0x240] = 0xC3;									/* ...and ret */
+	for (unsigned i = 0; i < sizeof(tf_on); i++)
+		p[0x400 + n++] = tf_on[i];
+	for (unsigned i = 0; i < 16; i++)
+		p[0x400 + n++] = 0x90;
+	for (unsigned i = 0; i < sizeof(tf_off); i++)
+		p[0x400 + n++] = tf_off[i];
+	for (int trial = 0; trial < 16; trial++) {						/* the best of 16: an interrupt in the middle is not the monitor's cost */
+		u64 t0 = rdtsc(), t;
+
+		((void (*)(void))((u64)p + 0x200))();
+		t = rdtsc() - t0;
+		if (t < plain)
+			plain = t;
+	}
+	outl(0x5EC, pfn);
+	for (int trial = 0; trial < 16; trial++) {
+		u64 t0 = rdtsc(), t;
+
+		((void (*)(void))((u64)p + 0x200))();
+		t = rdtsc() - t0;
+		if (t < traced)
+			traced = t;
+	}
+	outl(0x5EC, 0xFFFFFFFFu);
+	fetches = ptv(10);
+	steps = ptv(13);
+	put("<6>init: step trace: rc=");
+	num(ptv(6));
+	put(" fetches=");
+	num(fetches);
+	put(" steps_match=");
+	num(steps == fetches);
+	put(" all_seen=");
+	num(ptv(11) == 0xFFFFFFFFu && ptv(12) == 0xFFFFFFFFu && fetches >= 16 * 65);
+	put(" ticks_plain=");
+	num(plain);
+	put(" ticks_traced=");
+	num(traced);
+	put(" per_instruction=");
+	num(traced > plain ? (traced - plain) / 65 : 0);
+	flush();
+	if (sys(13, 5, (i64)&sa, 0, 8, 0) != 0)							/* rt_sigaction(SIGTRAP) */
+		return;
+	trap_base = (u64)p;
+	for (int i = 0; i < 100; i++)								/* a hundred times: a trap lost to an interrupt that arrives at the wrong moment is rare */
+		((void (*)(void))((u64)p + 0x400))();
+	n_plain = trap_n;
+	h_plain = trap_hash;
+	trap_n = 0;
+	trap_hash = 0;
+	outl(0x5EC, pfn);
+	for (int i = 0; i < 100; i++)
+		((void (*)(void))((u64)p + 0x400))();
+	outl(0x5EC, 0xFFFFFFFFu);
+	put("<6>init: step tf: traps_plain=");
+	num(n_plain);
+	put(" traps_traced=");
+	num(trap_n);
+	put(" same_addresses=");
+	num(trap_hash == h_plain);
+	put(" fetches=");
+	num(ptv(10) - fetches);
+	flush();
+}
+
 __attribute__((used, noreturn)) void cmain(void);
 void
 cmain(void)
@@ -231,6 +335,7 @@ cmain(void)
 	put(" ticks");
 	flush();
 	prot_test();
+	step_test();
 	put("<6>init: done, asking for a reboot");
 	flush();
 	sys(169, 0xfee1dead, 672274793, 0x01234567, 0, 0);	/* LINUX_REBOOT_CMD_RESTART */

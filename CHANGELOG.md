@@ -11,6 +11,9 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotHyper · single-step a guest without it noticing (I2; Intel only).** `step` in `SOT_OBJ_VM_RUN` runs one guest instruction
+  (`SOT_VMEXIT_STEP`). The guest's own single-stepping traps as before, and the time of a step or of a permission exit is taken off
+  its TSC. On AMD `step` answers `-SOT_ENOSYS`: an open Intel/AMD difference (backlog H-014).
 - **sotHyper · page permissions on guest memory (I1 of the hybrid-guest plan; ABI change).** `SOT_OBJ_VM_PROT` makes mapped guest
   memory read-only, no-execute or both, and a forbidden access ends the run with `SOT_VMEXIT_EPT_PERM` (address, access type, RIP).
   Run on Intel with a Linux guest; the AMD branch compiles and its table encoding is host-tested, not executed. `struct sot_vm_run`

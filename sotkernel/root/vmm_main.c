@@ -279,8 +279,12 @@ extern uint64_t pio_rip;
 /* A test's window onto SOT_OBJ_VM_PROT, for guest/init.c and NOT in any monitor a real guest runs under (three ports that answer are a
  * hypervisor a guest can find): the guest names one of its own page frames and how to protect it, touches it, and reads back what the
  * monitor saw.  v[]: 0 a magic number, 1 permission exits so far, 2/3 the last one's rip, 4 its frame number, 5 its access bits,
- * 6 what the last SOT_OBJ_VM_PROT answered, 7/8 its guest-linear address, 9 whether the CPU gave one. */
-static struct { uint32_t idx, v[10]; } pt = { 0, { 0x534F5450 } };
+ * 6 what the last SOT_OBJ_VM_PROT answered, 7/8 its guest-linear address, 9 whether the CPU gave one.
+ *
+ * And onto single-step, the way an introspecting monitor uses the two together: port 0x5EC names a frame to TRACE.  It loses execute;
+ * each fetch from it is noted (v[10] fetches, v[11]/v[12] a bit for each of the 64 bytes from offset 0x200 whose instruction ran), the
+ * page gets execute back for ONE instruction (`step`, v[13] steps), and loses it again.  0xFFFFFFFF ends the trace. */
+static struct { uint32_t idx, v[14]; uint64_t trace; int tracing, step; } pt = { 0, { 0x534F5450 }, 0, 0, 0 };
 #endif
 
 static uint32_t
@@ -288,7 +292,7 @@ io_in(uint32_t port, uint32_t size)
 {
 #ifdef VMM_TEST_PROT
 	if (port == 0x5E8 && size == 4)
-		return pt.v[pt.idx % 10];
+		return pt.v[pt.idx % 14];
 #endif
 	port_hits[0][port & 0xFFFF]++;
 	uint32_t ones = size == 1 ? 0xFF : size == 2 ? 0xFFFF : 0xFFFFFFFFu, hv;
@@ -361,6 +365,15 @@ io_out(uint32_t port, uint32_t size, uint32_t v)
 	}
 	if (size == 4 && port == 0x5E8) {
 		pt.idx = v;
+		return;
+	}
+	if (size == 4 && port == 0x5EC) {
+		if (pt.tracing)
+			(void)sot_obj(SOT_OBJ_VM_PROT, DEVMEM, pt.trace, 4096, SOT_R | SOT_W | SOT_X);
+		pt.tracing = v != 0xFFFFFFFFu;
+		pt.trace = (uint64_t)v << 12;
+		if (pt.tracing)
+			pt.v[6] = (uint32_t)sot_obj(SOT_OBJ_VM_PROT, DEVMEM, pt.trace, 4096, SOT_R | SOT_W);
 		return;
 	}
 #endif
@@ -1321,6 +1334,18 @@ _start_c(const struct sot_bootinfo *bi)
 		run.io_done = (uint32_t)io_done;
 		run.io_value = io_value;
 		io_done = 0;
+#ifdef VMM_TEST_PROT
+		run.step = (uint32_t)pt.step;
+		if (pt.step && sot_obj(SOT_OBJ_VM_RUN, DEVMEM, (uint64_t)&run, 0, 0) == 0)
+			r = 0;
+		else if (pt.step) {						/* a module that cannot step (AMD today): the trace ends, and the guest is told (v[6]) */
+			pt.step = pt.tracing = 0;
+			run.step = 0;
+			pt.v[6] = 38;
+			(void)sot_obj(SOT_OBJ_VM_PROT, DEVMEM, pt.trace, 4096, SOT_R | SOT_W | SOT_X);
+			continue;
+		} else
+#endif
 		if ((r = sot_obj(SOT_OBJ_VM_RUN, DEVMEM, (uint64_t)&run, 0, 0)) != 0)
 			die("VM_RUN", r);
 		exits_cpu += run.exits_cpu;
@@ -1444,7 +1469,24 @@ _start_c(const struct sot_bootinfo *bi)
 		case SOT_VMEXIT_INTR:
 			break;
 #ifdef VMM_TEST_PROT
+		case SOT_VMEXIT_STEP:						/* the traced page's instruction ran: take execute away again */
+			pt.v[13]++;
+			pt.step = 0;
+			if (pt.tracing && sot_obj(SOT_OBJ_VM_PROT, DEVMEM, pt.trace, 4096, SOT_R | SOT_W) != 0)
+				die("VM_PROT (trace)", pt.trace);
+			break;
 		case SOT_VMEXIT_EPT_PERM:					/* note it, give the page back whole, and let the instruction run again */
+			if (pt.tracing && (run.gpa & ~0xFFFULL) == pt.trace && (run.qual & 4)) {
+				uint32_t off = (uint32_t)(run.rip & 0xFFF) - 0x200;
+
+				pt.v[10]++;
+				if (off < 64)
+					pt.v[11 + off / 32] |= 1u << (off % 32);
+				if (sot_obj(SOT_OBJ_VM_PROT, DEVMEM, pt.trace, 4096, SOT_R | SOT_W | SOT_X) != 0)
+					die("VM_PROT (trace, step)", run.gpa);
+				pt.step = 1;					/* ...for one instruction */
+				break;
+			}
 			pt.v[1]++;
 			pt.v[2] = (uint32_t)run.rip; pt.v[3] = (uint32_t)(run.rip >> 32);
 			pt.v[4] = (uint32_t)(run.gpa >> 12); pt.v[5] = (uint32_t)run.qual;

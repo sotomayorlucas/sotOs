@@ -242,7 +242,8 @@ struct sot_vm_state {
 #define SOT_VMEXIT_EPT_PERM	7	/* the guest touched mapped memory in a way SOT_OBJ_VM_PROT forbids: gpa; qual bit 0 a read, bit 1 a write, bit 2 an
 				 * instruction fetch; rip and the rest of the state as on SOT_VMEXIT_EPT; gla where the CPU gives it.  Nothing was done:
 				 * the instruction runs again when the run is called again, so the caller changes the permissions first */
-#define SOT_VMEXIT_STEP		8	/* reserved for `step` (below): the guest executed one instruction */
+#define SOT_VMEXIT_STEP		8	/* a run with `step` set: the guest executed one instruction, or took one interrupt or exception (rip is then at the
+				 * handler's first instruction).  rip and the rest of the state as on SOT_VMEXIT_EPT */
 
 struct sot_vm_run {
 	int32_t		inject;		/* in: an external-interrupt vector to deliver as soon as the guest can take it, or -1 */
@@ -270,8 +271,10 @@ struct sot_vm_run {
 	 * SOT_VMEXIT_INTR.  An interrupt `inject` waits while its class is not above the priority. */
 	int32_t		tpr, irr_cls;
 	/* out, on SOT_VMEXIT_EPT_PERM: the guest-linear address of the access, where the CPU reports one (gla_valid = 1; Intel does, for
-	 * most accesses; AMD never does).  in, `step`: 1 = run exactly one guest instruction and come back with SOT_VMEXIT_STEP, without
-	 * the guest being able to tell.  Not implemented yet (docs/hybrid-guest-plan.md, I2): a run that asks for it answers -SOT_ENOSYS. */
+	 * most accesses; AMD never does).  in, `step`: 1 = run one guest instruction and come back with SOT_VMEXIT_STEP.  The guest cannot
+	 * tell: its own single-stepping (RFLAGS.TF) traps as it would, and the time out of the guest does not show on its TSC (nor does that
+	 * of a SOT_VMEXIT_EPT_PERM).  A run may end for another reason first (an I/O exit, a host interrupt): the step has then not
+	 * happened, and the caller asks again.  Intel: the monitor trap flag.  AMD: not implemented, -SOT_ENOSYS (and on a CPU without the flag). */
 	uint64_t	gla;
 	uint32_t	gla_valid, step;
 };
