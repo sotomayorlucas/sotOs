@@ -1,14 +1,16 @@
 #!/bin/bash
 # Boots the Windows ISO under the VMX module, interactively, through UEFI (OVMF).  What you type on this terminal goes to the guest's
 # serial console; "Press any key to boot from CD or DVD..." wants a key inside five seconds of showing.  Ctrl-A X quits QEMU.
-# Needs nested VT-x and about 3 GiB free (the guest has RAM_MIB, 1280 by default; Windows setup wants more).  ISO: local only, see media/.
+# Needs nested VT-x and about 3 GiB free (the guest has RAM_MIB, 1280 by default; Windows setup wants more).  ISO: local only, in $MEDIA.
 #   DEBUG=1 adds the firmware/loader tracing and framebuffer dumps (decode with tools/fbdecode.py); AUTOKEY=1 presses space every 2 s.
 set -e
 cd "$(dirname "$0")"
-ISO=${ISO:-/home/lucas/sotOs/media/win10-ltsc2021-eval.iso}
+MEDIA=${MEDIA:-$HOME/.local/share/sotos-guest}		# where the images live: outside the repository, never committed
+ISO=${ISO:-$MEDIA/win10-ltsc2021-eval.iso}		# Microsoft's 90-day evaluation of Windows 10 Enterprise LTSC 2021 (build 19044.1288, en-us, x64)
+[ -r "$ISO" ] || { echo "run_windows.sh: no ISO at $ISO (set ISO=<path>)" >&2; exit 2; }
 RAM_MIB=${RAM_MIB:-1280}
-DISK=${DISK:-}		# DISK=<raw image>: a second virtio-blk the VMM presents to the guest as an AHCI disk (port 1) to install to; DISK=new makes media/scratch.img (24 GiB, sparse)
-[ "$DISK" = new ] && DISK=/home/lucas/sotOs/media/scratch.img && { [ -e "$DISK" ] || truncate -s 24G "$DISK"; }
+DISK=${DISK:-}		# DISK=<raw image>: a second virtio-blk the VMM presents to the guest as an AHCI disk (port 1) to install to; DISK=new makes $MEDIA/scratch.img (24 GiB, sparse)
+[ "$DISK" = new ] && DISK=$MEDIA/scratch.img && { [ -e "$DISK" ] || truncate -s 24G "$DISK"; }
 DISKARGS=()
 [ -n "$DISK" ] && DISKARGS=(-drive file="$DISK",if=none,id=sd,format=raw -device virtio-blk-pci,drive=sd,disable-modern=on)
 PAGES=$(( (RAM_MIB + 70) * 256 ))
