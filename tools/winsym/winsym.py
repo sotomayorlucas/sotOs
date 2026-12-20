@@ -18,7 +18,7 @@ import argparse, json, os, re, shutil, struct, subprocess, sys, urllib.request
 FUNCTIONS = ["PspInsertProcess", "PspInsertThread", "PspExitProcess", "NtCreateUserProcess", "IopCreateFile", "IoCreateFileEx",
              "NtCreateFile", "NtOpenFile", "CmpCallCallBacks", "NtSetValueKey", "MiMapViewOfImageSection", "PsCallImageNotifyRoutines",
              "NtLoadDriver", "KeBugCheckEx"]
-DATA = ["PsActiveProcessHead", "PsInitialSystemProcess", "PsLoadedModuleList", "KdDebuggerDataBlock"]
+DATA = ["PsActiveProcessHead", "PsInitialSystemProcess", "PsLoadedModuleList", "KdDebuggerDataBlock", "KiBugCheckData"]
 FIELDS = {"_EPROCESS": ["UniqueProcessId", "ActiveProcessLinks", "ImageFileName", "InheritedFromUniqueProcessId", "Peb"],
           "_KPROCESS": ["DirectoryTableBase"], "_ETHREAD": ["Cid"], "_KTHREAD": ["Process"]}
 SIZES = ["_EPROCESS", "_KPROCESS", "_ETHREAD"]

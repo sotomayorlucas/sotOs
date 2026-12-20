@@ -11,6 +11,10 @@
  */
 #include "vmm.h"
 #include "vmm_vmi.h"
+#ifdef VMM_HOOKBIOS
+#include "vmm_winsym.h"
+#include "winsym/winsym_tables.h"
+#endif
 
 #define DEVMEM		SOT_ROOT_DEVMEM_SLOT
 #define UT		SOT_ROOT_UNTYPED_SLOT
@@ -901,6 +905,29 @@ host_rx_poll(void)
 	}
 }
 
+#ifdef VMM_HOOKBIOS
+/* Which Windows is this?  The table for the image rip is in (vmm_winsym.c), or none; with it, the stop code and its four parameters
+ * (KiBugCheckData), which are zero while Windows has not stopped. */
+static void
+winsym_report(const struct sot_vm_state *hs)
+{
+	struct vmi_cpu vc = { hs->cr0, hs->cr3, hs->cr4, hs->efer };
+	uint64_t wb = 0, kd, d[5];
+	const struct winsym_table *wt = winsym_find(winsym_tables, sizeof(winsym_tables) / sizeof(winsym_tables[0]), &vc, hs->rip, &wb);
+
+	if (!wt) {
+		sot_puts("\nvmm: winsym: no table matches the image the guest is running in, rip "); sot_puthex(hs->rip); sot_puts("\n");
+		return;
+	}
+	sot_puts("\nvmm: winsym: ntoskrnl stamp "); sot_puthex(wt->time_date_stamp); sot_puts(" at "); sot_puthex(wb); sot_puts(" rip rva "); sot_puthex(hs->rip - wb);
+	if ((kd = winsym_data(wt, wb, WINSYM_DATA_KiBugCheckData)) != 0 && vmi_read(&vc, kd, d, sizeof(d)) == VMI_OK) {
+		sot_puts("\nvmm: winsym: bugcheck");
+		for (unsigned q = 0; q < 5; q++) { sot_puts(" "); sot_puthex(d[q]); }
+	}
+	sot_puts("\n");
+}
+#endif
+
 void
 _start_c(const struct sot_bootinfo *bi)
 {
@@ -1005,7 +1032,9 @@ _start_c(const struct sot_bootinfo *bi)
 					last_rip = hs.rip;
 					if ((!parked || same_rip == 6) && (hs.cr0 & 0x80000000) && guest_gva_to_gpa(&tr, hs.rip, &pa) == 0 && gpa_ptr(pa, 2) && ((gpa_ptr(pa, 2)[0] == 0xEB && gpa_ptr(pa, 2)[1] == 0xFE) || (hs.rip >> 44 == 0xFFFFF && rdtsc() - t0 > tsc_hz * 100))) {
 						parked = 1;
-						sot_puts("vmm: the guest is parked in a jmp $ (a bugcheck's end?) at "); sot_puthex(hs.rip); {	/* the kernel image: walk back from rip to its MZ header, then read KiBugCheckData (RVA 0xC2B2E0 in this build's ntoskrnl) and KeBugCheckCount */
+						sot_puts("vmm: the guest is parked in a jmp $ (a bugcheck's end?) at "); sot_puthex(hs.rip);
+						winsym_report(&hs);
+						{	/* the kernel image: walk back from rip to its MZ header, then read KiBugCheckData (RVA 0xC2B2E0 in this build's ntoskrnl) and KeBugCheckCount */
 							uint64_t va = hs.rip & ~0xFFFULL, w0;
 
 							for (unsigned pg = 0; pg < 12000; pg++, va -= 0x1000) {
@@ -1537,6 +1566,9 @@ _start_c(const struct sot_bootinfo *bi)
 			sot_puts("vmm: vector "); sot_puthex(v); sot_puts(" injected "); sot_puthex(inj_hist[v]); sot_puts(" times\n");
 		}
 	{ extern uint32_t st_fire, st_eoi, st_poll; sot_puts("vmm: lapic timer fired "); sot_puthex(st_fire); sot_puts(" eoi "); sot_puthex(st_eoi); sot_puts(" polls "); sot_puthex(st_poll); sot_puts("\n"); }
+#ifdef VMM_HOOKBIOS
+	{ struct sot_vm_state rs; if (sot_obj(SOT_OBJ_VM_GET, DEVMEM, (uint64_t)&rs, 0, 0) == 0 && (rs.rip >> 47)) winsym_report(&rs); }	/* a Windows that resets after a stop: why */
+#endif
 	sot_puts("vmm: the guest asked for a reset: done. I/O exits served here ");
 	sot_puthex(exits_user);
 	sot_puts(", CPU exits served by the kernel ");
