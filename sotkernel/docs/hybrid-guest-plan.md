@@ -226,6 +226,14 @@ del modelo de dispositivos (en particular AHCI, ACPI y HPET, porque Windows los 
   con el bit de hipervisor y el de VMX a la vista el kernel de Windows 10 se queda girando
   en el arranque (17 minutos, mismo `rip`, interrupciones apagadas) y no llega a correr
   nada. Hace falta un defecto más estrecho (solo el bit 31 de la hoja 1) para ese control.
+- Segunda pasada con el ancla (2026-12-20, mismo Windows, Intel anidado, una corrida con
+  pafish tres veces seguidas): `rdtsc; cpuid; rdtsc` «traced» en la primera y **OK en la
+  segunda y la tercera**; antes, «traced» en 2 de 2. CPUID y `rdtsc` simple, OK en las tres.
+  al-khaser sigue en BAD en esa prueba (diez muestras seguidas, sin pausa, media < 1000):
+  una sola muestra con una interrupción del anfitrión dentro de la ventana basta, y anidado
+  la ventana dura dos salidas de ~35 000 ticks en vez de las de ~1 000 del metal.
+  **El gate de W1 no está cumplido:** el resultado es probabilístico aquí, no hay control
+  negativo válido y no hay medida en hardware sin anidar.
 
 
 ### I1 · Permisos por página en EPT/NPT (anillo 0, cambia la ABI)
