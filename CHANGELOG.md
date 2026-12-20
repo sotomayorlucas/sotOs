@@ -11,6 +11,10 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotHyper · a cold CPUID exit no longer shows on the guest's clock (Intel).** pafish and al-khaser, run inside Windows 10 on the
+  VM module, timed `rdtsc; cpuid; rdtsc` after a sleep and saw the exit: the module subtracted the exit's smallest cost. Now the
+  processor stores the TSC at each exit, the RDTSC after a CPUID exit is trapped once and answered from that anchor. Nested under
+  KVM the median a guest process measures went from ~4000–6000 ticks to ~400–850; bare metal is not measured, AMD is not done.
 - **sotHyper · a network card for guests (W1.3).** `sotkernel/root/vmm_net.c` models an Intel 82574L, the card Windows 10 has a
   driver for in the box, and `vmm_netsyn.c` is a synthetic gateway at the other end (ARP, DHCP, ICMP echo, nothing beyond). Off
   unless the monitor is built with `NET=1`. Windows 10 LTSC 2021 on the VM module took a lease through it (Intel, seen once).

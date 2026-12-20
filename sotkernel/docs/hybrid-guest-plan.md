@@ -214,6 +214,18 @@ del modelo de dispositivos (en particular AHCI, ACPI y HPET, porque Windows los 
     el corte de energía (último puerto 0xB004) y el invitado queda con la pantalla en negro.
   - **Sin hacer:** el control negativo `MUT_VMX_NO_HIDE`. Sin él el «pasa» de CPUID todavía
     no vale como gate. En hardware real (sin anidar) no se ha corrido nada.
+- Arreglo del `rdtsc; cpuid; rdtsc` (2026-12-19, solo Intel): el módulo hace que el procesador
+  guarde el TSC del instante de cada salida, toma de ahí el reloj del invitado en ese
+  instante (el ancla), atrapa el `rdtsc` siguiente y lo contesta ancla + 100 ticks, y fija el
+  desplazamiento para que el reloj siga desde ahí. Reproducido antes en la prueba automática
+  con un proceso Linux que mide como pafish. Anidado bajo KVM: mínimo 320–342 ticks (antes
+  942–2118), mediana tras pausa 416–852 (antes 3 756–6 497). Lo que queda a la vista anidado
+  es el retraso del hipervisor de abajo antes de que el sello se guarde, que este no puede
+  conocer; en el metal ese retraso no existe, y **no está medido**. AMD sin tocar (H-015).
+- Control negativo: `KDEFS=-DMUT_VMX_NO_HIDE run_windows.sh` no sirve tal cual con Windows:
+  con el bit de hipervisor y el de VMX a la vista el kernel de Windows 10 se queda girando
+  en el arranque (17 minutos, mismo `rip`, interrupciones apagadas) y no llega a correr
+  nada. Hace falta un defecto más estrecho (solo el bit 31 de la hoja 1) para ese control.
 
 
 ### I1 · Permisos por página en EPT/NPT (anillo 0, cambia la ABI)

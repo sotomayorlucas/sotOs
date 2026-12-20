@@ -336,6 +336,39 @@ cmain(void)
 	num(sum / 256);
 	put(" ticks");
 	flush();
+	{	/* the same, the way pafish and al-khaser measure it: ten samples with a pause before each, so every exit is a COLD one, and
+		 * the MEAN must look like a CPU's (pafish: 0 < mean < 1000).  The minimum above cannot see what this sees.  The median is
+		 * printed too: under a hypervisor below this one, a sample now and then carries that hypervisor's own delay, which nothing
+		 * here can hide, and one such sample moves the mean and not the median. */
+		u64 v[10], tot = 0, worst = 0;
+		int back = 0;
+
+		for (int i = 0; i < 10; i++) {
+			u64 ts[2] = { 0, 200000000 }, t0, t1;
+
+			sys(35, (long)ts, 0, 0, 0, 0);			/* nanosleep, 200 ms */
+			t0 = rdtsc();
+			cpuid(0, r);
+			t1 = rdtsc();
+			v[i] = t1 > t0 ? t1 - t0 : 0;
+			if (t1 <= t0)
+				back++;
+			tot += v[i];
+			if (v[i] > worst)
+				worst = v[i];
+		}
+		for (int i = 1; i < 10; i++)
+			for (int j = i; j > 0 && v[j - 1] > v[j]; j--) { u64 x = v[j]; v[j] = v[j - 1]; v[j - 1] = x; }
+		put("<6>init: rdtsc;cpuid;rdtsc after a pause, ten times: median ");
+		num((v[4] + v[5]) / 2);
+		put(" mean ");
+		num(tot / 10);
+		put(" worst ");
+		num(worst);
+		put(" backwards ");
+		num((u64)back);
+		flush();
+	}
 	prot_test();
 	step_test();
 	put("<6>init: done, asking for a reboot");

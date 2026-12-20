@@ -51,6 +51,8 @@ static struct {
 	uint64_t hide_t;		/* the TSC at an exit that went to the monitor and must not show on the guest's clock (a permission exit, a step), or 0 */
 	uint64_t smin, pmin;		/* the smallest time seen from an entry to a step exit, and to a permission exit: what the hardware's part costs */
 	uint64_t hide_x;		/* with hide_t: the hardware's part of that exit (the entry before it and the exit itself), or ~0 = not known */
+	uint64_t anchor, emin;		/* anchor: the guest's clock at the last CPUID exit (see anchor_step); emin: the smallest time seen from a resume to the next such exit */
+	int chain;			/* the anchor is live: the next RDTSC exits and is answered from it */
 	uint64_t cr3_cur, hmin, wmin;	/* wmin: the smallest time the TSC-offset vmwrite took (under nested VMX it is itself an exit) */
 		/* the smallest time seen between a resume and the next CPUID exit: the exit's cost the guest can see */
 	int intr_set, pt;		/* pt: the VMX preemption timer is available */
@@ -81,7 +83,7 @@ vmx_vm_boot(void)
 	vm.ept_root = vm.ept_pool;
 	vm.ept_used = 1;
 	vm.pending = -1;
-	vm.hmin = vm.wmin = vm.smin = vm.pmin = ~0ULL;
+	vm.hmin = vm.wmin = vm.smin = vm.pmin = vm.emin = ~0ULL;
 	vm.ready = 1;
 }
 
@@ -154,7 +156,8 @@ vm_up(void)
 	vmwrite(0x2006, v2p(vm.guest_msr));							/* exit: store the guest's */
 	vmwrite(0x2008, v2p(vm.host_msr));							/* exit: load the host's */
 	vmwrite(0x200A, v2p(vm.guest_msr));							/* entry: load the guest's */
-	vmwrite(F_EXIT_MSR_STORE, NMSR);
+	vm.guest_msr[NMSR] = (struct msr_ent){ .index = 0x10, .val = 0 };			/* IA32_TSC, stored at each exit and never loaded: WHEN the exit happened */
+	vmwrite(F_EXIT_MSR_STORE, NMSR + 1);
 	vmwrite(F_EXIT_MSR_LOAD, NMSR);
 	vmwrite(F_ENTRY_MSR_LOAD, NMSR);
 
@@ -280,6 +283,27 @@ hide_gap(uint64_t gap, uint64_t *min)
 	return gap <= 2 * *min ? gap : *min;
 }
 
+/* The guest's clock across a CPUID exit, exactly.  Subtracting the exit's SMALLEST cost (cpuid_extra) hides a warm exit and shows a
+ * cold one: pafish and al-khaser time `rdtsc; cpuid; rdtsc` after a sleep and take the mean, and saw it.  So: the processor stores
+ * the TSC at the instant of each exit (t_x), which gives the guest's clock at that instant, the anchor; the RDTSC that follows is
+ * made to exit and is answered anchor + VMX_TARGET_TICKS, whatever the exit and the entry really took; and the entry sets the offset
+ * so that the clock goes on from the anchor.  A chain of such exits (cpuid; cpuid; rdtsc) advances the anchor by the target each
+ * time, plus the guest's own time when the gap says it ran (the rule of hide_gap). */
+static void
+anchor_step(uint64_t t_x, uint64_t t_resume, int timed)
+{
+	if (vm.chain && timed && t_x > t_resume) {
+		uint64_t e = t_x - t_resume;
+
+		if (e < vm.emin)
+			vm.emin = e;
+		vm.anchor += VMX_TARGET_TICKS + (e <= 2 * vm.emin ? 0 : e - vm.emin);
+	} else {
+		vm.anchor = t_x + vm.offset;
+	}
+	vm.chain = 1;
+}
+
 static void
 advance(void)
 {
@@ -376,7 +400,7 @@ vm_run(uint64_t uptr)
 	struct sot_vm_run run;
 	uint64_t cpu_exits = 0, t_exit = 0, t_resume = 0;
 	uint64_t t_ent = 0, hx = ~0ULL;
-	int comp = 0, timed = 0;
+	int comp = 0, timed = 0, anch = 0;
 
 	if (!vm.state_set)
 		return -SOT_EINVAL;
@@ -384,6 +408,7 @@ vm_run(uint64_t uptr)
 		return -SOT_EFAULT;
 	if (run.step && !((rdmsr(vmx_use_true ? 0x48E : 0x482) >> 32) & (1u << 27)))
 		return -SOT_ENOSYS;				/* a CPU without the monitor trap flag */
+	vm.chain = 0;
 	if (vm.hide_t) {					/* the last run ended in an exit the guest must not be able to time: hide it all */
 		comp = 1;
 		hx = vm.hide_x;
@@ -437,7 +462,7 @@ vm_run(uint64_t uptr)
 	run.reason = 0;
 	run.injected = 0;
 	for (;;) {
-		uint64_t reason, qual, t_in;
+		uint64_t reason, qual, t_in, t_x;
 		int rc;
 
 		vm.tpr = (*(volatile uint32_t *)(vm.vapic + 0x80) >> 4) & 15;		/* the guest's CR8 moves without an exit */
@@ -475,7 +500,7 @@ vm_run(uint64_t uptr)
 			}
 		}
 		{
-			uint32_t proc = vm.proc_base | (vm.window ? 1u << 2 : 0) | (run.step ? 1u << 27 : 0);	/* bit 27: the monitor trap flag, an exit after one instruction */
+			uint32_t proc = vm.proc_base | (vm.window ? 1u << 2 : 0) | (run.step ? 1u << 27 : 0) | (vm.chain ? 1u << 12 : 0);	/* bit 12: RDTSC exits */	/* bit 27: the monitor trap flag, an exit after one instruction */
 			uint64_t cr3 = read_cr3() & ~(1ULL << 63);
 			uint32_t ent = vm.entry_base | ((vmread(F_G_EFER) & (1ULL << 10)) ? 1u << 9 : 0);
 
@@ -522,8 +547,12 @@ vm_run(uint64_t uptr)
 			 * subtraction was computed, so its (smallest observed) cost is subtracted in advance */
 			/* ...and the hardware's part of the exit itself, which only a measurement tells: CPUID's, or what the step or the
 			 * permission exit being hidden measured for itself (hide_gap) */
-			vm.offset -= (t1 - t_exit) + (vm.wmin == ~0ULL ? 0 : vm.wmin) + (hx != ~0ULL ? hx : cpuid_extra());
+			if (anch && hx == ~0ULL && vm.emin != ~0ULL && vm.wmin != ~0ULL)	/* from the anchor: the entry's cost a little under its smallest, so the clock never steps back */
+				vm.offset = vm.anchor - (t1 + (vm.wmin > GUEST_SLACK ? vm.wmin - GUEST_SLACK : 0) + (vm.emin > GUEST_SLACK ? vm.emin - GUEST_SLACK : 0));
+			else
+				vm.offset -= (t1 - t_exit) + (vm.wmin == ~0ULL ? 0 : vm.wmin) + (hx != ~0ULL ? hx : cpuid_extra());
 			hx = ~0ULL;
+			anch = 0;
 			vmwrite(F_TSC_OFFSET, vm.offset);
 			t_resume = rdtsc();
 			if (t_resume - t1 < vm.wmin)
@@ -556,6 +585,11 @@ vm_run(uint64_t uptr)
 			vmwrite(F_ENTRY_INTR, 0);
 			vm.intr_set = 0;
 		}
+		t_x = vm.guest_msr[NMSR].val;				/* when the exit happened; a value that cannot be that (a hypervisor under us that does not store it) is not used */
+		if (t_x == 0 || t_x > t_in || t_in - t_x > (1ULL << 26))
+			t_x = t_in;
+		if (((uint32_t)reason & 0xFFFF) != 10 && ((uint32_t)reason & 0xFFFF) != 16)
+			vm.chain = 0;					/* any other exit ends the chain: the RDTSC trap comes off at the next entry */
 		switch ((uint32_t)reason & 0xFFFF) {
 		case 0:							/* an exception the bitmap asks for: #BP only; stepped over */
 			advance();
@@ -575,6 +609,23 @@ vm_run(uint64_t uptr)
 				vm.hmin = t_in - t_resume;
 			vm_cpuid(&vm.g);
 			advance();
+#if !defined(MUT_VMX_NO_TSC) && !defined(MUT_VM_NO_TSC_ANCHOR)
+			anchor_step(t_x, t_resume, timed);
+			anch = 1;
+#endif
+			comp = 1;
+			t_exit = t_in;
+			cpu_exits++;
+			if (run.step)
+				goto stepped;
+			continue;
+		case 16:						/* the RDTSC after a CPUID exit: answered from the anchor, and the trap comes off */
+			anchor_step(t_x, t_resume, timed);
+			vm.g.rax = (uint32_t)vm.anchor;
+			vm.g.rdx = vm.anchor >> 32;
+			vm.chain = 0;
+			advance();
+			anch = 1;
 			comp = 1;
 			t_exit = t_in;
 			cpu_exits++;

@@ -184,6 +184,24 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         else
             echo "FAIL · Linux guest: the exit's cost is not hidden from a process (best: ${m:-?}, wanted <= 4000)"; fail=1
         fi
+        # The way pafish and al-khaser time it: after a pause (a cold exit), ten times.  They take the mean and want 0 < mean < 1000;
+        # the stage judges the MEDIAN and that the clock never ran backwards, and reports the mean: nested under another hypervisor a
+        # sample now and then carries that hypervisor's own delay (tens of thousands of ticks), which this one cannot hide.
+        guest_pause() { echo "$1" | grep -a 'rdtsc;cpuid;rdtsc after a pause' | sed -E "s/.*$2 ([0-9]+).*/\\1/" | head -1; }
+        pm=$(guest_pause "$out" median); pa=$(guest_pause "$out" mean); pb=$(guest_pause "$out" backwards)
+        if [ -n "$pm" ] && [ "$pm" -gt 0 ] && [ "$pm" -lt 1000 ] && [ "$pb" = 0 ] && [ -n "$m" ] && [ "$m" -le 600 ]; then
+            echo "OK   · Linux guest: rdtsc;cpuid;rdtsc after a pause costs a process $pm ticks (median of ten; mean $pa, best warm $m)"
+        else
+            echo "FAIL · Linux guest: a cold CPUID exit shows on the clock (median ${pm:-?}, wanted 1..999; backwards ${pb:-?}; best warm ${m:-?}, wanted <= 600)"; fail=1
+        fi
+        SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VM_NO_TSC_ANCHOR >/dev/null || fail=1
+        out2=$(guest_boot /tmp/sotk-vmkm.elf)
+        pm=$(guest_pause "$out2" median)
+        if [ -n "$pm" ] && [ "$pm" -ge 1000 ]; then
+            echo "OK   · broken VMX module (MUT_VM_NO_TSC_ANCHOR: the exit's smallest cost subtracted, as before): a cold exit shows ($pm ticks): caught"
+        else
+            echo "FAIL · broken VMX module (MUT_VM_NO_TSC_ANCHOR): not caught (median: ${pm:-?})"; fail=1
+        fi
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VMX_NO_HIDE >/dev/null || fail=1
         out=$(guest_boot /tmp/sotk-vmkm.elf); RC=$?
         if echo "$out" | grep -qa "init: /proc/cpuinfo flags: hypervisor PRESENT"; then

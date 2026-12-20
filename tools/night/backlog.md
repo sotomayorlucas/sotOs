@@ -208,18 +208,23 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 ## Kernel
 
 
-### H-015 · `rdtsc; cpuid; rdtsc` se ve desde Windows cuando la salida es fría
+### H-015 · `rdtsc; cpuid; rdtsc` se ve cuando la salida es fría: falta AMD y falta el metal
 - área: sothyper
 - estado: needs-human
 - riesgo: alto (anillo 0, invariante 2)
 - evidencia: pafish v0.6 «traced» y al-khaser v1.1.0 BAD sobre Windows 10 LTSC 2021 en el
-  módulo de VM (2026-12-19, Intel anidado). pafish promedia 10 muestras con 500 ms de pausa;
-  la compensación resta el mínimo observado. `sotkernel/docs/hybrid-guest-plan.md`, W1.
-- hecho cuando: una etapa de arranque mide la MEDIA de 10 muestras con pausa desde un proceso
-  Linux invitado, falla hoy, y pasa con el arreglo; mutante que vuelve al mínimo, detectado.
-- falta: decidir el mecanismo (sello de tiempo de la salida guardado por el procesador,
-  atrapar el `rdtsc` siguiente) y dónde vale medirlo: anidado la variación no es la del metal.
-
+  módulo de VM (2026-12-19, Intel anidado). `sotkernel/docs/hybrid-guest-plan.md`, W1.
+- hecho en Intel el 2026-12-19: el procesador guarda el TSC del instante de la salida, el
+  `rdtsc` que sigue a un `cpuid` se atrapa y se contesta desde ese ancla
+  (`anchor_step` en `sotkernel/core/arch/x86_64/vmx_vm.c`). Etapa nueva en
+  `just test-sotkernel-boot` (mediana de diez muestras con pausa) y mutante
+  `MUT_VM_NO_TSC_ANCHOR`. Medido anidado: mediana 416–852 ticks (antes 3 756–6 497).
+- falta: (1) AMD: `svm_vm.c` sigue restando el mínimo; no hay guardado del TSC en la salida,
+  hay que atrapar RDTSC y estimar. Necesita máquina AMD. (2) En hardware sin anidar no se ha
+  medido nada: anidado, una muestra de cada tantas trae el retraso del hipervisor de abajo
+  (decenas de miles de ticks) y la MEDIA, que es lo que mira pafish, se pasa de 1000 en
+  parte de las corridas. (3) Un detector que lea el reloj TRES veces ve el coste de la
+  segunda lectura atrapada.
 ### H-016 · Windows no ve ningún `COM1` en el invitado
 - área: sothyper
 - estado: proposed
