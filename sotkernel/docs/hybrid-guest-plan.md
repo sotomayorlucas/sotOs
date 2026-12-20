@@ -193,6 +193,27 @@ del modelo de dispositivos (en particular AHCI, ACPI y HPET, porque Windows los 
   VLAN; no molestan a esta puerta de enlace, sí molestarán con TCP real. **Sin comprobar:**
   un ping desde dentro de Windows; pafish y al-khaser (no hay todavía por dónde meterlos);
   el control negativo `MUT_VMX_NO_HIDE`. W1 sigue abierto por eso.
+- Gate de W1, primera pasada (2026-12-19, Intel anidado bajo KVM, una corrida). Las
+  herramientas entran por un CD (`prepare_windows_tools.sh`, `winkvm/tools-cd/`), corren solas
+  al iniciar sesión y dejan su salida en `C:\sot`, que se lee del disco con
+  `winkvm/read_results.sh`. pafish v0.6 y al-khaser v1.1.0, de sus páginas de publicaciones.
+  - **CPUID: pasa.** pafish: bit de hipervisor OK, fabricante OK. al-khaser: `cpuid(0x1)` GOOD,
+    `cpuid(0x40000000)` GOOD.
+  - **`rdtsc` simple: pasa** (pafish OK; al-khaser «Locky» GOOD).
+  - **`rdtsc; cpuid; rdtsc`: FALLA en los dos** (pafish «traced», al-khaser BAD). pafish
+    promedia 10 muestras con 500 ms de pausa entre cada una y exige 0 < media < 1000 ticks.
+    La compensación actual resta el coste MÍNIMO observado de la salida; tras una pausa la
+    salida es fría y aquí, anidado, cuesta decenas de miles de ticks con mucha variación.
+    La etapa de arranque existente mide el mínimo, no la media: por eso no lo vio.
+  - Otras marcas de al-khaser (29 BAD de 251 líneas) y de pafish que no son CPUID ni timing:
+    un solo procesador, disco menor de 60 GB, sin SMBIOS ni sensores (WMI vacío), cadenas del
+    disco y de las tablas ACPI, sin actividad de ratón, tiempo de encendido corto.
+  - Red vista desde dentro: adaptador «Intel(R) Gigabit CT Desktop Adapter», 10.77.0.15 por
+    DHCP, ping a 10.77.0.1 con 0 % de pérdida.
+  - Defectos nuevos del modelo: Windows no ve ningún `COM1`; al apagar, el monitor no atiende
+    el corte de energía (último puerto 0xB004) y el invitado queda con la pantalla en negro.
+  - **Sin hacer:** el control negativo `MUT_VMX_NO_HIDE`. Sin él el «pasa» de CPUID todavía
+    no vale como gate. En hardware real (sin anidar) no se ha corrido nada.
 
 
 ### I1 · Permisos por página en EPT/NPT (anillo 0, cambia la ABI)

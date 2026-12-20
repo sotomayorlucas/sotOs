@@ -2,6 +2,7 @@
 """Talks to a QEMU human monitor on a unix socket (install_windows_kvm.sh):
     mon.py <sock> cmd <monitor command...>     one command, its reply on stdout
     mon.py <sock> keys-for <seconds> <key>     the key twice a second for that long (waits up to 30 s for the socket)
+    mon.py <sock> type <text>                  the text as keystrokes (letters, digits, space : \\ . - / _)
     mon.py <sock> screendump <out.png>         the guest's screen as a PNG"""
 import os, socket, struct, sys, tempfile, time, zlib
 
@@ -51,6 +52,13 @@ elif what == "keys-for":
     end = time.time() + float(sys.argv[3])
     while time.time() < end:
         cmd(s, "sendkey " + sys.argv[4]); time.sleep(0.5)
+elif what == "type":
+    names = {" ": "spc", ":": "shift-semicolon", "\\": "backslash", ".": "dot", "-": "minus", "/": "slash", "_": "shift-minus"}
+    for c in " ".join(sys.argv[3:]):
+        k = names.get(c) or (c if c.islower() or c.isdigit() else "shift-" + c.lower() if c.isupper() else None)
+        if k is None:
+            sys.exit("mon.py: no key for %r" % c)
+        cmd(s, "sendkey " + k); time.sleep(0.08)
 elif what == "screendump":
     d = tempfile.mkdtemp(); p = os.path.join(d, "s.ppm")
     cmd(s, "screendump " + p); time.sleep(0.5); ppm_to_png(p, sys.argv[3]); os.remove(p); os.rmdir(d)

@@ -207,6 +207,46 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ## Kernel
 
+
+### H-015 · `rdtsc; cpuid; rdtsc` se ve desde Windows cuando la salida es fría
+- área: sothyper
+- estado: needs-human
+- riesgo: alto (anillo 0, invariante 2)
+- evidencia: pafish v0.6 «traced» y al-khaser v1.1.0 BAD sobre Windows 10 LTSC 2021 en el
+  módulo de VM (2026-12-19, Intel anidado). pafish promedia 10 muestras con 500 ms de pausa;
+  la compensación resta el mínimo observado. `sotkernel/docs/hybrid-guest-plan.md`, W1.
+- hecho cuando: una etapa de arranque mide la MEDIA de 10 muestras con pausa desde un proceso
+  Linux invitado, falla hoy, y pasa con el arreglo; mutante que vuelve al mínimo, detectado.
+- falta: decidir el mecanismo (sello de tiempo de la salida guardado por el procesador,
+  atrapar el `rdtsc` siguiente) y dónde vale medirlo: anidado la variación no es la del metal.
+
+### H-016 · Windows no ve ningún `COM1` en el invitado
+- área: sothyper
+- estado: proposed
+- riesgo: bajo
+- evidencia: `echo x > \\.\COM1` da «The system cannot find the file specified» en Windows 10
+  sobre el módulo de VM; el DSDT declara `\_SB.COM1` (PNP0501) en `sotkernel/root/vmm_acpi.c`.
+- hecho cuando: se sabe por qué `serial.sys` no arranca el dispositivo (prueba de host del AML
+  o del 16550 que lo reproduzca) y está arreglado o descartado por escrito.
+
+### H-017 · el apagado de Windows no corta el invitado
+- área: sothyper
+- estado: proposed
+- riesgo: bajo
+- evidencia: tras `shutdown /s` la pantalla queda en negro y el invitado sigue; último puerto
+  0xB004 (PM1a_CNT del PIIX4). `sotkernel/root/vmm_pc.c`.
+- hecho cuando: una escritura de SLP_EN con el tipo S5 termina el invitado como lo hace el
+  reinicio, con prueba de host y mutante.
+
+### H-018 · el invitado no tiene SMBIOS
+- área: sothyper
+- estado: proposed
+- riesgo: medio (lo que diga la tabla es parte de la persona)
+- evidencia: al-khaser marca 16 consultas WMI vacías (memoria, sensores, ranuras, conectores)
+  y las cadenas del disco y de ACPI. Resultados en `~/.local/share/sotos-guest/results/`.
+- hecho cuando: hay tablas SMBIOS generadas desde la persona, con prueba de host, y esas
+  consultas dejan de venir vacías en una corrida manual.
+
 ### K-001 · `SYS_SLEEP` suma los ticks sin comprobar desborde
 - área: kernel
 - estado: todo
