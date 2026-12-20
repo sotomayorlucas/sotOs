@@ -234,6 +234,12 @@ del modelo de dispositivos (en particular AHCI, ACPI y HPET, porque Windows los 
   la ventana dura dos salidas de ~35 000 ticks en vez de las de ~1 000 del metal.
   **El gate de W1 no está cumplido:** el resultado es probabilístico aquí, no hay control
   negativo válido y no hay medida en hardware sin anidar.
+- Control negativo estrecho (2026-12-20): `MUT_VMX_SHOW_HV` deja solo el bit 31 de la hoja 1
+  y una hoja 0x40000000 con fabricante «KVMKVMKVM», sin el bit de VMX. Con
+  `KDEFS=-DMUT_VMX_SHOW_HV` Windows 10 arranca y pafish marca «traced» los dos chequeos de
+  CPUID (bit y fabricante) e imprime `Hypervisor: KVMKVMKVM`. Luego el «OK» de pafish en CPUID
+  sin el defecto vale como gate. **Sin hacer:** el mismo control con al-khaser (sus chequeos
+  de CPUID van en el grupo que tarda 22 minutos; el CD rápido solo corrió los de tiempo).
 
 
 ### I1 · Permisos por página en EPT/NPT (anillo 0, cambia la ABI)

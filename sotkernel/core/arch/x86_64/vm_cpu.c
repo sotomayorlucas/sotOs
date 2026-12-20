@@ -19,6 +19,16 @@ vm_cpuid(struct vmx_gregs *g)
 	uint32_t leaf = (uint32_t)g->rax, sub = (uint32_t)g->rcx, r[4], hmax[4];
 
 	cpuid(0, 0, hmax);
+#ifdef MUT_VMX_SHOW_HV
+	/* The NARROW defect, for the negative control of a detection test inside a guest that will not boot with the wide one
+	 * (MUT_VMX_NO_HIDE also leaves the VMX bit, and Windows then stops in its boot): the hypervisor bit of leaf 1 stays, and the
+	 * hypervisor leaves name a vendor every detector knows.  Nothing else changes. */
+	if (leaf == 0x40000000u) {
+		r[0] = 0x40000000u; r[1] = 0x4B4D564Bu; r[2] = 0x564B4D56u; r[3] = 0x4Du;	/* "KVMKVMKVM" */
+		g->rax = r[0]; g->rbx = r[1]; g->rcx = r[2]; g->rdx = r[3];
+		return;
+	}
+#endif
 	if (leaf >= 0x40000000u && leaf <= 0x400000FFu) {
 		r[0] = r[1] = r[2] = r[3] = 0;
 	} else if (leaf == 0x15) {					/* TSC frequency: a 25 MHz crystal and the ratio to the TSC; the local APIC timer counts at the crystal rate */
@@ -43,6 +53,9 @@ vm_cpuid(struct vmx_gregs *g)
 			    (1u << 9);						/* the local APIC: the monitor emulates it */
 #ifdef MUT_VMX_NO_HIDE
 			r[2] |= seen;						/* the defect: the hypervisor and VMX bits stay */
+#endif
+#ifdef MUT_VMX_SHOW_HV
+			r[2] |= 1u << 31;
 #endif
 			break;
 		}
