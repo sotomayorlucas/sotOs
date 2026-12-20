@@ -170,6 +170,19 @@ del modelo de dispositivos (en particular AHCI, ACPI y HPET, porque Windows los 
   hipervisor por CPUID ni por timing de `rdtsc`. Control negativo: con `-DMUT_VMX_NO_HIDE` los
   dos lo detectan. Si el control negativo no detecta nada, el gate no vale.
 - Es manual (ISO local, interactivo), no un ítem de night-shift.
+- Estado (2026-12-19): W1.1 hecho, la hipótesis del atajo se cumple en este caso.
+  `sotkernel/tools/install_windows_kvm.sh` instala Windows 10 LTSC 2021 de evaluación bajo
+  QEMU/KVM sin preguntas (OVMF, AHCI, PS/2, sin NIC; unos 9 minutos), y
+  `DISK=<imagen> RAM_MIB=2560 DEBUG=1 run_windows.sh` la arranca en sotHyper: escritorio con
+  sesión iniciada a los ~2 minutos, en Intel, una vez. Dónde se cayó antes: (1) el firmware no
+  veía el disco porque el lanzador no activaba el AHCI; (2) `ACPI_BIOS_ERROR` (0xA5, parámetro
+  2): con más de 2 GiB de RAM la ventana de memoria PCI del `_CRS` cubría RAM. Arreglados.
+  El segundo se diagnosticó con I4: el monitor identificó el `ntoskrnl` en marcha con la tabla
+  (`winsym_find`) y leyó `KiBugCheckData`; es la primera vez que la tabla se contrasta con un
+  Windows real. **Sin comprobar:** si ese arranque fue en frío o una reanudación del apagado
+  híbrido; apagado y segundo arranque; nada de W1.3 (NIC) ni pafish/al-khaser; uso con teclado
+  y ratón; AMD. El `_CRS` no tiene prueba de host.
+
 
 ### I1 · Permisos por página en EPT/NPT (anillo 0, cambia la ABI)
 - `SOT_OBJ_VM_PROT(gpa, len, perms)` y razón de salida nueva `SOT_VMEXIT_EPT_PERM` con `gpa`,

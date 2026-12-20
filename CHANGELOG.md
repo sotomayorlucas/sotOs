@@ -11,6 +11,11 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotHyper · an installed Windows 10 reaches its desktop (W1.1).** `sotkernel/tools/install_windows_kvm.sh` installs Windows 10
+  LTSC 2021 unattended under QEMU/KVM; `run_windows.sh DISK=<image>` boots the result on the VM module (Intel, seen once). Two
+  defects on the way: the launcher did not enable the AHCI controller, and with more than 2 GiB of guest RAM the PCI memory window
+  in the ACPI tables covered RAM (Windows stopped with ACPI_BIOS_ERROR). The debug monitor names the running kernel with the
+  symbol table and prints a stop's code and parameters.
 - **sotHyper · per-build symbol tables for Windows guests (I4).** `tools/winsym/winsym.py` builds, on the host, a table of function
   RVAs and field offsets from a kernel image and Microsoft's public symbols; `sotkernel/root/vmm_winsym.c` picks the table that
   matches the image found in the guest (TimeDateStamp, SizeOfImage, CheckSum) or none. One real table (Windows 10 LTSC 2021,
