@@ -69,8 +69,8 @@ página y que, con el cierre del kernel, cabe en 33 filas. Mutante `MUT_RESULTS_
 Primer intento en la máquina física (2026-12-20, Core Ultra 7 155H): menú de GRUB y después **pantalla en negro**, sin texto. Causa
 hallada bajo QEMU al darle más de 4 GiB de RAM: `freemap_build` tomaba el montón de arranque del rango libre más grande, que con tanta
 memoria queda por encima de 4 GiB, donde el mapa de arranque no llega: fallo de página en la primera asignación. Corregido (el montón
-va por debajo de 4 GiB; mutante `MUT_HEAP_ABOVE_4G`), y el ensayo corre ahora con 6 GiB. Que esa fuera la causa en la máquina **no
-está confirmado** hasta repetir el arranque allí.
+va por debajo de 4 GiB; mutante `MUT_HEAP_ABOVE_4G`), y el ensayo corre ahora con 6 GiB. Con el arreglo, la misma máquina arrancó
+hasta la página de resultados (un arranque). Los números están en `hybrid-guest-plan.md`, W1.
 
 ## Qué no está cubierto
 

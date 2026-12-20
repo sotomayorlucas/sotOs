@@ -289,6 +289,21 @@ hide_gap(uint64_t gap, uint64_t *min)
  * made to exit and is answered anchor + VMX_TARGET_TICKS, whatever the exit and the entry really took; and the entry sets the offset
  * so that the clock goes on from the anchor.  A chain of such exits (cpuid; cpuid; rdtsc) advances the anchor by the target each
  * time, plus the guest's own time when the gap says it ran (the rule of hide_gap). */
+/* What a real machine has to tell that a nested one cannot: whether the processor's exit stamps were usable, and how the exit's time
+ * splits around them.  Printed once, in the kernel's closing lines (root.c). */
+static uint64_t stamp_ok, stamp_bad, stamp_bad_raw, stamp_bad_in, stamp_gap = ~0ULL;
+
+void
+vmx_vm_report(void)
+{
+	if (stamp_ok + stamp_bad == 0)
+		return;
+	kprintf("vm: exit stamps used %lu refused %lu (last refused %lx at %lx, offset %lx); stamp to handler min %lu\n", stamp_ok, stamp_bad, stamp_bad_raw,
+	    stamp_bad_in, vm.offset, stamp_gap == ~0ULL ? 0 : stamp_gap);
+	kprintf("vm: CPUID exit round trip min %lu, entry min %lu, resume to next exit min %lu (TSC ticks)\n", vm.hmin == ~0ULL ? 0 : vm.hmin,
+	    vm.wmin == ~0ULL ? 0 : vm.wmin, vm.emin == ~0ULL ? 0 : vm.emin);
+}
+
 static void
 anchor_step(uint64_t t_x, uint64_t t_resume, int timed)
 {
@@ -586,8 +601,16 @@ vm_run(uint64_t uptr)
 			vm.intr_set = 0;
 		}
 		t_x = vm.guest_msr[NMSR].val;				/* when the exit happened; a value that cannot be that (a hypervisor under us that does not store it) is not used */
-		if (t_x == 0 || t_x > t_in || t_in - t_x > (1ULL << 26))
+		if (t_x == 0 || t_x > t_in || t_in - t_x > (1ULL << 26)) {
+			stamp_bad++;
+			stamp_bad_raw = t_x;
+			stamp_bad_in = t_in;
 			t_x = t_in;
+		} else {
+			stamp_ok++;
+			if (t_in - t_x < stamp_gap)
+				stamp_gap = t_in - t_x;
+		}
 		if (((uint32_t)reason & 0xFFFF) != 10 && ((uint32_t)reason & 0xFFFF) != 16)
 			vm.chain = 0;					/* any other exit ends the chain: the RDTSC trap comes off at the next entry */
 		switch ((uint32_t)reason & 0xFFFF) {

@@ -240,6 +240,16 @@ del modelo de dispositivos (en particular AHCI, ACPI y HPET, porque Windows los 
   CPUID (bit y fabricante) e imprime `Hypervisor: KVMKVMKVM`. Luego el «OK» de pafish en CPUID
   sin el defecto vale como gate. **Sin hacer:** el mismo control con al-khaser (sus chequeos
   de CPUID van en el grupo que tarda 22 minutos; el CD rápido solo corrió los de tiempo).
+- **Primera medida en hardware sin anidar** (2026-12-20, Core Ultra 7 155H, ISO de
+  `make_baremetal_iso.sh` con `GUEST_BZIMAGE`, un arranque, diez muestras): invitado Linux,
+  `rdtsc; cpuid; rdtsc` mínimo 1442 y media 1605 ticks en caliente; tras pausa, mediana 1477,
+  media 1477, peor 1480, 0 retrocesos. CPUID: sin bit de hipervisor ni VMX. Es decir: en el
+  metal la medida es **estable** (el ruido de decenas de miles de ticks era del KVM de
+  abajo) pero queda **por encima de 1000**, el umbral de pafish: el invariante 2 **no se
+  cumple** todavía. Anidado el mínimo era 330: el sello de salida que da KVM y el que da el
+  procesador no marcan el mismo instante. El núcleo iba a 1305 MHz efectivos con el TSC a
+  2995 MHz (2,3 ticks por ciclo). Causa sin determinar; el cierre del kernel imprime ahora
+  si los sellos se usaron y cómo se reparte el tiempo de la salida (`vm: exit stamps ...`).
 
 
 ### I1 · Permisos por página en EPT/NPT (anillo 0, cambia la ABI)
