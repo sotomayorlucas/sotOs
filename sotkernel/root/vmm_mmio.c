@@ -8,6 +8,9 @@
  * its bytes printed: the list grows when a guest shows a new one.
  */
 #include "vmm.h"
+#include "vmm_net.h"
+int net_owns(uint64_t gpa);
+uint64_t pci_net_bar(void);
 
 #define PTE_ADDR	0x000FFFFFFFFFF000ULL
 
@@ -237,6 +240,11 @@ dev_read(uint64_t gpa, unsigned size)
 	else if (gpa >= IOAPIC_BASE && gpa < IOAPIC_BASE + 0x1000) mm_cnt[2]++;
 	else mm_cnt[3]++;
 
+	if (net_owns(gpa)) {
+		uint32_t x = net_read((uint32_t)(gpa - pci_net_bar()) & ~3u);
+
+		return size >= 4 ? x : (x >> ((gpa & 3) * 8)) & (size == 1 ? 0xFFu : 0xFFFFu);
+	}
 	if (ahci_owns(gpa)) {
 		extern uint64_t pci_ahci_bar(void);
 		uint32_t x;
@@ -262,6 +270,11 @@ dev_write(uint64_t gpa, unsigned size, uint64_t v)
 {
 	uint32_t off = (uint32_t)(gpa & 0xFFF) & ~3u;
 
+	if (net_owns(gpa)) {
+		if (size >= 4)						/* its registers are 32 bits wide and drivers write them whole; a narrower write is ignored */
+			net_write((uint32_t)(gpa - pci_net_bar()) & ~3u, (uint32_t)v);
+		return;
+	}
 	if (ahci_owns(gpa)) {
 		extern uint64_t pci_ahci_bar(void);
 

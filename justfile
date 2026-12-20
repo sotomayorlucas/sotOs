@@ -1131,7 +1131,7 @@ test:
              test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit test-tty-ldisc-unit \
              test-tty-session-unit test-tty-fg-unit test-clock-unit \
              test-cow-overlay-unit test-sotfs-session-unit test-persona-session-unit \
-             test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit test-vm-prot-unit test-vmm-introspect test-vmm-winsym \
+             test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit test-vm-prot-unit test-vmm-introspect test-vmm-winsym test-vmm-net \
              test-union-unit test-execve-resolve-unit test-apk-ioc-unit \
              test-sysroot-lnk-unit test-sotfs-session-route-unit \
              test-sysroot-pack test-tcp-retx-unit; do \
@@ -2239,6 +2239,16 @@ test-vmm-winsym:
         clang -fsanitize=address,undefined -fno-sanitize-recover=all -D$m -I sotkernel/root src/test/vmm_winsym_unit/vmm_winsym_unit.c -o /tmp/vmm_winsym_unit_mut || exit 1; \
         if /tmp/vmm_winsym_unit_mut >/dev/null 2>&1; then echo "[vmm-winsym-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
         echo "[vmm-winsym-unit] mutante $m detectado"; \
+    done
+
+# sotHyper · la tarjeta de red del invitado (sotkernel/root/vmm_net.c, una Intel 82574L) y la puerta de enlace sintetica del otro
+# extremo (vmm_netsyn.c: ARP, DHCP, eco ICMP).  Manejada como la maneja un controlador y atacada como un invitado hostil; fuzz.
+test-vmm-net:
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -I sotkernel/root src/test/vmm_net_unit/vmm_net_unit.c -o /tmp/vmm_net_unit && /tmp/vmm_net_unit
+    @for m in MUT_NET_NO_INDEX_CHECK MUT_NET_TX_NO_CAP MUT_NET_RX_NO_ROOM_CHECK MUT_NETSYN_TRUST_IPLEN; do \
+        clang -fsanitize=address,undefined -fno-sanitize-recover=all -D$m -I sotkernel/root src/test/vmm_net_unit/vmm_net_unit.c -o /tmp/vmm_net_unit_mut || exit 1; \
+        if /tmp/vmm_net_unit_mut >/dev/null 2>&1; then echo "[vmm-net-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[vmm-net-unit] mutante $m detectado"; \
     done
 
 # sotHyper · SOT_OBJ_VM_PROT: el recorrido de tablas de segundo nivel del kernel (sotkernel/core/arch/x86_64/vm.c) sobre tablas en

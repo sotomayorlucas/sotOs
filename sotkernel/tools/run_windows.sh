@@ -3,6 +3,7 @@
 # serial console; "Press any key to boot from CD or DVD..." wants a key inside five seconds of showing.  Ctrl-A X quits QEMU.
 # Needs nested VT-x and about 3 GiB free (the guest has RAM_MIB, 1280 by default; Windows setup wants more).  ISO: local only, in $MEDIA.
 #   An INSTALLED image (install_windows_kvm.sh makes one): DISK=<image> RAM_MIB=2560, and do not press a key: the firmware falls through to the disk.
+#   NET=1 adds a network card (an Intel 82574L, in-box driver) cabled to a synthetic gateway: DHCP gives the guest 10.77.0.15, nothing beyond it.
 #   DEBUG=1 adds the firmware/loader tracing and framebuffer dumps (decode with tools/fbdecode.py); AUTOKEY=1 presses space every 2 s.
 set -e
 cd "$(dirname "$0")"

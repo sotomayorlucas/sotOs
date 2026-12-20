@@ -11,6 +11,10 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotHyper · a network card for guests (W1.3).** `sotkernel/root/vmm_net.c` models an Intel 82574L, the card Windows 10 has a
+  driver for in the box, and `vmm_netsyn.c` is a synthetic gateway at the other end (ARP, DHCP, ICMP echo, nothing beyond). Off
+  unless the monitor is built with `NET=1`. Windows 10 LTSC 2021 on the VM module took a lease through it (Intel, seen once).
+  No checksum or segmentation offload yet. `just test-vmm-net`.
 - **sotHyper · an installed Windows 10 reaches its desktop (W1.1).** `sotkernel/tools/install_windows_kvm.sh` installs Windows 10
   LTSC 2021 unattended under QEMU/KVM; `run_windows.sh DISK=<image>` boots the result on the VM module (Intel, seen once). Two
   defects on the way: the launcher did not enable the AHCI controller, and with more than 2 GiB of guest RAM the PCI memory window

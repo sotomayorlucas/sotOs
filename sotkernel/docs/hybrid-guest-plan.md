@@ -182,6 +182,17 @@ del modelo de dispositivos (en particular AHCI, ACPI y HPET, porque Windows los 
   Windows real. **Sin comprobar:** si ese arranque fue en frío o una reanudación del apagado
   híbrido; apagado y segundo arranque; nada de W1.3 (NIC) ni pafish/al-khaser; uso con teclado
   y ratón; AMD. El `_CRS` no tiene prueba de host.
+- Estado de W1.3 (2026-12-19): la tarjeta existe y Windows la usa. `sotkernel/root/vmm_net.c`
+  modela una Intel 82574L (8086:10D3); el controlador de fábrica `e1i65x64.sys` está en la
+  imagen de Windows 10 LTSC 2021 (comprobado en su `net1ic64.inf`; **sin comprobar** en Server
+  2022/2025). Del otro lado, `vmm_netsyn.c`: una puerta de enlace sintética que contesta ARP,
+  DHCP (10.77.0.15/24) y eco ICMP, y nada más; el extremo real es W3. `just test-vmm-net` con
+  cuatro mutantes detectados. Visto una vez en Intel con `NET=1`: el controlador activa MSI,
+  envía 303 tramas y recibe 21 respuestas sin descartes, y Windows muestra el aviso de red
+  nueva. **No modelado:** descarga de sumas y segmentación (TSO), recepción partida, MSI-X,
+  VLAN; no molestan a esta puerta de enlace, sí molestarán con TCP real. **Sin comprobar:**
+  un ping desde dentro de Windows; pafish y al-khaser (no hay todavía por dónde meterlos);
+  el control negativo `MUT_VMX_NO_HIDE`. W1 sigue abierto por eso.
 
 
 ### I1 · Permisos por página en EPT/NPT (anillo 0, cambia la ABI)

@@ -11,6 +11,7 @@
  */
 #include "vmm.h"
 #include "vmm_vmi.h"
+#include "vmm_net.h"
 #ifdef VMM_HOOKBIOS
 #include "vmm_winsym.h"
 #include "winsym/winsym_tables.h"
@@ -793,7 +794,7 @@ report_uart_mmio(void)
 static void
 report_ide(void)
 {
-	{ extern uint32_t ahci_cmds, ahci_irqs, ahci_pci_hits, pci_ahci_cmd(void); extern uint64_t pci_ahci_bar(void); sot_puts("\nahci:"); put_kv("pci hits", ahci_pci_hits); put_kv("bar", pci_ahci_bar()); put_kv("cmd|msi<<16", pci_ahci_cmd()); put_kv("cmds", ahci_cmds); { extern uint32_t ahci_dsk_ops, ahci_dsk_rd, ahci_dsk_wr; put_kv("disk ops", ahci_dsk_ops); { extern uint32_t ahci_dlog[64][3], ahci_dn; sot_puts("\ndisk cmds (cmd lba cnt):"); for (unsigned q = ahci_dn > 64 ? ahci_dn - 64 : 0; q < ahci_dn; q++) { sot_puts(" "); sot_puthex(ahci_dlog[q & 63][0]); sot_puts(","); sot_puthex(ahci_dlog[q & 63][1]); sot_puts(","); sot_puthex(ahci_dlog[q & 63][2]); } } put_kv("sectors rd", ahci_dsk_rd); put_kv("wr", ahci_dsk_wr); } put_kv("irqs", ahci_irqs); { extern uint64_t ahci_win_rd, ahci_win_wr, ahci_win_log[], ahci_win_n; put_kv("win rd", ahci_win_rd); put_kv("win wr", ahci_win_wr); sot_puts("\nahciwin (off<<32|val):"); for (unsigned q = ahci_win_n > 16 ? ahci_win_n - 16 : 0; q < ahci_win_n; q++) { sot_puts(" "); sot_puthex(ahci_win_log[q & 15]); } } { extern uint32_t ahci_rd, ahci_wr, ahci_wlog[], ahci_wn; put_kv("mmio rd", ahci_rd); put_kv("wr", ahci_wr); sot_puts("\nahcilog (last 16 writes, off val):"); for (unsigned q = ahci_wn > 32 ? ahci_wn - 32 : 0; q < ahci_wn; q++) { sot_puts(" "); sot_puthex(ahci_wlog[q & 31]); } { extern uint32_t ahci_ops[], ahci_nops; sot_puts("\nahciops (last 16, cmd<<8|cdb0):"); for (unsigned q = ahci_nops > 16 ? ahci_nops - 16 : 0; q < ahci_nops; q++) { sot_puts(" "); sot_puthex(ahci_ops[q & 15]); } } } }
+	{ extern uint32_t ahci_cmds, ahci_irqs, ahci_pci_hits, pci_ahci_cmd(void); extern uint64_t pci_ahci_bar(void); { extern uint32_t pci_net_cmd(void); extern uint64_t pci_net_bar(void); const struct net_stats *ns = net_stats(); sot_puts("\nnet:"); put_kv("bar", pci_net_bar()); put_kv("cmd|msi<<16", pci_net_cmd()); put_kv("resets", ns->resets); put_kv("tx", ns->tx_frames); put_kv("txdrop", ns->tx_dropped); put_kv("rx", ns->rx_frames); put_kv("rxdrop", ns->rx_dropped); put_kv("rxwait", ns->rx_waiting); put_kv("irqs", ns->irqs); put_kv("psplit", ns->unsupported_rx); } sot_puts("\nahci:"); put_kv("pci hits", ahci_pci_hits); put_kv("bar", pci_ahci_bar()); put_kv("cmd|msi<<16", pci_ahci_cmd()); put_kv("cmds", ahci_cmds); { extern uint32_t ahci_dsk_ops, ahci_dsk_rd, ahci_dsk_wr; put_kv("disk ops", ahci_dsk_ops); { extern uint32_t ahci_dlog[64][3], ahci_dn; sot_puts("\ndisk cmds (cmd lba cnt):"); for (unsigned q = ahci_dn > 64 ? ahci_dn - 64 : 0; q < ahci_dn; q++) { sot_puts(" "); sot_puthex(ahci_dlog[q & 63][0]); sot_puts(","); sot_puthex(ahci_dlog[q & 63][1]); sot_puts(","); sot_puthex(ahci_dlog[q & 63][2]); } } put_kv("sectors rd", ahci_dsk_rd); put_kv("wr", ahci_dsk_wr); } put_kv("irqs", ahci_irqs); { extern uint64_t ahci_win_rd, ahci_win_wr, ahci_win_log[], ahci_win_n; put_kv("win rd", ahci_win_rd); put_kv("win wr", ahci_win_wr); sot_puts("\nahciwin (off<<32|val):"); for (unsigned q = ahci_win_n > 16 ? ahci_win_n - 16 : 0; q < ahci_win_n; q++) { sot_puts(" "); sot_puthex(ahci_win_log[q & 15]); } } { extern uint32_t ahci_rd, ahci_wr, ahci_wlog[], ahci_wn; put_kv("mmio rd", ahci_rd); put_kv("wr", ahci_wr); sot_puts("\nahcilog (last 16 writes, off val):"); for (unsigned q = ahci_wn > 32 ? ahci_wn - 32 : 0; q < ahci_wn; q++) { sot_puts(" "); sot_puthex(ahci_wlog[q & 31]); } { extern uint32_t ahci_ops[], ahci_nops; sot_puts("\nahciops (last 16, cmd<<8|cdb0):"); for (unsigned q = ahci_nops > 16 ? ahci_nops - 16 : 0; q < ahci_nops; q++) { sot_puts(" "); sot_puthex(ahci_ops[q & 15]); } } } }
 	sot_puts("\nide: pri in/out "); sot_puthex(ide_n[0][0]); sot_puts("/"); sot_puthex(ide_n[0][1]);
 	sot_puts(" sec "); sot_puthex(ide_n[1][0]); sot_puts("/"); sot_puthex(ide_n[1][1]);
 	put_kv("pci cmd", ide_pci_cmd());
@@ -903,6 +904,17 @@ host_rx_poll(void)
 		}
 		else { uart_rx_push(c == '\n' ? '\r' : (uint8_t)c); kbd_ascii((uint8_t)c); }
 	}
+}
+
+/* The guest's network cable: what its card sends goes to the synthetic gateway (vmm_netsyn.c), and the answer, if any, comes back. */
+void
+net_backend_tx(const uint8_t *frame, unsigned len)
+{
+	static uint8_t out[NET_FRAME_MAX];
+	unsigned r = netsyn_reply(frame, len, out, sizeof(out));
+
+	if (r)
+		(void)net_rx(out, r);
 }
 
 #ifdef VMM_HOOKBIOS

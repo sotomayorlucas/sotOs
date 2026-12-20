@@ -8,6 +8,7 @@
  */
 #include "vmm.h"
 #include "vmm_rtc.h"
+#include "vmm_net.h"
 
 extern void vmm_console_putc(char c);
 extern uint64_t guest_ram_bytes;
@@ -20,7 +21,7 @@ struct pcidev {
 	uint8_t bar_mem;						/* bit n: BAR n is a memory BAR (the others are I/O) */
 	int present;
 };
-static struct pcidev pdev[5];						/* 0: host bridge, 1: ISA bridge, 2: IDE, 3: PIIX4 power management */
+static struct pcidev pdev[6];						/* 0: host bridge, 1: ISA bridge, 2: IDE, 3: PIIX4 power management */
 static uint32_t cf8;
 
 static void
@@ -71,6 +72,29 @@ pci_init(void)
 		ahci_init();
 	}
 #endif
+#ifdef VMM_NET
+	{								/* an Intel 82574L at 00:03.0 (vmm_net.c): BAR0 its registers, BAR1 its flash (not modelled: open bus), MSI */
+		static const uint8_t mac[6] = { 0x68, 0x05, 0xCA, 0x3B, 0x71, 0x0E };
+		struct pcidev *q = &pdev[5];
+
+		q->present = 1;
+		put16(q->cfg, 0, 0x8086); put16(q->cfg, 2, 0x10D3);
+		q->cfg[0xA] = 0x00; q->cfg[0xB] = 0x02;				/* network, Ethernet */
+		put16(q->cfg, 0x2C, 0x8086); put16(q->cfg, 0x2E, 0xA01F);		/* Gigabit CT Desktop Adapter */
+		q->bar_size[0] = NET_BAR_BYTES; q->bar_size[1] = 0x20000; q->bar_size[2] = 0x20; q->bar_size[3] = 0x4000;
+		q->bar_mem = 1u << 0 | 1u << 1 | 1u << 3;
+		q->cfg[0x18] = 1;
+		q->cfg[6] = 0x10;
+		q->cfg[0x34] = 0xC8;
+		q->cfg[0x3C] = 11; q->cfg[0x3D] = 1;
+		q->cfg[0xC8] = 0x01; q->cfg[0xC9] = 0xD0; put16(q->cfg, 0xCA, 0xC822); put16(q->cfg, 0xCC, 0x0008);	/* power management */
+		q->cfg[0xD0] = 0x05; q->cfg[0xD1] = 0xE0; q->cfg[0xD2] = 0x80;	/* MSI, 64-bit capable */
+		q->cfg[0xE0] = 0x10; q->cfg[0xE1] = 0x00; put16(q->cfg, 0xE2, 0x0001);	/* PCI Express endpoint, a 2.5 GT/s x1 link that is up */
+		q->cfg[0xE4] = 0xC1; q->cfg[0xE5] = 0x8C; put16(q->cfg, 0xE8, 0x2000);
+		q->cfg[0xEC] = 0x11; q->cfg[0xED] = 0xAC; q->cfg[0xEE] = 0x01; put16(q->cfg, 0xF2, 0x1011);
+		net_init(mac);
+	}
+#endif
 }
 
 uint64_t pio_rip;
@@ -104,6 +128,8 @@ pci_find(uint32_t addr)
 		ahci_pci_hits++;
 		return &pdev[4];
 	}
+	if (devfn == 0x18 && pdev[5].present)
+		return &pdev[5];
 	if (devfn == 0x0B) {
 		dev_hits[3]++;
 		return &pdev[3];
@@ -179,7 +205,34 @@ pci_cfg_write(unsigned off, unsigned size, uint32_t v)
 		p->cfg[0x82] = (uint8_t)((p->cfg[0x82] & 1) | 0x80);			/* MSI control: enable is writable, 64-bit capable is not */
 		p->cfg[0x83] = 0;
 	}
+	if (p == &pdev[5]) {
+		p->cfg[0xD2] = (uint8_t)((p->cfg[0xD2] & 1) | 0x80);
+		p->cfg[0xD3] = 0;
+	}
 }
+
+/* the network card's registers, when the guest has placed and enabled them */
+uint64_t pci_net_bar(void) { return (pdev[5].cfg[0x10] | pdev[5].cfg[0x11] << 8 | pdev[5].cfg[0x12] << 16 | (uint32_t)pdev[5].cfg[0x13] << 24) & ~0xFULL; }
+
+int
+net_owns(uint64_t gpa)
+{
+	uint64_t b = pci_net_bar();
+
+	return pdev[5].present && (pdev[5].cfg[4] & 2) && b && gpa >= b && gpa < b + NET_BAR_BYTES;
+}
+
+void
+net_irq(void)
+{
+	if (pdev[5].cfg[0xD2] & 1) {
+		apic_msi(pdev[5].cfg[0xDC]);
+	} else {
+		ioapic_irq(11, 1);
+		ioapic_irq(11, 0);
+	}
+}
+uint32_t pci_net_cmd(void) { return pdev[5].cfg[4] | pdev[5].cfg[5] << 8 | (pdev[5].cfg[0xD2] & 1) << 16; }
 
 uint32_t pci_bar4(void) { return (pdev[2].cfg[0x20] | pdev[2].cfg[0x21] << 8) & 0xFFFC; }
 
