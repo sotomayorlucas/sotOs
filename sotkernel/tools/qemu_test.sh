@@ -15,7 +15,11 @@ boot() {  # elf [extra qemu args]
 }
 expect() {  # desc rc-wanted output pattern...
     local desc=$1 want=$2 out=$3; shift 3
-    if [ "$RC" != "$want" ]; then echo "FAIL · $desc: exit $RC, wanted $want"; fail=1; return; fi
+    if [ "$RC" != "$want" ]; then
+        echo "FAIL · $desc: exit $RC, wanted $want"; fail=1
+        echo "$out" | grep -aE "PANIC|kassert" | head -3 | sed 's/^/       /'      # a failure that does not repeat leaves at least its reason
+        return
+    fi
     for pat in "$@"; do
         if ! echo "$out" | grep -qE -- "$pat"; then echo "FAIL · $desc: missing /$pat/"; fail=1; return; fi
     done
@@ -221,6 +225,9 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         else
             echo "FAIL · broken VMX module (MUT_VMX_SHOW_HV) with a Linux guest: not caught"; fail=1
         fi
+        # the same guest from the ISO a real machine boots, where the screen is the only output
+        bash ./baremetal_guest_test.sh "$LINUX_BZIMAGE" || fail=1
+        bash ./baremetal_guest_test.sh "$LINUX_BZIMAGE" keepall || fail=1
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VMX_NO_TSC >/dev/null || fail=1
         out=$(guest_boot /tmp/sotk-vmkm.elf); RC=$?
         m=$(guest_min "$out")

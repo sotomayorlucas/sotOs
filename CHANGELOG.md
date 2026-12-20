@@ -11,6 +11,10 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotHyper · a bootable ISO that measures a Linux guest on real hardware.** `GUEST_BZIMAGE=... make_baremetal_iso.sh` builds the kernel
+  with the VM module and the monitor with a results page (`VMM_RESULTS_PAGE`, ring 3): what the guest's init measured stays on the
+  screen. Rehearsed under OVMF (`baremetal_guest_test.sh`, with a mutant); not yet run on a physical machine.
+- **sotHyper · a narrow negative control for detection tests in a Windows guest** (`MUT_VMX_SHOW_HV`): pafish flags both CPUID checks.
 - **sotHyper · a cold CPUID exit no longer shows on the guest's clock (Intel).** pafish and al-khaser, run inside Windows 10 on the
   VM module, timed `rdtsc; cpuid; rdtsc` after a sleep and saw the exit: the module subtracted the exit's smallest cost. Now the
   processor stores the TSC at each exit, the RDTSC after a CPUID exit is trapped once and answered from that anchor. Nested under

@@ -252,6 +252,17 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: hay tablas SMBIOS generadas desde la persona, con prueba de host, y esas
   consultas dejan de venir vacías en una corrida manual.
 
+### H-019 · una etapa de «módulo de arranque hostil» falla de vez en cuando con exit 35
+- área: kernel
+- estado: proposed
+- riesgo: desconocido (un pánico del kernel base bajo TCG, sin el módulo de VM)
+- evidencia: 2026-12-20, `just test-sotkernel-boot`: `hostile boot module 'no_load'` y, otra
+  vez, `'truncated'` salieron con 35 en vez de 33; 2 de unas 11 corridas completas. A mano,
+  la de `truncated` 40 veces seguidas: 0 fallos. El mensaje del pánico no quedó guardado;
+  desde ese día `expect` lo imprime al fallar.
+- hecho cuando: se conoce el `PANIC` (la próxima vez que falle queda en el registro) y hay
+  una causa, o una prueba que lo reproduce.
+
 ### K-001 · `SYS_SLEEP` suma los ticks sin comprobar desborde
 - área: kernel
 - estado: todo

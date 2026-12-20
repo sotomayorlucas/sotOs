@@ -48,6 +48,24 @@ p50 vs A: B .. per mille faster, C .. per mille faster
 
 La máquina queda detenida mostrando eso: sacá una foto. Los valores son ticks de TSC (a la frecuencia del TSC, no del reloj del núcleo: con turbo no coinciden).
 
+## Cómo medir un invitado Linux sobre el módulo de VM en una máquina real
+
+Para lo que anidado bajo KVM no se puede medir: el coste que un proceso del invitado ve en `rdtsc; cpuid; rdtsc` (invariante 2 de
+sotHyper, ítem H-015 de `tools/night/backlog.md`).
+
+1. `GUEST_BZIMAGE=<bzImage> bash sotkernel/tools/make_baremetal_iso.sh /tmp/sothyper-metal.iso`. Construye el kernel con `SOTK_VMX=1`
+   y, como tarea raíz, el VMM con ese Linux y el `init` de `sotkernel/guest/init.c`, con `VMM_RESULTS_PAGE`.
+2. Pendrive y arranque como arriba (UEFI, Secure Boot desactivado, VT-x activado en el firmware).
+3. Durante el arranque solo se ven las líneas `init:` del invitado. Al final queda una página que empieza con
+   `--- sotHyper: what the Linux guest's init measured in this boot ---`, con los bits de CPUID que ve el invitado y las dos medidas del
+   reloj, y debajo el cierre del kernel. La máquina queda detenida: foto y apagar con el botón.
+
+Qué mirar: `after a pause, ten times: median .. mean .. worst .. backwards ..`. pafish exige `0 < mean < 1000`; `backwards` debe ser 0.
+Cada arranque son diez muestras: conviene repetir varios arranques. Solo Intel: en AMD el módulo no tiene el ancla del TSC.
+
+Ensayo: `tools/baremetal_guest_test.sh <bzImage>` (parte de `qemu_test.sh`), bajo OVMF, comprueba que esas líneas están en la última
+página y que, con el cierre del kernel, cabe en 33 filas. Mutante `MUT_RESULTS_KEEP_ALL`. **En una máquina física no se ha corrido.**
+
 ## Qué no está cubierto
 
 - **Una sola máquina física probada** (Core Ultra 7 155H): funcionó el arranque, el mapa de memoria, el framebuffer, ACPI y el benchmark. Lo que el ensayo UEFI y esa única máquina no pueden decir de las demás: GOP del GPU real (dirección, mapeo), mapa de memoria real (si GRUB no logra cargar el kernel en 1 MiB), `x2apic_init` en el firmware de esa máquina, calibración de TSC (CPUID 0x15 o PIT: si ninguna de las dos responde, el kernel se queda), el temporizador del APIC y los núcleos híbridos (P/E). Si la pantalla queda en negro o en el menú de GRUB, esa es la información que falta.

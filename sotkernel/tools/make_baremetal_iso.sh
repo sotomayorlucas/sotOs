@@ -10,6 +10,10 @@ cd "$(dirname "$0")/.."
 OUT=${1:-/tmp/sotk-bench.iso}; ROOT=${2:-}; CPUS=${3:-1}
 STAGE=$(mktemp -d); trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/boot/grub"
+if [ -n "${GUEST_BZIMAGE:-}" ]; then		# GUEST_BZIMAGE=<bzImage>: not the benchmark, a Linux guest on the VM module; what its init measures stays on the screen
+    export SOTK_VMX=1 SOTK_MEM_PAGES=${SOTK_MEM_PAGES:-65536}
+    ROOT="$STAGE/vmm.elf"; VMM_DEFS="${VMM_DEFS:-} -DVMM_RESULTS_PAGE" bash tools/build_vmm.sh "$GUEST_BZIMAGE" "$ROOT" >/dev/null
+fi
 bash tools/build_kernel.sh "$STAGE/boot/sotk.elf" ${SOTK_KFLAGS:-} >/dev/null
 if [ -z "$ROOT" ]; then bash tools/build_bench.sh "$STAGE/boot/root.elf" >/dev/null; else cp "$ROOT" "$STAGE/boot/root.elf"; fi
 cat > "$STAGE/boot/grub/grub.cfg" <<EOF

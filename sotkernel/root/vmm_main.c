@@ -99,6 +99,75 @@ vmm_console_putc(char c)
 	serial_putc(c);
 }
 
+/* What the GUEST writes on its console.  On a real machine the only output is the screen, which is slow and has no scrolling (a full
+ * page is cleared): with VMM_RESULTS_PAGE only the lines of the guest's init ("init: ...") are shown, they are kept, and at the end
+ * they are printed again on a clean page and the monitor stays there, so that the kernel's closing lines do not push them out
+ * (tools/make_baremetal_iso.sh, docs/baremetal.md). */
+#ifdef VMM_RESULTS_PAGE
+static char res_saved[2048], res_line[200];
+static unsigned res_n, res_ln;
+
+static int
+res_has(const char *w)
+{
+	for (unsigned i = 0; i < res_ln; i++) {
+		unsigned k = 0;
+
+		while (w[k] && i + k < res_ln && res_line[i + k] == w[k])
+			k++;
+		if (!w[k])
+			return 1;
+	}
+	return 0;
+}
+
+static void
+guest_putc(char c)
+{
+	if (c == '\r')
+		return;
+	if (c != '\n') {
+		if (res_ln < sizeof(res_line) - 1)
+			res_line[res_ln++] = c;
+		return;
+	}
+	for (unsigned i = 2; i + 6 <= res_ln; i++)		/* "] init: ": a line init wrote through /dev/kmsg, not a kernel line that happens to end in "init: " */
+		if (res_line[i - 2] == ']' && res_line[i - 1] == ' ' && res_line[i] == 'i' && res_line[i + 1] == 'n' && res_line[i + 2] == 'i' && res_line[i + 3] == 't' &&
+		    res_line[i + 4] == ':' && res_line[i + 5] == ' ') {
+			int keep = res_has("rdtsc") || res_has("hypervisor");
+
+#ifdef MUT_RESULTS_KEEP_ALL
+			keep = 1;
+#endif	/* the last page is short: the kernel's ~21 closing lines follow it, and a screen has 33 rows or more */
+
+			for (unsigned k = i; k < res_ln; k++) {
+				serial_putc(res_line[k]);
+				if (keep && res_n < sizeof(res_saved) - 1)
+					res_saved[res_n++] = res_line[k];
+			}
+			serial_putc('\n');
+			if (keep && res_n < sizeof(res_saved))
+				res_saved[res_n++] = '\n';
+			break;
+		}
+	res_ln = 0;
+}
+
+static void
+results_page(void)
+{
+	serial_flush();
+	sot_puts("\f--- sotHyper: what the Linux guest's init measured in this boot ---\n");
+	for (unsigned i = 0; i < res_n; i += 100)
+		(void)sot_write(res_saved + i, res_n - i < 100 ? res_n - i : 100);
+	sot_puts("--- end. The machine stays here: photograph this page, then power off. ---\n");
+	for (;;)						/* not an exit: the kernel prints its closing lines under this and halts */
+		__asm__ volatile("pause");
+}
+#else
+#define guest_putc serial_putc
+#endif
+
 /* ---- the 16550 on COM1 (0x3F8): enough for the kernel's early console, its probe and its console driver ---- */
 static struct {
 	uint8_t ier, lcr, mcr, scr, fcr, dll, dlm, loop_data;
@@ -396,7 +465,7 @@ io_out(uint32_t port, uint32_t size, uint32_t v)
 				uart.loop_data = (uint8_t)v;
 				uart.loop_ready = 1;
 			} else {
-				serial_putc((char)v);
+				guest_putc((char)v);
 				uart.thre_pend = 1;
 			}
 			break;
@@ -1573,6 +1642,9 @@ _start_c(const struct sot_bootinfo *bi)
 			die("the guest did not finish in time", iter);
 	}
 	serial_flush();
+#ifdef VMM_RESULTS_PAGE
+	results_page();
+#endif
 	for (unsigned v = 0; v < 256; v++)
 		if (inj_hist[v]) {
 			sot_puts("vmm: vector "); sot_puthex(v); sot_puts(" injected "); sot_puthex(inj_hist[v]); sot_puts(" times\n");
