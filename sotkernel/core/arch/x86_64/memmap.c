@@ -162,6 +162,13 @@ freemap_cut(uint64_t lo, uint64_t hi)
 	}
 }
 
+#define BOOT_MAP_END	0x100000000ULL
+#ifdef MUT_HEAP_ABOVE_4G
+#define HEAP_OK(i)	1
+#else
+#define HEAP_OK(i)	(freemap[i].base + freemap[i].size <= BOOT_MAP_END)
+#endif
+
 /* Free RAM = the memory map's RAM above 1 MiB, minus the kernel image (1 MiB .. kernel_end) and the boot modules; then pick the heap: the
  * range that starts at the end of the kernel image if it is big enough for the object pool (what QEMU's layout gives), else the largest. */
 void
@@ -183,13 +190,26 @@ freemap_build(uint64_t kernel_end)
 	freemap_cut(0x100000, kernel_end);
 	for (unsigned i = 0; i < nmodules; i++)
 		freemap_cut(modules[i].base & ~4095ULL, (modules[i].base + modules[i].size + 4095) & ~4095ULL);
+	/* The heap is used before the kernel's own page tables exist, through the boot map, which ends at 4 GiB: it must lie below that.
+	 * On a machine with more RAM than that the largest range is the one above, and choosing it was a page fault on the first
+	 * allocation (seen on a real machine as a black screen: its framebuffer is up there too).  A range across the line is split. */
+#ifndef MUT_HEAP_ABOVE_4G
+	for (unsigned i = 0, n = freemap_n; i < n; i++) {
+		uint64_t b = freemap[i].base, e = b + freemap[i].size;
+
+		if (b < BOOT_MAP_END && e > BOOT_MAP_END && freemap_n < FREEMAP_MAX) {
+			freemap[freemap_n++] = (struct mem_region){ BOOT_MAP_END, e - BOOT_MAP_END, MEM_RAM };
+			freemap[i].size = BOOT_MAP_END - b;
+		}
+	}
+#endif
 	freemap_heap = FREEMAP_MAX;
 	for (unsigned i = 0; i < freemap_n; i++)
-		if (freemap[i].size >= need && freemap[i].base == kernel_end)
+		if (freemap[i].size >= need && freemap[i].base == kernel_end && HEAP_OK(i))
 			freemap_heap = i;
 	if (freemap_heap == FREEMAP_MAX)
 		for (unsigned i = 0; i < freemap_n; i++)
-			if (freemap[i].size > best) {
+			if (freemap[i].size > best && HEAP_OK(i)) {
 				best = freemap[i].size;
 				freemap_heap = i;
 			}

@@ -64,7 +64,13 @@ Qué mirar: `after a pause, ten times: median .. mean .. worst .. backwards ..`.
 Cada arranque son diez muestras: conviene repetir varios arranques. Solo Intel: en AMD el módulo no tiene el ancla del TSC.
 
 Ensayo: `tools/baremetal_guest_test.sh <bzImage>` (parte de `qemu_test.sh`), bajo OVMF, comprueba que esas líneas están en la última
-página y que, con el cierre del kernel, cabe en 33 filas. Mutante `MUT_RESULTS_KEEP_ALL`. **En una máquina física no se ha corrido.**
+página y que, con el cierre del kernel, cabe en 33 filas. Mutante `MUT_RESULTS_KEEP_ALL`.
+
+Primer intento en la máquina física (2026-12-20, Core Ultra 7 155H): menú de GRUB y después **pantalla en negro**, sin texto. Causa
+hallada bajo QEMU al darle más de 4 GiB de RAM: `freemap_build` tomaba el montón de arranque del rango libre más grande, que con tanta
+memoria queda por encima de 4 GiB, donde el mapa de arranque no llega: fallo de página en la primera asignación. Corregido (el montón
+va por debajo de 4 GiB; mutante `MUT_HEAP_ABOVE_4G`), y el ensayo corre ahora con 6 GiB. Que esa fuera la causa en la máquina **no
+está confirmado** hasta repetir el arranque allí.
 
 ## Qué no está cubierto
 

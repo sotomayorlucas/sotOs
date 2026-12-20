@@ -86,6 +86,9 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotKernel · boot on a machine with more than 4 GiB of RAM (GRUB path).** The boot heap was taken from the largest free range, which
+  there lies above 4 GiB, beyond the boot map: a page fault on the first allocation, a black screen on the real machine. The heap is
+  now chosen below 4 GiB. Found by booting the guest ISO on real hardware; the UEFI rehearsal used 2 GiB and could not see it.
 - **sotHyper · a guest could read the monitor's memory through the local APIC window.** `lapic_read` indexed a 0x400-byte
   register array with any offset of the 4 KiB page, so a read at `0xFEE00400`..`0xFEE00FFC` returned what follows the array in
   the VMM. It reads zero now. `just test-vmm-apic-unit` (880 checks on priority, TPR, the timer, edge and level pins; the

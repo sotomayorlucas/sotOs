@@ -228,6 +228,7 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         # the same guest from the ISO a real machine boots, where the screen is the only output
         bash ./baremetal_guest_test.sh "$LINUX_BZIMAGE" || fail=1
         bash ./baremetal_guest_test.sh "$LINUX_BZIMAGE" keepall || fail=1
+        bash ./baremetal_guest_test.sh "$LINUX_BZIMAGE" heap4g || fail=1
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VMX_NO_TSC >/dev/null || fail=1
         out=$(guest_boot /tmp/sotk-vmkm.elf); RC=$?
         m=$(guest_min "$out")
