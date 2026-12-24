@@ -344,7 +344,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-002 · procd guarda una ranura donde va un pid
 - área: sotos
-- estado: todo
+- estado: done
 - riesgo: medio
 - evidencia: `src/procd/handlers_lifecycle.c:90` hace `p->ppid = req->caller_slot`, y el
   comentario del archivo (línea 19) dice que el hijo hereda `parent->synthetic_pid`. Hoy no
@@ -354,6 +354,11 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   digan lo mismo, con una prueba de host de SPAWN con un padre de ranura y pid distintos.
 - hecho cuando: la prueba nueva está en `test` y falla con el código de hoy si el contrato es
   el del comentario; `just test` pasa; `just demo-ssh` PASS.
+- hecho el 2026-12-24: el contrato es el pid (`wait` busca hijos por `synthetic_pid`, `fork` y
+  `clone` lo anotan así, y `truth_core.c` lo traduce como pid). SPAWN anota ahora el pid de
+  quien ocupa la ranura que llama, o 0 si no hay nadie vivo ahí. `just test-procd-spawn-unit`:
+  con el código anterior el padre no podía cosechar a su hijo en cuanto una ranura se reusaba.
+  Hoy todos los llamadores de orch pasan ranura 0, así que en el sistema no cambia nada.
 
 ### S-003 · La figura de capas del PDF se sale del margen
 - área: sotos
@@ -394,13 +399,16 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-007 · M1 del diseño: caché de páginas como módulo puro
 - área: sotos
-- estado: todo
+- estado: done
 - riesgo: bajo
 - evidencia: `docs/architecture/04-mmap-compartido.md`, paso M1. No toca `handlers_mem.c`.
 - objetivo: `include/lucas/page_cache.h` (tabla (inodo, página) → entrada con contador y bit
   de sucio; buscar, tomar, soltar, listar sucias, truncar), sin dependencias del kernel.
 - hecho cuando: `just test-page-cache-unit` en `test`, bajo ASan/UBSan, con dos mutantes
   detectados (soltar sin decrementar; truncar sin desprender).
+- hecho el 2026-12-24: `include/lucas/page_cache.h`, solo cabecera. La clave lleva la sesión
+  (regla de tiers del diseño). La prueba compara 200 000 operaciones al azar contra un modelo
+  ingenuo. Nada lo usa todavía: M2 es el paso que lo conecta a `handlers_mem.c`.
 
 ### S-008 · B1a: la auditoría de bloques distingue «nombrado por el WAL» de «de nadie»
 - área: sotos

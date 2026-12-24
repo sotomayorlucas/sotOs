@@ -11,6 +11,9 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **Shared mappings, step M1 · the page cache as a pure table.** `include/lucas/page_cache.h`: (session, inode, page) to a frame
+  identifier, a mapping count and a dirty bit, with get, put, written, list-dirty and truncate. Host-tested against a naive model
+  (`just test-page-cache-unit`, two mutants). Nothing uses it yet.
 - **sotHyper · host tests for the monitor's HPET, 8259 pair and 8254.** `just test-vmm-hpet-unit` (counter, comparators, periodic
   timers, 32-bit mode past 2^32 ticks) and `just test-vmm-pic-pit` (initialisation, mask, priority, EOI, PIT modes 0, 2 and 3), four
   mutants between them. The PIC and PIT moved, unchanged, from `vmm_main.c` to `vmm_pic.h`.
@@ -89,6 +92,9 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **procd · `SPAWN` recorded the caller's slot as the child's parent.** It records the caller's pid, as `FORK` and `CLONE` do and as
+  `WAIT` expects; the two numbers differ once a slot is reused, and then a parent could not reap a spawned child. No caller passes a
+  non-zero slot today. Host-tested (`just test-procd-spawn-unit`).
 - **sotHyper · a guest can power itself off.** The DSDT now declares `\_S5`, and a write to PM1a_CNT with SLP_EN and that sleep type
   ends the guest. Windows stopped at a black screen on shutdown because it had no `\_S5` to evaluate. Host-tested
   (`just test-vmm-pm-unit`); not yet tried with Windows itself.

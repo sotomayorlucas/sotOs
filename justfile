@@ -1115,7 +1115,7 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-hpet-unit test-vmm-pic-pit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
+    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-hpet-unit test-vmm-pic-pit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
@@ -2055,6 +2055,22 @@ test-sysroot-lnk-unit:
     # which was approximately never, because nothing aggregated the host suites.
     cc -I include src/test/sysroot_lnk_unit/sysroot_lnk_unit.c src/lucas/backends_sysroot.c src/lucas/clock.c persona/persona.c persona/invariants.c persona/catalog.c -o /tmp/srlnk
     /tmp/srlnk
+
+# procd · SPAWN anota al padre por su pid, no por su ranura (src/procd/handlers_lifecycle.c); un mutante.
+test-procd-spawn-unit:
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -I include -I sotkernel/include -I sotkernel/libsot src/test/procd_spawn_unit/procd_spawn_unit.c src/procd/handlers_lifecycle.c src/procd/table.c -o /tmp/procd_spawn_unit && /tmp/procd_spawn_unit
+    @clang -fsanitize=address,undefined -fno-sanitize-recover=all -DMUT_SPAWN_PPID_IS_SLOT -I include -I sotkernel/include -I sotkernel/libsot src/test/procd_spawn_unit/procd_spawn_unit.c src/procd/handlers_lifecycle.c src/procd/table.c -o /tmp/procd_spawn_unit_mut || exit 1; \
+        if /tmp/procd_spawn_unit_mut >/dev/null 2>&1; then echo "[procd-spawn-unit] FAIL · el mutante MUT_SPAWN_PPID_IS_SLOT no fue detectado"; exit 1; fi; \
+        echo "[procd-spawn-unit] mutante MUT_SPAWN_PPID_IS_SLOT detectado"
+
+# M1 de mmap compartido · la caché de páginas como tabla pura (include/lucas/page_cache.h); dos mutantes.
+test-page-cache-unit:
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -I include src/test/page_cache_unit/page_cache_unit.c -o /tmp/page_cache_unit && /tmp/page_cache_unit
+    @for m in MUT_PC_PUT_NO_DEC MUT_PC_TRUNC_KEEPS; do \
+        clang -fsanitize=address,undefined -fno-sanitize-recover=all -D$m -I include src/test/page_cache_unit/page_cache_unit.c -o /tmp/page_cache_unit_mut || exit 1; \
+        if /tmp/page_cache_unit_mut >/dev/null 2>&1; then echo "[page-cache-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[page-cache-unit] mutante $m detectado"; \
+    done
 
 # host unit · lucas_clock TSC->walltime conversion (no sotKernel)
 test-clock-unit:

@@ -83,6 +83,7 @@ Prueba de host bajo ASan/UBSan con mutantes (soltar sin decrementar, truncar sin
 
 - Hecho cuando: `just test-page-cache-unit` en la lista de `test`, con dos mutantes
   detectados. Nada de `handlers_mem.c` cambia.
+- **Hecho** el 2026-12-24: `include/lucas/page_cache.h` y `src/test/page_cache_unit/`.
 
 ### M2 · El caso de un solo proceso pasa por la caché
 
