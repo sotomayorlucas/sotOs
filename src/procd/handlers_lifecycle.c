@@ -16,7 +16,7 @@
  *   procd_handle_fork
  *     · validates the parent slot,
  *     · allocates a fresh child slot via procd_slot_alloc,
- *     · inherits ppid (parent->synthetic_pid) + pgid + sid + tier + functors
+ *     · inherits ppid (parent->synthetic_pid, as spawn records it too) + pgid + sid + tier + functors
  *       + pledge from the parent,
  *     · publishes PROCD_EV_PROC_BORN.
  *     The real sotKernel vspace copy + TCB resume stays in orch/fork.c.
@@ -61,6 +61,21 @@ extern thread_t *procd_thread_at_index(uint32_t i);
 extern thread_t *procd_thread_by_tid (uint32_t tid);
 extern procd_event_ring_t *procd_shm_ring(void);
 
+/* the pid a spawn records as its parent, from the slot the request names */
+static uint32_t spawn_ppid(uint32_t caller_slot, uint32_t child_slot) {
+#ifdef MUT_SPAWN_PPID_IS_SLOT
+    (void)child_slot;
+    return caller_slot;
+#else
+    proc_t *parent = (caller_slot != 0 && caller_slot != child_slot)
+                   ? procd_table_get(caller_slot) : NULL;
+
+    if (!parent || parent->state == PROC_STATE_FREE || parent->state == PROC_STATE_DEAD)
+        return 0;
+    return parent->synthetic_pid;
+#endif
+}
+
 procd_reply_t procd_handle_spawn(const procd_request_t *req) {
     procd_reply_t fail = { .result = -11 /* -EAGAIN */,
                             .out_slot = 0,
@@ -83,11 +98,15 @@ procd_reply_t procd_handle_spawn(const procd_request_t *req) {
      * mechanics (TCB / CSpace / VSpace).  cap fields stay zero · orch
      * fills them via a follow-up OP_BIND in PR 6/7. */
     procd_seqlock_begin(p);
-    /* identidad · slot + synthetic_pid are set by procd_slot_alloc.  ppid =
-     * caller_slot · 0 means "init" (root spawn).  pgid / sid default to
+    /* identidad · slot + synthetic_pid are set by procd_slot_alloc.  ppid is
+     * the caller's synthetic PID, as in fork and clone: it is what WAIT finds
+     * children by and what the child-exit event is addressed to.  The request
+     * names the caller by SLOT, and the two numbers stop being equal the
+     * first time a slot is reused.  Caller slot 0, or one that names no live
+     * process, means "init" (root spawn): ppid 0.  pgid / sid default to
      * the new synthetic_pid · POSIX session leader semantics fold in cleanly
      * once OP_SETSID lands in PR 9. */
-    p->ppid          = req->caller_slot;
+    p->ppid          = spawn_ppid(req->caller_slot, slot);
     p->pgid          = p->synthetic_pid;
     p->sid           = p->synthetic_pid;
 
