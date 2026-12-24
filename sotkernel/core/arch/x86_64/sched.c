@@ -564,7 +564,7 @@ thread_kill(struct tcb *t)
 int
 sched_wait_all_user_until(uint64_t ticks)
 {
-	uint64_t deadline = sched_ticks + ticks;
+	uint64_t deadline = sched_deadline(sched_ticks, ticks);
 
 	while (n_user_alive > 0 && sched_ticks < deadline) {
 		sched_block(sched_current, deadline);		/* wake on the last exit (sched_wake) or at the deadline */

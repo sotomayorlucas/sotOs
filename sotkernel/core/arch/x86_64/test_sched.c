@@ -84,5 +84,8 @@ sched_selftest(void)
 		KASSERT(pc < pa);			/* the sleeper woke DURING the spin and preempted it (higher priority) */
 		KASSERT(pd > pa && pd > pc);		/* the low-priority thread ran last, only when the rest were done */
 	}
-	kprintf("sched: preemption, yield, sleep/wake and strict priority order verified\n");
+	KASSERT(sched_deadline(100, 20) == 120);
+	KASSERT(sched_deadline(100, ~0ULL) == ~0ULL && sched_deadline(~0ULL - 1, 5) == ~0ULL);	/* a count from ring 3 that would wrap: never a deadline already past */
+	KASSERT(sched_deadline(sched_ticks, ~0ULL - sched_ticks + 1) > sched_ticks);
+	kprintf("sched: preemption, yield, sleep/wake and strict priority order verified; a sleep count that would wrap saturates\n");
 }

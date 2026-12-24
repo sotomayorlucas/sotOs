@@ -89,6 +89,21 @@ struct tcb {
 };
 
 extern volatile uint64_t sched_ticks;
+
+/* The tick a sleep of `ticks` from `now` ends at.  The count comes from ring 3: a sum that wraps would be a deadline already past, so
+ * it saturates (a thread that asks for the longest sleep there is sleeps until the counter ends, which is never). */
+static inline uint64_t
+sched_deadline(uint64_t now, uint64_t ticks)
+{
+	uint64_t at;
+
+#ifdef MUT_SLEEP_WRAP
+	return now + ticks;
+#endif
+	if (__builtin_add_overflow(now, ticks, &at))
+		at = ~0ULL;
+	return at;
+}
 extern struct tcb *sched_current;
 extern int sched_active;
 

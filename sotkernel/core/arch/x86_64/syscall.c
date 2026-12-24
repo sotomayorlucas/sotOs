@@ -139,7 +139,7 @@ syscall_locked(struct trapframe *tf)
 			tf->rax = (uint64_t)ENOSYS_;
 			break;
 		}
-		sched_block(sched_current, sched_ticks + tf->rdi);
+		sched_block(sched_current, sched_deadline(sched_ticks, tf->rdi));
 		tf->rax = 0;
 		return sched_switch(tf);
 	case SYS_NOP:

@@ -449,6 +449,9 @@ for m in "MUT_NO_BKL:PANIC: kassert failed: bkl_mine()" "MUT_WQ_NO_COMPACT:PANIC
     out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -cpu max -smp 2); RC=$?
     expect "broken kernel (${m%%:*}) stops with the old panic" 35 "$out" "${m#*:}"
 done
+bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_SLEEP_WRAP >/dev/null || fail=1
+out=$(boot /tmp/sotk-mut.elf -cpu max); RC=$?
+expect "a sleep deadline that wraps (MUT_SLEEP_WRAP) is caught by the scheduler test" 35 "$out" "PANIC: kassert failed: sched_deadline"
 bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_NOSCHED_YIELD >/dev/null || fail=1
 out=$(boot /tmp/sotk-mut.elf -cpu max -smp 1); RC=$?
 expect "Yield with no scheduler (MUT_NOSCHED_YIELD) is a page fault in ring 0, as it was" 35 "$out" "PANIC: exception 14 \\(page fault\\)"
