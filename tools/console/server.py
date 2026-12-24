@@ -40,7 +40,7 @@ ACTIONS = {
 }
 DEFAULT_PREFS = {"theme": "dark", "accent": "#F2A33A", "density": "comfortable", "refresh": 10, "notify": False,
                  "pinned": ["test", "test-sotkernel-boot", "sotkernel-loc", "repo-check", "doctor"],
-                 "tiles": {"git": True, "budget": True, "jobs": True, "backlog": True, "invariants": True}, "backlog_filter": "abiertos",
+                 "tiles": {"git": True, "budget": True, "jobs": True, "backlog": True, "invariants": True, "health": True}, "backlog_filter": "abiertos",
                  "pipelines": {"Escalera rápida": ["tidy", "repo-check", "test"],
                                "Escalera completa": ["tidy", "repo-check", "test", "kernel-novmx", "test-sotkernel-boot"]}}
 MUT = os.environ.get("MUT_CONSOLE", "")      # a deliberate defect, for the test's mutants only
@@ -299,6 +299,22 @@ def jobs_list():
     return out
 
 
+def health():
+    """Each action's record over the saved runs, a ladder's steps counted one by one: how it went the last twelve times, newest last."""
+    out = {}
+    for p in sorted(JOBS.glob("*.json"))[-400:] if JOBS.is_dir() else []:
+        m = job_meta(p.stem)
+        for d in (m or {}).get("steps", []):
+            if not isinstance(d, dict) or "action" not in d or m.get("stopped"):
+                continue
+            good = (d.get("rc") == 0 and not d.get("fail")) or MUT == "health-all-good"
+            h = out.setdefault(d["action"], {"action": d["action"], "label": d.get("label", d["action"]), "runs": 0, "bad": 0, "last": []})
+            h["runs"] += 1
+            h["bad"] += 0 if good else 1
+            h["last"] = (h["last"] + [{"good": good, "at": m.get("end", 0), "secs": d.get("secs", 0), "skip": d.get("skip", 0), "job": m["id"]}])[-12:]
+    return sorted(out.values(), key=lambda h: (h["last"][-1]["good"], -h["last"][-1]["at"]))     # the ones that failed last come first
+
+
 def prefs():
     p = dict(DEFAULT_PREFS)
     try:
@@ -339,7 +355,7 @@ class H(BaseHTTPRequestHandler):
         if not self.keyed():
             return self.send(403, {"error": "falta la clave de la página"})
         if path == "/api/state":
-            return self.send(200, {"git": git_state(), "budget": cached("budget", 120, budget), "backlog": backlog(), "jobs": jobs_list(), "queue": list(queue),
+            return self.send(200, {"git": git_state(), "budget": cached("budget", 120, budget), "backlog": backlog(), "jobs": jobs_list(), "health": health(), "queue": list(queue),
                                    "media": media(), "night": cached("night", 30, night), "root": str(ROOT), "status": status()})
         if path == "/api/recipes":
             return self.send(200, {"recipes": recipes(), "actions": {k: v[0] for k, v in ACTIONS.items()}})

@@ -2,7 +2,7 @@
 """Prueba de la consola web (tools/console/server.py): lo que tiene que rechazar, y lo que tiene que leer bien.
 
 Arranca el servidor en un puerto libre, con su estado y sus medios en una carpeta temporal. Con
-MUT_CONSOLE=no-token | any-host | any-action | any-path | multiline el servidor lleva un defecto a propósito y esta
+MUT_CONSOLE=no-token | any-host | any-action | any-path | multiline | health-all-good el servidor lleva un defecto a propósito y esta
 prueba tiene que fallar (just test-console).
 """
 import json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
@@ -83,6 +83,7 @@ class Console(unittest.TestCase):
         self.assertTrue(ids["H-015"]["estado"] and ids["H-015"]["area"] == "sothyper" and ids["H-015"]["riesgo"] == "alto")
         self.assertEqual([f["name"] for f in s["media"]["files"]], ["disco.img"])
         self.assertEqual(len(s["status"]["invariantes"]), 5)
+        self.assertTrue(isinstance(s["health"], list))
         code, c = self.call("/api/changes")
         self.assertEqual(code, 200)
         self.assertTrue(isinstance(c["status"], list) and isinstance(c["diff"], str))
@@ -98,6 +99,9 @@ class Console(unittest.TestCase):
         m = done["meta"]
         self.assertEqual((m["rc"], m["ok"], m["fail"], m["total"], [x["action"] for x in m["steps"]]), (3, 1, 1, 3, ["t_ok", "t_bad"]))
         self.assertNotIn("no\n", done["text"].split("paso 2")[1])
+        h = {x["action"]: x for x in self.call("/api/state")[1]["health"]}       # each step on its own record; the one never reached has none
+        self.assertEqual((h["t_ok"]["last"][-1]["good"], h["t_bad"]["last"][-1]["good"], h["t_bad"]["bad"], "t_never" in h), (True, False, 1, False))
+        self.assertEqual(self.call("/api/state")[1]["health"][0]["action"], "t_bad")      # what failed last is listed first
 
     def test_the_queue_runs_what_waits_in_order(self):
         server.ACTIONS.update(t_q1=("uno", "sleep 0.5; echo uno"), t_q2=("dos", "echo dos"))

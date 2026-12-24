@@ -17,6 +17,7 @@ just test-console       # la prueba del servidor y sus cuatro mutantes
 | Invariantes y medidas | `tools/console/status.json`, **mantenido a mano** |
 | Lista de trabajo | `tools/night/backlog.md` |
 | Cambios | `git status` y `git diff HEAD`, solo lectura |
+| Cómo fue cada acción | los registros de `build/console/jobs/`, las últimas doce corridas de cada una |
 | Turno nocturno | `build/night/<fecha>/report.md` y el temporizador de systemd |
 | Invitados | `~/.local/share/sotos-guest` (o `MEDIA=`): imágenes, ISO y `results/` |
 

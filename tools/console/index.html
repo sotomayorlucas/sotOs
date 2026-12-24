@@ -37,6 +37,7 @@ input[type=text],input[type=search],select{min-height:40px;padding:0 10px;border
 .sw{width:40px;padding:0;border-radius:50%}
 label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mut)}
 [hidden]{display:none!important}
+.dot{width:10px;height:18px;border-radius:2px;display:inline-block}.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}
 pre .l{display:block}pre .l.ok{color:var(--ok)}pre .l.bad{color:var(--bad);font-weight:600}pre .l.warn{color:var(--warn)}pre .l.head{color:var(--blue);font-weight:600}pre .l.add{color:var(--ok)}pre .l.del{color:var(--bad)}
 pre.only .l:not(.bad):not(.warn):not(.head){display:none}
 </style>
@@ -53,6 +54,7 @@ pre.only .l:not(.bad):not(.warn):not(.head){display:none}
   <section id="v-resumen" class="list" style="gap:var(--gap)">
     <header><h1>Resumen</h1><p class="sub">Leído del repositorio ahora; se refresca solo.</p></header>
     <div class="grid" id="tiles"></div>
+    <div class="card" id="t-health"><h2>Cómo fue cada acción</h2><p class="sub" style="margin:0 0 10px">Las últimas doce corridas guardadas de cada una, la más reciente a la derecha; las que fallaron la última vez van primero. Una corrida detenida no cuenta.</p><div class="list" id="health"></div></div>
     <div class="card" id="t-inv"><h2>Invariantes de sotHyper</h2><p class="sub" id="inv-note" style="margin:0 0 10px"></p><div class="list" id="inv"></div><div class="list" id="meas" style="margin-top:14px"></div></div>
     <div class="card" id="t-budget"><h2>Presupuesto de líneas del kernel</h2><div class="grid" id="budget"></div></div>
   </section>
@@ -125,7 +127,7 @@ const api = async (path, body) => {
 const fail = (e) => { $("err").textContent = "Error: " + e.message; $("err").hidden = false; setTimeout(() => $("err").hidden = true, 8000); };
 const VIEWS = [["resumen", "Resumen"], ["acciones", "Acciones"], ["backlog", "Lista de trabajo"], ["cambios", "Cambios"], ["invitados", "Invitados"], ["ajustes", "Ajustes"]];
 const ACCENTS = ["#F2A33A", "#6CB6FF", "#5FD38D", "#D9A0F5", "#FF8A80"];
-const TILES = { git: "Repositorio", jobs: "Última tarea", backlog: "Lista de trabajo", invariants: "Invariantes", budget: "Presupuesto" };
+const TILES = { git: "Repositorio", jobs: "Última tarea", backlog: "Lista de trabajo", invariants: "Invariantes", health: "Cómo fue cada acción", budget: "Presupuesto" };
 let prefs = {}, state = null, rec = { recipes: [], actions: {} }, view = location.hash.slice(1) || "resumen", watching = null, offset = 0, timer = null;
 let notified = null;
 let wflags = { AHCI: true, NET: true, DEBUG: false }, outEl = "out";
@@ -216,6 +218,13 @@ function render() {
   $("t-budget").hidden = !prefs.tiles.budget;
   const st = state.status || {}, lv = { ok: "ok", bad: "bad", warn: "warn", mut: "mut" };
   $("t-inv").hidden = !prefs.tiles.invariants || !st.invariantes;
+  $("t-health").hidden = !prefs.tiles.health || !state.health.length;
+  $("health").replaceChildren(...state.health.map((h) => { const l = h.last[h.last.length - 1];
+    return el("div", { className: "row well" }, el("span", { className: "tag " + (l.good ? "ok" : "bad"), textContent: l.good ? "bien" : "falló", style: "flex:0 0 70px" }),
+      el("span", { className: "mono", textContent: h.label, style: "flex:1 1 220px" }),
+      el("span", { className: "row", style: "gap:3px;flex:0 0 auto", title: h.runs + " corridas, " + h.bad + " con fallo" }, ...h.last.map((r) => el("span", { className: "dot " + (r.good ? "ok" : "bad"), title: (r.good ? "bien" : "falló") + " · hace " + ago(r.at) + " · " + r.secs + " s" }))),
+      el("span", { className: "mut", textContent: "hace " + ago(l.at) + " · " + l.secs + " s" + (l.skip ? " · " + l.skip + " SKIP" : "") + (h.bad ? " · falló " + h.bad + " de " + h.runs : ""), style: "flex:0 0 250px;text-align:right" }),
+      el("button", { textContent: "Ver", onclick: () => { outEl = "out"; watching = l.job; offset = 0; partial = ""; $("out").textContent = ""; show("acciones"); poll(); } })); }));
   $("inv-note").textContent = "Mantenido a mano en tools/console/status.json" + (st.fecha ? ", al " + st.fecha : "") + ". No se calcula solo.";
   $("inv").replaceChildren(...(st.invariantes || []).map((v) => el("div", { className: "row well" }, el("span", { className: "tag " + (lv[v.nivel] || "mut"), textContent: v.estado, style: "flex:0 0 110px" }),
     el("div", { style: "flex:1 1 300px;min-width:0" }, el("div", { textContent: v.n + " · " + v.nombre, style: "font-weight:500" }), el("div", { className: "mut", textContent: v.nota, style: "font-size:13px" })))));
