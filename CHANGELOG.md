@@ -11,6 +11,9 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotHyper · host tests for the monitor's HPET, 8259 pair and 8254.** `just test-vmm-hpet-unit` (counter, comparators, periodic
+  timers, 32-bit mode past 2^32 ticks) and `just test-vmm-pic-pit` (initialisation, mask, priority, EOI, PIT modes 0, 2 and 3), four
+  mutants between them. The PIC and PIT moved, unchanged, from `vmm_main.c` to `vmm_pic.h`.
 - **sotHyper · a bootable ISO that measures a Linux guest on real hardware.** `GUEST_BZIMAGE=... make_baremetal_iso.sh` builds the kernel
   with the VM module and the monitor with a results page (`VMM_RESULTS_PAGE`, ring 3): what the guest's init measured stays on the
   screen. Rehearsed under OVMF (`baremetal_guest_test.sh`, with a mutant); not yet run on a physical machine.

@@ -59,7 +59,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-003 · `run_windows.sh` apunta a la carpeta personal de otra máquina
 - área: sothyper
-- estado: todo
+- estado: done
 - riesgo: bajo
 - evidencia: `sotkernel/tools/run_windows.sh:8` y `:11` usan `/home/lucas/sotOs/media/…`
   como valor por defecto de `ISO` y de `DISK=new`.
@@ -68,10 +68,13 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: `bash -n` pasa; con `ISO` sin definir y sin ISO, el script termina con código
   distinto de cero y el mensaje, **sin arrancar QEMU** (el turno no arranca Windows); no queda
   ninguna ruta `/home/` en `sotkernel/tools/`.
+- comprobado el 2026-12-24: ya estaba hecho (los valores salen de `$MEDIA`, fuera del repositorio).
+  Sin ISO termina con código 2 y el mensaje antes de compilar o arrancar nada; `bash -n` pasa;
+  ninguna ruta `/home/` en `sotkernel/tools/`.
 
 ### H-004 · Prueba de host del HPET del VMM (comparador y modo de 32 bits)
 - área: sothyper
-- estado: todo
+- estado: done
 - riesgo: bajo
 - depende de: H-001 (los dos tocan `sotkernel/root/vmm_mmio.c`; si H-001 no se confirmó esta
   noche, este ítem se salta).
@@ -89,6 +92,8 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando, con rc 0: `just test-vmm-hpet-unit` (receta nueva, en la lista de `test`, con
   el mutante `MUT_HPET_32BIT_AS_64` —comparar los 64 bits en modo de 32— detectado);
   `just test`; `just test-sotkernel-boot` con la misma cuenta de `OK` que la línea de base.
+- hecho el 2026-12-24: `src/test/vmm_hpet_unit/`, 43 comprobaciones; el archivo del monitor se
+  compila entero dentro de la prueba, sin mover código. Hecho a mano, sin esperar a H-001.
 
 ### H-005 · Regresión nocturna del hipervisor
 - área: sothyper
@@ -149,7 +154,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-010 · Pruebas de host de PIC y PIT del VMM
 - área: sothyper
-- estado: todo
+- estado: done
 - riesgo: bajo
 - evidencia: `pic_write`, `pic_pending`, `pic_taken`, `pit_start`, `pit_poll` en
   `sotkernel/root/vmm_main.c` no tienen prueba; `vm-integration-design.md`, paso V3.
@@ -159,6 +164,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   secuencia de inicialización ICW1–ICW4, máscara, prioridad, EOI, cascada; PIT en modo 2 y 3.
 - hecho cuando: receta `just test-vmm-pic-pit` en `test` con un mutante detectado;
   `just test-sotkernel-boot` sin cambios de resultado.
+- hecho el 2026-12-24: el modelo pasó sin cambios de lógica a `sotkernel/root/vmm_pic.h`;
+  `src/test/vmm_pic_unit/`, 40 comprobaciones, tres mutantes. La cascada no se prueba porque
+  no existe: el esclavo solo recuerda su máscara (ver H-020).
 
 ### H-011 · V4 del diseño: la VM como objeto del kernel
 - área: sothyper
@@ -265,6 +273,20 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   desde ese día `expect` lo imprime al fallar.
 - hecho cuando: se conoce el `PANIC` (la próxima vez que falle queda en el registro) y hay
   una causa, o una prueba que lo reproduce.
+
+### H-020 · el PIT del monitor: la lectura del contador y un plazo vencido
+- área: sothyper
+- estado: proposed
+- riesgo: bajo
+- evidencia: `pit_read` en `sotkernel/root/vmm_pic.h` devuelve siempre el byte bajo de lo que
+  queda, también cuando el acceso es bajo-alto (un invitado que lee los dos bytes recibe dos
+  veces el bajo), y no hay orden de «latch» (0x43 con acceso 0). Si `pit_poll` llega tarde,
+  `pit.next_fire - rdtsc()` da la vuelta y la lectura es basura. Linux y Windows no leen el
+  canal 0 con el HPET presente; un invitado sin HPET sí lo haría. Visto al escribir la prueba
+  de H-010, que no fija ese comportamiento.
+- objetivo: lectura en dos bytes con «latch», y cero cuando el plazo ya pasó.
+- hecho cuando: `just test-vmm-pic-pit` cubre la lectura bajo-alto con un mutante detectado;
+  `just test-sotkernel-boot` sin cambios de resultado.
 
 ### K-001 · `SYS_SLEEP` suma los ticks sin comprobar desborde
 - área: kernel

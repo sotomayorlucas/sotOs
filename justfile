@@ -1115,7 +1115,7 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
+    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-hpet-unit test-vmm-pic-pit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
@@ -2274,6 +2274,22 @@ test-vmm-console:
 linux-guest:
     bash sotkernel/tools/run_linux.sh
 
+# El HPET del monitor (sotkernel/root/vmm_mmio.c): contador, comparadores, periódico, modo de 32 bits; un mutante.
+test-vmm-hpet-unit:
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -I sotkernel/include -I sotkernel/root src/test/vmm_hpet_unit/vmm_hpet_unit.c -o /tmp/vmm_hpet_unit && /tmp/vmm_hpet_unit
+    @clang -fsanitize=address,undefined -fno-sanitize-recover=all -DMUT_HPET_32BIT_AS_64 -I sotkernel/include -I sotkernel/root src/test/vmm_hpet_unit/vmm_hpet_unit.c -o /tmp/vmm_hpet_unit_mut || exit 1; \
+        if /tmp/vmm_hpet_unit_mut >/dev/null 2>&1; then echo "[vmm-hpet-unit] FAIL · el mutante MUT_HPET_32BIT_AS_64 no fue detectado"; exit 1; fi; \
+        echo "[vmm-hpet-unit] mutante MUT_HPET_32BIT_AS_64 detectado"
+
+# El par de 8259 y el canal 0 del 8254 del monitor (sotkernel/root/vmm_pic.h); tres mutantes.
+test-vmm-pic-pit:
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror src/test/vmm_pic_unit/vmm_pic_unit.c -o /tmp/vmm_pic_unit && /tmp/vmm_pic_unit
+    @for m in MUT_PIC_NO_PRIORITY MUT_PIC_LEVEL MUT_PIT_ONESHOT_REPEATS; do \
+        clang -fsanitize=address,undefined -fno-sanitize-recover=all -D$m src/test/vmm_pic_unit/vmm_pic_unit.c -o /tmp/vmm_pic_unit_mut || exit 1; \
+        if /tmp/vmm_pic_unit_mut >/dev/null 2>&1; then echo "[vmm-pic-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[vmm-pic-unit] mutante $m detectado"; \
+    done
+
 # El apagado ACPI del invitado: el paquete \_S5 y la regla de PM1a_CNT (sotkernel/root/vmm_pm.h); dos mutantes.
 test-vmm-pm-unit:
     clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror src/test/vmm_pm_unit/vmm_pm_unit.c -o /tmp/vmm_pm_unit && /tmp/vmm_pm_unit
@@ -2949,7 +2965,7 @@ night-dry:
 # La consola web: lo que rechaza (sin clave, otro Host, accion fuera de la lista, ruta fuera de results, campo de varias lineas) y lo que lee y escribe; cinco mutantes.
 test-console:
     python3 tools/console/test_console.py
-    @for m in no-token any-host any-action any-path multiline; do \
+    @for m in no-token any-host any-action any-path multiline health-all-good; do \
         if MUT_CONSOLE=$m python3 tools/console/test_console.py >/dev/null 2>&1; then echo "[console] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
         echo "[console] mutante $m detectado"; \
     done

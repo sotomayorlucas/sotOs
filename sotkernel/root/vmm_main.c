@@ -203,128 +203,12 @@ uart_rx_push(uint8_t b)
 		pic_line(4, 1);
 }
 
-/* ---- the 8259 pair: the master is real (IRQ0 timer, IRQ4 COM1); the slave only remembers what the kernel writes ---- */
-struct pic {
-	uint8_t irr, isr, imr, base, icw, ocw3_isr;
-	int ic4;
-};
-static struct pic pic0, pic1;
-static uint8_t line_prev;
-
-static void
-pic_line(unsigned irq, int level)
-{
-	if (irq == 4 && level) u_irq4++;
-	ioapic_irq(irq == 0 ? 2 : irq, level);					/* the same line, on the I/O APIC (the PIT is on pin 2) */
-	if (level && !(line_prev & (1u << irq)))
-		pic0.irr |= (uint8_t)(1u << irq);			/* edge-triggered */
-	if (level)
-		line_prev |= (uint8_t)(1u << irq);
-	else
-		line_prev &= (uint8_t)~(1u << irq);
-}
+#include "vmm_pic.h"
 
 void
 kbd_irq(int level)
 {
 	pic_line(1, level);
-}
-
-static int
-pic_pending(void)
-{
-	uint8_t req = pic0.irr & (uint8_t)~pic0.imr;
-
-	for (unsigned i = 0; i < 8; i++) {
-		if (pic0.isr & (1u << i))
-			return -1;					/* an equal or higher priority interrupt is in service */
-		if (req & (1u << i))
-			return pic0.base + (int)i;
-	}
-	return -1;
-}
-
-static void
-pic_taken(int vec)
-{
-	unsigned irq = (unsigned)(vec - pic0.base);
-
-	pic0.irr &= (uint8_t)~(1u << irq);
-	pic0.isr |= (uint8_t)(1u << irq);
-}
-
-static void
-pic_write(struct pic *p, int a0, uint8_t v)
-{
-	if (!a0) {
-		if (v & 0x10) {						/* ICW1 */
-			p->icw = 2;
-			p->ic4 = v & 1;
-			p->imr = 0;
-			p->isr = p->irr = 0;
-		} else if (v & 0x08) {					/* OCW3 */
-			if ((v & 3) >= 2)
-				p->ocw3_isr = v & 1;
-		} else if ((v & 0xE0) == 0x20) {			/* non-specific EOI */
-			for (unsigned i = 0; i < 8; i++)
-				if (p->isr & (1u << i)) {
-					p->isr &= (uint8_t)~(1u << i);
-					break;
-				}
-		} else if ((v & 0xE0) == 0x60) {			/* specific EOI */
-			p->isr &= (uint8_t)~(1u << (v & 7));
-		}
-		return;
-	}
-	if (p->icw == 2) {
-		p->base = v & 0xF8;
-		p->icw = 3;
-	} else if (p->icw == 3) {
-		p->icw = p->ic4 ? 4 : 0;
-	} else if (p->icw == 4) {
-		p->icw = 0;
-	} else {
-		p->imr = v;
-	}
-}
-
-/* ---- the 8254 PIT, channel 0 only (the others read as an idle counter) ---- */
-#define PIT_HZ	1193182ULL
-static struct {
-	uint32_t reload;
-	int access, mode, hi_next, running;
-	uint64_t next_fire, period;
-	uint8_t lo;
-} pit;
-
-static void
-pit_start(uint32_t count)
-{
-	pit.reload = count ? count : 65536;
-	pit.period = (uint64_t)pit.reload * tsc_hz / PIT_HZ;
-	pit.next_fire = rdtsc() + pit.period;
-	pit.running = 1;
-}
-
-static void
-pit_poll(void)
-{
-	uint64_t now;
-
-	if (!pit.running)
-		return;
-	now = rdtsc();
-	if (now < pit.next_fire)
-		return;
-	pic_line(0, 1);
-	pic_line(0, 0);
-	if (pit.mode == 2 || pit.mode == 3) {
-		pit.next_fire += pit.period;
-		if (pit.next_fire < now)				/* far behind: do not fire a burst */
-			pit.next_fire = now + pit.period;
-	} else {
-		pit.running = 0;
-	}
 }
 
 int guest_done, guest_off;
@@ -418,15 +302,10 @@ io_in(uint32_t port, uint32_t size)
 		case 7: return uart.scr;
 		}
 	}
-	if (port >= 0x20 && port <= 0x21)
-		return port == 0x20 ? (pic0.ocw3_isr ? pic0.isr : pic0.irr) : pic0.imr;
-	if (port >= 0xA0 && port <= 0xA1)
-		return port == 0xA0 ? 0 : pic1.imr;
-	if (port == 0x40) {
-		uint64_t left = pit.running ? (pit.next_fire - rdtsc()) * PIT_HZ / tsc_hz : 0;
-
-		return (uint32_t)left & 0xFF;
-	}
+	if ((port >= 0x20 && port <= 0x21) || (port >= 0xA0 && port <= 0xA1))
+		return pic_read(port);
+	if (port == 0x40)
+		return pit_read();
 	return ones;
 }
 
@@ -495,27 +374,10 @@ io_out(uint32_t port, uint32_t size, uint32_t v)
 
 		if (ch == 2)
 			pit2_ctl((uint8_t)v);
-		if (ch == 0) {
-			pit.access = (int)(v >> 4) & 3;
-			pit.mode = (int)(v >> 1) & 7;
-			pit.hi_next = 0;
-			if (pit.mode >= 6)
-				pit.mode -= 4;
-		}
+		if (ch == 0)
+			pit_ctl((uint8_t)v);
 	} else if (port == 0x40) {
-		if (pit.access == 1) {
-			pit_start(v & 0xFF);
-		} else if (pit.access == 2) {
-			pit_start((v & 0xFF) << 8);
-		} else if (pit.access == 3) {
-			if (!pit.hi_next) {
-				pit.lo = (uint8_t)v;
-				pit.hi_next = 1;
-			} else {
-				pit.hi_next = 0;
-				pit_start(pit.lo | ((v & 0xFF) << 8));
-			}
-		}
+		pit_data(v);
 	} else if (port == 0xCF9 && (v & 4)) {
 		guest_done = 1;
 	}
