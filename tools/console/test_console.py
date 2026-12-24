@@ -2,7 +2,7 @@
 """Prueba de la consola web (tools/console/server.py): lo que tiene que rechazar, y lo que tiene que leer bien.
 
 Arranca el servidor en un puerto libre, con su estado y sus medios en una carpeta temporal. Con
-MUT_CONSOLE=no-token | any-host | any-action | any-path | multiline | health-all-good el servidor lleva un defecto a propósito y esta
+MUT_CONSOLE=no-token | any-host | any-action | any-path | multiline | health-all-good | gates-any el servidor lleva un defecto a propósito y esta
 prueba tiene que fallar (just test-console).
 """
 import json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
@@ -24,7 +24,7 @@ class Console(unittest.TestCase):
         (t / "media/secreto.txt").write_text("fuera de results")
         (t / "media/disco.img").write_bytes(b"x" * 10)
         server.BACKLOG = t / "backlog.md"
-        server.BACKLOG.write_text("# Lista\n\n## sotHyper\n\n### H-001 · uno\n- área: sothyper\n- estado: todo\n- riesgo: bajo\n- hecho cuando: x\n\n"
+        server.BACKLOG.write_text("# Lista\n\n## sotHyper\n\n### H-001 · uno\n- área: sothyper\n- estado: todo\n- riesgo: bajo\n- hecho cuando: `just sotkernel-loc`, `just no-existe-esta`, y `just sotkernel-loc`\n\n"
                                   "### H-015 · reloj\n- área: sothyper\n- estado: needs-human\n- riesgo: alto\n- hecho cuando: y\n\n## Kernel\n\n"
                                   "### K-001 · k\n- área: kernel\n- estado: todo\n- riesgo: medio\n- hecho cuando: z\n\n## sotOs\n\n## Entorno\n", encoding="utf-8")
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
@@ -81,6 +81,7 @@ class Console(unittest.TestCase):
         ids = {b["id"]: b for b in s["backlog"]}
         self.assertIn("H-015", ids)
         self.assertTrue(ids["H-015"]["estado"] and ids["H-015"]["area"] == "sothyper" and ids["H-015"]["riesgo"] == "alto")
+        self.assertEqual((ids["H-001"]["gates"], ids["H-015"]["gates"]), (["sotkernel-loc"], []))     # the recipes an item names: real ones only, once
         self.assertEqual([f["name"] for f in s["media"]["files"]], ["disco.img"])
         self.assertEqual(len(s["status"]["invariantes"]), 5)
         self.assertTrue(isinstance(s["health"], list))

@@ -115,8 +115,11 @@ def backlog():
                 cur[{"área": "area"}.get(f[1], f[1])] = f[2].strip()
             elif line.strip():
                 cur["body"].append(line)
+    known = set(recipes())
     for it in items:
         it["body"] = "\n".join(it["body"])
+        named = dict.fromkeys(re.findall(r"\bjust ([a-z0-9][a-z0-9-]*)", it["body"]))     # the recipes its text names, once each, in order:
+        it["gates"] = [r for r in named if r in known or MUT == "gates-any"][:8]        # only real ones can be run from the item
     return items
 
 

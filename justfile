@@ -2433,6 +2433,9 @@ test-blkdev-unit:
     @# el mutante: una auditoria que no mira los reclamos cuenta todo bloque usado como huerfano, y la prueba DEBE caerse
     @cc -DMUT_BLK_AUDIT_IGNORES_CLAIMS -I include src/test/blkdev_unit/blkdev_unit.c src/sotfs/blkdev.c -o /tmp/blkdev_unit_mut
     @if /tmp/blkdev_unit_mut >/dev/null 2>&1; then echo "[blkdev-unit] FAIL · el mutante MUT_BLK_AUDIT_IGNORES_CLAIMS no fue detectado"; exit 1; else echo "[blkdev-unit] mutante MUT_BLK_AUDIT_IGNORES_CLAIMS detectado"; fi
+    @# el segundo: una auditoria que no mira los nombres del WAL da todo huerfano como «de nadie»
+    @cc -DMUT_BLK_AUDIT_IGNORES_NAMES -I include src/test/blkdev_unit/blkdev_unit.c src/sotfs/blkdev.c -o /tmp/blkdev_unit_mut
+    @if /tmp/blkdev_unit_mut >/dev/null 2>&1; then echo "[blkdev-unit] FAIL · el mutante MUT_BLK_AUDIT_IGNORES_NAMES no fue detectado"; exit 1; else echo "[blkdev-unit] mutante MUT_BLK_AUDIT_IGNORES_NAMES detectado"; fi
 
 # host unit · pure /usr union resolution + whiteout + getdents-merge (no sotKernel)
 test-union-unit:
@@ -2981,7 +2984,7 @@ night-dry:
 # La consola web: lo que rechaza (sin clave, otro Host, accion fuera de la lista, ruta fuera de results, campo de varias lineas) y lo que lee y escribe; cinco mutantes.
 test-console:
     python3 tools/console/test_console.py
-    @for m in no-token any-host any-action any-path multiline health-all-good; do \
+    @for m in no-token any-host any-action any-path multiline health-all-good gates-any; do \
         if MUT_CONSOLE=$m python3 tools/console/test_console.py >/dev/null 2>&1; then echo "[console] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
         echo "[console] mutante $m detectado"; \
     done

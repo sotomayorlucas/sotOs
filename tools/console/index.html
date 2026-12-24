@@ -253,6 +253,8 @@ function render() {
   $("bcount").textContent = items.length + " de " + state.backlog.length;
   $("bl").replaceChildren(...items.map((b) => el("details", { className: "card" }, el("summary", { className: "row", style: "cursor:pointer" }, el("span", { className: "mono blue", textContent: b.id }), el("span", { textContent: b.title, style: "flex:1 1 260px;min-width:0" }),
     el("span", { className: "tag " + (/needs-human|blocked/.test(b.estado) ? "warn" : /^done/.test(b.estado) ? "ok" : "mut"), textContent: b.estado }), el("span", { className: "mut", textContent: b.area })), el("pre", { textContent: "riesgo: " + b.riesgo + "\n" + b.body, style: "margin-top:10px" }),
+    b.gates.length ? el("div", { className: "row", style: "margin-top:10px" }, el("span", { className: "mut", textContent: "Sus comprobaciones" }),
+      ...b.gates.map((g) => el("button", { className: "mono", textContent: "just " + g, title: "Correr ahora, o poner en cola si hay una tarea en marcha", onclick: () => { show("acciones"); run(g); } }))) : "",
     el("div", { className: "row", style: "margin-top:10px" }, el("span", { className: "mut", textContent: "Cambiar el estado a" }),
       ...["todo", "proposed", "needs-human", "blocked", "done"].filter((x) => !b.estado.startsWith(x)).map((x) => el("button", { textContent: x, onclick: async () => { try { await api("/api/backlog/set", { id: b.id, estado: x }); await refresh(); } catch (e) { fail(e); } } }))))));
   const n = state.night;
