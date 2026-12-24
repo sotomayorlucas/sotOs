@@ -25,6 +25,16 @@ Las recetas que lista `just --summary`, sin argumentos, y las acciones fijas de 
 `server.py`. Sueltas, o en una **escalera**: varias en orden, y la primera que falla corta. Una
 tarea a la vez. Antes de lanzar carga `tools/night/night.env` si existe.
 
+Si ya hay una tarea en marcha, la siguiente espera en una **cola** (hasta 20) y corre al terminar.
+La acción `linux-guest` arranca el invitado Linux de la prueba de arranque sobre el módulo de VM
+y muestra su consola; necesita `LINUX_BZIMAGE` en `night.env` y KVM.
+
+## Qué escribe en el árbol
+
+Solo `tools/night/backlog.md`: cambia la línea `estado` de un ítem o añade uno al final de la
+sección de su área, con el siguiente número. No confirma nada: el cambio queda en el árbol de
+trabajo para revisarlo con `git diff`.
+
 No hace commit ni push. No arranca Windows: arma el comando y lo copia.
 
 ## Qué guarda

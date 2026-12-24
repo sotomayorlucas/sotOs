@@ -6,7 +6,8 @@
 Solo escucha en 127.0.0.1. Cada arranque genera una clave que la página lleva dentro; sin ella no se
 lanza ni se detiene nada. Lo que se puede lanzar: las recetas que lista `just --summary`, sin
 argumentos, y las acciones fijas de ACTIONS, sueltas o en una escalera (varias en orden; la primera
-que falla corta). Una tarea a la vez. No hace commit ni push, y no
+que falla corta). Una tarea a la vez; las demás esperan en una cola. Cambia el estado de un ítem de
+la lista de trabajo o añade uno, en el archivo del árbol, sin confirmar nada. No hace commit ni push, y no
 arranca Windows: de eso muestra el comando para copiarlo.
 Estado propio (preferencias, registros de las tareas): build/console/, fuera de git.
 """
@@ -19,6 +20,9 @@ HERE = Path(__file__).resolve().parent
 STATE = ROOT / "build" / "console"
 JOBS = STATE / "jobs"
 PREFS = STATE / "prefs.json"
+BACKLOG = ROOT / "tools/night/backlog.md"
+ESTADOS = ("todo", "proposed", "needs-human", "blocked", "done")
+AREAS = {"sothyper": ("H", "## Kernel"), "kernel": ("K", "## sotOs"), "sotos": ("S", "## Entorno")}      # area -> id letter, the heading its items end before
 MEDIA = Path(os.environ.get("MEDIA", str(Path.home() / ".local/share/sotos-guest")))
 TOKEN = secrets.token_urlsafe(24)
 ENV = "set -a; [ -f tools/night/night.env ] && . tools/night/night.env; set +a; "
@@ -27,6 +31,12 @@ ACTIONS = {
     "metal-iso": ("Construir la ISO de medida", 'GUEST_BZIMAGE="$LINUX_BZIMAGE" bash sotkernel/tools/make_baremetal_iso.sh "$HOME/.local/share/sotos-guest/sothyper-metal.iso"'),
     "metal-rehearsal": ("Ensayar la ISO bajo UEFI", 'bash sotkernel/tools/baremetal_guest_test.sh "$LINUX_BZIMAGE"'),
     "kernel-novmx": ("Compilar el kernel sin el módulo de VM", "cd sotkernel/tools && bash build_kernel.sh /tmp/sotk-novmx.elf"),
+    # the Linux guest of the boot test, on the VM module, with its console as the output; it ends by itself (QEMU exits 33 when all went well)
+    "linux-guest": ("Arrancar el invitado Linux sobre sotHyper", 'cd sotkernel/tools && bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-console-vmm.elf >/dev/null && '
+                    "SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-console-vmk.elf >/dev/null && "
+                    "{ timeout 120 qemu-system-x86_64 -kernel /tmp/sotk-console-vmk.elf -initrd /tmp/sotk-console-vmm.elf -display none -serial stdio "
+                    "-device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -enable-kvm -cpu host -smp 1 -m 1024; rc=$?; "
+                    'echo; if [ $rc = 33 ]; then echo "OK   · el invitado terminó (QEMU salió con 33)"; else echo "FAIL · QEMU salió con $rc, se esperaba 33"; exit 1; fi; }'),
 }
 DEFAULT_PREFS = {"theme": "dark", "accent": "#F2A33A", "density": "comfortable", "refresh": 10,
                  "pinned": ["test", "test-sotkernel-boot", "sotkernel-loc", "repo-check", "doctor"],
@@ -37,6 +47,7 @@ MUT = os.environ.get("MUT_CONSOLE", "")      # a deliberate defect, for the test
 
 lock = threading.Lock()
 job = None            # the running job: {"id", "proc", ...}
+queue = []            # what runs after it, in order: {"action"} or {"pipeline"}, with "label"
 cache = {}
 
 
@@ -81,7 +92,7 @@ def budget():
 
 
 def backlog():
-    path = ROOT / "tools/night/backlog.md"
+    path = BACKLOG
     items, cur = [], None
     if not path.exists():
         return items
@@ -182,9 +193,14 @@ def work(j, steps):
     with lock:
         if job is j:
             job = None
+        nxt = queue.pop(0) if queue else None
+    if nxt:                                   # a queued entry that no longer resolves (a ladder deleted meanwhile) is dropped, and the one after it runs
+        while nxt and start(nxt.get("action"), nxt.get("pipeline"))[0] != 200:
+            with lock:
+                nxt = queue.pop(0) if queue else None
 
 
-def start(action=None, pipeline=None):
+def start(action=None, pipeline=None, enqueue=False):
     global job
     if pipeline is not None:
         names = prefs()["pipelines"].get(pipeline)
@@ -200,6 +216,11 @@ def start(action=None, pipeline=None):
             return 400, {"error": "acción desconocida: " + str(n)}
         steps.append((str(n), r[0], r[1]))
     with lock:
+        if job is not None and enqueue:
+            if len(queue) >= 20:
+                return 409, {"error": "la cola está llena"}
+            queue.append(({"pipeline": pipeline} if pipeline is not None else {"action": action}) | {"label": label or steps[0][1]})
+            return 202, {"queued": len(queue)}
         if job is not None:
             return 409, {"error": "ya hay una tarea en marcha: " + job["label"]}
         JOBS.mkdir(parents=True, exist_ok=True)
@@ -219,6 +240,41 @@ def stop(jid):
         if j["proc"] is not None and j["proc"].poll() is None:
             os.killpg(j["proc"].pid, signal.SIGTERM)      # only what this server started
     return 200, {"stopped": jid}
+
+
+def backlog_set(item, estado):
+    """Change one item's state line.  The file is the person's working tree: nothing is committed."""
+    if estado not in ESTADOS or not re.fullmatch(r"[A-Z]+-\d+", item or ""):
+        return 400, {"error": "estado o ítem inválido"}
+    lines = BACKLOG.read_text(encoding="utf-8").split("\n")
+    inside = False
+    for i, line in enumerate(lines):
+        if line.startswith("### "):
+            inside = line.startswith(f"### {item} ")
+        elif inside and line.startswith("- estado:"):
+            lines[i] = "- estado: " + estado
+            BACKLOG.write_text("\n".join(lines), encoding="utf-8")
+            return 200, {"id": item, "estado": estado}
+    return 404, {"error": "no existe ese ítem"}
+
+
+def backlog_add(b):
+    one = lambda k, n: (str(b.get(k, "")).strip() if MUT == "multiline" else " ".join(str(b.get(k, "")).split()))[:n]      # one line each: a field cannot start a heading or another item
+    area, title, estado = one("area", 20), one("title", 160), one("estado", 20) or "proposed"
+    if area not in AREAS or not title or estado not in ESTADOS or not one("hecho", 400):
+        return 400, {"error": "faltan el área, el título o el «hecho cuando»"}
+    letter, before = AREAS[area]
+    text = BACKLOG.read_text(encoding="utf-8")
+    nums = [int(n) for n in re.findall(rf"^### {letter}-(\d+) ", text, re.M)]
+    iid = f"{letter}-{max(nums, default=0) + 1:03d}"
+    block = f"### {iid} · {title}\n- área: {area}\n- estado: {estado}\n- riesgo: {one('riesgo', 120) or 'sin valorar'}\n"
+    if one("evidencia", 400):
+        block += f"- evidencia: {one('evidencia', 400)}\n"
+    block += f"- hecho cuando: {one('hecho', 400)}\n\n"
+    at = text.find("\n" + before + "\n")
+    text = text[:at + 1] + block + text[at + 1:] if at >= 0 else text.rstrip("\n") + "\n\n" + block
+    BACKLOG.write_text(text, encoding="utf-8")
+    return 200, {"id": iid}
 
 
 def status():
@@ -277,7 +333,7 @@ class H(BaseHTTPRequestHandler):
         if not self.keyed():
             return self.send(403, {"error": "falta la clave de la página"})
         if path == "/api/state":
-            return self.send(200, {"git": git_state(), "budget": cached("budget", 120, budget), "backlog": backlog(), "jobs": jobs_list(),
+            return self.send(200, {"git": git_state(), "budget": cached("budget", 120, budget), "backlog": backlog(), "jobs": jobs_list(), "queue": list(queue),
                                    "media": media(), "night": cached("night", 30, night), "root": str(ROOT), "status": status()})
         if path == "/api/recipes":
             return self.send(200, {"recipes": recipes(), "actions": {k: v[0] for k, v in ACTIONS.items()}})
@@ -313,8 +369,16 @@ class H(BaseHTTPRequestHandler):
             return self.send(400, {"error": "JSON inválido"})
         if self.path == "/api/run":
             if "pipeline" in body:
-                return self.send(*start(pipeline=str(body["pipeline"])))
-            return self.send(*start(action=str(body.get("action", ""))))
+                return self.send(*start(pipeline=str(body["pipeline"]), enqueue=bool(body.get("queue"))))
+            return self.send(*start(action=str(body.get("action", "")), enqueue=bool(body.get("queue"))))
+        if self.path == "/api/queue/clear":
+            with lock:
+                queue.clear()
+            return self.send(200, {"queued": 0})
+        if self.path == "/api/backlog/set":
+            return self.send(*backlog_set(body.get("id"), body.get("estado")))
+        if self.path == "/api/backlog/add":
+            return self.send(*backlog_add(body))
         if self.path == "/api/stop":
             return self.send(*stop(body.get("id")))
         if self.path == "/api/prefs":

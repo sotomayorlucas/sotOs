@@ -55,8 +55,9 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mu
     <div class="card" id="t-budget"><h2>Presupuesto de líneas del kernel</h2><div class="grid" id="budget"></div></div>
   </section>
   <section id="v-acciones" class="list" style="gap:var(--gap)" hidden>
-    <header><h1>Acciones</h1><p class="sub">Una tarea a la vez. Las fijadas aparecen primero; se eligen en Ajustes o con la estrella.</p></header>
+    <header><h1>Acciones</h1><p class="sub">Una tarea a la vez; si hay una en marcha, la siguiente espera en la cola. Las fijadas aparecen primero; se eligen en Ajustes o con la estrella.</p></header>
     <div class="card"><h2>Escaleras</h2><p class="sub" style="margin:0 0 10px">Varias acciones en orden; la primera que falla corta. Se editan en Ajustes.</p><div class="list" id="pipes"></div></div>
+    <div class="card" id="qcard" hidden><div class="row" style="justify-content:space-between"><h2>En cola</h2><button id="qclear">Vaciar la cola</button></div><div class="list" id="queue"></div></div>
     <div class="card"><h2>Fijadas</h2><div class="row" id="pinned"></div></div>
     <div class="card"><h2>Todas las recetas</h2>
       <div class="row"><input type="search" id="rq" placeholder="Buscar entre las recetas de just" aria-label="Buscar receta" style="flex:1 1 260px"></div>
@@ -68,10 +69,24 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mu
     <header><h1>Lista de trabajo</h1><p class="sub">tools/night/backlog.md, tal cual está en el árbol.</p></header>
     <div class="row"><select id="bf" aria-label="Filtrar por estado"></select><select id="ba" aria-label="Filtrar por área"></select><span class="mut" id="bcount"></span></div>
     <div class="list" id="bl"></div>
+    <div class="card"><h2>Añadir un ítem</h2><p class="sub" style="margin:0 0 10px">Se escribe en tools/night/backlog.md del árbol de trabajo; no se confirma nada. Solo los ítems en «todo» los trabaja el turno nocturno.</p>
+      <div class="grid">
+        <label class="f">Área<select id="na"><option>sothyper</option><option>kernel</option><option>sotos</option></select></label>
+        <label class="f">Estado<select id="ne"><option>proposed</option><option>todo</option><option>needs-human</option></select></label>
+        <label class="f">Riesgo<input type="text" id="nr" placeholder="bajo, medio, alto…"></label>
+      </div>
+      <div class="list" style="margin-top:10px">
+        <label class="f">Título<input type="text" id="nt"></label>
+        <label class="f">Evidencia (opcional)<input type="text" id="nv"></label>
+        <label class="f">Hecho cuando (un comando que lo compruebe)<input type="text" id="nh" class="mono"></label>
+        <div><button class="pri" id="nadd">Añadir a la lista</button></div>
+      </div></div>
     <div class="card"><h2>Turno nocturno</h2><div id="night"></div></div>
   </section>
   <section id="v-invitados" class="list" style="gap:var(--gap)" hidden>
     <header><h1>Invitados</h1><p class="sub">Medios y resultados. Windows se arranca a mano: aquí está el comando, no un botón.</p></header>
+    <div class="card"><h2>Invitado Linux sobre sotHyper</h2><p class="sub" style="margin:0 0 10px">El invitado de la prueba de arranque: construye el monitor y el kernel con el módulo de VM, arranca bajo QEMU/KVM y termina solo. Esta es su consola.</p>
+      <div class="row"><button class="pri" id="grun">Arrancar</button><button id="gstop" hidden>Detener</button><span class="mut" id="gstate"></span></div><pre class="well" id="gout" style="margin-top:10px" tabindex="0" hidden></pre></div>
     <div class="card"><h2>Arrancar Windows sobre sotHyper</h2><div class="row" id="flags"></div><pre class="well" id="wcmd" style="margin-top:10px"></pre><button id="copy" style="margin-top:10px">Copiar el comando</button></div>
     <div class="card"><h2>Medios</h2><div class="list" id="media"></div></div>
     <div class="card"><h2>Resultados guardados</h2><div class="list" id="results"></div><pre class="well" id="rview" style="margin-top:10px" hidden tabindex="0"></pre></div>
@@ -104,7 +119,8 @@ const VIEWS = [["resumen", "Resumen"], ["acciones", "Acciones"], ["backlog", "Li
 const ACCENTS = ["#F2A33A", "#6CB6FF", "#5FD38D", "#D9A0F5", "#FF8A80"];
 const TILES = { git: "Repositorio", jobs: "Última tarea", backlog: "Lista de trabajo", invariants: "Invariantes", budget: "Presupuesto" };
 let prefs = {}, state = null, rec = { recipes: [], actions: {} }, view = location.hash.slice(1) || "resumen", watching = null, offset = 0, timer = null;
-let wflags = { AHCI: true, NET: true, DEBUG: false };
+let wflags = { AHCI: true, NET: true, DEBUG: false }, outEl = "out";
+const busy = () => !!(state && state.jobs[0] && state.jobs[0].running);
 
 function applyPrefs() {
   const r = document.documentElement;
@@ -131,7 +147,7 @@ const size = (b) => b > 2 ** 30 ? (b / 2 ** 30).toFixed(1) + " GiB" : (b / 2 ** 
 function runBtn(action, label, pri) {
   const pinned = prefs.pinned.includes(action);
   return el("span", { className: "row", style: "gap:4px" },
-    el("button", { className: pri ? "pri mono" : "mono", textContent: label, disabled: !!(state && state.jobs[0] && state.jobs[0].running), onclick: () => run(action) }),
+    el("button", { className: pri ? "pri mono" : "mono", textContent: label, title: busy() ? "Hay una tarea en marcha: irá a la cola" : "", onclick: () => run(action) }),
     el("button", { textContent: pinned ? "★" : "☆", title: pinned ? "Quitar de fijadas" : "Fijar", ariaLabel: (pinned ? "Quitar de fijadas " : "Fijar ") + action, style: "padding:0 10px",
       onclick: () => save({ pinned: pinned ? prefs.pinned.filter((x) => x !== action) : [...prefs.pinned, action] }) }));
 }
@@ -139,14 +155,20 @@ const risky = (a) => /night|push|clean|install|deploy/.test(a);
 async function run(action, pipeline) {
   const names = pipeline ? prefs.pipelines[pipeline] : [action], bad = names.filter(risky);
   if (bad.length && !confirm("«" + bad.join(", ") + "» cambia cosas fuera de una comprobación. ¿Lanzar?")) return;
-  try { const r = await api("/api/run", pipeline ? { pipeline } : { action }); watching = r.id; offset = 0; $("out").textContent = ""; show("acciones"); await refresh(); poll(); } catch (e) { fail(e); }
+  try {
+    const r = await api("/api/run", { ...(pipeline ? { pipeline } : { action }), queue: busy() });
+    if (r.queued) { show("acciones"); return refresh(); }
+    outEl = action === "linux-guest" ? "gout" : "out"; watching = r.id; offset = 0; $(outEl).textContent = ""; $(outEl).hidden = false;
+    if (outEl === "out") show("acciones"); await refresh(); poll();
+  } catch (e) { fail(e); }
 }
 async function poll() {
   if (!watching) return;
   try {
     const r = await api(`/api/log?id=${watching}&from=${offset}`);
-    if (r.text) { const o = $("out"), stick = o.scrollTop + o.clientHeight >= o.scrollHeight - 30; o.append(r.text); if (stick) o.scrollTop = o.scrollHeight; }
-    offset = r.next; $("stop").hidden = !r.running; $("jtitle").textContent = "Salida · " + watching;
+    if (r.text) { const o = $(outEl), stick = o.scrollTop + o.clientHeight >= o.scrollHeight - 30; o.append(r.text); if (stick) o.scrollTop = o.scrollHeight; }
+    offset = r.next; $("stop").hidden = !r.running; $("gstop").hidden = !(r.running && outEl === "gout"); $("jtitle").textContent = "Salida · " + watching;
+    if (outEl === "gout") $("gstate").textContent = r.running ? "en marcha" : r.meta ? (r.meta.rc === 0 ? "terminó bien" : r.meta.stopped ? "detenido" : "falló (rc " + r.meta.rc + ")") : "";
     if (r.running || r.text) setTimeout(poll, 700); else refresh();
   } catch (e) { fail(e); }
 }
@@ -175,7 +197,7 @@ function render() {
   const top = Math.max(1, ...(st.medidas || []).map((m) => m.ticks));
   $("meas").replaceChildren(...(st.medidas || []).map((m) => el("div", {}, el("div", { className: "row", style: "justify-content:space-between" }, el("span", { textContent: m.nombre, style: "flex:1 1 240px;min-width:0" }), el("span", { className: "mono", textContent: m.ticks + " ticks" })),
     el("div", { className: "bar", ariaHidden: "true" }, el("i", { style: `width:${Math.round(100 * m.ticks / top)}%;background:var(--${lv[m.nivel] || "mut"})` })))));
-  $("pipes").replaceChildren(...Object.entries(prefs.pipelines).map(([name, acts]) => el("div", { className: "row well" }, el("button", { className: "pri", textContent: name, disabled: !!(j && j.running), onclick: () => run(null, name) }),
+  $("pipes").replaceChildren(...Object.entries(prefs.pipelines).map(([name, acts]) => el("div", { className: "row well" }, el("button", { className: "pri", textContent: name, onclick: () => run(null, name) }),
     el("span", { className: "mono mut", textContent: acts.join(" → "), style: "flex:1 1 260px;min-width:0" }))));
   $("budget").replaceChildren(...state.budget.map((b) => { const p = Math.round(100 * b.used / b.cap);
     return el("div", {}, el("div", { className: "row", style: "justify-content:space-between" }, el("span", { textContent: b.name, style: "min-width:0;flex:1 1 140px" }), el("span", { className: "mono " + (p >= 95 ? "warn" : "mut"), textContent: b.used + " / " + b.cap })),
@@ -185,16 +207,20 @@ function render() {
   const q = $("rq").value.trim().toLowerCase();
   $("rlist").replaceChildren(...rec.recipes.filter((r) => !q || r.includes(q)).slice(0, 60).map((r) => runBtn(r, "just " + r)));
   $("hist").replaceChildren(...state.jobs.map((h) => el("div", { className: "row well" }, el("span", { className: "tag " + verdict(h)[1], textContent: verdict(h)[0], style: "flex:0 0 110px" }), el("span", { className: "mono", textContent: h.label, style: "flex:1 1 200px;min-width:0" }),
-    el("span", { className: "mut", textContent: [counts(h), "hace " + ago(h.start)].filter(Boolean).join(" · ") }), el("button", { textContent: "Ver salida", onclick: () => { watching = h.id; offset = 0; $("out").textContent = ""; poll(); } }),
+    el("span", { className: "mut", textContent: [counts(h), "hace " + ago(h.start)].filter(Boolean).join(" · ") }), el("button", { textContent: "Ver salida", onclick: () => { outEl = "out"; watching = h.id; offset = 0; $("out").textContent = ""; poll(); } }),
     ...(h.steps && h.total > 1 ? [el("div", { className: "mono mut", style: "flex:1 1 100%;font-size:13px", textContent: h.steps.map((x) => (x.rc === 0 ? "✓ " : "✗ ") + x.action + " (" + x.secs + " s)").join("   ") + (h.steps.length < h.total ? "   · sin correr: " + (h.total - h.steps.length) : "") })] : []))));
   if (!state.jobs.length) $("hist").textContent = "Vacío.";
+  $("qcard").hidden = !state.queue.length;
+  $("queue").replaceChildren(...state.queue.map((q, i) => el("div", { className: "row well" }, el("span", { className: "mono mut", textContent: String(i + 1), style: "flex:0 0 24px" }), el("span", { className: "mono", textContent: q.label }))));
   const estados = ["abiertos", "todos", ...new Set(state.backlog.map((b) => b.estado.split(" ")[0]).filter(Boolean))], areas = ["todas las áreas", ...new Set(state.backlog.map((b) => b.area).filter(Boolean))];
   const fill = (s, opts, val) => { if (s.options.length !== opts.length) s.replaceChildren(...opts.map((o) => el("option", { textContent: o }))); if (val) s.value = val; };
   fill($("bf"), estados, $("bf").value || prefs.backlog_filter); fill($("ba"), areas, $("ba").value);
   const f = $("bf").value, a = $("ba").value, items = state.backlog.filter((b) => (f === "todos" || (f === "abiertos" ? !/^done/.test(b.estado) : b.estado.startsWith(f))) && (a === "todas las áreas" || b.area === a));
   $("bcount").textContent = items.length + " de " + state.backlog.length;
   $("bl").replaceChildren(...items.map((b) => el("details", { className: "card" }, el("summary", { className: "row", style: "cursor:pointer" }, el("span", { className: "mono blue", textContent: b.id }), el("span", { textContent: b.title, style: "flex:1 1 260px;min-width:0" }),
-    el("span", { className: "tag " + (/needs-human|blocked/.test(b.estado) ? "warn" : /^done/.test(b.estado) ? "ok" : "mut"), textContent: b.estado }), el("span", { className: "mut", textContent: b.area })), el("pre", { textContent: "riesgo: " + b.riesgo + "\n" + b.body, style: "margin-top:10px" }))));
+    el("span", { className: "tag " + (/needs-human|blocked/.test(b.estado) ? "warn" : /^done/.test(b.estado) ? "ok" : "mut"), textContent: b.estado }), el("span", { className: "mut", textContent: b.area })), el("pre", { textContent: "riesgo: " + b.riesgo + "\n" + b.body, style: "margin-top:10px" }),
+    el("div", { className: "row", style: "margin-top:10px" }, el("span", { className: "mut", textContent: "Cambiar el estado a" }),
+      ...["todo", "proposed", "needs-human", "blocked", "done"].filter((x) => !b.estado.startsWith(x)).map((x) => el("button", { textContent: x, onclick: async () => { try { await api("/api/backlog/set", { id: b.id, estado: x }); await refresh(); } catch (e) { fail(e); } } }))))));
   const n = state.night;
   $("night").replaceChildren(el("div", { textContent: "Temporizador: " + n.timer }), el("div", { className: "mut", textContent: n.last ? "Última noche con registro: " + n.last + (g.night.length ? " · ramas: " + g.night.join(", ") : "") : "Sin noches registradas." }),
     ...(n.report ? [el("details", {}, el("summary", { textContent: "Informe de " + n.last, style: "cursor:pointer;margin-top:8px" }), el("pre", { className: "well", textContent: n.report }))] : []));
@@ -209,6 +235,10 @@ let lastKey = "";
 async function refresh() { try { const st = await api("/api/state"), key = JSON.stringify(st); state = st; if (key !== lastKey) { lastKey = key; render(); } } catch (e) { fail(e); } }
 $("rq").oninput = render; $("bf").onchange = () => save({ backlog_filter: $("bf").value }); $("ba").onchange = render;
 $("p-theme").onchange = (e) => save({ theme: e.target.value }); $("p-density").onchange = (e) => save({ density: e.target.value }); $("p-refresh").onchange = (e) => save({ refresh: Number(e.target.value) });
+$("qclear").onclick = async () => { try { await api("/api/queue/clear", {}); await refresh(); } catch (e) { fail(e); } };
+$("grun").onclick = () => run("linux-guest"); $("gstop").onclick = () => $("stop").onclick();
+$("nadd").onclick = async () => { try { const r = await api("/api/backlog/add", { area: $("na").value, estado: $("ne").value, riesgo: $("nr").value, title: $("nt").value, evidencia: $("nv").value, hecho: $("nh").value });
+  for (const id of ["nr", "nt", "nv", "nh"]) $(id).value = ""; $("bf").value = "todos"; await refresh(); $("bcount").textContent += " · añadido " + r.id; } catch (e) { fail(e); } };
 $("padd").onclick = () => { const n = $("pn").value.trim(), a = $("pa").value.split(",").map((x) => x.trim()).filter(Boolean); if (!n || !a.length) return fail(new Error("falta el nombre o las acciones"));
   const unknown = a.filter((x) => !rec.recipes.includes(x) && !rec.actions[x]); if (unknown.length) return fail(new Error("no existen: " + unknown.join(", ")));
   save({ pipelines: { ...prefs.pipelines, [n]: a } }); $("pn").value = $("pa").value = ""; };

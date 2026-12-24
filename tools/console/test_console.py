@@ -2,7 +2,7 @@
 """Prueba de la consola web (tools/console/server.py): lo que tiene que rechazar, y lo que tiene que leer bien.
 
 Arranca el servidor en un puerto libre, con su estado y sus medios en una carpeta temporal. Con
-MUT_CONSOLE=no-token | any-host | any-action | any-path el servidor lleva un defecto a propósito y esta
+MUT_CONSOLE=no-token | any-host | any-action | any-path | multiline el servidor lleva un defecto a propósito y esta
 prueba tiene que fallar (just test-console).
 """
 import json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
@@ -23,6 +23,10 @@ class Console(unittest.TestCase):
         (t / "media/results/r1/pafish.txt").write_text("hola")
         (t / "media/secreto.txt").write_text("fuera de results")
         (t / "media/disco.img").write_bytes(b"x" * 10)
+        server.BACKLOG = t / "backlog.md"
+        server.BACKLOG.write_text("# Lista\n\n## sotHyper\n\n### H-001 · uno\n- área: sothyper\n- estado: todo\n- riesgo: bajo\n- hecho cuando: x\n\n"
+                                  "### H-015 · reloj\n- área: sothyper\n- estado: needs-human\n- riesgo: alto\n- hecho cuando: y\n\n## Kernel\n\n"
+                                  "### K-001 · k\n- área: kernel\n- estado: todo\n- riesgo: medio\n- hecho cuando: z\n\n## sotOs\n\n## Entorno\n", encoding="utf-8")
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
@@ -43,7 +47,8 @@ class Console(unittest.TestCase):
             with urllib.request.urlopen(req, timeout=30) as r:
                 return r.status, json.loads(r.read()) if path != "/" else r.read().decode()
         except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read())
+            with e:
+                return e.code, json.loads(e.read())
 
     def wait(self, jid):
         for _ in range(300):
@@ -75,7 +80,7 @@ class Console(unittest.TestCase):
         self.assertTrue(any(b["name"].startswith("total") and b["cap"] == 10000 for b in s["budget"]))
         ids = {b["id"]: b for b in s["backlog"]}
         self.assertIn("H-015", ids)
-        self.assertTrue(ids["H-015"]["estado"] and ids["H-015"]["area"] == "sothyper")
+        self.assertTrue(ids["H-015"]["estado"] and ids["H-015"]["area"] == "sothyper" and ids["H-015"]["riesgo"] == "alto")
         self.assertEqual([f["name"] for f in s["media"]["files"]], ["disco.img"])
         self.assertEqual(len(s["status"]["invariantes"]), 5)
 
@@ -89,6 +94,34 @@ class Console(unittest.TestCase):
         m = done["meta"]
         self.assertEqual((m["rc"], m["ok"], m["fail"], m["total"], [x["action"] for x in m["steps"]]), (3, 1, 1, 3, ["t_ok", "t_bad"]))
         self.assertNotIn("no\n", done["text"].split("paso 2")[1])
+
+    def test_the_queue_runs_what_waits_in_order(self):
+        server.ACTIONS.update(t_q1=("uno", "sleep 0.5; echo uno"), t_q2=("dos", "echo dos"))
+        first = self.call("/api/run", {"action": "t_q1"})[1]["id"]
+        self.assertEqual(self.call("/api/run", {"action": "t_q2", "queue": True}), (202, {"queued": 1}))
+        self.assertEqual(self.call("/api/run", {"action": "no-existe", "queue": True})[0], 400)
+        self.assertEqual([q["action"] for q in self.call("/api/state")[1]["queue"]], ["t_q2"])
+        self.wait(first)
+        for _ in range(100):
+            jobs = [j for j in self.call("/api/state")[1]["jobs"] if j["action"] == "t_q2" and not j.get("running")]
+            if jobs:
+                break
+            time.sleep(0.1)
+        self.assertEqual(jobs[0]["rc"], 0)
+        self.assertEqual(self.call("/api/state")[1]["queue"], [])
+
+    def test_the_backlog_is_edited_one_field_at_a_time(self):
+        self.assertEqual(self.call("/api/backlog/set", {"id": "H-015", "estado": "todo"})[0], 200)
+        self.assertEqual(self.call("/api/backlog/set", {"id": "H-015", "estado": "lo que sea"})[0], 400)
+        self.assertEqual(self.call("/api/backlog/set", {"id": "H-999", "estado": "todo"})[0], 404)
+        code, r = self.call("/api/backlog/add", {"area": "sothyper", "title": "nuevo\n### H-777 · colado", "hecho": "just test\n- estado: todo", "estado": "proposed"})
+        self.assertEqual((code, r["id"]), (200, "H-016"))
+        self.assertEqual(self.call("/api/backlog/add", {"area": "otra", "title": "x", "hecho": "y"})[0], 400)
+        items = {b["id"]: b for b in self.call("/api/state")[1]["backlog"]}
+        self.assertEqual(sorted(items), ["H-001", "H-015", "H-016", "K-001"])
+        self.assertEqual((items["H-015"]["estado"], items["H-001"]["estado"], items["H-016"]["estado"], items["K-001"]["estado"]), ("todo", "todo", "proposed", "todo"))
+        text = server.BACKLOG.read_text(encoding="utf-8")
+        self.assertLess(text.index("### H-016"), text.index("## Kernel"))
 
     def test_stop_ends_the_whole_run(self):
         server.ACTIONS.update(t_slow=("lenta", "sleep 30"), t_after=("después", "echo despues"))
