@@ -83,6 +83,10 @@ class Console(unittest.TestCase):
         self.assertTrue(ids["H-015"]["estado"] and ids["H-015"]["area"] == "sothyper" and ids["H-015"]["riesgo"] == "alto")
         self.assertEqual([f["name"] for f in s["media"]["files"]], ["disco.img"])
         self.assertEqual(len(s["status"]["invariantes"]), 5)
+        code, c = self.call("/api/changes")
+        self.assertEqual(code, 200)
+        self.assertTrue(isinstance(c["status"], list) and isinstance(c["diff"], str))
+        self.assertEqual(self.call("/api/changes", token=False)[0], 403)
 
     def test_a_pipeline_stops_at_the_first_failure_and_one_job_runs_at_a_time(self):
         server.ACTIONS.update(t_ok=("bien", "echo 'OK   · uno'; sleep 0.4"), t_bad=("mal", "echo 'FAIL · dos'; exit 3"), t_never=("nunca", "echo no"))

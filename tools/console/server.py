@@ -38,7 +38,7 @@ ACTIONS = {
                     "-device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -enable-kvm -cpu host -smp 1 -m 1024; rc=$?; "
                     'echo; if [ $rc = 33 ]; then echo "OK   · el invitado terminó (QEMU salió con 33)"; else echo "FAIL · QEMU salió con $rc, se esperaba 33"; exit 1; fi; }'),
 }
-DEFAULT_PREFS = {"theme": "dark", "accent": "#F2A33A", "density": "comfortable", "refresh": 10,
+DEFAULT_PREFS = {"theme": "dark", "accent": "#F2A33A", "density": "comfortable", "refresh": 10, "notify": False,
                  "pinned": ["test", "test-sotkernel-boot", "sotkernel-loc", "repo-check", "doctor"],
                  "tiles": {"git": True, "budget": True, "jobs": True, "backlog": True, "invariants": True}, "backlog_filter": "abiertos",
                  "pipelines": {"Escalera rápida": ["tidy", "repo-check", "test"],
@@ -79,6 +79,12 @@ def git_state():
             "behind": int(ab[0]) if len(ab) == 2 else None, "ahead": int(ab[1]) if len(ab) == 2 else None,
             "commits": [dict(zip(("id", "msg", "when"), l.split("\t"))) for l in head if l.count("\t") == 2],
             "night": [b.strip() for b in sh(["git", "branch", "--list", "night/*", "--format=%(refname:short)"]).splitlines()]}
+
+
+def changes():
+    """The working tree against HEAD: what is not committed yet.  Read only."""
+    diff = sh(["git", "diff", "HEAD", "--no-color", "--stat=120", "--patch"], 30)
+    return {"status": sh(["git", "status", "--short"]).splitlines(), "diff": diff[:400000], "cut": len(diff) > 400000}
 
 
 def budget():
@@ -339,6 +345,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"recipes": recipes(), "actions": {k: v[0] for k, v in ACTIONS.items()}})
         if path == "/api/prefs":
             return self.send(200, prefs())
+        if path == "/api/changes":
+            return self.send(200, changes())
         if path == "/api/log":
             jid = re.sub(r"[^A-Za-z0-9-]", "", q.get("id", ""))
             f = JOBS / (jid + ".log")

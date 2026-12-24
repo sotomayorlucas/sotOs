@@ -16,6 +16,7 @@ just test-console       # la prueba del servidor y sus cuatro mutantes
 | Presupuesto | `sotkernel/tools/loc.py` |
 | Invariantes y medidas | `tools/console/status.json`, **mantenido a mano** |
 | Lista de trabajo | `tools/night/backlog.md` |
+| Cambios | `git status` y `git diff HEAD`, solo lectura |
 | Turno nocturno | `build/night/<fecha>/report.md` y el temporizador de systemd |
 | Invitados | `~/.local/share/sotos-guest` (o `MEDIA=`): imágenes, ISO y `results/` |
 

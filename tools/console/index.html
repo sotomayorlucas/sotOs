@@ -37,6 +37,8 @@ input[type=text],input[type=search],select{min-height:40px;padding:0 10px;border
 .sw{width:40px;padding:0;border-radius:50%}
 label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mut)}
 [hidden]{display:none!important}
+pre .l{display:block}pre .l.ok{color:var(--ok)}pre .l.bad{color:var(--bad);font-weight:600}pre .l.warn{color:var(--warn)}pre .l.head{color:var(--blue);font-weight:600}pre .l.add{color:var(--ok)}pre .l.del{color:var(--bad)}
+pre.only .l:not(.bad):not(.warn):not(.head){display:none}
 </style>
 </head>
 <body>
@@ -62,7 +64,7 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mu
     <div class="card"><h2>Todas las recetas</h2>
       <div class="row"><input type="search" id="rq" placeholder="Buscar entre las recetas de just" aria-label="Buscar receta" style="flex:1 1 260px"></div>
       <div class="row" id="rlist" style="margin-top:10px;max-height:300px;overflow:auto"></div></div>
-    <div class="card"><div class="row" style="justify-content:space-between"><h2 id="jtitle">Salida</h2><button id="stop" hidden>Detener</button></div><pre id="out" class="well" tabindex="0">Todavía no se ha lanzado nada en esta sesión.</pre></div>
+    <div class="card"><div class="row" style="justify-content:space-between"><h2 id="jtitle">Salida</h2><span class="row"><label class="mut" style="display:flex;gap:6px;align-items:center;min-height:40px"><input type="checkbox" id="only"> Solo FAIL y SKIP</label><button id="stop" hidden>Detener</button></span></div><pre id="out" class="well" tabindex="0">Todavía no se ha lanzado nada en esta sesión.</pre></div>
     <div class="card"><h2>Historial</h2><div class="list" id="hist"></div></div>
   </section>
   <section id="v-backlog" class="list" style="gap:var(--gap)" hidden>
@@ -83,6 +85,11 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mu
       </div></div>
     <div class="card"><h2>Turno nocturno</h2><div id="night"></div></div>
   </section>
+  <section id="v-cambios" class="list" style="gap:var(--gap)" hidden>
+    <header><h1>Cambios</h1><p class="sub">El árbol de trabajo frente al último commit. Solo lectura: aquí no se confirma ni se descarta nada.</p></header>
+    <div class="card"><div class="row" style="justify-content:space-between"><h2>Sin confirmar</h2><button id="creload">Releer</button></div><div class="list" id="cstatus"></div></div>
+    <div class="card"><h2>Diferencias</h2><pre class="well" id="cdiff" tabindex="0"></pre></div>
+  </section>
   <section id="v-invitados" class="list" style="gap:var(--gap)" hidden>
     <header><h1>Invitados</h1><p class="sub">Medios y resultados. Windows se arranca a mano: aquí está el comando, no un botón.</p></header>
     <div class="card"><h2>Invitado Linux sobre sotHyper</h2><p class="sub" style="margin:0 0 10px">El invitado de la prueba de arranque: construye el monitor y el kernel con el módulo de VM, arranca bajo QEMU/KVM y termina solo. Esta es su consola.</p>
@@ -96,6 +103,7 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mu
     <div class="card grid">
       <label class="f">Tema<select id="p-theme"><option value="dark">Oscuro</option><option value="light">Claro</option></select></label>
       <label class="f">Densidad<select id="p-density"><option value="comfortable">Cómoda</option><option value="compact">Compacta</option></select></label>
+      <label class="f">Aviso al terminar una tarea<select id="p-notify"><option value="no">No</option><option value="si">Sí, del navegador</option></select></label>
       <label class="f">Refresco, en segundos<select id="p-refresh"><option>5</option><option>10</option><option>30</option><option>60</option></select></label>
       <div class="f" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mut)">Color de acento<div class="row" id="p-accent"></div></div>
     </div>
@@ -115,17 +123,18 @@ const api = async (path, body) => {
   const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j;
 };
 const fail = (e) => { $("err").textContent = "Error: " + e.message; $("err").hidden = false; setTimeout(() => $("err").hidden = true, 8000); };
-const VIEWS = [["resumen", "Resumen"], ["acciones", "Acciones"], ["backlog", "Lista de trabajo"], ["invitados", "Invitados"], ["ajustes", "Ajustes"]];
+const VIEWS = [["resumen", "Resumen"], ["acciones", "Acciones"], ["backlog", "Lista de trabajo"], ["cambios", "Cambios"], ["invitados", "Invitados"], ["ajustes", "Ajustes"]];
 const ACCENTS = ["#F2A33A", "#6CB6FF", "#5FD38D", "#D9A0F5", "#FF8A80"];
 const TILES = { git: "Repositorio", jobs: "Última tarea", backlog: "Lista de trabajo", invariants: "Invariantes", budget: "Presupuesto" };
 let prefs = {}, state = null, rec = { recipes: [], actions: {} }, view = location.hash.slice(1) || "resumen", watching = null, offset = 0, timer = null;
+let notified = null;
 let wflags = { AHCI: true, NET: true, DEBUG: false }, outEl = "out";
 const busy = () => !!(state && state.jobs[0] && state.jobs[0].running);
 
 function applyPrefs() {
   const r = document.documentElement;
   r.dataset.theme = prefs.theme; r.dataset.density = prefs.density; r.style.setProperty("--accent", prefs.accent);
-  $("p-theme").value = prefs.theme; $("p-density").value = prefs.density; $("p-refresh").value = String(prefs.refresh);
+  $("p-theme").value = prefs.theme; $("p-density").value = prefs.density; $("p-refresh").value = String(prefs.refresh); $("p-notify").value = prefs.notify ? "si" : "no";
   $("p-accent").replaceChildren(...ACCENTS.map((c) => el("button", { className: "sw", title: c, ariaLabel: "Acento " + c, style: `background:${c};outline:${c === prefs.accent ? "2px solid var(--fg)" : "none"}`, onclick: () => save({ accent: c }) })),
     el("input", { type: "color", value: prefs.accent, ariaLabel: "Otro color", onchange: (e) => save({ accent: e.target.value }) }));
   $("p-tiles").replaceChildren(...Object.entries(TILES).map(([k, name]) => el("button", { textContent: (prefs.tiles[k] ? "✓ " : "") + name, ariaPressed: String(!!prefs.tiles[k]), onclick: () => save({ tiles: { ...prefs.tiles, [k]: !prefs.tiles[k] } }) })));
@@ -137,6 +146,7 @@ async function save(patch) { try { prefs = await api("/api/prefs", patch); apply
 function show(v) {
   view = VIEWS.some((x) => x[0] === v) ? v : "resumen"; history.replaceState(null, "", "#" + view);
   for (const [id] of VIEWS) $("v-" + id).hidden = id !== view;
+  if (view === "cambios") loadChanges();
   $("nav").replaceChildren(...VIEWS.map(([id, name]) => el("button", { className: "nav", textContent: name, ariaCurrent: id === view ? "page" : "false", onclick: () => show(id) })));
 }
 const ago = (t) => { const s = Math.max(0, Date.now() / 1000 - t); return s < 90 ? Math.round(s) + " s" : s < 5400 ? Math.round(s / 60) + " min" : s < 172800 ? Math.round(s / 3600) + " h" : Math.round(s / 86400) + " d"; };
@@ -158,18 +168,33 @@ async function run(action, pipeline) {
   try {
     const r = await api("/api/run", { ...(pipeline ? { pipeline } : { action }), queue: busy() });
     if (r.queued) { show("acciones"); return refresh(); }
-    outEl = action === "linux-guest" ? "gout" : "out"; watching = r.id; offset = 0; $(outEl).textContent = ""; $(outEl).hidden = false;
+    outEl = action === "linux-guest" ? "gout" : "out"; watching = r.id; offset = 0; partial = ""; $(outEl).textContent = ""; $(outEl).hidden = false;
     if (outEl === "out") show("acciones"); await refresh(); poll();
+  } catch (e) { fail(e); }
+}
+let partial = "";
+const lineClass = (t) => /^FAIL\b|PANIC|\bFAIL ·/.test(t) ? "bad" : /^SKIP\b/.test(t) ? "warn" : /^OK\b|mutante .* detectado|passed$/.test(t) ? "ok" : /^=== /.test(t) ? "head" : "";
+function appendLines(o, text) {
+  const parts = (partial + text).split("\n"); partial = parts.pop();
+  o.append(...parts.map((t) => el("span", { className: "l " + lineClass(t), textContent: t + "\n" })));
+}
+async function loadChanges() {
+  try { const c = await api("/api/changes");
+    $("cstatus").replaceChildren(...c.status.map((l) => el("div", { className: "mono well", style: "white-space:pre", textContent: l })));
+    if (!c.status.length) $("cstatus").textContent = "Árbol limpio.";
+    $("cdiff").replaceChildren(...c.diff.split("\n").map((t) => el("span", { className: "l " + (/^diff --git/.test(t) ? "head" : /^\+(?!\+\+)/.test(t) ? "add" : /^-(?!--)/.test(t) ? "del" : ""), textContent: t + "\n" })));
+    if (c.cut) $("cdiff").append("… cortado: el resto, con git diff.");
   } catch (e) { fail(e); }
 }
 async function poll() {
   if (!watching) return;
   try {
     const r = await api(`/api/log?id=${watching}&from=${offset}`);
-    if (r.text) { const o = $(outEl), stick = o.scrollTop + o.clientHeight >= o.scrollHeight - 30; o.append(r.text); if (stick) o.scrollTop = o.scrollHeight; }
+    if (r.text) { const o = $(outEl), stick = o.scrollTop + o.clientHeight >= o.scrollHeight - 30; appendLines(o, r.text); if (stick) o.scrollTop = o.scrollHeight; }
     offset = r.next; $("stop").hidden = !r.running; $("gstop").hidden = !(r.running && outEl === "gout"); $("jtitle").textContent = "Salida · " + watching;
     if (outEl === "gout") $("gstate").textContent = r.running ? "en marcha" : r.meta ? (r.meta.rc === 0 ? "terminó bien" : r.meta.stopped ? "detenido" : "falló (rc " + r.meta.rc + ")") : "";
-    if (r.running || r.text) setTimeout(poll, 700); else refresh();
+    if (r.running || r.text) setTimeout(poll, 700);
+    else { if (partial) appendLines($(outEl), "\n"); if (prefs.notify && r.meta && notified !== watching && "Notification" in window && Notification.permission === "granted") { notified = watching; new Notification("sotOs: " + r.meta.label, { body: verdict(r.meta)[0] + (counts(r.meta) ? " · " + counts(r.meta) : "") }); } refresh(); }
   } catch (e) { fail(e); }
 }
 function render() {
@@ -207,7 +232,7 @@ function render() {
   const q = $("rq").value.trim().toLowerCase();
   $("rlist").replaceChildren(...rec.recipes.filter((r) => !q || r.includes(q)).slice(0, 60).map((r) => runBtn(r, "just " + r)));
   $("hist").replaceChildren(...state.jobs.map((h) => el("div", { className: "row well" }, el("span", { className: "tag " + verdict(h)[1], textContent: verdict(h)[0], style: "flex:0 0 110px" }), el("span", { className: "mono", textContent: h.label, style: "flex:1 1 200px;min-width:0" }),
-    el("span", { className: "mut", textContent: [counts(h), "hace " + ago(h.start)].filter(Boolean).join(" · ") }), el("button", { textContent: "Ver salida", onclick: () => { outEl = "out"; watching = h.id; offset = 0; $("out").textContent = ""; poll(); } }),
+    el("span", { className: "mut", textContent: [counts(h), "hace " + ago(h.start)].filter(Boolean).join(" · ") }), el("button", { textContent: "Ver salida", onclick: () => { outEl = "out"; watching = h.id; offset = 0; partial = ""; $("out").textContent = ""; poll(); } }),
     ...(h.steps && h.total > 1 ? [el("div", { className: "mono mut", style: "flex:1 1 100%;font-size:13px", textContent: h.steps.map((x) => (x.rc === 0 ? "✓ " : "✗ ") + x.action + " (" + x.secs + " s)").join("   ") + (h.steps.length < h.total ? "   · sin correr: " + (h.total - h.steps.length) : "") })] : []))));
   if (!state.jobs.length) $("hist").textContent = "Vacío.";
   $("qcard").hidden = !state.queue.length;
@@ -235,6 +260,8 @@ let lastKey = "";
 async function refresh() { try { const st = await api("/api/state"), key = JSON.stringify(st); state = st; if (key !== lastKey) { lastKey = key; render(); } } catch (e) { fail(e); } }
 $("rq").oninput = render; $("bf").onchange = () => save({ backlog_filter: $("bf").value }); $("ba").onchange = render;
 $("p-theme").onchange = (e) => save({ theme: e.target.value }); $("p-density").onchange = (e) => save({ density: e.target.value }); $("p-refresh").onchange = (e) => save({ refresh: Number(e.target.value) });
+$("only").onchange = (e) => $("out").classList.toggle("only", e.target.checked); $("creload").onclick = loadChanges;
+$("p-notify").onchange = async (e) => { const on = e.target.value === "si"; if (on && "Notification" in window && Notification.permission !== "granted" && await Notification.requestPermission() !== "granted") { e.target.value = "no"; return fail(new Error("el navegador no dio permiso para avisos")); } save({ notify: on }); };
 $("qclear").onclick = async () => { try { await api("/api/queue/clear", {}); await refresh(); } catch (e) { fail(e); } };
 $("grun").onclick = () => run("linux-guest"); $("gstop").onclick = () => $("stop").onclick();
 $("nadd").onclick = async () => { try { const r = await api("/api/backlog/add", { area: $("na").value, estado: $("ne").value, riesgo: $("nr").value, title: $("nt").value, evidencia: $("nv").value, hecho: $("nh").value });
