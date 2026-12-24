@@ -2937,6 +2937,10 @@ night:
 night-dry:
     bash tools/night/night-shift.sh --dry-run
 
+# La consola web local: estado del repositorio, recetas, lista de trabajo e invitados (solo 127.0.0.1).
+console port="8765":
+    python3 tools/console/server.py --port {{port}}
+
 # El ultimo turno: rama, commits, informe.
 night-status:
     @bash tools/night/night-shift.sh --status
