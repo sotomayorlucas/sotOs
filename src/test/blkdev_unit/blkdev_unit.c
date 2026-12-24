@@ -114,6 +114,50 @@ int main(void){
         assert(sotfs_blk_used() == 3);                          /* and none of it moved the bitmap */
     }
 
+    /* AUDIT, the two kinds of orphan · named by the WAL, or named by nobody.
+     * State here: z, b and c are set; a is free. */
+    {
+        int a = sotfs_blk_alloc(), d = sotfs_blk_alloc(), e = sotfs_blk_alloc();
+        assert(a > 0 && d > 0 && e > 0 && sotfs_blk_used() == 6);
+        uint64_t named = 99, nobody = 99;
+        int ns[8], os[8];
+        memset(ns, 0, sizeof(ns)); memset(os, 0, sizeof(os));
+
+        sotfs_blk_audit_begin();                                /* nothing claimed, nothing named: all six are nobody's */
+        sotfs_blk_audit_split(&named, &nobody, ns, os, 8);
+        assert(named == 0 && nobody == 6 && ns[0] == 0 && os[5] != 0);
+
+        assert(sotfs_blk_audit_claim(a) == 0 && sotfs_blk_audit_name(a) == 0);   /* claimed AND named: not an orphan at all */
+        assert(sotfs_blk_audit_name(d) == 0);                   /* named, unclaimed: the log may bring its owner back */
+        memset(ns, 0, sizeof(ns)); memset(os, 0, sizeof(os));   /* e and the rest: set, and nobody names or claims them */
+        sotfs_blk_audit_split(&named, &nobody, ns, os, 8);
+        assert(named == 1 && nobody == 4);
+        assert(ns[0] == d && ns[1] == 0);
+        for (int i = 0; i < 4; i++) assert(os[i] != a && os[i] != d && os[i] != 0);
+        assert(os[4] == 0);
+        assert(sotfs_blk_audit_orphans(NULL, 0) == named + nobody);   /* the old figure is the sum, as before */
+
+        assert(sotfs_blk_audit_name(0) < 0 && sotfs_blk_audit_name(-1) < 0);     /* out of range: refused, and no figure moves */
+        assert(sotfs_blk_audit_name((int)sotfs_blk_total() + 1) < 0);
+        int never = (int)sotfs_blk_total();                     /* in range but not set in the bitmap: accepted, counts nowhere */
+        assert(sotfs_blk_audit_name(never) == 0);
+        sotfs_blk_audit_split(&named, &nobody, NULL, NULL, 0);
+        assert(named == 1 && nobody == 4);
+
+        memset(ns, 0, sizeof(ns));                              /* the counts are not capped by the samples */
+        assert(sotfs_blk_audit_name(e) == 0);
+        sotfs_blk_audit_split(&named, &nobody, ns, os, 1);
+        assert(named == 2 && nobody == 3 && ns[0] == d && ns[1] == 0);
+        sotfs_blk_audit_split(NULL, NULL, NULL, NULL, 8);       /* every output is optional */
+
+        sotfs_blk_audit_begin();                                /* begin forgets the names too */
+        sotfs_blk_audit_split(&named, &nobody, NULL, NULL, 0);
+        assert(named == 0 && nobody == 6);
+        assert(sotfs_blk_used() == 6);                          /* and none of it moved the bitmap */
+        sotfs_blk_free(a); sotfs_blk_free(d); sotfs_blk_free(e);
+        assert(sotfs_blk_used() == 3);
+    }
+
     printf("[blkdev-unit] ALL PASS\n");
     return 0;
 }

@@ -11,6 +11,8 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotFS · the block audit tells orphans a WAL record names from orphans nobody names.** `sotfs_blk_audit_name` and
+  `sotfs_blk_audit_split`, pure and host-tested (`just test-blkdev-unit`, a second mutant). Not called at boot yet, and nothing is freed.
 - **Shared mappings, step M1 · the page cache as a pure table.** `include/lucas/page_cache.h`: (session, inode, page) to a frame
   identifier, a mapping count and a dirty bit, with get, put, written, list-dirty and truncate. Host-tested against a naive model
   (`just test-page-cache-unit`, two mutants). Nothing uses it yet.

@@ -412,7 +412,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-008 · B1a: la auditoría de bloques distingue «nombrado por el WAL» de «de nadie»
 - área: sotos
-- estado: todo
+- estado: done
 - riesgo: bajo
 - evidencia: `docs/architecture/05-sotfs-bloques-huerfanos.md`, paso B1. La auditoría de
   `src/sotfs/blkdev.c` (`sotfs_blk_audit_begin`, `_claim`, `_orphans`) da una sola cifra:
@@ -429,6 +429,8 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   nombrado y sin reclamar cuenta como «nombrado»; uno marcado que nadie nombra ni reclama
   cuenta como «de nadie»; nombrar un bloque fuera de rango o sin marcar no cambia las cifras)
   y el mutante `MUT_BLK_AUDIT_IGNORES_NAMES` detectado, además del que ya existe; `just test`.
+- hecho el 2026-12-24: `sotfs_blk_audit_name` y `sotfs_blk_audit_split`; los cuatro casos
+  pedidos y el mutante nuevo. Nada lo llama en el arranque: eso sigue siendo S-010.
 
 ### S-010 · B1b: la reproducción del WAL nombra sus bloques y el arranque da las dos cifras
 - área: sotos

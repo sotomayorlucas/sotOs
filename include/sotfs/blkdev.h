@@ -77,4 +77,18 @@ void     sotfs_blk_audit_begin(void);
 int      sotfs_blk_audit_claim(int blk);
 uint64_t sotfs_blk_audit_orphans(int *sample, int max_sample);
 
+/* The orphans, in two kinds: the ones a WAL record still NAMES (their owner may
+ * come back when that log is replayed) and the ones NOBODY names (it never will).
+ *
+ *   ...after the claims: for every block a WAL record names: sotfs_blk_audit_name(blk);
+ *   sotfs_blk_audit_split(&named, &nobody, named_sample, nobody_sample, 8);
+ *
+ * named + nobody is what sotfs_blk_audit_orphans returns.  A block that is claimed,
+ * or not set in the bitmap, is in neither count whether it is named or not.  name
+ * returns negative for an id outside the region.  Any of the four outputs may be
+ * NULL.  It counts and changes nothing; nothing calls it at boot yet. */
+int      sotfs_blk_audit_name(int blk);
+void     sotfs_blk_audit_split(uint64_t *named, uint64_t *nobody,
+                               int *named_sample, int *nobody_sample, int max_sample);
+
 #endif

@@ -316,8 +316,41 @@ void sotfs_blk_flush(void) {
  * (docs/architecture/05-sotfs-bloques-huerfanos.md): a mapping that failed to
  * attach this boot may attach on the next one. */
 static uint8_t g_audit[BLKDEV_BITMAP_MAX];
+/* ...and the ones some WAL record still names.  An orphan the log names may get its
+ * owner back when the log is replayed on another boot; one nobody names never will.
+ * Only the second kind can ever be freed, so the two are counted apart (step B1). */
+static uint8_t g_audit_named[BLKDEV_BITMAP_MAX];
 
-void sotfs_blk_audit_begin(void) { memset(g_audit, 0, sizeof(g_audit)); }
+void sotfs_blk_audit_begin(void) {
+    memset(g_audit, 0, sizeof(g_audit));
+    memset(g_audit_named, 0, sizeof(g_audit_named));
+}
+
+int sotfs_blk_audit_name(int blk) {
+    if (blk <= 0 || (uint64_t)blk > g_total_blocks) return -22;
+    uint64_t i = (uint64_t)blk - 1;
+    g_audit_named[i >> 3] |= (uint8_t)(1u << (i & 7));
+    return 0;
+}
+
+void sotfs_blk_audit_split(uint64_t *named, uint64_t *nobody,
+                           int *named_sample, int *nobody_sample, int max_sample) {
+    uint64_t nn = 0, no = 0, cap = (uint64_t)(max_sample > 0 ? max_sample : 0);
+    for (uint64_t i = 0; i < g_total_blocks; i++) {
+        if (!bit_get(i) || ((g_audit[i >> 3] >> (i & 7)) & 1)) continue;
+#ifndef MUT_BLK_AUDIT_IGNORES_NAMES
+        if ((g_audit_named[i >> 3] >> (i & 7)) & 1) {
+            if (named_sample && nn < cap) named_sample[nn] = (int)(i + 1);
+            nn++;
+            continue;
+        }
+#endif
+        if (nobody_sample && no < cap) nobody_sample[no] = (int)(i + 1);
+        no++;
+    }
+    if (named)  *named  = nn;
+    if (nobody) *nobody = no;
+}
 
 int sotfs_blk_audit_claim(int blk) {
     if (blk <= 0 || (uint64_t)blk > g_total_blocks) return -22;
