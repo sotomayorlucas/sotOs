@@ -164,8 +164,10 @@ hpet_write(uint64_t off, unsigned size, uint64_t v)
 static int64_t
 hpet_past(unsigned n, uint64_t c)
 {
+#ifndef MUT_HPET_32BIT_AS_64
 	if (hpet_tcfg[n] & (1u << 8))
 		return (int32_t)((uint32_t)c - (uint32_t)hpet_tcmp[n]);
+#endif
 	return (int64_t)(c - hpet_tcmp[n]);
 }
 
