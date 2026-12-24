@@ -86,6 +86,10 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · a guest can power itself off.** The DSDT now declares `\_S5`, and a write to PM1a_CNT with SLP_EN and that sleep type
+  ends the guest. Windows stopped at a black screen on shutdown because it had no `\_S5` to evaluate. Host-tested
+  (`just test-vmm-pm-unit`); not yet tried with Windows itself.
+- **sotKernel · `SYS_SLEEP` with a count that would wrap.** The deadline saturates instead of wrapping to one already past.
 - **sotKernel · boot on a machine with more than 4 GiB of RAM (GRUB path).** The boot heap was taken from the largest free range, which
   there lies above 4 GiB, beyond the boot map: a page fault on the first allocation, a black screen on the real machine. The heap is
   now chosen below 4 GiB. Found by booting the guest ISO on real hardware; the UEFI rehearsal used 2 GiB and could not see it.

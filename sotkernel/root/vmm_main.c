@@ -327,7 +327,7 @@ pit_poll(void)
 	}
 }
 
-int guest_done;
+int guest_done, guest_off;
 uint64_t guest_ram_bytes;
 static uint32_t inj_hist[256];
 static uint32_t port_hist[65536];
@@ -1653,7 +1653,7 @@ _start_c(const struct sot_bootinfo *bi)
 #ifdef VMM_HOOKBIOS
 	{ struct sot_vm_state rs; if (sot_obj(SOT_OBJ_VM_GET, DEVMEM, (uint64_t)&rs, 0, 0) == 0 && (rs.rip >> 47)) winsym_report(&rs); }	/* a Windows that resets after a stop: why */
 #endif
-	sot_puts("vmm: the guest asked for a reset: done. I/O exits served here ");
+	sot_puts(guest_off ? "vmm: the guest powered off (ACPI S5): done. I/O exits served here " : "vmm: the guest asked for a reset: done. I/O exits served here ");
 	sot_puthex(exits_user);
 	sot_puts(", CPU exits served by the kernel ");
 	sot_puthex(exits_cpu);

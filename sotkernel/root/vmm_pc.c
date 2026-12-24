@@ -9,10 +9,11 @@
 #include "vmm.h"
 #include "vmm_rtc.h"
 #include "vmm_net.h"
+#include "vmm_pm.h"
 
 extern void vmm_console_putc(char c);
 extern uint64_t guest_ram_bytes;
-extern int guest_done;
+extern int guest_done, guest_off;
 
 /* ---- PCI configuration mechanism #1 ---- */
 struct pcidev {
@@ -848,8 +849,13 @@ pc_io_out(uint32_t port, uint32_t size, uint32_t v)
 		uint32_t off;
 
 		if (pm_off(port, &off)) {
-			if (off == 4)
+			if (off == 4) {
 				pm1_cnt = v & 0xFFFF;
+				if (pm_powers_off(v)) {				/* \\_S5 with SLP_EN: the guest turned itself off */
+					guest_off = 1;
+					guest_done = 1;
+				}
+			}
 			return 1;
 		}
 	}

@@ -6,6 +6,7 @@
  * no iasl here, and the namespace is small.
  */
 #include "vmm.h"
+#include "vmm_pm.h"
 
 #define RSDP_GPA	0xE0000		/* Linux (no firmware): RSDP at 0xE0000 and the tables behind it */
 #define TBL_GPA		0xE0100
@@ -210,6 +211,8 @@ _Static_assert(RAM_BYTES_ <= 0xC0000000ULL, "guest RAM above 3 GiB would lie und
 			k += pk;
 		}
 		n = aml_scope_sb(sb, dev, k);
+		if (!hw_reduced)						/* \\_S5, after the scope: how an OS turns this machine off (vmm_pm.h) */
+			n += pm_s5_aml(sb + n);
 		header(dsdt, "DSDT", 36 + n, 2);
 		memcpy(dsdt + 36, sb, n);
 		checksum(dsdt, 36 + n, 9);

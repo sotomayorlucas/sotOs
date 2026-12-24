@@ -1115,7 +1115,7 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-repo-inventory test-repo-format test-console test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
+    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
@@ -2273,6 +2273,15 @@ test-vmm-console:
 # sotHyper · un Linux invitado con un interprete en esta terminal (Ctrl-A X sale).  LINUX= y BUSYBOX= lo cambian.
 linux-guest:
     bash sotkernel/tools/run_linux.sh
+
+# El apagado ACPI del invitado: el paquete \_S5 y la regla de PM1a_CNT (sotkernel/root/vmm_pm.h); dos mutantes.
+test-vmm-pm-unit:
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror src/test/vmm_pm_unit/vmm_pm_unit.c -o /tmp/vmm_pm_unit && /tmp/vmm_pm_unit
+    @for m in MUT_PM_NO_SLP_EN MUT_PM_ANY_TYP; do \
+        clang -fsanitize=address,undefined -fno-sanitize-recover=all -D$m src/test/vmm_pm_unit/vmm_pm_unit.c -o /tmp/vmm_pm_unit_mut; \
+        if /tmp/vmm_pm_unit_mut >/dev/null 2>&1; then echo "[vmm-pm-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[vmm-pm-unit] mutante $m detectado"; \
+    done
 
 # sotHyper · la aritmetica del reloj CMOS del VMM (sotkernel/root/vmm_rtc.h) contra gmtime, dia por dia de 1970 a 2099.
 test-vmm-rtc-unit:

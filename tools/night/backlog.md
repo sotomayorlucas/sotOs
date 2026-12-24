@@ -236,12 +236,15 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-017 · el apagado de Windows no corta el invitado
 - área: sothyper
-- estado: proposed
+- estado: needs-human
 - riesgo: bajo
 - evidencia: tras `shutdown /s` la pantalla queda en negro y el invitado sigue; último puerto
-  0xB004 (PM1a_CNT del PIIX4). `sotkernel/root/vmm_pc.c`.
-- hecho cuando: una escritura de SLP_EN con el tipo S5 termina el invitado como lo hace el
-  reinicio, con prueba de host y mutante.
+  0xB004 (PM1a_CNT del PIIX4). El DSDT no declaraba `\_S5`: Windows no tenía cómo cortar.
+- hecho el 2026-12-24: el DSDT declara `\_S5` (tipo 5) y una escritura en PM1a_CNT con SLP_EN
+  y ese tipo termina el invitado (`sotkernel/root/vmm_pm.h`); `just test-vmm-pm-unit` con dos
+  mutantes.
+- falta: comprobarlo con Windows, que se arranca a mano: `shutdown /s` debe acabar con
+  `vmm: the guest powered off (ACPI S5)`. Sin esa corrida no está cerrado.
 
 ### H-018 · el invitado no tiene SMBIOS
 - área: sothyper
@@ -265,7 +268,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### K-001 · `SYS_SLEEP` suma los ticks sin comprobar desborde
 - área: kernel
-- estado: todo
+- estado: done
 - riesgo: medio
 - evidencia: `sotkernel/core/arch/x86_64/syscall.c`, caso `SYS_SLEEP`:
   `sched_block(sched_current, sched_ticks + tf->rdi)` con `rdi` del anillo 3. Un valor cercano
@@ -274,6 +277,8 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - objetivo: saturar el plazo. Añadir el caso a las pruebas de arranque del planificador.
 - hecho cuando: `just test-sotkernel` (sin contar TLA+, ver E-001) y `just test-sotkernel-boot`
   pasan; `just sotkernel-loc` dentro del tope; el caso nuevo falla si se quita la saturación.
+- hecho el 2026-12-24: `sched_deadline` satura (también en `sched_wait_all_user_until`); el caso
+  está en la prueba del planificador y el mutante `MUT_SLEEP_WRAP` se detecta en el arranque.
 
 ### K-002 · Comentarios de `uspace.c` que ya no describen el código
 - área: kernel
