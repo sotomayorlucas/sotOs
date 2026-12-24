@@ -5,7 +5,8 @@
 
 Solo escucha en 127.0.0.1. Cada arranque genera una clave que la página lleva dentro; sin ella no se
 lanza ni se detiene nada. Lo que se puede lanzar: las recetas que lista `just --summary`, sin
-argumentos, y las acciones fijas de ACTIONS. Una tarea a la vez. No hace commit ni push, y no
+argumentos, y las acciones fijas de ACTIONS, sueltas o en una escalera (varias en orden; la primera
+que falla corta). Una tarea a la vez. No hace commit ni push, y no
 arranca Windows: de eso muestra el comando para copiarlo.
 Estado propio (preferencias, registros de las tareas): build/console/, fuera de git.
 """
@@ -29,7 +30,10 @@ ACTIONS = {
 }
 DEFAULT_PREFS = {"theme": "dark", "accent": "#F2A33A", "density": "comfortable", "refresh": 10,
                  "pinned": ["test", "test-sotkernel-boot", "sotkernel-loc", "repo-check", "doctor"],
-                 "tiles": {"git": True, "budget": True, "jobs": True, "backlog": True}, "backlog_filter": "abiertos"}
+                 "tiles": {"git": True, "budget": True, "jobs": True, "backlog": True, "invariants": True}, "backlog_filter": "abiertos",
+                 "pipelines": {"Escalera rápida": ["tidy", "repo-check", "test"],
+                               "Escalera completa": ["tidy", "repo-check", "test", "kernel-novmx", "test-sotkernel-boot"]}}
+MUT = os.environ.get("MUT_CONSOLE", "")      # a deliberate defect, for the test's mutants only
 
 lock = threading.Lock()
 job = None            # the running job: {"id", "proc", ...}
@@ -127,40 +131,101 @@ def job_meta(jid):
         return None
 
 
-def finish(j):
-    rc = j["proc"].wait()
-    text = (JOBS / (j["id"] + ".log")).read_text(errors="replace")
-    meta = {k: j[k] for k in ("id", "action", "label", "cmd", "start")}
-    meta.update(end=time.time(), rc=rc, ok=len(re.findall(r"^OK\b", text, re.M)), fail=len(re.findall(r"^FAIL\b", text, re.M)),
-                skip=len(re.findall(r"^SKIP\b", text, re.M)))
+def resolve(action):
+    if action in ACTIONS:
+        return ACTIONS[action]
+    if action in recipes() or MUT == "any-action":
+        return "just " + action, "exec just " + action
+    return None
+
+
+def counts(text):
+    out = {"ok": len(re.findall(r"^OK\b", text, re.M)), "fail": len(re.findall(r"^FAIL\b", text, re.M)), "skip": len(re.findall(r"^SKIP\b", text, re.M))}
     m = re.search(r"(\d+)/(\d+) passed", text)
     if m:
-        meta["passed"] = m[0]
-    (JOBS / (j["id"] + ".json")).write_text(json.dumps(meta))
+        out["passed"] = m[0]
+    return out
+
+
+def work(j, steps):
+    """Run the steps in order, into one log; the first that fails ends the run (a ladder is climbed from the bottom)."""
     global job
+    logp = JOBS / (j["id"] + ".log")
+    rc, done = 0, []
+    for i, (action, label, cmd) in enumerate(steps):
+        with open(logp, "ab") as log:
+            if len(steps) > 1:
+                log.write(f"\n=== paso {i + 1} de {len(steps)}: {label} ===\n".encode())
+                log.flush()
+            at = log.tell()
+            t0 = time.time()
+            with lock:
+                if j.get("stopped"):
+                    break
+                j["proc"] = subprocess.Popen(["bash", "-c", ENV + cmd], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+                j["step"] = i
+            rc = j["proc"].wait()
+        with open(logp, "rb") as fh:
+            fh.seek(at)
+            part = fh.read().decode(errors="replace")
+        done.append({"action": action, "label": label, "rc": rc, "secs": round(time.time() - t0, 1)} | counts(part))
+        if rc != 0:
+            break
+    meta = {k: j[k] for k in ("id", "action", "label", "start")}
+    meta.update(end=time.time(), rc=rc if not j.get("stopped") else -15, steps=done, total=len(steps), stopped=bool(j.get("stopped")))
+    for k in ("ok", "fail", "skip"):
+        meta[k] = sum(d[k] for d in done)
+    passed = [d["passed"] for d in done if "passed" in d]
+    if passed:
+        meta["passed"] = passed[-1]
+    (JOBS / (j["id"] + ".json")).write_text(json.dumps(meta))
     with lock:
         if job is j:
             job = None
 
 
-def start(action):
+def start(action=None, pipeline=None):
     global job
-    if action in ACTIONS:
-        label, cmd = ACTIONS[action]
-    elif action in recipes():
-        label, cmd = "just " + action, "exec just " + action
+    if pipeline is not None:
+        names = prefs()["pipelines"].get(pipeline)
+        if not isinstance(names, list) or not names:
+            return 400, {"error": "esa escalera no existe o está vacía"}
+        label, slug = pipeline, "escalera"
     else:
-        return 400, {"error": "acción desconocida"}
+        names, label, slug = [action], None, action
+    steps = []
+    for n in names:
+        r = resolve(str(n))
+        if r is None:
+            return 400, {"error": "acción desconocida: " + str(n)}
+        steps.append((str(n), r[0], r[1]))
     with lock:
         if job is not None:
             return 409, {"error": "ya hay una tarea en marcha: " + job["label"]}
         JOBS.mkdir(parents=True, exist_ok=True)
-        jid = time.strftime("%Y%m%d-%H%M%S-") + re.sub(r"[^a-z0-9-]", "", action)
-        log = open(JOBS / (jid + ".log"), "wb")
-        proc = subprocess.Popen(["bash", "-c", ENV + cmd], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-        job = {"id": jid, "action": action, "label": label, "cmd": cmd, "start": time.time(), "proc": proc}
-        threading.Thread(target=finish, args=(job,), daemon=True).start()
+        jid = time.strftime("%Y%m%d-%H%M%S-") + re.sub(r"[^a-z0-9-]", "", slug.lower())
+        (JOBS / (jid + ".log")).write_bytes(b"")
+        job = {"id": jid, "action": action or pipeline, "label": label or steps[0][1], "start": time.time(), "proc": None, "step": 0, "total": len(steps)}
+        threading.Thread(target=work, args=(job, steps), daemon=True).start()
         return 200, {"id": jid}
+
+
+def stop(jid):
+    with lock:
+        j = job
+        if j is None or j["id"] != jid:
+            return 404, {"error": "esa tarea no está en marcha"}
+        j["stopped"] = True
+        if j["proc"] is not None and j["proc"].poll() is None:
+            os.killpg(j["proc"].pid, signal.SIGTERM)      # only what this server started
+    return 200, {"stopped": jid}
+
+
+def status():
+    try:
+        return json.loads((HERE / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def jobs_list():
@@ -168,7 +233,7 @@ def jobs_list():
     out = [m for m in (job_meta(p.stem) for p in done) if m]
     with lock:
         if job is not None:
-            out.insert(0, {k: job[k] for k in ("id", "action", "label", "cmd", "start")} | {"running": True})
+            out.insert(0, {k: job[k] for k in ("id", "action", "label", "start", "step", "total")} | {"running": True})
     return out
 
 
@@ -178,6 +243,7 @@ def prefs():
         p.update(json.loads(PREFS.read_text()))
     except (OSError, ValueError):
         pass
+    p["tiles"] = DEFAULT_PREFS["tiles"] | p["tiles"]      # a card added after the file was written is on until switched off
     return p
 
 
@@ -196,7 +262,10 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def local(self):      # a page from somewhere else that resolves a name to 127.0.0.1 does not get in
-        return self.headers.get("Host", "").split(":")[0] in ("127.0.0.1", "localhost")
+        return MUT == "any-host" or self.headers.get("Host", "").split(":")[0] in ("127.0.0.1", "localhost")
+
+    def keyed(self):
+        return MUT == "no-token" or secrets.compare_digest(self.headers.get("X-Console-Token", ""), TOKEN)
 
     def do_GET(self):
         if not self.local():
@@ -205,11 +274,11 @@ class H(BaseHTTPRequestHandler):
         q = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
         if path == "/":
             return self.send(200, (HERE / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", TOKEN).encode(), "text/html")
-        if self.headers.get("X-Console-Token") != TOKEN:
+        if not self.keyed():
             return self.send(403, {"error": "falta la clave de la página"})
         if path == "/api/state":
             return self.send(200, {"git": git_state(), "budget": cached("budget", 120, budget), "backlog": backlog(), "jobs": jobs_list(),
-                                   "media": media(), "night": cached("night", 30, night), "root": str(ROOT)})
+                                   "media": media(), "night": cached("night", 30, night), "root": str(ROOT), "status": status()})
         if path == "/api/recipes":
             return self.send(200, {"recipes": recipes(), "actions": {k: v[0] for k, v in ACTIONS.items()}})
         if path == "/api/prefs":
@@ -229,31 +298,29 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/result":
             base = (MEDIA / "results").resolve()
             f = (base / q.get("dir", "") / q.get("file", "")).resolve()
-            if base not in f.parents or not f.is_file() or f.suffix not in (".txt", ".log"):
+            if (base not in f.parents and MUT != "any-path") or not f.is_file() or f.suffix not in (".txt", ".log"):
                 return self.send(404, {"error": "no existe"})
             raw = f.read_bytes()[:400000]
             return self.send(200, {"text": raw.decode("utf-16" if raw[:2] == b"\xff\xfe" else "utf-8", errors="replace")})
         self.send(404, {"error": "no existe"})
 
     def do_POST(self):
-        if not self.local() or self.headers.get("X-Console-Token") != TOKEN:
+        if not self.local() or not self.keyed():
             return self.send(403, {"error": "falta la clave de la página"})
         try:
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 65536)) or b"{}")
         except ValueError:
             return self.send(400, {"error": "JSON inválido"})
         if self.path == "/api/run":
-            return self.send(*start(str(body.get("action", ""))))
+            if "pipeline" in body:
+                return self.send(*start(pipeline=str(body["pipeline"])))
+            return self.send(*start(action=str(body.get("action", ""))))
         if self.path == "/api/stop":
-            with lock:
-                j = job
-            if j is None or j["id"] != body.get("id"):
-                return self.send(404, {"error": "esa tarea no está en marcha"})
-            os.killpg(j["proc"].pid, signal.SIGTERM)      # only what this server started
-            return self.send(200, {"stopped": j["id"]})
+            return self.send(*stop(body.get("id")))
         if self.path == "/api/prefs":
             p = prefs()
             p.update({k: v for k, v in body.items() if k in DEFAULT_PREFS and type(v) is type(DEFAULT_PREFS[k])})
+            p["pipelines"] = {str(k)[:60]: [str(x) for x in v][:20] for k, v in p["pipelines"].items() if isinstance(v, list)}
             STATE.mkdir(parents=True, exist_ok=True)
             PREFS.write_text(json.dumps(p, indent=1))
             return self.send(200, p)

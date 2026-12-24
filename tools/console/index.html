@@ -51,10 +51,12 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mu
   <section id="v-resumen" class="list" style="gap:var(--gap)">
     <header><h1>Resumen</h1><p class="sub">Leído del repositorio ahora; se refresca solo.</p></header>
     <div class="grid" id="tiles"></div>
+    <div class="card" id="t-inv"><h2>Invariantes de sotHyper</h2><p class="sub" id="inv-note" style="margin:0 0 10px"></p><div class="list" id="inv"></div><div class="list" id="meas" style="margin-top:14px"></div></div>
     <div class="card" id="t-budget"><h2>Presupuesto de líneas del kernel</h2><div class="grid" id="budget"></div></div>
   </section>
   <section id="v-acciones" class="list" style="gap:var(--gap)" hidden>
     <header><h1>Acciones</h1><p class="sub">Una tarea a la vez. Las fijadas aparecen primero; se eligen en Ajustes o con la estrella.</p></header>
+    <div class="card"><h2>Escaleras</h2><p class="sub" style="margin:0 0 10px">Varias acciones en orden; la primera que falla corta. Se editan en Ajustes.</p><div class="list" id="pipes"></div></div>
     <div class="card"><h2>Fijadas</h2><div class="row" id="pinned"></div></div>
     <div class="card"><h2>Todas las recetas</h2>
       <div class="row"><input type="search" id="rq" placeholder="Buscar entre las recetas de just" aria-label="Buscar receta" style="flex:1 1 260px"></div>
@@ -83,6 +85,9 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mu
       <div class="f" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mut)">Color de acento<div class="row" id="p-accent"></div></div>
     </div>
     <div class="card"><h2>Tarjetas del resumen</h2><div class="row" id="p-tiles"></div></div>
+    <div class="card"><h2>Escaleras</h2><p class="sub" style="margin:0 0 10px">Nombre y acciones separadas por comas: recetas de just o tidy, metal-iso, metal-rehearsal, kernel-novmx.</p>
+      <div class="list" id="p-pipes"></div>
+      <div class="row" style="margin-top:10px"><input type="text" id="pn" placeholder="Nombre" aria-label="Nombre de la escalera" style="flex:1 1 160px"><input type="text" id="pa" placeholder="tidy, test, …" aria-label="Acciones" class="mono" style="flex:3 1 280px"><button id="padd">Guardar escalera</button></div></div>
   </section>
 </main>
 </div>
@@ -97,7 +102,7 @@ const api = async (path, body) => {
 const fail = (e) => { $("err").textContent = "Error: " + e.message; $("err").hidden = false; setTimeout(() => $("err").hidden = true, 8000); };
 const VIEWS = [["resumen", "Resumen"], ["acciones", "Acciones"], ["backlog", "Lista de trabajo"], ["invitados", "Invitados"], ["ajustes", "Ajustes"]];
 const ACCENTS = ["#F2A33A", "#6CB6FF", "#5FD38D", "#D9A0F5", "#FF8A80"];
-const TILES = { git: "Repositorio", budget: "Presupuesto", jobs: "Última tarea", backlog: "Lista de trabajo" };
+const TILES = { git: "Repositorio", jobs: "Última tarea", backlog: "Lista de trabajo", invariants: "Invariantes", budget: "Presupuesto" };
 let prefs = {}, state = null, rec = { recipes: [], actions: {} }, view = location.hash.slice(1) || "resumen", watching = null, offset = 0, timer = null;
 let wflags = { AHCI: true, NET: true, DEBUG: false };
 
@@ -108,6 +113,8 @@ function applyPrefs() {
   $("p-accent").replaceChildren(...ACCENTS.map((c) => el("button", { className: "sw", title: c, ariaLabel: "Acento " + c, style: `background:${c};outline:${c === prefs.accent ? "2px solid var(--fg)" : "none"}`, onclick: () => save({ accent: c }) })),
     el("input", { type: "color", value: prefs.accent, ariaLabel: "Otro color", onchange: (e) => save({ accent: e.target.value }) }));
   $("p-tiles").replaceChildren(...Object.entries(TILES).map(([k, name]) => el("button", { textContent: (prefs.tiles[k] ? "✓ " : "") + name, ariaPressed: String(!!prefs.tiles[k]), onclick: () => save({ tiles: { ...prefs.tiles, [k]: !prefs.tiles[k] } }) })));
+  $("p-pipes").replaceChildren(...Object.entries(prefs.pipelines).map(([name, acts]) => el("div", { className: "row well" }, el("span", { textContent: name, style: "flex:0 0 180px;font-weight:600" }), el("span", { className: "mono mut", textContent: acts.join(" → "), style: "flex:1 1 240px;min-width:0" }),
+    el("button", { textContent: "Editar", onclick: () => { $("pn").value = name; $("pa").value = acts.join(", "); $("pa").focus(); } }), el("button", { textContent: "Borrar", onclick: () => { const p = { ...prefs.pipelines }; delete p[name]; save({ pipelines: p }); } }))));
   clearInterval(timer); timer = setInterval(refresh, prefs.refresh * 1000);
 }
 async function save(patch) { try { prefs = await api("/api/prefs", patch); applyPrefs(); render(); } catch (e) { fail(e); } }
@@ -117,7 +124,7 @@ function show(v) {
   $("nav").replaceChildren(...VIEWS.map(([id, name]) => el("button", { className: "nav", textContent: name, ariaCurrent: id === view ? "page" : "false", onclick: () => show(id) })));
 }
 const ago = (t) => { const s = Math.max(0, Date.now() / 1000 - t); return s < 90 ? Math.round(s) + " s" : s < 5400 ? Math.round(s / 60) + " min" : s < 172800 ? Math.round(s / 3600) + " h" : Math.round(s / 86400) + " d"; };
-const verdict = (j) => j.running ? ["en marcha", "warn"] : j.rc === 0 && !j.fail ? ["bien", "ok"] : ["falló (rc " + j.rc + ")", "bad"];
+const verdict = (j) => j.running ? [j.total > 1 ? "paso " + (j.step + 1) + " de " + j.total : "en marcha", "warn"] : j.stopped ? ["detenida", "warn"] : j.rc === 0 && !j.fail ? ["bien", "ok"] : ["falló (rc " + j.rc + ")", "bad"];
 const counts = (j) => [j.passed, j.ok ? j.ok + " OK" : "", j.fail ? j.fail + " FAIL" : "", j.skip ? j.skip + " SKIP (no es un OK)" : ""].filter(Boolean).join(" · ");
 const size = (b) => b > 2 ** 30 ? (b / 2 ** 30).toFixed(1) + " GiB" : (b / 2 ** 20).toFixed(0) + " MiB";
 
@@ -128,9 +135,11 @@ function runBtn(action, label, pri) {
     el("button", { textContent: pinned ? "★" : "☆", title: pinned ? "Quitar de fijadas" : "Fijar", ariaLabel: (pinned ? "Quitar de fijadas " : "Fijar ") + action, style: "padding:0 10px",
       onclick: () => save({ pinned: pinned ? prefs.pinned.filter((x) => x !== action) : [...prefs.pinned, action] }) }));
 }
-async function run(action) {
-  if (/night|push|clean|install|deploy/.test(action) && !confirm("«" + action + "» cambia cosas fuera de una comprobación. ¿Lanzarla?")) return;
-  try { const r = await api("/api/run", { action }); watching = r.id; offset = 0; $("out").textContent = ""; show("acciones"); await refresh(); poll(); } catch (e) { fail(e); }
+const risky = (a) => /night|push|clean|install|deploy/.test(a);
+async function run(action, pipeline) {
+  const names = pipeline ? prefs.pipelines[pipeline] : [action], bad = names.filter(risky);
+  if (bad.length && !confirm("«" + bad.join(", ") + "» cambia cosas fuera de una comprobación. ¿Lanzar?")) return;
+  try { const r = await api("/api/run", pipeline ? { pipeline } : { action }); watching = r.id; offset = 0; $("out").textContent = ""; show("acciones"); await refresh(); poll(); } catch (e) { fail(e); }
 }
 async function poll() {
   if (!watching) return;
@@ -158,6 +167,16 @@ function render() {
       ...Object.entries(by).map(([k, n]) => el("div", { className: "mut", textContent: n + " · " + k })))); }
   $("tiles").replaceChildren(...tiles);
   $("t-budget").hidden = !prefs.tiles.budget;
+  const st = state.status || {}, lv = { ok: "ok", bad: "bad", warn: "warn", mut: "mut" };
+  $("t-inv").hidden = !prefs.tiles.invariants || !st.invariantes;
+  $("inv-note").textContent = "Mantenido a mano en tools/console/status.json" + (st.fecha ? ", al " + st.fecha : "") + ". No se calcula solo.";
+  $("inv").replaceChildren(...(st.invariantes || []).map((v) => el("div", { className: "row well" }, el("span", { className: "tag " + (lv[v.nivel] || "mut"), textContent: v.estado, style: "flex:0 0 110px" }),
+    el("div", { style: "flex:1 1 300px;min-width:0" }, el("div", { textContent: v.n + " · " + v.nombre, style: "font-weight:500" }), el("div", { className: "mut", textContent: v.nota, style: "font-size:13px" })))));
+  const top = Math.max(1, ...(st.medidas || []).map((m) => m.ticks));
+  $("meas").replaceChildren(...(st.medidas || []).map((m) => el("div", {}, el("div", { className: "row", style: "justify-content:space-between" }, el("span", { textContent: m.nombre, style: "flex:1 1 240px;min-width:0" }), el("span", { className: "mono", textContent: m.ticks + " ticks" })),
+    el("div", { className: "bar", ariaHidden: "true" }, el("i", { style: `width:${Math.round(100 * m.ticks / top)}%;background:var(--${lv[m.nivel] || "mut"})` })))));
+  $("pipes").replaceChildren(...Object.entries(prefs.pipelines).map(([name, acts]) => el("div", { className: "row well" }, el("button", { className: "pri", textContent: name, disabled: !!(j && j.running), onclick: () => run(null, name) }),
+    el("span", { className: "mono mut", textContent: acts.join(" → "), style: "flex:1 1 260px;min-width:0" }))));
   $("budget").replaceChildren(...state.budget.map((b) => { const p = Math.round(100 * b.used / b.cap);
     return el("div", {}, el("div", { className: "row", style: "justify-content:space-between" }, el("span", { textContent: b.name, style: "min-width:0;flex:1 1 140px" }), el("span", { className: "mono " + (p >= 95 ? "warn" : "mut"), textContent: b.used + " / " + b.cap })),
       el("div", { className: "bar", ariaHidden: "true" }, el("i", { style: `width:${Math.min(p, 100)}%;background:var(--${p >= 95 ? "warn" : "blue"})` }))); }));
@@ -166,7 +185,8 @@ function render() {
   const q = $("rq").value.trim().toLowerCase();
   $("rlist").replaceChildren(...rec.recipes.filter((r) => !q || r.includes(q)).slice(0, 60).map((r) => runBtn(r, "just " + r)));
   $("hist").replaceChildren(...state.jobs.map((h) => el("div", { className: "row well" }, el("span", { className: "tag " + verdict(h)[1], textContent: verdict(h)[0], style: "flex:0 0 110px" }), el("span", { className: "mono", textContent: h.label, style: "flex:1 1 200px;min-width:0" }),
-    el("span", { className: "mut", textContent: [counts(h), "hace " + ago(h.start)].filter(Boolean).join(" · ") }), el("button", { textContent: "Ver salida", onclick: () => { watching = h.id; offset = 0; $("out").textContent = ""; poll(); } }))));
+    el("span", { className: "mut", textContent: [counts(h), "hace " + ago(h.start)].filter(Boolean).join(" · ") }), el("button", { textContent: "Ver salida", onclick: () => { watching = h.id; offset = 0; $("out").textContent = ""; poll(); } }),
+    ...(h.steps && h.total > 1 ? [el("div", { className: "mono mut", style: "flex:1 1 100%;font-size:13px", textContent: h.steps.map((x) => (x.rc === 0 ? "✓ " : "✗ ") + x.action + " (" + x.secs + " s)").join("   ") + (h.steps.length < h.total ? "   · sin correr: " + (h.total - h.steps.length) : "") })] : []))));
   if (!state.jobs.length) $("hist").textContent = "Vacío.";
   const estados = ["abiertos", "todos", ...new Set(state.backlog.map((b) => b.estado.split(" ")[0]).filter(Boolean))], areas = ["todas las áreas", ...new Set(state.backlog.map((b) => b.area).filter(Boolean))];
   const fill = (s, opts, val) => { if (s.options.length !== opts.length) s.replaceChildren(...opts.map((o) => el("option", { textContent: o }))); if (val) s.value = val; };
@@ -189,6 +209,9 @@ let lastKey = "";
 async function refresh() { try { const st = await api("/api/state"), key = JSON.stringify(st); state = st; if (key !== lastKey) { lastKey = key; render(); } } catch (e) { fail(e); } }
 $("rq").oninput = render; $("bf").onchange = () => save({ backlog_filter: $("bf").value }); $("ba").onchange = render;
 $("p-theme").onchange = (e) => save({ theme: e.target.value }); $("p-density").onchange = (e) => save({ density: e.target.value }); $("p-refresh").onchange = (e) => save({ refresh: Number(e.target.value) });
+$("padd").onclick = () => { const n = $("pn").value.trim(), a = $("pa").value.split(",").map((x) => x.trim()).filter(Boolean); if (!n || !a.length) return fail(new Error("falta el nombre o las acciones"));
+  const unknown = a.filter((x) => !rec.recipes.includes(x) && !rec.actions[x]); if (unknown.length) return fail(new Error("no existen: " + unknown.join(", ")));
+  save({ pipelines: { ...prefs.pipelines, [n]: a } }); $("pn").value = $("pa").value = ""; };
 $("stop").onclick = async () => { try { await api("/api/stop", { id: watching }); } catch (e) { fail(e); } };
 $("copy").onclick = () => navigator.clipboard.writeText($("wcmd").textContent).then(() => { $("copy").textContent = "Copiado"; setTimeout(() => $("copy").textContent = "Copiar el comando", 1500); });
 (async () => { try { [prefs, rec] = await Promise.all([api("/api/prefs"), api("/api/recipes")]); applyPrefs(); show(view); await refresh(); if (state.jobs[0] && state.jobs[0].running) { watching = state.jobs[0].id; poll(); } } catch (e) { fail(e); } })();

@@ -1115,7 +1115,7 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-repo-inventory test-repo-format test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
+    for t in test-repo-inventory test-repo-format test-console test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
@@ -2936,6 +2936,14 @@ night:
 # Prepara la rama y el arbol del turno y muestra la orden, sin lanzar la sesion.
 night-dry:
     bash tools/night/night-shift.sh --dry-run
+
+# La consola web: lo que rechaza (sin clave, otro Host, accion fuera de la lista, ruta fuera de results) y lo que lee; cuatro mutantes.
+test-console:
+    python3 tools/console/test_console.py
+    @for m in no-token any-host any-action any-path; do \
+        if MUT_CONSOLE=$m python3 tools/console/test_console.py >/dev/null 2>&1; then echo "[console] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[console] mutante $m detectado"; \
+    done
 
 # La consola web local: estado del repositorio, recetas, lista de trabajo e invitados (solo 127.0.0.1).
 console port="8765":
