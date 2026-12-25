@@ -8,6 +8,7 @@ es el kernel por defecto de sotOs desde que reemplazó a seL4.  Qué está hecho
 |---|---|
 | `docs/tcb-budget.md` | presupuesto de TCB (≤ 10000 líneas, opción C) y verificación por módulo |
 | `docs/threat-model.md` | qué puede medir el malware, respuestas y residuales |
+| `docs/vm-exits.md` | las salidas del invitado en Intel y en AMD, fila por fila: qué es igual, qué es decisión y qué no está explicado |
 | `spec/arena_spec.py` | spec ejecutable de untyped/retype/caps/epoch/kill-reap + fuzzer + mutaciones |
 | `spec/BklIpi.tla` | protocolo BKL / IPI / ack (regla I6), con defectos que **deben** fallar |
 | `core/` | el kernel (hoy: arenas, capacidades con derivación/revocación, sleepers, run queue, kill/reap con mailboxes); sin malloc ni recursión; compilable hosted |

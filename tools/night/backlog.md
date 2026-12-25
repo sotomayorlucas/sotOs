@@ -46,7 +46,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-002 · Tabla de paridad Intel/AMD de las salidas del invitado
 - área: sothyper
-- estado: todo
+- estado: done
 - riesgo: bajo
 - evidencia: `vmx_vm.c` (636 líneas) y `svm_vm.c` (594) atienden las salidas por separado;
   no hay documento ni prueba que diga que cubren lo mismo.
@@ -56,6 +56,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   diferencias sin explicar se añaden a esta lista como `proposed`.
 - hecho cuando: el documento existe, cada fila cita archivo y línea, `just tidy` y
   `just repo-check` pasan.
+- hecho el 2026-12-24: `sotkernel/docs/vm-exits.md`, 25 filas: 7 iguales, 6 con una decisión
+  escrita, 12 con algo sin explicar. Es lectura del código: el lado de AMD no se ejecutó
+  (H-007). Las sin explicar son H-021 a H-025, más H-015 que ya estaba.
 
 ### H-003 · `run_windows.sh` apunta a la carpeta personal de otra máquina
 - área: sothyper
@@ -213,9 +216,6 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   (1900 trampas iguales, costo por instrucción bajo `SOTK_GUEST_HIDE_MAX`) con los tres
   mutantes detectados, y desaparece el `SKIP` de «single-step (I2) is not implemented on AMD».
 
-## Kernel
-
-
 ### H-015 · `rdtsc; cpuid; rdtsc` se ve cuando la salida es fría: falta AMD y falta el metal
 - área: sothyper
 - estado: needs-human
@@ -287,6 +287,75 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - objetivo: lectura en dos bytes con «latch», y cero cuando el plazo ya pasó.
 - hecho cuando: `just test-vmm-pic-pit` cubre la lectura bajo-alto con un mutante detectado;
   `just test-sotkernel-boot` sin cambios de resultado.
+
+### H-021 · En Intel un NMI del host entra al invitado
+- área: sothyper
+- estado: proposed
+- riesgo: medio
+- evidencia: `vmx_vm.c:132` pide solo los bits 0 y 6 del control de pin; sin el bit 3 («NMI
+  exiting») el procesador entrega el NMI por el vector 2 del invitado. SVM lo intercepta
+  (`svm_vm.c:127`, `I1_NMI`) y lo toma el host. `sotkernel/docs/vm-exits.md`, fila «NMI del host».
+- ojo: con el bit puesto el motivo 0 pasa a cubrir excepción **y** NMI, y el `case 0` de hoy
+  avanza `rip` creyendo que es un `INT3`; hay que mirar el tipo en la información de la
+  interrupción. Y el host tiene que tomar el NMI él mismo después de la salida.
+- hecho cuando: el control lleva el bit 3; un NMI termina la corrida con `SOT_VMEXIT_INTR` sin
+  tocar `rip`; `just test-sotkernel-boot` sin cambios de resultado; y, si se puede armar, una
+  etapa que inyecta un NMI desde el monitor de QEMU mientras corre el invitado, con su mutante.
+
+### H-022 · En Intel MONITOR y MWAIT corren en el invitado aunque CPUID dice que no existen
+- área: sothyper
+- estado: proposed
+- riesgo: bajo
+- evidencia: `vmx_vm.c:705` tiene `case 36` y `case 39` que inyectan `#UD`, pero `proc_base`
+  (`vmx_vm.c:134`) no lleva los bits 10 ni 29, así que esas salidas nunca llegan. `vm_cpu.c:50`
+  esconde el bit MONITOR de CPUID. En AMD sí salen y dan `#UD` (`svm_vm.c:129`). Es una forma
+  de ver que el procesador no es el que CPUID describe (invariante 1), y en hardware real un
+  MWAIT del invitado duerme la CPU de verdad.
+- hecho cuando: una etapa de `qemu_test.sh` con un invitado que ejecuta MONITOR y comprueba
+  que recibe `#UD`, y el mutante sin los dos bits detectado; `just test-sotkernel-boot` sin
+  otros cambios; compila sin `SOT_VMX`.
+
+### H-023 · En Intel hay instrucciones del invitado que lo acaban en vez de darle una excepción
+- área: sothyper
+- estado: proposed
+- riesgo: medio
+- evidencia: caen en `default` (`vmx_vm.c:762`, `SOT_VMEXIT_ERROR`): INVEPT (motivo 50) e
+  INVVPID (53), que faltan en la lista de `#UD` de `vmx_vm.c:704`; una escritura en CR4 con el
+  bit 13 (motivo 28, por la máscara de `vmx_vm.c:173`), donde un procesador sin VMX da `#GP`;
+  y un cambio de tarea por hardware (motivo 9), que AMD ejecuta sin salida. Un invitado puede
+  acabarse a sí mismo con una instrucción, y esa diferencia con una máquina real se ve.
+- objetivo: `#UD` para 50 y 53; `#GP` para la escritura de CR4.VMXE; el cambio de tarea se
+  decide aparte (emularlo es mucho código: quizá solo decirlo en el mensaje del monitor).
+- hecho cuando: una etapa con un invitado que ejecuta INVEPT y otra que escribe CR4 con el bit
+  13, las dos comprobando la excepción, con un mutante cada una; `just test-sotkernel-boot`.
+
+### H-024 · En AMD corren instrucciones que CPUID esconde, y un OUTS con prefijo puede leer de otro segmento
+- área: sothyper
+- estado: proposed
+- riesgo: medio
+- depende de: H-007 (no hay máquina AMD donde ejecutarlo).
+- evidencia, leída y no ejecutada: `svm_vm.c:127`–`129` no intercepta RDTSCP ni INVLPGA; RDTSCP
+  está escondido en CPUID (`vm_cpu.c:83`) y en Intel da `#UD`. Para un OUTS, sin la ayuda de
+  decodificación el segmento se supone DS (`svm_vm.c:555`), así que un prefijo de segmento se
+  ignora.
+- hecho cuando: en una máquina AMD, una etapa con un invitado que ejecuta RDTSCP e INVLPGA y
+  recibe `#UD`; el caso de OUTS, arreglado o descartado por escrito.
+
+### H-025 · Asimetrías menores entre VMX y SVM que hoy no ve el invitado
+- área: sothyper
+- estado: proposed
+- riesgo: bajo
+- evidencia: `sotkernel/docs/vm-exits.md`. (a) `case 54` de `vmx_vm.c:697` no se alcanza: la
+  salida por WBINVD no se pide. (b) El plazo ya vencido solo se comprueba antes de entrar
+  dentro de `if (vm.pt)` (`vmx_vm.c:536`); SVM lo comprueba siempre. (c) `qual` de
+  `SOT_VMEXIT_ERROR` es el motivo de VMX en un lado y el código de SVM en el otro, y
+  `abi.h:241` describe solo el primero. (d) VMX hace VMXON en una sola CPU (`vmx_vm.c:121`);
+  SVM sigue a la VM si cambia de CPU (`svm_vm.c:409`). Esto último hay que resolverlo antes de
+  que K-003 mueva hilos entre CPUs.
+- hecho cuando: cada letra arreglada o descartada por escrito en `vm-exits.md`;
+  `just test-sotkernel-boot` sin cambios de resultado.
+
+## Kernel
 
 ### K-001 · `SYS_SLEEP` suma los ticks sin comprobar desborde
 - área: kernel

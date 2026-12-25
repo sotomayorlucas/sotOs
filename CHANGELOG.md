@@ -11,6 +11,9 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotHyper · `sotkernel/docs/vm-exits.md`, the guest's exits on Intel and on AMD, row by row.** A reading of the code, not a
+  measurement (the AMD side cannot run here). 25 rows: 7 the same, 6 a written decision, 12 with something unexplained, which are
+  now backlog items H-021 to H-025.
 - **sotFS · the block audit tells orphans a WAL record names from orphans nobody names.** `sotfs_blk_audit_name` and
   `sotfs_blk_audit_split`, pure and host-tested (`just test-blkdev-unit`, a second mutant). Not called at boot yet, and nothing is freed.
 - **Shared mappings, step M1 · the page cache as a pure table.** `include/lucas/page_cache.h`: (session, inode, page) to a frame
