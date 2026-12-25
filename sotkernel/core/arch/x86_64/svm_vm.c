@@ -124,9 +124,16 @@ vm_up(void)
 	}
 	c = vm.vmcb;
 	V32(c, C_ICPT_EXC) = 0;							/* the guest handles its own exceptions (INT3 only when a run asks) */
-	V32(c, C_ICPT_MISC1) = I1_INTR | I1_NMI | I1_CPUID | I1_INVD | I1_HLT | I1_IOIO | I1_MSR | I1_SHUTDOWN;
+#ifdef MUT_SVM_HIDDEN_INSN_RUNS
+#define HIDDEN1	0
+#define HIDDEN2	0
+#else
+#define HIDDEN1	I1_INVLPGA							/* SVM's own, and SVM is hidden */
+#define HIDDEN2	I2_RDTSCP							/* CPUID 0x80000001:EDX bit 27 is hidden (vm_cpu.c) */
+#endif
+	V32(c, C_ICPT_MISC1) = I1_INTR | I1_NMI | I1_CPUID | I1_INVD | I1_HLT | I1_IOIO | I1_MSR | I1_SHUTDOWN | HIDDEN1;
 	V32(c, C_ICPT_MISC2) = I2_VMRUN | I2_VMMCALL | I2_VMLOAD | I2_VMSAVE | I2_STGI | I2_CLGI | I2_SKINIT | I2_WBINVD |
-	    I2_MONITOR | I2_MWAIT | I2_XSETBV;					/* not on this CPU, as far as the guest knows: #UD */
+	    I2_MONITOR | I2_MWAIT | I2_XSETBV | HIDDEN2;				/* not on this CPU, as far as the guest knows: #UD */
 	V64(c, C_IOPM) = v2p(vm.iopm);
 	V64(c, C_MSRPM) = v2p(vm.msrpm);
 	V64(c, C_TSC_OFFSET) = 0;
@@ -534,7 +541,8 @@ vm_run(uint64_t uptr)
 			continue;
 		case SVM_EXIT_VMRUN: case SVM_EXIT_VMMCALL: case SVM_EXIT_VMMCALL + 1: case SVM_EXIT_VMMCALL + 2: case SVM_EXIT_VMMCALL + 3:
 		case SVM_EXIT_VMMCALL + 4: case SVM_EXIT_SKINIT: case SVM_EXIT_MONITOR: case SVM_EXIT_MWAIT: case SVM_EXIT_XSETBV:
-			inject_exc(6, 0);				/* VMRUN, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, MONITOR, MWAIT, XSETBV */
+		case SVM_EXIT_INVLPGA: case SVM_EXIT_RDTSCP:
+			inject_exc(6, 0);				/* VMRUN, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, MONITOR, MWAIT, XSETBV, INVLPGA, RDTSCP */
 			cpu_exits++;
 			continue;
 		case SVM_EXIT_IOIO: {

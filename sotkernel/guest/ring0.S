@@ -72,6 +72,15 @@ start32:
 	xor	%ecx, %ecx
 	.byte	0x0F, 0x01, 0xC9		/* mwait */
 2:	call	verdict
+	/* RDTSCP: CPUID 0x80000001:EDX bit 27 is hidden, so: #UD.  INVLPGA is SVM's, and SVM is hidden (on Intel it never existed): #UD */
+	TRY(s_rdtscp, 2f)
+	.byte	0x0F, 0x01, 0xF9		/* rdtscp */
+2:	call	verdict
+	TRY(s_invlpga, 2f)
+	mov	$VARS, %eax
+	xor	%ecx, %ecx
+	.byte	0x0F, 0x01, 0xDF		/* invlpga */
+2:	call	verdict
 #endif
 
 #ifdef WITH_VMX_INSNS
@@ -187,6 +196,8 @@ stray:
 s_hello:	.asciz	"ring0: a guest in ring 0, protected mode\n"
 s_monitor:	.asciz	"ring0: MONITOR"
 s_mwait:	.asciz	"ring0: MWAIT"
+s_rdtscp:	.asciz	"ring0: RDTSCP"
+s_invlpga:	.asciz	"ring0: INVLPGA"
 s_invept:	.asciz	"ring0: INVEPT"
 s_invvpid:	.asciz	"ring0: INVVPID"
 s_cr4:		.asciz	"ring0: CR4.VMXE written"

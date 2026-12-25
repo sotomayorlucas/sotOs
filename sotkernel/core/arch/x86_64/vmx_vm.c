@@ -152,7 +152,12 @@ vm_up(void)
 #endif
 	vm.proc_base = ctl(0x48E, 0x482, (1u << 3) | (1u << 7) | (1u << 21) | (1u << 24) | (1u << 28) | (1u << 31) | MONITOR_EXITS);	/* TSC offset, HLT, TPR shadow (CR8 without exits), all I/O, MSR bitmap, secondary */
 	vmwrite(F_PROC, vm.proc_base);
-	vmwrite(F_PROC2, ctl(0x48B, 0x48B, (1u << 1) | (1u << 7)));				/* EPT, unrestricted guest */
+#ifdef MUT_VMX_RDTSCP_RUNS
+#define RDTSCP_RUNS	(1u << 3)	/* the defect: the instruction CPUID hides is enabled for the guest */
+#else
+#define RDTSCP_RUNS	0		/* without "enable RDTSCP" the processor gives the guest #UD by itself */
+#endif
+	vmwrite(F_PROC2, ctl(0x48B, 0x48B, (1u << 1) | (1u << 7) | RDTSCP_RUNS));		/* EPT, unrestricted guest */
 	vmwrite(F_EXIT_CTL, ctl(0x48F, 0x483, (1u << 9) | (1u << 20) | (1u << 21)));	/* 64-bit host, save and load EFER */
 	vm.entry_base = ctl(0x490, 0x484, 1u << 15);						/* load EFER; bit 9 (64-bit guest) follows the guest's EFER */
 	if (vmx_ctl_bad)

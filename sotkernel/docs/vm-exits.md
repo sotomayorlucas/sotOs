@@ -51,12 +51,12 @@ Cómo leer la última columna:
 | RDMSR, WRMSR | `vm_rdmsr` / `vm_wrmsr`; lo que no se ofrece, `#GP` (`vmx_vm.c:658`, `vmx_vm.c:674`) | lo mismo, y EFER aparte, con SVME escondido (`svm_vm.c:500`, `svm_vm.c:332`) | nada (`exits_cpu`) | **decisión**: VMRUN exige SVME en el EFER real (`svm_vm.c:9`) |
 | HLT | avanza y devuelve (`vmx_vm.c:693`) | igual (`svm_vm.c:525`) | `SOT_VMEXIT_HLT`, `rip` ya pasado | igual |
 | INVD, WBINVD | INVD sale (motivo 13) y el kernel hace `wbinvd`; WBINVD no sale: corre en el invitado | las dos salen y el kernel hace `wbinvd` (`svm_vm.c:529`) | nada (`exits_cpu`) | **decisión** (H-025, 2026-12-24): el efecto es el mismo en los dos, vaciar las cachés; en AMD cuesta además una salida. El `case 54` que no se alcanzaba se quitó. Interceptarlo en Intel no añade nada, y quitar la intercepción en AMD no se puede ejecutar aquí (H-007) |
-| Instrucciones de la extensión | VMCALL y las de VMX, motivos 18 a 27, más INVEPT (50) e INVVPID (53) → `#UD` (`vmx_vm.c`) | VMRUN, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI, SKINIT → `#UD` (`svm_vm.c:535`). INVLPGA no se intercepta: corre | nada | **igual** desde H-023 (etapa del invitado de anillo 0, mutante `MUT_VMX_INVEPT_ENDS`); INVLPGA · H-024 |
+| Instrucciones de la extensión | VMCALL y las de VMX, motivos 18 a 27, más INVEPT (50) e INVVPID (53) → `#UD` (`vmx_vm.c`) | VMRUN, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI, SKINIT → `#UD` (`svm_vm.c:535`). INVLPGA se intercepta (`I1_INVLPGA`) → `#UD`, sin ejecutar | nada | **igual** desde H-023 (etapa del invitado de anillo 0, mutante `MUT_VMX_INVEPT_ENDS`); INVLPGA desde H-024, sin ejecutar en AMD |
 | MONITOR, MWAIT | salen (motivos 36 y 39) → `#UD` (`vmx_vm.c`) | salen → `#UD` (`svm_vm.c:536`) | nada | iguales desde H-022; en Intel lo comprueba la etapa del invitado de anillo 0 (`guest/ring0.S`), con el mutante `MUT_VMX_NO_MONITOR_EXIT` |
 | XSETBV | motivo 55 → `#UD` (`vmx_vm.c:705`) | `SVM_EXIT_XSETBV` → `#UD` (`svm_vm.c:536`) | nada | igual |
-| RDTSCP | sin el control que lo habilita, el procesador da `#UD`, como dice CPUID (`vm_cpu.c:83`) | no se intercepta: **corre**, aunque CPUID dice que no existe | nada | **sin explicar** · H-024 |
+| RDTSCP | sin el control que lo habilita, el procesador da `#UD`, como dice CPUID (`vm_cpu.c:83`); la etapa del invitado de anillo 0 lo comprueba (mutante `MUT_VMX_RDTSCP_RUNS`) | se intercepta (`I2_RDTSCP`) → `#UD` (`svm_vm.c`) | nada | **igual** desde H-024, **en AMD sin ejecutar** (H-007): compila, y su etapa está escrita |
 | E/S por puerto (IN, OUT) | motivo 30 (`vmx_vm.c:709`); la longitud sale del VMCS | `SVM_EXIT_IOIO` (`svm_vm.c:540`); la longitud, de `EXITINFO2 − rip` | `SOT_VMEXIT_IO`: `io_port`, `io_size`, `io_in`, `io_value`, y el estado para decodificar | igual |
-| E/S de cadenas (INS, OUTS) | la dirección lineal la da el procesador (`vmx_vm.c:727`) | se calcula: base del segmento más `rsi`/`rdi`; el segmento de un OUTS sale de la ayuda de decodificación, **y sin ella se supone DS** (`svm_vm.c:555`) | además `io_str`, `io_addr`, `io_count` | igual salvo un OUTS con prefijo de segmento en una CPU sin esa ayuda: **sin explicar** · H-024 |
+| E/S de cadenas (INS, OUTS) | la dirección lineal la da el procesador (`vmx_vm.c:727`) | se calcula: base del segmento más `rsi`/`rdi`; el segmento de un OUTS sale de la ayuda de decodificación, **y sin ella se supone DS** (`svm_vm.c:555`) | además `io_str`, `io_addr`, `io_count` | **decisión** (H-024, 2026-12-24) para el OUTS con prefijo de segmento sin la ayuda de decodificación: se deja. Solo se da en una CPU AMD anterior a 2011 o anidado bajo un hipervisor que no pase esa ayuda; el invitado tendría que hacer un OUTS con prefijo FS o GS hacia un puerto emulado, que ningún sistema previsto hace; y lo que sale mal es el dato que recibe el dispositivo, leído de DS: no se toca memoria fuera de la del invitado, porque el monitor traduce y valida la dirección igual. Arreglarlo pide que el monitor decodifique el prefijo y un bit nuevo en `io_str` (cambio de ABI), sin poder ejecutarlo. El resto, **igual** |
 | Memoria que nada mapea | motivo 48 sin permisos en la entrada (`vmx_vm.c:732`); `qual` es la cualificación entera; `instr_len` del VMCS | `SVM_EXIT_NPF` con la entrada ausente (`svm_vm.c:567`); `qual` es 1, 2 o 4 (lectura, escritura, búsqueda); `instr_len` = 0 | `SOT_VMEXIT_EPT`: `gpa`, `qual` (bit 1: escritura), estado completo | **decisión**: SVM no da la longitud y el monitor decodifica igual (`svm_vm.c:4`, `vmm_mmio.c:328`) |
 | Acceso que `SOT_OBJ_VM_PROT` prohíbe | motivo 48 con permisos (`vmx_vm.c:736`); da la dirección lineal; **el tiempo de la salida se esconde del reloj del invitado** (`vmx_vm.c:740`) | `SVM_EXIT_NPF` con la entrada presente (`svm_vm.c:568`); sin dirección lineal; el tiempo **no** se esconde | `SOT_VMEXIT_EPT_PERM`: `gpa`, `qual` (bits 0 a 2), `gla` y `gla_valid` | **decisión**: `abi.h:274` (la dirección) y `svm_vm.c:361` (el tiempo) |
 | Paso único (`step`) | bandera de trampa del monitor, motivo 37 (`vmx_vm.c:746`); una instrucción que el kernel emuló cuenta como el paso (`vmx_vm.c:749`) | la corrida se rechaza antes de entrar, `-SOT_ENOSYS` (`svm_vm.c:358`) | `SOT_VMEXIT_STEP` en Intel; el error en AMD | **decisión** (`svm_vm.c:359`); es H-014 |
@@ -86,9 +86,11 @@ Cómo leer la última columna:
 
 ## Resumen
 
-De 25 filas: 7 iguales, 6 donde la única diferencia es una decisión escrita, y 12 con algo sin
-explicar (dos de ellas son el reloj, H-015, que ya estaba en la lista). Las sin explicar,
-agrupadas por lo que habría que hacer:
+De 25 filas, al 2026-12-24: 12 iguales, 11 donde la diferencia es una decisión escrita, y 2 sin
+explicar, que son las dos del reloj (H-015). Cuando se escribió la tabla eran 7, 6 y 12: H-021 a
+H-025 cerraron diez. De las 12 iguales, dos (RDTSCP e INVLPGA) lo son por código de AMD escrito
+ese día y **nunca ejecutado**; todo el lado de AMD de esta tabla está leído, no corrido (H-007).
+Los ítems, agrupados por lo que había que hacer:
 
 | Ítem | Qué | Se puede probar aquí |
 |---|---|---|
@@ -96,7 +98,7 @@ agrupadas por lo que habría que hacer:
 | H-021 | un NMI del host entraba al invitado en Intel | **hecho** (2026-12-24), anidado |
 | H-022 | MONITOR y MWAIT corrían en el invitado en Intel | **hecho** (2026-12-24), anidado |
 | H-023 | INVEPT, INVVPID y CR4.VMXE acababan al invitado en Intel; el cambio de tarea lo sigue acabando, por decisión | **hecho** (2026-12-24), anidado |
-| H-024 | RDTSCP, INVLPGA y OUTS con prefijo en AMD | no: hace falta la máquina (H-007) |
+| H-024 | RDTSCP, INVLPGA y OUTS con prefijo en AMD | escrito y compilado (2026-12-24); **sin ejecutar**: hace falta la máquina (H-007) |
 | H-025 | menores sin efecto en el invitado: `case 54` muerto, plazo sin temporizador, `qual` de error, VMX en otra CPU | **hecho** (2026-12-24): dos arregladas con su etapa, dos decididas por escrito |
 
 Lo que esta tabla no cubre, porque no se leyó a fondo: los registros de depuración, `#MC`,

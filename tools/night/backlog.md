@@ -431,7 +431,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-024 · En AMD corren instrucciones que CPUID esconde, y un OUTS con prefijo puede leer de otro segmento
 - área: sothyper
-- estado: proposed
+- estado: needs-human
 - riesgo: medio
 - depende de: H-007 (no hay máquina AMD donde ejecutarlo).
 - evidencia, leída y no ejecutada: `svm_vm.c:127`–`129` no intercepta RDTSCP ni INVLPGA; RDTSCP
@@ -440,6 +440,22 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   ignora.
 - hecho cuando: en una máquina AMD, una etapa con un invitado que ejecuta RDTSCP e INVLPGA y
   recibe `#UD`; el caso de OUTS, arreglado o descartado por escrito.
+- escrito el 2026-12-24 (aceptado por Lucas ese día), **sin ejecutar en AMD**: `svm_vm.c`
+  intercepta RDTSCP (`I2_RDTSCP`) e INVLPGA (`I1_INVLPGA`) y las dos salidas inyectan `#UD`.
+  Los números (bit 7 de la segunda palabra de intercepciones, bit 26 de la primera, códigos
+  0x87 y 0x7A) salen del manual de AMD de memoria; los dos códigos de salida coinciden con
+  `/usr/include/x86_64-linux-gnu/asm/svm.h`, los dos bits de intercepción no tienen con qué
+  contrastarse en esta máquina. Compila en cada kernel de `just test-sotkernel-boot`.
+- la etapa está escrita en el bloque de AMD de `qemu_test.sh` (el invitado de anillo 0 de
+  H-022, que ahora ejecuta también RDTSCP e INVLPGA, y el mutante `MUT_SVM_HIDDEN_INSN_RUNS`),
+  y **nunca ha corrido**. En Intel el mismo invitado da `#UD` para las dos (dos etapas más:
+  la comprobación y el mutante `MUT_VMX_RDTSCP_RUNS`), lo que prueba el invitado y no el
+  código de AMD.
+- el OUTS con prefijo de segmento: **descartado por escrito** en `vm-exits.md`, con el motivo
+  y lo que costaría arreglarlo. Es una decisión mía sobre un caso que no puedo ejecutar: si no
+  convence, vuelve a abrirse.
+- falta: una máquina AMD con SVM anidado (H-007) y `just test-sotkernel-boot` en ella. Hasta
+  entonces esto es «compila, sin ejecutar».
 
 ### H-025 · Asimetrías menores entre VMX y SVM que hoy no ve el invitado
 - área: sothyper

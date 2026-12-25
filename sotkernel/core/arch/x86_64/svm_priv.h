@@ -52,6 +52,7 @@
 #define I1_CPUID		(1u << 18)
 #define I1_INVD			(1u << 22)
 #define I1_HLT			(1u << 24)
+#define I1_INVLPGA		(1u << 26)
 #define I1_IOIO			(1u << 27)
 #define I1_MSR			(1u << 28)
 #define I1_SHUTDOWN		(1u << 31)
@@ -63,6 +64,7 @@
 #define I2_STGI			(1u << 4)
 #define I2_CLGI			(1u << 5)
 #define I2_SKINIT		(1u << 6)
+#define I2_RDTSCP		(1u << 7)
 #define I2_WBINVD		(1u << 9)
 #define I2_MONITOR		(1u << 10)
 #define I2_MWAIT		(1u << 11)
@@ -76,12 +78,14 @@
 #define SVM_EXIT_CPUID		0x072
 #define SVM_EXIT_INVD		0x076
 #define SVM_EXIT_HLT		0x078
+#define SVM_EXIT_INVLPGA	0x07A
 #define SVM_EXIT_IOIO		0x07B
 #define SVM_EXIT_MSR		0x07C
 #define SVM_EXIT_SHUTDOWN	0x07F
 #define SVM_EXIT_VMRUN		0x080
 #define SVM_EXIT_VMMCALL	0x081
 #define SVM_EXIT_SKINIT		0x086
+#define SVM_EXIT_RDTSCP		0x087
 #define SVM_EXIT_WBINVD		0x089
 #define SVM_EXIT_MONITOR	0x08A
 #define SVM_EXIT_MWAIT		0x08B

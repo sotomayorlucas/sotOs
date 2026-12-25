@@ -11,6 +11,9 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotHyper · on AMD, RDTSCP and INVLPGA are intercepted and give the guest `#UD` — written, compiled, never run.** CPUID hides both
+  from the guest and the SVM module let them run. There is no AMD machine here (H-007): the stage is in `qemu_test.sh`'s AMD block and
+  has never executed. On Intel the same ring-0 guest gets `#UD` for both (two more stages), which tests the guest, not the AMD code.
 - **sotHyper · `sotkernel/docs/vm-exits.md`, the guest's exits on Intel and on AMD, row by row.** A reading of the code, not a
   measurement (the AMD side cannot run here). 25 rows: 7 the same, 6 a written decision, 12 with something unexplained, which are
   now backlog items H-021 to H-025.

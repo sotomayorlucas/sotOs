@@ -174,6 +174,8 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
     out=$(ring0_boot /tmp/sotk-vmk0.elf); RC=$?
     expect "VMX module: a ring-0 guest gets #UD for MONITOR and MWAIT, which CPUID says are not there" 33 "$out" \
         "ring0: MONITOR -> #UD" "ring0: MWAIT -> #UD" "ring0: done" "vmm: the guest asked for a reset: done"
+    expect "VMX module: a ring-0 guest gets #UD for RDTSCP, which CPUID says is not there, and for INVLPGA, which is SVM's" 33 "$out" \
+        "ring0: RDTSCP -> #UD" "ring0: INVLPGA -> #UD" "ring0: done"
     expect "VMX module: a ring-0 guest gets #UD for INVEPT and INVVPID and #GP for setting CR4.VMXE, as on a processor without VMX" 33 "$out" \
         "ring0: INVEPT -> #UD" "ring0: INVVPID -> #UD" "ring0: CR4.VMXE written -> #GP" "ring0: CR4.VMXE reads back clear" "ring0: done"
     SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DMUT_VMX_NO_MONITOR_EXIT >/dev/null || fail=1
@@ -182,6 +184,13 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         echo "OK   · broken VMX module (MUT_VMX_NO_MONITOR_EXIT): MONITOR and MWAIT run in the guest: caught"
     else
         echo "FAIL · broken VMX module (MUT_VMX_NO_MONITOR_EXIT): not caught"; fail=1
+    fi
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DMUT_VMX_RDTSCP_RUNS >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmk0m.elf)
+    if echo "$out" | grep -qa "ring0: RDTSCP -> ran"; then
+        echo "OK   · broken VMX module (MUT_VMX_RDTSCP_RUNS): RDTSCP runs in the guest: caught"
+    else
+        echo "FAIL · broken VMX module (MUT_VMX_RDTSCP_RUNS): not caught"; fail=1
     fi
     SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DMUT_VMX_INVEPT_ENDS >/dev/null || fail=1
     out=$(ring0_boot /tmp/sotk-vmk0m.elf)
@@ -440,6 +449,24 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_amd/parameters/nested 2>
         echo "OK   · broken SVM root (MUT_VMX_NO_TSC) shows the exit's whole cost to the guest ($hid of $raw ticks): caught"
     else
         echo "FAIL · broken SVM root (MUT_VMX_NO_TSC): not caught (as it is: ${raw:-?}, hidden: ${hid:-?})"; fail=1
+    fi
+    # ---- the ring-0 guest (guest/ring0.S) on the SVM module: the same claims as on Intel, by other means.  RDTSCP and INVLPGA run on
+    # this processor unless they are intercepted (H-024: they were not); INVEPT, INVVPID and CR4.VMXE are not AMD's, so the
+    # processor itself refuses them.  NEVER RUN: written on an Intel machine (H-007).  If the first run on AMD fails here, suspect
+    # this stage as much as the module.
+    { bash build_ring0.sh /tmp/sotk-ring0.bin -DWITH_VMX_INSNS && BIOS=/tmp/sotk-ring0.bin RAM_MIB=16 bash build_vmm.sh - /tmp/sotk-vmm-r0.elf; } >/dev/null || fail=1
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-svk0.elf >/dev/null || fail=1
+    out=$(boot /tmp/sotk-svk0.elf -initrd /tmp/sotk-vmm-r0.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
+    expect "SVM module: a ring-0 guest gets #UD for MONITOR, MWAIT, RDTSCP and INVLPGA, which CPUID says are not there" 33 "$out" \
+        "ring0: MONITOR -> #UD" "ring0: MWAIT -> #UD" "ring0: RDTSCP -> #UD" "ring0: INVLPGA -> #UD" "ring0: done"
+    expect "SVM module: a ring-0 guest gets #UD for INVEPT and INVVPID and #GP for setting CR4 bit 13, as on Intel" 33 "$out" \
+        "ring0: INVEPT -> #UD" "ring0: INVVPID -> #UD" "ring0: CR4.VMXE written -> #GP" "ring0: CR4.VMXE reads back clear"
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-svk0m.elf -DMUT_SVM_HIDDEN_INSN_RUNS >/dev/null || fail=1
+    out=$(boot /tmp/sotk-svk0m.elf -initrd /tmp/sotk-vmm-r0.elf -enable-kvm -cpu host -smp 1 -m 1024)
+    if echo "$out" | grep -qa "ring0: RDTSCP -> ran" && echo "$out" | grep -qa "ring0: INVLPGA -> ran"; then
+        echo "OK   · broken SVM module (MUT_SVM_HIDDEN_INSN_RUNS): RDTSCP and INVLPGA run in the guest: caught"
+    else
+        echo "FAIL · broken SVM module (MUT_SVM_HIDDEN_INSN_RUNS): not caught"; fail=1
     fi
     # ---- a real Linux on the SVM module: the same VMM, the same bzImage (LINUX_BZIMAGE).  On AMD Linux calibrates the TSC against the
     # PIT, HPET and PM timer (there is no CPUID leaf 0x15 for it): the VMM's machine is a PC with both, which is what this stage needs.
