@@ -373,7 +373,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-023 · En Intel hay instrucciones del invitado que lo acaban en vez de darle una excepción
 - área: sothyper
-- estado: proposed
+- estado: done
 - riesgo: medio
 - evidencia: caen en `default` (`vmx_vm.c:762`, `SOT_VMEXIT_ERROR`): INVEPT (motivo 50) e
   INVVPID (53), que faltan en la lista de `#UD` de `vmx_vm.c:704`; una escritura en CR4 con el
@@ -384,6 +384,18 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   decide aparte (emularlo es mucho código: quizá solo decirlo en el mensaje del monitor).
 - hecho cuando: una etapa con un invitado que ejecuta INVEPT y otra que escribe CR4 con el bit
   13, las dos comprobando la excepción, con un mutante cada una; `just test-sotkernel-boot`.
+- hecho el 2026-12-24 (aceptado por Lucas ese día): los motivos 50 y 53 entran en la lista de
+  `#UD`; el motivo 28 (solo sale una escritura en CR4 que pone VMXE) inyecta `#GP` y CR4 no se
+  escribe. Antes: «the VMX module gave up, reason 6 qualification 0x32» en el primer INVEPT.
+  Después, con el invitado de anillo 0 de H-022: «INVEPT -> #UD», «INVVPID -> #UD», «CR4.VMXE
+  written -> #GP», «CR4.VMXE reads back clear». Cuatro etapas más en `just test-sotkernel-boot`:
+  la comprobación, los mutantes `MUT_VMX_INVEPT_ENDS` y `MUT_VMX_CR4_ENDS`, y la del cambio de
+  tarea.
+- el cambio de tarea por hardware: **no se emula** (decisión escrita en `vm-exits.md`). Sigue
+  acabando al invitado, pero el kernel dice por qué. Si algún día hace falta un invitado de 32
+  bits con puerta de tarea, es un ítem nuevo.
+- lo que NO está probado: en hardware real; ni que Windows o Linux sigan arrancando igual más
+  allá de la etapa de Linux de `just test-sotkernel-boot` (Windows es manual).
 
 ### H-024 · En AMD corren instrucciones que CPUID esconde, y un OUTS con prefijo puede leer de otro segmento
 - área: sothyper
@@ -515,6 +527,21 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: una prueba de host del canal 2 (lectura bajo-alto, «latch», puerta del puerto
   0x61) con su mutante; `just test-sotkernel-boot` con la línea «tsc: Detected» del invitado
   igual que antes o la diferencia explicada.
+
+### H-031 · El invitado puede poner en CR4 bits de características que CPUID le esconde
+- área: sothyper
+- estado: proposed
+- riesgo: medio
+- evidencia: visto al hacer H-023. La máscara de CR4 del módulo de Intel lleva solo el bit 13
+  (`F_CR4_MASK` en `vmx_vm.c`). Cualquier otro bit que el procesador real acepte lo acepta el
+  invitado sin salida, también los de características que `vm_cpu.c` esconde en CPUID: en un
+  procesador que de verdad no las tuviera, esa escritura daría `#GP`. Con SMXE (bit 14) puesto,
+  GETSEC sale con el motivo 11, que cae en `default` y acaba al invitado. No se ejecutó ningún
+  caso: falta saber qué bits esconde CPUID y cuáles acepta esta máquina.
+- hecho cuando: una tabla, en `vm-exits.md`, de cada bit de CR4 contra lo que CPUID anuncia al
+  invitado; los que no se anuncian, en la máscara con `#GP`; una etapa del invitado de anillo 0
+  que intenta poner uno y su mutante. Lo mismo mirado en `svm_vm.c`, que no intercepta ninguna
+  escritura en CR4 (sin ejecutar: H-007).
 
 ## Kernel
 

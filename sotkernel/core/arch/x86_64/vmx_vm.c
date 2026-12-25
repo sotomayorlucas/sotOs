@@ -708,9 +708,23 @@ vm_run(uint64_t uptr)
 			continue;
 		case 18: case 19: case 20: case 21: case 22: case 23: case 24: case 25: case 26: case 27:
 		case 36: case 39: case 55:				/* VMCALL, VMX instructions, MWAIT, MONITOR, XSETBV: not on this CPU */
+#ifndef MUT_VMX_INVEPT_ENDS
+		case 50: case 53:					/* INVEPT, INVVPID: VMX instructions too, with numbers of their own */
+#endif
 			inject_exc(6, 0);
 			cpu_exits++;
 			continue;
+#ifndef MUT_VMX_CR4_ENDS
+		case 28:						/* a control-register access: only a MOV to CR4 that sets VMXE exits (F_CR4_MASK) */
+			if ((qual & 0x3F) != 4)				/* bits 3:0 the register, 5:4 the kind of access (0: MOV to CR) */
+				goto unknown;
+			inject_exc(13, 1);				/* a reserved bit on the processor CPUID describes: #GP, and CR4 is not written */
+			cpu_exits++;
+			continue;
+#endif
+		case 9:							/* a hardware task switch: the processor never does one for a guest, and this module does not emulate it */
+			kprintf("vm: the guest asked for a hardware task switch, which this module does not emulate\n");
+			goto unknown;
 		case 30:
 			vm.io_size = (uint32_t)(qual & 7) + 1;
 			vm.io_in = (qual >> 3) & 1;
@@ -765,6 +779,7 @@ vm_run(uint64_t uptr)
 			run.reason = SOT_VMEXIT_SHUTDOWN;
 			break;
 		default:
+		unknown:
 			run.reason = SOT_VMEXIT_ERROR;
 			run.qual = reason;
 		}

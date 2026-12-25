@@ -7,8 +7,9 @@
  *
  *   ring0: <instruction> -> #UD | #GP | ran | vector <n>
  *
- * With -DWAIT_NMI it then waits a few seconds for a non-maskable interrupt and says whether one reached it.  It ends with a reset
- * through port 0xCF9, which the monitor takes as the guest's end.
+ * With -DWAIT_NMI it then waits a few seconds for a non-maskable interrupt and says whether one reached it.  With -DTASK_SWITCH it
+ * ends with a far jump to a task state segment, which no hypervisor here carries out.  Otherwise it ends with a reset through port
+ * 0xCF9, which the monitor takes as the guest's end.
  *
  * Linked at 0xFF000 (ring0.ld, which also gives the two addresses real mode needs as offsets in segment F000): the monitor copies a small image under 1 MiB (as a chipset shadows a BIOS) and maps it under 4 GiB, where the
  * processor starts.  tools/build_ring0.sh builds it.
@@ -114,6 +115,15 @@ start32:
 	call	puts
 #endif
 
+#ifdef TASK_SWITCH
+	/* a hardware task switch (32-bit systems use one for their double-fault handler): the processor always hands it to the hypervisor */
+	mov	$s_task, %esi
+	call	puts
+	ljmp	$0x18, $0
+	mov	$s_task_back, %esi
+	call	puts
+#endif
+
 	mov	$s_done, %esi
 	call	puts
 reset:
@@ -190,6 +200,8 @@ s_wait:		.asciz	"ring0: waiting for an NMI\n"
 s_nmi:		.asciz	"ring0: an NMI reached the guest\n"
 s_no_nmi:	.asciz	"ring0: no NMI reached the guest\n"
 s_stray:	.asciz	"ring0: an exception nobody expected\n"
+s_task:		.asciz	"ring0: a far jump to a task state segment\n"
+s_task_back:	.asciz	"ring0: the far jump to a task state segment came back\n"
 s_done:		.asciz	"ring0: done\n"
 
 	.balign	8
@@ -197,6 +209,7 @@ gdt:
 	.quad	0
 	.quad	0x00CF9B000000FFFF		/* 0x08: code, flat, 32 bits */
 	.quad	0x00CF93000000FFFF		/* 0x10: data, flat */
+	.quad	0x0000890080000067		/* 0x18: an available 32-bit TSS at 0x8000 */
 gdt_ptr:
 	.word	. - gdt - 1
 	.long	gdt

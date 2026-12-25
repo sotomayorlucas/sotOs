@@ -165,18 +165,47 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
     # ---- a guest that is only ring 0 (guest/ring0.S) on the VM object the monitor drives: what CPUID says is not there must not run.
     # MONITOR and MWAIT fault in ring 3 before the hypervisor is ever asked, so a Linux process cannot ask this.  The mutant's "ran" is
     # KVM underneath running an L2 MONITOR that nobody intercepts as a no-op; on a real machine that MWAIT would idle the processor.
-    { bash build_ring0.sh /tmp/sotk-ring0.bin && BIOS=/tmp/sotk-ring0.bin RAM_MIB=16 bash build_vmm.sh - /tmp/sotk-vmm-r0.elf; } >/dev/null || fail=1
-    ring0_boot() { boot "$1" -initrd /tmp/sotk-vmm-r0.elf -enable-kvm -cpu host -smp 1 -m 1024; }
+    # The same for what belongs to VMX itself: INVEPT and INVVPID (#UD), and CR4.VMXE, a reserved bit on a processor without VMX (#GP).
+    # Before H-023 each of the three ended the guest (SOT_VMEXIT_ERROR), which is what the two mutants bring back.
+    { bash build_ring0.sh /tmp/sotk-ring0.bin -DWITH_VMX_INSNS && BIOS=/tmp/sotk-ring0.bin RAM_MIB=16 bash build_vmm.sh - /tmp/sotk-vmm-r0.elf; } >/dev/null || fail=1
+    { bash build_ring0.sh /tmp/sotk-ring0t.bin -DTASK_SWITCH && BIOS=/tmp/sotk-ring0t.bin RAM_MIB=16 bash build_vmm.sh - /tmp/sotk-vmm-r0t.elf; } >/dev/null || fail=1
+    ring0_boot() { boot "$1" -initrd "${2:-/tmp/sotk-vmm-r0.elf}" -enable-kvm -cpu host -smp 1 -m 1024; }
     SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0.elf >/dev/null || fail=1
     out=$(ring0_boot /tmp/sotk-vmk0.elf); RC=$?
     expect "VMX module: a ring-0 guest gets #UD for MONITOR and MWAIT, which CPUID says are not there" 33 "$out" \
         "ring0: MONITOR -> #UD" "ring0: MWAIT -> #UD" "ring0: done" "vmm: the guest asked for a reset: done"
+    expect "VMX module: a ring-0 guest gets #UD for INVEPT and INVVPID and #GP for setting CR4.VMXE, as on a processor without VMX" 33 "$out" \
+        "ring0: INVEPT -> #UD" "ring0: INVVPID -> #UD" "ring0: CR4.VMXE written -> #GP" "ring0: CR4.VMXE reads back clear" "ring0: done"
     SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DMUT_VMX_NO_MONITOR_EXIT >/dev/null || fail=1
     out=$(ring0_boot /tmp/sotk-vmk0m.elf)
     if echo "$out" | grep -qa "ring0: MONITOR -> ran" && echo "$out" | grep -qa "ring0: MWAIT -> ran"; then
         echo "OK   · broken VMX module (MUT_VMX_NO_MONITOR_EXIT): MONITOR and MWAIT run in the guest: caught"
     else
         echo "FAIL · broken VMX module (MUT_VMX_NO_MONITOR_EXIT): not caught"; fail=1
+    fi
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DMUT_VMX_INVEPT_ENDS >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmk0m.elf)
+    if echo "$out" | grep -qaE "vmm: the VMX module gave up, reason 0x0*6 qualification 0x0*32" && ! echo "$out" | grep -qa "ring0: INVEPT -> #UD"; then
+        echo "OK   · broken VMX module (MUT_VMX_INVEPT_ENDS): an INVEPT ends the guest instead of giving it #UD: caught"
+    else
+        echo "FAIL · broken VMX module (MUT_VMX_INVEPT_ENDS): not caught"; fail=1
+    fi
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DMUT_VMX_CR4_ENDS >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmk0m.elf)
+    if echo "$out" | grep -qaE "vmm: the VMX module gave up, reason 0x0*6 qualification 0x0*1c" && ! echo "$out" | grep -qa "CR4.VMXE written -> #GP"; then
+        echo "OK   · broken VMX module (MUT_VMX_CR4_ENDS): writing CR4.VMXE ends the guest instead of giving it #GP: caught"
+    else
+        echo "FAIL · broken VMX module (MUT_VMX_CR4_ENDS): not caught"; fail=1
+    fi
+    # A hardware task switch is not emulated (it is a 32-bit system's double-fault handler, mostly): the guest ends there, and the kernel
+    # says why, because the exit reason alone means something else on the other vendor.
+    out=$(ring0_boot /tmp/sotk-vmk0.elf /tmp/sotk-vmm-r0t.elf); RC=$?
+    if echo "$out" | grep -qa "came back"; then
+        echo "FAIL · VMX module: a far jump to a task state segment came back as if nothing"; fail=1
+    else
+        expect "VMX module: a hardware task switch ends the guest, and the kernel says that it does not emulate one" 33 "$out" \
+            "ring0: a far jump to a task state segment" "vm: the guest asked for a hardware task switch, which this module does not emulate" \
+            "vmm: the VMX module gave up, reason 0x0*6 qualification 0x0*9"
     fi
     # ---- a real Linux on the VMX module: the VMM (root/vmm_main.c) boots a bzImage with the 64-bit boot protocol and serves its devices.  The
     # kernel image is not in the repository: LINUX_BZIMAGE=<path to a bzImage> (e.g. Alpine's vmlinuz-virt) turns this stage on.
