@@ -72,8 +72,12 @@ local). No se usan en un turno desatendido.
 1. **El invitado no ve el hipervisor.** CPUID.1:ECX bit 31, el bit VMX (bit 5) o SVM
    (0x80000001:ECX bit 2), y las hojas `0x40000000…`. Cualquier hoja o MSR nuevo que se sirva
    al invitado se revisa contra esto.
-2. **El costo de una salida no se nota en el reloj.** El TSC que ve el invitado descuenta el
-   tiempo del manejador. Todo camino de salida nuevo tiene que pasar por esa compensación.
+2. **El costo de una salida no se nota en el reloj, mientras el núcleo que corre a la vCPU
+   mantiene su paso.** El TSC que ve el invitado descuenta el tiempo del manejador. Todo
+   camino de salida nuevo tiene que pasar por esa compensación. La condición es del ADR 0011
+   (`docs/decisions/0011-invariant-2-and-the-hosts-pace.md`): lo que se descuenta son mínimos
+   guardados, y cuando el núcleo cambia de paso de reloj, el hilo pasa a otro núcleo o el hilo
+   hermano está ocupado, el invitado puede ver la diferencia y eso no es un fallo del módulo.
 3. **Nada del invitado se usa sin validar.** Direcciones físicas de invitado, longitudes de
    E/S, índices de registros de dispositivo, tablas que el invitado escribe. En el VMM un
    fallo es un proceso caído; en el anillo 0 es el sistema.

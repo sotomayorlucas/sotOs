@@ -1,10 +1,12 @@
 # 0011 · Qué garantiza el invariante 2 cuando el anfitrión cambia de paso
 
-**Status:** proposed (2026-12-25). Falta la firma del propietario; hasta entonces nada de lo
-que sigue cambia el texto del invariante.
+**Status:** accepted (2026-12-25): **A ahora; C como camino para el metal, después de K-003 y
+de medir en hardware; B no.** Es la recomendación de quien redactó, tal como estaba.
 **Date:** 2026-12-25
-**Deciders:** propietario de sotOs (pendiente). Redactada por Claude al trabajar H-036 de
-`tools/night/backlog.md`, cuya parte (b) pide esta decisión por escrito.
+**Deciders:** propietario de sotOs. Lucas la aceptó el 2026-12-25 al dar por buena la lista de
+decisiones pendientes, que nombraba esta recomendación («Vamos con eso»). Redactada por
+Claude al trabajar H-036 de `tools/night/backlog.md`, cuya parte (b) pide esta decisión por
+escrito.
 
 ## Context
 
@@ -65,6 +67,9 @@ como camino para el metal**, después de K-003 y de medir en hardware. **B no**:
 parte que menos pesa en las medidas y no se puede probar aquí.
 
 ## Si se firma A
+
+Se firmó A el 2026-12-25 y lo que sigue quedó hecho ese día: el texto del invariante lleva la
+condición en la skill `sothyper` y en `tools/console/status.json`.
 
 - El texto del invariante 2 (skill `sothyper`, `tools/console/status.json`) gana la condición:
   «mientras el núcleo que corre a la vCPU mantiene su paso».

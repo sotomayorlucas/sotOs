@@ -516,8 +516,8 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - la decisión: **parar siempre con su diagnóstico**, igual desde los dos anillos, antes de
   pedir el cerrojo grande y sin pasar por el manejador del hilo. Está en
   `docs/decisions/0010-nmi-policy.md`, con la otra opción y lo que haría falta para ella.
-  **La tomó Claude y el ADR queda en `proposed`: falta que Lucas la firme o la cambie.** Con
-  esta decisión la etapa de H-021 no cambia.
+  La tomó Claude y el ADR quedó en `proposed`; **Lucas la aceptó el 2026-12-25** y el ADR está
+  en `accepted`. Con esta decisión la etapa de H-021 no cambia.
 - tres etapas en `just test-sotkernel-boot`: NMI con el procesador en anillo 3, NMI con el
   procesador ocioso en anillo 0 (el root dormido), y el mutante `MUT_NMI_TO_THREAD` (la
   conducta de antes). `guest_nmi_test.sh` acepta ahora la línea que espera antes de enviar la
@@ -890,7 +890,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-036 · Lo que el módulo esconde se calibra una vez y la máquina cambia de paso
 - área: sothyper
-- estado: needs-human
+- estado: done
 - riesgo: alto (anillo 0, invariante 2)
 - aceptado: por Lucas el 2026-12-25
 - evidencia: H-034, 2026-12-25. Con la máquina tranquila una instrucción trazada le cuesta al
@@ -946,13 +946,17 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   marcas), y la etapa que mide dio 2184 marcas sin carga y 3539 con sus once bucles
   (11,3 CPU). Eso cierra lo que (a) tenía sin ver en una máquina tranquila; el umbral de
   1,0 CPU sigue elegido, no medido.
-- falta: que Lucas elija entre las opciones de la 0011 y firme. El texto del invariante 2 no
-  se tocó.
+- firmada el 2026-12-25: Lucas aceptó la recomendación (decir el límite ahora; fijar núcleo y
+  paso en el metal después de K-003; no escalar por APERF/MPERF). El texto del invariante 2
+  lleva desde ese día la condición «mientras el núcleo que corre a la vCPU mantiene su paso»
+  (skill `sothyper`, `tools/console/status.json`). El estado del invariante sigue siendo «no
+  cumple» por los 1477 ticks del metal (H-015).
 
 ### H-037 · el SMBIOS del invitado no describe la placa
 - área: sothyper
-- estado: proposed
+- estado: needs-human
 - riesgo: medio (es identidad: qué conectores y ranuras tiene la máquina)
+- aceptado: por Lucas el 2026-12-25; espera a que elija la identidad de máquina de H-018, de la que depende
 - evidencia: de las 16 consultas WMI que al-khaser encuentra vacías, 10 no las contesta la
   tabla de H-018: Win32_Fan, Win32_VoltageProbe, Win32_PortConnector, CIM_Sensor,
   CIM_NumericSensor, CIM_TemperatureSensor, CIM_VoltageSensor, CIM_PhysicalConnector, CIM_Slot
@@ -965,8 +969,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-038 · con el anfitrión ocupado, un arranque del invitado que no termina es FAIL
 - área: sothyper
-- estado: proposed
+- estado: todo
 - riesgo: bajo (solo la prueba)
+- aceptado: por Lucas el 2026-12-25
 - evidencia: tanda de H-016 del 2026-12-25 (`build/night/2026-12-24-manual/H-016/boot.log`):
   con unas 11,7 CPU de trabajo ajeno, seis etapas del invitado Linux dieron FAIL porque el
   arranque no llegó a su línea esperada; el mismo árbol con la máquina tranquila, 0 FAIL.
@@ -977,8 +982,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-039 · la etapa del mutante de calibración juzga un solo arranque y una vez no lo cazó
 - área: sothyper
-- estado: proposed
+- estado: todo
 - riesgo: bajo (solo la prueba)
+- aceptado: por Lucas el 2026-12-25
 - evidencia: tanda de H-008 del 2026-12-25 (`build/night/2026-12-24-manual/H-008/boot.log`):
   `FAIL · broken VMX root (MUT_VMX_CALIB_UNCHECKED): not caught (hidden: 246)`, con el
   anfitrión tranquilo. La etapa arranca una vez el kernel mutante con
@@ -1386,8 +1392,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-012 · un nombre de máquina de más de 64 bytes desborda el campo de `uname`
 - área: sotos
-- estado: proposed
+- estado: todo
 - riesgo: bajo
+- aceptado: por Lucas el 2026-12-25
 - evidencia: visto al cerrar S-001. `persona/persona.c` acepta un `hostname` de hasta 95
   bytes y `persona_validate` (`persona/invariants.c`) solo comprueba que no esté vacío;
   `src/lucas/handlers_proc.c` lo copia con `strcpy` a `utsname.nodename`, que es de 65. Las

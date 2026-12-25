@@ -28,6 +28,11 @@ ABI compatibility.
   the other ten read a board's connectors, slots and probes, which this table does not describe.
 
 ### Changed
+- **Two decisions accepted by the owner (2026-12-25): ADR 0010 and ADR 0011.** 0010: the kernel stops on any NMI, from either
+  ring, before it asks for the big lock; the code already did. 0011: invariant 2 holds *while the core that runs the vCPU keeps its
+  pace* -- the limit is stated now, pinning the core and its pace on bare metal waits for K-003, and scaling by APERF/MPERF is not
+  done. The invariant's text carries the condition in the `sothyper` skill and in the console's `status.json`; its state stays "not
+  met" while bare metal gives 1477 ticks against 1000 (H-015). No code changed.
 - **sotHyper · the monitor is given what it works with, and is linked on its own (H-009, step V2).** The monitor is now
   `sotkernel/root/vmm_monitor.c` and has one way in, `vmm_run(const struct vmm_boot *)`: the TSC's rate, the capability the VM is
   asked through, the Frames for the guest's RAM and the firmware's ROM, and the guest's images with their lengths. `vmm_main.c` is

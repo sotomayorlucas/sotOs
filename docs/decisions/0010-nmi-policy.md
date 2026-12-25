@@ -1,8 +1,9 @@
 # 0010 · Qué hace sotKernel con una NMI
 
-**Status:** proposed (2026-12-25). El código ya hace lo que dice; falta la firma del propietario.
+**Status:** accepted (2026-12-25). El código ya hacía lo que dice.
 **Date:** 2026-12-25
-**Deciders:** propietario de sotOs (pendiente). Redactada por Claude al cerrar K-004 de
+**Deciders:** propietario de sotOs. Lucas la aceptó el 2026-12-25 al dar por buena la lista de
+decisiones pendientes («Vamos con eso»). Redactada por Claude al cerrar K-004 de
 `tools/night/backlog.md`, que pedía la decisión por escrito.
 
 ## Context
