@@ -443,7 +443,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-025 · Asimetrías menores entre VMX y SVM que hoy no ve el invitado
 - área: sothyper
-- estado: proposed
+- estado: done
 - riesgo: bajo
 - evidencia: `sotkernel/docs/vm-exits.md`. (a) `case 54` de `vmx_vm.c:697` no se alcanza: la
   salida por WBINVD no se pide. (b) El plazo ya vencido solo se comprueba antes de entrar
@@ -454,6 +454,24 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   que K-003 mueva hilos entre CPUs.
 - hecho cuando: cada letra arreglada o descartada por escrito en `vm-exits.md`;
   `just test-sotkernel-boot` sin cambios de resultado.
+- hecho el 2026-12-24 (aceptado por Lucas ese día):
+  (a) decidido: WBINVD corre en el invitado en Intel y sale en AMD, con el mismo efecto; el
+  `case 54` muerto se quitó.
+  (b) arreglado: el plazo ya vencido se comprueba antes de cada entrada, con temporizador de
+  preempción o sin él. Con `SELFTEST_VMX_NO_PT` (el módulo como en una CPU sin temporizador)
+  y el código anterior, una corrida con el plazo vencido entraba y el invitado avanzaba hasta
+  su primera E/S; ahora vuelve con motivo 3 y el invitado donde estaba.
+  (c) decidido: `qual` de `SOT_VMEXIT_ERROR` sigue siendo el número del propio procesador;
+  `abi.h` describe ahora los dos espacios. **Solo cambió el comentario de `abi.h`**, ningún
+  valor ni estructura.
+  (d) arreglado a medias, que es lo que se puede hoy: el módulo recuerda en qué CPU hizo
+  VMXON y una llamada desde otra devuelve `-SOT_EBUSY`. Mover la VM queda para K-003.
+  Cinco etapas más en `just test-sotkernel-boot`: tres del plazo (con temporizador, sin él, y
+  el mutante `MUT_VMX_DEADLINE_NEEDS_PT`) y dos de la CPU (`SELFTEST_VM_OTHER_CPU` y el mutante
+  `MUT_VMX_ANY_CPU`).
+- lo que NO está probado: (d) con una segunda CPU de verdad: el planificador no mueve hilos, así
+  que la etapa usa un kernel que cree que la VM vive en otra CPU. (b) en una máquina que de
+  verdad no tenga temporizador de preempción. Nada de esto en AMD.
 
 ### H-026 · El monitor aceptaba rangos del invitado cuya suma da la vuelta
 - área: sothyper
@@ -614,6 +632,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   hacerse en una noche, pero es el primer paso de un cambio de anillo 0 que conviene decidir
   entero. Además `just test-sotkernel-tla` no evalúa en esta máquina (E-001), y es la prueba
   que cuida este protocolo.
+- cuando se mueva un hilo entre CPUs: el módulo de VM de Intel se niega desde otra CPU
+  (`-SOT_EBUSY`, H-025). El paso que mueva hilos tiene que mover también la VM o fijar a su CPU
+  el hilo que la maneja, y cambiar la etapa «a call from a CPU other than the VM's».
 
 ## sotOs
 

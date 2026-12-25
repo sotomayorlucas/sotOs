@@ -242,6 +242,42 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
     else
         echo "FAIL · broken VMX module (MUT_VMX_NMI_DROPPED): not caught"; fail=1
     fi
+    # ---- H-025: what the Intel module did right only because of the machine it ran on.  A run whose deadline has already passed comes
+    # back at once with the guest unmoved -- on a processor without the preemption timer too (SELFTEST_VMX_NO_PT), where that check used
+    # to be skipped and the guest ran until the host's next tick.  The monitor makes one such run before its loop (VMM_TEST_DEADLINE).
+    BIOS=/tmp/sotk-ring0.bin RAM_MIB=16 VMM_DEFS=-DVMM_TEST_DEADLINE bash build_vmm.sh - /tmp/sotk-vmm-r0d.elf >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmk0.elf /tmp/sotk-vmm-r0d.elf); RC=$?
+    expect "VMX module: a run whose deadline had passed comes back at once and the guest has not moved" 33 "$out" \
+        "vmm: a run whose deadline had passed came back with reason 0x0*3, the guest where it was" "ring0: done"
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DSELFTEST_VMX_NO_PT >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmk0m.elf /tmp/sotk-vmm-r0d.elf); RC=$?
+    expect "VMX module as on a processor without the preemption timer: the same, and the guest still runs to its end" 33 "$out" \
+        "vmm: a run whose deadline had passed came back with reason 0x0*3, the guest where it was" \
+        "ring0: INVEPT -> #UD" "ring0: CR4.VMXE written -> #GP" "ring0: done"
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DSELFTEST_VMX_NO_PT -DMUT_VMX_DEADLINE_NEEDS_PT >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmk0m.elf /tmp/sotk-vmm-r0d.elf)
+    if echo "$out" | grep -qa "vmm: a run whose deadline had passed came back with reason .*, the guest MOVED"; then
+        echo "OK   · broken VMX module (MUT_VMX_DEADLINE_NEEDS_PT, no timer): the guest runs past a deadline that had already passed: caught"
+    else
+        echo "FAIL · broken VMX module (MUT_VMX_DEADLINE_NEEDS_PT): not caught"; fail=1
+    fi
+    # VMXON, the VMCS and the TLB entries of the guest's tables belong to one CPU, and this module does not move them.  The scheduler
+    # runs everything on one CPU today, so the only way to see the refusal is a kernel that believes the VM lives on another
+    # (SELFTEST_VM_OTHER_CPU): the call after the one that creates the VM must come back -EBUSY, not fault in ring 0.
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DSELFTEST_VM_OTHER_CPU >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmk0m.elf); RC=$?
+    if echo "$out" | grep -qa "PANIC"; then
+        echo "FAIL · VMX module: a call from a CPU other than the VM's panics the kernel"; fail=1
+    else
+        expect "VMX module: a call from a CPU other than the VM's is refused (-EBUSY) and the kernel goes on" 33 "$out" "vmm: [a-zA-Z ]+ 0xf{15}0" "F1 boot ok"
+    fi
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DSELFTEST_VM_OTHER_CPU -DMUT_VMX_ANY_CPU >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmk0m.elf)
+    if echo "$out" | grep -qa "ring0: done" && ! echo "$out" | grep -qaE "vmm: [a-zA-Z ]+ 0xf{15}0"; then
+        echo "OK   · broken VMX module (MUT_VMX_ANY_CPU): a VM that lives on another CPU is driven from this one anyway: caught"
+    else
+        echo "FAIL · broken VMX module (MUT_VMX_ANY_CPU): not caught"; fail=1
+    fi
     # ---- a real Linux on the VMX module: the VMM (root/vmm_main.c) boots a bzImage with the 64-bit boot protocol and serves its devices.  The
     # kernel image is not in the repository: LINUX_BZIMAGE=<path to a bzImage> (e.g. Alpine's vmlinuz-virt) turns this stage on.
     if [ -n "${LINUX_BZIMAGE:-}" ] && [ -r "$LINUX_BZIMAGE" ]; then

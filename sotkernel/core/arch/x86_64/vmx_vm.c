@@ -13,6 +13,7 @@
 
 #include "cpu.h"
 #include "mem.h"
+#include "percpu.h"
 #include "uspace.h"
 #include "vmx.h"
 #include "vmx_priv.h"
@@ -56,6 +57,7 @@ static struct {
 	uint64_t cr3_cur, hmin, wmin;	/* wmin: the smallest time the TSC-offset vmwrite took (under nested VMX it is itself an exit) */
 		/* the smallest time seen between a resume and the next CPUID exit: the exit's cost the guest can see */
 	int intr_set, pt;		/* pt: the VMX preemption timer is available */
+	uint32_t cpu;			/* the CPU that did VMXON: the VMCS, and the TLB entries of this EPT, are there and nowhere else */
 	uint32_t pt_shift;
 	int window;
 	int io_pending;
@@ -104,8 +106,12 @@ vm_up(void)
 {
 	uint64_t basic, fc;
 
-	if (vm.on)
+	if (vm.on)					/* nothing here moves the VM to another CPU (svm_vm.c does): a call from one is refused, not left to fault */
+#ifdef MUT_VMX_ANY_CPU
 		return 0;
+#else
+		return this_cpu()->cpu_id == vm.cpu ? 0 : -SOT_EBUSY;
+#endif
 	if (!vm.ready)
 		return -SOT_ENOSYS;
 	fc = rdmsr(0x3A);
@@ -128,6 +134,9 @@ vm_up(void)
 		uint64_t pm = rdmsr(vmx_use_true ? 0x48D : 0x481);
 
 		vm.pt = (int)((pm >> 32) >> 6 & 1);						/* the preemption timer: a deadline the guest cannot run past */
+#ifdef SELFTEST_VMX_NO_PT
+		vm.pt = 0;									/* as on a processor without it: the host's tick is what ends a run (tools/qemu_test.sh) */
+#endif
 		vm.pt_shift = (uint32_t)rdmsr(0x485) & 0x1F;
 #ifdef MUT_VMX_NMI_TO_GUEST
 #define NMI_EXITS	0
@@ -184,6 +193,10 @@ vm_up(void)
 	vmwrite(F_CR0_SHADOW, 0);
 	vmwrite(F_CR4_SHADOW, 0);
 	vmx_host_state();
+	vm.cpu = this_cpu()->cpu_id;
+#ifdef SELFTEST_VM_OTHER_CPU
+	vm.cpu++;										/* as if every later call came from another CPU (tools/qemu_test.sh) */
+#endif
 	vm.guest_fpu[0] = 0x7F;									/* FCW 0x037F, MXCSR 0x1F80: the state of a reset FPU */
 	vm.guest_fpu[1] = 0x03;
 	*(uint32_t *)(vm.guest_fpu + 24) = 0x1F80;
@@ -543,21 +556,22 @@ vm_run(uint64_t uptr)
 			}
 			vm.host_msr[HOST_KGS].val = rdmsr(0xC0000102);
 		}
-		if (vm.pt) {
-			uint64_t d = 0xFFFFFFFFULL;
+		{
+			int64_t left = run.deadline ? (int64_t)(run.deadline - rdtsc()) : 1;
 
-			if (run.deadline) {
-				int64_t left = (int64_t)(run.deadline - rdtsc());
-
-				if (left <= 0) {				/* already due: do not even enter */
-					run.reason = SOT_VMEXIT_INTR;
-					break;
-				}
-				d = (uint64_t)left >> vm.pt_shift;
-				if (d > 0xFFFFFFFFULL)
-					d = 0xFFFFFFFFULL;
+#ifdef MUT_VMX_DEADLINE_NEEDS_PT
+			if (vm.pt && left <= 0) {
+#else
+			if (left <= 0) {					/* already due: do not even enter, with the timer or without it */
+#endif
+				run.reason = SOT_VMEXIT_INTR;
+				break;
 			}
-			vmwrite(0x482E, d);
+			if (vm.pt) {
+				uint64_t d = run.deadline ? (uint64_t)left >> vm.pt_shift : 0xFFFFFFFFULL;
+
+				vmwrite(0x482E, d > 0xFFFFFFFFULL ? 0xFFFFFFFFULL : d);
+			}
 		}
 		__asm__ volatile("fxsave64 %0" : "=m"(vm.host_fpu));
 		__asm__ volatile("fxrstor64 %0" :: "m"(vm.guest_fpu));
@@ -714,7 +728,8 @@ vm_run(uint64_t uptr)
 			advance();
 			run.reason = SOT_VMEXIT_HLT;
 			break;
-		case 13: case 54:					/* INVD, WBINVD */
+		case 13:						/* INVD: it would throw away what the caches hold, so a WBINVD in its place.  A WBINVD of the
+									 * guest's own does not exit here (the exit is not asked for): it just runs */
 			__asm__ volatile("wbinvd" ::: "memory");
 			advance();
 			cpu_exits++;

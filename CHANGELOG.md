@@ -97,6 +97,10 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · two things the Intel module got right only because of the machine it ran on.** A run whose deadline had already passed
+  is now refused before the entry with or without the preemption timer (it was checked only with it), and a call from a CPU other than
+  the one that did VMXON comes back `-SOT_EBUSY` instead of faulting in ring 0 (no thread changes CPU today). The unreachable WBINVD
+  case is gone, and `abi.h` describes what `qual` means on each vendor for `SOT_VMEXIT_ERROR` (comment only). Five more stages.
 - **sotHyper · on Intel, an NMI that arrived while a guest ran was delivered to the guest.** NMI exiting is now requested: the run ends,
   the guest is not moved, and the kernel calls its own handler. That handler is a panic for an NMI in ring 0, so the host now stops
   where the guest used to receive the machine's NMI: the same as an NMI while the kernel itself runs, and as the AMD path. Three more

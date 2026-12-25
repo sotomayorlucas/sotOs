@@ -238,7 +238,9 @@ struct sot_vm_state {
 #define SOT_VMEXIT_INTR		3	/* a host interrupt arrived while the guest ran: nothing to do but call again */
 #define SOT_VMEXIT_EPT		4	/* the guest touched a guest-physical address nothing maps: gpa, qual */
 #define SOT_VMEXIT_SHUTDOWN	5	/* triple fault */
-#define SOT_VMEXIT_ERROR	6	/* the module cannot go on: qual = the VMX exit reason (bit 31: the entry itself failed) */
+#define SOT_VMEXIT_ERROR	6	/* the module cannot go on.  qual says why in the processor's own numbers, so what it means depends on the vendor.  Intel: the
+				 * VMX exit reason (bits 31 and 40 set: the entry failed on the guest state), or bit 32 set and the VM-instruction error in
+				 * the low half when VMLAUNCH/VMRESUME itself failed.  AMD: the SVM exit code (all ones: VMRUN refused the guest state) */
 #define SOT_VMEXIT_EPT_PERM	7	/* the guest touched mapped memory in a way SOT_OBJ_VM_PROT forbids: gpa; qual bit 0 a read, bit 1 a write, bit 2 an
 				 * instruction fetch; rip and the rest of the state as on SOT_VMEXIT_EPT; gla where the CPU gives it.  Nothing was done:
 				 * the instruction runs again when the run is called again, so the caller changes the permissions first */

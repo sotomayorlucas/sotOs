@@ -928,6 +928,20 @@ _start_c(const struct sot_bootinfo *bi)
 #endif
 	if ((r = sot_obj(SOT_OBJ_VM_SET, DEVMEM, (uint64_t)&st, 0, 0)) != 0)
 		die("setting the vCPU state", r);
+#ifdef VMM_TEST_DEADLINE			/* a run whose deadline passed long ago comes back at once and the guest has not moved (tools/qemu_test.sh) */
+	{
+		struct sot_vm_run tr;
+		struct sot_vm_state after;
+
+		memset(&tr, 0, sizeof(tr));
+		tr.inject = -1;
+		tr.deadline = 1;
+		(void)sot_obj(SOT_OBJ_VM_RUN, DEVMEM, (uint64_t)&tr, 0, 0);
+		(void)sot_obj(SOT_OBJ_VM_GET, DEVMEM, (uint64_t)&after, 0, 0);
+		sot_puts("vmm: a run whose deadline had passed came back with reason "); sot_puthex(tr.reason);
+		sot_puts(after.rip == st.rip ? ", the guest where it was\n" : ", the guest MOVED\n");
+	}
+#endif
 
 	t0 = rdtsc();
 	uint64_t beat = t0, sample_at = t0;
