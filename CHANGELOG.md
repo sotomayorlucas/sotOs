@@ -100,6 +100,14 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotKernel · the scheduler's boot test no longer measures one wait with two clocks.** Its spinner spun 100M ticks of the TSC
+  while its sleeper counted 20 ticks of the timer, and the test asserted that the sleeper woke first. A host that held the virtual
+  CPU for a dozen milliseconds let the TSC run out before the timer ticks came: `kassert failed: pc < pa` with the scheduler in
+  order, seen once in a gate run. Reproduced: with QEMU and six busy loops on one core the old test fails 12 boots of 12 under KVM
+  and 6 of 6 under TCG. The spinner now waits for a mark the sleeper leaves in the memory they share; the TSC is only a cap of about
+  a second. Same contention, new test: 200 boots of 200. Three stages in `just test-sotkernel-boot`: a sleeper woken late is still
+  caught (`MUT_SLEEP_WAKES_LATE`), a hole made in the timer on purpose does not fail the test (`SELFTEST_SCHED_HOLE`), and the old
+  spin fails under that same hole (`MUT_SPIN_BY_TSC`). Test code only, plus the four lines of the mutant in `sched.c`.
 - **sotHyper · on Intel an interrupt whose delivery was cut in two is no longer lost.** When an exit comes while the processor is
   delivering an event to the guest (its push to the stack hit a page the monitor watches), the processor says so in the IDT-vectoring
   information; the VMX module never read it, so the event was dropped, and the monitor had already counted it as taken. Reproduced

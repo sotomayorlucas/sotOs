@@ -789,27 +789,35 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### K-005 · El autotest del planificador compara dos relojes y una vez perdió la carrera
 - área: kernel
-- estado: todo
+- estado: done
 - riesgo: bajo (solo el autotest de arranque: `test_sched.c` y el hilo `t_busy` de `user_prog.S`)
 - aceptado: por Lucas el 2026-12-25
 - evidencia: 2026-12-25, primera tanda de comprobaciones de H-033
   (`build/night/2026-12-24-manual/H-033-intento1/boot.log`): un arranque del kernel base bajo
   KVM con dos CPU acabó en `PANIC: kassert failed: pc < pa (arch/x86_64/test_sched.c:84)`, y
   las dos etapas que juzgan ese arranque dieron FAIL. H-033 solo toca `qemu_test.sh`. A mano,
-  treinta arranques de ese mismo kernel con la misma línea de QEMU: ninguno. En las otras
-  veinte tandas guardadas, ninguno (cada tanda arranca ese autotest decenas de veces).
-- leído, sin demostrar: la aserción dice que el hilo que duerme (prioridad 10) despertó
-  MIENTRAS giraba el otro y le quitó la CPU. El que gira mide su tiempo con el TSC (100 M de
-  marcas, unos 33 ms) y el que duerme cuenta 20 tics del temporizador (20 ms a 1000 Hz). Son
-  dos relojes: si el anfitrión para la CPU virtual unos 13 ms en mal momento, el TSC sigue y
-  los tics no, el que gira acaba antes de que el otro despierte y la aserción falla sin que el
-  planificador haya hecho nada mal.
-- hecho cuando: los dos hilos miden con el mismo reloj. Una forma: comparten espacio de
-  direcciones, así que el que duerme deja una marca en memoria al despertar y el que gira
-  espera esa marca, con un tope largo (un segundo de TSC) para que un planificador que no
-  despierte a nadie siga haciendo fallar la aserción. Mutante: un `SYS_SLEEP` que no despierta
-  hasta que no queda nadie más (la aserción tiene que saltar). Doscientos arranques bajo KVM
-  con doce bucles ocupados en el anfitrión sin ese pánico.
+  treinta arranques de ese mismo kernel con la misma línea de QEMU: ninguno.
+- la causa, que estaba leída y ahora está reproducida: el hilo que gira contaba 100 M de marcas
+  del TSC y el que duerme, 20 tics del temporizador. Con QEMU fijado a un núcleo y seis bucles
+  ocupados en ese mismo núcleo, el kernel de antes falla 12 arranques de 12 bajo KVM (todos en
+  la aserción de la línea anterior, `a->ticks_run > 4`, que es la misma carrera vista antes) y
+  6 de 6 bajo TCG (4 ahí y 2 en `pc < pa`). Con dos bucles y TCG, 20 de 20 en `pc < pa`.
+- hecho el 2026-12-25: el que duerme deja una marca en la memoria que comparten los cuatro
+  hilos y el que gira espera esa marca; el TSC queda solo como tope (3·10⁹ marcas, alrededor
+  de un segundo). `KASSERT(*mark == 1)` añadida. Con la misma contención el kernel nuevo: 12 de
+  12 y 6 de 6, y 200 arranques de 200 bajo KVM (cuatro núcleos, seis bucles en cada uno).
+- tres etapas nuevas en `just test-sotkernel-boot`: (1) el mutante `MUT_SLEEP_WAKES_LATE`, un
+  dormido que despierta cinco segundos tarde, salta en `pc < pa` (el que gira agota su tope);
+  (2) `SELFTEST_SCHED_HOLE`, un hueco hecho a propósito, el hilo de arranque retiene el
+  temporizador 200 M de marcas a los diez tics del giro, que es lo que le hace a una CPU
+  virtual un anfitrión cargado: la prueba pasa; (3) ese mismo hueco con el giro como era
+  (`MUT_SPIN_BY_TSC`): salta en `pc < pa`.
+- distinto de lo que pedía el ítem: el mutante es «despierta cinco segundos tarde» y no «no
+  despierta hasta que no queda nadie» (con el tope de un segundo el efecto es el mismo y es una
+  línea); los 200 arranques fueron con seis bucles en el núcleo de QEMU y no con doce bucles
+  sueltos, porque ahí el kernel de antes falla siempre y con doce sueltos casi nunca.
+- lo que no arregla: el tope sigue siendo del TSC. Un anfitrión que retenga la CPU virtual
+  alrededor de un segundo entero durante el giro todavía haría fallar la prueba.
 
 ### H-029 · V3: prueba de host del AHCI con direcciones y longitudes hostiles
 - área: sothyper

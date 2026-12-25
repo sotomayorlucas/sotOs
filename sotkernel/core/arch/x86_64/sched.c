@@ -270,7 +270,11 @@ sched_switch(struct trapframe *cur)
 		for (unsigned i = 0; i < MAX_THREADS; i++) {
 			if (pool[i].state != TS_BLOCKED || pool[i].wake_tick == 0)
 				continue;
+#ifdef MUT_SLEEP_WAKES_LATE			/* a sleeper's hour comes five seconds late: the scheduler test must see that it did not wake during the spin */
+			if (pool[i].wake_tick + 5000 <= sched_ticks)
+#else
 			if (pool[i].wake_tick <= sched_ticks)
+#endif
 				sched_wake(&pool[i]);
 			else if (pool[i].wake_tick < earliest)
 				earliest = pool[i].wake_tick;

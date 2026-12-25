@@ -767,6 +767,21 @@ done
 bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_SLEEP_WRAP >/dev/null || fail=1
 out=$(boot /tmp/sotk-mut.elf -cpu max); RC=$?
 expect "a sleep deadline that wraps (MUT_SLEEP_WRAP) is caught by the scheduler test" 35 "$out" "PANIC: kassert failed: sched_deadline"
+# ---- K-005 · the scheduler test's spinner used to spin 100M ticks of the TSC while its sleeper counted 20 ticks of the timer: two clocks.  A host
+# that held the virtual CPU a dozen milliseconds made the test fail with the scheduler in order (seen once in a gate run on 2026-12-25; with six
+# busy loops on QEMU's own core, 12 boots of 12 under KVM and 6 of 6 under TCG).  The spinner now waits for a mark the sleeper leaves, with the TSC
+# only as a cap.  Three stages: the test still catches a sleeper that wakes late; a hole in the timer made on purpose does not fail it; and the
+# spin as it was fails under that same hole.
+bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_SLEEP_WAKES_LATE >/dev/null || fail=1
+out=$(boot /tmp/sotk-mut.elf -cpu max); RC=$?
+expect "a sleeper woken five seconds late (MUT_SLEEP_WAKES_LATE) is caught by the scheduler test: the spinner ran out its cap first" 35 "$out" "PANIC: kassert failed: pc < pa"
+bash build_kernel.sh /tmp/sotk-hole.elf -DSELFTEST_SCHED_HOLE >/dev/null || fail=1
+out=$(boot /tmp/sotk-hole.elf -cpu max); RC=$?
+expect "scheduler test: a timer held for 200M TSC ticks in the middle of the spin (what a busy host does) does not fail it" 33 "$out" \
+    "sched: the timer was held for [0-9]+ TSC ticks from timer tick 10" "sched: preemption, yield, sleep/wake and strict priority order verified"
+bash build_kernel.sh /tmp/sotk-mut.elf -DSELFTEST_SCHED_HOLE -DMUT_SPIN_BY_TSC >/dev/null || fail=1
+out=$(boot /tmp/sotk-mut.elf -cpu max); RC=$?
+expect "the spin as it was, counted on the TSC (MUT_SPIN_BY_TSC), fails the scheduler test under that same hole" 35 "$out" "sched: the timer was held" "PANIC: kassert failed: pc < pa"
 bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_NOSCHED_YIELD >/dev/null || fail=1
 out=$(boot /tmp/sotk-mut.elf -cpu max -smp 1); RC=$?
 expect "Yield with no scheduler (MUT_NOSCHED_YIELD) is a page fault in ring 0, as it was" 35 "$out" "PANIC: exception 14 \\(page fault\\)"

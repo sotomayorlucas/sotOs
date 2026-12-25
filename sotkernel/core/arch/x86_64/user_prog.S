@@ -399,18 +399,34 @@ prog_badrsp_end:
 /* ------------------------------ F3: four threads of one process (entry points inside one code page) ---------- */
 	.globl	prog_threads_start, prog_threads_end, t_busy, t_yield, t_sleep, t_low
 prog_threads_start:
-t_busy:					/* prio 5: spins ~100M cycles and never yields: only the timer can stop it */
+/* K-005 · The spinner used to spin 100M ticks of the TSC while the sleeper counted 20 ticks of the timer: two clocks, and a host that held the
+ * virtual CPU for a dozen milliseconds let the first run out before the second (the TSC goes on, the timer ticks do not), so the test failed with
+ * the scheduler in order.  Now there is one event and no race: the sleeper leaves a MARK when it wakes (the first word of the first stack page,
+ * which the four threads share) and the spinner spins until it sees it.  The TSC is only a cap, 3e9 ticks (a second or so), so that a scheduler
+ * which never wakes the sleeper still ends the spin and still fails the test.  MUT_SPIN_BY_TSC is the spin as it was. */
+t_busy:					/* prio 5: spins until the sleeper's mark shows and never yields: only the timer can stop it */
+	lea	r14, [rip + prog_threads_start + 0x100000]
+#ifndef MUT_SPIN_BY_TSC
+	mov	r13, 3000000000
+#else
+	mov	r13, 100000000
+#endif
 	rdtsc
 	shl	rdx, 32
 	or	rax, rdx
 	mov	r12, rax
-1:	rdtsc
+1:
+#ifndef MUT_SPIN_BY_TSC
+	cmp	qword ptr [r14], 0
+	jne	2f
+#endif
+	rdtsc
 	shl	rdx, 32
 	or	rax, rdx
 	sub	rax, r12
-	cmp	rax, 100000000
+	cmp	rax, r13
 	jb	1b
-	mov	eax, 1
+2:	mov	eax, 1
 	lea	rdi, [rip + s_a]
 	mov	esi, 2
 	syscall
@@ -434,6 +450,8 @@ t_sleep:				/* prio 10: sleeps 20 ticks, then must preempt whatever is running *
 	mov	eax, 6			/* SYS_SLEEP */
 	mov	edi, 20
 	syscall
+	lea	rbx, [rip + prog_threads_start + 0x100000]
+	mov	qword ptr [rbx], 1	/* the mark the spinner is waiting for */
 	mov	eax, 1
 	lea	rdi, [rip + s_c]
 	mov	esi, 3
