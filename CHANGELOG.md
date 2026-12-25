@@ -97,6 +97,10 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · nobody computed the RSDP's checksum on the firmware path.** The table-loader script patched the RSDP's RSDT pointer and
+  recomputed the sums of the RSDT and the FADT, not the RSDP's own, whose byte had been zeroed. One more `ADD_CHECKSUM`. Found by the
+  first host test of the ACPI tables (`just test-vmm-acpi-unit`), which checks what an OS checks before it trusts a table and runs the
+  loader script with SeaBIOS's and OVMF's arithmetic. No real firmware was booted with the new script; OVMF writes its own RSDP.
 - **sotHyper · the monitor accepted guest ranges whose sum wraps.** `gpa_ptr`, which every device model uses to turn a guest address
   into a pointer, compared `gpa + n` against the RAM size; an address within `n` of 2^64 passed and gave a pointer below the guest's
   RAM. The writable fw_cfg file had the same mistake in 32 bits (`position + length`), and the first heartbeat dumped memory through an

@@ -50,7 +50,11 @@ static unsigned
 pkglen(uint8_t *o, unsigned content)
 {
 	if (content + 1 < 0x40) {
+#ifdef MUT_ACPI_BAD_PKGLEN
+		o[0] = (uint8_t)content;
+#else
 		o[0] = (uint8_t)(content + 1);
+#endif
 		return 1;
 	}
 	o[0] = (uint8_t)(0x40 | ((content + 2) & 0xF));
@@ -157,6 +161,11 @@ tables(uint8_t *blk, uint64_t gpa, int hw_reduced, int fw, uint32_t pm_base)
 /* The PCI memory window starts at 2 GiB, or at 3 GiB for a guest with more than 2 GiB of RAM: a window that covers RAM is an error
  * Windows stops for (ACPI_BIOS_ERROR 0xA5, parameter 2: seen with 2560 MiB).  OVMF places the BARs at 3 GiB in that case. */
 #define PCI_LO	(RAM_BYTES_ > 0x80000000ULL ? 0xC0000000u : 0x80000000u)
+#ifdef MUT_ACPI_PCI_WINDOW
+#define PCI_LEN1	0x10			/* the window's length one page longer than maximum - minimum + 1 */
+#else
+#define PCI_LEN1	0
+#endif
 _Static_assert(RAM_BYTES_ <= 0xC0000000ULL, "guest RAM above 3 GiB would lie under the PCI window: split it across 4 GiB first");
 		static const uint8_t pci_crs[] = {
 			0x88,0x0D,0, 2,0x0C,0, 0,0, 0,0, 0xFF,0, 0,0, 0,1,					/* buses 0..255 */
@@ -164,7 +173,7 @@ _Static_assert(RAM_BYTES_ <= 0xC0000000ULL, "guest RAM above 3 GiB would lie und
 			0x88,0x0D,0, 1,0x0C,3, 0,0, 0,0,0xF7,0x0C, 0,0, 0xF8,0x0C,				/* I/O below them */
 			0x88,0x0D,0, 1,0x0C,3, 0,0, 0,0x0D,0xFF,0xFF, 0,0, 0,0xF3,				/* and above */
 			0x87,0x17,0, 0,0x0C,3, 0,0,0,0, 0,0,0x0A,0, 0xFF,0xFF,0x0B,0, 0,0,0,0, 0,0,2,0,		/* the VGA window */
-			0x87,0x17,0, 0,0x0C,3, 0,0,0,0, 0,0,0,PCI_LO >> 24, 0xFF,0xFF,0xBF,0xFE, 0,0,0,0, 0,0,0xC0,(0xFEC00000u - PCI_LO) >> 24,	/* PCI memory, where the firmware puts BARs, up to the APICs */
+			0x87,0x17,0, 0,0x0C,3, 0,0,0,0, 0,0,0,PCI_LO >> 24, 0xFF,0xFF,0xBF,0xFE, 0,0,0,0, 0,PCI_LEN1,0xC0,(0xFEC00000u - PCI_LO) >> 24,	/* PCI memory, where the firmware puts BARs, up to the APICs */
 			0x79,0 };
 		unsigned n, k, m;
 
@@ -402,9 +411,11 @@ acpi_fwcfg(void)
 
 	tables(blob_tables, 0, 0, 1, (unsigned long)(bios_img_end - bios_img) > 0x40000 ? 0xB000 : 0x600);	/* OVMF programs PMBA to 0xB000, SeaBIOS to 0x600 */
 	rsdp_make(blob_rsdp, TBL_XSDT, TBL_RSDT, 0);
+#ifndef MUT_ACPI_SUM_NOT_ZEROED
 	blob_tables[TBL_FADT + 9] = 0;						/* the loader's ADD_CHECKSUM writes 0 - sum(range) with the old byte still in it: a field that carries its own sum comes out wrong */
 	blob_tables[TBL_RSDT + 9] = 0;
 	blob_rsdp[8] = 0;
+#endif
 	c = loader_cmd(1, T); *(uint32_t *)(c + 60) = 64; c[64] = 1;		/* tables: 64-aligned, high memory */
 	c = loader_cmd(1, R); *(uint32_t *)(c + 60) = 16; c[64] = 2;		/* RSDP: 16-aligned, F segment */
 	loader_ptr(R, T, 16, 4);						/* RSDP.rsdt += where the tables went */
@@ -421,6 +432,9 @@ acpi_fwcfg(void)
 	/* the checksums: the pointers moved, the sums with them (XSDT and FADT hold pointers; MADT and DSDT do not; the RSDP's extended sum too) */
 	loader_sum(T, TBL_RSDT + 9, TBL_RSDT, 48);
 	loader_sum(T, TBL_FADT + 9, TBL_FADT, 244);
+#ifndef MUT_ACPI_RSDP_NO_SUM
+	loader_sum(R, 8, 0, 20);						/* the RSDP's own sum: its RSDT field moved, and its sum byte was zeroed above.  SeaBIOS leaves this RSDP where an OS scans for one */
+#endif
 	fwcfg_add("etc/table-loader", blob_loader, loader_n * 128);
 #ifdef VMM_HOOKBIOS
 	{

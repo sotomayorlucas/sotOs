@@ -419,6 +419,67 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   fw_cfg muere por una escritura fuera de todo objeto; eso es lo demostrado. AHCI, la tarjeta
   de red e IDE pasan por `gpa_ptr` pero no tienen prueba de host con direcciones hostiles.
 
+### H-027 · V3: prueba de host de las tablas ACPI; al RSDP del camino con firmware nadie le calculaba la suma
+- área: sothyper
+- estado: done
+- riesgo: bajo (anillo 3; una orden más en el guion del cargador)
+- evidencia: `sotkernel/root/vmm_acpi.c` no tenía prueba (V3 de `vm-integration-design.md`:
+  «cada archivo `root/vmm_*.c` tiene una receta `test-vmm-…`»). Al escribirla falló en la
+  primera comprobación del camino con firmware: `acpi_fwcfg` pone a cero el byte de suma del
+  RSDP y el guion `etc/table-loader` tiene órdenes de suma para el RSDT y el FADT pero ninguna
+  para el RSDP, cuyo campo `rsdt` sí se parchea. Falta desde `79a60097`; antes de ese commit se
+  recalculaba solo la suma extendida, no la de los primeros 20 bytes.
+- hecho el 2026-12-24: `src/test/vmm_acpi_unit/` (el constructor compilado entero dentro de la
+  prueba). Comprueba firmas, longitudes, sumas, punteros, que cada longitud de paquete del AML
+  anide exacta, que cada plantilla de recursos llegue a su marca de fin y que mínimo, máximo y
+  longitud de cada rango concuerden; por el camino directo y por el del firmware, EJECUTANDO el
+  guion en dos ubicaciones y con la aritmética de suma de SeaBIOS y la de OVMF. Arreglo: una
+  orden `ADD_CHECKSUM` para el RSDP.
+- hecho cuando, con rc 0: `just test-vmm-acpi-unit` (1618 comprobaciones en tres
+  configuraciones: 128 MiB, 2560 MiB y un firmware del tamaño de OVMF; mutantes
+  `MUT_ACPI_RSDP_NO_SUM`, `MUT_ACPI_SUM_NOT_ZEROED`, `MUT_ACPI_BAD_PKGLEN` y
+  `MUT_ACPI_PCI_WINDOW`); `just test`; `just test-sotkernel-boot` con la misma cuenta de `OK`.
+- lo que NO está probado: el cargador de la prueba está escrito a partir de la descripción de
+  la interfaz, no es el de SeaBIOS ni el de OVMF, y ningún firmware real se arrancó con el
+  guion nuevo. OVMF escribe su propio RSDP, así que el arranque de Windows no debería notarlo,
+  pero no se repitió (es manual). La comprobación de alineación de UBSan va apagada en esta
+  prueba: el constructor escribe campos sin alinear a través de punteros convertidos.
+
+### H-028 · Con SeaBIOS el FADT queda sin DSDT ni FACS, y ninguna etapa arranca un firmware
+- área: sothyper
+- estado: proposed
+- riesgo: medio (lo que lee el firmware; el arranque de Windows por OVMF depende de ello)
+- evidencia: leído al escribir H-027. Por el camino con firmware `tables()` deja a cero
+  `FADT.DSDT` y `FADT.FIRMWARE_CTRL` (`vmm_acpi.c`, `if (hw_reduced || !fw)` e `if (!fw)`) y
+  llega al DSDT y al FACS por dos huecos en la cola del blob. OVMF enlaza él mismo esas tablas
+  en el FADT al instalarlas; SeaBIOS ejecuta el guion y nada más, así que con SeaBIOS un SO
+  encontraría un FADT sin DSDT. Junto con la suma del RSDP (H-027) puede ser la causa del bucle
+  de `bootmgr` en modo BIOS que quedó pendiente en `sotkernel/docs/tcb-budget.md` («sigue en el
+  bucle», igual que QEMU con `acpi=off`): es una hipótesis, sin comprobar. Además
+  `just test-sotkernel-boot` no arranca ningún firmware dentro del monitor: todo el camino de
+  `acpi_fwcfg` se prueba hoy solo a mano, con Windows.
+- hecho cuando: (1) una etapa nueva arranca SeaBIOS (`/usr/share/seabios/bios.bin`; `SKIP` si
+  no está) sin disco en el monitor y comprueba desde el monitor que el RSDP del segmento F suma
+  cero y que por él se llega a FADT, MADT, HPET y DSDT; (2) decidido por escrito si el camino de
+  SeaBIOS se mantiene (y entonces el guion parchea `FADT.DSDT` como hace QEMU) o se retira;
+  (3) Windows por OVMF arrancado a mano una vez después del cambio.
+
+### H-029 · V3: prueba de host del AHCI con direcciones y longitudes hostiles
+- área: sothyper
+- estado: proposed
+- riesgo: bajo (prueba; el modelo no cambia salvo lo que la prueba encuentre)
+- evidencia: `sotkernel/root/vmm_ahci.c` (511 líneas) toma del invitado la lista de órdenes, la
+  tabla de órdenes, cada entrada de PRDT (dirección de 64 bits, hasta 4 MiB) y la dirección de
+  las FIS recibidas, y no tiene prueba de host; es el dispositivo por el que se vio H-026. Leído
+  y sin probar: `READ LOG EXT` escribe cada página al principio del PRDT y cuenta 512 bytes por
+  cada una, así que con más de una página informa de más bytes de los que escribió.
+- modelo a seguir: `src/test/vmm_fwcfg_unit/` (el archivo entero dentro de la prueba, la RAM del
+  invitado en un bloque del montón de su tamaño exacto, `gpa_ptr` real).
+- hecho cuando, con rc 0: `just test-vmm-ahci-unit` en `just test`, con la secuencia de un
+  controlador (IDENTIFY, lecturas y escrituras de 28 y 48 bits, PACKET con READ(10)), los
+  casos hostiles (PRDT fuera de la RAM, que termina en 2^64, LBA más cuenta fuera del disco,
+  `CLB` y `FB` fuera de la RAM) y al menos un mutante.
+
 ## Kernel
 
 ### K-001 · `SYS_SLEEP` suma los ticks sin comprobar desborde

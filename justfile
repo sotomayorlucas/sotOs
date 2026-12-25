@@ -1115,7 +1115,7 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-hpet-unit test-vmm-pic-pit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
+    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-acpi-unit test-vmm-hpet-unit test-vmm-pic-pit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
@@ -2312,6 +2312,19 @@ test-vmm-fwcfg-unit:
         clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -D$m -I sotkernel/root -I sotkernel/include src/test/vmm_fwcfg_unit/vmm_fwcfg_unit.c -o /tmp/vmm_fwcfg_unit_mut || exit 1; \
         if /tmp/vmm_fwcfg_unit_mut >/dev/null 2>&1; then echo "[vmm-fwcfg-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
         echo "[vmm-fwcfg-unit] mutante $m detectado"; \
+    done
+
+# sotHyper · las tablas ACPI del monitor (sotkernel/root/vmm_acpi.c) sin invitado: lo que mira un SO antes de fiarse de una tabla, por el camino directo
+# y por el del firmware (se ejecuta el guion del cargador, con la aritmética de SeaBIOS y con la de OVMF). Tres configuraciones y cuatro mutantes.
+test-vmm-acpi-unit:
+    @for cfg in "" "-DRAM_MIB_=2560" "-DBIOS_BYTES=0x400000"; do \
+        clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -Wall -Wextra -Werror $cfg -I sotkernel/root src/test/vmm_acpi_unit/vmm_acpi_unit.c -o /tmp/vmm_acpi_unit || exit 1; \
+        /tmp/vmm_acpi_unit || exit 1; \
+    done
+    @for m in MUT_ACPI_RSDP_NO_SUM MUT_ACPI_SUM_NOT_ZEROED MUT_ACPI_BAD_PKGLEN MUT_ACPI_PCI_WINDOW; do \
+        clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -D$m -I sotkernel/root src/test/vmm_acpi_unit/vmm_acpi_unit.c -o /tmp/vmm_acpi_unit_mut || exit 1; \
+        if /tmp/vmm_acpi_unit_mut >/dev/null 2>&1; then echo "[vmm-acpi-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[vmm-acpi-unit] mutante $m detectado"; \
     done
 
 # El par de 8259 y el canal 0 del 8254 del monitor (sotkernel/root/vmm_pic.h); tres mutantes.
