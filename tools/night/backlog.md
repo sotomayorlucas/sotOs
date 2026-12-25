@@ -225,8 +225,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-013 · Qué accesos son las ~2 000 salidas por EPT por segundo de un invitado con la CPU ocupada
 - área: sothyper
-- estado: proposed
+- estado: todo
 - riesgo: bajo
+- aceptado: por Lucas el 2026-12-25
 - evidencia: `docs/decisions/0009-hybrid-guests.md`, tabla de la línea base: con el invitado
   ocupado y sin E/S hay unas 2 000 salidas `SOT_VMEXIT_EPT` y unas 1 900 `SOT_VMEXIT_INTR` por
   segundo. No se midió a qué direcciones van; el LAPIC emulado es el candidato, sin confirmar.
@@ -276,8 +277,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   alrededor de la salida (anidado, KVM no los da) y ver si el exceso sigue a ese cociente.
 ### H-016 · Windows no ve ningún `COM1` en el invitado
 - área: sothyper
-- estado: proposed
+- estado: todo
 - riesgo: bajo
+- aceptado: por Lucas el 2026-12-25
 - evidencia: `echo x > \\.\COM1` da «The system cannot find the file specified» en Windows 10
   sobre el módulo de VM; el DSDT declara `\_SB.COM1` (PNP0501) en `sotkernel/root/vmm_acpi.c`.
 - hecho cuando: se sabe por qué `serial.sys` no arranca el dispositivo (prueba de host del AML
@@ -297,8 +299,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-018 · el invitado no tiene SMBIOS
 - área: sothyper
-- estado: proposed
+- estado: todo
 - riesgo: medio (lo que diga la tabla es parte de la persona)
+- aceptado: por Lucas el 2026-12-25
 - evidencia: al-khaser marca 16 consultas WMI vacías (memoria, sensores, ranuras, conectores)
   y las cadenas del disco y de ACPI. Resultados en `~/.local/share/sotos-guest/results/`.
 - hecho cuando: hay tablas SMBIOS generadas desde la persona, con prueba de host, y esas
@@ -306,8 +309,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-019 · una etapa de «módulo de arranque hostil» falla de vez en cuando con exit 35
 - área: kernel
-- estado: proposed
+- estado: todo
 - riesgo: desconocido (un pánico del kernel base bajo TCG, sin el módulo de VM)
+- aceptado: por Lucas el 2026-12-25
 - evidencia: 2026-12-20, `just test-sotkernel-boot`: `hostile boot module 'no_load'` y, otra
   vez, `'truncated'` salieron con 35 en vez de 33; 2 de unas 11 corridas completas. A mano,
   la de `truncated` 40 veces seguidas: 0 fallos. El mensaje del pánico no quedó guardado;
@@ -765,8 +769,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-036 · Lo que el módulo esconde se calibra una vez y la máquina cambia de paso
 - área: sothyper
-- estado: proposed
+- estado: todo
 - riesgo: alto (anillo 0, invariante 2)
+- aceptado: por Lucas el 2026-12-25
 - evidencia: H-034, 2026-12-25. Con la máquina tranquila una instrucción trazada le cuesta al
   proceso invitado 1427 a 2577 marcas (ocho arranques); con doce bucles ocupados en el
   anfitrión, 2752 a 428 469 (once arranques). El módulo resta mínimos guardados (`emin`,
@@ -784,8 +789,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### K-005 · El autotest del planificador compara dos relojes y una vez perdió la carrera
 - área: kernel
-- estado: proposed
+- estado: todo
 - riesgo: bajo (solo el autotest de arranque: `test_sched.c` y el hilo `t_busy` de `user_prog.S`)
+- aceptado: por Lucas el 2026-12-25
 - evidencia: 2026-12-25, primera tanda de comprobaciones de H-033
   (`build/night/2026-12-24-manual/H-033-intento1/boot.log`): un arranque del kernel base bajo
   KVM con dos CPU acabó en `PANIC: kassert failed: pc < pa (arch/x86_64/test_sched.c:84)`, y
@@ -1086,8 +1092,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-011 · Una prueba de la flota depende de la memoria libre del host y falla a veces
 - área: sotos
-- estado: proposed
+- estado: todo
 - riesgo: bajo
+- aceptado: por Lucas el 2026-12-25
 - evidencia: `host/sothostd/tests/fleet.rs`,
   `lanzar_varias_de_una_vez_no_pasa_la_guarda_con_la_misma_ram_libre`: lee `MemAvailable` real
   y fija `min_free_mb` con 120 MiB de holgura. El 2026-12-19 falló una vez dentro de
