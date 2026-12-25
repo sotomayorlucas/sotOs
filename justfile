@@ -2330,7 +2330,7 @@ test-vmm-acpi-unit:
 # El par de 8259 y el canal 0 del 8254 del monitor (sotkernel/root/vmm_pic.h); tres mutantes.
 test-vmm-pic-pit:
     clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror src/test/vmm_pic_unit/vmm_pic_unit.c -o /tmp/vmm_pic_unit && /tmp/vmm_pic_unit
-    @for m in MUT_PIC_NO_PRIORITY MUT_PIC_LEVEL MUT_PIT_ONESHOT_REPEATS; do \
+    @for m in MUT_PIC_NO_PRIORITY MUT_PIC_LEVEL MUT_PIT_ONESHOT_REPEATS MUT_PIT_READ_LOW_ONLY MUT_PIT_LATCH_REPROGRAMS MUT_PIT_LATE_WRAPS; do \
         clang -fsanitize=address,undefined -fno-sanitize-recover=all -D$m src/test/vmm_pic_unit/vmm_pic_unit.c -o /tmp/vmm_pic_unit_mut || exit 1; \
         if /tmp/vmm_pic_unit_mut >/dev/null 2>&1; then echo "[vmm-pic-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
         echo "[vmm-pic-unit] mutante $m detectado"; \

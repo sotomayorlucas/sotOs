@@ -94,7 +94,9 @@ pic_write(struct pic *p, int a0, uint8_t v)
 static struct {
 	uint32_t reload;
 	int access, mode, hi_next, running;
+	int rd_hi, latched;					/* a two-byte read is at its high byte; a latch command is waiting to be read */
 	uint64_t next_fire, period;
+	uint16_t latch;
 	uint8_t lo;
 } pit;
 
@@ -132,13 +134,39 @@ pit_poll(void)
 	}
 }
 
+/* what is left of the count, as the chip's 16 bits; 0 once the deadline has passed and nobody has polled yet */
+static uint32_t
+pit_count(void)
+{
+	uint64_t now = rdtsc();
+
+#ifdef MUT_PIT_LATE_WRAPS
+	return pit.running ? (uint32_t)((pit.next_fire - now) * PIT_HZ / tsc_hz) & 0xFFFF : 0;
+#else
+	if (!pit.running || now >= pit.next_fire)
+		return 0;
+	return (uint32_t)((pit.next_fire - now) * PIT_HZ / tsc_hz) & 0xFFFF;
+#endif
+}
+
 /* the control word (port 0x43), when it names channel 0 */
 static void
 pit_ctl(uint8_t v)
 {
+#ifndef MUT_PIT_LATCH_REPROGRAMS
+	if (((v >> 4) & 3) == 0) {				/* access 0 is not a mode: it is the latch command, and it leaves the programming alone */
+		if (!pit.latched) {				/* a second latch before the first is read changes nothing */
+			pit.latch = (uint16_t)pit_count();
+			pit.latched = 1;
+		}
+		return;
+	}
+#endif
 	pit.access = (int)(v >> 4) & 3;
 	pit.mode = (int)(v >> 1) & 7;
 	pit.hi_next = 0;
+	pit.rd_hi = 0;
+	pit.latched = 0;
 	if (pit.mode >= 6)
 		pit.mode -= 4;
 }
@@ -162,13 +190,25 @@ pit_data(uint32_t v)
 	}
 }
 
-/* port 0x40 read: what is left of the count */
+/* port 0x40 read: what is left of the count, in the bytes the control word asked for.  Without a latch each byte is read live, as on
+ * the chip: the two halves of a low-then-high read can belong to different counts, which is what the latch command is for */
 static uint32_t
 pit_read(void)
 {
-	uint64_t left = pit.running ? (pit.next_fire - rdtsc()) * PIT_HZ / tsc_hz : 0;
+	uint32_t c = pit.latched ? pit.latch : pit_count();
 
-	return (uint32_t)left & 0xFF;
+#ifdef MUT_PIT_READ_LOW_ONLY
+	pit.latched = 0;
+	return c & 0xFF;
+#else
+	if (pit.access == 3 && !pit.rd_hi) {
+		pit.rd_hi = 1;
+		return c & 0xFF;
+	}
+	pit.rd_hi = 0;
+	pit.latched = 0;
+	return pit.access == 1 ? c & 0xFF : c >> 8;		/* low only, or the high byte: of a pair, or alone */
+#endif
 }
 
 /* ports 0x20/0x21 and 0xA0/0xA1 read */

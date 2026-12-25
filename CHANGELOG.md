@@ -97,6 +97,9 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · the monitor's PIT channel 0 read back only its low byte.** A two-byte read now gives low then high, the latch command
+  (control word with access 0) latches instead of reprogramming the channel, and a deadline nobody polled reads as zero instead of a
+  difference that wrapped. `just test-vmm-pic-pit`, three more mutants. Channel 2 has the same defect and is left for its own item.
 - **sotHyper · nobody computed the RSDP's checksum on the firmware path.** The table-loader script patched the RSDP's RSDT pointer and
   recomputed the sums of the RSDT and the FADT, not the RSDP's own, whose byte had been zeroed. One more `ADD_CHECKSUM`. Found by the
   first host test of the ACPI tables (`just test-vmm-acpi-unit`), which checks what an OS checks before it trusts a table and runs the

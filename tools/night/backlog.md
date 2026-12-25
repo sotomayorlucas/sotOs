@@ -309,7 +309,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-020 · el PIT del monitor: la lectura del contador y un plazo vencido
 - área: sothyper
-- estado: proposed
+- estado: done
 - riesgo: bajo
 - evidencia: `pit_read` en `sotkernel/root/vmm_pic.h` devuelve siempre el byte bajo de lo que
   queda, también cuando el acceso es bajo-alto (un invitado que lee los dos bytes recibe dos
@@ -320,6 +320,17 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - objetivo: lectura en dos bytes con «latch», y cero cuando el plazo ya pasó.
 - hecho cuando: `just test-vmm-pic-pit` cubre la lectura bajo-alto con un mutante detectado;
   `just test-sotkernel-boot` sin cambios de resultado.
+- hecho el 2026-12-24 (aceptado por Lucas ese día): el canal 0 lee los bytes que pidió la
+  palabra de control (bajo, alto, o bajo y después alto), cada byte en vivo como en el chip; la
+  palabra de control con acceso 0 es la orden de «latch» y ya no reprograma el canal (antes dejaba
+  `access` en 0 y el canal no aceptaba más cuentas); un plazo vencido que nadie sondeó se lee
+  como cero. `just test-vmm-pic-pit`: 62 comprobaciones, mutantes `MUT_PIT_READ_LOW_ONLY`,
+  `MUT_PIT_LATCH_REPROGRAMS` y `MUT_PIT_LATE_WRAPS` detectados. `just test-sotkernel-boot` rc 0,
+  91 OK, 0 FAIL, 3 SKIP, como la línea de base.
+- lo que NO está probado: ningún invitado real leyó el canal 0 (Linux y Windows no lo hacen con
+  el HPET). La orden de lectura de vuelta (0x43 con los bits 7 y 6 a 1) sigue sin atenderse. En
+  un modo periódico, entre el vencimiento y el sondeo el chip real ya habría recargado; aquí se
+  lee cero.
 
 ### H-021 · En Intel un NMI del host entra al invitado
 - área: sothyper
@@ -479,6 +490,19 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   controlador (IDENTIFY, lecturas y escrituras de 28 y 48 bits, PACKET con READ(10)), los
   casos hostiles (PRDT fuera de la RAM, que termina en 2^64, LBA más cuenta fuera del disco,
   `CLB` y `FB` fuera de la RAM) y al menos un mutante.
+
+### H-030 · El canal 2 del PIT tiene el mismo defecto de lectura que tenía el canal 0
+- área: sothyper
+- estado: proposed
+- riesgo: medio (Linux puede calibrar su reloj con este canal)
+- evidencia: visto al hacer H-020. `pit2_read` (`sotkernel/root/vmm_pc.c`) devuelve siempre el
+  byte bajo, y `pit2_ctl` toma la orden de «latch» (acceso 0) por un modo y deja el canal sin
+  cargar. La calibración rápida de Linux (`quick_pit_calibrate`) lee el canal 2 de dos en dos
+  bytes y hoy tiene que estar fallando y cayendo en otro método; arreglarlo puede cambiar con
+  qué calibra el invitado, y con ello las etapas de tiempo: por eso va aparte.
+- hecho cuando: una prueba de host del canal 2 (lectura bajo-alto, «latch», puerta del puerto
+  0x61) con su mutante; `just test-sotkernel-boot` con la línea «tsc: Detected» del invitado
+  igual que antes o la diferencia explicada.
 
 ## Kernel
 

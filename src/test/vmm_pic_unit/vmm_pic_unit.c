@@ -4,8 +4,10 @@
  * PIT's own rate (1193182 Hz), so one TSC tick is one count.  What is asserted is what a guest sees through ports 0x20/0x21, 0xA0/0xA1,
  * 0x40 and 0x43, and which vector the monitor would inject.
  *
- * -DMUT_PIC_NO_PRIORITY (a lower-priority line interrupts one in service), -DMUT_PIC_LEVEL (a line held high asks again) and
- * -DMUT_PIT_ONESHOT_REPEATS (mode 0 fires like a rate generator) must each make it die. */
+ * -DMUT_PIC_NO_PRIORITY (a lower-priority line interrupts one in service), -DMUT_PIC_LEVEL (a line held high asks again),
+ * -DMUT_PIT_ONESHOT_REPEATS (mode 0 fires like a rate generator), -DMUT_PIT_READ_LOW_ONLY (a two-byte read gives the low byte twice),
+ * -DMUT_PIT_LATCH_REPROGRAMS (the latch command is taken for a mode) and -DMUT_PIT_LATE_WRAPS (a read after the deadline subtracts the
+ * wrong way round) must each make it die. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -203,6 +205,91 @@ main(void)
 	pit_data(100);
 	pit_data(0);
 	CHECK(pit.period == 400 && pit.next_fire == now_tsc + 400);
+
+	/* ---- reading the count back ---- */
+	/* low then high: the two bytes of what is left, alternating */
+	reset();
+	tsc_hz = PIT_HZ;
+	pit_ctl(0x34);
+	pit_data(0xE8);
+	pit_data(0x03);						/* 1000 */
+	now_tsc += 232;						/* 768 = 0x0300 left */
+	CHECK(pit_read() == 0x00);
+	CHECK(pit_read() == 0x03);
+	now_tsc += 1;						/* 767 = 0x02FF */
+	CHECK(pit_read() == 0xFF);
+	CHECK(pit_read() == 0x02);
+	/* without a latch each byte is live, as on the chip: the halves can belong to two counts */
+	now_tsc += 255;						/* 512 = 0x0200 */
+	CHECK(pit_read() == 0x00);
+	now_tsc += 1;						/* 511 = 0x01FF */
+	CHECK(pit_read() == 0x01);
+
+	/* the latch command (control word with access 0): both bytes of one moment, and the programming survives it */
+	{
+		uint64_t fire = pit.next_fire;
+
+		pit_ctl(0x00);
+		CHECK(pit.mode == 2 && pit.access == 3 && pit.running && pit.next_fire == fire && pit.reload == 1000);
+		now_tsc += 300;					/* 211 left by now */
+		pit_ctl(0x00);					/* a second latch before the first is read: ignored */
+		CHECK(pit_read() == 0xFF);
+		now_tsc += 10;
+		CHECK(pit_read() == 0x01);			/* 0x01FF, the count when it was latched */
+		CHECK(pit_read() == 201);			/* and after it, live again */
+		CHECK(pit_read() == 0);
+		pit_data(0x10);					/* the write side was not disturbed either: low, high */
+		pit_data(0x00);
+		CHECK(pit.reload == 16 && pit.mode == 2);
+	}
+
+	/* a deadline that passed before anybody polled reads as nothing left, in both bytes, not as a difference that wrapped */
+	reset();
+	pit_ctl(0x34);
+	pit_data(0xE8);
+	pit_data(0x03);
+	now_tsc += 1005;
+	CHECK(pit_read() == 0 && pit_read() == 0);
+	pit_ctl(0x00);						/* and a latch taken then holds the same nothing */
+	now_tsc += 3;
+	CHECK(pit_read() == 0 && pit_read() == 0);
+	pit_poll();
+	CHECK(pit.next_fire > now_tsc && pit_read() != 0);	/* polled: counting again */
+	(void)pit_read();
+
+	/* one byte at a time: the same byte at every read */
+	reset();
+	pit_ctl(0x14);
+	pit_data(0x40);
+	now_tsc += 1;						/* 0x3F */
+	CHECK(pit_read() == 0x3F && pit_read() == 0x3F);
+	pit_ctl(0x24);
+	pit_data(0x02);						/* 0x0200 */
+	now_tsc += 1;						/* 0x01FF */
+	CHECK(pit_read() == 0x01 && pit_read() == 0x01);
+	pit_ctl(0x00);						/* latched, a one-byte read lets go of it */
+	now_tsc += 256;						/* 0x00FF */
+	CHECK(pit_read() == 0x01 && pit_read() == 0x00);
+
+	/* a control word starts the read over: the byte after it is the low one */
+	reset();
+	pit_ctl(0x34);
+	pit_data(0x34);
+	pit_data(0x12);						/* 0x1234 */
+	CHECK(pit_read() == 0x34);				/* ...and the high byte is not read */
+	pit_ctl(0x34);
+	pit_data(0x78);
+	pit_data(0x56);						/* 0x5678 */
+	CHECK(pit_read() == 0x78 && pit_read() == 0x56);
+
+	/* a full count reads as 0, the chip's 65536 */
+	reset();
+	pit_ctl(0x34);
+	pit_data(0);
+	pit_data(0);
+	CHECK(pit_read() == 0 && pit_read() == 0);
+	now_tsc += 1;
+	CHECK(pit_read() == 0xFF && pit_read() == 0xFF);
 
 	printf("[vmm-pic-unit] %lu checks passed\n", checks);
 	return 0;
