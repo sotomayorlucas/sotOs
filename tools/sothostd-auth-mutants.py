@@ -77,6 +77,8 @@ FLEET_MUTANTS = [
     ("flota-libro-sin-registrar", "src/vm.rs", "        ledger_register(&self.paths.dir, &p.vm.name, pid, reserve_mb);\n        drop(gate);", "        let _ = reserve_mb;\n        drop(gate);", "que la VM recien lanzada quede en el libro de memoria prometida"),
     ("flota-pendiente-sin-ocupado", "src/vm.rs", "acc.saturating_add(reserve.saturating_sub(*used))", "acc.saturating_add(*reserve)", "que lo que una VM ya ocupo deje de contar como pendiente (ya esta restado del MemAvailable)"),
     ("flota-memoria-sin-margen", "src/vm.rs", ".saturating_add(min_free_mb)", ".saturating_add(0)", "dejar el margen libre del host (fleet.min_free_mb)"),
+    ("flota-memoria-archivo-ignorado", "src/vm.rs", "        match host_available_mb(Path::new(&p.fleet.meminfo)) {", '        match host_available_mb(Path::new("/proc/meminfo")) {', "leer la memoria disponible de donde dice fleet.meminfo (S-011: la prueba de la guarda pone un archivo fijo y no depende de la memoria real)"),
+    ("flota-meminfo-sin-inyectar", "src/fleet.rs", '        fl.insert("meminfo".into(), toml::Value::String(self.cfg.meminfo.clone()));\n', "", "que cada instancia lea la memoria disponible de donde la lee el daemon"),
     ("flota-auditoria-sin-instancia", "src/vm.rs", 'o.entry("instance").or_insert_with(|| json!(self.profile.vm.name));', 'o.entry("instance").or_insert_with(|| json!(null));', "que cada entrada de la auditoria compartida diga de CUAL instancia es"),
     ("flota-persona-de-plantilla-perdida", "src/fleet.rs", "                    spawn_persona(e.clone(), p, who.clone(), self.audit.clone(), self.cfg.persona_wait_s);", "", "que la persona de la plantilla llegue al invitado cuando esta listo"),
     ("flota-egreso-real-con-restrict", "src/config.rs", '            if self.net.restrict && e == "on" {', '            if false && self.net.restrict && e == "on" {', "que un sensor aislado (restrict) no pueda declarar egreso real"),
@@ -120,7 +122,7 @@ def run(a, tmp):
     host = tmp / "host"; host.mkdir()
     work = host / "sothostd"
     shutil.copytree(CRATE, work, ignore=shutil.ignore_patterns("target"))
-    for d in ("docs", "tools", "tests"):
+    for d in ("docs", "tools", "tests", "persona", "dave", "include"):   # los tres ultimos: src/designer.rs incluye `persona/` y `dave/` al compilar (include_str!) y su prueba lee cabeceras de `persona/` e `include/`; sin ellos la linea base ni compilaba
         (tmp / d).symlink_to(ROOT / d)
     for d in (ROOT / "host").iterdir():                          # las plantillas y los perfiles que entrega el repositorio (Fase 8: una prueba comprueba que son validos)
         if d.name != "sothostd":

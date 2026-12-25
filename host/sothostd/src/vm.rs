@@ -170,9 +170,9 @@ fn pending_for(dir: &Path) -> u64 {
     pending_mb(&vms)
 }
 
-/// MemAvailable en MiB, leido de /proc/meminfo (`None` si no se puede leer: ahi no se bloquea nada, se avisa en el registro).
-pub fn host_available_mb() -> Option<u64> {
-    let t = std::fs::read_to_string("/proc/meminfo").ok()?;
+/// MemAvailable en MiB, leido del archivo que dice `fleet.meminfo` (por omision /proc/meminfo; `None` si no se puede leer: ahi no se bloquea nada, se avisa en el registro).
+pub fn host_available_mb(meminfo: &Path) -> Option<u64> {
+    let t = std::fs::read_to_string(meminfo).ok()?;
     mem_available_from(&t)
 }
 
@@ -308,7 +308,7 @@ impl Vm {
         // Y se descuenta lo que las VM YA arrancadas todavia no ocuparon (una recien lanzada no toco su RAM y el MemAvailable no lo sabe).
         let gate = START_GATE.lock().await;
         let reserve_mb = u64::from(p.vm.memory_mb) * u64::from(p.fleet.reserve_pct) / 100;
-        match host_available_mb() {
+        match host_available_mb(Path::new(&p.fleet.meminfo)) {
             Some(av) => {
                 let pending = pending_for(&self.paths.dir);
                 if !fits_in_host(u64::from(p.vm.memory_mb), p.fleet.reserve_pct, p.fleet.min_free_mb, pending, av) {
@@ -318,7 +318,7 @@ impl Vm {
                     )));
                 }
             }
-            None => tracing::warn!("no pude leer /proc/meminfo: no se comprueba la memoria del host"),
+            None => tracing::warn!("no pude leer {}: no se comprueba la memoria del host", p.fleet.meminfo),
         }
         self.prepare_overlay(&golden, fresh).await?;
         for s in [&self.paths.qmp_sock, &self.paths.console_sock, &self.paths.control_sock, &self.paths.pidfile] {

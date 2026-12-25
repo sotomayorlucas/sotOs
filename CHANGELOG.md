@@ -100,6 +100,11 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sothostd · the fleet's memory-guard test no longer reads the host's free memory.** It read the real `MemAvailable` and left
+  120 MiB of slack, so any other load that moved the host's memory between that reading and the launches failed it (reproduced: 16
+  runs of 20 with a process taking and releasing 600 MiB). The daemon now reads available memory from the file `[fleet] meminfo`
+  names (`/proc/meminfo` by default; the daemon's, injected into every instance like the margin, so a template cannot change it),
+  and the test supplies a fixed one. Same load: 20 runs of 20. Two new mutants in the fleet set.
 - **sotKernel · the scheduler's boot test no longer measures one wait with two clocks.** Its spinner spun 100M ticks of the TSC
   while its sleeper counted 20 ticks of the timer, and the test asserted that the sleeper woke first. A host that held the virtual
   CPU for a dozen milliseconds let the TSC run out before the timer ticks came: `kassert failed: pc < pa` with the scheduler in

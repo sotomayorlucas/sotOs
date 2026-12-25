@@ -446,6 +446,7 @@ impl Fleet {
         let mut fl = toml::Table::new();
         fl.insert("min_free_mb".into(), toml::Value::Integer(i64::try_from(self.cfg.min_free_mb).unwrap_or(i64::MAX)));
         fl.insert("reserve_pct".into(), toml::Value::Integer(i64::from(self.cfg.reserve_pct)));
+        fl.insert("meminfo".into(), toml::Value::String(self.cfg.meminfo.clone()));
         table.insert("fleet".into(), toml::Value::Table(fl));
         let table = &table;
         let (used_ports, used_macs) = self.used().await;
@@ -671,7 +672,7 @@ impl Fleet {
         json!({
             "default": self.default,
             "instances": items,
-            "totals": {"instances": entries.len(), "running": running, "max_instances": self.cfg.max_instances, "memory_reserved_mb": reserved, "host_available_mb": host_available_mb(), "memory_pending_mb": crate::vm::pending_in_state(&self.state), "min_free_mb": self.cfg.min_free_mb, "reserve_pct": self.cfg.reserve_pct},
+            "totals": {"instances": entries.len(), "running": running, "max_instances": self.cfg.max_instances, "memory_reserved_mb": reserved, "host_available_mb": host_available_mb(Path::new(&self.cfg.meminfo)), "memory_pending_mb": crate::vm::pending_in_state(&self.state), "min_free_mb": self.cfg.min_free_mb, "reserve_pct": self.cfg.reserve_pct},
         })
     }
 }

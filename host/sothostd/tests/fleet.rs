@@ -335,8 +335,13 @@ async fn lanzar_varias_de_una_vez_no_pasa_la_guarda_con_la_misma_ram_libre() {
     // Medido en la maquina real: 8194 MiB libres y tres VM de 4096 lanzadas de una vez pasaban las TRES comprobaciones (ninguna habia tocado todavia su RAM, y el MemAvailable no lo sabe);
     // juntas se comieron el host (quedaron 1,6 GiB y el swap lleno).  Aca: el margen deja entrar UNA VM de 256 MiB con ~120 MiB de holgura, y una segunda lanzada en el mismo instante tiene que
     // quedar afuera porque la primera todavia puede tomar lo que le falta de su reserva.
-    let av = sothostd::vm::host_available_mb().expect("/proc/meminfo");
-    let l = Lab::new("t13", &format!("\n[fleet]\nmin_free_mb = {}\n", av.saturating_sub(256 + 120))).await;
+    // S-011 · La memoria disponible NO es la de la maquina.  La prueba leia el MemAvailable real y dejaba 120 MiB de holgura: otra carga que moviera la memoria del host entre esa lectura y los arranques la hacia
+    // fallar (medido: 16 corridas de 20 con un proceso que toma y suelta 600 MiB).  El daemon lee el archivo que dice `fleet.meminfo` y aca es uno fijo, con una cifra que ningun host tiene (2^30 MiB): si la guarda
+    // leyera la memoria real, la primera no cabria y la prueba lo diria.
+    const AV: u64 = 1 << 30;
+    let mi = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(mi.path(), format!("MemTotal:       {} kB\nMemAvailable:   {} kB\n", AV * 2 * 1024, AV * 1024)).unwrap();
+    let l = Lab::new("t13", &format!("\n[fleet]\nmin_free_mb = {}\nmeminfo = \"{}\"\n", AV - 256 - 120, mi.path().display())).await;
     let r = l.fleet.launch(&admin(), LaunchReq { template: "debian".into(), count: 2, prefix: Some("b".into()), start: true, design: None, dave_policy: None }).await.unwrap();
     let i = r["instances"].as_array().unwrap();
     assert_eq!(i[0]["started"]["ok"], true, "la primera cabe: {r}");

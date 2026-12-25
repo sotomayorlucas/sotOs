@@ -131,11 +131,15 @@ pub struct FleetCfg {
     /// Cuantos segundos se espera, tras arrancar una instancia con una persona de plantilla, a que el invitado pueda recibir la escritura antes de darse por vencido (queda en la auditoria como fallo).
     #[serde(default = "fleet_persona_wait")]
     pub persona_wait_s: u64,
+    /// De que archivo se lee el `MemAvailable` del host (el formato de `/proc/meminfo`).  Existe para las pruebas, que no pueden depender de la memoria libre de la maquina donde corren (S-011: la prueba de la guarda
+    /// leia la real y fallaba cuando otra carga la movia); en produccion no se toca.  Como el margen, es del daemon: se inyecta en cada instancia y una plantilla no lo cambia.
+    #[serde(default = "fleet_meminfo")]
+    pub meminfo: String,
 }
 
 impl Default for FleetCfg {
     fn default() -> Self {
-        FleetCfg { max_instances: fleet_max(), port_base: fleet_port_base(), port_count: fleet_port_count(), min_free_mb: fleet_min_free(), reserve_pct: fleet_reserve_pct(), templates: None, persona_wait_s: fleet_persona_wait() }
+        FleetCfg { max_instances: fleet_max(), port_base: fleet_port_base(), port_count: fleet_port_count(), min_free_mb: fleet_min_free(), reserve_pct: fleet_reserve_pct(), templates: None, persona_wait_s: fleet_persona_wait(), meminfo: fleet_meminfo() }
     }
 }
 
@@ -145,6 +149,7 @@ fn fleet_port_count() -> u16 { 400 }
 fn fleet_min_free() -> u64 { 1024 }
 fn fleet_reserve_pct() -> u32 { 100 }
 fn fleet_persona_wait() -> u64 { 120 }
+fn fleet_meminfo() -> String { "/proc/meminfo".into() }
 
 /// Nombres que una instancia NO puede llevar: son directorios o rutas del propio estado del daemon (`<estado>/<nombre>` es el directorio de la instancia).
 pub const RESERVED_INSTANCE_NAMES: [&str; 8] = ["auth", "templates", "fleet", "instances", "export", "audit", "scenarios", "tmp"];

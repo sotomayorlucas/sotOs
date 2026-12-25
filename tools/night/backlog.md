@@ -1112,7 +1112,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-011 · Una prueba de la flota depende de la memoria libre del host y falla a veces
 - área: sotos
-- estado: todo
+- estado: done
 - riesgo: bajo
 - aceptado: por Lucas el 2026-12-25
 - evidencia: `host/sothostd/tests/fleet.rs`,
@@ -1120,10 +1120,17 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   y fija `min_free_mb` con 120 MiB de holgura. El 2026-12-19 falló una vez dentro de
   `just test` (la segunda VM arrancó) y pasó tres veces sola y en la corrida siguiente; la
   memoria disponible del host se había movido entre la lectura y el lanzamiento.
-- objetivo: que la prueba no lea la memoria real: inyectar el valor de memoria disponible en
-  la guarda (ya hay `host_available_mb`) o ensanchar la holgura con una cota razonada.
-- hecho cuando: `cd host/sothostd && cargo test --offline --test fleet` pasa 20 veces seguidas
-  con otra carga de memoria corriendo a la vez, y `just test` pasa.
+- reproducido el 2026-12-25: con un proceso que toma y suelta 600 MiB cada 60 ms la prueba
+  falla 16 corridas de 20, de tres maneras (la segunda VM arranca; la primera no cabe; con la
+  primera apagada la segunda sigue sin caber).
+- hecho el 2026-12-25: el daemon lee la memoria disponible del archivo que dice
+  `[fleet] meminfo` (por omisión `/proc/meminfo`), que se inyecta en cada instancia igual que
+  el margen, y la prueba pone un archivo fijo con una cifra que ningún host tiene (2^30 MiB):
+  si la guarda leyera la memoria real, la primera VM no cabría. Con la misma carga, 20
+  corridas de 20. Dos mutantes nuevos en `tools/sothostd-auth-mutants.py`
+  (`flota-memoria-archivo-ignorado`, `flota-meminfo-sin-inyectar`).
+- lo que sigue leyendo la máquina: lo que una VM ya ocupó (el RSS del QEMU de mentira, unos
+  MiB contra una holgura de 136).
 
 ### S-009 · B3 del diseño: liberar al arrancar los bloques de nadie
 - área: sotos
