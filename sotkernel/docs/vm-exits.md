@@ -64,6 +64,7 @@ Cómo leer la última columna:
 | Triple fallo | motivo 2 (`vmx_vm.c:759`) | `SVM_EXIT_SHUTDOWN` (`svm_vm.c:573`) | `SOT_VMEXIT_SHUTDOWN` | igual |
 | Escribir CR4 con el bit 13 (VMXE) | sale (motivo 28) → `#GP`, y CR4 no se escribe (`vmx_vm.c`) | no sale: el procesador da `#GP`, el bit es reservado en AMD | nada | **igual** desde H-023: el invitado recibe `#GP` en los dos (en Intel lo comprueba la etapa del invitado de anillo 0, mutante `MUT_VMX_CR4_ENDS`) |
 | Escribir en CR4 un bit de una característica que CPUID esconde (UMIP, PCIDE, OSXSAVE, PKE, CET…) | sale (motivo 28) → `#GP`: la máscara es todo lo que `vm_cr4_allowed()` no da, calculada del CPUID del propio invitado (`vm_cpu.c`); tabla abajo | no sale: no se intercepta ninguna escritura en CR4, así que si el procesador real tiene la característica el bit **se pone** | nada | **sin explicar** en AMD · H-032. En Intel desde H-031 (etapa del invitado de anillo 0, mutante `MUT_VMX_CR4_OPEN`). En AMD hace falta interceptar toda escritura en CR4 y llevarla a cabo a mano, con su vaciado de TLB: está en el camino de todo arranque y no se escribe sin poder ejecutarlo |
+| Un evento cortado a media entrega (la salida llega mientras el procesador entregaba una interrupción o una excepción al invitado) | **se pierde**: el módulo no lee nunca la información de vectorización por IDT (campo 0x4408) ni vuelve a inyectar nada; lee 0x4400, 0x4402, 0x4404, 0x440C y 0x440E | se entrega otra vez: `EXITINTINFO` vuelve a `EVENTINJ` antes de mirar el motivo (`svm_vm.c:478`) | nada: para el monitor la interrupción ya salió de su modelo | **sin explicar** · H-035. Leído el 2026-12-25, sin ejecutar en ninguno de los dos. Puede pasar con una trampa de permisos (I1) sobre la página de la pila o de la IDT del invitado, o si esas páginas caen en una dirección sin mapear |
 | Cambio de tarea por hardware | sale siempre (motivo 9); no se emula: el kernel lo dice («vm: the guest asked for a hardware task switch…») y devuelve error | no se intercepta: lo hace el procesador | en Intel `SOT_VMEXIT_ERROR` con `qual` 9 | **decisión** (H-023, 2026-12-24): emularlo son unas doscientas líneas de anillo 0 para invitados de 32 bits que usan una puerta de tarea, y ninguno de los invitados previstos (Linux y Windows de 64 bits) lo hace. La diferencia entre los dos fabricantes queda, y es visible: en AMD ese invitado sigue, en Intel se acaba con su motivo dicho |
 | La entrada falla | VMLAUNCH/VMRESUME devuelve error (`vmx_vm.c:587`) o el estado del invitado no vale (`vmx_vm.c:596`) | `SVM_EXIT_INVALID`, por `default` (`svm_vm.c:576`) | `SOT_VMEXIT_ERROR` | igual, salvo `qual` (fila siguiente) |
 | Cualquier otro motivo | `default` → `qual` = el motivo de VMX (`vmx_vm.c`) | `default` → `qual` = el código de SVM (`svm_vm.c:578`) | `SOT_VMEXIT_ERROR`; el monitor solo lo imprime (`vmm_main.c`) | **decisión** (H-025): `qual` lleva el número del propio procesador, así que son dos espacios de números y quien lo lee tiene que saber el fabricante. `abi.h` describe ahora los dos (solo cambió el comentario). Unificarlos sería cambiar la ABI para un valor que hoy solo se imprime |
@@ -134,9 +135,11 @@ con la máscara nueva (comprobado a mano y en su etapa); Windows no se ha arranc
 
 ## Resumen
 
-De 26 filas, al 2026-12-25: 12 iguales, 11 donde la diferencia es una decisión escrita, y 3 sin
-explicar: las dos del reloj (H-015) y, desde H-031, los bits de CR4 de características escondidas
-en AMD (H-032), una fila que antes no existía porque en Intel pasaba lo mismo. Cuando se escribió
+De 27 filas, al 2026-12-25: 12 iguales, 11 donde la diferencia es una decisión escrita, y 4 sin
+explicar: las dos del reloj (H-015); desde H-031, los bits de CR4 de características escondidas
+en AMD (H-032), una fila que antes no existía porque en Intel pasaba lo mismo; y el evento
+cortado a media entrega, que Intel pierde y AMD vuelve a entregar (H-035), una fila que faltaba
+porque la tabla se escribió salida por salida y esto no es una salida. Cuando se escribió
 la tabla eran 25 filas: 7, 6 y 12; H-021 a H-025 cerraron diez. De las 12 iguales, dos (RDTSCP e INVLPGA) lo son por código de AMD escrito
 ese día y **nunca ejecutado**; todo el lado de AMD de esta tabla está leído, no corrido (H-007).
 Los ítems, agrupados por lo que había que hacer:
@@ -150,6 +153,7 @@ Los ítems, agrupados por lo que había que hacer:
 | H-024 | RDTSCP, INVLPGA y OUTS con prefijo en AMD | escrito y compilado (2026-12-24); **sin ejecutar**: hace falta la máquina (H-007) |
 | H-025 | menores sin efecto en el invitado: `case 54` muerto, plazo sin temporizador, `qual` de error, VMX en otra CPU | **hecho** (2026-12-24): dos arregladas con su etapa, dos decididas por escrito |
 | H-031 | el invitado ponía en CR4 bits de características que CPUID esconde | **hecho** en Intel (2026-12-25), anidado; en AMD es H-032, sin escribir |
+| H-035 | en Intel un evento cortado a media entrega se pierde | propuesto (2026-12-25); leído, sin ejecutar |
 
 Lo que esta tabla no cubre, porque no se leyó a fondo: los registros de depuración, `#MC`,
 SMI e INIT, y el estado XSAVE del invitado, que `vmx_vm.c` ya anota como

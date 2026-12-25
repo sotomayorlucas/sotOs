@@ -656,6 +656,28 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   números, qué pasa en los altos; (3) según eso: otra forma de calibrar (no un mínimo suelto),
   o la etapa repite la calibración, con su mutante. Sin (2) no se toca la raya de la etapa.
 
+### H-035 · En Intel un evento cortado a media entrega se pierde
+- área: sothyper
+- estado: proposed
+- riesgo: medio (anillo 0, en el camino de toda salida; un error ahí entrega dos veces)
+- evidencia: leído el 2026-12-25, sin ejecutar. Si una salida llega mientras el procesador
+  está entregando una interrupción o una excepción al invitado, el procesador lo anota: en
+  Intel en la información de vectorización por IDT (campo 0x4408 del VMCS), en AMD en
+  `EXITINTINFO`. `svm_vm.c:478` la copia de vuelta a `EVENTINJ` en cada salida. `vmx_vm.c` no
+  lee ese campo nunca (lee 0x4400, 0x4402, 0x4404, 0x440C y 0x440E), así que el evento no se
+  vuelve a entregar. Si era una interrupción que el monitor inyectó, para el monitor ya salió
+  de su modelo: el invitado pierde un tic o la interrupción de un disco.
+- cuándo puede pasar: la entrega escribe en la pila del invitado y lee su IDT. Con todo el
+  RAM mapeado de entrada eso no sale. Sí sale con una trampa de permisos de I1 puesta sobre
+  la página de la pila o de la IDT (vigilar escrituras en una página del kernel del invitado
+  es justo para lo que está I1), y con un invitado que ponga la pila en una dirección sin
+  mapear.
+- hecho cuando: el invitado de anillo 0 con la pila en una página que el monitor vigila
+  contra escritura y una interrupción inyectada: la recibe exactamente una vez, y el monitor
+  ve antes su salida de permisos; mutante sin la reinyección (la interrupción no llega);
+  la fila de `sotkernel/docs/vm-exits.md` pasa a «igual»; `just test-sotkernel-boot` sin FAIL.
+  En AMD queda leído, como todo (H-007).
+
 ### H-029 · V3: prueba de host del AHCI con direcciones y longitudes hostiles
 - área: sothyper
 - estado: done
