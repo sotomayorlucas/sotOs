@@ -622,6 +622,22 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         timed "$([ -n "$m" ] && [ "$m" -le 4000 ] && echo 1 || echo 0)" "$([ -n "$m" ] && echo 1 || echo 0)" \
             "Linux guest on VMX: a traced instruction (two exits to the monitor) costs the process $m ticks at best" \
             "Linux guest on VMX: tracing is not hidden from the process's clock (per instruction: ${m:-?}, wanted <= 4000)"
+        # H-036 (b) · measured, not judged: what the same traced instruction costs the process when the host is made busy.  What the module
+        # subtracts are minimums taken while the core ran at one pace; this stage starts one busy loop for every two CPUs, boots the same
+        # guest, and stops them.  Each loop ends by itself after a minute, so none outlives a run that is killed.  The two figures and the
+        # work the host did meanwhile are what docs/decisions/0011 is about; the figure under load has no line to be within.
+        mq=$m; mqf=$FOREIGN; busy=()
+        for _ in $(seq 1 $(( $(nproc) / 2 ))); do timeout 60 bash -c 'while :; do :; done' & busy+=($!); done
+        fb_mark; outb=$(boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); fb_since
+        kill "${busy[@]}" 2>/dev/null; wait "${busy[@]}" 2>/dev/null
+        mb=$(step_per "$outb")
+        if [ -n "$mq" ] && [ -n "$mb" ]; then
+            echo "OK   · Linux guest on VMX: with the host made busy the guest still boots and traces; measured, not judged: a traced instruction costs the process $mq ticks with $(tenths "$mqf") CPUs' worth of other work on the host, and $mb with $(tenths "$FOREIGN")"
+        elif [ "$mqf" -gt "$FOREIGN_MAX" ]; then	# someone else's work was there before the loops, and with both the guest did not get to its figure
+            echo "SKIP · Linux guest on VMX: a traced instruction with the host made busy: NOT MEASURED, the host was doing $(tenths "$mqf") CPUs' worth of other work before this stage added its own, and the guest gave no figure (as it was: ${mq:-?})"
+        else
+            echo "FAIL · Linux guest on VMX: no figure for a traced instruction with the host made busy (as it was: ${mq:-?}; busy: ${mb:-?})"; fail=1
+        fi
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkp.elf -DMUT_VMX_NO_TSC >/dev/null || fail=1
         out=$(boot /tmp/sotk-vmkp.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
         m=$(step_per "$out")

@@ -11,3 +11,4 @@
 - [0008 · Repository structure and code style](0008-repository-structure-and-style.md) — accepted, in progress; [implementation plan](../plans/repository-cleanup.md)
 - [0009 · Hybrid guests on sotHyper: own Linux and real Windows](0009-hybrid-guests.md) — accepted 2026-12-19
 - [0010 · What sotKernel does with an NMI](0010-nmi-policy.md) — proposed 2026-12-25; implemented, awaiting the owner's signature
+- [0011 · What invariant 2 guarantees when the host changes pace](0011-invariant-2-and-the-hosts-pace.md) — proposed 2026-12-25; three options and a recommendation, awaiting the owner's decision

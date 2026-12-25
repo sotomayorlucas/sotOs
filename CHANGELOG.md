@@ -22,6 +22,11 @@ ABI compatibility.
   the other ten read a board's connectors, slots and probes, which this table does not describe.
 
 ### Changed
+- **sotHyper · what the guest's clock shows when the host is made busy is measured, and the decision about it is written.** A stage
+  of the boot test boots the Linux guest once more with one busy loop for every two CPUs, which it starts and stops itself, and
+  prints what a traced instruction costs the process both ways (two runs: 3518 and 3946 ticks, then 9743 and 254745). It measures;
+  the figure under load has no line to be within. `docs/decisions/0011` sets out what invariant 2 can promise when the core changes
+  pace -- three options and a recommendation -- and is not signed: the invariant's text is unchanged.
 - **sotHyper · the guest's COM1 is described under the ISA bridge.** It hung from `\_SB`, beside PCI0, with its ports inside the
   window PCI0 hands to its own devices; the PS/2 keyboard was already under the bridge for that reason. Windows 10 on the VM module
   has no COM1 at all, and this placement is the suspect: read, not confirmed, since Windows is only booted by hand. The host test

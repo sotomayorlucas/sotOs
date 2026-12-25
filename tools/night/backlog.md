@@ -827,7 +827,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-036 · Lo que el módulo esconde se calibra una vez y la máquina cambia de paso
 - área: sothyper
-- estado: todo
+- estado: needs-human
 - riesgo: alto (anillo 0, invariante 2)
 - aceptado: por Lucas el 2026-12-25
 - evidencia: H-034, 2026-12-25. Con la máquina tranquila una instrucción trazada le cuesta al
@@ -869,6 +869,22 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   CPU en una ventana de 3,7 s). El umbral de 1,0 CPU está elegido, no medido: no hay datos
   entre un anfitrión tranquilo y cinco CPU de trabajo ajeno. No se usaron los doce bucles del
   enunciado para no frenar más los otros trabajos.
+- (b) el 2026-12-25: la decisión está redactada y sin firmar en
+  `docs/decisions/0011-invariant-2-and-the-hosts-pace.md`, con tres opciones (decir el
+  límite; escalar por APERF/MPERF; fijar núcleo y paso en el metal) y la recomendación de
+  quien la redactó: la primera ahora, la tercera para el metal después de K-003. La etapa que
+  lo mide está en `qemu_test.sh`: arranca el invitado otra vez con un bucle ocupado por cada
+  dos CPU, que ella misma lanza y para, y escribe las dos cifras. Mide; no juzga la cifra.
+  Dos corridas con 5 a 6 CPU ajenas de base: 3518 y 3946 marcas; con los bucles encima, 9743
+  y 254 745. En una tercera, con 10,7 CPU ajenas, el invitado no llegó a dar cifra: la etapa
+  dice SKIP en ese caso.
+- con la máquina tranquila (tanda de (b), `build/night/2026-12-24-manual/H-036b/`): el trabajo
+  ajeno medido fue 0,0 CPU, las tres etapas de tiempo se juzgaron y dieron OK (352, 716 y 2184
+  marcas), y la etapa que mide dio 2184 marcas sin carga y 3539 con sus once bucles
+  (11,3 CPU). Eso cierra lo que (a) tenía sin ver en una máquina tranquila; el umbral de
+  1,0 CPU sigue elegido, no medido.
+- falta: que Lucas elija entre las opciones de la 0011 y firme. El texto del invariante 2 no
+  se tocó.
 
 ### H-037 · el SMBIOS del invitado no describe la placa
 - área: sothyper
