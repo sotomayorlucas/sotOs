@@ -16,7 +16,7 @@ dos piezas dentro de `sotkernel/`.
 | Intel | `vmx.c`, `vmx_vm.c`, `vmx.S`, `vmx_guest.S`, `vmx.h`, `vmx_priv.h` | 0 | ídem |
 | AMD | `svm.c`, `svm_vm.c`, `svm.S`, `svm_guest.S`, `svm_priv.h` | 0 | ídem |
 | Objeto VM y sus operaciones | `core/arch/x86_64/objs.c`; `include/sotk/abi.h` (`SOT_OBJ_VM_MAP/SET/GET/RUN`, `struct sot_vm_state`, `struct sot_vm_run`) | 0 | sí |
-| VMM (monitor) | `root/vmm_main.c`, `vmm.h` | 3 | no |
+| VMM (monitor) | `root/vmm_monitor.c`, `vmm.h`; `root/vmm_main.c` lo arranca como tarea raíz de prueba | 3 | no |
 | Modelo de dispositivos | `root/vmm_apic.c`, `vmm_acpi.c`, `vmm_mmio.c` (decodificador de instrucciones, HPET), `vmm_pc.c`, `vmm_ide.c`, `vmm_ahci.c`, `vmm_blk.c` | 3 | no |
 | Invitado de prueba | `guest/init.c` (initramfs del Linux invitado) | invitado | no |
 

@@ -81,7 +81,7 @@ has(const char *hay, i64 n, const char *needle)
 }
 
 /* ---- page protection from outside (SOT_OBJ_VM_PROT), seen from inside.  Only a monitor built for this test answers on port 0x5E8
- * (root/vmm_main.c, VMM_TEST_PROT); under any other this prints one line and does nothing.  The process finds the guest-physical frame
+ * (root/vmm_monitor.c, VMM_TEST_PROT); under any other this prints one line and does nothing.  The process finds the guest-physical frame
  * of a page of its own (/proc/self/pagemap), asks the monitor to take execute away from it, and calls into it: the monitor must see ONE
  * exit, an instruction fetch, at exactly that address, and the call must still return what the code returns. ---- */
 static void outl(unsigned port, unsigned v) { __asm__ volatile("outl %0, %w1" :: "a"(v), "d"(port)); }

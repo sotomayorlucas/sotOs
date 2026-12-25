@@ -20,9 +20,28 @@ rdtsc(void)
 	return ((uint64_t)hi << 32) | lo;
 }
 
+/* The three string functions the monitor calls.  It does not define them: whoever links it does (vmm_main.c; a C library). */
 void *memset(void *d, int c, size_t n);
 void *memcpy(void *d, const void *s, size_t n);
 size_t strlen(const char *s);
+
+/* vmm_monitor.c: the monitor, and what it is given.  It takes nothing else from whoever starts it -- not a root task's slots, not an
+ * image in its own binary -- so that the one who starts it need not be a root task (docs/vm-integration-design.md, step V2). */
+struct vmm_boot {
+	uint64_t	tsc_hz;			/* the TSC's rate, as the kernel measured it */
+	uint64_t	vm;			/* slot of the capability the VM is asked through (SOT_OBJ_VM_*) */
+	uint64_t	ram_frame;		/* slot of a Frame of VMM_RAM_FRAME_PAGES pages, mapped nowhere yet: the guest's RAM */
+	uint64_t	rom_frame;		/* slot of a Frame of VMM_ROM_PAGES(firmware_len) pages: the firmware's ROM; not looked at without a firmware */
+	const uint8_t	*kernel, *initrd;	/* a Linux bzImage and its initramfs, readable here; not looked at with a firmware */
+	uint64_t	kernel_len, initrd_len;
+	const uint8_t	*firmware;		/* the firmware's image (SeaBIOS, OVMF), readable here; not looked at without one */
+	uint64_t	firmware_len;
+};
+#define VMM_RAM_FRAME_PAGES	((uint64_t)RAM_MIB_ * 256 + 512)	/* the RAM, and 2 MiB of slack to start it on a 2 MiB boundary */
+#define VMM_ROM_MAX		0x400000ULL				/* a firmware image is at most this long */
+#define VMM_ROM_PAGES(len)	(((uint64_t)(len) + 4095) / 4096)
+void		vmm_run(const struct vmm_boot *b);	/* does not return: it ends the task when the guest is done */
+extern uint64_t	guest_fw_bytes;			/* the firmware image's length, 0 without one: which firmware it is decides where the PM block goes (vmm_acpi.c) */
 
 /* vmm_apic.c: the local APIC and the I/O APIC (both memory-mapped; reached through vmm_mmio.c) */
 #define LAPIC_BASE	0xFEE00000ULL

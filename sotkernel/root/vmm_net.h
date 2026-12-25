@@ -15,7 +15,7 @@ uint32_t	net_read(uint32_t off);			/* a register of BAR0 */
 void		net_write(uint32_t off, uint32_t v);
 int		net_rx(const uint8_t *frame, unsigned len);	/* a frame for the guest: 0 taken (delivered or queued), -1 refused */
 const struct net_stats *net_stats(void);
-/* what the card calls: the interrupt (vmm_pc.c, MSI), and the cable (vmm_main.c hands the frame to netsyn_reply) */
+/* what the card calls: the interrupt (vmm_pc.c, MSI), and the cable (vmm_monitor.c hands the frame to netsyn_reply) */
 void		net_irq(void);
 void		net_backend_tx(const uint8_t *frame, unsigned len);
 

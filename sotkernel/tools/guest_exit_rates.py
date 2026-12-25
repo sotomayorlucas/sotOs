@@ -2,7 +2,7 @@
 """F0.2 of docs/hybrid-guest-plan.md: how many times a second a Linux guest leaves to the monitor, by reason, under a few loads.
 
 Boots the guest of tools/run_linux.sh and, around each load, sends the monitor the operator byte 0x12, which makes it print its exit
-counters (vmm_main.c, host_rx_poll).  The difference between two prints over the seconds between them is the rate.  Prints a Markdown
+counters (vmm_monitor.c, host_rx_poll).  The difference between two prints over the seconds between them is the rate.  Prints a Markdown
 table, and a second one that takes the EPT column apart by guest page and by register (H-013).  The loads are what a busybox initramfs can do: there is no disk and no network in this guest (pci=off), so there is no I/O load.
     guest_exit_rates.py [--secs 10]          LINUX/LINUX_BZIMAGE and BUSYBOX as run_linux.sh takes them"""
 import argparse, os, re, select, subprocess, sys, tempfile, time

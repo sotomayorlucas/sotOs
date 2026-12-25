@@ -76,6 +76,18 @@ probando lo mismo.
 - Hecho cuando: `just test-sotkernel-boot` pasa sin cambios de resultado, y el monitor compila
   también como biblioteca sin `start.S` ni `vmm_blobs.S`.
 - Riesgo: bajo. Es mover código; el comportamiento lo fija la prueba existente.
+- Estado (2026-12-25, H-009): hecho en lo que dice. El monitor es `root/vmm_monitor.c` y entra
+  por `vmm_run(const struct vmm_boot *)` (`root/vmm.h`): la frecuencia del TSC, la capacidad
+  con la que se pide la VM, el Frame de la RAM del invitado, el Frame de la ROM del firmware y
+  las imágenes (núcleo, initramfs, firmware) con su largo. `root/vmm_main.c` es la tarea raíz
+  de prueba que arma eso con el Untyped raíz y los blobs incrustados. `tools/build_vmm.sh`
+  enlaza primero el monitor solo y se detiene si nombra algo que no sean `memcpy`, `memset` y
+  `strlen`; al hacerlo apareció que `vmm_acpi.c` leía el largo del firmware del blob, y ahora
+  lo recibe. **Lo que sigue pasando por fuera de la estructura:** el disco del host de prueba
+  (`vmm_blk.c` toma los puertos de E/S y el Untyped de la tarea raíz por su ranura; es V6), las
+  direcciones virtuales fijas donde el monitor mapea la RAM y la ROM, y el tamaño de la RAM,
+  que es de compilación. **Sin comprobar:** que otro programa que no sea la tarea raíz pueda
+  arrancarlo; no existe todavía ninguno (hace falta V4).
 
 ### V3 · Pruebas de host del modelo de dispositivos
 

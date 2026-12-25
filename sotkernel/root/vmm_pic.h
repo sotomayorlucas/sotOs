@@ -1,5 +1,5 @@
-/* vmm_pic.h -- the 8259 pair and channel 0 of the 8254, as vmm_main.c has always had them: moved here whole so that a host test can
- * compile them (src/test/vmm_pic_unit).  Included once, by vmm_main.c, which provides rdtsc, tsc_hz, ioapic_irq and u_irq4. */
+/* vmm_pic.h -- the 8259 pair and channel 0 of the 8254, as the monitor has always had them: moved here whole so that a host test can
+ * compile them (src/test/vmm_pic_unit).  Included once, by vmm_monitor.c, which provides rdtsc, tsc_hz, ioapic_irq and u_irq4. */
 #ifndef VMM_PIC_H
 #define VMM_PIC_H
 

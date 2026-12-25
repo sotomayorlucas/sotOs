@@ -177,7 +177,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-009 · V2 del diseño: el monitor separado de su arranque como tarea raíz
 - área: sothyper
-- estado: todo
+- estado: done
 - riesgo: medio
 - evidencia: `sotkernel/root/vmm_main.c` mezcla el bucle de salidas con el arranque como
   tarea raíz y con los blobs incrustados; `vm-integration-design.md`, paso V2.
@@ -187,6 +187,36 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: `just test-sotkernel-boot` da las mismas líneas `OK`/`SKIP` que antes del
   cambio (comparar los dos registros); el monitor compila solo, sin `start.S` ni
   `vmm_blobs.S`.
+- hecho el 2026-12-25: el monitor es `sotkernel/root/vmm_monitor.c` (el archivo de antes,
+  movido) y entra por `vmm_run(const struct vmm_boot *)` (`vmm.h`): frecuencia del TSC,
+  capacidad con la que se pide la VM, Frame de la RAM, Frame de la ROM, y las tres imágenes
+  con su largo. `vmm_main.c` (67 líneas) es la tarea raíz de prueba: comprueba la información
+  de arranque, corta los Frames del Untyped raíz, apunta a los blobs y llama al monitor.
+  `tools/build_vmm.sh` enlaza primero el monitor solo (`ld -r`, sin `start.S`, sin
+  `vmm_main.c`, sin `vmm_blobs.S`) y se detiene si le queda sin definir algo que no sea
+  `memcpy`, `memset` o `strlen`; todo monitor que construye la tanda pasa por ahí.
+- lo que encontró el enlace a solas: `vmm_acpi.c` leía el largo del firmware directamente del
+  blob incrustado para decidir dónde va el bloque PM. Ahora lo recibe (`guest_fw_bytes`), y su
+  prueba de host pone esa cifra en vez de fabricar el blob.
+- comprobado: etapa nueva en `qemu_test.sh` con su mutante (`MUT_MONITOR_NAMES_BLOB`: un
+  monitor que toma la imagen incrustada en vez de la que le dieron no construye, y por ese
+  motivo). `just test-sotkernel-boot` con la máquina tranquila: 133 OK, 0 FAIL, 3 SKIP (los
+  tres de UEFI en metal, como siempre); contra el registro de H-036 (b), las mismas 135
+  líneas `OK`/`SKIP` sin contar cifras, más la de la etapa nueva. `just test` 77/77;
+  compila sin `SOTK_VMX`; las dos configuraciones del monitor (Windows, SeaBIOS de
+  diagnóstico) compilan; `just test-vmm-console` pasa.
+- la primera corrida de la tanda no vale como evidencia: el anfitrión pasó a tener unas 17
+  CPU de trabajo ajeno a mitad y dio 127 OK, 5 FAIL, 4 SKIP (dos arranques del invitado que no
+  llegaron a su línea, su mutante, y dos guardas de tiempo de IPC). Es el síntoma de H-038.
+  No está demostrado que la carga fuera la causa; el mismo árbol, tranquilo, dio 0 FAIL.
+- lo que sigue pasando por fuera de la estructura: el disco del host de prueba (`vmm_blk.c`
+  toma los puertos de E/S y el Untyped de la tarea raíz por su ranura; es V6), las direcciones
+  virtuales fijas donde el monitor mapea RAM y ROM, y el tamaño de la RAM, que es de
+  compilación.
+- lo que no se comprobó: que otro programa que no sea una tarea raíz pueda arrancar el
+  monitor (no existe ninguno; hace falta V4), Windows (no se arrancó) y AMD (solo compila).
+  El orden de reserva cambió en el modo con firmware: el Frame de la ROM se corta antes que la
+  memoria del disco del host, y antes iba después.
 
 ### H-010 · Pruebas de host de PIC y PIT del VMM
 - área: sothyper

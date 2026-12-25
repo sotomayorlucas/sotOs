@@ -41,13 +41,11 @@ static struct { char name[56]; const uint8_t *data; uint32_t len; } fw[8];
 static unsigned nfw;
 void fwcfg_add(const char *name, const uint8_t *data, uint32_t len) { snprintf(fw[nfw].name, sizeof(fw[nfw].name), "%s", name); fw[nfw].data = data; fw[nfw].len = len; nfw++; }
 void sot_puts(const char *s) { (void)s; }
-/* the firmware image, as the monitor's build links it in: only its size is read (OVMF programs the PM block at 0xB000, SeaBIOS at 0x600) */
+/* the firmware image's length, as the monitor is given it: only that is read (OVMF programs the PM block at 0xB000, SeaBIOS at 0x600) */
 #ifndef BIOS_BYTES
 #define BIOS_BYTES	0x20000
 #endif
-#define STR_(x)	#x
-#define STR(x)	STR_(x)
-__asm__(".pushsection .rodata\n.globl bios_img\n.globl bios_img_end\nbios_img:\n.fill " STR(BIOS_BYTES) ",1,0\nbios_img_end:\n.byte 0\n.popsection\n");
+uint64_t guest_fw_bytes = BIOS_BYTES;
 #define FW_PM_BASE	(BIOS_BYTES > 0x40000 ? 0xB000u : 0x600u)
 uint64_t acpi_build(void);
 void acpi_fwcfg(void);

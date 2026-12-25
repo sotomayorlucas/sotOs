@@ -26,7 +26,7 @@ static unsigned irqs, sent, sent_len;
 static int fuzzing;
 void net_irq(void) { irqs++; }
 void
-net_backend_tx(const uint8_t *f, unsigned len)			/* the cable, as vmm_main.c wires it: to the gateway and back */
+net_backend_tx(const uint8_t *f, unsigned len)			/* the cable, as vmm_monitor.c wires it: to the gateway and back */
 {
 	uint8_t out[NET_FRAME_MAX];
 	unsigned r;

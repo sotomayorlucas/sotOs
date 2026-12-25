@@ -22,6 +22,16 @@ ABI compatibility.
   the other ten read a board's connectors, slots and probes, which this table does not describe.
 
 ### Changed
+- **sotHyper · the monitor is given what it works with, and is linked on its own (H-009, step V2).** The monitor is now
+  `sotkernel/root/vmm_monitor.c` and has one way in, `vmm_run(const struct vmm_boot *)`: the TSC's rate, the capability the VM is
+  asked through, the Frames for the guest's RAM and the firmware's ROM, and the guest's images with their lengths. `vmm_main.c` is
+  what is left of the root task: it reads the boot info, cuts the Frames from the root Untyped and points at the embedded images.
+  `tools/build_vmm.sh` links the monitor alone before anything is put under it and stops if it names anything but `memcpy`,
+  `memset` and `strlen`; that link found `vmm_acpi.c` reading the firmware's length straight from the embedded image, which it is
+  now given. New stage in `qemu_test.sh` with a mutant (a monitor that reaches for the embedded kernel does not build). The boot
+  gate gives the same OK and SKIP lines as before plus that one (133 OK, 0 FAIL, 3 SKIP on a quiet host). Not shown: that
+  anything other than a root task can start it — nothing else exists yet. The test host's disk (`vmm_blk.c`) still takes the
+  root task's I/O ports and Untyped by their slots.
 - **sotHyper · what the guest's clock shows when the host is made busy is measured, and the decision about it is written.** A stage
   of the boot test boots the Linux guest once more with one busy loop for every two CPUs, which it starts and stops itself, and
   prints what a traced instruction costs the process both ways (two runs: 3518 and 3946 ticks, then 9743 and 254745). It measures;

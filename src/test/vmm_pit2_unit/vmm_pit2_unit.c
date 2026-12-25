@@ -2,7 +2,7 @@
  * out how fast its own clock runs.  No guest, no kernel; the time is this file's (rdtsc() returns a variable).
  *
  * vmm_pc.c is compiled INTO this file behind a vmm.h that is this file's.  Everything goes through the ports, as a guest does it,
- * but the control word: port 0x43 is decoded in vmm_main.c, which hands channel 2's words to pit2_ctl().
+ * but the control word: port 0x43 is decoded in vmm_monitor.c, which hands channel 2's words to pit2_ctl().
  *
  *   what Linux does        quick_pit_calibrate(): the gate up, mode 0, a count of 0xFFFF, then the counter read two bytes at a time
  *                          until its high byte has gone down some hundred times; pit_calibrate_tsc(): a count of 50 ms and port

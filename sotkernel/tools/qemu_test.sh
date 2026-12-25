@@ -280,6 +280,17 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
     else
         echo "FAIL · broken VMX root (MUT_VMX_CALIB_UNCHECKED), uneven calibration: not caught (halves apart: ${apart:-?})"; fail=1
     fi
+    # ---- H-009 · the monitor (root/vmm_monitor.c and its devices) is given what it works with and is linked on its own before anything
+    # is put under it: no boot shim, no root task, no embedded images (tools/build_vmm.sh).  Every monitor built below passes through
+    # that link.  The mutant is a monitor that reaches for the root task's embedded kernel instead of the one it was given: it must not
+    # build, and for that reason.  This says the monitor names nothing of its starter; it does not say that anyone else can start it.
+    if bash build_vmm.sh - /tmp/sotk-vmm-alone.elf >/dev/null 2>&1 \
+        && alone=$(VMM_DEFS=-DMUT_MONITOR_NAMES_BLOB bash build_vmm.sh - /tmp/sotk-vmm-alone-mut.elf 2>&1; echo "rc=$?") \
+        && echo "$alone" | grep -q "the monitor does not link alone, it names: linux_img" && echo "$alone" | grep -qx "rc=1"; then
+        echo "OK   · VMM: the monitor links on its own, with no boot shim, no root task and no embedded image; one that names the root task's kernel image does not build"
+    else
+        echo "FAIL · VMM: the monitor does not link on its own, or a monitor that names the root task's kernel image still builds"; fail=1
+    fi
     # ---- a guest that is only ring 0 (guest/ring0.S) on the VM object the monitor drives: what CPUID says is not there must not run.
     # MONITOR and MWAIT fault in ring 3 before the hypervisor is ever asked, so a Linux process cannot ask this.  The mutant's "ran" is
     # KVM underneath running an L2 MONITOR that nobody intercepts as a no-op; on a real machine that MWAIT would idle the processor.
@@ -495,7 +506,7 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
     }
     fw_tables SeaBIOS "${SEABIOS_BIN:-/usr/share/seabios/bios.bin}" "in the F segment" MUT_ACPI_FADT_NO_DSDT "the loader script patches two slots in the blob's tail instead of the FADT"
     fw_tables OVMF "${OVMF_FD:-/usr/share/ovmf/OVMF.fd}" "from the UEFI configuration table" MUT_ACPI_DSDT_UNREACHED "nothing in the loader script leads to the DSDT"
-    # ---- a real Linux on the VMX module: the VMM (root/vmm_main.c) boots a bzImage with the 64-bit boot protocol and serves its devices.  The
+    # ---- a real Linux on the VMX module: the VMM (root/vmm_monitor.c, started by root/vmm_main.c) boots a bzImage with the 64-bit boot protocol and serves its devices.  The
     # kernel image is not in the repository: LINUX_BZIMAGE=<path to a bzImage> (e.g. Alpine's vmlinuz-virt) turns this stage on.
     if [ -n "${LINUX_BZIMAGE:-}" ] && [ -r "$LINUX_BZIMAGE" ]; then
         bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm.elf >/dev/null || fail=1

@@ -12,7 +12,7 @@ el texto del `case`, que es lo que hay que buscar si el archivo se movió.
 
 Archivos: `sotkernel/core/arch/x86_64/vmx_vm.c` (Intel), `svm_vm.c` (AMD), `vm_cpu.c` (CPUID
 y MSR, común a los dos), `vm.c` (reparto y tablas de segundo nivel) y
-`sotkernel/include/sotk/abi.h` (el contrato). El monitor es `sotkernel/root/vmm_main.c`.
+`sotkernel/include/sotk/abi.h` (el contrato). El monitor es `sotkernel/root/vmm_monitor.c`.
 
 Cómo leer la última columna:
 
@@ -67,7 +67,7 @@ Cómo leer la última columna:
 | Un evento cortado a media entrega (la salida llega mientras el procesador entregaba una interrupción o una excepción al invitado) | se entrega otra vez: tras cada salida el módulo lee la información de vectorización por IDT (campo 0x4408) y, si es válida, la vuelve a poner en la inyección de la entrada siguiente, con su código de error (0x440A) y la longitud de la instrucción si era un `INT` (`vmx_vm.c`, «H-035») | se entrega otra vez: `EXITINTINFO` vuelve a `EVENTINJ` antes de mirar el motivo (`svm_vm.c:478`) | nada: para el monitor la interrupción ya salió de su modelo; ve la salida que cortó la entrega (por ejemplo `SOT_VMEXIT_EPT_PERM`) y sigue | **igual** desde H-035 (2026-12-25). En Intel, ejecutado: antes la interrupción no llegaba nunca; ahora llega una vez (etapa del invitado de anillo 0 con la pila en una página vigilada, y mutante `MUT_VMX_NO_REINJECT`). En AMD, leído; su etapa está escrita y sin ejecutar. Límite en los dos: si la entrega se cortó por una dirección SIN MAPEAR, el monitor sigue tratando la salida como un acceso de la instrucción en `rip` |
 | Cambio de tarea por hardware | sale siempre (motivo 9); no se emula: el kernel lo dice («vm: the guest asked for a hardware task switch…») y devuelve error | no se intercepta: lo hace el procesador | en Intel `SOT_VMEXIT_ERROR` con `qual` 9 | **decisión** (H-023, 2026-12-24): emularlo son unas doscientas líneas de anillo 0 para invitados de 32 bits que usan una puerta de tarea, y ninguno de los invitados previstos (Linux y Windows de 64 bits) lo hace. La diferencia entre los dos fabricantes queda, y es visible: en AMD ese invitado sigue, en Intel se acaba con su motivo dicho |
 | La entrada falla | VMLAUNCH/VMRESUME devuelve error (`vmx_vm.c:587`) o el estado del invitado no vale (`vmx_vm.c:596`) | `SVM_EXIT_INVALID`, por `default` (`svm_vm.c:576`) | `SOT_VMEXIT_ERROR` | igual, salvo `qual` (fila siguiente) |
-| Cualquier otro motivo | `default` → `qual` = el motivo de VMX (`vmx_vm.c`) | `default` → `qual` = el código de SVM (`svm_vm.c:578`) | `SOT_VMEXIT_ERROR`; el monitor solo lo imprime (`vmm_main.c`) | **decisión** (H-025): `qual` lleva el número del propio procesador, así que son dos espacios de números y quien lo lee tiene que saber el fabricante. `abi.h` describe ahora los dos (solo cambió el comentario). Unificarlos sería cambiar la ABI para un valor que hoy solo se imprime |
+| Cualquier otro motivo | `default` → `qual` = el motivo de VMX (`vmx_vm.c`) | `default` → `qual` = el código de SVM (`svm_vm.c:578`) | `SOT_VMEXIT_ERROR`; el monitor solo lo imprime (`vmm_monitor.c`) | **decisión** (H-025): `qual` lleva el número del propio procesador, así que son dos espacios de números y quien lo lee tiene que saber el fabricante. `abi.h` describe ahora los dos (solo cambió el comentario). Unificarlos sería cambiar la ABI para un valor que hoy solo se imprime |
 
 ## CR4, bit por bit
 

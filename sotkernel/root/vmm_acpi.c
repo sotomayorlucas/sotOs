@@ -378,7 +378,6 @@ acpi_build(void)
  * tables in high memory, the RSDP in the F segment (where a loader like Windows' bootmgr looks for it), and patches the pointers and
  * checksums.  Each command is 128 bytes: u32 command, then ALLOC {file[56], align, zone}, ADD_POINTER {dest[56], src[56], offset, size},
  * ADD_CHECKSUM {file[56], result, start, length}. */
-extern const uint8_t bios_img[], bios_img_end[];
 static uint8_t blob_tables[TBL_LEN], blob_rsdp[36], blob_loader[20 * 128];
 static unsigned loader_n;
 
@@ -420,7 +419,7 @@ acpi_fwcfg(void)
 	static const char T[] = "etc/acpi/tables", R[] = "etc/acpi/rsdp";
 	uint8_t *c;
 
-	tables(blob_tables, 0, 0, 1, (unsigned long)(bios_img_end - bios_img) > 0x40000 ? 0xB000 : 0x600);	/* OVMF programs PMBA to 0xB000, SeaBIOS to 0x600 */
+	tables(blob_tables, 0, 0, 1, guest_fw_bytes > 0x40000 ? 0xB000 : 0x600);	/* OVMF programs PMBA to 0xB000, SeaBIOS to 0x600 */
 	rsdp_make(blob_rsdp, TBL_XSDT, TBL_RSDT, 0);
 #ifdef MUT_ACPI_DSDT_UNREACHED							/* nothing in the script leads to the DSDT or to the FACS: no firmware ever sees them */
 	*(uint32_t *)(blob_tables + TBL_FADT + 40) = 0;

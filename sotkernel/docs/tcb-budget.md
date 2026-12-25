@@ -437,7 +437,7 @@ Segundo paso del spike: de un invitado de juguete a **Linux 6.18.58 (Alpine `vml
   modo real o largo). El kernel sirve lo que es solo CPU: CPUID filtrado, los MSR que toca un kernel invitado (los demás dan
   `#GP` como el hardware), `#UD` para VMX/MWAIT/XSETBV, la ventana de interrupción y la inyección. Devuelve al llamador lo que es un
   *dispositivo*: E/S, HLT, EPT sin mapear. Una interrupción del host termina la corrida, así el scheduler conserva su tick.
-- *Ring 3* (`root/vmm_main.c`, 538 líneas, **no es TCB**): el VMM. Carga el bzImage y un initramfs, arma `boot_params`, el e820, la
+- *Ring 3* (entonces `root/vmm_main.c`, 538 líneas; desde H-009 el monitor es `root/vmm_monitor.c`; **no es TCB**): el VMM. Carga el bzImage y un initramfs, arma `boot_params`, el e820, la
   GDT y las tablas, y entra por el protocolo de 64 bits (sin firmware). Es la máquina alrededor de la CPU: UART 16550 en COM1, PIC
   8259, PIT 8254, CMOS. Todo otro puerto lee como unos y descarta lo escrito.
 - El `init` del invitado (`guest/init.c`, estático, 149 líneas) mira la máquina desde dentro y la cuenta por `/dev/kmsg`.
