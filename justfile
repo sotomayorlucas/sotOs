@@ -1115,7 +1115,7 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-ahci-unit test-vmm-acpi-unit test-vmm-hpet-unit test-vmm-pic-pit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
+    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-ahci-unit test-vmm-acpi-unit test-vmm-hpet-unit test-vmm-pic-pit test-vmm-pit2-unit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
@@ -2323,6 +2323,17 @@ test-vmm-ahci-unit:
         clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -D$m -I sotkernel/root -I sotkernel/include src/test/vmm_ahci_unit/vmm_ahci_unit.c -o /tmp/vmm_ahci_unit_mut || exit 1; \
         if /tmp/vmm_ahci_unit_mut >/dev/null 2>&1; then echo "[vmm-ahci-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
         echo "[vmm-ahci-unit] mutante $m detectado"; \
+    done
+
+# sotHyper · el canal 2 del PIT y su puerta en el puerto 0x61 (sotkernel/root/vmm_pc.c) sin invitado: la secuencia de la calibración rápida de
+# Linux (el contador leído de dos en dos bytes), la lenta, el «latch», la puerta, los dos modos periódicos y seis horas de cuenta, con tres
+# frecuencias de TSC. Cuatro mutantes.
+test-vmm-pit2-unit:
+    clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -Wall -Wextra -Werror -I sotkernel/root -I sotkernel/include src/test/vmm_pit2_unit/vmm_pit2_unit.c -o /tmp/vmm_pit2_unit && /tmp/vmm_pit2_unit
+    @for m in MUT_PIT2_READ_LOW_ONLY MUT_PIT2_LATCH_REPROGRAMS MUT_PIT2_GATE_IGNORED MUT_PIT2_TICKS_OVERFLOW; do \
+        clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -D$m -I sotkernel/root -I sotkernel/include src/test/vmm_pit2_unit/vmm_pit2_unit.c -o /tmp/vmm_pit2_unit_mut || exit 1; \
+        if /tmp/vmm_pit2_unit_mut >/dev/null 2>&1; then echo "[vmm-pit2-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[vmm-pit2-unit] mutante $m detectado"; \
     done
 
 # sotHyper · las tablas ACPI del monitor (sotkernel/root/vmm_acpi.c) sin invitado: lo que mira un SO antes de fiarse de una tabla, por el camino directo

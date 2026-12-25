@@ -601,7 +601,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-030 · El canal 2 del PIT tiene el mismo defecto de lectura que tenía el canal 0
 - área: sothyper
-- estado: proposed
+- estado: done
 - riesgo: medio (Linux puede calibrar su reloj con este canal)
 - evidencia: visto al hacer H-020. `pit2_read` (`sotkernel/root/vmm_pc.c`) devuelve siempre el
   byte bajo, y `pit2_ctl` toma la orden de «latch» (acceso 0) por un modo y deja el canal sin
@@ -611,6 +611,25 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: una prueba de host del canal 2 (lectura bajo-alto, «latch», puerta del puerto
   0x61) con su mutante; `just test-sotkernel-boot` con la línea «tsc: Detected» del invitado
   igual que antes o la diferencia explicada.
+- hecho el 2026-12-25 (aceptado por Lucas el 24): el canal 2 lee de dos en dos bytes, toma la
+  orden de «latch» sin perder la cuenta, se para con la puerta bajada (y en los modos 2 y 3
+  recarga al subirla), sigue desde 0xFFFF tras el final en modo 0, y hace la cuenta sin el
+  producto que se salía de 64 bits a la hora y pico de cargada. `just test-vmm-pit2-unit`
+  (38852 comprobaciones con tres frecuencias de TSC; mutantes `MUT_PIT2_READ_LOW_ONLY`,
+  `MUT_PIT2_LATCH_REPROGRAMS`, `MUT_PIT2_GATE_IGNORED` y `MUT_PIT2_TICKS_OVERFLOW`). Contra el
+  modelo anterior la prueba falla en la primera lectura de dos bytes.
+- **la evidencia de arriba estaba mal en un punto**: en esta máquina Linux no calibra con el
+  canal 2. El invitado recibe las hojas 0x15 y 0x16 de CPUID y toma de ahí la frecuencia; su
+  registro no tiene la línea «Fast TSC calibration», ni antes ni después. Arranqué el invitado
+  cuatro veces con el monitor de antes y cuatro con el nuevo: «tsc: Detected» sigue en cada
+  arranque a lo que el propio sotKernel midió al arrancar (entre 2995,45 y 2996,02 MHz, con los
+  dos monitores), no al cambio.
+- lo que NO está probado: ningún invitado real lee el contador del canal 2 en esta máquina.
+  En AMD no hay hoja 0x15 y Linux sí llamaría a `quick_pit_calibrate`: antes fallaba en la
+  primera vuelta y caía en la calibración lenta; ahora puede salirle bien o mal según lo que
+  cueste cada lectura del puerto, y no se ha ejecutado (H-007). La orden de relectura del 8254
+  (puerto 0x43 con los bits 7 y 6 puestos) sigue sin atender en los dos canales. El modo 3 con
+  una cuenta impar se trata como la par de debajo.
 
 ### H-031 · El invitado puede poner en CR4 bits de características que CPUID le esconde
 - área: sothyper

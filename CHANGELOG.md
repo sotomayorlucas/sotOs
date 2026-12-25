@@ -100,6 +100,10 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · channel 2 of the monitor's PIT is read two bytes at a time, latches, and stops with its gate.** It gave the low byte
+  to every read, took the latch command for a mode (and lost its count), and counted with the gate down; its arithmetic left 64 bits
+  an hour or two after the count was written. `just test-vmm-pit2-unit` (four mutants). No guest here reads that counter: Linux on
+  Intel takes its TSC frequency from CPUID, checked by booting it before and after. On AMD it would, and that has not run.
 - **sotHyper · the monitor's AHCI controller has a host test with hostile addresses, and it found two things.** `just test-vmm-ahci-unit`
   (in `just test`): a driver's sequence on both ports, the end of the disk, every address the guest hands over outside the RAM, across its
   end or at 2^64, then 60000 random commands; four mutants. Fixed with it: `READ LOG EXT` of several pages wrote them all over the first

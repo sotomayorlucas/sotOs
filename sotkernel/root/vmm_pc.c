@@ -492,41 +492,105 @@ i8042_write(uint32_t port, uint8_t v)
 	}
 }
 
-/* ---- the PIT's channel 2 and port 0x61 ---- */
+/* ---- the PIT's channel 2 and port 0x61 ----
+ * The counter a system reads to time its own clock: Linux's quick_pit_calibrate reads it two bytes at a time, its slow calibration
+ * and SeaBIOS's watch the output through port 0x61.  Nothing is counted here: `ran` is how many ticks the count had gone through when
+ * the gate last came up or the count was written, `start` is when that was, and every read works the rest out from the TSC. */
 #define PIT_HZ	1193182ULL
 static struct {
-	int mode, access, hi_next, gate, loaded;
+	int mode, access, hi_next, gate, loaded, rd_hi, latched;
 	uint32_t count;
 	uint8_t lo;
-	uint64_t start;
+	uint16_t latch;
+	uint64_t start, ran;
 } p2;
 static uint8_t port61;
 
+/* the ticks of the PIT's clock the count has gone through; none while the gate is down */
+static uint64_t
+p2_ticks(void)
+{
+	uint64_t el;
+
+#ifndef MUT_PIT2_GATE_IGNORED
+	if (!p2.gate)
+		return p2.ran;
+#endif
+	el = rdtsc() - p2.start;
+#ifdef MUT_PIT2_TICKS_OVERFLOW
+	return p2.ran + el * PIT_HZ / tsc_hz;
+#else
+	return p2.ran + el / tsc_hz * PIT_HZ + el % tsc_hz * PIT_HZ / tsc_hz;	/* not el * PIT_HZ: that leaves 64 bits after an hour or two */
+#endif
+}
+
+/* the counter's 16 bits */
+static uint32_t
+p2_count(void)
+{
+	uint32_t n = p2.count;
+	uint64_t t;
+
+	if (!p2.loaded)
+		return 0;
+	t = p2_ticks();
+	if (p2.mode == 2)							/* from the count down to 1, and from the count again */
+		return (n - (uint32_t)(t % n)) & 0xFFFF;
+	if (p2.mode == 3)							/* the square wave: by twos, twice a period (an odd count is not told from the even one below it) */
+		return (n - 2 * (uint32_t)(t % (n / 2 ? n / 2 : 1))) & 0xFFFF;
+	return (uint32_t)(n - t) & 0xFFFF;					/* mode 0 and the triggered ones: through 0 and round from 0xFFFF */
+}
+
+/* the output pin (port 0x61, bit 5): in mode 0 up from the end of the count on; in the periodic modes up for the first half of each period, and while stopped */
 static int
 out2(void)
 {
-	uint64_t el, per;
+	uint64_t t;
 
-	if (!p2.loaded || !p2.gate)
+	if (!p2.loaded)
 		return p2.mode == 0 ? 0 : 1;
-	per = (uint64_t)p2.count * tsc_hz / PIT_HZ;
-	el = rdtsc() - p2.start;
-	if (p2.mode == 3 || p2.mode == 2) {
-		uint64_t half = per ? per / 2 : 1;
-
-		return ((el / half) & 1) == 0;
-	}
-	return el >= per;
+	t = p2_ticks();
+	if (p2.mode == 2 || p2.mode == 3)
+		return !p2.gate || t % p2.count < (p2.count + 1) / 2;
+	return t >= p2.count;
 }
 
+/* bit 0 of port 0x61.  Down, the count stops where it is; up again it goes on from there, but in the two periodic modes, which start their period afresh */
+static void
+pit2_gate(int on)
+{
+	if (p2.gate && !on) {
+		p2.ran = p2_ticks();
+		p2.start = rdtsc();
+	}
+	if (!p2.gate && on) {
+		if (p2.mode == 2 || p2.mode == 3)
+			p2.ran = 0;
+		p2.start = rdtsc();
+	}
+	p2.gate = on;
+}
+
+/* the control word (port 0x43), when it names channel 2 */
 void
 pit2_ctl(uint8_t v)
 {
+#ifndef MUT_PIT2_LATCH_REPROGRAMS
+	if (((v >> 4) & 3) == 0) {						/* access 0 is not a mode: it is the latch command, and it leaves the programming alone */
+		if (!p2.latched) {						/* a second latch before the first is read changes nothing */
+			p2.latch = (uint16_t)p2_count();
+			p2.latched = 1;
+		}
+		return;
+	}
+#endif
 	p2.access = (v >> 4) & 3;
 	p2.mode = (v >> 1) & 7;
 	if (p2.mode >= 6)
 		p2.mode -= 4;
 	p2.hi_next = 0;
+	p2.rd_hi = 0;
+	p2.latched = 0;
 	p2.loaded = 0;
 }
 
@@ -549,18 +613,29 @@ pit2_write(uint8_t v)
 	}
 	p2.count = c ? c : 65536;
 	p2.loaded = 1;
+	p2.ran = 0;
 	p2.start = rdtsc();
 }
 
+/* port 0x42 read: the count in the bytes the control word asked for.  Without a latch each byte is the counter's as it is read, as on
+ * the chip: the two halves of a low-then-high read can belong to different counts, which is what the latch command is for */
 uint32_t
 pit2_read(void)
 {
-	uint64_t el = rdtsc() - p2.start, per = (uint64_t)p2.count * tsc_hz / PIT_HZ, left;
+	uint32_t c = p2.latched ? p2.latch : p2_count();
 
-	if (!p2.loaded || per == 0)
-		return 0;
-	left = el >= per ? 0 : (per - el) * PIT_HZ / tsc_hz;
-	return (uint32_t)left & 0xFF;
+#ifdef MUT_PIT2_READ_LOW_ONLY
+	p2.latched = 0;
+	return c & 0xFF;
+#else
+	if (p2.access == 3 && !p2.rd_hi) {
+		p2.rd_hi = 1;
+		return c & 0xFF;
+	}
+	p2.rd_hi = 0;
+	p2.latched = 0;
+	return p2.access == 1 ? c & 0xFF : c >> 8;				/* low only, or the high byte: of a pair, or alone */
+#endif
 }
 
 /* ---- fw_cfg ---- */
@@ -899,12 +974,8 @@ pc_io_out(uint32_t port, uint32_t size, uint32_t v)
 		return 1;
 	}
 	if (port == 0x61) {
-		int was = (port61 & 1) != 0;
-
 		port61 = (uint8_t)v;
-		p2.gate = v & 1;
-		if (!was && p2.gate)
-			p2.start = rdtsc();					/* a rising gate starts the count */
+		pit2_gate(v & 1);
 		return 1;
 	}
 	if (port == 0x42) {
