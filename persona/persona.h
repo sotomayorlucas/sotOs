@@ -34,6 +34,8 @@
  * señuelos para las personas que se diseñan fuera del arbol (seis personas,
  * ~41 KB, contra los ~116 KB del catalogo que colgaba). */
 #define PERSONA_STR_MAX     96
+/* Lo mas largo que puede llamarse una maquina Linux: `utsname.nodename` mide 65 con su cero (__NEW_UTS_LEN = 64). */
+#define PERSONA_HOSTNAME_MAX 64
 #define PERSONA_MAX_IFACES   2
 #define PERSONA_MAX_PROCS   12
 #define PERSONA_MAX_FILES    8
@@ -119,6 +121,7 @@ typedef enum {
     PERSONA_ERR_CPU_MASK,           /* la cuenta de procesadores no coincide      */
     PERSONA_ERR_CLOCK_ORDER,        /* la maquina arranco despues de ahora        */
     PERSONA_ERR_EMPTY,              /* sin nombre de maquina o sin usuario        */
+    PERSONA_ERR_HOSTNAME_LONG,      /* nombre de maquina de mas de 64 bytes       */
     PERSONA_ERR__N
 } PersonaVerdict;
 

@@ -22,6 +22,7 @@
 #include <persona/sentinel.h>      /* verdad · presentado · observado */
 #include <lucas/persona_session.h>   /* M3 · per-session persona context (uname nodename) */
 #include <lucas/persona_kernel.h>    /* single source of truth for release/version/nodename */
+#include <lucas/uts_field.h>         /* a utsname field is 65 bytes: copy into it without running past */
 #include <orch/sotbox.h>
 #include <procd/functor.h>
 #include <sotos/random.h>
@@ -378,8 +379,8 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
              * prod-db-01 — el banner del login prometia un host y `uname -n`
              * contestaba otro, en la misma pantalla.  Lo especifico manda; la
              * persona global queda de respaldo para quien no tiene sesion. */
-            if (have_ctx && pc.host[0])       strcpy(utsname.nodename, pc.host);
-            else if (pa && pa->hostname[0])   strcpy(utsname.nodename, pa->hostname);
+            if (have_ctx && pc.host[0])       lx_uts_set(utsname.nodename, pc.host);
+            else if (pa && pa->hostname[0])   lx_uts_set(utsname.nodename, pa->hostname);
             else                              utsname.nodename[0] = '\0';
 
             /* ── QUEDA ANOTADO · los tres campos ──────────────────────────
@@ -402,16 +403,16 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
          * estar de acuerdo sin que nada los obligara — y agregar una tercera
          * distro era acordarse de los dos. */
         if (have_ctx && pc.kernel_release[0]) {
-            strcpy(utsname.release, pc.kernel_release);
-            strcpy(utsname.version, pc.kernel_version);
+            lx_uts_set(utsname.release, pc.kernel_release);
+            lx_uts_set(utsname.version, pc.kernel_version);
         } else {
             /* Sin contexto de sesion —el operador, o un invitado de
              * compatibilidad— se usa la persona por omision, que tambien sale
              * del catalogo y no de una cadena suelta. */
             lucas_persona_t d;
             lucas_persona_default(&d);
-            strcpy(utsname.release, d.kernel_release);
-            strcpy(utsname.version, d.kernel_version);
+            lx_uts_set(utsname.release, d.kernel_release);
+            lx_uts_set(utsname.version, d.kernel_version);
         }
     }
     strcpy(utsname.machine,  "x86_64");

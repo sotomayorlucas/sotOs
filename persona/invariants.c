@@ -64,6 +64,18 @@ PersonaVerdict persona_validate(const Persona *p)
     /* 0 · sin nombre de maquina o sin usuario no hay persona que proyectar. */
     if (!p->hostname[0] || !p->user[0]) return PERSONA_ERR_EMPTY;
 
+    /* 0b · el nombre de maquina cabe en lo que una maquina Linux puede llamarse.
+     *     `uname -n` contesta desde un campo de 65 bytes; el lector de personas
+     *     admite hasta 95.  Un nombre de 65 o mas no lo tiene ninguna maquina
+     *     real, y copiado a ese campo escribia fuera de el. */
+#ifndef MUT_PERSONA_HOSTNAME_UNBOUNDED
+    {
+        int n = 0;
+        while (n < PERSONA_STR_MAX && p->hostname[n]) ++n;
+        if (n > PERSONA_HOSTNAME_MAX) return PERSONA_ERR_HOSTNAME_LONG;
+    }
+#endif
+
     /* 1 · el reloj.  Una maquina no puede haber arrancado en el futuro.
      *     Se pregunta por dos caminos —«que hora es» y «hace cuanto que
      *     arranco»— y la resta tiene que dar positiva. */
@@ -132,6 +144,7 @@ const char *persona_verdict_str(PersonaVerdict v)
     case PERSONA_ERR_CPU_MASK:          return "la cuenta de procesadores no coincide con la mascara";
     case PERSONA_ERR_CLOCK_ORDER:       return "la maquina arranco despues de ahora";
     case PERSONA_ERR_EMPTY:             return "sin nombre de maquina o sin usuario";
+    case PERSONA_ERR_HOSTNAME_LONG:     return "nombre de maquina de mas de 64 bytes";
     default:                            return "motivo desconocido";
     }
 }

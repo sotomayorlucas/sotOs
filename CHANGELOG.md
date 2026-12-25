@@ -146,6 +146,15 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **A persona's machine name is held to 64 bytes, and `uname` no longer copies past its field (S-012).** The persona reader takes
+  a `hostname` of up to 95 bytes, `persona_validate` only asked that it not be empty, and `uname` copied it with `strcpy` into
+  `utsname.nodename`, which is 65: a name of 65 to 95 bytes wrote up to 31 bytes past the field. They fell on the next field of
+  the same structure, which is filled afterwards, so nothing outside the structure was written: `uname -n` would have answered
+  the first 65 bytes of the name run together with the kernel release. No persona in the tree has such a name and the designed
+  persona is refused above 23 characters, so it took a new `.toml` to get there; read, never provoked in the image. `persona_validate` now refuses such a name with its own verdict, on both ways a persona comes in (the catalog and
+  fw_cfg), and `uname` fills its variable fields through a copy that stops at 64 (`include/lucas/uts_field.h`; the session's
+  kernel version, which may be 79 bytes long, goes through it too -- the longest in the catalog is 61). `just
+  test-persona-invariants-unit`, new and with two mutants, also puts `tests/persona_build.sh` in `just test`, where it was not.
 - **sotOs builds without compiler warnings of its own, and two of the warnings were defects (S-001).** Recompiling the 317 units of
   the tree gave 35 warnings; `just build` now gives the two deliberate `#warning`s about committed defaults and nothing else.
   `sotfs_free_inode` cleared its slot outside the guard that checks the id (a line had been added between an unbraced `if` and its

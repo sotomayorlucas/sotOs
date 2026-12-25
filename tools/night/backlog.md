@@ -1392,7 +1392,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-012 · un nombre de máquina de más de 64 bytes desborda el campo de `uname`
 - área: sotos
-- estado: todo
+- estado: done
 - riesgo: bajo
 - aceptado: por Lucas el 2026-12-25
 - evidencia: visto al cerrar S-001. `persona/persona.c` acepta un `hostname` de hasta 95
@@ -1404,6 +1404,30 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: `persona_validate` rechaza un nombre de máquina de más de 64 bytes (el
   límite de Linux) con un veredicto propio, hay un caso en la prueba de host de la persona y
   su mutante, y `uname` no usa `strcpy` para ese campo.
+- qué hacía el desborde (leído al arreglarlo): los hasta 31 bytes de más caían en el campo
+  siguiente de la misma estructura (`release`), que se llena después. No se escribía fuera
+  de la estructura: `uname -n` habría contestado los primeros 65 bytes del nombre pegados
+  al release del kernel.
+- hecho el 2026-12-25:
+  - `persona_validate` rechaza un nombre de más de 64 bytes con `PERSONA_ERR_HOSTNAME_LONG`
+    («nombre de maquina de mas de 64 bytes»). Vale para los dos caminos por los que entra
+    una persona: el catálogo (`persona/catalog.c`) y fw_cfg (`src/orch/main.c`), que ya
+    llamaban a la validación.
+  - `uname` llena sus campos variables (nombre, release, versión) con `lx_uts_set`
+    (`include/lucas/uts_field.h`), que no escribe más de 64 bytes y un cero. La versión del
+    kernel de una sesión admite 79 bytes y también iba con `strcpy` a un campo de 65; la más
+    larga del catálogo mide 61, así que hoy no desbordaba.
+  - `just test-persona-invariants-unit` (nueva, en `just test`: 78 de 78): cinco casos nuevos
+    en `tests/persona_invariants.c` (64 bytes pasa; 65 y 95 se rechazan por ese motivo; un
+    `.toml` con 80 bytes se lee entero y se rechaza), la prueba de `lx_uts_set` con el campo
+    entre dos vecinos con patrón, y dos mutantes (`MUT_PERSONA_HOSTNAME_UNBOUNDED`,
+    `MUT_UNAME_FIELD_UNBOUNDED`), detectados los dos.
+  - de paso: `tests/persona_build.sh` (invariantes, pureza y señuelos de la persona) no la
+    corría `just test`; ahora sí, dentro de esa receta.
+  - en la imagen: `just demo-ssh` PASS y `uname -a` contesta la misma línea de antes
+    (`Linux prod-db-01 6.6.30-0-lts #1-Alpine SMP PREEMPT_DYNAMIC 2024-05-22 10:00:00 x86_64`).
+  - no comprobado: el desborde no se provocó en la imagen antes del arreglo, ni se arrancó la
+    imagen con una persona de nombre largo después (el catálogo la rechaza al cargar: leído).
 
 ### S-009 · B3 del diseño: liberar al arrancar los bloques de nadie
 - área: sotos

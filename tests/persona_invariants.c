@@ -97,6 +97,22 @@ int main(void)
     base(&p); p.hostname[0] = 0;
     check("sin nombre de maquina", persona_validate(&p), PERSONA_ERR_EMPTY);
 
+    /* El nombre de maquina: 64 bytes es lo que cabe en `uname -n`.  Los dos lados de la raya, y el mas largo que el lector admite. */
+    base(&p); memset(p.hostname, 'a', PERSONA_HOSTNAME_MAX); p.hostname[PERSONA_HOSTNAME_MAX] = 0;
+    check("nombre de maquina de 64 bytes", persona_validate(&p), PERSONA_OK);
+    base(&p); memset(p.hostname, 'a', PERSONA_HOSTNAME_MAX + 1); p.hostname[PERSONA_HOSTNAME_MAX + 1] = 0;
+    check("nombre de maquina de 65 bytes", persona_validate(&p), PERSONA_ERR_HOSTNAME_LONG);
+    base(&p); memset(p.hostname, 'a', PERSONA_STR_MAX - 1); p.hostname[PERSONA_STR_MAX - 1] = 0;
+    check("nombre de maquina de 95 bytes", persona_validate(&p), PERSONA_ERR_HOSTNAME_LONG);
+    {   /* y por el lector: un .toml con un nombre de 80 bytes se lee entero y se rechaza por ese motivo */
+        char t[256]; Persona q; char largo[81];
+        memset(largo, 'h', 80); largo[80] = 0;
+        snprintf(t, sizeof t, "name = \"x\"\nhostname = \"%s\"\nuser = \"deploy\"\n", largo);
+        int leida = persona_parse(t, (uint32_t)strlen(t), &q) == 0 && strlen(q.hostname) == 80;
+        check("un .toml con nombre de 80 bytes: se lee entero", leida ? PERSONA_OK : PERSONA_ERR_EMPTY, PERSONA_OK);
+        check("un .toml con nombre de 80 bytes: se rechaza", persona_validate(&q), PERSONA_ERR_HOSTNAME_LONG);
+    }
+
     base(&p); p.decoy[0].mtime = p.wall_clock + 1;
     check("señuelo modificado en el futuro", persona_validate(&p), PERSONA_ERR_FILE_IN_FUTURE);
 

@@ -1118,7 +1118,7 @@ test:
     for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-ahci-unit test-vmm-acpi-unit test-vmm-smbios-unit test-dave-smbios test-vmm-hpet-unit test-vmm-pic-pit test-vmm-pit2-unit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit test-sotfs-free-inode-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
-             test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
+             test-persona-kernel-unit test-persona-invariants-unit test-dpkg-pkgdb-unit test-pledge-unit \
              test-doc-gate-refs \
              test-doc-syscall-count \
              test-gate-markers \
@@ -1223,6 +1223,19 @@ test-sotfs-free-inode-unit:
        src/test/sotfs_free_inode_host/test_free_inode.c -o /tmp/test_sotfs_free_inode_mut 2>/dev/null
     @if /tmp/test_sotfs_free_inode_mut >/dev/null 2>&1; then echo "[sotfs-free-inode] FAIL · el mutante MUT_SOTFS_FREE_INODE_UNGUARDED no fue detectado"; exit 1; fi
     @echo "[sotfs-free-inode] mutante MUT_SOTFS_FREE_INODE_UNGUARDED detectado"
+
+# Persona · sus invariantes, la pureza y los señuelos (tests/persona_build.sh, que hasta S-012 no corría `just test`), y el campo de `uname`: un nombre de máquina
+# de más de 64 bytes se rechaza con su veredicto y no se escribe fuera de un campo de utsname. Dos mutantes.
+test-persona-invariants-unit:
+    bash tests/persona_build.sh
+    cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I include src/test/uname_field_host/test_uname_field.c -o /tmp/test_uname_field
+    /tmp/test_uname_field
+    @cc -std=c99 -DMUT_PERSONA_HOSTNAME_UNBOUNDED -o /tmp/persona_invariants_mut tests/persona_invariants.c persona/persona.c persona/invariants.c 2>/dev/null
+    @if /tmp/persona_invariants_mut >/dev/null 2>&1; then echo "[persona-invariants] FAIL · el mutante MUT_PERSONA_HOSTNAME_UNBOUNDED no fue detectado"; exit 1; fi
+    @echo "[persona-invariants] mutante MUT_PERSONA_HOSTNAME_UNBOUNDED detectado"
+    @cc -std=c11 -DMUT_UNAME_FIELD_UNBOUNDED -I include src/test/uname_field_host/test_uname_field.c -o /tmp/test_uname_field_mut 2>/dev/null
+    @if /tmp/test_uname_field_mut >/dev/null 2>&1; then echo "[persona-invariants] FAIL · el mutante MUT_UNAME_FIELD_UNBOUNDED no fue detectado"; exit 1; fi
+    @echo "[persona-invariants] mutante MUT_UNAME_FIELD_UNBOUNDED detectado"
 
 test-curvature-unit:
     cc -std=c11 -Wall -Wextra -I include src/sotfs/graph.c src/sotfs/graph_curvature.c \
