@@ -25,6 +25,40 @@ expect() {  # desc rc-wanted output pattern...
     done
     echo "OK   · $desc"
 }
+# H-036 · A stage that judges a TIME is judged only on a host that was doing nothing else.  What the VM module hides is what an exit costs
+# while the core runs as it did when the module took its minimums; with other work on the host the core steps its clock, shares itself
+# with a busy sibling, or the thread moves to a slower one, and the same exit costs more ticks than were subtracted (measured: a traced
+# instruction costs a guest process 1427..2577 ticks on a quiet host and 3209..10668 with seven CPUs' worth of someone else's work).
+# That is the module's limit (invariant 2, H-036 b), not a fault of the change under test.  So a timed boot is bracketed, fb_mark before
+# and fb_since after, and FOREIGN is the work the host did meanwhile that was not this script's own, in tenths of a CPU: the host's
+# busy time from /proc/stat less the CPU time of this shell's children (the QEMU just run).  `timed` then says OK when the figure is
+# within its line whatever the host did; FAIL when it is over the line on a quiet host; and SKIP, which is not an OK, when it is over
+# the line and the host was busy.  A figure that is missing, or wrong in a way no load explains, is a FAIL always.
+FOREIGN_MAX=${SOTK_FOREIGN_MAX:-10}; FOREIGN=0
+fb_read() {
+    local u n s i w q sq st
+    read -r _ u n s i w q sq st _ < /proc/stat
+    times > /tmp/sotk-times.$$                                     # in THIS shell: a subshell has no children of its own to report
+    FB_B1=$((u + n + s + q + sq + st)); FB_A1=$((FB_B1 + i + w))
+    FB_C1=$(awk 'NR == 2 { gsub(",", "."); split($1, a, /[ms]/); split($2, b, /[ms]/); printf "%d", (a[1] * 60 + a[2] + b[1] * 60 + b[2]) * 100 }' /tmp/sotk-times.$$)
+}
+fb_mark() { fb_read; FB_B=$FB_B1; FB_A=$FB_A1; FB_C=$FB_C1; }
+fb_since() {  # sets FOREIGN
+    fb_read
+    FOREIGN=$(( ((FB_B1 - FB_B) - (FB_C1 - FB_C)) * 10 * $(nproc) / (FB_A1 - FB_A + 1) ))
+    [ "$FOREIGN" -lt 0 ] && FOREIGN=0
+    return 0
+}
+tenths() { echo "$(($1 / 10)).$(($1 % 10))"; }
+timed() {  # within-its-line(1/0) a-load-could-explain-it(1/0) ok-text fail-text
+    if [ "$1" = 1 ]; then
+        echo "OK   · $3"
+    elif [ "$2" = 1 ] && [ "$FOREIGN" -gt "$FOREIGN_MAX" ]; then
+        echo "SKIP · $4: NOT JUDGED, the host did $(tenths "$FOREIGN") CPUs' worth of other work during this boot (a time is judged up to $(tenths "$FOREIGN_MAX"))"
+    else
+        echo "FAIL · $4"; fail=1
+    fi
+}
 bash build_kernel.sh /tmp/sotk-good.elf >/dev/null || { echo "FAIL · build"; exit 1; }
 out=$(boot /tmp/sotk-good.elf -cpu max); RC=$?
 expect "correct kernel boots, exits 33" 33 "$out" \
@@ -452,7 +486,7 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         }
         guest_min() { echo "$1" | grep -a 'rdtsc;cpuid;rdtsc from a Linux process' | sed -E 's/.*min ([0-9]+).*/\1/' | head -1; }
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk.elf >/dev/null || fail=1
-        out=$(guest_boot /tmp/sotk-vmk.elf); RC=$?
+        fb_mark; out=$(guest_boot /tmp/sotk-vmk.elf); RC=$?; fb_since
         expect "Linux guest: boots to its init on the VMX module and sees no hypervisor, no VMX and no AVX" 33 "$out" \
             "Linux version 6\." "init: hello from the Linux guest" "init: /proc/cpuinfo flags: hypervisor absent, vmx absent, avx absent" \
             "init: CPUID.1:ECX hypervisor=0 vmx=0" "init: CPUID 0x40000000 eax=0" "vmm: the guest asked for a reset: done" \
@@ -464,11 +498,9 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
             echo "OK   · Linux guest: a clean log (no unchecked MSR access, no call trace, no panic)"
         fi
         m=$(guest_min "$out")
-        if [ -n "$m" ] && [ "$m" -le 4000 ]; then
-            echo "OK   · Linux guest: rdtsc;cpuid;rdtsc costs a process $m ticks at best (the exit costs ~35000 as it is)"
-        else
-            echo "FAIL · Linux guest: the exit's cost is not hidden from a process (best: ${m:-?}, wanted <= 4000)"; fail=1
-        fi
+        timed "$([ -n "$m" ] && [ "$m" -le 4000 ] && echo 1 || echo 0)" "$([ -n "$m" ] && echo 1 || echo 0)" \
+            "Linux guest: rdtsc;cpuid;rdtsc costs a process $m ticks at best (the exit costs ~35000 as it is)" \
+            "Linux guest: the exit's cost is not hidden from a process (best: ${m:-?}, wanted <= 4000)"
         # The way pafish and al-khaser time it: after a pause (a cold exit), ten times.  They take the mean and want 0 < mean < 1000;
         # the stage judges the MEDIAN and that the clock never ran backwards, and reports the mean: nested under another hypervisor a
         # sample now and then carries that hypervisor's own delay (tens of thousands of ticks), which this one cannot hide.
@@ -476,11 +508,11 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         pm=$(guest_pause "$out" median); pa=$(guest_pause "$out" mean); pb=$(guest_pause "$out" backwards)
         # The line the stage holds is 2000, not pafish's 1000: nested, the median itself was seen from 416 to 1119 over ten boots, and
         # a stage that fails one boot in ten says nothing.  Whether pafish's own line was met in THIS boot is said in the message.
-        if [ -n "$pm" ] && [ "$pm" -gt 0 ] && [ "$pm" -lt 2000 ] && [ "$pb" = 0 ] && [ -n "$m" ] && [ "$m" -le 600 ]; then
-            echo "OK   · Linux guest: rdtsc;cpuid;rdtsc after a pause costs a process $pm ticks (median of ten; mean $pa, best warm $m; pafish wants a mean under 1000: $([ "$pa" -lt 1000 ] && echo met || echo NOT met) in this boot)"
-        else
-            echo "FAIL · Linux guest: a cold CPUID exit shows on the clock (median ${pm:-?}, wanted 1..1999; backwards ${pb:-?}; best warm ${m:-?}, wanted <= 600)"; fail=1
-        fi
+        # (a clock that ran backwards, a median of zero or a missing figure is not something a busy host explains: those stay a FAIL)
+        timed "$([ -n "$pm" ] && [ "$pm" -gt 0 ] && [ "$pm" -lt 2000 ] && [ "$pb" = 0 ] && [ -n "$m" ] && [ "$m" -le 600 ] && echo 1 || echo 0)" \
+            "$([ -n "$pm" ] && [ "$pm" -gt 0 ] && [ "$pb" = 0 ] && [ -n "$m" ] && echo 1 || echo 0)" \
+            "Linux guest: rdtsc;cpuid;rdtsc after a pause costs a process $pm ticks (median of ten; mean $pa, best warm $m; pafish wants a mean under 1000: $([ "${pa:-1000}" -lt 1000 ] && echo met || echo NOT met) in this boot)" \
+            "Linux guest: a cold CPUID exit shows on the clock (median ${pm:-?}, wanted 1..1999; backwards ${pb:-?}; best warm ${m:-?}, wanted <= 600)"
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VM_NO_TSC_ANCHOR >/dev/null || fail=1
         # H-033 · The mutant is booted up to three times and one boot over the line is enough.  What this stage asks is whether the
         # measurement can see the defect, and it can, though not in every boot: 30 boots of the mutant gave 1628..5222, three of them
@@ -547,16 +579,14 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         # untraced, at the same addresses; and a traced instruction must cost the process no more than a hidden CPUID exit may.
         step_per() { echo "$1" | grep -a 'init: step trace' | sed -E 's/.*per_instruction=([0-9]+).*/\1/' | head -1; }
         step_same() { echo "$1" | grep -qaE "init: step tf: traps_plain=1900 traps_traced=1900 same_addresses=1"; }
-        out=$(boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
+        fb_mark; out=$(boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?; fb_since
         expect "Linux guest on VMX: a traced page gives the monitor every instruction, one step each; a self-debugging process takes the same 1900 traps" 33 "$out" \
             "init: step trace: rc=0 fetches=[0-9]+ steps_match=1 all_seen=1" "init: step tf: traps_plain=1900 traps_traced=1900 same_addresses=1" \
             "vmm: the guest asked for a reset: done"
         m=$(step_per "$out")
-        if [ -n "$m" ] && [ "$m" -le 4000 ]; then
-            echo "OK   · Linux guest on VMX: a traced instruction (two exits to the monitor) costs the process $m ticks at best"
-        else
-            echo "FAIL · Linux guest on VMX: tracing is not hidden from the process's clock (per instruction: ${m:-?}, wanted <= 4000)"; fail=1
-        fi
+        timed "$([ -n "$m" ] && [ "$m" -le 4000 ] && echo 1 || echo 0)" "$([ -n "$m" ] && echo 1 || echo 0)" \
+            "Linux guest on VMX: a traced instruction (two exits to the monitor) costs the process $m ticks at best" \
+            "Linux guest on VMX: tracing is not hidden from the process's clock (per instruction: ${m:-?}, wanted <= 4000)"
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkp.elf -DMUT_VMX_NO_TSC >/dev/null || fail=1
         out=$(boot /tmp/sotk-vmkp.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
         m=$(step_per "$out")
@@ -650,7 +680,7 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_amd/parameters/nested 2>
         }
         guest_min() { echo "$1" | grep -a 'rdtsc;cpuid;rdtsc from a Linux process' | sed -E 's/.*min ([0-9]+).*/\1/' | head -1; }
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-svk.elf -DROOT_WAIT_FOREVER >/dev/null || fail=1
-        out=$(sguest_boot /tmp/sotk-svk.elf); RC=$?
+        fb_mark; out=$(sguest_boot /tmp/sotk-svk.elf); RC=$?; fb_since
         expect "Linux guest: boots to its init on the SVM module and sees no hypervisor, no VMX, no SVM and no AVX" 33 "$out" \
             "Linux version 6\." "init: hello from the Linux guest" "init: /proc/cpuinfo flags: hypervisor absent, vmx absent, avx absent" \
             "init: /proc/cpuinfo flags: svm absent" "init: CPUID 0x80000001:ECX svm=0" "init: CPUID.1:ECX hypervisor=0 vmx=0" \
@@ -662,11 +692,9 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_amd/parameters/nested 2>
             echo "OK   · Linux guest on SVM: a clean log (no unchecked MSR access, no call trace, no panic)"
         fi
         m=$(guest_min "$out")
-        if [ -n "$m" ] && [ "$m" -le "$GUEST_HIDE_MAX" ]; then
-            echo "OK   · Linux guest on SVM: rdtsc;cpuid;rdtsc costs a process $m ticks at best"
-        else
-            echo "FAIL · Linux guest on SVM: the exit's cost is not hidden from a process enough (best: ${m:-?}, wanted <= $GUEST_HIDE_MAX)"; fail=1
-        fi
+        timed "$([ -n "$m" ] && [ "$m" -le "$GUEST_HIDE_MAX" ] && echo 1 || echo 0)" "$([ -n "$m" ] && echo 1 || echo 0)" \
+            "Linux guest on SVM: rdtsc;cpuid;rdtsc costs a process $m ticks at best" \
+            "Linux guest on SVM: the exit's cost is not hidden from a process enough (best: ${m:-?}, wanted <= $GUEST_HIDE_MAX)"
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-svkm.elf -DROOT_WAIT_FOREVER -DMUT_VMX_NO_HIDE >/dev/null || fail=1
         out=$(sguest_boot /tmp/sotk-svkm.elf); RC=$?
         if echo "$out" | grep -qa "init: /proc/cpuinfo flags: hypervisor PRESENT" && echo "$out" | grep -qa "init: CPUID 0x80000001:ECX svm=1"; then
@@ -791,4 +819,5 @@ expect "a wrong SIPI vector: the AP never comes up and the kernel says so, exit 
 # ---- the real-hardware boot path rehearsed under UEFI: GRUB -> Multiboot2 -> framebuffer console, result read off the screen
 bash ./baremetal_boot_test.sh 2 || fail=1
 for m in nox2apic notsc; do bash ./baremetal_boot_test.sh 1 $m || fail=1; done      # the ways a real machine can differ from QEMU: the kernel must say what is wrong, on the screen
+rm -f /tmp/sotk-times.$$
 exit $fail

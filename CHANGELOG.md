@@ -105,6 +105,14 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · a stage that judges a time says SKIP, not FAIL, when the host was busy with other work.** What the VM module hides
+  is what an exit costs while the core runs as it did when the module took its minimums; with other work on the host the same exit
+  costs more ticks, and three Linux-guest stages failed for it (a traced instruction: 1427..2577 ticks on a quiet host, 3097..10668
+  with five to seven CPUs' worth of someone else's work). Each timed boot in `qemu_test.sh` now measures the work the host did
+  meanwhile that was not its own; over its line on a quiet host is still a FAIL, over its line on a busy one is a SKIP, which is
+  not an OK. With a broken module in the correct kernel's place: three SKIPs on a busy host, three FAILs when told to judge
+  anyway. `just test-vmm-console` held the guest's clock to ten seconds behind the host, flat; the bound is now what that run
+  itself took to bring the guest up, and a clock a minute off either way is still caught. Not yet run on a quiet host.
 - **sothostd · the fleet's memory-guard test no longer reads the host's free memory.** It read the real `MemAvailable` and left
   120 MiB of slack, so any other load that moved the host's memory between that reading and the launches failed it (reproduced: 16
   runs of 20 with a process taking and releasing 600 MiB). The daemon now reads available memory from the file `[fleet] meminfo`

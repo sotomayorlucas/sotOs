@@ -2285,6 +2285,9 @@ test-vmm-console:
     @if VMM_DEFS=-DMUT_RX_ONE_IN_64 python3 sotkernel/tools/guest_console_check.py --fail-fast >/dev/null 2>&1; then \
         echo "[vmm-console] FAIL · el mutante MUT_RX_ONE_IN_64 no fue detectado"; exit 1; fi
     @echo "[vmm-console] mutante MUT_RX_ONE_IN_64 detectado"
+    @if EPOCH=$(( $(date +%s) - 60 )) python3 sotkernel/tools/guest_console_check.py >/dev/null 2>&1; then \
+        echo "[vmm-console] FAIL · un reloj del invitado un minuto atrasado no fue detectado"; exit 1; fi
+    @echo "[vmm-console] reloj del invitado un minuto atrasado: detectado"
 
 # sotHyper · un Linux invitado con un interprete en esta terminal (Ctrl-A X sale).  LINUX= y BUSYBOX= lo cambian.
 linux-guest:

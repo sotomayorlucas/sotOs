@@ -803,6 +803,26 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: (a) con doce bucles ocupados la tanda no da FAIL en esas etapas (da OK o
   SKIP) y con la máquina tranquila las juzga; (b) decidido por escrito qué garantiza el
   invariante 2 cuando el anfitrión cambia de frecuencia, y una etapa que lo mida.
+- (a) hecho el 2026-12-25. Cada arranque cronometrado de `qemu_test.sh` mide el trabajo que
+  hizo el anfitrión mientras tanto y que no era suyo (tiempo ocupado de `/proc/stat` menos el
+  tiempo de CPU de su propio QEMU), en CPU. Tres etapas de Intel y su gemela de AMD pasan por
+  `timed`: cifra dentro de la raya, OK; fuera de la raya con el anfitrión tranquilo, FAIL;
+  fuera de la raya con más de 1,0 CPU de trabajo ajeno (`SOTK_FOREIGN_MAX`), SKIP, que no es
+  un OK. Una cifra que falta, un reloj que retrocede o una mediana de cero siguen siendo FAIL.
+  La prueba de la consola del monitor medía el atraso del reloj del invitado contra diez
+  segundos fijos; ahora contra lo que tardó esa misma corrida en levantar al invitado, y un
+  reloj un minuto atrasado o adelantado sigue dando FAIL (control nuevo en la receta).
+- medido con el anfitrión ocupado por otros trabajos de Lucas (5 a 7 CPU ajenas): la
+  instrucción trazada, 3097 a 10 668 marcas en diez arranques, cinco por encima de la raya; el
+  guion reducido con las etapas tal como están, cuatro veces: un SKIP y ningún FAIL. Con el
+  mutante `MUT_VMX_NO_TSC` en el lugar del kernel correcto: tres SKIP con el anfitrión ocupado
+  y tres FAIL si se sube el umbral a 10 CPU. Ese es el precio: con el anfitrión ocupado una
+  falla de verdad en estas etapas no se juzga.
+- lo que falta de (a): no hubo máquina tranquila para correrlo. Que ahí el trabajo ajeno mida
+  menos de 1,0 CPU está visto solo por las piezas (el QEMU propio se descuenta bien: 3,6 s de
+  CPU en una ventana de 3,7 s). El umbral de 1,0 CPU está elegido, no medido: no hay datos
+  entre un anfitrión tranquilo y cinco CPU de trabajo ajeno. No se usaron los doce bucles del
+  enunciado para no frenar más los otros trabajos.
 
 ### K-005 · El autotest del planificador compara dos relojes y una vez perdió la carrera
 - área: kernel
