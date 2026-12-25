@@ -548,7 +548,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-028 · Con SeaBIOS el FADT queda sin DSDT ni FACS, y ninguna etapa arranca un firmware
 - área: sothyper
-- estado: proposed
+- estado: needs-human
 - riesgo: medio (lo que lee el firmware; el arranque de Windows por OVMF depende de ello)
 - evidencia: leído al escribir H-027. Por el camino con firmware `tables()` deja a cero
   `FADT.DSDT` y `FADT.FIRMWARE_CTRL` (`vmm_acpi.c`, `if (hw_reduced || !fw)` e `if (!fw)`) y
@@ -564,6 +564,52 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   cero y que por él se llega a FADT, MADT, HPET y DSDT; (2) decidido por escrito si el camino de
   SeaBIOS se mantiene (y entonces el guion parchea `FADT.DSDT` como hace QEMU) o se retira;
   (3) Windows por OVMF arrancado a mano una vez después del cambio.
+- aceptado por Lucas el 2026-12-25. Hechas (1) y (2) ese día; **falta (3), que es de una persona**:
+  `bash sotkernel/tools/run_windows.sh` con la imagen instalada, una vez. Por eso `needs-human`.
+- lo medido antes de tocar nada, con una construcción de prueba del monitor (`VMM_TEST_ACPI`)
+  que lee las tablas como las lee un SO cuando el firmware dice que no tiene de dónde arrancar:
+  con SeaBIOS el RSDP del segmento F suma cero y lleva a FADT, MADT y HPET, pero **el FADT no
+  tiene DSDT ni FACS** (la evidencia, ahora ejecutada). Con OVMF el FADT sí los tiene: los
+  enlaza él desde los dos huecos de la cola.
+- (2) decidido: el camino de SeaBIOS **se mantiene** y el guion parchea `FADT.DSDT` y
+  `FADT.FIRMWARE_CTRL` con ADD_POINTER, antes de la suma del FADT, como el guion de QEMU. Los
+  dos huecos de la cola del blob desaparecen. Motivo: es un solo guion para los dos firmwares
+  (el de la cola solo servía a OVMF), SeaBIOS arranca en menos de un segundo y es la única
+  forma barata de probar el camino del firmware sin Windows, y el modo BIOS de Windows sigue
+  pendiente. Queda escrito también en `sotkernel/docs/tcb-budget.md`.
+- (1) dos etapas nuevas en `just test-sotkernel-boot`, no una: SeaBIOS (RSDP en el segmento F,
+  RSDT) y OVMF (RSDP por la tabla de configuración de su tabla de sistema, XSDT), cada una sin
+  disco, con 128 MiB, y cada una con su mutante: `MUT_ACPI_FADT_NO_DSDT` (el guion de antes: con
+  SeaBIOS el FADT queda sin DSDT) y `MUT_ACPI_DSDT_UNREACHED` (nada en el guion lleva al DSDT:
+  OVMF nunca lo ve). El guion de antes no es mutante para OVMF, y la etapa lo dice. Dan `SKIP`
+  si falta `bios.bin` u `OVMF.fd`. La prueba de host (`just test-vmm-acpi-unit`) exige ahora
+  que el FADT lleve los dos punteros con los dos firmwares, que se sume después de parcheado y
+  que no quede nada en la cola; detecta los dos mutantes.
+- lo que NO está probado: **Windows no se arrancó** con el guion nuevo, ni por OVMF ni por
+  SeaBIOS. OVMF solo, sin disco, instala las mismas 4 tablas y el mismo DSDT (0x216 bytes) con
+  el guion nuevo que con el viejo: eso es lo que hay, y no es lo mismo que ver a Windows leerlas.
+  La hipótesis sobre el bucle de `bootmgr` en modo BIOS sigue sin comprobar: ahora se puede
+  (`BIOS=/usr/share/seabios/bios.bin bash sotkernel/tools/run_windows.sh`, a mano). Nada de esto
+  corre en AMD (H-007). Que OVMF sigue cada ADD_POINTER hasta la tabla a la que apunta, y que
+  QEMU parchea estos dos campos así, sale de memoria de sus fuentes, no de leerlas hoy.
+
+### H-033 · La etapa del mutante del ancla del TSC no lo detectó una vez de trece
+- área: sothyper
+- estado: proposed
+- riesgo: bajo (solo la etapa; el módulo no cambia)
+- evidencia: 2026-12-25, primera tanda de comprobaciones de H-028
+  (`build/night/2026-12-24-manual/H-028-intento1/boot.log`): `MUT_VM_NO_TSC_ANCHOR` midió una
+  mediana de 1710 ticks y la raya de `qemu_test.sh` está en 2000, así que la etapa dijo «not
+  caught» y la tanda acabó con un FAIL. En las otras doce corridas guardadas el mutante midió
+  de 2667 a 4857, y el kernel correcto de 505 a 1200. La segunda tanda, sobre el mismo árbol,
+  midió 3743 y pasó entera. H-028 no toca ese camino (las tablas del arranque directo de Linux
+  salen byte a byte iguales: lo comprueba `just test-vmm-acpi-unit`). Es la medición, anidada,
+  con una raya fija: una vez de trece cae del otro lado.
+- hecho cuando: la etapa del mutante no depende de un solo arranque (hasta tres, y basta uno
+  por encima de la raya, como los cinco intentos de la etapa del NMI) o se compara con la
+  mediana del kernel correcto de esa misma corrida; decidido cuál y por qué; la etapa del
+  kernel correcto NO se toca (ahí repetir sería esconder un fallo). Diez tandas seguidas sin
+  que falle.
 
 ### H-029 · V3: prueba de host del AHCI con direcciones y longitudes hostiles
 - área: sothyper

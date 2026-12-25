@@ -251,10 +251,10 @@ check_tables(const uint8_t *blk, uint64_t gpa, uint32_t pm_base, int firmware)
 
 	/* FADT, revision 3: the PM block where the chipset model answers, the widths the model has, reset through 0xCF9 */
 	CHECK(fadt[8] == 3 && rd32(fadt + 4) == 244);
-	if (firmware)								/* as OVMF wants it: it reaches the DSDT and the FACS through the two slots in the blob's tail and links them into the FADT itself.  SeaBIOS runs the script and nothing more: there these two stay zero */
-		CHECK(rd32(fadt + 40) == 0 && rd32(fadt + 36) == 0);
-	else
-		CHECK(rd32(fadt + 40) == gpa + TBL_DSDT && rd32(fadt + 36) == gpa + TBL_FACS);
+	/* The FADT names its DSDT and its FACS on both paths.  With a firmware the script's ADD_POINTER put the addresses there (SeaBIOS runs
+	 * the script and nothing more: until H-028 these two stayed zero there, and only OVMF, which links them itself, had a whole FADT). */
+	(void)firmware;
+	CHECK(rd32(fadt + 40) == gpa + TBL_DSDT && rd32(fadt + 36) == gpa + TBL_FACS);
 	CHECK(rd16(fadt + 46) == 9);						/* the SCI */
 	CHECK(rd32(fadt + 56) == pm_base && rd32(fadt + 64) == pm_base + 4 && rd32(fadt + 76) == pm_base + 8);
 	CHECK(fadt[88] == 4 && fadt[89] == 2 && fadt[91] == 4);			/* PM1 event 4 bytes, control 2, timer 4 */
@@ -333,6 +333,7 @@ check_tables(const uint8_t *blk, uint64_t gpa, uint32_t pm_base, int firmware)
 /* ---- the firmware's side of "etc/table-loader", written from the interface: ALLOCATE, ADD_POINTER, ADD_CHECKSUM ---- */
 static struct { const char *name; uint8_t *copy; uint64_t base; uint32_t len; int allocated; } placed[4];
 static unsigned nplaced;
+static unsigned ptr_dsdt, ptr_facs, fadt_patched, fadt_summed;
 
 static int
 file_of(const uint8_t *name56)
@@ -371,12 +372,22 @@ run_loader(const uint8_t *script, uint32_t len, const uint64_t *bases, int ovmf)
 			v = 0;
 			memcpy(&v, placed[f].copy + off, c[120]);
 			CHECK(v < placed[s].len);				/* before the patch it is an offset into the source file */
+			if (strcmp(placed[s].name, "etc/acpi/tables") == 0 && v == TBL_DSDT)
+				ptr_dsdt++;
+			if (strcmp(placed[s].name, "etc/acpi/tables") == 0 && v == TBL_FACS)
+				ptr_facs++;
+			if (strcmp(placed[f].name, "etc/acpi/tables") == 0 && off >= TBL_FADT && off < TBL_FADT + 244)
+				fadt_patched = 1;
 			v += placed[s].base;
 			memcpy(placed[f].copy + off, &v, c[120]);
 			break;
 		case 3:								/* ADD_CHECKSUM: file[56], result offset, start, length */
 			off = rd32(c + 60); start = rd32(c + 64); n = rd32(c + 68);
 			CHECK(placed[f].allocated && start + n <= placed[f].len && off >= start && off < start + n);
+			if (strcmp(placed[f].name, "etc/acpi/tables") == 0 && start == TBL_FADT) {
+				CHECK(fadt_patched);			/* the FADT is summed after its pointers are patched, never before: SeaBIOS runs the commands in order */
+				fadt_summed++;
+			}
 			if (ovmf)						/* the range's negated sum, stored: right only if the byte was zero */
 				placed[f].copy[off] = (uint8_t)(0 - sum(placed[f].copy + start, n));
 			else							/* SeaBIOS: the range's sum, subtracted from the byte that is there */
@@ -415,15 +426,20 @@ firmware_at(uint64_t tables_base, uint64_t rsdp_base, int ovmf)
 		nplaced++;
 	}
 	CHECK(script && nplaced == 2);
+	ptr_dsdt = ptr_facs = fadt_patched = fadt_summed = 0;
 	run_loader(script, slen, bases, ovmf);
+	/* each of the two is what exactly one pointer leads to: OVMF installs a table once per pointer that reaches it, and one that no
+	 * pointer reaches it never sees */
+	CHECK(ptr_dsdt == 1 && ptr_facs == 1 && fadt_summed == 1);
 
 	/* what a loader looking for ACPI 1.0 finds: the RSDP in the F segment, valid, pointing at the RSDT where the tables went.
 	 * (SeaBIOS leaves this one where an OS scans for it; OVMF writes its own and never shows it.) */
 	CHECK(memcmp(rcopy, "RSD PTR ", 8) == 0 && rcopy[15] == 0);
 	CHECK(rd32(rcopy + 16) == tables_base + TBL_RSDT);
 	CHECK(sum(rcopy, 20) == 0);
-	/* the two slots in the blob's tail: how the firmware reaches the DSDT and the FACS, which nothing else points at */
-	CHECK(rd32(tcopy + TBL_LEN - 16) == tables_base + TBL_DSDT && rd32(tcopy + TBL_LEN - 8) == tables_base + TBL_FACS);
+	/* nothing is left in the blob's tail: the two slots that used to carry the DSDT's and the FACS's addresses there are gone */
+	for (uint32_t o = TBL_FACS + 64; o < TBL_LEN; o++)
+		CHECK(tcopy[o] == 0);
 	check_tables(tcopy, tables_base, FW_PM_BASE, 1);
 }
 

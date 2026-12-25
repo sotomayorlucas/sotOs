@@ -300,6 +300,42 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
     else
         echo "FAIL · broken VMX module (MUT_VMX_ANY_CPU): not caught"; fail=1
     fi
+    # ---- a firmware inside the monitor, with no disk (H-028).  Until here every line of acpi_fwcfg (the ACPI tables a firmware places,
+    # and the loader script that patches them) had run only by hand, with Windows.  SeaBIOS and OVMF each run until they say they have
+    # nothing to boot; then the monitor reads the tables the way an operating system does (VMM_TEST_ACPI, root/vmm_acpi.c): a BIOS's RSDP
+    # in the F segment, a UEFI firmware's through the configuration table of its system table, and from there the root table, each table
+    # with its sum, and the FADT's DSDT and FACS.  SeaBIOS runs the script and nothing more, so its FADT names a DSDT only if the script
+    # patches one in: its mutant is the script as it was before, which left that FADT with neither.  OVMF links the two itself from any
+    # pointer that reaches them, so the old script is no mutant for it: its mutant is a script in which nothing reaches them.
+    # No Windows here, and no disk: what a real loader makes of these tables is not what this shows.
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkf.elf -DROOT_WAIT_FOREVER >/dev/null || fail=1
+    fw_boot() {  # vmm.elf: a firmware under a nested hypervisor takes the time it takes, so no 5 s root leash
+        timeout 60 qemu-system-x86_64 -kernel /tmp/sotk-vmkf.elf -initrd "$1" -display none -serial stdio \
+            -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -enable-kvm -cpu host -smp 1 -m 1024 2>&1
+    }
+    fw_tables() {  # name image where-the-RSDP-is mutant what-the-mutant-is
+        local name=$1 img=$2 where=$3 mut=$4 what=$5
+        if [ ! -r "$img" ]; then
+            echo "SKIP · VMM: $name with no disk and the ACPI tables it leaves ($img is not there)"
+            echo "SKIP · broken VMM ($mut) under $name ($img is not there)"
+            return
+        fi
+        BIOS=$img VMM_DEFS=-DVMM_TEST_ACPI bash build_vmm.sh - /tmp/sotk-vmm-fw.elf >/dev/null || fail=1
+        out=$(fw_boot /tmp/sotk-vmm-fw.elf); RC=$?
+        expect "VMM: $name with no disk leaves an RSDP ($where) that sums to zero and leads to FADT, MADT and HPET, and its FADT to a DSDT and a FACS" 33 "$out" \
+            "vmm: the firmware found nothing to boot" "vmm: ACPI check: RSDP at 0x[0-9a-f]+ \($where\), its 20 bytes sum to zero" \
+            "tables; FADT, MADT and HPET are among them, each with a good sum" "vmm: ACPI check: the FADT leads to a DSDT of 0x[0-9a-f]+ bytes with a good sum" \
+            "vmm: ACPI check: the FADT leads to a FACS" "vmm: ACPI check: all of it holds"
+        BIOS=$img VMM_DEFS="-DVMM_TEST_ACPI -D$mut" bash build_vmm.sh - /tmp/sotk-vmm-fwm.elf >/dev/null || fail=1
+        out=$(fw_boot /tmp/sotk-vmm-fwm.elf)
+        if echo "$out" | grep -qa "vmm: ACPI check: the FADT has no DSDT" && echo "$out" | grep -qa "vmm: ACPI check: FAILED"; then
+            echo "OK   · broken VMM ($mut): $what, and under $name the FADT has no DSDT: caught"
+        else
+            echo "FAIL · broken VMM ($mut) under $name: not caught"; fail=1
+        fi
+    }
+    fw_tables SeaBIOS "${SEABIOS_BIN:-/usr/share/seabios/bios.bin}" "in the F segment" MUT_ACPI_FADT_NO_DSDT "the loader script patches two slots in the blob's tail instead of the FADT"
+    fw_tables OVMF "${OVMF_FD:-/usr/share/ovmf/OVMF.fd}" "from the UEFI configuration table" MUT_ACPI_DSDT_UNREACHED "nothing in the loader script leads to the DSDT"
     # ---- a real Linux on the VMX module: the VMM (root/vmm_main.c) boots a bzImage with the 64-bit boot protocol and serves its devices.  The
     # kernel image is not in the repository: LINUX_BZIMAGE=<path to a bzImage> (e.g. Alpine's vmlinuz-virt) turns this stage on.
     if [ -n "${LINUX_BZIMAGE:-}" ] && [ -r "$LINUX_BZIMAGE" ]; then

@@ -211,6 +211,9 @@ kbd_irq(int level)
 }
 
 int guest_done, guest_off;
+#ifdef VMM_TEST_ACPI
+static int fw_idle;			/* the firmware said it has nothing to boot, and the run was ended there (tools/qemu_test.sh) */
+#endif
 uint64_t guest_ram_bytes;
 static uint32_t inj_hist[256];
 static uint32_t port_hist[65536];
@@ -343,6 +346,21 @@ io_out(uint32_t port, uint32_t size, uint32_t v)
 				uart.loop_data = (uint8_t)v;
 				uart.loop_ready = 1;
 			} else {
+#ifdef VMM_TEST_ACPI				/* a firmware with no disk has done all it does when it says so ("No bootable device", "No bootable option"): look at the tables it left, and end */
+				{
+					static const char want[] = "No bootable ";
+					static unsigned at;
+
+					at = (char)v == want[at] ? at + 1 : (char)v == want[0];
+					if (!want[at]) {
+						at = 0;
+						serial_flush();
+						sot_puts("\nvmm: the firmware found nothing to boot; the tables it left:\n");
+						acpi_firmware_check();
+						fw_idle = guest_done = 1;
+					}
+				}
+#endif
 				guest_putc((char)v);
 				uart.thre_pend = 1;
 			}
@@ -1529,6 +1547,11 @@ _start_c(const struct sot_bootinfo *bi)
 	{ extern uint32_t st_fire, st_eoi, st_poll; sot_puts("vmm: lapic timer fired "); sot_puthex(st_fire); sot_puts(" eoi "); sot_puthex(st_eoi); sot_puts(" polls "); sot_puthex(st_poll); sot_puts("\n"); }
 #ifdef VMM_HOOKBIOS
 	{ struct sot_vm_state rs; if (sot_obj(SOT_OBJ_VM_GET, DEVMEM, (uint64_t)&rs, 0, 0) == 0 && (rs.rip >> 47)) winsym_report(&rs); }	/* a Windows that resets after a stop: why */
+#endif
+#ifdef VMM_TEST_ACPI
+	if (fw_idle)
+		sot_puts("vmm: the firmware was stopped there: done. I/O exits served here ");
+	else
 #endif
 	sot_puts(guest_off ? "vmm: the guest powered off (ACPI S5): done. I/O exits served here " : "vmm: the guest asked for a reset: done. I/O exits served here ");
 	sot_puthex(exits_user);

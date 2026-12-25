@@ -100,6 +100,12 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · with SeaBIOS the FADT named neither its DSDT nor its FACS; now it does, and two stages boot a firmware.** The loader
+  script reached those two tables through two slots in the tail of the blob, which only OVMF makes anything of. It now patches the
+  FADT's own two fields, before the FADT's checksum, as QEMU's script does: one script for both firmwares. Seen failing first: a
+  test build of the monitor (`VMM_TEST_ACPI`) reads the tables the way an OS does once the firmware has nothing to boot. New in
+  `just test-sotkernel-boot`: SeaBIOS and OVMF, each with no disk, each with a mutant (`SKIP` without the firmware image); the host
+  test (`just test-vmm-acpi-unit`) has two more mutants. Windows has not been booted with the new script: that run is manual.
 - **sotHyper · on Intel a guest can no longer set a CR4 bit of a feature CPUID hides from it.** Only VMXE was refused; a ring-0
   guest set UMIP, OSXSAVE and PKE (measured, nested). The CR4 mask is now everything a processor with the guest's CPUID would refuse,
   worked out from `vm_cpuid()` itself (`vm_cr4_allowed`), and setting such a bit is `#GP`. Table in `sotkernel/docs/vm-exits.md`.

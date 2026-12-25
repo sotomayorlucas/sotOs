@@ -545,6 +545,14 @@ atrapados). Los ayudantes de depuración (`HOOKBIOS=1`, `AUTOKEY=1` en `build_vm
   `bootmgr` no lee el temporizador (0 accesos a 0x600-0x60B) y **sigue en el bucle**: lo que le falta de ACPI está en otro lado
   (MADT, un dispositivo PIIX4-PM, el DSDT). Sin pantalla no se ve el mensaje; el `screendump` de QEMU con ACPI apagado es un patrón
   gráfico ilegible. Pendiente.
+- **Añadido el 2026-12-25 (H-027 y H-028).** Aquel «sumas verificadas» no valía para dos cosas, encontradas dos meses después: el RSDP
+  que SeaBIOS dejaba en el segmento F no sumaba cero (H-027), y su FADT no nombraba ni el DSDT ni el FACS (H-028): el guion llegaba a
+  esas dos tablas por dos huecos en la cola del blob, que solo OVMF aprovecha porque las enlaza él. Un SO que arranca por SeaBIOS
+  encontraba un FADT sin DSDT, que es justo uno de los sospechosos de la línea de arriba. **Decisión:** el camino de SeaBIOS se
+  mantiene, y el guion parchea `FADT.DSDT` y `FADT.FIRMWARE_CTRL` con ADD_POINTER antes de la suma, como el de QEMU; es un solo guion
+  para los dos firmwares. Lo comprueban dos etapas de `just test-sotkernel-boot` (SeaBIOS y OVMF sin disco; el monitor lee las tablas
+  que dejaron) y `just test-vmm-acpi-unit`. **Si eso saca a `bootmgr` del bucle no se sabe:** nadie volvió a arrancar la ISO en modo
+  BIOS, y es una prueba manual.
 
 ### UEFI: Windows llega al nucleo (2026-10-29, noche)
 
@@ -592,7 +600,7 @@ dispositivos ISA), lo que primero entregue un dato.
   de la firmware), y de ahi el bugcheck. La RSDT que OVMF publica tenia la primera entrada en 0: **OVMF descartaba el FADT en silencio**.
   El cargador de OVMF (`ADD_CHECKSUM`) escribe `0 - suma(rango)` con el byte viejo todavia dentro, asi que un campo que ya trae su suma
   sale mal: las sumas del FADT y de la RSDT del blob tienen que ir en cero (QEMU las deja asi). Ademas: FADT de ACPI 3.0 (244 bytes) con
-  DSDT y FACS por punteros del cola del blob en vez de dentro del FADT, `SMI_CMD`/GPE0 como los de QEMU, bloque PM donde OVMF lo
+  DSDT y FACS por punteros del cola del blob en vez de dentro del FADT (desde el 2026-12-25 van dentro del FADT: H-028, más arriba), `SMI_CMD`/GPE0 como los de QEMU, bloque PM donde OVMF lo
   programa (0xB000; el VMM decidia mal porque `pc_init` corre antes que `load_bios`), RSDP de ACPI 1.0 sin XSDT, FACS, y un HPET
   (tabla + MMIO en 0xFED00000, contador de 64 bits a 14,318 MHz, temporizadores que no disparan).
 - INT3 del invitado: en la ruta de Windows se salta (`sot_vm_run.step_int3`, +5 lineas del modulo) para que el DbgBreakPoint de su

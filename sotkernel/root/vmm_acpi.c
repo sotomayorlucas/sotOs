@@ -142,8 +142,8 @@ dev_pnp(uint8_t *o, const char *nm, uint32_t hid, int uid, const uint8_t *crs, u
 #define EISA_PNP0501	0x0105D041u	/* a 16550 */
 
 /* the four tables laid out in blk; every pointer in them is gpa + offset (gpa = 0: the firmware's table loader adds the base).
- * hw_reduced: a machine with no ACPI fixed hardware (no PM timer, no HPET).  fw: a firmware places the tables and patches the DSDT and
- * FACS pointers itself; with no firmware (a Linux booted directly) the FADT carries them. */
+ * hw_reduced: a machine with no ACPI fixed hardware (no PM timer, no HPET).  fw: a firmware places the tables, and its loader script
+ * turns every pointer, the FADT's two included, from an offset into an address. */
 static void
 tables(uint8_t *blk, uint64_t gpa, int hw_reduced, int fw, uint32_t pm_base)
 {
@@ -247,11 +247,14 @@ _Static_assert(RAM_BYTES_ <= 0xC0000000ULL, "guest RAM above 3 GiB would lie und
 	}
 
 	/* FADT: hardware-reduced, reset through port 0xCF9 */
+	(void)fw;								/* the tables are the same with a firmware or without; only gpa differs (0 with one) */
 	flen = hw_reduced ? 276 : 244;						/* a PC's FADT is the ACPI 3.0 one QEMU gives (revision 3, 244 bytes): the firmware accepts it */
 	header(fadt, "FACP", flen, hw_reduced ? 6 : 3);
 	memset(fadt + 36, 0, flen - 36);
-	if (hw_reduced || !fw)							/* the firmware path leaves DSDT and FACS to the firmware (see acpi_fwcfg): a pointer patched inside the FADT would need a checksum the loader's script does not get right */
-		*(uint32_t *)(fadt + 40) = gpa + TBL_DSDT;
+#ifdef MUT_ACPI_FADT_NO_DSDT
+	if (hw_reduced || !fw)							/* as it was: with a firmware the FADT named neither its DSDT nor its FACS */
+#endif
+	*(uint32_t *)(fadt + 40) = gpa + TBL_DSDT;				/* with a firmware gpa is 0: an offset into the file, which the script's ADD_POINTER turns into an address (acpi_fwcfg) */
 	*(uint16_t *)(fadt + 46) = 9;
 	if (hw_reduced) {
 		*(uint32_t *)(fadt + 112) = (1u << 20) | (1u << 10);		/* HW_REDUCED_ACPI | RESET_REG_SUP */
@@ -290,8 +293,10 @@ _Static_assert(RAM_BYTES_ <= 0xC0000000ULL, "guest RAM above 3 GiB would lie und
 		memcpy(f, "FACS", 4);
 		*(uint32_t *)(f + 4) = 64;
 		f[32] = 2;								/* version */
+#ifdef MUT_ACPI_FADT_NO_DSDT
 		if (!fw)
-			*(uint32_t *)(fadt + 36) = (uint32_t)(gpa + TBL_FACS);		/* FIRMWARE_CTRL */
+#endif
+		*(uint32_t *)(fadt + 36) = (uint32_t)(gpa + TBL_FACS);			/* FIRMWARE_CTRL */
 	}
 	checksum(fadt, flen, 9);
 
@@ -411,6 +416,10 @@ acpi_fwcfg(void)
 
 	tables(blob_tables, 0, 0, 1, (unsigned long)(bios_img_end - bios_img) > 0x40000 ? 0xB000 : 0x600);	/* OVMF programs PMBA to 0xB000, SeaBIOS to 0x600 */
 	rsdp_make(blob_rsdp, TBL_XSDT, TBL_RSDT, 0);
+#ifdef MUT_ACPI_DSDT_UNREACHED							/* nothing in the script leads to the DSDT or to the FACS: no firmware ever sees them */
+	*(uint32_t *)(blob_tables + TBL_FADT + 40) = 0;
+	*(uint32_t *)(blob_tables + TBL_FADT + 36) = 0;
+#endif
 #ifndef MUT_ACPI_SUM_NOT_ZEROED
 	blob_tables[TBL_FADT + 9] = 0;						/* the loader's ADD_CHECKSUM writes 0 - sum(range) with the old byte still in it: a field that carries its own sum comes out wrong */
 	blob_tables[TBL_RSDT + 9] = 0;
@@ -422,11 +431,18 @@ acpi_fwcfg(void)
 	loader_ptr(T, T, TBL_RSDT + 36, 4);					/* RSDT entries */
 	loader_ptr(T, T, TBL_RSDT + 40, 4);
 	loader_ptr(T, T, TBL_RSDT + 44, 4);
-	/* the DSDT and the FACS are reached through two pointer slots in the unused tail of the blob, not through the FADT */
-	*(uint32_t *)(blob_tables + TBL_LEN - 16) = TBL_DSDT;
+#ifdef MUT_ACPI_FADT_NO_DSDT
+	*(uint32_t *)(blob_tables + TBL_LEN - 16) = TBL_DSDT;			/* as it was: two pointer slots in the unused tail of the blob, which only OVMF made anything of */
 	*(uint32_t *)(blob_tables + TBL_LEN - 8) = TBL_FACS;
 	loader_ptr(T, T, TBL_LEN - 16, 4);
 	loader_ptr(T, T, TBL_LEN - 8, 4);
+#elif !defined(MUT_ACPI_DSDT_UNREACHED)
+	/* The FADT's own two pointers, as QEMU's script has them.  SeaBIOS runs the script and nothing more, so this is how the FADT it
+	 * leaves comes to name a DSDT and a FACS.  OVMF installs every table an ADD_POINTER leads to and links the two into its own FADT:
+	 * the DSDT first and the FACS second, the order it has always met them in here. */
+	loader_ptr(T, T, TBL_FADT + 40, 4);
+	loader_ptr(T, T, TBL_FADT + 36, 4);
+#endif
 	fwcfg_add(T, blob_tables, TBL_LEN);
 	fwcfg_add(R, blob_rsdp, 20);
 	/* the checksums: the pointers moved, the sums with them (XSDT and FADT hold pointers; MADT and DSDT do not; the RSDP's extended sum too) */
@@ -456,3 +472,149 @@ acpi_fwcfg(void)
 	}
 #endif
 }
+
+#ifdef VMM_TEST_ACPI
+/* What an operating system does before it trusts the tables a firmware left (tools/qemu_test.sh).  A BIOS leaves its RSDP in the F
+ * segment; a UEFI firmware hangs it from the configuration table of its system table.  From the RSDP: the root table (the XSDT when the
+ * RSDP has one, as an OS prefers it), each table it lists, and from the FADT its DSDT and its FACS.  Every address in that chain is the
+ * guest's by now, so every step goes through gpa_ptr. */
+static int
+tbl_at(uint64_t gpa, const char *sig, uint32_t *len)
+{
+	const uint8_t *h = gpa_ptr(gpa, 36), *t;
+	uint8_t sum = 0;
+
+	if (!h || h[0] != (uint8_t)sig[0] || h[1] != (uint8_t)sig[1] || h[2] != (uint8_t)sig[2] || h[3] != (uint8_t)sig[3])
+		return 0;
+	*len = *(const uint32_t *)(h + 4);
+	if (*len < 36 || *len > 0x10000 || !(t = gpa_ptr(gpa, *len)))
+		return 0;
+	for (uint32_t i = 0; i < *len; i++)
+		sum = (uint8_t)(sum + t[i]);
+	return sum == 0;
+}
+
+static uint32_t
+crc32_zeroing(const uint8_t *p, unsigned n, unsigned hole)			/* the CRC-32 of n bytes, with the four at hole read as zero: how a UEFI table header is summed */
+{
+	uint32_t c = 0xFFFFFFFFu;
+
+	for (unsigned i = 0; i < n; i++) {
+		c ^= i >= hole && i < hole + 4 ? 0 : p[i];
+		for (int k = 0; k < 8; k++)
+			c = c & 1 ? (c >> 1) ^ 0xEDB88320u : c >> 1;
+	}
+	return ~c;
+}
+
+/* The RSDP a UEFI firmware published: the system table is the one block that starts "IBI SYST", is 120 bytes by its own header and
+ * carries the CRC-32 of itself (stale copies and the template in the firmware's image do not); its configuration table pairs GUIDs
+ * with pointers.  Searched from the top of the RAM, where such a firmware allocates. */
+static uint64_t
+uefi_rsdp(void)
+{
+	static const uint8_t acpi20[16] = { 0x71, 0xE8, 0x68, 0x88, 0xF1, 0xE4, 0xD3, 0x11, 0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81 };
+
+	for (uint64_t a = RAM_BYTES_ - 128; a >= 0x100000; a -= 8) {
+		const uint8_t *st = ram + a, *ct;
+		uint64_t n, at;
+
+		if (*(const uint64_t *)st != 0x5453595320494249ULL || *(const uint32_t *)(st + 12) != 120)
+			continue;
+		if (crc32_zeroing(st, 120, 16) != *(const uint32_t *)(st + 16))
+			continue;
+		n = *(const uint64_t *)(st + 104);
+		at = *(const uint64_t *)(st + 112);
+		if (n > 64 || !(ct = gpa_ptr(at, n * 24)))
+			continue;
+		for (uint64_t i = 0; i < n; i++) {
+			unsigned same = 1;
+
+			for (unsigned k = 0; k < 16; k++)
+				same &= ct[i * 24 + k] == acpi20[k];
+			if (same)
+				return *(const uint64_t *)(ct + i * 24 + 16);
+		}
+	}
+	return 0;
+}
+
+void
+acpi_firmware_check(void)
+{
+	static const char *const want[3] = { "FACP", "APIC", "HPET" };
+	uint64_t rsdp = 0, root = 0, fadt = 0, dsdt, facs;
+	uint32_t len = 0, flen = 0, n, esz = 4;
+	const uint8_t *p;
+	unsigned found = 0, ok = 1, uefi = 0;
+	uint8_t sum = 0;
+
+	for (uint64_t a = 0xF0000; a < 0x100000 && !rsdp; a += 16)
+		if (*(const uint64_t *)(ram + a) == 0x2052545020445352ULL)	/* "RSD PTR " */
+			rsdp = a;
+	if (!rsdp && (rsdp = uefi_rsdp()))
+		uefi = 1;
+	if (!rsdp || !(p = gpa_ptr(rsdp, 36)) || *(const uint64_t *)p != 0x2052545020445352ULL) {
+		sot_puts("vmm: ACPI check: no RSDP, neither in the F segment nor from a UEFI system table\nvmm: ACPI check: FAILED\n");
+		return;
+	}
+	for (unsigned i = 0; i < 20; i++)
+		sum = (uint8_t)(sum + p[i]);
+	sot_puts("vmm: ACPI check: RSDP at "); sot_puthex(rsdp);
+	sot_puts(uefi ? " (from the UEFI configuration table)" : " (in the F segment)");
+	sot_puts(sum == 0 ? ", its 20 bytes sum to zero\n" : ", its 20 bytes DO NOT sum to zero\n");
+	ok &= sum == 0;
+	if (p[15] >= 2 && *(const uint64_t *)(p + 24) && tbl_at(*(const uint64_t *)(p + 24), "XSDT", &len)) {
+		root = *(const uint64_t *)(p + 24);
+		esz = 8;
+	} else if (tbl_at(*(const uint32_t *)(p + 16), "RSDT", &len)) {
+		root = *(const uint32_t *)(p + 16);
+	} else {
+		sot_puts("vmm: ACPI check: the RSDP does not lead to a root table with a good length and sum\nvmm: ACPI check: FAILED\n");
+		return;
+	}
+	n = (len - 36) / esz;
+	p = gpa_ptr(root, len);
+	for (uint32_t i = 0; i < n; i++) {
+		uint64_t e = esz == 8 ? *(const uint64_t *)(p + 36 + 8 * i) : *(const uint32_t *)(p + 36 + 4 * i);
+		uint32_t tl = 0;
+
+		for (unsigned k = 0; k < 3; k++)
+			if (tbl_at(e, want[k], &tl)) {
+				found |= 1u << k;
+				if (k == 0) {
+					fadt = e;
+					flen = tl;
+				}
+			}
+	}
+	sot_puts(esz == 8 ? "vmm: ACPI check: the XSDT lists " : "vmm: ACPI check: the RSDT lists "); sot_puthex(n);
+	sot_puts(found == 7 ? " tables; FADT, MADT and HPET are among them, each with a good sum\n" : " tables; FADT, MADT or HPET is MISSING or has a bad sum\n");
+	ok &= found == 7;
+	if (fadt && (p = gpa_ptr(fadt, flen))) {
+		dsdt = *(const uint32_t *)(p + 40);
+		facs = *(const uint32_t *)(p + 36);
+		if (!dsdt && flen >= 148)					/* the 64-bit fields of a FADT of revision 3 or later, for a firmware that fills only those */
+			dsdt = *(const uint64_t *)(p + 140);
+		if (!facs && flen >= 140)
+			facs = *(const uint64_t *)(p + 132);
+		if (!dsdt) {
+			sot_puts("vmm: ACPI check: the FADT has no DSDT\n");
+			ok = 0;
+		} else if (tbl_at(dsdt, "DSDT", &len)) {
+			sot_puts("vmm: ACPI check: the FADT leads to a DSDT of "); sot_puthex(len); sot_puts(" bytes with a good sum\n");
+		} else {
+			sot_puts("vmm: ACPI check: what the FADT calls its DSDT is NOT one\n");
+			ok = 0;
+		}
+		p = facs ? gpa_ptr(facs, 64) : 0;
+		if (p && p[0] == 'F' && p[1] == 'A' && p[2] == 'C' && p[3] == 'S' && *(const uint32_t *)(p + 4) >= 64) {
+			sot_puts("vmm: ACPI check: the FADT leads to a FACS\n");
+		} else {
+			sot_puts(facs ? "vmm: ACPI check: what the FADT calls its FACS is NOT one\n" : "vmm: ACPI check: the FADT has no FACS\n");
+			ok = 0;
+		}
+	}
+	sot_puts(ok ? "vmm: ACPI check: all of it holds\n" : "vmm: ACPI check: FAILED\n");
+}
+#endif

@@ -87,6 +87,7 @@ int		ide_io_out(uint32_t port, uint32_t size, uint32_t v);
 
 int host_serial_getc(void);
 void acpi_fwcfg(void);
+void acpi_firmware_check(void);		/* -DVMM_TEST_ACPI: the tables as the firmware left them, read the way an OS reads them */
 void fwcfg_add_rw(const char *name, uint8_t *data, uint32_t len);
 uint8_t *gpa_ptr(uint64_t gpa, uint64_t n);
 #endif /* VMM_H */
