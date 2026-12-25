@@ -26,7 +26,7 @@ Cómo leer la última columna:
 | | VMX | SVM |
 |---|---|---|
 | Interrupciones externas | sí, control de pin bit 0 (`vmx_vm.c:132`) | sí, `I1_INTR` (`svm_vm.c:127`) |
-| NMI | **no**: el control de pin lleva solo los bits 0 y 6 (`vmx_vm.c:132`) | sí, `I1_NMI` (`svm_vm.c:127`) |
+| NMI | sí, control de pin bit 3 (`NMI_EXITS`, `vmx_vm.c`) | sí, `I1_NMI` (`svm_vm.c:127`) |
 | Plazo | temporizador de preempción, si la CPU lo tiene (`vmx_vm.c:130`) | no hay; el tick del host (`svm_vm.c:13`) |
 | CPUID, HLT, toda la E/S, MSR por mapa | sí (`vmx_vm.c:134`; CPUID sale siempre) | sí (`svm_vm.c:127`) |
 | MSR sin salida | SYSENTER, STAR/LSTAR/CSTAR/SFMASK, bases de FS/GS, KernelGSBase, PAT **y EFER** (`vmx_vm.c:99`) | los mismos **menos EFER** (`svm_vm.c:102`) |
@@ -42,7 +42,7 @@ Cómo leer la última columna:
 | Motivo | VMX (Intel) | SVM (AMD) | El monitor recibe | |
 |---|---|---|---|---|
 | Interrupción del host | motivo 1 → fin de la corrida (`vmx_vm.c:623`) | `SVM_EXIT_INTR` → igual (`svm_vm.c:480`) | `SOT_VMEXIT_INTR`; vuelve a llamar | igual |
-| NMI del host | no sale: el procesador lo entrega **al invitado**, por su vector 2 | `SVM_EXIT_NMI` → fin de la corrida, lo toma el host (`svm_vm.c:481`) | en AMD `SOT_VMEXIT_INTR`; en Intel nada | **sin explicar** · H-021 |
+| NMI del host | sale (motivo 0 con tipo 2 en la información de la interrupción): fin de la corrida sin tocar `rip`, y el kernel llama a su propio manejador (`int $2`), porque la salida ya consumió el NMI | `SVM_EXIT_NMI` → fin de la corrida; al reponer GIF el procesador lo entrega al host (`svm_vm.c:481`) | `SOT_VMEXIT_INTR` en los dos, si el manejador del host volviera: hoy un NMI en anillo 0 es un `panic`, así que la máquina se para ahí con el motivo dicho | **igual** desde H-021. En Intel lo comprueba la etapa que envía un NMI desde el monitor de QEMU (`tools/guest_nmi_test.sh`), con los mutantes `MUT_VMX_NMI_TO_GUEST` y `MUT_VMX_NMI_DROPPED`; en AMD, sin ejecutar |
 | Plazo del monitor (`deadline`) | motivo 52, el temporizador (`vmx_vm.c:623`); si ya venció no entra, **pero solo dentro de `if (vm.pt)`** (`vmx_vm.c:536`) | lo corta el tick del host, y cada entrada lo comprueba (`svm_vm.c:435`) | `SOT_VMEXIT_INTR` | **decisión** (`svm_vm.c:13`); la comprobación condicionada de Intel, **sin explicar** · H-025 |
 | Ventana de interrupción | motivo 7 → el bucle inyecta (`vmx_vm.c:626`) | `SVM_EXIT_VINTR` con una pendiente → igual (`svm_vm.c:484`) | nada (cuenta en `exits_cpu`); `injected` = 1 cuando entra | **decisión**: una interrupción virtual hace de ventana y de umbral (`svm_vm.c:11`) |
 | La prioridad (CR8) baja de la clase retenida (`irr_cls`) | motivo 43, umbral de TPR (`vmx_vm.c:690`) | `SVM_EXIT_VINTR` sin pendiente (`svm_vm.c:489`) | `SOT_VMEXIT_INTR`, con `tpr` al día | **decisión** (la misma) |
@@ -90,7 +90,7 @@ agrupadas por lo que habría que hacer:
 | Ítem | Qué | Se puede probar aquí |
 |---|---|---|
 | H-015 (ya estaba) | el reloj del invitado tras CPUID: ancla en Intel, resta en AMD | solo Intel |
-| H-021 | un NMI del host entra al invitado en Intel | sí, anidado |
+| H-021 | un NMI del host entraba al invitado en Intel | **hecho** (2026-12-24), anidado |
 | H-022 | MONITOR y MWAIT corrían en el invitado en Intel | **hecho** (2026-12-24), anidado |
 | H-023 | INVEPT, INVVPID y CR4.VMXE acababan al invitado en Intel; el cambio de tarea lo sigue acabando, por decisión | **hecho** (2026-12-24), anidado |
 | H-024 | RDTSCP, INVLPGA y OUTS con prefijo en AMD | no: hace falta la máquina (H-007) |

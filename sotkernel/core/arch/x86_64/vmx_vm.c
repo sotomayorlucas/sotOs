@@ -129,7 +129,12 @@ vm_up(void)
 
 		vm.pt = (int)((pm >> 32) >> 6 & 1);						/* the preemption timer: a deadline the guest cannot run past */
 		vm.pt_shift = (uint32_t)rdmsr(0x485) & 0x1F;
-		vmwrite(F_PIN, ctl(0x48D, 0x481, (1u << 0) | (vm.pt ? 1u << 6 : 0)));		/* external-interrupt exiting, the timer */
+#ifdef MUT_VMX_NMI_TO_GUEST
+#define NMI_EXITS	0
+#else
+#define NMI_EXITS	(1u << 3)	/* an NMI is the machine's, so the host's: without this the processor delivers it through the GUEST's vector 2 */
+#endif
+		vmwrite(F_PIN, ctl(0x48D, 0x481, (1u << 0) | NMI_EXITS | (vm.pt ? 1u << 6 : 0)));	/* external-interrupt exiting, NMI exiting, the timer */
 	}
 #ifdef MUT_VMX_NO_MONITOR_EXIT
 #define MONITOR_EXITS	0
@@ -619,7 +624,17 @@ vm_run(uint64_t uptr)
 		if (((uint32_t)reason & 0xFFFF) != 10 && ((uint32_t)reason & 0xFFFF) != 16)
 			vm.chain = 0;					/* any other exit ends the chain: the RDTSC trap comes off at the next entry */
 		switch ((uint32_t)reason & 0xFFFF) {
-		case 0:							/* an exception the bitmap asks for: #BP only; stepped over */
+		case 0:							/* an exception the bitmap asks for (#BP only: stepped over), or an NMI */
+			if (((vmread(F_INTR_INFO) >> 8) & 7) == 2) {	/* type 2: an NMI.  The exit consumed it: the host's own handler is called as
+									 * the processor would have (its IRET also lets the next NMI in).  The guest
+									 * is where it was: rip is not touched */
+				run.reason = SOT_VMEXIT_INTR;
+				kprintf("vm: an NMI arrived while the guest ran: the host takes it\n");
+#ifndef MUT_VMX_NMI_DROPPED
+				__asm__ volatile("int $2");
+#endif
+				break;
+			}
 			advance();
 			cpu_exits++;
 			if (run.step)

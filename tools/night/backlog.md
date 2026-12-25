@@ -334,7 +334,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-021 · En Intel un NMI del host entra al invitado
 - área: sothyper
-- estado: proposed
+- estado: done
 - riesgo: medio
 - evidencia: `vmx_vm.c:132` pide solo los bits 0 y 6 del control de pin; sin el bit 3 («NMI
   exiting») el procesador entrega el NMI por el vector 2 del invitado. SVM lo intercepta
@@ -345,6 +345,38 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: el control lleva el bit 3; un NMI termina la corrida con `SOT_VMEXIT_INTR` sin
   tocar `rip`; `just test-sotkernel-boot` sin cambios de resultado; y, si se puede armar, una
   etapa que inyecta un NMI desde el monitor de QEMU mientras corre el invitado, con su mutante.
+- hecho el 2026-12-24 (aceptado por Lucas ese día): el control de pin lleva el bit 3. El motivo
+  0 mira el tipo: si es un NMI, la corrida termina con `SOT_VMEXIT_INTR` sin tocar `rip`, el
+  kernel lo dice («vm: an NMI arrived while the guest ran: the host takes it») y llama a su
+  propio manejador con `int $2`, porque la salida ya consumió el NMI. La etapa se pudo armar:
+  `tools/guest_nmi_test.sh` arranca el invitado de anillo 0 en su variante que espera
+  (`-DWAIT_NMI`) y envía un NMI desde el monitor de QEMU. Antes del cambio, 6 de 6 envíos que
+  cayeron con el invitado corriendo le llegaron al invitado. Después, 5 de 5 los tomó el host.
+  Tres etapas más: la comprobación y los mutantes `MUT_VMX_NMI_TO_GUEST` (sin el bit) y
+  `MUT_VMX_NMI_DROPPED` (sale pero nadie lo toma; ahí se ve además que el invitado sigue donde
+  estaba y termina su espera).
+- **consecuencia que hay que saber**: el manejador del kernel para un NMI en anillo 0 es un
+  `panic`. Antes un NMI de la máquina durante un invitado lo recibía el invitado y el host
+  seguía; ahora el host se para con «exception 2 (NMI)». Es lo mismo que ya pasaba con un NMI
+  mientras corre el propio kernel, y lo mismo que hace el camino de AMD.
+- lo que NO está probado: en hardware real. Cerca de una vez de cada seis el NMI cae mientras
+  corre el host y no el invitado (el monitor sondea el puerto serie del host en cada vuelta);
+  la etapa repite hasta cinco veces. Que la corrida devuelve `SOT_VMEXIT_INTR` al monitor solo
+  se ve con el mutante que no llama al manejador, porque con el código bueno el host se para.
+
+### K-004 · Un NMI mientras corre un hilo de anillo 3 mata a ese hilo
+- área: kernel
+- estado: proposed
+- riesgo: medio (anillo 0: el despachador de excepciones)
+- evidencia: leído al hacer H-021, sin ejecutar. `trap_locked` (`sotkernel/core/arch/x86_64/idt.c`)
+  trata el vector 2 como cualquier excepción: desde anillo 0, `panic`; desde anillo 3, el fallo
+  va al manejador del hilo o el hilo termina («user fault: vec 2»). Un NMI no lo causa el hilo
+  que estaba corriendo: es de la máquina. Hoy nada en el kernel arma una fuente de NMI, así que
+  solo llega por un error de hardware o desde fuera (el monitor de QEMU).
+- hecho cuando: decidido por escrito qué hace el kernel con un NMI (contarlo y seguir, o parar
+  siempre con su diagnóstico), igual desde anillo 0 y desde anillo 3; una etapa que envía un NMI
+  desde el monitor de QEMU con un programa de anillo 3 corriendo, y su mutante. Si la decisión
+  es seguir, la etapa de H-021 cambia: el host ya no se para.
 
 ### H-022 · En Intel MONITOR y MWAIT corren en el invitado aunque CPUID dice que no existen
 - área: sothyper

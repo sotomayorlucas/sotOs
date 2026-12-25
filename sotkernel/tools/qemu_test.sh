@@ -207,6 +207,41 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
             "ring0: a far jump to a task state segment" "vm: the guest asked for a hardware task switch, which this module does not emulate" \
             "vmm: the VMX module gave up, reason 0x0*6 qualification 0x0*9"
     fi
+    # ---- an NMI is the machine's, so the host's (H-021).  QEMU's own monitor sends one while the ring-0 guest waits for it
+    # (guest_nmi_test.sh).  The host's handler for an NMI in ring 0 is a panic, so a host that took it ends there, having said that it
+    # came out of the guest's run; a guest that took it says so itself.  About one time in six the NMI lands while the host itself
+    # runs, between two entries: that try says nothing either way, and is repeated.
+    { bash build_ring0.sh /tmp/sotk-ring0n.bin -DNO_MONITOR -DWAIT_NMI=3 && BIOS=/tmp/sotk-ring0n.bin RAM_MIB=16 bash build_vmm.sh - /tmp/sotk-vmm-r0n.elf; } >/dev/null || fail=1
+    nmi_try() {  # kernel.elf: leaves in $out the first try in which the NMI arrived while the guest ran
+        for _ in 1 2 3 4 5; do
+            out=$(bash guest_nmi_test.sh "$1" /tmp/sotk-vmm-r0n.elf)
+            echo "$out" | grep -qaE "vm: an NMI arrived while the guest ran|ring0: an NMI reached the guest" && return 0
+        done
+        return 1
+    }
+    if ! nmi_try /tmp/sotk-vmk0.elf; then
+        echo "FAIL · VMX module: in five tries no NMI arrived while the guest ran"; fail=1
+    elif echo "$out" | grep -qa "ring0: an NMI reached the guest"; then
+        echo "FAIL · VMX module: an NMI sent to the machine was delivered to the guest"; fail=1
+    elif echo "$out" | grep -qaE "PANIC: exception 2 \(NMI\)"; then
+        echo "OK   · VMX module: an NMI that arrives while the guest runs is taken by the host's own handler (a panic, as for any NMI in ring 0); the guest never sees it"
+    else
+        echo "FAIL · VMX module: an NMI ended the guest's run and the host's handler never took it"; fail=1
+    fi
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DMUT_VMX_NMI_TO_GUEST >/dev/null || fail=1
+    if nmi_try /tmp/sotk-vmk0m.elf && echo "$out" | grep -qa "ring0: an NMI reached the guest"; then
+        echo "OK   · broken VMX module (MUT_VMX_NMI_TO_GUEST): the processor delivers the machine's NMI to the guest: caught"
+    else
+        echo "FAIL · broken VMX module (MUT_VMX_NMI_TO_GUEST): not caught"; fail=1
+    fi
+    # ...and the exit alone is not the host taking it: without the call to its handler the NMI is simply lost.  That the guest then
+    # waits to the end and says that nothing reached it also shows the run ended without moving it.
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DMUT_VMX_NMI_DROPPED >/dev/null || fail=1
+    if nmi_try /tmp/sotk-vmk0m.elf && ! echo "$out" | grep -qaE "PANIC: exception 2 \(NMI\)" && echo "$out" | grep -qa "ring0: no NMI reached the guest" && echo "$out" | grep -qa "ring0: done"; then
+        echo "OK   · broken VMX module (MUT_VMX_NMI_DROPPED): the NMI ends the run and nobody takes it; the guest goes on where it was: caught"
+    else
+        echo "FAIL · broken VMX module (MUT_VMX_NMI_DROPPED): not caught"; fail=1
+    fi
     # ---- a real Linux on the VMX module: the VMM (root/vmm_main.c) boots a bzImage with the 64-bit boot protocol and serves its devices.  The
     # kernel image is not in the repository: LINUX_BZIMAGE=<path to a bzImage> (e.g. Alpine's vmlinuz-virt) turns this stage on.
     if [ -n "${LINUX_BZIMAGE:-}" ] && [ -r "$LINUX_BZIMAGE" ]; then

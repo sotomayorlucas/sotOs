@@ -97,6 +97,10 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · on Intel, an NMI that arrived while a guest ran was delivered to the guest.** NMI exiting is now requested: the run ends,
+  the guest is not moved, and the kernel calls its own handler. That handler is a panic for an NMI in ring 0, so the host now stops
+  where the guest used to receive the machine's NMI: the same as an NMI while the kernel itself runs, and as the AMD path. Three more
+  stages in `just test-sotkernel-boot` (`tools/guest_nmi_test.sh` sends the NMI from QEMU's monitor), two of them mutants. Nested only.
 - **sotHyper · on Intel, INVEPT, INVVPID and a write of CR4.VMXE ended the guest.** They now give it what a processor without VMX gives:
   `#UD`, `#UD` and `#GP`. A hardware task switch still ends the guest, by decision (`sotkernel/docs/vm-exits.md`), and the kernel now
   says so. Four more stages in `just test-sotkernel-boot`, two of them mutants. Nested only.
