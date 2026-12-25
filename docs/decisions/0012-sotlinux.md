@@ -1,9 +1,11 @@
 # 0012 · sotLinux: una distribución propia, y su primer entregable para sotHyper
 
-**Status:** proposed (2026-12-25). Ninguna de las ocho decisiones está firmada.
+**Status:** accepted (2026-12-25), con las seis precisiones de la sección «Precisiones de la firma».
 **Date:** 2026-12-25
 **Deciders:** propietario de sotOs.
-**Plan:** [arquitectura y plan de arranque de sotLinux](../sotlinux/architecture.md).
+**Plan:** el documento de arquitectura del repositorio de sotLinux, que es propio y por ahora
+local (`~/sotLinux`). En su carpeta de documentos están `architecture.md`, la visión
+(`vision.md`) y el contrato de artefactos (`artifacts.md`).
 
 ## Context
 
@@ -26,20 +28,41 @@ Lo que hay hoy, leído del repositorio:
 
 ## Decisiones
 
-La dirección de la decisión 1 viene de las notas que Lucas pegó el 2026-12-25 («Elijo D como
-visión arquitectónica y A como primer objetivo de implementación»). Se toma como punto de
-partida, no como firma.
+Lucas firmó las ocho el 2026-12-25. La firma llegó como una nota pegada en la conversación,
+sin texto suyo alrededor, que dice «Apruebo las ocho decisiones del ADR 0012 con las siguientes
+precisiones»; se tomó como suya. En las ocho firma la opción de la columna «propuesta», leída
+con las precisiones de la sección siguiente.
 
 | # | Decisión | Opciones | Propuesta | Firmado |
 | --- | --- | --- | --- | --- |
-| 1 | Alcance | solo el invitado de sotHyper · distribución con perfiles, y el invitado primero | distribución con perfiles como visión; hasta cerrar 0.1 solo se construye el perfil `guest-test` | — |
-| 2 | Dónde vive | repositorio propio `sotLinux` · directorio dentro de sotOs | repositorio propio, local; publicarlo es otra decisión. sotOs lo consume por la suma de un artefacto | — |
-| 3 | Con qué se construye | Buildroot LTS fijado · kernel a mano con el compilador del anfitrión · derivar de Debian o Alpine · Yocto · Nix o Guix · todo propio | Buildroot, serie LTS 2025.02.x, como árbol externo; pasa a 2027.02 cuando salga. El kernel a mano, solo como sonda de la primera semana | — |
-| 4 | Kernel del perfil `guest-test` | 6.18.y · 6.12.y · la primera LTS 7.x | 6.18.y: es la serie del kernel que hoy usan las etapas, y la etapa exige `Linux version 6\.` | — |
-| 5 | Biblioteca de C de la base | glibc · musl | glibc. Para las etapas da igual: su `init` no usa ninguna | — |
-| 6 | `init` | BusyBox · s6 y s6-rc · systemd · uno propio | BusyBox en 0.1; s6 y s6-rc cuando un perfil tenga dos o más servicios que supervisar; systemd y uno propio, no | — |
-| 7 | Identidad dentro de un señuelo | el kernel de un señuelo puede decir que es sotLinux · no puede | no puede. Lo que ve un atacante lo decide la persona; sotLinux aporta la maquinaria de construcción y la tabla de símbolos, y su manifiesto no viaja en esa imagen | — |
-| 8 | Componentes propios (constructor de imágenes, gestor de paquetes, grafo de estado, pruebas de ABI, `init`) y su lenguaje | empezar alguno ahora · ninguno hasta que una necesidad con su comprobación lo pida | ninguno. La tabla de la sección 10 del plan dice qué necesidad trae cada uno. El lenguaje y el formato de configuración no se deciden hoy | — |
+| 1 | Alcance | solo el invitado de sotHyper · distribución con perfiles, y el invitado primero | distribución con perfiles como visión; hasta cerrar 0.1 solo se construye el perfil `guest-test` | Lucas, 2026-12-25 |
+| 2 | Dónde vive | repositorio propio `sotLinux` · directorio dentro de sotOs | repositorio propio, local; publicarlo es otra decisión. sotOs lo consume por la suma de un artefacto | Lucas, 2026-12-25 |
+| 3 | Con qué se construye | Buildroot LTS fijado · kernel a mano con el compilador del anfitrión · derivar de Debian o Alpine · Yocto · Nix o Guix · todo propio | Buildroot, serie LTS 2025.02.x, como árbol externo. El kernel a mano, solo como sonda de la primera semana | Lucas, 2026-12-25 (precisión 2) |
+| 4 | Kernel del perfil `guest-test` | 6.18.y · 6.12.y · la primera LTS 7.x | 6.18.y: es la serie del kernel que hoy usan las etapas, y la etapa exige `Linux version 6\.` | Lucas, 2026-12-25 (precisión 3) |
+| 5 | Biblioteca de C de la base | glibc · musl | glibc. Para las etapas da igual: su `init` no usa ninguna | Lucas, 2026-12-25 |
+| 6 | `init` | BusyBox · s6 y s6-rc · systemd · uno propio | BusyBox en 0.1; s6 y s6-rc cuando un perfil tenga dos o más servicios que supervisar; systemd y uno propio, no | Lucas, 2026-12-25 |
+| 7 | Identidad dentro de un señuelo | el kernel de un señuelo puede decir que es sotLinux · no puede | no puede. Lo que ve un atacante lo decide la persona; sotLinux aporta la maquinaria de construcción y la tabla de símbolos, y su manifiesto no viaja en esa imagen | Lucas, 2026-12-25 |
+| 8 | Componentes propios (constructor de imágenes, gestor de paquetes, grafo de estado, pruebas de ABI, `init`) y su lenguaje | empezar alguno ahora · ninguno hasta que una necesidad con su comprobación lo pida | ninguno. La sección 10 del plan dice qué necesidad trae cada uno. El lenguaje y el formato de configuración no se deciden hoy | Lucas, 2026-12-25 |
+
+## Precisiones de la firma
+
+1. **Identidad e independencia.** sotLinux es una distribución independiente y un proyecto de
+   investigación en sistemas operativos. Tiene repositorio propio, por ahora local, versionado
+   propio y contratos explícitos de artefactos con quien la consume.
+2. **Buildroot es reversible.** Se fija una versión exacta de la serie al primer uso. Una
+   serie nueva (2027.02 u otra) no se adopta por adelantado: se evalúa cuando exista, por su
+   soporte, sus regresiones y su compatibilidad. La frontera entre la definición de sotLinux y
+   Buildroot queda documentada, sin capas de abstracción hasta que hagan falta.
+3. **Todo fijado.** Versiones exactas, fuentes, sumas, configuración efectiva y compilador. El
+   kernel quedó fijado en 6.18.71 (`sources.lock` de sotLinux).
+4. **Contrato de artefactos.** Qué se produce, para quién, en qué formato, con qué procedencia
+   y cómo se comprueba; y qué es obligatorio y qué opcional en cada perfil.
+5. **Visión.** Un documento aparte guarda los objetivos de largo plazo. No amplían el alcance
+   de 0.1 ni autorizan a implementar nada por adelantado.
+6. **Disciplina experimental.** Se escriben por separado las hipótesis, lo comprobado por
+   experimento y lo demostrado; y se registran los resultados negativos y los límites de cada
+   prueba. Pasar una batería de pruebas no demuestra que un invitado no pueda notar el
+   hipervisor: muestra que esas sondas no lo notaron.
 
 ## Alternativas consideradas para la decisión 3
 
@@ -76,7 +99,7 @@ el repositorio dice otra cosa:
 
 ## Consequences
 
-Si se firman:
+Con la firma:
 
 - Las etapas dejan de depender de una descarga. El kernel invitado pasa a tener fuente,
   configuración, compilador y suma conocidos, y sotOs registra esa suma en un archivo
@@ -91,5 +114,5 @@ Si la decisión 2 sale «directorio dentro de sotOs»: una sola historia y una s
 cambio de que las reglas de clasificación y de estilo de sotOs tengan que acoger un árbol de
 Buildroot, y de que sotLinux no pueda tener vida fuera de sotOs.
 
-Sin firmar la decisión 3 no hay plan de 0.1: las cuatro semanas la dan por tomada. La sonda de
-la primera semana no depende de ella y puede hacerse antes.
+El cambio de kernel en las etapas todavía no está hecho: `tools/night/night.env` sigue
+apuntando al de Alpine. Es el paso de integración de la tercera semana del plan.

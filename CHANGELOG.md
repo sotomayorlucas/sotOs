@@ -11,10 +11,11 @@ ABI compatibility.
 ## Unreleased
 
 ### Added
-- **sotLinux · a proposal, nothing built.** `docs/sotlinux/architecture.md` and ADR 0012 (proposed, eight decisions unsigned): an own
-  Linux distribution with several profiles as the vision, and as its first deliverable the guest kernel of sotHyper's stages, built
-  from pinned sources instead of the Alpine `vmlinuz-virt` downloaded by hand. The plan is written from what the stages ask of a
-  guest today (14 checks, a 6.x kernel, an init of the repository's own) and says what stays out and what need would bring it in.
+- **sotLinux · ADR 0012 accepted.** An own Linux distribution with several profiles as the vision, and as its first deliverable the
+  guest kernel of sotHyper's stages, built from pinned sources instead of the Alpine `vmlinuz-virt` downloaded by hand. Eight
+  decisions, signed on 2026-12-25 with six qualifications (its own repository and artefact contracts; Buildroot as a reversible
+  choice; everything pinned; a vision kept apart from the scope of 0.1; hypotheses, measurements and proofs written apart). The
+  distribution lives in a repository of its own, local for now; nothing in sotOs changes yet: the stages still boot Alpine's kernel.
 - **sotHyper · the VM module in a production kernel is now tested as the sotOs image builds it (H-008, step V1).** The image has
   been built with the module since 8ea6d4d9; what was missing was the check. Two stages in `qemu_test.sh`, each with a mutant: on
   a production kernel nothing of the module speaks at boot but one line, and a ring-0 guest runs when a monitor asks (the only
