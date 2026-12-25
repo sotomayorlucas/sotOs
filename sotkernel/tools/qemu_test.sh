@@ -264,13 +264,26 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
     out=$(boot /tmp/sotk-vmxm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); RC=$?
     expect "VMX root: when the calibration does not come out twice alike, the self-test says so and that boot's figure is not judged" 33 "$out" \
         "vmx:   calibration [0-9]+ .* among its samples: it (is NOT ONE figure|MOVED under the test)" "guest ran to its end"
+    # H-039 · One boot of this mutant does not always show it.  The 600 ticks the test adds stand on what the exit costs just then, and
+    # that moves by itself: when the calibration was taken in a stretch where the exit cost 500 to 800 ticks more than it did in the
+    # hidden phase, the step is gone and the figure is under the line.  Measured, 200 boots of this kernel with the host doing 1.5 to
+    # 10 CPUs' worth of other work: 197 gave 650..3102 ticks and three gave 208, 54 and 0, each with the calibration among the hidden
+    # samples within 202 of the one before (718 at the median).  So the boot is repeated, up to eight, as held_boot does, and the line
+    # says which boot showed it when it was not the first.  Repeating cannot make this stage pass on its own: the kernel WITHOUT the
+    # mutation says "it MOVED" (200 boots of 200) and so never gives a boot that both held and is over the line.
     SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-vmxm.elf -DSELFTEST_VMX_COST_STEP -DMUT_VMX_CALIB_UNCHECKED >/dev/null || fail=1
-    out=$(boot /tmp/sotk-vmxm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1)
-    hid=$(vmx_min "$out" 3)
-    if calib_held "$out" vmx && [ -n "$hid" ] && [ "$hid" -gt 300 ]; then
-        echo "OK   · broken VMX root (MUT_VMX_CALIB_UNCHECKED): a calibration that moved is taken for good, and the figure it gives ($hid ticks) would be judged: caught"
+    calib_step_caught() {  # kernel.elf: 0 when one of up to eight boots says "it held" and gives a hidden figure over the line; leaves $hid, $nb
+        for nb in 1 2 3 4 5 6 7 8; do
+            out=$(boot "$1" -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1)
+            hid=$(vmx_min "$out" 3)
+            calib_held "$out" vmx && [ -n "$hid" ] && [ "$hid" -gt 300 ] && return 0
+        done
+        return 1
+    }
+    if calib_step_caught /tmp/sotk-vmxm.elf; then
+        echo "OK   · broken VMX root (MUT_VMX_CALIB_UNCHECKED): a calibration that moved is taken for good, and the figure it gives ($hid ticks) would be judged: caught$([ "$nb" -gt 1 ] && echo " (in boot $nb: the cost fell by itself in the ones before, and took the step away)")"
     else
-        echo "FAIL · broken VMX root (MUT_VMX_CALIB_UNCHECKED): not caught (hidden: ${hid:-?})"; fail=1
+        echo "FAIL · broken VMX root (MUT_VMX_CALIB_UNCHECKED): not caught in eight boots (last hidden: ${hid:-?})"; fail=1
     fi
     SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-vmxm.elf -DSELFTEST_VMX_COST_UNEVEN -DMUT_VMX_CALIB_UNCHECKED >/dev/null || fail=1
     out=$(boot /tmp/sotk-vmxm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1)

@@ -982,7 +982,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-039 · la etapa del mutante de calibración juzga un solo arranque y una vez no lo cazó
 - área: sothyper
-- estado: todo
+- estado: done
 - riesgo: bajo (solo la prueba)
 - aceptado: por Lucas el 2026-12-25
 - evidencia: tanda de H-008 del 2026-12-25 (`build/night/2026-12-24-manual/H-008/boot.log`):
@@ -995,6 +995,38 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: está medido en 200 arranques con qué frecuencia el mutante da menos de 300 y
   qué dice el kernel de su calibración en esos arranques, y la etapa o bien repite como
   `held_boot` (hasta ocho) o bien juzga otra cifra, sin dejar de cazar al mutante.
+- medido el 2026-12-25, 200 arranques por tanda, con el anfitrión haciendo de 1,5 a 10 CPU
+  de trabajo ajeno (mediana 5,7; no hubo máquina tranquila):
+  - el mutante con el escalón (`SELFTEST_VMX_COST_STEP` + `MUT_VMX_CALIB_UNCHECKED`): 197
+    dieron de 650 a 3102 marcas y **3 dieron 208, 54 y 0**. Con el de la tanda de H-008 son
+    4 de 229 arranques conocidos, un 1,7 %.
+  - qué dice el kernel de su calibración en esos tres: la calibración tomada entre las
+    muestras ocultas quedó a 116, −46 y −202 marcas de la de antes, cuando el escalón de la
+    prueba la sube 718 (mediana de los 200). O sea: la calibración se tomó en un tramo en que
+    la salida costaba de 500 a 800 marcas más que durante la fase oculta, y esa bajada se
+    comió el escalón de 600. Es la explicación que la evidencia tenía como posible; el
+    porqué de cada bajada (paso de reloj, otro núcleo) sigue sin separar. En un arranque la
+    calibración salió de 57 798 antes y 19 466 durante: el hilo cambió de núcleo.
+  - control, el kernel SIN mutar con el mismo escalón: 200 de 200 dijeron «it MOVED»; ninguno
+    dio a la vez «it held» y una cifra sobre la raya. Cuatro dieron 300 o menos (0, 26, 60,
+    282), los cuatro marcados.
+  - la etapa hermana (`SELFTEST_VMX_COST_UNEVEN` + el mutante): 200 de 200 cazados (mitades a
+    262..1182 marcas). No se toca.
+- el cambio (`sotkernel/tools/qemu_test.sh`, solo la prueba): la etapa arranca el mutante
+  hasta ocho veces, como `held_boot`, y le basta un arranque que diga «it held» con la cifra
+  sobre la raya; si no fue el primero, la línea dice cuál. Repetir no la hace pasar sola: sin
+  la mutación ningún arranque cumple las dos cosas (el control de arriba).
+- comprobado reproduciendo los arranques grabados contra la función de la etapa: mutante,
+  193 ventanas de ocho, cazado en las 193 (191 al primer arranque, 2 al segundo); sin mutar,
+  25 ventanas, ninguna; ocho arranques bajos seguidos, «not caught».
+- tanda completa (`build/night/2026-12-24-manual/H-039/`): arranque 137 OK, 0 FAIL, 3 SKIP
+  (los tres de UEFI en metal, sin verificar); la etapa cazó al mutante al primer arranque
+  (790 marcas). `just test` 78 de 78; kernel sin VMX y las dos configuraciones del monitor
+  compilan.
+- visto de paso y sin tocar: la etapa del kernel correcto con el escalón («it MOVED», un
+  arranque) falla si la bajada natural deja la diferencia en 100 o menos. Pasó en 1 de los
+  400 arranques con escalón (−46). Ahí repetir sí podría tapar un detector roto: queda
+  anotado, no propuesto.
 
 ### K-005 · El autotest del planificador compara dos relojes y una vez perdió la carrera
 - área: kernel

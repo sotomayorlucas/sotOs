@@ -28,6 +28,12 @@ ABI compatibility.
   the other ten read a board's connectors, slots and probes, which this table does not describe.
 
 ### Changed
+- **sotHyper · the calibration mutant's stage no longer judges one boot (H-039).** It booted the mutant once with the self-test's
+  600-tick step and wanted the hidden figure over 300; it failed once in H-008's run with 246. Measured over 200 boots: 197 gave
+  650..3102 and three gave 208, 54 and 0, each in a boot where the exit's cost had fallen by itself between the calibration and
+  the hidden phase and taken the step away. The stage now boots up to eight times, as `held_boot` does, and says which boot
+  showed the mutant when it was not the first. The same kernel without the mutation says "it MOVED" in 200 boots of 200, so no
+  number of boots makes the stage pass on its own. Test only; the host was not quiet during the measurement.
 - **Two decisions accepted by the owner (2026-12-25): ADR 0010 and ADR 0011.** 0010: the kernel stops on any NMI, from either
   ring, before it asks for the big lock; the code already did. 0011: invariant 2 holds *while the core that runs the vCPU keeps its
   pace* -- the limit is stated now, pinning the core and its pace on bare metal waits for K-003, and scaling by APERF/MPERF is not
