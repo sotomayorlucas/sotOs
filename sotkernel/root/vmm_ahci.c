@@ -21,6 +21,7 @@
 #define CMD_FR		(1u << 14)
 #define CMD_CR		(1u << 15)
 #define IS_DHRS		(1u << 0)
+#define IS_HBFS		(1u << 29)
 #define IS_TFES		(1u << 30)
 
 static struct { uint32_t ghc, is; int on; } a;
@@ -116,6 +117,14 @@ prdt_put(uint64_t ct, unsigned prdtl, const uint8_t *src, uint32_t len)
 	}
 	return done;
 }
+
+/* A transfer is checked against the size of the disk BEFORE any of it moves: the disk layer refuses what does not fit too, but
+ * entry by entry, so a write that runs off the end would have put its first entries on the disk by then. */
+#ifdef MUT_AHCI_NO_LBA_BOUND
+#define LBA_BOUND(c)	0
+#else
+#define LBA_BOUND(c)	(c)
+#endif
 
 /* a read or write of the disk straight from or to the PRDT's buffers: no staging buffer for a transfer of any size */
 static int
@@ -245,7 +254,7 @@ run_ata(struct port *q, uint32_t *h, uint64_t ct, const uint8_t *t, unsigned prd
 				cnt = 256;
 		}
 		ahci_dsk_ops++;
-		if (lba + cnt > cap || prdt_xfer(ct, prdtl, lba * 512, (uint64_t)cnt * 512, wr, 1, &got) != 0) {
+		if (LBA_BOUND(lba + cnt > cap) || prdt_xfer(ct, prdtl, lba * 512, (uint64_t)cnt * 512, wr, 1, &got) != 0) {
 			d2h(q, 0x51, 0x04, 0);				/* aborted */
 			break;
 		}
@@ -263,13 +272,17 @@ run_ata(struct port *q, uint32_t *h, uint64_t ct, const uint8_t *t, unsigned prd
 		d2h(q, 0x50, 0, 0);
 		break;
 	case 0x2F: case 0x47: {						/* READ LOG (DMA) EXT: pages of zeros (no errors logged) */
-		static const uint8_t zeros[512];
+		static const uint8_t zeros[8 * 512];
 		uint32_t n = 0, cnt = t[12] | (uint32_t)t[13] << 8;
 
 		if (cnt == 0 || cnt > 8)
 			cnt = 1;
-		for (uint32_t k = 0; k < cnt; k++)
+#ifdef MUT_AHCI_LOG_REPEATS
+		for (uint32_t k = 0; k < cnt; k++)			/* as it was: every page over the first, and 512 counted for each */
 			n += prdt_put(ct, prdtl, zeros, 512) ? 512 : 0;
+#else
+		n = prdt_put(ct, prdtl, zeros, cnt * 512);		/* the pages one after the other, and the count of what was put */
+#endif
 		h[1] = n;
 		if (cmd == 0x2F)
 			pio_setup(q, n);
@@ -285,8 +298,9 @@ run_ata(struct port *q, uint32_t *h, uint64_t ct, const uint8_t *t, unsigned prd
 	}
 }
 
-/* one command of the list */
-static void
+/* One command of the list.  -1 when its header or its table is not in the guest's memory: both addresses are the driver's, and a
+ * controller that cannot fetch through one reports a host bus fatal error (see PxCI in ahci_write). */
+static int
 run_slot(struct port *q, unsigned slot)
 {
 	uint32_t *h = (uint32_t *)gp(((uint64_t)q->clb | (uint64_t)q->clbu << 32) + slot * 32, 32);
@@ -297,19 +311,19 @@ run_slot(struct port *q, unsigned slot)
 	int atapi = q == &P[0];
 
 	if (!h)
-		return;
+		return -1;
 	prdtl = h[0] >> 16;
 	ct = (uint64_t)h[2] | (uint64_t)h[3] << 32;
 	t = gp(ct, 0x80);
 	if (!t)
-		return;
+		return -1;
 	cmd = t[2];
 	ahci_cmds++;
 	ahci_ops[ahci_nops++ & 15] = (uint32_t)cmd << 8 | (cmd == 0xA0 ? t[0x40] : 0);
 	h[1] = 0;
 	if (!atapi) {
 		run_ata(q, h, ct, t, prdtl, cmd);
-		return;
+		return 0;
 	}
 	switch (cmd) {
 	case 0xA1: {							/* IDENTIFY PACKET DEVICE */
@@ -357,7 +371,7 @@ run_slot(struct port *q, unsigned slot)
 			uint32_t lba = (uint32_t)p[2] << 24 | p[3] << 16 | p[4] << 8 | p[5];
 			uint32_t cnt = p[0] == 0x28 ? (uint32_t)p[7] << 8 | p[8] : (uint32_t)p[6] << 24 | p[7] << 16 | p[8] << 8 | p[9];
 
-			if ((uint64_t)lba + cnt > media_sectors() || prdt_xfer(ct, prdtl, (uint64_t)lba * SECT, (uint64_t)cnt * SECT, 0, 0, &got) != 0)
+			if (LBA_BOUND((uint64_t)lba + cnt > media_sectors()) || prdt_xfer(ct, prdtl, (uint64_t)lba * SECT, (uint64_t)cnt * SECT, 0, 0, &got) != 0)
 				bad = 1;
 			n = 0;
 			break;
@@ -409,6 +423,7 @@ run_slot(struct port *q, unsigned slot)
 	default:
 		d2h(q, 0x51, 0x04, atapi);					/* aborted (IDENTIFY DEVICE and the rest of ATA are not for an ATAPI drive) */
 	}
+	return 0;
 }
 
 uint32_t
@@ -493,7 +508,11 @@ ahci_write(uint32_t off, uint32_t v)
 	case 0x0C: q->fbu = v; break;
 	case 0x10: q->pis &= ~v; raise(); break;
 	case 0x14: q->pie = v; raise(); break;
-	case 0x18: q->pcmd = v & ~(CMD_FR | CMD_CR | 0xF0000000u); break;
+	case 0x18:
+		q->pcmd = v & ~(CMD_FR | CMD_CR | 0xF0000000u);
+		if (!(v & CMD_ST))
+			q->ci = 0;					/* stopping the port drops what was outstanding (only after a fatal error is anything) */
+		break;
 	case 0x2C: q->sctl = v; break;
 	case 0x30: q->serr &= ~v; break;
 	case 0x34: break;
@@ -502,7 +521,15 @@ ahci_write(uint32_t off, uint32_t v)
 			break;
 		for (unsigned i = 0; i < 32; i++)
 			if (v & (1u << i)) {
-				run_slot(q, i);
+#ifdef MUT_AHCI_BAD_POINTER_SILENT
+				(void)run_slot(q, i);			/* as it was: the command vanishes, no error, no interrupt */
+#else
+				if (run_slot(q, i) != 0) {		/* the controller stops: this command and those after it stay in PxCI until the driver clears ST */
+					q->pis |= IS_HBFS;
+					q->ci |= v & ~((1u << i) - 1);
+					break;
+				}
+#endif
 				q->ci &= ~(1u << i);
 			}
 		raise();

@@ -100,6 +100,11 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · the monitor's AHCI controller has a host test with hostile addresses, and it found two things.** `just test-vmm-ahci-unit`
+  (in `just test`): a driver's sequence on both ports, the end of the disk, every address the guest hands over outside the RAM, across its
+  end or at 2^64, then 60000 random commands; four mutants. Fixed with it: `READ LOG EXT` of several pages wrote them all over the first
+  and counted them all; a command whose list or table was not in the RAM vanished, and now the port reports a host bus fatal error and
+  stops. No access outside the RAM or the disks was found. No operating system has exercised the new error path.
 - **sotHyper · two things the Intel module got right only because of the machine it ran on.** A run whose deadline had already passed
   is now refused before the entry with or without the preemption timer (it was checked only with it), and a call from a CPU other than
   the one that did VMXON comes back `-SOT_EBUSY` instead of faulting in ring 0 (no thread changes CPU today). The unreachable WBINVD

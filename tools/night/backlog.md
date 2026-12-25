@@ -567,7 +567,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-029 · V3: prueba de host del AHCI con direcciones y longitudes hostiles
 - área: sothyper
-- estado: proposed
+- estado: done
 - riesgo: bajo (prueba; el modelo no cambia salvo lo que la prueba encuentre)
 - evidencia: `sotkernel/root/vmm_ahci.c` (511 líneas) toma del invitado la lista de órdenes, la
   tabla de órdenes, cada entrada de PRDT (dirección de 64 bits, hasta 4 MiB) y la dirección de
@@ -580,6 +580,24 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   controlador (IDENTIFY, lecturas y escrituras de 28 y 48 bits, PACKET con READ(10)), los
   casos hostiles (PRDT fuera de la RAM, que termina en 2^64, LBA más cuenta fuera del disco,
   `CLB` y `FB` fuera de la RAM) y al menos un mutante.
+- hecho el 2026-12-24 (aceptado por Lucas ese día): `src/test/vmm_ahci_unit/`, 61108
+  comprobaciones (60000 son la de «no pidió nada fuera del disco» tras cada orden al azar).
+  La RAM del invitado se compara byte a byte con una copia después de cada orden: solo cambia
+  lo que la orden nombra. Mutantes: `MUT_GPA_SUM_WRAPS`, `MUT_AHCI_NO_LBA_BOUND`,
+  `MUT_AHCI_LOG_REPEATS` y `MUT_AHCI_BAD_POINTER_SILENT`.
+- lo que encontró, arreglado en el mismo commit: (1) `READ LOG EXT` de más de una página, como
+  estaba leído; ahora las páginas van una tras otra y la cuenta es la de lo escrito. (2) Una
+  orden cuya lista o cuya tabla no estaba en la RAM desaparecía: `PxCI` limpio, sin error y sin
+  interrupción. Ahora el puerto marca error fatal de bus (`PxIS` bit 29), se para, y esa orden
+  y las siguientes quedan en `PxCI` hasta que el controlador limpia `ST`.
+- lo que la prueba NO encontró: ningún acceso fuera de la RAM ni fuera de los discos, con
+  ninguna de las direcciones hostiles ni en las 60000 órdenes al azar.
+- lo que NO está probado: ningún sistema operativo real ejerció el camino del error fatal; el
+  bit 29 y «las órdenes quedan en `PxCI`» salen de la especificación AHCI de memoria. Windows
+  no se arrancó después del cambio (es manual), aunque el camino normal no cambia: `run_slot`
+  devuelve 0 siempre que la lista y la tabla están en la RAM. El modelo sigue rechazando una
+  entrada de PRDT que no sea de sectores enteros (la prueba lo fija como está, no lo juzga).
+  El IDE (`vmm_ide.c`) sigue sin prueba de host.
 
 ### H-030 · El canal 2 del PIT tiene el mismo defecto de lectura que tenía el canal 0
 - área: sothyper

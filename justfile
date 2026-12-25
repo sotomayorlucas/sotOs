@@ -1115,7 +1115,7 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-acpi-unit test-vmm-hpet-unit test-vmm-pic-pit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
+    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-ahci-unit test-vmm-acpi-unit test-vmm-hpet-unit test-vmm-pic-pit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
@@ -2312,6 +2312,17 @@ test-vmm-fwcfg-unit:
         clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -D$m -I sotkernel/root -I sotkernel/include src/test/vmm_fwcfg_unit/vmm_fwcfg_unit.c -o /tmp/vmm_fwcfg_unit_mut || exit 1; \
         if /tmp/vmm_fwcfg_unit_mut >/dev/null 2>&1; then echo "[vmm-fwcfg-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
         echo "[vmm-fwcfg-unit] mutante $m detectado"; \
+    done
+
+# sotHyper · el controlador AHCI del monitor (sotkernel/root/vmm_ahci.c) sin invitado: lo que hace un controlador de disco, el final del disco, y
+# cada dirección que el invitado le da (lista de órdenes, tabla, PRDT, FIS recibidas) fuera de la RAM, en su borde o en 2^64; después 60000 órdenes
+# al azar. Cuatro mutantes.
+test-vmm-ahci-unit:
+    clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -Wall -Wextra -Werror -I sotkernel/root -I sotkernel/include src/test/vmm_ahci_unit/vmm_ahci_unit.c -o /tmp/vmm_ahci_unit && /tmp/vmm_ahci_unit
+    @for m in MUT_GPA_SUM_WRAPS MUT_AHCI_NO_LBA_BOUND MUT_AHCI_LOG_REPEATS MUT_AHCI_BAD_POINTER_SILENT; do \
+        clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -D$m -I sotkernel/root -I sotkernel/include src/test/vmm_ahci_unit/vmm_ahci_unit.c -o /tmp/vmm_ahci_unit_mut || exit 1; \
+        if /tmp/vmm_ahci_unit_mut >/dev/null 2>&1; then echo "[vmm-ahci-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[vmm-ahci-unit] mutante $m detectado"; \
     done
 
 # sotHyper · las tablas ACPI del monitor (sotkernel/root/vmm_acpi.c) sin invitado: lo que mira un SO antes de fiarse de una tabla, por el camino directo
