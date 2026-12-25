@@ -97,6 +97,12 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · the monitor accepted guest ranges whose sum wraps.** `gpa_ptr`, which every device model uses to turn a guest address
+  into a pointer, compared `gpa + n` against the RAM size; an address within `n` of 2^64 passed and gave a pointer below the guest's
+  RAM. The writable fw_cfg file had the same mistake in 32 bits (`position + length`), and the first heartbeat dumped memory through an
+  unchecked pointer read from the guest. The check now lives in `sotkernel/root/vmm_gpa.h` and forms no sum of two guest numbers.
+  Host-tested with the monitor's own code (`just test-vmm-gpa-unit`, `just test-vmm-fwcfg-unit`); no real guest was built to try it,
+  so whether it was exploitable or only a way for a guest to stop its own monitor is not known.
 - **procd · `SPAWN` recorded the caller's slot as the child's parent.** It records the caller's pid, as `FORK` and `CLONE` do and as
   `WAIT` expects; the two numbers differ once a slot is reused, and then a parent could not reap a spawned child. No caller passes a
   non-zero slot today. Host-tested (`just test-procd-spawn-unit`).

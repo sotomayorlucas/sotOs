@@ -10,6 +10,7 @@
 #include "vmm_rtc.h"
 #include "vmm_net.h"
 #include "vmm_pm.h"
+#include "vmm_gpa.h"
 
 extern void vmm_console_putc(char c);
 extern uint64_t guest_ram_bytes;
@@ -591,6 +592,8 @@ fwcfg_add(const char *name, const uint8_t *data, uint32_t len)
 void
 fwcfg_add_rw(const char *name, uint8_t *data, uint32_t len)
 {
+	if (fw_nfiles == FW_MAXFILES)					/* a full table: not published, and the last file does not turn writable in its place */
+		return;
 	fwcfg_add(name, data, len);
 	fw_file[fw_nfiles - 1].writable = 1;
 }
@@ -693,7 +696,12 @@ fw_dma(uint64_t gpa)
 		fw_pos += len;
 	} else if (ctl & 16) {							/* write: only a file made writable (ramfb's configuration) */
 		dst = gpa_ptr(addr, len);
+		/* not "fw_pos + len > flen": the guest moves the position (a skip of any length) and chooses the length, and that sum wraps in 32 bits */
+#ifdef MUT_FWCFG_WRITE_WRAPS
 		if (!dst || !item || fw_sel < 0x20 || !fw_file[fw_sel - 0x20].writable || fw_pos + len > flen) {
+#else
+		if (!dst || !item || fw_sel < 0x20 || !fw_file[fw_sel - 0x20].writable || !span_in(fw_pos, len, 0, flen)) {
+#endif
 			*(uint32_t *)d = bswap32(1);
 			return;
 		}

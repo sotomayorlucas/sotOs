@@ -10,6 +10,7 @@
  * identity map for the first GiB, the zero page in rsi.  The guest ends by asking for a reboot (the keyboard controller's reset).
  */
 #include "vmm.h"
+#include "vmm_gpa.h"
 #include "vmm_vmi.h"
 #include "vmm_net.h"
 #ifdef VMM_HOOKBIOS
@@ -183,14 +184,12 @@ static void pic_line(unsigned irq, int level);
 uint8_t *rom_ptr;
 uint64_t rom_gpa, rom_len;
 
+/* Every device's way from an address the guest gave to a pointer.  The check is in vmm_gpa.h because it must not form gpa + n: the
+ * guest chooses both, and the sum wraps. */
 uint8_t *
 gpa_ptr(uint64_t gpa, uint64_t n)
 {
-	if (gpa + n <= RAM_BYTES_)
-		return ram + gpa;
-	if (rom_ptr && gpa >= rom_gpa && gpa + n <= rom_gpa + rom_len)
-		return rom_ptr + (gpa - rom_gpa);
-	return 0;
+	return gpa_lookup(gpa, n, ram, RAM_BYTES_, rom_ptr, rom_gpa, rom_len);
 }
 
 uint32_t u_in[8], u_out[8], u_irq4, u_iir[4];
@@ -948,7 +947,9 @@ _start_c(const struct sot_bootinfo *bi)
 			if (sot_obj(SOT_OBJ_VM_GET, DEVMEM, (uint64_t)&hs, 0, 0) == 0) {
 				dump_screen();
 				{ unsigned found = 0; for (uint64_t a = 0xE0000; a < 0x100000; a += 16) if (*(uint64_t *)(ram + a) == 0x2052545020445352ULL) { sot_puts("vmm: RSDP at "); sot_puthex(a); sot_puts(" xsdt "); sot_puthex(*(uint64_t *)(ram + a + 24)); sot_puts("\n"); found = 1; } if (!found) sot_puts("vmm: no RSDP in 0xE0000-0xFFFFF\n"); }
-				{ static int once; if (!once++) { static const char hx[] = "0123456789abcdef"; uint64_t xs = *(uint64_t *)(ram + 0xF0E40 + 24); for (unsigned part = 0; part < 2; part++) { uint64_t base = part ? xs : 0xF0E40; unsigned len = part ? 0x800 : 48; for (uint64_t a = base; a < base + len; a += 32) { char ln[80]; unsigned n = 0; ln[n++] = 'A'; ln[n++] = 'T'; ln[n++] = ':'; for (unsigned q = 0; q < 32; q++) { ln[n++] = hx[ram[a + q] >> 4]; ln[n++] = hx[ram[a + q] & 15]; } ln[n++] = '\n'; ln[n] = 0; sot_puts(ln); } sot_puts("AT:--\n"); } } }
+#ifdef VMM_HOOKBIOS				/* a dump of the firmware's RSDP and of what its XSDT field points at: that field is the guest's, so each line goes through gpa_ptr */
+				{ static int once; if (!once++) { static const char hx[] = "0123456789abcdef"; uint64_t xs = *(uint64_t *)(ram + 0xF0E40 + 24); for (unsigned part = 0; part < 2; part++) { uint64_t base = part ? xs : 0xF0E40; unsigned len = part ? 0x800 : 48; const uint8_t *lp; for (uint64_t a = base; a < base + len && (lp = gpa_ptr(a, 32)) != 0; a += 32) { char ln[80]; unsigned n = 0; ln[n++] = 'A'; ln[n++] = 'T'; ln[n++] = ':'; for (unsigned q = 0; q < 32; q++) { ln[n++] = hx[lp[q] >> 4]; ln[n++] = hx[lp[q] & 15]; } ln[n++] = '\n'; ln[n] = 0; sot_puts(ln); } sot_puts("AT:--\n"); } } }
+#endif
 				sot_puts("vmm: int1A result seen by the loader (CX:DX) "); sot_puthex(*(volatile uint16_t *)(ram + 0x3000c)); sot_puts(":"); sot_puthex(*(volatile uint16_t *)(ram + 0x30010)); sot_puts(" calib "); sot_puthex(*(volatile uint32_t *)(ram + 0x4c1320)); sot_puts("\n");
 				sot_puts("vmm: BDA ticks "); sot_puthex(*(volatile uint32_t *)(ram + 0x46C)); sot_puts(" kbd head/tail "); sot_puthex(*(volatile uint16_t *)(ram + 0x41A)); sot_puts("/"); sot_puthex(*(volatile uint16_t *)(ram + 0x41C)); sot_puts(" kbd buf "); sot_puthex(*(volatile uint16_t *)(ram + 0x41E)); sot_puts(" PIC base "); sot_puthex(pic0.base); sot_puts("\n");
 				if (hooked) { sot_puts("vmm: BIOS calls (vector:count:last AX):"); for (unsigned q = 0; q < 256; q++) if (bios_calls[q]) { sot_puts(" "); sot_puthex(q); sot_puts(":"); sot_puthex(bios_calls[q]); sot_puts(":"); sot_puthex(bios_last_ax[q]); bios_calls[q] = 0; } sot_puts("\n"); }
@@ -1050,14 +1051,14 @@ _start_c(const struct sot_bootinfo *bi)
 										uint64_t xs = *(uint64_t *)(ram + a + 0x14 + 24);
 
 										sot_puts("\nvmm: XSDT at "); sot_puthex(xs);
-										if (xs + 36 < RAM_BYTES_ && ram[xs] == 'X') {
+										if (span_in(xs, 200 + 8, 0, RAM_BYTES_) && ram[xs] == 'X') {
 											uint32_t xl = *(uint32_t *)(ram + xs + 4);
 
 											for (uint32_t e = 36; e + 8 <= xl && e < 200; e += 8) {
 												uint64_t tp = *(uint64_t *)(ram + xs + e);
 
 												sot_puts(" "); sot_puthex(tp);
-												if (tp + 4 < RAM_BYTES_) { sot_puts(":"); char t[5]; for (unsigned k = 0; k < 4; k++) t[k] = (char)ram[tp + k]; t[4] = 0; sot_puts(t); }
+												if (span_in(tp, 4, 0, RAM_BYTES_)) { sot_puts(":"); char t[5]; for (unsigned k = 0; k < 4; k++) t[k] = (char)ram[tp + k]; t[4] = 0; sot_puts(t); }
 											}
 										}
 									}

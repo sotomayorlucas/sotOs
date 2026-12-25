@@ -1115,7 +1115,7 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-hpet-unit test-vmm-pic-pit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
+    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-hpet-unit test-vmm-pic-pit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
@@ -2296,6 +2296,23 @@ test-vmm-hpet-unit:
     @clang -fsanitize=address,undefined -fno-sanitize-recover=all -DMUT_HPET_32BIT_AS_64 -I sotkernel/include -I sotkernel/root src/test/vmm_hpet_unit/vmm_hpet_unit.c -o /tmp/vmm_hpet_unit_mut || exit 1; \
         if /tmp/vmm_hpet_unit_mut >/dev/null 2>&1; then echo "[vmm-hpet-unit] FAIL · el mutante MUT_HPET_32BIT_AS_64 no fue detectado"; exit 1; fi; \
         echo "[vmm-hpet-unit] mutante MUT_HPET_32BIT_AS_64 detectado"
+
+# sotHyper · la validación de un rango que nombra el invitado (sotkernel/root/vmm_gpa.h, lo que hay detrás de gpa_ptr): sin sumas que den la vuelta.
+test-vmm-gpa-unit:
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -I sotkernel/root src/test/vmm_gpa_unit/vmm_gpa_unit.c -o /tmp/vmm_gpa_unit && /tmp/vmm_gpa_unit
+    @clang -fsanitize=address,undefined -fno-sanitize-recover=all -DMUT_GPA_SUM_WRAPS -I sotkernel/root src/test/vmm_gpa_unit/vmm_gpa_unit.c -o /tmp/vmm_gpa_unit_mut || exit 1; \
+        if /tmp/vmm_gpa_unit_mut >/dev/null 2>&1; then echo "[vmm-gpa-unit] FAIL · el mutante MUT_GPA_SUM_WRAPS no fue detectado"; exit 1; fi; \
+        echo "[vmm-gpa-unit] mutante MUT_GPA_SUM_WRAPS detectado"
+
+# sotHyper · el fw_cfg del monitor (sotkernel/root/vmm_pc.c) sin invitado: lo que hace un firmware y lo que hace un invitado hostil; dos mutantes.
+# El archivo del monitor escribe campos sin alinear, como permite x86: la comprobación de alineación va apagada.
+test-vmm-fwcfg-unit:
+    clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -Wall -Wextra -Werror -I sotkernel/root -I sotkernel/include src/test/vmm_fwcfg_unit/vmm_fwcfg_unit.c -o /tmp/vmm_fwcfg_unit && /tmp/vmm_fwcfg_unit
+    @for m in MUT_FWCFG_WRITE_WRAPS MUT_GPA_SUM_WRAPS; do \
+        clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -D$m -I sotkernel/root -I sotkernel/include src/test/vmm_fwcfg_unit/vmm_fwcfg_unit.c -o /tmp/vmm_fwcfg_unit_mut || exit 1; \
+        if /tmp/vmm_fwcfg_unit_mut >/dev/null 2>&1; then echo "[vmm-fwcfg-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[vmm-fwcfg-unit] mutante $m detectado"; \
+    done
 
 # El par de 8259 y el canal 0 del 8254 del monitor (sotkernel/root/vmm_pic.h); tres mutantes.
 test-vmm-pic-pit:

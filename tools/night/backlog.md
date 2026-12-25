@@ -388,6 +388,37 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: cada letra arreglada o descartada por escrito en `vm-exits.md`;
   `just test-sotkernel-boot` sin cambios de resultado.
 
+### H-026 · El monitor aceptaba rangos del invitado cuya suma da la vuelta
+- área: sothyper
+- estado: done
+- riesgo: medio (anillo 3, invariante 3; no cambia la ABI)
+- evidencia: encontrado el 2026-12-24 al leer `vmm_ahci.c` para su prueba de host (V3).
+  (a) `gpa_ptr` (`vmm_main.c`), por donde pasa toda dirección que da el invitado, comparaba
+  `gpa + n <= RAM_BYTES_`. Con una `gpa` a menos de `n` de 2^64 la suma da la vuelta, queda
+  pequeña y la función devolvía `ram + gpa`: un puntero hasta `n` bytes por DEBAJO de la RAM
+  del invitado. `n` lo elige el invitado en una entrada de PRDT de AHCI (hasta 4 MiB) y en una
+  transferencia DMA de fw_cfg (hasta 4 GiB). (b) La escritura del único archivo escribible de
+  fw_cfg (`etc/ramfb`) comparaba `fw_pos + len > flen` en 32 bits, y la posición la mueve el
+  invitado con un «skip» de cualquier longitud: con 0xFFFFFFF0 + 0x20 la suma es 0x10, pasa, y
+  se escribía en `ramfb_cfg + 0xFFFFFFF0`. (c) El primer latido del monitor volcaba 2 KiB a
+  partir de un puntero de 64 bits leído de la memoria del invitado (0xF0E58), sin validar, en
+  todas las compilaciones: resto de la depuración del arranque de Windows.
+- hecho el 2026-12-24: `sotkernel/root/vmm_gpa.h` (`span_in`, `gpa_lookup`: ninguna suma de
+  dos números del invitado) y `gpa_ptr` pasa a ser `gpa_lookup`; fw_cfg usa `span_in`; el
+  volcado queda detrás de `VMM_HOOKBIOS` y pasa por `gpa_ptr`, igual que dos comparaciones del
+  recorredor de tablas de esa misma compilación de depuración. De paso: `fwcfg_add_rw` con la
+  tabla llena ya no vuelve escribible el último archivo.
+- hecho cuando, con rc 0: `just test-vmm-gpa-unit` (223 546 comprobaciones contra la misma
+  pregunta hecha en 128 bits; mutante `MUT_GPA_SUM_WRAPS`) y `just test-vmm-fwcfg-unit`
+  (`vmm_pc.c` compilado entero dentro de la prueba, 577 comprobaciones; mutantes
+  `MUT_FWCFG_WRITE_WRAPS` y `MUT_GPA_SUM_WRAPS`); `just test`; `just test-sotkernel-boot` con
+  la misma cuenta de `OK`.
+- lo que NO está probado: ningún invitado real intentó ninguna de las tres cosas, así que no
+  se sabe si eran explotables o solo tiraban el monitor (debajo de la RAM hay hasta 2 MiB de
+  holgura del mismo marco; lo de más abajo no se miró). Con el código anterior la prueba de
+  fw_cfg muere por una escritura fuera de todo objeto; eso es lo demostrado. AHCI, la tarjeta
+  de red e IDE pasan por `gpa_ptr` pero no tienen prueba de host con direcciones hostiles.
+
 ## Kernel
 
 ### K-001 · `SYS_SLEEP` suma los ticks sin comprobar desborde
