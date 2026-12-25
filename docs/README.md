@@ -32,6 +32,9 @@ describen su propio corte de código y entorno.
   [hilos de usuario en varias CPU](../sotkernel/docs/smp-design.md) y
   [el plan de invitados híbridos](../sotkernel/docs/hybrid-guest-plan.md) (Linux propio y Windows
   real), con sus decisiones abiertas en el [ADR 0009](decisions/0009-hybrid-guests.md).
+- [sotLinux](sotlinux/architecture.md): arquitectura y plan de arranque de una distribución propia cuyo
+  primer entregable es el kernel invitado de las etapas de sotHyper. Es una propuesta; sus decisiones
+  están sin firmar en el [ADR 0012](decisions/0012-sotlinux.md).
 - [Timers y parking](timer-and-parking-design.md).
 - [Wine](wine-spike.md): alcance y evidencia histórica de compatibilidad.
 - [Capturas](assets/captures/README.md): fuentes y reproducción de las figuras existentes.

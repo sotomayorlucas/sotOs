@@ -12,3 +12,4 @@
 - [0009 · Hybrid guests on sotHyper: own Linux and real Windows](0009-hybrid-guests.md) — accepted 2026-12-19
 - [0010 · What sotKernel does with an NMI](0010-nmi-policy.md) — accepted 2026-12-25
 - [0011 · What invariant 2 guarantees when the host changes pace](0011-invariant-2-and-the-hosts-pace.md) — accepted 2026-12-25: state the limit now; pin the core and its pace on bare metal after K-003; no scaling by APERF/MPERF
+- [0012 · sotLinux: an own distribution, and its first deliverable for sotHyper](0012-sotlinux.md) — proposed 2026-12-25: eight decisions, none signed
