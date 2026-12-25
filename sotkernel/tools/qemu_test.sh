@@ -313,6 +313,22 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
             "ring0: a far jump to a task state segment" "vm: the guest asked for a hardware task switch, which this module does not emulate" \
             "vmm: the VMX module gave up, reason 0x0*6 qualification 0x0*9"
     fi
+    # ---- H-035: an event cut off mid-delivery.  The ring-0 guest takes one timer interrupt with its stack on a page the monitor
+    # watches for writes, so the first write to the page is the interrupt's own delivery: the processor leaves for the hypervisor
+    # with the delivery half done.  The interrupt must still arrive, once, and the monitor must have seen the write by then.  Before
+    # the fix it never arrived (the module dropped what the processor said it had been delivering), which is what the mutant does.
+    { bash build_ring0.sh /tmp/sotk-ring0c.bin -DCUT_DELIVERY && VMM_DEFS=-DVMM_TEST_PROT BIOS=/tmp/sotk-ring0c.bin RAM_MIB=16 bash build_vmm.sh - /tmp/sotk-vmm-r0c.elf; } >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmk0.elf /tmp/sotk-vmm-r0c.elf); RC=$?
+    expect "VMX module: an interrupt whose delivery a watched stack page cuts in two still arrives, once, after the monitor has seen the write" 33 "$out" \
+        "ring0: waiting for the timer's interrupt with the stack's page read-only" \
+        "ring0: the interrupt cut off mid-delivery arrived once, after the monitor saw its write to the stack's page" "ring0: done"
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DMUT_VMX_NO_REINJECT >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmk0m.elf /tmp/sotk-vmm-r0c.elf)
+    if echo "$out" | grep -qa "ring0: the interrupt cut off mid-delivery NEVER arrived (the monitor saw its write to the stack's page)"; then
+        echo "OK   · broken VMX module (MUT_VMX_NO_REINJECT): the interrupt cut off mid-delivery never arrives: caught"
+    else
+        echo "FAIL · broken VMX module (MUT_VMX_NO_REINJECT): not caught"; fail=1
+    fi
     # ---- an NMI is the machine's, so the host's (H-021).  QEMU's own monitor sends one while the ring-0 guest waits for it
     # (guest_nmi_test.sh).  The host's handler for an NMI is a stop, from either ring (K-004), so a host that took it ends there, having said that it
     # came out of the guest's run; a guest that took it says so itself.  About one time in six the NMI lands while the host itself
@@ -612,6 +628,11 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_amd/parameters/nested 2>
         "ring0: MONITOR -> #UD" "ring0: MWAIT -> #UD" "ring0: RDTSCP -> #UD" "ring0: INVLPGA -> #UD" "ring0: done"
     expect "SVM module: a ring-0 guest gets #UD for INVEPT and INVVPID and #GP for setting CR4 bit 13, as on Intel" 33 "$out" \
         "ring0: INVEPT -> #UD" "ring0: INVVPID -> #UD" "ring0: CR4.VMXE written -> #GP" "ring0: CR4.VMXE reads back clear"
+    # H-035, as in the Intel block: svm_vm.c has always put EXITINTINFO back into EVENTINJ.  NEVER RUN, like the rest of this block.
+    { bash build_ring0.sh /tmp/sotk-ring0c.bin -DCUT_DELIVERY && VMM_DEFS=-DVMM_TEST_PROT BIOS=/tmp/sotk-ring0c.bin RAM_MIB=16 bash build_vmm.sh - /tmp/sotk-vmm-r0c.elf; } >/dev/null || fail=1
+    out=$(boot /tmp/sotk-svk0.elf -initrd /tmp/sotk-vmm-r0c.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
+    expect "SVM module: an interrupt whose delivery a watched stack page cuts in two still arrives, once, after the monitor has seen the write" 33 "$out" \
+        "ring0: the interrupt cut off mid-delivery arrived once, after the monitor saw its write to the stack's page" "ring0: done"
     SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-svk0m.elf -DMUT_SVM_HIDDEN_INSN_RUNS >/dev/null || fail=1
     out=$(boot /tmp/sotk-svk0m.elf -initrd /tmp/sotk-vmm-r0.elf -enable-kvm -cpu host -smp 1 -m 1024)
     if echo "$out" | grep -qa "ring0: RDTSCP -> ran" && echo "$out" | grep -qa "ring0: INVLPGA -> ran"; then

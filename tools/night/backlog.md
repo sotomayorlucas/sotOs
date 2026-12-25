@@ -721,7 +721,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-035 · En Intel un evento cortado a media entrega se pierde
 - área: sothyper
-- estado: proposed
+- estado: done
 - riesgo: medio (anillo 0, en el camino de toda salida; un error ahí entrega dos veces)
 - evidencia: leído el 2026-12-25, sin ejecutar. Si una salida llega mientras el procesador
   está entregando una interrupción o una excepción al invitado, el procesador lo anota: en
@@ -740,6 +740,28 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   ve antes su salida de permisos; mutante sin la reinyección (la interrupción no llega);
   la fila de `sotkernel/docs/vm-exits.md` pasa a «igual»; `just test-sotkernel-boot` sin FAIL.
   En AMD queda leído, como todo (H-007).
+- aceptado por Lucas el 2026-12-25 («Continua»); hecho ese día.
+- reproducido antes de tocar nada (ya no solo leído): invitado de anillo 0 (`guest/ring0.S`
+  con `-DCUT_DELIVERY`) que programa una interrupción del temporizador y deja la página de su
+  pila de solo lectura para el monitor (`VMM_TEST_PROT`). Con el kernel de antes, 3 de 3: «the
+  interrupt cut off mid-delivery NEVER arrived (the monitor saw its write to the stack's
+  page)». El monitor ya la había dado por tomada, así que tampoco llegaba ninguna otra.
+- el arreglo (`vmx_vm.c`): tras cada salida se lee la información de vectorización por IDT
+  (0x4408); si es válida, el evento vuelve a la inyección de la entrada siguiente tal cual,
+  con su código de error (0x440A), la longitud de la instrucción si era un `INT`, y sin el
+  bloqueo de NMI si era un NMI. Con el arreglo, 3 de 3: «arrived once, after the monitor saw
+  its write». El invitado da tres vueltas más por el hipervisor con las interrupciones
+  abiertas antes de contar: una segunda copia habría llegado ahí.
+- etapa y mutante en `just test-sotkernel-boot`: `MUT_VMX_NO_REINJECT` (la interrupción no
+  llega nunca). La fila de `sotkernel/docs/vm-exits.md` pasa a «igual»: 13 iguales, 3 sin
+  explicar.
+- lo que NO está probado: solo la interrupción externa inyectada cortada por una trampa de
+  permisos sobre la pila. Una excepción del propio invitado, un `INT n` o un NMI cortados a
+  media entrega van por el mismo código y **no tienen prueba**. Tampoco la IDT vigilada. Si
+  la entrega se corta por una dirección sin mapear, el monitor sigue decodificando la
+  instrucción de `rip` como si ella hubiera hecho el acceso: es de antes y sigue igual (haría
+  falta un campo nuevo en `abi.h`, que no se tocó). AMD: `svm_vm.c` ya lo hacía; su etapa
+  está escrita y **sin ejecutar** (H-007). Hardware sin anidar: nada.
 
 ### H-036 · Lo que el módulo esconde se calibra una vez y la máquina cambia de paso
 - área: sothyper

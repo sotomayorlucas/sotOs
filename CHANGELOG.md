@@ -100,6 +100,12 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · on Intel an interrupt whose delivery was cut in two is no longer lost.** When an exit comes while the processor is
+  delivering an event to the guest (its push to the stack hit a page the monitor watches), the processor says so in the IDT-vectoring
+  information; the VMX module never read it, so the event was dropped, and the monitor had already counted it as taken. Reproduced
+  first: a ring-0 guest with its stack on a watched page never got its timer interrupt. The module now puts the event back for the
+  next entry, as the SVM module always did. A stage and a mutant in `just test-sotkernel-boot`. Not tested: a guest's own exception,
+  an `INT n` or an NMI cut the same way; the AMD stage is written and never run.
 - **sotHyper · the clock-anchor mutant's stage no longer hangs on one boot.** `MUT_VM_NO_TSC_ANCHOR` measured under the stage's
   line one boot in ten (30 boots: 1628..5222 against a line of 2000; the correct kernel 337..1227), so one gate run in ten ended
   with a FAIL that was not the change's. The mutant is now booted up to three times and one boot over the line is enough; the

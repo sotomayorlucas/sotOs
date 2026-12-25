@@ -633,6 +633,25 @@ vm_run(uint64_t uptr)
 			vmwrite(F_ENTRY_INTR, 0);
 			vm.intr_set = 0;
 		}
+#ifndef MUT_VMX_NO_REINJECT
+		{	/* H-035 · An event the processor was delivering when this exit came (its push to the guest's stack or its read of the
+			 * IDT hit a page the monitor watches, or one nothing maps) was NOT delivered.  The processor says which event in the
+			 * IDT-vectoring information; it goes in again at the next entry exactly as it was, whoever serves this exit in
+			 * between.  svm_vm.c does the same with EXITINTINFO.  To the monitor the interrupt it injected has been taken. */
+			uint32_t iv = (uint32_t)vmread(0x4408), type = (iv >> 8) & 7;
+
+			if (iv & 0x80000000u) {
+				vmwrite(F_ENTRY_INTR, iv & 0x80000FFFu);		/* valid, error code, type, vector: the bits above 11 mean nothing on the way in */
+				if (iv & (1u << 11))
+					vmwrite(0x4018, vmread(0x440A));		/* its error code */
+				if (type >= 4 && type <= 6)
+					vmwrite(0x401A, vmread(F_INSTR_LEN));		/* INT n, INT1, INT3, INTO: the entry wants the instruction's length */
+				if (type == 2)						/* an NMI: an entry that injects one must not find NMIs blocked */
+					vmwrite(F_G_INTERRUPTIBILITY, vmread(F_G_INTERRUPTIBILITY) & ~8ULL);
+				vm.intr_set = 1;
+			}
+		}
+#endif
 		t_x = vm.guest_msr[NMSR].val;				/* when the exit happened; a value that cannot be that (a hypervisor under us that does not store it) is not used */
 		if (t_x == 0 || t_x > t_in || t_in - t_x > (1ULL << 26)) {
 			stamp_bad++;

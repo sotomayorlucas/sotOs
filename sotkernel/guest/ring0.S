@@ -7,6 +7,8 @@
  *
  *   ring0: <instruction> -> #UD | #GP | ran | vector <n>
  *
+ * With -DCUT_DELIVERY (and a monitor built with VMM_TEST_PROT) it takes one timer interrupt with its stack on a page the monitor
+ * watches for writes: the delivery itself is cut in two by the hypervisor, and the interrupt must still arrive, once.
  * With -DWITH_CR4_BITS it tries CR4 bits of features the guest is and is not offered.  With -DWAIT_NMI it then waits a few seconds for a non-maskable interrupt and says whether one reached it.  With -DTASK_SWITCH it
  * ends with a far jump to a task state segment, which no hypervisor here carries out.  Otherwise it ends with a reset through port
  * 0xCF9, which the monitor takes as the guest's end.
@@ -17,6 +19,8 @@
 #define VARS		0x6000			/* got (the vector taken, or 0), resume (where the handler returns to) */
 #define GOT		(VARS + 0)
 #define RESUME		(VARS + 4)
+#define TICKS		(VARS + 8)		/* CUT_DELIVERY: how many times the timer's interrupt arrived... */
+#define SEEN		(VARS + 12)		/* ...and whether the monitor had by then seen the write its delivery makes */
 #define IDT		0x5000
 #define STACK		0x7000
 
@@ -146,6 +150,84 @@ start32:
 2:	call	verdict
 #endif
 
+#ifdef CUT_DELIVERY
+	/* H-035 · An interrupt whose delivery is cut in two.  The timer's interrupt goes to vector 0x20; the page the stack is on is then
+	 * made read-only for the monitor to watch, and nothing here touches the stack or writes a variable until the interrupt has come.
+	 * Its delivery is then the first write to the page: the processor leaves for the hypervisor with the delivery half done, the
+	 * monitor notes the write and gives the page back, and the interrupt must still arrive, once.  on_tick asks the monitor what it
+	 * had seen by then. */
+	mov	$IDT + 0x20 * 8, %edi
+	mov	$on_tick, %eax
+	call	gate
+	lidt	idt_ptr_tick
+	movl	$0, TICKS
+	movl	$0, SEEN
+	mov	$0x11, %al			/* the two interrupt controllers, as a firmware sets them: IRQ0 at vector 0x20, and only IRQ0 open */
+	out	%al, $0x20
+	out	%al, $0xA0
+	mov	$0x20, %al
+	out	%al, $0x21
+	mov	$0x28, %al
+	out	%al, $0xA1
+	mov	$4, %al
+	out	%al, $0x21
+	mov	$2, %al
+	out	%al, $0xA1
+	mov	$1, %al
+	out	%al, $0x21
+	out	%al, $0xA1
+	mov	$0xFE, %al
+	out	%al, $0x21
+	mov	$0xFF, %al
+	out	%al, $0xA1
+	mov	$s_cut, %esi
+	call	puts
+	mov	$0x30, %al			/* the timer, channel 0, mode 0: one interrupt 10 ms from now, and no other */
+	out	%al, $0x43
+	mov	$0x9C, %al
+	out	%al, $0x40
+	mov	$0x2E, %al
+	out	%al, $0x40
+	mov	$(STACK - 1) >> 12, %eax	/* the frame the stack is on: read-only from here on.  No call, no push, no variable written */
+	mov	$0x5E4, %edx
+	out	%eax, %dx
+	sti
+	rdtsc
+	shrd	$24, %edx, %eax			/* the clock in units of 2^24 ticks: some 5 ms */
+	mov	%eax, %ebx
+1:	cmpl	$0, TICKS			/* reading the page is allowed */
+	jne	2f
+	rdtsc
+	shrd	$24, %edx, %eax
+	sub	%ebx, %eax
+	cmp	$64, %eax			/* a third of a second, thirty times what the timer was asked for */
+	jb	1b
+2:	mov	$0x5E8, %edx			/* three trips through the hypervisor with interrupts open: a second copy of the interrupt would come in one of them */
+	in	%dx, %eax
+	in	%dx, %eax
+	in	%dx, %eax
+	cli
+	mov	$1, %eax			/* writes the monitor has seen so far, asked before this code makes one of its own */
+	out	%eax, %dx
+	in	%dx, %eax
+	mov	%eax, %edi
+	mov	TICKS, %eax
+	mov	$s_cut_twice, %esi
+	cmp	$1, %eax
+	ja	4f
+	je	3f
+	mov	$s_cut_never, %esi		/* none: was its delivery cut (the monitor saw the write), or was none sent? */
+	test	%edi, %edi
+	jnz	4f
+	mov	$s_cut_none, %esi
+	jmp	4f
+3:	mov	$s_cut_once, %esi
+	cmpl	$1, SEEN
+	je	4f
+	mov	$s_cut_whole, %esi
+4:	call	puts
+#endif
+
 #ifdef WAIT_NMI
 	/* a few seconds in which somebody outside sends an NMI: on_nmi says so if it gets here */
 	mov	$s_wait, %esi
@@ -221,6 +303,34 @@ on_gp:
 9:	mov	RESUME, %eax
 	mov	%eax, (%esp)			/* back to after the instruction, whatever its length */
 	iret
+#ifdef CUT_DELIVERY
+on_tick:					/* here the stack can be written again: the monitor gave the page back when it saw the delivery's write */
+	push	%eax
+	push	%edx
+	incl	TICKS
+	mov	$0x5E8, %edx
+	mov	$1, %eax			/* the monitor's count of writes to a watched page: this delivery's, and no other */
+	out	%eax, %dx
+	in	%dx, %eax
+	cmp	$1, %eax
+	jne	1f
+	mov	$5, %eax			/* what it was: a write (bit 1)... */
+	out	%eax, %dx
+	in	%dx, %eax
+	test	$2, %eax
+	jz	1f
+	mov	$4, %eax			/* ...to the stack's frame */
+	out	%eax, %dx
+	in	%dx, %eax
+	cmp	$(STACK - 1) >> 12, %eax
+	jne	1f
+	movl	$1, SEEN
+1:	mov	$0x20, %al			/* end of interrupt */
+	out	%al, $0x20
+	pop	%edx
+	pop	%eax
+	iret
+#endif
 on_nmi:
 	mov	$s_nmi, %esi
 	call	puts
@@ -260,6 +370,14 @@ s_no_nmi:	.asciz	"ring0: no NMI reached the guest\n"
 s_stray:	.asciz	"ring0: an exception nobody expected\n"
 s_task:		.asciz	"ring0: a far jump to a task state segment\n"
 s_task_back:	.asciz	"ring0: the far jump to a task state segment came back\n"
+#ifdef CUT_DELIVERY
+s_cut:		.asciz	"ring0: waiting for the timer's interrupt with the stack's page read-only\n"
+s_cut_once:	.asciz	"ring0: the interrupt cut off mid-delivery arrived once, after the monitor saw its write to the stack's page\n"
+s_cut_whole:	.asciz	"ring0: the interrupt arrived once, but the monitor had NOT seen a write to the stack's page: nothing was cut\n"
+s_cut_never:	.asciz	"ring0: the interrupt cut off mid-delivery NEVER arrived (the monitor saw its write to the stack's page)\n"
+s_cut_none:	.asciz	"ring0: no interrupt was sent at all\n"
+s_cut_twice:	.asciz	"ring0: the interrupt cut off mid-delivery arrived MORE THAN ONCE\n"
+#endif
 s_done:		.asciz	"ring0: done\n"
 
 	.balign	8
@@ -274,6 +392,11 @@ gdt_ptr:
 idt_ptr:
 	.word	32 * 8 - 1
 	.long	IDT
+#ifdef CUT_DELIVERY
+idt_ptr_tick:
+	.word	33 * 8 - 1			/* ...and vector 0x20 */
+	.long	IDT
+#endif
 
 /* real mode, as after a reset: load the GDT, turn protection on, jump to 32 bits */
 	.code16
