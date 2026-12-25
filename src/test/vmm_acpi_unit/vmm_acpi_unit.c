@@ -16,6 +16,7 @@
  * Built with -DRAM_MIB_=2560 too (the PCI window moves above the RAM) and with -DBIOS_BYTES=0x400000 (a firmware of OVMF's size: the
  * PM block at 0xB000).  The builder writes packed tables through casts, as x86 allows: the alignment check is off for this test.
  *
+ * -DMUT_ACPI_COM1_AT_ROOT (the serial port beside PCI0 with its ports inside PCI0's window, as it was: H-016),
  * -DMUT_ACPI_RSDP_NO_SUM (the script leaves the RSDP's checksum to nobody), -DMUT_ACPI_SUM_NOT_ZEROED (a checksum byte left in a range
  * the script sums), -DMUT_ACPI_BAD_PKGLEN (a package length one short) and -DMUT_ACPI_PCI_WINDOW (the PCI memory window's length off
  * by one page) must each make it die. */
@@ -286,7 +287,13 @@ check_tables(const uint8_t *blk, uint64_t gpa, uint32_t pm_base, int firmware)
 	nnames = 0;
 	termlist(dsdt + 36, dsdt + rd32(dsdt + 4), "\\");
 	{
-		static const char *dev[] = { "\\_SB_.COM1", "\\_SB_.HPET", "\\_SB_.PCI0", "\\_SB_.PCI0.ISA_", "\\_SB_.PCI0.ISA_.PIC_", "\\_SB_.PCI0.ISA_.TMR_",
+/* H-016 · the mutant's namespace is listed as the mutant builds it, so that what catches it is the rule further down and not this list */
+#ifdef MUT_ACPI_COM1_AT_ROOT
+#define COM1_PATH "\\_SB_.COM1"
+#else
+#define COM1_PATH "\\_SB_.PCI0.ISA_.COM1"
+#endif
+		static const char *dev[] = { COM1_PATH, "\\_SB_.HPET", "\\_SB_.PCI0", "\\_SB_.PCI0.ISA_", "\\_SB_.PCI0.ISA_.PIC_", "\\_SB_.PCI0.ISA_.TMR_",
 			"\\_SB_.PCI0.ISA_.RTC_", "\\_SB_.PCI0.ISA_.KBD_", "\\_SB_.PCI0.ISA_.MOU_" };
 		unsigned ndev = 0;
 
@@ -296,8 +303,8 @@ check_tables(const uint8_t *blk, uint64_t gpa, uint32_t pm_base, int firmware)
 			ndev += names[i].kind == 'D';
 		CHECK(ndev == sizeof(dev) / sizeof(dev[0]));			/* and no device nobody models */
 	}
-	CHECK(find("\\_SB_.COM1._HID")->val == 0x0105D041u && find("\\_SB_.PCI0._HID")->val == 0x030AD041u && find("\\_SB_.HPET._HID")->val == 0x0301D041u);
-	crs(find("\\_SB_.COM1._CRS"), &r);
+	CHECK(find(COM1_PATH "._HID")->val == 0x0105D041u && find("\\_SB_.PCI0._HID")->val == 0x030AD041u && find("\\_SB_.HPET._HID")->val == 0x0301D041u);
+	crs(find(COM1_PATH "._CRS"), &r);
 	CHECK(r.nio == 1 && r.io[0] == 0x3F8 && r.iolen[0] == 8 && r.irq == 1u << 4);
 	crs(find("\\_SB_.HPET._CRS"), &r);
 	CHECK(r.nmem == 1 && r.mem == rd64(hpet + 44) && r.memlen == 0x400);	/* the same address the HPET table gives */
@@ -319,6 +326,22 @@ check_tables(const uint8_t *blk, uint64_t gpa, uint32_t pm_base, int firmware)
 	CHECK(r.stype[1] == 1 && r.smax[1] == 0xCF7 && r.stype[2] == 1 && r.smin[2] == 0xD00 && r.smax[2] == 0xFFFF);	/* I/O, around the configuration ports */
 	CHECK(r.stype[3] == 0 && r.smin[3] == 0xA0000 && r.smax[3] == 0xBFFFF);
 	CHECK(r.stype[4] == 0 && r.smin[4] >= RAM_BYTES_ && r.smax[4] == IOAPIC_BASE - 1);	/* PCI memory: above the RAM, up to the APICs */
+	/* H-016 · A device that does not hang from PCI0 claims no port and no address inside a window PCI0 hands down to its own devices (r is
+	 * still PCI0's _CRS here).  An OS gives that range to the bridge; the sibling that asks for a piece of it is refused.  COM1 at
+	 * \_SB with ports 0x3F8..0x3FF, inside the bridge's 0..0xCF7, was the case. */
+	for (unsigned i = 0; i < nnames; i++) {
+		size_t l = strlen(names[i].path);
+		struct res d;
+
+		if (names[i].kind != 'B' || l < 5 || strcmp(names[i].path + l - 5, "._CRS") != 0 || strncmp(names[i].path, "\\_SB_.PCI0", 10) == 0)
+			continue;
+		crs(&names[i], &d);
+		for (unsigned k = 0; k < r.nspace; k++) {
+			for (unsigned j = 0; j < d.nio; j++)
+				CHECK(r.stype[k] != 1 || d.io[j] > r.smax[k] || d.io[j] + d.iolen[j] - 1u < r.smin[k]);
+			CHECK(r.stype[k] != 0 || d.nmem == 0 || d.mem > r.smax[k] || (uint64_t)d.mem + d.memlen - 1 < r.smin[k]);
+		}
+	}
 
 	/* \_S5: the package an OS reads to turn the machine off, with the type the PM block waits for (vmm_pm.h) */
 	{

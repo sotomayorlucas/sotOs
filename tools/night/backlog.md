@@ -282,13 +282,27 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   alrededor de la salida (anidado, KVM no los da) y ver si el exceso sigue a ese cociente.
 ### H-016 · Windows no ve ningún `COM1` en el invitado
 - área: sothyper
-- estado: todo
+- estado: needs-human
 - riesgo: bajo
 - aceptado: por Lucas el 2026-12-25
 - evidencia: `echo x > \\.\COM1` da «The system cannot find the file specified» en Windows 10
   sobre el módulo de VM; el DSDT declara `\_SB.COM1` (PNP0501) en `sotkernel/root/vmm_acpi.c`.
 - hecho cuando: se sabe por qué `serial.sys` no arranca el dispositivo (prueba de host del AML
   o del 16550 que lo reproduzca) y está arreglado o descartado por escrito.
+- hecho el 2026-12-25, sin Windows: COM1 colgaba de `\_SB`, al lado de PCI0, y el `_CRS` de
+  PCI0 entrega a sus propios dispositivos los puertos 0 a 0xCF7, que incluyen 0x3F8. El
+  teclado PS/2 ya estaba bajo el puente ISA por esa misma razón; el puerto serie no. Ahora
+  está en `\_SB.PCI0.ISA_.COM1`. `just test-vmm-acpi-unit` tiene una regla nueva (ningún
+  dispositivo de fuera de PCI0 pide un puerto o una dirección de una ventana de PCI0) y el
+  mutante `MUT_ACPI_COM1_AT_ROOT`, que cae en esa regla. El invitado Linux encuentra el puerto
+  por PnP igual que antes (`00:02: ttyS0 at I/O 0x3f8 (irq = 4)`; era `00:00`).
+- descartado al leer: el 16550 del monitor distingue el divisor (DLAB) de los registros de
+  datos, que es lo que mira `serial.sys` antes de aceptar un puerto, y contesta 0xC0 en el
+  registro de identificación con la FIFO encendida.
+- falta: que la colocación sea la causa es una lectura, no está probado en Windows, que se
+  arranca a mano. En el invitado: `mode COM1` o `echo x > \\.\COM1` sin error, y «Puerto de
+  comunicaciones (COM1)» en el Administrador de dispositivos. Si sigue sin aparecer, el código
+  de error del dispositivo en el Administrador dice por dónde seguir.
 
 ### H-017 · el apagado de Windows no corta el invitado
 - área: sothyper
@@ -818,6 +832,11 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   mutante `MUT_VMX_NO_TSC` en el lugar del kernel correcto: tres SKIP con el anfitrión ocupado
   y tres FAIL si se sube el umbral a 10 CPU. Ese es el precio: con el anfitrión ocupado una
   falla de verdad en estas etapas no se juzga.
+- visto después, en la tanda de H-016 (2026-12-25): con unas 11,7 CPU de trabajo ajeno, seis
+  etapas del invitado Linux dieron FAIL y no eran etapas que juzgan un tiempo: eran arranques
+  que no llegaron a su línea esperada (tres etapas y los tres mutantes que dependen de ellas).
+  El mismo árbol, con la máquina tranquila: 125 OK, 0 FAIL. (a) no cubre ese caso: un arranque
+  que no termina con el anfitrión ocupado sigue siendo FAIL.
 - lo que falta de (a): no hubo máquina tranquila para correrlo. Que ahí el trabajo ajeno mida
   menos de 1,0 CPU está visto solo por las piezas (el QEMU propio se descuenta bien: 3,6 s de
   CPU en una ventana de 3,7 s). El umbral de 1,0 CPU está elegido, no medido: no hay datos

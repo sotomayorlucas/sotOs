@@ -149,9 +149,9 @@ tables(uint8_t *blk, uint64_t gpa, int hw_reduced, int fw, uint32_t pm_base)
 {
 	uint8_t *xsdt = blk + TBL_XSDT, *fadt = blk + TBL_FADT, *madt = blk + TBL_MADT, *dsdt = blk + TBL_DSDT;
 	unsigned flen;
-	/* DSDT: \\_SB.COM1, a 16550 at 0x3F8 on IRQ 4, and \\_SB.PCI0 -- the PCI root an OS looks for first -- with the ISA bridge's devices */
+	/* DSDT: \\_SB.PCI0 -- the PCI root an OS looks for first -- with the ISA bridge's devices, COM1 (a 16550 at 0x3F8 on IRQ 4) among them */
 	{
-		static uint8_t com1[64], dev[0x400], sb[0x1000], pci[0x600], isa[0x400], one[0x200];
+		static uint8_t dev[0x400], sb[0x1000], pci[0x600], isa[0x400], one[0x200];
 		static const uint8_t res[13] = { 0x47, 0x01, 0xF8, 0x03, 0xF8, 0x03, 0x01, 0x08, 0x22, 0x10, 0x00, 0x79, 0x00 };
 		static const uint8_t pic_crs[] = { 0x47,1,0x20,0,0x20,0,1,2, 0x47,1,0xA0,0,0xA0,0,1,2, 0x22,0x04,0, 0x79,0 };
 		static const uint8_t tmr_crs[] = { 0x47,1,0x40,0,0x40,0,1,4, 0x22,0x01,0, 0x79,0 };
@@ -177,11 +177,10 @@ _Static_assert(RAM_BYTES_ <= 0xC0000000ULL, "guest RAM above 3 GiB would lie und
 			0x79,0 };
 		unsigned n, k, m;
 
-		n = 0;
-		n += aml_name_dword(com1 + n, "_HID", EISA_PNP0501);
-		n += aml_name_byte(com1 + n, "_UID", 1);
-		n += aml_name_buf(com1 + n, "_CRS", res, 13);
-		k = aml_device(dev, "COM1", com1, n);
+		k = 0;
+#ifdef MUT_ACPI_COM1_AT_ROOT					/* the serial port a sibling of PCI0, as it was */
+		k += dev_pnp(dev + k, "COM1", EISA_PNP0501, 1, res, 13);
+#endif
 
 		if (!hw_reduced) {
 			static const uint8_t hpet_crs[] = { 0x86, 0x09, 0x00, 0x01, 0x00, 0x00, 0xD0, 0xFE, 0x00, 0x04, 0x00, 0x00, 0x79, 0x00 };
@@ -196,6 +195,13 @@ _Static_assert(RAM_BYTES_ <= 0xC0000000ULL, "guest RAM above 3 GiB would lie und
 		m += dev_pnp(isa + m, "RTC_", 0x000BD041u, -1, rtc_crs, sizeof(rtc_crs));
 		m += dev_pnp(isa + m, "KBD_", 0x0303D041u, -1, kbd_crs, sizeof(kbd_crs));		/* PS/2 under the ISA bridge, as on a PC: PCI0's I/O window covers 0x60 */
 		m += dev_pnp(isa + m, "MOU_", 0x130FD041u, -1, mou_crs, sizeof(mou_crs));
+/* H-016 · COM1 under the ISA bridge, like the keyboard.  It used to hang from \_SB, beside PCI0, while PCI0's _CRS hands ports 0..0xCF7 down
+ * to PCI0's own devices: a sibling that asks for 0x3F8 asks for a piece of what the bridge was given.  Windows 10 on this machine has no
+ * COM1 at all ("The system cannot find the file specified"); this placement is the suspect, NOT confirmed in Windows.  A PC's firmware
+ * describes its serial port under the bridge, and the host test now holds every device to that rule. */
+#ifndef MUT_ACPI_COM1_AT_ROOT
+		m += dev_pnp(isa + m, "COM1", EISA_PNP0501, 1, res, 13);
+#endif
 
 		{
 			static uint8_t ib[0x420];

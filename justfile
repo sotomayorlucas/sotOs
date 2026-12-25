@@ -2340,13 +2340,13 @@ test-vmm-pit2-unit:
     done
 
 # sotHyper · las tablas ACPI del monitor (sotkernel/root/vmm_acpi.c) sin invitado: lo que mira un SO antes de fiarse de una tabla, por el camino directo
-# y por el del firmware (se ejecuta el guion del cargador, con la aritmética de SeaBIOS y con la de OVMF). Tres configuraciones y seis mutantes.
+# y por el del firmware (se ejecuta el guion del cargador, con la aritmética de SeaBIOS y con la de OVMF). Tres configuraciones y siete mutantes.
 test-vmm-acpi-unit:
     @for cfg in "" "-DRAM_MIB_=2560" "-DBIOS_BYTES=0x400000"; do \
         clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -Wall -Wextra -Werror $cfg -I sotkernel/root src/test/vmm_acpi_unit/vmm_acpi_unit.c -o /tmp/vmm_acpi_unit || exit 1; \
         /tmp/vmm_acpi_unit || exit 1; \
     done
-    @for m in MUT_ACPI_RSDP_NO_SUM MUT_ACPI_SUM_NOT_ZEROED MUT_ACPI_BAD_PKGLEN MUT_ACPI_PCI_WINDOW MUT_ACPI_FADT_NO_DSDT MUT_ACPI_DSDT_UNREACHED; do \
+    @for m in MUT_ACPI_RSDP_NO_SUM MUT_ACPI_SUM_NOT_ZEROED MUT_ACPI_BAD_PKGLEN MUT_ACPI_PCI_WINDOW MUT_ACPI_FADT_NO_DSDT MUT_ACPI_DSDT_UNREACHED MUT_ACPI_COM1_AT_ROOT; do \
         clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -D$m -I sotkernel/root src/test/vmm_acpi_unit/vmm_acpi_unit.c -o /tmp/vmm_acpi_unit_mut || exit 1; \
         if /tmp/vmm_acpi_unit_mut >/dev/null 2>&1; then echo "[vmm-acpi-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
         echo "[vmm-acpi-unit] mutante $m detectado"; \

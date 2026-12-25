@@ -11,6 +11,10 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotHyper · the guest's COM1 is described under the ISA bridge.** It hung from `\_SB`, beside PCI0, with its ports inside the
+  window PCI0 hands to its own devices; the PS/2 keyboard was already under the bridge for that reason. Windows 10 on the VM module
+  has no COM1 at all, and this placement is the suspect: read, not confirmed, since Windows is only booted by hand. The host test
+  now holds every device to the rule (a seventh mutant, `MUT_ACPI_COM1_AT_ROOT`); the Linux guest finds the port by PnP as before.
 - **sotHyper · where a guest's EPT exits go, measured.** The monitor counts each `SOT_VMEXIT_EPT` by guest page and, for the
   interrupt controllers and the HPET, by register; the operator byte 0x12 prints both and `guest_exit_rates.py` tabulates the five
   most-touched of each per load. For the Linux guest of the baseline all of them are writes to the LAPIC page: with a busy CPU about
