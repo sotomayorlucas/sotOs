@@ -60,12 +60,43 @@ Salidas del invitado por segundo, por motivo, medidas el 2026-12-19 con
 Lo que la tabla dice y lo que no:
 
 - Con la CPU ocupada el piso es de unas 4 400 salidas por segundo sin que el invitado haga
-  E/S: unas 1 900 por interrupción del anfitrión y unas 2 000 por EPT. No medí qué accesos son
-  esos 2 000; el LAPIC emulado (temporizador y EOI) es el candidato, sin confirmar.
+  E/S: unas 1 900 por interrupción del anfitrión y unas 2 000 por EPT. Esas 2 000 están
+  medidas desde el 2026-12-25 (tabla siguiente): son todas del LAPIC emulado.
 - La consola serie cuesta una salida por byte: 75 000 por segundo. Un invitado que escriba
   mucho por ahí paga eso antes de cualquier trampa de introspección.
 - Sirve como denominador para §3.2 del plan: una trampa en una página caliente se compara
   contra estas cifras, no contra cero.
+
+### A dónde van las salidas por EPT (H-013, 2026-12-25)
+
+El monitor cuenta cada salida `SOT_VMEXIT_EPT` por página del invitado y, en las páginas de
+los controladores de interrupción y del HPET, por registro; `guest_exit_rates.py` imprime la
+diferencia entre dos lecturas. Misma máquina, mismo invitado y mismas cargas que la tabla de
+arriba; dos corridas, la tabla es la segunda y la primera difiere en menos de un 3 % por celda
+salvo en la carga de la consola serie (3 727 y 5 436 escrituras de EOI por segundo: durante
+la primera el anfitrión tenía otro trabajo). Salidas por segundo:
+
+| Carga | EPT | LAPIC + 0x0B0 (EOI) | LAPIC + 0x380 (cuenta inicial del temporizador) | otras direcciones |
+| --- | ---: | ---: | ---: | ---: |
+| ocioso (el intérprete espera una tecla) | 98 | 45 | 52 | 0 |
+| CPU en modo usuario (bucle del intérprete) | 1983 | 1021 | 963 | 0 |
+| llamadas al sistema y memoria (dd de /dev/zero a /dev/null) | 1970 | 1003 | 967 | 0 |
+| creación de procesos (fork+exec de /bin/true) | 1978 | 1016 | 962 | 0 |
+| salida por la consola serie (yes a ttyS0) | 6396 | 5436 | 960 | 0 |
+| tmpfs: escribir y leer 32 MiB | 1996 | 1033 | 962 | 0 |
+
+- Toda salida por EPT de este invitado en marcha es una escritura en la página del LAPIC
+  (0xFEE00000), y son dos registros: el fin de interrupción y la cuenta inicial del
+  temporizador. Con la CPU ocupada el invitado rearma su temporizador unas 960 veces por
+  segundo y da fin a unas 1 000 interrupciones: dos salidas por tic.
+- El I/O APIC (0xFEC00000) y el HPET (0xFED00000) solo se tocan durante el arranque: 664 y 46
+  accesos antes de la primera carga, ninguno después.
+- Con la consola serie el fin de interrupción sube a 5 400 por segundo (las interrupciones del
+  puerto serie); el rearme del temporizador no cambia.
+- Lo que no dice: este invitado no tiene disco, red ni PCI (`pci=off`). Las tablas del monitor
+  guardan las primeras 24 páginas y los primeros 40 registros que ve; aquí sobró sitio (la
+  columna «resto» de la herramienta dio cero), con un invitado con más dispositivos puede no
+  sobrar y la herramienta lo dice.
 
 ## Consequences
 

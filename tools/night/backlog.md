@@ -225,16 +225,21 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-013 · Qué accesos son las ~2 000 salidas por EPT por segundo de un invitado con la CPU ocupada
 - área: sothyper
-- estado: todo
+- estado: done
 - riesgo: bajo
 - aceptado: por Lucas el 2026-12-25
 - evidencia: `docs/decisions/0009-hybrid-guests.md`, tabla de la línea base: con el invitado
   ocupado y sin E/S hay unas 2 000 salidas `SOT_VMEXIT_EPT` y unas 1 900 `SOT_VMEXIT_INTR` por
   segundo. No se midió a qué direcciones van; el LAPIC emulado es el candidato, sin confirmar.
-- objetivo: un histograma por GPA (página) en el VMM, impreso con el byte de operador `0x12`
-  junto a los contadores que ya hay, y una fila por dirección en el ADR. Solo medir.
-- hecho cuando: `python3 sotkernel/tools/guest_exit_rates.py` imprime las cinco páginas más
-  tocadas por carga; `just test-vmm-console` sigue en PASS.
+- hecho el 2026-12-25, solo medir: el monitor cuenta las salidas por EPT por página (24) y, de
+  0xFEC00000 para arriba, por registro (40); el byte de operador `0x12` imprime las dos listas
+  antes de la línea de contadores, y `guest_exit_rates.py` saca una segunda tabla con las
+  cinco páginas y los cinco registros más tocados por carga.
+- resultado, dos corridas: todas van a la página del LAPIC, a dos registros. Con la CPU
+  ocupada, unas 1 000 escrituras de fin de interrupción (0x0B0) y unas 960 de la cuenta
+  inicial del temporizador (0x380) por segundo: dos salidas por tic del invitado. El I/O APIC
+  y el HPET solo se tocan al arrancar. La fila por dirección está en el ADR 0009.
+- lo que no dice: el invitado de la medida no tiene disco, red ni PCI.
 
 ### H-014 · Paso a paso en AMD (I2 del plan híbrido)
 - área: sothyper

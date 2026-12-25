@@ -11,6 +11,11 @@ ABI compatibility.
 ## Unreleased
 
 ### Changed
+- **sotHyper · where a guest's EPT exits go, measured.** The monitor counts each `SOT_VMEXIT_EPT` by guest page and, for the
+  interrupt controllers and the HPET, by register; the operator byte 0x12 prints both and `guest_exit_rates.py` tabulates the five
+  most-touched of each per load. For the Linux guest of the baseline all of them are writes to the LAPIC page: with a busy CPU about
+  1000 end-of-interrupt writes and 960 timer re-arms a second, two exits per tick (ADR 0009). The guest measured has no disk, no
+  network and no PCI.
 - **sotHyper · on AMD, RDTSCP and INVLPGA are intercepted and give the guest `#UD` — written, compiled, never run.** CPUID hides both
   from the guest and the SVM module let them run. There is no AMD machine here (H-007): the stage is in `qemu_test.sh`'s AMD block and
   has never executed. On Intel the same ring-0 guest gets `#UD` for both (two more stages), which tests the guest, not the AMD code.

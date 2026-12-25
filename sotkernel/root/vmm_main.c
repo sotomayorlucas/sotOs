@@ -811,6 +811,43 @@ dump_state(void)
 /* How often the guest leaves, by reason: what docs/hybrid-guest-plan.md (F0.2) asks to measure before choosing where to trap.  The
  * operator byte 0x12 prints them (tools/guest_exit_rates.py takes two prints and divides). */
 static uint64_t exit_n[8], exit_kernel, exit_t0;
+/* H-013 · WHERE the EPT exits go.  A count per guest page, for the first 24 pages touched and one for the rest; and, for the pages of the
+ * interrupt controllers and the HPET (0xFEC00000 and up, where a page is a handful of registers), a count per register for the first 40.
+ * The same operator byte prints both, before the line above, so that line stays the last one. */
+static struct ept_cnt { uint64_t at, n; } ept_page[24], ept_reg[40];
+static uint64_t ept_page_rest, ept_reg_rest;
+
+static void
+ept_tally(uint64_t at, unsigned n, struct ept_cnt *t, uint64_t *rest)
+{
+	for (unsigned i = 0; i < n; i++) {
+		if (t[i].n == 0)
+			t[i].at = at;
+		if (t[i].at == at) {
+			t[i].n++;
+			return;
+		}
+	}
+	(*rest)++;
+}
+
+static void
+ept_note(uint64_t gpa)
+{
+	ept_tally(gpa >> 12, 24, ept_page, &ept_page_rest);
+	if (gpa >= 0xFEC00000ULL)
+		ept_tally(gpa & ~3ULL, 40, ept_reg, &ept_reg_rest);
+}
+
+static void
+ept_print(const char *what, unsigned n, const struct ept_cnt *t, uint64_t rest)
+{
+	sot_puts(what);
+	for (unsigned i = 0; i < n && t[i].n != 0; i++) {
+		sot_puts(" "); sot_puthex(t[i].at); sot_puts(":"); sot_puthex(t[i].n);
+	}
+	sot_puts(" rest "); sot_puthex(rest); sot_puts(" end\n");
+}
 
 static void
 host_rx_poll(void)
@@ -845,6 +882,8 @@ host_rx_poll(void)
 		else if (c == 0x10) mouse_button(0);
 		else if (c == 0x11) mouse_move(-900, -700);
 		else if (c == 0x12) {
+			ept_print("vmm: ept pages", 24, ept_page, ept_page_rest);
+			ept_print("vmm: ept registers", 40, ept_reg, ept_reg_rest);
 			sot_puts("vmm: exits ms "); sot_puthex((rdtsc() - exit_t0) / (tsc_hz / 1000));
 			sot_puts(" io "); sot_puthex(exit_n[SOT_VMEXIT_IO]); sot_puts(" hlt "); sot_puthex(exit_n[SOT_VMEXIT_HLT]);
 			sot_puts(" intr "); sot_puthex(exit_n[SOT_VMEXIT_INTR]); sot_puts(" ept "); sot_puthex(exit_n[SOT_VMEXIT_EPT]);
@@ -1511,6 +1550,7 @@ _start_c(const struct sot_bootinfo *bi)
 			break;
 #endif
 		case SOT_VMEXIT_EPT:
+			ept_note(run.gpa);
 			if (mmio_exit(&run, &mmio_next) == 0) {
 				mmio_pending = 1;
 				exits_user++;
