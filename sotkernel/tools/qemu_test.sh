@@ -299,6 +299,27 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
     { bash build_ring0.sh /tmp/sotk-ring0.bin -DWITH_VMX_INSNS -DWITH_CR4_BITS && BIOS=/tmp/sotk-ring0.bin RAM_MIB=16 bash build_vmm.sh - /tmp/sotk-vmm-r0.elf; } >/dev/null || fail=1
     { bash build_ring0.sh /tmp/sotk-ring0t.bin -DTASK_SWITCH && BIOS=/tmp/sotk-ring0t.bin RAM_MIB=16 bash build_vmm.sh - /tmp/sotk-vmm-r0t.elf; } >/dev/null || fail=1
     ring0_boot() { boot "$1" -initrd "${2:-/tmp/sotk-vmm-r0.elf}" -enable-kvm -cpu host -smp 1 -m 1024; }
+    # ---- H-008 · the module in a PRODUCTION kernel, which is what the sotOs image is built with (CMakeLists.txt: SOTK_PRODUCTION=1
+    # SOTK_VMX=1).  Nothing of it runs at boot but the reservation of its memory: no self-test, no VMXON, one line that says it is there.
+    # It comes up when a monitor asks for a VM, and the ring-0 guest then runs as it does on the test kernel.  Every other stage here
+    # uses a test kernel, whose self-test has already turned VMX on before the monitor asks; this is the only one that starts from off.
+    # The mutant is a production kernel whose boot runs the self-test.  What the sotOs image does with the module is not shown here:
+    # nothing in sotOs asks for a VM yet.
+    SOTK_PRODUCTION=1 SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkp.elf >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmkp.elf); RC=$?
+    if [ "$RC" = 33 ] && echo "$out" | grep -qa "boot: VM module present, off until a monitor asks for a VM" && ! echo "$out" | grep -qaE "^(vmx|svm):" \
+        && echo "$out" | grep -qa "ring0: MONITOR -> #UD" && echo "$out" | grep -qa "ring0: done" && echo "$out" | grep -qa "vmm: the guest asked for a reset: done"; then
+        echo "OK   · VMX module in a production kernel: nothing of it speaks at boot but one line, and the ring-0 guest runs when a monitor asks"
+    else
+        echo "FAIL · VMX module in a production kernel: exit $RC; wanted 33, the module's one line, no self-test, and the ring-0 guest run to its end"; fail=1
+    fi
+    SOTK_PRODUCTION=1 SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkpm.elf -DMUT_PROD_VM_SELFTEST >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmkpm.elf); RC=$?
+    if echo "$out" | grep -qaE "^vmx:"; then
+        echo "OK   · broken kernel (MUT_PROD_VM_SELFTEST): a production kernel that runs the module's self-test at boot: caught"
+    else
+        echo "FAIL · broken kernel (MUT_PROD_VM_SELFTEST): not caught"; fail=1
+    fi
     SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0.elf >/dev/null || fail=1
     out=$(ring0_boot /tmp/sotk-vmk0.elf); RC=$?
     expect "VMX module: a ring-0 guest gets #UD for MONITOR and MWAIT, which CPUID says are not there" 33 "$out" \
@@ -671,6 +692,27 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
     fi
 elif [ "${QEMU_KVM:-0}" = 1 ]; then
     echo "SKIP · VMX root: this host has no nested VT-x (kvm_intel nested != Y)"
+fi
+# ---- H-008 · the same production kernel on a CPU with neither VMX nor SVM (emulated: no KVM, so this runs on any host).  It boots, says
+# the module is there, and the monitor's first SOT_OBJ_VM_* is answered -SOT_ENOSYS (38), which the monitor prints and ends on.  The
+# mutant goes on without asking whether the CPU has the extension: it writes to memory the boot never reserved, and the kernel stops
+# on a page fault.
+# An emulated CPU is not a machine without the extension, and not an AMD one: neither has been tried.
+if bash build_vmm.sh - /tmp/sotk-vmm-none.elf >/dev/null 2>&1; then
+    noext_boot() { boot "$1" -initrd /tmp/sotk-vmm-none.elf -accel tcg -cpu max,-vmx,-svm -smp 1 -m 1024; }
+    SOTK_PRODUCTION=1 SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkn.elf >/dev/null || fail=1
+    out=$(noext_boot /tmp/sotk-vmkn.elf); RC=$?
+    expect "VM module in a production kernel, on a CPU with neither VMX nor SVM: it boots, and the monitor's first call is answered -SOT_ENOSYS" 33 "$out" \
+        "cpu: .* VMX=0 " "boot: VM module present, off until a monitor asks for a VM" "vmm: mapping the guest RAM into the guest \(no VMX\?\) 0xffffffffffffffda"
+    SOTK_PRODUCTION=1 SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmknm.elf -DMUT_VMX_UP_NO_READY >/dev/null || fail=1
+    out=$(noext_boot /tmp/sotk-vmknm.elf); RC=$?
+    if ! echo "$out" | grep -qa "0xffffffffffffffda"; then
+        echo "OK   · broken VM module (MUT_VMX_UP_NO_READY): on a CPU with neither extension it does not answer -SOT_ENOSYS: caught"
+    else
+        echo "FAIL · broken VM module (MUT_VMX_UP_NO_READY): not caught"; fail=1
+    fi
+else
+    echo "FAIL · VM module on a CPU with neither extension: the monitor did not build"; fail=1
 fi
 # ---- the same module on AMD (svm.c, svm_vm.c): needs nested SVM (kvm_amd nested = 1).  The same claims as above, the SVM bit
 # (CPUID 0x80000001:ECX bit 2) in place of the VMX one.  The hidden cost is checked against SOTK_HIDE_MAX (default 300 ticks, the VMX

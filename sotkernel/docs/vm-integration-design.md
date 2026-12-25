@@ -64,6 +64,16 @@ enciende VMX/SVM solo si alguien pide una VM, y si no hay extensión responde `-
   (`vm_up`, en el primer `SOT_OBJ_VM_*`). La línea nueva del serial es
   `boot: VM module present, off until a monitor asks for a VM`. **Sin comprobar:** el arranque
   de la imagen en una máquina sin la extensión, y cualquier cosa en AMD.
+- Comprobado el 2026-12-25 (H-008), con dos etapas nuevas en `qemu_test.sh` y sus mutantes:
+  sobre un kernel de producción con el módulo, en el arranque no habla nada suyo salvo esa
+  línea, y el invitado de anillo 0 corre cuando un monitor lo pide (es la única etapa que
+  parte de VMX apagado: los kernels de prueba ya lo encendieron en su autoprueba); y en una
+  CPU emulada sin VMX ni SVM el mismo kernel arranca y contesta `-SOT_ENOSYS` a la primera
+  llamada del monitor. El serial del kernel de la imagen con y sin el módulo, como conjunto de
+  líneas: una de más, la del módulo; cambia además la cifra de dónde empieza la memoria libre
+  (el kernel ocupa 9 páginas más). En una CPU con VMX el módulo reserva en el arranque 133
+  páginas (532 KiB). **Sigue sin comprobar:** una máquina real sin la extensión (lo de arriba
+  es una CPU emulada), AMD, y el módulo dentro de sotOs: nada en sotOs pide una VM todavía.
 
 ### V2 · El VMM como programa de libsot, no como tarea raíz
 

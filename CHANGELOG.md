@@ -11,6 +11,12 @@ ABI compatibility.
 ## Unreleased
 
 ### Added
+- **sotHyper · the VM module in a production kernel is now tested as the sotOs image builds it (H-008, step V1).** The image has
+  been built with the module since 8ea6d4d9; what was missing was the check. Two stages in `qemu_test.sh`, each with a mutant: on
+  a production kernel nothing of the module speaks at boot but one line, and a ring-0 guest runs when a monitor asks (the only
+  stage that starts from VMX off); and on an emulated CPU with neither VMX nor SVM the kernel boots and the monitor's first call
+  is answered `-SOT_ENOSYS`. The image's serial with and without the module differs by that one line and by where free memory
+  starts. Not tried: a real machine without the extension, AMD, and the module used from sotOs (nothing there asks for a VM).
 - **sotHyper · the guest has an SMBIOS table.** It had none, and Windows' WMI answered sixteen of al-khaser's hardware queries with
   nothing. The monitor builds one (`sotkernel/root/vmm_smbios.c`, SMBIOS 2.8) with the builder the personas already use
   (`dave/deception/smbios.c`, extended; what daVE serves is byte for byte what it was). What the machine is comes from the virtual

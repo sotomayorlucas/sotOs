@@ -112,8 +112,10 @@ vm_up(void)
 #else
 		return this_cpu()->cpu_id == vm.cpu ? 0 : -SOT_EBUSY;
 #endif
+#ifndef MUT_VMX_UP_NO_READY			/* the mutant goes on, on a CPU with no VMX, to memory the boot did not reserve (tools/qemu_test.sh, H-008) */
 	if (!vm.ready)
 		return -SOT_ENOSYS;
+#endif
 	fc = rdmsr(0x3A);
 	if (!(fc & 1))
 		wrmsr(0x3A, fc | 5);

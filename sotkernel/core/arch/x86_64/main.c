@@ -260,7 +260,7 @@ kmain(uint64_t start_info)
 	/* The module's boot self-tests turn VMX/SVM on and run a guest: not in a production image, where nothing of the module runs until
 	 * a monitor asks for a VM (vm_up, on the first SOT_OBJ_VM_*).  What stays is the memory the module needs, which has to be taken
 	 * before the allocator freezes; on a CPU with neither extension that is nothing, and SOT_OBJ_VM_* answer -SOT_ENOSYS. */
-#ifndef SOTK_PRODUCTION
+#if !defined(SOTK_PRODUCTION) || defined(MUT_PROD_VM_SELFTEST)	/* the mutant: a production image that turns VMX on at boot and runs a guest nobody asked for */
 	vmx_selftest();				/* Intel; says it skipped on any other CPU */
 #endif
 	vmx_vm_boot();

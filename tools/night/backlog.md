@@ -164,7 +164,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-008 · V1 del diseño: el módulo de VM en la imagen de sotOs, apagado
 - área: sothyper
-- estado: todo
+- estado: done
 - riesgo: medio
 - evidencia: `CMakeLists.txt` construye el kernel con `SOTK_PRODUCTION=1` y sin `SOTK_VMX`;
   `sotkernel/docs/vm-integration-design.md`, paso V1.
@@ -174,6 +174,39 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: `just build` produce la imagen; el serial de `just demo-ssh` es el de antes
   salvo, como mucho, una línea que diga si hay VMX; `just demo-ssh` PASS; `just sotkernel-loc`
   dentro de los topes; `just test-sotkernel-boot` sin cambios de resultado.
+- visto el 2026-12-25: el cambio ya estaba en el árbol desde 8ea6d4d9 (2026-12-19) y la
+  evidencia de arriba es anterior. `CMakeLists.txt` construye el kernel con
+  `SOTK_PRODUCTION=1 SOTK_VMX=1`. Lo que faltaba era comprobarlo; eso es lo hecho aquí.
+- una diferencia con el objetivo: `vmx_vm_boot` y `svm_vm_boot` NO quedan fuera en
+  producción. Reservan la memoria del módulo (133 páginas, 532 KiB, en una CPU con VMX; nada
+  en una sin extensión) y tienen que hacerlo antes de que el asignador se congele. No
+  encienden VMX ni corren un invitado. Fuera quedan las autopruebas.
+- comprobado, criterio por criterio:
+  - `just build` produce la imagen, y su kernel (146656 bytes) es el mismo archivo que el
+    construido a mano con el módulo; sin el módulo pesa 111416.
+  - el serial: arrancado 12 s con la misma imagen raíz, el kernel con módulo y sin él dan,
+    como conjunto de líneas y sin contar cifras, una sola diferencia, la línea
+    `boot: VM module present, off until a monitor asks for a VM`. Además cambia una cifra de
+    una línea que ya estaba: dónde empieza la memoria libre (0x3475000 pasa a 0x347e000).
+  - `just demo-ssh` PASS, con esa línea en su serial y ninguna de autoprueba.
+  - `just sotkernel-loc`: base 7252 de 10000; el módulo, 2592 de 3000, aparte del total.
+  - `just test-sotkernel-boot`, repetida con la máquina tranquila: 137 OK, 0 FAIL, 3 SKIP (los
+    tres de UEFI en metal); las mismas líneas que la tanda de H-009 más las cuatro nuevas.
+- etapas nuevas, cada una con su mutante: sobre un kernel de producción el módulo no dice
+  nada en el arranque salvo su línea y el invitado de anillo 0 corre cuando el monitor lo pide
+  (mutante `MUT_PROD_VM_SELFTEST`: la autoprueba corre en producción); y en una CPU emulada
+  sin VMX ni SVM el kernel arranca y la primera `SOT_OBJ_VM_*` contesta `-SOT_ENOSYS`
+  (mutante `MUT_VMX_UP_NO_READY`: sigue sin preguntar y el kernel se detiene con un fallo de
+  página). A mano, además: un Linux invitado arranca hasta su init sobre el kernel de
+  producción (`rdtsc;cpuid;rdtsc` mínimo 320 ticks).
+- la primera corrida de la tanda dio 136 OK y 1 FAIL en una etapa que este cambio no toca
+  (`MUT_VMX_CALIB_UNCHECKED` con el costo en escalón: el mutante dio 246 ticks ocultos y la
+  etapa pide más de 300). El kernel de esa etapa es el mismo archivo, byte a byte, antes y
+  después de este cambio. Medido aparte: cazado 20 arranques de 20, con cifras de 708 a 1392.
+  Queda como propuesta H-039.
+- lo que no se comprobó: una máquina real sin la extensión (lo probado es una CPU emulada),
+  AMD (solo compila; el camino de SVM sin extensión tampoco), y el módulo usado desde sotOs:
+  nada en sotOs pide una VM todavía (V4).
 
 ### H-009 · V2 del diseño: el monitor separado de su arranque como tarea raíz
 - área: sothyper
@@ -941,6 +974,21 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: está medido cuánto tarda cada arranque del invitado con 0, 4 y 12 CPU de
   carga ajena, y un arranque que agota su tiempo con el anfitrión ocupado dice SKIP con la
   misma regla de H-036 (a); con el anfitrión tranquilo sigue siendo FAIL.
+
+### H-039 · la etapa del mutante de calibración juzga un solo arranque y una vez no lo cazó
+- área: sothyper
+- estado: proposed
+- riesgo: bajo (solo la prueba)
+- evidencia: tanda de H-008 del 2026-12-25 (`build/night/2026-12-24-manual/H-008/boot.log`):
+  `FAIL · broken VMX root (MUT_VMX_CALIB_UNCHECKED): not caught (hidden: 246)`, con el
+  anfitrión tranquilo. La etapa arranca una vez el kernel mutante con
+  `SELFTEST_VMX_COST_STEP` y pide que la cifra oculta pase de 300. El mismo kernel, arrancado
+  20 veces aparte, dio de 708 a 1392 las 20. Un arranque de 29 conocidos no llegó.
+- sin explicar: por qué ese arranque dio 246. Puede ser que el mínimo saliera de una muestra
+  tomada en otro núcleo o a otro paso de reloj; no está medido.
+- hecho cuando: está medido en 200 arranques con qué frecuencia el mutante da menos de 300 y
+  qué dice el kernel de su calibración en esos arranques, y la etapa o bien repite como
+  `held_boot` (hasta ocho) o bien juzga otra cifra, sin dejar de cazar al mutante.
 
 ### K-005 · El autotest del planificador compara dos relojes y una vez perdió la carrera
 - área: kernel
