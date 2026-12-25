@@ -969,7 +969,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-038 · con el anfitrión ocupado, un arranque del invitado que no termina es FAIL
 - área: sothyper
-- estado: todo
+- estado: done
 - riesgo: bajo (solo la prueba)
 - aceptado: por Lucas el 2026-12-25
 - evidencia: tanda de H-016 del 2026-12-25 (`build/night/2026-12-24-manual/H-016/boot.log`):
@@ -979,6 +979,46 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: está medido cuánto tarda cada arranque del invitado con 0, 4 y 12 CPU de
   carga ajena, y un arranque que agota su tiempo con el anfitrión ocupado dice SKIP con la
   misma regla de H-036 (a); con el anfitrión tranquilo sigue siendo FAIL.
+- medido el 2026-12-25 (60 arranques; segundos desde que arranca la tarea raíz hasta la
+  última línea del invitado, con un kernel sin la correa para ver también los que pasan de
+  ella). El trabajo ajeno es el medido en cada arranque, no el pedido: no hubo máquina
+  tranquila, así que **el caso de 0 CPU no está medido**.
+
+  | bucles propios | trabajo ajeno medido | arranque Linux | arranque con traza | pasan de 5 s |
+  | --- | --- | --- | --- | --- |
+  | 0 | 5,2 a 7,9 CPU | 3,25 a 4,00 s | 3,37 a 4,16 s | 0 de 20 |
+  | 4 | 5,3 a 11,0 CPU | 3,23 a 4,12 s | 3,42 a 4,00 s | 0 de 20 |
+  | 12 | 15,6 a 17,4 CPU | 4,01 a 7,25 s | 4,04 a 7,34 s | 14 de 20 |
+
+  La tarea raíz de un kernel de prueba tiene cinco segundos (`root.c`); pasado ese tiempo el
+  kernel sigue, termina con rc 33 y al invitado le faltan sus líneas. Con seis CPU ajenas el
+  margen es de un segundo.
+- el cambio (`sotkernel/tools/qemu_test.sh`, solo la prueba): los arranques de invitado
+  (Linux sobre VMX y SVM, y los de firmware) pasan por `gb`, que los acota como a los de
+  tiempo. Si el arranque agotó su tiempo (la línea de los cinco segundos del kernel, o el
+  `timeout` de QEMU) con más de `FOREIGN_MAX` (1,0 CPU) de trabajo ajeno, añade una línea
+  al serial, y lo que se juzgue sobre ese serial y no esté (`expect`, un mutante «not
+  caught», una cifra de `timed` que falta) dice `SKIP · … NOT JUDGED`. Lo que el arranque sí
+  mostró se juzga igual, y un pánico en el log del invitado sigue siendo FAIL.
+- comprobado con arranques reales y las funciones de la propia tanda, con catorce bucles
+  propios (17,6 a 19,9 CPU ajenas): de cinco arranques, cuatro agotaron los cinco segundos y
+  sus tres juicios dijeron SKIP; el que terminó se juzgó normal (y un defecto que no mostró
+  fue FAIL). Con `SOTK_FOREIGN_MAX=9999`, que hace contar a cualquier anfitrión como
+  tranquilo, los cuatro arranques cortados de cinco dieron FAIL en sus tres juicios.
+- dos tandas completas con el cambio:
+  - con el anfitrión cargado como estaba (`build/night/2026-12-24-manual/H-038-cargado/`,
+    12 a 17 CPU ajenas en los arranques afectados): 131 OK, **0 FAIL**, 9 SKIP. Seis etapas
+    pasaron de OK a SKIP y ninguna otra cambió: cuatro mutantes y una etapa cuyo arranque
+    se cortó, y una de tiempo que ya cubría H-036. Son del mismo grupo que dio los seis FAIL
+    de la tanda de H-016.
+  - con menos carga (`…/H-038/`): 137 OK, 0 FAIL, 3 SKIP (los tres de UEFI en metal, sin
+    verificar); las 140 líneas iguales a las de la tanda de H-039, cifras aparte.
+  - en las dos: `just test` 78 de 78, kernel sin VMX y las dos configuraciones del monitor
+    compilan.
+- no comprobado: un arranque cortado en una máquina de verdad tranquila (se usó el umbral
+  subido en su lugar); el lado SVM, que nunca corrió; un arranque de firmware cortado.
+- no tocado: la correa de cinco segundos. Con el margen medido, alargarla quitaría más
+  SKIP que esta regla; es una decisión aparte.
 
 ### H-039 · la etapa del mutante de calibración juzga un solo arranque y una vez no lo cazó
 - área: sothyper

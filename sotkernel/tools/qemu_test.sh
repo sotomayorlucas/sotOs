@@ -16,12 +16,16 @@ boot() {  # elf [extra qemu args]
 expect() {  # desc rc-wanted output pattern...
     local desc=$1 want=$2 out=$3; shift 3
     if [ "$RC" != "$want" ]; then
+        if cut_short "$out"; then not_judged "$desc" "$out"; return; fi		# H-038
         echo "FAIL · $desc: exit $RC, wanted $want"; fail=1
         echo "$out" | grep -aE "PANIC|kassert" | head -3 | sed 's/^/       /'      # a failure that does not repeat leaves at least its reason
         return
     fi
     for pat in "$@"; do
-        if ! echo "$out" | grep -qE -- "$pat"; then echo "FAIL · $desc: missing /$pat/"; fail=1; return; fi
+        if ! echo "$out" | grep -qE -- "$pat"; then
+            if cut_short "$out"; then not_judged "$desc" "$out"; return; fi	# H-038
+            echo "FAIL · $desc: missing /$pat/"; fail=1; return
+        fi
     done
     echo "OK   · $desc"
 }
@@ -50,14 +54,42 @@ fb_since() {  # sets FOREIGN
     return 0
 }
 tenths() { echo "$(($1 / 10)).$(($1 % 10))"; }
-timed() {  # within-its-line(1/0) a-load-could-explain-it(1/0) ok-text fail-text
+timed() {  # within-its-line(1/0) a-load-could-explain-it(1/0) ok-text fail-text [serial]
     if [ "$1" = 1 ]; then
         echo "OK   · $3"
     elif [ "$2" = 1 ] && [ "$FOREIGN" -gt "$FOREIGN_MAX" ]; then
         echo "SKIP · $4: NOT JUDGED, the host did $(tenths "$FOREIGN") CPUs' worth of other work during this boot (a time is judged up to $(tenths "$FOREIGN_MAX"))"
+    elif [ -n "${5:-}" ] && cut_short "$5"; then		# H-038: no figure, because the boot did not get as far as giving one
+        not_judged "$4" "$5"
     else
         echo "FAIL · $4"; fail=1
     fi
+}
+# H-038 · A guest boot that ran out of its time is judged only on a host that was doing nothing else.  A Linux guest takes 3.2 to 4.2
+# seconds to get to its end with five to eight CPUs' worth of other work on the host, and the root task of a test kernel is given five;
+# with sixteen to seventeen CPUs' worth it takes 4.0 to 7.3, and 14 boots of 20 were past the five (measured, 60 boots; a host doing
+# nothing else was not to be had).  A boot that the kernel's five seconds, or QEMU's own timeout, cut short says nothing of the change
+# under test when the host was that busy.  So a guest boot goes through gb, which brackets it as a timed one is and, when the boot
+# ran out of its time with more than FOREIGN_MAX of other work on the host, adds one line to the serial it leaves.  What is then
+# judged on that serial says SKIP, which is not an OK, where it would have said FAIL.  On a quiet host the line is not added, and a
+# boot that ran out of its time is a FAIL as before (SOTK_FOREIGN_MAX=9999 makes any host count as quiet).  What the boot did show
+# is judged as ever: a line that is there is there, and a panic in the guest's log is a FAIL either way.
+CUT_MARK="qemu_test: this boot ran out of its time on a busy host"
+gb() {  # var command...: the boot; leaves its serial in $var, its exit code in $GRC, the host's other work in $GFOREIGN ($RC and $FOREIGN stay the caller's)
+    local __var=$1 __o __keep=$FOREIGN; shift
+    fb_mark; __o=$("$@"); GRC=$?; fb_since
+    GFOREIGN=$FOREIGN; FOREIGN=$__keep
+    if { [ "$GRC" = 124 ] || echo "$__o" | grep -qa "root: still running after 5 s"; } && [ "$GFOREIGN" -gt "$FOREIGN_MAX" ]; then
+        __o="$__o"$'\n'"$CUT_MARK: $(tenths "$GFOREIGN") CPUs' worth of other work"
+    fi
+    printf -v "$__var" '%s' "$__o"
+}
+cut_short() { echo "$1" | grep -qaF "$CUT_MARK"; }  # serial
+not_judged() {  # desc serial
+    echo "SKIP · $1: NOT JUDGED, the guest did not get to its end in its time and the host did $(echo "$2" | grep -aF "$CUT_MARK" | sed 's/.*: //' | head -1) during this boot (such a boot is judged up to $(tenths "$FOREIGN_MAX"))"
+}
+fail_or_cut() {  # serial fail-text: what a boot did not show is a FAIL, unless that boot ran out of its time on a busy host
+    if cut_short "$1"; then not_judged "$2" "$1"; else echo "FAIL · $2"; fail=1; fi
 }
 bash build_kernel.sh /tmp/sotk-good.elf >/dev/null || { echo "FAIL · build"; exit 1; }
 out=$(boot /tmp/sotk-good.elf -cpu max); RC=$?
@@ -509,7 +541,7 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
             return
         fi
         BIOS=$img VMM_DEFS=-DVMM_TEST_ACPI bash build_vmm.sh - /tmp/sotk-vmm-fw.elf >/dev/null || fail=1
-        out=$(fw_boot /tmp/sotk-vmm-fw.elf); RC=$?
+        gb out fw_boot /tmp/sotk-vmm-fw.elf; RC=$GRC
         expect "VMM: $name with no disk leaves an RSDP ($where) that sums to zero and leads to FADT, MADT and HPET, and its FADT to a DSDT and a FACS" 33 "$out" \
             "vmm: the firmware found nothing to boot" "vmm: ACPI check: RSDP at 0x[0-9a-f]+ \($where\), its 20 bytes sum to zero" \
             "tables; FADT, MADT and HPET are among them, each with a good sum" "vmm: ACPI check: the FADT leads to a DSDT of 0x[0-9a-f]+ bytes with a good sum" \
@@ -524,18 +556,18 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
             "structures in 0x[0-9a-f]+ bytes, as many as the monitor built, the last an end-of-table" \
             ": the monitor's identity" "MiB: the guest's RAM" "vmm: SMBIOS check: all of it holds"
         BIOS=$img VMM_DEFS="-DVMM_TEST_ACPI -DMUT_SMBIOS_ANCHOR_LEN" bash build_vmm.sh - /tmp/sotk-vmm-fwm.elf >/dev/null || fail=1
-        out=$(fw_boot /tmp/sotk-vmm-fwm.elf)
+        gb out fw_boot /tmp/sotk-vmm-fwm.elf
         if echo "$out" | grep -qa "vmm: ACPI check: all of it holds" && echo "$out" | grep -qa "vmm: SMBIOS check: FAILED"; then
             echo "OK   · broken VMM (MUT_SMBIOS_ANCHOR_LEN): the anchor's length is not the table's, and $name does not leave the monitor's SMBIOS table: caught"
         else
-            echo "FAIL · broken VMM (MUT_SMBIOS_ANCHOR_LEN) under $name: not caught"; fail=1
+            fail_or_cut "$out" "broken VMM (MUT_SMBIOS_ANCHOR_LEN) under $name: not caught"
         fi
         BIOS=$img VMM_DEFS="-DVMM_TEST_ACPI -D$mut" bash build_vmm.sh - /tmp/sotk-vmm-fwm.elf >/dev/null || fail=1
-        out=$(fw_boot /tmp/sotk-vmm-fwm.elf)
+        gb out fw_boot /tmp/sotk-vmm-fwm.elf
         if echo "$out" | grep -qa "vmm: ACPI check: the FADT has no DSDT" && echo "$out" | grep -qa "vmm: ACPI check: FAILED"; then
             echo "OK   · broken VMM ($mut): $what, and under $name the FADT has no DSDT: caught"
         else
-            echo "FAIL · broken VMM ($mut) under $name: not caught"; fail=1
+            fail_or_cut "$out" "broken VMM ($mut) under $name: not caught"
         fi
     }
     fw_tables SeaBIOS "${SEABIOS_BIN:-/usr/share/seabios/bios.bin}" "in the F segment" MUT_ACPI_FADT_NO_DSDT "the loader script patches two slots in the blob's tail instead of the FADT"
@@ -549,7 +581,7 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         }
         guest_min() { echo "$1" | grep -a 'rdtsc;cpuid;rdtsc from a Linux process' | sed -E 's/.*min ([0-9]+).*/\1/' | head -1; }
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk.elf >/dev/null || fail=1
-        fb_mark; out=$(guest_boot /tmp/sotk-vmk.elf); RC=$?; fb_since
+        gb out guest_boot /tmp/sotk-vmk.elf; RC=$GRC; FOREIGN=$GFOREIGN
         # H-018 · the machine says who it is.  With no firmware the monitor puts the SMBIOS entry point where Linux scans for one (the F
         # segment) and the table behind it; Linux prints what it read there.  The identity is root/vmm_machine.h's, read from that file here,
         # so that choosing another machine does not mean editing this stage.  The mutant places nothing: Linux then finds no DMI at all.
@@ -558,14 +590,14 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         if echo "$out" | grep -qaF "SMBIOS 2.8 present." && echo "$out" | grep -qaF "$dmi"; then
             echo "OK   · Linux guest: it finds an SMBIOS table where a PC has one and reads the machine of root/vmm_machine.h from it"
         else
-            echo "FAIL · Linux guest: no SMBIOS table with the machine of root/vmm_machine.h (wanted: $dmi)"; fail=1
+            fail_or_cut "$out" "Linux guest: no SMBIOS table with the machine of root/vmm_machine.h (wanted: $dmi)"
         fi
         VMM_DEFS=-DMUT_SMBIOS_NOT_PLACED bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm-nodmi.elf >/dev/null || fail=1
-        outm=$(boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmm-nodmi.elf -enable-kvm -cpu host -smp 1 -m 1024)
+        gb outm boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmm-nodmi.elf -enable-kvm -cpu host -smp 1 -m 1024
         if echo "$outm" | grep -qa "init: /proc/cpuinfo flags" && ! echo "$outm" | grep -qaF "$dmi" && ! echo "$outm" | grep -qa "SMBIOS [0-9.]* present"; then
             echo "OK   · broken VMM (MUT_SMBIOS_NOT_PLACED): the Linux guest boots and finds no SMBIOS table: caught"
         else
-            echo "FAIL · broken VMM (MUT_SMBIOS_NOT_PLACED): not caught"; fail=1
+            fail_or_cut "$outm" "broken VMM (MUT_SMBIOS_NOT_PLACED): not caught"
         fi
         expect "Linux guest: boots to its init on the VMX module and sees no hypervisor, no VMX and no AVX" 33 "$out" \
             "Linux version 6\." "init: hello from the Linux guest" "init: /proc/cpuinfo flags: hypervisor absent, vmx absent, avx absent" \
@@ -580,7 +612,7 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         m=$(guest_min "$out")
         timed "$([ -n "$m" ] && [ "$m" -le 4000 ] && echo 1 || echo 0)" "$([ -n "$m" ] && echo 1 || echo 0)" \
             "Linux guest: rdtsc;cpuid;rdtsc costs a process $m ticks at best (the exit costs ~35000 as it is)" \
-            "Linux guest: the exit's cost is not hidden from a process (best: ${m:-?}, wanted <= 4000)"
+            "Linux guest: the exit's cost is not hidden from a process (best: ${m:-?}, wanted <= 4000)" "$out"
         # The way pafish and al-khaser time it: after a pause (a cold exit), ten times.  They take the mean and want 0 < mean < 1000;
         # the stage judges the MEDIAN and that the clock never ran backwards, and reports the mean: nested under another hypervisor a
         # sample now and then carries that hypervisor's own delay (tens of thousands of ticks), which this one cannot hide.
@@ -592,7 +624,7 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         timed "$([ -n "$pm" ] && [ "$pm" -gt 0 ] && [ "$pm" -lt 2000 ] && [ "$pb" = 0 ] && [ -n "$m" ] && [ "$m" -le 600 ] && echo 1 || echo 0)" \
             "$([ -n "$pm" ] && [ "$pm" -gt 0 ] && [ "$pb" = 0 ] && [ -n "$m" ] && echo 1 || echo 0)" \
             "Linux guest: rdtsc;cpuid;rdtsc after a pause costs a process $pm ticks (median of ten; mean $pa, best warm $m; pafish wants a mean under 1000: $([ "${pa:-1000}" -lt 1000 ] && echo met || echo NOT met) in this boot)" \
-            "Linux guest: a cold CPUID exit shows on the clock (median ${pm:-?}, wanted 1..1999; backwards ${pb:-?}; best warm ${m:-?}, wanted <= 600)"
+            "Linux guest: a cold CPUID exit shows on the clock (median ${pm:-?}, wanted 1..1999; backwards ${pb:-?}; best warm ${m:-?}, wanted <= 600)" "$out"
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VM_NO_TSC_ANCHOR >/dev/null || fail=1
         # H-033 · The mutant is booted up to three times and one boot over the line is enough.  What this stage asks is whether the
         # measurement can see the defect, and it can, though not in every boot: 30 boots of the mutant gave 1628..5222, three of them
@@ -600,73 +632,73 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         # same run separates no better (in the run this stage failed: 1710 against 1131).  The correct kernel's stage above is one
         # boot and stays so: repeating THAT would be hiding a fault.
         for _ in 1 2 3; do
-            out2=$(guest_boot /tmp/sotk-vmkm.elf)
+            gb out2 guest_boot /tmp/sotk-vmkm.elf
             pm=$(guest_pause "$out2" median)
             [ -n "$pm" ] && [ "$pm" -ge 2000 ] && break
         done
         if [ -n "$pm" ] && [ "$pm" -ge 2000 ]; then
             echo "OK   · broken VMX module (MUT_VM_NO_TSC_ANCHOR: the exit's smallest cost subtracted, as before): a cold exit shows ($pm ticks): caught"
         else
-            echo "FAIL · broken VMX module (MUT_VM_NO_TSC_ANCHOR): not caught in three boots (last median: ${pm:-?})"; fail=1
+            fail_or_cut "$out2" "broken VMX module (MUT_VM_NO_TSC_ANCHOR): not caught in three boots (last median: ${pm:-?})"
         fi
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VMX_NO_HIDE >/dev/null || fail=1
-        out=$(guest_boot /tmp/sotk-vmkm.elf); RC=$?
+        gb out guest_boot /tmp/sotk-vmkm.elf; RC=$GRC
         if echo "$out" | grep -qa "init: /proc/cpuinfo flags: hypervisor PRESENT"; then
             echo "OK   · broken VMX root (MUT_VMX_NO_HIDE): the Linux guest sees the hypervisor: caught"
         else
-            echo "FAIL · broken VMX root (MUT_VMX_NO_HIDE) with a Linux guest: not caught"; fail=1
+            fail_or_cut "$out" "broken VMX root (MUT_VMX_NO_HIDE) with a Linux guest: not caught"
         fi
         # the narrow defect (the hypervisor bit and a vendor leaf, not the VMX bit): what the negative control of a detection test in
         # a Windows guest is built with, because Windows does not boot with the wide one
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VMX_SHOW_HV >/dev/null || fail=1
-        out2=$(guest_boot /tmp/sotk-vmkm.elf)
+        gb out2 guest_boot /tmp/sotk-vmkm.elf
         if echo "$out2" | grep -qa "init: /proc/cpuinfo flags: hypervisor PRESENT, vmx absent" && echo "$out2" | grep -qa "init: CPUID.1:ECX hypervisor=1 vmx=0" &&
            echo "$out2" | grep -qaE "init: CPUID 0x40000000 eax=1073741824|Hypervisor detected: KVM"; then
             echo "OK   · broken VMX module (MUT_VMX_SHOW_HV): the Linux guest sees a hypervisor and no VMX: caught"
         else
-            echo "FAIL · broken VMX module (MUT_VMX_SHOW_HV) with a Linux guest: not caught"; fail=1
+            fail_or_cut "$out2" "broken VMX module (MUT_VMX_SHOW_HV) with a Linux guest: not caught"
         fi
         # the same guest from the ISO a real machine boots, where the screen is the only output
         bash ./baremetal_guest_test.sh "$LINUX_BZIMAGE" || fail=1
         bash ./baremetal_guest_test.sh "$LINUX_BZIMAGE" keepall || fail=1
         bash ./baremetal_guest_test.sh "$LINUX_BZIMAGE" heap4g || fail=1
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkm.elf -DMUT_VMX_NO_TSC >/dev/null || fail=1
-        out=$(guest_boot /tmp/sotk-vmkm.elf); RC=$?
+        gb out guest_boot /tmp/sotk-vmkm.elf; RC=$GRC
         m=$(guest_min "$out")
         if [ -n "$m" ] && [ "$m" -gt 4000 ]; then
             echo "OK   · broken VMX root (MUT_VMX_NO_TSC): a Linux process sees the exit's cost ($m ticks): caught"
         else
-            echo "FAIL · broken VMX root (MUT_VMX_NO_TSC) with a Linux guest: not caught (best: ${m:-?})"; fail=1
+            fail_or_cut "$out" "broken VMX root (MUT_VMX_NO_TSC) with a Linux guest: not caught (best: ${m:-?})"
         fi
         # ---- I1 (docs/hybrid-guest-plan.md): page permissions from outside.  The monitor is built with its test window (VMM_TEST_PROT:
         # three ports a real guest's monitor never has); init finds the frame of a page of its own and asks for it to lose execute, then
         # write.  One exit each, at that page, with the access that was forbidden, and the instruction still completes.
         VMM_DEFS=-DVMM_TEST_PROT bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmmp.elf >/dev/null || fail=1
-        out=$(boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
+        gb out boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024; RC=$GRC
         expect "Linux guest on VMX: a page made no-execute traps one fetch at its own address, read-only traps one write; an unmapped range is refused" 33 "$out" \
             "init: prot nx: rc=0 read_hits=0 hits=1 rip_ok=1 gpa_ok=1 qual=4 ret=310 vmi=1" \
             "init: prot ro: rc=0 read_hits=0 hits=1 gpa_ok=1 qual=2 gla_ok=[12] ret=43 value=181" \
             "init: prot unmapped: rc=4294967274" "vmm: the guest asked for a reset: done"
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkp.elf -DMUT_VM_PROT_IGNORED >/dev/null || fail=1
-        out=$(boot /tmp/sotk-vmkp.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
+        gb out boot /tmp/sotk-vmkp.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024; RC=$GRC
         if echo "$out" | grep -qa "init: prot nx: rc=0 read_hits=0 hits=0"; then
             echo "OK   · broken VMX module (MUT_VM_PROT_IGNORED): the call answers 0 and the page still executes: caught"
         else
-            echo "FAIL · broken VMX module (MUT_VM_PROT_IGNORED): not caught"; fail=1
+            fail_or_cut "$out" "broken VMX module (MUT_VM_PROT_IGNORED): not caught"
         fi
         # ---- I2: single-step.  The monitor traces a page (no-execute; on each fetch, execute for one stepped instruction; no-execute
         # again).  It must see every instruction; a process that single-steps ITSELF over the traced code must take the traps it takes
         # untraced, at the same addresses; and a traced instruction must cost the process no more than a hidden CPUID exit may.
         step_per() { echo "$1" | grep -a 'init: step trace' | sed -E 's/.*per_instruction=([0-9]+).*/\1/' | head -1; }
         step_same() { echo "$1" | grep -qaE "init: step tf: traps_plain=1900 traps_traced=1900 same_addresses=1"; }
-        fb_mark; out=$(boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?; fb_since
+        gb out boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024; RC=$GRC; FOREIGN=$GFOREIGN
         expect "Linux guest on VMX: a traced page gives the monitor every instruction, one step each; a self-debugging process takes the same 1900 traps" 33 "$out" \
             "init: step trace: rc=0 fetches=[0-9]+ steps_match=1 all_seen=1" "init: step tf: traps_plain=1900 traps_traced=1900 same_addresses=1" \
             "vmm: the guest asked for a reset: done"
         m=$(step_per "$out")
         timed "$([ -n "$m" ] && [ "$m" -le 4000 ] && echo 1 || echo 0)" "$([ -n "$m" ] && echo 1 || echo 0)" \
             "Linux guest on VMX: a traced instruction (two exits to the monitor) costs the process $m ticks at best" \
-            "Linux guest on VMX: tracing is not hidden from the process's clock (per instruction: ${m:-?}, wanted <= 4000)"
+            "Linux guest on VMX: tracing is not hidden from the process's clock (per instruction: ${m:-?}, wanted <= 4000)" "$out"
         # H-036 (b) · measured, not judged: what the same traced instruction costs the process when the host is made busy.  What the module
         # subtracts are minimums taken while the core ran at one pace; this stage starts one busy loop for every two CPUs, boots the same
         # guest, and stops them.  Each loop ends by itself after a minute, so none outlives a run that is killed.  The two figures and the
@@ -684,20 +716,20 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
             echo "FAIL · Linux guest on VMX: no figure for a traced instruction with the host made busy (as it was: ${mq:-?}; busy: ${mb:-?})"; fail=1
         fi
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkp.elf -DMUT_VMX_NO_TSC >/dev/null || fail=1
-        out=$(boot /tmp/sotk-vmkp.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
+        gb out boot /tmp/sotk-vmkp.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024; RC=$GRC
         m=$(step_per "$out")
         if [ -n "$m" ] && [ "$m" -gt 4000 ]; then
             echo "OK   · broken VMX module (MUT_VMX_NO_TSC): the process sees what tracing costs ($m ticks an instruction): caught"
         else
-            echo "FAIL · broken VMX module (MUT_VMX_NO_TSC) with a traced page: not caught (per instruction: ${m:-?})"; fail=1
+            fail_or_cut "$out" "broken VMX module (MUT_VMX_NO_TSC) with a traced page: not caught (per instruction: ${m:-?})"
         fi
         for mut in MUT_VM_STEP_EATS_DB MUT_VM_STEP_INTR_OVER_DB; do
             SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkp.elf -D$mut >/dev/null || fail=1
-            out=$(boot /tmp/sotk-vmkp.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024); RC=$?
+            gb out boot /tmp/sotk-vmkp.elf -initrd /tmp/sotk-vmmp.elf -enable-kvm -cpu host -smp 1 -m 1024; RC=$GRC
             if echo "$out" | grep -qa "init: step tf: traps_plain=1900" && ! step_same "$out"; then
                 echo "OK   · broken VMX module ($mut): the self-debugging process loses traps of its own: caught"
             else
-                echo "FAIL · broken VMX module ($mut): not caught"; fail=1
+                fail_or_cut "$out" "broken VMX module ($mut): not caught"
             fi
         done
     else
@@ -797,7 +829,7 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_amd/parameters/nested 2>
         }
         guest_min() { echo "$1" | grep -a 'rdtsc;cpuid;rdtsc from a Linux process' | sed -E 's/.*min ([0-9]+).*/\1/' | head -1; }
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-svk.elf -DROOT_WAIT_FOREVER >/dev/null || fail=1
-        fb_mark; out=$(sguest_boot /tmp/sotk-svk.elf); RC=$?; fb_since
+        gb out sguest_boot /tmp/sotk-svk.elf; RC=$GRC; FOREIGN=$GFOREIGN
         expect "Linux guest: boots to its init on the SVM module and sees no hypervisor, no VMX, no SVM and no AVX" 33 "$out" \
             "Linux version 6\." "init: hello from the Linux guest" "init: /proc/cpuinfo flags: hypervisor absent, vmx absent, avx absent" \
             "init: /proc/cpuinfo flags: svm absent" "init: CPUID 0x80000001:ECX svm=0" "init: CPUID.1:ECX hypervisor=0 vmx=0" \
@@ -811,29 +843,33 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_amd/parameters/nested 2>
         m=$(guest_min "$out")
         timed "$([ -n "$m" ] && [ "$m" -le "$GUEST_HIDE_MAX" ] && echo 1 || echo 0)" "$([ -n "$m" ] && echo 1 || echo 0)" \
             "Linux guest on SVM: rdtsc;cpuid;rdtsc costs a process $m ticks at best" \
-            "Linux guest on SVM: the exit's cost is not hidden from a process enough (best: ${m:-?}, wanted <= $GUEST_HIDE_MAX)"
+            "Linux guest on SVM: the exit's cost is not hidden from a process enough (best: ${m:-?}, wanted <= $GUEST_HIDE_MAX)" "$out"
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-svkm.elf -DROOT_WAIT_FOREVER -DMUT_VMX_NO_HIDE >/dev/null || fail=1
-        out=$(sguest_boot /tmp/sotk-svkm.elf); RC=$?
+        gb out sguest_boot /tmp/sotk-svkm.elf; RC=$GRC
         if echo "$out" | grep -qa "init: /proc/cpuinfo flags: hypervisor PRESENT" && echo "$out" | grep -qa "init: CPUID 0x80000001:ECX svm=1"; then
             echo "OK   · broken SVM root (MUT_VMX_NO_HIDE): the Linux guest sees the hypervisor and SVM: caught"
         else
-            echo "FAIL · broken SVM root (MUT_VMX_NO_HIDE) with a Linux guest: not caught"; fail=1
+            fail_or_cut "$out" "broken SVM root (MUT_VMX_NO_HIDE) with a Linux guest: not caught"
         fi
         # ---- I1 (docs/hybrid-guest-plan.md): page permissions from outside.  The monitor is built with its test window (VMM_TEST_PROT:
         # three ports a real guest's monitor never has); init finds the frame of a page of its own and asks for it to lose execute, then
         # write.  One exit each, at that page, with the access that was forbidden, and the instruction still completes.
         VMM_DEFS=-DVMM_TEST_PROT bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmmp.elf >/dev/null || fail=1
-        out=$(timeout 300 qemu-system-x86_64 -kernel /tmp/sotk-svk.elf -initrd /tmp/sotk-vmmp.elf -display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -enable-kvm -cpu host -smp 1 -m 1024 2>&1); RC=$?
+        sguestp_boot() {  # kernel.elf: the same, with the monitor that has its test window
+            timeout 300 qemu-system-x86_64 -kernel "$1" -initrd /tmp/sotk-vmmp.elf -display none -serial stdio \
+                -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -enable-kvm -cpu host -smp 1 -m 1024 2>&1
+        }
+        gb out sguestp_boot /tmp/sotk-svk.elf; RC=$GRC
         expect "Linux guest on SVM: a page made no-execute traps one fetch at its own address, read-only traps one write; an unmapped range is refused" 33 "$out" \
             "init: prot nx: rc=0 read_hits=0 hits=1 rip_ok=1 gpa_ok=1 qual=4 ret=310 vmi=1" \
             "init: prot ro: rc=0 read_hits=0 hits=1 gpa_ok=1 qual=2 gla_ok=[12] ret=43 value=181" \
             "init: prot unmapped: rc=4294967274" "vmm: the guest asked for a reset: done"
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmkp.elf -DROOT_WAIT_FOREVER -DMUT_VM_PROT_IGNORED >/dev/null || fail=1
-        out=$(timeout 300 qemu-system-x86_64 -kernel /tmp/sotk-vmkp.elf -initrd /tmp/sotk-vmmp.elf -display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -enable-kvm -cpu host -smp 1 -m 1024 2>&1); RC=$?
+        gb out sguestp_boot /tmp/sotk-vmkp.elf; RC=$GRC
         if echo "$out" | grep -qa "init: prot nx: rc=0 read_hits=0 hits=0"; then
             echo "OK   · broken SVM module (MUT_VM_PROT_IGNORED): the call answers 0 and the page still executes: caught"
         else
-            echo "FAIL · broken SVM module (MUT_VM_PROT_IGNORED): not caught"; fail=1
+            fail_or_cut "$out" "broken SVM module (MUT_VM_PROT_IGNORED): not caught"
         fi
         echo "SKIP · Linux guest on SVM: single-step (I2) is not implemented on AMD: the module answers -SOT_ENOSYS"
     else

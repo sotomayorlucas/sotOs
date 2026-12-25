@@ -28,6 +28,14 @@ ABI compatibility.
   the other ten read a board's connectors, slots and probes, which this table does not describe.
 
 ### Changed
+- **sotHyper · a guest boot that runs out of its time on a busy host is not judged (H-038).** The root task of a test kernel is
+  given five seconds, and a Linux guest takes 3.2 to 4.2 of them to reach its end with five to eight CPUs' worth of other work on
+  the host; with sixteen to seventeen it takes 4.0 to 7.3 and 14 boots of 20 were past the five (60 boots; a quiet host was not
+  to be had, so that case is not measured). Such a boot left its stages a FAIL that said nothing of the change. Guest boots in
+  `qemu_test.sh` now go through `gb`, which brackets them as H-036 brackets a timed one: cut short with more than 1.0 CPU of other
+  work, what is judged on that boot and is missing says `SKIP ... NOT JUDGED`; on a quiet host it is a FAIL as before. Tried on
+  real boots under fourteen busy loops, and with `SOTK_FOREIGN_MAX=9999` (any host counts as quiet) the same boots FAIL. Test
+  only; the five seconds themselves are untouched.
 - **sotHyper · the calibration mutant's stage no longer judges one boot (H-039).** It booted the mutant once with the self-test's
   600-tick step and wanted the hidden figure over 300; it failed once in H-008's run with 246. Measured over 200 boots: 197 gave
   650..3102 and three gave 208, 54 and 0, each in a boot where the exit's cost had fallen by itself between the calibration and
