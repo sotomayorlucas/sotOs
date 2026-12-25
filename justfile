@@ -2984,7 +2984,7 @@ night-dry:
 # La consola web: lo que rechaza (sin clave, otro Host, accion fuera de la lista, ruta fuera de results, campo de varias lineas) y lo que lee y escribe; cinco mutantes.
 test-console:
     python3 tools/console/test_console.py
-    @for m in no-token any-host any-action any-path multiline health-all-good gates-any; do \
+    @for m in no-token any-host any-action any-path multiline health-all-good gates-any campaign-stops; do \
         if MUT_CONSOLE=$m python3 tools/console/test_console.py >/dev/null 2>&1; then echo "[console] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
         echo "[console] mutante $m detectado"; \
     done

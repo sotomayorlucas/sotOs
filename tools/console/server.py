@@ -171,11 +171,11 @@ def work(j, steps):
     """Run the steps in order, into one log; the first that fails ends the run (a ladder is climbed from the bottom)."""
     global job
     logp = JOBS / (j["id"] + ".log")
-    rc, done = 0, []
+    rc, done, first_bad = 0, [], 0
     for i, (action, label, cmd) in enumerate(steps):
         with open(logp, "ab") as log:
             if len(steps) > 1:
-                log.write(f"\n=== paso {i + 1} de {len(steps)}: {label} ===\n".encode())
+                log.write(f"\n=== {'corrida' if j.get('campaign') else 'paso'} {i + 1} de {len(steps)}: {label} ===\n".encode())
                 log.flush()
             at = log.tell()
             t0 = time.time()
@@ -189,10 +189,12 @@ def work(j, steps):
             fh.seek(at)
             part = fh.read().decode(errors="replace")
         done.append({"action": action, "label": label, "rc": rc, "secs": round(time.time() - t0, 1)} | counts(part))
-        if rc != 0:
+        first_bad = first_bad or rc
+        if rc != 0 and (not j.get("campaign") or MUT == "campaign-stops"):
             break
+    rc = first_bad if j.get("campaign") and not j.get("stopped") else rc
     meta = {k: j[k] for k in ("id", "action", "label", "start")}
-    meta.update(end=time.time(), rc=rc if not j.get("stopped") else -15, steps=done, total=len(steps), stopped=bool(j.get("stopped")))
+    meta.update(end=time.time(), rc=rc if not j.get("stopped") else -15, steps=done, total=len(steps), stopped=bool(j.get("stopped")), campaign=bool(j.get("campaign")))
     for k in ("ok", "fail", "skip"):
         meta[k] = sum(d[k] for d in done)
     passed = [d["passed"] for d in done if "passed" in d]
@@ -204,13 +206,17 @@ def work(j, steps):
             job = None
         nxt = queue.pop(0) if queue else None
     if nxt:                                   # a queued entry that no longer resolves (a ladder deleted meanwhile) is dropped, and the one after it runs
-        while nxt and start(nxt.get("action"), nxt.get("pipeline"))[0] != 200:
+        while nxt and start(nxt.get("action"), nxt.get("pipeline"), times=nxt.get("times", 1))[0] != 200:
             with lock:
                 nxt = queue.pop(0) if queue else None
 
 
-def start(action=None, pipeline=None, enqueue=False):
+def start(action=None, pipeline=None, enqueue=False, times=1):
+    """One action, a ladder, or one action `times` times over (a campaign: every run is made, a failure does not cut it short)."""
     global job
+    times = times if isinstance(times, int) and not isinstance(times, bool) else 1
+    if pipeline is not None and times != 1 or not 1 <= times <= 20:
+        return 400, {"error": "una campaña repite una sola acción, de 1 a 20 veces"}
     if pipeline is not None:
         names = prefs()["pipelines"].get(pipeline)
         if not isinstance(names, list) or not names:
@@ -224,18 +230,21 @@ def start(action=None, pipeline=None, enqueue=False):
         if r is None:
             return 400, {"error": "acción desconocida: " + str(n)}
         steps.append((str(n), r[0], r[1]))
+    if times > 1:
+        label, steps = f"{steps[0][1]} × {times}", steps * times
     with lock:
         if job is not None and enqueue:
             if len(queue) >= 20:
                 return 409, {"error": "la cola está llena"}
-            queue.append(({"pipeline": pipeline} if pipeline is not None else {"action": action}) | {"label": label or steps[0][1]})
+            queue.append(({"pipeline": pipeline} if pipeline is not None else {"action": action, "times": times}) | {"label": label or steps[0][1]})
             return 202, {"queued": len(queue)}
         if job is not None:
             return 409, {"error": "ya hay una tarea en marcha: " + job["label"]}
         JOBS.mkdir(parents=True, exist_ok=True)
         jid = time.strftime("%Y%m%d-%H%M%S-") + re.sub(r"[^a-z0-9-]", "", slug.lower())
         (JOBS / (jid + ".log")).write_bytes(b"")
-        job = {"id": jid, "action": action or pipeline, "label": label or steps[0][1], "start": time.time(), "proc": None, "step": 0, "total": len(steps)}
+        job = {"id": jid, "action": action or pipeline, "label": label or steps[0][1], "start": time.time(), "proc": None, "step": 0, "total": len(steps),
+               "campaign": times > 1}
         threading.Thread(target=work, args=(job, steps), daemon=True).start()
         return 200, {"id": jid}
 
@@ -397,7 +406,7 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/run":
             if "pipeline" in body:
                 return self.send(*start(pipeline=str(body["pipeline"]), enqueue=bool(body.get("queue"))))
-            return self.send(*start(action=str(body.get("action", "")), enqueue=bool(body.get("queue"))))
+            return self.send(*start(action=str(body.get("action", "")), enqueue=bool(body.get("queue")), times=body.get("times", 1)))
         if self.path == "/api/queue/clear":
             with lock:
                 queue.clear()

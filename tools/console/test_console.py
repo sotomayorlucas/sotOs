@@ -2,7 +2,7 @@
 """Prueba de la consola web (tools/console/server.py): lo que tiene que rechazar, y lo que tiene que leer bien.
 
 Arranca el servidor en un puerto libre, con su estado y sus medios en una carpeta temporal. Con
-MUT_CONSOLE=no-token | any-host | any-action | any-path | multiline | health-all-good | gates-any el servidor lleva un defecto a propósito y esta
+MUT_CONSOLE=no-token | any-host | any-action | any-path | multiline | health-all-good | gates-any | campaign-stops el servidor lleva un defecto a propósito y esta
 prueba tiene que fallar (just test-console).
 """
 import json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
@@ -103,6 +103,21 @@ class Console(unittest.TestCase):
         h = {x["action"]: x for x in self.call("/api/state")[1]["health"]}       # each step on its own record; the one never reached has none
         self.assertEqual((h["t_ok"]["last"][-1]["good"], h["t_bad"]["last"][-1]["good"], h["t_bad"]["bad"], "t_never" in h), (True, False, 1, False))
         self.assertEqual(self.call("/api/state")[1]["health"][0]["action"], "t_bad")      # what failed last is listed first
+
+    def test_a_campaign_makes_every_run_even_after_a_failure(self):
+        mark = server.STATE / "veces"
+        server.ACTIONS.update(t_flaky=("a veces", f"n=$(cat {mark} 2>/dev/null || echo 0); echo $((n + 1)) > {mark}; [ $n -ne 1 ] && echo 'OK   · pasa' || {{ echo 'FAIL · esta no'; exit 4; }}"))
+        self.assertEqual(self.call("/api/run", {"action": "t_flaky", "times": 21})[0], 400)        # twenty at most
+        self.assertEqual(self.call("/api/run", {"action": "t_flaky", "times": 0})[0], 400)
+        self.assertEqual(self.call("/api/run", {"pipeline": "p", "times": 2})[0], 400)             # a ladder is not repeated
+        self.assertFalse(mark.exists())                                                            # and none of the refusals ran anything
+        code, r = self.call("/api/run", {"action": "t_flaky", "times": 3})
+        self.assertEqual(code, 200)
+        m = self.wait(r["id"])["meta"]
+        self.assertEqual(([d["rc"] for d in m["steps"]], m["rc"], m["total"], m["campaign"]), ([0, 4, 0], 4, 3, True))   # the second fails and the third is still made
+        self.assertEqual((m["ok"], m["fail"], m["label"]), (2, 1, "a veces × 3"))
+        h = {x["action"]: x for x in self.call("/api/state")[1]["health"]}["t_flaky"]
+        self.assertEqual([x["good"] for x in h["last"]], [True, False, True])
 
     def test_the_queue_runs_what_waits_in_order(self):
         server.ACTIONS.update(t_q1=("uno", "sleep 0.5; echo uno"), t_q2=("dos", "echo dos"))

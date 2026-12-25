@@ -32,7 +32,7 @@ button:disabled{opacity:.5;cursor:default}
 .ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.mut{color:var(--mut)}.blue{color:var(--blue)}
 .bar{height:6px;border-radius:3px;background:var(--line);margin:6px 0}.bar>i{display:block;height:6px;border-radius:3px;background:var(--blue)}
 pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:13px;max-height:55vh;overflow:auto}
-input[type=text],input[type=search],select{min-height:40px;padding:0 10px;border-radius:8px;border:1px solid var(--line2);background:var(--well)}
+input[type=text],input[type=search],input[type=number],select{min-height:40px;padding:0 10px;border-radius:8px;border:1px solid var(--line2);background:var(--well)}
 .list{display:flex;flex-direction:column;gap:8px}
 .sw{width:40px;padding:0;border-radius:50%}
 label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mut)}
@@ -66,7 +66,10 @@ pre.only .l:not(.bad):not(.warn):not(.head){display:none}
     <div class="card"><h2>Todas las recetas</h2>
       <div class="row"><input type="search" id="rq" placeholder="Buscar entre las recetas de just" aria-label="Buscar receta" style="flex:1 1 260px"></div>
       <div class="row" id="rlist" style="margin-top:10px;max-height:300px;overflow:auto"></div></div>
-    <div class="card"><div class="row" style="justify-content:space-between"><h2 id="jtitle">Salida</h2><span class="row"><label class="mut" style="display:flex;gap:6px;align-items:center;min-height:40px"><input type="checkbox" id="only"> Solo FAIL y SKIP</label><button id="stop" hidden>Detener</button></span></div><pre id="out" class="well" tabindex="0">Todavía no se ha lanzado nada en esta sesión.</pre></div>
+    <div class="card"><h2>Campaña</h2><p class="sub" style="margin:0 0 10px">La misma acción varias veces seguidas. Se hacen todas las corridas aunque alguna falle: lo que se busca es la acción que unas veces pasa y otras no.</p>
+      <div class="row"><label class="f" style="flex:1 1 260px">Acción<input type="text" id="ca" list="calist" placeholder="test-sotkernel-boot" autocomplete="off"></label><datalist id="calist"></datalist>
+        <label class="f" style="flex:0 0 110px">Veces<input id="cn" type="number" min="2" max="20" value="5"></label><button id="cgo" class="pri" style="align-self:flex-end">Lanzar la campaña</button></div></div>
+    <div class="card"><div class="row" style="justify-content:space-between"><h2 id="jtitle">Salida</h2><span class="row"><label class="mut" style="display:flex;gap:6px;align-items:center;min-height:40px"><input type="checkbox" id="only"> Solo FAIL y SKIP</label><button id="stop" hidden>Detener</button></span></div><div class="list" id="camp" hidden style="margin-bottom:10px"></div><pre id="out" class="well" tabindex="0">Todavía no se ha lanzado nada en esta sesión.</pre></div>
     <div class="card"><h2>Historial</h2><div class="list" id="hist"></div></div>
   </section>
   <section id="v-backlog" class="list" style="gap:var(--gap)" hidden>
@@ -153,7 +156,7 @@ function show(v) {
 }
 const ago = (t) => { const s = Math.max(0, Date.now() / 1000 - t); return s < 90 ? Math.round(s) + " s" : s < 5400 ? Math.round(s / 60) + " min" : s < 172800 ? Math.round(s / 3600) + " h" : Math.round(s / 86400) + " d"; };
 const verdict = (j) => j.running ? [j.total > 1 ? "paso " + (j.step + 1) + " de " + j.total : "en marcha", "warn"] : j.stopped ? ["detenida", "warn"] : j.rc === 0 && !j.fail ? ["bien", "ok"] : ["falló (rc " + j.rc + ")", "bad"];
-const counts = (j) => [j.passed, j.ok ? j.ok + " OK" : "", j.fail ? j.fail + " FAIL" : "", j.skip ? j.skip + " SKIP (no es un OK)" : ""].filter(Boolean).join(" · ");
+const counts = (j) => [j.campaign && j.steps ? j.steps.filter((d) => d.rc === 0 && !d.fail).length + " de " + j.total + " corridas bien" : "", j.passed, j.ok ? j.ok + " OK" : "", j.fail ? j.fail + " FAIL" : "", j.skip ? j.skip + " SKIP (no es un OK)" : ""].filter(Boolean).join(" · ");
 const size = (b) => b > 2 ** 30 ? (b / 2 ** 30).toFixed(1) + " GiB" : (b / 2 ** 20).toFixed(0) + " MiB";
 
 function runBtn(action, label, pri) {
@@ -164,11 +167,11 @@ function runBtn(action, label, pri) {
       onclick: () => save({ pinned: pinned ? prefs.pinned.filter((x) => x !== action) : [...prefs.pinned, action] }) }));
 }
 const risky = (a) => /night|push|clean|install|deploy/.test(a);
-async function run(action, pipeline) {
+async function run(action, pipeline, times) {
   const names = pipeline ? prefs.pipelines[pipeline] : [action], bad = names.filter(risky);
   if (bad.length && !confirm("«" + bad.join(", ") + "» cambia cosas fuera de una comprobación. ¿Lanzar?")) return;
   try {
-    const r = await api("/api/run", { ...(pipeline ? { pipeline } : { action }), queue: busy() });
+    const r = await api("/api/run", { ...(pipeline ? { pipeline } : { action }), ...(times > 1 ? { times } : {}), queue: busy() });
     if (r.queued) { show("acciones"); return refresh(); }
     outEl = action === "linux-guest" ? "gout" : "out"; watching = r.id; offset = 0; partial = ""; $(outEl).textContent = ""; $(outEl).hidden = false;
     if (outEl === "out") show("acciones"); await refresh(); poll();
@@ -195,6 +198,11 @@ async function poll() {
     if (r.text) { const o = $(outEl), stick = o.scrollTop + o.clientHeight >= o.scrollHeight - 30; appendLines(o, r.text); if (stick) o.scrollTop = o.scrollHeight; }
     offset = r.next; $("stop").hidden = !r.running; $("gstop").hidden = !(r.running && outEl === "gout"); $("jtitle").textContent = "Salida · " + watching;
     if (outEl === "gout") $("gstate").textContent = r.running ? "en marcha" : r.meta ? (r.meta.rc === 0 ? "terminó bien" : r.meta.stopped ? "detenido" : "falló (rc " + r.meta.rc + ")") : "";
+    const steps = r.meta && r.meta.campaign && outEl === "out" ? r.meta.steps : [];
+    $("camp").hidden = !steps.length;
+    $("camp").replaceChildren(...steps.map((d, i) => { const good = d.rc === 0 && !d.fail;
+      return el("div", { className: "row well" }, el("span", { className: "mono mut", textContent: "corrida " + (i + 1), style: "flex:0 0 90px" }), el("span", { className: "tag " + (good ? "ok" : "bad"), textContent: good ? "bien" : "falló (rc " + d.rc + ")", style: "flex:0 0 120px" }),
+        el("span", { className: "mut", textContent: [d.secs + " s", d.passed, d.ok ? d.ok + " OK" : "", d.fail ? d.fail + " FAIL" : "", d.skip ? d.skip + " SKIP" : ""].filter(Boolean).join(" · ") })); }));
     if (r.running || r.text) setTimeout(poll, 700);
     else { if (partial) appendLines($(outEl), "\n"); if (prefs.notify && r.meta && notified !== watching && "Notification" in window && Notification.permission === "granted") { notified = watching; new Notification("sotOs: " + r.meta.label, { body: verdict(r.meta)[0] + (counts(r.meta) ? " · " + counts(r.meta) : "") }); } refresh(); }
   } catch (e) { fail(e); }
@@ -273,6 +281,7 @@ $("rq").oninput = render; $("bf").onchange = () => save({ backlog_filter: $("bf"
 $("p-theme").onchange = (e) => save({ theme: e.target.value }); $("p-density").onchange = (e) => save({ density: e.target.value }); $("p-refresh").onchange = (e) => save({ refresh: Number(e.target.value) });
 $("only").onchange = (e) => $("out").classList.toggle("only", e.target.checked); $("creload").onclick = loadChanges;
 $("p-notify").onchange = async (e) => { const on = e.target.value === "si"; if (on && "Notification" in window && Notification.permission !== "granted" && await Notification.requestPermission() !== "granted") { e.target.value = "no"; return fail(new Error("el navegador no dio permiso para avisos")); } save({ notify: on }); };
+$("cgo").onclick = () => { const a = $("ca").value.trim(), n = Number($("cn").value); if (!rec.recipes.includes(a) && !rec.actions[a]) return fail(new Error("no existe esa acción: " + a)); if (!(n >= 2 && n <= 20)) return fail(new Error("de 2 a 20 veces")); run(a, null, n); };
 $("qclear").onclick = async () => { try { await api("/api/queue/clear", {}); await refresh(); } catch (e) { fail(e); } };
 $("grun").onclick = () => run("linux-guest"); $("gstop").onclick = () => $("stop").onclick();
 $("nadd").onclick = async () => { try { const r = await api("/api/backlog/add", { area: $("na").value, estado: $("ne").value, riesgo: $("nr").value, title: $("nt").value, evidencia: $("nv").value, hecho: $("nh").value });
@@ -282,7 +291,7 @@ $("padd").onclick = () => { const n = $("pn").value.trim(), a = $("pa").value.sp
   save({ pipelines: { ...prefs.pipelines, [n]: a } }); $("pn").value = $("pa").value = ""; };
 $("stop").onclick = async () => { try { await api("/api/stop", { id: watching }); } catch (e) { fail(e); } };
 $("copy").onclick = () => navigator.clipboard.writeText($("wcmd").textContent).then(() => { $("copy").textContent = "Copiado"; setTimeout(() => $("copy").textContent = "Copiar el comando", 1500); });
-(async () => { try { [prefs, rec] = await Promise.all([api("/api/prefs"), api("/api/recipes")]); applyPrefs(); show(view); await refresh(); if (state.jobs[0] && state.jobs[0].running) { watching = state.jobs[0].id; poll(); } } catch (e) { fail(e); } })();
+(async () => { try { [prefs, rec] = await Promise.all([api("/api/prefs"), api("/api/recipes")]); applyPrefs(); $("calist").replaceChildren(...[...Object.keys(rec.actions), ...rec.recipes].map((r) => el("option", { value: r }))); show(view); await refresh(); if (state.jobs[0] && state.jobs[0].running) { watching = state.jobs[0].id; poll(); } } catch (e) { fail(e); } })();
 </script>
 </body>
 </html>
