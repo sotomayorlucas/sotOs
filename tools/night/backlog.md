@@ -760,6 +760,29 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   SKIP) y con la máquina tranquila las juzga; (b) decidido por escrito qué garantiza el
   invariante 2 cuando el anfitrión cambia de frecuencia, y una etapa que lo mida.
 
+### K-005 · El autotest del planificador compara dos relojes y una vez perdió la carrera
+- área: kernel
+- estado: proposed
+- riesgo: bajo (solo el autotest de arranque: `test_sched.c` y el hilo `t_busy` de `user_prog.S`)
+- evidencia: 2026-12-25, primera tanda de comprobaciones de H-033
+  (`build/night/2026-12-24-manual/H-033-intento1/boot.log`): un arranque del kernel base bajo
+  KVM con dos CPU acabó en `PANIC: kassert failed: pc < pa (arch/x86_64/test_sched.c:84)`, y
+  las dos etapas que juzgan ese arranque dieron FAIL. H-033 solo toca `qemu_test.sh`. A mano,
+  treinta arranques de ese mismo kernel con la misma línea de QEMU: ninguno. En las otras
+  veinte tandas guardadas, ninguno (cada tanda arranca ese autotest decenas de veces).
+- leído, sin demostrar: la aserción dice que el hilo que duerme (prioridad 10) despertó
+  MIENTRAS giraba el otro y le quitó la CPU. El que gira mide su tiempo con el TSC (100 M de
+  marcas, unos 33 ms) y el que duerme cuenta 20 tics del temporizador (20 ms a 1000 Hz). Son
+  dos relojes: si el anfitrión para la CPU virtual unos 13 ms en mal momento, el TSC sigue y
+  los tics no, el que gira acaba antes de que el otro despierte y la aserción falla sin que el
+  planificador haya hecho nada mal.
+- hecho cuando: los dos hilos miden con el mismo reloj. Una forma: comparten espacio de
+  direcciones, así que el que duerme deja una marca en memoria al despertar y el que gira
+  espera esa marca, con un tope largo (un segundo de TSC) para que un planificador que no
+  despierte a nadie siga haciendo fallar la aserción. Mutante: un `SYS_SLEEP` que no despierta
+  hasta que no queda nadie más (la aserción tiene que saltar). Doscientos arranques bajo KVM
+  con doce bucles ocupados en el anfitrión sin ese pánico.
+
 ### H-029 · V3: prueba de host del AHCI con direcciones y longitudes hostiles
 - área: sothyper
 - estado: done
