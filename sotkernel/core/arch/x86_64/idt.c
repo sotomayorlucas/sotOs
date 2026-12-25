@@ -69,6 +69,19 @@ trap_expect_hits(void)
 
 static struct trapframe *trap_locked(struct trapframe *);
 
+/* K-004 · A non-maskable interrupt is the machine's: a hardware error, a watchdog, or an operator asking a machine that no longer
+ * answers where it is.  The thread that was running did not cause it, so it is not that thread's fault (it used to end the thread,
+ * or go to the thread's fault handler as a message), and no handler in ring 3 may answer for it.  This kernel arms no source of NMIs
+ * and has no way to go on that is known to be right: its entry reads gs by the ring it came from, which an NMI between a SYSCALL and
+ * its swapgs makes wrong, and an exception taken in here would let a second NMI in on the same stack.  So it stops, the same from
+ * either ring, and says where the machine was (docs/decisions/0010-nmi-policy.md). */
+static void
+nmi_stop(const struct trapframe *tf)
+{
+	panic("exception 2 (NMI) in ring %lu: rip=%lx cs=%lx rflags=%lx rsp=%lx; an NMI is the machine's, never a thread's: the kernel stops",
+	    tf->cs & 3, tf->rip, tf->cs, tf->rflags, tf->rsp);
+}
+
 /* K2 · a trap from ring 3 runs under the BKL like a syscall (a fault becomes an IPC to the thread's handler, a timer can
  * switch threads).  A trap from ring 0 already runs inside an entry that holds it, or in boot code; the shootdown IPI takes
  * no lock by rule I6. */
@@ -77,6 +90,12 @@ trap_dispatch(struct trapframe *tf)
 {
 	int lock = (tf->cs & 3) && tf->vec != VEC_SHOOTDOWN;
 
+#ifdef MUT_NMI_TO_THREAD			/* as it was: from ring 3 an NMI went the way of a fault of the thread that happened to be running */
+	if (tf->vec == 2 && !(tf->cs & 3))
+#else
+	if (tf->vec == 2)			/* before the big lock is asked for: another CPU may hold it and never let go, and that is the machine an NMI is sent to */
+#endif
+		nmi_stop(tf);
 #ifdef MUT_NO_BKL
 	lock = 0;
 #endif

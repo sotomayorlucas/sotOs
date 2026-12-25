@@ -128,6 +128,41 @@ if [ "${QEMU_KVM:-0}" = 1 ]; then      # CPUID faulting is a KVM feature: ring 3
     bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_CPUID_ALWAYS_HIDE >/dev/null || fail=1
     out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
     expect "broken kernel (MUT_CPUID_ALWAYS_HIDE) hides the hypervisor from every thread: caught" 33 "$out" "the machine as it is 0x0000000000000000"
+    # ---- K-004: an NMI is the machine's, whatever the processor was doing when it came.  QEMU's own monitor sends one (guest_nmi_test.sh)
+    # while a root task that does nothing else waits: in ring 3 and nowhere else, or asleep, which leaves the processor in the kernel's idle
+    # loop.  Either way the kernel stops and says where it was (docs/decisions/0010-nmi-policy.md).  Before, from ring 3, it ended the
+    # thread that happened to be running and went on to report a good boot: that is the mutant.  Under a program that never leaves
+    # ring 3 a timer tick still puts the processor in ring 0 for a moment; a try in which the NMI found it there is repeated.
+    nmi_at() {  # kernel.elf ring: leaves in $out a run in which the NMI found the processor in that ring
+        bash build_root.sh /tmp/sotk-root-nmi.elf -DROOT_WAIT_NMI=$2 >/dev/null || fail=1
+        for _ in 1 2 3; do
+            out=$(bash guest_nmi_test.sh "$1" /tmp/sotk-root-nmi.elf "root: waiting for an NMI")
+            echo "$out" | grep -qaE "exception 2 \(NMI\) in ring $2|user fault: vec 2" && return 0
+        done
+        return 1
+    }
+    nmi_stopped() {  # ring: the run in $out ended in the kernel's stop for an NMI in that ring, and in nothing else
+        echo "$out" | grep -qa "PANIC: exception 2 (NMI) in ring $1" && echo "$out" | grep -qa "guest_nmi_test: qemu exit 35" &&
+            ! echo "$out" | grep -qa "user fault: vec 2" && ! echo "$out" | grep -qa "root: exited" && ! echo "$out" | grep -qa "F1 boot ok"
+    }
+    if nmi_at /tmp/sotk-good.elf 3 && nmi_stopped 3; then
+        echo "OK   · an NMI while a ring-3 program runs stops the kernel, which says where it was; the thread that was running is not ended for it"
+    else
+        echo "FAIL · an NMI while a ring-3 program runs did not stop the kernel with its diagnostic"; fail=1
+        echo "$out" | grep -aE "PANIC|user fault: vec 2|guest_nmi_test" | head -3 | sed 's/^/       /'
+    fi
+    if nmi_at /tmp/sotk-good.elf 0 && nmi_stopped 0; then
+        echo "OK   · an NMI while the processor idles in ring 0 stops the kernel the same way"
+    else
+        echo "FAIL · an NMI while the processor idles in ring 0 did not stop the kernel with its diagnostic"; fail=1
+        echo "$out" | grep -aE "PANIC|user fault: vec 2|guest_nmi_test" | head -3 | sed 's/^/       /'
+    fi
+    bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_NMI_TO_THREAD >/dev/null || fail=1
+    if nmi_at /tmp/sotk-mut.elf 3 && echo "$out" | grep -qa "user fault: vec 2" && echo "$out" | grep -qa "F1 boot ok" && ! echo "$out" | grep -qa "PANIC"; then
+        echo "OK   · broken kernel (MUT_NMI_TO_THREAD): an NMI ends the thread that was running and the boot is reported good: caught"
+    else
+        echo "FAIL · broken kernel (MUT_NMI_TO_THREAD): not caught"; fail=1
+    fi
 fi
 # ---- the VMX root module (optional, SOTK_VMX=1): needs nested VT-x on the host, so it is skipped where there is none.  A guest kernel
 # must not see the hypervisor (CPUID.1:ECX bit 31, the VMX bit, leaf 0x40000000), and `rdtsc; cpuid; rdtsc` must cost about what
@@ -230,7 +265,7 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
             "vmm: the VMX module gave up, reason 0x0*6 qualification 0x0*9"
     fi
     # ---- an NMI is the machine's, so the host's (H-021).  QEMU's own monitor sends one while the ring-0 guest waits for it
-    # (guest_nmi_test.sh).  The host's handler for an NMI in ring 0 is a panic, so a host that took it ends there, having said that it
+    # (guest_nmi_test.sh).  The host's handler for an NMI is a stop, from either ring (K-004), so a host that took it ends there, having said that it
     # came out of the guest's run; a guest that took it says so itself.  About one time in six the NMI lands while the host itself
     # runs, between two entries: that try says nothing either way, and is repeated.
     { bash build_ring0.sh /tmp/sotk-ring0n.bin -DNO_MONITOR -DWAIT_NMI=3 && BIOS=/tmp/sotk-ring0n.bin RAM_MIB=16 bash build_vmm.sh - /tmp/sotk-vmm-r0n.elf; } >/dev/null || fail=1

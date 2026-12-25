@@ -100,6 +100,10 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotKernel · an NMI no longer ends the thread that happened to be running.** From ring 3 the dispatcher treated vector 2 as that
+  thread's fault: the thread ended (or its fault handler got a message) and the boot went on to report itself good; measured three
+  times out of three. An NMI is the machine's, so the kernel now stops on it with a diagnostic, the same from either ring, before it
+  asks for the big lock (`docs/decisions/0010-nmi-policy.md`, proposed, not yet signed). Three stages in `just test-sotkernel-boot`.
 - **sotHyper · with SeaBIOS the FADT named neither its DSDT nor its FACS; now it does, and two stages boot a firmware.** The loader
   script reached those two tables through two slots in the tail of the blob, which only OVMF makes anything of. It now patches the
   FADT's own two fields, before the FADT's checksum, as QEMU's script does: one script for both firmwares. Seen failing first: a

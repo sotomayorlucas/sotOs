@@ -10,3 +10,4 @@
 - [0008 · Inherit test suites and design patterns, not source code](0008-inherit-tests-and-patterns-not-code.md)
 - [0008 · Repository structure and code style](0008-repository-structure-and-style.md) — accepted, in progress; [implementation plan](../plans/repository-cleanup.md)
 - [0009 · Hybrid guests on sotHyper: own Linux and real Windows](0009-hybrid-guests.md) — accepted 2026-12-19
+- [0010 · What sotKernel does with an NMI](0010-nmi-policy.md) — proposed 2026-12-25; implemented, awaiting the owner's signature

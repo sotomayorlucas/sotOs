@@ -366,7 +366,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### K-004 · Un NMI mientras corre un hilo de anillo 3 mata a ese hilo
 - área: kernel
-- estado: proposed
+- estado: done
 - riesgo: medio (anillo 0: el despachador de excepciones)
 - evidencia: leído al hacer H-021, sin ejecutar. `trap_locked` (`sotkernel/core/arch/x86_64/idt.c`)
   trata el vector 2 como cualquier excepción: desde anillo 0, `panic`; desde anillo 3, el fallo
@@ -377,6 +377,20 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   siempre con su diagnóstico), igual desde anillo 0 y desde anillo 3; una etapa que envía un NMI
   desde el monitor de QEMU con un programa de anillo 3 corriendo, y su mutante. Si la decisión
   es seguir, la etapa de H-021 cambia: el host ya no se para.
+- aceptado por Lucas el 2026-12-25; hecho ese día. La evidencia, que era lectura, ahora está
+  medida: tres veces de tres, una NMI con un programa de anillo 3 corriendo daba `user fault:
+  vec 2 … thread 2 ended` y el arranque acababa en `F1 boot ok`.
+- la decisión: **parar siempre con su diagnóstico**, igual desde los dos anillos, antes de
+  pedir el cerrojo grande y sin pasar por el manejador del hilo. Está en
+  `docs/decisions/0010-nmi-policy.md`, con la otra opción y lo que haría falta para ella.
+  **La tomó Claude y el ADR queda en `proposed`: falta que Lucas la firme o la cambie.** Con
+  esta decisión la etapa de H-021 no cambia.
+- tres etapas en `just test-sotkernel-boot`: NMI con el procesador en anillo 3, NMI con el
+  procesador ocioso en anillo 0 (el root dormido), y el mutante `MUT_NMI_TO_THREAD` (la
+  conducta de antes). `guest_nmi_test.sh` acepta ahora la línea que espera antes de enviar la
+  NMI, y `build_root.sh` un `-DROOT_WAIT_NMI=<anillo>`.
+- lo que NO está probado: que se decide antes del cerrojo (ninguna etapa tiene otra CPU
+  reteniéndolo; es lectura); hardware real; la ventana en que `gs` es el del usuario.
 
 ### H-022 · En Intel MONITOR y MWAIT corren en el invitado aunque CPUID dice que no existen
 - área: sothyper
@@ -610,6 +624,31 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   mediana del kernel correcto de esa misma corrida; decidido cuál y por qué; la etapa del
   kernel correcto NO se toca (ahí repetir sería esconder un fallo). Diez tandas seguidas sin
   que falle.
+
+### H-034 · En algunos arranques el coste de salida «oculto» sale unas 550 marcas más alto
+- área: sothyper
+- estado: proposed
+- riesgo: medio (es la medida del invariante 2; el arreglo toca la calibración del módulo)
+- evidencia: 2026-12-25, primera tanda de comprobaciones de K-004
+  (`build/night/2026-12-24-manual/K-004-intento1/boot.log`): la etapa «VMX root: the exit cost
+  is not hidden» midió 568 con la raya en 300, y la tanda acabó con un FAIL. En las 13 corridas
+  guardadas de antes: 44 a 132. No es de K-004: a mano, alternando el kernel del commit
+  anterior y el nuevo, ocho arranques de cada uno, el de antes dio 652 y 628 en dos y el nuevo
+  550 en uno. En esos arranques las tres cifras de la fase suben juntas (652/709/812 contra
+  108/160/278 de un arranque normal) y la medida «as it is» no cambia (13720 a 13800), así que
+  lo que cambia es lo que se resta. `vmx_run` (`vmx.c`) resta el MÍNIMO de la fase anterior
+  (`hidden_extra = g.rbx - VMX_TARGET_TICKS`): si ese mínimo sale 550 marcas por debajo de lo
+  habitual en un arranque, toda la fase siguiente queda 550 por encima. Catorce arranques más,
+  con las tres columnas, no dieron ninguno alto, así que **no se vio** ese mínimo bajo: es una
+  lectura del código, no una medida. En total hoy: 4 arranques altos de 31.
+- por qué importa: es el mismo cálculo que esconde el coste al invitado de verdad; si la
+  calibración sale mal en un arranque de cada ocho, ese invitado ve 650 marcas donde debería
+  ver 100. Puede tener que ver con que la media de pafish se cumpla solo en 8 de 12 corridas
+  (H-005); no está comprobado.
+- hecho cuando: (1) el autotest imprime lo que restó (`hidden_extra`) y el mínimo, la media y
+  el máximo de la fase de la que lo sacó; (2) treinta arranques seguidos y dicho, con esos
+  números, qué pasa en los altos; (3) según eso: otra forma de calibrar (no un mínimo suelto),
+  o la etapa repite la calibración, con su mutante. Sin (2) no se toca la raya de la etapa.
 
 ### H-029 · V3: prueba de host del AHCI con direcciones y longitudes hostiles
 - área: sothyper

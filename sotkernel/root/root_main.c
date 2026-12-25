@@ -1424,6 +1424,16 @@ _start_c(const struct sot_bootinfo *bi)
 	sot_puts(" region(s), ");
 	sot_puthex(bi->ncpu);
 	sot_puts(" CPU(s)\n");
+#ifdef ROOT_WAIT_NMI			/* K-004 (tools/qemu_test.sh): where the processor is while QEMU's monitor sends the machine an NMI.  3: in ring 3 and nowhere else.  0: this thread asleep, so the kernel's own idle loop, in ring 0 */
+	sot_puts(ROOT_WAIT_NMI == 3 ? "root: waiting for an NMI in ring 3\n" : "root: waiting for an NMI asleep, the processor idle in ring 0\n");
+	if (ROOT_WAIT_NMI == 3)
+		for (volatile uint64_t spin = 0; spin < (1ULL << 40); spin++)
+			;
+	else
+		sot_sleep(100000);
+	sot_puts("root: no NMI stopped the machine\n");
+	sot_exit(0);
+#endif
 	objects();
 	ipc_objects();
 	wq_stale();
