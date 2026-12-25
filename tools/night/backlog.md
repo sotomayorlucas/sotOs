@@ -266,6 +266,14 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   (decenas de miles de ticks) y la MEDIA, que es lo que mira pafish, se pasa de 1000 en
   parte de las corridas. (3) Un detector que lea el reloj TRES veces ve el coste de la
   segunda lectura atrapada.
+- añadido el 2026-12-25, al hacer H-034. Medido en esta máquina: el coste de una salida en
+  marcas del TSC no es una constante, cambia con el paso del reloj del núcleo (4,8 a 4,6 GHz,
+  un 4 %, durante milisegundos, con la máquina tranquila) y con el núcleo (13 700, 72 500 y
+  139 000 según el tipo). El módulo resta mínimos guardados, que salen del momento más rápido.
+  **Hipótesis, sin probar**: que la salida «fría» del metal sea en buena parte una salida a
+  menos frecuencia (tras una pausa el núcleo vuelve despacio y tarda en subir) y no solo
+  cachés fríos; encajaría con los 1477 de mediana. Cómo comprobarlo, ahí: leer APERF y MPERF
+  alrededor de la salida (anidado, KVM no los da) y ver si el exceso sigue a ese cociente.
 ### H-016 · Windows no ve ningún `COM1` en el invitado
 - área: sothyper
 - estado: proposed
@@ -633,7 +641,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-034 · En algunos arranques el coste de salida «oculto» sale unas 550 marcas más alto
 - área: sothyper
-- estado: proposed
+- estado: done
 - riesgo: medio (es la medida del invariante 2; el arreglo toca la calibración del módulo)
 - evidencia: 2026-12-25, primera tanda de comprobaciones de K-004
   (`build/night/2026-12-24-manual/K-004-intento1/boot.log`): la etapa «VMX root: the exit cost
@@ -655,6 +663,43 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   el máximo de la fase de la que lo sacó; (2) treinta arranques seguidos y dicho, con esos
   números, qué pasa en los altos; (3) según eso: otra forma de calibrar (no un mínimo suelto),
   o la etapa repite la calibración, con su mutante. Sin (2) no se toca la raya de la etapa.
+- aceptado por Lucas el 2026-12-25 («Continua»); hecho ese día. La raya de la etapa no se tocó.
+- la causa, medida. El coste de la MISMA salida en marcas del TSC no es una constante: el TSC
+  corre a ritmo fijo y la salida tarda ciclos del núcleo. Fuera de toda VM, un bucle fijo
+  fijado a la CPU 1 (4,8 GHz) tarda ×1,000 el 94–97 % del tiempo y ×1,020 / ×1,045 el resto:
+  el núcleo baja a 4,7 y 4,6 GHz durante un milisegundo o unos pocos, **también con la máquina
+  tranquila**. 4,8/4,6 son 530 marcas de una salida anidada de 12 200. El autotest restaba lo
+  medido una fase antes: si la fase oculta cae entera en uno de esos tramos lee 620 en vez de
+  100. Eso eran los arranques altos (los dos niveles salen en las tres medidas: 13 700 / 14 300
+  sin ocultar, 12 200 / 12 720 la calibración).
+- un primer arreglo que NO bastó, y por qué queda escrito: repetir la calibración en una
+  cuarta fase y comparar mínimos. Con la máquina tranquila, 48 arranques: 3 dieron 618–622 con
+  las dos calibraciones iguales (el mínimo solo necesita UNA muestra rápida, y la fase oculta
+  entera fue lenta). Comparar fases enteras no lo ve.
+- lo que hay: (1) la última fase son dos medidas intercaladas muestra a muestra, las pares con
+  la salida oculta y las impares la calibración otra vez; a cuatro microsegundos, ven el mismo
+  reloj. (2) La calibración son dos mitades (pares, impares), cada una con su mínimo: si no
+  coinciden, el mínimo de 128 muestras no es una cifra en ese núcleo en ese momento (el otro
+  hilo del núcleo ocupado, un núcleo lento donde la salida cuesta 50 000 marcas). El kernel
+  dice «it held» solo si todo coincide a 100 marcas (`vm_calib_verdict`, `vmx.h`), y la etapa
+  juzga la cifra solo en un arranque así (hasta ocho; si ninguno, `SKIP`, que no es un OK).
+- medido con el kernel final, 180 arranques. Máquina tranquila, 60: 59 juzgables, cifra 52 a
+  142; el otro lo marcó (638). Con doce bucles ocupados puestos por mí, 120: 79 juzgables,
+  cifra 4 a 242; 41 marcados, 29 de ellos por encima de la raya. Ninguna cifra por encima de
+  la raya en un arranque juzgable; las 30 que hubo, todas marcadas.
+- etapas y mutante: `SELFTEST_VMX_COST_STEP` (cada salida cuesta 600 marcas más desde la fase
+  oculta → «it MOVED»), `SELFTEST_VMX_COST_UNEVEN` (las muestras impares de la calibración
+  cuestan 300 más → «it is NOT ONE figure») y `MUT_VMX_CALIB_UNCHECKED`, que da por buena
+  cualquier calibración, detectado en los dos casos.
+- lo que NO arregla, y también está medido: **el módulo de verdad tiene la misma
+  sensibilidad**. `vmx_vm.c` resta mínimos guardados (`emin`, `wmin`) y `svm_vm.c` el mínimo
+  del autotest. La etapa «a traced instruction costs the process» (raya 4000): 1427 a 2577 en
+  ocho arranques con la máquina tranquila; con mis doce bucles, 2752 a 428 469 en once (diez
+  por encima de la raya). La primera tanda de este ítem falló justo ahí (4484) con la máquina
+  cargada por procesos que no eran míos. Queda como H-036.
+- sin probar: AMD. `svm.c` lleva el mismo intercalado y el mismo veredicto, y el programa
+  invitado es el mismo; **escrito y compilado, nunca ejecutado** (H-007). Los dos ganchos
+  `SELFTEST_VMX_COST_*` son solo de Intel. Hardware sin anidar: nada.
 
 ### H-035 · En Intel un evento cortado a media entrega se pierde
 - área: sothyper
@@ -677,6 +722,25 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   ve antes su salida de permisos; mutante sin la reinyección (la interrupción no llega);
   la fila de `sotkernel/docs/vm-exits.md` pasa a «igual»; `just test-sotkernel-boot` sin FAIL.
   En AMD queda leído, como todo (H-007).
+
+### H-036 · Lo que el módulo esconde se calibra una vez y la máquina cambia de paso
+- área: sothyper
+- estado: proposed
+- riesgo: alto (anillo 0, invariante 2)
+- evidencia: H-034, 2026-12-25. Con la máquina tranquila una instrucción trazada le cuesta al
+  proceso invitado 1427 a 2577 marcas (ocho arranques); con doce bucles ocupados en el
+  anfitrión, 2752 a 428 469 (once arranques). El módulo resta mínimos guardados (`emin`,
+  `wmin` en `vmx_vm.c`; `svm_cpuid_extra` en `svm_vm.c`) y la misma salida cuesta otro número
+  de marcas cuando el núcleo cambia de paso de reloj, el hilo pasa a un núcleo más lento o el
+  otro hilo del núcleo está ocupado. Un invitado lo ve sin más que medir dos veces.
+- dos partes, separables: (a) las etapas de tiempo del módulo (`a traced instruction`,
+  `rdtsc;cpuid;rdtsc costs a process`, el ancla) fallan con carga ajena en el anfitrión: que
+  digan `SKIP` cuando el arranque no es juzgable, como hace ya el autotest, en vez de un FAIL
+  que no es del cambio. (b) El módulo: escalar lo que resta por el reloj del núcleo en ese
+  momento (APERF/MPERF en el metal; anidado no existen) o fijar el hilo de la VM a un núcleo.
+- hecho cuando: (a) con doce bucles ocupados la tanda no da FAIL en esas etapas (da OK o
+  SKIP) y con la máquina tranquila las juzga; (b) decidido por escrito qué garantiza el
+  invariante 2 cuando el anfitrión cambia de frecuencia, y una etapa que lo mida.
 
 ### H-029 · V3: prueba de host del AHCI con direcciones y longitudes hostiles
 - área: sothyper

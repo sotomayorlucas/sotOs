@@ -100,6 +100,15 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · the self-test says when its own measurement of the hidden exit cost cannot be judged.** The stage failed about one run
+  in eight with a figure some 550 ticks high. Measured: the same exit costs another number of TSC ticks when the core's clock steps
+  down, and it does for a millisecond or a few even on a quiet machine (4.8 to 4.6 GHz: 530 ticks of a 12 200-tick nested exit). The
+  last phase now alternates hidden samples with calibration samples, the calibration's two halves are compared, and the kernel says
+  "it held" only when all of it agrees to 100 ticks; the stage judges only such a boot. 180 boots, a third of them quiet and the
+  rest under twelve busy loops: no figure over the line in a boot the kernel called good, all 30 over the line in boots it marked.
+  Two stages and a mutant in `just test-sotkernel-boot`. The module proper subtracts stored minimums and a guest does see the
+  difference on a loaded host (a traced instruction: 1427..2577 ticks quiet, 2752..428 469 loaded): not fixed here, proposed as
+  H-036. The AMD side is written and compiled, never run.
 - **sotKernel · an NMI no longer ends the thread that happened to be running.** From ring 3 the dispatcher treated vector 2 as that
   thread's fault: the thread ended (or its fault handler got a message) and the boot went on to report itself good; measured three
   times out of three. An NMI is the machine's, so the kernel now stops on it with a diagnostic, the same from either ring, before it

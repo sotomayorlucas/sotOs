@@ -171,13 +171,33 @@ fi
 vmx_min() {  # out, column (1 = as it is, 3 = exit hidden)
     echo "$1" | grep -a 'vmx:   as it is' | sed -E 's/.*as it is ([0-9]+)\/[0-9]+\/[0-9]+ . handler time hidden ([0-9]+)\/[0-9]+\/[0-9]+ . exit hidden ([0-9]+)\/.*/\1 \2 \3/' | cut -d' ' -f"$2" | head -1
 }
+# H-034 · The self-test's hidden figure is judged only in a boot where the self-test says it can be.  The figure is what one
+# measurement gave minus what an earlier one gave, in ticks of the TSC, and the same exit costs another number of ticks when the core's
+# clock changes step (it does, for a millisecond or a few, even on a quiet machine: 4.8 to 4.6 GHz is 530 ticks of this exit, and the
+# line is 300), when the thread lands on a slower core, or when the core's other thread is busy.  So the kernel takes its calibration
+# again among the hidden samples, one for one, compares the calibration's own two halves, and says "it held" only when all of it
+# agrees to 100 ticks (vmx.h).  Measured, 180 boots: on a quiet machine 59 of 60 held, none over the line; under twelve busy
+# loops 79 of 120 held, none over the line (the highest 242), and all 30 figures over the line were in boots the kernel had
+# marked.  A boot it marks says nothing about the mechanism and is repeated, up to eight; marked eight times, the stage says SKIP,
+# which is not an OK.
+calib_held() { echo "$1" | grep -qa "$2:   calibration .* it held"; }  # out, vmx|svm
+held_boot() {  # kernel.elf vmx|svm: leaves in $out the first of up to eight boots in which the calibration held ($out holds the first already)
+    for _ in 1 2 3 4 5 6 7; do
+        calib_held "$out" "$2" && return 0
+        out=$(boot "$1" -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1)
+    done
+    calib_held "$out" "$2"
+}
 if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 2>/dev/null)" = Y ]; then
     SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-vmx.elf >/dev/null || fail=1
     out=$(boot /tmp/sotk-vmx.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); RC=$?
     expect "VMX root: a guest kernel does not see the hypervisor, VMX or the hypervisor leaves, and runs to its end" 33 "$out" \
         "a guest kernel sees: CPUID.1:ECX hypervisor=0 vmx=0, leaf 0x40000000 eax=0" "guest ran to its end" "F1 boot ok"
+    if held_boot /tmp/sotk-vmx.elf vmx; then held=1; else held=0; fi
     raw=$(vmx_min "$out" 1); hid=$(vmx_min "$out" 3)
-    if [ -n "$raw" ] && [ -n "$hid" ] && [ "$hid" -le 300 ] && [ "$raw" -ge $((3 * hid)) ]; then
+    if [ "$held" = 0 ]; then
+        echo "SKIP · VMX root: in eight boots the self-test's own calibration never held (a loaded machine?): the hidden cost was not judged"
+    elif [ -n "$raw" ] && [ -n "$hid" ] && [ "$hid" -le 300 ] && [ "$raw" -ge $((3 * hid)) ]; then
         echo "OK   · VMX root: rdtsc;cpuid;rdtsc costs $hid ticks to the guest (the exit costs $raw as it is)"
     else
         echo "FAIL · VMX root: the exit cost is not hidden (as it is: ${raw:-?}, hidden: ${hid:-?}, wanted hidden <= 300 and <= a third of the other)"; fail=1
@@ -196,6 +216,35 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         echo "OK   · broken VMX root (MUT_VMX_NO_TSC) shows the exit's whole cost to the guest ($hid ticks): caught"
     else
         echo "FAIL · broken VMX root (MUT_VMX_NO_TSC): not caught (hidden: ${hid:-?})"; fail=1
+    fi
+    # ...and that the kernel does say so.  With SELFTEST_VMX_COST_STEP every exit costs 600 ticks more from the hidden phase on, as
+    # after a step down of the core's clock; with SELFTEST_VMX_COST_UNEVEN every other sample of the calibration costs 300 more, as
+    # on a core whose other thread is busy.  The mutant takes the calibration for good all the same: in the first case the figure it
+    # then gives is the one this stage used to fail on, one boot in eight; in the second it answers for a measurement that does not
+    # come out twice alike.
+    SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-vmxm.elf -DSELFTEST_VMX_COST_STEP >/dev/null || fail=1
+    out=$(boot /tmp/sotk-vmxm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); RC=$?
+    expect "VMX root: when an exit comes to cost more after the calibration, the self-test says that it moved and that boot's figure is not judged" 33 "$out" \
+        "vmx:   calibration [0-9]+ .* among its samples: it MOVED under the test" "guest ran to its end"
+    SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-vmxm.elf -DSELFTEST_VMX_COST_UNEVEN >/dev/null || fail=1
+    out=$(boot /tmp/sotk-vmxm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); RC=$?
+    expect "VMX root: when the calibration does not come out twice alike, the self-test says so and that boot's figure is not judged" 33 "$out" \
+        "vmx:   calibration [0-9]+ .* among its samples: it (is NOT ONE figure|MOVED under the test)" "guest ran to its end"
+    SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-vmxm.elf -DSELFTEST_VMX_COST_STEP -DMUT_VMX_CALIB_UNCHECKED >/dev/null || fail=1
+    out=$(boot /tmp/sotk-vmxm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1)
+    hid=$(vmx_min "$out" 3)
+    if calib_held "$out" vmx && [ -n "$hid" ] && [ "$hid" -gt 300 ]; then
+        echo "OK   · broken VMX root (MUT_VMX_CALIB_UNCHECKED): a calibration that moved is taken for good, and the figure it gives ($hid ticks) would be judged: caught"
+    else
+        echo "FAIL · broken VMX root (MUT_VMX_CALIB_UNCHECKED): not caught (hidden: ${hid:-?})"; fail=1
+    fi
+    SOTK_VMX=1 bash build_kernel.sh /tmp/sotk-vmxm.elf -DSELFTEST_VMX_COST_UNEVEN -DMUT_VMX_CALIB_UNCHECKED >/dev/null || fail=1
+    out=$(boot /tmp/sotk-vmxm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1)
+    apart=$(echo "$out" | grep -a 'vmx:   calibration' | sed -E 's/.*its two halves ([0-9]+) apart.*/\1/' | head -1)
+    if calib_held "$out" vmx && [ -n "$apart" ] && [ "$apart" -gt 100 ]; then
+        echo "OK   · broken VMX root (MUT_VMX_CALIB_UNCHECKED): a calibration whose two halves are $apart ticks apart is taken for good: caught"
+    else
+        echo "FAIL · broken VMX root (MUT_VMX_CALIB_UNCHECKED), uneven calibration: not caught (halves apart: ${apart:-?})"; fail=1
     fi
     # ---- a guest that is only ring 0 (guest/ring0.S) on the VM object the monitor drives: what CPUID says is not there must not run.
     # MONITOR and MWAIT fault in ring 3 before the hypervisor is ever asked, so a Linux process cannot ask this.  The mutant's "ran" is
@@ -520,8 +569,11 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_amd/parameters/nested 2>
     out=$(boot /tmp/sotk-svm.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 1); RC=$?
     expect "SVM root: a guest kernel does not see the hypervisor, SVM or the hypervisor leaves, and runs to its end" 33 "$out" \
         "a guest kernel sees: CPUID.1:ECX hypervisor=0 svm=0, leaf 0x40000000 eax=0" "svm: .*guest ran to its end" "F1 boot ok"
+    if held_boot /tmp/sotk-svm.elf svm; then held=1; else held=0; fi	# H-034, as in the Intel block; this side has never run (no AMD machine)
     raw=$(svm_min "$out" 1); hid=$(svm_min "$out" 3)
-    if [ -n "$raw" ] && [ -n "$hid" ] && [ "$hid" -le "$HIDE_MAX" ] && [ "$raw" -ge $((3 * hid)) ]; then
+    if [ "$held" = 0 ]; then
+        echo "SKIP · SVM root: in eight boots the self-test's own calibration never held (a loaded machine?): the hidden cost was not judged"
+    elif [ -n "$raw" ] && [ -n "$hid" ] && [ "$hid" -le "$HIDE_MAX" ] && [ "$raw" -ge $((3 * hid)) ]; then
         echo "OK   · SVM root: rdtsc;cpuid;rdtsc costs $hid ticks to the guest (the exit costs $raw as it is)"
     else
         echo "FAIL · SVM root: the exit cost is not hidden enough (as it is: ${raw:-?}, hidden: ${hid:-?}, wanted hidden <= $HIDE_MAX and <= a third of the other)"; fail=1

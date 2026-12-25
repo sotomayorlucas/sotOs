@@ -172,7 +172,9 @@ cpuid_hidden(struct vmx_gregs *g)
 
 struct vmx_result {
 	uint32_t leaf1_ecx, leaf40_eax;
-	uint64_t ticks[3], avg[3], max[3];	/* smallest, mean and largest rdtsc;cpuid;rdtsc the guest saw, per phase */
+	uint64_t ticks[VMX_PHASES], avg[VMX_PHASES], max[VMX_PHASES];	/* smallest, mean and largest rdtsc;cpuid;rdtsc the guest saw, per phase */
+	uint64_t again;				/* the calibration again: the smallest of the samples between the hidden ones (vmx.h) */
+	uint64_t apart;				/* how far apart the calibration's own two halves (even samples, odd samples) came out */
 	unsigned exits_cpuid, exits_vmcall;
 	int ok;
 };
@@ -182,7 +184,7 @@ vmx_run(struct vmx_result *res)
 {
 	struct vmx_gregs g = { 0 };
 	uint64_t offset = 0, hidden_extra = 0;
-	unsigned phase = 0;
+	unsigned phase = 0, smp = 0;		/* smp: the guest's sample number within the phase (CPUID exits since its last report) */
 	int launched = 0;
 
 	for (unsigned n = 0; n < 100000; n++) {
@@ -202,8 +204,19 @@ vmx_run(struct vmx_result *res)
 			vmwrite(F_G_RIP, vmread(F_G_RIP) + vmread(F_INSTR_LEN));
 			if (phase >= 1)				/* hide the time this handler took... */
 				offset -= rdtsc() - t_in;
-			if (phase >= 2)				/* ...and the rest of the exit, down to the target */
+			if (phase == 2 && !(smp & 1))		/* ...and the rest of the exit, down to the target, on every other sample: the ones between are the calibration again */
 				offset -= hidden_extra;
+#ifdef SELFTEST_VMX_COST_STEP			/* as if the core's clock had gone down a step after the calibration: from the hidden phase on every exit costs 600 ticks more, and nothing hides them */
+			if (phase >= 2)
+				for (uint64_t t = rdtsc(); rdtsc() - t < 600; )
+					;
+#endif
+#ifdef SELFTEST_VMX_COST_UNEVEN			/* as on a core whose other thread is busy: the calibration does not come out twice alike, its odd samples cost 300 ticks more than its even ones */
+			if (phase == 1 && (smp & 1))
+				for (uint64_t t = rdtsc(); rdtsc() - t < 300; )
+					;
+#endif
+			smp++;
 #ifndef MUT_VMX_NO_TSC
 			vmwrite(F_TSC_OFFSET, offset);
 #else
@@ -213,17 +226,27 @@ vmx_run(struct vmx_result *res)
 			uint32_t op = (uint32_t)g.rax;
 
 			res->exits_vmcall++;
+			smp = 0;
 			vmwrite(F_G_RIP, vmread(F_G_RIP) + vmread(F_INSTR_LEN));
 			if (op == 1)
 				res->leaf1_ecx = (uint32_t)g.rbx;
 			else if (op == 2)
 				res->leaf40_eax = (uint32_t)g.rbx;
-			else if (op == 3 && phase < 3) {
-				res->ticks[phase] = g.rbx;
-				res->avg[phase] = g.r8 / VMX_SAMPLES;
-				res->max[phase] = g.r9;
-				if (phase == 1 && g.rbx > VMX_TARGET_TICKS)
-					vmx_cpuid_extra = hidden_extra = g.rbx - VMX_TARGET_TICKS;	/* what the handler time left over */
+			else if (op == 3 && phase < VMX_PHASES) {
+				if (phase < 2) {		/* the guest's two sets of figures (even samples, odd samples) are one */
+					res->ticks[phase] = g.rbx < g.r10 ? g.rbx : g.r10;
+					res->avg[phase] = (g.r8 + g.r11) / VMX_SAMPLES;
+					res->max[phase] = g.r9 > g.rsi ? g.r9 : g.rsi;
+					if (phase == 1)
+						res->apart = g.rbx > g.r10 ? g.rbx - g.r10 : g.r10 - g.rbx;
+				} else {			/* the even ones had the exit hidden; the odd ones are the calibration again */
+					res->ticks[2] = g.rbx;
+					res->avg[2] = g.r8 / (VMX_SAMPLES / 2);
+					res->max[2] = g.r9;
+					res->again = g.r10;
+				}
+				if (phase == 1 && res->ticks[1] > VMX_TARGET_TICKS)
+					vmx_cpuid_extra = hidden_extra = res->ticks[1] - VMX_TARGET_TICKS;	/* what the handler time left over */
 				phase++;
 			} else if (op == 4) {
 				res->ok = 1;
@@ -289,6 +312,8 @@ vmx_selftest(void)
 	kprintf("vmx: rdtsc;cpuid;rdtsc as the guest sees it, ticks min/mean/max over %u samples (target %u):\n", VMX_SAMPLES, VMX_TARGET_TICKS);
 	kprintf("vmx:   as it is %lu/%lu/%lu · handler time hidden %lu/%lu/%lu · exit hidden %lu/%lu/%lu\n", res.ticks[0], res.avg[0],
 	    res.max[0], res.ticks[1], res.avg[1], res.max[1], res.ticks[2], res.avg[2], res.max[2]);
+	kprintf("vmx:   calibration %lu (its two halves %lu apart) before the hidden phase and %lu among its samples: %s\n", res.ticks[1], res.apart, res.again,
+	    vm_calib_verdict(res.ticks[1], res.apart, res.again));
 	kprintf("vmx: %u CPUID exits, %u VMCALL exits; %s\n", res.exits_cpuid, res.exits_vmcall,
 	    res.ok ? "guest ran to its end" : "guest did NOT finish");
 }

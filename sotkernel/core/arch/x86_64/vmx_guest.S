@@ -1,8 +1,9 @@
 /*
  * vmx_guest.S -- the guest vmx.c runs: a 64-bit program at guest-virtual 0x1000, with its stack at 0x2ff8.  It reports to the
  * host through VMCALL (eax = op): 1 = CPUID leaf 1 ecx (in ebx), 2 = CPUID leaf 0x40000000 eax (in ebx), (AMD only) 5 = CPUID 0x80000001 ecx, 3 = the smallest
- * `rdtsc; cpuid; rdtsc` it measured (min in rbx, sum in r8, max in r9, over VMX_SAMPLES samples), 4 = done.  The third report
- * is made three times: the host changes how it hides the VM exit's cost between them.
+ * `rdtsc; cpuid; rdtsc` it measured over VMX_SAMPLES samples, in two sets, because the host may treat every other sample differently
+ * (min in rbx, sum in r8, max in r9 for samples 0, 2, 4...; r10, r11, rsi for samples 1, 3, 5...), 4 = done.  The third report
+ * is made VMX_PHASES times: the host changes how it hides the VM exit's cost between them.
  */
 #include "vmx.h"
 #ifndef GUEST_SVM			/* svm_guest.S includes this file with GUEST_SVM: the same program, VMMCALL instead of VMCALL */
@@ -37,12 +38,15 @@ G_START:
 	HCALL
 #endif
 
-	mov	r13d, 3				/* three measurements */
+	mov	r13d, VMX_PHASES		/* one measurement per phase */
 phase:
 	mov	r15, -1				/* smallest so far */
 	xor	r8d, r8d			/* sum */
 	xor	r9d, r9d			/* largest */
-	mov	r14d, VMX_SAMPLES
+	mov	r10, -1				/* ...and the same three for the other half of the samples */
+	xor	r11d, r11d
+	xor	esi, esi
+	mov	r14d, VMX_SAMPLES		/* even: the two sets end where they began */
 sample:
 	lfence
 	rdtsc
@@ -62,6 +66,9 @@ sample:
 	cmova	r9, rax
 	cmp	rax, r15
 	cmovb	r15, rax
+	xchg	r15, r10			/* the next sample goes to the other set */
+	xchg	r8, r11
+	xchg	r9, rsi
 	dec	r14d
 	jnz	sample
 	mov	rbx, r15
