@@ -198,6 +198,15 @@ def stage_map(text):
     return out
 
 
+def stage_changed(got):
+    """Did a stage go different ways across runs?  `got` is its result in each run, oldest first, "-" where the run has no stage of that
+    name.  Two different results say so.  So does a run without it BETWEEN two runs with it: that is how a stage whose name carries
+    its verdict shows ("... met in this boot" one run, "... NOT met" the next).  A stage that only the newer runs have is new, and one
+    that only the older runs have was removed or renamed, or the last run was cut short: neither changed its mind."""
+    seen = [i for i, g in enumerate(got) if g != "-"]
+    return len({got[i] for i in seen}) > 1 or (bool(seen) and "-" in got[seen[0]:seen[-1] + 1])
+
+
 def step_parts(text, total):
     """A job's log cut into its steps: a ladder or a campaign writes a heading before each."""
     parts = re.split(r"^=== (?:paso|corrida) \d+ de \d+: .* ===$", text, flags=re.M) if total > 1 else [text]
@@ -285,7 +294,7 @@ def metrics(days=0, action=""):
         compared = len(maps)
         for name in sorted({n for _, sm in maps for n in sm}):
             got = [sm.get(name, "-") for _, sm in maps]
-            if len(set(got)) > 1:
+            if stage_changed(got) or (MUT == "metrics-new-is-unstable" and len(set(got)) > 1):
                 unstable.append({"stage": name, "runs": got})
     expected = {}
     for r in every:

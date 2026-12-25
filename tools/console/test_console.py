@@ -3,7 +3,7 @@
 
 Arranca el servidor en un puerto libre, con su estado y sus medios en una carpeta temporal. Con
 MUT_CONSOLE=no-token | any-host | any-action | any-path | multiline | health-all-good | gates-any | campaign-stops |
-metrics-stopped-counts | metrics-unstable-none el servidor lleva un defecto a propósito y esta
+metrics-stopped-counts | metrics-unstable-none | metrics-new-is-unstable el servidor lleva un defecto a propósito y esta
 prueba tiene que fallar (just test-console).
 """
 import json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
@@ -182,6 +182,17 @@ class Console(unittest.TestCase):
         boot = next(a for a in m["actions"] if a["action"] == "test-sotkernel-boot")
         self.assertEqual((boot["runs"], boot["good"], boot["median"], boot["last"]["good"]), (2, 1, 10, False))
         self.assertEqual(self.call("/api/metrics?days=7&action=test-sotkernel-boot")[1]["totals"]["runs"], 1)      # the ten-day-old one is outside a week
+        # a stage that only the newer runs have is new, not one that changed its mind; one that comes and goes is
+        for i, (age, extra) in enumerate([(9, ""), (8, "OK   · va y viene\n"), (7, ""), (6, "OK   · va y viene\nOK   · etapa nueva\n"), (5, "OK   · etapa nueva\n")]):
+            f = d / f"mas{i}.log"
+            f.write_text(common % 100 + "OK   · etapa A en 12 ticks\n" + extra)
+            os.utime(f, (time.time() - age * 3600,) * 2)
+        os.utime(d / "run2.log", (time.time() - 10 * 3600,) * 2)
+        server.cache.pop("night-runs", None)
+        m = self.call("/api/metrics?days=1&action=test-sotkernel-boot")[1]
+        self.assertEqual(m["compared"], 6)
+        self.assertEqual({u["stage"]: "".join(x[0] for x in u["runs"]) for u in m["unstable"]}, {"etapa A en N ticks": "FOOOOO", "va y viene": "--O-O-"})
+        self.assertEqual([server.stage_changed(g) for g in (["-", "OK", "OK"], ["OK", "OK", "-"], ["OK", "-", "OK"], ["OK", "SKIP"], ["-", "-"], ["OK"])], [False, False, True, True, False, False])
         # a stopped run is a run, but neither a success nor a failure
         t = self.call("/api/metrics?days=0&action=t_parada")[1]["totals"]
         self.assertEqual((t["runs"], t["counted"], t["good"], t["stopped"]), (1, 0, 0, 1))
