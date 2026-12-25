@@ -100,6 +100,10 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · the clock-anchor mutant's stage no longer hangs on one boot.** `MUT_VM_NO_TSC_ANCHOR` measured under the stage's
+  line one boot in ten (30 boots: 1628..5222 against a line of 2000; the correct kernel 337..1227), so one gate run in ten ended
+  with a FAIL that was not the change's. The mutant is now booted up to three times and one boot over the line is enough; the
+  correct kernel's stage is one boot, as before. Put in the mutant's place, the correct kernel is still "not caught".
 - **sotHyper · the self-test says when its own measurement of the hidden exit cost cannot be judged.** The stage failed about one run
   in eight with a figure some 550 ticks high. Measured: the same exit costs another number of TSC ticks when the core's clock steps
   down, and it does for a millisecond or a few even on a quiet machine (4.8 to 4.6 GHz: 530 ticks of a 12 200-tick nested exit). The

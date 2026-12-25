@@ -623,7 +623,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-033 · La etapa del mutante del ancla del TSC no lo detectó una vez de trece
 - área: sothyper
-- estado: proposed
+- estado: done
 - riesgo: bajo (solo la etapa; el módulo no cambia)
 - evidencia: 2026-12-25, primera tanda de comprobaciones de H-028
   (`build/night/2026-12-24-manual/H-028-intento1/boot.log`): `MUT_VM_NO_TSC_ANCHOR` midió una
@@ -638,6 +638,24 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   mediana del kernel correcto de esa misma corrida; decidido cuál y por qué; la etapa del
   kernel correcto NO se toca (ahí repetir sería esconder un fallo). Diez tandas seguidas sin
   que falle.
+- aceptado por Lucas el 2026-12-25 («Continua»); hecho ese día. Solo cambia la etapa del
+  mutante en `sotkernel/tools/qemu_test.sh`; el módulo y la etapa del kernel correcto, no.
+- medido, máquina tranquila: el mutante, 30 arranques, mediana de 1628 a 5222, tres por debajo
+  de la raya de 2000 (uno de cada diez, como la vez de trece de antes). El kernel correcto, 30
+  arranques entre los 12 de hoy a mano y los 18 de las tandas guardadas: de 337 a 1227.
+- decidido: hasta tres arranques del mutante y basta uno por encima de la raya. Por qué no
+  compararlo con el kernel correcto de la misma corrida: no separa mejor. En la corrida que
+  falló el mutante dio 1710 y el correcto 1131 (×1,5); en las demás la razón va de ×2,5 a
+  ×5,3, y las dos cifras se mueven con el estado del núcleo (H-034). La pregunta de esta
+  etapa es si la medida PUEDE ver el defecto; la del kernel correcto es si lo esconde siempre,
+  y esa sigue siendo de un solo arranque.
+- control: con el kernel correcto puesto en el lugar del mutante la etapa dice «not caught in
+  three boots» (tres veces, nueve arranques: 416 a 760). Tres intentos no convierten un
+  kernel correcto en «caught».
+- el «hecho cuando» pedía diez tandas seguidas; lo que se corrió: **la etapa sola diez veces
+  seguidas** (copia reducida del guion, mismo texto de etapa): diez OK, 2159 a 4499. Más dos
+  tandas completas (3332 y 5067; la primera acabó con un FAIL de otra etapa, K-005). No son
+  diez tandas completas.
 
 ### H-034 · En algunos arranques el coste de salida «oculto» sale unas 550 marcas más alto
 - área: sothyper
