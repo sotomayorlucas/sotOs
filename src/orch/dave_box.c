@@ -502,7 +502,7 @@ int dave_box_seed_docs(int n)
     dave_fs_set_clock(DAVE_BOOT_FILETIME);       /* los documentos sembrados llevan la hora de la maquina, no un cero */
     int made = 0;
     for (int i = 0; i < n; ++i) {
-        char nm[96];
+        char nm[DAVE_FS_NAME_MAX];                   /* un usuario de 95 bytes cabe entero: en 96 el camino se cortaba y el documento nacia con otro nombre */
         {   const Persona *pa = dave_persona();      /* el perfil de la persona, el mismo que USERPROFILE */
             snprintf(nm, sizeof(nm), "C:\\Users\\%s\\Documents\\doc%d.txt", (pa && pa->user[0]) ? pa->user : "user", i); }
         dave_fs_file_t *f = dave_fs_create(&g_fs, nm, NULL);

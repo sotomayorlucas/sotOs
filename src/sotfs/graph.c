@@ -326,9 +326,19 @@ void
 sotfs_free_inode(sotfs_graph_t *g, int id)
 {
     int slot = _inode_slot(g, id);
+    /* S-001 · The clearing belongs under the guard with the count.  It had slipped out of it (a line added between an unbraced `if`
+     * and its statement, 6a5773fa): an id that names no inode gives slot -1, and inodes[] is the first thing in the graph, so 72
+     * bytes of zeros went in front of the graph itself.  The compiler said so (-Wmisleading-indentation); nobody was reading. */
+#ifdef MUT_SOTFS_FREE_INODE_UNGUARDED            /* as it was */
     if (slot >= 0)
+        ++g_topo_gen;
+    memset(&g->inodes[slot], 0, sizeof(sotfs_inode_t));
+#else
+    if (slot >= 0) {
         ++g_topo_gen;                        /* muere un inodo */
         memset(&g->inodes[slot], 0, sizeof(sotfs_inode_t));
+    }
+#endif
 }
 
 void

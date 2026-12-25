@@ -405,7 +405,7 @@ static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol
 #define LUCAS_NETLINK_SOCK_DIAG   4
 #define LUCAS_SOCK_DIAG_BY_FAMILY 20
 #define LUCAS_NLMSG_DONE           3
-#define LUCAS_NLM_F_MULTI     0x0002u
+/* LUCAS_NLM_F_MULTI (2) is defined above, with the rtnetlink constants: one definition */
 
 /* inet_diag_msg · 72 bytes, como en <linux/inet_diag.h>:
  *   u8 family, state, timer, retrans;

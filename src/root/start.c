@@ -20,6 +20,15 @@ root_kbi(void)
 	return g_kbi;
 }
 
+/* main takes nothing, and the runtime calls an entry with the three arguments of a hosted main.  It was handed main through a pointer of
+ * that other type, which the calling convention forgives and the language does not; this is the same call with the right type. */
+static int
+main3(int argc, char **argv, char **envp)
+{
+	(void)argc; (void)argv; (void)envp;
+	return main();
+}
+
 void
 root_start_c(const struct sot_bootinfo *kbi)
 {
@@ -50,7 +59,7 @@ root_start_c(const struct sot_bootinfo *kbi)
 	auxv[2] = (struct sot_auxv){ SOT_AT_PHDR, (uint64_t)&tls_header };
 	auxv[3] = (struct sot_auxv){ SOT_AT_IPC_BUFFER_PTR, (uint64_t)&root_ipcbuf };
 	auxv[4] = (struct sot_auxv){ 0, 0 };
-	sotrt_start_main((int (*)(int, char **, char **))main, 1, argv, envp, auxv);
+	sotrt_start_main(main3, 1, argv, envp, auxv);
 	for (;;)
 		;
 }

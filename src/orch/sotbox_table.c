@@ -58,7 +58,7 @@ int sottrace_slot_tier(int slot) {
  * CUATRO veces en un arranque completo. Una era el fixture. Las otras tres
  * eran dpkg:
  *
- *     κ0=8   /usr/share/doc/hello/*.dpkg-tmp     (limpieza de temporales)
+ *     κ0=8   /usr/share/doc/hello/?.dpkg-tmp     (limpieza de temporales; ? = cualquier nombre)
  *     κ0=7   /var/lib/dpkg/updates/0001,0002...  (limpieza del journal)
  *     κ0=12  una corrida de renames sobre existentes
  *

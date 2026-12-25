@@ -146,7 +146,8 @@ static uint32_t dave_env_expand(const char *t, char *o, uint32_t cap, uint32_t n
     const char *user = (pa && pa->user[0]) ? pa->user : "user";
     char ncpu[12]; { unsigned v = nproc ? nproc : 1u, n = 0; char r[12];
                      do { r[n++] = (char)('0' + v % 10); v /= 10; } while (v);
-                     for (unsigned i = 0; i < n; ++i) ncpu[i] = r[n - 1 - i]; ncpu[n] = 0; }
+                     for (unsigned i = 0; i < n; ++i) ncpu[i] = r[n - 1 - i];
+                     ncpu[n] = 0; }
     /* La CPU sale de la firma de hw_persona.h, la misma que SMBIOS y SystemCpuInformation · en el formato de Windows:
      * «Intel64 Family 6 Model 158 Stepping 13, GenuineIntel», nivel 6, revision 9e0d (modelo y stepping en hexadecimal). */
     char cpu_id[64], cpu_lvl[4], cpu_rev[8];

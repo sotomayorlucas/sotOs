@@ -141,9 +141,7 @@ int main(int argc, char *argv[]) {
     printf("[sotinit] listen loop entering · ep=%lu\n",
            (unsigned long)listen_ep);
     while (1) {
-        sot_word_t badge = 0;
         sot_msg_recv(listen_ep, &_m);
-        badge = (sot_word_t)_m.badge;
         sot_word_t op = sot_msg_get(&_m, 0);
 
         sotinit_request_t req = {0};

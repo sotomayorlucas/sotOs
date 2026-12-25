@@ -318,7 +318,7 @@ static const static_entry_t alpine_entries[] = {
     ENTRY("/sys/kernel",         "",                 LX_S_IFDIR | 0555,  LX_DT_DIR),
     /* /sys/kernel · LO QUE SYSFS PUBLICA DE VERDAD, que NO es la identidad del
      * kernel.  Aqui habia tres archivos —osrelease, ostype, hostname— que no
-     * existen en ningun Linux: la identidad vive en `/proc/sys/kernel/*`, y
+     * existen en ningun Linux: la identidad vive bajo `/proc/sys/kernel/`, y
      * sysfs no la expone.  Un `ls /sys/kernel` devolvia un directorio con
      * exactamente tres archivos imposibles y ninguno de los ~35 reales.
      *
@@ -788,7 +788,7 @@ static const char deploy_bash_history[] =
  * Un señuelo que se sirve distinto del resto deja de ser un señuelo: la
  * diferencia ES el aviso.  Por eso estos dos viven en la MISMA tabla que
  * cualquier otro archivo, con contenido real, y lo unico que los distingue es
- * que la persona los NOMBRA (persona/*.toml, seccion [[decoys]]).
+ * que la persona los NOMBRA (los .toml de persona/, seccion [[decoys]]).
  *
  * Estaban declarados en la persona y no los servia nadie, asi que `stat` daba
  * ENOENT y el probe ni llegaba a abrirlos — el señuelo no podia ser tocado y
@@ -2367,7 +2367,7 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/sys/kernel",         "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     /* /sys/kernel · LO QUE SYSFS PUBLICA DE VERDAD, que NO es la identidad del
      * kernel.  Aqui habia tres archivos —osrelease, ostype, hostname— que no
-     * existen en ningun Linux: la identidad vive en `/proc/sys/kernel/*`, y
+     * existen en ningun Linux: la identidad vive bajo `/proc/sys/kernel/`, y
      * sysfs no la expone.  Un `ls /sys/kernel` devolvia un directorio con
      * exactamente tres archivos imposibles y ninguno de los ~35 reales.
      *
@@ -2388,7 +2388,7 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/sys/kernel/fscaps",        "1\n",       LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/sys/kernel/mm",            "",          LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/kernel/security",      "",          LX_S_IFDIR | 0555, LX_DT_DIR),
-    /* DMI · a real host exposes /sys/class/dmi/id/*; their absence is a sandbox
+    /* DMI · a real host exposes the files of /sys/class/dmi/id/; their absence is a sandbox
      * tell.  The values come from hw_identity.h (coherent with the dmesg DMI line above). */
     ENTRY("/sys/class",          "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/class/dmi",      "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
@@ -3611,7 +3611,7 @@ static int64_t op_read(void *backend, void *handle, void *buf,
 
     /* L8: canary access tracking.
      * When the active VFS is serving canary_entries (Tier 2) -- or the file is a DECOY the
-     * session's persona declares (persona/*.toml, [[decoys]]) -- and a caller state is
+     * session's persona declares (the .toml files of persona/, [[decoys]]) -- and a caller state is
      * registered, increment the per-sotBox canary_read_count and emit a [canary] operator log
      * and the SG_EV_CANARY_READ event.  Only log on the FIRST read chunk of each file
      * (cursor == 0) to avoid duplicate lines for large reads.
@@ -4349,7 +4349,7 @@ static const static_entry_t *ov_build(const static_entry_t *src, size_t n_src, s
     }
     /* 2 · el usuario: passwd, group y shadow (con un hash de la forma que usa la distro, que nadie puede invertir), y su hogar */
     if (g_ov.user[0] && strcmp(g_ov.user, "root") != 0) {
-        char line[384];
+        char line[2 * sizeof g_ov.user + sizeof g_ov.home + sizeof g_ov.shell + 64];   /* la linea mas larga cabe entera: en 384 no, y el corte se llevaba el salto de linea */
         snprintf(line, sizeof line, "%s:x:%u:%u:%s,,,:%s:%s\n", g_ov.user, g_ov.uid, g_ov.gid, g_ov.user,
                  g_ov.home[0] ? g_ov.home : "/home", g_ov.shell[0] ? g_ov.shell : "/bin/sh");
         const char *l1 = ov_strdup(line);

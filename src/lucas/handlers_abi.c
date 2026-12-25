@@ -772,7 +772,11 @@ int64_t lucas_sys_renameat2(lucas_state_t *st, uint64_t od, uint64_t old_v,
          * approximation, and the failure mode (a crash mid-swap leaving the
          * temp name) is visible rather than silent. */
         char tmp[LUCAS_PATH_MAX];
-        snprintf(tmp, sizeof(tmp), "%s.sotos-xchg", newp);
+        /* S-001 · The temporary name has to fit.  Cut short it is some other name, and at 255 bytes of path it is the new
+         * path itself: nothing is then set aside, and the three renames below cannot amount to a swap.  A path that leaves
+         * no room for the suffix is refused instead.  (Read, not run: no test here reaches renameat2.) */
+        int tk = snprintf(tmp, sizeof(tmp), "%s.sotos-xchg", newp);
+        if (tk < 0 || (size_t)tk >= sizeof(tmp)) return -(int64_t)LX_ENAMETOOLONG;
         int64_t r = lucas_rename_resolved(st, newp, tmp);
         if (r < 0) return r;
         r = lucas_rename_resolved(st, oldp, newp);

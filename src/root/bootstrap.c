@@ -91,7 +91,7 @@ int sotos_bootstrap(sotos_env_t *env)
         uint64_t large = (total - NSMALL * small) / (NRAM - NSMALL);
 
         for (unsigned i = 0; i < NRAM; i++) {
-            uint64_t pages = i < NSMALL ? small : large, slot;
+            uint64_t pages = (int)i < NSMALL ? small : large, slot;	/* NSMALL is 0 today: compared signed, so that a count of none is not a warning */
 
             if (sot_slots_alloc(&env->native.slots, &slot) != 0 || sot_obj(SOT_OBJ_UT_SPLIT, SOT_ROOT_UNTYPED_SLOT, pages, slot, 0) < 0) {
                 printf("[root] pool split %u failed\n", i);

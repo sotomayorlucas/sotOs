@@ -34,7 +34,7 @@
 #include <sot/types.h>
 #include <sot/cpio.h>
 #include <sotfs/binstore.h>    /* SP2-migración · binstore_lookup/read for busybox re-exec */
-/* GENERADO desde src/test/personas/*.manifest en tiempo de compilacion ·
+/* GENERADO desde los .manifest de src/test/personas/ en tiempo de compilacion ·
  * ver scripts/gen-persona-packages.sh y src/lucas/CMakeLists.txt. */
 #include <lucas/persona_packages.h>
 
@@ -561,8 +561,10 @@ static const void *resolve_path_inner(lucas_state_t *st, const char *path, unsig
          * Se reintenta UNA vez y solo si el nombre pelado no estaba: un
          * `foo` que existe nunca se desvia a `foo.bin`. */
         static char with_bin[80];
-        if (sz <= 0 && strlen(base) + 4 < sizeof(with_bin)) {
-            snprintf(with_bin, sizeof(with_bin), "%s.bin", base);
+        size_t bl = strlen(base);
+        if (sz <= 0 && bl + 4 < sizeof(with_bin)) {
+            memcpy(with_bin, base, bl);
+            memcpy(with_bin + bl, ".bin", 5);
             sz = binstore_lookup(with_bin, &off);
             if (sz > 0) base = with_bin;
         }
@@ -1112,15 +1114,14 @@ static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
             lucas_console_emit_kstr(st, nf);
             return;
         }
-        char ver[96] = {0}, rel[96] = {0}, arch[32] = {0};
+        char tmp[160];                               /* las tres partes se nombran donde estan: copiadas a bufers mas chicos se podian cortar */
+        const char *ver = tmp, *rel = "", *arch = "";
         {
-            char tmp[160];
             snprintf(tmp, sizeof(tmp), "%s", vra);
             char *dot = strrchr(tmp, '.');
-            if (dot) { snprintf(arch, sizeof(arch), "%s", dot + 1); *dot = 0; }
+            if (dot) { arch = dot + 1; *dot = 0; }
             char *dash = strchr(tmp, '-');
-            if (dash) { *dash = 0; snprintf(rel, sizeof(rel), "%s", dash + 1); }
-            snprintf(ver, sizeof(ver), "%s", tmp);
+            if (dash) { *dash = 0; rel = dash + 1; }
         }
         lucas_persona_t pq;
         extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
@@ -1894,12 +1895,15 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                         const char *c_argv[] = { "sh", "-c", rc_buf, NULL };
                         return sotbox_execve(st, "/bin/sh", c_argv, envp);
                     }
+                    /* dos escrituras, y cada una cabe: en una sola, un nombre de maquina largo cortaba el saludo */
                     snprintf(line, sizeof line,
-                             "Warning: Permanently added '%s' (ED25519) to the list of known hosts.\n"
+                             "Warning: Permanently added '%s' (ED25519) to the list of known hosts.\n", host);
+                    lucas_console_emit_kstr(st, line);
+                    snprintf(line, sizeof line,
                              "Linux %s %s %s\n\n"
                              "The programs included with this system are free software.\n"
                              "Last login: Fri Sep 26 18:22:41 2025 from 10.0.4.9\n",
-                             host, dst->host, dst->kernel_release, dst->os_name);
+                             dst->host, dst->kernel_release, dst->os_name);
                     lucas_console_emit_kstr(st, line);
 
                     /* Un login: el entorno y el directorio son los del usuario

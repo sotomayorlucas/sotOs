@@ -27,7 +27,7 @@ DIR="$ROOT/src/test/personas"
 
 {
 echo "/* GENERADO por scripts/gen-persona-packages.sh · no editar a mano."
-echo " * Fuente: src/test/personas/*.manifest (los escribe tools/persona-import.sh). */"
+echo " * Fuente: los .manifest de src/test/personas/ (los escribe tools/persona-import.sh). */"
 echo "#pragma once"
 echo
 ids=()

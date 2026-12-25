@@ -35,6 +35,9 @@ add_custom_command(
             "-Wl,-soname,linux-vdso.so.1"
             -Wl,-Bsymbolic
             -Wl,--no-warn-rwx-segments
+            # vdso.lds discards .note.gnu.build-id, and the compiler driver asks for one by default: the linker said so on every build.
+            # Not asking is the same file (compared byte for byte) without the warning.
+            -Wl,--build-id=none
             -o "${VDSO_OUT}"
             "${VDSO_SRC}"
     DEPENDS "${VDSO_SRC}" "${VDSO_LDS}"

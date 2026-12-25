@@ -12,7 +12,7 @@
 #include <lucas/gt.h>
 #include <stdio.h>
 #include <persona/persona.h>        /* los hechos declarativos */
-#include <lucas/persona_blobs.h>     /* GENERADO · persona/*.toml embebidas */
+#include <lucas/persona_blobs.h>     /* GENERADO · los .toml de persona/, embebidos */
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
@@ -966,9 +966,8 @@ orch_serve_sotctl_stream(sot_cap_t ep, int content_op, uint32_t arg)
     const long PRE_HELLO_CAP = 400000;
     const long STREAM_CAP    = 3000000;
     for (;;) {
-        sot_word_t badge = 0;
         sot_msg_nbrecv(ep, &_m);
-        badge = (sot_word_t)_m.badge; _len_mi = _m.len;
+        _len_mi = _m.len;
         if (_len_mi == 0) {   /* no Call pending → pump + retry */
             (void)sotnet_poll();
             if ((idle & 0x3FF) == 0) tcp_timer_tick();
@@ -1721,7 +1720,7 @@ static void orch_handle_dave_list(void)
     sot_msg_t _m = {0};
     static char names[SOTFS_BINSTORE_MAX_ENTRIES][SOTFS_BINSTORE_NAME_BYTES];
     long n = binstore_list_names(names, SOTFS_BINSTORE_MAX_ENTRIES);
-    if (n < 0) { char err[48];
+    if (n < 0) { char err[80];
                  snprintf(err, sizeof(err), "[dave] list · binstore no disponible (rc=%ld)\n", n);
                  op_echo(err);
                  sot_msg_init(&_m, 0);
@@ -1746,7 +1745,7 @@ static void orch_handle_linux_bins(void)
     sot_msg_t _m = {0};
     static char names[SOTFS_BINSTORE_MAX_ENTRIES][SOTFS_BINSTORE_NAME_BYTES];
     long n = binstore_list_names(names, SOTFS_BINSTORE_MAX_ENTRIES);
-    if (n < 0) { char err[48];
+    if (n < 0) { char err[80];
                  snprintf(err, sizeof(err), "[linux-bins] binstore no disponible (rc=%ld)\n", n);
                  op_echo(err);
                  sot_msg_init(&_m, 0);
@@ -2763,7 +2762,7 @@ static void orch_persona_from_fwcfg(void)
     extern void lucas_static_overlay_install(uint8_t, const char *, const char *, const char *, uint32_t, uint32_t,
                                              const char *, const char *, const void *, uint32_t);
     extern void dave_box_session_mask_set(uint32_t m);
-    static char why[160];
+    static char why[4 * PERSONA_STR_MAX + 96];   /* el estado mas largo cabe entero: nombre, usuario y maquina son de hasta 95 bytes cada uno */
 
     char pol[24];
     int pl = fwcfg_read_file("opt/sotos/dave_policy", pol, sizeof pol);
@@ -6475,9 +6474,7 @@ int main(int argc, char *argv[]) {
                              * JSON; the Reply above already returned to the shell so
                              * there is no reply-cap conflict with this Recv. */
                             if (rc == 0 && bench_done_ep != 0) {
-                                sot_word_t done_badge;
                                 sot_msg_recv(bench_done_ep, &_m);
-                                done_badge = (sot_word_t)_m.badge;
                                 printf("[orch] bench '%s' · isolated run complete\n", binname);
                             }
                         } else if (shell_op == ORCH_OP_DNS_LIST) {

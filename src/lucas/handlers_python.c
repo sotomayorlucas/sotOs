@@ -548,6 +548,7 @@ int64_t lucas_sys_fstatfs(lucas_state_t *st,
                            uint64_t fd, uint64_t buf_vaddr,
                            uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
+    (void)_2; (void)_3; (void)_4; (void)_5;
     /* The fd was dropped on the floor, so fstatfs(-1) described a filesystem.
      * A descriptor that was never opened has no filesystem to describe.
      * (gVisor: FstatfsTest.CannotStatBadFd.) */

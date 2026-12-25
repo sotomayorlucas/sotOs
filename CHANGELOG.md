@@ -125,6 +125,16 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotOs builds without compiler warnings of its own, and two of the warnings were defects (S-001).** Recompiling the 317 units of
+  the tree gave 35 warnings; `just build` now gives the two deliberate `#warning`s about committed defaults and nothing else.
+  `sotfs_free_inode` cleared its slot outside the guard that checks the id (a line had been added between an unbraced `if` and its
+  statement): an id that names no inode zeroed 72 bytes in front of the graph. No caller passes one today; the new
+  `just test-sotfs-free-inode-unit` and its mutant keep it that way. `renameat2(RENAME_EXCHANGE)` cut its temporary name with a
+  path of 245 bytes or more, and at 255 the temporary was the new path itself; such a path is now refused with `ENAMETOOLONG`
+  (read, not run: no test reaches `renameat2`). Of the other twelve truncation warnings, six buffers that could really be cut
+  were sized for their worst case (a seeded document's path, the persona's `/etc/passwd` line, `/proc/sys/kernel/hostname` for a
+  name over 24 bytes, two error lines, the designed persona's state); the rest were restated so that nothing can be cut. No
+  warning was silenced with a pragma.
 - **sotHyper · a stage that judges a time says SKIP, not FAIL, when the host was busy with other work.** What the VM module hides
   is what an exit costs while the core runs as it did when the module took its minimums; with other work on the host the same exit
   costs more ticks, and three Linux-guest stages failed for it (a traced instruction: 1427..2577 ticks on a quiet host, 3097..10668

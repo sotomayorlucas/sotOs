@@ -1115,7 +1115,7 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-ahci-unit test-vmm-acpi-unit test-vmm-smbios-unit test-dave-smbios test-vmm-hpet-unit test-vmm-pic-pit test-vmm-pit2-unit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
+    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-ahci-unit test-vmm-acpi-unit test-vmm-smbios-unit test-dave-smbios test-vmm-hpet-unit test-vmm-pic-pit test-vmm-pit2-unit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit test-sotfs-free-inode-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
@@ -1211,6 +1211,18 @@ test-path-matcher-unit:
     cc -std=c11 -Wall -Wextra -I include src/lucas/path_matcher.c \
        src/test/path_matcher_host/test_path_matcher.c -o /tmp/test_path_matcher
     /tmp/test_path_matcher
+
+# sotFS · liberar un inodo que no existe no toca nada (S-001: la limpieza se había salido de su guarda y ponía a cero 72 bytes delante del grafo). Un mutante.
+test-sotfs-free-inode-unit:
+    cc -std=c11 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -I include src/sotfs/graph.c src/sotfs/graph_curvature.c \
+       src/sotfs/blkdev.c src/sotos/string.c src/sotfs/op_log.c \
+       src/test/sotfs_free_inode_host/test_free_inode.c -o /tmp/test_sotfs_free_inode
+    /tmp/test_sotfs_free_inode
+    @cc -std=c11 -DMUT_SOTFS_FREE_INODE_UNGUARDED -I include src/sotfs/graph.c src/sotfs/graph_curvature.c \
+       src/sotfs/blkdev.c src/sotos/string.c src/sotfs/op_log.c \
+       src/test/sotfs_free_inode_host/test_free_inode.c -o /tmp/test_sotfs_free_inode_mut 2>/dev/null
+    @if /tmp/test_sotfs_free_inode_mut >/dev/null 2>&1; then echo "[sotfs-free-inode] FAIL · el mutante MUT_SOTFS_FREE_INODE_UNGUARDED no fue detectado"; exit 1; fi
+    @echo "[sotfs-free-inode] mutante MUT_SOTFS_FREE_INODE_UNGUARDED detectado"
 
 test-curvature-unit:
     cc -std=c11 -Wall -Wextra -I include src/sotfs/graph.c src/sotfs/graph_curvature.c \

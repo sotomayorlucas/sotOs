@@ -168,8 +168,9 @@ int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
          * deja anotado para el proximo spawn — mismo idiom que el envp. */
         if (!osid) osid = lucas_spawn_persona_next();
         if (osid && osid[0]) {
-            snprintf(pbase, sizeof pbase, "%s-%s", osid, base);
-            long ps = binstore_lookup(pbase, &ld_off);
+            int pk = snprintf(pbase, sizeof pbase, "%s-%s", osid, base);
+            /* un nombre que no cabe no esta en el almacen (sus nombres son de menos de 64 bytes): no se busca su mitad */
+            long ps = (pk > 0 && (size_t)pk < sizeof pbase) ? binstore_lookup(pbase, &ld_off) : -1;
             if (ps > 0) {
                 use = pbase; ld_size = ps;
                 printf("[lucas] interp de la persona '%s' → '%s'\n", osid, pbase);

@@ -1108,7 +1108,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-001 · Avisos del compilador en `src/orch` y `src/lucas`
 - área: sotos
-- estado: todo
+- estado: done
 - riesgo: bajo
 - evidencia: `just build` da 32 avisos. Propios del árbol: `/*` dentro de comentario
   (`backends_static.c` ×5, `sotbox_table.c`, `execve.c`, `orch/main.c`), variables asignadas
@@ -1119,6 +1119,41 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   comprueba el retorno; no se silencian con un pragma.
 - hecho cuando: `just build` sin avisos fuera de `external/` y del `#warning` de persona;
   `just test` pasa; `just demo-ssh` PASS.
+- medido el 2026-12-25, antes de tocar nada: recompilando las 317 unidades propias con sus
+  órdenes de la construcción, 35 avisos (no 32) más los dos `#warning` deliberados. Los que la
+  evidencia no nombraba: 14 de truncado y no 5 (`execve.c` ×4, `backends_static.c`,
+  `backends_proc.c`, `handlers_abi.c`, `lucas_l1.c`, `dave_box.c`), sangría engañosa en
+  `src/sotfs/graph.c` y `dave/nt/peb.c`, una macro definida dos veces, cuatro parámetros sin
+  uso, `badge` también en `sotinit/main.c`, un puntero a `main` convertido a otro tipo en
+  `src/root/start.c`, una comparación siempre falsa en `src/root/bootstrap.c`, el comentario
+  de la cabecera generada `persona_packages.h` y un aviso del enlazador en el vDSO.
+- hecho el 2026-12-25: `just build` con todas las fuentes propias recompiladas (378 pasos, 311
+  compilaciones de C) da solo los dos `#warning` deliberados: el de `persona_identity.h` y el
+  de `ssh_weakcreds.h`, que es de la misma familia y la evidencia no nombraba. `just test`
+  77/77 (una receta nueva). `just demo-ssh` PASS.
+- dos avisos eran defectos:
+  - `sotfs_free_inode` (`src/sotfs/graph.c`): la limpieza de la ranura había quedado fuera de
+    su guarda desde 6a5773fa (una línea metida entre un `if` sin llaves y su sentencia). Con
+    un id que no nombra ningún inodo ponía a cero 72 bytes delante de la tabla, que es lo
+    primero del grafo. Ninguno de los cinco llamadores de hoy pasa un id así (leído, no
+    medido). Prueba nueva `just test-sotfs-free-inode-unit` con su mutante
+    (`MUT_SOTFS_FREE_INODE_UNGUARDED`: 72 bytes escritos delante del grafo con cada uno de
+    los cinco ids malos).
+  - `renameat2(RENAME_EXCHANGE)` (`src/lucas/handlers_abi.c`): el nombre temporal
+    `<nuevo>.sotos-xchg` se cortaba con un camino de 245 bytes o más, y con 255 quedaba igual
+    al camino nuevo. Ahora un camino que no deja sitio al sufijo se rechaza con
+    `ENAMETOOLONG`. Leído, no corrido: ninguna prueba llega a `renameat2`.
+- los otros doce de truncado, uno por uno: en seis el corte podía ocurrir y se agrandó el
+  búfer a su peor caso (el documento sembrado de daVE, la línea de `/etc/passwd` de la
+  persona, `/proc/sys/kernel/hostname` con un nombre de más de 24 bytes, dos líneas de error
+  con un código de tres cifras, el estado de la persona diseñada); en `rpm -qi` las tres
+  partes de la versión se nombran donde están en vez de copiarse a búferes más chicos; el
+  saludo de `ssh` sale en dos escrituras que caben; en el intérprete de la persona se
+  comprueba el retorno y un nombre que no cabe no se busca; y en `<nombre>.bin` el largo ya
+  estaba comprobado y se copia con ese largo. Ninguno se silenció con un pragma.
+- lo que no se comprobó: ninguno de los cortes se provocó en la imagen (haría falta una
+  persona con campos de 60 a 95 bytes); la salida de siempre es la que `just demo-ssh` mira.
+  `vdso.so` es el mismo archivo byte a byte con y sin el aviso del enlazador.
 
 ### S-002 · procd guarda una ranura donde va un pid
 - área: sotos
@@ -1244,6 +1279,20 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   (`flota-memoria-archivo-ignorado`, `flota-meminfo-sin-inyectar`).
 - lo que sigue leyendo la máquina: lo que una VM ya ocupó (el RSS del QEMU de mentira, unos
   MiB contra una holgura de 136).
+
+### S-012 · un nombre de máquina de más de 64 bytes desborda el campo de `uname`
+- área: sotos
+- estado: proposed
+- riesgo: bajo
+- evidencia: visto al cerrar S-001. `persona/persona.c` acepta un `hostname` de hasta 95
+  bytes y `persona_validate` (`persona/invariants.c`) solo comprueba que no esté vacío;
+  `src/lucas/handlers_proc.c` lo copia con `strcpy` a `utsname.nodename`, que es de 65. Las
+  personas del árbol tienen nombres cortos y la persona diseñada por fw_cfg se rechaza con
+  más de 23 caracteres: hace falta un `.toml` nuevo con un nombre largo para llegar. Leído,
+  no provocado.
+- hecho cuando: `persona_validate` rechaza un nombre de máquina de más de 64 bytes (el
+  límite de Linux) con un veredicto propio, hay un caso en la prueba de host de la persona y
+  su mutante, y `uname` no usa `strcpy` para ese campo.
 
 ### S-009 · B3 del diseño: liberar al arrancar los bloques de nadie
 - área: sotos

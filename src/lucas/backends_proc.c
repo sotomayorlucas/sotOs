@@ -1107,7 +1107,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
 
             int rc = alloc_handle(1, &h);
             if (rc) return rc;
-            char hnbuf[LUCAS_PERSONA_HOST_MAX + 2];
+            char hnbuf[PERSONA_STR_MAX + 2];   /* cabe el nombre de la persona declarativa (96) y el de la sesion (24): con 26 uno de mas de 24 bytes salia cortado y sin salto de linea */
             const char *hn = (sth && sth->tier == 2) ? "prod-db-01\n" : "alpine-host\n";
             lucas_persona_t phn;
             const Persona *pag = persona_active();
