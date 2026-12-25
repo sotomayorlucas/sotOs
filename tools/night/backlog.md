@@ -1270,13 +1270,33 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 ### S-004 · Campaña M-FULL de arranques independientes
 - área: sotos
 - tipo: campaña
-- estado: todo
+- estado: done
 - riesgo: bajo
 - objetivo: `python3 tools/full-boot-campaign.py --boots 12 --out "$NIGHT_OUT/S-004"` sobre
   una imagen recién construida en el árbol del turno (leer antes su `--help`: la batería
   completa puede requerir `just build-full`).
 - hecho cuando: el informe da cuántos arranques pasaron, fallaron o no se pudieron evaluar y
   qué dijo el canal enmarcado de cada uno. No cierra M-FULL: aporta una noche de evidencia.
+- corrida el 2026-12-25 por la tarde (no de noche), sobre la imagen 854a5790 recién
+  construida con el árbol limpio, perfil FULL; evidencia en
+  `build/night/2026-12-24-manual/S-004/` (un renglón por intento en `campaign.log`, que la
+  consola web lee como una corrida; la carga del anfitrión cada 10 s en `carga.txt`).
+- resultado, doce intentos: **11 pasaron, 0 fallaron, 1 no se pudo evaluar**.
+  - los 11 evaluados: las dos fixtures (`ransomware-demo`, `udp-send`) arrancaron, ninguna
+    cadena de fallo en el serial (ABSENT las cinco que se buscan), canal enmarcado
+    INTACT con 4431 registros en cada uno, y el canal reproduce el serial crudo, que tenía
+    2 o 3 líneas rotas por intento. De 34 a 51 s cada uno.
+  - el intento 12 no arrancó: `BLOCKED: another QEMU is running` (un QEMU de otro trabajo de
+    la máquina estaba vivo en ese instante; no se paró). No dice nada de la imagen.
+- el anfitrión no estaba tranquilo: entre 4 y 19 CPU ocupadas de 22 durante los intentos
+  (trabajo ajeno más el QEMU propio); los tres primeros, con 16 a 19, tardaron 50 s y los
+  demás unos 35. Pasaron igual.
+- aparte, para tener un duodécimo arranque evaluado: `S-004-suplemento/`, un intento con la
+  máquina casi quieta: pasó, canal INTACT con 4429 registros, 31 s. Y
+  `S-004-suplemento-bloqueado/`, un intento que lancé con dos QEMU ajenos vivos por un
+  descuido en mi espera: bloqueado, sin evaluar.
+- lo que esto no dice: doce arranques no acotan un fallo de uno en doce (con 12 de 12
+  buenos, un fallo de 1 en 12 se habría escapado una vez de cada tres). M-FULL sigue abierto.
 
 ### S-005 · Liberación de sesión de sotFS como unidad en el WAL
 - área: sotos
