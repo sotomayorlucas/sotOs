@@ -309,7 +309,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-019 · una etapa de «módulo de arranque hostil» falla de vez en cuando con exit 35
 - área: kernel
-- estado: todo
+- estado: done
 - riesgo: desconocido (un pánico del kernel base bajo TCG, sin el módulo de VM)
 - aceptado: por Lucas el 2026-12-25
 - evidencia: 2026-12-20, `just test-sotkernel-boot`: `hostile boot module 'no_load'` y, otra
@@ -318,6 +318,18 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   desde ese día `expect` lo imprime al fallar.
 - hecho cuando: se conoce el `PANIC` (la próxima vez que falle queda en el registro) y hay
   una causa, o una prueba que lo reproduce.
+- reproducido el 2026-12-25, al hacer K-005: la misma línea de QEMU de la etapa
+  (`-kernel … -initrd <módulo> -cpu max`, TCG) con QEMU fijado a un núcleo y bucles ocupados
+  en ese núcleo. Kernel de antes: con un bucle, 11 arranques de 20 acaban en 35; con dos, 20
+  de 20 con `truncated` y 20 de 20 con `no_load`. Los 51 con el mismo mensaje:
+  `PANIC: kassert failed: pc < pa (arch/x86_64/test_sched.c:84)`. El pánico es del autotest
+  del planificador, que corre antes de que el kernel mire el módulo: no tiene que ver con el
+  módulo hostil, y esas dos etapas solo eran las que estaban arrancando cuando tocó.
+- arreglado por K-005 (`b7f8a5bc`). Kernel nuevo, seis bucles en el núcleo de QEMU: 50
+  arranques de 50 con `truncated` y 50 de 50 con `no_load` salen con 33.
+- lo que no se sabe: que los dos fallos del 2026-12-20 fueran este pánico. Su mensaje no se
+  guardó. Lo que hay es que este pánico da ese mismo síntoma en esas etapas con muy poca
+  carga ajena, y que en 160 arranques con contención no apareció ningún otro.
 
 ### H-020 · el PIT del monitor: la lectura del contador y un plazo vencido
 - área: sothyper
