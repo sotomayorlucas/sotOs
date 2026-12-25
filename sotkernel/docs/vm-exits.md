@@ -31,7 +31,7 @@ Cómo leer la última columna:
 | CPUID, HLT, toda la E/S, MSR por mapa | sí (`vmx_vm.c:134`; CPUID sale siempre) | sí (`svm_vm.c:127`) |
 | MSR sin salida | SYSENTER, STAR/LSTAR/CSTAR/SFMASK, bases de FS/GS, KernelGSBase, PAT **y EFER** (`vmx_vm.c:99`) | los mismos **menos EFER** (`svm_vm.c:102`) |
 | Excepciones | ninguna; `#BP` si la corrida lo pide (`vmx_vm.c:435`) | igual (`svm_vm.c:364`) |
-| MONITOR, MWAIT | **no** se piden: `proc_base` no lleva los bits 10 ni 29 (`vmx_vm.c:134`) | sí (`svm_vm.c:129`) |
+| MONITOR, MWAIT | sí: `proc_base` lleva los bits 10 y 29 (`MONITOR_EXITS`, `vmx_vm.c`) | sí (`svm_vm.c:129`) |
 | WBINVD | **no** se pide (control secundario: solo EPT e invitado sin restricciones, `vmx_vm.c:136`) | sí, `I2_WBINVD` (`svm_vm.c:128`) |
 | RDTSC | solo justo después de una salida por CPUID (`vmx_vm.c:518`) | nunca |
 | Escrituras en CR4 | las que tocan VMXE (`vmx_vm.c:173`) | ninguna |
@@ -52,7 +52,7 @@ Cómo leer la última columna:
 | HLT | avanza y devuelve (`vmx_vm.c:693`) | igual (`svm_vm.c:525`) | `SOT_VMEXIT_HLT`, `rip` ya pasado | igual |
 | INVD, WBINVD | INVD sale (motivo 13) y el kernel hace `wbinvd` (`vmx_vm.c:697`); WBINVD corre en el invitado: el `case 54` no se alcanza, la salida no se pide | las dos salen y el kernel hace `wbinvd` (`svm_vm.c:529`) | nada (`exits_cpu`) | el efecto es el mismo; el `case` muerto, **sin explicar** · H-025 |
 | Instrucciones de la extensión | VMCALL y las de VMX, motivos 18 a 27 → `#UD` (`vmx_vm.c:704`). **INVEPT (50) e INVVPID (53) no están**: caen en `default` | VMRUN, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI, SKINIT → `#UD` (`svm_vm.c:535`). INVLPGA no se intercepta: corre | nada; con INVEPT o INVVPID en Intel, `SOT_VMEXIT_ERROR` | las listadas, **igual**; INVEPT/INVVPID, **sin explicar** · H-023; INVLPGA · H-024 |
-| MONITOR, MWAIT | hay `case 36` y `case 39` → `#UD` (`vmx_vm.c:705`), pero la salida no se pide: **corren en el invitado**, aunque CPUID dice que no existen (`vm_cpu.c:50`) | salen → `#UD` (`svm_vm.c:536`) | nada | **sin explicar** · H-022 |
+| MONITOR, MWAIT | salen (motivos 36 y 39) → `#UD` (`vmx_vm.c`) | salen → `#UD` (`svm_vm.c:536`) | nada | iguales desde H-022; en Intel lo comprueba la etapa del invitado de anillo 0 (`guest/ring0.S`), con el mutante `MUT_VMX_NO_MONITOR_EXIT` |
 | XSETBV | motivo 55 → `#UD` (`vmx_vm.c:705`) | `SVM_EXIT_XSETBV` → `#UD` (`svm_vm.c:536`) | nada | igual |
 | RDTSCP | sin el control que lo habilita, el procesador da `#UD`, como dice CPUID (`vm_cpu.c:83`) | no se intercepta: **corre**, aunque CPUID dice que no existe | nada | **sin explicar** · H-024 |
 | E/S por puerto (IN, OUT) | motivo 30 (`vmx_vm.c:709`); la longitud sale del VMCS | `SVM_EXIT_IOIO` (`svm_vm.c:540`); la longitud, de `EXITINFO2 − rip` | `SOT_VMEXIT_IO`: `io_port`, `io_size`, `io_in`, `io_value`, y el estado para decodificar | igual |
@@ -91,7 +91,7 @@ agrupadas por lo que habría que hacer:
 |---|---|---|
 | H-015 (ya estaba) | el reloj del invitado tras CPUID: ancla en Intel, resta en AMD | solo Intel |
 | H-021 | un NMI del host entra al invitado en Intel | sí, anidado |
-| H-022 | MONITOR y MWAIT corren en el invitado en Intel | sí, anidado |
+| H-022 | MONITOR y MWAIT corrían en el invitado en Intel | **hecho** (2026-12-24), anidado |
 | H-023 | INVEPT, INVVPID, CR4.VMXE y el cambio de tarea acaban al invitado en Intel | sí, anidado |
 | H-024 | RDTSCP, INVLPGA y OUTS con prefijo en AMD | no: hace falta la máquina (H-007) |
 | H-025 | menores sin efecto en el invitado hoy: `case 54` muerto, plazo sin temporizador, `qual` de error, VMX en otra CPU | en parte |

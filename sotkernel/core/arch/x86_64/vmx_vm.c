@@ -131,7 +131,12 @@ vm_up(void)
 		vm.pt_shift = (uint32_t)rdmsr(0x485) & 0x1F;
 		vmwrite(F_PIN, ctl(0x48D, 0x481, (1u << 0) | (vm.pt ? 1u << 6 : 0)));		/* external-interrupt exiting, the timer */
 	}
-	vm.proc_base = ctl(0x48E, 0x482, (1u << 3) | (1u << 7) | (1u << 21) | (1u << 24) | (1u << 28) | (1u << 31));	/* TSC offset, HLT, TPR shadow (CR8 without exits), all I/O, MSR bitmap, secondary */
+#ifdef MUT_VMX_NO_MONITOR_EXIT
+#define MONITOR_EXITS	0
+#else
+#define MONITOR_EXITS	((1u << 10) | (1u << 29))	/* MWAIT, MONITOR: CPUID says they are not there, so they must not run (the exits inject #UD) */
+#endif
+	vm.proc_base = ctl(0x48E, 0x482, (1u << 3) | (1u << 7) | (1u << 21) | (1u << 24) | (1u << 28) | (1u << 31) | MONITOR_EXITS);	/* TSC offset, HLT, TPR shadow (CR8 without exits), all I/O, MSR bitmap, secondary */
 	vmwrite(F_PROC, vm.proc_base);
 	vmwrite(F_PROC2, ctl(0x48B, 0x48B, (1u << 1) | (1u << 7)));				/* EPT, unrestricted guest */
 	vmwrite(F_EXIT_CTL, ctl(0x48F, 0x483, (1u << 9) | (1u << 20) | (1u << 21)));	/* 64-bit host, save and load EFER */

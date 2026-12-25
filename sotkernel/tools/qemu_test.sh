@@ -162,6 +162,22 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
     else
         echo "FAIL · broken VMX root (MUT_VMX_NO_TSC): not caught (hidden: ${hid:-?})"; fail=1
     fi
+    # ---- a guest that is only ring 0 (guest/ring0.S) on the VM object the monitor drives: what CPUID says is not there must not run.
+    # MONITOR and MWAIT fault in ring 3 before the hypervisor is ever asked, so a Linux process cannot ask this.  The mutant's "ran" is
+    # KVM underneath running an L2 MONITOR that nobody intercepts as a no-op; on a real machine that MWAIT would idle the processor.
+    { bash build_ring0.sh /tmp/sotk-ring0.bin && BIOS=/tmp/sotk-ring0.bin RAM_MIB=16 bash build_vmm.sh - /tmp/sotk-vmm-r0.elf; } >/dev/null || fail=1
+    ring0_boot() { boot "$1" -initrd /tmp/sotk-vmm-r0.elf -enable-kvm -cpu host -smp 1 -m 1024; }
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0.elf >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmk0.elf); RC=$?
+    expect "VMX module: a ring-0 guest gets #UD for MONITOR and MWAIT, which CPUID says are not there" 33 "$out" \
+        "ring0: MONITOR -> #UD" "ring0: MWAIT -> #UD" "ring0: done" "vmm: the guest asked for a reset: done"
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DMUT_VMX_NO_MONITOR_EXIT >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmk0m.elf)
+    if echo "$out" | grep -qa "ring0: MONITOR -> ran" && echo "$out" | grep -qa "ring0: MWAIT -> ran"; then
+        echo "OK   · broken VMX module (MUT_VMX_NO_MONITOR_EXIT): MONITOR and MWAIT run in the guest: caught"
+    else
+        echo "FAIL · broken VMX module (MUT_VMX_NO_MONITOR_EXIT): not caught"; fail=1
+    fi
     # ---- a real Linux on the VMX module: the VMM (root/vmm_main.c) boots a bzImage with the 64-bit boot protocol and serves its devices.  The
     # kernel image is not in the repository: LINUX_BZIMAGE=<path to a bzImage> (e.g. Alpine's vmlinuz-virt) turns this stage on.
     if [ -n "${LINUX_BZIMAGE:-}" ] && [ -r "$LINUX_BZIMAGE" ]; then

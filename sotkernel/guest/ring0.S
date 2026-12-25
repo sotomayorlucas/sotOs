@@ -1,0 +1,221 @@
+/* ring0.S -- a guest that is nothing but ring 0: 4 KiB of "firmware" the monitor starts at the reset vector (BIOS=<this> build_vmm.sh -).
+ *
+ * A Linux process cannot ask what this asks: the instructions here fault in ring 3 before the hypervisor is ever consulted.  It goes
+ * to 32-bit protected mode with its own IDT, runs each instruction with a handler that records the vector, and says what happened on
+ * the firmware debug port (0x402), which the monitor prints as a line.  What a processor WITHOUT the feature does is the reference:
+ * #UD for an instruction CPUID says is not there, #GP for a reserved control-register bit.
+ *
+ *   ring0: <instruction> -> #UD | #GP | ran | vector <n>
+ *
+ * With -DWAIT_NMI it then waits a few seconds for a non-maskable interrupt and says whether one reached it.  It ends with a reset
+ * through port 0xCF9, which the monitor takes as the guest's end.
+ *
+ * Linked at 0xFF000 (ring0.ld, which also gives the two addresses real mode needs as offsets in segment F000): the monitor copies a small image under 1 MiB (as a chipset shadows a BIOS) and maps it under 4 GiB, where the
+ * processor starts.  tools/build_ring0.sh builds it.
+ */
+#define VARS		0x6000			/* got (the vector taken, or 0), resume (where the handler returns to) */
+#define GOT		(VARS + 0)
+#define RESUME		(VARS + 4)
+#define IDT		0x5000
+#define STACK		0x7000
+
+	.section .text, "ax"
+	.code32
+	.globl	_start, start16, gdt_ptr
+_start:
+start32:
+	mov	$0x10, %eax
+	mov	%eax, %ds
+	mov	%eax, %es
+	mov	%eax, %ss
+	mov	$STACK, %esp
+
+	/* an IDT of 32 interrupt gates, all to `stray`, then the three that matter */
+	mov	$IDT, %edi
+	mov	$32, %ecx
+1:	mov	$stray, %eax
+	call	gate
+	add	$8, %edi
+	dec	%ecx
+	jnz	1b
+	mov	$IDT + 2 * 8, %edi
+	mov	$on_nmi, %eax
+	call	gate
+	mov	$IDT + 6 * 8, %edi
+	mov	$on_ud, %eax
+	call	gate
+	mov	$IDT + 13 * 8, %edi
+	mov	$on_gp, %eax
+	call	gate
+	lidt	idt_ptr
+
+	mov	$s_hello, %esi
+	call	puts
+
+#define TRY(name, after)		\
+	mov	$name, %esi;		\
+	call	puts;			\
+	movl	$0, GOT;		\
+	movl	$after, RESUME
+
+#ifndef NO_MONITOR
+	/* MONITOR and MWAIT: CPUID.1:ECX bit 3 is hidden, so a processor without them: #UD */
+	TRY(s_monitor, 2f)
+	mov	$VARS, %eax
+	xor	%ecx, %ecx
+	xor	%edx, %edx
+	.byte	0x0F, 0x01, 0xC8		/* monitor */
+2:	call	verdict
+	TRY(s_mwait, 2f)
+	xor	%eax, %eax
+	xor	%ecx, %ecx
+	.byte	0x0F, 0x01, 0xC9		/* mwait */
+2:	call	verdict
+#endif
+
+#ifdef WITH_VMX_INSNS
+	/* INVEPT and INVVPID: VMX is hidden, so: #UD */
+	TRY(s_invept, 2f)
+	mov	$VARS + 16, %eax
+	xor	%ecx, %ecx
+	.byte	0x66, 0x0F, 0x38, 0x80, 0x08	/* invept (%eax), %ecx */
+2:	call	verdict
+	TRY(s_invvpid, 2f)
+	mov	$VARS + 16, %eax
+	xor	%ecx, %ecx
+	.byte	0x66, 0x0F, 0x38, 0x81, 0x08	/* invvpid (%eax), %ecx */
+2:	call	verdict
+	/* CR4.VMXE: a reserved bit on a processor without VMX, so: #GP, and the bit stays clear */
+	TRY(s_cr4, 2f)
+	mov	%cr4, %eax
+	or	$0x2000, %eax
+	mov	%eax, %cr4
+2:	call	verdict
+	mov	%cr4, %eax
+	test	$0x2000, %eax
+	mov	$s_cr4_clear, %esi
+	jz	3f
+	mov	$s_cr4_set, %esi
+3:	call	puts
+#endif
+
+#ifdef WAIT_NMI
+	/* a few seconds in which somebody outside sends an NMI: on_nmi says so if it gets here */
+	mov	$s_wait, %esi
+	call	puts
+	rdtsc
+	mov	%edx, %ebx			/* the high half moves once every 2^32 ticks: a second or so */
+4:	pause
+	rdtsc
+	sub	%ebx, %edx
+	cmp	$WAIT_NMI, %edx
+	jb	4b
+	mov	$s_no_nmi, %esi
+	call	puts
+#endif
+
+	mov	$s_done, %esi
+	call	puts
+reset:
+	mov	$0xCF9, %edx
+	mov	$6, %al
+	out	%al, %dx
+5:	hlt
+	jmp	5b
+
+/* what the instruction just tried did: the vector its handler recorded, or nothing */
+verdict:
+	mov	GOT, %eax
+	mov	$s_ran, %esi
+	test	%eax, %eax
+	jz	6f
+	mov	$s_ud, %esi
+	cmp	$6, %eax
+	je	6f
+	mov	$s_gp, %esi
+	cmp	$13, %eax
+	je	6f
+	mov	$s_other, %esi
+6:	jmp	puts
+
+/* an interrupt gate at (%edi) to the handler in %eax */
+gate:
+	mov	%ax, (%edi)
+	movw	$8, 2(%edi)
+	movw	$0x8E00, 4(%edi)
+	shr	$16, %eax
+	mov	%ax, 6(%edi)
+	ret
+
+puts:
+	mov	$0x402, %edx
+7:	lodsb
+	test	%al, %al
+	jz	8f
+	out	%al, %dx
+	jmp	7b
+8:	ret
+
+on_ud:
+	movl	$6, GOT
+	jmp	9f
+on_gp:
+	movl	$13, GOT
+	add	$4, %esp			/* its error code */
+9:	mov	RESUME, %eax
+	mov	%eax, (%esp)			/* back to after the instruction, whatever its length */
+	iret
+on_nmi:
+	mov	$s_nmi, %esi
+	call	puts
+	jmp	reset
+stray:
+	mov	$s_stray, %esi
+	call	puts
+	jmp	reset
+
+s_hello:	.asciz	"ring0: a guest in ring 0, protected mode\n"
+s_monitor:	.asciz	"ring0: MONITOR"
+s_mwait:	.asciz	"ring0: MWAIT"
+s_invept:	.asciz	"ring0: INVEPT"
+s_invvpid:	.asciz	"ring0: INVVPID"
+s_cr4:		.asciz	"ring0: CR4.VMXE written"
+s_cr4_clear:	.asciz	"ring0: CR4.VMXE reads back clear\n"
+s_cr4_set:	.asciz	"ring0: CR4.VMXE reads back SET\n"
+s_ud:		.asciz	" -> #UD\n"
+s_gp:		.asciz	" -> #GP\n"
+s_ran:		.asciz	" -> ran\n"
+s_other:	.asciz	" -> another exception\n"
+s_wait:		.asciz	"ring0: waiting for an NMI\n"
+s_nmi:		.asciz	"ring0: an NMI reached the guest\n"
+s_no_nmi:	.asciz	"ring0: no NMI reached the guest\n"
+s_stray:	.asciz	"ring0: an exception nobody expected\n"
+s_done:		.asciz	"ring0: done\n"
+
+	.balign	8
+gdt:
+	.quad	0
+	.quad	0x00CF9B000000FFFF		/* 0x08: code, flat, 32 bits */
+	.quad	0x00CF93000000FFFF		/* 0x10: data, flat */
+gdt_ptr:
+	.word	. - gdt - 1
+	.long	gdt
+idt_ptr:
+	.word	32 * 8 - 1
+	.long	IDT
+
+/* real mode, as after a reset: load the GDT, turn protection on, jump to 32 bits */
+	.code16
+start16:
+	cli
+	lgdtl	%cs:gdt_ptr_rm
+	mov	%cr0, %eax
+	or	$1, %eax
+	mov	%eax, %cr0
+	ljmpl	$8, $start32
+
+/* the reset vector: F000:FFF0, the last 16 bytes under 4 GiB */
+	.section .reset, "ax"
+	.code16
+	ljmp	$0xF000, $start16_rm
+	.balign	16, 0x90

@@ -348,7 +348,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-022 · En Intel MONITOR y MWAIT corren en el invitado aunque CPUID dice que no existen
 - área: sothyper
-- estado: proposed
+- estado: done
 - riesgo: bajo
 - evidencia: `vmx_vm.c:705` tiene `case 36` y `case 39` que inyectan `#UD`, pero `proc_base`
   (`vmx_vm.c:134`) no lleva los bits 10 ni 29, así que esas salidas nunca llegan. `vm_cpu.c:50`
@@ -358,6 +358,18 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: una etapa de `qemu_test.sh` con un invitado que ejecuta MONITOR y comprueba
   que recibe `#UD`, y el mutante sin los dos bits detectado; `just test-sotkernel-boot` sin
   otros cambios; compila sin `SOT_VMX`.
+- hecho el 2026-12-24 (aceptado por Lucas ese día): `proc_base` pide las dos salidas
+  (`MONITOR_EXITS`), y los `case 36` y `case 39` que ya inyectaban `#UD` ahora se alcanzan. El
+  invitado de la etapa es nuevo: `sotkernel/guest/ring0.S`, 4 KiB que el monitor arranca en el
+  vector de reinicio como si fueran un firmware (`tools/build_ring0.sh`), pasa a modo protegido
+  con su IDT y dice por el puerto 0x402 qué hizo cada instrucción. Hace falta porque MONITOR y
+  MWAIT fallan en anillo 3 antes de que se consulte al hipervisor: un proceso de Linux no puede
+  preguntarlo. Antes del cambio: «MONITOR -> ran», «MWAIT -> ran». Después: `#UD` las dos, con
+  2 salidas atendidas por el kernel. Dos etapas más en `just test-sotkernel-boot`
+  (`MUT_VMX_NO_MONITOR_EXIT` detectado).
+- lo que NO está probado: en hardware real. Anidado, el «corre» del mutante es KVM ejecutando
+  la instrucción como si no hiciera nada; en una máquina real ese MWAIT dormiría la CPU. Con
+  otro KVM debajo (uno que diera `#UD` por su cuenta) el mutante no se distinguiría.
 
 ### H-023 · En Intel hay instrucciones del invitado que lo acaban en vez de darle una excepción
 - área: sothyper

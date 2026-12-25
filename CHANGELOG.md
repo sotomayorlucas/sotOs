@@ -97,6 +97,9 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · on Intel, MONITOR and MWAIT ran in the guest although CPUID says they are not there.** The two exits are now requested,
+  and the handlers that inject `#UD` are reached. The stage's guest is new: `sotkernel/guest/ring0.S`, 4 KiB of ring 0 that the monitor
+  starts at the reset vector (`tools/build_ring0.sh`), for what a Linux process cannot ask. Nested only; not run on real hardware.
 - **sotHyper · the monitor's PIT channel 0 read back only its low byte.** A two-byte read now gives low then high, the latch command
   (control word with access 0) latches instead of reprogramming the channel, and a deadline nobody polled reads as zero instead of a
   difference that wrapped. `just test-vmm-pic-pit`, three more mutants. Channel 2 has the same defect and is left for its own item.
