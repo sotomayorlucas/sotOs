@@ -20,6 +20,7 @@ just test-console       # la prueba del servidor y sus cuatro mutantes
 | Cómo fue cada acción | los registros de `build/console/jobs/`, las últimas doce corridas de cada una |
 | Comprobaciones de un ítem | las recetas `just …` que nombra su texto en la lista de trabajo, si existen |
 | Campaña | una acción de 2 a 20 veces seguidas, sin cortar al primer fallo; una fila por corrida |
+| Tablero | cada ejecución guardada como números y gráficos: cuántas, cuántas salieron bien, cuánto duran, las etapas OK/FAIL/SKIP y las medidas que imprime la salida (ticks, pruebas, líneas), por acción y por periodo; las etapas que no dieron siempre lo mismo; y lanzar desde ahí. Lee también los registros de etapas de `build/night/<fecha>/<ítem>/*.log` |
 | Turno nocturno | `build/night/<fecha>/report.md` y el temporizador de systemd |
 | Invitados | `~/.local/share/sotos-guest` (o `MEDIA=`): imágenes, ISO y `results/` |
 

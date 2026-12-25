@@ -8,6 +8,8 @@
 :root{--accent:#F2A33A;--pad:20px;--gap:16px;--fs:15px}
 :root[data-theme=dark]{color-scheme:dark;--bg:#0E1116;--side:#12161D;--panel:#161B22;--line:#252C37;--line2:#3A4352;--fg:#E6EDF3;--mut:#9AA4B2;--well:#0E1116;--ok:#5FD38D;--bad:#FF8A80;--warn:#F2A33A;--blue:#6CB6FF;--onacc:#1A1206}
 :root[data-theme=light]{color-scheme:light;--bg:#F4F5F7;--side:#ECEEF1;--panel:#FFFFFF;--line:#D5D9E0;--line2:#B4BAC4;--fg:#161B22;--mut:#566070;--well:#F0F2F5;--ok:#1A7F45;--bad:#B3261E;--warn:#8A5300;--blue:#0B5CAD;--onacc:#1A1206}
+:root[data-theme=dark]{--viz-1:#338ced;--viz-good:#0aac23;--viz-warn:#fbb315;--viz-crit:#dc3c3d;--viz-off:#5b6472;--viz-grid:#252C37;--viz-axis:#3A4352}
+:root[data-theme=light]{--viz-1:#257de0;--viz-good:#0aac23;--viz-warn:#fbb315;--viz-crit:#dc3c3d;--viz-off:#a3abb8;--viz-grid:#e7e9ee;--viz-axis:#c2c7d0}
 :root[data-density=compact]{--pad:12px;--gap:10px;--fs:14px}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:var(--fs)/1.5 Inter,system-ui,sans-serif}
@@ -38,6 +40,15 @@ input[type=text],input[type=search],input[type=number],select{min-height:40px;pa
 label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mut)}
 [hidden]{display:none!important}
 .dot{width:10px;height:18px;border-radius:2px;display:inline-block}.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}
+.kpi .v{font-size:28px;font-weight:600;line-height:1.2}.kpi .k{font-size:13px;color:var(--mut)}
+.viz svg{display:block;width:100%;overflow:visible}.viz text{font:12px Inter,system-ui,sans-serif;fill:var(--mut);font-variant-numeric:tabular-nums}
+.viz .hit{fill:transparent;outline:none}.viz g.c:hover,.viz g.c:focus-within{filter:brightness(1.25)}.viz g.c:focus-within .hit{stroke:var(--accent);stroke-width:2}
+.leg{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mut);margin-top:8px}.leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+#tip{position:fixed;z-index:9;pointer-events:none;background:var(--panel);border:1px solid var(--line2);border-radius:8px;padding:8px 10px;font-size:13px;box-shadow:0 6px 20px rgba(0,0,0,.35);max-width:320px}
+#tip b{display:block;font-weight:600}#tip span{display:block;color:var(--mut)}#tip i{display:inline-block;width:12px;height:2px;margin:0 6px 3px 0;vertical-align:middle}
+table.t{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}table.t th,table.t td{text-align:left;padding:6px 10px 6px 0;border-bottom:1px solid var(--line);vertical-align:middle}table.t th{color:var(--mut);font-weight:500}
+.meter{display:inline-block;width:90px;height:6px;border-radius:3px;background:var(--viz-grid);vertical-align:middle;margin-right:8px}.meter>i{display:block;height:6px;border-radius:3px;background:var(--viz-1)}
+button.lnk{min-height:0;padding:0;border:0;color:var(--fg);text-decoration:underline;text-underline-offset:3px}
 pre .l{display:block}pre .l.ok{color:var(--ok)}pre .l.bad{color:var(--bad);font-weight:600}pre .l.warn{color:var(--warn)}pre .l.head{color:var(--blue);font-weight:600}pre .l.add{color:var(--ok)}pre .l.del{color:var(--bad)}
 pre.only .l:not(.bad):not(.warn):not(.head){display:none}
 </style>
@@ -50,13 +61,21 @@ pre.only .l:not(.bad):not(.warn):not(.head){display:none}
   <div class="well mut" id="side" style="margin-top:auto;font-size:13px"></div>
 </nav>
 <main>
-  <div id="err" class="card bad" hidden role="alert"></div>
+  <div id="err" class="card bad" hidden role="alert"></div><div id="tip" hidden></div>
   <section id="v-resumen" class="list" style="gap:var(--gap)">
     <header><h1>Resumen</h1><p class="sub">Leído del repositorio ahora; se refresca solo.</p></header>
     <div class="grid" id="tiles"></div>
     <div class="card" id="t-health"><h2>Cómo fue cada acción</h2><p class="sub" style="margin:0 0 10px">Las últimas doce corridas guardadas de cada una, la más reciente a la derecha; las que fallaron la última vez van primero. Una corrida detenida no cuenta.</p><div class="list" id="health"></div></div>
     <div class="card" id="t-inv"><h2>Invariantes de sotHyper</h2><p class="sub" id="inv-note" style="margin:0 0 10px"></p><div class="list" id="inv"></div><div class="list" id="meas" style="margin-top:14px"></div></div>
     <div class="card" id="t-budget"><h2>Presupuesto de líneas del kernel</h2><div class="grid" id="budget"></div></div>
+  </section>
+  <section id="v-tablero" class="list" style="gap:var(--gap)" hidden>
+    <header><h1>Tablero</h1><p class="sub">Cada ejecución guardada: las que lanzó esta consola (un paso de una escalera o una corrida de una campaña cuentan una cada uno) y los registros de etapas que haya en <span class="mono">build/night</span>. Lo que se corre a mano en la terminal sin dejar registro no aparece.</p></header>
+    <div class="row"><label class="f" style="flex:0 0 170px">Periodo<select id="m-days"><option value="1">Último día</option><option value="7">7 días</option><option value="30">30 días</option><option value="0" selected>Todo lo guardado</option></select></label>
+      <label class="f" style="flex:1 1 260px">Acción<select id="m-act"></select></label><button id="m-run" class="pri" style="align-self:flex-end" hidden>Lanzar ahora</button></div>
+    <div class="card" id="m-now" hidden></div>
+    <div class="grid kpi" id="m-kpi"></div>
+    <div class="list" id="m-body" style="gap:var(--gap)"></div>
   </section>
   <section id="v-acciones" class="list" style="gap:var(--gap)" hidden>
     <header><h1>Acciones</h1><p class="sub">Una tarea a la vez; si hay una en marcha, la siguiente espera en la cola. Las fijadas aparecen primero; se eligen en Ajustes o con la estrella.</p></header>
@@ -128,10 +147,10 @@ const api = async (path, body) => {
   const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j;
 };
 const fail = (e) => { $("err").textContent = "Error: " + e.message; $("err").hidden = false; setTimeout(() => $("err").hidden = true, 8000); };
-const VIEWS = [["resumen", "Resumen"], ["acciones", "Acciones"], ["backlog", "Lista de trabajo"], ["cambios", "Cambios"], ["invitados", "Invitados"], ["ajustes", "Ajustes"]];
+const VIEWS = [["resumen", "Resumen"], ["tablero", "Tablero"], ["acciones", "Acciones"], ["backlog", "Lista de trabajo"], ["cambios", "Cambios"], ["invitados", "Invitados"], ["ajustes", "Ajustes"]];
 const ACCENTS = ["#F2A33A", "#6CB6FF", "#5FD38D", "#D9A0F5", "#FF8A80"];
 const TILES = { git: "Repositorio", jobs: "Última tarea", backlog: "Lista de trabajo", invariants: "Invariantes", health: "Cómo fue cada acción", budget: "Presupuesto" };
-let prefs = {}, state = null, rec = { recipes: [], actions: {} }, view = location.hash.slice(1) || "resumen", watching = null, offset = 0, timer = null;
+let prefs = {}, state = null, rec = { recipes: [], actions: {} }, view = location.hash.slice(1).split("/")[0] || "resumen", watching = null, offset = 0, timer = null;
 let notified = null;
 let wflags = { AHCI: true, NET: true, DEBUG: false }, outEl = "out";
 const busy = () => !!(state && state.jobs[0] && state.jobs[0].running);
@@ -149,9 +168,10 @@ function applyPrefs() {
 }
 async function save(patch) { try { prefs = await api("/api/prefs", patch); applyPrefs(); render(); } catch (e) { fail(e); } }
 function show(v) {
-  view = VIEWS.some((x) => x[0] === v) ? v : "resumen"; history.replaceState(null, "", "#" + view);
+  view = VIEWS.some((x) => x[0] === v) ? v : "resumen"; history.replaceState(null, "", "#" + view + (view === "tablero" && mAct ? "/" + encodeURIComponent(mAct) : ""));
   for (const [id] of VIEWS) $("v-" + id).hidden = id !== view;
   if (view === "cambios") loadChanges();
+  if (view === "tablero") loadMetrics();
   $("nav").replaceChildren(...VIEWS.map(([id, name]) => el("button", { className: "nav", textContent: name, ariaCurrent: id === view ? "page" : "false", onclick: () => show(id) })));
 }
 const ago = (t) => { const s = Math.max(0, Date.now() / 1000 - t); return s < 90 ? Math.round(s) + " s" : s < 5400 ? Math.round(s / 60) + " min" : s < 172800 ? Math.round(s / 3600) + " h" : Math.round(s / 86400) + " d"; };
@@ -276,7 +296,118 @@ function render() {
     ...r.files.filter((x) => /\.(txt|log)$/.test(x)).map((x) => el("button", { textContent: x, onclick: async () => { try { const t = await api(`/api/result?dir=${encodeURIComponent(r.name)}&file=${encodeURIComponent(x)}`); $("rview").hidden = false; $("rview").textContent = t.text; } catch (e) { fail(e); } } })))));
 }
 let lastKey = "";
-async function refresh() { try { const st = await api("/api/state"), key = JSON.stringify(st); state = st; if (key !== lastKey) { lastKey = key; render(); } } catch (e) { fail(e); } }
+async function refresh() { try { const st = await api("/api/state"), key = JSON.stringify(st); state = st; if (key !== lastKey) { lastKey = key; render(); } if (view === "tablero") loadMetrics(); } catch (e) { fail(e); } }
+
+// ---- tablero: the runs as numbers and charts.  Marks are SVG drawn at the card's real width; every name goes in as text, never as markup. ----
+const NS = "http://www.w3.org/2000/svg";
+const sv = (tag, at = {}, ...kids) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); for (const k of kids) e.append(k); return e; };
+const dur = (x) => x == null ? "sin dato" : x < 90 ? (x < 10 ? x.toFixed(1) : Math.round(x)) + " s" : x < 5400 ? (x / 60).toFixed(1) + " min" : (x / 3600).toFixed(1) + " h";
+const at = (t) => new Date(t * 1000).toLocaleString("es", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const nfmt = (v) => v >= 10000 ? (v / 1000).toFixed(v % 1000 ? 1 : 0) + "K" : v.toLocaleString("es");
+const ceil = (m) => { const p = 10 ** Math.floor(Math.log10(m || 1)), f = (m || 1) / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; };
+const OUTCOME = { good: ["✓ bien", "var(--viz-good)"], bad: ["✕ con fallo", "var(--viz-crit)"], stopped: ["■ detenida", "var(--viz-off)"] };
+const STAGE = { ok: ["✓ OK", "var(--viz-good)"], fail: ["✕ FAIL", "var(--viz-crit)"], skip: ["▲ SKIP (no comprobado)", "var(--viz-warn)"] };
+let met = null, metKey = "", mAct = decodeURIComponent(location.hash.split("/")[1] || "");       // #tablero/<acción> opens that action's detail
+const setAct = (a) => { mAct = a; show("tablero"); };
+function tip(ev, title, rows) {
+  const t = $("tip"); if (!ev) { t.hidden = true; return; }
+  t.replaceChildren(el("span", { textContent: title }), ...rows.map(([v, name, color]) => el("div", {}, ...(color ? [el("i", { style: "background:" + color })] : []), el("b", { textContent: v, style: "display:inline" }), el("span", { textContent: " " + name, style: "display:inline" }))));
+  t.hidden = false; const r = ev.target.getBoundingClientRect(), x = ev.clientX || r.left + r.width / 2, y = ev.clientY || r.top;
+  t.style.left = Math.max(8, Math.min(innerWidth - t.offsetWidth - 8, x + 14)) + "px"; t.style.top = Math.max(8, y - t.offsetHeight - 12) + "px";
+}
+// the frame every chart shares: y ticks at clean numbers, hairline grid, a baseline; returns the plot box and the y scale
+function plot(host, max, h, right) {
+  const W = Math.max(280, host.clientWidth), L = 46, R = right || 10, T = 10, B = 24, top = ceil(max), y = (v) => T + (h - T - B) * (1 - v / top);
+  const g = sv("svg", { viewBox: `0 0 ${W} ${h}`, height: h, role: "img" });
+  for (const f of [0, .5, 1]) g.append(sv("line", { x1: L, x2: W - R, y1: y(top * f), y2: y(top * f), stroke: f ? "var(--viz-grid)" : "var(--viz-axis)", "stroke-width": 1 }), Object.assign(sv("text", { x: L - 8, y: y(top * f) + 4, "text-anchor": "end" }), { textContent: nfmt(top * f) }));
+  host.replaceChildren(g); return { g, W, L, R, T, B, y, x0: L, x1: W - R, base: y(0) };
+}
+// the first and the last mark say where they are on x; centred under the mark when it has the room, else pulled inside the plot
+const xlab = (p, i, n, band, text) => { if (i === n - 1 || (i === 0 && p.x1 - p.x0 > 240)) p.g.append(Object.assign(sv("text", band > 120 ? { x: p.x0 + band * (i + .5), y: p.base + 16, "text-anchor": "middle" } : { x: i ? p.x1 : p.x0, y: p.base + 16, "text-anchor": i ? "end" : "start" }), { textContent: text })); };
+// stacked columns, one per item: items [{x, title, parts: [[value, label, colour]], rows}]
+function columns(host, items, h = 190) {
+  const max = Math.max(1, ...items.map((it) => it.parts.reduce((a, q) => a + q[0], 0))), p = plot(host, max, h), band = (p.x1 - p.x0) / Math.max(items.length, 1), w = Math.max(2, Math.min(24, band - 2));
+  items.forEach((it, i) => {
+    const c = sv("g", { class: "c" }), x = p.x0 + band * i + (band - w) / 2; let acc = 0; const live = it.parts.filter((q) => q[0] > 0);
+    live.forEach((q, k) => { const y1 = p.y(acc), y2 = p.y(acc + q[0]), top = k === live.length - 1, hh = Math.max(1, y1 - y2 - (top ? 0 : 2)), r = top ? Math.min(4, hh, w / 2) : 0; acc += q[0];
+      c.append(sv("path", { d: `M${x},${y1}V${y1 - hh + r}q0,${-r} ${r},${-r}H${x + w - r}q${r},0 ${r},${r}V${y1}Z`, fill: q[2] })); });
+    const hit = sv("rect", { class: "hit", x: p.x0 + band * i, y: p.T, width: band, height: p.base - p.T, tabindex: 0, "aria-label": it.title + ": " + it.rows.map((r) => r[0] + " " + r[1]).join(", ") });
+    hit.onpointermove = hit.onfocus = (ev) => tip(ev, it.title, it.rows); hit.onpointerleave = hit.onblur = () => tip(null);
+    c.append(hit); p.g.append(c); xlab(p, i, items.length, band, it.x);
+  });
+}
+// one line over the runs in order, with an optional limit drawn across; the pointer snaps to the nearest run
+function lineChart(host, pts, lim, unit, h = 150) {
+  const max = Math.max(1, ...pts.map((q) => q.v), lim ? lim.v : 0), p = plot(host, max, h, lim ? 96 : 14), band = (p.x1 - p.x0) / Math.max(pts.length, 1), X = (i) => p.x0 + band * (i + .5);
+  if (lim) p.g.append(sv("line", { x1: p.x0, x2: p.x1, y1: p.y(lim.v), y2: p.y(lim.v), stroke: "var(--mut)", "stroke-width": 1.5, "stroke-dasharray": "6 4" }), Object.assign(sv("text", { x: p.x1 + 6, y: p.y(lim.v) + 4 }), { textContent: lim.name + " " + nfmt(lim.v) }));
+  if (pts.length > 1) p.g.append(sv("path", { d: pts.map((q, i) => (i ? "L" : "M") + X(i) + "," + p.y(q.v)).join(""), fill: "none", stroke: "var(--viz-1)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  pts.forEach((q, i) => { p.g.append(sv("circle", { cx: X(i), cy: p.y(q.v), r: 4, fill: "var(--viz-1)", stroke: "var(--panel)", "stroke-width": 2 })); xlab(p, i, pts.length, band, q.x); });
+  const cross = sv("line", { y1: p.T, y2: p.base, stroke: "var(--mut)", "stroke-width": 1, visibility: "hidden" }), hit = sv("rect", { class: "hit", x: p.x0, y: p.T, width: p.x1 - p.x0, height: p.base - p.T, tabindex: 0, "aria-label": pts.map((q) => q.title + ": " + nfmt(q.v) + " " + unit).join("; ") });
+  let cur = pts.length - 1; const go = (i, ev) => { cur = Math.max(0, Math.min(pts.length - 1, i)); cross.setAttribute("x1", X(cur)); cross.setAttribute("x2", X(cur)); cross.setAttribute("visibility", "visible"); tip(ev, pts[cur].title, [[nfmt(pts[cur].v) + " " + unit, "", "var(--viz-1)"], ...(lim ? [[nfmt(lim.v), "límite de " + lim.name]] : [])]); };
+  hit.onpointermove = (ev) => go(Math.floor((ev.clientX - hit.getBoundingClientRect().left) / hit.getBoundingClientRect().width * pts.length), ev); hit.onfocus = (ev) => go(cur, ev);
+  hit.onkeydown = (ev) => { if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") { ev.preventDefault(); go(cur + (ev.key === "ArrowLeft" ? -1 : 1), ev); } };
+  hit.onpointerleave = hit.onblur = () => { cross.setAttribute("visibility", "hidden"); tip(null); };
+  p.g.append(cross, hit);
+}
+const table = (head, rows) => el("table", { className: "t" }, el("thead", {}, el("tr", {}, ...head.map((h) => el("th", { textContent: h })))), el("tbody", {}, ...rows.map((r) => el("tr", {}, ...r.map((c) => c instanceof Node ? el("td", {}, c) : el("td", { textContent: c }))))));
+// a chart in its card: title, what it says, the drawing, a legend when there is more than one series, and the same numbers as a table
+function chart(title, sub, legend, draw, head, rows) {
+  const host = el("div", { className: "viz" }), tb = el("div", { hidden: true, style: "margin-top:10px;overflow-x:auto" }, table(head, rows));
+  const card = el("div", { className: "card" }, el("div", { className: "row" }, el("h2", { textContent: title, style: "flex:1 1 200px;margin:0" }), el("button", { textContent: "Ver tabla", ariaExpanded: "false", onclick: (e) => { tb.hidden = !tb.hidden; e.target.textContent = tb.hidden ? "Ver tabla" : "Ocultar tabla"; e.target.ariaExpanded = String(!tb.hidden); } })),
+    el("p", { className: "sub", textContent: sub, style: "margin:4px 0 10px" }), host, ...(legend ? [el("div", { className: "leg" }, ...legend.map(([name, color]) => el("span", {}, el("i", { style: "background:" + color }), name)))] : []), tb);
+  card.draw = () => draw(host); return card;
+}
+async function loadMetrics() {
+  try {
+    const m = await api("/api/metrics?days=" + $("m-days").value + "&action=" + encodeURIComponent(mAct)), key = JSON.stringify([m, state && state.jobs[0], prefs.theme]);
+    met = m; if (key !== metKey) { metKey = key; renderMetrics(); }
+  } catch (e) { fail(e); }
+}
+function renderMetrics() {
+  const m = met, t = m.totals, sel = m.actions.find((a) => a.action === mAct), j = state && state.jobs[0];
+  const opts = [["", "Todas las acciones"], ...m.actions.map((a) => [a.action, a.label])]; if (mAct && !sel) opts.push([mAct, mAct + " (sin ejecuciones en el periodo)"]);
+  $("m-act").replaceChildren(...opts.map(([v, name]) => el("option", { value: v, textContent: name, selected: v === mAct })));
+  $("m-run").hidden = !(sel && sel.launch); $("m-run").textContent = busy() ? "Poner en cola" : "Lanzar ahora";
+  // what is running now, against how long it usually takes
+  const now = $("m-now"); now.hidden = !(j && j.running);
+  if (j && j.running) { const gone = Date.now() / 1000 - j.start, exp = j.total === 1 ? m.expected[j.action] : null;
+    now.replaceChildren(el("h2", { textContent: "En marcha: " + j.label }), el("div", { className: "mut", textContent: (j.total > 1 ? "paso " + (j.step + 1) + " de " + j.total + " · " : "") + "lleva " + dur(gone) + (exp ? " de unos " + dur(exp) + " (mediana de las que salieron bien)" : "") }),
+      ...(exp ? [el("div", { className: "bar" }, el("i", { style: `width:${Math.min(100, gone / exp * 100)}%` }))] : []), el("div", { className: "row", style: "margin-top:8px" }, el("button", { textContent: "Ver la salida", onclick: () => show("acciones") }))); }
+  const last = m.runs[m.runs.length - 1], rate = t.counted ? Math.round(100 * t.good / t.counted) : null;
+  const kpi = (k, v, sub, cls) => el("div", { className: "card" }, el("div", { className: "k", textContent: k }), el("div", { className: "v", textContent: v }), el("div", { className: cls || "mut", textContent: sub, style: "font-size:13px" }));
+  $("m-kpi").replaceChildren(
+    kpi("Ejecuciones", nfmt(t.runs), t.from_logs ? t.from_logs + " leídas de registros, " + (t.runs - t.from_logs) + " de esta consola" : "todas de esta consola"),
+    kpi("Salieron bien", rate == null ? "—" : rate + " %", t.counted ? t.good + " de " + t.counted + (t.stopped ? " · " + t.stopped + " detenidas no cuentan" : "") : "nada que contar todavía", rate != null && rate < 100 ? "warn" : "mut"),
+    kpi("Tiempo de máquina", dur(t.secs), t.unknown_secs ? t.unknown_secs + " sin duración conocida, no sumadas" : sel && sel.median != null ? "mediana " + dur(sel.median) + " por ejecución" : "suma de todas"),
+    kpi("Última", last ? (last.stopped ? "detenida" : last.good ? "bien" : "con fallo") : "—", last ? last.label + " · " + at(last.at) + (last.skip ? " · " + last.skip + " SKIP (no es un OK)" : "") : "nada guardado en el periodo", last && !last.good && !last.stopped ? "bad" : "mut"));
+  const cards = [];
+  if (m.days.length) cards.push(chart("Ejecuciones por día", "Cuántas hubo cada día y cómo terminaron.", Object.values(OUTCOME), (h) => columns(h, m.days.map((d) => ({ x: d.day.slice(5), title: d.day, parts: Object.keys(OUTCOME).map((k) => [d[k], OUTCOME[k][0], OUTCOME[k][1]]), rows: Object.keys(OUTCOME).map((k) => [String(d[k]), OUTCOME[k][0], OUTCOME[k][1]]) }))),
+    ["Día", ...Object.values(OUTCOME).map((o) => o[0])], m.days.map((d) => [d.day, d.good, d.bad, d.stopped])));
+  if (!mAct) cards.push(el("div", { className: "card" }, el("h2", { textContent: "Por acción" }), el("p", { className: "sub", textContent: "La ejecutada más recientemente primero. El nombre abre su detalle: duración, etapas y medidas de cada ejecución.", style: "margin:4px 0 10px" }),
+    el("div", { style: "overflow-x:auto" }, table(["Acción", "Ejecuciones", "Salieron bien", "Duración mediana", "Última", ""], m.actions.map((a) => [el("button", { className: "lnk mono", textContent: a.label, onclick: () => setAct(a.action) }), a.runs,
+      el("span", {}, el("span", { className: "meter" }, el("i", { style: `width:${a.counted ? 100 * a.good / a.counted : 0}%` })), a.counted ? a.good + " de " + a.counted : "—"), dur(a.median),
+      el("span", { className: a.last.stopped ? "warn" : a.last.good ? "ok" : "bad", textContent: (a.last.stopped ? "■ detenida" : a.last.good ? "✓ bien" : "✕ con fallo") + " · hace " + ago(a.last.at) }), a.launch ? el("button", { textContent: busy() ? "Poner en cola" : "Lanzar", onclick: () => run(a.action) }) : el("span", { className: "mut", textContent: "solo registro" })])))));
+  else {
+    const rs = m.runs, name = (r, i) => "n.º " + (i + 1) + " · " + at(r.at) + (r.src === "registro" ? " · registro" : ""), timed = rs.map((r, i) => [r, i]).filter(([r]) => r.secs != null);
+    const oc = (r) => OUTCOME[r.stopped ? "stopped" : r.good ? "good" : "bad"];
+    if (timed.length) cards.push(chart("Duración de cada ejecución", "En segundos, de la más antigua a la más reciente" + (m.totals.runs > m.shown ? " (las últimas " + m.shown + ")" : "") + "; el color dice cómo terminó." + (timed.length < rs.length ? " " + (rs.length - timed.length) + " sin duración conocida no se dibujan." : ""), Object.values(OUTCOME),
+      (h) => columns(h, timed.map(([r, i]) => ({ x: at(r.at), title: name(r, i), parts: [[r.secs, oc(r)[0], oc(r)[1]]], rows: [[dur(r.secs), oc(r)[0], oc(r)[1]]] }))), ["Ejecución", "Segundos", "Resultado"], timed.map(([r, i]) => [name(r, i), r.secs, oc(r)[0]])));
+    if (rs.some((r) => r.ok + r.fail + r.skip)) cards.push(chart("Etapas de cada ejecución", "Las líneas OK, FAIL y SKIP de su salida. Un SKIP es una etapa que no se comprobó, no una que pasó.", Object.values(STAGE),
+      (h) => columns(h, rs.map((r, i) => ({ x: at(r.at), title: name(r, i), parts: Object.keys(STAGE).map((k) => [r[k], STAGE[k][0], STAGE[k][1]]), rows: Object.keys(STAGE).map((k) => [String(r[k]), STAGE[k][0], STAGE[k][1]]) }))), ["Ejecución", "OK", "FAIL", "SKIP"], rs.map((r, i) => [name(r, i), r.ok, r.fail, r.skip])));
+    const grid = el("div", { style: "display:grid;gap:var(--gap);grid-template-columns:repeat(auto-fill,minmax(min(100%,430px),1fr))" });
+    for (const d of m.measures) { const pts = rs.map((r, i) => [r, i]).filter(([r]) => r.m && r.m[d.id] != null).map(([r, i]) => ({ x: at(r.at), title: name(r, i), v: r.m[d.id] })); if (!pts.length) continue;
+      const vs = pts.map((q) => q.v).sort((a, b) => a - b), over = d.limit ? pts.filter((q) => q.v >= d.limit.v).length : 0;
+      const c = chart(d.name, "Última " + nfmt(pts[pts.length - 1].v) + " " + d.unit + " · de " + nfmt(vs[0]) + " a " + nfmt(vs[vs.length - 1]) + " en " + pts.length + (d.limit ? " · " + (over ? over + " en el límite de " + d.limit.name + " o por encima" : "todas bajo el límite de " + d.limit.name) : ""), null, (h) => lineChart(h, pts, d.limit, d.unit), ["Ejecución", d.unit], pts.map((q) => [q.title, q.v])); grid.append(c); cards.push(c); }
+    if (grid.children.length) cards.splice(cards.indexOf(grid.children[0]), 0, el("div", {}, el("h2", { textContent: "Medidas leídas de la salida", style: "margin:6px 0 2px" }), el("p", { className: "sub", textContent: "Un gráfico por medida, cada uno con su propia escala; la línea de trazos es el límite contra el que se compara.", style: "margin:0" })), grid);
+    for (const c of [...grid.children]) cards.splice(cards.indexOf(c), 1);
+    const sym = { OK: ["✓", "ok"], FAIL: ["✕", "bad"], SKIP: ["▲", "warn"], "-": ["·", "mut"] };
+    cards.push(el("div", { className: "card" }, el("h2", { textContent: "Etapas que no dieron siempre lo mismo" }), el("p", { className: "sub", style: "margin:4px 0 10px", textContent: m.compared < 2 ? "Hacen falta al menos dos ejecuciones con etapas para comparar; hay " + m.compared + "." : m.unstable.length ? "Comparadas las últimas " + m.compared + " ejecuciones con etapas, la más reciente a la derecha. ✓ OK, ✕ FAIL, ▲ SKIP, · la etapa no apareció con ese nombre." : "Ninguna en las últimas " + m.compared + " ejecuciones comparadas: cada etapa dio lo mismo en todas." }),
+      ...(m.compared >= 2 && m.unstable.length ? [el("div", { style: "overflow-x:auto" }, table(["Etapa (números sustituidos por N)", "Por ejecución"], m.unstable.map((u) => [u.stage, el("span", { className: "mono", ariaLabel: u.runs.join(", ") }, ...u.runs.map((x) => el("span", { className: sym[x][1], textContent: sym[x][0] + " " })))])))] : [])));
+  }
+  $("m-body").replaceChildren(...cards); for (const c of $("m-body").querySelectorAll(".card")) if (c.draw) c.draw();
+}
+$("m-days").onchange = loadMetrics; $("m-act").onchange = (e) => setAct(e.target.value); $("m-run").onclick = () => run(mAct);
+let rz = null; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (view === "tablero" && met) renderMetrics(); }, 150); });
 $("rq").oninput = render; $("bf").onchange = () => save({ backlog_filter: $("bf").value }); $("ba").onchange = render;
 $("p-theme").onchange = (e) => save({ theme: e.target.value }); $("p-density").onchange = (e) => save({ density: e.target.value }); $("p-refresh").onchange = (e) => save({ refresh: Number(e.target.value) });
 $("only").onchange = (e) => $("out").classList.toggle("only", e.target.checked); $("creload").onclick = loadChanges;

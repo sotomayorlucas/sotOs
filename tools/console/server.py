@@ -11,7 +11,7 @@ la lista de trabajo o añade uno, en el archivo del árbol, sin confirmar nada. 
 arranca Windows: de eso muestra el comando para copiarlo.
 Estado propio (preferencias, registros de las tareas): build/console/, fuera de git.
 """
-import argparse, json, os, re, secrets, signal, subprocess, sys, threading, time
+import argparse, json, os, re, secrets, signal, statistics, subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -21,6 +21,7 @@ STATE = ROOT / "build" / "console"
 JOBS = STATE / "jobs"
 PREFS = STATE / "prefs.json"
 BACKLOG = ROOT / "tools/night/backlog.md"
+NIGHT = ROOT / "build" / "night"          # stage logs a night shift or a campaign by hand left there: the dashboard reads them as runs too
 ESTADOS = ("todo", "proposed", "needs-human", "blocked", "done")
 AREAS = {"sothyper": ("H", "## Kernel"), "kernel": ("K", "## sotOs"), "sotos": ("S", "## Entorno")}      # area -> id letter, the heading its items end before
 MEDIA = Path(os.environ.get("MEDIA", str(Path.home() / ".local/share/sotos-guest")))
@@ -43,6 +44,17 @@ DEFAULT_PREFS = {"theme": "dark", "accent": "#F2A33A", "density": "comfortable",
                  "tiles": {"git": True, "budget": True, "jobs": True, "backlog": True, "invariants": True, "health": True}, "backlog_filter": "abiertos",
                  "pipelines": {"Escalera rápida": ["tidy", "repo-check", "test"],
                                "Escalera completa": ["tidy", "repo-check", "test", "kernel-novmx", "test-sotkernel-boot"]}}
+# What the dashboard reads out of a run's output: id, what it is, unit, the line that carries it (one group), and a limit it is drawn against.
+MEASURES = [
+    ("vmx_hidden", "Raíz VMX: lo que ve el invitado", "ticks", r"VMX root: rdtsc;cpuid;rdtsc costs (\d+) ticks to the guest", None),
+    ("vmx_raw", "Raíz VMX: coste real de la salida", "ticks", r"VMX root: rdtsc;cpuid;rdtsc costs \d+ ticks to the guest \(the exit costs (\d+) as it is", None),
+    ("linux_best", "Linux: mejor caso", "ticks", r"Linux guest: rdtsc;cpuid;rdtsc costs a process (\d+) ticks at best", ("pafish", 1000)),
+    ("linux_median", "Linux tras una pausa: mediana", "ticks", r"after a pause costs a process (\d+) ticks \(median", ("pafish", 1000)),
+    ("linux_mean", "Linux tras una pausa: media", "ticks", r"\(median of ten; mean (\d+)", ("pafish", 1000)),
+    ("linux_traced", "Linux con una instrucción trazada", "ticks", r"a traced instruction \(two exits to the monitor\) costs the process (\d+) ticks", None),
+    ("host_tests", "Pruebas de host que pasan", "pruebas", r"(\d+)/\d+ passed", None),
+    ("tcb", "TCB de anillo 0", "líneas", r"TCB \(Ring 0, production image\) = (\d+) lines", ("presupuesto", 10000)),
+]
 MUT = os.environ.get("MUT_CONSOLE", "")      # a deliberate defect, for the test's mutants only
 
 lock = threading.Lock()
@@ -167,6 +179,126 @@ def counts(text):
     return out
 
 
+def measures(text):
+    out = {}
+    for mid, _, _, pat, _ in MEASURES:
+        m = re.search(pat, text)
+        if m:
+            out[mid] = int(m[1])
+    return out
+
+
+def stage_map(text):
+    """Each stage a log reports and how it went, its numbers masked so a stage has one name in every run; a name said twice gets a count."""
+    out, seen = {}, {}
+    for m in re.finditer(r"^(OK|FAIL|SKIP)\s*· (.*)$", text, re.M):
+        name = re.sub(r"\d+", "N", m[2])[:220]
+        seen[name] = seen.get(name, 0) + 1
+        out[name if seen[name] == 1 else f"{name} ({seen[name]})"] = m[1]
+    return out
+
+
+def step_parts(text, total):
+    """A job's log cut into its steps: a ladder or a campaign writes a heading before each."""
+    parts = re.split(r"^=== (?:paso|corrida) \d+ de \d+: .* ===$", text, flags=re.M) if total > 1 else [text]
+    return parts[1:] if len(parts) > 1 else [text]
+
+
+def read_text(f):
+    try:
+        return f.read_text(errors="replace") if f.stat().st_size < 8 << 20 else ""
+    except OSError:
+        return ""
+
+
+def night_runs():
+    """The stage logs under build/night/<date>/<item>/: one run each.  Its time is the file's; rc and seconds come from a summary.txt beside it when
+    that has a line for it ("run1 rc=0 secs=294"), else the seconds are unknown and the result is read off the FAIL lines."""
+    out = []
+    for f in sorted(NIGHT.glob("*/*/*.log")) if NIGHT.is_dir() else []:
+        text = read_text(f)
+        c = counts(text)
+        if not (c["ok"] or c["fail"] or c["skip"]):
+            continue
+        m = re.search(rf"^{re.escape(f.stem)} rc=(-?\d+) secs=(\d+)", read_text(f.parent / "summary.txt"), re.M)
+        rc, secs = (int(m[1]), int(m[2])) if m else (1 if c["fail"] else 0, None)
+        boot = "correct kernel boots" in text
+        rel = str(f.relative_to(NIGHT))
+        out.append({"id": "registro:" + rel, "src": "registro", "path": rel, "action": "test-sotkernel-boot" if boot else "registro:" + f.parent.name,
+                    "label": "just test-sotkernel-boot" if boot else f.parent.name + " (registro)", "at": f.stat().st_mtime, "secs": secs, "rc": rc, "inferred": m is None,
+                    "stopped": False, "good": rc == 0 and not c["fail"], "ok": c["ok"], "fail": c["fail"], "skip": c["skip"], "m": measures(text)})
+    return out
+
+
+def runs():
+    """Every saved execution: one per step of a job (a ladder's steps and a campaign's runs one by one), and the stage logs under build/night."""
+    out = []
+    for p in sorted(JOBS.glob("*.json"))[-600:] if JOBS.is_dir() else []:
+        m = job_meta(p.stem)
+        steps = [d for d in (m or {}).get("steps", []) if isinstance(d, dict) and "action" in d]
+        parts, at = None, (m or {}).get("start", 0)
+        for i, d in enumerate(steps):
+            if "m" not in d:                  # a job saved before the measures were kept: read them out of its log
+                parts = parts if parts is not None else step_parts(read_text(p.with_suffix(".log")), m.get("total", 1))
+                d = d | {"m": measures(parts[i]) if i < len(parts) else {}}
+            at += d.get("secs", 0)
+            out.append({"id": f"{m['id']}#{i}", "job": m["id"], "step": i, "of": m.get("total", 1), "src": "consola", "action": d["action"], "label": d.get("label", d["action"]), "at": at,
+                        "secs": d.get("secs"), "rc": d.get("rc"), "stopped": bool(m.get("stopped")) and i == len(steps) - 1, "good": d.get("rc") == 0 and not d.get("fail"),
+                        "ok": d.get("ok", 0), "fail": d.get("fail", 0), "skip": d.get("skip", 0), "m": d["m"]})
+    return sorted(out + cached("night-runs", 15, night_runs), key=lambda r: r["at"])
+
+
+def run_text(r):
+    if r["src"] == "registro":
+        return read_text(NIGHT / r["path"])
+    parts = step_parts(read_text(JOBS / (r["job"] + ".log")), r["of"])
+    return parts[r["step"]] if r["step"] < len(parts) else ""
+
+
+def metrics(days=0, action=""):
+    """The dashboard's numbers over the last `days` days (0: everything kept), for every action or for one.  A stopped run is a run, but it is neither
+    a success nor a failure: it is left out of the rate, as in the health card."""
+    now, every = time.time(), runs()
+    rs = [r for r in every if not days or r["at"] >= now - days * 86400]
+    acts = {}
+    for r in rs:
+        a = acts.setdefault(r["action"], {"action": r["action"], "label": r["label"], "runs": 0, "good": 0, "counted": 0, "secs": [], "launch": resolve(r["action"]) is not None})
+        counted = not r["stopped"] or MUT == "metrics-stopped-counts"
+        a["runs"] += 1
+        a["counted"] += counted
+        a["good"] += counted and r["good"]
+        a["secs"] += [r["secs"]] if r["secs"] is not None and r["good"] else []
+        a["last"] = {k: r[k] for k in ("good", "stopped", "at", "rc", "skip", "fail")}
+    for a in acts.values():
+        a["median"] = round(statistics.median(a["secs"]), 1) if a["secs"] else None
+        del a["secs"]
+    sel = [r for r in rs if not action or r["action"] == action]
+    counted = [r for r in sel if not r["stopped"] or MUT == "metrics-stopped-counts"]
+    days_out = {}
+    for r in sel:
+        d = days_out.setdefault(time.strftime("%Y-%m-%d", time.localtime(r["at"])), {"good": 0, "bad": 0, "stopped": 0})
+        d["stopped" if r["stopped"] else "good" if r["good"] else "bad"] += 1
+    unstable, compared = [], 0
+    if action and MUT != "metrics-unstable-none":       # the stages that did not go the same way in every one of the last twelve runs of this action
+        maps = [(r, stage_map(run_text(r))) for r in sel[-12:]]
+        maps = [(r, sm) for r, sm in maps if sm]
+        compared = len(maps)
+        for name in sorted({n for _, sm in maps for n in sm}):
+            got = [sm.get(name, "-") for _, sm in maps]
+            if len(set(got)) > 1:
+                unstable.append({"stage": name, "runs": got})
+    expected = {}
+    for r in every:
+        if r["good"] and r["secs"] is not None:
+            expected.setdefault(r["action"], []).append(r["secs"])
+    return {"runs": sel[-60:], "shown": min(len(sel), 60), "actions": sorted(acts.values(), key=lambda a: -a["last"]["at"]),
+            "totals": {"runs": len(sel), "counted": len(counted), "good": sum(r["good"] for r in counted), "stopped": sum(r["stopped"] for r in sel), "secs": round(sum(r["secs"] or 0 for r in sel)),
+                       "unknown_secs": sum(r["secs"] is None for r in sel), "from_logs": sum(r["src"] == "registro" for r in sel)},
+            "days": [{"day": k} | v for k, v in sorted(days_out.items())][-30:], "unstable": unstable[:40], "compared": compared,
+            "measures": [{"id": i, "name": n, "unit": u, "limit": {"name": lim[0], "v": lim[1]} if lim else None} for i, n, u, _, lim in MEASURES],
+            "expected": {a: round(statistics.median(v), 1) for a, v in expected.items()}}
+
+
 def work(j, steps):
     """Run the steps in order, into one log; the first that fails ends the run (a ladder is climbed from the bottom)."""
     global job
@@ -188,7 +320,7 @@ def work(j, steps):
         with open(logp, "rb") as fh:
             fh.seek(at)
             part = fh.read().decode(errors="replace")
-        done.append({"action": action, "label": label, "rc": rc, "secs": round(time.time() - t0, 1)} | counts(part))
+        done.append({"action": action, "label": label, "rc": rc, "secs": round(time.time() - t0, 1), "m": measures(part)} | counts(part))
         first_bad = first_bad or rc
         if rc != 0 and (not j.get("campaign") or MUT == "campaign-stops"):
             break
@@ -375,6 +507,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, prefs())
         if path == "/api/changes":
             return self.send(200, changes())
+        if path == "/api/metrics":
+            return self.send(200, metrics(int(q["days"]) if q.get("days", "").isdigit() else 0, urllib.parse.unquote(q.get("action", ""))))
         if path == "/api/log":
             jid = re.sub(r"[^A-Za-z0-9-]", "", q.get("id", ""))
             f = JOBS / (jid + ".log")

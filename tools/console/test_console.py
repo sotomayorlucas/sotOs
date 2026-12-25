@@ -2,7 +2,8 @@
 """Prueba de la consola web (tools/console/server.py): lo que tiene que rechazar, y lo que tiene que leer bien.
 
 Arranca el servidor en un puerto libre, con su estado y sus medios en una carpeta temporal. Con
-MUT_CONSOLE=no-token | any-host | any-action | any-path | multiline | health-all-good | gates-any | campaign-stops el servidor lleva un defecto a propósito y esta
+MUT_CONSOLE=no-token | any-host | any-action | any-path | multiline | health-all-good | gates-any | campaign-stops |
+metrics-stopped-counts | metrics-unstable-none el servidor lleva un defecto a propósito y esta
 prueba tiene que fallar (just test-console).
 """
 import json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
@@ -19,6 +20,7 @@ class Console(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         t = Path(cls.tmp.name)
         server.STATE, server.JOBS, server.PREFS, server.MEDIA = t / "state", t / "state/jobs", t / "state/prefs.json", t / "media"
+        server.NIGHT = t / "night"
         (t / "media/results/r1").mkdir(parents=True)
         (t / "media/results/r1/pafish.txt").write_text("hola")
         (t / "media/secreto.txt").write_text("fuera de results")
@@ -155,6 +157,34 @@ class Console(unittest.TestCase):
         self.assertEqual(self.call("/api/stop", {"id": jid})[0], 200)
         m = self.wait(jid)["meta"]
         self.assertTrue(m["stopped"] and len(m["steps"]) == 1)
+
+    def test_the_dashboard_counts_runs_reads_measures_and_finds_the_stage_that_changed(self):
+        d = server.NIGHT / "2026-01-01" / "H-9"
+        d.mkdir(parents=True)
+        common = "OK   · correct kernel boots, exits 33\nOK   · VMX root: rdtsc;cpuid;rdtsc costs %d ticks to the guest (the exit costs 14000 as it is)\nSKIP · sin OVMF\n"
+        (d / "run1.log").write_text(common % 100 + "OK   · etapa A en 12 ticks\n")
+        (d / "run2.log").write_text(common % 130 + "FAIL · etapa A en 15 ticks\n")
+        (d / "notas.log").write_text("esto no tiene etapas\n")
+        (d / "summary.txt").write_text("run1 rc=0 secs=10\nrun2 rc=1 secs=12\n")
+        os.utime(d / "run1.log", (time.time() - 10 * 86400,) * 2)
+        server.JOBS.mkdir(parents=True, exist_ok=True)
+        (server.JOBS / "20200101-000000-t-parada.json").write_text(json.dumps({"id": "20200101-000000-t-parada", "action": "t_parada", "label": "parada", "start": time.time() - 5, "end": time.time(), "rc": -15, "total": 1,
+                                                                             "stopped": True, "steps": [{"action": "t_parada", "label": "parada", "rc": -15, "secs": 1, "ok": 0, "fail": 0, "skip": 0}]}))
+        server.cache.pop("night-runs", None)
+        self.assertEqual(self.call("/api/metrics", token=False)[0], 403)
+        code, m = self.call("/api/metrics?days=0&action=test-sotkernel-boot")
+        self.assertEqual(code, 200)
+        self.assertEqual([(r["src"], r["secs"], r["rc"], r["good"], r["ok"], r["fail"], r["skip"]) for r in m["runs"]], [("registro", 10, 0, True, 3, 0, 1), ("registro", 12, 1, False, 2, 1, 1)])
+        self.assertEqual([r["m"] for r in m["runs"]], [{"vmx_hidden": 100, "vmx_raw": 14000}, {"vmx_hidden": 130, "vmx_raw": 14000}])      # read from the line, not guessed
+        self.assertEqual({k: m["totals"][k] for k in ("runs", "counted", "good", "stopped", "secs", "from_logs")}, {"runs": 2, "counted": 2, "good": 1, "stopped": 0, "secs": 22, "from_logs": 2})
+        self.assertEqual((m["compared"], m["unstable"]), (2, [{"stage": "etapa A en N ticks", "runs": ["OK", "FAIL"]}]))     # the one stage that did not go the same way twice
+        self.assertEqual(m["expected"]["test-sotkernel-boot"], 10)                               # how long it takes when it goes well
+        boot = next(a for a in m["actions"] if a["action"] == "test-sotkernel-boot")
+        self.assertEqual((boot["runs"], boot["good"], boot["median"], boot["last"]["good"]), (2, 1, 10, False))
+        self.assertEqual(self.call("/api/metrics?days=7&action=test-sotkernel-boot")[1]["totals"]["runs"], 1)      # the ten-day-old one is outside a week
+        # a stopped run is a run, but neither a success nor a failure
+        t = self.call("/api/metrics?days=0&action=t_parada")[1]["totals"]
+        self.assertEqual((t["runs"], t["counted"], t["good"], t["stopped"]), (1, 0, 0, 1))
 
 
 if __name__ == "__main__":
