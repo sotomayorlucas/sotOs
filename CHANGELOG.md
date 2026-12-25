@@ -28,6 +28,14 @@ ABI compatibility.
   the other ten read a board's connectors, slots and probes, which this table does not describe.
 
 ### Changed
+- **sotHyper · the monitor's MMIO instruction decoder is a pure function with a host test (H-001).** The decoding that sat inside
+  `mmio_exit` (which of MOV / MOVZX / MOVSX, the sizes, the register, the immediate, the length when the CPU reports none) is
+  now `sotkernel/root/vmm_mmio_decode.c`, with no VMM header and no guest memory. The night shift of 2026-12-19 wrote it and
+  left it unconfirmed for want of a guest kernel; it no longer applied as it was and was merged by hand. `just
+  test-vmm-mmio-decode-unit`: a table of 86 encodings, a fixed pseudo-random family, three mutants; and the whole handler as git
+  has it before the change against the handler as it is, over that family -- 3.4 million cases, the same served accesses, rip
+  advances, register writes and device calls. One behaviour changed, on purpose: MOV r/m, imm with a reported length shorter than
+  its immediate is refused, where the old code read before its buffer. No CPU reports such a length.
 - **sotHyper · a guest boot that runs out of its time on a busy host is not judged (H-038).** The root task of a test kernel is
   given five seconds, and a Linux guest takes 3.2 to 4.2 of them to reach its end with five to eight CPUs' worth of other work on
   the host; with sixteen to seventeen it takes 4.0 to 7.3 and 14 boots of 20 were past the five (60 boots; a quiet host was not

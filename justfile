@@ -1115,7 +1115,7 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-ahci-unit test-vmm-acpi-unit test-vmm-smbios-unit test-dave-smbios test-vmm-hpet-unit test-vmm-pic-pit test-vmm-pit2-unit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit test-sotfs-free-inode-unit \
+    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-ahci-unit test-vmm-acpi-unit test-vmm-mmio-decode-unit test-vmm-smbios-unit test-dave-smbios test-vmm-hpet-unit test-vmm-pic-pit test-vmm-pit2-unit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit test-sotfs-free-inode-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-persona-invariants-unit test-dpkg-pkgdb-unit test-pledge-unit \
@@ -2318,10 +2318,43 @@ test-vmm-console:
 linux-guest:
     bash sotkernel/tools/run_linux.sh
 
+# El decodificador de instrucciones MMIO del monitor (sotkernel/root/vmm_mmio_decode.c), función pura, en el host bajo ASan+UBSan: tabla de codificaciones
+# (MOV 8/16/32/64 con y sin REX, MOVZX/MOVSX, imm, moffs, las formas rechazadas) y una familia pseudoaleatoria fija; tres decodificadores rotos
+# (-DMUT_MMIO_DECODE_*) deben ser detectados. Después, el manejador entero (vmm_mmio.c) como estaba antes de separar el decodificador (H-001; se
+# saca de git por su blob) y como está, sobre la misma familia: deben decir lo mismo, y los tres rotos deben decir otra cosa. Sin ese blob en el
+# repositorio (una copia sin historia) la comparación dice SKIP, que no es un OK.
+test-vmm-mmio-decode-unit:
+    clang -std=c11 -Wall -Wextra -Werror -Wvla -fsanitize=address,undefined -fno-sanitize-recover=all -g -I sotkernel/root -I src/test/vmm_mmio_decode_unit \
+        src/test/vmm_mmio_decode_unit/vmm_mmio_decode_unit.c sotkernel/root/vmm_mmio_decode.c -o /tmp/vmm_mmio_decode_unit
+    /tmp/vmm_mmio_decode_unit
+    @F="-std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -g -I sotkernel/include -I sotkernel/root -I src/test/vmm_mmio_decode_unit"; \
+    for m in NO_REXR NO_SIB NO_IMMCHECK; do \
+        clang -std=c11 -Wall -Wextra -Werror -Wvla -fsanitize=address,undefined -fno-sanitize-recover=all -g -I sotkernel/root -I src/test/vmm_mmio_decode_unit \
+            -DMUT_MMIO_DECODE_$m src/test/vmm_mmio_decode_unit/vmm_mmio_decode_unit.c sotkernel/root/vmm_mmio_decode.c -o /tmp/vmm_mmio_decode_mut || exit 1; \
+        if /tmp/vmm_mmio_decode_mut >/tmp/vmm_mmio_decode_mut.log 2>&1; then echo "[vmm-mmio-decode-unit] FAIL · el mutante MUT_MMIO_DECODE_$m no fue detectado por la tabla"; exit 1; fi; \
+        echo "[vmm-mmio-decode-unit] mutante MUT_MMIO_DECODE_$m detectado por la tabla"; \
+    done; \
+    clang $F -DMMIO_C='"../../../sotkernel/root/vmm_mmio.c"' src/test/vmm_mmio_decode_unit/mmio_exit_drive.c sotkernel/root/vmm_mmio_decode.c -o /tmp/mmio_exit_after || exit 1; \
+    /tmp/mmio_exit_after > /tmp/mmio_exit_after.txt || { cat /tmp/mmio_exit_after.txt; echo "[vmm-mmio-decode-unit] FAIL · el manejador de hoy"; exit 1; }; \
+    OLD=b03d1a774bb1bc3ebc1801932e84e0c91960e70b; \
+    if ! git cat-file -e $OLD 2>/dev/null; then \
+        echo "[vmm-mmio-decode-unit] SKIP · la comparación con el manejador de antes de H-001: este repositorio no tiene el blob $OLD (vmm_mmio.c en 754cecc4)"; exit 0; fi; \
+    git cat-file blob $OLD > /tmp/vmm_mmio_before_h001.c || exit 1; \
+    clang $F -DBEFORE_SPLIT -DMMIO_C='"/tmp/vmm_mmio_before_h001.c"' src/test/vmm_mmio_decode_unit/mmio_exit_drive.c -o /tmp/mmio_exit_before || exit 1; \
+    /tmp/mmio_exit_before > /tmp/mmio_exit_before.txt || { cat /tmp/mmio_exit_before.txt; echo "[vmm-mmio-decode-unit] FAIL · el manejador de antes"; exit 1; }; \
+    cmp /tmp/mmio_exit_before.txt /tmp/mmio_exit_after.txt || { echo "[vmm-mmio-decode-unit] FAIL · el manejador de hoy no dice lo mismo que el de antes de H-001"; exit 1; }; \
+    echo "[vmm-mmio-decode-unit] el manejador de antes de H-001 y el de hoy dicen lo mismo: $(tail -1 /tmp/mmio_exit_after.txt | sed 's/^after *//')"; \
+    for m in NO_REXR NO_SIB NO_IMMCHECK; do \
+        clang $F -DMUT_MMIO_DECODE_$m -DMMIO_C='"../../../sotkernel/root/vmm_mmio.c"' src/test/vmm_mmio_decode_unit/mmio_exit_drive.c sotkernel/root/vmm_mmio_decode.c -o /tmp/mmio_exit_mut || exit 1; \
+        if /tmp/mmio_exit_mut > /tmp/mmio_exit_mut.txt 2>/dev/null && cmp -s /tmp/mmio_exit_before.txt /tmp/mmio_exit_mut.txt; then \
+            echo "[vmm-mmio-decode-unit] FAIL · el mutante MUT_MMIO_DECODE_$m no fue detectado por la comparación"; exit 1; fi; \
+        echo "[vmm-mmio-decode-unit] mutante MUT_MMIO_DECODE_$m detectado por la comparación"; \
+    done
+
 # El HPET del monitor (sotkernel/root/vmm_mmio.c): contador, comparadores, periódico, modo de 32 bits; un mutante.
 test-vmm-hpet-unit:
-    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -I sotkernel/include -I sotkernel/root src/test/vmm_hpet_unit/vmm_hpet_unit.c -o /tmp/vmm_hpet_unit && /tmp/vmm_hpet_unit
-    @clang -fsanitize=address,undefined -fno-sanitize-recover=all -DMUT_HPET_32BIT_AS_64 -I sotkernel/include -I sotkernel/root src/test/vmm_hpet_unit/vmm_hpet_unit.c -o /tmp/vmm_hpet_unit_mut || exit 1; \
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -I sotkernel/include -I sotkernel/root src/test/vmm_hpet_unit/vmm_hpet_unit.c sotkernel/root/vmm_mmio_decode.c -o /tmp/vmm_hpet_unit && /tmp/vmm_hpet_unit
+    @clang -fsanitize=address,undefined -fno-sanitize-recover=all -DMUT_HPET_32BIT_AS_64 -I sotkernel/include -I sotkernel/root src/test/vmm_hpet_unit/vmm_hpet_unit.c sotkernel/root/vmm_mmio_decode.c -o /tmp/vmm_hpet_unit_mut || exit 1; \
         if /tmp/vmm_hpet_unit_mut >/dev/null 2>&1; then echo "[vmm-hpet-unit] FAIL · el mutante MUT_HPET_32BIT_AS_64 no fue detectado"; exit 1; fi; \
         echo "[vmm-hpet-unit] mutante MUT_HPET_32BIT_AS_64 detectado"
 

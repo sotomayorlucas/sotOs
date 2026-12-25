@@ -20,7 +20,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-001 · Incorporar el parche del decodificador de instrucciones MMIO
 - área: sothyper
-- estado: todo
+- estado: done
 - riesgo: medio
 - evidencia: el turno 2026-12-19 lo implementó y lo dejó sin confirmar, con veredicto
   INCONCLUSIVE: la única etapa que ejecuta el VMM modificado daba `SKIP` por falta de kernel
@@ -30,19 +30,51 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   `git apply --check --exclude=justfile` pasa; el trozo de `justfile` no aplica porque el
   archivo cambió. Desde ese día hay kernel invitado y la etapa corre (77 OK en la base).
 - objetivo: aplicar el parche sin su trozo de `justfile` y reescribir a mano la receta
-  `test-vmm-mmio-decode` y su entrada en la lista de `test`. Añadir a la prueba una
+  `test-vmm-mmio-decode-unit` y su entrada en la lista de `test`. Añadir a la prueba una
   comparación del decodificador nuevo contra el de `HEAD` (`git show HEAD:sotkernel/root/vmm_mmio.c`,
   compilado aparte) sobre la misma familia pseudoaleatoria de instrucciones.
 - único cambio de comportamiento admitido: con `len < immsz` el decodificador nuevo rechaza
   donde el viejo leía fuera del búfer. Cualquier otra diferencia entre los dos es un fallo.
 - hecho cuando, los cuatro con rc 0:
-  1. `just test-vmm-mmio-decode` (los 3 mutantes `MUT_MMIO_DECODE_*` detectados y la
+  1. `just test-vmm-mmio-decode-unit` (los 3 mutantes `MUT_MMIO_DECODE_*` detectados y la
      comparación sin diferencias fuera del caso admitido);
   2. `just test`;
   3. `bash sotkernel/tools/build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm-h001.elf`;
   4. `just test-sotkernel-boot`, con las cinco líneas «Linux guest» y «broken VMX root … Linux»
      en `OK` y la misma cuenta de `OK` que la línea de base del turno.
   `LINUX_BZIMAGE` y `TLA2TOOLS` salen de `tools/night/night.env`. Si la etapa del invitado dice `SKIP`, el ítem no se confirma.
+- hecho el 2026-12-25, a mano, con el visto bueno de Lucas («Vamos con eso»):
+  - el parche ya no aplicaba tal cual: desde el 19 cambiaron `vmm_mmio.c` (la tarjeta de red,
+    la prueba del HPET) y `build_vmm.sh` (H-009). Aplicado a tres bandas; dos conflictos, los
+    dos de lista (un `#include` y la lista de archivos del monitor), resueltos a mano. El
+    cuerpo del decodificador entró sin conflicto.
+  - dos cosas distintas del enunciado, por seguir cómo está hoy el árbol: la prueba vive en
+    `src/test/vmm_mmio_decode_unit/` con las otras catorce del monitor, no en
+    `tests/host/source/`; y la receta se llama `test-vmm-mmio-decode-unit`.
+  - la comparación pedida (`mmio_exit_drive.c`): el manejador entero, `mmio_exit`, compilado
+    dos veces, sobre `vmm_mmio.c` como lo tiene git antes del cambio (blob b03d1a77, de
+    754cecc4) y sobre el de hoy, con la familia de la prueba del decodificador
+    (`mmio_family.h`, la misma para los dos programas): 200 000 rondas por 17 longitudes
+    informadas. Se compara lo que un invitado y un dispositivo distinguirían: si se sirvió,
+    cuánto avanza rip, qué registro se escribe con qué, y cada llamada al dispositivo con su
+    valor. **Dicen lo mismo**: 783 578 accesos servidos, 2 611 230 rechazados, 996 938
+    llamadas al dispositivo. El caso admitido (MOV r/m, imm con longitud informada menor que
+    su inmediato) son 5 192, no se comparan: el programa viejo no los corre (leía antes de
+    su búfer) y el nuevo los rechaza todos sin tocar el dispositivo.
+  - `just test-vmm-mmio-decode-unit`, rc 0: 86 casos de tabla, los tres mutantes
+    `MUT_MMIO_DECODE_*` detectados por la tabla y los tres por la comparación. En una copia
+    sin historia la comparación dice SKIP (no hay de dónde sacar el archivo viejo).
+  - de paso: `just test-vmm-hpet-unit` compila `vmm_mmio.c` entero y dejó de enlazar con el
+    decodificador aparte; se le añadió el archivo nuevo.
+  - los cuatro del «hecho cuando», rc 0 (`build/night/2026-12-24-manual/H-001/`): la receta
+    de arriba; `just test` 79 de 79; `build_vmm.sh` con el kernel invitado; y
+    `just test-sotkernel-boot` 137 OK, 0 FAIL, 3 SKIP, las mismas 140 líneas que la tanda
+    anterior (H-038), cifras aparte, con las 13 líneas «Linux guest» y las 4 «broken … Linux»
+    en OK. Los 3 SKIP son los de UEFI en metal, sin verificar. La etapa del invitado no dio
+    SKIP: el decodificador nuevo corrió dentro del monitor en cada arranque de Linux.
+  - no comprobado: AMD (ahí la CPU no informa la longitud y la calcula el decodificador;
+    eso lo cubre la tabla en el host, no una máquina), Windows.
+
 
 ### H-002 · Tabla de paridad Intel/AMD de las salidas del invitado
 - área: sothyper
