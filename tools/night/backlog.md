@@ -502,6 +502,12 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - lo que NO está probado: (d) con una segunda CPU de verdad: el planificador no mueve hilos, así
   que la etapa usa un kernel que cree que la VM vive en otra CPU. (b) en una máquina que de
   verdad no tenga temporizador de preempción. Nada de esto en AMD.
+- 2026-12-25, la etapa del mutante `MUT_VMX_DEADLINE_NEEDS_PT` falló una vez en una tanda
+  («not caught») y, a mano, se escapó en 1 arranque de 24: la corrida volvió como interrumpida
+  y con el invitado donde estaba. La lectura, sin medir: el tic del host ya estaba pendiente en
+  esa entrada, que entonces acaba antes de la primera instrucción del invitado. Un arranque así
+  no dice nada del mutante, así que la etapa hace hasta tres y le basta uno en que el invitado
+  se movió. Las dos etapas del kernel correcto no se repiten. El módulo no cambió.
 
 ### H-026 · El monitor aceptaba rangos del invitado cuya suma da la vuelta
 - área: sothyper

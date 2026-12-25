@@ -312,7 +312,14 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         "vmm: a run whose deadline had passed came back with reason 0x0*3, the guest where it was" \
         "ring0: INVEPT -> #UD" "ring0: CR4.VMXE written -> #GP" "ring0: done"
     SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DSELFTEST_VMX_NO_PT -DMUT_VMX_DEADLINE_NEEDS_PT >/dev/null || fail=1
-    out=$(ring0_boot /tmp/sotk-vmk0m.elf /tmp/sotk-vmm-r0d.elf)
+    # The mutant enters the guest, and the guest moves.  Except in about one boot in twelve (2026-12-25: 1 of 24 by hand, and once in a
+    # gate run), where the run came back as interrupted with the guest where it was.  The reading, not measured: the host's own tick was
+    # already pending at that entry, which then ends before the guest's first instruction.  Such a boot says nothing about the mutant,
+    # so up to three, and one in which the guest moved is enough.  The two stages of the correct kernel above are not repeated.
+    for _ in 1 2 3; do
+        out=$(ring0_boot /tmp/sotk-vmk0m.elf /tmp/sotk-vmm-r0d.elf)
+        echo "$out" | grep -qa "vmm: a run whose deadline had passed came back with reason .*, the guest MOVED" && break
+    done
     if echo "$out" | grep -qa "vmm: a run whose deadline had passed came back with reason .*, the guest MOVED"; then
         echo "OK   · broken VMX module (MUT_VMX_DEADLINE_NEEDS_PT, no timer): the guest runs past a deadline that had already passed: caught"
     else
