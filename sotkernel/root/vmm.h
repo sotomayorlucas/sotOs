@@ -22,6 +22,7 @@ rdtsc(void)
 
 void *memset(void *d, int c, size_t n);
 void *memcpy(void *d, const void *s, size_t n);
+size_t strlen(const char *s);
 
 /* vmm_apic.c: the local APIC and the I/O APIC (both memory-mapped; reached through vmm_mmio.c) */
 #define LAPIC_BASE	0xFEE00000ULL
@@ -88,6 +89,11 @@ int		ide_io_out(uint32_t port, uint32_t size, uint32_t v);
 int host_serial_getc(void);
 void acpi_fwcfg(void);
 void acpi_firmware_check(void);		/* -DVMM_TEST_ACPI: the tables as the firmware left them, read the way an OS reads them */
+uint64_t uefi_cfg_table(const uint8_t guid[16]);	/* -DVMM_TEST_ACPI: what a UEFI firmware's configuration table pairs with that GUID, or 0 */
+/* vmm_smbios.c: the guest's SMBIOS table (which machine this is) */
+void smbios_fwcfg(void);		/* with a firmware: two fw_cfg files */
+void smbios_place(void);		/* with none: the entry point in the F segment, the table behind it */
+void smbios_firmware_check(void);	/* -DVMM_TEST_ACPI: the table as the firmware left it */
 void fwcfg_add_rw(const char *name, uint8_t *data, uint32_t len);
 uint8_t *gpa_ptr(uint64_t gpa, uint64_t n);
 #endif /* VMM_H */

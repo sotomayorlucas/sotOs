@@ -40,6 +40,7 @@ extern const uint8_t linux_img[], linux_img_end[], initrd_img[], initrd_img_end[
 
 void *memset(void *d, int c, size_t n) { uint8_t *p = d; while (n--) *p++ = (uint8_t)c; return d; }
 void *memcpy(void *d, const void *s, size_t n) { uint8_t *p = d; const uint8_t *q = s; while (n--) *p++ = *q++; return d; }
+size_t strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
 
 uint8_t *ram;
 uint64_t tsc_hz;
@@ -357,6 +358,7 @@ io_out(uint32_t port, uint32_t size, uint32_t v)
 						serial_flush();
 						sot_puts("\nvmm: the firmware found nothing to boot; the tables it left:\n");
 						acpi_firmware_check();
+						smbios_firmware_check();
 						fw_idle = guest_done = 1;
 					}
 				}
@@ -436,6 +438,7 @@ load_linux(struct sot_vm_state *s)
 	*(uint16_t *)(bp + 0x224) = 0xFE00;						/* heap_end_ptr */
 	*(uint32_t *)(bp + 0x228) = CMDLINE_GPA;
 	*(uint64_t *)(bp + 0x70) = acpi_build();					/* acpi_rsdp_addr */
+	smbios_place();									/* and the machine's identity where Linux scans for it */
 	*(uint32_t *)(bp + 0x218) = INITRD_GPA;
 	*(uint32_t *)(bp + 0x21C) = (uint32_t)rd_len;
 	*(uint16_t *)(bp + 0x1FA) = 0xFFFF;						/* vid_mode: normal */

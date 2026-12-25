@@ -1115,7 +1115,7 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-ahci-unit test-vmm-acpi-unit test-vmm-hpet-unit test-vmm-pic-pit test-vmm-pit2-unit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
+    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-ahci-unit test-vmm-acpi-unit test-vmm-smbios-unit test-dave-smbios test-vmm-hpet-unit test-vmm-pic-pit test-vmm-pit2-unit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
@@ -2350,6 +2350,19 @@ test-vmm-acpi-unit:
         clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -D$m -I sotkernel/root src/test/vmm_acpi_unit/vmm_acpi_unit.c -o /tmp/vmm_acpi_unit_mut || exit 1; \
         if /tmp/vmm_acpi_unit_mut >/dev/null 2>&1; then echo "[vmm-acpi-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
         echo "[vmm-acpi-unit] mutante $m detectado"; \
+    done
+
+# sotHyper · la tabla SMBIOS del invitado (sotkernel/root/vmm_smbios.c sobre dave/deception/smbios.c) sin invitado: cuatro procesadores, las dos formas
+# de entregarla (fw_cfg y segmento F) y la comprobación del monitor tras un firmware, con entradas hostiles. Tres configuraciones y seis mutantes.
+test-vmm-smbios-unit:
+    @for cfg in "" "-DRAM_MIB_=2560" "-DRAM_MIB_=65536"; do \
+        clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -Wall -Wextra -Werror $cfg -I sotkernel/root src/test/vmm_smbios_unit/vmm_smbios_unit.c dave/deception/smbios.c -o /tmp/vmm_smbios_unit || exit 1; \
+        /tmp/vmm_smbios_unit || exit 1; \
+    done
+    @for m in MUT_SMBIOS_ANCHOR_LEN MUT_SMBIOS_COUNT MUT_SMBIOS_RAM_FIXED MUT_SMBIOS_NOT_PLACED MUT_SMBIOS_BRAND_RAW MUT_SMBIOS_ADDR_TRUSTED; do \
+        clang -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -D$m -I sotkernel/root src/test/vmm_smbios_unit/vmm_smbios_unit.c dave/deception/smbios.c -o /tmp/vmm_smbios_unit_mut || exit 1; \
+        if /tmp/vmm_smbios_unit_mut >/dev/null 2>&1; then echo "[vmm-smbios-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[vmm-smbios-unit] mutante $m detectado"; \
     done
 
 # El par de 8259 y el canal 0 del 8254 del monitor (sotkernel/root/vmm_pic.h); tres mutantes.

@@ -513,14 +513,13 @@ crc32_zeroing(const uint8_t *p, unsigned n, unsigned hole)			/* the CRC-32 of n 
 	return ~c;
 }
 
-/* The RSDP a UEFI firmware published: the system table is the one block that starts "IBI SYST", is 120 bytes by its own header and
- * carries the CRC-32 of itself (stale copies and the template in the firmware's image do not); its configuration table pairs GUIDs
- * with pointers.  Searched from the top of the RAM, where such a firmware allocates. */
-static uint64_t
-uefi_rsdp(void)
+/* What a UEFI firmware published under a GUID (the RSDP under the ACPI 2.0 one; vmm_smbios.c asks for the SMBIOS entry points): the
+ * system table is the one block that starts "IBI SYST", is 120 bytes by its own header and carries the CRC-32 of itself (stale copies
+ * and the template in the firmware's image do not); its configuration table pairs GUIDs with pointers.  Searched from the top of the
+ * RAM, where such a firmware allocates. */
+uint64_t
+uefi_cfg_table(const uint8_t guid[16])
 {
-	static const uint8_t acpi20[16] = { 0x71, 0xE8, 0x68, 0x88, 0xF1, 0xE4, 0xD3, 0x11, 0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81 };
-
 	for (uint64_t a = RAM_BYTES_ - 128; a >= 0x100000; a -= 8) {
 		const uint8_t *st = ram + a, *ct;
 		uint64_t n, at;
@@ -537,12 +536,20 @@ uefi_rsdp(void)
 			unsigned same = 1;
 
 			for (unsigned k = 0; k < 16; k++)
-				same &= ct[i * 24 + k] == acpi20[k];
+				same &= ct[i * 24 + k] == guid[k];
 			if (same)
 				return *(const uint64_t *)(ct + i * 24 + 16);
 		}
 	}
 	return 0;
+}
+
+static uint64_t
+uefi_rsdp(void)
+{
+	static const uint8_t acpi20[16] = { 0x71, 0xE8, 0x68, 0x88, 0xF1, 0xE4, 0xD3, 0x11, 0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81 };
+
+	return uefi_cfg_table(acpi20);
 }
 
 void

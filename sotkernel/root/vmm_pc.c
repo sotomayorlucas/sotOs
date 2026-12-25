@@ -1030,6 +1030,7 @@ pc_init(void)
 	pci_init();
 	fwcfg_add("etc/sercon-port", sercon, sizeof(sercon));
 	acpi_fwcfg();
+	smbios_fwcfg();
 	fwcfg_add_rw("etc/ramfb", ramfb_cfg, sizeof(ramfb_cfg));
 }
 

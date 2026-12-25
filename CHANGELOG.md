@@ -10,6 +10,17 @@ ABI compatibility.
 
 ## Unreleased
 
+### Added
+- **sotHyper · the guest has an SMBIOS table.** It had none, and Windows' WMI answered sixteen of al-khaser's hardware queries with
+  nothing. The monitor builds one (`sotkernel/root/vmm_smbios.c`, SMBIOS 2.8) with the builder the personas already use
+  (`dave/deception/smbios.c`, extended; what daVE serves is byte for byte what it was). What the machine is comes from the virtual
+  machine itself: the processor's name, signature and caches from CPUID, one processor, the guest's RAM as one module. Who it says it
+  is sits in one file, `sotkernel/root/vmm_machine.h`, and is a choice not yet made: until then it names no maker and no model. With a
+  firmware the table travels as two fw_cfg files; with none, the entry point is in the F segment. `just test-vmm-smbios-unit` (six
+  mutants); in the boot test Linux prints the identity it read, and SeaBIOS and OVMF each leave the monitor's table, which the
+  monitor reads back the way an operating system does. Not run in Windows: six of the sixteen queries should now be answered, and
+  the other ten read a board's connectors, slots and probes, which this table does not describe.
+
 ### Changed
 - **sotHyper · the guest's COM1 is described under the ISA bridge.** It hung from `\_SB`, beside PCI0, with its ports inside the
   window PCI0 hands to its own devices; the PS/2 keyboard was already under the bridge for that reason. Windows 10 on the VM module

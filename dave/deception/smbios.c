@@ -40,6 +40,12 @@ static void finish(struct w *w, size_t start, uint8_t len, const struct strs *t)
     put8(w, 0);
 }
 
+/* Which slots hold a module: the last slot of each channel · one slot: that one; two of four: indexes 1 and 3; one of several: index 1. */
+static int slot_on(unsigned slots, unsigned pop, unsigned i)
+{
+    return (slots == 1) ? 1 : (pop == 2 ? (i % 2 == 1) : (i == 1));
+}
+
 size_t smbios_build_table(const struct smbios_id *id, uint8_t *out, size_t cap)
 {
     struct w w = { out, cap, 0, 1 };
@@ -95,7 +101,7 @@ size_t smbios_build_table(const struct smbios_id *id, uint8_t *out, size_t cap)
     put8(&w, sidx(&t, "CPU 0"));                      /* socket designation */
     put8(&w, 0x03);                                   /* central processor */
     put8(&w, id->cpu_family ? id->cpu_family : 0xB3); /* family: Xeon unless the identity says otherwise (an i7 sold as a Xeon is a tell) */
-    put8(&w, sidx(&t, "Intel(R) Corporation"));
+    put8(&w, sidx(&t, id->cpu_manufacturer ? id->cpu_manufacturer : "Intel(R) Corporation"));
     put32(&w, id->cpu_signature); put32(&w, id->cpu_features);   /* processor ID: CPUID.1 EAX, EDX */
     put8(&w, sidx(&t, id->cpu_version));
     put8(&w, 0x8B);                                   /* voltage */
@@ -103,11 +109,31 @@ size_t smbios_build_table(const struct smbios_id *id, uint8_t *out, size_t cap)
     put16(&w, id->cpu_mhz); put16(&w, id->cpu_mhz);   /* max, current speed */
     put8(&w, 0x41);                                   /* status: populated, enabled */
     put8(&w, 0x01);                                   /* upgrade: other */
-    put16(&w, 0xFFFF); put16(&w, 0xFFFF); put16(&w, 0xFFFF);   /* L1/L2/L3 cache handles: none */
+    for (unsigned i = 0; i < 3; i++)                  /* L1/L2/L3 cache handles: the type 7 structures below, or none */
+        put16(&w, id->cache_kb[i] ? (uint16_t)(0x0700 + i) : 0xFFFF);
     put8(&w, 0); put8(&w, 0); put8(&w, 0);            /* serial, asset tag, part number */
     put8(&w, id->cpu_cores); put8(&w, id->cpu_cores); put8(&w, id->cpu_threads);
     put16(&w, 0x003C);                                /* characteristics: 64-bit, multi-core, hardware thread, execute protection */
     finish(&w, st, 0x2A, &t);
+
+    /* Type 7 · Cache information (0x13 bytes), one per level the identity gives a size for */
+    for (unsigned i = 0; i < 3; i++) {
+        static const char *const name[3] = { "L1 Cache", "L2 Cache", "L3 Cache" };
+        uint32_t kb = id->cache_kb[i];
+        /* the size: in kilobytes below 32 MiB; from there in 64 KiB units, with bit 15 saying so */
+        uint16_t sz = kb < 0x8000 ? (uint16_t)kb : (uint16_t)(0x8000 | ((kb >> 6) > 0x7FFF ? 0x7FFF : (kb >> 6)));
+        if (!kb) continue;
+        t.n = 0; begin(&w, 7, 0x13, (uint16_t)(0x0700 + i), &st);
+        put8(&w, sidx(&t, name[i]));
+        put16(&w, (uint16_t)(0x0180 | i));            /* level i+1, internal, not socketed, enabled, write-back */
+        put16(&w, sz); put16(&w, sz);                 /* maximum and installed size */
+        put16(&w, 0x0002); put16(&w, 0x0002);         /* supported and current SRAM type: unknown */
+        put8(&w, 0);                                  /* speed: unknown */
+        put8(&w, 0x02);                               /* error correction: unknown */
+        put8(&w, i ? 0x05 : 0x04);                    /* level 1 is the data cache; the others are unified */
+        put8(&w, id->cache_assoc[i] ? id->cache_assoc[i] : 0x02);
+        finish(&w, st, 0x13, &t);
+    }
 
     if (id->ram_bytes) {
         unsigned slots = id->mem_slots ? id->mem_slots : 1;
@@ -132,7 +158,7 @@ size_t smbios_build_table(const struct smbios_id *id, uint8_t *out, size_t cap)
         /* Type 17 · Memory device (0x28 bytes), one per slot */
         for (unsigned i = 0; i < slots; ++i) {
             /* populated: the last slot of each channel · one slot: that one; two of four: indexes 1 and 3 */
-            int on = (slots == 1) ? 1 : (pop == 2 ? (i % 2 == 1) : (i == 1));
+            int on = slot_on(slots, pop, i);
             t.n = 0; begin(&w, 17, 0x28, (uint16_t)(0x1100 + i), &st);
             put16(&w, 0x1000);                        /* the array */
             put16(&w, 0xFFFE);
@@ -166,6 +192,26 @@ size_t smbios_build_table(const struct smbios_id *id, uint8_t *out, size_t cap)
           put8(&w, (uint8_t)pop);                     /* partition width: the modules that make it up */
           uint64_t es = 0, ee = ext ? id->ram_bytes - 1 : 0; put(&w, &es, 8); put(&w, &ee, 8); }
         finish(&w, st, 0x1F, &t);
+
+        /* Type 20 · Memory device mapped address (0x23 bytes), one per populated module: which part of the array's range it is */
+        if (id->mem_mapped) {
+            uint64_t mod_kb = tot_kb / pop;
+            unsigned j = 0;
+            for (unsigned i = 0; i < slots; ++i) {
+                if (!slot_on(slots, pop, i)) continue;
+                uint64_t s_kb = j * mod_kb, e_kb = s_kb + mod_kb - 1;
+                int ext = e_kb >= 0xFFFFFFFFull;
+                t.n = 0; begin(&w, 20, 0x23, (uint16_t)(0x1400 + i), &st);
+                put32(&w, ext ? 0xFFFFFFFFu : (uint32_t)s_kb); put32(&w, ext ? 0xFFFFFFFFu : (uint32_t)e_kb);
+                put16(&w, (uint16_t)(0x1100 + i));    /* the module */
+                put16(&w, 0x1300);                    /* the array's mapped address */
+                if (pop == 1) { put8(&w, 1); put8(&w, 0); put8(&w, 0); }   /* the only one of its row, not interleaved */
+                else { put8(&w, 0xFF); put8(&w, 0xFF); put8(&w, 0xFF); }   /* a pair: row and interleave unknown */
+                { uint64_t es = ext ? s_kb << 10 : 0, ee = ext ? (e_kb << 10) + 1023 : 0; put(&w, &es, 8); put(&w, &ee, 8); }
+                finish(&w, st, 0x23, &t);
+                j++;
+            }
+        }
     }
 
     /* Type 127 · End of table */

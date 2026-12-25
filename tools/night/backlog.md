@@ -318,13 +318,40 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-018 · el invitado no tiene SMBIOS
 - área: sothyper
-- estado: todo
+- estado: needs-human
 - riesgo: medio (lo que diga la tabla es parte de la persona)
 - aceptado: por Lucas el 2026-12-25
 - evidencia: al-khaser marca 16 consultas WMI vacías (memoria, sensores, ranuras, conectores)
   y las cadenas del disco y de ACPI. Resultados en `~/.local/share/sotos-guest/results/`.
 - hecho cuando: hay tablas SMBIOS generadas desde la persona, con prueba de host, y esas
   consultas dejan de venir vacías en una corrida manual.
+- hecho el 2026-12-25, sin Windows: el monitor arma una tabla SMBIOS 2.8
+  (`sotkernel/root/vmm_smbios.c`) con el constructor que ya usaban las personas
+  (`dave/deception/smbios.c`, ampliado sin cambiar lo que daVE sirve: su tabla sale byte a byte
+  igual). Lo que la máquina ES sale de la propia VM: nombre, firma y cachés del procesador por
+  CPUID, un procesador, la RAM del invitado como un módulo. Quién DICE ser está en un solo
+  archivo, `sotkernel/root/vmm_machine.h`. Estructuras: 0, 1, 2, 3, 4, 7 (una por nivel de
+  caché), 16, 17, 19, 20 y 127.
+- cómo llega: con firmware, dos archivos de fw_cfg (`etc/smbios/smbios-tables` y
+  `-anchor`); sin firmware (Linux directo), la entrada en 0xF0000 y la tabla detrás.
+- comprobado: `just test-vmm-smbios-unit` (cuatro procesadores, tres tamaños de RAM, las dos
+  entregas, la comprobación del monitor con entradas hostiles; seis mutantes). En la prueba de
+  arranque: Linux imprime la identidad que leyó; SeaBIOS y OVMF, sin disco, dejan la tabla del
+  monitor (13 estructuras, la identidad, la RAM) y el monitor la relee como un sistema
+  operativo. Mutantes: sin colocar, Linux dice «DMI not present»; con el ancla mal, SeaBIOS
+  deja su propia tabla («Bochs») y OVMF ninguna.
+- la identidad es una decisión de Lucas y no está tomada. Lo que hay mientras tanto no nombra
+  fabricante ni modelo («To Be Filled By O.E.M.», BIOS «EDK II», que es el firmware con el que
+  arranca Windows). Cambiarla es editar `vmm_machine.h`; las pruebas leen de ahí.
+- falta: (1) elegir la identidad; (2) la corrida manual en Windows: de las 16 consultas, esta
+  tabla debería contestar 6 (Win32_CacheMemory, Win32_PhysicalMemory, Win32_MemoryDevice,
+  Win32_MemoryArray, Win32_SMBIOSMemory, CIM_Memory); que WMI las conteste no está visto.
+  Las otras 10 leen la placa (conectores, ranuras, sondas, ventilador) o la zona térmica de
+  ACPI: H-037.
+- límites: en un procesador híbrido las cachés son las del núcleo donde arrancó el monitor;
+  el CPUID del invitado puede dar otras más tarde. Un módulo de 2560 MiB no existe como DIMM.
+  Bajo SeaBIOS la tabla dice BIOS «EDK II»: ese camino es de pruebas. AMD: escrito (fabricante
+  y hoja de cachés propias) y probado solo en la prueba de host.
 
 ### H-019 · una etapa de «módulo de arranque hostil» falla de vez en cuando con exit 35
 - área: kernel
@@ -842,6 +869,32 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   CPU en una ventana de 3,7 s). El umbral de 1,0 CPU está elegido, no medido: no hay datos
   entre un anfitrión tranquilo y cinco CPU de trabajo ajeno. No se usaron los doce bucles del
   enunciado para no frenar más los otros trabajos.
+
+### H-037 · el SMBIOS del invitado no describe la placa
+- área: sothyper
+- estado: proposed
+- riesgo: medio (es identidad: qué conectores y ranuras tiene la máquina)
+- evidencia: de las 16 consultas WMI que al-khaser encuentra vacías, 10 no las contesta la
+  tabla de H-018: Win32_Fan, Win32_VoltageProbe, Win32_PortConnector, CIM_Sensor,
+  CIM_NumericSensor, CIM_TemperatureSensor, CIM_VoltageSensor, CIM_PhysicalConnector, CIM_Slot
+  (estructuras 8, 9, 26, 27 y 28) y los contadores de zona térmica (un `\_TZ` en el DSDT).
+- hecho cuando: la identidad elegida en H-018 trae su lista de conectores, ranuras y sondas,
+  el constructor las emite, `just test-vmm-smbios-unit` las lee, y en una corrida manual esas
+  consultas dejan de venir vacías. La zona térmica, aparte, con su regla en
+  `just test-vmm-acpi-unit`.
+- depende de: la identidad de H-018.
+
+### H-038 · con el anfitrión ocupado, un arranque del invitado que no termina es FAIL
+- área: sothyper
+- estado: proposed
+- riesgo: bajo (solo la prueba)
+- evidencia: tanda de H-016 del 2026-12-25 (`build/night/2026-12-24-manual/H-016/boot.log`):
+  con unas 11,7 CPU de trabajo ajeno, seis etapas del invitado Linux dieron FAIL porque el
+  arranque no llegó a su línea esperada; el mismo árbol con la máquina tranquila, 0 FAIL.
+  H-036 (a) solo cubre las etapas que juzgan un tiempo.
+- hecho cuando: está medido cuánto tarda cada arranque del invitado con 0, 4 y 12 CPU de
+  carga ajena, y un arranque que agota su tiempo con el anfitrión ocupado dice SKIP con la
+  misma regla de H-036 (a); con el anfitrión tranquilo sigue siendo FAIL.
 
 ### K-005 · El autotest del planificador compara dos relojes y una vez perdió la carrera
 - área: kernel

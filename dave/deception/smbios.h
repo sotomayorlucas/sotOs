@@ -8,6 +8,7 @@
  *
  * Structures emitted (SMBIOS 3.0): 0 BIOS, 1 System, 2 Base Board, 3 Chassis, 4 Processor, 127 End-of-table.  No memory structures:
  * a guest VM table often has none, and an invented DIMM list is more to keep coherent with /proc/meminfo than it is worth.
+ * (Since then: 16, 17 and 19 when the identity gives a memory size, and 7 and 20 when it asks for them.  See the struct.)
  */
 #ifndef DAVE_SMBIOS_H
 #define DAVE_SMBIOS_H
@@ -36,6 +37,12 @@ struct smbios_id {
     uint16_t    mem_speed;                                         /* MT/s · 0 = unknown */
     const char *mem_manufacturer, *mem_part;                       /* NULL = not specified */
     const char *mem_locator[4], *mem_bank[4], *mem_serial[4];      /* per slot */
+    /* WHAT A FIRMWARE'S TABLE ALSO HAS (the monitor's guest, sotkernel/root/vmm_smbios.c) · all of it zero emits none of it, and the
+     * table is then byte for byte what it was. */
+    const char *cpu_manufacturer;                                  /* NULL = "Intel(R) Corporation" */
+    uint32_t    cache_kb[3];                                       /* L1 (data), L2, L3 · 0 = that level is not listed (type 7; the processor structure names the ones that are) */
+    uint8_t     cache_assoc[3];                                    /* the SMBIOS associativity code · 0 = 0x02 "unknown" */
+    uint8_t     mem_mapped;                                        /* 1 = a type 20 (memory device mapped address) for each populated module */
 };
 
 /* The structure table.  Returns its length, or 0 if `cap` is too small. */

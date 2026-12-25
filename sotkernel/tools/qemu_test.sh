@@ -459,6 +459,8 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         if [ ! -r "$img" ]; then
             echo "SKIP · VMM: $name with no disk and the ACPI tables it leaves ($img is not there)"
             echo "SKIP · broken VMM ($mut) under $name ($img is not there)"
+            echo "SKIP · VMM: $name with no disk and the SMBIOS table it leaves ($img is not there)"
+            echo "SKIP · broken VMM (MUT_SMBIOS_ANCHOR_LEN) under $name ($img is not there)"
             return
         fi
         BIOS=$img VMM_DEFS=-DVMM_TEST_ACPI bash build_vmm.sh - /tmp/sotk-vmm-fw.elf >/dev/null || fail=1
@@ -467,6 +469,22 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
             "vmm: the firmware found nothing to boot" "vmm: ACPI check: RSDP at 0x[0-9a-f]+ \($where\), its 20 bytes sum to zero" \
             "tables; FADT, MADT and HPET are among them, each with a good sum" "vmm: ACPI check: the FADT leads to a DSDT of 0x[0-9a-f]+ bytes with a good sum" \
             "vmm: ACPI check: the FADT leads to a FACS" "vmm: ACPI check: all of it holds"
+        # H-018 · and the machine's SMBIOS table, which the monitor hands over as two fw_cfg files: after the firmware it is read the way an
+        # operating system reads it (root/vmm_smbios.c) -- the entry point where that kind of firmware leaves it, its sums, every structure
+        # to the end-of-table, as many as were handed over, the identity of root/vmm_machine.h and memory devices that add up to the RAM.
+        # The mutant's anchor gives a length that is not the table's: both firmwares refuse the pair, and the guest is left with SeaBIOS's
+        # own table or with none.  What Windows' WMI makes of the table is not what this shows.
+        expect "VMM: $name with no disk leaves the monitor's SMBIOS table ($where): well formed, every structure handed over, the machine's identity, the guest's RAM" 33 "$out" \
+            "vmm: SMBIOS check: entry point at 0x[0-9a-f]+ \($where\), the 32-bit one, well formed and summing to zero" \
+            "structures in 0x[0-9a-f]+ bytes, as many as the monitor built, the last an end-of-table" \
+            ": the monitor's identity" "MiB: the guest's RAM" "vmm: SMBIOS check: all of it holds"
+        BIOS=$img VMM_DEFS="-DVMM_TEST_ACPI -DMUT_SMBIOS_ANCHOR_LEN" bash build_vmm.sh - /tmp/sotk-vmm-fwm.elf >/dev/null || fail=1
+        out=$(fw_boot /tmp/sotk-vmm-fwm.elf)
+        if echo "$out" | grep -qa "vmm: ACPI check: all of it holds" && echo "$out" | grep -qa "vmm: SMBIOS check: FAILED"; then
+            echo "OK   · broken VMM (MUT_SMBIOS_ANCHOR_LEN): the anchor's length is not the table's, and $name does not leave the monitor's SMBIOS table: caught"
+        else
+            echo "FAIL · broken VMM (MUT_SMBIOS_ANCHOR_LEN) under $name: not caught"; fail=1
+        fi
         BIOS=$img VMM_DEFS="-DVMM_TEST_ACPI -D$mut" bash build_vmm.sh - /tmp/sotk-vmm-fwm.elf >/dev/null || fail=1
         out=$(fw_boot /tmp/sotk-vmm-fwm.elf)
         if echo "$out" | grep -qa "vmm: ACPI check: the FADT has no DSDT" && echo "$out" | grep -qa "vmm: ACPI check: FAILED"; then
@@ -487,6 +505,23 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         guest_min() { echo "$1" | grep -a 'rdtsc;cpuid;rdtsc from a Linux process' | sed -E 's/.*min ([0-9]+).*/\1/' | head -1; }
         SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk.elf >/dev/null || fail=1
         fb_mark; out=$(guest_boot /tmp/sotk-vmk.elf); RC=$?; fb_since
+        # H-018 · the machine says who it is.  With no firmware the monitor puts the SMBIOS entry point where Linux scans for one (the F
+        # segment) and the table behind it; Linux prints what it read there.  The identity is root/vmm_machine.h's, read from that file here,
+        # so that choosing another machine does not mean editing this stage.  The mutant places nothing: Linux then finds no DMI at all.
+        mach() { sed -nE "s/^#define[[:space:]]+$1[[:space:]]+\"(.*)\".*/\\1/p" ../root/vmm_machine.h; }
+        dmi="DMI: $(mach VMM_SYS_MANUFACTURER) $(mach VMM_SYS_PRODUCT)/$(mach VMM_BOARD_PRODUCT), BIOS $(mach VMM_BIOS_VERSION) $(mach VMM_BIOS_DATE)"
+        if echo "$out" | grep -qaF "SMBIOS 2.8 present." && echo "$out" | grep -qaF "$dmi"; then
+            echo "OK   · Linux guest: it finds an SMBIOS table where a PC has one and reads the machine of root/vmm_machine.h from it"
+        else
+            echo "FAIL · Linux guest: no SMBIOS table with the machine of root/vmm_machine.h (wanted: $dmi)"; fail=1
+        fi
+        VMM_DEFS=-DMUT_SMBIOS_NOT_PLACED bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm-nodmi.elf >/dev/null || fail=1
+        outm=$(boot /tmp/sotk-vmk.elf -initrd /tmp/sotk-vmm-nodmi.elf -enable-kvm -cpu host -smp 1 -m 1024)
+        if echo "$outm" | grep -qa "init: /proc/cpuinfo flags" && ! echo "$outm" | grep -qaF "$dmi" && ! echo "$outm" | grep -qa "SMBIOS [0-9.]* present"; then
+            echo "OK   · broken VMM (MUT_SMBIOS_NOT_PLACED): the Linux guest boots and finds no SMBIOS table: caught"
+        else
+            echo "FAIL · broken VMM (MUT_SMBIOS_NOT_PLACED): not caught"; fail=1
+        fi
         expect "Linux guest: boots to its init on the VMX module and sees no hypervisor, no VMX and no AVX" 33 "$out" \
             "Linux version 6\." "init: hello from the Linux guest" "init: /proc/cpuinfo flags: hypervisor absent, vmx absent, avx absent" \
             "init: CPUID.1:ECX hypervisor=0 vmx=0" "init: CPUID 0x40000000 eax=0" "vmm: the guest asked for a reset: done" \

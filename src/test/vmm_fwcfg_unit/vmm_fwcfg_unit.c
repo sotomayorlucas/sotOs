@@ -30,6 +30,7 @@ static void kbd_irq(int level) { (void)level; }
 static void apic_msi(unsigned vec) { (void)vec; }
 void vmm_console_putc(char c) { (void)c; }
 static void acpi_fwcfg(void) { }				/* the tables' three files have their own test (vmm_acpi_unit) */
+static void smbios_fwcfg(void) { }			/* and so do the SMBIOS table's two (vmm_smbios_unit) */
 static uint8_t *gpa_ptr(uint64_t gpa, uint64_t n) { return gpa_lookup(gpa, n, guest_ram, RAM_LEN, 0, 0, 0); }
 void fwcfg_add(const char *name, const uint8_t *data, uint32_t len);
 void fwcfg_add_rw(const char *name, uint8_t *data, uint32_t len);
