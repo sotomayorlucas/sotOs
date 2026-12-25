@@ -101,13 +101,46 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 ### H-005 · Regresión nocturna del hipervisor
 - área: sothyper
 - tipo: campaña
-- estado: todo
+- estado: done
 - riesgo: bajo
 - objetivo: `just test-sotkernel-boot` cinco veces seguidas. Anotar por corrida: resultado de
   cada etapa, etapas `SKIP`, y los ticks mínimos de `rdtsc;cpuid;rdtsc` (como es y oculto).
 - hecho cuando: los registros están en `$NIGHT_OUT/H-005/` y el informe tiene la tabla. Una
   etapa que pasa unas veces y otras no es un hallazgo: se añade como `proposed` con los
   registros.
+- hecho el 2026-12-24, a mano, sobre `2feb039a` (Intel Core Ultra 7 155H, KVM anidado; la
+  máquina no estuvo ociosa: en paralelo se editó y se corrieron pruebas de host livianas).
+  Registros en `build/night/2026-12-24-manual/H-005/` (`run1.log` … `run5.log`, `summary.txt`,
+  `report.md`), fuera de git.
+
+  | corrida | rc | OK | FAIL | SKIP | segundos |
+  |---|---|---|---|---|---|
+  | 1 | 0 | 91 | 0 | 3 | 294 |
+  | 2 | 0 | 91 | 0 | 3 | 295 |
+  | 3 | 0 | 91 | 0 | 3 | 294 |
+  | 4 | 0 | 91 | 0 | 3 | 291 |
+  | 5 | 0 | 91 | 0 | 3 | 293 |
+
+  Ninguna etapa cambió de resultado entre corridas. Los tres `SKIP` son los mismos en las
+  cinco: las etapas de UEFI («OVMF or python PIL missing»), que por tanto no se comprobaron.
+
+  Ticks de `rdtsc; cpuid; rdtsc`, tal como los imprime cada etapa:
+
+  | medida | 1 | 2 | 3 | 4 | 5 |
+  |---|---|---|---|---|---|
+  | raíz VMX, oculto (lo que ve el invitado) | 112 | 106 | 112 | 104 | 82 |
+  | raíz VMX, como es (coste de la salida) | 13764 | 14340 | 13738 | 13772 | 14338 |
+  | Linux invitado, mejor caso oculto | 330 | 336 | 330 | 336 | 336 |
+  | Linux invitado, como es (la etapa da «~35000») | 35000 | 35000 | 35000 | 35000 | 35000 |
+  | Linux tras una pausa, mediana de diez | 1194 | 846 | 1159 | 1153 | 1214 |
+  | Linux tras una pausa, media de diez | 10848 | 853 | 977 | 968 | 940 |
+  | Linux con una instrucción trazada, mejor caso | 1304 | 2327 | 2119 | 1690 | 1594 |
+
+  Lo que sí varía: la etapa «after a pause» da siempre `OK` porque es una medida, no un
+  umbral, pero el criterio que ella misma imprime (pafish quiere la media bajo 1000) no se
+  cumplió en la corrida 1 (media 10848, una muestra con el retraso del hipervisor de abajo) y
+  se cumplió por poco en las otras cuatro (853 a 977). La mediana pasa de 1000 en cuatro de
+  las cinco. Es el mismo hecho que ya recoge H-015 (2); no se abre ítem nuevo.
 
 ### H-006 · Etapa «Linux sobre el hipervisor» sin núcleo invitado
 - área: sothyper
