@@ -1175,13 +1175,19 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-003 · La figura de capas del PDF se sale del margen
 - área: sotos
-- estado: todo
+- estado: done
 - riesgo: bajo
 - evidencia: `pdflatex` reporta `Overfull \hbox (12.7pt too wide)` en la figura «capas» de
   `docs/architecture/sotos-arquitectura.tex`.
 - objetivo: ajustar anchos de esa figura.
 - hecho cuando: tres pasadas de `pdflatex` sin `Overfull` por encima de 1pt y sin referencias
   indefinidas; el PDF regenerado queda junto al `.tex`.
+- comprobado el 2026-12-25, sin cambiar el documento: ya estaba resuelto. El desborde de
+  12,7pt era del `.tex` anterior (10cf7089, líneas 231 a 250; compilado hoy lo sigue dando) y
+  se fue al reescribir el documento en 2cb43ef1. El `.tex` de hoy, en tres pasadas: un solo
+  `Overfull`, de 0,62pt (línea 210, una ruta en la tabla de componentes), ningún aviso de
+  LaTeX y ninguna referencia indefinida; 33 páginas. El PDF confirmado tiene el mismo texto
+  que el recién compilado (`pdftotext` sin diferencias), así que no se regeneró.
 
 ### S-004 · Campaña M-FULL de arranques independientes
 - área: sotos
