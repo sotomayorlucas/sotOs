@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the ring-0 test guest (guest/ring0.S): 4 KiB the monitor starts at the reset vector, as it would a firmware.
-#   build_ring0.sh [out.bin] [-DWITH_VMX_INSNS] [-DWAIT_NMI=<seconds, roughly>] [-DNO_MONITOR]
+#   build_ring0.sh [out.bin] [-DWITH_VMX_INSNS] [-DWITH_CR4_BITS] [-DTASK_SWITCH] [-DWAIT_NMI=<seconds, roughly>] [-DNO_MONITOR]
 # Then: BIOS=<out.bin> RAM_MIB=16 build_vmm.sh - <vmm.elf>, and boot a kernel built with SOTK_VMX=1 (or SOTK_SVM=1) with that as its root task.
 set -euo pipefail
 cd "$(dirname "$0")/.."

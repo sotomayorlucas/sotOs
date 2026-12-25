@@ -107,6 +107,53 @@ vm_cpuid(struct vmx_gregs *g)
 	g->rdx = r[3];
 }
 
+/* The CR4 bits a processor with that CPUID takes.  One that lacks a feature refuses its bit with #GP, so every bit left out of this is
+ * one the guest must not be able to set.  Worked out from vm_cpuid()'s own answers, so the two cannot drift apart.  VMXE and SMXE are
+ * never in it, whatever CPUID says: the module virtualises neither.  LASS and LAM (bits 27 and 28) are told by sub-leaf 1 of leaf 7,
+ * which the guest is not shown at all. */
+uint64_t
+vm_cr4_allowed(void)
+{
+	static const struct { uint32_t cr4; uint8_t leaf7, reg, bit; } t[] = {	/* reg: 1 EBX, 2 ECX, 3 EDX */
+		{ 3u << 0, 0, 3, 1 },		/* VME, PVI */
+		{ 1u << 2, 0, 3, 4 },		/* TSD: a time-stamp counter to restrict */
+		{ 1u << 3, 0, 3, 2 },		/* DE */
+		{ 1u << 4, 0, 3, 3 },		/* PSE */
+		{ 1u << 5, 0, 3, 6 },		/* PAE */
+		{ 1u << 6, 0, 3, 7 },		/* MCE */
+		{ 1u << 7, 0, 3, 13 },		/* PGE */
+		{ 1u << 9, 0, 3, 24 },		/* OSFXSR */
+		{ 1u << 10, 0, 3, 25 },		/* OSXMMEXCPT: SSE */
+		{ 1u << 11, 1, 2, 2 },		/* UMIP */
+		{ 1u << 12, 1, 2, 16 },		/* LA57 */
+		{ 1u << 16, 1, 1, 0 },		/* FSGSBASE */
+		{ 1u << 17, 0, 2, 17 },		/* PCIDE */
+		{ 1u << 18, 0, 2, 26 },		/* OSXSAVE */
+		{ 1u << 19, 1, 2, 23 },		/* KL: Key Locker */
+		{ 1u << 20, 1, 1, 7 },		/* SMEP */
+		{ 1u << 21, 1, 1, 20 },		/* SMAP */
+		{ 1u << 22, 1, 2, 3 },		/* PKE */
+		{ 1u << 23, 1, 2, 7 },		/* CET: shadow stacks... */
+		{ 1u << 23, 1, 3, 20 },		/* ...or indirect-branch tracking */
+		{ 1u << 24, 1, 2, 31 },		/* PKS */
+		{ 1u << 25, 1, 3, 5 },		/* UINTR */
+	};
+	uint64_t ok = 1u << 8;			/* PCE: no feature bit, every processor that gets here has it */
+	uint32_t r[2][4];
+	struct vmx_gregs g;
+
+	for (unsigned l = 0; l < 2; l++) {
+		g.rax = l ? 7 : 1;
+		g.rcx = 0;
+		vm_cpuid(&g);
+		r[l][0] = (uint32_t)g.rax; r[l][1] = (uint32_t)g.rbx; r[l][2] = (uint32_t)g.rcx; r[l][3] = (uint32_t)g.rdx;
+	}
+	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+		if (r[t[i].leaf7][t[i].reg] >> t[i].bit & 1)
+			ok |= t[i].cr4;
+	return ok & ~((1ULL << 13) | (1ULL << 14));
+}
+
 /* the memory-type registers a firmware and an OS program but the VM does not act on (the second-level tables are write-back all the
  * way; the type of a device window means nothing to a model device): kept as plain storage so a read gives back what was written */
 static uint64_t mtrr_val[0x30];

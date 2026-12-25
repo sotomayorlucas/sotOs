@@ -167,7 +167,7 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
     # KVM underneath running an L2 MONITOR that nobody intercepts as a no-op; on a real machine that MWAIT would idle the processor.
     # The same for what belongs to VMX itself: INVEPT and INVVPID (#UD), and CR4.VMXE, a reserved bit on a processor without VMX (#GP).
     # Before H-023 each of the three ended the guest (SOT_VMEXIT_ERROR), which is what the two mutants bring back.
-    { bash build_ring0.sh /tmp/sotk-ring0.bin -DWITH_VMX_INSNS && BIOS=/tmp/sotk-ring0.bin RAM_MIB=16 bash build_vmm.sh - /tmp/sotk-vmm-r0.elf; } >/dev/null || fail=1
+    { bash build_ring0.sh /tmp/sotk-ring0.bin -DWITH_VMX_INSNS -DWITH_CR4_BITS && BIOS=/tmp/sotk-ring0.bin RAM_MIB=16 bash build_vmm.sh - /tmp/sotk-vmm-r0.elf; } >/dev/null || fail=1
     { bash build_ring0.sh /tmp/sotk-ring0t.bin -DTASK_SWITCH && BIOS=/tmp/sotk-ring0t.bin RAM_MIB=16 bash build_vmm.sh - /tmp/sotk-vmm-r0t.elf; } >/dev/null || fail=1
     ring0_boot() { boot "$1" -initrd "${2:-/tmp/sotk-vmm-r0.elf}" -enable-kvm -cpu host -smp 1 -m 1024; }
     SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0.elf >/dev/null || fail=1
@@ -178,6 +178,19 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
         "ring0: RDTSCP -> #UD" "ring0: INVLPGA -> #UD" "ring0: done"
     expect "VMX module: a ring-0 guest gets #UD for INVEPT and INVVPID and #GP for setting CR4.VMXE, as on a processor without VMX" 33 "$out" \
         "ring0: INVEPT -> #UD" "ring0: INVVPID -> #UD" "ring0: CR4.VMXE written -> #GP" "ring0: CR4.VMXE reads back clear" "ring0: done"
+    # The same for a CR4 bit of any feature CPUID does not offer the guest (H-031): reserved on the processor CPUID describes, so #GP.
+    # The mask is worked out from the guest's CPUID (vm_cr4_allowed), and a bit of a feature it does offer (DE) must still go in.
+    # Before, only VMXE was refused.  SMXE under a hypervisor that has no SMX is refused before this module is asked, mutant or not.
+    expect "VMX module: a ring-0 guest sets a CR4 bit of a feature CPUID offers (DE) and gets #GP for those of features it hides (UMIP, OSXSAVE, PKE, SMXE); GETSEC is #UD" 33 "$out" \
+        "ring0: CR4.DE written -> ran" "ring0: CR4.DE reads back set" "ring0: CR4.UMIP written -> #GP" "ring0: CR4.OSXSAVE written -> #GP" \
+        "ring0: CR4.PKE written -> #GP" "ring0: CR4.SMXE written -> #GP" "ring0: the CR4 bits CPUID hides read back clear" "ring0: GETSEC -> #UD" "ring0: done"
+    SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DMUT_VMX_CR4_OPEN >/dev/null || fail=1
+    out=$(ring0_boot /tmp/sotk-vmk0m.elf)
+    if echo "$out" | grep -qa "ring0: CR4.OSXSAVE written -> ran" && echo "$out" | grep -qa "ring0: a CR4 bit CPUID hides reads back SET"; then
+        echo "OK   · broken VMX module (MUT_VMX_CR4_OPEN): the guest sets CR4.OSXSAVE with no XSAVE in its CPUID: caught"
+    else
+        echo "FAIL · broken VMX module (MUT_VMX_CR4_OPEN): not caught"; fail=1
+    fi
     SOTK_VMX=1 SOTK_MEM_PAGES=65536 bash build_kernel.sh /tmp/sotk-vmk0m.elf -DMUT_VMX_NO_MONITOR_EXIT >/dev/null || fail=1
     out=$(ring0_boot /tmp/sotk-vmk0m.elf)
     if echo "$out" | grep -qa "ring0: MONITOR -> ran" && echo "$out" | grep -qa "ring0: MWAIT -> ran"; then

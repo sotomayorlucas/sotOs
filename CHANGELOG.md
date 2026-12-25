@@ -100,6 +100,11 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **sotHyper · on Intel a guest can no longer set a CR4 bit of a feature CPUID hides from it.** Only VMXE was refused; a ring-0
+  guest set UMIP, OSXSAVE and PKE (measured, nested). The CR4 mask is now everything a processor with the guest's CPUID would refuse,
+  worked out from `vm_cpuid()` itself (`vm_cr4_allowed`), and setting such a bit is `#GP`. Table in `sotkernel/docs/vm-exits.md`.
+  A stage and a mutant in `just test-sotkernel-boot`. On AMD nothing changed: it needs every CR4 write intercepted and carried out by
+  hand, which is H-032 and waits for a machine. Windows has not been booted with the new mask.
 - **sotHyper · channel 2 of the monitor's PIT is read two bytes at a time, latches, and stops with its gate.** It gave the low byte
   to every read, took the latch command for a mode (and lost its count), and counted with the gate down; its arithmetic left 64 bits
   an hour or two after the count was written. `just test-vmm-pit2-unit` (four mutants). No guest here reads that counter: Linux on

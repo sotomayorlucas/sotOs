@@ -63,9 +63,57 @@ Cómo leer la última columna:
 | `INT3` con `step_int3` | motivo 0 → se salta, con la longitud que da el procesador (`vmx_vm.c:617`) | `SVM_EXIT_EXC(3)` → `rip + 1` (`svm_vm.c:476`) | nada (`exits_cpu`) | igual para `INT3` de un byte |
 | Triple fallo | motivo 2 (`vmx_vm.c:759`) | `SVM_EXIT_SHUTDOWN` (`svm_vm.c:573`) | `SOT_VMEXIT_SHUTDOWN` | igual |
 | Escribir CR4 con el bit 13 (VMXE) | sale (motivo 28) → `#GP`, y CR4 no se escribe (`vmx_vm.c`) | no sale: el procesador da `#GP`, el bit es reservado en AMD | nada | **igual** desde H-023: el invitado recibe `#GP` en los dos (en Intel lo comprueba la etapa del invitado de anillo 0, mutante `MUT_VMX_CR4_ENDS`) |
+| Escribir en CR4 un bit de una característica que CPUID esconde (UMIP, PCIDE, OSXSAVE, PKE, CET…) | sale (motivo 28) → `#GP`: la máscara es todo lo que `vm_cr4_allowed()` no da, calculada del CPUID del propio invitado (`vm_cpu.c`); tabla abajo | no sale: no se intercepta ninguna escritura en CR4, así que si el procesador real tiene la característica el bit **se pone** | nada | **sin explicar** en AMD · H-032. En Intel desde H-031 (etapa del invitado de anillo 0, mutante `MUT_VMX_CR4_OPEN`). En AMD hace falta interceptar toda escritura en CR4 y llevarla a cabo a mano, con su vaciado de TLB: está en el camino de todo arranque y no se escribe sin poder ejecutarlo |
 | Cambio de tarea por hardware | sale siempre (motivo 9); no se emula: el kernel lo dice («vm: the guest asked for a hardware task switch…») y devuelve error | no se intercepta: lo hace el procesador | en Intel `SOT_VMEXIT_ERROR` con `qual` 9 | **decisión** (H-023, 2026-12-24): emularlo son unas doscientas líneas de anillo 0 para invitados de 32 bits que usan una puerta de tarea, y ninguno de los invitados previstos (Linux y Windows de 64 bits) lo hace. La diferencia entre los dos fabricantes queda, y es visible: en AMD ese invitado sigue, en Intel se acaba con su motivo dicho |
 | La entrada falla | VMLAUNCH/VMRESUME devuelve error (`vmx_vm.c:587`) o el estado del invitado no vale (`vmx_vm.c:596`) | `SVM_EXIT_INVALID`, por `default` (`svm_vm.c:576`) | `SOT_VMEXIT_ERROR` | igual, salvo `qual` (fila siguiente) |
 | Cualquier otro motivo | `default` → `qual` = el motivo de VMX (`vmx_vm.c`) | `default` → `qual` = el código de SVM (`svm_vm.c:578`) | `SOT_VMEXIT_ERROR`; el monitor solo lo imprime (`vmm_main.c`) | **decisión** (H-025): `qual` lleva el número del propio procesador, así que son dos espacios de números y quien lo lee tiene que saber el fabricante. `abi.h` describe ahora los dos (solo cambió el comentario). Unificarlos sería cambiar la ABI para un valor que hoy solo se imprime |
+
+## CR4, bit por bit
+
+Un procesador que no tiene una característica rechaza su bit de CR4 con `#GP`. Lo que CPUID
+anuncia al invitado sale de `vm_cpuid()` (`vm_cpu.c`), y de sus mismas respuestas sale la lista
+de bits que el invitado puede poner (`vm_cr4_allowed()`): en Intel todo lo demás va en la
+máscara de CR4 y se lee como 0. Los números de bit de CR4 coinciden con
+`asm/processor-flags.h` del sistema, salvo KL, PKS y UINTR, que no están ahí; los de CPUID
+salen del manual, de memoria.
+
+| Bit de CR4 | Nombre | Lo anuncia | ¿Se le anuncia al invitado? | Si el invitado lo pone |
+|---|---|---|---|---|
+| 0, 1 | VME, PVI | CPUID.1:EDX bit 1 | sí, si el procesador lo tiene | se pone |
+| 2 | TSD | 1:EDX bit 4 | sí | se pone |
+| 3 | DE | 1:EDX bit 2 | sí | se pone (la etapa lo comprueba) |
+| 4 | PSE | 1:EDX bit 3 | sí | se pone |
+| 5 | PAE | 1:EDX bit 6 | sí | se pone |
+| 6 | MCE | 1:EDX bit 7 | sí | se pone |
+| 7 | PGE | 1:EDX bit 13 | sí | se pone |
+| 8 | PCE | nada: está siempre | — | se pone |
+| 9 | OSFXSR | 1:EDX bit 24 | sí | se pone |
+| 10 | OSXMMEXCPT | 1:EDX bit 25 | sí | se pone |
+| 11 | UMIP | 7.0:ECX bit 2 | no (ECX de la hoja 7 va a cero) | `#GP` (la etapa lo comprueba) |
+| 12 | LA57 | 7.0:ECX bit 16 | no | `#GP` |
+| 13 | VMXE | 1:ECX bit 5 | no | `#GP`, diga CPUID lo que diga |
+| 14 | SMXE | 1:ECX bit 6 | no | `#GP`, diga CPUID lo que diga; sin él GETSEC da `#UD` y no llega a salir (la etapa comprueba las dos cosas) |
+| 16 | FSGSBASE | 7.0:EBX bit 0 | sí | se pone |
+| 17 | PCIDE | 1:ECX bit 17 | no | `#GP` |
+| 18 | OSXSAVE | 1:ECX bit 26 | no | `#GP` (la etapa lo comprueba; es el bit del mutante) |
+| 19 | KL | 7.0:ECX bit 23 | no | `#GP` |
+| 20 | SMEP | 7.0:EBX bit 7 | sí | se pone |
+| 21 | SMAP | 7.0:EBX bit 20 | sí | se pone |
+| 22 | PKE | 7.0:ECX bit 3 | no | `#GP` (la etapa lo comprueba) |
+| 23 | CET | 7.0:ECX bit 7 o 7.0:EDX bit 20 | no | `#GP` |
+| 24 | PKS | 7.0:ECX bit 31 | no | `#GP` |
+| 25 | UINTR | 7.0:EDX bit 5 | no | `#GP` |
+| 27, 28 | LASS, LAM_SUP | 7.1:EAX bits 6 y 26 | no (la subhoja 1 va a cero) | `#GP` |
+| 32 | FRED | 7.1:EAX bit 17 | no | `#GP` |
+| 15, 26, 29–31, 33–63 | reservados | — | — | `#GP` |
+
+Antes de H-031 la máscara llevaba solo el bit 13. Medido en esta máquina, anidado: el invitado
+de anillo 0 ponía UMIP, OSXSAVE y PKE; SMXE ya daba `#GP`, porque KVM no ofrece SMX a su
+invitado y lo rechaza antes de que este módulo opine (en hardware sin anidar, con un
+procesador que tenga SMX, habría entrado, y GETSEC habría acabado al invitado). El sotKernel
+no activa ni claves de protección ni XSAVE para sí, así que nada del invitado llegaba al host
+por ahí: era un invitado distinto del procesador que CPUID le describe. Linux arranca igual
+con la máscara nueva (comprobado a mano y en su etapa); Windows no se ha arrancado.
 
 ## Lo que no es una salida y también difiere
 
@@ -86,9 +134,10 @@ Cómo leer la última columna:
 
 ## Resumen
 
-De 25 filas, al 2026-12-24: 12 iguales, 11 donde la diferencia es una decisión escrita, y 2 sin
-explicar, que son las dos del reloj (H-015). Cuando se escribió la tabla eran 7, 6 y 12: H-021 a
-H-025 cerraron diez. De las 12 iguales, dos (RDTSCP e INVLPGA) lo son por código de AMD escrito
+De 26 filas, al 2026-12-25: 12 iguales, 11 donde la diferencia es una decisión escrita, y 3 sin
+explicar: las dos del reloj (H-015) y, desde H-031, los bits de CR4 de características escondidas
+en AMD (H-032), una fila que antes no existía porque en Intel pasaba lo mismo. Cuando se escribió
+la tabla eran 25 filas: 7, 6 y 12; H-021 a H-025 cerraron diez. De las 12 iguales, dos (RDTSCP e INVLPGA) lo son por código de AMD escrito
 ese día y **nunca ejecutado**; todo el lado de AMD de esta tabla está leído, no corrido (H-007).
 Los ítems, agrupados por lo que había que hacer:
 
@@ -100,6 +149,7 @@ Los ítems, agrupados por lo que había que hacer:
 | H-023 | INVEPT, INVVPID y CR4.VMXE acababan al invitado en Intel; el cambio de tarea lo sigue acabando, por decisión | **hecho** (2026-12-24), anidado |
 | H-024 | RDTSCP, INVLPGA y OUTS con prefijo en AMD | escrito y compilado (2026-12-24); **sin ejecutar**: hace falta la máquina (H-007) |
 | H-025 | menores sin efecto en el invitado: `case 54` muerto, plazo sin temporizador, `qual` de error, VMX en otra CPU | **hecho** (2026-12-24): dos arregladas con su etapa, dos decididas por escrito |
+| H-031 | el invitado ponía en CR4 bits de características que CPUID esconde | **hecho** en Intel (2026-12-25), anidado; en AMD es H-032, sin escribir |
 
 Lo que esta tabla no cubre, porque no se leyó a fondo: los registros de depuración, `#MC`,
 SMI e INIT, y el estado XSAVE del invitado, que `vmx_vm.c` ya anota como

@@ -633,7 +633,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-031 · El invitado puede poner en CR4 bits de características que CPUID le esconde
 - área: sothyper
-- estado: proposed
+- estado: done
 - riesgo: medio
 - evidencia: visto al hacer H-023. La máscara de CR4 del módulo de Intel lleva solo el bit 13
   (`F_CR4_MASK` en `vmx_vm.c`). Cualquier otro bit que el procesador real acepte lo acepta el
@@ -645,6 +645,42 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   invitado; los que no se anuncian, en la máscara con `#GP`; una etapa del invitado de anillo 0
   que intenta poner uno y su mutante. Lo mismo mirado en `svm_vm.c`, que no intercepta ninguna
   escritura en CR4 (sin ejecutar: H-007).
+- hecho el 2026-12-25 (aceptado por Lucas el 24), en Intel: `vm_cr4_allowed()` (`vm_cpu.c`)
+  saca de las respuestas de `vm_cpuid()` los bits de CR4 que un procesador con ese CPUID acepta;
+  todo lo demás va en la máscara de CR4 del VMCS, se lee como 0 y ponerlo da `#GP`. VMXE y SMXE
+  nunca entran. La tabla está en `vm-exits.md` («CR4, bit por bit»).
+- medido antes y después con el invitado de anillo 0 (`-DWITH_CR4_BITS`), anidado: antes ponía
+  UMIP, OSXSAVE y PKE; ahora los tres dan `#GP`, DE (que CPUID sí anuncia) entra y se lee, y
+  GETSEC da `#UD`. Etapa nueva y mutante `MUT_VMX_CR4_OPEN` en `just test-sotkernel-boot`.
+  Linux arranca igual, a mano y en su etapa.
+- una cosa de la evidencia no se pudo reproducir aquí: SMXE ya daba `#GP` antes del cambio,
+  porque KVM no ofrece SMX y lo rechaza él. Que «con SMXE puesto GETSEC acaba al invitado»
+  sigue siendo lectura del código, no una ejecución.
+- lo que NO está probado: hardware sin anidar (qué bits acepta el procesador real es lo que
+  cambia); Windows no se arrancó con la máscara nueva (es manual), y si pone un bit sin mirar
+  CPUID recibirá `#GP` donde antes no; los números de bit de CPUID salen del manual de memoria
+  (los de CR4 coinciden con `asm/processor-flags.h`, salvo KL, PKS y UINTR, que no están ahí).
+- AMD: mirado y **no escrito**. `svm_vm.c` no intercepta ninguna escritura en CR4, y hacerlo
+  obliga a llevar a cabo a mano cada escritura (con su vaciado de TLB) en el camino de todo
+  arranque. Sin máquina donde ejecutarlo es H-032.
+
+### H-032 · En AMD el invitado puede poner en CR4 bits de características que CPUID le esconde
+- área: sothyper
+- estado: proposed
+- depende de: H-007 (una máquina AMD)
+- riesgo: alto (toda escritura en CR4 de todo invitado pasaría por código nuevo)
+- evidencia: lo que queda de H-031. En Intel la máscara de CR4 lo resuelve sin emular nada. SVM
+  no tiene máscara: `svm_vm.c` no intercepta escrituras en CR4, así que el invitado pone
+  cualquier bit que el procesador real acepte (PCIDE, OSXSAVE, PKE, UMIP, CET según el modelo),
+  aunque `vm_cpuid()` no anuncie la característica. Leído, sin ejecutar.
+- lo que haría falta: interceptar la escritura (palabra de intercepciones de CR, bit 20; salida
+  0x14), sacar el registro de la ayuda de decodificación (o decodificar la instrucción donde no
+  la haya), dar `#GP` si el valor lleva un bit fuera de `vm_cr4_allowed()` y, si no, escribir
+  CR4 en el VMCB, pedir el vaciado de TLB cuando cambian PGE, PAE, PSE o SMEP, y avanzar. Un
+  error ahí rompe todo arranque en AMD de formas difíciles de ver (entradas de TLB globales
+  que sobreviven a un cambio de PGE).
+- hecho cuando: en una máquina AMD, la etapa del invitado de anillo 0 con `-DWITH_CR4_BITS` en
+  el bloque de AMD de `qemu_test.sh` da lo mismo que en Intel, con su mutante, y Linux arranca.
 
 ## Kernel
 

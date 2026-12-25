@@ -7,7 +7,7 @@
  *
  *   ring0: <instruction> -> #UD | #GP | ran | vector <n>
  *
- * With -DWAIT_NMI it then waits a few seconds for a non-maskable interrupt and says whether one reached it.  With -DTASK_SWITCH it
+ * With -DWITH_CR4_BITS it tries CR4 bits of features the guest is and is not offered.  With -DWAIT_NMI it then waits a few seconds for a non-maskable interrupt and says whether one reached it.  With -DTASK_SWITCH it
  * ends with a far jump to a task state segment, which no hypervisor here carries out.  Otherwise it ends with a reset through port
  * 0xCF9, which the monitor takes as the guest's end.
  *
@@ -109,6 +109,43 @@ start32:
 3:	call	puts
 #endif
 
+#ifdef WITH_CR4_BITS
+	/* CR4 bits.  One of a feature CPUID offers this guest (DE, debugging extensions) goes in and reads back.  One of a feature it does
+	 * not (UMIP, XSAVE, protection keys, SMX) is reserved on the processor CPUID describes: #GP, and the bit stays clear.  GETSEC without
+	 * CR4.SMXE is #UD. */
+#define CR4_TRY(name, bit)		\
+	TRY(name, 2f);			\
+	mov	%cr4, %eax;		\
+	or	$(1 << bit), %eax;	\
+	mov	%eax, %cr4;		\
+2:	call	verdict
+	CR4_TRY(s_cr4_de, 3)
+	mov	%cr4, %eax
+	test	$(1 << 3), %eax
+	mov	$s_de_set, %esi
+	jnz	3f
+	mov	$s_de_clear, %esi
+3:	call	puts
+	mov	%cr4, %eax
+	and	$~(1 << 3), %eax
+	mov	%eax, %cr4
+	CR4_TRY(s_cr4_umip, 11)
+	CR4_TRY(s_cr4_osxsave, 18)
+	CR4_TRY(s_cr4_pke, 22)
+	CR4_TRY(s_cr4_smxe, 14)
+	mov	%cr4, %eax
+	test	$((1 << 11) | (1 << 18) | (1 << 22) | (1 << 14)), %eax
+	mov	$s_hid_clear, %esi
+	jz	3f
+	mov	$s_hid_set, %esi
+3:	call	puts
+	TRY(s_getsec, 2f)
+	xor	%eax, %eax
+	xor	%ebx, %ebx
+	.byte	0x0F, 0x37			/* getsec, leaf 0 (CAPABILITIES) */
+2:	call	verdict
+#endif
+
 #ifdef WAIT_NMI
 	/* a few seconds in which somebody outside sends an NMI: on_nmi says so if it gets here */
 	mov	$s_wait, %esi
@@ -203,6 +240,16 @@ s_invvpid:	.asciz	"ring0: INVVPID"
 s_cr4:		.asciz	"ring0: CR4.VMXE written"
 s_cr4_clear:	.asciz	"ring0: CR4.VMXE reads back clear\n"
 s_cr4_set:	.asciz	"ring0: CR4.VMXE reads back SET\n"
+s_cr4_de:	.asciz	"ring0: CR4.DE written"
+s_de_set:	.asciz	"ring0: CR4.DE reads back set\n"
+s_de_clear:	.asciz	"ring0: CR4.DE reads back CLEAR\n"
+s_cr4_umip:	.asciz	"ring0: CR4.UMIP written"
+s_cr4_osxsave:	.asciz	"ring0: CR4.OSXSAVE written"
+s_cr4_pke:	.asciz	"ring0: CR4.PKE written"
+s_cr4_smxe:	.asciz	"ring0: CR4.SMXE written"
+s_hid_clear:	.asciz	"ring0: the CR4 bits CPUID hides read back clear\n"
+s_hid_set:	.asciz	"ring0: a CR4 bit CPUID hides reads back SET\n"
+s_getsec:	.asciz	"ring0: GETSEC"
 s_ud:		.asciz	" -> #UD\n"
 s_gp:		.asciz	" -> #GP\n"
 s_ran:		.asciz	" -> ran\n"

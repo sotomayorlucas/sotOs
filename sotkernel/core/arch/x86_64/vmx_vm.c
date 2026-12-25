@@ -194,7 +194,11 @@ vm_up(void)
 	vmwrite(F_TSC_OFFSET, 0);
 	vmwrite(F_LINK, ~0ULL);
 	vmwrite(F_CR0_MASK, 0);
-	vmwrite(F_CR4_MASK, 1ULL << 13);							/* the guest reads CR4.VMXE as 0 */
+#ifdef MUT_VMX_CR4_OPEN
+	vmwrite(F_CR4_MASK, 1ULL << 13);							/* as it was: only VMXE is the host's */
+#else
+	vmwrite(F_CR4_MASK, ~vm_cr4_allowed());							/* every bit of a feature CPUID does not offer is the host's: the guest reads it as 0 (VMXE too) and a MOV that sets it exits */
+#endif
 	vmwrite(F_CR0_SHADOW, 0);
 	vmwrite(F_CR4_SHADOW, 0);
 	vmx_host_state();
@@ -750,7 +754,7 @@ vm_run(uint64_t uptr)
 			cpu_exits++;
 			continue;
 #ifndef MUT_VMX_CR4_ENDS
-		case 28:						/* a control-register access: only a MOV to CR4 that sets VMXE exits (F_CR4_MASK) */
+		case 28:						/* a control-register access: only a MOV to CR4 that sets a bit the guest may not have exits (F_CR4_MASK) */
 			if ((qual & 0x3F) != 4)				/* bits 3:0 the register, 5:4 the kind of access (0: MOV to CR) */
 				goto unknown;
 			inject_exc(13, 1);				/* a reserved bit on the processor CPUID describes: #GP, and CR4 is not written */
