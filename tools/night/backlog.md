@@ -1289,6 +1289,70 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   Alpine en `LINUX_BZIMAGE_REF`. Para cambiar el kernel de las etapas se cambia el archivo de
   sumas en el mismo commit que informa la tanda con el nuevo.
 
+### H-041 · `run_linux.sh` solo arranca el userland que él mismo arma
+- área: sothyper
+- estado: done
+- riesgo: bajo (solo una herramienta de mano)
+- aceptado: por Lucas el 2026-12-25 (ADR 0012, punto 4 de «Dónde esta propuesta se aparta de
+  las notas», y su enmienda: el perfil `minimal` lo consume la consola a mano)
+- evidencia: el guion armaba siempre su initramfs alrededor de un BusyBox estático. No había
+  forma de arrancar sobre el monitor un sistema con su propio `init`.
+- hecho cuando: `ROOTFS=<cpio> LINUX=<bzImage> bash sotkernel/tools/run_linux.sh` arranca ese
+  initramfs tal cual, y el camino de antes sigue igual.
+- el cambio: `ROOTFS` en `run_linux.sh`. De paso el guion dice qué kernel arranca, con el
+  nombre de `guest-kernel.lock` si está ahí; si no está lo avisa y sigue, porque a mano se
+  puede arrancar cualquiera.
+- comprobado el 2026-12-25:
+  - sin `ROOTFS`: `just test-vmm-console` pasa, con sus dos mutantes.
+  - con `ROOTFS`: el perfil `minimal` de sotLinux (su kernel y su userland) arranca sobre el
+    monitor hasta pedir usuario, da una sesión de `root` por la consola serie, corre un
+    programa en C enlazado dinámicamente con su glibc, y se apaga en orden con `poweroff`:
+    el monitor termina la corrida (rc 33). Con `reboot` baja en orden igual, y el monitor lo
+    toma también como el fin: la máquina no vuelve. Tres veces, las tres igual. La sesión la
+    maneja y la juzga la prueba de sistema de sotLinux, no este repositorio.
+  - la cabecera del guion decía que no había apagado por ACPI; con ese kernel lo hay, y ahora
+    lo dice.
+  - lo que esa sesión encontró está en H-042.
+- no comprobado: AMD; más de 128 MiB.
+
+### H-042 · un Linux sobre el monitor anota cuatro errores que en QEMU/KVM no anota
+- área: sothyper
+- estado: proposed
+- riesgo: medio (toca la línea de arranque que el monitor da a Linux y sus registros de ACPI)
+- evidencia: tres kernels sobre el monitor, el 2026-12-25 y el 26: el del perfil `minimal` de
+  sotLinux (seis arranques), y los dos de `guest-kernel.lock`, el de las etapas y el de Alpine
+  (un arranque cada uno, con el initramfs de `run_linux.sh`). El registro del kernel de los
+  tres trae los mismos cuatro mensajes de nivel error:
+
+  ```
+  PCI: Fatal: No config space access function found
+  ACPI Error: Could not enable GlobalLock event
+  ACPI Error: No response from Global Lock hardware, disabling lock
+  ACPI Error: Could not enable RealTimeClock event
+  ```
+
+  y estos avisos: dos de ACPI que acompañan a esos errores, `i8042: Warning: Keylock active`,
+  `i8042: Failed to disable AUX port, but continuing anyway... Is this a SiS?`,
+  `x86/CPU: Running old microcode`, `APIC: Stale IRR: …00000001`,
+  `acpi PNP0A03:00: MMCONFIG is disabled` y `PCI: System does not support PCI`. La imagen de
+  `minimal` en QEMU/KVM a secas: ningún mensaje de nivel error entre 247, y ninguno de esos
+  avisos en su consola.
+- por qué importa: cualquier proceso con permiso para leer el registro del kernel lo ve. Una
+  máquina cuyo bloqueo global de ACPI no responde y que no tiene acceso al espacio de
+  configuración PCI no se parece a un PC. Las etapas no lo ven: su `init` no lee niveles.
+- leído, sin ejecutar: el primero sale de `pci=off` en la línea de arranque que el monitor le
+  da a Linux (`vmm_monitor.c`). Los de ACPI, de que las tablas declaran el bloque PM1a_EVT y
+  Linux escribe ahí los bits de habilitación de dos eventos fijos, los relee y no los encuentra.
+- lo que haría falta decidir antes de tocar nada: si el monitor guarda esos bits o si las
+  tablas dejan de declarar esos eventos; y si un Linux arrancado por el monitor puede ver el
+  PCI que el monitor ya emula para un firmware. Lo segundo es además lo que un invitado con
+  disco necesita.
+- hecho cuando: el paso «limpio» de la prueba de `minimal` sobre el monitor pasa (ningún mensaje
+  de nivel error), las etapas siguen dando lo mismo, y hay una etapa propia que lee los niveles
+  del registro del invitado, con su mutante.
+- no comprobado: AMD; qué de esto ve un Windows; si cada aviso, uno por uno, aparece también
+  en un PC de verdad con ese kernel (el de microcódigo puede venir del procesador anfitrión).
+
 ## Kernel
 
 ### K-001 · `SYS_SLEEP` suma los ticks sin comprobar desborde

@@ -27,6 +27,11 @@ ABI compatibility.
   SVM: one more line in the batch, and a FAIL for a kernel whose sum is not in the file. `just test-guest-kernel-id` is in
   `just test`, with six mutants. Measured on one Intel machine: the batch with the pinned kernel says the same 140 lines as with
   Alpine's, numbers aside, plus the new one. Not run: the SVM side.
+- **sotHyper · `run_linux.sh` boots a whole userland (H-041).** `ROOTFS=<cpio>` hands the guest that initramfs as it is, instead
+  of the BusyBox one the script builds. With it, sotLinux's `minimal` profile (its own kernel, glibc, BusyBox init) boots on the
+  monitor to a login on the serial console, runs a dynamically linked C program and powers off in order. What that session found
+  is H-042, proposed: a Linux guest's kernel log carries four error-level messages (one from `pci=off`, three from ACPI fixed
+  events that do not answer) that the same image does not log on plain QEMU/KVM; the two kernels of the stages log them too.
 - **Web console · the dashboard says which guest kernel each run booted.** Read off the batch's own line: the name the kernel
   has in `guest-kernel.lock`, the start of its sum, and whether it is the one pinned for the stages, a reference or an unpinned
   one. When the period shown has runs of more than one kernel the card says so, since their measures are not of the same thing.
