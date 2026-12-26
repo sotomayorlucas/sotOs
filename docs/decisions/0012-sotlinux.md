@@ -253,3 +253,26 @@ los mismos cuatro. Están en la lista de trabajo como H-042, propuesto y sin ace
 que se mira hubo más de uno.
 
 Sigue sin medir: AMD, hardware real y otra máquina de construcción.
+
+### El cierre de sotLinux 0.1 · 2026-12-26
+
+Lucas aprobó el cierre técnico de sotLinux 0.1 «Turing» y sotLinux lo etiquetó en su
+repositorio, que sigue local. Lo que eso cambia aquí, y lo que no:
+
+- **El kernel de las etapas no cambia.** El cierre le puso a sotLinux su número de versión
+  definitivo, que viaja en el manifiesto y no en el kernel: el `bzImage` de `guest-test` es el
+  mismo byte a byte, y `guest-kernel.lock` no se toca. La tanda no se volvió a correr.
+- **H-042 queda aceptado** como incidencia reproducible de compatibilidad y de diagnóstico. El
+  veredicto negativo se conserva: `minimal` sobre el monitor sigue fallando en el paso que lee
+  los niveles del registro del kernel, medido otra vez con la imagen de la versión. No bloquea
+  el cierre de sotLinux 0.1, cuyo alcance es QEMU/KVM. Antes de tocar el monitor faltan dos
+  decisiones de diseño, que el ítem enumera.
+- **La licencia de lo propio de sotLinux sigue pendiente**, hasta resolver la titularidad y la
+  vinculación institucional del proyecto. Mientras, sus imágenes no se distribuyen. Lo de
+  terceros está inventariado en cada imagen.
+- **Lo que sigue en sotLinux no está empezado.** Su estudio de viabilidad apunta a un perfil
+  con compilador y disco. Un Linux con disco sobre el monitor pide lo mismo que H-042 deja
+  abierto, que ese Linux vea el PCI que el monitor ya emula: es el punto donde el trabajo de
+  sotLinux volvería a pedir trabajo aquí.
+
+Los dos repositorios siguen sin publicar.
