@@ -575,6 +575,8 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_intel/parameters/nested 
     # ---- a real Linux on the VMX module: the VMM (root/vmm_monitor.c, started by root/vmm_main.c) boots a bzImage with the 64-bit boot protocol and serves its devices.  The
     # kernel image is not in the repository: LINUX_BZIMAGE=<path to a bzImage> (e.g. Alpine's vmlinuz-virt) turns this stage on.
     if [ -n "${LINUX_BZIMAGE:-}" ] && [ -r "$LINUX_BZIMAGE" ]; then
+        # which kernel the Linux lines below are about: its sum has to be in guest-kernel.lock, and the line names it (ADR 0012)
+        bash guest_kernel_id.sh "$LINUX_BZIMAGE" || fail=1
         bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm.elf >/dev/null || fail=1
         guest_boot() {  # kernel.elf
             boot "$1" -initrd /tmp/sotk-vmm.elf -enable-kvm -cpu host -smp 1 -m 1024
@@ -822,6 +824,7 @@ if [ "${QEMU_KVM:-0}" = 1 ] && [ "$(cat /sys/module/kvm_amd/parameters/nested 2>
     # ---- a real Linux on the SVM module: the same VMM, the same bzImage (LINUX_BZIMAGE).  On AMD Linux calibrates the TSC against the
     # PIT, HPET and PM timer (there is no CPUID leaf 0x15 for it): the VMM's machine is a PC with both, which is what this stage needs.
     if [ -n "${LINUX_BZIMAGE:-}" ] && [ -r "$LINUX_BZIMAGE" ]; then
+        bash guest_kernel_id.sh "$LINUX_BZIMAGE" || fail=1
         bash build_vmm.sh "$LINUX_BZIMAGE" /tmp/sotk-vmm.elf >/dev/null || fail=1
         sguest_boot() {  # kernel.elf: a nested guest is slow, so no 5 s root leash and a longer timeout than boot()'s
             timeout 300 qemu-system-x86_64 -kernel "$1" -initrd /tmp/sotk-vmm.elf -display none -serial stdio \

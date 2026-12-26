@@ -49,7 +49,7 @@ hipervisor:
 | VMX root | `kvm_intel` con `nested=Y` | el invitado ve `hypervisor=0 vmx=0`, hoja `0x40000000` vacía, y corre hasta el final |
 | Costo oculto | ídem | `rdtsc; cpuid; rdtsc` cuesta ≤ 300 ticks al invitado y la salida real cuesta al menos el triple; se mide el **mínimo** |
 | Mutantes | ídem | `MUT_VMX_NO_HIDE` y `MUT_VMX_NO_TSC` deben ser detectados |
-| Linux sobre VMX | además `LINUX_BZIMAGE=<bzImage>` | un Linux real arranca hasta su init, y un proceso suyo no ve el hipervisor |
+| Linux sobre VMX | además `LINUX_BZIMAGE=<bzImage>`, con su suma en `sotkernel/tools/guest-kernel.lock` | la tanda dice qué kernel arranca; un Linux real arranca hasta su init, y un proceso suyo no ve el hipervisor |
 | Las mismas en SVM | `kvm_amd` con `nested=1` | ídem, con el bit SVM |
 
 Comprueba antes qué puede correr la máquina:
@@ -61,7 +61,10 @@ echo "${LINUX_BZIMAGE:-sin definir}"
 
 **Toda etapa que diga `SKIP` es una etapa sin verificar.** En una máquina Intel, un cambio en
 `svm*.c` solo está comprobado en que compila; en una AMD, al revés. La imagen del núcleo
-invitado no está en el repositorio: sin `LINUX_BZIMAGE` la etapa de Linux no corre. Dilo
+invitado no está en el repositorio: sin `LINUX_BZIMAGE` la etapa de Linux no corre, y con un
+kernel cuya suma no está en `guest-kernel.lock` la tanda falla. Con el kernel de referencia de
+ese archivo corre, y su línea dice que no es el de las etapas: una tanda así no vale como la
+tanda del cambio. Dilo
 siempre en el informe con esas palabras.
 
 `tools/run_linux.sh` y `tools/run_windows.sh` son sesiones a mano (una consola serie, una ISO

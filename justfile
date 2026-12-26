@@ -1115,7 +1115,7 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-repo-inventory test-repo-format test-console test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-ahci-unit test-vmm-acpi-unit test-vmm-mmio-decode-unit test-vmm-smbios-unit test-dave-smbios test-vmm-hpet-unit test-vmm-pic-pit test-vmm-pit2-unit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit test-sotfs-free-inode-unit \
+    for t in test-repo-inventory test-repo-format test-console test-guest-kernel-id test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-ahci-unit test-vmm-acpi-unit test-vmm-mmio-decode-unit test-vmm-smbios-unit test-dave-smbios test-vmm-hpet-unit test-vmm-pic-pit test-vmm-pit2-unit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit test-sotfs-free-inode-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-persona-invariants-unit test-dpkg-pkgdb-unit test-pledge-unit \
@@ -2301,6 +2301,12 @@ test-vm-prot-unit:
         if /tmp/vm_prot_unit_mut >/dev/null 2>&1; then echo "[vm-prot-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
         echo "[vm-prot-unit] mutante $m detectado"; \
     done
+
+# sotHyper · que kernel Linux arrancan las etapas: su suma tiene que estar en sotkernel/tools/guest-kernel.lock (ADR 0012), y la tanda
+# lo dice y falla si no esta. Host, sin imagen de kernel, segundos. Mutantes dentro: la imagen con un byte mas, un lock vacio, sin lock,
+# un papel que nadie definio, dos kernels para las etapas, una suma de 63 digitos.
+test-guest-kernel-id:
+    bash sotkernel/tools/test_guest_kernel_id.sh
 
 # sotHyper · una persona en la consola del invitado: arranca Linux sobre el modulo de VM, teclea y mide cuanto tarda la respuesta.
 # Necesita LINUX_BZIMAGE (o tools/night/night.env) y virtualizacion anidada; sin ellos dice SKIP (rc 77), que NO es un OK.

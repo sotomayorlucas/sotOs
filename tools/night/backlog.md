@@ -1249,6 +1249,46 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: en una máquina AMD, la etapa del invitado de anillo 0 con `-DWITH_CR4_BITS` en
   el bloque de AMD de `qemu_test.sh` da lo mismo que en Intel, con su mutante, y Linux arranca.
 
+### H-040 · las etapas arrancan el kernel invitado que haya en la variable, sin decir cuál
+- área: sothyper
+- estado: done
+- riesgo: bajo (solo la prueba)
+- aceptado: por Lucas el 2026-12-25 (ADR 0012 y su enmienda: sotOs identifica el kernel por su
+  suma, que queda en un archivo versionado, y la etapa dice qué kernel corrió y falla si la
+  suma no coincide)
+- evidencia: `qemu_test.sh` arrancaba lo que `LINUX_BZIMAGE` nombrara y solo exigía
+  `Linux version 6\.`. Dos tandas con kernels distintos daban registros que no decían con cuál
+  se habían hecho, y las medidas del tablero se mezclaban.
+- hecho cuando: la tanda dice qué kernel arrancó antes de sus etapas de Linux, falla si su suma
+  no está en un archivo versionado, y eso tiene su prueba de host con mutantes.
+- el cambio (solo la prueba):
+  - `sotkernel/tools/guest-kernel.lock`: una línea por kernel aceptado, con su suma, su papel
+    (`stages`, exactamente uno; `reference`, para comparar a mano) y un nombre. Hoy: el del
+    perfil `guest-test` de sotLinux (Linux 6.18.71) para las etapas, y el `vmlinuz-virt`
+    6.18.60 de Alpine como referencia.
+  - `sotkernel/tools/guest_kernel_id.sh`: busca la suma de una imagen en ese archivo y dice una
+    línea, `OK` con el nombre o `FAIL`.
+  - `qemu_test.sh` lo llama antes de las etapas de Linux, en VMX y en SVM.
+  - `just test-guest-kernel-id`, en la lista de `just test`.
+- comprobado el 2026-12-25:
+  - `just test-guest-kernel-id`: 10 OK. Mutantes: la imagen con un byte más, un archivo vacío,
+    sin archivo, un papel que nadie definió, dos kernels para las etapas, una suma de 63 dígitos.
+  - tanda completa con el kernel fijado y la máquina tranquila: rc 0 en 424 s, 138 OK, 0 FAIL,
+    3 SKIP (los tres de UEFI, sin verificar). La línea nueva nombra
+    `sotlinux-guest-test-6.18.71`; las otras 140, cifras aparte, son las de la tanda de H-001
+    con el kernel de Alpine.
+  - mutante de la tanda entera, con el mismo kernel y un byte más al final: rc 1 en 425 s,
+    137 OK, 1 FAIL, 3 SKIP. El FAIL es la línea nueva, con la suma y «is not in
+    guest-kernel.lock»; las otras 140 líneas no cambian.
+  - `just test-vmm-console` pasa con ese kernel; `just test`, 80 de 80.
+  - los dos registros están en `build/night/2026-12-25-manual/H-040/` (`boot.log` y
+    `mutante.log`), donde la consola web los lee.
+- no comprobado: el lado SVM, que nunca corrió. El kernel y el monitor no cambiaron: no hay
+  nada que compilar con y sin `SOTK_VMX=1`.
+- fuera del repositorio: `tools/night/night.env` apunta al kernel de sotLinux, y deja el de
+  Alpine en `LINUX_BZIMAGE_REF`. Para cambiar el kernel de las etapas se cambia el archivo de
+  sumas en el mismo commit que informa la tanda con el nuevo.
+
 ## Kernel
 
 ### K-001 · `SYS_SLEEP` suma los ticks sin comprobar desborde

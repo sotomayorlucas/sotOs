@@ -20,6 +20,13 @@ ABI compatibility.
   `minimal`, a system that is used on its own (kernel, glibc, BusyBox, a shell on the serial console). The ADR now states, without
   pointing at the other repository, how the scope moved, that the two repositories are independent, and the artefact contract
   between them. Alpine's kernel stays as the reference to compare against during the transition.
+- **sotHyper · the stages say which Linux guest kernel they boot, and refuse one nobody pinned (H-040).**
+  `sotkernel/tools/guest-kernel.lock` carries the sha256 of each accepted kernel and its role: one for the stages, now the
+  `guest-test` kernel of sotLinux (Linux 6.18.71, built from pinned sources with a pinned compiler), and Alpine's `vmlinuz-virt`
+  as a reference to compare against by hand. `qemu_test.sh` asks `guest_kernel_id.sh` before its Linux stages, on VMX and on
+  SVM: one more line in the batch, and a FAIL for a kernel whose sum is not in the file. `just test-guest-kernel-id` is in
+  `just test`, with six mutants. Measured on one Intel machine: the batch with the pinned kernel says the same 140 lines as with
+  Alpine's, numbers aside, plus the new one. Not run: the SVM side.
 - **sotHyper · the VM module in a production kernel is now tested as the sotOs image builds it (H-008, step V1).** The image has
   been built with the module since 8ea6d4d9; what was missing was the check. Two stages in `qemu_test.sh`, each with a mutant: on
   a production kernel nothing of the module speaks at boot but one line, and a ring-0 guest runs when a monitor asks (the only

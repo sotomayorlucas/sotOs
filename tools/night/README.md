@@ -103,8 +103,12 @@ Medido el 2026-12-19 (ítems `E-…` y `H-006`, `H-007` de `backlog.md`):
 - **TLA+**: instalado en `/usr/local/share/tla/tla2tools.jar`, fuera de la ruta que buscan los
   `tlc.sh`. `tools/night/night.env` exporta `TLA2TOOLS`; sin esa variable las recetas siguen
   diciendo que falta.
-- **Linux invitado**: `LINUX_BZIMAGE` en `tools/night/night.env` apunta a un `vmlinuz-virt` de
-  Alpine con kernel 6.x. La etapa exige `Linux version 6\.`: un kernel 7.x la hace fallar.
+- **Linux invitado**: `LINUX_BZIMAGE` en `tools/night/night.env` apunta al kernel que arrancan
+  las etapas. Desde el 2026-12-25 es el del perfil `guest-test` de sotLinux (ADR 0012); el
+  `vmlinuz-virt` de Alpine queda como referencia, en `LINUX_BZIMAGE_REF`. La suma del kernel
+  tiene que estar en `sotkernel/tools/guest-kernel.lock`: la tanda dice cuál arrancó en su
+  primera línea de Linux, y con uno que no está ahí falla. La etapa exige además
+  `Linux version 6\.`: un kernel 7.x la hace fallar.
 - **PIL**: falta el módulo de Python; tres etapas de arranque UEFI dicen
   `SKIP · OVMF or python PIL missing`.
 - **AMD**: la máquina es Intel; las etapas SVM dicen `SKIP`. Lo que el turno cambie en
