@@ -180,7 +180,8 @@ sotLinux entrega, por perfil, un directorio de archivos. sotOs usa esos archivos
 | `vmlinux`, `System.map` | el mismo kernel sin comprimir y su tabla de símbolos | la introspección desde fuera del invitado; leer una traza |
 | `kernel.config` | la configuración efectiva | saber con qué se compiló |
 | `manifest.json` | de qué fuentes, con qué fragmentos y con qué compilador salió, y la suma de cada archivo | la procedencia |
-| `SHA256SUMS` | la suma de cada archivo | comprobar lo recibido |
+| `SHA256SUMS` | la suma de cada archivo | comprobar lo recibido: `sha256sum -c SHA256SUMS` |
+| `licenses.tsv` | cada componente, con la licencia que declara su fuente y la suma de cada texto de licencia; dice cuáles van en la imagen y cuáles solo la construyeron | saber bajo qué licencias está lo que se arranca |
 | `rootfs.cpio`, solo en `minimal` | el userland como initramfs | `run_linux.sh` (`INITRD=`) |
 | `sbom.cdx.json`, solo en `minimal` | los paquetes de la imagen con versión y licencia, en CycloneDX 1.6 | auditar la imagen |
 
@@ -203,7 +204,7 @@ dice que un proceso de dentro no pueda notar el hipervisor.
 
 Lo que pone sotOs: identifica el kernel por su suma, que queda en un archivo versionado, y la
 etapa dice qué kernel corrió y falla si la suma no coincide. Eso es el paso de integración, que
-no está hecho.
+a la fecha de la enmienda no estaba hecho (ver «La integración», abajo).
 
 ### Estado a la fecha de la enmienda
 
@@ -221,3 +222,34 @@ No medido: `minimal` bajo sotHyper, AMD, hardware real y otra máquina de constr
 
 sotOs sigue arrancando el kernel de Alpine en sus etapas. Durante la transición ese kernel se
 conserva como referencia de comparación.
+
+### La integración · 2026-12-25
+
+Hecha el mismo día, después de la enmienda. El estado de arriba queda como se escribió; esto es
+lo que cambió.
+
+**Las etapas arrancan el kernel de `guest-test`.** `sotkernel/tools/guest-kernel.lock` lleva la
+suma de cada kernel que las etapas aceptan, con un papel: uno es el de las etapas, y el de
+Alpine queda como referencia. La tanda dice qué kernel arranca antes de sus etapas de Linux, y
+falla si la suma no está en ese archivo. Con el kernel de referencia corre, y su línea dice que
+no es el de las etapas. Cambiar de kernel es cambiar ese archivo en el commit que informa la
+tanda con el nuevo.
+
+Medido, en una máquina y con ella tranquila: la tanda con el kernel fijado da 138 `OK`,
+0 `FAIL` y 3 `SKIP`. Son las 140 líneas de la tanda con Alpine, cifras aparte, y la nueva. Con
+el mismo kernel y un byte más, la tanda falla.
+
+**`minimal` arranca sobre el monitor.** `run_linux.sh` acepta un initramfs entero
+(`ROOTFS=`). Con el kernel y el userland de `minimal`: llega a pedir usuario, da una sesión por
+la consola serie, corre un programa en C enlazado con su glibc, un proceso suyo no ve las
+marcas `hypervisor`, `vmx` ni `svm` en la CPU, y se apaga en orden. Tres veces, las tres igual.
+
+Lo que no pasó: el registro del kernel de ese invitado trae cuatro mensajes de nivel error que
+en QEMU/KVM no aparecen, uno de PCI y tres de ACPI. Vienen de la máquina que el monitor
+presenta, no de la imagen: los kernels de las etapas, el de `guest-test` y el de Alpine, anotan
+los mismos cuatro. Están en la lista de trabajo como H-042, propuesto y sin aceptar.
+
+**La consola web** dice qué kernel invitado arrancó cada ejecución, y avisa si en el periodo
+que se mira hubo más de uno.
+
+Sigue sin medir: AMD, hardware real y otra máquina de construcción.
