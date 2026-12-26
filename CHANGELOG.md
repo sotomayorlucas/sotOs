@@ -16,6 +16,10 @@ ABI compatibility.
   decisions, signed on 2026-12-25 with six qualifications (its own repository and artefact contracts; Buildroot as a reversible
   choice; everything pinned; a vision kept apart from the scope of 0.1; hypotheses, measurements and proofs written apart). The
   distribution lives in a repository of its own, local for now; nothing in sotOs changes yet: the stages still boot Alpine's kernel.
+- **ADR 0012 amended.** sotLinux 0.1 carries two profiles instead of one: `guest-test`, the kernel for sotHyper's stages, and
+  `minimal`, a system that is used on its own (kernel, glibc, BusyBox, a shell on the serial console). The ADR now states, without
+  pointing at the other repository, how the scope moved, that the two repositories are independent, and the artefact contract
+  between them. Alpine's kernel stays as the reference to compare against during the transition.
 - **sotHyper · the VM module in a production kernel is now tested as the sotOs image builds it (H-008, step V1).** The image has
   been built with the module since 8ea6d4d9; what was missing was the check. Two stages in `qemu_test.sh`, each with a mutant: on
   a production kernel nothing of the module speaks at boot but one line, and a ring-0 guest runs when a monitor asks (the only

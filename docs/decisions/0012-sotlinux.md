@@ -1,11 +1,11 @@
 # 0012 · sotLinux: una distribución propia, y su primer entregable para sotHyper
 
-**Status:** accepted (2026-12-25), con las seis precisiones de la sección «Precisiones de la firma».
+**Status:** accepted (2026-12-25), con las seis precisiones de la sección «Precisiones de la firma»;
+enmendado el mismo día (sección «Enmienda», al final): 0.1 lleva dos perfiles.
 **Date:** 2026-12-25
 **Deciders:** propietario de sotOs.
-**Plan:** el documento de arquitectura del repositorio de sotLinux, que es propio y por ahora
-local (`~/sotLinux`). En su carpeta de documentos están `architecture.md`, la visión
-(`vision.md`) y el contrato de artefactos (`artifacts.md`).
+**Plan:** vive en el repositorio de sotLinux, que es propio. Este ADR se lee sin él: lo que sotOs
+necesita saber de sotLinux está en la enmienda.
 
 ## Context
 
@@ -35,7 +35,7 @@ con las precisiones de la sección siguiente.
 
 | # | Decisión | Opciones | Propuesta | Firmado |
 | --- | --- | --- | --- | --- |
-| 1 | Alcance | solo el invitado de sotHyper · distribución con perfiles, y el invitado primero | distribución con perfiles como visión; hasta cerrar 0.1 solo se construye el perfil `guest-test` | Lucas, 2026-12-25 |
+| 1 | Alcance | solo el invitado de sotHyper · distribución con perfiles, y el invitado primero | distribución con perfiles como visión; hasta cerrar 0.1 solo se construye el perfil `guest-test` | Lucas, 2026-12-25; enmendada el mismo día: 0.1 lleva también `minimal` |
 | 2 | Dónde vive | repositorio propio `sotLinux` · directorio dentro de sotOs | repositorio propio, local; publicarlo es otra decisión. sotOs lo consume por la suma de un artefacto | Lucas, 2026-12-25 |
 | 3 | Con qué se construye | Buildroot LTS fijado · kernel a mano con el compilador del anfitrión · derivar de Debian o Alpine · Yocto · Nix o Guix · todo propio | Buildroot, serie LTS 2025.02.x, como árbol externo. El kernel a mano, solo como sonda de la primera semana | Lucas, 2026-12-25 (precisión 2) |
 | 4 | Kernel del perfil `guest-test` | 6.18.y · 6.12.y · la primera LTS 7.x | 6.18.y: es la serie del kernel que hoy usan las etapas, y la etapa exige `Linux version 6\.` | Lucas, 2026-12-25 (precisión 3) |
@@ -116,3 +116,108 @@ Buildroot, y de que sotLinux no pueda tener vida fuera de sotOs.
 
 El cambio de kernel en las etapas todavía no está hecho: `tools/night/night.env` sigue
 apuntando al de Alpine. Es el paso de integración de la tercera semana del plan.
+
+## Enmienda del 2026-12-25 · el perfil `minimal` y el alcance de 0.1
+
+Lucas la aprobó el 2026-12-25, con las dos primeras etapas de sotLinux ya construidas. Llegó
+como la firma: en una nota pegada en la conversación, que se tomó como suya. Pidió que este
+documento se entienda sin tener delante el repositorio de sotLinux, y por eso esta sección no
+remite a ningún archivo de allí.
+
+### Qué cambia
+
+La decisión 1 decía que hasta cerrar 0.1 solo se construía el perfil `guest-test`. La primera
+versión de sotLinux lleva dos perfiles:
+
+| Perfil | Qué es | Quién lo consume |
+| --- | --- | --- |
+| `guest-test` | un kernel Linux 6.18.y, sin userland, hecho para ejercitar un hipervisor | la tanda de etapas de sotOs |
+| `minimal` | un sistema que se usa por sí mismo: kernel propio, glibc, BusyBox como `init`, una shell por la consola serie y su `/etc/os-release` | quien lo arranca; la consola a mano de sotOs (`run_linux.sh`), cuando llegue la integración |
+
+El motivo es que sotLinux es una distribución y no solo quien provee un kernel a sotHyper, y la
+primera versión tiene que mostrarlo con un sistema que arranca y corre programas. Su nombre
+tentativo es «sotLinux 0.1 — Turing».
+
+Las decisiones 2 a 8 y las seis precisiones quedan como se firmaron. Siguen fuera de 0.1 un
+gestor de paquetes, un `init` propio, herramientas de administración propias y todo lo gráfico.
+
+### Cómo evolucionó el alcance
+
+| Momento | Alcance de 0.1 | Por qué |
+| --- | --- | --- |
+| Firma | `guest-test`: un kernel propio para las etapas | era lo que sotOs necesitaba, y nada más estaba justificado |
+| Enmienda | `guest-test` y `minimal` | una distribución de propósito general necesita un primer sistema que se use solo; el userland ya estaba previsto para `run_linux.sh` (punto 4 de «Dónde esta propuesta se aparta de las notas») |
+
+`minimal` no añade nada a lo que sotOs espera de `guest-test`. Hacia la CPU y hacia lo que el
+monitor emula los dos kernels son iguales; el de `minimal` suma lo que un userland necesita
+(hilos, `epoll`, `tmpfs`, sockets locales y lo demás). No tiene red ni disco.
+
+### Dos repositorios independientes
+
+- sotLinux tiene repositorio, historia y numeración de versiones propios. Ninguno de los dos
+  contiene al otro ni lo necesita para construirse: sotOs no construye sotLinux ni lee su árbol
+  de fuentes, y sotLinux se construye y se prueba sin sotOs, en QEMU/KVM.
+- Lo único que los une es el contrato de artefactos de abajo. Si el contrato y la tanda de
+  sotOs no coinciden, manda la tanda.
+- Publicar cada repositorio es una decisión aparte para cada uno. A la fecha de esta enmienda
+  el de sotLinux no está publicado.
+
+### Dónde está el documento de arquitectura
+
+El plan, la arquitectura, la visión, el contrato de artefactos completo, las decisiones propias
+y los resultados de cada experimento de sotLinux viven en su repositorio, en su carpeta `docs/`.
+Cuando ese repositorio tenga una dirección pública, se anotará aquí. Mientras no la tenga, lo
+que este ADR afirma de sotLinux está escrito en esta sección, y nada de sotOs depende de leer
+aquellos documentos.
+
+### El contrato de artefactos entre los dos proyectos
+
+sotLinux entrega, por perfil, un directorio de archivos. sotOs usa esos archivos y nada más.
+
+| Archivo | Qué es | Para qué lo usa sotOs |
+| --- | --- | --- |
+| `bzImage` | el kernel: imagen de arranque de Linux x86, protocolo 2.12 o posterior, con entrada de 64 bits | lo arranca el monitor de sotHyper (`LINUX_BZIMAGE`) |
+| `vmlinux`, `System.map` | el mismo kernel sin comprimir y su tabla de símbolos | la introspección desde fuera del invitado; leer una traza |
+| `kernel.config` | la configuración efectiva | saber con qué se compiló |
+| `manifest.json` | de qué fuentes, con qué fragmentos y con qué compilador salió, y la suma de cada archivo | la procedencia |
+| `SHA256SUMS` | la suma de cada archivo | comprobar lo recibido |
+| `rootfs.cpio`, solo en `minimal` | el userland como initramfs | `run_linux.sh` (`INITRD=`) |
+| `sbom.cdx.json`, solo en `minimal` | los paquetes de la imagen con versión y licencia, en CycloneDX 1.6 | auditar la imagen |
+
+Lo que `guest-test` promete a las etapas:
+
+1. Arranca por el protocolo de 64 bits y se anuncia como `Linux version 6.18.<n>-sotlinux`.
+2. Corre un `/init` de un initramfs con la línea de órdenes que el monitor le pasa, y le da lo
+   que el `init` de las etapas usa: `/dev/kmsg`, `/proc`, `iopl`, las señales con paso a paso y
+   el reinicio.
+3. Lee las tablas que el monitor sirve y maneja los dispositivos que emula.
+4. Es representativo hacia la CPU y hacia lo que el monitor emula, y mínimo hacia lo demás: en
+   esas zonas compila dentro lo mismo que el kernel `virt` de Alpine al que reemplaza, y cada
+   diferencia tiene un motivo escrito. Un kernel recortado al mínimo ejercitaría menos al
+   hipervisor.
+5. Conserva el diagnóstico: puede imprimir un aviso y una traza con nombres. Quitarlo cambiaría
+   lo que las etapas pueden comprobar.
+
+Lo que no promete: no es el kernel de una VM señuelo (decisión 7), y que pase las etapas no
+dice que un proceso de dentro no pueda notar el hipervisor.
+
+Lo que pone sotOs: identifica el kernel por su suma, que queda en un archivo versionado, y la
+etapa dice qué kernel corrió y falla si la suma no coincide. Eso es el paso de integración, que
+no está hecho.
+
+### Estado a la fecha de la enmienda
+
+Medido, en una máquina:
+
+- El kernel de `guest-test` se construye de la fuente de Linux 6.18.71 con un compilador que
+  sotLinux construye de fuentes con suma (gcc 14.4.0, con el Buildroot 2025.02.21 fijado). Dos
+  construcciones en directorios distintos dan los mismos bytes.
+- La tanda de etapas de sotOs con ese kernel, una vez y con la máquina tranquila: 137 `OK`,
+  0 `FAIL` y 3 `SKIP`, los mismos que con el kernel de Alpine, y las 140 líneas iguales con las
+  cifras normalizadas. La prueba de la consola del monitor pasa.
+- `minimal` arranca en QEMU/KVM hasta una shell y corre un programa en C enlazado con su glibc.
+
+No medido: `minimal` bajo sotHyper, AMD, hardware real y otra máquina de construcción.
+
+sotOs sigue arrancando el kernel de Alpine en sus etapas. Durante la transición ese kernel se
+conserva como referencia de comparación.
