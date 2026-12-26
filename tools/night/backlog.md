@@ -1317,7 +1317,12 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### H-042 · un Linux sobre el monitor anota cuatro errores que en QEMU/KVM no anota
 - área: sothyper
-- estado: proposed
+- estado: needs-human
+- aceptado: por Lucas el 2026-12-26, como incidencia reproducible de compatibilidad y de
+  diagnóstico. El veredicto negativo se conserva: la prueba de `minimal` sobre el monitor sigue
+  fallando en su paso «limpio», y no se relaja para que pase. No bloquea el cierre de
+  sotLinux 0.1, cuyo alcance es QEMU/KVM. Queda en `needs-human` y no en `todo` porque antes de
+  tocar nada faltan las dos decisiones de diseño de abajo.
 - riesgo: medio (toca la línea de arranque que el monitor da a Linux y sus registros de ACPI)
 - evidencia: tres kernels sobre el monitor, el 2026-12-25 y el 26: el del perfil `minimal` de
   sotLinux (seis arranques), y los dos de `guest-kernel.lock`, el de las etapas y el de Alpine
@@ -1350,6 +1355,9 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho cuando: el paso «limpio» de la prueba de `minimal` sobre el monitor pasa (ningún mensaje
   de nivel error), las etapas siguen dando lo mismo, y hay una etapa propia que lee los niveles
   del registro del invitado, con su mutante.
+- dónde está la evidencia: los mensajes con su nivel, kernel por kernel, en
+  `build/night/2026-12-26-manual/H-042/`, que no se versiona; y en el repositorio de sotLinux,
+  con el registro de su cierre de 0.1.
 - no comprobado: AMD; qué de esto ve un Windows; si cada aviso, uno por uno, aparece también
   en un PC de verdad con ese kernel (el de microcódigo puede venir del procesador anfitrión).
 
