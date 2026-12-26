@@ -276,3 +276,23 @@ repositorio, que sigue local. Lo que eso cambia aquí, y lo que no:
   sotLinux volvería a pedir trabajo aquí.
 
 Los dos repositorios siguen sin publicar.
+
+### sotLinux 0.2 empieza, y qué pide de sotOs · 2026-12-26
+
+Lucas dio por cerrada la 0.1 y autorizó el comienzo de sotLinux 0.2 «Dijkstra», con el alcance
+escrito en la decisión 0005 de sotLinux: compilar aplicaciones en C dentro de sotLinux, sin red,
+en un perfil nuevo. Visto desde aquí:
+
+- **0.2 no pide nada de sotOs.** La persistencia del perfil nuevo se implementa y se valida solo
+  en QEMU/KVM. Que un Linux con disco corra sobre el monitor queda para después de 0.2, y con
+  ello el punto donde el trabajo de sotLinux volvía a pedir trabajo aquí.
+- **El perfil `guest-io` queda postergado.** Era el invitado con disco y red que el plan híbrido
+  anotaba para medir salidas de VM con E/S real. Mientras no exista, esa medida sigue sin
+  hacerse, y eso no cambia ninguna etapa de hoy.
+- **El kernel de las etapas y `guest-kernel.lock` no cambian.** Los contratos de `guest-test` y
+  de `minimal` se preservan por decisión. La versión 0.1.0 se reconstruyó entera sin red
+  después del cierre y salió con los mismos bytes, el `bzImage` de las etapas incluido.
+- **H-042 sigue como estaba:** aceptado como incidencia, con su veredicto negativo.
+
+Los dos repositorios siguen sin publicar. La historia ya pública de sotOs se preserva, con sus
+etiquetas históricas.
