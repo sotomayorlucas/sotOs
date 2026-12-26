@@ -3,8 +3,8 @@
 
 Arranca el servidor en un puerto libre, con su estado y sus medios en una carpeta temporal. Con
 MUT_CONSOLE=no-token | any-host | any-action | any-path | multiline | health-all-good | gates-any | campaign-stops |
-metrics-stopped-counts | metrics-unstable-none | metrics-new-is-unstable el servidor lleva un defecto a propósito y esta
-prueba tiene que fallar (just test-console).
+metrics-stopped-counts | metrics-unstable-none | metrics-new-is-unstable | guest-none | guest-reference-is-pinned el
+servidor lleva un defecto a propósito y esta prueba tiene que fallar (just test-console).
 """
 import json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
 from http.server import ThreadingHTTPServer
@@ -196,6 +196,29 @@ class Console(unittest.TestCase):
         # a stopped run is a run, but neither a success nor a failure
         t = self.call("/api/metrics?days=0&action=t_parada")[1]["totals"]
         self.assertEqual((t["runs"], t["counted"], t["good"], t["stopped"]), (1, 0, 0, 1))
+
+    def test_the_dashboard_says_which_guest_kernel_each_run_booted(self):
+        d = server.NIGHT / "2026-01-02" / "G-1"
+        d.mkdir(parents=True)
+        line = "OK   · Linux guest kernel: %s (sha256 %s…), %s\nOK   · Linux guest: boots to its init\n"
+        logs = [("a", line % ("sotlinux-guest-test-6.18.71", "bd033efe02ab5c18", "the one guest-kernel.lock pins for the stages")),
+                ("b", line % ("alpine-v3.23-virt-6.18.60", "0c41150f2c75a1ed", "a REFERENCE kernel of guest-kernel.lock, not the one the stages are pinned to")),
+                ("c", "FAIL · Linux guest kernel: sha256 " + "95fd6e5d5d44cf3e" + "0" * 48 + " is not in guest-kernel.lock; the Linux lines of this run are about a kernel nobody pinned\n"),
+                ("d", "OK   · una etapa que no arranca ningún Linux\n"),
+                ("e", line % ("sotlinux-guest-test-6.18.71", "bd033efe02ab5c18", "the one guest-kernel.lock pins for the stages"))]
+        for i, (name, text) in enumerate(logs):
+            (d / f"{name}.log").write_text(text)
+            os.utime(d / f"{name}.log", (time.time() - (len(logs) - i) * 60,) * 2)
+        server.cache.pop("night-runs", None)
+        m = self.call("/api/metrics?days=0&action=registro:G-1")[1]
+        got = [r["g"] and (r["g"]["name"], r["g"]["sum"], r["g"]["role"], r["g"]["pinned"]) for r in m["runs"]]
+        self.assertEqual(got, [("sotlinux-guest-test-6.18.71", "bd033efe02ab5c18", "stages", True), ("alpine-v3.23-virt-6.18.60", "0c41150f2c75a1ed", "reference", False),
+                               ("", "95fd6e5d5d44cf3e", "unknown", False), None, ("sotlinux-guest-test-6.18.71", "bd033efe02ab5c18", "stages", True)])
+        # one entry per kernel, in the order they first ran, with how many runs each; the run that booted no Linux is in none
+        self.assertEqual([(g["name"], g["role"], g["pinned"], g["runs"]) for g in m["guests"]],
+                         [("sotlinux-guest-test-6.18.71", "stages", True, 2), ("alpine-v3.23-virt-6.18.60", "reference", False, 1), ("", "unknown", False, 1)])
+        self.assertEqual(m["guests"][0]["last"], m["runs"][-1]["at"])
+        self.assertEqual(self.call("/api/metrics?days=0&action=t_parada")[1]["guests"], [])     # an action that boots no Linux names no kernel
 
 
 if __name__ == "__main__":

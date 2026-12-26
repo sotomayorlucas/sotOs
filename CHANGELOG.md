@@ -27,6 +27,10 @@ ABI compatibility.
   SVM: one more line in the batch, and a FAIL for a kernel whose sum is not in the file. `just test-guest-kernel-id` is in
   `just test`, with six mutants. Measured on one Intel machine: the batch with the pinned kernel says the same 140 lines as with
   Alpine's, numbers aside, plus the new one. Not run: the SVM side.
+- **Web console · the dashboard says which guest kernel each run booted.** Read off the batch's own line: the name the kernel
+  has in `guest-kernel.lock`, the start of its sum, and whether it is the one pinned for the stages, a reference or an unpinned
+  one. When the period shown has runs of more than one kernel the card says so, since their measures are not of the same thing.
+  Two mutants in `just test-console`.
 - **sotHyper · the VM module in a production kernel is now tested as the sotOs image builds it (H-008, step V1).** The image has
   been built with the module since 8ea6d4d9; what was missing was the check. Two stages in `qemu_test.sh`, each with a mutant: on
   a production kernel nothing of the module speaks at boot but one line, and a ring-0 guest runs when a monitor asks (the only

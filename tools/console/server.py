@@ -188,6 +188,18 @@ def measures(text):
     return out
 
 
+def guest_kernel(text):
+    """Which Linux guest kernel a run booted, read off the line guest_kernel_id.sh prints before the Linux stages.  None: the run has no such line
+    (it booted no Linux, or it is older than the line).  `pinned` is false for a reference kernel and for one that is not in guest-kernel.lock."""
+    if MUT == "guest-none":
+        return None
+    m = re.search(r"^OK\s*· Linux guest kernel: (\S+) \(sha256 ([0-9a-f]+)…\), (the one|a REFERENCE)", text, re.M)
+    if m:
+        return {"name": m[1], "sum": m[2], "role": "stages" if m[3] == "the one" else "reference", "pinned": m[3] == "the one" or MUT == "guest-reference-is-pinned"}
+    m = re.search(r"^FAIL\s*· Linux guest kernel: sha256 ([0-9a-f]+) is not in guest-kernel\.lock", text, re.M)
+    return {"name": "", "sum": m[1][:16], "role": "unknown", "pinned": False} if m else None
+
+
 def stage_map(text):
     """Each stage a log reports and how it went, its numbers masked so a stage has one name in every run; a name said twice gets a count."""
     out, seen = {}, {}
@@ -235,7 +247,7 @@ def night_runs():
         rel = str(f.relative_to(NIGHT))
         out.append({"id": "registro:" + rel, "src": "registro", "path": rel, "action": "test-sotkernel-boot" if boot else "registro:" + f.parent.name,
                     "label": "just test-sotkernel-boot" if boot else f.parent.name + " (registro)", "at": f.stat().st_mtime, "secs": secs, "rc": rc, "inferred": m is None,
-                    "stopped": False, "good": rc == 0 and not c["fail"], "ok": c["ok"], "fail": c["fail"], "skip": c["skip"], "m": measures(text)})
+                    "stopped": False, "good": rc == 0 and not c["fail"], "ok": c["ok"], "fail": c["fail"], "skip": c["skip"], "m": measures(text), "g": guest_kernel(text)})
     return out
 
 
@@ -247,13 +259,13 @@ def runs():
         steps = [d for d in (m or {}).get("steps", []) if isinstance(d, dict) and "action" in d]
         parts, at = None, (m or {}).get("start", 0)
         for i, d in enumerate(steps):
-            if "m" not in d:                  # a job saved before the measures were kept: read them out of its log
+            if "m" not in d or "g" not in d:  # a job saved before the measures, or the guest kernel, were kept: read them out of its log
                 parts = parts if parts is not None else step_parts(read_text(p.with_suffix(".log")), m.get("total", 1))
-                d = d | {"m": measures(parts[i]) if i < len(parts) else {}}
+                d = {"m": measures(parts[i]) if i < len(parts) else {}, "g": guest_kernel(parts[i]) if i < len(parts) else None} | d
             at += d.get("secs", 0)
             out.append({"id": f"{m['id']}#{i}", "job": m["id"], "step": i, "of": m.get("total", 1), "src": "consola", "action": d["action"], "label": d.get("label", d["action"]), "at": at,
                         "secs": d.get("secs"), "rc": d.get("rc"), "stopped": bool(m.get("stopped")) and i == len(steps) - 1, "good": d.get("rc") == 0 and not d.get("fail"),
-                        "ok": d.get("ok", 0), "fail": d.get("fail", 0), "skip": d.get("skip", 0), "m": d["m"]})
+                        "ok": d.get("ok", 0), "fail": d.get("fail", 0), "skip": d.get("skip", 0), "m": d["m"], "g": d["g"]})
     return sorted(out + cached("night-runs", 15, night_runs), key=lambda r: r["at"])
 
 
@@ -296,6 +308,15 @@ def metrics(days=0, action=""):
             got = [sm.get(name, "-") for _, sm in maps]
             if stage_changed(got) or (MUT == "metrics-new-is-unstable" and len(set(got)) > 1):
                 unstable.append({"stage": name, "runs": got})
+    guests = []          # the guest kernels the selected runs booted, in the order they first appear; a run with none is not in any
+    for r in sel:
+        g = r.get("g")
+        if g:
+            e = next((x for x in guests if (x["name"], x["sum"]) == (g["name"], g["sum"])), None)
+            if e is None:
+                guests.append(e := g | {"runs": 0, "first": r["at"]})
+            e["runs"] += 1
+            e["last"] = r["at"]
     expected = {}
     for r in every:
         if r["good"] and r["secs"] is not None:
@@ -303,7 +324,7 @@ def metrics(days=0, action=""):
     return {"runs": sel[-60:], "shown": min(len(sel), 60), "actions": sorted(acts.values(), key=lambda a: -a["last"]["at"]),
             "totals": {"runs": len(sel), "counted": len(counted), "good": sum(r["good"] for r in counted), "stopped": sum(r["stopped"] for r in sel), "secs": round(sum(r["secs"] or 0 for r in sel)),
                        "unknown_secs": sum(r["secs"] is None for r in sel), "from_logs": sum(r["src"] == "registro" for r in sel)},
-            "days": [{"day": k} | v for k, v in sorted(days_out.items())][-30:], "unstable": unstable[:40], "compared": compared,
+            "days": [{"day": k} | v for k, v in sorted(days_out.items())][-30:], "unstable": unstable[:40], "compared": compared, "guests": guests,
             "measures": [{"id": i, "name": n, "unit": u, "limit": {"name": lim[0], "v": lim[1]} if lim else None} for i, n, u, _, lim in MEASURES],
             "expected": {a: round(statistics.median(v), 1) for a, v in expected.items()}}
 
@@ -329,7 +350,7 @@ def work(j, steps):
         with open(logp, "rb") as fh:
             fh.seek(at)
             part = fh.read().decode(errors="replace")
-        done.append({"action": action, "label": label, "rc": rc, "secs": round(time.time() - t0, 1), "m": measures(part)} | counts(part))
+        done.append({"action": action, "label": label, "rc": rc, "secs": round(time.time() - t0, 1), "m": measures(part), "g": guest_kernel(part)} | counts(part))
         first_bad = first_bad or rc
         if rc != 0 and (not j.get("campaign") or MUT == "campaign-stops"):
             break

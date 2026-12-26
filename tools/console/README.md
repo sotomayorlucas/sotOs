@@ -34,6 +34,12 @@ Si ya hay una tarea en marcha, la siguiente espera en una **cola** (hasta 20) y 
 La acción `linux-guest` arranca el invitado Linux de la prueba de arranque sobre el módulo de VM
 y muestra su consola; necesita `LINUX_BZIMAGE` en `night.env` y KVM.
 
+El tablero dice **qué kernel invitado** arrancó cada ejecución: lo lee de la línea que la tanda
+imprime antes de sus etapas de Linux, con el nombre que ese kernel tiene en
+`sotkernel/tools/guest-kernel.lock` y si es el fijado para las etapas, uno de referencia o uno
+sin fijar. Si en el periodo hubo más de uno, lo avisa: las medidas de esas ejecuciones no son
+del mismo kernel.
+
 ## Qué escribe en el árbol
 
 Solo `tools/night/backlog.md`: cambia la línea `estado` de un ítem o añade uno al final de la
