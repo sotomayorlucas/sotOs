@@ -1130,7 +1130,7 @@ test:
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
              test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit test-tty-ldisc-unit \
              test-tty-session-unit test-tty-fg-unit test-clock-unit \
-             test-cow-overlay-unit test-sotfs-session-unit test-persona-session-unit \
+             test-cow-overlay-unit test-testimony-unit test-sotfs-session-unit test-persona-session-unit \
              test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit test-vm-prot-unit test-vmm-introspect test-vmm-winsym test-vmm-net \
              test-union-unit test-execve-resolve-unit test-apk-ioc-unit \
              test-sysroot-lnk-unit test-sotfs-session-route-unit \
@@ -2108,6 +2108,27 @@ test-apk-ioc-unit:
 # host unit · per-session COW-lite overlay (Tier-2 :w read-back)
 test-cow-overlay-unit:
     cc -I include src/test/cow_overlay_unit/cow_overlay_unit.c src/lucas/cow_overlay.c -o /tmp/cou && /tmp/cou
+    @# Ley 1 del ADR 0013 · todas las historias cortas contra un archivo honesto; los tres mutantes son los tres defectos que habia.
+    cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I include src/test/cow_overlay_unit/cow_honest_unit.c src/lucas/cow_overlay.c -o /tmp/cow_honest && /tmp/cow_honest
+    @for m in MUT_COW_PATH_CUT MUT_COW_BASE_CUT MUT_COW_TRUNCATE_FORGETS; do \
+        cc -std=c11 -O1 -D$m -I include src/test/cow_overlay_unit/cow_honest_unit.c src/lucas/cow_overlay.c -o /tmp/cow_honest_mut || exit 1; \
+        if /tmp/cow_honest_mut >/dev/null 2>&1; then echo "[cow-honest] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[cow-honest] mutante $m detectado"; \
+    done
+    @cc -DMUT_COW_NO_RESERVE -I include src/test/cow_overlay_unit/cow_overlay_unit.c src/lucas/cow_overlay.c -o /tmp/cou_mut || exit 1; \
+        if /tmp/cou_mut >/dev/null 2>&1; then echo "[cow-overlay] FAIL · el mutante MUT_COW_NO_RESERVE no fue detectado"; exit 1; fi; \
+        echo "[cow-overlay] mutante MUT_COW_NO_RESERVE detectado"
+
+# El indice de testimonio (ADR 0013) contra un oraculo que guarda todos los archivos posibles: ningun señuelo que el indice deje pasar
+# se queda sin una maquina honesta que lo explique, y ninguna maquina honesta queda acusada.  La segunda linea lo prueba con SHA-256 real.
+test-testimony-unit:
+    cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -I include src/test/testimony_unit/testimony_unit.c -o /tmp/testimony_unit && /tmp/testimony_unit
+    cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DREAL_DIGEST -I include src/test/testimony_unit/testimony_unit.c src/sotos/sha256.c -o /tmp/testimony_real && /tmp/testimony_real
+    @for m in MUT_TESTIMONY_LOST_IS_FREE MUT_TESTIMONY_SPLIT_FORGETS MUT_TESTIMONY_HOLE_IS_UNKNOWN MUT_TESTIMONY_SIZE_FREE; do \
+        cc -std=c11 -O2 -D$m -I include src/test/testimony_unit/testimony_unit.c -o /tmp/testimony_mut || exit 1; \
+        if /tmp/testimony_mut >/dev/null 2>&1; then echo "[testimony] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[testimony] mutante $m detectado"; \
+    done
 
 # host unit · per-session sotfs-upper ownership map + reap (apk-fs Phase 1)
 test-sotfs-session-unit:
@@ -2794,6 +2815,11 @@ gate-wal-blob-truncate:
 # PASS · la cara HTTP tiene un reloj y es coherente consigo misma
 gate-http-date:
     bash tools/http-date-gate.sh
+
+# Ley 1 del ADR 0013 en la imagen real · una sesion SSH escribe, relee, mide, trunca, mueve y borra, y otra mira que quedo (KVM, ~40 s).  `just gate-coherence reread`
+# exige 0 respuestas desmentidas a una caja sin sesion en Tier 1 y Tier 2, y pide antes SOTOS_DEMO_SCENARIO=tier-reread just build.
+gate-coherence mode="session":
+    bash tools/coherence-gate.sh {{mode}}
 
 # PASS · una sola historia Alpine, sin mezcla de Ubuntu
 gate-persona-coherence:

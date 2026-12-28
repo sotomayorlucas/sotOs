@@ -97,6 +97,8 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # called them, so that whole tier was unexercised — and it raised no
     # anomaly or sotGuard event at all.  This drives both.
     "${LUCAS_PRIVOP_BIN}"
+    # Escribe, cae a Tier 1 y a Tier 2, y relee lo que le aceptaron (ADR 0013).
+    "${LUCAS_TIER_REREAD_BIN}"
     # vDSO arc · Task 5 · F1 · boot probe: parses the mapped vDSO ELF manually
     # (Ehdr→PT_LOAD→load_bias→PT_DYNAMIC→DT_SYMTAB/HASH/GNU_HASH), resolves
     # __vdso_clock_gettime by name, calls it for CLOCK_MONOTONIC + CLOCK_REALTIME,
@@ -180,6 +182,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${LUCAS_ANTIDBG_BIN}"
             "${LUCAS_SANDBOX_TELLS_BIN}"
             "${LUCAS_PRIVOP_BIN}"
+            "${LUCAS_TIER_REREAD_BIN}"
             "$<TARGET_FILE:sotOs-bench_baseline>"
             "$<TARGET_FILE:sotOs-bench_sto_ops>"
             "$<TARGET_FILE:sotOs-bench_throughput>"

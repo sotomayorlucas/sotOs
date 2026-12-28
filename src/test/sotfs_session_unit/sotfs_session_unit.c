@@ -37,6 +37,29 @@ static void test_reap_iteration_and_clear(void) {
     assert(lucas_sotfs_session_next_owned(9, 0) == 4);
 }
 
+/* Borrar un archivo de la base: deja de existir para la sesion y para nadie mas. */
+static void test_hide_base(void) {
+    lucas_sotfs_session_init();
+    assert(lucas_sotfs_session_hide(5, 7) == 0);
+    assert(lucas_sotfs_session_hide(5, 7) == 0);         /* idempotente · no gasta otro lugar */
+    assert(lucas_sotfs_session_visible(5, 7) == 0);
+    assert(lucas_sotfs_session_visible(5, 9) == 1);      /* la otra sesion lo sigue viendo */
+    assert(lucas_sotfs_session_visible(5, 0) == 1);      /* y el operador tambien */
+    assert(lucas_sotfs_session_visible(6, 7) == 1);
+    assert(lucas_sotfs_session_unhide(5, 7) == 1);
+    assert(lucas_sotfs_session_unhide(5, 7) == 0);
+    assert(lucas_sotfs_session_visible(5, 7) == 1);
+    /* el operador no borra por aca, y la tabla llena se dice */
+    assert(lucas_sotfs_session_hide(5, 0) == -28);
+    for (int i = 1; i <= LUCAS_SOTFS_SESS_HIDDEN; i++) assert(lucas_sotfs_session_hide(i, 7) == 0);
+    assert(lucas_sotfs_session_hide(LUCAS_SOTFS_SESS_HIDDEN + 1, 7) == -28);
+    assert(lucas_sotfs_session_visible(LUCAS_SOTFS_SESS_HIDDEN + 1, 7) == 1);
+    /* al terminar la sesion se devuelve todo: el numero de sesion se reusa */
+    lucas_sotfs_session_clear(7);
+    assert(lucas_sotfs_session_visible(1, 7) == 1);
+    assert(lucas_sotfs_session_hide(1, 9) == 0);
+}
+
 static void test_bounds(void) {
     lucas_sotfs_session_init();
     /* out-of-range inode ids return base and never write out of bounds */
@@ -92,10 +115,29 @@ static void test_capacity_cap(void) {
     assert(lucas_sotfs_session_charge(LUCAS_SOTFS_SESS_MAX + 1, 1) == -28);
 }
 
+/* El grafo reusa los numeros: lo que una sesion creo o borro con ese numero no pasa al archivo nuevo. */
+static void test_fresh_inode(void) {
+    lucas_sotfs_session_init();
+    lucas_sotfs_session_tag(20, 7);
+    assert(lucas_sotfs_session_visible(20, 0) == 0);
+    assert(lucas_sotfs_session_hide(21, 7) == 0 && lucas_sotfs_session_hide(21, 9) == 0);
+    assert(lucas_sotfs_session_hide(22, 7) == 0);
+    lucas_sotfs_session_fresh(20);
+    lucas_sotfs_session_fresh(21);
+    assert(lucas_sotfs_session_owner(20) == 0 && lucas_sotfs_session_visible(20, 0) == 1);
+    assert(lucas_sotfs_session_next_owned(7, 0) == 0);        /* el reap de la 7 ya no se lo lleva */
+    assert(lucas_sotfs_session_visible(21, 7) == 1 && lucas_sotfs_session_visible(21, 9) == 1);
+    assert(lucas_sotfs_session_visible(22, 7) == 0);          /* los demas quedan como estaban */
+    lucas_sotfs_session_fresh(0);
+    lucas_sotfs_session_fresh(LUCAS_SOTFS_SESS_MAX_INODES + 1);
+}
+
 int main(void) {
+    test_fresh_inode();
     test_ownership_and_visibility();
     test_reap_iteration_and_clear();
     test_bounds();
+    test_hide_base();
     test_capacity_cap();
     printf("[sotfs-session-unit] MAP/VISIBILITY/REAP PASS\n");
     return 0;

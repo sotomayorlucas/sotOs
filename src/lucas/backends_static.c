@@ -3369,6 +3369,8 @@ static const char *estatico_dominio(const char *p) {
     return NULL;
 }
 
+static int op_truncate(void *backend, void *handle, int64_t newlen);   /* fwd · O_TRUNC */
+
 static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                     void **out_handle) {
     (void)backend;
@@ -3446,9 +3448,23 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             handle_pool[i].route_done = 0;
             handle_pool[i].route_session  = 0;
             handle_pool[i].route_path[0]  = '\0';
+            if (e == &g_binstore_entry || e == &g_bb_applet_entry) {
+                if (strlen(path) >= sizeof(handle_pool[i].route_path)) {
+                    handle_pool[i].entry = NULL;
+                    return -36;  /* -ENAMETOOLONG · una ruta cortada nombra otro archivo */
+                }
+                strcpy(handle_pool[i].route_path, path);
+            }
             handle_pool[i].dyn_len =
                 static_render_dyn(e, handle_pool[i].dyn,
                                   sizeof(handle_pool[i].dyn));
+            /* O_TRUNC · se ignoraba: `echo hola > /etc/motd` dentro de una sesion
+             * escribia encima del principio y dejaba la cola de lo anterior. */
+            if ((flags & 0x200 /* O_TRUNC */) && (e->mode & LX_S_IFMT) == LX_S_IFREG &&
+                tier2_route_session() != 0) {
+                int trc = op_truncate(backend, &handle_pool[i], 0);
+                if (trc != 0) { handle_pool[i].entry = NULL; return trc; }
+            }
             *out_handle = &handle_pool[i];
             /* sottrace · P3 · FS_OPEN with the resolved path (the handle's). */
             {
@@ -3536,6 +3552,36 @@ static const char *stub_binstore_name(const static_entry_t *e)
     return "busybox-static.bin";
 }
 
+/* La ruta con la que esta sesion guarda sus cambios sobre `h`.  Las dos entradas
+ * sinteticas son globales y su `path` apunta al buffer de quien pregunto ultimo:
+ * para ellas la ruta es la que op_open copio en el handle. */
+static const char *cow_key_of(const static_handle_t *h)
+{
+    return (h->entry == &g_binstore_entry || h->entry == &g_bb_applet_entry)
+         ? h->route_path : h->entry->path;
+}
+
+static size_t facade_size(const static_entry_t *e);
+
+/* El archivo ENTERO como lo ve un read de la sesion sin overlay, para la primera
+ * escritura (ver lucas_cow_splice).  Lo que vive en el binstore y lo que no entra
+ * en una entrada informa su tamaño y `*base` NULL: el overlay contesta -ENOSPC.
+ *
+ * Antes el largo salia de strlen(content): un blob con un cero adentro se cortaba
+ * ahi, y un applet de /bin arrancaba vacio y seguia leyendose del binstore. */
+static uint64_t static_base_of(const static_handle_t *h, const uint8_t **base)
+{
+    const static_entry_t *e = h->entry;
+    *base = NULL;
+    if (h->dyn_len) { *base = (const uint8_t *)h->dyn; return h->dyn_len; }
+    if (e == &g_binstore_entry || (e->size == 0 && e->content == bin_busybox_stub)) {
+        const size_t sz = facade_size(e);
+        return sz > LUCAS_COW_MAX_BYTES ? sz : (uint64_t)LUCAS_COW_MAX_BYTES + 1u;
+    }
+    *base = (const uint8_t *)e->content;
+    return e->size;
+}
+
 static int64_t op_read(void *backend, void *handle, void *buf,
                         size_t count, int64_t cursor) {
     (void)backend;
@@ -3547,6 +3593,30 @@ static int64_t op_read(void *backend, void *handle, void *buf,
     const static_entry_t *e = h->entry;
     if ((e->mode & LX_S_IFMT) == LX_S_IFDIR) {
         return -21;  /* -EISDIR · client must use getdents */
+    }
+    /* Phase C · per-session COW-lite read-merge.  If this caller belongs to an
+     * SSH session (cow_session != 0) and has modified this exact path, serve the
+     * OVERLAY bytes instead of the pristine base canary.  The base static table
+     * is NEVER mutated; any caller with cow_session==0 takes the base path below.
+     *
+     * VA PRIMERO · estaba despues de los applets y de las entradas que se rinden
+     * al abrir, asi que una sesion que escribia una de esas recibia exito y releia
+     * lo viejo.  La sonda de execve queda afuera: sigue cayendo al binstore. */
+    if (!g_static_exec_probe) {
+        lucas_state_t *cow_caller = lucas_get_current_caller();
+        const char *key = cow_key_of(h);
+        if (cow_caller && cow_caller->cow_session != 0 &&
+            lucas_cow_has(cow_caller->cow_session, key)) {
+            static uint8_t cow_scratch[LUCAS_COW_MAX_BYTES];
+            int total = lucas_cow_read(cow_caller->cow_session, key,
+                                       cow_scratch, sizeof(cow_scratch));
+            if (total < 0) total = 0;
+            if (cursor >= (int64_t)total) return 0;
+            size_t avail   = (size_t)total - (size_t)cursor;
+            size_t to_copy = count < avail ? count : avail;
+            memcpy(buf, cow_scratch + cursor, to_copy);
+            return (int64_t)to_copy;
+        }
     }
     /* La entrada sintetica del binstore existe SOLO para stat/which/ls (metadata).
      * Su contenido NO esta aca: el binario real vive en el binstore y lo carga
@@ -3571,29 +3641,6 @@ static int64_t op_read(void *backend, void *handle, void *buf,
         if (n > count) n = count;
         memcpy(buf, h->dyn + cursor, n);
         return (int64_t)n;
-    }
-
-    /* Phase C · per-session COW-lite read-merge.  If this caller belongs to an
-     * SSH session (cow_session != 0) and has previously `:w`-written this exact
-     * path into its session overlay, serve the OVERLAY bytes instead of the
-     * pristine base canary.  The base static table is NEVER mutated; Tier-0 and
-     * any caller with cow_session==0 take the unchanged base path below.  Until
-     * C3 (the write side) lands the overlay is always empty, so this is a
-     * functional no-op that must not regress the base read. */
-    {
-        lucas_state_t *cow_caller = lucas_get_current_caller();
-        if (cow_caller && cow_caller->cow_session != 0 &&
-            lucas_cow_has(cow_caller->cow_session, e->path)) {
-            static uint8_t cow_scratch[LUCAS_COW_MAX_BYTES];
-            int total = lucas_cow_read(cow_caller->cow_session, e->path,
-                                       cow_scratch, sizeof(cow_scratch));
-            if (total < 0) total = 0;
-            if (cursor >= (int64_t)total) return 0;
-            size_t avail   = (size_t)total - (size_t)cursor;
-            size_t to_copy = count < avail ? count : avail;
-            memcpy(buf, cow_scratch + cursor, to_copy);
-            return (int64_t)to_copy;
-        }
     }
 
     if (cursor >= (int64_t)e->size) return 0;
@@ -3786,7 +3833,7 @@ static int op_fstat(void *backend, void *handle, struct lx_stat *out) {
     if (h && h->route_session != 0)
         return lucas_sotfs_route_stat(h->route_session, h->route_path, out);
     if (!h || !h->entry) return -9;
-    return op_stat(backend, h->entry->path, out);
+    return op_stat(backend, cow_key_of(h), out);
 }
 
 /* ── Operator-side merged-root accessors ──────────────────────────────────
@@ -4046,37 +4093,18 @@ static int64_t op_write_stub(void *backend, void *handle, const void *buf,
      * coherently while the base static table is NEVER mutated.  Non-isolated /
      * no-session callers keep the read-only -1 (the static surface is immutable). */
     lucas_state_t *caller = lucas_get_current_caller();
-    if (caller && caller->functor && caller->functor->is_isolated &&
-        caller->cow_session != 0) {
+    if (caller && caller->cow_session != 0) {   /* la misma condicion que op_read y op_truncate */
         printf("[isolated] pid=%d tier=2 · static write %s len=%zu → session overlay (base intact)\n",
                caller->synthetic_pid, h->entry->path, count);
         trace_emit_isolated_write_drop(caller->slot_index,
                                        (uint32_t)caller->synthetic_pid, h->entry->path);
-        static uint8_t cow_merge[LUCAS_COW_MAX_BYTES];
-        uint32_t cur_len = 0;
-        if (lucas_cow_has(caller->cow_session, h->entry->path)) {
-            int got = lucas_cow_read(caller->cow_session, h->entry->path,
-                                     cow_merge, sizeof(cow_merge));
-            if (got > 0) cur_len = (uint32_t)got;
-        } else {
-            /* COPY-UP · la primera escritura de la sesion parte de la BASE entera (la rendida al abrir si
-             * la entrada es dinamica): `echo x >> /root/.profile` dejaba un .profile de UNA linea (medido). */
-            const char *base = h->dyn_len ? h->dyn : h->entry->content;
-            size_t bl = h->dyn_len ? h->dyn_len : (base ? strlen(base) : 0);
-            if (bl > sizeof(cow_merge)) bl = sizeof(cow_merge);
-            if (bl) memcpy(cow_merge, base, bl);
-            cur_len = (uint32_t)bl;
-        }
-        uint64_t off = (cursor > 0) ? (uint64_t)cursor : 0;
-        uint64_t end = off + (uint64_t)count;
-        if (end > (uint64_t)LUCAS_COW_MAX_BYTES) return -28; /* -ENOSPC */
-        if (off > cur_len) memset(cow_merge + cur_len, 0, (size_t)(off - cur_len));
-        memcpy(cow_merge + off, buf, count);
-        uint32_t new_len = (uint32_t)end;
-        if (new_len < cur_len) new_len = cur_len;  /* partial overwrite keeps tail (F3 fixes shrink) */
-        int wrc = lucas_cow_write(caller->cow_session, h->entry->path,
-                                  cow_merge, new_len);
-        if (wrc != 0) return (int64_t)wrc;
+        const uint8_t *base;
+        const uint64_t blen = static_base_of(h, &base);
+        int wrc = lucas_cow_splice(caller->cow_session, cow_key_of(h), base, blen,
+                                   (cursor > 0) ? (uint64_t)cursor : 0,
+                                   (const uint8_t *)buf,
+                                   count > UINT32_MAX ? UINT32_MAX : (uint32_t)count);
+        if (wrc < 0) return (int64_t)wrc;
         return (int64_t)count;
     }
     return -1;  /* read-only · the static surface is immutable for non-session callers */
@@ -4092,9 +4120,13 @@ static int op_truncate(void *backend, void *handle, int64_t newlen) {
      * overlay entry (keyed by the full path h->entry->path — the SAME key op_read's
      * read-merge and op_write_stub use).  The base static table is NEVER mutated. */
     lucas_state_t *caller = lucas_get_current_caller();
-    if (caller && caller->cow_session != 0)
-        return lucas_cow_truncate(caller->cow_session, h->entry->path,
-                                  newlen > 0 ? (uint32_t)newlen : 0);
+    if (caller && caller->cow_session != 0) {
+        const uint8_t *base;
+        const uint64_t blen = static_base_of(h, &base);
+        if (newlen < 0) return -22;  /* -EINVAL */
+        return lucas_cow_truncate(caller->cow_session, cow_key_of(h), base, blen,
+                                  (uint64_t)newlen);
+    }
     return 0;  /* no session overlay → success-silently (matches ftruncate contract) */
 }
 

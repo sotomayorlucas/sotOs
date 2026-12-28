@@ -1,0 +1,168 @@
+# 0013 · Todo es testimonio: qué puede responder sotOs después de haber mentido
+
+**Status:** propuesto (2026-12-28). Firmada la decisión 2, y hecha; las otras cinco están sin firmar. Lo que
+hay en el árbol está en «Qué queda hecho».
+**Date:** 2026-12-28
+**Deciders:** propietario de sotOs.
+**Redacta:** Claude, a partir de dos notas que Lucas pegó en la conversación: «Todo es testimonio» y su
+revisión. Donde el código dice otra cosa que las notas, este documento sigue al código y lo dice.
+
+## Contexto
+
+La verdad es coherente sola. Un núcleo que miente pierde esa coherencia y la tiene que administrar.
+Cada respuesta es un testimonio: compromete a las siguientes.
+
+## Las cuatro leyes
+
+1. **Coherencia.** Todo lo que se le respondió a un proceso, junto, lo puede explicar una sola máquina
+   honesta.
+2. **Contención.** Nada nacido en una mentira modifica el Estado de Verdad.
+3. **Cierre.** Se bifurca a la vez a todos los que pueden comparar notas. Si alguno queda afuera, no se
+   miente.
+4. **Rendición de cuentas.** Toda mentira queda registrada antes de decirla, donde quien miente no la
+   pueda reescribir.
+
+`Deny` no desaparece: es la salida obligada cuando no queda una mentira coherente. En este documento
+«denegar» incluye `ENOSPC`, `EPERM` y `EXDEV`, no solo `EACCES`.
+
+**Una precisión sobre la ley 1.** Sin ella la ley no prohíbe nada: leer A y después B siempre lo explica
+«otro proceso que escribió B». La máquina honesta de la ley es una **sin más actores que los que el
+proceso puede ver**. Por eso `/proc`, `/sys`, `/dev` y `/run` quedan fuera: ahí cambiar es lo honesto.
+
+## La ley 1 no necesita buscar un mundo falso
+
+El estado real al bifurcar ya explica todo el pasado. La contradicción entra al sustituir un objeto cuyas
+proyecciones ya se mostraron. Entonces alcanza con guardar, por (grupo, objeto), qué quedó fijo, y
+comprobar un señuelo concreto contra eso:
+
+| Proyección | Qué la fija | Qué exige del señuelo |
+| --- | --- | --- |
+| tamaño, como intervalo | `stat` lo cierra; leer sube el mínimo; un fin de archivo baja el máximo | largo dentro del intervalo |
+| contenido, por tramos con resumen | lo que leyó y lo que se le aceptó escribir | los mismos bytes en esos tramos |
+| opaco | un mapeo; más tramos de los que entran; un tramo partido por una escritura propia | nada lo cumple: congelado |
+
+La regla que lo hace seguro: **lo que no se puede comprobar cuenta como sabido**. Un índice lleno marca al
+grupo como perdido y desde ahí todo le queda congelado. El anillo del Sentinel hace lo contrario (pierde lo
+viejo y sigue), y por eso no sirve para decidir.
+
+## Qué se midió
+
+Todo en una máquina (Core Ultra 7 155H, KVM), sobre `f26e61e9` y sobre el árbol con este cambio.
+
+**El índice contra un oráculo de fuerza bruta** (`just test-testimony-unit`): archivos de hasta 4 bytes
+sobre dos símbolos, todas las historias de 4 operaciones.
+
+| | Resultado |
+| --- | --- |
+| señuelos que el índice deja pasar y ninguna máquina honesta explica | **0**, en 2 750 971 estados |
+| señuelos explicables que congela de más | 1 606 832 de 3 725 108 (43 %): lo que cuesta no buscar un mundo |
+| contradicciones de una máquina honesta | 0 |
+| régimen de Tier 1: contradicciones que ve | 334 161 de 431 096 (78 %), sin ninguna acusación falsa |
+
+Son cuentas de un universo de juguete, no probabilidades. Lo que vale es dónde aparece el cero.
+
+**La sesión SSH, que las notas daban por casi resuelta, no lo estaba.** `just gate-coherence` corre doce
+comprobaciones de la sesión. La imagen de `f26e61e9` falla diez:
+
+| La sesión hace | Contestaba |
+| --- | --- |
+| `echo una-linea-larga > f; echo hi > f; cat f` | `hi` y la cola de lo anterior |
+| `echo aa >> f; echo bb >> f` sobre un archivo sembrado | se perdía `aa` |
+| `cat f` y `stat f` después de escribirlo | dos tamaños distintos |
+| `: > f` | éxito, y el archivo entero |
+| `rm f; ls` sobre un archivo sembrado en `/tmp` | éxito, y seguía en la lista |
+
+**La caja sin sesión** (`tier-reread`, el experimento 2 en su forma mínima): un programa sin privilegios
+escribe, relee y compara. En Linux: 35 escrituras aceptadas, 0 desmentidas. En sotOs, **antes de la decisión
+2**: 20 en Tier 0, sin ninguna; 10 en Tier 1 y 5 en Tier 2, **desmentidas las 15**. El índice, desde afuera,
+veía las mismas 15. **Con la decisión 2: 35 aceptadas, 0 desmentidas**, contadas de los dos lados.
+
+El programa se amplió para que ese cero diga algo. Son dos procesos: uno cae y el otro, que sigue en Tier 0,
+relee lo que el primero dice haber escrito. Prueba también `sendfile`, `copy_file_range`, `ftruncate`, un
+mapeo compartido, un pipe, mover, borrar, y escribir hasta que se lo nieguen. Con la vista puesta solo en
+quien cae (`MUT_VIEW_ALONE`), el padre desmiente al hijo tres veces y el gate falla.
+
+**Lo que una sesión hacía con un nombre de la base lo veían todos.** Dos sesiones seguidas sobre la imagen de
+`f26e61e9`: la primera hace `ln` y `mv` de archivos sembrados en `/tmp`, y la segunda encuentra el enlace y el
+nombre nuevo. Es la ley 2, y no estaba en ninguna de las dos notas.
+
+## Qué queda hecho con este documento
+
+- El índice, `src/lucas/testimony.c`: puro, 152 bytes por objeto, 256 objetos.
+- Su conexión, `src/lucas/testimony_tap.c`, en **modo observación**: compara y cuenta, no cambia
+  respuestas. `sentinel` muestra las cuentas.
+- La sesión cumple la ley 1 para escribir, truncar, medir, borrar y volver a crear archivos.
+- **La decisión 2** (`src/lucas/file_view.c`): al caer una caja sin sesión, todo su árbol de procesos pasa en
+  ese momento a una vista propia de los archivos. Lo que escribe, trunca, crea o borra queda ahí y lo relee;
+  la verdad no cambia. La vista se libera con el último proceso. Una caja con vista no la pierde si el tier
+  baja: lo ya contestado sigue contestado.
+- Una vista sin sesión puede cambiar 8 archivos de la base, contando todas las que haya, y 64 KiB en cada
+  uno; después, `ENOSPC`. Los otros 8 lugares quedan para las sesiones SSH.
+- `rename` y `link` de una caja sin sesión en Tier 2 contestan `EACCES`, como ya hacían crear, borrar y
+  `mkdir`. Contestaban éxito sin hacer nada.
+- Ley 2: `ftruncate`, `O_TRUNC`, `copy_file_range`, la vuelta a disco de un mapeo compartido, y mover o
+  borrar en Tier 1 llegaban a la verdad. Ahora van a la vista.
+- Ley 2, también para la sesión SSH: mover o enlazar un archivo de la base lo copia en su vista, como hace
+  overlayfs, en vez de tocar el grafo compartido.
+- Un número de inodo reusado ya no hereda el dueño, el borrado ni el overlay del archivo anterior.
+
+## Dónde el código se aparta de las notas
+
+1. **Promover una caja sin sesión no le cambia las lecturas.** `lucas_set_tier` cambia el funtor de esa
+   caja; la tabla de señuelos la elige `vfs_set_tier`, que es global. Lo que la delata son las escrituras
+   aceptadas y no guardadas. La fila «canary y descarte» del modelo describe algo que hoy no pasa.
+2. **`sotHyper` no puede atestiguar por sotOs.** sotHyper corre invitados; las cajas de sotOs son procesos
+   sobre sotKernel y nada en `src/` pide una VM. La separación que la revisión busca ya existe en otro
+   lado: `procd` es un proceso aparte, y el cambio de tier le llega por un endpoint con su insignia.
+3. **La ley 4 hoy se cumple al revés.** `lucas_set_tier` cambia el funtor, después emite el evento y al
+   final avisa a `procd`, y si el aviso falla sigue igual.
+
+## Decisiones
+
+| # | Decisión | Opciones | Propuesta | Firmado |
+| --- | --- | --- | --- | --- |
+| 1 | Las cuatro leyes, con la precisión de la ley 1, son invariantes de sotOs | sí · no | sí | |
+| 2 | Escritura de una caja **sin sesión** en Tier 1 y 2 | seguir como hoy · overlay por grupo · denegar con `ENOSPC` | overlay por grupo mientras haya lugar, y `ENOSPC` después. Reemplaza el «éxito en silencio» que `functor.c` defendía: la medida dice que era lo que la delataba | Lucas, 2026-12-28 |
+| 3 | Cuándo el índice pasa de observar a decidir | ahora · después del experimento 1 | después. Sin un detector que salte a tiempo no hay sustitución que autorizar | |
+| 4 | Quién registra una mentira | orch · `procd`, y sin su acuse no cambia el tier | `procd` | |
+| 5 | Qué se saca de la máquina y cuándo | cada mentira, en el camino crítico · solo los cambios de régimen, y el detalle después con resúmenes encadenados | solo los cambios de régimen | |
+| 6 | La frase «the program cannot tell which tier it is in» de `docs/PITCH.md` | dejarla · acotarla a sesiones | acotarla: para una caja sin sesión es falsa, y está medido | |
+
+Sobre la 4: que `procd` registre primero impide **callar un cambio de tier** desde el código de hoy. No
+impide que un orch comprometido sirva algo falso sin cambiar de tier. Lo que se puede prometer es que las
+mentiras anteriores al compromiso no se borran.
+
+## Experimentos
+
+| # | Pregunta | Estado |
+| --- | --- | --- |
+| 1 | ¿se detecta antes de que se lea todo? | sin correr. Mata la bifurcación en vuelo, no las leyes: una sesión que nace en Tier 2 las necesita igual |
+| 2 | ¿la contradicción aparece en la práctica? | el instrumento está; su caso mínimo daba 15 de 15 y con la decisión 2 da 0. **Falta lo que contesta la pregunta: software malicioso real**, y cuántas veces relee |
+| 3 | ¿hace falta un núcleo propio? | sin correr. La ventaja a probar no es el overlay: es que la superficie sea chica para calcular el cierre |
+| 4 | ¿cuánto delata el reloj? | sin correr. Se parte en remoto y local, con umbrales distintos |
+| 5 | ¿el testigo aguanta? | sin correr. Depende de la decisión 4 y de claves por nodo en nanOs |
+
+Los umbrales se escriben antes de mirar los datos. Este documento no fija ninguno.
+
+## Límites
+
+- **El grupo de cierre es una aproximación:** la sesión, o el árbol de procesos. Dos árboles que hablan por
+  la red, un socket o un archivo son dos grupos para el índice y uno para el atacante.
+- **Un socket local en Tier 1 todavía miente.** Lo que se escribe a un socket se da por enviado y no sale. Si
+  la otra punta es del mismo árbol, no llega y se nota. Con un pipe ya no pasa.
+- **La verdad todavía se toca por tres vías:** `chmod` (medido: también desde una sesión SSH), `symlink` y
+  `/dev/shm`. Están en S-014 y S-017.
+- Un enlace duro a un archivo de la base es una copia: `ls -i` y el conteo de enlaces lo muestran. Quien
+  tiene un archivo de la base abierto y lo mueve sigue escribiendo en el de antes, como en overlayfs. Mover
+  un directorio de la base da `EXDEV`, y `mv` lo copia.
+- `ENOSPC` llega con espacio libre en `df`: el índice no sigue el espacio.
+- El índice sigue tamaño y contenido. No sigue nombres (que un `rm` aceptado se note), fechas, inodos,
+  permisos, listados ni espacio libre.
+- Un archivo mapeado con escritura compartida deja de compararse. Si lo lee otro grupo, su relectura puede
+  contarse como contradicción.
+- Un programa que toca más de 256 archivos pierde su grupo: seguro para decidir, inútil para medir.
+- No se probó con vim: la imagen construida acá no lo trae (`tui-gate.sh` falla igual en la base).
+- Seguir cada lectura cuesta un SHA-256 del bloque, igual en todos los tiers. No se midió.
+- La objeción de Neagoe y Bishop (2006) sigue en pie contra bots de barrido. La ley 1 se defiende para
+  quien verifica: una persona interactiva o un agente automático.
+- Los trabajos externos citados en las notas no se leyeron para escribir esto.

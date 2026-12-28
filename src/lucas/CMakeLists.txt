@@ -371,6 +371,9 @@ add_library(sotOs-lucas STATIC
     clock.c
     vvar_fill.c
     cow_overlay.c
+    testimony.c
+    testimony_tap.c
+    file_view.c
     sotfs_session.c
     persona_session.c
     persona_kernel.c

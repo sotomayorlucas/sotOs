@@ -26,6 +26,7 @@
 #include <lucas/park.h>
 #include "handlers.h"
 #include "state.h"
+#include "lucas/testimony_tap.h"
 #include <lucas/linux_abi.h>
 #include <lucas/tty_termios.h>   /* tty por terminal · disciplina de linea */
 #include <lucas/procd_view.h>    /* pgid de cada caja · ^C al grupo en primer plano */
@@ -472,6 +473,35 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
     return (int64_t)total_written;
 }
 
+/* ── TIER 1 SIN SESION · que pasa con lo que escribe ─────────────────────────
+ *
+ * tier1_swallows: el destino queda FUERA de la caja, y se le dice que si sin que salga.
+ * tier1_contains: es un archivo, y los bytes fueron a la vista de su grupo.
+ *
+ * El socket local entre dos procesos del mismo grupo tambien se traga, y ahi si se nota
+ * (ADR 0013, «Limites»): el nucleo no sabe todavia si la otra punta es del grupo. */
+static int tier1_sessionless(const lucas_state_t *st)
+{
+    return st->functor && st->functor->writes_silenced && st->cow_session == 0;
+}
+
+static int tier1_swallows(const lucas_state_t *st, const lucas_fd_t *e)
+{
+    return tier1_sessionless(st) && (e->kind == LUCAS_FD_SOCKET || e->kind == LUCAS_FD_FB);
+}
+
+static int tier1_contains(const lucas_state_t *st, const lucas_fd_t *e)
+{
+    return tier1_sessionless(st) && e->kind == LUCAS_FD_VFS;
+}
+
+static void tier1_note(lucas_state_t *st, uint64_t fd, uint64_t bytes)
+{
+    st->silenced_write_count++;
+    printf("[silenced] pid=%d write(fd=%lu, file-backed, %lu bytes) · en la vista del grupo, la base intacta (#%d)\n",
+           st->synthetic_pid, (unsigned long)fd, (unsigned long)bytes, st->silenced_write_count);
+}
+
 /* sendfile(2) · L-sendfile · real file→fd copy (replaces the importlib stub).
  *
  * busybox `cat FILE` (and other coreutils) copy a regular file to stdout with
@@ -560,6 +590,7 @@ int64_t lucas_sys_copy_file_range(lucas_state_t *st,
         if (w < r) break;                          /* escritura corta · se corta aca */
     }
     lucas_set_current_caller(NULL);
+    if (total > 0) lucas_testify_changed(eout->fd_path);
 
     /* EL DESPLAZAMIENTO SE DEVUELVE DONDE VINO · con puntero se escribe ahi y
      * el cursor NO se mueve; sin puntero, se mueve el cursor.  Hacer las dos
@@ -610,9 +641,9 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
                (unsigned int)st->cap_revoke_count);
         return -(int64_t)LUCAS_EACCES_VAL;
     }
-    if (st->functor && st->functor->writes_silenced && fd_out >= 3) {
+    if (tier1_swallows(st, eout)) {
         st->silenced_write_count++;
-        printf("[silenced] pid=%d sendfile(fd_out=%lu, file-backed, %lu bytes) · SILENT (rollback #%d)\n",
+        printf("[silenced] pid=%d sendfile(fd_out=%lu, %lu bytes) · SILENT, no sale de la caja (#%d)\n",
                st->synthetic_pid, (unsigned long)fd_out, (unsigned long)count,
                st->silenced_write_count);
         return (int64_t)count;   /* claim full success, write nothing */
@@ -681,7 +712,9 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
         } else {
             *lucas_fd_cursor(st, ein) = cursor;
         }
-        anomaly_on_write(st, fd_out, (uint64_t)total);
+        if (tier1_contains(st, eout)) tier1_note(st, fd_out, (uint64_t)total);
+        else                          anomaly_on_write(st, fd_out, (uint64_t)total);
+        if (out_is_vfs) lucas_testify_changed(eout->fd_path);
         {   /* inotify · lo que sendfile leyo y escribio, como lo verian read/write */
             extern int  lucas_inotify_any(void);
             extern void lucas_inotify_accessed(const char *);
@@ -804,36 +837,15 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
         return -(int64_t)LUCAS_EACCES_VAL;
     }
 
-    /* L6 Tier 1 Silenced Mode: claim success without writing for file-backed
-     * fds (fd >= 3).  The binary thinks its data went out; the operator
-     * console (serial) sees nothing.  Spec §4 asymmetry property: tier
-     * is invisible from inside the sotBox.
+    /* L6 · Tier 1.  Un archivo se escribe en la vista del grupo (lucas/file_view.h) y un pipe
+     * se escribe: los dos quedan entre quienes ya cayeron, y los dos se pueden releer.  Lo que
+     * se sigue tragando es lo que SALE de la caja, un socket o la pantalla.
      *
-     * G-STDOUT · stdin (fd=0), stdout (fd=1), and stderr (fd=2) MUST
-     * pass through to the real write_serial path.  Silencing those would
-     * also hide the demo malware's print() output after Tier-1 promote,
-     * which destroys the operator-visible asymmetric-truth narrative
-     * (the operator needs to see the malware's "[+] SUCCESS" lines while
-     * its file writes get dropped).  fd 0/1/2 are kernel-reserved
-     * stdio in our ABI · sotBoxes never see real file content on those
-     * fds, so passing them through cannot leak silenced-mode state.
-     *
-     * NOTE: silenced silenced writes still do NOT increment write_count;
-     * the sotBox is already at tier 1 (anomaly Rule 1 only promotes
-     * tier 0 → 1).  Stdio writes that pass through DO go through the
-     * normal anomaly_on_write hook below, which is fine because that
-     * hook is a no-op for already-tier-1 sotboxes. */
-    if (st->functor && st->functor->writes_silenced && fd >= 3 &&
-        st->cow_session == 0) {
-        /* DETECTION-TELL FIX · only silence NON-session captured malware
-         * (cow_session == 0).  An INTERACTIVE attacker (cow_session != 0)
-         * promoted to Tier-1 must NOT get silent-dropped writes: `echo X > f;
-         * cat f` returning stale content while write() reported success is a
-         * trivial sandbox/monitor tell.  The interactive session's writes fall
-         * through to the per-session COW upper (like Tier-2), so write/read stays
-         * coherent and the activity is still contained + captured. */
+     * stdin/stdout/stderr pasan siempre: el operador tiene que ver lo que imprime el malware
+     * despues de caer. */
+    if (fd >= 3 && tier1_swallows(st, &st->fds[fd])) {
         st->silenced_write_count++;
-        printf("[silenced] pid=%d write(fd=%lu, file-backed, %lu bytes) · SILENT (rollback #%d)\n",
+        printf("[silenced] pid=%d write(fd=%lu, %lu bytes) · SILENT, no sale de la caja (#%d)\n",
                st->synthetic_pid, (unsigned long)fd, (unsigned long)count,
                st->silenced_write_count);
         return (int64_t)count;   /* claim full success */
@@ -907,6 +919,7 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                                                      e->handle, wbounce, want,
                                                      *lucas_fd_cursor(st, e));
                     if (w < 0) { ret = (total > 0) ? (int64_t)total : w; break; }
+                    if (w > 0) lucas_testify_write(st, e->fd_path, *lucas_fd_cursor(st, e), wbounce, (size_t)w);
                     *lucas_fd_cursor(st, e) += w;
                     total     += (size_t)w;
                     ret        = (int64_t)total;
@@ -971,11 +984,11 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
             return -(int64_t)LX_EBADF;
     }
 
-    /* A3 anomaly: count successful writes and evaluate Rule 1.
-     * Called AFTER the tier-1 silenced short-circuit above, so silenced
-     * silenced writes never increment write_count. */
+    /* A3 anomaly: count successful writes and evaluate Rule 1.  Una escritura contenida en
+     * Tier 1 no cuenta: la caja ya cayo, y lo que se anota es que se contuvo. */
     if (ret > 0) {
-        anomaly_on_write(st, fd, (uint64_t)ret);
+        if (tier1_contains(st, e)) tier1_note(st, fd, (uint64_t)ret);
+        else                       anomaly_on_write(st, fd, (uint64_t)ret);
     }
     return ret;
 }
@@ -1672,12 +1685,16 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                                                        *lucas_fd_cursor(st, e));
                     lucas_set_current_caller(NULL);
                     if (got < 0) { rc = (total > 0) ? (int64_t)total : got; goto out; }
-                    if (got == 0) break;                       /* EOF */
+                    if (got == 0) {                            /* EOF */
+                        lucas_testify_read(st, e->fd_path, *lucas_fd_cursor(st, e), bounce, 0, want);
+                        break;
+                    }
                     if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr + total,
                                              bounce, (size_t)got) != 0) {
                         rc = -(int64_t)LX_EFAULT;
                         goto out;
                     }
+                    lucas_testify_read(st, e->fd_path, *lucas_fd_cursor(st, e), bounce, (size_t)got, want);
                     *lucas_fd_cursor(st, e) += got;
                     total     += (size_t)got;
                     if ((size_t)got < want) break;             /* short read · EOF */
@@ -2984,6 +3001,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
      * fd (when it's a directory) can resolve relative names against it. */
     strncpy(st->fds[fd].fd_path, path, sizeof(st->fds[fd].fd_path) - 1);
     st->fds[fd].fd_path[sizeof(st->fds[fd].fd_path) - 1] = '\0';
+    if (flags & 0x200 /*O_TRUNC*/) lucas_testify_truncate(st, path, 0);
     LUCAS_FS_TRACE("open path=%s flags=0x%lx -> fd=%d", path,
                    (unsigned long)flags, fd);
     { extern void lucas_inotify_opened(const char *, int, int);
@@ -3701,6 +3719,7 @@ int64_t lucas_sys_statx(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
             int rc = lucas_vfs_read_stat(st, path, suffix, m, &sb);
             if (rc < 0) return (int64_t)rc;
             { uint64_t mu = merged_usr_ino(path); if (mu) { sb.st_ino = mu; sb.st_dev = 0x4D55; } }
+            lucas_testify_stat(st, path, sb.st_mode, (uint64_t)sb.st_size);
         }
     }
 
@@ -3854,6 +3873,8 @@ out:
     LUCAS_FS_TRACE("fstat fd=%lu -> rc=%ld size=%ld",
                    (unsigned long)fd, (long)rc, (long)sb.st_size);
     if (rc == 0) *out = sb;
+    if (rc == 0 && e->kind == LUCAS_FD_VFS)
+        lucas_testify_stat(st, e->fd_path, sb.st_mode, (uint64_t)sb.st_size);
     return rc;
 }
 
@@ -4102,6 +4123,7 @@ static int64_t lucas_stat_path_ex(lucas_state_t *st, const char *path_in,
     int rc = lucas_vfs_read_stat(st, path, suffix, m, &sb);
     if (rc < 0) return (int64_t)rc;
     { uint64_t mu = merged_usr_ino(path); if (mu) { sb.st_ino = mu; sb.st_dev = 0x4D55; } }
+    lucas_testify_stat(st, path, sb.st_mode, (uint64_t)sb.st_size);
     return lucas_copy_to_client(st, out_statbuf, &sb, sizeof(sb))
             ? -(int64_t)LX_EFAULT : 0;
 }
@@ -4985,6 +5007,7 @@ int64_t lucas_sys_unlink(lucas_state_t *st, uint64_t path_vaddr,
     int rc = m->ops->unlink(m->backend_state, suffix);
     lucas_set_current_caller(NULL);
     if (rc != 0) return (int64_t)rc;
+    lucas_testify_changed(path);
     { extern void lucas_inotify_deleted(const char *, int); lucas_inotify_deleted(path, 0); }
     /* Spec B · unlink suspicion.  Forward EV_UNLINK with bit0 set when
      * the deleted path is credential/canary (weighs higher · mass-delete
@@ -5133,6 +5156,7 @@ int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vadd
     int rc = m->ops->unlink(m->backend_state, suffix);
     lucas_set_current_caller(NULL);
     if (rc != 0) return (int64_t)rc;
+    lucas_testify_changed(path);
     { extern void lucas_inotify_deleted(const char *, int); lucas_inotify_deleted(path, 0); }
     /* Spec B · unlink suspicion.  Forward EV_UNLINK with bit0 set when
      * the deleted path is credential/canary (weighs higher · mass-delete

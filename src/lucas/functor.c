@@ -1,3 +1,4 @@
+#include <lucas/file_view.h>
 #include <lucas/functor.h>
 #include "state.h"
 #include <stdio.h>
@@ -57,6 +58,7 @@ void lucas_set_tier(struct lucas_state *st, int tier) {
         return;   /* never promote a trusted sotbox */
     }
     const lucas_functor_t *prev = st->functor;
+    if (tier == 1 || tier == 2) lucas_file_view_split(st);   /* antes de la primera respuesta falsa */
     st->tier    = tier;
     st->functor = lucas_functor_for_tier(tier);
     if (prev != st->functor) {
@@ -85,18 +87,11 @@ void lucas_set_tier(struct lucas_state *st, int tier) {
         (void)orch_procd_set_tier(st->procd_slot, (uint32_t)tier);
     }
 
-    /* TIER1-REVOKE-GATES · do NOT auto-lock already-open writable fds on
-     * Tier-1 promotion.  STAR's deception principle requires that the
-     * sotBox can't tell its writes are being silenced — silent-success
-     * (handlers_fs.c:165-171) preserves the illusion, while -EACCES on
-     * a locked fd surfaces the policy change.  Hardening only ADDS deny
-     * gates for NEW capability acquisitions (open(O_WRONLY) / socket() /
-     * connect()), where -EACCES is semantically correct (the cap was
-     * never obtained, not silently nulled).
+    /* TIER1-REVOKE-GATES · un descriptor que ya estaba abierto para escribir sigue sirviendo, y
+     * lo que escribe queda en la vista del grupo.  Aca se defendia lo contrario: exito y nada
+     * guardado, para no delatar el cambio con un -EACCES.  Medido, era lo que lo delataba (15
+     * escrituras aceptadas, las 15 desmentidas por la relectura · ADR 0013, decision 2).  Las
+     * puertas de Tier 1 siguen negando solo lo NUEVO: open para escribir, socket, connect.
      *
-     * The `writes_denied` field remains usable by future operator-driven
-     * "explicit lock" code paths (e.g., an `xtighten <pid>` command that
-     * intentionally surfaces -EACCES to test sotBox response).  Today
-     * it's only set by Tier-1 promotion if we ever flip the policy
-     * back; left as 0 across all entries by default. */
+     * `writes_denied` queda para una orden del operador que quiera mostrar la negativa. */
 }

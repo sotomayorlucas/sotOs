@@ -3,7 +3,7 @@
  *
  * Categorical framing of Tier 0/1/2: F: Graph → Graph with
  *   F_0 = identity (transparent pass-through)
- *   F_1 = silenced (mutations folded to identity; reads unchanged)
+ *   F_1 = silenced (file writes land in the group's own view, lucas/file_view.h; the truth is unchanged)
  *   F_2 = mirror (shadow graph; mutations isolated)
  *
  * Phase 1: typed object + 3 instances + setter.  Read sites still
@@ -34,7 +34,7 @@ typedef enum {
 typedef struct lucas_functor {
     const char           *name;        /* "F_0" / "F_1" / "F_2" */
     lucas_functor_tier_t  tier;        /* matches the legacy int */
-    bool                  writes_silenced;    /* true for F_1 · silences write mutations */
+    bool                  writes_silenced;    /* true for F_1 · its writes never reach the truth */
     bool                  is_isolated;   /* true for F_2 · diverts reads to canary + isolates writes */
     bool                  is_egress;   /* N1 · true for F_0e · this sandbox reaches the REAL wire */
     /* Future · per-op natural transformations.  Phase 1 keeps these

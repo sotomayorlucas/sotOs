@@ -4387,6 +4387,10 @@ void orch_ssh_shell_on_exit(lucas_state_t *st)
      * pristine base, not a prior attacker's writes. */
     extern void lucas_cow_reap(uint32_t session);
     lucas_cow_reap(conn_id);
+    /* …y lo que se le contesto: sin nadie que lo haya oido no obliga, y el numero se
+     * reusa (testimony.h). */
+    extern void testimony_forget(uint32_t who);
+    testimony_forget(conn_id);
     /* apk-fs Phase 1 · the sotfs-backed per-session upper is session-lifetime
      * too: free this session's installed files (graph + disk blocks) so the
      * base stays pristine for the operator and the next attacker. No-op until

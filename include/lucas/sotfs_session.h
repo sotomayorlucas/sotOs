@@ -20,6 +20,17 @@ uint32_t lucas_sotfs_session_owner(int inode_id);
  * only.  Returns 1 (visible) / 0 (hidden). */
 int      lucas_sotfs_session_visible(int inode_id, uint32_t caller_session);
 
+/* BORRAR UN ARCHIVO DE LA BASE · la base no se toca, y para la sesion deja de existir.
+ * `rm` devolvia exito y el archivo seguia en el `ls` siguiente.  hide devuelve 0 o -28
+ * con la tabla llena: el que llama deniega, no acepta y olvida.  unhide lo trae de
+ * vuelta (la sesion crea otro con ese nombre) y dice si estaba borrado. */
+#define LUCAS_SOTFS_SESS_HIDDEN 128
+int      lucas_sotfs_session_hide  (int inode_id, uint32_t session);
+int      lucas_sotfs_session_unhide(int inode_id, uint32_t session);
+/* El grafo REUSA los numeros de inodo.  Uno recien creado no es de nadie ni esta borrado
+ * para nadie, haya sido lo que haya sido su numero antes. */
+void     lucas_sotfs_session_fresh (int inode_id);
+
 /* Capacity accounting (per session). charge returns 0 / -28 (ENOSPC) when the
  * add would exceed the 32 MiB cap or the session table is full. */
 int      lucas_sotfs_session_charge  (uint32_t session, uint32_t bytes);

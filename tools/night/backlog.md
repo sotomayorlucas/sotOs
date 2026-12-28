@@ -1653,6 +1653,61 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - falta: es la única parte que escribe en disco. Necesita B1 y B2 medidos en imágenes reales
   y una decisión explícita.
 
+### S-013 · Una caja sin sesión recibe éxito por escrituras que no se guardan
+- área: sotos
+- estado: done
+- riesgo: medio
+- resuelto el 2026-12-28: Lucas firmó la decisión 2 del ADR 0013. Su árbol de procesos pasa a una
+  vista propia (`src/lucas/file_view.c`). Antes, 15 de 15 desmentidas; ahora `just gate-coherence reread`
+  exige 0 y da 0, y falla con `MUT_VIEW_ALONE`.
+
+### S-014 · Vías que llegan a la verdad desde Tier 1 y Tier 2
+- área: sotos
+- estado: proposed
+- riesgo: medio
+- cerrado el 2026-12-28 con la decisión 2, y probado por `tier-reread`: `ftruncate`, `copy_file_range`, la
+  vuelta a disco de un mapeo compartido, `rename` y `unlink` en Tier 1.
+- evidencia de lo que queda: leído, sin ejecutar. `symlink` en `/tmp` de una caja sin sesión anota en la tabla
+  del operador (clave 0), y `/dev/shm` es un solo grupo de objetos para todas las cajas. En Tier 1 un `write` a
+  un socket local se da por hecho aunque la otra punta sea del mismo árbol.
+- objetivo: llevar los enlaces simbólicos a la vista, separar `/dev/shm` por vista, y dejar pasar el socket
+  local cuando las dos puntas son del mismo grupo.
+
+### S-015 · El WAL de sotFS guarda la ruta cortada a 63 bytes
+- área: sotos
+- estado: proposed
+- riesgo: medio
+- evidencia: leído, sin ejecutar. `sotfs_handle_t.path` mide 64 y `op_write` se la pasa a
+  `sotfs_journal_write`. Una escritura de Tier 0 a una ruta relativa al montaje más larga quedaría anotada
+  con otro nombre, y la reproducción no la encontraría. La clave del overlay tenía el mismo defecto.
+- objetivo: reproducirlo con un arranque, una escritura a una ruta de más de 63 bytes y otro arranque.
+
+### S-016 · Un cambio de tier se registra después de hacerse
+- área: sotos
+- estado: needs-human
+- riesgo: medio
+- evidencia: leído. `lucas_set_tier` cambia el funtor, emite el evento y al final avisa a `procd`, y sigue
+  aunque el aviso falle.
+- falta: la decisión 4 del ADR 0013.
+
+### S-017 · `chmod` de una sesión sobre un archivo de la base lo ven las demás
+- área: sotos
+- estado: proposed
+- riesgo: medio
+- evidencia: medido el 2026-12-28 con dos sesiones SSH seguidas, igual en `f26e61e9` y con el ADR 0013: la
+  primera hace `chmod 600 /tmp/welcome` y la segunda lee `600`. `lucas_sotfs_chmod` no pregunta quién llama.
+- objetivo: guardar el modo por vista, como el contenido, o negarlo; agregarlo a la última parte de
+  `just gate-coherence`.
+
+### S-018 · Con la máquina saturada, el TCP del invitado corta una sesión `exec` que tarda
+- área: sotos
+- estado: proposed
+- riesgo: bajo
+- evidencia: medido el 2026-12-28 con 18 procesos ocupando 22 hilos y tres QEMU: `[tcp-timer] conn=… idle …
+  (no progress) · RST + free` antes de entregar la salida, 4 de 6 corridas con el ADR 0013 y 1 de 3 en
+  `f26e61e9`. El cliente ve «closed by remote host». Sin carga, 0 de 6.
+- objetivo: no contar como abandono el tiempo en que la caja sigue corriendo y no hay nada por enviar.
+
 ## Entorno
 
 ### E-001 · Las comprobaciones TLA+ no corren en esta máquina

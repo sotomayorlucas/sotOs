@@ -45,6 +45,7 @@
       "fork-bomb",
       "antidbg",
       "privop",
+      "tier-reread",
       "wl-shm",
       "wl-capture",
       "egress-probe",

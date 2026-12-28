@@ -10,6 +10,7 @@
 #include <lucas/gm.h>
 #include "handlers.h"
 #include "state.h"
+#include "lucas/testimony_tap.h"
 #include "fmap_invalidate.h"
 #include <lucas/linux_abi.h>
 #include <lucas/mpk.h>
@@ -901,13 +902,18 @@ static int fmap_track(lucas_state_t *st, int inode, int shared_wr,
     return -1;   /* tabla llena · el llamador decide */
 }
 
-/* Devuelve [start,end) al archivo, recortado al tamaño actual. */
-static void fmap_writeback_one(lucas_state_t *st, lucas_file_map_t *r,
-                               uintptr_t start, uintptr_t end)
+/* Devuelve [start,end) al archivo, recortado al tamaño actual.  0, o el primer -errno.
+ *
+ * Se escribe COMO `st`, venga de msync, de munmap o de una salida que no paso por una
+ * llamada: sin nadie a quien preguntar, el backend escribe en la verdad. */
+static int64_t fmap_writeback_one(lucas_state_t *st, lucas_file_map_t *r,
+                                  uintptr_t start, uintptr_t end)
 {
-    if (!r->shared_wr || !r->mount->ops->write) return;
+    if (!r->shared_wr || !r->mount->ops->write) return 0;
+    lucas_state_t *const before = lucas_get_current_caller();
+    lucas_set_current_caller(st);
     const int64_t fsize = fmap_size(r);
-    if (fsize <= 0) return;
+    int64_t rc = 0;
     uintptr_t a = start > r->vstart ? start : r->vstart;
     uintptr_t b = end   < r->vend   ? end   : r->vend;
     static uint8_t page[4096];
@@ -917,24 +923,30 @@ static void fmap_writeback_one(lucas_state_t *st, lucas_file_map_t *r,
         size_t n = 4096;
         if (off + (int64_t)n > fsize) n = (size_t)(fsize - off);
         if (lucas_copy_from_client(st, va, page, 4096) != 0) continue;
-        (void)r->mount->ops->write(r->mount->backend_state, r->handle,
-                                   page, n, off);
+        const int64_t w = r->mount->ops->write(r->mount->backend_state, r->handle,
+                                               page, n, off);
+        if (w < 0 && rc == 0) rc = w;
     }
+    lucas_set_current_caller(before);
+    return rc;
 }
 
 /* msync (drop=0) / munmap y salida (drop=1). */
-void lucas_fmap_writeback(lucas_state_t *st, uintptr_t start, uintptr_t end,
-                          int drop)
+int64_t lucas_fmap_writeback(lucas_state_t *st, uintptr_t start, uintptr_t end,
+                             int drop)
 {
-    if (!st) return;
+    if (!st) return 0;
+    int64_t rc = 0;
     for (int i = 0; i < LUCAS_MAX_FILE_MAPS; ++i) {
         lucas_file_map_t *r = &g_file_maps[i];
         if (!r->in_use || r->owner_pid != (int)st->synthetic_pid) continue;
         if (start >= r->vend || r->vstart >= end) continue;
-        fmap_writeback_one(st, r, start, end);
+        const int64_t w = fmap_writeback_one(st, r, start, end);
+        if (w < 0 && rc == 0) rc = w;
         if (drop && start <= r->vstart && end >= r->vend)
             memset(r, 0, sizeof(*r));
     }
+    return rc;
 }
 
 void lucas_fmap_release_owner(lucas_state_t *st)
@@ -1575,6 +1587,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
             return -(int64_t)LX_ENOMEM;
         }
         fde->lazy_pinned = true;   /* close() must not free the handle */
+        lucas_testify_map(st, fde->fd_path, 0);
         printf("[mmap] lazy ok · pid=%d fd=%d off=%lu len=%lu prot=0x%lx · vaddr=0x%lx pages=%zu (on-demand)\n",
                st->synthetic_pid, fd, (unsigned long)offset, (unsigned long)length,
                (unsigned long)prot, (unsigned long)chosen_vaddr, pages);
@@ -1872,6 +1885,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                    chosen_vaddr + pages * 4096, offset,
                    fde->mount, fde->handle, (int)prot) != 0 && register_shared)
         return -(int64_t)LX_ENOMEM;
+    lucas_testify_map(st, fde->fd_path, register_shared);
     return (int64_t)chosen_vaddr;
 
 seed_fail:
@@ -2625,8 +2639,7 @@ int64_t lucas_sys_msync(lucas_state_t *st, uint64_t addr, uint64_t length,
     if ((flags & 0x1) && (flags & 0x4)) return -(int64_t)LX_EINVAL;  /* ASYNC|SYNC */
     const uintptr_t start = (uintptr_t)addr;
     const uintptr_t end   = (uintptr_t)((addr + length + 0xFFFUL) & ~0xFFFUL);
-    lucas_fmap_writeback(st, start, end, /*drop=*/0);
-    return 0;
+    return lucas_fmap_writeback(st, start, end, /*drop=*/0);   /* -ENOSPC si no entro: no se dice que si */
 }
 
 /* Return the unused mmap tail to the address allocator.  A reservation may
