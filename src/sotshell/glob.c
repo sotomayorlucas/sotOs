@@ -61,8 +61,8 @@ split_dir_pattern(
 static orch_sotfs_ls_reply_t
 sotfs_ls_dir(sot_cap_t orch_ep, const char *path)
 {
-    sot_msg_t _m = {0};
-    uint64_t _len_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _len_info = 0;
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path, ORCH_SOTFS_PATH_MAX - 1);
@@ -74,7 +74,8 @@ sotfs_ls_dir(sot_cap_t orch_ep, const char *path)
 		sot_msg_set(&_m, i, (uint64_t)(src[i]));
 	_m.label = ORCH_OP_SOTFS_LS;
 	_m.len = nwords;
-	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m);
+	_len_info = _m.len;
 
 	orch_sotfs_ls_reply_t reply;
 	memset(&reply, 0, sizeof(reply));

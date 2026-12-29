@@ -16,12 +16,13 @@
 static orch_status_reply_t
 query_status(sot_cap_t orch_ep)
 {
-    sot_msg_t _m = {0};
-    uint64_t _len_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _len_info = 0;
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_QUERY_STATUS;
 	_m.len = 0;
-	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m);
+	_len_info = _m.len;
 	orch_status_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
 	size_t len = _len_info;
@@ -179,8 +180,8 @@ cmd_kill(sot_cap_t orch_ep, int pid)
 static int
 cmd_promote(sot_cap_t orch_ep, int pid, int tier)
 {
-    sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _lbl_info = 0;
 	sot_msg_init(&_m, 0);
 	sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)pid));
 	sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)tier));
@@ -235,8 +236,8 @@ cmd_python(sot_cap_t orch_ep, const char *code, uint64_t pledge_mask)
 static int
 cmd_inject_script(sot_cap_t orch_ep, const char *path)
 {
-    sot_msg_t _m = {0};
-    uint64_t _len_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _len_info = 0;
 	if (!path || !*path) {
 		printf("usage: inject-script <sotfs-path>\n");
 		return -1;
@@ -261,7 +262,8 @@ cmd_inject_script(sot_cap_t orch_ep, const char *path)
 		sot_msg_set(&_m, i, (uint64_t)(src[i]));
 	_m.label = ORCH_OP_SOTFS_CAT;
 	_m.len = nwords;
-	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m);
+	_len_info = _m.len;
 
 	static orch_sotfs_cat_reply_t
 	    reply; /* Static storage avoids a large per-call stack frame. */
@@ -582,8 +584,8 @@ shell_resolve_pledge(const char *arg, int *ok)
 int
 sotshell_process_canary_shell(sot_cap_t orch_ep)
 {
-    sot_msg_t _m = {0};
-    uint64_t _lbl_r = 0;
+	sot_msg_t _m = {0};
+	uint64_t _lbl_r = 0;
 	printf(
 	    "[sotshell] bbsh · launching interactive busybox sh -i (Tier-2 canary) · type 'exit' to return · F12 = operator console\n");
 	sot_msg_init(&_m, 0);
@@ -605,8 +607,8 @@ sotshell_process_canary_shell(sot_cap_t orch_ep)
 static int
 cmd_shell(sot_cap_t orch_ep, int trusted)
 {
-    sot_msg_t _m = {0};
-    uint64_t _lbl_r = 0;
+	sot_msg_t _m = {0};
+	uint64_t _lbl_r = 0;
 	if (!trusted)
 		return sotshell_process_canary_shell(orch_ep);
 	printf(
@@ -631,13 +633,14 @@ cmd_shell(sot_cap_t orch_ep, int trusted)
 static int
 cmd_bbsh_auto(sot_cap_t orch_ep)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf(
 	    "[sotshell] bbsh-auto · if a keyboard is present, dropping into busybox sh -i (else continue)\n");
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_BBSH_AUTO;
 	_m.len = 0;
-	sot_msg_call(orch_ep, &_m); /* blocks until busybox exits (interactive) or returns at once (headless) */
+	sot_msg_call(orch_ep,
+	    &_m); /* blocks until busybox exits (interactive) or returns at once (headless) */
 	return 0;
 }
 

@@ -54,7 +54,7 @@ install_run(orch_demo_context_t *demo,
 void
 orch_handle_install(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[install] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;

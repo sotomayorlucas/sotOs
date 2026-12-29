@@ -11,7 +11,7 @@
 void
 orch_handle_wine(orch_demo_context_t *demo, int baked, int pe_mode)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[wine] handler START%s\n",
 	    baked
 		? " · BAKED PREFIX MODE (Track M1 · PE execution · wineboot SKIPPED)"

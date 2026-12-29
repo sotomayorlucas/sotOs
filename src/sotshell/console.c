@@ -41,8 +41,7 @@ io_authority_selftest(void)
 	};
 	unsigned denied = 0, allowed = 0;
 	for (unsigned i = 0; i < sizeof(probes) / sizeof(probes[0]); ++i) {
-		sot_io_in_t r =
-		    sot_io_in8(probes[i].cap, probes[i].port);
+		sot_io_in_t r = sot_io_in8(probes[i].cap, probes[i].port);
 		if (r.error) {
 			denied++;
 		} else {
@@ -116,8 +115,8 @@ console_write(void *data, size_t count)
 int
 sotshell_console_getchar(void)
 {
-    sot_msg_t _m = {0};
-    uint64_t _lbl_r = 0;
+	sot_msg_t _m = {0};
+	uint64_t _lbl_r = 0;
 	/* Un byte devuelto va antes que el hardware · ver sotshell_console_ungetchar. */
 	if (pushback != 0) {
 		int c = pushback;
@@ -129,11 +128,9 @@ sotshell_console_getchar(void)
 		/* Line Status Register: bit 0 = data ready.  Each register is now read
 		 * through the cap that covers ONLY that register -- an In8 on the wrong
 		 * cap fails with a kernel error rather than reaching the port. */
-		sot_io_in_t lsr =
-		    sot_io_in8(uart_lsr_cap, 0x3FD);
+		sot_io_in_t lsr = sot_io_in8(uart_lsr_cap, 0x3FD);
 		if (!lsr.error && (lsr.result & 0x01)) {
-			sot_io_in_t data =
-			    sot_io_in8(uart_data_cap, 0x3F8);
+			sot_io_in_t data = sot_io_in8(uart_data_cap, 0x3F8);
 			if (!data.error)
 				return (int)data.result;
 		}

@@ -48,7 +48,7 @@ gitdemo_run(
 void
 orch_handle_gitdemo(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[gitdemo] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;
@@ -143,7 +143,7 @@ done:
 void
 orch_handle_glibc(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[glibc] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;
@@ -232,7 +232,7 @@ gnu_run(orch_demo_context_t *demo,
 void
 orch_handle_gnu(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[gnu] handler START\n");
 	const void *e = NULL;
 	unsigned long s = 0;
@@ -324,7 +324,7 @@ glibcdyn_run(orch_demo_context_t *demo,
 void
 orch_handle_toolsfs(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	static const char *const TOOLSFS_ENVP[] = {
 	    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 	    "HOME=/root",
@@ -367,7 +367,7 @@ orch_handle_toolsfs(orch_demo_context_t *demo)
 void
 orch_handle_glibcdyn(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[glibcdyn] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;

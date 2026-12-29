@@ -6,8 +6,8 @@
 sot_word_t
 sotshell_spawn(sot_cap_t endpoint, const orch_spawn_msg_t *request)
 {
-    sot_msg_t _m = {0};
-    uint64_t _lbl_reply = 0;
+	sot_msg_t _m = {0};
+	uint64_t _lbl_reply = 0;
 	_Static_assert(sizeof(*request) % sizeof(sot_word_t) == 0,
 	    "spawn request must contain whole message words");
 	const size_t count = sizeof(*request) / sizeof(sot_word_t);

@@ -52,7 +52,7 @@ egress_dns_run(orch_demo_context_t *demo,
 void
 orch_handle_egress_dns(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[egress-dns] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;
@@ -96,7 +96,7 @@ orch_handle_egress_dns(orch_demo_context_t *demo)
 void
 orch_handle_egress_http(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[egress-http] handler START\n");
 	const void *e = NULL;
 	unsigned long s = 0;

@@ -23,8 +23,8 @@ cmd_banner(const char *text)
 static int
 cmd_verify(sot_cap_t orch_ep, const char *args)
 {
-    sot_msg_t _m = {0};
-    uint64_t _len_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _len_info = 0;
 	char path[ORCH_SOTFS_PATH_MAX] = {0};
 	char want[64] = {0};
 	if (args) {
@@ -61,7 +61,8 @@ cmd_verify(sot_cap_t orch_ep, const char *args)
 		sot_msg_set(&_m, i, (uint64_t)(src[i]));
 	_m.label = ORCH_OP_SOTFS_CAT;
 	_m.len = nwords;
-	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m);
+	_len_info = _m.len;
 
 	orch_sotfs_cat_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
@@ -101,8 +102,8 @@ cmd_verify(sot_cap_t orch_ep, const char *args)
 static int
 cmd_bench(sot_cap_t orch_ep, const char *name)
 {
-    sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _lbl_info = 0;
 	char shortn[20] = {0};
 	if (name) {
 		while (*name == ' ')
@@ -147,8 +148,8 @@ cmd_bench(sot_cap_t orch_ep, const char *name)
 int
 sotshell_system_simreboot(sot_cap_t orch_ep)
 {
-    sot_msg_t _m = {0};
-    	printf("[sotshell] requesting simreboot...\n");
+	sot_msg_t _m = {0};
+	printf("[sotshell] requesting simreboot...\n");
 	sot_msg_init(&_m, 0);
 	sot_msg_set(&_m, 0, (uint64_t)(0));
 	_m.label = SOTOS_OP_SIMREBOOT;
@@ -162,7 +163,7 @@ sotshell_system_simreboot(sot_cap_t orch_ep)
 static int
 cmd_quit(sot_cap_t orch_ep)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_SHUTDOWN;
 	_m.len = 0;
@@ -173,7 +174,7 @@ cmd_quit(sot_cap_t orch_ep)
 int
 sotshell_system_poweroff(sot_cap_t orch_ep)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("sotos> poweroff · persisting state + powering off the VM...\n");
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_POWEROFF;
@@ -189,7 +190,7 @@ sotshell_system_poweroff(sot_cap_t orch_ep)
 static int
 cmd_sotctl(sot_cap_t orch_ep, const char *sub)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	int op = SOTABI_OP_SESSIONS;
 	uint32_t arg = 0; /* Operation-specific argument. */
 	if (sub && *sub) {
@@ -252,7 +253,8 @@ cmd_sotctl(sot_cap_t orch_ep, const char *sub)
 				 * unknown name never falls back to "auto" silently. */
 				char nm[LUCAS_PERSONA_NAME_MAX];
 				size_t k = 0;
-				while (a[k] && a[k] != ' ' && k + 1 < sizeof(nm)) {
+				while (
+				    a[k] && a[k] != ' ' && k + 1 < sizeof(nm)) {
 					nm[k] = a[k];
 					++k;
 				}
@@ -264,8 +266,9 @@ cmd_sotctl(sot_cap_t orch_ep, const char *sub)
 					printf(
 					    "[sotshell] persona '%s' %s · available:\n",
 					    nm,
-					    idx == -2 ? "es ambigua"
-						      : "is not in the catalog");
+					    idx == -2
+						? "es ambigua"
+						: "is not in the catalog");
 					for (int i = 0;
 					     i < lucas_persona_count();
 					     ++i) {
@@ -299,7 +302,8 @@ cmd_sotctl(sot_cap_t orch_ep, const char *sub)
 				while (*a == ' ')
 					++a;
 				arg = strncmp(a, "off", 3) == 0 ? 0
-				    : strncmp(a, "on", 2) == 0  ? 1 : 2;
+				    : strncmp(a, "on", 2) == 0	? 1
+								: 2;
 			} else if (strncmp(a, "dave", 4) == 0) {
 				/* policy dave <mascara hex|query> · la politica de las
 				 * cajas Windows de la sesion (Hito 5). */
@@ -457,10 +461,9 @@ deception_from_args(sot_cap_t orch_ep, const char *input)
 static int
 cmd_dave(sot_cap_t orch_ep)
 {
-    sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0;
-	printf(
-	    "[sotshell] dave · loading a PE32+ x64 as an NT-ABI box\n");
+	sot_msg_t _m = {0};
+	uint64_t _lbl_info = 0;
+	printf("[sotshell] dave · loading a PE32+ x64 as an NT-ABI box\n");
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_DAVE;
 	_m.len = 0;
@@ -482,7 +485,7 @@ cmd_dave(sot_cap_t orch_ep)
 static int
 cmd_dave_demo(sot_cap_t orch_ep)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_DAVE_DEMO;
 	_m.len = 0;
@@ -499,8 +502,8 @@ cmd_dave_demo(sot_cap_t orch_ep)
 static int
 cmd_dave_run(sot_cap_t orch_ep, const char *name)
 {
-    sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _lbl_info = 0;
 	char nbuf[64];
 	memset(nbuf, 0, sizeof(nbuf));
 	size_t l = strlen(name);
@@ -531,7 +534,7 @@ cmd_dave_run(sot_cap_t orch_ep, const char *name)
 static int
 dave_from_args(sot_cap_t orch_ep, const char *input)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	const char *arg = input;
 	while (*arg == ' ')
 		arg++;
@@ -553,7 +556,7 @@ dave_from_args(sot_cap_t orch_ep, const char *input)
 static int
 linux_bins_from_args(sot_cap_t orch_ep, const char *input)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	(void)input;
 	printf("[sotshell] linux-bins · inventario Linux\n");
 	sot_msg_init(&_m, 0);
@@ -569,8 +572,8 @@ linux_bins_from_args(sot_cap_t orch_ep, const char *input)
 static int
 syscalltest_from_args(sot_cap_t orch_ep, const char *input)
 {
-    sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _lbl_info = 0;
 	const char *filter = input;
 	while (*filter == ' ')
 		filter++;
@@ -758,7 +761,7 @@ bool
 sotshell_system_dispatch(
     sot_cap_t orch_ep, const char *name, const char *args, int *status)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	enum sotshell_command_id id = sotshell_catalog_find(name);
 
 	for (size_t i = 0; i < sizeof(delegated) / sizeof(delegated[0]); i++) {

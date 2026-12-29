@@ -11,8 +11,8 @@
 static void
 sotnano_load(sotnano_editor_t *e)
 {
-    sot_msg_t _m = {0};
-    uint64_t _len_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _len_info = 0;
 	sotnano_gap_init(&e->gap);
 	uint32_t off = 0;
 	while (off < SOTNANO_BUF_MAX) {
@@ -28,7 +28,8 @@ sotnano_load(sotnano_editor_t *e)
 			sot_msg_set(&_m, i, (uint64_t)(src[i]));
 		_m.label = ORCH_OP_SOTFS_READ_AT;
 		_m.len = nw;
-		sot_msg_call(e->orch_ep, &_m); _len_info = _m.len;
+		sot_msg_call(e->orch_ep, &_m);
+		_len_info = _m.len;
 		orch_sotfs_read_at_reply_t rep;
 		memset(&rep, 0, sizeof(rep));
 		size_t rl = _len_info;
@@ -54,8 +55,8 @@ sotnano_load(sotnano_editor_t *e)
 static int
 sotnano_save(sotnano_editor_t *e)
 {
-    sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _lbl_info = 0;
 	static char linear[SOTNANO_BUF_MAX];
 	uint32_t total =
 	    sotnano_gap_serialize(&e->gap, linear, SOTNANO_BUF_MAX);

@@ -117,7 +117,8 @@ graph_path(const char *path)
 /* Missing request words remain zero. Copy through words without aliasing the
  * request structure as a sot_word_t array. Every request begins with path[128]. */
 static void
-decode_request(const sot_msg_t *in, void *request, size_t size, sot_word_t request_words)
+decode_request(
+    const sot_msg_t *in, void *request, size_t size, sot_word_t request_words)
 {
 	memset(request, 0, size);
 	size_t words = size / sizeof(sot_word_t);
@@ -133,7 +134,7 @@ decode_request(const sot_msg_t *in, void *request, size_t size, sot_word_t reque
 static void
 reply_data(const void *data, size_t size)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	size_t words = size / sizeof(sot_word_t);
 	for (size_t i = 0; i < words; i++) {
 		sot_word_t word;
@@ -150,7 +151,7 @@ reply_data(const void *data, size_t size)
 static void
 reply_status(int rc)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	sot_msg_init(&_m, 0);
 	sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)rc));
 	_m.label = rc != 0 ? 1 : 0;
@@ -222,7 +223,7 @@ handle_install(const sot_msg_t *in, sot_word_t words)
 static void
 handle_write(const sot_msg_t *in, sot_word_t words)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	orch_sotfs_write_at_req_t req;
 	decode_request(in, &req, sizeof(req), words);
 	/* Native console callers bound len to the inline buffer. The existing
@@ -286,7 +287,8 @@ handle_unlink(const sot_msg_t *in, sot_word_t words)
 }
 
 int
-orch_operator_fs_dispatch(sot_word_t op, sot_word_t request_words, const sot_msg_t *in)
+orch_operator_fs_dispatch(
+    sot_word_t op, sot_word_t request_words, const sot_msg_t *in)
 {
 	switch (op) {
 	case ORCH_OP_SOTFS_LS:

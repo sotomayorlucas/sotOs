@@ -77,7 +77,7 @@ orch_procd_wal_mirror_slot(uint32_t slot, bool wal_ready)
 void
 orch_procd_events_poll(sot_cap_t init_ep, bool wal_ready)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	if (channel.notification == 0)
 		return;
 	sot_word_t badge = 0;
@@ -159,9 +159,14 @@ orch_procd_events_poll(sot_cap_t init_ep, bool wal_ready)
 			if (init_ep != 0 &&
 			    buf[i].kind == PROCD_EV_PROC_EXITED) {
 				sot_msg_init(&_m, 0);
-				sot_msg_set(&_m, 0, (uint64_t)(SOTINIT_OP_PROC_EXITED));
-				sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)buf[i].slot));
-				sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)buf[i].extra32));
+				sot_msg_set(
+				    &_m, 0, (uint64_t)(SOTINIT_OP_PROC_EXITED));
+				sot_msg_set(&_m,
+				    1,
+				    (uint64_t)((sot_word_t)buf[i].slot));
+				sot_msg_set(&_m,
+				    2,
+				    (uint64_t)((sot_word_t)buf[i].extra32));
 				_m.label = 0;
 				_m.len = 3;
 				sot_msg_nbsend(init_ep, &_m);

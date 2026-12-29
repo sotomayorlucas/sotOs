@@ -12,12 +12,13 @@
 static int
 cmd_sotnet(sot_cap_t orch_ep)
 {
-    sot_msg_t _m = {0};
-    uint64_t _len_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _len_info = 0;
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_QUERY_NET_FLOWS;
 	_m.len = 0;
-	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m);
+	_len_info = _m.len;
 	orch_net_flows_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
 	size_t len = _len_info;
@@ -61,12 +62,13 @@ cmd_sotnet(sot_cap_t orch_ep)
 static int
 cmd_dns_list(sot_cap_t orch_ep)
 {
-    sot_msg_t _m = {0};
-    uint64_t _len_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _len_info = 0;
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_DNS_LIST;
 	_m.len = 0;
-	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m);
+	_len_info = _m.len;
 	orch_dns_list_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
 	size_t len = _len_info;
@@ -94,8 +96,8 @@ cmd_dns_list(sot_cap_t orch_ep)
 static int
 cmd_dns_install(sot_cap_t orch_ep, const char *domain, const char *ip_str)
 {
-    sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _lbl_info = 0;
 	uint32_t a, b, c, d;
 	if (sscanf(ip_str, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) {
 		printf(
@@ -137,8 +139,8 @@ cmd_dns_install(sot_cap_t orch_ep, const char *domain, const char *ip_str)
 static int
 cmd_dns_lookup(sot_cap_t orch_ep, const char *domain)
 {
-    sot_msg_t _m = {0};
-    uint64_t _len_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _len_info = 0;
 	if (!domain || domain[0] == '\0') {
 		printf("usage: dns lookup <domain>\n");
 		return -1;
@@ -146,7 +148,8 @@ cmd_dns_lookup(sot_cap_t orch_ep, const char *domain)
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_DNS_LIST;
 	_m.len = 0;
-	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m);
+	_len_info = _m.len;
 	orch_dns_list_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
 	size_t len = _len_info;
@@ -186,8 +189,8 @@ cmd_dns_lookup(sot_cap_t orch_ep, const char *domain)
 static int
 cmd_synth_trigger(sot_cap_t orch_ep, const char *ip_str, const char *port_str)
 {
-    sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _lbl_info = 0;
 	uint32_t a, b, c, d;
 	if (!ip_str || sscanf(ip_str, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) {
 		printf(
@@ -233,8 +236,8 @@ cmd_synth_install(sot_cap_t orch_ep,
     const char *port_str,
     const char *response_profile_str)
 {
-    sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _lbl_info = 0;
 	uint32_t a, b, c, d;
 	if (!ip_str || sscanf(ip_str, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) {
 		printf(
@@ -286,8 +289,8 @@ cmd_synth_install(sot_cap_t orch_ep,
 static int
 cmd_synth_queue(sot_cap_t orch_ep)
 {
-    sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _lbl_info = 0;
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_SYNTH_QUEUE_DUMP;
 	_m.len = 0;

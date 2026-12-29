@@ -14,7 +14,8 @@ void orch_anomaly_log_append(
  * its LAST 16 bytes, plus its full length in path_len so the reader can mark
  * the cut.  Repeating the newest entry (same pid, kind and path) is a no-op:
  * a shell appending to one file does not flush the 16-entry ring. */
-void orch_anomaly_log_append_path(uint32_t pid, uint16_t kind, const char *path);
+void orch_anomaly_log_append_path(
+    uint32_t pid, uint16_t kind, const char *path);
 
 /* Copy oldest-first, up to max entries. Returns zero for NULL or max <= 0.
  * Neither reading nor translating display PIDs consumes the journal. */

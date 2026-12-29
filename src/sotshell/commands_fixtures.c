@@ -565,7 +565,7 @@ static const struct fixture_launch launches[] = {
 	.request = {.binname = "sandbox_tells.bin",
 	    .argc = 1,
 	    .profile = 0,
-	    .initial_tier = 0,	/* untrusted: the real syscall surface */
+	    .initial_tier = 0, /* untrusted: the real syscall surface */
 	    .trusted = 0,
 	    .pledge = UINT64_MAX,
 	    .argv_pool = "sandbox_tells\000"},
