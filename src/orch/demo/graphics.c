@@ -11,7 +11,7 @@
 void
 orch_handle_doom(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[doom] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;
@@ -88,7 +88,7 @@ orch_handle_doom(orch_demo_context_t *demo)
 void
 orch_handle_doomwl(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[doom-wl] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;
@@ -154,7 +154,7 @@ orch_handle_doomwl(orch_demo_context_t *demo)
 void
 orch_handle_gtkspike(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[gtk-wl] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;
@@ -220,7 +220,7 @@ orch_handle_gtkspike(orch_demo_context_t *demo)
 void
 orch_handle_gtk3demo(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[gtk3-demo] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;
@@ -302,7 +302,7 @@ orch_handle_gtk3demo(orch_demo_context_t *demo)
 void
 orch_handle_widgetfactory(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[widget-factory] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;

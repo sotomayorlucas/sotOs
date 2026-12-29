@@ -157,8 +157,8 @@ complete_vfs(char *buf,
     size_t *inout_cursor,
     sot_cap_t orch_ep)
 {
-    sot_msg_t _m = {0};
-    uint64_t _len_info = 0;
+	sot_msg_t _m = {0};
+	uint64_t _len_info = 0;
 	if (orch_ep == 0)
 		return COMPLETION_NONE;
 
@@ -200,7 +200,8 @@ complete_vfs(char *buf,
 		sot_msg_set(&_m, i, (uint64_t)(src[i]));
 	_m.label = ORCH_OP_SOTFS_LS;
 	_m.len = nwords;
-	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m);
+	_len_info = _m.len;
 
 	orch_sotfs_ls_reply_t reply;
 	memset(&reply, 0, sizeof(reply));

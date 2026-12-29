@@ -34,12 +34,13 @@ orch_anomaly_log_append_path(uint32_t pid, uint16_t kind, const char *path)
 	size_t n = len < sizeof(a) ? len : sizeof(a);
 	memcpy(a, path + len - n, n);
 
-	uint16_t last = (uint16_t)((g_anomaly_log_head + ORCH_ANOMALY_LOG_MAX - 1) %
-	    ORCH_ANOMALY_LOG_MAX);
+	uint16_t last =
+	    (uint16_t)((g_anomaly_log_head + ORCH_ANOMALY_LOG_MAX - 1) %
+		ORCH_ANOMALY_LOG_MAX);
 	const orch_anomaly_log_entry_t *p = &g_anomaly_log[last];
 	if ((g_anomaly_log_full || g_anomaly_log_head != 0) && p->pid == pid &&
-	    p->kind == kind && p->path_len == (uint32_t)len && p->arg0 == a[0] &&
-	    p->arg1 == a[1])
+	    p->kind == kind && p->path_len == (uint32_t)len &&
+	    p->arg0 == a[0] && p->arg1 == a[1])
 		return;
 
 	orch_anomaly_log_append(pid, kind, a[0], a[1]);

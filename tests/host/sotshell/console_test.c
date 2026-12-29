@@ -201,7 +201,8 @@ main(int argc, char **argv)
 		uart_byte = 0;
 		sotshell_console_ungetchar('s');
 		assert(sotshell_console_getchar() == 's');
-		assert(data_reads == reads_before);   /* salio del canal, no del puerto */
+		assert(data_reads ==
+		    reads_before); /* salio del canal, no del puerto */
 		/* y se consume: no se entrega dos veces */
 		assert(sotshell_console_getchar() == 0);
 		/* un 0 no es un byte: devolverlo no deja nada pendiente */

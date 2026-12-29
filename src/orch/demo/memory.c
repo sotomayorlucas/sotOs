@@ -11,7 +11,7 @@
 void
 orch_handle_validate(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	static const struct {
 		const char *name;
 		int tier;
@@ -109,7 +109,7 @@ orch_handle_validate(orch_demo_context_t *demo)
 void
 orch_handle_arena_churn(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[arena-churn] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;
@@ -166,7 +166,7 @@ orch_handle_arena_churn(orch_demo_context_t *demo)
 void
 orch_handle_mapfixed(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[mapfixed] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;
@@ -231,7 +231,7 @@ orch_handle_mapfixed(orch_demo_context_t *demo)
 void
 orch_handle_protnone(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[protnone] handler START\n");
 	const void *elf = NULL;
 	unsigned long sz = 0;

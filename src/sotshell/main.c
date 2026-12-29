@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <sot/types.h>
 #include <sot/ipc.h>
-#include <sot/cspace.h>       /* SOT_CS_TCB */
+#include <sot/cspace.h> /* SOT_CS_TCB */
 #include <orch/proto.h>
 #include "parser.h"
 
@@ -139,9 +139,9 @@ run_command(sot_cap_t orch_ep, const char *line)
 int
 main(int argc, char *argv[])
 {
-    sot_msg_t _m = {0};
-    uint64_t _len_ni = 0;
-    uint64_t _lbl_qi = 0;
+	sot_msg_t _m = {0};
+	uint64_t _len_ni = 0;
+	uint64_t _lbl_qi = 0;
 	sot_cap_t orch_ep = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
 	if (!orch_ep) {
 		printf("[sotshell] FATAL · no orch EP cap provided\n");
@@ -184,11 +184,13 @@ main(int argc, char *argv[])
 			printf(
 			    "[sotshell] interactive boot · OPERATOR console first "
 			    "(login + deception panel · F12 toggles the attacker view)\n");
-			sotshell_console_set_keyboard(true); /* GTK keyboard for the login/panel */
+			sotshell_console_set_keyboard(
+			    true); /* GTK keyboard for the login/panel */
 			int entered = sotshell_deception_startup(orch_ep);
 			sotshell_console_set_keyboard(false);
 			if (!entered) { /* failed login: the session is not opened */
-				printf("[sotshell] no access · shutting down\n");
+				printf(
+				    "[sotshell] no access · shutting down\n");
 				sotshell_system_poweroff(orch_ep);
 			} else {
 				/* F12 toggle: operator (the truth) <-> canary shell (what the
@@ -198,10 +200,12 @@ main(int argc, char *argv[])
 				for (;;) {
 					int cr = cmd_console_kbd(orch_ep);
 					if (cr == SOTSHELL_QUIT_SIGNAL) {
-						sotshell_system_poweroff(orch_ep);
+						sotshell_system_poweroff(
+						    orch_ep);
 						break;
 					}
-					(void)sotshell_process_canary_shell(orch_ep);
+					(void)sotshell_process_canary_shell(
+					    orch_ep);
 				}
 			}
 		} else if (imode == 2) {
@@ -212,7 +216,8 @@ main(int argc, char *argv[])
 			 * boot). */
 			if (sotshell_console_has_uart_data() &&
 			    !sotshell_deception_startup(orch_ep))
-				printf("[sotshell] no access · console closed\n");
+				printf(
+				    "[sotshell] no access · console closed\n");
 			else
 				cmd_interactive(orch_ep);
 		}
@@ -324,10 +329,10 @@ main(int argc, char *argv[])
 			sot_msg_init(&_m, 0);
 			_m.label = ORCH_OP_QUERY_NET;
 			_m.len = 0;
-			sot_msg_call(orch_ep, &_m); _len_ni = _m.len;
-			uint32_t net = (_len_ni >= 1)
-			    ? (uint32_t)sot_msg_get(&_m, 0)
-			    : 0;
+			sot_msg_call(orch_ep, &_m);
+			_len_ni = _m.len;
+			uint32_t net =
+			    (_len_ni >= 1) ? (uint32_t)sot_msg_get(&_m, 0) : 0;
 			if (net != last_net) {
 				last_net = net;
 				countdown = IDLE_ACTIVE;

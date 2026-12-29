@@ -86,7 +86,7 @@ def recipes():
 def git_state():
     head = sh(["git", "log", "-8", "--format=%h\t%s\t%cr"]).strip().splitlines()
     ab = sh(["git", "rev-list", "--left-right", "--count", "origin/main...HEAD"]).split()
-    return {"branch": sh(["git", "branch", "--show-current"]).strip(),
+    return {"branch": sh(["git", "branch", "--show-current"]).strip() or "sin rama · " + sh(["git", "rev-parse", "--short", "HEAD"]).strip(),
             "dirty": len(sh(["git", "status", "--short"]).splitlines()),
             "behind": int(ab[0]) if len(ab) == 2 else None, "ahead": int(ab[1]) if len(ab) == 2 else None,
             "commits": [dict(zip(("id", "msg", "when"), l.split("\t"))) for l in head if l.count("\t") == 2],

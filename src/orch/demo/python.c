@@ -12,7 +12,7 @@
 void
 orch_handle_egress_install(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[egress-install] handler START\n");
 	g_egress_trusted_active =
 	    1; /* trusted egress · suppress anomaly EP (anti-deadlock) */
@@ -93,7 +93,7 @@ orch_handle_egress_install(orch_demo_context_t *demo)
 void
 orch_handle_egress_python(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[egress-python] handler START\n");
 	g_egress_trusted_active =
 	    1; /* trusted egress · suppress anomaly EP (anti-deadlock) */
@@ -160,7 +160,7 @@ orch_handle_egress_python(orch_demo_context_t *demo)
 void
 orch_handle_egress_pip(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[egress-pip] handler START\n");
 	g_egress_trusted_active =
 	    1; /* trusted egress · suppress anomaly EP (anti-deadlock) */
@@ -228,7 +228,7 @@ orch_handle_egress_pip(orch_demo_context_t *demo)
 void
 orch_handle_py_e2e(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[py-e2e] handler START\n");
 	g_egress_trusted_active =
 	    1; /* trusted egress · suppress anomaly EP (anti-deadlock) */
@@ -302,7 +302,7 @@ orch_handle_py_e2e(orch_demo_context_t *demo)
 void
 orch_handle_egress_pipdeps(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[egress-pipdeps] handler START\n");
 	g_egress_trusted_active =
 	    1; /* trusted egress · suppress anomaly EP (anti-deadlock) */
@@ -371,7 +371,7 @@ orch_handle_egress_pipdeps(orch_demo_context_t *demo)
 void
 orch_handle_egress_pip_build(orch_demo_context_t *demo)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	printf("[egress-pipbuild] handler START\n");
 	g_egress_trusted_active =
 	    1; /* trusted egress · suppress anomaly EP (anti-deadlock) */

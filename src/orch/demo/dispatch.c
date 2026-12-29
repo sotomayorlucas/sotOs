@@ -64,9 +64,11 @@ orch_demo_dispatch(sot_word_t op, bool ready)
 	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
 		if (commands[i].op != op)
 			continue;
-		if (!ready)
-			{ sot_msg_t m; sot_msg_init(&m, 1); sot_msg_reply(&m); }
-		else
+		if (!ready) {
+			sot_msg_t m;
+			sot_msg_init(&m, 1);
+			sot_msg_reply(&m);
+		} else
 			commands[i].run(&context);
 		return true;
 	}

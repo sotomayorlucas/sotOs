@@ -16,7 +16,7 @@ static sot_cap_t sotcron_endpoint;
 static int
 cmd_systemctl(int argc, char **argv)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	if (argc < 2) {
 		printf(
 		    "[sotshell] usage: systemctl <list|status|start|stop> [name]\n");
@@ -45,7 +45,9 @@ cmd_systemctl(int argc, char **argv)
 
 	/* Pack request: op + arg32 + 64-byte name (8 words). */
 	sot_msg_set(&_m, 0, (uint64_t)(op));
-	sot_msg_set(&_m, 1, (uint64_t)(0)); /* arg32 unused for the verbs sotShell drives today */
+	sot_msg_set(&_m,
+	    1,
+	    (uint64_t)(0)); /* arg32 unused for the verbs sotShell drives today */
 	char name[64] = {0};
 	if (argc > 2) {
 		strncpy(name, argv[2], sizeof(name) - 1);
@@ -75,7 +77,7 @@ cmd_systemctl(int argc, char **argv)
 static int
 cmd_cron(int argc, char **argv)
 {
-    sot_msg_t _m = {0};
+	sot_msg_t _m = {0};
 	if (argc < 2) {
 		printf("[sotshell] usage: cron <list|now> [name]\n");
 		return -1;

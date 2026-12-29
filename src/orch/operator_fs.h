@@ -13,6 +13,7 @@
  * This dispatcher does not authenticate callers or grant capabilities. Keep
  * it inside the console command window, not the general orchestrator API.
  */
-int orch_operator_fs_dispatch(sot_word_t op, sot_word_t request_words, const sot_msg_t *in);
+int orch_operator_fs_dispatch(
+    sot_word_t op, sot_word_t request_words, const sot_msg_t *in);
 
 #endif
