@@ -11,6 +11,25 @@ ABI compatibility.
 ## Unreleased
 
 ### Added
+- **ADR 0013 proposed · everything is testimony.** Four laws for a kernel that lies (coherence, containment, closure, accountability) and
+  what the code does about each. In the tree with it: an index of what each group of processes has already been told about a file
+  (`src/lucas/testimony.c`), which says whether a given decoy can still replace it. It observes and counts; it changes no answer. Checked
+  against a brute-force oracle: 0 inexplicable decoys in 2 750 971 states. `sentinel` prints its counts. The `tier-reread` fixture
+  measured the smallest case of a sessionless box: 15 of the 15 writes it was told it made in Tier 1 and Tier 2 were denied by its own
+  reread, and the index saw the same 15.
+- **A sessionless box that falls keeps its story (ADR 0013, decision 2).** Tier 1 used to answer success and store nothing. Now the whole
+  process tree moves, at that moment, to its own view of the files (`src/lucas/file_view.c`): it reads back what it wrote, truncated or
+  removed, the real files do not change, and the view goes with its last process. Up to 8 base files among all such trees and 64 KiB in
+  each, then `ENOSPC`. `rename` and `link` in Tier 2 answer `EACCES`, like create and unlink, instead of a success that did nothing.
+  `just gate-coherence reread` asks for zero, and gets 35 accepted writes and 0 denied.
+- **What sotOs lied about leaves the machine first (ADR 0013, decision 5).** procd has a UART of its own, `0x2F0-0x2F7`; root issues that
+  port range to procd and to nobody else. Every tier change, and every box born in Tier 1 or 2, goes out through it before procd records
+  and acknowledges it, so with the channel stuck the box is held (a full disk on
+  the host is not seen: QEMU drops the bytes silently). The detail follows: within about a second orch hands procd a chained
+  SHA-256 of the very lines it exports on COM2, and with both files `tools/testimony-verify.py` tells from outside whether orch later
+  changed, dropped or added one. `just run` and its variants, `just sensor`, `sotos-run.sh` (`SOTOS_TESTIMONY`) and sothostd profiles
+  (`[serial] testimony = "file"`) attach it; without the device everything works as before and procd says so at boot. Checks:
+  `just test-witness-unit`, `just gate-testimony`, `just gate-coherence atascado`.
 - **sotLinux · ADR 0012 accepted.** An own Linux distribution with several profiles as the vision, and as its first deliverable the
   guest kernel of sotHyper's stages, built from pinned sources instead of the Alpine `vmlinuz-virt` downloaded by hand. Eight
   decisions, signed on 2026-12-25 with six qualifications (its own repository and artefact contracts; Buildroot as a reversible
@@ -53,6 +72,24 @@ ABI compatibility.
   the other ten read a board's connectors, slots and probes, which this table does not describe.
 
 ### Changed
+- **A tier changes only after procd has it on record (ADR 0013, decision 4).** `lucas_set_tier` used to change the box and then tell procd,
+  whatever procd said. Now it asks first, and a box that was about to be contained more is held until procd answers: none of its threads
+  run and none of its calls are answered. The call it fell in gives its result on release, or runs again when the result depends on the
+  tier. A box born in Tier 1 or 2 is on record before its first answer. The record has one writer: the anomaly service wrote Tier 1 over
+  sessions born in Tier 2, and a boot marker wrote Tier 0 over the first box announced, which in a stock image is the first SSH session.
+  `just gate-coherence acuse`, on an image whose procd refuses 20 times (`just build-tier-nack`): 4 falls, 4 holds, no call served
+  meanwhile, and the same answers as without the wait. `promote` in sotShell says when the change was not recorded.
+- **The structured export no longer drops lines on its own.** A reused slot cleared its ring with events still undrained, and the operator's
+  `watch` also silenced connection closes in the JSON stream. Both now reach COM2.
+- **An SSH session reads back what it wrote.** A shorter text over a longer file left the old tail, a second `>>` on a seeded file ate the
+  first, `stat` and `cat` gave two sizes, `: > file` reported success and emptied nothing, a path of 96 bytes or more was written and
+  never found again, and `rm` of a file seeded in `/tmp` succeeded while `ls` went on listing it. Writing, truncating, measuring, removing
+  and creating again now start from what the session already sees, or are refused. `just gate-coherence`: the image before this change
+  fails 14 of its 19 session checks.
+- **What a fallen box or an SSH session does stays with it.** `mv` and `ln` on a seeded file moved it in the shared graph, and the next
+  session found it under the attacker's name; now they copy it into the view, as overlayfs does. `copy_file_range`, `ftruncate`,
+  `O_TRUNC`, shared-mapping write-back, and rename and unlink in Tier 1 reached the real file; now they do not. A reused inode number no
+  longer inherits the owner, deletion or overlay of the file that had it before. Still open: `chmod`, `symlink`, `/dev/shm`.
 - **sotHyper · the monitor's MMIO instruction decoder is a pure function with a host test (H-001).** The decoding that sat inside
   `mmio_exit` (which of MOV / MOVZX / MOVSX, the sizes, the register, the immediate, the length when the CPU reports none) is
   now `sotkernel/root/vmm_mmio_decode.c`, with no VMM header and no guest memory. The night shift of 2026-12-19 wrote it and

@@ -32,6 +32,8 @@ guest_port = 22
 # ¡OJO! COM2 presente cambia el modo de arranque de sotOs: `imode` pasa a 2 (login de operador en lugar de la demo con
 # guion) y el export estructurado se enciende solo.  Es lo que mantiene al invitado vivo esperando en el login.
 audit = "file"
+# El testimonio de procd (decision 5 del ADR 0013): cada cambio de tier sale de la maquina antes de hacerse, por una UART que orch no puede tocar.
+testimony = "file"
 
 [console]
 # El contrato (docs/management-plane.md §3.1) pone console.input en `admin`: la consola de operador no tiene roles

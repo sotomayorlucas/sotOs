@@ -854,6 +854,7 @@ typedef struct lucas_state {
     int         synthetic_pid;
     uint32_t    display_pid;  /* OBSD-ζ · random uint32_t returned by getpid/gettid */
     uint32_t    proc_id;      /* 9w · identidad de proceso · monotonica · la asigna sotbox_alloc_slot */
+    uint32_t    testimony_root;  /* proc_id de la caja que arranco este arbol · la heredan los hijos (testimony_tap.h) */
     int         exited;
     int         exit_code;
     /* Un proceso que ESPERA a que este box termine, para salir con su codigo
@@ -1102,7 +1103,7 @@ typedef struct lucas_state {
      * sotfs_curvature_exempt() skips the false alert for this box. */
     uint8_t     pkg_install;
     const lucas_functor_t *functor;  /* sotFS- · new · Phase 2 reads this */
-    int         silenced_write_count;  /* writes silenced in Tier 1 */
+    int         silenced_write_count;  /* writes contained or swallowed in Tier 1 */
     int         canary_read_count;      /* this process's reads; zero at fork/vfork */
     int         doom_frame;            /* Doom · presented-frame counter (/dev/fb0) */
 
@@ -1112,6 +1113,9 @@ typedef struct lucas_state {
      * vim child inherits the session and its `:w` edits read back within the
      * session while the base canary file stays pristine. */
     uint32_t    cow_session;
+    /* La vista de archivos de una caja SIN sesion que cayo de Tier 0, o la de su arbol
+     * (lucas/file_view.h); 0 = ve y escribe la verdad.  fork la hereda con el resto. */
+    uint32_t    cow_group;
     /* lateral pivot · set when `ssh <neighbour>` swapped this session's persona
      * for a decoy host, so exiting the remote shell comes back to the first one.
      * Profile+tier only: the full persona is re-looked-up, which keeps this
@@ -1167,6 +1171,17 @@ typedef struct lucas_state {
      * corre).  *_unreported: un wait4(WUNTRACED/WCONTINUED) todavia no informo la
      * parada / la continuacion.  waiting_options: las opciones del wait4 parkeado. */
     uint8_t     stopped_sig;
+    /* Decision 4 del ADR 0013 (lucas/tier_hold.h).  tier_held: detenida hasta que procd registre su paso a
+     * tier_wanted; tier_frozen: sus hilos ya estan suspendidos por eso.  tier_unrecorded: nacio en Tier 1 o 2 y
+     * todavia no se comprobo que procd lo sepa.  tier_slot: su ranura en procd SOLO para el registro, si no tiene
+     * procd_slot.  tier_leaked: faltas que llegaron estando detenida (tiene que ser 0). */
+    bool        tier_held;
+    bool        tier_frozen;
+    bool        tier_unrecorded;
+    int         tier_wanted;
+    uint32_t    tier_slot;
+    uint32_t    tier_tries;
+    uint32_t    tier_leaked;
     uint8_t     stop_unreported;
     uint8_t     cont_unreported;
     int32_t     waiting_options;

@@ -570,9 +570,17 @@ void trace_emit_net(int slot, uint32_t pid, uint16_t conn_id, uint16_t type,
     ring_publish(ring_of(slot), &ev);
 }
 
+const sottrace_ring_t *sottrace_ring(int ring_idx) { return &g_trace_rings[ring_idx]; }
+uint64_t sottrace_last_id(void) { return __atomic_load_n(&g_trace_seq, __ATOMIC_RELAXED); }
+static void (*g_before_reset)(int ring_idx);
+void sottrace_set_reset_hook(void (*before_reset)(int ring_idx)) { g_before_reset = before_reset; }
+
 void sottrace_reset_slot(int slot) {
     int idx = ring_of(slot);
     if (idx == SOTTRACE_SYS_RING && (slot < 0 || slot >= SOTTRACE_MAX_SLOTS)) return;
+    /* Lo que la celda anterior conto despues de la ultima pasada se perdia aca, sin aviso. */
+    sottrace_drain_to_serial();
+    if (g_before_reset) g_before_reset(idx);
     memset(&g_trace_rings[idx], 0, sizeof(g_trace_rings[idx]));
     g_trace_tail[idx] = 0;
 }
@@ -1278,8 +1286,10 @@ void sottrace_drain_to_serial(void) {
             }
             /* quiet (operator `watch`): the per-keystroke SSH response-profile +
              * conn-close are transport noise — skip the raw serial line for them
-             * (they are already dropped from the dashboard). */
-            int noisy = (e->type == SG_EV_RESPONSE_PROFILE_SERVED || e->type == SG_EV_CONN_CLOSE);
+             * (they are already dropped from the dashboard).  The structured
+             * export keeps them: its digest already left the machine
+             * (sottrace/commit.h), and a missing line reads as a removed one. */
+            int noisy = !g_trace_json && (e->type == SG_EV_RESPONSE_PROFILE_SERVED || e->type == SG_EV_CONN_CLOSE);
             if (!(g_orch_quiet && noisy)) {
                 if (g_trace_json) sottrace_format_json(line, sizeof(line), e);
                 else              sottrace_format_line(line, sizeof(line), e);

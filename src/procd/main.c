@@ -13,6 +13,8 @@
  *           that root cross-mapped into procd's vspace (and RO into orch).
  *           When present procd initializes the shared frames (visible RO to
  *           orch) instead of the private .bss buffer.
+ * argv[5] = (optional) IOPort 0x2F0-0x2F7 in procd's CSpace: the UART only procd
+ *           holds, where every tier change leaves the machine (procd/witness.h).
  *
  * PR 5 · CROSSING-OF-RUBICON · the idle Yield loop is replaced by a real
  * IPC dispatcher.  Requests arrive packed in MRs (MR(0)=op, MR(1..)=op-
@@ -34,6 +36,7 @@
 #include <procd/shm.h>
 #include <procd/events.h>
 #include <procd/functor.h>
+#include <procd/witness.h>
 #include <sotfs/wal.h>      /* PR 3 · sotfs_wal_payload_procd_mut_t */
 #include <sotfs/wal_ipc.h>  /* PR 4 · SOTFS_OP_WAL_LOG wire op */
 
@@ -107,6 +110,8 @@ extern procd_reply_t procd_handle_getpgid    (const procd_request_t *req,
 extern procd_reply_t procd_handle_set_tier   (sot_word_t badge,
                                                const procd_request_t *req,
                                                uint32_t new_tier_arg);
+extern procd_reply_t procd_handle_detail     (sot_word_t badge, uint64_t last_id, uint64_t events,
+                                               uint64_t lost, const uint8_t sha[32]);
 extern procd_reply_t procd_handle_rebind_functor(sot_word_t badge,
                                                   const procd_request_t *req,
                                                   uint32_t new_fs,
@@ -172,6 +177,14 @@ int main(int argc, char *argv[]) {
     procd_shm_header_t *h = (procd_shm_header_t *)shm;
     printf("[procd] shm ready · base=%p magic=0x%lx abi=%u table_n=%u\n",
            shm, (unsigned long)h->magic, h->abi_version, h->table_n);
+
+    /* ADR 0013, decision 5.  Before the first request: no box exists yet. */
+    if (procd_witness_init((argc > 5) ? (uint64_t)atol(argv[5]) : 0))
+        printf("[procd] testigo · canal propio 0x%X-0x%X · cada cambio de tier sale de la maquina antes del acuse\n",
+               PROCD_WITNESS_PORT_FIRST, PROCD_WITNESS_PORT_LAST);
+    else
+        printf("[procd] testigo · sin UART en 0x%X · el registro queda en memoria y se pierde al apagar\n",
+               PROCD_WITNESS_PORT_FIRST);
 
     /* PR 4 smoke marker: publish one event so subscribers can verify
      * the channel.  Today we only have the NTF half wired into orch
@@ -367,14 +380,9 @@ int main(int argc, char *argv[]) {
                 rep = procd_handle_getpgid(&req, target_pid);
                 break;
             }
-            /* PR 10 · OP_SET_TIER · badge-gated authoritative tier mutation.
-             * MR(2) = new tier (0..3).  Caller badge (read from sot_Recv
-             * above) is BADGE_ANOMALY_OP_SET_TIER (0xA009) when the
-             * anomaly's badged procd EP is used; the handler rejects
-             * everything else with -EPERM.  Publishes EV_TIER_CHANGED +
-             * EV_FUNCTOR_REBOUND on success · wake subscribers so the
-             * cross-vspace SHM readers (PR 14+) observe the new tier
-             * promptly. */
+            /* OP_SET_TIER · MR(2) = new tier (0..3).  Only orch's badge is accepted (principal_may_set_tier);
+             * orch changes the box after it reads the acknowledgement.  Publishes EV_TIER_CHANGED +
+             * EV_FUNCTOR_REBOUND · wake subscribers so the cross-vspace SHM readers observe it promptly. */
             case PROCD_OP_SET_TIER: {
                 uint32_t new_tier = (uint32_t)sot_msg_get(&in, 2);
                 rep = procd_handle_set_tier(badge, &req, new_tier);
@@ -383,7 +391,17 @@ int main(int argc, char *argv[]) {
                 }
                 break;
             }
-            /* PR 10 · OP_REBIND_FUNCTOR · same badge contract as SET_TIER but
+            case PROCD_OP_DETAIL: {
+                uint8_t sha[32];
+                for (int i = 0; i < 4; ++i) {
+                    uint64_t w = (uint64_t)sot_msg_get(&in, 4 + i);
+                    memcpy(sha + 8 * i, &w, 8);
+                }
+                rep = procd_handle_detail(badge, (uint64_t)sot_msg_get(&in, 1), (uint64_t)sot_msg_get(&in, 2),
+                                          (uint64_t)sot_msg_get(&in, 3), sha);
+                break;
+            }
+            /* PR 10 · OP_REBIND_FUNCTOR · badge-gated like SET_TIER but
              * mutates functor_fs/functor_net/functor_proc directly without
              * touching the tier number.  Publishes EV_FUNCTOR_REBOUND only. */
             case PROCD_OP_REBIND_FUNCTOR: {

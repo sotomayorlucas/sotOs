@@ -31,6 +31,9 @@
  * Returns label=0 on success, label=1 (pid out of range),
  * label=2 (pid not found). */
 #define ORCH_OP_PROMOTE_TIER  6
+/* its reply label when procd did not record the change: the tier is the old one, and a box that was going up is held
+ * until procd answers (lucas/tier_hold.h) */
+#define ORCH_PROMOTE_UNRECORDED 3
 
 /* A3-Phase-B: anomaly event from orch → external anomaly process.
  * MR(0) = pid       (sotbox synthetic_pid)
@@ -307,13 +310,10 @@ typedef struct orch_bootstrap_info {
      * truth. */
     uint64_t  procd_listen_ep_slot;
     /* procd PR 10 · BADGED listen-EP cap in orch's CSpace with badge
-     * BADGE_ANOMALY_OP_SET_TIER (0xA009) · used by lucas_set_tier() to
-     * dual-write tier mutations to procd.  Distinct from
-     * procd_listen_ep_slot (unbadged) because OP_SET_TIER / OP_REBIND_FUNCTOR
-     * are badge-gated · the unbadged cap can't drive them.  0 if procd
-     * was not pre-spawned or the badged mint failed · lucas_set_tier
-     * still flips writes_silenced/is_isolated (demo invariant); procd just doesn't
-     * accumulate the authoritative tier history in that case. */
+     * BADGE_PRINCIPAL_ORCH (0xA00A) · used by lucas_set_tier() to
+     * record tier changes in procd before making them.  Today it is the
+     * same cap as procd_listen_ep_slot.  0 if procd was not pre-spawned or
+     * the mint failed: a box that falls is then held for good. */
     uint64_t  procd_set_tier_ep_slot;
     /*  · PR 5 · sotinit listen-EP cap in orch's CSpace.  Minted by root
      * from sotinit_listen_ep_obj after orch is spawned · orch forwards

@@ -54,6 +54,9 @@ Para instalarlo en una máquina (sin root, con unidad de systemd de usuario) en 
   no reintenta) y `src/cfgtx.rs` es el único que la usa: validar → aplicar → verificar por otra vía → asentar en la auditoría → confirmar (si no se puede asentar, se deshace). Las operaciones
   que piden confirmación (cambiar la personalidad con sesiones vivas, egreso `guarded`, bajar de nivel) devuelven 428 con las razones. Habilitarlo no cambia ningún otro argumento de la
   línea de QEMU (hay una prueba). Detalle y límites: `docs/management-plane.md` §7 y §11.
+- **El testimonio (decisión 5 del ADR 0013).** Con `[serial] testimony = "file"` el perfil agrega una UART en `0x2F0` que dentro del guest solo `procd` puede escribir: cada cambio de tier sale por ahí
+  **antes** de hacerse, a `testimony-NNNN.log` (uno por arranque). El daemon no lo lee. Se comprueba con `tools/testimony-verify.py testimony-NNNN.log audit-NNNN.ndjson`. Con el disco lleno
+  QEMU tira las líneas sin avisar: vigilá el espacio.
 - **Telemetría en vivo (Fase 3).** Con `[telemetry] enabled = true` (exige `serial.audit = "file"`) el daemon sigue el NDJSON que sottrace escribe por COM2 (`audit-NNNN.ndjson`, uno por arranque), lo
   **sella con su propio reloj** (el `tsc` del invitado queda aparte, como dato), lo guarda en SQLite (modo WAL) y lo exporta a `export/events-<instancia>-<fecha>-NNNN.ndjson` rotado (y, si se pide,
   a syslog). La UI, el archivo y la base ven **el mismo evento con el mismo `seq` y `metadata.uid`**. Una línea que no cumple el contrato se descarta **con su razón** y se cuenta; nada se arregla en silencio.

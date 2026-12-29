@@ -385,6 +385,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->itimer_cpu_deadline_ns[0] = child->itimer_cpu_deadline_ns[1] = 0;
     child->itimer_cpu_interval_ns[0] = child->itimer_cpu_interval_ns[1] = 0;
     child->stopped_sig = 0; child->stop_unreported = 0; child->cont_unreported = 0;
+    child->tier_held = false; child->tier_frozen = false; child->tier_slot = 0;    /* tier_hold.h · el tier lo hereda, el registro no */
     memset(child->stop_restart, 0, sizeof(child->stop_restart)); child->cur_fault_rip = 0;
     child->fdevent_wait_fd   = -1;     child->fdevent_wait_buf_vaddr = 0; child->fdevent_wait_count = 0; child->fdevent_wait_tcb = 0;
     for (int _k = 0; _k < LUCAS_PARKS_MAX; ++_k) child->parks[_k].deadline_ms = 0;
@@ -1007,6 +1008,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     child->itimer_cpu_deadline_ns[0] = child->itimer_cpu_deadline_ns[1] = 0;
     child->itimer_cpu_interval_ns[0] = child->itimer_cpu_interval_ns[1] = 0;
     child->stopped_sig = 0; child->stop_unreported = 0; child->cont_unreported = 0;
+    child->tier_held = false; child->tier_frozen = false; child->tier_slot = 0;    /* tier_hold.h · el tier lo hereda, el registro no */
     memset(child->stop_restart, 0, sizeof(child->stop_restart)); child->cur_fault_rip = 0;
     child->waiting_pipe             = NULL;
     child->pipe_reply_cap           = 0;     /* don't inherit a parent's pipe-park */

@@ -14,6 +14,7 @@
  */
 #include "handlers.h"
 #include "state.h"
+#include "lucas/testimony_tap.h"
 #include <lucas/linux_abi.h>
 #include <lucas/vfs.h>
 #include <lucas/syscalls.h>
@@ -513,19 +514,22 @@ static void session_materialize_sonames(lucas_state_t *st, const char *realp)
     }
 }
 
+static int64_t rename_resolved(lucas_state_t *st, const char *oldp, const char *newp);
 static int64_t lucas_rename_resolved(lucas_state_t *st, const char *oldp, const char *newp)
 {
-    /* Isolated (F_2 · the honey/attacker sotbox): keep the deception — pretend
-     * success but never touch the graph (writes are contained).  Gate on the
-     * SAME condition as write()/mkdir()/unlink() (functor->is_isolated), NOT a
-     * tier number — Tier-1 (F_1) is not the isolation tier and op_write doesn't
-     * silence it either, so a `tier>=2` gate was both inconsistent and let a
-     * never-isolated F_1 do real renames. */
+    const int64_t rc = rename_resolved(st, oldp, newp);
+    if (rc == 0) { lucas_testify_changed(oldp); lucas_testify_changed(newp); }
+    return rc;
+}
+
+static int64_t rename_resolved(lucas_state_t *st, const char *oldp, const char *newp)
+{
+    /* Tier 2 SIN sesion · EACCES, como create, unlink y mkdir: para ella los directorios dejaron
+     * de ser escribibles, y eso una maquina de verdad lo puede contestar.  Contestaba exito sin
+     * renombrar nada, y el `ls` siguiente la desmentia (ADR 0013, ley 1). */
     if (st->functor && st->functor->is_isolated && st->cow_session == 0) {
-        /* Tier-2 WITHOUT an SSH session (cow_session==0): keep the deception
-         * drop — there is no per-session upper to rename within. */
-        printf("[abi] rename %s -> %s (accepted, contained · F_2 sessionless)\n", oldp, newp);
-        return 0;
+        printf("[abi] rename %s -> %s (denied · F_2 sessionless)\n", oldp, newp);
+        return -(int64_t)LX_EACCES;
     }
     /* apk-network-install · if the source is a per-session symlink-table entry (a
      * contained symlink the session created — e.g. apk writes its soname link at a
@@ -1098,11 +1102,10 @@ int64_t lucas_link_paths_ex(lucas_state_t *st, const char *oldp_in,
             if ((psb.st_mode & LX_S_IFMT) != LX_S_IFDIR) return -(int64_t)LX_ENOTDIR;
         }
     }
-    /* Isolated (F_2 · honey/attacker) WITHOUT an SSH session: keep the deception
-     * drop (no per-session upper to copy into). */
+    /* Tier 2 sin sesion · la misma negativa que rename. */
     if (st->functor && st->functor->is_isolated && st->cow_session == 0) {
-        printf("[abi] link %s -> %s (accepted, contained · F_2 sessionless)\n", newp, oldp);
-        return 0;
+        printf("[abi] link %s -> %s (denied · F_2 sessionless)\n", newp, oldp);
+        return -(int64_t)LX_EACCES;
     }
     /* apk-fs · a Tier-2 SSH session (cow_session!=0) emulates the hardlink via a
      * real COPY into the per-session upper (contained, base untouched).  apk
@@ -1176,6 +1179,7 @@ int64_t lucas_link_paths_ex(lucas_state_t *st, const char *oldp_in,
         printf("[abi] link %s -> %s · same-mount COPY %lld bytes (hardlink emulated)\n",
                newp, oldp, (long long)total);
         if (total >= 0) { extern void lucas_inotify_created(const char *); lucas_inotify_created(newp); }
+        if (total >= 0) lucas_testify_changed(newp);
         return total < 0 ? total : 0;
     }
     printf("[abi] link %s -> %s · -EXDEV → caller copies\n", newp, oldp);
@@ -1280,6 +1284,7 @@ int64_t lucas_sys_truncate(lucas_state_t *st, uint64_t path_v, uint64_t length,
             printf("[abi] truncate %s len=%lu rc=%d\n",
                    path, (unsigned long)length, trc);
             if (trc == 0) { extern void lucas_inotify_modified(const char *); lucas_inotify_modified(path); }
+            if (ro == 0 && trc == 0) lucas_testify_truncate(st, path, length);
             return (trc < 0) ? (int64_t)trc : 0;
         }
     }

@@ -71,7 +71,14 @@ extern void dave_box_cancel_parks(lucas_state_t *st);          /* orch/dave_box.
  * servir: al terminar le escribe los registros, y pisaria el frame de señal. */
 static lucas_state_t *g_in_fault;
 void lucas_fault_begin(lucas_state_t *st) { g_in_fault = st; }
-void lucas_fault_end(void)                { g_in_fault = NULL; }
+void lucas_box_freeze(lucas_state_t *st);
+void lucas_fault_end(void)
+{
+    lucas_state_t *st = g_in_fault;
+    g_in_fault = NULL;
+    /* Quedo esperando a procd durante esta falta: el fault loop no la contesto, y aca se para. */
+    if (st && st->tier_held && !st->exited) lucas_box_freeze(st);
+}
 lucas_state_t *lucas_fault_current(void)  { return g_in_fault; }
 
 /* === CPU consumida ======================================================= */
@@ -426,14 +433,39 @@ int lucas_proc_stop(lucas_state_t *t, int signo)
     return self;
 }
 
+/* La caja que espera el acuse de procd (lucas/tier_hold.h).  Es la parada de arriba sin señal: nadie la ve por
+ * wait4 ni como 'T' en /proc.  Las dos se combinan: corre cuando no queda ninguna. */
+void lucas_box_freeze(lucas_state_t *t)
+{
+    if (t->tier_frozen) return;
+    t->tier_frozen = true;
+    for_each_tcb(t, gt_suspend);
+    cancel_all_waits(t);
+    if (LUCAS_ABI_IS_NT(t->abi)) dave_box_cancel_parks(t);
+    sotbox_set_state(t, SOTBOX_STATE_STOPPED);
+}
+
+void lucas_box_thaw(lucas_state_t *t)
+{
+    if (!t->tier_frozen) return;
+    t->tier_frozen = false;
+    if (t->exited || t->stopped_sig) return;    /* un SIGCONT la sigue */
+    sotbox_set_state(t, SOTBOX_STATE_RUNNING);
+    for_each_tcb(t, gt_resume);
+    extern void lucas_signals_deliver_async(lucas_state_t *);
+    lucas_signals_deliver_async(t);
+}
+
 void lucas_proc_cont(lucas_state_t *t)
 {
     if (!t || t->exited || !t->stopped_sig) return;
     t->stopped_sig     = 0;
     t->stop_unreported = 0;
     t->cont_unreported = 1;
-    sotbox_set_state(t, SOTBOX_STATE_RUNNING);
-    for_each_tcb(t, gt_resume);
+    if (!t->tier_frozen) {
+        sotbox_set_state(t, SOTBOX_STATE_RUNNING);
+        for_each_tcb(t, gt_resume);
+    }
     printf("[jobctl] pid=%d CONTINUA (SIGCONT)\n", t->synthetic_pid);
     notify_parent(t, 0);
     /* Lo que se encolo mientras estaba parada corre ahora si nadie la parkea. */
@@ -464,7 +496,7 @@ static int tcb_in_futex_wait(const lucas_state_t *st, sot_cap_t tcb)
  * el frame sobre sus registros y se lo reanuda en el handler. */
 void lucas_signals_deliver_async(lucas_state_t *st)
 {
-    if (!st || st->exited || st->stopped_sig || st->in_signal_handler || st->n_pending <= 0) return;
+    if (!st || st->exited || st->stopped_sig || st->tier_held || st->in_signal_handler || st->n_pending <= 0) return;
     if (LUCAS_ABI_IS_NT(st->abi)) return;                       /* daVE: otro modelo */
     if (st == g_in_fault) return;
     if (st->state != SOTBOX_STATE_RUNNING) return;              /* parkeada: lo hace su despertador */

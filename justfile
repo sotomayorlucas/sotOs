@@ -29,6 +29,10 @@ BUILD_DIR  := "build"
 # virtualization); otherwise TCG software emulation so boots still work.
 KVM_FLAGS  := `test -w /dev/kvm 2>/dev/null && echo "-enable-kvm -cpu host" || echo "-accel tcg -cpu max"`
 
+# El testimonio (decision 5 del ADR 0013): la UART que solo `procd` puede escribir.  Cada cambio de tier sale por aca antes de hacerse.  Se suma al
+# archivo de los arranques anteriores; se comprueba con `python3 tools/testimony-verify.py build/testimonio.log`.
+TESTIGO    := "-chardev file,id=tst0,path=" + BUILD_DIR + "/testimonio.log,append=on -device isa-serial,chardev=tst0,iobase=0x2f0,irq=3"
+
 # PCID needs the vCPU to expose CPUID.1:ECX.PCID; sotKernel's head.S pcid_check HANGS
 # the boot ("PCIDs not supported by the processor") when it's absent. Two hosts
 # lack it: (a) TCG software emulation (no /dev/kvm), and (b) WSL2 — Hyper-V
@@ -175,7 +179,7 @@ run mem="4096":
     sleep 1
     qemu-system-x86_64 \
         -m {{mem}} -display none -serial mon:stdio -serial null \
-        {{KVM_FLAGS}} \
+        {{KVM_FLAGS}} {{TESTIGO}} \
         -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
         -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
         -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
@@ -212,7 +216,7 @@ run-demo mem="4096":
     @echo "consola del operador · :18022 -> :22 · Ctrl-A X para salir"
     qemu-system-x86_64 \
         -m {{mem}} -display none -serial mon:stdio -serial null \
-        {{KVM_FLAGS}} \
+        {{KVM_FLAGS}} {{TESTIGO}} \
         -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
         -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
         -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
@@ -229,7 +233,7 @@ run-interactive mem="4096":
         (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
     qemu-system-x86_64 \
         -m {{mem}} -display gtk -vga none -serial mon:stdio \
-        {{KVM_FLAGS}} \
+        {{KVM_FLAGS}} {{TESTIGO}} \
         -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
         -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
         -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
@@ -260,7 +264,7 @@ run-3pane mem="4096":
         qemu-system-x86_64 -m {{mem}} -display none \
             -serial mon:stdio \
             -serial unix:/tmp/sotos-trace.sock,server,nowait \
-            {{KVM_FLAGS}} \
+            {{KVM_FLAGS}} {{TESTIGO}} \
             -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
             -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
             -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
@@ -306,7 +310,7 @@ run-4pane mem="4096":
             -chardev stdio,id=c1,mux=on,signal=off,logfile=/tmp/sotos-com1.log -mon chardev=c1 -serial chardev:c1 \
             -chardev socket,id=c2,path=/tmp/sotos-trace.sock,server=on,wait=off,logfile=/tmp/sotos-trace.log -serial chardev:c2 \
             -chardev socket,id=c3,path=/tmp/sotos-orch.sock,server=on,wait=off,logfile=/tmp/sotos-orch.log -serial chardev:c3 \
-            {{KVM_FLAGS}} \
+            {{KVM_FLAGS}} {{TESTIGO}} \
             -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
             -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
             -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
@@ -566,7 +570,7 @@ run-honeypot timeout="150" log="/tmp/sottrace-honeypot.log":
     @echo "Booting {{timeout}}s · hostfwd tcp::18080-:80 · log → {{log}}"
     timeout {{timeout}} qemu-system-x86_64 \
         -m 4096 -display none -serial stdio \
-        {{KVM_FLAGS}} \
+        {{KVM_FLAGS}} {{TESTIGO}} \
         -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
         -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
         -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
@@ -593,7 +597,7 @@ run-honeypot-pcap timeout="150" log="/tmp/sottrace-honeypot-pcap.log":
     @echo "Booting {{timeout}}s · hostfwd :80/:22/:443 · pcap → /tmp/honeypot.pcap · log → {{log}}"
     timeout {{timeout}} qemu-system-x86_64 \
         -m 4096 -display none -serial stdio \
-        {{KVM_FLAGS}} \
+        {{KVM_FLAGS}} {{TESTIGO}} \
         -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
         -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
         -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
@@ -1130,7 +1134,7 @@ test:
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
              test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit test-tty-ldisc-unit \
              test-tty-session-unit test-tty-fg-unit test-clock-unit \
-             test-cow-overlay-unit test-sotfs-session-unit test-persona-session-unit \
+             test-cow-overlay-unit test-testimony-unit test-tier-hold-unit test-witness-unit test-sotfs-session-unit test-persona-session-unit \
              test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit test-vm-prot-unit test-vmm-introspect test-vmm-winsym test-vmm-net \
              test-union-unit test-execve-resolve-unit test-apk-ioc-unit \
              test-sysroot-lnk-unit test-sotfs-session-route-unit \
@@ -1944,13 +1948,15 @@ sensor minutes="60" egress="" dir="/var/tmp/sotos-evidence":
     @mkdir -p {{dir}}
     @echo "[sensor] honey-SSH on :18022 · HTTP :18080 · HTTPS :18443"
     @echo "[sensor] egress    → {{ if egress == "" { "tree default" } else { egress } }}"
-    @echo "[sensor] evidence  → {{dir}}/audit-<stamp>.ndjson (OCSF) + console-<stamp>.log"
+    @echo "[sensor] evidence  → {{dir}}/audit-<stamp>.ndjson (OCSF) + console-<stamp>.log + testimonio-<stamp>.log"
+    @echo "[sensor] check it:    tools/testimony-verify.py testimonio-<stamp>.log audit-<stamp>.ndjson"
     @echo "[sensor] stamp it with wall-clock:  tools/sottrace_ocsf.py < audit-<stamp>.ndjson"
     stamp=$(date +%Y%m%d-%H%M%S); \
     timeout $(({{minutes}} * 60)) qemu-system-x86_64 \
         -m 4096 -display none \
         -serial file:{{dir}}/console-$stamp.log \
         -serial file:{{dir}}/audit-$stamp.ndjson \
+        -chardev file,id=tst0,path={{dir}}/testimonio-$stamp.log -device isa-serial,chardev=tst0,iobase=0x2f0,irq=3 \
         {{ if egress == "" { "" } else { "-fw_cfg name=opt/sotos/egress,string=" + egress } }} \
         {{ if egress == "on" { "-fw_cfg name=opt/sotos/epoch,string=$(date +%s)" } else if egress == "guarded" { "-fw_cfg name=opt/sotos/epoch,string=$(date +%s)" } else { "" } }} \
         {{KVM_FLAGS}} \
@@ -2083,8 +2089,8 @@ test-sysroot-lnk-unit:
 
 # procd · SPAWN anota al padre por su pid, no por su ranura (src/procd/handlers_lifecycle.c); un mutante.
 test-procd-spawn-unit:
-    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -I include -I sotkernel/include -I sotkernel/libsot src/test/procd_spawn_unit/procd_spawn_unit.c src/procd/handlers_lifecycle.c src/procd/table.c -o /tmp/procd_spawn_unit && /tmp/procd_spawn_unit
-    @clang -fsanitize=address,undefined -fno-sanitize-recover=all -DMUT_SPAWN_PPID_IS_SLOT -I include -I sotkernel/include -I sotkernel/libsot src/test/procd_spawn_unit/procd_spawn_unit.c src/procd/handlers_lifecycle.c src/procd/table.c -o /tmp/procd_spawn_unit_mut || exit 1; \
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -I include -I sotkernel/include -I sotkernel/libsot src/test/procd_spawn_unit/procd_spawn_unit.c src/procd/handlers_lifecycle.c src/procd/witness.c src/procd/table.c -o /tmp/procd_spawn_unit && /tmp/procd_spawn_unit
+    @clang -fsanitize=address,undefined -fno-sanitize-recover=all -DMUT_SPAWN_PPID_IS_SLOT -I include -I sotkernel/include -I sotkernel/libsot src/test/procd_spawn_unit/procd_spawn_unit.c src/procd/handlers_lifecycle.c src/procd/witness.c src/procd/table.c -o /tmp/procd_spawn_unit_mut || exit 1; \
         if /tmp/procd_spawn_unit_mut >/dev/null 2>&1; then echo "[procd-spawn-unit] FAIL · el mutante MUT_SPAWN_PPID_IS_SLOT no fue detectado"; exit 1; fi; \
         echo "[procd-spawn-unit] mutante MUT_SPAWN_PPID_IS_SLOT detectado"
 
@@ -2108,6 +2114,41 @@ test-apk-ioc-unit:
 # host unit · per-session COW-lite overlay (Tier-2 :w read-back)
 test-cow-overlay-unit:
     cc -I include src/test/cow_overlay_unit/cow_overlay_unit.c src/lucas/cow_overlay.c -o /tmp/cou && /tmp/cou
+    @# Ley 1 del ADR 0013 · todas las historias cortas contra un archivo honesto; los tres mutantes son los tres defectos que habia.
+    cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I include src/test/cow_overlay_unit/cow_honest_unit.c src/lucas/cow_overlay.c -o /tmp/cow_honest && /tmp/cow_honest
+    @for m in MUT_COW_PATH_CUT MUT_COW_BASE_CUT MUT_COW_TRUNCATE_FORGETS; do \
+        cc -std=c11 -O1 -D$m -I include src/test/cow_overlay_unit/cow_honest_unit.c src/lucas/cow_overlay.c -o /tmp/cow_honest_mut || exit 1; \
+        if /tmp/cow_honest_mut >/dev/null 2>&1; then echo "[cow-honest] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[cow-honest] mutante $m detectado"; \
+    done
+    @cc -DMUT_COW_NO_RESERVE -I include src/test/cow_overlay_unit/cow_overlay_unit.c src/lucas/cow_overlay.c -o /tmp/cou_mut || exit 1; \
+        if /tmp/cou_mut >/dev/null 2>&1; then echo "[cow-overlay] FAIL · el mutante MUT_COW_NO_RESERVE no fue detectado"; exit 1; fi; \
+        echo "[cow-overlay] mutante MUT_COW_NO_RESERVE detectado"
+
+# Decision 4 del ADR 0013 · procd registra y despues cambia el tier; sin acuse la caja se detiene.  Historias al azar y dos mutantes.
+test-tier-hold-unit:
+    cc -std=gnu11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I include -I sotkernel/include -I sotkernel/libsot -I src src/test/tier_hold_unit/tier_hold_unit.c src/lucas/functor.c src/lucas/tier_hold.c -o /tmp/tier_hold_unit && /tmp/tier_hold_unit
+    @for m in MUT_TIER_FIRST MUT_TIER_NO_HOLD; do \
+        cc -std=gnu11 -O1 -w -D$m -I include -I sotkernel/include -I sotkernel/libsot -I src src/test/tier_hold_unit/tier_hold_unit.c src/lucas/functor.c src/lucas/tier_hold.c -o /tmp/tier_hold_mut || exit 1; \
+        if /tmp/tier_hold_mut >/dev/null 2>&1; then echo "[tier-hold] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[tier-hold] mutante $m detectado"; \
+    done
+
+# Decision 5 del ADR 0013 · procd saca cada cambio de tier por su UART antes de acusarlo, y el resumen encadenado del detalle de orch.  UART que se
+# atasca al azar, el verificador de afuera sobre lo que salio, archivos alterados, y siete mutantes.
+test-witness-unit:
+    @bash src/test/witness_unit/run.sh
+
+# El indice de testimonio (ADR 0013) contra un oraculo que guarda todos los archivos posibles: ningun señuelo que el indice deje pasar
+# se queda sin una maquina honesta que lo explique, y ninguna maquina honesta queda acusada.  La segunda linea lo prueba con SHA-256 real.
+test-testimony-unit:
+    cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -I include src/test/testimony_unit/testimony_unit.c -o /tmp/testimony_unit && /tmp/testimony_unit
+    cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DREAL_DIGEST -I include src/test/testimony_unit/testimony_unit.c src/sotos/sha256.c -o /tmp/testimony_real && /tmp/testimony_real
+    @for m in MUT_TESTIMONY_LOST_IS_FREE MUT_TESTIMONY_SPLIT_FORGETS MUT_TESTIMONY_HOLE_IS_UNKNOWN MUT_TESTIMONY_SIZE_FREE; do \
+        cc -std=c11 -O2 -D$m -I include src/test/testimony_unit/testimony_unit.c -o /tmp/testimony_mut || exit 1; \
+        if /tmp/testimony_mut >/dev/null 2>&1; then echo "[testimony] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[testimony] mutante $m detectado"; \
+    done
 
 # host unit · per-session sotfs-upper ownership map + reap (apk-fs Phase 1)
 test-sotfs-session-unit:
@@ -2795,6 +2836,18 @@ gate-wal-blob-truncate:
 gate-http-date:
     bash tools/http-date-gate.sh
 
+# Ley 1 del ADR 0013 en la imagen real · una sesion SSH escribe, relee, mide, trunca, mueve y borra, y otra mira que quedo (KVM, ~40 s).  `just gate-coherence reread`
+# exige 0 respuestas desmentidas a una caja sin sesion en Tier 1 y Tier 2, y pide antes SOTOS_DEMO_SCENARIO=tier-reread just build.
+# `acuse` pide ademas un procd que se niega (`just build-tier-nack`): la caja se detiene y despues contesta lo mismo (decision 4).
+# `atascado` usa la imagen de reread, con el canal de procd lleno (decision 5).
+gate-coherence mode="session":
+    bash tools/coherence-gate.sh {{mode}}
+
+# Decision 5 del ADR 0013 en la imagen real · lo que sale por la UART de procd alcanza para comprobar desde afuera lo que orch exporta por COM2 (KVM, ~40 s).
+# `atascado`: la sesion llega con ese canal lleno y no se la contesta hasta que drena.
+gate-testimony mode="detalle":
+    bash tools/testimony-gate.sh {{mode}}
+
 # PASS · una sola historia Alpine, sin mezcla de Ubuntu
 gate-persona-coherence:
     bash tools/persona-coherence-gate.sh
@@ -2850,6 +2903,12 @@ build-deterministic SEED:
     cd {{BUILD_DIR}} && cmake -DSotOsDeterminismSeed={{SEED}} .. >/dev/null
     @just build
     @echo "built with a FIXED SEED ({{SEED}}) · not deployable · 'just build-nondeterministic' to restore"
+
+# Rebuild with a procd that refuses every promotion N times before it records it, in the scenario `just gate-coherence acuse` needs:
+# promoted boxes are HELD on purpose.  NEVER deploy it.  N=0 restores.
+build-tier-nack N="20":
+    cd {{BUILD_DIR}} && cmake -DSotOsProcdTierNack={{ if N == "0" { "" } else { N } }} .. >/dev/null
+    @SOTOS_DEMO_SCENARIO={{ if N == "0" { "default" } else { "tier-reread" } }} just build
 
 # Compile a fault matrix into the image · see tools/faults.example.txt for the
 # format and scripts/gen-fault-matrix.sh for what each field means.  A build

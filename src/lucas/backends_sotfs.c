@@ -40,6 +40,7 @@
 #include <orch/proto.h>
 #include <orch/anomaly_log.h>
 #include "lucas/cow_overlay.h"   /* Phase C · per-session COW-lite read-merge */
+#include "lucas/file_view.h"     /* sesion o grupo caido · de quien es lo que se ve */
 #include "lucas/sotfs_session.h" /* apk-fs · per-session sotfs-upper ownership + reap */
 /* apk-fs · the per-session owner map (sotfs_session.h, kept sotKernel-dep-free for the
  * host unit test) hand-mirrors SOTFS_MAX_INODES; assert they stay in lockstep so a
@@ -201,6 +202,71 @@ static inline int backend_root(void *backend)
     return g_sotfs.root_id;
 }
 
+/* LA CLAVE DEL OVERLAY DE SESION ES EL INODO, no la ruta del handle.
+ *
+ * Era `h->path`, que se corta a 63 bytes y es relativa al montaje: dos archivos
+ * de la base con los mismos primeros 63 bytes, o el mismo nombre en dos montajes,
+ * compartian entrada, y la sesion leia en uno lo que habia escrito en el otro.
+ * El inodo de la base no cambia mientras dura la sesion: ella no lo puede borrar. */
+static const char *cow_inode_key(int inode_id, char buf[24])
+{
+    snprintf(buf, 24, "inode:%d", inode_id);
+    return buf;
+}
+
+/* DE QUIEN ES LO QUE EL QUE LLAMA VE Y HACE.  Tres preguntas, y se hacen ACA: con condiciones
+ * parecidas repartidas por el archivo, una llamada terminaba desmintiendo a la de al lado.
+ *
+ *   caller_view      con que vista mira (lucas/file_view.h): su sesion, su grupo caido, o 0.
+ *   containing_view  donde quedan sus cambios.  La misma, salvo la caja de egress del
+ *                    operador, que mira como la sesion y escribe en la verdad.
+ *   creating_view    de quien es lo que CREA.  Una caja sin sesion que se instala en una ruta
+ *                    de persistencia la crea en la verdad a proposito: tiene que seguir ahi
+ *                    despues de un reinicio (F_persistence). */
+static int view_tier(const lucas_state_t *c) { return c->cow_session ? 2 : c->tier; }   /* para la traza */
+static uint32_t caller_view(void) { return lucas_file_view(lucas_get_current_caller()); }
+
+static uint32_t containing_view(void)
+{
+    const lucas_state_t *c = lucas_get_current_caller();
+    return (c && c->functor && c->functor->is_egress) ? 0 : lucas_file_view(c);
+}
+
+static uint32_t creating_view(void)
+{
+    const lucas_state_t *c = lucas_get_current_caller();
+    if (!c || c->cow_session) return c ? c->cow_session : 0;
+    return (c->pending_sotfs_hint & SOTFS_HINT_FUNCTOR_PERSISTENCE) ? 0 : c->cow_group;
+}
+
+/* Una caja caida SIN vista no existe (lucas_file_view_split se la da a todas).  Si un camino
+ * de arranque se la saltara, se niega: ni la verdad ni un exito inventado. */
+static bool fallen_without_view(void)
+{
+    const lucas_state_t *c = lucas_get_current_caller();
+    return c && c->functor && (c->functor->is_isolated || c->functor->writes_silenced) &&
+           lucas_file_view(c) == 0;
+}
+
+/* La vista del que llama si sus cambios sobre `inode_id` van al overlay; 0 si van al
+ * grafo, porque el inodo es suyo o porque no tiene vista aparte. */
+static uint32_t view_over_base(int inode_id)
+{
+    const uint32_t view = containing_view();
+    return view && lucas_sotfs_session_owner(inode_id) != view ? view : 0;
+}
+
+/* El tamaño que la sesion ve de un inodo de la base · el del overlay si lo toco.
+ * Sin esto un `stat` desmentia al `read` de al lado, y O_APPEND —que pregunta el
+ * tamaño antes de escribir— ponia el segundo `>>` encima del primero. */
+static uint64_t cow_visible_size(int inode_id, uint64_t base_size)
+{
+    char key[24];
+    const uint32_t sess = view_over_base(inode_id);
+    const int n = sess ? lucas_cow_len(sess, cow_inode_key(inode_id, key)) : -1;
+    return n >= 0 ? (uint64_t)n : base_size;
+}
+
 /* Clock-fidelity · wall-clock seconds from the real-time clock.  The pure
  * sotfs library stays clock-free; the lucas layer stamps the inode here. */
 __attribute__((unused)) static int64_t sotfs_now_sec(void) { int64_t s, n; lucas_now_realtime(&s, &n); (void)n; return s; }
@@ -221,6 +287,10 @@ static void sotfs_stamp_create(int inode_id)
     if (inode_id <= 0) return;
     int slot = inode_id - 1;
     if (slot < 0 || slot >= SOTFS_MAX_INODES) return;
+    /* …y el numero, que pudo ser de otro archivo: ni dueño, ni borrado, ni overlay de antes. */
+    char key[24];
+    lucas_sotfs_session_fresh(inode_id);
+    lucas_cow_drop(cow_inode_key(inode_id, key));
     int64_t now; uint32_t nsec; sotfs_now(&now, &nsec);
     g_sotfs.inodes[slot].mtime_sec = now;
     g_sotfs.inodes[slot].ctime_sec = now;
@@ -1295,6 +1365,9 @@ int lucas_sotfs_chmod(const char *path, uint32_t mode)
 
 /* ── op_open ──────────────────────────────────────────────────────────── */
 
+static int op_truncate(void *backend, void *handle, int64_t newlen);   /* fwd · O_TRUNC */
+static int op_close(void *backend, void *handle);                      /* fwd · ídem */
+
 static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                    void **out_handle)
 {
@@ -1303,6 +1376,20 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
     int root = backend_root(backend);
 
     int inode_id = sotfs_resolve_path_from(&g_sotfs, root, path);
+
+    /* Lo que ESTA sesion borro no existe, y crearlo de nuevo lo trae vacio.  Solo un
+     * archivo de la base: lo de otra sesion ya lo tapa inode_hidden_from_caller. */
+    if (inode_id > 0) {
+        const uint32_t sess = view_over_base(inode_id);
+        char key[24];
+        if (sess && !lucas_sotfs_session_visible(inode_id, sess) &&
+            lucas_sotfs_session_owner(inode_id) == 0) {
+            if (!(flags & 0x40 /* O_CREAT */)) return -2;   /* -ENOENT */
+            int hrc = lucas_cow_truncate(sess, cow_inode_key(inode_id, key), NULL, 0, 0);
+            if (hrc != 0) return hrc;
+            (void)lucas_sotfs_session_unhide(inode_id, sess);
+        }
+    }
 
     /* DAC · only for a file that ALREADY exists.  A create has nothing to check
      * against yet (Linux checks the parent directory, which needs owner fields
@@ -1328,8 +1415,8 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
     if (inode_id > 0 && (flags & 0x200 /* O_TRUNC */)) {
         const sotfs_inode_t *tino = sotfs_inode_by_id(inode_id);
         if (tino && tino->kind == SOTFS_KIND_FILE) {
-            lucas_state_t *tc = lucas_get_current_caller();
-            if (!tc || tc->cow_session == 0) {           /* session upper: COW path */
+            if (fallen_without_view()) return -13;
+            if (caller_view() == 0) {                    /* con vista aparte: abajo, con su handle */
                 (void)sotfs_file_truncate(&g_sotfs, inode_id, 0);
                 sotfs_stamp_write(inode_id);
             }
@@ -1358,8 +1445,9 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
              * REPLACES the legacy -EACCES "Synth-drop" so apk can really create
              * /usr/bin/<pkg>, /etc/apk/world, /lib/apk/db/installed, etc.  A
              * Tier-2 caller WITHOUT a session (cow_session == 0, e.g. a Tier-0
-             * fork child) keeps the legacy drop · no per-session owner to tag. */
-            bool session_create = (caller != NULL) && (caller->cow_session != 0);
+             * fork child) keeps the legacy drop: EACCES, y es una negativa honesta. */
+            const bool session_create = (caller != NULL) && (caller->cow_session != 0);
+            const uint32_t owner = creating_view();
             if (caller && caller->functor && caller->functor->is_isolated &&
                 !fpersist_override && !session_create) {
                 printf("[isolated] pid=%d tier=2 · sotfs create_file %s silently dropped (Synth branch)\n",
@@ -1368,13 +1456,13 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                                                    (uint32_t)caller->synthetic_pid, path);
                 return -13; /* -EACCES · shell will report "Permission denied" */
             }
-            if (session_create) {
+            if (owner) {
                 /* The backend receives mount-relative paths. Keep the mount
                  * prefix in operator evidence so /etc and /tmp cannot alias. */
                 char evidence_path[SOTFS_MAX_NAME * 2];
                 const char *display_path = wal_qualify(root, path, evidence_path, sizeof(evidence_path));
-                printf("[isolated] pid=%d tier=2 sess=%u · sotfs create %s → session upper (tagged, base intact)\n",
-                       caller->synthetic_pid, caller->cow_session, display_path);
+                printf("[isolated] pid=%d tier=%d sess=%u · sotfs create %s → session upper (tagged, base intact)\n",
+                       caller->synthetic_pid, view_tier(caller), owner, display_path);
                 orch_anomaly_log_append_path((uint32_t)caller->synthetic_pid,
                                              ANOMALY_EV_CONTAINED_WRITE, display_path);
                 /* TODO(apk-fs P4/C5): trace_emit_isolated_write_drop renders as
@@ -1448,7 +1536,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                      * base dir the operator sees immediately).  A sessionless
                      * fpersist caller (cow_session==0 · captured-malware
                      * persistence) keeps the durable, observable behavior. */
-                    if (!caller_for_mkdir || caller_for_mkdir->cow_session == 0) {
+                    if (creating_view() == 0) {
                         /* Qualified mkdirp · same reason as op_mkdir. `cur` is
                          * the path so far, mount-relative, which is exactly what
                          * mkdirp wants once it names the right namespace. */
@@ -1460,8 +1548,8 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                     existing = sotfs_resolve_path_from(&g_sotfs, root, cur);
                     if (existing == 0) return -5;
                     sotfs_stamp_create(existing);   /* clock-fidelity */
-                    if (caller_for_mkdir && caller_for_mkdir->cow_session != 0)
-                        lucas_sotfs_session_tag(existing, caller_for_mkdir->cow_session);
+                    if (creating_view() != 0)
+                        lucas_sotfs_session_tag(existing, creating_view());
                     printf("[fpersist] auto-mkdir %s · inode=%d\n", cur, existing);
                 }
                 cur_parent = existing;
@@ -1497,12 +1585,8 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
          * inode (containment leak "concern-3") AND break a later session's write→read
          * of the same path.  The live graph + on-disk data blocks serve the session;
          * on reboot it is correctly gone.  (Tier-0/boot creates stay WAL-logged.) */
-        {
-            lucas_state_t *wc = lucas_get_current_caller();
-            bool sess = wc && wc->cow_session != 0;
-            if (!sess)
-                sotfs_wal_log_create_file((uint64_t)tx, parent_id, leaf, mode ? mode : 0644);
-        }
+        if (creating_view() == 0)
+            sotfs_wal_log_create_file((uint64_t)tx, parent_id, leaf, mode ? mode : 0644);
         sto_local_commit(tx);
         /* CURVATURE-AUTOPROMOTE · attribute curvature to calling sotbox. */
         {
@@ -1522,8 +1606,9 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
          * (= base, visible). */
         {
             lucas_state_t *tag_caller = lucas_get_current_caller();
-            if (tag_caller && tag_caller->cow_session != 0) {
-                lucas_sotfs_session_tag(inode_id, tag_caller->cow_session);
+            const uint32_t owner = creating_view();
+            if (owner) {
+                lucas_sotfs_session_tag(inode_id, owner);
                 /* COPY-UP · si el nombre EXISTE en la base estatica (el /etc, el /root de la persona) y no se pidio
                  * O_TRUNC, el archivo de la sesion arranca con ese contenido: es el MISMO archivo, ahora escribible.
                  * Antes nacia vacio y `echo x >> /etc/passwd` dejaba un passwd de una sola linea, precedida por los
@@ -1540,10 +1625,10 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                         static uint8_t seed[16384];
                         int64_t got = vfs_static_ops.read(vfs_static_state(), bh, seed, sizeof(seed), 0);
                         if (vfs_static_ops.close) vfs_static_ops.close(vfs_static_state(), bh);
-                        if (got > 0 && lucas_sotfs_session_charge(tag_caller->cow_session, (uint32_t)got) == 0 &&
+                        if (got > 0 && lucas_sotfs_session_charge(owner, (uint32_t)got) == 0 &&
                             sotfs_file_write(&g_sotfs, inode_id, 0, seed, (uint32_t)got) >= 0)
                             printf("[isolated] pid=%d sess=%u · copy-up %s · %lld bytes de la base\n",
-                                   tag_caller->synthetic_pid, tag_caller->cow_session, qpath, (long long)got);
+                                   tag_caller->synthetic_pid, owner, qpath, (long long)got);
                     }
                 }
             }
@@ -1567,6 +1652,14 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             if (path) {
                 strncpy(g_handles[i].path, path, sizeof(g_handles[i].path) - 1);
                 g_handles[i].path[sizeof(g_handles[i].path) - 1] = '\0';
+            }
+            /* O_TRUNC de una SESION · va por op_truncate, que distingue lo suyo (grafo
+             * y cuota) de la base (overlay).  No se hacia: `echo corto > x` sobre un
+             * archivo mas largo devolvia exito y dejaba la cola de lo anterior. */
+            if ((flags & 0x200 /* O_TRUNC */) && caller_view() != 0 &&
+                g_sotfs.inodes[inode_id - 1].kind == SOTFS_KIND_FILE) {
+                int trc = op_truncate(backend, &g_handles[i], 0);
+                if (trc != 0) { op_close(backend, &g_handles[i]); return trc; }
             }
             *out_handle = &g_handles[i];
             /* sottrace · P3 · FS_OPEN with the resolved VFS path. */
@@ -1634,9 +1727,15 @@ static void *op_dup_handle(void *backend, void *src)
  * Phase-1 visibility predicate (owner 0 = base → visible to everyone). */
 static bool inode_hidden_from_caller(int inode_id)
 {
-    lucas_state_t *vc = lucas_get_current_caller();
-    uint32_t sess = vc ? vc->cow_session : 0;
-    return !lucas_sotfs_session_visible(inode_id, sess);
+    return !lucas_sotfs_session_visible(inode_id, caller_view());
+}
+
+/* Por un DESCRIPTOR la pregunta es otra: un archivo borrado que sigue abierto se lee
+ * igual que antes, como en Linux.  Lo ajeno es solo lo que creo otra sesion. */
+static bool inode_foreign_to_caller(int inode_id)
+{
+    const uint32_t owner = lucas_sotfs_session_owner(inode_id);
+    return owner != 0 && owner != caller_view();
 }
 
 /* ── op_read ──────────────────────────────────────────────────────────── */
@@ -1660,24 +1759,19 @@ static int64_t op_read(void *backend, void *handle, void *buf,
      * the operator (cow_session==0) and other sessions get EBADF (they should
      * never hold a handle to a hidden inode, but guard the read path too).
      * Untagged base inodes (owner 0) pass for everyone. */
-    if (inode_hidden_from_caller(h->inode_id))
+    if (inode_foreign_to_caller(h->inode_id))
         return -9; /* -EBADF · not visible to this caller */
 
-    /* Phase C · per-session COW-lite read-merge.  A Tier-2 `:w` to a /tmp file
-     * is silently dropped (op_write's isolated branch never mutates the graph),
-     * so a re-read would otherwise show the OLD bytes — a honeypot tell.  If the
-     * caller belongs to an SSH session (cow_session != 0) and has overlaid this
-     * exact handle path, serve the overlay instead.  h->path is the VFS suffix
-     * (mount "/tmp" already stripped) — the SAME form op_write keys on (C3), so
-     * the (session,path) key is self-consistent.  cow_session==0 (Tier-0) and
-     * the empty-overlay pre-C3 case fall through to the unchanged base read. */
+    /* Phase C · per-session COW-lite read-merge.  A Tier-2 write to a BASE file
+     * never mutates the graph (op_write), so the re-read is served from the
+     * session overlay.  cow_session==0 (Tier-0) and a file the session never
+     * touched fall through to the unchanged base read. */
     {
-        lucas_state_t *cow_caller = lucas_get_current_caller();
-        if (cow_caller && cow_caller->cow_session != 0 &&
-            lucas_cow_has(cow_caller->cow_session, h->path)) {
+        char key[24];
+        const uint32_t sess = view_over_base(h->inode_id);
+        if (sess && lucas_cow_has(sess, cow_inode_key(h->inode_id, key))) {
             static uint8_t cow_scratch[LUCAS_COW_MAX_BYTES];
-            int total = lucas_cow_read(cow_caller->cow_session, h->path,
-                                       cow_scratch, sizeof(cow_scratch));
+            int total = lucas_cow_read(sess, key, cow_scratch, sizeof(cow_scratch));
             if (total < 0) total = 0;
             if (cursor >= (int64_t)total) return 0;
             size_t avail   = (size_t)total - (size_t)cursor;
@@ -1705,6 +1799,37 @@ static int64_t op_read(void *backend, void *handle, void *buf,
 
 /* ── op_write ─────────────────────────────────────────────────────────── */
 
+/* El archivo de la base ENTERO, como lo ve la sesion antes de tocarlo (ver
+ * lucas_cow_splice).  Es el inodo sotfs si tiene contenido; si esta vacio, la capa
+ * honey estatica (el /etc de la persona vive ahi, y en el grafo hay un /passwd
+ * vacio).  Lo deja en g_cow_base y devuelve el largo; si no entra, un largo mayor. */
+static uint8_t g_cow_base[LUCAS_COW_MAX_BYTES];   /* un solo hilo: op_write y op_truncate lo comparten */
+
+static uint64_t cow_base_of(void *backend, const sotfs_handle_t *h)
+{
+    uint8_t *const out = g_cow_base;
+    const uint32_t cap = sizeof(g_cow_base);
+    const uint64_t size = (uint64_t)g_sotfs.inodes[h->inode_id - 1].size;
+    if (size > cap) return size;
+    int64_t got = size ? sotfs_file_read(&g_sotfs, h->inode_id, 0, out, cap) : 0;
+    if (got > 0) return (uint64_t)got;
+
+    char qbuf[SOTFS_MAX_NAME * 2];
+    const char *qpath = wal_qualify(backend_root(backend), h->path, qbuf, sizeof(qbuf));
+    extern const vfs_ops_t vfs_static_ops;
+    extern void *vfs_static_state(void);
+    void *bh = NULL;
+    if (!qpath || vfs_static_ops.open(vfs_static_state(), qpath, 0, 0, &bh) != 0 || !bh)
+        return 0;
+    uint8_t more;
+    got = vfs_static_ops.read(vfs_static_state(), bh, out, cap, 0);
+    if (got == (int64_t)cap &&
+        vfs_static_ops.read(vfs_static_state(), bh, &more, 1, (int64_t)cap) > 0)
+        got = (int64_t)cap + 1;
+    if (vfs_static_ops.close) vfs_static_ops.close(vfs_static_state(), bh);
+    return got > 0 ? (uint64_t)got : 0;
+}
+
 static int64_t op_write(void *backend, void *handle, const void *buf,
                          size_t count, int64_t cursor)
 {
@@ -1727,25 +1852,19 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
      * graph stays pristine and the operator still observes the containment via
      * the same [isolated] trace event.
      *
-     * KEYING CONTRACT (C2): the sotfs backend keys the overlay by the handle's
-     * SUFFIX (h->path · mount "/tmp" already stripped) — the SAME form op_read's
-     * read-merge keys on, so the (session,path) key is self-consistent.
-     *
-     * The overlay is whole-entry replace (lucas_cow_write sets len=n from off 0),
-     * so a positional write (cursor>0, e.g. vim chunking a >4 KiB buffer across
-     * the handler's 4096-byte bounce) must splice into the existing overlay
-     * content rather than clobber it.  We read the current overlay (if any),
-     * place the new bytes at `cursor`, zero-fill any gap, and write the merged
-     * image back — keyed by h->path. */
+     * The overlay entry is keyed by the inode (cow_inode_key) and starts from the
+     * whole base file; a positional write lands inside it (lucas_cow_splice). */
     {
         lucas_state_t *caller = lucas_get_current_caller();
-        if (caller && caller->functor && caller->functor->is_isolated) {
+        const uint32_t view = containing_view();
+        if (fallen_without_view()) return -28;
+        if (view) {
             /* Throttle · a 50 MiB cache write is 12800 of these; the per-write
              * UART printf dominated runtime.  Log first 4 + every 512th. */
             static unsigned long s_iso_w = 0;
             if (++s_iso_w <= 4 || (s_iso_w & 0x1FFUL) == 0)
-                printf("[isolated] pid=%d tier=2 · sotfs write inode=%d len=%zu → session overlay (base intact) (#%lu)\n",
-                       caller->synthetic_pid, h->inode_id, count, s_iso_w);
+                printf("[isolated] pid=%d tier=%d · sotfs write inode=%d len=%zu → session overlay (base intact) (#%lu)\n",
+                       caller->synthetic_pid, view_tier(caller), h->inode_id, count, s_iso_w);
             {
                 char tq[SOTFS_MAX_NAME * 2];
                 trace_emit_isolated_write_drop(caller->slot_index,
@@ -1753,19 +1872,13 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
                     wal_qualify(backend_root(backend), h->path, tq, sizeof(tq)));
             }
 
-            /* Tier-0 fork children with no SSH session (cow_session==0) cannot
-             * have an overlay (keyed on a 0 session would alias all sessions);
-             * keep the legacy synthetic-success-drop for them. */
-            if (caller->cow_session == 0)
-                return (int64_t)count;
-
             /* apk-fs P2 · if THIS inode is owned by the caller's session (created
              * via Task-2's tagged create), the write lands in the shared graph —
              * charged against the 32 MiB cap — so bulk apk payload + the apk DB
              * read back at full size and execve/ld can map them.  The base graph
              * is untouched because a session-owned inode is, by construction, one
              * the session itself created (never a base inode). */
-            if (lucas_sotfs_session_owner(h->inode_id) == caller->cow_session) {
+            if (lucas_sotfs_session_owner(h->inode_id) == view) {
                 uint32_t old_size  = (uint32_t)g_sotfs.inodes[h->inode_id - 1].size;
                 uint64_t off64     = (cursor > 0) ? (uint64_t)cursor : 0;
                 uint64_t new_end64 = off64 + (uint64_t)count;
@@ -1773,7 +1886,7 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
                 uint32_t off     = (uint32_t)off64;
                 uint32_t new_end = (uint32_t)new_end64;
                 if (new_end > old_size) {
-                    int crc = lucas_sotfs_session_charge(caller->cow_session,
+                    int crc = lucas_sotfs_session_charge(view,
                                                          new_end - old_size);
                     if (crc != 0) return (int64_t)crc;   /* -ENOSPC over 32 MiB */
                 }
@@ -1790,55 +1903,15 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
              * the existing cow-overlay containment below — base never mutated. */
 
             /* Splice [buf,count) at `cursor` into the session overlay. */
-            static uint8_t cow_merge[LUCAS_COW_MAX_BYTES];
-            uint32_t cur_len = 0;
-            if (lucas_cow_has(caller->cow_session, h->path)) {
-                int got = lucas_cow_read(caller->cow_session, h->path,
-                                         cow_merge, sizeof(cow_merge));
-                if (got > 0) cur_len = (uint32_t)got;
-            } else {
-                /* COPY-UP · la primera escritura de la sesion arranca de la BASE entera, no
-                 * de un overlay vacio: `echo x >> archivo` escribia x detras de ceros y el
-                 * archivo "perdia" todo lo anterior (medido: tail -2 /etc/passwd daba una
-                 * linea).  Linux escribe sobre el contenido que habia; esto tambien.  La base
-                 * es el inodo sotfs si tiene contenido; si esta vacio, la capa honey estatica
-                 * (el /etc de la persona vive ahi, y en el grafo hay un /passwd vacio). */
-                int64_t got = (g_sotfs.inodes[h->inode_id - 1].size > 0)
-                            ? sotfs_file_read(&g_sotfs, h->inode_id, 0, cow_merge,
-                                              (uint32_t)sizeof(cow_merge))
-                            : 0;
-                if (got <= 0) {
-                    char qbuf[SOTFS_MAX_NAME * 2];
-                    const char *qpath = wal_qualify(backend_root(backend), h->path, qbuf, sizeof(qbuf));
-                    extern const vfs_ops_t vfs_static_ops;
-                    extern void *vfs_static_state(void);
-                    void *bh = NULL;
-                    got = 0;
-                    if (qpath && vfs_static_ops.open(vfs_static_state(), qpath, 0, 0, &bh) == 0 && bh) {
-                        got = vfs_static_ops.read(vfs_static_state(), bh, cow_merge, sizeof(cow_merge), 0);
-                        if (vfs_static_ops.close) vfs_static_ops.close(vfs_static_state(), bh);
-                    }
-                }
-                if (got > 0) cur_len = (uint32_t)got;
-            }
-            uint64_t off = (cursor > 0) ? (uint64_t)cursor : 0;
-            uint64_t end = off + (uint64_t)count;
-            if (end > (uint64_t)LUCAS_COW_MAX_BYTES)
-                return -28; /* -ENOSPC · believable for an over-cap :w */
-            /* Zero-fill any gap between the prior length and the write offset. */
-            if (off > cur_len)
-                memset(cow_merge + cur_len, 0, (size_t)(off - cur_len));
-            memcpy(cow_merge + off, buf, count);
-            uint32_t new_len = (uint32_t)end;
-            if (new_len < cur_len) new_len = cur_len; /* partial overwrite keeps tail */
-            /* KNOWN LIMITATION (shrink-on-resave): Tier-2 ftruncate(fd,0) is a no-op
-             * (no vfs truncate hook), so a SECOND, SHORTER :w in the SAME session leaves
-             * the prior overlay entry's longer tail (new_len floors at cur_len above).
-             * A single edit + :wq is unaffected (overlay starts empty). FOLLOW-UP: route
-             * Tier-2 ftruncate → overlay truncate (recover the path from the fd) to fix. */
-            int wrc = lucas_cow_write(caller->cow_session, h->path,
-                                      cow_merge, new_len);
-            if (wrc != 0)
+            char key[24];
+            const uint64_t blen =
+                lucas_cow_has(view, cow_inode_key(h->inode_id, key))
+                ? 0 : cow_base_of(backend, h);
+            int wrc = lucas_cow_splice(view, key, g_cow_base, blen,
+                                       (cursor > 0) ? (uint64_t)cursor : 0,
+                                       (const uint8_t *)buf,
+                                       count > UINT32_MAX ? UINT32_MAX : (uint32_t)count);
+            if (wrc < 0)
                 return (int64_t)wrc; /* propagate -ENOSPC etc. */
             return (int64_t)count;   /* synthetic success · base graph untouched */
         }
@@ -1967,9 +2040,10 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out)
     else
         out->st_mode = LX_S_IFREG | (ino->mode & 07777);
 
-    out->st_size    = (int64_t)ino->size;
+    const uint64_t vsize = cow_visible_size(inode_id, (uint64_t)ino->size);
+    out->st_size    = (int64_t)vsize;
     out->st_blksize = 4096;
-    out->st_blocks  = ((int64_t)ino->size + 511) / 512;
+    out->st_blocks  = ((int64_t)vsize + 511) / 512;
     out->st_nlink   = ino->nlink > 0 ? (uint64_t)ino->nlink : 1;
     out->st_ino     = (uint64_t)inode_id;
     out->st_dev     = 2; /* distinct from static backend's dev=1 */
@@ -1996,7 +2070,7 @@ static int op_fstat(void *backend, void *handle, struct lx_stat *out)
 
     /* apk-fs P2 · a dup'd handle (SCM_RIGHTS) can cross session contexts; gate
      * fstat too so a non-owner can't read a session-owned inode's size/mtime. */
-    if (inode_hidden_from_caller(h->inode_id))
+    if (inode_foreign_to_caller(h->inode_id))
         return -9; /* -EBADF · not visible to this caller */
 
     sotfs_inode_t *ino = &g_sotfs.inodes[slot];
@@ -2009,9 +2083,10 @@ static int op_fstat(void *backend, void *handle, struct lx_stat *out)
     else
         out->st_mode = LX_S_IFREG | (ino->mode & 07777);
 
-    out->st_size    = (int64_t)ino->size;
+    const uint64_t vsize = cow_visible_size(h->inode_id, (uint64_t)ino->size);
+    out->st_size    = (int64_t)vsize;
     out->st_blksize = 4096;
-    out->st_blocks  = ((int64_t)ino->size + 511) / 512;
+    out->st_blocks  = ((int64_t)vsize + 511) / 512;
     out->st_nlink   = ino->nlink > 0 ? (uint64_t)ino->nlink : 1;
     out->st_ino     = (uint64_t)h->inode_id;
     out->st_dev     = 2;
@@ -2187,6 +2262,7 @@ static int op_readlink(void *backend, const char *path, char *buf, size_t size)
  */
 /* Install-arc · per-mount-root core.  `root` is the inode the mount-relative
  * path resolves from (g_sotfs.root_id for /tmp + the legacy public wrapper). */
+static int edge_child_inode(int edge_id);   /* fwd · defined with op_unlink */
 static int lucas_sotfs_mkdir_root(int root, const char *path, uint32_t mode)
 {
     lazy_init();
@@ -2209,7 +2285,8 @@ static int lucas_sotfs_mkdir_root(int root, const char *path, uint32_t mode)
      * Tier-0 fork child) keeps the legacy drop · no per-session owner to tag. */
     {
         lucas_state_t *caller = lucas_get_current_caller();
-        bool session_create = (caller != NULL) && (caller->cow_session != 0);
+        const bool session_create = (caller != NULL) && (caller->cow_session != 0);
+        const uint32_t owner = creating_view();
         if (caller && caller->functor && caller->functor->is_isolated &&
             !session_create) {
             printf("[isolated] pid=%d tier=2 · sotfs mkdir %s silently dropped (Synth branch)\n",
@@ -2218,9 +2295,9 @@ static int lucas_sotfs_mkdir_root(int root, const char *path, uint32_t mode)
                                                (uint32_t)caller->synthetic_pid, path);
             return -13; /* -EACCES */
         }
-        if (session_create) {
-            printf("[isolated] pid=%d tier=2 sess=%u · sotfs mkdir %s → session upper (tagged, base intact)\n",
-                   caller->synthetic_pid, caller->cow_session, path);
+        if (owner) {
+            printf("[isolated] pid=%d tier=%d sess=%u · sotfs mkdir %s → session upper (tagged, base intact)\n",
+                   caller->synthetic_pid, view_tier(caller), owner, path);
             trace_emit_isolated_write_drop(caller->slot_index,
                                            (uint32_t)caller->synthetic_pid, path);
         }
@@ -2236,7 +2313,13 @@ static int lucas_sotfs_mkdir_root(int root, const char *path, uint32_t mode)
      * to -ENOSPC below.  Without this, wine's own `mkdir dosdevices/drive_c`
      * over a pre-seeded prefix skeleton hit "No space left on device" and aborted
      * ("wine: cannot create /tmp/.wine/dosdevices : No space left on device"). */
-    if (sotfs_find_edge(&g_sotfs, parent_id, leaf) != 0) return -17;  /* -EEXIST */
+    {
+        const int have = edge_child_inode(sotfs_find_edge(&g_sotfs, parent_id, leaf));
+        /* un directorio de la base que ESTA sesion borro (vacio, ver op_rmdir) vuelve a existir */
+        if (have > 0 && g_sotfs.inodes[have - 1].kind == SOTFS_KIND_DIR &&
+            lucas_sotfs_session_unhide(have, caller_view())) return 0;
+        if (sotfs_find_edge(&g_sotfs, parent_id, leaf) != 0) return -17;  /* -EEXIST */
+    }
     char op_extra[64];
     snprintf(op_extra, sizeof(op_extra), "path=%s", path);
     sto_local_tx_t tx = sto_local_begin("sotfs:mkdir", op_extra);
@@ -2254,9 +2337,7 @@ static int lucas_sotfs_mkdir_root(int root, const char *path, uint32_t mode)
      * of the same path.  The live graph + on-disk data blocks serve the session;
      * on reboot it is correctly gone.  (Tier-0/boot mkdirs stay WAL-logged.) */
     {
-        lucas_state_t *wc = lucas_get_current_caller();
-        bool sess = wc && wc->cow_session != 0;
-        if (!sess) {
+        if (creating_view() == 0) {
             /* KIND_MKDIRP, qualified · not KIND_MKDIR with a numeric parent_id.
              * That record replayed as `apply FAILED kind=0x2 rc=-3 name=apk`
              * every boot: the id was reassigned once the graph had holes, and
@@ -2274,11 +2355,8 @@ static int lucas_sotfs_mkdir_root(int root, const char *path, uint32_t mode)
     /* apk-fs G1 · tag the new dir to the creating SSH session (operator-invisible
      * + reaped on disconnect).  Gated on cow_session != 0 → Tier-0/boot mkdirs
      * stay untagged (= base, visible). */
-    {
-        lucas_state_t *tag_caller = lucas_get_current_caller();
-        if (tag_caller && tag_caller->cow_session != 0)
-            lucas_sotfs_session_tag(rc, tag_caller->cow_session);
-    }
+    if (creating_view() != 0)
+        lucas_sotfs_session_tag(rc, creating_view());
     /* CURVATURE-AUTOPROMOTE · attribute curvature to calling sotbox. */
     {
         lucas_state_t *caller = lucas_get_current_caller();
@@ -2373,20 +2451,24 @@ static int lucas_sotfs_unlink_root(int root, const char *path)
      * success so the base stays pristine (the attacker sees "deleted", we don't
      * touch the base graph). */
     uint32_t ul_credit_bytes = 0, ul_credit_session = 0;
-    if (ul_session && ul_caller->functor && ul_caller->functor->is_isolated) {
+    const uint32_t ul_view = containing_view();
+    if (ul_view) {
         int tgt = edge_child_inode(sotfs_find_edge(&g_sotfs, parent_id, leaf));
         if (tgt == 0) return -2;   /* -ENOENT */
-        if (lucas_sotfs_session_owner(tgt) != ul_caller->cow_session) {
-            printf("[isolated] pid=%d tier=2 sess=%u · sotfs unlink %s → base inode · contained no-op (base intact)\n",
-                   ul_caller->synthetic_pid, ul_caller->cow_session, path);
-            return 0;   /* deception: report success, base untouched */
+        if (lucas_sotfs_session_owner(tgt) != ul_view) {
+            if (inode_hidden_from_caller(tgt)) return -2;   /* ya lo borro, o es de otra sesion */
+            if (g_sotfs.inodes[tgt - 1].kind == SOTFS_KIND_DIR) return -21;   /* -EISDIR · eso es rmdir */
+            int hrc = lucas_sotfs_session_hide(tgt, ul_view);
+            printf("[isolated] pid=%d tier=%d sess=%u · sotfs unlink %s → base inode · hidden from the session rc=%d (base intact)\n",
+                   ul_caller->synthetic_pid, view_tier(ul_caller), ul_view, path, hrc);
+            return hrc == 0 ? 0 : -1;   /* tabla llena: -EPERM, no un exito que el ls desmiente */
         }
         /* Refund the removed inode's charged bytes so the per-session cap tracks
          * LIVE bytes, not cumulative (apt's write-temp/rename/delete churn). */
         ul_credit_bytes   = (uint32_t)g_sotfs.inodes[tgt - 1].size;
-        ul_credit_session = ul_caller->cow_session;
-        printf("[isolated] pid=%d tier=2 sess=%u · sotfs unlink %s → session upper (contained)\n",
-               ul_caller->synthetic_pid, ul_caller->cow_session, path);
+        ul_credit_session = ul_view;
+        printf("[isolated] pid=%d tier=%d sess=%u · sotfs unlink %s → session upper (contained)\n",
+               ul_caller->synthetic_pid, view_tier(ul_caller), ul_view, path);
     }
     char op_extra[64];
     snprintf(op_extra, sizeof(op_extra), "path=%s", fs_path);
@@ -2429,7 +2511,7 @@ static int lucas_sotfs_unlink_root(int root, const char *path)
      * ~900 records, 18-30%, que es el rango que docs/known-gaps.md siempre
      * dijo. Medir sobre la imagen que uno viene arrastrando da el estado mas
      * favorable, no el representativo. */
-    if (!ul_session) {
+    if (caller_view() == 0) {
         char qu[SOTFS_WAL_NAME_BYTES];
         sotfs_wal_log_unlinkp((uint64_t)tx,
                               wal_qualify(root, fs_path, qu, sizeof(qu)));
@@ -2481,16 +2563,28 @@ static int lucas_sotfs_rmdir_root(int root, const char *path)
     if (split_path(fs_path, parent_path, &leaf) != 0) return -22;
     int parent_id = sotfs_resolve_path_from(&g_sotfs, root, parent_path);
     if (parent_id == 0) return -2;
-    if (session_rmdir && caller->functor && caller->functor->is_isolated) {
+    const uint32_t rd_view = containing_view();
+    if (rd_view) {
         int tgt = edge_child_inode(sotfs_find_edge(&g_sotfs, parent_id, leaf));
         if (tgt == 0) return -2;
-        if (lucas_sotfs_session_owner(tgt) != caller->cow_session) {
-            printf("[isolated] pid=%d tier=2 sess=%u · sotfs rmdir %s → base inode · contained no-op (base intact)\n",
-                   caller->synthetic_pid, caller->cow_session, path);
-            return 0;
+        if (lucas_sotfs_session_owner(tgt) != rd_view) {
+            /* Las mismas respuestas que rmdir(2), y despues lo mismo que op_unlink: para la
+             * sesion deja de existir.  Antes: exito, y el directorio seguia en el `ls`. */
+            if (inode_hidden_from_caller(tgt)) return -2;
+            if (g_sotfs.inodes[tgt - 1].kind != SOTFS_KIND_DIR) return -20;      /* -ENOTDIR */
+            for (int i = 0; i < SOTFS_MAX_EDGES; ++i) {
+                const sotfs_edge_t *e = &g_sotfs.edges[i];
+                if (e->parent_id == tgt && e->child_id > 0 &&
+                    g_sotfs.inodes[e->child_id - 1].kind != SOTFS_KIND_FREE &&
+                    !inode_hidden_from_caller(e->child_id)) return -39;          /* -ENOTEMPTY */
+            }
+            int hrc = lucas_sotfs_session_hide(tgt, rd_view);
+            printf("[isolated] pid=%d tier=%d sess=%u · sotfs rmdir %s → base inode · hidden from the session rc=%d (base intact)\n",
+                   caller->synthetic_pid, view_tier(caller), rd_view, path, hrc);
+            return hrc == 0 ? 0 : -1;
         }
-        printf("[isolated] pid=%d tier=2 sess=%u · sotfs rmdir %s → session upper (contained)\n",
-               caller->synthetic_pid, caller->cow_session, path);
+        printf("[isolated] pid=%d tier=%d sess=%u · sotfs rmdir %s → session upper (contained)\n",
+               caller->synthetic_pid, view_tier(caller), rd_view, path);
     }
     char op_extra[64];
     snprintf(op_extra, sizeof(op_extra), "path=%s", fs_path);
@@ -2500,7 +2594,7 @@ static int lucas_sotfs_rmdir_root(int root, const char *path)
         sto_local_abort(tx);
         return sotfs_err_to_errno(rc);   /* SOTFS_ERR_* → -errno (NOTDIR/NOTEMPTY/…) */
     }
-    if (!session_rmdir)
+    if (caller_view() == 0)
         sotfs_wal_log_rmdir((uint64_t)tx, parent_id, leaf);
     sto_local_commit(tx);
     /* CURVATURE-AUTOPROMOTE · attribute curvature to calling sotbox. */
@@ -2537,6 +2631,106 @@ int lucas_sotfs_dir_has_children(const char *path)
     if (ino->kind != SOTFS_KIND_DIR) return -20;   /* -ENOTDIR */
     for (int i = 0; i < SOTFS_MAX_EDGES; ++i)
         if (g_sotfs.edges[i].id != 0 && g_sotfs.edges[i].parent_id == id) return 1;
+    return 0;
+}
+
+/* ── LO QUE UNA VISTA HACE CON UN NOMBRE DE LA BASE ───────────────────────
+ *
+ * El grafo es uno solo.  `mv` y `ln` de una sesion sobre un archivo de la base movian y
+ * agregaban la arista ahi, y la sesion siguiente —y el operador— veian el archivo con el
+ * nombre que le puso otro atacante (medido el 2026-12-28 con dos sesiones seguidas).  Es
+ * la ley 2 del ADR 0013.  Se hace lo que hace overlayfs: se copia arriba.
+ *
+ * view_copy_up crea `parent/leaf` en la vista con lo que ella ve de `src`.  0 o -errno, y
+ * con error no queda nada. */
+static int view_copy_up(uint32_t view, int src, int parent, const char *leaf)
+{
+    static uint8_t buf[16384];
+    char key[24];
+    const sotfs_inode_t from = g_sotfs.inodes[src - 1];      /* copia: crear puede mover la pista libre */
+    const int over = lucas_cow_len(view, cow_inode_key(src, key));
+    const uint32_t size = over >= 0 ? (uint32_t)over : from.size;
+
+    if (lucas_sotfs_session_charge(view, size) != 0) return -28;
+    const int id = sotfs_rewrite_create_file(&g_sotfs, parent, leaf, from.mode & 07777);
+    if (id <= 0) {
+        lucas_sotfs_session_uncharge(view, size);
+        return id == 0 ? -28 : sotfs_err_to_errno(id);
+    }
+    sotfs_stamp_create(id);
+    lucas_sotfs_session_tag(id, view);
+    int rc = 0;
+    if (over >= 0) {
+        (void)lucas_cow_read(view, key, g_cow_base, size);
+        if (size) rc = sotfs_file_write(&g_sotfs, id, 0, g_cow_base, size);
+    } else {
+        for (uint32_t off = 0; off < size && rc >= 0; ) {
+            const uint32_t want = size - off < sizeof(buf) ? size - off : (uint32_t)sizeof(buf);
+            const int got = sotfs_file_read(&g_sotfs, src, off, buf, want);
+            if (got <= 0) { rc = got < 0 ? got : SOTFS_ERR_NOSPACE; break; }
+            rc = sotfs_file_write(&g_sotfs, id, off, buf, (uint32_t)got);
+            off += (uint32_t)got;
+        }
+    }
+    if (rc < 0) {
+        (void)sotfs_rewrite_unlink(&g_sotfs, parent, leaf);
+        lucas_sotfs_session_uncharge(view, size);
+        return sotfs_err_to_errno(rc);
+    }
+    sotfs_inode_t *to = &g_sotfs.inodes[id - 1];             /* mv conserva las fechas */
+    to->mtime_sec = from.mtime_sec; to->mtime_nsec = from.mtime_nsec;
+    to->atime_sec = from.atime_sec; to->atime_nsec = from.atime_nsec;
+    return 0;
+}
+
+/* Deja en `parent/leaf` lo que la vista ve de `src`.  Si ese nombre es de la base, el
+ * contenido va a su overlay; si es de la vista, se reemplaza. */
+static int view_put(uint32_t view, int src, int parent, const char *leaf)
+{
+    const int dst = edge_child_inode(sotfs_find_edge(&g_sotfs, parent, leaf));
+    const uint32_t owner = dst > 0 ? lucas_sotfs_session_owner(dst) : view;
+    if (owner != 0 && owner != view) return -13;             /* el nombre lo tiene otra sesion */
+    if (dst > 0 && !inode_hidden_from_caller(dst) &&
+        g_sotfs.inodes[dst - 1].kind != SOTFS_KIND_FILE) return -21;   /* -EISDIR */
+    if (dst > 0 && owner == 0) {
+        char key[24], skey[24];
+        if (g_sotfs.inodes[dst - 1].kind != SOTFS_KIND_FILE) return -18;   /* un directorio borrado: -EXDEV */
+        const int over = lucas_cow_len(view, cow_inode_key(src, skey));
+        const uint32_t size = over >= 0 ? (uint32_t)over : g_sotfs.inodes[src - 1].size;
+        if (size > LUCAS_COW_MAX_BYTES) return -28;
+        const int got = over >= 0 ? lucas_cow_read(view, skey, g_cow_base, size)
+                      : size ? sotfs_file_read(&g_sotfs, src, 0, g_cow_base, size) : 0;
+        if (got < 0) return sotfs_err_to_errno(got);
+        const int wrc = lucas_cow_write(view, cow_inode_key(dst, key), g_cow_base, (uint32_t)got);
+        if (wrc == 0) (void)lucas_sotfs_session_unhide(dst, view);
+        return wrc;
+    }
+    if (dst > 0) {
+        const uint32_t credit = g_sotfs.inodes[dst - 1].size;
+        if (sotfs_rewrite_unlink(&g_sotfs, parent, leaf) != SOTFS_OK) return -28;
+        lucas_sotfs_session_uncharge(view, credit);
+    }
+    return view_copy_up(view, src, parent, leaf);
+}
+
+/* rename con al menos un nombre de la base. */
+static int view_rename(uint32_t view, int src, int p_src, const char *sleaf, int p_dst, const char *dleaf)
+{
+    if (src <= 0 || inode_hidden_from_caller(src)) return -2;
+    if (g_sotfs.inodes[src - 1].kind != SOTFS_KIND_FILE) return -18;  /* -EXDEV · como overlayfs: mv copia el arbol */
+    const bool base = lucas_sotfs_session_owner(src) != view;
+    /* Primero lo que puede faltar: sin lugar para «borrado» no se empieza. */
+    if (base && lucas_sotfs_session_hide(src, view) != 0) return -28;
+    const int rc = view_put(view, src, p_dst, dleaf);
+    if (rc != 0) {
+        if (base) (void)lucas_sotfs_session_unhide(src, view);
+        return rc;
+    }
+    if (!base) {
+        const uint32_t credit = g_sotfs.inodes[src - 1].size;
+        if (sotfs_rewrite_unlink(&g_sotfs, p_src, sleaf) == SOTFS_OK)
+            lucas_sotfs_session_uncharge(view, credit);
+    }
     return 0;
 }
 
@@ -2583,6 +2777,14 @@ int lucas_sotfs_link(const char *oldpath, const char *newpath)
     int parent_id = sotfs_resolve_path_from(&g_sotfs, g_sotfs.root_id, parent_path);
     if (parent_id == 0) return -2;
 
+    /* Un enlace a la BASE desde una vista es una copia: la arista nueva seria de todos.  Lo que
+     * se pierde es la identidad (st_ino y nlink son los de otro archivo). */
+    if (inode_hidden_from_caller(target)) return -2;
+    const uint32_t view = view_over_base(target);
+    const int taken = edge_child_inode(sotfs_find_edge(&g_sotfs, parent_id, leaf));
+    if (view && taken > 0 && !inode_hidden_from_caller(taken)) return -17;   /* -EEXIST */
+    if (view) return view_put(view, target, parent_id, leaf);
+
     char op_extra[64];
     snprintf(op_extra, sizeof(op_extra), "path=%s", new_fs);
     sto_local_tx_t tx = sto_local_begin("sotfs:link", op_extra);
@@ -2593,7 +2795,7 @@ int lucas_sotfs_link(const char *oldpath, const char *newpath)
          * EPERM rather than EISDIR. */
         return (rc == SOTFS_ERR_ISDIR) ? -1 : sotfs_err_to_errno(rc);
     }
-    if (!session_link)
+    if (caller_view() == 0)
         sotfs_wal_log_link((uint64_t)tx, new_fs, old_fs);
     sto_local_commit(tx);
     {
@@ -2632,16 +2834,11 @@ static int lucas_sotfs_rename_root(int root, const char *oldpath, const char *ne
                                                (uint32_t)caller->synthetic_pid, newpath);
             return -13; /* -EACCES */
         }
-        /* apk-fs · a Tier-2 SSH session (cow_session!=0) does a REAL rename in the
-         * per-session upper: the source is a session-owned inode (an apk temp like
-         * .apk.<hash> / installed.new), so re-edging it to the final name stays
-         * CONTAINED (the inode keeps its session tag, base untouched) and makes
-         * apk's write-temp-then-rename atomic install read-back coherent. Mirrors
-         * the op_open(create)/op_mkdir cow_session bypass. */
-        if (caller && caller->functor && caller->functor->is_isolated &&
-            caller->cow_session != 0)
-            printf("[isolated] pid=%d tier=2 sess=%u · sotfs rename %s -> %s → session upper (contained)\n",
-                   caller->synthetic_pid, caller->cow_session, oldpath, newpath);
+        /* Con vista aparte, un archivo SUYO se renombra en el grafo (el inodo sigue siendo suyo:
+         * asi instala apk, temporal y rename) y uno de la base pasa por view_rename. */
+        if (caller && containing_view())
+            printf("[isolated] pid=%d tier=%d sess=%u · sotfs rename %s -> %s → session upper (contained)\n",
+                   caller->synthetic_pid, view_tier(caller), containing_view(), oldpath, newpath);
     }
 
     if (!oldpath || !newpath) return -22; /* -EINVAL */
@@ -2659,6 +2856,23 @@ static int lucas_sotfs_rename_root(int root, const char *oldpath, const char *ne
     int p_dst = sotfs_resolve_path_from(&g_sotfs, root, dparent);
     if (p_src == 0 || p_dst == 0) return -2; /* -ENOENT (a parent dir is missing) */
 
+    /* CONTENCION · una vista que renombra algo de la base, o algo suyo SOBRE la base (`sed -i` sobre /etc/passwd, un
+     * editor que guarda por temporal+rename), no toca el grafo compartido: ese borrado se veia desde las demas
+     * sesiones y el operador.  El contenido va al overlay del nombre de destino o a un inodo de la vista. */
+    {
+        const uint32_t view = containing_view();
+        const int s_ino = view ? sotfs_resolve_path_from(&g_sotfs, root, src) : 0;
+        const int d_ino = view ? edge_child_inode(sotfs_find_edge(&g_sotfs, p_dst, dleaf)) : 0;
+        if (view && s_ino <= 0) return -2;
+        if (view && (lucas_sotfs_session_owner(s_ino) != view ||
+                     (d_ino > 0 && lucas_sotfs_session_owner(d_ino) != view))) {
+            const int vrc = view_rename(view, s_ino, p_src, sleaf, p_dst, dleaf);
+            printf("[isolated] sess=%u · rename %s -> %s con la BASE · copia en la vista rc=%d (base intacta)\n",
+                   view, oldpath, newpath, vrc);
+            return vrc;
+        }
+    }
+
     char op_extra[96];
     snprintf(op_extra, sizeof(op_extra), "%s -> %s", src, dst);
     sto_local_tx_t tx = sto_local_begin("sotfs:rename", op_extra);
@@ -2667,40 +2881,6 @@ static int lucas_sotfs_rename_root(int root, const char *oldpath, const char *ne
      * rewrite.  sotfs_rewrite_unlink refuses a directory (SOTFS_ERR_ISDIR) — so
      * a clobber failure is surfaced (EISDIR/EINVAL) rather than silently leaving
      * the dest in place and letting the rename fail EXISTS. */
-    /* CONTENCION · una sesion que renombra SU archivo sobre uno de la BASE (`sed -i` sobre /etc/passwd, un editor
-     * que guarda por temporal+rename) no puede borrar el inodo de la base: el grafo es compartido y ese borrado
-     * se veia desde las demas sesiones y el operador.  El contenido nuevo va al overlay COW de esa ruta -- que es
-     * lo que las lecturas de la sesion ya consultan primero -- y el temporal de la sesion se borra.  Antes la
-     * base se borraba Y las lecturas seguian viendo la entrada COW vieja: `sed -i '/x/d'` no cambiaba nada
-     * visible y dejaba un hueco en la base (medido en la sesion de pentest). */
-    {
-        lucas_state_t *rc_caller = lucas_get_current_caller();
-        if (rc_caller && rc_caller->cow_session != 0 && rc_caller->functor && rc_caller->functor->is_isolated) {
-            const int d_ino = sotfs_resolve_path_from(&g_sotfs, root, dst);
-            const int s_ino = sotfs_resolve_path_from(&g_sotfs, root, src);
-            if (d_ino > 0 && lucas_sotfs_session_owner((uint32_t)d_ino) != rc_caller->cow_session) {
-                sto_local_abort(tx);
-                if (s_ino <= 0) return -2;
-                if (g_sotfs.inodes[s_ino - 1].kind != SOTFS_KIND_FILE ||
-                    g_sotfs.inodes[d_ino - 1].kind != SOTFS_KIND_FILE) return -18;   /* -EXDEV: un dir sobre la base */
-                uint32_t sz = (uint32_t)g_sotfs.inodes[s_ino - 1].size;
-                if (sz > LUCAS_COW_MAX_BYTES) return -28;                            /* -ENOSPC */
-                static uint8_t rn_buf[LUCAS_COW_MAX_BYTES];
-                int got = sz ? sotfs_file_read(&g_sotfs, s_ino, 0, rn_buf, sz) : 0;
-                if (got < 0) return sotfs_err_to_errno(got);
-                int wrc = lucas_cow_write(rc_caller->cow_session, newpath, rn_buf, (uint32_t)got);
-                if (wrc != 0) return wrc;
-                if (lucas_sotfs_session_owner((uint32_t)s_ino) == rc_caller->cow_session) {
-                    uint32_t credit = (uint32_t)g_sotfs.inodes[s_ino - 1].size;
-                    if (sotfs_rewrite_unlink(&g_sotfs, p_src, sleaf) == SOTFS_OK && credit)
-                        lucas_sotfs_session_uncharge(rc_caller->cow_session, credit);
-                }
-                printf("[isolated] pid=%d sess=%u · rename %s -> %s sobre la BASE · %d bytes al overlay COW (base intacta)\n",
-                       rc_caller->synthetic_pid, rc_caller->cow_session, oldpath, newpath, got);
-                return 0;
-            }
-        }
-    }
     int dst_tgt = sotfs_find_edge(&g_sotfs, p_dst, dleaf);
     int had_dst = (dst_tgt != 0);
     uint32_t rn_credit_bytes = 0, rn_credit_session = 0;
@@ -2765,8 +2945,7 @@ static int lucas_sotfs_rename_root(int root, const char *oldpath, const char *ne
      * absoluto del grafo. */
     {
         /* el rename de una SESION es de vida de sesion, como su create (que no se escribe): no al WAL */
-        lucas_state_t *wc = lucas_get_current_caller();
-        if (!(wc && wc->cow_session != 0)) {
+        if (caller_view() == 0) {
             char qsrc[SOTFS_WAL_NAME_BYTES], qdst[SOTFS_WAL_NAME_BYTES];
             sotfs_wal_log_renamep((uint64_t)tx,
                                   wal_qualify(root, src, qsrc, sizeof(qsrc)),
@@ -2861,24 +3040,28 @@ int lucas_sotfs_install_at(const char *path, const void *content, size_t len)
 /* ── op_truncate ──────────────────────────────────────────────────────── */
 
 /* F3 · COW shrink-on-resave · a Tier-2 session caller truncates its per-session
- * overlay entry, keyed by the handle's SUFFIX (h->path · mount "/tmp" already
- * stripped) — the SAME key op_read/op_write use, so the (session,path) key is
- * self-consistent.  The base sotfs graph is NEVER mutated.  cow_session==0
+ * overlay entry, the SAME one op_read/op_write use (cow_inode_key).  The base
+ * sotfs graph is NEVER mutated.  cow_session==0
  * (Tier-0) → success-silently (matches the ftruncate contract). */
 static int op_truncate(void *backend, void *handle, int64_t newlen)
 {
-    (void)backend;
     sotfs_handle_t *h = handle;
     if (!h || !h->in_use) return -9; /* -EBADF */
-    lucas_state_t *caller = lucas_get_current_caller();
     /* Un archivo que la sesion creo (inodo etiquetado con ella) vive en el grafo
      * y se trunca de verdad, como sus write(); el overlay COW es solo para los
      * archivos de la base. */
     extern uint32_t lucas_sotfs_session_owner(int inode_id);
-    if (caller && caller->cow_session != 0 &&
-        lucas_sotfs_session_owner((int)h->inode_id) != caller->cow_session)
-        return lucas_cow_truncate(caller->cow_session, h->path,
-                                  newlen > 0 ? (uint32_t)newlen : 0);
+    const uint32_t view = view_over_base(h->inode_id);
+    if (fallen_without_view()) return -28;
+    if (view) {
+        char key[24];
+        if (newlen < 0) return -22;                      /* -EINVAL */
+        const uint64_t blen =
+            (newlen == 0 || lucas_cow_has(view, cow_inode_key(h->inode_id, key)))
+            ? 0 : cow_base_of(backend, h);
+        return lucas_cow_truncate(view, cow_inode_key(h->inode_id, key),
+                                  g_cow_base, blen, (uint64_t)newlen);
+    }
     /* Tier-0/1 · a REAL truncation of the graph.  This used to return 0 without
      * touching anything, so ftruncate and open(O_TRUNC) both reported success
      * and left the file exactly as it was — the caller then appended to content
@@ -2890,9 +3073,8 @@ static int op_truncate(void *backend, void *handle, int64_t newlen)
      * truncate movia el tamaño sin cobrar, las escrituras dentro de lo agrandado
      * no costaban nada y el unlink devolvia el tamaño entero: `truncate -s 3G`
      * + escribir llenaba el disco compartido salteando la cuota. */
-    uint32_t tr_sess = (caller && caller->cow_session != 0 &&
-                        lucas_sotfs_session_owner((int)h->inode_id) == caller->cow_session)
-                       ? caller->cow_session : 0;
+    uint32_t tr_sess = lucas_sotfs_session_owner((int)h->inode_id) == caller_view()
+                       ? caller_view() : 0;
     uint32_t old_sz = (uint32_t)g_sotfs.inodes[h->inode_id - 1].size;
     if (tr_sess && (uint32_t)newlen > old_sz) {
         int crc = lucas_sotfs_session_charge(tr_sess, (uint32_t)newlen - old_sz);

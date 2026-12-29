@@ -37,18 +37,18 @@
  *     pasar a proposito.
  *
  *     La 6ta cae en handlers_fs.c:530 y emite
- *       [silenced] pid=N write(fd=3, file-backed, 1 bytes) · SILENT (rollback #1)
+ *       [silenced] pid=N write(fd=3, file-backed, 1 bytes) · en la vista del grupo, la base intacta (#1)
  *
  *     Por que no rompe nada, verificado y no supuesto:
- *       · la rama silenciada devuelve `count`, asi que el cmp $1,%rax de
- *         abajo sigue dando ALL PASS;
- *       · retorna ANTES de anomaly_on_write, asi que la 6ta NO puntua: el
+ *       · la escritura va a la vista del grupo y devuelve `count`, asi que
+ *         el cmp $1,%rax de abajo sigue dando ALL PASS;
+ *       · una escritura contenida no pasa por anomaly_on_write, asi que la 6ta NO puntua: el
  *         score se queda en 20 y el cruce de T2 en el 4to unlink no se
  *         mueve (y con el, el drenaje que dispara sotFS-θ tampoco);
- *       · el guard de arriba (handlers_fs.c:503, fd con writes_denied)
+ *       · el guard de arriba (lucas_sys_write, fd con writes_denied)
  *         cortaria antes y daria [tier1-revoke] en vez de [silenced], pero
  *         `writes_denied` NO SE ASIGNA EN NINGUN LADO del arbol: solo se
- *         declara (state.h:211) y se lee (398, 503), y functor.c:88-101
+ *         declara (state.h) y se lee, y el final de lucas_set_tier
  *         declina explicitamente el auto-lock al promover a Tier 1. Si eso
  *         cambia, este fixture se cae por ahi y hay que saberlo.
  *

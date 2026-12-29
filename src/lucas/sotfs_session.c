@@ -18,8 +18,41 @@ static uint32_t g_owner[LUCAS_SOTFS_SESS_MAX_INODES];
 typedef struct { uint32_t session; uint32_t bytes; uint8_t used; } sess_acct_t;
 static sess_acct_t g_acct[LUCAS_SOTFS_SESS_MAX];
 
+/* Los inodos de la base que cada sesion borro · session 0 = libre. */
+static struct { uint32_t session; int inode; } g_hidden[LUCAS_SOTFS_SESS_HIDDEN];
+
+static int hidden_at(int inode_id, uint32_t session)
+{
+    if (session == 0) return -1;
+    for (int i = 0; i < LUCAS_SOTFS_SESS_HIDDEN; i++)
+        if (g_hidden[i].session == session && g_hidden[i].inode == inode_id) return i;
+    return -1;
+}
+
+int lucas_sotfs_session_hide(int inode_id, uint32_t session)
+{
+    if (session == 0 || inode_id <= 0) return -28;
+    if (hidden_at(inode_id, session) >= 0) return 0;
+    for (int i = 0; i < LUCAS_SOTFS_SESS_HIDDEN; i++) {
+        if (g_hidden[i].session) continue;
+        g_hidden[i].session = session;
+        g_hidden[i].inode = inode_id;
+        return 0;
+    }
+    return -28;
+}
+
+int lucas_sotfs_session_unhide(int inode_id, uint32_t session)
+{
+    const int i = hidden_at(inode_id, session);
+    if (i < 0) return 0;
+    g_hidden[i].session = 0;
+    return 1;
+}
+
 void lucas_sotfs_session_init(void)
 {
+    for (int i = 0; i < LUCAS_SOTFS_SESS_HIDDEN; i++) g_hidden[i].session = 0;
     for (int i = 0; i < LUCAS_SOTFS_SESS_MAX_INODES; i++) g_owner[i] = 0;
     for (int i = 0; i < LUCAS_SOTFS_SESS_MAX; i++) g_acct[i].used = 0;
 }
@@ -38,6 +71,13 @@ void lucas_sotfs_session_tag(int inode_id, uint32_t session)
     g_owner[s] = session;
 }
 
+void lucas_sotfs_session_fresh(int inode_id)
+{
+    lucas_sotfs_session_tag(inode_id, 0);
+    for (int i = 0; i < LUCAS_SOTFS_SESS_HIDDEN; i++)
+        if (g_hidden[i].session && g_hidden[i].inode == inode_id) g_hidden[i].session = 0;
+}
+
 uint32_t lucas_sotfs_session_owner(int inode_id)
 {
     int s = inode_slot(inode_id);
@@ -48,7 +88,8 @@ uint32_t lucas_sotfs_session_owner(int inode_id)
 int lucas_sotfs_session_visible(int inode_id, uint32_t caller_session)
 {
     uint32_t owner = lucas_sotfs_session_owner(inode_id);
-    if (owner == 0) return 1;                      /* base: visible to all */
+    if (owner == 0)                                /* base: visible to all but who deleted it */
+        return hidden_at(inode_id, caller_session) < 0;
     return caller_session != 0 && owner == caller_session ? 1 : 0;
 }
 
@@ -71,6 +112,8 @@ void lucas_sotfs_session_clear(uint32_t session)
         if (g_owner[i] == session) g_owner[i] = 0;
     for (int i = 0; i < LUCAS_SOTFS_SESS_MAX; i++)
         if (g_acct[i].used && g_acct[i].session == session) g_acct[i].used = 0;
+    for (int i = 0; i < LUCAS_SOTFS_SESS_HIDDEN; i++)
+        if (g_hidden[i].session == session) g_hidden[i].session = 0;
 }
 
 /* Find the accounting slot for `session`, or -1 if not present. */

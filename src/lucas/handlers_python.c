@@ -21,6 +21,7 @@
 #include <lucas/gm.h>
 #include <lucas/clock.h>
 #include "state.h"
+#include "lucas/testimony_tap.h"
 #include <lucas/syscalls.h>
 #include <lucas/linux_abi.h>
 #include <sotfs/graph.h>
@@ -939,6 +940,7 @@ int64_t lucas_sys_ftruncate(lucas_state_t *st,
                                          (int64_t)length);
         lucas_set_current_caller(NULL);
         if (rc == 0 && (int64_t)length >= 0) *lucas_fd_cursor(st, e) = 0;  /* O_TRUNC resets cursor */
+        if (rc == 0) lucas_testify_truncate(st, e->fd_path, length);
         if (rc == 0 && e->fd_path[0]) { extern void lucas_inotify_modified(const char *); lucas_inotify_modified(e->fd_path); }
         /* Un mapeo del archivo deja de nombrar lo que nombraba a partir del
          * nuevo tamaño: mas alla del fin no hay datos viejos, hay cero (o
@@ -1008,6 +1010,7 @@ int64_t lucas_sys_fallocate(lucas_state_t *st,
                 lucas_set_current_caller(NULL);
                 printf("[fallocate] fd=%lu %lu -> %lu · rc=%d\n", (unsigned long)fd,
                        (unsigned long)sb.st_size, (unsigned long)size, rc);
+                if (rc == 0) lucas_testify_truncate(st, e->fd_path, size);
                 return (rc < 0) ? (int64_t)rc : 0;
             }
         }

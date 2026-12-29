@@ -29,6 +29,10 @@
 #     SOTOS_BIND     address to publish on   (default 127.0.0.1 — see below)
 #     SOTOS_ACCEL    kvm|tcg                 (default: kvm when /dev/kvm is usable)
 #
+#     SOTOS_TESTIMONY file where every tier change leaves the machine before it
+#                     happens (ADR 0013, decision 5); appended across boots,
+#                     checked with tools/testimony-verify.py   (default: none)
+#
 #   SOTOS_BIND defaults to LOOPBACK on purpose.  Publishing a honeypot to the
 #   internet has to be a decision someone makes explicitly, not what happens
 #   when they forget to set a variable.
@@ -73,6 +77,16 @@ HOSTFWD="hostfwd=tcp:$BIND:$SSH_PORT-:22"
 HOSTFWD="$HOSTFWD,hostfwd=tcp:$BIND:$HTTP_PORT-:80"
 HOSTFWD="$HOSTFWD,hostfwd=tcp:$BIND:$TLS_PORT-:443"
 
+# procd's own UART: orch holds no capability to it, so it can neither write there nor unsay what left.
+TESTIMONY_ARGS=()
+if [ -n "${SOTOS_TESTIMONY:-}" ]; then
+    case "$SOTOS_TESTIMONY" in *,*) die "SOTOS_TESTIMONY: a comma separates QEMU options" ;; esac
+    TESTIMONY_ARGS=(-chardev "file,id=tst0,path=$SOTOS_TESTIMONY,append=on" -device isa-serial,chardev=tst0,iobase=0x2f0,irq=3)
+    log "testimony=$SOTOS_TESTIMONY"
+else
+    log "no SOTOS_TESTIMONY · the record of tier changes stays in guest memory and dies with it"
+fi
+
 log "images=$IMAGES mem=${MEM}M accel=$ACCEL"
 log "publishing $BIND: ssh=$SSH_PORT http=$HTTP_PORT tls=$TLS_PORT"
 [ "$BIND" = "127.0.0.1" ] && log "bound to loopback · set SOTOS_BIND=0.0.0.0 to expose (deliberate)"
@@ -80,7 +94,7 @@ log "publishing $BIND: ssh=$SSH_PORT http=$HTTP_PORT tls=$TLS_PORT"
 # exec: the supervisor should watch QEMU itself, not a shell wrapping it.
 exec qemu-system-x86_64 \
     -m "$MEM" -display none -serial stdio \
-    "${ACCEL_ARGS[@]}" \
+    "${ACCEL_ARGS[@]}" "${TESTIMONY_ARGS[@]}" \
     -kernel "$KERNEL" -initrd "$INITRD" \
     -drive "file=$DISK,format=raw,if=none,id=sd0" \
     -device virtio-blk-pci,drive=sd0 \

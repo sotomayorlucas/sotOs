@@ -192,6 +192,11 @@ cmd_promote(sot_cap_t orch_ep, int pid, int tier)
 	sot_word_t rc = _lbl_info;
 	if (rc == 0) {
 		printf("[sotshell] pid=%d promoted to tier %d\n", pid, tier);
+	} else if (rc == ORCH_PROMOTE_UNRECORDED) {
+		printf(
+		    "[sotshell] pid=%d still at its old tier · procd did not record the change"
+		    " · a box going up is held until it does\n",
+		    pid);
 	} else {
 		printf(
 		    "[sotshell] promote failed (rc=%lu)\n", (unsigned long)rc);

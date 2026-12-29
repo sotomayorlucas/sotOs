@@ -21,6 +21,10 @@
       "description": "Bounded soak before the remaining demo workloads",
       "prefix": ["soak"]
     },
+    "tier-reread": {
+      "description": "A sessionless box rereads its own writes across Tier 1 and 2 (ADR 0013)",
+      "prefix": ["tier-reread", "sentinel"]
+    },
     "ubench": {
       "description": "Syscall microbenchmark first for the bare-metal harness",
       "prefix": ["ubench"]

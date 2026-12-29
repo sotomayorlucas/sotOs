@@ -144,6 +144,10 @@
  * Distinct from LUCAS_WAIT4_DEFERRED which suppresses Reply entirely. */
 #define LUCAS_EXEC_REPLY_RAW    ((int64_t)(INT64_MIN + 1))
 
+/* La syscall no hizo nada todavia y tiene que correr de nuevo con otro tier: el fault loop no
+ * escribe su resultado y deja rip sobre la instruccion (lucas/tier_hold.h). */
+#define LUCAS_TIER_RESTART      ((int64_t)(INT64_MIN + 2))
+
 /* PR 14 · canonical Linux CLONE_* flag values (uapi/linux/sched.h).
  *
  * Shared between lucas (src/lucas/handlers_proc.c) and procd

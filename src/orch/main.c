@@ -25,6 +25,7 @@
 #include <orch/sotbox.h>
 #include <orch/entropy.h>   /* orch_entropy_fill · ORCH_OP_ENTROPY_REQUEST */
 #include <sottrace/trace.h>
+#include <sottrace/commit.h>
 #include <sot/cpio.h>
 #include <lucas/functor.h>
 #include <lucas/operator_fs.h>
@@ -2905,14 +2906,15 @@ int orch_tier_lookup(uint32_t display_pid, int *tier, int *operator_owned)
 
 /* Fija el nivel de un sotbox VIVO por el mismo camino que el `promote <pid> <tier>` del operador: lucas_set_tier (el unico punto de paso: emite el evento de
  * sottrace y avisa a procd) mas el rastro en el anillo de auditoria de anomalias.  A diferencia de PROMOTE/QUARANTINE de sotabi, esto SI puede bajar el nivel:
- * es una decision del operador y el motor de transacciones la registra y la puede revertir.  0 = ok · 1 = ya no existe. */
+ * es una decision del operador y el motor de transacciones la registra y la puede revertir.  0 = ok · 1 = ya no existe · 2 = procd no lo registro: el nivel no
+ * cambio, y si era una subida la caja queda detenida hasta que procd acuse (lucas/tier_hold.h). */
 int orch_tier_set_operator(uint32_t display_pid, int tier)
 {
     lucas_state_t *st = tier_find_by_display_pid(display_pid);
     if (!st) return 1;
-    lucas_set_tier(st, tier);
+    const int rc = lucas_set_tier(st, tier);
     orch_anomaly_log_append((uint32_t)st->synthetic_pid, (uint16_t)ANOMALY_EV_OPERATOR_PROMOTE, (uint64_t)tier, 0);
-    return 0;
+    return rc == 0 ? 0 : 2;
 }
 
 /* ------------------------------------------------------------------ */
@@ -4387,6 +4389,10 @@ void orch_ssh_shell_on_exit(lucas_state_t *st)
      * pristine base, not a prior attacker's writes. */
     extern void lucas_cow_reap(uint32_t session);
     lucas_cow_reap(conn_id);
+    /* …y lo que se le contesto: sin nadie que lo haya oido no obliga, y el numero se
+     * reusa (testimony.h). */
+    extern void testimony_forget(uint32_t who);
+    testimony_forget(conn_id);
     /* apk-fs Phase 1 · the sotfs-backed per-session upper is session-lifetime
      * too: free this session's installed files (graph + disk blocks) so the
      * base stays pristine for the operator and the next attacker. No-op until
@@ -5206,6 +5212,7 @@ int main(int argc, char *argv[]) {
             /* P3 · BLOCKER-2 · stream inbound OS events even with no sotbox
              * faulting (self-gates on g_trace_live). */
             sottrace_drain_to_serial();
+            sottrace_commit_tick();
             orch_mgmt_poll();
             { extern void lucas_timers_tick(void); lucas_timers_tick(); }   /* alarm/setitimer expiry */
             /* KVM host-CPU YIELD (the systemic fix) · while a guest is parked on a
@@ -5410,19 +5417,21 @@ int main(int argc, char *argv[]) {
                     extern sot_cap_t g_procd_listen_ep;
                     extern sot_cap_t g_procd_set_tier_ep;
                     g_procd_listen_ep   = (sot_cap_t)bs.procd_listen_ep_slot;
-                    /* procd PR 10 · stash the badged procd EP so
-                     * lucas_set_tier() can dual-write OP_SET_TIER.  0 if
-                     * root failed to mint or procd is not configured;
-                     * lucas_set_tier short-circuits the procd call in
-                     * that case and the legacy flag flip alone drives
-                     * the demo invariant. */
+                    /* lucas_set_tier() records every change through this
+                     * one before making it.  0 if root failed to mint it
+                     * or procd is not configured: then nothing is ever
+                     * recorded, and a box that falls stays held. */
                     g_procd_set_tier_ep = (sot_cap_t)bs.procd_set_tier_ep_slot;
+                    if (g_procd_set_tier_ep != 0) {     /* decision 5 del ADR 0013 */
+                        extern int orch_procd_detail(const sottrace_commit_t *c);
+                        sottrace_set_commit_sink(orch_procd_detail);
+                    }
                     printf("[orch] procd listen EP slot=%lu (%s)\n",
                            (unsigned long)g_procd_listen_ep,
                            g_procd_listen_ep ? "active" : "absent · announce disabled");
                     printf("[orch] procd badged EP slot=%lu (%s)\n",
                            (unsigned long)g_procd_set_tier_ep,
-                           g_procd_set_tier_ep ? "active" : "absent · OP_SET_TIER disabled");
+                           g_procd_set_tier_ep ? "active" : "absent · a box that falls will be held");
                 }
 
                 /*  · PR 5 · capture sotinit's listen EP slot so the
@@ -6123,9 +6132,9 @@ int main(int argc, char *argv[]) {
                     } else {
                         printf("[orch] anomaly-driven promotion · pid=%d → tier=%d (round-trip OK)\n",
                                pmain_pid, pmain_tier);
-                        lucas_set_tier(st, pmain_tier);
+                        const int recorded = lucas_set_tier(st, pmain_tier) == 0;
                         sot_msg_init(&_m, 0);
-                        _m.label = 0;
+                        _m.label = recorded ? 0 : ORCH_PROMOTE_UNRECORDED;
                         _m.len = 0;
                         sot_msg_reply(&_m);
                     }
@@ -6148,9 +6157,9 @@ int main(int argc, char *argv[]) {
                         } else {
                             printf("[orch] PROMOTE pid=%d tier %d -> %d\n",
                                    pmain_pid, st->tier, pmain_tier);
-                            lucas_set_tier(st, pmain_tier);
+                            const int recorded = lucas_set_tier(st, pmain_tier) == 0;
                             sot_msg_init(&_m, 0);
-                            _m.label = 0;
+                            _m.label = recorded ? 0 : ORCH_PROMOTE_UNRECORDED;
                             _m.len = 0;
                             sot_msg_reply(&_m);
                         }
@@ -6292,6 +6301,7 @@ int main(int argc, char *argv[]) {
                              * the shell command window (self-gates on
                              * g_trace_live). */
                             sottrace_drain_to_serial();
+                            sottrace_commit_tick();
                             orch_mgmt_poll();
                             sot_yield();
                             continue;
@@ -6363,7 +6373,7 @@ int main(int argc, char *argv[]) {
                                 } else {
                                     printf("[orch] PROMOTE pid=%d tier %d -> %d\n",
                                            pmsg.pid, st->tier, pmsg.tier);
-                                    lucas_set_tier(st, pmsg.tier);
+                                    const int recorded = lucas_set_tier(st, pmsg.tier) == 0;
                                     /* Anomaly audit trail · Path D */
                                     if (orch_get_anomaly_ep() != 0) {
                                         sot_msg_init(&_m, 0);
@@ -6381,7 +6391,7 @@ int main(int argc, char *argv[]) {
                                                              (uint16_t)ANOMALY_EV_OPERATOR_PROMOTE,
                                                              (uint64_t)pmsg.tier, 0);
                                     sot_msg_init(&_m, 0);
-                                    _m.label = 0;
+                                    _m.label = recorded ? 0 : ORCH_PROMOTE_UNRECORDED;
                                     _m.len = 0;
                                     sot_msg_reply(&_m);
                                 }

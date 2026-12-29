@@ -17,8 +17,9 @@ Every program runs inside a **sotBox** (an isolated sandbox). sotOs can silently
 sotBox between three **tiers** without the program ever noticing:
 
 - **Tier 0 — pass-through:** real system calls, real files. The default.
-- **Tier 1 — silenced:** the program's writes are quietly discarded; it gets a success
-  code and believes they worked.
+- **Tier 1 — silenced:** what the program writes goes to a private view that only its own
+  process tree can read back; the real files never change. When the view is full it gets
+  `ENOSPC`, as on any full disk.
 - **Tier 2 — isolated:** the program's reads return convincing decoy (**canary**)
   content — a fabricated `/etc/passwd`, planted cloud credentials — instead of real data.
 

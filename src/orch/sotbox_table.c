@@ -443,7 +443,14 @@ void sotbox_free_slot(int slot) {
               printf("[sotnet] slot=%d freed · dropped %d undelivered datagram(s) "
                      "for pid=%d (no inheritance by the next occupant)\n",
                      slot, dropped, slot + 1); }
+        const uint32_t view = g_slots[slot] ? g_slots[slot]->cow_group : 0;
+        if (g_slots[slot]) {
+            extern void orch_tier_record_closed(uint32_t, int);
+            orch_tier_record_closed(g_slots[slot]->tier_slot, g_slots[slot]->exit_code);
+            g_slots[slot]->tier_slot = 0;
+        }
         g_slots[slot] = NULL;
+        { extern void lucas_file_view_left(uint32_t); lucas_file_view_left(view); }
     }
 }
 

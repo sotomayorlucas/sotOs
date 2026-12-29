@@ -12,13 +12,9 @@
  * argv[0] = "sotOs-anomaly"
  * argv[1] = event EP cap slot (anomaly sot_Recvs on this)
  * argv[2] = callback EP cap slot (anomaly sot_Calls this for PROMOTE_TIER)
- * argv[3] = (PR 10) procd badged EP cap slot · anomaly sot_Calls this
- *           for OP_SET_TIER / OP_REBIND_FUNCTOR.  Badge is
- *           BADGE_ANOMALY_OP_SET_TIER (0xA009) so procd accepts the
- *           mutation.  0 if procd is not configured or the mint failed
- *           · anomaly falls back to the legacy orch callback path so
- *           the simulated_attacker demo's writes_silenced / is_isolated flips still
- *           drive the operator-visible narrative.
+ * argv[3] = procd EP cap slot, badge 0xA009 · for OP_REBIND_FUNCTOR, which
+ *           nothing sends today.  Tiers are not recorded from here: orch
+ *           does it, before it applies the tier this service answers.
  */
 
 #include <stdio.h>
@@ -138,9 +134,7 @@ static uint32_t anomaly_weight(int kind) {
 /* Spec B · unified weighted suspicion score · authoritative per-pid state.
  * Hoisted to file scope (was locals in main) so anomaly_handle_sync /
  * anomaly_score_fold can be clean file-scope functions reachable from the
- * dispatch loop.  All indexed by synthetic_pid (1-based, max 15).  procd_ep is
- * likewise hoisted (populated once at startup from argv[3]) so the sync
- * handler can dual-write OP_SET_TIER without threading the cap through. */
+ * dispatch loop.  All indexed by synthetic_pid (1-based, max 15). */
 static uint32_t anomaly_score[16];
 static uint8_t  anomaly_applied_tier[16];
 /* Fresh-tenant watermark · NOT a promotion driver (the write threshold is
@@ -151,7 +145,6 @@ static uint32_t anomaly_procd_slots[16];
 static bool     anomaly_promoted[16];
 static uint32_t anomaly_unlink_run[16];          /* consecutive-unlink burst counter */
 static uint32_t anomaly_events_since_unlink[16]; /* events since last unlink · burst window */
-static sot_cap_t anomaly_procd_ep = 0;
 
 /* Fold one event into pid's score and return the authoritative target
  * tier (0/1/2).  burst_bonus is the unlink-specific extra weight (0 for
@@ -183,33 +176,10 @@ static inline void anomaly_fold_async(int pid, int kind) {
     anomaly_events_since_unlink[pid]++;
 }
 
-/* PR 10 · anomaly dual-write helper · sends OP_SET_TIER to procd's badged
- * EP after the legacy ORCH_OP_PROMOTE_TIER round-trip has already flipped
- * the lucas writes_silenced/is_isolated flags.  procd publishes EV_TIER_CHANGED +
- * EV_FUNCTOR_REBOUND under the same seqlock so future SHM readers (lucas,
- * audit) observe a coherent tier transition.  No-op if either
- * (a) procd_ep is 0 (procd not wired · anomaly was spawned without a
- *     badged EP), or
- * (b) procd_slot is 0 (sotbox's procd slot hasn't been announced yet,
- *     usually because the sotbox spawned before procd came up).
- * Failure to deliver the procd write is non-fatal · the legacy path has
- * already done the work for the demo. */
-static void anomaly_procd_set_tier(sot_cap_t procd_ep,
-                                    uint32_t procd_slot,
-                                    uint32_t target_tier) {
-    sot_msg_t _m = {0};
-    if (procd_ep == 0 || procd_slot == 0) return;
-    sot_msg_init(&_m, 0);
-    sot_msg_set(&_m, 0, (uint64_t)(PROCD_OP_SET_TIER));
-    sot_msg_set(&_m, 1, (uint64_t)(procd_slot));     /* caller_slot · sotbox procd slot */
-    sot_msg_set(&_m, 2, (uint64_t)(target_tier));
-    _m.label = 0;
-    _m.len = 3;
-    sot_msg_call(procd_ep, &_m);
-    int32_t result = (int32_t)sot_msg_get(&_m, 0);
-    printf("[anomaly-ext] OP_SET_TIER slot=%u new_tier=%u rc=%d\n",
-           procd_slot, target_tier, result);
-}
+/* The tier is DECIDED here and RECORDED by whoever applies it: orch asks procd before it changes a
+ * box (ADR 0013, decision 4).  This service used to write to procd as well, on its own, and the
+ * record was then wrong whenever orch did not follow: an SSH session is born in Tier 2, its score
+ * starts at 0, and the first Tier 1 it reached was written over the 2.  One writer. */
 
 /* Handle a sync-origin event (rides a lucas Call · reply carries tier).
  * Returns the authoritative target tier (0 = no change). */
@@ -288,9 +258,6 @@ static int anomaly_handle_sync(int pid, int kind, sot_word_t mr2,
     }
     int target = anomaly_score_fold(anomaly_score, anomaly_applied_tier,
                                      pid, kind, burst_bonus);
-    if (target > 0)
-        anomaly_procd_set_tier(anomaly_procd_ep, anomaly_procd_slots[pid],
-                                (uint32_t)target);
     return target;
 }
 
@@ -300,10 +267,6 @@ int main(int argc, char *argv[]) {
     sot_cap_t recv_ep    = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
     sot_cap_t orch_ep    = (argc > 2) ? (sot_cap_t)atol(argv[2]) : 0;
     sot_cap_t procd_ep   = (argc > 3) ? (sot_cap_t)atol(argv[3]) : 0;
-    /* Spec B · mirror procd_ep to file scope so anomaly_handle_sync can
-     * dual-write OP_SET_TIER without threading the cap through the dispatch
-     * loop.  The local procd_ep stays in use by the async branches below. */
-    anomaly_procd_ep = procd_ep;
     /*  · PR 4 · WAL EP slot (orch listen, unbadged copy minted by root).
      * 0 = WAL IPC disabled · g_wal_attached stays 0 and the mirror call
      * inside the dispatch loop becomes a no-op. */
@@ -445,10 +408,6 @@ int main(int argc, char *argv[]) {
                  * orch_anomaly_apply_promote().  Mirrors the reply-driven
                  * WRITE/CRED path. */
                 promote_tier = 2;
-                /* PR 10 dual-write · authoritative tier history in procd (a
-                 * Call to procd, NOT orch · no orch reentrancy).  No-op if the
-                 * procd slot was never observed (NET_PRECOMMIT-only paths). */
-                anomaly_procd_set_tier(procd_ep, anomaly_procd_slots[pid], 2);
                 printf("[tier2-auto] pid=%u escalated via NET_PRECOMMIT (cumulative %u B)\n",
                        (unsigned int)pid, (unsigned int)pid_bytes_out[pid]);
 
@@ -494,8 +453,6 @@ int main(int argc, char *argv[]) {
                 !anomaly_promoted[pid] && orch_ep != 0) {
                 anomaly_promoted[pid] = true;
                 curv_promote = 2;  /* Tier-2 · isolated-write path · applied by the emitter */
-                /* PR 10 dual-write · Call to procd (not orch · no reentrancy). */
-                anomaly_procd_set_tier(procd_ep, anomaly_procd_slots[pid], 2);
                 printf("[tier2-auto] pid=%d escalated via CURVATURE (rule=%s)\n",
                        pid, rule_name);
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
@@ -546,8 +503,6 @@ int main(int argc, char *argv[]) {
             if (pid >= 1 && pid < 16 && !anomaly_promoted[pid] && orch_ep != 0) {
                 anomaly_promoted[pid] = true;
                 dns_promote = 2;   /* Tier-2 · isolated-write path · applied by the emitter */
-                /* PR 10 dual-write · Call to procd (not orch · no reentrancy). */
-                anomaly_procd_set_tier(procd_ep, anomaly_procd_slots[pid], 2);
                 printf("[tier2-auto] pid=%d escalated via DNS_HIT (canary domain)\n",
                        pid);
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
@@ -574,8 +529,6 @@ int main(int argc, char *argv[]) {
             if (pid >= 1 && pid < 16 && !anomaly_promoted[pid] && orch_ep != 0) {
                 anomaly_promoted[pid] = true;
                 msys_promote = 2;  /* Tier-2 · applied by the emitter */
-                /* PR 10 dual-write · Call to procd (not orch · no reentrancy). */
-                anomaly_procd_set_tier(procd_ep, anomaly_procd_slots[pid], 2);
                 printf("[tier2-auto] pid=%u escalated via MSYSCALL (shellcode rip=0x%x)\n",
                        (unsigned int)pid, rip);
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
@@ -644,8 +597,6 @@ int main(int argc, char *argv[]) {
                 anomaly_promoted[pid] = true;
                 tcp_promote = 2;
                 printf("[tier2-auto] pid=%d escalated via TCP_OPEN to non-local IP\n", pid);
-                /* PR 10 dual-write · Call to procd (not orch · no reentrancy). */
-                anomaly_procd_set_tier(procd_ep, anomaly_procd_slots[pid], 2);
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
             }
             sot_msg_init(&_m, 0);

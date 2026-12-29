@@ -13,6 +13,7 @@
  */
 #include <libsot/sot_session.h>
 #include <persona/sentinel.h>  /* verdad · mostrado · observado */
+#include "lucas/testimony.h"
 #include <persona/persona.h>   /* los hechos declarativos */
 #include <lucas/truth.h>
 #include <lucas/persona_session.h>   /* M3 · per-session persona name (sot_session_list) */
@@ -402,6 +403,7 @@ void sot_sentinel_print(uint32_t arg)
 {
     if (arg == SOTABI_SENTINEL_RESET) {
         sentinel_reset();
+        testimony_zero_counters();
         printf("[sentinel] contadores en cero\n");
         return;
     }
@@ -430,6 +432,15 @@ void sot_sentinel_print(uint32_t arg)
     for (int d = 0; d < sentinel_domain_count(); ++d)
         printf("[sentinel] dominio %-12s %u\n",
                sentinel_domain_name(d), sentinel_domain_events(d));
+    /* Lo que el anillo no puede contestar: si lo dicho hasta aca se sostiene. */
+    {
+        testimony_stats_t ts;
+        testimony_stats(&ts);
+        printf("[testimony] objetos=%u (opacos=%u) · grupos perdidos=%u · respuestas=%u "
+               "coinciden=%u sin decidir=%u CONTRADICEN=%u\n",
+               ts.objects, ts.opaque, ts.lost, ts.answers,
+               ts.agreed, ts.undecided, ts.contradicted);
+    }
     printf("[sentinel] %-4s %-6s %-22s %-22s %-30s %s\n",
            "#", "pid", "ground_truth", "presented", "observation", "dominio");
     for (int i = 0; i < n; ++i) {

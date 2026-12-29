@@ -29,6 +29,8 @@ guest_port = 22
 
 [serial]
 audit = "file"
+# El testimonio de procd (decision 5 del ADR 0013): cada cambio de tier sale de la maquina antes de hacerse, por una UART que orch no puede tocar.
+testimony = "file"
 
 [console]
 input = false

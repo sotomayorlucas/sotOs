@@ -1,5 +1,6 @@
 #include <sot/ipc.h>
 #include <lucas/gt.h>
+#include <lucas/tier_hold.h>
 #include <lucas/gm.h>
 #include "fault_loop.h"
 #include "state.h"
@@ -197,6 +198,10 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
     sot_word_t label = (sot_word_t)fault->label;
     int slot = (st->slot_index >= 0 && st->slot_index < MAX_VM_FAULT_SLOTS)
                ? st->slot_index : 0;
+
+    /* Sin el tier registrado en procd no se le contesta nada.  Nada de esto toca los MR de la falta: si se la
+     * admite, siguen en `fault`. */
+    if ((st->tier_held || st->tier_unrecorded) && !lucas_tier_admit(st)) return -2;
 
     if (label == LUCAS_FAULT_UNKNOWN_SYSCALL) {
         /* L6 · snapshot all UnknownSyscall MRs BEFORE ReadRegisters.
@@ -445,6 +450,14 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
 #endif
                 sot_word_t fp_nrip = (sot_word_t)mr_faultip + 2;
                 lucas_last_enosys_sysno = sysno;
+                if (st->tier_held && !st->exited) {      /* tier_hold.h · el resultado espera en el hilo */
+                    sot_UserContext held;
+                    if (gt_read_regs(st->client_tcb, 18, &held) == 0) {
+                        held.rax = (uint64_t)fp_ret; held.rip = fp_nrip; held.rcx = held.rip; held.r11 = held.rflags;
+                        gt_write_regs(st->client_tcb, 18, &held);
+                    }
+                    return -2;
+                }
                 /* Reconstruct the GP frame from the clean fault-MR snapshot (so we DON'T
                  * pay sot_TCB_ReadRegisters), patch rax=result, rip=+2, rcx/r11 = the
                  * sysret RIP/FLAGS mirror, and write it back through the SAME proven
@@ -680,10 +693,17 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
          * parked thread may be a worker, not client_tcb (the GTK pthread wall). */
         st->cur_fault_tcb = fault_tcb;
         st->cur_fault_rip = (uint64_t)regs.rip;     /* sobre la instruccion syscall · jobctl.c (stop_restart) */
-        int64_t ret = lucas_dispatch_call(st,
+        /* El detector de arriba la pudo haber detenido: entonces ni se despacha. */
+        int64_t ret = st->tier_held ? LUCAS_TIER_RESTART
+                                    : lucas_dispatch_call(st,
                                            sysno,
                                            mr_rdi, mr_rsi, mr_rdx,
                                            mr_r10, mr_r8,  mr_r9);
+        if (ret == LUCAS_TIER_RESTART) {            /* rip sigue sobre la syscall: corre de nuevo */
+            if (st->tier_held) return -2;
+            sot_msg_reply_label(0);
+            return 0;
+        }
 
         /* execve/execveat replaced the process image in place · the new .text occupies the
          * same vaddrs, so drop this slot's post-syscall byte cache to force a re-peek. */
@@ -722,7 +742,7 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
          * rax/rip with the return value.  Return -3 to signal
          * orch_fault_loop: reply was sent, not exited. */
         if (ret == LUCAS_EXEC_REPLY_RAW) {
-            sot_msg_reply_label(0);
+            if (!st->tier_held) sot_msg_reply_label(0);
             return -3;
         }
 
@@ -923,6 +943,7 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
         }
 #endif
 
+        if (st->tier_held && !st->exited) return -2;    /* tier_hold.h · el resultado ya esta en el hilo */
         sot_msg_reply_label(0);
 
         if (st->exited) return 1;

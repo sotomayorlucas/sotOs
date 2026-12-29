@@ -8,6 +8,10 @@
 #include <stdint.h>
 #include <procd/proc.h>
 
+/* What SET_TIER answers in its third word once the change is recorded.  The tag keeps the
+ * acknowledgement of tier 0 apart from a reply that says nothing. */
+#define PROCD_TIER_ACK(tier) (0xACD00000u | (uint32_t)(tier))
+
 typedef enum {
     PROCD_OP_SPAWN        = 0x01,
     PROCD_OP_FORK         = 0x02,
@@ -28,7 +32,7 @@ typedef enum {
     PROCD_OP_GETPPID      = 0x21,
     PROCD_OP_LIST         = 0x22,
 
-    PROCD_OP_SET_TIER       = 0x40,
+    PROCD_OP_SET_TIER       = 0x40,   /* reply: 0, the slot, PROCD_TIER_ACK(new tier) */
     PROCD_OP_REBIND_FUNCTOR = 0x41,
     PROCD_OP_SUSPEND         = 0x42,
     PROCD_OP_TERMINATE      = 0x43,
@@ -36,6 +40,9 @@ typedef enum {
      * SSH login (AFTER spawn) and comm changes on execve, so neither is
      * known at spawn time · this op carries both for a target slot. */
     PROCD_OP_SET_SESSION    = 0x44,
+    /* ADR 0013, decision 5 · orch commits to its forensic detail: MR1 = last event id, MR2 = events,
+     * MR3 = lost, MR4..7 = chained SHA-256.  procd puts it on its own UART (procd/witness.h). */
+    PROCD_OP_DETAIL         = 0x45,
 } procd_op_t;
 
 typedef struct {

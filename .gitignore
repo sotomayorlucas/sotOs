@@ -89,6 +89,7 @@ build/wine-sysroot/
 # la regla *.bin y por eso no necesitan excepcion). Sin esta linea, rearmarlo
 # segun Makefile.fixture y commitearlo no funciona.
 !src/test/sotOs-ransom-demo/ransom_demo.bin
+!src/test/tier_reread/tier_reread.bin
 
 # Local agent/editor state (session caches, personal overrides — never commit)
 .superpowers/

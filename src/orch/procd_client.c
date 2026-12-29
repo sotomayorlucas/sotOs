@@ -52,6 +52,7 @@
 #include <sot/ipc.h>
 #include <procd/proto.h>
 #include <procd/proc.h>
+#include <sottrace/commit.h>
 
 /* Procd listen EP in orch's CSpace.  Captured by orch/main.c at
  * BOOTSTRAP from bs.procd_listen_ep_slot.  0 until then (orch_procd_spawn
@@ -60,9 +61,9 @@
 sot_cap_t g_procd_listen_ep = 0;
 
 /* procd PR 10 · BADGED procd listen EP in orch's CSpace (badge =
- * BADGE_ANOMALY_OP_SET_TIER, 0xA009).  Captured at BOOTSTRAP from
- * bs.procd_set_tier_ep_slot.  Used by lucas_set_tier() to mirror every
- * legacy tier mutation into procd's authoritative proc_t state · 0 if
+ * BADGE_PRINCIPAL_ORCH, 0xA00A).  Captured at BOOTSTRAP from
+ * bs.procd_set_tier_ep_slot.  lucas_set_tier() records every tier change
+ * through it BEFORE making the change (tier_record.c) · 0 if
  * the badged mint failed (procd never came up / root error).  procd's
  * dispatcher rejects OP_SET_TIER calls with the unbadged g_procd_listen_ep
  * cap above, so the two caps are NOT interchangeable. */
@@ -137,24 +138,19 @@ int orch_procd_spawn(uint64_t elf_offset, uint32_t elf_size,
     if (out_slot)     *out_slot     = (uint32_t)sot_msg_get(&_m, 1);
     if (out_synthetic_pid) *out_synthetic_pid = (uint32_t)sot_msg_get(&_m, 2);
 
-    /* PR 10 · one-shot OP_SET_TIER smoke marker · fires exactly once per
-     * boot, after the first successful OP_SPAWN, so the smoke gates
-     * (PROCD·set_tier + PROCD·functor_rebound) have evidence to grep
-     * for without depending on the inject-script /simulated_attacker.py
-     * demo being run as part of smoke.  We drive the new slot to
-     * tier=0 → tier=0 (no-op transition that still publishes
-     * EV_TIER_CHANGED + EV_FUNCTOR_REBOUND under the proc_t seqlock)
-     * so the smoke evidence appears without changing the spawned
-     * sotbox's operator-visible behaviour.  Guard variable ensures we
-     * don't repeat on every spawn · single-firing keeps the boot log
-     * clean. */
+    /* One-shot OP_SET_TIER per boot, right after the first OP_SPAWN, so the
+     * smoke gates (PROCD·set_tier, PROCD·functor_rebound) have a line to look
+     * for without running a demo.  It records AGAIN the tier the box was
+     * announced with.  It used to write 0, taking the first box for a Tier 0
+     * one; in a stock boot the first box announced is the first SSH session,
+     * and procd had it down as Tier 0 for its whole life. */
     static int smoke_marker_fired = 0;
     if (result >= 0 && !smoke_marker_fired && g_procd_set_tier_ep != 0
         && out_slot && *out_slot != 0) {
         smoke_marker_fired = 1;
-        printf("[orch] PR 10 smoke marker · firing OP_SET_TIER slot=%u tier=0\n",
-               *out_slot);
-        int rc = orch_procd_set_tier(*out_slot, 0);
+        printf("[orch] PR 10 smoke marker · firing OP_SET_TIER slot=%u tier=%u\n",
+               *out_slot, (unsigned)initial_tier);
+        int rc = orch_procd_set_tier(*out_slot, (uint32_t)initial_tier);
         printf("[orch] PR 10 smoke marker · OP_SET_TIER rc=%d\n", rc);
     }
     return result;
@@ -419,31 +415,20 @@ int orch_procd_set_robust(uint32_t caller_slot, uint32_t tid,
     return (int32_t)sot_msg_get(&_m, 0);
 }
 
-/* PR 10 · OP_SET_TIER · authoritative tier mutation through procd.
+/* OP_SET_TIER · procd records that the box in `target_slot` is moving to `new_tier`.
  *
- * MUST use the badged g_procd_set_tier_ep (not g_procd_listen_ep) so
- * procd accepts the call · the dispatcher rejects unbadged callers with
- * -EPERM + PROCD_EV_BADGE_REJECT.  Called from lucas_set_tier() to mirror
- * every legacy tier flip into procd's proc_t state so EV_TIER_CHANGED +
- * EV_FUNCTOR_REBOUND fire on every operator-visible promotion.
+ * Goes through g_procd_set_tier_ep, whose badge says the caller is orch; procd answers -EPERM to
+ * any other badge.  The record is what makes the change legal (ADR 0013, decision 4), so 0 is
+ * returned ONLY for a reply that names this slot and this tier.  A call that never got an answer
+ * leaves the request in the message (word 0 = the opcode), and an empty reply is all zeros:
+ * both used to be readable as something else, and neither is an acknowledgement.
  *
- * No-op (returns -1) when:
- *   - g_procd_set_tier_ep is 0 · procd was not configured or the badged
- *     mint failed at boot.
- *   - target_slot is 0 · the lucas_state has no procd_slot bound yet
- *     (boot-time, announce-failure).
- *
- * Best-effort · failure is non-fatal because the legacy writes_silenced /
- * is_isolated flip on lucas_state has already happened by the time this
- * runs, and the demo invariant only requires the flag flip.
- *
- * Per the plan: this is the post-condition for the PR 10 invariant ·
- * `[procd] EV_TIER_CHANGED slot=N old=X new=Y` should appear on every
- * operator-visible promotion. */
+ * Negative otherwise: procd's own errno, -1 with no endpoint or no slot, -5 (-EIO) for a reply
+ * that acknowledges nothing. */
 int orch_procd_set_tier(uint32_t target_slot, uint32_t new_tier)
 {
     sot_msg_t _m = {0};
-        if (g_procd_set_tier_ep == 0 || target_slot == 0) return -1;
+    if (g_procd_set_tier_ep == 0 || target_slot == 0) return -1;
     sot_msg_init(&_m, 0);
     sot_msg_set(&_m, 0, (uint64_t)(PROCD_OP_SET_TIER));
     sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)target_slot));  /* caller_slot · sotbox procd slot */
@@ -451,7 +436,12 @@ int orch_procd_set_tier(uint32_t target_slot, uint32_t new_tier)
     _m.label = 0;
     _m.len = 3;
     sot_msg_call(g_procd_set_tier_ep, &_m);
-    return (int32_t)sot_msg_get(&_m, 0);
+    const int32_t rc = (int32_t)sot_msg_get(&_m, 0);
+    if (rc < 0) return rc;
+    if (rc == 0 && (uint32_t)sot_msg_get(&_m, 1) == target_slot &&
+        (uint32_t)sot_msg_get(&_m, 2) == PROCD_TIER_ACK(new_tier))
+        return 0;
+    return -5;
 }
 
 /* ABI v2 · OP_SET_SESSION · post-spawn cow_session + comm update.
@@ -506,5 +496,25 @@ int orch_procd_set_session(uint32_t target_slot, uint32_t cow_session,
     _m.label = 0;
     _m.len = 6;
     sot_msg_call(g_procd_listen_ep, &_m);
+    return (int32_t)sot_msg_get(&_m, 0);
+}
+
+/* ADR 0013, decision 5 · the chained digest of the forensic detail (sottrace/commit.h), out through procd's
+ * UART.  0 = it left the machine; -ENODEV = procd has no UART. */
+int orch_procd_detail(const sottrace_commit_t *c)
+{
+    sot_msg_t _m = {0};
+    if (g_procd_set_tier_ep == 0) return SOTTRACE_COMMIT_NO_CHANNEL;
+    sot_msg_init(&_m, 0);
+    sot_msg_put(&_m, (uint64_t)PROCD_OP_DETAIL);
+    sot_msg_put(&_m, c->last_id);
+    sot_msg_put(&_m, c->events);
+    sot_msg_put(&_m, c->lost);
+    for (int i = 0; i < 4; ++i) {
+        uint64_t w;
+        memcpy(&w, c->sha + 8 * i, 8);
+        sot_msg_put(&_m, w);
+    }
+    sot_msg_call(g_procd_set_tier_ep, &_m);
     return (int32_t)sot_msg_get(&_m, 0);
 }

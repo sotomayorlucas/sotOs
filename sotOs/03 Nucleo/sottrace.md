@@ -20,6 +20,7 @@ estado: completo
 
 - **framebuffer** — la consola del operador (el monitor `watch`).
 - **COM2** — serial de auditoría live.
+- **Compromiso** (`commit.c`) — SHA-256 encadenado de esas mismas líneas, que sale por la UART de `procd`: lo ya contado no se puede contar distinto.
 
 ## El porqué
 

@@ -39,6 +39,7 @@
 #include <sot/mem.h>
 #include <stdio.h>
 #include <sottrace/trace.h>
+#include <sottrace/commit.h>
 #include <sotguard/engine.h>
 #include "sotguard_pump.h"
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
@@ -293,6 +294,7 @@ void orch_fault_loop(sot_cap_t shared_ep) {
             lucas_timer_resume_parked();     /* nanosleep cuyo plazo paso */
             lucas_futex_timeout_scan();      /* -ETIMEDOUT para FUTEX_WAIT con plazo */
             { extern void iomux_park_timeout_scan(void); iomux_park_timeout_scan(); }   /* poll/epoll/select con plazo → 0 */
+            { extern void lucas_tier_hold_tick(void); lucas_tier_hold_tick(); }         /* las que esperan el acuse de procd */
         }
         orch_bytepipe_drain_in_p2c_pub(); /* net-synth replies → tcp_send_data (ALL conns) */
         orch_synth_time_push_retry();     /* HTTP Date base · NBSend drops when busy      */
@@ -341,6 +343,7 @@ void orch_fault_loop(sot_cap_t shared_ep) {
 
         sot_word_t badge = 0;
         sottrace_drain_to_serial();          /* gated: no-op unless g_trace_live */
+        sottrace_commit_tick();              /* su resumen, por el canal de procd */
         { extern void orch_mgmt_poll(void); orch_mgmt_poll(); }   /* mgmtd · solo lectura · una peticion por pasada, sin bloquear */
         /* INSTRUMENTATION · the invalid-capability invocation happens between a
          * thread retiring and the next receive, and six diagnoses reached by

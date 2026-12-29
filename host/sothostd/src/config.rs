@@ -188,11 +188,15 @@ pub struct SerialCfg {
     /// operador en lugar de la demo con guion) y el export estructurado se enciende solo.  Es el canal de auditoria.
     #[serde(default = "audit_none")]
     pub audit: AuditMode,
+    /// El testimonio (decision 5 del ADR 0013): una UART en `0x2F0` que solo `procd` puede escribir, por donde cada cambio de tier sale de la maquina ANTES de
+    /// hacerse.  No es un `-serial`: no cambia el modo de arranque.  Con el disco lleno QEMU tira las lineas sin avisar.
+    #[serde(default = "audit_none")]
+    pub testimony: AuditMode,
 }
 
 impl Default for SerialCfg {
     fn default() -> Self {
-        SerialCfg { audit: AuditMode::None }
+        SerialCfg { audit: AuditMode::None, testimony: AuditMode::None }
     }
 }
 
@@ -315,6 +319,10 @@ impl InstancePaths {
     /// cada arranque, asi que un archivo por arranque es lo que mantiene separado lo que no se puede mezclar.
     pub fn audit_file(&self, boot: u64) -> PathBuf {
         self.dir.join(format!("audit-{boot:04}.ndjson"))
+    }
+    /// El testimonio de `procd` de UN arranque.  Se comprueba con `tools/testimony-verify.py testimony-NNNN.log audit-NNNN.ndjson`.
+    pub fn testimony_file(&self, boot: u64) -> PathBuf {
+        self.dir.join(format!("testimony-{boot:04}.log"))
     }
     pub fn new(state_dir: &Path, name: &str) -> Self {
         let dir = state_dir.join(name);
@@ -588,6 +596,13 @@ impl Profile {
         if self.serial.audit == AuditMode::File {
             v.extend([a("-serial"), format!("file:{}", utf8(&paths.audit_file(boot))?)]);
         }
+        // El testimonio de procd, tambien con `iobase` explicito: entre COM4 y COM2, en puertos que orch no tiene.
+        if self.serial.testimony == AuditMode::File {
+            v.extend([
+                a("-chardev"), format!("file,id=tst0,path={}", utf8(&paths.testimony_file(boot))?),
+                a("-device"), a("isa-serial,chardev=tst0,iobase=0x2f0,irq=3"),
+            ]);
+        }
         // Canal de control: una UART de verdad en COM4 (0x2E8), que el guest ve como hardware y mgmtd usa.  `isa-serial` con
         // iobase explicito NO crea un COM3: el guest sigue viendo los mismos puertos que antes mas este.  Va ANTES de -qmp para
         // que el orden de los -serial (COM1, COM2) no cambie nunca.
@@ -746,6 +761,17 @@ image = "d.img"
     fn sin_audit_no_hay_segundo_serial() {
         let a = Profile::parse(OK).unwrap().qemu_args(&paths(), 1).unwrap();
         assert_eq!(a.iter().filter(|x| *x == "-serial").count(), 1, "COM2 cambia el modo de arranque del invitado");
+    }
+
+    #[test]
+    fn el_testimonio_es_una_uart_aparte_con_un_archivo_por_arranque() {
+        let sin = Profile::parse(OK).unwrap().qemu_args(&paths(), 7).unwrap();
+        assert!(!sin.join(" ").contains("tst0"), "nace apagado: un perfil que no lo pide no agrega hardware");
+        let con = with("[serial]\ntestimony = \"file\"").unwrap().qemu_args(&paths(), 7).unwrap();
+        let agregado: Vec<&String> = con.iter().filter(|x| !sin.contains(x)).collect();
+        assert_eq!(agregado, ["-chardev", "file,id=tst0,path=/s/lab-01/testimony-0007.log", "-device", "isa-serial,chardev=tst0,iobase=0x2f0,irq=3"]
+            .iter().filter(|x| !sin.contains(&x.to_string())).collect::<Vec<_>>());
+        assert_eq!(con.iter().filter(|x| *x == "-serial").count(), 1, "no es un -serial: no puede cambiar el modo de arranque");
     }
 
     #[test]

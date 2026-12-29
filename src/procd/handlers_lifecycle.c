@@ -49,12 +49,14 @@
 #include <procd/shm.h>
 #include <procd/events.h>
 #include <procd/functor.h>
+#include <procd/witness.h>
 #include <procd/wal_log_helper.h>  /* PR 3 · PROCD_SEQLOCK_END_LOGGED · pair seqlock_end with WAL append */
 #include <lucas/syscalls.h>  /* PR 14 · LX_CLONE_* canonical flag values */
 
 extern proc_t   *procd_table_get(uint32_t slot);
 extern proc_t   *procd_table_first_zombie_child(uint32_t ppid);
 extern int       procd_slot_alloc(uint32_t *out_slot);
+extern int       procd_slot_free (uint32_t slot);
 extern int       procd_thread_alloc(uint32_t *out_tslot);
 extern int       procd_thread_free (uint32_t tslot);
 extern thread_t *procd_thread_at_index(uint32_t i);
@@ -148,6 +150,14 @@ procd_reply_t procd_handle_spawn(const procd_request_t *req) {
     p->comm[sizeof(p->comm) - 1] = '\0';
     p->cow_session   = 0;
     PROCD_SEQLOCK_END_LOGGED(p);
+
+    /* ADR 0013, decision 5 · a box born contained (or with real egress) leaves the machine before it is
+     * acknowledged.  If it cannot, there was no birth: orch holds the box and asks again (tier_record.c). */
+    if (p->tier != PROC_TIER_0 && procd_witness_born(p) != 0) {
+        procd_slot_free(slot);
+        fail.result = -5 /* -EIO */;
+        return fail;
+    }
 
     /* Publish the lifecycle event so subscribers (orch, anomaly, lucas)
      * can wake up and observe the new slot.  PROCD_EV_PROC_BORN is the
@@ -965,9 +975,8 @@ procd_reply_t procd_handle_thread_exit(const procd_request_t *req) {
  * principals (see below). Any other badge, or an unbadged caller, is
  * rejected with -EPERM and a
  * PROCD_EV_BADGE_REJECT audit event so the operator sees the denied
- * attempt.  This is the authoritative tier-write path; the legacy
- * ORCH_OP_PROMOTE_TIER lucas-flag flip stays in place for PR 10 as the
- * demo-driving channel (see plan · scope reduction · dual-write).
+ * attempt.  orch asks here BEFORE it changes a box's tier and does not change
+ * it without the acknowledgement (ADR 0013, decision 4).
  *
  * On success we publish two events back-to-back:
  *   EV_TIER_CHANGED · slot + (old<<16 | new) tier transition.
@@ -999,10 +1008,18 @@ procd_reply_t procd_handle_thread_exit(const procd_request_t *req) {
 #define BADGE_PRINCIPAL_ANOMALY 0xA009u
 #define BADGE_PRINCIPAL_ORCH    0xA00Au
 
-/* Who may mutate tier / rebind functors. Both are trusted system components;
- * the value of naming them is that a THIRD caller cannot appear by acquiring a
- * badge, and that the log says which one acted. */
+/* The tier on record has ONE writer: orch, which is who changes it, and which
+ * asks here first.  anomaly was on this list too and wrote what it had decided;
+ * when orch did not follow (a session born in Tier 2 whose score had only
+ * reached Tier 1) the record said less than the truth. */
 static int principal_may_set_tier(sot_word_t badge)
+{
+    return badge == BADGE_PRINCIPAL_ORCH;
+}
+
+/* Who may rebind functors.  The value of naming them is that a THIRD caller
+ * cannot appear by acquiring a badge, and that the log says which one acted. */
+static int principal_may_rebind(sot_word_t badge)
 {
     return badge == BADGE_PRINCIPAL_ANOMALY || badge == BADGE_PRINCIPAL_ORCH;
 }
@@ -1040,13 +1057,40 @@ procd_reply_t procd_handle_set_tier(sot_word_t badge, const procd_request_t *req
         return (procd_reply_t){ .result = -22 /* -EINVAL */ };
     }
 
+#ifdef SOTOS_PROCD_TIER_NACK
+    /* TEST ONLY · -DSotOsProcdTierNack=N: every promotion is refused N times before it is recorded, whoever
+     * asks, so a gate can watch what the box does in between (coherence-gate.sh acuse). */
+    {
+        static struct { uint32_t pid; uint32_t said_no[PROC_TIER_3 + 1]; } nack[PROCD_MAX_PROCS];
+        if (nack[p->slot].pid != p->synthetic_pid) {
+            memset(&nack[p->slot], 0, sizeof(nack[0]));
+            nack[p->slot].pid = p->synthetic_pid;
+        }
+        if (new_tier_arg > (uint32_t)p->tier && nack[p->slot].said_no[new_tier_arg] < SOTOS_PROCD_TIER_NACK) {
+            if (nack[p->slot].said_no[new_tier_arg]++ == 0)
+                printf("[procd] TEST · sin acuse %u veces · slot=%u tier=%u\n",
+                       (unsigned)SOTOS_PROCD_TIER_NACK, p->slot, new_tier_arg);
+            return (procd_reply_t){ .result = -11 /* -EAGAIN */ };
+        }
+    }
+#endif
+
     proc_tier_t old = p->tier;
+    /* ADR 0013, decision 5 · the change leaves the machine first.  If it does not, nothing is recorded and
+     * nothing is acknowledged, so the box does not change tier. */
+#ifndef MUT_WITNESS_AFTER
+    if (old != (proc_tier_t)new_tier_arg && procd_witness_tier(p, (unsigned)old, new_tier_arg) != 0)
+        return (procd_reply_t){ .result = -5 /* -EIO */ };
+#endif
     procd_seqlock_begin(p);
     p->tier         = (proc_tier_t)new_tier_arg;
     p->functor_fs   = procd_default_functor_for_tier[new_tier_arg].fs;
     p->functor_net  = procd_default_functor_for_tier[new_tier_arg].net;
     p->functor_proc = procd_default_functor_for_tier[new_tier_arg].proc;
     PROCD_SEQLOCK_END_LOGGED(p);
+#ifdef MUT_WITNESS_AFTER        /* record first, and let the line go out if it can */
+    if (old != (proc_tier_t)new_tier_arg) (void)procd_witness_tier(p, (unsigned)old, new_tier_arg);
+#endif
 
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
@@ -1065,7 +1109,16 @@ procd_reply_t procd_handle_set_tier(sot_word_t badge, const procd_request_t *req
     printf("[procd] EV_FUNCTOR_REBOUND slot=%u fs=%u net=%u proc=%u\n",
            p->slot, p->functor_fs, p->functor_net, p->functor_proc);
 
-    return (procd_reply_t){ .result = 0, .out_slot = p->slot };
+    /* the caller changes nothing until it has read this back (orch_procd_set_tier) */
+    return (procd_reply_t){ .result = 0, .out_slot = p->slot, .out_extra = PROCD_TIER_ACK(new_tier_arg) };
+}
+
+/* ADR 0013, decision 5 · the chained digest of orch's forensic detail, out through procd's UART.
+ * Only orch commits to orch's detail. */
+procd_reply_t procd_handle_detail(sot_word_t badge, uint64_t last_id, uint64_t events, uint64_t lost,
+                                  const uint8_t sha[32]) {
+    if (badge != BADGE_PRINCIPAL_ORCH) return (procd_reply_t){ .result = -1 /* -EPERM */ };
+    return (procd_reply_t){ .result = procd_witness_detail(last_id, events, lost, sha) };
 }
 
 /* ABI v2 · OP_SET_SESSION · post-spawn cow_session + comm update.
@@ -1167,8 +1220,8 @@ procd_reply_t procd_handle_set_robust(const procd_request_t *req) {
 
 /* PR 10 · OP_REBIND_FUNCTOR · badge-gated functor override (no tier change).
  *
- * Same badge contract as OP_SET_TIER · anomaly is the only legitimate
- * caller.  Useful for partial overrides where anomaly wants to keep the
+ * Badge-gated like OP_SET_TIER, with its own list (principal_may_rebind).
+ * Useful for partial overrides where anomaly wants to keep the
  * tier number but swap one or more functor identities (e.g. force
  * FFS_WRITE_SILENCED on a Tier-0 sotbox without escalating the tier number).
  *
@@ -1182,7 +1235,7 @@ procd_reply_t procd_handle_rebind_functor(sot_word_t badge,
                                             uint32_t new_fs,
                                             uint32_t new_net,
                                             uint32_t new_proc) {
-    if (!principal_may_set_tier(badge)) {
+    if (!principal_may_rebind(badge)) {
         procd_event_ring_t *ring = procd_shm_ring();
         if (ring) {
             procd_event_publish(ring, PROCD_EV_BADGE_REJECT,
