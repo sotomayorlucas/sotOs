@@ -25,6 +25,7 @@
 #include <orch/sotbox.h>
 #include <orch/entropy.h>   /* orch_entropy_fill · ORCH_OP_ENTROPY_REQUEST */
 #include <sottrace/trace.h>
+#include <sottrace/commit.h>
 #include <sot/cpio.h>
 #include <lucas/functor.h>
 #include <lucas/operator_fs.h>
@@ -5211,6 +5212,7 @@ int main(int argc, char *argv[]) {
             /* P3 · BLOCKER-2 · stream inbound OS events even with no sotbox
              * faulting (self-gates on g_trace_live). */
             sottrace_drain_to_serial();
+            sottrace_commit_tick();
             orch_mgmt_poll();
             { extern void lucas_timers_tick(void); lucas_timers_tick(); }   /* alarm/setitimer expiry */
             /* KVM host-CPU YIELD (the systemic fix) · while a guest is parked on a
@@ -5420,6 +5422,10 @@ int main(int argc, char *argv[]) {
                      * or procd is not configured: then nothing is ever
                      * recorded, and a box that falls stays held. */
                     g_procd_set_tier_ep = (sot_cap_t)bs.procd_set_tier_ep_slot;
+                    if (g_procd_set_tier_ep != 0) {     /* decision 5 del ADR 0013 */
+                        extern int orch_procd_detail(const sottrace_commit_t *c);
+                        sottrace_set_commit_sink(orch_procd_detail);
+                    }
                     printf("[orch] procd listen EP slot=%lu (%s)\n",
                            (unsigned long)g_procd_listen_ep,
                            g_procd_listen_ep ? "active" : "absent · announce disabled");
@@ -6295,6 +6301,7 @@ int main(int argc, char *argv[]) {
                              * the shell command window (self-gates on
                              * g_trace_live). */
                             sottrace_drain_to_serial();
+                            sottrace_commit_tick();
                             orch_mgmt_poll();
                             sot_yield();
                             continue;

@@ -39,6 +39,7 @@
 #include <sot/mem.h>
 #include <stdio.h>
 #include <sottrace/trace.h>
+#include <sottrace/commit.h>
 #include <sotguard/engine.h>
 #include "sotguard_pump.h"
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
@@ -342,6 +343,7 @@ void orch_fault_loop(sot_cap_t shared_ep) {
 
         sot_word_t badge = 0;
         sottrace_drain_to_serial();          /* gated: no-op unless g_trace_live */
+        sottrace_commit_tick();              /* su resumen, por el canal de procd */
         { extern void orch_mgmt_poll(void); orch_mgmt_poll(); }   /* mgmtd · solo lectura · una peticion por pasada, sin bloquear */
         /* INSTRUMENTATION · the invalid-capability invocation happens between a
          * thread retiring and the next receive, and six diagnoses reached by

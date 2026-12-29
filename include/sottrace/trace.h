@@ -272,7 +272,13 @@ void trace_emit_net(int slot, uint32_t pid, uint16_t conn_id, uint16_t type,
                     uint32_t ip_be, uint16_t port_be, uint64_t bytes);
 
 /* --- slot lifecycle --- */
-void sottrace_reset_slot(int slot);      /* zero a reused slot's ring */
+void sottrace_reset_slot(int slot);      /* zero a reused slot's ring, after both of its readers have seen it */
+
+/* Para el segundo lector, el que resume (sottrace/commit.h): el anillo de una celda, el ultimo id dado, y un aviso
+ * antes de que una celda reusada borre su anillo. */
+const sottrace_ring_t *sottrace_ring(int ring_idx);
+uint64_t sottrace_last_id(void);
+void sottrace_set_reset_hook(void (*before_reset)(int ring_idx));
 
 /* --- consumers --- */
 /* Snapshot: fill out[] with the newest min(max,total) events across all

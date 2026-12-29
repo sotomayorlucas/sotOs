@@ -1710,12 +1710,10 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-019 · El registro de `procd` no sobrevive a 1 024 eventos ni a un apagado
 - área: sotos
-- estado: needs-human
+- estado: done
 - riesgo: medio
-- evidencia: leído. El anillo tiene `PROCD_EVENT_RING_N` = 1 024 entradas para todos los eventos, y
-  `procd` no escribe en disco (`g_wal_attached` queda en 0 a propósito): el WAL lo escribe orch, que es quien
-  cambia los tiers.
-- falta: la decisión 5 del ADR 0013 (qué se saca de la máquina y cuándo).
+- resuelto el 2026-12-29 con la decisión 5 del ADR 0013: cada cambio de tier sale de la máquina antes de hacerse, por
+  una UART que solo `procd` puede escribir, y el detalle de orch queda comprometido por un SHA-256 encadenado.
 
 ### S-020 · Nadie puede terminar a mano una caja detenida
 - área: sotos
@@ -1725,6 +1723,35 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   `cmd_kill` de sotShell imprime «not yet implemented» y devuelve éxito.
 - objetivo: que `kill <pid>` marque la caja con `marked_for_teardown`, que ya cosecha cajas suspendidas, y que
   la lista de sotShell muestre cuáles están detenidas y esperando qué tier.
+
+### S-021 · El panel de COM3 de `run-4pane` no muestra nada
+- área: sotos
+- estado: proposed
+- riesgo: bajo
+- evidencia: leído, no corrido. `com3_init` busca la UART en 0x3E8 y root no le emite a orch ese rango desde H1
+  (`io_caps` en `src/root/main.c`): la sonda falla y la salida de orch sigue en COM1, mezclada con la consola.
+- objetivo: decidir si vuelve (un rango más para orch) o si se saca el panel y `com3_*`.
+
+### S-022 · La IOMMU, para que orch no pueda escribir la memoria de `procd`
+- área: sotos
+- estado: needs-human
+- riesgo: alto
+- evidencia: leído. orch programa el DMA de las virtio y la máquina no tiene VT-d (H6 de `docs/hardening.md`): un orch
+  comprometido puede escribir la memoria de `procd` y hablar por su canal. Lo que ya salió no lo alcanza.
+- falta: decidir si H6 entra ahora; son días de trabajo.
+
+### S-023 · Cuatro gates fallan, también en `f26e61e9`
+- área: sotos
+- estado: proposed
+- riesgo: bajo
+- evidencia: medido el 2026-12-29. `causal-chain-gate.sh` y `telemetry-gate.sh`: la huella del cliente SSH
+  (`sot_kind=33`) rompe el contrato, «activity_name: 'Input Line' was expected». `sottrace-json-gate.sh`:
+  `sandbox-tells` arranca y no llega a imprimir su veredicto antes de que termine el guion. Los tres se corrieron con
+  la imagen de este árbol; los de `causal-chain` y `sottrace-json`, también con la de `f26e61e9`, y dan lo mismo.
+- también `mgmt-invisibility-gate.sh`, en las dos imágenes: compara `/proc/interrupts` entre dos arranques como si fuera
+  fijo, y sus cuentas salen de los segundos desde el arranque (`src/lucas/backends_proc.c`).
+- objetivo: que el esquema distinga el tipo 33 del 26 (`tools/sottrace_schema.py`), encontrar por qué no termina
+  `sandbox-tells`, y comparar `/proc/interrupts` sin sus cuentas.
 
 ## Entorno
 

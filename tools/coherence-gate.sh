@@ -16,6 +16,13 @@
 #                               puede servir nada mientras tanto, y al soltarla tiene que
 #                               contestar lo mismo que sin demora.  Pide:
 #                                   just build-tier-nack 20
+#   coherence-gate.sh atascado  lo mismo que reread, con el canal de procd (decision 5) lleno desde
+#                               el arranque: ningun cambio de tier puede salir, asi que ninguno se
+#                               acusa y las cajas esperan.  Despues el host lo vacia y tienen que
+#                               contestar lo mismo que sin demora.  Usa la imagen de reread.
+#
+# En los cuatro, lo que sale por el canal lo comprueba tools/testimony-verify.py, y cada cambio de
+# tier que procd anoto tiene que estar ahi.
 #
 # Arranca con snapshot: no escribe en sotfs.img.
 # Salida: 0 PASS · 1 FAIL · 2 INCONCLUSIVE (el invitado no llego a la prueba) · 3 BLOCKED
@@ -24,23 +31,39 @@ cd "$(git rev-parse --show-toplevel)" || exit 2
 MODE="${1:-session}"; PORT="${COHERENCE_PORT:-18022}"
 OUT=$(mktemp -d /tmp/sotos-coherence-XXXXXX) || exit 2
 SLOG="$OUT/serial.log"; CLOG="$OUT/client.log"
-[[ "$MODE" == session || "$MODE" == reread || "$MODE" == acuse ]] || { echo "uso: coherence-gate.sh [reread|acuse]"; exit 2; }
+[[ "$MODE" =~ ^(session|reread|acuse|atascado)$ ]] || { echo "uso: coherence-gate.sh [reread|acuse|atascado]"; exit 2; }
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then echo "[coherence] BLOCKED: hay un QEMU vivo"; exit 3; fi
 IMG=build/images
 for f in kernel-x86_64-pc99 sotOs-root-image-x86_64-pc99 sotfs.img; do
     [[ -f "$IMG/$f" ]] || { echo "[coherence] falta $IMG/$f · just build"; exit 2; }; done
 
+WIT="$OUT/testimonio.log"; WITDEV="file,id=tst0,path=$WIT"
+if [[ "$MODE" == atascado ]]; then
+    mkfifo "$OUT/tubo.in" "$OUT/tubo.out"; WITDEV="pipe,id=tst0,path=$OUT/tubo"
+    python3 tools/stuck-reader.py "$OUT/tubo.out" "$WIT" "$OUT/vaciar" & RPID=$!
+    for _ in $(seq 1 50); do [[ -e "$OUT/vaciar.listo" ]] && break; sleep 0.1; done
+fi
 timeout 150 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
     -kernel $IMG/kernel-x86_64-pc99 -initrd $IMG/sotOs-root-image-x86_64-pc99 \
     -drive file=$IMG/sotfs.img,format=raw,if=none,id=sd0,snapshot=on -device virtio-blk-pci,drive=sd0 \
     -netdev user,id=net0,hostfwd=tcp:127.0.0.1:"$PORT"-:22 \
-    -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 < /dev/null > "$SLOG" 2>&1 &
-QPID=$!; trap 'kill $QPID 2>/dev/null; wait $QPID 2>/dev/null' EXIT
+    -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+    -chardev "$WITDEV" -device isa-serial,chardev=tst0,iobase=0x2f0,irq=3 < /dev/null > "$SLOG" 2>&1 &
+QPID=$!; trap 'kill $QPID ${RPID:-} 2>/dev/null; wait $QPID ${RPID:-} 2>/dev/null' EXIT
 wait_for() { for _ in $(seq 1 "$2"); do LC_ALL=C grep -qaE "$1" "$SLOG" && return 0; kill -0 $QPID 2>/dev/null || return 1; sleep 1; done; return 1; }
 fail=0
 ck() { if [[ "$2" == "$3" ]]; then echo "PASS · $1"; else echo "FAIL · $1 · esperado [$3], contesto [$2]"; fail=1; fi; }
 faults() { LC_ALL=C grep -acE 'Invocation of invalid cap|CapFault|PANIC' "$SLOG"; }
-finish() { ck "sin fallos del nucleo" "$(faults)" 0; echo "registros: $OUT"
+# Decision 5 · lo que procd anoto y lo que salio de la maquina, en el mismo orden: «ranura de→a».
+# Un reintento repite la linea con el mismo n.
+told() { LC_ALL=C sed -nE 's/^tier (n=[0-9]+) caja=([0-9]+) .* de=([0-9]) a=([0-9]) .* \*[0-9a-f]{8}$/\1 \2 \3→\4/p' "$WIT" |
+         awk '$1 != n { n = $1; print $2, $3 }'; }
+kept() { LC_ALL=C grep -aoE 'EV_TIER_CHANGED slot=[0-9]+ old=[0-9] new=[0-9]' "$SLOG" |
+         sed -E 's/.*slot=([0-9]+) old=([0-9]) new=([0-9])/\1 \2→\3/' | awk '{ split($2, t, "→"); if (t[1] != t[2]) print }'; }
+finish() { ck "sin fallos del nucleo" "$(faults)" 0
+           ck "los $(kept | wc -l) cambios de tier que procd anoto salieron de la maquina" "$(told)" "$(kept)"
+           ck "el testimonio se comprueba desde afuera" "$(python3 tools/testimony-verify.py "$WIT" | tee "$OUT/verify.log" | tail -n 1)" PASS
+           head -n 1 "$OUT/verify.log"; echo "registros: $OUT"
            (( fail )) && { echo "[coherence] FAIL"; exit 1; }; echo "[coherence] PASS"; exit 0; }
 
 printf '#!/bin/sh\necho hunter2\n' > "$OUT/ask"; chmod +x "$OUT/ask"
@@ -60,7 +83,20 @@ ledger() { LC_ALL=C awk '
         if (!(slot in last) || last[slot] != to) bad++; delete last[slot] }
     END { printf "%d %d %d", n, bad, down }' "$SLOG"; }
 
-if [[ "$MODE" == reread || "$MODE" == acuse ]]; then
+wait_for '\[procd\] testigo ·' 60
+(( $(seen '\[procd\] testigo · canal propio') )) || { echo "[coherence] INCONCLUSIVE · procd no encontro su canal · $SLOG"; exit 2; }
+if [[ "$MODE" == atascado ]]; then
+    # con un procd que se niega a proposito, una caja detenida no diria nada del canal
+    grep -q 'SotOsProcdTierNack:STRING=[0-9]' build/CMakeCache.txt 2>/dev/null &&
+        { echo "[coherence] INCONCLUSIVE · esta imagen es la de build-tier-nack · just build-tier-nack 0"; exit 2; }
+    # que caiga: detenida, o cambiando igual, que es lo que no puede pasar
+    wait_for '\[tier\] pid=[0-9]+ DETENIDA|transition F_' 120 || { echo "[coherence] INCONCLUSIVE · nadie llego a caer · $SLOG"; exit 2; }
+    sleep 4
+    ck "con el canal lleno, procd no anoto ningun cambio" "$(kept | wc -l) $(seen 'transition F_')" "0 0"
+    ck "… y nadie quedo suelto" "$(seen '\[tier\] pid=[0-9]+ SUELTA')" 0
+    touch "$OUT/vaciar"
+fi
+if [[ "$MODE" != session ]]; then
     wait_for '\[tier-reread\] a mitad: .*connect=' 120 && wait_for '\[testimony\] objetos=' 20 &&
         wait_for 'N2 inbound LISTEN' 60 ||
         { echo "[coherence] INCONCLUSIVE · la sonda no termino (¿imagen del escenario tier-reread?) · $SLOG"; exit 2; }
@@ -72,6 +108,12 @@ if [[ "$MODE" == reread || "$MODE" == acuse ]]; then
     ck "procd registro antes cada uno de los $changes cambios de tier" "$unrecorded" 0
     ck "caer a mitad de una syscall no cambia su respuesta" \
        "$(LC_ALL=C grep -aoE 'a mitad: .*connect=-?[0-9]+' "$SLOG" | head -n 1)" "a mitad: credencial=1 descriptores de mas=0 connect=0"
+    if [[ "$MODE" == atascado ]]; then
+        held=$(seen '\[tier\] pid=[0-9]+ DETENIDA')
+        ck "al vaciarlo se soltaron las $held, sin haberles servido nada" \
+           "$(seen '\[tier\] pid=[0-9]+ SUELTA .*faltas servidas detenida=0')" "$held"
+        ck "el canal no drenaba y volvio a drenar" "$(seen 'EL CANAL NO DRENA') $(seen 'el canal volvio a drenar')" "1 1"
+    fi
     if [[ "$MODE" == acuse ]]; then
         held=$(seen '\[tier\] pid=[0-9]+ DETENIDA')
         [[ $(seen 'TEST · sin acuse') -gt 0 ]] || { echo "[coherence] INCONCLUSIVE · este procd acusa siempre · just build-tier-nack 20"; exit 2; }

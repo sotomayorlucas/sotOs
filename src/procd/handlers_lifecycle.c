@@ -49,12 +49,14 @@
 #include <procd/shm.h>
 #include <procd/events.h>
 #include <procd/functor.h>
+#include <procd/witness.h>
 #include <procd/wal_log_helper.h>  /* PR 3 · PROCD_SEQLOCK_END_LOGGED · pair seqlock_end with WAL append */
 #include <lucas/syscalls.h>  /* PR 14 · LX_CLONE_* canonical flag values */
 
 extern proc_t   *procd_table_get(uint32_t slot);
 extern proc_t   *procd_table_first_zombie_child(uint32_t ppid);
 extern int       procd_slot_alloc(uint32_t *out_slot);
+extern int       procd_slot_free (uint32_t slot);
 extern int       procd_thread_alloc(uint32_t *out_tslot);
 extern int       procd_thread_free (uint32_t tslot);
 extern thread_t *procd_thread_at_index(uint32_t i);
@@ -148,6 +150,14 @@ procd_reply_t procd_handle_spawn(const procd_request_t *req) {
     p->comm[sizeof(p->comm) - 1] = '\0';
     p->cow_session   = 0;
     PROCD_SEQLOCK_END_LOGGED(p);
+
+    /* ADR 0013, decision 5 · a box born contained (or with real egress) leaves the machine before it is
+     * acknowledged.  If it cannot, there was no birth: orch holds the box and asks again (tier_record.c). */
+    if (p->tier != PROC_TIER_0 && procd_witness_born(p) != 0) {
+        procd_slot_free(slot);
+        fail.result = -5 /* -EIO */;
+        return fail;
+    }
 
     /* Publish the lifecycle event so subscribers (orch, anomaly, lucas)
      * can wake up and observe the new slot.  PROCD_EV_PROC_BORN is the
@@ -1066,12 +1076,21 @@ procd_reply_t procd_handle_set_tier(sot_word_t badge, const procd_request_t *req
 #endif
 
     proc_tier_t old = p->tier;
+    /* ADR 0013, decision 5 · the change leaves the machine first.  If it does not, nothing is recorded and
+     * nothing is acknowledged, so the box does not change tier. */
+#ifndef MUT_WITNESS_AFTER
+    if (old != (proc_tier_t)new_tier_arg && procd_witness_tier(p, (unsigned)old, new_tier_arg) != 0)
+        return (procd_reply_t){ .result = -5 /* -EIO */ };
+#endif
     procd_seqlock_begin(p);
     p->tier         = (proc_tier_t)new_tier_arg;
     p->functor_fs   = procd_default_functor_for_tier[new_tier_arg].fs;
     p->functor_net  = procd_default_functor_for_tier[new_tier_arg].net;
     p->functor_proc = procd_default_functor_for_tier[new_tier_arg].proc;
     PROCD_SEQLOCK_END_LOGGED(p);
+#ifdef MUT_WITNESS_AFTER        /* record first, and let the line go out if it can */
+    if (old != (proc_tier_t)new_tier_arg) (void)procd_witness_tier(p, (unsigned)old, new_tier_arg);
+#endif
 
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
@@ -1092,6 +1111,14 @@ procd_reply_t procd_handle_set_tier(sot_word_t badge, const procd_request_t *req
 
     /* the caller changes nothing until it has read this back (orch_procd_set_tier) */
     return (procd_reply_t){ .result = 0, .out_slot = p->slot, .out_extra = PROCD_TIER_ACK(new_tier_arg) };
+}
+
+/* ADR 0013, decision 5 · the chained digest of orch's forensic detail, out through procd's UART.
+ * Only orch commits to orch's detail. */
+procd_reply_t procd_handle_detail(sot_word_t badge, uint64_t last_id, uint64_t events, uint64_t lost,
+                                  const uint8_t sha[32]) {
+    if (badge != BADGE_PRINCIPAL_ORCH) return (procd_reply_t){ .result = -1 /* -EPERM */ };
+    return (procd_reply_t){ .result = procd_witness_detail(last_id, events, lost, sha) };
 }
 
 /* ABI v2 · OP_SET_SESSION · post-spawn cow_session + comm update.

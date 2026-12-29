@@ -22,6 +22,14 @@ ABI compatibility.
   removed, the real files do not change, and the view goes with its last process. Up to 8 base files among all such trees and 64 KiB in
   each, then `ENOSPC`. `rename` and `link` in Tier 2 answer `EACCES`, like create and unlink, instead of a success that did nothing.
   `just gate-coherence reread` asks for zero, and gets 35 accepted writes and 0 denied.
+- **What sotOs lied about leaves the machine first (ADR 0013, decision 5).** procd has a UART of its own, `0x2F0-0x2F7`; root issues that
+  port range to procd and to nobody else. Every tier change, and every box born in Tier 1 or 2, goes out through it before procd records
+  and acknowledges it, so with the channel stuck the box is held (a full disk on
+  the host is not seen: QEMU drops the bytes silently). The detail follows: within about a second orch hands procd a chained
+  SHA-256 of the very lines it exports on COM2, and with both files `tools/testimony-verify.py` tells from outside whether orch later
+  changed, dropped or added one. `just run` and its variants, `just sensor`, `sotos-run.sh` (`SOTOS_TESTIMONY`) and sothostd profiles
+  (`[serial] testimony = "file"`) attach it; without the device everything works as before and procd says so at boot. Checks:
+  `just test-witness-unit`, `just gate-testimony`, `just gate-coherence atascado`.
 - **sotLinux · ADR 0012 accepted.** An own Linux distribution with several profiles as the vision, and as its first deliverable the
   guest kernel of sotHyper's stages, built from pinned sources instead of the Alpine `vmlinuz-virt` downloaded by hand. Eight
   decisions, signed on 2026-12-25 with six qualifications (its own repository and artefact contracts; Buildroot as a reversible
@@ -71,6 +79,8 @@ ABI compatibility.
   sessions born in Tier 2, and a boot marker wrote Tier 0 over the first box announced, which in a stock image is the first SSH session.
   `just gate-coherence acuse`, on an image whose procd refuses 20 times (`just build-tier-nack`): 4 falls, 4 holds, no call served
   meanwhile, and the same answers as without the wait. `promote` in sotShell says when the change was not recorded.
+- **The structured export no longer drops lines on its own.** A reused slot cleared its ring with events still undrained, and the operator's
+  `watch` also silenced connection closes in the JSON stream. Both now reach COM2.
 - **An SSH session reads back what it wrote.** A shorter text over a longer file left the old tail, a second `>>` on a seeded file ate the
   first, `stat` and `cat` gave two sizes, `: > file` reported success and emptied nothing, a path of 96 bytes or more was written and
   never found again, and `rm` of a file seeded in `/tmp` succeeded while `ls` went on listing it. Writing, truncating, measuring, removing

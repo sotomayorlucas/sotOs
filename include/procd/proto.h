@@ -40,6 +40,9 @@ typedef enum {
      * SSH login (AFTER spawn) and comm changes on execve, so neither is
      * known at spawn time · this op carries both for a target slot. */
     PROCD_OP_SET_SESSION    = 0x44,
+    /* ADR 0013, decision 5 · orch commits to its forensic detail: MR1 = last event id, MR2 = events,
+     * MR3 = lost, MR4..7 = chained SHA-256.  procd puts it on its own UART (procd/witness.h). */
+    PROCD_OP_DETAIL         = 0x45,
 } procd_op_t;
 
 typedef struct {

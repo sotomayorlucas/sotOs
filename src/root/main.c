@@ -16,6 +16,7 @@
 
 #include "bootstrap.h"
 #include "procd_shm_map.h"
+#include <procd/witness.h>
 #include "bytepipe_shm_map.h"
 #include <stdio.h>
 #include <string.h>
@@ -1082,6 +1083,22 @@ int main(void)
         char procd_argv2[32];
         char procd_argv3[32];
         char procd_argv4[32];
+        char procd_argv5[32];
+        /* ADR 0013, decision 5 · the UART of the testimony: issued to procd and to nobody else.  It sits
+         * between COM4 (0x2E8) and COM2 (0x2F8), which are orch's; orch's self-test (bootstrap.c) checks that
+         * none of its caps reaches it. */
+        sot_cap_t procd_uart_slot = 0;
+        if (procd_proc.np->next_slot < procd_proc.np->cs_slots) {
+            sot_cap_t slot = (sot_cap_t)procd_proc.np->next_slot;
+            struct sot_issue is = { SOT_ISSUE_IOPORT, SOT_ROOT_IOPORT_SLOT, procd_proc.np->cnode, slot,
+                                    PROCD_WITNESS_PORT_FIRST, PROCD_WITNESS_PORT_LAST };
+            if (sot_obj(SOT_OBJ_ISSUE, (uint64_t)&is, 0, 0, 0) >= 0) {
+                procd_proc.np->next_slot++;
+                procd_uart_slot = slot;
+            }
+        }
+        printf("[root] IOPort testigo · 0x%04X-0x%04X · procd slot=%lu\n", PROCD_WITNESS_PORT_FIRST,
+               PROCD_WITNESS_PORT_LAST, (unsigned long)procd_uart_slot);
         snprintf(procd_argv0, sizeof(procd_argv0), "sotOs-procd");
         snprintf(procd_argv1, sizeof(procd_argv1), "%lu",
                  (unsigned long)procd_listen_slot);
@@ -1091,10 +1108,11 @@ int main(void)
                  (unsigned long)procd_wal_ep_slot);
         snprintf(procd_argv4, sizeof(procd_argv4), "%lu",
                  (unsigned long)procd_shm_rw_vaddr);
-        char *procd_argv_ptrs[5] = { procd_argv0, procd_argv1, procd_argv2,
-                                     procd_argv3, procd_argv4 };
+        snprintf(procd_argv5, sizeof(procd_argv5), "%lu", (unsigned long)procd_uart_slot);
+        char *procd_argv_ptrs[6] = { procd_argv0, procd_argv1, procd_argv2,
+                                     procd_argv3, procd_argv4, procd_argv5 };
 
-        int pd_run_rc = sotos_proc_launch(&env, &procd_proc, 5, procd_argv_ptrs, 1 /* resume */);
+        int pd_run_rc = sotos_proc_launch(&env, &procd_proc, 6, procd_argv_ptrs, 1 /* resume */);
         if (pd_run_rc != 0) {
             printf("[root] procd spawn failed (rc=%d)\n", pd_run_rc);
         } else {

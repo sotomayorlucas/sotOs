@@ -1,6 +1,6 @@
 # 0013 · Todo es testimonio: qué puede responder sotOs después de haber mentido
 
-**Status:** propuesto (2026-12-28). Firmadas la 2 y la 4, y hechas; las otras cuatro están sin firmar. Lo que
+**Status:** propuesto (2026-12-28). Firmadas la 2, la 4 y la 5, y hechas; las otras tres están sin firmar. Lo que
 hay en el árbol está en «Qué queda hecho».
 **Date:** 2026-12-28
 **Deciders:** propietario de sotOs.
@@ -112,6 +112,13 @@ nombre nuevo. Es la ley 2, y no estaba en ninguna de las dos notas.
 - Una caja que **nace** en Tier 1 o 2 no recibe su primera respuesta hasta que `procd` la tiene anotada. Las que
   no se anunciaban (las demos, y `python`, `apt` y `apk` de una sesión) usan una ranura aparte, que no les cambia
   `getpgrp` ni `setsid` y no aparece en el `ps` de la sesión.
+- **La decisión 5** (`src/procd/witness.c`): `procd` tiene una UART propia, en `0x2F0-0x2F7`. root le emite esa
+  capability a él y a nadie más. Por ahí sale cada cambio de tier, y cada caja que nace en Tier 1 o 2, **antes**
+  de que `procd` lo anote y lo acuse: si la línea no termina de salir no hay acuse, y vale la decisión 4.
+- El detalle sale después (`src/sottrace/commit.c`): a menos de un segundo de cada evento forense, orch le
+  entrega a `procd` un SHA-256 encadenado de esas mismas líneas que exporta por COM2, y `procd` lo saca por su canal.
+  Con los dos archivos, `tools/testimony-verify.py` rehace la cuenta afuera: una línea de orch cambiada, callada o
+  agregada después de comprometida deja de dar.
 - El registro tiene **un solo escritor**, orch, que es quien hace el cambio. `procd` rechaza `OP_SET_TIER` de
   cualquier otro.
 - Un número de inodo reusado ya no hereda el dueño, el borrado ni el overlay del archivo anterior.
@@ -138,16 +145,15 @@ nombre nuevo. Es la ley 2, y no estaba en ninguna de las dos notas.
 | 2 | Escritura de una caja **sin sesión** en Tier 1 y 2 | seguir como hoy · overlay por grupo · denegar con `ENOSPC` | overlay por grupo mientras haya lugar, y `ENOSPC` después. Reemplaza el «éxito en silencio» que `functor.c` defendía: la medida dice que era lo que la delataba | Lucas, 2026-12-28 |
 | 3 | Cuándo el índice pasa de observar a decidir | ahora · después del experimento 1 | después. Sin un detector que salte a tiempo no hay sustitución que autorizar | |
 | 4 | Quién registra una mentira | orch · `procd`, y sin su acuse no cambia el tier | `procd`, y la caja queda detenida mientras no haya acuse | Lucas, 2026-12-28 |
-| 5 | Qué se saca de la máquina y cuándo | cada mentira, en el camino crítico · solo los cambios de régimen, y el detalle después con resúmenes encadenados | solo los cambios de régimen | |
+| 5 | Qué se saca de la máquina y cuándo | cada mentira, en el camino crítico · solo los cambios de régimen, y el detalle después con resúmenes encadenados | solo los cambios de régimen, por un canal que es solo de `procd` | Lucas, 2026-12-29 |
 | 6 | La frase «the program cannot tell which tier it is in» de `docs/PITCH.md` | dejarla · acotarla a sesiones | acotarla: para una caja sin sesión es falsa, y está medido | |
 
 Sobre la 4: que `procd` registre primero impide **callar un cambio de tier** desde el código de hoy. No
 impide que un orch comprometido sirva algo falso sin cambiar de tier, ni que anote un cambio que no hizo.
 
-Este documento decía que las mentiras anteriores al compromiso no se borran. **Es más de lo que hay.** orch lee
-la memoria de `procd` y no la puede escribir, pero ahí queda el tier actual de cada caja y un anillo de 1 024
-eventos de todo tipo, que da la vuelta y se pierde al apagar. La copia en disco (el WAL) la escribe orch. Que
-dure es la decisión 5, sin firmar.
+Las mentiras anteriores al compromiso no se borran **si la máquina arrancó con el canal**. Sin la UART, `procd` lo
+dice al arrancar y queda lo de antes: el tier actual de cada caja y un anillo de 1 024 eventos en su memoria, que da
+la vuelta y se pierde al apagar, y una copia en disco (el WAL) que escribe orch.
 
 ## Experimentos
 
@@ -157,7 +163,7 @@ dure es la decisión 5, sin firmar.
 | 2 | ¿la contradicción aparece en la práctica? | el instrumento está; su caso mínimo daba 15 de 15 y con la decisión 2 da 0. **Falta lo que contesta la pregunta: software malicioso real**, y cuántas veces relee |
 | 3 | ¿hace falta un núcleo propio? | sin correr. La ventaja a probar no es el overlay: es que la superficie sea chica para calcular el cierre |
 | 4 | ¿cuánto delata el reloj? | sin correr. Se parte en remoto y local, con umbrales distintos |
-| 5 | ¿el testigo aguanta? | sin correr. La decisión 4 está; depende de la 5 y de claves por nodo en nanOs |
+| 5 | ¿el testigo aguanta? | sin correr. Las decisiones 4 y 5 están; faltan un atacante con control de orch y claves por nodo en nanOs |
 
 **La decisión 4, medida.** `just build-tier-nack` arma una imagen cuyo `procd` se niega 20 veces antes de
 registrar cada subida, y `just gate-coherence acuse` corre ahí la misma sonda: 4 caídas, 4 detenciones, 0 faltas
@@ -165,6 +171,15 @@ servidas mientras tanto, y las mismas respuestas que sin demora. Las otras caíd
 módulos del kernel, TLS, fork-bomb) escriben lo mismo, línea por línea, en las dos imágenes. Con un `procd` que
 no acusa nunca, la caja queda detenida y una sesión SSH sigue atendida. Avisar después de cambiar
 (`MUT_TIER_FIRST`) hace fallar el gate en los 4 cambios; si `connect` no se reinicia, sale a conectar de verdad.
+
+**La decisión 5, medida.** `just gate-testimony` corre una sesión SSH con las dos salidas puestas: las 384 líneas
+que exportó orch se rehacen desde afuera, y con una cambiada o callada, no. Con el
+canal lleno desde el arranque (`just gate-coherence atascado`, y `just gate-testimony atascado` para una sesión que
+llega), ningún cambio se anota y a nadie se le contesta; al vaciarlo, las mismas 4 caídas dan las mismas 35 y 0. Si
+`procd` anota sin esperar la salida (`MUT_WITNESS_AFTER`), el gate falla. `just test-witness-unit` corre el código de
+los dos lados contra una UART que se atasca al azar: 1,7 millones de comprobaciones, ocho archivos alterados, un orch
+que deja de comprometerse y siete mutantes. Cuesta 0,3 ms por cambio de tier, 0,6 ms por resumen (uno
+cada 0,7 s como mucho) y 5 µs por evento resumido, en una máquina con KVM.
 
 Los umbrales se escriben antes de mirar los datos. Este documento no fija ninguno.
 
@@ -181,9 +196,25 @@ Los umbrales se escriben antes de mirar los datos. Este documento no fija ningun
   un directorio de la base da `EXDEV`, y `mv` lo copia.
 - `ENOSPC` llega con espacio libre en `df`: el índice no sigue el espacio.
 - **La detención se nota por el reloj:** la syscall que la causó tarda lo que tarde el acuse. Con un `procd` sano
-  no hay espera.
+  y el canal puesto son 0,3 ms de más; a 115 200 baudios, en hardware real, serían unos 6 ms (calculado, no medido).
 - **Una caja sin acuse no se suelta sola**, y nadie la puede terminar a mano: `kill` de sotShell no está hecho
   (S-020). Se va con su sesión. En el arranque sin operador, una demo detenida frena a las siguientes.
+- **Lo que `procd` puede afirmar es que la línea salió de la UART, no que alguien la guardó.** Con el disco del host
+  lleno QEMU tira los bytes sin avisar, y `procd` acusa igual (medido con `/dev/full`: las 4 caídas siguieron de largo);
+  con un socket sin nadie del otro lado debería pasar lo mismo. Cerrarlo pide que el host conteste cada línea, y eso es
+  otra decisión: las cajas pasarían a depender de que haya un lector vivo.
+- **Un canal que deja de drenar detiene a las cajas que caen y a las sesiones que llegan** (un lector que tiene el tubo
+  abierto y no lee). Es la ley 4: si no se puede registrar, no se miente. Una sesión que nació así no tiene
+  ranura propia en `procd`, porque su anuncio falló y se la registra aparte: por lo que dice el código, no aparece en
+  su propio `ps`.
+- **El canal prueba el orden y que nada se sacó, no quién escribió.** Sus líneas no van firmadas: quien puede editar el
+  archivo en el host lo puede rehacer entero, con el detalle incluido. Guardar los dos en máquinas distintas lo evita.
+- **orch comprometido todavía puede** mentir sin pedir un cambio de tier, o dejar de entregar resúmenes: lo primero no
+  se ve, lo segundo hace fallar al verificador. Y maneja el DMA de las virtio sin IOMMU (H6), así que puede
+  escribir la memoria de `procd`: desde ahí en adelante el canal vale lo que valga orch. Lo que ya salió, no.
+- Hasta que sale su resumen, un evento forense está solo en orch. `SYSCALL_ENTER` y `SYSCALL_EXIT` no entran: tampoco
+  salen por COM2.
+- Una hija de una caja contenida hereda el tier sin línea propia; su nacimiento está en el detalle.
 - **Si `procd` se cuelga sin contestar, se detiene todo:** la llamada no tiene plazo y orch la espera. Ya pasaba
   con cada `fork` y cada `exit`. Es seguro, y deja la máquina muda.
 - Un hijo hereda el tier de su padre y se anuncia, pero si ese anuncio falla corre igual: el régimen es el del

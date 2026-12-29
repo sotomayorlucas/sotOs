@@ -29,7 +29,8 @@
 #               docs/hardening.md; antes eran cinco fragmentos que sumaban
 #               0x0000-0xFFFF). Sin esto no hay nada angosto que repartir.
 #   ORCH      · ningun cap de orch alcanza 0x00, 0x20, 0x64, 0x70, 0x92, 0xA0
-#               (DMA, PICs, 8042, CMOS/NMI, reset rapido): autotest de orch.
+#               (DMA, PICs, 8042, CMOS/NMI, reset rapido) ni 0x2F0 0x2F5, la
+#               UART del testimonio, que es solo de procd: autotest de orch.
 #   DOS       · LA ASERCIÓN CUANTITATIVA · sotOs-shell recibe exactamente 2
 #               puertos. Un número, a propósito: "el shell sigue andando" es
 #               compatible con darle 65536, que es como el permiso viejo
@@ -123,13 +124,19 @@ OALW=$(printf '%s' "$OSELF" | grep -o 'allowed=[0-9]*' | cut -d= -f2)
 if [ -z "${ODEN:-}" ]; then
     echo "INCONCLUSIVE · orch no corrió su autotest de puertos prohibidos."
     exit 2; fi
-if [ "${OALW:-1}" -eq 0 ] && [ "$ODEN" -ge 6 ]; then
-    echo "  ORCH     · $ODEN/$ODEN accesos a 0x00 0x20 0x64 0x70 0x92 0xA0 rechazados con cada cap de orch"
+if [ "${OALW:-1}" -eq 0 ] && [ "$ODEN" -ge 8 ]; then
+    echo "  ORCH     · $ODEN/$ODEN accesos a 0x00 0x20 0x64 0x70 0x92 0xA0 0x2F0 0x2F5 rechazados con cada cap de orch"
 else
     echo "FAIL · ORCH · orch alcanza puertos que no maneja ($OALW permitidos):"
     LC_ALL=C grep -ao "io-authority LEAK · port[^|]\{0,30\}" "$L" | head -4 | sed 's/^/       /'
     fail=1
 fi
+
+# Decision 5 del ADR 0013 · la UART del testimonio la recibe procd, y exactamente esos ocho puertos.
+if LC_ALL=C grep -qaE 'IOPort testigo · 0x02F0-0x02F7 · procd slot=[1-9]' "$L"; then
+    echo "  TESTIGO  · procd recibe 0x2F0-0x2F7"
+else
+    echo "FAIL · TESTIGO · procd no recibió su UART"; fail=1; fi
 
 SHELL_PORTS=$(LC_ALL=C grep -ao "spawn_native(sotOs-shell): io-authority ports=[0-9]*" "$L" \
               | head -1 | grep -o '[0-9]*$')

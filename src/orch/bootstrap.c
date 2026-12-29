@@ -498,7 +498,8 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
          * (port, cap) pair has to fail; tools/io-authority-gate.sh checks
          * allowed=0. */
         {
-            static const uint16_t forbidden[] = { 0x0000, 0x0020, 0x0064, 0x0070, 0x0092, 0x00A0 };
+            static const uint16_t forbidden[] = { 0x0000, 0x0020, 0x0064, 0x0070, 0x0092, 0x00A0,
+                                                 0x02F0, 0x02F5 /* the testimony UART: procd's */ };
             unsigned denied = 0, allowed = 0;
             for (unsigned f = 0; f < sizeof(forbidden)/sizeof(forbidden[0]); ++f) {
                 for (int k = 0; k < ORCH_IO_PORT_CAPS; ++k) {

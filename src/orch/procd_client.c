@@ -52,6 +52,7 @@
 #include <sot/ipc.h>
 #include <procd/proto.h>
 #include <procd/proc.h>
+#include <sottrace/commit.h>
 
 /* Procd listen EP in orch's CSpace.  Captured by orch/main.c at
  * BOOTSTRAP from bs.procd_listen_ep_slot.  0 until then (orch_procd_spawn
@@ -495,5 +496,25 @@ int orch_procd_set_session(uint32_t target_slot, uint32_t cow_session,
     _m.label = 0;
     _m.len = 6;
     sot_msg_call(g_procd_listen_ep, &_m);
+    return (int32_t)sot_msg_get(&_m, 0);
+}
+
+/* ADR 0013, decision 5 · the chained digest of the forensic detail (sottrace/commit.h), out through procd's
+ * UART.  0 = it left the machine; -ENODEV = procd has no UART. */
+int orch_procd_detail(const sottrace_commit_t *c)
+{
+    sot_msg_t _m = {0};
+    if (g_procd_set_tier_ep == 0) return SOTTRACE_COMMIT_NO_CHANNEL;
+    sot_msg_init(&_m, 0);
+    sot_msg_put(&_m, (uint64_t)PROCD_OP_DETAIL);
+    sot_msg_put(&_m, c->last_id);
+    sot_msg_put(&_m, c->events);
+    sot_msg_put(&_m, c->lost);
+    for (int i = 0; i < 4; ++i) {
+        uint64_t w;
+        memcpy(&w, c->sha + 8 * i, 8);
+        sot_msg_put(&_m, w);
+    }
+    sot_msg_call(g_procd_set_tier_ep, &_m);
     return (int32_t)sot_msg_get(&_m, 0);
 }

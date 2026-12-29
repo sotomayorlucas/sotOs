@@ -15,7 +15,9 @@
 #include <stdint.h>
 #include <sot/io.h>
 
+#ifndef UART_BASE		/* procd incluye este mismo driver para el suyo (src/procd/witness.c) */
 #define UART_BASE	0x2E8u
+#endif
 #define UART_RBR_THR	0	/* dato (DLL con DLAB) */
 #define UART_IER	1	/* DLM con DLAB */
 #define UART_FCR	2
@@ -30,6 +32,7 @@
 #define LSR_FE		0x08u
 #define LSR_BI		0x10u
 #define LSR_THRE	0x20u	/* el FIFO de transmision esta vacio */
+#define LSR_TEMT	0x40u	/* y el registro de desplazamiento tambien: ya no queda nada adentro de la UART */
 
 #define UART_FIFO_DEPTH	16
 /* Cuantas veces se mira THRE antes de rendirse con una rafaga.  Cada mirada es un VM-exit: un tope grande ya colgo el
