@@ -6,6 +6,7 @@ describen su propio corte de código y entorno.
 
 | Necesito… | Punto de entrada |
 | --- | --- |
+| Saber qué falta, en qué orden y qué hay que decidir | [Guía de desarrollo](guia-de-desarrollo.md) |
 | Compilar, ejecutar y contribuir | [Contribuir](../CONTRIBUTING.md) y [onboarding](development/onboarding.md) |
 | Preparar la demostración | [Runbook de la demo](arsenal-demo-runbook.md) |
 | Ver qué está validado ahora | [Estado actual](status/current.md) |

@@ -20,6 +20,8 @@ escenario SSH, usar el [runbook](docs/arsenal-demo-runbook.md).
 
 ## Elegir dónde trabajar
 
+Qué sigue, en qué orden y cuándo se da por hecho: [guía de desarrollo](docs/guia-de-desarrollo.md).
+
 Consultar el [mapa actual](docs/reference/repository-layout.md), la interfaz
 del componente y sus pruebas antes de editar. El árbol de destino del
 [plan de refactorización](docs/plans/repository-cleanup.md) se migra por lotes;

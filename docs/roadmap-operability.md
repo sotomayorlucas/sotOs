@@ -3,6 +3,9 @@
 Fecha: 2026-06-29
 Estado: roadmap maestro aprobado por operador
 
+Cuánto de esto está hecho y en qué orden sigue: [guía de desarrollo](guia-de-desarrollo.md).
+Este documento conserva la meta, los principios y las métricas.
+
 ## Norte
 
 sotOs debe pasar de demo tecnica a sistema operable durante dias: menos features
