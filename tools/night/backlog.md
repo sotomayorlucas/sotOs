@@ -1749,8 +1749,14 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - también, medido el 2026-12-29 con las dos imágenes: `procfs-live-gate.sh` («only 1 distinct maps size»). `gtk-gate.sh`
   falla igual en `f26e61e9` («gtk3-widget-factory did not spawn»). Y `py-e2e-gate.sh` y `wine-gate.sh` esperan la línea
   `busybox canary shell`, que el código ya no imprime: no llegan a probar nada.
+- no son dos los que esperan esa línea sino dieciséis (leído el 2026-12-29): los siete `egress-*` de instalación, DNS, HTTP y
+  Python, `arena-churn`, `gtk3-demo-window`, `gvisor-oracle`, `python-repl`, `shell-trusted`, `tools-fs`, `wine-crt`, y los dos
+  de arriba. Salió del código en `fdff05ab`, y el arranque interactivo abre ahora el login del operador.
+- el smoke, igual: de sus seis fallos, cinco esperan textos que el código ya no imprime (`dropped to user space`, `vka ready`, y
+  `obsd-γ`, `sotFS-α` y `sotnet-γ`, que perdieron la letra en `00df31a1`).
 - objetivo: que el esquema distinga el tipo 33 del 26 (`tools/sottrace_schema.py`), encontrar por qué no termina
-  `sandbox-tells`, y comparar `/proc/interrupts` sin sus cuentas.
+  `sandbox-tells`, comparar `/proc/interrupts` sin sus cuentas, y que `test-gate-markers` rechace un gate que espera un texto
+  que ninguna fuente imprime.
 
 ### S-024 · Dos sesiones se encuentran por los puertos de `127.0.0.1`
 - área: sotos
@@ -1792,6 +1798,39 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   10.0.2.3. Lo que no sale se sigue contando en `anomaly`. `just gate-egress-wire` falla con la imagen anterior en los dos modos.
 - límites: en `guarded` se puede tunelizar por el resolvedor permitido, y hacia 10.0.0.0/8 `anomaly` no pone tope. TCP a 10.0.2.2, que
   es el loopback del host, sigue saliendo también en `off`. Los dos resolvedores están fijos en `include/sotnet/dns.h`.
+
+### S-028 · La caja de la ranura 15 no se puntúa
+- área: sotos
+- estado: proposed
+- riesgo: medio
+- evidencia: leído, sin ejecutar. El pid interno es la ranura más uno (`src/orch/spawn.c`), así que la última lleva el 16, y las tablas
+  de `src/anomaly/main.c` miden 16 y exigen `pid < 16`: esa caja no suma puntos, no tiene tope de bytes y no sube de tier.
+- objetivo: dimensionar las tablas con `SOTBOX_MAX_SLOTS` y una prueba de anfitrión que recorra todas las ranuras.
+
+### S-029 · El reloj del invitado arranca siempre el 15 de septiembre de 2026
+- área: sotos
+- estado: proposed
+- riesgo: bajo
+- evidencia: medido el 2026-12-29: `date` da `Tue Sep 15 12:00:03 UTC 2026` en dos arranques. Es `LUCAS_CLOCK_EPOCH_SEC`, que vale si
+  nadie pasa `opt/sotos/epoch`; no lo pasan la flota ni `scripts/sotos-run.sh`.
+- objetivo: que las dos vías pasen la hora del host, y un gate que compare las dos.
+
+### S-030 · La prueba del límite de escrituras de sothostd falla si el servidor va lento
+- área: sotos
+- estado: proposed
+- riesgo: bajo
+- evidencia: el CI del pull request 298, el 2026-12-29: `tests/fleet.rs:479` contó 21 donde espera 20. El límite repone dos fichas por
+  segundo con el reloj real, y las 25 peticiones tardaron más de medio segundo. `src/api.rs:1582` tiene la misma forma.
+- objetivo: admitir lo repuesto en el tiempo transcurrido, y que un mutante con la guarda aplicada dos veces siga cayendo.
+
+### S-031 · El `ping` de la persona Debian imprime basura sin parar
+- área: sotos
+- estado: proposed
+- riesgo: medio
+- evidencia: medido el 2026-12-29 en una sesión con la persona Debian, igual con el código de `f26e61e9`: `ping -c 1 10.0.2.2` repite
+  `0 bytes from : icmp_seq=0 ttl=0 (truncated)` miles de veces por segundo y no termina. El de Alpine (busybox) anda. El de Debian es el
+  de iputils, que recibe con `recvmsg`; por qué vuelve vacío no se miró.
+- hecho cuando: ese `ping` contesta como el de Alpine, y un gate lo compara en las dos personas.
 
 ## Entorno
 
