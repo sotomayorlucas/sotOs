@@ -29,6 +29,7 @@
 #include "state.h"
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
+#include <lucas/file_view.h>
 #include <orch/sotbox.h>
 #include <stdio.h>
 #include <string.h>
@@ -824,6 +825,7 @@ typedef struct {
     uint8_t  s2c[LUCAS_UNIX_RING]; uint32_t s2c_h, s2c_t;   /* server → client */
     int      client_slot, server_slot;
     uint8_t  client_closed, server_closed;
+    uint8_t  unheard;          /* no se encolo: del otro lado no va a haber nadie (connect_leaves) */
     /* Directional WRITE half-close (shutdown(SHUT_WR)): the end stopped writing
      * its ring, so the PEER's read sees EOF — but the end can still READ, so the
      * peer's write must NOT get EPIPE.  Distinct from *_closed (full close, both
@@ -1148,6 +1150,76 @@ void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
     }
 }
 
+/* ── ¿LA OTRA PUNTA QUEDA AFUERA? ─────────────────────────────────────────
+ *
+ * Una caja caida sin sesion puede tener conexiones locales con dos clases de vecino.  Con los de
+ * su vista (lucas/file_view.h) habla: ya cayeron todos juntos, y si no le llega el que escribe lo
+ * descubre leyendo del otro lado.  Con cualquier otro no: lo que dice despues de caer nacio en
+ * una mentira y no puede cambiar nada afuera (ley 2 del ADR 0013).  Se le contesta «enviado», que
+ * es lo que se ve cuando el de enfrente no lee.
+ *
+ * Antes dependia de la llamada: write() tragaba todo en Tier 1, tambien lo propio, y dejaba salir
+ * todo en Tier 2; send() y sendmsg() dejaban salir siempre (S-014).
+ *
+ * Quien tiene la otra punta se mira en el momento: un extremo se hereda, se duplica y se pasa por
+ * SCM_RIGHTS.  Si todavia nadie lo acepto, es de quien escucha. */
+static int contained_sessionless(const lucas_state_t *st)
+{
+    return st->cow_session == 0 && st->functor && (st->functor->writes_silenced || st->functor->is_isolated);
+}
+
+/* ¿Alguien de otra vista nombra el canal `ci` por la punta `server_end`, o escucha en `li`? */
+static int held_outside(const lucas_state_t *st, int ci, int server_end, int li)
+{
+    if (lucas_file_view(st) == 0) return 1;      /* caida sin vista: no existe, y si existiera no habla con nadie */
+    for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
+        const lucas_state_t *o = sotbox_get_slot(s);
+        if (!o || o->exited || !lucas_beyond_view(st, o)) continue;
+        for (int i = 0; i < LUCAS_MAX_FDS; ++i) {
+            const lucas_fd_t *f = &o->fds[i];
+            if (f->kind != LUCAS_FD_SOCKET) continue;
+            if (li >= 0 && f->unix_listener_idx1 == li + 1) return 1;
+            if (ci >= 0 && f->unix_chan_idx1 == ci + 1 && (f->unix_server_end != 0) == (server_end != 0)) return 1;
+        }
+    }
+    return 0;
+}
+
+static int chan_leaves(const lucas_state_t *st, const lucas_fd_t *e)
+{
+#ifndef MUT_LOCAL_SOCKET_LEAKS
+    if (!contained_sessionless(st)) return 0;
+    const int ci = e->unix_chan_idx1 - 1;
+    if (g_unix_channels[ci].unheard || held_outside(st, ci, !e->unix_server_end, -1)) return 1;
+    for (int li = 0; li < LUCAS_UNIX_MAX_LISTENERS; ++li) {
+        const unix_listener_t *L = &g_unix_listeners[li];
+        for (int k = 0; L->in_use && k < L->bl_count; ++k)
+            if (L->backlog[(L->bl_head + k) % LUCAS_UNIX_BACKLOG] == ci) return held_outside(st, -1, 0, li);
+    }
+#endif
+    return 0;
+}
+
+/* Conectarse tambien es decir algo: despierta al que espera en accept.  Desde una caja caida
+ * hacia afuera el canal se crea y no se encola; ella ve una conexion que nadie atiende. */
+static int connect_leaves(const lucas_state_t *st, int li)
+{
+#ifndef MUT_LOCAL_CONNECT_LEAKS
+    return contained_sessionless(st) && held_outside(st, -1, 0, li);
+#else
+    (void)st; (void)li;
+    return 0;
+#endif
+}
+
+static int64_t swallow_local(lucas_state_t *st, uint64_t fd, uint64_t len)
+{
+    st->silenced_write_count++;
+    printf("[silenced] pid=%d fd=%lu · %lu bytes a un socket local de afuera · no salen de la vista (#%d)\n",
+           st->synthetic_pid, (unsigned long)fd, (unsigned long)len, st->silenced_write_count);
+    return (int64_t)len;
+}
+
 /* lucas_unix_send · append client bytes to the WRITE ring half, wake the peer
  * reader.  Returns bytes written, or -EPIPE if the peer closed, or -EAGAIN if
  * the ring is full. */
@@ -1159,6 +1231,7 @@ int64_t lucas_unix_send(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint
     uint8_t server = st->fds[fd].unix_server_end;
     uint8_t peer_closed = server ? ch->client_closed : ch->server_closed;
     if (peer_closed) return -(int64_t)32;  /* EPIPE */
+    if (chan_leaves(st, &st->fds[fd])) return swallow_local(st, fd, len);
     uint8_t *ring; uint32_t *h, *t;
     if (server) { ring = ch->s2c; h = &ch->s2c_h; t = &ch->s2c_t; }  /* server writes s2c */
     else        { ring = ch->c2s; h = &ch->c2s_h; t = &ch->c2s_t; }  /* client writes c2s */
@@ -1438,7 +1511,7 @@ void lucas_unix_close_fd(lucas_state_t *st, int fd) {
                 if (e->unix_server_end) ch->server_closed = 1; else ch->client_closed = 1;
                 lucas_unix_wake_reader(ci, (uint8_t)(e->unix_server_end ? 0 : 1));
                 unix_wake_iomux();   /* peer's fd is now readable (EOF/HUP) */
-                if (ch->client_closed && ch->server_closed) {
+                if (ch->client_closed && (ch->server_closed || ch->unheard)) {
                     /* Release any still-held (undelivered) SCM fds so their pipe /
                      * channel-end refcounts don't leak when the channel is torn
                      * down before the receiver claimed them. */
@@ -2055,14 +2128,18 @@ int64_t lucas_sys_connect(lucas_state_t *st,
                        st->synthetic_pid);
                 return -(int64_t)111;
             }
-            L->backlog[(L->bl_head + L->bl_count) % LUCAS_UNIX_BACKLOG] = ci;
-            L->bl_count++;
+            if (connect_leaves(st, li)) g_unix_channels[ci].unheard = 1;
+            else {
+                L->backlog[(L->bl_head + L->bl_count) % LUCAS_UNIX_BACKLOG] = ci;
+                L->bl_count++;
+            }
             st->fds[fd].unix_chan_idx1  = ci + 1;
             st->fds[fd].unix_server_end = 0;
             memset(st->fds[fd].unix_path, 0, sizeof(st->fds[fd].unix_path));
             strncpy(st->fds[fd].unix_path, usa.path, sizeof(st->fds[fd].unix_path) - 1);
-            printf("[unix] pid=%d connect path='%s' → listener[%d] chan[%d] (queued)\n",
-                   st->synthetic_pid, usa.path, li, ci);
+            printf("[unix] pid=%d connect path='%s' → listener[%d] chan[%d] (%s)\n",
+                   st->synthetic_pid, usa.path, li, ci, g_unix_channels[ci].unheard ? "no le llega" : "queued");
+            if (g_unix_channels[ci].unheard) return 0;
             lucas_unix_accept_wake(li);       /* wake a server parked in accept */
             unix_wake_iomux();  /* …or parked in epoll_wait on the listen fd */
             return 0;   /* SOCK_STREAM connect completes once queued (Linux) */
@@ -2172,14 +2249,18 @@ int64_t lucas_sys_connect(lucas_state_t *st,
                 }
             }
             if (ci < 0) return -(int64_t)111;
-            L->backlog[(L->bl_head + L->bl_count) % LUCAS_UNIX_BACKLOG] = ci;
-            L->bl_count++;
+            if (connect_leaves(st, li)) g_unix_channels[ci].unheard = 1;
+            else {
+                L->backlog[(L->bl_head + L->bl_count) % LUCAS_UNIX_BACKLOG] = ci;
+                L->bl_count++;
+            }
             st->fds[fd].unix_chan_idx1       = ci + 1;
             st->fds[fd].unix_server_end      = 0;
             st->fds[fd].connect_peer_ip_be   = sa.addr_be;
             st->fds[fd].connect_peer_port_be = sa.port_be;
-            printf("[connect] pid=%d → 127.0.0.1:%u loopback → listener[%d] chan[%d]\n",
-                   st->synthetic_pid, port_host, li, ci);
+            printf("[connect] pid=%d → 127.0.0.1:%u loopback → listener[%d] chan[%d]%s\n",
+                   st->synthetic_pid, port_host, li, ci, g_unix_channels[ci].unheard ? " (no le llega)" : "");
+            if (g_unix_channels[ci].unheard) return 0;
             lucas_unix_accept_wake(li);
             unix_wake_iomux();
             return 0;
@@ -4366,6 +4447,8 @@ int64_t lucas_sys_sendmsg(lucas_state_t *st,
                                        &iov, sizeof(iov)) == 0)
                 scm_data_len += iov.iov_len;
         }
+        if (chan_leaves(st, &st->fds[fd]))       /* ni los bytes ni los descriptores que lleve */
+            return swallow_local(st, fd, scm_data_len);
         /* Extract + enqueue SCM_RIGHTS fds FIRST, so the wake fired by the data
          * send below already sees them (deliver data + cmsg atomically to a
          * recvmsg-parked peer).  cmsghdr x86-64: len(u64)@0, level(i32)@8,

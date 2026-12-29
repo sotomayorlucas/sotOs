@@ -23,7 +23,7 @@ extern vfs_mount_t lucas_sotfs_mount(void);
 extern vfs_mount_t lucas_sotfs_var_mount(void);   /* install-arc · writable /var (own root) */
 extern vfs_mount_t lucas_etc_union_mount(void);   /* install-arc P1b · writable /etc (honey base + sotfs upper) */
 extern vfs_mount_t lucas_pty_mount(void);
-extern vfs_mount_t lucas_shm_mount(void);    /* U4 · /dev/shm backend */
+extern vfs_mount_t lucas_shm_mount(void);         /* /dev/shm · sotfs, su propia raiz */
 /* L11- · lucas_python_stdlib_mount declared in <lucas/backends_python_stdlib.h>;
  * defined by U2 in src/lucas/backends_python_stdlib.c. */
 
@@ -157,8 +157,8 @@ void vfs_install_defaults(struct lucas_state *st) {
     /* L10: PTY backend at /dev/p (covers /dev/ptmx + /dev/pts/N). */
     st->mount_table[3] = lucas_pty_mount();
 
-    /* U4 · POSIX shared-memory backend at /dev/shm.  Longest-prefix match
-     * ensures "/dev/shm/<name>" binds here rather than "/" or "/dev/p". */
+    /* U4 · POSIX shared memory at /dev/shm · a sotfs subtree (backends_sotfs.c).  Longest-prefix
+     * match ensures "/dev/shm/<name>" binds here rather than "/" or "/dev/p". */
     st->mount_table[4] = lucas_shm_mount();
 
     /* MS-M5 scaffold · /lib for dynamic loader (placeholder · real ld-musl

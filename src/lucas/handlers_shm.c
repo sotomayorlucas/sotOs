@@ -21,7 +21,8 @@
  *       returns: 0 on success, negative errno
  *
  * The name is the POSIX shm name (e.g. "/test") · we transparently
- * prepend "/dev/shm" so the VFS resolver routes us to the shm backend.
+ * prepend "/dev/shm"; from there on it is a file of that mount (lucas_shm_mount,
+ * backends_sotfs.c), with its owner, its view and its size.
  */
 
 #include "handlers.h"
@@ -38,11 +39,6 @@ extern int lucas_copy_cstr_from_client(struct lucas_state *st,
                                         uintptr_t client_vaddr,
                                         char *buf, size_t buf_size);
 extern void lucas_set_current_caller(struct lucas_state *st);
-
-/* Imported from backends_shm.c · operates on the shm backend's
- * named-object table directly (handlers_shm cannot resolve the path
- * to a VFS handle without an open, so unlink calls into the backend). */
-extern int lucas_shm_unlink_name(const char *name);
 
 /* Bounded sotBox name buffer.  POSIX limits shm names to NAME_MAX (255);
  * we cap at LUCAS_PATH_MAX-9 to leave room for the "/dev/shm" prefix. */
@@ -120,6 +116,7 @@ int64_t lucas_sys_shm_open(lucas_state_t *st,
     st->fds[fd].flags  = (int)oflag;
     st->fds[fd].is_std = false;
     st->fds[fd].pipe   = NULL;
+    snprintf(st->fds[fd].fd_path, sizeof(st->fds[fd].fd_path), "%s", path);
     printf("[shm] shm_open('%s', oflag=0x%lx) → fd=%d\n",
            user_name, (unsigned long)oflag, fd);
     return (int64_t)fd;
@@ -138,9 +135,14 @@ int64_t lucas_sys_shm_unlink(lucas_state_t *st,
                                             user_name, sizeof(user_name));
     if (slen < 0) return -(int64_t)LX_EFAULT;
 
-    /* lucas_shm_unlink_name uses the backend's cached vka/vspace handles
-     * (latched at first open) so it no longer relies on g_current_caller. */
-    int rc = lucas_shm_unlink_name(user_name);
+    char path[LUCAS_PATH_MAX];
+    if (build_shm_path(user_name, path, sizeof(path)) != 0) return -(int64_t)LX_EINVAL;
+    const char *suffix = NULL;
+    const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
+    if (!m || !m->ops || !m->ops->unlink) return -(int64_t)LX_ENOENT;
+    lucas_set_current_caller(st);
+    int rc = m->ops->unlink(m->backend_state, suffix);
+    lucas_set_current_caller(NULL);
     printf("[shm] shm_unlink('%s') → %d\n", user_name, rc);
     return (int64_t)rc;
 }

@@ -1,7 +1,7 @@
 # 0013 · Todo es testimonio: qué puede responder sotOs después de haber mentido
 
-**Status:** propuesto (2026-12-28). Firmadas la 2, la 4 y la 5, y hechas; las otras tres están sin firmar. Lo que
-hay en el árbol está en «Qué queda hecho».
+**Status:** aceptado (2026-12-29), salvo la decisión 3, que espera al experimento 1. Lo que hay en el árbol está
+en «Qué queda hecho».
 **Date:** 2026-12-28
 **Deciders:** propietario de sotOs.
 **Redacta:** Claude, a partir de dos notas que Lucas pegó en la conversación: «Todo es testimonio» y su
@@ -13,6 +13,9 @@ La verdad es coherente sola. Un núcleo que miente pierde esa coherencia y la ti
 Cada respuesta es un testimonio: compromete a las siguientes.
 
 ## Las cuatro leyes
+
+Desde el 2026-12-29 son invariantes de sotOs (decisión 1): un cambio que rompe una es un defecto, aunque ninguna
+prueba lo note. Dónde todavía no se cumplen está en «Límites».
 
 1. **Coherencia.** Todo lo que se le respondió a un proceso, junto, lo puede explicar una sola máquina
    honesta.
@@ -86,6 +89,23 @@ quien cae (`MUT_VIEW_ALONE`), el padre desmiente al hijo tres veces y el gate fa
 `f26e61e9`: la primera hace `ln` y `mv` de archivos sembrados en `/tmp`, y la segunda encuentra el enlace y el
 nombre nuevo. Es la ley 2, y no estaba en ninguna de las dos notas.
 
+**Lo que salía de una vista sin ser un archivo**, sobre la imagen de `7510497c` (`main` con las decisiones 2, 4 y 5). Las cuatro
+primeras son dos sesiones SSH; las otras, un programa sin sesión con una sesión del otro lado:
+
+| Qué hace una | Qué le pasaba a la otra | ¿Estaba anotado? |
+| --- | --- | --- |
+| `chmod 600 /tmp/welcome` | `stat` le decía `600` | S-017 |
+| `kill -9` con un pid que ni `ps` ni `/proc` le muestran | le mataba el proceso; `getpgid` y `getsid` daban sus datos | no |
+| `echo x > /dev/shm/a` | a la que escribe le contestaba `EBADF`. Leído: al entrar otra sesión se borraban las tablas de todas | en parte, S-014 |
+| `ln -s a b; ls` | el propio `ls` no mostraba `b` | no |
+| el programa cae y sigue escribiendo por una conexión con ella | en Tier 1 le llegaba lo mandado con `send`, y en Tier 2 todo | en parte, S-014 |
+| el programa, ya en Tier 2, se conecta | la conexión le llegaba | no |
+| la sesión crea un archivo en `/tmp` | un programa en Tier 0 que vigila `/tmp` recibía el aviso, con el nombre | no |
+
+Adentro de la misma caja pasaba lo contrario: en Tier 1 se tragaba lo que un proceso le escribía a su propio padre por un
+socket, y el padre lo notaba. Con el cambio, `just gate-coherence` y `just gate-coherence reread` pasan, y cada una de seis
+imágenes con un arreglo quitado hace fallar lo suyo y nada más.
+
 ## Qué queda hecho con este documento
 
 - El índice, `src/lucas/testimony.c`: puro, 152 bytes por objeto, 256 objetos.
@@ -121,6 +141,18 @@ nombre nuevo. Es la ley 2, y no estaba en ninguna de las dos notas.
   agregada después de comprometida deja de dar.
 - El registro tiene **un solo escritor**, orch, que es quien hace el cambio. `procd` rechaza `OP_SET_TIER` de
   cualquier otro.
+- **Nada de una vista sale de ella** (la ley 2, completada el 2026-12-29). La pregunta «¿esto es de otra vista?» se hace en un
+  solo lugar, `lucas_beyond_view` (`src/lucas/file_view.c`), y vale para los archivos y para lo que no es un archivo:
+  - *permisos*: `chmod` de un archivo de la base queda en la vista;
+  - *enlaces simbólicos*: la tabla va por vista. Un grupo caído sigue viendo los que hizo en Tier 0 y tacha, solo para él,
+    los que borra. En Tier 2 sin sesión, `symlink` contesta `EACCES`, como los demás nombres;
+  - *`/dev/shm`*: es un subárbol de sotFS, vacío en cada arranque. Era un backend de ocho páginas que cada caja nueva borraba;
+  - *`inotify`*: el aviso le llega a quien comparte la vista. Lo que cambia en la verdad les llega a todos;
+  - *sockets locales*: con los de su vista habla. A cualquier otro no le llega nada, por `write`, `send` ni `sendmsg`, y una
+    conexión nueva no se encola. A la caja se le contesta «enviado»: es lo que se ve cuando el de enfrente no lee;
+  - *procesos*: `kill`, `pidfd_open`, `pidfd_getfd`, `getpgid` y `getsid` contestan por un pid de otra vista lo mismo que por uno
+    que nadie tiene.
+- `ls` muestra los enlaces simbólicos que uno crea. No los mostraba.
 - Un número de inodo reusado ya no hereda el dueño, el borrado ni el overlay del archivo anterior.
 
 ## Dónde el código se aparta de las notas
@@ -141,12 +173,12 @@ nombre nuevo. Es la ley 2, y no estaba en ninguna de las dos notas.
 
 | # | Decisión | Opciones | Propuesta | Firmado |
 | --- | --- | --- | --- | --- |
-| 1 | Las cuatro leyes, con la precisión de la ley 1, son invariantes de sotOs | sí · no | sí | |
+| 1 | Las cuatro leyes, con la precisión de la ley 1, son invariantes de sotOs | sí · no | sí | Lucas, 2026-12-29 |
 | 2 | Escritura de una caja **sin sesión** en Tier 1 y 2 | seguir como hoy · overlay por grupo · denegar con `ENOSPC` | overlay por grupo mientras haya lugar, y `ENOSPC` después. Reemplaza el «éxito en silencio» que `functor.c` defendía: la medida dice que era lo que la delataba | Lucas, 2026-12-28 |
 | 3 | Cuándo el índice pasa de observar a decidir | ahora · después del experimento 1 | después. Sin un detector que salte a tiempo no hay sustitución que autorizar | |
 | 4 | Quién registra una mentira | orch · `procd`, y sin su acuse no cambia el tier | `procd`, y la caja queda detenida mientras no haya acuse | Lucas, 2026-12-28 |
 | 5 | Qué se saca de la máquina y cuándo | cada mentira, en el camino crítico · solo los cambios de régimen, y el detalle después con resúmenes encadenados | solo los cambios de régimen, por un canal que es solo de `procd` | Lucas, 2026-12-29 |
-| 6 | La frase «the program cannot tell which tier it is in» de `docs/PITCH.md` | dejarla · acotarla a sesiones | acotarla: para una caja sin sesión es falsa, y está medido | |
+| 6 | La frase «the program cannot tell which tier it is in» de `docs/PITCH.md` | dejarla · acotarla a sesiones · acotarla a lo que está medido | a lo medido. Se propuso acotarla a sesiones porque para una caja sin sesión era falsa; la decisión 2 lo cambió, y ahora dice qué se comprueba y qué todavía delata | Lucas, 2026-12-29 |
 
 Sobre la 4: que `procd` registre primero impide **callar un cambio de tier** desde el código de hoy. No
 impide que un orch comprometido sirva algo falso sin cambiar de tier, ni que anote un cambio que no hizo.
@@ -187,10 +219,13 @@ Los umbrales se escriben antes de mirar los datos. Este documento no fija ningun
 
 - **El grupo de cierre es una aproximación:** la sesión, o el árbol de procesos. Dos árboles que hablan por
   la red, un socket o un archivo son dos grupos para el índice y uno para el atacante.
-- **Un socket local en Tier 1 todavía miente.** Lo que se escribe a un socket se da por enviado y no sale. Si
-  la otra punta es del mismo árbol, no llega y se nota. Con un pipe ya no pasa.
-- **La verdad todavía se toca por tres vías:** `chmod` (medido: también desde una sesión SSH), `symlink` y
-  `/dev/shm`. Están en S-014 y S-017.
+- **Dos sesiones todavía se encuentran por la red local** (medido): una se conecta al puerto que la otra escucha en
+  `127.0.0.1`. Es la ley 3, y está en S-024.
+- **Lo que se le acepta y no se guarda** (medido): `chown` y `touch -d` contestan éxito y el `stat` siguiente dice lo de antes;
+  `chmod`, también, si el archivo es de los que la persona trae fijos (`/etc/hostname`). Es la ley 1, y está en S-025.
+- `pidfd_open` y `pidfd_getfd` hacen la misma pregunta que `kill` y no se probaron en la imagen: el Python que trae no los tiene.
+- Quedarse sin lugar es de todas las vistas juntas: 128 permisos cambiados, 1 024 enlaces. A una caja sin sesión se le corta
+  antes (64 y 64) para que no se los saque a las sesiones; una sesión sí puede agotárselos a otra, y esa lo ve como `ENOSPC`.
 - Un enlace duro a un archivo de la base es una copia: `ls -i` y el conteo de enlaces lo muestran. Quien
   tiene un archivo de la base abierto y lo mueve sigue escribiendo en el de antes, como en overlayfs. Mover
   un directorio de la base da `EXDEV`, y `mv` lo copia.

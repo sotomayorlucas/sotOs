@@ -11,6 +11,7 @@
  * sotfs_inode_t is size-asserted (56 B) and persisted to the blkdev.
  */
 #include "lucas/sotfs_session.h"
+#include "lucas/cow_overlay.h"      /* LUCAS_COW_GROUP */
 
 /* owner[i] = session owning 1-based inode (i+1); 0 = base/unowned. */
 static uint32_t g_owner[LUCAS_SOTFS_SESS_MAX_INODES];
@@ -20,6 +21,40 @@ static sess_acct_t g_acct[LUCAS_SOTFS_SESS_MAX];
 
 /* Los inodos de la base que cada sesion borro · session 0 = libre. */
 static struct { uint32_t session; int inode; } g_hidden[LUCAS_SOTFS_SESS_HIDDEN];
+
+/* Los permisos que cada vista le puso a un inodo de la base · session 0 = libre. */
+static struct { uint32_t session; int inode; uint32_t mode; } g_mode[LUCAS_SOTFS_SESS_MODES];
+
+static int mode_at(int inode_id, uint32_t session)
+{
+    if (session == 0) return -1;
+    for (int i = 0; i < LUCAS_SOTFS_SESS_MODES; i++)
+        if (g_mode[i].session == session && g_mode[i].inode == inode_id) return i;
+    return -1;
+}
+
+int lucas_sotfs_session_chmod(int inode_id, uint32_t session, uint32_t mode)
+{
+    if (session == 0 || inode_id <= 0) return -28;
+    int at = mode_at(inode_id, session);
+#ifndef MUT_MODE_NO_RESERVE
+    const int top = LUCAS_SOTFS_SESS_MODES - ((session & LUCAS_COW_GROUP) ? LUCAS_SOTFS_SESS_MODES_RESERVED : 0);
+#else
+    const int top = LUCAS_SOTFS_SESS_MODES;
+#endif
+    for (int i = 0; at < 0 && i < top; i++) if (!g_mode[i].session) at = i;
+    if (at < 0) return -28;
+    g_mode[at].session = session;
+    g_mode[at].inode   = inode_id;
+    g_mode[at].mode    = mode & 07777u;
+    return 0;
+}
+
+int lucas_sotfs_session_mode(int inode_id, uint32_t session)
+{
+    const int i = mode_at(inode_id, session);
+    return i < 0 ? -1 : (int)g_mode[i].mode;
+}
 
 static int hidden_at(int inode_id, uint32_t session)
 {
@@ -53,6 +88,7 @@ int lucas_sotfs_session_unhide(int inode_id, uint32_t session)
 void lucas_sotfs_session_init(void)
 {
     for (int i = 0; i < LUCAS_SOTFS_SESS_HIDDEN; i++) g_hidden[i].session = 0;
+    for (int i = 0; i < LUCAS_SOTFS_SESS_MODES; i++) g_mode[i].session = 0;
     for (int i = 0; i < LUCAS_SOTFS_SESS_MAX_INODES; i++) g_owner[i] = 0;
     for (int i = 0; i < LUCAS_SOTFS_SESS_MAX; i++) g_acct[i].used = 0;
 }
@@ -76,6 +112,10 @@ void lucas_sotfs_session_fresh(int inode_id)
     lucas_sotfs_session_tag(inode_id, 0);
     for (int i = 0; i < LUCAS_SOTFS_SESS_HIDDEN; i++)
         if (g_hidden[i].session && g_hidden[i].inode == inode_id) g_hidden[i].session = 0;
+#ifndef MUT_MODE_OUTLIVES_INODE
+    for (int i = 0; i < LUCAS_SOTFS_SESS_MODES; i++)
+        if (g_mode[i].inode == inode_id) g_mode[i].session = 0;
+#endif
 }
 
 uint32_t lucas_sotfs_session_owner(int inode_id)
@@ -114,6 +154,10 @@ void lucas_sotfs_session_clear(uint32_t session)
         if (g_acct[i].used && g_acct[i].session == session) g_acct[i].used = 0;
     for (int i = 0; i < LUCAS_SOTFS_SESS_HIDDEN; i++)
         if (g_hidden[i].session == session) g_hidden[i].session = 0;
+#ifndef MUT_MODE_OUTLIVES_VIEW
+    for (int i = 0; i < LUCAS_SOTFS_SESS_MODES; i++)
+        if (g_mode[i].session == session) g_mode[i].session = 0;
+#endif
 }
 
 /* Find the accounting slot for `session`, or -1 if not present. */

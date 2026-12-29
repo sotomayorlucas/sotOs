@@ -37,6 +37,7 @@
 #include <lucas/unveil.h>
 #include <lucas/truth.h>
 #include <lucas/symlink_table.h>
+#include <lucas/file_view.h>
 #include <lucas/reclock_table.h>
 #include <lucas/persona_session.h>  /* 2nd-persona arc · persona-aware libc hide */
 #include <lucas/clock.h>
@@ -478,8 +479,8 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
  * tier1_swallows: el destino queda FUERA de la caja, y se le dice que si sin que salga.
  * tier1_contains: es un archivo, y los bytes fueron a la vista de su grupo.
  *
- * El socket local entre dos procesos del mismo grupo tambien se traga, y ahi si se nota
- * (ADR 0013, «Limites»): el nucleo no sabe todavia si la otra punta es del grupo. */
+ * Un socket LOCAL no se traga aca: si sale o no depende de quien tiene la otra punta, y eso lo
+ * decide lucas_unix_send para las tres llamadas que escriben (handlers_net.c, chan_leaves). */
 static int tier1_sessionless(const lucas_state_t *st)
 {
     return st->functor && st->functor->writes_silenced && st->cow_session == 0;
@@ -487,7 +488,7 @@ static int tier1_sessionless(const lucas_state_t *st)
 
 static int tier1_swallows(const lucas_state_t *st, const lucas_fd_t *e)
 {
-    return tier1_sessionless(st) && (e->kind == LUCAS_FD_SOCKET || e->kind == LUCAS_FD_FB);
+    return tier1_sessionless(st) && ((e->kind == LUCAS_FD_SOCKET && !e->unix_chan_idx1) || e->kind == LUCAS_FD_FB);
 }
 
 static int tier1_contains(const lucas_state_t *st, const lucas_fd_t *e)
@@ -717,11 +718,9 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
         if (out_is_vfs) lucas_testify_changed(eout->fd_path);
         {   /* inotify · lo que sendfile leyo y escribio, como lo verian read/write */
             extern int  lucas_inotify_any(void);
-            extern void lucas_inotify_accessed(const char *);
-            extern void lucas_inotify_modified(const char *);
             if (lucas_inotify_any()) {
-                if (ein->fd_path[0]) lucas_inotify_accessed(ein->fd_path);
-                if (out_is_vfs && eout->fd_path[0]) lucas_inotify_modified(eout->fd_path);
+                if (ein->fd_path[0]) lucas_inotify_accessed(st, ein->fd_path);
+                if (out_is_vfs && eout->fd_path[0]) lucas_inotify_modified(st, eout->fd_path);
             }
         }
     }
@@ -928,8 +927,7 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 lucas_set_current_caller(NULL);
                 fmap_wrote(st, (int)fd, wr_off0, (int64_t)total);
                 if (total > 0 && e->fd_path[0]) {
-                    extern void lucas_inotify_modified(const char *);
-                    lucas_inotify_modified(e->fd_path);
+                    lucas_inotify_modified(st, e->fd_path);
                 }
                 break;
             }
@@ -1704,8 +1702,7 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                  * 16 bytes por read, el evento recorre las tablas. */
                 if (total > 0 && e->fd_path[0]) {
                     extern int  lucas_inotify_any(void);
-                    extern void lucas_inotify_accessed(const char *);
-                    if (lucas_inotify_any()) lucas_inotify_accessed(e->fd_path);
+                    if (lucas_inotify_any()) lucas_inotify_accessed(st, e->fd_path);
                 }
                 goto out;
             }
@@ -2107,7 +2104,7 @@ void lucas_resolve_path(lucas_state_t *st, const char *in, char *out, size_t out
 
 /* Is `path` itself a symlink (not following it)? */
 int lucas_path_is_symlink(lucas_state_t *st, const char *path) {
-    return lucas_symlink_get(st->cow_session, path) != NULL;
+    return lucas_symlink_get(lucas_file_view(st), path) != NULL;
 }
 
 /* Expand the FIRST symlink found scanning `path` left to right.  Returns 1 if
@@ -2135,7 +2132,7 @@ static int symlink_expand_once(lucas_state_t *st, char *path, size_t cap,
         if (i >= sizeof(prefix)) return -(int)LX_ENAMETOOLONG;
         memcpy(prefix, path, i);
         prefix[i] = '\0';
-        const char *tgt = lucas_symlink_get(st->cow_session, prefix);
+        const char *tgt = lucas_symlink_get(lucas_file_view(st), prefix);
         if (!tgt) continue;
 
         /* Rebuild as <target, resolved against the link's directory> + <rest>. */
@@ -3005,8 +3002,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     if (flags & 0x200 /*O_TRUNC*/) lucas_testify_truncate(st, path, 0);
     LUCAS_FS_TRACE("open path=%s flags=0x%lx -> fd=%d", path,
                    (unsigned long)flags, fd);
-    { extern void lucas_inotify_opened(const char *, int, int);
-      lucas_inotify_opened(path, created_hint, isdir_hint); }
+    lucas_inotify_opened(st, path, created_hint, isdir_hint);
     return (int64_t)fd;
 }
 
@@ -3062,8 +3058,7 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
             { int rli = reclock_inode_of(st, fd);
               if (rli >= 0) lucas_reclock_release_inode(st->synthetic_pid, rli); }
             if (e->fd_path[0]) {
-                extern void lucas_inotify_closed(const char *, int);
-                lucas_inotify_closed(e->fd_path, (e->flags & 3) != 0);
+                lucas_inotify_closed(st, e->fd_path, (e->flags & 3) != 0);
             }
             /* N3/D3 · a lazy file-backed mmap region pinned this fd's VFS
              * handle; lazy faults read through it AFTER the guest closes the
@@ -3707,7 +3702,7 @@ int64_t lucas_sys_statx(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
         if (lucas_unveil_check(st, path, UNVEIL_R) < 0)
             return -(int64_t)LUCAS_EACCES_VAL;
         if ((flags & 0x100) && lucas_path_is_symlink(st, path)) {
-            const char *tgt = lucas_symlink_get(st->cow_session, path);
+            const char *tgt = lucas_symlink_get(lucas_file_view(st), path);
             size_t tl = 0; while (tgt && tgt[tl]) tl++;
             sb.st_mode = LX_S_IFLNK | 0777;
             sb.st_size = (int64_t)tl;
@@ -4048,7 +4043,7 @@ int64_t u7_resolve_at(lucas_state_t *st, int64_t dirfd,
  * (busybox ls lstats then readlinks).  No following → no escape surface. */
 static int64_t symlink_stat_fill(lucas_state_t *st, const char *path,
                                  uint64_t out_statbuf) {
-    const char *tgt = lucas_symlink_get(st->cow_session, path);
+    const char *tgt = lucas_symlink_get(lucas_file_view(st), path);
     if (!tgt) return LUCAS_NOT_FDLINK;
     size_t tl = 0; while (tgt[tl]) tl++;
     struct lx_stat sb;
@@ -4433,6 +4428,34 @@ static size_t emit_mount_children(lucas_state_t *st, lucas_fd_t *e,
     return w;
 }
 
+/* Los enlaces simbolicos viven en su tabla y no en el backend, asi que `ln -s a b; ls` no
+ * mostraba b (medido).  Van despues de los montajes, con el mismo cursor negativo: el indice
+ * sigue de LUCAS_MAX_MOUNTS para arriba. */
+static size_t emit_symlinks(lucas_state_t *st, lucas_fd_t *e, uint8_t *out, size_t cap, int64_t *cur)
+{
+    int at = (int)(-(*cur) - 1) - LUCAS_MAX_MOUNTS;
+    const char *dir = e->fd_path, *path, *target;
+    size_t dlen = strlen(dir), w = 0;
+    while (dlen > 0 && dir[dlen - 1] == '/') --dlen;
+    if (!dir[0]) return 0;
+    for (int next = at; lucas_symlink_next(lucas_file_view(st), &next, &path, &target); at = next) {
+        if (strncmp(path, dir, dlen) != 0 || path[dlen] != '/' || !path[dlen + 1] || strchr(path + dlen + 1, '/')) continue;
+        const char *nm = path + dlen + 1;
+        const size_t nlen = strlen(nm), reclen = (19 + nlen + 1 + 7) & ~(size_t)7;
+        if (w + reclen > cap) break;          /* lo que no entra va en la proxima */
+        struct lx_dirent64 *de = (struct lx_dirent64 *)(out + w);
+        memset(de, 0, reclen);
+        de->d_ino    = 0x4C4E4B0000ULL + (uint64_t)next;
+        de->d_off    = (int64_t)(w + reclen);
+        de->d_reclen = (uint16_t)reclen;
+        de->d_type   = LX_DT_LNK;
+        memcpy(de->d_name, nm, nlen + 1);
+        w += reclen;
+    }
+    *cur = -1 - (int64_t)(LUCAS_MAX_MOUNTS + at);
+    return w;
+}
+
 int64_t lucas_sys_getdents64(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr,
                               uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a3; (void)_a4; (void)_a5;
@@ -4456,7 +4479,8 @@ int64_t lucas_sys_getdents64(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr
     if (got < 0) return got;
     if (got == 0 && cur) {
         /* El backend termino · ahora los montajes que cuelgan de aca. */
-        size_t m = emit_mount_children(st, e, local, local_count, cur);
+        size_t m = *cur > -1 - (int64_t)LUCAS_MAX_MOUNTS ? emit_mount_children(st, e, local, local_count, cur) : 0;
+        if (m == 0) m = emit_symlinks(st, e, local, local_count, cur);
         if (m == 0) return 0;
         if (lucas_copy_to_client(st, dirp_vaddr, local, m)) return -(int64_t)LX_EFAULT;
         return (int64_t)m;
@@ -4788,7 +4812,7 @@ int64_t lucas_sys_readlink(lucas_state_t *st, uint64_t path_vaddr,
     if (fdr != LUCAS_NOT_FDLINK) return fdr;
     /* Contained per-session symlinks (attacker `ln -s` in /tmp) · return the
      * stored target verbatim so `readlink`/`ls -l` behave like real Linux. */
-    const char *sl_tgt = lucas_symlink_get(st->cow_session, path);
+    const char *sl_tgt = lucas_symlink_get(lucas_file_view(st), path);
     if (sl_tgt) {
         size_t tl = 0; while (sl_tgt[tl]) tl++;
         size_t out = (size < tl) ? (size_t)size : tl;
@@ -4844,7 +4868,7 @@ int64_t lucas_sys_readlinkat(lucas_state_t *st,
     int64_t fdr = readlink_proc_fd(st, path, buf_vaddr, bufsiz);
     if (fdr != LUCAS_NOT_FDLINK) return fdr;
 
-    const char *sl_tgt = lucas_symlink_get(st->cow_session, path);
+    const char *sl_tgt = lucas_symlink_get(lucas_file_view(st), path);
     if (sl_tgt) {
         size_t tl = 0; while (sl_tgt[tl]) tl++;
         size_t out = (bufsiz < tl) ? (size_t)bufsiz : tl;
@@ -4964,6 +4988,16 @@ extern int lucas_sotfs_unlink(const char *path);
 int64_t lucas_unlink_family_check(lucas_state_t *st, const char *raw,
                                   const char *path, int removedir);
 
+/* Borrar el enlace, no a lo que apunta.  Tier 2 sin sesion: la negativa de todo nombre. */
+static int64_t unlink_symlink(lucas_state_t *st, const char *path)
+{
+    if (st->functor && st->functor->is_isolated && st->cow_session == 0) return -(int64_t)LX_EACCES;
+    const int rc = lucas_symlink_del(lucas_file_view(st), path);
+    printf("[vfs] unlink %s · symlink rc=%d\n", path, rc);
+    if (rc == 0) lucas_inotify_deleted(st, path, 0);
+    return (int64_t)rc;
+}
+
 int64_t lucas_sys_unlink(lucas_state_t *st, uint64_t path_vaddr,
                          uint64_t _a1, uint64_t _a2, uint64_t _a3,
                          uint64_t _a4, uint64_t _a5)
@@ -4992,10 +5026,7 @@ int64_t lucas_sys_unlink(lucas_state_t *st, uint64_t path_vaddr,
       if (frc < 0) return (int64_t)frc; }
     { int64_t vrc = lucas_unlink_family_check(st, raw, path, /*removedir=*/0);
       if (vrc < 0) return vrc; }
-    if (lucas_symlink_del(st->cow_session, path) == 0) {
-        printf("[vfs] unlink %s · symlink removed\n", path);
-        return 0;
-    }
+    if (lucas_path_is_symlink(st, path)) return unlink_symlink(st, path);
     printf("[vfs] unlink %s\n", path);
     /* Route through the VFS: resolve the mount + suffix (like open), then call
      * the mount's unlink op.  A NULL op == read-only mount → -EROFS.  /tmp's
@@ -5009,7 +5040,7 @@ int64_t lucas_sys_unlink(lucas_state_t *st, uint64_t path_vaddr,
     lucas_set_current_caller(NULL);
     if (rc != 0) return (int64_t)rc;
     lucas_testify_changed(path);
-    { extern void lucas_inotify_deleted(const char *, int); lucas_inotify_deleted(path, 0); }
+    lucas_inotify_deleted(st, path, 0);
     /* Spec B · unlink suspicion.  Forward EV_UNLINK with bit0 set when
      * the deleted path is credential/canary (weighs higher · mass-delete
      * of decoys is a strong ransomware tell).  Burst escalation is
@@ -5128,11 +5159,7 @@ int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vadd
     { int64_t vrc = lucas_unlink_family_check(st, raw, path,
                                         (flags & LX_AT_REMOVEDIR) != 0);
       if (vrc < 0) return vrc; }
-    if (!(flags & LX_AT_REMOVEDIR) &&
-        lucas_symlink_del(st->cow_session, path) == 0) {
-        printf("[vfs] unlinkat %s · symlink removed\n", path);
-        return 0;
-    }
+    if (!(flags & LX_AT_REMOVEDIR) && lucas_path_is_symlink(st, path)) return unlink_symlink(st, path);
     /* Route through the VFS the same way lucas_sys_unlink does: resolve the
      * mount + suffix, then call the mount's op.  AT_REMOVEDIR dispatches to
      * ->rmdir (dir removal · NOTEMPTY-aware), the file case to ->unlink.  A
@@ -5148,7 +5175,7 @@ int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vadd
         lucas_set_current_caller(st);
         int rc = m->ops->rmdir(m->backend_state, suffix);
         lucas_set_current_caller(NULL);
-        if (rc == 0) { extern void lucas_inotify_deleted(const char *, int); lucas_inotify_deleted(path, 1); }
+        if (rc == 0) lucas_inotify_deleted(st, path, 1);
         return (rc == 0) ? 0 : (int64_t)rc;
     }
     printf("[vfs] unlinkat %s\n", path);
@@ -5158,7 +5185,7 @@ int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vadd
     lucas_set_current_caller(NULL);
     if (rc != 0) return (int64_t)rc;
     lucas_testify_changed(path);
-    { extern void lucas_inotify_deleted(const char *, int); lucas_inotify_deleted(path, 0); }
+    lucas_inotify_deleted(st, path, 0);
     /* Spec B · unlink suspicion.  Forward EV_UNLINK with bit0 set when
      * the deleted path is credential/canary (weighs higher · mass-delete
      * of decoys is a strong ransomware tell).  Burst escalation is
@@ -6175,7 +6202,7 @@ int64_t lucas_sys_fchmod(lucas_state_t *st, uint64_t a0, uint64_t a1,
              fd, st->fds[fd].fd_path, mode, rc);
       /* A path outside the sotfs graph (persona/read-only layers) stays a
        * deception no-op, exactly as before this became real. */
-      (void)rc;
+      if (rc == -(int)LX_ENOSPC) return (int64_t)rc;
     }
     return 0;
 }
@@ -6191,7 +6218,7 @@ int64_t lucas_sys_fchown(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t a
     printf("[lucas] fchown fd=%d uid=%u gid=%u (no-op · sotFS doesn't track owners)\n",
            fd, uid, gid);
     /* inotify · IN_ATTRIB: el dueño no se guarda, pero el aviso de que alguien lo toco si sale */
-    if (st->fds[fd].fd_path[0]) { extern void lucas_inotify_attrib(const char *); lucas_inotify_attrib(st->fds[fd].fd_path); }
+    if (st->fds[fd].fd_path[0]) lucas_inotify_attrib(st, st->fds[fd].fd_path);
     return 0;  /* accept silently · let tar proceed */
 }
 
@@ -6218,7 +6245,7 @@ int64_t lucas_sys_utimensat(lucas_state_t *st, uint64_t a0, uint64_t a1,
     }
     printf("[lucas] utimensat dirfd=%d path_vaddr=0x%lx flags=0x%lx (no-op · sotFS doesn't track timestamps)\n",
            dirfd, (unsigned long)a1, (unsigned long)a3);
-    if (ipath[0]) { extern void lucas_inotify_attrib(const char *); lucas_inotify_attrib(ipath); }
+    if (ipath[0]) lucas_inotify_attrib(st, ipath);
     return 0;  /* accept · let tar proceed */
 }
 

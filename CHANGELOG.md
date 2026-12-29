@@ -30,6 +30,18 @@ ABI compatibility.
   changed, dropped or added one. `just run` and its variants, `just sensor`, `sotos-run.sh` (`SOTOS_TESTIMONY`) and sothostd profiles
   (`[serial] testimony = "file"`) attach it; without the device everything works as before and procd says so at boot. Checks:
   `just test-witness-unit`, `just gate-testimony`, `just gate-coherence atascado`.
+- **Nothing one view does reaches another (ADR 0013, law 2).** Whether something belongs to another view is now asked in one place
+  (`lucas_beyond_view`, `src/lucas/file_view.c`) and covers more than file contents. Permissions, symlinks and `/dev/shm` are per view;
+  an inotify event goes to whoever shares the view of what caused it; a fallen sessionless program talks over local sockets with its own
+  tree and nobody else hears it; and `kill`, `pidfd_*`, `getpgid` and `getsid` answer for a pid of another view what they answer for one
+  nobody has. Measured on the previous image: one SSH session killed another's process with a pid neither `ps` nor `/proc` showed it,
+  and read the permissions the previous session had set. `just gate-coherence` now runs two sessions at once and an outside listener;
+  six mutants, each caught by its own check.
+- **`/dev/shm` is a sotFS subtree**, emptied at boot. It was a pool of eight one-page objects that every new box wiped; a shell could
+  not write there (`EBADF`) and every file measured 4096 bytes.
+- **`ls` shows the symlinks you make**, and `inotifyd` works (`FIONREAD` answered 0 on an inotify descriptor).
+- **ADR 0013 accepted**, except decision 3. The four laws are invariants of sotOs, and `docs/PITCH.md` says what is measured instead of
+  "the program cannot tell which tier it is in".
 - **sotLinux · ADR 0012 accepted.** An own Linux distribution with several profiles as the vision, and as its first deliverable the
   guest kernel of sotHyper's stages, built from pinned sources instead of the Alpine `vmlinuz-virt` downloaded by hand. Eight
   decisions, signed on 2026-12-25 with six qualifications (its own repository and artefact contracts; Buildroot as a reversible

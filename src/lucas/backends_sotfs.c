@@ -226,11 +226,7 @@ static const char *cow_inode_key(int inode_id, char buf[24])
 static int view_tier(const lucas_state_t *c) { return c->cow_session ? 2 : c->tier; }   /* para la traza */
 static uint32_t caller_view(void) { return lucas_file_view(lucas_get_current_caller()); }
 
-static uint32_t containing_view(void)
-{
-    const lucas_state_t *c = lucas_get_current_caller();
-    return (c && c->functor && c->functor->is_egress) ? 0 : lucas_file_view(c);
-}
+static uint32_t containing_view(void) { return lucas_file_view_writes(lucas_get_current_caller()); }
 
 static uint32_t creating_view(void)
 {
@@ -265,6 +261,14 @@ static uint64_t cow_visible_size(int inode_id, uint64_t base_size)
     const uint32_t sess = view_over_base(inode_id);
     const int n = sess ? lucas_cow_len(sess, cow_inode_key(inode_id, key)) : -1;
     return n >= 0 ? (uint64_t)n : base_size;
+}
+
+/* Los permisos que ve el que llama: los que su vista le puso, o los del inodo. */
+static uint32_t visible_mode(const sotfs_inode_t *ino)
+{
+    const uint32_t view = view_over_base(ino->id);
+    const int own = view ? lucas_sotfs_session_mode(ino->id, view) : -1;
+    return own >= 0 ? (ino->mode & ~07777u) | (uint32_t)own : ino->mode;
 }
 
 /* Clock-fidelity · wall-clock seconds from the real-time clock.  The pure
@@ -1291,17 +1295,19 @@ static int sotfs_dac_check(const sotfs_inode_t *ino, int flags, const char *path
     int want_write = (acc == 1 /*O_WRONLY*/ || acc == 2 /*O_RDWR*/ ||
                       (flags & 0x200 /*O_TRUNC*/) != 0);
 
-    if (want_read  && !(ino->mode & 0400)) goto deny;
-    if (want_write && !(ino->mode & 0200)) goto deny;
+    const uint32_t perm = visible_mode(ino);
+    if (want_read  && !(perm & 0400)) goto deny;
+    if (want_write && !(perm & 0200)) goto deny;
     return 0;
 deny:
     printf("[dac] pid=%d DENY open %s mode=0%o kind=%d acc=%d (CAP_DAC_OVERRIDE dropped) → EACCES\n",
            caller->synthetic_pid, path ? path : "?",
-           (unsigned)(ino->mode & 07777), (int)ino->kind, acc);
+           (unsigned)(perm & 07777), (int)ino->kind, acc);
     return -13;
 }
 
 static sotfs_inode_t *sotfs_inode_by_id(int id);
+static bool inode_hidden_from_caller(int inode_id);
 
 /* Inode IDs are 1-BASED: sotfs_alloc_inode sets id = slot + 1, and graph.c's
  * _inode_slot maps back with id - 1.  Indexing g_sotfs.inodes[] by the id reads
@@ -1340,26 +1346,41 @@ static int sotfs_dac_search_parent(int root, const char *path)
     int pid_ = sotfs_resolve_path_from(&g_sotfs, root, parent_path);
     const sotfs_inode_t *dir = sotfs_inode_by_id(pid_);
     if (!dir || dir->kind != SOTFS_KIND_DIR) return 0;
-    if (dir->mode & 0100) return 0;              /* owner execute = search */
+    const uint32_t perm = visible_mode(dir);
+    if (perm & 0100) return 0;                   /* owner execute = search */
 
     printf("[dac] pid=%d DENY search %s mode=0%o → EACCES\n",
-           caller->synthetic_pid, parent_path, (unsigned)(dir->mode & 07777));
+           caller->synthetic_pid, parent_path, (unsigned)(perm & 07777));
     return -13;
 }
 
 /* Persist a mode onto an existing inode.  chmod/fchmodat were accept-only
  * (they logged and returned 0), so nothing could ever enforce a permission
  * that had just been set.  The file-type bits are preserved: callers pass
- * permission bits and Linux keeps S_IFMT untouched. */
-int lucas_sotfs_chmod(const char *path, uint32_t mode)
+ * permission bits and Linux keeps S_IFMT untouched.
+ *
+ * On a base file a view changes ITS permissions, not the inode's: that one belongs to
+ * everybody, and the next session read the mode the previous one had left (S-017). */
+int lucas_sotfs_chmod(const lucas_state_t *st, const char *path, uint32_t mode)
 {
     lazy_init();
     const char *fs_path = strip_tmp_prefix(path);
     int id = sotfs_resolve_path_from(&g_sotfs, g_sotfs.root_id, fs_path);
     sotfs_inode_t *ino = sotfs_inode_by_id(id);
-    if (!ino) return -2;                         /* -ENOENT */
-    ino->mode = (ino->mode & ~07777u) | (mode & 07777u);
-    { extern void lucas_inotify_attrib(const char *); lucas_inotify_attrib(path); }
+    if (!ino || inode_hidden_from_caller(id)) return -2;   /* -ENOENT */
+    if (fallen_without_view()) return -13;
+#ifndef MUT_CHMOD_TRUTH
+    const uint32_t view = view_over_base(id);
+#else
+    const uint32_t view = 0;
+#endif
+    if (view) {
+        const int rc = lucas_sotfs_session_chmod(id, view, mode);
+        if (rc != 0) return rc;
+    } else {
+        ino->mode = (ino->mode & ~07777u) | (mode & 07777u);
+    }
+    lucas_inotify_attrib(st, path);
     return 0;
 }
 
@@ -1371,7 +1392,6 @@ static int op_close(void *backend, void *handle);                      /* fwd ·
 static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                    void **out_handle)
 {
-    (void)mode;
     lazy_init();
     int root = backend_root(backend);
 
@@ -1386,6 +1406,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             lucas_sotfs_session_owner(inode_id) == 0) {
             if (!(flags & 0x40 /* O_CREAT */)) return -2;   /* -ENOENT */
             int hrc = lucas_cow_truncate(sess, cow_inode_key(inode_id, key), NULL, 0, 0);
+            if (hrc == 0) hrc = lucas_sotfs_session_chmod(inode_id, sess, mode ? mode : 0644);
             if (hrc != 0) return hrc;
             (void)lucas_sotfs_session_unhide(inode_id, sess);
         }
@@ -2027,6 +2048,7 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out)
         return -2; /* -ENOENT · pristine base view */
 
     sotfs_inode_t *ino = &g_sotfs.inodes[slot];
+    const uint32_t perm = visible_mode(ino);
     memset(out, 0, sizeof(*out));
 
     if (ino->kind == SOTFS_KIND_DIR)
@@ -2034,11 +2056,11 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out)
          * op_chmod), pero stat los ESCONDIA al reportar.  /tmp y /var/tmp
          * salian `drwxrwxrwx` en vez de `drwxrwxrwt` — el sticky bit es de
          * lo que `ls -ld /tmp` muestra en cualquier Linux. */
-        out->st_mode = LX_S_IFDIR | (ino->mode & 07777);
+        out->st_mode = LX_S_IFDIR | (perm & 07777);
     else if ((ino->mode & LX_S_IFMT) == LX_S_IFSOCK)   /* WINE-M1 · AF_UNIX socket node */
-        out->st_mode = LX_S_IFSOCK | (ino->mode & 07777);
+        out->st_mode = LX_S_IFSOCK | (perm & 07777);
     else
-        out->st_mode = LX_S_IFREG | (ino->mode & 07777);
+        out->st_mode = LX_S_IFREG | (perm & 07777);
 
     const uint64_t vsize = cow_visible_size(inode_id, (uint64_t)ino->size);
     out->st_size    = (int64_t)vsize;
@@ -2074,14 +2096,15 @@ static int op_fstat(void *backend, void *handle, struct lx_stat *out)
         return -9; /* -EBADF · not visible to this caller */
 
     sotfs_inode_t *ino = &g_sotfs.inodes[slot];
+    const uint32_t perm = visible_mode(ino);
     memset(out, 0, sizeof(*out));
 
     if (ino->kind == SOTFS_KIND_DIR)
-        out->st_mode = LX_S_IFDIR | (ino->mode & 07777);
+        out->st_mode = LX_S_IFDIR | (perm & 07777);
     else if ((ino->mode & LX_S_IFMT) == LX_S_IFSOCK)   /* WINE-M1 · AF_UNIX socket node */
-        out->st_mode = LX_S_IFSOCK | (ino->mode & 07777);
+        out->st_mode = LX_S_IFSOCK | (perm & 07777);
     else
-        out->st_mode = LX_S_IFREG | (ino->mode & 07777);
+        out->st_mode = LX_S_IFREG | (perm & 07777);
 
     const uint64_t vsize = cow_visible_size(h->inode_id, (uint64_t)ino->size);
     out->st_size    = (int64_t)vsize;
@@ -2650,9 +2673,10 @@ static int view_copy_up(uint32_t view, int src, int parent, const char *leaf)
     const sotfs_inode_t from = g_sotfs.inodes[src - 1];      /* copia: crear puede mover la pista libre */
     const int over = lucas_cow_len(view, cow_inode_key(src, key));
     const uint32_t size = over >= 0 ? (uint32_t)over : from.size;
+    const uint32_t perm = visible_mode(&from) & 07777;
 
     if (lucas_sotfs_session_charge(view, size) != 0) return -28;
-    const int id = sotfs_rewrite_create_file(&g_sotfs, parent, leaf, from.mode & 07777);
+    const int id = sotfs_rewrite_create_file(&g_sotfs, parent, leaf, perm);
     if (id <= 0) {
         lucas_sotfs_session_uncharge(view, size);
         return id == 0 ? -28 : sotfs_err_to_errno(id);
@@ -2701,8 +2725,12 @@ static int view_put(uint32_t view, int src, int parent, const char *leaf)
         const int got = over >= 0 ? lucas_cow_read(view, skey, g_cow_base, size)
                       : size ? sotfs_file_read(&g_sotfs, src, 0, g_cow_base, size) : 0;
         if (got < 0) return sotfs_err_to_errno(got);
+        const uint32_t before = visible_mode(&g_sotfs.inodes[dst - 1]);
+        const int mrc = lucas_sotfs_session_chmod(dst, view, visible_mode(&g_sotfs.inodes[src - 1]));
+        if (mrc != 0) return mrc;
         const int wrc = lucas_cow_write(view, cow_inode_key(dst, key), g_cow_base, (uint32_t)got);
         if (wrc == 0) (void)lucas_sotfs_session_unhide(dst, view);
+        else          (void)lucas_sotfs_session_chmod(dst, view, before);     /* sin lugar: no cambio nada */
         return wrc;
     }
     if (dst > 0) {
@@ -3195,6 +3223,55 @@ vfs_mount_t lucas_sotfs_mount(void)
         .prefix        = "/tmp",
         .ops           = &sotfs_ops,
         .backend_state = &g_tmp_mount,
+    };
+}
+
+/* /dev/shm · un subarbol mas, vacio en cada arranque.  Tenia un backend propio: ocho objetos de
+ * una pagina en una tabla sin dueño, la misma para todas las vistas (S-014), que cada caja nueva
+ * borraba al montar.  Desde un shell no se podia escribir (EBADF), todo media 4096 y `ls` no lo
+ * listaba.  Aca tiene lo que cualquier archivo: dueño, vista, tamaño y nombre.
+ *
+ * Cuelga de /dev/shm en el grafo porque chmod, link y el WAL resuelven la ruta absoluta desde la
+ * raiz; `dev` y `dev/shm` van a la lista de raices ocultas, que ademas le da el nombre al WAL. */
+static sotfs_mount_t g_shm_mount;
+
+/* Borra lo que cuelga de `dir` (`at` es su ruta dentro del montaje) y dice cuantos nombres eran. */
+static int shm_empty(int dir, const char *at)
+{
+    int n = 0;
+    for (int i = 0; i < SOTFS_MAX_EDGES; ++i) {
+        if (g_sotfs.edges[i].id == 0 || g_sotfs.edges[i].parent_id != dir) continue;
+        const sotfs_inode_t *in = sotfs_inode_by_id(g_sotfs.edges[i].child_id);
+        char path[256];
+        if (!in || snprintf(path, sizeof(path), "%s/%s", at, g_sotfs.edges[i].name) >= (int)sizeof(path)) continue;
+        const bool sub = in->kind == SOTFS_KIND_DIR;
+        if (sub) n += shm_empty(in->id, path);
+        n += (sub ? op_rmdir(&g_shm_mount, path) : op_unlink(&g_shm_mount, path)) == 0;
+    }
+    return n;
+}
+
+vfs_mount_t lucas_shm_mount(void)
+{
+    static bool ready;
+    if (!ready) {
+        const int dev = sotfs_mount_make_root("dev");
+        sotfs_mount_t up = { .root_id = dev, .label = "dev" };
+        (void)op_mkdir(&up, "/shm", 01777);                  /* -EEXIST desde el segundo arranque */
+        g_shm_mount.root_id = sotfs_resolve_path_from(&g_sotfs, g_sotfs.root_id, "/dev/shm");
+        g_shm_mount.label   = "dev/shm";
+        sotfs_hidden_root_register("dev/shm");
+        sotfs_inode_t *top = sotfs_inode_by_id(g_shm_mount.root_id);
+        if (top) top->mode = (top->mode & ~07777u) | 01777u;
+        const int left = shm_empty(g_shm_mount.root_id, "");
+        printf("[shm] /dev/shm · sotfs root_id=%d · %d entrada(s) del arranque anterior borradas\n",
+               g_shm_mount.root_id, left);
+        ready = true;
+    }
+    return (vfs_mount_t) {
+        .prefix        = "/dev/shm",
+        .ops           = &sotfs_ops,
+        .backend_state = &g_shm_mount,
     };
 }
 

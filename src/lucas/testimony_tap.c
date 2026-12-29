@@ -3,7 +3,6 @@
 #include "lucas/cow_overlay.h"
 #include "lucas/file_view.h"
 #include "state.h"
-#include <lucas/functor.h>
 #include <orch/sotbox.h>
 #include <stdio.h>
 #include <string.h>
@@ -54,7 +53,7 @@ static void report(const lucas_state_t *st, const char *path, const char *via, t
 /* ¿Lo que esta caja escribe llega a la verdad? */
 static int reaches_truth(const lucas_state_t *st)
 {
-    return lucas_file_view(st) == 0 || (st->functor && st->functor->is_egress);
+    return lucas_file_view_writes(st) == 0;
 }
 
 void lucas_testify_read(const lucas_state_t *st, const char *path, int64_t off,
