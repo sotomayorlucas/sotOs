@@ -417,7 +417,6 @@ add_library(sotOs-lucas STATIC
     backends_union.c
     backends_union_ops.c
     backends_pty.c
-    backends_shm.c
     handlers_shm.c
     sto_local.c
     pledge.c

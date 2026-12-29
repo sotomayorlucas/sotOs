@@ -39,14 +39,13 @@ typedef struct {
 |---|---|---|
 | `backends_static` | `/etc`, `/proc/…` | contenido hardcodeado + profiles de distro |
 | `backends_sysroot` | `/usr` | árbol musl read-only (tcc-libc) |
-| `backends_sotfs` | `/tmp` | el grafo DPO compartido |
+| `backends_sotfs` | `/tmp`, `/var`, `/dev/shm` | el grafo DPO compartido; `/dev/shm` arranca vacío |
 | `backends_union` / `_ops` | `/usr` overlay | UPPER (sotfs writable) + BASE (sysroot RO) |
 | `backends_binstore` | — | bytes ELF para `ORCH_OP_SPAWN` |
 | `backends_rwbinstore` | — | binstore writable |
 | `backends_python_stdlib` | `/install/lib/python312.zip` | stdlib de CPython |
 | `backends_cacert` | `/etc/ssl/cert.pem` | bundle CA de Alpine |
 | `backends_proc` | `/proc` | `/proc/self/*` sintético coherente |
-| `backends_shm` | `/dev/shm` | POSIX shm |
 | `backends_doom_wad` | `/doom1.wad` | WAD de Doom |
 | `backends_pty` | — | PTY/TTY |
 

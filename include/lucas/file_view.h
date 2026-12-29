@@ -24,6 +24,13 @@ struct lucas_state;
 
 /* La vista de esta caja, o 0. */
 uint32_t lucas_file_view(const struct lucas_state *st);
+/* Donde quedan sus cambios.  La misma, salvo la caja de egress del operador, que mira como la
+ * sesion y escribe en la verdad. */
+uint32_t lucas_file_view_writes(const struct lucas_state *st);
+/* ¿`other` queda fuera de lo que `st` puede tocar?  Desde una vista, todo lo que no la comparte: ni
+ * señales, ni descriptores, ni lo que se dice por un socket.  Para `st` es como si no existiera.
+ * Desde la verdad, nada queda afuera: ahi esta el operador. */
+int lucas_beyond_view(const struct lucas_state *st, const struct lucas_state *other);
 /* `st` cae: separa de la verdad a su arbol.  Con vista propia no hace nada. */
 void lucas_file_view_split(struct lucas_state *st);
 /* Una caja con `cow_group` = `group` dejo su ranura: si era la ultima, la vista se libera. */

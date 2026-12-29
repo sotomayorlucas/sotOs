@@ -74,7 +74,7 @@ overstates the backlog:
   `src/sotos/arc4random.c:28,91`. Bounded and specified; the closest thing here
   to a discrete task.
 - Three of the twenty-three are not TODOs at all but *references* to a TODO
-  elsewhere (`src/lucas/backends_shm.c:24`, `src/sto/registry.c:138`,
+  elsewhere (`src/lucas/backends_shm.c:24`, since removed; `src/sto/registry.c:138`,
   `src/lucas/handlers_mem.c:1165`).
 
 Remaining singletons: virtio-net RX queue page contiguity

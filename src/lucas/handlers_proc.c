@@ -24,6 +24,7 @@
 #include <lucas/persona_kernel.h>    /* single source of truth for release/version/nodename */
 #include <lucas/uts_field.h>         /* a utsname field is 65 bytes: copy into it without running past */
 #include <orch/sotbox.h>
+#include <lucas/file_view.h>
 #include <procd/functor.h>
 #include <sotos/random.h>
 #include <sotos/pidrand.h>   /* C2 #10 · deterministic display_pid (ASLR-independent) */
@@ -710,6 +711,8 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
                                              st->fds[fd].connect_peer_ip_be);
                 if (n > 0) avail = (uint32_t)n;
             }
+            if (fd < LUCAS_MAX_FDS && st->fds[fd].kind == LUCAS_FD_INOTIFY)
+                avail = lucas_inotify_pending(st, (int)fd);   /* con 0, inotifyd no leia nunca */
             if (lucas_copy_to_client(st, arg, &avail, sizeof(avail)) != 0)
                 return -(int64_t)LX_EFAULT;
             return 0;
@@ -1631,6 +1634,14 @@ int64_t lucas_sys_getpgrp(lucas_state_t *st,
     return (int64_t)st->display_pid;
 }
 
+/* El pid que nombra el invitado, si es el de una caja de otra vista. */
+int pid_beyond_view(const lucas_state_t *st, int64_t guest_pid)
+{
+    extern int64_t sotbox_pid_arg_to_synthetic(int64_t pid_in);
+    const int64_t p = guest_pid > 0 ? sotbox_pid_arg_to_synthetic(guest_pid) : 0;
+    return p >= 1 && p <= SOTBOX_MAX_SLOTS && lucas_beyond_view(st, sotbox_get_slot((int)p - 1));
+}
+
 int64_t lucas_sys_setpgid(lucas_state_t *st,
                            uint64_t pid, uint64_t pgid,
                            uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
@@ -1664,6 +1675,7 @@ int64_t lucas_sys_getpgid(lucas_state_t *st,
                            uint64_t _a4, uint64_t _a5) {
     (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     uint32_t target_pid = pgrp_from_guest(st, (uint32_t)pid);
+    if (pid_beyond_view(st, (int64_t)(int32_t)pid)) return -(int64_t)3;   /* ESRCH */
     if (st->procd_slot != 0) {
         extern int orch_procd_getpgid(uint32_t caller_slot,
                                        uint32_t target_pid_,
@@ -1713,7 +1725,8 @@ int64_t lucas_sys_getsid(lucas_state_t *st,
     if (pid == 0) {
         ok = (lucas_proct_load(st->procd_slot, &view) == 0);
     } else {
-        ok = (lucas_proct_find_synthetic_pid(pgrp_from_guest(st, (uint32_t)pid), &view) == 0);
+        ok = !pid_beyond_view(st, (int64_t)(int32_t)pid) &&
+             (lucas_proct_find_synthetic_pid(pgrp_from_guest(st, (uint32_t)pid), &view) == 0);
     }
     if (ok && view.valid && view.sid != 0) return (int64_t)pgrp_to_guest(st, view.sid);
 
@@ -2645,7 +2658,11 @@ static int64_t kill_core(lucas_state_t *st, uint64_t pid, uint64_t signo, int si
     int have_caller = (lucas_proct_load(st->procd_slot, &caller) == 0);
 
     /* Try to resolve target via procd's synthetic_pid table. */
-    int have_target = (lucas_proct_find_synthetic_pid((uint32_t)pid, &target_view) == 0);
+    /* LO DE OTRA VISTA NO EXISTE · de aca para abajo contesta lo mismo que un pid que nadie tiene.  No se
+     * preguntaba: una sesion que probaba numeros mataba los procesos de otra, que ni `ps` ni /proc le
+     * muestran (medido con dos sesiones), y podia matar una caja que esta en la verdad. */
+    const int hidden = pid >= 1 && pid <= SOTBOX_MAX_SLOTS && lucas_beyond_view(st, sotbox_get_slot((int)pid - 1));
+    int have_target = !hidden && (lucas_proct_find_synthetic_pid((uint32_t)pid, &target_view) == 0);
 
     if (have_target && target_view.functor_proc == FPROC_SYNTH_FORK) {
         /* Target is a synth child · pretend the signal landed. */
@@ -2667,7 +2684,7 @@ static int64_t kill_core(lucas_state_t *st, uint64_t pid, uint64_t signo, int si
     /* Fallback: existing slot-arithmetic path (preserve PR-baseline behavior).
      * Find the target sotBox by pid (= slot_index + 1).  PIDUNI · `pid` was
      * translated to the internal space at the top of this function. */
-    if (pid == 0 || pid > SOTBOX_MAX_SLOTS) { printf("[lucas] kill(pid=%lu) · fuera de rango tras traducir · -ESRCH\n", (unsigned long)pid); return -(int64_t)3; }
+    if (hidden || pid == 0 || pid > SOTBOX_MAX_SLOTS) { printf("[lucas] kill(pid=%lu) · fuera de rango tras traducir · -ESRCH\n", (unsigned long)pid); return -(int64_t)3; }
     int slot = (int)pid - 1;
     lucas_state_t *target = sotbox_get_slot(slot);
     if (!target) return -(int64_t)3;
@@ -2792,7 +2809,7 @@ static int64_t kill_pgrp(lucas_state_t *st, uint32_t guest_pgrp, uint64_t signo)
     int hit = 0; int64_t rc = 0;
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *t = sotbox_get_slot(i);
-        if (!t || t->exited || !t->procd_slot) continue;
+        if (!t || t->exited || !t->procd_slot || lucas_beyond_view(st, t)) continue;
         lucas_proc_view_t v;
         if (lucas_proct_load(t->procd_slot, &v) != 0 || !v.valid || v.pgid != want) continue;
         hit++;

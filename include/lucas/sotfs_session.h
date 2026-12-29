@@ -27,9 +27,18 @@ int      lucas_sotfs_session_visible(int inode_id, uint32_t caller_session);
 #define LUCAS_SOTFS_SESS_HIDDEN 128
 int      lucas_sotfs_session_hide  (int inode_id, uint32_t session);
 int      lucas_sotfs_session_unhide(int inode_id, uint32_t session);
-/* El grafo REUSA los numeros de inodo.  Uno recien creado no es de nadie ni esta borrado
- * para nadie, haya sido lo que haya sido su numero antes. */
+/* El grafo REUSA los numeros de inodo.  Uno recien creado no es de nadie, ni esta borrado ni
+ * tiene otros permisos para nadie, haya sido lo que haya sido su numero antes. */
 void     lucas_sotfs_session_fresh (int inode_id);
+
+/* LOS PERMISOS QUE UNA VISTA LE PUSO A UN ARCHIVO DE LA BASE · el inodo de la base es de todos:
+ * `chmod` de una sesion lo cambiaba ahi, y la sesion siguiente lo veia (S-017).  chmod devuelve 0 o
+ * -28 con la tabla llena; mode, los permisos de esa vista o -1 si valen los de la base.  Las vistas
+ * sin sesion no pueden tomar los ultimos LUCAS_SOTFS_SESS_MODES_RESERVED lugares. */
+#define LUCAS_SOTFS_SESS_MODES          128
+#define LUCAS_SOTFS_SESS_MODES_RESERVED 64
+int      lucas_sotfs_session_chmod (int inode_id, uint32_t session, uint32_t mode);
+int      lucas_sotfs_session_mode  (int inode_id, uint32_t session);
 
 /* Capacity accounting (per session). charge returns 0 / -28 (ENOSPC) when the
  * add would exceed the 32 MiB cap or the session table is full. */

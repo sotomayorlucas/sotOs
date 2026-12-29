@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "lucas/sotfs_session.h"
+#include "lucas/cow_overlay.h"
 
 static void test_ownership_and_visibility(void) {
     lucas_sotfs_session_init();
@@ -58,6 +59,33 @@ static void test_hide_base(void) {
     lucas_sotfs_session_clear(7);
     assert(lucas_sotfs_session_visible(1, 7) == 1);
     assert(lucas_sotfs_session_hide(1, 9) == 0);
+}
+
+/* chmod de un archivo de la base: vale para esa vista y para nadie mas (S-017). */
+static void test_mode_per_view(void) {
+    lucas_sotfs_session_init();
+    assert(lucas_sotfs_session_mode(5, 7) == -1);
+    assert(lucas_sotfs_session_chmod(5, 7, 0100600) == 0);      /* solo los bits de permiso */
+    assert(lucas_sotfs_session_mode(5, 7) == 0600);
+    assert(lucas_sotfs_session_chmod(5, 7, 0) == 0);            /* 0 es un permiso, no «nada» */
+    assert(lucas_sotfs_session_mode(5, 7) == 0);
+    assert(lucas_sotfs_session_mode(5, 9) == -1 && lucas_sotfs_session_mode(5, 0) == -1);
+    assert(lucas_sotfs_session_mode(6, 7) == -1);
+    assert(lucas_sotfs_session_chmod(5, 0, 0600) == -28);       /* la verdad no pasa por aca */
+    /* un inodo reusado es otro archivo */
+    lucas_sotfs_session_fresh(5);
+    assert(lucas_sotfs_session_mode(5, 7) == -1);
+    /* se termina la vista, y el numero de sesion se reusa */
+    assert(lucas_sotfs_session_chmod(5, 7, 0600) == 0);
+    lucas_sotfs_session_clear(7);
+    assert(lucas_sotfs_session_mode(5, 7) == -1);
+    /* un grupo sin sesion se queda sin lugar el, no las sesiones; lleno, cambiar uno propio anda */
+    const uint32_t g = LUCAS_COW_GROUP | 3;
+    int n = 0;
+    while (n < 1000 && lucas_sotfs_session_chmod(n + 1, g, 0600) == 0) n++;
+    assert(n == LUCAS_SOTFS_SESS_MODES - LUCAS_SOTFS_SESS_MODES_RESERVED);
+    assert(lucas_sotfs_session_chmod(1, g, 0644) == 0 && lucas_sotfs_session_mode(1, g) == 0644);
+    assert(lucas_sotfs_session_chmod(1, 7, 0640) == 0 && lucas_sotfs_session_mode(1, g) == 0644);
 }
 
 static void test_bounds(void) {
@@ -138,6 +166,7 @@ int main(void) {
     test_reap_iteration_and_clear();
     test_bounds();
     test_hide_base();
+    test_mode_per_view();
     test_capacity_cap();
     printf("[sotfs-session-unit] MAP/VISIBILITY/REAP PASS\n");
     return 0;

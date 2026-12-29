@@ -24,10 +24,14 @@ sotBox between three **tiers** without the program ever noticing:
   content — a fabricated `/etc/passwd`, planted cloud credentials — instead of real data.
 
 Run `cat /etc/passwd` and a Tier-0 sotBox sees the real file; a Tier-2 sotBox sees
-canary credentials designed to lure malware into revealing intent. **The program cannot
-tell which tier it is in. The operator can.** That asymmetry is the whole point —
-promotion between tiers is instantaneous and invisible (internally, a pointer swap), so
-there is no transition for an intruder to detect.
+canary credentials designed to lure malware into revealing intent. **What a contained
+program is told keeps adding up, and the operator always knows the tier.** A file it
+writes, truncates, moves, deletes or `chmod`s reads back that way, to it and to its whole
+process tree, before and after it falls; nobody outside sees the change. That is what is
+measured (`just gate-coherence`, on a program that falls from Tier 0 to Tier 2 and on two
+simultaneous SSH sessions), and it is the whole claim: not that a program can never tell.
+Timing, `chown` and timestamps are among what still gives it away; the list is in
+[ADR 0013](decisions/0013-everything-is-testimony.md), «Límites».
 
 ## Why existing deception falls short
 

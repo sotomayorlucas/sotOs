@@ -14,6 +14,7 @@
 #include <string.h>
 #include "state.h"
 #include <orch/sotbox.h>   /* SOTBOX_MAX_SLOTS real: sin esto la copia de respaldo de 8 ganaba y los recorridos de cajas no veian las demas */
+#include <lucas/file_view.h>
 #include <lucas/linux_abi.h>
 #include <lucas/clock.h>
 #include <lucas/truth.h>
@@ -193,6 +194,7 @@ int lucas_copy_from_client(lucas_state_t *st, uintptr_t src, void *dst, size_t n
 extern int64_t sotbox_pid_arg_to_key(int64_t pid);
 extern int64_t sotbox_pid_arg_to_synthetic(int64_t pid);
 extern bool    sotbox_pid_exists(int pid);
+extern int     pid_beyond_view(const lucas_state_t *st, int64_t guest_pid);   /* handlers_proc.c */
 extern lucas_state_t *sotbox_get_slot(int i);
 extern uint32_t sotbox_pid_display_for(lucas_state_t *);
 
@@ -264,7 +266,7 @@ int64_t lucas_sys_pidfd_open(lucas_state_t *st, uint64_t pid, uint64_t flags, ui
     if (flags & ~(uint64_t)0x800) return -(int64_t)LX_EINVAL;
     int64_t key = sotbox_pid_arg_to_key(p);
     extern bool sotbox_key_exists(int64_t key);
-    if (!sotbox_key_exists(key)) return -(int64_t)LX_ESRCH;   /* vivo o zombi: los dos valen (Linux) */
+    if (!sotbox_key_exists(key) || pid_beyond_view(st, p)) return -(int64_t)LX_ESRCH;   /* vivo o zombi: los dos valen (Linux) */
     int fd = -1;
     for (int i = 0; i < lucas_fd_limit(st); ++i)
         if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) { fd = i; break; }
@@ -343,7 +345,7 @@ int64_t lucas_sys_pidfd_getfd(lucas_state_t *st, uint64_t pidfd, uint64_t target
         lucas_state_t *o = sotbox_get_slot(i);
         if (o && !o->exited && (int64_t)o->proc_id == key) { t = o; break; }
     }
-    if (!t) return -(int64_t)LX_ESRCH;                        /* salio: ya no tiene tabla de fds */
+    if (!t || lucas_beyond_view(st, t)) return -(int64_t)LX_ESRCH;   /* salio, o es de otra vista */
     if (!lucas_persona_uid0(st) && !box_is_ancestor(st, t)) return -(int64_t)LX_EPERM_;
     if ((int64_t)targetfd < 0 || targetfd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
     lucas_fd_t *src = &t->fds[targetfd];
@@ -413,7 +415,7 @@ static int64_t pvm_rw(lucas_state_t *st, uint64_t pid, uint64_t lvec, uint64_t l
     if (lcnt > 1024 || rcnt > 1024) return -(int64_t)LX_EINVAL;
     int64_t p = (int64_t)(int32_t)pid;
     if (sotbox_pid_arg_to_synthetic(p) != (int64_t)st->synthetic_pid) {
-        return sotbox_pid_exists((int)sotbox_pid_arg_to_synthetic(p)) ? -(int64_t)LX_EPERM_ : -(int64_t)LX_ESRCH;
+        return sotbox_pid_exists((int)sotbox_pid_arg_to_synthetic(p)) && !pid_beyond_view(st, p) ? -(int64_t)LX_EPERM_ : -(int64_t)LX_ESRCH;
     }
     if (lcnt == 0 || rcnt == 0) return 0;
     struct lx_iovec li[64], ri[64];

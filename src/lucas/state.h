@@ -347,9 +347,23 @@ typedef struct lucas_inotify {
     uint8_t  in_use;
     int32_t  next_wd;
     struct { int32_t wd; uint32_t mask; char path[LUCAS_PATH_MAX]; } w[LUCAS_INOTIFY_WATCHES];
+    uint32_t group;                  /* de que sesion o arbol es: el numero de su vista, si la tiene (0 = del operador) */
     uint16_t q_len;
     uint8_t  q[LUCAS_INOTIFY_QUEUE];
 } lucas_inotify_t;
+struct lucas_state;
+/* Los avisos · `st` es quien hizo el cambio; ver «A quien le llega» en inotify.c. */
+void lucas_inotify_event(const struct lucas_state *st, const char *path, uint32_t mask, uint32_t cookie);
+void lucas_inotify_modified(const struct lucas_state *st, const char *path);
+void lucas_inotify_attrib(const struct lucas_state *st, const char *path);
+void lucas_inotify_accessed(const struct lucas_state *st, const char *path);
+void lucas_inotify_created(const struct lucas_state *st, const char *path);
+void lucas_inotify_opened(const struct lucas_state *st, const char *path, int created, int isdir);
+void lucas_inotify_closed(const struct lucas_state *st, const char *path, int was_writable);
+void lucas_inotify_created_dir(const struct lucas_state *st, const char *path);
+void lucas_inotify_deleted(const struct lucas_state *st, const char *path, int isdir);
+void lucas_inotify_renamed(const struct lucas_state *st, const char *oldp, const char *newp, int isdir);
+uint32_t lucas_inotify_pending(const struct lucas_state *st, int fd);
 
 
 typedef struct lucas_fd {

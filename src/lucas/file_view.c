@@ -2,9 +2,11 @@
 #include "lucas/file_view.h"
 #include "lucas/cow_overlay.h"
 #include "lucas/sotfs_session.h"
+#include "lucas/symlink_table.h"
 #include "lucas/testimony.h"
 #include "lucas/testimony_tap.h"
 #include "state.h"
+#include <lucas/functor.h>
 #include <orch/sotbox.h>
 #include <stdio.h>
 
@@ -12,6 +14,22 @@ uint32_t lucas_file_view(const lucas_state_t *st)
 {
     if (!st) return 0;
     return st->cow_session ? st->cow_session : st->cow_group;
+}
+
+uint32_t lucas_file_view_writes(const lucas_state_t *st)
+{
+    return st && st->functor && st->functor->is_egress ? 0 : lucas_file_view(st);
+}
+
+int lucas_beyond_view(const lucas_state_t *st, const lucas_state_t *other)
+{
+#ifndef MUT_BEYOND_NOTHING
+    const uint32_t view = lucas_file_view_writes(st);
+    return view && other && other != st && lucas_file_view(other) != view;
+#else
+    (void)st; (void)other;
+    return 0;
+#endif
 }
 
 void lucas_file_view_split(lucas_state_t *st)
@@ -43,5 +61,6 @@ void lucas_file_view_left(uint32_t group)
     }
     lucas_cow_reap(group);
     lucas_sotfs_session_reap(group);
+    lucas_symlink_reap(group);
     testimony_forget(group);
 }

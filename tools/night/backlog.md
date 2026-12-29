@@ -1663,15 +1663,13 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-014 · Vías que llegan a la verdad desde Tier 1 y Tier 2
 - área: sotos
-- estado: proposed
+- estado: done
 - riesgo: medio
 - cerrado el 2026-12-28 con la decisión 2, y probado por `tier-reread`: `ftruncate`, `copy_file_range`, la
   vuelta a disco de un mapeo compartido, `rename` y `unlink` en Tier 1.
-- evidencia de lo que queda: leído, sin ejecutar. `symlink` en `/tmp` de una caja sin sesión anota en la tabla
-  del operador (clave 0), y `/dev/shm` es un solo grupo de objetos para todas las cajas. En Tier 1 un `write` a
-  un socket local se da por hecho aunque la otra punta sea del mismo árbol.
-- objetivo: llevar los enlaces simbólicos a la vista, separar `/dev/shm` por vista, y dejar pasar el socket
-  local cuando las dos puntas son del mismo grupo.
+- cerrado el 2026-12-29, lo que quedaba: los enlaces simbólicos van por vista, `/dev/shm` es un subárbol de sotFS, y un socket
+  local pasa si la otra punta es de la misma vista y si no, no. Aparecieron dos más, y también están: los avisos de `inotify` y
+  las señales (`kill` a un pid de otra vista). Lo prueban `just gate-coherence` y `just gate-coherence reread`, con seis mutantes.
 
 ### S-015 · El WAL de sotFS guarda la ruta cortada a 63 bytes
 - área: sotos
@@ -1692,12 +1690,10 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-017 · `chmod` de una sesión sobre un archivo de la base lo ven las demás
 - área: sotos
-- estado: proposed
+- estado: done
 - riesgo: medio
-- evidencia: medido el 2026-12-28 con dos sesiones SSH seguidas, igual en `f26e61e9` y con el ADR 0013: la
-  primera hace `chmod 600 /tmp/welcome` y la segunda lee `600`. `lucas_sotfs_chmod` no pregunta quién llama.
-- objetivo: guardar el modo por vista, como el contenido, o negarlo; agregarlo a la última parte de
-  `just gate-coherence`.
+- resuelto el 2026-12-29: los permisos que pone una vista quedan en ella (`lucas_sotfs_session_chmod`). Lo comprueba
+  `just gate-coherence`, con la sesión siguiente y con otra a la vez, y falla con `MUT_CHMOD_TRUTH`.
 
 ### S-018 · Con la máquina saturada, el TCP del invitado corta una sesión `exec` que tarda
 - área: sotos
@@ -1740,7 +1736,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   comprometido puede escribir la memoria de `procd` y hablar por su canal. Lo que ya salió no lo alcanza.
 - falta: decidir si H6 entra ahora; son días de trabajo.
 
-### S-023 · Cuatro gates fallan, también en `f26e61e9`
+### S-023 · Gates que fallan desde antes, también en `f26e61e9`
 - área: sotos
 - estado: proposed
 - riesgo: bajo
@@ -1750,8 +1746,39 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   la imagen de este árbol; los de `causal-chain` y `sottrace-json`, también con la de `f26e61e9`, y dan lo mismo.
 - también `mgmt-invisibility-gate.sh`, en las dos imágenes: compara `/proc/interrupts` entre dos arranques como si fuera
   fijo, y sus cuentas salen de los segundos desde el arranque (`src/lucas/backends_proc.c`).
+- también, medido el 2026-12-29 con las dos imágenes: `procfs-live-gate.sh` («only 1 distinct maps size»). `gtk-gate.sh`
+  falla igual en `f26e61e9` («gtk3-widget-factory did not spawn»). Y `py-e2e-gate.sh` y `wine-gate.sh` esperan la línea
+  `busybox canary shell`, que el código ya no imprime: no llegan a probar nada.
 - objetivo: que el esquema distinga el tipo 33 del 26 (`tools/sottrace_schema.py`), encontrar por qué no termina
   `sandbox-tells`, y comparar `/proc/interrupts` sin sus cuentas.
+
+### S-024 · Dos sesiones se encuentran por los puertos de `127.0.0.1`
+- área: sotos
+- estado: proposed
+- riesgo: medio
+- evidencia: medido el 2026-12-29 con dos sesiones SSH: A corre `nc -l -p 9999`, B corre `nc 127.0.0.1 9999` y se conecta
+  (`[connect] pid=5 → 127.0.0.1:9999 loopback → listener[0]`). La tabla de los que escuchan (`g_unix_listeners`) es una para
+  todas las vistas, también para los sockets con ruta. Es la ley 3 del ADR 0013: pueden comparar notas.
+- objetivo: buscar al que escucha dentro de la vista del que llama. Hay que decidir antes si una sesión puede hablar con un
+  servicio que está en la verdad, que hoy puede.
+
+### S-025 · Lo que se acepta sobre un archivo y no se guarda
+- área: sotos
+- estado: proposed
+- riesgo: medio
+- evidencia: medido el 2026-12-29 en una sesión SSH: `chown 1000 f; stat -c %u f` da `0`, y `touch -d 2001-01-01 f` no cambia la
+  fecha, también en un archivo propio. `chmod 600 /etc/hostname` contesta éxito y `stat` sigue en `644`: los archivos que la
+  persona trae fijos no tienen dónde guardarlo. Es la ley 1.
+- objetivo: dueño y fechas por vista, como los permisos; y para los fijos, copiar arriba antes de cambiar, como ya hace escribir.
+
+### S-026 · Con dos sesiones `exec` a la vez, el cliente de una no termina
+- área: sotos
+- estado: proposed
+- riesgo: medio
+- evidencia: medido dos veces el 2026-12-29, igual con el código de `7510497c`: `ssh host 'echo uno; sleep 3; …; echo tres'`, y dos
+  segundos después otra más corta. La corta termina. La larga entrega toda su salida al terminar, y su `ssh` sigue esperando hasta
+  que se apaga la máquina. Además, la salida de un `exec` llega toda junta al final: en Linux, `echo uno` se ve enseguida.
+- objetivo: que el cierre de una sesión no dependa de las otras, y que la salida salga cuando se escribe.
 
 ## Entorno
 

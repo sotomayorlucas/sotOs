@@ -3,11 +3,14 @@
 #
 #   coherence-gate.sh           una sesion SSH escribe, relee, mide, trunca, mueve y borra, y
 #                               cada respuesta es la que daria una maquina honesta.  Despues
-#                               otra sesion mira: de la primera no quedo nada (ley 2).
+#                               otra sesion mira: de la primera no quedo nada (ley 2).  Y dos
+#                               sesiones a la vez: ninguna ve lo que hace la otra.
 #   coherence-gate.sh reread    dos procesos SIN sesion: uno cae a Tier 1 y a Tier 2, el otro
 #                               no, y los dos releen lo que se acepto.  Exige 0 desmentidas
 #                               contadas por el programa, 0 vistas por el indice desde
 #                               afuera, y que la verdad conserve solo lo escrito en Tier 0.
+#                               Una sesion SSH, conectada con el programa desde antes de que
+#                               caiga, no puede oir nada de lo que le diga despues.
 #                               Y que procd haya registrado cada cambio de tier ANTES de
 #                               que pasara (ley 4).  Pide la imagen del escenario:
 #                                   SOTOS_DEMO_SCENARIO=tier-reread just build
@@ -67,9 +70,19 @@ finish() { ck "sin fallos del nucleo" "$(faults)" 0
            (( fail )) && { echo "[coherence] FAIL"; exit 1; }; echo "[coherence] PASS"; exit 0; }
 
 printf '#!/bin/sh\necho hunter2\n' > "$OUT/ask"; chmod +x "$OUT/ask"
-session() { timeout 70 env SSH_ASKPASS="$OUT/ask" SSH_ASKPASS_REQUIRE=force ssh -p "$PORT" -o StrictHostKeyChecking=no \
+session() { timeout "${2:-70}" env SSH_ASKPASS="$OUT/ask" SSH_ASKPASS_REQUIRE=force ssh -p "$PORT" -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=password -o PubkeyAuthentication=no \
     -o LogLevel=ERROR -o ConnectTimeout=15 root@127.0.0.1 "$1" < /dev/null; }
+# Una sesion con terminal, para lo que tiene que pasar mientras otra corre: la salida de una orden
+# suelta llega recien cuando termina.  Se le habla por un tubo; las marcas van como "@"nombre para
+# que el eco de lo tecleado no se confunda con la respuesta.
+tty_open() { mkfifo "$OUT/tty"; timeout 140 env SSH_ASKPASS="$OUT/ask" SSH_ASKPASS_REQUIRE=force ssh -tt -p "$PORT" \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=password \
+    -o PubkeyAuthentication=no -o LogLevel=ERROR -o ConnectTimeout=15 root@127.0.0.1 < "$OUT/tty" > "$1" 2>&1 &
+    TPID=$!; exec 9> "$OUT/tty"; TLOG=$1; }
+tty_say() { printf '%s\n' "$1" >&9; }
+tty_wait() { for _ in $(seq 1 "$2"); do LC_ALL=C grep -qa "^@$1 " <(tr -d '\r' < "$TLOG") && return 0; kill -0 $TPID 2>/dev/null || return 1; sleep 0.5; done; return 1; }
+tty_close() { tty_say exit; exec 9>&-; sleep 0.5; kill $TPID 2>/dev/null; wait $TPID 2>/dev/null; }
 got() { LC_ALL=C sed -n "s/\r//g; s/^@$1 //p" "$CLOG" | head -n 1; }
 seen() { LC_ALL=C grep -acE "$1" "$SLOG"; }
 
@@ -95,6 +108,13 @@ if [[ "$MODE" == atascado ]]; then
     ck "con el canal lleno, procd no anoto ningun cambio" "$(kept | wc -l) $(seen 'transition F_')" "0 0"
     ck "… y nadie quedo suelto" "$(seen '\[tier\] pid=[0-9]+ SUELTA')" 0
     touch "$OUT/vaciar"
+fi
+if [[ "$MODE" == reread || "$MODE" == acuse ]]; then
+    # el de afuera · escucha antes de que el programa caiga, y al final dice que oyo
+    wait_for 'N2 inbound LISTEN' 60 || { echo "[coherence] INCONCLUSIVE · :22 no escucha · $SLOG"; exit 2; }
+    tty_open "$OUT/afuera.log"
+    tty_say 'echo x > /tmp/de-afuera; nc -l -p 7777 < /dev/null > /tmp/oido &'
+    tty_say 'nc -l -p 7778 < /dev/null > /tmp/oido2 &'
 fi
 if [[ "$MODE" != session ]]; then
     wait_for '\[tier-reread\] a mitad: .*connect=' 120 && wait_for '\[testimony\] objetos=' 20 &&
@@ -129,15 +149,29 @@ if [[ "$MODE" != session ]]; then
        "$(LC_ALL=C grep -aoE 'CONTRADICEN=[0-9]+' "$SLOG" | head -n 1 | cut -d= -f2)" 0
     ck "se le aceptaron las 35 escrituras" "$(val aceptados) $(val negados)" "35 0"
     ck "y 64 KiB en un archivo antes del ENOSPC" "$(val bloques) $(seen 'llenar: 16 bloques aceptados, despues -28')" "16 1"
+    if [[ "$MODE" != atascado ]]; then          # ahi la sesion tampoco entra: su nacimiento no se puede registrar
+        [[ $(seen '\[tier-reread\] afuera=1') -gt 0 ]] || { echo "[coherence] INCONCLUSIVE · el programa no encontro al de afuera · $SLOG"; exit 2; }
+        ck "al programa en Tier 0 no le llega lo que crea la sesion" "$(LC_ALL=C grep -aoE 'avisos de otra vista=[0-9]+' "$SLOG" | cut -d= -f2)" 0
+        CLOG="$OUT/afuera.log"
+        tty_say 'echo "@"oido $(cat /tmp/oido); echo "@"nuevo $(cat /tmp/oido2 | wc -c); echo "@"fin ok'
+        tty_wait fin 40; tty_close
+        [[ "$(got fin)" == ok ]] || { echo "[coherence] INCONCLUSIVE · el de afuera no termino · $CLOG"; exit 2; }
+        ck "el de afuera oyo lo dicho en Tier 0, y nada de despues" "$(got oido)" "00"
+        ck "… y por una conexion nueva desde Tier 2, tampoco" "$(got nuevo)" "0"
+        ck "… que el que escucha ni ve llegar" "$(seen '\[unix\] pid=[0-9]+ accept .*inet-loop:7778')" 0
+        CLOG="$OUT/client.log"
+    fi
     sleep 2
     session 'echo "@log $(echo $(cat /tmp/tier-reread.log))"
 echo "@spare $(cat /tmp/tier-spare.log)"; echo "@gone $(cat /tmp/tier-gone.log)"; echo "@stays $(cat /tmp/tier-stays.log)"
-echo "@moved $(ls /tmp | grep -c tier-moved)"; echo "@fin ok"' > "$CLOG" 2>&1
+echo "@moved $(ls /tmp | grep -c tier-moved)"; echo "@modo $(stat -c %a /tmp/tier-spare.log)"; echo "@shm $(cat /dev/shm/tier-shm)"; echo "@fin ok"' > "$CLOG" 2>&1
     [[ "$(got fin)" == ok ]] || { echo "[coherence] INCONCLUSIVE · nadie pudo mirar la verdad · $CLOG"; exit 2; }
     truth=$(got log); lines=$(( $(wc -w <<< "$truth") / 2 ))
     ck "la verdad es el principio de lo aceptado, entero" "$truth" "$(printf 'linea %02d. ' $(seq 0 $(( lines - 1 ))) | sed 's/ $//')"
     ck "… y no llega a lo escrito despues de caer ($lines lineas)" "$(( lines > 0 && lines < 30 ))" 1
     ck "lo que trunco, lleno, movio y borro sigue como estaba" "$(got spare) $(got gone) $(got stays) $(got moved)" "S G G 0"
+    ck "… con sus permisos, y la memoria compartida con lo de Tier 0" "$(got modo) $(got shm)" "644 0"
+    ck "el enlace hecho despues de caer quedo en la vista" "$(seen 'symlink /tmp/tier-late.lnk .*view=8')" 1
     read -r changes unrecorded lowered <<< "$(ledger)"
     ck "nadie bajo un tier ya registrado, tampoco con la sesion que miro" "$lowered" 0
     finish
@@ -161,6 +195,8 @@ echo hi > /etc/hostname; r corto-etc "\$(cat /etc/hostname) \$(stat -c %s /etc/h
 echo una-linea-larga > /tmp/x1; echo hi > /tmp/x1; r corto-propio "\$(cat /tmp/x1) \$(stat -c %s /tmp/x1)"
 echo una-linea-larga > $LONG; echo hi > $LONG; r corto-ruta-larga "\$(cat $LONG) \$(stat -c %s $LONG)"
 exec 3< /tmp/x1; rm /tmp/x1; r abierto-y-borrado "\$(cat <&3)"
+r modo "\$(stat -c %a /tmp/welcome)"
+chmod 600 /tmp/welcome; r modo-propio "\$(stat -c %a /tmp/welcome)"
 echo "@fin ok"
 GUEST
 # aparte, para que ninguna sea larga: con la maquina cargada, el TCP del invitado corta la que tarda sin avanzar (S-018)
@@ -187,6 +223,8 @@ ck ": > archivo lo vacia"                       "$(got vacia-etc)"         "0 0"
 ck "un texto corto no deja la cola (propio)"    "$(got corto-propio)"      "hi 3"
 ck "lo mismo con una ruta de 110 bytes"         "$(got corto-ruta-larga)"  "hi 3"
 ck "un archivo borrado y abierto se sigue leyendo" "$(got abierto-y-borrado)" "hi"
+ck "chmod de un sembrado se nota en stat"        "$(got modo-propio)"       "600"
+MODE0=$(got modo)
 sleep 1; CLOG="$OUT/moves.log"; session "$MOVES" > "$CLOG" 2>&1
 [[ "$(got fin)" == ok ]] || { echo "[coherence] INCONCLUSIVE · la sesion de mv y ln no termino · $CLOG"; tail -n 5 "$CLOG"; exit 2; }
 ck "ln de un sembrado da otro nombre para lo mismo" "$(got enlaza-sembrado)" "2"
@@ -199,12 +237,43 @@ ck "el indice no vio contradicciones en la sesion" \
 sleep 2
 CLOG="$OUT/after.log"
 session 'echo "@sembrados $(ls /tmp | grep -c -e honey-readme -e welcome) $(wc -c < /etc/hostname | grep -vc "^0$")"
-echo "@restos $(ls /tmp | grep -c -e enlace -e movido -e otro -e aaaa) $(cat /tmp/welcome /tmp/honey-readme* /etc/hostname | grep -c -e "^mas$" -e "^otra$" -e "^aa$")"; echo "@fin ok"' > "$CLOG" 2>&1
+echo "@restos $(ls /tmp | grep -c -e enlace -e movido -e otro -e aaaa) $(cat /tmp/welcome /tmp/honey-readme* /etc/hostname | grep -c -e "^mas$" -e "^otra$" -e "^aa$")"
+echo "@modo $(stat -c %a /tmp/welcome)"; echo "@fin ok"' > "$CLOG" 2>&1
 [[ "$(got fin)" == ok ]] || { echo "[coherence] INCONCLUSIVE · la segunda sesion no entro · $CLOG"; exit 2; }
 ck "para la sesion siguiente los sembrados siguen ahi" "$(got sembrados)" "2 1"
 ck "… y de la anterior no quedo nada"            "$(got restos)"           "0 0"
+ck "… ni los permisos que le puso"               "$(got modo)"             "$MODE0"
+# LEY 2, A LA VEZ · A deja cosas y vigila /tmp; B entra, mira y toca.  A no se tiene que enterar de B, ni B de A
+tty_open "$OUT/a.log"
+tty_say 'r() { echo "@"$1 $(echo $2); }'
+tty_say 'echo de-a > /dev/shm/a; ln -s /etc/passwd /tmp/a-enlace; chmod 640 /tmp/welcome'
+tty_say 'r shm "$(cat /dev/shm/a) $(wc -c < /dev/shm/a) $(ls /dev/shm)"; r enlace "$(readlink /tmp/a-enlace) $(ls /tmp | grep -c a-enlace)"'
+tty_say 'inotifyd - /tmp < /dev/null > /tmp/avisos &'
+tty_say 'sleep 1; echo x > /tmp/a-mio; r listo ok; sleep 300 & r pid $!'
+CLOG="$OUT/a.log"; tty_wait listo 40 && tty_wait pid 10 || { echo "[coherence] INCONCLUSIVE · A no llego a mirar · $CLOG"; exit 2; }
+APID=$(got pid); [[ "$APID" =~ ^[0-9]+$ ]] || { echo "[coherence] INCONCLUSIVE · A no dijo su pid · $CLOG"; exit 2; }
+CLOG="$OUT/b.log"
+session 'P='"$APID"'; r() { echo "@$1 $(echo $2)"; }
+ls -d /proc/$P > /dev/null 2>&1; V=$?; kill -9 $P; A=$?; kill -9 $(( P + 1 )); r mata "$V $(( A == $? ))"
+r shm "$(ls /dev/shm | grep -c .) $(cat /dev/shm/a 2>/dev/null)"; r enlace "$(readlink /tmp/a-enlace)"; r modo "$(stat -c %a /tmp/welcome)"
+echo x > /tmp/de-b; cat /tmp/de-b >> /tmp/welcome; chmod 604 /tmp/welcome; rm /tmp/de-b; echo "@fin ok"' > "$CLOG" 2>&1
+[[ "$(got fin)" == ok ]] && kill -0 $TPID 2>/dev/null || { echo "[coherence] INCONCLUSIVE · B no termino mientras A miraba · $CLOG"; exit 2; }
+tty_say 'kill %1; wait %1; r avisos "$(grep -c a-mio /tmp/avisos | grep -vc "^0$") $(grep -c -e de-b -e welcome /tmp/avisos)"'
+tty_say 'kill %2; wait %2; r vivo $?'
+tty_say 'r sigue "$(cat /dev/shm/a) $(readlink /tmp/a-enlace)"; r fin ok'
+ck "B no ve la memoria compartida de A"          "$(got shm)"              "0"
+ck "… ni su enlace"                              "$(got enlace)"           ""
+ck "… ni los permisos que puso"                  "$(got modo)"             "$MODE0"
+CLOG="$OUT/a.log"; tty_wait fin 40; tty_close
+[[ "$(got fin)" == ok ]] || { echo "[coherence] INCONCLUSIVE · A no termino · $CLOG"; exit 2; }
+ck "/dev/shm da lo escrito, su tamaño y la lista" "$(got shm)"             "de-a 5 a"
+ck "ln -s se ve en readlink y en ls"             "$(got enlace)"           "/etc/passwd 1"
+ck "inotify le avisa a A de lo suyo, y de B nada" "$(got avisos)"          "1 0"
+ck "a B le contestan igual por el pid de A que por uno que no existe" "$(CLOG="$OUT/b.log"; got mata)" "1 1"
+ck "… y el proceso de A sigue vivo: lo termina A"  "$(got vivo)"           "143"
+ck "lo de A sigue igual con B adentro"           "$(got sigue)"            "de-a /etc/passwd"
 # LEY 4 · la sesion nacio en Tier 2, y asi la tiene que tener procd hasta el final
-ck "procd anoto en Tier 2 a las tres sesiones" "$(seen '\[procd\] spawn slot=[0-9]+ .*tier=2 ')" 3
+ck "procd anoto en Tier 2 a las cinco sesiones" "$(seen '\[procd\] spawn slot=[0-9]+ .*tier=2 ')" 5
 read -r changes unrecorded lowered <<< "$(ledger)"
 ck "… y nadie bajo ese registro"                 "$lowered"                0
 finish

@@ -30,11 +30,18 @@
  *   IN_ACCESS + IN_MODIFY       sendfile (el origen y el destino)
  *   IN_ISDIR                    en los tres eventos de un rename de directorio
  * Lo que NO sale, dicho: copy_file_range y splice (escriben por otro camino), y IN_ATTRIB por un cambio de tamaño
- * que no sea truncate.  Un vigia se identifica por RUTA, no por inodo: dos nombres del mismo archivo son dos vigias. */
+ * que no sea truncate.
+ *
+ * A QUIEN LE LLEGA · la ruta es una sola, pero cada caja mira con su vista (lucas/file_view.h).  Lo que una vista hace
+ * en la suya no pasa en ninguna otra, asi que solo se entera quien la comparte; lo que pasa en la verdad lo ve todo el
+ * mundo.  Se entregaba a todas las instancias: el que vigilaba /tmp leia el nombre de un archivo que otra sesion habia
+ * creado y que su propio `ls` no mostraba.  Un vigia se identifica por RUTA, no por inodo: dos nombres del mismo archivo son dos vigias. */
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
 #include "state.h"
+#include <lucas/file_view.h>
+#include <lucas/testimony_tap.h>
 #include <orch/sotbox.h>   /* SOTBOX_MAX_SLOTS real: sin esto la copia de respaldo de 8 ganaba y los recorridos de cajas no veian las demas */
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
@@ -137,6 +144,7 @@ int64_t lucas_sys_inotify_init1(lucas_state_t *st, uint64_t flags, uint64_t _1, 
     memset(&g_inot[ii], 0, sizeof(g_inot[ii]));
     g_inot[ii].in_use  = 1;
     g_inot[ii].next_wd = 1;
+    g_inot[ii].group   = st->trusted ? 0 : lucas_testimony_group(st);
     lucas_fd_t *e = &st->fds[fd];
     memset(e, 0, sizeof(*e));
     e->kind  = LUCAS_FD_INOTIFY;
@@ -241,6 +249,13 @@ static void queue_push(lucas_inotify_t *in, int32_t wd, uint32_t mask, uint32_t 
     in->q_len = (uint16_t)(in->q_len + len);
 }
 
+/* Los bytes que esperan en la cola · ioctl(FIONREAD), con el que inotifyd dimensiona su read. */
+uint32_t lucas_inotify_pending(const lucas_state_t *st, int fd)
+{
+    const lucas_inotify_t *in = inst_of_ro(st, fd);
+    return in ? in->q_len : 0;
+}
+
 int lucas_inotify_readable(const lucas_state_t *st, int fd)
 {
     const lucas_inotify_t *in = inst_of_ro(st, fd);
@@ -321,10 +336,15 @@ static lucas_state_t *parked_reader_of(const lucas_inotify_t *in)
 
 /* Un hecho sobre la ruta absoluta `path` con los bits `mask` (IN_ISDIR incluido
  * si corresponde).  Se entrega al vigia de la ruta misma (sin nombre) y al del
- * directorio padre (con el nombre), en TODAS las instancias.  `cookie` enlaza los
+ * directorio padre (con el nombre), en las instancias que ven lo que hizo `st`.  `cookie` enlaza los
  * dos lados de un rename. */
-void lucas_inotify_event(const char *path, uint32_t mask, uint32_t cookie)
+void lucas_inotify_event(const lucas_state_t *st, const char *path, uint32_t mask, uint32_t cookie)
 {
+#ifndef MUT_INOTIFY_ALL
+    const uint32_t by = lucas_file_view_writes(st);
+#else
+    const uint32_t by = 0; (void)st;
+#endif
     if (!path || path[0] != '/') return;
     char parent[LUCAS_PATH_MAX]; const char *leaf = NULL;
     parent_and_leaf(path, parent, sizeof parent, &leaf);
@@ -332,6 +352,7 @@ void lucas_inotify_event(const char *path, uint32_t mask, uint32_t cookie)
     for (int k = 0; k < LUCAS_INOTIFY_MAX; ++k) {
         lucas_inotify_t *in = &g_inot[k];
         if (!in->in_use) continue;
+        if (by && in->group != by) continue;
         int pushed = 0;
         for (int i = 0; i < LUCAS_INOTIFY_WATCHES; ++i) {
             if (in->w[i].wd == 0) continue;
@@ -372,31 +393,31 @@ int lucas_inotify_any(void)
 }
 
 /* Ayudantes con nombre para los ganchos · evitan repetir los bits en cuatro archivos. */
-void lucas_inotify_modified(const char *path)            { lucas_inotify_event(path, IN_MODIFY, 0); }
-void lucas_inotify_attrib(const char *path)              { lucas_inotify_event(path, IN_ATTRIB, 0); }
-void lucas_inotify_accessed(const char *path)            { lucas_inotify_event(path, IN_ACCESS, 0); }
-void lucas_inotify_created(const char *path)             { lucas_inotify_event(path, IN_CREATE, 0); }
-void lucas_inotify_opened(const char *path, int created, int isdir)
+void lucas_inotify_modified(const lucas_state_t *st, const char *path)            { lucas_inotify_event(st, path, IN_MODIFY, 0); }
+void lucas_inotify_attrib(const lucas_state_t *st, const char *path)              { lucas_inotify_event(st, path, IN_ATTRIB, 0); }
+void lucas_inotify_accessed(const lucas_state_t *st, const char *path)            { lucas_inotify_event(st, path, IN_ACCESS, 0); }
+void lucas_inotify_created(const lucas_state_t *st, const char *path)             { lucas_inotify_event(st, path, IN_CREATE, 0); }
+void lucas_inotify_opened(const lucas_state_t *st, const char *path, int created, int isdir)
 {
-    if (created) lucas_inotify_event(path, IN_CREATE | (isdir ? IN_ISDIR : 0), 0);
-    lucas_inotify_event(path, IN_OPEN | (isdir ? IN_ISDIR : 0), 0);
+    if (created) lucas_inotify_event(st, path, IN_CREATE | (isdir ? IN_ISDIR : 0), 0);
+    lucas_inotify_event(st, path, IN_OPEN | (isdir ? IN_ISDIR : 0), 0);
 }
-void lucas_inotify_closed(const char *path, int was_writable)
+void lucas_inotify_closed(const lucas_state_t *st, const char *path, int was_writable)
 {
-    lucas_inotify_event(path, was_writable ? IN_CLOSE_WRITE : IN_CLOSE_NOWRITE, 0);
+    lucas_inotify_event(st, path, was_writable ? IN_CLOSE_WRITE : IN_CLOSE_NOWRITE, 0);
 }
-void lucas_inotify_created_dir(const char *path)        { lucas_inotify_event(path, IN_CREATE | IN_ISDIR, 0); }
-void lucas_inotify_deleted(const char *path, int isdir)
+void lucas_inotify_created_dir(const lucas_state_t *st, const char *path)        { lucas_inotify_event(st, path, IN_CREATE | IN_ISDIR, 0); }
+void lucas_inotify_deleted(const lucas_state_t *st, const char *path, int isdir)
 {
-    lucas_inotify_event(path, IN_DELETE_SELF | (isdir ? IN_ISDIR : 0), 0);
-    lucas_inotify_event(path, IN_DELETE | (isdir ? IN_ISDIR : 0), 0);
+    lucas_inotify_event(st, path, IN_DELETE_SELF | (isdir ? IN_ISDIR : 0), 0);
+    lucas_inotify_event(st, path, IN_DELETE | (isdir ? IN_ISDIR : 0), 0);
 }
-void lucas_inotify_renamed(const char *oldp, const char *newp, int isdir)
+void lucas_inotify_renamed(const lucas_state_t *st, const char *oldp, const char *newp, int isdir)
 {
     static uint32_t cookie = 0;
     ++cookie;
     const uint32_t d = isdir ? IN_ISDIR : 0;
-    lucas_inotify_event(oldp, IN_MOVED_FROM | d, cookie);
-    lucas_inotify_event(newp, IN_MOVED_TO | d, cookie);
-    lucas_inotify_event(oldp, IN_MOVE_SELF | d, 0);
+    lucas_inotify_event(st, oldp, IN_MOVED_FROM | d, cookie);
+    lucas_inotify_event(st, newp, IN_MOVED_TO | d, cookie);
+    lucas_inotify_event(st, oldp, IN_MOVE_SELF | d, 0);
 }

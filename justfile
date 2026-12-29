@@ -2153,6 +2153,11 @@ test-testimony-unit:
 # host unit · per-session sotfs-upper ownership map + reap (apk-fs Phase 1)
 test-sotfs-session-unit:
     cc -I include src/test/sotfs_session_unit/sotfs_session_unit.c src/lucas/sotfs_session.c -o /tmp/ssu && /tmp/ssu
+    @for m in MUT_MODE_NO_RESERVE MUT_MODE_OUTLIVES_INODE MUT_MODE_OUTLIVES_VIEW; do \
+        cc -w -D$m -I include src/test/sotfs_session_unit/sotfs_session_unit.c src/lucas/sotfs_session.c -o /tmp/ssu_mut || exit 1; \
+        if /tmp/ssu_mut >/dev/null 2>&1; then echo "[sotfs-session] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[sotfs-session] mutante $m detectado"; \
+    done
 
 # host unit · M3 per-session persona context (set/get/clear keyed by cow_session)
 test-persona-session-unit:
@@ -2191,6 +2196,11 @@ test-sotfs-wal-compact-unit:
 # host unit · contained per-session symlink table (Tier-2 `ln -s` in /tmp)
 test-symlink-table-unit:
     cc -I include src/test/symlink_table_unit/symlink_table_unit.c src/lucas/symlink_table.c -o /tmp/slt && /tmp/slt
+    @for m in MUT_SLINK_NO_RESERVE MUT_SLINK_DEL_TRUTH; do \
+        cc -w -D$m -I include src/test/symlink_table_unit/symlink_table_unit.c src/lucas/symlink_table.c -o /tmp/slt_mut || exit 1; \
+        if /tmp/slt_mut >/dev/null 2>&1; then echo "[symlink-table] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[symlink-table] mutante $m detectado"; \
+    done
 
 # host gate · BB-003 readlinkat must not regress to proc-exe-only stub behavior
 test-lucas-readlinkat:
@@ -2836,8 +2846,9 @@ gate-wal-blob-truncate:
 gate-http-date:
     bash tools/http-date-gate.sh
 
-# Ley 1 del ADR 0013 en la imagen real · una sesion SSH escribe, relee, mide, trunca, mueve y borra, y otra mira que quedo (KVM, ~40 s).  `just gate-coherence reread`
-# exige 0 respuestas desmentidas a una caja sin sesion en Tier 1 y Tier 2, y pide antes SOTOS_DEMO_SCENARIO=tier-reread just build.
+# Ley 1 del ADR 0013 en la imagen real · una sesion SSH escribe, relee, mide, trunca, mueve y borra, y otra mira que quedo; despues dos a la vez, y ninguna
+# ve, oye ni mata lo de la otra (ley 2) (KVM, ~30 s).  `just gate-coherence reread`
+# exige 0 respuestas desmentidas a una caja sin sesion en Tier 1 y Tier 2, y que nada de lo que diga despues de caer llegue afuera; pide antes SOTOS_DEMO_SCENARIO=tier-reread just build.
 # `acuse` pide ademas un procd que se niega (`just build-tier-nack`): la caja se detiene y despues contesta lo mismo (decision 4).
 # `atascado` usa la imagen de reread, con el canal de procd lleno (decision 5).
 gate-coherence mode="session":

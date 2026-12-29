@@ -115,6 +115,6 @@ Se quita el `-ENOSYS`. Dos procesos de la misma sesión comparten.
 ## Lo que no entra
 
 - Detección de páginas sucias por bit de hardware, y escritura diferida en segundo plano.
-- `MAP_SHARED` sobre objetos de `/dev/shm` de más de una página (ese backend tiene su propio
-  límite de 4 KiB por objeto, `backends_shm.c`).
+- `MAP_SHARED` sobre objetos de `/dev/shm`: desde el 2026-12-29 son archivos de sotFS y tienen lo que tenga
+  cualquier archivo (antes, una página por objeto).
 - Memoria compartida entre una caja Linux y una caja NT.
