@@ -1780,6 +1780,19 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   que se apaga la máquina. Además, la salida de un `exec` llega toda junta al final: en Linux, `echo uno` se ve enseguida.
 - objetivo: que el cierre de una sesión no dependa de las otras, y que la salida salga cuando se escribe.
 
+### S-027 · Con la salida apagada, el puerto 53 de una sesión sale a la red
+- área: sotos
+- estado: done
+- riesgo: alto
+- evidencia: medido el 2026-12-29 con la red de QEMU cerrada y su captura, desde una sesión SSH y con `opt/sotos/egress=off`, que al
+  arrancar dice «no real wire». Salían las consultas a cualquier IP y al servidor de `resolv.conf`, los datagramas mal formados,
+  TCP/53 a 10.0.2.3, los sockets crudos y lo dirigido a 127.0.0.1. Con `guarded`, además, un SYN a cualquier IP. Por TCP 8080, UDP
+  4444, HTTP y UDP 5555 no salía nada. La regla estaba en cuatro lugares que no coincidían.
+- hecho: una sola pregunta, `lucas_egress_may_leave` (`src/lucas/egress_policy.c`). `off`: nada. `guarded`: el 53 solo a 1.1.1.1 y
+  10.0.2.3. Lo que no sale se sigue contando en `anomaly`. `just gate-egress-wire` falla con la imagen anterior en los dos modos.
+- límites: en `guarded` se puede tunelizar por el resolvedor permitido, y hacia 10.0.0.0/8 `anomaly` no pone tope. TCP a 10.0.2.2, que
+  es el loopback del host, sigue saliendo también en `off`. Los dos resolvedores están fijos en `include/sotnet/dns.h`.
+
 ## Entorno
 
 ### E-001 · Las comprobaciones TLA+ no corren en esta máquina

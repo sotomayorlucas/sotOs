@@ -434,9 +434,9 @@ uint32_t sotnet_get_our_ip(void)
  *
  * Returns the return value of virtio_net_tx (0 = success).
  * -------------------------------------------------------------------------*/
-int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
-                    uint16_t src_port_be, const void *data, size_t data_len,
-                    uint32_t pid)
+static int udp_out(uint32_t dst_ip_be, uint16_t dst_port_be,
+                   uint16_t src_port_be, const void *data, size_t data_len,
+                   uint32_t pid, bool wire)
 {
     sot_msg_t _m = {0};
     uint64_t _len_reply_info = 0;
@@ -558,6 +558,12 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
         return -1;
     }
 
+    if (!wire) {
+        g_sotnet_sto_aborts++;
+        sto_local_abort(tx);
+        return 0;
+    }
+
     /* COMMIT path · anomaly approved · actually transmit. */
     /* Log: print dest IP bytes from network-order uint32 (little-endian on x86). */
     const uint8_t *dip = (const uint8_t *)&dst_ip_be;
@@ -588,6 +594,19 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
         sto_local_abort(tx);
     }
     return rc;
+}
+
+int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
+                    uint16_t src_port_be, const void *data, size_t data_len,
+                    uint32_t pid)
+{
+    return udp_out(dst_ip_be, dst_port_be, src_port_be, data, data_len, pid, true);
+}
+
+int sotnet_hold_udp(uint32_t dst_ip_be, uint16_t dst_port_be, const void *data,
+                    size_t data_len, uint32_t pid)
+{
+    return udp_out(dst_ip_be, dst_port_be, 0, data, data_len, pid, false);
 }
 
 /* -------------------------------------------------------------------------

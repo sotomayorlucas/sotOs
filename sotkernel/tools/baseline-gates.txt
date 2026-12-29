@@ -6,6 +6,7 @@ tools/apk-union-gate.sh
 tools/bootstrap-wire-gate.sh
 tools/dave-gate.sh
 tools/egress-config-gate.sh
+tools/egress-wire-gate.sh
 tools/fidelity-tells-gate.sh
 tools/hassh-gate.sh
 tools/http-date-gate.sh

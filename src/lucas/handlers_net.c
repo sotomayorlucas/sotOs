@@ -30,6 +30,7 @@
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
 #include <lucas/file_view.h>
+#include <lucas/egress_policy.h>
 #include <orch/sotbox.h>
 #include <stdio.h>
 #include <string.h>
@@ -243,53 +244,10 @@ static inline bool lucas_is_egress(const lucas_state_t *st) {
  * is the clean line between "interactive attacker, observe everything" and
  * "automated containment test".  Combined with lucas_is_egress at every
  * real-vs-synth fork below. */
-/* Operator net-egress policy (sotctl policy net on/off).  Default OFF: the
- * high-interaction honeypot keeps the interactive SSH attacker synth-only unless
- * the operator explicitly enables real wire.  `on` or `guarded` flips the
- * attacker path without touching the operator's own Tier-0e egress
- * (lucas_is_egress). */
-int g_lucas_net_egress_policy = 0;
-void lucas_net_policy_set(int on) { g_lucas_net_egress_policy = on ? 1 : 0; }
-int  lucas_net_policy_get(void)   { return g_lucas_net_egress_policy; }
-
-/* ── Gate 0 · egress DESTINATION policy ───────────────────────────────────────
- * Separate from the on/off above.  When GUARDED, a real-wire session may only
- * reach allowlisted destinations (+ DNS, so name resolution still works); every
- * other non-local connect is SINKHOLED — synthetic success + an IOC log of
- * dst:port (the attacker's C2/exfil MAP) — so NO real packet leaves the host to
- * a third party.  Default OPEN preserves the dev download flow; the RED-TEAM
- * ENGAGEMENT MUST enable GUARDED (legal: no real attacks on third parties from
- * the honeypot host).  Toggle/allowlist via lucas_egress_* (sotctl policy egress). */
-#define LUCAS_EGRESS_ALLOW_MAX 16
-struct lucas_egress_allow { uint32_t net_be; uint32_t mask_be; uint16_t port_be; };
-static struct lucas_egress_allow g_egress_allow[LUCAS_EGRESS_ALLOW_MAX];
-static int g_egress_allow_n = 0;
-static int g_egress_guarded = 0;   /* 0 = OPEN (dev) · 1 = GUARDED (engagement) */
-
-void lucas_egress_guarded_set(int on) { g_egress_guarded = on ? 1 : 0; }
-int  lucas_egress_guarded_get(void)   { return g_egress_guarded; }
-void lucas_egress_allow_clear(void)   { g_egress_allow_n = 0; }
-int  lucas_egress_allow_add(uint32_t net_be, uint32_t mask_be, uint16_t port_be) {
-    if (g_egress_allow_n >= LUCAS_EGRESS_ALLOW_MAX) return -1;
-    g_egress_allow[g_egress_allow_n].net_be  = net_be & mask_be;
-    g_egress_allow[g_egress_allow_n].mask_be = mask_be;
-    g_egress_allow[g_egress_allow_n].port_be = port_be;
-    return g_egress_allow_n++;
-}
-/* True if the REAL wire may reach (addr_be,port_be): OPEN → always; GUARDED →
- * DNS (port 53) always, else must match an allowlist entry (port 0 = any port). */
-static bool lucas_egress_dest_allowed(uint32_t addr_be, uint16_t port_be) {
-    if (!g_egress_guarded) return true;
-    if (port_be == net_htons(53)) return true;
-    for (int i = 0; i < g_egress_allow_n; i++)
-        if ((addr_be & g_egress_allow[i].mask_be) == g_egress_allow[i].net_be &&
-            (g_egress_allow[i].port_be == 0 || g_egress_allow[i].port_be == port_be))
-            return true;
-    return false;
-}
-
+/* La politica y la pregunta «¿puede salir?» estan en egress_policy.c.  `sotctl policy net` cambia el
+ * camino del atacante, no el de la caja de egress del operador (lucas_is_egress). */
 static inline bool lucas_honey_real_egress(const lucas_state_t *st) {
-    return st && st->cow_session != 0 && g_lucas_net_egress_policy;
+    return st && st->cow_session != 0 && lucas_net_policy_get();
 }
 
 /* True when this sandbox should take the REAL wire path (Tier-0e egress OR the
@@ -2272,11 +2230,15 @@ int64_t lucas_sys_connect(lucas_state_t *st,
      * Tier-2 yet, promote it now so the synthetic-response fast path
      * below fires (otherwise we'd burn 100 ticks SYN-SENT and return
      * ETIMEDOUT, missing the deception).  Skip 127.0.0.0/8 (loopback)
-     * and 10.0.2.0/24 (QEMU NAT · the synthetic local subnet). */
+     * and the wire's own neighbours (lucas_egress_near). */
+    const int  so_type   = lucas_socket_type(st, fd);
+    const bool dgram     = so_type >= 0 && (so_type & LUCAS_SOCK_TYPEMASK) != LUCAS_SOCK_STREAM;
+    const uint8_t l4     = (so_type & LUCAS_SOCK_TYPEMASK) == 3 /* SOCK_RAW */ ? EGRESS_ICMP
+                         : dgram ? EGRESS_UDP : EGRESS_TCP;
+    const bool non_local = a != 127 && !lucas_egress_near(l4, sa.addr_be, sa.port_be);
     {
-        bool non_local = (a != 127) && !(a == 10 && b == 0 && c == 2);
         if (non_local && lucas_real_wire(st) &&
-            !lucas_egress_dest_allowed(sa.addr_be, sa.port_be)) {
+            !lucas_egress_may_leave(1, l4, sa.addr_be, sa.port_be)) {
             /* GATE 0 · GUARDED · this real-wire session would reach a non-allowlisted
              * third party.  SINKHOLE it: record the destination as a C2/exfil IOC
              * (this IS the C2 map), mark the fd so recv() hands a canned reply +
@@ -2332,7 +2294,6 @@ int64_t lucas_sys_connect(lucas_state_t *st,
      * it already fell into the real-connect branch above and continues to
      * tcp_active_open below. */
     if (st->functor && st->functor->is_isolated && !lucas_real_wire(st)) {
-        bool non_local = (a != 127) && !(a == 10 && b == 0 && c == 2);
         if (non_local) {
             /* cow/policy/guarded are printed on purpose: this line is where a "real wire"
              * session silently degrades to synthetic, and the two things that decide it
@@ -2340,7 +2301,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
             printf("[synth] connect FAST-PATH · pid=%d tier=2 dst=%u.%u.%u.%u:%u · synthetic success "
                    "(cow_session=%u policy=%d guarded=%d)\n",
                    st->synthetic_pid, a, b, c, d, port_host,
-                   (unsigned)st->cow_session, g_lucas_net_egress_policy, g_egress_guarded);
+                   (unsigned)st->cow_session, lucas_net_policy_get(), lucas_egress_guarded_get());
             return 0;
         }
     }
@@ -2354,13 +2315,10 @@ int64_t lucas_sys_connect(lucas_state_t *st,
      * sendto()/recvfrom() carry the real UDP datagram + the DNS forward.  (Tier-2
      * UDP connects already returned via the synth fast-path above; this covers
      * the Tier-0e egress path — only a SOCK_STREAM connect does a real SYN.) */
-    {
-        int st_type = lucas_socket_type(st, fd);
-        if (st_type >= 0 && (st_type & LUCAS_SOCK_TYPEMASK) != LUCAS_SOCK_STREAM) {
-            printf("[connect] pid=%d → %u.%u.%u.%u:%u · UDP connect (peer set, no SYN)\n",
-                   st->synthetic_pid, a, b, c, d, port_host);
-            return 0;
-        }
+    if (dgram) {
+        printf("[connect] pid=%d → %u.%u.%u.%u:%u · UDP connect (peer set, no SYN)\n",
+               st->synthetic_pid, a, b, c, d, port_host);
+        return 0;
     }
 
     /* SOCKET DEMUX · a real OUTBOUND TCP connect rides the mature lwIP egress
@@ -3431,15 +3389,12 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
             {
                 uint8_t ra = (rsa.addr_be) & 0xFF, rb = (rsa.addr_be >> 8) & 0xFF;
                 uint8_t rc = (rsa.addr_be >> 16) & 0xFF, rd = (rsa.addr_be >> 24) & 0xFF;
-                bool raw_non_local = (ra != 127) && !(ra == 10 && rb == 0 && rc == 2);
-                /* MISMA regla que TCP, o la historia no cierra: si esta caja no
-                 * tiene cable real, un raw tampoco sale; si lo tiene y hay
-                 * allowlist, el raw la respeta.  Antes no consultaba NINGUNA de
-                 * las dos, asi que los paquetes crudos escapaban incluso con el
-                 * egress APAGADO — `ping 1.1.1.1` contestaba real mientras apk
-                 * ni siquiera alcanzaba sus repos. */
-                if (raw_non_local && (!lucas_real_wire(st) ||
-                                      !lucas_egress_dest_allowed(rsa.addr_be, 0))) {
+                /* MISMA regla que TCP, o la historia no cierra.  Antes no se
+                 * consultaba ninguna, y `ping 1.1.1.1` contestaba real con el
+                 * egress APAGADO mientras apk ni alcanzaba sus repos.  A la red de
+                 * QEMU solo pasa ICMP: un UDP armado a mano hacia 10.0.2.3 es una
+                 * consulta DNS que sale. */
+                if (!lucas_egress_may_leave(lucas_real_wire(st), proto, rsa.addr_be, 0)) {
                     printf("[egress] pid=%d → SINKHOLE RAW proto=%u %u.%u.%u.%u "
                            "(%s · no real packets)\n",
                            st->synthetic_pid, proto, ra, rb, rc, rd,
@@ -3494,7 +3449,9 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
         }
         uint16_t dst_port_h = (uint16_t)(((dst_port_be & 0xFF) << 8) |
                                          ((dst_port_be >> 8) & 0xFF));
-        if (dst_port_h != 53) {
+        const bool stream = fd < LUCAS_MAX_FDS && st->fds[fd].kind == LUCAS_FD_SOCKET &&
+                            (lucas_socket_type(st, fd) & LUCAS_SOCK_TYPEMASK) == LUCAS_SOCK_STREAM;
+        if (dst_port_h != 53 || stream) {
             /* isolated-write path · sotNet- Phase 2/3 · N-SYNTH.
              * Bytes are diverted to the synth server.  Return
              * synthetic full-byte-count success without wire egress. */
@@ -3598,7 +3555,7 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
      * (via the v0.16.0 dormant rule with pid>=1 gate) auto-promotes the
      * caller to Tier-2.  Subsequent traffic to the answered IP routes to
      * synth.  Non-canary domain / parse failure: fall through to
-     * sotnet_send_udp (anomaly pre-commit may still fire).
+     * lucas_egress_may_leave, which decides whether it reaches the wire.
      *
      * Min DNS query = 12-byte header + 1-byte qname (root) + 4-byte
      * QTYPE+QCLASS = 17 bytes. */
@@ -3688,8 +3645,20 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
                 }
             }
         }
-        /* Non-canary domain or parse failure: fall through to
-         * sotnet_send_udp (anomaly pre-commit may still fire). */
+        /* Non-canary domain or parse failure: fall through. */
+    }
+
+    /* Lo que no puede salir se traga: a la caja se le contesta «enviado» y no llega nada, que es lo que
+     * ve quien pregunta detras de un filtro. */
+    if (!lucas_egress_may_leave(lucas_real_wire(st), EGRESS_UDP, sa.addr_be, sa.port_be)) {
+        printf("[egress] pid=%d → SINKHOLE UDP %u.%u.%u.%u:%u len=%lu (%s · no real packets)\n",
+               st->synthetic_pid, sa.addr_be & 0xFF, (sa.addr_be >> 8) & 0xFF, (sa.addr_be >> 16) & 0xFF,
+               (sa.addr_be >> 24) & 0xFF, (unsigned)net_htons(sa.port_be), (unsigned long)len,
+               !lucas_real_wire(st) ? "no real wire" : "guarded · not allowlisted");
+        trace_emit_net(st->slot_index, (uint32_t)st->synthetic_pid, 0,
+                       SG_EV_NET_CONNECT, sa.addr_be, sa.port_be, (uint64_t)len);
+        sotnet_hold_udp(sa.addr_be, sa.port_be, udp_payload, (size_t)len, (uint32_t)st->synthetic_pid);
+        return (int64_t)len;
     }
 
     sotnet_send_udp(sa.addr_be, sa.port_be,

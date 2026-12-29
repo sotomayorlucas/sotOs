@@ -332,7 +332,7 @@ las 9–16 siguen volviendo `DENIED` por este canal, y lo que el plano de gesti�
 | Operación del catálogo | Cómo quedó | Rol | Cuidado |
 |---|---|---|---|
 | persona (listar / cambiar) `PERSONA` (15) | `persona` en `CFG_PREPARE`: fija el pin Y los hechos con la **misma** función que `sotctl persona set` (`sot_persona_apply`, una sola definición). Leer = `CFG_GET` | operator | cambia los **hechos globales** al instante (`/etc/hosts`, el reloj…): con sesiones de atacante vivas pide confirmación |
-| política de egress `POLICY_NET` (10) | `egress` ∈ {`off`, `guarded`}; **`open` no se puede fijar desde acá** (se decide al desplegar) | **admin** | `guarded` deja salir **DNS real** (puerto 53 a cualquier IP): confirmación |
+| política de egress `POLICY_NET` (10) | `egress` ∈ {`off`, `guarded`}; **`open` no se puede fijar desde acá** (se decide al desplegar) | **admin** | `guarded` deja salir **DNS real** (puerto 53, solo a los resolvedores de sotOs): confirmación |
 | subir / bajar el nivel de un sotbox `PROMOTE` (11) / `QUARANTINE` (12) | `tier` (por pid) ∈ {0, 1, 2}; **sí puede bajar** (es una decisión del operador y se registra y revierte); nunca 3 (egreso real de esa caja) ni sobre shells del operador | operator | bajar la contención pide confirmación |
 | reap de un overlay de sesión `REAP` (9) | **no expuesta**: destruye evidencia y no se puede revertir | — | |
 | exportar el replay del WAL `REPLAY` (13), inventario de canarios `CANARY` (14) | **no expuestas**: solo leen, pero sotabi las rinde como texto con bytes del atacante (R2); necesitan lectores estructurados | — | |
