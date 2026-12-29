@@ -744,13 +744,9 @@ int main(void)
         sot_cap_t anomaly_callback_slot = sotos_give(&anomaly_proc, orch_ep, BADGE_ANOMALY_ORCH_CALLBACK);
 
         /* (b') procd PR 10 · mint procd's listen EP into anomaly's CSpace
-         * badged with BADGE_PRINCIPAL_ANOMALY (0xA009).  Anomaly
-         * sot_Calls this for OP_SET_TIER + OP_REBIND_FUNCTOR; procd's
-         * dispatcher reads the badge off sot_Recv and only honours the
-         * mutation when badge == 0xA009.  Non-fatal if procd never came
-         * up · anomaly falls back to the legacy ORCH_OP_PROMOTE_TIER
-         * path so the dual-write demo invariant still drives the
-         * writes_silenced/is_isolated flag flip. */
+         * badged with BADGE_PRINCIPAL_ANOMALY (0xA009), for
+         * OP_REBIND_FUNCTOR.  With this badge procd refuses OP_SET_TIER:
+         * the tier is recorded by orch, before it changes it. */
         sot_cap_t anomaly_procd_ep_slot = 0;
         if (procd_configured) {
             anomaly_procd_ep_slot = sotos_give(&anomaly_proc, procd_listen_ep_obj, BADGE_PRINCIPAL_ANOMALY);
@@ -759,7 +755,7 @@ int main(void)
                        (unsigned)BADGE_PRINCIPAL_ANOMALY,
                        (unsigned long)anomaly_procd_ep_slot);
             } else {
-                printf("[root] procd EP mint into anomaly failed · OP_SET_TIER disabled (legacy path remains)\n");
+                printf("[root] procd EP mint into anomaly failed · OP_REBIND_FUNCTOR disabled\n");
             }
         }
 

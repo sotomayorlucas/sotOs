@@ -1684,11 +1684,11 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-016 · Un cambio de tier se registra después de hacerse
 - área: sotos
-- estado: needs-human
+- estado: done
 - riesgo: medio
-- evidencia: leído. `lucas_set_tier` cambia el funtor, emite el evento y al final avisa a `procd`, y sigue
-  aunque el aviso falle.
-- falta: la decisión 4 del ADR 0013.
+- resuelto el 2026-12-28: Lucas firmó la decisión 4 del ADR 0013. `procd` registra primero, y sin su acuse la
+  caja queda detenida (`src/lucas/tier_hold.c`). Lo prueban `just test-tier-hold-unit` y
+  `just gate-coherence acuse`, con mutantes. De paso, dos escrituras que bajaban el registro ya no están.
 
 ### S-017 · `chmod` de una sesión sobre un archivo de la base lo ven las demás
 - área: sotos
@@ -1707,6 +1707,24 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   (no progress) · RST + free` antes de entregar la salida, 4 de 6 corridas con el ADR 0013 y 1 de 3 en
   `f26e61e9`. El cliente ve «closed by remote host». Sin carga, 0 de 6.
 - objetivo: no contar como abandono el tiempo en que la caja sigue corriendo y no hay nada por enviar.
+
+### S-019 · El registro de `procd` no sobrevive a 1 024 eventos ni a un apagado
+- área: sotos
+- estado: needs-human
+- riesgo: medio
+- evidencia: leído. El anillo tiene `PROCD_EVENT_RING_N` = 1 024 entradas para todos los eventos, y
+  `procd` no escribe en disco (`g_wal_attached` queda en 0 a propósito): el WAL lo escribe orch, que es quien
+  cambia los tiers.
+- falta: la decisión 5 del ADR 0013 (qué se saca de la máquina y cuándo).
+
+### S-020 · Nadie puede terminar a mano una caja detenida
+- área: sotos
+- estado: proposed
+- riesgo: bajo
+- evidencia: medido el 2026-12-28 con `just build-tier-nack 100000000`: la caja queda detenida y el resto sigue.
+  `cmd_kill` de sotShell imprime «not yet implemented» y devuelve éxito.
+- objetivo: que `kill <pid>` marque la caja con `marked_for_teardown`, que ya cosecha cajas suspendidas, y que
+  la lista de sotShell muestre cuáles están detenidas y esperando qué tier.
 
 ## Entorno
 

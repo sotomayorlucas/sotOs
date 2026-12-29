@@ -367,14 +367,9 @@ int main(int argc, char *argv[]) {
                 rep = procd_handle_getpgid(&req, target_pid);
                 break;
             }
-            /* PR 10 · OP_SET_TIER · badge-gated authoritative tier mutation.
-             * MR(2) = new tier (0..3).  Caller badge (read from sot_Recv
-             * above) is BADGE_ANOMALY_OP_SET_TIER (0xA009) when the
-             * anomaly's badged procd EP is used; the handler rejects
-             * everything else with -EPERM.  Publishes EV_TIER_CHANGED +
-             * EV_FUNCTOR_REBOUND on success · wake subscribers so the
-             * cross-vspace SHM readers (PR 14+) observe the new tier
-             * promptly. */
+            /* OP_SET_TIER · MR(2) = new tier (0..3).  Only orch's badge is accepted (principal_may_set_tier);
+             * orch changes the box after it reads the acknowledgement.  Publishes EV_TIER_CHANGED +
+             * EV_FUNCTOR_REBOUND · wake subscribers so the cross-vspace SHM readers observe it promptly. */
             case PROCD_OP_SET_TIER: {
                 uint32_t new_tier = (uint32_t)sot_msg_get(&in, 2);
                 rep = procd_handle_set_tier(badge, &req, new_tier);
@@ -383,7 +378,7 @@ int main(int argc, char *argv[]) {
                 }
                 break;
             }
-            /* PR 10 · OP_REBIND_FUNCTOR · same badge contract as SET_TIER but
+            /* PR 10 · OP_REBIND_FUNCTOR · badge-gated like SET_TIER but
              * mutates functor_fs/functor_net/functor_proc directly without
              * touching the tier number.  Publishes EV_FUNCTOR_REBOUND only. */
             case PROCD_OP_REBIND_FUNCTOR: {

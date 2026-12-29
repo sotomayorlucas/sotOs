@@ -8,8 +8,14 @@
 #                               no, y los dos releen lo que se acepto.  Exige 0 desmentidas
 #                               contadas por el programa, 0 vistas por el indice desde
 #                               afuera, y que la verdad conserve solo lo escrito en Tier 0.
-#                               Pide la imagen del escenario:
+#                               Y que procd haya registrado cada cambio de tier ANTES de
+#                               que pasara (ley 4).  Pide la imagen del escenario:
 #                                   SOTOS_DEMO_SCENARIO=tier-reread just build
+#   coherence-gate.sh acuse     lo mismo, con un procd que se niega 20 veces antes de
+#                               registrar cada subida: la caja se tiene que detener, no se le
+#                               puede servir nada mientras tanto, y al soltarla tiene que
+#                               contestar lo mismo que sin demora.  Pide:
+#                                   just build-tier-nack 20
 #
 # Arranca con snapshot: no escribe en sotfs.img.
 # Salida: 0 PASS · 1 FAIL · 2 INCONCLUSIVE (el invitado no llego a la prueba) · 3 BLOCKED
@@ -18,7 +24,7 @@ cd "$(git rev-parse --show-toplevel)" || exit 2
 MODE="${1:-session}"; PORT="${COHERENCE_PORT:-18022}"
 OUT=$(mktemp -d /tmp/sotos-coherence-XXXXXX) || exit 2
 SLOG="$OUT/serial.log"; CLOG="$OUT/client.log"
-[[ "$MODE" == session || "$MODE" == reread ]] || { echo "uso: coherence-gate.sh [reread]"; exit 2; }
+[[ "$MODE" == session || "$MODE" == reread || "$MODE" == acuse ]] || { echo "uso: coherence-gate.sh [reread|acuse]"; exit 2; }
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then echo "[coherence] BLOCKED: hay un QEMU vivo"; exit 3; fi
 IMG=build/images
 for f in kernel-x86_64-pc99 sotOs-root-image-x86_64-pc99 sotfs.img; do
@@ -44,13 +50,35 @@ session() { timeout 70 env SSH_ASKPASS="$OUT/ask" SSH_ASKPASS_REQUIRE=force ssh 
 got() { LC_ALL=C sed -n "s/\r//g; s/^@$1 //p" "$CLOG" | head -n 1; }
 seen() { LC_ALL=C grep -acE "$1" "$SLOG"; }
 
-if [[ "$MODE" == reread ]]; then
-    wait_for '\[tier-reread\] aceptados=.*desmentidos=[0-9]+' 90 && wait_for '\[testimony\] objetos=' 20 &&
+# Ley 4 · «cambios sin registro previo» y «registros que bajan», leidos del serial.  procd escribe su linea antes de acusar,
+# y orch la suya despues de recibir el acuse, asi que el orden de las lineas es el de los hechos.
+ledger() { LC_ALL=C awk '
+    match($0, /\[procd\] EV_TIER_CHANGED slot=[0-9]+ old=[0-9]+ new=[0-9]+/) {
+        split(substr($0, RSTART, RLENGTH), w, /[ =]/); last[w[4]] = w[8]; if (w[8] < w[6]) down++ }
+    /\[functor\] pid=[0-9]+ transition/ {
+        n++; to = $0; sub(/.*\(\^-?[0-9]+→/, "", to); sub(/\).*/, "", to); slot = $0; sub(/.*ranura=/, "", slot); slot += 0
+        if (!(slot in last) || last[slot] != to) bad++; delete last[slot] }
+    END { printf "%d %d %d", n, bad, down }' "$SLOG"; }
+
+if [[ "$MODE" == reread || "$MODE" == acuse ]]; then
+    wait_for '\[tier-reread\] a mitad: .*connect=' 120 && wait_for '\[testimony\] objetos=' 20 &&
         wait_for 'N2 inbound LISTEN' 60 ||
         { echo "[coherence] INCONCLUSIVE · la sonda no termino (¿imagen del escenario tier-reread?) · $SLOG"; exit 2; }
     # Sin las dos caidas el cero no dice nada.
     [[ $(seen '\[silenced\].*en la vista del grupo') -gt 0 && $(seen 'transition F_1 → F_2') -gt 0 ]] ||
         { echo "[coherence] INCONCLUSIVE · la caja no escribio en Tier 1 y en Tier 2 · $SLOG"; exit 2; }
+    read -r changes unrecorded lowered <<< "$(ledger)"
+    [[ $changes -ge 4 ]] || { echo "[coherence] INCONCLUSIVE · hubo $changes cambios de tier y tenia que haber 4 · $SLOG"; exit 2; }
+    ck "procd registro antes cada uno de los $changes cambios de tier" "$unrecorded" 0
+    ck "caer a mitad de una syscall no cambia su respuesta" \
+       "$(LC_ALL=C grep -aoE 'a mitad: .*connect=-?[0-9]+' "$SLOG" | head -n 1)" "a mitad: credencial=1 descriptores de mas=0 connect=0"
+    if [[ "$MODE" == acuse ]]; then
+        held=$(seen '\[tier\] pid=[0-9]+ DETENIDA')
+        [[ $(seen 'TEST · sin acuse') -gt 0 ]] || { echo "[coherence] INCONCLUSIVE · este procd acusa siempre · just build-tier-nack 20"; exit 2; }
+        ck "sin acuse, las cuatro caidas detuvieron a la caja" "$(( held >= 4 ))" 1
+        ck "… y se la solto las $held veces, sin servirle nada mientras tanto" \
+           "$(seen '\[tier\] pid=[0-9]+ SUELTA .*faltas servidas detenida=0')" "$held"
+    fi
     said=$(LC_ALL=C grep -aE '\[tier-reread\] aceptados=' "$SLOG" | head -n 1)
     val() { grep -oE "$1=-?[0-9]+" <<< "$said" | cut -d= -f2; }
     echo "[coherence] $said"
@@ -68,6 +96,8 @@ echo "@moved $(ls /tmp | grep -c tier-moved)"; echo "@fin ok"' > "$CLOG" 2>&1
     ck "la verdad es el principio de lo aceptado, entero" "$truth" "$(printf 'linea %02d. ' $(seq 0 $(( lines - 1 ))) | sed 's/ $//')"
     ck "… y no llega a lo escrito despues de caer ($lines lineas)" "$(( lines > 0 && lines < 30 ))" 1
     ck "lo que trunco, lleno, movio y borro sigue como estaba" "$(got spare) $(got gone) $(got stays) $(got moved)" "S G G 0"
+    read -r changes unrecorded lowered <<< "$(ledger)"
+    ck "nadie bajo un tier ya registrado, tampoco con la sesion que miro" "$lowered" 0
     finish
 fi
 
@@ -131,4 +161,8 @@ echo "@restos $(ls /tmp | grep -c -e enlace -e movido -e otro -e aaaa) $(cat /tm
 [[ "$(got fin)" == ok ]] || { echo "[coherence] INCONCLUSIVE · la segunda sesion no entro · $CLOG"; exit 2; }
 ck "para la sesion siguiente los sembrados siguen ahi" "$(got sembrados)" "2 1"
 ck "… y de la anterior no quedo nada"            "$(got restos)"           "0 0"
+# LEY 4 · la sesion nacio en Tier 2, y asi la tiene que tener procd hasta el final
+ck "procd anoto en Tier 2 a las tres sesiones" "$(seen '\[procd\] spawn slot=[0-9]+ .*tier=2 ')" 3
+read -r changes unrecorded lowered <<< "$(ledger)"
+ck "… y nadie bajo ese registro"                 "$lowered"                0
 finish

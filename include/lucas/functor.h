@@ -47,10 +47,11 @@ extern const lucas_functor_t LUCAS_F_1;
 extern const lucas_functor_t LUCAS_F_2;
 extern const lucas_functor_t LUCAS_F_0E;
 
-/* Compat helper · sets BOTH st->tier (int legacy field, still read by
- * call sites) AND st->functor (Phase 2 read sites use this).  Use this
- * everywhere instead of direct `st->tier = N`. */
-void lucas_set_tier(struct lucas_state *st, int tier);
+/* The only way to change a live box's tier.  procd records the change first; without its
+ * acknowledgement the tier stays, and a box that was about to be contained more is held until
+ * procd answers (lucas/tier_hold.h · ADR 0013, decision 4).
+ * 0 = the box is at `tier`, or is trusted and stays pinned.  -1 = not recorded, not changed. */
+int lucas_set_tier(struct lucas_state *st, int tier);
 
 /* Lookup the canonical functor for a tier number. */
 const lucas_functor_t *lucas_functor_for_tier(int tier);

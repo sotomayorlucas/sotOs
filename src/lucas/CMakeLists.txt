@@ -374,6 +374,7 @@ add_library(sotOs-lucas STATIC
     testimony.c
     testimony_tap.c
     file_view.c
+    tier_hold.c
     sotfs_session.c
     persona_session.c
     persona_kernel.c

@@ -1130,7 +1130,7 @@ test:
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
              test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit test-tty-ldisc-unit \
              test-tty-session-unit test-tty-fg-unit test-clock-unit \
-             test-cow-overlay-unit test-testimony-unit test-sotfs-session-unit test-persona-session-unit \
+             test-cow-overlay-unit test-testimony-unit test-tier-hold-unit test-sotfs-session-unit test-persona-session-unit \
              test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit test-vm-prot-unit test-vmm-introspect test-vmm-winsym test-vmm-net \
              test-union-unit test-execve-resolve-unit test-apk-ioc-unit \
              test-sysroot-lnk-unit test-sotfs-session-route-unit \
@@ -2119,6 +2119,15 @@ test-cow-overlay-unit:
         if /tmp/cou_mut >/dev/null 2>&1; then echo "[cow-overlay] FAIL · el mutante MUT_COW_NO_RESERVE no fue detectado"; exit 1; fi; \
         echo "[cow-overlay] mutante MUT_COW_NO_RESERVE detectado"
 
+# Decision 4 del ADR 0013 · procd registra y despues cambia el tier; sin acuse la caja se detiene.  Historias al azar y dos mutantes.
+test-tier-hold-unit:
+    cc -std=gnu11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I include -I sotkernel/include -I sotkernel/libsot -I src src/test/tier_hold_unit/tier_hold_unit.c src/lucas/functor.c src/lucas/tier_hold.c -o /tmp/tier_hold_unit && /tmp/tier_hold_unit
+    @for m in MUT_TIER_FIRST MUT_TIER_NO_HOLD; do \
+        cc -std=gnu11 -O1 -w -D$m -I include -I sotkernel/include -I sotkernel/libsot -I src src/test/tier_hold_unit/tier_hold_unit.c src/lucas/functor.c src/lucas/tier_hold.c -o /tmp/tier_hold_mut || exit 1; \
+        if /tmp/tier_hold_mut >/dev/null 2>&1; then echo "[tier-hold] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[tier-hold] mutante $m detectado"; \
+    done
+
 # El indice de testimonio (ADR 0013) contra un oraculo que guarda todos los archivos posibles: ningun señuelo que el indice deje pasar
 # se queda sin una maquina honesta que lo explique, y ninguna maquina honesta queda acusada.  La segunda linea lo prueba con SHA-256 real.
 test-testimony-unit:
@@ -2818,6 +2827,7 @@ gate-http-date:
 
 # Ley 1 del ADR 0013 en la imagen real · una sesion SSH escribe, relee, mide, trunca, mueve y borra, y otra mira que quedo (KVM, ~40 s).  `just gate-coherence reread`
 # exige 0 respuestas desmentidas a una caja sin sesion en Tier 1 y Tier 2, y pide antes SOTOS_DEMO_SCENARIO=tier-reread just build.
+# `acuse` pide ademas un procd que se niega (`just build-tier-nack`): la caja se detiene y despues contesta lo mismo (decision 4).
 gate-coherence mode="session":
     bash tools/coherence-gate.sh {{mode}}
 
@@ -2876,6 +2886,12 @@ build-deterministic SEED:
     cd {{BUILD_DIR}} && cmake -DSotOsDeterminismSeed={{SEED}} .. >/dev/null
     @just build
     @echo "built with a FIXED SEED ({{SEED}}) · not deployable · 'just build-nondeterministic' to restore"
+
+# Rebuild with a procd that refuses every promotion N times before it records it, in the scenario `just gate-coherence acuse` needs:
+# promoted boxes are HELD on purpose.  NEVER deploy it.  N=0 restores.
+build-tier-nack N="20":
+    cd {{BUILD_DIR}} && cmake -DSotOsProcdTierNack={{ if N == "0" { "" } else { N } }} .. >/dev/null
+    @SOTOS_DEMO_SCENARIO={{ if N == "0" { "default" } else { "tier-reread" } }} just build
 
 # Compile a fault matrix into the image · see tools/faults.example.txt for the
 # format and scripts/gen-fault-matrix.sh for what each field means.  A build

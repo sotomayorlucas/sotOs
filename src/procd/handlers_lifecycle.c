@@ -965,9 +965,8 @@ procd_reply_t procd_handle_thread_exit(const procd_request_t *req) {
  * principals (see below). Any other badge, or an unbadged caller, is
  * rejected with -EPERM and a
  * PROCD_EV_BADGE_REJECT audit event so the operator sees the denied
- * attempt.  This is the authoritative tier-write path; the legacy
- * ORCH_OP_PROMOTE_TIER lucas-flag flip stays in place for PR 10 as the
- * demo-driving channel (see plan · scope reduction · dual-write).
+ * attempt.  orch asks here BEFORE it changes a box's tier and does not change
+ * it without the acknowledgement (ADR 0013, decision 4).
  *
  * On success we publish two events back-to-back:
  *   EV_TIER_CHANGED · slot + (old<<16 | new) tier transition.
@@ -999,10 +998,18 @@ procd_reply_t procd_handle_thread_exit(const procd_request_t *req) {
 #define BADGE_PRINCIPAL_ANOMALY 0xA009u
 #define BADGE_PRINCIPAL_ORCH    0xA00Au
 
-/* Who may mutate tier / rebind functors. Both are trusted system components;
- * the value of naming them is that a THIRD caller cannot appear by acquiring a
- * badge, and that the log says which one acted. */
+/* The tier on record has ONE writer: orch, which is who changes it, and which
+ * asks here first.  anomaly was on this list too and wrote what it had decided;
+ * when orch did not follow (a session born in Tier 2 whose score had only
+ * reached Tier 1) the record said less than the truth. */
 static int principal_may_set_tier(sot_word_t badge)
+{
+    return badge == BADGE_PRINCIPAL_ORCH;
+}
+
+/* Who may rebind functors.  The value of naming them is that a THIRD caller
+ * cannot appear by acquiring a badge, and that the log says which one acted. */
+static int principal_may_rebind(sot_word_t badge)
 {
     return badge == BADGE_PRINCIPAL_ANOMALY || badge == BADGE_PRINCIPAL_ORCH;
 }
@@ -1040,6 +1047,24 @@ procd_reply_t procd_handle_set_tier(sot_word_t badge, const procd_request_t *req
         return (procd_reply_t){ .result = -22 /* -EINVAL */ };
     }
 
+#ifdef SOTOS_PROCD_TIER_NACK
+    /* TEST ONLY · -DSotOsProcdTierNack=N: every promotion is refused N times before it is recorded, whoever
+     * asks, so a gate can watch what the box does in between (coherence-gate.sh acuse). */
+    {
+        static struct { uint32_t pid; uint32_t said_no[PROC_TIER_3 + 1]; } nack[PROCD_MAX_PROCS];
+        if (nack[p->slot].pid != p->synthetic_pid) {
+            memset(&nack[p->slot], 0, sizeof(nack[0]));
+            nack[p->slot].pid = p->synthetic_pid;
+        }
+        if (new_tier_arg > (uint32_t)p->tier && nack[p->slot].said_no[new_tier_arg] < SOTOS_PROCD_TIER_NACK) {
+            if (nack[p->slot].said_no[new_tier_arg]++ == 0)
+                printf("[procd] TEST · sin acuse %u veces · slot=%u tier=%u\n",
+                       (unsigned)SOTOS_PROCD_TIER_NACK, p->slot, new_tier_arg);
+            return (procd_reply_t){ .result = -11 /* -EAGAIN */ };
+        }
+    }
+#endif
+
     proc_tier_t old = p->tier;
     procd_seqlock_begin(p);
     p->tier         = (proc_tier_t)new_tier_arg;
@@ -1065,7 +1090,8 @@ procd_reply_t procd_handle_set_tier(sot_word_t badge, const procd_request_t *req
     printf("[procd] EV_FUNCTOR_REBOUND slot=%u fs=%u net=%u proc=%u\n",
            p->slot, p->functor_fs, p->functor_net, p->functor_proc);
 
-    return (procd_reply_t){ .result = 0, .out_slot = p->slot };
+    /* the caller changes nothing until it has read this back (orch_procd_set_tier) */
+    return (procd_reply_t){ .result = 0, .out_slot = p->slot, .out_extra = PROCD_TIER_ACK(new_tier_arg) };
 }
 
 /* ABI v2 · OP_SET_SESSION · post-spawn cow_session + comm update.
@@ -1167,8 +1193,8 @@ procd_reply_t procd_handle_set_robust(const procd_request_t *req) {
 
 /* PR 10 · OP_REBIND_FUNCTOR · badge-gated functor override (no tier change).
  *
- * Same badge contract as OP_SET_TIER · anomaly is the only legitimate
- * caller.  Useful for partial overrides where anomaly wants to keep the
+ * Badge-gated like OP_SET_TIER, with its own list (principal_may_rebind).
+ * Useful for partial overrides where anomaly wants to keep the
  * tier number but swap one or more functor identities (e.g. force
  * FFS_WRITE_SILENCED on a Tier-0 sotbox without escalating the tier number).
  *
@@ -1182,7 +1208,7 @@ procd_reply_t procd_handle_rebind_functor(sot_word_t badge,
                                             uint32_t new_fs,
                                             uint32_t new_net,
                                             uint32_t new_proc) {
-    if (!principal_may_set_tier(badge)) {
+    if (!principal_may_rebind(badge)) {
         procd_event_ring_t *ring = procd_shm_ring();
         if (ring) {
             procd_event_publish(ring, PROCD_EV_BADGE_REJECT,

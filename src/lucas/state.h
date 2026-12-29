@@ -1171,6 +1171,17 @@ typedef struct lucas_state {
      * corre).  *_unreported: un wait4(WUNTRACED/WCONTINUED) todavia no informo la
      * parada / la continuacion.  waiting_options: las opciones del wait4 parkeado. */
     uint8_t     stopped_sig;
+    /* Decision 4 del ADR 0013 (lucas/tier_hold.h).  tier_held: detenida hasta que procd registre su paso a
+     * tier_wanted; tier_frozen: sus hilos ya estan suspendidos por eso.  tier_unrecorded: nacio en Tier 1 o 2 y
+     * todavia no se comprobo que procd lo sepa.  tier_slot: su ranura en procd SOLO para el registro, si no tiene
+     * procd_slot.  tier_leaked: faltas que llegaron estando detenida (tiene que ser 0). */
+    bool        tier_held;
+    bool        tier_frozen;
+    bool        tier_unrecorded;
+    int         tier_wanted;
+    uint32_t    tier_slot;
+    uint32_t    tier_tries;
+    uint32_t    tier_leaked;
     uint8_t     stop_unreported;
     uint8_t     cont_unreported;
     int32_t     waiting_options;

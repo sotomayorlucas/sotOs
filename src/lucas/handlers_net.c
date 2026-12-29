@@ -2227,10 +2227,11 @@ int64_t lucas_sys_connect(lucas_state_t *st,
             trace_emit_net(st->slot_index, (uint32_t)st->synthetic_pid, 0,
                            SG_EV_NET_CONNECT, sa.addr_be, sa.port_be, 0);
         } else if (non_local && st->functor && !st->functor->is_isolated) {
-            extern void lucas_set_tier(struct lucas_state *st, int tier);
+            extern int lucas_set_tier(struct lucas_state *st, int tier);
             printf("[connect] pid=%d → non-local %u.%u.%u.%u · auto-promote Tier→2 (synth redirect)\n",
                    st->synthetic_pid, a, b, c, d);
             lucas_set_tier(st, 2);
+            if (st->tier_held) return LUCAS_TIER_RESTART;   /* seguir seria conectar de verdad */
         }
     }
 

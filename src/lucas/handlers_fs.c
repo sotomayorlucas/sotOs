@@ -2868,6 +2868,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
                                          ANOMALY_EV_CRED_ACCESS, path);
             int target = anomaly_forward_sync(st, ANOMALY_EV_CRED_ACCESS, 0);
             if (target > 0) anomaly_apply_reply_tier(st, target);
+            if (st->tier_held) return LUCAS_TIER_RESTART;   /* que se abre depende del tier */
         }
     }
 

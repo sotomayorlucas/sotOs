@@ -1,6 +1,6 @@
 # 0013 · Todo es testimonio: qué puede responder sotOs después de haber mentido
 
-**Status:** propuesto (2026-12-28). Firmada la decisión 2, y hecha; las otras cinco están sin firmar. Lo que
+**Status:** propuesto (2026-12-28). Firmadas la 2 y la 4, y hechas; las otras cuatro están sin firmar. Lo que
 hay en el árbol está en «Qué queda hecho».
 **Date:** 2026-12-28
 **Deciders:** propietario de sotOs.
@@ -104,6 +104,16 @@ nombre nuevo. Es la ley 2, y no estaba en ninguna de las dos notas.
   borrar en Tier 1 llegaban a la verdad. Ahora van a la vista.
 - Ley 2, también para la sesión SSH: mover o enlazar un archivo de la base lo copia en su vista, como hace
   overlayfs, en vez de tocar el grafo compartido.
+- **La decisión 4** (`src/lucas/tier_hold.c`, `src/orch/tier_record.c`): `lucas_set_tier` le pide el registro a
+  `procd` y cambia el tier solo con su acuse, que nombra la caja y el tier. Sin acuse, la caja que iba a quedar
+  más contenida se detiene: ningún hilo suyo corre, ninguna syscall suya se contesta, y orch vuelve a pedir el
+  registro cada 50 ms. La syscall que la hizo caer entrega su resultado al soltarla, o corre de nuevo si lo que
+  hace depende del tier (abrir una credencial, conectar).
+- Una caja que **nace** en Tier 1 o 2 no recibe su primera respuesta hasta que `procd` la tiene anotada. Las que
+  no se anunciaban (las demos, y `python`, `apt` y `apk` de una sesión) usan una ranura aparte, que no les cambia
+  `getpgrp` ni `setsid` y no aparece en el `ps` de la sesión.
+- El registro tiene **un solo escritor**, orch, que es quien hace el cambio. `procd` rechaza `OP_SET_TIER` de
+  cualquier otro.
 - Un número de inodo reusado ya no hereda el dueño, el borrado ni el overlay del archivo anterior.
 
 ## Dónde el código se aparta de las notas
@@ -114,8 +124,11 @@ nombre nuevo. Es la ley 2, y no estaba en ninguna de las dos notas.
 2. **`sotHyper` no puede atestiguar por sotOs.** sotHyper corre invitados; las cajas de sotOs son procesos
    sobre sotKernel y nada en `src/` pide una VM. La separación que la revisión busca ya existe en otro
    lado: `procd` es un proceso aparte, y el cambio de tier le llega por un endpoint con su insignia.
-3. **La ley 4 hoy se cumple al revés.** `lucas_set_tier` cambia el funtor, después emite el evento y al
-   final avisa a `procd`, y si el aviso falla sigue igual.
+3. **La ley 4 se cumplía al revés, y el registro mentía.** `lucas_set_tier` cambiaba el funtor, después emitía el
+   evento y al final avisaba a `procd`, y si el aviso fallaba seguía igual. Además, dos escrituras ponían en
+   `procd` menos de lo que pasaba: el monitor de anomalías anotaba su propia decisión, y a una sesión nacida en
+   Tier 2 le escribía un 1; y una marca del arranque anotaba en Tier 0 a la primera caja anunciada, que en una
+   imagen normal es la primera sesión SSH. Las tres cosas están corregidas (decisión 4).
 
 ## Decisiones
 
@@ -124,13 +137,17 @@ nombre nuevo. Es la ley 2, y no estaba en ninguna de las dos notas.
 | 1 | Las cuatro leyes, con la precisión de la ley 1, son invariantes de sotOs | sí · no | sí | |
 | 2 | Escritura de una caja **sin sesión** en Tier 1 y 2 | seguir como hoy · overlay por grupo · denegar con `ENOSPC` | overlay por grupo mientras haya lugar, y `ENOSPC` después. Reemplaza el «éxito en silencio» que `functor.c` defendía: la medida dice que era lo que la delataba | Lucas, 2026-12-28 |
 | 3 | Cuándo el índice pasa de observar a decidir | ahora · después del experimento 1 | después. Sin un detector que salte a tiempo no hay sustitución que autorizar | |
-| 4 | Quién registra una mentira | orch · `procd`, y sin su acuse no cambia el tier | `procd` | |
+| 4 | Quién registra una mentira | orch · `procd`, y sin su acuse no cambia el tier | `procd`, y la caja queda detenida mientras no haya acuse | Lucas, 2026-12-28 |
 | 5 | Qué se saca de la máquina y cuándo | cada mentira, en el camino crítico · solo los cambios de régimen, y el detalle después con resúmenes encadenados | solo los cambios de régimen | |
 | 6 | La frase «the program cannot tell which tier it is in» de `docs/PITCH.md` | dejarla · acotarla a sesiones | acotarla: para una caja sin sesión es falsa, y está medido | |
 
 Sobre la 4: que `procd` registre primero impide **callar un cambio de tier** desde el código de hoy. No
-impide que un orch comprometido sirva algo falso sin cambiar de tier. Lo que se puede prometer es que las
-mentiras anteriores al compromiso no se borran.
+impide que un orch comprometido sirva algo falso sin cambiar de tier, ni que anote un cambio que no hizo.
+
+Este documento decía que las mentiras anteriores al compromiso no se borran. **Es más de lo que hay.** orch lee
+la memoria de `procd` y no la puede escribir, pero ahí queda el tier actual de cada caja y un anillo de 1 024
+eventos de todo tipo, que da la vuelta y se pierde al apagar. La copia en disco (el WAL) la escribe orch. Que
+dure es la decisión 5, sin firmar.
 
 ## Experimentos
 
@@ -140,7 +157,14 @@ mentiras anteriores al compromiso no se borran.
 | 2 | ¿la contradicción aparece en la práctica? | el instrumento está; su caso mínimo daba 15 de 15 y con la decisión 2 da 0. **Falta lo que contesta la pregunta: software malicioso real**, y cuántas veces relee |
 | 3 | ¿hace falta un núcleo propio? | sin correr. La ventaja a probar no es el overlay: es que la superficie sea chica para calcular el cierre |
 | 4 | ¿cuánto delata el reloj? | sin correr. Se parte en remoto y local, con umbrales distintos |
-| 5 | ¿el testigo aguanta? | sin correr. Depende de la decisión 4 y de claves por nodo en nanOs |
+| 5 | ¿el testigo aguanta? | sin correr. La decisión 4 está; depende de la 5 y de claves por nodo en nanOs |
+
+**La decisión 4, medida.** `just build-tier-nack` arma una imagen cuyo `procd` se niega 20 veces antes de
+registrar cada subida, y `just gate-coherence acuse` corre ahí la misma sonda: 4 caídas, 4 detenciones, 0 faltas
+servidas mientras tanto, y las mismas respuestas que sin demora. Las otras caídas (`anomaly-test`, ransomware,
+módulos del kernel, TLS, fork-bomb) escriben lo mismo, línea por línea, en las dos imágenes. Con un `procd` que
+no acusa nunca, la caja queda detenida y una sesión SSH sigue atendida. Avisar después de cambiar
+(`MUT_TIER_FIRST`) hace fallar el gate en los 4 cambios; si `connect` no se reinicia, sale a conectar de verdad.
 
 Los umbrales se escriben antes de mirar los datos. Este documento no fija ninguno.
 
@@ -156,6 +180,15 @@ Los umbrales se escriben antes de mirar los datos. Este documento no fija ningun
   tiene un archivo de la base abierto y lo mueve sigue escribiendo en el de antes, como en overlayfs. Mover
   un directorio de la base da `EXDEV`, y `mv` lo copia.
 - `ENOSPC` llega con espacio libre en `df`: el índice no sigue el espacio.
+- **La detención se nota por el reloj:** la syscall que la causó tarda lo que tarde el acuse. Con un `procd` sano
+  no hay espera.
+- **Una caja sin acuse no se suelta sola**, y nadie la puede terminar a mano: `kill` de sotShell no está hecho
+  (S-020). Se va con su sesión. En el arranque sin operador, una demo detenida frena a las siguientes.
+- **Si `procd` se cuelga sin contestar, se detiene todo:** la llamada no tiene plazo y orch la espera. Ya pasaba
+  con cada `fork` y cada `exit`. Es seguro, y deja la máquina muda.
+- Un hijo hereda el tier de su padre y se anuncia, pero si ese anuncio falla corre igual: el régimen es el del
+  padre, que está registrado.
+- Un PE de daVE que cae a mitad de una syscall se detiene después de recibir esa respuesta, no antes.
 - El índice sigue tamaño y contenido. No sigue nombres (que un `rm` aceptado se note), fechas, inodos,
   permisos, listados ni espacio libre.
 - Un archivo mapeado con escritura compartida deja de compararse. Si lo lee otro grupo, su relectura puede

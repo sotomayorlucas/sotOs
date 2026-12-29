@@ -254,6 +254,7 @@ add_executable(sotOs-lucas-orch
     entropy.c
     sotguard_pump.c
     procd_client.c
+    tier_record.c
     simreboot.c
     shm_pool.c
     canary_screenshot.c

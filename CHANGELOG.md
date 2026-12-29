@@ -64,6 +64,13 @@ ABI compatibility.
   the other ten read a board's connectors, slots and probes, which this table does not describe.
 
 ### Changed
+- **A tier changes only after procd has it on record (ADR 0013, decision 4).** `lucas_set_tier` used to change the box and then tell procd,
+  whatever procd said. Now it asks first, and a box that was about to be contained more is held until procd answers: none of its threads
+  run and none of its calls are answered. The call it fell in gives its result on release, or runs again when the result depends on the
+  tier. A box born in Tier 1 or 2 is on record before its first answer. The record has one writer: the anomaly service wrote Tier 1 over
+  sessions born in Tier 2, and a boot marker wrote Tier 0 over the first box announced, which in a stock image is the first SSH session.
+  `just gate-coherence acuse`, on an image whose procd refuses 20 times (`just build-tier-nack`): 4 falls, 4 holds, no call served
+  meanwhile, and the same answers as without the wait. `promote` in sotShell says when the change was not recorded.
 - **An SSH session reads back what it wrote.** A shorter text over a longer file left the old tail, a second `>>` on a seeded file ate the
   first, `stat` and `cat` gave two sizes, `: > file` reported success and emptied nothing, a path of 96 bytes or more was written and
   never found again, and `rm` of a file seeded in `/tmp` succeeded while `ls` went on listing it. Writing, truncating, measuring, removing

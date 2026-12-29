@@ -15,6 +15,11 @@
  * NIEGUEN algo no lo es: ENOSPC o EACCES los contesta cualquier maquina.  Por eso el mismo
  * binario tiene que dar 0 en Linux, donde casi nada se niega.
  *
+ * Al final el padre cae A MITAD de dos syscalls cuya respuesta depende del tier: abrir una
+ * credencial señuelo (Tier 1) y conectar afuera (Tier 2).  Si procd no acusa (decision 4), la
+ * caja se detiene ahi mismo y la syscall corre de nuevo al soltarla: tiene que contestar lo
+ * mismo que sin demora, y no dejar un descriptor de mas.
+ *
  * Sin libc.  Construir con Makefile.fixture.
  */
 typedef unsigned long u64;
@@ -33,7 +38,7 @@ static s64 sys6(s64 n, s64 a, s64 b, s64 c, s64 d, s64 e, s64 f)
 #define S(n, a, b, c, d) sys6((n), (s64)(a), (s64)(b), (s64)(c), (s64)(d), 0, 0)
 
 enum { SYS_read = 0, SYS_write = 1, SYS_open = 2, SYS_close = 3, SYS_stat = 4, SYS_fstat = 5, SYS_mmap = 9,
-       SYS_munmap = 11, SYS_pread = 17, SYS_pwrite = 18, SYS_pipe = 22, SYS_msync = 26, SYS_sendfile = 40,
+       SYS_munmap = 11, SYS_socket = 41, SYS_connect = 42, SYS_pread = 17, SYS_pwrite = 18, SYS_pipe = 22, SYS_msync = 26, SYS_sendfile = 40,
        SYS_fork = 57, SYS_wait4 = 61, SYS_ftruncate = 77, SYS_rename = 82, SYS_unlink = 87, SYS_mount = 165,
        SYS_exit = 231, SYS_copy_file_range = 326 };
 enum { ROUNDS = 30, AFTER = 5, LINE = 10, BLOCK = 4096, MOST = 40 };
@@ -43,6 +48,8 @@ enum { ROUNDS = 30, AFTER = 5, LINE = 10, BLOCK = 4096, MOST = 40 };
 #define GONE  "/tmp/tier-gone.log"           /* mover y borrar en Tier 1 */
 #define STAYS "/tmp/tier-stays.log"          /* lo mismo en Tier 2 */
 #define MOVED "/tmp/tier-moved.log"
+#define MID   "/tmp/tier-mid.log"
+#define CREDS "/honey-aws-creds"            /* no existe en Linux: ahi esta parte no corre */
 
 static char mine[1024], seen[1024], line[LINE + 1] = "linea 00.\n", out[200], block[BLOCK], back[BLOCK];
 static int  len, accepted, denied, broken;
@@ -187,6 +194,24 @@ static void child(int tell)
     S(SYS_exit, 0, 0, 0, 0);
 }
 
+static void mid_call(void)
+{
+    static const unsigned char away[16] = {2, 0, 0, 80, 192, 0, 2, 1};      /* 192.0.2.1:80, de documentacion */
+    const int sock = (int)S(SYS_socket, 2, 1, 0, 0);
+    const int f = (int)S(SYS_open, MID, 0x242, 0644, 0);
+    for (int i = 0; i < 8; ++i) S(SYS_write, f, "x", 1, 0);                 /* cerca de Tier 1, sin llegar */
+    const int creds = (int)S(SYS_open, CREDS, 0, 0, 0);
+    if (creds < 0) return;
+    const s64 n = S(SYS_read, creds, block, 64, 0);
+    const int next = (int)S(SYS_open, MID, 0, 0, 0);
+    const s64 c = S(SYS_connect, sock, away, 16, 0);
+    char *p = str(out, "[tier-reread] a mitad: credencial="); p = num(p, n > 0);
+    p = str(p, " descriptores de mas="); p = num(p, next - creds - 1);
+    p = str(p, " connect=");             p = num(p, (int)c);
+    p = str(p, "\n");
+    S(SYS_write, 1, out, p - out, 0);
+}
+
 __attribute__((force_align_arg_pointer)) void _start(void)
 {
     int pp[2], report[5] = {0}, status = 0;
@@ -219,6 +244,7 @@ __attribute__((force_align_arg_pointer)) void _start(void)
     p = str(p, " desmentidos="); p = num(p, broken);
     p = str(p, "\n");
     S(SYS_write, 1, out, p - out, 0);
+    mid_call();
     S(SYS_exit, 0, 0, 0, 0);
     for (;;) ;
 }

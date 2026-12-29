@@ -293,6 +293,7 @@ void orch_fault_loop(sot_cap_t shared_ep) {
             lucas_timer_resume_parked();     /* nanosleep cuyo plazo paso */
             lucas_futex_timeout_scan();      /* -ETIMEDOUT para FUTEX_WAIT con plazo */
             { extern void iomux_park_timeout_scan(void); iomux_park_timeout_scan(); }   /* poll/epoll/select con plazo → 0 */
+            { extern void lucas_tier_hold_tick(void); lucas_tier_hold_tick(); }         /* las que esperan el acuse de procd */
         }
         orch_bytepipe_drain_in_p2c_pub(); /* net-synth replies → tcp_send_data (ALL conns) */
         orch_synth_time_push_retry();     /* HTTP Date base · NBSend drops when busy      */

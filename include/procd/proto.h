@@ -8,6 +8,10 @@
 #include <stdint.h>
 #include <procd/proc.h>
 
+/* What SET_TIER answers in its third word once the change is recorded.  The tag keeps the
+ * acknowledgement of tier 0 apart from a reply that says nothing. */
+#define PROCD_TIER_ACK(tier) (0xACD00000u | (uint32_t)(tier))
+
 typedef enum {
     PROCD_OP_SPAWN        = 0x01,
     PROCD_OP_FORK         = 0x02,
@@ -28,7 +32,7 @@ typedef enum {
     PROCD_OP_GETPPID      = 0x21,
     PROCD_OP_LIST         = 0x22,
 
-    PROCD_OP_SET_TIER       = 0x40,
+    PROCD_OP_SET_TIER       = 0x40,   /* reply: 0, the slot, PROCD_TIER_ACK(new tier) */
     PROCD_OP_REBIND_FUNCTOR = 0x41,
     PROCD_OP_SUSPEND         = 0x42,
     PROCD_OP_TERMINATE      = 0x43,
