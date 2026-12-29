@@ -173,7 +173,7 @@ static int b_validate(void *ctx, const cfg_change_t *c, unsigned flags, int rest
 		if (c->value == 1) return restore ? MGMT_OK : MGMT_E_REFUSED;
 		if (c->value != 0 && c->value != 3) return MGMT_E_BADARGS;
 		if (c->value == 3) {
-			*warn |= CFG_W_REAL_EGRESS;		/* guarded deja salir DNS REAL (puerto 53 a cualquier IP) */
+			*warn |= CFG_W_REAL_EGRESS;		/* guarded deja salir DNS REAL (puerto 53, a los resolvedores de sotOs) */
 			if (!force && !restore) return MGMT_E_REFUSED;
 		}
 		return MGMT_OK;

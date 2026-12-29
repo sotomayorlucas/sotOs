@@ -73,6 +73,18 @@ size_t   dns_synth_empty_noerror(const uint8_t *query, size_t qlen,
  * is armed and the DNS ID matches, stashes the response for the spinner. */
 void dns_capture_udp_response(const uint8_t *udp_payload, size_t len);
 
+/* Los resolvedores a los que sotOs pregunta de verdad, en orden de red: 1.1.1.1 y el 10.0.2.3 de
+ * QEMU, que le pregunta al del host.  La unica lista: la usan dns_forward_query, para preguntar, y
+ * lucas_egress_may_leave, que con la salida guardada no deja llegar al puerto 53 de ningun otro. */
+#define SOTNET_RESOLVERS { 0x01010101u, 0x0302000Au }
+static inline int sotnet_dns_is_resolver(uint32_t ip_be)
+{
+    static const uint32_t r[] = SOTNET_RESOLVERS;
+    for (unsigned i = 0; i < sizeof(r) / sizeof(r[0]); ++i)
+        if (r[i] == ip_be) return 1;
+    return 0;
+}
+
 /* DNS-EGRESS Phase 1 · real forward.
  * Send `query` to 1.1.1.1 via sotnet_send_udp, spin sotnet_poll() until a
  * matching UDP:53 response lands in the capture slot, then copy it to `out`.

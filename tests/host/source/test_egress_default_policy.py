@@ -7,6 +7,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 NET = ROOT / "src/lucas/handlers_net.c"
+POLICY = ROOT / "src/lucas/egress_policy.c"
 MAIN = ROOT / "src/orch/main.c"
 SOTSHELL = ROOT / "src/sotshell/commands_system.c"
 LIBSOT = ROOT / "src/libsot/sot_session.c"
@@ -38,19 +39,21 @@ def fn_body(text: str, name: str) -> str:
     raise AssertionError("unreachable")
 
 
-net = NET.read_text()
+policy = POLICY.read_text()
 for token in (
     "Default OFF",
-    "int g_lucas_net_egress_policy = 0;",
-    "void lucas_net_policy_set(int on) { g_lucas_net_egress_policy = on ? 1 : 0; }",
+    "static int g_on = 0;",
+    "void lucas_net_policy_set(int on) { g_on = on ? 1 : 0; }",
 ):
-    if token not in net:
-        fail(f"handlers_net.c missing hostile egress default token: {token}")
+    if token not in policy:
+        fail(f"egress_policy.c missing hostile egress default token: {token}")
+
+net = NET.read_text()
 
 honey = fn_body(net, "lucas_honey_real_egress")
 for token in (
     "st && st->cow_session != 0",
-    "g_lucas_net_egress_policy",
+    "lucas_net_policy_get()",
 ):
     if token not in honey:
         fail(f"lucas_honey_real_egress missing token: {token}")
@@ -61,12 +64,13 @@ if "return lucas_is_egress(st) || lucas_honey_real_egress(st);" not in real_wire
 
 main = MAIN.read_text()
 for token in (
-    "sot_render(SOTABI_OP_POLICY_NET, 0, pbuf, (int)sizeof(pbuf));  /* restore Phase A default */",
+    "lucas_net_policy_set(prev_pol);",
+    "lucas_egress_guarded_set(prev_grd);",
     "int restored = lucas_net_policy_get();",
-    "off == 0 && on == 1 && restored == 0",
+    "restored == prev_pol && restored_g == prev_grd",
 ):
     if token not in main:
-        fail(f"policy self-test must restore default off: {token}")
+        fail(f"policy self-test must leave the policy as it found it: {token}")
 
 libsot = LIBSOT.read_text()
 for token in (
@@ -83,4 +87,4 @@ for token in ("policy net <on|off|guarded|status>", "off=synth-only"):
     if token not in sotshell:
         fail(f"sotshell parser/help missing policy token: {token}")
 
-print("[egress-default-policy] PASS: hostile egress is opt-in and self-test restores default")
+print("[egress-default-policy] PASS: hostile egress is opt-in and the boot self-test restores what it found")

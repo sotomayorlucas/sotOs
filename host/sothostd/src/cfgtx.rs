@@ -77,7 +77,7 @@ fn reasons(w: u64) -> Vec<String> {
         v.push("Hay sesiones de atacante vivas. Cambiar la persona mueve los hechos globales del señuelo al instante (/etc/hosts, el reloj…) y una sesión que ya los vio puede notar el cambio.".into());
     }
     if w & W_REAL_EGRESS != 0 {
-        v.push("«guarded» deja salir DNS REAL (puerto 53 hacia cualquier IP) desde el señuelo. Es una decisión de despliegue, no un valor por defecto.".into());
+        v.push("«guarded» deja salir DNS REAL (puerto 53, solo hacia los resolvedores de sotOs) desde el señuelo. Es una decisión de despliegue, no un valor por defecto.".into());
     }
     if w & W_DOWNGRADE != 0 {
         v.push("Baja la contención de un proceso del atacante: puede escribir o salir donde antes no podía.".into());

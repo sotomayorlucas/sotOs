@@ -117,6 +117,11 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
                     uint16_t src_port_be, const void *data, size_t data_len,
                     uint32_t pid);
 
+/* El datagrama que la politica de salida no deja pasar: todo lo de arriba menos el cable.  anomaly
+ * cuenta los bytes y sotGuard ve el envio, asi que un tunel que no sale igual se nota. */
+int sotnet_hold_udp(uint32_t dst_ip_be, uint16_t dst_port_be, const void *data,
+                    size_t data_len, uint32_t pid);
+
 /* -------------------------------------------------------------------------
  * Flow tracker · sotNet-
  * -------------------------------------------------------------------------*/

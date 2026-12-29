@@ -242,6 +242,13 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **With egress off, port 53 no longer reaches the wire.** With `opt/sotos/egress=off`, announced at boot as «no real wire», an SSH
+  session could still send data out through port 53: queries to any address and to the `resolv.conf` server, malformed datagrams, TCP,
+  hand-made raw packets. Whether something may leave is now asked in one place (`lucas_egress_may_leave`, `src/lucas/egress_policy.c`)
+  by `connect`, `sendto` and raw sockets. `off`: nothing. `guarded`: port 53 only to the two resolvers sotOs itself uses, 1.1.1.1 and
+  10.0.2.3; before, to any address. `on` is unchanged. What is held back is still counted by anomaly and seen by sotGuard. The caller
+  sees what it saw before: no answer. `just gate-egress-wire` judges by QEMU's packet capture, not by the log, which is what said that
+  nothing left; `just test-egress-policy-unit` has four mutants.
 - **A persona's machine name is held to 64 bytes, and `uname` no longer copies past its field (S-012).** The persona reader takes
   a `hostname` of up to 95 bytes, `persona_validate` only asked that it not be empty, and `uname` copied it with `strcpy` into
   `utsname.nodename`, which is 65: a name of 65 to 95 bytes wrote up to 31 bytes past the field. They fell on the next field of

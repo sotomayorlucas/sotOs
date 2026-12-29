@@ -94,10 +94,7 @@ size_t dns_forward_query(const uint8_t *query, size_t qlen, uint32_t pid,
      * HOST resolver, reliable even when direct 1.1.1.1 egress is lossy/blocked),
      * so resolution still succeeds.  IPs are network byte order, a|b<<8|c<<16|
      * d<<24 (cf. route.c gw 0x0202000A == 10.0.2.2). */
-    static const uint32_t ns_list[] = {
-        0x01010101u, /* 1.1.1.1   · real public resolver */
-        0x0302000Au, /* 10.0.2.3  · SLIRP proxy → host resolver (reliable fallback) */
-    };
+    static const uint32_t ns_list[] = SOTNET_RESOLVERS;
 
     for (unsigned ns = 0; ns < sizeof(ns_list) / sizeof(ns_list[0]); ++ns) {
         for (int attempt = 0; attempt < 2; ++attempt) {
