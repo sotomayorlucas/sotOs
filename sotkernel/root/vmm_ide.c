@@ -112,6 +112,9 @@ next_block(struct chan *c)
 		irq_set(c, 1);
 		return;
 	}
+#ifdef MUT_IDE_WINDOW_STALE
+	if (c->lazy && c->pos + n > c->win_start + c->win_len) c->win_start = c->pos & ~511u;
+#endif
 	if (c->lazy && (c->pos < c->win_start || c->pos + n > c->win_start + c->win_len)) {	/* the block is not in the window: slide it here */
 		uint32_t st = c->pos & ~511u, w = c->total - st < MAXBUF ? c->total - st : MAXBUF;
 
@@ -135,6 +138,20 @@ next_block(struct chan *c)
 	irq_set(c, 1);
 }
 
+/* the answers that are an 8-byte header: at most the allocation length (bytes 7 and 8) is sent */
+static uint32_t
+header_len(const uint8_t *p)
+{
+#ifndef MUT_IDE_ALLOC_IGNORED
+	uint32_t alloc = (uint32_t)p[7] << 8 | p[8];
+
+	return alloc < 8 ? alloc : 8;
+#else
+	(void)p;
+	return 8;
+#endif
+}
+
 static void
 scsi(struct chan *c)
 {
@@ -144,13 +161,17 @@ scsi(struct chan *c)
 	c->total = c->pos = 0;
 	c->lazy = 0;
 	c->win_start = 0;
-	c->sense_key = c->asc = c->ascq = 0;
+#ifndef MUT_IDE_SENSE_LOST
+	if (p[0] != 0x03)							/* REQUEST SENSE asks about the command before it: any other one forgets */
+#endif
+		c->sense_key = c->asc = c->ascq = 0;
 	switch (p[0]) {
 	case 0x00: case 0x1B: case 0x1E:					/* TEST UNIT READY, START STOP, PREVENT ALLOW */
 		break;
 	case 0x03:								/* REQUEST SENSE */
 		memset(xfer, 0, 18);
 		xfer[0] = 0x70; xfer[2] = c->sense_key; xfer[7] = 10; xfer[12] = c->asc; xfer[13] = c->ascq;
+		c->sense_key = c->asc = c->ascq = 0;				/* said once */
 		c->total = p[4] < 18 ? p[4] : 18;
 		break;
 	case 0x12:								/* INQUIRY */
@@ -170,9 +191,17 @@ scsi(struct chan *c)
 		ide_read_seen = 1;
 		lba = (uint32_t)p[2] << 24 | p[3] << 16 | p[4] << 8 | p[5];
 		cnt = p[0] == 0x28 ? (uint32_t)p[7] << 8 | p[8] : (uint32_t)p[6] << 24 | p[7] << 16 | p[8] << 8 | p[9];
+#ifndef MUT_IDE_NO_LBA_BOUND
 		if ((uint64_t)lba + cnt > media_sectors) {
 			check_condition(c, 5, 0x21);				/* illegal request: logical block address out of range */
-		} else if (cnt && blk_read((uint64_t)lba * 4, xfer, cnt * SECT / 512 < MAXBUF / 512 ? cnt * SECT / 512 : MAXBUF / 512) != 0) {
+		} else
+#endif
+#ifndef MUT_IDE_COUNT_WRAPS
+		if ((uint64_t)cnt * SECT > 0xFFFFFFFFu) {
+			check_condition(c, 5, 0x24);				/* invalid field: the model counts bytes in 32 bits */
+		} else
+#endif
+		if (cnt && blk_read((uint64_t)lba * 4, xfer, cnt * SECT / 512 < MAXBUF / 512 ? cnt * SECT / 512 : MAXBUF / 512) != 0) {
 			check_condition(c, 3, 0x11);				/* medium error: unrecovered read error */
 		} else {
 			c->total = cnt * SECT;					/* more than the buffer holds: served in windows (next_block) */
@@ -214,18 +243,18 @@ scsi(struct chan *c)
 		memset(xfer, 0, 8);
 		xfer[1] = 6; xfer[2] = 4; xfer[3] = 0x10;
 		xfer[5] = 2;
-		c->total = 8;
+		c->total = header_len(p);
 		break;
 	case 0x5A:								/* MODE SENSE(10): no pages */
 		memset(xfer, 0, 8);
 		xfer[1] = 6;
 		xfer[2] = 0x70;							/* medium type: unknown */
-		c->total = 8;
+		c->total = header_len(p);
 		break;
 	case 0x46:								/* GET CONFIGURATION: the DVD-ROM profile */
 		memset(xfer, 0, 8);
 		xfer[3] = 4; xfer[6] = 0; xfer[7] = 0x10;
-		c->total = 8;
+		c->total = header_len(p);
 		break;
 	default:
 		check_condition(c, 5, 0x20);					/* illegal request: invalid command operation code */
@@ -300,7 +329,12 @@ command(struct chan *c, uint8_t cmd)
 	}
 	switch (cmd) {
 	case 0xA0:								/* PACKET */
-		c->limit = ((uint32_t)c->hcyl << 8 | c->lcyl) ? ((uint32_t)c->hcyl << 8 | c->lcyl) : 0xFFFE;
+		c->limit = (uint32_t)c->hcyl << 8 | c->lcyl;
+#ifndef MUT_IDE_ODD_LIMIT
+		c->limit &= ~1u;						/* the port moves 16 bits: a block cannot end between them */
+#endif
+		if (c->limit == 0)
+			c->limit = 0xFFFE;
 		c->phase = PKT_WAIT;
 		c->pkt_got = 0;
 		c->nsect = 1;							/* command, to the device */

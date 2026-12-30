@@ -12,7 +12,9 @@
 #define S_DMA_ARENA	20
 #define S_DMA		21
 #define DMA_PAGES	16
+#ifndef DMA_VA					/* a host test gives its own */
 #define DMA_VA		0x0000008200000000ULL
+#endif
 #define BOUNCE_OFF	(4 * 4096)
 #define BOUNCE_BYTES	(8 * 4096)
 
@@ -119,7 +121,11 @@ bd_chunk(struct bdev *b, int wr, uint64_t lba, unsigned nsect, void *buf)
 	hdr[0] = wr ? 1 : 0;								/* VIRTIO_BLK_T_OUT / T_IN */
 	hdr[1] = 0;
 	hdr[2] = (uint32_t)lba;
+#ifndef MUT_BLK_LBA_32BIT
 	hdr[3] = (uint32_t)(lba >> 32);
+#else
+	hdr[3] = 0;
+#endif
 	*status = 0xFF;
 	descs[0] = req_pa;		descs[1] = 16 | (1ULL << 32) | (1ULL << 48);			/* header: next = 1 */
 	descs[2] = data_pa;		descs[3] = (uint64_t)nsect * 512 | ((wr ? 1ULL : 3ULL) << 32) | (2ULL << 48);	/* data: chained (1), write-only for the device (2) when it is a read, next = 2 */
@@ -135,8 +141,10 @@ bd_chunk(struct bdev *b, int wr, uint64_t lba, unsigned nsect, void *buf)
 	}
 	b->last_used++;
 	(void)inb(b->io_base + 0x13);							/* ISR: acknowledge */
+#ifndef MUT_BLK_STATUS_IGNORED
 	if (*status != 0)
 		return -2;
+#endif
 	if (!wr)
 		memcpy(buf, (const void *)(d + BOUNCE_OFF), (size_t)nsect * 512);
 	return 0;
@@ -148,8 +156,10 @@ bd_xfer(unsigned unit, int wr, uint64_t lba512, void *buf, unsigned nsect)
 	struct bdev *b = &B[unit];
 	uint8_t *p = buf;
 
-	if (!b->io_base || lba512 + nsect > b->capacity512)
+#ifndef MUT_BLK_NO_BOUND
+	if (!b->io_base || lba512 > b->capacity512 || nsect > b->capacity512 - lba512)	/* not as a sum: it can wrap */
 		return -1;
+#endif
 	while (nsect) {
 		unsigned n = nsect > BOUNCE_BYTES / 512 ? BOUNCE_BYTES / 512 : nsect;
 		int rc = bd_chunk(b, wr, lba512, n, p);
@@ -157,6 +167,9 @@ bd_xfer(unsigned unit, int wr, uint64_t lba512, void *buf, unsigned nsect)
 		if (rc)
 			return rc;
 		lba512 += n;
+#ifdef MUT_BLK_ONE_CHUNK
+		break;
+#endif
 		nsect -= n;
 		p += (size_t)n * 512;
 	}
