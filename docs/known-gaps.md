@@ -433,7 +433,10 @@ existence, return `-ENOENT`, then carry on with the same fixed answer.
 
 Not done here -- an endurance run holds the build.
 
-## 3d · OPEN · sotGuard's burst rule measures a counter and calls it time
+## 3d · CLOSED (H5) · sotGuard's burst rule measured a counter and called it time
+
+> Fixed since: the rule reads the clock and the pump runs while the attacker is served. See H5 in
+> `docs/hardening.md` and `tools/sotguard-burst-gate.py`. What follows is how it was found.
 
 Found reading the policy engine, not from a failure -- it cannot fail today,
 which is the point.

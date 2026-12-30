@@ -1,4 +1,8 @@
-# sotOs · Threat model
+# sotOs · Threat model of the STO server
+
+> This covers the transaction server only, and was written when the kernel was seL4; it is sotKernel now, which
+> is not formally verified as a whole. The attacker inside a decoy, which is the adversary sotOs exists for, is not
+> modelled here yet (5.6 of `docs/guia-de-desarrollo.md`).
 
 ## Assets
 
