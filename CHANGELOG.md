@@ -305,6 +305,10 @@ ABI compatibility.
   From the serial console, or in an unattended boot, nothing was served meanwhile, not even `kill`; with a keyboard F12 closes it, as before.
   And with an attacker inside `simreboot` answered `rc=0` without rebooting, and `poweroff` did not power off, blamed the ACPI port and
   closed the console. It powers off now. `sleep <seconds>` is new. The smoke runs to its end: 55 of 55, in 133 s.
+- **With egress off, the decoy no longer reaches the host's loopback by saying `127.0.0.1` (S-060).** With nobody listening inside, `connect`
+  put the frame on the wire, and QEMU's user network delivers what is addressed to 127.0.0.1 to the host's own: an SSH session read a
+  service of the host, in the default mode. The earlier fix had closed 10.0.2.2 only, and the judge of the packet capture excused
+  `127.x`. A TCP connection to the box itself is answered inside now, in every mode: whoever listens, or `Connection refused`.
 - **Debian's `ping` works, and its programs read as themselves (S-031, S-049).** `recvmsg` with nothing to read answered an empty datagram,
   and iputils printed thousands a second. Reading any program of a glibc persona gave busybox: `which`, a script, ran as garbage and
   every binary had the same md5. What is read, measured and run is the same file now, for the persona of whoever asks.

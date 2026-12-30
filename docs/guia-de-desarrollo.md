@@ -1,7 +1,7 @@
 # Guía de desarrollo de sotOs
 
 **Fecha:** 2026-12-29, con la salida apagada ya cerrada: el puerto 53 (S-027) y el
-loopback del host (S-032).
+loopback del host (S-032 y, desde el 2026-12-30, S-060).
 **Estado:** propuesta. Lo que dice del código está comprobado como se indica; el orden y las
 recomendaciones esperan la firma del propietario.
 
@@ -96,7 +96,7 @@ decisiones de §6.
 | 1.1 | **Lo que queda del puerto 53.** Apagada, no sale (S-027); en `guarded`, un túnel se corta al tope y deja el hallazgo (S-044). Los dos resolvedores están fijos en el código | el operador elige el resolvedor (D2) | chico |
 | 1.3 | **Ley 3: dos sesiones se encuentran por `127.0.0.1`** (S-024, **medido**) | `gate-coherence` suma el caso y falla con el código de hoy. Antes, D3 | mediano |
 | 1.4 | **Lo que falta del corte.** Cortar la red corta lo abierto (S-038), un túnel por DNS se corta al tope (S-044) y a las redes internas del host no se llega (S-045). No hay límite de tasa para lo permitido, ni forma de llenar la lista blanca de `guarded` | el operador agrega un destino a la lista y se usa; un tope de tasa se ve en la captura | mediano |
-| 1.5 | **El loopback del host con la salida encendida.** Apagada ya no se alcanza (S-032). En `guarded` y `on`, `10.0.2.2` es el `127.0.0.1` del host (medido en la fase 7 del [plano de gestión](management-plane.md)): el panel exige certificado; cualquier otro servicio local, no. Las cuatro plantillas de la flota nacen apagadas, pero tres con `restrict = false`: encenderles la salida abre también el host | las plantillas de la flota nacen cerradas (D4), y `mgmt-exposure-gate` lo comprueba sobre ellas | chico |
+| 1.5 | **El loopback del host con la salida encendida.** Apagada ya no se alcanza (S-032, S-060). En `guarded` y `on`, `10.0.2.2` es el `127.0.0.1` del host (medido en la fase 7 del [plano de gestión](management-plane.md)): el panel exige certificado; cualquier otro servicio local, no. Las cuatro plantillas de la flota nacen apagadas, pero tres con `restrict = false`: encenderles la salida abre también el host | las plantillas de la flota nacen cerradas (D4), y `mgmt-exposure-gate` lo comprueba sobre ellas | chico |
 | 1.6 | **La red fuera de orch** (H10, paso 2, de [endurecimiento](hardening.md)). Un parser de red roto hoy mata a orch con todas sus sesiones, y la caída no deja rastro en la consola | la pila corre en su propio proceso sin las capacidades de orch; con `MUT_PKTFUZZ_ARP`, `pktfuzz-gate` ve morir ese proceso y la sesión sigue | grande |
 | 1.7 | **Un solo dueño de la salida** (fase C de la hoja de ruta). La regla ya está en un solo módulo (`src/lucas/egress_policy.c`), pero dentro de orch | un servicio aparte decide cada flujo con su caja, tier, persona y sesión; orch no puede mandar una trama. Depende de 1.6 | grande |
 | 1.8 | **IOMMU** (H6, S-022). Sin ella, un orch comprometido escribe la memoria de `procd` por DMA, y el testimonio vale lo que valga orch | un DMA fuera de sus buffers da un fallo y no una escritura. Conviene después de 1.6: toca los mismos drivers (D5) | grande |

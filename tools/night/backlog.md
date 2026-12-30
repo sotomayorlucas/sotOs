@@ -2144,6 +2144,20 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho: el monitor reconoce la frase en los dos puertos, cada uno con su lugar en ella, porque el de 256 KB los usa a la vez y salen
   intercalados. Pasan las dos variantes, en un segundo. Es código de prueba (`VMM_TEST_ACPI`): el monitor de siempre no cambia.
 
+### S-060 · Con la salida apagada, el señuelo llegaba al loopback del host diciéndole `127.0.0.1`
+- área: sotos
+- estado: done
+- riesgo: alto
+- evidencia: medido el 2026-12-30 con la salida por omisión (apagada) y un servidor en el 127.0.0.1 del host: desde una sesión SSH,
+  `nc 127.0.0.1 5432` le mandó una línea y leyó su respuesta. Si adentro no escuchaba nadie, `connect` armaba la trama igual y la
+  mandaba al cable; del otro lado, la red `user` de QEMU entrega lo dirigido a 127.0.0.1 en el del host. Lo mismo con todo `127.x` y,
+  por lo que dice el código, en los tres modos. S-032 había cerrado solo `10.0.2.2`, y el juez de la captura daba por buenas las conexiones a `127.x`.
+- hecho: una conexión TCP a uno mismo (`127.0.0.0/8`, `0.0.0.0` y la propia IP) se contesta adentro: el que escucha, o
+  `Connection refused`. No llega al cable en ningún modo, y el intento queda en la traza. `just gate-egress-wire` falla con la imagen
+  anterior (`TCP a 127.0.0.1:8099`), y el juez ya no perdona nada dirigido a uno mismo.
+- límites: `0.0.0.0` contestaba «conectado» aunque nadie escuchara; ahora es lo que dice Linux. Conectarse a la propia IP se rechaza
+  siempre, también si uno escucha ahí (S-033).
+
 ## Entorno
 
 ### E-001 · Las comprobaciones TLA+ no corren en esta máquina

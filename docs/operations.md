@@ -106,7 +106,7 @@ curl … -X DELETE …/api/v1/instances/deb-clon -d '{"confirm":"deb-clon"}'    
 
 1. El panel escucha **solo** en `127.0.0.1`; el acceso remoto es un túnel/VPN que termina ahí. No hay un flag para saltearlo.
 2. **`ca.key` fuera del host.** `sothostd-pki check` sin observaciones.
-3. **Con la salida en `guarded` o `on`, el loopback del host es alcanzable desde el señuelo** (`10.0.2.2` es el `127.0.0.1` del host). Con `off`, que es como nacen las plantillas entregadas, no (S-032). El panel está protegido por mTLS, pero **cualquier otro servicio en el loopback** (OpenSearch, MISP, una base de datos) no. O no corras otros servicios en ese host mientras haya señuelos con
+3. **Con la salida en `guarded` o `on`, el loopback del host es alcanzable desde el señuelo** (`10.0.2.2` es el `127.0.0.1` del host). Con `off`, que es como nacen las plantillas entregadas, no (S-032; hasta el 2026-12-30 quedaba abierto por `127.0.0.1`, S-060: actualizá los señuelos anteriores). El panel está protegido por mTLS, pero **cualquier otro servicio en el loopback** (OpenSearch, MISP, una base de datos) no. O no corras otros servicios en ese host mientras haya señuelos con
    egreso, o usá `net.restrict = true` (a costa del egreso real: `sensor-aislado`).
 4. `net.egress = "on"` deja salir **tráfico real** desde el señuelo: es una decisión, no un valor por defecto. Ninguna plantilla entregada lo hace.
 5. La contraseña del operador de la consola (`sotdeception` por omisión, compilada en la imagen) es un default documentado: cambiala con `tools/opcred-gen` y `SOTOS_OP_PW`. La consola con teclado (`console.input`) es solo del admin y nace apagada.

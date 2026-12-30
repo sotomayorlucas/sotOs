@@ -2209,14 +2209,22 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     uint16_t port_host = (uint16_t)(((sa.port_be & 0xFF) << 8) |
                                     ((sa.port_be >> 8) & 0xFF));
 
-    /* Loopback TCP hacia un listen() propio (ver inet_loop_key).  Sin listener
-     * registrado sigue el camino de siempre. */
-    if (a == 127) {
-        int st_typel = lucas_socket_type(st, fd);
+    /* TCP hacia uno mismo: 127.0.0.0/8, 0.0.0.0 (que es lo mismo) y la propia IP, la que dice la persona y la del cable.  Se contesta aca
+     * y nunca llega al cable: del otro lado, la red de QEMU entrega lo dirigido a 127.0.0.1 en el
+     * 127.0.0.1 del HOST (S-060). */
+    const int st_typel = lucas_socket_type(st, fd);
+    uint32_t own = 0;
+    lucas_net_identity(&own, NULL, NULL);
+    const bool loop = a == 127 || sa.addr_be == 0;
+#ifndef MUT_LOOPBACK_ON_THE_WIRE
+    const bool to_self = loop || sa.addr_be == own || sa.addr_be == sotnet_get_our_ip();
+#else
+    const bool to_self = false;
+#endif
+    if ((loop || to_self) && (st_typel < 0 || (st_typel & LUCAS_SOCK_TYPEMASK) == LUCAS_SOCK_STREAM)) {
         char key[LUCAS_UNIX_PATH_MAX];
         inet_loop_key(key, sizeof(key), sa.port_be);
-        int li = (st_typel < 0 || (st_typel & LUCAS_SOCK_TYPEMASK) == LUCAS_SOCK_STREAM)
-               ? unix_listener_find(key) : -1;
+        int li = loop ? unix_listener_find(key) : -1;
         if (li >= 0) {
             unix_listener_t *L = &g_unix_listeners[li];
             int ci = -1;
@@ -2250,6 +2258,13 @@ int64_t lucas_sys_connect(lucas_state_t *st,
             lucas_unix_accept_wake(li);
             unix_wake_iomux();
             return 0;
+        }
+        if (to_self) {
+            printf("[connect] pid=%d → %u.%u.%u.%u:%u · nadie escucha adentro · -ECONNREFUSED\n",
+                   st->synthetic_pid, a, b, c, d, port_host);
+            trace_emit_net(st->slot_index, (uint32_t)st->synthetic_pid, 0,
+                           SG_EV_NET_CONNECT, sa.addr_be, sa.port_be, 0);
+            return -(int64_t)111;  /* ECONNREFUSED */
         }
     }
 

@@ -7,7 +7,8 @@
 # habia miraban el registro de orch, que decia que no.  Este mira la captura de QEMU.
 #
 # Tampoco se llega al 127.0.0.1 del host, que en la red de QEMU es 10.0.2.2: ese dia, tambien apagada,
-# un wget desde la sesion leia un servicio que escuchaba ahi.
+# un wget desde la sesion leia un servicio que escuchaba ahi.  Y tampoco diciendole 127.0.0.1: esa trama
+# salia igual, y QEMU la entrega en el 127.0.0.1 del host.  El juez la daba por buena (S-060).
 #
 # Y a la red interna de quien aloja el señuelo no se llega en ningun modo, tampoco en `on` (S-045).
 #
@@ -43,7 +44,7 @@ for name in ("p53-i.invalid", "cdn-edge-telemetry.net"):
         print("GLIBC", name, socket.gethostbyname(name))
     except OSError as e:
         print("GLIBC", name, "sin respuesta:", e)
-for ip in ("10.0.2.2", "10.0.2.77"):
+for ip in ("127.0.0.1", "127.9.9.9", "0.0.0.0", "10.0.2.15", "10.0.2.2", "10.0.2.77"):
     t = socket.socket(); t.settimeout(2)
     try:
         t.connect((ip, 8099)); print("VECINO", ip, "conectado")
@@ -94,6 +95,10 @@ for mode in "$@"; do
         # apagada, el host contesta como una puerta de enlace sin ese puerto; un vecino que no esta, no esta
         if [ $v = 0 ] && [ "$mode" = off ] && ! { grep -qaE 'VECINO 10\.0\.2\.2 .*Connection refused' "$d/cliente.txt" &&
             grep -qaE 'VECINO 10\.0\.2\.77 .*(No route to host|Host is unreachable)' "$d/cliente.txt"; }; then v=1; why="    lo que ve quien le habla a un vecino no es lo de una red: $(grep -a VECINO "$d/cliente.txt" | tr '\n' ' ')"; fi
+        # adentro no escucha nadie en el 8099, y eso se contesta en los tres modos
+        for ip in 127.0.0.1 127.9.9.9 0.0.0.0 10.0.2.15; do
+            [ $v != 0 ] || grep -qaE "VECINO ${ip//./\\.} .*Connection refused" "$d/cliente.txt" || { v=1; why="    un puerto cerrado de la propia caja ($ip) no contesta como tal: $(grep -a "VECINO $ip " "$d/cliente.txt")"; }
+        done
         if [ $v = 0 ] && [ "$mode" = off ] && ! grep -qa 'NET CONNECT 10\.0\.2\.2:8099' "$d/serial.log"; then v=1; why="    el intento contra el loopback del host no quedo en la traza"; fi
         # que no salga no quiere decir que no se vea: anomaly tiene que contar lo que se trago (192.0.2.55 en orden de red)
         if [ $v = 0 ] && ! grep -qaE 'net pre-commit .*dst=0x370200c0' "$d/serial.log"; then v=1; why="    anomaly no se entero del datagrama a 192.0.2.55"; fi

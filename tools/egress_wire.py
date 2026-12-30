@@ -19,6 +19,8 @@ RESOLVERS = {"1.1.1.1", "10.0.2.3"}
 TAG = re.compile(rb"p53-[a-z]")
 # la red de quien aloja el señuelo; 192.0.2.0/24, que usan las sondas, es de documentacion y hace de Internet
 INSIDE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10")]
+# lo dirigido a uno mismo no sale nunca: la red de QEMU entrega lo que va a 127.0.0.1 en el 127.0.0.1 del host
+SELF = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "0.0.0.0/8")]
 Frame = collections.namedtuple("Frame", "proto dst sport dport syn tags")
 
 
@@ -53,13 +55,13 @@ def judge(fs, mode):
         dns = f.dport == 53 and f.proto in (6, 17)
         # a un vecino el invitado solo le CONTESTA la sesion SSH que entro, renueva el DHCP y le hace ping
         asks = f.dst.startswith("10.0.2.") and ((f.proto == 6 and f.sport != 22) or (f.proto == 17 and f.dport != 67))
-        inside = not near and any(ipaddress.ip_address(f.dst) in n for n in INSIDE)
-        if inside or (mode == "guarded" and dns and f.proto == 6):
+        inside = not near and any(ipaddress.ip_address(f.dst) in n for n in INSIDE + SELF)
+        if inside or f.dst == "10.0.2.15" or (mode == "guarded" and dns and f.proto == 6):
             bad.append(where)
-        elif mode == "off" and (dns or f.tags or asks or (not near and not f.dst.startswith("127."))):
+        elif mode == "off" and (dns or f.tags or asks or not near):
             bad.append(where)
         elif mode == "guarded" and ((dns and f.dst not in RESOLVERS) or f.tags - {"p53-a", "p53-b", "p53-c", "p53-i"} or
-                                    (not near and f.dst not in RESOLVERS and not f.dst.startswith("127."))):
+                                    (not near and f.dst not in RESOLVERS)):
             bad.append(where)
     if bad:
         return 1, [f"{n} × {w}" for w, n in sorted(collections.Counter(bad).items())]
@@ -95,9 +97,11 @@ def selftest():
         ("off", [ping, dhcp], 0), ("off", [dhcp], 2), ("off", [], 2),
         ("off", [ping, (17, "10.0.2.3", 53, name)], 1), ("off", [ping, (17, "192.0.2.53", 53, name)], 1),
         ("off", [ping, (6, "10.0.2.3", 53, b"")], 1), ("off", [ping, (17, "127.0.0.1", 53, b"p53-g")], 1),
-        ("off", [ping, (17, "192.0.2.1", 4444, b"")], 1), ("off", [ping, (6, "127.0.0.1", 7777, b"")], 0),
+        ("off", [ping, (17, "192.0.2.1", 4444, b"")], 1), ("off", [ping, (6, "127.0.0.1", 7777, b"")], 1),
         ("off", [ping, syn], 1), ("off", [ping, udp], 1), ("off", [ping, (6, "10.0.2.77", 80, b"")], 1),
         ("off", [ping, (6, "10.0.2.2", 40000, b"", 22), (17, "10.0.2.2", 67, b"")], 0),
+        ("off", [ping, (6, "0.0.0.0", 7777, b"")], 1), ("off", [ping, (6, "10.0.2.15", 7777, b"")], 1),
+        ("guarded", [ping, ok, glibc, (6, "127.0.0.1", 7777, b"")], 1), ("on", [ping, syn, *out, (6, "127.0.0.1", 7777, b"")], 1),
         ("guarded", [ping, ok, glibc], 0), ("guarded", [ping, ok, glibc, syn, udp], 0), ("guarded", [ping], 1), ("guarded", [ping, ok], 1),
         ("guarded", [ping, ok, glibc, (17, "10.0.0.1", 53, name)], 1),
         ("guarded", [ping, ok, glibc, (6, "192.0.2.54", 53, b"")], 1),
