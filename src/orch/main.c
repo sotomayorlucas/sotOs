@@ -3690,7 +3690,7 @@ static void orch_handle_gtk3demo(void)
     _m.len = 0;
     sot_msg_reply(&_m);
 
-    orch_fault_loop(orch_get_fault_ep());
+    orch_operator_app_loop();
     printf("[gtk3-demo] handler DONE alive=%d\n", sotbox_alive_count());
 
     g_validate_used[p] = false;
@@ -3773,10 +3773,9 @@ static void orch_handle_widgetfactory(void)
     sot_msg_reply(&_m);
 
     /* widget-factory is an UNMODIFIED forever-running GUI app — like gtk3-demo it
-     * renders its window then blocks on the wl_display fd.  It is the TERMINAL GUI
-     * app of the auto-demo (the last wl client), so the fault loop runs unbounded
-     * until the boot ends — exactly the proven gtk3-demo-as-terminal pattern. */
-    orch_fault_loop(orch_get_fault_ep());
+     * renders its window then blocks on the wl_display fd, until someone closes it:
+     * F12 with a keyboard, `kill` from the serial console or the scripted demo. */
+    orch_operator_app_loop();
     printf("[widget-factory] handler DONE alive=%d\n", sotbox_alive_count());
 
     g_validate_used[p] = false;
@@ -7194,56 +7193,6 @@ int main(int argc, char *argv[]) {
                             _m.len = 0;
                             sot_msg_reply(&_m);
                             shell_done = true;
-                        } else if (shell_op == ORCH_OP_POWEROFF) {
-                            /* Clean poweroff · persist state (WAL checkpoint +
-                             * flush · the simreboot Phase 1 "fsync boundary")
-                             * then power off the QEMU VM via the ACPI PM1a
-                             * control port (S5 soft-off · outw(0x604,0x2000)).
-                             * orch holds the full-range x86 IOPort cap, so no
-                             * new capability is needed. */
-                            printf("[orch] POWEROFF · clean shutdown requested\n");
-                            /* procd-authoritative-GC · final durable snapshot
-                             * of procd's authoritative table before the
-                             * checkpoint, so any runtime mutation not yet
-                             * drained is persisted at the shutdown boundary. */
-                            {
-                                extern int procd_wal_snapshot(void);
-                                (void)procd_wal_snapshot();
-                            }
-                            {
-                                sotfs_wal_payload_checkpoint_t ck;
-                                memset(&ck, 0, sizeof(ck));
-                                ck.shutdown_reason = 2;   /* POWEROFF (vs SIMREBOOT=1) */
-                                ck.total_records   = sotfs_wal_cursor();
-                                int wrc = sotfs_wal_log_checkpoint(&ck);
-                                sotfs_wal_flush();        /* durability boundary */
-                                printf("[orch] POWEROFF · WAL checkpoint+flush · rc=%d · records=%lu\n",
-                                       wrc, (unsigned long)ck.total_records);
-                            }
-                            /* Reply so the caller's sot_Call returns before the VM dies. */
-                            sot_msg_init(&_m, 0);
-                            _m.label = 0;
-                            _m.len = 0;
-                            sot_msg_reply(&_m);
-                            printf("[orch] POWEROFF · powering off VM (ACPI S5 · port 0x604)\n");
-                            {
-                                /* §5a · both ACPI ports are above the cut, so
-                                 * both resolve to the hi fragment · looked up
-                                 * per port anyway, because that is now the only
-                                 * way to name authority over a port. */
-                                extern sot_cap_t orch_io_cap_for_port(uint16_t);
-                                sot_cap_t c604  = orch_io_cap_for_port(0x604);
-                                sot_cap_t cB004 = orch_io_cap_for_port(0xB004);
-                                /* Modern QEMU (PIIX4/Q35, PMBA=0x600):
-                                 * PM1a_CNT=0x604 · 0x2000 = SLP_EN|S5 → exit.
-                                 * Try the older 0xB004 base as a fallback. */
-                                if (c604  != 0) sot_io_out16(c604,  0x604,  0x2000);
-                                if (cB004 != 0) sot_io_out16(cB004, 0xB004, 0x2000);
-                            }
-                            /* If still alive (port unavailable) halt the CPU so
-                             * we don't busy-spin · QEMU's timeout then reaps it. */
-                            printf("[orch] POWEROFF · ACPI write returned · halting CPU\n");
-                            for (;;) sot_yield();
                         } else {
                             printf("[orch] sotShell sent unexpected op=%lu · NAK\n",
                                    (unsigned long)shell_op);

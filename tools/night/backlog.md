@@ -2121,14 +2121,28 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   `just gate-static-pie`: 200 hilos de a uno, y con 34 a la vez entra otro visitante.
 - límites: 64 sigue siendo poco para un servidor con hilos; subirlo cuesta 9 KB cada uno y revisar las colas de `ipc.c`.
 
-### H-043 · Con el SeaBIOS 1.17 de Fedora 43, el firmware no termina de arrancar en el monitor
+### S-059 · La consola del operador se quedaba muda, o decía lo que no era
+- área: sotos
+- estado: done
+- riesgo: medio
+- evidencia: visto el 2026-12-30 al buscar por qué el guion del smoke no terminaba. Un programa gráfico no termina solo, y desde la
+  consola por puerto serie, o en el arranque sin nadie, orch no la atendía mientras tanto: ni `kill`. Con teclado sí hay salida, F12.
+  Además, con un atacante adentro `simreboot` contestaba `rc=0` sin reiniciar, y `poweroff` no apagaba, culpaba al puerto de ACPI y
+  cerraba la consola.
+- hecho: sin teclado la consola se atiende con el programa abierto, y el guion lo cierra con `kill` (`sleep <segundos>` es nuevo);
+  `poweroff` apaga siempre; `simreboot` dice que no se hizo. `just gate-all-boxes`, `tools/gtk-gate.sh` y `just gate-gtk3-window`.
+  El smoke pasa entero, 55 de 55, y tarda 133 s en vez de gastar su tope.
+- límites: con una caja viva no se puede lanzar otro programa ni reiniciar; hay que terminarla antes.
+
+### H-043 · La prueba de SeaBIOS escuchaba por un solo puerto
 - área: sothyper
-- estado: proposed
+- estado: done
 - riesgo: bajo
-- evidencia: medido el 2026-12-30 en `sotos-dev`, igual con el kernel anterior: once millones de salidas por el puerto `0x70` en 150 s y
-  nunca dice que no hay nada para arrancar. Cuatro comprobaciones de `test-sotkernel-boot` quedan en rojo; las otras 108 pasan. OVMF
-  no está en la imagen.
-- hecho cuando: esas cuatro pasan con esa versión, o se sabe qué registro del reloj espera.
+- evidencia: medido el 2026-12-30 con el SeaBIOS 1.17 de Fedora 43: cuatro comprobaciones de `test-sotkernel-boot` en rojo. Primero se
+  anotó que el firmware no terminaba de arrancar, y no era así: arrancaba y esperaba. El de 128 KB no usa el puerto serie como pantalla
+  y dice «No bootable device» solo por el de depuración, `0x402`; el monitor lo buscaba en COM1.
+- hecho: el monitor reconoce la frase en los dos puertos, cada uno con su lugar en ella, porque el de 256 KB los usa a la vez y salen
+  intercalados. Pasan las dos variantes, en un segundo. Es código de prueba (`VMM_TEST_ACPI`): el monitor de siempre no cambia.
 
 ## Entorno
 

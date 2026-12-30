@@ -389,7 +389,8 @@ eventfd made the app bail out early, so the battery carried on past it.
 
 Fixing eventfd made the app work, the app then correctly ran forever, and the
 truncation became visible. The 41/12 baseline was itself an artifact: those
-signatures were being measured only because a GUI app was failing.
+signatures were being measured only because a GUI app was failing. Since 2026-12-30 the script leaves it 20 s on
+screen and closes it with `kill`, so what follows it runs (S-059).
 
 Moving the entry to the end of the battery restores 41/12 **with a working
 eventfd**. The file already carries a note about exactly this failure with a

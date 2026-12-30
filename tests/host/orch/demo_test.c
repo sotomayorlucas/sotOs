@@ -149,6 +149,12 @@ orch_fault_loop(sot_cap_t ep)
 	}
 	puts("loop leave");
 }
+/* The same loop with the operator's console served; the difference is not visible here. */
+void
+orch_operator_app_loop(void)
+{
+	orch_fault_loop(orch_get_fault_ep());
+}
 
 int
 orch_procd_spawn(uint64_t parent,

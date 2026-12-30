@@ -2,8 +2,8 @@
   "version": 1,
   "description": "Captured from the seven pre-R4 Perl transforms; migration baseline, not generated from demo-scenarios.json.",
   "catalog_sha256": {
-    "LEAN": "01ed481001424da1d5389f5102be962587293d696dc0b1901947f0de569587ca",
-    "FULL": "730873af7782b3ea7499c2920dfb084a9bb9d5464ab53ce133b5e0398aaeadab"
+    "LEAN": "4c837d2bd84af73afe22d80332647607acfcb60fdd69358e4f1a863268e0330f",
+    "FULL": "d3ea7b9eadc32137f60ad12555ba48d25873cf14cc40265b73f629a737815d23"
   },
   "tools": {
     "tools/bbsh-gate.sh": {

@@ -21,7 +21,7 @@ for t in build/images/kernel-x86_64-pc99 build/images/sotfs.img build/images/sot
   [ -f "$t" ] || { echo "[gtk-gate] missing $t · run 'just build'"; exit 2; }
 done
 rm -f "$SLOG"
-echo "[gtk-gate] booting (auto-demo: gtkspike → gtk3-widget-factory terminal · ~170s)..."
+echo "[gtk-gate] booting (auto-demo: gtkspike → gtk3-widget-factory, then kill · ~170s)..."
 timeout 180 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
   -kernel build/images/kernel-x86_64-pc99 -initrd build/images/sotOs-root-image-x86_64-pc99 \
   -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 \
@@ -101,7 +101,7 @@ ncommit=$(LC_ALL=C grep -acE '\[wl-compositor\] commit .*412x383' "$SLOG")
 # #2 GTK fidelity (broader-apps) · the REAL off-the-shelf Linux app · an UNMODIFIED
 # Alpine gtk3-widget-factory (NOT our gtkspike fixture, no per-app code · orch
 # supplies the GTK env) — the canonical GTK widget showcase (buttons/switches/
-# sliders/GtkTreeView/GtkNotebook/dialogs/spinners).  It is the TERMINAL GUI app of
+# sliders/GtkTreeView/GtkNotebook/dialogs/spinners).  It is the last GUI app of
 # the auto-demo and renders its large window (4-digit width ~1301x784, unique vs
 # gtkspike(412)/doom(640)) repeatedly over wl_shm.  Proves "real Linux GTK apps run,
 # full widget set rasterizes".  (gtk3-demo is covered by tools/gtk3-demo-window-gate.sh.)
@@ -112,6 +112,10 @@ nwf=$(LC_ALL=C grep -acE '\[wl-compositor\] commit .*[0-9]{4}x[0-9]{3} ' "$SLOG"
 [ "${nwf:-0}" -ge 30 ] \
   && echo "PASS · ${nwf} gtk3-widget-factory commits over wl_shm (full widget set rasterized)" \
   || { echo "FAIL · only ${nwf:-0} widget-factory (4-digit-width) commits"; fail=1; }
+# S-059 · it never ends by itself and there is no keyboard to press F12: the console is served meanwhile and `kill` closes it.
+{ [ "$(sg '\[sotshell\] kill · pid=1 terminated')" -ge 1 ] && [ "$(sg '\[widget-factory\] handler DONE alive=0')" -ge 1 ]; } \
+  && echo "PASS · the console answered while the window was open, and \`kill\` closed it" \
+  || { echo "FAIL · widget-factory was not closed from the console"; fail=1; }
 # the wl message-reassembly fix · widget-factory's larger/split flushes must NOT EINVAL
 { [ "$(sg 'Error flushing display')" -eq 0 ] && [ "$(sg '\[wl\] malformed')" -eq 0 ]; } \
   && echo "PASS · no wl_display flush EINVAL (TX reassembly handles split/large batches)" \

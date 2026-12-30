@@ -61,6 +61,10 @@ mon "sendkey ret"
 waitfor 'spawned gtk3-demo' 40 || echo "[gtk3win] WARN · gtk3-demo spawn marker not seen yet"
 echo "[gtk3win] launched · rendering ~55s…"
 sleep 55
+# 3b) F12 closes the program and gives the console back: it is the operator's way out (S-059)
+f12_at=$(stat -c %s "$SLOG"); mon "sendkey f12"
+for i in $(seq 1 15); do LC_ALL=C grep -qa '\[gtk3-demo\] handler DONE' <(tail -c "+$((f12_at + 1))" "$SLOG") && break; sleep 1; done
+sleep 2; for k in l i s t; do mon "sendkey $k"; sleep 0.2; done; mon "sendkey ret"; sleep 3
 
 # 4) verdict
 echo "=== gtk3-demo · GRAPHICAL window path ==="; fail=0
@@ -75,6 +79,11 @@ ncommit=$(sge '\[wl-compositor\] commit .*852x699')
 [ "${ncommit:-0}" -ge 5 ] \
   && echo "PASS · ${ncommit} gtk3-demo 852x699 commits over wl_shm (window rendered repeatedly)" \
   || { echo "FAIL · only ${ncommit:-0} gtk3-demo 852x699 commits"; fail=1; }
+
+after(){ LC_ALL=C grep -ac "$1" <(tail -c "+$((f12_at + 1))" "$SLOG"); }
+{ [ "$(after '\[gtk3-demo\] handler DONE alive=0')" -ge 1 ] && [ "$(after 'sotos> list')" -ge 1 ]; } \
+  && echo "PASS · F12 closed the program and the operator's console answers again" \
+  || { echo "FAIL · after F12: closed=$(after '\[gtk3-demo\] handler DONE alive=0') console=$(after 'sotos> list')"; fail=1; }
 
 # the bug-of-record · libwayland-cursor grows its cursor pool (ftruncate + resize);
 # the compositor must follow o->size or a create_buffer at the grown offset EPROTOs.

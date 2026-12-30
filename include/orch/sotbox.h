@@ -71,6 +71,7 @@ int             sotbox_alive_count(void);
 /* L3b-T1: orchestrator's shared-EP fault loop (implemented in orch/fault_loop.c).
  * Blocks until all sotBoxes have exited. */
 void            orch_fault_loop(sot_cap_t shared_ep);
+void            orch_operator_app_loop(void);   /* the same, for a program that does not end by itself: F12 or `kill` closes it */
 
 /* SESSION OWNER · arm the NEXT orch_fault_loop to end when `pid` exits, reaping
  * whatever the session left resident, instead of waiting for alive_count==0.

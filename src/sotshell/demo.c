@@ -28,8 +28,8 @@ static const char *const demo_commands[] = {
     FULL("sotctl sessions"),
     FULL("dpkg-install"),
 
-    /* gtk3-widget-factory never exits, so it is the TERMINAL entry at the end
-     * of this catalog: anything placed after it can never run. */
+    /* gtk3-widget-factory does not end by itself: it closes this catalog, with
+     * the `kill` that ends it. */
     FULL("sdlspike"),
     FULL("doomwl"),
     FULL("gtkspike"),
@@ -157,11 +157,14 @@ static const char *const demo_commands[] = {
     "sottrace",
     FULL("churn"),
 
-    /* TERMINAL: MUST BE THE LAST ENTRY.  This app never exits (its fault loop
-     * runs unbounded until the boot ends), so every command after it is dead.
-     * Placed mid-battery it silently killed ~40 later steps in a FULL build;
-     * an entry that does not return belongs at the end. */
+    /* A program that does not end by itself, used the way an operator would:
+     * opened, left on screen, looked up in `list` and closed.  Without the
+     * `kill`, whatever comes after it waits for ever; if the program died on
+     * its own, `kill` says so and the step counts as failed. */
     FULL("gtk3-widget-factory"),
+    FULL("sleep 20"),
+    FULL("list"),
+    FULL("kill 1"),
 };
 #undef FULL
 

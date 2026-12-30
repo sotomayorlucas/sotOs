@@ -232,8 +232,8 @@ Los umbrales se escriben antes de mirar los datos. Este documento no fija ningun
 - `ENOSPC` llega con espacio libre en `df`: el índice no sigue el espacio.
 - **La detención se nota por el reloj:** la syscall que la causó tarda lo que tarde el acuse. Con un `procd` sano
   y el canal puesto son 0,3 ms de más; a 115 200 baudios, en hardware real, serían unos 6 ms (calculado, no medido).
-- **Una caja sin acuse no se suelta sola**, y nadie la puede terminar a mano: `kill` de sotShell no está hecho
-  (S-020). Se va con su sesión. En el arranque sin operador, una demo detenida frena a las siguientes.
+- **Una caja sin acuse no se suelta sola**, y se va con su sesión. El operador la puede terminar con `kill <pid>`
+  desde el 2026-12-30 (S-020); no se probó con una detenida. En el arranque sin operador, una demo detenida frena a las siguientes.
 - **Lo que `procd` puede afirmar es que la línea salió de la UART, no que alguien la guardó.** Con el disco del host
   lleno QEMU tira los bytes sin avisar, y `procd` acusa igual (medido con `/dev/full`: las 4 caídas siguieron de largo);
   con un socket sin nadie del otro lado debería pasar lo mismo. Cerrarlo pide que el host conteste cada línea, y eso es

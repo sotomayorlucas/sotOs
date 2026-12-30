@@ -132,6 +132,12 @@ class ShellModulesTest(unittest.TestCase):
             listed = [word for line in help_text.splitlines() if line.startswith("  ")
                       for word in line.split()]
             self.assertCountEqual(listed, names)
+            for line in ("sleep", "sleep 0", "sleep 3601", "sleep x"):      # nothing to wait for: it says how it is used
+                output = run([str(binary), "0", "raw", line])
+                self.assertIn(b"usage: sleep <seconds>", output)
+                self.assertIn(b"@RESULT status=-1 calls=0", output)
+            refused = run([str(binary), "37", "raw", "simreboot"])         # with a box alive orch refuses: not a success
+            self.assertIn(b"simreboot \xc2\xb7 NOT done", refused)
             self.assertTrue(all(len(line) <= 78 for line in help_text.splitlines()))
             for name in names:
                 with self.subTest(help=name):

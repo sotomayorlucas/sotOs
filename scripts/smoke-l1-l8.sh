@@ -2,8 +2,8 @@
 # sotOs · L1-L8 smoke regression check
 #
 # Boots the kernel + root + orchestrator in QEMU, captures serial
-# stdout for ~30 seconds, then greps for the headline lines from
-# each milestone. Exit 0 only when all requested raw substrings exist, 1 for missing results,
+# stdout until the scripted demo powers the machine off, then greps
+# for the headline lines from each milestone. Exit 0 only when all requested raw substrings exist, 1 for missing results,
 # 2 for inconclusive coverage/reconstruction. The normalized log is diagnostic.
 # This is a smoke signature check, not emitter authentication: guest output and
 # command echoes share the serial and can contain the same substrings.
@@ -11,39 +11,17 @@
 # Usage:
 #   bash scripts/smoke-l1-l8.sh            # 4096 MiB, like `just run-headless`
 #   SMOKE_MEM=8192 bash scripts/smoke-l1-l8.sh
-#   SMOKE_TIMEOUT=900 bash scripts/smoke-l1-l8.sh   # alcanzar la cola de la bateria
+#   SMOKE_TIMEOUT=900 bash scripts/smoke-l1-l8.sh   # en una maquina lenta o cargada
 #
 # Designed to be runnable from CI once the build is current.  Does
 # NOT rebuild · assumes `just build` has produced fresh images.
 #
 # ---------------------------------------------------------------------------
-# LO QUE QUEDA ROJO, Y POR QUE (auditado 2026-09-16 · no re-derivarlo)
+# Los 55 pasan desde el 2026-12-30, con la imagen larga (`just build-full`).  Un rojo de aca es una falla.
 #
-# Los que fallan hoy NO son marcadores renombrados.  Comparten una causa: el
-# guion de la demo corre TODO como trusted/Tier-0, y el propio serial lo dice:
-#
-#   [functor] pid=1 trusted · tier-pin · would promote → 1 · suppressed
-#
-# Con las promociones suprimidas, la ruta del ATACANTE Tier-2 nunca se ejecuta,
-# y con ella no aparecen:
-#   L6·silenced, L7·canary (admin/backer/ops), L8·canary-log, A3·anomaly,
-#   A3·round-trip, sotFS-θ (RANSOMWARE), sotNet-β-4, γ-Phase-3-D.
-#
-# Que el codigo sigue ahi se verifico uno por uno: `SILENT (rollback` vive en
-# src/lucas/handlers_fs.c, las filas canary de /etc/passwd en
-# src/lucas/backends_static.c, `anomaly-driven promotion` en src/orch/main.c,
-# `RANSOMWARE candidate` en src/sotfs/graph_curvature.c.  Y varios SI aparecen
-# en el arranque INTERACTIVO (el de bbsh, que es donde vive el atacante): en el
-# serial de gate-egress-dns estan `[vfs] TIER 2 · canary content active` y
-# `[canary] pid=1 read /etc/passwd`.
-#
-# O sea que esto no es deuda de strings: es que estas firmas pertenecen a la
-# ruta interactiva, no a la bateria scripteada, y este gate quedo apuntando a
-# la bateria.  Se dejan ROJAS a proposito — tapar un gate que reporta una
-# brecha de cobertura real es peor que verlo rojo.  El arreglo de verdad es
-# moverlas a un gate de la ruta interactiva (el patron de
-# tools/gtk3-demo-window-gate.sh: F12 + tipear) o hacer que la bateria spawnee
-# un sotbox Tier-2 de verdad.
+# Durante meses hubo rojos «a proposito», y tapaban fallas de verdad: el guion no llegaba al final porque
+# gtk3-widget-factory no termina solo, y antes de eso porque agotaba los hilos del kernel (S-058, S-059).
+# La imagen corta omite casi todo este guion: no es la de este gate.
 #
 # Cinco chequeos esperaban textos que el codigo dejo de imprimir (dos de seL4, tres que
 # perdieron una letra griega) y fallaron en todos los arranques desde entonces.  Ahora
@@ -104,33 +82,8 @@ fi
 # battery fails for a reason that has nothing to do with the code under test.
 MEM="${SMOKE_MEM:-4096}"
 
-# 120 -> 300 s, con una medicion detras.  Hasta el 2026-09-16 la bateria
-# scripteada ABORTABA a las ~27k lineas (un `dns install` con argumentos mal
-# parseados devolvia -1 y el loop hacia `break`), asi que 120 s alcanzaban de
-# sobra: no porque la bateria fuera corta, sino porque se cortaba sola.  Con eso
-# arreglado corre entera: medido, 900 s dan 70283 lineas y TODAVIA no llega a
-# `scripted demo complete`.
-#
-# 300 s era un compromiso explicito, no el numero correcto: alcanzaba para la
-# mayor parte de las firmas L1-L8 sin convertir el gate en una espera de 15
-# minutos.  Dejo de alcanzar el 2026-09-17, y por una razon medida.
-#
-# 300 -> 600 s.  pipe2() dejo de descartar O_NONBLOCK (handlers_fs.c), que era
-# un flag aceptado-y-descartado — el cliente pedia un pipe no bloqueante y
-# recibia uno bloqueante.  Con la semantica correcta, el pipeline de dpkg/apt
-# pasa de parkear a girar en EAGAIN, y la bateria tarda aproximadamente el
-# doble.  Medido, mismo build, mismo dia:
-#
-#   300 s -> 28 passed / 25 failed   (no llega ni al prompt del shell)
-#   600 s -> 40 passed / 13 failed   (equivalente a la linea de base 41/12;
-#                                     la 13a firma rota entre corridas)
-#
-# Esto NO es el numero correcto tampoco, y la causa de fondo esta identificada:
-# LUCAS_PIPE_BUF_SIZE es 4096 y Linux usa 65536 (F_GETPIPE_SZ lo reporta, asi
-# que ademas es observable por el guest).  Con lecturas bloqueantes un buffer
-# de 4 KiB no se notaba; con O_NONBLOCK real el pipeline queda limitado por
-# syscalls.  Agrandar el buffer es el arreglo, y es un cambio propio: 64 KiB x
-# LUCAS_PIPE_POOL(64) son 4 MiB estaticos en orch y hay que medir el pool antes.
+# Un tope, no una espera: el guion apaga la maquina cuando termina.  Medido el 2026-12-30 con KVM: 133 s de punta
+# a punta.  Hasta ese dia el ultimo programa no terminaba nunca y cada corrida gastaba el tope entero.
 TIMEOUT="${SMOKE_TIMEOUT:-600}"
 
 echo "Booting sotOs in QEMU (${TIMEOUT}s budget · ${MEM} MiB · virtio-blk per-read log throttled)..."

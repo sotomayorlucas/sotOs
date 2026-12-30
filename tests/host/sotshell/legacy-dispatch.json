@@ -120,6 +120,7 @@
       "banner",
       "verify",
       "bench",
+      "sleep",
       "simreboot",
       "quit",
       "poweroff",
@@ -1849,8 +1850,8 @@
       "error": 37,
       "mode": "raw",
       "line": "simreboot",
-      "sha256": "b6f76d565554be66eb5fecb45377ebcfd245107de111f6e7bf066eb4e7ff970b",
-      "result": "@RESULT status=0 calls=1 yields=0"
+      "sha256": "4087e794e193f4ddb8ee37dc35cc4949415c015cdec7cd17baf940a730c24dfb",
+      "result": "@RESULT status=-1 calls=1 yields=0"
     },
     {
       "error": 37,
