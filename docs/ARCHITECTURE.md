@@ -288,6 +288,13 @@ tabla:
   la autoridad del VMM y nada más: mandarle bytes a `mercury_gate`, que los
   valida igual (G2 no depende del VMM), y texto a `sotsh`, que lo sanea. No
   gana un camino a la red.
+- **`sothyper_vmm_0` queda fuera del TCB del confinamiento, a propósito.** La
+  emulación de dispositivos procesa datos del invitado y no está auditada: el
+  modelo de amenazas da por hecho que un invitado hostil puede tomar el VMM. Lo
+  que eso le da es la autoridad del VMM, que el SDF limita a hablar con
+  `mercury_gate` y con `sotsh`. No puede saltearse el SDF ni el gate. Lo que sí
+  se pierde es la confianza en lo que el VMM informa de sí mismo (su filtro y
+  sus contadores).
 - El kernel invitado y su pila TCP/IP quedan fuera del TCB, como el programa
   de un sotBox.
 - `serial_term` ocupa el lugar de la terminal: por él pasan las órdenes del
