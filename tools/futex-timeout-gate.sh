@@ -76,14 +76,11 @@ for l in sys.stdin:
     sys.stdout.write("%.3f %s" % (time.time(), l))' > "$CLOG"
 
 echo
-# CPython's stdout goes to the CONSOLE, not the SSH channel: the python pool is
-# spawned as its own heavy box attached to the serial console, so its output
-# arrives prefixed with the guest tag rather than down the session that asked
-# for it. The first version of this gate read $CLOG and reported a failure for a
-# run that had worked -- looking in the wrong place, which is the mistake this
-# whole family of gates exists to stop making.
-echo "=== what the guest reported (console, not the SSH channel) ==="
-LC_ALL=C grep -a 'guest:.*FUTEXTMO' "$SLOG" | head -4
+# CPython's stdout goes down the SSH session that asked for it.  It used to come
+# out of the serial console, and this gate kept looking there and reporting a
+# failure for a run that had worked.  Read both.
+echo "=== what the guest reported ==="
+LC_ALL=C grep -ahE 'FUTEXTMO +[0-9.]+ ' "$CLOG" "$SLOG" | head -4
 echo "=== futex timeout lines on the console ==="
 LC_ALL=C grep -a 'futex.*TIMED OUT' "$SLOG" | head -5
 echo "=== python spawned? ==="
@@ -98,16 +95,15 @@ if [ "$spawned" -lt 1 ]; then
   exit 2
 fi
 
-WAIT_S="$WAIT_S" python3 - "$SLOG" <<'PY'
+WAIT_S="$WAIT_S" python3 - "$CLOG" "$SLOG" <<'PY'
 import os, re, sys
 want = float(os.environ['WAIT_S'])
 guest = None
-for ln in open(sys.argv[1], errors='replace'):
-    # The execve log line echoes the whole command, including the literal
-    # "FUTEXTMO" inside print(...). Only the guest's own output carries the
-    # guest tag, so key on that rather than trying to exclude the echo.
+for ln in (l for f in sys.argv[1:] for l in open(f, errors='replace')):
+    # The echo of the command carries the literal "FUTEXTMO" too, but followed
+    # by `', round(`: only the output has a number there.
     m = re.search(r'FUTEXTMO\s+([0-9.]+)\s+(\w+)', ln)
-    if m and 'guest:' in ln:
+    if m:
         guest = (float(m.group(1)), m.group(2))
         break
 if guest is None:

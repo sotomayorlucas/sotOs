@@ -699,7 +699,10 @@ ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-9500}"
 #
 # El margen sigue siendo el mismo tipo de margen: el numero depende del
 # planificador, no del codigo.
-ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-545}"
+#
+# DE 545 A 90 (2026-12-30) · ESE TOPE YA NO TOPABA.  Con kernel32 la suite llega a su resumen y da 77, dos medidas seguidas en
+# maquinas distintas: podian aparecer cuatrocientos fallos nuevos y el gate decia PASS.
+ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-90}"
 # HITO 7 · LA VISTA DE 32 BITS DEL REGISTRO · `Wow6432Node`.
 #
 # Un proceso de 32 bits que escribe en
@@ -1560,7 +1563,7 @@ ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2307}"
 # El arnes las llama por SYSCALL CRUDA, porque no viven en ntdll sino en
 # win32u.dll, que usa la segunda tabla de NT (bit 0x1000).  Es exactamente lo
 # que hace un binario que se salta ntdll, asi que de paso ejercita ese camino.
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-110}"
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-5}"      # da 0; el 110 era de cuando no llegaba al resumen (2026-12-30)
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,

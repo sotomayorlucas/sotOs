@@ -53,7 +53,7 @@ echo "[wine-gate] booting headless · accel=$LABEL · monitor=$MON (timeout ${TI
 timeout "$TIMEOUT" qemu-system-x86_64 -m 4096 -display none $ACCEL \
   -serial "file:$SLOG" \
   -kernel build/images/kernel-x86_64-pc99 -initrd build/images/sotOs-root-image-x86_64-pc99 \
-  -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 \
+  -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0,snapshot=on -device virtio-blk-pci,drive=sd0 \
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
   -device virtio-gpu-pci -device virtio-keyboard-pci -device virtio-tablet-pci \
   -monitor "unix:$MON,server,nowait" &

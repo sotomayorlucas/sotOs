@@ -24,7 +24,7 @@ for t in build/images/kernel-x86_64-pc99 build/images/sotfs.img build/images/sot
 # + rebuild if the loader is absent.
 rm -f "$SLOG" "$MON"; : > "$SLOG"
 
-if [ -w /dev/kvm ] 2>/dev/null; then ACCEL="-enable-kvm -cpu host"; TIMEOUT=240; OBS=120; LABEL=KVM
+if [ -w /dev/kvm ] 2>/dev/null; then ACCEL="-enable-kvm -cpu host"; TIMEOUT=500; OBS=400; LABEL=KVM   # Wine espera 5 min un aviso de su wineboot que no llega, y sigue (S-054)
 else ACCEL="-accel tcg -cpu max"; TIMEOUT=1200; OBS=700; LABEL=TCG; fi
 
 mon(){ python3 - "$MON" "$1" <<'PY' 2>/dev/null || true
@@ -37,7 +37,7 @@ waitfor(){ for i in $(seq 1 "${2:-60}"); do LC_ALL=C grep -qa "$1" "$SLOG" 2>/de
 echo "[wine-crt-gate] booting headless · accel=$LABEL (timeout ${TIMEOUT}s)…"
 timeout "$TIMEOUT" qemu-system-x86_64 -m 4096 -display none $ACCEL -serial "file:$SLOG" \
   -kernel build/images/kernel-x86_64-pc99 -initrd build/images/sotOs-root-image-x86_64-pc99 \
-  -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 \
+  -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0,snapshot=on -device virtio-blk-pci,drive=sd0 \
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
   -device virtio-gpu-pci -device virtio-keyboard-pci -device virtio-tablet-pci -monitor "unix:$MON,server,nowait" &
 QPID=$!; trap 'kill $QPID 2>/dev/null; rm -f "$MON"' EXIT
