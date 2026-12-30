@@ -152,6 +152,8 @@ imágenes con un arreglo quitado hace fallar lo suyo y nada más.
     conexión nueva no se encola. A la caja se le contesta «enviado»: es lo que se ve cuando el de enfrente no lee;
   - *procesos*: `kill`, `pidfd_open`, `pidfd_getfd`, `getpgid` y `getsid` contestan por un pid de otra vista lo mismo que por uno
     que nadie tiene.
+- Una sesión termina a los suyos: según la ranura del proceso, `kill $!` contestaba éxito, el hijo seguía vivo y el `wait` siguiente
+  no volvía (S-062).
 - `ls` muestra los enlaces simbólicos que uno crea. No los mostraba.
 - Un número de inodo reusado ya no hereda el dueño, el borrado ni el overlay del archivo anterior.
 

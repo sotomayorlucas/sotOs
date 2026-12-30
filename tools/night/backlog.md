@@ -2158,6 +2158,17 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - límites: `0.0.0.0` contestaba «conectado» aunque nadie escuchara; ahora es lo que dice Linux. Conectarse a la propia IP se rechaza
   siempre, también si uno escucha ahí (S-033).
 
+### S-062 · `kill` a un proceso propio contestaba que sí y no hacía nada
+- área: sotos
+- estado: done
+- riesgo: medio
+- evidencia: medido el 2026-12-30 en una sesión SSH: de seis `sleep` en segundo plano, `kill` terminó a dos; los otros cuatro
+  terminaron solos. `kill` devolvía 0 en los seis, y un `wait` sobre uno que no termina no vuelve nunca. Se buscaba al destino en la
+  tabla de `procd` por su número de ranura, y `procd` numera de otra manera: encontraba a otro o a nadie, y ahí contestaba «enviada».
+- hecho: a una caja viva de su vista, nombrada con el pid que se le mostró, la señal le llega. `just gate-coherence` termina a seis.
+- límites: a un pid que no existe, una sesión todavía recibe éxito y no `No such process` (visto en el registro), y por lo
+  que dice el código pasa igual con los procesos que inventa la persona.
+
 ## Entorno
 
 ### E-001 · Las comprobaciones TLA+ no corren en esta máquina

@@ -197,6 +197,7 @@ echo una-linea-larga > $LONG; echo hi > $LONG; r corto-ruta-larga "\$(cat $LONG)
 exec 3< /tmp/x1; rm /tmp/x1; r abierto-y-borrado "\$(cat <&3)"
 r modo "\$(stat -c %a /tmp/welcome)"
 chmod 600 /tmp/welcome; r modo-propio "\$(stat -c %a /tmp/welcome)"
+for i in 1 2 3 4 5 6; do sleep 4 & P="\$P \$!"; done; kill \$P; for p in \$P; do wait \$p; K="\$K \$?"; done; r mata-propios "\$K"
 echo "@fin ok"
 GUEST
 # aparte, para que ninguna sea larga: con la maquina cargada, el TCP del invitado corta la que tarda sin avanzar (S-018)
@@ -224,6 +225,7 @@ ck "un texto corto no deja la cola (propio)"    "$(got corto-propio)"      "hi 3
 ck "lo mismo con una ruta de 110 bytes"         "$(got corto-ruta-larga)"  "hi 3"
 ck "un archivo borrado y abierto se sigue leyendo" "$(got abierto-y-borrado)" "hi"
 ck "chmod de un sembrado se nota en stat"        "$(got modo-propio)"       "600"
+ck "kill a seis procesos propios los termina a los seis" "$(got mata-propios)" "143 143 143 143 143 143"
 MODE0=$(got modo)
 sleep 1; CLOG="$OUT/moves.log"; session "$MOVES" > "$CLOG" 2>&1
 [[ "$(got fin)" == ok ]] || { echo "[coherence] INCONCLUSIVE · la sesion de mv y ln no termino · $CLOG"; tail -n 5 "$CLOG"; exit 2; }

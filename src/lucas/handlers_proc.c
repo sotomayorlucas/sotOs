@@ -2654,6 +2654,7 @@ static int64_t kill_core(lucas_state_t *st, uint64_t pid, uint64_t signo, int si
      * every child a shell ever created. A raw 1..8 passes through unchanged, so
      * `kill 1` in the demo scripts keeps working. */
     extern int64_t sotbox_pid_arg_to_synthetic(int64_t pid_in);
+    const uint64_t said = pid;
     pid = (uint64_t)sotbox_pid_arg_to_synthetic((int64_t)pid);
 
     /* F_proc · load caller's view to know if we're in SYNTH_FORK mode. */
@@ -2666,15 +2667,23 @@ static int64_t kill_core(lucas_state_t *st, uint64_t pid, uint64_t signo, int si
      * muestran (medido con dos sesiones), y podia matar una caja que esta en la verdad. */
     const int hidden = pid >= 1 && pid <= SOTBOX_MAX_SLOTS && lucas_beyond_view(st, sotbox_get_slot((int)pid - 1));
     int have_target = !hidden && (lucas_proct_find_synthetic_pid((uint32_t)pid, &target_view) == 0);
+#ifndef MUT_KILL_LIES
+    /* Una caja viva de su vista, nombrada con el pid que se le mostro: la señal va de verdad.  La tabla de
+     * procd numera de otra manera, y buscar ahi por ranura encontraba a otro o a nadie: segun la ranura,
+     * `kill $!` contestaba que si, el hijo seguia vivo y el `wait` siguiente no volvia nunca (S-062). */
+    const int named = said > SOTBOX_MAX_SLOTS && pid >= 1 && pid <= SOTBOX_MAX_SLOTS && !hidden && sotbox_get_slot((int)pid - 1);
+#else
+    const int named = 0;
+#endif
 
-    if (have_target && target_view.functor_proc == FPROC_SYNTH_FORK) {
+    if (!named && have_target && target_view.functor_proc == FPROC_SYNTH_FORK) {
         /* Target is a synth child · pretend the signal landed. */
         printf("[lucas] kill(pid=%d, signo=%d) to synth slot · synthetic success rc=0\n",
                (int)pid, (int)signo);
         return 0;
     }
 
-    if (!have_target && have_caller &&
+    if (!named && !have_target && have_caller &&
         caller.functor_proc == FPROC_SYNTH_FORK &&
         pid >= 1 && pid <= 65535) {
         /* Hybrid lie · believable Linux pid range, no procd record.
