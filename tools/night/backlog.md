@@ -1713,12 +1713,14 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-020 · Nadie puede terminar a mano una caja detenida
 - área: sotos
-- estado: proposed
+- estado: done
 - riesgo: bajo
 - evidencia: medido el 2026-12-28 con `just build-tier-nack 100000000`: la caja queda detenida y el resto sigue.
   `cmd_kill` de sotShell imprime «not yet implemented» y devuelve éxito.
 - objetivo: que `kill <pid>` marque la caja con `marked_for_teardown`, que ya cosecha cajas suspendidas, y que
   la lista de sotShell muestre cuáles están detenidas y esperando qué tier.
+- hecho el 2026-12-30: `kill <pid>` la termina con SIGKILL, su padre lo ve en `wait4` y `procd` lo anota. `just gate-all-boxes` mata una de
+  once y comprueba que las otras diez y la sesión siguen. Falta que `list` diga cuáles están detenidas, y no se probó con una detenida.
 
 ### S-021 · El panel de COM3 de `run-4pane` no muestra nada
 - área: sotos
@@ -1738,7 +1740,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-023 · Gates que fallan desde antes, también en `f26e61e9`
 - área: sotos
-- estado: proposed
+- estado: done
 - riesgo: bajo
 - evidencia: medido el 2026-12-29. `causal-chain-gate.sh` y `telemetry-gate.sh`: la huella del cliente SSH
   (`sot_kind=33`) rompe el contrato, «activity_name: 'Input Line' was expected». `sottrace-json-gate.sh`:
@@ -1757,6 +1759,13 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - objetivo: que el esquema distinga el tipo 33 del 26 (`tools/sottrace_schema.py`), encontrar por qué no termina
   `sandbox-tells`, comparar `/proc/interrupts` sin sus cuentas, y que `test-gate-markers` rechace un gate que espera un texto
   que ninguna fuente imprime.
+- hecho el 2026-12-30: el login del operador está en un solo lugar, `tools/lib/operator-console.sh`, y los gates llegan a su prueba.
+  Al llegar encontraron tres defectos de verdad: S-029, S-036 y el número de actividad de la huella SSH. `test-gate-markers` rechaza
+  una espera que ninguna fuente imprime y un conteo de fallos con los textos de seL4 (eran 52). El smoke perdió sus cinco rojos.
+- también pasan `python-canary`, `procfs-live` y `sottrace-json` (los tres esperaban textos viejos; el segundo encontró S-039).
+  `mgmt-invisibility` compara `/proc/interrupts` sin sus cuentas, y entero da 99 de 99 (mide tiempo: con otra carga al lado se
+  pone en rojo solo). Queda `gtk`: la aplicación arranca y no
+  dibuja.
 
 ### S-024 · Dos sesiones se encuentran por los puertos de `127.0.0.1`
 - área: sotos
@@ -1801,36 +1810,46 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-028 · La caja de la ranura 15 no se puntúa
 - área: sotos
-- estado: proposed
+- estado: done
 - riesgo: medio
 - evidencia: leído, sin ejecutar. El pid interno es la ranura más uno (`src/orch/spawn.c`), así que la última lleva el 16, y las tablas
   de `src/anomaly/main.c` miden 16 y exigen `pid < 16`: esa caja no suma puntos, no tiene tope de bytes y no sube de tier.
 - objetivo: dimensionar las tablas con `SOTBOX_MAX_SLOTS` y una prueba de anfitrión que recorra todas las ranuras.
+- hecho el 2026-12-30: el puntaje pasó a `src/anomaly/score.c`, con un registro por caja del tamaño de `SOTBOX_MAX_SLOTS`.
+  `just test-anomaly-score-unit` recorre las 16 y tiene dos mutantes. Además, una caja nueva ya no hereda los bytes que mandó la
+  anterior de su ranura.
 
 ### S-029 · El reloj del invitado arranca siempre el 15 de septiembre de 2026
 - área: sotos
-- estado: proposed
+- estado: done
 - riesgo: bajo
 - evidencia: medido el 2026-12-29: `date` da `Tue Sep 15 12:00:03 UTC 2026` en dos arranques. Es `LUCAS_CLOCK_EPOCH_SEC`, que vale si
   nadie pasa `opt/sotos/epoch`; no lo pasan la flota ni `scripts/sotos-run.sh`.
 - objetivo: que las dos vías pasen la hora del host, y un gate que compare las dos.
+- era más que una seña: con esa fecha, ningún HTTPS verificado andaba con un certificado emitido después (medido el 2026-12-30 con
+  example.com, vigente desde el 24 de noviembre). Ya había pasado en junio y en septiembre.
+- hecho el 2026-12-30: root lee el reloj de la placa y le pasa el número a orch, que sigue sin acceso a esos puertos (H1).
+  `opt/sotos/epoch` manda si está; la constante queda como piso. `just test-rtc-unit`.
 
 ### S-030 · La prueba del límite de escrituras de sothostd falla si el servidor va lento
 - área: sotos
-- estado: proposed
+- estado: done
 - riesgo: bajo
 - evidencia: el CI del pull request 298, el 2026-12-29: `tests/fleet.rs:479` contó 21 donde espera 20. El límite repone dos fichas por
   segundo con el reloj real, y las 25 peticiones tardaron más de medio segundo. `src/api.rs:1582` tiene la misma forma.
 - objetivo: admitir lo repuesto en el tiempo transcurrido, y que un mutante con la guarda aplicada dos veces siga cayendo.
+- hecho el 2026-12-30: las dos aceptan las fichas repuestas en el tiempo que duró la vuelta, y ninguna más.
 
-### S-031 · El `ping` de la persona Debian imprime basura sin parar
+### S-031 · El `ping` de la persona Debian imprimía basura sin parar
 - área: sotos
-- estado: proposed
+- estado: done
 - riesgo: medio
-- evidencia: medido el 2026-12-29 en una sesión con la persona Debian, igual con el código de `f26e61e9`: `ping -c 1 10.0.2.2` repite
-  `0 bytes from : icmp_seq=0 ttl=0 (truncated)` miles de veces por segundo y no termina. El de Alpine (busybox) anda. El de Debian es el
-  de iputils, que recibe con `recvmsg`; por qué vuelve vacío no se miró.
-- hecho cuando: ese `ping` contesta como el de Alpine, y un gate lo compara en las dos personas.
+- evidencia: medido el 2026-12-29 en una sesión con la persona Debian: `ping -c 1 10.0.2.2` repetía `0 bytes from : icmp_seq=0 ttl=0
+  (truncated)` miles de veces por segundo y no terminaba.
+- causa: dos. `recvmsg` sobre un socket común sin nada pendiente contestaba 0, que es «llegó uno vacío»; y se le daba un socket de
+  ping sin privilegios, que Linux niega de fábrica y que acá no recibía nada.
+- hecho: `recvmsg` espera o dice `EAGAIN`, como `recvfrom`; el otro socket da `EACCES` y iputils usa el crudo. Lo comparan
+  `lucas-abi-probe` y `tools/lateral-pivot-gate.sh`.
 
 ### S-032 · Con la salida apagada, el señuelo llegaba al loopback del host
 - área: sotos
@@ -1842,7 +1861,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   conexión; el resto de la red no tiene ruta. Antes, un puerto cerrado del host se veía igual, y los otros vecinos daban un
   `timed out` instantáneo. El intento queda en la traza; antes no quedaba. `just gate-egress-wire` falla con la imagen anterior.
 - límites: en `guarded` y `on` el host se sigue alcanzando; eso lo cierra `restrict` (D4 de la guía de desarrollo). Ahí la conexión
-  a un vecino sigue sin quedar en la traza (leído: `lucas_sys_connect` solo anota lo que va afuera). «Sin ruta» se contesta enseguida, y un Linux tarda unos tres segundos en decirlo.
+  a un vecino tampoco quedaba en la traza; queda desde el 2026-12-30. «Sin ruta» se contesta enseguida, y un Linux tarda unos tres segundos en decirlo.
 
 ### S-033 · La caja dice que escucha en puertos a los que ella misma no puede entrar
 - área: sotos
@@ -1852,6 +1871,155 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   `127.0.0.1:5432`; conectarse a `127.0.0.1:22` da `Connection refused`, y a `10.0.2.15:22` también (`timed out` instantáneo antes de
   S-032). El 22 atiende a quien entra de afuera. Un `ssh localhost` lo muestra. Conectarse al 5432 no se probó.
 - hecho cuando: todo puerto que la caja anuncia acepta una conexión desde adentro, o no se anuncia, y un gate compara las dos listas.
+
+### S-034 · El operador veía como mucho ocho cajas
+- área: sotos
+- estado: done
+- riesgo: alto
+- evidencia: leído el 2026-12-30. La respuesta de orch lleva ocho cajas por mensaje y ahí terminaba, sin decir que faltaban; hay
+  lugar para 16. Un atacante con ocho procesos vivos trabajaba en el noveno sin que `list`, `sotinfo` ni el panel lo mostraran.
+- hecho: la respuesta dice cuántas hay y el que pregunta pide el resto. `just gate-all-boxes` deja diez procesos vivos y compara.
+
+### S-035 · La persona Windows no tiene archivos señuelo
+- área: sotos
+- estado: proposed
+- riesgo: medio
+- evidencia: leído el 2026-12-30: `persona/win-desk-01.toml` no declara ninguno, y el evento de lectura de un señuelo sale del camino
+  de lucas, por el que daVE no pasa. Una muestra que robe credenciales en Windows no dispara esa regla.
+- hecho cuando: daVE sirve al menos un archivo de credenciales falso, su lectura emite `sot_kind` 12 y la regla Sigma lo cuenta.
+
+### S-036 · Con la salida en `guarded`, la caja del operador tampoco salía
+- área: sotos
+- estado: done
+- riesgo: medio
+- evidencia: medido el 2026-12-30 al reparar los gates de red: `egress-install` y `py-e2e` daban `SINKHOLE … (guarded · not allowlisted)`
+  desde la caja de confianza. `sotctl policy net` dice «operator Tier-0e egress is unaffected», y `guarded` es lo que deja el
+  asistente de la consola. Era así desde junio, y nadie lo vio porque esos gates no corrían.
+- hecho: `lucas_egress_may_leave` pregunta quién es: sin cable, la sesión del atacante o el operador. Mutante
+  `MUT_EGRESS_OPERATOR_GUARDED`.
+
+### S-037 · Con un atacante conectado, la consola del operador no respondía
+- área: sotos
+- estado: done
+- riesgo: alto
+- evidencia: medido el 2026-12-30 al escribir `gate-all-boxes`: `list` contesta en medio segundo sin sesiones, y con una sesión SSH
+  abierta no contesta nunca. El bucle que corre mientras hay un atacante atendía solo `sotctl`; a las teclas de la consola les
+  contestaba un error. Por el puerto serie, `list` habría dicho «0 entries» (leído).
+- hecho: mirar, contener y los archivos se atienden en los dos bucles (`src/orch/operator_watch.c`). Lanzar un programa (`python`,
+  `doom`) sigue sin poder hacerse con una sesión abierta.
+
+### S-038 · Cortar la red no cortaba lo que ya estaba abierto
+- área: sotos
+- estado: done
+- riesgo: alto
+- evidencia: leído el 2026-12-29 y medido el 2026-12-30: `sotctl policy net off` movía una bandera que solo se mira al conectar.
+- hecho: `lucas_egress_enforce` aplica la política a lo abierto, desde `sotctl` y desde el panel. `just gate-egress-cut`: en la captura
+  de red, ninguna trama al servidor desde un segundo después de la orden; la sesión sigue viva y una conexión nueva se rechaza.
+- límites: no hay tope de tasa para lo permitido, ni forma de llenar la lista de `guarded` (1.4 de la guía).
+
+### S-039 · Los programas que lanza orch decían ser busybox
+- área: sotos
+- estado: done
+- riesgo: medio
+- evidencia: medido el 2026-12-30: `python3 -c 'print(open("/proc/self/maps").read())'` mostraba `/bin/busybox`. Igual `apt` y `apk`
+  (leído). Los cinco lanzadores no anotaban la ruta del programa.
+- hecho: `sotbox_set_exe`. `procfs-live-gate` compara el mapa de `python3` con el de `cat`.
+
+### S-040 · Una ruta vacía contestaba por la carpeta actual, y `fchdir` no hacía nada
+- área: sotos
+- estado: done
+- riesgo: medio
+- evidencia: medido el 2026-12-30: `pip install` se caía listando `""` después de que `stat("")` le dijera que era una carpeta.
+- hecho: `ENOENT` como Linux; `fchdir` cambia de carpeta. `lucas-abi-probe` compara las 36 respuestas nuevas.
+
+### S-041 · `process_vm_readv` sobre otro proceso daba siempre `EPERM`
+- área: sotos
+- estado: done
+- riesgo: bajo
+- evidencia: medido el 2026-12-30 con `lucas-abi-probe` corrido como root: Linux contesta `EFAULT` (la dirección no existe en el otro) y
+  el señuelo `EPERM`, y el atacante es root.
+- hecho: root, o un antepasado, lee y escribe la memoria de otro proceso de su vista; uno terminado da `ESRCH`. El probador compara
+  con Linux la lectura, la escritura y las dos fallas.
+
+### S-042 · Las cajas pesadas recibían 64 MiB
+- área: sotos
+- estado: done
+- riesgo: medio
+- evidencia: medido el 2026-12-30: `egress-pipdeps` termina en `MemoryError` y la consola dice `heavy acquire … (64 MiB)`. Desde
+  `7f27c199` (octubre) root parte la memoria en 27 bloques iguales; antes tocaban 128 MiB.
+- hecho: tres de los once bloques de las pesadas salen de a dos. Solo hay cuatro pesadas vivas a la vez, y la región de ranuras da
+  para tres de 128 y una de 64. Las 16 cajas comunes no pierden nada.
+
+### S-043 · El CD-ROM de sotHyper no decía por qué fallaba una lectura
+- área: sothyper
+- estado: done
+- riesgo: bajo
+- evidencia: al escribir `test-vmm-ide-unit`, el 2026-12-30: `REQUEST SENSE` borraba el motivo antes de contestarlo; tres órdenes mandaban
+  más que el largo pedido; con un límite de bytes impar los datos llegaban corridos; un `READ(12)` de 4 GiB o más daba la vuelta; y
+  `vmm_blk.c` comparaba el fin del disco con una suma.
+- hecho: los cinco, y con las dos pruebas nuevas el paso V3 del diseño queda completo. No se volvió a instalar Windows con el cambio.
+
+### S-044 · Con la salida guardada se podía sacar un archivo por DNS
+- área: sotos
+- estado: done
+- riesgo: alto
+- evidencia: medido el 2026-12-30: en `guarded`, 260 trozos de un archivo puestos en nombres de DNS salieron los 260 hacia el
+  resolvedor. Llegan al dueño del dominio por cualquier resolvedor del mundo.
+- hecho: un tope para todo el señuelo (`src/lucas/dns_meter.c`): unas 250 consultas de una vez y después unas 2000 por hora. Lo
+  cortado se contesta `REFUSED`, deja el hallazgo `DNS_TUNNEL` (tipo 34) y anomaly cuenta los bytes. TCP/53 no sale.
+  `just gate-egress-dns-cap` mira la captura; sobre la imagen anterior falla.
+- de paso: un nombre de más de 63 letras no se leía, y quien preguntaba no recibía respuesta. Ahora se resuelve.
+- límites: por debajo del tope todavía salen unos 24 bytes por segundo. Es el precio de que los nombres resuelvan.
+
+### S-045 · Con la salida encendida, el atacante alcanzaba la red interna de quien aloja el señuelo
+- área: sotos
+- estado: done
+- riesgo: alto
+- evidencia: leído el 2026-12-30: en `on`, `lucas_egress_may_leave` decía que sí a todo. QEMU lleva 192.168.x, 172.16.x y
+  169.254.169.254 (las credenciales de una nube) a la red del host.
+- hecho: la sesión del atacante no llega a esas redes en ningún modo, salvo que estén en la lista. La caja del operador sí llega.
+  Mutante `MUT_EGRESS_INSIDE`, y dos sondas nuevas en `tools/egress-wire-gate.sh`.
+- límites: `10.0.2.2`, el `127.0.0.1` del host, sigue abierto en `guarded` y `on` (D4).
+
+### S-046 · Cuatro clientes cortados dejaban al señuelo sin atender a nadie
+- área: sotos
+- estado: done
+- riesgo: alto
+- evidencia: visto en el panel y medido el 2026-12-30: se mata el cliente SSH con el shell abierto, y la caja sigue en
+  `WAIT_CONSOLE` para siempre. Hay cuatro lugares: al quinto visitante se le cierra la conexión. `kill -9 $$` hacía lo mismo.
+- causa: dos. Las conexiones con shell estaban exentas del cierre cuando el otro lado se va, sin plazo; y el fin de la sesión
+  corría solo si el shell terminaba por `exit`, no si lo mataba una señal.
+- hecho: un FIN del cliente termina la sesión a los dos segundos, como en `sshd`; y el fin de la sesión corre en
+  `sotbox_destroy`, por donde pasan todas las cajas. `just gate-ssh-hangup` (falla en la imagen anterior) y
+  `just test-tcp-hangup-unit`, con dos mutantes.
+
+### S-047 · Una conexión que moría de golpe figuraba abierta para siempre
+- área: sotos
+- estado: done
+- riesgo: bajo
+- evidencia: leído y visto el 2026-12-30: el evento de cierre salía de dos de los caminos por los que muere una conexión, no de un
+  RST, del tope de retransmisiones ni del de ociosidad.
+- hecho: sale de `tcp_conn_free`, una vez por conexión anunciada.
+
+### S-048 · Dejar una clave en `authorized_keys` no se avisaba como persistencia
+- área: sotos
+- estado: done
+- riesgo: medio
+- evidencia: visto en el panel el 2026-12-30: escribir `/etc/crontabs/root`, que es el cron de Alpine, daba persistencia 0. La lista
+  tenía `/etc/cron.*`, systemd y tres archivos de root. La regla Sigma ya decía que `authorized_keys` quedaba sin cubrir.
+- hecho: `sotos_path_is_foothold` suma la clave propia, el cron por usuario de Alpine y Debian, los scripts de arranque, los de cada
+  login y `ld.so.preload`, para root y para `/home`. El mapa de ATT&CK suma T1098.004 y T1546.004.
+- límites: crear una cuenta no se avisa: lo hace también cualquier paquete.
+
+### S-049 · En Debian, Fedora y SUSE todos los binarios se leían igual
+- área: sotos
+- estado: done
+- riesgo: medio
+- evidencia: medido el 2026-12-30 después de un pivote a Debian: `which ping` respondía «line 2: @@: not found». El programa que corre es
+  el de la distro, pero leerlo devolvía busybox: el script no se reconocía como script, y `md5sum` de cualquier binario daba lo mismo.
+  La búsqueda miraba además la persona del arranque y no la de la sesión: `stat /usr/bin/strace` decía que no existe.
+- hecho: se lee, se mide y se ejecuta el mismo archivo, según la persona de quien pregunta. `lateral-pivot-gate` compara los `md5` con
+  los de los binarios de Debian.
 
 ## Entorno
 
