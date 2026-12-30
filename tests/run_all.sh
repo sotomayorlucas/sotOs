@@ -11,7 +11,8 @@ run() { echo; echo "### $1"; shift; "$@" || { fail=1; echo "### FALLA"; }; }
 
 run "invariantes del SDF" python3 tests/check_sdf.py
 run "enlaces de la documentacion" python3 tests/check_links.py
-run "capsulas (host)" build/host/capsule_test
+run "anillos de un solo escritor (host)" build/host/ring_test
+run "capsulas firmadas (host)" build/host/capsule_test
 run "cargador de invitados (host)" build/host/loader_test build/guest/modbus_server.elf
 run "el invitado es un binario Linux: corre en qemu-aarch64" python3 tests/guest_on_linux.py
 if [ "${1:-}" != "--quick" ]; then

@@ -16,6 +16,7 @@
 #include <sot/ring.h>
 #include <sot/ctl.h>
 #include <sot/input.h>
+#include "layout.h"
 #include "wlc.h"
 
 #define CH_COMPOSITOR 1
@@ -103,8 +104,8 @@ static bool on_key(uint32_t code)
 
 void init(void)
 {
-    sot_duplex_open(&orch, (void *)ctl_vaddr, 0x4000, 0);
-    wlc_init(&window, (void *)wl_ctrl_vaddr, 0x4000, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR,
+    sot_duplex_open(&orch, (void *)ctl_vaddr, L_CTL_RING, 0);
+    wlc_init(&window, (void *)wl_ctrl_vaddr, L_WL_RING, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR,
              "lanzador", "sot-launcher");
 }
 

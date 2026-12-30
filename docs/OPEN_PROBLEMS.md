@@ -5,16 +5,18 @@ o un proyecto de materia (Sistemas Operativos, Ingeniería de Software, Lógica 
 Computabilidad, Seguridad, del DC-FCEN-UBA). Cada uno dice por dónde empezar a
 leer, qué habría que entregar y cómo se sabría que está hecho.
 
-Ninguno está resuelto. Los que tienen un `TODO(clementina)` en el código lo
-referencian.
+P-04 está cerrado y P-05 lo está en su parte principal (v0.1.1); quedan en la
+lista con lo que falta. El resto no está resuelto. Los que tienen un
+`TODO(clementina)` en el código lo referencian. El orden en que se piensan
+encarar está en [ROADMAP.md](ROADMAP.md).
 
 | # | Problema | Área | Tamaño |
 |---|---|---|---|
 | P-01 | Syscalls de Linux que seL4 interpreta como propias | SO | tesis |
 | P-02 | Verificar el reconocedor generado, no probarlo | Métodos formales | tesis |
 | P-03 | LucAs: de un proceso a un sistema | SO | varios TPs |
-| P-04 | Anillos con índices de un solo escritor | SO / concurrencia | TP |
-| P-05 | Cápsulas con firma y claves por slot | Seguridad | TP |
+| P-04 | ~~Anillos con índices de un solo escritor~~ **cerrado en v0.1.1**; queda modelarlos | SO / concurrencia | TP |
+| P-05 | ~~Cápsulas con firma y claves por slot~~ **hecho en v0.1.1**; quedan rotación y custodia | Seguridad | TP |
 | P-06 | Shadow Twin: timeouts, minimización y proyección completa | Testing | tesis |
 | P-07 | Driver virtio-gpu de sDDF al transporte nuevo; driver virtio-input upstream | SO | TP |
 | P-08 | Clementina en RISC-V | SO | TP largo |
@@ -81,23 +83,35 @@ LucAs v0.1 atiende 17 llamadas para un proceso de un hilo. Cada ítem es un TP:
 **Empezar por.** `execution/lucas/lucas.c` (`dispatch()`) y, como referencia de
 alcance, tag `archive/pre-clementina`: `src/lucas/` (x86_64, ~250 llamadas).
 
-## P-04 · Anillos con índices de un solo escritor
+## P-04 · Anillos de un solo escritor (cerrado en v0.1.1)
 
-`sot/ring.h` pone los dos índices en una región que ambos extremos mapean `rw`.
-Un extremo comprometido puede pisar el índice del otro. Partir cada anillo en
-una página que solo escribe el productor y otra que solo escribe el consumidor,
-ajustar el SDF y agregar a `tests/check_sdf.py` la invariante "toda región
-compartida tiene a lo sumo un escritor". Modelar el anillo bajo memoria débil
-(sDDF lo hizo con GenMC para sus colas serie).
+**Hecho.** Cada anillo de `sot/ring.h` son dos regiones: la del productor
+(índice de escritura y datos) y una página del consumidor (índice de lectura).
+Ninguna región de un contrato sot está mapeada con escritura en dos PDs:
+`tests/check_sdf.py` lo exige (invariante I8, con un defecto plantado) y
+`tests/host/ring_test.c` corre cada extremo con sus permisos reales.
 
-## P-05 · Cápsulas con firma y claves por slot
+**Lo que queda, como TP.** Modelar el anillo bajo memoria débil, como hizo sDDF
+con GenMC para sus colas serie, y probar que con `acquire`/`release` el
+consumidor nunca lee datos sin publicar. Hoy eso se sostiene con pruebas.
 
-El autenticador de las cápsulas es un HMAC con una clave pública de build.
-Diseñar el aprovisionamiento (¿quién genera las claves, dónde viven, cómo se
-entera el slot?), pasar a Ed25519 como prevé MCP1 y decidir qué atestigua una
-cápsula cuando sale del sistema (por ejemplo, guardada como evidencia).
+## P-05 · Cápsulas firmadas (hecho en v0.1.1; quedan rotación y custodia)
 
-**Empezar por.** `mercury/capsules/capsule.h`.
+**Hecho.** Firma Ed25519 sobre el encabezado completo de cada cápsula, una clave
+por enlace, la semilla solo en el emisor, aprovisionamiento en el build con
+`tools/mkkeys.c`.
+
+**Lo que queda.**
+
+- **Rotación en ejecución.** Cambiar una clave hoy es reconstruir la imagen.
+- **Custodia.** La semilla está en claro en la imagen de arranque y en la
+  memoria del emisor. ¿Arranque medido? ¿Un PD de claves que firme por los demás?
+- **Qué atestigua una cápsula fuera del sistema** (guardada como evidencia):
+  hace falta una identidad de la instalación, no solo del enlace.
+- **Auditar la implementación**: es propia, compacta y probada contra el RFC
+  8032, pero nadie la revisó contra canales laterales.
+
+**Empezar por.** `mercury/capsules/capsule.h` y `tools/mkkeys.c`.
 
 ## P-06 · Shadow Twin completo
 

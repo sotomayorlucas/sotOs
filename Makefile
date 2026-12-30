@@ -319,7 +319,10 @@ $(B)/host/capsule_test: tests/host/capsule_test.c $(CAPS_SRC) $(CONTRACT_H)
 $(B)/host/loader_test: tests/host/loader_test.c execution/lucas/guest_loader.c
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/lucas -o $@ $^
-host-tests: $(B)/host/capsule_test $(B)/host/loader_test $(B)/guest/modbus_server.elf
+$(B)/host/ring_test: tests/host/ring_test.c core/ipc_contracts/include/sot/ring.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Icore/ipc_contracts/include -o $@ $<
+host-tests: $(B)/host/capsule_test $(B)/host/loader_test $(B)/host/ring_test $(B)/guest/modbus_server.elf
 test: all nanovm host-tests
 	tests/run_all.sh
 test-quick: all host-tests

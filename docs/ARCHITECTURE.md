@@ -111,13 +111,21 @@ el TCB del confinamiento.
   creíble y sigue escuchando.
 - Aceptado o no, el mensaje se copia al tap de Shadow Twin.
 
-**3.3 La cápsula** ([mercury/capsules/capsule.c](../mercury/capsules/capsule.c)).
+**3.3 La cápsula** ([capsule_seal.c](../mercury/capsules/capsule_seal.c) la emite,
+[capsule_open.c](../mercury/capsules/capsule_open.c) la abre).
 Un `MCP1_Envelope` (formato heredado de MercuriOS, también descripto en comic):
 origen, destino, hash del contrato, número de secuencia, hash del payload y un
 autenticador. El receptor la abre con el reconocedor generado para MCP1 y exige
-cada campo. En v0.1 el autenticador es un HMAC con una clave pública de build:
-detecta corrupción y confusión de canal, no autentica frente a quien lea la
-imagen. Está escrito así en `capsule.h` y es el problema abierto P-05.
+cada campo.
+
+La cápsula va firmada con Ed25519 sobre todo su encabezado (origen, destino,
+hash del contrato, secuencia y hash del payload). Cada enlace emisor→receptor
+tiene su par de claves: la semilla privada está solo en la imagen del emisor y
+el receptor tiene la pública, así que un slot comprometido no puede fabricar
+cápsulas, ni las de un enlace sirven en otro. Las claves se aprovisionan en el
+build ([tools/mkkeys.c](../tools/mkkeys.c)): de `keys/<enlace>.seed` si existe;
+si no, se derivan de un texto público, sirven solo para desarrollo y CI, y el
+gate lo avisa al arrancar. No hay rotación en ejecución (lo que queda de P-05).
 
 **3.4 LucAs** ([execution/lucas/lucas.c](../execution/lucas/lucas.c)).
 El programa del sotBox es un ELF Linux aarch64 estático: libmodbus 3.1.10 sin
@@ -199,9 +207,10 @@ hostil o explotable). No tiene acceso físico ni controla el build.
 | seL4 y el hardware | hacen cumplir el grafo |
 | Microkit (herramienta, cargador, inicializador, monitor) | traducen el SDF a capacidades |
 | el SDF | es la política |
-| `mercury_gate` y los reconocedores generados | son el filtro |
+| `mercury_gate` y los reconocedores generados | son el filtro, y el gate firma las cápsulas |
 | `comic-rs` | genera los reconocedores |
 | `lucas_slot_0` | abre las cápsulas; si entrega otra cosa al invitado, G1 cae |
+| Ed25519, SHA-256 y SHA-512 de `mercury/capsules/` | sin ellos la firma no dice nada; son propios, probados contra vectores publicados y no auditados |
 | el compilador de C | compila todo lo anterior |
 
 Fuera del TCB de G1/G2: el pipeline de red, lwIP, los drivers de GPU y de
@@ -218,7 +227,12 @@ Para G3 se agregan el compositor y los dos drivers de entrada y salida.
 - El contenido. Un mensaje válido puede ser dañino: la gramática dice qué se
   puede decir, no si conviene.
 - Denegación de servicio sobre el propio slot.
-- Los anillos compartidos son `rw` en los dos extremos (P-04).
+- Disponibilidad entre extremos de un anillo. Cada región de un contrato tiene
+  un solo escritor (lo comprueba `check_sdf.py`), así que un extremo no puede
+  corromper el índice ni los datos del otro; sí puede dejar de producir o de
+  consumir.
+- Las claves de firma de desarrollo son públicas. Con claves locales, la
+  semilla igual vive sin protección en la imagen de arranque.
 - DMA: los drivers virtio le dan direcciones físicas al dispositivo y no hay
   IOMMU en esta configuración. Un driver comprometido puede pedirle al
   dispositivo que escriba donde quiera. Es una limitación seria y conocida de
@@ -269,7 +283,8 @@ tipo, con su alcance a la vista:
   el mismo autor: un malentendido compartido de la especificación no se detecta.
 - CBMC cerraba seguridad de memoria del reconocedor C para tres contratos en
   MercuriOS. No se volvió a correr acá, y el contrato de respuestas es nuevo.
-- Las invariantes del grafo se comprueban sobre el SDF.
+- Las invariantes del grafo, incluida la de un solo escritor por región de
+  contrato, se comprueban sobre el SDF.
 - El corte vertical se prueba de punta a punta en QEMU.
 
 ## 7. Niveles de ejecución
@@ -288,7 +303,7 @@ tipo, con su alcance a la vista:
 | `core/ipc_contracts/` | los contratos entre PDs: anillos, flujos, Wayland, control, eventos |
 | `core/orch/` | orquestación: qué pares alcanza `sotsh_orch` y cómo les habla |
 | `mercury/langsec/` | comic: compiladores, comic-vm, gramáticas, especificación y sus pruebas |
-| `mercury/capsules/` | cápsulas MCP1, SHA-256, HMAC |
+| `mercury/capsules/` | cápsulas MCP1 firmadas, Ed25519, SHA-256, SHA-512 |
 | `mercury/gate/` | el PD de frontera |
 | `mercury/shadow_twin/` | oráculo y gemelo |
 | `execution/lucas/` | cargador ELF, servidor de ABI, y el programa invitado |

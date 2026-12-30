@@ -165,7 +165,7 @@ void init(void)
 {
     gate_cap = (uint32_t)((L_EVENTS_SIZE - sizeof(sot_mev_log_t)) / sizeof(sot_mev_t));
     shadow_cap = gate_cap;
-    wlc_init(&window, (void *)wl_ctrl_vaddr, 0x4000, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR,
+    wlc_init(&window, (void *)wl_ctrl_vaddr, L_WL_RING, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR,
              "frontera en vivo", "mercury-ui");
 }
 

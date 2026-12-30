@@ -132,7 +132,7 @@ los sanitizadores.
 |---|---|---|
 | `mercury/gate/gate.c` | el camino de IPC validado del kernel de MercuriOS | el punto de validación y el tap PRE_GUARD; ahora es un PD y usa el backend C |
 | `mercury/shadow_twin/shadow.c` | `kernel/user/oracle05.rs`, `sandbox05.c` | la clasificación Tipo I-IV y el dominio desechable; sin minimización ni `.mrepro` |
-| `mercury/capsules/` | la gramática MCP1 | el formato; el autenticador es un HMAC provisional |
+| `mercury/capsules/` | la gramática MCP1 | el formato; firma Ed25519 propia desde v0.1.1 |
 | `execution/lucas/` | LucAs de sotOs | la idea de atender faltas de syscall en espacio de usuario; 17 llamadas contra ~250, y aarch64 |
 | `execution/lucas/guest/linux_libc.c` | `kernel/user/c/libc.c` de MercuriOS | la interfaz que espera libmodbus; ahora hace syscalls de Linux reales |
 | `execution/sothyper/vmm.c` | sotHyper de sotOs | el rol; todo el código es otro (libvmm) |
@@ -206,9 +206,9 @@ se midió latencia.
 | sotHyper | red a través de Mercury, consola propia, pantalla, control desde `sotsh`, introspección. Hoy solo arranca un Linux por el UART de depuración, en un perfil aparte |
 | LucAs | todo salvo 17 llamadas de un proceso de un hilo; el problema de x7 (P-01) no está resuelto |
 | Shadow Twin | timeout del gemelo, minimización, `.mrepro`, comparar respuestas, proyección de la dirección en lecturas |
-| Cápsulas | firma y aprovisionamiento de claves; hoy la clave es pública |
+| Cápsulas | firmadas con Ed25519 desde v0.1.1. Faltan rotación y custodia de claves; las de desarrollo son públicas |
 | Compositor | puntero, popups, más de una ventana por cliente, mover y redimensionar |
-| Anillos | índices de un solo escritor (hoy `rw` en ambos extremos) |
+| Anillos | de un solo escritor desde v0.1.1. Falta modelarlos bajo memoria débil |
 | Teclado | solo distribución US, sin Caps Lock |
 | Perfil deception | solo el señuelo de excepción Modbus; nada de personas, red sintética ni señuelos de sotOs |
 | Almacenamiento | no hay: las bitácoras viven en RAM |

@@ -5,7 +5,7 @@ Heredado de MercuriOS v0.5 y repartido en PDs de Microkit.
 | Directorio | Qué es | Origen |
 |---|---|---|
 | `langsec/` | `comic`: lenguaje de contratos, dos compiladores (Rust y Python), comic-vm, gramáticas, especificación, pruebas | MercuriOS, sin cambios salvo `build.sh` y la gramática de respuestas |
-| `capsules/` | cápsulas MCP1, SHA-256, HMAC | nuevo (el formato es de MercuriOS) |
+| `capsules/` | cápsulas MCP1 firmadas con Ed25519; SHA-256, SHA-512 | nuevo (el formato es de MercuriOS) |
 | `gate/` | `mercury_gate`: el PD por el que pasa todo | nuevo |
 | `shadow_twin/` | `mercury_shadow`: oráculo comic-vm y gemelo desechable | diseño de MercuriOS, código nuevo |
 

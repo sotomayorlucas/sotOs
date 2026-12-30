@@ -23,6 +23,7 @@
 #include <sddf/virtio/feature.h>
 #include <sot/ring.h>
 #include <sot/input.h>
+#include "layout.h"
 
 #define VIRTIO_DEVICE_ID_INPUT 18
 #define EVENTQ 0
@@ -31,9 +32,8 @@
 
 __attribute__((__section__(".device_resources"))) device_resources_t device_resources;
 
-/* setvar_vaddr / setvar_size en el SDF */
+/* setvar_vaddr en el SDF */
 uintptr_t input_ring_vaddr;
-uintptr_t input_ring_size = 0x2000;
 
 static virtio_device_handle_t dev;
 static struct virtq vq;
@@ -60,7 +60,7 @@ static void drain(void)
         if (e.id < vq.num) {
             sot_input_event_t ev = bufs[e.id];
             if (sot_ring_write(&out, &ev, sizeof ev)) any = true;
-            else out.h->dropped++;
+            else sot_ring_count_drop(&out);
             provide((uint16_t)e.id);
         }
     }
@@ -76,7 +76,7 @@ void init(void)
     uintptr_t dma = (uintptr_t)device_resources.regions[1].region.vaddr;
     uint64_t dma_p = device_resources.regions[1].io_addr;
 
-    sot_ring_init(&out, (void *)input_ring_vaddr, input_ring_size);
+    sot_ring_init(&out, (void *)input_ring_vaddr, L_INPUT_RING);
 
     if (!virtio_transport_probe(&device_resources, &dev, VIRTIO_DEVICE_ID_INPUT)) {
         sddf_dprintf("virtio_input: no hay dispositivo virtio-input en el slot\n");

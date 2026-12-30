@@ -3,11 +3,11 @@
 #include <string.h>
 #include "orch.h"
 #include "sdf_manifest.h"
+#include "layout.h"
 
 /* setvar_vaddr en el SDF; quedan en 0 si el SDF no mapea la región. */
 uintptr_t ctl_merc_vaddr, ctl_shadow_vaddr, ctl_slot0_vaddr, ctl_vmm0_vaddr;
 
-#define CTL_SIZE 0x4000u
 
 static orch_peer_t peers[] = {
     { .name = "mercury_gate",   .alias = "mercury", .verbs = "status profile attenuate log" },
@@ -25,7 +25,7 @@ void orch_init(void)
         for (int k = 0; sdf_chans[k].ch >= 0; k++)
             if (!strcmp(sdf_chans[k].peer, peers[i].name)) peers[i].ch = sdf_chans[k].ch;
         peers[i].present = peers[i].ch >= 0 && base[i] != 0;
-        if (peers[i].present) sot_duplex_open(&peers[i].io, (void *)base[i], CTL_SIZE, 0);
+        if (peers[i].present) sot_duplex_open(&peers[i].io, (void *)base[i], L_CTL_RING, 0);
     }
 }
 

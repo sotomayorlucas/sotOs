@@ -44,7 +44,6 @@ uintptr_t wl_launcher_ctrl_vaddr, wl_launcher_shm_vaddr;
 uintptr_t wl_mercui_ctrl_vaddr, wl_mercui_shm_vaddr;
 uintptr_t wl_slot0_ctrl_vaddr, wl_slot0_shm_vaddr;
 
-#define CTRL_SIZE 0x4000u
 #define SHM_SIZE  0x400000u
 
 /* ---- objetos de protocolo ---- */
@@ -277,7 +276,9 @@ static void notify_client(client_t *c)
 
 static void ev(client_t *c, sot_wl_msg_t *m)
 {
-    if (!sot_wl_send(&c->io.tx, m)) c->io.tx.h->dropped++;
+    if (!sot_wl_send(&c->io.tx, m)) {
+        sot_ring_count_drop(&c->io.tx);
+    }
 }
 
 static obj_t *obj_find(client_t *c, uint32_t id)
@@ -805,13 +806,13 @@ static void refresh_mercury(void)
 
 void init(void)
 {
-    sot_ring_attach(&in, (void *)input_ring_vaddr, 0x2000);
+    sot_ring_attach(&in, (void *)input_ring_vaddr, L_INPUT_RING);
     for (int i = 0; i < NCLIENTS; i++) {
         client_t *c = &clients[i];
         if (!*c->ctrl_p || !*c->shm_p) continue;      /* cliente ausente en este SDF */
         c->present = true;
         c->shm = (const uint32_t *)*c->shm_p;
-        sot_duplex_open(&c->io, (void *)*c->ctrl_p, CTRL_SIZE, 1);
+        sot_duplex_open(&c->io, (void *)*c->ctrl_p, L_WL_RING, 1);
     }
     gpu_backend_init(&gpu);
 }

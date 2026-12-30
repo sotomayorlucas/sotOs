@@ -66,10 +66,18 @@
 #define L_NETSTACK_PBUF_SIZE  0x40000ull
 #define L_NETSTACK_NPBUF      1024
 #define L_NETSTACK_GATE_VADDR 0x43000000ull
-#define L_STREAM_SIZE         0x10000ull     /* región de un sot_duplex de flujo */
+
+/* ---- anillos (sot/ring.h): bytes de la región de datos de UN sentido ----
+ * Cada anillo suma una página de 4 KiB del consumidor; un par ocupa
+ * SOT_DUPLEX_SPAN(datos) de espacio virtual contiguo. */
+#define L_STREAM_RING  0x7000ull    /* flujos por conexión (sot/stream.h) */
+#define L_CTL_RING     0x3000ull    /* plano de control (sot/ctl.h) */
+#define L_WL_RING      0x3000ull    /* mensajes Wayland (sot/wl.h) */
+#define L_PTY_RING     0x3000ull    /* bytes terminal <-> shell */
+#define L_INPUT_RING   0x2000ull    /* eventos de entrada (simple) */
 
 /* ---- Mercury ---- */
-#define L_TAP_SIZE     0x10000ull
+#define L_TAP_RING     0xF000ull    /* tap de Shadow Twin (simple) */
 #define L_EVENTS_SIZE  0x8000ull
 #define L_NETSTACK_GATE_CH_AT_GATE 1
 

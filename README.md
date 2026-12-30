@@ -1,4 +1,4 @@
-# sotOs 1.0 "Clementina"
+# sotOs "Clementina"
 
 **Confinamiento semántico sobre seL4.** sotOs ejecuta código que no se puede
 arreglar (legado, sin fuente, hostil) de modo que lo único que puede
@@ -24,7 +24,8 @@ aceptado.
 
 ## Estado
 
-Es un prototipo de investigación. Corre en QEMU `virt` aarch64.
+**v0.1.1.** Es un prototipo de investigación; "Clementina" es el nombre de la
+futura 1.0 ([hoja de versiones](docs/ROADMAP.md)). Corre en QEMU `virt` aarch64.
 
 | | |
 |---|---|
@@ -85,6 +86,7 @@ sistema.
 |---|---|
 | La idea y el modelo de amenazas | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Un problema para un TP o una tesis | [docs/OPEN_PROBLEMS.md](docs/OPEN_PROBLEMS.md) |
+| Qué viene y en qué orden | [docs/ROADMAP.md](docs/ROADMAP.md) |
 | La topología | [system/clementina.system](system/clementina.system) |
 | Contratos de protocolo | [mercury/langsec/](mercury/langsec/) |
 | Correr Linux sin Linux | [execution/lucas/](execution/lucas/) |

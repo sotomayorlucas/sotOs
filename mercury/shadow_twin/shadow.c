@@ -400,10 +400,10 @@ static void flush_notifications(void)
 
 void init(void)
 {
-    sot_ring_attach(&tap, (void *)tap_vaddr, L_TAP_SIZE);
-    sot_duplex_open(&twin_stream, (void *)twin_stream_vaddr, L_STREAM_SIZE, 0);
-    sot_duplex_open(&twin_ctl, (void *)twin_ctl_vaddr, 0x4000, 0);
-    sot_duplex_open(&shell, (void *)ctl_vaddr, 0x4000, 1);
+    sot_ring_attach(&tap, (void *)tap_vaddr, L_TAP_RING);
+    sot_duplex_open(&twin_stream, (void *)twin_stream_vaddr, L_STREAM_RING, 0);
+    sot_duplex_open(&twin_ctl, (void *)twin_ctl_vaddr, L_CTL_RING, 0);
+    sot_duplex_open(&shell, (void *)ctl_vaddr, L_CTL_RING, 1);
     events = (sot_mev_log_t *)events_vaddr;
     sot_mev_init(events, L_EVENTS_SIZE);
 

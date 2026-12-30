@@ -23,8 +23,8 @@
 #include "orch.h"
 #include "history.h"
 #include "sdf_manifest.h"
+#include "layout.h"
 
-#define PTY_SIZE 0x4000u
 uintptr_t pty_vaddr, ctl_launcher_vaddr;
 
 static sot_duplex_t pty;        /* tx: salida a la terminal; rx: teclas */
@@ -319,12 +319,12 @@ static void on_launcher(void)
 
 void init(void)
 {
-    sot_duplex_open(&pty, (void *)pty_vaddr, PTY_SIZE, 0);
+    sot_duplex_open(&pty, (void *)pty_vaddr, L_PTY_RING, 0);
     for (int i = 0; sdf_chans[i].ch >= 0; i++) {
         if (!strcmp(sdf_chans[i].peer, "sotos_term")) term_ch = sdf_chans[i].ch;
         if (!strcmp(sdf_chans[i].peer, "sot_launcher")) launcher_ch = sdf_chans[i].ch;
     }
-    if (ctl_launcher_vaddr && launcher_ch >= 0) { sot_duplex_open(&launcher, (void *)ctl_launcher_vaddr, 0x4000, 1); have_launcher = true; }
+    if (ctl_launcher_vaddr && launcher_ch >= 0) { sot_duplex_open(&launcher, (void *)ctl_launcher_vaddr, L_CTL_RING, 1); have_launcher = true; }
     orch_init();
     out("\033[1msotOs 1.0 \"Clementina\"\033[0m  seL4 + Microkit, sin modificar\r\n"
         "Consola de operador. 'help' lista los comandos, 'caps' tu autoridad.\r\n");

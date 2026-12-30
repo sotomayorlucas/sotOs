@@ -5,7 +5,7 @@ Si dos PDs se hablan, el formato está acá y en ningún otro lado.
 
 | Cabecera | Entre quiénes | Qué define |
 |---|---|---|
-| `sot/ring.h` | todos | anillo SPSC de bytes y de registros; par bidireccional |
+| `sot/ring.h` | todos | anillo SPSC de bytes y de registros, en dos regiones con un escritor cada una; par bidireccional |
 | `sot/stream.h` | net_stack ↔ gate ↔ slot | conexiones: abrir, datos, cerrar |
 | `sot/ctl.h` | sotsh_orch ↔ gate, shadow, slots | pedidos y respuestas de control |
 | `sot/wl.h` | clientes ↔ compositor | Wayland sobre anillos |
@@ -14,6 +14,15 @@ Si dos PDs se hablan, el formato está acá y en ningún otro lado.
 | `sot/mercury_events.h` | gate, shadow → mercury-ui | bitácora de eventos |
 | `sot/shadow_tap.h` | gate → shadow | muestras del tap |
 
-Reglas que valen para todos: quien lee valida longitudes e índices contra el
-tamaño de **su** mapeo, nunca contra un campo que escribió el otro; un anillo
-lleno descarta y cuenta, no bloquea.
+Reglas que valen para todos:
+
+- **Un solo escritor por región.** Ninguna región de estos contratos está
+  mapeada con escritura en dos PDs. Un anillo son dos regiones (datos del
+  productor, índice del consumidor); `tests/check_sdf.py` lo comprueba en el SDF
+  y `tests/host/ring_test.c` contra la MMU del host.
+- Quien lee valida longitudes e índices contra el tamaño de **su** mapeo, nunca
+  contra un campo que escribió el otro, y copia antes de validar.
+- Un anillo lleno descarta y cuenta, no bloquea.
+
+**Estos contratos están congelados desde v0.1.1.** Cambiar un formato o un
+tamaño es un cambio coordinado entre todos los PDs que lo usan.

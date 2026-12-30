@@ -10,6 +10,7 @@
 #include <microkit.h>
 #include <sddf/util/printf.h>
 #include <sot/ring.h>
+#include "layout.h"
 #include "wlc.h"
 #include "vt.h"
 #include "keymap.h"
@@ -42,9 +43,9 @@ static void pump_shell(void)
 
 void init(void)
 {
-    sot_duplex_open(&pty, (void *)pty_vaddr, 0x4000, 1);
+    sot_duplex_open(&pty, (void *)pty_vaddr, L_PTY_RING, 1);
     vt_init(&vt, 80, 24);
-    wlc_init(&wl, (void *)wl_ctrl_vaddr, 0x4000, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR, "sotsh", "sotos-term");
+    wlc_init(&wl, (void *)wl_ctrl_vaddr, L_WL_RING, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR, "sotsh", "sotos-term");
 }
 
 void notified(microkit_channel ch)

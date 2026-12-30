@@ -599,8 +599,8 @@ static void flush_outputs(void)
 void init(void)
 {
     mem = (guest_mem_t){ (uint8_t *)guest_vaddr, L_GUEST_BASE, SLOT_GUEST_SIZE };
-    sot_duplex_open(&gate, (void *)gate_vaddr, L_STREAM_SIZE, 1);
-    sot_duplex_open(&ctl, (void *)ctl_vaddr, 0x4000, 1);
+    sot_duplex_open(&gate, (void *)gate_vaddr, L_STREAM_RING, 1);
+    sot_duplex_open(&ctl, (void *)ctl_vaddr, L_CTL_RING, 1);
     mc_node_id(SLOT_NODE_NAME, capsule_rx.self_id);
     mc_node_id(SLOT_PEER_NAME, capsule_rx.peer_id);
     memcpy(capsule_rx.grammar_hash, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, 32);
@@ -609,7 +609,7 @@ void init(void)
     console.cursor_on = false;
     has_window = wl_ctrl_vaddr != 0;
     if (has_window) {
-        wlc_init(&window, (void *)wl_ctrl_vaddr, 0x4000, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR,
+        wlc_init(&window, (void *)wl_ctrl_vaddr, L_WL_RING, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR,
                  "modbus_server", "lucas-console");
     }
     slot_start();

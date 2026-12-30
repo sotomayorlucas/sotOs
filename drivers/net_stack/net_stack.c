@@ -142,7 +142,7 @@ static void netif_up(char *ip)
 
 void init(void)
 {
-    sot_duplex_open(&gate, (void *)L_NETSTACK_GATE_VADDR, L_STREAM_SIZE, 0);
+    sot_duplex_open(&gate, (void *)L_NETSTACK_GATE_VADDR, L_STREAM_RING, 0);
     net_queue_init(&rx_h, net_config.rx.free_queue.vaddr, net_config.rx.active_queue.vaddr, net_config.rx.num_buffers);
     net_queue_init(&tx_h, net_config.tx.free_queue.vaddr, net_config.tx.active_queue.vaddr, net_config.tx.num_buffers);
     net_buffers_init(&tx_h, 0);
