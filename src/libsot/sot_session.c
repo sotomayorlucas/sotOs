@@ -639,6 +639,8 @@ void sot_policy_net_print(uint32_t arg)
     if (arg == 0)      { lucas_net_policy_set(0); }                       /* off */
     else if (arg == 1) { lucas_net_policy_set(1); lucas_egress_guarded_set(0); } /* on/open */
     else if (arg == 3) { lucas_net_policy_set(1); lucas_egress_guarded_set(1); } /* guarded */
+    extern int lucas_egress_enforce(void);
+    const int cut = arg == 2 ? 0 : lucas_egress_enforce();
     int on = lucas_net_policy_get();
     int guarded = lucas_egress_guarded_get();
     const char *mode = !on ? "OFF (synth-only · no real wire)"
@@ -646,6 +648,7 @@ void sot_policy_net_print(uint32_t arg)
                                : "ON/OPEN (real wire → ANY dst · DEV ONLY · not engagement-safe)";
     printf("[sotctl] POLICY net.egress = %s%s\n",
            mode, arg == 2 ? " (query)" : " (set by operator)");
+    if (cut) printf("[sotctl]   %d open connection(s) of the attacker cut\n", cut);
     printf("[sotctl]   (operator Tier-0e egress is unaffected · this gates only the "
            "interactive SSH attacker session)\n");
 }

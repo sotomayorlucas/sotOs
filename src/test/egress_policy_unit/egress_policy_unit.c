@@ -47,26 +47,29 @@ int main(void)
     is(lucas_net_policy_get(), 0, "arranque", "la salida nace apagada");
     for (int i = 0; i < N; ++i) {
         lucas_egress_guarded_set(0);
-        is(lucas_egress_may_leave(0, T[i].proto, T[i].ip, T[i].port), T[i].off, "apagada", T[i].what);
-        is(lucas_egress_may_leave(1, T[i].proto, T[i].ip, T[i].port), T[i].open, "abierta", T[i].what);
+        is(lucas_egress_may_leave(EGRESS_NO_WIRE, T[i].proto, T[i].ip, T[i].port), T[i].off, "apagada", T[i].what);
+        is(lucas_egress_may_leave(EGRESS_SESSION, T[i].proto, T[i].ip, T[i].port), T[i].open, "abierta", T[i].what);
+        is(lucas_egress_may_leave(EGRESS_OPERATOR, T[i].proto, T[i].ip, T[i].port), T[i].open, "operador", T[i].what);
         lucas_egress_guarded_set(1);
-        is(lucas_egress_may_leave(1, T[i].proto, T[i].ip, T[i].port), T[i].guarded, "guardada", T[i].what);
+        is(lucas_egress_may_leave(EGRESS_SESSION, T[i].proto, T[i].ip, T[i].port), T[i].guarded, "guardada", T[i].what);
+        /* la caja del operador sale igual con la salida guardada: es lo que `sotctl policy net` le promete */
+        is(lucas_egress_may_leave(EGRESS_OPERATOR, T[i].proto, T[i].ip, T[i].port), T[i].open, "guardada, operador", T[i].what);
         /* guardada, pero esta caja no tiene cable: manda lo mas estricto */
-        is(lucas_egress_may_leave(0, T[i].proto, T[i].ip, T[i].port), T[i].off, "guardada sin cable", T[i].what);
+        is(lucas_egress_may_leave(EGRESS_NO_WIRE, T[i].proto, T[i].ip, T[i].port), T[i].off, "guardada sin cable", T[i].what);
     }
 
     /* la lista: red con mascara, puerto exacto, puerto 0 = cualquiera, y el tope */
     is(lucas_egress_allow_add(IP(192,0,2,0), IP(255,255,255,0), PORT(80)) == 0, 1, "lista", "entra la primera");
-    is(lucas_egress_may_leave(1, EGRESS_TCP, IP(192,0,2,80), PORT(80)), 1, "lista", "la web permitida");
-    is(lucas_egress_may_leave(1, EGRESS_TCP, IP(192,0,2,80), PORT(81)), 0, "lista", "otro puerto");
-    is(lucas_egress_may_leave(1, EGRESS_UDP, IP(192,0,2,53), PORT(53)), 0, "lista", "el 53 no entra por la web");
-    is(lucas_egress_may_leave(0, EGRESS_TCP, IP(192,0,2,80), PORT(80)), 0, "lista", "sin cable no vale la lista");
+    is(lucas_egress_may_leave(EGRESS_SESSION, EGRESS_TCP, IP(192,0,2,80), PORT(80)), 1, "lista", "la web permitida");
+    is(lucas_egress_may_leave(EGRESS_SESSION, EGRESS_TCP, IP(192,0,2,80), PORT(81)), 0, "lista", "otro puerto");
+    is(lucas_egress_may_leave(EGRESS_SESSION, EGRESS_UDP, IP(192,0,2,53), PORT(53)), 0, "lista", "el 53 no entra por la web");
+    is(lucas_egress_may_leave(EGRESS_NO_WIRE, EGRESS_TCP, IP(192,0,2,80), PORT(80)), 0, "lista", "sin cable no vale la lista");
     is(lucas_egress_allow_add(IP(192,0,2,53), IP(255,255,255,255), 0) == 1, 1, "lista", "entra la segunda");
-    is(lucas_egress_may_leave(1, EGRESS_UDP, IP(192,0,2,53), PORT(53)), 1, "lista", "un resolvedor permitido a mano");
+    is(lucas_egress_may_leave(EGRESS_SESSION, EGRESS_UDP, IP(192,0,2,53), PORT(53)), 1, "lista", "un resolvedor permitido a mano");
     for (int i = 2; i < 16; ++i) (void)lucas_egress_allow_add(IP(203,0,113,i), 0xFFFFFFFFu, 0);
     is(lucas_egress_allow_add(IP(203,0,113,99), 0xFFFFFFFFu, 0) == -1, 1, "lista", "la decimoseptima no cabe");
     lucas_egress_allow_clear();
-    is(lucas_egress_may_leave(1, EGRESS_TCP, IP(192,0,2,80), PORT(80)), 0, "lista", "vaciada");
+    is(lucas_egress_may_leave(EGRESS_SESSION, EGRESS_TCP, IP(192,0,2,80), PORT(80)), 0, "lista", "vaciada");
 
     lucas_net_policy_set(7);
     is(lucas_net_policy_get() == 1, 1, "interruptor", "cualquier valor enciende");

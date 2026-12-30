@@ -42,18 +42,21 @@ int lucas_egress_near(uint8_t proto, uint32_t addr_be, uint16_t port_be)
     return 1;
 }
 
-int lucas_egress_may_leave(int real_wire, uint8_t proto, uint32_t addr_be, uint16_t port_be)
+int lucas_egress_may_leave(enum lucas_wire who, uint8_t proto, uint32_t addr_be, uint16_t port_be)
 {
     if ((addr_be & 0xFFu) == 127) return 0;
+#ifndef MUT_EGRESS_OPERATOR_GUARDED
+    if (who == EGRESS_OPERATOR) return 1;
+#endif
 #ifndef MUT_EGRESS_OFF_HOST
-    if (lucas_egress_near(proto, addr_be, port_be) && (real_wire || proto == EGRESS_ICMP)) return 1;
+    if (lucas_egress_near(proto, addr_be, port_be) && (who || proto == EGRESS_ICMP)) return 1;
 #else
     if (lucas_egress_near(proto, addr_be, port_be)) return 1;
 #endif
 #ifndef MUT_EGRESS_OFF_LEAKS
-    if (!real_wire) return 0;
+    if (!who) return 0;
 #else
-    if (!real_wire) return port_be == DNS_PORT;
+    if (!who) return port_be == DNS_PORT;
 #endif
     if (!g_guarded) return 1;
 #ifndef MUT_EGRESS_ANY_RESOLVER

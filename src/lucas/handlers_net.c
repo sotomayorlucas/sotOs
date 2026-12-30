@@ -36,6 +36,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <sotnet/sotnet.h>
+#include <sotnet/tcp.h>       /* TCP_FLAG_* */
 #include <sotnet/tcp_conn.h>
 #include <sotnet/dns.h>
 #include <sotnet/bytepipe.h>
@@ -252,9 +253,10 @@ static inline bool lucas_honey_real_egress(const lucas_state_t *st) {
 
 /* True when this sandbox should take the REAL wire path (Tier-0e egress OR the
  * interactive SSH attacker session). */
-static inline bool lucas_real_wire(const lucas_state_t *st) {
-    return lucas_is_egress(st) || lucas_honey_real_egress(st);
+static inline enum lucas_wire lucas_wire(const lucas_state_t *st) {
+    return lucas_is_egress(st) ? EGRESS_OPERATOR : lucas_honey_real_egress(st) ? EGRESS_SESSION : EGRESS_NO_WIRE;
 }
+static inline bool lucas_real_wire(const lucas_state_t *st) { return lucas_wire(st) != EGRESS_NO_WIRE; }
 
 /* Forward-declare the copy helper defined in handlers_fs.c. */
 int lucas_copy_to_client(struct lucas_state *st, uintptr_t client_vaddr,
@@ -2238,7 +2240,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     const bool non_local = a != 127 && !lucas_egress_near(l4, sa.addr_be, sa.port_be);
     {
         if (non_local && lucas_real_wire(st) &&
-            !lucas_egress_may_leave(1, l4, sa.addr_be, sa.port_be)) {
+            !lucas_egress_may_leave(lucas_wire(st), l4, sa.addr_be, sa.port_be)) {
             /* GATE 0 · GUARDED · this real-wire session would reach a non-allowlisted
              * third party.  SINKHOLE it: record the destination as a C2/exfil IOC
              * (this IS the C2 map), mark the fd so recv() hands a canned reply +
@@ -2282,7 +2284,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
      * host, y un wget leia lo que hubiera escuchando ahi.  Se contesta lo que diria la red: los que
      * contestan el ping no tienen ese puerto abierto; los demas no estan. */
     if (a != 127 && !non_local && !dgram &&
-        !lucas_egress_may_leave(lucas_real_wire(st), l4, sa.addr_be, sa.port_be)) {
+        !lucas_egress_may_leave(lucas_wire(st), l4, sa.addr_be, sa.port_be)) {
         uint32_t me = 0, gw = 0;
         lucas_net_identity(&me, NULL, &gw);
         const bool up = sa.addr_be == me || sa.addr_be == gw || sotnet_dns_is_resolver(sa.addr_be);
@@ -2292,6 +2294,9 @@ int64_t lucas_sys_connect(lucas_state_t *st,
                        SG_EV_NET_CONNECT, sa.addr_be, sa.port_be, 0);
         return up ? -(int64_t)111 /* ECONNREFUSED */ : -(int64_t)113 /* EHOSTUNREACH */;
     }
+    /* Con cable, a un vecino se llega de verdad (10.0.2.2 es el host): que quede dicho igual que lo de afuera. */
+    if (a != 127 && !non_local && !dgram)
+        trace_emit_net(st->slot_index, (uint32_t)st->synthetic_pid, 0, SG_EV_NET_CONNECT, sa.addr_be, sa.port_be, 0);
 
     /* -3--2b · cache the connect peer so a connected send()/recv() (no
      * per-call address · how a TLS client talks) routes over the byte-pipe. */
@@ -3409,7 +3414,7 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
                  * egress APAGADO mientras apk ni alcanzaba sus repos.  A la red de
                  * QEMU solo pasa ICMP: un UDP armado a mano hacia 10.0.2.3 es una
                  * consulta DNS que sale. */
-                if (!lucas_egress_may_leave(lucas_real_wire(st), proto, rsa.addr_be, 0)) {
+                if (!lucas_egress_may_leave(lucas_wire(st), proto, rsa.addr_be, 0)) {
                     printf("[egress] pid=%d → SINKHOLE RAW proto=%u %u.%u.%u.%u "
                            "(%s · no real packets)\n",
                            st->synthetic_pid, proto, ra, rb, rc, rd,
@@ -3665,7 +3670,7 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
 
     /* Lo que no puede salir se traga: a la caja se le contesta «enviado» y no llega nada, que es lo que
      * ve quien pregunta detras de un filtro. */
-    if (!lucas_egress_may_leave(lucas_real_wire(st), EGRESS_UDP, sa.addr_be, sa.port_be)) {
+    if (!lucas_egress_may_leave(lucas_wire(st), EGRESS_UDP, sa.addr_be, sa.port_be)) {
         printf("[egress] pid=%d → SINKHOLE UDP %u.%u.%u.%u:%u len=%lu (%s · no real packets)\n",
                st->synthetic_pid, sa.addr_be & 0xFF, (sa.addr_be >> 8) & 0xFF, (sa.addr_be >> 16) & 0xFF,
                (sa.addr_be >> 24) & 0xFF, (unsigned)net_htons(sa.port_be), (unsigned long)len,
@@ -4258,6 +4263,37 @@ void tcp_conn_guest_gone(struct tcp_conn *conn)
             }
         }
     }
+}
+
+/* La politica de ahora, sobre lo que YA esta abierto.  Cambiarla solo movia una bandera, que se mira al
+ * conectar: con `sotctl policy net off` una descarga en curso seguia hasta terminar, y un shell inverso no se
+ * cortaba nunca (S-038).  Lo que ya no podria abrirse recibe un RST, y quien lo tenia lee EOF, como si lo hubiera
+ * cortado un firewall.  Devuelve cuantas corto. */
+int lucas_egress_enforce(void)
+{
+    extern void orch_lwip_egress_close(void *);
+    int cut = 0;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st || st->exited || st->cow_session == 0) continue;
+        for (int fd = 0; fd < LUCAS_MAX_FDS; ++fd) {
+            lucas_fd_t *e = &st->fds[fd];
+            if (e->kind != LUCAS_FD_SOCKET || (!e->tcp_conn && !e->lwip_sess)) continue;
+            const uint32_t ip = e->connect_peer_ip_be; const uint16_t port = (uint16_t)e->connect_peer_port_be;
+            if (ip == 0 || lucas_egress_may_leave(lucas_wire(st), EGRESS_TCP, ip, port)) continue;
+            printf("[egress] pid=%d → CORTADA %u.%u.%u.%u:%u fd=%d (la politica cambio)\n", st->synthetic_pid,
+                   ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, (ip >> 24) & 0xFF, (unsigned)net_htons(port), fd);
+            if (e->tcp_conn) {
+                struct tcp_conn *conn = e->tcp_conn;
+                (void)tcp_send_segment(conn, TCP_FLAG_RST | TCP_FLAG_ACK, NULL, 0);
+                tcp_conn_free(conn);            /* suelta el puntero en todos los fd que la nombran */
+            }
+            if (e->lwip_sess) { orch_lwip_egress_close(e->lwip_sess); e->lwip_sess = NULL; }
+            e->tcp_gone = 1;
+            cut++;
+        }
+    }
+    return cut;
 }
 
 /* Completa los connect() bloqueantes estacionados (ver lucas_sys_connect).  Desde

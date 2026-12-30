@@ -20,7 +20,7 @@ def fail(msg: str) -> None:
 
 def fn_body(text: str, name: str) -> str:
     match = re.search(
-        rf"(?:static\s+inline\s+)?(?:bool|int|void)\s+{name}\([^)]*\)\s*\{{",
+        rf"(?:static\s+inline\s+)?(?:bool|int|void|enum\s+\w+)\s+{name}\([^)]*\)\s*\{{",
         text,
         flags=re.S,
     )
@@ -58,9 +58,11 @@ for token in (
     if token not in honey:
         fail(f"lucas_honey_real_egress missing token: {token}")
 
-real_wire = fn_body(net, "lucas_real_wire")
-if "return lucas_is_egress(st) || lucas_honey_real_egress(st);" not in real_wire:
-    fail("lucas_real_wire must preserve Tier-0e egress while gating hostile sessions")
+if "return lucas_is_egress(st) ? EGRESS_OPERATOR : lucas_honey_real_egress(st) ? EGRESS_SESSION : EGRESS_NO_WIRE;" \
+        not in fn_body(net, "lucas_wire"):
+    fail("lucas_wire must keep the operator's egress box apart from the hostile session, and give no one else a wire")
+if "return lucas_wire(st) != EGRESS_NO_WIRE;" not in fn_body(net, "lucas_real_wire"):
+    fail("lucas_real_wire must follow lucas_wire")
 
 main = MAIN.read_text()
 for token in (
