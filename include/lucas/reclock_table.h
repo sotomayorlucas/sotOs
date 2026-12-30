@@ -50,6 +50,7 @@
 typedef struct {
     int      in_use;
     int      inode;        /* inodo de sotfs · la clave entre procesos */
+    uint32_t view;         /* la vista donde se puso · otra no se entera (lucas_view_sees) */
     int64_t  owner;        /* pid (POSIX) u ofd (OFD) · ver arriba */
     uint32_t display_pid;  /* lo que F_GETLK devuelve en l_pid */
     int      is_write;     /* 1 = F_WRLCK · 0 = F_RDLCK */
@@ -60,9 +61,9 @@ typedef struct {
 typedef struct { reclock_entry_t e[RECLOCK_TABLE_MAX]; } reclock_table_t;
 
 /* ¿Hay un lock de OTRO dueño que impida poner este?  Dos lecturas conviven;
- * cualquier escritura en el medio no.  Devuelve 1 y copia el primero que
+ * cualquier escritura en el medio no; y el de otra vista no existe (dos sesiones no se ven, ley 3).  Devuelve 1 y copia el primero que
  * choca en *out (si out != NULL); 0 si el rango esta libre para este dueño. */
-int reclock_conflict(const reclock_table_t *t, int inode, int64_t owner,
+int reclock_conflict(const reclock_table_t *t, int inode, uint32_t view, int64_t owner,
                      int is_write, int64_t start, int64_t end,
                      reclock_entry_t *out);
 
@@ -70,7 +71,7 @@ int reclock_conflict(const reclock_table_t *t, int inode, int64_t owner,
  * MISMO dueño tuviera cruzado.  No mira conflictos: eso lo pregunta el
  * llamador antes, porque solo el sabe si toca devolver EAGAIN o dormirse.
  * Devuelve 0, o -1 si la tabla se lleno (el lock NO queda puesto). */
-int reclock_set(reclock_table_t *t, int inode, int64_t owner, uint32_t display,
+int reclock_set(reclock_table_t *t, int inode, uint32_t view, int64_t owner, uint32_t display,
                 int is_write, int64_t start, int64_t end);
 
 /* Saca [start,end) de lo que tenga (inode,owner) · F_UNLCK.  Parte en dos si

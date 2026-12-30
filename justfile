@@ -1134,7 +1134,7 @@ test:
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
              test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit test-tty-ldisc-unit \
              test-tty-session-unit test-tty-fg-unit test-clock-unit \
-             test-cow-overlay-unit test-testimony-unit test-tier-hold-unit test-witness-unit test-sotfs-session-unit test-persona-session-unit \
+             test-cow-overlay-unit test-testimony-unit test-file-view-unit test-tier-hold-unit test-witness-unit test-sotfs-session-unit test-persona-session-unit \
              test-sotabi-wire-unit test-symlink-table-unit test-rtc-unit test-dns-meter-unit test-anomaly-score-unit test-egress-policy-unit test-egress-default-policy test-egress-wire test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit test-vm-prot-unit test-vmm-introspect test-vmm-winsym test-vmm-net \
              test-union-unit test-execve-resolve-unit test-apk-ioc-unit \
              test-sysroot-lnk-unit test-sotfs-session-route-unit \
@@ -1299,8 +1299,10 @@ test-vma-unit:
 # puesto?".  Verificado con filo: si la lectura no convive con la lectura
 # fallan 6 de los 9 grupos; si se ignora el rango, 4.
 test-reclock-unit:
-    cc -I include -o /tmp/reclock_unit src/test/reclock_unit/reclock_unit.c src/lucas/reclock_table.c
+    cc -Wall -Wextra -Werror -I include -o /tmp/reclock_unit src/test/reclock_unit/reclock_unit.c src/lucas/reclock_table.c
     /tmp/reclock_unit
+    cc -w -DMUT_VIEWS_MEET -I include -o /tmp/reclock_mut src/test/reclock_unit/reclock_unit.c src/lucas/reclock_table.c
+    @if /tmp/reclock_mut >/dev/null; then echo "[reclock] FAIL · el mutante MUT_VIEWS_MEET no fue detectado"; exit 1; else echo "[reclock] mutante MUT_VIEWS_MEET detectado"; fi
 
 # Aritmetica de invalidacion de mapeos de archivo · logica pura, sin QEMU.
 #
@@ -2145,6 +2147,17 @@ test-tier-hold-unit:
         echo "[tier-hold] mutante $m detectado"; \
     done
 
+# Leyes 2 y 3 del ADR 0013 · quien se encuentra con quien (el file_view.c real, mundos al azar contra la definicion): sesiones, arboles que
+# caen y la caja del operador; puertos que escuchan y puntas de canales.  Cinco mutantes.
+test-file-view-unit:
+    cc -std=gnu11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I include -I sotkernel/include -I sotkernel/libsot -I src src/test/file_view_unit/file_view_unit.c src/lucas/file_view.c -o /tmp/file_view_unit
+    /tmp/file_view_unit > /tmp/file_view_unit.log && tail -n 1 /tmp/file_view_unit.log
+    @for m in MUT_VIEWS_MEET MUT_SESSION_SEES_TRUTH MUT_LOCAL_SOCKET_LEAKS MUT_BEYOND_NOTHING MUT_VIEW_ALONE; do \
+        cc -std=gnu11 -O1 -w -D$m -I include -I sotkernel/include -I sotkernel/libsot -I src src/test/file_view_unit/file_view_unit.c src/lucas/file_view.c -o /tmp/file_view_mut || exit 1; \
+        if /tmp/file_view_mut >/dev/null 2>&1; then echo "[file-view] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[file-view] mutante $m detectado"; \
+    done
+
 # Decision 5 del ADR 0013 · procd saca cada cambio de tier por su UART antes de acusarlo, y el resumen encadenado del detalle de orch.  UART que se
 # atasca al azar, el verificador de afuera sobre lo que salio, archivos alterados, y siete mutantes.
 test-witness-unit:
@@ -2961,8 +2974,8 @@ gate-http-date:
     bash tools/http-date-gate.sh
 
 # Ley 1 del ADR 0013 en la imagen real · una sesion SSH escribe, relee, mide, trunca, mueve y borra, y otra mira que quedo; despues dos a la vez, y ninguna
-# ve, oye ni mata lo de la otra (ley 2) (KVM, ~30 s).  `just gate-coherence reread`
-# exige 0 respuestas desmentidas a una caja sin sesion en Tier 1 y Tier 2, y que nada de lo que diga despues de caer llegue afuera; pide antes SOTOS_DEMO_SCENARIO=tier-reread just build.
+# ve, oye ni mata lo de la otra (ley 2), ni la encuentra por 127.0.0.1 (ley 3) (KVM, ~60 s).  `just gate-coherence reread`
+# exige 0 respuestas desmentidas a una caja sin sesion en Tier 1 y Tier 2, y que ella y una sesion no se encuentren por 127.0.0.1 (ley 3); pide antes SOTOS_DEMO_SCENARIO=tier-reread just build.
 # `acuse` pide ademas un procd que se niega (`just build-tier-nack`): la caja se detiene y despues contesta lo mismo (decision 4).
 # `atascado` usa la imagen de reread, con el canal de procd lleno (decision 5).
 gate-coherence mode="session":

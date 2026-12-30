@@ -309,6 +309,10 @@ ABI compatibility.
   put the frame on the wire, and QEMU's user network delivers what is addressed to 127.0.0.1 to the host's own: an SSH session read a
   service of the host, in the default mode. The earlier fix had closed 10.0.2.2 only, and the judge of the packet capture excused
   `127.x`. A TCP connection to the box itself is answered inside now, in every mode: whoever listens, or `Connection refused`.
+- **Two SSH sessions no longer meet inside the decoy (S-024, S-061; ADR 0013, law 3).** One connected to the port another listened on at
+  127.0.0.1 and talked to it, and `F_GETLK` told it with what pid the other held a file. A listening port, a socket with a path and a
+  held file belong to the view that made them; anyone else gets what a number nobody has gets, and may use the same one. A session and a
+  program in the truth do not find each other either (owner's decision D3). `just gate-coherence`, `just test-file-view-unit`.
 - **`kill` reaches one's own processes (S-062).** Depending on the slot the process had landed in, `kill` answered success, the process
   went on, and the next `wait` never returned: of six background `sleep`, two died.
 - **Debian's `ping` works, and its programs read as themselves (S-031, S-049).** `recvmsg` with nothing to read answered an empty datagram,

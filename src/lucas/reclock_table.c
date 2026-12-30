@@ -1,19 +1,20 @@
 /* sotOs · tabla de locks de registro · ver include/lucas/reclock_table.h. */
 #include <lucas/reclock_table.h>
+#include <lucas/file_view.h>        /* lucas_view_sees */
 #include <string.h>
 
 static int overlaps(int64_t a0, int64_t a1, int64_t b0, int64_t b1) {
     return a0 < b1 && b0 < a1;
 }
 
-int reclock_conflict(const reclock_table_t *t, int inode, int64_t owner,
+int reclock_conflict(const reclock_table_t *t, int inode, uint32_t view, int64_t owner,
                      int is_write, int64_t start, int64_t end,
                      reclock_entry_t *out)
 {
     if (!t || start >= end) return 0;
     for (int i = 0; i < RECLOCK_TABLE_MAX; ++i) {
         const reclock_entry_t *e = &t->e[i];
-        if (!e->in_use || e->inode != inode) continue;
+        if (!e->in_use || e->inode != inode || !lucas_view_sees(view, e->view)) continue;
         if (e->owner == owner) continue;            /* lo propio nunca choca */
         if (!overlaps(start, end, e->start, e->end)) continue;
         /* Lectura contra lectura convive.  Cualquier escritura, no. */
@@ -56,7 +57,7 @@ static int carve(reclock_table_t *t, int inode, int64_t owner,
     return rc;
 }
 
-int reclock_set(reclock_table_t *t, int inode, int64_t owner, uint32_t display,
+int reclock_set(reclock_table_t *t, int inode, uint32_t view, int64_t owner, uint32_t display,
                 int is_write, int64_t start, int64_t end)
 {
     if (!t || start >= end) return 0;
@@ -67,7 +68,7 @@ int reclock_set(reclock_table_t *t, int inode, int64_t owner, uint32_t display,
     for (int i = 0; i < RECLOCK_TABLE_MAX; ++i) {
         reclock_entry_t *e = &t->e[i];
         if (!e->in_use || e->inode != inode || e->owner != owner) continue;
-        if (e->is_write != is_write) continue;
+        if (e->is_write != is_write || e->view != view) continue;
         if (e->end == start) { e->end = end;   start = e->start; memset(e,0,sizeof(*e)); break; }
         if (e->start == end) { e->start = start; end = e->end;   memset(e,0,sizeof(*e)); break; }
     }
@@ -75,7 +76,7 @@ int reclock_set(reclock_table_t *t, int inode, int64_t owner, uint32_t display,
     for (int i = 0; i < RECLOCK_TABLE_MAX; ++i) {
         reclock_entry_t *e = &t->e[i];
         if (e->in_use) continue;
-        e->in_use = 1; e->inode = inode; e->owner = owner;
+        e->in_use = 1; e->inode = inode; e->view = view; e->owner = owner;
         e->display_pid = display; e->is_write = is_write;
         e->start = start; e->end = end;
         return 0;

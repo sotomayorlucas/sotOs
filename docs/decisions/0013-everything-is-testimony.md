@@ -152,6 +152,12 @@ imágenes con un arreglo quitado hace fallar lo suyo y nada más.
     conexión nueva no se encola. A la caja se le contesta «enviado»: es lo que se ve cuando el de enfrente no lee;
   - *procesos*: `kill`, `pidfd_open`, `pidfd_getfd`, `getpgid` y `getsid` contestan por un pid de otra vista lo mismo que por uno
     que nadie tiene.
+- **Dos vistas no se encuentran** (la ley 3, el 2026-12-30). Un puerto que escucha en `127.0.0.1`, un socket con ruta y un archivo
+  tomado con `fcntl` pertenecen a la vista donde se hicieron, y otra no los encuentra (`lucas_view_sees`, `src/lucas/file_view.c` y su
+  cabecera). Medido antes: una sesión se conectaba al `nc -l` de otra y le hablaba, y `F_GETLK` le decía con qué pid tenía tomado un
+  archivo. Ahora le contestan lo que contesta un número donde no hay nadie, y puede usar el mismo. Una sesión tampoco encuentra lo que
+  escucha en la verdad, ni al revés: es D3 de la [guía](../guia-de-desarrollo.md). Quien cae sigue viendo lo que la verdad ya le
+  había mostrado.
 - Una sesión termina a los suyos: según la ranura del proceso, `kill $!` contestaba éxito, el hijo seguía vivo y el `wait` siguiente
   no volvía (S-062).
 - `ls` muestra los enlaces simbólicos que uno crea. No los mostraba.
@@ -221,8 +227,11 @@ Los umbrales se escriben antes de mirar los datos. Este documento no fija ningun
 
 - **El grupo de cierre es una aproximación:** la sesión, o el árbol de procesos. Dos árboles que hablan por
   la red, un socket o un archivo son dos grupos para el índice y uno para el atacante.
-- **Dos sesiones todavía se encuentran por la red local** (medido): una se conecta al puerto que la otra escucha en
-  `127.0.0.1`. Es la ley 3, y está en S-024.
+- **Las tablas tienen un tope que es de todos.** Una vista puede escuchar en 8 puertos sin tocar el lugar de las otras, pero hay
+  16 conexiones locales y 64 archivos tomados para todas juntas: la que los agota le hace ver a otra `Connection refused` o `ENOLCK`.
+- Que a alguien de la verdad no le llegue lo que dice un programa ya caído se prueba en el host (`just test-file-view-unit`). El gate
+  lo probaba con una sesión del otro lado, y esa conexión ya no existe; en la imagen no queda cómo armarla.
+- Dos terminales de la misma persona son dos sesiones, y tampoco se encuentran por `127.0.0.1` (decisión D3 de la guía).
 - **Lo que se le acepta y no se guarda** (medido): `chown` y `touch -d` contestan éxito y el `stat` siguiente dice lo de antes;
   `chmod`, también, si el archivo es de los que la persona trae fijos (`/etc/hostname`). Es la ley 1, y está en S-025.
 - `pidfd_open` y `pidfd_getfd` hacen la misma pregunta que `kill` y no se probaron en la imagen: el Python que trae no los tiene.

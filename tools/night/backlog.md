@@ -1769,13 +1769,16 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 
 ### S-024 · Dos sesiones se encuentran por los puertos de `127.0.0.1`
 - área: sotos
-- estado: proposed
+- estado: done
 - riesgo: medio
 - evidencia: medido el 2026-12-29 con dos sesiones SSH: A corre `nc -l -p 9999`, B corre `nc 127.0.0.1 9999` y se conecta
   (`[connect] pid=5 → 127.0.0.1:9999 loopback → listener[0]`). La tabla de los que escuchan (`g_unix_listeners`) es una para
   todas las vistas, también para los sockets con ruta. Es la ley 3 del ADR 0013: pueden comparar notas.
-- objetivo: buscar al que escucha dentro de la vista del que llama. Hay que decidir antes si una sesión puede hablar con un
-  servicio que está en la verdad, que hoy puede.
+- hecho el 2026-12-30, con D3 firmada: cada puerto y cada socket con ruta es de la vista que lo abrió, y otra recibe lo mismo que en un
+  número donde no hay nadie. Tampoco se encuentran una sesión y un programa que está en la verdad. `just gate-coherence` y
+  `just gate-coherence reread`, que fallan con la imagen anterior, y `just test-file-view-unit`, con cinco mutantes.
+- límites: 16 conexiones locales para todas las vistas juntas. Falta la otra mitad de D3, que contesten los servicios que la persona
+  declara: S-033.
 
 ### S-025 · Lo que se acepta sobre un archivo y no se guarda
 - área: sotos
@@ -1793,6 +1796,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - evidencia: medido dos veces el 2026-12-29, igual con el código de `7510497c`: `ssh host 'echo uno; sleep 3; …; echo tres'`, y dos
   segundos después otra más corta. La corta termina. La larga entrega toda su salida al terminar, y su `ssh` sigue esperando hasta
   que se apaga la máquina. Además, la salida de un `exec` llega toda junta al final: en Linux, `echo uno` se ve enseguida.
+  Con terminal pasa algo parecido (visto el 2026-12-30): lo que imprime un `python3` en segundo plano no aparece mientras duerme.
 - objetivo: que el cierre de una sesión no dependa de las otras, y que la salida salga cuando se escribe.
 
 ### S-027 · Con la salida apagada, el puerto 53 de una sesión sale a la red
@@ -2157,6 +2161,16 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   anterior (`TCP a 127.0.0.1:8099`), y el juez ya no perdona nada dirigido a uno mismo.
 - límites: `0.0.0.0` contestaba «conectado» aunque nadie escuchara; ahora es lo que dice Linux. Conectarse a la propia IP se rechaza
   siempre, también si uno escucha ahí (S-033).
+
+### S-061 · Una sesión se enteraba de qué archivos tenía tomados otra, y con qué pid
+- área: sotos
+- estado: done
+- riesgo: medio
+- evidencia: medido el 2026-12-30 con dos sesiones SSH y el `python3` de la imagen: A toma `/tmp/welcome` con `fcntl.lockf`; a B le
+  contestan `Resource temporarily unavailable`, y `F_GETLK` le dice el pid de A. La tabla se buscaba por el inodo, que es de la base.
+- hecho: cada archivo tomado es de la vista que lo tomó, con la misma regla que los puertos (S-024). Lo que toma un programa ya caído
+  tampoco frena a la verdad. `just gate-coherence` y `just test-reclock-unit`, con mutante.
+- límites: hay lugar para 64 en total, contando todas las vistas. `flock` contesta siempre que sí, también dentro de una misma sesión.
 
 ### S-062 · `kill` a un proceso propio contestaba que sí y no hacía nada
 - área: sotos

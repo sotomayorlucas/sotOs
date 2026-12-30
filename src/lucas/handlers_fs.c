@@ -5576,7 +5576,7 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
                                : (int64_t)st->synthetic_pid;
             reclock_entry_t h; int found = 0;
             if (ino >= 0 && reclock_range_of(st, fd, fl, &qs, &qe) == 0)
-                found = reclock_conflict(&g_reclocks, ino, me,
+                found = reclock_conflict(&g_reclocks, ino, lucas_file_view(st), me,
                                          qtype == 1 /*F_WRLCK*/, qs, qe, &h);
             if (found) {
                 uint16_t t = h.is_write ? 1 : 0;       /* F_WRLCK : F_RDLCK */
@@ -5664,14 +5664,14 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
             if (ltype != 0 && ltype != 1) return -(int64_t)LX_EINVAL;
 
             reclock_entry_t h;
-            if (reclock_conflict(&g_reclocks, ino, owner, ltype == 1, ls, le, &h)) {
+            if (reclock_conflict(&g_reclocks, ino, lucas_file_view(st), owner, ltype == 1, ls, le, &h)) {
                 printf("[fcntl] F_SETLK%s fd=%lu ino=%d [%lld,%lld) · lo tiene pid=%lld"
                        " (%s) · -EAGAIN\n", (cmd == 7) ? "W" : "", (unsigned long)fd, ino,
                        (long long)ls, (long long)le, (long long)h.owner,
                        h.is_write ? "WRLCK" : "RDLCK");
                 return -(int64_t)11;  /* -EAGAIN */
             }
-            if (reclock_set(&g_reclocks, ino, owner, st->display_pid,
+            if (reclock_set(&g_reclocks, ino, lucas_file_view(st), owner, st->display_pid,
                             ltype == 1, ls, le) != 0) {
                 printf("[fcntl] F_SETLK fd=%lu ino=%d · TABLA LLENA (%d) · -ENOLCK\n",
                        (unsigned long)fd, ino, reclock_count(&g_reclocks));

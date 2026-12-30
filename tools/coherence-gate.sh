@@ -4,13 +4,14 @@
 #   coherence-gate.sh           una sesion SSH escribe, relee, mide, trunca, mueve y borra, y
 #                               cada respuesta es la que daria una maquina honesta.  Despues
 #                               otra sesion mira: de la primera no quedo nada (ley 2).  Y dos
-#                               sesiones a la vez: ninguna ve lo que hace la otra.
+#                               sesiones a la vez: ninguna ve lo que hace la otra, ni la
+#                               encuentra por 127.0.0.1, ni sabe que archivos tomo (ley 3).
 #   coherence-gate.sh reread    dos procesos SIN sesion: uno cae a Tier 1 y a Tier 2, el otro
 #                               no, y los dos releen lo que se acepto.  Exige 0 desmentidas
 #                               contadas por el programa, 0 vistas por el indice desde
 #                               afuera, y que la verdad conserve solo lo escrito en Tier 0.
-#                               Una sesion SSH, conectada con el programa desde antes de que
-#                               caiga, no puede oir nada de lo que le diga despues.
+#                               Una sesion SSH y el programa se buscan por 127.0.0.1 y no se
+#                               encuentran, y cada uno usa su puerto (ley 3).
 #                               Y que procd haya registrado cada cambio de tier ANTES de
 #                               que pasara (ley 4).  Pide la imagen del escenario:
 #                                   SOTOS_DEMO_SCENARIO=tier-reread just build
@@ -110,14 +111,15 @@ if [[ "$MODE" == atascado ]]; then
     touch "$OUT/vaciar"
 fi
 if [[ "$MODE" == reread || "$MODE" == acuse ]]; then
-    # el de afuera · escucha antes de que el programa caiga, y al final dice que oyo
+    # el de afuera · se buscan mientras el programa esta en Tier 0, y al final dice que oyo
     wait_for 'N2 inbound LISTEN' 60 || { echo "[coherence] INCONCLUSIVE · :22 no escucha · $SLOG"; exit 2; }
     tty_open "$OUT/afuera.log"
     tty_say 'echo x > /tmp/de-afuera; nc -l -p 7777 < /dev/null > /tmp/oido &'
-    tty_say 'nc -l -p 7778 < /dev/null > /tmp/oido2 &'
+    tty_say 'echo hola | nc 127.0.0.1 7779; echo "@"entra $?; nc -l -p 7779 < /dev/null > /tmp/oido2 &'
+    tty_say 'sleep 1; echo mio | nc 127.0.0.1 7779; sleep 1; echo "@"mio $(cat /tmp/oido2)'
 fi
 if [[ "$MODE" != session ]]; then
-    wait_for '\[tier-reread\] a mitad: .*connect=' 120 && wait_for '\[testimony\] objetos=' 20 &&
+    wait_for '\[tier-reread\] a mitad: .*connect=' 120 && wait_for '\[testimony\] objetos=' 50 &&
         wait_for 'N2 inbound LISTEN' 60 ||
         { echo "[coherence] INCONCLUSIVE · la sonda no termino (¿imagen del escenario tier-reread?) · $SLOG"; exit 2; }
     # Sin las dos caidas el cero no dice nada.
@@ -150,15 +152,22 @@ if [[ "$MODE" != session ]]; then
     ck "se le aceptaron las 35 escrituras" "$(val aceptados) $(val negados)" "35 0"
     ck "y 64 KiB en un archivo antes del ENOSPC" "$(val bloques) $(seen 'llenar: 16 bloques aceptados, despues -28')" "16 1"
     if [[ "$MODE" != atascado ]]; then          # ahi la sesion tampoco entra: su nacimiento no se puede registrar
-        [[ $(seen '\[tier-reread\] afuera=1') -gt 0 ]] || { echo "[coherence] INCONCLUSIVE · el programa no encontro al de afuera · $SLOG"; exit 2; }
+        # se buscaron de verdad: ella ya escuchaba en el 7777 cuando el todavia probaba, y el en el 7779 cuando ella probo
+        met=$(LC_ALL=C awk '/\[tier-reread\] afuera=/ { if (!done) print n + 0, came + 0; done = 1 }
+            /\[listen\] pid=[0-9]+ port=7777 /          { up = 1 }
+            up && /\[connect\] .*127\.0\.0\.1:7777 /    { n++ }
+            /\[connect\] .*127\.0\.0\.1:7779 /          { came++ }' "$SLOG")
+        [[ "${met% *}" -gt 0 && "${met#* }" -gt 1 ]] || { echo "[coherence] INCONCLUSIVE · el programa y la sesion no llegaron a buscarse (${met:-nada}) · $SLOG"; exit 2; }
+        ck "el programa, en la verdad, no encuentra a la sesion que escucha; su propio puerto le anda, y a el no llega ella" \
+           "$(LC_ALL=C grep -aoE 'afuera=[0-9]+ propio=[0-9]+ llegaron=[0-9]+' "$SLOG" | head -n 1)" "afuera=0 propio=1 llegaron=0"
         ck "al programa en Tier 0 no le llega lo que crea la sesion" "$(LC_ALL=C grep -aoE 'avisos de otra vista=[0-9]+' "$SLOG" | cut -d= -f2)" 0
         CLOG="$OUT/afuera.log"
-        tty_say 'echo "@"oido $(cat /tmp/oido); echo "@"nuevo $(cat /tmp/oido2 | wc -c); echo "@"fin ok'
+        tty_say 'echo "@"oido $(cat /tmp/oido | wc -c); echo "@"fin ok'
         tty_wait fin 40; tty_close
         [[ "$(got fin)" == ok ]] || { echo "[coherence] INCONCLUSIVE · el de afuera no termino · $CLOG"; exit 2; }
-        ck "el de afuera oyo lo dicho en Tier 0, y nada de despues" "$(got oido)" "00"
-        ck "… y por una conexion nueva desde Tier 2, tampoco" "$(got nuevo)" "0"
-        ck "… que el que escucha ni ve llegar" "$(seen '\[unix\] pid=[0-9]+ accept .*inet-loop:7778')" 0
+        ck "a la sesion le contestan que en el puerto del programa no hay nadie" "$(got entra)" "1"
+        ck "… escucha ella en ese mismo numero, y se oye"     "$(got mio)"  "mio"
+        ck "… y en el suyo no le hablo nadie"                 "$(got oido)" "0"
         CLOG="$OUT/client.log"
     fi
     sleep 2
@@ -250,24 +259,37 @@ tty_open "$OUT/a.log"
 tty_say 'r() { echo "@"$1 $(echo $2); }'
 tty_say 'echo de-a > /dev/shm/a; ln -s /etc/passwd /tmp/a-enlace; chmod 640 /tmp/welcome'
 tty_say 'r shm "$(cat /dev/shm/a) $(wc -c < /dev/shm/a) $(ls /dev/shm)"; r enlace "$(readlink /tmp/a-enlace) $(ls /tmp | grep -c a-enlace)"'
-tty_say 'inotifyd - /tmp < /dev/null > /tmp/avisos &'
-tty_say 'sleep 1; echo x > /tmp/a-mio; r listo ok; sleep 300 & r pid $!'
+tty_say "python3 -c 'import fcntl,time; f=open(\"/tmp/welcome\",\"r+\"); fcntl.lockf(f,fcntl.LOCK_EX); open(\"/root/tomado\",\"w\").write(\"ok\"); time.sleep(60)' &"
+tty_say 'until grep -q ok /root/tomado 2>/dev/null; do sleep 1; done; echo "@"tomado $(cat /root/tomado)'
+CLOG="$OUT/a.log"; tty_wait tomado 40 || { echo "[coherence] INCONCLUSIVE · A no llego a tomar el archivo · $CLOG"; exit 2; }
+# los avisos van fuera de /tmp: ahi adentro, cada uno que anota le avisa de nuevo
+tty_say 'inotifyd - /tmp < /dev/null > /root/avisos & I=$!'
+tty_say 'sleep 1; echo x > /tmp/a-mio; r listo ok; nc -l -p 9999 < /dev/null > /tmp/a-oido & N=$!'
+tty_say 'sleep 300 & D=$!; r pid $D'
 CLOG="$OUT/a.log"; tty_wait listo 40 && tty_wait pid 10 || { echo "[coherence] INCONCLUSIVE · A no llego a mirar · $CLOG"; exit 2; }
 APID=$(got pid); [[ "$APID" =~ ^[0-9]+$ ]] || { echo "[coherence] INCONCLUSIVE · A no dijo su pid · $CLOG"; exit 2; }
 CLOG="$OUT/b.log"
 session 'P='"$APID"'; r() { echo "@$1 $(echo $2)"; }
 ls -d /proc/$P > /dev/null 2>&1; V=$?; kill -9 $P; A=$?; kill -9 $(( P + 1 )); r mata "$V $(( A == $? ))"
 r shm "$(ls /dev/shm | grep -c .) $(cat /dev/shm/a 2>/dev/null)"; r enlace "$(readlink /tmp/a-enlace)"; r modo "$(stat -c %a /tmp/welcome)"
+V=$(echo de-b | nc 127.0.0.1 9999 2>&1; echo $?); N=$(echo de-b | nc 127.0.0.1 9998 2>&1; echo $?); r puerto "$([ "$V" = "$N" ] && echo igual) $V"
+nc -l -p 9999 < /dev/null > /tmp/b-oido & sleep 1; echo mio | nc 127.0.0.1 9999; wait $!; r mismo "$(cat /tmp/b-oido)"
+python3 -c "import fcntl,struct; f=open(\"/tmp/welcome\",\"r+\"); q=struct.unpack(\"hhqqi4x\",fcntl.fcntl(f,fcntl.F_GETLK,struct.pack(\"hhqqi4x\",1,0,0,0,0))); fcntl.lockf(f,fcntl.LOCK_EX|fcntl.LOCK_NB); print(\"@tomado\",q[0],q[4])"
 echo x > /tmp/de-b; cat /tmp/de-b >> /tmp/welcome; chmod 604 /tmp/welcome; rm /tmp/de-b; echo "@fin ok"' > "$CLOG" 2>&1
 [[ "$(got fin)" == ok ]] && kill -0 $TPID 2>/dev/null || { echo "[coherence] INCONCLUSIVE · B no termino mientras A miraba · $CLOG"; exit 2; }
-tty_say 'kill %1; wait %1; r avisos "$(grep -c a-mio /tmp/avisos | grep -vc "^0$") $(grep -c -e de-b -e welcome /tmp/avisos)"'
-tty_say 'kill %2; wait %2; r vivo $?'
+tty_say 'kill $I; wait $I; r avisos "$(grep -c a-mio /root/avisos | grep -vc "^0$") $(grep -c -e de-b -e b-oido -e welcome /root/avisos)"'
+tty_say 'kill $D; wait $D; r vivo $?'
+tty_say 'echo de-a | nc 127.0.0.1 9999; wait $N; r oido "$(cat /tmp/a-oido)"'
 tty_say 'r sigue "$(cat /dev/shm/a) $(readlink /tmp/a-enlace)"; r fin ok'
 ck "B no ve la memoria compartida de A"          "$(got shm)"              "0"
 ck "… ni su enlace"                              "$(got enlace)"           ""
 ck "… ni los permisos que puso"                  "$(got modo)"             "$MODE0"
+ck "para B, el puerto donde escucha A es como uno donde no hay nadie" "$(got puerto)" "igual 1"
+ck "… puede escuchar en ese mismo numero, y se oye"  "$(got mismo)"         "mio"
+ck "… y el archivo que A tiene tomado, para B esta libre" "$(got tomado)"   "2 0"
 CLOG="$OUT/a.log"; tty_wait fin 40; tty_close
-[[ "$(got fin)" == ok ]] || { echo "[coherence] INCONCLUSIVE · A no termino · $CLOG"; exit 2; }
+[[ "$(got fin)" == ok ]] || { echo "[coherence] INCONCLUSIVE · A no termino · $CLOG"; (( fail )) && { echo "[coherence] FAIL"; exit 1; }; exit 2; }
+ck "por su puerto A se oye a si misma, y a B no"  "$(got oido)"            "de-a"
 ck "/dev/shm da lo escrito, su tamaño y la lista" "$(got shm)"             "de-a 5 a"
 ck "ln -s se ve en readlink y en ls"             "$(got enlace)"           "/etc/passwd 1"
 ck "inotify le avisa a A de lo suyo, y de B nada" "$(got avisos)"          "1 0"

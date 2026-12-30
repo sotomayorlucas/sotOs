@@ -769,7 +769,8 @@ static int64_t netlink_handle_recv(lucas_state_t *st, int fd,
  * AF_UNIX to the TCP backend → EADDRINUSE).  SCM_RIGHTS fd-passing rides on top
  * via recvmsg/sendmsg (added incrementally as the wineserver handshake needs).
  */
-#define LUCAS_UNIX_MAX_LISTENERS 8
+#define LUCAS_UNIX_MAX_LISTENERS 32
+#define LUCAS_UNIX_VIEW_LISTENERS 8                /* los que puede tener una vista: que una no deje a las otras sin lugar */
 #define LUCAS_UNIX_MAX_CHANNELS  16
 #define LUCAS_UNIX_RING          65536u            /* per-direction · power of two ·
    * 64 KiB (16ch × 2dir = 2 MiB static).  32 KiB truncated an egress download whose
@@ -785,6 +786,7 @@ static int64_t netlink_handle_recv(lucas_state_t *st, int fd,
 typedef struct {
     int  in_use;
     char path[LUCAS_UNIX_PATH_MAX];
+    uint32_t view;                            /* la vista donde escucha · otra no lo encuentra (lucas_view_sees) */
     int  owner_slot;                          /* sotbox slot that listen()ed */
     int  refs;                                /* fds que nombran el listener (dup/fork) · el ultimo close lo libera */
     int  backlog[LUCAS_UNIX_BACKLOG];         /* channel idxs pending accept */
@@ -807,7 +809,7 @@ typedef struct {
     uint8_t  s2c[LUCAS_UNIX_RING]; uint32_t s2c_h, s2c_t;   /* server → client */
     int      client_slot, server_slot;
     uint8_t  client_closed, server_closed;
-    uint8_t  unheard;          /* no se encolo: del otro lado no va a haber nadie (connect_leaves) */
+    uint8_t  unheard;          /* no se encolo: del otro lado no va a haber nadie (lucas_says_outside) */
     /* Directional WRITE half-close (shutdown(SHUT_WR)): the end stopped writing
      * its ring, so the PEER's read sees EOF — but the end can still READ, so the
      * peer's write must NOT get EPIPE.  Distinct from *_closed (full close, both
@@ -870,11 +872,38 @@ static void unix_wake_iomux(void)
 static inline uint32_t uring_used(uint32_t h, uint32_t t) { return t - h; }
 static inline uint32_t uring_free(uint32_t h, uint32_t t) { return LUCAS_UNIX_RING - (t - h); }
 
-static int unix_listener_find(const char *path) {
-    for (int i = 0; i < LUCAS_UNIX_MAX_LISTENERS; ++i)
-        if (g_unix_listeners[i].in_use && strcmp(g_unix_listeners[i].path, path) == 0)
-            return i;
-    return -1;
+/* El que escucha en `path`, para esta caja: primero el de su vista.  Una sesion no encuentra a otra. */
+static int unix_listener_find(const lucas_state_t *st, const char *path) {
+    const uint32_t mine = lucas_file_view(st);
+    int found = -1;
+    for (int i = 0; i < LUCAS_UNIX_MAX_LISTENERS; ++i) {
+        const unix_listener_t *L = &g_unix_listeners[i];
+        if (!L->in_use || !lucas_view_sees(mine, L->view) || strcmp(L->path, path) != 0) continue;
+        if (L->view == mine) return i;
+        found = i;
+    }
+    return found;
+}
+
+/* `fd` escucha en `path`: el indice, o -1 si ese nombre esta tomado o no hay lugar. */
+static int unix_listener_add(lucas_state_t *st, uint64_t fd, const char *path) {
+    const uint32_t mine = lucas_file_view(st);
+    int free_at = -1, held = 0;
+    if (unix_listener_find(st, path) >= 0) return -1;
+    for (int i = LUCAS_UNIX_MAX_LISTENERS - 1; i >= 0; --i) {
+        if (!g_unix_listeners[i].in_use) free_at = i;
+        else held += g_unix_listeners[i].view == mine;
+    }
+    if (free_at < 0 || held >= LUCAS_UNIX_VIEW_LISTENERS) return -1;
+    unix_listener_t *L = &g_unix_listeners[free_at];
+    memset(L, 0, sizeof(*L));
+    L->in_use     = 1;
+    L->view       = mine;
+    L->owner_slot = st->slot_index;
+    L->refs       = 1;
+    strncpy(L->path, path, LUCAS_UNIX_PATH_MAX - 1);
+    st->fds[fd].unix_listener_idx1 = free_at + 1;
+    return free_at;
 }
 
 static void unix_scm_release_entry(unix_scm_entry_t *ent) {
@@ -1134,64 +1163,21 @@ void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
 
 /* ── ¿LA OTRA PUNTA QUEDA AFUERA? ─────────────────────────────────────────
  *
- * Una caja caida sin sesion puede tener conexiones locales con dos clases de vecino.  Con los de
- * su vista (lucas/file_view.h) habla: ya cayeron todos juntos, y si no le llega el que escribe lo
- * descubre leyendo del otro lado.  Con cualquier otro no: lo que dice despues de caer nacio en
- * una mentira y no puede cambiar nada afuera (ley 2 del ADR 0013).  Se le contesta «enviado», que
- * es lo que se ve cuando el de enfrente no lee.
- *
- * Antes dependia de la llamada: write() tragaba todo en Tier 1, tambien lo propio, y dejaba salir
- * todo en Tier 2; send() y sendmsg() dejaban salir siempre (S-014).
- *
- * Quien tiene la otra punta se mira en el momento: un extremo se hereda, se duplica y se pasa por
- * SCM_RIGHTS.  Si todavia nadie lo acepto, es de quien escucha. */
-static int contained_sessionless(const lucas_state_t *st)
-{
-    return st->cow_session == 0 && st->functor && (st->functor->writes_silenced || st->functor->is_isolated);
-}
-
-/* ¿Alguien de otra vista nombra el canal `ci` por la punta `server_end`, o escucha en `li`? */
-static int held_outside(const lucas_state_t *st, int ci, int server_end, int li)
-{
-    if (lucas_file_view(st) == 0) return 1;      /* caida sin vista: no existe, y si existiera no habla con nadie */
-    for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
-        const lucas_state_t *o = sotbox_get_slot(s);
-        if (!o || o->exited || !lucas_beyond_view(st, o)) continue;
-        for (int i = 0; i < LUCAS_MAX_FDS; ++i) {
-            const lucas_fd_t *f = &o->fds[i];
-            if (f->kind != LUCAS_FD_SOCKET) continue;
-            if (li >= 0 && f->unix_listener_idx1 == li + 1) return 1;
-            if (ci >= 0 && f->unix_chan_idx1 == ci + 1 && (f->unix_server_end != 0) == (server_end != 0)) return 1;
-        }
-    }
-    return 0;
-}
-
+ * La regla es lucas_says_outside (lucas/file_view.h).  A la caja se le contesta «enviado», que es lo
+ * que se ve cuando el de enfrente no lee.  Antes dependia de la llamada: write() tragaba todo en Tier 1,
+ * tambien lo propio, y dejaba salir todo en Tier 2; send() y sendmsg() dejaban salir siempre (S-014).
+ * Si todavia nadie acepto el canal, es de quien escucha. */
 static int chan_leaves(const lucas_state_t *st, const lucas_fd_t *e)
 {
-#ifndef MUT_LOCAL_SOCKET_LEAKS
-    if (!contained_sessionless(st)) return 0;
+    if (!lucas_fell(st)) return 0;
     const int ci = e->unix_chan_idx1 - 1;
-    if (g_unix_channels[ci].unheard || held_outside(st, ci, !e->unix_server_end, -1)) return 1;
+    if (g_unix_channels[ci].unheard || lucas_says_outside(st, ci + 1, !e->unix_server_end, 0)) return 1;
     for (int li = 0; li < LUCAS_UNIX_MAX_LISTENERS; ++li) {
         const unix_listener_t *L = &g_unix_listeners[li];
         for (int k = 0; L->in_use && k < L->bl_count; ++k)
-            if (L->backlog[(L->bl_head + k) % LUCAS_UNIX_BACKLOG] == ci) return held_outside(st, -1, 0, li);
+            if (L->backlog[(L->bl_head + k) % LUCAS_UNIX_BACKLOG] == ci) return lucas_says_outside(st, 0, 0, li + 1);
     }
-#endif
     return 0;
-}
-
-/* Conectarse tambien es decir algo: despierta al que espera en accept.  Desde una caja caida
- * hacia afuera el canal se crea y no se encola; ella ve una conexion que nadie atiende. */
-static int connect_leaves(const lucas_state_t *st, int li)
-{
-#ifndef MUT_LOCAL_CONNECT_LEAKS
-    return contained_sessionless(st) && held_outside(st, -1, 0, li);
-#else
-    (void)st; (void)li;
-    return 0;
-#endif
 }
 
 static int64_t swallow_local(lucas_state_t *st, uint64_t fd, uint64_t len)
@@ -1768,29 +1754,15 @@ int64_t lucas_sys_listen(lucas_state_t *st,
                    st->synthetic_pid, (unsigned long)fd);
             return -(int64_t)22;  /* EINVAL */
         }
-        if (unix_listener_find(st->fds[fd].unix_path) >= 0) {
-            printf("[unix] pid=%d listen path='%s' · already in use · -EADDRINUSE\n",
+        const int at = unix_listener_add(st, fd, st->fds[fd].unix_path);
+        if (at < 0) {
+            printf("[unix] pid=%d listen path='%s' · tomado o sin lugar · -EADDRINUSE\n",
                    st->synthetic_pid, st->fds[fd].unix_path);
             return -(int64_t)98;  /* EADDRINUSE */
         }
-        for (int i = 0; i < LUCAS_UNIX_MAX_LISTENERS; ++i) {
-            if (!g_unix_listeners[i].in_use) {
-                memset(&g_unix_listeners[i], 0, sizeof(g_unix_listeners[i]));
-                g_unix_listeners[i].in_use     = 1;
-                g_unix_listeners[i].owner_slot = st->slot_index;
-                g_unix_listeners[i].refs       = 1;
-                strncpy(g_unix_listeners[i].path, st->fds[fd].unix_path,
-                        LUCAS_UNIX_PATH_MAX - 1);
-                st->fds[fd].unix_listener_idx1 = i + 1;
-                printf("[unix] pid=%d listen · listener[%d] path='%s' backlog=%lu\n",
-                       st->synthetic_pid, i, g_unix_listeners[i].path,
-                       (unsigned long)backlog);
-                return 0;
-            }
-        }
-        printf("[unix] pid=%d listen · listener table full · -EADDRINUSE\n",
-               st->synthetic_pid);
-        return -(int64_t)98;
+        printf("[unix] pid=%d listen · listener[%d] path='%s' backlog=%lu\n",
+               st->synthetic_pid, at, g_unix_listeners[at].path, (unsigned long)backlog);
+        return 0;
     }
 
     {
@@ -1798,25 +1770,15 @@ int64_t lucas_sys_listen(lucas_state_t *st,
         if (bp != 0 && bp != 22 && bp != 80 && bp != 443) {
             char key[LUCAS_UNIX_PATH_MAX];
             inet_loop_key(key, sizeof(key), st->fds[fd].bound_port_be);
-            if (unix_listener_find(key) >= 0) {
-                printf("[listen] pid=%d port=%u · loopback en uso · -EADDRINUSE\n",
+            const int at = unix_listener_add(st, fd, key);
+            if (at < 0) {
+                printf("[listen] pid=%d port=%u · loopback en uso o sin lugar · -EADDRINUSE\n",
                        st->synthetic_pid, (unsigned)bp);
                 return -(int64_t)98;
             }
-            for (int i = 0; i < LUCAS_UNIX_MAX_LISTENERS; ++i) {
-                if (!g_unix_listeners[i].in_use) {
-                    memset(&g_unix_listeners[i], 0, sizeof(g_unix_listeners[i]));
-                    g_unix_listeners[i].in_use     = 1;
-                    g_unix_listeners[i].owner_slot = st->slot_index;
-                    g_unix_listeners[i].refs       = 1;
-                    strncpy(g_unix_listeners[i].path, key, LUCAS_UNIX_PATH_MAX - 1);
-                    st->fds[fd].unix_listener_idx1 = i + 1;
-                    printf("[listen] pid=%d port=%u backlog=%d · loopback[%d]\n",
-                           st->synthetic_pid, (unsigned)bp, (int)backlog, i);
-                    return 0;
-                }
-            }
-            return -(int64_t)98;
+            printf("[listen] pid=%d port=%u backlog=%d · loopback[%d]\n",
+                   st->synthetic_pid, (unsigned)bp, (int)backlog, at);
+            return 0;
         }
     }
 
@@ -2069,7 +2031,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
          * allocates a channel (client end on this fd), queues it on the
          * listener backlog, and wakes a server parked in accept. */
         if (strcmp(usa.path, WAYLAND_SOCKET_PATH) != 0 || !orch_wayland_ready()) {
-            int li = unix_listener_find(usa.path);
+            int li = unix_listener_find(st, usa.path);
             if (li < 0) {
                 /* No listener for this path.  We used to return ECONNREFUSED
                  * (111) here, but that is the WRONG errno for our world and it
@@ -2114,7 +2076,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
                        st->synthetic_pid);
                 return -(int64_t)111;
             }
-            if (connect_leaves(st, li)) g_unix_channels[ci].unheard = 1;
+            if (lucas_says_outside(st, 0, 0, li + 1)) g_unix_channels[ci].unheard = 1;
             else {
                 L->backlog[(L->bl_head + L->bl_count) % LUCAS_UNIX_BACKLOG] = ci;
                 L->bl_count++;
@@ -2209,9 +2171,9 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     uint16_t port_host = (uint16_t)(((sa.port_be & 0xFF) << 8) |
                                     ((sa.port_be >> 8) & 0xFF));
 
-    /* TCP hacia uno mismo: 127.0.0.0/8, 0.0.0.0 (que es lo mismo) y la propia IP, la que dice la persona y la del cable.  Se contesta aca
-     * y nunca llega al cable: del otro lado, la red de QEMU entrega lo dirigido a 127.0.0.1 en el
-     * 127.0.0.1 del HOST (S-060). */
+    /* TCP hacia uno mismo: 127.0.0.0/8, 0.0.0.0 (que es lo mismo) y la propia IP, la que dice la persona
+     * y la del cable.  Se contesta aca y nunca llega al cable: del otro lado, la red de QEMU entrega lo
+     * dirigido a 127.0.0.1 en el 127.0.0.1 del HOST (S-060). */
     const int st_typel = lucas_socket_type(st, fd);
     uint32_t own = 0;
     lucas_net_identity(&own, NULL, NULL);
@@ -2224,7 +2186,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     if ((loop || to_self) && (st_typel < 0 || (st_typel & LUCAS_SOCK_TYPEMASK) == LUCAS_SOCK_STREAM)) {
         char key[LUCAS_UNIX_PATH_MAX];
         inet_loop_key(key, sizeof(key), sa.port_be);
-        int li = loop ? unix_listener_find(key) : -1;
+        int li = loop ? unix_listener_find(st, key) : -1;
         if (li >= 0) {
             unix_listener_t *L = &g_unix_listeners[li];
             int ci = -1;
@@ -2243,7 +2205,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
                 }
             }
             if (ci < 0) return -(int64_t)111;
-            if (connect_leaves(st, li)) g_unix_channels[ci].unheard = 1;
+            if (lucas_says_outside(st, 0, 0, li + 1)) g_unix_channels[ci].unheard = 1;
             else {
                 L->backlog[(L->bl_head + L->bl_count) % LUCAS_UNIX_BACKLOG] = ci;
                 L->bl_count++;

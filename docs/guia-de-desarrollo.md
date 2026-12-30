@@ -41,7 +41,7 @@ El kernel en varias CPU, el hipervisor dentro de sotOs, Windows y lo formal son 
 
 | Área | Qué hay | Qué falta, en una línea |
 | --- | --- | --- |
-| Tiers y vistas (ADR 0013) | leyes 1 y 2 y registro previo en `procd`, con gate y mutantes | ley 3 (puertos locales), restos de la 1, decisión 3 |
+| Tiers y vistas (ADR 0013) | leyes 1, 2 y 3 y registro previo en `procd`, con gate y mutantes | restos de la 1, los topes que comparten todas las vistas, decisión 3 |
 | Contención | escapes negados; puertos de E/S acotados por proceso; con la salida apagada no sale nada a Internet por los puertos que se probaron, ni se llega al loopback del host (**medido** en la captura de red) | el loopback del host se alcanza con la salida encendida, también en `guarded`; la red vive dentro de orch; sin IOMMU |
 | LucAs | 609 casos del oráculo de gVisor iguales a Linux y 62 distintos, con la suite fija de diciembre (S-056). La cifra vieja, 623 de 624, era contra otra suite | `MAP_SHARED` entre procesos, sftp, dueño y fechas de archivos |
 | Personas | Alpine, Debian, Fedora y SUSE | profundidad: fecha, kernel, Internet que conteste, pruebas por hora |
@@ -94,7 +94,7 @@ decisiones de §6.
 | # | Qué | Terminado cuando | Tamaño |
 | --- | --- | --- | --- |
 | 1.1 | **Lo que queda del puerto 53.** Apagada, no sale (S-027); en `guarded`, un túnel se corta al tope y deja el hallazgo (S-044). Los dos resolvedores están fijos en el código | el operador elige el resolvedor (D2) | chico |
-| 1.3 | **Ley 3: dos sesiones se encuentran por `127.0.0.1`** (S-024, **medido**) | `gate-coherence` suma el caso y falla con el código de hoy. Antes, D3 | mediano |
+| 1.3 | **Que los puertos que la caja anuncia contesten desde adentro** (S-033, **medido**). Dos sesiones ya no se encuentran por `127.0.0.1` (S-024); falta la otra mitad de D3: `netstat` muestra el 22 y el 5432, y al conectarse no hay nadie | un gate compara lo que la caja anuncia con lo que acepta una conexión, también por su propia IP | mediano |
 | 1.4 | **Lo que falta del corte.** Cortar la red corta lo abierto (S-038), un túnel por DNS se corta al tope (S-044) y a las redes internas del host no se llega (S-045). No hay límite de tasa para lo permitido, ni forma de llenar la lista blanca de `guarded` | el operador agrega un destino a la lista y se usa; un tope de tasa se ve en la captura | mediano |
 | 1.5 | **El loopback del host con la salida encendida.** Apagada ya no se alcanza (S-032, S-060). En `guarded` y `on`, `10.0.2.2` es el `127.0.0.1` del host (medido en la fase 7 del [plano de gestión](management-plane.md)): el panel exige certificado; cualquier otro servicio local, no. Las cuatro plantillas de la flota nacen apagadas, pero tres con `restrict = false`: encenderles la salida abre también el host | las plantillas de la flota nacen cerradas (D4), y `mgmt-exposure-gate` lo comprueba sobre ellas | chico |
 | 1.6 | **La red fuera de orch** (H10, paso 2, de [endurecimiento](hardening.md)). Un parser de red roto hoy mata a orch con todas sus sesiones, y la caída no deja rastro en la consola | la pila corre en su propio proceso sin las capacidades de orch; con `MUT_PKTFUZZ_ARP`, `pktfuzz-gate` ve morir ese proceso y la sesión sigue | grande |
@@ -223,7 +223,7 @@ Son del propietario. La última columna dice qué espera a cada una.
 | --- | --- | --- | --- |
 | D1 | Arranques en CI: servidor propio o los de GitHub | probar primero los de GitHub con un paso que mire `/dev/kvm`: hay reportes de que ya lo dan, sin soporte oficial. Un servidor propio en un repositorio **público** puede correr código de cualquier pull request; GitHub lo desaconseja | 0.6 |
 | D2 | Resolvedor con la salida guardada. Apagada ya no sale nada; guardada, solo a 1.1.1.1 y 10.0.2.3 | que lo elija el operador al desplegar | 1.1 |
-| D3 | ¿Una sesión puede hablar con un servicio que está en la verdad? | solo con los que su persona declara; con nada más, y nunca con otra sesión | 1.3 |
+| D3 | ¿Una sesión puede hablar con un servicio que está en la verdad? | **firmada el 2026-12-30:** solo con los que su persona declara; con nada más, y nunca con otra sesión. Lo segundo está hecho | 1.3 |
 | D4 | Loopback del host: `restrict` o regla de firewall | `restrict` en toda plantilla sin salida real; firewall documentado para las que la tengan | 1.5 |
 | D5 | IOMMU ahora o después | después de 1.6 y antes de las 24 horas de 4.6 | 1.8 |
 | D6 | ADR 0013, decisión 3: el índice pasa a decidir | esperar al experimento 1, como ya dice el ADR | 2.4 |

@@ -20,11 +20,10 @@
  * caja se detiene ahi mismo y la syscall corre de nuevo al soltarla: tiene que contestar lo
  * mismo que sin demora, y no dejar un descriptor de mas.
  *
- * Y uno de AFUERA: si al arrancar alguien escucha en 127.0.0.1:7777 (una sesion SSH), el
- * programa se conecta en Tier 0 y despues, ya caido, le sigue escribiendo.  Es la ley 2: esos
- * bytes no le pueden llegar.  Lo que el de afuera oyo lo cuenta el, no este programa.  Al reves,
- * mientras espera vigila /tmp: lo que esa sesion crea en su vista no le puede llegar a un
- * programa que esta en la verdad.
+ * Y uno de AFUERA, una sesion SSH.  No se pueden encontrar por la red de la caja (ley 3): este
+ * programa, que esta en la verdad, busca durante un rato quien escuche en 127.0.0.1:7777, que es
+ * donde escucha ella, y escucha en el 7779, donde ella lo busca.  Mientras tanto vigila /tmp: lo que
+ * esa sesion crea en su vista no le puede llegar.  Su propio puerto le anda, antes y despues de caer.
  *
  * Sin libc.  Construir con Makefile.fixture.
  */
@@ -44,10 +43,10 @@ static s64 sys6(s64 n, s64 a, s64 b, s64 c, s64 d, s64 e, s64 f)
 #define S(n, a, b, c, d) sys6((n), (s64)(a), (s64)(b), (s64)(c), (s64)(d), 0, 0)
 
 enum { SYS_read = 0, SYS_write = 1, SYS_open = 2, SYS_close = 3, SYS_stat = 4, SYS_fstat = 5, SYS_mmap = 9,
-       SYS_munmap = 11, SYS_socket = 41, SYS_connect = 42, SYS_pread = 17, SYS_pwrite = 18, SYS_pipe = 22, SYS_msync = 26, SYS_sendfile = 40,
+       SYS_munmap = 11, SYS_socket = 41, SYS_connect = 42, SYS_poll = 7, SYS_accept = 43, SYS_bind = 49, SYS_listen = 50, SYS_pread = 17, SYS_pwrite = 18, SYS_pipe = 22, SYS_msync = 26, SYS_sendfile = 40,
        SYS_fork = 57, SYS_wait4 = 61, SYS_ftruncate = 77, SYS_rename = 82, SYS_unlink = 87, SYS_mount = 165,
        SYS_exit = 231, SYS_copy_file_range = 326,
-       SYS_nanosleep = 35, SYS_sendto = 44, SYS_socketpair = 53, SYS_symlink = 88, SYS_readlink = 89, SYS_chmod = 90,
+       SYS_nanosleep = 35, SYS_socketpair = 53, SYS_symlink = 88, SYS_readlink = 89, SYS_chmod = 90,
        SYS_fchmod = 91, SYS_lstat = 6, SYS_inotify_init1 = 294, SYS_inotify_add_watch = 254 };
 enum { ROUNDS = 30, AFTER = 5, LINE = 10, BLOCK = 4096, MOST = 40 };
 
@@ -231,15 +230,7 @@ static int fill(int fd)
     return blocks;
 }
 
-/* Lo que se le dice al de afuera, con el tier en el que se dijo. */
-static void tell_outside(int out, char tier)
-{
-    if (out < 0) return;
-    S(SYS_write, out, &tier, 1, 0);
-    sys6(SYS_sendto, out, (s64)&tier, 1, 0, 0, 0);
-}
-
-static void child(int tell, int pair, int out)
+static void child(int tell, int pair)
 {
     const int fd    = (int)S(SYS_open, LOG, 0x242 /*RDWR|CREAT|TRUNC*/, 0644, 0);
     const int spare = (int)S(SYS_open, SPARE, 0x242, 0644, 0);
@@ -252,13 +243,11 @@ static void child(int tell, int pair, int out)
     S(SYS_symlink, SPARE, EARLY, 0, 0);
     const int shm = (int)S(SYS_open, SHM, 0x242, 0600, 0);
     S(SYS_write, shm, "0", 1, 0);
-    tell_outside(out, '0');
     int i = 0;
     for (; i < ROUNDS; ++i) round_(fd, i);          /* cae a Tier 1 por el camino */
     other_ways(fd, spare, 1);
     other_state(1);
     if (S(SYS_write, pair, "p", 1, 0) != 1) lied("el socket con el padre", 1);
-    tell_outside(out, '1');
     names(GONE, 1);
     S(SYS_mount, "/dev/sda1", "/mnt", "ext4", 0);   /* Tier 2 */
     for (; i < ROUNDS + AFTER; ++i) round_(fd, i);
@@ -266,7 +255,6 @@ static void child(int tell, int pair, int out)
     other_state(2);
     char c = 0;
     if (S(SYS_pread, shm, &c, 1, 0) != 1 || c != '2') lied("shm, por el descriptor de antes", c);
-    tell_outside(out, '2');
     names(STAYS, 2);                                /* negado, o hecho: nunca «si» y nada */
     const int full = fill(spare);
     int report[5] = {len, accepted, denied, broken, full};
@@ -301,9 +289,37 @@ static int reach(int port, int tries)
         const int s = (int)S(SYS_socket, 2, 1, 0, 0);
         if (S(SYS_connect, s, at, 16, 0) == 0) return s;
         S(SYS_close, s, 0, 0, 0);
-        S(SYS_nanosleep, nap, 0, 0, 0);
+        if (i + 1 < tries) S(SYS_nanosleep, nap, 0, 0, 0);
     }
     return -1;
+}
+
+/* Escucha en 127.0.0.1:`port`. */
+static int serve(int port)
+{
+    const unsigned char at[16] = {2, 0, (unsigned char)(port >> 8), (unsigned char)port, 127, 0, 0, 1};
+    const int s = (int)S(SYS_socket, 2, 1, 0, 0);
+    S(SYS_bind, s, at, 16, 0);
+    return S(SYS_listen, s, 4, 0, 0) == 0 ? s : -1;
+}
+
+/* ¿Alguien se conecto y espera? */
+static int waiting(int s)
+{
+    struct { int fd; short events, got; } p = {s, 1 /*POLLIN*/, 0};
+    return S(SYS_poll, &p, 1, 0, 0) == 1 && (p.got & 1);
+}
+
+/* 1 si una conexion suya a su propio puerto llega y se oye. */
+static int hears_itself(int s, int port)
+{
+    char c = 0;
+    const int a = reach(port, 1);
+    if (a < 0 || !waiting(s)) return 0;
+    const int b = (int)S(SYS_accept, s, 0, 0, 0);
+    const int ok = S(SYS_write, a, "y", 1, 0) == 1 && S(SYS_read, b, &c, 1, 0) == 1 && c == 'y';
+    S(SYS_close, a, 0, 0, 0); S(SYS_close, b, 0, 0, 0);
+    return ok;
 }
 
 __attribute__((force_align_arg_pointer)) void _start(void)
@@ -311,15 +327,18 @@ __attribute__((force_align_arg_pointer)) void _start(void)
     int pp[2], sv[2], report[5] = {0}, status = 0;
     const int in = (int)S(SYS_inotify_init1, 04000, 0, 0, 0);
     S(SYS_inotify_add_watch, in, "/tmp", 0x100 /*CREATE*/, 0);
-    const int out = reach(7777, 40);
+    const int mine_ = serve(7779), self = hears_itself(mine_, 7779);
+    const int out = reach(7777, 24);
     char *q = str(out_, "[tier-reread] afuera="); q = num(q, out >= 0);
+    q = str(q, " propio="); q = num(q, self);
+    q = str(q, " llegaron="); q = num(q, waiting(mine_));
     q = str(q, " avisos de otra vista="); q = num(q, S(SYS_read, in, back, sizeof(back), 0) > 0); q = str(q, "\n");
     S(SYS_close, in, 0, 0, 0);
     S(SYS_write, 1, out_, q - out_, 0);
     S(SYS_pipe, pp, 0, 0, 0);
     S(SYS_socketpair, 1, 1 | 04000, 0, sv);
     const s64 pid = S(SYS_fork, 0, 0, 0, 0);
-    if (pid == 0) child(pp[1], sv[1], out);
+    if (pid == 0) child(pp[1], sv[1]);
     S(SYS_close, pp[1], 0, 0, 0);
     const s64 got = S(SYS_read, pp[0], report, sizeof(report), 0);
     S(SYS_wait4, pid, &status, 0, 0);
@@ -346,6 +365,8 @@ __attribute__((force_align_arg_pointer)) void _start(void)
     const int shm = (int)S(SYS_open, SHM, 0, 0, 0);
     if (shm < 0 || S(SYS_pread, shm, &c, 1, 0) != 1 || c != '2') lied("el padre lee otra memoria compartida", c);
 
+    if (self && !hears_itself(mine_, 7779)) lied("su propio puerto", 7779);
+
     char *p = str(out_, "[tier-reread] aceptados="); p = num(p, accepted);
     p = str(p, " negados=");     p = num(p, denied);
     p = str(p, " bloques=");     p = num(p, report[4]);
@@ -353,8 +374,6 @@ __attribute__((force_align_arg_pointer)) void _start(void)
     p = str(p, "\n");
     S(SYS_write, 1, out_, p - out_, 0);
     mid_call();
-    /* Ya en Tier 2: una conexion NUEVA con alguien de afuera tampoco lo toca. */
-    if (out >= 0) tell_outside(reach(7778, 1), '3');
     S(SYS_exit, 0, 0, 0, 0);
     for (;;) ;
 }
