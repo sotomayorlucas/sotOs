@@ -263,41 +263,110 @@ $(B)/loader.img: $(ELFS) system/clementina.system
 	$(SDK)/bin/microkit system/clementina.system --search-path $(B) --board $(BOARD) --config $(CONFIG) \
 	    -o $@ -r $(B)/report.txt
 
-# ---- sotHyper (perfil aparte: make nanovm) ----
+# ---- sotHyper (perfil aparte: make nanovm, system/clementina_nanovm.system) ----
+# Un slot nanoVM detrás de Mercury. Reusa del escritorio los ELF de red, el reloj y
+# los blobs de mkcfg tal cual; compila aparte el VMM, la terminal serie y las dos
+# variantes por perfil (gate con el enlace gate_vmm0, sotsh con su manifiesto).
 LIBVMM_SRC := src/arch/aarch64/fault.c src/arch/aarch64/linux.c src/arch/aarch64/cpuif.c src/arch/aarch64/psci.c \
               src/arch/aarch64/smc.c src/arch/aarch64/tcb.c src/arch/aarch64/vcpu.c src/arch/aarch64/virq.c \
               src/arch/aarch64/guest.c src/arch/aarch64/vgic/vgic.c src/arch/aarch64/vgic/vgic_v2.c \
               src/virtio/mmio.c src/virtio/console.c src/virtio/block.c src/virtio/net.c src/virtio/virtio.c \
               src/virtio/pci.c src/util/util.c src/pci.c src/guest_ram.c
 LIBVMM_OBJ := $(patsubst %.c,$(O)/libvmm/%.o,$(LIBVMM_SRC))
-VMM_CFLAGS := $(TPCFLAGS) -I$(LIBVMM)/include -DBOARD_qemu_virt_aarch64 -DARM_GIC_V2
+VMM_DEFS   := -I$(LIBVMM)/include -DBOARD_qemu_virt_aarch64 -DARM_GIC_V2
+VMM_CFLAGS := $(TPCFLAGS) $(VMM_DEFS)
 $(O)/libvmm/%.o: $(LIBVMM)/%.c
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(VMM_CFLAGS) -c -o $@ $<
 DTC := $(TP)/dtc/dtc
 NANO := $(B)/nanovm
-# El device tree del invitado es el de libvmm para QEMU virt más su overlay (RAM, initrd, consola).
-$(NANO)/vm.dtb: $(LIBVMM)/examples/simple/board/qemu_virt_aarch64/linux.dts execution/sothyper/guest/overlay.dts
+
+# Invitado: device tree propio, kernel de referencia de libvmm, y su initramfs con
+# el servidor Modbus y un gancho de arranque agregados al final (el original no se toca).
+$(NANO)/vm.dtb: execution/sothyper/guest/nanovm.dts
 	@mkdir -p $(NANO)
-	$(Q)sh $(LIBVMM)/tools/dtscat $^ > $(NANO)/vm.dts
-	$(Q)$(DTC) -q -I dts -O dtb $(NANO)/vm.dts > $@
-$(NANO)/images.o: $(NANO)/vm.dtb
+	$(Q)$(DTC) -q -I dts -O dtb $< > $@
+$(NANO)/rootfs.cpio.gz: $(TP)/rootfs-img.tar.gz.d/rootfs.cpio.gz $(B)/guest/modbus_server.elf \
+                        execution/sothyper/guest/S45sotbox tools/mkinitrd_overlay.py
+	@mkdir -p $(NANO)
+	$(Q)python3 tools/mkinitrd_overlay.py $< $@ usr/bin/modbus_server=$(B)/guest/modbus_server.elf:755 \
+	    etc/init.d/S45sotbox=execution/sothyper/guest/S45sotbox:755
+$(NANO)/images.o: $(NANO)/vm.dtb $(NANO)/rootfs.cpio.gz
 	$(Q)$(CC) -c -x assembler-with-cpp \
 	    -DGUEST_KERNEL_IMAGE_PATH='"$(TP)/linux-img.tar.gz.d/Image"' \
-	    -DGUEST_INITRD_IMAGE_PATH='"$(TP)/rootfs-img.tar.gz.d/rootfs.cpio.gz"' \
+	    -DGUEST_INITRD_IMAGE_PATH='"$(NANO)/rootfs.cpio.gz"' \
 	    -DGUEST_DTB_IMAGE_PATH='"$(NANO)/vm.dtb"' $(LIBVMM)/tools/package_guest_images.S -o $@
-$(O)/execution/sothyper/vmm.o: execution/sothyper/vmm.c
+
+# lwIP para el extremo del VMM en el túnel: solo ARP, IPv4 y TCP (execution/sothyper/include/lwipopts.h).
+VMM_LWIP_SRC := core/init.c core/def.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c core/netif.c core/pbuf.c \
+                core/tcp.c core/tcp_in.c core/tcp_out.c core/timeouts.c core/ipv4/etharp.c core/ipv4/ip4.c \
+                core/ipv4/ip4_addr.c netif/ethernet.c
+VMM_LWIP_INC := -Iexecution/sothyper/include -I$(LWIPDIR)/include
+VMM_LWIP_OBJ := $(patsubst %.c,$(O)/vmm_lwip/%.o,$(VMM_LWIP_SRC))
+$(O)/vmm_lwip/%.o: $(LWIPDIR)/%.c execution/sothyper/include/lwipopts.h
 	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(VMM_CFLAGS) -c -o $@ $<
-$(NANO)/sothyper_vmm.elf: $(O)/execution/sothyper/vmm.o $(NANO)/images.o $(LIBVMM_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(CC) $(TPCFLAGS) $(VMM_LWIP_INC) -c -o $@ $<
+
+# Clave del enlace gate -> vmm0 (tools/mkkeys.c, igual que las de LINKS): la semilla
+# la incluye solo el gate de este perfil; el VMM, solo la pública.
+NANO_KEY := $(B)/gen/keys/.stamp-gate_vmm0
+$(NANO_KEY): $(B)/mkkeys $(wildcard $(KEYS_DIR)/gate_vmm0.seed)
+	@mkdir -p $(B)/gen/keys
+	$(Q)$(B)/mkkeys $(B)/gen/keys $(KEYS_DIR) gate_vmm0
+	@touch $@
+
+# El VMM: fuentes propias con las advertencias propias (las cabeceras de libvmm traen
+# funciones static sin usar), más libvmm, lwIP y la apertura de cápsulas.
+VMM_SRC := vmm split_tcp guest_link guest_console guest_vtimer tunnel_filter
+VMM_OBJ := $(patsubst %,$(O)/execution/sothyper/%.o,$(VMM_SRC))
+$(O)/execution/sothyper/%.o: execution/sothyper/%.c $(CONTRACT_H) $(NANO_KEY)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -Wno-unused-function -Wno-sign-compare -Wno-missing-field-initializers $(VMM_DEFS) $(VMM_LWIP_INC) -Imercury/capsules -I$(B)/gen/keys -c -o $@ $<
+$(NANO)/sothyper_vmm.elf: $(VMM_OBJ) $(NANO)/images.o $(LIBVMM_OBJ) $(VMM_LWIP_OBJ) $(CAPS_OPEN_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
-$(NANO)/loader.img: $(NANO)/sothyper_vmm.elf system/profiles/nanovm.system
-	$(SDK)/bin/microkit system/profiles/nanovm.system --search-path $(NANO) --board $(BOARD) --config $(CONFIG) \
+
+# mercury_gate para este perfil: mismo gate.c, sella para el enlace gate -> vmm0.
+$(NANO)/obj/gate.o: mercury/gate/gate.c $(CONTRACT_H) $(NANO_KEY)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -Imercury/capsules -I$(B)/gen/keys -DGATE_LINK_SK_HEADER='"gate_vmm0_sk.h"' \
+	    -DGATE_SLOT_NODE_NAME='"sotos/slot/vmm0"' -DGATE_WITHOUT_OBSERVERS -c -o $@ $<
+$(NANO)/mercury_gate_nanovm.elf: $(NANO)/obj/gate.o $(CAPS_SEAL_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+
+# sotsh_orch para este perfil: mismas fuentes, manifiesto generado de su propio SDF.
+NANO_SDF := system/clementina_nanovm.system
+$(NANO)/gen/sdf_manifest.h: $(NANO_SDF) tools/gen_manifest.py
+	@mkdir -p $(dir $@)
+	$(Q)python3 tools/gen_manifest.py $< $@ sotsh_orch
+NANO_SOTSH_OBJ := $(NANO)/obj/sotsh_main.o $(NANO)/obj/sotsh_history.o $(NANO)/obj/orch.o
+$(NANO)/obj/sotsh_main.o: userland/sotsh/main.c
+$(NANO)/obj/sotsh_history.o: userland/sotsh/history.c
+$(NANO)/obj/orch.o: core/orch/orch.c
+$(NANO_SOTSH_OBJ): $(NANO)/gen/sdf_manifest.h
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) -I$(NANO)/gen $(CFLAGS) -c -o $@ $(filter %.c,$^)
+$(NANO)/sotsh_orch_nanovm.elf: $(NANO_SOTSH_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+
+$(NANO)/serial_term.elf: $(O)/drivers/serial_term/serial_term.o $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+
+NANO_ELFS := $(NANO)/sothyper_vmm.elf $(NANO)/mercury_gate_nanovm.elf $(NANO)/sotsh_orch_nanovm.elf $(NANO)/serial_term.elf \
+             $(addprefix $(B)/,timer_driver.elf virtio_net_drv.elf net_virt_rx.elf net_virt_tx.elf net_copy.elf net_stack.elf)
+$(NANO)/loader.img: $(NANO_ELFS) $(NANO_SDF)
+	$(SDK)/bin/microkit $(NANO_SDF) --search-path $(NANO) $(B) --board $(BOARD) --config $(CONFIG) \
 	    -o $@ -r $(NANO)/report.txt
-nanovm: $(NANO)/loader.img
+$(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
+nanovm: $(NANO)/loader.img $(B)/host/tunnel_filter_test
+# El serie es la consola del operador (sotsh). El cliente Modbus entra por 127.0.0.1:15020.
 run-nanovm: $(NANO)/loader.img
 	$(QEMU) -machine virt,virtualization=on -cpu cortex-a53 -m size=2G -nographic -serial mon:stdio \
-	    -device loader,file=$<,addr=0x70000000,cpu-num=0
+	    -global virtio-mmio.force-legacy=false \
+	    -device loader,file=$<,addr=0x70000000,cpu-num=0 \
+	    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502 \
+	    -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8
 
 QEMU := qemu-system-aarch64
 QEMU_BASE := -machine virt,virtualization=on -cpu cortex-a53 -m size=2G \

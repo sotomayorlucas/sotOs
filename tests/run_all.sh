@@ -17,7 +17,8 @@ run "cargador de invitados (host)" build/host/loader_test build/guest/modbus_ser
 run "el invitado es un binario Linux: corre en qemu-aarch64" python3 tests/guest_on_linux.py
 if [ "${1:-}" != "--quick" ]; then
   run "langsec (heredadas de MercuriOS)" tests/langsec.sh
-  run "sotHyper: la nanoVM arranca" python3 tests/smoke_nanovm.py
+  run "sotHyper: filtro del tunel (host)" build/host/tunnel_filter_test
+  run "sotHyper: nanoVM detras de Mercury, en QEMU" python3 tests/smoke_nanovm_mercury.py
 fi
 run "corte vertical v0.1 en QEMU" python3 tests/smoke_qemu.py
 echo

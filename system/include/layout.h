@@ -75,6 +75,7 @@
 #define L_WL_RING      0x3000ull    /* mensajes Wayland (sot/wl.h) */
 #define L_PTY_RING     0x3000ull    /* bytes terminal <-> shell */
 #define L_INPUT_RING   0x2000ull    /* eventos de entrada (simple) */
+#define L_CON_RING     0x3000ull    /* consola de una nanoVM <-> sotsh_orch (perfil clementina_nanovm) */
 
 /* ---- Mercury ---- */
 #define L_TAP_RING     0xF000ull    /* tap de Shadow Twin (simple) */

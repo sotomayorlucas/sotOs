@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: MIT
+ * Device tree de la nanoVM de sotHyper (QEMU virt, GICv2).
+ *
+ * Es TODO lo que el invitado cree que existe: un CPU, 256 MiB de RAM, el GIC
+ * virtual, el temporizador, una consola virtio y una NIC virtio. No hay UART,
+ * ni flash, ni RTC, ni bus PCI: lo que no figura acá no está mapeado y un
+ * acceso termina en fault() del VMM.
+ *
+ * Tiene que coincidir con execution/sothyper/vm_layout.h (direcciones e IRQs
+ * de los dispositivos, RAM, initrd) y con system/clementina_nanovm.system.
+ *
+ * La dirección de eth0 la pone el gancho de arranque (guest/S45sotbox), sin
+ * gateway: el invitado solo conoce la subred punto a punto con el VMM.
+ */
+/dts-v1/;
+
+/ {
+	interrupt-parent = <0x8001>;
+	#size-cells = <0x02>;
+	#address-cells = <0x02>;
+	compatible = "linux,dummy-virt";
+
+	psci {
+		migrate = <0xc4000005>;
+		cpu_on = <0xc4000003>;
+		cpu_off = <0x84000002>;
+		cpu_suspend = <0xc4000001>;
+		method = "smc";
+		compatible = "arm,psci-0.2\0arm,psci";
+	};
+
+	cpus {
+		#size-cells = <0x00>;
+		#address-cells = <0x01>;
+
+		cpu@0 {
+			reg = <0x00>;
+			compatible = "arm,cortex-a53";
+			device_type = "cpu";
+		};
+	};
+
+	intc@8000000 {
+		phandle = <0x8001>;
+		interrupts = <0x01 0x09 0x04>;
+		reg = <0x00 0x8000000 0x00 0x10000 0x00 0x8010000 0x00 0x10000>;
+		compatible = "arm,cortex-a15-gic";
+		#interrupt-cells = <0x03>;
+		interrupt-controller;
+	};
+
+	timer {
+		interrupts = <0x01 0x0d 0x104 0x01 0x0e 0x104 0x01 0x0b 0x104 0x01 0x0a 0x104>;
+		always-on;
+		compatible = "arm,armv8-timer\0arm,armv7-timer";
+	};
+
+	memory@40000000 {
+		reg = <0x00 0x40000000 0x00 0x10000000>;
+		device_type = "memory";
+	};
+
+	chosen {
+		bootargs = "console=hvc0 loglevel=6";
+		linux,initrd-start = <0x4d000000>;
+		linux,initrd-end = <0x4e000000>;
+	};
+
+	/* SPI 42 y 44: INTID 74 y 76 (VM_CONSOLE_IRQ, VM_NET_IRQ). */
+	virtio-console@130000 {
+		compatible = "virtio,mmio";
+		reg = <0x00 0x130000 0x00 0x200>;
+		interrupts = <0x00 42 0x04>;
+	};
+
+	virtio-net@160000 {
+		compatible = "virtio,mmio";
+		reg = <0x00 0x160000 0x00 0x200>;
+		interrupts = <0x00 44 0x04>;
+	};
+};

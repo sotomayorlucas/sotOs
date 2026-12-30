@@ -203,7 +203,7 @@ se midió latencia.
 
 | Pieza | Qué falta |
 |---|---|
-| sotHyper | red a través de Mercury, consola propia, pantalla, control desde `sotsh`, introspección. Hoy solo arranca un Linux por el UART de depuración, en un perfil aparte |
+| sotHyper | pantalla, introspección, integración al escritorio, varios puertos y contratos, egreso gobernado, un reloj propio, endurecer la emulación de libvmm. Hoy es un slot detrás de Mercury (red por Split-TCP, consola virtio, control desde `sotsh`) solo en el perfil `system/clementina_nanovm.system`; límites en `execution/sothyper/README.md` |
 | LucAs | todo salvo 17 llamadas de un proceso de un hilo; el problema de x7 (P-01) no está resuelto |
 | Shadow Twin | timeout del gemelo, minimización, `.mrepro`, comparar respuestas, proyección de la dirección en lecturas |
 | Cápsulas | firmadas con Ed25519 desde v0.1.1. Faltan rotación y custodia de claves; las de desarrollo son públicas |

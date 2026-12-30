@@ -35,7 +35,15 @@
 #include <sot/shadow_tap.h>
 #include "layout.h"
 #include "capsule.h"
-#include "gate_slot0_sk.h"       /* semilla del enlace gate -> slot 0: solo este PD la tiene */
+/* El gate se compila una vez por perfil de sistema. Lo único que cambia es a
+ * quién le sella las cápsulas: en el escritorio, al slot LucAs; en
+ * system/clementina_nanovm.system, al VMM de sotHyper, con otro enlace y otra
+ * clave. El contrato de flujo y de control es el mismo en los dos. */
+#ifndef GATE_LINK_SK_HEADER
+#define GATE_LINK_SK_HEADER "gate_slot0_sk.h"
+#define GATE_SLOT_NODE_NAME "sotos/slot/0"
+#endif
+#include GATE_LINK_SK_HEADER     /* semilla del enlace gate -> slot: solo este PD la tiene */
 #include "modbus_tcp_request.h"
 #include "modbus_tcp_response.h"
 
@@ -497,6 +505,11 @@ static void flush_notifications(void)
         dirty_slot = false;
         microkit_notify(CH_SLOT0);
     }
+#ifdef GATE_WITHOUT_OBSERVERS
+    /* Perfil sin Shadow Twin ni escritorio: esos canales no existen en el SDF. */
+    dirty_tap = false;
+    dirty_status = false;
+#endif
     if (dirty_tap) {
         dirty_tap = false;
         microkit_notify(CH_SHADOW);
@@ -519,7 +532,7 @@ void init(void)
     sot_mev_init(events, L_EVENTS_SIZE);
     shadow_events = (const sot_mev_log_t *)shadow_events_vaddr;
     mc_node_id("sotos/pd/mercury_gate", cap_tx.self_id);
-    mc_node_id("sotos/slot/0", cap_tx.peer_id);
+    mc_node_id(GATE_SLOT_NODE_NAME, cap_tx.peer_id);
     memcpy(cap_tx.grammar_hash, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, 32);
     cap_tx.sign_seed = MC_LINK_SEED;
     cap_tx.link_public = MC_LINK_PUBLIC;

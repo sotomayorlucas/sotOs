@@ -1,0 +1,285 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  sotOs "Clementina" · perfil nanoVM: un slot sotHyper (Nivel 3) detrás de Mercury.
+  Target: qemu_virt_aarch64, seL4 sin modificar en EL2.  `make run-nanovm`.
+
+  ESTE ARCHIVO ES LA POLÍTICA DE SEGURIDAD de este perfil, igual que
+  clementina.system lo es del escritorio. tests/check_sdf.py comprueba sobre él
+  las propiedades N1..N7 (execution/sothyper/README.md).
+
+  Qué es: la misma frontera que el escritorio (net_stack no confiable ->
+  mercury_gate -> slot) con un slot distinto. Donde el escritorio tiene a
+  lucas_slot_0 atendiendo las llamadas al sistema de un proceso Linux, acá está
+  sothyper_vmm_0 con un kernel Linux entero adentro de una VM.
+
+      red -> virtio_net_drv -> net_virt_rx -> net_copy -> net_stack
+                                                            | bytes crudos (sot/stream.h)
+                                                       mercury_gate
+                                                            | cápsulas MCP1 firmadas (sot/stream.h)
+                                                      sothyper_vmm_0   <- status/start/stop - sotsh_orch <-> serial_term <-> UART
+                                                            | TCP local por una NIC virtio emulada (memoria del VMM)
+                                                      sotbox_nanovm_0  (VM: Linux + servidor Modbus)
+
+  Qué NO tiene respecto del escritorio: GPU, teclado, compositor, lanzador,
+  monitor, Shadow Twin. El operador usa sotsh por el puerto serie (serial_term
+  ocupa el lugar de sotos-term). mercury_gate es el mismo código compilado con
+  el enlace de cápsulas gate -> vmm0 y sin los avisos a los PDs que acá no
+  existen; el tap de Shadow Twin existe pero nadie lo consume.
+
+  La VM no tiene NINGÚN dispositivo físico: ni el UART, ni la NIC. Su consola y
+  su red son dispositivos virtio que emula sothyper_vmm_0 con memoria propia.
+
+  Convenciones: las de clementina.system. Además:
+    mr_con_*        consola de una nanoVM (bytes) entre su VMM y sotsh_orch
+
+  Plano de dispositivos de QEMU usado por este perfil:
+    0x09000000  IRQ 33  PL011 (serial_term; también es el UART de depuración de seL4)
+    bus.8   0x0a001000  IRQ 56  virtio-net
+-->
+<system>
+  <!-- ==================== REGIONES ==================== -->
+  <memory_region name="mmio_uart"          size="0x1000" phys_addr="0x09000000" />
+
+  <memory_region name="mmio_virtio_net"    size="0x1000" phys_addr="0x0a001000" />
+  <memory_region name="mr_net_hw_ring"     size="0x10000" phys_addr="0x50010000" />
+  <memory_region name="mr_net_rx_dma"      size="0x200000" page_size="0x200000" phys_addr="0x50200000" />
+  <memory_region name="mr_net_tx_dma"      size="0x200000" page_size="0x200000" phys_addr="0x50400000" />
+  <memory_region name="mr_net_rx_refs"     size="0x1000" />
+  <memory_region name="mr_netq_rx_free_drv"   size="0x4000" />
+  <memory_region name="mr_netq_rx_active_drv" size="0x4000" />
+  <memory_region name="mr_netq_tx_free_drv"   size="0x4000" />
+  <memory_region name="mr_netq_tx_active_drv" size="0x4000" />
+  <memory_region name="mr_netq_rxc_free"      size="0x4000" />
+  <memory_region name="mr_netq_rxc_active"    size="0x4000" />
+  <memory_region name="mr_netq_cli_rx_free"   size="0x4000" />
+  <memory_region name="mr_netq_cli_rx_active" size="0x4000" />
+  <memory_region name="mr_netq_cli_tx_free"   size="0x4000" />
+  <memory_region name="mr_netq_cli_tx_active" size="0x4000" />
+  <memory_region name="mr_net_cli_rx_data"    size="0x200000" page_size="0x200000" />
+  <memory_region name="mr_net_pbuf_pool"      size="0x40000" />
+  <memory_region name="mr_stream_net_gate_a2b" size="0x7000" />
+  <memory_region name="mr_stream_net_gate_a2b_ack" size="0x1000" />
+  <memory_region name="mr_stream_net_gate_b2a" size="0x7000" />
+  <memory_region name="mr_stream_net_gate_b2a_ack" size="0x1000" />
+
+  <memory_region name="mr_stream_gate_vmm0_a2b" size="0x7000" />
+  <memory_region name="mr_stream_gate_vmm0_a2b_ack" size="0x1000" />
+  <memory_region name="mr_stream_gate_vmm0_b2a" size="0x7000" />
+  <memory_region name="mr_stream_gate_vmm0_b2a_ack" size="0x1000" />
+  <memory_region name="mr_shadow_tap" size="0xf000" />
+  <memory_region name="mr_shadow_tap_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shell_merc_a2b" size="0x3000" />
+  <memory_region name="mr_ctl_shell_merc_a2b_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shell_merc_b2a" size="0x3000" />
+  <memory_region name="mr_ctl_shell_merc_b2a_ack" size="0x1000" />
+  <memory_region name="mr_merc_status"       size="0x1000" />
+  <memory_region name="mr_merc_events"       size="0x8000" />
+
+  <memory_region name="mr_guest0_ram" size="0x10000000" page_size="0x200000" />
+  <!-- Interfaz de CPU virtual del GICv2: el invitado la ve donde espera el GIC. -->
+  <memory_region name="mmio_gic_vcpu" size="0x1000" phys_addr="0x08040000" />
+  <memory_region name="mr_ctl_shell_vmm0_a2b" size="0x3000" />
+  <memory_region name="mr_ctl_shell_vmm0_a2b_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shell_vmm0_b2a" size="0x3000" />
+  <memory_region name="mr_ctl_shell_vmm0_b2a_ack" size="0x1000" />
+  <memory_region name="mr_con_shell_vmm0_a2b" size="0x3000" />
+  <memory_region name="mr_con_shell_vmm0_a2b_ack" size="0x1000" />
+  <memory_region name="mr_con_shell_vmm0_b2a" size="0x3000" />
+  <memory_region name="mr_con_shell_vmm0_b2a_ack" size="0x1000" />
+
+  <memory_region name="mr_pty_term_shell_a2b" size="0x3000" />
+  <memory_region name="mr_pty_term_shell_a2b_ack" size="0x1000" />
+  <memory_region name="mr_pty_term_shell_b2a" size="0x3000" />
+  <memory_region name="mr_pty_term_shell_b2a_ack" size="0x1000" />
+
+  <!-- Reloj (sDDF, sin modificar). Solo lo usa net_stack. El slot NO tiene reloj. -->
+  <protection_domain name="timer_driver" priority="254" passive="true">
+    <program_image path="timer_driver.elf" />
+    <irq irq="30" id="0" />
+  </protection_domain>
+
+  <!-- RED, LADO NO CONFIABLE. Idéntico a clementina.system: mismos ELF, mismas
+       direcciones, mismos canales. Ninguno de estos PDs comparte nada con el slot. -->
+  <protection_domain name="virtio_net_drv" priority="245" budget="2000" period="10000">
+    <program_image path="virtio_net_drv.elf" />
+    <irq irq="56" id="0" trigger="edge" />
+    <map mr="mmio_virtio_net"       vaddr="0x20000000" perms="rw" cached="false" />
+    <map mr="mr_net_hw_ring"        vaddr="0x20200000" perms="rw" cached="false" />
+    <map mr="mr_netq_rx_free_drv"   vaddr="0x40000000" perms="rw" />
+    <map mr="mr_netq_rx_active_drv" vaddr="0x40004000" perms="rw" />
+    <map mr="mr_netq_tx_free_drv"   vaddr="0x40008000" perms="rw" />
+    <map mr="mr_netq_tx_active_drv" vaddr="0x4000c000" perms="rw" />
+  </protection_domain>
+
+  <protection_domain name="net_virt_rx" priority="244" budget="2000" period="10000">
+    <program_image path="net_virt_rx.elf" />
+    <map mr="mr_netq_rx_free_drv"   vaddr="0x40000000" perms="rw" />
+    <map mr="mr_netq_rx_active_drv" vaddr="0x40004000" perms="rw" />
+    <map mr="mr_netq_rxc_free"      vaddr="0x40008000" perms="rw" />
+    <map mr="mr_netq_rxc_active"    vaddr="0x4000c000" perms="rw" />
+    <map mr="mr_net_rx_dma"         vaddr="0x41000000" perms="rw" />
+    <map mr="mr_net_rx_refs"        vaddr="0x41200000" perms="rw" />
+  </protection_domain>
+
+  <protection_domain name="net_virt_tx" priority="243" budget="2000" period="10000">
+    <program_image path="net_virt_tx.elf" />
+    <map mr="mr_netq_tx_free_drv"   vaddr="0x40000000" perms="rw" />
+    <map mr="mr_netq_tx_active_drv" vaddr="0x40004000" perms="rw" />
+    <map mr="mr_netq_cli_tx_free"   vaddr="0x40008000" perms="rw" />
+    <map mr="mr_netq_cli_tx_active" vaddr="0x4000c000" perms="rw" />
+    <map mr="mr_net_tx_dma"         vaddr="0x41000000" perms="r" />
+  </protection_domain>
+
+  <protection_domain name="net_copy" priority="242" budget="2000" period="10000">
+    <program_image path="net_copy.elf" />
+    <map mr="mr_netq_rxc_free"      vaddr="0x40000000" perms="rw" />
+    <map mr="mr_netq_rxc_active"    vaddr="0x40004000" perms="rw" />
+    <map mr="mr_netq_cli_rx_free"   vaddr="0x40008000" perms="rw" />
+    <map mr="mr_netq_cli_rx_active" vaddr="0x4000c000" perms="rw" />
+    <map mr="mr_net_rx_dma"         vaddr="0x41000000" perms="r" />
+    <map mr="mr_net_cli_rx_data"    vaddr="0x41200000" perms="rw" />
+  </protection_domain>
+
+  <!-- Termina TCP con lwIP y entrega bytes a mercury_gate. También del lado no confiable. -->
+  <protection_domain name="net_stack" priority="230" budget="4000" period="10000" stack_size="0x10000">
+    <program_image path="net_stack.elf" />
+    <map mr="mr_netq_cli_rx_free"   vaddr="0x40000000" perms="rw" />
+    <map mr="mr_netq_cli_rx_active" vaddr="0x40004000" perms="rw" />
+    <map mr="mr_netq_cli_tx_free"   vaddr="0x40008000" perms="rw" />
+    <map mr="mr_netq_cli_tx_active" vaddr="0x4000c000" perms="rw" />
+    <map mr="mr_net_cli_rx_data"    vaddr="0x41000000" perms="rw" />
+    <map mr="mr_net_tx_dma"         vaddr="0x41200000" perms="rw" />
+    <map mr="mr_net_pbuf_pool"      vaddr="0x42000000" perms="rw" />
+    <map mr="mr_stream_net_gate_a2b" vaddr="0x43000000" perms="rw" />
+    <map mr="mr_stream_net_gate_a2b_ack" vaddr="0x43007000" perms="r" />
+    <map mr="mr_stream_net_gate_b2a" vaddr="0x43008000" perms="r" />
+    <map mr="mr_stream_net_gate_b2a_ack" vaddr="0x4300f000" perms="rw" />
+  </protection_domain>
+
+  <!-- MERCURY. Único PD que une la red con el slot. Mismo gate.c que el escritorio,
+       compilado para el enlace gate -> vmm0 (mercury_gate_nanovm.elf). `slot0_vaddr`
+       es el nombre de su símbolo: acá el slot que gobierna es la nanoVM. -->
+  <protection_domain name="mercury_gate" priority="220" budget="8000" period="10000" stack_size="0x10000">
+    <program_image path="mercury_gate_nanovm.elf" />
+    <map mr="mr_stream_net_gate_a2b" vaddr="0x40000000" perms="r" setvar_vaddr="net_vaddr" />
+    <map mr="mr_stream_net_gate_a2b_ack" vaddr="0x40007000" perms="rw" />
+    <map mr="mr_stream_net_gate_b2a" vaddr="0x40008000" perms="rw" />
+    <map mr="mr_stream_net_gate_b2a_ack" vaddr="0x4000f000" perms="r" />
+    <map mr="mr_stream_gate_vmm0_a2b" vaddr="0x40010000" perms="rw" setvar_vaddr="slot0_vaddr" />
+    <map mr="mr_stream_gate_vmm0_a2b_ack" vaddr="0x40017000" perms="r" />
+    <map mr="mr_stream_gate_vmm0_b2a" vaddr="0x40018000" perms="r" />
+    <map mr="mr_stream_gate_vmm0_b2a_ack" vaddr="0x4001f000" perms="rw" />
+    <map mr="mr_shadow_tap" vaddr="0x40020000" perms="rw" setvar_vaddr="tap_vaddr" />
+    <map mr="mr_shadow_tap_ack" vaddr="0x4002f000" perms="r" />
+    <map mr="mr_ctl_shell_merc_a2b" vaddr="0x40030000" perms="r" setvar_vaddr="ctl_vaddr" />
+    <map mr="mr_ctl_shell_merc_a2b_ack" vaddr="0x40033000" perms="rw" />
+    <map mr="mr_ctl_shell_merc_b2a" vaddr="0x40034000" perms="rw" />
+    <map mr="mr_ctl_shell_merc_b2a_ack" vaddr="0x40037000" perms="r" />
+    <map mr="mr_merc_status"       vaddr="0x40040000" perms="rw" setvar_vaddr="status_vaddr" />
+    <map mr="mr_merc_events"       vaddr="0x40050000" perms="rw" setvar_vaddr="events_vaddr" />
+  </protection_domain>
+
+  <!-- SLOT NANOVM (Nivel 3, sotHyper). El VMM atiende las salidas de la VM, verifica
+       cápsulas y termina el TCP local hacia el invitado. La VM, sotbox_nanovm_0, no
+       tiene canales ni dispositivos: solo su RAM y la interfaz de CPU del GIC virtual.
+       Los anillos van en 0x30000000: 0x40000000 es la RAM del invitado. -->
+  <protection_domain name="sothyper_vmm_0" priority="100" budget="4000" period="20000" stack_size="0x10000">
+    <program_image path="sothyper_vmm.elf" />
+    <map mr="mr_guest0_ram" vaddr="0x40000000" perms="rw" setvar_vaddr="guest_ram_vaddr" />
+    <map mr="mr_stream_gate_vmm0_a2b" vaddr="0x30000000" perms="r" setvar_vaddr="gate_vaddr" />
+    <map mr="mr_stream_gate_vmm0_a2b_ack" vaddr="0x30007000" perms="rw" />
+    <map mr="mr_stream_gate_vmm0_b2a" vaddr="0x30008000" perms="rw" />
+    <map mr="mr_stream_gate_vmm0_b2a_ack" vaddr="0x3000f000" perms="r" />
+    <map mr="mr_ctl_shell_vmm0_a2b" vaddr="0x30010000" perms="r" setvar_vaddr="ctl_vaddr" />
+    <map mr="mr_ctl_shell_vmm0_a2b_ack" vaddr="0x30013000" perms="rw" />
+    <map mr="mr_ctl_shell_vmm0_b2a" vaddr="0x30014000" perms="rw" />
+    <map mr="mr_ctl_shell_vmm0_b2a_ack" vaddr="0x30017000" perms="r" />
+    <map mr="mr_con_shell_vmm0_a2b" vaddr="0x30020000" perms="r" setvar_vaddr="console_vaddr" />
+    <map mr="mr_con_shell_vmm0_a2b_ack" vaddr="0x30023000" perms="rw" />
+    <map mr="mr_con_shell_vmm0_b2a" vaddr="0x30024000" perms="rw" />
+    <map mr="mr_con_shell_vmm0_b2a_ack" vaddr="0x30027000" perms="r" />
+    <virtual_machine name="sotbox_nanovm_0" priority="90" budget="5000" period="20000">
+      <vcpu id="0" />
+      <map mr="mr_guest0_ram" vaddr="0x40000000" perms="rwx" />
+      <map mr="mmio_gic_vcpu" vaddr="0x08010000" perms="rw" cached="false" />
+    </virtual_machine>
+  </protection_domain>
+
+  <!-- Consola del operador y orquestador. Sus canales de control son toda su autoridad. -->
+  <protection_domain name="sotsh_orch" priority="180" budget="4000" period="10000" stack_size="0x10000">
+    <program_image path="sotsh_orch_nanovm.elf" />
+    <map mr="mr_pty_term_shell_a2b" vaddr="0x40000000" perms="rw" setvar_vaddr="pty_vaddr" />
+    <map mr="mr_pty_term_shell_a2b_ack" vaddr="0x40003000" perms="r" />
+    <map mr="mr_pty_term_shell_b2a" vaddr="0x40004000" perms="r" />
+    <map mr="mr_pty_term_shell_b2a_ack" vaddr="0x40007000" perms="rw" />
+    <map mr="mr_ctl_shell_merc_a2b" vaddr="0x40010000" perms="rw" setvar_vaddr="ctl_merc_vaddr" />
+    <map mr="mr_ctl_shell_merc_a2b_ack" vaddr="0x40013000" perms="r" />
+    <map mr="mr_ctl_shell_merc_b2a" vaddr="0x40014000" perms="r" />
+    <map mr="mr_ctl_shell_merc_b2a_ack" vaddr="0x40017000" perms="rw" />
+    <map mr="mr_ctl_shell_vmm0_a2b" vaddr="0x40020000" perms="rw" setvar_vaddr="ctl_vmm0_vaddr" />
+    <map mr="mr_ctl_shell_vmm0_a2b_ack" vaddr="0x40023000" perms="r" />
+    <map mr="mr_ctl_shell_vmm0_b2a" vaddr="0x40024000" perms="r" />
+    <map mr="mr_ctl_shell_vmm0_b2a_ack" vaddr="0x40027000" perms="rw" />
+    <map mr="mr_con_shell_vmm0_a2b" vaddr="0x40030000" perms="rw" setvar_vaddr="con_vmm0_vaddr" />
+    <map mr="mr_con_shell_vmm0_a2b_ack" vaddr="0x40033000" perms="r" />
+    <map mr="mr_con_shell_vmm0_b2a" vaddr="0x40034000" perms="r" />
+    <map mr="mr_con_shell_vmm0_b2a_ack" vaddr="0x40037000" perms="rw" />
+  </protection_domain>
+
+  <!-- Terminal del operador por el puerto serie: bytes con sotsh_orch, el UART, nada más. -->
+  <protection_domain name="serial_term" priority="170" budget="2000" period="10000">
+    <program_image path="serial_term.elf" />
+    <irq irq="33" id="0" />
+    <map mr="mmio_uart" vaddr="0x20000000" perms="rw" cached="false" setvar_vaddr="uart_vaddr" />
+    <map mr="mr_pty_term_shell_a2b" vaddr="0x41000000" perms="r" setvar_vaddr="pty_vaddr" />
+    <map mr="mr_pty_term_shell_a2b_ack" vaddr="0x41003000" perms="rw" />
+    <map mr="mr_pty_term_shell_b2a" vaddr="0x41004000" perms="rw" />
+    <map mr="mr_pty_term_shell_b2a_ack" vaddr="0x41007000" perms="r" />
+  </protection_domain>
+
+  <!-- ==================== CANALES ==================== -->
+  <channel>
+    <end pd="virtio_net_drv" id="1" />
+    <end pd="net_virt_rx"    id="0" />
+  </channel>
+  <channel>
+    <end pd="virtio_net_drv" id="2" />
+    <end pd="net_virt_tx"    id="0" />
+  </channel>
+  <channel>
+    <end pd="net_virt_rx" id="1" />
+    <end pd="net_copy"    id="0" />
+  </channel>
+  <channel>
+    <end pd="net_copy"  id="1" />
+    <end pd="net_stack" id="0" />
+  </channel>
+  <channel>
+    <end pd="net_virt_tx" id="1" />
+    <end pd="net_stack"   id="1" />
+  </channel>
+  <channel>
+    <end pd="net_stack"    id="2" pp="true" />
+    <end pd="timer_driver" id="1" />
+  </channel>
+  <channel>
+    <end pd="net_stack"    id="3" />
+    <end pd="mercury_gate" id="1" />
+  </channel>
+  <channel>
+    <end pd="mercury_gate"   id="3" />
+    <end pd="sothyper_vmm_0" id="1" />
+  </channel>
+  <channel>
+    <end pd="mercury_gate" id="4" />
+    <end pd="sotsh_orch"   id="1" />
+  </channel>
+  <channel>
+    <end pd="sothyper_vmm_0" id="2" />
+    <end pd="sotsh_orch"     id="3" />
+  </channel>
+  <channel>
+    <end pd="serial_term" id="1" />
+    <end pd="sotsh_orch"  id="2" />
+  </channel>
+</system>

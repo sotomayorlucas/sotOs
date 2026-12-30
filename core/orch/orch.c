@@ -13,7 +13,7 @@ static orch_peer_t peers[] = {
     { .name = "mercury_gate",   .alias = "mercury", .verbs = "status profile attenuate log" },
     { .name = "mercury_shadow", .alias = "shadow",  .verbs = "status log" },
     { .name = "lucas_slot_0",   .alias = "slot0",   .verbs = "status start stop" },
-    { .name = "sothyper_vmm_0", .alias = "vmm0",    .verbs = "status start stop" },
+    { .name = "sothyper_vmm_0", .alias = "vmm0",    .verbs = "status start stop console send" },
 };
 #define NPEERS ((int)(sizeof peers / sizeof peers[0]))
 

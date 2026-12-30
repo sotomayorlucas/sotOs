@@ -143,15 +143,37 @@ nativos y Mercury no dependen de la arquitectura; LucAs sí (números de llamada
 registros, la instrucción `ecall`), y P-01 cambia de forma. sotHyper depende de
 la extensión H.
 
-## P-09 · sotHyper detrás de Mercury
+## P-09 · sotHyper detrás de Mercury (primera respuesta en un perfil aparte)
 
-Hoy la nanoVM arranca con el UART de depuración mapeado y sin red. Hacer el
-slot nanoVM de verdad: virtio-console y virtio-net de libvmm, con el backend de
-red entregando a `mercury_gate`. La pregunta de investigación: Mercury valida
-mensajes de aplicación y una NIC virtual transporta tramas Ethernet; ¿dónde se
-termina TCP para un invitado que trae su propia pila?
+La pregunta: Mercury valida mensajes de aplicación y una NIC virtual transporta
+tramas Ethernet; ¿dónde se termina TCP para un invitado que trae su propia pila?
 
-**Empezar por.** `execution/sothyper/README.md` y `libvmm/examples/virtio_mmio`.
+**Hecho.** Una respuesta, en `system/clementina_nanovm.system`: *Split-TCP
+dentro del VMM*. La NIC virtio del invitado no llega a ninguna red: su otro
+extremo es una pila TCP local a `sothyper_vmm_0`, que abre hacia el invitado una
+conexión por cada conexión que Mercury aceptó y solo escribe en ella el
+contenido de cápsulas MCP1 verificadas. Consola por virtio-console hacia
+`sotsh`, control por `sot/ctl.h`, sin UART ni dispositivos físicos en la VM. La
+topología la comprueba `tests/check_sdf.py` (N1 a N7) y el camino completo
+`tests/smoke_nanovm_mercury.py`.
+
+**Lo que queda.**
+
+- **Un reloj para el slot** que no sea un PD compartido con el lado no
+  confiable. Hoy los temporizadores de la pila local avanzan solo cuando el VMM
+  corre.
+- **Varios puertos y contratos**, y **conexiones que nacen en el invitado**
+  (egreso gobernado). Hoy hay un puerto, un contrato y solo tráfico entrante.
+- **Endurecer la emulación**: la emulación de dispositivos procesa datos del
+  invitado y no está auditada; hoy se asume que el VMM es comprometible.
+  ¿Validar antes de libvmm, o un VMM mínimo propio para este uso?
+- **Reinicio completo** (estado del GIC virtual) y **varios vCPU**.
+- **Integrar al escritorio**: el gate sella para un solo slot, elegido en el
+  build. Enrutar entre slots es un cambio de su contrato.
+- **Shadow Twin para una nanoVM**: ¿qué es un gemelo desechable de un kernel?
+- **Medir**: no hay ninguna cifra de rendimiento.
+
+**Empezar por.** `execution/sothyper/README.md` (diseño y límites).
 
 ## P-10 · `wayland_bridge`
 

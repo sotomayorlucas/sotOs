@@ -220,6 +220,31 @@ atenuación, así que es parte de la política aunque no del filtro.
 
 Para G3 se agregan el compositor y los dos drivers de entrada y salida.
 
+**El perfil de la nanoVM** (`system/clementina_nanovm.system`) persigue G1, G2
+y G4 con otro slot; G3 no aplica porque no tiene pantalla. Lo que cambia en la
+tabla:
+
+- En el lugar de `lucas_slot_0` está `sothyper_vmm_0`, y es bastante más
+  código: unas 1.100 líneas propias (con comentarios), libvmm (GIC virtual, virtio) y un segundo
+  lwIP, local al slot. Abre las cápsulas, así que G1 depende de él en el mismo
+  sentido que de LucAs. Además está expuesto al invitado, que es hostil por
+  hipótesis, a través de la emulación de dispositivos.
+- Por eso lo que sostiene el confinamiento no es ese código sino lo que el SDF
+  no le da. El VMM y su VM no comparten ninguna región ni canal con
+  `virtio_net_drv`, `net_stack` ni el resto del pipeline de red; los únicos
+  vecinos del VMM son `mercury_gate`, `sotsh_orch` y su VM; la VM no tiene
+  ningún dispositivo físico. `tests/check_sdf.py` lo comprueba (N1 a N4, con
+  defectos plantados). Un invitado que compromete al VMM, lwIP incluido, gana
+  la autoridad del VMM y nada más: mandarle bytes a `mercury_gate`, que los
+  valida igual (G2 no depende del VMM), y texto a `sotsh`, que lo sanea. No
+  gana un camino a la red.
+- El kernel invitado y su pila TCP/IP quedan fuera del TCB, como el programa
+  de un sotBox.
+- `serial_term` ocupa el lugar de la terminal: por él pasan las órdenes del
+  operador. No hay Shadow Twin en ese perfil.
+
+Detalle y límites en [execution/sothyper/README.md](../execution/sothyper/README.md).
+
 **Lo que este modelo no cubre.**
 
 - Canales encubiertos y de tiempo. Dentro del contrato un sotBox comprometido
@@ -293,7 +318,7 @@ tipo, con su alcance a la vista:
 |---|---|---|
 | 1 | PD nativo de Microkit | todo el userland propio |
 | 2 | ABI de un sistema existente en espacio de usuario | **LucAs** (Linux aarch64): funciona para un proceso de un hilo con sockets y consola. **daVE** (Windows): no migrado |
-| 3 | nanoVM con VMM en espacio de usuario | **sotHyper** sobre libvmm: arranca Linux hasta el login en un perfil aparte; sin red ni pantalla, sin integrar |
+| 3 | nanoVM con VMM en espacio de usuario | **sotHyper** sobre libvmm: un Linux entero como slot detrás de Mercury (Split-TCP dentro del VMM, consola virtio, control desde `sotsh`), en un perfil aparte (`system/clementina_nanovm.system`); sin pantalla, sin integrar al escritorio |
 
 ## 8. Dónde está cada cosa
 

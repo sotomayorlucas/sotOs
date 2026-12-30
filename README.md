@@ -29,8 +29,8 @@ futura 1.0 ([hoja de versiones](docs/ROADMAP.md)). Corre en QEMU `virt` aarch64.
 
 | | |
 |---|---|
-| Funciona y se prueba en cada corrida | arranque, escritorio, consola con teclado real, red → Mercury → sotBox Linux, perfiles, atenuación, Shadow Twin |
-| Arranca pero no está integrado | sotHyper: una nanoVM Linux sobre libvmm, sin red ni pantalla |
+| Funciona y se prueba en cada corrida | arranque, escritorio, consola con teclado real, red → Mercury → sotBox Linux, perfiles, atenuación, Shadow Twin; y, en un perfil aparte, red → Mercury → nanoVM Linux (sotHyper) |
+| Funciona pero no está integrado al escritorio | sotHyper: el slot nanoVM detrás de Mercury vive en `system/clementina_nanovm.system`, sin pantalla ni Shadow Twin ([límites](execution/sothyper/README.md)) |
 | No migrado | daVE (ABI de Windows), sotFS, deception avanzada, gestión de flotas |
 | Verificación formal | **ninguna** de este código, y la configuración de seL4 que usa Microkit todavía no hereda la prueba. Ver [ARCHITECTURE.md §6](docs/ARCHITECTURE.md) |
 
@@ -59,7 +59,7 @@ Teclas: **Super+Tab** cambia el foco, **Super+Space** abre el lanzador,
 ```sh
 make test          # todo: invariantes, host, langsec, nanoVM y el corte vertical en QEMU
 make test-quick    # sin langsec ni nanoVM
-make run-nanovm    # sotHyper: Linux hasta el login, por el serie
+make run-nanovm    # sotHyper detrás de Mercury: sotsh por el serie, Modbus en 127.0.0.1:15020
 ```
 
 ## El sistema
