@@ -1797,7 +1797,7 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho: una sola pregunta, `lucas_egress_may_leave` (`src/lucas/egress_policy.c`). `off`: nada. `guarded`: el 53 solo a 1.1.1.1 y
   10.0.2.3. Lo que no sale se sigue contando en `anomaly`. `just gate-egress-wire` falla con la imagen anterior en los dos modos.
 - límites: en `guarded` se puede tunelizar por el resolvedor permitido, y hacia 10.0.0.0/8 `anomaly` no pone tope. TCP a 10.0.2.2, que
-  es el loopback del host, sigue saliendo también en `off`. Los dos resolvedores están fijos en `include/sotnet/dns.h`.
+  es el loopback del host, seguía saliendo también en `off` (S-032). Los dos resolvedores están fijos en `include/sotnet/dns.h`.
 
 ### S-028 · La caja de la ranura 15 no se puntúa
 - área: sotos
@@ -1831,6 +1831,27 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   `0 bytes from : icmp_seq=0 ttl=0 (truncated)` miles de veces por segundo y no termina. El de Alpine (busybox) anda. El de Debian es el
   de iputils, que recibe con `recvmsg`; por qué vuelve vacío no se miró.
 - hecho cuando: ese `ping` contesta como el de Alpine, y un gate lo compara en las dos personas.
+
+### S-032 · Con la salida apagada, el señuelo llegaba al loopback del host
+- área: sotos
+- estado: done
+- riesgo: alto
+- evidencia: medido el 2026-12-29 en un contenedor sin red, con un servidor web en su 127.0.0.1 y `opt/sotos/egress=off`: un
+  `wget http://10.0.2.2:8099/` desde una sesión SSH leyó la página en 0,2 s. En la red `user` de QEMU, 10.0.2.2 es el host.
+- hecho: apagada, hacia 10.0.2.0/24 solo sale el ping (`lucas_egress_may_leave`). 10.0.2.2, 10.0.2.3 y la propia caja rechazan la
+  conexión; el resto de la red no tiene ruta. Antes, un puerto cerrado del host se veía igual, y los otros vecinos daban un
+  `timed out` instantáneo. El intento queda en la traza; antes no quedaba. `just gate-egress-wire` falla con la imagen anterior.
+- límites: en `guarded` y `on` el host se sigue alcanzando; eso lo cierra `restrict` (D4 de la guía de desarrollo). Ahí la conexión
+  a un vecino sigue sin quedar en la traza (leído: `lucas_sys_connect` solo anota lo que va afuera). «Sin ruta» se contesta enseguida, y un Linux tarda unos tres segundos en decirlo.
+
+### S-033 · La caja dice que escucha en puertos a los que ella misma no puede entrar
+- área: sotos
+- estado: proposed
+- riesgo: medio
+- evidencia: medido el 2026-12-29 en una sesión SSH, persona Alpine: `netstat -ltn` muestra `0.0.0.0:22`, `0.0.0.0:5432` y
+  `127.0.0.1:5432`; conectarse a `127.0.0.1:22` da `Connection refused`, y a `10.0.2.15:22` también (`timed out` instantáneo antes de
+  S-032). El 22 atiende a quien entra de afuera. Un `ssh localhost` lo muestra. Conectarse al 5432 no se probó.
+- hecho cuando: todo puerto que la caja anuncia acepta una conexión desde adentro, o no se anuncia, y un gate compara las dos listas.
 
 ## Entorno
 

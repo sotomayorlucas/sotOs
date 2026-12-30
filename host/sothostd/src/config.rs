@@ -90,7 +90,7 @@ pub struct NetCfg {
     #[serde(default)]
     pub forward: Vec<Forward>,
     /// `restrict=on` en la red `user` de QEMU: el invitado NO alcanza al host ni a nada de afuera (solo lo que `forward` abre hacia adentro).  En la red `user` sin esto, `10.0.2.2` es
-    /// el 127.0.0.1 del host: el atacante del senuelo llega a cualquier servicio de loopback del host (el panel esta protegido con mTLS, pero OpenSearch, MISP, una base de datos de
+    /// el 127.0.0.1 del host: con el egreso en `guarded` u `on`, el atacante del senuelo llega a cualquier servicio de loopback del host (el panel esta protegido con mTLS, pero OpenSearch, MISP, una base de datos de
     /// desarrollo... no).  Cuesta el egreso REAL (paquetes, DNS real): si el despliegue lo necesita, hay que aislar el loopback del host de otra manera (docs/management-plane.md §12).
     #[serde(default)]
     pub restrict: bool,

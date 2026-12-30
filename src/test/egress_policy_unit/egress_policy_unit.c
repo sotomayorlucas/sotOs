@@ -1,7 +1,8 @@
 /* sotOs · prueba de anfitrion de src/lucas/egress_policy.c: cada modo contra cada puerta.
  *
  * La tabla esta escrita a mano desde el contrato, no desde el codigo: una fila por cada via que el
- * 2026-12-29 sacaba el puerto 53 con la salida apagada, y sus vecinas que tienen que seguir igual. */
+ * 2026-12-29 sacaba el puerto 53 con la salida apagada o llegaba al loopback del host, y sus vecinas
+ * que tienen que seguir igual. */
 #include <lucas/egress_policy.h>
 #include <stdio.h>
 
@@ -30,8 +31,9 @@ static const struct {
     { "otro protocolo a un vecino",      47,          IP(10,0,2,2),     0,          0, 0, 1 },
     { "ping a la puerta de enlace",      EGRESS_ICMP, IP(10,0,2,2),     0,          1, 1, 1 },
     { "ping afuera",                     EGRESS_ICMP, IP(1,1,1,1),      0,          0, 0, 1 },
-    { "TCP a un vecino",                 EGRESS_TCP,  IP(10,0,2,2),     PORT(80),   1, 1, 1 },
-    { "UDP a un vecino",                 EGRESS_UDP,  IP(10,0,2,2),     PORT(9999), 1, 1, 1 },
+    { "TCP al loopback del host",        EGRESS_TCP,  IP(10,0,2,2),     PORT(80),   0, 1, 1 },
+    { "UDP al loopback del host",        EGRESS_UDP,  IP(10,0,2,2),     PORT(9999), 0, 1, 1 },
+    { "TCP a otro vecino",               EGRESS_TCP,  IP(10,0,2,77),    PORT(80),   0, 1, 1 },
     { "web afuera",                      EGRESS_TCP,  IP(192,0,2,80),   PORT(80),   0, 0, 1 },
     { "UDP afuera",                      EGRESS_UDP,  IP(192,0,2,62),   PORT(4444), 0, 0, 1 },
     { "loopback, UDP/53",                EGRESS_UDP,  IP(127,0,0,1),    PORT(53),   0, 0, 0 },

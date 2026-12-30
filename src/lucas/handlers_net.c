@@ -2278,6 +2278,21 @@ int64_t lucas_sys_connect(lucas_state_t *st,
         }
     }
 
+    /* Un vecino del cable no es «afuera», y sin cable tampoco se le llega: 10.0.2.2 es el 127.0.0.1 del
+     * host, y un wget leia lo que hubiera escuchando ahi.  Se contesta lo que diria la red: los que
+     * contestan el ping no tienen ese puerto abierto; los demas no estan. */
+    if (a != 127 && !non_local && !dgram &&
+        !lucas_egress_may_leave(lucas_real_wire(st), l4, sa.addr_be, sa.port_be)) {
+        uint32_t me = 0, gw = 0;
+        lucas_net_identity(&me, NULL, &gw);
+        const bool up = sa.addr_be == me || sa.addr_be == gw || sotnet_dns_is_resolver(sa.addr_be);
+        printf("[egress] pid=%d → SINKHOLE TCP %u.%u.%u.%u:%u (no real wire · %s · no real packets)\n",
+               st->synthetic_pid, a, b, c, d, port_host, up ? "refused" : "no route");
+        trace_emit_net(st->slot_index, (uint32_t)st->synthetic_pid, 0,
+                       SG_EV_NET_CONNECT, sa.addr_be, sa.port_be, 0);
+        return up ? -(int64_t)111 /* ECONNREFUSED */ : -(int64_t)113 /* EHOSTUNREACH */;
+    }
+
     /* -3--2b · cache the connect peer so a connected send()/recv() (no
      * per-call address · how a TLS client talks) routes over the byte-pipe. */
     if (fd < LUCAS_MAX_FDS && st->fds[fd].kind == LUCAS_FD_SOCKET) {

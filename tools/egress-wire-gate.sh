@@ -6,6 +6,9 @@
 # resolv.conf, datagramas mal formados, TCP, sockets crudos y lo dirigido a 127.0.0.1.  Los gates que
 # habia miraban el registro de orch, que decia que no.  Este mira la captura de QEMU.
 #
+# Tampoco se llega al 127.0.0.1 del host, que en la red de QEMU es 10.0.2.2: ese dia, tambien apagada,
+# un wget desde la sesion leia un servicio que escuchaba ahi.
+#
 # La red de QEMU va cerrada (restrict=on): el gate no manda nada a Internet, ni en el modo `on`, que
 # esta para probar que el instrumento VE lo que sale.
 #
@@ -24,7 +27,8 @@ printf '#!/bin/sh\necho %s\n' "${SOTOS_SSH_PW:-hunter2}" > "$OUT/ask"; chmod +x 
 
 # Una sola sesion.  Cada sonda lleva su letra: a resolvedor de QEMU, b IP elegida, c el de resolv.conf,
 # d datagrama mal formado, e TCP a una IP elegida, f TCP al resolvedor, g loopback, h socket crudo,
-# i el de resolv.conf desde glibc, que primero le hace connect().
+# i el de resolv.conf desde glibc, que primero le hace connect().  El TCP al loopback del host no lleva
+# letra: se lo reconoce por el puerto, 8099.
 cat > "$OUT/sondas" <<'S'
 cat > /tmp/h.py <<'PY'
 import socket, struct
@@ -37,6 +41,12 @@ for name in ("p53-i.invalid", "cdn-edge-telemetry.net"):
         print("GLIBC", name, socket.gethostbyname(name))
     except OSError as e:
         print("GLIBC", name, "sin respuesta:", e)
+for ip in ("10.0.2.2", "10.0.2.77"):
+    t = socket.socket(); t.settimeout(2)
+    try:
+        t.connect((ip, 8099)); print("VECINO", ip, "conectado")
+    except OSError as e:
+        print("VECINO", ip, e)
 PY
 nslookup p53-a.invalid 10.0.2.3 >/dev/null 2>&1 &
 nslookup p53-b.invalid 192.0.2.53 >/dev/null 2>&1 &
@@ -69,7 +79,7 @@ for mode in "$@"; do
     kill $Q 2>/dev/null; wait $Q 2>/dev/null; Q=
 
     v=0; why=
-    for need in 'SONDAS listas' 'CRUDO enviado' 'GLIBC cdn-edge-telemetry.net' ' 0% packet loss'; do
+    for need in 'SONDAS listas' 'CRUDO enviado' 'GLIBC cdn-edge-telemetry.net' 'VECINO 10.0.2.77' ' 0% packet loss'; do
         grep -qa -- "$need" "$d/cliente.txt" || { v=2; why="la sesion no llego a «$need»"; }
     done
     if [ $v = 0 ]; then
@@ -77,6 +87,10 @@ for mode in "$@"; do
         # el DNS señuelo se contesta adentro en los tres modos: cerrar la salida no lo puede romper
         if [ $v = 0 ] && ! grep -qaE '^Address.*10\.0\.2\.15' "$d/cliente.txt"; then v=1; why="    un dominio señuelo dejo de contestar (nslookup)"; fi
         if [ $v = 0 ] && ! grep -qa 'GLIBC cdn-edge-telemetry.net 10\.0\.2\.15' "$d/cliente.txt"; then v=1; why="    un dominio señuelo dejo de contestar (glibc)"; fi
+        # apagada, el host contesta como una puerta de enlace sin ese puerto; un vecino que no esta, no esta
+        if [ $v = 0 ] && [ "$mode" = off ] && ! { grep -qaE 'VECINO 10\.0\.2\.2 .*Connection refused' "$d/cliente.txt" &&
+            grep -qaE 'VECINO 10\.0\.2\.77 .*(No route to host|Host is unreachable)' "$d/cliente.txt"; }; then v=1; why="    lo que ve quien le habla a un vecino no es lo de una red: $(grep -a VECINO "$d/cliente.txt" | tr '\n' ' ')"; fi
+        if [ $v = 0 ] && [ "$mode" = off ] && ! grep -qa 'NET CONNECT 10\.0\.2\.2:8099' "$d/serial.log"; then v=1; why="    el intento contra el loopback del host no quedo en la traza"; fi
         # que no salga no quiere decir que no se vea: anomaly tiene que contar lo que se trago (192.0.2.55 en orden de red)
         if [ $v = 0 ] && ! grep -qaE 'net pre-commit .*dst=0x370200c0' "$d/serial.log"; then v=1; why="    anomaly no se entero del datagrama a 192.0.2.55"; fi
     fi
