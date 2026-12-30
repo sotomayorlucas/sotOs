@@ -239,7 +239,7 @@ $(O)/execution/lucas/%.o: CFLAGS += $(LUCAS_CFLAGS)
 $(O)/execution/lucas/lucas.o: $(CONTRACT_H) $(KEY_H)
 # Lo que comparten las tres variantes del servidor de ABI. El módulo gráfico (socket
 # Wayland, memfd, mmap y el puente) NO está acá: solo lo enlaza el slot gráfico.
-LUCAS_COMMON := $(O)/execution/lucas/guest_loader.o $(CAPS_OPEN_OBJ) $(UI_OBJ)
+LUCAS_COMMON := $(O)/execution/lucas/guest_loader.o $(O)/execution/lucas/capsule_intake.o $(CAPS_OPEN_OBJ) $(UI_OBJ)
 LUCAS_GFX := $(O)/execution/lucas/lucas_gfx.o $(O)/execution/lucas/guest_shm.o $(BRIDGE_OBJ)
 $(B)/lucas_slot.elf: $(O)/execution/lucas/lucas.o $(O)/execution/lucas/guest_image.o $(LUCAS_COMMON) \
                      $(B)/libsddf_util_debug.a

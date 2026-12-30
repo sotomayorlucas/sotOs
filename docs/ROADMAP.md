@@ -30,6 +30,17 @@ cápsulas se consideran congelados.
   cliente Wayland real (P-10, parte de P-07). Toca `userland/` y
   `drivers/virtio_input/`.
 
+**Andamio temporal de v0.2: el slot gráfico sobre LucAs.** `wayland_bridge` se
+integró primero sobre LucAs (`lucas_slot_1`, binario `lucas_gfx_slot.elf`), con
+nueve llamadas al sistema que el slot de red no tiene. Contradice el principio
+1 de más abajo y se conserva a sabiendas, por una sola razón: es lo que hoy
+ejercita el puente de punta a punta. Reglas mientras exista:
+
+- no se le agregan más llamadas al sistema;
+- el servidor LucAs de los slots que abren cápsulas no enlaza nada de eso
+  (`tests/check_lucas_split.py` lo comprueba sobre los binarios);
+- se elimina cuando el puente corra sobre sotHyper, que es el cierre de v0.2.
+
 **v0.3 · persistencia y auditoría.** sotFS como PD sobre virtio-blk (P-11) y
 Shadow Twin completo: timeouts, comparación de respuestas, minimización y
 `.mrepro` persistidos (P-06). Toca `core/sotfs/` y `mercury/shadow_twin/`.
