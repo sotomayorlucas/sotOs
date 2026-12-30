@@ -264,6 +264,11 @@ $(O)/execution/lucas/lucas_slot1.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_
 	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) -DSLOT_NODE_NAME='"sotos/slot/1"' \
 	    -DSLOT_PEER_NAME='"sotos/pd/mercury_gate"' -DSLOT_GUEST_SIZE=L_SLOT1_GUEST_SIZE \
 	    -DSLOT_LABEL='"slot1"' -DSLOT_GUEST_NAME='"wl_demo"' -DSLOT_WINDOW_BRIDGE=1 -c -o $@ $<
+# ANDAMIO TEMPORAL (docs/ROADMAP.md, principio 1). El slot gráfico sobre LucAs existe
+# solo para ejercitar wayland_bridge de punta a punta mientras el puente no corra
+# sobre sotHyper. No se le agregan más llamadas al sistema: lo que pida un cliente
+# más grande (GTK, SDL) se resuelve en la nanoVM. Cuando el puente esté en sotHyper,
+# esta regla, lucas_gfx.c, guest_shm.[ch] y lucas_slot_1 en el SDF se eliminan.
 $(B)/lucas_gfx_slot.elf: $(O)/execution/lucas/lucas_slot1.o $(O)/execution/lucas/guest_image_wl.o $(LUCAS_GFX) \
                          $(LUCAS_COMMON) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -411,6 +416,9 @@ run: $(B)/loader.img
 
 # ---- pruebas ----
 CAPS_SRC := $(patsubst %,mercury/capsules/%.c,sha256 ed25519 node_id capsule_open capsule_seal)
+$(B)/host/capsule_intake_test: tests/host/capsule_intake_test.c execution/lucas/capsule_intake.c $(CAPS_SRC) $(CONTRACT_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Imercury/capsules -Iexecution/lucas -I$(B)/gen -o $@ $(filter %.c,$^)
 $(B)/host/capsule_test: tests/host/capsule_test.c $(CAPS_SRC) $(CONTRACT_H)
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Imercury/capsules -I$(B)/gen -o $@ $(filter %.c,$^)
@@ -444,7 +452,7 @@ $(B)/host/guest_shm_test: tests/host/guest_shm_test.c execution/lucas/guest_shm.
                           execution/lucas/guest_shm.h execution/lucas/guest_loader.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Iexecution/lucas -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/capsule_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/guest_shm_test \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf
 test: all nanovm host-tests

@@ -52,6 +52,7 @@
 #include "wlc.h"
 #include "vt.h"
 #include "capsule.h"
+#include "capsule_intake.h"
 #ifndef SLOT_LINK_PK_HEADER
 #define SLOT_LINK_PK_HEADER "gate_slot0_pk.h"
 #endif
@@ -135,7 +136,7 @@ static bool has_gate;             /* un slot sin red no tiene flujo de Mercury *
 
 static bool has_bridge;           /* slot gráfico: la ventana es del invitado (lucas_gfx.c) */
 
-static uint64_t n_syscalls, n_enosys, n_capsules_ok, n_capsules_bad;
+static uint64_t n_syscalls, n_enosys, n_capsules_ok, n_capsules_bad, n_capsules_orphan;
 
 static void control_announce(void);   /* definida con el plano de control */
 static int last_enosys = -1, last_capsule_error;
@@ -249,21 +250,28 @@ static uint32_t inbox_used(const conn_t *c)
  * disponible para el invitado. Lo que no pasa se descarta y se cuenta. */
 static void deliver_capsule(conn_t *c, const uint8_t *capsule, uint32_t len)
 {
-    const uint8_t *payload;
-    size_t payload_len;
-    int rc = mc_capsule_open(&capsule_rx, capsule, len, &payload, &payload_len);
-    if (rc != MC_CAP_OK) {
-        n_capsules_bad++;
-        last_capsule_error = rc;
-        return;
-    }
-    if (payload_len > INBOX_BYTES - inbox_used(c)) {
+    const uint8_t *payload = NULL;
+    size_t payload_len = 0;
+    bool conn_exists = c->state != CONN_FREE;
+    uint32_t room = conn_exists ? INBOX_BYTES - inbox_used(c) : 0;
+    /* La decisión (y la razón de abrir siempre) está en capsule_intake.h. */
+    switch (slot_capsule_intake(&capsule_rx, conn_exists, room, capsule, len, &payload, &payload_len,
+                                &last_capsule_error)) {
+    case INTAKE_DELIVER:
+        n_capsules_ok++;
+        for (size_t i = 0; i < payload_len; i++) {
+            c->inbox[c->tail++ % INBOX_BYTES] = payload[i];
+        }
+        break;
+    case INTAKE_ORPHAN:
+        n_capsules_orphan++;        /* llegó tarde: su conexión ya no existe */
+        break;
+    case INTAKE_NO_ROOM:
         n_capsules_bad++;           /* el invitado no lee: no se acumula sin límite */
-        return;
-    }
-    n_capsules_ok++;
-    for (size_t i = 0; i < payload_len; i++) {
-        c->inbox[c->tail++ % INBOX_BYTES] = payload[i];
+        break;
+    case INTAKE_BAD:
+        n_capsules_bad++;
+        break;
     }
 }
 
@@ -280,8 +288,8 @@ static void gate_receive(void)
         if (h.type == SOT_STREAM_OPEN) {
             memset(c, 0, sizeof *c);
             c->state = CONN_PENDING;
-        } else if (h.type == SOT_STREAM_DATA && c->state != CONN_FREE) {
-            deliver_capsule(c, rec + sizeof h, h.len);
+        } else if (h.type == SOT_STREAM_DATA) {
+            deliver_capsule(c, rec + sizeof h, h.len);      /* también si la conexión ya no existe */
         } else if (h.type == SOT_STREAM_CLOSE && c->state != CONN_FREE) {
             c->peer_closed = true;
         }
@@ -663,7 +671,10 @@ static void say_status(void)
     say("\nsyscalls atendidas "); say_u(n_syscalls); say(" | no soportadas "); say_u(n_enosys);
     if (last_enosys >= 0) { say(" (ultima: nr "); say_u((uint64_t)last_enosys); say(")"); }
     say("\ncapsulas verificadas "); say_u(n_capsules_ok); say(" | rechazadas "); say_u(n_capsules_bad);
-    if (n_capsules_bad) { say(" (ultimo motivo "); say_u((uint64_t)last_capsule_error); say(")"); }
+    if (n_capsules_bad) {
+        say(" (ultimo motivo "); say_u((uint64_t)last_capsule_error); say(")");
+    }
+    say(" | huerfanas "); say_u(n_capsules_orphan);
     say("\nheap "); say_u((brk_now - start.brk_start) / 1024); say(" KiB");
 #if SLOT_WINDOW_BRIDGE
     gfx_status_t g;

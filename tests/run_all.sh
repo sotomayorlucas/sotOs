@@ -18,6 +18,7 @@ run "enlaces de la documentacion" python3 tests/check_links.py
 run "el LucAs del slot 0 no crecio: lo grafico solo esta en el slot grafico" python3 tests/check_lucas_split.py
 run "anillos de un solo escritor (host)" build/host/ring_test
 run "capsulas firmadas (host)" build/host/capsule_test
+run "secuencia de capsulas en un slot (host)" build/host/capsule_intake_test
 run "compositor: clics, arrastre, buffers y marcos (host)" build/host/compositor_test
 run "cargador de invitados (host)" build/host/loader_test build/guest/modbus_server.elf
 run "memfd y mmap de un invitado, y su entorno (host)" build/host/guest_shm_test build/guest/wl_demo.elf

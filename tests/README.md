@@ -11,6 +11,7 @@ make test-quick    # sin langsec ni la nanoVM
 | `check_lucas_split.py` | el servidor LucAs del slot 0 y el del gemelo no contienen el módulo gráfico (socket Wayland, memfd, mmap, puente); el del slot gráfico sí | los binarios |
 | `check_links.py` | todo enlace interno de los `.md` resuelve dentro del árbol; ninguno sale del repositorio | el árbol |
 | `host/ring_test.c` | anillos: cada extremo corre con los permisos de mapeo que le da el SDF (una escritura indebida mata la prueba); orden, registros, productor hostil | host |
+| `host/capsule_intake_test.c` | un slot no se desfasa del gate por una cápsula huérfana, sin lugar o no verificada | host |
 | `host/capsule_test.c` | hashes y Ed25519 contra vectores publicados (RFC 8032) y una firma maleada; cápsulas con 19 negativos | host |
 | `host/loader_test.c` | carga del ELF invitado real, pila inicial, límites de `guest_ptr`, ELFs rotos | host |
 | `host/guest_shm_test.c` | `memfd`/`mmap` de un invitado: arena, referencias, crecer, memoria en cero; entorno en la pila inicial | host |
