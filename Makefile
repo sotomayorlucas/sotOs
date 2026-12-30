@@ -108,7 +108,7 @@ $(B)/virtio_input_drv.elf: $(O)/drivers/virtio_input/virtio_input.o $(O)/virtio_
 $(B)/virtio_gpu_drv.elf: $(O)/sddf_gpu_virtio.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
-COMP_OBJ := $(O)/userland/compositor/main.o $(O)/userland/compositor/gpu_backend.o
+COMP_OBJ := $(patsubst %,$(O)/userland/compositor/%.o,main gpu_backend scene decor wl_server)
 $(B)/compositor.elf: $(COMP_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
@@ -305,6 +305,7 @@ QEMU_BASE := -machine virt,virtualization=on -cpu cortex-a53 -m size=2G \
     -device loader,file=$(B)/loader.img,addr=0x70000000,cpu-num=0 \
     -device virtio-gpu-device,bus=virtio-mmio-bus.31,edid=off,blob=off,max_outputs=1,indirect_desc=off,event_idx=off \
     -device virtio-keyboard-device,bus=virtio-mmio-bus.0 \
+    -device virtio-tablet-device,bus=virtio-mmio-bus.1 \
     -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502 \
     -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8
 
@@ -322,7 +323,13 @@ $(B)/host/loader_test: tests/host/loader_test.c execution/lucas/guest_loader.c
 $(B)/host/ring_test: tests/host/ring_test.c core/ipc_contracts/include/sot/ring.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Icore/ipc_contracts/include -o $@ $<
-host-tests: $(B)/host/capsule_test $(B)/host/loader_test $(B)/host/ring_test $(B)/guest/modbus_server.elf
+COMP_PURE := $(patsubst %,userland/compositor/%.c,scene decor wl_server)
+$(B)/host/compositor_test: tests/host/compositor_test.c $(COMP_PURE) $(wildcard userland/compositor/*.h)
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/compositor -Iuserland/libsotui \
+	    -o $@ tests/host/compositor_test.c $(COMP_PURE)
+host-tests: $(B)/host/capsule_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
+            $(B)/guest/modbus_server.elf
 test: all nanovm host-tests
 	tests/run_all.sh
 test-quick: all host-tests

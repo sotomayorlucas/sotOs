@@ -6,7 +6,8 @@
  * Plano virtio-mmio de QEMU `virt` (32 transportes de 0x200 desde 0x0a000000,
  * SPI 16+n => IRQ 48+n). Se usa un dispositivo por página de 4 KiB para que el
  * aislamiento por MMU valga también entre drivers:
- *   bus.0   0x0a000000  IRQ 48  virtio-input   (página 0)
+ *   bus.0   0x0a000000  IRQ 48  virtio-keyboard (página 0)
+ *   bus.1   0x0a000200  IRQ 49  virtio-tablet   (página 0: mismo driver, ver drivers/virtio_input)
  *   bus.8   0x0a001000  IRQ 56  virtio-net     (página 1)
  *   bus.31  0x0a003e00  IRQ 79  virtio-gpu     (página 3; el driver de sDDF fija el offset 0xe00)
  */
@@ -15,12 +16,18 @@
 #define L_SCREEN_W 1280
 #define L_SCREEN_H 800
 
-/* virtio_input_drv */
+/* virtio_input_drv: L_INPUT_NDEV dispositivos en la misma página de MMIO, uno
+ * cada L_INPUT_MMIO_STEP, y una página de DMA para cada uno. */
+#define L_INPUT_NDEV       2
 #define L_INPUT_MMIO_VADDR 0x20000000ull
 #define L_INPUT_MMIO_OFF   0x0ull
+#define L_INPUT_MMIO_STEP  0x200ull
 #define L_INPUT_DMA_VADDR  0x20200000ull
-#define L_INPUT_DMA_SIZE   0x1000ull
+#define L_INPUT_DMA_SIZE   0x1000ull          /* por dispositivo */
+#define L_INPUT_DMA_TOTAL  0x2000ull          /* = mr_input_dma.size */
 #define L_INPUT_DMA_PADDR  0x50000000ull
+#define L_INPUT_IRQ_ID_KBD 0                  /* ids de IRQ en el PD (el canal 1 es el compositor) */
+#define L_INPUT_IRQ_ID_PTR 2
 
 /* virtio_gpu_drv (símbolos setvar del driver de sDDF) */
 #define L_GPU_VIRTIO_META_PADDR 0x50200000ull

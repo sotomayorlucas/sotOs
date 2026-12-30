@@ -32,6 +32,7 @@
 
   Plano virtio-mmio de QEMU (ver el Makefile para las opciones -device):
     bus.0   0x0a000000  IRQ 48  virtio-keyboard
+    bus.1   0x0a000200  IRQ 49  virtio-tablet (misma página y mismo driver que el teclado)
     bus.8   0x0a001000  IRQ 56  virtio-net
     bus.31  0x0a003e00  IRQ 79  virtio-gpu
 -->
@@ -40,7 +41,7 @@
   <memory_region name="mmio_virtio_input" size="0x1000" phys_addr="0x0a000000" />
   <memory_region name="mmio_virtio_gpu"   size="0x1000" phys_addr="0x0a003000" />
 
-  <memory_region name="mr_input_dma"     size="0x1000" phys_addr="0x50000000" />
+  <memory_region name="mr_input_dma"     size="0x2000" phys_addr="0x50000000" />
   <memory_region name="mr_input_ev_ring" size="0x2000" />
   <memory_region name="mr_input_ev_ring_ack" size="0x1000" />
 
@@ -138,10 +139,12 @@
   <memory_region name="mr_pty_term_shell_b2a" size="0x3000" />
   <memory_region name="mr_pty_term_shell_b2a_ack" size="0x1000" />
 
-  <!-- Teclado. Sus eventos van al compositor y a nadie más. -->
+  <!-- Teclado y puntero: dos dispositivos virtio-input, un driver. Sus eventos van al
+       compositor y a nadie más, por un único anillo cuyo único escritor es este PD. -->
   <protection_domain name="virtio_input_drv" priority="250">
     <program_image path="virtio_input_drv.elf" />
     <irq irq="48" id="0" trigger="edge" />
+    <irq irq="49" id="2" trigger="edge" />
     <map mr="mmio_virtio_input" vaddr="0x20000000" perms="rw" cached="false" />
     <map mr="mr_input_dma"      vaddr="0x20200000" perms="rw" cached="false" />
     <map mr="mr_input_ev_ring" vaddr="0x40000000" perms="rw" setvar_vaddr="input_ring_vaddr" />
