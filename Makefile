@@ -221,6 +221,12 @@ $(B)/guest/crt0.o: $(GUEST)/crt0.S
 	$(Q)$(CC) $(GCFLAGS) -c -o $@ $<
 $(B)/guest/modbus_server.elf: $(GUEST_OBJ) $(GUEST)/link.ld
 	$(Q)$(LD) -static -T $(GUEST)/link.ld $(GUEST_OBJ) -o $@
+# Segundo invitado: un cliente Wayland de socket, con la misma libc mínima. Usa las
+# primitivas de dibujo de libsotui, que son cabeceras puras.
+WLDEMO_OBJ := $(patsubst %,$(B)/guest/%.o,wl_demo linux_libc crt0)
+$(B)/guest/wl_demo.o: GCFLAGS += -Iuserland/libsotui
+$(B)/guest/wl_demo.elf: $(WLDEMO_OBJ) $(GUEST)/link.ld
+	$(Q)$(LD) -static -T $(GUEST)/link.ld $(WLDEMO_OBJ) -o $@
 
 $(O)/execution/lucas/guest_image.o: execution/lucas/guest_image.S $(B)/guest/modbus_server.elf
 	@mkdir -p $(dir $@)
@@ -328,8 +334,17 @@ $(B)/host/compositor_test: tests/host/compositor_test.c $(COMP_PURE) $(wildcard 
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/compositor -Iuserland/libsotui \
 	    -o $@ tests/host/compositor_test.c $(COMP_PURE)
+# El mapa de teclado del puente entra al binario como una cadena generada de su .xkb.
+$(B)/gen/wb_keymap.h: userland/wayland_bridge/keymap.xkb tools/txt2c.py
+	@mkdir -p $(dir $@)
+	$(Q)python3 tools/txt2c.py $< $@ wb_keymap_text
+$(B)/host/bridge_test: tests/host/bridge_test.c userland/wayland_bridge/bridge.c userland/compositor/wl_server.c \
+                       userland/wayland_bridge/bridge.h userland/compositor/wl_server.h $(B)/gen/wb_keymap.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/compositor -Iuserland/wayland_bridge \
+	    -I$(B)/gen -o $@ $(filter %.c,$^)
 host-tests: $(B)/host/capsule_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
-            $(B)/guest/modbus_server.elf
+            $(B)/host/bridge_test $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf
 test: all nanovm host-tests
 	tests/run_all.sh
 test-quick: all host-tests
