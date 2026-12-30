@@ -35,6 +35,7 @@
 #include <sot/shadow_tap.h>
 #include "layout.h"
 #include "capsule.h"
+#include "gate_slot0_sk.h"       /* semilla del enlace gate -> slot 0: solo este PD la tiene */
 #include "modbus_tcp_request.h"
 #include "modbus_tcp_response.h"
 
@@ -424,6 +425,8 @@ static void ctl_status(void)
     say("\ncapsulas emitidas "); say_u(cap_tx.seq);
     say(" | muestras al shadow "); say_u(tap_seq);
     say(" (perdidas "); say_u(tap_lost); say(")");
+    say("\nfirma de capsulas: Ed25519, clave ");
+    say(MC_LINK_KEY_IS_EPHEMERAL ? "EFIMERA PUBLICA (desarrollo)" : "local");
     say("\nalertas de Shadow Twin "); say_u(shadow_events ? shadow_events->alerts : 0);
 }
 
@@ -518,8 +521,13 @@ void init(void)
     mc_node_id("sotos/pd/mercury_gate", cap_tx.self_id);
     mc_node_id("sotos/slot/0", cap_tx.peer_id);
     memcpy(cap_tx.grammar_hash, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, 32);
+    cap_tx.sign_seed = MC_LINK_SEED;
+    cap_tx.link_public = MC_LINK_PUBLIC;
     publish();
     sddf_dprintf("mercury_gate: listo, perfil hardening\n");
+    if (MC_LINK_KEY_IS_EPHEMERAL) {
+        sddf_dprintf("mercury_gate: AVISO: las capsulas se firman con una clave efimera publica (build de desarrollo)\n");
+    }
 }
 
 void notified(microkit_channel ch)

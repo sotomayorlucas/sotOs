@@ -7,6 +7,9 @@ third_party/_cache/
 # Salidas de las pruebas heredadas de comic
 mercury/langsec/out/
 
+# Claves locales de firma de cápsulas (tools/mkkeys.c). Nunca se versionan.
+keys/
+
 # Python
 __pycache__/
 *.pyc

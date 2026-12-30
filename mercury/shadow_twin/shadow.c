@@ -48,6 +48,7 @@
 #include <sot/shadow_tap.h>
 #include "layout.h"
 #include "capsule.h"
+#include "shadow_twin0_sk.h"    /* semilla del enlace shadow -> gemelo */
 #include "modbus_tcp_request.h"
 
 #define CH_GATE 1
@@ -409,6 +410,8 @@ void init(void)
     mc_node_id("sotos/pd/mercury_shadow", capsule_tx.self_id);
     mc_node_id("sotos/twin/0", capsule_tx.peer_id);
     memcpy(capsule_tx.grammar_hash, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, 32);
+    capsule_tx.sign_seed = MC_LINK_SEED;
+    capsule_tx.link_public = MC_LINK_PUBLIC;
 
     size_t cvm_len = (size_t)(request_cvm1_end - request_cvm1);
     cvm_ready = mc_cvm_load(request_cvm1, cvm_len, cvm_hash) == 0;

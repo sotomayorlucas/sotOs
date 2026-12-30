@@ -36,6 +36,10 @@
 #include "wlc.h"
 #include "vt.h"
 #include "capsule.h"
+#ifndef SLOT_LINK_PK_HEADER
+#define SLOT_LINK_PK_HEADER "gate_slot0_pk.h"
+#endif
+#include SLOT_LINK_PK_HEADER      /* clave pública del enlace que entrega a este slot */
 #include "modbus_tcp_request.h"
 #include "guest_loader.h"
 #include "linux_abi.h"
@@ -600,6 +604,7 @@ void init(void)
     mc_node_id(SLOT_NODE_NAME, capsule_rx.self_id);
     mc_node_id(SLOT_PEER_NAME, capsule_rx.peer_id);
     memcpy(capsule_rx.grammar_hash, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, 32);
+    capsule_rx.link_public = MC_LINK_PUBLIC;      /* este PD no tiene ninguna clave privada */
     vt_init(&console, 78, 20);
     console.cursor_on = false;
     has_window = wl_ctrl_vaddr != 0;

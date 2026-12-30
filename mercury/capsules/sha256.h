@@ -3,7 +3,8 @@
  * El SHA-256 del sotOs anterior (tag archive/pre-clementina: src/sotos/sha256.c) venía de las herramientas de seL4
  * bajo GPL-2.0-only y no se trae al userland MIT. El de MercuriOS está en Rust
  * (mercury/langsec/cvm/sha256.rs) y es el que usa comic-vm.
- * tests/host/capsule_test.c los contrasta con vectores de hashlib.
+ * tests/host/capsule_test.c los contrasta con vectores publicados.
+ * Las cápsulas se firman con Ed25519 (ed25519.h); HMAC queda como utilidad.
  */
 #pragma once
 #include <stdint.h>

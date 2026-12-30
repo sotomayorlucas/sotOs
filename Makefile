@@ -168,10 +168,23 @@ $(B)/gen/%.h: mercury/langsec/grammars/%.comic $(B)/comic-rs
 $(B)/gen/%.cvm1: mercury/langsec/grammars/%.comic $(B)/comic-rs
 	@mkdir -p $(dir $@)
 	$(Q)$(B)/comic-rs emit-cvm1 $< > $@
-CAPS_OBJ := $(O)/mercury/capsules/sha256.o $(O)/mercury/capsules/capsule.o
-$(CAPS_OBJ) $(O)/mercury/gate/gate.o: $(CONTRACT_H)
-$(O)/mercury/%.o: CFLAGS += -Imercury/capsules
-$(B)/mercury_gate.elf: $(O)/mercury/gate/gate.o $(CAPS_OBJ) $(B)/libsddf_util_debug.a
+# Cápsulas: quien solo las abre no enlaza el código que firma ni ve una semilla.
+CAPS_OPEN_OBJ := $(patsubst %,$(O)/mercury/capsules/%.o,sha256 ed25519 node_id capsule_open)
+CAPS_SEAL_OBJ := $(CAPS_OPEN_OBJ) $(O)/mercury/capsules/capsule_seal.o
+# Claves por enlace (tools/mkkeys.c): de keys/<enlace>.seed si existe; si no, efímeras públicas.
+LINKS    := gate_slot0 shadow_twin0
+KEYS_DIR ?= keys
+KEY_H    := $(B)/gen/keys/.stamp
+$(B)/mkkeys: tools/mkkeys.c mercury/capsules/ed25519.c mercury/capsules/ed25519.h
+	@mkdir -p $(B)
+	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Imercury/capsules -o $@ tools/mkkeys.c mercury/capsules/ed25519.c
+$(KEY_H): $(B)/mkkeys $(wildcard $(KEYS_DIR)/*.seed)
+	@mkdir -p $(B)/gen/keys
+	$(Q)$(B)/mkkeys $(B)/gen/keys $(KEYS_DIR) $(LINKS)
+	@touch $@
+$(CAPS_SEAL_OBJ) $(O)/mercury/gate/gate.o: $(CONTRACT_H) $(KEY_H)
+$(O)/mercury/%.o: CFLAGS += -Imercury/capsules -I$(B)/gen/keys
+$(B)/mercury_gate.elf: $(O)/mercury/gate/gate.o $(CAPS_SEAL_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
 # ---- Shadow Twin: oráculo (comic-vm en Rust) + gemelo (otro slot LucAs) ----
@@ -181,8 +194,8 @@ $(B)/libmc_cvm.a: mercury/shadow_twin/cvm_ffi.rs $(wildcard mercury/langsec/cvm/
 $(O)/mercury/shadow_twin/contract_image.o: mercury/shadow_twin/contract_image.S $(B)/gen/modbus_tcp_request.cvm1
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) -DCVM1_PATH='"$(B)/gen/modbus_tcp_request.cvm1"' -c -o $@ $<
-$(O)/mercury/shadow_twin/shadow.o: $(CONTRACT_H)
-$(B)/mercury_shadow.elf: $(O)/mercury/shadow_twin/shadow.o $(O)/mercury/shadow_twin/contract_image.o $(CAPS_OBJ) \
+$(O)/mercury/shadow_twin/shadow.o: $(CONTRACT_H) $(KEY_H)
+$(B)/mercury_shadow.elf: $(O)/mercury/shadow_twin/shadow.o $(O)/mercury/shadow_twin/contract_image.o $(CAPS_SEAL_OBJ) \
                          $(B)/libmc_cvm.a $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) --gc-sections $(filter %.o,$^) $(B)/libmc_cvm.a $(LIBS) -o $@
 
@@ -212,18 +225,19 @@ $(B)/guest/modbus_server.elf: $(GUEST_OBJ) $(GUEST)/link.ld
 $(O)/execution/lucas/guest_image.o: execution/lucas/guest_image.S $(B)/guest/modbus_server.elf
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/modbus_server.elf"' -c -o $@ $<
-$(O)/execution/lucas/%.o: CFLAGS += -Imercury/capsules
-$(O)/execution/lucas/lucas.o: $(CONTRACT_H)
+$(O)/execution/lucas/%.o: CFLAGS += -Imercury/capsules -I$(B)/gen/keys
+$(O)/execution/lucas/lucas.o: $(CONTRACT_H) $(KEY_H)
 LUCAS_OBJ := $(O)/execution/lucas/lucas.o $(O)/execution/lucas/guest_loader.o $(O)/execution/lucas/guest_image.o
-$(B)/lucas_slot.elf: $(LUCAS_OBJ) $(CAPS_OBJ) $(UI_OBJ) $(B)/libsddf_util_debug.a
+$(B)/lucas_slot.elf: $(LUCAS_OBJ) $(CAPS_OPEN_OBJ) $(UI_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 # El gemelo es el mismo servidor de ABI con otra identidad de cápsulas y menos memoria.
-$(O)/execution/lucas/lucas_twin.o: execution/lucas/lucas.c $(CONTRACT_H)
+$(O)/execution/lucas/lucas_twin.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
 	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(CFLAGS) -Imercury/capsules -DSLOT_NODE_NAME='"sotos/twin/0"' \
-	    -DSLOT_PEER_NAME='"sotos/pd/mercury_shadow"' -DSLOT_GUEST_SIZE=L_TWIN_GUEST_SIZE -c -o $@ $<
+	$(Q)$(CC) $(CFLAGS) -Imercury/capsules -I$(B)/gen/keys -DSLOT_NODE_NAME='"sotos/twin/0"' \
+	    -DSLOT_PEER_NAME='"sotos/pd/mercury_shadow"' -DSLOT_GUEST_SIZE=L_TWIN_GUEST_SIZE \
+	    -DSLOT_LINK_PK_HEADER='"shadow_twin0_pk.h"' -c -o $@ $<
 $(B)/twin_slot.elf: $(O)/execution/lucas/lucas_twin.o $(O)/execution/lucas/guest_loader.o $(O)/execution/lucas/guest_image.o \
-                    $(CAPS_OBJ) $(UI_OBJ) $(B)/libsddf_util_debug.a
+                    $(CAPS_OPEN_OBJ) $(UI_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 $(B)/sotbox_stub.elf: $(O)/execution/lucas/stub.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -298,9 +312,10 @@ run: $(B)/loader.img
 	$(QEMU) $(QEMU_BASE) -serial mon:stdio
 
 # ---- pruebas ----
-$(B)/host/capsule_test: tests/host/capsule_test.c mercury/capsules/sha256.c mercury/capsules/capsule.c $(CONTRACT_H)
+CAPS_SRC := $(patsubst %,mercury/capsules/%.c,sha256 ed25519 node_id capsule_open capsule_seal)
+$(B)/host/capsule_test: tests/host/capsule_test.c $(CAPS_SRC) $(CONTRACT_H)
 	@mkdir -p $(dir $@)
-	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Imercury/capsules -I$(B)/gen -o $@ $(filter %.c,$^)
+	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Imercury/capsules -I$(B)/gen -o $@ $(filter %.c,$^)
 $(B)/host/loader_test: tests/host/loader_test.c execution/lucas/guest_loader.c
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/lucas -o $@ $^
