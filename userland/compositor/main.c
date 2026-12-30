@@ -633,9 +633,12 @@ static void on_super_key(uint16_t code)
         if (overlay >= 0 && scene.win[overlay].visible) {
             toggle_overlay();
         }
+        /* La regla (foco y tope del orden) está en scene_attention(), que se
+         * prueba en el host; acá solo se repinta lo que cambió. */
         int op = operator_window();
-        if (op >= 0) {
-            set_focus(op);
+        if (op >= 0 && scene_attention(&scene, op)) {
+            repaint_window(op);
+            sync_focus();
             pointer_retarget(false);
         }
     } else if (code == SOT_KEY_TAB) {

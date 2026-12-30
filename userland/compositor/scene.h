@@ -97,6 +97,11 @@ int scene_hit(const scene_t *s, int x, int y, scene_zone_t *zone);
 /* Sube una ventana al frente (debajo de los overlays). true si cambió el orden. */
 bool scene_raise(scene_t *s, int id);
 
+/* Tecla de atención segura: le da el foco a `operator_id` y la sube por encima
+ * de toda ventana que no sea un overlay, pase lo que pase con las demás. Cancela
+ * un arrastre en curso. true si la ventana existe y quedó con el foco. */
+bool scene_attention(scene_t *s, int operator_id);
+
 /* Decide y aplica (foco, orden, inicio de arrastre) una pulsación en (x, y). */
 scene_press_t scene_press(scene_t *s, int x, int y);
 

@@ -101,6 +101,15 @@ bool scene_raise(scene_t *s, int id)
     return s->z[before] != id;
 }
 
+bool scene_attention(scene_t *s, int operator_id)
+{
+    if (!valid(s, operator_id) || !s->win[operator_id].visible) return false;
+    scene_drag_end(s);
+    scene_raise(s, operator_id);
+    s->focus = operator_id;
+    return true;
+}
+
 /* ------------------------------------------------------------------ */
 /* Altas, bajas y mosaico                                              */
 /* ------------------------------------------------------------------ */

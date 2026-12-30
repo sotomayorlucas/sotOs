@@ -154,6 +154,50 @@ static void test_scene_drag(void)
 /* wl_server                                                           */
 /* ------------------------------------------------------------------ */
 
+/* Super+Esc. No importa cuántas ventanas de sotBox estén encima ni cuál se haya
+ * subido último: después de la tecla, la del operador tiene el foco y está
+ * arriba de todas en cada punto donde alguna la tapaba. */
+static void test_scene_attention_always_wins(void)
+{
+    scene_t s;
+    scene_zone_t zone;
+    desktop(&s);
+    static const int boxes[] = { BOX_SECOND, 6, 7 };
+    for (int round = 0; round < 3; round++) {
+        /* Tres ventanas de sotBox flotando sobre la terminal, subidas en distinto orden. */
+        for (int i = 0; i < 3; i++) {
+            int id = boxes[(i + round) % 3];
+            if (!s.win[id].used) {
+                scene_show(&s, id, SCENE_FLOATING);
+            }
+            s.win[id].outer = (scene_rect_t){ 40 + 60 * i, 120 + 50 * i, 300, 200 };
+            scene_raise(&s, id);
+            s.focus = id;
+        }
+        CHECK(scene_hit(&s, 60, 140, &zone) != TERM, "antes: un sotBox tapa a la terminal");
+        /* ... y el operador venía arrastrando el de más arriba por su barra de título. */
+        int top = boxes[(2 + round) % 3];
+        scene_rect_t before = s.win[top].outer;
+        scene_press_t grab = scene_press(&s, before.x + before.w / 2, before.y + 6);
+        CHECK(grab.win == top && grab.drag, "control: el arrastre habia empezado");
+        CHECK(scene_attention(&s, TERM), "la tecla de atencion se aplica");
+        CHECK(s.focus == TERM, "el foco queda en el operador");
+        bool on_top = true;
+        for (int y = 100; y < 480; y += 20) {
+            for (int x = 20; x < 520; x += 20) {
+                if (scene_hit(&s, x, y, &zone) != TERM) {
+                    on_top = false;
+                }
+            }
+        }
+        CHECK(on_top, "la terminal queda por encima de toda ventana de sotBox");
+        scene_rect_t old;
+        scene_drag_to(&s, 900, 600, &old);
+        CHECK(memcmp(&before, &s.win[top].outer, sizeof before) == 0, "y el arrastre en curso se cancelo");
+    }
+    CHECK(!scene_attention(&s, 15), "una ventana que no existe no recibe la atencion");
+}
+
 #define RING 0x3000u
 #define SHM 0x400000u
 
@@ -256,15 +300,21 @@ static int drain_events(desk_t *d, uint32_t object, uint32_t opcode)
 enum { REG = 2, COMP = 3, SHMG = 4, WM = 5, SEAT = 6, POOL = 7 };
 
 /* Conexión hasta tener los globals enlazados y un pool del tamaño pedido. */
-static void connect_with_pool(desk_t *d, uint32_t pool_size)
+/* El saludo de un cliente sobre una conexión ya abierta (también tras un reinicio). */
+static void connect_with_pool_again(desk_t *d, uint32_t pool_size)
 {
-    desk_open(d);
     request(d, 1, WL_DISPLAY_GET_REGISTRY, 1, REG);
     bind(d, SOT_WL_G_COMPOSITOR, "wl_compositor", COMP);
     bind(d, SOT_WL_G_SHM, "wl_shm", SHMG);
     bind(d, SOT_WL_G_XDG_WM_BASE, "xdg_wm_base", WM);
     bind(d, SOT_WL_G_SEAT, "wl_seat", SEAT);
     request(d, SHMG, WL_SHM_CREATE_POOL, 2, POOL, pool_size);
+}
+
+static void connect_with_pool(desk_t *d, uint32_t pool_size)
+{
+    desk_open(d);
+    connect_with_pool_again(d, pool_size);
 }
 
 /* true si el compositor acepta un create_buffer con esa geometría. */
@@ -410,6 +460,88 @@ static void test_server_input_and_reset(void)
 /* ------------------------------------------------------------------ */
 /* decor                                                               */
 /* ------------------------------------------------------------------ */
+
+/* Un cliente hostil que no hace más que reiniciar el transporte (objeto 0),
+ * solo o intercalado con altas de ventanas. No puede detenerse a sí mismo de una
+ * forma que retenga recursos, ni dejar objetos colgando, ni tener al compositor
+ * atendiéndolo sin límite. */
+static int objects_in_use(const wls_client_t *c)
+{
+    int n = 0;
+    for (int i = 0; i < WLS_MAX_OBJ; i++) {
+        if (c->obj[i].type != 0) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static void test_server_reset_spam(void)
+{
+    desk_t d;
+    connect_with_pool(&d, SHM);
+    int baseline = objects_in_use(&d.server);
+
+    /* 1. Mil ciclos de "armo todo y reinicio". Cada reinicio suelta todo. */
+    for (int i = 0; i < 1000; i++) {
+        make_window(&d, 10, 11, 12);
+        request(&d, SEAT, WL_SEAT_GET_KEYBOARD, 1, 40);
+        request(&d, SOT_WL_OBJ_TRANSPORT, SOT_WL_TRANSPORT_RESET, 0);
+        drain_events(&d, 0, 0);
+        if (i < 999) {
+            connect_with_pool_again(&d, SHM);
+        }
+    }
+    CHECK(!d.server.dead, "mil reinicios seguidos no detienen al cliente ni rompen nada");
+    CHECK(d.server.resets == 1000 && d.created == d.destroyed && d.created == 1000,
+          "cada ventana creada se destruyo: no queda ninguna colgando");
+    CHECK(objects_in_use(&d.server) == 0 && baseline > 0, "tras el ultimo reinicio no queda ningun objeto en uso");
+    CHECK(d.server.keyboard_id == 0 && d.server.pointer_id == 0, "ni teclado ni puntero");
+
+    /* 2. Anillo lleno de reinicios: una llamada a wls_pump atiende a lo sumo su presupuesto. */
+    uint32_t msg[2] = { SOT_WL_OBJ_TRANSPORT, (8u << 16) | SOT_WL_TRANSPORT_RESET };
+    uint32_t queued = 0;
+    while (sot_ring_write(&d.client.tx, msg, sizeof msg)) {
+        queued++;
+    }
+    uint32_t before = d.server.resets;
+    wls_pump(&d.server);
+    CHECK(queued > WLS_PUMP_BUDGET, "control: se encolaron mas reinicios que el presupuesto");
+    CHECK(d.server.resets - before == WLS_PUMP_BUDGET, "una pasada atiende exactamente su presupuesto y vuelve");
+    CHECK(wls_backlog(&d.server), "y deja el resto para la proxima notificacion");
+    int rounds = 0;
+    while (wls_backlog(&d.server) && rounds < 100) {
+        wls_pump(&d.server);
+        rounds++;
+    }
+    CHECK(d.server.resets - before == queued && !d.server.dead, "atendidos todos, el cliente sigue vivo");
+
+    /* 3. El cliente sigue siendo utilizable después de todo eso. */
+    drain_events(&d, 0, 0);
+    connect_with_pool_again(&d, SHM);
+    make_window(&d, 10, 11, 12);
+    CHECK(!d.server.dead && d.created == 1001, "y puede volver a abrir una ventana");
+
+    /* 4. Un reinicio mal formado (con argumentos) es un error de protocolo como cualquier otro. */
+    request(&d, SOT_WL_OBJ_TRANSPORT, SOT_WL_TRANSPORT_RESET, 1, 7);
+    CHECK(d.server.dead, "objeto 0 con argumentos: el cliente se detiene");
+    request(&d, SOT_WL_OBJ_TRANSPORT, 5, 0);
+    CHECK(d.server.dead, "y detenido, se queda detenido");
+    desk_close(&d);
+
+    /* 5. Otro cliente no se entera: su estado es suyo. */
+    desk_t quiet, noisy;
+    connect_with_pool(&quiet, SHM);
+    make_window(&quiet, 10, 11, 12);
+    connect_with_pool(&noisy, SHM);
+    for (int i = 0; i < 300; i++) {
+        request(&noisy, SOT_WL_OBJ_TRANSPORT, SOT_WL_TRANSPORT_RESET, 0);
+    }
+    CHECK(!quiet.server.dead && quiet.destroyed == 0 && quiet.server.resets == 0,
+          "los reinicios de un cliente no tocan a otro");
+    desk_close(&quiet);
+    desk_close(&noisy);
+}
 
 #define FB_W 400
 #define FB_H 300
@@ -558,11 +690,13 @@ int main(void)
     test_scene_tiling_and_zones();
     test_scene_focus_by_click();
     test_scene_stacking();
+    test_scene_attention_always_wins();
     test_scene_drag();
     test_server_handshake();
     test_server_buffer_bounds();
     test_server_windows();
     test_server_input_and_reset();
+    test_server_reset_spam();
     test_decor_frame_cannot_be_forged();
     printf("compositor_test: %d de %d comprobaciones ok\n", checks - fails, checks);
     return fails ? 1 : 0;
