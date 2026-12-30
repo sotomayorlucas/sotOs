@@ -1,0 +1,121 @@
+/* SPDX-License-Identifier: MIT
+ * sot-launcher · lanzador de teclado para perfiles y sotBoxes.
+ *
+ * Es una interfaz, no una autoridad. No tiene canales de control hacia Mercury
+ * ni hacia los slots: lo único que puede hacer es mandarle a sotsh_orch una
+ * línea de comando (SOT_CTL_EXEC). sotsh la ejecuta con SUS capacidades y la
+ * deja escrita en la terminal del operador, así que nada de lo que se hace
+ * desde acá queda fuera de la vista.
+ *
+ * Super+Space lo muestra y lo oculta (lo decide el compositor, que solo le
+ * concede el rol de overlay a clientes de operador). Flechas o el número de la
+ * opción para elegir, Enter para ejecutar.
+ */
+#include <microkit.h>
+#include <string.h>
+#include <sot/ring.h>
+#include <sot/ctl.h>
+#include <sot/input.h>
+#include "wlc.h"
+
+#define CH_COMPOSITOR 1
+#define CH_ORCH 2
+
+/* setvar_vaddr en el SDF */
+uintptr_t wl_ctrl_vaddr, wl_shm_vaddr, ctl_vaddr;
+
+typedef struct action {
+    const char *label;
+    const char *command;      /* línea de sotsh */
+} action_t;
+
+static const action_t actions[] = {
+    { "Perfil HARDENING   (rechazar y cortar)",        "mercury profile hardening" },
+    { "Perfil DECEPTION   (contestar con senuelo)",    "mercury profile deception" },
+    { "Atenuacion: lectura y escritura",               "mercury attenuate rw" },
+    { "Atenuacion: solo lectura",                      "mercury attenuate ro" },
+    { "sotBox slot 0: reiniciar",                      "slot 0 start" },
+    { "sotBox slot 0: detener",                        "slot 0 stop" },
+    { "sotBox slot 0: estado",                         "slot 0 status" },
+    { "Shadow Twin: estado",                           "shadow status" },
+};
+#define NACTIONS ((int)(sizeof actions / sizeof actions[0]))
+
+static wlc_t window;
+static sot_duplex_t orch;
+static int selected;
+static const char *last_sent;
+static uint32_t seq;
+
+static void run_selected(void)
+{
+    const char *cmd = actions[selected].command;
+    uint8_t rec[sizeof(sot_ctl_req_t) + 64];
+    sot_ctl_req_t q = { .op = SOT_CTL_EXEC, .seq = ++seq };
+    uint32_t len = (uint32_t)strlen(cmd);
+    memcpy(rec, &q, sizeof q);
+    memcpy(rec + sizeof q, cmd, len);
+    if (sot_ring_put_rec(&orch.tx, rec, (uint32_t)sizeof q + len)) {
+        last_sent = cmd;
+        microkit_notify(CH_ORCH);
+    }
+}
+
+static void draw(void)
+{
+    if (!window.configured) return;
+    gfx_surf_t *s = &window.surf;
+    gfx_fill(s, 0, 0, s->w, s->h, 0x00141C24u);
+    gfx_text(s, 12, 8, "sot-launcher", 0x00FFFFFFu, GFX_TRANSPARENT);
+    gfx_text(s, 124, 8, "flechas o numero, Enter ejecuta", 0x00707880u, GFX_TRANSPARENT);
+    for (int i = 0; i < NACTIONS; i++) {
+        int y = 36 + i * 22;
+        bool sel = i == selected;
+        if (sel) gfx_fill(s, 8, y - 2, s->w - 16, 20, 0x0022A090u);
+        gfx_char(s, 14, y, (unsigned char)('1' + i), sel ? 0x00FFFFFFu : 0x0022A090u, GFX_TRANSPARENT);
+        gfx_text(s, 34, y, actions[i].label, sel ? 0x00FFFFFFu : 0x00D0D0D0u, GFX_TRANSPARENT);
+    }
+    int y = 36 + NACTIONS * 22 + 10;
+    if (last_sent) {
+        int x = gfx_text(s, 12, y, "enviado a sotsh: ", 0x00707880u, GFX_TRANSPARENT);
+        gfx_text(s, x, y, last_sent, 0x00D0A030u, GFX_TRANSPARENT);
+    }
+    gfx_text(s, 12, s->h - 22, "Super+Space cierra. La salida queda en la terminal.", 0x00707880u, GFX_TRANSPARENT);
+    wlc_commit(&window);
+}
+
+static bool on_key(uint32_t code)
+{
+    if (code == SOT_KEY_UP) {
+        selected = (selected + NACTIONS - 1) % NACTIONS;
+    } else if (code == SOT_KEY_DOWN || code == SOT_KEY_TAB) {
+        selected = (selected + 1) % NACTIONS;
+    } else if (code == SOT_KEY_ENTER) {
+        run_selected();
+    } else if (code >= 2 && code < 2 + (uint32_t)NACTIONS) {   /* teclas 1..8 de evdev */
+        selected = (int)code - 2;
+        run_selected();
+    } else {
+        return false;
+    }
+    return true;
+}
+
+void init(void)
+{
+    sot_duplex_open(&orch, (void *)ctl_vaddr, 0x4000, 0);
+    wlc_init(&window, (void *)wl_ctrl_vaddr, 0x4000, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR,
+             "lanzador", "sot-launcher");
+}
+
+void notified(microkit_channel ch)
+{
+    if (ch != CH_COMPOSITOR) return;
+    unsigned events = wlc_dispatch(&window);
+    bool redraw = (events & WLC_EV_CONFIGURED) != 0;
+    wlc_key_t key;
+    while (wlc_next_key(&window, &key)) {
+        if (key.state && on_key(key.code)) redraw = true;
+    }
+    if (redraw) draw();
+}

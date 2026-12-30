@@ -1,0 +1,80 @@
+// Respuesta Modbus/TCP (lado servidor -> cliente), para las 8 funciones de
+// modbus_tcp_request.comic y sus excepciones. NUEVO en Clementina: no viene de
+// MercuriOS v0.5 y no tiene su evidencia (ni corpus diferencial ni CBMC). Lo usa
+// mercury_gate en la dirección de salida del sotBox.
+// Fuente: MODBUS Application Protocol Specification V1.1b3, secciones 6.1 a 6.12 y 7.
+// Decisiones que no salen textuales de la norma:
+//   - un mensaje por entrada (eof), igual que el pedido;
+//   - 03/04 exigen byte count par (registros de 16 bits);
+//   - código de excepción en 1..=11 (los que define la norma).
+module modbus.tcp.response v1;
+
+enum RFunction : u8 {
+    ReadCoils                 = 1,
+    ReadDiscreteInputs        = 2,
+    ReadHoldingRegisters      = 3,
+    ReadInputRegisters        = 4,
+    WriteSingleCoil           = 5,
+    WriteSingleRegister       = 6,
+    WriteMultipleCoils        = 15,
+    WriteMultipleRegisters    = 16,
+    ExcReadCoils              = 129,
+    ExcReadDiscreteInputs     = 130,
+    ExcReadHoldingRegisters   = 131,
+    ExcReadInputRegisters     = 132,
+    ExcWriteSingleCoil        = 133,
+    ExcWriteSingleRegister    = 134,
+    ExcWriteMultipleCoils     = 143,
+    ExcWriteMultipleRegisters = 144,
+}
+
+entrypoint ModbusTcpResponse {
+    field tid    : u16_be;
+    const PROTO  : u16_be = 0;
+    field length : u16_be where length in 3..=253;
+    field unit   : u8;
+    field fc     : RFunction;
+    match fc {
+        RFunction::ReadCoils => {
+            field rc_bc   : u8 where rc_bc in 1..=250 && length == (rc_bc + 3);
+            field rc_data : u8[rc_bc; max = 250];
+        }
+        RFunction::ReadDiscreteInputs => {
+            field di_bc   : u8 where di_bc in 1..=250 && length == (di_bc + 3);
+            field di_data : u8[di_bc; max = 250];
+        }
+        RFunction::ReadHoldingRegisters => {
+            field hr_bc   : u8 where hr_bc in 2..=250 && (hr_bc & 1) == 0 && length == (hr_bc + 3);
+            field hr_data : u8[hr_bc; max = 250];
+        }
+        RFunction::ReadInputRegisters => {
+            field ir_bc   : u8 where ir_bc in 2..=250 && (ir_bc & 1) == 0 && length == (ir_bc + 3);
+            field ir_data : u8[ir_bc; max = 250];
+        }
+        RFunction::WriteSingleCoil => {
+            field wsc_addr  : u16_be;
+            field wsc_value : u16_be where (wsc_value == 0 || wsc_value == 0xFF00) && length == 6;
+        }
+        RFunction::WriteSingleRegister => {
+            field wsr_addr  : u16_be;
+            field wsr_value : u16_be where length == 6;
+        }
+        RFunction::WriteMultipleCoils => {
+            field wmc_addr : u16_be;
+            field wmc_qty  : u16_be where wmc_qty in 1..=1968 && length == 6;
+        }
+        RFunction::WriteMultipleRegisters => {
+            field wmr_addr : u16_be;
+            field wmr_qty  : u16_be where wmr_qty in 1..=123 && length == 6;
+        }
+        RFunction::ExcReadCoils              => { field e1_code  : u8 where e1_code  in 1..=11 && length == 3; }
+        RFunction::ExcReadDiscreteInputs     => { field e2_code  : u8 where e2_code  in 1..=11 && length == 3; }
+        RFunction::ExcReadHoldingRegisters   => { field e3_code  : u8 where e3_code  in 1..=11 && length == 3; }
+        RFunction::ExcReadInputRegisters     => { field e4_code  : u8 where e4_code  in 1..=11 && length == 3; }
+        RFunction::ExcWriteSingleCoil        => { field e5_code  : u8 where e5_code  in 1..=11 && length == 3; }
+        RFunction::ExcWriteSingleRegister    => { field e6_code  : u8 where e6_code  in 1..=11 && length == 3; }
+        RFunction::ExcWriteMultipleCoils     => { field e15_code : u8 where e15_code in 1..=11 && length == 3; }
+        RFunction::ExcWriteMultipleRegisters => { field e16_code : u8 where e16_code in 1..=11 && length == 3; }
+    }
+    eof;
+}

@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: MIT
+# CI de sotOs "Clementina": construye la imagen y corre todo lo que el repositorio afirma.
+#
+# NO SE HA EJECUTADO EN GITHUB. Se escribió junto con el árbol; lo único probado es su
+# contenido (`third_party/fetch.sh`, `make all nanovm`, `make test`) en una máquina
+# Fedora con QEMU 11.1.4. TODO(clementina): primera corrida real en un runner limpio.
+#
+# A diferencia de esa máquina, acá se instalan clang y los sanitizadores de GCC, así que
+# mercury/langsec/build.sh construye también el segundo compilador de C y los drivers
+# con ASan/UBSan (allá se omitieron con aviso). Si esta corrida encuentra algo que la
+# local no, es por eso.
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Herramientas de host
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-arm qemu-user flex bison build-essential clang libasan8 libubsan1
+      - name: Dependencias pinneadas (cache por pins.lock)
+        uses: actions/cache@v4
+        with:
+          path: third_party/_cache
+          key: third-party-${{ hashFiles('third_party/pins.lock', 'third_party/fetch.sh') }}
+      - name: Materializar y verificar third_party
+        run: third_party/fetch.sh
+      - name: Construir (escritorio y perfil nanoVM)
+        run: make -j4 all nanovm
+      - name: Pruebas
+        run: make test
+      - name: Guardar el serie y la captura si algo falla
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clementina-fallo
+          path: |
+            /tmp/clementina-qemu-*/serial.log
+            /tmp/clementina-nanovm-*/serial.log
+          if-no-files-found: ignore

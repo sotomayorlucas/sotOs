@@ -1,0 +1,171 @@
+# Problemas abiertos
+
+Problemas acotados, pensados para un trabajo práctico, una tesis de licenciatura
+o un proyecto de materia (Sistemas Operativos, Ingeniería de Software, Lógica y
+Computabilidad, Seguridad, del DC-FCEN-UBA). Cada uno dice por dónde empezar a
+leer, qué habría que entregar y cómo se sabría que está hecho.
+
+Ninguno está resuelto. Los que tienen un `TODO(clementina)` en el código lo
+referencian.
+
+| # | Problema | Área | Tamaño |
+|---|---|---|---|
+| P-01 | Syscalls de Linux que seL4 interpreta como propias | SO | tesis |
+| P-02 | Verificar el reconocedor generado, no probarlo | Métodos formales | tesis |
+| P-03 | LucAs: de un proceso a un sistema | SO | varios TPs |
+| P-04 | Anillos con índices de un solo escritor | SO / concurrencia | TP |
+| P-05 | Cápsulas con firma y claves por slot | Seguridad | TP |
+| P-06 | Shadow Twin: timeouts, minimización y proyección completa | Testing | tesis |
+| P-07 | Driver virtio-gpu de sDDF al transporte nuevo; driver virtio-input upstream | SO | TP |
+| P-08 | Clementina en RISC-V | SO | TP largo |
+| P-09 | sotHyper detrás de Mercury | Virtualización | tesis |
+| P-10 | `wayland_bridge` para clientes Wayland reales | Gráficos | TP largo |
+| P-11 | sotFS como PD | SO / FS | tesis |
+| P-12 | Probar las invariantes del SDF en vez de chequearlas | Métodos formales | TP |
+| P-13 | Contratos con estado | Lenguajes | tesis |
+
+---
+
+## P-01 · Syscalls de Linux que seL4 interpreta como propias
+
+**El problema.** LucAs atrapa las llamadas de un binario Linux porque seL4 no
+reconoce el número: Linux lo pone en x8 y seL4 lo busca en x7. Pero x7 es un
+registro cualquiera para el código Linux. Si en el momento del `svc` contiene
+un valor que coincide con una llamada de seL4, el kernel la ejecuta y LucAs
+nunca se entera. sotOs lo resolvía con un parche al kernel
+(`seL4_TCBFlag_linuxABI`); Clementina no parchea.
+
+**Qué se sabe.** El hijo solo tiene las capacidades mínimas de un PD de
+Microkit, así que el daño es a sí mismo. La emulación deja de ser fiel.
+
+**Qué hay que hacer.** Caracterizar el problema (qué valores de x7, con qué
+frecuencia aparecen en binarios reales compilados con GCC y Clang) y evaluar
+salidas que no toquen el kernel: reescritura binaria de los `svc`, un vCPU por
+proceso (`svc` desde EL1 invitado), o proponer upstream un mecanismo general.
+
+**Empezar por.** `execution/lucas/lucas.c` (`fault()`), el manual de seL4
+(faltas) y, para el parche original, tag `archive/pre-clementina`: `docs/hardening.md`.
+
+**Hecho cuando.** Hay una medición sobre un corpus de binarios y un prototipo de
+al menos una salida, con su costo.
+
+## P-02 · Verificar el reconocedor generado
+
+**El problema.** La frontera depende de que el C que emite `comic-rs` reconozca
+exactamente el lenguaje de la gramática. Hoy eso se sostiene con pruebas
+diferenciales entre backends del mismo autor.
+
+**Qué hay que hacer.** Elegir un camino y recorrerlo para el contrato de
+Modbus: (a) una semántica formal de comic y una prueba de que el backend la
+preserva; (b) validación por traducción, contrato por contrato; (c) generar a
+un lenguaje con extracción verificada. Comparar con EverParse y Vest.
+
+**Empezar por.** `mercury/langsec/spec/COMIC-v0.md` y
+`mercury/langsec/comic-rs/src/emit_c.rs`.
+
+**Hecho cuando.** Hay una prueba mecanizada, para al menos un contrato, de que
+el reconocedor acepta una entrada si y solo si la especificación la acepta.
+
+## P-03 · LucAs: de un proceso a un sistema
+
+LucAs v0.1 atiende 17 llamadas para un proceso de un hilo. Cada ítem es un TP:
+
+- `mmap`/`munmap` anónimo y `mprotect` sobre la región del invitado.
+- Hilos (`clone`, `futex`, TLS vía `tpidr_el0`).
+- Señales.
+- ELF estático-PIE y enlazado dinámico (el LucAs de sotOs los tenía).
+- `stdin` desde la ventana del slot.
+- Un timer en el slot para honrar los timeouts de `select`.
+- Correr BusyBox estático.
+
+**Empezar por.** `execution/lucas/lucas.c` (`dispatch()`) y, como referencia de
+alcance, tag `archive/pre-clementina`: `src/lucas/` (x86_64, ~250 llamadas).
+
+## P-04 · Anillos con índices de un solo escritor
+
+`sot/ring.h` pone los dos índices en una región que ambos extremos mapean `rw`.
+Un extremo comprometido puede pisar el índice del otro. Partir cada anillo en
+una página que solo escribe el productor y otra que solo escribe el consumidor,
+ajustar el SDF y agregar a `tests/check_sdf.py` la invariante "toda región
+compartida tiene a lo sumo un escritor". Modelar el anillo bajo memoria débil
+(sDDF lo hizo con GenMC para sus colas serie).
+
+## P-05 · Cápsulas con firma y claves por slot
+
+El autenticador de las cápsulas es un HMAC con una clave pública de build.
+Diseñar el aprovisionamiento (¿quién genera las claves, dónde viven, cómo se
+entera el slot?), pasar a Ed25519 como prevé MCP1 y decidir qué atestigua una
+cápsula cuando sale del sistema (por ejemplo, guardada como evidencia).
+
+**Empezar por.** `mercury/capsules/capsule.h`.
+
+## P-06 · Shadow Twin completo
+
+- **Timeouts.** Un gemelo que no termina deja a Shadow Twin esperando. Usar el
+  timer de sDDF o las faltas de timeout de MCS.
+- **Minimización.** El oráculo de MercuriOS reducía cada hallazgo y emitía un
+  `.mrepro`. Portarlo desde el oráculo de MercuriOS v0.5 (`kernel/user/oracle05.rs`
+  en ese proyecto, externo a este repositorio).
+- **Proyección.** Hoy los campos que leyó el legado se infieren de su
+  respuesta, y la dirección de una lectura no se ve. Opciones: un gemelo
+  instrumentado, o comparar el estado del mapa después de cada pedido.
+- **Respuestas.** Comparar la respuesta del slot real con la del gemelo.
+
+## P-07 · Drivers hacia upstream
+
+- El driver virtio-gpu de sDDF incluye una cabecera que el propio sDDF borró
+  (commit `ff465ea2`); no compila ni en 0.7.0 ni en `main` al 2026-12-09.
+  Clementina recupera la cabecera del historial en el build. Portar el driver a
+  `sddf/virtio/transport` y proponerlo. De paso: el driver indexa una tabla con
+  el id de pedido del cliente sin acotarlo.
+- `drivers/virtio_input/` sigue el patrón de sDDF. Completarlo (mouse, tablet,
+  consulta de configuración) y proponer una clase "input".
+
+## P-08 · Clementina en RISC-V
+
+La verificación de MCS está más avanzada en RISC-V que en AArch64, y MercuriOS
+nació en rv64gc. Llevar el corte vertical a `qemu_virt_riscv64`: los PDs
+nativos y Mercury no dependen de la arquitectura; LucAs sí (números de llamada,
+registros, la instrucción `ecall`), y P-01 cambia de forma. sotHyper depende de
+la extensión H.
+
+## P-09 · sotHyper detrás de Mercury
+
+Hoy la nanoVM arranca con el UART de depuración mapeado y sin red. Hacer el
+slot nanoVM de verdad: virtio-console y virtio-net de libvmm, con el backend de
+red entregando a `mercury_gate`. La pregunta de investigación: Mercury valida
+mensajes de aplicación y una NIC virtual transporta tramas Ethernet; ¿dónde se
+termina TCP para un invitado que trae su propia pila?
+
+**Empezar por.** `execution/sothyper/README.md` y `libvmm/examples/virtio_mmio`.
+
+## P-10 · `wayland_bridge`
+
+El compositor habla el formato de cable de Wayland sobre anillos. Falta el
+proceso que, del lado del invitado, expone un socket Wayland y traduce. El
+contrato está en `userland/wayland_bridge/README.md`. Meta: una aplicación GTK
+o SDL sin modificar dentro de un sotBox.
+
+## P-11 · sotFS como PD
+
+sotFS (grafo de inodos tipado, WAL con CRC, reescrituras todo-o-nada) no se
+migró: su núcleo depende del dispositivo de bloques. Desacoplarlo, ponerlo
+detrás de `virtio_blk` de sDDF como un PD, y usarlo para tres cosas que hoy son
+constantes de build: la imagen del invitado, la bitácora de Mercury y los
+hallazgos de Shadow Twin. Ver `core/sotfs/README.md`.
+
+## P-12 · Probar las invariantes del SDF
+
+`tests/check_sdf.py` chequea alcanzabilidad sobre un grafo no dirigido. Dar una
+semántica al SDF (qué flujos de información permite un conjunto de mapeos con
+permisos y canales), enunciar G1 a G3 de `ARCHITECTURE.md` sobre ella y
+decidirlas, por ejemplo con Alloy o TLA+. Relacionarlo con las pruebas de
+integridad y confidencialidad de seL4.
+
+## P-13 · Contratos con estado
+
+comic describe un mensaje. Un protocolo tiene estado: una respuesta solo vale
+después de su pedido, un `WRITE` solo después de autenticarse. Hoy esa parte
+está escrita a mano en `gate.c` (`on_response()` correlaciona con el pedido
+pendiente). Extender comic, o agregar un lenguaje de sesiones al lado, para que
+también eso se genere.

@@ -1,3 +1,0 @@
-tier_reread.bin: tier_reread.c
-	gcc -no-pie -nostdlib -static -fno-stack-protector -Wl,--build-id=none -Wl,-z,noseparate-code -fno-tree-loop-distribute-patterns -O2 -o tier_reread.bin tier_reread.c
-	strip tier_reread.bin

@@ -1,90 +1,101 @@
-# sotOs
+# sotOs 1.0 "Clementina"
 
-**State Of Truth OS** es un prototipo de sistema operativo sobre sotKernel, un kernel propio, para
-estudiar ejecución aislada y engaño defensivo. Ejecuta binarios Linux mediante
-LucAs, una capa de compatibilidad de ABI, y ofrece al operador una vista de las
-acciones y recursos de cada sesión.
+**Confinamiento semántico sobre seL4.** sotOs ejecuta código que no se puede
+arreglar (legado, sin fuente, hostil) de modo que lo único que puede
+intercambiar con el mundo son mensajes de un lenguaje escrito de antemano.
 
-El proyecto combina C, interfaces explícitas de capabilities y servicios
-nativos. El alcance demostrado corresponde a escenarios y configuraciones
-concretos; los componentes propios y el kernel tienen sus propios
-límites de validación.
+Combina dos cosas:
 
-[Estado actual](docs/status/current.md) · [Documentación](docs/README.md) ·
-[Contribuir](CONTRIBUTING.md) · [Paper](docs/papers/README.md) ·
-[Plan de refactorización](docs/plans/repository-cleanup.md)
+- **Aislamiento**: seL4 sin modificar, con [Microkit](https://github.com/seL4/microkit).
+  Los caminos entre componentes son capacidades y salen de un archivo.
+- **Mercury**, la frontera: contratos de protocolo (LangSec), cápsulas
+  verificables y un auditor diferencial en vivo (*Shadow Twin*).
 
-## Preparar y ejecutar
+Hardening de código legado, deception y auditoría diferencial son perfiles de
+esa misma arquitectura.
 
-Se desarrolla en Linux y WSL2, con CMake, Ninja, `just` y QEMU. Bootstrap
-materializa las dependencias fijadas en `deps.lock` y aplica los parches del
-proyecto.
+![Escritorio de sotOs v0.1 en QEMU](docs/img/v01_desktop.png)
 
-```sh
-just doctor
-just bootstrap
-just configure
-just build
-just run-demo
-```
+En la captura, sobre seL4 en QEMU: la consola del operador (`sotsh`), un
+servidor Modbus sobre libmodbus sin modificar corriendo como proceso Linux
+dentro de un sotBox, y el monitor de la frontera. Mercury acaba de rechazar un
+pedido fuera de contrato y Shadow Twin avisa que el código legado lo habría
+aceptado.
 
-`run-demo` abre la consola del operador. El [runbook](docs/arsenal-demo-runbook.md)
-explica `watch`, el cliente SSH y la correlación de ambos lados de la demo.
-El escenario validado en la PC del viaje usa KVM anidado y 4096 MiB. Consultar
-el [onboarding](docs/development/onboarding.md) para preparar la toolchain y resolver problemas
-del entorno.
+## Estado
 
-## Componentes
+Es un prototipo de investigación. Corre en QEMU `virt` aarch64.
 
-| Componente | Responsabilidad |
-| --- | --- |
-| sotKernel y root | Substrato de capabilities, arranque y delegación de recursos |
-| orch y procd | Ejecución de sotBoxes, ciclo de vida y contabilidad de procesos |
-| LucAs | ABI Linux, carga ELF, memoria, señales y VFS del guest |
-| sotFS, sotNet y net-synth | Filesystem, red y respuestas de sesiones |
-| sotguard, anomaly y sottrace | Política, detección y registro de observaciones |
-| sotShell y sotctl | Control y observación desde el lado del operador |
-| Wayland | Compositor y clientes gráficos de los escenarios de compatibilidad |
+| | |
+|---|---|
+| Funciona y se prueba en cada corrida | arranque, escritorio, consola con teclado real, red → Mercury → sotBox Linux, perfiles, atenuación, Shadow Twin |
+| Arranca pero no está integrado | sotHyper: una nanoVM Linux sobre libvmm, sin red ni pantalla |
+| No migrado | daVE (ABI de Windows), sotFS, deception avanzada, gestión de flotas |
+| Verificación formal | **ninguna** de este código, y la configuración de seL4 que usa Microkit todavía no hereda la prueba. Ver [ARCHITECTURE.md §6](docs/ARCHITECTURE.md) |
 
-Una sotBox ejecuta un programa guest. Sus políticas de tier pueden permitir,
-silenciar o aislar operaciones según el backend y el contexto de sesión.
-El [modelo de amenazas](docs/architecture/01-threat-model.md), la
-[arquitectura](docs/architecture/00-overview.md) y el
-[mapa del árbol](docs/reference/repository-layout.md) explican las fronteras
-con más precisión. Algunas piezas de esta tabla son bibliotecas enlazadas en
-orch; sus nombres no implican procesos aislados independientes.
+Clementina unifica dos proyectos anteriores: el **sotOs** previo (confinamiento
+y deception sobre un kernel propio, que acá se abandona; su árbol completo está
+en el tag `archive/pre-clementina` de este repositorio) y **MercuriOS**
+(contratos de frontera y Shadow Twin, un proyecto externo a este repositorio). Qué vino de cada uno, qué se descartó y
+qué falta: [MIGRATION_REPORT.md](docs/MIGRATION_REPORT.md).
 
-## Validación y límites
+## Probarlo
 
 ```sh
-just test
-just repo-check
+third_party/fetch.sh                  # baja y verifica lo pinneado (~2 GB en disco)
+make -j"$(nproc)"                     # build/loader.img
+make run                              # QEMU con ventana
+demos/v01_vertical_slice/client.py    # en otra terminal: tráfico Modbus de prueba
 ```
 
-La batería host y el build forman parte de CI. Los escenarios que arrancan
-sotOs necesitan validación guest y conservan sus capturas. El
-[inventario de gates](docs/gate-inventory.md) identifica esas pruebas; el
-[mapa de evidencia](docs/evidence-map.md) enlaza las afirmaciones a sus fuentes.
+Hace falta `qemu-system-aarch64`, `qemu-aarch64`, `gcc`, `make`, `python3`,
+`git`, `curl`, `flex` y `bison`. No hace falta root.
 
-El [estado actual](docs/status/current.md) reúne los pendientes y los últimos
-resultados. Los reportes históricos de compatibilidad, rendimiento y endurance
-conservan su fecha, configuración y alcance. Los modelos de
-[TLA+ e Isabelle](formal/README.md) tampoco equivalen a una prueba integral del
-sistema. Las [capturas disponibles](docs/assets/captures/README.md) incluyen su
-procedencia.
+Teclas: **Super+Tab** cambia el foco, **Super+Space** abre el lanzador,
+**Super+Esc** vuelve al operador. En `sotsh`: `help`, `caps`, `pd`,
+`mercury status`, `shadow log`.
 
-## Documentación y publicaciones
+```sh
+make test          # todo: invariantes, host, langsec, nanoVM y el corte vertical en QEMU
+make test-quick    # sin langsec ni nanoVM
+make run-nanovm    # sotHyper: Linux hasta el login, por el serie
+```
 
-- [Índice documental](docs/README.md): rutas de lectura por necesidad.
-- [Decisiones de arquitectura](docs/decisions/README.md): motivos y consecuencias.
-- [Publicaciones](docs/papers/README.md): paper principal y nueve artículos de
-  componentes/verificación, con una fuente editable por publicación.
-- [Estado de la limpieza](docs/status/repository-cleanup.md): ejecución del plan
-  de organización y refactorización.
-- [Historial](CHANGELOG.md) y [descripción extensa archivada](docs/archive/README-2026-09-05.md.txt):
-  referencias de etapas anteriores, separadas de las instrucciones actuales.
+## El sistema
+
+```
+ red ── drivers sDDF ── net_stack (lwIP) ──► mercury_gate ──► lucas_slot_0 ── sotbox_0
+        (no confiables)                        │   ▲             (ABI Linux)    (el programa)
+                                           tap ▼   │ control
+                                     mercury_shadow │
+                                      └─ gemelo     │
+ teclado ─► compositor ◄─ ventanas    sotos_term ◄─► sotsh_orch ◄─ sot_launcher
+ pantalla ◄─┘                                         mercury_ui (solo lectura)
+```
+
+19 *protection domains*. Un sotBox no tiene canales: solo puede hacer llamadas
+al sistema, que atiende su servidor de ABI, y ese servidor solo habla con la
+red a través de `mercury_gate`. [tests/check_sdf.py](tests/check_sdf.py)
+comprueba esa propiedad sobre el mismo archivo que Microkit usa para armar el
+sistema.
+
+## Por dónde entrar
+
+| Si te interesa | Empezá por |
+|---|---|
+| La idea y el modelo de amenazas | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| Un problema para un TP o una tesis | [docs/OPEN_PROBLEMS.md](docs/OPEN_PROBLEMS.md) |
+| La topología | [system/clementina.system](system/clementina.system) |
+| Contratos de protocolo | [mercury/langsec/](mercury/langsec/) |
+| Correr Linux sin Linux | [execution/lucas/](execution/lucas/) |
+| Un escritorio sobre Microkit + sDDF | [userland/compositor/](userland/compositor/), [core/ipc_contracts/include/sot/wl.h](core/ipc_contracts/include/sot/wl.h) |
+| Cómo se escribe código acá | [docs/CODE_STYLE.md](docs/CODE_STYLE.md) |
+
+Cada PD vive en su directorio y depende de los demás solo por los contratos de
+`core/ipc_contracts/`, así que se puede tomar uno sin entender el resto.
 
 ## Licencia
 
-El código propio se distribuye bajo [MIT](LICENSE), copyright BASE4 Security.
-Los componentes importados conservan sus licencias y procedencia.
+MIT, Copyright (c) 2026 BASE4 Security, incluido lo heredado de sotOs y de
+MercuriOS. seL4 es GPL-2.0-only y no se distribuye ni se modifica acá. Detalle
+por componente y por dependencia en [LICENSE](LICENSE).

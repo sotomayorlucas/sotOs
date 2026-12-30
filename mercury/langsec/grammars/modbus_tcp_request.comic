@@ -1,0 +1,69 @@
+// Pedido Modbus/TCP (lado servidor), funciones 01 a 06, 15 y 16.
+// Fuentes: MODBUS Application Protocol Specification V1.1b3 (rangos de cantidad, byte count,
+// valor de 05) y MODBUS Messaging on TCP/IP Implementation Guide V1.0b (cabecera MBAP: protocolo
+// 0, "Length = number of following bytes" contando el Unit Identifier).
+// Decisiones de este contrato que NO salen textuales de la norma:
+//   - un mensaje por entrada (eof): el reensamblado del flujo TCP queda afuera;
+//   - direccion + cantidad <= 65536 (la norma lo deja al mapa del dispositivo);
+//   - solo las 8 funciones de arriba: cualquier otra es E_ENUM.
+// MAX_BYTES da 259 y no los 260 de la norma (7 de MBAP + 253 de PDU): es el maximo de este
+// subconjunto (0x0F con 1968 bobinas), no el techo de Modbus/TCP.
+module modbus.tcp.request v1;
+
+enum Function : u8 {
+    ReadCoils              = 1,
+    ReadDiscreteInputs     = 2,
+    ReadHoldingRegisters   = 3,
+    ReadInputRegisters     = 4,
+    WriteSingleCoil        = 5,
+    WriteSingleRegister    = 6,
+    WriteMultipleCoils     = 15,
+    WriteMultipleRegisters = 16,
+}
+
+entrypoint ModbusTcpRequest {
+    field tid    : u16_be;
+    const PROTO  : u16_be = 0;
+    field length : u16_be where length in 6..=253;
+    field unit   : u8;
+    field fc     : Function;
+    match fc {
+        Function::ReadCoils => {
+            field rc_addr : u16_be;
+            field rc_qty  : u16_be where rc_qty in 1..=2000 && (rc_addr + rc_qty) <= 65536 && length == 6;
+        }
+        Function::ReadDiscreteInputs => {
+            field di_addr : u16_be;
+            field di_qty  : u16_be where di_qty in 1..=2000 && (di_addr + di_qty) <= 65536 && length == 6;
+        }
+        Function::ReadHoldingRegisters => {
+            field hr_addr : u16_be;
+            field hr_qty  : u16_be where hr_qty in 1..=125 && (hr_addr + hr_qty) <= 65536 && length == 6;
+        }
+        Function::ReadInputRegisters => {
+            field ir_addr : u16_be;
+            field ir_qty  : u16_be where ir_qty in 1..=125 && (ir_addr + ir_qty) <= 65536 && length == 6;
+        }
+        Function::WriteSingleCoil => {
+            field wsc_addr  : u16_be;
+            field wsc_value : u16_be where (wsc_value == 0 || wsc_value == 0xFF00) && length == 6;
+        }
+        Function::WriteSingleRegister => {
+            field wsr_addr  : u16_be;
+            field wsr_value : u16_be where length == 6;
+        }
+        Function::WriteMultipleCoils => {
+            field wmc_addr : u16_be;
+            field wmc_qty  : u16_be where wmc_qty in 1..=1968 && (wmc_addr + wmc_qty) <= 65536;
+            field wmc_bc   : u8     where wmc_bc == ((wmc_qty + 7) >> 3) && length == (wmc_bc + 7);
+            field wmc_data : u8[wmc_bc; max = 246];
+        }
+        Function::WriteMultipleRegisters => {
+            field wmr_addr : u16_be;
+            field wmr_qty  : u16_be where wmr_qty in 1..=123 && (wmr_addr + wmr_qty) <= 65536;
+            field wmr_bc   : u8     where wmr_bc == (wmr_qty << 1) && length == (wmr_bc + 7);
+            field wmr_data : u8[wmr_bc; max = 246];
+        }
+    }
+    eof;
+}

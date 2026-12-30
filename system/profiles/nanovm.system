@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  sotOs "Clementina" · perfil de arranque de sotHyper (Nivel 3).
+
+  Un solo PD (el VMM de espacio de usuario sobre libvmm) con una VM hija. Sirve
+  para comprobar que una nanoVM Linux arranca sobre seL4 sin modificar. NO es el
+  slot nanoVM confinado: el invitado tiene el UART de depuración mapeado directo
+  y no tiene red ni pantalla. La integración con Mercury y con el compositor es
+  trabajo de v0.2 (execution/sothyper/README.md).
+-->
+<system>
+  <memory_region name="mr_guest0_ram" size="0x10000000" page_size="0x200000" />
+  <memory_region name="mmio_uart"     size="0x1000" phys_addr="0x09000000" />
+  <!-- Interfaz de CPU virtual del GICv2: el invitado la ve donde espera el GIC. -->
+  <memory_region name="mmio_gic_vcpu" size="0x1000" phys_addr="0x08040000" />
+
+  <protection_domain name="sothyper_vmm_0" priority="100" budget="4000" period="20000">
+    <program_image path="sothyper_vmm.elf" />
+    <map mr="mr_guest0_ram" vaddr="0x40000000" perms="rw" setvar_vaddr="guest_ram_vaddr" />
+    <virtual_machine name="sotbox_nanovm_0" priority="90" budget="5000" period="20000">
+      <vcpu id="0" />
+      <map mr="mr_guest0_ram" vaddr="0x40000000" perms="rwx" />
+      <map mr="mmio_uart"     vaddr="0x09000000" perms="rw" cached="false" />
+      <map mr="mmio_gic_vcpu" vaddr="0x08010000" perms="rw" cached="false" />
+    </virtual_machine>
+    <irq irq="33" id="1" />
+  </protection_domain>
+</system>

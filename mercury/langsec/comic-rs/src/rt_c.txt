@@ -1,0 +1,74 @@
+#ifndef COMIC_RT_V0
+#define COMIC_RT_V0
+#include <stdint.h>
+#include <stddef.h>
+typedef struct { uint16_t id; uint32_t off, len; uint64_t val; } comic_ev;
+enum { COMIC_OK = 0, COMIC_E_TRUNC = 1, COMIC_E_TRAIL = 2, COMIC_E_CONST = 3, COMIC_E_ENUM = 4,
+       COMIC_E_PAD = 5, COMIC_E_BOOL = 6, COMIC_E_WHERE = 7, COMIC_E_ARITH = 8, COMIC_E_MATCH = 9,
+       COMIC_E_COUNT = 10, COMIC_E_TOOLONG = 11, COMIC_E_CAP = 12, COMIC_E_TAPE = 13 };
+typedef struct { const uint8_t *b; uint32_t pos, end, at; comic_ev *ev; uint32_t n, cap; int emit; } comic_rd;
+typedef struct { const comic_ev *ev; uint32_t n, i; const uint8_t *src; uint32_t srclen; uint8_t *out; uint32_t pos, cap; } comic_wr;
+
+static inline int comic_int(comic_rd *c, uint32_t w, int le, uint64_t *v) {
+  if (w > c->end - c->pos) return COMIC_E_TRUNC;
+  uint64_t x = 0;
+  for (uint32_t i = 0; i < w; i++) {
+    uint64_t y = c->b[c->pos + i];
+    x |= y << (8 * (le ? i : w - 1 - i));
+  }
+  c->pos += w;
+  *v = x;
+  return COMIC_OK;
+}
+static inline int comic_const(comic_rd *c, const uint8_t *k, uint32_t n) {
+  if (n > c->end - c->pos) return COMIC_E_TRUNC;
+  for (uint32_t i = 0; i < n; i++) if (c->b[c->pos + i] != k[i]) return COMIC_E_CONST;
+  c->pos += n;
+  return COMIC_OK;
+}
+static inline int comic_emit(comic_rd *c, uint16_t id, uint32_t off, uint32_t len, uint64_t val) {
+  if (!c->emit) return COMIC_OK;
+  if (c->n >= c->cap) return COMIC_E_CAP;
+  comic_ev *e = &c->ev[c->n++];
+  e->id = id; e->off = off; e->len = len; e->val = val;
+  return COMIC_OK;
+}
+static inline int comic_bytes(comic_rd *c, uint16_t id, uint64_t n) {
+  if (n > c->end - c->pos) return COMIC_E_TRUNC;
+  int s = comic_emit(c, id, c->pos, (uint32_t)n, 0);
+  if (s) return s;
+  c->pos += (uint32_t)n;
+  return COMIC_OK;
+}
+static inline uint64_t comic_add(int *f, uint64_t a, uint64_t b) { if (a > UINT64_MAX - b) { *f = 1; return 0; } return a + b; }
+static inline uint64_t comic_sub(int *f, uint64_t a, uint64_t b) { if (a < b) { *f = 1; return 0; } return a - b; }
+static inline uint64_t comic_shl(int *f, uint64_t a, uint64_t b) { if (b >= 64) { *f = 1; return 0; } return a << b; }
+static inline uint64_t comic_shr(int *f, uint64_t a, uint64_t b) { if (b >= 64) { *f = 1; return 0; } return a >> b; }
+static inline int comic_in(uint64_t x, uint64_t a, uint64_t b) { return a <= x && x <= b; }
+static inline int comic_next(comic_wr *w, uint16_t id, const comic_ev **e) {
+  if (w->i >= w->n) return COMIC_E_TAPE;
+  if (w->ev[w->i].id != id) return COMIC_E_TAPE;
+  *e = &w->ev[w->i++];
+  return COMIC_OK;
+}
+static inline int comic_put(comic_wr *w, uint32_t n, int le, uint64_t v) {
+  if (n > w->cap - w->pos) return COMIC_E_CAP;
+  for (uint32_t i = 0; i < n; i++) w->out[w->pos + i] = (uint8_t)(v >> (8 * (le ? i : n - 1 - i)));
+  w->pos += n;
+  return COMIC_OK;
+}
+static inline int comic_put_const(comic_wr *w, const uint8_t *k, uint32_t n) {
+  if (n > w->cap - w->pos) return COMIC_E_CAP;
+  for (uint32_t i = 0; i < n; i++) w->out[w->pos + i] = k[i];
+  w->pos += n;
+  return COMIC_OK;
+}
+static inline int comic_put_bytes(comic_wr *w, const comic_ev *e, uint64_t n) {
+  if (e->len != n || e->val != 0) return COMIC_E_TAPE;
+  if (e->off > w->srclen || e->len > w->srclen - e->off) return COMIC_E_TAPE;
+  if (e->len > w->cap - w->pos) return COMIC_E_CAP;
+  for (uint32_t i = 0; i < e->len; i++) w->out[w->pos + i] = w->src[e->off + i];
+  w->pos += e->len;
+  return COMIC_OK;
+}
+#endif

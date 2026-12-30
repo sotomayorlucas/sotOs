@@ -1,0 +1,35 @@
+# sotOs "Clementina" · dependencias externas pinneadas. NINGUNA se parchea.
+# Única fuente de verdad para third_party/fetch.sh y para CI.
+#
+# Formato (un registro por línea, '#' comenta):
+#   tarball <dir>  <url>  <sha256>
+#   git     <dir>  <url>  <commit>   # <tag de referencia>
+#
+# seL4 no se clona ni se compila acá: se usa el kernel binario que trae el SDK
+# de Microkit (seL4 16.0.0 según sDDF 0.7.0 CHANGES.md), sin modificar.
+# Las tres versiones de abajo son la terna que upstream probó junta
+# (sDDF 0.7.0 y libvmm 0.2.0 declaran Microkit 2.3.0 en sus README).
+
+tarball microkit-sdk-2.3.0 https://github.com/seL4/microkit/releases/download/2.3.0/microkit-sdk-2.3.0-linux-x86-64.tar.gz e12e507f72c87cbf5c514df9e9b0c66103b42298852f44c045d5729ea3de4f89
+tarball arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf.tar.xz eb54c4727440d03199a6af9a6d021e77f45410cad39effce4e5a1c10a88b7f04
+
+git sddf   https://github.com/au-ts/sddf.git   650ace5dba984f5d9c7dd1a005648ff7b40655f7   # 0.7.0
+git libvmm https://github.com/au-ts/libvmm.git 7069ab99d25d3e05783b8b3fbd68fde2a1b6cf4e   # 0.2.0
+
+# Rust (comic-rs en el host y comic-vm no_std en el target): rustup, toolchain fijo.
+rust 1.97.0 aarch64-unknown-none
+
+# libmodbus 3.1.10 (LGPL-2.1-or-later): el "código legado" del corte vertical. Se compila
+# desde acá sin modificar; el build compara cada archivo usado con
+# execution/lucas/guest/libmodbus-3.1.10.sha256 (lista heredada de MercuriOS v0.5).
+tarball libmodbus-3.1.10 https://github.com/stephane/libmodbus/releases/download/v3.1.10/libmodbus-3.1.10.tar.gz 899be4e25ab7fe5799d43f9567510d6f063d2e8f56136dd726b6fd976f9b2253
+
+# dtc: compilador de device tree, para el DTB del invitado de sotHyper. Se compila del fuente.
+git dtc https://git.kernel.org/pub/scm/utils/dtc/dtc.git 2d10aa2afe35527728db30b35ec491ecb6959e5c   # v1.7.2
+
+# Kernel Linux e initrd de referencia de libvmm (los que usa su ejemplo `simple`), sin
+# cambios. Son el invitado del arranque de sotHyper. Los nombres llevan el identificador
+# que les dio Trustworthy Systems; el sha256 de abajo es del tarball tal como se bajó
+# el 2026-12-30.
+blob linux-img.tar.gz  https://trustworthy.systems/Downloads/libvmm/images/8b1d3a8587c60428c79d3e1981e7b6a7c653e1f8-linux.tar.gz eaa1832a4ed8a061764350e7f361d70eff67ed0bceae1eb52503f44c6aacc6c4
+blob rootfs-img.tar.gz https://trustworthy.systems/Downloads/libvmm/images/e800d52939b73281670df8598cb9c616dfd44f10-rootfs.cpio.gz.tar.gz 2a81b8845035c821187551f6a181a8d34c716fa24e23a3ab699d49a836ea1805

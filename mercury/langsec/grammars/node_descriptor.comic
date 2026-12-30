@@ -1,0 +1,49 @@
+// Transcripcion literal del contrato NodeDescriptor del hilo (30/12/2026).
+module merkur.atina.descriptor v1;
+
+const MAX_VALIDITY_SECS : u64_le = 2_592_000; // 30 días
+
+bitfield RoleFlags : u8 {
+    is_relay      : 1,
+    accepts_lora  : 1,
+    accepts_usb   : 1,
+    pad_zero      : 5, // Obligatoriamente 0b00000 (L5: canonicidad)
+}
+
+enum EndpointKind : u8 {
+    Ipv6Udp       = 1,
+    LoRaChannel   = 2,
+    UsbSneakernet = 3,
+}
+
+struct Endpoint {
+    field kind : EndpointKind;
+    match kind {
+        EndpointKind::Ipv6Udp => {
+            field addr : u8[16];
+            field port : u16_be where port in 1024..=65535;
+        }
+        EndpointKind::LoRaChannel => {
+            field freq_khz  : u32_le where freq_khz in 433_000..=928_000;
+            field spread    : u8     where spread in 7..=12;
+            field bw_code   : u8     where bw_code in 0..=2;
+        }
+        EndpointKind::UsbSneakernet => {
+            field volume_id : u8[16];
+        }
+    }
+}
+
+entrypoint NodeDescriptor {
+    const MAGIC   : u8[4] = [0x4D, 0x4E, 0x44, 0x31]; // "MND1"
+    const VERSION : u8    = 0x01;
+
+    field role_flags     : RoleFlags;
+    field valid_from     : u64_le;
+    field valid_until    : u64_le where valid_until > valid_from
+                                    && (valid_until - valid_from) <= MAX_VALIDITY_SECS;
+    field x25519_pubkey  : u8[32];
+    field endpoint_count : u8     where endpoint_count in 1..=8;
+    field endpoints      : Endpoint[endpoint_count; max = 8];
+    eof;
+}

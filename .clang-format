@@ -1,30 +1,13 @@
-# Project C pilot; clang-format 18.1.8. Scope: tools/repo/format-scope.txt.
+# Formato mecánico de sotOs. El criterio está en docs/CODE_STYLE.md.
 BasedOnStyle: LLVM
-Language: Cpp
-Standard: c++11
-UseTab: Always
-TabWidth: 8
-IndentWidth: 8
-ContinuationIndentWidth: 4
-ColumnLimit: 80
+IndentWidth: 4
+ColumnLimit: 110
 BreakBeforeBraces: Linux
-AlwaysBreakAfterReturnType: AllDefinitions
 AllowShortFunctionsOnASingleLine: None
-AllowShortIfStatementsOnASingleLine: Never
+AllowShortIfStatementsOnASingleLine: WithoutElse
 AllowShortLoopsOnASingleLine: false
 AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: false
 IndentCaseLabels: false
-IndentPPDirectives: None
-AlignAfterOpenBracket: DontAlign
-AlignOperands: DontAlign
-AlignTrailingComments: Never
-BinPackArguments: false
-BinPackParameters: false
-SortIncludes: Never
-IncludeBlocks: Preserve
-ReflowComments: false
-BreakStringLiterals: false
 PointerAlignment: Right
-SpaceBeforeParens: ControlStatements
-InsertBraces: false
-InsertNewlineAtEOF: true
+SortIncludes: Never

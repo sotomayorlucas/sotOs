@@ -1,0 +1,317 @@
+# sotOs 1.0 "Clementina" · build de la imagen Microkit y de las pruebas de host.
+#
+#   make            imagen build/loader.img
+#   make run        QEMU con gráficos (ventana)
+#   make test       pruebas de host + smoke en QEMU
+#
+# No se usa `sdfgen`: el SDF está escrito a mano y tools/mkcfg genera los blobs
+# de configuración de sDDF. Las fuentes de sDDF se compilan desde third_party
+# sin modificar.
+
+TP        := $(CURDIR)/third_party/_cache
+SDK       ?= $(TP)/microkit-sdk-2.3.0
+SDDF      := $(TP)/sddf
+LIBVMM    := $(TP)/libvmm
+GCCBIN    := $(TP)/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf/bin
+export RUSTUP_HOME := $(TP)/rustup
+export CARGO_HOME  := $(TP)/cargo
+RUSTC     := $(TP)/cargo/bin/rustc
+
+BOARD     := qemu_virt_aarch64
+CONFIG    ?= debug
+BOARD_DIR := $(SDK)/board/$(BOARD)/$(CONFIG)
+B         := build
+O         := $(B)/obj
+
+CC      := $(GCCBIN)/aarch64-none-elf-gcc
+LD      := $(GCCBIN)/aarch64-none-elf-ld
+AR      := $(GCCBIN)/aarch64-none-elf-ar
+OBJCOPY := $(GCCBIN)/aarch64-none-elf-objcopy
+HOSTCC  ?= cc
+# make V=1 muestra los comandos completos
+Q := $(if $(V),,@)
+
+INC := -I$(BOARD_DIR)/include -I$(SDDF)/include -I$(SDDF)/include/microkit \
+       -I$(SDDF)/include/sddf/util/custom_libc \
+       -Icore/ipc_contracts/include -Isystem/include -Iuserland/libsotui -Icore/orch -I$(B)/gen
+CFLAGS := -mcpu=cortex-a53 -mstrict-align -ffreestanding -fno-stack-protector -g -O2 \
+          -Wall -Wextra -Wno-unused-parameter -MD $(INC)
+# Las fuentes de terceros se compilan con sus propias advertencias, no las nuestras.
+TPCFLAGS := -mcpu=cortex-a53 -mstrict-align -ffreestanding -fno-stack-protector -g -O2 -Wall \
+            -Wno-unused-function -MD $(INC)
+LDFLAGS := -L$(BOARD_DIR)/lib
+LIBS    := --start-group -lmicrokit -Tmicrokit.ld $(B)/libsddf_util_debug.a --end-group
+
+IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf compositor.elf sotos_term.elf sotsh_orch.elf \
+          timer_driver.elf virtio_net_drv.elf net_virt_rx.elf net_virt_tx.elf net_copy.elf net_stack.elf mercury_gate.elf \
+          lucas_slot.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf sot_launcher.elf mercury_ui.elf
+ELFS   := $(addprefix $(B)/,$(IMAGES))
+
+all: $(B)/loader.img
+
+$(SDK)/bin/microkit:
+	third_party/fetch.sh
+
+# ---- libsddf_util (printf de depuración + libc mínima de sDDF) ----
+UTIL_C   := cache printf assert bitarray fsmalloc putchar_debug custom_libc/libc
+UTIL_ARCH_S := memcmp memcpy memset strcmp strcpy strlen strncmp
+UTIL_OBJ := $(patsubst %,$(O)/sddf_util/%.o,$(UTIL_C)) \
+            $(patsubst %,$(O)/sddf_util/arch/%.o,$(UTIL_ARCH_S) memmove)
+$(O)/sddf_util/%.o: $(SDDF)/util/%.c
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(TPCFLAGS) -c -o $@ $<
+$(O)/sddf_util/arch/%.o: $(SDDF)/util/custom_libc/aarch64/%.S
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(TPCFLAGS) -c -o $@ $<
+$(O)/sddf_util/arch/%.o: $(SDDF)/util/custom_libc/aarch64/%.c
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(TPCFLAGS) -c -o $@ $<
+$(B)/libsddf_util_debug.a: $(UTIL_OBJ)
+	@rm -f $@
+	$(Q)$(AR) crs $@ $^
+
+# ---- objetos de terceros reutilizados ----
+$(O)/virtio_mmio.o: $(SDDF)/virtio/transport/mmio.c
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(TPCFLAGS) -c -o $@ $<
+# El driver virtio-gpu de sDDF (0.7.0 y main al 2026-12-09) incluye
+# <sddf/virtio/virtio.h>, que upstream borró en ff465ea2 ("virtio: make transport
+# layer agnostic") sin portar el driver. No se parchea third_party: se recupera
+# esa cabecera del historial del propio repo pinneado, en build/compat/, y solo
+# este objeto la ve. Ver OPEN_PROBLEMS P-07 (portar el driver al transporte nuevo).
+SDDF_VIRTIO_H_REV := ff465ea242cfc00137c82e5a81223d2d36538c91^
+$(B)/compat/sddf/virtio/virtio.h:
+	@mkdir -p $(dir $@)
+	$(Q)git -C $(SDDF) show '$(SDDF_VIRTIO_H_REV):include/sddf/virtio/virtio.h' > $@
+	$(Q)echo '#include <sddf/virtio/queue.h>' > $(dir $@)virtio_queue.h
+$(O)/sddf_gpu_virtio.o: $(SDDF)/drivers/gpu/virtio/gpu.c userland/compositor/gpu_config.h $(B)/compat/sddf/virtio/virtio.h
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(TPCFLAGS) -I$(B)/compat -Iuserland/compositor -I$(SDDF)/drivers/gpu/virtio -c -o $@ $<
+
+# ---- regla genérica para fuentes propias ----
+$(O)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -c -o $@ $<
+
+# ---- blobs de configuración de sDDF ----
+$(B)/mkcfg: tools/mkcfg/mkcfg.c tools/mkcfg/mkcfg_net.inc system/include/layout.h
+	@mkdir -p $(B)/cfg
+	$(Q)$(HOSTCC) -O1 -Wall -Itools/mkcfg -I$(SDDF)/include -Isystem/include -o $@ $<
+$(B)/cfg/.stamp: $(B)/mkcfg
+	$(B)/mkcfg $(B)/cfg && touch $@
+
+# ---- PDs ----
+$(B)/virtio_input_drv.elf: $(O)/drivers/virtio_input/virtio_input.o $(O)/virtio_mmio.o $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+	$(Q)$(OBJCOPY) --update-section .device_resources=$(B)/cfg/virtio_input_drv.device_resources $@
+
+$(B)/virtio_gpu_drv.elf: $(O)/sddf_gpu_virtio.o $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+
+COMP_OBJ := $(O)/userland/compositor/main.o $(O)/userland/compositor/gpu_backend.o
+$(B)/compositor.elf: $(COMP_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+
+UI_OBJ := $(O)/userland/libsotui/wlc.o $(O)/userland/libsotui/vt.o
+
+# ---- red: componentes de sDDF sin modificar + blobs de mkcfg ----
+CFG = $(Q)$(OBJCOPY) --update-section .$(2)=$(B)/cfg/$(1).$(2) $@
+$(O)/sddf/%.o: $(SDDF)/%.c
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(TPCFLAGS) -I$(SDDF)/drivers/network/virtio/common -c -o $@ $<
+$(B)/timer_driver.elf: $(O)/sddf/drivers/timer/arm/timer.o $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+	$(call CFG,timer_driver,device_resources)
+$(B)/virtio_net_drv.elf: $(O)/sddf/drivers/network/virtio/common/ethernet.o $(O)/virtio_mmio.o $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+	$(call CFG,virtio_net_drv,device_resources)
+	$(call CFG,virtio_net_drv,net_driver_config)
+$(B)/net_virt_rx.elf: $(O)/sddf/network/components/virt_rx.o $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+	$(call CFG,net_virt_rx,net_virt_rx_config)
+$(B)/net_virt_tx.elf: $(O)/sddf/network/components/virt_tx.o $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+	$(call CFG,net_virt_tx,net_virt_tx_config)
+$(B)/net_copy.elf: $(O)/sddf/network/components/copy.o $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+	$(call CFG,net_copy,net_copy_config)
+
+# lwIP (vendorizado por sDDF) + lib_sddf_lwip, solo para net_stack.
+LWIPDIR := $(SDDF)/network/ipstacks/lwip/src
+include $(LWIPDIR)/Filelists.mk
+LWIP_SRC := $(patsubst $(LWIPDIR)/%,%,$(COREFILES) $(CORE4FILES)) netif/ethernet.c api/err.c
+LWIP_INC := -Idrivers/net_stack/include -I$(LWIPDIR)/include
+LWIP_OBJ := $(patsubst %.c,$(O)/lwip/%.o,$(LWIP_SRC)) $(O)/lwip/lib_sddf_lwip.o
+$(O)/lwip/%.o: $(LWIPDIR)/%.c drivers/net_stack/include/lwipopts.h
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(TPCFLAGS) $(LWIP_INC) -c -o $@ $<
+$(O)/lwip/lib_sddf_lwip.o: $(SDDF)/network/lib_sddf_lwip/lib_sddf_lwip.c drivers/net_stack/include/lwipopts.h
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(TPCFLAGS) $(LWIP_INC) -c -o $@ $<
+$(O)/drivers/net_stack/net_stack.o: CFLAGS += $(LWIP_INC) -Wno-sign-compare
+$(B)/net_stack.elf: $(O)/drivers/net_stack/net_stack.o $(LWIP_OBJ) $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+	$(call CFG,net_stack,net_client_config)
+	$(call CFG,net_stack,timer_client_config)
+	$(call CFG,net_stack,lib_sddf_lwip_config)
+
+# ---- Mercury ----
+# comic-rs (heredado de MercuriOS) se compila para el host y genera los reconocedores C.
+$(B)/comic-rs: $(wildcard mercury/langsec/comic-rs/src/*)
+	@mkdir -p $(B)
+	$(Q)$(RUSTC) -O --edition 2021 -D warnings mercury/langsec/comic-rs/src/main.rs -o $@
+CONTRACTS := modbus_tcp_request modbus_tcp_response mcp1_envelope
+CONTRACT_H := $(patsubst %,$(B)/gen/%.h,$(CONTRACTS))
+$(B)/gen/%.h: mercury/langsec/grammars/%.comic $(B)/comic-rs
+	@mkdir -p $(dir $@)
+	$(Q)$(B)/comic-rs emit-c $< > $@
+$(B)/gen/%.cvm1: mercury/langsec/grammars/%.comic $(B)/comic-rs
+	@mkdir -p $(dir $@)
+	$(Q)$(B)/comic-rs emit-cvm1 $< > $@
+CAPS_OBJ := $(O)/mercury/capsules/sha256.o $(O)/mercury/capsules/capsule.o
+$(CAPS_OBJ) $(O)/mercury/gate/gate.o: $(CONTRACT_H)
+$(O)/mercury/%.o: CFLAGS += -Imercury/capsules
+$(B)/mercury_gate.elf: $(O)/mercury/gate/gate.o $(CAPS_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+
+# ---- Shadow Twin: oráculo (comic-vm en Rust) + gemelo (otro slot LucAs) ----
+$(B)/libmc_cvm.a: mercury/shadow_twin/cvm_ffi.rs $(wildcard mercury/langsec/cvm/*.rs)
+	$(Q)COMIC_VM=$(CURDIR)/mercury/langsec/cvm/mod.rs $(RUSTC) --edition 2021 --target aarch64-unknown-none \
+	    --crate-type staticlib -C opt-level=2 -C panic=abort -D warnings $< -o $@
+$(O)/mercury/shadow_twin/contract_image.o: mercury/shadow_twin/contract_image.S $(B)/gen/modbus_tcp_request.cvm1
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -DCVM1_PATH='"$(B)/gen/modbus_tcp_request.cvm1"' -c -o $@ $<
+$(O)/mercury/shadow_twin/shadow.o: $(CONTRACT_H)
+$(B)/mercury_shadow.elf: $(O)/mercury/shadow_twin/shadow.o $(O)/mercury/shadow_twin/contract_image.o $(CAPS_OBJ) \
+                         $(B)/libmc_cvm.a $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) --gc-sections $(filter %.o,$^) $(B)/libmc_cvm.a $(LIBS) -o $@
+
+# ---- slot lucAs: programa Linux invitado + servidor de ABI ----
+# El invitado es un ejecutable Linux aarch64 estático: libmodbus sin modificar + una
+# libc mínima sobre syscalls de Linux. Antes de compilar se compara cada archivo de
+# libmodbus con la lista de hashes heredada de MercuriOS.
+GUEST   := execution/lucas/guest
+MODBUS  := $(TP)/libmodbus-3.1.10
+GCFLAGS := -mcpu=cortex-a53 -ffreestanding -fno-builtin -fno-pic -fno-stack-protector -O2 -nostdinc \
+           -isystem $(shell $(CC) -print-file-name=include) -idirafter $(GUEST)/compat -I$(GUEST)/include -I$(MODBUS)/src
+GUEST_OBJ := $(patsubst %,$(B)/guest/%.o,modbus modbus-tcp modbus-data linux_libc modbus_server crt0)
+$(B)/guest/.libmodbus-ok: $(GUEST)/libmodbus-3.1.10.sha256
+	@mkdir -p $(B)/guest
+	$(Q)cd $(MODBUS) && sha256sum --quiet -c $(CURDIR)/$<
+	$(Q)touch $@
+$(B)/guest/%.o: $(MODBUS)/src/%.c $(B)/guest/.libmodbus-ok
+	$(Q)$(CC) $(GCFLAGS) -w -c -o $@ $<
+$(B)/guest/%.o: $(GUEST)/%.c $(B)/guest/.libmodbus-ok
+	$(Q)$(CC) $(GCFLAGS) -Wall -Wextra -I$(GUEST) -c -o $@ $<
+$(B)/guest/crt0.o: $(GUEST)/crt0.S
+	@mkdir -p $(B)/guest
+	$(Q)$(CC) $(GCFLAGS) -c -o $@ $<
+$(B)/guest/modbus_server.elf: $(GUEST_OBJ) $(GUEST)/link.ld
+	$(Q)$(LD) -static -T $(GUEST)/link.ld $(GUEST_OBJ) -o $@
+
+$(O)/execution/lucas/guest_image.o: execution/lucas/guest_image.S $(B)/guest/modbus_server.elf
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/modbus_server.elf"' -c -o $@ $<
+$(O)/execution/lucas/%.o: CFLAGS += -Imercury/capsules
+$(O)/execution/lucas/lucas.o: $(CONTRACT_H)
+LUCAS_OBJ := $(O)/execution/lucas/lucas.o $(O)/execution/lucas/guest_loader.o $(O)/execution/lucas/guest_image.o
+$(B)/lucas_slot.elf: $(LUCAS_OBJ) $(CAPS_OBJ) $(UI_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+# El gemelo es el mismo servidor de ABI con otra identidad de cápsulas y menos memoria.
+$(O)/execution/lucas/lucas_twin.o: execution/lucas/lucas.c $(CONTRACT_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -Imercury/capsules -DSLOT_NODE_NAME='"sotos/twin/0"' \
+	    -DSLOT_PEER_NAME='"sotos/pd/mercury_shadow"' -DSLOT_GUEST_SIZE=L_TWIN_GUEST_SIZE -c -o $@ $<
+$(B)/twin_slot.elf: $(O)/execution/lucas/lucas_twin.o $(O)/execution/lucas/guest_loader.o $(O)/execution/lucas/guest_image.o \
+                    $(CAPS_OBJ) $(UI_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+$(B)/sotbox_stub.elf: $(O)/execution/lucas/stub.o $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+
+$(B)/sotos_term.elf: $(O)/userland/sotos-term/main.o $(UI_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+
+$(B)/sot_launcher.elf: $(O)/userland/sot-launcher/main.o $(UI_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+$(B)/mercury_ui.elf: $(O)/userland/mercury-ui/main.o $(UI_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+
+# El manifiesto que usa sotsh sale del mismo SDF que reparte las capacidades.
+$(B)/gen/sdf_manifest.h: system/clementina.system tools/gen_manifest.py
+	@mkdir -p $(dir $@)
+	$(Q)python3 tools/gen_manifest.py $< $@ sotsh_orch
+SOTSH_OBJ := $(O)/userland/sotsh/main.o $(O)/userland/sotsh/history.o $(O)/core/orch/orch.o
+$(SOTSH_OBJ): $(B)/gen/sdf_manifest.h
+$(B)/sotsh_orch.elf: $(SOTSH_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+
+$(B)/loader.img: $(ELFS) system/clementina.system
+	$(SDK)/bin/microkit system/clementina.system --search-path $(B) --board $(BOARD) --config $(CONFIG) \
+	    -o $@ -r $(B)/report.txt
+
+# ---- sotHyper (perfil aparte: make nanovm) ----
+LIBVMM_SRC := src/arch/aarch64/fault.c src/arch/aarch64/linux.c src/arch/aarch64/cpuif.c src/arch/aarch64/psci.c \
+              src/arch/aarch64/smc.c src/arch/aarch64/tcb.c src/arch/aarch64/vcpu.c src/arch/aarch64/virq.c \
+              src/arch/aarch64/guest.c src/arch/aarch64/vgic/vgic.c src/arch/aarch64/vgic/vgic_v2.c \
+              src/virtio/mmio.c src/virtio/console.c src/virtio/block.c src/virtio/net.c src/virtio/virtio.c \
+              src/virtio/pci.c src/util/util.c src/pci.c src/guest_ram.c
+LIBVMM_OBJ := $(patsubst %.c,$(O)/libvmm/%.o,$(LIBVMM_SRC))
+VMM_CFLAGS := $(TPCFLAGS) -I$(LIBVMM)/include -DBOARD_qemu_virt_aarch64 -DARM_GIC_V2
+$(O)/libvmm/%.o: $(LIBVMM)/%.c
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(VMM_CFLAGS) -c -o $@ $<
+DTC := $(TP)/dtc/dtc
+NANO := $(B)/nanovm
+# El device tree del invitado es el de libvmm para QEMU virt más su overlay (RAM, initrd, consola).
+$(NANO)/vm.dtb: $(LIBVMM)/examples/simple/board/qemu_virt_aarch64/linux.dts execution/sothyper/guest/overlay.dts
+	@mkdir -p $(NANO)
+	$(Q)sh $(LIBVMM)/tools/dtscat $^ > $(NANO)/vm.dts
+	$(Q)$(DTC) -q -I dts -O dtb $(NANO)/vm.dts > $@
+$(NANO)/images.o: $(NANO)/vm.dtb
+	$(Q)$(CC) -c -x assembler-with-cpp \
+	    -DGUEST_KERNEL_IMAGE_PATH='"$(TP)/linux-img.tar.gz.d/Image"' \
+	    -DGUEST_INITRD_IMAGE_PATH='"$(TP)/rootfs-img.tar.gz.d/rootfs.cpio.gz"' \
+	    -DGUEST_DTB_IMAGE_PATH='"$(NANO)/vm.dtb"' $(LIBVMM)/tools/package_guest_images.S -o $@
+$(O)/execution/sothyper/vmm.o: execution/sothyper/vmm.c
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(VMM_CFLAGS) -c -o $@ $<
+$(NANO)/sothyper_vmm.elf: $(O)/execution/sothyper/vmm.o $(NANO)/images.o $(LIBVMM_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+$(NANO)/loader.img: $(NANO)/sothyper_vmm.elf system/profiles/nanovm.system
+	$(SDK)/bin/microkit system/profiles/nanovm.system --search-path $(NANO) --board $(BOARD) --config $(CONFIG) \
+	    -o $@ -r $(NANO)/report.txt
+nanovm: $(NANO)/loader.img
+run-nanovm: $(NANO)/loader.img
+	$(QEMU) -machine virt,virtualization=on -cpu cortex-a53 -m size=2G -nographic -serial mon:stdio \
+	    -device loader,file=$<,addr=0x70000000,cpu-num=0
+
+QEMU := qemu-system-aarch64
+QEMU_BASE := -machine virt,virtualization=on -cpu cortex-a53 -m size=2G \
+    -global virtio-mmio.force-legacy=false \
+    -device loader,file=$(B)/loader.img,addr=0x70000000,cpu-num=0 \
+    -device virtio-gpu-device,bus=virtio-mmio-bus.31,edid=off,blob=off,max_outputs=1,indirect_desc=off,event_idx=off \
+    -device virtio-keyboard-device,bus=virtio-mmio-bus.0 \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502 \
+    -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8
+
+run: $(B)/loader.img
+	$(QEMU) $(QEMU_BASE) -serial mon:stdio
+
+# ---- pruebas ----
+$(B)/host/capsule_test: tests/host/capsule_test.c mercury/capsules/sha256.c mercury/capsules/capsule.c $(CONTRACT_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Imercury/capsules -I$(B)/gen -o $@ $(filter %.c,$^)
+$(B)/host/loader_test: tests/host/loader_test.c execution/lucas/guest_loader.c
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/lucas -o $@ $^
+host-tests: $(B)/host/capsule_test $(B)/host/loader_test $(B)/guest/modbus_server.elf
+test: all nanovm host-tests
+	tests/run_all.sh
+test-quick: all host-tests
+	tests/run_all.sh --quick
+
+clean:
+	rm -rf $(B)
+
+.PHONY: all run clean nanovm run-nanovm test test-quick host-tests
+-include $(shell find $(B) -name '*.d' 2>/dev/null)

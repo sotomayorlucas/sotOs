@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: MIT
+ * layout.h · constantes compartidas entre system/clementina.system, tools/mkcfg
+ * y los PDs. Es la única copia en C de las direcciones del SDF; tests/check_sdf.py
+ * falla si divergen.
+ *
+ * Plano virtio-mmio de QEMU `virt` (32 transportes de 0x200 desde 0x0a000000,
+ * SPI 16+n => IRQ 48+n). Se usa un dispositivo por página de 4 KiB para que el
+ * aislamiento por MMU valga también entre drivers:
+ *   bus.0   0x0a000000  IRQ 48  virtio-input   (página 0)
+ *   bus.8   0x0a001000  IRQ 56  virtio-net     (página 1)
+ *   bus.31  0x0a003e00  IRQ 79  virtio-gpu     (página 3; el driver de sDDF fija el offset 0xe00)
+ */
+#pragma once
+
+#define L_SCREEN_W 1280
+#define L_SCREEN_H 800
+
+/* virtio_input_drv */
+#define L_INPUT_MMIO_VADDR 0x20000000ull
+#define L_INPUT_MMIO_OFF   0x0ull
+#define L_INPUT_DMA_VADDR  0x20200000ull
+#define L_INPUT_DMA_SIZE   0x1000ull
+#define L_INPUT_DMA_PADDR  0x50000000ull
+
+/* virtio_gpu_drv (símbolos setvar del driver de sDDF) */
+#define L_GPU_VIRTIO_META_PADDR 0x50200000ull
+#define L_GPU_VIRTIO_DATA_PADDR 0x50400000ull
+#define L_FB_PADDR              0x51000000ull
+#define L_FB_SIZE               0x800000ull
+#define L_GPU_QUEUE_CAP         64   /* QEMU virtio-gpu: QueueNumMax de la controlq = 64 */
+
+/* ---- red (pipeline sDDF) ---- */
+#define L_NET_NBUF          512
+#define L_NETQ_SIZE         0x4000ull        /* una cola net_queue de 512 descriptores */
+#define L_NET_MAC           { 0x52, 0x54, 0x01, 0x00, 0x00, 0x07 }   /* la que fija el driver virtio de sDDF */
+#define L_NET_IP            "10.0.2.15"      /* red de usuario de QEMU */
+#define L_MODBUS_PORT       502
+
+#define L_NETDRV_MMIO_VADDR 0x20000000ull    /* bus.8 cae al inicio de su página */
+#define L_NETDRV_HWRING_VADDR 0x20200000ull
+#define L_NETDRV_HWRING_SIZE  0x10000ull
+#define L_NETDRV_HWRING_PADDR 0x50010000ull
+#define L_NET_RXDMA_PADDR   0x50200000ull
+#define L_NET_TXDMA_PADDR   0x50400000ull
+#define L_NET_DATA_SIZE     0x200000ull
+
+/* Convención de vaddr común a los PDs de red: colas desde 0x40000000 en pasos de
+ * L_NETQ_SIZE, datos desde 0x41000000 en pasos de 2 MiB. */
+#define L_Q(n)   (0x40000000ull + (n) * L_NETQ_SIZE)
+#define L_D(n)   (0x41000000ull + (n) * 0x200000ull)
+
+/* canales */
+#define L_NETDRV_CH_VIRT_RX 1
+#define L_NETDRV_CH_VIRT_TX 2
+#define L_VIRTRX_CH_DRV     0
+#define L_VIRTRX_CH_COPY    1
+#define L_VIRTTX_CH_DRV     0
+#define L_VIRTTX_CH_CLIENT  1
+#define L_COPY_CH_VIRT      0
+#define L_COPY_CH_CLIENT    1
+#define L_NETSTACK_CH_RX    0
+#define L_NETSTACK_CH_TX    1
+#define L_NETSTACK_CH_TIMER 2
+#define L_NETSTACK_CH_GATE  3
+#define L_NETSTACK_PBUF_VADDR 0x42000000ull
+#define L_NETSTACK_PBUF_SIZE  0x40000ull
+#define L_NETSTACK_NPBUF      1024
+#define L_NETSTACK_GATE_VADDR 0x43000000ull
+#define L_STREAM_SIZE         0x10000ull     /* región de un sot_duplex de flujo */
+
+/* ---- Mercury ---- */
+#define L_TAP_SIZE     0x10000ull
+#define L_EVENTS_SIZE  0x8000ull
+#define L_NETSTACK_GATE_CH_AT_GATE 1
+
+/* ---- slot 0 (lucAs) ---- */
+#define L_GUEST_BASE 0x400000ull     /* donde el enlazador de Linux pone un ejecutable estático */
+#define L_GUEST_SIZE 0x2000000ull    /* 32 MiB: imagen + heap + pila */
+
+/* ---- gemelo de Shadow Twin ---- */
+#define L_TWIN_GUEST_SIZE 0x400000ull   /* 4 MiB: alcanza para el servidor Modbus y se reinicia rápido */

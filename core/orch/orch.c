@@ -1,0 +1,65 @@
+/* SPDX-License-Identifier: MIT */
+#include <microkit.h>
+#include <string.h>
+#include "orch.h"
+#include "sdf_manifest.h"
+
+/* setvar_vaddr en el SDF; quedan en 0 si el SDF no mapea la región. */
+uintptr_t ctl_merc_vaddr, ctl_shadow_vaddr, ctl_slot0_vaddr, ctl_vmm0_vaddr;
+
+#define CTL_SIZE 0x4000u
+
+static orch_peer_t peers[] = {
+    { .name = "mercury_gate",   .alias = "mercury", .verbs = "status profile attenuate log" },
+    { .name = "mercury_shadow", .alias = "shadow",  .verbs = "status log" },
+    { .name = "lucas_slot_0",   .alias = "slot0",   .verbs = "status start stop" },
+    { .name = "sothyper_vmm_0", .alias = "vmm0",    .verbs = "status start stop" },
+};
+#define NPEERS ((int)(sizeof peers / sizeof peers[0]))
+
+void orch_init(void)
+{
+    uintptr_t base[] = { ctl_merc_vaddr, ctl_shadow_vaddr, ctl_slot0_vaddr, ctl_vmm0_vaddr };
+    for (int i = 0; i < NPEERS; i++) {
+        peers[i].ch = -1;
+        for (int k = 0; sdf_chans[k].ch >= 0; k++)
+            if (!strcmp(sdf_chans[k].peer, peers[i].name)) peers[i].ch = sdf_chans[k].ch;
+        peers[i].present = peers[i].ch >= 0 && base[i] != 0;
+        if (peers[i].present) sot_duplex_open(&peers[i].io, (void *)base[i], CTL_SIZE, 0);
+    }
+}
+
+int orch_npeers(void) { return NPEERS; }
+orch_peer_t *orch_peer_at(int i) { return &peers[i]; }
+
+orch_peer_t *orch_peer(const char *alias)
+{
+    for (int i = 0; i < NPEERS; i++)
+        if (peers[i].present && !strcmp(peers[i].alias, alias)) return &peers[i];
+    return 0;
+}
+
+orch_peer_t *orch_peer_by_ch(int ch)
+{
+    for (int i = 0; i < NPEERS; i++) if (peers[i].present && peers[i].ch == ch) return &peers[i];
+    return 0;
+}
+
+bool orch_request(orch_peer_t *p, uint16_t op, uint32_t a0, uint32_t a1)
+{
+    if (!p || !p->present) return false;
+    sot_ctl_req_t q = { .op = op, .seq = ++p->next_seq, .arg = { a0, a1, 0, 0 } };
+    if (!sot_ring_put_rec(&p->io.tx, &q, sizeof q)) return false;
+    p->pending++;
+    microkit_notify((microkit_channel)p->ch);
+    return true;
+}
+
+int orch_poll(orch_peer_t *p, sot_ctl_resp_t *r)
+{
+    int n = sot_ring_get_rec(&p->io.rx, r, sizeof *r);
+    if (n < (int)SOT_CTL_RESP_HDR) return 0;
+    if (r->len > (uint32_t)n - SOT_CTL_RESP_HDR) r->len = (uint32_t)n - SOT_CTL_RESP_HDR;
+    if (p->pending) p->pending--;
+    return 1;
+}

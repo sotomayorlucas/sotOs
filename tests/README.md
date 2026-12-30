@@ -1,18 +1,27 @@
-# Pruebas del repositorio
-
-Las pruebas host organizadas viven en [`host/`](host/README.md). Se ejecutan
-contra fuentes productivas o artefactos identificados; una prueba host no
-equivale a arrancar sotOs ni a repetir el experimento de un reporte.
+# tests
 
 ```sh
-just test
+make test          # todo
+make test-quick    # sin langsec ni la nanoVM
 ```
 
-Este comando conserva su batería de 50 suites. Hay comprobaciones adicionales
-con comandos propios, descritas en el [inventario de gates](../docs/gate-inventory.md).
+| Prueba | Qué comprueba | Sobre qué |
+|---|---|---|
+| `check_sdf.py` | invariantes de confinamiento y coherencia con `layout.h`; 5 defectos plantados deben detectarse | el SDF |
+| `check_links.py` | todo enlace interno de los `.md` resuelve dentro del árbol; ninguno sale del repositorio | el árbol |
+| `host/capsule_test.c` | SHA-256 y HMAC contra vectores publicados; cápsulas con un negativo por código de rechazo | host |
+| `host/loader_test.c` | carga del ELF invitado real, pila inicial, límites de `guest_ptr`, ELFs rotos | host |
+| `guest_on_linux.py` | el programa del sotBox es un binario Linux: mismas respuestas bajo `qemu-aarch64` | host |
+| `langsec.sh` | pruebas heredadas de MercuriOS para comic (sin CBMC ni mutantes) | host |
+| `smoke_nanovm.py` | sotHyper arranca Linux hasta el login | QEMU |
+| `smoke_qemu.py` | el corte vertical: 16 comprobaciones con red, teclado y pantalla reales | QEMU |
 
-La migración está en curso: los programas guest y varios tests C todavía viven
-en `src/test/`; los gates que arrancan QEMU siguen en `tools/` y `scripts/`.
-Los dos tests C sueltos de este directorio conservan por ahora su compilación
-manual documentada. No se debe ejecutar recursivamente todo `src/test/` como
-si fueran pruebas del host: también contiene binarios y bibliotecas guest.
+`qemu_harness.py` arranca QEMU sin ventana, inyecta teclas por QMP en el
+dispositivo virtio-keyboard y captura la pantalla.
+
+Regla del repositorio: una comprobación que no puede fallar no cuenta. Las de
+confinamiento prueban los dos sentidos (lo válido pasa, lo inválido no) o
+comparan el mismo estímulo bajo dos configuraciones.
+
+Lo que **no** hay: pruebas de rendimiento, de carga, de concurrencia de varias
+conexiones, fuzzing del gate o del compositor en el target, ni hardware real.

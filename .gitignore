@@ -1,145 +1,25 @@
-# fetch cache
-.sel4_cache/
-
-# External dependencies, populated by bootstrap.sh
-external/*
-!external/.gitkeep
-external/doomgeneric/
-
-# Legacy symlinks of the old build layout (no longer created; ignored in case an old tree has them)
-/kernel
-/init-build.sh
-/tools/cmake-tool
-/projects/musllibc
-/projects/.musllibc.rev
-/projects/util_libs
-/projects/sot_libs
-/projects/sotruntime
-/projects/sotOs
-
-# Build artifacts
+# Salidas del build (imagen, objetos, cabeceras y contratos generados)
 build/
-build-*/
-# Source tools live here; the generic build-directory rule must not hide them.
-!/tools/build/
-# Local temporary work and prepared deliverables. Retain evidence separately;
-# ignoring an output does not authorize deleting it.
-/tmp/
-/output/
-*.o
-*.a
-*.elf
-*.bin
-*.iso
 
-# SP1 · vendored TinyCC runtime artifacts (committed binaries, not build
-# outputs) · the `-run` startup stub planted into sotfs for `tcc -run`.
-!src/test/tcc-bin/runmain.o
-# tcc-libc · vendored TinyCC runtime helper lib for hosted (musl) linking.
-!src/test/tcc-bin/libtcc1.a
-# tcc-libc · vendored STANDARD x86_64 musl (Alpine musl-dev · raw syscall) for
-# the /usr sysroot · separate from the OS musl (see VENDOR.md).
-!src/test/musl-x86_64/lib/libc.a
-!src/test/musl-x86_64/lib/crt1.o
-!src/test/musl-x86_64/lib/crti.o
-!src/test/musl-x86_64/lib/crtn.o
+# Dependencias materializadas por third_party/fetch.sh (SDK, compiladores, sDDF, libvmm, ...)
+third_party/_cache/
 
-# CMake cache
-CMakeCache.txt
-CMakeFiles/
-cmake_install.cmake
+# Salidas de las pruebas heredadas de comic
+mercury/langsec/out/
 
-# Editor cruft
+# Python
+__pycache__/
+*.pyc
+
+# Imágenes y volcados temporales de QEMU y de las pruebas
+*.img
+*.qcow2
+*.ppm
+serial.log
+qmp.sock
+
+# Editores
 *.swp
-*.swo
 *~
 .vscode/
 .idea/
-.DS_Store
-
-# Local overrides
-*.local
-
-# Formal verification artifacts
-formal/tla/states/
-# TLC deja una traza por cada contraejemplo (las configuraciones de defecto DEBEN dar uno) y su carpeta de estados
-formal/tla/*_TTrace_*
-sotkernel/spec/*_TTrace_*
-sotkernel/spec/states/
-formal/tla/*.toolbox/
-
-# Logs
-*.log
-scripts/validate-report.txt
-scripts/soak-report.txt
-external/
-/docs/v1.0-rc1-report.txt
-docs/v1.0-rc1-report.txt
-
-# v1.5 endurance run bundles (large: ~300MB/24h-run · evidence is archived, not committed)
-evidence/
-!docs/evidence/
-!docs/evidence/**
-build/wine-sysroot/
-!src/test/sotOs-linux-gtk/gtk3-demo.bin
-!src/test/sotOs-linux-gtk/widget-factory.bin
-!src/test/sotOs-linux-mmap/mapfixed.bin
-# Fixture de ransomware destructivo: binario pre-armado y commiteado, igual
-# que anomaly_test.bin / stage7_demo.bin (que estan trackeados desde antes de
-# la regla *.bin y por eso no necesitan excepcion). Sin esta linea, rearmarlo
-# segun Makefile.fixture y commitearlo no funciona.
-!src/test/sotOs-ransom-demo/ransom_demo.bin
-!src/test/tier_reread/tier_reread.bin
-
-# Local agent/editor state (session caches, personal overrides — never commit)
-.superpowers/
-.claude/*
-# ...except the project's agents and skills, which are shared configuration (see tools/night/README.md)
-!.claude/agents/
-!.claude/skills/
-.codex-home/
-.codex/
-
-# Cursor
-.cursor/*
-!.cursor/rules/
-tools/eval/t3-shell-recon/t3-results-*/
-evidence/endurance-recon-*/
-
-# ADR 0008 · gVisor compatibility oracle · fetched sources + built deps.
-# The ORACLE ITSELF (src/test/gvisor-syscalls/) is committed; what it consumes
-# is not — gtest/abseil/gvisor are upstream trees, pinned by build.sh.
-/external/gvisor/
-/external/googletest/
-/external/abseil-cpp/
-src/test/gvisor-syscalls/skip_default.h
-
-# `projects/` was the symlink farm of the old build layout; ignored in case an old tree still has it.  __pycache__ is Python's.
-/projects/
-__pycache__/
-
-# binarios de las pruebas de host de persona/
-tests/persona_invariants
-tests/persona_purity
-
-# binarios del probe · se reconstruyen con probes/build.sh
-probes/recon-linux
-probes/recon.exe
-probes/recon_dave.exe
-tests/sentinel_test
-docs/operations/arsenal-footage/
-# python bytecode from host gates that import tools/*.py
-*.pyc
-/.sot_cache/
-/tools/.par-*
-
-# sothostd (daemon del host del plano de gestion): artefactos de cargo.  Cargo.lock SI se commitea.
-host/sothostd/target/
-
-# Binarios de Windows de Microsoft: se usan para probar, NO se exponen (tools/dave-stage-winbins.sh los trae a build/dave-winbins/)
-src/test/dave-pe/real/
-src/test/dave-pe/fixtures/*.exe
-src/test/dave-clr/*.exe
-
-# Ajustes locales del turno nocturno (rutas de esta maquina)
-tools/night/night.env

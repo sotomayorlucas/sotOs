@@ -1,0 +1,28 @@
+// Transcripcion literal del contrato ShadowRepro del hilo (30/12/2026).
+// Unico cambio: u8[minimal_len] pasa a u8[minimal_len; max = 65536], que es lo que exige la EBNF.
+module merkur.shadow.repro v1;
+
+enum DiffType : u8 {
+    FalseAccept      = 1,
+    FalseReject      = 2,
+    SemanticMismatch = 3,
+    ResourceAnomaly  = 4,
+}
+
+entrypoint ShadowRepro {
+    const MAGIC        : u8[4] = [0x4D, 0x52, 0x50, 0x31]; // "MRP1"
+    const VERSION      : u8    = 0x01;
+
+    field diff_type          : DiffType;
+    field comic_status       : u16_le;
+    field comic_err_offset   : u32_le;
+    field divergent_field_id : u16_le;       // 0 si no es Tipo III
+    field grammar_hash       : u8[32];       // Versión exacta del contrato comic
+    field legacy_build_hash  : u8[32];       // Hash del binario del parser legado
+    field legacy_fingerprint : u64_le;       // Error code / crash PC / timeout class
+    field original_len       : u32_le;
+    field original_blake3    : u8[32];       // Trazabilidad sin guardar basura sensible
+    field minimal_len        : u32_le where minimal_len <= 65_536;
+    field minimal_input      : u8[minimal_len; max = 65536];
+    eof;
+}

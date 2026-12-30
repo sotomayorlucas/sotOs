@@ -1,0 +1,75 @@
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Ev { pub id: u16, pub off: u32, pub len: u32, pub val: u64 }
+pub const OK: u8 = 0; pub const E_TRUNC: u8 = 1; pub const E_TRAIL: u8 = 2; pub const E_CONST: u8 = 3;
+pub const E_ENUM: u8 = 4; pub const E_PAD: u8 = 5; pub const E_BOOL: u8 = 6; pub const E_WHERE: u8 = 7;
+pub const E_ARITH: u8 = 8; pub const E_MATCH: u8 = 9; pub const E_COUNT: u8 = 10; pub const E_TOOLONG: u8 = 11;
+pub const E_CAP: u8 = 12; pub const E_TAPE: u8 = 13;
+
+struct Rd<'a, 'b> { b: &'a [u8], pos: usize, at: usize, ev: &'b mut [Ev], n: usize, emit: bool }
+impl<'a, 'b> Rd<'a, 'b> {
+    fn int(&mut self, w: usize, le: bool) -> Result<u64, u8> {
+        let s = self.b.get(self.pos..).and_then(|r| r.get(..w)).ok_or(E_TRUNC)?;
+        let mut x = 0u64;
+        for (i, y) in s.iter().enumerate() {
+            x |= (*y as u64) << (8 * if le { i } else { w - 1 - i });
+        }
+        self.pos += w;
+        Ok(x)
+    }
+    fn konst(&mut self, k: &[u8]) -> Result<(), u8> {
+        let s = self.b.get(self.pos..).and_then(|r| r.get(..k.len())).ok_or(E_TRUNC)?;
+        if s != k { return Err(E_CONST); }
+        self.pos += k.len();
+        Ok(())
+    }
+    fn emit(&mut self, id: u16, off: usize, len: usize, val: u64) -> Result<(), u8> {
+        if !self.emit { return Ok(()); }
+        let e = self.ev.get_mut(self.n).ok_or(E_CAP)?;
+        *e = Ev { id, off: off as u32, len: len as u32, val };
+        self.n += 1;
+        Ok(())
+    }
+    fn bytes(&mut self, id: u16, n: u64) -> Result<(), u8> {
+        if n > (self.b.len() - self.pos) as u64 { return Err(E_TRUNC); }
+        self.emit(id, self.pos, n as usize, 0)?;
+        self.pos += n as usize;
+        Ok(())
+    }
+}
+struct Wr<'a> { ev: &'a [Ev], i: usize, src: &'a [u8], out: &'a mut [u8], pos: usize }
+impl<'a> Wr<'a> {
+    fn next(&mut self, id: u16) -> Result<Ev, u8> {
+        let e = *self.ev.get(self.i).ok_or(E_TAPE)?;
+        if e.id != id { return Err(E_TAPE); }
+        self.i += 1;
+        Ok(e)
+    }
+    fn put(&mut self, w: usize, le: bool, v: u64) -> Result<(), u8> {
+        let d = self.out.get_mut(self.pos..).and_then(|r| r.get_mut(..w)).ok_or(E_CAP)?;
+        for (i, y) in d.iter_mut().enumerate() {
+            *y = (v >> (8 * if le { i } else { w - 1 - i })) as u8;
+        }
+        self.pos += w;
+        Ok(())
+    }
+    fn put_const(&mut self, k: &[u8]) -> Result<(), u8> {
+        let d = self.out.get_mut(self.pos..).and_then(|r| r.get_mut(..k.len())).ok_or(E_CAP)?;
+        d.copy_from_slice(k);
+        self.pos += k.len();
+        Ok(())
+    }
+    fn put_bytes(&mut self, e: Ev, n: u64) -> Result<(), u8> {
+        if e.len as u64 != n || e.val != 0 { return Err(E_TAPE); }
+        let s = self.src.get(e.off as usize..).and_then(|r| r.get(..e.len as usize)).ok_or(E_TAPE)?;
+        let d = self.out.get_mut(self.pos..).and_then(|r| r.get_mut(..s.len())).ok_or(E_CAP)?;
+        d.copy_from_slice(s);
+        self.pos += s.len();
+        Ok(())
+    }
+}
+fn ck_add(a: u64, b: u64) -> Result<u64, u8> { a.checked_add(b).ok_or(E_ARITH) }
+fn ck_sub(a: u64, b: u64) -> Result<u64, u8> { a.checked_sub(b).ok_or(E_ARITH) }
+fn ck_shl(a: u64, b: u64) -> Result<u64, u8> { if b >= 64 { Err(E_ARITH) } else { Ok(a << b) } }
+fn ck_shr(a: u64, b: u64) -> Result<u64, u8> { if b >= 64 { Err(E_ARITH) } else { Ok(a >> b) } }
+fn within(x: u64, a: u64, b: u64) -> bool { a <= x && x <= b }

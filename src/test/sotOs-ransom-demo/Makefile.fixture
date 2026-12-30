@@ -1,3 +1,0 @@
-ransom_demo.bin: ransom_demo.S
-	gcc -no-pie -nostdlib -static -Wl,--build-id=none -o ransom_demo.bin ransom_demo.S
-	strip ransom_demo.bin

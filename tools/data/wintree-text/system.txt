@@ -1,4 +1,0 @@
-; for 16-bit app support
-[386Enh]
-[drivers]
-[mci]

@@ -1,0 +1,54 @@
+// Variante de torture.comic sin disyunciones, que es lo que los 12 opcodes de comic-vm pueden expresar.
+module merkur.test.torturevm v3;
+
+const LIMIT : u32_le = 1000;
+const BIG   : u64_le = 0xFFFF_FFFF_FFFF_FF00;
+
+bitfield Bits16 : u16_be {
+    lo       : 3,
+    pad_zero : 2,
+    mid      : 6,
+    pad_zero : 5,
+}
+
+enum Color : u16_le { Red = 7, Green = 300, Blue = 65535 }
+
+struct Pair {
+    field a : u16_be;
+    field b : u16_le where (b ^ a) != 0;
+}
+
+struct Item {
+    field tag : u8;
+    match tag {
+        0 => { }
+        1 => { field one : bool_u8; }
+        2 => {
+            field n    : u8;
+            field data : u8[n; max = 5];
+            field p    : Pair;
+        }
+        9 => {
+            field color : Color;
+            match color {
+                Color::Red  => { field r : u8 where !(r < 10) && (r != 15); }
+                Color::Blue => { const K : u16_be = 0xBEEF; }
+            }
+        }
+    }
+}
+
+entrypoint Torture {
+    const MAGIC : u8[2] = [0xC0, 0x1C];
+    field bits  : Bits16;
+    field x     : u64_be;
+    field y     : u64_le where (x + y) >= x;
+    field sh    : u8     where (y << sh) >= 1;
+    field z     : u32_le where (z < LIMIT) && (z != 13);
+    field w     : u64_be where (w | 1) <= BIG && ((w >> sh) & 0xFF) < 200;
+    field pairs : Pair[2];
+    field cnt   : u8;
+    field items : Item[cnt; max = 6];
+    field tail  : u8[3];
+    eof;
+}

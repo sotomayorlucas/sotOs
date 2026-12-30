@@ -1,0 +1,349 @@
+/* SPDX-License-Identifier: MIT
+ * sotsh · shell nativa del operador, en el mismo PD que orch (`sotsh_orch`).
+ *
+ * "Capability-first" acá significa algo concreto y comprobable:
+ *  - Todo comando que actúa sobre otro PD nombra un par (`mercury`, `shadow`,
+ *    `slot0`...) y sotsh solo puede alcanzarlo si el SDF le dio un canal de
+ *    control hacia él. `caps` lista exactamente esos canales, leídos del
+ *    manifiesto que se genera del SDF.
+ *  - No hay ambiente global: no hay sistema de archivos, ni PATH, ni forma de
+ *    nombrar un PD para el que no se tiene canal. `pd` muestra todos los PDs
+ *    del SDF, pero de los que no alcanza dice que no los puede observar.
+ *  - La salida de los otros PDs se sanea antes de ir a la terminal.
+ *
+ * Es guiada por eventos (Microkit no tiene llamadas bloqueantes): una línea se
+ * ejecuta, los pedidos salen, y las respuestas se imprimen cuando llegan.
+ */
+#include <microkit.h>
+#include <string.h>
+#include <sddf/util/printf.h>
+#include <sot/ring.h>
+#include <sot/ctl.h>
+#include <sot/mercury_status.h>
+#include "orch.h"
+#include "history.h"
+#include "sdf_manifest.h"
+
+#define PTY_SIZE 0x4000u
+uintptr_t pty_vaddr, ctl_launcher_vaddr;
+
+static sot_duplex_t pty;        /* tx: salida a la terminal; rx: teclas */
+static sot_duplex_t launcher;   /* rx: pedidos EXEC del lanzador */
+static bool have_launcher;
+static int launcher_ch = -1, term_ch = -1;
+
+/* ---------------------------------------------------------------- salida */
+static char obuf[16384];
+static uint32_t ohead, otail;
+
+static void flush(void)
+{
+    bool any = false;
+    while (ohead != otail) {
+        uint32_t off = ohead % sizeof obuf;
+        uint32_t n = otail - ohead;
+        if (n > sizeof obuf - off) n = sizeof obuf - off;
+        uint32_t space = sot_ring_space(&pty.tx);
+        if (n > space) n = space;
+        if (!n) break;
+        sot_ring_write(&pty.tx, obuf + off, n);
+        ohead += n;
+        any = true;
+    }
+    if (any && term_ch >= 0) microkit_notify((microkit_channel)term_ch);
+}
+
+static void out_n(const char *s, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        if (otail - ohead >= sizeof obuf) flush();
+        if (otail - ohead >= sizeof obuf) return;     /* terminal atrasada: se descarta */
+        obuf[otail++ % sizeof obuf] = s[i];
+    }
+}
+static void out(const char *s) { out_n(s, (uint32_t)strlen(s)); }
+static void out_u(uint64_t v)
+{
+    char t[24]; int k = 0;
+    do { t[k++] = (char)('0' + v % 10); v /= 10; } while (v);
+    while (k) out_n(&t[--k], 1);
+}
+static void out_pad(const char *s, int w)
+{
+    int n = (int)strlen(s);
+    out(s);
+    for (; n < w; n++) out(" ");
+}
+/* Texto que viene de otro PD: solo imprimibles y saltos de línea. */
+static void out_untrusted(const char *s, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (c == '\n') out("\r\n");
+        else if (c >= 32 && c < 127) out_n(&c, 1);
+        else out("?");
+    }
+}
+
+/* ---------------------------------------------------------------- editor */
+#define LINE_MAX 128
+static char line[LINE_MAX];
+static int llen, lpos;
+static int esc_state;
+static int waiting;             /* respuestas pendientes de la línea en curso */
+
+static void prompt_redraw(void)
+{
+    out("\r\033[1;36msotsh\033[0m> ");
+    out_n(line, (uint32_t)llen);
+    out("\033[K");
+    for (int i = llen; i > lpos; i--) out("\b");
+}
+
+static void set_line(const char *s)
+{
+    llen = (int)strlen(s);
+    if (llen >= LINE_MAX) llen = LINE_MAX - 1;
+    memcpy(line, s, (size_t)llen);
+    lpos = llen;
+}
+
+/* ---------------------------------------------------------------- comandos */
+static int tokenize(char *s, char **argv, int max)
+{
+    int n = 0;
+    while (*s && n < max) {
+        while (*s == ' ') s++;
+        if (!*s) break;
+        argv[n++] = s;
+        while (*s && *s != ' ') s++;
+        if (*s) *s++ = 0;
+    }
+    return n;
+}
+
+static void need(const char *alias)
+{
+    out("sotsh: no tengo capacidad hacia '"); out(alias);
+    out("' (el SDF no da ese canal de control)\r\n");
+}
+
+static void ask(const char *alias, uint16_t op, uint32_t a0, uint32_t a1)
+{
+    orch_peer_t *p = orch_peer(alias);
+    if (!p) { need(alias); return; }
+    if (!orch_request(p, op, a0, a1)) { out("sotsh: anillo de control lleno hacia "); out(alias); out("\r\n"); return; }
+    waiting++;
+}
+
+static void cmd_help(void)
+{
+    out("Comandos (los que actuan sobre otro PD exigen un canal de control):\r\n"
+        "  caps                         capacidades de control de este shell\r\n"
+        "  pd                           PDs del sistema y cuales puedo observar\r\n"
+        "  mercury status               estado de la frontera\r\n"
+        "  mercury profile <hardening|deception>\r\n"
+        "  mercury attenuate <rw|ro|none>   atenuacion semantica del slot 0\r\n"
+        "  mercury log                  ultimos eventos de la frontera\r\n"
+        "  shadow status | shadow log   Shadow Twin\r\n"
+        "  slot <n> status|start|stop   ciclo de vida de un sotBox\r\n"
+        "  history | clear | help\r\n"
+        "Teclas del compositor: Super+Tab foco, Super+Space lanzador, Super+Esc operador.\r\n");
+}
+
+static void cmd_caps(void)
+{
+    out("\033[1mcanal  PD                verbos\033[0m\r\n");
+    for (int i = 0; sdf_chans[i].ch >= 0; i++) {
+        out("  "); out_u((uint64_t)sdf_chans[i].ch); out_pad("", sdf_chans[i].ch < 10 ? 4 : 3);
+        out_pad(sdf_chans[i].peer, 18);
+        const char *v = "bytes (terminal)";
+        for (int k = 0; k < orch_npeers(); k++)
+            if (!strcmp(orch_peer_at(k)->name, sdf_chans[i].peer)) v = orch_peer_at(k)->verbs;
+        if (!strcmp(sdf_chans[i].peer, "sot_launcher")) v = "recibe EXEC";
+        out(v); out("\r\n");
+    }
+    out("Nada mas: este shell no puede nombrar ningun otro objeto del sistema.\r\n");
+}
+
+static void cmd_pd(void)
+{
+    out("\033[1mPD                  prio  budget/period(us)  observable desde sotsh\033[0m\r\n");
+    for (int i = 0; i < SDF_NPDS; i++) {
+        const sdf_pd_t *p = &sdf_pds[i];
+        out(p->parent[0] ? " `" : "  ");
+        out_pad(p->name, p->parent[0] ? 18 : 18);
+        out_u((uint64_t)p->prio); out_pad("", p->prio >= 100 ? 3 : 4);
+        out_u((uint64_t)p->budget); out("/"); out_u((uint64_t)p->period);
+        out_pad("", 8);
+        bool reach = false;
+        for (int k = 0; k < orch_npeers(); k++) {
+            orch_peer_t *q = orch_peer_at(k);
+            if (q->present && !strcmp(q->name, p->name)) { reach = true; out("si, pidiendo estado..."); }
+        }
+        if (!strcmp(p->name, SDF_SELF)) out("(este PD)");
+        else if (!reach) out(p->vm ? "no (VM invitada)" : "no: sin canal de control");
+        out("\r\n");
+    }
+    for (int k = 0; k < orch_npeers(); k++) {
+        orch_peer_t *q = orch_peer_at(k);
+        if (q->present && orch_request(q, SOT_CTL_PING, 0, 0)) waiting++;
+    }
+}
+
+static void execute(char *s)
+{
+    char *av[6];
+    int ac = tokenize(s, av, 6);
+    if (ac == 0) return;
+    if (!strcmp(av[0], "help") || !strcmp(av[0], "?")) cmd_help();
+    else if (!strcmp(av[0], "caps")) cmd_caps();
+    else if (!strcmp(av[0], "pd")) cmd_pd();
+    else if (!strcmp(av[0], "clear")) out("\033[2J\033[H");
+    else if (!strcmp(av[0], "history")) out("usa las flechas arriba/abajo (32 entradas en RAM)\r\n");
+    else if (!strcmp(av[0], "mercury")) {
+        const char *sub = ac > 1 ? av[1] : "status";
+        if (!strcmp(sub, "status")) ask("mercury", SOT_CTL_STATUS, 0, 0);
+        else if (!strcmp(sub, "log")) ask("mercury", SOT_CTL_LOG, 0, 0);
+        else if (!strcmp(sub, "profile") && ac > 2 && !strcmp(av[2], "hardening")) ask("mercury", SOT_CTL_SET_PROFILE, SOT_PROFILE_HARDENING, 0);
+        else if (!strcmp(sub, "profile") && ac > 2 && !strcmp(av[2], "deception")) ask("mercury", SOT_CTL_SET_PROFILE, SOT_PROFILE_DECEPTION, 0);
+        else if (!strcmp(sub, "attenuate") && ac > 2 && !strcmp(av[2], "rw")) ask("mercury", SOT_CTL_ATTENUATE, 0, SOT_ATT_READ | SOT_ATT_WRITE);
+        else if (!strcmp(sub, "attenuate") && ac > 2 && !strcmp(av[2], "ro")) ask("mercury", SOT_CTL_ATTENUATE, 0, SOT_ATT_READ);
+        else if (!strcmp(sub, "attenuate") && ac > 2 && !strcmp(av[2], "none")) ask("mercury", SOT_CTL_ATTENUATE, 0, 0);
+        else out("uso: mercury status|log|profile <hardening|deception>|attenuate <rw|ro|none>\r\n");
+    } else if (!strcmp(av[0], "shadow")) {
+        const char *sub = ac > 1 ? av[1] : "status";
+        if (!strcmp(sub, "status")) ask("shadow", SOT_CTL_STATUS, 0, 0);
+        else if (!strcmp(sub, "log")) ask("shadow", SOT_CTL_LOG, 0, 0);
+        else out("uso: shadow status|log\r\n");
+    } else if (!strcmp(av[0], "slot")) {
+        if (ac < 3 || av[1][0] < '0' || av[1][0] > '9' || av[1][1]) { out("uso: slot <n> status|start|stop\r\n"); return; }
+        char alias[8] = "slot0";
+        alias[4] = av[1][0];
+        if (!strcmp(av[2], "status")) ask(alias, SOT_CTL_STATUS, 0, 0);
+        else if (!strcmp(av[2], "start")) ask(alias, SOT_CTL_SLOT_START, 0, 0);
+        else if (!strcmp(av[2], "stop")) ask(alias, SOT_CTL_SLOT_STOP, 0, 0);
+        else out("uso: slot <n> status|start|stop\r\n");
+    } else {
+        out("sotsh: comando desconocido: "); out(av[0]); out(" (proba 'help')\r\n");
+    }
+}
+
+static void run_line(void)
+{
+    out("\r\n");
+    line[llen] = 0;
+    history_add(line);
+    char copy[LINE_MAX];
+    memcpy(copy, line, (size_t)llen + 1);
+    llen = lpos = 0;
+    execute(copy);
+    if (!waiting) prompt_redraw();
+}
+
+static void on_byte(unsigned char c)
+{
+    if (esc_state == 1) { esc_state = (c == '[') ? 2 : 0; return; }
+    if (esc_state == 2) {
+        esc_state = 0;
+        char tmp[LINE_MAX];
+        if (c == 'A') { if (history_prev(tmp, sizeof tmp) >= 0) set_line(tmp); }
+        else if (c == 'B') { history_next(tmp, sizeof tmp); set_line(tmp); }
+        else if (c == 'C') { if (lpos < llen) lpos++; }
+        else if (c == 'D') { if (lpos > 0) lpos--; }
+        else if (c == 'H') lpos = 0;
+        else if (c == 'F') lpos = llen;
+        else if (c == '3' || c == '5' || c == '6') { esc_state = 3; return; }
+        prompt_redraw();
+        return;
+    }
+    if (esc_state == 3) { esc_state = 0; return; }    /* la '~' final */
+    if (c == 3) {                                     /* Ctrl-C: abandona la espera y la línea */
+        waiting = 0; llen = lpos = 0;
+        out("^C\r\n"); prompt_redraw();
+        return;
+    }
+    if (waiting) return;                              /* hay un comando en curso */
+    if (c == 27) { esc_state = 1; return; }
+    if (c == '\r' || c == '\n') { run_line(); return; }
+    if (c == 12) { out("\033[2J\033[H"); prompt_redraw(); return; }
+    if (c == 21) { llen = lpos = 0; prompt_redraw(); return; }
+    if (c == 127 || c == 8) {
+        if (lpos > 0) { memmove(line + lpos - 1, line + lpos, (size_t)(llen - lpos)); lpos--; llen--; }
+        history_reset(); prompt_redraw(); return;
+    }
+    if (c >= 32 && c < 127 && llen < LINE_MAX - 1) {
+        memmove(line + lpos + 1, line + lpos, (size_t)(llen - lpos));
+        line[lpos++] = (char)c; llen++;
+        history_reset(); prompt_redraw();
+    }
+}
+
+static void on_response(orch_peer_t *p)
+{
+    static sot_ctl_resp_t r;
+    while (orch_poll(p, &r)) {
+        if (r.op == SOT_CTL_EVENT) {
+            out("\r\033[K");
+        }
+        out("\033[33m["); out(p->alias); out("]\033[0m ");
+        if (r.status != SOT_CTL_OK) { out("\033[31mrechazado ("); out_u(r.status); out(")\033[0m "); }
+        out_untrusted(r.text, r.len);
+        if (r.len == 0 || r.text[r.len - 1] != '\n') out("\r\n");
+        bool unsolicited = r.op == SOT_CTL_EVENT || waiting == 0;   /* aviso, o respuesta tras Ctrl-C */
+        if (!unsolicited) {
+            waiting--;
+        }
+        if (waiting == 0) {
+            prompt_redraw();
+        }
+    }
+}
+
+static void on_launcher(void)
+{
+    static char rec[sizeof(sot_ctl_req_t) + LINE_MAX];
+    int n;
+    while ((n = sot_ring_get_rec(&launcher.rx, rec, sizeof rec - 1)) > (int)sizeof(sot_ctl_req_t)) {
+        sot_ctl_req_t *q = (sot_ctl_req_t *)rec;
+        if (q->op != SOT_CTL_EXEC) continue;
+        char *cmd = rec + sizeof(sot_ctl_req_t);
+        int len = n - (int)sizeof(sot_ctl_req_t);
+        cmd[len] = 0;
+        for (int i = 0; i < len; i++) if (cmd[i] < 32 || cmd[i] >= 127) cmd[i] = ' ';
+        out("\r\033[K\033[35m[sot-launcher]\033[0m "); out(cmd); out("\r\n");
+        execute(cmd);
+        if (!waiting) prompt_redraw();
+    }
+}
+
+void init(void)
+{
+    sot_duplex_open(&pty, (void *)pty_vaddr, PTY_SIZE, 0);
+    for (int i = 0; sdf_chans[i].ch >= 0; i++) {
+        if (!strcmp(sdf_chans[i].peer, "sotos_term")) term_ch = sdf_chans[i].ch;
+        if (!strcmp(sdf_chans[i].peer, "sot_launcher")) launcher_ch = sdf_chans[i].ch;
+    }
+    if (ctl_launcher_vaddr && launcher_ch >= 0) { sot_duplex_open(&launcher, (void *)ctl_launcher_vaddr, 0x4000, 1); have_launcher = true; }
+    orch_init();
+    out("\033[1msotOs 1.0 \"Clementina\"\033[0m  seL4 + Microkit, sin modificar\r\n"
+        "Consola de operador. 'help' lista los comandos, 'caps' tu autoridad.\r\n");
+    prompt_redraw();
+    flush();
+}
+
+void notified(microkit_channel ch)
+{
+    if ((int)ch == term_ch) {
+        unsigned char b[64];
+        uint32_t n;
+        while ((n = sot_ring_read(&pty.rx, b, sizeof b)) > 0)
+            for (uint32_t i = 0; i < n; i++) on_byte(b[i]);
+    } else if (have_launcher && (int)ch == launcher_ch) {
+        on_launcher();
+    } else {
+        orch_peer_t *p = orch_peer_by_ch((int)ch);
+        if (p) on_response(p);
+    }
+    flush();
+}

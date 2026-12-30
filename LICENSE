@@ -1,3 +1,47 @@
+sotOs 1.0 "Clementina" · licencias
+
+Este repositorio contiene código propio y, en tiempo de build, usa código de
+terceros que NO está en el repositorio: se obtiene con third_party/fetch.sh a
+partir de third_party/pins.lock y no se modifica.
+
+1. CÓDIGO PROPIO (todo salvo lo indicado en 2): licencia MIT,
+   Copyright (c) 2026 BASE4 Security. Texto abajo.
+
+2. CÓDIGO HEREDADO, dentro de este árbol
+
+   mercury/langsec/
+   execution/lucas/guest/include/, execution/lucas/guest/libmodbus-3.1.10.sha256
+       De MercuriOS v0.5, que no traía archivo de licencia. Su titular los
+       publica acá bajo MIT, Copyright (c) 2026 BASE4 Security (decisión del
+       2026-12-30). Los archivos se conservan sin cambios, así que no llevan
+       identificador SPDX propio: los cubre este archivo.
+   userland/sotsh/history.c, history.h
+       De sotOs. MIT, Copyright (c) 2026 BASE4 Security.
+   userland/libsotui/font8x8.h
+       Dominio público (Daniel Hepper, sobre fuentes de Marcel Sondaar / IBM).
+   drivers/virtio_input/virtio_input.c
+       BSD-2-Clause (pensado para proponerse a sDDF).
+   execution/sothyper/guest/overlay.dts
+       De libvmm. BSD-2-Clause, Copyright 2024 UNSW.
+
+3. TERCEROS, fuera de este árbol (cada uno bajo su licencia)
+
+   seL4 (kernel)                 GPL-2.0-only      binario dentro del SDK de Microkit, sin modificar
+   seL4 Microkit, libsel4        BSD-2-Clause
+   sDDF, libvmm                  BSD-2-Clause
+   lwIP (vendorizado por sDDF)   BSD-3-Clause
+   libmodbus 3.1.10              LGPL-2.1-or-later se enlaza estáticamente en el programa
+                                                   invitado de la demo (build/guest/modbus_server.elf)
+   Linux e initrd de referencia  GPL-2.0 y otras   invitado de sotHyper, de Trustworthy Systems
+   dtc                           GPL-2.0-or-later  herramienta de host
+   Arm GNU Toolchain, Rust       varias            herramientas de host
+
+   Una imagen de sistema (build/loader.img) combina el kernel seL4 (GPL-2.0-only)
+   con programas de espacio de usuario separados. La imagen de la demo incluye
+   además un ejecutable enlazado con libmodbus (LGPL). Quien distribuya imágenes
+   tiene que cumplir esas licencias; este repositorio no distribuye ninguna.
+
+------------------------------------------------------------------------------
 MIT License
 
 Copyright (c) 2026 BASE4 Security

@@ -1,0 +1,258 @@
+# Reporte de migración · sotOs 1.0 "Clementina"
+
+Qué se leyó, qué se migró, qué se descartó y qué falta. Las cifras de líneas son
+`wc -l` crudo sobre los árboles de origen, tomadas el 2026-12-30.
+
+Orígenes:
+
+| Origen | Dónde está hoy | Estado al leerlo |
+|---|---|---|
+| sotOs anterior | tag `archive/pre-clementina` de este repositorio (commit `4e238e17`) | árbol completo: sotKernel, orch, LucAs x86_64, daVE, sotFS, `formal/` |
+| MercuriOS v0.5 | **fuera de este repositorio.** Proyecto aparte, sin repositorio público al 2026-12-30 | sin git; su README dice v0.5, corrida sobre `3cd64f8` |
+
+**Cómo leer las rutas de este documento.** Toda ruta que aparece como "origen" en
+sotOs (`src/orch`, `sotkernel/…`, `docs/hardening.md`…) es una ruta dentro del
+tag `archive/pre-clementina`, no del árbol actual. Para verla:
+
+```sh
+git show archive/pre-clementina:docs/hardening.md
+git ls-tree archive/pre-clementina src/lucas/
+```
+
+Las rutas de MercuriOS (`kernel/user/…`, `comic-rs/…`) son de ese proyecto
+externo y se dan como referencia histórica: lo que se trajo de él está en
+`mercury/langsec/` y `execution/lucas/guest/include/`, y la sección 4.1 dice
+exactamente qué.
+
+La misión nombraba una carpeta `MercuriOs`; la copia de trabajo se llamaba
+`mercurios-v0.5`.
+
+## 1. Hallazgos del relevamiento que condicionan el diseño
+
+1. **LucAs nunca corrió sobre seL4 sin modificar.** tag `archive/pre-clementina`: `docs/hardening.md:80-100`
+   lista 8 parches locales al kernel. El 0002 (`seL4_TCBFlag_linuxABI`) convertía
+   toda syscall de un hilo invitado en una falta. Sin ese parche, una syscall
+   Linux cuyo registro coincide con un número de syscall de seL4 se ejecuta como
+   llamada al kernel. En Clementina el kernel no se parchea, así que el trap de
+   LucAs es diseño nuevo (ver `execution/lucas/README.md` y OPEN_PROBLEMS P-01).
+2. **orch era un monolito.** `src/orch/CMakeLists.txt` enlaza LucAs, daVE, sotFS,
+   sotNet, sotguard, sottrace, persona y lwIP en un solo ELF. Los nombres de
+   componente no eran procesos aislados. En Clementina cada uno es un PD o no existe.
+3. **El ADR 0002 de sotOs rechazaba Microkit** ("genera código, abstrae el modelo
+   de caps"). Clementina lo reemplaza; no hay ADR que registre el paso de seL4 a
+   sotKernel.
+4. **El compositor Wayland de sotOs era de una sola ventana**, sin foco,
+   apilado, decoraciones ni teclado, y confiaba en palabras controladas por el
+   invitado en `create_pool`/`resize` (`main.c:594-605`, `:686-700`). Se reescribe.
+5. **Todo el virtio de sotOs era PCI moderno con polling, sin IRQ.** No había
+   transporte MMIO. Los drivers pasan a sDDF.
+6. **"Capability-first" no existía como concepto en sotshell.** La autoridad era
+   "tener el endpoint de orch". En Clementina se le da contenido concreto
+   (ver `userland/sotsh/README.md`).
+7. **`sotfs/op_log.c` no es un log de operaciones** (colapsa líneas repetidas de
+   consola). La trazabilidad real es el WAL.
+8. **"Tier 3" tenía dos significados** (REVOKED en procd, egress autorizado en
+   LucAs). No se migra la numeración de tiers; los perfiles de Clementina son
+   `hardening` y `deception`.
+9. **MercuriOS no tenía LICENSE.** Resuelto al publicar: ver sección 6.
+
+## 2. Inventario de sotOs
+
+| Componente | Ruta de origen | Líneas | Acoplamiento a sotKernel | x86_64 | Destino en Clementina |
+|---|---|---|---|---|---|
+| Kernel, libsot, rt, spec | `sotkernel/{core,include,rt,libsot,spec}` | ~18.000 | es el kernel | sí | **Descartado.** Sustituido por seL4 upstream |
+| Módulo VM ring 0 (VMX/SVM) | `sotkernel/core/arch/x86_64/{vm,vmx,svm}*` | 3.010 | es el kernel | sí | **Descartado.** seL4 trae su propio soporte de vCPU |
+| VMM y modelo de dispositivos PC | `sotkernel/root/vmm*` | 7.288 | duro | sí | **Descartado.** `execution/sothyper/` se escribe sobre libvmm |
+| root (arranque, delegación) | `src/root` | 2.800 | duro | parcial | **Descartado.** Lo hace el SDF de Microkit |
+| orch (cajas, faltas, drivers) | `src/orch` | 31.344 | duro | parcial | **Reescrito** como `core/orch/` (PD `sotsh_orch`) |
+| LucAs: traps, memoria, procesos | `src/lucas` (núcleo) | ~15.000 | duro | sí | **Reescrito**, subconjunto mínimo aarch64 en `execution/lucas/` |
+| LucAs: VFS y handlers de red | `src/lucas/handlers_*`, `backends_*` | ~27.000 | blando | parcial | **Diferido** |
+| LucAs: lógica pura | `path_matcher`, `vma_table`, tablas | ~3.000 | ninguno | casi no | **Diferido** (extraíble limpio) |
+| daVE (ABI NT) | `dave/`, `src/orch/dave_*` | ~94.700 | blando | sí | **Diferido.** PE x64 no corre nativo en aarch64 |
+| sotFS núcleo (grafo, WAL) | `src/sotfs/{graph,rewrite,io,wal,blkdev,crc64}` | ~3.500 | ninguno | no | ver sección 4 |
+| sotFS drivers virtio PCI | `src/sotfs/storage_virtio_*`, `virtio_pci_modern.c` | 1.684 | duro | sí | **Descartado.** sDDF |
+| sotnet | `src/sotnet` | 4.797 | blando | poco | **Descartado para TCP** (lwIP vía sDDF); señuelos DNS diferidos |
+| net-synth | `src/net-synth` | 7.780 | blando | RNG/reloj | **Diferido** (perfil deception completo) |
+| sotguard, sottrace, anomaly | `src/{sotguard,sottrace,anomaly}` | ~2.400 | ninguno/blando | reloj | **Diferido**; su rol lo cubre el log de eventos de Mercury |
+| procd, sto, mgmtd, sotinit, sotcron | `src/...` | ~6.800 | blando | parcial | **Diferido** |
+| sotshell | `src/sotshell` | 9.258 | blando | no | ver sección 4 |
+| Compositor y canary Wayland | `src/wayland-*` | 1.193 | duro | no | **Reescrito** en `userland/compositor/` |
+| Consola ANSI y fuente | `src/orch/console_fb.c`, `console_font8x8.h` | 431 | ninguno | no | ver sección 4 |
+| persona | `persona/` | 739 | ninguno | contenido | **Diferido** |
+| host (sothostd, SIEM) | `host/` | ~13.000 | ninguno | QEMU/COM | **Diferido** |
+| formal (TLA+, Isabelle) | `formal/` | ~1.900 | ninguno | no | **No migrado.** Modelan STO y el CSpace de sotKernel |
+
+Sobre `formal/`: según su propio README los resultados son reducidos (dos
+teoremas de STO sin `sorry`, un `sorry` en `sotFS_delta`, sesión Isabelle sin
+reconstruir). No son pruebas del C y no se citan como verificación de Clementina.
+
+## 3. Inventario de MercuriOS v0.5
+
+| Pieza | Ruta de origen | Líneas | Destino en Clementina |
+|---|---|---|---|
+| comic-rs (compilador de contratos, Rust std) | `comic-rs/src` | ~2.770 | ver sección 4 |
+| comic.py (segundo front-end, oráculo dual) | `comic/` | 1.842 | ver sección 4 |
+| Gramáticas | `grammars/*.comic` | 282 | ver sección 4 |
+| comic-vm (`verify`, intérprete, SHA-256; no_std) | `cvm/` | ~1.070 | ver sección 4 |
+| Especificación | `spec/COMIC-v0.md` | 574 | ver sección 4 |
+| Microkernel rv64gc (S-Mode) | `kernel/src` | ~1.850 | **Descartado.** Su rol lo cumple seL4; ver sección 5 |
+| Tareas de U-Mode (emisor, receptor, oráculo, sandbox) | `kernel/user` | ~1.400 | ver sección 4 |
+| shadow.py (oráculo fuera de línea) | `shadow/` | 191 | ver sección 4 |
+| monitor/ (cruce con Suricata) | `monitor/` | — | **No migrado** (arnés de host, depende de Suricata) |
+| tests/ (dual, diferencial, mutantes, CBMC) | `tests/` | — | ver sección 4 |
+| resultados/ | `resultados/` | — | **No migrado.** Son evidencia de MercuriOS v0.5 en rv64/QEMU 8.2, no de Clementina |
+
+## 4. Qué se migró
+
+Tres categorías, para que no se confundan: **copiado** (el archivo es el de
+origen), **rediseñado** (misma idea, código nuevo) y **nuevo**.
+
+### 4.1 Copiado
+
+| Destino | Origen | Cambios |
+|---|---|---|
+| `mercury/langsec/comic-rs/`, `comic/`, `cvm/`, `spec/`, `tests/` | MercuriOS, mismos nombres | ninguno (`comic/` conserva el nombre para que las pruebas corran sin tocarlas) |
+| `mercury/langsec/grammars/*.comic` | MercuriOS `grammars/` | ninguno; se agregó `modbus_tcp_response.comic`, que es nuevo |
+| `mercury/langsec/build.sh` | MercuriOS `build.sh` | clang y sanitizadores opcionales con aviso; sin `legacy/` |
+| `execution/lucas/guest/include/` | MercuriOS `kernel/user/c/include/` | ninguno |
+| `execution/lucas/guest/libmodbus-3.1.10.sha256` | MercuriOS `kernel/user/c/` | ninguno; los 9 hashes coinciden con el tarball pinneado |
+| `userland/sotsh/history.[ch]` | sotOs `src/sotshell/` | una línea de procedencia |
+| `userland/libsotui/font8x8.h` | sotOs `src/orch/console_font8x8.h` | `static const` |
+
+Las pruebas heredadas de comic pasan con el toolchain pinneado
+(`tests/langsec.sh`, fail=0), y `grammar_hash` del contrato Modbus es el mismo
+que en MercuriOS (`f76b0bae…`). No se corrieron: CBMC, los mutantes, el cruce
+con Suricata ni las pruebas del microkernel de MercuriOS. En esta máquina
+faltan clang y libasan, así que tampoco corrieron el segundo compilador de C ni
+los sanitizadores.
+
+### 4.2 Rediseñado
+
+| En Clementina | Idea que viene de | Qué se conserva y qué no |
+|---|---|---|
+| `mercury/gate/gate.c` | el camino de IPC validado del kernel de MercuriOS | el punto de validación y el tap PRE_GUARD; ahora es un PD y usa el backend C |
+| `mercury/shadow_twin/shadow.c` | `kernel/user/oracle05.rs`, `sandbox05.c` | la clasificación Tipo I-IV y el dominio desechable; sin minimización ni `.mrepro` |
+| `mercury/capsules/` | la gramática MCP1 | el formato; el autenticador es un HMAC provisional |
+| `execution/lucas/` | LucAs de sotOs | la idea de atender faltas de syscall en espacio de usuario; 17 llamadas contra ~250, y aarch64 |
+| `execution/lucas/guest/linux_libc.c` | `kernel/user/c/libc.c` de MercuriOS | la interfaz que espera libmodbus; ahora hace syscalls de Linux reales |
+| `execution/sothyper/vmm.c` | sotHyper de sotOs | el rol; todo el código es otro (libvmm) |
+| `userland/compositor/` | `src/wayland-compositor/` | el formato de cable; el resto es nuevo |
+| `userland/libsotui/vt.[ch]` | `src/orch/console_fb.c` | el diseño (grilla, salto diferido, pantalla alternativa); con estado en una estructura |
+| `userland/sotsh/main.c`, `core/orch/` | sotshell y orch | el rol de consola de operador; comandos y transporte nuevos |
+
+### 4.3 Nuevo
+
+`core/ipc_contracts/`, `drivers/virtio_input/`, `drivers/net_stack/`,
+`userland/sotos-term/`, `userland/sot-launcher/`, `userland/mercury-ui/`,
+`userland/libsotui/wlc.[ch]`, `mercury/langsec/grammars/modbus_tcp_response.comic`,
+`tools/`, `tests/` (salvo lo heredado en `mercury/langsec/tests/`), `system/`.
+
+### 4.4 Desvíos respecto del SDF de referencia de la misión
+
+`system/clementina.system` parte de la topología que traía la misión. Para que
+arrancara hubo que cambiar esto:
+
+| Referencia | Clementina | Por qué |
+|---|---|---|
+| `mercury_gate` comparte anillos con `virtio_net_drv` | cinco PDs en el medio: virtualizadores y copiador de sDDF, y `net_stack` (lwIP) | el driver de sDDF habla con sus virtualizadores, y alguien tiene que terminar TCP; se lo dejó del lado no confiable |
+| GPU en `0x0a002000`, IRQ 64 | `0x0a003000` (bus.31), IRQ 79 | el driver de sDDF fija el offset `0xe00` dentro de su página |
+| `virtio_gpu_drv` mapea el scanout `r` | no lo mapea: solo recibe su dirección física | no necesita leerlo |
+| sin regiones DMA para GPU e input | agregadas | las virtqueues necesitan memoria con dirección física conocida |
+| un slot nanoVM (`sothyper_vmm_0`) | un slot LucAs en el escritorio; la nanoVM en un perfil aparte | la misión lo permitía para v0.1 |
+| sin PDs para lanzador ni monitor | `sot_launcher`, `mercury_ui` | pedidos en el anexo del escritorio |
+| `mercury_shadow` solo con el tap | más un gemelo (`twin_slot_0` + `twinbox_0`) | el dominio desechable de Shadow Twin |
+| drivers "sin techo" | `budget`/`period` en los de red | por omisión Microkit da 1000/1000 µs, que es presupuesto completo |
+| regiones con `phys_addr` en RAM | DMA en `0x5000_0000..` | el kernel del SDK solo administra desde `0x6000_0000`; esas direcciones existen en QEMU y quedan como memoria de dispositivo |
+
+Las cuatro propiedades que la misión le atribuía a ese grafo se mantienen, con
+un matiz en la tercera: los presupuestos MCS acotan la CPU del sotBox, pero no
+se midió latencia.
+
+## 5. Qué se descartó y por qué
+
+- **Todo `sotkernel/`**, incluido su módulo VMX/SVM de ring 0 y su VMM. Invariante 1
+  y 2 de la misión. No se copió ningún archivo de ese directorio.
+- **El microkernel rv64gc de MercuriOS** (`kernel/src`). Validar cada mensaje en
+  el camino de IPC del kernel exigiría modificar seL4. En Clementina la validación
+  ocurre en un PD de frontera (`mercury_gate`) por el que el grafo de capacidades
+  obliga a pasar.
+- **Los parches a seL4 de la etapa previa de sotOs** (borrados en `d9246ece`).
+- **`shm_pool.c` y `wl_ctl.h`** (transferencia de capacidades de frame por
+  página): en Microkit las regiones son estáticas.
+
+## 6. Licencias
+
+- sotOs: MIT, "Copyright (c) 2026 BASE4 Security". Casi ningún archivo trae SPDX.
+- `console_font8x8.h`: dominio público (Daniel Hepper, sobre fuentes VGA de IBM).
+- MercuriOS: no traía archivo de licencia. Su titular lo publica en este
+  repositorio bajo MIT, Copyright (c) 2026 BASE4 Security (decidido el 2026-12-30).
+- seL4 (GPL-2.0-only el kernel), Microkit, sDDF y libvmm (BSD-2-Clause) y lwIP
+  (BSD-3-Clause) no se copian: se obtienen con `third_party/fetch.sh`.
+
+## 7. Qué falta
+
+### 7.1 No migrado, con directorio pero sin código
+
+| Pieza | Dónde se explica |
+|---|---|
+| daVE | `execution/dave/README.md` |
+| sotFS | `core/sotfs/README.md` |
+| `wayland_bridge` | `userland/wayland_bridge/README.md` (contrato) |
+
+### 7.2 Incompleto
+
+| Pieza | Qué falta |
+|---|---|
+| sotHyper | red a través de Mercury, consola propia, pantalla, control desde `sotsh`, introspección. Hoy solo arranca un Linux por el UART de depuración, en un perfil aparte |
+| LucAs | todo salvo 17 llamadas de un proceso de un hilo; el problema de x7 (P-01) no está resuelto |
+| Shadow Twin | timeout del gemelo, minimización, `.mrepro`, comparar respuestas, proyección de la dirección en lecturas |
+| Cápsulas | firma y aprovisionamiento de claves; hoy la clave es pública |
+| Compositor | puntero, popups, más de una ventana por cliente, mover y redimensionar |
+| Anillos | índices de un solo escritor (hoy `rw` en ambos extremos) |
+| Teclado | solo distribución US, sin Caps Lock |
+| Perfil deception | solo el señuelo de excepción Modbus; nada de personas, red sintética ni señuelos de sotOs |
+| Almacenamiento | no hay: las bitácoras viven en RAM |
+| Portabilidad | solo `qemu_virt_aarch64`; rv64gc es diseño, no build |
+| CI | `.github/workflows/ci.yml` está escrito y nunca corrió en GitHub |
+| Estilo | `docs/CODE_STYLE.md` se adoptó a mitad del trabajo. Lo cumplen `mercury/gate/`, `mercury/shadow_twin/`, `execution/lucas/`, `userland/mercury-ui/`, `userland/sot-launcher/` y `tests/`. Todavía tienen líneas con varias sentencias y funciones largas: `userland/compositor/main.c` (el despacho ya está partido por interfaz; quedan líneas densas en el dibujo y la entrada), `userland/libsotui/vt.c` y `wlc.c`, `userland/sotsh/main.c`, `core/ipc_contracts/include/sot/*.h` |
+
+### 7.3 Marcas `TODO(clementina)` en el árbol
+
+- `core/ipc_contracts/include/sot/ring.h:15`
+- `core/orch/README.md:17`
+- `core/sotfs/README.md:21`
+- `execution/dave/README.md:24`
+- `execution/lucas/guest_image.S:2`
+- `execution/lucas/guest_loader.c:56`
+- `execution/lucas/guest_loader.h:12`
+- `execution/lucas/lucas.c:27`
+- `execution/lucas/lucas.c:367`
+- `execution/lucas/lucas.c:626`
+- `execution/sothyper/README.md:37`
+- `execution/sothyper/vmm.c:23`
+- `.github/workflows/ci.yml:3`
+- `mercury/capsules/capsule.h:19`
+- `mercury/shadow_twin/shadow.c:35`
+- `mercury/shadow_twin/shadow.c:37`
+- `userland/compositor/main.c:487`
+- `userland/libsotui/keymap.h:4`
+
+### 7.4 Cosas que conviene saber antes de confiar en esto
+
+- **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
+  2026-12-30. No hay hardware real ni otra versión de QEMU.
+- **Nada tiene verificación formal** y la configuración del kernel no hereda la
+  de seL4 (`ARCHITECTURE.md`, sección 6).
+- **Titular y licencia**: BASE4 Security, MIT, para el código nuevo y para lo
+  heredado de sotOs y MercuriOS. Confirmado por el propietario el 2026-12-30.
+- **Historia de git**: la rama `clementina-v0.1` parte del último commit del
+  sotOs anterior y reemplaza su árbol entero. Ese commit lleva el tag anotado
+  `archive/pre-clementina`; ahí siguen sotKernel, daVE, el orch anterior y `formal/`.
+- **El invitado de sotHyper** (kernel e initrd) es un binario de terceros
+  bajado de trustworthy.systems; se fijó el hash con el que llegó.
+- **Dos hallazgos en sDDF**, presentes en 0.7.0 y en `main` al 2026-12-09: el
+  driver virtio-gpu no compila (cabecera borrada) y el driver virtio-net escribe
+  números de bit como si fueran máscaras al negociar features. Los borradores de
+  los reportes están en `docs/upstream/`. **No se enviaron.**
+- **`clang-format` no se corrió**: no está instalado en la máquina donde se hizo
+  la migración. `.clang-format` está escrito pero sin probar contra el árbol.

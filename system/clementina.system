@@ -1,0 +1,391 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  sotOs 1.0 "Clementina" · descripción del sistema (seL4 Microkit, MCS)
+  Target: qemu_virt_aarch64, seL4 sin modificar en EL2.
+
+  ESTE ARCHIVO ES LA POLÍTICA DE SEGURIDAD. Microkit lo traduce a capacidades de
+  seL4: dos PDs solo pueden interactuar si acá comparten una región o un canal.
+  tests/check_sdf.py comprueba sobre este archivo las propiedades que el resto
+  del sistema da por ciertas (docs/ARCHITECTURE.md, secciones 2 y 5).
+
+  Cómo leerlo
+    memory_region   memoria que se puede compartir. `phys_addr` solo en MMIO y DMA.
+    map             quién ve una región, dónde y con qué permisos.
+    channel         notificación entre dos PDs. El `id` es local a cada extremo.
+    budget/period   microsegundos de CPU por período (MCS).
+
+  Convenciones
+    mmio_*          registros de un dispositivo; un dispositivo por página de 4 KiB
+    mr_netq_*       colas de sDDF entre los PDs de red
+    mr_stream_*     flujos por conexión (sot/stream.h)
+    mr_ctl_*        plano de control (sot/ctl.h); sotsh_orch es siempre un extremo
+    mr_wl_*_ctrl    mensajes Wayland (sot/wl.h)
+    mr_wl_*_shm     píxeles de un cliente; el compositor los mapea SOLO LECTURA
+    Canales del compositor: 10..19 clientes de operador, 20..29 sotBoxes.
+
+  Las direcciones y tamaños que también usa el código C están en
+  include/layout.h; check_sdf.py falla si divergen.
+
+  Plano virtio-mmio de QEMU (ver el Makefile para las opciones -device):
+    bus.0   0x0a000000  IRQ 48  virtio-keyboard
+    bus.8   0x0a001000  IRQ 56  virtio-net
+    bus.31  0x0a003e00  IRQ 79  virtio-gpu
+-->
+<system>
+  <!-- ==================== REGIONES ==================== -->
+  <memory_region name="mmio_virtio_input" size="0x1000" phys_addr="0x0a000000" />
+  <memory_region name="mmio_virtio_gpu"   size="0x1000" phys_addr="0x0a003000" />
+
+  <memory_region name="mr_input_dma"     size="0x1000" phys_addr="0x50000000" />
+  <memory_region name="mr_input_ev_ring" size="0x2000" />
+
+  <memory_region name="mr_gpu_virtio_meta" size="0x200000" page_size="0x200000" />
+  <memory_region name="mr_gpu_virtio_data" size="0x200000" page_size="0x200000" />
+  <memory_region name="mr_gpu_events"      size="0x1000" />
+  <memory_region name="mr_gpu_req"         size="0x2000" />
+  <memory_region name="mr_gpu_resp"        size="0x2000" />
+  <memory_region name="mr_gpu_drv_data"    size="0x1000" />
+  <memory_region name="mr_fb_scanout"      size="0x800000" page_size="0x200000" />
+
+  <memory_region name="mmio_virtio_net"    size="0x1000" phys_addr="0x0a001000" />
+  <memory_region name="mr_net_hw_ring"     size="0x10000" phys_addr="0x50010000" />
+  <memory_region name="mr_net_rx_dma"      size="0x200000" page_size="0x200000" phys_addr="0x50200000" />
+  <memory_region name="mr_net_tx_dma"      size="0x200000" page_size="0x200000" phys_addr="0x50400000" />
+  <memory_region name="mr_net_rx_refs"     size="0x1000" />
+  <memory_region name="mr_netq_rx_free_drv"   size="0x4000" />
+  <memory_region name="mr_netq_rx_active_drv" size="0x4000" />
+  <memory_region name="mr_netq_tx_free_drv"   size="0x4000" />
+  <memory_region name="mr_netq_tx_active_drv" size="0x4000" />
+  <memory_region name="mr_netq_rxc_free"      size="0x4000" />
+  <memory_region name="mr_netq_rxc_active"    size="0x4000" />
+  <memory_region name="mr_netq_cli_rx_free"   size="0x4000" />
+  <memory_region name="mr_netq_cli_rx_active" size="0x4000" />
+  <memory_region name="mr_netq_cli_tx_free"   size="0x4000" />
+  <memory_region name="mr_netq_cli_tx_active" size="0x4000" />
+  <memory_region name="mr_net_cli_rx_data"    size="0x200000" page_size="0x200000" />
+  <memory_region name="mr_net_pbuf_pool"      size="0x40000" />
+  <memory_region name="mr_stream_net_gate"    size="0x10000" />
+
+  <memory_region name="mr_stream_gate_slot0" size="0x10000" />
+  <memory_region name="mr_shadow_tap"        size="0x10000" />
+  <memory_region name="mr_ctl_shell_merc"    size="0x4000" />
+  <memory_region name="mr_merc_status"       size="0x1000" />
+  <memory_region name="mr_merc_events"       size="0x8000" />
+
+  <memory_region name="mr_slot0_guest"     size="0x2000000" page_size="0x200000" />
+  <memory_region name="mr_wl_slot0_ctrl"   size="0x4000" />
+  <memory_region name="mr_wl_slot0_shm"    size="0x400000" page_size="0x200000" />
+  <memory_region name="mr_ctl_shell_slot0" size="0x4000" />
+
+  <memory_region name="mr_shadow_events"     size="0x8000" />
+  <memory_region name="mr_ctl_shell_shadow"  size="0x4000" />
+  <memory_region name="mr_twin0_guest"       size="0x400000" page_size="0x200000" />
+  <memory_region name="mr_stream_shadow_twin0" size="0x10000" />
+  <memory_region name="mr_ctl_shadow_twin0"  size="0x4000" />
+
+  <memory_region name="mr_wl_launcher_ctrl" size="0x4000" />
+  <memory_region name="mr_wl_launcher_shm"  size="0x400000" page_size="0x200000" />
+  <memory_region name="mr_wl_mercui_ctrl"   size="0x4000" />
+  <memory_region name="mr_wl_mercui_shm"    size="0x400000" page_size="0x200000" />
+  <memory_region name="mr_ctl_launcher_orch" size="0x4000" />
+
+  <memory_region name="mr_wl_term_ctrl" size="0x4000" />
+  <memory_region name="mr_wl_term_shm"  size="0x400000" page_size="0x200000" />
+  <memory_region name="mr_pty_term_shell" size="0x4000" />
+
+  <!-- Teclado. Sus eventos van al compositor y a nadie más. -->
+  <protection_domain name="virtio_input_drv" priority="250">
+    <program_image path="virtio_input_drv.elf" />
+    <irq irq="48" id="0" trigger="edge" />
+    <map mr="mmio_virtio_input" vaddr="0x20000000" perms="rw" cached="false" />
+    <map mr="mr_input_dma"      vaddr="0x20200000" perms="rw" cached="false" />
+    <map mr="mr_input_ev_ring"  vaddr="0x40000000" perms="rw" setvar_vaddr="input_ring_vaddr" />
+  </protection_domain>
+
+  <!-- Reloj (sDDF, sin modificar). Solo lo usa net_stack, para los temporizadores de lwIP. -->
+  <protection_domain name="timer_driver" priority="254" passive="true">
+    <program_image path="timer_driver.elf" />
+    <irq irq="30" id="0" />
+  </protection_domain>
+
+  <!-- RED, LADO NO CONFIABLE. Driver, virtualizadores y copiador son de sDDF sin modificar.
+       Ninguno de estos PDs comparte nada con un slot. -->
+  <protection_domain name="virtio_net_drv" priority="245" budget="2000" period="10000">
+    <program_image path="virtio_net_drv.elf" />
+    <irq irq="56" id="0" trigger="edge" />
+    <map mr="mmio_virtio_net"       vaddr="0x20000000" perms="rw" cached="false" />
+    <map mr="mr_net_hw_ring"        vaddr="0x20200000" perms="rw" cached="false" />
+    <map mr="mr_netq_rx_free_drv"   vaddr="0x40000000" perms="rw" />
+    <map mr="mr_netq_rx_active_drv" vaddr="0x40004000" perms="rw" />
+    <map mr="mr_netq_tx_free_drv"   vaddr="0x40008000" perms="rw" />
+    <map mr="mr_netq_tx_active_drv" vaddr="0x4000c000" perms="rw" />
+  </protection_domain>
+
+  <protection_domain name="net_virt_rx" priority="244" budget="2000" period="10000">
+    <program_image path="net_virt_rx.elf" />
+    <map mr="mr_netq_rx_free_drv"   vaddr="0x40000000" perms="rw" />
+    <map mr="mr_netq_rx_active_drv" vaddr="0x40004000" perms="rw" />
+    <map mr="mr_netq_rxc_free"      vaddr="0x40008000" perms="rw" />
+    <map mr="mr_netq_rxc_active"    vaddr="0x4000c000" perms="rw" />
+    <map mr="mr_net_rx_dma"         vaddr="0x41000000" perms="rw" />
+    <map mr="mr_net_rx_refs"        vaddr="0x41200000" perms="rw" />
+  </protection_domain>
+
+  <protection_domain name="net_virt_tx" priority="243" budget="2000" period="10000">
+    <program_image path="net_virt_tx.elf" />
+    <map mr="mr_netq_tx_free_drv"   vaddr="0x40000000" perms="rw" />
+    <map mr="mr_netq_tx_active_drv" vaddr="0x40004000" perms="rw" />
+    <map mr="mr_netq_cli_tx_free"   vaddr="0x40008000" perms="rw" />
+    <map mr="mr_netq_cli_tx_active" vaddr="0x4000c000" perms="rw" />
+    <map mr="mr_net_tx_dma"         vaddr="0x41000000" perms="r" />
+  </protection_domain>
+
+  <protection_domain name="net_copy" priority="242" budget="2000" period="10000">
+    <program_image path="net_copy.elf" />
+    <map mr="mr_netq_rxc_free"      vaddr="0x40000000" perms="rw" />
+    <map mr="mr_netq_rxc_active"    vaddr="0x40004000" perms="rw" />
+    <map mr="mr_netq_cli_rx_free"   vaddr="0x40008000" perms="rw" />
+    <map mr="mr_netq_cli_rx_active" vaddr="0x4000c000" perms="rw" />
+    <map mr="mr_net_rx_dma"         vaddr="0x41000000" perms="r" />
+    <map mr="mr_net_cli_rx_data"    vaddr="0x41200000" perms="rw" />
+  </protection_domain>
+
+  <!-- Termina TCP con lwIP y entrega bytes a mercury_gate. También del lado no confiable. -->
+  <protection_domain name="net_stack" priority="230" budget="4000" period="10000" stack_size="0x10000">
+    <program_image path="net_stack.elf" />
+    <map mr="mr_netq_cli_rx_free"   vaddr="0x40000000" perms="rw" />
+    <map mr="mr_netq_cli_rx_active" vaddr="0x40004000" perms="rw" />
+    <map mr="mr_netq_cli_tx_free"   vaddr="0x40008000" perms="rw" />
+    <map mr="mr_netq_cli_tx_active" vaddr="0x4000c000" perms="rw" />
+    <map mr="mr_net_cli_rx_data"    vaddr="0x41000000" perms="rw" />
+    <map mr="mr_net_tx_dma"         vaddr="0x41200000" perms="rw" />
+    <map mr="mr_net_pbuf_pool"      vaddr="0x42000000" perms="rw" />
+    <map mr="mr_stream_net_gate"    vaddr="0x43000000" perms="rw" />
+  </protection_domain>
+
+  <!-- MERCURY. Único PD que une la red con los slots. -->
+  <protection_domain name="mercury_gate" priority="220" budget="8000" period="10000" stack_size="0x10000">
+    <program_image path="mercury_gate.elf" />
+    <map mr="mr_stream_net_gate"   vaddr="0x40000000" perms="rw" setvar_vaddr="net_vaddr" />
+    <map mr="mr_stream_gate_slot0" vaddr="0x40010000" perms="rw" setvar_vaddr="slot0_vaddr" />
+    <map mr="mr_shadow_tap"        vaddr="0x40020000" perms="rw" setvar_vaddr="tap_vaddr" />
+    <map mr="mr_ctl_shell_merc"    vaddr="0x40030000" perms="rw" setvar_vaddr="ctl_vaddr" />
+    <map mr="mr_merc_status"       vaddr="0x40040000" perms="rw" setvar_vaddr="status_vaddr" />
+    <map mr="mr_merc_events"       vaddr="0x40050000" perms="rw" setvar_vaddr="events_vaddr" />
+    <map mr="mr_shadow_events"     vaddr="0x40060000" perms="r"  setvar_vaddr="shadow_events_vaddr" />
+  </protection_domain>
+
+  <!-- SLOT 0 (Nivel 2, LucAs). El padre atiende las llamadas al sistema del hijo.
+       El hijo, sotbox_0, no tiene canales y solo ve su propia memoria. -->
+  <protection_domain name="lucas_slot_0" priority="100" budget="4000" period="20000" stack_size="0x10000">
+    <program_image path="lucas_slot.elf" />
+    <map mr="mr_slot0_guest"       vaddr="0x60000000" perms="rw" setvar_vaddr="guest_vaddr" />
+    <map mr="mr_stream_gate_slot0" vaddr="0x40000000" perms="rw" setvar_vaddr="gate_vaddr" />
+    <map mr="mr_wl_slot0_ctrl"     vaddr="0x40010000" perms="rw" setvar_vaddr="wl_ctrl_vaddr" />
+    <map mr="mr_ctl_shell_slot0"   vaddr="0x40020000" perms="rw" setvar_vaddr="ctl_vaddr" />
+    <map mr="mr_wl_slot0_shm"      vaddr="0x40200000" perms="rw" setvar_vaddr="wl_shm_vaddr" />
+    <protection_domain name="sotbox_0" id="0" priority="90" budget="5000" period="20000">
+      <program_image path="sotbox_stub.elf" />
+      <map mr="mr_slot0_guest" vaddr="0x400000" perms="rwx" />
+    </protection_domain>
+  </protection_domain>
+
+  <!-- Shadow Twin: lee el tap y ejercita un gemelo desechable. -->
+  <protection_domain name="mercury_shadow" priority="150" budget="3000" period="10000" stack_size="0x10000">
+    <program_image path="mercury_shadow.elf" />
+    <map mr="mr_shadow_tap"          vaddr="0x40000000" perms="rw" setvar_vaddr="tap_vaddr" />
+    <map mr="mr_shadow_events"       vaddr="0x40010000" perms="rw" setvar_vaddr="events_vaddr" />
+    <map mr="mr_stream_shadow_twin0" vaddr="0x40020000" perms="rw" setvar_vaddr="twin_stream_vaddr" />
+    <map mr="mr_ctl_shadow_twin0"    vaddr="0x40030000" perms="rw" setvar_vaddr="twin_ctl_vaddr" />
+    <map mr="mr_ctl_shell_shadow"    vaddr="0x40040000" perms="rw" setvar_vaddr="ctl_vaddr" />
+  </protection_domain>
+
+  <!-- El gemelo: el mismo servidor LucAs y el mismo ELF que el slot 0, sin ventana.
+       Solo habla con mercury_shadow. -->
+  <protection_domain name="twin_slot_0" priority="80" budget="2000" period="20000" stack_size="0x10000">
+    <program_image path="twin_slot.elf" />
+    <map mr="mr_twin0_guest"         vaddr="0x60000000" perms="rw" setvar_vaddr="guest_vaddr" />
+    <map mr="mr_stream_shadow_twin0" vaddr="0x40000000" perms="rw" setvar_vaddr="gate_vaddr" />
+    <map mr="mr_ctl_shadow_twin0"    vaddr="0x40020000" perms="rw" setvar_vaddr="ctl_vaddr" />
+    <protection_domain name="twinbox_0" id="0" priority="70" budget="2000" period="20000">
+      <program_image path="sotbox_stub.elf" />
+      <map mr="mr_twin0_guest" vaddr="0x400000" perms="rwx" />
+    </protection_domain>
+  </protection_domain>
+
+  <!-- Lanzador: solo puede pedirle a sotsh_orch que ejecute una línea. -->
+  <protection_domain name="sot_launcher" priority="165" budget="2000" period="10000" stack_size="0x10000">
+    <program_image path="sot_launcher.elf" />
+    <map mr="mr_wl_launcher_ctrl"  vaddr="0x40000000" perms="rw" setvar_vaddr="wl_ctrl_vaddr" />
+    <map mr="mr_ctl_launcher_orch" vaddr="0x40010000" perms="rw" setvar_vaddr="ctl_vaddr" />
+    <map mr="mr_wl_launcher_shm"   vaddr="0x40200000" perms="rw" setvar_vaddr="wl_shm_vaddr" />
+  </protection_domain>
+
+  <!-- Monitor: todo lo que comparte con Mercury es de solo lectura. -->
+  <protection_domain name="mercury_ui" priority="160" budget="2000" period="10000" stack_size="0x10000">
+    <program_image path="mercury_ui.elf" />
+    <map mr="mr_wl_mercui_ctrl" vaddr="0x40000000" perms="rw" setvar_vaddr="wl_ctrl_vaddr" />
+    <map mr="mr_merc_status"    vaddr="0x40010000" perms="r"  setvar_vaddr="status_vaddr" />
+    <map mr="mr_merc_events"    vaddr="0x40020000" perms="r"  setvar_vaddr="gate_events_vaddr" />
+    <map mr="mr_shadow_events"  vaddr="0x40030000" perms="r"  setvar_vaddr="shadow_events_vaddr" />
+    <map mr="mr_wl_mercui_shm"  vaddr="0x40200000" perms="rw" setvar_vaddr="wl_shm_vaddr" />
+  </protection_domain>
+
+  <!-- ESCRITORIO. El driver de GPU (sDDF) recibe la dirección física del framebuffer
+       pero no lo mapea. -->
+  <protection_domain name="virtio_gpu_drv" priority="240" stack_size="0x10000">
+    <program_image path="virtio_gpu_drv.elf" />
+    <irq irq="79" id="0" trigger="edge" />
+    <map mr="mmio_virtio_gpu"    vaddr="0x20000000" perms="rw" cached="false" setvar_vaddr="virtio_regs" />
+    <map mr="mr_gpu_virtio_meta" vaddr="0x60000000" perms="rw" cached="false" setvar_vaddr="virtio_metadata" />
+    <map mr="mr_gpu_virtio_data" vaddr="0x60200000" perms="rw" cached="false" setvar_vaddr="virtio_data" />
+    <setvar symbol="virtio_metadata_paddr" region_paddr="mr_gpu_virtio_meta" />
+    <setvar symbol="virtio_data_paddr"     region_paddr="mr_gpu_virtio_data" />
+    <map mr="mr_gpu_events"   vaddr="0x40000000" perms="rw" setvar_vaddr="gpu_events" />
+    <map mr="mr_gpu_req"      vaddr="0x40200000" perms="rw" setvar_vaddr="gpu_req_queue" />
+    <map mr="mr_gpu_resp"     vaddr="0x40400000" perms="rw" setvar_vaddr="gpu_resp_queue" />
+    <map mr="mr_gpu_drv_data" vaddr="0x40600000" perms="rw" setvar_vaddr="gpu_driver_data" />
+    <setvar symbol="gpu_client_data_paddr" region_paddr="mr_fb_scanout" />
+  </protection_domain>
+
+  <!-- Compositor: dueño del framebuffer y de las teclas. Decide el marco de cada ventana
+       por el canal por el que llegó. -->
+  <protection_domain name="compositor" priority="200" budget="6000" period="10000" stack_size="0x10000">
+    <program_image path="compositor.elf" />
+    <map mr="mr_gpu_events"    vaddr="0x40000000" perms="rw" setvar_vaddr="gpu_events" />
+    <map mr="mr_gpu_req"       vaddr="0x40200000" perms="rw" setvar_vaddr="gpu_req_queue" />
+    <map mr="mr_gpu_resp"      vaddr="0x40400000" perms="rw" setvar_vaddr="gpu_resp_queue" />
+    <map mr="mr_gpu_drv_data"  vaddr="0x40600000" perms="r"  setvar_vaddr="gpu_driver_data" />
+    <map mr="mr_input_ev_ring" vaddr="0x40800000" perms="rw" setvar_vaddr="input_ring_vaddr" />
+    <map mr="mr_fb_scanout"    vaddr="0x41000000" perms="rw" setvar_vaddr="fb_vaddr" />
+    <map mr="mr_wl_term_ctrl"  vaddr="0x42000000" perms="rw" setvar_vaddr="wl_term_ctrl_vaddr" />
+    <map mr="mr_wl_term_shm"   vaddr="0x42200000" perms="r"  setvar_vaddr="wl_term_shm_vaddr" />
+    <map mr="mr_merc_status"   vaddr="0x40900000" perms="r"  setvar_vaddr="mercury_status_vaddr" />
+    <map mr="mr_wl_slot0_ctrl" vaddr="0x43000000" perms="rw" setvar_vaddr="wl_slot0_ctrl_vaddr" />
+    <map mr="mr_wl_slot0_shm"  vaddr="0x43200000" perms="r"  setvar_vaddr="wl_slot0_shm_vaddr" />
+    <map mr="mr_wl_launcher_ctrl" vaddr="0x44000000" perms="rw" setvar_vaddr="wl_launcher_ctrl_vaddr" />
+    <map mr="mr_wl_launcher_shm"  vaddr="0x44200000" perms="r"  setvar_vaddr="wl_launcher_shm_vaddr" />
+    <map mr="mr_wl_mercui_ctrl"   vaddr="0x45000000" perms="rw" setvar_vaddr="wl_mercui_ctrl_vaddr" />
+    <map mr="mr_wl_mercui_shm"    vaddr="0x45200000" perms="r"  setvar_vaddr="wl_mercui_shm_vaddr" />
+  </protection_domain>
+
+  <!-- Consola del operador y orquestador. Sus canales de control son toda su autoridad. -->
+  <protection_domain name="sotsh_orch" priority="180" budget="4000" period="10000" stack_size="0x10000">
+    <program_image path="sotsh_orch.elf" />
+    <map mr="mr_pty_term_shell" vaddr="0x40000000" perms="rw" setvar_vaddr="pty_vaddr" />
+    <map mr="mr_ctl_shell_merc" vaddr="0x40010000" perms="rw" setvar_vaddr="ctl_merc_vaddr" />
+    <map mr="mr_ctl_shell_slot0" vaddr="0x40020000" perms="rw" setvar_vaddr="ctl_slot0_vaddr" />
+    <map mr="mr_ctl_shell_shadow" vaddr="0x40030000" perms="rw" setvar_vaddr="ctl_shadow_vaddr" />
+    <map mr="mr_ctl_launcher_orch" vaddr="0x40040000" perms="rw" setvar_vaddr="ctl_launcher_vaddr" />
+  </protection_domain>
+
+  <!-- Emulador de terminal: bytes con sotsh_orch, ventana con el compositor, nada más. -->
+  <protection_domain name="sotos_term" priority="170" budget="4000" period="10000" stack_size="0x10000">
+    <program_image path="sotos_term.elf" />
+    <map mr="mr_wl_term_ctrl"   vaddr="0x40000000" perms="rw" setvar_vaddr="wl_ctrl_vaddr" />
+    <map mr="mr_wl_term_shm"    vaddr="0x40200000" perms="rw" setvar_vaddr="wl_shm_vaddr" />
+    <map mr="mr_pty_term_shell" vaddr="0x41000000" perms="rw" setvar_vaddr="pty_vaddr" />
+  </protection_domain>
+
+  <!-- ==================== CANALES ==================== -->
+  <channel>
+    <end pd="virtio_gpu_drv" id="1" />
+    <end pd="compositor"     id="1" />
+  </channel>
+  <channel>
+    <end pd="virtio_input_drv" id="1" />
+    <end pd="compositor"       id="2" />
+  </channel>
+  <channel>
+    <end pd="sotos_term" id="1" />
+    <end pd="compositor" id="10" />
+  </channel>
+  <channel>
+    <end pd="sotos_term" id="2" />
+    <end pd="sotsh_orch" id="2" />
+  </channel>
+  <channel>
+    <end pd="virtio_net_drv" id="1" />
+    <end pd="net_virt_rx"    id="0" />
+  </channel>
+  <channel>
+    <end pd="virtio_net_drv" id="2" />
+    <end pd="net_virt_tx"    id="0" />
+  </channel>
+  <channel>
+    <end pd="net_virt_rx" id="1" />
+    <end pd="net_copy"    id="0" />
+  </channel>
+  <channel>
+    <end pd="net_copy"  id="1" />
+    <end pd="net_stack" id="0" />
+  </channel>
+  <channel>
+    <end pd="net_virt_tx" id="1" />
+    <end pd="net_stack"   id="1" />
+  </channel>
+  <channel>
+    <end pd="net_stack"    id="2" pp="true" />
+    <end pd="timer_driver" id="1" />
+  </channel>
+  <channel>
+    <end pd="net_stack"    id="3" />
+    <end pd="mercury_gate" id="1" />
+  </channel>
+  <channel>
+    <end pd="mercury_gate" id="4" />
+    <end pd="sotsh_orch"   id="1" />
+  </channel>
+  <channel>
+    <end pd="mercury_gate" id="5" />
+    <end pd="compositor"   id="4" />
+  </channel>
+  <channel>
+    <end pd="mercury_gate" id="3" />
+    <end pd="lucas_slot_0" id="1" />
+  </channel>
+  <channel>
+    <end pd="lucas_slot_0" id="2" />
+    <end pd="compositor"   id="20" />
+  </channel>
+  <channel>
+    <end pd="lucas_slot_0" id="3" />
+    <end pd="sotsh_orch"   id="4" />
+  </channel>
+  <channel>
+    <end pd="mercury_gate"   id="2" />
+    <end pd="mercury_shadow" id="1" />
+  </channel>
+  <channel>
+    <end pd="mercury_shadow" id="2" />
+    <end pd="sotsh_orch"     id="3" />
+  </channel>
+  <channel>
+    <end pd="mercury_shadow" id="3" />
+    <end pd="twin_slot_0"    id="1" />
+  </channel>
+  <channel>
+    <end pd="mercury_shadow" id="4" />
+    <end pd="twin_slot_0"    id="3" />
+  </channel>
+  <channel>
+    <end pd="sot_launcher" id="1" />
+    <end pd="compositor"   id="11" />
+  </channel>
+  <channel>
+    <end pd="sot_launcher" id="2" />
+    <end pd="sotsh_orch"   id="5" />
+  </channel>
+  <channel>
+    <end pd="mercury_ui" id="1" />
+    <end pd="compositor" id="12" />
+  </channel>
+  <channel>
+    <end pd="mercury_ui"   id="2" />
+    <end pd="mercury_gate" id="6" />
+  </channel>
+  <channel>
+    <end pd="mercury_ui"     id="3" />
+    <end pd="mercury_shadow" id="5" />
+  </channel>
+</system>

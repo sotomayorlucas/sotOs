@@ -1,0 +1,27 @@
+// Sobre MCP1 del hilo (30/12/2026), llevado de la sintaxis "grammar X v1 { }" a la EBNF de comic.
+// Cambios, todos de sintaxis: module + entrypoint en lugar de grammar; u64_le en lugar de u64_le
+// (igual); payload : u8[payload_len] pasa a u8[payload_len; max = 1048576].
+module merkur.atina.mcp1 v1;
+
+entrypoint MCP1_Envelope {
+    const MAGIC   : u8[4] = [0x4D, 0x43, 0x50, 0x31];
+    const VERSION : u8    = 0x01;
+
+    field flags       : u8      where (flags & 0xF8) == 0;
+    field max_hops    : u8      where max_hops in 1..=64;
+    field reserved    : u8      where reserved == 0x00;
+    field created_at  : u64_le;
+    field ttl_secs    : u32_le  where ttl_secs in 1..=2_592_000;
+    field payload_len : u32_le  where payload_len <= 1_048_576
+                                  && ((flags & 0x01) == 0 || payload_len >= 96);
+    field nonce_seq   : u64_le;
+
+    field src_node_id  : u8[32];
+    field dst_node_id  : u8[32];
+    field grammar_hash : u8[32];
+    field payload_hash : u8[32];
+    field envelope_sig : u8[64];
+
+    field payload      : u8[payload_len; max = 1048576];
+    eof;
+}
