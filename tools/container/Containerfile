@@ -1,0 +1,28 @@
+# sotOs · el entorno completo: compilar, `just test`, los gates de arranque y lo formal.
+#
+#   tools/container/run.sh build            arma la imagen sotos-dev
+#   tools/container/run.sh just doctor      y corre cualquier orden adentro, con el repositorio montado
+#
+# Hasta el 2026-12-30 el entorno existia en una sola maquina, armado a mano (0.7 de docs/guia-de-desarrollo.md): sin mingw ni
+# Wine los gates de daVE daban SKIP, y sin TLA+, CBMC ni Frama-C no se repetia ninguna prueba formal.
+FROM registry.fedoraproject.org/fedora:43
+
+RUN dnf install -y --setopt=install_weak_deps=False \
+      git just make cmake ninja-build clang lld compiler-rt gcc gcc-c++ glibc-static libstdc++-static binutils-devel \
+      libasan libubsan libxml2-devel openssl-devel bison flex xxd curl patch diffutils rsync \
+      python3 python3-pip python3-jsonschema python3-pyyaml python3-cryptography python3-pillow nodejs cargo strace \
+      qemu-system-x86 qemu-img bubblewrap openssh-clients sshpass e2fsprogs acpica-tools xorriso syslinux \
+      util-linux procps-ng iproute hostname findutils which file cpio tar gzip xz zip unzip zstd perl sudo \
+      java-21-openjdk-headless cbmc frama-c alt-ergo \
+      mingw64-gcc mingw64-winpthreads-static wine-core \
+    && dnf clean all
+
+# TLA+ · la version y su huella, no «la ultima»: un modelo que hoy pasa tiene que pasar mañana con la misma herramienta
+ADD --checksum=sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 \
+    https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar /usr/local/share/tla/tla2tools.jar
+RUN chmod 644 /usr/local/share/tla/tla2tools.jar
+
+# el formateador, en la version exacta que pide docs/development/style.md
+RUN pip install --no-cache-dir --root-user-action=ignore clang-format==18.1.8 && clang-format --version | grep -q 18.1.8
+
+WORKDIR /src
