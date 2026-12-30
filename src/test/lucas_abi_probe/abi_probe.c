@@ -36,7 +36,7 @@ enum { N_read=0, N_write=1, N_open=2, N_close=3, N_poll=7, N_rt_sigaction=13, N_
        N_clock_gettime=228, N_epoll_create1=291, N_epoll_ctl=233, N_epoll_wait=232, N_epoll_pwait2=441, N_ppoll=271,
        N_inotify_init1=294, N_inotify_add_watch=254, N_inotify_rm_watch=255, N_signalfd4=289, N_timerfd_create=283,
        N_timerfd_settime=286, N_timerfd_gettime=287, N_waitid=247, N_pidfd_open=434, N_pidfd_send_signal=424,
-       N_process_vm_readv=310, N_preadv2=327, N_sync_file_range=277, N_exit_group=231,
+       N_process_vm_readv=310, N_process_vm_writev=311, N_preadv2=327, N_sync_file_range=277, N_exit_group=231,
        N_dup=32, N_getitimer=36, N_setitimer=38, N_link=86, N_symlink=88, N_chown=92, N_getrusage=98,
        N_times=100, N_getuid=102, N_getgid=104, N_rename=82, N_utimensat=280, N_pidfd_getfd=438,
        N_eventfd2=290, N_socket=41, N_dup2=33, N_clock_nanosleep=230, N_futex=202, N_arch_prctl=158, N_mprotect=10 };
@@ -357,9 +357,33 @@ static void t_process_vm(void)
     char src[8] = "hola!"; char dst[8]; memset(dst, 0, sizeof dst);
     struct { void *b; u64 l; } l = { dst, 5 }, r = { src, 5 };
     i64 n = S6(N_process_vm_readv, my_pid, &l, 1, &r, 1, 0);
-    i64 other = S6(N_process_vm_readv, S0(N_getppid), &l, 1, &r, 1, 0);
+    struct { void *b; u64 l; } nowhere = { (void *)8, 5 };      /* la direccion de `src` podria existir en el otro: esta no */
+    i64 other = S6(N_process_vm_readv, S0(N_getppid), &l, 1, &nowhere, 1, 0);
     i64 badf = S6(N_process_vm_readv, my_pid, &l, 1, &r, 1, 7);
     check("process-vm"); outs("n="); outd(n); outs(" match="); outd(streq(src, dst)); outs(" other="); errname(other); outs(" badflags="); errname(badf); endl();
+}
+/* sobre un hijo: se lee lo que ESE proceso tiene ahi, se escribe y el lo ve; terminado, ya no esta */
+static void t_process_vm_child(void)
+{
+    static char cell[8]; char got[8]; memset(got, 0, sizeof got);
+    i32 up[2], down[2]; (void)S1(N_pipe, up); (void)S1(N_pipe, down);
+    cell[0] = 'p'; cell[1] = 0;
+    i64 kid = S0(N_fork);
+    if (kid == 0) {
+        char c; cell[0] = 'h'; (void)S3(N_write, up[1], "x", 1); (void)S3(N_read, down[0], &c, 1);
+        (void)S1(N_exit_group, cell[0] == 'e' ? 7 : 1);
+    }
+    char c; (void)S3(N_read, up[0], &c, 1);
+    struct { void *b; u64 l; } l = { got, 2 }, r = { cell, 2 };
+    i64 n = S6(N_process_vm_readv, kid, &l, 1, &r, 1, 0);
+    char read1 = got[0]; got[0] = 'e';
+    i64 w = S6(N_process_vm_writev, kid, &l, 1, &r, 1, 0);
+    (void)S3(N_write, down[1], "x", 1);
+    i32 status = 0; (void)S4(N_wait4, kid, &status, 0, 0);
+    i64 gone = S6(N_process_vm_readv, kid, &l, 1, &r, 1, 0);
+    for (int i = 0; i < 2; ++i) { (void)S1(N_close, up[i]); (void)S1(N_close, down[i]); }
+    check("process-vm-hijo"); outs("n="); outd(n); outs(" suyo="); outd(read1 == 'h'); outs(" mio="); outd(cell[0] == 'p');
+    outs(" w="); outd(w); outs(" lo-vio="); outd((status >> 8) & 0xff); outs(" terminado="); errname(gone); endl();
 }
 static void t_preadv2_sync(const char *dir)
 {
@@ -1042,7 +1066,7 @@ int cmain(long argc, char **argv)
     (void)S2(N_mkdir, dir, 0755);
     t_sig_self(); t_sigqueue(); t_sigpending_suspend(); t_pause_child(); t_sigchld(); t_kill_ignored(); t_kill_default();
     t_kill_zero_esrch(); t_timer_posix(); t_timer_wait4(0); t_timer_wait4(1); t_nanosleep_eintr(); t_timerfd(); t_timeouts();
-    t_pidfd_waitid(); t_process_vm(); t_preadv2_sync(dir); t_inotify(dir); t_signalfd(); t_exec_reset();
+    t_pidfd_waitid(); t_process_vm(); t_process_vm_child(); t_preadv2_sync(dir); t_inotify(dir); t_signalfd(); t_exec_reset();
     t_stop_cont_sleeping(); t_stop_cont_busy(); t_stop_self_parked(); t_waitid_stopped(); t_sigchld_stop(); t_sig_busy_loop();
     t_timerfd_fork(); t_pidfd_getfd(); t_cputime(); t_timer_cputime(); t_itimer_virtual(); t_inotify_more(dir);
     t_stop_nanosleep_resume(); t_stop_poll_resume(); t_stop_epoll_eintr(); t_poll_signal_eintr(0); t_poll_signal_eintr(1);
