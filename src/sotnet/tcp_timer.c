@@ -236,9 +236,16 @@ void tcp_timer_tick(void)
             /* The peer closed; the deception session is over (its reply went out before the
              * peer's FIN), but the app never calls close — so complete the passive close
              * here: send our FIN (→ LAST_ACK).  Otherwise the conn leaks in CLOSE_WAIT,
-             * where rapid sequential recon sessions (T3) accumulated.  Live shell exempt. */
-            if ((now - conn->last_tx_ms) > TCP_CLOSE_WAIT_TICKS && !conn->app_owned &&
-                !tcp_conn_protected(conn->conn_id)) {
+             * where rapid sequential recon sessions (T3) accumulated.
+             *
+             * A live shell too.  It used to be exempt, with no ceiling: a client that died without
+             * saying goodbye left its shell alive forever, and four of those took every shell the
+             * decoy has (S-046).  An SSH client never half-closes; a real sshd ends there. */
+            if ((now - conn->last_tx_ms) > TCP_CLOSE_WAIT_TICKS && !conn->app_owned
+#ifdef MUT_TCP_SHELL_OUTLIVES_CLIENT
+                && !tcp_conn_protected(conn->conn_id)
+#endif
+               ) {
                 extern void sotnet_tcp_close(struct tcp_conn *);
                 sotnet_tcp_close(conn);          /* CLOSE_WAIT → LAST_ACK (FIN sent) */
             }

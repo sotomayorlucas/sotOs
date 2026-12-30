@@ -4475,11 +4475,9 @@ static void orch_ssh_shell_kill(uint16_t conn_id)
     if (st->client_tcb != 0) gt_suspend(st->client_tcb);
     sotbox_drop_waiting_reply_cap(st);
     int slot = st->slot_index;
-    /* Same teardown the clean-exit path takes, so abrupt kill and normal exit
-     * stay on ONE path: the dispatcher's hook calls orch_ssh_shell_on_exit when
-     * it destroys a box, and that is where every session-lifetime reap lives
-     * (COW overlay, sotfs upper, persona, /tmp symlinks).  Add new ones there. */
-    orch_ssh_shell_on_exit(st);
+    /* Same teardown the clean-exit path takes: sotbox_destroy calls
+     * orch_ssh_shell_on_exit, and that is where every session-lifetime reap
+     * lives (COW overlay, sotfs upper, persona, /tmp symlinks). */
     sotbox_destroy(slot);
     sotbox_free_slot(slot);
     sotbox_fork_release_storage(st);

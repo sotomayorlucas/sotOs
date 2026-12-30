@@ -91,7 +91,7 @@ void sotnet_tcp_close(struct tcp_conn *conn)
          * the byte counters are not silently dropped (matches the terminal
          * emits above · slot −1 → system ring · conn_id correlates ACCEPT). */
         printf("[tcp-close] close from state=%d ignored\n", (int)from);
-        trace_emit_close(-1, 0, conn->conn_id, conn->rx_bytes, conn->tx_bytes);
+        tcp_conn_tell_close(conn);
         tcp_conn_free(conn);
         return;
     }
@@ -175,7 +175,7 @@ void tcp_close_on_fin(struct tcp_conn *conn,
         (void)tcp_send_segment(conn, TCP_FLAG_ACK, NULL, 0);
         conn->state          = TCP_STATE_TIME_WAIT;
         conn->time_wait_tick = tcp_now_ms();
-        trace_emit_close(-1, 0, conn->conn_id, conn->rx_bytes, conn->tx_bytes);
+        tcp_conn_tell_close(conn);
         { const uint8_t *_r = (const uint8_t *)&conn->remote_ip_be;
         printf("[tcp-close] FIN recv state=%d -> %d · cid=%u lport=%u peer=%u.%u.%u.%u:%u rx=%llu\n",
                (int)from, (int)conn->state, (unsigned)conn->conn_id,
@@ -224,7 +224,7 @@ void tcp_close_on_finack(struct tcp_conn *conn,
          * TERMINAL · rx/tx are both final here · emit BEFORE tcp_conn_free
          * (which clears conn fields).  slot −1 → system ring; conn_id
          * correlates this CLOSE to its ACCEPT regardless of ring. */
-        trace_emit_close(-1, 0, conn->conn_id, conn->rx_bytes, conn->tx_bytes);
+        tcp_conn_tell_close(conn);
         printf("[tcp-close] ACK recv state=%d -> %d (LAST_ACK -> CLOSED)\n",
                (int)from, (int)TCP_STATE_CLOSED);
         tcp_conn_free(conn);

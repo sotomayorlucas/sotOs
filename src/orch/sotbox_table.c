@@ -551,6 +551,11 @@ void sotbox_destroy(int slot) {
      * binario que no tenia nada que ver. */
     { extern void dave_box_reap(lucas_state_t *); dave_box_reap(st); }
 
+    /* Y si era el shell de una sesion SSH, la sesion termina con el: su vista de los archivos, su persona y su lugar, que
+     * son cuatro.  Lo hacia solo quien llegaba por un exit; al que mataba una señal (el cliente que se cae, `kill -9 $$`,
+     * el `kill` del operador) se le destruia la caja y el lugar no volvia nunca (S-046). */
+    { extern void orch_ssh_shell_on_exit(lucas_state_t *); orch_ssh_shell_on_exit(st); }
+
     /* El que espera a este box (python y los demas pools) termina AHORA, con
      * el codigo del box · ver lucas_pool_waiter_release.  Aca y no en
      * exit_group: un box que muere por un fault no pasa por exit_group, y el

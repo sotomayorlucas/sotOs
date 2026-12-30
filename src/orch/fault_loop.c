@@ -610,10 +610,6 @@ void orch_fault_loop(sot_cap_t shared_ep) {
              * (an interactive `python` REPL), return input to the shell that
              * spawned it. */
             { extern void lucas_console_clear_focus(int slot); lucas_console_clear_focus(slot); }
-            /* Concurrent honey sessions · run THIS session's teardown at the moment
-             * its box exits.  With one session that was the same instant as the
-             * dispatcher returning; with several it is not. */
-            { extern void orch_ssh_shell_on_exit(lucas_state_t *st); orch_ssh_shell_on_exit(st); }
             sotbox_destroy(slot);
             sotbox_free_slot(slot);
             sotbox_fork_release_storage(st);   /* P2b · free the child_storage slot if forked */
