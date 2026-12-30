@@ -20,7 +20,7 @@
     9: "FAULT_SYSCALL", 10: "CURVATURA_RANSOM", 11: "CURVATURA_LATERAL", 12: "CANARY_READ", 13: "SYSCALL_ENTER", 14: "SYSCALL_EXIT", 15: "TIER_ASSIGN",
     16: "INBOUND_ACCEPT", 17: "CONN_CLOSE", 18: "ISOLATED_WRITE_DROP", 19: "RESPONSE_PROFILE", 20: "CANARY_SCREENSHOT", 21: "INPUT_INJECT",
     22: "FORKBOMB", 23: "PERSISTENCE_INSTALL", 24: "PACKAGE_INSTALL", 25: "LIFECYCLE_STATE", 26: "INPUT_CADENCE", 27: "LATERAL_PIVOT",
-    28: "PRIVOP_ATTEMPT", 29: "CRED_CHANGE", 30: "ENV_PROBE", 31: "PROC_SPAWN", 32: "DAVE_PROV",
+    28: "PRIVOP_ATTEMPT", 29: "CRED_CHANGE", 30: "ENV_PROBE", 31: "PROC_SPAWN", 32: "DAVE_PROV", 33: "SSH_CLIENT",
   };
   const PRED = ["", "call", "return", "open", "read", "write", "delete", "create", "map", "duplicate", "deceived"];
   // El color es la clase de cosa, no el tipo: el sondeo del entorno tiene el suyo (Fase 3, ultimo entregable).
@@ -50,6 +50,7 @@
     if (k === 32) return "nt " + u.nt + " · " + (PRED[u.pred] || u.pred) + " · obj 0x" + Number(u.object).toString(16) + (u.plost ? " · perdidos " + u.plost : "");
     if (k === 25 || k === 15) return u.old + " → " + u.new;
     if (k === 26 && e.cadence) return e.cadence.bytes + " B";
+    if (k === 33 && e.ssh_client) return e.ssh_client.version + (e.ssh_client.pty ? " · con terminal" : " · sin terminal");
     if (k === 0) return (e.activity_name || "") + (u.lost ? " · perdio " + u.lost : "");
     if (e.syscall) return "sys " + e.syscall.nr;
     return e.activity_name || "";

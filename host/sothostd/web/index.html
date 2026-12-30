@@ -99,6 +99,21 @@
   </aside>
 </main>
 
+<section id="case-panel" aria-label="Casos" hidden>
+  <div class="panel-head">
+    <h2>Casos</h2>
+    <span><span id="case-count" class="muted"></span> <span id="case-msg" role="status" aria-live="polite" class="bad"></span> <button type="button" id="case-refresh">Actualizar</button></span>
+  </div>
+  <div class="scroll">
+    <table class="tel" id="case-table"><thead><tr>
+      <th>entró</th><th>desde</th><th>con</th><th>duró</th><th title="líneas tecleadas">líneas</th><th title="archivos señuelo distintos que leyó">señuelos</th>
+      <th title="archivos que escribió; solo los ve él">escribió</th><th title="cron, claves SSH, servicios">persistencia</th><th title="destinos distintos">salidas</th>
+      <th title="intentos de pasar a otra máquina">pivote</th><th title="preguntas para saber si es una máquina virtual">sondeo</th><th>estado</th><th></th>
+    </tr></thead><tbody id="case-rows"></tbody></table>
+  </div>
+  <div id="case-story"></div>
+</section>
+
 <section id="tel-panel" aria-label="Telemetría en vivo" hidden>
   <div class="panel-head">
     <h2>Telemetría · sottrace</h2>
@@ -194,6 +209,7 @@
 <script src="/static/xterm.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/telemetry.js"></script>
+<script src="/static/case.js"></script>
 <script src="/static/deception.js"></script>
 <script src="/static/fleet.js"></script>
 <script src="/static/designer.js"></script>

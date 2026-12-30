@@ -61,7 +61,7 @@ if [[ "$PKG" == dnf ]]; then
         clang
         # `just test`: test-udp-fixture corre el ELF bajo strace, test-sothostd es
         # un crate de Rust y test-sottrace-unit valida contra un JSON Schema.
-        strace cargo python3-jsonschema
+        strace cargo python3-jsonschema python3-pyyaml nodejs
         gcc gcc-c++ binutils-devel
         # Host C module tests use AddressSanitizer and UndefinedBehaviorSanitizer.
         libasan libubsan
@@ -101,7 +101,7 @@ else
         clang
         # `just test`: test-udp-fixture corre el ELF bajo strace, test-sothostd es
         # un crate de Rust y test-sottrace-unit valida contra un JSON Schema.
-        strace cargo python3-jsonschema
+        strace cargo python3-jsonschema python3-yaml nodejs
         gcc g++ binutils-dev
         python3 python3-pip python3-venv
         libxml2-dev libxml2-utils
