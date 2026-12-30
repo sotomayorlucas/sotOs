@@ -2021,6 +2021,58 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
 - hecho: se lee, se mide y se ejecuta el mismo archivo, según la persona de quien pregunta. `lateral-pivot-gate` compara los `md5` con
   los de los binarios de Debian.
 
+### S-050 · Un programa static-pie no cargaba
+- área: sotos
+- estado: done
+- riesgo: alto
+- evidencia: medido el 2026-12-30 al correr `wine-gate` por primera vez desde octubre: `wine-preloader` da `Exec format error`. No tiene
+  cargador y es independiente de la posición; se lo ponía en la dirección 0, que sotKernel no acepta. Así salen los binarios de Rust
+  para musl y muchos de Go, que es lo que un visitante baja.
+- hecho: todo `ET_DYN` recibe una base, tenga cargador o no. `just gate-static-pie`: el atacante baja uno por SSH, y dice lo mismo que
+  en Linux.
+
+### S-051 · Los hilos no se esperaban, y dormir era uno por proceso
+- área: sotos
+- estado: done
+- riesgo: alto
+- evidencia: medido el 2026-12-30 con el mismo programa: dos hilos que suman 600 veces con un mutex recursivo daban 41. `clone` no
+  escribía el número del hilo donde se lo piden (`CLONE_PARENT_SETTID`), y glibc lo usa: con un 0, `pthread_join` vuelve sin esperar y
+  todos los hilos son «el mismo dueño» del mutex. Al arreglarlo apareció el segundo: si un hilo dormía y otro esperaba un mutex, el
+  que dormía no despertaba nunca.
+- hecho: el número se escribe antes de que el hilo corra, y es el que dan `clone` y `gettid` y el que aceptan `tgkill` y los demás; y
+  hay una entrada de sueño por hilo. Afectaba a todo programa con hilos de las personas glibc.
+- límites: una señal dirigida a un hilo la atiende cualquiera de los del proceso.
+
+### S-052 · Escribir donde no se puede giraba para siempre
+- área: sotos
+- estado: done
+- riesgo: alto
+- evidencia: medido el 2026-12-30 siguiendo a Wine: 52.000 faltas por segundo en la misma instrucción. Los atajos que traen páginas
+  contestaban «ya está mapeada» también cuando la falta era de permiso, y el programa volvía a fallar. En un programa dinámico,
+  escribir en una constante alcanzaba para dejar a orch atendiendo eso.
+- hecho: una falta de permiso es `SIGSEGV`, como en Linux; y si algún respaldo dice que sí y no alcanza, a las mil iguales se corta y
+  se dice cuál era. Lo comprueba `just gate-static-pie`.
+
+### S-053 · Apagar una página y volver a prenderla no la devolvía
+- área: sotos
+- estado: done
+- riesgo: alto
+- evidencia: medido el 2026-12-30: `mprotect(PROT_NONE)` y después los permisos de antes. La cuenta interna no anotaba que estaba
+  apagada, así que «ya los tenía». Es lo que hacen los recolectores de Go, Java y V8, y un cargador al ubicar una biblioteca.
+- también: un `fork` daba al hijo páginas con permisos viejos, constantes escribibles, y le quitaba el `.bss` de las bibliotecas
+  instaladas en sotFS; y `mprotect` sobre una página de archivo sin tocar daba `EACCES`.
+- hecho: los cuatro, con sus casos en `just gate-static-pie`. Con esto y S-050, Wine vuelve a correr un `.exe` de consola y uno con
+  la CRT de Microsoft.
+
+### S-054 · Wine espera cinco minutos antes de correr el programa
+- área: sotos
+- estado: proposed
+- riesgo: bajo
+- evidencia: medido el 2026-12-30 con `wine-crt-gate`: `run_wineboot boot event wait timed out`, y recién entonces el programa imprime
+  y termina bien. `wineboot` corre y termina, pero no da el aviso; `services.exe` no se miró. Con el prefijo ya armado no debería ni
+  hacer falta.
+- hecho cuando: el programa imprime en menos de treinta segundos y el gate vuelve a su ventana de dos minutos.
+
 ## Entorno
 
 ### E-001 · Las comprobaciones TLA+ no corren en esta máquina

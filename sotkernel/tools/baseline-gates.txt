@@ -57,6 +57,7 @@ tools/ssh-abort-log-gate.sh
 tools/ssh-disconnect-gate.sh
 tools/ssh-input-routing-gate.sh
 tools/ssh-stdin-eof-gate.sh
+tools/static-pie-gate.py
 tools/sto-data-gate.sh
 tools/telemetry-gate.sh
 tools/testimony-gate.sh

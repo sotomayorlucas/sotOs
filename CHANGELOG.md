@@ -283,6 +283,17 @@ ABI compatibility.
 - **Every announced connection is reported closed, once (S-047).** One that died by RST, retransmissions or idleness never was.
 - **Leaving a key in `authorized_keys` is reported as persistence (S-048).** Also the per-user cron of Alpine and Debian, boot and login
   scripts and `ld.so.preload`, for root and for `/home`. ATT&CK T1098.004 and T1546.004.
+- **A static-pie program runs (S-050).** No interpreter and position independent: what Rust builds for musl and much of Go, that is, what a
+  visitor downloads. It was mapped at address 0 and answered `Exec format error`. It also kept Wine from starting since the move to
+  sotKernel, behind a gate that waited for a line nobody printed any more.
+- **Threads are joined, and each one sleeps on its own (S-051).** `clone` did not write the thread id where glibc asks for it, so
+  `pthread_join` returned at once and a recursive mutex excluded nobody: two threads adding 600 times got 41. And sleep was one per
+  process: with a thread asleep and another waiting on a mutex, the first never woke. `just gate-static-pie` compares with Linux.
+- **A write that is not allowed kills the program instead of spinning (S-052).** Answering a permission fault with «already mapped» made the
+  program fault on the same instruction 52 000 times a second, with orch serving them. It is `SIGSEGV` now.
+- **A page turned off and on again comes back (S-053).** `mprotect(PROT_NONE)` and then the rights it had left it unmapped forever: what
+  the collectors of Go, Java and V8 do. `fork` also gave the child stale rights, writable constants and no `.bss` for libraries
+  installed in sotFS. With these, Wine runs Windows console programs again, for the first time since the move to sotKernel.
 - **Debian's `ping` works, and its programs read as themselves (S-031, S-049).** `recvmsg` with nothing to read answered an empty datagram,
   and iputils printed thousands a second. Reading any program of a glibc persona gave busybox: `which`, a script, ran as garbage and
   every binary had the same md5. What is read, measured and run is the same file now, for the persona of whoever asks.

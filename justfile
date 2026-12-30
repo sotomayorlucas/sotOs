@@ -2262,6 +2262,10 @@ gate-all-boxes:
 gate-egress-cut:
     python3 tools/egress-cut-gate.py
 
+# el programa static-pie que baja un visitante corre igual que en Linux, hilos incluidos (KVM, ssh, ~1 min)
+gate-static-pie:
+    python3 tools/static-pie-gate.py
+
 # al que se le cae la conexion se le termina el shell, y el señuelo sigue atendiendo (KVM, ssh, ~1 min)
 gate-ssh-hangup:
     python3 tools/ssh-hangup-gate.py

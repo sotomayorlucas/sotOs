@@ -43,7 +43,7 @@ El kernel en varias CPU, el hipervisor dentro de sotOs, Windows y lo formal son 
 | --- | --- | --- |
 | Tiers y vistas (ADR 0013) | leyes 1 y 2 y registro previo en `procd`, con gate y mutantes | ley 3 (puertos locales), restos de la 1, decisión 3 |
 | Contención | escapes negados; puertos de E/S acotados por proceso; con la salida apagada no sale nada a Internet por los puertos que se probaron, ni se llega al loopback del host (**medido** en la captura de red) | el loopback del host se alcanza con la salida encendida, también en `guarded`; la red vive dentro de orch; sin IOMMU |
-| LucAs | 623 de 624 casos del oráculo de gVisor (cifra del 2026-09-21; su gate es uno de los ciegos de 0.1 y hoy no se puede repetir) | `MAP_SHARED` entre procesos, sftp, dueño y fechas de archivos |
+| LucAs | 623 de 624 casos del oráculo de gVisor (cifra del 2026-09-21; en el contenedor la referencia del anfitrión aborta y no se repitió) | `MAP_SHARED` entre procesos, sftp, dueño y fechas de archivos |
 | Personas | Alpine, Debian, Fedora y SUSE | profundidad: fecha, kernel, Internet que conteste, pruebas por hora |
 | sotFS | WAL con compactación | bloques sucios prometidos, rutas cortadas a 63 bytes, bloques sin dueño |
 | sotKernel | 7252 de 10000 líneas; API nativa completa; `arena.c` probado sobre el C | una sola CPU para hilos de usuario |
@@ -86,12 +86,10 @@ decisiones de §6.
 
 | # | Qué | Terminado cuando | Tamaño |
 | --- | --- | --- | --- |
-| 0.1 | **Los gates que esperaban un arranque viejo** (S-023, hecho el 2026-12-30). Los dieciséis llegan a su prueba | faltan correr en esta máquina `wine`, `wine-crt` y `gvisor-oracle` completos, que necesitan un paso previo | chico |
 | 0.3 | **El smoke.** Sus cinco rojos eran textos que ya no existían, y se corrigieron. Quedan 14 sin conclusión, que no se ejercitan en el arranque corto | cada marca sin conclusión se ejercita o se retira con su motivo | mediano |
 | 0.4 | **`gtk` no dibuja** (S-023): `gtk3-widget-factory`, la última aplicación del arranque largo, no manda ningún cuadro. `gtk3-demo-window` sí dibuja | pasa, o tiene un ítem propio con la causa | chico |
 | 0.6 | **Arranques en CI** (D1) | un gate de arranque corre en cada pull request | mediano |
 | 0.7 | **El entorno en el repositorio.** `tools/container/` lo tiene, con mingw, Wine, TLA+, CBMC y Frama-C | en esa imagen pasan `just doctor`, `just test`, `just build` y `just test-sotkernel` completos, y `dave-gate` no da `SKIP` | chico |
-| 0.9 | **Topes que no topan.** `dave-gate` acepta hasta 545 fallos en `virtual.c`; la última medida es 77 | cada tope queda cerca de su medida, con el margen explicado | chico |
 
 ### Etapa 1 · Que no salga nada
 
@@ -239,7 +237,7 @@ Son del propietario. La última columna dice qué espera a cada una.
 | D12 | H-011, la VM como objeto | aprobar después de la etapa 1, junto con el tope de líneas | H |
 | D13 | H-018, quién dice ser la VM · H-042, eventos ACPI y PCI de un Linux directo | la misma identidad que use la persona; guardar los bits y mostrar el PCI, que es lo que hace un PC | H, L |
 | D14 | ¿Un atacante puede llegar a daVE? | no por ahora: el Windows interactivo es la VM | W |
-| D15 | Línea vieja de Wine | retirar sus gates y documentos de lo vigente | 0.1, W |
+| D15 | Línea vieja de Wine | retirar sus gates y documentos de lo vigente. Desde el 2026-12-30 vuelven a pasar | W |
 | D16 | STO `wrap` | retirar la afirmación ya; implementarlo solo si algo lo va a usar | F |
 | D17 | M-BLK y M-FULL ([estado](status/current.md)) | M-FULL, cerrarlo como no reproducido: 136 arranques sin verlo. M-BLK, reformularlo: hoy el diagnóstico distingue las causas y la de aquel día ya no se puede saber | — |
 | D18 | clang-format 18.1.8 (E-002) | dentro del contenedor de 0.7 | 0.7 |
@@ -281,7 +279,7 @@ Son del propietario. La última columna dice qué espera a cada una.
 
 **Quién hace qué.** El [turno nocturno](../tools/night/README.md) toma ítems `todo` del
 [backlog](../tools/night/backlog.md) que quepan en un cambio y tengan un comando que los dé por hechos. De esta
-guía le sirven los chicos: 0.9. Los medianos y grandes son de sesiones de día. Las decisiones,
+guía le sirven los chicos. Los medianos y grandes son de sesiones de día. Las decisiones,
 el metal, AMD, Windows a mano y el software malicioso, de una persona.
 
 ## 8 · Qué documento manda
