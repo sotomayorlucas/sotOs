@@ -1,5 +1,7 @@
 #include "bootstrap.h"
 #include <orch/proto.h>   /* ORCH_CNODE_BITS */
+#include <lucas/rtc.h>
+#include <sot/io.h>
 
 #include "start.h"
 #include <stdio.h>
@@ -252,6 +254,29 @@ sot_cap_t sotos_spawn_child(sotos_env_t *env, const char *elf_name, const char *
 
 int sotos_spawn_orch(sotos_env_t *env, const char *elf_name, const char *child_name, sotos_proc_t *out_proc, sot_cap_t *out_ep, sot_word_t badge)
 {
+/* The MC146818 behind 0x70/0x71.  Bit 7 of register A is "about to change": wait it out, then read twice
+ * until both agree, which is how every PC kernel avoids a torn date.  An absent chip reads 0xFF and
+ * rtc_epoch() refuses it. */
+static uint8_t cmos(uint8_t reg)
+{
+    if (sot_io_out8(SOT_ROOT_IOPORT_SLOT, 0x70, reg) != 0) return 0xFF;
+    sot_io_in_t r = sot_io_in8(SOT_ROOT_IOPORT_SLOT, 0x71);
+    return r.error ? 0xFF : (uint8_t)r.result;
+}
+
+static uint64_t rtc_read_epoch(void)
+{
+    uint64_t last = 0;
+    for (int tries = 0; tries < 8; ++tries) {
+        for (int i = 0; i < 100000 && (cmos(0x0A) & 0x80); ++i) { }
+        const struct rtc_regs r = { cmos(0x00), cmos(0x02), cmos(0x04), cmos(0x07), cmos(0x08), cmos(0x09), cmos(0x0B) };
+        const uint64_t now = rtc_epoch(&r);
+        if (now && now == last) return now;
+        last = now;
+    }
+    return 0;
+}
+
     (void)child_name;
 
     /* Always allocate a fresh endpoint for the orchestrator. */
@@ -280,11 +305,17 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name, const char *child_n
     char tsc_str[32];
     uint32_t tsc_mhz = env->tsc_mhz;
     snprintf(tsc_str, sizeof(tsc_str), "%u", (unsigned)tsc_mhz);
-    char *argv[] = { (char *)elf_name, slot_str, tsc_str };
+    /* argv[3] · the board's wall clock, or 0.  Read here and handed over as a number: orch does not get the CMOS
+     * ports (H1, src/root/main.c), and it needs the date once. */
+    char wall_str[24];
+    const uint64_t wall = rtc_read_epoch();
+    snprintf(wall_str, sizeof(wall_str), "%lu", (unsigned long)wall);
+    printf("[root] board clock: epoch %s%s\n", wall_str, wall ? "" : " (not a date · orch keeps the build's floor)");
+    char *argv[] = { (char *)elf_name, slot_str, tsc_str, wall_str };
     printf("[root] kernel TSC calibration: %u MHz%s\n", (unsigned)tsc_mhz,
            tsc_mhz ? "" : " (absent · orch will fall back to CPUID)");
 
-    err = sotos_proc_launch(env, out_proc, 3, argv, 1 /* resume */);
+    err = sotos_proc_launch(env, out_proc, 4, argv, 1 /* resume */);
     if (err) {
         printf("[root] spawn_orch(%s): launch failed\n", elf_name);
         return err;

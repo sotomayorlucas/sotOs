@@ -5075,6 +5075,15 @@ int main(int argc, char *argv[]) {
                                    "sotKernel PIT calibration");
     }
     lucas_clock_init();
+    /* argv[3] · the board's clock, read by root.  Never earlier than the build: a dead battery says 2000, and a
+     * box whose date is before its own files is worse than one that is a little late.  A deployment can still
+     * state the hour (fw_cfg opt/sotos/epoch, below). */
+    {
+        const uint64_t wall = argc >= 4 ? strtoull(argv[3], 0, 10) : 0;
+        if (wall > LUCAS_CLOCK_EPOCH_SEC) lucas_clock_set_epoch(wall);
+        printf("[orch] reloj de pared · %s\n", wall > LUCAS_CLOCK_EPOCH_SEC ? "hora de la placa (RTC)"
+                                                                            : "sin hora de la placa: la fecha de la compilacion");
+    }
     {   /* Say the rate out loud.  It was hardcoded and 16% low for a long
          * time precisely because nothing ever printed it. */
         uint64_t tsc_hz = 0; const char *tsc_src = "?";
@@ -5551,8 +5560,8 @@ int main(int argc, char *argv[]) {
                         extern void lucas_egress_guarded_set(int);
                         extern int  lucas_egress_guarded_get(void);
                         char eg[16];
-                        /* Hora real del host, si el stage la paso (solo con red real ·
-                         * ver lucas_clock_set_epoch). */
+                        /* La hora que declara el despliegue manda sobre la de la placa (ver
+                         * lucas_clock_set_epoch). */
                         {
                             extern void lucas_clock_set_epoch(uint64_t);
                             char ep[24];
@@ -5561,7 +5570,7 @@ int main(int argc, char *argv[]) {
                                 for (const char *c = ep; *c >= '0' && *c <= '9'; ++c) v = v * 10 + (uint64_t)(*c - '0');
                                 if (v > 1700000000ULL && v < 4102444800ULL) {
                                     lucas_clock_set_epoch(v);
-                                    printf("[orch] reloj de pared · hora del host (fw_cfg epoch=%lu)\n", (unsigned long)v);
+                                    printf("[orch] reloj de pared · la del despliegue (fw_cfg epoch=%lu)\n", (unsigned long)v);
                                 }
                             }
                         }

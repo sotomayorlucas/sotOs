@@ -7,18 +7,10 @@
  * tell, AND real TLS egress verifies server certs against notBefore — a
  * pre-cert clock fails every chain.
  *
- * THIS CONSTANT EXPIRES.  It has now been bumped twice for the same failure,
- * so state the mechanism instead of the date: a server rotates its cert, the
- * new notBefore lands after this epoch, and every verified-TLS path starts
- * failing with "certificate is not yet valid".  Measured on 2026-09-15 with
- * the previous value, 92 days stale: `egress-python` reached example.com,
- * received the real chain and rejected it, and `egress-pip` failed the same
- * way — which reads as "the network is down" and is not.
- *
- * A date literal cannot be right for long.  The durable fix is to source the
- * epoch at boot (RTC) or inject it at build time, keeping a fixed default so
- * the determinism gate still compares two identical builds.  Until then this
- * needs bumping whenever verified egress starts failing.
+ * It is a FLOOR, not the date: root reads the board's clock at boot (include/lucas/rtc.h) and a deployment can
+ * state the hour with fw_cfg opt/sotos/epoch.  It holds only when neither exists, or when the board is behind it.
+ * While it was the date it had to be bumped every time a server rotated its certificate: twice in 2026, and on
+ * 2026-12-29 every verified TLS connection was failing again (S-029, docs/evidence/clock-epoch-tls-2026-09-15.md).
  *
  * Bumping is safe for tools/vdso-gate.sh: it asserts a FLOOR (>= a plausible
  * 2026 epoch), not equality. */
