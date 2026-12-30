@@ -1315,6 +1315,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
      * Linux no usa aca — y ni miraba el modo de apertura.
      * (gVisor: MapPipe, MapDirectory, MapCharDevice, MmapFileWithOpath,
      *  MMapFileParamTest.WriteOnlyFd x6.) */
+    if (fde->kind == LUCAS_FD_INVALID && !fde->is_std) return -(int64_t)LX_EBADF;      /* no hay tal fd: antes que «no se mapea» */
     if (fd_is_opath(fde)) {
         printf("[mmap] file-backed · fd=%d es O_PATH · -EBADF\n", fd);
         return -(int64_t)LX_EBADF;

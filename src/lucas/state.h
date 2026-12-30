@@ -1503,6 +1503,7 @@ typedef struct lucas_state {
             int      fd;
             uint32_t events;       /* EPOLLIN, EPOLLOUT, etc. */
             uint64_t user_data;    /* opaque from epoll_event.data */
+            uint32_t told;         /* EPOLLET · lo que ya se aviso y no volvio a cambiar */
         } entries[16];
         int      n_entries;
     } epoll_table[8];

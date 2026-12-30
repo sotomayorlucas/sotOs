@@ -51,6 +51,8 @@ extern int lucas_wl_try_stage_input(lucas_state_t *st, lucas_fd_t *e);
 #define LX_EPOLLERR  0x008u
 #define LX_EPOLLHUP  0x010u
 #define LX_EPOLLRDHUP 0x2000u
+#define LX_EPOLLONESHOT 0x40000000u
+#define LX_EPOLLET      0x80000000u
 
 /* epoll_ctl ops. */
 #define LX_EPOLL_CTL_ADD 1
@@ -412,12 +414,24 @@ static int64_t epoll_drain_ready(lucas_state_t *st, int slot,
         int      fd       = st->epoll_table[slot].entries[i].fd;
         uint32_t want     = st->epoll_table[slot].entries[i].events;
         uint64_t userdata = st->epoll_table[slot].entries[i].user_data;
+        if (want == 0) continue;                       /* EPOLLONESHOT ya avisado */
         int      mask     = iomux_fd_ready(st, fd);
 
         uint32_t got = 0;
         if ((want & LX_EPOLLIN)  && (mask & IOMUX_READABLE)) got |= LX_EPOLLIN;
         if ((want & LX_EPOLLOUT) && (mask & IOMUX_WRITABLE)) got |= LX_EPOLLOUT;
         if (mask & IOMUX_HUP) got |= LX_EPOLLHUP;   /* always delivered */
+
+        /* EPOLLET · se avisa el CAMBIO, una vez.  Se avisaba siempre, y quien lo pide es justamente el que no va a leer lo que ya
+         * sabe: GTK despertaba para siempre por un eventfd que nunca vacia, y no llegaba a dibujar.  Asi registra Go todos sus
+         * sockets.  Lo avisado se olvida cuando deja de estar listo y cuando el programa lo toca (lucas_epoll_touched). */
+        if (want & LX_EPOLLET) {
+            uint32_t *told = &st->epoll_table[slot].entries[i].told;
+            *told &= got;
+            if ((got & ~*told) == 0) continue;
+            *told = got;
+        }
+        if (want & LX_EPOLLONESHOT) st->epoll_table[slot].entries[i].events = 0;      /* hasta el proximo EPOLL_CTL_MOD */
 
         if (got == 0) continue;
 
@@ -805,6 +819,50 @@ int64_t iomux_epoll_create(lucas_state_t *st, uint32_t flags) {
     return (int64_t)fd;
 }
 
+/* El programa leyo o escribio `fd` (o lo intento y habia que esperar): lo proximo que pase ahi es un cambio, y se avisa. */
+void lucas_epoll_touched(lucas_state_t *st, int fd, int wrote)
+{
+    for (int s = 0; s < EPOLL_TABLE_SIZE; ++s)
+        for (int i = 0; st->epoll_table[s].in_use && i < st->epoll_table[s].n_entries; ++i)
+            if (st->epoll_table[s].entries[i].fd == fd)
+                st->epoll_table[s].entries[i].told &= ~(wrote ? LX_EPOLLOUT : LX_EPOLLIN);
+}
+
+/* close(fd) · un epoll cerrado suelta su lista, y un fd cerrado sale de las listas donde este.  No se hacia: el siguiente con ese
+ * numero heredaba lo del anterior, y un proceso no podia abrir mas de ocho en toda su vida. */
+void lucas_epoll_closed(lucas_state_t *st, int fd)
+{
+    for (int s = 0; s < EPOLL_TABLE_SIZE; ++s) {
+        if (!st->epoll_table[s].in_use) continue;
+        if (st->epoll_table[s].epfd == fd) {
+            memset(&st->epoll_table[s], 0, sizeof(st->epoll_table[s]));
+            if (st->n_epoll_instances > 0) st->n_epoll_instances--;
+            continue;
+        }
+        for (int i = 0; i < st->epoll_table[s].n_entries; ++i)
+            if (st->epoll_table[s].entries[i].fd == fd) {
+                st->epoll_table[s].entries[i] = st->epoll_table[s].entries[--st->epoll_table[s].n_entries];
+                break;
+            }
+    }
+}
+
+/* Le sumaron a un eventfd: es un cambio para todo el que lo mira, aunque no haya leido lo anterior (el despertador de mio, el de
+ * tokio y el de GTK escriben y nunca leen).  `cnt` es la descripcion, que puede estar en varias cajas. */
+void lucas_epoll_eventfd_written(const int64_t *cnt)
+{
+    for (int b = 0; b < SOTBOX_MAX_SLOTS; ++b) {
+        lucas_state_t *o = sotbox_get_slot(b);
+        if (!o || o->exited) continue;
+        for (int s = 0; s < EPOLL_TABLE_SIZE; ++s)
+            for (int i = 0; o->epoll_table[s].in_use && i < o->epoll_table[s].n_entries; ++i) {
+                const int fd = o->epoll_table[s].entries[i].fd;
+                if (fd < 0 || fd >= LUCAS_MAX_FDS || o->fds[fd].kind != LUCAS_FD_EVENTFD) continue;
+                if (lucas_fd_cursor(o, &o->fds[fd]) == cnt) o->epoll_table[s].entries[i].told &= ~LX_EPOLLIN;
+            }
+    }
+}
+
 int64_t iomux_epoll_ctl(lucas_state_t *st, int epfd, int op, int fd,
                          uintptr_t event_vaddr) {
     int slot = epoll_slot_for_fd(st, epfd);
@@ -847,6 +905,7 @@ int64_t iomux_epoll_ctl(lucas_state_t *st, int epfd, int op, int fd,
         st->epoll_table[slot].entries[n].fd        = fd;
         st->epoll_table[slot].entries[n].events    = ev.events;
         st->epoll_table[slot].entries[n].user_data = ev.data;
+        st->epoll_table[slot].entries[n].told      = 0;
         st->epoll_table[slot].n_entries = n + 1;
         printf("[epoll] ctl op=ADD fd=%d events=0x%x epfd=%d\n",
                fd, (unsigned)ev.events, epfd);
@@ -856,6 +915,7 @@ int64_t iomux_epoll_ctl(lucas_state_t *st, int epfd, int op, int fd,
         if (existing < 0) return -(int64_t)2;  /* -ENOENT */
         st->epoll_table[slot].entries[existing].events    = ev.events;
         st->epoll_table[slot].entries[existing].user_data = ev.data;
+        st->epoll_table[slot].entries[existing].told      = 0;
         printf("[epoll] ctl op=MOD fd=%d events=0x%x epfd=%d\n",
                fd, (unsigned)ev.events, epfd);
         return 0;

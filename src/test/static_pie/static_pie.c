@@ -2,11 +2,14 @@
  * Todo lo que imprime es igual en cualquier Linux; se corre en el del anfitrion y en el señuelo, y se comparan. */
 #define _GNU_SOURCE
 #include <elf.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -48,6 +51,21 @@ int main(int argc, char **argv)
         const int sent = pthread_kill(a, SIGUSR1);
         pthread_join(a, 0); pthread_join(b, 0);
         printf("suma=%ld numeros=%d,%d señal=%d,%d\n", total, oa, ob, sent, caught);
+    }
+    {                                                           /* epoll por cambio: avisa una vez, y otra cuando pasa algo */
+        const int ep = epoll_create1(0), ev = eventfd(0, EFD_NONBLOCK); int p2[2]; char c; uint64_t one = 1, sum = 0;
+        struct epoll_event e = { .events = EPOLLIN | EPOLLET }, got2[4];
+        epoll_ctl(ep, EPOLL_CTL_ADD, ev, &e);
+        write(ev, &one, 8); const int n1 = epoll_wait(ep, got2, 4, 0), n2 = epoll_wait(ep, got2, 4, 0);      /* sin leer: 1, 0 */
+        write(ev, &one, 8); const int n3 = epoll_wait(ep, got2, 4, 0);                                        /* otro cambio: 1 */
+        read(ev, &sum, 8);  const int n4 = epoll_wait(ep, got2, 4, 0);                                        /* vacio: 0 */
+        pipe2(p2, O_NONBLOCK); epoll_ctl(ep, EPOLL_CTL_ADD, p2[0], &e);
+        write(p2[1], "ab", 2); const int n5 = epoll_wait(ep, got2, 4, 0), n6 = epoll_wait(ep, got2, 4, 0);
+        read(p2[0], &c, 1); read(p2[0], &c, 1); write(p2[1], "c", 1); const int n7 = epoll_wait(ep, got2, 4, 0);
+        e.events = EPOLLIN | EPOLLONESHOT; epoll_ctl(ep, EPOLL_CTL_MOD, p2[0], &e);
+        const int n8 = epoll_wait(ep, got2, 4, 0), n9 = epoll_wait(ep, got2, 4, 0);
+        printf("cambio=%d%d%d%d suma=%lu pipe=%d%d%d una=%d%d\n", n1, n2, n3, n4, (unsigned long)sum, n5, n6, n7, n8, n9);
+        close(ep); close(ev); close(p2[0]); close(p2[1]);
     }
     fflush(stdout);
     const pid_t kid = fork();

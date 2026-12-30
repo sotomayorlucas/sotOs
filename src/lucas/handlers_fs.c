@@ -3023,6 +3023,7 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
     if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
     lucas_fd_t *e = &st->fds[fd];
     int rc = 0;
+    if (st->n_epoll_instances > 0) { extern void lucas_epoll_closed(lucas_state_t *, int); lucas_epoll_closed(st, (int)fd); }
 
     /* M4 · the memfd close is NOT a pool ref — close() is immediate and races
      * ahead of libwayland's buffered wl_buffer.destroy.  The pool is freed by
