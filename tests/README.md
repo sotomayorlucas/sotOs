@@ -8,6 +8,7 @@ make test-quick    # sin langsec ni la nanoVM
 | Prueba | Qué comprueba | Sobre qué |
 |---|---|---|
 | `check_sdf.py` | invariantes de confinamiento, un solo escritor por región de contrato, el slot gráfico sin red, y coherencia con `layout.h`; 8 defectos plantados deben detectarse | el SDF |
+| `check_lucas_split.py` | el servidor LucAs del slot 0 y el del gemelo no contienen el módulo gráfico (socket Wayland, memfd, mmap, puente); el del slot gráfico sí | los binarios |
 | `check_links.py` | todo enlace interno de los `.md` resuelve dentro del árbol; ninguno sale del repositorio | el árbol |
 | `host/ring_test.c` | anillos: cada extremo corre con los permisos de mapeo que le da el SDF (una escritura indebida mata la prueba); orden, registros, productor hostil | host |
 | `host/capsule_test.c` | hashes y Ed25519 contra vectores publicados (RFC 8032) y una firma maleada; cápsulas con 19 negativos | host |

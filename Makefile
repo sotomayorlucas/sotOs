@@ -237,9 +237,10 @@ $(BRIDGE_OBJ): $(B)/gen/wb_keymap.h
 LUCAS_CFLAGS := -Imercury/capsules -I$(B)/gen/keys -Iuserland/wayland_bridge
 $(O)/execution/lucas/%.o: CFLAGS += $(LUCAS_CFLAGS)
 $(O)/execution/lucas/lucas.o: $(CONTRACT_H) $(KEY_H)
-# Lo que comparten las tres variantes del servidor de ABI.
-LUCAS_COMMON := $(O)/execution/lucas/guest_loader.o $(O)/execution/lucas/guest_shm.o $(BRIDGE_OBJ) \
-                $(CAPS_OPEN_OBJ) $(UI_OBJ)
+# Lo que comparten las tres variantes del servidor de ABI. El módulo gráfico (socket
+# Wayland, memfd, mmap y el puente) NO está acá: solo lo enlaza el slot gráfico.
+LUCAS_COMMON := $(O)/execution/lucas/guest_loader.o $(CAPS_OPEN_OBJ) $(UI_OBJ)
+LUCAS_GFX := $(O)/execution/lucas/lucas_gfx.o $(O)/execution/lucas/guest_shm.o $(BRIDGE_OBJ)
 $(B)/lucas_slot.elf: $(O)/execution/lucas/lucas.o $(O)/execution/lucas/guest_image.o $(LUCAS_COMMON) \
                      $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -258,13 +259,13 @@ $(B)/twin_slot.elf: $(O)/execution/lucas/lucas_twin.o $(O)/execution/lucas/guest
 $(O)/execution/lucas/guest_image_wl.o: execution/lucas/guest_image.S $(B)/guest/wl_demo.elf
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/wl_demo.elf"' -c -o $@ $<
-$(O)/execution/lucas/lucas_gfx.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
+$(O)/execution/lucas/lucas_slot1.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) -DSLOT_NODE_NAME='"sotos/slot/1"' \
 	    -DSLOT_PEER_NAME='"sotos/pd/mercury_gate"' -DSLOT_GUEST_SIZE=L_SLOT1_GUEST_SIZE \
 	    -DSLOT_LABEL='"slot1"' -DSLOT_GUEST_NAME='"wl_demo"' -DSLOT_WINDOW_BRIDGE=1 -c -o $@ $<
-$(B)/lucas_gfx_slot.elf: $(O)/execution/lucas/lucas_gfx.o $(O)/execution/lucas/guest_image_wl.o $(LUCAS_COMMON) \
-                         $(B)/libsddf_util_debug.a
+$(B)/lucas_gfx_slot.elf: $(O)/execution/lucas/lucas_slot1.o $(O)/execution/lucas/guest_image_wl.o $(LUCAS_GFX) \
+                         $(LUCAS_COMMON) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 $(B)/sotbox_stub.elf: $(O)/execution/lucas/stub.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@

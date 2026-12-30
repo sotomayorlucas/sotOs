@@ -203,8 +203,8 @@ se midió latencia.
 | Pieza | Qué falta |
 |---|---|
 | sotHyper | red a través de Mercury, consola propia, pantalla, control desde `sotsh`, introspección. Hoy solo arranca un Linux por el UART de depuración, en un perfil aparte |
-| LucAs | todo salvo 26 llamadas de un proceso de un hilo (17 de v0.1 y las 9 de un cliente Wayland); el problema de x7 (P-01) no está resuelto |
-| `wayland_bridge` | hecho en v0.2 para LucAs con un cliente Wayland de socket. Faltan libwayland dentro del invitado, sotHyper, y lo que piden GTK y SDL (`userland/wayland_bridge/README.md`) |
+| LucAs | todo salvo 17 llamadas de un proceso de un hilo, y 9 más solo en el slot gráfico (un módulo aparte, `lucas_gfx.c`); el problema de x7 (P-01) no está resuelto |
+| `wayland_bridge` | hecho en v0.2 para LucAs con un cliente Wayland de socket. Faltan el puente en sotHyper, que es el camino para GTK y SDL, y lo que pide un toolkit (`userland/wayland_bridge/README.md`) |
 | Shadow Twin | timeout del gemelo, minimización, `.mrepro`, comparar respuestas, proyección de la dirección en lecturas |
 | Cápsulas | firmadas con Ed25519 desde v0.1.1. Faltan rotación y custodia de claves; las de desarrollo son públicas |
 | Compositor | puntero, varias ventanas por cliente, foco por clic, apilado y mover: hechos en v0.2. Faltan redimensionar, popups, subsuperficies, `wl_output`, daño parcial y mouse relativo |
@@ -225,11 +225,11 @@ se midió latencia.
 - `execution/lucas/guest_image.S:3`
 - `execution/lucas/guest_loader.c:71`
 - `execution/lucas/guest_loader.h:12`
-- `execution/lucas/lucas.c:36`
-- `execution/lucas/lucas.c:445`
-- `execution/lucas/lucas.c:516`
-- `execution/lucas/lucas.c:734`
-- `execution/lucas/lucas.c:1082`
+- `execution/lucas/lucas.c:42`
+- `execution/lucas/lucas.c:453`
+- `execution/lucas/lucas.c:787`
+- `execution/lucas/lucas_gfx.c:103`
+- `execution/lucas/lucas_gfx.c:321`
 - `execution/sothyper/README.md:37`
 - `execution/sothyper/vmm.c:23`
 - `mercury/shadow_twin/shadow.c:35`

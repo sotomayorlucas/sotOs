@@ -15,6 +15,7 @@ run() { echo; echo "### $1"; shift; "$@" || { fail=1; echo "### FALLA"; }; }
 
 run "invariantes del SDF" python3 tests/check_sdf.py
 run "enlaces de la documentacion" python3 tests/check_links.py
+run "el LucAs del slot 0 no crecio: lo grafico solo esta en el slot grafico" python3 tests/check_lucas_split.py
 run "anillos de un solo escritor (host)" build/host/ring_test
 run "capsulas firmadas (host)" build/host/capsule_test
 run "compositor: clics, arrastre, buffers y marcos (host)" build/host/compositor_test

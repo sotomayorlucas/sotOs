@@ -21,7 +21,7 @@ sin ver el framebuffer ni mapear nada fuera de su memoria.
 | `keymap.xkb` | el mapa de teclado xkb fijo (US) que se le entrega a los clientes |
 
 El cliente de prueba está en `execution/lucas/guest/wl_demo.c` y el anfitrión
-del puente (socket, `memfd`, `mmap`) en `execution/lucas/lucas.c`.
+del puente (socket, `memfd`, `mmap`) en `execution/lucas/lucas_gfx.c`.
 
 ## Qué hace el puente
 
@@ -107,21 +107,34 @@ salteándose la copia.
 | Cómo salen los mensajes del invitado | no salen: el puente vive en el mismo PD que atiende la llamada | un **dispositivo virtio** entre el proxy y el VMM (virtio-console alcanza para los bytes; virtio-wl o virtio-gpu con contexto cross-domain es lo que usa crosvm) |
 | Dónde vive `bridge.c` | en `lucas_slot_N` | en el VMM (`execution/sothyper/`), igual: sus `wb_ops_t` son la única parte nueva |
 | Memoria de un pool | un tramo de la memoria del invitado que LucAs administra (`guest_shm.c`); `pool_memory` es un puntero | páginas del invitado que el proxy fija y anuncia; `pool_memory` traduce direcciones físicas del invitado. Alternativa: que el proxy copie al dispositivo |
-| Llamadas que hubo que agregar | `connect`, `sendmsg`, `recvmsg`, `ppoll`, `fcntl`, `memfd_create`, `ftruncate`, `mmap`, `munmap` | ninguna: es Linux |
+| Llamadas que hubo que agregar | `connect`, `sendmsg`, `recvmsg`, `ppoll`, `fcntl`, `memfd_create`, `ftruncate`, `mmap`, `munmap`, solo en el slot gráfico (`execution/lucas/lucas_gfx.c`) | ninguna: es Linux |
 | Mapa de teclado | un `memfd` de LucAs | un `memfd` que crea el proxy con el texto que le manda el VMM |
+
+## Por qué en LucAs, si el destino es sotHyper
+
+La hoja de versiones dice que la compatibilidad con software Linux sin
+modificar la da sotHyper, y que LucAs no se agranda para alcanzarla. El puente
+se probó primero en LucAs porque sotHyper todavía no tiene dispositivos (P-09)
+y hacía falta un cliente real del otro lado para validar el traductor y el
+compositor. El costo son nueve llamadas y un módulo (`lucas_gfx.c`) que solo se
+enlazan en el slot gráfico; el LucAs del slot 0 no cambió
+(`tests/check_lucas_split.py`). Lo que queda de este trabajo cuando el puente
+se mude al VMM es lo que importa: `bridge.c`, el compositor con puntero y
+varias ventanas, `wl_demo` y las pruebas. El slot gráfico de LucAs es andamio.
 
 ## Próximos pasos hacia GTK o SDL
 
-En orden; cada uno es verificable por separado.
+En orden; cada uno es verificable por separado. **El camino es sotHyper**: con
+un kernel Linux en el invitado, GTK y SDL corren con la libc de su
+distribución y no hay que emular nada.
 
-1. **Una libc de verdad en el invitado.** musl estático para aarch64, y
-   libwayland-client enlazada contra ella. En LucAs eso pide, como mínimo:
-   TLS (`tpidr_el0`), `writev`/`readv`, `clock_gettime`, `rt_sigaction` y
-   `rt_sigprocmask` (aunque no entreguen señales), `getpid`/`gettid`,
-   `eventfd2` o `pipe2` (los usa libwayland para despertar su cola) y `futex`.
-   Es P-03.
+1. **El puente en sotHyper** (depende de P-09): el proxy dentro del invitado y
+   el dispositivo, según la tabla de arriba. `bridge.c` no cambia: se escriben
+   otros `wb_ops_t`.
 2. **`xdg-shell` con libwayland** en el host: generar las interfaces con
-   `wayland-scanner` y repetir `tests/wl_bridge_on_host.py` con `weston-simple-shm`.
+   `wayland-scanner` y repetir `tests/wl_bridge_on_host.py` con
+   `weston-simple-shm`. No depende de sotHyper y encuentra lo que le falta al
+   compositor antes de tener el invitado.
 3. **Lo que un toolkit pide y el compositor no tiene:** `wl_output`,
    `wl_subcompositor`, `wl_data_device_manager`, `xdg_wm_base` versión 2 o más
    con popups (`xdg_positioner`), `wl_surface.set_buffer_scale`,
@@ -131,9 +144,11 @@ En orden; cada uno es verificable por separado.
    menos que GTK: es el primer objetivo razonable.
 4. **Mensajes de 4096 bytes** (`SOT_WL_MSG_MAX`) y más de un cliente por slot
    (hoy el segundo `connect` recibe `ECONNREFUSED`).
-5. **sotHyper:** el proxy del invitado y el dispositivo, según la tabla. Con un
-   kernel Linux real en el invitado desaparece el paso 1: GTK y SDL corren con
-   la libc de su distribución.
-6. **Rendimiento.** Cada `commit` copia el buffer; el compositor lo vuelve a
+5. **Rendimiento.** Cada `commit` copia el buffer; el compositor lo vuelve a
    copiar al scanout. Para video o juegos hace falta daño parcial de punta a
    punta (el compositor hoy repinta la ventana entera) o dmabuf.
+
+Lo que **no** se planea: llevar libwayland, musl o un toolkit al slot gráfico
+de LucAs. Pediría TLS, hilos, `futex`, `eventfd`, señales y decenas de
+llamadas más, que es exactamente la cinta de correr que la hoja de versiones
+descarta.

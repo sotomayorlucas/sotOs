@@ -249,6 +249,27 @@ atenuación, así que es parte de la política aunque no del filtro.
 
 Para G3 se agregan el compositor y los dos drivers de entrada y salida.
 
+**Qué cambió en el TCB con el escritorio interactivo (v0.2).**
+
+- *G1 y G2: nada.* `lucas_slot_1` (el slot gráfico) no tiene red: no comparte
+  regiones ni canales con `mercury_gate` ni con el pipeline de red
+  (`check_sdf.py`, I9), así que ni él ni `wayland_bridge` entran en ese TCB. El
+  servidor del slot 0, que sí está, no ganó código: las nueve llamadas que
+  necesita un cliente Wayland y el puente están en `execution/lucas/lucas_gfx.c`,
+  que solo se enlaza en el slot gráfico (`tests/check_lucas_split.py` lo
+  comprueba sobre los binarios).
+- *G3: el compositor creció, y sigue siendo el único juez.* Entran al TCB de G3
+  `wl_server.c`, `scene.c` y `decor.c` (son el compositor), y el driver de
+  entrada ahora atiende también el puntero. `wayland_bridge` y `lucas_slot_1`
+  **no** entran: para el compositor son un cliente más, que llega por un canal
+  de sotBox (20..29) y al que le valida cada mensaje y cada buffer. Un puente
+  comprometido dibuja lo que quiera dentro de sus ventanas y nada más. Lo que
+  el puente sí protege es al slot de sí mismo: es el único punto por el que
+  salen píxeles del invitado.
+- *Contratos.* `sot/input.h` y `sot/wl.h` solo ganaron constantes y dos
+  funciones de conversión; ninguna estructura cambió y no hay regiones nuevas
+  con dos escritores (I8 pasa con las regiones nuevas del slot gráfico).
+
 **Lo que este modelo no cubre.**
 
 - Canales encubiertos y de tiempo. Dentro del contrato un sotBox comprometido

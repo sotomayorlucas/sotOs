@@ -6,6 +6,7 @@ Corre un ejecutable Linux aarch64 sin modificar dentro de un sotBox.
 |---|---|
 | `lucas.c` | el servidor de ABI: un PD que atiende las llamadas al sistema de su hijo |
 | `guest_loader.[ch]` | cargador ELF y pila inicial (con entorno); lógica pura, probada en el host |
+| `lucas_gfx.c`, `lucas_priv.h` | el módulo gráfico: socket Wayland emulado, `memfd`, `mmap` y el puente. **Solo se enlaza en un slot gráfico** |
 | `guest_shm.[ch]` | `memfd_create` y `mmap` sobre una arena de la memoria del invitado; lógica pura, probada en el host |
 | `linux_abi.h` | los números de llamada y de error que se entienden |
 | `stub.c` | la imagen vacía con la que arranca el PD hijo |
@@ -34,12 +35,27 @@ falta. El LucAs de sotOs dependía de un parche al kernel para evitarlo.
 
 ## Qué soporta
 
-Un proceso, un hilo, ELF estático no PIE. 26 llamadas. Las 17 de v0.1: `write`,
-`brk`, `socket`, `bind`, `listen`, `accept`/`accept4`, `recvfrom`, `sendto`,
-`pselect6`, `setsockopt`, `shutdown`, `close`, `nanosleep`, `ioctl`,
-`exit`/`exit_group`. Y las 9 que necesita un cliente Wayland (v0.2): `connect`,
-`sendmsg`, `recvmsg`, `ppoll`, `fcntl`, `memfd_create`, `ftruncate`, `mmap`,
-`munmap`. Cualquier otra devuelve `-ENOSYS` y queda contada en `slot N status`.
+Un proceso, un hilo, ELF estático no PIE.
+
+- **En todo slot, 17 llamadas** (las de v0.1): `write`, `brk`, `socket`,
+  `bind`, `listen`, `accept`/`accept4`, `recvfrom`, `sendto`, `pselect6`,
+  `setsockopt`, `shutdown`, `close`, `nanosleep`, `ioctl`, `exit`/`exit_group`.
+- **Solo en un slot gráfico, 9 más** (v0.2, `lucas_gfx.c`): `connect`,
+  `sendmsg`, `recvmsg`, `ppoll`, `fcntl`, `memfd_create`, `ftruncate`, `mmap`,
+  `munmap`.
+
+Cualquier otra devuelve `-ENOSYS` y queda contada en `slot N status`.
+
+**Un desvío, aislado.** La hoja de versiones fija que LucAs es para servicios
+chicos y que lo gráfico pesado va a sotHyper. El slot gráfico va contra eso:
+existe porque era la forma más corta de tener un cliente Wayland real detrás
+de `wayland_bridge` antes de que sotHyper tenga dispositivos. Por eso está en
+un archivo aparte que el servidor del slot 0 y el del gemelo no enlazan
+(`tests/check_lucas_split.py` lo comprueba sobre los binarios): los dos PDs
+que abren cápsulas siguen siendo exactamente el LucAs de v0.1. **No se planea
+agrandar el slot gráfico** (hilos, una libc completa, libwayland): eso es de
+sotHyper. Si el puente se muda al VMM, `lucas_gfx.c`, `guest_shm.[ch]` y el
+slot 1 se pueden borrar sin tocar lo demás.
 
 - Los sockets no son sockets: `accept` entrega conexiones que Mercury ya
   aceptó y `recv` entrega el contenido de cápsulas verificadas.

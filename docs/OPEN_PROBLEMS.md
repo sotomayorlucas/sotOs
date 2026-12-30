@@ -21,7 +21,7 @@ encarar está en [ROADMAP.md](ROADMAP.md).
 | P-07 | Driver virtio-gpu de sDDF al transporte nuevo; driver virtio-input upstream (teclado y puntero **hechos en v0.2**) | SO | TP |
 | P-08 | Clementina en RISC-V | SO | TP largo |
 | P-09 | sotHyper detrás de Mercury | Virtualización | tesis |
-| P-10 | `wayland_bridge`: **hecho en v0.2 para LucAs** con un cliente Wayland de socket; faltan libwayland en el invitado, sotHyper y GTK/SDL | Gráficos | TP largo |
+| P-10 | `wayland_bridge`: **hecho en v0.2 para LucAs** con un cliente Wayland de socket; faltan sotHyper (el camino para GTK/SDL) y lo que pide un toolkit | Gráficos | TP largo |
 | P-11 | sotFS como PD | SO / FS | tesis |
 | P-12 | Probar las invariantes del SDF en vez de chequearlas | Métodos formales | TP |
 | P-13 | Contratos con estado | Lenguajes | tesis |
@@ -70,13 +70,14 @@ el reconocedor acepta una entrada si y solo si la especificación la acepta.
 
 ## P-03 · LucAs: de un proceso a un sistema
 
-LucAs atiende 26 llamadas para un proceso de un hilo (las 17 de v0.1 más las 9
-que necesita un cliente Wayland, v0.2). Cada ítem es un TP:
+LucAs atiende 17 llamadas para un proceso de un hilo, y 9 más solo en un slot
+gráfico (v0.2, `execution/lucas/lucas_gfx.c`: lo que usa un cliente Wayland).
+La hoja de versiones acota este problema: LucAs es para servicios chicos y no
+se lo lleva a cientos de llamadas; lo pesado va a sotHyper. Dentro de ese
+límite, cada ítem es un TP:
 
-- `mmap` con offset, `MAP_FIXED` y `mprotect` sobre la región del invitado
-  (`mmap`/`munmap` anónimo y de `memfd` ya están: `execution/lucas/guest_shm.c`).
-- Lo que pide una libc real (musl) y libwayland-client: `writev`/`readv`,
-  `clock_gettime`, `rt_sigaction`, `getpid`, `eventfd2`/`pipe2`.
+- `mmap`/`munmap` anónimo y `mprotect` sobre la región del invitado, en todo
+  slot (hoy `mmap` solo existe en el slot gráfico: `execution/lucas/guest_shm.c`).
 - Hilos (`clone`, `futex`, TLS vía `tpidr_el0`).
 - Señales.
 - ELF estático-PIE y enlazado dinámico (el LucAs de sotOs los tenía).
@@ -176,11 +177,13 @@ aarch64) abre dos ventanas dentro del sotBox del slot 1, con puntero y teclado.
 La libwayland-client real del host pasa por el puente hasta el pool.
 
 **Falta** para la meta original (una aplicación GTK o SDL sin modificar dentro
-de un sotBox), en el orden de `userland/wayland_bridge/README.md`: una libc
-real y libwayland en el invitado (es P-03), las interfaces que un toolkit exige
-y el compositor no tiene (`wl_output`, `wl_subcompositor`, popups,
-`wl_data_device_manager`), mensajes de 4096 bytes, y el puente para sotHyper
-(un proxy en el invitado y un dispositivo virtio; depende de P-09).
+de un sotBox), en el orden de `userland/wayland_bridge/README.md`: el puente
+para sotHyper (un proxy en el invitado y un dispositivo virtio; depende de
+P-09), que es el camino para software sin modificar; las interfaces que un
+toolkit exige y el compositor no tiene (`wl_output`, `wl_subcompositor`,
+popups, `wl_data_device_manager`); y mensajes de 4096 bytes. El slot gráfico de
+LucAs es un andamio para probar el puente, no el destino: no se planea llevarle
+una libc completa ni libwayland.
 
 ## P-11 · sotFS como PD
 
