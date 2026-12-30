@@ -795,11 +795,11 @@ int main(int argc, char *argv[]) {
                         { int ds = synth_shell_slot_of(fh.conn_id);
                           if (ds >= 0) {
                               static uint8_t dbuf[1024];
-                              static uint8_t dresp[1024 + 64];
+                              static uint8_t dresp[SSH_DATA_OUT_MAX];
                               bytepipe_ring_t *dso =
                                   (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(ds);
                               for (;;) {
-                                  if (bytepipe_room_via(in_p2c, in_c2p) < 1100u) break;
+                                  if (bytepipe_room_via(in_p2c, in_c2p) < SSH_DATA_OUT_MAX + 16u) break;
                                   uint32_t dn = bytepipe_pull(dso, &g_shell_out_rd[ds],
                                                               dbuf, sizeof dbuf);
                                   if (dn == 0) break;
@@ -875,8 +875,9 @@ int main(int argc, char *argv[]) {
                             excmd[0] = (uint8_t)slot;
                             uint32_t exlen = ssh_take_exec_cmd(fh.conn_id, excmd + 1,
                                                                sizeof excmd - 1);
-                            bytepipe_push_frame(in_p2c, fh.conn_id, BYTEPIPE_PORT_SHELL_START,
-                                                excmd, exlen + 1);
+                            /* TODO LO DE LA RANURA, ANTES DE PEDIR EL SHELL.  Estaba despues: apenas sale el pedido orch puede correr y
+                             * el shell escribir, y el cursor se ponia en «lo escrito hasta ahora», o sea que se salteaba ese
+                             * principio.  Con la maquina cargada, una sesion perdio el prompt, dos ordenes y media salida (S-055). */
                             g_ssh_shell_conn[slot] = fh.conn_id;
                             /* a recycled slot must not inherit the previous session's EOF */
                             __atomic_store_n(&((bytepipe_ring_t *)
@@ -889,6 +890,8 @@ int main(int argc, char *argv[]) {
                                     (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(slot);
                                 g_shell_out_rd[slot] =
                                     __atomic_load_n(&sr->w, __ATOMIC_ACQUIRE); }
+                            bytepipe_push_frame(in_p2c, fh.conn_id, BYTEPIPE_PORT_SHELL_START,
+                                                excmd, exlen + 1);
                             ssh_shell_set_free(synth_shell_slots_free());
                             printf("[synth-srv] ssh-shell START · conn=%u slot=%d → orch (%d free)\n",
                                    fh.conn_id, slot, synth_shell_slots_free());
@@ -1047,7 +1050,7 @@ int main(int argc, char *argv[]) {
                      * One pair per session is what makes this a loop instead of a
                      * single global cursor pointed at a single global conn. */
                     static uint8_t sbuf[1024];
-                    static uint8_t resp[1024 + 64];
+                    static uint8_t resp[SSH_DATA_OUT_MAX];
                     for (unsigned si = 0; si < BYTEPIPE_SHELL_SLOTS; ++si) {
                         if (g_ssh_shell_conn[si] == 0) continue;
                         bytepipe_ring_t *so =
@@ -1086,7 +1089,7 @@ int main(int argc, char *argv[]) {
                              * silent hole to a silent truncation (every push
                              * site discards the return value, so nobody
                              * retries). */
-                            if (bytepipe_room_via(in_p2c, in_c2p) < 1100u) break;
+                            if (bytepipe_room_via(in_p2c, in_c2p) < SSH_DATA_OUT_MAX + 16u) break;
                             n = bytepipe_pull(so, &g_shell_out_rd[si], sbuf, sizeof sbuf);
                             if (n == 0) break;
                             g_so_pulls[si]++; g_so_bytes[si] += n;

@@ -35,6 +35,10 @@
 #define SSH_MSG_CHANNEL_OPEN           90
 #define SSH_MSG_CHANNEL_OPEN_CONFIRM   91
 #define SSH_MSG_CHANNEL_OPEN_FAILURE   92
+/* Lo mas que escribe ssh_emit_channel_data con 1024 bytes de datos: el paquete (1088 con HMAC) y, la primera vez, la consulta de
+ * cursor adelante (64).  El buffer media 1088: si la primera salida de un shell llegaba de a 1024, no entraban los dos, salia la
+ * consulta y los datos se tiraban en silencio (S-055). */
+#define SSH_DATA_OUT_MAX 1184u
 #define SSH_MSG_CHANNEL_WINDOW_ADJUST  93
 #define SSH_EARLY_MAX  32768u   /* one full packet: the client sends stdin right behind the exec request */
 #define SSH_OUR_WINDOW                 0x00200000u   /* 2 MiB · what OpenSSH's sshd advertises */
