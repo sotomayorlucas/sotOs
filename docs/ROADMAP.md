@@ -42,6 +42,65 @@ Shadow Twin completo: timeouts, comparación de respuestas, minimización y
 Fuera hasta nuevo aviso: daVE, y el perfil deception completo (personas, red
 sintética), que dependen de sotHyper detrás de Mercury y de sotFS.
 
+## Principios de alcance (v0.2 en adelante)
+
+Son el criterio con el que se revisa cada rama antes de integrarla. Una rama que
+contradice uno de estos puntos no entra, o entra con el desvío aislado y escrito.
+
+### 1. No subirse a la cinta de correr de las ABIs
+
+LucAs es para servicios chicos y estáticos, donde importa que el slot sea
+mínimo. La compatibilidad con software Linux sin modificar la da sotHyper, con
+`wayland_bridge` para lo gráfico. No se planifica llevar LucAs a cientos de
+llamadas al sistema ni retomar daVE mientras ese camino resuelva el problema.
+
+En la práctica: si una pieza nueva necesita muchas llamadas que LucAs no tiene
+(sockets Unix, `mmap` de archivos, hilos), se integra sobre sotHyper en lugar de
+agrandar LucAs.
+
+### 2. Cuidar lo que hay que poder verificar
+
+`comic-rs` y `mercury_gate` están en el TCB de G1 y G2. No se le agrega
+complejidad al lenguaje `comic` sin una razón que lo justifique frente a P-02
+(verificar el reconocedor), y no se escriben más máquinas de estado de
+protocolo a mano dentro de `gate.c`. Toda necesidad nueva de estado de sesión se
+anota como insumo de P-13 (contratos con estado) en vez de resolverse ad hoc.
+
+### 3. Pensar en salir de QEMU
+
+El destino es hardware real y `rv64gc`, donde la verificación de MCS está más
+cerca (P-08). Por eso:
+
+- Lo específico de `qemu_virt_aarch64` (direcciones físicas, offsets de virtio,
+  detalles del GICv2) vive en `system/` y `drivers/`. Fuera de ahí se rechaza o
+  se aísla detrás de una constante de `layout.h`.
+- Todo lo que toca DMA queda aislado y documentado. Hoy no hay IOMMU: un driver
+  le da direcciones físicas al dispositivo y nada lo acota. En una placa con
+  IOMMU/SMMU eso cambia, y el código tiene que estar en un lugar donde se pueda
+  cambiar.
+
+### 4. Auditar el TCB y el SDF en cada integración
+
+Cada rama que agrega PDs, regiones o canales dice cómo queda el TCB en
+`ARCHITECTURE.md` y lo prueba en `tests/check_sdf.py`. En particular:
+
+- **sotHyper con Split-TCP.** El lwIP interno del VMM queda dentro del slot: si
+  se compromete, no puede saltearse `mercury_gate` ni hablar con
+  `virtio_net_drv` o `net_stack`. Tiene que ser una invariante comprobada, no
+  una frase.
+- **Puntero y `wayland_bridge`.** Lo que se agregue a `sot/input.h` y `sot/wl.h`
+  mantiene un solo escritor por región (I8). Ningún cliente amplía el TCB de
+  G1/G2 ni puede falsificar un marco de confianza (G3).
+
+### 5. Servir a dos comunidades
+
+- **Honestidad sobre los límites**, al nivel de `ARCHITECTURE.md` §6: nada de
+  humo sobre verificación formal ni sobre la seguridad del DMA.
+- **Infraestructura reutilizable hacia upstream.** Los drivers y arreglos que le
+  sirven a la comunidad de seL4 (`drivers/virtio_input/`, lo que surja sobre
+  sDDF) se mantienen limpios, sin dependencias del resto de sotOs, y bajo
+  BSD-2-Clause para poder proponerlos.
+
 ## Cómo se trabaja en paralelo
 
 1. Un carril por directorio y por rama; los contratos compartidos no se tocan
