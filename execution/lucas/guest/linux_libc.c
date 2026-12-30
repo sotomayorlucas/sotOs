@@ -10,6 +10,7 @@
  * No es una libc general. Lo que no está acá, no está.
  */
 #include <mlibc.h>
+#include <linux_extra.h>
 #include "linux_syscall.h"
 
 int errno;
@@ -342,8 +343,7 @@ static int unsupported(void)
 
 int connect(int s, const struct sockaddr *a, socklen_t n)
 {
-    (void)s; (void)a; (void)n;
-    return unsupported();
+    return (int)check(linux_syscall(SYS_connect, s, (long)a, n, 0, 0, 0));
 }
 
 int getsockopt(int s, int l, int o, void *v, socklen_t *n)
@@ -395,6 +395,90 @@ const char *gai_strerror(int e)
 }
 
 /* ------------------------------------------------------------------ */
+/* Lo que usa un cliente Wayland: socket Unix con descriptores, memoria */
+/* compartida y poll (linux_extra.h). Una llamada al sistema cada una.  */
+/* ------------------------------------------------------------------ */
+
+ssize_t sendmsg(int s, const struct msghdr *msg, int flags)
+{
+    return check(linux_syscall(SYS_sendmsg, s, (long)msg, flags, 0, 0, 0));
+}
+
+ssize_t recvmsg(int s, struct msghdr *msg, int flags)
+{
+    return check(linux_syscall(SYS_recvmsg, s, (long)msg, flags, 0, 0, 0));
+}
+
+/* aarch64 no tiene poll: es ppoll con el tiempo en una timespec. */
+int poll(struct pollfd *fds, unsigned long n, int timeout_ms)
+{
+    struct timespec ts, *tsp = NULL;
+    if (timeout_ms >= 0) {
+        ts.tv_sec = timeout_ms / 1000;
+        ts.tv_nsec = (long)(timeout_ms % 1000) * 1000000;
+        tsp = &ts;
+    }
+    return (int)check(linux_syscall(SYS_ppoll, (long)fds, (long)n, (long)tsp, 0, 0, 0));
+}
+
+int memfd_create(const char *name, unsigned flags)
+{
+    return (int)check(linux_syscall(SYS_memfd_create, (long)name, flags, 0, 0, 0, 0));
+}
+
+int ftruncate(int fd, long length)
+{
+    return (int)check(linux_syscall(SYS_ftruncate, fd, length, 0, 0, 0, 0));
+}
+
+void *mmap(void *addr, size_t len, int prot, int flags, int fd, long offset)
+{
+    return (void *)check(linux_syscall(SYS_mmap, (long)addr, (long)len, prot, flags, fd, offset));
+}
+
+int munmap(void *addr, size_t len)
+{
+    return (int)check(linux_syscall(SYS_munmap, (long)addr, (long)len, 0, 0, 0, 0));
+}
+
+void exit(int code)
+{
+    linux_syscall(SYS_exit_group, code, 0, 0, 0, 0, 0);
+    for (;;) {
+    }
+}
+
+int strcmp(const char *a, const char *b)
+{
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
+    return (unsigned char)*a - (unsigned char)*b;
+}
+
+char *strstr(const char *haystack, const char *needle)
+{
+    size_t n = strlen(needle);
+    for (; *haystack; haystack++) {
+        if (memcmp(haystack, needle, n) == 0) return (char *)haystack;
+    }
+    return NULL;
+}
+
+/* El entorno es el que el núcleo (o LucAs) dejó en la pila inicial. */
+static char **environment;
+
+char *getenv(const char *name)
+{
+    size_t n = strlen(name);
+    for (char **e = environment; e && *e; e++) {
+        if (memcmp(*e, name, n) == 0 && (*e)[n] == '=') return *e + n + 1;
+    }
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
 /* Arranque                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -404,6 +488,7 @@ void linux_start(long *sp)
 {
     int argc = (int)sp[0];
     char **argv = (char **)&sp[1];
+    environment = argv + argc + 1;
     int rc = main(argc, argv);
     linux_syscall(SYS_exit_group, rc, 0, 0, 0, 0, 0);
     for (;;) {

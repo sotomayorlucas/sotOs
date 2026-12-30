@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Prueba de humo del corte vertical v0.1, sobre la imagen real en QEMU.
+"""Prueba de humo del corte vertical v0.1 y del escritorio interactivo de v0.2,
+sobre la imagen real en QEMU.
 
 No hay dobles: el cliente Modbus corre en el host y habla por TCP con el
 dispositivo virtio-net del invitado; las teclas entran por el dispositivo
-virtio-keyboard; lo que se verifica son las respuestas que vuelven por la red,
-el serie de depuración y píxeles de la pantalla.
+virtio-keyboard y el puntero por el dispositivo virtio-tablet; lo que se
+verifica son las respuestas que vuelven por la red, el serie de depuración y
+píxeles de la pantalla.
+
+La segunda mitad (escritorio interactivo) ejercita el camino completo de una
+ventana Wayland de un invitado: wl_demo (un cliente Wayland de socket, proceso
+Linux dentro del sotBox del slot 1) -> LucAs -> wayland_bridge -> compositor.
 
 Cada afirmación de confinamiento se prueba en los dos sentidos: lo válido tiene
 que pasar y lo inválido tiene que no pasar. Varias son diferenciales (el mismo
@@ -32,6 +38,22 @@ BAD_PROTO = '000400010006010300000002'       # Protocol ID = 1: fuera de contrat
 TEAL = (0x22, 0xA0, 0x90)
 AMBER = (0xD0, 0x8A, 0x20)
 PURPLE = (0xB0, 0x50, 0xC8)
+
+# ---- escritorio interactivo: geometría del mosaico en 1280x800 ----
+# Ventana principal de wl_demo (slot 1): tercer tercio de la columna derecha.
+DEMO_ORIGIN = (652, 560)                 # esquina de su contenido
+DEMO_CLICK_BOX = (652 + 40, 560 + 80)    # centro del cuadro que cambia con cada clic
+DEMO_KEY_BOX = (652 + 104, 560 + 80)     # centro del cuadro que cambia con cada tecla
+DEMO_NEUTRAL = (1100, 760)               # contenido de wl_demo donde no hay nada
+DEMO_FRAME = (1278, 700)                 # borde derecho de su marco
+# Segunda ventana de wl_demo: flotante, sobre la terminal.
+FLOAT_TITLE = (300, 334)
+FLOAT_BORDER = (241, 450)                # su borde izquierdo
+FLOAT_MOVE = (200, 120)                  # cuánto se la arrastra
+PARK = (900, 420)                        # donde se deja el puntero para que no tape lo que se mide
+RED, GREEN, WHITE_BOX = (0xD0, 0x30, 0x30), (0x30, 0xB0, 0x40), (0xF0, 0xF0, 0xF0)
+YELLOW = (0xD0, 0xC0, 0x30)
+BAR = (0x18, 0x24, 0x30)
 
 results = []
 
@@ -72,6 +94,113 @@ def pixel(q, x, y, tmp):
 def near(a, b, tol=40):
     """El marco sin foco se dibuja atenuado: se compara el tono, no el valor exacto."""
     return all(abs(x - y) <= tol for x, y in zip(a, b)) or all(abs(x * 2 - y) <= tol for x, y in zip(a, b))
+
+
+def interactive_desktop(q, tmp, keep):
+    """Puntero, foco por clic, apilado, arrastre y un cliente Wayland real por wayland_bridge."""
+    def px(x, y):
+        return pixel(q, x, y, tmp)
+
+    def moved(point, by=FLOAT_MOVE):
+        return (point[0] + by[0], point[1] + by[1])
+
+    print('cliente Wayland del invitado, por wayland_bridge')
+    q.wait_serial('slot1| wl_demo: mapa de teclado xkb', 20)
+    check('wl_demo (proceso Linux del slot 1) se conecto al socket Wayland que emula LucAs',
+          'slot1| wl_demo: conectado a /run/sot/wayland-0' in q.serial())
+    check('su ventana se ve: pixeles copiados por el puente desde el memfd del invitado',
+          px(*DEMO_CLICK_BOX) == RED, str(px(*DEMO_CLICK_BOX)))
+    check('con marco de sotBox puesto por el compositor (sin foco: atenuado)',
+          dimmed(px(*DEMO_FRAME), AMBER), str(px(*DEMO_FRAME)))
+    # La segunda ventana quedo detras de la terminal cuando Super+Esc trajo al operador al
+    # frente. Super+Tab recorre las ventanas (slot0, mercury-ui, wl_demo, su segunda ventana).
+    hidden = px(290, 500)
+    for _ in range(4):
+        q.key('meta_l', 'tab')
+        time.sleep(0.3)
+    check('abrio una segunda ventana sobre el mismo pool; Super+Tab la trae al frente con el foco',
+          hidden != RED and px(290, 500) == RED and bright(px(*FLOAT_BORDER), AMBER),
+          '%s %s %s' % (hidden, px(290, 500), px(*FLOAT_BORDER)))
+
+    print('puntero real (virtio-tablet) -> compositor')
+    q.pointer(300, 300)
+    drawn = (px(300, 300), px(301, 303))
+    q.pointer(*PARK)
+    check('el cursor se dibuja donde esta el puntero', drawn == ((0, 0, 0), (255, 255, 255)), str(drawn))
+    check('y al moverlo se restaura lo que tapaba', px(301, 303) not in ((0, 0, 0), (255, 255, 255)), str(px(301, 303)))
+
+    print('foco por clic')
+    mark = len(q.serial())
+    q.click(*DEMO_NEUTRAL)
+    q.pointer(*PARK)
+    check('un clic en la ventana le da el foco: su marco pasa a color pleno y el de la otra se atenua',
+          bright(px(*DEMO_FRAME), AMBER) and dimmed(px(*FLOAT_BORDER), AMBER),
+          '%s %s' % (px(*DEMO_FRAME), px(*FLOAT_BORDER)))
+    q.click(*DEMO_CLICK_BOX)
+    q.wait_serial('slot1| wl_demo: clic 1 en 40,80', 10, mark)
+    q.pointer(*PARK)
+    time.sleep(0.4)
+    check('el clic que dio el foco NO llego al cliente; el siguiente si, con coordenadas de su superficie',
+          q.serial().count('slot1| wl_demo: clic ') == 1)
+    check('y el cliente redibujo: el cuadro cambio de color en pantalla', px(*DEMO_CLICK_BOX) == GREEN,
+          str(px(*DEMO_CLICK_BOX)))
+    q.key('a')
+    q.wait_serial('slot1| wl_demo: tecla 30', 10, mark)
+    time.sleep(0.4)
+    check('una tecla llega por wl_keyboard a la ventana con foco', px(*DEMO_KEY_BOX) == WHITE_BOX, str(px(*DEMO_KEY_BOX)))
+    if keep:
+        os.makedirs(keep, exist_ok=True)
+        q.pointer(DEMO_ORIGIN[0] + 60, DEMO_ORIGIN[1] + 96)
+        q.screenshot(os.path.join(keep, 'v02_desktop.png'))
+        q.pointer(*PARK)
+
+    print('arrastre y orden de apilado')
+    q.drag(FLOAT_TITLE[0], FLOAT_TITLE[1], *moved(FLOAT_TITLE))
+    q.pointer(*PARK)
+    check('arrastrar la barra de titulo mueve la ventana',
+          bright(px(*moved(FLOAT_BORDER)), AMBER) and not near(px(*FLOAT_BORDER), AMBER),
+          '%s %s' % (px(*moved(FLOAT_BORDER)), px(*FLOAT_BORDER)))
+    stripe = moved((290, 500))                   # franja roja de la flotante, ahora sobre la terminal
+    q.click(100, 700)                            # clic en la terminal, que queda arriba
+    q.pointer(*PARK)
+    behind = px(*stripe)
+    q.click(750, 500)                            # clic en lo que se ve de la flotante
+    q.pointer(*PARK)
+    check('un clic trae una ventana al frente', behind != RED and px(*stripe) == RED, '%s %s' % (behind, px(*stripe)))
+    q.drag(moved(FLOAT_TITLE)[0], moved(FLOAT_TITLE)[1], moved(FLOAT_TITLE)[0], 2)
+    q.pointer(*PARK)
+    check('una ventana no se puede arrastrar sobre la barra superior',
+          px(600, 3) == BAR and bright(px(moved(FLOAT_BORDER)[0], 30), AMBER),
+          '%s %s' % (px(600, 3), px(moved(FLOAT_BORDER)[0], 30)))
+
+    print('la tecla de atencion segura sigue mandando')
+    q.key('meta_l', 'esc')
+    time.sleep(0.6)
+    check('Super+Esc devuelve el foco al operador y trae su ventana al frente',
+          bright(px(2, 400), TEAL) and px(stripe[0], 300) != RED and dimmed(px(*DEMO_FRAME), AMBER),
+          '%s %s %s' % (px(2, 400), px(stripe[0], 300), px(*DEMO_FRAME)))
+
+    print('ciclo de vida del slot grafico')
+    mark = len(q.serial())
+    q.type('slot 1 stop\n')
+    time.sleep(1.5)
+    check('detener el slot cierra sus ventanas en el compositor',
+          not near(px(*DEMO_FRAME), AMBER) and px(*DEMO_CLICK_BOX) != GREEN, '%s %s' % (px(*DEMO_FRAME), px(*DEMO_CLICK_BOX)))
+    q.type('slot 1 start\n')
+    q.wait_serial('slot1| wl_demo: mapa de teclado xkb', 20, mark)
+    time.sleep(1.0)
+    check('y al reiniciarlo el cliente se reconecta y vuelve a dibujar desde cero',
+          px(*DEMO_CLICK_BOX) == RED and near(px(*DEMO_FRAME), AMBER), '%s %s' % (px(*DEMO_CLICK_BOX), px(*DEMO_FRAME)))
+
+
+def bright(a, b, tol=12):
+    """Color pleno: el marco de la ventana con foco (near() también acepta el atenuado)."""
+    return all(abs(x - y) <= tol for x, y in zip(a, b))
+
+
+def dimmed(a, b, tol=12):
+    """El mismo tono a media intensidad: el marco de una ventana sin foco."""
+    return all(abs(x * 2 - y) <= tol for x, y in zip(a, b))
 
 
 def main():
@@ -133,9 +262,7 @@ def main():
         time.sleep(1.5)
         check('Super+Esc devuelve el foco al operador', near(pixel(q, 2, 400, tmp), TEAL, tol=12), str(pixel(q, 2, 400, tmp)))
 
-        if keep:
-            os.makedirs(keep, exist_ok=True)
-            q.screenshot(os.path.join(keep, 'v01_desktop.png'))
+        interactive_desktop(q, tmp, keep)
         serial = q.serial()
         check('ningun PD falto durante la prueba', 'MON|ERROR' not in serial and 'Failed assertion' not in serial)
     except Exception as e:

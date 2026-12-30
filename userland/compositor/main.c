@@ -1,6 +1,13 @@
 /* SPDX-License-Identifier: MIT
  * sotOs compositor · compositor Wayland por software, confiable, sobre Microkit.
  *
+ * Este archivo es el PD: une las piezas y decide la política. Las piezas son
+ * lógica pura y se prueban en el host (tests/host/compositor_test.c):
+ *   wl_server.c  protocolo Wayland de un cliente y validación de sus buffers
+ *   scene.c      geometría, orden de apilado, a qué le pega un clic, arrastre
+ *   decor.c      todo lo que se dibuja: marcos, barra, contenido, cursor
+ *   gpu_backend.c  scanout por el driver virtio-gpu de sDDF
+ *
  * Qué es confiable acá y por qué:
  *  - La identidad de un cliente es el canal por el que llega su notificación.
  *    Lo fija el SDF (tabla de capacidades de seL4); el cliente no la elige.
@@ -9,14 +16,20 @@
  *    Nada de lo que envía el cliente entra en esa zona: su título se muestra
  *    aparte, saneado y, para un sotBox, precedido de "dice:".
  *  - Los buffers de los clientes están mapeados en solo lectura. Antes de cada
- *    blit se valida (offset, w, h, stride) contra el tamaño de la región.
- *  - Las teclas llegan solo acá. Con Super apretada nunca se reenvían: son del
- *    compositor (Super+Esc es la tecla de atención segura).
+ *    copia se valida (offset, w, h, stride) contra el tamaño de la región.
+ *  - Teclas y puntero llegan solo acá, y de acá solo a la ventana con foco. Con
+ *    Super apretada ninguna tecla se reenvía: son del compositor (Super+Esc es
+ *    la tecla de atención segura y además trae al operador al frente).
+ *  - El clic que cambia el foco y todo lo que pasa sobre un marco o una barra
+ *    de título (arrastrar) es del compositor: no se le entrega a ningún cliente.
  *
- * Límites de v0.1 (cada uno con su TODO):
- *  - Una superficie con rol xdg_toplevel por cliente.
- *  - Sin puntero, sin popups, sin subsuperficies, sin wl_output.
- *  - Mosaico fijo; no hay mover ni redimensionar.
+ * Límites (cada uno con su TODO):
+ *  - Una ventana puede tapar el marco de otra: es un escritorio con ventanas
+ *    apiladas. Lo que nunca se tapa es la barra superior, que dice quién tiene
+ *    el foco.
+ *  - Sin redimensionar, sin popups, sin subsuperficies, sin wl_output.
+ *  - Los eventos no llevan hora real: `time` es un contador (no hay reloj en
+ *    este PD).
  */
 #include <microkit.h>
 #include <string.h>
@@ -28,10 +41,15 @@
 #include "layout.h"
 #include "gfx.h"
 #include "gpu_backend.h"
+#include "scene.h"
+#include "decor.h"
+#include "wl_server.h"
 
 #define CH_GPU 1
 #define CH_INPUT 2
 #define CH_MERCURY 4
+
+#define SHM_SIZE 0x400000u
 
 enum { CLASS_OPERATOR = 0, CLASS_SOTBOX = 1 };
 
@@ -43,776 +61,737 @@ uintptr_t wl_term_ctrl_vaddr, wl_term_shm_vaddr;
 uintptr_t wl_launcher_ctrl_vaddr, wl_launcher_shm_vaddr;
 uintptr_t wl_mercui_ctrl_vaddr, wl_mercui_shm_vaddr;
 uintptr_t wl_slot0_ctrl_vaddr, wl_slot0_shm_vaddr;
+uintptr_t wl_slot1_ctrl_vaddr, wl_slot1_shm_vaddr;
 
-#define SHM_SIZE  0x400000u
-
-/* ---- objetos de protocolo ---- */
-enum { O_FREE = 0, O_REGISTRY, O_COMPOSITOR, O_SHM, O_POOL, O_BUFFER, O_SURFACE, O_WM_BASE,
-       O_XDG_SURFACE, O_TOPLEVEL, O_SEAT, O_KEYBOARD, O_REGION };
-#define MAX_OBJ 48
-
-typedef struct obj {
-    uint32_t id;
-    uint8_t type;
-    uint32_t off, w, h, stride;   /* O_BUFFER */
-} obj_t;
+/* ------------------------------------------------------------------ */
+/* Clientes: la tabla estática de la que sale toda identidad           */
+/* ------------------------------------------------------------------ */
 
 typedef struct client {
-    /* estático: de la tabla, nunca del cliente */
+    /* estático: de esta tabla, nunca del cliente */
     const char *label;
-    const char *kind;             /* "nativo", "lucAs", "nanoVM" */
+    const char *kind;               /* "nativo", "lucAs", "nanoVM" */
     int klass;
-    microkit_channel ch;
+    bool governed;                  /* su red pasa por Mercury: el marco muestra el perfil */
+    microkit_channel ch;            /* 10..19 operador, 20..29 sotBox */
     uintptr_t *ctrl_p, *shm_p;
     /* dinámico */
-    bool present, dead;
-    const char *dead_reason;
-    sot_duplex_t io;              /* tx: compositor->cliente; rx: cliente->compositor */
-    const uint32_t *shm;
-    obj_t obj[MAX_OBJ];
-    uint32_t surface_id, xdg_surface_id, toplevel_id, keyboard_id;
-    uint32_t pending_buf, frame_cb;
-    bool has_buf;
-    uint32_t b_off, b_w, b_h, b_stride;
-    char title[48], app_id[32];
-    bool overlay;
-    int x, y, w, h;               /* rectángulo exterior asignado */
-    int conf_w, conf_h;           /* último tamaño de contenido configurado */
-    uint32_t serial;
+    bool present;
+    bool keyboard_inside;           /* ya se le mandó wl_keyboard.enter */
+    wls_client_t wl;
 } client_t;
 
-#define NCLIENTS 4
+#define NCLIENTS 5
 static client_t clients[NCLIENTS] = {
     { .label = "sotos-term",   .kind = "nativo", .klass = CLASS_OPERATOR, .ch = 10,
       .ctrl_p = &wl_term_ctrl_vaddr, .shm_p = &wl_term_shm_vaddr },
-    { .label = "slot0",        .kind = "lucAs",  .klass = CLASS_SOTBOX,   .ch = 20,
+    { .label = "slot0",        .kind = "lucAs",  .klass = CLASS_SOTBOX,   .ch = 20, .governed = true,
       .ctrl_p = &wl_slot0_ctrl_vaddr, .shm_p = &wl_slot0_shm_vaddr },
     { .label = "mercury-ui",   .kind = "nativo", .klass = CLASS_OPERATOR, .ch = 12,
       .ctrl_p = &wl_mercui_ctrl_vaddr, .shm_p = &wl_mercui_shm_vaddr },
     { .label = "sot-launcher", .kind = "nativo", .klass = CLASS_OPERATOR, .ch = 11,
       .ctrl_p = &wl_launcher_ctrl_vaddr, .shm_p = &wl_launcher_shm_vaddr },
+    { .label = "slot1",        .kind = "lucAs",  .klass = CLASS_SOTBOX,   .ch = 21,
+      .ctrl_p = &wl_slot1_ctrl_vaddr, .shm_p = &wl_slot1_shm_vaddr },
 };
 
-#define BAR_H 24
-#define BORDER 4
-#define TITLE_H 20
-#define LEFT_W 648
+/* Una ventana es (cliente, superficie): su id en `scene` sale de los dos. */
+_Static_assert(NCLIENTS * WLS_MAX_SURFACES <= SCENE_MAX_WIN, "scene no tiene lugar para todas las ventanas");
 
-#define COL_BG        0x00101820u
-#define COL_BAR       0x00182430u
-#define COL_TEXT      0x00E6E6E6u
-#define COL_DIM       0x00808890u
-#define COL_OPERATOR  0x0022A090u
-#define COL_HARDENING 0x00D08A20u
-#define COL_DECEPTION 0x00B050C8u
-#define COL_ALERT     0x00E03030u
-#define COL_DEAD      0x00606060u
+static int win_id(const client_t *c, int slot)
+{
+    return (int)(c - clients) * WLS_MAX_SURFACES + slot;
+}
+
+static client_t *win_client(int id)
+{
+    return &clients[id / WLS_MAX_SURFACES];
+}
+
+static int win_slot(int id)
+{
+    return id % WLS_MAX_SURFACES;
+}
+
+/* ------------------------------------------------------------------ */
+/* Estado                                                              */
+/* ------------------------------------------------------------------ */
 
 static gpu_backend_t gpu;
 static gfx_surf_t fb;
 static sot_ring_t in;
+static scene_t scene;
 static sot_merc_status_t merc;
 static bool merc_valid;
-static int focus = -1, prev_focus = -1;
-static bool overlay_visible;
-static uint32_t mods, serial_ctr = 1, time_ctr;
+static char merc_text[96];
 
-/* ------------------------------------------------------------------ dibujo */
+static int keyboard_focus = -1;     /* ventana a la que se le avisó el foco */
+static int prev_focus = -1;         /* a quién volver cuando se cierra el lanzador */
+static uint32_t mods;
+
+static bool pointer_seen;           /* el cursor no se dibuja hasta el primer evento */
+static int pointer_x, pointer_y;
+static int pending_x, pending_y;    /* posición acumulada hasta el próximo SYN */
+static bool pending_motion;
+static int pointer_inside = -1;     /* ventana a la que se le mandó wl_pointer.enter */
+static int pointer_grab = -1;       /* ventana que recibió una pulsación y espera soltarla */
+static uint32_t grab_buttons;       /* botones entregados a pointer_grab, por bit */
+
+/* ------------------------------------------------------------------ */
+/* Dibujo                                                              */
+/* ------------------------------------------------------------------ */
+
+static bool deception(void)
+{
+    return merc_valid && merc.profile == SOT_PROFILE_DECEPTION;
+}
 
 static uint32_t class_color(const client_t *c)
 {
-    if (c->dead) return COL_DEAD;
-    if (c->klass == CLASS_OPERATOR) return COL_OPERATOR;
-    return (merc_valid && merc.profile == SOT_PROFILE_DECEPTION) ? COL_DECEPTION : COL_HARDENING;
-}
-
-static uint32_t dim(uint32_t c)
-{
-    return ((c >> 1) & 0x007F7F7Fu);
-}
-
-static void sanitize(char *dst, const char *src, int cap)
-{
-    int n = 0;
-    for (; src[n] && n < cap - 1; n++) dst[n] = (src[n] >= 32 && src[n] < 127) ? src[n] : '?';
-    dst[n] = 0;
-}
-
-static void content_rect(const client_t *c, int *x, int *y, int *w, int *h)
-{
-    *x = c->x + BORDER; *y = c->y + TITLE_H;
-    *w = c->w - 2 * BORDER; *h = c->h - TITLE_H - BORDER;
-}
-
-static void paint_client(client_t *c)
-{
-    if (!c->present || !c->toplevel_id || c->w <= 0) return;
-    if (c->overlay && !overlay_visible) return;
-    bool focused = (c == &clients[focus]) && focus >= 0;
-    uint32_t col = class_color(c);
-    uint32_t frame = focused ? col : dim(col);
-    gfx_fill(&fb, c->x, c->y, c->w, c->h, frame);
-
-    /* Etiqueta confiable: solo datos del compositor. */
-    char lab[96];
-    const char *who = c->klass == CLASS_OPERATOR ? "OPERADOR" : "SOTBOX";
-    int n = 0;
-    for (const char *s = who; *s; s++) lab[n++] = *s;
-    lab[n++] = ' ';
-    for (const char *s = c->label; *s; s++) lab[n++] = *s;
-    if (c->klass == CLASS_SOTBOX) {
-        const char *p = (merc_valid && merc.profile == SOT_PROFILE_DECEPTION) ? " | deception" : " | hardening";
-        lab[n++] = ' '; lab[n++] = '|'; lab[n++] = ' ';
-        for (const char *s = c->kind; *s; s++) lab[n++] = *s;
-        for (const char *s = p; *s; s++) lab[n++] = *s;
-    }
-    lab[n] = 0;
-    uint32_t tfg = focused ? 0x00FFFFFFu : 0x00C0C0C0u;
-    int tx = gfx_text(&fb, c->x + BORDER + 2, c->y + 2, lab, tfg, GFX_TRANSPARENT);
-
-    /* Lo que el cliente dice de sí mismo: aparte, saneado y marcado. */
-    if (c->title[0] && !c->dead) {
-        char t[48];
-        sanitize(t, c->title, sizeof t);
-        const char *pre = c->klass == CLASS_SOTBOX ? "  dice: " : "  - ";
-        /* Legible pero distinto de la etiqueta confiable: oscuro sobre el marco con foco. */
-        uint32_t claim = focused ? 0x00101010u : 0x00909090u;
-        tx = gfx_text(&fb, tx, c->y + 2, pre, claim, GFX_TRANSPARENT);
-        int room = (c->x + c->w - BORDER - tx) / GFX_CW;
-        if (room > 0) {
-            gfx_textn(&fb, tx, c->y + 2, t, room, claim, GFX_TRANSPARENT);
-        }
-    }
-
-    int cx, cy, cw, ch;
-    content_rect(c, &cx, &cy, &cw, &ch);
-    gfx_fill(&fb, cx, cy, cw, ch, 0x00000000u);
-    if (c->dead) {
-        gfx_text(&fb, cx + 8, cy + 8, "cliente detenido por el compositor:", COL_TEXT, GFX_TRANSPARENT);
-        gfx_text(&fb, cx + 8, cy + 28, c->dead_reason ? c->dead_reason : "error de protocolo", COL_ALERT, GFX_TRANSPARENT);
-    } else if (c->has_buf) {
-        /* (b_off, b_w, b_h, b_stride) ya se validaron contra SHM_SIZE al crear el buffer. */
-        int bw = (int)c->b_w < cw ? (int)c->b_w : cw;
-        int bh = (int)c->b_h < ch ? (int)c->b_h : ch;
-        for (int j = 0; j < bh; j++) {
-            const uint32_t *src = (const uint32_t *)((const uint8_t *)c->shm + c->b_off + (uint32_t)j * c->b_stride);
-            uint32_t *dst = fb.px + (cy + j) * fb.stride + cx;
-            for (int i = 0; i < bw; i++) dst[i] = src[i] & 0x00FFFFFFu;
-        }
-    }
-    gpu_backend_damage(&gpu, c->x, c->y, c->w, c->h);
+    if (c->wl.dead) return DECOR_COL_DEAD;
+    if (c->klass == CLASS_OPERATOR) return DECOR_COL_OPERATOR;
+    return (c->governed && deception()) ? DECOR_COL_DECEPTION : DECOR_COL_HARDENING;
 }
 
 static void append(char *b, int *n, int cap, const char *s)
 {
-    while (*s && *n < cap - 1) b[(*n)++] = *s++;
+    while (*s && *n < cap - 1) {
+        b[(*n)++] = *s++;
+    }
     b[*n] = 0;
 }
 
 static void append_u(char *b, int *n, int cap, uint64_t v)
 {
-    char t[24]; int k = 0;
-    do { t[k++] = (char)('0' + v % 10); v /= 10; } while (v);
-    while (k && *n < cap - 1) b[(*n)++] = t[--k];
+    char digits[24];
+    int k = 0;
+    do {
+        digits[k++] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    while (k && *n < cap - 1) {
+        b[(*n)++] = digits[--k];
+    }
     b[*n] = 0;
 }
 
-static void paint_bar(void)
+/* Junta lo que decor necesita para una ventana. `detail` es de quien llama. */
+static void describe_window(int id, decor_win_t *w, char *detail, int detail_cap)
 {
-    gfx_fill(&fb, 0, 0, fb.w, BAR_H, COL_BAR);
-    int x = gfx_text(&fb, 8, 4, "sotOs Clementina", COL_TEXT, GFX_TRANSPARENT);
-    x = gfx_text(&fb, x + 16, 4, "foco:", COL_DIM, GFX_TRANSPARENT);
-    if (focus >= 0) {
-        client_t *c = &clients[focus];
-        gfx_fill(&fb, x + 6, 6, 12, 12, class_color(c));
-        x = gfx_text(&fb, x + 24, 4, c->klass == CLASS_OPERATOR ? "OPERADOR " : "SOTBOX ", class_color(c), GFX_TRANSPARENT);
-        gfx_text(&fb, x, 4, c->label, COL_TEXT, GFX_TRANSPARENT);
-    } else {
-        gfx_text(&fb, x + 8, 4, "ninguno", COL_DIM, GFX_TRANSPARENT);
+    client_t *c = win_client(id);
+    const wls_surface_t *s = &c->wl.surf[win_slot(id)];
+    bool sotbox = c->klass == CLASS_SOTBOX;
+    int n = 0;
+    detail[0] = 0;
+    if (sotbox) {
+        append(detail, &n, detail_cap, c->kind);
+        append(detail, &n, detail_cap, " | ");
+        append(detail, &n, detail_cap, !c->governed ? "sin red" : deception() ? "deception" : "hardening");
     }
-    char b[96]; int n = 0;
+    *w = (decor_win_t){
+        .outer = scene.win[id].outer,
+        .who = sotbox ? "SOTBOX" : "OPERADOR",
+        .label = c->label,
+        .detail = sotbox ? detail : NULL,
+        .color = class_color(c),
+        .focused = id == scene.focus,
+        .dead = c->wl.dead,
+        .dead_reason = c->wl.dead_reason,
+        .claim_prefix = sotbox ? "  dice: " : "  - ",
+        .title = s->title,
+        .shm = (const uint32_t *)*c->shm_p,
+        .shm_size = SHM_SIZE,
+        .has_buf = s->has_buf,
+        .b_off = s->b_off,
+        .b_w = s->b_w,
+        .b_h = s->b_h,
+        .b_stride = s->b_stride,
+    };
+}
+
+static void describe_bar(decor_bar_t *b)
+{
+    *b = (decor_bar_t){ .status = merc_text, .status_color = DECOR_COL_DIM };
     if (merc_valid) {
-        append(b, &n, sizeof b, "Mercury ");
-        append(b, &n, sizeof b, merc.profile == SOT_PROFILE_DECEPTION ? "deception" : "hardening");
-        append(b, &n, sizeof b, "  ok "); append_u(b, &n, sizeof b, merc.accepted);
-        append(b, &n, sizeof b, "  rech "); append_u(b, &n, sizeof b, merc.rejected);
-        append(b, &n, sizeof b, "  shadow "); append_u(b, &n, sizeof b, merc.shadow_alerts);
-    } else {
-        append(b, &n, sizeof b, "Mercury: sin estado");
+        b->status_color = merc.shadow_alerts ? DECOR_COL_ALERT : deception() ? DECOR_COL_DECEPTION
+                                                                             : DECOR_COL_HARDENING;
     }
-    const char *hint = "   Super+Esc operador";
-    int w = (n + (int)strlen(hint)) * GFX_CW;
-    uint32_t mc = !merc_valid ? COL_DIM : merc.shadow_alerts ? COL_ALERT
-                : merc.profile == SOT_PROFILE_DECEPTION ? COL_DECEPTION : COL_HARDENING;
-    int bx = gfx_text(&fb, fb.w - w - 8, 4, b, mc, GFX_TRANSPARENT);
-    gfx_text(&fb, bx, 4, hint, COL_DIM, GFX_TRANSPARENT);
-    gpu_backend_damage(&gpu, 0, 0, fb.w, BAR_H);
-}
-
-static void paint_all(void)
-{
-    if (!gpu.ready) return;
-    gfx_fill(&fb, 0, BAR_H, fb.w, fb.h - BAR_H, COL_BG);
-    gpu_backend_damage(&gpu, 0, 0, fb.w, fb.h);
-    paint_bar();
-    for (int i = 0; i < NCLIENTS; i++) if (!clients[i].overlay) paint_client(&clients[i]);
-    for (int i = 0; i < NCLIENTS; i++) if (clients[i].overlay) paint_client(&clients[i]);
-}
-
-static void paint_one(client_t *c)
-{
-    if (!gpu.ready) return;
-    paint_client(c);
-    if (!c->overlay && overlay_visible)
-        for (int i = 0; i < NCLIENTS; i++) if (clients[i].overlay) paint_client(&clients[i]);
-}
-
-/* --------------------------------------------------------------- protocolo */
-
-static void notify_client(client_t *c)
-{
-    microkit_notify(c->ch);
-}
-
-static void ev(client_t *c, sot_wl_msg_t *m)
-{
-    if (!sot_wl_send(&c->io.tx, m)) {
-        sot_ring_count_drop(&c->io.tx);
+    if (scene.focus >= 0) {
+        client_t *c = win_client(scene.focus);
+        b->focus_who = c->klass == CLASS_OPERATOR ? "OPERADOR" : "SOTBOX";
+        b->focus_label = c->label;
+        b->focus_color = class_color(c);
     }
 }
 
-static obj_t *obj_find(client_t *c, uint32_t id)
+/* Recompone un rectángulo de la pantalla: fondo, ventanas de abajo hacia
+ * arriba, barra y cursor, todo recortado a `r`. Es el único camino por el que
+ * se escribe el scanout. */
+static void repaint(scene_rect_t r)
 {
-    if (!id) return 0;
-    for (int i = 0; i < MAX_OBJ; i++) if (c->obj[i].type != O_FREE && c->obj[i].id == id) return &c->obj[i];
-    return 0;
-}
-
-static obj_t *obj_new(client_t *c, uint32_t id, uint8_t type)
-{
-    if (!id || id >= 0xff000000u || obj_find(c, id)) return 0;
-    for (int i = 0; i < MAX_OBJ; i++) if (c->obj[i].type == O_FREE) {
-        c->obj[i] = (obj_t){ .id = id, .type = type };
-        return &c->obj[i];
-    }
-    return 0;
-}
-
-static void obj_del(client_t *c, obj_t *o)
-{
-    sot_wl_msg_t m;
-    sot_wl_begin(&m, 1, WL_DISPLAY_EV_DELETE_ID);
-    sot_wl_u32(&m, o->id);
-    ev(c, &m);
-    o->type = O_FREE;
-}
-
-static void callback_done(client_t *c, uint32_t cb, uint32_t data)
-{
-    sot_wl_msg_t m;
-    sot_wl_begin(&m, cb, WL_CALLBACK_EV_DONE);
-    sot_wl_u32(&m, data);
-    ev(c, &m);
-    sot_wl_begin(&m, 1, WL_DISPLAY_EV_DELETE_ID);
-    sot_wl_u32(&m, cb);
-    ev(c, &m);
-}
-
-static void send_configure(client_t *c)
-{
-    int cx, cy, cw, ch;
-    content_rect(c, &cx, &cy, &cw, &ch);
-    if (cw <= 0 || ch <= 0) return;
-    c->conf_w = cw; c->conf_h = ch;
-    sot_wl_msg_t m;
-    uint32_t states[1] = { XDG_TOPLEVEL_STATE_ACTIVATED };
-    sot_wl_begin(&m, c->toplevel_id, XDG_TOPLEVEL_EV_CONFIGURE);
-    sot_wl_u32(&m, (uint32_t)cw);
-    sot_wl_u32(&m, (uint32_t)ch);
-    sot_wl_array(&m, states, (c == &clients[focus] && focus >= 0) ? 4 : 0);
-    ev(c, &m);
-    c->serial = serial_ctr++;
-    sot_wl_begin(&m, c->xdg_surface_id, XDG_SURFACE_EV_CONFIGURE);
-    sot_wl_u32(&m, c->serial);
-    ev(c, &m);
-    notify_client(c);
-}
-
-static void kbd_enter(client_t *c, bool enter)
-{
-    if (!c->keyboard_id || !c->surface_id || c->dead) return;
-    sot_wl_msg_t m;
-    sot_wl_begin(&m, c->keyboard_id, enter ? WL_KEYBOARD_EV_ENTER : WL_KEYBOARD_EV_LEAVE);
-    sot_wl_u32(&m, serial_ctr++);
-    sot_wl_u32(&m, c->surface_id);
-    if (enter) sot_wl_array(&m, 0, 0);
-    ev(c, &m);
-    if (enter) {
-        sot_wl_begin(&m, c->keyboard_id, WL_KEYBOARD_EV_MODIFIERS);
-        sot_wl_u32(&m, serial_ctr++);
-        sot_wl_u32(&m, mods & ~SOT_MOD_SUPER);
-        sot_wl_u32(&m, 0); sot_wl_u32(&m, 0); sot_wl_u32(&m, 0);
-        ev(c, &m);
-    }
-    notify_client(c);
-}
-
-static bool focusable(int i)
-{
-    client_t *c = &clients[i];
-    return c->present && c->toplevel_id && !c->dead && (!c->overlay || overlay_visible);
-}
-
-static void set_focus(int i)
-{
-    if (i == focus) return;
-    int old = focus;
-    if (old >= 0) kbd_enter(&clients[old], false);
-    focus = i;
-    if (i >= 0) kbd_enter(&clients[i], true);
-    if (gpu.ready) {
-        paint_bar();
-        if (old >= 0) paint_one(&clients[old]);
-        if (i >= 0) paint_one(&clients[i]);
-    }
-}
-
-/* Mosaico fijo: el primero a la izquierda, el resto apilado a la derecha. */
-static void relayout(void)
-{
-    if (!gpu.ready) return;   /* se llama de nuevo cuando el scanout queda listo */
-    int tiled[NCLIENTS], n = 0;
-    for (int i = 0; i < NCLIENTS; i++) {
-        client_t *c = &clients[i];
-        if (!c->present || !c->toplevel_id) continue;
-        if (c->overlay) {
-            int w = 520, h = 320;
-            c->x = (gpu.w - w) / 2; c->y = (gpu.h - h) / 2; c->w = w; c->h = h;
-        } else {
-            tiled[n++] = i;
+    scene_rect_t screen = { 0, 0, fb.w, fb.h };
+    if (!gpu.ready || !scene_rect_intersect(r, screen, &r)) return;
+    decor_background(&fb, r);
+    for (int i = 0; i < scene.nz; i++) {
+        int id = scene.z[i];
+        if (scene.win[id].visible && scene_rect_intersect(r, scene.win[id].outer, NULL)) {
+            char detail[48];
+            decor_win_t w;
+            describe_window(id, &w, detail, sizeof detail);
+            decor_window(&fb, r, &w);
         }
     }
-    int top = BAR_H, H = gpu.h - BAR_H;
-    for (int k = 0; k < n; k++) {
-        client_t *c = &clients[tiled[k]];
-        if (n == 1) { c->x = 0; c->y = top; c->w = gpu.w; c->h = H; }
-        else if (k == 0) { c->x = 0; c->y = top; c->w = LEFT_W; c->h = H; }
-        else {
-            int each = H / (n - 1);
-            c->x = LEFT_W; c->w = gpu.w - LEFT_W;
-            c->y = top + (k - 1) * each;
-            c->h = (k == n - 1) ? H - (k - 1) * each : each;
+    decor_bar_t bar;
+    describe_bar(&bar);
+    decor_bar(&fb, r, &bar);
+    if (pointer_seen) {
+        decor_cursor(&fb, r, pointer_x, pointer_y);
+    }
+    gpu_backend_damage(&gpu, r.x, r.y, r.w, r.h);
+}
+
+static void repaint_all(void)
+{
+    repaint((scene_rect_t){ 0, 0, fb.w, fb.h });
+}
+
+static void repaint_bar(void)
+{
+    repaint((scene_rect_t){ 0, 0, fb.w, SCENE_BAR_H });
+}
+
+static void repaint_window(int id)
+{
+    if (id >= 0 && scene.win[id].used) {
+        repaint(scene.win[id].outer);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Foco de teclado                                                     */
+/* ------------------------------------------------------------------ */
+
+static void keyboard_leave(int id)
+{
+    client_t *c = win_client(id);
+    if (c->keyboard_inside) {
+        wls_keyboard_leave(&c->wl, win_slot(id));
+        c->keyboard_inside = false;
+    }
+}
+
+static void keyboard_enter(int id)
+{
+    client_t *c = win_client(id);
+    if (!c->keyboard_inside && c->wl.keyboard_id && scene.win[id].used) {
+        wls_keyboard_enter(&c->wl, win_slot(id), mods & ~SOT_MOD_SUPER);
+        c->keyboard_inside = true;
+    }
+}
+
+/* Pone de acuerdo lo que se le dijo a los clientes con `scene.focus`. */
+static void sync_focus(void)
+{
+    int old = keyboard_focus;
+    int now = scene.focus;
+    if (old == now) return;
+    if (old >= 0) {
+        keyboard_leave(old);
+    }
+    keyboard_focus = now;
+    if (now >= 0) {
+        keyboard_enter(now);
+    }
+    repaint_bar();
+    repaint_window(old);
+    repaint_window(now);
+}
+
+static void set_focus(int id)
+{
+    scene.focus = id;
+    if (id >= 0 && scene_raise(&scene, id)) {
+        repaint_window(id);
+    }
+    sync_focus();
+}
+
+/* Primera ventana de operador que puede tener el foco (no el lanzador). */
+static int operator_window(void)
+{
+    for (int id = 0; id < SCENE_MAX_WIN; id++) {
+        const scene_win_t *w = &scene.win[id];
+        if (w->used && w->visible && w->focusable && w->kind != SCENE_OVERLAY
+            && win_client(id)->klass == CLASS_OPERATOR) {
+            return id;
         }
     }
-    for (int i = 0; i < NCLIENTS; i++) {
-        client_t *c = &clients[i];
-        if (!c->present || !c->toplevel_id || c->dead) continue;
-        int cx, cy, cw, ch;
-        content_rect(c, &cx, &cy, &cw, &ch);
-        if (cw != c->conf_w || ch != c->conf_h) send_configure(c);
-    }
-    paint_all();
+    return -1;
 }
 
-static void kill_client(client_t *c, const char *why)
+/* ------------------------------------------------------------------ */
+/* Puntero                                                             */
+/* ------------------------------------------------------------------ */
+
+/* Decide qué ventana tiene el puntero adentro y se lo avisa a quien corresponda.
+ * `moved` indica que además cambió la posición. */
+static void pointer_retarget(bool moved)
 {
-    sddf_dprintf("compositor: cliente %s detenido: %s\n", c->label, why);
-    c->dead = true;
-    c->dead_reason = why;
-    c->has_buf = false;
-    if (focus >= 0 && c == &clients[focus]) {
-        int nf = -1;
-        for (int i = 0; i < NCLIENTS; i++) if (focusable(i) && clients[i].klass == CLASS_OPERATOR) { nf = i; break; }
-        set_focus(nf);
+    int target = pointer_grab >= 0 ? pointer_grab : scene_pointer_target(&scene, pointer_x, pointer_y);
+    if (target >= 0 && !win_client(target)->wl.pointer_id) {
+        target = -1;
     }
-    paint_one(c);
-}
-
-#define PROTO(cond, why) do { if (!(cond)) { kill_client(c, why); return; } } while (0)
-
-/* wl_registry */
-static void on_registry(client_t *c, obj_t *o, uint32_t op, sot_wl_args_t a)
-{
-    sot_wl_msg_t r;
-    PROTO(op == WL_REGISTRY_BIND, "wl_registry: opcode");
-    char iface[32];
-    uint32_t name = sot_wl_get_u32(&a);
-    sot_wl_get_str(&a, iface, sizeof iface);
-    (void)sot_wl_get_u32(&a);
-    uint32_t nid = sot_wl_get_u32(&a);
-    PROTO(!a.bad, "bind: mensaje corto");
-    /* Se exige que nombre e interfaz coincidan (sotOs solo miraba el nombre). */
-    uint8_t t = O_FREE;
-    if (name == SOT_WL_G_COMPOSITOR && !strcmp(iface, "wl_compositor")) {
-        t = O_COMPOSITOR;
-    } else if (name == SOT_WL_G_SHM && !strcmp(iface, "wl_shm")) {
-        t = O_SHM;
-    } else if (name == SOT_WL_G_XDG_WM_BASE && !strcmp(iface, "xdg_wm_base")) {
-        t = O_WM_BASE;
-    } else if (name == SOT_WL_G_SEAT && !strcmp(iface, "wl_seat")) {
-        t = O_SEAT;
+    int x = 0;
+    int y = 0;
+    if (target >= 0) {
+        scene_rect_t content = scene_content(&scene.win[target]);
+        x = pointer_x - content.x;
+        y = pointer_y - content.y;
     }
-    PROTO(t != O_FREE, "bind: global o interfaz desconocidos");
-    PROTO(obj_new(c, nid, t), "bind: id invalido");
-    if (t == O_SHM) {
-        sot_wl_begin(&r, nid, WL_SHM_EV_FORMAT); sot_wl_u32(&r, WL_SHM_FORMAT_ARGB8888); ev(c, &r);
-        sot_wl_begin(&r, nid, WL_SHM_EV_FORMAT); sot_wl_u32(&r, WL_SHM_FORMAT_XRGB8888); ev(c, &r);
-    } else if (t == O_SEAT) {
-        sot_wl_begin(&r, nid, WL_SEAT_EV_CAPABILITIES); sot_wl_u32(&r, WL_SEAT_CAP_KEYBOARD); ev(c, &r);
-        sot_wl_begin(&r, nid, WL_SEAT_EV_NAME); sot_wl_str(&r, "seat0"); ev(c, &r);
-    }
-}
-
-/* wl_compositor */
-static void on_compositor(client_t *c, obj_t *o, uint32_t op, sot_wl_args_t a)
-{
-    uint32_t nid = sot_wl_get_u32(&a);
-    PROTO(!a.bad, "wl_compositor: mensaje corto");
-    if (op == WL_COMPOSITOR_CREATE_SURFACE) {
-        /* TODO(clementina): más de una superficie por cliente (popups, subsuperficies). */
-        PROTO(!c->surface_id, "v0.1 admite una sola superficie por cliente");
-        PROTO(obj_new(c, nid, O_SURFACE), "create_surface: id invalido");
-        c->surface_id = nid;
-    } else if (op == WL_COMPOSITOR_CREATE_REGION) {
-        PROTO(obj_new(c, nid, O_REGION), "create_region: id invalido");
-    } else PROTO(0, "wl_compositor: opcode");
-}
-
-/* wl_region (se acepta y se ignora) */
-static void on_region(client_t *c, obj_t *o, uint32_t op, sot_wl_args_t a)
-{
-    if (op == 0) obj_del(c, o);                   /* destroy; add/subtract se ignoran */
-}
-
-/* wl_shm */
-static void on_shm(client_t *c, obj_t *o, uint32_t op, sot_wl_args_t a)
-{
-    PROTO(op == WL_SHM_CREATE_POOL, "wl_shm: opcode");
-    uint32_t nid = sot_wl_get_u32(&a);
-    uint32_t size = sot_wl_get_u32(&a);           /* sin fd: ver sot/wl.h */
-    PROTO(!a.bad, "create_pool: mensaje corto");
-    PROTO(size > 0 && size <= SHM_SIZE, "create_pool: tamano fuera de la region");
-    obj_t *p = obj_new(c, nid, O_POOL);
-    PROTO(p, "create_pool: id invalido");
-    p->w = size;
-}
-
-/* wl_shm_pool */
-static void on_shm_pool(client_t *c, obj_t *o, uint32_t op, sot_wl_args_t a)
-{
-    if (op == WL_SHM_POOL_DESTROY) {
-        obj_del(c, o);
-        return;
-    }
-    if (op == WL_SHM_POOL_RESIZE) {
-        uint32_t size = sot_wl_get_u32(&a);
-        PROTO(!a.bad && size >= o->w && size <= SHM_SIZE, "resize: tamano fuera de la region");
-        o->w = size;
-        return;
-    }
-    PROTO(op == WL_SHM_POOL_CREATE_BUFFER, "wl_shm_pool: opcode");
-    uint32_t nid = sot_wl_get_u32(&a), off = sot_wl_get_u32(&a), w = sot_wl_get_u32(&a),
-             h = sot_wl_get_u32(&a), stride = sot_wl_get_u32(&a), fmt = sot_wl_get_u32(&a);
-    PROTO(!a.bad, "create_buffer: mensaje corto");
-    PROTO(fmt == WL_SHM_FORMAT_ARGB8888 || fmt == WL_SHM_FORMAT_XRGB8888, "create_buffer: formato");
-    PROTO(w > 0 && h > 0 && w <= 4096 && h <= 4096, "create_buffer: dimensiones");
-    PROTO(stride >= w * 4 && stride <= 16384 && (stride & 3) == 0 && (off & 3) == 0, "create_buffer: stride/offset");
-    /* Todo en 64 bits: nada de esto puede desbordar. */
-    PROTO((uint64_t)off + (uint64_t)stride * h <= (uint64_t)o->w, "create_buffer: fuera del pool");
-    obj_t *b = obj_new(c, nid, O_BUFFER);
-    PROTO(b, "create_buffer: id invalido");
-    b->off = off; b->w = w; b->h = h; b->stride = stride;
-}
-
-/* wl_buffer */
-static void on_buffer(client_t *c, obj_t *o, uint32_t op, sot_wl_args_t a)
-{
-    PROTO(op == WL_BUFFER_DESTROY, "wl_buffer: opcode");
-    if (c->pending_buf == o->id) c->pending_buf = 0;
-    obj_del(c, o);
-}
-
-/* wl_surface */
-static void on_surface(client_t *c, obj_t *o, uint32_t op, sot_wl_args_t a)
-{
-    sot_wl_msg_t r;
-    switch (op) {
-    case WL_SURFACE_ATTACH: {
-        uint32_t bid = sot_wl_get_u32(&a);
-        PROTO(!a.bad, "attach: mensaje corto");
-        if (bid) { obj_t *b = obj_find(c, bid); PROTO(b && b->type == O_BUFFER, "attach: no es un buffer"); }
-        c->pending_buf = bid;
-        break;
-    }
-    case WL_SURFACE_FRAME: {
-        uint32_t nid = sot_wl_get_u32(&a);
-        PROTO(!a.bad && nid, "frame: mensaje corto");
-        c->frame_cb = nid;
-        break;
-    }
-    case WL_SURFACE_COMMIT: {
-        if (c->pending_buf) {
-            obj_t *b = obj_find(c, c->pending_buf);
-            if (b && b->type == O_BUFFER) {
-                c->has_buf = true;
-                c->b_off = b->off; c->b_w = b->w; c->b_h = b->h; c->b_stride = b->stride;
-                sot_wl_begin(&r, b->id, WL_BUFFER_EV_RELEASE);   /* ya se copió al scanout */
-                paint_one(c);
-                ev(c, &r);
-            }
+    if (target != pointer_inside) {
+        if (pointer_inside >= 0) {
+            wls_pointer_leave(&win_client(pointer_inside)->wl, win_slot(pointer_inside));
         }
-        if (c->frame_cb) { callback_done(c, c->frame_cb, time_ctr++); c->frame_cb = 0; }
-        break;
-    }
-    case WL_SURFACE_DESTROY:
-        c->surface_id = 0; c->has_buf = false;
-        obj_del(c, o);
-        break;
-    default:
-        PROTO(op <= WL_SURFACE_DAMAGE_BUFFER, "wl_surface: opcode");   /* damage y afines: se repinta entero */
+        if (target >= 0) {
+            wls_pointer_enter(&win_client(target)->wl, win_slot(target), x, y);
+        }
+        pointer_inside = target;
+    } else if (target >= 0 && moved) {
+        wls_pointer_motion(&win_client(target)->wl, x, y);
     }
 }
 
-/* xdg_wm_base */
-static void on_wm_base(client_t *c, obj_t *o, uint32_t op, sot_wl_args_t a)
+static void pointer_move(int x, int y)
 {
-    if (op == XDG_WM_BASE_GET_XDG_SURFACE) {
-        uint32_t nid = sot_wl_get_u32(&a), sid = sot_wl_get_u32(&a);
-        PROTO(!a.bad && sid == c->surface_id && sid, "get_xdg_surface: superficie");
-        PROTO(!c->xdg_surface_id && obj_new(c, nid, O_XDG_SURFACE), "get_xdg_surface: id");
-        c->xdg_surface_id = nid;
-    } else if (op == XDG_WM_BASE_DESTROY) {
-        obj_del(c, o);
-    } else PROTO(op == XDG_WM_BASE_PONG, "xdg_wm_base: sin popups en v0.1");
+    scene_rect_t old_cursor = decor_cursor_rect(pointer_x, pointer_y);
+    scene_rect_t old_window;
+    bool first = !pointer_seen;
+    pointer_seen = true;
+    pointer_x = x;
+    pointer_y = y;
+    if (scene_drag_to(&scene, x, y, &old_window)) {
+        repaint(old_window);
+        repaint_window(scene.drag);
+    }
+    pointer_retarget(true);
+    if (!first) {
+        repaint(old_cursor);
+    }
+    repaint(decor_cursor_rect(x, y));
 }
 
-/* xdg_surface */
-static void on_xdg_surface(client_t *c, obj_t *o, uint32_t op, sot_wl_args_t a)
+static void left_press(void)
 {
-    if (op == XDG_SURFACE_GET_TOPLEVEL) {
-        uint32_t nid = sot_wl_get_u32(&a);
-        PROTO(!a.bad && !c->toplevel_id && obj_new(c, nid, O_TOPLEVEL), "get_toplevel: id");
-        c->toplevel_id = nid;
-        c->conf_w = c->conf_h = 0;
-        relayout();
-        if (focus < 0 && focusable((int)(c - clients))) set_focus((int)(c - clients));
-    } else if (op == XDG_SURFACE_DESTROY) {
-        c->xdg_surface_id = 0;
-        obj_del(c, o);
-    } else PROTO(op == XDG_SURFACE_ACK_CONFIGURE || op == XDG_SURFACE_SET_WINDOW_GEOMETRY, "xdg_surface: opcode");
+    scene_press_t p = scene_press(&scene, pointer_x, pointer_y);
+    if (p.win < 0) return;
+    if (p.raise) {
+        repaint_window(p.win);
+    }
+    sync_focus();
+    if (p.deliver) {
+        pointer_grab = p.win;
+    }
+    pointer_retarget(false);
 }
 
-/* xdg_toplevel */
-static void on_toplevel(client_t *c, obj_t *o, uint32_t op, sot_wl_args_t a)
+static void pointer_button(uint16_t code, bool pressed)
 {
-    if (op == XDG_TOPLEVEL_SET_TITLE) {
-        sot_wl_get_str(&a, c->title, sizeof c->title);
-        PROTO(!a.bad, "set_title: mensaje corto");
-        paint_one(c);
-    } else if (op == XDG_TOPLEVEL_SET_APP_ID) {
-        sot_wl_get_str(&a, c->app_id, sizeof c->app_id);
-        PROTO(!a.bad, "set_app_id: mensaje corto");
-        /* El rol de overlay solo se concede a clientes de operador. */
-        bool ov = c->klass == CLASS_OPERATOR && !strcmp(c->app_id, "sot-launcher");
-        if (ov != c->overlay) { c->overlay = ov; c->conf_w = 0; relayout(); }
-    } else if (op == XDG_TOPLEVEL_DESTROY) {
-        c->toplevel_id = 0;
-        obj_del(c, o);
-        relayout();
+    uint32_t bit = 1u << (code - SOT_BTN_LEFT);
+    if (pressed && code == SOT_BTN_LEFT) {
+        left_press();
+    }
+    if (pressed && pointer_grab < 0) {
+        /* Botones que no son el izquierdo: solo sobre el contenido de la ventana con foco. */
+        int target = scene_pointer_target(&scene, pointer_x, pointer_y);
+        if (code != SOT_BTN_LEFT && target >= 0) {
+            pointer_grab = target;
+        }
+    }
+    if (pressed && pointer_grab >= 0 && pointer_grab == pointer_inside) {
+        grab_buttons |= bit;
+        wls_pointer_button(&win_client(pointer_grab)->wl, code, true);
+    }
+    if (!pressed && code == SOT_BTN_LEFT) {
+        scene_drag_end(&scene);
+    }
+    if (!pressed && (grab_buttons & bit)) {
+        grab_buttons &= ~bit;
+        wls_pointer_button(&win_client(pointer_grab)->wl, code, false);
+    }
+    if (!pressed && grab_buttons == 0 && pointer_grab >= 0) {
+        pointer_grab = -1;
+        pointer_retarget(false);
     }
 }
 
-/* wl_seat */
-static void on_seat(client_t *c, obj_t *o, uint32_t op, sot_wl_args_t a)
+static void pointer_wheel(int32_t steps)
 {
-    sot_wl_msg_t r;
-    if (op == WL_SEAT_GET_KEYBOARD) {
-        uint32_t nid = sot_wl_get_u32(&a);
-        PROTO(!a.bad && !c->keyboard_id && obj_new(c, nid, O_KEYBOARD), "get_keyboard: id");
-        c->keyboard_id = nid;
-        sot_wl_begin(&r, nid, WL_KEYBOARD_EV_KEYMAP);
-        sot_wl_u32(&r, 0); sot_wl_u32(&r, 0);     /* NO_KEYMAP, sin fd, size 0 */
-        ev(c, &r);
-        if (focus >= 0 && c == &clients[focus]) kbd_enter(c, true);
-    } else PROTO(op == WL_SEAT_RELEASE, "wl_seat: solo teclado en v0.1");
-}
-
-/* wl_keyboard */
-static void on_keyboard(client_t *c, obj_t *o, uint32_t op, sot_wl_args_t a)
-{
-    PROTO(op == WL_KEYBOARD_RELEASE, "wl_keyboard: opcode");
-    c->keyboard_id = 0;
-    obj_del(c, o);
-}
-
-/* Despacho: wl_display se atiende acá; el resto, según el tipo del objeto. */
-static void handle(client_t *c, sot_wl_msg_t *m)
-{
-    uint32_t oid = m->w[0], op = m->w[1] & 0xffffu;
-    sot_wl_args_t a = sot_wl_args(m);
-    sot_wl_msg_t r;
-
-    if (oid == 1) {                                   /* wl_display */
-        uint32_t nid = sot_wl_get_u32(&a);
-        PROTO(!a.bad, "wl_display: mensaje corto");
-        if (op == WL_DISPLAY_SYNC) {
-            callback_done(c, nid, serial_ctr++);
-        } else if (op == WL_DISPLAY_GET_REGISTRY) {
-            PROTO(obj_new(c, nid, O_REGISTRY), "get_registry: id invalido");
-            static const struct { uint32_t name; const char *iface; uint32_t ver; } g[] = {
-                { SOT_WL_G_COMPOSITOR, "wl_compositor", 4 }, { SOT_WL_G_SHM, "wl_shm", 1 },
-                { SOT_WL_G_XDG_WM_BASE, "xdg_wm_base", 1 }, { SOT_WL_G_SEAT, "wl_seat", 5 },
-            };
-            for (unsigned i = 0; i < sizeof g / sizeof g[0]; i++) {
-                sot_wl_begin(&r, nid, WL_REGISTRY_EV_GLOBAL);
-                sot_wl_u32(&r, g[i].name); sot_wl_str(&r, g[i].iface); sot_wl_u32(&r, g[i].ver);
-                ev(c, &r);
-            }
-        } else PROTO(0, "wl_display: opcode desconocido");
-        return;
-    }
-
-    obj_t *o = obj_find(c, oid);
-    PROTO(o, "objeto inexistente");
-
-    switch (o->type) {
-    case O_REGISTRY:
-        on_registry(c, o, op, a);
-        break;
-    case O_COMPOSITOR:
-        on_compositor(c, o, op, a);
-        break;
-    case O_REGION:
-        on_region(c, o, op, a);
-        break;
-    case O_SHM:
-        on_shm(c, o, op, a);
-        break;
-    case O_POOL:
-        on_shm_pool(c, o, op, a);
-        break;
-    case O_BUFFER:
-        on_buffer(c, o, op, a);
-        break;
-    case O_SURFACE:
-        on_surface(c, o, op, a);
-        break;
-    case O_WM_BASE:
-        on_wm_base(c, o, op, a);
-        break;
-    case O_XDG_SURFACE:
-        on_xdg_surface(c, o, op, a);
-        break;
-    case O_TOPLEVEL:
-        on_toplevel(c, o, op, a);
-        break;
-    case O_SEAT:
-        on_seat(c, o, op, a);
-        break;
-    case O_KEYBOARD:
-        on_keyboard(c, o, op, a);
-        break;
-    default:
-        PROTO(0, "objeto de tipo inesperado");
+    if (pointer_inside >= 0) {
+        wls_pointer_axis(&win_client(pointer_inside)->wl, -steps);
     }
 }
 
-static void pump_client(client_t *c)
+/* Una ventana desaparece o deja de responder: nada debe seguir apuntándola. */
+static void forget_window(int id)
 {
-    if (!c->present || c->dead) return;
-    sot_wl_msg_t m;
-    int budget = 256;   /* un cliente no puede retener al compositor */
-    while (!c->dead && budget-- > 0) {
-        int r = sot_wl_recv(&c->io.rx, &m);
-        if (r == 0) break;
-        if (r < 0) { kill_client(c, "encabezado de mensaje invalido"); break; }
-        handle(c, &m);
+    if (pointer_grab == id) {
+        pointer_grab = -1;
+        grab_buttons = 0;
     }
-    if (!c->dead) notify_client(c);
+    if (pointer_inside == id) {
+        pointer_inside = -1;
+    }
+    if (keyboard_focus == id) {
+        win_client(id)->keyboard_inside = false;
+        keyboard_focus = -1;
+    }
+    if (prev_focus == id) {
+        prev_focus = -1;
+    }
 }
 
-/* ------------------------------------------------------------------ entrada */
+/* ------------------------------------------------------------------ */
+/* Ventanas: lo que avisa wl_server                                    */
+/* ------------------------------------------------------------------ */
+
+/* Después de un cambio de disposición: le configura el tamaño a cada ventana
+ * cuyo contenido cambió de medida, y repinta todo. */
+static void apply_layout(void)
+{
+    for (int id = 0; id < SCENE_MAX_WIN; id++) {
+        if (!scene.win[id].used) continue;
+        client_t *c = win_client(id);
+        wls_surface_t *s = &c->wl.surf[win_slot(id)];
+        scene_rect_t content = scene_content(&scene.win[id]);
+        if (content.w != s->conf_w || content.h != s->conf_h) {
+            wls_configure(&c->wl, win_slot(id), content.w, content.h, id == scene.focus);
+        }
+    }
+    repaint_all();
+}
+
+static bool client_has_window(const client_t *c)
+{
+    for (int slot = 0; slot < WLS_MAX_SURFACES; slot++) {
+        if (scene.win[win_id(c, slot)].used) return true;
+    }
+    return false;
+}
+
+static void on_toplevel_created(void *ctx, int slot)
+{
+    client_t *c = ctx;
+    int id = win_id(c, slot);
+    /* La primera ventana de un cliente entra al mosaico; las demás flotan. */
+    scene_kind_t kind = client_has_window(c) ? SCENE_FLOATING : SCENE_TILED;
+    if (!scene_show(&scene, id, kind)) return;
+    apply_layout();
+    if (scene.focus < 0) {
+        set_focus(id);
+    }
+}
+
+static void on_toplevel_destroyed(void *ctx, int slot)
+{
+    client_t *c = ctx;
+    int id = win_id(c, slot);
+    bool had_focus = scene.focus == id;
+    forget_window(id);
+    scene_hide(&scene, id);
+    if (had_focus) {
+        scene.focus = operator_window();
+        sync_focus();
+    }
+    apply_layout();
+}
+
+static void on_content_changed(void *ctx, int slot)
+{
+    repaint_window(win_id((client_t *)ctx, slot));
+}
+
+/* El rol de overlay (el lanzador) solo se concede a clientes de operador. */
+static void on_app_id_changed(void *ctx, int slot)
+{
+    client_t *c = ctx;
+    int id = win_id(c, slot);
+    bool overlay = c->klass == CLASS_OPERATOR && !strcmp(c->wl.surf[slot].app_id, "sot-launcher");
+    if (!scene.win[id].used || overlay == (scene.win[id].kind == SCENE_OVERLAY)) return;
+    bool had_focus = scene.focus == id;
+    forget_window(id);
+    scene_hide(&scene, id);
+    scene_show(&scene, id, overlay ? SCENE_OVERLAY : SCENE_TILED);
+    if (had_focus) {
+        scene.focus = operator_window();
+        sync_focus();
+    }
+    apply_layout();
+}
+
+static void on_seat_changed(void *ctx)
+{
+    client_t *c = ctx;
+    if (keyboard_focus >= 0 && win_client(keyboard_focus) == c) {
+        keyboard_enter(keyboard_focus);
+    }
+    pointer_retarget(false);
+}
+
+static void on_killed(void *ctx)
+{
+    client_t *c = ctx;
+    sddf_dprintf("compositor: cliente %s detenido: %s\n", c->label, c->wl.dead_reason);
+    for (int slot = 0; slot < WLS_MAX_SURFACES; slot++) {
+        int id = win_id(c, slot);
+        if (!scene.win[id].used) continue;
+        scene.win[id].focusable = false;
+        forget_window(id);
+        if (scene.focus == id) {
+            scene.focus = operator_window();
+        }
+        repaint_window(id);
+    }
+    sync_focus();
+}
+
+static const wls_ops_t wl_ops = {
+    .toplevel_created = on_toplevel_created,
+    .toplevel_destroyed = on_toplevel_destroyed,
+    .content_changed = on_content_changed,
+    .app_id_changed = on_app_id_changed,
+    .seat_changed = on_seat_changed,
+    .killed = on_killed,
+};
+
+/* ------------------------------------------------------------------ */
+/* Teclado                                                             */
+/* ------------------------------------------------------------------ */
+
+static int overlay_window(void)
+{
+    for (int id = 0; id < SCENE_MAX_WIN; id++) {
+        if (scene.win[id].used && scene.win[id].kind == SCENE_OVERLAY) return id;
+    }
+    return -1;
+}
 
 static void toggle_overlay(void)
 {
-    int ov = -1;
-    for (int i = 0; i < NCLIENTS; i++) if (clients[i].present && clients[i].overlay && clients[i].toplevel_id) ov = i;
-    if (ov < 0) return;
-    overlay_visible = !overlay_visible;
-    if (overlay_visible) { prev_focus = focus; paint_all(); set_focus(ov); }
-    else { int back = (prev_focus >= 0 && focusable(prev_focus)) ? prev_focus : -1; set_focus(back); paint_all(); }
+    int overlay = overlay_window();
+    if (overlay < 0) return;
+    bool show = !scene.win[overlay].visible;
+    scene_set_visible(&scene, overlay, show);
+    if (show) {
+        prev_focus = scene.focus;
+        set_focus(overlay);
+    } else {
+        bool back = prev_focus >= 0 && scene.win[prev_focus].used && scene.win[prev_focus].focusable;
+        if (pointer_grab == overlay) {
+            pointer_grab = -1;
+            grab_buttons = 0;
+        }
+        set_focus(back ? prev_focus : operator_window());
+    }
+    pointer_retarget(false);
+    repaint(scene.win[overlay].outer);
+}
+
+static uint32_t modifier_bit(uint16_t code)
+{
+    switch (code) {
+    case SOT_KEY_LEFTSHIFT:
+    case SOT_KEY_RIGHTSHIFT:
+        return SOT_MOD_SHIFT;
+    case SOT_KEY_LEFTCTRL:
+    case SOT_KEY_RIGHTCTRL:
+        return SOT_MOD_CTRL;
+    case SOT_KEY_LEFTALT:
+    case SOT_KEY_RIGHTALT:
+        return SOT_MOD_ALT;
+    case SOT_KEY_LEFTMETA:
+    case SOT_KEY_RIGHTMETA:
+        return SOT_MOD_SUPER;
+    default:
+        return 0;
+    }
+}
+
+static void on_modifier(uint32_t bit, bool pressed)
+{
+    uint32_t old = mods;
+    mods = pressed ? (mods | bit) : (mods & ~bit);
+    if (bit != SOT_MOD_SUPER && mods != old && keyboard_focus >= 0) {
+        wls_keyboard_modifiers(&win_client(keyboard_focus)->wl, mods & ~SOT_MOD_SUPER);
+    }
+}
+
+/* Teclas del compositor: con Super apretada nada llega a un cliente. */
+static void on_super_key(uint16_t code)
+{
+    if (code == SOT_KEY_ESC) {                  /* tecla de atención segura */
+        int overlay = overlay_window();
+        if (overlay >= 0 && scene.win[overlay].visible) {
+            toggle_overlay();
+        }
+        int op = operator_window();
+        if (op >= 0) {
+            set_focus(op);
+            pointer_retarget(false);
+        }
+    } else if (code == SOT_KEY_TAB) {
+        int next = scene_next_focusable(&scene, scene.focus);
+        if (next >= 0) {
+            set_focus(next);
+            pointer_retarget(false);
+        }
+    } else if (code == SOT_KEY_SPACE) {
+        toggle_overlay();
+    }
 }
 
 static void on_key(uint16_t code, uint32_t value)
 {
-    uint32_t bit = 0;
-    switch (code) {
-    case SOT_KEY_LEFTSHIFT: case SOT_KEY_RIGHTSHIFT: bit = SOT_MOD_SHIFT; break;
-    case SOT_KEY_LEFTCTRL: case SOT_KEY_RIGHTCTRL: bit = SOT_MOD_CTRL; break;
-    case SOT_KEY_LEFTALT: case SOT_KEY_RIGHTALT: bit = SOT_MOD_ALT; break;
-    case SOT_KEY_LEFTMETA: case SOT_KEY_RIGHTMETA: bit = SOT_MOD_SUPER; break;
-    }
-    client_t *fc = focus >= 0 ? &clients[focus] : 0;
+    uint32_t bit = modifier_bit(code);
     if (bit) {
-        uint32_t old = mods;
-        if (value) mods |= bit; else mods &= ~bit;
-        if (bit != SOT_MOD_SUPER && mods != old && fc && fc->keyboard_id) {
-            sot_wl_msg_t m;
-            sot_wl_begin(&m, fc->keyboard_id, WL_KEYBOARD_EV_MODIFIERS);
-            sot_wl_u32(&m, serial_ctr++); sot_wl_u32(&m, mods & ~SOT_MOD_SUPER);
-            sot_wl_u32(&m, 0); sot_wl_u32(&m, 0); sot_wl_u32(&m, 0);
-            ev(fc, &m);
-            notify_client(fc);
+        on_modifier(bit, value != 0);
+        return;
+    }
+    if (mods & SOT_MOD_SUPER) {
+        if (value == 1) {
+            on_super_key(code);
         }
         return;
     }
-    if (mods & SOT_MOD_SUPER) {                       /* teclas del compositor: nunca se reenvían */
-        if (value != 1) return;
-        if (code == SOT_KEY_ESC) {                    /* tecla de atención segura */
-            if (overlay_visible) toggle_overlay();
-            for (int i = 0; i < NCLIENTS; i++)
-                if (focusable(i) && clients[i].klass == CLASS_OPERATOR && !clients[i].overlay) { set_focus(i); break; }
-        } else if (code == SOT_KEY_TAB) {
-            for (int k = 1; k <= NCLIENTS; k++) {
-                int i = (focus + k + NCLIENTS) % NCLIENTS;
-                if (focusable(i) && !clients[i].overlay) { set_focus(i); break; }
-            }
-        } else if (code == SOT_KEY_SPACE) {
-            toggle_overlay();
-        }
+    if (keyboard_focus >= 0) {
+        wls_keyboard_key(&win_client(keyboard_focus)->wl, code, value != 0);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Entrada: del anillo del driver a teclado y puntero                  */
+/* ------------------------------------------------------------------ */
+
+static void flush_motion(void)
+{
+    if (!pending_motion) return;
+    pending_motion = false;
+    pointer_move(pending_x, pending_y);
+}
+
+static void on_input_event(const sot_input_event_t *e)
+{
+    if (e->type == SOT_EV_ABS && e->code == SOT_ABS_X) {
+        pending_x = scene_abs_to_px(e->value, SOT_ABS_MAX, scene.screen_w);
+        pending_motion = true;
+    } else if (e->type == SOT_EV_ABS && e->code == SOT_ABS_Y) {
+        pending_y = scene_abs_to_px(e->value, SOT_ABS_MAX, scene.screen_h);
+        pending_motion = true;
+    } else if (e->type == SOT_EV_KEY && e->code >= SOT_BTN_LEFT && e->code <= SOT_BTN_MIDDLE) {
+        flush_motion();                         /* el botón vale donde el puntero ya llegó */
+        pointer_button(e->code, e->value != 0);
+    } else if (e->type == SOT_EV_KEY && e->code < SOT_BTN_LEFT && e->value <= 2) {
+        on_key(e->code, e->value);
+    } else if (e->type == SOT_EV_REL && e->code == SOT_REL_WHEEL) {
+        pointer_wheel((int32_t)e->value);
+    }
+    /* SOT_EV_SYN y lo demás: nada. Los movimientos seguidos se juntan y se
+     * aplican una vez, antes de un botón o al vaciar el anillo. */
+}
+
+static void drain_input(void)
+{
+    sot_input_event_t e;
+    while (sot_ring_read(&in, &e, sizeof e) == sizeof e) {
+        on_input_event(&e);
+    }
+    flush_motion();
+}
+
+/* ------------------------------------------------------------------ */
+/* Estado de Mercury                                                   */
+/* ------------------------------------------------------------------ */
+
+static void format_mercury(void)
+{
+    int n = 0;
+    merc_text[0] = 0;
+    if (!merc_valid) {
+        append(merc_text, &n, sizeof merc_text, "Mercury: sin estado");
         return;
     }
-    if (!fc || !fc->keyboard_id || fc->dead) return;
-    sot_wl_msg_t m;
-    sot_wl_begin(&m, fc->keyboard_id, WL_KEYBOARD_EV_KEY);
-    sot_wl_u32(&m, serial_ctr++); sot_wl_u32(&m, time_ctr++);
-    sot_wl_u32(&m, code); sot_wl_u32(&m, value ? 1 : 0);
-    ev(fc, &m);
-    notify_client(fc);
+    append(merc_text, &n, sizeof merc_text, "Mercury ");
+    append(merc_text, &n, sizeof merc_text, deception() ? "deception" : "hardening");
+    append(merc_text, &n, sizeof merc_text, "  ok ");
+    append_u(merc_text, &n, sizeof merc_text, merc.accepted);
+    append(merc_text, &n, sizeof merc_text, "  rech ");
+    append_u(merc_text, &n, sizeof merc_text, merc.rejected);
+    append(merc_text, &n, sizeof merc_text, "  shadow ");
+    append_u(merc_text, &n, sizeof merc_text, merc.shadow_alerts);
 }
 
 static void refresh_mercury(void)
 {
-    if (!mercury_status_vaddr) return;
     sot_merc_status_t s;
+    if (!mercury_status_vaddr) return;
     if (!sot_merc_status_read((const sot_merc_status_t *)mercury_status_vaddr, &s)) return;
     bool profile_changed = !merc_valid || s.profile != merc.profile;
-    merc = s; merc_valid = true;
-    if (!gpu.ready) return;
-    if (profile_changed) paint_all(); else paint_bar();
+    merc = s;
+    merc_valid = true;
+    format_mercury();
+    if (profile_changed) {
+        repaint_all();                          /* el color de los marcos depende del perfil */
+    } else {
+        repaint_bar();
+    }
 }
 
-/* ------------------------------------------------------------------ Microkit */
+/* ------------------------------------------------------------------ */
+/* Puntos de entrada de Microkit                                       */
+/* ------------------------------------------------------------------ */
+
+static void notify_clients(void)
+{
+    for (int i = 0; i < NCLIENTS; i++) {
+        if (clients[i].present && wls_take_notify(&clients[i].wl)) {
+            microkit_notify(clients[i].ch);
+        }
+    }
+}
+
+/* Un cliente puede dejar más pedidos de los que se atienden de una vez y no
+ * volver a notificar. Se le dan unas tandas más, pocas: el presupuesto sigue
+ * acotado y lo que quede espera a su próxima notificación. */
+#define PUMP_ROUNDS 4
+
+static void pump_client(client_t *c)
+{
+    wls_pump(&c->wl);
+    for (int round = 1; round < PUMP_ROUNDS && wls_backlog(&c->wl); round++) {
+        wls_pump(&c->wl);
+    }
+}
+
+static void on_scanout_ready(void)
+{
+    fb = (gfx_surf_t){ (uint32_t *)fb_vaddr, gpu.w, gpu.h, gpu.w };
+    sddf_dprintf("compositor: scanout %dx%d\n", gpu.w, gpu.h);
+    scene.screen_w = gpu.w;
+    scene.screen_h = gpu.h;
+    scene_retile(&scene);
+    refresh_mercury();
+    apply_layout();
+}
 
 void init(void)
 {
     sot_ring_attach(&in, (void *)input_ring_vaddr, L_INPUT_RING);
+    scene_init(&scene, L_SCREEN_W, L_SCREEN_H);
+    format_mercury();
     for (int i = 0; i < NCLIENTS; i++) {
         client_t *c = &clients[i];
         if (!*c->ctrl_p || !*c->shm_p) continue;      /* cliente ausente en este SDF */
         c->present = true;
-        c->shm = (const uint32_t *)*c->shm_p;
-        sot_duplex_open(&c->io, (void *)*c->ctrl_p, L_WL_RING, 1);
+        wls_init(&c->wl, (void *)*c->ctrl_p, L_WL_RING, SHM_SIZE, &wl_ops, c);
     }
     gpu_backend_init(&gpu);
 }
@@ -821,19 +800,19 @@ void notified(microkit_channel ch)
 {
     if (ch == CH_GPU) {
         if (gpu_backend_on_notify(&gpu)) {
-            fb = (gfx_surf_t){ (uint32_t *)fb_vaddr, gpu.w, gpu.h, gpu.w };
-            sddf_dprintf("compositor: scanout %dx%d\n", gpu.w, gpu.h);
-            refresh_mercury();
-            relayout();
+            on_scanout_ready();
         }
     } else if (ch == CH_INPUT) {
-        sot_input_event_t e;
-        while (sot_ring_read(&in, &e, sizeof e) == sizeof e)
-            if (e.type == SOT_EV_KEY && e.value <= 2) on_key(e.code, e.value);
+        drain_input();
     } else if (ch == CH_MERCURY) {
         refresh_mercury();
     } else {
-        for (int i = 0; i < NCLIENTS; i++) if (clients[i].ch == ch) pump_client(&clients[i]);
+        for (int i = 0; i < NCLIENTS; i++) {
+            if (clients[i].present && clients[i].ch == ch) {
+                pump_client(&clients[i]);
+            }
+        }
     }
+    notify_clients();
     gpu_backend_present(&gpu);
 }

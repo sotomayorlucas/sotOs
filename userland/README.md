@@ -4,13 +4,32 @@ Todo acá son PDs nativos de Microkit (Nivel 1), en C, sin asignación dinámica
 
 | Directorio | PD | Qué es |
 |---|---|---|
-| `compositor/` | `compositor` | compositor Wayland por software con decoraciones de confianza |
+| `compositor/` | `compositor` | compositor Wayland por software con decoraciones de confianza, puntero y ventanas apiladas |
 | `sotos-term/` | `sotos_term` | emulador de terminal |
 | `sotsh/` | `sotsh_orch` | shell del operador (enlazada con `core/orch/`) |
 | `sot-launcher/` | `sot_launcher` | lanzador de teclado |
 | `mercury-ui/` | `mercury_ui` | monitor de la frontera |
 | `libsotui/` | (biblioteca) | primitivas de dibujo, fuente, cliente Wayland, emulador ANSI, mapa de teclado |
-| `wayland_bridge/` | (sin código) | contrato del puente para clientes Wayland de un invitado |
+| `wayland_bridge/` | (biblioteca) | traductor socket Wayland ↔ anillos, para los clientes Wayland de un invitado; lo aloja LucAs |
+
+## El compositor por dentro
+
+`compositor/main.c` es el PD: la tabla de clientes y la política. Lo demás es
+lógica pura, sin Microkit, y se prueba en el host (`tests/host/compositor_test.c`):
+
+| Archivo | Qué decide |
+|---|---|
+| `wl_server.[ch]` | el protocolo de un cliente: objetos, varias ventanas, validación de cada `create_buffer` |
+| `scene.[ch]` | dónde está cada ventana, cuál está arriba, a qué le pega un clic, arrastre |
+| `decor.[ch]` | cada píxel que se dibuja: marcos, barra, contenido del cliente recortado, cursor |
+| `gpu_backend.[ch]` | scanout por el driver virtio-gpu de sDDF |
+
+Uso: un clic le da el foco a una ventana y la trae al frente (ese clic no se le
+entrega al cliente); arrastrar la barra de título la mueve; **Super+Tab**
+recorre las ventanas, **Super+Space** abre el lanzador y **Super+Esc** devuelve
+el foco al operador y trae su ventana al frente. La primera ventana de cada
+cliente entra al mosaico; las demás flotan. Nada puede taparse sobre la barra
+superior, que dice quién tiene el foco.
 
 ## Escribir un cliente gráfico nativo
 
@@ -18,6 +37,11 @@ Todo acá son PDs nativos de Microkit (Nivel 1), en C, sin asignación dinámica
 (`ctrl` de 16 KiB y `shm` de 4 MiB) y un canal al compositor en el SDF, una
 entrada en `clients[]` del compositor, y en el código `wlc_init()`,
 `wlc_dispatch()` desde `notified()`, dibujar en `window.surf` y `wlc_commit()`.
+Las teclas salen de `wlc_next_key()` y los clics de `wlc_next_click()`
+(`sot-launcher/main.c` usa los dos).
+
+Un programa Linux con interfaz gráfica no es un cliente nativo: corre en un
+slot y llega al compositor por [wayland_bridge](wayland_bridge/README.md).
 
 ## sotsh: qué significa "capability-first"
 

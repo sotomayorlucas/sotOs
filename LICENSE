@@ -21,8 +21,6 @@ partir de third_party/pins.lock y no se modifica.
        Dominio público (Daniel Hepper, sobre fuentes de Marcel Sondaar / IBM).
    drivers/virtio_input/virtio_input.c
        BSD-2-Clause (pensado para proponerse a sDDF).
-   execution/sothyper/guest/overlay.dts
-       De libvmm. BSD-2-Clause, Copyright 2024 UNSW.
 
 3. TERCEROS, fuera de este árbol (cada uno bajo su licencia)
 

@@ -9,7 +9,7 @@
  *
  * Super+Space lo muestra y lo oculta (lo decide el compositor, que solo le
  * concede el rol de overlay a clientes de operador). Flechas o el número de la
- * opción para elegir, Enter para ejecutar.
+ * opción para elegir, Enter para ejecutar; o un clic sobre la opción.
  */
 #include <microkit.h>
 #include <string.h>
@@ -62,21 +62,24 @@ static void run_selected(void)
     }
 }
 
+#define ROW_TOP 36
+#define ROW_STEP 22
+
 static void draw(void)
 {
     if (!window.configured) return;
     gfx_surf_t *s = &window.surf;
     gfx_fill(s, 0, 0, s->w, s->h, 0x00141C24u);
     gfx_text(s, 12, 8, "sot-launcher", 0x00FFFFFFu, GFX_TRANSPARENT);
-    gfx_text(s, 124, 8, "flechas o numero, Enter ejecuta", 0x00707880u, GFX_TRANSPARENT);
+    gfx_text(s, 124, 8, "flechas, numero o clic; Enter ejecuta", 0x00707880u, GFX_TRANSPARENT);
     for (int i = 0; i < NACTIONS; i++) {
-        int y = 36 + i * 22;
+        int y = ROW_TOP + i * ROW_STEP;
         bool sel = i == selected;
         if (sel) gfx_fill(s, 8, y - 2, s->w - 16, 20, 0x0022A090u);
         gfx_char(s, 14, y, (unsigned char)('1' + i), sel ? 0x00FFFFFFu : 0x0022A090u, GFX_TRANSPARENT);
         gfx_text(s, 34, y, actions[i].label, sel ? 0x00FFFFFFu : 0x00D0D0D0u, GFX_TRANSPARENT);
     }
-    int y = 36 + NACTIONS * 22 + 10;
+    int y = ROW_TOP + NACTIONS * ROW_STEP + 10;
     if (last_sent) {
         int x = gfx_text(s, 12, y, "enviado a sotsh: ", 0x00707880u, GFX_TRANSPARENT);
         gfx_text(s, x, y, last_sent, 0x00D0A030u, GFX_TRANSPARENT);
@@ -102,6 +105,17 @@ static bool on_key(uint32_t code)
     return true;
 }
 
+/* Un clic sobre una fila la elige y la ejecuta. */
+static bool on_click(const wlc_click_t *click)
+{
+    int row = (click->y - (ROW_TOP - 2)) / ROW_STEP;
+    if (!click->pressed || click->button != SOT_BTN_LEFT) return false;
+    if (click->y < ROW_TOP - 2 || row >= NACTIONS) return false;
+    selected = row;
+    run_selected();
+    return true;
+}
+
 void init(void)
 {
     sot_duplex_open(&orch, (void *)ctl_vaddr, L_CTL_RING, 0);
@@ -116,7 +130,17 @@ void notified(microkit_channel ch)
     bool redraw = (events & WLC_EV_CONFIGURED) != 0;
     wlc_key_t key;
     while (wlc_next_key(&window, &key)) {
-        if (key.state && on_key(key.code)) redraw = true;
+        if (key.state && on_key(key.code)) {
+            redraw = true;
+        }
     }
-    if (redraw) draw();
+    wlc_click_t click;
+    while (wlc_next_click(&window, &click)) {
+        if (on_click(&click)) {
+            redraw = true;
+        }
+    }
+    if (redraw) {
+        draw();
+    }
 }

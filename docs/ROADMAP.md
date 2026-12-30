@@ -105,7 +105,8 @@ Cada rama que agrega PDs, regiones o canales dice cómo queda el TCB en
 
 1. Un carril por directorio y por rama; los contratos compartidos no se tocan
    dentro de un carril.
-2. Los PDs nuevos se prueban primero en un perfil SDF propio
-   (`system/profiles/`) y recién después entran a `system/clementina.system`.
+2. Los PDs nuevos se prueban primero en un perfil SDF propio (un archivo
+   aparte en `system/`, como `clementina_nanovm.system`) y recién después
+   entran a `system/clementina.system`.
 3. Nada entra a `main` sin `make test` en verde: invariantes del SDF, pruebas
    de host, `tests/langsec.sh` y el corte vertical en QEMU.

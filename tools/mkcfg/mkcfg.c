@@ -58,12 +58,16 @@ int main(int argc, char **argv)
     if (argc != 2) { fprintf(stderr, "uso: mkcfg <dir>\n"); return 2; }
     outdir = argv[1];
 
-    /* virtio_input_drv */
+    /* virtio_input_drv: por cada dispositivo, sus registros y su página de DMA. */
     {
+        static const uint8_t irq_ids[L_INPUT_NDEV] = { L_INPUT_IRQ_ID_KBD, L_INPUT_IRQ_ID_PTR };
         device_resources_t d = dev();
-        dev_region(&d, L_INPUT_MMIO_VADDR + L_INPUT_MMIO_OFF, 0x200, 0);
-        dev_region(&d, L_INPUT_DMA_VADDR, L_INPUT_DMA_SIZE, L_INPUT_DMA_PADDR);
-        d.irqs[d.num_irqs++].id = 0;
+        for (unsigned k = 0; k < L_INPUT_NDEV; k++) {
+            dev_region(&d, L_INPUT_MMIO_VADDR + L_INPUT_MMIO_OFF + k * L_INPUT_MMIO_STEP, 0x200, 0);
+            dev_region(&d, L_INPUT_DMA_VADDR + k * L_INPUT_DMA_SIZE, L_INPUT_DMA_SIZE,
+                       L_INPUT_DMA_PADDR + k * L_INPUT_DMA_SIZE);
+            d.irqs[d.num_irqs++].id = irq_ids[k];
+        }
         dump("virtio_input_drv.device_resources", &d, sizeof d);
     }
 #include "mkcfg_net.inc"

@@ -3,7 +3,7 @@
 | Archivo | Qué es |
 |---|---|
 | `clementina.system` | el sistema v0.1: escritorio, red, Mercury, slot LucAs, Shadow Twin |
-| `profiles/nanovm.system` | arranque de sotHyper, aislado del resto |
+| `clementina_nanovm.system` | el slot nanoVM (sotHyper) detrás de Mercury, sin escritorio: red, gate, VMM, `sotsh` por puerto serie |
 | `include/layout.h` | las direcciones y tamaños del SDF que también necesita el código C |
 
 ## Perfiles

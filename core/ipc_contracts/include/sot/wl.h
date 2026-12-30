@@ -22,6 +22,12 @@
  *     sabe por qué canal llegó la notificación, y eso lo fija el SDF.
  *  3. Un error de protocolo no cierra un socket: el compositor marca al cliente
  *     como muerto, deja de leerlo y lo muestra en su marco.
+ *  4. (v0.2) Tampoco hay un socket que cerrar cuando el cliente termina bien.
+ *     Lo reemplaza un pedido al objeto 0, que en Wayland no existe:
+ *     SOT_WL_TRANSPORT_RESET. El compositor suelta todos los objetos y
+ *     ventanas del cliente, como si se hubiera cerrado la conexión, y el
+ *     siguiente mensaje empieza una conexión nueva. Lo usa el puente cuando
+ *     el programa del invitado cierra su socket o se lo reinicia.
  *
  * Un puente para clientes Wayland reales (userland/wayland_bridge) solo tiene
  * que traducir (1): mover bytes socket<->anillo y copiar el contenido de los
@@ -66,6 +72,35 @@ enum { XDG_TOPLEVEL_EV_CONFIGURE = 0, XDG_TOPLEVEL_EV_CLOSE = 1 };
 enum { WL_SHM_FORMAT_ARGB8888 = 0, WL_SHM_FORMAT_XRGB8888 = 1 };
 enum { WL_SEAT_CAP_KEYBOARD = 2 };
 enum { XDG_TOPLEVEL_STATE_ACTIVATED = 4 };
+
+/* ---- Agregados en v0.2 (puntero, desconexión). Nada de lo anterior cambió. ---- */
+
+/* Pedido de transporte: objeto 0, sin argumentos. Ver la diferencia 4 arriba. */
+#define SOT_WL_OBJ_TRANSPORT 0u
+enum { SOT_WL_TRANSPORT_RESET = 0 };
+
+enum { WL_POINTER_SET_CURSOR = 0, WL_POINTER_RELEASE = 1 };
+enum { WL_POINTER_EV_ENTER = 0, WL_POINTER_EV_LEAVE = 1, WL_POINTER_EV_MOTION = 2, WL_POINTER_EV_BUTTON = 3,
+       WL_POINTER_EV_AXIS = 4, WL_POINTER_EV_FRAME = 5 };
+enum { WL_POINTER_BUTTON_STATE_RELEASED = 0, WL_POINTER_BUTTON_STATE_PRESSED = 1 };
+enum { WL_POINTER_AXIS_VERTICAL_SCROLL = 0 };
+enum { WL_SEAT_CAP_POINTER = 1 };
+enum { WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP = 0, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 = 1 };
+enum { XDG_WM_BASE_EV_PING = 0 };
+/* Último opcode de xdg_toplevel en xdg-shell estable (set_minimized). El
+ * compositor acepta e ignora los que no implementa, para no matar a un cliente
+ * estándar por pedir un tamaño mínimo. */
+enum { XDG_TOPLEVEL_SET_MINIMIZED = 13 };
+
+/* Coordenadas de puntero: punto fijo 24.8 de Wayland (wl_fixed_t). */
+static inline uint32_t sot_wl_fixed_from_int(int v)
+{
+    return (uint32_t)(v * 256);
+}
+static inline int sot_wl_fixed_to_int(uint32_t f)
+{
+    return (int32_t)f / 256;
+}
 
 /* Constructor de mensajes. */
 typedef struct sot_wl_msg {

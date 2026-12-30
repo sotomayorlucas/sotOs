@@ -54,14 +54,15 @@ cargador, no hay nombres globales. Lo que sigue es todo el sistema v0.1.
  sotos_term ◄─ bytes ─► sotsh_orch ── control ──►  lucas_slot_0 (servidor de ABI Linux)
       │                     ▲  ▲                        └─ sotbox_0  (el programa Linux, sin canales)
       │ ventana             │  └── EXEC ── sot_launcher
-      ▼                     └─ control ─► mercury_gate, mercury_shadow
-  compositor ◄── ventanas ── lucas_slot_0, mercury_ui, sot_launcher
-      │  ▲
-      │  └── teclas ── virtio_input_drv ── QEMU virtio-keyboard
+      ▼                     └─ control ─► mercury_gate, mercury_shadow, lucas_slot_1
+  compositor ◄── ventanas ── lucas_slot_0, mercury_ui, sot_launcher,
+      │  ▲                   lucas_slot_1 (LucAs gráfico, sin red: aloja wayland_bridge)
+      │  │                     └─ sotbox_1  (un cliente Wayland Linux, sin canales)
+      │  └── teclas y puntero ── virtio_input_drv ── QEMU virtio-keyboard, virtio-tablet
       └── framebuffer ── virtio_gpu_drv ── QEMU virtio-gpu
 ```
 
-19 PDs. De terceros y sin modificar: `timer_driver`, `virtio_net_drv`,
+21 PDs. De terceros y sin modificar: `timer_driver`, `virtio_net_drv`,
 `net_virt_rx`, `net_virt_tx`, `net_copy` y `virtio_gpu_drv` (sDDF 0.7.0), más
 lwIP dentro de `net_stack`. El resto es de este repositorio.
 
@@ -71,10 +72,12 @@ Tres cosas para mirar en el dibujo, porque son las que sostienen todo:
    `lucas_slot_0`; su única región es su propia memoria y no tiene canales.
 2. **Entre `net_stack` y `lucas_slot_0` no hay flecha.** Solo se llega pasando
    por `mercury_gate`.
-3. **El teclado y el framebuffer solo tocan al compositor.**
+3. **El teclado, el puntero y el framebuffer solo tocan al compositor.**
+4. **`lucas_slot_1` no tiene ninguna flecha hacia la red ni hacia Mercury.** Es
+   un sotBox gráfico: lo único que sale de él son ventanas.
 
 No son afirmaciones de este documento: [tests/check_sdf.py](../tests/check_sdf.py)
-las comprueba sobre el SDF en cada corrida, junto con cinco defectos plantados
+las comprueba sobre el SDF en cada corrida, junto con ocho defectos plantados
 que tiene que detectar.
 
 ## 3. Recorrido de un mensaje
@@ -175,8 +178,34 @@ y el mapa de teclado se anuncia como ausente. El compositor mapea los buffers
 de los clientes en solo lectura y valida cada `create_buffer` contra el tamaño
 de la región antes de copiar un solo píxel.
 
-**Teclado.** Los eventos van del driver al compositor y a nadie más. Con Super
-apretada, ninguna tecla se reenvía. Super+Esc devuelve el foco al operador.
+El compositor está partido en tres piezas de lógica pura, que se prueban en el
+host, y un archivo que las une: `wl_server.c` (el protocolo de un cliente),
+`scene.c` (geometría, apilado y clics) y `decor.c` (todo lo que se dibuja).
+
+**Teclado y puntero.** Los eventos van del driver al compositor y a nadie más,
+y de ahí solo a la ventana con foco. Con Super apretada, ninguna tecla se
+reenvía. Super+Esc devuelve el foco al operador y trae su ventana al frente.
+El puntero es un dispositivo `virtio-tablet`: el compositor dibuja el cursor
+sobre el scanout y repinta solo los rectángulos que cambian. Un clic le da el
+foco a una ventana y la sube; **ese clic no se le entrega al cliente**, y nada
+de lo que pasa sobre un marco o una barra de título (arrastrar) llega a un
+cliente tampoco. Una ventana solo recibe el puntero mientras tiene el foco y
+solo donde su contenido está a la vista.
+
+**Ventanas apiladas.** Desde v0.2 las ventanas se pueden mover y taparse. Eso
+cambia una cosa de G3 que conviene decir: una ventana puede tapar el marco de
+otra. Lo que no se puede tapar es la barra superior (el arrastre recorta y la
+barra se dibuja al final), que dice de qué clase es la ventana con foco; y
+Super+Esc siempre deja al operador arriba.
+
+**Ventanas de un invitado**
+([userland/wayland_bridge](../userland/wayland_bridge/README.md)). Un programa
+Linux gráfico dentro de un sotBox habla Wayland por un socket Unix que LucAs
+le emula. `wayland_bridge`, en el servidor de ABI, reenvía los mensajes a los
+anillos del compositor y copia los píxeles de la memoria del invitado a la
+región shm del slot en cada `commit`. El invitado no mapea esa región ni ve el
+framebuffer; el compositor valida lo que le llega del puente como lo de
+cualquier cliente, y el marco `SOTBOX` lo pone por el canal.
 
 **sotsh** ([userland/sotsh/main.c](../userland/sotsh/main.c)). La lista de PDs
 y de capacidades que muestra sale de un manifiesto generado del SDF
@@ -219,6 +248,27 @@ teclado, el compositor, la terminal, `mercury_ui`, `sot_launcher`,
 atenuación, así que es parte de la política aunque no del filtro.
 
 Para G3 se agregan el compositor y los dos drivers de entrada y salida.
+
+**Qué cambió en el TCB con el escritorio interactivo (v0.2).**
+
+- *G1 y G2: nada.* `lucas_slot_1` (el slot gráfico) no tiene red: no comparte
+  regiones ni canales con `mercury_gate` ni con el pipeline de red
+  (`check_sdf.py`, I9), así que ni él ni `wayland_bridge` entran en ese TCB. El
+  servidor del slot 0, que sí está, no ganó código: las nueve llamadas que
+  necesita un cliente Wayland y el puente están en `execution/lucas/lucas_gfx.c`,
+  que solo se enlaza en el slot gráfico (`tests/check_lucas_split.py` lo
+  comprueba sobre los binarios).
+- *G3: el compositor creció, y sigue siendo el único juez.* Entran al TCB de G3
+  `wl_server.c`, `scene.c` y `decor.c` (son el compositor), y el driver de
+  entrada ahora atiende también el puntero. `wayland_bridge` y `lucas_slot_1`
+  **no** entran: para el compositor son un cliente más, que llega por un canal
+  de sotBox (20..29) y al que le valida cada mensaje y cada buffer. Un puente
+  comprometido dibuja lo que quiera dentro de sus ventanas y nada más. Lo que
+  el puente sí protege es al slot de sí mismo: es el único punto por el que
+  salen píxeles del invitado.
+- *Contratos.* `sot/input.h` y `sot/wl.h` solo ganaron constantes y dos
+  funciones de conversión; ninguna estructura cambió y no hay regiones nuevas
+  con dos escritores (I8 pasa con las regiones nuevas del slot gráfico).
 
 **El perfil de la nanoVM** (`system/clementina_nanovm.system`) persigue G1, G2
 y G4 con otro slot; G3 no aplica porque no tiene pantalla. Lo que cambia en la
@@ -317,7 +367,7 @@ tipo, con su alcance a la vista:
 | Nivel | Qué es | Estado en v0.1 |
 |---|---|---|
 | 1 | PD nativo de Microkit | todo el userland propio |
-| 2 | ABI de un sistema existente en espacio de usuario | **LucAs** (Linux aarch64): funciona para un proceso de un hilo con sockets y consola. **daVE** (Windows): no migrado |
+| 2 | ABI de un sistema existente en espacio de usuario | **LucAs** (Linux aarch64): funciona para un proceso de un hilo con sockets y consola, o con ventanas Wayland por `wayland_bridge` (v0.2). **daVE** (Windows): no migrado |
 | 3 | nanoVM con VMM en espacio de usuario | **sotHyper** sobre libvmm: un Linux entero como slot detrás de Mercury (Split-TCP dentro del VMM, consola virtio, control desde `sotsh`), en un perfil aparte (`system/clementina_nanovm.system`); sin pantalla, sin integrar al escritorio |
 
 ## 8. Dónde está cada cosa
@@ -333,6 +383,6 @@ tipo, con su alcance a la vista:
 | `mercury/shadow_twin/` | oráculo y gemelo |
 | `execution/lucas/` | cargador ELF, servidor de ABI, y el programa invitado |
 | `execution/sothyper/` | VMM sobre libvmm |
-| `drivers/` | driver virtio-input y `net_stack` |
-| `userland/` | compositor, biblioteca de UI, terminal, shell, lanzador, monitor |
+| `drivers/` | driver virtio-input (teclado y puntero) y `net_stack` |
+| `userland/` | compositor, biblioteca de UI, terminal, shell, lanzador, monitor, `wayland_bridge` |
 | `tests/`, `demos/` | pruebas y demo reproducible |

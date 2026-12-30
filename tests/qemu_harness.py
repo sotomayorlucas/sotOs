@@ -4,8 +4,10 @@
 
 Arranca build/loader.img sin ventana, con el serie a un archivo y QMP en un
 socket Unix. Permite esperar texto en el serie, inyectar teclas por el
-dispositivo virtio-keyboard real (QMP `send-key`, no por el serie) y capturar
-la pantalla (QMP `screendump`). Solo biblioteca estándar.
+dispositivo virtio-keyboard real (QMP `send-key`, no por el serie), mover y
+apretar el puntero por el dispositivo virtio-tablet real (QMP
+`input-send-event`) y capturar la pantalla (QMP `screendump`). Solo biblioteca
+estándar.
 """
 import json, os, socket, subprocess, sys, tempfile, time
 
@@ -32,6 +34,7 @@ class Qemu:
                 '-device', 'virtio-gpu-device,bus=virtio-mmio-bus.31,edid=off,blob=off,max_outputs=1,'
                            'indirect_desc=off,event_idx=off',
                 '-device', 'virtio-keyboard-device,bus=virtio-mmio-bus.0',
+                '-device', 'virtio-tablet-device,bus=virtio-mmio-bus.1',
                 '-serial', 'file:' + self.serial_path,
                 '-qmp', 'unix:%s,server=on,wait=off' % self.qmp_path]
         self.host_port = None
@@ -97,6 +100,38 @@ class Qemu:
                 self.key('shift', ch.lower())
             else:
                 self.key(ch)
+
+    # ---- puntero: eventos absolutos en el dispositivo virtio-tablet ----
+    SCREEN = (1280, 800)
+    ABS_MAX = 0x7fff
+
+    def _abs(self, pixel, extent):
+        # Redondeo hacia arriba: el compositor trunca al volver a píxeles.
+        return -(-pixel * self.ABS_MAX // (extent - 1))
+
+    def pointer(self, x, y, settle=0.08):
+        """Lleva el puntero al píxel (x, y) de la pantalla."""
+        self.cmd('input-send-event', events=[
+            {'type': 'abs', 'data': {'axis': 'x', 'value': self._abs(x, self.SCREEN[0])}},
+            {'type': 'abs', 'data': {'axis': 'y', 'value': self._abs(y, self.SCREEN[1])}}])
+        time.sleep(settle)
+
+    def button(self, down, button='left', settle=0.08):
+        self.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': down, 'button': button}}])
+        time.sleep(settle)
+
+    def click(self, x, y, button='left'):
+        self.pointer(x, y)
+        self.button(True, button)
+        self.button(False, button)
+
+    def drag(self, x0, y0, x1, y1, steps=8):
+        """Aprieta en (x0, y0), se mueve en línea recta hasta (x1, y1) y suelta."""
+        self.pointer(x0, y0)
+        self.button(True)
+        for i in range(1, steps + 1):
+            self.pointer(x0 + (x1 - x0) * i // steps, y0 + (y1 - y0) * i // steps, settle=0.04)
+        self.button(False)
 
     def screenshot(self, path):
         self.cmd('screendump', filename=path, format='png')

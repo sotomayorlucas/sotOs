@@ -18,13 +18,29 @@
  *
  * Qué ve el invitado del mundo:
  *   stdout/stderr  -> una terminal que este PD dibuja en su ventana Wayland
+ *                     (o, en un slot gráfico, el serie de depuración)
  *   sockets TCP    -> conexiones que Mercury ya aceptó; cada recv entrega el
  *                     contenido de una cápsula verificada, nunca bytes crudos
+ *   socket Unix    -> solo $XDG_RUNTIME_DIR/wayland-0, y solo en un slot
+ *                     gráfico: del otro lado está userland/wayland_bridge,
+ *                     que lo une al compositor del host
+ *   memfd y mmap   -> tramos de su propia memoria (guest_shm.h)
  *   todo lo demás  -> -ENOSYS
  *
- * Límites de v0.1: un proceso, un hilo, sin señales, sin archivos, sin mmap,
- * sin fork/exec. Los timeouts de select se ignoran (no hay timer en el slot):
- * select bloquea hasta que haya algo. Cada uno es un TODO(clementina) abajo.
+ * Un slot es de consola o gráfico (SLOT_WINDOW_BRIDGE), no las dos cosas: su
+ * único par de anillos hacia el compositor lleva la terminal que dibuja este
+ * PD o los mensajes del cliente Wayland del invitado.
+ *
+ * Todo lo gráfico (el socket Unix, memfd, mmap, el puente) está en
+ * lucas_gfx.c y SOLO se compila y se enlaza en un slot gráfico. El servidor
+ * del slot 0 y el del gemelo, que abren cápsulas y por eso están en el TCB de
+ * G1, siguen atendiendo las 17 llamadas de v0.1 y ni una más: lo comprueba
+ * tests/check_lucas_split.py sobre los binarios.
+ *
+ * Límites: un proceso, un hilo, sin señales, sin archivos, sin fork/exec. Los
+ * timeouts de select y de poll se ignoran salvo el de valor cero (no hay timer
+ * en el slot): bloquean hasta que haya algo. Cada uno es un TODO(clementina)
+ * abajo.
  */
 #include <microkit.h>
 #include <string.h>
@@ -43,20 +59,34 @@
 #include "modbus_tcp_request.h"
 #include "guest_loader.h"
 #include "linux_abi.h"
+#include "lucas_priv.h"
 
 #define CH_GATE 1
 #define CH_COMPOSITOR 2
 #define CH_ORCH 3
 #define CHILD 0
 
-/* El mismo servidor de ABI se compila dos veces: como sotBox del slot 0 y
- * como "gemelo" desechable de Shadow Twin. Lo único que cambia es la
- * identidad con la que verifica cápsulas y el tamaño de su memoria invitada. */
+/* El mismo servidor de ABI se compila tres veces: como sotBox del slot 0
+ * (consola, red por Mercury), como "gemelo" desechable de Shadow Twin, y como
+ * slot 1 (gráfico, sin red). Lo que cambia es la identidad con la que verifica
+ * cápsulas, el tamaño de su memoria invitada y qué hace con su ventana. */
 #ifndef SLOT_NODE_NAME
 #define SLOT_NODE_NAME "sotos/slot/0"
 #define SLOT_PEER_NAME "sotos/pd/mercury_gate"
 #define SLOT_GUEST_SIZE L_GUEST_SIZE
 #endif
+#ifndef SLOT_LABEL
+#define SLOT_LABEL "slot0"
+#endif
+#ifndef SLOT_GUEST_NAME
+#define SLOT_GUEST_NAME "modbus_server"
+#endif
+#ifndef SLOT_WINDOW_BRIDGE
+#define SLOT_WINDOW_BRIDGE 0        /* 1: la ventana es del cliente Wayland del invitado */
+#endif
+
+#define WL_SHM_BYTES 0x400000u
+#define MMAP_ARENA_BYTES (SLOT_GUEST_SIZE / 4)      /* slot gráfico: de la memoria del invitado, para mmap y memfd */
 
 /* setvar_vaddr en el SDF */
 uintptr_t guest_vaddr, gate_vaddr, wl_ctrl_vaddr, wl_shm_vaddr, ctl_vaddr;
@@ -73,13 +103,7 @@ typedef enum {
     SLOT_EXITED = SOT_SLOT_EXITED,
     SLOT_FAULTED = SOT_SLOT_FAULTED,
 } slot_state_t;
-typedef enum { WAIT_NONE, WAIT_ACCEPT, WAIT_RECV, WAIT_SELECT } wait_t;
-
-typedef enum { FD_FREE, FD_CONSOLE, FD_SOCKET, FD_LISTENER, FD_CONN } fd_kind_t;
-typedef struct fd_entry {
-    fd_kind_t kind;
-    int conn;                 /* FD_CONN: índice en conns[] */
-} fd_entry_t;
+typedef enum { WAIT_NONE, WAIT_ACCEPT, WAIT_RECV, WAIT_SELECT, WAIT_GFX } wait_t;
 
 #define INBOX_BYTES 1024u
 typedef enum { CONN_FREE, CONN_PENDING, CONN_ACCEPTED } conn_state_t;
@@ -90,7 +114,6 @@ typedef struct conn {
     uint32_t head, tail;      /* bytes pendientes de entregar al invitado */
 } conn_t;
 
-#define MAX_FDS 16
 static slot_state_t state = SLOT_STOPPED;
 static int exit_code;
 static guest_mem_t mem;
@@ -107,7 +130,10 @@ static bool gate_dirty;
 
 static wlc_t window;
 static vt_t console;
-static bool has_window;           /* el gemelo de Shadow Twin no tiene ventana */
+static bool has_window;           /* consola propia; ni el gemelo ni un slot gráfico la tienen */
+static bool has_gate;             /* un slot sin red no tiene flujo de Mercury */
+
+static bool has_bridge;           /* slot gráfico: la ventana es del invitado (lucas_gfx.c) */
 
 static uint64_t n_syscalls, n_enosys, n_capsules_ok, n_capsules_bad;
 
@@ -118,8 +144,30 @@ static int last_enosys = -1, last_capsule_error;
 /* Consola del invitado                                                */
 /* ------------------------------------------------------------------ */
 
+/* En un slot gráfico no hay terminal: lo que el invitado imprime sale, línea
+ * por línea y saneado, por el serie de depuración con el nombre del slot. */
+static void serial_write(const char *text, uint32_t len)
+{
+    static char line[120];
+    static uint32_t used;
+    for (uint32_t i = 0; i < len; i++) {
+        char c = text[i];
+        if (c != '\n' && used < sizeof line - 1) {
+            line[used++] = (c >= 32 && c < 127) ? c : '?';
+            continue;
+        }
+        line[used] = 0;
+        sddf_dprintf(SLOT_LABEL "| %s\n", line);
+        used = 0;
+    }
+}
+
 static void console_write(const char *text, uint32_t len)
 {
+    if (SLOT_WINDOW_BRIDGE) {
+        serial_write(text, len);
+        return;
+    }
     for (uint32_t i = 0; i < len; i++) {
         if (text[i] == '\n') {
             vt_feed(&console, "\r\n", 2);
@@ -131,6 +179,10 @@ static void console_write(const char *text, uint32_t len)
 
 static void console_note(const char *text)
 {
+    if (SLOT_WINDOW_BRIDGE) {
+        serial_write(text, (uint32_t)strlen(text));
+        return;
+    }
     vt_feed(&console, "\033[33m", 5);
     console_write(text, (uint32_t)strlen(text));
     vt_feed(&console, "\033[0m", 4);
@@ -179,6 +231,7 @@ static void child_start(void)
 static bool gate_send(uint8_t type, uint16_t conn, const void *data, uint32_t len)
 {
     static uint8_t rec[sizeof(sot_stream_hdr_t) + SOT_STREAM_CHUNK];
+    if (!has_gate) return false;
     sot_stream_hdr_t h = { .type = type, .conn = conn, .len = len };
     memcpy(rec, &h, sizeof h);
     if (len) memcpy(rec + sizeof h, data, len);
@@ -268,8 +321,34 @@ static bool fd_readable(const fd_entry_t *f)
 {
     if (f->kind == FD_LISTENER) return pending_conn() >= 0;
     if (f->kind == FD_CONN) return inbox_used(&conns[f->conn]) > 0 || conns[f->conn].peer_closed;
+#if SLOT_WINDOW_BRIDGE
+    if (f->kind == FD_WAYLAND) return gfx_readable();
+#endif
     return false;
 }
+
+#if SLOT_WINDOW_BRIDGE
+/* Lo que el módulo gráfico necesita del núcleo (lucas_priv.h). */
+void *lucas_guest_ptr(uint64_t addr, uint64_t len)
+{
+    return guest_ptr(&mem, addr, len);
+}
+
+int lucas_fd_alloc(fd_kind_t kind, int index)
+{
+    return fd_alloc(kind, index);
+}
+
+fd_entry_t *lucas_fd_get(long fd)
+{
+    return fd_get(fd);
+}
+
+bool lucas_fd_readable(const fd_entry_t *f)
+{
+    return fd_readable(f);
+}
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Llamadas al sistema                                                 */
@@ -300,11 +379,14 @@ static bool sys_brk(uint64_t want)
 
 static bool sys_socket(long domain, long type)
 {
-    if (domain != LINUX_AF_INET || (type & 0xf) != LINUX_SOCK_STREAM) {
+    bool stream = (type & 0xf) == LINUX_SOCK_STREAM;        /* los bits altos son SOCK_CLOEXEC y afines */
+    if (stream && domain == LINUX_AF_INET) {
+        child_return(fd_alloc(FD_SOCKET, -1));
+    } else if (stream && domain == LINUX_AF_UNIX && SLOT_WINDOW_BRIDGE) {
+        child_return(fd_alloc(FD_UNIX, -1));                /* solo un slot gráfico tiene a quién conectarse */
+    } else {
         child_return(-LINUX_EAFNOSUPPORT);
-        return true;
     }
-    child_return(fd_alloc(FD_SOCKET, -1));
     return true;
 }
 
@@ -406,6 +488,9 @@ static bool sys_close(long fd)
         gate_send(SOT_STREAM_CLOSE, (uint16_t)f->conn, 0, 0);
         conns[f->conn].state = CONN_FREE;
     }
+#if SLOT_WINDOW_BRIDGE
+    gfx_close(f);
+#endif
     f->kind = FD_FREE;
     child_return(0);
     return true;
@@ -416,6 +501,9 @@ static bool sys_exit(long code)
     state = SLOT_EXITED;
     exit_code = (int)code;
     waiting = WAIT_NONE;
+#if SLOT_WINDOW_BRIDGE
+    gfx_hangup();                               /* un proceso que termina cierra su socket */
+#endif
     console_note("\n[LucAs] el proceso termino\n");
     control_announce();
     return true;        /* no se reanuda: el hilo queda detenido en la falta */
@@ -447,15 +535,34 @@ static bool dispatch(void)
         child_return(-LINUX_ENOTTY);
         return true;
     default:
-        n_enosys++;
-        last_enosys = (int)regs.x8;
-        child_return(-LINUX_ENOSYS);
-        return true;
+        break;
     }
+#if SLOT_WINDOW_BRIDGE
+    /* Lo que pide un cliente Wayland lo atiende el módulo gráfico. */
+    const uint64_t args[6] = { regs.x0, regs.x1, regs.x2, regs.x3, regs.x4, regs.x5 };
+    bool resumed;
+    if (gfx_syscall((long)regs.x8, args, &resumed)) return resumed;
+#endif
+    n_enosys++;
+    last_enosys = (int)regs.x8;
+    child_return(-LINUX_ENOSYS);
+    return true;
 }
 
-/* Llegó algo de Mercury: si el invitado estaba bloqueado, se reintenta la
- * misma llamada con los mismos registros. */
+#if SLOT_WINDOW_BRIDGE
+void lucas_return(long result)
+{
+    child_return(result);
+}
+
+void lucas_block(void)
+{
+    waiting = WAIT_GFX;
+}
+#endif
+
+/* Llegó algo de Mercury o del compositor: si el invitado estaba bloqueado, se
+ * reintenta la misma llamada con los mismos registros. */
 static void retry_blocked_call(void)
 {
     if (state != SLOT_RUNNING || waiting == WAIT_NONE) return;
@@ -476,17 +583,37 @@ static void slot_reset_io(void)
     memset(fds, 0, sizeof fds);
     fds[0].kind = fds[1].kind = fds[2].kind = FD_CONSOLE;
     waiting = WAIT_NONE;
+#if SLOT_WINDOW_BRIDGE
+    gfx_hangup();                               /* las ventanas del proceso anterior se cierran */
+#endif
 }
+
+/* Entorno del proceso: en un slot gráfico, dónde está el compositor. */
+static const char *const guest_environment[] = {
+#if SLOT_WINDOW_BRIDGE
+    "XDG_RUNTIME_DIR=" GFX_RUNTIME_DIR,
+    "WAYLAND_DISPLAY=" GFX_SOCKET_NAME,
+#endif
+    NULL,
+};
 
 static int slot_start(void)
 {
     size_t image_len = (size_t)(guest_image_end - guest_image);
-    int rc = guest_load(&mem, guest_image, image_len, "modbus_server", &start);
+    int rc = guest_load_env(&mem, guest_image, image_len, SLOT_GUEST_NAME, guest_environment, &start);
+    if (rc == GUEST_LOAD_OK && SLOT_WINDOW_BRIDGE && start.brk_limit - start.brk_start < 2 * MMAP_ARENA_BYTES) {
+        rc = GUEST_LOAD_E_RANGE;
+    }
     if (rc != GUEST_LOAD_OK) {
         console_note("[LucAs] la imagen del invitado no se pudo cargar\n");
         return rc;
     }
     slot_reset_io();
+#if SLOT_WINDOW_BRIDGE
+    /* El tramo alto del heap, debajo de la pila, es la arena de mmap y memfd. */
+    start.brk_limit -= MMAP_ARENA_BYTES;
+    gfx_start(&mem, start.brk_limit, MMAP_ARENA_BYTES);
+#endif
     brk_now = start.brk_start;
     n_syscalls = n_enosys = 0;
     state = SLOT_RUNNING;
@@ -528,14 +655,24 @@ static void say_u(uint64_t v)
 static void say_status(void)
 {
     static const char *names[] = { "detenido", "corriendo", "termino", "FALTA" };
-    say("slot0 [lucAs] "); say(names[state]);
+    say(SLOT_LABEL " [lucAs] "); say(names[state]);
     if (state == SLOT_EXITED) { say(" con codigo "); say_u((uint64_t)exit_code); }
-    if (state == SLOT_RUNNING && waiting != WAIT_NONE) say(" (bloqueado esperando a Mercury)");
+    if (state == SLOT_RUNNING && waiting != WAIT_NONE) {
+        say(waiting == WAIT_GFX ? " (esperando eventos)" : " (bloqueado esperando a Mercury)");
+    }
     say("\nsyscalls atendidas "); say_u(n_syscalls); say(" | no soportadas "); say_u(n_enosys);
     if (last_enosys >= 0) { say(" (ultima: nr "); say_u((uint64_t)last_enosys); say(")"); }
     say("\ncapsulas verificadas "); say_u(n_capsules_ok); say(" | rechazadas "); say_u(n_capsules_bad);
     if (n_capsules_bad) { say(" (ultimo motivo "); say_u((uint64_t)last_capsule_error); say(")"); }
     say("\nheap "); say_u((brk_now - start.brk_start) / 1024); say(" KiB");
+#if SLOT_WINDOW_BRIDGE
+    gfx_status_t g;
+    gfx_status(&g);
+    say("\nwayland_bridge "); say(g.state);
+    if (g.error) { say(": "); say(g.error); }
+    say(" | commits "); say_u(g.commits);
+    say(" | pixeles copiados "); say_u(g.pixel_bytes / 1024); say(" KiB");
+#endif
 }
 
 /* Avisa a quien controla el slot que el proceso dejó de correr por su cuenta. */
@@ -556,19 +693,19 @@ static void control_receive(void)
         resp.op = q.op; resp.seq = q.seq; resp.status = SOT_CTL_OK; resp.len = 0;
         switch (q.op) {
         case SOT_CTL_PING:
-            say("lucas_slot_0 vivo");
+            say("lucAs " SLOT_LABEL " vivo");
             break;
         case SOT_CTL_STATUS:
             say_status();
             break;
         case SOT_CTL_SLOT_STOP:
             slot_stop();
-            say("slot0 detenido");
+            say(SLOT_LABEL " detenido");
             break;
         case SOT_CTL_SLOT_START:
             if (state == SLOT_RUNNING) microkit_pd_stop(CHILD);
             if (slot_start() == GUEST_LOAD_OK) {
-                say("slot0 iniciado");
+                say(SLOT_LABEL " iniciado");
             } else {
                 resp.status = SOT_CTL_EINVAL;
                 say("la imagen no se pudo cargar");
@@ -593,13 +730,21 @@ static void flush_outputs(void)
         gate_dirty = false;
         microkit_notify(CH_GATE);
     }
+#if SLOT_WINDOW_BRIDGE
+    if (has_bridge && gfx_take_notify()) {
+        microkit_notify(CH_COMPOSITOR);
+    }
+#endif
     console_redraw();
 }
 
 void init(void)
 {
     mem = (guest_mem_t){ (uint8_t *)guest_vaddr, L_GUEST_BASE, SLOT_GUEST_SIZE };
-    sot_duplex_open(&gate, (void *)gate_vaddr, L_STREAM_RING, 1);
+    has_gate = gate_vaddr != 0;
+    if (has_gate) {
+        sot_duplex_open(&gate, (void *)gate_vaddr, L_STREAM_RING, 1);
+    }
     sot_duplex_open(&ctl, (void *)ctl_vaddr, L_CTL_RING, 1);
     mc_node_id(SLOT_NODE_NAME, capsule_rx.self_id);
     mc_node_id(SLOT_PEER_NAME, capsule_rx.peer_id);
@@ -607,20 +752,31 @@ void init(void)
     capsule_rx.link_public = MC_LINK_PUBLIC;      /* este PD no tiene ninguna clave privada */
     vt_init(&console, 78, 20);
     console.cursor_on = false;
-    has_window = wl_ctrl_vaddr != 0;
+    has_window = wl_ctrl_vaddr != 0 && !SLOT_WINDOW_BRIDGE;
+    has_bridge = wl_ctrl_vaddr != 0 && SLOT_WINDOW_BRIDGE;
     if (has_window) {
-        wlc_init(&window, (void *)wl_ctrl_vaddr, L_WL_RING, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR,
-                 "modbus_server", "lucas-console");
+        wlc_init(&window, (void *)wl_ctrl_vaddr, L_WL_RING, (void *)wl_shm_vaddr, WL_SHM_BYTES, CH_COMPOSITOR,
+                 SLOT_GUEST_NAME, "lucas-console");
     }
+#if SLOT_WINDOW_BRIDGE
+    if (has_bridge) {
+        gfx_init((void *)wl_ctrl_vaddr, L_WL_RING, (uint8_t *)wl_shm_vaddr, WL_SHM_BYTES);
+    }
+#endif
     slot_start();
     flush_outputs();
 }
 
 void notified(microkit_channel ch)
 {
-    if (ch == CH_GATE) {
+    if (ch == CH_GATE && has_gate) {
         gate_receive();
         retry_blocked_call();
+#if SLOT_WINDOW_BRIDGE
+    } else if (ch == CH_COMPOSITOR && has_bridge) {
+        gfx_on_compositor();
+        retry_blocked_call();
+#endif
     } else if (ch == CH_COMPOSITOR && has_window) {
         unsigned events = wlc_dispatch(&window);
         if (events & WLC_EV_CONFIGURED) {
@@ -650,6 +806,9 @@ seL4_Bool fault(microkit_child child, microkit_msginfo msginfo, microkit_msginfo
         dispatch();
     } else {
         state = SLOT_FAULTED;
+#if SLOT_WINDOW_BRIDGE
+        gfx_hangup();
+#endif
         console_note("\n[LucAs] el proceso falto (acceso invalido o instruccion ilegal)\n");
         sddf_dprintf("lucas: falta %lu del invitado, pc=0x%lx\n", label, regs.pc);
         control_announce();
