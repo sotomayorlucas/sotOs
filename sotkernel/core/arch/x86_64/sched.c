@@ -138,7 +138,10 @@ alloc_tcb(void)
 #endif
 			return &pool[i];
 		}
+#ifdef MUT_THREADS_PANIC
 	panic("out of threads");
+#endif
+	return NULL;		/* the table is full: whoever asked is told so */
 }
 
 /* A fresh frame at the top of the thread's own stack, laid out exactly as an interrupt would have left it. */
@@ -193,6 +196,8 @@ thread_create_user(struct uas *as, uint64_t entry, uint64_t stack_top, unsigned 
 	struct tcb *t = alloc_tcb();
 
 	KASSERT(prio > 0 && prio < SCHED_PRIOS - 1);
+	if (t == NULL)
+		return NULL;
 	t->state = TS_RUNNABLE;
 	t->kernel = 0;
 	t->prio = (uint8_t)prio;

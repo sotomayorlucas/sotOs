@@ -35,8 +35,18 @@ static void *adder(void *own)
     return 0;
 }
 
+static void *brief(void *p) { __atomic_fetch_add((int *)p, 1, __ATOMIC_RELAXED); return 0; }
+static void *stay(void *p) { (void)p; pause(); return 0; }
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && strcmp(argv[1], "muchos") == 0) {           /* no se compara con Linux: se mira que el sistema siga en pie */
+        pthread_t h; int n = 0; pthread_attr_t at;
+        pthread_attr_init(&at); pthread_attr_setstacksize(&at, 65536);
+        while (n < 200 && pthread_create(&h, &at, stay, 0) == 0) n++;
+        printf("a la vez=%d\n", n); fflush(stdout);
+        sleep(60); return 0;
+    }
     extern const Elf64_Ehdr __ehdr_start;
     int got = 0, status = 0; pthread_t t;
     pthread_create(&t, 0, thread, &got); pthread_join(t, 0);
@@ -51,6 +61,9 @@ int main(int argc, char **argv)
         const int sent = pthread_kill(a, SIGUSR1);
         pthread_join(a, 0); pthread_join(b, 0);
         printf("suma=%ld numeros=%d,%d señal=%d,%d\n", total, oa, ob, sent, caught);
+        int ran = 0, made = 0;                                  /* uno por pedido, como un servidor: doscientos, de a uno */
+        for (; made < 200; ++made) { if (pthread_create(&a, 0, brief, &ran)) break; pthread_join(a, 0); }
+        printf("de a uno=%d,%d\n", made, ran);
     }
     {                                                           /* epoll por cambio: avisa una vez, y otra cuando pasa algo */
         const int ep = epoll_create1(0), ev = eventfd(0, EFD_NONBLOCK); int p2[2]; char c; uint64_t one = 1, sum = 0;

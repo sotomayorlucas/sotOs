@@ -67,6 +67,13 @@ def main():
         after = s.run("echo SIGO-$((40+2)); /tmp/x otra | head -1", 40) or ""
         same = [w for w in want if w] == [g.rstrip() for g in got if g.strip()]
         print("\n".join("  %s %s" % ("=" if i < len(want) and g.rstrip() == want[i] else "≠", g.rstrip()) for i, g in enumerate(got) if g.strip()))
+        # muchos hilos a la vez: aca hay un tope (el de todo el sistema) y no importa cual; importa que otro visitante entre igual
+        s.run("(/tmp/x muchos > /tmp/m 2>&1 &)", 5); time.sleep(6)
+        crowd = (s.run("cat /tmp/m", 15) or "").strip()
+        other = HoneySession(18022)
+        in_too = other.open(tries=2) and "ENTRE-42" in (other.run("echo ENTRE-$((40+2))", 15) or "")
+        other.close()
+        print("  con muchos hilos: %r; otro visitante entra: %s" % (crowd, in_too))
         faults = st.faults(S.HOST_FAULTS)
         if faults:
             return end(1, "fallo del host: %s" % faults)
@@ -74,6 +81,8 @@ def main():
             return end(1, "no dice lo mismo que en Linux; alla: %r" % want)
         if "SIGO-42" not in after or "tipo=DYN" not in after:
             return end(1, "despues de correrlo el shell no sigue bien: %r" % after[-200:])
+        if "a la vez=" not in crowd or not in_too:
+            return end(1, "un programa con muchos hilos deja afuera al siguiente visitante, o ni contesta: %r" % crowd)
         return end(0, "corre igual que en Linux")
     except StageError as e:
         return end(3 if "already running" in str(e) else 2, str(e))

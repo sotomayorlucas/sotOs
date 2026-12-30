@@ -598,9 +598,14 @@ int lucas_thread_exit_one(lucas_state_t *st, sot_cap_t tcb) {
          * proximo clone que la reuse mapea su buffer en la MISMA direccion.  Sin
          * esto ese mapeo fallaba («thread creation failed (stage -2)») y un
          * servidor con un hilo por pedido (python http.server) atendia uno solo. */
-        (void)sot_space_unmap_page(gm_g(st)->space,
-                                   THREAD_IPC_BASE + (uintptr_t)i * THREAD_IPC_STRIDE, 0);
+        uint64_t ipc_page = 0;
+        if (sot_space_unmap_page(gm_g(st)->space, THREAD_IPC_BASE + (uintptr_t)i * THREAD_IPC_STRIDE, &ipc_page) == 0)
+            gm_slot_free(st, (sot_cap_t)ipc_page);
         { extern void lucas_cpu_thread_retire(lucas_state_t *, sot_cap_t); lucas_cpu_thread_retire(st, tcb); }   /* su CPU queda en la caja (jobctl.c) */
+        /* Y el hilo del kernel se devuelve.  Quedaba suspendido hasta que muriera el proceso, y en todo el sistema hay 64: un
+         * programa que creaba y terminaba hilos los agotaba, y el kernel entraba en panico (S-058). */
+        gm_slot_free(st, tcb);
+        if (st->cur_fault_tcb == tcb) st->cur_fault_tcb = 0;
 
         if (st->procd_slot != 0 && pd_tid != 0) {
             extern int orch_procd_thread_exit(uint32_t caller_slot, uint32_t tid);
@@ -673,6 +678,8 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
             }
         }
 
+        gm_slot_free(st, t);                       /* un exec desde un programa con hilos tambien los devuelve */
+        if (st->cur_fault_tcb == t) st->cur_fault_tcb = 0;
         /* Clear the slot so a re-entry into the same sotBox doesn't try
          * to suspend a stale cap. */
         st->thread_list[i].tcb              = 0;
@@ -710,10 +717,21 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
  * exactly the fork semantics, only with vspace shared.
  *
  * Returns the new synthetic_tid on success, or -errno on failure. */
+/* Lugares del kernel que un hilo de mas no puede ocupar: son para procesos nuevos.  Los hilos de todo el sistema son
+ * SOT_MAX_THREADS, y sin esta reserva un programa con muchos dejaba sin shell al proximo visitante. */
+#define THREADS_KEPT_FOR_PROCESSES 14
+
 int64_t lucas_thread_clone(lucas_state_t *st,
                            uint64_t newsp, uint64_t tls,
                            uint64_t flags, uint64_t ptid, uint64_t ctid,
                            const lucas_thread_start_t *start) {
+    {
+        const int64_t live = SOT_OBJ_FN(SOT_OBJ_STAT, 0, 0, 0, 0);
+        if (live >= SOT_MAX_THREADS - THREADS_KEPT_FOR_PROCESSES) {
+            printf("[clone] pid=%d · %ld hilos en el sistema: los que quedan son para procesos · -EAGAIN\n", st->synthetic_pid, (long)live);
+            return -(int64_t)11;      /* lo que contesta Linux al llegar al limite de hilos */
+        }
+    }
     /* PR 13 · the helper now receives ctid (child_tid_ptr from
      * lucas_sys_clone) so the procd OP_CLONE announce carries the
      * authoritative kernel-side address.  thread_list[slot].clear_tid_ptr

@@ -94,6 +94,7 @@
 #define SOT_MAP_REMAP 0x100	/* SOT_OBJ_MAP rights word: mapping a frame again where it already is replaces that mapping (remap) */
 #define SOT_SLOT_UNTYPED 5	/* SOT_OBJ_SLOT_TYPE results: 0 = empty */
 #define SOT_SLOT_ARENA	6
+#define SOT_MAX_THREADS	64	/* threads in the whole system; TCB_RESUME of one more answers -SOT_ENOMEM */
 #define SOT_OBJ_STAT	12	/* rax = number of live user threads (tests, accounting) */
 #define SOT_OBJ_INFO	10	/* rsi = slot: rax = type | rights << 8, rdx = size in bytes */
 
