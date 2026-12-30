@@ -197,45 +197,47 @@ se midió latencia.
 |---|---|
 | daVE | `execution/dave/README.md` |
 | sotFS | `core/sotfs/README.md` |
-| `wayland_bridge` | `userland/wayland_bridge/README.md` (contrato) |
 
 ### 7.2 Incompleto
 
 | Pieza | Qué falta |
 |---|---|
 | sotHyper | red a través de Mercury, consola propia, pantalla, control desde `sotsh`, introspección. Hoy solo arranca un Linux por el UART de depuración, en un perfil aparte |
-| LucAs | todo salvo 17 llamadas de un proceso de un hilo; el problema de x7 (P-01) no está resuelto |
+| LucAs | todo salvo 26 llamadas de un proceso de un hilo (17 de v0.1 y las 9 de un cliente Wayland); el problema de x7 (P-01) no está resuelto |
+| `wayland_bridge` | hecho en v0.2 para LucAs con un cliente Wayland de socket. Faltan libwayland dentro del invitado, sotHyper, y lo que piden GTK y SDL (`userland/wayland_bridge/README.md`) |
 | Shadow Twin | timeout del gemelo, minimización, `.mrepro`, comparar respuestas, proyección de la dirección en lecturas |
 | Cápsulas | firmadas con Ed25519 desde v0.1.1. Faltan rotación y custodia de claves; las de desarrollo son públicas |
-| Compositor | puntero, popups, más de una ventana por cliente, mover y redimensionar |
+| Compositor | puntero, varias ventanas por cliente, foco por clic, apilado y mover: hechos en v0.2. Faltan redimensionar, popups, subsuperficies, `wl_output`, daño parcial y mouse relativo |
 | Anillos | de un solo escritor desde v0.1.1. Falta modelarlos bajo memoria débil |
 | Teclado | solo distribución US, sin Caps Lock |
 | Perfil deception | solo el señuelo de excepción Modbus; nada de personas, red sintética ni señuelos de sotOs |
 | Almacenamiento | no hay: las bitácoras viven en RAM |
 | Portabilidad | solo `qemu_virt_aarch64`; rv64gc es diseño, no build |
 | CI | `.github/workflows/ci.yml` está escrito y nunca corrió en GitHub |
-| Estilo | `docs/CODE_STYLE.md` se adoptó a mitad del trabajo. Lo cumplen `mercury/gate/`, `mercury/shadow_twin/`, `execution/lucas/`, `userland/mercury-ui/`, `userland/sot-launcher/` y `tests/`. Todavía tienen líneas con varias sentencias y funciones largas: `userland/compositor/main.c` (el despacho ya está partido por interfaz; quedan líneas densas en el dibujo y la entrada), `userland/libsotui/vt.c` y `wlc.c`, `userland/sotsh/main.c`, `core/ipc_contracts/include/sot/*.h` |
+| Estilo | `docs/CODE_STYLE.md` se adoptó a mitad del trabajo. Lo cumplen `mercury/gate/`, `mercury/shadow_twin/`, `execution/lucas/`, `userland/mercury-ui/`, `userland/sot-launcher/`, `userland/compositor/`, `userland/wayland_bridge/`, `userland/libsotui/wlc.c`, `drivers/virtio_input/` y `tests/`. Todavía tienen líneas con varias sentencias y funciones largas: `userland/compositor/gpu_backend.c`, `userland/libsotui/vt.c`, `userland/sotsh/main.c`, `core/orch/orch.c`, `core/ipc_contracts/include/sot/*.h` |
 
 ### 7.3 Marcas `TODO(clementina)` en el árbol
 
-- `core/ipc_contracts/include/sot/ring.h:15`
+- `.github/workflows/ci.yml:6`
 - `core/orch/README.md:17`
 - `core/sotfs/README.md:21`
 - `execution/dave/README.md:24`
-- `execution/lucas/guest_image.S:2`
-- `execution/lucas/guest_loader.c:56`
+- `execution/lucas/guest_image.S:3`
+- `execution/lucas/guest_loader.c:71`
 - `execution/lucas/guest_loader.h:12`
-- `execution/lucas/lucas.c:27`
-- `execution/lucas/lucas.c:367`
-- `execution/lucas/lucas.c:626`
+- `execution/lucas/lucas.c:36`
+- `execution/lucas/lucas.c:445`
+- `execution/lucas/lucas.c:516`
+- `execution/lucas/lucas.c:734`
+- `execution/lucas/lucas.c:1082`
 - `execution/sothyper/README.md:37`
 - `execution/sothyper/vmm.c:23`
-- `.github/workflows/ci.yml:3`
-- `mercury/capsules/capsule.h:19`
 - `mercury/shadow_twin/shadow.c:35`
 - `mercury/shadow_twin/shadow.c:37`
-- `userland/compositor/main.c:487`
+- `userland/compositor/wl_server.c:439`
 - `userland/libsotui/keymap.h:4`
+- `userland/wayland_bridge/README.md:95`
+- `userland/wayland_bridge/bridge.h:40`
 
 ### 7.4 Cosas que conviene saber antes de confiar en esto
 

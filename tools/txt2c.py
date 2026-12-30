@@ -15,7 +15,7 @@ with open(src, 'rb') as f:
 with open(out, 'w') as f:
     f.write('/* Generado por tools/txt2c.py desde %s. No editar. */\n#pragma once\n' % src)
     f.write('static const char %s[] =\n' % name)
-    for line in data.split(b'\n'):
+    for line in data.splitlines(keepends=True):         # byte por byte: ni un salto de más
         text = ''.join(chr(c) if 32 <= c < 127 and c not in (34, 92) else '\\%03o' % c for c in line)
-        f.write('    "%s\\n"\n' % text)
-    f.write('    ;\n')
+        f.write('    "%s"\n' % text)
+    f.write('    "";\n')

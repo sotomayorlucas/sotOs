@@ -758,6 +758,19 @@ static void notify_clients(void)
     }
 }
 
+/* Un cliente puede dejar más pedidos de los que se atienden de una vez y no
+ * volver a notificar. Se le dan unas tandas más, pocas: el presupuesto sigue
+ * acotado y lo que quede espera a su próxima notificación. */
+#define PUMP_ROUNDS 4
+
+static void pump_client(client_t *c)
+{
+    wls_pump(&c->wl);
+    for (int round = 1; round < PUMP_ROUNDS && wls_backlog(&c->wl); round++) {
+        wls_pump(&c->wl);
+    }
+}
+
 static void on_scanout_ready(void)
 {
     fb = (gfx_surf_t){ (uint32_t *)fb_vaddr, gpu.w, gpu.h, gpu.w };
@@ -796,7 +809,7 @@ void notified(microkit_channel ch)
     } else {
         for (int i = 0; i < NCLIENTS; i++) {
             if (clients[i].present && clients[i].ch == ch) {
-                wls_pump(&clients[i].wl);
+                pump_client(&clients[i]);
             }
         }
     }

@@ -18,10 +18,10 @@ encarar está en [ROADMAP.md](ROADMAP.md).
 | P-04 | ~~Anillos con índices de un solo escritor~~ **cerrado en v0.1.1**; queda modelarlos | SO / concurrencia | TP |
 | P-05 | ~~Cápsulas con firma y claves por slot~~ **hecho en v0.1.1**; quedan rotación y custodia | Seguridad | TP |
 | P-06 | Shadow Twin: timeouts, minimización y proyección completa | Testing | tesis |
-| P-07 | Driver virtio-gpu de sDDF al transporte nuevo; driver virtio-input upstream | SO | TP |
+| P-07 | Driver virtio-gpu de sDDF al transporte nuevo; driver virtio-input upstream (teclado y puntero **hechos en v0.2**) | SO | TP |
 | P-08 | Clementina en RISC-V | SO | TP largo |
 | P-09 | sotHyper detrás de Mercury | Virtualización | tesis |
-| P-10 | `wayland_bridge` para clientes Wayland reales | Gráficos | TP largo |
+| P-10 | `wayland_bridge`: **hecho en v0.2 para LucAs** con un cliente Wayland de socket; faltan libwayland en el invitado, sotHyper y GTK/SDL | Gráficos | TP largo |
 | P-11 | sotFS como PD | SO / FS | tesis |
 | P-12 | Probar las invariantes del SDF en vez de chequearlas | Métodos formales | TP |
 | P-13 | Contratos con estado | Lenguajes | tesis |
@@ -70,9 +70,13 @@ el reconocedor acepta una entrada si y solo si la especificación la acepta.
 
 ## P-03 · LucAs: de un proceso a un sistema
 
-LucAs v0.1 atiende 17 llamadas para un proceso de un hilo. Cada ítem es un TP:
+LucAs atiende 26 llamadas para un proceso de un hilo (las 17 de v0.1 más las 9
+que necesita un cliente Wayland, v0.2). Cada ítem es un TP:
 
-- `mmap`/`munmap` anónimo y `mprotect` sobre la región del invitado.
+- `mmap` con offset, `MAP_FIXED` y `mprotect` sobre la región del invitado
+  (`mmap`/`munmap` anónimo y de `memfd` ya están: `execution/lucas/guest_shm.c`).
+- Lo que pide una libc real (musl) y libwayland-client: `writev`/`readv`,
+  `clock_gettime`, `rt_sigaction`, `getpid`, `eventfd2`/`pipe2`.
 - Hilos (`clone`, `futex`, TLS vía `tpidr_el0`).
 - Señales.
 - ELF estático-PIE y enlazado dinámico (el LucAs de sotOs los tenía).
@@ -132,8 +136,15 @@ por enlace, la semilla solo en el emisor, aprovisionamiento en el build con
   Clementina recupera la cabecera del historial en el build. Portar el driver a
   `sddf/virtio/transport` y proponerlo. De paso: el driver indexa una tabla con
   el id de pedido del cliente sin acotarlo.
-- `drivers/virtio_input/` sigue el patrón de sDDF. Completarlo (mouse, tablet,
-  consulta de configuración) y proponer una clase "input".
+- `drivers/virtio_input/` sigue el patrón de sDDF. **Hecho en v0.2:** un PD
+  atiende teclado y tableta (`virtio-tablet`, posición absoluta) sobre un
+  anillo, y lee de la configuración del dispositivo su nombre y el rango de
+  sus ejes. **Falta:** mouse relativo (`virtio-mouse`: el compositor solo
+  entiende posición absoluta), la statusq (LEDs), multitouch, y proponer una
+  clase "input" upstream.
+- El compositor repinta por rectángulos, pero su backend junta todo el daño en
+  una sola caja antes de pedirle al driver la transferencia: dos repintados
+  lejanos entre sí transfieren todo lo que hay en el medio.
 
 ## P-08 · Clementina en RISC-V
 
@@ -155,10 +166,21 @@ termina TCP para un invitado que trae su propia pila?
 
 ## P-10 · `wayland_bridge`
 
-El compositor habla el formato de cable de Wayland sobre anillos. Falta el
-proceso que, del lado del invitado, expone un socket Wayland y traduce. El
-contrato está en `userland/wayland_bridge/README.md`. Meta: una aplicación GTK
-o SDL sin modificar dentro de un sotBox.
+El compositor habla el formato de cable de Wayland sobre anillos.
+
+**Hecho en v0.2.** `userland/wayland_bridge/bridge.c` traduce un socket Wayland
+a esos anillos (descriptor del pool, copia de píxeles en cada `commit`, mapa de
+teclado xkb con descriptor). LucAs lo aloja y le emula al invitado el socket,
+`memfd_create` y `mmap`. Un cliente Wayland de socket (`wl_demo`, proceso Linux
+aarch64) abre dos ventanas dentro del sotBox del slot 1, con puntero y teclado.
+La libwayland-client real del host pasa por el puente hasta el pool.
+
+**Falta** para la meta original (una aplicación GTK o SDL sin modificar dentro
+de un sotBox), en el orden de `userland/wayland_bridge/README.md`: una libc
+real y libwayland en el invitado (es P-03), las interfaces que un toolkit exige
+y el compositor no tiene (`wl_output`, `wl_subcompositor`, popups,
+`wl_data_device_manager`), mensajes de 4096 bytes, y el puente para sotHyper
+(un proxy en el invitado y un dispositivo virtio; depende de P-09).
 
 ## P-11 · sotFS como PD
 

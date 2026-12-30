@@ -364,12 +364,19 @@ $(B)/host/bridge_test: tests/host/bridge_test.c userland/wayland_bridge/bridge.c
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/compositor -Iuserland/wayland_bridge \
 	    -I$(B)/gen -o $@ $(filter %.c,$^)
+# wayland_bridge alojado en un proceso del host, para clientes Wayland reales.
+$(B)/host/bridge_host: tests/host/bridge_host.c userland/wayland_bridge/bridge.c userland/compositor/wl_server.c \
+                       userland/wayland_bridge/bridge.h userland/compositor/wl_server.h $(B)/gen/wb_keymap.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/compositor -Iuserland/wayland_bridge \
+	    -I$(B)/gen -o $@ $(filter %.c,$^)
 $(B)/host/guest_shm_test: tests/host/guest_shm_test.c execution/lucas/guest_shm.c execution/lucas/guest_loader.c \
                           execution/lucas/guest_shm.h execution/lucas/guest_loader.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Iexecution/lucas -o $@ $(filter %.c,$^)
 host-tests: $(B)/host/capsule_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
-            $(B)/host/bridge_test $(B)/host/guest_shm_test $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf
+            $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/guest_shm_test \
+            $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf
 test: all nanovm host-tests
 	tests/run_all.sh
 test-quick: all host-tests

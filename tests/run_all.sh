@@ -24,11 +24,12 @@ run "el invitado es un binario Linux: corre en qemu-aarch64" python3 tests/guest
 run "wayland_bridge: traduccion, pools y copia de pixeles (host)" build/host/bridge_test
 run "el mapa de teclado del puente es xkb valido (libxkbcommon del host)" skippable python3 tests/wl_keymap_check.py
 run "el cliente Wayland es un cliente Linux: socket, SCM_RIGHTS y memfd reales" python3 tests/wl_client_on_linux.py
+run "wayland_bridge con clientes reales en el host: wl_demo y libwayland-client" skippable python3 tests/wl_bridge_on_host.py
 if [ "${1:-}" != "--quick" ]; then
   run "langsec (heredadas de MercuriOS)" tests/langsec.sh
   run "sotHyper: la nanoVM arranca" python3 tests/smoke_nanovm.py
 fi
-run "corte vertical v0.1 en QEMU" python3 tests/smoke_qemu.py
+run "corte vertical v0.1 y escritorio interactivo v0.2 en QEMU" python3 tests/smoke_qemu.py
 echo
 [ $skipped = 0 ] || echo "OMITIDAS: $skipped (no cuentan como aprobadas)"
 [ $fail = 0 ] && echo "TODO OK" || echo "HAY FALLAS"

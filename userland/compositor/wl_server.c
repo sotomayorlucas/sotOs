@@ -582,6 +582,11 @@ void wls_pump(wls_client_t *c)
     }
 }
 
+bool wls_backlog(const wls_client_t *c)
+{
+    return !c->dead && sot_ring_used(&c->io.rx) >= 8;
+}
+
 bool wls_take_notify(wls_client_t *c)
 {
     bool pending = c->notify;

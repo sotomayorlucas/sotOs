@@ -85,6 +85,9 @@ void wls_init(wls_client_t *c, void *ctrl, uint32_t ring_bytes, uint32_t shm_siz
 /* Atiende lo pendiente del cliente, hasta WLS_PUMP_BUDGET pedidos. */
 void wls_pump(wls_client_t *c);
 
+/* true si quedó algo sin atender (se agotó el presupuesto de wls_pump). */
+bool wls_backlog(const wls_client_t *c);
+
 /* true una sola vez por tanda de eventos escritos: el llamador notifica el canal. */
 bool wls_take_notify(wls_client_t *c);
 
