@@ -63,7 +63,7 @@ Avanza `off += (size + 7) & ~7`.
 **La usa:** `freemap_build`.
 
 ### `freemap_build`
-`void freemap_build(uint64_t kernel_end)`  ·  `memmap.c:168`
+`void freemap_build(uint64_t kernel_end)`  ·  `memmap.c:175`
 
 **Qué hace:** arma el mapa libre = RAM del `memmap` por encima de 1 MiB, menos la imagen del kernel (`[1 MiB, kernel_end)`) y menos los módulos de arranque (cada uno redondeado a páginas), y elige el heap. (1) `freemap_n = 0`; para cada región con `type == MEM_RAM` y fin > 1 MiB, recorta la base a 1 MiB y la agrega (`{b, e-b, MEM_RAM}`, mientras haya lugar). (2) `freemap_cut(0x100000, kernel_end)`. (3) `freemap_cut` por cada módulo con base redondeada hacia abajo y fin hacia arriba a 4096. (4) Heap: `freemap_heap = FREEMAP_MAX` (centinela); el rango con `size >= need` y `base == kernel_end` (empieza justo donde acaba la imagen: lo que da QEMU) es el heap; `need = MEM_PAGES * 4096 + 4 MiB`. Si no hay, el rango más grande.
 **Parámetros:** `kernel_end` — dirección **física** del fin de la imagen, alineada a página.

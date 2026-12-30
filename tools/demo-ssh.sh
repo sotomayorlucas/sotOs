@@ -124,7 +124,7 @@ fi
 python3 tools/serial-normalize.py "$SLOG" "$SLOG.norm" || true
 say '[4/4] THE TRUTH · correlate raw credential, session and tamper path:'
 if python3 tools/demo-ssh-evidence.py operator "$SLOG"; then OPERATOR_RC=0; else OPERATOR_RC=$?; fi
-if python3 tools/serial-absent.py "$SLOG" 'Invocation of invalid cap' 'CapFault' 'code=139'; then
+if python3 tools/serial-absent.py "$SLOG" 'Invocation of invalid cap' 'CapFault' 'code=139' 'PANIC: '; then
     FAULT_RC=0
 else
     FAULT_RC=$?

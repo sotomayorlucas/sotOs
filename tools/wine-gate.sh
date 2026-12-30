@@ -59,20 +59,12 @@ timeout "$TIMEOUT" qemu-system-x86_64 -m 4096 -display none $ACCEL \
   -monitor "unix:$MON,server,nowait" &
 QPID=$!; trap 'kill $QPID 2>/dev/null; rm -f "$MON"' EXIT
 
-# TCG sanity: if the kernel still has PCID compiled in, head.S hangs immediately.
-if waitfor 'PCIDs not supported by the processor' 20; then
-  echo "[wine-gate] FAIL · kernel hung at pcid_check — rebuild with -DKernelSupportPCID=OFF"
-  echo "            (run 'just configure && just build' on a host without /dev/kvm)"
-  exit 1
-fi
-
 # 1) interactive boot (keyboard present → canary shell, auto-demo skipped)
-waitfor 'busybox canary shell' "$SHELL_WAIT" || { echo "[wine-gate] FAIL · never reached interactive boot in ${SHELL_WAIT}s"; tail -8 "$SLOG"; exit 1; }
+. tools/lib/operator-console.sh
+operator_console "$SHELL_WAIT" || { echo "[wine-gate] FAIL · never reached interactive boot in ${SHELL_WAIT}s"; tail -8 "$SLOG"; exit 1; }
 sleep 3
-# 2) F12 → operator console, type `wine`
-echo "[wine-gate] canary shell up · F12 → operator console"
-mon "sendkey f12"; sleep 2
-waitfor 'OPERATOR CONSOLE' 20 || echo "[wine-gate] WARN · operator console banner not seen (continuing)"
+# 2) type `wine`
+echo "[wine-gate] operator console up"
 sleep 1
 echo "[wine-gate] typing 'wine'…"
 for k in w i n e; do mon "sendkey $k"; sleep 0.2; done
@@ -100,7 +92,7 @@ ladder 'builtin'                       'PE-dll closure (builtin library) referen
 
 # --- HARD verdict: no host fault ---
 echo "--- verdict ---"
-{ [ "$(sg 'CapFault')" -eq 0 ] && [ "$(sg 'FAULT UserException')" -eq 0 ] \
+{ [ "$(sg 'CapFault')" -eq 0 ] && [ "$(sg 'FAULT UserException')" -eq 0 ] && [ "$(sg 'PANIC: \|-> thread [0-9]* ended')" -eq 0 ] \
   && [ "$(sg 'FAULT VMFault')" -eq 0 ] && [ "$(sg 'code=139')" -eq 0 ] \
   && [ "$(sg 'Invocation of invalid cap')" -eq 0 ] && [ "$(sg 'Error flushing display')" -eq 0 ] \
   && [ "$(sg 'EPROTO')" -eq 0 ]; } \

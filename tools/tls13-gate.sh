@@ -318,9 +318,9 @@ LC_ALL=C grep -aoE "inbound TLS1.3 · conn=[0-9]+ in=[0-9]+ out=[0-9]+ suite=0x[
 # A zero from grep is not an absence -- the UART tears lines mid-write, so the
 # string could be present and unfindable.  Prove it, and keep "cannot prove"
 # apart from "found it".
-if python3 tools/serial-absent.py "$SLOG" 'Invocation of invalid cap' 'root server abort' >/dev/null 2>&1; then
+if python3 tools/serial-absent.py "$SLOG" 'Invocation of invalid cap' 'root server abort' 'PANIC: ' >/dev/null 2>&1; then
     echo "PASS · no cap fault / abort [proven]"
-elif LC_ALL=C grep -qa 'Invocation of invalid cap\|root server abort' "$SLOG"; then
+elif LC_ALL=C grep -qa 'Invocation of invalid cap\|root server abort\|PANIC: \|-> thread [0-9]* ended' "$SLOG"; then
     echo "FAIL · fault/abort in serial"; fail=1
 else
     echo "FAIL · INCONCLUSIVE — log torn where a fault string could hide"; fail=1

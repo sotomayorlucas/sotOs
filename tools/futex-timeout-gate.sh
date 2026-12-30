@@ -160,7 +160,7 @@ else:
     print('  cross-check    : not available (no TSC anchor or no STATE 5 transition)')
 PY
 
-faults=$(LC_ALL=C grep -aEc 'FAULT CapFault|root server abort|cspace exhausted|Fatal Python' "$SLOG")
+faults=$(LC_ALL=C grep -aEc 'FAULT CapFault|root server abort|cspace exhausted|Fatal Python|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 [ "$faults" -eq 0 ] && echo "PASS · no abnormal faults" || { echo "FAIL · $faults abnormal fault(s)"; fail=1; }
 
 echo

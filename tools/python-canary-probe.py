@@ -7,6 +7,8 @@ Usage: python-canary-probe.py <qmp.sock> <serial.log> <cmd1> [cmd2] ...
 """
 import json, socket, sys, time
 
+from qmp_login import to_canary
+
 QMP, SERIAL = sys.argv[1], sys.argv[2]
 CMDS = sys.argv[3:]
 
@@ -16,18 +18,6 @@ QC.update({" ": "spc", "\n": "ret", "-": "minus", "/": "slash", ".": "dot",
            "(": "shift+9", ")": "shift+0", "+": "shift+equal",
            "*": "shift+8", ",": "comma", ":": "shift+semicolon",
            "'": "apostrophe", '"': "shift+apostrophe"})
-
-
-def wait_marker(path, marker, timeout):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        try:
-            if marker.encode() in open(path, "rb").read():
-                return True
-        except FileNotFoundError:
-            pass
-        time.sleep(0.5)
-    return False
 
 
 class Qmp:
@@ -54,7 +44,7 @@ class Qmp:
                 return r
 
     def key(self, qc):
-        keys = qc.split("+")
+        keys = qc.replace("shift-", "shift+").split("+")
         for k in keys:
             self.cmd("input-send-event", events=[{"type": "key", "data":
                      {"down": True, "key": {"type": "qcode", "data": k}}}])
@@ -72,10 +62,8 @@ class Qmp:
 
 
 def main():
-    if not wait_marker(SERIAL, "bbsh: entering fault loop", 120):
-        raise SystemExit("terminal not ready")
-    time.sleep(3)
     q = Qmp(QMP)
+    to_canary(q, SERIAL)
     for c in CMDS:
         time.sleep(1.5)
         print(f"[py-probe] typing: {c}")

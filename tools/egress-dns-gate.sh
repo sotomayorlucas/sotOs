@@ -54,11 +54,10 @@ timeout 320 qemu-system-x86_64 -m 4096 -display none -vga none \
 QPID=$!; trap 'kill $QPID 2>/dev/null; rm -f "$MON"' EXIT
 
 # 1) wait for the interactive busybox shell (virtio-keyboard present → bbsh-auto).
-waitfor 'busybox canary shell' 200 || { echo "[egress-dns-gate] FAIL · never reached the interactive boot"; kill $QPID 2>/dev/null; exit 1; }
+. tools/lib/operator-console.sh
+operator_console 200 || { echo "[egress-dns-gate] FAIL · never reached the interactive boot"; kill $QPID 2>/dev/null; exit 1; }
 sleep 3
-# 2) F12 → operator console (where sotShell commands like `egress-dns` run).
-echo "[egress-dns-gate] F12 → operator console…"
-mon "sendkey f12"; sleep 2
+# 2) the operator console (where sotShell commands like `egress-dns` run).
 # 3) type `egress-dns` + Enter.  Hyphen → HMP keyname `minus`.
 echo "[egress-dns-gate] typing 'egress-dns'…"
 for k in e g r e s s minus d n s; do mon "sendkey $k"; sleep 0.25; done
@@ -98,7 +97,7 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
 
 echo "INFO · Tier-0e live forward deferred (network-dependent · code wired + dns_unit host-tested)"
 
-nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|FAULT UserException' "$SLOG")
+nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|FAULT UserException|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 [ "${nf:-0}" -eq 0 ] && echo "PASS · 0 faults" || { echo "FAIL · ${nf} fault(s)"; fail=1; }
 echo "=== $( [ $fail -eq 0 ] && echo 'EGRESS-DNS: PASS' || echo 'EGRESS-DNS: FAIL' ) ==="
 echo "(serial: $SLOG)"; exit $fail

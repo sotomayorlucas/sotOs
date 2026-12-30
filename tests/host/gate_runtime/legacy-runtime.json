@@ -19,7 +19,7 @@
   ],
   "gates": {
     "tools/bbsh-gate.sh": {
-      "assertions_sha256": "7c17e287d985336ebf1e71a6769973a764d8c7aa12c00874c74bb79b68563f71",
+      "assertions_sha256": "d04496cf28b5dfc00e8c71f8a736f778f44b40607e2465d87ccc6cdb60815499",
       "qemu_argv": [
         "-m",
         "4096",
@@ -77,7 +77,7 @@
       "script_sha256": "3cb9b8bb3bd86dbae23a530d2cc56f75ac26addafdf7cfee03e731b8c3475002"
     },
     "tools/mmap-leak-gate.sh": {
-      "assertions_sha256": "4aa93c74672b23bbe15a4b8e186e0369a0f917782164f33cbfda05180d98daa8",
+      "assertions_sha256": "0ed6833b207f2042bbea67487047ec5d7ba4350a0cc7c705c625daf851c9370f",
       "qemu_argv": [
         "-m",
         "4096",
@@ -107,7 +107,7 @@
       "script_sha256": "0b21b81938f126dacc888372e2a19bd3761e9a26e6e01f1885061376c5ba5c00"
     },
     "tools/orch-vspace-leak-gate.sh": {
-      "assertions_sha256": "afb9209bf766d28e8ac21c165b4de4a6b0a5e88957164745c285c5baabb2e1b8",
+      "assertions_sha256": "3d7a9f80417c4f10ea312b3b9b919694d2631a5909d783592794278f2260a4fc",
       "qemu_argv": [
         "-m",
         "4096",

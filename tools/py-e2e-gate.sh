@@ -9,6 +9,7 @@ set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
 SLOG=/tmp/sotos-pye2e-serial.log; MON=/tmp/sotos-pye2e-mon.sock
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then echo "[py-e2e-gate] BLOCKED: operator QEMU live"; exit 3; fi
+. tools/lib/host-egress.sh; need_url py-e2e-gate https://example.com
 echo "[py-e2e-gate] rebuilding…"; rm -f build/images/sotfs.img
 just build >/tmp/sotos-pye2e-build.log 2>&1 || { echo "[py-e2e-gate] BLOCKED: build failed"; exit 2; }
 rm -f "$SLOG" "$MON"; : > "$SLOG"
@@ -28,9 +29,9 @@ timeout 420 qemu-system-x86_64 -m 4096 -display none -vga none \
   -device virtio-gpu-pci -device virtio-keyboard-pci -device virtio-tablet-pci \
   -monitor "unix:$MON,server,nowait" &
 QPID=$!; trap 'kill $QPID 2>/dev/null; rm -f "$MON"' EXIT
-waitfor 'busybox canary shell' 240 || { echo "[py-e2e-gate] FAIL · never reached boot"; kill $QPID 2>/dev/null; exit 1; }
+. tools/lib/operator-console.sh
+operator_console 240 || { echo "[py-e2e-gate] FAIL · never reached boot"; kill $QPID 2>/dev/null; exit 1; }
 sleep 3
-mon "sendkey f12"; sleep 2
 echo "[py-e2e-gate] typing 'py-e2e'…"
 for k in p y minus e 2 e; do mon "sendkey $k"; sleep 0.25; done
 mon "sendkey ret"
@@ -45,7 +46,7 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
 [ "$(sg 'roundtrip=True')" -ge 1 ] \
   && echo "PASS · wrote HTML+JSON to /tmp/e2e, read back, sha256 round-trips (roundtrip=True)" \
   || { echo "FAIL · fs write/read-back/sha256 round-trip failed"; fail=1; }
-nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|FAULT UserException|invalid cap' "$SLOG")
+nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|FAULT UserException|invalid cap|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 [ "${nf:-0}" -eq 0 ] && echo "PASS · 0 faults" || { echo "FAIL · ${nf} fault(s)"; fail=1; }
 echo "=== $( [ $fail -eq 0 ] && echo 'PY-E2E: PASS' || echo 'PY-E2E: FAIL' ) ==="
 echo "(serial: $SLOG)"; exit $fail

@@ -64,7 +64,7 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
   && echo "PASS · mapfixed reported ALL PASS + exited clean" \
   || { echo "FAIL · mapfixed did not reach ALL PASS"; fail=1; }
 
-{ [ "$(sg 'CapFault')" -eq 0 ] && [ "$(sg 'FAULT UserException')" -eq 0 ] \
+{ [ "$(sg 'CapFault')" -eq 0 ] && [ "$(sg 'FAULT UserException')" -eq 0 ] && [ "$(sg 'PANIC: \|-> thread [0-9]* ended')" -eq 0 ] \
   && [ "$(sg 'FAULT VMFault')" -eq 0 ] && [ "$(sg 'code=139')" -eq 0 ] \
   && [ "$(sg 'Invocation of invalid cap')" -eq 0 ]; } \
   && echo "PASS · no cap/VM/User fault during the mapfixed run" \

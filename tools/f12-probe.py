@@ -12,6 +12,8 @@ Usage: f12-probe.py <qmp.sock> <serial.log> <screendump.ppm>
 """
 import json, socket, sys, time
 
+from qmp_login import to_canary
+
 QMP, SERIAL, SHOT = sys.argv[1], sys.argv[2], sys.argv[3]
 
 QC = {c: c for c in "abcdefghijklmnopqrstuvwxyz0123456789"}
@@ -56,7 +58,7 @@ class Qmp:
                 return r
 
     def key(self, qc):
-        keys = qc.split("+")
+        keys = qc.replace("shift-", "shift+").split("+")
         for k in keys:
             self.cmd("input-send-event", events=[{"type": "key", "data":
                      {"down": True, "key": {"type": "qcode", "data": k}}}])
@@ -76,10 +78,8 @@ class Qmp:
 
 
 def main():
-    if not wait_marker(SERIAL, "bbsh: entering fault loop", 120):
-        raise SystemExit("canary shell not ready")
-    time.sleep(3)
     q = Qmp(QMP)
+    to_canary(q, SERIAL)
     sz = lambda: len(open(SERIAL, "rb").read())
 
     # 1. F12 in the canary shell → operator console

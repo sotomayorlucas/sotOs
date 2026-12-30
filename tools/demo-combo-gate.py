@@ -191,7 +191,7 @@ def rehearse(args, requested):
                 ("operator-check.log", [sys.executable, "tools/demo-ssh-evidence.py", "operator",
                                         str(live / "operator-at-check.log")], "operator_rc"),
                 ("faults-check.log", [sys.executable, "tools/serial-absent.py",
-                    str(live / "operator-at-check.log"), "Invocation of invalid cap", "CapFault", "code=139"], "faults_rc"),
+                    str(live / "operator-at-check.log"), "Invocation of invalid cap", "CapFault", "code=139", "PANIC: "], "faults_rc"),
             ):
                 check_stop(requested)
                 checker = start_owned(report, key, command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

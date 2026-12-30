@@ -18,9 +18,13 @@ import oracle  # noqa: E402
 
 
 def persona_decoys():
+    """Las personas LINUX: el evento 12 sale del camino de lectura de lucas (backends_static.c), y la de Windows no
+    pasa por ahi.  daVE todavia no tiene archivos señuelo (S-035 del backlog)."""
     out = {}
     for toml in sorted((ROOT / "persona").glob("*.toml")):
         t = toml.read_text(encoding="utf-8")
+        if re.search(r'^os\s*=\s*"windows"', t, re.M):
+            continue
         out[toml.name] = [re.search(r'path\s*=\s*"([^"]+)"', blk.split("[[")[0]).group(1) for blk in t.split("[[decoys]]")[1:]]
     return out
 

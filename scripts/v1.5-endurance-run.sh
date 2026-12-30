@@ -72,7 +72,7 @@ SSH_PORT=18022; TLS_PORT=18443
 # ---- composite abnormal-fault invariant (verbatim from v1.4 labyrinth) --------
 # Excludes the NORMAL-CONSTANT classes: VMFault (every resolved page fault) and
 # UnknownSyscall (the LucAs Linux-ABI dispatch path) — matching them false-fires.
-FAULT_RE='Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|FAULT Timeout|non-syscall fault cap reached|cspace exhausted|root server abort|SIGSEGV|exited code=139'
+FAULT_RE='Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|FAULT Timeout|non-syscall fault cap reached|cspace exhausted|root server abort|SIGSEGV|exited code=139|PANIC: |-> thread [0-9]+ ended'
 
 # ---- guard: never touch the operator's QEMU ----------------------------------
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then

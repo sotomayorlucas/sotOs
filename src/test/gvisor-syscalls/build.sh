@@ -57,7 +57,7 @@ if [ ! -f "$DEPS/gtest/lib/libgtest.a" ]; then
     log "building googletest (static)…"
     cmake -S "$GTEST" -B "$DEPS/gtest-build" -DCMAKE_BUILD_TYPE=Release \
           -DBUILD_SHARED_LIBS=OFF -DCMAKE_CXX_STANDARD=17 \
-          -DCMAKE_INSTALL_PREFIX="$PWD/$DEPS/gtest" >/dev/null
+          -DCMAKE_INSTALL_PREFIX="$PWD/$DEPS/gtest" -DCMAKE_INSTALL_LIBDIR=lib >/dev/null
     cmake --build "$DEPS/gtest-build" -j"$(nproc)" >/dev/null
     cmake --install "$DEPS/gtest-build" >/dev/null
 fi
@@ -66,7 +66,7 @@ if [ ! -d "$DEPS/absl/lib" ]; then
     cmake -S "$ABSL" -B "$DEPS/absl-build" -DCMAKE_BUILD_TYPE=Release \
           -DABSL_PROPAGATE_CXX_STD=ON -DCMAKE_CXX_STANDARD=17 \
           -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=OFF \
-          -DCMAKE_INSTALL_PREFIX="$PWD/$DEPS/absl" >/dev/null
+          -DCMAKE_INSTALL_PREFIX="$PWD/$DEPS/absl" -DCMAKE_INSTALL_LIBDIR=lib >/dev/null
     cmake --build "$DEPS/absl-build" -j"$(nproc)" >/dev/null
     cmake --install "$DEPS/absl-build" >/dev/null
 fi

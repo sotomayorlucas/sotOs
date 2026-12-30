@@ -50,8 +50,9 @@ timeout 760 qemu-system-x86_64 -m 4096 -display none -vga none \
   -monitor "unix:$MON,server,nowait" &
 QPID=$!; trap 'kill $QPID 2>/dev/null; rm -f "$MON"' EXIT
 
-waitfor 'busybox canary shell' 240 || { echo "[shell-trusted-gate] FAIL · never reached boot"; kill $QPID 2>/dev/null; exit 1; }
-sleep 4
+. tools/lib/operator-console.sh
+operator_console 240 || { echo "[shell-trusted-gate] FAIL · never reached boot"; kill $QPID 2>/dev/null; exit 1; }
+operator_to_canary || { echo "[shell-trusted-gate] FAIL · la shell canary no abrio"; exit 1; }; sleep 3
 
 # --- 1) DECEPTION · pip in the Tier-2 canary shell (attacker's view) ---------
 echo "[shell-trusted-gate] (canary) typing 'pip install requests scapy'…"
@@ -61,7 +62,7 @@ sleep 2
 
 # --- 2) OPERATOR shell --trusted · Tier-0e + python inheritance --------------
 echo "[shell-trusted-gate] F12 → operator console…"
-mon "sendkey f12"; sleep 2
+canary_to_operator || echo "[shell-trusted-gate] WARN · no volvio a la consola del operador"
 echo "[shell-trusted-gate] typing 'shell --trusted'…"
 typestr "shell --trusted"
 waitfor 'Tier-0e TRUSTED' 20 || echo "[shell-trusted-gate] WARN · trusted shell spawn marker not seen"
@@ -112,7 +113,7 @@ else
   echo "INFO · real pip-install-six not observed (CI offline or slow) — not gating"
 fi
 
-nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|FAULT UserException|invalid cap' "$SLOG")
+nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|FAULT UserException|invalid cap|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 if [ "${nf:-0}" -eq 0 ]; then
     echo "PASS · 0 faults"
 else
@@ -127,7 +128,7 @@ else
     # retorno de syscall) y la direccion no cae en ninguna region del mapa que
     # el propio fork imprime unas lineas antes.
     echo "FAIL · ${nf} fault(s) · desglose:"
-    LC_ALL=C grep -aoE '(CapFault|VMFault|code=139|FAULT UserException|invalid cap)[^\]{0,72}' \
+    LC_ALL=C grep -aoE '(PANIC: |-> thread [0-9]+ ended|CapFault|VMFault|code=139|FAULT UserException|invalid cap)[^\]{0,72}' \
         "$SLOG" | sort | uniq -c | sort -rn | head -5 | sed 's/^/       /'
     echo "       Si el faultIP no entra en ninguna region del mapa del fork, es"
     echo "       la ventana de 4 MiB de fork.c:622/:645 · docs/known-gaps.md §9n."

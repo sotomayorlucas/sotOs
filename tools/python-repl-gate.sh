@@ -29,7 +29,9 @@ timeout 260 qemu-system-x86_64 -m 4096 -display none -vga none -serial "file:$SL
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
   -device virtio-gpu-pci -device virtio-keyboard-pci -device virtio-tablet-pci -monitor "unix:$MON,server,nowait" &
 QPID=$!; trap 'kill $QPID 2>/dev/null; rm -f "$MON"' EXIT
-waitfor 'busybox canary shell' 150 || { echo "[python-repl-gate] FAIL boot"; exit 1; }; sleep 4
+. tools/lib/operator-console.sh
+operator_console 150 || { echo "[python-repl-gate] FAIL boot"; exit 1; }
+operator_to_canary || { echo "[python-repl-gate] FAIL · la shell canary no abrio"; exit 1; }; sleep 3
 echo "[python-repl-gate] typing 'python'…"; for k in p y t h o n; do mon "sendkey $k"; sleep 0.12; done; mon "sendkey ret"
 waitfor 'Python 3.1' 40 || echo "[python-repl-gate] WARN · REPL banner not seen"
 sleep 2
@@ -48,12 +50,13 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
 [ "$(LC_ALL=C grep -ac 'NameError: name' "$SLOG")" -ge 1 ] \
   && echo "PASS · keyboard FOCUS on the REPL ('ls' hit python → NameError, not the shell)" \
   || { echo "FAIL · input did not reach the REPL (focus broken)"; fail=1; }
-# exit() cleanly tears the heavy box down + returns its 128 MiB arena to the pool.
-[ "$(sg 'exit()')" -ge 1 ] && echo "PASS · exit() typed into the REPL" || { echo "FAIL · exit() not delivered"; fail=1; }
-[ "$(LC_ALL=C grep -acE 'heavy revoke .* 128 MiB' "$SLOG")" -ge 1 ] \
-  && echo "PASS · REPL exit RELEASED the 128 MiB heavy arena (no leak · no OOM)" \
+# exit() cierra la caja pesada y devuelve su arena al pool: el pid que la solto es el que salio con 0.
+pid=$(LC_ALL=C sed -n 's/.*\[arena\] heavy revoke pid=\([0-9]*\) .*reclaimed.*/\1/p' "$SLOG" | tail -1)
+[ -n "$pid" ] && echo "PASS · REPL exit RELEASED the heavy arena (pid $pid · no leak · no OOM)" \
   || { echo "FAIL · heavy arena NOT released on REPL exit (the leak)"; fail=1; }
-nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|FAULT UserException|invalid cap' "$SLOG")
+[ -n "$pid" ] && [ "$(LC_ALL=C grep -acE "sotBox pid=$pid .*exited code=0" "$SLOG")" -ge 1 ] \
+  && echo "PASS · exit() reached the REPL and it left with 0" || { echo "FAIL · exit() not delivered"; fail=1; }
+nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|FAULT UserException|invalid cap|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 [ "${nf:-0}" -eq 0 ] && echo "PASS · 0 faults" || { echo "FAIL · ${nf} fault(s)"; fail=1; }
 echo "=== $( [ $fail -eq 0 ] && echo 'PYTHON-REPL: PASS' || echo 'PYTHON-REPL: FAIL' ) ==="
 echo "(serial: $SLOG)"; exit $fail

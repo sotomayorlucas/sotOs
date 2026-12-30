@@ -42,9 +42,9 @@ timeout "$TIMEOUT" qemu-system-x86_64 -m 4096 -display none $ACCEL -serial "file
   -device virtio-gpu-pci -device virtio-keyboard-pci -device virtio-tablet-pci -monitor "unix:$MON,server,nowait" &
 QPID=$!; trap 'kill $QPID 2>/dev/null; rm -f "$MON"' EXIT
 
-waitfor 'busybox canary shell' 200 || { echo "[wine-crt-gate] FAIL · never reached boot"; exit 1; }; sleep 3
-echo "[wine-crt-gate] F12 → operator console · typing 'wine-crt'…"
-mon "sendkey f12"; sleep 2
+. tools/lib/operator-console.sh
+operator_console 200 || { echo "[wine-crt-gate] FAIL · never reached boot"; exit 1; }; sleep 3
+echo "[wine-crt-gate] operator console · typing 'wine-crt'…"
 for k in w i n e minus c r t; do mon "sendkey $k"; sleep 0.2; done; mon "sendkey ret"
 echo "[wine-crt-gate] observing ~${OBS}s…"
 waitfor 'hello from msvcrt printf' "$OBS" || echo "[wine-crt-gate] WARN · msvcrt-printf line not seen yet"
@@ -62,7 +62,7 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
 [ "$(LC_ALL=C grep -acE 'pid=1 \(slot=0\) exited code=0' "$SLOG")" -ge 1 ] \
   && echo "PASS · launcher exited code 0 (clean CRT exit path)" \
   || echo "INFO · clean exit not observed in window"
-nf=$(LC_ALL=C grep -acE 'CapFault|FAULT UserException|code=139|invalid cap' "$SLOG")
+nf=$(LC_ALL=C grep -acE 'CapFault|FAULT UserException|code=139|invalid cap|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 [ "${nf:-0}" -eq 0 ] && echo "PASS · 0 host faults" || { echo "FAIL · ${nf} host fault(s)"; fail=1; }
 echo "=== $( [ $fail -eq 0 ] && echo 'WINE-CRT (M2): PASS' || echo 'WINE-CRT (M2): FAIL' ) ==="
 echo "(serial: $SLOG)"; exit $fail

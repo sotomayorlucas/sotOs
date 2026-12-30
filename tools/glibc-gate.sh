@@ -73,7 +73,7 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
   && echo "PASS · probe ran to completion + clean exit" \
   || { echo "FAIL · probe did not finish"; fail=1; }
 
-nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|Invocation of invalid cap' "$SLOG")
+nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|Invocation of invalid cap|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 [ "${nf:-0}" -eq 0 ] \
   && echo "PASS · 0 faults across the glibc run" \
   || { echo "FAIL · ${nf} fault(s) in the boot"; fail=1; }

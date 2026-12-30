@@ -48,12 +48,11 @@ timeout 260 qemu-system-x86_64 -m 4096 -display none -vga none \
 QPID=$!; trap 'kill $QPID 2>/dev/null; rm -f "$MON"' EXIT
 
 # 1) interactive boot (keyboard present → canary shell, demo skipped)
-waitfor 'busybox canary shell' 110 || { echo "[gtk3win] FAIL · never reached interactive boot"; tail -5 "$SLOG"; exit 1; }
+. tools/lib/operator-console.sh
+operator_console 110 || { echo "[gtk3win] FAIL · never reached interactive boot"; tail -5 "$SLOG"; exit 1; }
 sleep 3
-# 2) F12 → operator console, type the command
-echo "[gtk3win] canary shell up · F12 → operator console"
-mon "sendkey f12"; sleep 2
-waitfor 'OPERATOR CONSOLE' 15 || echo "[gtk3win] WARN · operator console banner not seen (continuing)"
+# 2) type the command
+echo "[gtk3win] operator console up"
 sleep 1
 echo "[gtk3win] typing 'gtk3-demo'…"
 for k in g t k 3 minus d e m o; do mon "sendkey $k"; sleep 0.2; done
@@ -89,7 +88,7 @@ nresize=$(sg '\[wl-compositor\] pool resize')
   && echo "PASS · no out-of-pool-bounds / EPROTO / protocol error (resize bug fixed)" \
   || { echo "FAIL · create_buffer out-of-pool-bounds / protocol error (resize not honored?)"; fail=1; }
 
-{ [ "$(sg 'CapFault')" -eq 0 ] && [ "$(sg 'FAULT UserException')" -eq 0 ] \
+{ [ "$(sg 'CapFault')" -eq 0 ] && [ "$(sg 'FAULT UserException')" -eq 0 ] && [ "$(sg 'PANIC: \|-> thread [0-9]* ended')" -eq 0 ] \
   && [ "$(sg 'code=139')" -eq 0 ] && [ "$(sg 'Invocation of invalid cap')" -eq 0 ]; } \
   && echo "PASS · no cap/VM/User fault (clean graphical run)" \
   || { echo "FAIL · fault detected during the graphical gtk3-demo run"; fail=1; }

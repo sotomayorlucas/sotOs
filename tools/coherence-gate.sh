@@ -56,7 +56,7 @@ QPID=$!; trap 'kill $QPID ${RPID:-} 2>/dev/null; wait $QPID ${RPID:-} 2>/dev/nul
 wait_for() { for _ in $(seq 1 "$2"); do LC_ALL=C grep -qaE "$1" "$SLOG" && return 0; kill -0 $QPID 2>/dev/null || return 1; sleep 1; done; return 1; }
 fail=0
 ck() { if [[ "$2" == "$3" ]]; then echo "PASS · $1"; else echo "FAIL · $1 · esperado [$3], contesto [$2]"; fail=1; fi; }
-faults() { LC_ALL=C grep -acE 'Invocation of invalid cap|CapFault|PANIC' "$SLOG"; }
+faults() { LC_ALL=C grep -acE 'Invocation of invalid cap|CapFault|PANIC|-> thread [0-9]+ ended' "$SLOG"; }
 # Decision 5 · lo que procd anoto y lo que salio de la maquina, en el mismo orden: «ranura de→a».
 # Un reintento repite la linea con el mismo n.
 told() { LC_ALL=C sed -nE 's/^tier (n=[0-9]+) caja=([0-9]+) .* de=([0-9]) a=([0-9]) .* \*[0-9a-f]{8}$/\1 \2 \3→\4/p' "$WIT" |

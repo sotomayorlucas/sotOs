@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FAULTS = ["Invocation of invalid cap", "CapFault", "VMFault", "code=139", "spawn failed"]
+FAULTS = ["Invocation of invalid cap", "CapFault", "VMFault", "code=139", "PANIC: ", "spawn failed"]
 
 
 def utc():

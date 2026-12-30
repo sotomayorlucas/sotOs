@@ -133,7 +133,7 @@ else
     echo "FAIL · ENOSYS for syscalls that should be implemented:$unexpected"; fail=1
 fi
 
-[ "$(sg 'Invocation of invalid cap')" -eq 0 ] && [ "$(sg 'root server abort')" -eq 0 ] \
+[ "$(sg 'Invocation of invalid cap')" -eq 0 ] && [ "$(sg 'root server abort')" -eq 0 ] && [ "$(sg 'PANIC: \|-> thread [0-9]* ended')" -eq 0 ] \
     && echo "PASS · no cap fault / abort" || { echo "FAIL · fault/abort"; fail=1; }
 
 echo "=== $( [ $fail -eq 0 ] && echo 'LINUX-ABI: PASS' || echo 'LINUX-ABI: FAIL' )$( [ $warn -ne 0 ] && echo ' (with WARNs)') ==="

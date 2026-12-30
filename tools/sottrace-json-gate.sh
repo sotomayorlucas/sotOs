@@ -240,10 +240,10 @@ fi
 
 # EL DETECTOR, CON SU VEREDICTO · lo que `sandbox-tells` imprime en la consola tiene que ser cero tells.  Hasta ahora el gate solo miraba el hallazgo que
 # deja el sondeo de CPUID; el numero de tells (y entre ellos que pid, grupo y sesion hablen el mismo espacio de pids) nadie lo exigia en un arranque real.
-if LC_ALL=C sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\r//g' "$LOG" | LC_ALL=C grep -aqE '(^|│) *0 TELLS +de [0-9]+ comprobaciones'; then
+if LC_ALL=C sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\r//g' "$LOG" | LC_ALL=C grep -aqE '(^|│) *0 TELLS +of [0-9]+ checks'; then
     echo "PASS · sandbox-tells dentro de una sotBox: 0 tells (incluye W^X, pid/grupo/sesion, uname y uid contra /proc)"
 else
-    echo "FAIL · sandbox-tells acusa algun tell (o no llego a imprimir el veredicto): $(LC_ALL=C sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\r//g' "$LOG" | LC_ALL=C grep -aE 'TELL\]|TELLS +de' | head -3 | tr '\n' '|')"; fail=1
+    echo "FAIL · sandbox-tells acusa algun tell (o no llego a imprimir el veredicto): $(LC_ALL=C sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\r//g' "$LOG" | LC_ALL=C grep -aE 'TELL\]|TELLS +of' | head -3 | tr '\n' '|')"; fail=1
 fi
 
 echo ""

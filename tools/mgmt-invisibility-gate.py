@@ -91,7 +91,7 @@ LUCAS_PAIRS = [
     ("exec.path.mgmtd", "exec.path.fake", "sotOs-mgmtd", "sotOs-fantasma"),
 ]
 # Lo que no se puede comparar entre dos arranques (cambia solo con el tiempo): se imprime pero no entra al diferencial.
-NONDETERMINISTIC = {"ps", "cmdlines"}
+NONDETERMINISTIC = {"ps", "cmdlines", "proc.interrupts"}
 # El nombre del agente y su direccion de E/S.  (No "mgmt" a secas ni "COM4": la sonda de daVE se llama mgmtprobe.exe y rotula su linea COM4.)
 FORBIDDEN = re.compile(r"mgmtd|\b0?2e8\b|0x2e8|sotOs-(?!fantasma)", re.I)
 
@@ -241,10 +241,11 @@ def main():
                 check(f"[diferencial/{cv}] {lab}: {len(same)} sondas deterministas, TODAS identicas con y sin el canal", not diff,
                       "difieren: " + ", ".join(f"{k}: {c[key][k][:50]!r} <> {p[key][k][:50]!r}" for k in diff))
                 # las que cambian con el tiempo, comparadas sin pids
-                for label in ("ps",):
+                # /proc/interrupts cuenta desde el arranque (src/lucas/backends_proc.c): entre dos arranques las cuentas no pueden ser iguales, las lineas si
+                for label in ("ps", "proc.interrupts"):
                     a = sorted(set(re.sub(r"\b\d+\b", "N", c[key][label]).split("\n")))
                     b = sorted(set(re.sub(r"\b\d+\b", "N", p[key][label]).split("\n")))
-                    check(f"[diferencial/{cv}] {lab}: la lista de procesos ({label}) tiene los mismos programas, sin contar pids", a == b, f"{set(a) ^ set(b)}")
+                    check(f"[diferencial/{cv}] {lab}: {label} dice lo mismo, sin contar los numeros que cambian solos", a == b, f"{set(a) ^ set(b)}")
             if c.get("t5") and p.get("t5"):
                 for kind, lab in (("cpu", "CPU pura (no entra a orch)"), ("sys", "un syscall por vuelta (cada uno es una falta que orch atiende)")):
                     c_, p_ = [x for x in c["t5"][kind] if x], [x for x in p["t5"][kind] if x]

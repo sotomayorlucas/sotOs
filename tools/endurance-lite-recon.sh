@@ -26,7 +26,7 @@ SERIAL="/tmp/endurance-recon.log"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 SHA="$(git rev-parse --short HEAD 2>/dev/null || echo nogit)"
 EVID="evidence/endurance-recon-${STAMP}-${SHA}"
-FAULT_RE='Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|FAULT Timeout|non-syscall fault cap reached|cspace exhausted|root server abort|SIGSEGV|exited code=139'
+FAULT_RE='Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|FAULT Timeout|non-syscall fault cap reached|cspace exhausted|root server abort|SIGSEGV|exited code=139|PANIC: |-> thread [0-9]+ ended'
 
 [ -f "$BUILD/images/sotOs-root-image-x86_64-pc99" ] || { echo "build first: just build"; exit 1; }
 mkdir -p "$EVID"

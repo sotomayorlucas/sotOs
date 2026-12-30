@@ -595,7 +595,7 @@ else
 fi
 
 # ---- Assertion 3 · zero faults across the whole run.
-nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|Invocation of invalid cap' "$SLOG")
+nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|Invocation of invalid cap|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 [ "${nf:-0}" -eq 0 ] \
   && echo "PASS · 0 faults across the TUI run" \
   || { echo "FAIL · ${nf} fault(s)"; fail=1; }

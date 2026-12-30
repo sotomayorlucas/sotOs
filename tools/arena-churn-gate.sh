@@ -44,10 +44,9 @@ timeout 480 qemu-system-x86_64 -m 4096 -display none -vga none \
   -monitor "unix:$MON,server,nowait" &
 QPID=$!; trap 'kill $QPID 2>/dev/null; rm -f "$MON"' EXIT
 
-waitfor 'busybox canary shell' 240 || { echo "[arena-churn-gate] FAIL · never reached the interactive boot"; kill $QPID 2>/dev/null; exit 1; }
+. tools/lib/operator-console.sh
+operator_console 240 || { echo "[arena-churn-gate] FAIL · never reached the interactive boot"; kill $QPID 2>/dev/null; exit 1; }
 sleep 3
-echo "[arena-churn-gate] F12 → operator console…"
-mon "sendkey f12"; sleep 2
 echo "[arena-churn-gate] typing 'arena-churn'…"
 for k in a r e n a minus c h u r n; do mon "sendkey $k"; sleep 0.25; done
 mon "sendkey ret"
@@ -85,7 +84,7 @@ nr=$(LC_ALL=C grep -acE 'reclaimed [0-9]+ frame' "$SLOG")
   && echo "PASS · the frame reclaim fired ($nr munmap-reclaim events)" \
   || echo "INFO · no reclaim-event log lines (still PASS if churn completed)"
 
-nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|FAULT UserException' "$SLOG")
+nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|FAULT UserException|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 [ "${nf:-0}" -eq 0 ] && echo "PASS · 0 faults" || { echo "FAIL · ${nf} fault(s)"; fail=1; }
 echo "=== $( [ $fail -eq 0 ] && echo 'ARENA-CHURN: PASS' || echo 'ARENA-CHURN: FAIL' ) ==="
 echo "(serial: $SLOG)"; exit $fail

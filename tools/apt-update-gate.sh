@@ -111,7 +111,7 @@ if LC_ALL=C grep -qaiE '_Packages|apt-get update' "$ALOG"; then say "  FAIL · a
 # graceful "vspace_new_pages_at_vaddr failed" that apt handles (not a crash).  A
 # genuine fault is a sotbox VMFault, an orch/seL4 abort, or the regular-arena
 # (8192-cslot) launcher regression.
-if LC_ALL=C grep -qaE 'VMFault|UserException|root server abort|Assertion failed|cspace exhausted \(8192' "$SLOG"; then say "  FAIL · a fault / cslot-exhaustion appeared"; fail=1; else say "  PASS · no fault / no cslot exhaustion (heavy arena held)"; fi
+if LC_ALL=C grep -qaE 'VMFault|UserException|root server abort|Assertion failed|cspace exhausted \(8192|PANIC: |-> thread [0-9]+ ended' "$SLOG"; then say "  FAIL · a fault / cslot-exhaustion appeared"; fail=1; else say "  PASS · no fault / no cslot exhaustion (heavy arena held)"; fi
 
 say ""
 [ "$fail" -eq 0 ] && { say "[apt-update] PASS"; exit 0; } || { say "[apt-update] FAIL"; say "---- session-2 tail ----"; tail -30 "$BLOG"; exit 1; }

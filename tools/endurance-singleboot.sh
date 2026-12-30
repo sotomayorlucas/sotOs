@@ -252,7 +252,7 @@ rc=$?
 
 echo
 echo "=== abnormal faults over the whole window ==="
-zgrep -aEc 'FAULT CapFault|root server abort|cspace exhausted|Invocation of invalid cap' "$SLOG" 2>/dev/null \
-  || LC_ALL=C grep -aEc 'FAULT CapFault|root server abort|cspace exhausted' "$SLOG"
+zgrep -aEc 'FAULT CapFault|root server abort|cspace exhausted|Invocation of invalid cap|PANIC: |-> thread [0-9]+ ended' "$SLOG" 2>/dev/null \
+  || LC_ALL=C grep -aEc 'FAULT CapFault|root server abort|cspace exhausted|PANIC: |-> thread [0-9]+ ended' "$SLOG"
 echo "(evidence: $OUT · serial: $SLOG · rounds: $CSV)"
 exit $rc
