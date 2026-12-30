@@ -242,6 +242,12 @@ ABI compatibility.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
 ### Fixed
+- **With egress off, the decoy no longer reaches the host's own loopback.** On QEMU's user network 10.0.2.2 is the host's
+  127.0.0.1, and with `opt/sotos/egress=off` a `wget` from an SSH session read a service listening there. Now nothing goes out to a
+  neighbour of the wire except ping, which QEMU answers. The caller sees an ordinary network: the gateway, the resolver and the box
+  itself refuse the connection, any other address of 10.0.2.0/24 has no route. The attempt is now on the trace; it was not. `guarded` and `on` are
+  unchanged: there the host's loopback is still reachable, and `[net] restrict = true` is what closes it. `just gate-egress-wire`
+  sees the SYN leave with the previous image.
 - **With egress off, port 53 no longer reaches the wire.** With `opt/sotos/egress=off`, announced at boot as «no real wire», an SSH
   session could still send data out through port 53: queries to any address and to the `resolv.conf` server, malformed datagrams, TCP,
   hand-made raw packets. Whether something may leave is now asked in one place (`lucas_egress_may_leave`, `src/lucas/egress_policy.c`)

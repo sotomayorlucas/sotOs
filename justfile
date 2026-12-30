@@ -2193,10 +2193,10 @@ test-sotfs-wal-compact-unit:
         src/sotfs/wal.c src/sotfs/graph.c src/sotfs/rewrite.c src/sotfs/io.c \
         src/sotfs/blkdev.c src/sotfs/crc64.c src/sotos/string.c src/sotfs/op_log.c && /tmp/swc
 
-# host unit · que puede salir a la red segun la politica de salida (egress_policy.c), con cuatro mutantes
+# host unit · que puede salir a la red segun la politica de salida (egress_policy.c), con cinco mutantes
 test-egress-policy-unit:
     cc -Wall -Wextra -Werror -I include src/test/egress_policy_unit/egress_policy_unit.c src/lucas/egress_policy.c -o /tmp/egp && /tmp/egp
-    @for m in MUT_EGRESS_OFF_LEAKS MUT_EGRESS_NEAR_DNS MUT_EGRESS_NEAR_RAW MUT_EGRESS_ANY_RESOLVER; do \
+    @for m in MUT_EGRESS_OFF_LEAKS MUT_EGRESS_OFF_HOST MUT_EGRESS_NEAR_DNS MUT_EGRESS_NEAR_RAW MUT_EGRESS_ANY_RESOLVER; do \
         cc -w -D$m -I include src/test/egress_policy_unit/egress_policy_unit.c src/lucas/egress_policy.c -o /tmp/egp_mut || exit 1; \
         if /tmp/egp_mut >/dev/null 2>&1; then echo "[egress-policy] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
         echo "[egress-policy] mutante $m detectado"; \
@@ -2206,7 +2206,7 @@ test-egress-policy-unit:
 test-egress-wire:
     python3 tools/egress_wire.py --selftest
 
-# con la salida apagada no sale nada por el puerto 53, segun la captura de red y no el registro (KVM, ssh, ~2 min)
+# con la salida apagada no sale nada, ni por el 53 ni al loopback del host, segun la captura de red y no el registro (KVM, ssh, ~2 min)
 gate-egress-wire *modes:
     bash tools/egress-wire-gate.sh {{modes}}
 

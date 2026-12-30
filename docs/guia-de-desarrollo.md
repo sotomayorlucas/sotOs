@@ -1,6 +1,7 @@
 # Guía de desarrollo de sotOs
 
-**Fecha:** 2026-12-29, con el puerto 53 ya cerrado (S-027).
+**Fecha:** 2026-12-29, con la salida apagada ya cerrada: el puerto 53 (S-027) y el
+loopback del host (S-032).
 **Estado:** propuesta. Lo que dice del código está comprobado como se indica; el orden y las
 recomendaciones esperan la firma del propietario.
 
@@ -41,7 +42,7 @@ El kernel en varias CPU, el hipervisor dentro de sotOs, Windows y lo formal son 
 | Área | Qué hay | Qué falta, en una línea |
 | --- | --- | --- |
 | Tiers y vistas (ADR 0013) | leyes 1 y 2 y registro previo en `procd`, con gate y mutantes | ley 3 (puertos locales), restos de la 1, decisión 3 |
-| Contención | escapes negados; puertos de E/S acotados por proceso; con la salida apagada no sale nada a Internet por los puertos que se probaron (**medido** en la captura de red) | el loopback del host se alcanza, también con la salida apagada; la red vive dentro de orch; sin IOMMU |
+| Contención | escapes negados; puertos de E/S acotados por proceso; con la salida apagada no sale nada a Internet por los puertos que se probaron, ni se llega al loopback del host (**medido** en la captura de red) | el loopback del host se alcanza con la salida encendida, también en `guarded`; la red vive dentro de orch; sin IOMMU |
 | LucAs | 623 de 624 casos del oráculo de gVisor (cifra del 2026-09-21; su gate es uno de los ciegos de 0.1 y hoy no se puede repetir) | `MAP_SHARED` entre procesos, sftp, dueño y fechas de archivos |
 | Personas | Alpine, Debian, Fedora y SUSE | profundidad: fecha, kernel, Internet que conteste, pruebas por hora |
 | sotFS | WAL con compactación | bloques sucios prometidos, rutas cortadas a 63 bytes, bloques sin dueño |
@@ -103,7 +104,7 @@ decisiones de §6.
 | 1.2 | **La última caja no se puntúa** (**leído**, S-028). La ranura 15 lleva el pid 16 y las tablas de `src/anomaly/main.c` exigen `pid < 16`: ni puntos, ni tope de bytes, ni ascenso de tier | prueba de anfitrión con las 16 ranuras, y su mutante | chico |
 | 1.3 | **Ley 3: dos sesiones se encuentran por `127.0.0.1`** (S-024, **medido**) | `gate-coherence` suma el caso y falla con el código de hoy. Antes, D3 | mediano |
 | 1.4 | **El corte corta.** `sotctl policy net off` cambia una bandera y no toca lo ya abierto (**leído**). Tampoco hay límite de tasa, ni bloqueo de redes internas, ni forma de llenar la lista blanca de `guarded` | con una descarga en curso, el corte la termina en menos de un segundo y el gate lo ve en la captura | mediano |
-| 1.5 | **El loopback del host** se alcanza desde el señuelo por `10.0.2.2` (medido en la fase 7 del [plano de gestión](management-plane.md)), **también con la salida apagada** (**medido** el 2026-12-29: el SYN sale). El panel exige certificado; cualquier otro servicio local, no | apagada, `gate-egress-wire` no ve ningún SYN a 10.0.2.2; las plantillas de la flota nacen cerradas (D4), y `mgmt-exposure-gate` lo comprueba sobre ellas | chico |
+| 1.5 | **El loopback del host con la salida encendida.** Apagada ya no se alcanza (S-032). En `guarded` y `on`, `10.0.2.2` es el `127.0.0.1` del host (medido en la fase 7 del [plano de gestión](management-plane.md)): el panel exige certificado; cualquier otro servicio local, no. Las cuatro plantillas de la flota nacen apagadas, pero tres con `restrict = false`: encenderles la salida abre también el host | las plantillas de la flota nacen cerradas (D4), y `mgmt-exposure-gate` lo comprueba sobre ellas | chico |
 | 1.6 | **La red fuera de orch** (H10, paso 2, de [endurecimiento](hardening.md)). Un parser de red roto hoy mata a orch con todas sus sesiones, y la caída no deja rastro en la consola | la pila corre en su propio proceso sin las capacidades de orch; con `MUT_PKTFUZZ_ARP`, `pktfuzz-gate` ve morir ese proceso y la sesión sigue | grande |
 | 1.7 | **Un solo dueño de la salida** (fase C de la hoja de ruta). La regla ya está en un solo módulo (`src/lucas/egress_policy.c`), pero dentro de orch | un servicio aparte decide cada flujo con su caja, tier, persona y sesión; orch no puede mandar una trama. Depende de 1.6 | grande |
 | 1.8 | **IOMMU** (H6, S-022). Sin ella, un orch comprometido escribe la memoria de `procd` por DMA, y el testimonio vale lo que valga orch | un DMA fuera de sus buffers da un fallo y no una escritura. Conviene después de 1.6: toca los mismos drivers (D5) | grande |
