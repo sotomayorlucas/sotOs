@@ -5,8 +5,9 @@ o un proyecto de materia (Sistemas Operativos, Ingeniería de Software, Lógica 
 Computabilidad, Seguridad, del DC-FCEN-UBA). Cada uno dice por dónde empezar a
 leer, qué habría que entregar y cómo se sabría que está hecho.
 
-P-04 está cerrado y P-05 lo está en su parte principal (v0.1.1); quedan en la
-lista con lo que falta. El resto no está resuelto. Los que tienen un
+P-04 está cerrado y P-05 lo está en su parte principal (v0.1.1); P-09 y P-10
+tienen su primera respuesta completa desde v0.2. Los cuatro quedan en la lista
+con lo que falta. El resto no está resuelto. Los que tienen un
 `TODO(clementina)` en el código lo referencian. El orden en que se piensan
 encarar está en [ROADMAP.md](ROADMAP.md).
 
@@ -20,8 +21,8 @@ encarar está en [ROADMAP.md](ROADMAP.md).
 | P-06 | Shadow Twin: timeouts, minimización y proyección completa | Testing | tesis |
 | P-07 | Driver virtio-gpu de sDDF al transporte nuevo; driver virtio-input upstream (teclado y puntero **hechos en v0.2**) | SO | TP |
 | P-08 | Clementina en RISC-V | SO | TP largo |
-| P-09 | sotHyper detrás de Mercury | Virtualización | tesis |
-| P-10 | `wayland_bridge`: **hecho en v0.2 para LucAs** con un cliente Wayland de socket; faltan sotHyper (el camino para GTK/SDL) y lo que pide un toolkit | Gráficos | TP largo |
+| P-09 | sotHyper detrás de Mercury: **integrado al escritorio en v0.2** como slot 1; quedan reloj, egreso gobernado, gemelo y endurecer la emulación | Virtualización | tesis |
+| P-10 | `wayland_bridge`: **hecho en v0.2 sobre sotHyper** con un cliente Wayland de socket; falta lo que pide un toolkit (GTK/SDL) y un transporte de píxeles que rinda | Gráficos | TP largo |
 | P-11 | sotFS como PD | SO / FS | tesis |
 | P-12 | Probar las invariantes del SDF en vez de chequearlas | Métodos formales | TP |
 | P-13 | Contratos con estado | Lenguajes | tesis |
@@ -70,14 +71,16 @@ el reconocedor acepta una entrada si y solo si la especificación la acepta.
 
 ## P-03 · LucAs: de un proceso a un sistema
 
-LucAs atiende 17 llamadas para un proceso de un hilo, y 9 más solo en un slot
-gráfico (v0.2, `execution/lucas/lucas_gfx.c`: lo que usa un cliente Wayland).
+LucAs atiende 17 llamadas para un proceso de un hilo
+(`tests/check_lucas_syscalls.py` lee la tabla del binario y falla si cambia).
 La hoja de versiones acota este problema: LucAs es para servicios chicos y no
-se lo lleva a cientos de llamadas; lo pesado va a sotHyper. Dentro de ese
-límite, cada ítem es un TP:
+se lo lleva a cientos de llamadas; lo pesado va a sotHyper. Quien agregue una
+llamada cambia esa tabla y esa prueba a sabiendas. Dentro de ese límite, cada
+ítem es un TP:
 
-- `mmap`/`munmap` anónimo y `mprotect` sobre la región del invitado, en todo
-  slot (hoy `mmap` solo existe en el slot gráfico: `execution/lucas/guest_shm.c`).
+- `mmap`/`munmap` anónimo y `mprotect` sobre la región del invitado. El slot
+  gráfico de v0.2 tuvo una versión mínima (`guest_shm.c`, en el historial de
+  git); se borró con él.
 - Hilos (`clone`, `futex`, TLS vía `tpidr_el0`).
 - Señales.
 - ELF estático-PIE y enlazado dinámico (el LucAs de sotOs los tenía).
@@ -155,37 +158,47 @@ nativos y Mercury no dependen de la arquitectura; LucAs sí (números de llamada
 registros, la instrucción `ecall`), y P-01 cambia de forma. sotHyper depende de
 la extensión H.
 
-## P-09 · sotHyper detrás de Mercury (primera respuesta en un perfil aparte)
+## P-09 · sotHyper detrás de Mercury (integrado al escritorio en v0.2)
 
 La pregunta: Mercury valida mensajes de aplicación y una NIC virtual transporta
 tramas Ethernet; ¿dónde se termina TCP para un invitado que trae su propia pila?
 
-**Hecho.** Una respuesta, en `system/clementina_nanovm.system`: *Split-TCP
-dentro del VMM*. La NIC virtio del invitado no llega a ninguna red: su otro
-extremo es una pila TCP local a `sothyper_vmm_0`, que abre hacia el invitado una
-conexión por cada conexión que Mercury aceptó y solo escribe en ella el
-contenido de cápsulas MCP1 verificadas. Consola por virtio-console hacia
-`sotsh`, control por `sot/ctl.h`, sin UART ni dispositivos físicos en la VM. La
-topología la comprueba `tests/check_sdf.py` (N1 a N7) y el camino completo
-`tests/smoke_nanovm_mercury.py`.
+**Hecho.** Una respuesta: *Split-TCP dentro del VMM*. La NIC virtio del
+invitado no llega a ninguna red: su otro extremo es una pila TCP local a
+`sothyper_vmm_0`, que abre hacia el invitado una conexión por cada conexión que
+Mercury aceptó y solo escribe en ella el contenido de cápsulas MCP1
+verificadas. Consola por virtio-console hacia `sotsh`, control por `sot/ctl.h`,
+sin UART ni dispositivos físicos en la VM.
+
+Desde v0.2.0 ese slot vive en `system/clementina.system`, al lado del slot
+LucAs: `mercury_gate` gobierna una tabla de slots y le enruta su propio puerto,
+con su propia clave de firma, su secuencia y su atenuación. La topología la
+comprueba `tests/check_sdf.py` (I1 a I14 en el escritorio, N1 a N8 en el perfil
+sin pantalla), la separación dentro del gate `tests/host/gate_test.c`, y el
+camino completo `tests/smoke_qemu.py` y `tests/smoke_nanovm_mercury.py`.
 
 **Lo que queda.**
 
 - **Un reloj para el slot** que no sea un PD compartido con el lado no
   confiable. Hoy los temporizadores de la pila local avanzan solo cuando el VMM
   corre.
-- **Varios puertos y contratos**, y **conexiones que nacen en el invitado**
-  (egreso gobernado). Hoy hay un puerto, un contrato y solo tráfico entrante.
+- **Varios puertos y contratos por slot**, y **conexiones que nacen en el
+  invitado** (egreso gobernado). Hoy cada slot tiene un puerto, hay un solo
+  contrato para todos y solo tráfico entrante. Un contrato distinto por slot es
+  una columna más en la tabla del gate; sesiones y estado son P-13.
 - **Endurecer la emulación**: la emulación de dispositivos procesa datos del
-  invitado y no está auditada; hoy se asume que el VMM es comprometible.
-  ¿Validar antes de libvmm, o un VMM mínimo propio para este uso?
+  invitado y no está auditada; hoy se asume que el VMM es comprometible y el
+  diseño no depende de él. ¿Validar antes de libvmm, o un VMM mínimo propio
+  para este uso?
 - **Reinicio completo** (estado del GIC virtual) y **varios vCPU**.
-- **Integrar al escritorio**: el gate sella para un solo slot, elegido en el
-  build. Enrutar entre slots es un cambio de su contrato.
 - **Shadow Twin para una nanoVM**: ¿qué es un gemelo desechable de un kernel?
+  Hoy el slot 1 no se audita.
+- **Una tabla de conexiones por slot**: hoy `net_stack` y el gate comparten
+  cuatro conexiones entre los dos puertos.
 - **Medir**: no hay ninguna cifra de rendimiento.
 
-**Empezar por.** `execution/sothyper/README.md` (diseño y límites).
+**Empezar por.** `execution/sothyper/README.md` (diseño y límites) y
+`mercury/gate/gate.c` (la tabla de slots).
 
 ## P-10 · `wayland_bridge`
 
@@ -193,19 +206,25 @@ El compositor habla el formato de cable de Wayland sobre anillos.
 
 **Hecho en v0.2.** `userland/wayland_bridge/bridge.c` traduce un socket Wayland
 a esos anillos (descriptor del pool, copia de píxeles en cada `commit`, mapa de
-teclado xkb con descriptor). LucAs lo aloja y le emula al invitado el socket,
-`memfd_create` y `mmap`. Un cliente Wayland de socket (`wl_demo`, proceso Linux
-aarch64) abre dos ventanas dentro del sotBox del slot 1, con puntero y teclado.
-La libwayland-client real del host pasa por el puente hasta el pool.
+teclado xkb con descriptor). Corre en el VMM de sotHyper: dentro del invitado,
+un proxy (`wl_proxy`) ofrece el socket Wayland estándar y reenvía bytes,
+identificadores de descriptor y los bloques de píxeles que cambian, en tramas,
+por una segunda consola virtio; `wl_tunnel.c` las valida y mantiene un espejo
+de cada pool. Un cliente Wayland de socket (`wl_demo`, proceso Linux aarch64)
+abre dos ventanas desde adentro de la nanoVM, con puntero y teclado, mientras
+el mismo invitado atiende Modbus detrás de Mercury. La libwayland-client real
+del host pasa por el puente hasta el pool (en el host, no por el túnel).
+
+El puente se validó primero sobre un slot gráfico de LucAs, que se retiró al
+cerrar v0.2.
 
 **Falta** para la meta original (una aplicación GTK o SDL sin modificar dentro
-de un sotBox), en el orden de `userland/wayland_bridge/README.md`: el puente
-para sotHyper (un proxy en el invitado y un dispositivo virtio; depende de
-P-09), que es el camino para software sin modificar; las interfaces que un
-toolkit exige y el compositor no tiene (`wl_output`, `wl_subcompositor`,
-popups, `wl_data_device_manager`); y mensajes de 4096 bytes. El slot gráfico de
-LucAs es un andamio para probar el puente, no el destino: no se planea llevarle
-una libc completa ni libwayland.
+de un slot), en el orden de `userland/wayland_bridge/README.md`: las interfaces
+que un toolkit exige y el compositor no tiene (`wl_output`, `wl_subcompositor`,
+popups, `wl_data_device_manager`); un rootfs del invitado con esas bibliotecas;
+mensajes de 4096 bytes; y un transporte de píxeles que rinda (hoy cruzan una
+consola virtio y se copian cuatro veces: una ventana de memoria compartida
+entre el proxy y el VMM, o dmabuf). Nada de eso se midió.
 
 ## P-11 · sotFS como PD
 

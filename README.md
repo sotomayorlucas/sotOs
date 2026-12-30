@@ -16,24 +16,27 @@ esa misma arquitectura.
 
 ![Escritorio de sotOs v0.2 en QEMU](docs/img/v02_desktop.png)
 
-En la captura, sobre seL4 en QEMU: la consola del operador (`sotsh`), un
-servidor Modbus sobre libmodbus sin modificar corriendo como proceso Linux
-dentro de un sotBox, el monitor de la frontera con lo que Mercury aceptó,
-rechazó y contestó con señuelos, y abajo a la derecha y flotando, las dos
-ventanas de un cliente Wayland que corre como proceso Linux en otro sotBox y
-llega al compositor por `wayland_bridge`. El marco `SOTBOX` y el `dice:` los
-pone el compositor; el cursor acaba de hacer clic en esa ventana.
+En la captura, sobre seL4 en QEMU, dos slots detrás de la misma frontera. A la
+izquierda, la consola del operador (`sotsh`). Arriba a la derecha, el slot 0:
+un servidor Modbus sobre libmodbus sin modificar corriendo como proceso Linux
+sobre LucAs. En el medio, el monitor de la frontera, con lo que Mercury aceptó
+y rechazó y la atenuación de cada slot. Abajo a la derecha y flotando, las dos
+ventanas del slot 1: un cliente Wayland que corre dentro de un Linux entero, en
+una nanoVM de sotHyper, y llega al compositor por `wayland_bridge`; en esa
+misma nanoVM corre otro servidor Modbus, que atiende por su propio puerto. El
+marco `SOTBOX slot1 | sotHyper | hardening` y el `dice:` los pone el
+compositor; el cursor acaba de hacer clic en esa ventana.
 ([captura de v0.1](docs/img/v01_desktop.png))
 
 ## Estado
 
-**v0.1.1.** Es un prototipo de investigación; "Clementina" es el nombre de la
+**v0.2.0.** Es un prototipo de investigación; "Clementina" es el nombre de la
 futura 1.0 ([hoja de versiones](docs/ROADMAP.md)). Corre en QEMU `virt` aarch64.
 
 | | |
 |---|---|
-| Funciona y se prueba en cada corrida | arranque, escritorio con teclado y puntero reales (foco por clic, arrastre, ventanas apiladas), red → Mercury → sotBox Linux, perfiles, atenuación, Shadow Twin, un cliente Wayland de socket dentro de un sotBox; y, en un perfil aparte, red → Mercury → nanoVM Linux (sotHyper) |
-| Funciona pero no está integrado al escritorio | sotHyper: el slot nanoVM detrás de Mercury vive en `system/clementina_nanovm.system`, sin pantalla ni Shadow Twin ([límites](execution/sothyper/README.md)) |
+| Funciona y se prueba en cada corrida | arranque; escritorio con teclado y puntero reales (foco por clic, arrastre, ventanas apiladas); dos slots a la vez detrás de `mercury_gate`, cada uno con su puerto, su clave de firma y su atenuación: red → Mercury → proceso Linux sobre LucAs, y red → Mercury → Linux entero en una nanoVM de sotHyper; perfiles; Shadow Twin sobre el slot 0; un cliente Wayland dentro de la nanoVM con sus ventanas en el escritorio |
+| Funciona con límites que conviene leer antes | las ventanas de la nanoVM: un cliente Wayland de socket, no GTK ni SDL, y los píxeles cruzan una consola virtio ([límites](userland/wayland_bridge/README.md)). El VMM de sotHyper se asume comprometible por su invitado y queda fuera del TCB ([por qué alcanza](execution/sothyper/README.md)) |
 | No migrado | daVE (ABI de Windows), sotFS, deception avanzada, gestión de flotas |
 | Verificación formal | **ninguna** de este código, y la configuración de seL4 que usa Microkit todavía no hereda la prueba. Ver [ARCHITECTURE.md §6](docs/ARCHITECTURE.md) |
 
@@ -49,8 +52,13 @@ qué falta: [MIGRATION_REPORT.md](docs/MIGRATION_REPORT.md).
 third_party/fetch.sh                  # baja y verifica lo pinneado (~2 GB en disco)
 make -j"$(nproc)"                     # build/loader.img
 make run                              # QEMU con ventana
-demos/v01_vertical_slice/client.py    # en otra terminal: tráfico Modbus de prueba
+demos/v01_vertical_slice/client.py    # en otra terminal: tráfico Modbus de prueba al slot 0
+demos/v01_vertical_slice/client.py 25020   # lo mismo al slot 1 (la nanoVM), unos segundos después
 ```
+
+`make run` publica el puerto del slot 0 (`:502`) en `127.0.0.1:15020` y el del
+slot 1 (`:5020`) en `127.0.0.1:25020`. La nanoVM tarda unos diez segundos en
+arrancar su Linux; hasta entonces el slot 1 corta las conexiones.
 
 Hace falta `qemu-system-aarch64`, `qemu-aarch64`, `gcc`, `make`, `python3`,
 `git`, `curl`, `flex` y `bison`. No hace falta root.
@@ -58,32 +66,37 @@ Hace falta `qemu-system-aarch64`, `qemu-aarch64`, `gcc`, `make`, `python3`,
 Teclas: **Super+Tab** cambia el foco, **Super+Space** abre el lanzador,
 **Super+Esc** vuelve al operador. Con el puntero: un clic da el foco y trae la
 ventana al frente, y la barra de título la arrastra. En `sotsh`: `help`,
-`caps`, `pd`, `mercury status`, `shadow log`, `slot 1 status`.
+`caps`, `pd`, `slots`, `mercury status`, `mercury attenuate slot1 ro`,
+`slot 1 console`, `shadow log`.
 
 ```sh
-make test          # todo: invariantes, host, langsec, nanoVM, y corte vertical y escritorio en QEMU
-make test-quick    # sin langsec ni nanoVM
-make run-nanovm    # sotHyper detrás de Mercury: sotsh por el serie, Modbus en 127.0.0.1:15020
+make test          # todo: invariantes, host, langsec, y las dos imágenes en QEMU
+make test-quick    # sin langsec ni el perfil sin escritorio
+make run-nanovm    # solo el slot 1, sin pantalla: sotsh por el serie, Modbus en 127.0.0.1:25020
 ```
 
 ## El sistema
 
 ```
- red ── drivers sDDF ── net_stack (lwIP) ──► mercury_gate ──► lucas_slot_0 ── sotbox_0
-        (no confiables)                        │   ▲             (ABI Linux)    (el programa)
-                                           tap ▼   │ control
-                                     mercury_shadow │
-                                      └─ gemelo     │
- teclado ─► compositor ◄─ ventanas    sotos_term ◄─► sotsh_orch ◄─ sot_launcher
- puntero ─►   │    ▲                                  mercury_ui (solo lectura)
- pantalla ◄───┘    └─ lucas_slot_1 (wayland_bridge) ── sotbox_1 (cliente Wayland, sin red)
+                                                 :502  ┌► lucas_slot_0 ── sotbox_0            slot 0
+ red ── drivers sDDF ── net_stack (lwIP) ──► mercury_gate   (ABI Linux)    (un proceso Linux)
+        (no confiables)                        │  ▲ :5020 └► sothyper_vmm_0 ── sotbox_nanovm_0  slot 1
+                                           tap ▼  │ control   (VMM + wayland_bridge)  (VM: un Linux entero)
+                                    mercury_shadow │               │ ventanas
+                                     └─ gemelo     │               ▼
+ teclado ─► compositor ◄─ ventanas   sotos_term ◄─► sotsh_orch ◄─ sot_launcher
+ puntero ─►   │                                      mercury_ui (solo lectura)
+ pantalla ◄───┘
 ```
 
-21 *protection domains*. Un sotBox no tiene canales: solo puede hacer llamadas
-al sistema, que atiende su servidor de ABI, y ese servidor solo habla con la
-red a través de `mercury_gate`. [tests/check_sdf.py](tests/check_sdf.py)
-comprueba esa propiedad sobre el mismo archivo que Microkit usa para armar el
-sistema.
+20 *protection domains* y una máquina virtual. Ni un sotBox ni la VM tienen
+canales: uno solo puede hacer llamadas al sistema, que atiende su servidor de
+ABI; la otra solo puede salir a su VMM. Y ni ese servidor ni ese VMM hablan con
+la red si no es a través de `mercury_gate`, que tiene para cada slot un par de
+anillos, una clave de firma y una atenuación propios. Los dos slots no comparten
+nada entre sí. [tests/check_sdf.py](tests/check_sdf.py) comprueba esas
+propiedades sobre el mismo archivo que Microkit usa para armar el sistema, con
+veinte defectos plantados que tiene que detectar.
 
 ## Por dónde entrar
 
@@ -95,8 +108,9 @@ sistema.
 | La topología | [system/clementina.system](system/clementina.system) |
 | Contratos de protocolo | [mercury/langsec/](mercury/langsec/) |
 | Correr Linux sin Linux | [execution/lucas/](execution/lucas/) |
+| Un Linux entero como slot, detrás de la frontera | [execution/sothyper/](execution/sothyper/README.md) |
 | Un escritorio sobre Microkit + sDDF | [userland/](userland/README.md), [core/ipc_contracts/include/sot/wl.h](core/ipc_contracts/include/sot/wl.h) |
-| Ventanas de un programa Linux confinado | [userland/wayland_bridge/](userland/wayland_bridge/README.md) |
+| Ventanas de un programa Linux confinado en una nanoVM | [userland/wayland_bridge/](userland/wayland_bridge/README.md) |
 | Cómo se escribe código acá | [docs/CODE_STYLE.md](docs/CODE_STYLE.md) |
 
 Cada PD vive en su directorio y depende de los demás solo por los contratos de

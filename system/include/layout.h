@@ -41,7 +41,18 @@
 #define L_NETQ_SIZE         0x4000ull        /* una cola net_queue de 512 descriptores */
 #define L_NET_MAC           { 0x52, 0x54, 0x01, 0x00, 0x00, 0x07 }   /* la que fija el driver virtio de sDDF */
 #define L_NET_IP            "10.0.2.15"      /* red de usuario de QEMU */
-#define L_MODBUS_PORT       502
+
+/* Slots gobernados por mercury_gate y el puerto TCP de cada uno. Es la tabla de
+ * ruteo completa: net_stack escucha en estos puertos y el gate manda cada
+ * conexión al slot de su puerto, y a ningún otro. Un puerto que no figura acá
+ * no escucha.
+ *   slot 0  LucAs     (lucas_slot_0)     :502
+ *   slot 1  sotHyper  (sothyper_vmm_0)   :5020
+ * En QEMU, el Makefile publica :502 en 127.0.0.1:15020 y :5020 en 127.0.0.1:25020. */
+#define L_SLOT_COUNT        2
+#define L_SLOT0_PORT        502
+#define L_SLOT1_PORT        5020
+#define L_SLOT_PORTS        { L_SLOT0_PORT, L_SLOT1_PORT }
 
 #define L_NETDRV_MMIO_VADDR 0x20000000ull    /* bus.8 cae al inicio de su página */
 #define L_NETDRV_HWRING_VADDR 0x20200000ull
@@ -80,9 +91,10 @@
 #define L_STREAM_RING  0x7000ull    /* flujos por conexión (sot/stream.h) */
 #define L_CTL_RING     0x3000ull    /* plano de control (sot/ctl.h) */
 #define L_WL_RING      0x3000ull    /* mensajes Wayland (sot/wl.h) */
+#define L_WL_SHM_SIZE  0x400000ull  /* región de píxeles de un cliente (mr_wl_*_shm) */
 #define L_PTY_RING     0x3000ull    /* bytes terminal <-> shell */
 #define L_INPUT_RING   0x2000ull    /* eventos de entrada (simple) */
-#define L_CON_RING     0x3000ull    /* consola de una nanoVM <-> sotsh_orch (perfil clementina_nanovm) */
+#define L_CON_RING     0x3000ull    /* consola de una nanoVM <-> sotsh_orch */
 
 /* ---- Mercury ---- */
 #define L_TAP_RING     0xF000ull    /* tap de Shadow Twin (simple) */
@@ -93,8 +105,9 @@
 #define L_GUEST_BASE 0x400000ull     /* donde el enlazador de Linux pone un ejecutable estático */
 #define L_GUEST_SIZE 0x2000000ull    /* 32 MiB: imagen + heap + pila */
 
-/* ---- slot 1 (lucAs gráfico: un cliente Wayland por wayland_bridge, sin red) ---- */
-#define L_SLOT1_GUEST_SIZE 0x1000000ull    /* 16 MiB: imagen + heap + arena de mmap + pila */
+/* ---- slot 1 (nanoVM de sotHyper) ----
+ * Su disposición (RAM del invitado, dispositivos emulados, subred del túnel) está en
+ * execution/sothyper/vm_layout.h, que es de ese slot y no de la placa. */
 
 /* ---- gemelo de Shadow Twin ---- */
 #define L_TWIN_GUEST_SIZE 0x400000ull   /* 4 MiB: alcanza para el servidor Modbus y se reinicia rápido */

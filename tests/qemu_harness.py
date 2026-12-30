@@ -21,6 +21,15 @@ SHIFTED = {'_': 'minus', '+': 'equal', '>': 'dot', '<': 'comma', '?': 'slash', '
            '!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8', '(': '9', ')': '0'}
 
 
+def free_port():
+    """Un puerto TCP libre del host (se suelta antes de que QEMU lo tome)."""
+    s = socket.socket()
+    s.bind(('127.0.0.1', 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
 class Qemu:
     def __init__(self, image=None, extra=None, net=True, memory='2G'):
         self.dir = tempfile.mkdtemp(prefix='clementina-qemu-')
@@ -37,10 +46,12 @@ class Qemu:
                 '-device', 'virtio-tablet-device,bus=virtio-mmio-bus.1',
                 '-serial', 'file:' + self.serial_path,
                 '-qmp', 'unix:%s,server=on,wait=off' % self.qmp_path]
-        self.host_port = None
+        # Un puerto del host por slot: host_port llega a :502 (slot 0) y host_port1 a :5020 (slot 1).
+        self.host_port = self.host_port1 = None
         if net:
-            s = socket.socket(); s.bind(('127.0.0.1', 0)); self.host_port = s.getsockname()[1]; s.close()
-            args += ['-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:502' % self.host_port,
+            self.host_port, self.host_port1 = free_port(), free_port()
+            args += ['-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:502,hostfwd=tcp:127.0.0.1:%d-:5020'
+                     % (self.host_port, self.host_port1),
                      '-device', 'virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8']
         args += extra or []
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

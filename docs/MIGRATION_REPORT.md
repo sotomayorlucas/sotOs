@@ -133,7 +133,7 @@ los sanitizadores.
 | `mercury/gate/gate.c` | el camino de IPC validado del kernel de MercuriOS | el punto de validación y el tap PRE_GUARD; ahora es un PD y usa el backend C |
 | `mercury/shadow_twin/shadow.c` | `kernel/user/oracle05.rs`, `sandbox05.c` | la clasificación Tipo I-IV y el dominio desechable; sin minimización ni `.mrepro` |
 | `mercury/capsules/` | la gramática MCP1 | el formato; firma Ed25519 propia desde v0.1.1 |
-| `execution/lucas/` | LucAs de sotOs | la idea de atender faltas de syscall en espacio de usuario; 17 llamadas contra ~250, y aarch64 |
+| `execution/lucas/` | LucAs de sotOs | la idea de atender faltas de syscall en espacio de usuario; 17 llamadas contra ~250, y aarch64. El número se comprueba sobre el binario |
 | `execution/lucas/guest/linux_libc.c` | `kernel/user/c/libc.c` de MercuriOS | la interfaz que espera libmodbus; ahora hace syscalls de Linux reales |
 | `execution/sothyper/vmm.c` | sotHyper de sotOs | el rol; todo el código es otro (libvmm) |
 | `userland/compositor/` | `src/wayland-compositor/` | el formato de cable; el resto es nuevo |
@@ -146,6 +146,9 @@ los sanitizadores.
 `userland/sotos-term/`, `userland/sot-launcher/`, `userland/mercury-ui/`,
 `userland/libsotui/wlc.[ch]`, `mercury/langsec/grammars/modbus_tcp_response.comic`,
 `tools/`, `tests/` (salvo lo heredado en `mercury/langsec/tests/`), `system/`.
+Y de v0.2: `userland/wayland_bridge/`, `drivers/serial_term/`, y en
+`execution/sothyper/` todo salvo el rol (Split-TCP, el túnel Wayland
+`wl_tunnel.[ch]` y `guest_wl.[ch]`, y el proxy `guest/wl_proxy.c`).
 
 ### 4.4 Desvíos respecto del SDF de referencia de la misión
 
@@ -158,7 +161,7 @@ arrancara hubo que cambiar esto:
 | GPU en `0x0a002000`, IRQ 64 | `0x0a003000` (bus.31), IRQ 79 | el driver de sDDF fija el offset `0xe00` dentro de su página |
 | `virtio_gpu_drv` mapea el scanout `r` | no lo mapea: solo recibe su dirección física | no necesita leerlo |
 | sin regiones DMA para GPU e input | agregadas | las virtqueues necesitan memoria con dirección física conocida |
-| un slot nanoVM (`sothyper_vmm_0`) | un slot LucAs en el escritorio; la nanoVM en un perfil aparte | la misión lo permitía para v0.1 |
+| un slot nanoVM (`sothyper_vmm_0`) | dos slots en el escritorio desde v0.2: uno LucAs (`lucas_slot_0`) y la nanoVM (`sothyper_vmm_0`), cada uno con su puerto | en v0.1 hubo solo el de LucAs, como permitía la misión; la nanoVM entró al cerrar v0.2 |
 | sin PDs para lanzador ni monitor | `sot_launcher`, `mercury_ui` | pedidos en el anexo del escritorio |
 | `mercury_shadow` solo con el tap | más un gemelo (`twin_slot_0` + `twinbox_0`) | el dominio desechable de Shadow Twin |
 | drivers "sin techo" | `budget`/`period` en los de red | por omisión Microkit da 1000/1000 µs, que es presupuesto completo |
@@ -202,11 +205,12 @@ se midió latencia.
 
 | Pieza | Qué falta |
 |---|---|
-| sotHyper | pantalla, introspección, integración al escritorio, varios puertos y contratos, egreso gobernado, un reloj propio, endurecer la emulación de libvmm. Hoy es un slot detrás de Mercury (red por Split-TCP, consola virtio, control desde `sotsh`) solo en el perfil `system/clementina_nanovm.system`; límites en `execution/sothyper/README.md` |
-| LucAs | todo salvo 17 llamadas de un proceso de un hilo, y 9 más solo en el slot gráfico (un módulo aparte, `lucas_gfx.c`); el problema de x7 (P-01) no está resuelto |
-| `wayland_bridge` | hecho en v0.2 para LucAs con un cliente Wayland de socket. Faltan el puente en sotHyper, que es el camino para GTK y SDL, y lo que pide un toolkit (`userland/wayland_bridge/README.md`) |
-| Shadow Twin | timeout del gemelo, minimización, `.mrepro`, comparar respuestas, proyección de la dirección en lecturas |
-| Cápsulas | firmadas con Ed25519 desde v0.1.1. Faltan rotación y custodia de claves; las de desarrollo son públicas |
+| sotHyper | introspección, varios puertos y contratos, egreso gobernado, un reloj propio, endurecer la emulación de dispositivos, Shadow Twin para una nanoVM, varios vCPU. Desde v0.2 es el slot 1 del escritorio (red por Split-TCP, consola virtio, control desde `sotsh`, ventanas por `wayland_bridge`); límites en `execution/sothyper/README.md` |
+| LucAs | todo salvo 17 llamadas de un proceso de un hilo; el problema de x7 (P-01) no está resuelto. El slot gráfico de v0.2 (9 llamadas más) se retiró |
+| `mercury_gate` | gobierna dos slots desde v0.2, con un solo contrato para todos y una sola tabla de cuatro conexiones compartida entre los puertos; sin estado de sesión (P-13) |
+| `wayland_bridge` | corre sobre sotHyper desde v0.2 con un cliente Wayland de socket. Falta lo que pide un toolkit (GTK, SDL), un rootfs con esas bibliotecas y un transporte de píxeles que rinda (`userland/wayland_bridge/README.md`) |
+| Shadow Twin | audita solo el slot 0. Además: timeout del gemelo, minimización, `.mrepro`, comparar respuestas, proyección de la dirección en lecturas |
+| Cápsulas | firmadas con Ed25519 desde v0.1.1, una clave y una secuencia por enlace (dos enlaces del gate desde v0.2). Faltan rotación y custodia de claves; las de desarrollo son públicas |
 | Compositor | puntero, varias ventanas por cliente, foco por clic, apilado y mover: hechos en v0.2. Faltan redimensionar, popups, subsuperficies, `wl_output`, daño parcial y mouse relativo |
 | Anillos | de un solo escritor desde v0.1.1. Falta modelarlos bajo memoria débil |
 | Teclado | solo distribución US, sin Caps Lock |
@@ -214,32 +218,77 @@ se midió latencia.
 | Almacenamiento | no hay: las bitácoras viven en RAM |
 | Portabilidad | solo `qemu_virt_aarch64`; rv64gc es diseño, no build |
 | CI | `.github/workflows/ci.yml` está escrito y nunca corrió en GitHub |
-| Estilo | `docs/CODE_STYLE.md` se adoptó a mitad del trabajo. Lo cumplen `mercury/gate/`, `mercury/shadow_twin/`, `execution/lucas/`, `userland/mercury-ui/`, `userland/sot-launcher/`, `userland/compositor/`, `userland/wayland_bridge/`, `userland/libsotui/wlc.c`, `drivers/virtio_input/` y `tests/`. Todavía tienen líneas con varias sentencias y funciones largas: `userland/compositor/gpu_backend.c`, `userland/libsotui/vt.c`, `userland/sotsh/main.c`, `core/orch/orch.c`, `core/ipc_contracts/include/sot/*.h` |
+| Estilo | `docs/CODE_STYLE.md` se adoptó a mitad del trabajo. Lo cumplen `mercury/gate/`, `mercury/shadow_twin/`, `execution/lucas/`, `execution/sothyper/`, `userland/mercury-ui/`, `userland/sot-launcher/`, `userland/compositor/`, `userland/wayland_bridge/`, `userland/libsotui/wlc.c`, `drivers/virtio_input/` y `tests/`. Todavía tienen líneas con varias sentencias y funciones largas: `userland/compositor/gpu_backend.c`, `userland/libsotui/vt.c`, `userland/sotsh/main.c` (salvo lo agregado en v0.2), `core/orch/orch.c`, `drivers/net_stack/net_stack.c`, `core/ipc_contracts/include/sot/*.h` |
 
 ### 7.3 Marcas `TODO(clementina)` en el árbol
 
 - `.github/workflows/ci.yml:6`
-- `core/orch/README.md:17`
+- `core/orch/README.md:19`
 - `core/sotfs/README.md:21`
 - `execution/dave/README.md:24`
 - `execution/lucas/guest_image.S:3`
-- `execution/lucas/guest_loader.c:71`
+- `execution/lucas/guest_loader.c:56`
 - `execution/lucas/guest_loader.h:12`
-- `execution/lucas/lucas.c:42`
-- `execution/lucas/lucas.c:453`
-- `execution/lucas/lucas.c:787`
-- `execution/lucas/lucas_gfx.c:103`
-- `execution/lucas/lucas_gfx.c:321`
-- `execution/sothyper/README.md:37`
-- `execution/sothyper/vmm.c:23`
+- `execution/lucas/lucas.c:34`
+- `execution/lucas/lucas.c:386`
+- `execution/lucas/lucas.c:732`
+- `execution/sothyper/README.md:260`
+- `execution/sothyper/README.md:276`
+- `execution/sothyper/README.md:326`
+- `execution/sothyper/vmm.c:47`
+- `execution/sothyper/wl_tunnel.h:50`
+- `mercury/gate/gate.c:38`
 - `mercury/shadow_twin/shadow.c:35`
 - `mercury/shadow_twin/shadow.c:37`
 - `userland/compositor/wl_server.c:439`
 - `userland/libsotui/keymap.h:4`
-- `userland/wayland_bridge/README.md:95`
+- `userland/wayland_bridge/README.md:124`
 - `userland/wayland_bridge/bridge.h:40`
 
-### 7.4 Cosas que conviene saber antes de confiar en esto
+### 7.4 La unión de v0.2.0: qué cambió, qué se retiró y qué quedó a medias
+
+El cierre de v0.2 juntó los dos carriles en `system/clementina.system`.
+
+**Qué cambió.**
+
+| Antes | Ahora |
+|---|---|
+| `mercury_gate` sellaba para un slot elegido en el build (`GATE_LINK_SK_HEADER`, `GATE_SLOT_NODE_NAME`, `GATE_WITHOUT_OBSERVERS`); había dos binarios | una tabla de slots en un solo binario; un slot cuyos anillos el SDF no mapea queda ausente |
+| un puerto (`:502`) | un puerto por slot: `:502` al slot 0, `:5020` al slot 1 (`layout.h`) |
+| una atenuación | una por slot (`mercury attenuate slot<n> …`) |
+| la nanoVM en un perfil aparte, sin pantalla | slot 1 del escritorio, con red y ventanas. El perfil sin escritorio sigue, con los mismos binarios |
+| `wayland_bridge` alojado en un slot gráfico de LucAs | alojado en el VMM de sotHyper; el cliente corre en el Linux del invitado |
+| el enlace de cápsulas del VMM se llamaba `gate_vmm0` y su identidad `sotos/slot/vmm0` | `gate_slot1` y `sotos/slot/1` (una semilla local `keys/gate_vmm0.seed` hay que renombrarla) |
+| `sotsh`: `vmm 0 …` para la nanoVM y `slot 1 …` para el slot gráfico | `slot <n> …` para los dos; `slots`; `slot 1 console|send` |
+
+**Qué se retiró.** `execution/lucas/lucas_gfx.c`, `guest_shm.[ch]`,
+`lucas_priv.h`, `lucas_gfx_slot.elf`, el PD `lucas_slot_1` con `sotbox_1`,
+`tests/check_lucas_split.py` (lo reemplaza `tests/check_lucas_syscalls.py`),
+`tests/host/guest_shm_test.c` y `mercury_gate_nanovm.elf`.
+
+**Contratos congelados que se extendieron.** Uno:
+`core/ipc_contracts/include/sot/mercury_status.h` ganó al final `nslots` y
+`slot_attenuation[SOT_MERC_STATUS_SLOTS]`, más las constantes
+`SOT_MERC_STATUS_SLOTS` y `SOT_MERC_SLOT_ABSENT`. Los campos anteriores no se
+movieron (`attenuation` sigue siendo la del slot 0). `sot/ring.h` no se tocó.
+
+**Qué quedó a medias o sin hacer**, además de lo de la tabla de arriba:
+
+- Shadow Twin no audita el slot 1: el gate no copia al tap nada de ese slot.
+- El VMM sigue sin reloj propio.
+- El transporte de píxeles es una consola virtio: correcto y lento. No se
+  midió. `TODO(clementina)` en `execution/sothyper/wl_tunnel.h`.
+- Una sola tabla de conexiones para los dos puertos. `TODO(clementina)` en
+  `mercury/gate/gate.c`.
+- GTK y SDL no corren.
+- No hay una prueba de `mercury_gate` como PD con dos slots hostiles a la vez
+  en QEMU: la separación entre slots se prueba en el host
+  (`tests/host/gate_test.c`) y sobre el SDF.
+- En el escritorio una prueba no puede leer lo que `sotsh` informa (va a una
+  ventana): los contadores del VMM solo los lee la prueba del perfil sin
+  escritorio.
+
+### 7.5 Cosas que conviene saber antes de confiar en esto
 
 - **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
   2026-12-30. No hay hardware real ni otra versión de QEMU.

@@ -2,12 +2,13 @@
  * Device tree de la nanoVM de sotHyper (QEMU virt, GICv2).
  *
  * Es TODO lo que el invitado cree que existe: un CPU, 256 MiB de RAM, el GIC
- * virtual, el temporizador, una consola virtio y una NIC virtio. No hay UART,
+ * virtual, el temporizador, una consola virtio, una segunda consola virtio que
+ * es el túnel Wayland hacia el VMM, y una NIC virtio. No hay UART,
  * ni flash, ni RTC, ni bus PCI: lo que no figura acá no está mapeado y un
  * acceso termina en fault() del VMM.
  *
  * Tiene que coincidir con execution/sothyper/vm_layout.h (direcciones e IRQs
- * de los dispositivos, RAM, initrd) y con system/clementina_nanovm.system.
+ * de los dispositivos, RAM, initrd) y con los SDF que tienen este slot.
  *
  * La dirección de eth0 la pone el gancho de arranque (guest/S45sotbox), sin
  * gateway: el invitado solo conoce la subred punto a punto con el VMM.
@@ -66,11 +67,20 @@
 		linux,initrd-end = <0x4e000000>;
 	};
 
-	/* SPI 42 y 44: INTID 74 y 76 (VM_CONSOLE_IRQ, VM_NET_IRQ). */
+	/* SPI 42, 43 y 44: INTID 74, 75 y 76 (VM_CONSOLE_IRQ, VM_WL_IRQ, VM_NET_IRQ).
+	 * El orden importa: Linux numera las consolas virtio como las encuentra,
+	 * así que la primera es hvc0 (la consola) y la segunda hvc1 (el túnel
+	 * Wayland que abre wl_proxy). */
 	virtio-console@130000 {
 		compatible = "virtio,mmio";
 		reg = <0x00 0x130000 0x00 0x200>;
 		interrupts = <0x00 42 0x04>;
+	};
+
+	virtio-wl-tunnel@140000 {
+		compatible = "virtio,mmio";
+		reg = <0x00 0x140000 0x00 0x200>;
+		interrupts = <0x00 43 0x04>;
 	};
 
 	virtio-net@160000 {

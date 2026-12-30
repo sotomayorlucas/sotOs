@@ -26,7 +26,7 @@
 #include "layout.h"
 
 uintptr_t pty_vaddr, ctl_launcher_vaddr;
-uintptr_t con_vmm0_vaddr;       /* consola de la nanoVM; 0 si el SDF no la mapea */
+uintptr_t con_slot1_vaddr;      /* consola de la nanoVM del slot 1; 0 si el SDF no la mapea */
 
 static sot_duplex_t pty;        /* tx: salida a la terminal; rx: teclas */
 static sot_duplex_t launcher;   /* rx: pedidos EXEC del lanzador */
@@ -87,10 +87,12 @@ static void out_untrusted(const char *s, uint32_t n)
 }
 
 /* ---------------------------------------------------------------- consola de la nanoVM */
-/* sotsh es el consumidor del anillo de consola del slot vmm0. Lo vacía siempre
- * que el VMM avisa, para que el invitado nunca quede frenado por el operador,
- * y guarda solo la cola: `vmm 0 console` la muestra, saneada como todo texto
- * que viene de otro PD. Lo que se va por el frente de la cola se pierde. */
+/* sotsh es el consumidor del anillo de consola del slot 1 (la nanoVM). Lo vacía
+ * siempre que el VMM avisa, para que el invitado nunca quede frenado por el
+ * operador, y guarda solo la cola: `slot 1 console` la muestra, saneada como
+ * todo texto que viene de otro PD. Lo que se va por el frente de la cola se
+ * pierde. */
+#define CON_SLOT "slot1"
 #define CON_TAIL 4096u
 static sot_duplex_t vmm_con;    /* rx: salida del invitado; tx: lo que escribe el operador */
 static bool have_vmm_con;
@@ -109,7 +111,7 @@ static void con_drain(void)
 static void con_show(void)
 {
     uint64_t from = con_total > CON_TAIL ? con_total - CON_TAIL : 0;
-    out("\033[33m[vmm0 consola: "); out_u(con_total); out(" bytes en total, se muestran los ultimos ");
+    out("\033[33m[" CON_SLOT " consola: "); out_u(con_total); out(" bytes en total, se muestran los ultimos ");
     out_u(con_total - from); out("]\033[0m\r\n");
     for (uint64_t i = from; i < con_total; i++) {
         char c = con_tail[i % CON_TAIL];
@@ -126,7 +128,7 @@ static void con_send(char **words, int n)
         if (!sot_ring_write(&vmm_con.tx, words[i], (uint32_t)strlen(words[i]))) break;
     }
     if (!sot_ring_write(&vmm_con.tx, "\n", 1)) out("sotsh: anillo de consola lleno, linea truncada\r\n");
-    microkit_notify((microkit_channel)orch_peer("vmm0")->ch);
+    microkit_notify((microkit_channel)orch_peer(CON_SLOT)->ch);
 }
 
 /* ---------------------------------------------------------------- editor */
@@ -187,13 +189,13 @@ static void cmd_help(void)
         "  pd                           PDs del sistema y cuales puedo observar\r\n"
         "  mercury status               estado de la frontera\r\n"
         "  mercury profile <hardening|deception>\r\n"
-        "  mercury attenuate <rw|ro|none>   atenuacion semantica del slot 0\r\n"
+        "  mercury attenuate [slot<n>] <rw|ro|none>   atenuacion semantica de un slot (sin slot: el 0)\r\n"
         "  mercury log                  ultimos eventos de la frontera\r\n"
         "  shadow status | shadow log   Shadow Twin\r\n"
-        "  slot <n> status|start|stop   ciclo de vida de un sotBox\r\n"
-        "  vmm <n> status|start|stop    ciclo de vida de una nanoVM (start la reinicia)\r\n"
-        "  vmm <n> console              ultimas lineas de la consola del invitado\r\n"
-        "  vmm <n> send <texto>         escribe una linea en la consola del invitado\r\n"
+        "  slots                        estado de todos los slots (0: LucAs, 1: nanoVM sotHyper)\r\n"
+        "  slot <n> status|start|stop   ciclo de vida de un slot (start o reset lo reinician)\r\n"
+        "  slot 1 console               ultimas lineas de la consola del invitado de la nanoVM\r\n"
+        "  slot 1 send <texto>          escribe una linea en la consola del invitado\r\n"
         "  history | clear | help\r\n"
         "Teclas del compositor: Super+Tab foco, Super+Space lanzador, Super+Esc operador.\r\n");
 }
@@ -238,6 +240,77 @@ static void cmd_pd(void)
     }
 }
 
+/* `slots`: el estado de cada slot hacia el que hay canal de control. */
+static void cmd_slots(void)
+{
+    int before = waiting;
+    for (int k = 0; k < orch_npeers(); k++) {
+        orch_peer_t *p = orch_peer_at(k);
+        if (!strncmp(p->alias, "slot", 4) && p->present) {
+            ask(p->alias, SOT_CTL_STATUS, 0, 0);
+        }
+    }
+    if (waiting == before) {
+        out("sotsh: no tengo canal de control hacia ningun slot\r\n");
+    }
+}
+
+/* `slot <n> status|start|reset|stop`, y para el que tiene consola de invitado,
+ * `console` y `send <texto>`. Vale lo mismo para un slot LucAs que para una
+ * nanoVM: los dos hablan sot/ctl.h. */
+static void cmd_slot(char **av, int ac)
+{
+    const char *usage = "uso: slot <n> status|start|reset|stop   y, en el slot 1: console | send <texto>\r\n";
+    if (ac < 2 || av[0][0] < '0' || av[0][0] > '9' || av[0][1]) {
+        out(usage);
+        return;
+    }
+    char alias[8] = "slot0";
+    alias[4] = av[0][0];
+    const char *verb = av[1];
+    bool has_console = have_vmm_con && !strcmp(alias, CON_SLOT);
+    if (!strcmp(verb, "status")) {
+        ask(alias, SOT_CTL_STATUS, 0, 0);
+    } else if (!strcmp(verb, "start") || !strcmp(verb, "reset")) {
+        ask(alias, SOT_CTL_SLOT_START, 0, 0);
+    } else if (!strcmp(verb, "stop")) {
+        ask(alias, SOT_CTL_SLOT_STOP, 0, 0);
+    } else if (!strcmp(verb, "console") || !strcmp(verb, "send")) {
+        if (!has_console) {
+            out("sotsh: ese slot no tiene consola de invitado\r\n");
+        } else if (verb[0] == 'c') {
+            con_show();
+        } else {
+            con_send(av + 2, ac - 2);
+        }
+    } else {
+        out(usage);
+    }
+}
+
+/* `mercury attenuate [slot<n>] <rw|ro|none>`: la atenuación es por slot; sin
+ * nombrar uno vale para el slot 0. Qué slots existen lo decide el gate. */
+static bool cmd_attenuate(char **av, int ac)
+{
+    uint32_t slot = 0;
+    if (ac > 0 && !strncmp(av[0], "slot", 4) && av[0][4] >= '0' && av[0][4] <= '9' && !av[0][5]) {
+        slot = (uint32_t)(av[0][4] - '0');
+        av++;
+        ac--;
+    }
+    if (ac != 1) return false;
+    if (!strcmp(av[0], "rw")) {
+        ask("mercury", SOT_CTL_ATTENUATE, slot, SOT_ATT_READ | SOT_ATT_WRITE);
+    } else if (!strcmp(av[0], "ro")) {
+        ask("mercury", SOT_CTL_ATTENUATE, slot, SOT_ATT_READ);
+    } else if (!strcmp(av[0], "none")) {
+        ask("mercury", SOT_CTL_ATTENUATE, slot, 0);
+    } else {
+        return false;
+    }
+    return true;
+}
+
 static void execute(char *s)
 {
     char *av[24];
@@ -254,38 +327,17 @@ static void execute(char *s)
         else if (!strcmp(sub, "log")) ask("mercury", SOT_CTL_LOG, 0, 0);
         else if (!strcmp(sub, "profile") && ac > 2 && !strcmp(av[2], "hardening")) ask("mercury", SOT_CTL_SET_PROFILE, SOT_PROFILE_HARDENING, 0);
         else if (!strcmp(sub, "profile") && ac > 2 && !strcmp(av[2], "deception")) ask("mercury", SOT_CTL_SET_PROFILE, SOT_PROFILE_DECEPTION, 0);
-        else if (!strcmp(sub, "attenuate") && ac > 2 && !strcmp(av[2], "rw")) ask("mercury", SOT_CTL_ATTENUATE, 0, SOT_ATT_READ | SOT_ATT_WRITE);
-        else if (!strcmp(sub, "attenuate") && ac > 2 && !strcmp(av[2], "ro")) ask("mercury", SOT_CTL_ATTENUATE, 0, SOT_ATT_READ);
-        else if (!strcmp(sub, "attenuate") && ac > 2 && !strcmp(av[2], "none")) ask("mercury", SOT_CTL_ATTENUATE, 0, 0);
-        else out("uso: mercury status|log|profile <hardening|deception>|attenuate <rw|ro|none>\r\n");
+        else if (!strcmp(sub, "attenuate") && cmd_attenuate(av + 2, ac - 2)) return;
+        else out("uso: mercury status|log|profile <hardening|deception>|attenuate [slot<n>] <rw|ro|none>\r\n");
     } else if (!strcmp(av[0], "shadow")) {
         const char *sub = ac > 1 ? av[1] : "status";
         if (!strcmp(sub, "status")) ask("shadow", SOT_CTL_STATUS, 0, 0);
         else if (!strcmp(sub, "log")) ask("shadow", SOT_CTL_LOG, 0, 0);
         else out("uso: shadow status|log\r\n");
+    } else if (!strcmp(av[0], "slots")) {
+        cmd_slots();
     } else if (!strcmp(av[0], "slot")) {
-        if (ac < 3 || av[1][0] < '0' || av[1][0] > '9' || av[1][1]) { out("uso: slot <n> status|start|stop\r\n"); return; }
-        char alias[8] = "slot0";
-        alias[4] = av[1][0];
-        if (!strcmp(av[2], "status")) ask(alias, SOT_CTL_STATUS, 0, 0);
-        else if (!strcmp(av[2], "start")) ask(alias, SOT_CTL_SLOT_START, 0, 0);
-        else if (!strcmp(av[2], "stop")) ask(alias, SOT_CTL_SLOT_STOP, 0, 0);
-        else out("uso: slot <n> status|start|stop\r\n");
-    } else if (!strcmp(av[0], "vmm")) {
-        const char *usage = "uso: vmm <n> status|start|stop|console|send <texto>\r\n";
-        if (ac < 3 || av[1][0] < '0' || av[1][0] > '9' || av[1][1]) { out(usage); return; }
-        char alias[8] = "vmm0";
-        alias[3] = av[1][0];
-        bool con = have_vmm_con && !strcmp(alias, "vmm0");
-        if (!strcmp(av[2], "status")) ask(alias, SOT_CTL_STATUS, 0, 0);
-        else if (!strcmp(av[2], "start")) ask(alias, SOT_CTL_SLOT_START, 0, 0);
-        else if (!strcmp(av[2], "stop")) ask(alias, SOT_CTL_SLOT_STOP, 0, 0);
-        else if (!strcmp(av[2], "console") || !strcmp(av[2], "send")) {
-            if (!con) need(alias);
-            else if (av[2][0] == 'c') con_show();
-            else con_send(av + 3, ac - 3);
-        }
-        else out(usage);
+        cmd_slot(av + 1, ac - 1);
     } else {
         out("sotsh: comando desconocido: "); out(av[0]); out(" (proba 'help')\r\n");
     }
@@ -389,7 +441,7 @@ void init(void)
     }
     if (ctl_launcher_vaddr && launcher_ch >= 0) { sot_duplex_open(&launcher, (void *)ctl_launcher_vaddr, L_CTL_RING, 1); have_launcher = true; }
     orch_init();
-    if (con_vmm0_vaddr && orch_peer("vmm0")) { sot_duplex_open(&vmm_con, (void *)con_vmm0_vaddr, L_CON_RING, 0); have_vmm_con = true; }
+    if (con_slot1_vaddr && orch_peer(CON_SLOT)) { sot_duplex_open(&vmm_con, (void *)con_slot1_vaddr, L_CON_RING, 0); have_vmm_con = true; }
     out("\033[1msotOs 1.0 \"Clementina\"\033[0m  seL4 + Microkit, sin modificar\r\n"
         "Consola de operador. 'help' lista los comandos, 'caps' tu autoridad.\r\n");
     prompt_redraw();
@@ -408,7 +460,7 @@ void notified(microkit_channel ch)
     } else {
         orch_peer_t *p = orch_peer_by_ch((int)ch);
         if (p) on_response(p);
-        if (p && have_vmm_con && p == orch_peer("vmm0")) con_drain();
+        if (p && have_vmm_con && p == orch_peer(CON_SLOT)) con_drain();
     }
     flush();
 }

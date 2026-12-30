@@ -2,9 +2,9 @@
  * vm_layout.h · lo que el VMM y el invitado tienen que acordar de antemano.
  *
  * Es la única copia en C de la disposición de la nanoVM. Las mismas
- * direcciones figuran en guest/nanovm.dts (lo que el invitado cree) y en
- * system/clementina_nanovm.system (lo que seL4 mapea); tests/check_sdf.py
- * compara las tres.
+ * direcciones figuran en guest/nanovm.dts (lo que el invitado cree) y en los
+ * dos SDF que tienen este slot (lo que seL4 mapea); tests/check_sdf.py las
+ * compara.
  */
 #pragma once
 
@@ -17,6 +17,8 @@
 /* ---- dispositivos virtio-mmio emulados (no hay nada mapeado ahí) ---- */
 #define VM_CONSOLE_BASE 0x130000ull
 #define VM_CONSOLE_IRQ  74                /* SPI 42 */
+#define VM_WL_BASE      0x140000ull       /* segunda virtio-console: el túnel Wayland (/dev/hvc1) */
+#define VM_WL_IRQ       75                /* SPI 43 */
 #define VM_NET_BASE     0x160000ull
 #define VM_NET_IRQ      76                /* SPI 44 */
 #define VM_VIRTIO_SIZE  0x200ull

@@ -578,7 +578,7 @@ static decor_win_t sotbox_window(const uint32_t *shm, uint32_t shm_size)
         .outer = { 40, 60, 300, 200 },
         .who = "SOTBOX",
         .label = "slot1",
-        .detail = "lucAs | sin red",
+        .detail = "sotHyper | hardening",
         .color = DECOR_COL_HARDENING,
         .focused = true,
         .claim_prefix = "  dice: ",
@@ -642,7 +642,7 @@ static void test_decor_frame_cannot_be_forged(void)
     decor_window(&a, all, &t1);
     decor_window(&b, all, &t2);
     int trusted_end = t1.outer.x + SCENE_BORDER + 2
-                    + GFX_CW * (int)strlen("SOTBOX slot1 | lucAs | sin red  dice: ");
+                    + GFX_CW * (int)strlen("SOTBOX slot1 | sotHyper | hardening  dice: ");
     int label_differs = 0, below_differs = 0;
     for (int y = 0; y < FB_H; y++) {
         for (int x = 0; x < FB_W; x++) {

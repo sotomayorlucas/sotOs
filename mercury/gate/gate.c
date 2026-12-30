@@ -18,6 +18,31 @@
  *            -> net_stack
  * Cada mensaje delimitado, aceptado o no, se copia al tap de Shadow Twin.
  *
+ * Slots. El gate gobierna SLOT_MAX slots, descriptos en una tabla estática
+ * (`slots[]`). Cada uno tiene, por separado y sin nada en común con los demás:
+ *   - su par de anillos de un solo escritor y su canal;
+ *   - su enlace de cápsulas: una semilla Ed25519 propia, la identidad del
+ *     receptor y un contador de secuencia propio;
+ *   - su máscara de atenuación, que el operador cambia por slot;
+ *   - el puerto TCP de net_stack que se le enruta (system/include/layout.h).
+ * A qué slot va una conexión se decide UNA vez, al abrirla, por el puerto
+ * local que informa net_stack, y no cambia. Lo que un slot manda por su anillo
+ * solo puede referirse a conexiones suyas: un registro que nombra la conexión
+ * de otro slot se descarta y se cuenta. Un slot cuyos anillos el SDF no mapea
+ * figura como ausente y sus conexiones se rechazan al abrir.
+ *
+ * Qué NO hay acá, a propósito (docs/ROADMAP.md, principio 2): estado de sesión
+ * por protocolo más allá de la correlación pedido/respuesta que ya existía.
+ * El contrato es el mismo para todos los slots; contratos por slot y sesiones
+ * son insumo de OPEN_PROBLEMS P-13.
+ * TODO(clementina): una tabla de conexiones por slot. Hoy las
+ * SOT_STREAM_MAX_CONNS conexiones se reparten entre todos los puertos: quien
+ * llena uno desde la red deja sin lugar a los demás.
+ *
+ * Shadow Twin audita solo los slots marcados `audited` (hoy, el 0: su gemelo
+ * es un servidor LucAs con el mismo ELF). De los demás no se copia nada al
+ * tap: no hay gemelo que pueda consumirlo.
+ *
  * Diferencia con MercuriOS v0.5: allá el reconocedor era comic-vm dentro del
  * kernel, con contratos cargados como contenedores .cvm1. Acá el gate usa el
  * backend C de comic con los contratos fijados en el build (coherente con la
@@ -35,15 +60,11 @@
 #include <sot/shadow_tap.h>
 #include "layout.h"
 #include "capsule.h"
-/* El gate se compila una vez por perfil de sistema. Lo único que cambia es a
- * quién le sella las cápsulas: en el escritorio, al slot LucAs; en
- * system/clementina_nanovm.system, al VMM de sotHyper, con otro enlace y otra
- * clave. El contrato de flujo y de control es el mismo en los dos. */
-#ifndef GATE_LINK_SK_HEADER
-#define GATE_LINK_SK_HEADER "gate_slot0_sk.h"
-#define GATE_SLOT_NODE_NAME "sotos/slot/0"
-#endif
-#include GATE_LINK_SK_HEADER     /* semilla del enlace gate -> slot: solo este PD la tiene */
+/* Semillas de los enlaces gate -> slot: solo este PD las tiene. Cada cabecera
+ * define sus arreglos con el nombre del enlace (tools/mkkeys.c). */
+#define MC_LINK_NAMED_ONLY
+#include "gate_slot0_sk.h"
+#include "gate_slot1_sk.h"
 #include "modbus_tcp_request.h"
 #include "modbus_tcp_response.h"
 
@@ -53,10 +74,13 @@
 #define CH_SHELL 4
 #define CH_COMPOSITOR 5
 #define CH_UI 6
+#define CH_SLOT1 7
 
-/* setvar_vaddr en el SDF */
-uintptr_t net_vaddr, slot0_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr, shadow_events_vaddr;
+/* setvar_vaddr en el SDF. Los de un slot quedan en 0 si el SDF no lo tiene. */
+uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr, shadow_events_vaddr;
 
+#define SLOT_MAX L_SLOT_COUNT
+#define SLOT_NONE 0xffu
 #define ADU_MAX 260u
 #define PEND_MAX 8u
 
@@ -68,6 +92,7 @@ typedef struct pend {
 
 typedef struct gconn {
     bool open;
+    uint8_t slot;               /* a qué slot se enrutó al abrirse; no cambia */
     uint8_t rx[ADU_MAX];        /* reensamblado de entrada (red -> slot) */
     uint32_t rxn;
     uint8_t tx[ADU_MAX];        /* reensamblado de salida (slot -> red) */
@@ -76,17 +101,50 @@ typedef struct gconn {
     uint32_t ph, pn;
 } gconn_t;
 
+/* Un slot gobernado. Lo de arriba sale de esta tabla y del build; lo de abajo
+ * es su estado, que ningún otro slot comparte. */
+typedef struct slot {
+    const char *label;          /* como lo nombra el operador */
+    const char *kind;
+    const char *node_name;      /* identidad del receptor de sus cápsulas */
+    microkit_channel ch;
+    uint16_t port;              /* puerto TCP de net_stack que se le enruta */
+    uintptr_t *ring_vaddr;
+    const uint8_t *seed;        /* semilla Ed25519 de SU enlace */
+    const uint8_t *public_key;
+    bool key_ephemeral;
+    bool audited;               /* Shadow Twin tiene un gemelo de este slot */
+
+    bool present;               /* el SDF mapea sus anillos */
+    sot_duplex_t io;
+    mc_capsule_ctx_t cap_tx;    /* incluye su contador de secuencia */
+    uint32_t att;               /* máscara de atenuación vigente */
+    bool dirty;
+    uint64_t n_conns, n_accept, n_att, n_egress_ok, n_egress_rej;
+    uint64_t n_foreign;         /* registros suyos que nombraban una conexión ajena: descartados */
+} slot_t;
+
+static slot_t slots[SLOT_MAX] = {
+    { .label = "slot0", .kind = "LucAs", .node_name = "sotos/slot/0", .ch = CH_SLOT0, .port = L_SLOT0_PORT,
+      .ring_vaddr = &slot0_vaddr, .seed = mc_gate_slot0_seed, .public_key = mc_gate_slot0_public,
+      .key_ephemeral = MC_GATE_SLOT0_KEY_IS_EPHEMERAL, .audited = true },
+    { .label = "slot1", .kind = "sotHyper", .node_name = "sotos/slot/1", .ch = CH_SLOT1, .port = L_SLOT1_PORT,
+      .ring_vaddr = &slot1_vaddr, .seed = mc_gate_slot1_seed, .public_key = mc_gate_slot1_public,
+      .key_ephemeral = MC_GATE_SLOT1_KEY_IS_EPHEMERAL, .audited = false },
+};
+
 static gconn_t conns[SOT_STREAM_MAX_CONNS];
-static sot_duplex_t net, slot0, ctl;
+static sot_duplex_t net, ctl;
 static sot_ring_t tap;
 static sot_merc_status_t *status;
 static sot_mev_log_t *events;
 static const sot_mev_log_t *shadow_events;
-static mc_capsule_ctx_t cap_tx;
+static bool has_observers;      /* el SDF tiene Shadow Twin y escritorio a quienes avisar */
 static uint64_t tap_seq, tap_lost;
-static uint32_t profile = SOT_PROFILE_HARDENING, att = SOT_ATT_READ | SOT_ATT_WRITE;
+static uint32_t profile = SOT_PROFILE_HARDENING;
 static uint64_t n_accept, n_reject, n_att, n_decoy, n_conns, n_egress_ok, n_egress_rej;
-static bool dirty_net, dirty_slot, dirty_tap, dirty_status;
+static uint64_t n_unrouted;     /* conexiones a un puerto sin slot, o a un slot ausente */
+static bool dirty_net, dirty_tap, dirty_status;
 
 /* ------------------------------------------------------------------ */
 /* Lo que el resto del sistema ve de Mercury: estado, eventos, tap     */
@@ -100,13 +158,17 @@ static void publish(void)
     __atomic_store_n(&s->seq, s->seq + 1, __ATOMIC_RELEASE);
     s->magic = SOT_MERC_STATUS_MAGIC;
     s->profile = profile;
-    s->attenuation = att;
+    s->attenuation = slots[0].att;
     s->accepted = n_accept;
     s->rejected = n_reject;
     s->attenuated = n_att;
     s->decoyed = n_decoy;
     s->conns = n_conns;
     s->shadow_alerts = shadow_events ? shadow_events->alerts : 0;
+    s->nslots = SLOT_MAX;
+    for (unsigned i = 0; i < SLOT_MAX; i++) {
+        s->slot_attenuation[i] = slots[i].present ? slots[i].att : SOT_MERC_SLOT_ABSENT;
+    }
     __atomic_store_n(&s->seq, s->seq + 1, __ATOMIC_RELEASE);
     dirty_status = true;
 }
@@ -116,6 +178,7 @@ static void event(uint8_t kind, uint16_t conn, uint16_t st, uint32_t err_at, con
     sot_mev_t e;
     memset(&e, 0, sizeof e);
     e.kind = kind;
+    e.slot = conns[conn].slot;
     e.conn = conn;
     e.status = st;
     e.err_at = err_at;
@@ -131,10 +194,14 @@ static void event(uint8_t kind, uint16_t conn, uint16_t st, uint32_t err_at, con
     publish();
 }
 
+/* Copia un mensaje al tap de Shadow Twin, solo si el slot de la conexión
+ * tiene gemelo. De un slot sin gemelo no se muestrea nada. */
 static void tap_put(uint8_t dir, uint16_t conn, int st, uint32_t err_at, bool fwd, const uint8_t *msg, uint32_t len)
 {
     static uint8_t rec[sizeof(sot_tap_hdr_t) + ADU_MAX];
-    sot_tap_hdr_t h = { .seq = tap_seq++, .dir = dir, .slot = 0, .conn = conn, .status = (uint16_t)st,
+    uint8_t slot = conns[conn].slot;
+    if (!slots[slot].audited) return;
+    sot_tap_hdr_t h = { .seq = tap_seq++, .dir = dir, .slot = slot, .conn = conn, .status = (uint16_t)st,
                         .forwarded = fwd, .err_at = err_at, .len = len };
     memcpy(rec, &h, sizeof h);
     memcpy(rec + sizeof h, msg, len);
@@ -160,13 +227,25 @@ static bool stream_put(sot_duplex_t *d, bool *dirty, uint8_t type, uint16_t conn
     return true;
 }
 
+static bool net_put(uint8_t type, uint16_t conn, const void *data, uint32_t len)
+{
+    return stream_put(&net, &dirty_net, type, conn, data, len);
+}
+
+/* Hacia el slot de la conexión `conn`, y hacia ningún otro. */
+static bool slot_put(uint8_t type, uint16_t conn, const void *data, uint32_t len)
+{
+    slot_t *s = &slots[conns[conn].slot];
+    return stream_put(&s->io, &s->dirty, type, conn, data, len);
+}
+
 static void conn_drop(uint16_t id, bool tell_net, bool tell_slot)
 {
     gconn_t *c = &conns[id];
     if (!c->open) return;
     c->open = false;
-    if (tell_net) stream_put(&net, &dirty_net, SOT_STREAM_CLOSE, id, 0, 0);
-    if (tell_slot) stream_put(&slot0, &dirty_slot, SOT_STREAM_CLOSE, id, 0, 0);
+    if (tell_net) net_put(SOT_STREAM_CLOSE, id, 0, 0);
+    if (tell_slot) slot_put(SOT_STREAM_CLOSE, id, 0, 0);
     event(SOT_MEV_CONN_CLOSE, id, 0, 0, 0, 0);
 }
 
@@ -174,7 +253,46 @@ static void conn_drop(uint16_t id, bool tell_net, bool tell_slot)
 static void reply_exception(uint16_t id, const uint8_t *req, uint8_t code)
 {
     uint8_t r[9] = { req[0], req[1], 0, 0, 0, 3, req[6], (uint8_t)(req[7] | 0x80), code };
-    stream_put(&net, &dirty_net, SOT_STREAM_DATA, id, r, sizeof r);
+    net_put(SOT_STREAM_DATA, id, r, sizeof r);
+}
+
+/* El slot al que se enruta un puerto local, o SLOT_NONE. La correspondencia es
+ * la tabla: no depende de nada que haya pasado antes. */
+static uint8_t slot_for_port(uint16_t port)
+{
+    for (unsigned i = 0; i < SLOT_MAX; i++) {
+        if (slots[i].port == port) return (uint8_t)i;
+    }
+    return SLOT_NONE;
+}
+
+/* net_stack abrió la conexión `id`. El puerto viene de net_stack, que no es
+ * confiable: lo peor que puede hacer con él es elegir el otro slot, que es lo
+ * que cualquiera hace desde la red conectándose al otro puerto. */
+static void conn_open(uint16_t id, const uint8_t *payload, uint32_t len)
+{
+    gconn_t *c = &conns[id];
+    sot_stream_open_t o;
+    uint8_t slot = SLOT_NONE;
+    if (len >= sizeof o) {
+        memcpy(&o, payload, sizeof o);
+        slot = slot_for_port(o.local_port);
+    }
+    if (c->open) {
+        conn_drop(id, false, true);             /* net_stack reusó el índice: la anterior ya no existe */
+    }
+    if (slot == SLOT_NONE || !slots[slot].present) {
+        n_unrouted++;
+        net_put(SOT_STREAM_CLOSE, id, 0, 0);
+        return;
+    }
+    memset(c, 0, sizeof *c);
+    c->open = true;
+    c->slot = slot;
+    n_conns++;
+    slots[slot].n_conns++;
+    slot_put(SOT_STREAM_OPEN, id, 0, 0);
+    event(SOT_MEV_CONN_OPEN, id, 0, 0, 0, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -193,24 +311,45 @@ static int frame(const uint8_t *b, uint32_t n)
     return n >= total ? (int)total : 0;
 }
 
+/* El contrato rechazó el pedido: señuelo o corte, según el perfil. */
+static void on_rejected(uint16_t id, int st, uint32_t err_at, const uint8_t *adu, uint32_t len)
+{
+    n_reject++;
+    tap_put(SOT_TAP_REQUEST, id, st, err_at, false, adu, len);
+    if (profile == SOT_PROFILE_DECEPTION) {
+        /* No se revela el rechazo: el gate contesta algo creíble y sigue escuchando. */
+        n_decoy++;
+        reply_exception(id, adu, 4);
+        event(SOT_MEV_DECOY, id, (uint16_t)st, err_at, adu, len);
+    } else {
+        event(SOT_MEV_REJECT, id, (uint16_t)st, err_at, adu, len);
+        conn_drop(id, true, true);
+    }
+}
+
+/* Sella el pedido aceptado con el enlace del slot de la conexión y lo entrega. */
+static bool seal_and_forward(uint16_t id, const uint8_t *adu, uint32_t len)
+{
+    static uint8_t capbuf[MC_CAPSULE_MAX];
+    gconn_t *c = &conns[id];
+    slot_t *s = &slots[c->slot];
+    size_t cl = c->pn < PEND_MAX ? mc_capsule_seal(&s->cap_tx, events->widx, adu, len, capbuf, sizeof capbuf) : 0;
+    if (cl && slot_put(SOT_STREAM_DATA, id, capbuf, (uint32_t)cl)) return true;
+    if (cl) {
+        s->cap_tx.seq--;        /* la cápsula no salió: su número de secuencia tampoco */
+    }
+    return false;
+}
+
 static void on_request(uint16_t id, const uint8_t *adu, uint32_t len)
 {
     gconn_t *c = &conns[id];
+    slot_t *s = &slots[c->slot];
     comic_ev ev[MODBUS_TCP_REQUEST_V1_EV_MAX];
     size_t nev = 0, err_at = 0;
     int st = modbus_tcp_request_v1_parse(adu, len, ev, MODBUS_TCP_REQUEST_V1_EV_MAX, &nev, &err_at);
     if (st != COMIC_OK) {
-        n_reject++;
-        tap_put(SOT_TAP_REQUEST, id, st, (uint32_t)err_at, false, adu, len);
-        if (profile == SOT_PROFILE_DECEPTION) {
-            /* No se revela el rechazo: el gate contesta algo creíble y sigue escuchando. */
-            n_decoy++;
-            reply_exception(id, adu, 4);
-            event(SOT_MEV_DECOY, id, (uint16_t)st, (uint32_t)err_at, adu, len);
-        } else {
-            event(SOT_MEV_REJECT, id, (uint16_t)st, (uint32_t)err_at, adu, len);
-            conn_drop(id, true, true);
-        }
+        on_rejected(id, st, (uint32_t)err_at, adu, len);
         return;
     }
     /* Los campos salen de la cinta del reconocedor, nunca de offsets a mano. */
@@ -226,26 +365,23 @@ static void on_request(uint16_t id, const uint8_t *adu, uint32_t len)
         }
     }
     uint32_t cls = fc <= 4 ? SOT_ATT_READ : SOT_ATT_WRITE;
-    if (!(att & cls)) {
+    if (!(s->att & cls)) {                                  /* la atenuación de ESTE slot */
         n_att++;
+        s->n_att++;
         tap_put(SOT_TAP_REQUEST, id, st, 0, false, adu, len);
         reply_exception(id, adu, 1);                       /* ILLEGAL FUNCTION */
         event(SOT_MEV_ATTENUATED, id, 0, 0, adu, len);
         return;
     }
-    static uint8_t capbuf[MC_CAPSULE_MAX];
-    size_t cl = c->pn < PEND_MAX ? mc_capsule_seal(&cap_tx, events->widx, adu, len, capbuf, sizeof capbuf) : 0;
-    if (!cl || !stream_put(&slot0, &dirty_slot, SOT_STREAM_DATA, id, capbuf, (uint32_t)cl)) {
+    if (!seal_and_forward(id, adu, len)) {
         /* Sin lugar (pendientes o anillo): se corta antes que entregar a medias. */
-        if (cl) {
-            cap_tx.seq--;       /* la cápsula no salió: su número de secuencia tampoco */
-        }
         tap_put(SOT_TAP_REQUEST, id, st, 0, false, adu, len);
         conn_drop(id, true, true);
         return;
     }
     c->pend[(c->ph + c->pn++) % PEND_MAX] = (pend_t){ tid, unit, fc };
     n_accept++;
+    s->n_accept++;
     tap_put(SOT_TAP_REQUEST, id, st, 0, true, adu, len);
     event(SOT_MEV_ACCEPT, id, 0, 0, adu, len);
 }
@@ -253,6 +389,7 @@ static void on_request(uint16_t id, const uint8_t *adu, uint32_t len)
 static void on_response(uint16_t id, const uint8_t *adu, uint32_t len)
 {
     gconn_t *c = &conns[id];
+    slot_t *s = &slots[c->slot];
     comic_ev ev[MODBUS_TCP_RESPONSE_V1_EV_MAX];
     size_t nev = 0, err_at = 0;
     int st = modbus_tcp_response_v1_parse(adu, len, ev, MODBUS_TCP_RESPONSE_V1_EV_MAX, &nev, &err_at);
@@ -276,14 +413,16 @@ static void on_response(uint16_t id, const uint8_t *adu, uint32_t len)
     tap_put(SOT_TAP_RESPONSE, id, st, (uint32_t)err_at, ok, adu, len);
     if (!ok) {
         n_egress_rej++;
+        s->n_egress_rej++;
         event(SOT_MEV_EGRESS_REJECT, id, (uint16_t)st, (uint32_t)err_at, adu, len);
         conn_drop(id, true, true);
         return;
     }
     c->ph = (c->ph + 1) % PEND_MAX;
     c->pn--;
-    stream_put(&net, &dirty_net, SOT_STREAM_DATA, id, adu, len);
+    net_put(SOT_STREAM_DATA, id, adu, len);
     n_egress_ok++;
+    s->n_egress_ok++;
     event(SOT_MEV_EGRESS_OK, id, 0, 0, adu, len);
 }
 
@@ -327,26 +466,62 @@ static void feed(uint16_t id, bool inbound, const uint8_t *d, uint32_t len)
     }
 }
 
-static void pump(sot_duplex_t *d, bool from_net)
+/* Lee un registro de flujo y valida su encabezado. 0 = no hay más; -1 = hay
+ * uno, mal formado, que se descarta; 1 = *h y *payload valen. */
+static int stream_get(sot_duplex_t *d, uint8_t *rec, uint32_t cap, sot_stream_hdr_t *h, const uint8_t **payload)
+{
+    int n = sot_ring_get_rec(&d->rx, rec, cap);
+    if (n == 0) return 0;
+    if (n < (int)sizeof *h) return -1;
+    memcpy(h, rec, sizeof *h);
+    if (h->conn >= SOT_STREAM_MAX_CONNS || h->len > (uint32_t)n - sizeof *h) return -1;
+    *payload = rec + sizeof *h;
+    return 1;
+}
+
+/* Lo que llega de net_stack: aperturas, bytes crudos y cierres. */
+static void pump_net(void)
 {
     static uint8_t rec[sizeof(sot_stream_hdr_t) + SOT_STREAM_CHUNK];
-    int n;
-    while ((n = sot_ring_get_rec(&d->rx, rec, sizeof rec)) != 0) {
-        if (n < (int)sizeof(sot_stream_hdr_t)) continue;
-        sot_stream_hdr_t h;
-        memcpy(&h, rec, sizeof h);
-        if (h.conn >= SOT_STREAM_MAX_CONNS || h.len > (uint32_t)n - sizeof h) continue;
+    sot_stream_hdr_t h;
+    const uint8_t *payload;
+    int got;
+    while ((got = stream_get(&net, rec, sizeof rec, &h, &payload)) != 0) {
+        if (got < 0) continue;
         gconn_t *c = &conns[h.conn];
-        if (h.type == SOT_STREAM_OPEN && from_net) {
-            memset(c, 0, sizeof *c);
-            c->open = true;
-            n_conns++;
-            stream_put(&slot0, &dirty_slot, SOT_STREAM_OPEN, h.conn, 0, 0);
-            event(SOT_MEV_CONN_OPEN, h.conn, 0, 0, 0, 0);
+        if (h.type == SOT_STREAM_OPEN) {
+            conn_open(h.conn, payload, h.len);
         } else if (h.type == SOT_STREAM_DATA && c->open) {
-            feed(h.conn, from_net, rec + sizeof h, h.len);
+            feed(h.conn, true, payload, h.len);
         } else if (h.type == SOT_STREAM_CLOSE && c->open) {
-            conn_drop(h.conn, !from_net, from_net);
+            conn_drop(h.conn, false, true);
+        }
+    }
+}
+
+/* Lo que llega del slot `index`. Solo vale para conexiones que se le
+ * enrutaron a él: lo demás se descarta y se cuenta, sin tocar la conexión
+ * nombrada (que es de otro slot, o no existe). */
+static void pump_slot(uint8_t index)
+{
+    static uint8_t rec[sizeof(sot_stream_hdr_t) + SOT_STREAM_CHUNK];
+    slot_t *s = &slots[index];
+    sot_stream_hdr_t h;
+    const uint8_t *payload;
+    int got;
+    if (!s->present) return;
+    while ((got = stream_get(&s->io, rec, sizeof rec, &h, &payload)) != 0) {
+        if (got < 0) continue;
+        gconn_t *c = &conns[h.conn];
+        if (!c->open) continue;                 /* ya cerrada: llegó tarde */
+        if (c->slot != index) {
+            s->n_foreign++;
+            continue;
+        }
+        if (h.type == SOT_STREAM_DATA) {
+            feed(h.conn, false, payload, h.len);
+        } else if (h.type == SOT_STREAM_CLOSE) {
+            conn_drop(h.conn, true, false);
         }
     }
 }
@@ -377,7 +552,13 @@ static void say_u(uint64_t v)
     }
 }
 
-static const char *attenuation_name(bool brief)
+static void say_field(const char *label, uint64_t v)
+{
+    say(label);
+    say_u(v);
+}
+
+static const char *attenuation_name(uint32_t att, bool brief)
 {
     switch (att) {
     case SOT_ATT_READ | SOT_ATT_WRITE: return brief ? "rw" : "lectura+escritura";
@@ -405,37 +586,70 @@ static void ctl_set_profile(uint32_t wanted)
     say(profile ? "deception" : "hardening");
 }
 
+/* Cambia la atenuación de UN slot; las de los demás no se tocan. */
 static void ctl_attenuate(uint32_t slot, uint32_t mask)
 {
-    if (slot != 0 || (mask & ~(SOT_ATT_READ | SOT_ATT_WRITE))) {
+    if (slot >= SLOT_MAX || !slots[slot].present || (mask & ~(SOT_ATT_READ | SOT_ATT_WRITE))) {
         resp.status = SOT_CTL_EINVAL;
         say("slot o mascara invalidos");
         return;
     }
-    att = mask;
+    slots[slot].att = mask;
     publish();
-    say("atenuacion slot0: ");
-    say(attenuation_name(false));
+    say("atenuacion ");
+    say(slots[slot].label);
+    say(": ");
+    say(attenuation_name(mask, false));
+}
+
+static void say_slot(const slot_t *s)
+{
+    say("\n");
+    say(s->label);
+    say(" [");
+    say(s->kind);
+    say_field("] puerto ", s->port);
+    if (!s->present) {
+        say(" | ausente en este sistema");
+        return;
+    }
+    say(" | atenuacion ");
+    say(attenuation_name(s->att, true));
+    say_field(" | conexiones ", s->n_conns);
+    say_field(" | aceptados ", s->n_accept);
+    say_field(" | atenuados ", s->n_att);
+    say_field("\n  capsulas ", s->cap_tx.seq);
+    say_field(" | salida ok ", s->n_egress_ok);
+    say_field(" bloqueadas ", s->n_egress_rej);
+    say_field(" | ajenos ", s->n_foreign);
+    say(" | clave ");
+    say(s->key_ephemeral ? "EFIMERA PUBLICA" : "local");
+    say(s->audited ? " | con gemelo" : " | sin gemelo");
 }
 
 static void ctl_status(void)
 {
-    say("perfil "); say(profile ? "deception" : "hardening");
-    say(" | atenuacion slot0 "); say(attenuation_name(true));
+    say("perfil ");
+    say(profile ? "deception" : "hardening");
+    say(" | atenuacion slot0 ");
+    say(attenuation_name(slots[0].att, true));
     say("\ncontratos: modbus.tcp.request v1, modbus.tcp.response v1 (comic, backend C)");
-    say("\nconexiones "); say_u(n_conns);
-    say(" | aceptados "); say_u(n_accept);
-    say(" | rechazados "); say_u(n_reject);
-    say(" | atenuados "); say_u(n_att);
-    say(" | senuelos "); say_u(n_decoy);
-    say("\nsalida: ok "); say_u(n_egress_ok);
-    say(" | bloqueadas "); say_u(n_egress_rej);
-    say("\ncapsulas emitidas "); say_u(cap_tx.seq);
-    say(" | muestras al shadow "); say_u(tap_seq);
-    say(" (perdidas "); say_u(tap_lost); say(")");
-    say("\nfirma de capsulas: Ed25519, clave ");
-    say(MC_LINK_KEY_IS_EPHEMERAL ? "EFIMERA PUBLICA (desarrollo)" : "local");
-    say("\nalertas de Shadow Twin "); say_u(shadow_events ? shadow_events->alerts : 0);
+    say_field("\nconexiones ", n_conns);
+    say_field(" | aceptados ", n_accept);
+    say_field(" | rechazados ", n_reject);
+    say_field(" | atenuados ", n_att);
+    say_field(" | senuelos ", n_decoy);
+    say_field("\nsalida: ok ", n_egress_ok);
+    say_field(" | bloqueadas ", n_egress_rej);
+    say_field(" | sin slot ", n_unrouted);
+    for (unsigned i = 0; i < SLOT_MAX; i++) {
+        say_slot(&slots[i]);
+    }
+    say("\nfirma de capsulas: Ed25519, una clave y una secuencia por slot");
+    say_field("\nmuestras al shadow ", tap_seq);
+    say_field(" (perdidas ", tap_lost);
+    say(")");
+    say_field("\nalertas de Shadow Twin ", shadow_events ? shadow_events->alerts : 0);
 }
 
 static void ctl_log(void)
@@ -501,15 +715,17 @@ static void flush_notifications(void)
         dirty_net = false;
         microkit_notify(CH_NET);
     }
-    if (dirty_slot) {
-        dirty_slot = false;
-        microkit_notify(CH_SLOT0);
+    for (unsigned i = 0; i < SLOT_MAX; i++) {
+        if (slots[i].dirty) {
+            slots[i].dirty = false;
+            microkit_notify(slots[i].ch);
+        }
     }
-#ifdef GATE_WITHOUT_OBSERVERS
-    /* Perfil sin Shadow Twin ni escritorio: esos canales no existen en el SDF. */
-    dirty_tap = false;
-    dirty_status = false;
-#endif
+    if (!has_observers) {
+        /* Sistema sin Shadow Twin ni escritorio: esos canales no existen en el SDF. */
+        dirty_tap = false;
+        dirty_status = false;
+    }
     if (dirty_tap) {
         dirty_tap = false;
         microkit_notify(CH_SHADOW);
@@ -521,38 +737,61 @@ static void flush_notifications(void)
     }
 }
 
+/* Deja un slot listo para recibir, o lo marca ausente si el SDF no lo tiene. */
+static void slot_init(slot_t *s)
+{
+    s->present = *s->ring_vaddr != 0;
+    s->att = SOT_ATT_READ | SOT_ATT_WRITE;
+    if (!s->present) {
+        sddf_dprintf("mercury_gate: %s ausente en este sistema\n", s->label);
+        return;
+    }
+    sot_duplex_open(&s->io, (void *)*s->ring_vaddr, L_STREAM_RING, 0);
+    mc_node_id("sotos/pd/mercury_gate", s->cap_tx.self_id);
+    mc_node_id(s->node_name, s->cap_tx.peer_id);
+    memcpy(s->cap_tx.grammar_hash, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, 32);
+    s->cap_tx.sign_seed = s->seed;
+    s->cap_tx.link_public = s->public_key;
+    sddf_dprintf("mercury_gate: %s [%s] puerto %u\n", s->label, s->kind, s->port);
+    if (s->key_ephemeral) {
+        sddf_dprintf("mercury_gate: AVISO: las capsulas de %s se firman con una clave efimera publica (build de desarrollo)\n",
+                     s->label);
+    }
+}
+
 void init(void)
 {
     sot_duplex_open(&net, (void *)net_vaddr, L_STREAM_RING, 1);
-    sot_duplex_open(&slot0, (void *)slot0_vaddr, L_STREAM_RING, 0);
     sot_duplex_open(&ctl, (void *)ctl_vaddr, L_CTL_RING, 1);
     sot_ring_init(&tap, (void *)tap_vaddr, L_TAP_RING);
     status = (sot_merc_status_t *)status_vaddr;
     events = (sot_mev_log_t *)events_vaddr;
     sot_mev_init(events, L_EVENTS_SIZE);
     shadow_events = (const sot_mev_log_t *)shadow_events_vaddr;
-    mc_node_id("sotos/pd/mercury_gate", cap_tx.self_id);
-    mc_node_id(GATE_SLOT_NODE_NAME, cap_tx.peer_id);
-    memcpy(cap_tx.grammar_hash, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, 32);
-    cap_tx.sign_seed = MC_LINK_SEED;
-    cap_tx.link_public = MC_LINK_PUBLIC;
+    /* La bitácora de Shadow Twin solo está mapeada en un sistema que tiene
+     * Shadow Twin y escritorio (tests/check_sdf.py comprueba que van juntos). */
+    has_observers = shadow_events_vaddr != 0;
+    for (unsigned i = 0; i < SLOT_MAX; i++) {
+        slot_init(&slots[i]);
+    }
     publish();
     sddf_dprintf("mercury_gate: listo, perfil hardening\n");
-    if (MC_LINK_KEY_IS_EPHEMERAL) {
-        sddf_dprintf("mercury_gate: AVISO: las capsulas se firman con una clave efimera publica (build de desarrollo)\n");
-    }
 }
 
 void notified(microkit_channel ch)
 {
     if (ch == CH_NET) {
-        pump(&net, true);
-    } else if (ch == CH_SLOT0) {
-        pump(&slot0, false);
+        pump_net();
     } else if (ch == CH_SHELL) {
         on_ctl();
     } else if (ch == CH_SHADOW) {
         publish();          /* shadow avisó: hay alertas nuevas */
+    } else {
+        for (unsigned i = 0; i < SLOT_MAX; i++) {
+            if (slots[i].present && ch == slots[i].ch) {
+                pump_slot((uint8_t)i);
+            }
+        }
     }
     flush_notifications();
 }

@@ -31,6 +31,9 @@ import tempfile
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from qemu_harness import free_port
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 READ_0_2 = '000100000006010300000002'        # leer 2 registros desde 0
@@ -55,10 +58,9 @@ class NanoQemu:
         self.dir = tempfile.mkdtemp(prefix='clementina-nanovm-')
         self.serial_path = os.path.join(self.dir, 'serial.log')
         sock_path = os.path.join(self.dir, 'serial.sock')
-        s = socket.socket()
-        s.bind(('127.0.0.1', 0))
-        self.host_port = s.getsockname()[1]
-        s.close()
+        # host_port llega a :5020, el puerto del slot 1 (la nanoVM); slot0_port a :502,
+        # que en este perfil no tiene slot.
+        self.host_port, self.slot0_port = free_port(), free_port()
         image = os.path.join(ROOT, 'build', 'nanovm', 'loader.img')
         self.proc = subprocess.Popen(
             ['qemu-system-aarch64', '-machine', 'virt,virtualization=on', '-cpu', 'cortex-a53', '-m', 'size=2G',
@@ -66,7 +68,8 @@ class NanoQemu:
              '-chardev', 'socket,id=ser,path=%s,server=on,wait=off,logfile=%s' % (sock_path, self.serial_path),
              '-serial', 'chardev:ser',
              '-device', 'loader,file=%s,addr=0x70000000,cpu-num=0' % image,
-             '-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:502' % self.host_port,
+             '-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:5020,hostfwd=tcp:127.0.0.1:%d-:502'
+             % (self.host_port, self.slot0_port),
              '-device', 'virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8'],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         deadline = time.time() + 10
@@ -147,13 +150,13 @@ def exchange(q, requests, wait=4.0):
 
 
 def status(q):
-    """Contadores de `vmm 0 status` como diccionario, más el texto.
+    """Contadores de `slot 1 status` como diccionario, más el texto.
 
     Cada línea es `[grupo:] etiqueta N | etiqueta N (etiqueta N, ...)`. La clave es
     'grupo: etiqueta' ('bytes: al invitado', 'tunel: proto') o solo la etiqueta en
     las líneas sin grupo ('capsulas verificadas').
     """
-    text = q.sotsh('vmm 0 status')
+    text = q.sotsh('slot 1 status')
     fields = {}
     for line in text.splitlines():
         group, colon, rest = line.partition(': ')
@@ -165,7 +168,7 @@ def status(q):
 
 
 def guest_console(q):
-    return q.sotsh('vmm 0 console')
+    return q.sotsh('slot 1 console')
 
 
 def wait_guest_ready(q, logins_before, timeout=180):
@@ -242,15 +245,56 @@ def test_deception(q):
           s.get('capsulas verificadas') == 4 and s.get('bytes: al invitado') == 48 and '#4 ' in guest_console(q), text)
     merc = q.sotsh('mercury status')
     check('Mercury cuenta el rechazo y el senuelo', 'rechazados 2' in merc and 'senuelos 1' in merc, merc)
+
+
+def test_absent_slot(q):
+    print('el slot 0 no existe en este perfil')
+    merc = q.sotsh('mercury status')
+    check('el gate es el del escritorio: su tabla tiene los dos slots y el 0 figura ausente',
+          'slot0 [LucAs] puerto 502 | ausente' in merc and 'slot1 [sotHyper] puerto 5020 | atenuacion rw' in merc, merc)
+    s = socket.create_connection(('127.0.0.1', q.slot0_port), timeout=5)
+    s.settimeout(4)
+    try:
+        s.sendall(bytes.fromhex(READ_0_2))
+        try:
+            answer = s.recv(300).hex()
+        except socket.timeout:
+            answer = 'timeout'
+        except ConnectionError:
+            answer = ''
+    finally:
+        s.close()
+    merc = q.sotsh('mercury status')
+    check('una conexion al puerto del slot ausente se corta sin respuesta y queda contada',
+          answer == '' and 'sin slot 1' in merc, (answer, merc))
+    answer = q.sotsh('mercury attenuate slot0 ro')
+    check('y su atenuacion no se puede cambiar', 'rechazado' in answer and 'invalidos' in answer, answer)
     q.sotsh('mercury profile hardening')
+
+
+def test_no_screen(q):
+    print('sin pantalla: el tunel Wayland no tiene a donde ir')
+    deadline = time.time() + 60
+    console = guest_console(q)
+    while 'wl_proxy: el VMM corto la conexion' not in console and time.time() < deadline:
+        time.sleep(1)
+        console = guest_console(q)
+    s, text = status(q)
+    check('el invitado trae su proxy y su cliente Wayland, y el dispositivo del tunel existe (/dev/hvc1)',
+          'wl_proxy: escuchando en /run/sot/wayland-0, tunel por /dev/hvc1' in console
+          and 'wl_proxy: cliente conectado' in console, console[-600:])
+    check('en este perfil no hay compositor: el VMM corta la conexion del cliente y lo informa',
+          'wayland: sin compositor' in text and s.get('tunel wayland: cortes', 0) >= 1
+          and 'wl_proxy: el VMM corto la conexion' in console, text)
+    check('y nada de lo que mando el cliente salio del VMM', s.get('wayland: commits') == 0, text)
 
 
 def test_no_direct_egress(q):
     print('sin egreso directo')
     before, _ = status(q)
-    q.sotsh('vmm 0 send root')
+    q.sotsh('slot 1 send root')
     time.sleep(2)
-    q.sotsh('vmm 0 send ping -c 1 -W 1 10.77.0.1 ; ping -c 1 -W 1 192.0.2.1')
+    q.sotsh('slot 1 send ping -c 1 -W 1 10.77.0.1 ; ping -c 1 -W 1 192.0.2.1')
     time.sleep(5)
     console = guest_console(q)
     after, text = status(q)
@@ -265,15 +309,15 @@ def test_no_direct_egress(q):
 def test_lifecycle(q):
     print('ciclo de vida del slot')
     logins = guest_console(q).count('buildroot login:')
-    answer = q.sotsh('vmm 0 stop')
+    answer = q.sotsh('slot 1 stop')
     s, text = status(q)
-    check('sotsh detiene la nanoVM', 'vmm0 detenido' in answer and '[sotHyper] detenido' in text, answer + text)
+    check('sotsh detiene la nanoVM', 'slot1 detenido' in answer and '[sotHyper] detenido' in text, answer + text)
     r = exchange(q, [READ_100])
     s, text = status(q)
     check('con el slot detenido el pedido no tiene respuesta y la conexion se corta',
           r[0] == '' and s.get('tcp local: sin invitado') == 1, (r[0], text))
-    answer = q.sotsh('vmm 0 start', timeout=60)
-    check('sotsh reinicia la nanoVM', 'vmm0 iniciado' in answer, answer)
+    answer = q.sotsh('slot 1 start', timeout=60)
+    check('sotsh reinicia la nanoVM', 'slot1 iniciado' in answer, answer)
     wait_guest_ready(q, logins)
     r = exchange(q, [READ_100])
     check('tras reiniciar, el estado del invitado es el inicial', r[0] == '0003000000050103020064', r[0])
@@ -289,6 +333,8 @@ def main():
         test_boot(q)
         test_hardening(q)
         test_deception(q)
+        test_absent_slot(q)
+        test_no_screen(q)
         test_no_direct_egress(q)
         test_lifecycle(q)
         serial = q.serial()

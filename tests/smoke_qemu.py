@@ -9,9 +9,16 @@ virtio-keyboard y el puntero por el dispositivo virtio-tablet; lo que se
 verifica son las respuestas que vuelven por la red, el serie de depuración y
 píxeles de la pantalla.
 
-La segunda mitad (escritorio interactivo) ejercita el camino completo de una
-ventana Wayland de un invitado: wl_demo (un cliente Wayland de socket, proceso
-Linux dentro del sotBox del slot 1) -> LucAs -> wayland_bridge -> compositor.
+Todo pasa en UN arranque de la imagen del escritorio, con los dos slots a la
+vez: red -> Mercury -> slot 0 (un proceso Linux sobre LucAs), red -> Mercury ->
+slot 1 (un Linux entero en una nanoVM de sotHyper), Shadow Twin, y el camino
+completo de una ventana Wayland que nace dentro de la nanoVM: wl_demo (cliente
+Wayland de socket) -> wl_proxy (en el invitado) -> tunel por una consola virtio
+-> wayland_bridge en el VMM -> compositor, con puntero, foco por clic y Super+Esc.
+
+El invitado de la nanoVM no tiene serie: lo que se sabe de el se sabe por la
+red y por los pixeles de la pantalla. Lo que informa sotsh de ese slot lo lee
+tests/smoke_nanovm_mercury.py, en el perfil donde sotsh habla por el serie.
 
 Cada afirmación de confinamiento se prueba en los dos sentidos: lo válido tiene
 que pasar y lo inválido tiene que no pasar. Varias son diferenciales (el mismo
@@ -34,13 +41,16 @@ READ_100 = '000300000006010300640001'
 WRITE_200 = '000700000006010600c81234'       # escribir 0x1234 en el registro 200
 READ_200 = '000800000006010300c80001'
 BAD_PROTO = '000400010006010300000002'       # Protocol ID = 1: fuera de contrato
+WRITE_300 = '0009000000060106012c5678'       # escribir 0x5678 en el registro 300
+READ_300 = '000a000000060103012c0001'
+WRITE_SLOT1 = '000200000006010600640bcd'     # escribir 0x0bcd en el registro 100 (se usa en el slot 1)
 
 TEAL = (0x22, 0xA0, 0x90)
 AMBER = (0xD0, 0x8A, 0x20)
 PURPLE = (0xB0, 0x50, 0xC8)
 
 # ---- escritorio interactivo: geometría del mosaico en 1280x800 ----
-# Ventana principal de wl_demo (slot 1): tercer tercio de la columna derecha.
+# Ventana principal de wl_demo (slot 1, la nanoVM): tercer tercio de la columna derecha.
 DEMO_ORIGIN = (652, 560)                 # esquina de su contenido
 DEMO_CLICK_BOX = (652 + 40, 560 + 80)    # centro del cuadro que cambia con cada clic
 DEMO_KEY_BOX = (652 + 104, 560 + 80)     # centro del cuadro que cambia con cada tecla
@@ -63,10 +73,11 @@ def check(name, cond, detail=''):
     print(('  ok   ' if cond else '  FALLA ') + name + (('  [' + detail + ']') if detail and not cond else ''))
 
 
-def exchange(q, requests, wait=3.0):
-    """Abre una conexión, manda cada pedido y devuelve lo que volvió por cada uno ('' = cerraron)."""
+def exchange(q, requests, wait=3.0, slot=0):
+    """Abre una conexión al puerto del slot, manda cada pedido y devuelve lo que volvió por cada uno
+    ('' = cerraron)."""
     out = []
-    s = socket.create_connection(('127.0.0.1', q.host_port), timeout=5)
+    s = socket.create_connection(('127.0.0.1', q.host_port1 if slot else q.host_port), timeout=5)
     s.settimeout(wait)
     try:
         for r in requests:
@@ -75,9 +86,87 @@ def exchange(q, requests, wait=3.0):
                 out.append(s.recv(300).hex())
             except socket.timeout:
                 out.append('timeout')
+            except ConnectionError:
+                out.append('')
     finally:
         s.close()
     return out
+
+
+def wait_slot1(q, timeout=180):
+    """Espera a que el servidor del invitado de la nanoVM conteste por la red. Mientras Linux
+    arranca, el VMM no tiene a quién conectarse y el gate corta cada intento."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if exchange(q, [READ_0_2], slot=1)[0] == '00010000000701030400000001':
+            return True
+        time.sleep(2)
+    return False
+
+
+def two_slots(q, tmp):
+    """La misma frontera gobierna dos slots a la vez: LucAs (:502) y la nanoVM de sotHyper (:5020)."""
+    print('dos slots en un mismo arranque: red -> Mercury -> slot 1 (nanoVM sotHyper)')
+    check('el invitado Linux de la nanoVM arranca y su servidor contesta por el puerto del slot 1', wait_slot1(q))
+    check('y su cliente Wayland abre una ventana en el escritorio',
+          wait_pixel(q, DEMO_CLICK_BOX, RED, tmp, timeout=60) == RED, str(pixel(q, *DEMO_CLICK_BOX, tmp)))
+    time.sleep(1.0)
+    check('con el marco del perfil vigente (deception): tambien este slot esta gobernado por Mercury',
+          dimmed(pixel(q, *DEMO_FRAME, tmp), PURPLE), str(pixel(q, *DEMO_FRAME, tmp)))
+    r = exchange(q, [WRITE_SLOT1, READ_100], slot=1)
+    check('una escritura por :5020 queda en el legado de la nanoVM', r[1] == '0003000000050103020bcd', r[1])
+    r = exchange(q, [READ_100])
+    check('y no en el del slot 0: son dos servidores, cada uno detras de su puerto',
+          r[0] == '0003000000050103020064', r[0])
+
+    print('atenuacion por slot')
+    q.type('mercury attenuate slot1 ro\n')
+    time.sleep(1.5)
+    r1 = exchange(q, [WRITE_200, READ_200], slot=1)
+    r0 = exchange(q, [WRITE_200, READ_200])
+    check('con el slot 1 en solo lectura, su escritura la rechaza el gate y no llega al invitado',
+          r1[0] == '000700000003018601' and r1[1] == '00080000000501030200c8', r1)
+    check('y la misma escritura al slot 0 pasa: su atenuacion no cambio',
+          r0[0] == WRITE_200 and r0[1] == '0008000000050103021234', r0)
+    q.type('mercury attenuate slot1 rw\n')
+    time.sleep(1.5)
+    r1 = exchange(q, [WRITE_200, READ_200], slot=1)
+    check('control: con rw la escritura al slot 1 si llega', r1[1] == '0008000000050103021234', r1)
+
+    print('sot-launcher: perfil, atenuacion y ciclo de vida de los dos slots')
+    q.key('meta_l', 'spc')                       # Super+Space abre el lanzador
+    time.sleep(0.8)
+    q.key('7')                                   # "Slot 1 (nanoVM): solo lectura"
+    time.sleep(1.5)
+    r1 = exchange(q, [WRITE_300, READ_300], slot=1)
+    r0 = exchange(q, [WRITE_300, READ_300])
+    check('desde el lanzador: solo lectura para el slot 1, y solo para el',
+          r1[0] == '000900000003018601' and r1[1] == '000a00000005010302012c' and r0[1] == '000a0000000501030256' + '78',
+          (r1, r0))
+    q.key('6')                                   # "Slot 1 (nanoVM): lectura y escritura"
+    time.sleep(1.5)
+    r1 = exchange(q, [WRITE_300, READ_300], slot=1)
+    check('y de vuelta a lectura y escritura', r1[1] == '000a0000000501030256' + '78', r1)
+    q.key('meta_l', 'spc')
+    time.sleep(0.6)
+
+    print('el perfil vale para los dos; Shadow Twin audita solo el slot 0')
+    alerts = q.serial().count('alerta TIPO-I')
+    r = exchange(q, [BAD_PROTO], slot=1)
+    check('fuera de contrato por :5020 en deception: senuelo del gate', r[0] == '000400000003018304', r[0])
+    q.type('mercury profile hardening\n')
+    time.sleep(1.5)
+    r = exchange(q, [BAD_PROTO], slot=1)
+    check('y en hardening: sin respuesta y conexion cortada', r[0] == '', r[0])
+    time.sleep(2)
+    check('los rechazos del slot 1 no generan alertas de Shadow Twin: no tiene gemelo',
+          q.serial().count('alerta TIPO-I') == alerts, q.serial().count('alerta TIPO-I'))
+    r = exchange(q, [BAD_PROTO])
+    time.sleep(2)
+    check('control: el mismo pedido por :502 si la genera',
+          r[0] == '' and q.serial().count('alerta TIPO-I') == alerts + 1, q.serial().count('alerta TIPO-I'))
+    check('al volver a hardening, el marco de la ventana de la nanoVM vuelve a su color',
+          dimmed(pixel(q, *DEMO_FRAME, tmp), AMBER), str(pixel(q, *DEMO_FRAME, tmp)))
 
 
 def pixel(q, x, y, tmp):
@@ -96,19 +185,28 @@ def near(a, b, tol=40):
     return all(abs(x - y) <= tol for x, y in zip(a, b)) or all(abs(x * 2 - y) <= tol for x, y in zip(a, b))
 
 
+def wait_pixel(q, point, color, tmp, timeout=20.0):
+    """Espera a que un píxel tome un color. Devuelve el último color visto."""
+    deadline = time.time() + timeout
+    seen = pixel(q, point[0], point[1], tmp)
+    while seen != color and time.time() < deadline:
+        time.sleep(0.5)
+        seen = pixel(q, point[0], point[1], tmp)
+    return seen
+
+
 def interactive_desktop(q, tmp, keep):
-    """Puntero, foco por clic, apilado, arrastre y un cliente Wayland real por wayland_bridge."""
+    """Puntero, foco por clic, apilado, arrastre y un cliente Wayland real dentro de la nanoVM."""
     def px(x, y):
         return pixel(q, x, y, tmp)
 
     def moved(point, by=FLOAT_MOVE):
         return (point[0] + by[0], point[1] + by[1])
 
-    print('cliente Wayland del invitado, por wayland_bridge')
-    q.wait_serial('slot1| wl_demo: mapa de teclado xkb', 20)
-    check('wl_demo (proceso Linux del slot 1) se conecto al socket Wayland que emula LucAs',
-          'slot1| wl_demo: conectado a /run/sot/wayland-0' in q.serial())
-    check('su ventana se ve: pixeles copiados por el puente desde el memfd del invitado',
+    print('cliente Wayland dentro de la nanoVM: wl_demo -> wl_proxy -> tunel -> wayland_bridge en el VMM -> compositor')
+    # El invitado no tiene serie: la evidencia de que su cliente llego al compositor son los
+    # pixeles. El cuadro de clics arranca rojo (cero clics) y el de teclas, gris.
+    check('su ventana se ve: pixeles que salieron del invitado por el tunel y copio el puente',
           px(*DEMO_CLICK_BOX) == RED, str(px(*DEMO_CLICK_BOX)))
     check('con marco de sotBox puesto por el compositor (sin foco: atenuado)',
           dimmed(px(*DEMO_FRAME), AMBER), str(px(*DEMO_FRAME)))
@@ -130,27 +228,27 @@ def interactive_desktop(q, tmp, keep):
     check('y al moverlo se restaura lo que tapaba', px(301, 303) not in ((0, 0, 0), (255, 255, 255)), str(px(301, 303)))
 
     print('foco por clic')
-    mark = len(q.serial())
     q.click(*DEMO_NEUTRAL)
     q.pointer(*PARK)
     check('un clic en la ventana le da el foco: su marco pasa a color pleno y el de la otra se atenua',
           bright(px(*DEMO_FRAME), AMBER) and dimmed(px(*FLOAT_BORDER), AMBER),
           '%s %s' % (px(*DEMO_FRAME), px(*FLOAT_BORDER)))
+    time.sleep(1.5)
+    untouched = px(*DEMO_CLICK_BOX)
     q.click(*DEMO_CLICK_BOX)
-    q.wait_serial('slot1| wl_demo: clic 1 en 40,80', 10, mark)
     q.pointer(*PARK)
-    time.sleep(0.4)
-    check('el clic que dio el foco NO llego al cliente; el siguiente si, con coordenadas de su superficie',
-          q.serial().count('slot1| wl_demo: clic ') == 1)
-    check('y el cliente redibujo: el cuadro cambio de color en pantalla', px(*DEMO_CLICK_BOX) == GREEN,
-          str(px(*DEMO_CLICK_BOX)))
+    after = wait_pixel(q, DEMO_CLICK_BOX, GREEN, tmp)
+    # El cuadro cambia de color con CADA clic que recibe el cliente (rojo, verde, azul...):
+    # verde es exactamente uno. Si el clic que dio el foco le hubiera llegado, seria azul.
+    check('el clic que dio el foco NO llego al cliente del invitado; el siguiente si, y es el unico',
+          untouched == RED and after == GREEN, '%s %s' % (untouched, after))
     q.key('a')
-    q.wait_serial('slot1| wl_demo: tecla 30', 10, mark)
-    time.sleep(0.4)
-    check('una tecla llega por wl_keyboard a la ventana con foco', px(*DEMO_KEY_BOX) == WHITE_BOX, str(px(*DEMO_KEY_BOX)))
+    check('una tecla llega por wl_keyboard hasta el cliente dentro de la nanoVM, que redibuja',
+          wait_pixel(q, DEMO_KEY_BOX, WHITE_BOX, tmp) == WHITE_BOX, str(px(*DEMO_KEY_BOX)))
     if keep:
         os.makedirs(keep, exist_ok=True)
         q.pointer(DEMO_ORIGIN[0] + 60, DEMO_ORIGIN[1] + 96)
+        time.sleep(1.5)
         q.screenshot(os.path.join(keep, 'v02_desktop.png'))
         q.pointer(*PARK)
 
@@ -180,17 +278,29 @@ def interactive_desktop(q, tmp, keep):
           bright(px(2, 400), TEAL) and px(stripe[0], 300) != RED and dimmed(px(*DEMO_FRAME), AMBER),
           '%s %s %s' % (px(2, 400), px(stripe[0], 300), px(*DEMO_FRAME)))
 
-    print('ciclo de vida del slot grafico')
-    mark = len(q.serial())
+
+def slot1_lifecycle(q, tmp):
+    """El operador detiene y reinicia la nanoVM: se van sus ventanas y su red, y vuelven de cero."""
+    def px(x, y):
+        return pixel(q, x, y, tmp)
+
+    print('ciclo de vida del slot 1 (la nanoVM), con sus ventanas y su red')
+    r = exchange(q, [WRITE_SLOT1, READ_100], slot=1)
+    check('antes: el invitado guarda lo que se le escribe', r[1] == '0003000000050103020bcd', r)
     q.type('slot 1 stop\n')
-    time.sleep(1.5)
+    time.sleep(2.0)
     check('detener el slot cierra sus ventanas en el compositor',
           not near(px(*DEMO_FRAME), AMBER) and px(*DEMO_CLICK_BOX) != GREEN, '%s %s' % (px(*DEMO_FRAME), px(*DEMO_CLICK_BOX)))
+    r = exchange(q, [READ_100], slot=1)
+    check('y corta su red: un pedido valido por :5020 no tiene quien lo conteste', r[0] == '', r[0])
+    r = exchange(q, [READ_0_2])
+    check('el slot 0 sigue atendiendo mientras tanto', r[0] == '00010000000701030400000001', r[0])
     q.type('slot 1 start\n')
-    q.wait_serial('slot1| wl_demo: mapa de teclado xkb', 20, mark)
-    time.sleep(1.0)
-    check('y al reiniciarlo el cliente se reconecta y vuelve a dibujar desde cero',
-          px(*DEMO_CLICK_BOX) == RED and near(px(*DEMO_FRAME), AMBER), '%s %s' % (px(*DEMO_CLICK_BOX), px(*DEMO_FRAME)))
+    check('al reiniciarlo, el invitado arranca de nuevo y su cliente vuelve a dibujar desde cero',
+          wait_pixel(q, DEMO_CLICK_BOX, RED, tmp, timeout=120) == RED and near(px(*DEMO_FRAME), AMBER),
+          '%s %s' % (px(*DEMO_CLICK_BOX), px(*DEMO_FRAME)))
+    check('y su servidor tambien: el registro escrito antes volvio al valor inicial',
+          wait_slot1(q, 60) and exchange(q, [READ_100], slot=1)[0] == '0003000000050103020064')
 
 
 def bright(a, b, tol=12):
@@ -253,6 +363,8 @@ def main():
         r = exchange(q, [READ_100])
         check('tras reiniciar el sotBox el estado del legado es el inicial', r[0] == '0003000000050103020064', r[0])
 
+        two_slots(q, tmp)
+
         print('tecla de atencion segura')
         q.key('meta_l', 'tab')
         time.sleep(0.6)
@@ -263,6 +375,7 @@ def main():
         check('Super+Esc devuelve el foco al operador', near(pixel(q, 2, 400, tmp), TEAL, tol=12), str(pixel(q, 2, 400, tmp)))
 
         interactive_desktop(q, tmp, keep)
+        slot1_lifecycle(q, tmp)
         serial = q.serial()
         check('ningun PD falto durante la prueba', 'MON|ERROR' not in serial and 'Failed assertion' not in serial)
     except Exception as e:

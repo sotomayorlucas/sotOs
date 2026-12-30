@@ -8,7 +8,7 @@
 #include "lwip/pbuf.h"
 #include "layout.h"
 #include "capsule.h"
-#include "gate_vmm0_pk.h"       /* clave pública del enlace gate -> vmm0; este PD no tiene ninguna privada */
+#include "gate_slot1_pk.h"      /* clave pública del enlace gate -> slot 1; este PD no tiene ninguna privada */
 #include "modbus_tcp_request.h"
 #include "vm_layout.h"
 #include "split_tcp.h"
@@ -267,7 +267,7 @@ void split_tcp_from_gate(bool guest_running)
 void split_tcp_init(void *gate_base)
 {
     sot_duplex_open(&gate, gate_base, L_STREAM_RING, 1);
-    mc_node_id("sotos/slot/vmm0", capsule_rx.self_id);
+    mc_node_id("sotos/slot/1", capsule_rx.self_id);
     mc_node_id("sotos/pd/mercury_gate", capsule_rx.peer_id);
     memcpy(capsule_rx.grammar_hash, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, 32);
     capsule_rx.link_public = MC_LINK_PUBLIC;

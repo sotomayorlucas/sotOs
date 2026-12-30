@@ -44,7 +44,8 @@ LIBS    := --start-group -lmicrokit -Tmicrokit.ld $(B)/libsddf_util_debug.a --en
 
 IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf compositor.elf sotos_term.elf sotsh_orch.elf \
           timer_driver.elf virtio_net_drv.elf net_virt_rx.elf net_virt_tx.elf net_copy.elf net_stack.elf mercury_gate.elf \
-          lucas_slot.elf lucas_gfx_slot.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf sot_launcher.elf mercury_ui.elf
+          lucas_slot.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf sot_launcher.elf mercury_ui.elf \
+          sothyper_vmm.elf
 ELFS   := $(addprefix $(B)/,$(IMAGES))
 
 all: $(B)/loader.img
@@ -172,7 +173,7 @@ $(B)/gen/%.cvm1: mercury/langsec/grammars/%.comic $(B)/comic-rs
 CAPS_OPEN_OBJ := $(patsubst %,$(O)/mercury/capsules/%.o,sha256 ed25519 node_id capsule_open)
 CAPS_SEAL_OBJ := $(CAPS_OPEN_OBJ) $(O)/mercury/capsules/capsule_seal.o
 # Claves por enlace (tools/mkkeys.c): de keys/<enlace>.seed si existe; si no, efímeras públicas.
-LINKS    := gate_slot0 shadow_twin0
+LINKS    := gate_slot0 gate_slot1 shadow_twin0
 KEYS_DIR ?= keys
 KEY_H    := $(B)/gen/keys/.stamp
 $(B)/mkkeys: tools/mkkeys.c mercury/capsules/ed25519.c mercury/capsules/ed25519.h
@@ -221,26 +222,33 @@ $(B)/guest/crt0.o: $(GUEST)/crt0.S
 	$(Q)$(CC) $(GCFLAGS) -c -o $@ $<
 $(B)/guest/modbus_server.elf: $(GUEST_OBJ) $(GUEST)/link.ld
 	$(Q)$(LD) -static -T $(GUEST)/link.ld $(GUEST_OBJ) -o $@
-# Segundo invitado: un cliente Wayland de socket, con la misma libc mínima. Usa las
-# primitivas de dibujo de libsotui, que son cabeceras puras.
+# Segundo programa Linux: un cliente Wayland de socket, con la misma libc mínima. Usa las
+# primitivas de dibujo de libsotui, que son cabeceras puras. Corre dentro de la nanoVM.
 WLDEMO_OBJ := $(patsubst %,$(B)/guest/%.o,wl_demo linux_libc crt0)
 $(B)/guest/wl_demo.o: GCFLAGS += -Iuserland/libsotui
 $(B)/guest/wl_demo.elf: $(WLDEMO_OBJ) $(GUEST)/link.ld
 	$(Q)$(LD) -static -T $(GUEST)/link.ld $(WLDEMO_OBJ) -o $@
 
+# Tercer programa Linux: el proxy Wayland que corre dentro del invitado de la nanoVM
+# (execution/sothyper/guest/wl_proxy.c), con la misma libc mínima.
+WLPROXY_OBJ := $(patsubst %,$(B)/guest/%.o,wl_proxy linux_libc crt0)
+$(B)/guest/wl_proxy.o: execution/sothyper/guest/wl_proxy.c execution/sothyper/wl_tunnel_proto.h $(B)/guest/.libmodbus-ok
+	$(Q)$(CC) $(GCFLAGS) -Wall -Wextra -I$(GUEST) -Iexecution/sothyper -c -o $@ $<
+$(B)/guest/wl_proxy.elf: $(WLPROXY_OBJ) $(GUEST)/link.ld
+	$(Q)$(LD) -static -T $(GUEST)/link.ld $(WLPROXY_OBJ) -o $@
+
 $(O)/execution/lucas/guest_image.o: execution/lucas/guest_image.S $(B)/guest/modbus_server.elf
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/modbus_server.elf"' -c -o $@ $<
-# wayland_bridge: el traductor que LucAs aloja para los clientes Wayland de un invitado.
+# wayland_bridge: el traductor entre un cliente Wayland de socket y el compositor. Lo
+# aloja el VMM de sotHyper (más abajo); LucAs no lo enlaza.
 BRIDGE_OBJ := $(O)/userland/wayland_bridge/bridge.o
 $(BRIDGE_OBJ): $(B)/gen/wb_keymap.h
-LUCAS_CFLAGS := -Imercury/capsules -I$(B)/gen/keys -Iuserland/wayland_bridge
+LUCAS_CFLAGS := -Imercury/capsules -I$(B)/gen/keys
 $(O)/execution/lucas/%.o: CFLAGS += $(LUCAS_CFLAGS)
 $(O)/execution/lucas/lucas.o: $(CONTRACT_H) $(KEY_H)
-# Lo que comparten las tres variantes del servidor de ABI. El módulo gráfico (socket
-# Wayland, memfd, mmap y el puente) NO está acá: solo lo enlaza el slot gráfico.
+# Lo que comparten las dos variantes del servidor de ABI (el slot 0 y el gemelo).
 LUCAS_COMMON := $(O)/execution/lucas/guest_loader.o $(O)/execution/lucas/capsule_intake.o $(CAPS_OPEN_OBJ) $(UI_OBJ)
-LUCAS_GFX := $(O)/execution/lucas/lucas_gfx.o $(O)/execution/lucas/guest_shm.o $(BRIDGE_OBJ)
 $(B)/lucas_slot.elf: $(O)/execution/lucas/lucas.o $(O)/execution/lucas/guest_image.o $(LUCAS_COMMON) \
                      $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -252,25 +260,6 @@ $(O)/execution/lucas/lucas_twin.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H
 	    -DSLOT_LINK_PK_HEADER='"shadow_twin0_pk.h"' -c -o $@ $<
 $(B)/twin_slot.elf: $(O)/execution/lucas/lucas_twin.o $(O)/execution/lucas/guest_image.o $(LUCAS_COMMON) \
                     $(B)/libsddf_util_debug.a
-	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
-# El slot 1 es el mismo servidor en modo gráfico: su ventana es del cliente Wayland del
-# invitado (wl_demo), que llega al compositor por wayland_bridge. No tiene red: no recibe
-# cápsulas, así que la identidad y la clave son las del slot 0 y no se usan.
-$(O)/execution/lucas/guest_image_wl.o: execution/lucas/guest_image.S $(B)/guest/wl_demo.elf
-	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/wl_demo.elf"' -c -o $@ $<
-$(O)/execution/lucas/lucas_slot1.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
-	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) -DSLOT_NODE_NAME='"sotos/slot/1"' \
-	    -DSLOT_PEER_NAME='"sotos/pd/mercury_gate"' -DSLOT_GUEST_SIZE=L_SLOT1_GUEST_SIZE \
-	    -DSLOT_LABEL='"slot1"' -DSLOT_GUEST_NAME='"wl_demo"' -DSLOT_WINDOW_BRIDGE=1 -c -o $@ $<
-# ANDAMIO TEMPORAL (docs/ROADMAP.md, principio 1). El slot gráfico sobre LucAs existe
-# solo para ejercitar wayland_bridge de punta a punta mientras el puente no corra
-# sobre sotHyper. No se le agregan más llamadas al sistema: lo que pida un cliente
-# más grande (GTK, SDL) se resuelve en la nanoVM. Cuando el puente esté en sotHyper,
-# esta regla, lucas_gfx.c, guest_shm.[ch] y lucas_slot_1 en el SDF se eliminan.
-$(B)/lucas_gfx_slot.elf: $(O)/execution/lucas/lucas_slot1.o $(O)/execution/lucas/guest_image_wl.o $(LUCAS_GFX) \
-                         $(LUCAS_COMMON) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 $(B)/sotbox_stub.elf: $(O)/execution/lucas/stub.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -296,10 +285,10 @@ $(B)/loader.img: $(ELFS) system/clementina.system
 	$(SDK)/bin/microkit system/clementina.system --search-path $(B) --board $(BOARD) --config $(CONFIG) \
 	    -o $@ -r $(B)/report.txt
 
-# ---- sotHyper (perfil aparte: make nanovm, system/clementina_nanovm.system) ----
-# Un slot nanoVM detrás de Mercury. Reusa del escritorio los ELF de red, el reloj y
-# los blobs de mkcfg tal cual; compila aparte el VMM, la terminal serie y las dos
-# variantes por perfil (gate con el enlace gate_vmm0, sotsh con su manifiesto).
+# ---- sotHyper: el VMM del slot 1 (escritorio) y el perfil sin escritorio (make nanovm) ----
+# Un slot nanoVM detrás de Mercury. Reusa del escritorio los ELF de red, el reloj,
+# mercury_gate y los blobs de mkcfg tal cual; compila aparte el VMM, la terminal serie
+# y sotsh con el manifiesto de este perfil.
 LIBVMM_SRC := src/arch/aarch64/fault.c src/arch/aarch64/linux.c src/arch/aarch64/cpuif.c src/arch/aarch64/psci.c \
               src/arch/aarch64/smc.c src/arch/aarch64/tcb.c src/arch/aarch64/vcpu.c src/arch/aarch64/virq.c \
               src/arch/aarch64/guest.c src/arch/aarch64/vgic/vgic.c src/arch/aarch64/vgic/vgic_v2.c \
@@ -320,9 +309,11 @@ $(NANO)/vm.dtb: execution/sothyper/guest/nanovm.dts
 	@mkdir -p $(NANO)
 	$(Q)$(DTC) -q -I dts -O dtb $< > $@
 $(NANO)/rootfs.cpio.gz: $(TP)/rootfs-img.tar.gz.d/rootfs.cpio.gz $(B)/guest/modbus_server.elf \
+                        $(B)/guest/wl_proxy.elf $(B)/guest/wl_demo.elf \
                         execution/sothyper/guest/S45sotbox tools/mkinitrd_overlay.py
 	@mkdir -p $(NANO)
 	$(Q)python3 tools/mkinitrd_overlay.py $< $@ usr/bin/modbus_server=$(B)/guest/modbus_server.elf:755 \
+	    usr/bin/wl_proxy=$(B)/guest/wl_proxy.elf:755 usr/bin/wl_demo=$(B)/guest/wl_demo.elf:755 \
 	    etc/init.d/S45sotbox=execution/sothyper/guest/S45sotbox:755
 $(NANO)/images.o: $(NANO)/vm.dtb $(NANO)/rootfs.cpio.gz
 	$(Q)$(CC) -c -x assembler-with-cpp \
@@ -340,30 +331,16 @@ $(O)/vmm_lwip/%.o: $(LWIPDIR)/%.c execution/sothyper/include/lwipopts.h
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(TPCFLAGS) $(VMM_LWIP_INC) -c -o $@ $<
 
-# Clave del enlace gate -> vmm0 (tools/mkkeys.c, igual que las de LINKS): la semilla
-# la incluye solo el gate de este perfil; el VMM, solo la pública.
-NANO_KEY := $(B)/gen/keys/.stamp-gate_vmm0
-$(NANO_KEY): $(B)/mkkeys $(wildcard $(KEYS_DIR)/gate_vmm0.seed)
-	@mkdir -p $(B)/gen/keys
-	$(Q)$(B)/mkkeys $(B)/gen/keys $(KEYS_DIR) gate_vmm0
-	@touch $@
-
 # El VMM: fuentes propias con las advertencias propias (las cabeceras de libvmm traen
 # funciones static sin usar), más libvmm, lwIP y la apertura de cápsulas.
-VMM_SRC := vmm split_tcp guest_link guest_console guest_vtimer tunnel_filter
+VMM_SRC := vmm split_tcp guest_link guest_console guest_vtimer tunnel_filter guest_wl wl_tunnel
 VMM_OBJ := $(patsubst %,$(O)/execution/sothyper/%.o,$(VMM_SRC))
-$(O)/execution/sothyper/%.o: execution/sothyper/%.c $(CONTRACT_H) $(NANO_KEY)
+$(O)/execution/sothyper/%.o: execution/sothyper/%.c $(CONTRACT_H) $(KEY_H)
 	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(CFLAGS) -Wno-unused-function -Wno-sign-compare -Wno-missing-field-initializers $(VMM_DEFS) $(VMM_LWIP_INC) -Imercury/capsules -I$(B)/gen/keys -c -o $@ $<
-$(NANO)/sothyper_vmm.elf: $(VMM_OBJ) $(NANO)/images.o $(LIBVMM_OBJ) $(VMM_LWIP_OBJ) $(CAPS_OPEN_OBJ) $(B)/libsddf_util_debug.a
-	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
-
-# mercury_gate para este perfil: mismo gate.c, sella para el enlace gate -> vmm0.
-$(NANO)/obj/gate.o: mercury/gate/gate.c $(CONTRACT_H) $(NANO_KEY)
-	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(CFLAGS) -Imercury/capsules -I$(B)/gen/keys -DGATE_LINK_SK_HEADER='"gate_vmm0_sk.h"' \
-	    -DGATE_SLOT_NODE_NAME='"sotos/slot/vmm0"' -DGATE_WITHOUT_OBSERVERS -c -o $@ $<
-$(NANO)/mercury_gate_nanovm.elf: $(NANO)/obj/gate.o $(CAPS_SEAL_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(CC) $(CFLAGS) -Wno-unused-function -Wno-sign-compare -Wno-missing-field-initializers $(VMM_DEFS) $(VMM_LWIP_INC) -Imercury/capsules -I$(B)/gen/keys -Iuserland/wayland_bridge -c -o $@ $<
+# wayland_bridge es el mismo objeto que se prueba en el host: el VMM lo aloja (wl_tunnel.c).
+$(B)/sothyper_vmm.elf: $(VMM_OBJ) $(NANO)/images.o $(LIBVMM_OBJ) $(VMM_LWIP_OBJ) $(CAPS_OPEN_OBJ) $(BRIDGE_OBJ) \
+                       $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
 # sotsh_orch para este perfil: mismas fuentes, manifiesto generado de su propio SDF.
@@ -384,8 +361,9 @@ $(NANO)/sotsh_orch_nanovm.elf: $(NANO_SOTSH_OBJ) $(B)/libsddf_util_debug.a
 $(NANO)/serial_term.elf: $(O)/drivers/serial_term/serial_term.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
-NANO_ELFS := $(NANO)/sothyper_vmm.elf $(NANO)/mercury_gate_nanovm.elf $(NANO)/sotsh_orch_nanovm.elf $(NANO)/serial_term.elf \
-             $(addprefix $(B)/,timer_driver.elf virtio_net_drv.elf net_virt_rx.elf net_virt_tx.elf net_copy.elf net_stack.elf)
+NANO_ELFS := $(NANO)/sotsh_orch_nanovm.elf $(NANO)/serial_term.elf \
+             $(addprefix $(B)/,timer_driver.elf virtio_net_drv.elf net_virt_rx.elf net_virt_tx.elf net_copy.elf net_stack.elf \
+               mercury_gate.elf sothyper_vmm.elf)
 $(NANO)/loader.img: $(NANO_ELFS) $(NANO_SDF)
 	$(SDK)/bin/microkit $(NANO_SDF) --search-path $(NANO) $(B) --board $(BOARD) --config $(CONFIG) \
 	    -o $@ -r $(NANO)/report.txt
@@ -393,12 +371,13 @@ $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
 nanovm: $(NANO)/loader.img $(B)/host/tunnel_filter_test
-# El serie es la consola del operador (sotsh). El cliente Modbus entra por 127.0.0.1:15020.
+# El serie es la consola del operador (sotsh). El cliente Modbus entra por 127.0.0.1:25020
+# (el puerto del slot 1; en este perfil el slot 0 no existe y :502 no tiene a dónde ir).
 run-nanovm: $(NANO)/loader.img
 	$(QEMU) -machine virt,virtualization=on -cpu cortex-a53 -m size=2G -nographic -serial mon:stdio \
 	    -global virtio-mmio.force-legacy=false \
 	    -device loader,file=$<,addr=0x70000000,cpu-num=0 \
-	    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502 \
+	    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020 \
 	    -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8
 
 QEMU := qemu-system-aarch64
@@ -408,7 +387,7 @@ QEMU_BASE := -machine virt,virtualization=on -cpu cortex-a53 -m size=2G \
     -device virtio-gpu-device,bus=virtio-mmio-bus.31,edid=off,blob=off,max_outputs=1,indirect_desc=off,event_idx=off \
     -device virtio-keyboard-device,bus=virtio-mmio-bus.0 \
     -device virtio-tablet-device,bus=virtio-mmio-bus.1 \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502 \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020 \
     -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8
 
 run: $(B)/loader.img
@@ -419,6 +398,13 @@ CAPS_SRC := $(patsubst %,mercury/capsules/%.c,sha256 ed25519 node_id capsule_ope
 $(B)/host/capsule_intake_test: tests/host/capsule_intake_test.c execution/lucas/capsule_intake.c $(CAPS_SRC) $(CONTRACT_H)
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Imercury/capsules -Iexecution/lucas -I$(B)/gen -o $@ $(filter %.c,$^)
+# El gate real contra un doble mínimo de Microkit: separación entre slots.
+$(B)/host/gate_test: tests/host/gate_test.c mercury/gate/gate.c $(CAPS_SRC) $(CONTRACT_H) $(KEY_H) \
+                     $(wildcard tests/host/stubs/*.h tests/host/stubs/sddf/util/*.h core/ipc_contracts/include/sot/*.h) \
+                     system/include/layout.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Itests/host/stubs -Icore/ipc_contracts/include -Isystem/include \
+	    -Imercury/capsules -I$(B)/gen -I$(B)/gen/keys -o $@ $(filter %.c,$^)
 $(B)/host/capsule_test: tests/host/capsule_test.c $(CAPS_SRC) $(CONTRACT_H)
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Imercury/capsules -I$(B)/gen -o $@ $(filter %.c,$^)
@@ -448,13 +434,18 @@ $(B)/host/bridge_host: tests/host/bridge_host.c userland/wayland_bridge/bridge.c
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/compositor -Iuserland/wayland_bridge \
 	    -I$(B)/gen -o $@ $(filter %.c,$^)
-$(B)/host/guest_shm_test: tests/host/guest_shm_test.c execution/lucas/guest_shm.c execution/lucas/guest_loader.c \
-                          execution/lucas/guest_shm.h execution/lucas/guest_loader.h
+# El extremo del VMM del túnel Wayland (wl_tunnel.c + bridge.c + wl_server.c) en un proceso del host.
+TUNNEL_HOST_SRC := execution/sothyper/wl_tunnel.c userland/wayland_bridge/bridge.c userland/compositor/wl_server.c
+TUNNEL_HOST_HDR := execution/sothyper/wl_tunnel.h execution/sothyper/wl_tunnel_proto.h userland/wayland_bridge/bridge.h \
+                   userland/compositor/wl_server.h $(B)/gen/wb_keymap.h
+TUNNEL_HOST_CC   = $(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/compositor \
+                   -Iuserland/wayland_bridge -Iexecution/sothyper -I$(B)/gen
+$(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST_HDR)
 	@mkdir -p $(dir $@)
-	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Iexecution/lucas -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
-            $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/guest_shm_test \
-            $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf
+	$(Q)$(TUNNEL_HOST_CC) -o $@ $(filter %.c,$^)
+host-tests: $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
+            $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
+            $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf
 test: all nanovm host-tests
 	tests/run_all.sh
 test-quick: all host-tests

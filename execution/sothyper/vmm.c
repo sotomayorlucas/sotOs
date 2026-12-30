@@ -7,13 +7,23 @@
  * vCPU y una tabla de etapa 2; cada acceso del invitado a algo que no tiene
  * mapeado es una falta que Microkit entrega en fault(), y libvmm la emula.
  *
- * Este PD es un SLOT detrás de Mercury, con el mismo contrato que LucAs:
+ * Este PD es un SLOT detrás de Mercury (el slot 1), con el mismo contrato que
+ * LucAs:
  *   mercury_gate -> cápsulas MCP1 por sot/stream.h   (split_tcp.c)
  *   sotsh_orch   -> sot/ctl.h: status, start, stop    (acá)
  *   sotsh_orch   <- consola del invitado por un anillo (guest_console.c)
- * Lo que el invitado tiene: RAM, GIC virtual, temporizador, una consola virtio
- * y una NIC virtio cuyo otro extremo es la pila TCP local de este PD
- * (guest_link.c). No tiene UART ni ningún dispositivo físico.
+ *   compositor   <- ventanas de un cliente Wayland del invitado, por sot/wl.h
+ *                   (wl_tunnel.c aloja wayland_bridge; guest_wl.c es el dispositivo)
+ * Lo que el invitado tiene: RAM, GIC virtual, temporizador, una consola
+ * virtio, una segunda consola virtio que es el túnel Wayland, y una NIC virtio
+ * cuyo otro extremo es la pila TCP local de este PD (guest_link.c). No tiene
+ * UART ni ningún dispositivo físico, y no ve el framebuffer ni la región de
+ * píxeles del slot: sus ventanas salen por el túnel, validadas acá y otra vez
+ * en el compositor.
+ *
+ * Los anillos y el canal hacia el compositor existen solo en el escritorio; en
+ * el perfil sin pantalla el túnel le contesta al invitado que no hay a quién
+ * conectarse.
  *
  * Este archivo es el ciclo de vida del invitado, el plano de control y los
  * puntos de entrada de Microkit. Todo trabajo pendiente se atiende en
@@ -31,12 +41,11 @@
  *    arrancar, como en un reinicio en caliente (guest_vtimer.c evita que eso
  *    cuelgue al VMM). La RAM sí se pone en cero y las imágenes se vuelven a
  *    copiar.
- *  - Un vCPU. Sin pantalla. Sin introspección todavía: fault() cuenta las
- *    salidas por tipo y nada más.
+ *  - Un vCPU. Sin introspección todavía: fault() cuenta las salidas por tipo y
+ *    nada más.
  *
  * TODO(clementina): introspección en fault() (accesos a MMIO, estructuras del
  * kernel invitado), expuesta por el canal de control.
- * TODO(clementina): superficie del invitado al compositor (wayland_bridge).
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -52,18 +61,23 @@
 #include "guest_console.h"
 #include "guest_link.h"
 #include "guest_vtimer.h"
+#include "guest_wl.h"
 #include "split_tcp.h"
+#include "wl_tunnel.h"
 
 #define CH_GATE 1
 #define CH_ORCH 2
+#define CH_COMPOSITOR 3     /* solo en el escritorio: se usa si wl_ctrl_vaddr está mapeado */
+
+#define SLOT_LABEL "slot1"
 
 /* Las imágenes van embebidas en este PD (libvmm tools/package_guest_images.S). */
 extern char _guest_kernel_image[], _guest_kernel_image_end[];
 extern char _guest_initrd_image[], _guest_initrd_image_end[];
 extern char _guest_dtb_image[], _guest_dtb_image_end[];
 
-/* setvar_vaddr en el SDF */
-uintptr_t guest_ram_vaddr, gate_vaddr, ctl_vaddr, console_vaddr;
+/* setvar_vaddr en el SDF. Los dos últimos quedan en 0 en un sistema sin compositor. */
+uintptr_t guest_ram_vaddr, gate_vaddr, ctl_vaddr, console_vaddr, wl_ctrl_vaddr, wl_shm_vaddr;
 
 /* ------------------------------------------------------------------ */
 /* Estado del slot                                                     */
@@ -92,6 +106,11 @@ static uint64_t boots;
 static sot_duplex_t ctl;
 static bool orch_dirty;
 static uint64_t counter_hz;
+
+/* Túnel Wayland: el estado del puente y los espejos de los pools del cliente
+ * del invitado. Memoria privada de este PD. */
+static wlt_t wl_tunnel;
+static uint8_t wl_mirrors[WLT_ARENA_BYTES];
 
 /* ------------------------------------------------------------------ */
 /* Hora para lwIP                                                      */
@@ -149,6 +168,8 @@ static void guest_halt(void)
     split_tcp_abort_all();
     guest_link_reset();
     guest_console_reset();
+    wlt_reset(&wl_tunnel);              /* el compositor cierra las ventanas del invitado */
+    guest_wl_reset();
     state = SLOT_STOPPED;
 }
 
@@ -211,12 +232,36 @@ static void say_tunnel(void)
     say_field(" | sin buffer hacia el invitado ", link->dropped_to_guest);
 }
 
+static void say_wayland(void)
+{
+    const wlt_stats_t *tunnel = &wl_tunnel.stats;
+    const guest_wl_stats_t *device = guest_wl_stats();
+    say("\nwayland: ");
+    say(wlt_state_name(&wl_tunnel));
+    say_field(" | conexiones ", tunnel->connects);
+    say_field(" | commits ", wl_tunnel.bridge.commits);
+    say_field(" | pixeles copiados KiB ", wl_tunnel.bridge.pixels_copied / 1024);
+    say_field("\ntunel wayland: tramas del invitado ", tunnel->frames_in);
+    say_field(" | al invitado ", tunnel->frames_out);
+    say_field(" | bytes del invitado ", device->bytes_from_guest);
+    say_field(" | al invitado ", device->bytes_to_guest);
+    say_field(" | de pool ", tunnel->pool_bytes);
+    say_field("\ntunel wayland: invalidas ", tunnel->bad_frames);
+    say_field(" | cortes ", tunnel->hangups);
+    say_field(" | desbordes ", tunnel->overflows);
+    say_field(" | descartados ", tunnel->dropped_bytes);
+    if (tunnel->last_error) {
+        say(" | ultimo motivo: ");
+        say(tunnel->last_error);
+    }
+}
+
 static void say_status(void)
 {
     static const char *names[] = { "detenido", "corriendo", "termino", "FALTA" };
     const split_tcp_stats_t *bridge = split_tcp_stats();
     const guest_console_stats_t *console = guest_console_stats();
-    say("vmm0 [sotHyper] ");
+    say(SLOT_LABEL " [sotHyper] ");
     say(names[state]);
     say_field(" | arranques ", boots);
     say_field("\nfaltas atendidas: mmio ", faults.mmio);
@@ -249,6 +294,7 @@ static void say_status(void)
     say_field(") | al invitado ", console->bytes_in);
     say_field(" (descartados ", console->bytes_in_dropped);
     say(")");
+    say_wayland();
 }
 
 /* Avisa a quien controla el slot que el invitado dejó de correr por su cuenta. */
@@ -266,7 +312,7 @@ static void control_announce(void)
 static void control_start(void)
 {
     if (guest_restart_clean()) {
-        say("vmm0 iniciado");
+        say(SLOT_LABEL " iniciado");
     } else {
         resp.status = SOT_CTL_EINVAL;
         say("el invitado no se pudo iniciar");
@@ -292,7 +338,7 @@ static void control_receive(void)
             break;
         case SOT_CTL_SLOT_STOP:
             guest_halt();
-            say("vmm0 detenido");
+            say(SLOT_LABEL " detenido");
             break;
         case SOT_CTL_SLOT_START:
             control_start();
@@ -310,9 +356,36 @@ static void control_receive(void)
 /* Puntos de entrada de Microkit                                       */
 /* ------------------------------------------------------------------ */
 
+/* Túnel Wayland: retira TODO lo que el invitado escribió (nunca se lo deja
+ * esperando lugar), lo pasa por wl_tunnel y le deja lo que haya para él. */
+#define WL_ROUNDS 4
+
+static void wl_service(void)
+{
+    for (int round = 0; round < WL_ROUNDS; round++) {
+        uint8_t chunk[512];
+        uint32_t n;
+        uint32_t pending = 0;
+        bool moved = false;
+        while ((n = guest_wl_read(chunk, sizeof chunk)) > 0) {
+            wlt_from_guest(&wl_tunnel, chunk, n);
+            moved = true;
+        }
+        wlt_pump(&wl_tunnel);
+        const uint8_t *out = wlt_out_peek(&wl_tunnel, &pending);
+        uint32_t sent = pending ? guest_wl_write(out, pending) : 0;
+        wlt_out_consume(&wl_tunnel, sent);
+        if (!moved && sent == 0) break;
+        guest_wl_kick();                /* puede traer más del invitado: otra vuelta */
+    }
+    if (wlt_take_notify(&wl_tunnel)) {
+        microkit_notify(CH_COMPOSITOR);
+    }
+}
+
 /* Trabajo pendiente, al final de cada entrada: lo que el invitado transmitió,
- * los temporizadores de lwIP, lo que quedó para el invitado, su consola, y una
- * notificación por destino. */
+ * los temporizadores de lwIP, lo que quedó para el invitado, su consola, sus
+ * ventanas, y una notificación por destino. */
 static void service(void)
 {
     guest_link_poll();
@@ -321,6 +394,7 @@ static void service(void)
     if (guest_console_pump_out()) {
         orch_dirty = true;
     }
+    wl_service();
     if (split_tcp_take_gate_dirty()) {
         microkit_notify(CH_GATE);
     }
@@ -342,11 +416,15 @@ void init(void)
     clock_init();
     sot_duplex_open(&ctl, (void *)ctl_vaddr, L_CTL_RING, 1);
     split_tcp_init((void *)gate_vaddr);
+    wlt_init(&wl_tunnel, (void *)wl_ctrl_vaddr, L_WL_RING, (uint8_t *)wl_shm_vaddr, L_WL_SHM_SIZE, wl_mirrors,
+             sizeof wl_mirrors);
     if (!guest_init(guest)) {
         LOG_VMM_ERR("sotHyper: no se pudo inicializar el invitado\n");
         return;
     }
-    if (!guest_console_init((void *)console_vaddr, CH_ORCH) || !guest_link_init()) {
+    /* libvmm señala un canal cada vez que el invitado transmite por una consola.
+     * Para las dos se usa el de sotsh, que existe en todos los perfiles. */
+    if (!guest_console_init((void *)console_vaddr, CH_ORCH) || !guest_wl_init(CH_ORCH) || !guest_link_init()) {
         LOG_VMM_ERR("sotHyper: no se pudieron registrar los dispositivos virtio\n");
         return;
     }
@@ -365,6 +443,7 @@ void notified(microkit_channel ch)
         control_receive();
         guest_console_pump_in();
     }
+    /* CH_COMPOSITOR no necesita nada propio: service() mueve el túnel. */
     service();
 }
 

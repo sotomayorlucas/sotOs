@@ -6,7 +6,7 @@
 |---|---|---|
 | **v0.1** | Consolidación, historial, documentación y reproducibilidad | hecha |
 | **v0.1.1** | Track 0: contratos IPC y cápsulas | hecha |
-| **v0.2** | nanoVM gobernada por Mercury y escritorio interactivo | pendiente |
+| **v0.2** | nanoVM gobernada por Mercury y escritorio interactivo | hecha |
 | **v0.3** | Persistencia, recuperación y auditoría reproducible | pendiente |
 | **v0.4** | Portabilidad RISC-V y consolidación experimental | pendiente |
 | **v0.5** | Resultados formales iniciales y material docente | pendiente |
@@ -22,24 +22,29 @@ anillos de un solo escritor (P-04) y cápsulas firmadas con una clave por enlace
 (P-05). Desde acá los contratos de `core/ipc_contracts/` y el formato de las
 cápsulas se consideran congelados.
 
-**v0.2 · dos carriles.**
+**v0.2 · dos carriles, y la unión.**
 
-- *Ejecución real:* sotHyper detrás de Mercury (P-09) y más LucAs (P-03).
-  Toca `execution/` y `system/`.
+- *Ejecución real:* sotHyper detrás de Mercury (P-09). Toca `execution/` y
+  `system/`.
 - *Escritorio usable:* puntero, varias ventanas, mover; `wayland_bridge` con un
   cliente Wayland real (P-10, parte de P-07). Toca `userland/` y
   `drivers/virtio_input/`.
+- *La unión (v0.2.0):* los dos carriles en un solo sistema. `mercury_gate`
+  gobierna una tabla de slots (0: LucAs, 1: nanoVM de sotHyper), cada uno con
+  su puerto, su clave y su atenuación; la nanoVM entra al escritorio con red y
+  con ventanas (`wayland_bridge` corre en su VMM); `sotsh` y el lanzador
+  manejan los dos.
 
-**Andamio temporal de v0.2: el slot gráfico sobre LucAs.** `wayland_bridge` se
-integró primero sobre LucAs (`lucas_slot_1`, binario `lucas_gfx_slot.elf`), con
-nueve llamadas al sistema que el slot de red no tiene. Contradice el principio
-1 de más abajo y se conserva a sabiendas, por una sola razón: es lo que hoy
-ejercita el puente de punta a punta. Reglas mientras exista:
+Lo que v0.2 **no** hizo y sigue abierto: más LucAs (P-03, que por el principio
+1 de más abajo ya no es prioridad), un reloj para el slot de la nanoVM, Shadow
+Twin para una nanoVM, y GTK o SDL (faltan interfaces en el compositor). Está en
+[OPEN_PROBLEMS.md](OPEN_PROBLEMS.md), P-09 y P-10.
 
-- no se le agregan más llamadas al sistema;
-- el servidor LucAs de los slots que abren cápsulas no enlaza nada de eso
-  (`tests/check_lucas_split.py` lo comprueba sobre los binarios);
-- se elimina cuando el puente corra sobre sotHyper, que es el cierre de v0.2.
+Durante v0.2 `wayland_bridge` corrió primero sobre un slot gráfico de LucAs,
+con nueve llamadas al sistema que el slot de red no tenía. Contradecía el
+principio 1 y se conservó a sabiendas, marcado como andamio, hasta que el
+puente pudo correr sobre sotHyper. Con la unión se borró entero; LucAs atiende
+otra vez 17 llamadas (`tests/check_lucas_syscalls.py`).
 
 **v0.3 · persistencia y auditoría.** sotFS como PD sobre virtio-blk (P-11) y
 Shadow Twin completo: timeouts, comparación de respuestas, minimización y
@@ -102,6 +107,9 @@ Cada rama que agrega PDs, regiones o canales dice cómo queda el TCB en
 - **Puntero y `wayland_bridge`.** Lo que se agregue a `sot/input.h` y `sot/wl.h`
   mantiene un solo escritor por región (I8). Ningún cliente amplía el TCB de
   G1/G2 ni puede falsificar un marco de confianza (G3).
+- **Varios slots.** Un slot nuevo no comparte nada con los que ya hay: todo
+  camino entre dos slots pasa por `mercury_gate`, `sotsh_orch` o el compositor
+  (I10), y la fila que se le agrega al gate coincide con el SDF (I14).
 
 ### 5. Servir a dos comunidades
 

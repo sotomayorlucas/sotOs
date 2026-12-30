@@ -49,7 +49,7 @@
 #define CH_INPUT 2
 #define CH_MERCURY 4
 
-#define SHM_SIZE 0x400000u
+#define SHM_SIZE ((uint32_t)L_WL_SHM_SIZE)
 
 enum { CLASS_OPERATOR = 0, CLASS_SOTBOX = 1 };
 
@@ -70,7 +70,7 @@ uintptr_t wl_slot1_ctrl_vaddr, wl_slot1_shm_vaddr;
 typedef struct client {
     /* estático: de esta tabla, nunca del cliente */
     const char *label;
-    const char *kind;               /* "nativo", "lucAs", "nanoVM" */
+    const char *kind;               /* "nativo", "lucAs", "sotHyper" */
     int klass;
     bool governed;                  /* su red pasa por Mercury: el marco muestra el perfil */
     microkit_channel ch;            /* 10..19 operador, 20..29 sotBox */
@@ -91,7 +91,9 @@ static client_t clients[NCLIENTS] = {
       .ctrl_p = &wl_mercui_ctrl_vaddr, .shm_p = &wl_mercui_shm_vaddr },
     { .label = "sot-launcher", .kind = "nativo", .klass = CLASS_OPERATOR, .ch = 11,
       .ctrl_p = &wl_launcher_ctrl_vaddr, .shm_p = &wl_launcher_shm_vaddr },
-    { .label = "slot1",        .kind = "lucAs",  .klass = CLASS_SOTBOX,   .ch = 21,
+    /* El slot 1 es una nanoVM: quien llega por este canal es su VMM, con las ventanas de
+     * un cliente Wayland del invitado. Para el compositor es un sotBox más. */
+    { .label = "slot1",        .kind = "sotHyper", .klass = CLASS_SOTBOX, .ch = 21, .governed = true,
       .ctrl_p = &wl_slot1_ctrl_vaddr, .shm_p = &wl_slot1_shm_vaddr },
 };
 

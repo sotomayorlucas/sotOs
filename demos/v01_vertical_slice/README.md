@@ -44,7 +44,11 @@ Demuestra, sobre seL4 sin modificar bajo Microkit, en QEMU:
 
 No demuestra: verificación formal de nada de esto (ver
 [ARCHITECTURE.md](../../docs/ARCHITECTURE.md), sección 6), ni rendimiento, ni
-hardware real. El slot nanoVM (sotHyper) arranca en un perfil aparte
-(`make run-nanovm`) y todavía no está detrás de Mercury.
+hardware real.
+
+Desde v0.2 la misma imagen trae un segundo slot detrás de la misma frontera:
+una nanoVM de sotHyper con un Linux entero, que atiende Modbus por otro puerto
+(`client.py 25020`) y abre en el escritorio las ventanas de un cliente Wayland.
+Esta demo sigue siendo la del slot 0.
 
 La versión automática de esta demo es `tests/smoke_qemu.py`.

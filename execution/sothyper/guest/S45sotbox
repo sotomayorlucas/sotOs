@@ -9,10 +9,26 @@
 # eth0 es la NIC virtio que emula el VMM. La dirección tiene que coincidir con
 # VM_TUNNEL_GUEST_IP (execution/sothyper/vm_layout.h). No se configura gateway:
 # no hay a dónde ir. La salida del servidor va a la consola del invitado, que
-# es lo que el operador ve con `vmm 0 console`.
+# es lo que el operador ve con `slot 1 console`.
+#
+# Además del servidor arranca lo gráfico: wl_proxy ofrece el socket Wayland
+# estándar ($XDG_RUNTIME_DIR/wayland-0) y reenvía lo que recibe por /dev/hvc1,
+# la segunda consola virtio, cuyo otro extremo es wayland_bridge en el VMM.
+# wl_demo es un cliente Wayland común: no sabe nada de eso.
+RUNTIME=/run/sot
 case "$1" in
 start)
     ifconfig eth0 10.77.0.2 netmask 255.255.255.252 up
     /usr/bin/modbus_server 502 > /dev/console 2>&1 &
+    mkdir -p $RUNTIME
+    /usr/bin/wl_proxy /dev/hvc1 $RUNTIME/wayland-0 > /dev/console 2>&1 &
+    (
+        tries=0
+        while [ ! -S $RUNTIME/wayland-0 ] && [ $tries -lt 20 ]; do
+            sleep 1
+            tries=$((tries + 1))
+        done
+        XDG_RUNTIME_DIR=$RUNTIME WAYLAND_DISPLAY=wayland-0 /usr/bin/wl_demo > /dev/console 2>&1
+    ) &
     ;;
 esac

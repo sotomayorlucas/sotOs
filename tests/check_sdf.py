@@ -1,27 +1,44 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Invariantes de confinamiento sobre system/clementina.system.
+"""Invariantes de confinamiento sobre los SDF.
 
-La propiedad central de sotOs ("no hay camino de la red a un sotBox que no pase
+La propiedad central de sotOs ("no hay camino de la red a un slot que no pase
 por Mercury") no la afirma ningún programa en ejecución: la afirma el grafo de
 capacidades que Microkit arma a partir del SDF. Esta prueba lee ese mismo
 archivo y comprueba el grafo. Si alguien agrega un canal o un mapeo que abre un
 atajo, falla acá, antes de arrancar nada.
 
-Además exige que toda región de un contrato sot tenga a lo sumo un PD con permiso de
-escritura (I8), y que el slot gráfico (un cliente Wayland por wayland_bridge) no tenga
-ningún camino a la red ni a Mercury (I9).
+system/clementina.system es el escritorio unificado: dos slots gobernados por
+el mismo mercury_gate, lucas_slot_0 (un proceso Linux sobre LucAs) y
+sothyper_vmm_0 (una nanoVM con un Linux entero). Lo que se comprueba:
+
+  I1   un sotBox no tiene canales y solo ve su propia memoria
+  I2   sin mercury_gate no hay camino de la red a ningún slot, ni a su invitado
+  I3   framebuffer, teclado y puntero son solo del compositor y sus drivers
+  I4   el compositor no puede escribir los buffers de sus clientes
+  I5   control y consola parten todos de sotsh_orch
+  I6   mercury-ui solo mira
+  I7   nadie fuera del pipeline de red comparte nada con él, salvo mercury_gate
+  I8   un solo escritor por región de contrato; cada anillo, productor y consumidor distintos
+  I9   los píxeles de un slot solo salen por la copia del puente
+  I10  los dos slots no tienen ningún camino directo entre sí
+  I11  ningún slot ni invitado toca el teclado, el puntero ni la pantalla
+  I12  la VM no tiene canales ni dispositivos; los vecinos de su VMM son los previstos
+  I13  la clase de un cliente del compositor sale de su canal (10..19 operador, 20..29 sotBox)
+  I14  el SDF y la tabla de slots de mercury_gate coinciden (canales, anillos, observadores)
+  L    layout.h, vm_layout.h y el device tree del invitado coinciden con el SDF
+
+system/clementina_nanovm.system es el perfil sin escritorio: solo el slot 1,
+con los mismos binarios. Tiene sus invariantes N1..N8.
 
 Dos PDs están "conectados" si comparten una región de memoria o un canal, sin
-mirar permisos ni sentido: es la lectura más conservadora posible.
+mirar permisos ni sentido: es la lectura más conservadora posible. Una
+<virtual_machine> cuenta como un nodo más del grafo.
 
-También comprueba que las constantes de system/include/layout.h que duplican
-valores del SDF (direcciones físicas, tamaños) coinciden con él.
+Cada invariante tiene al menos un defecto plantado que DEBE detectarse: si no,
+la prueba no tiene dientes.
 
-La segunda mitad hace lo mismo con system/clementina_nanovm.system (perfil de
-la nanoVM de sotHyper), con sus propios invariantes y mutantes.
-
-uso: tests/check_sdf.py [--mutant N | --nano-mutant N]   (aplican un defecto que DEBE detectarse)
+uso: tests/check_sdf.py [--mutant N | --nano-mutant N]
 """
 import re
 import sys
@@ -31,56 +48,74 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SDF = ROOT / 'system' / 'clementina.system'
+NANO_SDF = ROOT / 'system' / 'clementina_nanovm.system'
 LAYOUT = ROOT / 'system' / 'include' / 'layout.h'
+VM_LAYOUT = ROOT / 'execution' / 'sothyper' / 'vm_layout.h'
+VM_DTS = ROOT / 'execution' / 'sothyper' / 'guest' / 'nanovm.dts'
 
 # Prefijos de las regiones que pertenecen a un contrato de core/ipc_contracts (sot/*.h).
-# Quedan afuera, a propósito: la memoria de un invitado (la escriben el servidor de ABI y
-# el propio invitado), las colas y datos de los componentes de sDDF (su protocolo comparte
+# Quedan afuera, a propósito: la memoria de un invitado (la escriben su anfitrión y el
+# propio invitado), las colas y datos de los componentes de sDDF (su protocolo comparte
 # regiones rw y no es nuestro) y los registros y DMA de dispositivos.
-SOT_CONTRACT_PREFIXES = ('mr_wl_', 'mr_pty_', 'mr_ctl_', 'mr_stream_', 'mr_shadow_', 'mr_merc_', 'mr_input_ev_ring')
+SOT_CONTRACT_PREFIXES = ('mr_wl_', 'mr_pty_', 'mr_ctl_', 'mr_con_', 'mr_stream_', 'mr_shadow_', 'mr_merc_',
+                         'mr_input_ev_ring')
 
 NET_PIPELINE = {'virtio_net_drv', 'net_virt_rx', 'net_virt_tx', 'net_copy', 'net_stack', 'timer_driver'}
-SOTBOXES = {'sotbox_0', 'twinbox_0', 'sotbox_1'}
-# Lo único con lo que puede compartir algo el servidor del slot gráfico.
-GFX_SLOT_PEERS = {'sotbox_1', 'compositor', 'sotsh_orch'}
+LUCAS_SLOT = 'lucas_slot_0'
+VMM = 'sothyper_vmm_0'
+VM = 'sotbox_nanovm_0'
+SOTBOXES = {'sotbox_0', 'twinbox_0'}
+# Todo lo que corre código no confiable de un slot o lo aloja.
+SLOT_SIDE = {LUCAS_SLOT, 'sotbox_0', VMM, VM}
+# Los únicos PDs que pueden estar entre los dos slots.
+MEDIATORS = {'mercury_gate', 'sotsh_orch', 'compositor'}
+OPERATOR_CLIENTS = {'sotos_term', 'sot_launcher', 'mercury_ui'}
+SOTBOX_CLIENTS = {LUCAS_SLOT, VMM}
+# Lo que mercury/gate/gate.c da por cierto del SDF: canal y símbolo de cada slot.
+GATE_SLOTS = {LUCAS_SLOT: ('3', 'slot0_vaddr', 'mr_stream_gate_slot0_a2b'),
+              VMM: ('7', 'slot1_vaddr', 'mr_stream_gate_slot1_a2b')}
+GATE_OBSERVERS = {'mercury_shadow': '2', 'compositor': '5', 'mercury_ui': '6'}
+# Canales del VMM (execution/sothyper/vmm.c).
+VMM_CHANNELS = {'mercury_gate': '1', 'sotsh_orch': '2', 'compositor': '3'}
+# Regiones y drivers de pantalla y entrada.
+DESKTOP_DEVICES = ('mr_fb_scanout', 'mr_input_', 'mr_gpu_', 'mmio_virtio_input', 'mmio_virtio_gpu')
+DESKTOP_DRIVERS = {'virtio_input_drv', 'virtio_gpu_drv'}
+# Anillos que en el perfil nanoVM no tienen consumidor (no hay Shadow Twin): su página de
+# ack no la escribe nadie. Se listan para que un anillo nuevo sin consumidor no pase callado.
+NANO_UNCONSUMED = {'mr_shadow_tap'}
+
+MUTANTS = tuple(range(1, 21))
+NANO_MUTANTS = tuple(range(1, 9))
 
 
-def load(mutant=0):
-    root = ET.parse(SDF).getroot()
-    if mutant == 1:      # atajo: el slot mapea el flujo crudo de net_stack
-        pd = next(p for p in root.iter('protection_domain') if p.get('name') == 'lucas_slot_0')
-        ET.SubElement(pd, 'map', mr='mr_stream_net_gate_a2b', vaddr='0x50000000', perms='r')
-    elif mutant == 2:    # canal directo de net_stack al slot
-        ch = ET.SubElement(root, 'channel')
-        ET.SubElement(ch, 'end', pd='net_stack', id='9')
-        ET.SubElement(ch, 'end', pd='lucas_slot_0', id='9')
-    elif mutant == 3:    # el compositor puede escribir el buffer de un cliente
-        pd = next(p for p in root.iter('protection_domain') if p.get('name') == 'compositor')
-        next(m for m in pd.findall('map') if m.get('mr') == 'mr_wl_slot0_shm').set('perms', 'rw')
-    elif mutant == 4:    # el sotBox recibe un canal propio
-        ch = ET.SubElement(root, 'channel')
-        ET.SubElement(ch, 'end', pd='sotbox_0', id='1')
-        ET.SubElement(ch, 'end', pd='compositor', id='30')
-    elif mutant == 6:    # doble escritor: el consumidor de un anillo también puede escribir los datos
-        pd = next(p for p in root.iter('protection_domain') if p.get('name') == 'lucas_slot_0')
-        next(m for m in pd.findall('map') if m.get('mr') == 'mr_stream_gate_slot0_a2b').set('perms', 'rw')
-    elif mutant == 7:    # el slot gráfico recibe un flujo de Mercury: dejaría de ser "sin red"
-        pd = next(p for p in root.iter('protection_domain') if p.get('name') == 'lucas_slot_1')
-        ET.SubElement(pd, 'map', mr='mr_stream_gate_slot0_a2b', vaddr='0x40000000', perms='r')
-    elif mutant == 8:    # el sotBox gráfico mapea la región de píxeles: se saltea la copia del puente
-        pd = next(p for p in root.iter('protection_domain') if p.get('name') == 'sotbox_1')
-        ET.SubElement(pd, 'map', mr='mr_wl_slot1_shm', vaddr='0x70000000', perms='rw')
-    elif mutant == 5:    # un sotBox ve el framebuffer
-        pd = next(p for p in root.iter('protection_domain') if p.get('name') == 'sotbox_0')
-        ET.SubElement(pd, 'map', mr='mr_fb_scanout', vaddr='0x70000000', perms='r')
-    return root
+# ---------------------------------------------------------------------------
+# Modelo
+# ---------------------------------------------------------------------------
+
+def node(root, name):
+    return next(p for p in root.iter() if p.tag in ('protection_domain', 'virtual_machine') and p.get('name') == name)
+
+
+def add_map(root, pd, mr, perms, vaddr='0x7f000000'):
+    ET.SubElement(node(root, pd), 'map', mr=mr, vaddr=vaddr, perms=perms)
+
+
+def add_channel(root, a, b, id_a='9', id_b='9'):
+    ch = ET.SubElement(root, 'channel')
+    ET.SubElement(ch, 'end', pd=a, id=id_a)
+    ET.SubElement(ch, 'end', pd=b, id=id_b)
+
+
+def set_perms(root, pd, mr, perms):
+    next(m for m in node(root, pd).findall('map') if m.get('mr') == mr).set('perms', perms)
 
 
 def model(root):
     maps = defaultdict(dict)          # pd -> {mr: perms}
-    for pd in root.iter('protection_domain'):
-        for m in pd.findall('map'):
-            maps[pd.get('name')][m.get('mr')] = m.get('perms', 'rw')
+    for n in root.iter():
+        if n.tag in ('protection_domain', 'virtual_machine'):
+            for m in n.findall('map'):
+                maps[n.get('name')][m.get('mr')] = m.get('perms', 'rw')
     chans = [tuple(e.get('pd') for e in ch.findall('end')) for ch in root.findall('channel')]
     regions = {r.get('name'): r for r in root.findall('memory_region')}
     return maps, chans, regions
@@ -111,6 +146,179 @@ def reachable(adj, start, removed):
     return seen
 
 
+def users(maps, mr):
+    return {pd: maps[pd][mr] for pd in maps if mr in maps[pd]}
+
+
+def channel_id(root, pd, peer):
+    """El id con que `pd` ve su canal hacia `peer`, o None si no hay."""
+    for ch in root.findall('channel'):
+        ends = {e.get('pd'): e.get('id') for e in ch.findall('end')}
+        if pd in ends and peer in ends:
+            return ends[pd]
+    return None
+
+
+def setvar_of(root, pd, mr):
+    return next((m.get('setvar_vaddr') for m in node(root, pd).findall('map') if m.get('mr') == mr), None)
+
+
+def pd_signature(root, name, skip=()):
+    """Todo lo que el SDF le da a un PD: mapeos, IRQs y los extremos de sus canales."""
+    n = node(root, name)
+    maps = sorted((m.get('mr'), m.get('vaddr'), m.get('perms'), m.get('cached', '')) for m in n.findall('map')
+                  if not m.get('mr').startswith(skip))
+    irqs = sorted((i.get('irq'), i.get('id'), i.get('trigger', '')) for i in n.findall('irq'))
+    ends = sorted((e.get('id'), e.get('pp', ''), other.get('pd')) for ch in root.findall('channel')
+                  for e in ch.findall('end') for other in ch.findall('end')
+                  if e.get('pd') == name and other is not e and other.get('pd') not in skip)
+    regions = {r.get('name'): r for r in root.findall('memory_region')}
+    sizes = sorted((mr, regions[mr].get('size'), regions[mr].get('phys_addr', '')) for mr, _, _, _ in maps)
+    return maps, irqs, ends, sizes
+
+
+# ---------------------------------------------------------------------------
+# Invariantes compartidos por los dos SDF
+# ---------------------------------------------------------------------------
+
+def check_single_writer(expect, tag, maps, regions, minimum, unconsumed=()):
+    """Un solo escritor por región de contrato; cada anillo, un productor y un consumidor distintos."""
+    n_contract = 0
+    for mr in regions:
+        if not mr.startswith(SOT_CONTRACT_PREFIXES):
+            continue
+        n_contract += 1
+        writers = sorted(pd for pd in maps if 'w' in maps[pd].get(mr, ''))
+        expect(len(writers) <= 1, f'{tag}: {mr} tiene {len(writers)} escritores: {writers}')
+        if not mr.endswith('_ack'):
+            continue
+        data = mr[:-4]
+        wd = {pd for pd in maps if 'w' in maps[pd].get(data, '')}
+        wa = set(writers)
+        if data in unconsumed:
+            expect(len(wd) == 1 and not wa, f'{tag}: {data} figura sin consumidor pero su ack lo escribe {sorted(wa)}')
+        else:
+            expect(len(wd) == 1 and len(wa) == 1 and wd != wa,
+                   f'{tag}: anillo {data}: productor {sorted(wd)}, consumidor {sorted(wa)}')
+    expect(n_contract >= minimum, f'{tag}-control: solo {n_contract} regiones de contrato; el filtro de nombres no esta mirando nada')
+
+
+def check_vm(expect, tag, root, maps, chans, regions, adj, vmm_peers):
+    """La nanoVM: sin canales, sin dispositivos, y su VMM con los vecinos previstos y nada del lado de la red."""
+    expect(not any(VM in ends for ends in chans), f'{tag}: {VM} tiene un canal')
+    expect(set(maps[VM]) == {'mr_slot1_guest_ram', 'mmio_gic_vcpu'}, f'{tag}: {VM} mapea {sorted(maps[VM])}')
+    for mr in maps[VM]:
+        if regions[mr].get('phys_addr') is not None:
+            expect(mr == 'mmio_gic_vcpu', f'{tag}: {VM} tiene mapeado el dispositivo fisico {mr}')
+    expect(set(users(maps, 'mr_slot1_guest_ram')) == {VMM, VM}, f'{tag}: la RAM del invitado la ve alguien mas que su VMM')
+    expect(adj[VMM] == vmm_peers | {VM}, f'{tag}: vecinos de {VMM}: {sorted(adj[VMM])}')
+    expect(adj[VM] == {VMM}, f'{tag}: vecinos de {VM}: {sorted(adj[VM])}')
+    for peer, wanted in VMM_CHANNELS.items():
+        if peer in vmm_peers:
+            expect(channel_id(root, VMM, peer) == wanted, f'{tag}: el canal de {VMM} hacia {peer} no es el {wanted} que usa vmm.c')
+    for member in (VMM, VM):
+        shared = adj[member] & NET_PIPELINE
+        expect(not shared, f'{tag}: {member} comparte memoria o canal con {sorted(shared)}')
+
+
+def check_gate_table(expect, tag, root, maps, slots):
+    """El SDF le da a mercury_gate lo que su tabla de slots y su aviso a observadores suponen."""
+    for slot, (ch, symbol, ring) in GATE_SLOTS.items():
+        if slot not in slots:
+            expect(ring not in maps['mercury_gate'] and channel_id(root, 'mercury_gate', slot) is None,
+                   f'{tag}: el gate tiene anillos o canal de {slot}, que no existe en este SDF')
+            continue
+        expect(channel_id(root, 'mercury_gate', slot) == ch, f'{tag}: el canal del gate hacia {slot} no es el {ch} de su tabla')
+        expect(setvar_of(root, 'mercury_gate', ring) == symbol, f'{tag}: {ring} no esta mapeado en el gate como {symbol}')
+    # Avisa a Shadow Twin y al escritorio si, y solo si, tiene mapeada la bitácora de Shadow Twin.
+    has_log = 'mr_shadow_events' in maps['mercury_gate']
+    for peer, ch in GATE_OBSERVERS.items():
+        got = channel_id(root, 'mercury_gate', peer)
+        expect(got == (ch if has_log else None),
+               f'{tag}: el gate {"mapea" if has_log else "no mapea"} mr_shadow_events pero su canal hacia {peer} es {got}')
+
+
+def check_vm_layout(expect, root, regions):
+    """layout.h y vm_layout.h coinciden con el SDF y con el device tree del invitado."""
+    vm = dict(re.findall(r'#define\s+(VM_\w+)\s+(0x[0-9a-fA-F]+|\d+)', VM_LAYOUT.read_text()))
+    vm = {k: int(v, 0) for k, v in vm.items()}
+    expect(vm['VM_RAM_SIZE'] == int(regions['mr_slot1_guest_ram'].get('size'), 16), 'L: VM_RAM_SIZE != mr_slot1_guest_ram.size')
+    ram_vaddr = next(m.get('vaddr') for m in node(root, VM).findall('map') if m.get('mr') == 'mr_slot1_guest_ram')
+    expect(vm['VM_RAM_START'] == int(ram_vaddr, 16), 'L: VM_RAM_START != donde la VM ve su RAM')
+    dts = VM_DTS.read_text()
+
+    def dts_has(pattern, what):
+        expect(re.search(pattern, dts) is not None, f'L: el device tree del invitado no coincide con vm_layout.h ({what})')
+
+    dts_has(r'memory@%x\s*\{\s*reg = <0x00 0x%x 0x00 0x%x>' % (vm['VM_RAM_START'], vm['VM_RAM_START'], vm['VM_RAM_SIZE']), 'RAM')
+    dts_has(r'linux,initrd-start = <0x%x>' % vm['VM_INITRD_ADDR'], 'initrd')
+    for dev, base, irq in (('virtio-console', vm['VM_CONSOLE_BASE'], vm['VM_CONSOLE_IRQ']),
+                           ('virtio-wl-tunnel', vm['VM_WL_BASE'], vm['VM_WL_IRQ']),
+                           ('virtio-net', vm['VM_NET_BASE'], vm['VM_NET_IRQ'])):
+        dts_has(r'%s@%x\s*\{[^}]*reg = <0x00 0x%x 0x00 0x%x>;[^}]*interrupts = <0x00 %d 0x04>' % (dev, base, base, vm['VM_VIRTIO_SIZE'], irq - 32), dev)
+    expect(dts.find('virtio-console@') < dts.find('virtio-wl-tunnel@'),
+           'L: en el device tree el tunel Wayland tiene que ir despues de la consola (hvc0, hvc1)')
+    expect('pl011' not in dts and 'uart' not in dts.split('*/', 1)[1].lower(), 'L: el device tree del invitado declara un UART')
+
+
+def layout_defs():
+    return dict(re.findall(r'#define\s+(L_\w+)\s+(0x[0-9a-fA-F]+)', LAYOUT.read_text()))
+
+
+# ---------------------------------------------------------------------------
+# El escritorio unificado (system/clementina.system)
+# ---------------------------------------------------------------------------
+
+def load(mutant=0):
+    root = ET.parse(SDF).getroot()
+    if mutant == 1:      # atajo: el slot 0 mapea el flujo crudo de net_stack
+        add_map(root, LUCAS_SLOT, 'mr_stream_net_gate_a2b', 'r')
+    elif mutant == 2:    # canal directo de net_stack al slot 0
+        add_channel(root, 'net_stack', LUCAS_SLOT)
+    elif mutant == 3:    # el compositor puede escribir el buffer de un cliente
+        set_perms(root, 'compositor', 'mr_wl_slot1_shm', 'rw')
+    elif mutant == 4:    # el sotBox recibe un canal propio
+        add_channel(root, 'sotbox_0', 'compositor', '1', '30')
+    elif mutant == 5:    # un sotBox ve el framebuffer
+        add_map(root, 'sotbox_0', 'mr_fb_scanout', 'r')
+    elif mutant == 6:    # doble escritor: el consumidor de un anillo también puede escribir los datos
+        set_perms(root, LUCAS_SLOT, 'mr_stream_gate_slot0_a2b', 'rw')
+    elif mutant == 7:    # canal directo entre los dos slots
+        add_channel(root, LUCAS_SLOT, VMM)
+    elif mutant == 8:    # el VMM lee las cápsulas del otro slot
+        add_map(root, VMM, 'mr_stream_gate_slot0_a2b', 'r', '0x31000000')
+    elif mutant == 9:    # la VM mapea la región de píxeles: se saltea el túnel y la copia del puente
+        add_map(root, VM, 'mr_wl_slot1_shm', 'rw', '0x70000000')
+    elif mutant == 10:   # el VMM mapea el flujo crudo de net_stack
+        add_map(root, VMM, 'mr_stream_net_gate_a2b', 'r', '0x31000000')
+    elif mutant == 11:   # canal directo de net_stack al VMM
+        add_channel(root, 'net_stack', VMM)
+    elif mutant == 12:   # el VMM comparte el reloj con net_stack
+        add_channel(root, VMM, 'timer_driver')
+    elif mutant == 13:   # la VM recibe la NIC física: red sin pasar por Mercury
+        add_map(root, VM, 'mmio_virtio_net', 'rw', '0x0a001000')
+    elif mutant == 14:   # el VMM lee el anillo de teclado y puntero
+        add_map(root, VMM, 'mr_input_ev_ring', 'r', '0x31000000')
+    elif mutant == 15:   # la VM ve el framebuffer
+        add_map(root, VM, 'mr_fb_scanout', 'r', '0x70000000')
+    elif mutant == 16:   # el VMM usa las colas de sDDF del cliente de red (el virtio-net de upstream)
+        add_map(root, VMM, 'mr_netq_cli_rx_active', 'rw', '0x31000000')
+    elif mutant == 17:   # doble escritor: el VMM puede escribir las cápsulas que le manda el gate
+        set_perms(root, VMM, 'mr_stream_gate_slot1_a2b', 'rw')
+    elif mutant == 18:   # el VMM llega al compositor por un canal de operador: su ventana tendría marco de operador
+        for ch in root.findall('channel'):
+            ends = {e.get('pd'): e for e in ch.findall('end')}
+            if VMM in ends and 'compositor' in ends:
+                ends['compositor'].set('id', '13')
+    elif mutant == 19:   # el gate pierde el canal hacia mercury-ui pero sigue creyendo que tiene observadores
+        for ch in root.findall('channel'):
+            if {e.get('pd') for e in ch.findall('end')} == {'mercury_gate', 'mercury_ui'}:
+                root.remove(ch)
+    elif mutant == 20:   # la VM recibe el teclado físico
+        add_map(root, VM, 'mmio_virtio_input', 'rw', '0x0a000000')
+    return root
+
+
 def check(root):
     maps, chans, regions = model(root)
     adj = neighbours(maps, chans)
@@ -125,20 +333,19 @@ def check(root):
         expect(not any(box in ends for ends in chans), f'I1: {box} tiene un canal')
         expect(len(maps[box]) == 1, f'I1: {box} mapea {sorted(maps[box])}, se esperaba una sola region')
 
-    # I2. Sin mercury_gate, desde la red no se llega al slot ni a su sotBox.
+    # I2. Sin mercury_gate, desde la red no se llega a ningún slot ni a su invitado...
     from_net = reachable(adj, 'virtio_net_drv', removed={'mercury_gate'})
-    for target in ('lucas_slot_0', 'sotbox_0', 'lucas_slot_1', 'sotbox_1'):
+    for target in sorted(SLOT_SIDE):
         expect(target not in from_net, f'I2: hay un camino de la red a {target} que no pasa por mercury_gate')
-    # ... y con mercury_gate sí se llega (si no, I2 pasaría por estar todo desconectado).
-    expect('lucas_slot_0' in reachable(adj, 'virtio_net_drv', removed=set()),
-           'I2-control: el slot no es alcanzable ni siquiera a traves de mercury_gate')
+    # ... y con mercury_gate sí se llega a los dos (si no, I2 pasaría por estar todo desconectado).
+    with_gate = reachable(adj, 'virtio_net_drv', removed=set())
+    for slot in (LUCAS_SLOT, VMM):
+        expect(slot in with_gate, f'I2-control: {slot} no es alcanzable ni siquiera a traves de mercury_gate')
 
-    # I3. El framebuffer es solo del compositor; las teclas, solo del driver y el compositor.
-    expect({pd for pd in maps if 'mr_fb_scanout' in maps[pd]} == {'compositor'}, 'I3: mr_fb_scanout no es exclusivo del compositor')
+    # I3. El framebuffer es solo del compositor; teclado y puntero, solo del driver y el compositor.
+    expect(set(users(maps, 'mr_fb_scanout')) == {'compositor'}, 'I3: mr_fb_scanout no es exclusivo del compositor')
     for mr in ('mr_input_ev_ring', 'mr_input_ev_ring_ack'):
-        expect({pd for pd in maps if mr in maps[pd]} == {'virtio_input_drv', 'compositor'},
-               f'I3: {mr} lo ve alguien mas que el driver y el compositor')
-    # ... y el driver de entrada (teclado y puntero) no habla con nadie mas que el compositor.
+        expect(set(users(maps, mr)) == {'virtio_input_drv', 'compositor'}, f'I3: {mr} lo ve alguien mas que el driver y el compositor')
     expect(adj['virtio_input_drv'] == {'compositor'}, f"I3: virtio_input_drv esta conectado a {sorted(adj['virtio_input_drv'])}")
 
     # I4. El compositor no puede escribir los buffers de sus clientes.
@@ -146,144 +353,126 @@ def check(root):
         if mr.startswith('mr_wl_') and mr.endswith('_shm'):
             expect(perms == 'r', f'I4: el compositor mapea {mr} con {perms}')
 
-    # I5. Los canales de control parten todos de sotsh_orch (o de shadow hacia su gemelo).
-    owners = {mr: {pd for pd in maps if mr in maps[pd]} for mr in regions if mr.startswith('mr_ctl_shell_')}
-    for mr, pds in owners.items():
-        expect('sotsh_orch' in pds and len(pds) == 2, f'I5: {mr} lo comparten {sorted(pds)}')
+    # I5. Control y consola parten todos de sotsh_orch (shadow controla a su gemelo por otra región).
+    for mr in regions:
+        if mr.startswith(('mr_ctl_shell_', 'mr_con_shell_')):
+            pds = set(users(maps, mr))
+            expect('sotsh_orch' in pds and len(pds) == 2, f'I5: {mr} lo comparten {sorted(pds)}')
 
     # I6. mercury-ui solo mira: todo lo que comparte con Mercury es de solo lectura.
     for mr, perms in maps['mercury_ui'].items():
         if mr.startswith(('mr_merc_', 'mr_shadow_')):
             expect(perms == 'r', f'I6: mercury_ui mapea {mr} con {perms}')
 
-    # I7. Ningun PD fuera del pipeline de red comparte memoria con el driver de red.
-    expect(adj['virtio_net_drv'] <= NET_PIPELINE, f"I7: virtio_net_drv esta conectado a {sorted(adj['virtio_net_drv'] - NET_PIPELINE)}")
+    # I7. El pipeline de red solo se toca con el resto del sistema en un punto: net_stack con mercury_gate.
+    for pd in sorted(NET_PIPELINE):
+        outside = adj[pd] - NET_PIPELINE
+        allowed = {'mercury_gate'} if pd == 'net_stack' else set()
+        expect(outside == allowed, f'I7: {pd} esta conectado a {sorted(outside)} fuera del pipeline de red')
 
-    # I8. Un solo escritor: ninguna región de un contrato sot es escribible desde dos PDs.
-    n_contract = 0
-    for mr in regions:
-        if not mr.startswith(SOT_CONTRACT_PREFIXES):
-            continue
-        n_contract += 1
-        writers = sorted(pd for pd in maps if 'w' in maps[pd].get(mr, ''))
-        expect(len(writers) <= 1, f'I8: {mr} tiene {len(writers)} escritores: {writers}')
-    expect(n_contract >= 60, f'I8-control: solo {n_contract} regiones de contrato; el filtro de nombres no esta mirando nada')
-    # ... y cada anillo tiene exactamente un escritor en sus datos y otro, distinto, en su ack.
-    for mr in regions:
-        if mr.endswith('_ack') and mr.startswith(SOT_CONTRACT_PREFIXES):
-            data = mr[:-4]
-            wd = {pd for pd in maps if 'w' in maps[pd].get(data, '')}
-            wa = {pd for pd in maps if 'w' in maps[pd].get(mr, '')}
-            expect(len(wd) == 1 and len(wa) == 1 and wd != wa, f'I8: anillo {data}: productor {sorted(wd)}, consumidor {sorted(wa)}')
+    # I8. Un solo escritor por región de contrato.
+    check_single_writer(expect, 'I8', maps, regions, minimum=70)
 
-    # I9. El slot gráfico no tiene red: su servidor de ABI solo comparte algo con su sotBox,
-    # con el compositor (su ventana) y con sotsh_orch (su control). Y los píxeles de un
-    # invitado solo salen por la copia del puente: la región shm de cada slot la mapean
-    # exactamente su servidor de ABI (rw) y el compositor (r).
-    expect(adj['lucas_slot_1'] == GFX_SLOT_PEERS, f"I9: lucas_slot_1 esta conectado a {sorted(adj['lucas_slot_1'])}")
-    for n in ('0', '1'):
-        users = {pd: maps[pd][f'mr_wl_slot{n}_shm'] for pd in maps if f'mr_wl_slot{n}_shm' in maps[pd]}
-        expect(users == {f'lucas_slot_{n}': 'rw', 'compositor': 'r'}, f'I9: mr_wl_slot{n}_shm: {users}')
+    # I9. Los píxeles de un slot solo salen por la copia del puente: su región shm la mapean
+    # exactamente quien aloja el puente (rw) y el compositor (r). El invitado no.
+    expect(users(maps, 'mr_wl_slot0_shm') == {LUCAS_SLOT: 'rw', 'compositor': 'r'}, f"I9: mr_wl_slot0_shm: {users(maps, 'mr_wl_slot0_shm')}")
+    expect(users(maps, 'mr_wl_slot1_shm') == {VMM: 'rw', 'compositor': 'r'}, f"I9: mr_wl_slot1_shm: {users(maps, 'mr_wl_slot1_shm')}")
+
+    # I10. Los dos slots no tienen camino directo: ni región ni canal en común, y todo camino
+    # entre ellos pasa por el gate, por el operador o por el compositor.
+    lucas_side, vmm_side = {LUCAS_SLOT, 'sotbox_0'}, {VMM, VM}
+    for a in sorted(lucas_side):
+        expect(not (adj[a] & vmm_side), f'I10: {a} comparte memoria o canal con {sorted(adj[a] & vmm_side)}')
+    around = reachable(adj, LUCAS_SLOT, removed=MEDIATORS)
+    expect(not (around & vmm_side), f'I10: hay un camino de {LUCAS_SLOT} a {sorted(around & vmm_side)} que no pasa por {sorted(MEDIATORS)}')
+    expect(adj[LUCAS_SLOT] & adj[VMM] == MEDIATORS, f'I10: vecinos comunes de los dos slots: {sorted(adj[LUCAS_SLOT] & adj[VMM])}')
+    # ... y sin los mediadores siguen existiendo por separado (si no, I10 pasaría por un grafo vacío).
+    expect('sotbox_0' in around and VM in reachable(adj, VMM, removed=MEDIATORS), 'I10-control: un slot quedo sin su invitado')
+
+    # I11. Ningún slot ni invitado toca teclado, puntero ni pantalla: ni sus regiones ni sus drivers.
+    for pd in sorted(SLOT_SIDE | SOTBOXES):
+        touched = sorted(mr for mr in maps[pd] if mr.startswith(DESKTOP_DEVICES))
+        expect(not touched, f'I11: {pd} mapea {touched}')
+        expect(not (adj[pd] & DESKTOP_DRIVERS), f'I11: {pd} esta conectado a {sorted(adj[pd] & DESKTOP_DRIVERS)}')
+
+    # I12. La nanoVM y su VMM. El VMM no tiene reloj: timer_driver es parte del pipeline de red.
+    check_vm(expect, 'I12', root, maps, chans, regions, adj, vmm_peers=MEDIATORS)
+    owners = {'mmio_virtio_input': {'virtio_input_drv'}, 'mmio_virtio_gpu': {'virtio_gpu_drv'},
+              'mmio_virtio_net': {'virtio_net_drv'}, 'mmio_gic_vcpu': {VM}}
+    for mr in regions:
+        if mr.startswith('mmio_'):
+            expect(set(users(maps, mr)) == owners.get(mr), f'I12: {mr} lo mapea quien no debe: {sorted(users(maps, mr))}')
+
+    # I13. La identidad de un cliente ante el compositor es su canal: operador 10..19, sotBox 20..29.
+    for client in sorted(OPERATOR_CLIENTS | SOTBOX_CLIENTS):
+        got = channel_id(root, 'compositor', client)
+        lo, hi = (10, 19) if client in OPERATOR_CLIENTS else (20, 29)
+        expect(got is not None and lo <= int(got) <= hi, f'I13: {client} llega al compositor por el canal {got}, fuera de {lo}..{hi}')
+    windows = {pd for pd in maps if any(mr.startswith('mr_wl_') for mr in maps[pd])} - {'compositor'}
+    expect(windows == OPERATOR_CLIENTS | SOTBOX_CLIENTS, f'I13: clientes del compositor no previstos: {sorted(windows)}')
+
+    # I14. El SDF coincide con la tabla de slots de mercury_gate.
+    check_gate_table(expect, 'I14', root, maps, slots={LUCAS_SLOT, VMM})
 
     # L. layout.h coincide con el SDF.
-    defs = dict(re.findall(r'#define\s+(L_\w+)\s+(0x[0-9a-fA-F]+)', LAYOUT.read_text()))
+    defs = layout_defs()
 
     def same(const, region, attr):
         expect(int(defs[const], 16) == int(regions[region].get(attr), 16), f'L: {const} != {region}.{attr}')
 
-    same('L_INPUT_DMA_PADDR', 'mr_input_dma', 'phys_addr')
-    same('L_INPUT_DMA_TOTAL', 'mr_input_dma', 'size')
-    same('L_SLOT1_GUEST_SIZE', 'mr_slot1_guest', 'size')
-    same('L_WL_RING', 'mr_wl_slot1_ctrl_b2a', 'size')
-    same('L_NETDRV_HWRING_PADDR', 'mr_net_hw_ring', 'phys_addr')
-    same('L_NET_RXDMA_PADDR', 'mr_net_rx_dma', 'phys_addr')
-    same('L_NET_TXDMA_PADDR', 'mr_net_tx_dma', 'phys_addr')
-    same('L_GUEST_SIZE', 'mr_slot0_guest', 'size')
-    same('L_TWIN_GUEST_SIZE', 'mr_twin0_guest', 'size')
-    same('L_STREAM_RING', 'mr_stream_net_gate_a2b', 'size')
-    same('L_STREAM_RING', 'mr_stream_gate_slot0_b2a', 'size')
-    same('L_STREAM_RING', 'mr_stream_shadow_twin0_a2b', 'size')
-    same('L_CTL_RING', 'mr_ctl_shell_merc_a2b', 'size')
-    same('L_WL_RING', 'mr_wl_slot0_ctrl_a2b', 'size')
-    same('L_PTY_RING', 'mr_pty_term_shell_a2b', 'size')
-    same('L_INPUT_RING', 'mr_input_ev_ring', 'size')
-    same('L_TAP_RING', 'mr_shadow_tap', 'size')
-    same('L_EVENTS_SIZE', 'mr_merc_events', 'size')
-    same('L_FB_SIZE', 'mr_fb_scanout', 'size')
-    return [b for b in bad if b]
+    for const, region, attr in LAYOUT_PAIRS:
+        same(const, region, attr)
+    check_vm_layout(expect, root, regions)
+    return bad
+
+
+LAYOUT_PAIRS = (
+    ('L_INPUT_DMA_PADDR', 'mr_input_dma', 'phys_addr'), ('L_INPUT_DMA_TOTAL', 'mr_input_dma', 'size'),
+    ('L_NETDRV_HWRING_PADDR', 'mr_net_hw_ring', 'phys_addr'), ('L_NET_RXDMA_PADDR', 'mr_net_rx_dma', 'phys_addr'),
+    ('L_NET_TXDMA_PADDR', 'mr_net_tx_dma', 'phys_addr'), ('L_GUEST_SIZE', 'mr_slot0_guest', 'size'),
+    ('L_TWIN_GUEST_SIZE', 'mr_twin0_guest', 'size'), ('L_STREAM_RING', 'mr_stream_net_gate_a2b', 'size'),
+    ('L_STREAM_RING', 'mr_stream_gate_slot0_b2a', 'size'), ('L_STREAM_RING', 'mr_stream_gate_slot1_a2b', 'size'),
+    ('L_STREAM_RING', 'mr_stream_gate_slot1_b2a', 'size'), ('L_STREAM_RING', 'mr_stream_shadow_twin0_a2b', 'size'),
+    ('L_CTL_RING', 'mr_ctl_shell_merc_a2b', 'size'), ('L_CTL_RING', 'mr_ctl_shell_slot1_a2b', 'size'),
+    ('L_CON_RING', 'mr_con_shell_slot1_a2b', 'size'), ('L_CON_RING', 'mr_con_shell_slot1_b2a', 'size'),
+    ('L_WL_RING', 'mr_wl_slot0_ctrl_a2b', 'size'), ('L_WL_RING', 'mr_wl_slot1_ctrl_a2b', 'size'),
+    ('L_WL_RING', 'mr_wl_slot1_ctrl_b2a', 'size'), ('L_WL_SHM_SIZE', 'mr_wl_slot0_shm', 'size'),
+    ('L_WL_SHM_SIZE', 'mr_wl_slot1_shm', 'size'), ('L_WL_SHM_SIZE', 'mr_wl_term_shm', 'size'),
+    ('L_PTY_RING', 'mr_pty_term_shell_a2b', 'size'), ('L_INPUT_RING', 'mr_input_ev_ring', 'size'),
+    ('L_TAP_RING', 'mr_shadow_tap', 'size'), ('L_EVENTS_SIZE', 'mr_merc_events', 'size'),
+    ('L_FB_SIZE', 'mr_fb_scanout', 'size'),
+)
 
 
 # ---------------------------------------------------------------------------
-# Perfil nanoVM (system/clementina_nanovm.system): un slot sotHyper detrás de Mercury.
-# Es otra política, con sus propios invariantes N1..N7. Los del escritorio (arriba)
-# no cambian.
+# Perfil nanoVM (system/clementina_nanovm.system): solo el slot 1, sin escritorio.
+# Mismos binarios que el escritorio; otra política, con sus invariantes N1..N8.
 # ---------------------------------------------------------------------------
-NANO_SDF = ROOT / 'system' / 'clementina_nanovm.system'
-VM_LAYOUT = ROOT / 'execution' / 'sothyper' / 'vm_layout.h'
-VM_DTS = ROOT / 'execution' / 'sothyper' / 'guest' / 'nanovm.dts'
-NANO_VMM = 'sothyper_vmm_0'
-NANO_VM = 'sotbox_nanovm_0'
-NANO_CONTRACT_PREFIXES = ('mr_pty_', 'mr_ctl_', 'mr_con_', 'mr_stream_', 'mr_shadow_', 'mr_merc_')
-# Anillos que en este perfil no tienen consumidor (no hay Shadow Twin): su página de
-# ack no la escribe nadie. Se listan para que un anillo nuevo sin consumidor no pase callado.
-NANO_UNCONSUMED = {'mr_shadow_tap'}
-NANO_MUTANTS = (1, 2, 3, 4, 5, 6, 7)
-
 
 def nano_load(mutant=0):
     root = ET.parse(NANO_SDF).getroot()
-
-    def pd(name):
-        return next(p for p in root.iter() if p.tag in ('protection_domain', 'virtual_machine') and p.get('name') == name)
-
-    def channel(a, b):
-        ch = ET.SubElement(root, 'channel')
-        ET.SubElement(ch, 'end', pd=a, id='9')
-        ET.SubElement(ch, 'end', pd=b, id='9')
-
     if mutant == 1:      # la VM recibe el UART de la placa, como en v0.1
-        ET.SubElement(pd(NANO_VM), 'map', mr='mmio_uart', vaddr='0x09000000', perms='rw')
+        add_map(root, VM, 'mmio_uart', 'rw', '0x09000000')
     elif mutant == 2:    # la VM recibe la NIC física: red sin pasar por Mercury
-        ET.SubElement(pd(NANO_VM), 'map', mr='mmio_virtio_net', vaddr='0x0a001000', perms='rw')
+        add_map(root, VM, 'mmio_virtio_net', 'rw', '0x0a001000')
     elif mutant == 3:    # el VMM mapea el flujo crudo de net_stack
-        ET.SubElement(pd(NANO_VMM), 'map', mr='mr_stream_net_gate_a2b', vaddr='0x31000000', perms='r')
+        add_map(root, VMM, 'mr_stream_net_gate_a2b', 'r', '0x31000000')
     elif mutant == 4:    # canal directo de net_stack al VMM
-        channel('net_stack', NANO_VMM)
+        add_channel(root, 'net_stack', VMM)
     elif mutant == 5:    # el VMM comparte el reloj con net_stack
-        channel(NANO_VMM, 'timer_driver')
+        add_channel(root, VMM, 'timer_driver')
     elif mutant == 6:    # doble escritor: el VMM puede escribir las cápsulas que le manda el gate
-        next(m for m in pd(NANO_VMM).findall('map') if m.get('mr') == 'mr_stream_gate_vmm0_a2b').set('perms', 'rw')
+        set_perms(root, VMM, 'mr_stream_gate_slot1_a2b', 'rw')
     elif mutant == 7:    # el VMM usa las colas de sDDF del cliente de red (el virtio-net de upstream)
-        ET.SubElement(pd(NANO_VMM), 'map', mr='mr_netq_cli_rx_active', vaddr='0x31000000', perms='rw')
+        add_map(root, VMM, 'mr_netq_cli_rx_active', 'rw', '0x31000000')
+    elif mutant == 8:    # el gate mapea una bitácora de Shadow Twin: avisaría a PDs que acá no existen
+        ET.SubElement(root, 'memory_region', name='mr_shadow_events', size='0x8000')
+        add_map(root, 'mercury_gate', 'mr_shadow_events', 'r', '0x40060000')
     return root
 
 
-def nano_model(root):
-    """Como model(), pero una <virtual_machine> cuenta como un nodo más del grafo."""
-    maps = defaultdict(dict)
-    for node in root.iter():
-        if node.tag in ('protection_domain', 'virtual_machine'):
-            for m in node.findall('map'):
-                maps[node.get('name')][m.get('mr')] = m.get('perms', 'rw')
-    chans = [tuple(e.get('pd') for e in ch.findall('end')) for ch in root.findall('channel')]
-    regions = {r.get('name'): r for r in root.findall('memory_region')}
-    return maps, chans, regions
-
-
-def pd_signature(root, name):
-    """Todo lo que el SDF le da a un PD: mapeos, IRQs y los extremos de sus canales."""
-    node = next(p for p in root.iter('protection_domain') if p.get('name') == name)
-    maps = sorted((m.get('mr'), m.get('vaddr'), m.get('perms'), m.get('cached', '')) for m in node.findall('map'))
-    irqs = sorted((i.get('irq'), i.get('id'), i.get('trigger', '')) for i in node.findall('irq'))
-    ends = sorted((e.get('id'), e.get('pp', '')) for ch in root.findall('channel') for e in ch.findall('end')
-                  if e.get('pd') == name)
-    regions = {r.get('name'): r for r in root.findall('memory_region')}
-    sizes = sorted((mr, regions[mr].get('size'), regions[mr].get('phys_addr', '')) for mr, _, _, _ in maps)
-    return maps, irqs, ends, sizes
-
-
 def nano_check(root):
-    maps, chans, regions = nano_model(root)
+    maps, chans, regions = model(root)
     adj = neighbours(maps, chans)
     bad = []
 
@@ -291,129 +480,83 @@ def nano_check(root):
         if not cond:
             bad.append(msg)
 
-    slot = {NANO_VMM, NANO_VM}
-
-    # N1. La VM no tiene canales ni dispositivos: solo su RAM y la interfaz de CPU del GIC virtual.
-    expect(not any(NANO_VM in ends for ends in chans), f'N1: {NANO_VM} tiene un canal')
-    expect(set(maps[NANO_VM]) == {'mr_guest0_ram', 'mmio_gic_vcpu'}, f'N1: {NANO_VM} mapea {sorted(maps[NANO_VM])}')
-    for mr in maps[NANO_VM]:
-        if regions[mr].get('phys_addr') is not None:
-            expect(mr == 'mmio_gic_vcpu', f'N1: {NANO_VM} tiene mapeado el dispositivo fisico {mr}')
-    expect({pd for pd in maps if 'mr_guest0_ram' in maps[pd]} == slot, 'N1: la RAM del invitado la ve alguien mas que su VMM')
-
-    # N2. El slot no comparte ninguna región ni canal con el pipeline de red (lo que pide P-09)...
-    for member in sorted(slot):
-        shared = adj[member] & NET_PIPELINE
-        expect(not shared, f'N2: {member} comparte memoria o canal con {sorted(shared)}')
-    # ... ni se llega a él desde la red por ningún camino que no pase por mercury_gate.
+    # N1 a N3. La VM no tiene canales ni dispositivos; ni ella ni su VMM comparten nada con el
+    # pipeline de red (lo que pide P-09); los únicos vecinos del VMM son el gate, el operador y su VM.
+    check_vm(expect, 'N1-N3', root, maps, chans, regions, adj, vmm_peers={'mercury_gate', 'sotsh_orch'})
     from_net = reachable(adj, 'virtio_net_drv', removed={'mercury_gate'})
-    for member in sorted(slot):
+    for member in (VMM, VM):
         expect(member not in from_net, f'N2: hay un camino de la red a {member} que no pasa por mercury_gate')
-    expect(NANO_VMM in reachable(adj, 'virtio_net_drv', removed=set()),
-           'N2-control: el VMM no es alcanzable ni siquiera a traves de mercury_gate')
-
-    # N3. Los únicos vecinos del VMM son el gate, el operador y su propia VM.
-    expect(adj[NANO_VMM] == {'mercury_gate', 'sotsh_orch', NANO_VM}, f'N3: vecinos de {NANO_VMM}: {sorted(adj[NANO_VMM])}')
+    expect(VMM in reachable(adj, 'virtio_net_drv', removed=set()), 'N2-control: el VMM no es alcanzable ni siquiera a traves de mercury_gate')
 
     # N4. Cada dispositivo físico es de un solo PD; ninguno es del slot.
-    owners = {'mmio_uart': {'serial_term'}, 'mmio_virtio_net': {'virtio_net_drv'}, 'mmio_gic_vcpu': {NANO_VM}}
-    for mr, r in regions.items():
+    owners = {'mmio_uart': {'serial_term'}, 'mmio_virtio_net': {'virtio_net_drv'}, 'mmio_gic_vcpu': {VM}}
+    for mr in regions:
         if mr.startswith('mmio_'):
-            expect({pd for pd in maps if mr in maps[pd]} == owners.get(mr), f'N4: {mr} lo mapea quien no debe')
+            expect(set(users(maps, mr)) == owners.get(mr), f'N4: {mr} lo mapea quien no debe')
 
-    # N5. Los canales de control y de consola parten todos de sotsh_orch.
+    # N5. Los canales de control, de consola y de terminal parten todos de sotsh_orch.
     for mr in regions:
         if mr.startswith(('mr_ctl_shell_', 'mr_con_shell_', 'mr_pty_')):
-            pds = {pd for pd in maps if mr in maps[pd]}
+            pds = set(users(maps, mr))
             expect('sotsh_orch' in pds and len(pds) == 2, f'N5: {mr} lo comparten {sorted(pds)}')
 
-    # N6. Un solo escritor por región de contrato; cada anillo, un productor y un consumidor distintos.
-    n_contract = 0
-    for mr in regions:
-        if not mr.startswith(NANO_CONTRACT_PREFIXES):
-            continue
-        n_contract += 1
-        writers = sorted(pd for pd in maps if 'w' in maps[pd].get(mr, ''))
-        expect(len(writers) <= 1, f'N6: {mr} tiene {len(writers)} escritores: {writers}')
-        if mr.endswith('_ack'):
-            data = mr[:-4]
-            wd = {pd for pd in maps if 'w' in maps[pd].get(data, '')}
-            wa = set(writers)
-            if data in NANO_UNCONSUMED:
-                expect(len(wd) == 1 and not wa, f'N6: {data} figura sin consumidor pero su ack lo escribe {sorted(wa)}')
-            else:
-                expect(len(wd) == 1 and len(wa) == 1 and wd != wa, f'N6: anillo {data}: productor {sorted(wd)}, consumidor {sorted(wa)}')
-    expect(n_contract >= 26, f'N6-control: solo {n_contract} regiones de contrato; el filtro de nombres no esta mirando nada')
+    # N6. Un solo escritor por región de contrato.
+    check_single_writer(expect, 'N6', maps, regions, minimum=26, unconsumed=NANO_UNCONSUMED)
 
-    # N7. El lado no confiable es EL MISMO que el del escritorio: mismos mapeos, IRQs y canales.
-    #     (Usa los mismos ELF y los mismos blobs de mkcfg; si divergieran, arrancaría mal o distinto.)
+    # N7. El lado no confiable y el slot son LOS MISMOS que en el escritorio: mismos mapeos, IRQs
+    # y canales (usan los mismos ELF y los mismos blobs de mkcfg). Del slot se exceptúa lo que
+    # lo une al compositor, que acá no existe.
     desktop = ET.parse(SDF).getroot()
     for name in sorted(NET_PIPELINE):
         expect(pd_signature(root, name) == pd_signature(desktop, name), f'N7: {name} difiere de clementina.system')
+    for name in (VMM, VM):
+        skip = ('mr_wl_', 'compositor')
+        expect(pd_signature(root, name, skip) == pd_signature(desktop, name, skip), f'N7: {name} difiere de clementina.system')
+
+    # N8. El gate es el del escritorio con el slot 0 ausente y sin observadores.
+    check_gate_table(expect, 'N8', root, maps, slots={VMM})
 
     # L. layout.h y vm_layout.h coinciden con el SDF y con el device tree del invitado.
-    defs = dict(re.findall(r'#define\s+(L_\w+)\s+(0x[0-9a-fA-F]+)', LAYOUT.read_text()))
-    vm = dict(re.findall(r'#define\s+(VM_\w+)\s+(0x[0-9a-fA-F]+|\d+)', VM_LAYOUT.read_text()))
-    vm = {k: int(v, 0) for k, v in vm.items()}
-    for const, region in (('L_STREAM_RING', 'mr_stream_net_gate_a2b'), ('L_STREAM_RING', 'mr_stream_gate_vmm0_a2b'),
-                          ('L_STREAM_RING', 'mr_stream_gate_vmm0_b2a'), ('L_CTL_RING', 'mr_ctl_shell_vmm0_a2b'),
-                          ('L_CTL_RING', 'mr_ctl_shell_merc_a2b'), ('L_CON_RING', 'mr_con_shell_vmm0_a2b'),
-                          ('L_CON_RING', 'mr_con_shell_vmm0_b2a'), ('L_PTY_RING', 'mr_pty_term_shell_a2b'),
+    defs = layout_defs()
+    for const, region in (('L_STREAM_RING', 'mr_stream_net_gate_a2b'), ('L_STREAM_RING', 'mr_stream_gate_slot1_a2b'),
+                          ('L_STREAM_RING', 'mr_stream_gate_slot1_b2a'), ('L_CTL_RING', 'mr_ctl_shell_slot1_a2b'),
+                          ('L_CTL_RING', 'mr_ctl_shell_merc_a2b'), ('L_CON_RING', 'mr_con_shell_slot1_a2b'),
+                          ('L_CON_RING', 'mr_con_shell_slot1_b2a'), ('L_PTY_RING', 'mr_pty_term_shell_a2b'),
                           ('L_TAP_RING', 'mr_shadow_tap'), ('L_EVENTS_SIZE', 'mr_merc_events')):
         expect(int(defs[const], 16) == int(regions[region].get('size'), 16), f'L: {const} != {region}.size')
-    expect(vm['VM_RAM_SIZE'] == int(regions['mr_guest0_ram'].get('size'), 16), 'L: VM_RAM_SIZE != mr_guest0_ram.size')
-    vm_node = next(n for n in root.iter('virtual_machine') if n.get('name') == NANO_VM)
-    ram_vaddr = next(m.get('vaddr') for m in vm_node.findall('map') if m.get('mr') == 'mr_guest0_ram')
-    expect(vm['VM_RAM_START'] == int(ram_vaddr, 16), 'L: VM_RAM_START != donde la VM ve su RAM')
-    dts = VM_DTS.read_text()
-
-    def dts_has(pattern, what):
-        expect(re.search(pattern, dts) is not None, f'L: el device tree del invitado no coincide con vm_layout.h ({what})')
-
-    dts_has(r'memory@%x\s*\{\s*reg = <0x00 0x%x 0x00 0x%x>' % (vm['VM_RAM_START'], vm['VM_RAM_START'], vm['VM_RAM_SIZE']), 'RAM')
-    dts_has(r'linux,initrd-start = <0x%x>' % vm['VM_INITRD_ADDR'], 'initrd')
-    for dev, base, irq in (('virtio-console', vm['VM_CONSOLE_BASE'], vm['VM_CONSOLE_IRQ']), ('virtio-net', vm['VM_NET_BASE'], vm['VM_NET_IRQ'])):
-        dts_has(r'%s@%x\s*\{[^}]*reg = <0x00 0x%x 0x00 0x%x>;[^}]*interrupts = <0x00 %d 0x04>' % (dev, base, base, vm['VM_VIRTIO_SIZE'], irq - 32), dev)
-    expect('pl011' not in dts and 'uart' not in dts.split('*/', 1)[1].lower(), 'L: el device tree del invitado declara un UART')
+    check_vm_layout(expect, root, regions)
     return bad
 
 
-def nano_main():
-    bad = nano_check(nano_load())
+# ---------------------------------------------------------------------------
+
+def run(name, checker, loader, mutants, summary):
+    bad = checker(loader())
     for b in bad:
         print('FALLA', b)
     if bad:
         return 1
-    missed = [n for n in NANO_MUTANTS if not nano_check(nano_load(n))]
+    missed = [n for n in mutants if not checker(loader(n))]
     if missed:
-        print('FALLA: mutantes del perfil nanoVM no detectados:', missed)
+        print('FALLA: mutantes de %s no detectados: %s' % (name, missed))
         return 1
-    print('check_sdf: ok, perfil nanoVM (7 invariantes, layout y device tree, %d de %d mutantes detectados)'
-          % (len(NANO_MUTANTS), len(NANO_MUTANTS)))
+    print(summary % (len(mutants), len(mutants)))
     return 0
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == '--nano-mutant':
-        bad = nano_check(nano_load(int(sys.argv[2])))
+    if len(sys.argv) == 3 and sys.argv[1] in ('--mutant', '--nano-mutant'):
+        nano = sys.argv[1] == '--nano-mutant'
+        bad = (nano_check(nano_load(int(sys.argv[2]))) if nano else check(load(int(sys.argv[2]))))
         print('\n'.join(bad) if bad else 'MUTANTE NO DETECTADO')
         return 0 if bad else 1
-    if len(sys.argv) == 3 and sys.argv[1] == '--mutant':
-        bad = check(load(int(sys.argv[2])))
-        print('\n'.join(bad) if bad else 'MUTANTE NO DETECTADO')
-        return 0 if bad else 1
-    bad = check(load())
-    for b in bad:
-        print('FALLA', b)
-    if bad:
-        return 1
-    # Los ocho defectos plantados tienen que detectarse: si no, la prueba no tiene dientes.
-    missed = [n for n in (1, 2, 3, 4, 5, 6, 7, 8) if not check(load(n))]
-    if missed:
-        print('FALLA: mutantes no detectados:', missed)
-        return 1
-    print('check_sdf: ok (9 invariantes, 20 constantes de layout, 8 de 8 mutantes detectados)')
-    return nano_main()
+    desktop = run('el escritorio', check, load, MUTANTS,
+                  'check_sdf: ok, escritorio unificado (14 invariantes, %d constantes de layout y device tree, '
+                  % len(LAYOUT_PAIRS) + '%d de %d mutantes detectados)')
+    if desktop:
+        return desktop
+    return run('el perfil nanoVM', nano_check, nano_load, NANO_MUTANTS,
+               'check_sdf: ok, perfil nanoVM (8 invariantes, layout y device tree, %d de %d mutantes detectados)')
 
 
 if __name__ == '__main__':

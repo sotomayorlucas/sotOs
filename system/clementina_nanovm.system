@@ -5,12 +5,14 @@
 
   ESTE ARCHIVO ES LA POLÍTICA DE SEGURIDAD de este perfil, igual que
   clementina.system lo es del escritorio. tests/check_sdf.py comprueba sobre él
-  las propiedades N1..N7 (execution/sothyper/README.md).
+  las propiedades N1..N8 (execution/sothyper/README.md).
 
-  Qué es: la misma frontera que el escritorio (net_stack no confiable ->
-  mercury_gate -> slot) con un slot distinto. Donde el escritorio tiene a
-  lucas_slot_0 atendiendo las llamadas al sistema de un proceso Linux, acá está
-  sothyper_vmm_0 con un kernel Linux entero adentro de una VM.
+  Qué es: el slot 1 del escritorio (la nanoVM de sotHyper) solo, sin pantalla.
+  La misma frontera (net_stack no confiable -> mercury_gate -> slot), los mismos
+  binarios de red, de Mercury y del VMM. Existe por dos razones: es la forma más
+  corta de trabajar en el VMM, y acá sotsh habla por el puerto serie, así que
+  una prueba puede leer lo que informa (tests/smoke_nanovm_mercury.py); en el
+  escritorio esa salida va a una ventana.
 
       red -> virtio_net_drv -> net_virt_rx -> net_copy -> net_stack
                                                             | bytes crudos (sot/stream.h)
@@ -21,10 +23,13 @@
                                                       sotbox_nanovm_0  (VM: Linux + servidor Modbus)
 
   Qué NO tiene respecto del escritorio: GPU, teclado, compositor, lanzador,
-  monitor, Shadow Twin. El operador usa sotsh por el puerto serie (serial_term
-  ocupa el lugar de sotos-term). mercury_gate es el mismo código compilado con
-  el enlace de cápsulas gate -> vmm0 y sin los avisos a los PDs que acá no
-  existen; el tap de Shadow Twin existe pero nadie lo consume.
+  monitor, Shadow Twin, ni el slot 0 (LucAs). El operador usa sotsh por el puerto
+  serie (serial_term ocupa el lugar de sotos-term). mercury_gate es EL MISMO
+  binario del escritorio: su tabla de slots tiene dos entradas y acá solo la del
+  slot 1 tiene anillos mapeados (`slot1_vaddr`); la otra queda ausente y lo que
+  llega a su puerto (:502) se cierra. Como no se le mapea la bitácora de Shadow
+  Twin, tampoco avisa a los PDs que acá no existen. El tap de Shadow Twin existe
+  pero nadie lo consume (y del slot 1 no se muestrea nada).
 
   La VM no tiene NINGÚN dispositivo físico: ni el UART, ni la NIC. Su consola y
   su red son dispositivos virtio que emula sothyper_vmm_0 con memoria propia.
@@ -35,6 +40,8 @@
   Plano de dispositivos de QEMU usado por este perfil:
     0x09000000  IRQ 33  PL011 (serial_term; también es el UART de depuración de seL4)
     bus.8   0x0a001000  IRQ 56  virtio-net
+  El slot 1 escucha en :5020 (include/layout.h); `make run-nanovm` lo publica en
+  127.0.0.1:25020.
 -->
 <system>
   <!-- ==================== REGIONES ==================== -->
@@ -62,10 +69,10 @@
   <memory_region name="mr_stream_net_gate_b2a" size="0x7000" />
   <memory_region name="mr_stream_net_gate_b2a_ack" size="0x1000" />
 
-  <memory_region name="mr_stream_gate_vmm0_a2b" size="0x7000" />
-  <memory_region name="mr_stream_gate_vmm0_a2b_ack" size="0x1000" />
-  <memory_region name="mr_stream_gate_vmm0_b2a" size="0x7000" />
-  <memory_region name="mr_stream_gate_vmm0_b2a_ack" size="0x1000" />
+  <memory_region name="mr_stream_gate_slot1_a2b" size="0x7000" />
+  <memory_region name="mr_stream_gate_slot1_a2b_ack" size="0x1000" />
+  <memory_region name="mr_stream_gate_slot1_b2a" size="0x7000" />
+  <memory_region name="mr_stream_gate_slot1_b2a_ack" size="0x1000" />
   <memory_region name="mr_shadow_tap" size="0xf000" />
   <memory_region name="mr_shadow_tap_ack" size="0x1000" />
   <memory_region name="mr_ctl_shell_merc_a2b" size="0x3000" />
@@ -75,17 +82,17 @@
   <memory_region name="mr_merc_status"       size="0x1000" />
   <memory_region name="mr_merc_events"       size="0x8000" />
 
-  <memory_region name="mr_guest0_ram" size="0x10000000" page_size="0x200000" />
+  <memory_region name="mr_slot1_guest_ram" size="0x10000000" page_size="0x200000" />
   <!-- Interfaz de CPU virtual del GICv2: el invitado la ve donde espera el GIC. -->
   <memory_region name="mmio_gic_vcpu" size="0x1000" phys_addr="0x08040000" />
-  <memory_region name="mr_ctl_shell_vmm0_a2b" size="0x3000" />
-  <memory_region name="mr_ctl_shell_vmm0_a2b_ack" size="0x1000" />
-  <memory_region name="mr_ctl_shell_vmm0_b2a" size="0x3000" />
-  <memory_region name="mr_ctl_shell_vmm0_b2a_ack" size="0x1000" />
-  <memory_region name="mr_con_shell_vmm0_a2b" size="0x3000" />
-  <memory_region name="mr_con_shell_vmm0_a2b_ack" size="0x1000" />
-  <memory_region name="mr_con_shell_vmm0_b2a" size="0x3000" />
-  <memory_region name="mr_con_shell_vmm0_b2a_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shell_slot1_a2b" size="0x3000" />
+  <memory_region name="mr_ctl_shell_slot1_a2b_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shell_slot1_b2a" size="0x3000" />
+  <memory_region name="mr_ctl_shell_slot1_b2a_ack" size="0x1000" />
+  <memory_region name="mr_con_shell_slot1_a2b" size="0x3000" />
+  <memory_region name="mr_con_shell_slot1_a2b_ack" size="0x1000" />
+  <memory_region name="mr_con_shell_slot1_b2a" size="0x3000" />
+  <memory_region name="mr_con_shell_slot1_b2a_ack" size="0x1000" />
 
   <memory_region name="mr_pty_term_shell_a2b" size="0x3000" />
   <memory_region name="mr_pty_term_shell_a2b_ack" size="0x1000" />
@@ -156,19 +163,18 @@
     <map mr="mr_stream_net_gate_b2a_ack" vaddr="0x4300f000" perms="rw" />
   </protection_domain>
 
-  <!-- MERCURY. Único PD que une la red con el slot. Mismo gate.c que el escritorio,
-       compilado para el enlace gate -> vmm0 (mercury_gate_nanovm.elf). `slot0_vaddr`
-       es el nombre de su símbolo: acá el slot que gobierna es la nanoVM. -->
+  <!-- MERCURY. Único PD que une la red con el slot. Mismo mercury_gate.elf que el
+       escritorio; acá solo existe su slot 1 (`slot1_vaddr`, canal 7). -->
   <protection_domain name="mercury_gate" priority="220" budget="8000" period="10000" stack_size="0x10000">
-    <program_image path="mercury_gate_nanovm.elf" />
+    <program_image path="mercury_gate.elf" />
     <map mr="mr_stream_net_gate_a2b" vaddr="0x40000000" perms="r" setvar_vaddr="net_vaddr" />
     <map mr="mr_stream_net_gate_a2b_ack" vaddr="0x40007000" perms="rw" />
     <map mr="mr_stream_net_gate_b2a" vaddr="0x40008000" perms="rw" />
     <map mr="mr_stream_net_gate_b2a_ack" vaddr="0x4000f000" perms="r" />
-    <map mr="mr_stream_gate_vmm0_a2b" vaddr="0x40010000" perms="rw" setvar_vaddr="slot0_vaddr" />
-    <map mr="mr_stream_gate_vmm0_a2b_ack" vaddr="0x40017000" perms="r" />
-    <map mr="mr_stream_gate_vmm0_b2a" vaddr="0x40018000" perms="r" />
-    <map mr="mr_stream_gate_vmm0_b2a_ack" vaddr="0x4001f000" perms="rw" />
+    <map mr="mr_stream_gate_slot1_a2b" vaddr="0x40010000" perms="rw" setvar_vaddr="slot1_vaddr" />
+    <map mr="mr_stream_gate_slot1_a2b_ack" vaddr="0x40017000" perms="r" />
+    <map mr="mr_stream_gate_slot1_b2a" vaddr="0x40018000" perms="r" />
+    <map mr="mr_stream_gate_slot1_b2a_ack" vaddr="0x4001f000" perms="rw" />
     <map mr="mr_shadow_tap" vaddr="0x40020000" perms="rw" setvar_vaddr="tap_vaddr" />
     <map mr="mr_shadow_tap_ack" vaddr="0x4002f000" perms="r" />
     <map mr="mr_ctl_shell_merc_a2b" vaddr="0x40030000" perms="r" setvar_vaddr="ctl_vaddr" />
@@ -179,28 +185,30 @@
     <map mr="mr_merc_events"       vaddr="0x40050000" perms="rw" setvar_vaddr="events_vaddr" />
   </protection_domain>
 
-  <!-- SLOT NANOVM (Nivel 3, sotHyper). El VMM atiende las salidas de la VM, verifica
+  <!-- SLOT 1 (Nivel 3, sotHyper). El VMM atiende las salidas de la VM, verifica
        cápsulas y termina el TCP local hacia el invitado. La VM, sotbox_nanovm_0, no
        tiene canales ni dispositivos: solo su RAM y la interfaz de CPU del GIC virtual.
-       Los anillos van en 0x30000000: 0x40000000 es la RAM del invitado. -->
+       Los anillos van en 0x30000000: 0x40000000 es la RAM del invitado.
+       Acá no hay compositor: el VMM no tiene anillos sot/wl.h y al cliente Wayland
+       del invitado le contesta que no hay a quién conectarse. -->
   <protection_domain name="sothyper_vmm_0" priority="100" budget="4000" period="20000" stack_size="0x10000">
     <program_image path="sothyper_vmm.elf" />
-    <map mr="mr_guest0_ram" vaddr="0x40000000" perms="rw" setvar_vaddr="guest_ram_vaddr" />
-    <map mr="mr_stream_gate_vmm0_a2b" vaddr="0x30000000" perms="r" setvar_vaddr="gate_vaddr" />
-    <map mr="mr_stream_gate_vmm0_a2b_ack" vaddr="0x30007000" perms="rw" />
-    <map mr="mr_stream_gate_vmm0_b2a" vaddr="0x30008000" perms="rw" />
-    <map mr="mr_stream_gate_vmm0_b2a_ack" vaddr="0x3000f000" perms="r" />
-    <map mr="mr_ctl_shell_vmm0_a2b" vaddr="0x30010000" perms="r" setvar_vaddr="ctl_vaddr" />
-    <map mr="mr_ctl_shell_vmm0_a2b_ack" vaddr="0x30013000" perms="rw" />
-    <map mr="mr_ctl_shell_vmm0_b2a" vaddr="0x30014000" perms="rw" />
-    <map mr="mr_ctl_shell_vmm0_b2a_ack" vaddr="0x30017000" perms="r" />
-    <map mr="mr_con_shell_vmm0_a2b" vaddr="0x30020000" perms="r" setvar_vaddr="console_vaddr" />
-    <map mr="mr_con_shell_vmm0_a2b_ack" vaddr="0x30023000" perms="rw" />
-    <map mr="mr_con_shell_vmm0_b2a" vaddr="0x30024000" perms="rw" />
-    <map mr="mr_con_shell_vmm0_b2a_ack" vaddr="0x30027000" perms="r" />
+    <map mr="mr_slot1_guest_ram" vaddr="0x40000000" perms="rw" setvar_vaddr="guest_ram_vaddr" />
+    <map mr="mr_stream_gate_slot1_a2b" vaddr="0x30000000" perms="r" setvar_vaddr="gate_vaddr" />
+    <map mr="mr_stream_gate_slot1_a2b_ack" vaddr="0x30007000" perms="rw" />
+    <map mr="mr_stream_gate_slot1_b2a" vaddr="0x30008000" perms="rw" />
+    <map mr="mr_stream_gate_slot1_b2a_ack" vaddr="0x3000f000" perms="r" />
+    <map mr="mr_ctl_shell_slot1_a2b" vaddr="0x30010000" perms="r" setvar_vaddr="ctl_vaddr" />
+    <map mr="mr_ctl_shell_slot1_a2b_ack" vaddr="0x30013000" perms="rw" />
+    <map mr="mr_ctl_shell_slot1_b2a" vaddr="0x30014000" perms="rw" />
+    <map mr="mr_ctl_shell_slot1_b2a_ack" vaddr="0x30017000" perms="r" />
+    <map mr="mr_con_shell_slot1_a2b" vaddr="0x30020000" perms="r" setvar_vaddr="console_vaddr" />
+    <map mr="mr_con_shell_slot1_a2b_ack" vaddr="0x30023000" perms="rw" />
+    <map mr="mr_con_shell_slot1_b2a" vaddr="0x30024000" perms="rw" />
+    <map mr="mr_con_shell_slot1_b2a_ack" vaddr="0x30027000" perms="r" />
     <virtual_machine name="sotbox_nanovm_0" priority="90" budget="5000" period="20000">
       <vcpu id="0" />
-      <map mr="mr_guest0_ram" vaddr="0x40000000" perms="rwx" />
+      <map mr="mr_slot1_guest_ram" vaddr="0x40000000" perms="rwx" />
       <map mr="mmio_gic_vcpu" vaddr="0x08010000" perms="rw" cached="false" />
     </virtual_machine>
   </protection_domain>
@@ -216,14 +224,14 @@
     <map mr="mr_ctl_shell_merc_a2b_ack" vaddr="0x40013000" perms="r" />
     <map mr="mr_ctl_shell_merc_b2a" vaddr="0x40014000" perms="r" />
     <map mr="mr_ctl_shell_merc_b2a_ack" vaddr="0x40017000" perms="rw" />
-    <map mr="mr_ctl_shell_vmm0_a2b" vaddr="0x40020000" perms="rw" setvar_vaddr="ctl_vmm0_vaddr" />
-    <map mr="mr_ctl_shell_vmm0_a2b_ack" vaddr="0x40023000" perms="r" />
-    <map mr="mr_ctl_shell_vmm0_b2a" vaddr="0x40024000" perms="r" />
-    <map mr="mr_ctl_shell_vmm0_b2a_ack" vaddr="0x40027000" perms="rw" />
-    <map mr="mr_con_shell_vmm0_a2b" vaddr="0x40030000" perms="rw" setvar_vaddr="con_vmm0_vaddr" />
-    <map mr="mr_con_shell_vmm0_a2b_ack" vaddr="0x40033000" perms="r" />
-    <map mr="mr_con_shell_vmm0_b2a" vaddr="0x40034000" perms="r" />
-    <map mr="mr_con_shell_vmm0_b2a_ack" vaddr="0x40037000" perms="rw" />
+    <map mr="mr_ctl_shell_slot1_a2b" vaddr="0x40020000" perms="rw" setvar_vaddr="ctl_slot1_vaddr" />
+    <map mr="mr_ctl_shell_slot1_a2b_ack" vaddr="0x40023000" perms="r" />
+    <map mr="mr_ctl_shell_slot1_b2a" vaddr="0x40024000" perms="r" />
+    <map mr="mr_ctl_shell_slot1_b2a_ack" vaddr="0x40027000" perms="rw" />
+    <map mr="mr_con_shell_slot1_a2b" vaddr="0x40030000" perms="rw" setvar_vaddr="con_slot1_vaddr" />
+    <map mr="mr_con_shell_slot1_a2b_ack" vaddr="0x40033000" perms="r" />
+    <map mr="mr_con_shell_slot1_b2a" vaddr="0x40034000" perms="r" />
+    <map mr="mr_con_shell_slot1_b2a_ack" vaddr="0x40037000" perms="rw" />
   </protection_domain>
 
   <!-- Terminal del operador por el puerto serie: bytes con sotsh_orch, el UART, nada más. -->
@@ -267,7 +275,7 @@
     <end pd="mercury_gate" id="1" />
   </channel>
   <channel>
-    <end pd="mercury_gate"   id="3" />
+    <end pd="mercury_gate"   id="7" />
     <end pd="sothyper_vmm_0" id="1" />
   </channel>
   <channel>

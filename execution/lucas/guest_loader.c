@@ -44,50 +44,32 @@ static int load_segment(const guest_mem_t *m, const uint8_t *elf, size_t elf_len
     return GUEST_LOAD_OK;
 }
 
-/* Copia una cadena debajo de `*top` y devuelve su dirección en el invitado. */
-static uint64_t push_string(const guest_mem_t *m, uint64_t *top, const char *text)
-{
-    uint64_t len = strlen(text) + 1;
-    *top -= len;
-    memcpy(guest_ptr(m, *top, len), text, len);
-    return *top;
-}
-
 /* Pila inicial de un proceso Linux, de direcciones altas a bajas:
- *   [cadenas: argv0, entorno] [16 bytes para AT_RANDOM] ... auxv, envp, argv, argc <- sp */
-static uint64_t build_stack(const guest_mem_t *m, const char *argv0, const char *const *envp)
+ *   [cadena argv0] [16 bytes para AT_RANDOM] ... auxv, envp=NULL, argv, argc <- sp */
+static uint64_t build_stack(const guest_mem_t *m, const char *argv0)
 {
-    uint64_t words[8 + 2 * (GUEST_ENV_MAX + 1)];
-    unsigned n = 0;
     uint64_t top = m->guest_base + m->size;
-    words[n++] = 1;                                 /* argc */
-    words[n++] = push_string(m, &top, argv0);
-    words[n++] = 0;                                 /* fin de argv */
-    for (unsigned i = 0; envp && envp[i] && i < GUEST_ENV_MAX; i++) {
-        words[n++] = push_string(m, &top, envp[i]);
-    }
-    words[n++] = 0;                                 /* fin de envp */
-    uint64_t random_addr = (top - 16) & ~15ull;
+    uint64_t name_len = strlen(argv0) + 1;
+    uint64_t name_addr = top - name_len;
+    uint64_t random_addr = (name_addr - 16) & ~15ull;
+    memcpy(guest_ptr(m, name_addr, name_len), argv0, name_len);
     /* TODO(clementina): AT_RANDOM necesita una fuente de entropía; hoy son 16 bytes fijos. */
     memset(guest_ptr(m, random_addr, 16), 0x5a, 16);
-    words[n++] = LINUX_AT_PAGESZ;
-    words[n++] = PAGE;
-    words[n++] = LINUX_AT_RANDOM;
-    words[n++] = random_addr;
-    words[n++] = LINUX_AT_NULL;
-    words[n++] = 0;
-    uint64_t sp = (random_addr - n * sizeof words[0]) & ~15ull;
-    memcpy(guest_ptr(m, sp, n * sizeof words[0]), words, n * sizeof words[0]);
+
+    const uint64_t words[] = {
+        1,                              /* argc */
+        name_addr, 0,                   /* argv[0], NULL */
+        0,                              /* envp: vacío */
+        LINUX_AT_PAGESZ, PAGE,
+        LINUX_AT_RANDOM, random_addr,
+        LINUX_AT_NULL, 0,
+    };
+    uint64_t sp = (random_addr - sizeof words) & ~15ull;
+    memcpy(guest_ptr(m, sp, sizeof words), words, sizeof words);
     return sp;
 }
 
 int guest_load(const guest_mem_t *m, const uint8_t *elf, size_t elf_len, const char *argv0, guest_start_t *out)
-{
-    return guest_load_env(m, elf, elf_len, argv0, NULL, out);
-}
-
-int guest_load_env(const guest_mem_t *m, const uint8_t *elf, size_t elf_len, const char *argv0,
-                   const char *const *envp, guest_start_t *out)
 {
     elf_header_t h;
     if (elf_len < sizeof h) return GUEST_LOAD_E_FORMAT;
@@ -110,7 +92,7 @@ int guest_load_env(const guest_mem_t *m, const uint8_t *elf, size_t elf_len, con
     if (!guest_ptr(m, h.entry, 4)) return GUEST_LOAD_E_RANGE;
 
     out->entry = h.entry;
-    out->sp = build_stack(m, argv0, envp);
+    out->sp = build_stack(m, argv0);
     out->brk_start = (image_end + PAGE - 1) & ~(PAGE - 1);
     out->brk_limit = m->guest_base + m->size - GUEST_STACK_BYTES;
     if (out->brk_start > out->brk_limit) return GUEST_LOAD_E_RANGE;

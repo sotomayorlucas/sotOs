@@ -5,12 +5,11 @@ Corre un ejecutable Linux aarch64 sin modificar dentro de un sotBox.
 | Archivo | Qué es |
 |---|---|
 | `lucas.c` | el servidor de ABI: un PD que atiende las llamadas al sistema de su hijo |
-| `guest_loader.[ch]` | cargador ELF y pila inicial (con entorno); lógica pura, probada en el host |
-| `lucas_gfx.c`, `lucas_priv.h` | el módulo gráfico: socket Wayland emulado, `memfd`, `mmap` y el puente. **Solo se enlaza en un slot gráfico** |
-| `guest_shm.[ch]` | `memfd_create` y `mmap` sobre una arena de la memoria del invitado; lógica pura, probada en el host |
+| `guest_loader.[ch]` | cargador ELF y pila inicial; lógica pura, probada en el host |
+| `capsule_intake.[ch]` | qué se hace con cada cápsula que llega (se abre siempre, exista o no su conexión); lógica pura, probada en el host |
 | `linux_abi.h` | los números de llamada y de error que se entienden |
 | `stub.c` | la imagen vacía con la que arranca el PD hijo |
-| `guest/` | los programas invitados: `modbus_server` (libmodbus sin modificar) y `wl_demo` (un cliente Wayland), con una libc mínima |
+| `guest/` | programas Linux aarch64 estáticos con una libc mínima: `modbus_server` (libmodbus sin modificar), que corre acá y también dentro de la nanoVM de sotHyper, y `wl_demo` (un cliente Wayland), que corre solo en la nanoVM |
 
 ## Cómo se atrapa una llamada
 
@@ -35,56 +34,49 @@ falta. El LucAs de sotOs dependía de un parche al kernel para evitarlo.
 
 ## Qué soporta
 
-Un proceso, un hilo, ELF estático no PIE.
+Un proceso, un hilo, ELF estático no PIE, y **17 llamadas al sistema**:
+`write`, `brk`, `socket`, `bind`, `listen`, `accept`/`accept4`, `recvfrom`,
+`sendto`, `pselect6`, `setsockopt`, `shutdown`, `close`, `nanosleep`, `ioctl`,
+`exit`/`exit_group`. Cualquier otra devuelve `-ENOSYS` y queda contada en
+`slot 0 status`.
 
-- **En todo slot, 17 llamadas** (las de v0.1): `write`, `brk`, `socket`,
-  `bind`, `listen`, `accept`/`accept4`, `recvfrom`, `sendto`, `pselect6`,
-  `setsockopt`, `shutdown`, `close`, `nanosleep`, `ioctl`, `exit`/`exit_group`.
-- **Solo en un slot gráfico, 9 más** (v0.2, `lucas_gfx.c`): `connect`,
-  `sendmsg`, `recvmsg`, `ppoll`, `fcntl`, `memfd_create`, `ftruncate`, `mmap`,
-  `munmap`.
-
-Cualquier otra devuelve `-ENOSYS` y queda contada en `slot N status`.
-
-**Un desvío, aislado.** La hoja de versiones fija que LucAs es para servicios
-chicos y que lo gráfico pesado va a sotHyper. El slot gráfico va contra eso:
-existe porque era la forma más corta de tener un cliente Wayland real detrás
-de `wayland_bridge` antes de que sotHyper tenga dispositivos. Por eso está en
-un archivo aparte que el servidor del slot 0 y el del gemelo no enlazan
-(`tests/check_lucas_split.py` lo comprueba sobre los binarios): los dos PDs
-que abren cápsulas siguen siendo exactamente el LucAs de v0.1. **No se planea
-agrandar el slot gráfico** (hilos, una libc completa, libwayland): eso es de
-sotHyper. Si el puente se muda al VMM, `lucas_gfx.c`, `guest_shm.[ch]` y el
-slot 1 se pueden borrar sin tocar lo demás.
+Están todas en una tabla (`lucas_syscalls`, en `lucas.c`) y no hay otro camino
+por el que se atienda una llamada. `tests/check_lucas_syscalls.py` lee esa
+tabla **del binario** (`lucas_slot.elf` y `twin_slot.elf`) y falla si no son
+exactamente esas 17. La cuenta es una decisión de alcance
+([ROADMAP.md](../../docs/ROADMAP.md), principio 1): LucAs es para servicios
+chicos y estáticos, donde importa que quien abre las cápsulas sea mínimo. Lo
+que pide más que esto (sockets Unix, `mmap`, hilos, una libc completa) corre
+en una nanoVM de [sotHyper](../sothyper/README.md), con un Linux de verdad.
 
 - Los sockets no son sockets: `accept` entrega conexiones que Mercury ya
   aceptó y `recv` entrega el contenido de cápsulas verificadas.
 - `stdout`/`stderr` van a una terminal que el servidor dibuja en su ventana.
 - `bind` no elige nada: el puerto lo fija el SDF.
-- Los timeouts de `select` y de `ppoll` se ignoran salvo el de valor cero.
-- `mmap` y `memfd_create` reparten tramos de la memoria que el invitado ya
-  tiene (un cuarto de su región, debajo de la pila): el sotBox no puede mapear
-  nada nuevo. Diferencias con Linux en `guest_shm.h`.
-- `fcntl` acepta los flags y no los guarda; `connect` solo conoce un destino.
+- Los timeouts de `select` se ignoran salvo el de valor cero.
 
-## Slots de consola y slots gráficos
+## El slot gráfico que hubo en v0.2, y por qué ya no está
 
-El mismo `lucas.c` se compila tres veces (ver el `Makefile`):
+Mientras sotHyper no tenía dispositivos, `wayland_bridge` se integró primero
+sobre LucAs: un segundo slot (`lucas_slot_1`, `lucas_gfx_slot.elf`) con nueve
+llamadas más (`connect`, `sendmsg`, `recvmsg`, `ppoll`, `fcntl`,
+`memfd_create`, `ftruncate`, `mmap`, `munmap`) y un cliente Wayland adentro.
+Sirvió para validar el puente y el compositor con un cliente real, y se dejó
+aislado y marcado como andamio. Al cerrar v0.2 el puente pasó al VMM de
+sotHyper y el andamio se borró entero: `lucas_gfx.c`, `guest_shm.[ch]`,
+`lucas_priv.h`, su binario y su PD. La historia está en git
+(`git log -- execution/lucas/lucas_gfx.c`).
+
+## Variantes
+
+El mismo `lucas.c` se compila dos veces (ver el `Makefile`):
 
 | PD | Programa | Ventana | Red |
 |---|---|---|---|
-| `lucas_slot_0` | `modbus_server` | una terminal que dibuja LucAs con lo que el programa imprime | por Mercury |
+| `lucas_slot_0` | `modbus_server` | una terminal que dibuja LucAs con lo que el programa imprime | por Mercury (slot 0, `:502`) |
 | `twin_slot_0` | `modbus_server` | ninguna | solo `mercury_shadow` |
-| `lucas_slot_1` | `wl_demo` | las del programa: es un cliente Wayland | ninguna |
 
-En un slot gráfico (`SLOT_WINDOW_BRIDGE`) el invitado encuentra en su entorno
-`XDG_RUNTIME_DIR=/run/sot` y `WAYLAND_DISPLAY=wayland-0`. Al conectarse a ese
-socket habla con [wayland_bridge](../../userland/wayland_bridge/README.md), que
-vive en este PD: `sendmsg` le entrega bytes y descriptores (solo se pueden
-pasar `memfd`), `recvmsg` le devuelve eventos y el descriptor del mapa de
-teclado. Lo que el programa imprime sale por el serie con el prefijo `slot1|`.
-
-`sotsh`: `slot 1 status|start|stop`. Detenerlo cierra sus ventanas.
+`sotsh`: `slot 0 status|start|stop`.
 
 El LucAs de sotOs (x86_64, ~250 llamadas, hilos, señales, VFS, enlazado
 dinámico) no se portó: sus traps y su manejo de memoria dependían de sotKernel.
@@ -97,6 +89,8 @@ qemu-aarch64 build/guest/modbus_server.elf 1502
 ```
 
 `tests/guest_on_linux.py` hace ese intercambio y `tests/smoke_qemu.py` exige
-las mismas respuestas dentro del sotBox. `tests/wl_client_on_linux.py` corre
-`build/guest/wl_demo.elf` contra un servidor Wayland de socket, y
-`tests/wl_bridge_on_host.py` contra el puente alojado en un proceso del host.
+las mismas respuestas dentro del sotBox (y dentro de la nanoVM, por el otro
+puerto). `tests/wl_client_on_linux.py` corre `build/guest/wl_demo.elf` contra
+un servidor Wayland de socket; `tests/wl_bridge_on_host.py`, contra el puente
+alojado en un proceso del host; y `tests/wl_tunnel_on_host.py`, contra el
+proxy y el túnel de sotHyper.

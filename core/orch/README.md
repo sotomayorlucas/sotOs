@@ -10,8 +10,10 @@ del manifiesto que se genera del SDF) y el envío de pedidos por `sot/ctl.h`.
 Está enlazado en el mismo PD que la shell (`userland/sotsh/`).
 
 Lo que orch hace hoy: arrancar y detener un slot, pedirle estado, cambiar el
-perfil y la atenuación de Mercury. Sumar un slot es agregar su bloque al SDF y
-una línea a `peers[]`.
+perfil de Mercury y la atenuación de cada slot. Los slots se nombran por número
+(`slot0`, `slot1`), el mismo de la tabla de `mercury_gate`; que adentro haya un
+proceso sobre LucAs o una nanoVM de sotHyper no cambia cómo se les habla. Sumar
+un slot es agregar su bloque al SDF y una línea a `peers[]`.
 
 No migrado de sotOs: tiers, personas, pledge/unveil, pool de lanzamiento,
 `procd`. TODO(clementina).

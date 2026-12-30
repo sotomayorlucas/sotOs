@@ -30,17 +30,24 @@ typedef struct action {
     const char *command;      /* línea de sotsh */
 } action_t;
 
+/* El perfil es de toda la frontera; la atenuación y el ciclo de vida son por
+ * slot: el 0 es un proceso sobre LucAs y el 1 una nanoVM de sotHyper. */
 static const action_t actions[] = {
     { "Perfil HARDENING   (rechazar y cortar)",        "mercury profile hardening" },
     { "Perfil DECEPTION   (contestar con senuelo)",    "mercury profile deception" },
-    { "Atenuacion: lectura y escritura",               "mercury attenuate rw" },
-    { "Atenuacion: solo lectura",                      "mercury attenuate ro" },
-    { "sotBox slot 0: reiniciar",                      "slot 0 start" },
-    { "sotBox slot 0: detener",                        "slot 0 stop" },
-    { "sotBox slot 0: estado",                         "slot 0 status" },
-    { "Shadow Twin: estado",                           "shadow status" },
+    { "Slots: estado de los dos",                      "slots" },
+    { "Slot 0 (LucAs): lectura y escritura",           "mercury attenuate slot0 rw" },
+    { "Slot 0 (LucAs): solo lectura",                  "mercury attenuate slot0 ro" },
+    { "Slot 1 (nanoVM): lectura y escritura",          "mercury attenuate slot1 rw" },
+    { "Slot 1 (nanoVM): solo lectura",                 "mercury attenuate slot1 ro" },
+    { "Slot 0 (LucAs): reiniciar",                     "slot 0 start" },
+    { "Slot 1 (nanoVM): reiniciar",                    "slot 1 start" },
+    { "Slot 0 (LucAs): detener",                       "slot 0 stop" },
+    { "Slot 1 (nanoVM): detener",                      "slot 1 stop" },
+    { "Shadow Twin: estado (audita el slot 0)",        "shadow status" },
 };
 #define NACTIONS ((int)(sizeof actions / sizeof actions[0]))
+#define NSHORTCUTS 9            /* las teclas 1..9 eligen las primeras; el resto, con flechas o clic */
 
 static wlc_t window;
 static sot_duplex_t orch;
@@ -62,8 +69,8 @@ static void run_selected(void)
     }
 }
 
-#define ROW_TOP 36
-#define ROW_STEP 22
+#define ROW_TOP 32
+#define ROW_STEP 18
 
 static void draw(void)
 {
@@ -75,11 +82,15 @@ static void draw(void)
     for (int i = 0; i < NACTIONS; i++) {
         int y = ROW_TOP + i * ROW_STEP;
         bool sel = i == selected;
-        if (sel) gfx_fill(s, 8, y - 2, s->w - 16, 20, 0x0022A090u);
-        gfx_char(s, 14, y, (unsigned char)('1' + i), sel ? 0x00FFFFFFu : 0x0022A090u, GFX_TRANSPARENT);
+        if (sel) {
+            gfx_fill(s, 8, y - 1, s->w - 16, ROW_STEP, 0x0022A090u);
+        }
+        if (i < NSHORTCUTS) {
+            gfx_char(s, 14, y, (unsigned char)('1' + i), sel ? 0x00FFFFFFu : 0x0022A090u, GFX_TRANSPARENT);
+        }
         gfx_text(s, 34, y, actions[i].label, sel ? 0x00FFFFFFu : 0x00D0D0D0u, GFX_TRANSPARENT);
     }
-    int y = ROW_TOP + NACTIONS * ROW_STEP + 10;
+    int y = ROW_TOP + NACTIONS * ROW_STEP + 4;
     if (last_sent) {
         int x = gfx_text(s, 12, y, "enviado a sotsh: ", 0x00707880u, GFX_TRANSPARENT);
         gfx_text(s, x, y, last_sent, 0x00D0A030u, GFX_TRANSPARENT);
@@ -96,7 +107,7 @@ static bool on_key(uint32_t code)
         selected = (selected + 1) % NACTIONS;
     } else if (code == SOT_KEY_ENTER) {
         run_selected();
-    } else if (code >= 2 && code < 2 + (uint32_t)NACTIONS) {   /* teclas 1..8 de evdev */
+    } else if (code >= 2 && code < 2 + (uint32_t)NSHORTCUTS) {   /* teclas 1..9 de evdev */
         selected = (int)code - 2;
         run_selected();
     } else {
@@ -108,9 +119,9 @@ static bool on_key(uint32_t code)
 /* Un clic sobre una fila la elige y la ejecuta. */
 static bool on_click(const wlc_click_t *click)
 {
-    int row = (click->y - (ROW_TOP - 2)) / ROW_STEP;
+    int row = (click->y - (ROW_TOP - 1)) / ROW_STEP;
     if (!click->pressed || click->button != SOT_BTN_LEFT) return false;
-    if (click->y < ROW_TOP - 2 || row >= NACTIONS) return false;
+    if (click->y < ROW_TOP - 1 || row >= NACTIONS) return false;
     selected = row;
     run_selected();
     return true;

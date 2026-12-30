@@ -8,8 +8,10 @@
  * exactamente lo que ya puede hacer desde la red. Por eso net_stack no forma
  * parte del TCB de la propiedad de confinamiento (ver docs/ARCHITECTURE.md).
  *
- * Hace una sola cosa: aceptar conexiones TCP en el puerto de servicio y
- * reenviar bytes en ambos sentidos como registros sot/stream.h.
+ * Hace una sola cosa: aceptar conexiones TCP en los puertos de servicio y
+ * reenviar bytes en ambos sentidos como registros sot/stream.h. Escucha en un
+ * puerto por slot (L_SLOT_PORTS, system/include/layout.h) y le informa al gate
+ * a cuál llegó cada conexión; a qué slot corresponde lo decide el gate.
  */
 #include <microkit.h>
 #include <string.h>
@@ -135,9 +137,27 @@ static void from_gate(void)
     }
 }
 
+static const uint16_t service_ports[L_SLOT_COUNT] = L_SLOT_PORTS;
+
 static void netif_up(char *ip)
 {
-    sddf_dprintf("net_stack: interfaz arriba, %s:%d\n", ip, L_MODBUS_PORT);
+    sddf_dprintf("net_stack: interfaz arriba, %s\n", ip);
+}
+
+/* Abre un puerto de servicio. Todas las conexiones comparten la tabla conns[]. */
+static void listen_on(uint16_t port)
+{
+    struct tcp_pcb *l = tcp_new_ip_type(IPADDR_TYPE_V4);
+    err_t e = l ? tcp_bind(l, IP_ANY_TYPE, port) : ERR_MEM;
+    if (e == ERR_OK) {
+        l = tcp_listen_with_backlog_and_err(l, SOT_STREAM_MAX_CONNS, &e);
+    }
+    if (e != ERR_OK || !l) {
+        sddf_dprintf("net_stack: no se pudo escuchar en %d (err %d)\n", port, e);
+        return;
+    }
+    tcp_accept(l, on_accept);
+    sddf_dprintf("net_stack: escuchando en :%d\n", port);
 }
 
 void init(void)
@@ -149,13 +169,8 @@ void init(void)
     sddf_lwip_init(&lib_sddf_lwip_config, &net_config, &timer_config, rx_h, tx_h, L_NET_IP, NULL, netif_up, NULL, NULL, NULL);
     sddf_timer_set_timeout(timer_config.driver_id, LWIP_TICK_MS * NS_IN_MS);
 
-    struct tcp_pcb *l = tcp_new_ip_type(IPADDR_TYPE_V4);
-    err_t e = l ? tcp_bind(l, IP_ANY_TYPE, L_MODBUS_PORT) : ERR_MEM;
-    if (e == ERR_OK) l = tcp_listen_with_backlog_and_err(l, SOT_STREAM_MAX_CONNS, &e);
-    if (e != ERR_OK || !l) {
-        sddf_dprintf("net_stack: no se pudo escuchar en %d (err %d)\n", L_MODBUS_PORT, e);
-    } else {
-        tcp_accept(l, on_accept);
+    for (unsigned i = 0; i < L_SLOT_COUNT; i++) {
+        listen_on(service_ports[i]);
     }
     sddf_lwip_maybe_notify();
 }

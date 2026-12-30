@@ -4,11 +4,13 @@
  * Habla el protocolo Wayland estándar por donde lo habla cualquier cliente:
  * un socket Unix en $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, con el descriptor del
  * pool de wl_shm pasado por SCM_RIGHTS (memfd_create + ftruncate + mmap) y el
- * del mapa de teclado recibido igual. No sabe que existen sotOs, LucAs ni el
- * puente: es un proceso Linux aarch64 estático, y el mismo archivo corre
+ * del mapa de teclado recibido igual. No sabe que existen sotOs, sotHyper ni
+ * el puente: es un proceso Linux aarch64 estático, y el mismo archivo corre
  *   - en Linux (qemu-aarch64) contra un servidor Wayland de socket
  *     (tests/wl_client_on_linux.py), y
- *   - dentro de un sotBox, donde cada llamada al sistema termina en LucAs.
+ *   - dentro del invitado Linux de una nanoVM de sotHyper, donde del otro lado
+ *     del socket está wl_proxy (execution/sothyper/guest/wl_proxy.c).
+ * Comparte directorio con el servidor Modbus porque usa la misma libc mínima.
  *
  * No usa libwayland-client: en el árbol no hay una libc completa contra la
  * cual enlazarla (ver userland/wayland_bridge/README.md). Lo que escribe en el

@@ -12,6 +12,9 @@
 
 enum { SOT_PROFILE_HARDENING = 0, SOT_PROFILE_DECEPTION = 1 };
 
+#define SOT_MERC_STATUS_SLOTS 4u           /* lugar en la página; hoy el gate gobierna 2 */
+#define SOT_MERC_SLOT_ABSENT 0xffffffffu   /* el slot no existe en este sistema */
+
 typedef struct sot_merc_status {
     uint32_t magic;
     volatile uint32_t seq;
@@ -23,6 +26,9 @@ typedef struct sot_merc_status {
     uint64_t decoyed;
     uint64_t shadow_alerts;    /* lo incrementa gate al recibir alerta de shadow */
     uint64_t conns;
+    /* Agregado en v0.2 (al final: los campos anteriores no se movieron). */
+    uint32_t nslots;           /* cuántas entradas de slot_attenuation valen */
+    uint32_t slot_attenuation[SOT_MERC_STATUS_SLOTS];  /* máscara por slot, o SOT_MERC_SLOT_ABSENT */
 } sot_merc_status_t;
 
 static inline int sot_merc_status_read(const sot_merc_status_t *src, sot_merc_status_t *out)

@@ -10,7 +10,7 @@ Todo acá son PDs nativos de Microkit (Nivel 1), en C, sin asignación dinámica
 | `sot-launcher/` | `sot_launcher` | lanzador de teclado |
 | `mercury-ui/` | `mercury_ui` | monitor de la frontera |
 | `libsotui/` | (biblioteca) | primitivas de dibujo, fuente, cliente Wayland, emulador ANSI, mapa de teclado |
-| `wayland_bridge/` | (biblioteca) | traductor socket Wayland ↔ anillos, para los clientes Wayland de un invitado; lo aloja LucAs |
+| `wayland_bridge/` | (biblioteca) | traductor socket Wayland ↔ anillos, para los clientes Wayland de un invitado; lo aloja el VMM de sotHyper |
 
 ## El compositor por dentro
 
@@ -40,13 +40,18 @@ entrada en `clients[]` del compositor, y en el código `wlc_init()`,
 Las teclas salen de `wlc_next_key()` y los clics de `wlc_next_click()`
 (`sot-launcher/main.c` usa los dos).
 
-Un programa Linux con interfaz gráfica no es un cliente nativo: corre en un
-slot y llega al compositor por [wayland_bridge](wayland_bridge/README.md).
+Un programa Linux con interfaz gráfica no es un cliente nativo: corre dentro
+de una nanoVM y llega al compositor por [wayland_bridge](wayland_bridge/README.md).
 
 ## sotsh: qué significa "capability-first"
 
 - Todo comando que actúa sobre otro PD nombra un par, y `sotsh` solo lo alcanza
   si el SDF le dio un canal de control. `caps` lista esos canales.
+- Los slots se nombran por número, el de la tabla de `mercury_gate`: `slot 0`
+  es un proceso sobre LucAs y `slot 1` una nanoVM de sotHyper. `slots` muestra
+  el estado de los dos; `slot <n> status|start|stop` vale para cualquiera;
+  `mercury attenuate slot<n> rw|ro|none` cambia la atenuación de uno solo; y
+  `slot 1 console` / `slot 1 send <texto>` son la consola del invitado.
 - `pd` muestra todos los PDs (los lee de un manifiesto generado del SDF), y de
   los que no alcanza dice que no los puede observar.
 - No hay ambiente global: ni archivos, ni PATH, ni forma de nombrar otra cosa.

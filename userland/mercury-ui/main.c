@@ -9,6 +9,7 @@
  */
 #include <microkit.h>
 #include <string.h>
+#include <sot/ctl.h>
 #include <sot/mercury_status.h>
 #include <sot/mercury_events.h>
 #include "layout.h"
@@ -112,6 +113,18 @@ static int put_number(gfx_surf_t *s, int x, int y, const char *label, uint64_t v
     return x + 2 * GFX_CW;
 }
 
+/* Con las mismas palabras que usa `mercury attenuate` en sotsh: entran las de
+ * todos los slots en un renglón. */
+static const char *attenuation_name(uint32_t mask)
+{
+    switch (mask) {
+    case SOT_ATT_READ | SOT_ATT_WRITE: return "rw";
+    case SOT_ATT_READ:                 return "ro (solo lectura)";
+    case SOT_ATT_WRITE:                return "wo";
+    default:                           return "none (nada pasa)";
+    }
+}
+
 static void draw_summary(gfx_surf_t *s)
 {
     sot_merc_status_t st;
@@ -120,12 +133,18 @@ static void draw_summary(gfx_surf_t *s)
         return;
     }
     bool deception = st.profile == SOT_PROFILE_DECEPTION;
-    const char *att = st.attenuation == 3 ? "lectura+escritura" : st.attenuation == 1 ? "solo lectura"
-                    : st.attenuation == 0 ? "nada pasa" : "solo escritura";
     int x = gfx_text(s, 8, 6, "perfil ", COL_DIM, GFX_TRANSPARENT);
     x = gfx_text(s, x, 6, deception ? "DECEPTION" : "HARDENING", deception ? COL_DECOY : COL_REJECT, GFX_TRANSPARENT);
-    x = gfx_text(s, x, 6, "   atenuacion slot0: ", COL_DIM, GFX_TRANSPARENT);
-    gfx_text(s, x, 6, att, COL_TEXT, GFX_TRANSPARENT);
+    x = gfx_text(s, x, 6, "   atenuacion", COL_DIM, GFX_TRANSPARENT);
+    /* Una por slot. El número de slots viene de otro PD: se acota al de la página. */
+    uint32_t nslots = st.nslots < SOT_MERC_STATUS_SLOTS ? st.nslots : SOT_MERC_STATUS_SLOTS;
+    for (uint32_t i = 0; i < nslots; i++) {
+        char label[] = " slot0: ";
+        label[5] = (char)('0' + i);
+        if (st.slot_attenuation[i] == SOT_MERC_SLOT_ABSENT) continue;
+        x = gfx_text(s, x, 6, label, COL_DIM, GFX_TRANSPARENT);
+        x = gfx_text(s, x, 6, attenuation_name(st.slot_attenuation[i]), COL_TEXT, GFX_TRANSPARENT);
+    }
 
     x = 8;
     x = put_number(s, x, 26, "aceptados ", st.accepted, COL_OK);
