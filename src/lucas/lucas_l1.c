@@ -57,7 +57,8 @@ int create_client_vspace(lucas_state_t *st) {
 /*
  * lucas_elf_load_program — load a validated program (static OR dynamic) into
  * the ALREADY-CREATED client vspace, setting st->entry_point and, for dynamic
- * binaries, the auxv state (bin_* and interp_base) and brk_base.
+ * binaries, the auxv state (bin_* and interp_base) and brk_base.  A static-pie
+ * is a dynamic one without interpreter.
  *
  * Shared by lucas_run_l1 (initial slot-0 boot) and sotbox_init (spawn.c, the
  * fixture-spawn path) so both honour PT_INTERP.  Static path is unchanged
@@ -82,12 +83,8 @@ int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
     /* Dynamic PIE: load the binary at BIN_BASE, then ld-musl at INTERP_BASE,
      * then jump to ld-musl's entry. */
     char interp[128] = {0};
-    if (!lucas_elf_get_interp(elf_bytes, (size_t)elf_size,
-                              interp, sizeof(interp))) {
-        printf("[lucas] dynamic ELF but no PT_INTERP path\n");
-        return -1;
-    }
-    printf("[lucas] dynamic ELF · interp='%s'\n", interp);
+    const bool self = !lucas_elf_get_interp(elf_bytes, (size_t)elf_size, interp, sizeof(interp));   /* static-pie */
+    printf("[lucas] dynamic ELF · interp='%s'\n", self ? "(ninguno: se reubica solo)" : interp);
     /* Un espacio nuevo: sin el tramo de la imagen anterior ni sus protecciones.  El tramo lo anota solo el cargador
      * estatico (lucas_elf_load_into_client); sin esto un dinamico se quedaba con el del programa anterior (busybox:
      * 0x400000..0x714000), que fork y lucas_copy_to_client leen.  En cero fork usa su ventana por omision, donde un
@@ -127,6 +124,16 @@ int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
     st->bin_phnum       = lucas_elf_phnum(elf_bytes);
     st->bin_phent       = lucas_elf_phentsize(elf_bytes);
     st->bin_entry_vaddr = LUCAS_DYN_BIN_BASE + lucas_elf_entry(elf_bytes);
+
+    if (self) {
+        /* Sin cargador: entra directo al programa, y AT_BASE va en 0, como en Linux. */
+        st->interp_base = 0;
+        st->entry_point = st->bin_entry_vaddr;
+        st->brk_base = st->brk_top = st->brk_mapped_top = LUCAS_DYN_BRK_BASE;
+        printf("[lucas] static-pie ready · bin_base=0x%lx entry=0x%lx phdr=0x%lx phnum=%u\n", (unsigned long)st->bin_base,
+               (unsigned long)st->entry_point, (unsigned long)st->bin_phdr_vaddr, st->bin_phnum);
+        return 0;
+    }
 
     /* 2. Fetch ld-musl from the binstore by its basename.  The INTERP path is
      *    an absolute "/lib/..." string; the binstore is keyed by basename. */

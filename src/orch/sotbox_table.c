@@ -239,11 +239,23 @@ uint32_t sotbox_display_pid_for_procd_slot(uint32_t procd_slot) {
  * de inmediato y el shell seguia sin esperar (bash 4.4 de la persona SUSE: `sleep 3` devolvia el prompt al instante y la salida de `cat` llegaba con un comando de retraso). */
 static int64_t pid_arg_as_pid_t(int64_t pid) { return (int64_t)(int32_t)pid; }
 
+/* El proceso al que pertenece ese numero de hilo, 0 si no es de ninguno: donde Linux acepta un pid, acepta un tid. */
+static lucas_state_t *owner_of_tid(int64_t tid) {
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = g_slots[i];
+        if (!st || st->exited) continue;
+        for (int k = 0; k < LUCAS_MAX_THREADS; ++k)
+            if (st->thread_list[k].tcb && (int64_t)st->thread_list[k].guest_tid == tid) return st;
+    }
+    return NULL;
+}
+
 int64_t sotbox_pid_arg_to_synthetic(int64_t pid) {
     pid = pid_arg_as_pid_t(pid);
     if (pid <= 0) return pid;
     if (pid <= (int64_t)SOTBOX_MAX_SLOTS) return pid;      /* already synthetic */
     uint32_t s = sotbox_display_to_synthetic_pid((uint32_t)pid);
+    if (!s) { const lucas_state_t *st = owner_of_tid(pid); if (st) s = (uint32_t)st->synthetic_pid; }
     return s ? (int64_t)s : pid;                           /* unknown · unchanged */
 }
 
@@ -266,6 +278,7 @@ int64_t sotbox_pid_arg_to_key(int64_t pid) {
         lucas_state_t *st = g_slots[i];
         if (st && sotbox_pid_display_for(st) == (uint32_t)pid) return (int64_t)st->proc_id;
     }
+    { const lucas_state_t *st = owner_of_tid(pid); if (st) return (int64_t)st->proc_id; }
     uint32_t z = sotbox_zombie_key_of_display((uint32_t)pid);
     return z ? (int64_t)z : pid;
 }
@@ -771,9 +784,7 @@ void sotbox_destroy(int slot) {
          * aca lo liberaba dos veces (capinv double-free-cslot, sysfuzz semilla 0x5201
          * lote 30: el padre del fuzzer dormia cuando el dueño de su TEXT murio).  La
          * misma guarda que lucas_proc_terminate_by_signal. */
-        if (sh->waiting_reply_cap &&
-            (sh->waiting_reply_cap == sh->timer_reply_cslot ||
-             sh->waiting_reply_cap == sh->console_reply_cslot))
+        if (sh->waiting_reply_cap && sh->waiting_reply_cap == sh->console_reply_cslot)
             sh->waiting_reply_cap = 0;
         sotbox_drop_waiting_reply_cap(sh);
         int sh_pid = sh->synthetic_pid;

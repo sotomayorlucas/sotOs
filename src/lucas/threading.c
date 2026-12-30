@@ -578,7 +578,7 @@ int lucas_thread_exit_one(lucas_state_t *st, sot_cap_t tcb) {
 
         uint32_t pd_tid = st->thread_list[i].procd_tid;
         uint64_t rhead  = st->thread_list[i].robust_list_head;
-        if (rhead != 0 && pd_tid != 0) lucas_walk_robust_list(st, rhead, pd_tid);
+        if (rhead != 0) lucas_walk_robust_list(st, rhead, st->thread_list[i].guest_tid);   /* el que esta escrito en el mutex */
 
         uint64_t ctp = st->thread_list[i].clear_tid_ptr;
         if (ctp != 0) {
@@ -593,6 +593,7 @@ int lucas_thread_exit_one(lucas_state_t *st, sot_cap_t tcb) {
 
         CAPTRACE(tcb, "exit_one/TCB_Suspend");
         (void)gt_suspend(tcb);
+        { extern uint64_t lucas_sleep_forget(lucas_state_t *, sot_cap_t); (void)lucas_sleep_forget(st, tcb); }
         /* La pagina IPC del hilo se desmapea con el: la ranura queda libre y el
          * proximo clone que la reuse mapea su buffer en la MISMA direccion.  Sin
          * esto ese mapeo fallaba («thread creation failed (stage -2)») y un
@@ -633,9 +634,7 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
          * still-running thread is safe because lucas is single-vCPU. */
         uint32_t pd_tid = st->thread_list[i].procd_tid;
         uint64_t rhead  = st->thread_list[i].robust_list_head;
-        if (rhead != 0 && pd_tid != 0) {
-            lucas_walk_robust_list(st, rhead, pd_tid);
-        }
+        if (rhead != 0) lucas_walk_robust_list(st, rhead, st->thread_list[i].guest_tid);
 
         /* PR 13 · also handle clear_tid_ptr · Linux semantics: kernel
          * writes 0 at clear_tid_ptr on thread exit and wakes one futex
@@ -654,6 +653,7 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
             (void)lucas_futex_wake_bitset(st, ctp, 1, ~0u);
         }
 
+        { extern uint64_t lucas_sleep_forget(lucas_state_t *, sot_cap_t); (void)lucas_sleep_forget(st, t); }
         int err = gt_suspend(t);
         if (err) {
             printf("[lucas] threads_suspend_all: TCB_Suspend(cap=%lu) failed err=%d\n",
@@ -712,7 +712,7 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
  * Returns the new synthetic_tid on success, or -errno on failure. */
 int64_t lucas_thread_clone(lucas_state_t *st,
                            uint64_t newsp, uint64_t tls,
-                           uint64_t flags, uint64_t ctid,
+                           uint64_t flags, uint64_t ptid, uint64_t ctid,
                            const lucas_thread_start_t *start) {
     /* PR 13 · the helper now receives ctid (child_tid_ptr from
      * lucas_sys_clone) so the procd OP_CLONE announce carries the
@@ -867,6 +867,20 @@ int64_t lucas_thread_clone(lucas_state_t *st,
         }
     }
 
+    extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+    extern uint32_t sotbox_pid_display_for(lucas_state_t *);
+    int tid = ++st->next_tid;
+    if (tid == 0) tid = ++st->next_tid;   /* avoid 0 */
+    /* El numero del hilo se escribe donde lo pidieron ANTES de que corra nadie.  No se escribia, con un comentario que lo
+     * daba por hecho en glibc: es el kernel quien llena pthread->tid, y con un 0 ahi pthread_join vuelve sin esperar y dos
+     * hilos son «el mismo dueño» de un mutex recursivo (S-051). */
+    if (st->display_pid == 0) st->display_pid = sotbox_pid_display_for(st);
+    const uint32_t guest_tid = (uint32_t)st->display_pid + (uint32_t)tid;
+    if (!start) {
+        if ((flags & 0x00100000ULL) && ptid) (void)lucas_copy_to_client(st, (uintptr_t)ptid, &guest_tid, sizeof guest_tid);   /* PARENT_SETTID */
+        if ((flags & 0x01000000ULL) && ctid) (void)lucas_copy_to_client(st, (uintptr_t)ctid, &guest_tid, sizeof guest_tid);   /* CHILD_SETTID */
+    }
+
     /* Resume the new TCB. */
     int rerr = gt_resume(new_tcb);
     if (rerr) {
@@ -882,8 +896,6 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * index so subsequent fields (procd_tid, robust_list_head,
      * clear_tid_ptr) can be filled in below after the procd announce
      * returns. */
-    int tid = ++st->next_tid;
-    if (tid == 0) tid = ++st->next_tid;   /* avoid 0 */
     /* Pick a FREE slot, not n_threads.  Using the count as an index assumed
      * threads only ever go away all at once (suspend_all); now that a single
      * thread can retire on exit(2), the count no longer tracks which entries
@@ -891,6 +903,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     st->n_threads++;
     st->thread_list[slot_idx].tcb              = new_tcb;
     st->thread_list[slot_idx].procd_tid        = 0;
+    st->thread_list[slot_idx].guest_tid        = guest_tid;
     st->thread_list[slot_idx].robust_list_head = 0;
     /* CLONE_CHILD_CLEARTID (0x00200000) · the address the kernel must zero and
      * wake on thread exit.  It was being discarded — the field was set to 0
@@ -930,13 +943,12 @@ int64_t lucas_thread_clone(lucas_state_t *st,
                    pd_rc);
         } else {
             st->thread_list[slot_idx].procd_tid     = pd_tid;
-            st->thread_list[slot_idx].clear_tid_ptr = ctid;
             printf("[lucas] procd thread announced pd_tid=%u (owner_slot=%u local_tid=%d)\n",
                    pd_tid, st->procd_slot, tid);
         }
     }
 
-    return (int64_t)tid;
+    return start ? (int64_t)tid : (int64_t)guest_tid;
 }
 
 /* Expire timed futex waits.  Called from the fault loop's idle branch beside

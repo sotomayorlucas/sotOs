@@ -352,13 +352,12 @@ static void cancel_all_waits(lucas_state_t *st)
             memset(&st->parks[i], 0, sizeof(st->parks[i]));
         }
     }
-    /* nanosleep · no pasa por parks[]: cslot permanente, estado WAITING_FOR_TIMER.  El plazo se retoma. */
-    if (st->timer_deadline_ms || st->timer_parked_tcb) {
-        stop_restart_put(st, st->timer_parked_tcb ? st->timer_parked_tcb : st->client_tcb, st->timer_deadline_ms, 1);
-        if (st->timer_reply_cslot && st->arena) gm_cap_delete(st, st->timer_reply_cslot);
-        if (st->waiting_reply_cap == st->timer_reply_cslot) st->waiting_reply_cap = 0;
-        st->timer_deadline_ms = 0; st->timer_parked_tcb = 0; st->timer_rem_vaddr = 0;
-    }
+    /* nanosleep · no pasa por parks[]: una entrada por hilo dormido (sleeps[]).  El plazo de cada uno se retoma. */
+    { extern uint64_t lucas_sleep_forget(lucas_state_t *, sot_cap_t);
+      for (int i = 0; i <= LUCAS_MAX_THREADS; ++i) {
+          const sot_cap_t who = st->sleeps[i].tcb;
+          if (who) stop_restart_put(st, who, lucas_sleep_forget(st, who), 1);
+      } }
     /* pipe · cslot propio, fuera de parks[] (orch/pipe.c) */
     if (st->pipe_reply_cap) {
         if (st->arena) gm_cap_delete(st, st->pipe_reply_cap);
@@ -381,8 +380,7 @@ static void cancel_all_waits(lucas_state_t *st)
         }
     }
     /* lo que quede en el campo compartido es de un camino sin tabla: se suelta */
-    if (st->waiting_reply_cap &&
-        st->waiting_reply_cap != st->timer_reply_cslot && st->waiting_reply_cap != st->console_reply_cslot)
+    if (st->waiting_reply_cap && st->waiting_reply_cap != st->console_reply_cslot)
         sotbox_drop_waiting_reply_cap(st);
     st->waiting_reply_cap = 0;
     /* campos laterales de cada espera */
@@ -505,7 +503,8 @@ void lucas_signals_deliver_async(lucas_state_t *st)
     if (!tcb) return;
     for (int i = 0; i < LUCAS_PARKS_MAX; ++i)
         if (st->parks[i].kind != LUCAS_PARK_NONE && (st->parks[i].tcb == tcb || st->parks[i].tcb == 0)) return;
-    if (st->timer_parked_tcb == tcb || st->pipe_parked_tcb == tcb || tcb_in_futex_wait(st, tcb)) return;
+    for (int i = 0; i <= LUCAS_MAX_THREADS; ++i) if (st->sleeps[i].tcb == tcb) return;
+    if (st->pipe_parked_tcb == tcb || tcb_in_futex_wait(st, tcb)) return;
     if (gt_suspend(tcb) != 0) return;
     sot_UserContext regs;
     int delivered = 0;

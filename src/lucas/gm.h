@@ -230,6 +230,16 @@ static inline int gm_remap(lucas_state_t *st, uintptr_t va, sot_CapRights_t righ
 /* Unmap a frame we hold from wherever the kernel has it mapped (the page records are not touched: for orch's own scratch frames). */
 static inline int gm_unmap_frame(sot_cap_t frame) { return SOT_OBJ_FN(SOT_OBJ_UNMAP_FRAME, frame, 0, 0, 0) < 0 ? -1 : 0; }
 
+/* PROT_NONE on the page at va: out of the page table, still ours, and written down as such.  Without the note, giving it back the
+ * rights it had was «nothing to change» and the page never returned: the program faulted on it forever (S-053). */
+static inline void gm_hide_page(lucas_state_t *st, uintptr_t va)
+{
+    struct sot_pg *p = sot_space_find(gm_g(st)->space, va & ~4095ULL);
+    if (!p) return;
+    (void)gm_unmap_frame((sot_cap_t)p->frame);
+    p->rights = 0;
+}
+
 /* Map the frame `frame` into the guest outside any reservation (its IPC buffer): recorded like any page. 0 or -1. */
 static inline int gm_map_raw(lucas_state_t *st, sot_cap_t frame, void *va, sot_CapRights_t rights, int cacheable)
 {

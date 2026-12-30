@@ -993,7 +993,25 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
         }
     }
 
-    if (label == LUCAS_FAULT_VM && st->is_dynamic) {
+    /* La pagina ESTA (bit 0 del codigo de error) y el acceso fallo igual: es un permiso, no un hueco, y respaldarla no cambia
+     * nada.  Los dos atajos de abajo contestaban «ya esta mapeada, listo» y el programa volvia a fallar en la misma
+     * instruccion para siempre: escribir en una constante giraba a 52 mil faltas por segundo, con orch atendiendolas, donde
+     * Linux manda SIGSEGV (S-052). */
+    bool hole = label == LUCAS_FAULT_VM && !(mr3 & 1u);
+    /* Y por si algun respaldo dice que si y no alcanza: la misma instruccion, en la misma direccion, muchas veces seguidas y
+     * sin nada en el medio, no va a andar la proxima. */
+    static struct { const lucas_state_t *who; uint64_t ip, at; unsigned n; } again;
+    if (label == LUCAS_FAULT_VM) {
+        if (again.who == st && again.ip == mr0 && again.at == mr1) again.n++;
+        else { again.who = st; again.ip = mr0; again.at = mr1; again.n = 0; }
+        if (again.n >= 1000) {
+            printf("[lucas] pid=%d · la misma falta %u veces · ip=0x%lx dir=0x%lx codigo=0x%lx · se corta\n",
+                   st->synthetic_pid, again.n, (unsigned long)mr0, (unsigned long)mr1, (unsigned long)mr3);
+            hole = false;
+        }
+    }
+
+    if (hole && st->is_dynamic) {
         extern int lucas_lazy_back_page_ex(lucas_state_t *st, uintptr_t fault_vaddr, int is_write);
         /* x86-64 VMFault MR3 = page-fault error code; bit1 = write access. */
         int is_write = (int)((mr3 >> 1) & 1u);
@@ -1010,7 +1028,7 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
      * alike, and only ever fires on the anomaly — a normally-mapped brk page is
      * a no-op inside the helper.  A fault AT OR ABOVE brk_top is left for the
      * fatal path, and diagnosed below so a genuine over-read is not hidden. */
-    if (label == LUCAS_FAULT_VM) {
+    if (hole) {
         extern int lucas_brk_back_page(lucas_state_t *st, uintptr_t fault_vaddr);
         if (lucas_brk_back_page(st, (uintptr_t)mr1) == 0) {
             sot_msg_reply_label(0);
@@ -1071,8 +1089,8 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
         /* El prot sale de LA RESERVA, no de una constante.  Antes esta linea
          * pasaba READ|WRITE fijo, que es inventarse el permiso: una reserva
          * PROT_NONE quedaba accesible al primer toque. */
-        extern int lucas_mmap_commit_on_fault(lucas_state_t *, uintptr_t);
-        if (lucas_mmap_commit_on_fault(st, (uintptr_t)mr1)) {
+        extern int lucas_mmap_commit_on_fault(lucas_state_t *, uintptr_t, int present, int is_write);
+        if (lucas_mmap_commit_on_fault(st, (uintptr_t)mr1, !hole, (int)((mr3 >> 1) & 1u))) {
             sot_msg_reply_label(0);
             return 0;
         }

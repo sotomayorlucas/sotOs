@@ -61,7 +61,7 @@ typedef enum {
     SOTBOX_STATE_REAPING                = 15, /* teardown entered; resources are being reclaimed. */
     SOTBOX_STATE_REAPED                 = 16, /* teardown completed; slot will be freed. */
     SOTBOX_STATE_FAILED                 = 17, /* spawn/teardown failed before normal lifecycle completion. */
-    /* nanosleep/clock_nanosleep · parked until timer_deadline_ms.  Same park
+    /* nanosleep/clock_nanosleep · parked until its deadline (sleeps[]).  Same park
      * machinery as WAITING_FOR_CONSOLE: SaveCaller into the reusable reply
      * cslot, return LUCAS_WAIT4_DEFERRED, and let the fault loop's idle branch
      * wake it.  Before this the handler returned 0 immediately -- `sleep 10`
@@ -916,26 +916,15 @@ typedef struct lucas_state {
      * thing fourteen of the sixteen waking paths ever used. */
     sot_cap_t               waiting_parked_tcb;
     int                     waiting_for_pid;      /* -1 = any; >0 = specific */
-    /* Monotonic milliseconds at which a WAITING_FOR_TIMER box becomes runnable. */
-    uint64_t                timer_deadline_ms;
-    /* The timer park's OWN reusable reply cslot.  It borrowed
-     * console_reply_cslot at first, which was wrong in a way that only a
-     * multi-threaded box shows: that slot belongs to the three console parks,
-     * the park sequence CNode_Deletes it before SaveCaller, and so a sleep
-     * issued while another thread sat blocked on read(fd0) destroyed the
-     * console waiter's saved reply cap -- that thread could then never be
-     * woken, and the cap was gone rather than leaked. One slot per waiting
-     * PRIMITIVE, not one per sotbox. */
-    sot_cap_t               timer_reply_cslot;
-    /* The TCB that called nanosleep.  NOT client_tcb: a multi-threaded box parks
-     * DIFFERENT threads on DIFFERENT primitives at once, and resuming
-     * client_tcb would write the sleeper's return value and stepped rip into
-     * whichever thread happens to be the main one -- corrupting that thread and
-     * leaving the sleeper parked forever.  Python's time.sleep() reaches here
-     * through clock_nanosleep, so a threaded script is enough to hit it.  The
-     * futex path learned this first (see cur_fault_tcb below and the dpkg-deb
-     * note further down); this mirrors it. */
-    sot_cap_t               timer_parked_tcb;
+    /* nanosleep · una entrada por HILO dormido.  Era una por caja, colgada del estado de la caja: si un hilo dormia y otro se
+     * quedaba esperando un mutex, el estado pasaba a ser el del segundo y el primero no despertaba nunca; y si dormian dos,
+     * el segundo borraba la reply cap del primero (S-051).  `cslot` es de la entrada y se reusa: lo recoge la arena. */
+    struct {
+        sot_cap_t   tcb;                /* 0 = libre */
+        sot_cap_t   cslot;
+        uint64_t    deadline_ms;        /* en milisegundos monotonicos */
+        uint64_t    rem_vaddr;          /* donde escribir el resto si una señal lo interrumpe (0 = NULL) */
+    } sleeps[LUCAS_MAX_THREADS + 1];
     uint64_t                waiting_status_vaddr; /* client vaddr for wstatus, or 0 */
 
     /* L3b-T4: pipe-blocking fields. */
@@ -1210,8 +1199,6 @@ typedef struct lucas_state {
      * Un park por caja: una segunda sigsuspend concurrente en otro hilo pisa esto. */
     uint64_t    suspend_saved_mask;
     uint8_t     suspend_restore;
-    /* nanosleep · donde escribir el resto si una señal lo interrumpe (0 = NULL) */
-    uint64_t    timer_rem_vaddr;
     /* waitid · el siginfo_t de salida (0 = es un wait4 clasico).  waitid lo fija
      * alrededor de su llamada a lucas_sys_wait4; el park lo copia a waiting_*. */
     uint64_t    waitid_infop_vaddr;
@@ -1454,6 +1441,7 @@ typedef struct lucas_state {
     struct {
         sot_cap_t  tcb;                 /* 0 = empty slot */
         uint32_t   procd_tid;           /* tid assigned by procd at clone announce · 0 if not announced */
+        uint32_t   guest_tid;           /* el que ve el programa: lo que devolvio clone, lo que escribio en ptid y gettid() */
         int64_t    cpu_sys_ns;          /* tiempo de SISTEMA de este hilo (sus faltas) · jobctl.c; el de usuario lo tiene el kernel */
         uint64_t   robust_list_head;    /* per-thread robust list head ptr · 0 = none registered */
         uint64_t   clear_tid_ptr;       /* per-thread clear_child_tid · 0 = none registered */

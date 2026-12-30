@@ -377,7 +377,6 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->alarm_interval_ns = 0;      /* a child fires a SIGALRM its parent armed          */
     { extern void lucas_ptimers_drop_posix(lucas_state_t *); lucas_ptimers_drop_posix(child); }   /* timer_create: no se heredan */
     child->suspend_restore   = 0;
-    child->timer_rem_vaddr   = 0;
     child->waitid_infop_vaddr = 0; child->waiting_infop_vaddr = 0; child->waiting_waitid = 0;
     child->waiting_options   = 0;
     /* CPU consumida, itimers de CPU, estado de parada y plazos a retomar: del padre, no del hijo (jobctl.c) */
@@ -423,7 +422,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * hijo durmiendo a la vez (abi_probe, kill-default-terminates): el padre
      * despertaba con su TCB escrito y sin reply → colgado para siempre.  Cada
      * caja pide los suyos en su primer park. */
-    child->timer_reply_cslot        = 0;
+    memset(child->sleeps, 0, sizeof(child->sleeps));
     child->console_reply_cslot      = 0;
     memset(child->parks, 0, sizeof(child->parks));   /* un park es de un hilo del padre */
     { extern void lucas_ofd_box_forked(lucas_state_t *); lucas_ofd_box_forked(child); }   /* mismas descripciones, mismo offset */
@@ -997,7 +996,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
      * hijo durmiendo a la vez (abi_probe, kill-default-terminates): el padre
      * despertaba con su TCB escrito y sin reply → colgado para siempre.  Cada
      * caja pide los suyos en su primer park. */
-    child->timer_reply_cslot        = 0;
+    memset(child->sleeps, 0, sizeof(child->sleeps));
     child->console_reply_cslot      = 0;
     memset(child->parks, 0, sizeof(child->parks));   /* un park es de un hilo del padre */
     { extern void lucas_ofd_box_forked(lucas_state_t *); lucas_ofd_box_forked(child); }   /* mismas descripciones, mismo offset */
