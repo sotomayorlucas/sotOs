@@ -984,6 +984,50 @@ static void t_sigreturn_noframe(void)
     check("sigreturn-noframe"); outs("sig="); outd(how); endl();
 }
 
+/* "" no nombra ningun archivo: ENOENT en todas, salvo que se pida AT_EMPTY_PATH.  El señuelo contestaba por la carpeta
+ * actual, y `pip install` se caia listando "" despues de que le dijeran que era una carpeta. */
+static void t_empty_path(const char *dir)
+{
+    static u8 b[512]; char f[80]; int i = 0; while (dir[i]) { f[i] = dir[i]; i++; } f[i++] = '/'; f[i++] = 'v'; f[i] = 0;
+    i64 d = S3(N_open, dir, 0200000 /* O_DIRECTORY */, 0), in = S1(N_inotify_init1, 0);
+    const struct { const char *name; i64 rc; } r[] = {
+        { "stat", S2(4, "", b) }, { "lstat", S2(6, "", b) }, { "newfstatat", S4(262, -100, "", b, 0) },
+        { "newfstatat-nofollow", S4(262, -100, "", b, 0x100) }, { "newfstatat-dirfd", S4(262, d, "", b, 0) },
+        { "newfstatat-emptypath", S4(262, d, "", b, 0x1000) }, { "statx", S5(332, -100, "", 0, 0x7ff, b) },
+        { "statx-emptypath", S5(332, d, "", 0x1000, 0x7ff, b) }, { "statfs", S2(137, "", b) },
+        { "access", S2(21, "", 0) }, { "faccessat", S3(269, -100, "", 0) }, { "readlink", S3(89, "", b, 64) },
+        { "open", S3(N_open, "", 0, 0) }, { "open-creat", S3(N_open, "", 0101, 0644) }, { "openat-dirfd", S4(257, d, "", 0, 0) },
+        { "mkdir", S2(N_mkdir, "", 0755) }, { "mkdirat-dirfd", S3(258, d, "", 0755) }, { "rmdir", S1(N_rmdir, "") },
+        { "unlink", S1(N_unlink, "") }, { "unlinkat-dirfd", S3(263, d, "", 0) }, { "chdir", S1(80, "") },
+        { "rename-from", S2(N_rename, "", f) }, { "rename-to", S2(N_rename, f, "") }, { "truncate", S2(76, "", 0) },
+        { "chmod", S2(90, "", 0644) }, { "chown", S3(N_chown, "", 0, 0) }, { "utimensat", S4(N_utimensat, -100, "", 0, 0) },
+        { "link-from", S2(N_link, "", f) }, { "symlink-target", S2(N_symlink, "", f) }, { "symlink-name", S2(N_symlink, "x", "") },
+        { "execve", S3(N_execve, "", 0, 0) }, { "inotify", S3(N_inotify_add_watch, in, "", 2) },
+    };
+    for (u64 k = 0; k < sizeof r / sizeof r[0]; ++k) { outs("CHECK empty-path-"); outs(r[k].name); outs(" "); errname(r[k].rc > 0 ? 0 : r[k].rc); endl(); }
+    (void)S1(N_close, d); (void)S1(N_close, in);
+}
+
+/* fchdir cambia la carpeta de verdad: lo relativo se busca ahi, y se vuelve con el descriptor de antes. */
+static void t_fchdir(const char *dir)
+{
+    static char was[256], now[256]; static u8 b[256];
+    (void)S2(79, was, sizeof was);
+    i64 back = S3(N_open, ".", 0200000, 0), d = S3(N_open, dir, 0200000, 0);
+    i64 rc = S1(81, d); (void)S2(79, now, sizeof now);
+    check("fchdir"); outs("rc="); errname(rc); outs(" donde="); outs(streq(now, dir) ? "dir" : now); endl();
+    i64 mk = S2(N_mkdir, "hijo", 0755), st = S2(4, "hijo", b);
+    char abs[96]; int i = 0; while (dir[i]) { abs[i] = dir[i]; i++; } { const char *h = "/hijo"; int k = 0; while (h[k]) abs[i++] = h[k++]; } abs[i] = 0;
+    i64 sa = S2(4, abs, b);
+    check("fchdir-relativo"); outs("mkdir="); errname(mk); outs(" stat="); errname(st); outs(" absoluto="); errname(sa); endl();
+    (void)S1(N_rmdir, abs);
+    rc = S1(81, back); (void)S2(79, now, sizeof now);
+    check("fchdir-vuelta"); outs("rc="); errname(rc); outs(" misma="); outd(streq(now, was)); endl();
+    i32 p[2]; (void)S1(N_pipe, p);
+    check("fchdir-malos"); outs("cerrado="); errname(S1(81, 77)); outs(" negativo="); errname(S1(81, -1)); outs(" pipe="); errname(S1(81, p[0])); endl();
+    (void)S1(N_close, p[0]); (void)S1(N_close, p[1]); (void)S1(N_close, back); (void)S1(N_close, d);
+}
+
 int cmain(long argc, char **argv)
 {
     my_pid = S0(N_getpid);
@@ -1007,6 +1051,7 @@ int cmain(long argc, char **argv)
     t_pipe_signal(0); t_pipe_signal(1); t_futex_signal(0); t_futex_signal(1); t_futex_signal_nodeadline();
     t_open_lowest_fd(); t_orphan_survives();
     t_archprctl_noncanon(); t_read_into_text(); t_read_into_text_mprotected(); t_sigreturn_noframe();
+    t_empty_path(dir); t_fchdir(dir);
     (void)S1(N_rmdir, dir);
     outs("DONE\n"); oflush();
     return 0;

@@ -2228,6 +2228,9 @@ void lucas_parent_dir(const char *path, char *out, size_t cap);
 
 int lucas_path_walk_check(lucas_state_t *st, const char *raw)
 {
+    /* "" no nombra nada: ENOENT, y no la carpeta actual.  `pip` pregunta isdir("") por cada entrada de
+     * sys.path, le decian que si, y se caia al listarla.  Quien acepta AT_EMPTY_PATH lo mira antes. */
+    if (raw && raw[0] == '\0') return -(int)LX_ENOENT;
     if (!raw || !raw[0]) return 0;
 
     char acc[LUCAS_PATH_MAX];
@@ -2322,6 +2325,7 @@ int lucas_vfs_create_node(lucas_state_t *st, const char *path) {
 }
 
 int64_t lucas_chdir_resolve(lucas_state_t *st, const char *in) {
+    if (!in || in[0] == '\0') return -(int64_t)LX_ENOENT;
     char resolved[LUCAS_PATH_MAX];
     lucas_resolve_path(st, in, resolved, sizeof(resolved));
     const char *suffix;
@@ -4692,6 +4696,7 @@ static int64_t access_at(lucas_state_t *st, int64_t dirfd, uint64_t path_vaddr,
     char rawpath[LUCAS_PATH_MAX];
     if (lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath)) < 0)
         return -(int64_t)LX_EFAULT;
+    if (rawpath[0] == '\0') return -(int64_t)LX_ENOENT;
     char path[LUCAS_PATH_MAX];
     int64_t rrc = u7_resolve_at(st, dirfd, rawpath, path, sizeof(path));
     if (rrc < 0) return rrc;
@@ -4797,6 +4802,7 @@ int64_t lucas_sys_readlink(lucas_state_t *st, uint64_t path_vaddr,
     char rawpath[LUCAS_PATH_MAX];
     if (lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath)) < 0)
         return -(int64_t)LX_EFAULT;
+    if (rawpath[0] == '\0') return -(int64_t)LX_ENOENT;
     /* Canonicalize "."/".." (lexically · the final component, a potential link, is
      * NOT followed) BEFORE resolving — like open does.  musl's realpath readlinks
      * every accumulated prefix INCLUDING ones with ".." (e.g. "/usr/bin/..") and

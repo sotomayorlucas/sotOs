@@ -2696,6 +2696,7 @@ int64_t lucas_sys_execve(lucas_state_t *st,
         printf("[execve] failed to copy path from client\n");
         return -(int64_t)14;  /* -EFAULT */
     }
+    if (path[0] == '\0') return -(int64_t)2;   /* ENOENT, antes de mirar argv */
 
     /* Un camino relativo se resuelve contra el cwd, como en Linux: apk corre sus
      * triggers con fchdir(raiz) + execve("lib/apk/exec/<pkg>.trigger"), y aca eso

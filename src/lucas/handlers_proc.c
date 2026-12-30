@@ -1762,8 +1762,13 @@ int64_t lucas_sys_fchdir(lucas_state_t *st,
                           uint64_t fd,
                           uint64_t _a1, uint64_t _a2, uint64_t _a3,
                           uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)fd; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    return 0;
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    /* Contestaba exito y no cambiaba nada: tar, find y todo el que vuelve con fchdir() seguia en otra
+     * carpeta sin saberlo. */
+    if (fd >= LUCAS_MAX_FDS || (st->fds[fd].kind == LUCAS_FD_INVALID && !st->fds[fd].is_std)) return -(int64_t)LX_EBADF;
+    const lucas_fd_t *e = &st->fds[fd];
+    if (e->kind != LUCAS_FD_VFS || e->fd_path[0] == '\0') return -(int64_t)20;   /* ENOTDIR */
+    return lucas_chdir_resolve(st, e->fd_path);
 }
 
 /* getcwd: always return "/" to the client. */
