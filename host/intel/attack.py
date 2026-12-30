@@ -22,6 +22,8 @@ TECHNIQUES = {
     "T1543.002": ("Create or Modify System Process", "Systemd Service", "persistence"),
     "T1053.006": ("Scheduled Task/Job", "Systemd Timers", "persistence"),
     "T1037.004": ("Boot or Logon Initialization Scripts", "RC Scripts", "persistence"),
+    "T1098.004": ("Account Manipulation", "SSH Authorized Keys", "persistence"),
+    "T1546.004": ("Event Triggered Execution", "Unix Shell Configuration Modification", "persistence"),
     "T1552.001": ("Unsecured Credentials", "Credentials In Files", "credential-access"),
     "T1552.004": ("Unsecured Credentials", "Private Keys", "credential-access"),
     "T1003.008": ("OS Credential Dumping", "/etc/passwd and /etc/shadow", "credential-access"),
@@ -41,6 +43,10 @@ def techniques_egress(port):
 
 def techniques_persistence(path):
     p = path or ""
+    if re.search(r"/\.ssh/authorized_keys2?$", p):
+        return ["T1098.004"]
+    if re.search(r"/\.(bashrc|bash_profile|bash_login|profile|ashrc|zshrc)$", p) or p in ("/etc/profile", "/etc/bashrc", "/etc/bash.bashrc") or p.startswith("/etc/profile.d/"):
+        return ["T1546.004"]
     if re.search(r"(^|/)(cron[^/]*|crontab|anacron)(/|$)", p) or p.startswith("/var/spool/cron"):
         return ["T1053.003"]
     if p.endswith(".service") or "/systemd/" in p:

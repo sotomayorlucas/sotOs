@@ -672,6 +672,8 @@ static int64_t rename_resolved(lucas_state_t *st, const char *oldp, const char *
                 if (persist) {
                     st->pending_sotfs_hint |= SOTFS_HINT_FUNCTOR_PERSISTENCE;
                     if (st->tier == 2) lucas_persistence_install_emit(st, newp, "rename");
+                } else if (st->tier == 2 && !st->pkg_install && sotos_path_is_foothold(newp)) {
+                    lucas_persistence_install_emit(st, newp, "rename");
                 }
                 int64_t n = session_copy_file(st, oldp, newp);
                 if (persist) st->pending_sotfs_hint = 0;

@@ -12,6 +12,11 @@
 
 bool sotos_path_is_persistence_sensitive(const char *path);
 
+/* ¿Escribir aca es quedarse en la maquina?  Lo de arriba, y ademas la clave propia en authorized_keys, el cron de cada
+ * usuario, los scripts de arranque, los de cada login y ld.so.preload.  Es para AVISAR.  La de arriba tambien decide a que
+ * almacen va el archivo, por eso son dos (S-048). */
+bool sotos_path_is_foothold(const char *path);
+
 /* Spec B · credential-bearing path classifier.  True for paths whose
  * READ is a credential-recon signal (drives the anomaly suspicion
  * score independent of tier).  Distinct from canary_read_count, which

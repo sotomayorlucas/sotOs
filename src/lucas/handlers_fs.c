@@ -2925,6 +2925,9 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
             sotos_path_is_persistence_sensitive(path)) {
             st->pending_sotfs_hint |= SOTFS_HINT_FUNCTOR_PERSISTENCE;
             lucas_persistence_install_emit(st, path, "openat");
+        } else if (st->tier == 2 && writeable && !st->pkg_install && sotos_path_is_foothold(path)) {
+            /* solo el aviso: el archivo va a donde iba.  Un gestor de paquetes escribe en init.d sin ser un intruso. */
+            lucas_persistence_install_emit(st, path, "openat");
         }
         /* P4 Task 7 · apk DB write → PACKAGE_INSTALL IOC.
          * Fires for /lib/apk/db/installed* and /etc/apk/world only.

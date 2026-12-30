@@ -76,7 +76,10 @@ class IntelTest(unittest.TestCase):
         for beh, fn in attack.BEHAVIOR_TECHNIQUES.items():
             self.assertIn(beh, BEHAVIOR_RULE)
         self.assertEqual(attack.techniques_persistence("/etc/crontab"), ["T1053.003"])
-        self.assertEqual(attack.techniques_persistence("/root/.ssh/authorized_keys"), [], "no se inventa una tecnica que no esta clara (T1098.004 no se observa)")
+        self.assertEqual(attack.techniques_persistence("/etc/crontabs/root"), ["T1053.003"])
+        self.assertEqual(attack.techniques_persistence("/root/.ssh/authorized_keys"), ["T1098.004"])
+        self.assertEqual(attack.techniques_persistence("/home/ana/.bashrc"), ["T1546.004"])
+        self.assertEqual(attack.techniques_persistence("/etc/ld.so.preload"), [], "no se inventa una tecnica: queda la tactica sola")
         self.assertEqual((attack.techniques_egress(80), attack.techniques_egress(4444)), (["T1071.001"], ["T1095"]))
         self.assertEqual((attack.techniques_credential("/etc/shadow"), attack.techniques_credential("/root/.aws/credentials"), attack.techniques_credential("/home/deploy/.ssh/id_rsa")),
                          (["T1003.008"], ["T1552.001"], ["T1552.004"]))

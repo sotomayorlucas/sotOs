@@ -110,6 +110,26 @@ int main(void)
     corre("\n[persistence-sensitive]", sotos_path_is_persistence_sensitive,
           pers, (int)(sizeof(pers) / sizeof(pers[0])));
 
+    static const caso_t foot[] = {
+        { "/etc/crontab",                       1, "todo lo de arriba tambien" },
+        { "/root/.ssh/authorized_keys",         1, "la clave propia: lo mas comun de todo" },
+        { "/home/ana/.ssh/authorized_keys",     1, "y la de otra cuenta" },
+        { "/etc/crontabs/root",                 1, "el cron de Alpine" },
+        { "/var/spool/cron/crontabs/root",      1, "el de Debian" },
+        { "/etc/init.d/sshd2",                  1, "arranque de OpenRC" },
+        { "/etc/profile.d/x.sh",                1, "en cada login" },
+        { "/etc/ld.so.preload",                 1, "en cada programa" },
+        { "/home/ana/.bashrc",                  1, "el shell de otra cuenta" },
+        { "/root/.ssh/id_rsa",                  0, "llevarse una clave no es dejar una" },
+        { "/root/.ssh/known_hosts",             0, "lo escribe cualquier ssh" },
+        { "/root/.ash_history",                 0, "lo escribe el shell en cada linea" },
+        { "/home/ana/src/.bashrc",              0, "no es la de su casa" },
+        { "/home/ana",                          0, "sin archivo" },
+        { "/tmp/authorized_keys",               0, "ahi no la lee nadie" },
+        { NULL,                                 0, "NULL seguro" },
+    };
+    corre("\n[foothold]", sotos_path_is_foothold, foot, (int)(sizeof(foot) / sizeof(foot[0])));
+
     /* Los helpers que el header expone "for testing" y que nadie testeaba. */
     printf("\n[helpers]\n");
     ok("has_suffix acierta", sotos_path_has_suffix("/a/b.service", ".service"));
