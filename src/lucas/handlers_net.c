@@ -335,7 +335,7 @@ static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol
             st->fds[i].netlink_pid          = 0;
             /* Raw ICMP socket (SOCK_RAW + IPPROTO_ICMP) → register so the
              * sotnet RX path can deliver echo replies to this pid. */
-            if (family == LUCAS_AF_INET && type == 3 /* SOCK_RAW */ &&
+            if (family == LUCAS_AF_INET && (type & 0xF) == 3 /* SOCK_RAW, con o sin CLOEXEC */ &&
                 protocol == 1 /* IPPROTO_ICMP */) {
                 extern void sotnet_register_raw_icmp(uint32_t pid);
                 sotnet_register_raw_icmp((uint32_t)st->synthetic_pid);
@@ -1667,6 +1667,10 @@ int64_t lucas_sys_socket(lucas_state_t *st,
                st->synthetic_pid, (unsigned long)protocol);
         return -(int64_t)97;   /* -EAFNOSUPPORT */
     }
+    /* El ping sin privilegios (SOCK_DGRAM + ICMP): Linux lo niega mientras net.ipv4.ping_group_range siga en «1 0», que es
+     * como nace.  El ping de iputils lo prueba primero y, con EACCES, usa el crudo; aca se le daba uno que no recibia nada (S-031). */
+    if ((int)family == LUCAS_AF_INET && (type & 0xF) == 2 && protocol == 1)
+        return -(int64_t)LX_EACCES;
     /* In Tier-1 the sotbox is allowed to *create* sockets · the deception
      * happens at connect() time (auto-promote Tier→2 + synth synth
      * fast-path).  Denying socket() outright surfaces -EACCES inside the
@@ -4860,9 +4864,23 @@ int64_t lucas_sys_recvmsg(lucas_state_t *st,
     }
 
     if (!st->fds[fd].wayland_connected) {
-        printf("[sotnet-] pid=%d recvmsg(fd=%lu) → 0 (EOF · non-wl stub)\n",
-               st->synthetic_pid, (unsigned long)fd);
-        return 0;
+        /* Cualquier otro socket: es un recvfrom con el primer iovec.  Aca se contestaba 0, que en un datagrama es «llego uno
+         * vacio»: el ping de Debian, que recibe asi, imprimia miles por segundo (S-031).  recvfrom espera, o dice EAGAIN. */
+        struct wl_msghdr gmh;
+        if (lucas_copy_from_client(st, (uintptr_t)msg_vaddr, &gmh, sizeof(gmh)) != 0)
+            return -(int64_t)LX_EFAULT;
+        if ((int64_t)gmh.msg_iovlen < 0 || gmh.msg_iovlen > WL_IOV_MAX)
+            return -(int64_t)90;   /* EMSGSIZE */
+        struct wl_iovec giov = { 0, 0 };
+        for (uint64_t i = 0; i < gmh.msg_iovlen && !giov.iov_len; ++i)
+            if (lucas_copy_from_client(st, (uintptr_t)(gmh.msg_iov + i * sizeof(giov)), &giov, sizeof(giov)) != 0)
+                return -(int64_t)LX_EFAULT;
+        if (giov.iov_len == 0) return 0;
+        const uint64_t none = 0;
+        (void)lucas_copy_to_client(st, (uintptr_t)(msg_vaddr + 40), &none, 8);   /* msg_controllen */
+        (void)lucas_copy_to_client(st, (uintptr_t)(msg_vaddr + 48), &none, 4);   /* msg_flags */
+        return lucas_sys_recvfrom(st, fd, (uint64_t)giov.iov_base, giov.iov_len, rmsg_flags,
+                                  (uint64_t)gmh.msg_name, gmh.msg_name ? msg_vaddr + 8 : 0);
     }
     struct wl_msghdr mh;
     if (lucas_copy_from_client(st, (uintptr_t)msg_vaddr, &mh, sizeof(mh)) != 0)
