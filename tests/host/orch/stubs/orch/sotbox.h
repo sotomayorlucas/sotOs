@@ -21,6 +21,13 @@ typedef struct lucas_state {
 #define LUCAS_CONSOLE_SRC_SSH_RING 1
 
 int sotbox_alive_count(void);
+static inline void
+sotbox_set_exe(lucas_state_t *bx, const char *dir, const char *argv0)
+{
+	(void)bx;
+	(void)dir;
+	(void)argv0;
+}
 sot_cap_t orch_get_fault_ep(void);
 void orch_fault_loop(sot_cap_t ep);
 

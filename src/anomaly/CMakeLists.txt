@@ -1,4 +1,4 @@
-add_executable(sotOs-anomaly main.c)
+add_executable(sotOs-anomaly main.c score.c)
 
 target_include_directories(sotOs-anomaly PRIVATE
     ${CMAKE_SOURCE_DIR}/include)

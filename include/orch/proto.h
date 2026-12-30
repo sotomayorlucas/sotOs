@@ -16,6 +16,10 @@
 #include <stdint.h>
 #include <sotnet/sotnet.h>
 
+/* Procesos por VM · cada uno una arena (bootstrap.c) y un lucas_state_t (~670 KB).  El synthetic_pid es la ranura mas uno:
+ * va de 1 a SOTBOX_MAX_SLOTS inclusive. */
+#define SOTBOX_MAX_SLOTS 16
+
 #define ORCH_OP_BOOTSTRAP     1
 #define ORCH_OP_SPAWN         2
 #define ORCH_OP_SHUTDOWN      3
@@ -34,6 +38,10 @@
 /* its reply label when procd did not record the change: the tier is the old one, and a box that was going up is held
  * until procd answers (lucas/tier_hold.h) */
 #define ORCH_PROMOTE_UNRECORDED 3
+
+/* El operador termina una caja a mano (`kill <pid>` en sotShell).  MR(0) = pid.  label 0 = terminada, 1 = fuera de
+ * rango, 2 = no hay ninguna con ese pid.  Es un SIGKILL: su padre lo ve en wait4, y procd lo anota. */
+#define ORCH_OP_KILL 85
 
 /* A3-Phase-B: anomaly event from orch → external anomaly process.
  * MR(0) = pid       (sotbox synthetic_pid)
@@ -154,6 +162,9 @@ typedef struct orch_promote_msg {
     int tier;    /* 0/1/2 */
 } orch_promote_msg_t;
 
+/* Entradas por RESPUESTA, no en total: hay SOTBOX_MAX_SLOTS cajas y sus muertas.  ORCH_OP_QUERY_STATUS lleva en MR(0) desde
+ * cual empezar, y la respuesta dice cuantas hay (`total`).  Antes se cortaba en ocho sin avisar: con nueve cajas, el operador
+ * no veia la novena. */
 #define ORCH_STATUS_MAX_ENTRIES 8
 
 typedef struct orch_status_entry {
@@ -214,8 +225,8 @@ static inline const char *orch_sotbox_state_name(int state)
 }
 
 typedef struct orch_status_reply {
-    uint32_t entry_count;
-    uint32_t pad0;
+    uint32_t entry_count;      /* las de esta respuesta */
+    uint32_t total;            /* las que hay, vivas y muertas */
     orch_status_entry_t entries[ORCH_STATUS_MAX_ENTRIES];
 } orch_status_reply_t;        /* 8 + 8*76 = 616 bytes = 77 words */
 _Static_assert(sizeof(orch_status_reply_t) <= 120 * sizeof(long),

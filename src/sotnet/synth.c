@@ -24,10 +24,10 @@ static uint32_t g_synth_bytes_total = 0;
 /* STAR Tier-2 · PER-PID-SYNTH-COUNTER.
  * Bounded per-pid counter mirroring g_synth_redirects_total.
  * Indexed by synthetic_pid (slot+1), so index 0 is unused and indices
- * 1..ORCH_STATUS_MAX_ENTRIES hold per-sotbox counts.  Sized to
- * ORCH_STATUS_MAX_ENTRIES + 1 so the bounds check below maps the
+ * 1..SOTBOX_MAX_SLOTS hold per-sotbox counts.  Sized to
+ * SOTBOX_MAX_SLOTS + 1 so the bounds check below maps the
  * full valid pid range directly without offset arithmetic. */
-static uint32_t g_synth_redirects_pid[ORCH_STATUS_MAX_ENTRIES + 1];
+static uint32_t g_synth_redirects_pid[SOTBOX_MAX_SLOTS + 1];
 
 /* sotNet- Phase 3-D-1 · one-shot synthetic boot trigger.
  * Fires a recognizable SYNTHETIC_C2 redirect on the FIRST organic invocation of
@@ -48,9 +48,9 @@ static void synth_redirect_emit(uint32_t pid, uint32_t dst_ip_be,
     g_synth_bytes_total += len;
     /* STAR Tier-2 · PER-PID-SYNTH-COUNTER · bump per-sotbox counter.
      * Synthetic boot trigger and operator-driven trigger use pid=99 which
-     * falls outside the valid 1..ORCH_STATUS_MAX_ENTRIES range and is
+     * falls outside the valid 1..SOTBOX_MAX_SLOTS range and is
      * intentionally not counted per-pid (the global counter still bumps). */
-    if (pid > 0 && pid <= ORCH_STATUS_MAX_ENTRIES) {
+    if (pid > 0 && pid <= SOTBOX_MAX_SLOTS) {
         g_synth_redirects_pid[pid]++;
     }
     printf("[synth] pid=%u tier=2 · would redirect %u.%u.%u.%u:%u (len=%u)\n",
@@ -151,7 +151,7 @@ uint32_t synth_get_redirects(void) { return g_synth_redirects_total; }
 uint32_t synth_get_bytes(void)     { return g_synth_bytes_total; }
 
 uint32_t synth_get_redirects_pid(uint32_t pid) {
-    if (pid == 0 || pid > ORCH_STATUS_MAX_ENTRIES) return 0;
+    if (pid == 0 || pid > SOTBOX_MAX_SLOTS) return 0;
     return g_synth_redirects_pid[pid];
 }
 
@@ -164,7 +164,7 @@ uint32_t synth_get_redirects_pid(uint32_t pid) {
 void synth_replay_bump(uint32_t src_slot, uint32_t bytes) {
     g_synth_redirects_total++;
     g_synth_bytes_total += bytes;
-    if (src_slot > 0 && src_slot <= ORCH_STATUS_MAX_ENTRIES) {
+    if (src_slot > 0 && src_slot <= SOTBOX_MAX_SLOTS) {
         g_synth_redirects_pid[src_slot]++;
     }
 }

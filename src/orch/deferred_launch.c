@@ -176,6 +176,7 @@ orch_spawn_python_pool(bool trusted_egress)
 	    rc == 0 ? bx->slot_index : -1);
 	/* Focus follows a successful spawn; normal reap releases it. */
 	if (rc == 0) {
+		sotbox_set_exe(bx, "/usr/bin/python3", NULL);
 		lucas_console_set_focus(bx->slot_index);
 	}
 }
@@ -243,6 +244,7 @@ orch_spawn_apt_pool(bool ssh_active)
 	    /*trusted=*/false);
 	if (rc == 0) {
 		/* Spawn clears session metadata. Restore it before the next fault pass. */
+		sotbox_set_exe(bx, "/usr/bin/", apt.argv[0]);
 		bx->cow_session = apt.session;
 		bx->console_interactive = 1;
 		bx->console_src = LUCAS_CONSOLE_SRC_SSH_RING;
@@ -344,6 +346,7 @@ orch_spawn_apk_pool(bool ssh_active)
 	if (rc == 0) {
 		/* Restore the originating session and package context. APK does not
 		 * read stdin, so it does not take console focus. */
+		sotbox_set_exe(bx, "/sbin/apk", NULL);
 		bx->cow_session = r->cow_session;
 		bx->console_interactive = 1;
 		bx->console_src = LUCAS_CONSOLE_SRC_SSH_RING;

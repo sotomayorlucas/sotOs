@@ -148,22 +148,22 @@
       "error": 0,
       "mode": "raw",
       "line": "sotinfo",
-      "sha256": "60851d74ffadaa45853f3ba3a01f09bf6799de7a1c934acf101ab0f6f0a0b3f0",
+      "sha256": "908b491db373e9260c9be169aaaa1577f6e1ce1c75d238f5368f0c0831e6da71",
       "result": "@RESULT status=0 calls=1 yields=0"
     },
     {
       "error": 0,
       "mode": "raw",
       "line": "list",
-      "sha256": "25a15c29ac1bc530c4d2d6df172f4e1ece59217a7f64cd121ee5003167215993",
+      "sha256": "a0f5cf6cb70cff714418adb2a269e1e4fa2bf74c8dc53d4752701e1c917206d9",
       "result": "@RESULT status=0 calls=1 yields=0"
     },
     {
       "error": 0,
       "mode": "raw",
       "line": "kill 19",
-      "sha256": "cef3545bdc0d85bcecc64a1d28422e9ac30544c7088baf7307777a45ac499c40",
-      "result": "@RESULT status=0 calls=0 yields=0"
+      "sha256": "651c59549671a747f1abaada5fe212c1a662c9dcf9fba33c407dea420386b436",
+      "result": "@RESULT status=0 calls=1 yields=0"
     },
     {
       "error": 0,
@@ -1114,22 +1114,22 @@
       "error": 37,
       "mode": "raw",
       "line": "sotinfo",
-      "sha256": "60851d74ffadaa45853f3ba3a01f09bf6799de7a1c934acf101ab0f6f0a0b3f0",
+      "sha256": "908b491db373e9260c9be169aaaa1577f6e1ce1c75d238f5368f0c0831e6da71",
       "result": "@RESULT status=0 calls=1 yields=0"
     },
     {
       "error": 37,
       "mode": "raw",
       "line": "list",
-      "sha256": "25a15c29ac1bc530c4d2d6df172f4e1ece59217a7f64cd121ee5003167215993",
+      "sha256": "a0f5cf6cb70cff714418adb2a269e1e4fa2bf74c8dc53d4752701e1c917206d9",
       "result": "@RESULT status=0 calls=1 yields=0"
     },
     {
       "error": 37,
       "mode": "raw",
       "line": "kill 19",
-      "sha256": "cef3545bdc0d85bcecc64a1d28422e9ac30544c7088baf7307777a45ac499c40",
-      "result": "@RESULT status=0 calls=0 yields=0"
+      "sha256": "28c9b261ebee31ba404f997ab798978453e192cf5ba663615f47f69caeccb66f",
+      "result": "@RESULT status=-1 calls=1 yields=0"
     },
     {
       "error": 37,

@@ -177,9 +177,11 @@ static void do_chain(sot_msg_t *r, uint64_t cursor)
 	uint64_t total = 0, seen = 0;
 	unsigned n = 0;
 
-	sotbox_status_snapshot(&snap);
 	rsp_begin(r, MGMT_OK);
-	for (uint32_t i = 0; i < snap.entry_count && i < ORCH_STATUS_MAX_ENTRIES; ++i) {
+	sotbox_status_snapshot(0, &snap);
+	for (uint32_t at = 0; at < snap.total; ++at) {
+		const uint32_t i = at % ORCH_STATUS_MAX_ENTRIES;
+		if (at && i == 0) sotbox_status_snapshot(at, &snap);	/* la pagina que sigue */
 		const orch_status_entry_t *e = &snap.entries[i];
 		if (e->slot_index < 0) continue;
 		total++;

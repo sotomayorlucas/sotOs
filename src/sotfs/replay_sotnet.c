@@ -4,7 +4,7 @@
  * frames and bumps the in-orch synth counter table for each one
  * (total redirects, total bytes, per-pid redirects).  The per-pid
  * bump is only applied when src_slot falls inside the bounded
- * 1..ORCH_STATUS_MAX_ENTRIES range · the synth_replay_bump helper
+ * 1..SOTBOX_MAX_SLOTS range · the synth_replay_bump helper
  * mirrors the same clamp synth_redirect_emit uses for live calls.
  *
  * We do NOT re-issue the orch ORCH_OP_SYNTH_REDIRECT IPC to net-

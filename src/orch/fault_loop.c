@@ -99,6 +99,8 @@ extern void lucas_futex_timeout_scan(void);    /* expire timed FUTEX_WAITs */
 extern void orch_bytepipe_drain_in_p2c_pub(void); /* SSH replies flow while busybox runs */
 extern void orch_ssh_shell_kick_out(void);        /* wake net-synth to pump busybox stdout */
 extern void orch_synth_time_push_retry(void);     /* HTTP Date time base · bounded retry   */
+#include "operator_watch.h"
+#include "operator_fs.h"
 extern void kbd_poll(void);    /* virtio-keyboard · no-op if no device (headless) */
 extern void mouse_poll(void);  /* virtio-tablet  · no-op if no device · moves the cursor */
 extern int g_shell_trusted_egress;
@@ -393,10 +395,10 @@ void orch_fault_loop(sot_cap_t shared_ep) {
              * sotctl-freeze the operator hit).  g_orch_shell_ep is 0 until main()
              * opens the command window (after boot demos), so boot/demo loops skip
              * this.  Badge != 0 = a real op (cap is BADGE_SOTSHELL_OPERATOR); an
-             * empty NBRecv zeroes the badge.  Only SOTCTL is serviced here (it
-             * renders inline · no nested loop / no IPC, so the reply cap from this
-             * NBRecv stays valid); any other op gets a benign error reply so the
-             * operator's Call returns instead of hanging (retry after the session). */
+             * empty NBRecv zeroes the badge.  Served here: SOTCTL, and what looks or
+             * contains (operator_watch.c) or touches files (operator_fs.c), which all
+             * answer on the spot.  What needs a loop of its own (spawning a program)
+             * gets an error reply so the operator's Call returns instead of hanging. */
             if (g_orch_shell_ep != 0 && g_ssh_shell_active) {
                 sot_word_t op_badge = 0;
                 if (g_orch_shell_ep == (sot_cap_t)-1)
@@ -413,7 +415,8 @@ void orch_fault_loop(sot_cap_t shared_ep) {
                         g_sotctl_arg = (len >= 3) ? (uint32_t)opm.w[2] : 0;
                         orch_spawn_sotctl_pool();
                         sot_msg_reply_label(0);
-                    } else {
+                    } else if (!orch_operator_watch_dispatch(op, &opm) &&
+                               !orch_operator_fs_dispatch(op, (sot_word_t)opm.len, &opm)) {
                         sot_msg_reply_label(1);  /* busy · not serviceable mid-attacker */
                     }
                 }

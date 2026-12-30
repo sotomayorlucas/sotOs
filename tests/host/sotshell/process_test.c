@@ -124,8 +124,15 @@ test_controls(void)
 	    ENDPOINT, "inject-script", "inject-script", &status));
 	assert(status == 123 && queued == consumed);
 	puts("-- controls --");
-	command("kill -7", 0);
-	command("kill", 0);
+	sot_word_t victim[] = {(sot_word_t)-7};
+	expect(ORCH_OP_KILL, victim, sizeof(victim), NULL, 0, 3);
+	command("kill -7", -1);
+	victim[0] = 19;
+	expect(ORCH_OP_KILL, victim, sizeof(victim), NULL, 0, 0);
+	command("kill 19", 0);
+	victim[0] = 0;
+	expect(ORCH_OP_KILL, victim, sizeof(victim), NULL, 0, 3);
+	command("kill", -1);
 	sot_word_t policy[] = {(sot_word_t)-7, 2};
 	expect(ORCH_OP_PROMOTE_TIER, policy, sizeof(policy), NULL, 0, 0);
 	command("promote -7 2", 0);
@@ -148,8 +155,10 @@ test_controls(void)
 	command("shell x--trustedy", 3);
 	expect(ORCH_OP_BBSH_AUTO, NULL, 0, NULL, 0, 9);
 	command("bbsh-auto", 0);
+	sot_word_t from = 0;
 	orch_status_reply_t reply = {0};
 	reply.entry_count = 2;
+	reply.total = 2;
 	reply.entries[0].synthetic_pid = 7;
 	reply.entries[0].display_pid = 5678;
 	reply.entries[0].slot_index = -2;
@@ -161,11 +170,40 @@ test_controls(void)
 	reply.entries[1].state = 18;
 	reply.entries[1].tier = 2;
 	reply.entries[1].resource_open_fds = 3;
-	expect(ORCH_OP_QUERY_STATUS, NULL, 0, &reply, sizeof(reply), 99);
+	expect(ORCH_OP_QUERY_STATUS,
+	    &from,
+	    sizeof(from),
+	    &reply,
+	    sizeof(reply),
+	    99);
 	command("sotinfo", 0);
-	expect(ORCH_OP_QUERY_STATUS, NULL, 0, &reply, sizeof(reply), 99);
+	expect(ORCH_OP_QUERY_STATUS,
+	    &from,
+	    sizeof(from),
+	    &reply,
+	    sizeof(reply),
+	    99);
 	command("list", 0);
-	expect(ORCH_OP_QUERY_STATUS, NULL, 0, NULL, 0, 99);
+	expect(ORCH_OP_QUERY_STATUS, &from, sizeof(from), NULL, 0, 99);
+	command("list", 0);
+	/* more boxes than fit in one answer: the second page starts where the
+	 * first one ended */
+	reply.total = 3;
+	expect(ORCH_OP_QUERY_STATUS,
+	    &from,
+	    sizeof(from),
+	    &reply,
+	    sizeof(reply),
+	    0);
+	from = 2;
+	reply.entry_count = 1;
+	reply.entries[0].synthetic_pid = 9;
+	expect(ORCH_OP_QUERY_STATUS,
+	    &from,
+	    sizeof(from),
+	    &reply,
+	    sizeof(reply),
+	    0);
 	command("list", 0);
 }
 

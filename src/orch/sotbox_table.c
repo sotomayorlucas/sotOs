@@ -1122,16 +1122,28 @@ void sotbox_reaper_selftest(void) {
                (unsigned long)evicted, (int)newest_ok);
 }
 
-void sotbox_status_snapshot(orch_status_reply_t *reply)
+/* El lugar de la proxima entrada, o NULL si cae antes de `from` o ya no entra en esta respuesta. */
+static orch_status_entry_t *status_next(uint32_t from, orch_status_reply_t *reply)
+{
+    if (reply->total++ < from || reply->entry_count >= ORCH_STATUS_MAX_ENTRIES) return NULL;
+    return &reply->entries[reply->entry_count++];
+}
+
+static void sotbox_dump_zombies(uint32_t from, orch_status_reply_t *reply);
+
+/* Las cajas vivas y despues las muertas, contadas desde `from`.  La respuesta lleva hasta
+ * ORCH_STATUS_MAX_ENTRIES y dice cuantas hay en total: el que pregunta pide el resto. */
+void sotbox_status_snapshot(uint32_t from, orch_status_reply_t *reply)
 {
     if (!reply) return;
     memset(reply, 0, sizeof(*reply));
-    for (int i = 0; i < SOTBOX_MAX_SLOTS && reply->entry_count < ORCH_STATUS_MAX_ENTRIES; ++i) {
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
         if (!st) continue;
+        orch_status_entry_t *e = status_next(from, reply);
+        if (!e) continue;
         sotbox_resource_counts_t resources;
         sotbox_resource_snapshot(st, &resources);
-        orch_status_entry_t *e = &reply->entries[reply->entry_count];
         e->slot_index            = i;
         e->synthetic_pid         = st->synthetic_pid;
         e->exit_code             = st->exit_code;
@@ -1153,35 +1165,26 @@ void sotbox_status_snapshot(orch_status_reply_t *reply)
         e->resource_threads        = resources.threads;
         e->resource_arena_attached = resources.arena_attached;
         e->name[0]               = '\0';
-        ++reply->entry_count;
     }
-    int zombie_added = sotbox_dump_zombies(reply->entries,
-                                           ORCH_STATUS_MAX_ENTRIES,
-                                           (int)reply->entry_count);
-    reply->entry_count += (uint32_t)zombie_added;
+    sotbox_dump_zombies(from, reply);
 }
 
-/* L4-T1: dump zombie table entries into entries[] starting at start_idx.
- * Returns number of entries added.  Caller ensures start_idx + added <= max. */
-int sotbox_dump_zombies(orch_status_entry_t *entries, int max, int start_idx) {
-    int added = 0;
-    for (int i = 0; i < MAX_ZOMBIES && start_idx + added < max; ++i) {
-        if (g_zombies[i].waiting) {
-            orch_status_entry_t *e = &entries[start_idx + added];
-            e->slot_index = -2;   /* zombie marker */
-            e->synthetic_pid   = g_zombies[i].pid;
-            e->display_pid = (uint32_t)g_zombies[i].display_pid;
-            e->exit_code  = g_zombies[i].exit_code;
-            e->state      = 4;    /* SOTBOX_STATE_EXITED */
-            /* El tier con el que murio: el operador mira `list` despues de
-             * que F12 desarmo la shell del atacante, y un 0 fijo aca decia
-             * que esa caja nunca estuvo contenida. */
-            e->tier       = g_zombies[i].tier;
-            e->name[0]    = '\0';
-            ++added;
-        }
+/* L4-T1: las muertas que todavia nadie cosecho. */
+static void sotbox_dump_zombies(uint32_t from, orch_status_reply_t *reply)
+{
+    for (int i = 0; i < MAX_ZOMBIES; ++i) {
+        if (!g_zombies[i].waiting) continue;
+        orch_status_entry_t *e = status_next(from, reply);
+        if (!e) continue;
+        e->slot_index = -2;   /* zombie marker */
+        e->synthetic_pid = g_zombies[i].pid;
+        e->display_pid = (uint32_t)g_zombies[i].display_pid;
+        e->exit_code = g_zombies[i].exit_code;
+        e->state = 4;         /* SOTBOX_STATE_EXITED */
+        /* El tier con el que murio: el operador mira `list` despues de que F12 desarmo la shell del
+         * atacante, y un 0 fijo aca decia que esa caja nunca estuvo contenida. */
+        e->tier = g_zombies[i].tier;
     }
-    return added;
 }
 
 /* Real waiters must match both the parent's slot and stable process identity.
