@@ -2109,6 +2109,27 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   todos los programas del arranque. Con 1024 y 512, `gtk-gate` pasa: 10.121 cuadros.
 - límites: la tabla de objetos del compositor sigue siendo una para todos, y el que termina no devuelve los suyos.
 
+### S-058 · Un programa que creaba hilos tiraba la máquina entera
+- área: kernel
+- estado: done
+- riesgo: alto
+- evidencia: visto el 2026-12-30 al correr el smoke completo: `PANIC: out of threads`. sotKernel tiene 64 hilos para todo el sistema, y
+  crear uno de más era pánico. Además, un hilo que terminaba guardaba su lugar hasta que muriera el proceso: unas cuarenta y cinco
+  creaciones, una tras otra, alcanzaban. Lo puede hacer cualquiera con `python` desde adentro del señuelo.
+- hecho: el kernel contesta `-ENOMEM` (`TCB_RESUME`); un hilo que termina, o un `exec` desde un programa con hilos, devuelve el suyo y
+  su página; y los últimos 14 lugares son para procesos nuevos: al que pide de más se le dice `EAGAIN`, como Linux en su límite.
+  `just gate-static-pie`: 200 hilos de a uno, y con 34 a la vez entra otro visitante.
+- límites: 64 sigue siendo poco para un servidor con hilos; subirlo cuesta 9 KB cada uno y revisar las colas de `ipc.c`.
+
+### H-043 · Con el SeaBIOS 1.17 de Fedora 43, el firmware no termina de arrancar en el monitor
+- área: sothyper
+- estado: proposed
+- riesgo: bajo
+- evidencia: medido el 2026-12-30 en `sotos-dev`, igual con el kernel anterior: once millones de salidas por el puerto `0x70` en 150 s y
+  nunca dice que no hay nada para arrancar. Cuatro comprobaciones de `test-sotkernel-boot` quedan en rojo; las otras 108 pasan. OVMF
+  no está en la imagen.
+- hecho cuando: esas cuatro pasan con esa versión, o se sabe qué registro del reloj espera.
+
 ## Entorno
 
 ### E-001 · Las comprobaciones TLA+ no corren en esta máquina

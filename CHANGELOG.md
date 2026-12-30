@@ -298,6 +298,9 @@ ABI compatibility.
   if it was exactly 1024 bytes the two did not fit: the query left and the data was dropped without a word.
 - **Edge-triggered and one-shot `epoll` (S-057).** `EPOLLET` was reported on every wait, so whoever asks for it span forever: Go registers all
   its sockets that way. `gtk3-widget-factory` draws now, after two limits of the compositor that came from the previous kernel.
+- **A program that creates threads no longer takes the machine down (S-058).** sotKernel has 64 threads in all, asking for one more was a
+  panic, and a finished thread kept its place until its process died: some forty-five, one after another, were enough, from inside the
+  decoy. The kernel refuses now, finished threads give their place back, and the last 14 are kept for new processes.
 - **Debian's `ping` works, and its programs read as themselves (S-031, S-049).** `recvmsg` with nothing to read answered an empty datagram,
   and iputils printed thousands a second. Reading any program of a glibc persona gave busybox: `which`, a script, ran as garbage and
   every binary had the same md5. What is read, measured and run is the same file now, for the persona of whoever asks.

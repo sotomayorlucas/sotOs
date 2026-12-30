@@ -316,7 +316,7 @@ declare -a CHECKS=(
   # el marcador que este chequeo busca-- no imprime esa cadena, o sea que una
   # corrida exitosa se reportaba "no ejercitado". La precondicion correcta es
   # que el fixture haya arrancado.
-  "sotNet-β-4·sendto:\\[sotnet-[^]]*\\] UDP send@@\\[udp-send\\] spawned"
+  "sotNet-β-4·sendto:SINKHOLE UDP@@\\[udp-send\\] spawned"
   # L10 full: PTY VFS backend mounted at /dev/p alongside /proc + / + /tmp
   "L10·pty-mount:installed mount table \\(4 entries"
   # C5-A: Path-D anomaly-ext arrancado · escuchando en su EP.
