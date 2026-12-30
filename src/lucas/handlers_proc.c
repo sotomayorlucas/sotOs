@@ -563,6 +563,10 @@ int64_t lucas_sys_gettid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
                           uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     if (st->display_pid == 0) st->display_pid = sotbox_pid_display_for(st); /* C2 #10 */
+    if (st->cur_fault_tcb && st->cur_fault_tcb != st->client_tcb)
+        for (int i = 0; i < LUCAS_MAX_THREADS; ++i)
+            if (st->thread_list[i].tcb == st->cur_fault_tcb && st->thread_list[i].guest_tid)
+                return (int64_t)st->thread_list[i].guest_tid;
     return (int64_t)st->display_pid;
 }
 
@@ -1188,12 +1192,9 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
          * stash it in thread_list[slot].clear_tid_ptr for the per-thread
          * exit path's futex(addr, 1) wake (joiners block on this
          * address inside pthread_join). */
-        (void)ptid;  /* thread-path: parent_tid_ptr handled by glibc-side
-                       PARENT_SETTID flag which we honour for fork-like
-                       below; the thread path doesn't write back. */
         extern int64_t lucas_thread_clone(lucas_state_t *, uint64_t newsp,
                                           uint64_t tls, uint64_t flags,
-                                          uint64_t ctid,
+                                          uint64_t ptid, uint64_t ctid,
                                           const lucas_thread_start_t *);
         /* NULL = semantica de clone · el hilo reanuda el camino del que llamo.
          * El parametro lo usa daVE, que arranca en una direccion elegida. */
@@ -1201,7 +1202,7 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
          * espacio de usuario es EPERM antes de crear nada (ver syscalls.h). */
         if (!(flags & LX_CLONE_SETTLS)) tls = 0;
         else if (tls >= LX_TASK_SIZE_MAX) return -(int64_t)LX_EPERM;
-        return lucas_thread_clone(st, newsp, tls, flags, ctid, NULL);
+        return lucas_thread_clone(st, newsp, tls, flags, ptid, ctid, NULL);
     }
 
     if (is_vfork) {
@@ -1762,8 +1763,13 @@ int64_t lucas_sys_fchdir(lucas_state_t *st,
                           uint64_t fd,
                           uint64_t _a1, uint64_t _a2, uint64_t _a3,
                           uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)fd; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    return 0;
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    /* Contestaba exito y no cambiaba nada: tar, find y todo el que vuelve con fchdir() seguia en otra
+     * carpeta sin saberlo. */
+    if (fd >= LUCAS_MAX_FDS || (st->fds[fd].kind == LUCAS_FD_INVALID && !st->fds[fd].is_std)) return -(int64_t)LX_EBADF;
+    const lucas_fd_t *e = &st->fds[fd];
+    if (e->kind != LUCAS_FD_VFS || e->fd_path[0] == '\0') return -(int64_t)20;   /* ENOTDIR */
+    return lucas_chdir_resolve(st, e->fd_path);
 }
 
 /* getcwd: always return "/" to the client. */
@@ -1862,27 +1868,27 @@ static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
       uint64_t kept = lucas_stop_restart_take(st, 1);
       if (kept) { if ((int64_t)(kept - now_ms) <= 0) return 0; deadline_ms = kept; } }
 
-    /* A cslot of our OWN.  This used to reuse console_reply_cslot, which the
-     * three console parks share; the Delete below would then have thrown away a
-     * console waiter's saved reply cap. */
-    if (st->timer_reply_cslot == 0) {
-        sot_cap_t cslot;
-        if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)LX_EAGAIN;
-        st->timer_reply_cslot = cslot;
-    }
-    gm_cap_delete(st, st->timer_reply_cslot);
-    if (gm_save_caller(st, st->timer_reply_cslot) != sot_NoError)
-        return -(int64_t)LX_EAGAIN;
-
-    st->waiting_reply_cap = st->timer_reply_cslot;
-    st->timer_deadline_ms = deadline_ms;
-    /* Un plazo ABSOLUTO no escribe `rem` al interrumpirse (Linux igual). */
-    st->timer_rem_vaddr   = (flags & LX_TIMER_ABSTIME) ? 0 : rem_vaddr;
-    /* Record the thread that is actually going to sleep.  cur_fault_tcb is set
-     * by lucas_handle_one_fault to the SP-matched faulting TCB and equals
+    /* The thread that is actually going to sleep.  cur_fault_tcb is set by
+     * lucas_handle_one_fault to the SP-matched faulting TCB and equals
      * client_tcb in a single-threaded box; in a multi-threaded one it does not,
      * and the difference is a corrupted thread. */
-    st->timer_parked_tcb  = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    const sot_cap_t tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    int e = -1;
+    for (int i = 0; i <= LUCAS_MAX_THREADS && e < 0; ++i)
+        if (st->sleeps[i].tcb == 0 || st->sleeps[i].tcb == tcb) e = i;
+    if (e < 0) return -(int64_t)LX_EAGAIN;
+    if (st->sleeps[e].cslot == 0) {
+        sot_cap_t cslot;
+        if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)LX_EAGAIN;
+        st->sleeps[e].cslot = cslot;
+    }
+    gm_cap_delete(st, st->sleeps[e].cslot);
+    if (gm_save_caller(st, st->sleeps[e].cslot) != sot_NoError)
+        return -(int64_t)LX_EAGAIN;
+    st->sleeps[e].tcb         = tcb;
+    st->sleeps[e].deadline_ms = deadline_ms;
+    /* Un plazo ABSOLUTO no escribe `rem` al interrumpirse (Linux igual). */
+    st->sleeps[e].rem_vaddr   = (flags & LX_TIMER_ABSTIME) ? 0 : rem_vaddr;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_TIMER);
     return LUCAS_WAIT4_DEFERRED;      /* fault loop leaves us parked */
 }
@@ -1911,86 +1917,84 @@ int64_t lucas_sys_clock_nanosleep(lucas_state_t *st,
  * faltaba en `rem` (Linux lo escribe siempre para un plazo relativo), y el
  * handler entra en el mismo retorno.  Lo llama lucas_signals_wake_parked.
  * nanosleep NUNCA se reinicia con SA_RESTART: la libc reintenta con `rem`. */
+/* Despierta al que duerme en la entrada `e` con `rc`, y la libera.  Con una señal entregable, vuelve por su handler. */
+static void sleep_wake(lucas_state_t *st, int e, int64_t rc, bool signal)
+{
+    extern int lucas_signals_try_deliver(lucas_state_t *st, sot_UserContext *regs);
+    const sot_cap_t tcb = st->sleeps[e].tcb;
+    sot_UserContext regs;
+    if (gt_read_regs(tcb, 18, &regs) == 0) {
+        regs.rax  = (uint64_t)rc;
+        regs.rip += 2;                    /* advance past the syscall instruction */
+        regs.rcx  = regs.rip;
+        regs.r11  = regs.rflags;
+        if (signal && st->n_pending > 0) {
+            const sot_cap_t saved = st->cur_fault_tcb;
+            st->cur_fault_tcb = tcb;
+            (void)lucas_signals_try_deliver(st, &regs);
+            st->cur_fault_tcb = saved;
+        }
+        gt_write_regs(tcb, 18, &regs);
+    }
+    sot_msg_t _m = {0};
+    sot_msg_init(&_m, 0);
+    st->sleeps[e].tcb = 0;                /* el cslot queda: lo usa el proximo que duerma aca */
+    sot_msg_send(st->sleeps[e].cslot, &_m);
+    /* otro hilo puede estar esperando otra cosa: su estado no se toca */
+    if (st->state == SOTBOX_STATE_WAITING_FOR_TIMER) sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+}
+
 bool lucas_timer_wake_parked_eintr(lucas_state_t *st)
 {
-    sot_msg_t _m = {0};
-    extern int lucas_signals_try_deliver(lucas_state_t *st, sot_UserContext *regs);
-    if (!st || st->state != SOTBOX_STATE_WAITING_FOR_TIMER || st->waiting_reply_cap == 0) return false;
-    if (st->timer_rem_vaddr) {
+    if (!st) return false;
+    int e = 0;
+    while (e <= LUCAS_MAX_THREADS && st->sleeps[e].tcb == 0) ++e;
+    if (e > LUCAS_MAX_THREADS) return false;
+    if (st->sleeps[e].rem_vaddr) {
         int64_t sec = 0, nsec = 0;
         lucas_now_monotonic(&sec, &nsec);
         uint64_t now_ms = (uint64_t)sec * 1000ULL + (uint64_t)(nsec / 1000000LL);
-        int64_t left_ms = (int64_t)(st->timer_deadline_ms - now_ms);
+        int64_t left_ms = (int64_t)(st->sleeps[e].deadline_ms - now_ms);
         if (left_ms < 0) left_ms = 0;
         struct { int64_t sec; int64_t nsec; } rem = { left_ms / 1000, (left_ms % 1000) * 1000000LL };
-        (void)lucas_copy_to_client(st, (uintptr_t)st->timer_rem_vaddr, &rem, sizeof rem);
+        (void)lucas_copy_to_client(st, (uintptr_t)st->sleeps[e].rem_vaddr, &rem, sizeof rem);
     }
-    sot_cap_t tcb = st->timer_parked_tcb ? st->timer_parked_tcb : st->client_tcb;
-    sot_UserContext regs;
-    if (gt_read_regs(tcb, 18, &regs) == 0) {
-        regs.rax  = (uint64_t)(int64_t)(-(int64_t)LX_EINTR);
-        regs.rip += 2;
-        regs.rcx  = regs.rip;
-        regs.r11  = regs.rflags;
-        sot_cap_t saved = st->cur_fault_tcb; st->cur_fault_tcb = tcb;
-        if (st->n_pending > 0) (void)lucas_signals_try_deliver(st, &regs);
-        st->cur_fault_tcb = saved;
-        gt_write_regs(tcb, 18, &regs);
-    }
-    sot_msg_init(&_m, 0);
-    _m.label = 0;
-    _m.len = 0;
-    sot_msg_send(st->waiting_reply_cap, &_m);
-    st->waiting_reply_cap = 0;        /* el cslot del timer se reusa, no se libera */
-    st->timer_deadline_ms = 0;
-    st->timer_parked_tcb  = 0;
-    st->timer_rem_vaddr   = 0;
-    sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+    sleep_wake(st, e, -(int64_t)LX_EINTR, true);
     printf("[lucas] pid=%d nanosleep interrumpido por una señal · EINTR\n", st->synthetic_pid);
     return true;
 }
 
-/* Wake every box whose sleep deadline has passed.  Called from the fault loop's
- * idle branch next to lucas_console_resume_parked, and shaped exactly like it:
- * inject the return value into rax, step rip past the syscall instruction, and
- * send on the saved reply cap. */
+/* Wake every THREAD whose sleep deadline has passed.  Called from the fault
+ * loop's idle branch next to lucas_console_resume_parked, and shaped like it. */
 void lucas_timer_resume_parked(void)
 {
-    sot_msg_t _m = {0};
     int64_t sec = 0, nsec = 0;
     lucas_now_monotonic(&sec, &nsec);
     uint64_t now_ms = (uint64_t)sec * 1000ULL + (uint64_t)(nsec / 1000000LL);
 
     for (int slot = 0; slot < SOTBOX_MAX_SLOTS; ++slot) {
         lucas_state_t *st = sotbox_get_slot(slot);
-        if (!st || st->state != SOTBOX_STATE_WAITING_FOR_TIMER) continue;
-        /* Signed difference, so a deadline that has not arrived yet stays
-         * negative instead of wrapping to a huge unsigned value and waking the
-         * box immediately. */
-        if ((int64_t)(now_ms - st->timer_deadline_ms) < 0) continue;
-
-        /* Resume the thread that slept, not the box's main thread. */
-        sot_cap_t tcb = st->timer_parked_tcb ? st->timer_parked_tcb : st->client_tcb;
-        sot_UserContext regs;
-        if (gt_read_regs(tcb, 18, &regs) == 0) {
-            regs.rax  = 0;                /* slept the whole interval */
-            regs.rip += 2;                /* advance past the syscall instruction */
-            regs.rcx  = regs.rip;
-            regs.r11  = regs.rflags;
-            gt_write_regs(tcb, 18, &regs);
-        }
-        sot_msg_init(&_m, 0);
-        _m.label = 0;
-        _m.len = 0;
-        sot_msg_send(st->waiting_reply_cap, &_m);
-        /* Same as the console park: do NOT free timer_reply_cslot, it is
-         * reused for the next sleep and reclaimed wholesale at arena teardown. */
-        st->waiting_reply_cap = 0;
-        st->timer_deadline_ms = 0;
-        st->timer_parked_tcb  = 0;
-        st->timer_rem_vaddr   = 0;
-        sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+        if (!st || st->exited) continue;
+        for (int e = 0; e <= LUCAS_MAX_THREADS; ++e)
+            /* Signed difference, so a deadline that has not arrived yet stays
+             * negative instead of wrapping to a huge unsigned value and waking the
+             * thread immediately. */
+            if (st->sleeps[e].tcb && (int64_t)(now_ms - st->sleeps[e].deadline_ms) >= 0)
+                sleep_wake(st, e, 0, false);      /* slept the whole interval */
     }
+}
+
+/* El hilo `tcb` se va o se para (0 = todos los de la caja): su sueño se olvida.  Devuelve el plazo que tenia, 0 si no dormia. */
+uint64_t lucas_sleep_forget(lucas_state_t *st, sot_cap_t tcb)
+{
+    uint64_t had = 0;
+    for (int e = 0; e <= LUCAS_MAX_THREADS; ++e) {
+        if (st->sleeps[e].tcb == 0 || (tcb && st->sleeps[e].tcb != tcb)) continue;
+        had = st->sleeps[e].deadline_ms;
+        if (st->sleeps[e].cslot && st->arena) gm_cap_delete(st, st->sleeps[e].cslot);
+        st->sleeps[e].tcb = 0;
+    }
+    return had;
 }
 
 /* set_robust_list: pthread thread init publishes its robust-futex list head.
@@ -2588,13 +2592,12 @@ void lucas_proc_terminate_by_signal(lucas_state_t *target, int signo)
     gt_suspend(target->client_tcb);
     target->exited    = 1;
     target->exit_code = 128 + signo;
-    /* Un destino dormido en nanosleep o en la consola tiene su reply cap en un
+    /* Un destino estacionado en la consola tiene su reply cap en un
      * cslot PERMANENTE (se reusa, lo recoge la arena al final): si queda en
      * waiting_reply_cap, el destroy lo libera y la arena lo libera otra vez
      * (capinv: double-free-cslot · site=drop_waiting_reply_cap). */
     if (target->waiting_reply_cap &&
-        (target->waiting_reply_cap == target->timer_reply_cslot ||
-         target->waiting_reply_cap == target->console_reply_cslot))
+        target->waiting_reply_cap == target->console_reply_cslot)
         target->waiting_reply_cap = 0;
     /* WIFSIGNALED: el zombi anota la señal (sotbox_table consume este valor al
      * registrar la salida); antes un hijo matado por kill() se veia como una
@@ -3024,6 +3027,15 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
              * if va is in a reservation (handled), 0 otherwise → real EACCES. */
             extern int lucas_mmap_commit_reserved(lucas_state_t *, uintptr_t, uint64_t);
             if (lucas_mmap_commit_reserved(st, va, prot)) continue;
+            /* Mapeada y sin frame: de un archivo, pasada del fin (cambiarle el permiso no la trae) o que nadie toco todavia.
+             * Esa se trae ahora, para que tenga el permiso nuevo y no el del mmap; apagarla no pide traerla. */
+            extern int lucas_fmap_is_beyond_eof(lucas_state_t *, uintptr_t);
+            extern int lucas_lazy_back_page_ex(lucas_state_t *, uintptr_t, int);
+            if (lucas_fmap_is_beyond_eof(st, va)) continue;
+            if (vma_table_prot(&st->vmas, va) != VMA_PROT_DESCONOCIDO) {
+                if (prot == 0) continue;
+                if (lucas_lazy_back_page_ex(st, va, 0) == 0 && lucas_is_real_frame(gm_frame(st, va))) { va -= 0x1000UL; continue; }
+            }
             /* Linux returns EACCES (errno 13) for unmapped pages in the
              * range.  We log once and return immediately · pages already
              * remapped are left at their new rights (matches Linux best-
@@ -3049,7 +3061,7 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
          * El frame sigue en la contabilidad del vspace, asi que un mprotect
          * posterior que la vuelva accesible la encuentra y la vuelve a mapear. */
         if (prot == 0) {
-            (void)gm_unmap_frame(frame_cap);
+            gm_hide_page(st, va);
             continue;
         }
 

@@ -46,6 +46,32 @@ bool sotos_path_is_persistence_sensitive(const char *path) {
     return false;
 }
 
+bool sotos_path_is_foothold(const char *path) {
+    if (sotos_path_is_persistence_sensitive(path)) return true;
+    if (!path) return false;
+    static const char *const under[] = {
+        "/etc/crontabs/", "/var/spool/cron/", "/etc/periodic/", "/etc/init.d/", "/etc/local.d/", "/etc/rc.d/",
+        "/etc/profile.d/", "/etc/update-motd.d/", NULL
+    };
+    static const char *const exact[] = {
+        "/etc/anacrontab", "/etc/rc.local", "/etc/inittab", "/etc/ld.so.preload", "/etc/bash.bashrc", "/etc/bashrc", NULL
+    };
+    for (int i = 0; under[i]; i++) if (sotos_path_starts_with(path, under[i])) return true;
+    for (int i = 0; exact[i]; i++) if (strcmp(path, exact[i]) == 0) return true;
+
+    /* lo de cada casa: /root/X y /home/quien/X, con X exacto */
+    const char *in = NULL;
+    if (sotos_path_starts_with(path, "/root/")) in = path + 6;
+    else if (sotos_path_starts_with(path, "/home/")) { in = strchr(path + 6, '/'); if (in) in++; }
+    if (!in) return false;
+    static const char *const home[] = {
+        ".ssh/authorized_keys", ".ssh/authorized_keys2", ".ssh/rc", ".bashrc", ".bash_profile", ".bash_login", ".profile",
+        ".ashrc", ".zshrc", NULL
+    };
+    for (int i = 0; home[i]; i++) if (strcmp(in, home[i]) == 0) return true;
+    return false;
+}
+
 bool sotos_path_is_cred_sensitive(const char *path) {
     if (!path || !path[0]) return false;
 

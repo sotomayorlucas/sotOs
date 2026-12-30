@@ -7,11 +7,16 @@
  *
  *   apagada   no sale nada (`lucas_net_policy_get() == 0`), tampoco hacia un vecino del cable: 10.0.2.2
  *             es el 127.0.0.1 del host.  Queda el ping, que lo contesta la red de QEMU;
- *   guardada  sale lo que este en la lista, y el puerto 53 solo hacia los resolvedores de sotOs;
- *   abierta   sale todo.
+ *   guardada  sale lo que este en la lista, y UDP/53 solo hacia los resolvedores de sotOs y hasta un tope
+ *             (lucas/dns_meter.h);
+ *   abierta   sale todo lo que va a Internet.
  *
- * `real_wire` es del que pregunta: si ESA caja tiene cable (la sesion SSH con la salida encendida,
- * o la caja de egress del operador).
+ * A la red de quien aloja el señuelo (192.168.x, 172.16.x, 10.x, 169.254.x...) la sesion no llega en ningun modo,
+ * salvo que el operador la ponga en la lista (S-045).
+ *
+ * El modo gobierna a la SESION del atacante.  La caja de confianza del operador (Tier-0e: su `shell --trusted`,
+ * apk, pip) sale siempre, en los tres modos: es lo que `sotctl policy net` le dice, y hasta el 2026-12-30 no
+ * era cierto en `guarded`, que es lo que deja el asistente de la consola (S-036).
  *
  * Direcciones y puertos van en orden de red.  Modulo puro: just test-egress-policy-unit.
  */
@@ -37,6 +42,13 @@ int  lucas_egress_allow_add(uint32_t net_be, uint32_t mask_be, uint16_t port_be)
  * Que sea un vecino no alcanza para que salga: eso lo contesta lucas_egress_may_leave. */
 int lucas_egress_near(uint8_t proto, uint32_t addr_be, uint16_t port_be);
 
-int lucas_egress_may_leave(int real_wire, uint8_t proto, uint32_t addr_be, uint16_t port_be);
+/* Quien pregunta. */
+enum lucas_wire {
+    EGRESS_NO_WIRE = 0,     /* una caja sin cable: cualquier otra, o la sesion con la salida apagada */
+    EGRESS_SESSION,         /* la sesion del atacante con la salida encendida */
+    EGRESS_OPERATOR,        /* la caja de confianza del operador */
+};
+
+int lucas_egress_may_leave(enum lucas_wire who, uint8_t proto, uint32_t addr_be, uint16_t port_be);
 
 #endif

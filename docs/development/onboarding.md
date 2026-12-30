@@ -47,11 +47,11 @@ explained in [terminology](../terminology.md).
 
 ## 2 · 5-minute quickstart
 
-These commands assume **Fedora 44** (the bootstrap script is
-Fedora-specific · see section 4 for Ubuntu / other distros). They
-also assume a host with **KVM enabled** (`/dev/kvm` accessible to
-your user); QEMU runs with `-enable-kvm -cpu host` and will fail
-without it.
+`bootstrap.sh` knows **Fedora** and **Debian/Ubuntu**. On anything else, or to
+avoid installing packages, use the container: `tools/container/run.sh build` and
+then `tools/container/run.sh just build`. The boot gates need **KVM** (`/dev/kvm`
+writable by your user); `just run` falls back to QEMU's software emulation
+without it, and is much slower.
 
 ```bash
 git clone <repo-url> sotOs
@@ -85,7 +85,8 @@ When `just run` boots cleanly you should see, in order:
 
 If `just run` reaches the `sotos>` prompt and a few of the
 deception signals fire, the demo is working. Run `bash
-scripts/smoke-l1-l8.sh` to get the machine-checked 46/46 count.
+scripts/smoke-l1-l8.sh` for the smoke check: no signature may fail, and those the
+short boot does not exercise are reported as inconclusive.
 
 ---
 
@@ -135,11 +136,8 @@ and `cmake/` (the build).
 
 - **Linux** · sotOs targets x86_64-pc99 in QEMU. The build host
   should be Linux x86_64.
-- **KVM** · `just run` invokes QEMU with `-enable-kvm -cpu host`.
-  Without KVM the boot will fail to start (no software fallback in
-  the current `justfile`). Confirm `/dev/kvm` exists and is owned
-  by a group you belong to (`kvm` on Debian/Ubuntu, `kvm` on
-  Fedora).
+- **KVM** · needed by the boot gates. Confirm `/dev/kvm` exists and is
+  owned by a group you belong to (`kvm`). `just doctor` says so.
 - **Disk** · `external/` clones to ~5 GB; `build/` adds another
   1-2 GB. Budget 10 GB free.
 - **RAM** · 4 GB host RAM is enough; the build is mostly CPU/IO
@@ -153,13 +151,8 @@ near the top of `bootstrap.sh`.
 
 ### Ubuntu / Debian
 
-`bootstrap.sh` itself is Fedora-only (it greps `/etc/os-release`
-for "fedora"). The closest reference for Ubuntu deps is
-`.github/workflows/smoke.yml` · the `Install system dependencies`
-step lists the Debian/Ubuntu package names that match the Fedora
-DEPS array. Translate them as needed. The source-clone sections of
-`bootstrap.sh` are distro-independent and can be re-used verbatim
-once apt has installed the equivalents.
+`./bootstrap.sh` too: it detects apt and installs the Debian names of the
+same packages. It is what CI runs.
 
 ### Other distros
 
@@ -194,23 +187,16 @@ The script:
    `just build` first if they don't.
 2. Boots QEMU with a 40-second budget, captures serial output to
    a temp log.
-3. Greps for **46 distinct signature lines** (today's count · grows
-   with each milestone) spanning the L1-L10 minimal-viable
-   workstreams plus sotFS, sotNet, sotShell, anomaly demos.
-4. Prints `Summary: 46 passed, 0 failed` on success, or names the
-   missing signatures on failure.
+3. Looks for each signature of its table (one per milestone).
+4. Prints how many passed, failed and could not be judged: a path the
+   boot did not exercise is inconclusive, not a pass.
 
-The signature count is intentional and monotonically growing:
-every new milestone that ships to main adds at least one new
-signature check (see the C5-A commit `e09f6db` and the L10
-PTY-mount check `9409ec6` for examples). **45 → 46 → 47 → …** is
-the rhythm. If you change behaviour that a
-signature line greps, update the smoke first.
+If you change a message a signature waits for, `just test-gate-markers`
+fails: it rejects a check no source can satisfy.
 
-The CI workflow (`.github/workflows/smoke.yml`) does NOT run the
-smoke script because GitHub-hosted runners do not expose KVM. CI is
-**build-only** until we provision a self-hosted KVM-capable
-runner. **Run the smoke locally before opening a PR.**
+CI (`.github/workflows/smoke.yml`) runs `just test` and builds; it does
+not boot, because GitHub-hosted runners do not promise KVM.
+**Run the smoke locally before opening a PR.**
 
 ### Beyond the smoke · the gate battery + validation runners
 
@@ -303,8 +289,6 @@ gates are **hard** on a real KVM box.
   diffstat covers two unrelated subsystems, split the commit.
 - **`·` (U+00B7)** as the in-subject separator · matches the rest
   of the repo. (Not strictly required; consistency is.)
-- **No `Co-Authored-By` trailer.** Commits on this repo do not carry a
-  co-author trailer (maintainer convention · see the recent history).
 
 ### Patches
 

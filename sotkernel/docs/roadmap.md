@@ -20,7 +20,8 @@ Cada línea remite a dónde se comprueba.
 | Syscalls de invitado como fallos, `SOT_REPLY_SYSRET`, página compartida del marco de fallo | `syscall.c`, `objs.c`; medido en `tcb-budget.md` |
 | CPUID con trampa y TSC virtual por hilo | `cpuid.c`, `vtsc.c` |
 | sotKernel es el kernel por defecto de sotOs | `CMakeLists.txt`; `CHANGELOG.md` |
-| API nativa (`libsot`, `sotrt`) | `include/sot`, `rt/`; `docs/native-api-design.md` |
+| API nativa (`libsot`, `sotrt`); la capa de compatibilidad con seL4 se borró en `d9246ece` | `include/sot`, `rt/`; `docs/native-api-design.md` |
+| El modelo de dispositivos del VMM, probado en el anfitrión con mutantes (paso V3) | recetas `test-vmm-*` de `just test` |
 | Módulo de VM en Intel y AMD; Linux arranca hasta su init; Windows Setup particiona un disco | `core/arch/x86_64/{vmx,svm}*`, `root/vmm_*`; commits `K3 ·` |
 | Presupuesto: 7194 de 10000 líneas; módulo de VM 2182 de 3000, aparte | `just sotkernel-loc` |
 
@@ -32,14 +33,10 @@ En orden de dependencia. Los dos primeros tienen diseño propio.
    → `smp-design.md` (pasos S1–S5).
 2. **El hipervisor dentro de sotOs.** Hoy es una tarea raíz de prueba con una VM global.
    → `vm-integration-design.md` (pasos V1–V7).
-3. **User space sin la capa de compatibilidad seL4** (`sotkernel/compat`). `CHANGELOG.md` lo
-   nombra como el paso siguiente de la migración; `migration-design.md` tiene el plan.
-4. **Pruebas de host del modelo de dispositivos del VMM.** Casi todo se ejercita solo
-   arrancando un invitado. Es el paso V3 del diseño del hipervisor.
-5. **Windows instalado y arrancando** sobre el módulo de VM. Setup llega a particionar.
-6. **Verificación en AMD.** `svm*.c` compila en cualquier máquina y solo se ejecuta donde hay
+3. **Windows instalado y arrancando** sobre el módulo de VM. Setup llega a particionar.
+4. **Verificación en AMD.** `svm*.c` compila en cualquier máquina y solo se ejecuta donde hay
    SVM anidado.
-7. **Hardware físico.** `baremetal.md` registra lo probado; nada con varias CPU más allá del
+5. **Hardware físico.** `baremetal.md` registra lo probado; nada con varias CPU más allá del
    arranque.
 
 ## Lo que este archivo no puede decir

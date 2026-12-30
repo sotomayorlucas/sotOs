@@ -353,6 +353,7 @@ static int64_t op_read(void *b, void *h, void *buf, size_t count, int64_t cursor
  * NOT a default; the seeder logs that the prefix is pre-baked, not booted.) */
 int64_t lucas_sysroot_pread(const char *relpath, void *buf, size_t count, int64_t off)
 {
+    if (sysroot_lazy_init() != 0) return -2;    /* el primero que lee puede ser este: nadie abrio /usr todavia */
     const sotfs_sysroot_entry_t *e = find(relpath);
     if (!e || e->type != SOTFS_SYSROOT_TYPE_FILE) return -2; /* -ENOENT */
     if (off < 0) return -22;

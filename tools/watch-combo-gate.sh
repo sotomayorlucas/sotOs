@@ -42,11 +42,10 @@ timeout 260 qemu-system-x86_64 -m 4096 -display none -vga none \
 QPID=$!; trap 'kill $QPID 2>/dev/null; rm -f "$MON"' EXIT
 
 # 1) wait for the interactive canary shell (keyboard present → bbsh-auto)
-waitfor 'busybox canary shell' 90 || waitfor 'N2 inbound LISTEN' 30 || { echo "[combo] FAIL · never reached interactive boot"; exit 1; }
+. tools/lib/operator-console.sh
+operator_console 120 || { echo "[combo] FAIL · never reached interactive boot"; exit 1; }
 sleep 3
-echo "[combo] canary shell up · pressing F12 → operator console"
-mon "sendkey f12"; sleep 2
-waitfor 'OPERATOR CONSOLE' 15 || echo "[combo] WARN · operator console banner not seen (continuing)"
+echo "[combo] operator console up"
 sleep 1
 echo "[combo] typing 'watch'…"
 for k in w a t c h; do mon "sendkey $k"; sleep 0.25; done

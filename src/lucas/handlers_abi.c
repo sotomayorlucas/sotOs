@@ -57,6 +57,7 @@ static int abi_path(lucas_state_t *st, uint64_t vaddr, char *buf, size_t n)
     char raw[LUCAS_PATH_MAX];
     if (lucas_copy_cstr_from_client(st, (uintptr_t)vaddr, raw, sizeof(raw)) < 0)
         return -(int)LX_EFAULT;
+    if (raw[0] == '\0') return -(int)LX_ENOENT;     /* "" no nombra nada */
     /* WINE-M1 · resolve relative + "."/".." against the process cwd (set by
      * chdir), exactly like open/stat/unlink do via lucas_resolve_path.  The abi
      * dir ops (mkdir/rmdir/rename) previously took the raw client string, so a
@@ -671,6 +672,8 @@ static int64_t rename_resolved(lucas_state_t *st, const char *oldp, const char *
                 if (persist) {
                     st->pending_sotfs_hint |= SOTFS_HINT_FUNCTOR_PERSISTENCE;
                     if (st->tier == 2) lucas_persistence_install_emit(st, newp, "rename");
+                } else if (st->tier == 2 && !st->pkg_install && sotos_path_is_foothold(newp)) {
+                    lucas_persistence_install_emit(st, newp, "rename");
                 }
                 int64_t n = session_copy_file(st, oldp, newp);
                 if (persist) st->pending_sotfs_hint = 0;
@@ -712,6 +715,7 @@ int64_t lucas_sys_rename(lucas_state_t *st, uint64_t old_v, uint64_t new_v,
     if (lucas_copy_cstr_from_client(st, (uintptr_t)old_v, oldraw, sizeof(oldraw)) < 0 ||
         lucas_copy_cstr_from_client(st, (uintptr_t)new_v, newraw, sizeof(newraw)) < 0)
         return -(int64_t)LX_EFAULT;
+    if (!oldraw[0] || !newraw[0]) return -(int64_t)LX_ENOENT;
     char oldp[LUCAS_PATH_MAX], newp[LUCAS_PATH_MAX];
     if (abi_path(st, old_v, oldp, sizeof(oldp)) || abi_path(st, new_v, newp, sizeof(newp)))
         return -(int64_t)LX_EFAULT;
@@ -732,6 +736,7 @@ int64_t lucas_sys_renameat(lucas_state_t *st, uint64_t od, uint64_t old_v,
     if (lucas_copy_cstr_from_client(st, (uintptr_t)old_v, oldraw, sizeof(oldraw)) < 0 ||
         lucas_copy_cstr_from_client(st, (uintptr_t)new_v, newraw, sizeof(newraw)) < 0)
         return -(int64_t)LX_EFAULT;
+    if (!oldraw[0] || !newraw[0]) return -(int64_t)LX_ENOENT;
     char oldp[LUCAS_PATH_MAX], newp[LUCAS_PATH_MAX];
     int e1 = abi_path_at(st, (int64_t)od, old_v, oldp, sizeof(oldp));
     if (e1) return (int64_t)e1;
@@ -763,6 +768,7 @@ int64_t lucas_sys_renameat2(lucas_state_t *st, uint64_t od, uint64_t old_v,
     if (lucas_copy_cstr_from_client(st, (uintptr_t)old_v, oldraw, sizeof(oldraw)) < 0 ||
         lucas_copy_cstr_from_client(st, (uintptr_t)new_v, newraw, sizeof(newraw)) < 0)
         return -(int64_t)LX_EFAULT;
+    if (!oldraw[0] || !newraw[0]) return -(int64_t)LX_ENOENT;
     char oldp[LUCAS_PATH_MAX], newp[LUCAS_PATH_MAX];
     int e1 = abi_path_at(st, (int64_t)od, old_v, oldp, sizeof(oldp));
     if (e1) return (int64_t)e1;

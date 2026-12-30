@@ -51,7 +51,10 @@ Verificado el mismo día, sobre `v1.5.0-24h-real-KVM` + el arreglo:
 
 `egress-pip` instala desde PyPI de verdad, sobre ese mismo egreso verificado.
 
-## Lo que sigue pendiente
+## Lo que seguía pendiente (hecho el 2026-12-30)
+
+> Volvió a pasar: el 2026-12-29 ningún HTTPS verificado andaba. Root lee ahora el reloj de la placa al arrancar
+> (`src/root/bootstrap.c`, `src/lucas/rtc.c`) y la constante quedó como piso. Lo que sigue es el texto original.
 
 Una fecha literal no puede estar bien mucho tiempo. El arreglo durable es tomar
 la hora del RTC al arrancar, o inyectarla en build, conservando un valor fijo

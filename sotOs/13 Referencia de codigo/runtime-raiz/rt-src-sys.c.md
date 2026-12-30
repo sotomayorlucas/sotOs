@@ -75,19 +75,19 @@ estado: completo
 **Usa:** `write_one` · **La usan:** `sot_vsyscall` (`__NR_writev`).
 
 ### `sys_write`
-`static long sys_write(va_list ap)`  ·  `rt/src/sys.c:132`
+`static long sys_write(va_list ap)`  ·  `rt/src/sys.c:160`
 
 **Qué hace:** lee `fd`, `buf`, `count`. Si `count == 0` devuelve 0 (aun con `fd` inválido); si no, `write_one(fd, buf, count)`.
 **La usan:** `sot_vsyscall` (`__NR_write`).
 
 ### `sys_exit`
-`static long sys_exit(va_list ap)`  ·  `rt/src/sys.c:143`
+`static long sys_exit(va_list ap)`  ·  `rt/src/sys.c:171`
 
 **Qué hace:** lee un `int code` y llama `sotrt_exit(code)`; no retorna (declarada `long` por uniformidad con la tabla).
 **Usa:** `sotrt_exit` · **La usan:** `sot_vsyscall` (`__NR_exit`, `__NR_exit_group`).
 
 ### `sot_vsyscall`
-`long sot_vsyscall(long sysnum, ...)`  ·  `rt/src/sys.c:155`
+`long sot_vsyscall(long sysnum, ...)`  ·  `rt/src/sys.c:183`
 
 **Qué hace:** despacha por número de syscall de Linux x86-64 (`bits/syscall.h`):
 - `brk` → `sys_brk`; `mmap` → `sys_mmap`.
@@ -108,14 +108,14 @@ estado: completo
 **Usa:** `sys_*`, `sotrt_exit`, `sot_syscall3` · **La usan:** musl, vía `CALL_SYSINFO` de [[rt-musl-syscall_arch.h]].
 
 ### `init_vsyscall`
-`static void init_vsyscall(void)` (`constructor(101)`)  ·  `rt/src/sys.c:222`
+`static void init_vsyscall(void)` (`constructor(101)`)  ·  `rt/src/sys.c:250`
 
 **Qué hace:** `__sysinfo = (size_t)sot_vsyscall`. Prioridad 101: corre antes que cualquier constructor de prioridad por defecto y antes de `init_libc`.
 **Estado que toca:** `__sysinfo` de musl.
 **La usan:** `run_constructors` (`start.c`), por `__init_array`.
 
 ### `init_libc`
-`static void init_libc(void)` (`constructor(102)`, `noinline`)  ·  `rt/src/sys.c:228`
+`static void init_libc(void)` (`constructor(102)`, `noinline`)  ·  `rt/src/sys.c:256`
 
 **Qué hace:** guarda `sot__ipcbuf`, llama `__init_libc(sotrt_envp(), sotrt_argv()[0])` y restaura `sot__ipcbuf`.
 **Estado que toca:** estado interno de musl; `sot__ipcbuf` queda como estaba.

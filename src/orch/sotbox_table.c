@@ -239,11 +239,23 @@ uint32_t sotbox_display_pid_for_procd_slot(uint32_t procd_slot) {
  * de inmediato y el shell seguia sin esperar (bash 4.4 de la persona SUSE: `sleep 3` devolvia el prompt al instante y la salida de `cat` llegaba con un comando de retraso). */
 static int64_t pid_arg_as_pid_t(int64_t pid) { return (int64_t)(int32_t)pid; }
 
+/* El proceso al que pertenece ese numero de hilo, 0 si no es de ninguno: donde Linux acepta un pid, acepta un tid. */
+static lucas_state_t *owner_of_tid(int64_t tid) {
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = g_slots[i];
+        if (!st || st->exited) continue;
+        for (int k = 0; k < LUCAS_MAX_THREADS; ++k)
+            if (st->thread_list[k].tcb && (int64_t)st->thread_list[k].guest_tid == tid) return st;
+    }
+    return NULL;
+}
+
 int64_t sotbox_pid_arg_to_synthetic(int64_t pid) {
     pid = pid_arg_as_pid_t(pid);
     if (pid <= 0) return pid;
     if (pid <= (int64_t)SOTBOX_MAX_SLOTS) return pid;      /* already synthetic */
     uint32_t s = sotbox_display_to_synthetic_pid((uint32_t)pid);
+    if (!s) { const lucas_state_t *st = owner_of_tid(pid); if (st) s = (uint32_t)st->synthetic_pid; }
     return s ? (int64_t)s : pid;                           /* unknown · unchanged */
 }
 
@@ -266,6 +278,7 @@ int64_t sotbox_pid_arg_to_key(int64_t pid) {
         lucas_state_t *st = g_slots[i];
         if (st && sotbox_pid_display_for(st) == (uint32_t)pid) return (int64_t)st->proc_id;
     }
+    { const lucas_state_t *st = owner_of_tid(pid); if (st) return (int64_t)st->proc_id; }
     uint32_t z = sotbox_zombie_key_of_display((uint32_t)pid);
     return z ? (int64_t)z : pid;
 }
@@ -551,6 +564,11 @@ void sotbox_destroy(int slot) {
      * binario que no tenia nada que ver. */
     { extern void dave_box_reap(lucas_state_t *); dave_box_reap(st); }
 
+    /* Y si era el shell de una sesion SSH, la sesion termina con el: su vista de los archivos, su persona y su lugar, que
+     * son cuatro.  Lo hacia solo quien llegaba por un exit; al que mataba una señal (el cliente que se cae, `kill -9 $$`,
+     * el `kill` del operador) se le destruia la caja y el lugar no volvia nunca (S-046). */
+    { extern void orch_ssh_shell_on_exit(lucas_state_t *); orch_ssh_shell_on_exit(st); }
+
     /* El que espera a este box (python y los demas pools) termina AHORA, con
      * el codigo del box · ver lucas_pool_waiter_release.  Aca y no en
      * exit_group: un box que muere por un fault no pasa por exit_group, y el
@@ -766,9 +784,7 @@ void sotbox_destroy(int slot) {
          * aca lo liberaba dos veces (capinv double-free-cslot, sysfuzz semilla 0x5201
          * lote 30: el padre del fuzzer dormia cuando el dueño de su TEXT murio).  La
          * misma guarda que lucas_proc_terminate_by_signal. */
-        if (sh->waiting_reply_cap &&
-            (sh->waiting_reply_cap == sh->timer_reply_cslot ||
-             sh->waiting_reply_cap == sh->console_reply_cslot))
+        if (sh->waiting_reply_cap && sh->waiting_reply_cap == sh->console_reply_cslot)
             sh->waiting_reply_cap = 0;
         sotbox_drop_waiting_reply_cap(sh);
         int sh_pid = sh->synthetic_pid;
@@ -1122,16 +1138,28 @@ void sotbox_reaper_selftest(void) {
                (unsigned long)evicted, (int)newest_ok);
 }
 
-void sotbox_status_snapshot(orch_status_reply_t *reply)
+/* El lugar de la proxima entrada, o NULL si cae antes de `from` o ya no entra en esta respuesta. */
+static orch_status_entry_t *status_next(uint32_t from, orch_status_reply_t *reply)
+{
+    if (reply->total++ < from || reply->entry_count >= ORCH_STATUS_MAX_ENTRIES) return NULL;
+    return &reply->entries[reply->entry_count++];
+}
+
+static void sotbox_dump_zombies(uint32_t from, orch_status_reply_t *reply);
+
+/* Las cajas vivas y despues las muertas, contadas desde `from`.  La respuesta lleva hasta
+ * ORCH_STATUS_MAX_ENTRIES y dice cuantas hay en total: el que pregunta pide el resto. */
+void sotbox_status_snapshot(uint32_t from, orch_status_reply_t *reply)
 {
     if (!reply) return;
     memset(reply, 0, sizeof(*reply));
-    for (int i = 0; i < SOTBOX_MAX_SLOTS && reply->entry_count < ORCH_STATUS_MAX_ENTRIES; ++i) {
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
         if (!st) continue;
+        orch_status_entry_t *e = status_next(from, reply);
+        if (!e) continue;
         sotbox_resource_counts_t resources;
         sotbox_resource_snapshot(st, &resources);
-        orch_status_entry_t *e = &reply->entries[reply->entry_count];
         e->slot_index            = i;
         e->synthetic_pid         = st->synthetic_pid;
         e->exit_code             = st->exit_code;
@@ -1153,35 +1181,26 @@ void sotbox_status_snapshot(orch_status_reply_t *reply)
         e->resource_threads        = resources.threads;
         e->resource_arena_attached = resources.arena_attached;
         e->name[0]               = '\0';
-        ++reply->entry_count;
     }
-    int zombie_added = sotbox_dump_zombies(reply->entries,
-                                           ORCH_STATUS_MAX_ENTRIES,
-                                           (int)reply->entry_count);
-    reply->entry_count += (uint32_t)zombie_added;
+    sotbox_dump_zombies(from, reply);
 }
 
-/* L4-T1: dump zombie table entries into entries[] starting at start_idx.
- * Returns number of entries added.  Caller ensures start_idx + added <= max. */
-int sotbox_dump_zombies(orch_status_entry_t *entries, int max, int start_idx) {
-    int added = 0;
-    for (int i = 0; i < MAX_ZOMBIES && start_idx + added < max; ++i) {
-        if (g_zombies[i].waiting) {
-            orch_status_entry_t *e = &entries[start_idx + added];
-            e->slot_index = -2;   /* zombie marker */
-            e->synthetic_pid   = g_zombies[i].pid;
-            e->display_pid = (uint32_t)g_zombies[i].display_pid;
-            e->exit_code  = g_zombies[i].exit_code;
-            e->state      = 4;    /* SOTBOX_STATE_EXITED */
-            /* El tier con el que murio: el operador mira `list` despues de
-             * que F12 desarmo la shell del atacante, y un 0 fijo aca decia
-             * que esa caja nunca estuvo contenida. */
-            e->tier       = g_zombies[i].tier;
-            e->name[0]    = '\0';
-            ++added;
-        }
+/* L4-T1: las muertas que todavia nadie cosecho. */
+static void sotbox_dump_zombies(uint32_t from, orch_status_reply_t *reply)
+{
+    for (int i = 0; i < MAX_ZOMBIES; ++i) {
+        if (!g_zombies[i].waiting) continue;
+        orch_status_entry_t *e = status_next(from, reply);
+        if (!e) continue;
+        e->slot_index = -2;   /* zombie marker */
+        e->synthetic_pid = g_zombies[i].pid;
+        e->display_pid = (uint32_t)g_zombies[i].display_pid;
+        e->exit_code = g_zombies[i].exit_code;
+        e->state = 4;         /* SOTBOX_STATE_EXITED */
+        /* El tier con el que murio: el operador mira `list` despues de que F12 desarmo la shell del
+         * atacante, y un 0 fijo aca decia que esa caja nunca estuvo contenida. */
+        e->tier = g_zombies[i].tier;
     }
-    return added;
 }
 
 /* Real waiters must match both the parent's slot and stable process identity.

@@ -142,7 +142,7 @@ else
 fi
 
 # ── #3b · no orch abort / sotapi assertion during the run ──────────────────────
-abort=$(grep -acE 'root server abort|Assertion failed|Insufficient memory|EXHAUSTED' "$SLOG")
+abort=$(grep -acE 'root server abort|Assertion failed|Insufficient memory|EXHAUSTED|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 if [ "$abort" -eq 0 ]; then
   echo "PASS #3b · no orch abort / arena-exhaustion during the run"
 else
@@ -181,7 +181,7 @@ else
   echo "FAIL #4b · no '[mcap-probe] DONE' — box did not return from the multi-GiB munmap"; fail=1
 fi
 # a fault/abort during the fixtures would corrupt the run
-flt=$(grep -acE 'non-syscall fault cap reached|VMFault|cap fault|root server abort' "$SLOG")
+flt=$(grep -acE 'non-syscall fault cap reached|VMFault|cap fault|root server abort|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 [ "$flt" -eq 0 ] || { echo "FAIL #4b · fault/abort signal x$flt during the fixture run"; fail=1; }
 
 echo "=== $( [ $fail -eq 0 ] && echo 'MMAP-LEAK (#3,#4): PASS' || echo 'MMAP-LEAK (#3,#4): FAIL' ) ==="

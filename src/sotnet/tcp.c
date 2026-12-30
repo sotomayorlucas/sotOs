@@ -21,6 +21,7 @@
 
 #include <sotnet/tcp.h>
 #include <sotnet/tcp_conn.h>
+#include <sottrace/trace.h>
 #include <sotnet/tcp_fp.h>
 #include <sotnet/sotnet.h>      /* struct eth_hdr, struct ipv4_hdr */
 #include <sotnet/route.h>       /* sotnet_route_lookup · next-hop MAC */
@@ -137,6 +138,15 @@ struct tcp_conn *tcp_conn_alloc(void)
 }
 
 void tcp_conn_guest_gone(struct tcp_conn *conn);
+/* El cierre de una conexion que se anuncio, con su cuenta final de bytes.  Salia solo del cierre prolijo: una que moria
+ * por RST, por retransmisiones o por ociosa figuraba abierta para siempre en el panel del operador (S-047). */
+void tcp_conn_tell_close(struct tcp_conn *conn)
+{
+    if (conn->told != 1) return;
+    conn->told = 2;
+    trace_emit_close(-1, 0, conn->conn_id, conn->rx_bytes, conn->tx_bytes);
+}
+
 void tcp_conn_free(struct tcp_conn *conn)
 {
     if (!conn) return;
@@ -152,6 +162,9 @@ void tcp_conn_free(struct tcp_conn *conn)
      * without it every egress teardown and every listener would push a frame
      * naming a connection the responder never heard of. */
     if (conn->conn_id) tcp_conn_closed_notify(conn->conn_id);
+#ifndef MUT_TCP_CLOSE_UNTOLD
+    tcp_conn_tell_close(conn);
+#endif
     /* Una conexion de un fd del invitado (connect/accept) puede morir sin que el
      * invitado la cierre: RST del par, tope de retransmisiones.  El fd que la
      * nombra se entera aca, antes del memset; si no, quedaba apuntando a una

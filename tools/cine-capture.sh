@@ -42,7 +42,9 @@ timeout 900 qemu-system-x86_64 -m 4096 -display none -vga none -enable-kvm -cpu 
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
   -device virtio-gpu-pci -device virtio-keyboard-pci -device virtio-tablet-pci -monitor "unix:$MON,server,nowait" &
 QPID=$!; trap 'kill $QPID 2>/dev/null; rm -f "$MON"' EXIT
-waitfor 'busybox canary shell' 180 || { echo "[cine] FAIL boot"; exit 1; }; sleep 4
+. tools/lib/operator-console.sh
+operator_console 180 || { echo "[cine] FAIL boot"; exit 1; }
+operator_to_canary || { echo "[cine] FAIL · la shell canary no abrio"; exit 1; }; sleep 3
 
 # ── ACT 1a · attacker recon (canary shell) ──────────────────────────────────
 # These are the NARRATIVE shots (text via console_fb) — captured reliably.
@@ -56,7 +58,7 @@ shot 01-attacker-recon
 
 # ── ACT 1b · operator truth (F12) ───────────────────────────────────────────
 echo "[cine] ACT 1b · operator truth view"
-mon "sendkey f12"; sleep 3
+canary_to_operator
 type_str "list"; sleep 2
 type_str "anomaly-log"; sleep 2
 shot 02-operator-truth

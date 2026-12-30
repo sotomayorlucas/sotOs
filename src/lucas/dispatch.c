@@ -425,6 +425,17 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
     lucas_set_current_caller(st);
     int64_t r = handler(st, a0, a1, a2, a3, a4, a5);
     lucas_set_current_caller(NULL);
+    if (st->n_epoll_instances > 0) {                 /* EPOLLET · iomux.c */
+        extern void lucas_epoll_touched(lucas_state_t *, int, int);
+        switch (sysno) {
+        case 0: case 17: case 19: case 43: case 45: case 47: case 288: case 299:        /* read* recv* accept* */
+            lucas_epoll_touched(st, (int)a0, 0); break;
+        case 1: case 18: case 20: case 40: case 44: case 46: case 307:                  /* write* send*: solo si no entro */
+            if (r == -11) lucas_epoll_touched(st, (int)a0, 1);
+            break;
+        default: break;
+        }
+    }
     /* FNV-1a over the call · a few instructions, no branch, no output. */
     {
         const uint64_t P = 1099511628211ULL;

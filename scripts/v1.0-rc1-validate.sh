@@ -92,7 +92,7 @@ say ""
 # "[orch] sotShell DNS_INSTALL domain=<x>" is the LEGITIMATE demo canary-DNS install —
 # the synth flood is thousands of EMPTY-domain installs, detected separately below.
 say "========== composite invariant scan (all gate serial logs) =========="
-FAULT_RE='Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|FAULT Timeout|non-syscall fault cap reached|cspace exhausted|root server abort|SIGSEGV|Caught fault|exited code=139'
+FAULT_RE='Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|FAULT Timeout|non-syscall fault cap reached|cspace exhausted|root server abort|SIGSEGV|Caught fault|exited code=139|PANIC: |-> thread [0-9]+ ended'
 comp_fail=0
 torn_logs=0
 for key in "${!LOGS[@]}"; do

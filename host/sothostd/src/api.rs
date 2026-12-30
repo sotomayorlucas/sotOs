@@ -341,6 +341,7 @@ const INDEX: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const APP_CSS: &str = include_str!("../web/app.css");
 const TELEMETRY_JS: &str = include_str!("../web/telemetry.js");
+const CASE_JS: &str = include_str!("../web/case.js");
 const DECEPTION_JS: &str = include_str!("../web/deception.js");
 const BASE_JS: &str = include_str!("../web/base.js");
 const FLEET_JS: &str = include_str!("../web/fleet.js");
@@ -357,6 +358,7 @@ async fn static_file(Path(file): Path<String>) -> Response {
     let (ct, body) = match file.as_str() {
         "app.js" => ("text/javascript; charset=utf-8", APP_JS),
         "telemetry.js" => ("text/javascript; charset=utf-8", TELEMETRY_JS),
+        "case.js" => ("text/javascript; charset=utf-8", CASE_JS),
         "deception.js" => ("text/javascript; charset=utf-8", DECEPTION_JS),
         "base.js" => ("text/javascript; charset=utf-8", BASE_JS),
         "fleet.js" => ("text/javascript; charset=utf-8", FLEET_JS),
@@ -1150,7 +1152,7 @@ mod tests {
     #[test]
     fn el_javascript_de_la_ui_no_usa_las_formas_peligrosas() {
         // y NINGUN dialogo del navegador (alert/confirm/prompt): bloquean la automatizacion y no se pueden estilar
-        for js in [APP_JS, TELEMETRY_JS, DECEPTION_JS, BASE_JS, FLEET_JS] {
+        for js in [APP_JS, TELEMETRY_JS, CASE_JS, DECEPTION_JS, BASE_JS, FLEET_JS] {
             for d in ["alert(", "window.confirm", " confirm(", "prompt("] {
                 assert!(!js.contains(d), "un script usa el dialogo del navegador {d:?}");
             }
@@ -1159,6 +1161,7 @@ mod tests {
         for mal in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "setTimeout(\"", "setInterval(\""] {
             assert!(!APP_JS.contains(mal), "app.js usa {mal:?}: los datos del invitado son hostiles");
             assert!(!TELEMETRY_JS.contains(mal), "telemetry.js usa {mal:?}: los datos del invitado son hostiles");
+            assert!(!CASE_JS.contains(mal), "case.js usa {mal:?}: los datos del invitado son hostiles");
             assert!(!DECEPTION_JS.contains(mal), "deception.js usa {mal:?}: los datos del invitado son hostiles");
             assert!(!BASE_JS.contains(mal), "base.js usa {mal:?}");
             assert!(!FLEET_JS.contains(mal), "fleet.js usa {mal:?}: los nombres y los datos del invitado son hostiles");
@@ -1573,15 +1576,21 @@ mod tests {
     async fn las_escrituras_tienen_limite_de_tasa_por_identidad_y_las_lecturas_no() {
         let (app, _d) = rig();
         let ada = as_peer(router(app.clone()), FP_ADA);
-        let mut estados = vec![];
+        let (mut estados, t0) = (vec![], std::time::Instant::now());
         for _ in 0..30 {
             estados.push(code(&ada, req_as("POST", "/api/v1/vm/pause")).await);
         }
+        // la cubeta repone 2 por segundo con el reloj de verdad: en una maquina lenta entran esas de mas, y ninguna otra (S-030)
+        let repuestas = (t0.elapsed().as_secs_f64() * 2.0).ceil() as usize;
         let pasaron = estados.iter().filter(|s| **s == StatusCode::CONFLICT).count();
         let frenadas = estados.iter().filter(|s| **s == StatusCode::TOO_MANY_REQUESTS).count();
-        assert_eq!(pasaron, 20, "la rafaga es de 20: {estados:?}");
-        assert_eq!(frenadas, 10);
-        let resp = ada.clone().oneshot(req_as("POST", "/api/v1/vm/pause")).await.unwrap();
+        assert!((20..=20 + repuestas).contains(&pasaron), "la rafaga es de 20, con {repuestas} repuestas: {estados:?}");
+        assert_eq!(pasaron + frenadas, 30, "nada mas que pasar o frenar: {estados:?}");
+        let mut resp = ada.clone().oneshot(req_as("POST", "/api/v1/vm/pause")).await.unwrap();
+        for _ in 0..40 {
+            if resp.status() == StatusCode::TOO_MANY_REQUESTS { break; }
+            resp = ada.clone().oneshot(req_as("POST", "/api/v1/vm/pause")).await.unwrap();
+        }
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(resp.headers().get(header::RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) >= 1, "Retry-After");
         // otra identidad tiene su propia cubeta, y leer no gasta fichas

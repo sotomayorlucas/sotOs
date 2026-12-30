@@ -3119,9 +3119,7 @@ static static_entry_t g_bb_applet_entry = { 0, bin_busybox_stub, 0, 0100755u, 8 
  * glibc (Alpine ya lo resuelve por busybox), solo a nombres que EXISTEN en el
  * binstore, y el tamaño se toma del real para que `ls -l`/stat sean creibles.
  *
- * La LECTURA del contenido sigue el mismo trato que la applet de busybox (un
- * stub): sirve para stat/which/correr; `cat <binario>` da el stub, que casi
- * nadie mira.  El listado de `ls` (getdents) es un paso aparte. */
+ * Se LEE el mismo archivo que se corre (stub_binstore_name).  El listado de `ls` (getdents) es un paso aparte. */
 extern long binstore_lookup(const char *name, uint64_t *offset_out);
 extern uint32_t binstore_count(void);
 extern const char *binstore_name_at(uint32_t i);
@@ -3140,9 +3138,19 @@ static int usrbin_static_has(const char *name) {
     return 0;
 }
 
-/* 1 si `path` es «<bindir>/<base>» y el binstore tiene «<os_id>-<base>» para la
- * persona activa (glibc).  Deja el tamaño real en *size_out. */
-static int persona_binstore_has(const char *path, uint64_t *size_out) {
+/* La persona de quien pregunta: la de su sesion, y si no tiene, la del arranque.  Mirando solo la del arranque, despues de
+ * un pivote a Debian `stat /usr/bin/strace` decia que no existe, y strace corria (S-049). */
+static void caller_persona(lucas_persona_t *p)
+{
+    lucas_state_t *c = lucas_get_current_caller();
+    if (c && c->cow_session != 0 && lucas_persona_session_get(c->cow_session, p)) return;
+    lucas_persona_for_profile((uint8_t)g_profile, p);
+}
+
+/* El nombre con que el binstore guarda el programa que hay en `path` para esa persona, y su tamaño; -1 si no lo tiene.
+ * Es el que execve carga: lo que se lee, lo que mide y lo que corre son el mismo archivo.  `approx`: execve corre el de
+ * Debian cuando a otra distro le falta uno basico; vale para un archivo que YA esta en su lista, no para inventarle un dpkg. */
+static long persona_binstore_name(const char *path, char *key, size_t cap, bool approx) {
     static const char *const bindirs[] = {
         "/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/", "/usr/local/bin/",
     };
@@ -3151,25 +3159,32 @@ static int persona_binstore_has(const char *path, uint64_t *size_out) {
         size_t l = strlen(bindirs[i]);
         if (strncmp(path, bindirs[i], l) == 0) { base = path + l; break; }
     }
-    if (!base || *base == '\0' || strchr(base, '/')) return 0;
-    if (lucas_binstore_name_is_internal(base)) return 0;   /* sotOs-mgmtd & co. no existen para el invitado (R1) */
+    if (!base || *base == '\0' || strchr(base, '/')) return -1;
+    if (lucas_binstore_name_is_internal(base)) return -1;   /* sotOs-mgmtd & co. no existen para el invitado (R1) */
 
     lucas_persona_t p;
-    lucas_persona_for_profile((uint8_t)g_profile, &p);
-    if (strcmp(p.libc, "glibc") != 0) return 0;   /* Alpine → is_busybox_path */
+    caller_persona(&p);
+    if (strcmp(p.libc, "glibc") != 0) return -1;   /* Alpine → is_busybox_path */
 
     uint64_t off = 0;
     /* Primero `<os_id>-<base>` (los importados por persona), despues el nombre
      * pelado (apt, curl, openssl, busybox... empaquetados sin prefijo). */
-    char key[80];
-    int k = snprintf(key, sizeof key, "%s-%s", p.os_id, base);
-    if (k > 0 && k < (int)sizeof key) {
-        long sz = binstore_lookup(key, &off);
-        if (sz >= 0) { if (size_out) *size_out = (uint64_t)sz; return 1; }
+    const char *const who[] = { p.os_id, "", "debian" };
+    for (int i = 0; i < (approx ? 3 : 2); ++i) {
+        const int k = snprintf(key, cap, "%s%s%s", who[i], who[i][0] ? "-" : "", base);
+        if (k <= 0 || k >= (int)cap) continue;
+        const long sz = binstore_lookup(key, &off);
+        if (sz >= 0) return sz;
     }
-    long szb = binstore_lookup(base, &off);
-    if (szb >= 0) { if (size_out) *size_out = (uint64_t)szb; return 1; }
-    return 0;
+    return -1;
+}
+
+static int persona_binstore_has(const char *path, uint64_t *size_out) {
+    char key[80];
+    const long sz = persona_binstore_name(path, key, sizeof key, false);
+    if (sz < 0) return 0;
+    if (size_out) *size_out = (uint64_t)sz;
+    return 1;
 }
 /* LOS QUE NO PUEDEN SER LITERALES · se renderizan desde truth_get_machine, la
  * MISMA fuente que /proc/meminfo del backend de proc y que sysinfo(2).
@@ -3544,11 +3559,16 @@ static int path_is_declared_decoy(const char *path)
 extern long binstore_lookup(const char *name, uint64_t *offset_out);
 extern long binstore_pread(const char *name, uint64_t pos, void *buf, size_t cap);
 int g_static_exec_probe;   /* execve (resolve_path_vfs) lee: el stub sigue dando EOF y execve cae al binstore */
-static const char *stub_binstore_name(const static_entry_t *e)
+static const char *stub_binstore_name(const static_entry_t *e, const char *path)
 {
-    if (!e || e->size > 0 || e->content != bin_busybox_stub) return NULL;
-    if (strcmp(e->path, "/bin/bash") == 0)     return "alpine-bash";
-    if (strcmp(e->path, "/usr/bin/curl") == 0) return "curl";
+    if (!e || (e != &g_binstore_entry && (e->size > 0 || e->content != bin_busybox_stub))) return NULL;
+    /* En una persona glibc, /usr/bin/which es el de esa distro.  Leerlo devolvia busybox, o nada: el script no se reconocia
+     * como script y el shell ejecutaba un ELF como texto, y todos los binarios daban el mismo md5 (S-049). */
+    static char own[80];
+    if (persona_binstore_name(path, own, sizeof own, e != &g_binstore_entry) >= 0) return own;
+    if (e == &g_binstore_entry) return NULL;
+    if (strcmp(path, "/bin/bash") == 0)     return "alpine-bash";
+    if (strcmp(path, "/usr/bin/curl") == 0) return "curl";
     return "busybox-static.bin";
 }
 
@@ -3561,7 +3581,7 @@ static const char *cow_key_of(const static_handle_t *h)
          ? h->route_path : h->entry->path;
 }
 
-static size_t facade_size(const static_entry_t *e);
+static size_t facade_size(const static_entry_t *e, const char *path);
 
 /* El archivo ENTERO como lo ve un read de la sesion sin overlay, para la primera
  * escritura (ver lucas_cow_splice).  Lo que vive en el binstore y lo que no entra
@@ -3575,7 +3595,7 @@ static uint64_t static_base_of(const static_handle_t *h, const uint8_t **base)
     *base = NULL;
     if (h->dyn_len) { *base = (const uint8_t *)h->dyn; return h->dyn_len; }
     if (e == &g_binstore_entry || (e->size == 0 && e->content == bin_busybox_stub)) {
-        const size_t sz = facade_size(e);
+        const size_t sz = facade_size(e, cow_key_of(h));
         return sz > LUCAS_COW_MAX_BYTES ? sz : (uint64_t)LUCAS_COW_MAX_BYTES + 1u;
     }
     *base = (const uint8_t *)e->content;
@@ -3618,22 +3638,17 @@ static int64_t op_read(void *backend, void *handle, void *buf,
             return (int64_t)to_copy;
         }
     }
-    /* La entrada sintetica del binstore existe SOLO para stat/which/ls (metadata).
-     * Su contenido NO esta aca: el binario real vive en el binstore y lo carga
-     * el intercepto de execve por `<os_id>-<nombre>`.  Un read devuelve 0 (EOF)
-     * a proposito · asi resolve_path_vfs ve un short-read y cae al binstore, en
-     * vez de leer un stub (o peor, sobre-leer e->content por e->size). */
-    if (e == &g_binstore_entry) return 0;
     /* Un stub de /bin · /usr/bin se LEE como el binario real (cp, md5sum, file, strings, exfiltrarlo): antes daba 0
      * bytes con un st_size de 841392, y `cp /bin/busybox /tmp/x` dejaba un archivo vacio (medido en la sesion de
      * pentest).  execve no pasa por aca (g_static_exec_probe): para el, el stub sigue siendo EOF. */
     if (!g_static_exec_probe) {
-        const char *bn = stub_binstore_name(e);
+        const char *bn = stub_binstore_name(e, cow_key_of(h));
         if (bn && cursor >= 0) {
             long n = binstore_pread(bn, (uint64_t)cursor, buf, count);
             if (n >= 0) return (int64_t)n;
         }
     }
+    if (e == &g_binstore_entry) return 0;      /* para execve: un read corto lo manda al binstore */
     /* Renderizado al abrir · ver static_handle_t.dyn. */
     if (h->dyn_len > 0) {
         if (cursor < 0 || (size_t)cursor >= h->dyn_len) return 0;
@@ -3710,7 +3725,7 @@ static int64_t op_read(void *backend, void *handle, void *buf,
  * shared empty sentinel; the real binary loads from the binstore at execve).  ls
  * -la / stat showing "0" on every /bin entry is a glaring tell — report a believable
  * busybox-applet size (and bash's own size for /bin/bash). */
-static size_t facade_size(const static_entry_t *e) {
+static size_t facade_size(const static_entry_t *e, const char *path) {
     /* Una entrada que se RENDERIZA al abrir (static_render_dyn) mide lo que rinde, no lo que dice su marcador de tabla.  Sin esto,
      * `ls -l` y `stat` informan el tamaño del literal («x» para las tablas DMI) mientras un `read` entrega cientos de bytes: un
      * programa que dimensiona su buffer con st_size lee de menos, y la incoherencia entre stat y read es en si misma un tell. */
@@ -3719,11 +3734,11 @@ static size_t facade_size(const static_entry_t *e) {
         size_t dn = static_render_dyn(e, probe, sizeof(probe));
         if (dn > 0) return dn;
     }
-    if (e->size > 0 || e->content != bin_busybox_stub) return e->size;
+    if (e != &g_binstore_entry && (e->size > 0 || e->content != bin_busybox_stub)) return e->size;
     /* el tamaño del binario que de verdad se lee (y se ejecuta): stat y read dicen lo mismo */
-    { const char *bn = stub_binstore_name(e); long bs = bn ? binstore_lookup(bn, NULL) : -1; if (bs > 0) return (size_t)bs; }
-    if (strcmp(e->path, "/bin/bash") == 0)      return 1265648;  /* GNU bash 5.2 */
-    if (strcmp(e->path, "/usr/bin/curl") == 0)  return 256216;   /* curl 8.x */
+    { const char *bn = stub_binstore_name(e, path); long bs = bn ? binstore_lookup(bn, NULL) : -1; if (bs > 0) return (size_t)bs; }
+    if (strcmp(path, "/bin/bash") == 0)      return 1265648;  /* GNU bash 5.2 */
+    if (strcmp(path, "/usr/bin/curl") == 0)  return 256216;   /* curl 8.x */
     return 841392;                                          /* busybox 1.36 (Alpine) */
 }
 
@@ -3754,7 +3769,7 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
             return lucas_sotfs_route_stat(sess, path, out);
         return -2;  /* -ENOENT */
     }
-    size_t sz = facade_size(e);
+    size_t sz = facade_size(e, path);
     memset(out, 0, sizeof(*out));
     out->st_mode    = e->mode;
     /* device nodes · synthesize st_rdev (major:minor) so `stat` on a /dev node is coherent
@@ -3856,7 +3871,7 @@ int lucas_static_list_dir(const char *path, void *out_v, int max) {
         const char *nm = basename_of(e->path);
         strncpy(out[count].name, nm, 31);
         out[count].name[31] = '\0';
-        out[count].size = (uint32_t)facade_size(e);
+        out[count].size = (uint32_t)facade_size(e, e->path);
         out[count].kind = ((e->mode & LX_S_IFMT) == LX_S_IFDIR) ? 2 : 1;
         out[count].pad[0] = out[count].pad[1] = out[count].pad[2] = 0;
         count++;
@@ -4041,7 +4056,7 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
      * Solo personas glibc · Alpine lista sus applets por otra via (busybox). */
     if (h->entry && h->entry->path && strcmp(h->entry->path, "/usr/bin") == 0) {
         lucas_persona_t bp;
-        lucas_persona_for_profile((uint8_t)g_profile, &bp);
+        caller_persona(&bp);
         char pref[24];
         int pk = snprintf(pref, sizeof pref, "%s-", bp.os_id);
         if (strcmp(bp.libc, "glibc") == 0 && pk > 0 && pk < (int)sizeof pref) {

@@ -67,9 +67,9 @@ session_a(){
     send 'echo SOTCTL_BEGIN; ls -l /usr/bin/sotctl 2>&1; echo "WHICH=$(which sotctl 2>/dev/null)"; echo SOTCTL_END' 2
     # a CONTAINED write so `sotctl overlay` has a session-owned file to diff by path
     send 'echo SOTMARK-CONTAINED > /tmp/sotmark.txt; cat /tmp/sotmark.txt' 2
-    # bash reads /proc/self/maps IN-PROCESS via the mapfile builtin (the redirect
-    # on a builtin is opened by bash itself · NO fork) → self == bash.
-    send 'echo BASHMAPS_BEGIN; mapfile -t M < /proc/self/maps; printf "%s\n" "${M[@]}"; echo BASHMAPS_END' 2
+    # OTRO programa lee su propio mapa: CPython, que es otro binario con otro mapa.  Antes era el `mapfile` de
+    # bash, y la shell de la sesion es la de busybox: no existe, y el unico que lo abria era cat.
+    send 'echo PYMAPS_BEGIN; python3 -c "print(open(\"/proc/self/maps\").read())"; echo PYMAPS_END' 8
     # control: cat opens it → self == cat (busybox · legitimately)
     send 'echo CATMAPS_BEGIN; cat /proc/self/maps; echo CATMAPS_END' 2
     # coherence · exe + cmdline render from the SAME truth-core as maps
@@ -121,7 +121,7 @@ session_a(){
     send 'echo PROCFS_PROBE_END' 1
     send 'exit' 3
 }
-echo "[procfs] session A (/proc/self/maps probe · bash-self vs cat-self)…"
+echo "[procfs] session A (/proc/self/maps probe · cat-self vs python-self)…"
 run_ssh "$ALOG" session_a
 clean(){ LC_ALL=C sed 's/\r//g; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ALOG"; }
 
@@ -130,7 +130,7 @@ clean(){ LC_ALL=C sed 's/\r//g; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ALOG"; }
 echo "=== procfs-live · /proc/self/maps from REAL per-caller state ==="
 fail=0
 catmaps(){ clean | sed -n '/CATMAPS_BEGIN/,/CATMAPS_END/p'; }
-bashmaps(){ clean | sed -n '/BASHMAPS_BEGIN/,/BASHMAPS_END/p'; }
+pymaps(){ clean | sed -n '/PYMAPS_BEGIN/,/PYMAPS_END/p'; }
 
 # 0 · /proc/self/{stat,comm,cgroup} · the literal honeypot name "sotsh" is GONE
 #     (stat field 2 = real comm), and comm/cgroup exist (real Linux always has them).
@@ -170,20 +170,18 @@ else
     echo "FAIL · maps lines are not well-formed"; fail=1
 fi
 # 4 · per-process PROOF from the serial: distinct openers synthesize DIFFERENT
-#     maps sizes (a static cat vs the dynamic bash shell) — impossible if the
+#     maps sizes (cat vs python3) — impossible if the
 #     backend still read one fixed singleton st for everyone.
 nsizes=$(LC_ALL=C grep -aoE 'open /self/maps · synthesized [0-9]+ bytes' "$SLOG" | grep -oE '[0-9]+ bytes' | sort -u | wc -l)
 if [ "${nsizes:-0}" -ge 2 ]; then
-    echo "PASS · per-process proof: $nsizes distinct /proc/self/maps sizes across openers (static vs dynamic)"
+    echo "PASS · per-process proof: $nsizes distinct /proc/self/maps sizes across openers (cat vs python3)"
 else
     echo "FAIL · only ${nsizes:-0} distinct maps size — maps not per-caller (singleton?)"; fail=1
 fi
-# INFO · the dynamic shell's own maps synthesize correctly (serial shows the
-# 491-byte dynamic+interp build for bash's open), but a bash BUILTIN read of a
-# /proc file (mapfile) returns empty here — a separate dynamic-self proc-read
-# quirk (busybox cat reads proc fine). Documented follow-up, not this increment.
-if [ -z "$(bashmaps | grep -aE '^[0-9a-f]+-')" ]; then
-    echo "INFO · bash mapfile read of /proc/self/maps empty (dynamic-self proc-read · follow-up; synthesis is per-caller-correct per serial)"
+if pymaps | grep -qaE '^[0-9a-f]+-[0-9a-f]+ r-xp .*python' && ! pymaps | grep -qa '/bin/busybox'; then
+    echo "PASS · python3 sees its OWN maps, not the shell's"
+else
+    echo "FAIL · python3's /proc/self/maps is not its own"; fail=1
 fi
 # 5 · truth-core COHERENCE · /proc/self/{maps,exe,cmdline} render from the SAME
 #     source, so they AGREE.  For a busybox opener (readlink/cat/tr are all

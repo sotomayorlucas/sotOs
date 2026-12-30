@@ -1,5 +1,7 @@
 #include "bootstrap.h"
 #include <orch/proto.h>   /* ORCH_CNODE_BITS */
+#include <lucas/rtc.h>
+#include <sot/io.h>
 
 #include "start.h"
 #include <stdio.h>
@@ -31,14 +33,16 @@ static int native_selftest(sotos_env_t *env)
     return ok ? 0 : -1;
 }
 
-/* How the memory pool is split (transitional sizes, as orch was built around them): root keeps NATIVE_PAGES of it for its own objects (the
- * images and CNodes of the children it spawns), and hands orch NRAM untypeds -- a few small ones, the rest large; orch takes eight of
- * them as arenas and keeps the rest for the heavy ones. */
-/* 27 untypeds de 64 MiB EXACTOS: (pool 2 GiB - NATIVE_PAGES) / 16384 paginas = 27.  Eran 3 chicos + 12 grandes de ~117 MiB,
- * y el orquestador los usa como potencias de dos: de cada uno aprovechaba 64 MiB y perdia el resto (960 de 1728 MiB).  Con
- * 27 alcanzan 16 arenas de proceso (sotbox.h) y 11 para las pesadas (CPython, apt, apk), contra 8 + 7. */
-#define NSMALL 0
-#define NRAM 27
+/* How the memory pool is split: root keeps NATIVE_PAGES of it for its own objects (the images and CNodes of the children it
+ * spawns), and hands orch the rest in powers of two, because that is how orch uses them.  (2 GiB - NATIVE_PAGES) is 27 units of
+ * 64 MiB: 16 are the arenas of the 16 processes (orch takes the smallest) and 11 back the heavy ones (CPython, apt, apk).
+ *
+ * Three of those eleven go out in pairs.  From October to 2026-12-30 all 27 were single units, so a heavy box got 64 MiB and
+ * `pip install` of a package with dependencies ran out of memory (S-042).  Only SOTBOX_HEAVY_POOL (4) are alive at once, and the
+ * slot region (ORCH_HEAVY_SLOTS) holds 496 MiB: three of 128 and one of 64. */
+#define NUNITS 27
+#define NPAIRS 3
+#define NRAM (NUNITS - NPAIRS)
 #define NATIVE_PAGES 81920
 #define SOTOS_FIRST_FREE_SLOT 1006		/* above the kernel's SOT_ROOT_* slots (1000..1005) */
 
@@ -87,11 +91,11 @@ int sotos_bootstrap(sotos_env_t *env)
 
     /* what orch gets: the rest of the pool in NRAM untypeds, then the right to name device memory */
     {
-        uint64_t total = kbi->pool_pages - NATIVE_PAGES, small = total / 16;
-        uint64_t large = (total - NSMALL * small) / (NRAM - NSMALL);
+        const uint64_t unit = (kbi->pool_pages - NATIVE_PAGES) / NUNITS;
 
         for (unsigned i = 0; i < NRAM; i++) {
-            uint64_t pages = (int)i < NSMALL ? small : large, slot;	/* NSMALL is 0 today: compared signed, so that a count of none is not a warning */
+            const uint64_t pages = i < NPAIRS ? 2 * unit : unit;
+            uint64_t slot;
 
             if (sot_slots_alloc(&env->native.slots, &slot) != 0 || sot_obj(SOT_OBJ_UT_SPLIT, SOT_ROOT_UNTYPED_SLOT, pages, slot, 0) < 0) {
                 printf("[root] pool split %u failed\n", i);
@@ -250,6 +254,29 @@ sot_cap_t sotos_spawn_child(sotos_env_t *env, const char *elf_name, const char *
     return listen_ep;
 }
 
+/* The MC146818 behind 0x70/0x71.  Bit 7 of register A is "about to change": wait it out, then read twice
+ * until both agree, which is how every PC kernel avoids a torn date.  An absent chip reads 0xFF and
+ * rtc_epoch() refuses it. */
+static uint8_t cmos(uint8_t reg)
+{
+    if (sot_io_out8(SOT_ROOT_IOPORT_SLOT, 0x70, reg) != 0) return 0xFF;
+    sot_io_in_t r = sot_io_in8(SOT_ROOT_IOPORT_SLOT, 0x71);
+    return r.error ? 0xFF : (uint8_t)r.result;
+}
+
+static uint64_t rtc_read_epoch(void)
+{
+    uint64_t last = 0;
+    for (int tries = 0; tries < 8; ++tries) {
+        for (int i = 0; i < 100000 && (cmos(0x0A) & 0x80); ++i) { }
+        const struct rtc_regs r = { cmos(0x00), cmos(0x02), cmos(0x04), cmos(0x07), cmos(0x08), cmos(0x09), cmos(0x0B) };
+        const uint64_t now = rtc_epoch(&r);
+        if (now && now == last) return now;
+        last = now;
+    }
+    return 0;
+}
+
 int sotos_spawn_orch(sotos_env_t *env, const char *elf_name, const char *child_name, sotos_proc_t *out_proc, sot_cap_t *out_ep, sot_word_t badge)
 {
     (void)child_name;
@@ -280,11 +307,17 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name, const char *child_n
     char tsc_str[32];
     uint32_t tsc_mhz = env->tsc_mhz;
     snprintf(tsc_str, sizeof(tsc_str), "%u", (unsigned)tsc_mhz);
-    char *argv[] = { (char *)elf_name, slot_str, tsc_str };
+    /* argv[3] · the board's wall clock, or 0.  Read here and handed over as a number: orch does not get the CMOS
+     * ports (H1, src/root/main.c), and it needs the date once. */
+    char wall_str[24];
+    const uint64_t wall = rtc_read_epoch();
+    snprintf(wall_str, sizeof(wall_str), "%lu", (unsigned long)wall);
+    printf("[root] board clock: epoch %s%s\n", wall_str, wall ? "" : " (not a date · orch keeps the build's floor)");
+    char *argv[] = { (char *)elf_name, slot_str, tsc_str, wall_str };
     printf("[root] kernel TSC calibration: %u MHz%s\n", (unsigned)tsc_mhz,
            tsc_mhz ? "" : " (absent · orch will fall back to CPUID)");
 
-    err = sotos_proc_launch(env, out_proc, 3, argv, 1 /* resume */);
+    err = sotos_proc_launch(env, out_proc, 4, argv, 1 /* resume */);
     if (err) {
         printf("[root] spawn_orch(%s): launch failed\n", elf_name);
         return err;

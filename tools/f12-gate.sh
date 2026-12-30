@@ -53,7 +53,7 @@ lines=$(wc -l < "$SLOG")
 if [ "$lines" -lt 5000 ]; then echo "PASS · serial sane ($lines lines)";
 else echo "FAIL · serial bloated ($lines lines)"; fail=1; fi
 
-[ "$(sg 'Invocation of invalid cap')" -eq 0 ] && [ "$(sg 'root server abort')" -eq 0 ] \
+[ "$(sg 'Invocation of invalid cap')" -eq 0 ] && [ "$(sg 'root server abort')" -eq 0 ] && [ "$(sg 'PANIC: \|-> thread [0-9]* ended')" -eq 0 ] \
     && echo "PASS · no cap fault / abort" || { echo "FAIL · fault/abort"; fail=1; }
 
 echo "=== $( [ $fail -eq 0 ] && echo 'F12-TOGGLE: PASS' || echo 'F12-TOGGLE: FAIL' ) ==="

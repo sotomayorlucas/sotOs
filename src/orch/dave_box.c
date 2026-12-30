@@ -1250,7 +1250,7 @@ static int dave_thr_start(void *user, uint64_t tid, uint64_t entry,
     }
     ts.stack_top = stack_top; ts.gs_base = teb;
     extern int64_t lucas_thread_clone(lucas_state_t *, uint64_t, uint64_t,
-                                      uint64_t, uint64_t,
+                                      uint64_t, uint64_t, uint64_t,
                                       const lucas_thread_start_t *);
     int n0 = b->st->n_threads;
     /* El comentario de abajo decia «se toma del slot que el clone AGREGO,
@@ -1269,7 +1269,7 @@ static int dave_thr_start(void *user, uint64_t tid, uint64_t entry,
     uint8_t occ_before[LUCAS_MAX_THREADS];
     for (int i = 0; i < LUCAS_MAX_THREADS; ++i)
         occ_before[i] = (b->st->thread_list[i].tcb != 0);
-    int64_t rc = lucas_thread_clone(b->st, 0, 0, 0, 0, &ts);
+    int64_t rc = lucas_thread_clone(b->st, 0, 0, 0, 0, 0, &ts);
     if (rc < 0) {
         printf("[dave] hilo %llu · lucas_thread_clone fallo (%lld)\n",
                (unsigned long long)tid, (long long)rc);
@@ -2710,10 +2710,10 @@ static void dave_compat32_probe(dave_box_t *b)
     ts.stack_top = DAVE_C32_STACK + 0x800;
     ts.tcb_flags = sot_TCBFlag_compat32;
     extern int64_t lucas_thread_clone(lucas_state_t *, uint64_t, uint64_t,
-                                      uint64_t, uint64_t,
+                                      uint64_t, uint64_t, uint64_t,
                                       const lucas_thread_start_t *);
     int n0 = b->st->n_threads;
-    if (lucas_thread_clone(b->st, 0, 0, 0, 0, &ts) < 0) {
+    if (lucas_thread_clone(b->st, 0, 0, 0, 0, 0, &ts) < 0) {
         printf("[dave] HITO 7 · sonda · no se pudo crear el hilo de 32 bits\n");
         return;
     }

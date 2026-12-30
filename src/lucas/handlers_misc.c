@@ -172,7 +172,7 @@ int64_t lucas_sys_eventfd(lucas_state_t *st, uint64_t initval, uint64_t _1, uint
  *   pidfd_open/send_signal/getfd · Go >= 1.23 arranca procesos con pidfd (y cae
  *                       a kill si recibe ENOSYS, dejando el ENOSYS en el log);
  *                       Python os.pidfd_open; systemd
- *   process_vm_readv/writev · solo sobre uno mismo (EPERM sobre otro: ptrace_scope)
+ *   process_vm_readv/writev · sobre uno mismo, y sobre otro si es root o su antepasado
  *   preadv2/pwritev2  · con banderas RWF_*; posicion -1 = la del descriptor
  *   sync_file_range   · como fsync: el fd se valida, el resto es un no-op honesto
  *   epoll_pwait2      · epoll_pwait con timespec (libuv, Node)
@@ -406,7 +406,8 @@ int64_t lucas_sys_pidfd_getfd(lucas_state_t *st, uint64_t pidfd, uint64_t target
 
 /* process_vm_readv/writev(pid, lvec, liovcnt, rvec, riovcnt, flags) · entre dos
  * espacios de direcciones.  Sobre uno mismo es un memcpy por iovecs (un asignador o un
- * GC lo usan asi); sobre otro proceso vivo, EPERM (ptrace_scope); inexistente, ESRCH. */
+ * GC lo usan asi); sobre otro vale lo mismo que para pidfd_getfd: root, o un antepasado.  Hasta el 2026-12-30 era
+ * siempre EPERM, y root no lee EPERM ahi (S-041).  Inexistente o ya terminado, ESRCH. */
 struct lx_iovec { uint64_t base, len; };
 static int64_t pvm_rw(lucas_state_t *st, uint64_t pid, uint64_t lvec, uint64_t lcnt, uint64_t rvec, uint64_t rcnt,
                       uint64_t flags, int write_remote)
@@ -414,8 +415,16 @@ static int64_t pvm_rw(lucas_state_t *st, uint64_t pid, uint64_t lvec, uint64_t l
     if (flags != 0) return -(int64_t)LX_EINVAL;
     if (lcnt > 1024 || rcnt > 1024) return -(int64_t)LX_EINVAL;
     int64_t p = (int64_t)(int32_t)pid;
+    lucas_state_t *t = st;
     if (sotbox_pid_arg_to_synthetic(p) != (int64_t)st->synthetic_pid) {
-        return sotbox_pid_exists((int)sotbox_pid_arg_to_synthetic(p)) && !pid_beyond_view(st, p) ? -(int64_t)LX_EPERM_ : -(int64_t)LX_ESRCH;
+        const int64_t key = sotbox_pid_arg_to_key(p);
+        t = NULL;
+        for (int i = 0; i < SOTBOX_MAX_SLOTS && !t; ++i) {
+            lucas_state_t *o = sotbox_get_slot(i);
+            if (o && !o->exited && (int64_t)o->proc_id == key) t = o;
+        }
+        if (!t || lucas_beyond_view(st, t)) return -(int64_t)LX_ESRCH;
+        if (!lucas_persona_uid0(st) && !box_is_ancestor(st, t)) return -(int64_t)LX_EPERM_;
     }
     if (lcnt == 0 || rcnt == 0) return 0;
     struct lx_iovec li[64], ri[64];
@@ -424,6 +433,7 @@ static int64_t pvm_rw(lucas_state_t *st, uint64_t pid, uint64_t lvec, uint64_t l
     if (lucas_copy_from_client(st, (uintptr_t)lvec, li, lcnt * sizeof li[0]) != 0) return -(int64_t)LX_EFAULT;
     if (lucas_copy_from_client(st, (uintptr_t)rvec, ri, rcnt * sizeof ri[0]) != 0) return -(int64_t)LX_EFAULT;
     /* src = local si escribe, remoto si lee */
+    lucas_state_t *from = write_remote ? st : t, *to = write_remote ? t : st;
     struct lx_iovec *src = write_remote ? li : ri, *dst = write_remote ? ri : li;
     uint64_t ns = write_remote ? lcnt : rcnt, nd = write_remote ? rcnt : lcnt;
     uint64_t si = 0, di = 0, soff = 0, doff = 0, total = 0;
@@ -434,8 +444,8 @@ static int64_t pvm_rw(lucas_state_t *st, uint64_t pid, uint64_t lvec, uint64_t l
         uint64_t n = src[si].len - soff;
         if (n > dst[di].len - doff) n = dst[di].len - doff;
         if (n > sizeof buf) n = sizeof buf;
-        if (lucas_copy_from_client(st, (uintptr_t)(src[si].base + soff), buf, n) != 0) return total ? (int64_t)total : -(int64_t)LX_EFAULT;
-        if (lucas_copy_to_client(st, (uintptr_t)(dst[di].base + doff), buf, n) != 0)   return total ? (int64_t)total : -(int64_t)LX_EFAULT;
+        if (lucas_copy_from_client(from, (uintptr_t)(src[si].base + soff), buf, n) != 0) return total ? (int64_t)total : -(int64_t)LX_EFAULT;
+        if (lucas_copy_to_client(to, (uintptr_t)(dst[di].base + doff), buf, n) != 0)   return total ? (int64_t)total : -(int64_t)LX_EFAULT;
         soff += n; doff += n; total += n;
     }
     return (int64_t)total;

@@ -48,3 +48,35 @@ guest_net_verdict() {
     echo "SKIP · [$gate] no egress from this host either · gate cannot run here (exit 0)"
     exit 0
 }
+
+# need_url <gate> <url>…
+#
+# Un gate que baja algo de un sitio no puede juzgar a sotOs si el ANFITRION no llega a ese sitio; tener
+# salida no alcanza.  Pregunta como el invitado, que le consulta a 1.1.1.1 y no al resolvedor del
+# anfitrion: el 2026-12-29 el de esta red negaba example.com y el sitio andaba.
+# Sale con 3 (BLOCKED), no con 0: lo que no se probo no es un aprobado.
+need_url() {
+    local gate="$1" url host ip; shift
+    for url in "$@"; do
+        host=${url#*://}; host=${host%%/*}
+        curl -s -o /dev/null -m 15 "$url" && continue
+        ip=$(resolve_public "$host")
+        [ -n "$ip" ] && curl -s -o /dev/null -m 15 --resolve "$host:443:$ip" "$url" && continue
+        echo "[$gate] BLOCKED · este anfitrion no llega a $url: no hay con que juzgar al invitado"; exit 3
+    done
+}
+
+# resolve_public <nombre> · la primera direccion que da 1.1.1.1
+resolve_public() {
+    python3 - "$1" <<'PY' 2>/dev/null
+import socket, struct, sys
+q = struct.pack(">HHHHHH", 7, 0x100, 1, 0, 0, 0) + b"".join(bytes([len(x)]) + x.encode() for x in sys.argv[1].split(".")) + b"\0\0\1\0\1"
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(4); s.sendto(q, ("1.1.1.1", 53)); r = s.recv(999)
+o = len(q)
+for _ in range(struct.unpack(">H", r[6:8])[0]):
+    kind, _, _, n = struct.unpack(">HHIH", r[o + 2:o + 12])
+    if kind == 1:
+        print(".".join(map(str, r[o + 12:o + 12 + n]))); break
+    o += 12 + n
+PY
+}

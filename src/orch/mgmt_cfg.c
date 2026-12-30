@@ -32,6 +32,7 @@ extern int  orch_persona_pin_get(void);
 extern void lucas_net_policy_set(int);
 extern int  lucas_net_policy_get(void);
 extern void lucas_egress_guarded_set(int);
+extern int  lucas_egress_enforce(void);
 extern int  lucas_egress_guarded_get(void);
 extern int  orch_tier_lookup(uint32_t display_pid, int *tier, int *operator_owned);
 extern int  orch_tier_set_operator(uint32_t display_pid, int tier);
@@ -217,10 +218,11 @@ static int b_apply(void *ctx, uint32_t param, uint64_t key, uint64_t value)
 		/* sot_persona_apply mueve el pin y los hechos (una sola definicion, la de `sotctl persona set`).  1 = pin puesto pero sin hechos declarativos: no es un fallo. */
 		return sot_persona_apply(value == PERSONA_AUTO ? -1 : (int)value) < 0 ? -1 : 0;
 	case CFG_PARAM_EGRESS:
-		if (value == 0)      { lucas_net_policy_set(0); lucas_egress_guarded_set(0); return 0; }
-		if (value == 3)      { lucas_net_policy_set(1); lucas_egress_guarded_set(1); return 0; }
-		if (value == 1)      { lucas_net_policy_set(1); lucas_egress_guarded_set(0); return 0; }	/* solo para un revert */
-		return -1;
+		if (value != 0 && value != 1 && value != 3) return -1;	/* 1 (abierta) solo llega por un revert */
+		lucas_net_policy_set(value != 0);
+		lucas_egress_guarded_set(value == 3);
+		(void)lucas_egress_enforce();				/* y corta lo que ya estaba abierto y ahora no podria */
+		return 0;
 	case CFG_PARAM_TIER:
 		return orch_tier_set_operator((uint32_t)key, (int)value) == 0 ? 0 : 1;
 	}

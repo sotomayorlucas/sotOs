@@ -12,7 +12,7 @@
 #include "uspace.h"
 
 #define SCHED_PRIOS	32
-#define MAX_THREADS	64
+#define MAX_THREADS	64		/* = SOT_MAX_THREADS (sotk/abi.h) */
 #define TSTACK_SIZE	8192
 #define TICK_HZ		1000
 

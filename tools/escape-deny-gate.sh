@@ -159,7 +159,7 @@ else
 fi
 
 # (e) the runtime ENDURES: no cap/abnormal fault from the escape battery, orch alive
-faults=$(LC_ALL=C grep -aEc 'Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|non-syscall fault cap reached|cspace exhausted|root server abort|exited code=139' "$SLOG")
+faults=$(LC_ALL=C grep -aEc 'Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|non-syscall fault cap reached|cspace exhausted|root server abort|exited code=139|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 { [ "$(cg 'Corrupted MAC')" -eq 0 ] && [ "${faults:-0}" -eq 0 ]; } \
   && echo "PASS · runtime endured the escape battery (no cap/abnormal fault, no MAC error)" \
   || { echo "FAIL · abnormal fault during the escape battery ($faults)"; fail=1; }

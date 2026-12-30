@@ -160,6 +160,7 @@ root_run(uint64_t ram_top)
 	sched_init_once();
 	sched_start_timer();
 	t = thread_create_user(&root_as, entry, SOT_ROOT_STACK_TOP - 8, 20);
+	KASSERT(t != NULL);
 	t->cs = obj_root_cspace();
 	t->saved->rdi = SOT_BOOTINFO_VA;			/* argument 0: the boot info */
 	kprintf("root: module %lx (%lu bytes) loaded, entry %lx, starting\n", modules[0].base, modules[0].size, entry);

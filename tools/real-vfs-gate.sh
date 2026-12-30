@@ -22,7 +22,7 @@ for re in "${need[@]}"; do
     else echo "FAIL · $re"; fail=1; fi
 done
 # no abnormal faults from the probe sotbox
-if LC_ALL=C grep -aqE 'CapFault|VMFault.*vfsprobe|abnormal' "$LOG"; then
+if LC_ALL=C grep -aqE 'CapFault|VMFault.*vfsprobe|abnormal|PANIC: |-> thread [0-9]+ ended' "$LOG"; then
     echo "FAIL · abnormal fault present"; fail=1
 fi
 [ "$fail" -eq 0 ] && echo "[real-vfs-gate] PASS 5/5" || { echo "[real-vfs-gate] FAIL"; exit 1; }

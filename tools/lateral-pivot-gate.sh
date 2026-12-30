@@ -41,6 +41,8 @@ rm -f "$LOG" "$OUT"
     printf 'hostname; uname -a\n';            sleep 4
     printf 'id; pwd\n';                       sleep 4
     printf 'cat /etc/os-release | head -2\n'; sleep 4
+    printf 'ping -c 1 -W 2 10.0.2.2 | head -20\n'; sleep 4
+    printf 'which ls strace; md5sum /usr/bin/ls /usr/bin/cat; stat -c SIZE=%%s /usr/bin/ls; wc -c < /usr/bin/ls\n'; sleep 4
     printf 'exit\n';                          sleep 4
     printf 'hostname; uname -a\n';            sleep 4
     printf 'id\n';                            sleep 3
@@ -113,6 +115,19 @@ say "landed in that user's home" \
 # the tell that started all this: banner says one host, uname says another
 say "no split identity on the decoy (no Alpine left behind)" \
     "$(echo "$after" | grep -q 'Linux prod-db-01 ' && echo 0 || echo 1)"
+
+# the programs of the decoy are that distro's, and reading one gives the file that runs: every
+# binary used to have the same md5 and `which`, a script, ran as an ELF read as text (S-049);
+# ping printed thousands of empty replies a second (S-031)
+say "ping(8) of iputils sends one and gets one" \
+    "$(echo "$after" | grep -q '1 packets transmitted, 1 received' && [ "$(echo "$after" | grep -c 'bytes from')" = 1 ] && echo 1 || echo 0)"
+say "which finds the distro's programs" \
+    "$(echo "$after" | grep -qx '/usr/bin/ls' && echo "$after" | grep -qx '/usr/bin/strace' && echo 1 || echo 0)"
+BIN=src/test/sotOs-glibc-dyn/bin
+say "ls and cat read as Debian's own files" \
+    "$(echo "$after" | grep -q "^$(md5sum < $BIN/debian-ls | cut -d' ' -f1)  /usr/bin/ls" && echo "$after" | grep -q "^$(md5sum < $BIN/debian-cat | cut -d' ' -f1)  /usr/bin/cat" && echo 1 || echo 0)"
+say "stat and read agree on the size" \
+    "$(n=$(stat -c %s $BIN/debian-ls); echo "$after" | grep -qx "SIZE=$n" && echo "$after" | grep -qx "$n" && echo 1 || echo 0)"
 
 # ---- AFTER exit: everything must be back ----
 # everything from the first origin prompt that follows the decoy session

@@ -128,5 +128,5 @@ fi
 [ "$(bg 'UPDATE_RC=0')" -ge 1 ] && say "  PASS · apt-get update RC=0" || { say "  FAIL · apt-get update"; fail=1; }
 [ "$(bg 'INSTALL_RC=0')" -ge 1 ] && say "  PASS · apt-get install RC=0" || { say "  INFO · apt-get install non-zero (see tail)"; }
 LC_ALL=C grep -qaiE 'Unpacking|Setting up' "$BLOG" && say "  PASS · dpkg unpack/configure ran" || { say "  FAIL · no dpkg unpack/configure"; fail=1; }
-LC_ALL=C grep -qaiE 'VMFault|UserException|root server abort|allocman cslots exhausted' "$SLOG" && { say "  FAIL · fault/abort"; fail=1; } || say "  PASS · no fault"
+LC_ALL=C grep -qaiE 'VMFault|UserException|root server abort|allocman cslots exhausted|PANIC: |-> thread [0-9]+ ended' "$SLOG" && { say "  FAIL · fault/abort"; fail=1; } || say "  PASS · no fault"
 say ""; [ "$fail" = 0 ] && { say "[apt-install] PASS"; exit 0; } || { say "[apt-install] FAIL"; exit 1; }

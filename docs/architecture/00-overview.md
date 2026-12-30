@@ -48,7 +48,7 @@ ninguna señal de que eso cambió.
 | sotNet / net-synth | pila TCP/IP con huella de Linux; servidor del Internet sintético |
 | sto | transacciones optimistas con deshacer, usadas por el plano de gestión |
 | sotguard / sottrace | correlación de eventos; registro con cadena de integridad |
-| sotHyper | hipervisor: módulo VMX/SVM opcional del kernel y su VMM. **Hoy fuera de la imagen de sotOs** |
+| sotHyper | hipervisor: módulo VMX/SVM del kernel y su VMM. El módulo va en la imagen, **apagado hasta que alguien pida una VM**; nada de sotOs la pide todavía |
 
 ## Qué no hace todavía
 

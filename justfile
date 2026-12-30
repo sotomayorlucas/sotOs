@@ -1119,13 +1119,13 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-repo-inventory test-repo-format test-console test-guest-kernel-id test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-ahci-unit test-vmm-acpi-unit test-vmm-mmio-decode-unit test-vmm-smbios-unit test-dave-smbios test-vmm-hpet-unit test-vmm-pic-pit test-vmm-pit2-unit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit test-sotfs-free-inode-unit \
+    for t in test-repo-inventory test-repo-format test-console test-guest-kernel-id test-vmm-pm-unit test-vmm-gpa-unit test-vmm-fwcfg-unit test-vmm-ahci-unit test-vmm-ide-unit test-vmm-blk-unit test-vmm-acpi-unit test-vmm-mmio-decode-unit test-vmm-smbios-unit test-dave-smbios test-vmm-hpet-unit test-vmm-pic-pit test-vmm-pit2-unit test-procd-spawn-unit test-page-cache-unit test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit test-sotfs-free-inode-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-persona-invariants-unit test-dpkg-pkgdb-unit test-pledge-unit \
              test-doc-gate-refs \
              test-doc-syscall-count \
-             test-gate-markers \
+             test-gate-markers test-decoys-sigma test-doc-code-lines test-siem-offline test-case-view \
              test-serial-absent test-serial-frames test-blk-wait-repro test-serial-normalize test-serial-positive test-demo-ssh-evidence test-ls-churn-workload test-wait4-reap \
              test-mmap-watermark test-virtio-blk-completion test-virtio-net-rx-ring test-udp-fixture \
              test-sottrace-chain \
@@ -1135,10 +1135,10 @@ test:
              test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit test-tty-ldisc-unit \
              test-tty-session-unit test-tty-fg-unit test-clock-unit \
              test-cow-overlay-unit test-testimony-unit test-tier-hold-unit test-witness-unit test-sotfs-session-unit test-persona-session-unit \
-             test-sotabi-wire-unit test-symlink-table-unit test-egress-policy-unit test-egress-default-policy test-egress-wire test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit test-vm-prot-unit test-vmm-introspect test-vmm-winsym test-vmm-net \
+             test-sotabi-wire-unit test-symlink-table-unit test-rtc-unit test-dns-meter-unit test-anomaly-score-unit test-egress-policy-unit test-egress-default-policy test-egress-wire test-blkdev-unit test-vmm-apic-unit test-vmm-rtc-unit test-vm-prot-unit test-vmm-introspect test-vmm-winsym test-vmm-net \
              test-union-unit test-execve-resolve-unit test-apk-ioc-unit \
              test-sysroot-lnk-unit test-sotfs-session-route-unit \
-             test-sysroot-pack test-tcp-retx-unit; do \
+             test-sysroot-pack test-tcp-retx-unit test-tcp-hangup-unit; do \
         total=$((total+1)); \
         printf '\n\033[1;34m=== %s ===\033[0m\n' "$t"; \
         if just "$t"; then pass=$((pass+1)); else failed="$failed $t"; fi; \
@@ -1703,6 +1703,17 @@ test-tcp-retx-unit:
     cc -I include -Wall src/test/tcp_retx_unit/tcp_retx_unit.c src/sotnet/tcp.c src/sotnet/tcp_data.c src/sotnet/tcp_fp.c -o /tmp/tcp_retx_unit
     /tmp/tcp_retx_unit
 
+# host unit · un cliente SSH que se cae termina su shell, y toda conexion que se anuncio se cierra una vez en la telemetria, con dos mutantes
+test-tcp-hangup-unit:
+    #!/usr/bin/env bash
+    set -eu
+    b() { cc -I include -Wall -Werror "$@" src/test/tcp_hangup_unit/tcp_hangup_unit.c src/sotnet/tcp.c src/sotnet/tcp_data.c src/sotnet/tcp_fp.c src/sotnet/tcp_close.c src/sotnet/tcp_timer.c -o /tmp/tcp_hangup_unit; }
+    b; /tmp/tcp_hangup_unit
+    for m in MUT_TCP_SHELL_OUTLIVES_CLIENT MUT_TCP_CLOSE_UNTOLD; do
+        b -D$m; if /tmp/tcp_hangup_unit >/dev/null; then echo "[tcp-hangup] FAIL · el mutante $m no fue detectado"; exit 1; fi
+        echo "[tcp-hangup] mutante $m detectado"
+    done
+
 # arc 1 · host unit test for the pure SSH wire encoders (byte-exact mpint/string/framer).
 test-ssh-kex-unit:
     cc -I include src/test/ssh_kex_unit/ssh_kex_unit.c src/net-synth/ssh_wire.c -o /tmp/ssh_kex_unit
@@ -1896,12 +1907,12 @@ test-sottrace-unit:
       print(f'sottrace_json OK ({len(os)} events round-tripped through json.loads)')"
     # EL CONTRATO (docs/management-plane.md, Fase 0).  Tres cosas, y las tres leen BYTES con UTF-8 estricto:
     #   1. la tabla del contrato y el enum SG_EV_* de event.h coinciden, y el schema commiteado es el generado;
-    #   2. los 30 tipos x 5 contenidos hostiles (control, 0xFF, comillas, UTF-8 valido y cortado) cumplen el schema;
+    #   2. todos los tipos de la tabla x 5 contenidos hostiles (control, 0xFF, comillas, UTF-8 valido y cortado) cumplen el schema;
     #   3. el drenaje en modo JSON con perdida es NDJSON PURO -- el aviso de perdida tambien es un evento.
     python3 tools/sottrace_schema.py sync
     python3 tools/sottrace_schema.py selftest
     python3 tools/sottrace_schema.py check /tmp/sottrace_json_sample.ndjson
-    python3 tools/sottrace_schema.py check /tmp/sottrace_json_all.ndjson --require-kinds $(seq -s, 1 32)
+    python3 tools/sottrace_schema.py check /tmp/sottrace_json_all.ndjson --require-kinds all
     python3 tools/sottrace_schema.py check /tmp/sottrace_drain_json.txt --strict-stream --require-kinds 0,15
 
 # Hito 1 · typing-cadence aggregator + the host classifier that runs on it.
@@ -2193,10 +2204,80 @@ test-sotfs-wal-compact-unit:
         src/sotfs/wal.c src/sotfs/graph.c src/sotfs/rewrite.c src/sotfs/io.c \
         src/sotfs/blkdev.c src/sotfs/crc64.c src/sotos/string.c src/sotfs/op_log.c && /tmp/swc
 
-# host unit · que puede salir a la red segun la politica de salida (egress_policy.c), con cinco mutantes
+# host unit · the monitor's IDE channels and their CD-ROM (sotkernel/root/vmm_ide.c), with six mutants
+test-vmm-ide-unit:
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Wno-unused-variable -I sotkernel/root -I sotkernel/include src/test/vmm_ide_unit/vmm_ide_unit.c -o /tmp/vmm_ide_unit && /tmp/vmm_ide_unit
+    @for m in MUT_IDE_SENSE_LOST MUT_IDE_ALLOC_IGNORED MUT_IDE_ODD_LIMIT MUT_IDE_COUNT_WRAPS MUT_IDE_NO_LBA_BOUND MUT_IDE_WINDOW_STALE; do \
+        clang -w -fsanitize=address,undefined -fno-sanitize-recover=all -D$m -I sotkernel/root -I sotkernel/include src/test/vmm_ide_unit/vmm_ide_unit.c -o /tmp/vmm_ide_unit_mut || exit 1; \
+        if /tmp/vmm_ide_unit_mut >/dev/null 2>&1; then echo "[vmm-ide-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[vmm-ide-unit] mutante $m detectado"; \
+    done
+
+# host unit · the monitor's own disks (sotkernel/root/vmm_blk.c) against a legacy virtio-blk device made here, with four mutants
+test-vmm-blk-unit:
+    clang -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -I sotkernel/root -I sotkernel/include src/test/vmm_blk_unit/vmm_blk_unit.c -o /tmp/vmm_blk_unit && /tmp/vmm_blk_unit
+    @for m in MUT_BLK_NO_BOUND MUT_BLK_ONE_CHUNK MUT_BLK_STATUS_IGNORED MUT_BLK_LBA_32BIT; do \
+        clang -w -fsanitize=address,undefined -fno-sanitize-recover=all -D$m -I sotkernel/root -I sotkernel/include src/test/vmm_blk_unit/vmm_blk_unit.c -o /tmp/vmm_blk_unit_mut || exit 1; \
+        if /tmp/vmm_blk_unit_mut >/dev/null 2>&1; then echo "[vmm-blk-unit] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[vmm-blk-unit] mutante $m detectado"; \
+    done
+
+# host unit · el tope de consultas DNS con la salida guardada: la gente pasa, un tunel no (dns_meter.c), con dos mutantes
+test-dns-meter-unit:
+    cc -Wall -Wextra -Werror -I include src/test/dns_meter_unit/dns_meter_unit.c src/lucas/dns_meter.c -o /tmp/dnsm && /tmp/dnsm
+    @for m in MUT_DNS_METER_OFF MUT_DNS_METER_NO_LATCH; do \
+        cc -w -D$m -I include src/test/dns_meter_unit/dns_meter_unit.c src/lucas/dns_meter.c -o /tmp/dnsm_mut || exit 1; \
+        if /tmp/dnsm_mut >/dev/null 2>&1; then echo "[dns-meter] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[dns-meter] mutante $m detectado"; \
+    done
+
+# host unit · la hora de la placa: los registros del RTC contra timegm, dia por dia de 2000 a 2099, con dos mutantes
+test-rtc-unit:
+    cc -Wall -Wextra -Werror -I include src/test/rtc_unit/rtc_unit.c src/lucas/rtc.c -o /tmp/rtcu && /tmp/rtcu
+    @for m in MUT_RTC_NO_BCD MUT_RTC_NO_PM; do \
+        cc -w -D$m -I include src/test/rtc_unit/rtc_unit.c src/lucas/rtc.c -o /tmp/rtcu_mut || exit 1; \
+        if /tmp/rtcu_mut >/dev/null 2>&1; then echo "[rtc] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[rtc] mutante $m detectado"; \
+    done
+
+# host unit · el puntaje de anomalia de cada caja, tambien el de la ultima ranura (src/anomaly/score.c), con dos mutantes
+test-anomaly-score-unit:
+    cc -Wall -Wextra -Werror -I include -I sotkernel/include src/test/anomaly_score_unit/anomaly_score_unit.c src/anomaly/score.c -o /tmp/ascore
+    @/tmp/ascore > /tmp/ascore.txt || { grep FAIL /tmp/ascore.txt | head; exit 1; }; tail -1 /tmp/ascore.txt
+    @for m in MUT_ANOMALY_LAST_BOX MUT_ANOMALY_KEEPS_BYTES; do \
+        cc -w -D$m -I include -I sotkernel/include src/test/anomaly_score_unit/anomaly_score_unit.c src/anomaly/score.c -o /tmp/ascore_mut || exit 1; \
+        if /tmp/ascore_mut >/dev/null 2>&1; then echo "[anomaly-score] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
+        echo "[anomaly-score] mutante $m detectado"; \
+    done
+
+# TODOS los gates de arranque desde cero, y la cuenta de los cuatro veredictos (KVM, bwrap; mas de una hora)
+gates *args:
+    bash tools/gates.sh {{args}}
+
+# el operador ve TODAS las cajas aunque sean mas de ocho (KVM, ssh, ~1 min)
+gate-all-boxes:
+    python3 tools/all-boxes-gate.py
+
+# cortar la red del atacante corta tambien la descarga que ya estaba en curso, segun la captura (KVM, ssh, ~1 min)
+gate-egress-cut:
+    python3 tools/egress-cut-gate.py
+
+# el programa static-pie que baja un visitante corre igual que en Linux, hilos incluidos (KVM, ssh, ~1 min)
+gate-static-pie:
+    python3 tools/static-pie-gate.py
+
+# al que se le cae la conexion se le termina el shell, y el señuelo sigue atendiendo (KVM, ssh, ~1 min)
+gate-ssh-hangup:
+    python3 tools/ssh-hangup-gate.py
+
+# con la salida guardada, un archivo sacado en nombres de DNS se corta al tope y queda el hallazgo (KVM, ssh, ~1 min)
+gate-egress-dns-cap:
+    python3 tools/egress-dns-cap-gate.py
+
+# host unit · que puede salir a la red segun la politica de salida (egress_policy.c), con siete mutantes
 test-egress-policy-unit:
     cc -Wall -Wextra -Werror -I include src/test/egress_policy_unit/egress_policy_unit.c src/lucas/egress_policy.c -o /tmp/egp && /tmp/egp
-    @for m in MUT_EGRESS_OFF_LEAKS MUT_EGRESS_OFF_HOST MUT_EGRESS_NEAR_DNS MUT_EGRESS_NEAR_RAW MUT_EGRESS_ANY_RESOLVER; do \
+    @for m in MUT_EGRESS_OFF_LEAKS MUT_EGRESS_OFF_HOST MUT_EGRESS_OPERATOR_GUARDED MUT_EGRESS_NEAR_DNS MUT_EGRESS_NEAR_RAW MUT_EGRESS_ANY_RESOLVER MUT_EGRESS_INSIDE; do \
         cc -w -D$m -I include src/test/egress_policy_unit/egress_policy_unit.c src/lucas/egress_policy.c -o /tmp/egp_mut || exit 1; \
         if /tmp/egp_mut >/dev/null 2>&1; then echo "[egress-policy] FAIL · el mutante $m no fue detectado"; exit 1; fi; \
         echo "[egress-policy] mutante $m detectado"; \
@@ -2566,6 +2647,22 @@ test-doc-syscall-count:
 
 test-gate-markers:
     python3 tests/host/repository/test_gate_markers.py
+
+# los señuelos que declara cada persona son los que lista la regla Sigma y los que cuenta el oraculo
+test-decoys-sigma:
+    python3 tests/host/repository/test_decoys_sigma.py
+
+# la referencia de codigo (sotOs/13 …) apunta a los renglones de hoy.  Se corrige con: python3 sotkernel/tools/doc_lines.py --fix
+test-doc-code-lines:
+    python3 tests/host/repository/test_doc_code_lines.py
+
+# la vista «Casos» del panel (web/case.js) sobre las sesiones grabadas de host/siem/fixtures (node)
+test-case-view:
+    python3 tests/host/repository/test_case_view.py
+
+# el SIEM sin levantarlo: reglas, oraculo, mapping y las sesiones grabadas contra el contrato (pyyaml y jsonschema)
+test-siem-offline:
+    python3 tests/host/repository/test_siem.py
 
 # Los dos gates de SSH estaban citados como evidencia en
 # docs/v1.0-compatibility-matrix.md ("Supported") y en docs/gate-inventory.md,

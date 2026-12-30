@@ -13,32 +13,45 @@
 #include "command_catalog.h"
 #include "spawn.h"
 
-static orch_status_reply_t
-query_status(sot_cap_t orch_ep)
+/* Every box orch has, live and dead: it answers a page at a time and says how
+ * many there are.  Boxes come and go between two pages; the count that matters
+ * is the one of the last answer. */
+#define STATUS_ROOM 64
+static uint32_t
+query_status(sot_cap_t orch_ep, orch_status_entry_t *out)
 {
-	sot_msg_t _m = {0};
-	uint64_t _len_info = 0;
-	sot_msg_init(&_m, 0);
-	_m.label = ORCH_OP_QUERY_STATUS;
-	_m.len = 0;
-	sot_msg_call(orch_ep, &_m);
-	_len_info = _m.len;
-	orch_status_reply_t reply;
-	memset(&reply, 0, sizeof(reply));
-	size_t len = _len_info;
-	size_t nwords = sizeof(reply) / sizeof(sot_word_t);
-	if (len > nwords)
-		len = nwords;
-	sot_word_t *dst = (sot_word_t *)&reply;
-	for (size_t i = 0; i < len; ++i)
-		dst[i] = sot_msg_get(&_m, i);
-	return reply;
+	uint32_t got = 0;
+
+	for (;;) {
+		sot_msg_t _m = {0};
+		orch_status_reply_t reply;
+
+		sot_msg_init(&_m, 0);
+		sot_msg_set(&_m, 0, got);
+		_m.label = ORCH_OP_QUERY_STATUS;
+		_m.len = 1;
+		sot_msg_call(orch_ep, &_m);
+		memset(&reply, 0, sizeof(reply));
+		sot_word_t *dst = (sot_word_t *)&reply;
+		for (size_t i = 0;
+		     i < _m.len && i < sizeof(reply) / sizeof(sot_word_t);
+		     ++i)
+			dst[i] = sot_msg_get(&_m, i);
+		for (uint32_t i = 0; i < reply.entry_count &&
+		     i < ORCH_STATUS_MAX_ENTRIES && got < STATUS_ROOM;
+		     ++i)
+			out[got++] = reply.entries[i];
+		if (reply.entry_count == 0 || got >= reply.total ||
+		    got >= STATUS_ROOM)
+			return got;
+	}
 }
 
 static int
 cmd_sotinfo(sot_cap_t orch_ep)
 {
-	orch_status_reply_t reply = query_status(orch_ep);
+	static orch_status_entry_t boxes[STATUS_ROOM];
+	const uint32_t n = query_status(orch_ep, boxes);
 
 	printf("sotos> sotinfo\n");
 	printf("sotOs v0.4.3-cap-ext-lucas-orch\n");
@@ -46,15 +59,13 @@ cmd_sotinfo(sot_cap_t orch_ep)
 	printf("kernel        sotKernel (capability microkernel)\n");
 	printf("boot time     (this boot)\n\n");
 
-	if (reply.entry_count == 0) {
+	if (n == 0) {
 		printf("LUCAS         no sotBoxes registered\n");
 	} else {
-		printf("LUCAS         %u sotBox entries (active + zombies):\n",
-		    reply.entry_count);
-		for (uint32_t i = 0;
-		     i < reply.entry_count && i < ORCH_STATUS_MAX_ENTRIES;
-		     ++i) {
-			const orch_status_entry_t *e = &reply.entries[i];
+		printf(
+		    "LUCAS         %u sotBox entries (active + zombies):\n", n);
+		for (uint32_t i = 0; i < n; ++i) {
+			const orch_status_entry_t *e = &boxes[i];
 			const char *state_name =
 			    orch_sotbox_state_name(e->state);
 			const char *tier_name;
@@ -145,13 +156,12 @@ cmd_sotinfo(sot_cap_t orch_ep)
 static int
 cmd_list(sot_cap_t orch_ep)
 {
-	orch_status_reply_t reply = query_status(orch_ep);
+	static orch_status_entry_t boxes[STATUS_ROOM];
+	const uint32_t n = query_status(orch_ep, boxes);
 
-	printf("sotos> list · %u entries\n", reply.entry_count);
-	for (uint32_t i = 0;
-	     i < reply.entry_count && i < ORCH_STATUS_MAX_ENTRIES;
-	     ++i) {
-		const orch_status_entry_t *e = &reply.entries[i];
+	printf("sotos> list · %u entries\n", n);
+	for (uint32_t i = 0; i < n; ++i) {
+		const orch_status_entry_t *e = &boxes[i];
 		printf(
 		    "  pid=%d tier=%d state=%s exit=%d fds=%u sock=%u replycaps=%u arena=%u\n",
 		    e->synthetic_pid,
@@ -169,12 +179,19 @@ cmd_list(sot_cap_t orch_ep)
 static int
 cmd_kill(sot_cap_t orch_ep, int pid)
 {
-	(void)orch_ep;
-	(void)pid;
-	printf(
-	    "[sotshell] kill not yet implemented (pid=%d) · A3 will wire this\n",
-	    pid);
-	return 0;
+	sot_msg_t _m = {0};
+
+	sot_msg_init(&_m, 0);
+	sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)pid));
+	_m.label = ORCH_OP_KILL;
+	_m.len = 1;
+	sot_msg_call(orch_ep, &_m);
+	if (_m.label == 0)
+		printf("[sotshell] kill · pid=%d terminated\n", pid);
+	else
+		printf(
+		    "[sotshell] kill · no box with pid=%d (see `list`)\n", pid);
+	return _m.label == 0 ? 0 : -1;
 }
 
 static int

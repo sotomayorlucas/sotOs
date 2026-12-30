@@ -21,7 +21,7 @@ elif command -v docker >/dev/null 2>&1; then RT=docker
 else echo "[bake] no podman/docker found" >&2; exit 1; fi
 echo "[bake] runtime=$RT · out=$OUT"
 
-"$RT" run --rm -v "$OUT":/out \
+"$RT" run --rm --security-opt label=disable -v "$OUT":/out \
   docker.io/library/alpine:3.20 sh -c '
 set -e
 apk add --quiet wine >/dev/null 2>&1

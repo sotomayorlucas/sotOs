@@ -156,7 +156,8 @@ cumplir. Tabla **generada** desde la tabla del contrato:
 | 30 | `ENV_PROBE` | 2004 Detection Finding | 1 Create | 4 | finding · sandbox-evasion | `probe_rdtsc`, `probe_cpuid` |
 | 31 | `PROC_SPAWN` | 1007 Process Activity | 1 Launch | 1 | proc_launch | `synth` |
 | 32 | `DAVE_PROV` | 0 Base Event | 4 Provenance | 1 | — | `dseq`, `nt`, `pred`, `objk`, `status`, `object`, `capset`, `extra`, `npid`, `tid`, `plost` |
-| 33 | `SSH_CLIENT` | 0 Base Event | 1 Input Line | 1 | ssh_client | — |
+| 33 | `SSH_CLIENT` | 0 Base Event | 5 SSH Client | 1 | ssh_client | — |
+| 34 | `DNS_TUNNEL` | 2004 Detection Finding | 1 Create | 4 | finding · data-exfiltration | `dns_queries`, `dns_bytes` |
 <!-- kinds:end -->
 
 Cada evento (salvo los avisos del canal) lleva además `device.os.type_id` —la **personalidad**: 100 Windows (daVE), 200 Linux (lucAs), 300 macOS— en el campo
@@ -641,6 +642,7 @@ consulta y lo transmite en vivo.
 | Exportador | `…/telemetry/export.rs` | un cursor por destino (`ndjson`, `syslog`) sobre `seq`; archivo rotado `events-<instancia>-<UTC>-NNNN.ndjson` (`rotate_mib`, `export_keep`); syslog `udp://` · `tcp://` · `unix://`, opcional. |
 | API | `host/sothostd/src/api.rs` | `GET /api/v1/telemetry/stats` · `/metrics` (Prometheus) · `/events?since=&limit=&kind=&personality=&conn=&boot=&uid=&order=` · `/ws` (historia desde `since`, luego en vivo; aviso `lagged` si el navegador se queda atrás). |
 | UI | `host/sothostd/web/telemetry.js` | panel con tres vistas: **Eventos** (en vivo; filtros de personalidad, tipo y conexión; los sondeos del entorno RDTSC/CPUID con su propio color), **Árbol de procesos** (SVG) y **Cadena causal**. Todo texto del invitado entra con `textContent`/`createElementNS` (T1; un test prohíbe `innerHTML` en `app.js` y `telemetry.js`). |
+| Casos | `host/sothostd/web/case.js` | una fila por conexión: de dónde vino, con qué cliente SSH, cuánto duró, cuántas líneas tecleó, qué señuelos leyó, qué escribió, si dejó persistencia y a dónde quiso salir. Al abrirla, la historia en palabras y sus eventos en NDJSON. Se arma en el navegador con `/api/v1/telemetry/events?conn=`, así que sirve con el invitado apagado. No repite la terminal ni muestra lo que tecleó: el contrato no lleva el texto (§1). Pruebas: `just test-case-view`, contra las sesiones grabadas, y `tools/sothostd-ui-gate.sh`, con un atacante real |
 | Perfil | `host/profiles/lab.toml` `[telemetry]` | `enabled`, `rotate_mib`, `export_keep`, `syslog`, `retain_events`. Exige `serial.audit = "file"`. |
 | Pruebas | `just test-sothostd` (163: 150 + 13), `just test-telemetry`, `tools/sothostd-ui-gate.sh`, `just telemetry-flood` | ver §8.4. |
 
@@ -861,7 +863,7 @@ públicas (o de documentación RFC 5737) a las que la sesión intentó llegar. E
 6. **Graph Hunter se usa sin tocar su código.** Su parser genérico no genera aristas Proceso → IP; el de Sysmon (EventID 3) sí. El export entrega dos conjuntos de datos con las mismas etiquetas de proceso y se ingieren en una sola
    sesión. `gh_hunt.rs` (un binario de hunting) se compila en `~/.cache/sotos-intel` contra el repositorio de Graph Hunter, sin escribir en su árbol.
 7. **ATT&CK sólo con datos oficiales y mapeo por ruta/puerto**, no por tipo de evento: `/etc/shadow` es T1003.008, `~/.aws/credentials` T1552.001, una clave privada SSH T1552.004, cron T1053.003, el pivote T1021.004, web
-   T1071.001 y el resto T1095. La escritura de `authorized_keys` **no** se mapea (T1098.004 no se observa: §10.5).
+   T1071.001 y el resto T1095. La escritura de `authorized_keys` es T1098.004 desde el 2026-12-30 (S-048).
 
 ### 10.3 Lo que se descubrió midiendo
 
@@ -914,7 +916,7 @@ una lista de credenciales a la que le falta `/etc/shadow` (se pierden dos positi
 - **La regla `network` se probó con un índice sintético de campos de red** armado desde los `NET_CONNECT` en vivo (`dst_ip`, `dst_port`, `src_ip`): demuestra que la regla y los alias funcionan en un detector real de tipo `network`, **no**
   que el Zeek o el NetFlow de una red real mapeen sus campos así (habrá que crear los alias para el índice de cada fuente).
 - **Los hallazgos de las reglas generadas no son retroactivos** (§10.3): cubren lo que pase después de cargarlas. La latencia del lazo es la del ciclo del detector (≤ 10 s con la configuración actual; una muestra en vivo).
-- **No se observa la escritura de `authorized_keys`** (no hay evento para ella): T1098.004 no se mapea. Tampoco la persistencia fuera de lo que emite `PERSISTENCE_INSTALL`.
+- **La persistencia es la de una lista** (`sotos_path_is_foothold`): cron, systemd, arranque, archivos de cada login, `ld.so.preload` y, desde el 2026-12-30, `authorized_keys`. Crear una cuenta no se avisa.
 - **El oráculo y el extractor los escribió el mismo autor** (las comparaciones prueban que las reglas dicen lo que el oráculo dice, no que el oráculo sea la verdad); lo que sí es independiente son Zircolite (otro motor) y el validador de STIX.
 - **Graph Hunter se compila contra el árbol de trabajo de `~/Graph-Hunter`, no contra un commit fijado** (no es un proyecto de este repositorio): si su código cambia, el binario de hunting cambia. SKIP sin el repositorio o sin `cargo`.
 - **Defecto abierto desde la Fase 4, sin investigar:** tras una sesión SSH, los fixtures del operador fallan (`spawn failed · rc=1`). El gate en vivo hace **todo lo del operador antes** de la primera sesión SSH, y deja 9 s entre sesiones

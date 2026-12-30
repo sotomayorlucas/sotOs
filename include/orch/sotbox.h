@@ -18,7 +18,18 @@
 
 typedef lucas_state_t sotbox_t;
 
-#define SOTBOX_MAX_SLOTS 16   /* procesos por VM · cada uno una arena (bootstrap.c) y un lucas_state_t (~670 KB) */
+/* Que archivo dice ser una caja que lanzo orch y no un execve del invitado.  Sin esto `exe_path` queda vacio, y
+ * /proc/self/exe y /proc/self/maps contestan /bin/busybox: `python3` se leia a si mismo y era busybox (S-039).
+ * Va despues de sotbox_spawn_into, que pone el estado en cero. */
+static inline void sotbox_set_exe(lucas_state_t *bx, const char *dir, const char *argv0)
+{
+    const char *base = argv0 ? argv0 : "";
+    for (const char *p = base; *p; ++p) if (*p == '/') base = p + 1;
+    size_t n = 0;
+    for (; dir[n] && n < sizeof bx->exe_path - 1; ++n) bx->exe_path[n] = dir[n];
+    for (; *base && n < sizeof bx->exe_path - 1; ++base) bx->exe_path[n++] = *base;
+    bx->exe_path[n] = '\0';
+}
 
 typedef struct sotbox_table {
     sotbox_t slots[SOTBOX_MAX_SLOTS];
@@ -142,8 +153,6 @@ void            sotbox_resource_snapshot(lucas_state_t *st,
                                           sotbox_resource_counts_t *out);
 uint16_t        sotbox_resource_critical_residuals(const sotbox_resource_counts_t *resources);
 void            sotbox_set_state(lucas_state_t *st, sotbox_state_t next_state);
-void            sotbox_status_snapshot(orch_status_reply_t *reply);
-int             sotbox_dump_zombies(orch_status_entry_t *entries,
-                                    int max, int start_idx);
+void            sotbox_status_snapshot(uint32_t from, orch_status_reply_t *reply);
 
 #endif /* SOTOS_ORCH_SOTBOX_H */

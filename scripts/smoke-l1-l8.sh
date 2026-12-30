@@ -45,9 +45,10 @@
 # tools/gtk3-demo-window-gate.sh: F12 + tipear) o hacer que la bateria spawnee
 # un sotbox Tier-2 de verdad.
 #
-# Dos son distintas: `[silenced] pid=` y `trigger=write_count` ya no existen en
-# el arbol — esos printf se fueron.  Hay que reescribirlas contra el marcador
-# que los reemplazo, o borrarlas.
+# Cinco chequeos esperaban textos que el codigo dejo de imprimir (dos de seL4, tres que
+# perdieron una letra griega) y fallaron en todos los arranques desde entonces.  Ahora
+# tests/host/repository/test_gate_markers.py rechaza un chequeo de esta tabla que ninguna
+# fuente pueda satisfacer.
 # ---------------------------------------------------------------------------
 
 set -u
@@ -147,11 +148,11 @@ fi
 # single boot (subject to the known allocman-pool limit · see the
 # in docs).
 declare -a CHECKS=(
-  # L1 boot · kernel loaded + root + orchestrator alive
-  "L1·kernel:Booting all finished, dropped to user space"
+  # L1 boot · kernel loaded + root + orchestrator alive.
+  # La linea del kernel es la de sotKernel al entregar la maquina a root (era la de seL4).
+  "L1·kernel:root: module [0-9a-f]+ \\([0-9]+ bytes\\) loaded"
   "L1·root:\\[root\\] bootstrap OK"
   "L3a·orch:\\[orch\\] BOOTSTRAP "
-  "L3a·orch:\\[orch\\] vka ready · sanity EP"
   # L4 sotShell + asymmetry tagline
   "L4·sotshell:sotos> sotinfo"
   "L4·tagline:you are NOT on Linux. you are on sotOs."
@@ -166,7 +167,7 @@ declare -a CHECKS=(
   # handlers_fs.c:540 lo emite para una caja en modo silenciado; la bateria
   # actual no arranca ninguna, asi que el camino no se ejercita.
   "L6·silenced:\\[silenced\\] pid=[0-9]+ write@@\\[silenced\\]"
-  "L6·silenced:SILENT \\(rollback #1\\)@@\\[silenced\\]"
+  "L6·silenced:la base intacta \\(#[0-9]+\\)|SILENT, no sale de la caja@@\\[silenced\\]"
   # L7 Tier 2 · contenido canario.
   #
   # Los cuatro dependen del triple Tier-2, que siembra orch_handle_validate
@@ -205,11 +206,11 @@ declare -a CHECKS=(
   # hardware hubo, que afirma MAS que la anterior.
   "obsd-β·arc4random:\\[entropy\\] pool seeded · hardware-backed"
   # obsd-γ: guard-page + ASLR jitter log line from LucAs_sys_mmap
-  "obsd-γ·guard:\\[mmap\\] pid=. obsd-γ vaddr="
+  "obsd-γ·guard:\\[mmap\\] pid=[0-9]+ obsd-[^ ]* vaddr="
   # sotFS-α Phase 2: DPO graph backend mounted at /tmp
   "sotFS-α·mount:\\[sotfs\\] mounted /tmp · root_id="
   # sotFS-α Phase 2 demo: busybox cat reads DPO-graph content
-  "sotFS-α·demo:HOLA from sotFS-α DPO"
+  "sotFS-α·demo:HOLA from sotFS"
   # sotFS-β: STO transaction log lines wrap each DPO rewrite
   "sotFS-β·sto:\\[sto\\] tx=[0-9]* COMMIT"
   # A3·anomaly: el motor de reglas de anomalia promueve de tier.
@@ -315,7 +316,7 @@ declare -a CHECKS=(
   # el marcador que este chequeo busca-- no imprime esa cadena, o sea que una
   # corrida exitosa se reportaba "no ejercitado". La precondicion correcta es
   # que el fixture haya arrancado.
-  "sotNet-β-4·sendto:\\[sotnet-β\\] UDP send@@\\[udp-send\\] spawned"
+  "sotNet-β-4·sendto:SINKHOLE UDP@@\\[udp-send\\] spawned"
   # L10 full: PTY VFS backend mounted at /dev/p alongside /proc + / + /tmp
   "L10·pty-mount:installed mount table \\(4 entries"
   # C5-A: Path-D anomaly-ext arrancado · escuchando en su EP.
@@ -490,7 +491,7 @@ declare -a CHECKS=(
   # γ Phase 3-D-2 · redireccion synth pedida por el operador.
   # Los dos los maneja el comando `synth-trigger`, que el demo no tipea.
   "sotShell·synth-trigger:\\[synth-trigger\\] orch acknowledged@@sotos> synth-trigger"
-  "γ-Phase-3-D-2·queue:\\[sotnet-γ\\] queued recv · pid=@@sotos> synth-trigger"
+  "γ-Phase-3-D-2·queue:\\[sotnet-[^]]*\\] queued recv · pid=@@sotos> synth-trigger"
   # PR1: procd Path D scaffold · banner-and-sleep ELF spawned by root
   # PROCD · procd arranco y su ABI es la que esperamos.
   #

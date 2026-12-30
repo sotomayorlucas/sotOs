@@ -2425,22 +2425,11 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         if (lucas_map_vdso(st) != 0)
             printf("[execve] vDSO map failed · syscall fallback\n");
 
-        /* WINE-M1 · choose the loader by whether the TARGET carries a PT_INTERP.
-         *
-         *  - HAS PT_INTERP (true dynamic · e.g. wineserver = PIE + /lib/ld-musl):
-         *    lucas_elf_load_program loads the PIE at LUCAS_DYN_BIN_BASE + ld-musl
-         *    at LUCAS_DYN_INTERP_BASE, sets st->is_dynamic, and makes
-         *    lucas_stack_setup emit the dynamic auxv (AT_BASE/AT_PHDR/AT_ENTRY).
-         *    The old static-only loader mapped it at its raw low p_vaddrs with no
-         *    interp/relocation → it jumped to an unrelocated entry and VMFaulted.
-         *
-         *  - NO PT_INTERP (static, OR a no-interp PIE like the wine PRELOADER):
-         *    keep the original static load path EXACTLY — in particular it does
-         *    NOT touch st->is_dynamic, so the wine-preloader re-exec inherits the
-         *    prior (dynamic launcher) image's is_dynamic + bin/interp bases and
-         *    thus the dynamic-shaped auxv the preloader requires.  Routing the
-         *    preloader through load_program (which sets is_dynamic=false) flipped
-         *    that auxv to static-shaped and crashed the wine loader at 0x40068xxx. */
+        /* A position-independent target (ET_DYN) goes to lucas_elf_load_program: it
+         * picks the base, loads the interpreter if there is one, and leaves the auxv
+         * state to match.  A static-pie used to take the fixed-address path below
+         * and be mapped at address 0, which sotKernel refuses: ENOEXEC for the wine
+         * preloader and for whatever Rust or Go tool a visitor brings (S-050). */
         bool target_is_dynamic = lucas_elf_is_dynamic(elf_bytes);
         if (target_is_dynamic) {
             st->entry_point     = (uintptr_t)lucas_elf_entry(elf_bytes);   /* overridden below */
@@ -2462,7 +2451,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                    st->slot_index, (unsigned long)st->entry_point,
                    (unsigned long)st->brk_base);
         } else {
-            /* Static / no-interp PIE path · UNCHANGED from the pre-WINE-M1 code. */
+            /* ET_EXEC · fixed addresses. */
             if (lucas_elf_load_into_client(st, elf_bytes, (size_t)elf_size) != 0) {
                 printf("[execve] ELF load failed\n");
                 return -(int64_t)8;   /* -ENOEXEC */
@@ -2487,17 +2476,13 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
              * parent's dynamic-image state: stack_setup emits AT_BASE = interp_base
              * when is_dynamic, so a stale is_dynamic=1 gives the static binary a
              * bogus AT_BASE (the parent's 0x140000000) → musl static startup
-             * dereferences AT_BASE+0x20 → VMFault.  Reset it here.  EXCEPTION: the
-             * wine-preloader (no-PT_INTERP PIE) DELIBERATELY inherits the dynamic
-             * launcher's auxv (comment above) — detect it by path and keep the
-             * workaround.  (bin_phdr_vaddr is left to lucas_elf_load_into_client,
+             * dereferences AT_BASE+0x20 → VMFault.  Reset it here.
+             * (bin_phdr_vaddr is left to lucas_elf_load_into_client,
              * which sets the correct static value for AT_PHDR.) */
-            if (!strstr(path, "wine-preloader")) {
-                st->is_dynamic      = false;
-                st->interp_base     = 0;
-                st->bin_base        = 0;
-                st->bin_entry_vaddr = 0;
-            }
+            st->is_dynamic      = false;
+            st->interp_base     = 0;
+            st->bin_base        = 0;
+            st->bin_entry_vaddr = 0;
         }
     }
 
@@ -2696,6 +2681,7 @@ int64_t lucas_sys_execve(lucas_state_t *st,
         printf("[execve] failed to copy path from client\n");
         return -(int64_t)14;  /* -EFAULT */
     }
+    if (path[0] == '\0') return -(int64_t)2;   /* ENOENT, antes de mirar argv */
 
     /* Un camino relativo se resuelve contra el cwd, como en Linux: apk corre sus
      * triggers con fchdir(raiz) + execve("lib/apk/exec/<pkg>.trigger"), y aca eso

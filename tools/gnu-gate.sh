@@ -76,7 +76,7 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
   && echo "PASS · gnu handler completed cleanly" \
   || { echo "FAIL · gnu handler did not finish"; fail=1; }
 
-nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|Invocation of invalid cap' "$SLOG")
+nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|Invocation of invalid cap|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 [ "${nf:-0}" -eq 0 ] \
   && echo "PASS · 0 faults across the GNU-tools run" \
   || { echo "FAIL · ${nf} fault(s)"; fail=1; }

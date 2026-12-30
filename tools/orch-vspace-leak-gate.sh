@@ -150,7 +150,7 @@ else
 fi
 
 # ── #6c · no orch abort during the churn ─────────────────────────────────────
-abort=$(grep -acE 'root server abort|Assertion failed' "$SLOG")
+abort=$(grep -acE 'root server abort|Assertion failed|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 if [ "$abort" -eq 0 ]; then
   echo "PASS #6c · no orch abort during the churn"
 else

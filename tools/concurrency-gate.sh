@@ -175,7 +175,7 @@ if [ "$overall" -eq 0 ]; then
     echo "FAIL · $((big-bs-br)) client(s) neither served nor cleanly refused"; overall=1
   fi
 fi
-faults=$(LC_ALL=C grep -ac 'FAULT CapFault\|root server abort\|cspace exhausted' "$SLOG")
+faults=$(LC_ALL=C grep -ac 'FAULT CapFault\|root server abort\|cspace exhausted\|PANIC: \|-> thread [0-9]* ended' "$SLOG")
 [ "$faults" -eq 0 ] && echo "PASS · no abnormal faults under concurrency" \
                     || { echo "FAIL · $faults abnormal fault(s)"; overall=1; }
 

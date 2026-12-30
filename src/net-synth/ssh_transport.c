@@ -1721,7 +1721,7 @@ uint32_t ssh_emit_channel_data(uint16_t conn_id, const uint8_t *data, uint32_t l
     /* UNA CONSULTA DE CURSOR AL ABRIR UNA SHELL INTERACTIVA · no toda shell la hace (el ash de Alpine si, en cada prompt; el bash de
      * Debian no), y sin consulta la falta de respuesta no es evidencia.  Antes de la primera salida de una shell con pty se manda
      * ESC[6n: un emulador de terminal la contesta solo (y esa respuesta se traga, fp_swallow); un programa que lee por un pipe no. */
-    if (c->fp_inj == 0 && (c->fp_flags & SSH_FP_F_PTY) && (c->fp_flags & SSH_FP_F_SHELL)) {
+    if (c->fp_inj == 0 && outmax >= SSH_DATA_OUT_MAX && (c->fp_flags & SSH_FP_F_PTY) && (c->fp_flags & SSH_FP_F_SHELL)) {
         static const uint8_t Q[4] = { 0x1b, '[', '6', 'n' };
         uint8_t qp[32]; uint32_t qr = 0;
         qr = ssh_put_byte  (qp, qr, sizeof qp, SSH_MSG_CHANNEL_DATA);
@@ -1739,6 +1739,7 @@ uint32_t ssh_emit_channel_data(uint16_t conn_id, const uint8_t *data, uint32_t l
     r = ssh_put_string(rep, r, sizeof rep, data, len);
     if (r == SSH_WIRE_ERR) return pre;
     uint32_t n = ssh_emit(c, out + pre, outmax - pre, rep, r);
+    if (!n) printf("[synth-srv] conn=%u · %u bytes de salida NO entraron en %u: el cliente no los ve\n", conn_id, len, outmax - pre);
     return n ? pre + n : pre;
 }
 

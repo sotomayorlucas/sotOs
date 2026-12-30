@@ -29,7 +29,7 @@ de componentes y verificación como publicaciones diferentes.
 | --- | --- | --- |
 | M-BLK | Causa exacta del timeout de escritura histórico | Reproducción que discrimine la causa; los arreglos del contrato de completion no prueban retroactivamente ese incidente  Al 2026-12-19 el diagnóstico distingue dispositivo lento de invitado detenido cuando se provocan (`docs/evidence/blk-wait-2026-12-19.md`); la causa de aquel día sigue sin poder clasificarse y el cierre o la reformulación es decisión del propietario |
 | M-FULL | Fallo histórico de arranque de fixtures bajo FULL | Campaña de arranques independientes con configuración, intervalos y resultado de cada intento  Hechas el 2026-12-18 (36 de 36) y el 2026-12-19 (100 de 100) sobre la imagen actual, sin reproducir el fallo (`docs/evidence/full-campaign-2026-12-19.md`); no son la imagen de aquel día. Cerrar o pedir la campaña sobre el commit original es decisión del propietario |
-| M-TAGS | Tags que se publicarán en origin | Selección del propietario; no se ha publicado ninguno en esta tarea |
+| M-TAGS | Tags que se publicarán en origin | Selección del propietario. En GitHub ya hay 121; esta tarea no publicó ninguno |
 
 **M-SERIAL cerrado el 2026-12-18** para arranques bajo QEMU: el kernel emite
 cada escritura de consola como registro estampado (secuencia, hilo escritor,

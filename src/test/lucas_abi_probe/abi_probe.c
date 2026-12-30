@@ -36,7 +36,7 @@ enum { N_read=0, N_write=1, N_open=2, N_close=3, N_poll=7, N_rt_sigaction=13, N_
        N_clock_gettime=228, N_epoll_create1=291, N_epoll_ctl=233, N_epoll_wait=232, N_epoll_pwait2=441, N_ppoll=271,
        N_inotify_init1=294, N_inotify_add_watch=254, N_inotify_rm_watch=255, N_signalfd4=289, N_timerfd_create=283,
        N_timerfd_settime=286, N_timerfd_gettime=287, N_waitid=247, N_pidfd_open=434, N_pidfd_send_signal=424,
-       N_process_vm_readv=310, N_preadv2=327, N_sync_file_range=277, N_exit_group=231,
+       N_process_vm_readv=310, N_process_vm_writev=311, N_recvmsg=47, N_preadv2=327, N_sync_file_range=277, N_exit_group=231,
        N_dup=32, N_getitimer=36, N_setitimer=38, N_link=86, N_symlink=88, N_chown=92, N_getrusage=98,
        N_times=100, N_getuid=102, N_getgid=104, N_rename=82, N_utimensat=280, N_pidfd_getfd=438,
        N_eventfd2=290, N_socket=41, N_dup2=33, N_clock_nanosleep=230, N_futex=202, N_arch_prctl=158, N_mprotect=10 };
@@ -357,9 +357,45 @@ static void t_process_vm(void)
     char src[8] = "hola!"; char dst[8]; memset(dst, 0, sizeof dst);
     struct { void *b; u64 l; } l = { dst, 5 }, r = { src, 5 };
     i64 n = S6(N_process_vm_readv, my_pid, &l, 1, &r, 1, 0);
-    i64 other = S6(N_process_vm_readv, S0(N_getppid), &l, 1, &r, 1, 0);
+    struct { void *b; u64 l; } nowhere = { (void *)8, 5 };      /* la direccion de `src` podria existir en el otro: esta no */
+    i64 other = S6(N_process_vm_readv, S0(N_getppid), &l, 1, &nowhere, 1, 0);
     i64 badf = S6(N_process_vm_readv, my_pid, &l, 1, &r, 1, 7);
     check("process-vm"); outs("n="); outd(n); outs(" match="); outd(streq(src, dst)); outs(" other="); errname(other); outs(" badflags="); errname(badf); endl();
+}
+/* sobre un hijo: se lee lo que ESE proceso tiene ahi, se escribe y el lo ve; terminado, ya no esta */
+static void t_process_vm_child(void)
+{
+    static char cell[8]; char got[8]; memset(got, 0, sizeof got);
+    i32 up[2], down[2]; (void)S1(N_pipe, up); (void)S1(N_pipe, down);
+    cell[0] = 'p'; cell[1] = 0;
+    i64 kid = S0(N_fork);
+    if (kid == 0) {
+        char c; cell[0] = 'h'; (void)S3(N_write, up[1], "x", 1); (void)S3(N_read, down[0], &c, 1);
+        (void)S1(N_exit_group, cell[0] == 'e' ? 7 : 1);
+    }
+    char c; (void)S3(N_read, up[0], &c, 1);
+    struct { void *b; u64 l; } l = { got, 2 }, r = { cell, 2 };
+    i64 n = S6(N_process_vm_readv, kid, &l, 1, &r, 1, 0);
+    char read1 = got[0]; got[0] = 'e';
+    i64 w = S6(N_process_vm_writev, kid, &l, 1, &r, 1, 0);
+    (void)S3(N_write, down[1], "x", 1);
+    i32 status = 0; (void)S4(N_wait4, kid, &status, 0, 0);
+    i64 gone = S6(N_process_vm_readv, kid, &l, 1, &r, 1, 0);
+    for (int i = 0; i < 2; ++i) { (void)S1(N_close, up[i]); (void)S1(N_close, down[i]); }
+    check("process-vm-hijo"); outs("n="); outd(n); outs(" suyo="); outd(read1 == 'h'); outs(" mio="); outd(cell[0] == 'p');
+    outs(" w="); outd(w); outs(" lo-vio="); outd((status >> 8) & 0xff); outs(" terminado="); errname(gone); endl();
+}
+/* recvmsg sobre un datagrama sin nada que leer: EAGAIN, no «llego uno vacio» */
+static void t_recvmsg_empty(void)
+{
+    char got[8]; struct { void *b; u64 l; } v = { got, sizeof got };
+    struct { void *name; u64 nlen; void *iov; u64 iovlen; void *ctl; u64 ctllen; i64 flags; } m = { 0, 0, &v, 1, 0, 0, 0 };
+    i64 s = S3(N_socket, 2 /*AF_INET*/, 2 /*SOCK_DGRAM*/, 0);
+    i64 r = S3(N_recvmsg, s, &m, 0x40 /*MSG_DONTWAIT*/);
+    i64 s2 = S3(N_socket, 2, 2 | 0x800 /*SOCK_NONBLOCK*/, 0);
+    i64 r2 = S3(N_recvmsg, s2, &m, 0);
+    (void)S1(N_close, s); (void)S1(N_close, s2);
+    check("recvmsg-vacio"); outs("dontwait="); errname(r); outs(" nonblock="); errname(r2); endl();
 }
 static void t_preadv2_sync(const char *dir)
 {
@@ -984,6 +1020,50 @@ static void t_sigreturn_noframe(void)
     check("sigreturn-noframe"); outs("sig="); outd(how); endl();
 }
 
+/* "" no nombra ningun archivo: ENOENT en todas, salvo que se pida AT_EMPTY_PATH.  El señuelo contestaba por la carpeta
+ * actual, y `pip install` se caia listando "" despues de que le dijeran que era una carpeta. */
+static void t_empty_path(const char *dir)
+{
+    static u8 b[512]; char f[80]; int i = 0; while (dir[i]) { f[i] = dir[i]; i++; } f[i++] = '/'; f[i++] = 'v'; f[i] = 0;
+    i64 d = S3(N_open, dir, 0200000 /* O_DIRECTORY */, 0), in = S1(N_inotify_init1, 0);
+    const struct { const char *name; i64 rc; } r[] = {
+        { "stat", S2(4, "", b) }, { "lstat", S2(6, "", b) }, { "newfstatat", S4(262, -100, "", b, 0) },
+        { "newfstatat-nofollow", S4(262, -100, "", b, 0x100) }, { "newfstatat-dirfd", S4(262, d, "", b, 0) },
+        { "newfstatat-emptypath", S4(262, d, "", b, 0x1000) }, { "statx", S5(332, -100, "", 0, 0x7ff, b) },
+        { "statx-emptypath", S5(332, d, "", 0x1000, 0x7ff, b) }, { "statfs", S2(137, "", b) },
+        { "access", S2(21, "", 0) }, { "faccessat", S3(269, -100, "", 0) }, { "readlink", S3(89, "", b, 64) },
+        { "open", S3(N_open, "", 0, 0) }, { "open-creat", S3(N_open, "", 0101, 0644) }, { "openat-dirfd", S4(257, d, "", 0, 0) },
+        { "mkdir", S2(N_mkdir, "", 0755) }, { "mkdirat-dirfd", S3(258, d, "", 0755) }, { "rmdir", S1(N_rmdir, "") },
+        { "unlink", S1(N_unlink, "") }, { "unlinkat-dirfd", S3(263, d, "", 0) }, { "chdir", S1(80, "") },
+        { "rename-from", S2(N_rename, "", f) }, { "rename-to", S2(N_rename, f, "") }, { "truncate", S2(76, "", 0) },
+        { "chmod", S2(90, "", 0644) }, { "chown", S3(N_chown, "", 0, 0) }, { "utimensat", S4(N_utimensat, -100, "", 0, 0) },
+        { "link-from", S2(N_link, "", f) }, { "symlink-target", S2(N_symlink, "", f) }, { "symlink-name", S2(N_symlink, "x", "") },
+        { "execve", S3(N_execve, "", 0, 0) }, { "inotify", S3(N_inotify_add_watch, in, "", 2) },
+    };
+    for (u64 k = 0; k < sizeof r / sizeof r[0]; ++k) { outs("CHECK empty-path-"); outs(r[k].name); outs(" "); errname(r[k].rc > 0 ? 0 : r[k].rc); endl(); }
+    (void)S1(N_close, d); (void)S1(N_close, in);
+}
+
+/* fchdir cambia la carpeta de verdad: lo relativo se busca ahi, y se vuelve con el descriptor de antes. */
+static void t_fchdir(const char *dir)
+{
+    static char was[256], now[256]; static u8 b[256];
+    (void)S2(79, was, sizeof was);
+    i64 back = S3(N_open, ".", 0200000, 0), d = S3(N_open, dir, 0200000, 0);
+    i64 rc = S1(81, d); (void)S2(79, now, sizeof now);
+    check("fchdir"); outs("rc="); errname(rc); outs(" donde="); outs(streq(now, dir) ? "dir" : now); endl();
+    i64 mk = S2(N_mkdir, "hijo", 0755), st = S2(4, "hijo", b);
+    char abs[96]; int i = 0; while (dir[i]) { abs[i] = dir[i]; i++; } { const char *h = "/hijo"; int k = 0; while (h[k]) abs[i++] = h[k++]; } abs[i] = 0;
+    i64 sa = S2(4, abs, b);
+    check("fchdir-relativo"); outs("mkdir="); errname(mk); outs(" stat="); errname(st); outs(" absoluto="); errname(sa); endl();
+    (void)S1(N_rmdir, abs);
+    rc = S1(81, back); (void)S2(79, now, sizeof now);
+    check("fchdir-vuelta"); outs("rc="); errname(rc); outs(" misma="); outd(streq(now, was)); endl();
+    i32 p[2]; (void)S1(N_pipe, p);
+    check("fchdir-malos"); outs("cerrado="); errname(S1(81, 77)); outs(" negativo="); errname(S1(81, -1)); outs(" pipe="); errname(S1(81, p[0])); endl();
+    (void)S1(N_close, p[0]); (void)S1(N_close, p[1]); (void)S1(N_close, back); (void)S1(N_close, d);
+}
+
 int cmain(long argc, char **argv)
 {
     my_pid = S0(N_getpid);
@@ -998,7 +1078,7 @@ int cmain(long argc, char **argv)
     (void)S2(N_mkdir, dir, 0755);
     t_sig_self(); t_sigqueue(); t_sigpending_suspend(); t_pause_child(); t_sigchld(); t_kill_ignored(); t_kill_default();
     t_kill_zero_esrch(); t_timer_posix(); t_timer_wait4(0); t_timer_wait4(1); t_nanosleep_eintr(); t_timerfd(); t_timeouts();
-    t_pidfd_waitid(); t_process_vm(); t_preadv2_sync(dir); t_inotify(dir); t_signalfd(); t_exec_reset();
+    t_pidfd_waitid(); t_process_vm(); t_process_vm_child(); t_recvmsg_empty(); t_preadv2_sync(dir); t_inotify(dir); t_signalfd(); t_exec_reset();
     t_stop_cont_sleeping(); t_stop_cont_busy(); t_stop_self_parked(); t_waitid_stopped(); t_sigchld_stop(); t_sig_busy_loop();
     t_timerfd_fork(); t_pidfd_getfd(); t_cputime(); t_timer_cputime(); t_itimer_virtual(); t_inotify_more(dir);
     t_stop_nanosleep_resume(); t_stop_poll_resume(); t_stop_epoll_eintr(); t_poll_signal_eintr(0); t_poll_signal_eintr(1);
@@ -1007,6 +1087,7 @@ int cmain(long argc, char **argv)
     t_pipe_signal(0); t_pipe_signal(1); t_futex_signal(0); t_futex_signal(1); t_futex_signal_nodeadline();
     t_open_lowest_fd(); t_orphan_survives();
     t_archprctl_noncanon(); t_read_into_text(); t_read_into_text_mprotected(); t_sigreturn_noframe();
+    t_empty_path(dir); t_fchdir(dir);
     (void)S1(N_rmdir, dir);
     outs("DONE\n"); oflush();
     return 0;

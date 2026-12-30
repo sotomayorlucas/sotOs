@@ -767,6 +767,7 @@ int64_t lucas_eventfd_write(lucas_state_t *st, lucas_fd_t *e,
     *cnt = (int64_t)(cur + add);
     if (add) {
         eventfd_serve_parked(cnt);                   /* un read() bloqueado sobre esta descripcion */
+        { extern void lucas_epoll_eventfd_written(const int64_t *); lucas_epoll_eventfd_written(cnt); }
         extern void iomux_check_epoll_waiters(void *), iomux_check_poll_waiters(void *), iomux_check_select_waiters(void *);
         iomux_check_poll_waiters(NULL); iomux_check_epoll_waiters(NULL); iomux_check_select_waiters(NULL);
     }

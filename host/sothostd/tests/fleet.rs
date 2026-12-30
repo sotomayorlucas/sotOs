@@ -470,13 +470,15 @@ async fn la_guarda_se_aplica_una_sola_vez_aunque_la_peticion_pase_por_una_instan
     con_roster(&l);
     l.fleet.create(&admin(), crear("uno", "debian")).await.unwrap();
     let o = http(&l, FP_O);
-    // 20 de rafaga: si la guarda corriera dos veces (en la entrada y en la instancia) la rafaga seria de 10
-    let mut ok = 0;
+    // 20 de rafaga: si la guarda corriera dos veces (en la entrada y en la instancia) la rafaga seria de 10.
+    // La cubeta repone 2 por segundo con el reloj de verdad: en una maquina lenta entran las repuestas mientras duro la vuelta, y ni una mas (S-030).
+    let (mut ok, t0) = (0, std::time::Instant::now());
     for _ in 0..25 {
         let (st, _) = pide(&o, "POST", "/api/v1/instances/uno/vm/pause", None).await;
         if st == StatusCode::CONFLICT { ok += 1; }
     }
-    assert_eq!(ok, 20, "una ficha por peticion, no dos");
+    let repuestas = (t0.elapsed().as_secs_f64() * 2.0).ceil() as i32;
+    assert!((20..=20 + repuestas).contains(&ok), "una ficha por peticion, no dos: pasaron {ok} con {repuestas} repuestas");
 }
 
 #[test]

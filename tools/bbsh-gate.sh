@@ -72,7 +72,7 @@ echo "=== interactive canary-shell gate ==="
 [ "$(g 'silently dropped')" -ge 1 ] || [ "$(g 'Permission denied')" -ge 1 ] && echo "PASS · Tier-2 mirror-drop on write" || { echo "FAIL · no mirror-drop"; fail=1; }
 [ "$(g '\[orch\] bbsh: fault loop returned')" -ge 1 ] && echo "PASS · clean exit (busybox exited)"  || { echo "FAIL · no clean exit"; fail=1; }
 # the ADR-006 proof: the poll(-1) collision is gone
-for bad in "Invocation of invalid cap" "FAULT CapFault" "cspace exhausted" "exited code=139"; do
+for bad in "Invocation of invalid cap" "FAULT CapFault" "cspace exhausted" "exited code=139" "PANIC: "; do
     n=$(g "$bad")
     [ "$n" -eq 0 ] && echo "PASS · no '$bad'" || { echo "FAIL · '$bad' x$n (ABI collision / leak / crash)"; fail=1; }
 done

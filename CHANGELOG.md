@@ -241,7 +241,83 @@ ABI compatibility.
   `sotkernel/docs/roadmap.md` describe the tree as it is.
 - Overnight unattended development: `just night` (`tools/night/README.md`), four agents and four skills under `.claude/`.
 
+### Added
+- **The panel tells each case (`Casos`).** One row per attacker connection: address, client, how long, lines typed, decoys read, what was
+  written, persistence, destinations, pivots, sandbox probes. Opening one gives what was done, in order and in words, and its events
+  as NDJSON. It comes from what the host stored, so it works with the guest off. `just test-case-view` runs it over recorded sessions.
+
 ### Fixed
+- **Sixteen gates reach their test again (S-023).** They waited for `busybox canary shell` as the sign of a finished boot; the code
+  stopped printing it on 2026-09-29, when the interactive boot began to open the operator's login first. For three months none of
+  them tested anything. The login is now one function, `tools/lib/operator-console.sh`. Fifty more counted faults with seL4's texts
+  and said «0 faults» with the kernel dead: they look for `PANIC: ` and `-> thread N ended` now. `just test-gate-markers` rejects a
+  gate that waits for a text no source prints, a fault count without today's messages, and a smoke check nothing can satisfy.
+- **The guest takes the date from the board's clock (S-029).** It was a constant, 2026-09-15, unless someone passed
+  `opt/sotos/epoch`, and neither the fleet nor `scripts/sotos-run.sh` did. Every boot was the same day and no verified TLS
+  connection worked with a certificate issued later. Root reads the RTC once and hands orch the number; orch still has no access to
+  the CMOS ports. The constant remains as a floor. `just test-rtc-unit` checks every day from 2000 to 2099.
+- **The operator's own box reaches the network with egress `guarded` (S-036).** `sotctl policy net` says it is unaffected, and
+  `guarded`, which is what the console's wizard leaves, sank its connections like the attacker's: `shell --trusted`, `apk` and `pip`
+  had no network. The mode governs the attacker's session.
+- **Every box is scored and every box is seen (S-028, S-034).** The last of the sixteen carries pid 16 and the anomaly tables ended
+  at 15: it got no points, no byte limit and never changed tier. And the operator's `list`, `sotinfo` and the management plane's
+  chain showed eight boxes at most, without saying there were more. A new box no longer inherits the bytes its slot had sent.
+- **The operator's console works while an attacker is inside (S-037).** With an SSH session open orch served it only `sotctl` and
+  answered everything else with an error nobody read: the keyboard console did not even get its keys, and on the serial line `list`
+  said «0 entries» with the attacker inside. What looks, contains or touches files is served by both loops now
+  (`src/orch/operator_watch.c`). `just gate-all-boxes` leaves ten processes alive and asks from the console.
+- **Turning the attacker's network off cuts what is already open (S-038).** It changed a flag that is read on connect, so a download
+  went on to its end and a reverse shell was never cut. What the new policy would not let open gets a RST, from `sotctl policy net`
+  and from the management plane. The attacker's SSH session stays. `just gate-egress-cut` judges by the packet capture.
+- **A file no longer leaves inside DNS names (S-044).** In `guarded` port 53 reaches sotOs' resolvers, and a name is a message: 260
+  pieces of a file sent as 260 names all left. The whole decoy shares one budget now (`src/lucas/dns_meter.c`: about 250 queries at
+  once, then about 2000 an hour). What is over it gets `REFUSED` and leaves a finding (`DNS_TUNNEL`, kind 34, contract 1.4). Below the
+  budget some 24 bytes a second still leave. TCP to port 53 does not leave in `guarded`. Names longer than 63 characters used to get no
+  answer, and now resolve. `just gate-egress-dns-cap`.
+- **The attacker's session does not reach the internal network of whoever hosts the decoy (S-045).** In `on` it could connect to
+  192.168.x, 172.16.x or a cloud's metadata address. Not in any mode now, unless the operator lists it. `10.0.2.2`, which is the
+  host's own loopback, is still open in `guarded` and `on`.
+- **A client that drops no longer takes a seat forever (S-046).** Killing an SSH client left its shell alive with no deadline, and the
+  decoy seats four: after four of them nobody else got in. The peer's FIN ends the session now, as in `sshd`, and a session ends
+  however its shell dies: `kill -9 $$` leaked the seat too. `just gate-ssh-hangup` fails on the image before the change.
+- **Every announced connection is reported closed, once (S-047).** One that died by RST, retransmissions or idleness never was.
+- **Leaving a key in `authorized_keys` is reported as persistence (S-048).** Also the per-user cron of Alpine and Debian, boot and login
+  scripts and `ld.so.preload`, for root and for `/home`. ATT&CK T1098.004 and T1546.004.
+- **A static-pie program runs (S-050).** No interpreter and position independent: what Rust builds for musl and much of Go, that is, what a
+  visitor downloads. It was mapped at address 0 and answered `Exec format error`. It also kept Wine from starting since the move to
+  sotKernel, behind a gate that waited for a line nobody printed any more.
+- **Threads are joined, and each one sleeps on its own (S-051).** `clone` did not write the thread id where glibc asks for it, so
+  `pthread_join` returned at once and a recursive mutex excluded nobody: two threads adding 600 times got 41. And sleep was one per
+  process: with a thread asleep and another waiting on a mutex, the first never woke. `just gate-static-pie` compares with Linux.
+- **A write that is not allowed kills the program instead of spinning (S-052).** Answering a permission fault with «already mapped» made the
+  program fault on the same instruction 52 000 times a second, with orch serving them. It is `SIGSEGV` now.
+- **A page turned off and on again comes back (S-053).** `mprotect(PROT_NONE)` and then the rights it had left it unmapped forever: what
+  the collectors of Go, Java and V8 do. `fork` also gave the child stale rights, writable constants and no `.bss` for libraries
+  installed in sotFS. With these, Wine runs Windows console programs again, for the first time since the move to sotKernel.
+- **An SSH session no longer loses the start of its output under load (S-055).** The first output goes out behind a 52-byte cursor query, and
+  if it was exactly 1024 bytes the two did not fit: the query left and the data was dropped without a word.
+- **Edge-triggered and one-shot `epoll` (S-057).** `EPOLLET` was reported on every wait, so whoever asks for it span forever: Go registers all
+  its sockets that way. `gtk3-widget-factory` draws now, after two limits of the compositor that came from the previous kernel.
+- **A program that creates threads no longer takes the machine down (S-058).** sotKernel has 64 threads in all, asking for one more was a
+  panic, and a finished thread kept its place until its process died: some forty-five, one after another, were enough, from inside the
+  decoy. The kernel refuses now, finished threads give their place back, and the last 14 are kept for new processes.
+- **Debian's `ping` works, and its programs read as themselves (S-031, S-049).** `recvmsg` with nothing to read answered an empty datagram,
+  and iputils printed thousands a second. Reading any program of a glibc persona gave busybox: `which`, a script, ran as garbage and
+  every binary had the same md5. What is read, measured and run is the same file now, for the persona of whoever asks.
+- **Root reads the memory of its other processes (S-041).** `process_vm_readv` on another process always answered `EPERM`.
+- **`python3`, `apt` and `apk` say what they are (S-039).** `/proc/self/exe` and `/proc/self/maps` answered `/bin/busybox` for every
+  program orch launches on its own.
+- **An empty path names nothing, and `fchdir` changes directory (S-040).** `stat("")` answered for the current
+  directory, which broke `pip install`; `fchdir` said it had worked and did nothing. The differential probe compares both with Linux.
+- **A heavy box gets 128 MiB again (S-042).** Since October the memory was handed out in equal blocks of 64 MiB, so CPython, `apt` and
+  `apk` got that much and `pip install` of a package with dependencies died with `MemoryError`. Three blocks go out in pairs now;
+  the sixteen ordinary boxes keep theirs.
+- **The operator can end a box by hand (S-020).** `kill <pid>` in sotShell said it was not implemented and returned success.
+- **sotHyper: the guest's CD-ROM says why a read failed, and four more (S-043).** REQUEST SENSE cleared the reason before answering; three
+  commands sent more than the allocation length; an odd byte count shifted the data; a read of 4 GiB or more wrapped; and the disk
+  client compared its bound as a sum. `just test-vmm-ide-unit` and `just test-vmm-blk-unit`, ten mutants.
+- **The SSH client's fingerprint has its own activity number (S-023).** It went out as Base Event 1, which is the typed line, so the
+  export broke its own contract on every SSH session.
 - **With egress off, the decoy no longer reaches the host's own loopback.** On QEMU's user network 10.0.2.2 is the host's
   127.0.0.1, and with `opt/sotos/egress=off` a `wget` from an SSH session read a service listening there. Now nothing goes out to a
   neighbour of the wire except ping, which QEMU answers. The caller sees an ordinary network: the gateway, the resolver and the box

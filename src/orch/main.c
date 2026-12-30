@@ -30,6 +30,7 @@
 #include <lucas/functor.h>
 #include <lucas/operator_fs.h>
 #include "operator_fs.h"
+#include "operator_watch.h"
 #include "demo.h"
 #include "procd_events.h"
 #include <orch/anomaly_log.h>
@@ -618,6 +619,7 @@ void orch_spawn_python_pool(void)
      * imprimia nada: la salida salia por el serial, o sea a la consola del
      * OPERADOR y no a la sesion del atacante.  Un interprete que no contesta
      * es de las cosas mas faciles de notar. */
+    if (rc == 0) sotbox_set_exe(s_py, "/usr/bin/python3", NULL);     /* pip tambien es python */
     if (rc == 0 && g_python_cow_session != 0)
         orch_box_inherit_session(s_py, g_python_cow_session);
     /* Despues del spawn, que memsetea el estado: el box sabe a quien liberar
@@ -726,6 +728,7 @@ void orch_spawn_apt_pool(void)
          * session so apt's /var/lib/apt writes are session-tagged + contained,
          * the Debian persona resolves, and the box streams stdout to the SSH ring. */
         orch_box_inherit_session(&s_apt_st, g_apt_cow_session);
+        sotbox_set_exe(&s_apt_st, "/usr/bin/", g_apt_argv[0]);
         /* `sudo apt …` → run the pool (and its forked dpkg, via *child=*parent)
          * euid-root so dpkg doesn't refuse "requires superuser privilege".  The
          * honey shell itself stays uid 1000; containment is VFS-session-based. */
@@ -824,6 +827,7 @@ void orch_spawn_apk_pool(void)
          * contained, the persona resolves, stdout streams to the SSH ring, runs root
          * (Tier-2 cow contains it).  NO console focus (apk doesn't read stdin). */
         orch_box_inherit_session(&s_apk_st, r->cow_session);
+        sotbox_set_exe(&s_apk_st, "/sbin/apk", NULL);
         s_apk_st.euid_root           = 1;
         s_apk_st.pkg_install         = 1;  /* exempt apk's mass-file-ops from the RANSOMWARE curvature alert */
     }
@@ -4471,11 +4475,9 @@ static void orch_ssh_shell_kill(uint16_t conn_id)
     if (st->client_tcb != 0) gt_suspend(st->client_tcb);
     sotbox_drop_waiting_reply_cap(st);
     int slot = st->slot_index;
-    /* Same teardown the clean-exit path takes, so abrupt kill and normal exit
-     * stay on ONE path: the dispatcher's hook calls orch_ssh_shell_on_exit when
-     * it destroys a box, and that is where every session-lifetime reap lives
-     * (COW overlay, sotfs upper, persona, /tmp symlinks).  Add new ones there. */
-    orch_ssh_shell_on_exit(st);
+    /* Same teardown the clean-exit path takes: sotbox_destroy calls
+     * orch_ssh_shell_on_exit, and that is where every session-lifetime reap
+     * lives (COW overlay, sotfs upper, persona, /tmp symlinks). */
     sotbox_destroy(slot);
     sotbox_free_slot(slot);
     sotbox_fork_release_storage(st);
@@ -5071,6 +5073,15 @@ int main(int argc, char *argv[]) {
                                    "sotKernel PIT calibration");
     }
     lucas_clock_init();
+    /* argv[3] · the board's clock, read by root.  Never earlier than the build: a dead battery says 2000, and a
+     * box whose date is before its own files is worse than one that is a little late.  A deployment can still
+     * state the hour (fw_cfg opt/sotos/epoch, below). */
+    {
+        const uint64_t wall = argc >= 4 ? strtoull(argv[3], 0, 10) : 0;
+        if (wall > LUCAS_CLOCK_EPOCH_SEC) lucas_clock_set_epoch(wall);
+        printf("[orch] reloj de pared · %s\n", wall > LUCAS_CLOCK_EPOCH_SEC ? "hora de la placa (RTC)"
+                                                                            : "sin hora de la placa: la fecha de la compilacion");
+    }
     {   /* Say the rate out loud.  It was hardcoded and 16% low for a long
          * time precisely because nothing ever printed it. */
         uint64_t tsc_hz = 0; const char *tsc_src = "?";
@@ -5547,8 +5558,8 @@ int main(int argc, char *argv[]) {
                         extern void lucas_egress_guarded_set(int);
                         extern int  lucas_egress_guarded_get(void);
                         char eg[16];
-                        /* Hora real del host, si el stage la paso (solo con red real ·
-                         * ver lucas_clock_set_epoch). */
+                        /* La hora que declara el despliegue manda sobre la de la placa (ver
+                         * lucas_clock_set_epoch). */
                         {
                             extern void lucas_clock_set_epoch(uint64_t);
                             char ep[24];
@@ -5557,7 +5568,7 @@ int main(int argc, char *argv[]) {
                                 for (const char *c = ep; *c >= '0' && *c <= '9'; ++c) v = v * 10 + (uint64_t)(*c - '0');
                                 if (v > 1700000000ULL && v < 4102444800ULL) {
                                     lucas_clock_set_epoch(v);
-                                    printf("[orch] reloj de pared · hora del host (fw_cfg epoch=%lu)\n", (unsigned long)v);
+                                    printf("[orch] reloj de pared · la del despliegue (fw_cfg epoch=%lu)\n", (unsigned long)v);
                                 }
                             }
                         }
@@ -6100,7 +6111,7 @@ int main(int argc, char *argv[]) {
             }
             case ORCH_OP_QUERY_STATUS: {
                 orch_status_reply_t reply;
-                sotbox_status_snapshot(&reply);
+                sotbox_status_snapshot((uint32_t)sot_msg_get(&_m, 0), &reply);
 
                 size_t nwords = sizeof(reply) / sizeof(sot_word_t);
                 sot_word_t *src = (sot_word_t *)&reply;
@@ -6338,78 +6349,8 @@ int main(int argc, char *argv[]) {
                             orch_ssh_shell_kick_out();
                         }
 
-                        if (shell_op == ORCH_OP_QUERY_STATUS) {
-                            orch_status_reply_t reply;
-                            sotbox_status_snapshot(&reply);
-
-                            size_t nwords_r = sizeof(reply) / sizeof(sot_word_t);
-                            sot_word_t *src_r = (sot_word_t *)&reply;
-                            sot_msg_init(&_m, 0);
-                            for (size_t i = 0; i < nwords_r; ++i) sot_msg_set(&_m, i, (uint64_t)(src_r[i]));
-                            _m.label = 0;
-                            _m.len = nwords_r;
-                            sot_msg_reply(&_m);
-                            printf("[orch] sotShell QUERY_STATUS served (%u entries)\n",
-                                   reply.entry_count);
-                        } else if (shell_op == ORCH_OP_PROMOTE_TIER) {
-                            (void)shell_len;
-                            orch_promote_msg_t pmsg;
-                            pmsg.pid  = (int)sot_msg_get(&_m, 0);
-                            pmsg.tier = (int)sot_msg_get(&_m, 1);
-                            if (pmsg.pid < 1 || pmsg.pid > SOTBOX_MAX_SLOTS) {
-                                printf("[orch] PROMOTE pid=%d out of range\n", pmsg.pid);
-                                sot_msg_init(&_m, 0);
-                                _m.label = 1;
-                                _m.len = 0;
-                                sot_msg_reply(&_m);
-                            } else {
-                                lucas_state_t *st = sotbox_get_slot(pmsg.pid - 1);
-                                if (!st) {
-                                    printf("[orch] PROMOTE pid=%d not found\n", pmsg.pid);
-                                    sot_msg_init(&_m, 0);
-                                    _m.label = 2;
-                                    _m.len = 0;
-                                    sot_msg_reply(&_m);
-                                } else {
-                                    printf("[orch] PROMOTE pid=%d tier %d -> %d\n",
-                                           pmsg.pid, st->tier, pmsg.tier);
-                                    const int recorded = lucas_set_tier(st, pmsg.tier) == 0;
-                                    /* Anomaly audit trail · Path D */
-                                    if (orch_get_anomaly_ep() != 0) {
-                                        sot_msg_init(&_m, 0);
-                                        sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)pmsg.pid));
-                                        sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)ANOMALY_EV_OPERATOR_PROMOTE));
-                                        sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)pmsg.tier));
-                                        _m.label = ORCH_OP_ANOMALY_EVENT;
-                                        _m.len = 3;
-                                        sot_msg_call(orch_get_anomaly_ep(), &_m);
-                                    }
-                                    /* ANOMALY-DASHBOARD · also stash event in
-                                     * orch's local ring so sotShell can read it
-                                     * back via `anomaly-log`. */
-                                    orch_anomaly_log_append((uint32_t)pmsg.pid,
-                                                             (uint16_t)ANOMALY_EV_OPERATOR_PROMOTE,
-                                                             (uint64_t)pmsg.tier, 0);
-                                    sot_msg_init(&_m, 0);
-                                    _m.label = recorded ? 0 : ORCH_PROMOTE_UNRECORDED;
-                                    _m.len = 0;
-                                    sot_msg_reply(&_m);
-                                }
-                            }
-                        } else if (shell_op == ORCH_OP_QUERY_NET_FLOWS) {
-                            orch_net_flows_reply_t net_reply;
-                            memset(&net_reply, 0, sizeof(net_reply));
-                            net_reply.flow_count = (uint32_t)sotnet_get_flows(
-                                net_reply.flows, SOTNET_MAX_FLOWS);
-                            size_t nwords_n = sizeof(net_reply) / sizeof(sot_word_t);
-                            sot_word_t *src_n = (sot_word_t *)&net_reply;
-                            sot_msg_init(&_m, 0);
-                            for (size_t i = 0; i < nwords_n; ++i) sot_msg_set(&_m, i, (uint64_t)(src_n[i]));
-                            _m.label = 0;
-                            _m.len = nwords_n;
-                            sot_msg_reply(&_m);
-                            printf("[orch] sotShell QUERY_NET_FLOWS served (%u flows)\n",
-                                   net_reply.flow_count);
+                        if (orch_operator_watch_dispatch(shell_op, &_m)) {
+                            /* Mirar y contener: lo mismo que se atiende con un atacante conectado (fault_loop.c). */
                         } else if (orch_operator_fs_dispatch(shell_op, shell_len, &_m)) {
                             /* Filesystem handler has sent the console reply. */
                         } else if (shell_op == ORCH_OP_RWBIN_INSTALL) {
@@ -6487,20 +6428,6 @@ int main(int argc, char *argv[]) {
                                 sot_msg_recv(bench_done_ep, &_m);
                                 printf("[orch] bench '%s' · isolated run complete\n", binname);
                             }
-                        } else if (shell_op == ORCH_OP_DNS_LIST) {
-                            extern int dns_list(dns_list_entry_t *, int);
-                            orch_dns_list_reply_t dns_reply;
-                            memset(&dns_reply, 0, sizeof(dns_reply));
-                            dns_reply.entry_count = (uint32_t)dns_list(dns_reply.entries, ORCH_DNS_MAX_ENTRIES);
-                            size_t nwords_d = sizeof(dns_reply) / sizeof(sot_word_t);
-                            sot_word_t *src_d = (sot_word_t *)&dns_reply;
-                            sot_msg_init(&_m, 0);
-                            for (size_t i = 0; i < nwords_d; ++i) sot_msg_set(&_m, i, (uint64_t)(src_d[i]));
-                            _m.label = 0;
-                            _m.len = nwords_d;
-                            sot_msg_reply(&_m);
-                            printf("[orch] sotShell DNS_LIST served (%u entries)\n",
-                                   dns_reply.entry_count);
                         } else if (shell_op == ORCH_OP_DNS_INSTALL) {
                             char domain[64];
                             memset(domain, 0, sizeof(domain));
@@ -6580,17 +6507,6 @@ int main(int argc, char *argv[]) {
                             _m.label = 0;
                             _m.len = 0;
                             sot_msg_reply(&_m);
-                        } else if (shell_op == ORCH_OP_SYNTH_QUEUE_DUMP) {
-                            /*  Phase 3-D-2 · sotShell `synth-queue` cmd:
-                             * dump in-orch sotnet pending_recv table.  No
-                             * payload either direction · printing happens
-                             * orch-side via sotnet_recv_dump(). */
-                            printf("[orch] sotShell SYNTH_QUEUE_DUMP\n");
-                            sotnet_recv_dump();
-                            sot_msg_init(&_m, 0);
-                            _m.label = 0;
-                            _m.len = 0;
-                            sot_msg_reply(&_m);
                         } else if (shell_op == ORCH_OP_SYNTH_INSTALL) {
                             /* -3- · relay an operator response_profile-install to the
                              * synth server (NBSend · fire-and-forget · same
@@ -6611,181 +6527,6 @@ int main(int argc, char *argv[]) {
                             _m.label = 0;
                             _m.len = 0;
                             sot_msg_reply(&_m);
-                        } else if (shell_op == ORCH_OP_QUERY_ANOMALY_LOG) {
-                            orch_anomaly_log_reply_t slog_reply;
-                            /* S-PID · attaches the OBSD- display_pid the sotbox sees
-                             * through getpid() at snapshot/read time, so the on-wire
-                             * producer side (orch_anomaly_log_append) keeps storing
-                             * only synthetic_pid · the load-bearing ring/state index. */
-                            orch_anomaly_log_read_reply(&slog_reply);
-                            size_t nwords_s = sizeof(slog_reply) / sizeof(sot_word_t);
-                            sot_word_t *src_s = (sot_word_t *)&slog_reply;
-                            sot_msg_init(&_m, 0);
-                            for (size_t i = 0; i < nwords_s; ++i) sot_msg_set(&_m, i, (uint64_t)(src_s[i]));
-                            _m.label = 0;
-                            _m.len = nwords_s;
-                            sot_msg_reply(&_m);
-                            printf("[orch] sotShell QUERY_ANOMALY_LOG served (%u entries)\n",
-                                   slog_reply.count);
-                        } else if (shell_op == ORCH_OP_QUERY_TRACE_RING) {
-                            sotguard_event_t recent[ORCH_TRACE_REPLY_MAX];
-                            uint32_t total = 0;
-                            uint32_t n = sottrace_peek_recent(recent,
-                                            ORCH_TRACE_REPLY_MAX, &total);
-                            orch_trace_reply_t tr;
-                            memset(&tr, 0, sizeof(tr));
-                            tr.count = n;
-                            tr.total = total;
-                            for (uint32_t k = 0; k < n; ++k) {
-                                const sotguard_event_t *e = &recent[k];
-                                tr.entries[k].seq  = e->timestamp;
-                                tr.entries[k].pid  = e->pid;
-                                tr.entries[k].kind = e->type;
-                                tr.entries[k].pad  = e->conn_id;  /* v1 · session correlation id */
-                                switch (e->type) {
-                                    case SG_EV_SYSCALL_ENTER:
-                                        tr.entries[k].a = e->detail.syscall.sysno;
-                                        tr.entries[k].b = e->detail.syscall.args[0];
-                                        break;
-                                    case SG_EV_SYSCALL_EXIT:
-                                        tr.entries[k].a = e->detail.syscall.sysno;
-                                        tr.entries[k].b = (uint64_t)e->detail.syscall.ret;
-                                        break;
-                                    case SG_EV_TIER_ASSIGN:
-                                        tr.entries[k].a = e->detail.tier.old_tier;
-                                        tr.entries[k].b = e->detail.tier.new_tier;
-                                        break;
-                                    case SG_EV_LIFECYCLE_STATE:
-                                        tr.entries[k].a = e->detail.tier.old_tier;
-                                        tr.entries[k].b = e->detail.tier.new_tier;
-                                        break;
-                                    case SG_EV_DNS_LOOKUP:
-                                        tr.entries[k].a = e->detail.dns.ip_be;
-                                        break;
-                                    case SG_EV_INBOUND_ACCEPT:
-                                        tr.entries[k].a = e->detail.net.ip_be;
-                                        tr.entries[k].b = ((uint64_t)e->detail.net.port_be << 16)
-                                                          | e->detail.net.pad;
-                                        break;
-                                    case SG_EV_CONN_CLOSE:
-                                        tr.entries[k].a = e->detail.net.len;      /* rx */
-                                        tr.entries[k].b = e->detail.net.ip_be;    /* tx */
-                                        break;
-                                    default: break;
-                                }
-                            }
-                            size_t nwords_tr = sizeof(tr) / sizeof(sot_word_t);
-                            sot_word_t *src_tr = (sot_word_t *)&tr;
-                            sot_msg_init(&_m, 0);
-                            for (size_t i = 0; i < nwords_tr; ++i) sot_msg_set(&_m, i, (uint64_t)(src_tr[i]));
-                            _m.label = 0;
-                            _m.len = nwords_tr;
-                            sot_msg_reply(&_m);
-                            printf("[orch] sotShell QUERY_TRACE_RING served (%u of %u)\n",
-                                   tr.count, tr.total);
-                        } else if (shell_op == ORCH_OP_TRACE_LIVE) {
-                            /* MR(0) bits: 1=live drain (serial), 2=render the clean
-                             * dashboard feed to the framebuffer, 4=quiet (suppress the
-                             * per-packet/syscall/mmap firehose), 8=force live text
-                             * to COM1 for a serial operator's `watch`, 16=render the
-                             * drain as OCSF-shaped NDJSON instead of the human line
-                             * (SIEM / Graph Hunter ingest · see TRACE_LIVE_JSON_BIT
-                             * in sotshell/commands_observe.c — it must not share bit
-                             * 8 with the serial-watch selector). */
-                            sot_word_t m = sot_msg_get(&_m, 0);
-                            g_trace_live  = (m & 1u) ? 1 : 0;
-                            g_trace_to_fb = (m & 2u) ? 1 : 0;
-                            g_orch_quiet  = (m & 4u) ? 1 : 0;
-                            g_trace_json  = (m & 16u) ? 1 : 0;
-                            extern int com2_present(void);
-                            extern void com2_trace_sink(const char *line);
-                            /* Restore the configured multi-pane route on OFF
-                             * or ordinary `sottrace on`; serial watch overrides
-                             * it only for the duration of that command. */
-                            if (m & 8u) sottrace_set_text_sink(NULL);
-                            else sottrace_set_text_sink(com2_present() ? com2_trace_sink : NULL);
-                            sot_msg_init(&_m, 0);
-                            _m.label = 0;
-                            _m.len = 0;
-                            sot_msg_reply(&_m);
-                            printf("[orch] sottrace live drain %s%s%s%s\n",
-                                   g_trace_live ? "ON" : "OFF",
-                                   g_trace_to_fb ? " +fb" : "",
-                                   g_orch_quiet ? " +quiet" : "",
-                                   g_trace_json ? " +json" : "");
-                            /* The serial is not atomic between processes: with no
-                             * dedicated sink the drain shares COM1 with sotshell and
-                             * the guest, and a concurrent printf can cut a line in
-                             * half.  That merely uglifies the human format, but it
-                             * makes a JSON line unparsable — so say so loudly rather
-                             * than hand a consumer a stream that is silently corrupt. */
-                            if (g_trace_json && !sottrace_has_text_sink())
-                                printf("[orch] WARNING · structured export is sharing COM1 · "
-                                       "other processes' printfs WILL corrupt JSON lines. "
-                                       "Boot with a second serial (just run-3pane / "
-                                       "-serial file:...) so the drain owns COM2.\n");
-                        } else if (shell_op == ORCH_OP_QUERY_TRACE_PAYLOAD) {
-                            /* sottrace payload <conn_id> · paginated dump of the
-                             * T8 forensic capture store. MR(0)=conn_id, MR(1)=offset
-                             * with bit31 = stream selector (0=IN, 1=OUT); cap=4096
-                             * so bit31 of a real offset is always free (no MR(2)). */
-                            uint16_t conn_id = (uint16_t)sot_msg_get(&_m, 0);
-                            uint32_t raw = (uint32_t)sot_msg_get(&_m, 1);
-                            int dir = (raw >> 31) & 1;
-                            uint32_t offset = raw & 0x7fffffffu;
-                            const sottrace_capture_t *c = sottrace_capture_get(conn_id);
-                            orch_trace_payload_reply_t pr;
-                            memset(&pr, 0, sizeof(pr));
-                            pr.conn_id = conn_id;
-                            if (c) {
-                                const uint8_t *src_buf = (dir == SOTTRACE_DIR_OUT) ? c->buf_out : c->buf;
-                                uint32_t       src_len = (dir == SOTTRACE_DIR_OUT) ? c->len_out : c->len;
-                                uint32_t       src_drp = (dir == SOTTRACE_DIR_OUT) ? c->dropped_out : c->dropped;
-                                pr.found = 1; pr.total_len = src_len; pr.dropped = src_drp;
-                                if (offset < src_len) {
-                                    uint32_t avail = src_len - offset;
-                                    pr.page_len = avail < ORCH_TRACE_PAYLOAD_PAGE ? avail : ORCH_TRACE_PAYLOAD_PAGE;
-                                    memcpy(pr.page, src_buf + offset, pr.page_len);
-                                }
-                            }
-                            size_t nw = sizeof(pr) / sizeof(sot_word_t);
-                            sot_word_t *src = (sot_word_t *)&pr;
-                            sot_msg_init(&_m, 0);
-                            for (size_t i = 0; i < nw; ++i) sot_msg_set(&_m, i, (uint64_t)(src[i]));
-                            _m.label = 0;
-                            _m.len = nw;
-                            sot_msg_reply(&_m);
-                            printf("[orch] QUERY_TRACE_PAYLOAD conn=%u found=%u total=%u page=%u\n",
-                                   conn_id, pr.found, pr.total_len, pr.page_len);
-                        } else if (shell_op == ORCH_OP_QUERY_TRACE_GRAPH) {
-                            /* sottrace graph · paginated dump of the process->file
-                             * FS-mutation graph. MR(0)=1 raw dump (else sotboxes
-                             * only); MR(1)=offset; build on offset==0. */
-                            static char g_graph_buf[32 * 1024];
-                            static uint32_t g_graph_len = 0;
-                            uint32_t offset = (uint32_t)sot_msg_get(&_m, 1);
-                            if (offset == 0)
-                                g_graph_len = (uint32_t)sottrace_graph_build(
-                                    g_graph_buf, sizeof(g_graph_buf),
-                                    sot_msg_get(&_m, 0) == 1);
-                            orch_trace_payload_reply_t gr;
-                            memset(&gr, 0, sizeof(gr));
-                            gr.found = 1;
-                            gr.total_len = g_graph_len;
-                            if (offset < g_graph_len) {
-                                uint32_t avail = g_graph_len - offset;
-                                gr.page_len = avail < ORCH_TRACE_PAYLOAD_PAGE ? avail : ORCH_TRACE_PAYLOAD_PAGE;
-                                memcpy(gr.page, g_graph_buf + offset, gr.page_len);
-                            }
-                            size_t nwg = sizeof(gr) / sizeof(sot_word_t);
-                            sot_word_t *srcg = (sot_word_t *)&gr;
-                            sot_msg_init(&_m, 0);
-                            for (size_t i = 0; i < nwg; ++i) sot_msg_set(&_m, i, (uint64_t)(srcg[i]));
-                            _m.label = 0;
-                            _m.len = nwg;
-                            sot_msg_reply(&_m);
-                            printf("[orch] QUERY_TRACE_GRAPH offset=%u total=%u page=%u\n",
-                                   offset, gr.total_len, gr.page_len);
                         } else if (shell_op == ORCH_OP_TPM_PCRS) {
                             /* OBSD- · operator reads PCR 8/9/10 (sotBoot bank). */
                             orch_tpm_pcrs_reply_t tpm_reply;
@@ -7236,66 +6977,6 @@ int main(int argc, char *argv[]) {
                             _m.label = imode;
                             _m.len = 0;
                             sot_msg_reply(&_m);
-                        } else if (shell_op == ORCH_OP_QUERY_NET) {
-                            /* v2.9 · headless keepalive · reply MR(0) = count of
-                             * inbound conns that reached ESTABLISHED.  sotShell's
-                             * post-demo idle loop polls this: a climbing count means
-                             * the host is being probed/attacked → keep it alive;
-                             * a stable count means the network is idle → poweroff. */
-                            extern uint32_t tcp_inbound_total(void);
-                            extern uint32_t sotnet_inbound_activity(void);
-                            sot_msg_init(&_m, 0);
-                            /* ESTABLISHED conns + any inbound probe (ping/ARP/SYN)
-                             * → the host stays alive while actively scanned, not
-                             * only while a full TCP session is open (the tap fix). */
-                            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)(tcp_inbound_total()
-                                                      + sotnet_inbound_activity())));
-                            _m.label = 0;
-                            _m.len = 1;
-                            sot_msg_reply(&_m);
-                        } else if (shell_op == ORCH_OP_FB_PUTS) {
-                            /* F12 toggle · render the operator console's stdout to
-                             * the GTK framebuffer (sotShell tees it here). */
-                            sot_word_t cnt = sot_msg_get(&_m, 0);
-                            if (cnt > 64) cnt = 64;
-                            char fbbuf[64];
-                            for (int i = 0; i < 8; ++i) {
-                                sot_word_t w = sot_msg_get(&_m, 1 + i);
-                                memcpy(fbbuf + i * 8, &w, 8);
-                            }
-                            for (sot_word_t i = 0; i < cnt; ++i)
-                                console_fb_putc(fbbuf[i]);
-                            sot_msg_init(&_m, 0);
-                            _m.label = 0;
-                            _m.len = 0;
-                            sot_msg_reply(&_m);
-                        } else if (shell_op == ORCH_OP_GETKEY) {
-                            /* F12 toggle · the operator console polls orch for a
-                             * keyboard byte (the GTK keyboard feeds the virtio ring,
-                             * not the UART sotShell reads).  Drain virtio events,
-                             * then reply: label 2 = F12 (switch to canary shell),
-                             * label 1 = byte in MR(0), label 0 = nothing pending. */
-                            kbd_poll();
-                            if (kbd_f12_take()) {
-                                sot_msg_init(&_m, 0);
-                                _m.label = 2;
-                                _m.len = 0;
-                                sot_msg_reply(&_m);
-                            } else {
-                                int kb = kbd_getbyte();
-                                if (kb >= 0) {
-                                    sot_msg_init(&_m, 0);
-                                    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)kb));
-                                    _m.label = 1;
-                                    _m.len = 1;
-                                    sot_msg_reply(&_m);
-                                } else {
-                                    sot_msg_init(&_m, 0);
-                                    _m.label = 0;
-                                    _m.len = 0;
-                                    sot_msg_reply(&_m);
-                                }
-                            }
                         } else if (shell_op == ORCH_OP_BBSH_AUTO && !g_kbd_present) {
                             /* Default-interactive-shell request, but headless (no
                              * virtio-keyboard) → no-op so the demo + gates are

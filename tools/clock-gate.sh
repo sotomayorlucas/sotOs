@@ -44,7 +44,7 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
   && echo "PASS · file mtime is 202x (sotfs inode timestamps wired · not 1970)" \
   || echo "WARN · no 202x file mtime seen in this boot window"
 # 0 faults
-nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139' "$SLOG")
+nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 [ "$nf" -eq 0 ] && echo "PASS · 0 faults" || { echo "FAIL · $nf faults"; fail=1; }
 echo "=== $( [ $fail -eq 0 ] && echo 'CLOCK-FIDELITY: PASS' || echo 'CLOCK-FIDELITY: FAIL' ) ==="
 exit $fail

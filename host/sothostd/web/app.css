@@ -64,8 +64,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .5); }
 #guest-link.good { color: var(--ok); }
 
 /* ── telemetria ── */
-#tel-panel { margin: 0 16px 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
-#tel-panel[hidden] { display: none; }
+#tel-panel, #case-panel { margin: 0 16px 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+#tel-panel[hidden], #case-panel[hidden] { display: none; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 10px 0; }
 .toolbar label { font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
 select, #tel-conn { font: inherit; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
@@ -141,3 +141,14 @@ td.good, span.good { color: var(--ok); } td.bad, span.bad { color: var(--bad); }
 .dz-issues li.bad { color: var(--bad); }
 .dz-toml { max-height: 22em; overflow: auto; white-space: pre; }
 .badge.ok { color: var(--ok); } .badge.bad { color: var(--bad); }
+
+/* ── casos ── */
+#case-table td.hot { color: var(--warn); font-weight: 700; }
+#case-table tr.sel td { background: rgba(127, 127, 127, .14); }
+#case-story { margin-top: 10px; }
+#case-msg.bad { color: var(--bad); }
+ol.case-steps { list-style: none; margin: 6px 0 10px; padding: 0 0 0 4px; max-height: 360px; overflow: auto; }
+ol.case-steps li { display: flex; gap: 10px; padding: 3px 0 3px 10px; border-left: 3px solid var(--line); overflow-wrap: anywhere; }
+ol.case-steps li.k-finding, ol.case-steps li.k-bait { border-left-color: var(--warn); }
+ol.case-steps li.k-probe { border-left-color: #be4bdb; }
+ol.case-steps li.k-net { border-left-color: #1b9aaa; }

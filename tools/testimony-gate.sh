@@ -77,6 +77,6 @@ line=$(LC_ALL=C grep -anm1 '"sot_kind":23,' "$DET" | cut -d: -f1)
 sed "${line}s/\"contained\":true/\"contained\":false/" "$DET" > "$OUT/cambiado"; sed "${line}d" "$DET" > "$OUT/callado"
 ck "… con la persistencia cambiada deja de dar" "$(python3 tools/testimony-verify.py "$WIT" "$OUT/cambiado" | tail -n 1)" FAIL
 ck "… con la persistencia callada tambien" "$(python3 tools/testimony-verify.py "$WIT" "$OUT/callado" | tail -n 1)" FAIL
-ck "sin fallos del nucleo" "$(LC_ALL=C grep -acE 'Invocation of invalid cap|CapFault|PANIC' "$SLOG")" 0
+ck "sin fallos del nucleo" "$(LC_ALL=C grep -acE 'Invocation of invalid cap|CapFault|PANIC|-> thread [0-9]+ ended' "$SLOG")" 0
 echo "registros: $OUT"
 (( fail )) && { echo "[testimony] FAIL"; exit 1; }; echo "[testimony] PASS"

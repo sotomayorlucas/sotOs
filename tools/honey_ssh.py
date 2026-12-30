@@ -64,7 +64,10 @@ class HoneySession:
                 self._pump(0.3)
                 if not sent and len(self.buf) > 15:
                     time.sleep(1.0)
-                    self.p.stdin.write(b'echo __RE""ADY__\r'); self.p.stdin.flush(); sent = True
+                    try:
+                        self.p.stdin.write(b'echo __RE""ADY__\r'); self.p.stdin.flush(); sent = True
+                    except OSError:             # el señuelo le cerro: se intenta de nuevo, no es un error del gate
+                        break
                 if b"__READY__" in self.buf:
                     return True
             self.close()

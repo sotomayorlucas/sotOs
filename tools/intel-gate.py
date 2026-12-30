@@ -76,8 +76,9 @@ def main():
     check(f"cada tecnica mapeada existe, esta vigente y es la que decimos (ATT&CK {attack.lock()['version']} oficial)", not bad, bad)
     check("toda observacion tiene tecnicas, salvo persistencia sin tecnica clara", all(o.techniques or o.behavior == "persistence-install" for o in all_obs),
           [(o.behavior, o.details) for o in all_obs if not o.techniques and o.behavior != "persistence-install"][:3])
-    check("la persistencia en /etc/crontab es T1053.003 y la escritura de authorized_keys NO se inventa una tecnica",
-          attack.techniques_persistence("/etc/crontab") == ["T1053.003"] and attack.techniques_persistence("/root/.ssh/authorized_keys") == [])
+    check("la persistencia en /etc/crontab es T1053.003, la de authorized_keys T1098.004, y a la que no esta clara NO se le inventa una",
+          attack.techniques_persistence("/etc/crontab") == ["T1053.003"] and attack.techniques_persistence("/root/.ssh/authorized_keys") == ["T1098.004"] and
+          attack.techniques_persistence("/etc/ld.so.preload") == [])
     check("T1071.001 para web, T1095 para lo demas; claves privadas T1552.004, shadow T1003.008",
           attack.techniques_egress(80) == ["T1071.001"] and attack.techniques_egress(4444) == ["T1095"] and attack.techniques_credential("/home/deploy/.ssh/id_rsa") == ["T1552.004"]
           and attack.techniques_credential("/etc/shadow") == ["T1003.008"] and attack.techniques_credential("/root/.aws/credentials") == ["T1552.001"])

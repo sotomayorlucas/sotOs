@@ -115,7 +115,7 @@ say ""
 # Excludes the NORMAL-CONSTANT classes (VMFault = resolved page fault, UnknownSyscall
 # = the LucAs Linux-syscall dispatch path); the rest are abnormal (0 in a clean run).
 say "========== composite invariant scan · ENDURES (all gate serial logs) =========="
-FAULT_RE='Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|FAULT Timeout|non-syscall fault cap reached|cspace exhausted|root server abort|SIGSEGV|exited code=139'
+FAULT_RE='Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|FAULT Timeout|non-syscall fault cap reached|cspace exhausted|root server abort|SIGSEGV|exited code=139|PANIC: |-> thread [0-9]+ ended'
 torn_logs=0
 for key in "${!LOGS[@]}"; do
     f="${LOGS[$key]}"; [ -f "$f" ] || continue

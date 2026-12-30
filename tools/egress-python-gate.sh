@@ -16,10 +16,8 @@ MON=/tmp/sotos-egress-python-mon.sock
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
   echo "[egress-python-gate] BLOCKED: operator QEMU live (holds the sotfs.img lock)"; exit 3
 fi
-if ! timeout 5 getent hosts example.com >/dev/null 2>&1 && ! timeout 5 bash -c '</dev/tcp/1.1.1.1/53' 2>/dev/null; then
-  echo "[egress-python-gate] SKIP: host has no internet egress (network-dependent gate)"; exit 0
-fi
 
+. tools/lib/host-egress.sh; need_url egress-python-gate https://example.com
 echo "[egress-python-gate] rebuilding (fresh sotfs.img)…"
 rm -f build/images/sotfs.img
 just build >/tmp/sotos-egress-python-build.log 2>&1 || { echo "[egress-python-gate] BLOCKED: build failed"; exit 2; }
@@ -43,10 +41,9 @@ timeout 600 qemu-system-x86_64 -m 4096 -display none -vga none \
   -monitor "unix:$MON,server,nowait" &
 QPID=$!; trap 'kill $QPID 2>/dev/null; rm -f "$MON"' EXIT
 
-waitfor 'busybox canary shell' 240 || { echo "[egress-python-gate] FAIL · never reached the interactive boot"; kill $QPID 2>/dev/null; exit 1; }
+. tools/lib/operator-console.sh
+operator_console 240 || { echo "[egress-python-gate] FAIL · never reached the interactive boot"; kill $QPID 2>/dev/null; exit 1; }
 sleep 3
-echo "[egress-python-gate] F12 → operator console…"
-mon "sendkey f12"; sleep 2
 echo "[egress-python-gate] typing 'egress-python'…"
 for k in e g r e s s minus p y t h o n; do mon "sendkey $k"; sleep 0.25; done
 mon "sendkey ret"
@@ -71,7 +68,7 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
   && echo "PASS · real CPython HTTPS GET verified the cert + fetched the body ('Example Domain', 200 OK)" \
   || { echo "FAIL · python did not complete the verified HTTPS fetch"; fail=1; }
 
-nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|FAULT UserException' "$SLOG")
+nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|FAULT UserException|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 [ "${nf:-0}" -eq 0 ] && echo "PASS · 0 faults" || { echo "FAIL · ${nf} fault(s)"; fail=1; }
 echo "=== $( [ $fail -eq 0 ] && echo 'EGRESS-PYTHON: PASS' || echo 'EGRESS-PYTHON: FAIL' ) ==="
 echo "(serial: $SLOG)"; exit $fail

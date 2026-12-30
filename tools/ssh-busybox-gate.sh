@@ -54,7 +54,7 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }; cg(){ LC_ALL=C grep -aic "$1" "$CLOG"; 
 # Catch every abnormal fault class (mirrors the v1-rc1 composite scan): MAC,
 # invalid-cap, the abnormal LucAs FAULT names (NOT the normal VMFault/UnknownSyscall),
 # the non-syscall cap escalation, cspace exhaustion, and code=139.
-faults=$(LC_ALL=C grep -aEc 'Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|non-syscall fault cap reached|cspace exhausted|root server abort|exited code=139' "$SLOG")
+faults=$(LC_ALL=C grep -aEc 'Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|non-syscall fault cap reached|cspace exhausted|root server abort|exited code=139|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 { [ "$(cg 'Corrupted MAC')" -eq 0 ] && [ "${faults:-0}" -eq 0 ]; } && echo "PASS · no MAC/cap/abnormal-fault" || { echo "FAIL · MAC/cap/abnormal-fault ($faults)"; fail=1; }
 echo "=== $( [ $fail -eq 0 ] && echo 'SSH BUSYBOX PHASE-B: PASS' || echo 'SSH BUSYBOX PHASE-B: FAIL' ) ==="
 echo "(serial: $SLOG · client: $CLOG)"; exit $fail

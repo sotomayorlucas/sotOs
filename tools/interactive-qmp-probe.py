@@ -11,6 +11,8 @@ Usage: interactive-qmp-probe.py <qmp.sock> <serial.log> <out.ppm> [post_qcodes]
 """
 import json, socket, sys, time, os
 
+from qmp_login import to_canary
+
 QMP, SERIAL, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
 
 # char -> QEMU qcode
@@ -88,11 +90,9 @@ class Qmp:
 
 def main():
     print("[probe] waiting for terminal-ready marker…")
-    if not wait_marker(SERIAL, "bbsh: entering fault loop", 120):
-        raise SystemExit("[probe] terminal not ready")
-    time.sleep(3)  # let the prompt + DSR settle
-    pos = os.path.getsize(SERIAL)
     q = Qmp(QMP)
+    to_canary(q, SERIAL)
+    pos = os.path.getsize(SERIAL)
     print("[probe] typing 'doom'…")
     q.type_str("doom\n")
     print("[probe] waiting for Chocolate frames…")

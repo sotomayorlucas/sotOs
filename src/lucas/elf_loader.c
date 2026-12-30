@@ -102,8 +102,11 @@ uint64_t lucas_elf_entry(const void *elf_bytes) {
     return eh->e_entry;
 }
 
+/* ¿Hay que elegirle una base?  Todo ET_DYN, tenga cargador o no: un static-pie (lo que Rust hace para musl, y muchos de Go)
+ * se reubica solo, y puesto en la direccion 0 de su archivo no cargaba: ENOEXEC (S-050). */
 bool lucas_elf_is_dynamic(const void *elf_bytes) {
     const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
+    if (eh->e_type != LUCAS_ET_EXEC) return true;
     const lucas_elf64_phdr_t *ph =
         (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
     for (uint16_t i = 0; i < eh->e_phnum; ++i)

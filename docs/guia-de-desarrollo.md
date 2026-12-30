@@ -43,14 +43,14 @@ El kernel en varias CPU, el hipervisor dentro de sotOs, Windows y lo formal son 
 | --- | --- | --- |
 | Tiers y vistas (ADR 0013) | leyes 1 y 2 y registro previo en `procd`, con gate y mutantes | ley 3 (puertos locales), restos de la 1, decisión 3 |
 | Contención | escapes negados; puertos de E/S acotados por proceso; con la salida apagada no sale nada a Internet por los puertos que se probaron, ni se llega al loopback del host (**medido** en la captura de red) | el loopback del host se alcanza con la salida encendida, también en `guarded`; la red vive dentro de orch; sin IOMMU |
-| LucAs | 623 de 624 casos del oráculo de gVisor (cifra del 2026-09-21; su gate es uno de los ciegos de 0.1 y hoy no se puede repetir) | `MAP_SHARED` entre procesos, sftp, dueño y fechas de archivos |
+| LucAs | 609 casos del oráculo de gVisor iguales a Linux y 62 distintos, con la suite fija de diciembre (S-056). La cifra vieja, 623 de 624, era contra otra suite | `MAP_SHARED` entre procesos, sftp, dueño y fechas de archivos |
 | Personas | Alpine, Debian, Fedora y SUSE | profundidad: fecha, kernel, Internet que conteste, pruebas por hora |
 | sotFS | WAL con compactación | bloques sucios prometidos, rutas cortadas a 63 bytes, bloques sin dueño |
 | sotKernel | 7252 de 10000 líneas; API nativa completa; `arena.c` probado sobre el C | una sola CPU para hilos de usuario |
 | sotHyper | arranca Linux y un Windows 10 instalado; el módulo ya va en la imagen, apagado | nada de sotOs pide una VM todavía; AMD casi sin ejecutar |
 | daVE | 199 de 214 entradas de su tabla NT con handler; `kernel32` con DLL de Wine | cargar DLL en marcha, abrir otros procesos, red |
 | Operación | panel, flota, SIEM y exportación a MISP | algo instalable, matar una caja, guía de exposición, pentest |
-| Pruebas | 136 `tools/*-gate.sh`, 86 pruebas de anfitrión | 16 gates y 5 marcas del smoke esperan textos que ya no existen; ningún arranque en CI |
+| Pruebas | 136 `tools/*-gate.sh`, 86 pruebas de anfitrión | cuatro comprobaciones de SeaBIOS en el arranque de sotHyper (H-043) y dos marcas del smoke (0.3); ningún arranque en CI |
 
 ## 3 · El orden, y por qué
 
@@ -86,24 +86,17 @@ decisiones de §6.
 
 | # | Qué | Terminado cuando | Tamaño |
 | --- | --- | --- | --- |
-| 0.1 | **Dieciséis gates ciegos** (S-023). Esperan `busybox canary shell`, que el código dejó de imprimir en `fdff05ab`: los siete `egress-*` de instalación, DNS, HTTP y Python, y `arena-churn`, `gtk3-demo-window`, `gvisor-oracle`, `py-e2e`, `python-repl`, `shell-trusted`, `tools-fs`, `wine`, `wine-crt`. No alcanza con cambiar el texto: el arranque interactivo abre ahora el login del operador. `tools/demo/stage.py` ya sabe pasarlo | los 16 llegan a su prueba y dan su propio veredicto | mediano |
-| 0.2 | **Que no vuelva a pasar.** `test-gate-markers` solo mira marcas `[tag]` | la comprobación rechaza un gate que espera un texto que ninguna fuente imprime, con su mutante | chico |
-| 0.3 | **El smoke.** 36 pasan, 6 fallan, 14 sin conclusión (**medido**). Cinco de los seis esperan textos que ya no existen: uno es de seL4, otro de una capa borrada y tres perdieron una letra griega en `00df31a1`. Los 14 no se ejercitan en ese arranque | 0 fallos, y cada marca sin conclusión se ejercita o se retira con su motivo | mediano |
-| 0.4 | **Los que fallan de verdad** (S-023): `causal-chain`, `telemetry`, `sottrace-json`, `mgmt-invisibility`, `procfs-live`, `gtk`, y `python-canary`, que falla igual con `f26e61e9`. Y tres pruebas de `tests/host/repository/` que no están en `just test`: `test_decoys_sigma`, `test_doc_code_lines` y `test_siem` | pasan, o tienen un ítem propio con la causa | mediano |
-| 0.5 | **Una orden para todo.** La línea base (53 gates) existe y no tiene receta; además saltea en silencio cualquier gate con un resultado viejo en `/tmp/sotk-par` | receta nueva `just gates`: corre la lista desde cero y termina con la cuenta de los cuatro veredictos | chico |
+| 0.3 | **El smoke.** Con la imagen larga y sus 600 s: 53 pasan, 2 fallan, ninguna sin conclusión. Una espera un envío UDP que desde S-032 no sale; la otra, el final del guion, que tapaba S-058 | las 55 pasan | chico |
 | 0.6 | **Arranques en CI** (D1) | un gate de arranque corre en cada pull request | mediano |
-| 0.7 | **El entorno en el repositorio.** Hoy se compila en un contenedor que solo existe en una máquina. Sin mingw ni Wine los gates de daVE dan `SKIP`, y sin TLA+, CBMC y Frama-C no se repite ninguna prueba formal | un `Containerfile` versionado con el que pasan `just doctor`, `just test`, `just build` y `just test-sotkernel` completos | mediano |
-| 0.8 | **La prueba del límite de escrituras** de sothostd (`host/sothostd/tests/fleet.rs:479`, y la gemela de `src/api.rs:1582`) cuenta fichas con el reloj real y falla si el servidor va lento (S-030). Cortó el CI del #298 una vez | tolera lo que se repone en el tiempo transcurrido y sigue detectando la guarda doble | chico |
-| 0.9 | **Topes que no topan.** `dave-gate` acepta hasta 545 fallos en `virtual.c`; la última medida es 77 | cada tope queda cerca de su medida, con el margen explicado | chico |
+| 0.7 | **El entorno en el repositorio.** `tools/container/` lo tiene, con mingw, Wine, TLA+, CBMC y Frama-C | en esa imagen pasan `just doctor`, `just test`, `just build` y `just test-sotkernel` completos, y `dave-gate` no da `SKIP` | chico |
 
 ### Etapa 1 · Que no salga nada
 
 | # | Qué | Terminado cuando | Tamaño |
 | --- | --- | --- | --- |
-| 1.1 | **Lo que queda del puerto 53** (S-027 lo cerró con la salida apagada). En `guarded` se puede sacar datos por el resolvedor permitido, y `anomaly` no pone tope hacia 10.0.0.0/8. Los dos resolvedores están fijos en el código | un túnel DNS en `guarded` se corta al pasar un tope y se ve como tal; el operador elige el resolvedor (D2) | mediano |
-| 1.2 | **La última caja no se puntúa** (**leído**, S-028). La ranura 15 lleva el pid 16 y las tablas de `src/anomaly/main.c` exigen `pid < 16`: ni puntos, ni tope de bytes, ni ascenso de tier | prueba de anfitrión con las 16 ranuras, y su mutante | chico |
+| 1.1 | **Lo que queda del puerto 53.** Apagada, no sale (S-027); en `guarded`, un túnel se corta al tope y deja el hallazgo (S-044). Los dos resolvedores están fijos en el código | el operador elige el resolvedor (D2) | chico |
 | 1.3 | **Ley 3: dos sesiones se encuentran por `127.0.0.1`** (S-024, **medido**) | `gate-coherence` suma el caso y falla con el código de hoy. Antes, D3 | mediano |
-| 1.4 | **El corte corta.** `sotctl policy net off` cambia una bandera y no toca lo ya abierto (**leído**). Tampoco hay límite de tasa, ni bloqueo de redes internas, ni forma de llenar la lista blanca de `guarded` | con una descarga en curso, el corte la termina en menos de un segundo y el gate lo ve en la captura | mediano |
+| 1.4 | **Lo que falta del corte.** Cortar la red corta lo abierto (S-038), un túnel por DNS se corta al tope (S-044) y a las redes internas del host no se llega (S-045). No hay límite de tasa para lo permitido, ni forma de llenar la lista blanca de `guarded` | el operador agrega un destino a la lista y se usa; un tope de tasa se ve en la captura | mediano |
 | 1.5 | **El loopback del host con la salida encendida.** Apagada ya no se alcanza (S-032). En `guarded` y `on`, `10.0.2.2` es el `127.0.0.1` del host (medido en la fase 7 del [plano de gestión](management-plane.md)): el panel exige certificado; cualquier otro servicio local, no. Las cuatro plantillas de la flota nacen apagadas, pero tres con `restrict = false`: encenderles la salida abre también el host | las plantillas de la flota nacen cerradas (D4), y `mgmt-exposure-gate` lo comprueba sobre ellas | chico |
 | 1.6 | **La red fuera de orch** (H10, paso 2, de [endurecimiento](hardening.md)). Un parser de red roto hoy mata a orch con todas sus sesiones, y la caída no deja rastro en la consola | la pila corre en su propio proceso sin las capacidades de orch; con `MUT_PKTFUZZ_ARP`, `pktfuzz-gate` ve morir ese proceso y la sesión sigue | grande |
 | 1.7 | **Un solo dueño de la salida** (fase C de la hoja de ruta). La regla ya está en un solo módulo (`src/lucas/egress_policy.c`), pero dentro de orch | un servicio aparte decide cada flujo con su caja, tier, persona y sesión; orch no puede mandar una trama. Depende de 1.6 | grande |
@@ -117,7 +110,6 @@ Es el [ADR 0013](decisions/0013-everything-is-testimony.md); sus «Límites» so
 | --- | --- | --- | --- |
 | 2.1 | **Dueño, fechas y permisos aceptados y no guardados** (S-025) | `gate-coherence` relee `chown`, `touch -d` y `chmod` sobre archivos propios y fijos | mediano |
 | 2.2 | **Dos órdenes por SSH a la vez** (S-026): el cliente de una no termina, y la salida llega toda al final | las dos terminan, y la primera línea se ve antes de la última | mediano |
-| 2.3 | **Terminar una caja a mano** (S-020). `kill` de sotShell contesta éxito y no hace nada | mata una caja detenida y se ve en `procd` | chico |
 | 2.4 | **Experimento 1:** ¿se detecta antes de que se lea todo? Los umbrales los pone el propietario **antes** de mirar datos | hay un número contra un umbral escrito antes, y con eso se firma o se descarta la decisión 3 (D6) | mediano |
 | 2.5 | **Experimento 2 con software malicioso real:** cuántas veces relee y cuántas contradicciones encuentra | conteo sobre un corpus con sus hashes, en una máquina sin salida (S-027) | mediano |
 | 2.6 | **Experimento 4:** cuánto delata el reloj, en remoto y en local | distribución por tier, con umbral previo | mediano |
@@ -127,10 +119,9 @@ Es el [ADR 0013](decisions/0013-everything-is-testimony.md); sus «Límites» so
 
 | # | Qué | Terminado cuando | Tamaño |
 | --- | --- | --- | --- |
-| 3.1 | **La fecha** (**medido**, S-029). Sin `opt/sotos/epoch` cada arranque empieza el 2026-09-15 a las 12:00. No lo pasan ni la flota ni `scripts/sotos-run.sh`. Por lo que dice el código, también se ve desde afuera, en la cabecera `Date:` | las dos vías pasan la hora real, y un gate compara el `date` del invitado con el del host | chico |
 | 3.2 | **Internet que contesta.** Con la salida apagada o guardada, una conexión web a cualquier IP se acepta y queda muda (**medido** con `wget`). Es la primera prueba que hace un intruso | `wget` a un dominio y a una IP reciben algo que se sostiene al repetirlo, sin tramas afuera. Es el modo SimNet de la fase C; depende de 1.7 | grande |
 | 3.3 | **SSH completo** (**leído**): `sftp` acepta y queda mudo, un segundo canal pisa al primero, el cambio de claves corta | un cliente real de `sftp` y `scp` copia ida y vuelta, y una sesión sobrevive a un cambio de claves | mediano |
-| 3.4 | **Personas sin costuras.** Todas dicen `vmlinuz-lts` en `cmdline` y `dmesg`; `rpm`, `dnf` y `zypper` son fachada (**leído**). El `ping` de Debian imprime basura sin parar (**medido**, S-031) | `persona-coherence-gate` lo compara por distribución | mediano |
+| 3.4 | **Personas sin costuras.** Todas dicen `vmlinuz-lts` en `cmdline` y `dmesg`; `rpm`, `dnf` y `zypper` son fachada (**leído**) | `persona-coherence-gate` lo compara por distribución | mediano |
 | 3.5 | **`MAP_SHARED` entre procesos** ([diseño](architecture/04-mmap-compartido.md), S-006). M1 está hecho y nadie lo usa | pasos M2 a M5 del diseño (D8) | grande |
 | 3.6 | **Capacidad.** Caben 4 shells SSH y 16 procesos por máquina | cifra objetivo elegida, y un gate que la llena sin delatarse | mediano |
 | 3.7 | **Pruebas por hora.** Existe el minuto 0, manual. Faltan los minutos 5 y 30, la hora 3 y el día 1 | cada persona pasa su tanda contra una máquina real capturada | grande |
@@ -156,7 +147,7 @@ Es el [ADR 0013](decisions/0013-everything-is-testimony.md); sus «Límites» so
 | 5.2 | **Una sola vía de despliegue** (D9). `deploy/sotos.service` publica 22, 80 y 443 con un usuario sin permiso para abrirlos, y no conecta la exportación (**leído**) | la otra vía se borra o queda marcada como laboratorio | chico |
 | 5.3 | **Que el atacante llegue.** Los puertos de la flota quedan en `127.0.0.1`; `net.expose` existe y ninguna guía lo explica | alguien ajeno publica un señuelo siguiendo la guía | chico |
 | 5.4 | **Lo básico de operar:** apagado limpio, renovar certificados, alarma de telemetría muda | cada uno con su orden y su gate | mediano |
-| 5.5 | **Panel de investigación:** repetir la terminal, comandos, archivos, hashes, dominios | un caso se cuenta entero desde el panel, sin leer la salida serie | grande |
+| 5.5 | **Panel de investigación:** la vista «Casos» cuenta qué hizo cada atacante. Falta repetir la terminal, el texto de los comandos y los hashes de lo que bajó | un caso se cuenta entero desde el panel, sin leer la salida serie | grande |
 | 5.6 | **Documentos del sensor:** modelo de amenazas propio (el que hay describe STO sobre seL4) y qué hacer ante un abuso | los lee y corrige alguien ajeno | mediano |
 | 5.7 | **Pentest independiente** (D10). El paquete está en [docs/pentest](pentest/management-plane-brief.md) | informe recibido y hallazgos cerrados o aceptados | — |
 | 5.8 | **Versión** (D7): un solo número, en el código (`sotinfo` dice v0.4.3), el CHANGELOG (dos secciones «Unreleased») y la etiqueta | etapas 0 a 4 en verde sobre el mismo commit | chico |
@@ -178,9 +169,8 @@ Es el [ADR 0013](decisions/0013-everything-is-testimony.md); sus «Límites» so
 ### H · sotHyper dentro de sotOs
 
 [Integración](../sotkernel/docs/vm-integration-design.md) y [plan de invitados](../sotkernel/docs/hybrid-guest-plan.md).
-V1 y V2 están hechos, y de V3 faltan IDE y `vmm_blk.c`.
+V1, V2 y V3 están hechos.
 
-1. **V3**, lo que falta. Nada lo frena.
 2. **V4**, la VM como objeto del kernel (D12). Suma unas 200 líneas: al módulo de VM le quedan 408, y a la
    suma con el kernel, que hoy da 9844, 156 hasta 10000. El tope firmado las cuenta aparte; `PITCH.md` no lo aclara.
 3. **V5a → V6 → V7:** el invitado cede la CPU, usa disco y red de sotOs, y aparece en el panel. La
@@ -222,18 +212,9 @@ quedó sin función desde que daVE usa sus DLL (D15).
 El [plan de limpieza](plans/repository-cleanup.md) va por R7. `src/orch/main.c` volvió a crecer: 3.461
 líneas al pausar, 7.803 hoy. 1.6 y 1.7 sacan buena parte; conviene retomar R7 después de ellos, no antes.
 
-Lo que hay que corregir ya, porque lo lee gente de afuera o porque lleva a un error:
-
-| Documento | Dice | Es |
-| --- | --- | --- |
-| [PITCH.md](PITCH.md) `:10`, `:62`, `:67` | sobre seL4, «machine-checked», contención «proven structurally» | el kernel es sotKernel, sin prueba completa. **Corregirlo antes de mandarlo a nadie** |
-| [onboarding](development/onboarding.md) | solo Fedora; sin KVM no arranca; smoke 46/46; próximo ADR 009; sin `Co-Authored-By` | admite apt; cae a emulación; 56 marcas; van por el 0013; los commits recientes lo llevan |
-| [Modelo de amenazas](architecture/01-threat-model.md) | STO sobre seL4 | no nombra al intruso de la caja (5.6) |
-| [Resumen de arquitectura](architecture/00-overview.md) | sotHyper está fuera de la imagen | está dentro, apagado |
-| [known-gaps](known-gaps.md) §3d | la regla de ráfagas mide mal, «OPEN» | arreglado (H5) |
-| [estado-y-demo](estado-y-demo.md) y la bóveda `sotOs/` | daVE con 140 funciones y sin `kernel32` | 199, y lo tiene |
-| [roadmap de sotKernel](../sotkernel/docs/roadmap.md) | queda la capa de compatibilidad con seL4 | se borró en `d9246ece` |
-| [Estado actual](status/current.md) | ningún tag publicado | hay 121 en GitHub |
+El 2026-12-30 se corrigieron los que decían cosas falsas: `PITCH.md`, onboarding, el resumen de arquitectura, known-gaps §3d, el
+estado actual y la hoja de ruta de sotKernel. Quedan [estado-y-demo](estado-y-demo.md) y la bóveda `sotOs/`, que todavía describen
+daVE con 140 funciones y sin `kernel32` (son 199, y lo tiene), y un modelo de amenazas del intruso de la caja (5.6).
 
 ## 6 · Lo que hay que decidir
 
@@ -255,7 +236,7 @@ Son del propietario. La última columna dice qué espera a cada una.
 | D12 | H-011, la VM como objeto | aprobar después de la etapa 1, junto con el tope de líneas | H |
 | D13 | H-018, quién dice ser la VM · H-042, eventos ACPI y PCI de un Linux directo | la misma identidad que use la persona; guardar los bits y mostrar el PCI, que es lo que hace un PC | H, L |
 | D14 | ¿Un atacante puede llegar a daVE? | no por ahora: el Windows interactivo es la VM | W |
-| D15 | Línea vieja de Wine | retirar sus gates y documentos de lo vigente | 0.1, W |
+| D15 | Línea vieja de Wine | retirar sus gates y documentos de lo vigente. Desde el 2026-12-30 vuelven a pasar | W |
 | D16 | STO `wrap` | retirar la afirmación ya; implementarlo solo si algo lo va a usar | F |
 | D17 | M-BLK y M-FULL ([estado](status/current.md)) | M-FULL, cerrarlo como no reproducido: 136 arranques sin verlo. M-BLK, reformularlo: hoy el diagnóstico distingue las causas y la de aquel día ya no se puede saber | — |
 | D18 | clang-format 18.1.8 (E-002) | dentro del contenedor de 0.7 | 0.7 |
@@ -297,7 +278,7 @@ Son del propietario. La última columna dice qué espera a cada una.
 
 **Quién hace qué.** El [turno nocturno](../tools/night/README.md) toma ítems `todo` del
 [backlog](../tools/night/backlog.md) que quepan en un cambio y tengan un comando que los dé por hechos. De esta
-guía le sirven los chicos: 0.2, 0.5, 0.8, 0.9, 1.2, 2.3, 3.1. Los medianos y grandes son de sesiones de día. Las decisiones,
+guía le sirven los chicos. Los medianos y grandes son de sesiones de día. Las decisiones,
 el metal, AMD, Windows a mano y el software malicioso, de una persona.
 
 ## 8 · Qué documento manda
@@ -320,8 +301,8 @@ vale el código y se corrige la guía.
 - Los puntos marcados **leído** pueden no ser como parecen. Uno ya se achicó al medirlo: se temía que con la red
   apagada saliera cualquier puerto, y es solo el 53.
 - S-027 se midió con la red de QEMU cerrada: se vieron las tramas salir de la máquina virtual, no llegar a Internet.
-- Los 16 gates de 0.1 se detectaron por texto; se corrieron dos (`py-e2e` y `wine`). Al arreglarlos pueden aparecer fallos
-  reales.
+- Al arreglar los 16 gates de 0.1 aparecieron cinco fallos reales que nadie veía (S-029, S-036, S-037, S-039, S-040). Es de
+  esperar que los que faltan correr traigan otros.
 - No hay corrida de `dave-gate` desde el 2026-10-21, ni prueba formal repetida desde que faltan las herramientas.
 - No hay plazos. Hace falta terminar la etapa 0 para saber a qué ritmo se cierran las demás.
 - El plan original de sotKernel (fases F0 a F10) no está en el repositorio; acá se usó lo que dice el código.

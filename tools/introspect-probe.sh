@@ -43,8 +43,8 @@ timeout 600 qemu-system-x86_64 -m "$MEM" -display none -vga none \
   -monitor "unix:$MON,server,nowait" &
 QPID=$!; trap 'kill $QPID 2>/dev/null; rm -f "$MON"' EXIT
 
-waitfor 'busybox canary shell' 140 || { echo "FAIL · no llego al shell"; exit 1; }
-sleep 3; mon "sendkey f12"; sleep 2
+. tools/lib/operator-console.sh
+operator_console 140 || { echo "FAIL · no llego al shell"; exit 1; }
 
 FILES="/proc/cgroups /proc/self/cgroup /proc/self/mountinfo
        /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.current

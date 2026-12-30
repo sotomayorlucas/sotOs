@@ -209,6 +209,7 @@ void tcp_server_on_ack(struct tcp_conn *conn, const uint8_t *frame, size_t len)
     trace_emit_accept(-1 /* system ring */, 0 /* server-side, no pid */,
                       conn->conn_id, conn->remote_ip_be,
                       conn->remote_port_be, conn->local_port_be);
+    conn->told = 1;
 }
 
 /* ------------------------------------------------------------------ */

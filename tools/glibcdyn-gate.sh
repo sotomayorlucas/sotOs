@@ -118,7 +118,7 @@ fi
   && echo "PASS · clean exit code=0 + handler completed" \
   || { echo "FAIL · did not exit cleanly"; fail=1; }
 
-nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|Invocation of invalid cap' "$SLOG")
+nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|Invocation of invalid cap|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 [ "${nf:-0}" -eq 0 ] \
   && echo "PASS · 0 faults across the glibc-dynamic run" \
   || { echo "FAIL · ${nf} fault(s)"; fail=1; }

@@ -55,7 +55,7 @@ ndistinct=$(LC_ALL=C grep -aoE '\[wl-compositor\] commit .*640x400.*fnv1a=0x[0-9
   || { echo "FAIL · compositor protocol error"; fail=1; }
 
 { [ "$(sg 'Invocation of invalid cap')" -eq 0 ] && [ "$(sg 'unhandled syscall')" -eq 0 ] \
-  && [ "$(sg 'CapFault')" -eq 0 ] && [ "$(sg 'code=139')" -eq 0 ] \
+  && [ "$(sg 'CapFault')" -eq 0 ] && [ "$(sg 'code=139')" -eq 0 ] && [ "$(sg 'PANIC: \|-> thread [0-9]* ended')" -eq 0 ] \
   && [ "$(sg 'zero-copy anomaly')" -eq 0 ]; } \
   && echo "PASS · no cap/syscall/VM fault, no zero-copy anomaly" \
   || { echo "FAIL · fault detected"; fail=1; }

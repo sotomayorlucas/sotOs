@@ -32,7 +32,8 @@ GTEST="external/googletest"
 ABSL="external/abseil-cpp"
 DEPS="build/gvisor-deps"          # gitignored · gtest + absl install trees
 
-GVISOR_REF="${GVISOR_REF:-master}"
+# Una revision, no una rama: con `master` cada quien comparaba contra otra suite, y las cifras de dos fechas no eran la misma cuenta.
+GVISOR_REF="${GVISOR_REF:-76c2715c383549a56be4ffbcc89ae533e48289e7}"
 GTEST_REF="v1.15.2"
 ABSL_REF="20240722.0"
 
@@ -43,9 +44,11 @@ log() { echo "[gvisor-oracle] $*"; }
 if [ ! -d "$GVISOR/test/syscalls/linux" ]; then
     log "fetching gVisor ($GVISOR_REF · sparse: test/ only)…"
     rm -rf "$GVISOR"
-    git clone --depth 1 --filter=blob:none --sparse \
-        https://github.com/google/gvisor.git "$GVISOR" >/dev/null 2>&1
+    git init -q "$GVISOR"
+    git -C "$GVISOR" remote add origin https://github.com/google/gvisor.git
     git -C "$GVISOR" sparse-checkout set test/syscalls/linux test/util >/dev/null 2>&1
+    git -C "$GVISOR" fetch -q --depth 1 --filter=blob:none origin "$GVISOR_REF"
+    git -C "$GVISOR" checkout -q FETCH_HEAD
 fi
 [ -d "$GTEST" ] || { log "fetching googletest $GTEST_REF…"
     git clone --depth 1 -b "$GTEST_REF" https://github.com/google/googletest.git "$GTEST" >/dev/null 2>&1; }
@@ -57,7 +60,7 @@ if [ ! -f "$DEPS/gtest/lib/libgtest.a" ]; then
     log "building googletest (static)…"
     cmake -S "$GTEST" -B "$DEPS/gtest-build" -DCMAKE_BUILD_TYPE=Release \
           -DBUILD_SHARED_LIBS=OFF -DCMAKE_CXX_STANDARD=17 \
-          -DCMAKE_INSTALL_PREFIX="$PWD/$DEPS/gtest" >/dev/null
+          -DCMAKE_INSTALL_PREFIX="$PWD/$DEPS/gtest" -DCMAKE_INSTALL_LIBDIR=lib >/dev/null
     cmake --build "$DEPS/gtest-build" -j"$(nproc)" >/dev/null
     cmake --install "$DEPS/gtest-build" >/dev/null
 fi
@@ -66,7 +69,7 @@ if [ ! -d "$DEPS/absl/lib" ]; then
     cmake -S "$ABSL" -B "$DEPS/absl-build" -DCMAKE_BUILD_TYPE=Release \
           -DABSL_PROPAGATE_CXX_STD=ON -DCMAKE_CXX_STANDARD=17 \
           -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=OFF \
-          -DCMAKE_INSTALL_PREFIX="$PWD/$DEPS/absl" >/dev/null
+          -DCMAKE_INSTALL_PREFIX="$PWD/$DEPS/absl" -DCMAKE_INSTALL_LIBDIR=lib >/dev/null
     cmake --build "$DEPS/absl-build" -j"$(nproc)" >/dev/null
     cmake --install "$DEPS/absl-build" >/dev/null
 fi
@@ -78,6 +81,8 @@ while read -r line; do
     [ -n "$line" ] || continue
     src="$GVISOR/test/syscalls/linux/$line.cc"
     [ -f "$src" ] || { echo "[gvisor-oracle] no such test: $line.cc" >&2; exit 2; }
+    # Dos veces el mismo archivo es dos veces cada prueba, y con una parametrizada gtest se niega a correr la suite entera.
+    [[ " ${TESTS[*]} " == *" $src "* ]] && continue
     TESTS+=("$src")
     # A few suites keep their fixtures in a sibling <name>_common.cc that Bazel
     # lists as a separate dependency (readv/preadv/writev share readv_common).

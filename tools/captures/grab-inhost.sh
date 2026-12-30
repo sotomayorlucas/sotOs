@@ -66,12 +66,11 @@ timeout 900 qemu-system-x86_64 -m 4096 -display none -enable-kvm -cpu host \
 QP=$!
 trap 'kill $QP 2>/dev/null; rm -f "$MON"' EXIT
 
-if ! waitfor 'busybox canary shell' 600; then
+. tools/lib/operator-console.sh
+if ! operator_console 600; then
   echo "[grab] NO_SHELL within 600s · tail:"; tail -8 "$OUT"; exit 1
 fi
-echo "[grab] shell up · F12 → operator console"
-sleep 3; mon "sendkey f12"; sleep 2
-waitfor 'OPERATOR CONSOLE' 25 || echo "[grab] (console banner not seen; continuing)"
+echo "[grab] operator console up"
 sleep 1
 echo "[grab] typing: inject-script /simulated_attacker.py"
 typestr "inject-script /simulated_attacker.py"; mon "sendkey ret"

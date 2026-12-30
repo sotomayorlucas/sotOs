@@ -36,14 +36,14 @@ RULE_FIELDS_PATH = ROOT / "host" / "siem" / "rule-fields.json"
 OS_PIPELINE_PATH = ROOT / "host" / "siem" / "ingest-pipeline.json"
 DOC_BEGIN, DOC_END = "<!-- kinds:begin (generado por tools/sottrace_schema.py · no editar) -->", "<!-- kinds:end -->"
 
-SCHEMA_VERSION = "1.3"          # menor: campo/tipo nuevo ADITIVO · mayor: renombrar, quitar, cambiar el tipo o el sentido
+SCHEMA_VERSION = "1.4"          # menor: campo/tipo nuevo ADITIVO · mayor: renombrar, quitar, cambiar el tipo o el sentido
 
 CLASS_NAMES = {0: "Base Event", 1001: "File System Activity", 1007: "Process Activity",
                2004: "Detection Finding", 4001: "Network Activity", 4003: "DNS Activity"}
 ACTIVITY_NAMES = {(1007, 1): "Launch", (0, 4): "Provenance", (1001, 2): "Read", (1001, 3): "Update", (1001, 14): "Open",
                   (4001, 1): "Open", (4001, 2): "Close", (4001, 6): "Traffic",
                   (4003, 1): "Query", (2004, 1): "Create", (1007, 6): "Other",
-                  (0, 1): "Input Line", (0, 2): "Events Lost", (0, 3): "Clock Anchor"}
+                  (0, 1): "Input Line", (0, 2): "Events Lost", (0, 3): "Clock Anchor", (0, 5): "SSH Client"}
 
 # (sot_kind, nombre, clase, actividad, severidades posibles, cuerpo, campos de fabricante obligatorios en `unmapped`)
 #
@@ -91,7 +91,9 @@ KINDS = [
                                                                     "object": "u64", "capset": "u64", "extra": "u64", "npid": "u32", "tid": "u32",
                                                                     "plost": "u64"}),
     # 1.3 · la huella del cliente SSH (la entrada NO temporal del clasificador humano/agente: la cadencia se evade al 100 %)
-    (33, "SSH_CLIENT",              0,    1,  [1],     "ssh_client", {}),
+    (33, "SSH_CLIENT",              0,    5,  [1],     "ssh_client", {}),
+    # 1.4 · salida de datos escondida en consultas DNS, cortada (lucas/dns_meter.h)
+    (34, "DNS_TUNNEL",              2004, 1,  [4],     "finding:data-exfiltration", {"dns_queries": "u32", "dns_bytes": "u32"}),
 ]
 
 # claves de primer nivel que aporta cada cuerpo
@@ -686,7 +688,9 @@ def main():
     c.add_argument("file"); c.add_argument("--view", choices=["guest", "host"], default="guest")
     c.add_argument("--strict-stream", action="store_true",
                    help="toda linea no vacia debe ser un evento (o un ancla `[sottrace] tsc-anchor`)")
-    c.add_argument("--require-kinds", type=lambda s: [int(x) for x in s.split(",")], default=[])
+    c.add_argument("--require-kinds", default=[],
+                   type=lambda s: [k[0] for k in KINDS if k[0]] if s == "all" else [int(x) for x in s.split(",")],
+                   help="tipos que tienen que aparecer; `all` = todos los de la tabla: un tipo nuevo sin prueba falla")
     c.add_argument("--min", type=int, default=0)
     c.add_argument("--mapped", action="store_true",
                    help="ademas: cada campo de cada linea debe tener mapping en el indice de OpenSearch (Fase 4: dynamic=strict)")

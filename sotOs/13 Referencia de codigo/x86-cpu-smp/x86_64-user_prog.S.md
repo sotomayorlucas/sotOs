@@ -97,129 +97,129 @@ estado: completo
 **Defecto que detectaría:** —
 
 ### `i_bench`
-`etiqueta ensamblador`  ·  `user_prog.S:614`
+`etiqueta ensamblador`  ·  `user_prog.S:632`
 
 **Qué hace:** Benchmark: 4096 round trips `SYS_CALL` (m0 = 1) contra `i_server`, cada uno medido con `lfence; rdtsc` y `rdtscp` (r15 = inicio), delta guardado en `[0x8000200000 + 8*i]` (`BENCH_VA`); luego manda m0 = 0 para parar al servidor y sale.
 **Qué prueba / resultado esperado:** Escenario 7: `ipc_selftest` ordena los deltas e imprime min/p50/p99 del call+reply (2 cambios de contexto). No tiene aserción de valor.
 **Defecto que detectaría:** —
 
 ### `i_client`
-`etiqueta ensamblador`  ·  `user_prog.S:472`
+`etiqueta ensamblador`  ·  `user_prog.S:488`
 
 **Qué hace:** Cliente de eco. 100 llamadas `SYS_CALL` (rax=7, slot 0) con m0 = r12 (1..100); cada una debe devolver `rax == 0`, `rsi == r12 + 1000` y `rdx == 7` (el badge de su capacidad); al terminar manda m0 = 0 para detener al servidor, escribe `"OK\n"` y sale. Cualquier discrepancia escribe `"BAD\n"`.
 **Qué prueba / resultado esperado:** Escenarios 1 (receptor esperando) y 2 (cliente primero, mayor prioridad: las llamadas se encolan como emisores). Espera `OK\n` sin `BAD`.
 **Defecto que detectaría:** Mensajes perdidos, badge mal propagado o respuesta incorrecta.
 
 ### `i_client_epipe`
-`etiqueta ensamblador`  ·  `user_prog.S:521`
+`etiqueta ensamblador`  ·  `user_prog.S:539`
 
 **Qué hace:** Llama con m0 = 5; si `rax == -32` (-EPIPE) escribe `"EPIPE\n"`, si no `"BAD\n"`.
 **Qué prueba / resultado esperado:** Escenario 3: un servidor que muere con la llamada sin responder devuelve -EPIPE al llamador en vez de dejarlo colgado.
 **Defecto que detectaría:** Un kernel que no despierte al llamador al morir el servidor colgaría la prueba.
 
 ### `i_controller`
-`etiqueta ensamblador`  ·  `user_prog.S:586`
+`etiqueta ensamblador`  ·  `user_prog.S:604`
 
 **Qué hace:** `SYS_KILL` (rax=13) del slot 1 (capacidad THREAD de la víctima); si no devuelve 0 escribe `"BAD\n"`. Luego `SYS_CALL` con m0 = 42 por el slot 0; espera `rax == 0` y `rsi == 43`; escribe `"C\n"`.
 **Qué prueba / resultado esperado:** Escenario 6: tras matar al receptor encolado, la llamada debe llegar al siguiente receptor (`i_recvone`).
 **Defecto que detectaría:** `VBAD` o una llamada sin respuesta.
 
 ### `i_hostile`
-`etiqueta ensamblador`  ·  `user_prog.S:532`
+`etiqueta ensamblador`  ·  `user_prog.S:550`
 
 **Qué hace:** Cadena de usos indebidos, cada uno debe dar un errno y nada peor: `SYS_RECV` en slot 99 → -22 (EINVAL); `SYS_CALL` en slot 2 (vacío) → -22; `SYS_REPLY` sin llamador pendiente → -1; `SYS_SIGNAL` (11) sobre slot 0 (un endpoint, no una notificación) → -22; `SYS_KILL` (13) sobre slot 0 (no es un THREAD) → -22; syscall 999 → -38 (ENOSYS). Escribe `"H\n"` si todo coincide, `"HBAD\n"` si no.
 **Qué prueba / resultado esperado:** Escenario 4: espera `H\n` sin `HBAD`.
 **Defecto que detectaría:** Validación de slot/tipo faltante en `ipc_syscall`.
 
 ### `i_nsignal`
-`etiqueta ensamblador`  ·  `user_prog.S:575`
+`etiqueta ensamblador`  ·  `user_prog.S:593`
 
 **Qué hace:** `SYS_SIGNAL` (rax=11) sobre el slot 0 (notificación con badge 5) y `EXIT`.
 **Qué prueba / resultado esperado:** Escenario 5 (con `i_nwait`).
 **Defecto que detectaría:** —
 
 ### `i_nwait`
-`etiqueta ensamblador`  ·  `user_prog.S:565`
+`etiqueta ensamblador`  ·  `user_prog.S:583`
 
 **Qué hace:** Receptor de notificación: `SYS_WAIT` (rax=12, slot 0); espera `rdi == 5` (la palabra con el badge de la señal) y escribe `"N5\n"`; si no, `"BAD\n"`.
 **Qué prueba / resultado esperado:** Escenario 5 en ambos órdenes (esperar primero / señalar primero): la palabra no debe perderse.
 **Defecto que detectaría:** Una señal perdida deja al hilo bloqueado o con palabra 0.
 
 ### `i_recvone`
-`etiqueta ensamblador`  ·  `user_prog.S:604`
+`etiqueta ensamblador`  ·  `user_prog.S:622`
 
 **Qué hace:** El receptor posterior: `SYS_RECV`, guarda el mensaje en r12 (porque `WRITE` pisa rsi), escribe `"R\n"` y responde `r12 + 1`.
 **Qué prueba / resultado esperado:** Escenario 6: `R\n` debe aparecer antes que `C\n` y no debe haber `VBAD`.
 **Defecto que detectaría:** —
 
 ### `i_server`
-`etiqueta ensamblador`  ·  `user_prog.S:470`
+`etiqueta ensamblador`  ·  `user_prog.S:488`
 
 **Qué hace:** Servidor de eco. Bucle: `SYS_RECV` (rax=8, slot rdi=0); si `rax != 0` escribe `"SBAD\n"` y sale; r12 = rdi (badge de la capacidad del cliente); si el mensaje `rsi` (palabra 0) es 0, responde (`SYS_REPLY` con rsi=0) y sale; si no, responde `rsi + 1000` con `rdx = badge` (`SYS_REPLY`, rax=9) y vuelve a recibir.
 **Qué prueba / resultado esperado:** Escenarios 1, 2 y 7 de `ipc_selftest` (`test_ipc.c`): espera que el cliente vea `OK`.
 **Defecto que detectaría:** Rendezvous o reply rotos → el cliente imprime `BAD`.
 
 ### `i_server_die`
-`etiqueta ensamblador`  ·  `user_prog.S:516`
+`etiqueta ensamblador`  ·  `user_prog.S:534`
 
 **Qué hace:** Recibe una llamada (`SYS_RECV`) y sale sin responder.
 **Qué prueba / resultado esperado:** Escenario 3: el cliente `i_client_epipe` debe recibir -EPIPE.
 **Defecto que detectaría:** —
 
 ### `i_victim`
-`etiqueta ensamblador`  ·  `user_prog.S:580`
+`etiqueta ensamblador`  ·  `user_prog.S:598`
 
 **Qué hace:** Se bloquea en `SYS_RECV` para siempre; si algo lo despierta escribe `"VBAD\n"` (nunca debe ejecutarse: lo matan mientras espera).
 **Qué prueba / resultado esperado:** Escenario 6: el receptor muerto en cola no debe recibir el mensaje.
 **Defecto que detectaría:** Un mensaje entregado a un receptor muerto imprime `VBAD`.
 
 ### `ip_bad`
-`etiqueta ensamblador`  ·  `user_prog.S:641`
+`etiqueta ensamblador`  ·  `user_prog.S:659`
 
 **Qué hace:** Dato (no es código): el texto `"BAD\n"` que escribe el hilo correspondiente.
 
 ### `ip_c`
-`etiqueta ensamblador`  ·  `user_prog.S:647`
+`etiqueta ensamblador`  ·  `user_prog.S:665`
 
 **Qué hace:** Dato (no es código): el texto `"C\n"` que escribe el hilo correspondiente.
 
 ### `ip_epipe`
-`etiqueta ensamblador`  ·  `user_prog.S:642`
+`etiqueta ensamblador`  ·  `user_prog.S:660`
 
 **Qué hace:** Dato (no es código): el texto `"EPIPE\n"` que escribe el hilo correspondiente.
 
 ### `ip_h`
-`etiqueta ensamblador`  ·  `user_prog.S:643`
+`etiqueta ensamblador`  ·  `user_prog.S:661`
 
 **Qué hace:** Dato (no es código): el texto `"H\n"` que escribe el hilo correspondiente.
 
 ### `ip_hbad`
-`etiqueta ensamblador`  ·  `user_prog.S:644`
+`etiqueta ensamblador`  ·  `user_prog.S:662`
 
 **Qué hace:** Dato (no es código): el texto `"HBAD\n"` que escribe el hilo correspondiente.
 
 ### `ip_n5`
-`etiqueta ensamblador`  ·  `user_prog.S:645`
+`etiqueta ensamblador`  ·  `user_prog.S:663`
 
 **Qué hace:** Dato (no es código): el texto `"N5\n"` que escribe el hilo correspondiente.
 
 ### `ip_ok`
-`etiqueta ensamblador`  ·  `user_prog.S:640`
+`etiqueta ensamblador`  ·  `user_prog.S:658`
 
 **Qué hace:** Dato (no es código): el texto `"OK\n"` que escribe el hilo correspondiente.
 
 ### `ip_r`
-`etiqueta ensamblador`  ·  `user_prog.S:648`
+`etiqueta ensamblador`  ·  `user_prog.S:666`
 
 **Qué hace:** Dato (no es código): el texto `"R\n"` que escribe el hilo correspondiente.
 
 ### `ip_sbad`
-`etiqueta ensamblador`  ·  `user_prog.S:639`
+`etiqueta ensamblador`  ·  `user_prog.S:657`
 
 **Qué hace:** Dato (no es código): el texto `"SBAD\n"` que escribe el hilo correspondiente.
 
 ### `ip_vbad`
-`etiqueta ensamblador`  ·  `user_prog.S:646`
+`etiqueta ensamblador`  ·  `user_prog.S:664`
 
 **Qué hace:** Dato (no es código): el texto `"VBAD\n"` que escribe el hilo correspondiente.
 
@@ -307,12 +307,12 @@ estado: completo
 **Defecto que detectaría:** Un defecto en `SYS_EXIT`/`user_leave` o en la copia desde usuario cambiaría el código o no imprimiría el texto.
 
 ### `prog_ipc_end`
-`etiqueta ensamblador`  ·  `user_prog.S:649`
+`etiqueta ensamblador`  ·  `user_prog.S:667`
 
 **Qué hace:** Fin de la página de IPC.
 
 ### `prog_ipc_start`
-`etiqueta ensamblador`  ·  `user_prog.S:470`
+`etiqueta ensamblador`  ·  `user_prog.S:488`
 
 **Qué hace:** Inicio de la página de código de las pruebas de IPC de F3, con muchos puntos de entrada (`i_server`, `i_client`, `i_server_die`, `i_client_epipe`, `i_hostile`, `i_nwait`, `i_nsignal`, `i_victim`, `i_controller`, `i_recvone`, `i_bench`) y textos `ip_*`. `test_ipc.c` copia `[prog_ipc_start, prog_ipc_end)` a una página y crea un hilo por escenario con una capacidad `CS_EP`/`CS_NF`/`CS_THREAD` en el slot 0 (o 1). Números de syscall: 7 CALL, 8 RECV, 9 REPLY, 11 SIGNAL, 12 WAIT, 13 KILL, 2 EXIT, 1 WRITE. Los macros `WRITE str,len` (SYS_WRITE de un texto) y `EXIT` (SYS_EXIT(0)) abrevian el código.
 
@@ -408,7 +408,7 @@ estado: completo
 **Defecto que detectaría:** Cualquier registro que el portal no preserve en cualquier nivel de mitigación.
 
 ### `prog_threads_end`
-`etiqueta ensamblador`  ·  `user_prog.S:456`
+`etiqueta ensamblador`  ·  `user_prog.S:474`
 
 **Qué hace:** Fin de la página de F3.
 
@@ -444,12 +444,12 @@ estado: completo
 **Defecto que detectaría:** Una pila sin NX permitiría ejecutar datos.
 
 ### `s_a`
-`etiqueta ensamblador`  ·  `user_prog.S:452`
+`etiqueta ensamblador`  ·  `user_prog.S:470`
 
 **Qué hace:** Dato (no es código): el texto `"A\n"` que escribe el hilo correspondiente, accedido con `lea` rip-relativo.
 
 ### `s_b`
-`etiqueta ensamblador`  ·  `user_prog.S:453`
+`etiqueta ensamblador`  ·  `user_prog.S:471`
 
 **Qué hace:** Dato (no es código): el texto `"B\n"` que escribe el hilo correspondiente, accedido con `lea` rip-relativo.
 
@@ -459,7 +459,7 @@ estado: completo
 **Qué hace:** Dato (no es código): el texto `"C!\n"` que escribe el hilo correspondiente, accedido con `lea` rip-relativo.
 
 ### `s_d`
-`etiqueta ensamblador`  ·  `user_prog.S:455`
+`etiqueta ensamblador`  ·  `user_prog.S:473`
 
 **Qué hace:** Dato (no es código): el texto `"D\n"` que escribe el hilo correspondiente, accedido con `lea` rip-relativo.
 
@@ -471,7 +471,7 @@ estado: completo
 **Defecto que detectaría:** Un planificador sin preempción dejaría correr a A sin que C lo interrumpa.
 
 ### `t_low`
-`etiqueta ensamblador`  ·  `user_prog.S:444`
+`etiqueta ensamblador`  ·  `user_prog.S:462`
 
 **Qué hace:** Hilo D, prioridad 3. Escribe `"D\n"` y sale.
 **Qué prueba / resultado esperado:** `test_sched` exige que D aparezca después de A y C: la prioridad estricta solo lo deja correr cuando los demás están bloqueados o terminados.

@@ -132,8 +132,8 @@ if echo "$S" | grep -qaiE 'error while loading shared libraries|cannot open shar
 else
     ok "no loader error in serial (apt C++ closure resolved)"
 fi
-if echo "$S" | grep -qaE 'VMFault|UserException|Fatal'; then
-    echo "$S" | grep -aE 'VMFault|UserException|Fatal' | head -3
+if echo "$S" | grep -qaE 'VMFault|UserException|Fatal|PANIC: |-> thread [0-9]+ ended'; then
+    echo "$S" | grep -aE 'VMFault|UserException|Fatal|PANIC: |-> thread [0-9]+ ended' | head -3
     fail "fault/exception in serial during apt run"
 else
     ok "serial clean · no VMFault/UserException/Fatal"

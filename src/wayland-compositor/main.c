@@ -66,7 +66,9 @@ struct wl_obj { uint32_t id; enum wl_otype type;
                 uint32_t role_xdg;                               /* surface → its xdg_surface id */
                 uint32_t xs_wl_surface, xs_toplevel;             /* xdg_surface → wl_surface / toplevel */
                 uint8_t  xs_needs_cfg; };                        /* xdg_surface → owes initial configure */
-static struct wl_obj g_objs[64]; static int g_nobjs = 0;
+/* Una para todos los clientes, y el que termina no devuelve los suyos: con 64, el quinto programa de un arranque ya no podia crear
+ * su buffer (S-023, gtk3-widget-factory: arrancaba y no dibujaba). */
+static struct wl_obj g_objs[512]; static int g_nobjs = 0;
 #define N_OBJS ((int)(sizeof(g_objs)/sizeof(g_objs[0])))
 /* v2.6 present · the virtio-gpu scanout, mapped into THIS PD by orch (via
  * gpu_export_to_pd) and reported to us in the create_pool appended words.  On a

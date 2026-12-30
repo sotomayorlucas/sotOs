@@ -45,12 +45,13 @@ chk "CPython spawned into heavy arena"     "\[arena\] heavy acquire"
 chk "spawn succeeded (rc=0)"               "\[python\] (canary) spawn rc=0"
 chk "python-stdlib mount served"           "\[python-stdlib\] mount installed"
 # The marquee: real CPython evaluated 40+2 and printed 42 to the console.
-if LC_ALL=C grep -aq "guest:.* 42" "$SLOG" || LC_ALL=C grep -aqE '(^|[^0-9])42([^0-9]|$)' <(LC_ALL=C grep -a "guest:" "$SLOG"); then
+# La shell canary escribe a la consola sin el prefijo `guest:` de las cajas de la demo.
+if LC_ALL=C grep -aqE '^(.*guest:.* )?42[[:space:]]*$' "$SLOG"; then
     echo "PASS · CPython printed 42 (real interpreter output)";
 else echo "FAIL · CPython printed 42 (real interpreter output)"; fail=1; fi
 chk "heavy arena revoked (no leak)"        "\[arena\] heavy revoke"
 
-[ "$(sg 'Invocation of invalid cap')" -eq 0 ] && [ "$(sg 'root server abort')" -eq 0 ] \
+[ "$(sg 'Invocation of invalid cap')" -eq 0 ] && [ "$(sg 'root server abort')" -eq 0 ] && [ "$(sg 'PANIC: \|-> thread [0-9]* ended')" -eq 0 ] \
     && echo "PASS · no cap fault / abort" || { echo "FAIL · fault/abort"; fail=1; }
 
 echo "=== $( [ $fail -eq 0 ] && echo 'ATTACKER-PYTHON: PASS' || echo 'ATTACKER-PYTHON: FAIL' ) ==="

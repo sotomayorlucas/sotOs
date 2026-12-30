@@ -191,7 +191,7 @@ else
 fi
 
 say ""
-nf=$(LC_ALL=C grep -acE 'FAULT CapFault|cspace exhausted|SIGSEGV|root server abort' "$SLOG")
+nf=$(LC_ALL=C grep -acE 'FAULT CapFault|cspace exhausted|SIGSEGV|root server abort|PANIC: |-> thread [0-9]+ ended' "$SLOG")
 if [ "${nf:-0}" -eq 0 ]; then ok "no fault during the probe run"
 else bad "${nf} fault(s) during the probe run"; fi
 

@@ -140,6 +140,7 @@ struct tcp_conn {
     size_t       rx_len;
     uint64_t     rx_bytes;    /* v1 · cumulative inbound bytes (on-wire, pre-truncation) */
     uint64_t     tx_bytes;    /* v1 · cumulative outbound bytes */
+    uint8_t      told;        /* 1 = su apertura ya salio a la telemetria · 2 = y su cierre: uno solo, muera como muera */
 
     /* For accept queue · -1 if not on queue, else the LISTEN slot index. */
     int          listen_slot;
@@ -165,6 +166,8 @@ struct tcp_conn {
 void              tcp_conn_init_table(void);
 struct tcp_conn *tcp_conn_alloc(void);
 void              tcp_conn_free(struct tcp_conn *conn);
+/* El evento de cierre, una sola vez.  tcp_conn_free lo da si nadie lo dio antes. */
+void              tcp_conn_tell_close(struct tcp_conn *conn);
 /* Called by tcp_conn_free with the conn_id still valid, exactly once per
  * connection that ever had one, whatever killed it: our FIN completing, an
  * inbound RST, the idle reaper, the retransmit cap, a stuck-close, TIME_WAIT

@@ -2228,6 +2228,9 @@ void lucas_parent_dir(const char *path, char *out, size_t cap);
 
 int lucas_path_walk_check(lucas_state_t *st, const char *raw)
 {
+    /* "" no nombra nada: ENOENT, y no la carpeta actual.  `pip` pregunta isdir("") por cada entrada de
+     * sys.path, le decian que si, y se caia al listarla.  Quien acepta AT_EMPTY_PATH lo mira antes. */
+    if (raw && raw[0] == '\0') return -(int)LX_ENOENT;
     if (!raw || !raw[0]) return 0;
 
     char acc[LUCAS_PATH_MAX];
@@ -2322,6 +2325,7 @@ int lucas_vfs_create_node(lucas_state_t *st, const char *path) {
 }
 
 int64_t lucas_chdir_resolve(lucas_state_t *st, const char *in) {
+    if (!in || in[0] == '\0') return -(int64_t)LX_ENOENT;
     char resolved[LUCAS_PATH_MAX];
     lucas_resolve_path(st, in, resolved, sizeof(resolved));
     const char *suffix;
@@ -2921,6 +2925,9 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
             sotos_path_is_persistence_sensitive(path)) {
             st->pending_sotfs_hint |= SOTFS_HINT_FUNCTOR_PERSISTENCE;
             lucas_persistence_install_emit(st, path, "openat");
+        } else if (st->tier == 2 && writeable && !st->pkg_install && sotos_path_is_foothold(path)) {
+            /* solo el aviso: el archivo va a donde iba.  Un gestor de paquetes escribe en init.d sin ser un intruso. */
+            lucas_persistence_install_emit(st, path, "openat");
         }
         /* P4 Task 7 · apk DB write → PACKAGE_INSTALL IOC.
          * Fires for /lib/apk/db/installed* and /etc/apk/world only.
@@ -3016,6 +3023,7 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
     if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
     lucas_fd_t *e = &st->fds[fd];
     int rc = 0;
+    if (st->n_epoll_instances > 0) { extern void lucas_epoll_closed(lucas_state_t *, int); lucas_epoll_closed(st, (int)fd); }
 
     /* M4 · the memfd close is NOT a pool ref — close() is immediate and races
      * ahead of libwayland's buffered wl_buffer.destroy.  The pool is freed by
@@ -4692,6 +4700,7 @@ static int64_t access_at(lucas_state_t *st, int64_t dirfd, uint64_t path_vaddr,
     char rawpath[LUCAS_PATH_MAX];
     if (lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath)) < 0)
         return -(int64_t)LX_EFAULT;
+    if (rawpath[0] == '\0') return -(int64_t)LX_ENOENT;
     char path[LUCAS_PATH_MAX];
     int64_t rrc = u7_resolve_at(st, dirfd, rawpath, path, sizeof(path));
     if (rrc < 0) return rrc;
@@ -4797,6 +4806,7 @@ int64_t lucas_sys_readlink(lucas_state_t *st, uint64_t path_vaddr,
     char rawpath[LUCAS_PATH_MAX];
     if (lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath)) < 0)
         return -(int64_t)LX_EFAULT;
+    if (rawpath[0] == '\0') return -(int64_t)LX_ENOENT;
     /* Canonicalize "."/".." (lexically · the final component, a potential link, is
      * NOT followed) BEFORE resolving — like open does.  musl's realpath readlinks
      * every accumulated prefix INCLUDING ones with ".." (e.g. "/usr/bin/..") and

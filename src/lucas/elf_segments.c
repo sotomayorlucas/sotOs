@@ -412,6 +412,10 @@ int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
         uintptr_t seg_end   = (uintptr_t)((seg_vaddr + memsz + 0xFFFUL) & ~0xFFFUL);
         size_t    res_size  = (size_t)(seg_end - page_base);
 
+        /* que un fork no se los de escribibles al hijo (S-053) */
+        { extern void lucas_prot_note(struct lucas_state *, uintptr_t, uintptr_t, sot_CapRights_t);
+          if (!(ph[i].p_flags & LUCAS_PF_W)) lucas_prot_note(st, page_base, seg_end, sot_CanRead); }
+
         printf("[lucas] dyn seg %u · vaddr=0x%lx filesz=%lu memsz=%lu pages=%zu\n",
                i, (unsigned long)seg_vaddr, (unsigned long)filesz,
                (unsigned long)memsz, res_size / 4096);

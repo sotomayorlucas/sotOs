@@ -221,6 +221,7 @@ option(SOTOS_DIAG "diagnosticos de una corrida (pueden tumbar orch)" OFF)
 add_executable(sotOs-lucas-orch
     main.c
     operator_fs.c
+    operator_watch.c
     program_image.c
     launch_pool.c
     anomaly_log.c

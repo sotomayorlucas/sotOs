@@ -52,6 +52,7 @@ add_executable(sotOs-root
     start.S
     main.c
     bootstrap.c
+    ${CMAKE_SOURCE_DIR}/src/lucas/rtc.c
     procd_shm_map.c
     bytepipe_shm_map.c
     children_archive.o

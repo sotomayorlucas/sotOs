@@ -93,7 +93,7 @@ ncommit=$(LC_ALL=C grep -acE '\[wl-compositor\] commit .*412x383' "$SLOG")
   || { echo "FAIL · fatal GLib/GTK error"; fail=1; }
 
 { [ "$(sg 'Invocation of invalid cap')" -eq 0 ] && [ "$(sg 'unhandled syscall')" -eq 0 ] \
-  && [ "$(sg 'CapFault')" -eq 0 ] && [ "$(sg 'FAULT UserException')" -eq 0 ] \
+  && [ "$(sg 'CapFault')" -eq 0 ] && [ "$(sg 'FAULT UserException')" -eq 0 ] && [ "$(sg 'PANIC: \|-> thread [0-9]* ended')" -eq 0 ] \
   && [ "$(sg 'code=139')" -eq 0 ] && [ "$(sg 'EPROTO')" -eq 0 ]; } \
   && echo "PASS · no cap/syscall/VM/User fault, no EPROTO" \
   || { echo "FAIL · fault/EPROTO detected"; fail=1; }

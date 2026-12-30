@@ -26,6 +26,8 @@ void orch_inbound_push(uint16_t a, uint16_t b, const uint8_t *p, uint32_t n) { (
 void sottrace_cadence_segment(uint16_t a, uint32_t n) { (void)a; (void)n; }
 void sottrace_capture_append(uint32_t a, int d, const uint8_t *p, uint32_t n) { (void)a; (void)d; (void)p; (void)n; }
 
+void trace_emit_close(int s, uint32_t p, uint16_t c, uint64_t i, uint64_t o) { (void)s; (void)p; (void)c; (void)i; (void)o; }
+
 static int fails;
 #define CHECK(c, m) do { if (!(c)) { printf("FAIL: %s\n", m); fails++; } } while (0)
 

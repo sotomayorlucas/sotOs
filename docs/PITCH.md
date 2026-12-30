@@ -7,9 +7,10 @@ normal network face. In reality, a privileged operator watches everything they d
 contains everything they try, and they never reach anything real.
 
 What makes it different from every canary-file or honeypot tool: the deception is built
-**into the operating system itself**, on top of **seL4** — a microkernel with
-machine-checked mathematical correctness proofs. The "you can't actually break out"
-claim therefore rests on *isolation by construction*, not on hope.
+**into the operating system itself**, on top of **sotKernel** — its own capability
+microkernel, under 10,000 lines. Every box holds only the capabilities it was given, and
+nothing outside it can be named without one. The kernel's memory core is checked with formal
+tools; the kernel as a whole is **not** formally verified.
 
 ## The hook — an asymmetry the attacker cannot see
 
@@ -58,13 +59,13 @@ safety scan (no crash, no break-out fault, no resource exhaustion) is clean ever
 - **It CONTAINS.** The full breakout playbook — directory traversal, symlink escape,
   writes to protected areas, rootkit load, reaching the operator's real view, fork
   bombs — **every attempt failed the way a hardened real server fails** (a plausible
-  "permission denied"), never with a crash or a tell. Containment is additionally proven
-  *structurally* by the verified seL4 capability model, not only by the live demo.
+  "permission denied"), never with a crash or a tell. It also rests on structure: a box
+  has no capability for what is outside it, so there is nothing for it to ask for.
 - **It ENDURES.** Under sustained mixed workload the host stays up with no crashes, no
   faults, and **zero-leak** capability accounting (measured drift 0.000 frames/spawn).
 
 Every claim maps to an automated gate checked against an independent ground truth (real
-nginx for the fingerprint, RFC/NIST vectors for crypto, the seL4 model for containment);
+nginx for the fingerprint, RFC/NIST vectors for crypto, a packet capture for what leaves);
 the technical cert `docs/labyrinth-validation-cert.md` cites the exact gate and code line.
 
 ## The honest line — and what's next

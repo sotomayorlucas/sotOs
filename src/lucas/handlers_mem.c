@@ -753,10 +753,11 @@ int lucas_mmap_commit_reserved(lucas_state_t *st, uintptr_t va, uint64_t prot);
  * Las dos rutas compartian una sola funcion y la distincion se perdio ahi.
  * Ahora el fault usa el prot QUE LA RESERVA GUARDA, y si es PROT_NONE
  * devuelve 0 para que el fault siga su curso y termine en SIGSEGV. */
-int lucas_mmap_commit_on_fault(lucas_state_t *st, uintptr_t va) {
+int lucas_mmap_commit_on_fault(lucas_state_t *st, uintptr_t va, int present, int is_write) {
     struct lucas_resv_region *rr = lucas_resv_find(st, va & ~0xFFFUL);
     if (!rr) return 0;              /* no reservada · problema del llamador */
     if (rr->prot == 0) return 0;    /* PROT_NONE · el fault ES el comportamiento */
+    if (present && !(is_write && (rr->prot & LX_PROT_WRITE))) return 0;     /* esta, y la reserva tampoco lo permite (S-052) */
     return lucas_mmap_commit_reserved(st, va, rr->prot);
 }
 
@@ -931,7 +932,20 @@ static int64_t fmap_writeback_one(lucas_state_t *st, lucas_file_map_t *r,
     return rc;
 }
 
-/* msync (drop=0) / munmap y salida (drop=1). */
+/* [start,end) ya no es de ese archivo: el registro se borra, se recorta o se parte en dos.  Solo se borraba cuando se iba
+ * entero, y las paginas que un cargador pone encima del final de una biblioteca (su .bss) seguian figurando como «pasadas
+ * del fin del archivo»: un fork se las desprendia al hijo (S-053). */
+static void fmap_punch(lucas_state_t *st, lucas_file_map_t *r, uintptr_t start, uintptr_t end)
+{
+    const uintptr_t vs = r->vstart, ve = r->vend;
+    if (start > vs && end < ve)
+        (void)fmap_track(st, r->inode, r->shared_wr, end, ve, r->file_off + (end - vs), r->mount, r->handle, r->prot);
+    if (start > vs) { r->vend = start; return; }
+    if (end < ve)   { r->file_off += end - vs; r->vstart = end; return; }
+    memset(r, 0, sizeof(*r));
+}
+
+/* msync (drop=0) / munmap, lo que un MAP_FIXED tapa y salida (drop=1). */
 int64_t lucas_fmap_writeback(lucas_state_t *st, uintptr_t start, uintptr_t end,
                              int drop)
 {
@@ -943,8 +957,7 @@ int64_t lucas_fmap_writeback(lucas_state_t *st, uintptr_t start, uintptr_t end,
         if (start >= r->vend || r->vstart >= end) continue;
         const int64_t w = fmap_writeback_one(st, r, start, end);
         if (w < 0 && rc == 0) rc = w;
-        if (drop && start <= r->vstart && end >= r->vend)
-            memset(r, 0, sizeof(*r));
+        if (drop) fmap_punch(st, r, start, end);
     }
     return rc;
 }
@@ -1072,7 +1085,7 @@ static void fmap_reseed_range(lucas_file_map_t *r, uintptr_t va_start,
                  * reserva del mmap original sigue viva y reservarlo de nuevo da
                  * "Range not available" — el mismo defecto que se acaba de
                  * arreglar en brk. */
-                (void)gm_unmap_frame(cap);
+                gm_hide_page(r->owner, va);
                 if (foff < r->detached_from) r->detached_from = foff;
             }
             continue;
@@ -1154,7 +1167,7 @@ static void fmap_truncate_range(lucas_file_map_t *r, uint64_t new_size)
         if (!lucas_is_real_frame(cap)) continue;
 
         if (foff >= eof_pg) {                 /* enteramente detras del fin */
-            (void)gm_unmap_frame(cap);
+            gm_hide_page(own, va);
             if (foff < r->detached_from) r->detached_from = foff;
             continue;
         }
@@ -1302,6 +1315,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
      * Linux no usa aca — y ni miraba el modo de apertura.
      * (gVisor: MapPipe, MapDirectory, MapCharDevice, MmapFileWithOpath,
      *  MMapFileParamTest.WriteOnlyFd x6.) */
+    if (fde->kind == LUCAS_FD_INVALID && !fde->is_std) return -(int64_t)LX_EBADF;      /* no hay tal fd: antes que «no se mapea» */
     if (fd_is_opath(fde)) {
         printf("[mmap] file-backed · fd=%d es O_PATH · -EBADF\n", fd);
         return -(int64_t)LX_EBADF;
@@ -1910,7 +1924,28 @@ seed_fail:
     return seed_rc;
 }
 
+static int64_t mmap_do(lucas_state_t *st, uint64_t addr, uint64_t length,
+                       uint64_t prot, uint64_t flags, uint64_t fd, uint64_t offset);
+
+/* MAP_FIXED se pone encima de lo que hubiera, y lo que se sabia de esas paginas deja de valer: quedaba anotado el PROT_NONE con
+ * que un cargador limpia el lugar, y un fork le daba al hijo esas paginas apagadas (S-053). */
 int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
+                       uint64_t prot, uint64_t flags, uint64_t fd, uint64_t offset) {
+    if ((flags & LX_MAP_FIXED) && !(addr & 0xFFFUL) && length && length <= UINTPTR_MAX - addr - 0xFFFUL)
+        (void)lucas_fmap_writeback(st, addr, addr + ((length + 0xFFFUL) & ~0xFFFUL), 1);
+    const int64_t at = mmap_do(st, addr, length, prot, flags, fd, offset);
+    if (at > 0 && (flags & LX_MAP_FIXED)) {
+        const uintptr_t vs = (uintptr_t)at, ve = vs + ((length + 0xFFFUL) & ~0xFFFUL);
+        for (int i = 0; i < LUCAS_MAX_NOACCESS_REGIONS; ++i) {
+            struct lucas_noaccess_region *n = &st->noaccess_regions[i];
+            if (n->in_use && n->vstart < ve && vs < n->vend) n->in_use = false;
+        }
+        lucas_prot_note(st, vs, ve, prot & LX_PROT_WRITE ? sot_ReadWrite : prot ? sot_CanRead : sot_NoRights);
+    }
+    return at;
+}
+
+static int64_t mmap_do(lucas_state_t *st, uint64_t addr, uint64_t length,
                        uint64_t prot, uint64_t flags, uint64_t fd, uint64_t offset) {
     st->mmap_calls++;
     /* L13 · wl_shm pool: map the shared frames RW into the guest. Must precede the

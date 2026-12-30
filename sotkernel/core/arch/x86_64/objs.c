@@ -115,6 +115,7 @@ struct tcbobj {
 	uint8_t		fpu[512] __attribute__((aligned(16)));
 };
 _Static_assert(sizeof(struct tcbobj) <= 4096, "a TCB object is one page");
+_Static_assert(MAX_THREADS == SOT_MAX_THREADS, "the ABI says how many threads there are");
 _Static_assert(sizeof(struct vsobj) <= 4096, "a VSpace header is one page");
 _Static_assert(sizeof(struct cap_slot) == 32, "128 slots per page");
 
@@ -621,7 +622,8 @@ tcb_resume(struct tcbobj *tb, unsigned cpu, uint32_t tcb_aid)
 	    (tb->fault_cid != 0 && k_lookup(tb->fault_cid) == NULL))
 		return -SOT_EINVAL;			/* something it was configured with has died since */
 	k_enter_kernel(cpu, tcb_aid);
-	t = thread_create_user(tb->as, tb->entry, tb->sp, tb->prio);
+	if ((t = thread_create_user(tb->as, tb->entry, tb->sp, tb->prio)) == NULL)
+		return -SOT_ENOMEM;			/* no thread slot left: a guest can ask for any number of them */
 	f = t->saved;
 	if (tb->regs_valid) {
 		f->rax = tb->regs.rax; f->rbx = tb->regs.rbx; f->rcx = tb->regs.rcx; f->rdx = tb->regs.rdx;
