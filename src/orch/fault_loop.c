@@ -129,6 +129,8 @@ extern sot_cap_t g_orch_shell_ep;
 extern int       g_sotctl_op;
 extern uint32_t  g_sotctl_arg;
 extern bool      g_ssh_shell_active;   /* gate: poll shell_ep only during a live SSH session */
+static bool      g_operator_app;       /* ...or while a program opened from a console without keyboard runs: orch_operator_app_loop */
+extern int       kbd_present(void);    /* 1 if a virtio-keyboard is live */
 
 /* SESSION OWNER · 0 = disabled (the historic alive_count==0 behaviour). */
 static int g_fl_owner_pid    = 0;
@@ -399,7 +401,10 @@ void orch_fault_loop(sot_cap_t shared_ep) {
              * contains (operator_watch.c) or touches files (operator_fs.c), which all
              * answer on the spot.  What needs a loop of its own (spawning a program)
              * gets an error reply so the operator's Call returns instead of hanging. */
-            if (g_orch_shell_ep != 0 && g_ssh_shell_active) {
+            /* The sweep above may just have ended the last box: then nothing is asked here, and
+             * the request waits for the command window, which serves everything. */
+            if (g_orch_shell_ep != 0 && (g_ssh_shell_active || g_operator_app) &&
+                sotbox_alive_count() > 0) {
                 sot_word_t op_badge = 0;
                 if (g_orch_shell_ep == (sot_cap_t)-1)
                     printf("[captrace] fault_loop/NBRecv(shell_ep) cap=0x%lx  <<< BAD\n",
@@ -626,4 +631,18 @@ void orch_fault_loop(sot_cap_t shared_ep) {
     g_fl_owner_slot   = -1;
     g_fl_owner_exited = 0;
     printf("[orch] orch_fault_loop: all sotBoxes exited\n");
+}
+
+/* Un programa grafico que abrio el operador no termina solo: se queda en pantalla hasta que alguien lo cierra.
+ *   - Con teclado lo cierra F12 (arriba), y la consola no se atiende: el F12 y las teclas serian de ella, y lo que
+ *     imprime caeria sobre la ventana.
+ *   - Por el puerto serie, o en el arranque sin nadie, no hay F12: hasta el 2026-12-30 la consola quedaba muda hasta
+ *     reiniciar (S-059).  Ahi se atiende igual que con un atacante adentro, y lo cierra `kill`.
+ * Los programas que terminan solos siguen con orch_fault_loop: el pedido siguiente espera su turno, que es lo que
+ * ordena al guion. */
+void orch_operator_app_loop(void)
+{
+    g_operator_app = !kbd_present();
+    orch_fault_loop(orch_get_fault_ep());
+    g_operator_app = false;
 }

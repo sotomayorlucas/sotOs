@@ -22,7 +22,7 @@
      after running locally. Without this we can't merge. -->
 
 ```
-Summary: 46 passed, 0 failed
+Summary: 55 passed, 0 failed, 0 inconclusive
 ```
 
 <!-- For runtime-visible features: paste 2-5 lines from the QEMU serial
@@ -37,7 +37,7 @@ Summary: 46 passed, 0 failed
 
 ## Checklist
 
-- [ ] Smoke passes locally with **zero failures** (`bash scripts/smoke-l1-l8.sh`) · today's expected count is 46/46
+- [ ] Smoke passes locally with **zero failures** (`bash scripts/smoke-l1-l8.sh`) · today's expected count is 55/55, with `just build-full`
 - [ ] No new untracked files I didn't intend to commit
 - [ ] Atomic commit · single logical change · conventional-commit subject
 - [ ] If this changes the demo flow, `CHANGELOG.md [Unreleased]` is updated

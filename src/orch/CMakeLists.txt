@@ -257,6 +257,7 @@ add_executable(sotOs-lucas-orch
     procd_client.c
     tier_record.c
     simreboot.c
+    poweroff.c
     shm_pool.c
     canary_screenshot.c
     keymap.c

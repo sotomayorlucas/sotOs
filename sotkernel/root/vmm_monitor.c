@@ -94,9 +94,43 @@ serial_putc(char c)
 		serial_flush();
 }
 
+int guest_done, guest_off;
+
+#ifdef VMM_TEST_ACPI
+/* A firmware with no disk has done all it does when it says so ("No bootable device", "No bootable option"): look at the tables it left,
+ * and end.  Where it says so depends on how it was built: on COM1 when that is its screen (OVMF, a 256 KiB SeaBIOS), and on the debug port
+ * alone when it has no screen (Fedora's 128 KiB SeaBIOS).  One that uses both writes them letter by letter, so each port has its own place
+ * in the phrase. */
+enum fw_port { FW_COM1, FW_DEBUG };
+static int fw_idle;			/* it said so, and the run was ended there (tools/qemu_test.sh) */
+
+static void
+fw_says(enum fw_port port, char c)
+{
+	static const char want[] = "No bootable ";
+	static unsigned at[2];
+
+	at[port] = c == want[at[port]] ? at[port] + 1 : c == want[0];
+	if (want[at[port]])
+		return;
+	at[port] = 0;
+	if (fw_idle)
+		return;
+	serial_flush();
+	sot_puts("\nvmm: the firmware found nothing to boot; the tables it left:\n");
+	acpi_firmware_check();
+	smbios_firmware_check();
+	fw_idle = guest_done = 1;
+}
+#endif
+
+/* The BIOS debug port, 0x402. */
 void
 vmm_console_putc(char c)
 {
+#ifdef VMM_TEST_ACPI
+	fw_says(FW_DEBUG, c);
+#endif
 	serial_putc(c);
 }
 
@@ -210,10 +244,6 @@ kbd_irq(int level)
 	pic_line(1, level);
 }
 
-int guest_done, guest_off;
-#ifdef VMM_TEST_ACPI
-static int fw_idle;			/* the firmware said it has nothing to boot, and the run was ended there (tools/qemu_test.sh) */
-#endif
 uint64_t guest_ram_bytes;
 uint64_t guest_fw_bytes;
 static uint32_t inj_hist[256];
@@ -347,21 +377,8 @@ io_out(uint32_t port, uint32_t size, uint32_t v)
 				uart.loop_data = (uint8_t)v;
 				uart.loop_ready = 1;
 			} else {
-#ifdef VMM_TEST_ACPI				/* a firmware with no disk has done all it does when it says so ("No bootable device", "No bootable option"): look at the tables it left, and end */
-				{
-					static const char want[] = "No bootable ";
-					static unsigned at;
-
-					at = (char)v == want[at] ? at + 1 : (char)v == want[0];
-					if (!want[at]) {
-						at = 0;
-						serial_flush();
-						sot_puts("\nvmm: the firmware found nothing to boot; the tables it left:\n");
-						acpi_firmware_check();
-						smbios_firmware_check();
-						fw_idle = guest_done = 1;
-					}
-				}
+#ifdef VMM_TEST_ACPI
+				fw_says(FW_COM1, (char)v);
 #endif
 				guest_putc((char)v);
 				uart.thre_pend = 1;

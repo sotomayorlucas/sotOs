@@ -8,7 +8,9 @@ primero trabajaba en el noveno sin que el operador lo viera.
   1. una sesion SSH deja vivos DIEZ procesos ademas de su shell;
   2. el operador escribe `list`: las filas tienen que ser las que anuncia, y todos esos procesos estar entre ellas;
   3. `kill <pid>` de una de ellas la termina, `list` ya no la muestra viva, y la sesion y las demas siguen (S-020);
-  4. ningun fallo del host.
+  4. con la sesion abierta, `simreboot` dice que NO reinicio, y `poweroff` apaga la maquina (S-059): hasta el
+     2026-12-30 el primero contestaba «rc=0» y el segundo no apagaba y cerraba la consola;
+  5. ningun fallo del host.
 
 Salida: 0 PASS · 1 FAIL · 2 INCONCLUSIVE · 3 BLOCKED
 """
@@ -85,7 +87,22 @@ def main():
             return end(1, "la caja terminada sigue viva, o cayo otra con ella")
         if left != MANY - 1:
             return end(1, "la sesion no se entero de que uno murio, o murieron mas")
-        return end(0, "el operador ve todas y termina la que elige")
+        at = st.offset()
+        st.type_line("simreboot")
+        if st.wait(r"simreboot .+ NOT done", 15, start=at) is None:
+            return end(1, "`simreboot` con la sesion abierta no dice que no se hizo")
+        faults = st.faults(S.HOST_FAULTS)
+        if faults:
+            return end(1, "fallo del host: %s" % faults)
+        st.type_line("poweroff")
+        for _ in range(40):
+            if not st.alive():
+                break
+            time.sleep(0.5)
+        if st.alive():
+            return end(1, "`poweroff` con la sesion abierta no apago la maquina")
+        print("simreboot avisa que no; poweroff apaga con el atacante adentro")
+        return end(0, "el operador ve todas, termina la que elige y apaga cuando quiere")
     except StageError as e:
         return end(3 if "already running" in str(e) else 2, str(e))
     finally:

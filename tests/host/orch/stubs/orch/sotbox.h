@@ -30,5 +30,6 @@ sotbox_set_exe(lucas_state_t *bx, const char *dir, const char *argv0)
 }
 sot_cap_t orch_get_fault_ep(void);
 void orch_fault_loop(sot_cap_t ep);
+void orch_operator_app_loop(void);
 
 #endif

@@ -293,7 +293,7 @@ orch_handle_gtk3demo(orch_demo_context_t *demo)
 	_m.len = 0;
 	sot_msg_reply(&_m);
 
-	orch_fault_loop(orch_get_fault_ep());
+	orch_operator_app_loop();
 	printf("[gtk3-demo] handler DONE alive=%d\n", sotbox_alive_count());
 
 	demo->used[p] = false;
@@ -379,8 +379,9 @@ orch_handle_widgetfactory(orch_demo_context_t *demo)
 	sot_msg_reply(&_m);
 
 	/* The unmodified application waits on its Wayland connection after
-	 * rendering. The fault loop therefore has no fixed completion deadline. */
-	orch_fault_loop(orch_get_fault_ep());
+	 * rendering. The loop therefore has no fixed completion deadline: F12 or
+	 * `kill` ends it. */
+	orch_operator_app_loop();
 	printf(
 	    "[widget-factory] handler DONE alive=%d\n", sotbox_alive_count());
 

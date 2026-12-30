@@ -49,8 +49,8 @@ El kernel en varias CPU, el hipervisor dentro de sotOs, Windows y lo formal son 
 | sotKernel | 7252 de 10000 líneas; API nativa completa; `arena.c` probado sobre el C | una sola CPU para hilos de usuario |
 | sotHyper | arranca Linux y un Windows 10 instalado; el módulo ya va en la imagen, apagado | nada de sotOs pide una VM todavía; AMD casi sin ejecutar |
 | daVE | 199 de 214 entradas de su tabla NT con handler; `kernel32` con DLL de Wine | cargar DLL en marcha, abrir otros procesos, red |
-| Operación | panel, flota, SIEM y exportación a MISP | algo instalable, matar una caja, guía de exposición, pentest |
-| Pruebas | 136 `tools/*-gate.sh`, 86 pruebas de anfitrión | cuatro comprobaciones de SeaBIOS en el arranque de sotHyper (H-043) y dos marcas del smoke (0.3); ningún arranque en CI |
+| Operación | panel, flota, SIEM y exportación a MISP | algo instalable, guía de exposición, pentest |
+| Pruebas | 136 `tools/*-gate.sh`, 86 pruebas de anfitrión | ningún arranque en CI (0.6) |
 
 ## 3 · El orden, y por qué
 
@@ -86,7 +86,6 @@ decisiones de §6.
 
 | # | Qué | Terminado cuando | Tamaño |
 | --- | --- | --- | --- |
-| 0.3 | **El smoke.** Con la imagen larga y sus 600 s: 53 pasan, 2 fallan, ninguna sin conclusión. Una espera un envío UDP que desde S-032 no sale; la otra, el final del guion, que tapaba S-058 | las 55 pasan | chico |
 | 0.6 | **Arranques en CI** (D1) | un gate de arranque corre en cada pull request | mediano |
 | 0.7 | **El entorno en el repositorio.** `tools/container/` lo tiene, con mingw, Wine, TLA+, CBMC y Frama-C | en esa imagen pasan `just doctor`, `just test`, `just build` y `just test-sotkernel` completos, y `dave-gate` no da `SKIP` | chico |
 

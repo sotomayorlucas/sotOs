@@ -83,6 +83,10 @@ main(int argc, char **argv)
 	}
 #ifdef SOTOS_DEMO_FULL
 	assert(find_command("mapfixed") < find_command("gtk3-widget-factory"));
+	/* It never ends by itself: nothing may follow it but what closes it. */
+	assert(
+	    find_command("kill 1") == find_command("gtk3-widget-factory") + 3);
+	assert(find_command("kill 1") == count - 1);
 	assert(find_command("validate") < find_command("soak"));
 	assert(find_command("fork-bomb") < find_command("churn"));
 	assert(find_command("churn") < find_command("simreboot"));

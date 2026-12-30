@@ -155,9 +155,31 @@ sotshell_system_simreboot(sot_cap_t orch_ep)
 	_m.label = SOTOS_OP_SIMREBOOT;
 	_m.len = 0;
 	sot_msg_call(orch_ep, &_m);
+	if (_m.label != 0 && _m.len == 0) {
+		/* orch serves it only with no box alive, and answers without a result. */
+		printf(
+		    "[sotshell] simreboot · NOT done: a session or a program is still running (`list`, `kill <pid>`)\n");
+		return -1;
+	}
 	int rc = (int)sot_msg_get(&_m, 0);
 	printf("[sotshell] simreboot returned rc=%d\n", rc);
 	return rc;
+}
+
+/* The scripted demo opens a program that does not end by itself, leaves it on
+ * screen and closes it; one kernel tick is a millisecond. */
+static int
+sleep_from_args(sot_cap_t orch_ep, const char *input)
+{
+	int seconds = atoi(input);
+
+	(void)orch_ep;
+	if (seconds < 1 || seconds > 3600) {
+		printf("usage: sleep <seconds>   (1 to 3600)\n");
+		return -1;
+	}
+	sot_sleep((uint64_t)seconds * 1000);
+	return 0;
 }
 
 static int
@@ -744,6 +766,7 @@ static const struct command_entry commands[] = {
     {SHELL_CMD_BANNER, banner_from_args},
     {SHELL_CMD_VERIFY, verify_from_args},
     {SHELL_CMD_BENCH, bench_from_args},
+    {SHELL_CMD_SLEEP, sleep_from_args},
     {SHELL_CMD_SIMREBOOT, simreboot_from_args},
     {SHELL_CMD_QUIT, quit_from_args},
     {SHELL_CMD_POWEROFF, poweroff_from_args},

@@ -319,7 +319,7 @@ gates are **hard** on a real KVM box.
 - **Pull Requests** · use the template at
   `.github/PULL_REQUEST_TEMPLATE.md`. The smoke gate is non-negotiable
   · zero failures before opening, zero failures after merge
-  (today's count is 46/46).
+  (today's count is 55/55, with the image `just build-full` makes).
 - **CHANGELOG** · if your change is operator-visible (new sotShell
   command, new tier behaviour, new audit-trail line), update
   `CHANGELOG.md [Unreleased]` in the same commit.

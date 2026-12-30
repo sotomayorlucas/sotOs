@@ -1,6 +1,6 @@
 /*
  * sotOs · las ordenes de la consola que MIRAN o CONTIENEN: que cajas hay, que red usan, que vio anomaly, la
- * traza, subir una caja de nivel, terminarla, y las teclas y la pantalla de la propia consola.
+ * traza, subir una caja de nivel, terminarla, apagar la maquina, y las teclas y la pantalla de la consola.
  *
  * Se contestan en el acto, sin otro bucle adentro, y por eso las atienden los dos bucles de orch: el de la
  * ventana de comandos (main.c) y el que corre mientras hay un atacante conectado (fault_loop.c).  Hasta el
@@ -22,6 +22,7 @@
 #include <sotguard/event.h>
 #include <sottrace/trace.h>
 #include "operator_watch.h"
+#include "poweroff.h"
 
 extern int       lucas_set_tier(struct lucas_state *st, int tier);
 extern sot_cap_t orch_get_anomaly_ep(void);
@@ -108,6 +109,9 @@ int orch_operator_watch_dispatch(sot_word_t op, sot_msg_t *msg)
         done(msg, 0);
         return 1;
     }
+    case ORCH_OP_POWEROFF:
+        orch_poweroff(msg);
+        return 1;
     case ORCH_OP_QUERY_NET_FLOWS: {
         orch_net_flows_reply_t net_reply;
         memset(&net_reply, 0, sizeof(net_reply));

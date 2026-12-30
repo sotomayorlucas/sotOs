@@ -301,6 +301,10 @@ ABI compatibility.
 - **A program that creates threads no longer takes the machine down (S-058).** sotKernel has 64 threads in all, asking for one more was a
   panic, and a finished thread kept its place until its process died: some forty-five, one after another, were enough, from inside the
   decoy. The kernel refuses now, finished threads give their place back, and the last 14 are kept for new processes.
+- **The operator's console answers with a graphical program open, and says what happened (S-059).** Such a program does not end by itself.
+  From the serial console, or in an unattended boot, nothing was served meanwhile, not even `kill`; with a keyboard F12 closes it, as before.
+  And with an attacker inside `simreboot` answered `rc=0` without rebooting, and `poweroff` did not power off, blamed the ACPI port and
+  closed the console. It powers off now. `sleep <seconds>` is new. The smoke runs to its end: 55 of 55, in 133 s.
 - **Debian's `ping` works, and its programs read as themselves (S-031, S-049).** `recvmsg` with nothing to read answered an empty datagram,
   and iputils printed thousands a second. Reading any program of a glibc persona gave busybox: `which`, a script, ran as garbage and
   every binary had the same md5. What is read, measured and run is the same file now, for the persona of whoever asks.
