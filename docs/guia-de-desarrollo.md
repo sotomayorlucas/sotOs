@@ -43,7 +43,7 @@ El kernel en varias CPU, el hipervisor dentro de sotOs, Windows y lo formal son 
 | --- | --- | --- |
 | Tiers y vistas (ADR 0013) | leyes 1 y 2 y registro previo en `procd`, con gate y mutantes | ley 3 (puertos locales), restos de la 1, decisión 3 |
 | Contención | escapes negados; puertos de E/S acotados por proceso; con la salida apagada no sale nada a Internet por los puertos que se probaron, ni se llega al loopback del host (**medido** en la captura de red) | el loopback del host se alcanza con la salida encendida, también en `guarded`; la red vive dentro de orch; sin IOMMU |
-| LucAs | 623 de 624 casos del oráculo de gVisor (cifra del 2026-09-21; en el contenedor la referencia del anfitrión aborta y no se repitió) | `MAP_SHARED` entre procesos, sftp, dueño y fechas de archivos |
+| LucAs | 609 casos del oráculo de gVisor iguales a Linux y 62 distintos, con la suite fija de diciembre (S-056). La cifra vieja, 623 de 624, era contra otra suite | `MAP_SHARED` entre procesos, sftp, dueño y fechas de archivos |
 | Personas | Alpine, Debian, Fedora y SUSE | profundidad: fecha, kernel, Internet que conteste, pruebas por hora |
 | sotFS | WAL con compactación | bloques sucios prometidos, rutas cortadas a 63 bytes, bloques sin dueño |
 | sotKernel | 7252 de 10000 líneas; API nativa completa; `arena.c` probado sobre el C | una sola CPU para hilos de usuario |
@@ -87,7 +87,6 @@ decisiones de §6.
 | # | Qué | Terminado cuando | Tamaño |
 | --- | --- | --- | --- |
 | 0.3 | **El smoke.** Sus cinco rojos eran textos que ya no existían, y se corrigieron. Quedan 14 sin conclusión, que no se ejercitan en el arranque corto | cada marca sin conclusión se ejercita o se retira con su motivo | mediano |
-| 0.4 | **`gtk` no dibuja** (S-023): `gtk3-widget-factory`, la última aplicación del arranque largo, no manda ningún cuadro. `gtk3-demo-window` sí dibuja | pasa, o tiene un ítem propio con la causa | chico |
 | 0.6 | **Arranques en CI** (D1) | un gate de arranque corre en cada pull request | mediano |
 | 0.7 | **El entorno en el repositorio.** `tools/container/` lo tiene, con mingw, Wine, TLA+, CBMC y Frama-C | en esa imagen pasan `just doctor`, `just test`, `just build` y `just test-sotkernel` completos, y `dave-gate` no da `SKIP` | chico |
 

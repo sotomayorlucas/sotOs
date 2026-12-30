@@ -294,6 +294,10 @@ ABI compatibility.
 - **A page turned off and on again comes back (S-053).** `mprotect(PROT_NONE)` and then the rights it had left it unmapped forever: what
   the collectors of Go, Java and V8 do. `fork` also gave the child stale rights, writable constants and no `.bss` for libraries
   installed in sotFS. With these, Wine runs Windows console programs again, for the first time since the move to sotKernel.
+- **An SSH session no longer loses the start of its output under load (S-055).** The first output goes out behind a 52-byte cursor query, and
+  if it was exactly 1024 bytes the two did not fit: the query left and the data was dropped without a word.
+- **Edge-triggered and one-shot `epoll` (S-057).** `EPOLLET` was reported on every wait, so whoever asks for it span forever: Go registers all
+  its sockets that way. `gtk3-widget-factory` draws now, after two limits of the compositor that came from the previous kernel.
 - **Debian's `ping` works, and its programs read as themselves (S-031, S-049).** `recvmsg` with nothing to read answered an empty datagram,
   and iputils printed thousands a second. Reading any program of a glibc persona gave busybox: `which`, a script, ran as garbage and
   every binary had the same md5. What is read, measured and run is the same file now, for the persona of whoever asks.

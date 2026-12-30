@@ -1764,8 +1764,8 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   una espera que ninguna fuente imprime y un conteo de fallos con los textos de seL4 (eran 52). El smoke perdió sus cinco rojos.
 - también pasan `python-canary`, `procfs-live` y `sottrace-json` (los tres esperaban textos viejos; el segundo encontró S-039).
   `mgmt-invisibility` compara `/proc/interrupts` sin sus cuentas, y entero da 99 de 99 (mide tiempo: con otra carga al lado se
-  pone en rojo solo). Queda `gtk`: la aplicación arranca y no
-  dibuja.
+  pone en rojo solo). Y `gtk`, el
+  último: tres causas en fila (S-057).
 
 ### S-024 · Dos sesiones se encuentran por los puertos de `127.0.0.1`
 - área: sotos
@@ -2072,6 +2072,42 @@ Un ítem sirve si cabe en un cambio pequeño y su «hecho cuando» es un comando
   y termina bien. `wineboot` corre y termina, pero no da el aviso; `services.exe` no se miró. Con el prefijo ya armado no debería ni
   hacer falta.
 - hecho cuando: el programa imprime en menos de treinta segundos y el gate vuelve a su ventana de dos minutos.
+
+### S-055 · Con la máquina cargada, una sesión podía perder el principio de su salida
+- área: sotos
+- estado: done
+- riesgo: medio
+- evidencia: visto el 2026-12-30 dos veces en once corridas de `watch-combo`, con otro gate al lado: al atacante no le llegó nada
+  anterior a la mitad de `cat /etc/passwd`, ni el primer prompt.
+- causa: medida en la segunda: el servidor leyó 1299 bytes en dos veces, y los primeros 1024 no salieron a la red. Con la primera
+  salida va una consulta de cursor de 52 bytes; las dos cosas no entraban en un buffer de 1088, salía la consulta y los datos se
+  tiraban en silencio. Pasa solo si la primera salida se junta de a 1024. Leída, otra: el cursor de lectura se ponía después de pedir
+  el shell, y lo que escribiera en el medio se salteaba.
+- hecho: el buffer es del tamaño de los dos, y si algo no entra se dice; el cursor se pone antes. No hay una prueba que fuerce el
+  caso: se repitió `watch-combo` con carga.
+
+### S-056 · Sesenta y dos casos de gVisor en que sotOs no contesta como Linux
+- área: sotos
+- estado: proposed
+- riesgo: medio
+- evidencia: medido el 2026-12-30 con `tools/gvisor-oracle-gate.sh`, la suite fija en `76c2715c`: 609 casos coinciden y 62 no. Con el
+  código anterior, 421 coinciden y la corrida se cuelga al llegar a `MMap`; las que llegó a dar divergen igual, así que no son de
+  esta rama. Los grupos: `Getdents` (16), `Rename` y `Renameat2` (11), `Lseek` con `SEEK_DATA`/`SEEK_HOLE` (9), `Open` por enlaces de
+  `/proc` (6), `Stat` (6), `MMap` (4).
+- hecho cuando: cada grupo coincide o tiene su motivo escrito, y el tope baja con él. Empezar por `Getdents`: listar una carpeta
+  es lo primero que hace cualquiera.
+
+### S-057 · `epoll` avisaba siempre, también a quien pedía un aviso por cambio
+- área: sotos
+- estado: done
+- riesgo: alto
+- evidencia: medido el 2026-12-30: `gtk3-widget-factory` vigila con `EPOLLET` un eventfd que nunca vacía, y giraba para siempre: 95 MB de
+  registro y ningún cuadro. Así registra Go todos sus sockets, y mio y tokio su despertador.
+- hecho: `EPOLLET` y `EPOLLONESHOT`, comparados con Linux en `just gate-static-pie`. También: cerrar un `epoll` lo suelta (un proceso
+  podía abrir ocho en toda su vida) y un fd cerrado sale de las listas.
+- después aparecieron dos topes del compositor: 704 páginas por ventana, de cuando el kernel anterior no dejaba más, y 64 objetos para
+  todos los programas del arranque. Con 1024 y 512, `gtk-gate` pasa: 10.121 cuadros.
+- límites: la tabla de objetos del compositor sigue siendo una para todos, y el que termina no devuelve los suyos.
 
 ## Entorno
 
