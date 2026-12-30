@@ -49,6 +49,8 @@ static void worst_event(sotguard_event_t *e, uint16_t kind, int mode) {
         e->detail.cadence.bytes = e->detail.cadence.span_ticks = e->detail.cadence.max_gap_ticks =
             e->detail.cadence.idle_ticks = ~0ULL;
         e->detail.cadence.backspaces = 0xFFFFFFFFu; e->detail.cadence.flags = 0xFFFFFFFFu; break;
+    case SG_EV_DNS_TUNNEL:
+        e->detail.tunnel.queries = 0xFFFFFFFFu; e->detail.tunnel.bytes = 0xFFFFFFFFu; break;
     case SG_EV_ENV_PROBE:
         e->detail.probe.rdtsc = 0xFFFFFFFFu; e->detail.probe.cpuid = 0xFFFFFFFFu; break;
     case SG_EV_PROC_SPAWN:
@@ -57,6 +59,11 @@ static void worst_event(sotguard_event_t *e, uint16_t kind, int mode) {
         e->detail.dprov.dseq = e->detail.dprov.object = e->detail.dprov.capset = e->detail.dprov.extra = e->detail.dprov.plost = ~0ULL;
         e->detail.dprov.status = e->detail.dprov.tid = e->detail.dprov.npid = 0xFFFFFFFFu;
         e->detail.dprov.nt_id = 0xFFFF; e->detail.dprov.pred = 0xFF; e->detail.dprov.objkind = 0xFF; break;
+    case SG_EV_SSH_CLIENT: {       /* la version y el TERM los escribe el cliente: el mismo texto hostil, cortado a su campo */
+        char text[64]; hostile_fill(text, mode);
+        memset(&e->detail.sshcli, 0xFF, sizeof e->detail.sshcli);
+        memcpy(e->detail.sshcli.version, text, sizeof e->detail.sshcli.version);
+        memcpy(e->detail.sshcli.term, text, sizeof e->detail.sshcli.term); break; }
     default: break;
     }
 }
@@ -272,7 +279,7 @@ int main(void) {
 
     /* ── EL CONTRATO DEL FLUJO · toda linea es JSON valido, UTF-8 valido, y entra en el buffer real ────────────
      *
-     * Los 30 tipos x 5 contenidos hostiles, formateados en un buffer del TAMAÑO REAL del drenaje
+     * Todos los tipos x 5 contenidos hostiles, formateados en un buffer del TAMAÑO REAL del drenaje
      * (SOTTRACE_JSON_LINE_MAX).  Si una linea llena el buffer entero es que se TRUNCO -- y una linea truncada es un
      * evento que miente: se le va el bloque `unmapped` del final (sot_kind, conn_id, parent_uid).  Era posible con
      * un buffer de 512 B y un nombre de archivo de bytes de control.  Lo que sale lo valida despues
@@ -282,7 +289,7 @@ int main(void) {
     {
         FILE *wf = fopen("/tmp/sottrace_json_all.ndjson", "wb");
         worst_ok = (wf != NULL);
-        for (uint16_t kind = 1; wf && kind <= SG_EV_DAVE_PROV; ++kind) {
+        for (uint16_t kind = 1; wf && kind <= SG_EV_DNS_TUNNEL; ++kind) {
             for (int mode = 0; mode < 5; ++mode) {
                 sotguard_event_t we; char wl[SOTTRACE_JSON_LINE_MAX];
                 worst_event(&we, kind, mode);

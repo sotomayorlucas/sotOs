@@ -82,6 +82,7 @@ typedef enum {
      * la implementacion (HASSH y version), el pty-req (TERM, tamaño) y si el emulador de terminal contesto la consulta de cursor (DSR).
      * Una al abrir la shell y otra al cerrar (flags & SOT_SSHCLI_F_FINAL) con los contadores finales.  Ver src/net-synth/ssh_transport.c. */
     SG_EV_SSH_CLIENT            = 33, /* net-synth · la huella del cliente SSH de una conexion */
+    SG_EV_DNS_TUNNEL            = 34, /* lucas · con la salida guardada, el señuelo pregunto por DNS mas de lo que pregunta nadie: se corto */
 } sotguard_event_type_t;
 
 /* SG_EV_SSH_CLIENT flags (detail.sshcli.flags) · los mismos bits que net-synth (SSH_FP_F_*). */
@@ -201,6 +202,7 @@ typedef struct {
         /* Acumulado del hilo, no un delta · el consumidor saca la diferencia contra lo que ya vio, y asi un
          * muestreo de a saltos no pierde ninguna pregunta.  8B: no mueve el tamaño de la union. */
         struct { uint32_t rdtsc; uint32_t cpuid; } probe;
+        struct { uint32_t queries; uint32_t bytes; } tunnel;     /* lo que habia salido desde el corte anterior · 8B */
         /* Un hijo nacido · 8B.  `synth` = 1 si es el fork fantasma de una celda de tier 2 (sin TCB). */
         struct { uint32_t child_pid; uint32_t synth; } spawn;
         /* Procedencia de daVE (dave_prov_event_t, sin el nivel 2 de caps: viaja el id del conjunto, no su contenido).  `plost` = eventos de ESTA caja que el anillo de daVE sobreescribio antes de exportarse (acumulado): un hueco en `dseq` NO sirve de aviso porque CALL/RETURN no se exportan. */

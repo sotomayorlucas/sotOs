@@ -7,8 +7,12 @@
  *
  *   apagada   no sale nada (`lucas_net_policy_get() == 0`), tampoco hacia un vecino del cable: 10.0.2.2
  *             es el 127.0.0.1 del host.  Queda el ping, que lo contesta la red de QEMU;
- *   guardada  sale lo que este en la lista, y el puerto 53 solo hacia los resolvedores de sotOs;
- *   abierta   sale todo.
+ *   guardada  sale lo que este en la lista, y UDP/53 solo hacia los resolvedores de sotOs y hasta un tope
+ *             (lucas/dns_meter.h);
+ *   abierta   sale todo lo que va a Internet.
+ *
+ * A la red de quien aloja el señuelo (192.168.x, 172.16.x, 10.x, 169.254.x...) la sesion no llega en ningun modo,
+ * salvo que el operador la ponga en la lista (S-045).
  *
  * El modo gobierna a la SESION del atacante.  La caja de confianza del operador (Tier-0e: su `shell --trusted`,
  * apk, pip) sale siempre, en los tres modos: es lo que `sotctl policy net` le dice, y hasta el 2026-12-30 no

@@ -42,6 +42,25 @@ int lucas_egress_near(uint8_t proto, uint32_t addr_be, uint16_t port_be)
     return 1;
 }
 
+static int allowed(uint32_t addr_be, uint16_t port_be)
+{
+    for (int i = 0; i < g_allow_n; i++)
+        if ((addr_be & g_allow[i].mask_be) == g_allow[i].net_be &&
+            (g_allow[i].port_be == 0 || g_allow[i].port_be == port_be))
+            return 1;
+    return 0;
+}
+
+/* La red de quien aloja el señuelo, y no Internet: las privadas, la compartida del proveedor, la del enlace (en una nube,
+ * 169.254.169.254 reparte credenciales) y lo que no es de nadie.  10.0.2.0/24 es el cable de QEMU, no una de estas. */
+static int inside(uint32_t addr_be)
+{
+    const uint8_t a = addr_be & 0xFF, b = (addr_be >> 8) & 0xFF;
+    if ((addr_be & 0x00FFFFFFu) == 0x0002000Au) return 0;
+    return a == 0 || a == 10 || (a == 172 && (b & 0xF0) == 16) || (a == 192 && b == 168) ||
+           (a == 169 && b == 254) || (a == 100 && (b & 0xC0) == 64) || a >= 224;
+}
+
 int lucas_egress_may_leave(enum lucas_wire who, uint8_t proto, uint32_t addr_be, uint16_t port_be)
 {
     if ((addr_be & 0xFFu) == 127) return 0;
@@ -58,15 +77,16 @@ int lucas_egress_may_leave(enum lucas_wire who, uint8_t proto, uint32_t addr_be,
 #else
     if (!who) return port_be == DNS_PORT;
 #endif
+    if (allowed(addr_be, port_be)) return 1;
+#ifndef MUT_EGRESS_INSIDE
+    if (inside(addr_be)) return 0;
+#endif
     if (!g_guarded) return 1;
 #ifndef MUT_EGRESS_ANY_RESOLVER
-    if (port_be == DNS_PORT && sotnet_dns_is_resolver(addr_be)) return 1;
+    /* por UDP, y con el tope de lucas/dns_meter.h: por TCP seria un caño sin medir hacia el resolvedor */
+    if (port_be == DNS_PORT && proto == EGRESS_UDP && sotnet_dns_is_resolver(addr_be)) return 1;
 #else
     if (port_be == DNS_PORT) return 1;
 #endif
-    for (int i = 0; i < g_allow_n; i++)
-        if ((addr_be & g_allow[i].mask_be) == g_allow[i].net_be &&
-            (g_allow[i].port_be == 0 || g_allow[i].port_be == port_be))
-            return 1;
     return 0;
 }

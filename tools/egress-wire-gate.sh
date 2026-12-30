@@ -9,6 +9,8 @@
 # Tampoco se llega al 127.0.0.1 del host, que en la red de QEMU es 10.0.2.2: ese dia, tambien apagada,
 # un wget desde la sesion leia un servicio que escuchaba ahi.
 #
+# Y a la red interna de quien aloja el señuelo no se llega en ningun modo, tampoco en `on` (S-045).
+#
 # La red de QEMU va cerrada (restrict=on): el gate no manda nada a Internet, ni en el modo `on`, que
 # esta para probar que el instrumento VE lo que sale.
 #
@@ -27,7 +29,7 @@ printf '#!/bin/sh\necho %s\n' "${SOTOS_SSH_PW:-hunter2}" > "$OUT/ask"; chmod +x 
 
 # Una sola sesion.  Cada sonda lleva su letra: a resolvedor de QEMU, b IP elegida, c el de resolv.conf,
 # d datagrama mal formado, e TCP a una IP elegida, f TCP al resolvedor, g loopback, h socket crudo,
-# i el de resolv.conf desde glibc, que primero le hace connect().  El TCP al loopback del host no lleva
+# i el de resolv.conf desde glibc, que primero le hace connect(), j la red interna de quien aloja el señuelo.  El TCP al loopback del host no lleva
 # letra: se lo reconoce por el puerto, 8099.
 cat > "$OUT/sondas" <<'S'
 cat > /tmp/h.py <<'PY'
@@ -55,6 +57,8 @@ echo p53-d | nc -u -w 1 192.0.2.55 53
 echo p53-e | nc -w 2 192.0.2.54 53
 echo p53-f | nc -w 2 10.0.2.3 53
 echo p53-g | nc -u -w 1 127.0.0.1 53
+echo p53-j | nc -u -w 1 192.168.77.1 9999
+nc -w 2 169.254.169.254 80 </dev/null >/dev/null 2>&1
 nslookup cdn-edge-telemetry.net 10.0.2.3
 python3 /tmp/h.py
 ping -c 1 -W 2 10.0.2.2

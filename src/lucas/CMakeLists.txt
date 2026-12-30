@@ -374,6 +374,7 @@ add_library(sotOs-lucas STATIC
     testimony.c
     testimony_tap.c
     egress_policy.c
+    dns_meter.c
     file_view.c
     tier_hold.c
     sotfs_session.c

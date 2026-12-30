@@ -103,6 +103,7 @@ static int sottrace_event_is_critical(uint16_t type) {
     /* Un sondeo del entorno es de los que NO pueden perderse en una inundacion: llega poquisimo y vale mucho
      * (quien pregunta por el hipervisor es un humano o un agente, no una carga normal). */
     case SG_EV_ENV_PROBE:
+    case SG_EV_DNS_TUNNEL:
         return 1;
     default:
         return 0;
@@ -355,6 +356,17 @@ void trace_emit_env_probe(int slot, uint32_t synthetic_pid, uint32_t rdtsc,
     ev.timestamp = sottrace_rdtsc();
     ev.detail.probe.rdtsc = rdtsc;
     ev.detail.probe.cpuid = cpuid;
+    ring_publish(ring_of(slot), &ev);
+}
+
+void trace_emit_dns_tunnel(int slot, uint32_t synthetic_pid, uint32_t queries, uint32_t bytes) {
+    sotguard_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.pid = synthetic_pid;
+    ev.type = SG_EV_DNS_TUNNEL;
+    ev.timestamp = sottrace_rdtsc();
+    ev.detail.tunnel.queries = queries;
+    ev.detail.tunnel.bytes = bytes;
     ring_publish(ring_of(slot), &ev);
 }
 
@@ -648,6 +660,10 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
                 (unsigned long long)e->timestamp, e->pid, e->detail.dprov.nt_id, e->detail.dprov.pred,
                 (unsigned long long)e->detail.dprov.object);
             break;
+        case SG_EV_DNS_TUNNEL:
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u DNS TUNNEL CUT queries=%u bytes=%u",
+                (unsigned long long)e->timestamp, e->pid, e->detail.tunnel.queries, e->detail.tunnel.bytes);
+            break;
         case SG_EV_ENV_PROBE:
             snprintf(buf, n, "[sottrace] tsc=%llu pid=%u PROBE rdtsc=%u cpuid=%u",
                 (unsigned long long)e->timestamp, e->pid,
@@ -930,6 +946,8 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
             sev = e->detail.tier.new_tier >= 2 ? 4 : 2; break;
         case SG_EV_FORKBOMB_QUARANTINED:
             cls = 2004; cname = "Detection Finding"; act = 1; aname = "Create"; sev = 4; break;
+        case SG_EV_DNS_TUNNEL:
+            cls = 2004; cname = "Detection Finding"; act = 1; aname = "Create"; sev = 4; break;
         case SG_EV_LATERAL_PIVOT:
             /* this one IS a finding, not raw input: someone tried to move
              * sideways, which is a stage of an intrusion, not a measurement */
@@ -949,7 +967,8 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
             cls = 0; cname = "Base Event"; act = 4; aname = "Provenance"; sev = 1; break;
         case SG_EV_SSH_CLIENT:
             /* Como la cadencia: la ENTRADA del clasificador, no un hallazgo.  Base Event y los campos en su bloque propio. */
-            cls = 0; cname = "Base Event"; act = 1; aname = "SSH Client"; sev = 1; break;
+            /* actividad propia: en OCSF un numero nombra una sola cosa, y el 1 de Base Event es la linea tecleada */
+            cls = 0; cname = "Base Event"; act = 5; aname = "SSH Client"; sev = 1; break;
         case SG_EV_INPUT_CADENCE:
             /* OCSF has no class for "the shape of how a line was typed", and
              * forcing it into Network Activity would misdescribe it.  Base Event
@@ -1026,6 +1045,10 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
             j_add(buf, n, &off,
                   ",\"finding_info\":{\"title\":\"fork bomb quarantined\","
                   "\"types\":[\"resource-abuse\"]}");
+            break;
+        case SG_EV_DNS_TUNNEL:
+            j_add(buf, n, &off, ",\"finding_info\":{\"title\":\"DNS tunnel cut: %u queries, %u bytes\",\"types\":[\"data-exfiltration\"]}",
+                  e->detail.tunnel.queries, e->detail.tunnel.bytes);
             break;
         case SG_EV_PROC_SPAWN:
             j_add(buf, n, &off, ",\"process\":{\"pid\":%u}", e->detail.spawn.child_pid);
@@ -1130,6 +1153,8 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
               (unsigned)e->detail.dprov.objkind, e->detail.dprov.status, (unsigned long long)e->detail.dprov.object,
               (unsigned long long)e->detail.dprov.capset, (unsigned long long)e->detail.dprov.extra, e->detail.dprov.npid,
               e->detail.dprov.tid, (unsigned long long)e->detail.dprov.plost);
+    if (e->type == SG_EV_DNS_TUNNEL)
+        j_add(buf, n, &off, ",\"dns_queries\":%u,\"dns_bytes\":%u", e->detail.tunnel.queries, e->detail.tunnel.bytes);
     if (e->type == SG_EV_ENV_PROBE)
         /* Crudas, ademas del titulo del hallazgo · una regla compara numeros, no texto. */
         j_add(buf, n, &off, ",\"probe_rdtsc\":%u,\"probe_cpuid\":%u",
@@ -1208,6 +1233,10 @@ void sottrace_format_dashboard_line(char *buf, size_t n, const sotguard_event_t 
         case SG_EV_INPUT_INJECT:
             snprintf(buf, n, DASH_CYAN "  INPUT INJECT   conn=%-2u %llu events" DASH_RST, e->conn_id,
                      (unsigned long long)e->detail.net.len);
+            break;
+        case SG_EV_DNS_TUNNEL:
+            snprintf(buf, n, DASH_RED "  DNS TUNNEL     pid=%-3u cut after %u queries, %u B" DASH_RST,
+                     e->pid, e->detail.tunnel.queries, e->detail.tunnel.bytes);
             break;
         case SG_EV_FORKBOMB_QUARANTINED:
             snprintf(buf, n, DASH_RED "  FORKBOMB       pid=%-3u quarantined (%llu attempts)" DASH_RST,

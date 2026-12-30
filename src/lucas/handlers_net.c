@@ -31,6 +31,7 @@
 #include <lucas/syscalls.h>
 #include <lucas/file_view.h>
 #include <lucas/egress_policy.h>
+#include <lucas/dns_meter.h>
 #include <orch/sotbox.h>
 #include <stdio.h>
 #include <string.h>
@@ -257,6 +258,27 @@ static inline enum lucas_wire lucas_wire(const lucas_state_t *st) {
     return lucas_is_egress(st) ? EGRESS_OPERATOR : lucas_honey_real_egress(st) ? EGRESS_SESSION : EGRESS_NO_WIRE;
 }
 static inline bool lucas_real_wire(const lucas_state_t *st) { return lucas_wire(st) != EGRESS_NO_WIRE; }
+
+static const char *egress_why_not(const lucas_state_t *st)
+{
+    return !lucas_real_wire(st) ? "no real wire" : lucas_egress_guarded_get() ? "guarded · not allowlisted" : "host's internal network";
+}
+
+/* ¿Esta consulta pasa el tope de DNS de la salida guardada?  La que cierra deja el hallazgo. */
+static bool dns_over_budget(lucas_state_t *st, uint32_t len)
+{
+    if (!lucas_egress_guarded_get()) return false;
+    int64_t sec = 0, nsec = 0;
+    uint32_t queries = 0, bytes = 0;
+    lucas_now_monotonic(&sec, &nsec);
+    const enum dns_meter r = dns_meter_take(len, (uint64_t)sec, &queries, &bytes);
+    if (r == DNS_CUT_NOW) {
+        printf("[egress] pid=%d → DNS CORTADO · %u consultas, %u bytes desde la vez anterior (guarded)\n",
+               st->synthetic_pid, queries, bytes);
+        trace_emit_dns_tunnel(st->slot_index, (uint32_t)st->synthetic_pid, queries, bytes);
+    }
+    return r != DNS_PASS;
+}
 
 /* Forward-declare the copy helper defined in handlers_fs.c. */
 int lucas_copy_to_client(struct lucas_state *st, uintptr_t client_vaddr,
@@ -2246,8 +2268,8 @@ int64_t lucas_sys_connect(lucas_state_t *st,
              * (this IS the C2 map), mark the fd so recv() hands a canned reply +
              * send() is dropped, and return synthetic connect success — NO real
              * packet leaves the host.  The attacker still believes egress works. */
-            printf("[egress] pid=%d → SINKHOLE %u.%u.%u.%u:%u (guarded · not allowlisted · no real packets)\n",
-                   st->synthetic_pid, a, b, c, d, port_host);
+            printf("[egress] pid=%d → SINKHOLE %u.%u.%u.%u:%u (%s · no real packets)\n",
+                   st->synthetic_pid, a, b, c, d, port_host, egress_why_not(st));
             trace_emit_net(st->slot_index, (uint32_t)st->synthetic_pid, 0,
                            SG_EV_NET_CONNECT, sa.addr_be, sa.port_be, 0);
             if (fd < LUCAS_MAX_FDS && st->fds[fd].kind == LUCAS_FD_SOCKET) {
@@ -3418,7 +3440,7 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
                     printf("[egress] pid=%d → SINKHOLE RAW proto=%u %u.%u.%u.%u "
                            "(%s · no real packets)\n",
                            st->synthetic_pid, proto, ra, rb, rc, rd,
-                           !lucas_real_wire(st) ? "no real wire" : "guarded · not allowlisted");
+                           egress_why_not(st));
                     trace_emit_net(st->slot_index, (uint32_t)st->synthetic_pid, 0,
                                    SG_EV_NET_CONNECT, rsa.addr_be, 0, (uint64_t)len);
                     /* report success: a silent destination is what a filtered
@@ -3568,6 +3590,8 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
     if (lucas_copy_from_client(st, (uintptr_t)buf_vaddr, udp_payload, (size_t)len) != 0)
         return -(int64_t)LX_EFAULT;
 
+    bool dns_counted = false;
+
     /* DNS-SOTBOX-INTERCEPT · UDP:53 hook · parse the query, look up the
      * canary table, synthesize a synth DNS A-record reply, and inject it
      * into the sotbox's recvfrom queue.  Malware sees a normal DNS
@@ -3580,7 +3604,7 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
      * Min DNS query = 12-byte header + 1-byte qname (root) + 4-byte
      * QTYPE+QCLASS = 17 bytes. */
     if (sa.port_be == net_htons(53) && len >= 17) {
-        char domain[64];
+        char domain[256];       /* un nombre entero: con 64, uno mas largo no se leia y quien preguntaba no oia nada */
         int qname_consumed = dns_parse_qname(udp_payload, (size_t)len,
                                               12, domain, sizeof(domain));
         if (qname_consumed > 0) {
@@ -3615,8 +3639,23 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
              * (0x001c) → empty NOERROR so the resolver uses the A record (no IPv6
              * egress this phase). A (0x0001) → real forward. Non-egress callers
              * skip this entirely and keep the existing fall-through behaviour. */
+            /* Con la salida guardada, un tope: un nombre es un mensaje, y miles son un tunel.  REFUSED es lo que
+             * contesta un resolvedor que limita. */
+            const uint16_t qtype = dns_query_qtype(udp_payload, (size_t)len, qname_consumed);
+            /* una AAAA se contesta aca y no gasta; si no entra en la respuesta sigue de largo, y paga abajo */
+            dns_counted = qtype != 0x001c;
+            if (dns_counted && lucas_wire(st) == EGRESS_SESSION && dns_over_budget(st, (uint32_t)len)) {
+                static uint8_t no[512];
+                size_t rlen = dns_synth_empty_noerror(udp_payload, (size_t)len, no, sizeof(no));
+                uint8_t src_ip[4]; memcpy(src_ip, &sa.addr_be, 4);
+                if (rlen > 0) {
+                    no[3] = (uint8_t)((no[3] & 0xF0) | 5);
+                    sotnet_recv_enqueue((uint32_t)st->synthetic_pid, src_ip, net_htons(53), no, rlen);
+                }
+                sotnet_hold_udp(sa.addr_be, sa.port_be, udp_payload, (size_t)len, (uint32_t)st->synthetic_pid);
+                return (int64_t)len;
+            }
             if (lucas_real_wire(st)) {
-                uint16_t qtype = dns_query_qtype(udp_payload, (size_t)len, qname_consumed);
                 static uint8_t fwd_buf[512];  /* truncates at 512B; oversized answers fall through */
                 uint8_t src_ip[4]; memcpy(src_ip, &sa.addr_be, 4);
                 if (qtype == 0x001c) {              /* AAAA → empty NOERROR */
@@ -3668,13 +3707,17 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
         /* Non-canary domain or parse failure: fall through. */
     }
 
+    /* Un datagrama al 53 que no era una consulta legible tambien gasta del tope. */
+    const bool dns_cut = sa.port_be == net_htons(53) && !dns_counted && lucas_wire(st) == EGRESS_SESSION &&
+                         dns_over_budget(st, (uint32_t)len);
+
     /* Lo que no puede salir se traga: a la caja se le contesta «enviado» y no llega nada, que es lo que
      * ve quien pregunta detras de un filtro. */
-    if (!lucas_egress_may_leave(lucas_wire(st), EGRESS_UDP, sa.addr_be, sa.port_be)) {
+    if (dns_cut || !lucas_egress_may_leave(lucas_wire(st), EGRESS_UDP, sa.addr_be, sa.port_be)) {
         printf("[egress] pid=%d → SINKHOLE UDP %u.%u.%u.%u:%u len=%lu (%s · no real packets)\n",
                st->synthetic_pid, sa.addr_be & 0xFF, (sa.addr_be >> 8) & 0xFF, (sa.addr_be >> 16) & 0xFF,
                (sa.addr_be >> 24) & 0xFF, (unsigned)net_htons(sa.port_be), (unsigned long)len,
-               !lucas_real_wire(st) ? "no real wire" : "guarded · not allowlisted");
+               egress_why_not(st));
         trace_emit_net(st->slot_index, (uint32_t)st->synthetic_pid, 0,
                        SG_EV_NET_CONNECT, sa.addr_be, sa.port_be, (uint64_t)len);
         sotnet_hold_udp(sa.addr_be, sa.port_be, udp_payload, (size_t)len, (uint32_t)st->synthetic_pid);

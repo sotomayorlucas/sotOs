@@ -30,6 +30,7 @@
       case 27: return ["finding", "l" + u.target, "intentó pasar a otra máquina: " + (u.target || "?") + (u.landed ? " (entró en un señuelo)" : "")];
       case 28: return ["finding", "n", "intentó tocar el núcleo (módulo, montaje o reinicio)"];
       case 29: return ["other", "u", "cambió de usuario o de grupo"];
+      case 34: return ["finding", "q", "quiso sacar datos escondidos en consultas DNS, y se cortó"];
       case 30: return ["probe", "v", "preguntó si está en una máquina virtual"];
       case 10: case 11: return ["finding", "g" + kindOf(e), kindOf(e) === 10 ? "borró en cadena, como un ransomware" : "se movió entre carpetas como quien busca otra máquina"];
       default: return null;

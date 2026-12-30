@@ -219,6 +219,7 @@ void trace_emit_tier (int slot, uint32_t synthetic_pid, uint32_t old_tier,
 void trace_emit_env_probe(int slot, uint32_t synthetic_pid, uint32_t rdtsc,
                           uint32_t cpuid);
 /* NACE UN PROCESO · `parent_pid` es el pid del evento (el sujeto); `synth` = 1 para el fork FANTASMA de una celda de tier 2. */
+void trace_emit_dns_tunnel(int slot, uint32_t synthetic_pid, uint32_t queries, uint32_t bytes);
 void trace_emit_proc_spawn(int slot, uint32_t parent_pid, uint32_t child_pid, int synth);
 /* PROCEDENCIA DE daVE · una accion de una caja NT.  Los campos son los de `dave_prov_event_t` (el nivel 2 de caps viaja como id). */
 void trace_emit_dave_prov(int slot, uint32_t synthetic_pid, uint64_t dseq, uint32_t nt_id, uint32_t pred, uint32_t objkind,

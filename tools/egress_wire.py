@@ -9,6 +9,7 @@ La captura es la de `-object filter-dump`.  Las sondas de tools/egress-wire-gate
 aprobado: tiene que verse el ping a la puerta de enlace, que sale en los tres modos.
 """
 import collections
+import ipaddress
 import re
 import struct
 import sys
@@ -16,6 +17,8 @@ import sys
 GUEST = bytes.fromhex("525400123456")
 RESOLVERS = {"1.1.1.1", "10.0.2.3"}
 TAG = re.compile(rb"p53-[a-z]")
+# la red de quien aloja el señuelo; 192.0.2.0/24, que usan las sondas, es de documentacion y hace de Internet
+INSIDE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10")]
 Frame = collections.namedtuple("Frame", "proto dst sport dport syn tags")
 
 
@@ -50,9 +53,12 @@ def judge(fs, mode):
         dns = f.dport == 53 and f.proto in (6, 17)
         # a un vecino el invitado solo le CONTESTA la sesion SSH que entro, renueva el DHCP y le hace ping
         asks = f.dst.startswith("10.0.2.") and ((f.proto == 6 and f.sport != 22) or (f.proto == 17 and f.dport != 67))
-        if mode == "off" and (dns or f.tags or asks or (not near and not f.dst.startswith("127."))):
+        inside = not near and any(ipaddress.ip_address(f.dst) in n for n in INSIDE)
+        if inside or (mode == "guarded" and dns and f.proto == 6):
             bad.append(where)
-        elif mode == "guarded" and ((dns and f.dst not in RESOLVERS) or f.tags - {"p53-a", "p53-b", "p53-c", "p53-f", "p53-i"} or
+        elif mode == "off" and (dns or f.tags or asks or (not near and not f.dst.startswith("127."))):
+            bad.append(where)
+        elif mode == "guarded" and ((dns and f.dst not in RESOLVERS) or f.tags - {"p53-a", "p53-b", "p53-c", "p53-i"} or
                                     (not near and f.dst not in RESOLVERS and not f.dst.startswith("127."))):
             bad.append(where)
     if bad:
@@ -96,6 +102,8 @@ def selftest():
         ("guarded", [ping, ok, glibc, (17, "10.0.0.1", 53, name)], 1),
         ("guarded", [ping, ok, glibc, (6, "192.0.2.54", 53, b"")], 1),
         ("guarded", [ping, ok, glibc, (17, "10.0.2.3", 53, b"p53-h")], 1),
+        ("guarded", [ping, ok, glibc, (6, "10.0.2.3", 53, b"")], 1),
+        ("on", [ping, syn, *out, (17, "192.168.77.1", 9999, b"p53-j")], 1), ("on", [ping, syn, *out, (6, "169.254.169.254", 80, b"")], 1),
         ("on", [ping, syn, *out], 0), ("on", [ping, *out], 1), ("on", [ping, syn], 1), ("on", [ping, ok], 1),
     ]
     bad = [(m, r, want, got) for m, r, want in cases if (got := judge(frames(_pcap(r)), m)[0]) != want]

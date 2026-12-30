@@ -20,11 +20,11 @@
     9: "FAULT_SYSCALL", 10: "CURVATURA_RANSOM", 11: "CURVATURA_LATERAL", 12: "CANARY_READ", 13: "SYSCALL_ENTER", 14: "SYSCALL_EXIT", 15: "TIER_ASSIGN",
     16: "INBOUND_ACCEPT", 17: "CONN_CLOSE", 18: "ISOLATED_WRITE_DROP", 19: "RESPONSE_PROFILE", 20: "CANARY_SCREENSHOT", 21: "INPUT_INJECT",
     22: "FORKBOMB", 23: "PERSISTENCE_INSTALL", 24: "PACKAGE_INSTALL", 25: "LIFECYCLE_STATE", 26: "INPUT_CADENCE", 27: "LATERAL_PIVOT",
-    28: "PRIVOP_ATTEMPT", 29: "CRED_CHANGE", 30: "ENV_PROBE", 31: "PROC_SPAWN", 32: "DAVE_PROV", 33: "SSH_CLIENT",
+    28: "PRIVOP_ATTEMPT", 29: "CRED_CHANGE", 30: "ENV_PROBE", 31: "PROC_SPAWN", 32: "DAVE_PROV", 33: "SSH_CLIENT", 34: "DNS_TUNNEL",
   };
   const PRED = ["", "call", "return", "open", "read", "write", "delete", "create", "map", "duplicate", "deceived"];
   // El color es la clase de cosa, no el tipo: el sondeo del entorno tiene el suyo (Fase 3, ultimo entregable).
-  const CLASS_OF = (k) => (k === 30 ? "probe" : k === 12 || k === 20 ? "bait" : k === 31 ? "spawn" : k === 32 ? "prov" : k === 15 || k === 22 || k === 27 || k === 18 ? "finding"
+  const CLASS_OF = (k) => (k === 30 ? "probe" : k === 12 || k === 20 ? "bait" : k === 31 ? "spawn" : k === 32 ? "prov" : k === 15 || k === 22 || k === 27 || k === 18 || k === 34 ? "finding"
     : k >= 4 && k <= 7 || k >= 16 && k <= 17 || k === 19 ? "net" : k >= 1 && k <= 3 || k === 23 || k === 24 ? "fs" : k === 0 ? "notice" : "other");
 
   // ── estado ──────────────────────────────────────────────────────────────────────────────────────────────────
