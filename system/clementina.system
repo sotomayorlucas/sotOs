@@ -99,6 +99,17 @@
   <memory_region name="mr_ctl_shell_slot0_b2a" size="0x3000" />
   <memory_region name="mr_ctl_shell_slot0_b2a_ack" size="0x1000" />
 
+  <memory_region name="mr_slot1_guest"     size="0x1000000" page_size="0x200000" />
+  <memory_region name="mr_wl_slot1_ctrl_a2b" size="0x3000" />
+  <memory_region name="mr_wl_slot1_ctrl_a2b_ack" size="0x1000" />
+  <memory_region name="mr_wl_slot1_ctrl_b2a" size="0x3000" />
+  <memory_region name="mr_wl_slot1_ctrl_b2a_ack" size="0x1000" />
+  <memory_region name="mr_wl_slot1_shm"    size="0x400000" page_size="0x200000" />
+  <memory_region name="mr_ctl_shell_slot1_a2b" size="0x3000" />
+  <memory_region name="mr_ctl_shell_slot1_a2b_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shell_slot1_b2a" size="0x3000" />
+  <memory_region name="mr_ctl_shell_slot1_b2a_ack" size="0x1000" />
+
   <memory_region name="mr_shadow_events"     size="0x8000" />
   <memory_region name="mr_ctl_shell_shadow_a2b" size="0x3000" />
   <memory_region name="mr_ctl_shell_shadow_a2b_ack" size="0x1000" />
@@ -261,6 +272,29 @@
     </protection_domain>
   </protection_domain>
 
+  <!-- SLOT 1 (Nivel 2, LucAs gráfico). Su programa es un cliente Wayland: el servidor de
+       ABI le emula el socket y aloja wayland_bridge, que traduce a los anillos del
+       compositor y copia los píxeles a mr_wl_slot1_shm. NO TIENE RED: no comparte nada
+       con mercury_gate ni con el pipeline de red (check_sdf.py, I9). El hijo, sotbox_1,
+       no tiene canales y solo ve su propia memoria; no mapea mr_wl_slot1_shm. -->
+  <protection_domain name="lucas_slot_1" priority="100" budget="4000" period="20000" stack_size="0x10000">
+    <program_image path="lucas_gfx_slot.elf" />
+    <map mr="mr_slot1_guest"       vaddr="0x60000000" perms="rw" setvar_vaddr="guest_vaddr" />
+    <map mr="mr_wl_slot1_ctrl_a2b" vaddr="0x40010000" perms="rw" setvar_vaddr="wl_ctrl_vaddr" />
+    <map mr="mr_wl_slot1_ctrl_a2b_ack" vaddr="0x40013000" perms="r" />
+    <map mr="mr_wl_slot1_ctrl_b2a" vaddr="0x40014000" perms="r" />
+    <map mr="mr_wl_slot1_ctrl_b2a_ack" vaddr="0x40017000" perms="rw" />
+    <map mr="mr_ctl_shell_slot1_a2b" vaddr="0x40020000" perms="r" setvar_vaddr="ctl_vaddr" />
+    <map mr="mr_ctl_shell_slot1_a2b_ack" vaddr="0x40023000" perms="rw" />
+    <map mr="mr_ctl_shell_slot1_b2a" vaddr="0x40024000" perms="rw" />
+    <map mr="mr_ctl_shell_slot1_b2a_ack" vaddr="0x40027000" perms="r" />
+    <map mr="mr_wl_slot1_shm"      vaddr="0x40200000" perms="rw" setvar_vaddr="wl_shm_vaddr" />
+    <protection_domain name="sotbox_1" id="0" priority="90" budget="5000" period="20000">
+      <program_image path="sotbox_stub.elf" />
+      <map mr="mr_slot1_guest" vaddr="0x400000" perms="rwx" />
+    </protection_domain>
+  </protection_domain>
+
   <!-- Shadow Twin: lee el tap y ejercita un gemelo desechable. -->
   <protection_domain name="mercury_shadow" priority="150" budget="3000" period="10000" stack_size="0x10000">
     <program_image path="mercury_shadow.elf" />
@@ -376,6 +410,11 @@
     <map mr="mr_wl_mercui_ctrl_b2a" vaddr="0x45004000" perms="rw" />
     <map mr="mr_wl_mercui_ctrl_b2a_ack" vaddr="0x45007000" perms="r" />
     <map mr="mr_wl_mercui_shm"    vaddr="0x45200000" perms="r"  setvar_vaddr="wl_mercui_shm_vaddr" />
+    <map mr="mr_wl_slot1_ctrl_a2b" vaddr="0x46000000" perms="r" setvar_vaddr="wl_slot1_ctrl_vaddr" />
+    <map mr="mr_wl_slot1_ctrl_a2b_ack" vaddr="0x46003000" perms="rw" />
+    <map mr="mr_wl_slot1_ctrl_b2a" vaddr="0x46004000" perms="rw" />
+    <map mr="mr_wl_slot1_ctrl_b2a_ack" vaddr="0x46007000" perms="r" />
+    <map mr="mr_wl_slot1_shm"  vaddr="0x46200000" perms="r"  setvar_vaddr="wl_slot1_shm_vaddr" />
   </protection_domain>
 
   <!-- Consola del operador y orquestador. Sus canales de control son toda su autoridad. -->
@@ -401,6 +440,10 @@
     <map mr="mr_ctl_launcher_orch_a2b_ack" vaddr="0x40043000" perms="rw" />
     <map mr="mr_ctl_launcher_orch_b2a" vaddr="0x40044000" perms="rw" />
     <map mr="mr_ctl_launcher_orch_b2a_ack" vaddr="0x40047000" perms="r" />
+    <map mr="mr_ctl_shell_slot1_a2b" vaddr="0x40050000" perms="rw" setvar_vaddr="ctl_slot1_vaddr" />
+    <map mr="mr_ctl_shell_slot1_a2b_ack" vaddr="0x40053000" perms="r" />
+    <map mr="mr_ctl_shell_slot1_b2a" vaddr="0x40054000" perms="r" />
+    <map mr="mr_ctl_shell_slot1_b2a_ack" vaddr="0x40057000" perms="rw" />
   </protection_domain>
 
   <!-- Emulador de terminal: bytes con sotsh_orch, ventana con el compositor, nada más. -->
@@ -481,6 +524,14 @@
   <channel>
     <end pd="lucas_slot_0" id="3" />
     <end pd="sotsh_orch"   id="4" />
+  </channel>
+  <channel>
+    <end pd="lucas_slot_1" id="2" />
+    <end pd="compositor"   id="21" />
+  </channel>
+  <channel>
+    <end pd="lucas_slot_1" id="3" />
+    <end pd="sotsh_orch"   id="6" />
   </channel>
   <channel>
     <end pd="mercury_gate"   id="2" />

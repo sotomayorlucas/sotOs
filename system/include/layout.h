@@ -92,5 +92,8 @@
 #define L_GUEST_BASE 0x400000ull     /* donde el enlazador de Linux pone un ejecutable estático */
 #define L_GUEST_SIZE 0x2000000ull    /* 32 MiB: imagen + heap + pila */
 
+/* ---- slot 1 (lucAs gráfico: un cliente Wayland por wayland_bridge, sin red) ---- */
+#define L_SLOT1_GUEST_SIZE 0x1000000ull    /* 16 MiB: imagen + heap + arena de mmap + pila */
+
 /* ---- gemelo de Shadow Twin ---- */
 #define L_TWIN_GUEST_SIZE 0x400000ull   /* 4 MiB: alcanza para el servidor Modbus y se reinicia rápido */

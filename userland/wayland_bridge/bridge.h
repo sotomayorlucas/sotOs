@@ -126,7 +126,9 @@ void wb_disconnect(wb_t *b);
 
 /* Bytes y fds que el cliente escribió en su socket. Devuelve cuántos bytes se
  * aceptaron (0 = no hay lugar ahora), o -1 si el cliente violó el protocolo de
- * forma que el puente no puede seguir (queda `broken`). */
+ * forma que el puente no puede seguir (queda `broken`).
+ * Los fds pasan a ser del puente salvo cuando devuelve 0: entonces no tomó
+ * nada y el llamador reintenta con los mismos. */
 int wb_write(wb_t *b, const uint8_t *data, uint32_t len, const int *fds, uint32_t nfds);
 
 /* Bytes y fds para que el cliente lea de su socket. Los fds se entregan todos

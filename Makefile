@@ -44,7 +44,7 @@ LIBS    := --start-group -lmicrokit -Tmicrokit.ld $(B)/libsddf_util_debug.a --en
 
 IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf compositor.elf sotos_term.elf sotsh_orch.elf \
           timer_driver.elf virtio_net_drv.elf net_virt_rx.elf net_virt_tx.elf net_copy.elf net_stack.elf mercury_gate.elf \
-          lucas_slot.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf sot_launcher.elf mercury_ui.elf
+          lucas_slot.elf lucas_gfx_slot.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf sot_launcher.elf mercury_ui.elf
 ELFS   := $(addprefix $(B)/,$(IMAGES))
 
 all: $(B)/loader.img
@@ -231,19 +231,40 @@ $(B)/guest/wl_demo.elf: $(WLDEMO_OBJ) $(GUEST)/link.ld
 $(O)/execution/lucas/guest_image.o: execution/lucas/guest_image.S $(B)/guest/modbus_server.elf
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/modbus_server.elf"' -c -o $@ $<
-$(O)/execution/lucas/%.o: CFLAGS += -Imercury/capsules -I$(B)/gen/keys
+# wayland_bridge: el traductor que LucAs aloja para los clientes Wayland de un invitado.
+BRIDGE_OBJ := $(O)/userland/wayland_bridge/bridge.o
+$(BRIDGE_OBJ): $(B)/gen/wb_keymap.h
+LUCAS_CFLAGS := -Imercury/capsules -I$(B)/gen/keys -Iuserland/wayland_bridge
+$(O)/execution/lucas/%.o: CFLAGS += $(LUCAS_CFLAGS)
 $(O)/execution/lucas/lucas.o: $(CONTRACT_H) $(KEY_H)
-LUCAS_OBJ := $(O)/execution/lucas/lucas.o $(O)/execution/lucas/guest_loader.o $(O)/execution/lucas/guest_image.o
-$(B)/lucas_slot.elf: $(LUCAS_OBJ) $(CAPS_OPEN_OBJ) $(UI_OBJ) $(B)/libsddf_util_debug.a
+# Lo que comparten las tres variantes del servidor de ABI.
+LUCAS_COMMON := $(O)/execution/lucas/guest_loader.o $(O)/execution/lucas/guest_shm.o $(BRIDGE_OBJ) \
+                $(CAPS_OPEN_OBJ) $(UI_OBJ)
+$(B)/lucas_slot.elf: $(O)/execution/lucas/lucas.o $(O)/execution/lucas/guest_image.o $(LUCAS_COMMON) \
+                     $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 # El gemelo es el mismo servidor de ABI con otra identidad de cápsulas y menos memoria.
 $(O)/execution/lucas/lucas_twin.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
 	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(CFLAGS) -Imercury/capsules -I$(B)/gen/keys -DSLOT_NODE_NAME='"sotos/twin/0"' \
+	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) -DSLOT_NODE_NAME='"sotos/twin/0"' \
 	    -DSLOT_PEER_NAME='"sotos/pd/mercury_shadow"' -DSLOT_GUEST_SIZE=L_TWIN_GUEST_SIZE \
 	    -DSLOT_LINK_PK_HEADER='"shadow_twin0_pk.h"' -c -o $@ $<
-$(B)/twin_slot.elf: $(O)/execution/lucas/lucas_twin.o $(O)/execution/lucas/guest_loader.o $(O)/execution/lucas/guest_image.o \
-                    $(CAPS_OPEN_OBJ) $(UI_OBJ) $(B)/libsddf_util_debug.a
+$(B)/twin_slot.elf: $(O)/execution/lucas/lucas_twin.o $(O)/execution/lucas/guest_image.o $(LUCAS_COMMON) \
+                    $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+# El slot 1 es el mismo servidor en modo gráfico: su ventana es del cliente Wayland del
+# invitado (wl_demo), que llega al compositor por wayland_bridge. No tiene red: no recibe
+# cápsulas, así que la identidad y la clave son las del slot 0 y no se usan.
+$(O)/execution/lucas/guest_image_wl.o: execution/lucas/guest_image.S $(B)/guest/wl_demo.elf
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/wl_demo.elf"' -c -o $@ $<
+$(O)/execution/lucas/lucas_gfx.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) -DSLOT_NODE_NAME='"sotos/slot/1"' \
+	    -DSLOT_PEER_NAME='"sotos/pd/mercury_gate"' -DSLOT_GUEST_SIZE=L_SLOT1_GUEST_SIZE \
+	    -DSLOT_LABEL='"slot1"' -DSLOT_GUEST_NAME='"wl_demo"' -DSLOT_WINDOW_BRIDGE=1 -c -o $@ $<
+$(B)/lucas_gfx_slot.elf: $(O)/execution/lucas/lucas_gfx.o $(O)/execution/lucas/guest_image_wl.o $(LUCAS_COMMON) \
+                         $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 $(B)/sotbox_stub.elf: $(O)/execution/lucas/stub.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -343,8 +364,12 @@ $(B)/host/bridge_test: tests/host/bridge_test.c userland/wayland_bridge/bridge.c
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/compositor -Iuserland/wayland_bridge \
 	    -I$(B)/gen -o $@ $(filter %.c,$^)
+$(B)/host/guest_shm_test: tests/host/guest_shm_test.c execution/lucas/guest_shm.c execution/lucas/guest_loader.c \
+                          execution/lucas/guest_shm.h execution/lucas/guest_loader.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Iexecution/lucas -o $@ $(filter %.c,$^)
 host-tests: $(B)/host/capsule_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
-            $(B)/host/bridge_test $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf
+            $(B)/host/bridge_test $(B)/host/guest_shm_test $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf
 test: all nanovm host-tests
 	tests/run_all.sh
 test-quick: all host-tests

@@ -19,6 +19,7 @@ run "anillos de un solo escritor (host)" build/host/ring_test
 run "capsulas firmadas (host)" build/host/capsule_test
 run "compositor: clics, arrastre, buffers y marcos (host)" build/host/compositor_test
 run "cargador de invitados (host)" build/host/loader_test build/guest/modbus_server.elf
+run "memfd y mmap de un invitado, y su entorno (host)" build/host/guest_shm_test build/guest/wl_demo.elf
 run "el invitado es un binario Linux: corre en qemu-aarch64" python3 tests/guest_on_linux.py
 run "wayland_bridge: traduccion, pools y copia de pixeles (host)" build/host/bridge_test
 run "el mapa de teclado del puente es xkb valido (libxkbcommon del host)" skippable python3 tests/wl_keymap_check.py

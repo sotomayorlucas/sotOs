@@ -9,7 +9,8 @@ archivo y comprueba el grafo. Si alguien agrega un canal o un mapeo que abre un
 atajo, falla acá, antes de arrancar nada.
 
 Además exige que toda región de un contrato sot tenga a lo sumo un PD con permiso de
-escritura (I8).
+escritura (I8), y que el slot gráfico (un cliente Wayland por wayland_bridge) no tenga
+ningún camino a la red ni a Mercury (I9).
 
 Dos PDs están "conectados" si comparten una región de memoria o un canal, sin
 mirar permisos ni sentido: es la lectura más conservadora posible.
@@ -36,7 +37,9 @@ LAYOUT = ROOT / 'system' / 'include' / 'layout.h'
 SOT_CONTRACT_PREFIXES = ('mr_wl_', 'mr_pty_', 'mr_ctl_', 'mr_stream_', 'mr_shadow_', 'mr_merc_', 'mr_input_ev_ring')
 
 NET_PIPELINE = {'virtio_net_drv', 'net_virt_rx', 'net_virt_tx', 'net_copy', 'net_stack', 'timer_driver'}
-SOTBOXES = {'sotbox_0', 'twinbox_0'}
+SOTBOXES = {'sotbox_0', 'twinbox_0', 'sotbox_1'}
+# Lo único con lo que puede compartir algo el servidor del slot gráfico.
+GFX_SLOT_PEERS = {'sotbox_1', 'compositor', 'sotsh_orch'}
 
 
 def load(mutant=0):
@@ -58,6 +61,12 @@ def load(mutant=0):
     elif mutant == 6:    # doble escritor: el consumidor de un anillo también puede escribir los datos
         pd = next(p for p in root.iter('protection_domain') if p.get('name') == 'lucas_slot_0')
         next(m for m in pd.findall('map') if m.get('mr') == 'mr_stream_gate_slot0_a2b').set('perms', 'rw')
+    elif mutant == 7:    # el slot gráfico recibe un flujo de Mercury: dejaría de ser "sin red"
+        pd = next(p for p in root.iter('protection_domain') if p.get('name') == 'lucas_slot_1')
+        ET.SubElement(pd, 'map', mr='mr_stream_gate_slot0_a2b', vaddr='0x40000000', perms='r')
+    elif mutant == 8:    # el sotBox gráfico mapea la región de píxeles: se saltea la copia del puente
+        pd = next(p for p in root.iter('protection_domain') if p.get('name') == 'sotbox_1')
+        ET.SubElement(pd, 'map', mr='mr_wl_slot1_shm', vaddr='0x70000000', perms='rw')
     elif mutant == 5:    # un sotBox ve el framebuffer
         pd = next(p for p in root.iter('protection_domain') if p.get('name') == 'sotbox_0')
         ET.SubElement(pd, 'map', mr='mr_fb_scanout', vaddr='0x70000000', perms='r')
@@ -115,7 +124,7 @@ def check(root):
 
     # I2. Sin mercury_gate, desde la red no se llega al slot ni a su sotBox.
     from_net = reachable(adj, 'virtio_net_drv', removed={'mercury_gate'})
-    for target in ('lucas_slot_0', 'sotbox_0'):
+    for target in ('lucas_slot_0', 'sotbox_0', 'lucas_slot_1', 'sotbox_1'):
         expect(target not in from_net, f'I2: hay un camino de la red a {target} que no pasa por mercury_gate')
     # ... y con mercury_gate sí se llega (si no, I2 pasaría por estar todo desconectado).
     expect('lucas_slot_0' in reachable(adj, 'virtio_net_drv', removed=set()),
@@ -126,6 +135,8 @@ def check(root):
     for mr in ('mr_input_ev_ring', 'mr_input_ev_ring_ack'):
         expect({pd for pd in maps if mr in maps[pd]} == {'virtio_input_drv', 'compositor'},
                f'I3: {mr} lo ve alguien mas que el driver y el compositor')
+    # ... y el driver de entrada (teclado y puntero) no habla con nadie mas que el compositor.
+    expect(adj['virtio_input_drv'] == {'compositor'}, f"I3: virtio_input_drv esta conectado a {sorted(adj['virtio_input_drv'])}")
 
     # I4. El compositor no puede escribir los buffers de sus clientes.
     for mr, perms in maps['compositor'].items():
@@ -162,6 +173,15 @@ def check(root):
             wa = {pd for pd in maps if 'w' in maps[pd].get(mr, '')}
             expect(len(wd) == 1 and len(wa) == 1 and wd != wa, f'I8: anillo {data}: productor {sorted(wd)}, consumidor {sorted(wa)}')
 
+    # I9. El slot gráfico no tiene red: su servidor de ABI solo comparte algo con su sotBox,
+    # con el compositor (su ventana) y con sotsh_orch (su control). Y los píxeles de un
+    # invitado solo salen por la copia del puente: la región shm de cada slot la mapean
+    # exactamente su servidor de ABI (rw) y el compositor (r).
+    expect(adj['lucas_slot_1'] == GFX_SLOT_PEERS, f"I9: lucas_slot_1 esta conectado a {sorted(adj['lucas_slot_1'])}")
+    for n in ('0', '1'):
+        users = {pd: maps[pd][f'mr_wl_slot{n}_shm'] for pd in maps if f'mr_wl_slot{n}_shm' in maps[pd]}
+        expect(users == {f'lucas_slot_{n}': 'rw', 'compositor': 'r'}, f'I9: mr_wl_slot{n}_shm: {users}')
+
     # L. layout.h coincide con el SDF.
     defs = dict(re.findall(r'#define\s+(L_\w+)\s+(0x[0-9a-fA-F]+)', LAYOUT.read_text()))
 
@@ -169,6 +189,9 @@ def check(root):
         expect(int(defs[const], 16) == int(regions[region].get(attr), 16), f'L: {const} != {region}.{attr}')
 
     same('L_INPUT_DMA_PADDR', 'mr_input_dma', 'phys_addr')
+    same('L_INPUT_DMA_TOTAL', 'mr_input_dma', 'size')
+    same('L_SLOT1_GUEST_SIZE', 'mr_slot1_guest', 'size')
+    same('L_WL_RING', 'mr_wl_slot1_ctrl_b2a', 'size')
     same('L_NETDRV_HWRING_PADDR', 'mr_net_hw_ring', 'phys_addr')
     same('L_NET_RXDMA_PADDR', 'mr_net_rx_dma', 'phys_addr')
     same('L_NET_TXDMA_PADDR', 'mr_net_tx_dma', 'phys_addr')
@@ -197,12 +220,12 @@ def main():
         print('FALLA', b)
     if bad:
         return 1
-    # Los seis defectos plantados tienen que detectarse: si no, la prueba no tiene dientes.
-    missed = [n for n in (1, 2, 3, 4, 5, 6) if not check(load(n))]
+    # Los ocho defectos plantados tienen que detectarse: si no, la prueba no tiene dientes.
+    missed = [n for n in (1, 2, 3, 4, 5, 6, 7, 8) if not check(load(n))]
     if missed:
         print('FALLA: mutantes no detectados:', missed)
         return 1
-    print('check_sdf: ok (8 invariantes, 17 constantes de layout, 6 de 6 mutantes detectados)')
+    print('check_sdf: ok (9 invariantes, 20 constantes de layout, 8 de 8 mutantes detectados)')
     return 0
 
 

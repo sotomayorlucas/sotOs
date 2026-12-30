@@ -36,6 +36,7 @@ enum {
 };
 
 #define GUEST_STACK_BYTES 0x100000ull
+#define GUEST_ENV_MAX 4         /* variables de entorno que caben en la pila inicial */
 
 /* Traduce un rango del invitado a un puntero del host, o NULL si no está
  * entero dentro de la región. Es la ÚNICA forma en que el servidor de ABI
@@ -49,3 +50,9 @@ static inline void *guest_ptr(const guest_mem_t *m, uint64_t addr, uint64_t len)
 }
 
 int guest_load(const guest_mem_t *m, const uint8_t *elf, size_t elf_len, const char *argv0, guest_start_t *out);
+
+/* Como guest_load, con entorno: `envp` es una lista de cadenas "NOMBRE=valor"
+ * terminada en NULL (o NULL). Se copian a lo sumo GUEST_ENV_MAX; cada una debe
+ * ser corta (van en la pila, que mide GUEST_STACK_BYTES). */
+int guest_load_env(const guest_mem_t *m, const uint8_t *elf, size_t elf_len, const char *argv0,
+                   const char *const *envp, guest_start_t *out);

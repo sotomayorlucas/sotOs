@@ -537,7 +537,12 @@ void wb_disconnect(wb_t *b)
 
 int wb_write(wb_t *b, const uint8_t *data, uint32_t len, const int *fds, uint32_t nfds)
 {
-    if (!b->connected || b->broken) return -1;
+    if (!b->connected || b->broken) {
+        for (uint32_t i = 0; i < nfds; i++) {
+            b->ops->discard_fd(b->ctx, fds[i]);
+        }
+        return -1;
+    }
     drain_in(b);
     uint32_t room = WB_IN_BYTES - b->in_len;
     uint32_t take = len < room ? len : room;
