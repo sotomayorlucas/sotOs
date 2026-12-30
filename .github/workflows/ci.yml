@@ -9,6 +9,10 @@
 # mercury/langsec/build.sh construye también el segundo compilador de C y los drivers
 # con ASan/UBSan (allá se omitieron con aviso). Si esta corrida encuentra algo que la
 # local no, es por eso.
+#
+# libxkbcommon y libwayland-client son para dos pruebas del puente Wayland que, sin
+# ellas, salen con 77 y run_all.sh informa como OMITIDAS (wl_keymap_check y la parte
+# libwayland de wl_bridge_on_host).
 name: ci
 on: [push, pull_request]
 jobs:
@@ -20,7 +24,8 @@ jobs:
       - name: Herramientas de host
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-arm qemu-user flex bison build-essential clang libasan8 libubsan1
+          sudo apt-get install -y qemu-system-arm qemu-user flex bison build-essential clang libasan8 libubsan1 \
+            libxkbcommon-dev libwayland-dev
       - name: Dependencias pinneadas (cache por pins.lock)
         uses: actions/cache@v4
         with:
