@@ -35,7 +35,8 @@ comprueba:
   I17  ninguna región tiene dos escritores, salvo las del protocolo de sDDF y la memoria de un
        invitado, listadas una por una
   I18  el reloj del watchdog de Shadow Twin es un PD sin memoria ni dispositivo que solo conoce a
-       mercury_shadow; timer_driver sigue siendo solo de la red
+       mercury_shadow; timer_driver sigue siendo solo de la red. Por eso la demora de las
+       respuestas de un slot señuelo (v1.2) vive en net_stack: la frontera no tiene reloj
   I19  cada slot auditado tiene su gemelo, y un gemelo solo habla con mercury_shadow: no comparte
        nada con su slot real, con otro gemelo, con la red ni con el escritorio
   I20  sotfs espera al disco sin demorar a la frontera: el driver de bloques, mercury_gate y
@@ -204,8 +205,9 @@ SLOT3_MUTANTS = tuple(range(63, 69))
 SLOT4_MUTANTS = tuple(range(69, 75))
 DISPLAY_MUTANTS = tuple(range(75, 79))
 Z_MUTANTS = tuple(range(79, 96))
+DECOY_MUTANTS = (96,)       # v1.2: lo que haría falta para mudar el realismo de los señuelos a la frontera
 SLOT1_SHM = ('mr_wl_slot1_shm', 'mr_wl_slot1b_shm', 'mr_wl_slot1c_shm')
-MUTANTS = GRAPH_MUTANTS + BOARD_MUTANTS + STORAGE_MUTANTS + SLOT3_MUTANTS + SLOT4_MUTANTS + DISPLAY_MUTANTS + Z_MUTANTS
+MUTANTS = GRAPH_MUTANTS + BOARD_MUTANTS + STORAGE_MUTANTS + SLOT3_MUTANTS + SLOT4_MUTANTS + DISPLAY_MUTANTS + Z_MUTANTS + DECOY_MUTANTS
 NEEDS_SLOT1 = {3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 35, 95}
 RISCV_MUTANTS = tuple(m for m in MUTANTS if m not in NEEDS_SLOT1 and m not in SLOT4_MUTANTS + DISPLAY_MUTANTS) + tuple(range(101, 106))
 NANO_MUTANTS = tuple(range(1, 13))
@@ -695,6 +697,8 @@ def load(mutant=0, p=None):
         ET.SubElement(node(root, Z_WM), 'irq', irq='40', id='7')
     elif mutant == 94:   # el tic del watchdog ve la escena
         add_map(root, Z_TICK, 'mr_z_wm_scene', 'r', '0x40000000')
+    elif mutant == 96:   # la frontera con reloj: la demora de los señuelos podria mudarse a mercury_gate
+        add_channel(root, 'mercury_gate', 'timer_driver')
     elif mutant == 95:   # el VMM escribe la pagina donde z-core le contesta a su segundo cliente
         set_perms(root, VMM, 'mr_z_slot1b_done', 'rw')
     # ---- v0.5: la placa sin slot 1 (system/clementina_riscv64.system) ----

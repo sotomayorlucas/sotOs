@@ -37,9 +37,11 @@
 #include <sddf/network/config.h>
 #include <sddf/timer/client.h>
 #include <sddf/timer/config.h>
+#include "persona.h"
 #include <sot/ring.h>
 #include <sot/stream.h>
 #include "lwip/tcp.h"
+#include "lwip/prot/tcp.h"
 #include "lwip/pbuf.h"
 #include "layout.h"
 
@@ -66,9 +68,16 @@ typedef struct conn {
     conn_state_t state;
     uint8_t drain_left;         /* ticks que le quedan a una conexión que drena */
     uint32_t epoch;             /* cuántas se abrieron en este lugar (sot/stream.h); no se borra al liberarlo */
+    /* Solo en un slot señuelo (persona.h): una respuesta retenida hasta su hora. */
+    const persona_t *who;       /* NULL en un slot de producción */
+    uint16_t held_len;
+    uint64_t release_ns;
+    uint8_t held[SOT_STREAM_CHUNK];
 } conn_t;
 
 static const uint16_t service_ports[L_SLOT_COUNT] = L_SLOT_PORTS;
+static const uint8_t service_personas[L_SLOT_COUNT] = L_SLOT_PERSONAS;
+static unsigned held;                       /* respuestas retenidas en este momento, entre todas las conexiones */
 static conn_t conns[L_NET_CONNS];           /* el cupo del puerto p: [p * L_SLOT_CONNS, (p + 1) * L_SLOT_CONNS) */
 static uint64_t refused[L_SLOT_COUNT];      /* conexiones abortadas por cupo lleno, por puerto */
 
@@ -106,6 +115,179 @@ static void conn_free(conn_t *c)
 {
     c->state = CONN_FREE;
     c->pcb = 0;
+    c->who = NULL;
+    held -= c->held_len ? 1u : 0u;
+    c->held_len = 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Slots señuelo: huella de red y demora de las respuestas (persona.h) */
+/* ------------------------------------------------------------------ */
+
+/* Lo que hace falta saber de una conexión señuelo en cada segmento: qué perfil tiene y qué
+ * ofreció el par en su SYN (lwIP se compila acá sin escala de ventanas ni SACK, y no lo anota). Va en el lugar
+ * que lwIP le reserva a quien lo use en cada bloque de conexión (ext_args), que nace en cero:
+ * en un bloque de un slot de producción queda en cero, y los ganchos de abajo no hacen nada. */
+#define TAG_PEER 0xffu              /* lo que ofreció el par (PERSONA_PEER_*) */
+#define TAG_PERSONA_SHIFT 8         /* y de ahí para arriba, el L_PERSONA_* */
+static u8_t persona_slot;           /* el id de ese lugar */
+static uint8_t syn_peer;            /* lo que ofreció el SYN que lwIP está atendiendo */
+
+static const persona_t *persona_of(const struct tcp_pcb *pcb, unsigned *peer)
+{
+    if (!pcb || pcb->state == LISTEN) return NULL;
+    uintptr_t tag = (uintptr_t)tcp_ext_arg_get(pcb, persona_slot);
+    *peer = (unsigned)(tag & TAG_PEER);
+    return tag ? persona_by_id((unsigned)(tag >> TAG_PERSONA_SHIFT)) : NULL;
+}
+
+/* lwIP recibió un segmento para un bloque suyo, ya comprobó su suma y pasó sus campos al orden
+ * de la máquina. Si es un SYN a un puerto que escucha, se mira qué opciones trae: si el puerto es
+ * señuelo, on_decoy_syn las anota enseguida. Si es de una conexión señuelo que acordó escalar
+ * ventanas, se desescala la del par: lwIP, compilado sin escala, la leería tal cual. */
+signed char net_persona_in(struct tcp_pcb *pcb, struct tcp_hdr *hdr, unsigned short optlen, unsigned short opt1len, unsigned char *opt2,
+                           struct pbuf *p)
+{
+    (void)optlen;
+    (void)opt2;
+    (void)p;
+    if (pcb->state == LISTEN) {
+        if (tcp_ext_arg_get(pcb, persona_slot)) {               /* un puerto señuelo: listen_on */
+            syn_peer = (uint8_t)persona_peer_offers((const uint8_t *)hdr + TCP_HLEN, opt1len);
+        }
+        return ERR_OK;
+    }
+    unsigned peer;
+    const persona_t *who = persona_of(pcb, &peer);
+    if (who && !(TCPH_FLAGS(hdr) & TCP_SYN)) {
+        hdr->wnd = persona_peer_window(who, peer, hdr->wnd);
+    }
+    return ERR_OK;
+}
+
+/* Una conexión nueva a un puerto señuelo, antes de que lwIP le conteste el SYN: toma el TTL del
+ * perfil y se anota qué perfil es y qué ofreció el par. Solo los puertos señuelo tienen esto
+ * registrado, y su perfil anotado en el bloque que escucha (listen_on). */
+static err_t on_decoy_syn(u8_t id, struct tcp_pcb_listen *lpcb, struct tcp_pcb *npcb)
+{
+    uintptr_t persona = (uintptr_t)tcp_ext_arg_get((const struct tcp_pcb *)lpcb, id) >> TAG_PERSONA_SHIFT;
+    const persona_t *who = persona_by_id((unsigned)persona);
+    if (!who) return ERR_OK;
+    npcb->ttl = who->ttl;
+    tcp_ext_arg_set(npcb, id, (void *)((persona << TAG_PERSONA_SHIFT) | syn_peer));
+    return ERR_OK;
+}
+static const struct tcp_ext_arg_callbacks decoy_callbacks = { .passive_open = on_decoy_syn };
+
+/* Cuántos bytes de opciones lleva un segmento. lwIP solo le pone opciones (el MSS, 4 bytes) a
+ * un SYN: a ese se le suman las del perfil. */
+unsigned char net_persona_optlen(const struct tcp_pcb *pcb, unsigned char internal_len)
+{
+    unsigned peer;
+    const persona_t *who = persona_of(pcb, &peer);
+    if (!who || internal_len != 4) return internal_len;         /* producción: lwIP, tal cual */
+    return (unsigned char)(internal_len + persona_syn_extra(who, peer));
+}
+
+/* lwIP terminó de armar un segmento y todavía no calculó su suma: acá toma la forma del perfil. */
+unsigned int *net_persona_shape(struct pbuf *p, struct tcp_hdr *hdr, const struct tcp_pcb *pcb, unsigned int *opts)
+{
+    (void)p;
+    unsigned peer;
+    const persona_t *who = persona_of(pcb, &peer);
+    if (!who) return opts;
+    unsigned done = (unsigned)((const uint8_t *)opts - (const uint8_t *)hdr) - TCP_HLEN;
+    return (unsigned int *)((uint8_t *)opts + persona_shape(who, peer, (uint8_t *)hdr, done));
+}
+
+static void send_now(conn_t *c, const uint8_t *data, uint32_t len)
+{
+    if (tcp_write(c->pcb, data, (u16_t)len, TCP_WRITE_FLAG_COPY) == ERR_OK) {
+        tcp_output(c->pcb);
+    } else {
+        sddf_dprintf("net_stack: tcp_write falló, respuesta descartada (conn %u)\n", (unsigned)(c - conns));
+    }
+}
+
+static void release(conn_t *c)
+{
+    if (!c->held_len) return;
+    send_now(c, c->held, c->held_len);
+    c->held_len = 0;
+    held--;
+}
+
+/* El tick de lwIP por hora absoluta. 0: el modo de siempre (ver on_timer). */
+static uint64_t tick_due_ns;
+static uint64_t rearm_from_ns;      /* hay que volver a pedir el temporizador; la hora de cuando se supo */
+
+/* Retiene una respuesta de un slot señuelo hasta su hora. Una por conexión: si llega otra antes,
+ * la anterior sale ya, para no cambiar el orden. No frena a nadie: net_stack sigue atendiendo. */
+static void hold(conn_t *c, const uint8_t *data, uint32_t len)
+{
+    uint32_t delay = persona_delay_ms(c->who, data, len);
+    release(c);
+    if (delay == 0 || len > sizeof c->held) {
+        send_now(c, data, len);
+        return;
+    }
+    uint64_t now = sddf_timer_time_now(timer_config.driver_id);
+    memcpy(c->held, data, len);
+    c->held_len = (uint16_t)len;
+    c->release_ns = now + (uint64_t)delay * NS_IN_MS;
+    held++;
+    if (!tick_due_ns) {
+        tick_due_ns = now + LWIP_TICK_MS * NS_IN_MS;
+    }
+    rearm_from_ns = now;
+}
+
+static void release_due(uint64_t now)
+{
+    for (unsigned i = 0; held && i < L_NET_CONNS; i++) {
+        if (conns[i].held_len && conns[i].release_ns <= now) {
+            release(&conns[i]);
+        }
+    }
+}
+
+/* Pide el temporizador para lo que venza primero: una respuesta retenida o el tick de lwIP.
+ * Pedirlo reemplaza al pedido anterior. */
+static void rearm(uint64_t now)
+{
+    uint64_t next = tick_due_ns;
+    for (unsigned i = 0; held && i < L_NET_CONNS; i++) {
+        if (conns[i].held_len && conns[i].release_ns < next) {
+            next = conns[i].release_ns;
+        }
+    }
+    sddf_timer_set_timeout(timer_config.driver_id, next > now ? next - now : NS_IN_MS / 4);
+}
+
+static void drain_tick(void);
+
+/* El temporizador. Sin respuestas retenidas es lo de siempre: un tick de lwIP cada LWIP_TICK_MS,
+ * sin mirar la hora. Solo desde que hay alguna retenida (slots señuelo) y hasta el tick
+ * siguiente se mira el reloj: el temporizador se acorta hasta la que venza primero, y el tick de
+ * lwIP se lleva por hora absoluta para no perderlo (como mucho se atrasa una vez, menos de un
+ * tick). */
+static void on_timer(void)
+{
+    if (tick_due_ns) {
+        uint64_t now = sddf_timer_time_now(timer_config.driver_id);
+        release_due(now);
+        if (now < tick_due_ns) {
+            rearm(now);
+            return;
+        }
+        tick_due_ns = held ? now + LWIP_TICK_MS * NS_IN_MS : 0;
+        rearm_from_ns = held ? now : 0;
+    }
+    sddf_lwip_process_timeout();
+    drain_tick();
+    if (!tick_due_ns) {
+        sddf_timer_set_timeout(timer_config.driver_id, LWIP_TICK_MS * NS_IN_MS);
+    }
 }
 
 /* Suelta el bloque de lwIP de una conexión cuyo par ya cerró (o que hay que
@@ -202,6 +384,7 @@ static err_t on_accept(void *arg, struct tcp_pcb *pcb, err_t err)
     if (!to_gate(SOT_STREAM_OPEN, c, &o, sizeof o)) return ERR_VAL;
     c->state = CONN_OPEN;
     c->pcb = pcb;
+    c->who = persona_by_id(service_personas[index]);
     tcp_arg(pcb, c);
     tcp_recv(pcb, on_recv);
     tcp_err(pcb, on_err);
@@ -246,13 +429,12 @@ static void from_gate(void)
         if (h.conn >= L_NET_CONNS || h.len > (uint32_t)n - sizeof h) continue;
         conn_t *c = &conns[h.conn];
         if (c->state != CONN_OPEN || h.epoch != c->epoch) continue;     /* ya no existe, o es de la anterior en ese lugar */
-        if (h.type == SOT_STREAM_DATA) {
-            if (tcp_write(c->pcb, rec + sizeof h, (u16_t)h.len, TCP_WRITE_FLAG_COPY) == ERR_OK) {
-                tcp_output(c->pcb);
-            } else {
-                sddf_dprintf("net_stack: tcp_write falló, respuesta descartada (conn %u)\n", h.conn);
-            }
+        if (h.type == SOT_STREAM_DATA && c->who) {
+            hold(c, rec + sizeof h, h.len);             /* slot señuelo: sale a su hora */
+        } else if (h.type == SOT_STREAM_DATA) {
+            send_now(c, rec + sizeof h, h.len);         /* producción: sale ya */
         } else if (h.type == SOT_STREAM_CLOSE) {
+            release(c);                                 /* lo retenido sale antes de cerrar */
             conn_drain(c);
         }
     }
@@ -276,7 +458,16 @@ static void listen_on(uint16_t port)
         return;
     }
     tcp_accept(l, on_accept);
-    sddf_dprintf("net_stack: escuchando en :%d\n", port);
+    int index = port_index(port);
+    const persona_t *who = index < 0 ? NULL : persona_by_id(service_personas[index]);
+    if (who) {
+        tcp_ext_arg_set_callbacks(l, persona_slot, &decoy_callbacks);
+        tcp_ext_arg_set(l, persona_slot, (void *)((uintptr_t)service_personas[index] << TAG_PERSONA_SHIFT));
+        sddf_dprintf("net_stack: escuchando en :%d (senuelo: huella %s, TTL %u, ventana %u, demora %u a %u ms)\n", port, who->name, who->ttl,
+                     who->syn_window, who->delay_min_ms, who->delay_min_ms + who->delay_span_ms);
+    } else {
+        sddf_dprintf("net_stack: escuchando en :%d\n", port);
+    }
 }
 
 void init(void)
@@ -287,6 +478,7 @@ void init(void)
     net_buffers_init(&tx_h, 0);
     sddf_lwip_init(&lib_sddf_lwip_config, &net_config, &timer_config, rx_h, tx_h, L_NET_IP, NULL, netif_up, NULL, NULL, NULL);
     sddf_timer_set_timeout(timer_config.driver_id, LWIP_TICK_MS * NS_IN_MS);
+    persona_slot = tcp_ext_arg_alloc_id();
 
     for (unsigned i = 0; i < L_SLOT_COUNT; i++) {
         listen_on(service_ports[i]);
@@ -299,11 +491,13 @@ void notified(microkit_channel ch)
     if (ch == net_config.rx.id) {
         sddf_lwip_process_rx();
     } else if (ch == timer_config.driver_id) {
-        sddf_lwip_process_timeout();
-        drain_tick();
-        sddf_timer_set_timeout(timer_config.driver_id, LWIP_TICK_MS * NS_IN_MS);
+        on_timer();
     } else if (ch == L_NETSTACK_CH_GATE) {
         from_gate();
+    }
+    if (rearm_from_ns) {
+        rearm(rearm_from_ns);
+        rearm_from_ns = 0;
     }
     if (gate_dirty) { gate_dirty = false; microkit_notify(L_NETSTACK_CH_GATE); }
     sddf_lwip_maybe_notify();

@@ -159,6 +159,8 @@ static proto_answer_t modbus_decoy_attenuated(const void *decoys, const uint8_t 
     decoy_request_t q;
     uint32_t err_at;
     if (parse_request(msg, len, &q, &err_at) != COMIC_OK) return PROTO_ANSWER_NONE;
+    uint8_t refused = decoy_device_exception(decoys, &q);      /* lo que contestaría el equipo que se aparenta */
+    if (refused) return exception(msg, len, refused, out, cap, out_len);
     *out_len = decoy_answer(decoys, &q, out, cap);
     return *out_len ? PROTO_ANSWER_MESSAGE : PROTO_ANSWER_NONE;
 }

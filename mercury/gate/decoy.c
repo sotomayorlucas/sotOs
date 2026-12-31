@@ -99,6 +99,17 @@ size_t decoy_answer(const decoy_table_t *t, const decoy_request_t *q, uint8_t *o
     }
 }
 
+uint8_t decoy_device_exception(const decoy_table_t *t, const decoy_request_t *q)
+{
+    if (t->functions != 0 && (q->fc >= 32 || !(t->functions & (1u << q->fc)))) return 1;       /* ILLEGAL FUNCTION */
+    if (!t->strict_map || q->fc < 1 || q->fc > 4) return 0;
+    uint32_t quantity = q->quantity_or_value;
+    for (uint32_t i = 0; i < quantity && i < 2000u; i++) {
+        if (!range_of(t, q->fc, (uint16_t)(q->addr + i))) return 2;                             /* ILLEGAL DATA ADDRESS */
+    }
+    return 0;
+}
+
 uint8_t decoy_exception_for(const decoy_table_t *t, uint16_t status, uint32_t err_at)
 {
     for (unsigned i = 0; i < t->nrejects; i++) {

@@ -72,9 +72,14 @@ static const decoy_range_t slot4_ranges[] = {
     { DECOY_HOLDING,  0,   16, 640, 0 },        /* nivel y consignas, quietos */
     { DECOY_INPUT,    0,   16, 1012, 1 },
 };
+/* El slot 4 es un señuelo (layout.h): su tabla dice además cómo es el equipo. Una terminal de
+ * nivel no tiene bobinas ni escrituras múltiples (lee registros y escribe de a uno) y su mapa es
+ * fijo: lo que no implementa lo contesta con la excepción 01 y lo que no tiene, con la 02, como
+ * manda la norma. Es un equipo de ejemplo: no se copió de uno real. */
 const decoy_table_t decoy_table_slot4 = {
     .name = "tanque", .ranges = slot4_ranges, .nranges = COUNT(slot4_ranges), .fill = 0,
     .rejects = common_rejects, .nrejects = COUNT(common_rejects), .default_exception = EXC_DEVICE_FAILURE,
+    .functions = (1u << 3) | (1u << 4) | (1u << 6), .strict_map = 1,
 };
 
 /* slot 2 (DNP3): aparenta la celda de un alimentador de una subestación. */
