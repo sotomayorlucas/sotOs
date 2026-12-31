@@ -3,6 +3,7 @@
 #   make            imagen build/loader.img
 #   make run        QEMU con gráficos (ventana)
 #   make test       pruebas de host + smoke en QEMU
+#   make verify     verificación acotada con CBMC y Kani (antes: third_party/fetch_verify.sh)
 #
 #   make ARCH=riscv64 [run|test]   lo mismo para rv64gc (QEMU `virt` RISC-V), en build/riscv64/
 #
@@ -648,12 +649,23 @@ test: all nanovm host-tests
 test-quick: all host-tests
 	$(RUN_TESTS) --quick
 
+# Verificación acotada (v0.7): CBMC sobre el C de la frontera y Kani sobre el motor de sotDB. No es
+# parte de `make test`: pide herramientas que se bajan aparte (third_party/fetch_verify.sh, unos
+# 900 MiB). Mira los fuentes, que son los mismos para todas las arquitecturas.
+verify: $(CONTRACT_H)
+	SOTOS_BUILD=$(B) python3 tests/cbmc/run.py
+	$(MAKE) --no-print-directory -C core/sotdb kani
+# Defectos plantados: cada uno tiene que ser encontrado por el arnés que le toca.
+verify-mutants: $(CONTRACT_H)
+	SOTOS_BUILD=$(B) python3 tests/cbmc/run.py --mutants
+	$(MAKE) --no-print-directory -C core/sotdb kani-mutants
+
 clean:
 	rm -rf $(B)
 
 # Una receta que falla no deja su salida a medio hacer con fecha nueva.
 .DELETE_ON_ERROR:
 
-.PHONY: all run clean nanovm run-nanovm test test-quick host-tests
+.PHONY: all run clean nanovm run-nanovm test test-quick host-tests verify verify-mutants
 # Las dependencias de este build, sin las de los builds de otras arquitecturas que viven adentro.
 -include $(shell find $(B) -name '*.d' $(if $(filter build,$(B)),$(foreach a,$(ARCHS),-not -path 'build/$(a)/*')) 2>/dev/null)

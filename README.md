@@ -39,7 +39,7 @@ y el `dice:` los pone el compositor.
 
 ## Estado
 
-**v0.6.0.** Es un prototipo de investigación; "Clementina" es el nombre de la
+**v0.7.0.** Es un prototipo de investigación; "Clementina" es el nombre de la
 futura 1.0 ([hoja de versiones](docs/ROADMAP.md)). Corre en QEMU `virt`, en
 dos arquitecturas desde el mismo árbol: aarch64 y, desde v0.5, RISC-V de 64
 bits (`rv64gc`). La de RISC-V es el mismo sistema sin el slot 1: ahí no hay
@@ -52,6 +52,7 @@ arquitectura ([dónde está cada diferencia](docs/ARCHITECTURE.md), sección 9).
 | Funciona con límites que conviene leer antes | **DNP3**: un fragmento por trama; sin reensamblado, sin secuencia seleccionar-operar, sin respuestas no solicitadas ni tramas de gestión del enlace, y los objetos son opacos para el contrato. Los CRC-16 no están en el contrato: los comprueba una etapa escrita a mano ([qué es generado y qué no](docs/ARCHITECTURE.md), sección 3.9). **sotFS**: una bitácora de solo agregar con CRC64, no un sistema de archivos; nada está firmado y el orquestador todavía no carga nada desde el disco ([límites](core/sotfs/README.md)). **Deception**: tablas de señuelos sin estado entre pedidos ([qué contesta y qué no](mercury/gate/decoy.h)). Las ventanas de la nanoVM: un cliente Wayland de socket, no GTK ni SDL, y los píxeles cruzan una consola virtio ([límites](userland/wayland_bridge/README.md)). El VMM de sotHyper se asume comprometible por su invitado y queda fuera del TCB; reiniciar la nanoVM con conexiones entrando no es confiable ([detalle](execution/sothyper/README.md)) |
 | En RISC-V (`make ARCH=riscv64`) | lo de la primera fila **menos el slot 1 y todo lo que depende de él** (la nanoVM, su cliente Wayland, arrastre y apilado de sus ventanas): arranque, escritorio con teclado y puntero, red, los dos slots LucAs con Modbus/TCP y DNP3 y sus invitados `riscv64` en las mismas 17 llamadas, Shadow Twin con sus dos gemelos y su watchdog, cupos, y la persistencia entre arranques. Se prueba con la misma batería; lo que falta sale informado como omitido. Solo en QEMU: ningún hardware |
 | No migrado | daVE (ABI de Windows), el grafo de sotFS del sotOs anterior, deception con personas y red sintética, gestión de flotas |
+| Verificación acotada (`make verify`) | desde v0.7, con CBMC y Kani: la etapa de enlace de DNP3 para todas las tramas posibles, los anillos entre PDs con el otro extremo hostil, las cápsulas (con la criptografía abstraída) y partes del motor de sotDB. Dice cosas sobre **todas** las entradas dentro de unas cotas, y nada fuera de ellas. Qué, con qué cotas y qué queda afuera: [ARCHITECTURE.md §6](docs/ARCHITECTURE.md) |
 | Verificación formal | **ninguna** de este código, y la configuración de seL4 que usa Microkit no hereda la prueba en ninguna de las dos arquitecturas: en RISC-V, donde está más cerca, por cuatro razones que no dependen de este repositorio. Ver [ARCHITECTURE.md §6](docs/ARCHITECTURE.md) |
 
 Clementina unifica dos proyectos anteriores: el **sotOs** previo (confinamiento
@@ -104,6 +105,8 @@ ventana al frente, y la barra de título la arrastra. En `sotsh`: `help`,
 make test          # todo: invariantes, host, langsec, las dos imágenes en QEMU y la persistencia entre arranques
 make test-quick    # sin langsec ni el perfil sin escritorio
 make run-nanovm    # solo el slot 1, sin pantalla: sotsh por el serie, Modbus en 127.0.0.1:25020
+
+third_party/fetch_verify.sh && make verify    # verificación acotada con CBMC y Kani (unos 900 MiB, unos minutos)
 ```
 
 ## El sistema

@@ -842,7 +842,10 @@ Detalle y límites en [execution/sothyper/README.md](../execution/sothyper/READM
 
 ## 6. Qué está verificado formalmente y qué no
 
-**Nada del código de este repositorio está verificado formalmente.**
+**Nada del código de este repositorio está verificado formalmente.** Desde
+v0.7 una parte chica tiene *verificación acotada*, que es otra cosa: una
+herramienta recorrió todas las entradas dentro de unas cotas. Cuál, con qué
+cotas y qué queda afuera está al final de esta sección.
 
 Sobre el kernel, según la documentación de seL4 consultada el 2026-12-30
 ([configuraciones verificadas](https://docs.sel4.systems/projects/sel4/verified-configurations.html),
@@ -925,8 +928,8 @@ tipo, con su alcance a la vista:
   para los dos contratos de DNP3. Lo escribió el mismo autor: un malentendido
   compartido de la especificación no se detecta.
 - CBMC cerraba seguridad de memoria del reconocedor C para tres contratos en
-  MercuriOS. No se volvió a correr acá, y los contratos de respuestas y los
-  de DNP3 son nuevos.
+  MercuriOS. Desde v0.7 se corre acá, en su contexto, el de las cápsulas
+  (`mcp1_envelope`); los de Modbus y los de DNP3, no.
 - Las invariantes del grafo, incluida la de un solo escritor por región de
   contrato y la separación entre slots y entre gemelos, se comprueban sobre el SDF.
   Es alcanzabilidad sobre un grafo no dirigido: conservadora, pero un chequeo,
@@ -1106,8 +1109,8 @@ qué el kernel de RISC-V tampoco hereda la suya). Lo que hay:
   hardware RISC-V. Las mediciones de la sección 9 son de esa emulación.
 
 **Lo que agrega v0.6, y sus límites.** sotDB dentro de `sotfs`. **Nada de
-esto está verificado formalmente, ni con verificación acotada**: ni el motor,
-ni su frontera con C, ni `store.c`. Lo que hay son pruebas, y esto es lo que
+esto está verificado formalmente** (partes del motor tienen verificación
+acotada desde v0.7; su frontera con C y `store.c`, no). Lo que hay son pruebas, y esto es lo que
 cubren y lo que no.
 
 - *El motor.* Rust `no_std` con `#![forbid(unsafe_code)]`: que no lee ni
@@ -1163,6 +1166,69 @@ cubren y lo que no.
   binario del PD.
 - *Se probó en QEMU 11.1.4 con emulación TCG, en una máquina*, en las dos
   arquitecturas.
+
+**Lo que agrega v0.7, y sus límites.** Verificación acotada de lo que está
+escrito a mano en la frontera y del motor de sotDB, y tres defectos menos.
+**Sigue sin haber ninguna prueba formal.** La diferencia importa: CBMC y Kani
+exploran *todas* las entradas dentro de unas cotas, no una muestra como una
+prueba, pero fuera de esas cotas no dicen nada, y miran el código fuente con su
+propio modelo de la máquina, no el binario ni el compilador. Se corren con
+`make verify`, aparte de `make test`; las herramientas están fijadas en
+`third_party/verify.lock`.
+
+| Qué | Herramienta | Qué se comprobó | Con qué cotas |
+|---|---|---|---|
+| `mercury/dnp3/dnp3_link.c` | CBMC 6.11.0 | ningún acceso fuera de los buffers, que miden lo justo, y ninguna cuenta desborda; la delimitación no pasa de lo que hay; desarmar una trama y rearmarla da la misma, CRC incluidos | **todas** las tramas que el formato admite: los 251 largos de datos de usuario, con cualquier contenido |
+| `sot/ring.h` | CBMC | con el otro extremo hostil (su índice vale cualquier cosa, y otra en cada lectura): ningún acceso afuera, nadie escribe la región ajena, un índice imposible se descarta; y entre dos extremos honestos, FIFO | anillos de hasta 32 bytes de datos (23 para FIFO). El sistema usa de 4 a 28 KiB |
+| cápsulas MCP1 (`capsule_open.c`, `capsule_seal.c` y el reconocedor generado) | CBMC | ningún acceso afuera; qué se exige para aceptar; que un rechazo no cambia la secuencia; y que lo sellado se abre | cápsulas de cualquier largo hasta el máximo más 8 bytes. **Ed25519 y SHA-256 abstraídos**: de ellos no se afirma nada |
+| el motor de sotDB (`format.rs`, `io.rs`, `node.rs`, `wide.rs`, `freelist.rs`, `superblock.rs`) | Kani 0.69.0 | ningún pánico ni desborde al leer bytes cualesquiera; qué cumple un nodo, una página de libres o un superbloque que se acepta; que partir un nodo deja dos mitades válidas; las dos reglas de reciclado de páginas; y que el asignador conserva su invariante | la partición, para **cualquier cantidad de entradas**; las reglas de reciclado y la lectura de enteros, para todos los valores; el resto, nodos de 2 o 3 entradas y claves de 1 o 2 bytes. La tabla completa está en [core/sotdb/README.md](../core/sotdb/README.md) |
+
+Cada arnés dice en su encabezado qué comprueba, y cada familia tiene defectos
+plantados que tiene que encontrar (`make verify-mutants`: 25 de CBMC y
+16 de Kani). Un caso que se queda sin tiempo o memoria cuenta como falla.
+
+Lo que esto **no** dice:
+
+- *El orden de la memoria.* CBMC modela una memoria secuencialmente
+  consistente. Que las barreras de `sot/ring.h` alcancen en AArch64 y en RISC-V
+  no lo comprueba ninguna herramienta acá; lo sostienen la lectura del código y
+  que las pruebas corren en las dos.
+- *Los anillos de verdad.* El código es el mismo para cualquier capacidad y toda
+  posición se enmascara con ella, pero que lo comprobado con 32 bytes valga con
+  28 KiB es un argumento, no un resultado.
+- *El resto de la frontera.* `gate.c`, los descriptores de protocolo, los
+  señuelos, LucAs, el VMM, Shadow Twin, `store.c` y la frontera de sotDB con C
+  tienen pruebas y nada más.
+- *Que DNP3 esté bien entendido.* Desarmar y rearmar son inversas; que el CRC
+  sea el de la norma lo dicen dos valores publicados.
+- *El motor de sotDB entero.* `db.rs` (transacciones, commit, propagación),
+  SHA-256 y la frontera con C no pasaron por Kani; ni nodos con más entradas
+  que las de la tabla. Varias funciones se reemplazan por otra que permite lo
+  mismo o más; que el reemplazo sea válido es un argumento escrito al lado.
+
+Los tres defectos:
+
+- *El asignador de páginas de sotDB se quedaba sin lugar.* Lo encontró Kani, y
+  es la clase de cosa para la que sirve: el arnés necesitaba suponer algo que
+  el motor no garantizaba. Después de cientos de cambios chicos con una
+  generación fijada (`fs snapshot`), un cambio grande fallaba con un error
+  interno aunque el disco estuviera casi vacío. No dañaba nada: la transacción
+  se abortaba y lo confirmado seguía entero. Está arreglado, con su regresión.
+- *La carrera al reusar un lugar está cerrada.* Un registro que llegaba tarde,
+  de una conexión anterior, se aplicaba a la que ocupaba el lugar en ese
+  momento. Cada conexión lleva ahora una época (`sot/stream.h`) y lo que viene
+  con otra se descarta. Vale entre `net_stack` y el gate, y entre el gate y los
+  tres slots. La época no autentica: un slot puede mentir sobre las suyas, y
+  solo se perjudica a sí mismo.
+- *Un slot comprometido se prueba en el sistema de verdad.* Hasta v0.6 solo en
+  el host. `tests/hostile_slot_qemu.py` pone un PD hostil en el lugar del slot
+  2, con las mismas capacidades, y lo hace atacar al gate, al compositor y a
+  `sotsh` de trece maneras; los demás slots siguen contestando y, cuando
+  escribe donde el SDF no lo deja, falta él solo. **Es una lista de ataques
+  elegidos a mano, no una búsqueda**: que no haya otro camino lo dicen las
+  invariantes del SDF. Tampoco mide canales laterales. Con el anillo lleno sin
+  parar, el pedido más lento de un vecino tardó menos de 0,2 s; es una medición
+  en QEMU con la máquina libre, no una garantía de tiempo.
 
 ## 7. Niveles de ejecución
 

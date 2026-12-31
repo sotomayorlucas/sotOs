@@ -11,7 +11,7 @@
 | **v0.4** | Segundo protocolo detrás de Mercury (DNP3) | hecha, con lo que quedó afuera anotado abajo |
 | **v0.5** | Portabilidad RISC-V (`rv64gc`) | hecha sobre QEMU, con lo que quedó afuera anotado abajo |
 | **v0.6** | sotDB dentro de `sotfs`: evidencia transaccional y autenticada por hashes | hecha, con lo que quedó afuera anotado abajo |
-| **v0.7** | Verificación acotada: lo que se pueda comprobar con herramientas, dicho con su alcance | pendiente |
+| **v0.7** | Verificación acotada: lo que se pueda comprobar con herramientas, dicho con su alcance | hecha, con lo que quedó afuera anotado abajo |
 | **v0.8** | Contratos con estado (P-13) | pendiente |
 | **v0.9** | Compatibilidad y escritorio; evidencia firmada | pendiente |
 | **v1.0 Clementina** | Cierre: contratos congelados, auditoría, distribución estable y reproducible | pendiente |
@@ -173,15 +173,32 @@ P-11, y en [ARCHITECTURE.md](ARCHITECTURE.md), sección 6. Tocó `core/sotdb/`,
 `core/sotfs/`, `core/ipc_contracts/` (dos operaciones al final de
 `sot/fs_ctl.h`), `userland/sotsh/` (dos comandos), el `Makefile` y `tests/`.
 
+**v0.7 · verificación acotada.** Comprobar con herramientas, y decir con qué
+alcance, lo que hasta acá solo tenía pruebas. Lo que entró (v0.7.0):
+
+- *CBMC sobre el C escrito a mano de la frontera*: la etapa de enlace de DNP3,
+  para todas las tramas que el formato admite; los anillos, con el otro extremo
+  hostil; y las cápsulas, con su reconocedor generado.
+- *Kani sobre el motor de sotDB*: leer bytes cualesquiera, qué
+  cumple cada página que se acepta, la partición de nodos para cualquier
+  cantidad de entradas, y el reciclado de páginas. Encontró un defecto real en
+  el asignador, que está arreglado.
+- *Defectos plantados* en las dos: cada arnés tiene que encontrar los suyos.
+- *La época en `sot/stream.h`*: la carrera que v0.5 dejó abierta al reusar el
+  lugar de una conexión está cerrada en los cinco PDs que hablan ese contrato.
+- *Un slot comprometido en QEMU*: un PD hostil con las capacidades del slot 2
+  ataca a la frontera, al compositor y a `sotsh`, y los demás siguen.
+
+Lo que quedó afuera **a propósito**: que el reconocedor generado acepte
+exactamente su gramática (P-02) y probar las invariantes del SDF (P-12), que no
+son problemas acotados. Lo que quedó afuera **porque no hay con qué**: el orden
+de la memoria en los anillos. Qué dice y qué no dice cada resultado está en
+[ARCHITECTURE.md](ARCHITECTURE.md), sección 6. Tocó `core/ipc_contracts/`
+(`sot/stream.h`), los cinco PDs que lo hablan, `core/sotdb/` (enganches de los
+arneses y un arreglo del asignador), `third_party/`, el `Makefile` y `tests/`.
+
 **Lo que sigue, en orden.**
 
-- **v0.7 · verificación acotada.** Lo que antes figuraba como "después de
-  v0.5": comprobar con herramientas, y decir con qué alcance, lo que hoy solo
-  tiene pruebas. Candidatos, de más chico a más grande: el deserializado y la
-  regla de partición de sotDB y su frontera con C; la etapa de enlace de DNP3
-  escrita a mano; el reconocedor generado (P-02); las invariantes del SDF
-  (P-12). Depende de poder instalar las herramientas; lo que no se pueda
-  correr se dice, no se simula.
 - **v0.8 · contratos con estado** (P-13): lo que DNP3 necesita y hoy se corta
   (seleccionar y después operar, fragmentos, respuestas no solicitadas), sin
   máquinas de estado escritas a mano en `gate.c`.
