@@ -162,8 +162,8 @@ biblioteca probada en el host, entra al sistema que arranca. Lo que entró
 Lo que quedó afuera **a propósito**: un PD `sotdb` propio (era el plan de la
 "fase 2", más abajo; se resolvió sin agregar PDs), migrar discos del formato
 anterior (se rechazan sin tocarlos), y pasar los eventos a sotDB. Lo que
-quedó afuera **porque no hay con qué**: un `barrier` que el medio cumpla (el
-camino de bloques que usamos no ofrece un vaciado que llegue al dispositivo;
+quedó afuera **porque no hay con qué**: un `barrier` que el medio cumpla (no se
+comprobó que el pedido de vaciado tenga efecto en el medio;
 la durabilidad sigue siendo "escrito y releído igual"), y cualquier
 verificación que no sea una prueba (ni Kani ni Miri están instalados). Lo que
 quedó afuera **sin haberlo buscado**: detectar que el disco, o un superbloque,
@@ -327,7 +327,7 @@ y no aparecen PDs, canales ni regiones nuevas. Se mantiene lo que el plan
 pedía: nunca en el camino caliente (el gate escribe en su anillo y no espera a
 nadie) y `sotfs` no entra al TCB de G1 a G5. Lo que el plan dejaba sin
 resolver sobre `barrier` se resolvió diciendo la verdad: no hay un vaciado
-que llegue al dispositivo, y la durabilidad es la de la relectura
+comprobado hasta el medio, y la durabilidad es la de la relectura
 ([core/sotfs/README.md](../core/sotfs/README.md)). Los eventos del gate no
 pasaron a sotDB; los `.mrepro` y los blobs, sí. No hubo perfil SDF propio
 porque el SDF no cambió.

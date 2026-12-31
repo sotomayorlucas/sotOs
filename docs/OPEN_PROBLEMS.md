@@ -403,9 +403,9 @@ artefactos; el "anclar en otro lado", no.
   monótono con una clave que `sotfs` no tenga? ¿Dónde vive ese contador si el
   disco entero es del atacante? Y los eventos de la bitácora siguen con CRC64.
 - **Durabilidad de verdad.** sotDB supone un `barrier` que el medio cumple, y
-  el camino de bloques que usamos no ofrece un vaciado que llegue al
-  dispositivo: hoy la durabilidad es "escrito y releído igual". Hace falta un
-  driver que negocie y use el vaciado del dispositivo, y probar con cortes de
+  sotOs no comprobó ni afirma que su pedido de vaciado tenga efecto en el
+  medio: hoy la durabilidad es "escrito y releído igual". Hace falta un
+  vaciado comprobado de punta a punta, y probar con cortes de
   energía de verdad (del anfitrión, o en hardware) y con un medio que deje
   sectores a medio escribir.
 - **No bloquear el PD.** `sotfs` espera cada respuesta del driver mirando la

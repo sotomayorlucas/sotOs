@@ -121,10 +121,9 @@ Medido en QEMU (emulación TCG): cada operación síncrona esperó un período d
 
 **Hoy, casi nada, y por eso no se depende de ella.** El PD le manda al driver
 un pedido de vaciado (`BLK_REQ_FLUSH`) y espera su respuesta, porque es lo que
-el contrato de sotDB pide y es donde un driver que lo implemente lo va a
-recibir. Pero el camino de bloques que usamos hoy **no ofrece un vaciado que
-llegue al dispositivo**: que ese pedido vuelva bien no dice que el medio haya
-hecho algo.
+el contrato de sotDB pide. Pero sotOs **no comprobó ni afirma que ese pedido
+tenga efecto en el medio**: que vuelva bien no se toma como prueba de que lo
+escrito sea estable.
 
 Lo que queda de verdad es lo mismo que tenía la bitácora:
 

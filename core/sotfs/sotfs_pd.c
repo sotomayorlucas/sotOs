@@ -38,9 +38,9 @@
  *    acota acá, al lado de cada pedido, además de en sotfs.c.
  * Qué no:
  *  - `barrier` no es una promesa del medio. El PD le manda al driver un pedido
- *    de vaciado (BLK_REQ_FLUSH) y espera su respuesta, pero el camino de
- *    bloques que usamos hoy no lo lleva hasta el dispositivo: la durabilidad
- *    real es "el dispositivo dio la escritura por completa y al releerla
+ *    de vaciado (BLK_REQ_FLUSH) y espera su respuesta, pero no se comprobó
+ *    ni se afirma que tenga efecto en el medio: la durabilidad que se sostiene
+ *    es "el dispositivo dio la escritura por completa y al releerla
  *    devolvió lo mismo". Qué sobrevive a qué está en core/sotfs/README.md.
  *  - El driver y el dispositivo ven todo lo que se guarda y pueden devolver
  *    otra cosa. Un cambio parcial lo detectan el CRC64 o los hashes; un disco
@@ -434,7 +434,7 @@ int sotdb_dev_write(uint64_t page_no, const uint8_t *buf)
     return 0;
 }
 
-/* Le pide al driver que vacíe. Hoy esa respuesta no significa que el medio lo hizo (ver
+/* Le pide al driver que vacíe. Esa respuesta no se toma como prueba de que el medio lo hizo (ver
  * el encabezado): lo que sostiene a un commit es la relectura de cada página. */
 int sotdb_dev_barrier(void)
 {

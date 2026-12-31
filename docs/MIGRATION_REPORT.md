@@ -687,7 +687,7 @@ base). Las pruebas que leían esas líneas se actualizaron.
   driver mirando la cola y cediendo el procesador (`disk_sync`), hasta 500
   períodos. Es simple y lento (10 ms por operación en QEMU), y por eso existe
   I20.
-- *`barrier` manda un pedido de vaciado que hoy no llega al dispositivo.* Se
+- *`barrier` manda un pedido de vaciado cuyo efecto en el medio no se comprobó.* Se
   manda igual, se cuenta, y no se depende de él: cada página se relee y se
   compara. Está dicho en `core/sotfs/README.md` y en ARCHITECTURE, sección 6.
 - *El formato viejo se rechaza, no se migra.* La zona que hoy es de sotDB

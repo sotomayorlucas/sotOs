@@ -1135,8 +1135,8 @@ cubren y lo que no.
   Las dos, y el motor, las escribió el mismo autor.
 - *`barrier` no es una promesa del medio.* sotDB supone que, cuando `barrier`
   vuelve, lo escrito es estable. `sotfs` manda un pedido de vaciado y espera su
-  respuesta, pero el camino de bloques que usamos hoy no ofrece un vaciado que
-  llegue al dispositivo. La durabilidad que hay es la de v0.3, página por
+  respuesta, pero no se comprobó ni se afirma que ese pedido tenga efecto en
+  el medio. La durabilidad que hay es la de v0.3, página por
   página: el dispositivo dio la escritura por completa y al releerla devolvió
   lo mismo. Se probó matando a QEMU con una transacción a medio escribir (al
   reabrir está la última generación confirmada, entera, en las dos
