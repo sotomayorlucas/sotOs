@@ -518,9 +518,12 @@
     <map mr="mr_blkq_resp"    vaddr="0x40002000" perms="rw" />
   </protection_domain>
 
-  <!-- sotFS: bitácora de evidencia con WAL y CRC64 (core/sotfs). Habla con el driver de
-       bloques, con mercury_gate (que le manda evidencia por un anillo que solo el gate
-       escribe) y con sotsh_orch. Prioridad por debajo de la frontera: nunca la demora. -->
+  <!-- sotFS: la evidencia en el disco (core/sotfs): una bitácora con WAL y CRC64 y, desde v0.6,
+       sotDB (core/sotdb) en la otra mitad. Habla con el driver de bloques, con mercury_gate (que
+       le manda evidencia por un anillo que solo el gate escribe) y con sotsh_orch. Prioridad por
+       debajo de la frontera, de la red y del driver, presupuesto menor que el período y 64 KiB
+       de pila: sotfs espera al disco mirando la cola, y así esa espera no demora a nadie
+       (tests/check_sdf.py, I20). -->
   <protection_domain name="sotfs" priority="190" budget="2000" period="10000" stack_size="0x10000">
     <program_image path="sotfs.elf" />
     <map mr="mr_blkq_info"    vaddr="0x40000000" perms="r"  setvar_vaddr="blk_storage_info_vaddr" />
