@@ -44,7 +44,10 @@ HARNESS = 'tests/cbmc/%s_harness.c'
 
 TIME_LIMIT = 150                # segundos por caso; los más largos tardan menos de 60
 MEMORY_LIMIT = 2 * 1024 ** 3    # bytes de espacio de direcciones por caso
-MEMORY_PER_JOB = 300 * 1024 ** 2    # lo que se reserva por caso al decidir cuántos van a la vez (el mayor usa 230 MiB)
+# Lo que se reserva por caso al decidir cuántos van a la vez: los de RESP usan hasta 910 MiB, los
+# demás no pasan de 230.
+MEMORY_PER_JOB = {'resp': 1000 * 1024 ** 2}
+MEMORY_PER_JOB_OTHERS = 300 * 1024 ** 2
 
 CHECKS = ['--no-standard-checks', '--bounds-check', '--pointer-check', '--pointer-overflow-check',
           '--signed-overflow-check', '--undefined-shift-check', '--div-by-zero-check', '--unwinding-assertions']
@@ -253,18 +256,17 @@ def verdict(case, tag, overlay=None):
     return result, int(counted.group(2)) if counted else 0, time.time() - start, usage.ru_maxrss // 1024, failed
 
 
-def default_jobs():
+def default_jobs(family):
     """Cuántos casos a la vez: los que entran en la memoria libre, sin tomar todos los procesadores."""
     available = int(re.search(r'MemAvailable:\s+(\d+)', Path('/proc/meminfo').read_text()).group(1)) * 1024
-    return max(1, min((os.cpu_count() or 2) * 2 // 3, available // 2 // MEMORY_PER_JOB))
+    return max(1, min((os.cpu_count() or 2) * 2 // 3, available // 2 // MEMORY_PER_JOB.get(family, MEMORY_PER_JOB_OTHERS)))
 
 
 def run_cases(cases, jobs):
     failed = False
-    with ThreadPoolExecutor(jobs) as pool:
-        results = list(pool.map(lambda c: (c, verdict(c, c.name)), cases))
     for family in dict.fromkeys(c.family for c in cases):
-        mine = [(c, v) for c, v in results if c.family == family]
+        with ThreadPoolExecutor(jobs or default_jobs(family)) as pool:
+            mine = list(pool.map(lambda c: (c, verdict(c, c.name)), [c for c in cases if c.family == family]))
         bad = [(c, v) for c, v in mine if v[0] != 'ok']
         failed = failed or bool(bad)
         print('  %s %s: %d casos, %d propiedades; el mas largo %.0f s y %d MiB' % (
@@ -292,7 +294,7 @@ def run_mutants(families, jobs):
     shutil.rmtree(OUT / 'mutants', ignore_errors=True)
     todo = [(i, m) for i, m in enumerate(MUTANTS, 1) if m[3][0].family in families]
     planted = {i: plant(i, m) for i, m in todo}
-    with ThreadPoolExecutor(jobs) as pool:
+    with ThreadPoolExecutor(jobs or min(default_jobs(f) for f in families)) as pool:
         results = list(pool.map(lambda im: [verdict(c, 'mutant%d' % im[0], planted[im[0]]) for c in im[1][3]], todo))
     missed = 0
     for (i, m), verdicts in zip(todo, results):
@@ -321,12 +323,11 @@ def main():
         return 1
     OUT.mkdir(parents=True, exist_ok=True)
     families = args.families or list(FAMILIES)
-    jobs = args.jobs or default_jobs()
     start = time.time()
-    print('CBMC %s, %d casos a la vez%s' % (
-        subprocess.run([str(CBMC), '--version'], capture_output=True, text=True).stdout.split()[0], jobs,
+    print('CBMC %s%s' % (
+        subprocess.run([str(CBMC), '--version'], capture_output=True, text=True).stdout.split()[0],
         ', defectos plantados' if args.mutants else ''))
-    failed = run_mutants(families, jobs) if args.mutants else run_cases([c for c in all_cases() if c.family in families], jobs)
+    failed = run_mutants(families, args.jobs) if args.mutants else run_cases([c for c in all_cases() if c.family in families], args.jobs)
     print('  %.0f s' % (time.time() - start))
     return 1 if failed else 0
 

@@ -113,25 +113,26 @@ resto del sistema arranca igual.
 `mercury_gate` gobierna una tabla estática de slots. Lo que define a cada uno
 está en tres lugares que `tests/check_sdf.py` mantiene de acuerdo (I14):
 
-| | slot 0 | slot 1 | slot 2 |
-|---|---|---|---|
-| PD | `lucas_slot_0` (+ `sotbox_0`) | `sothyper_vmm_0` (+ VM `sotbox_nanovm_0`) | `lucas_slot_2` (+ `sotbox_2`) |
-| Puerto TCP (`layout.h`) | `:502` | `:5020` | `:20000` |
-| Protocolo (`slots[]` de `gate.c`) | Modbus/TCP | Modbus/TCP | DNP3 |
-| Anillos del gate | `mr_stream_gate_slot0_*`, `slot0_vaddr` | `mr_stream_gate_slot1_*`, `slot1_vaddr` | `mr_stream_gate_slot2_*`, `slot2_vaddr` |
-| Canal del gate | 3 | 7 | 9 |
-| Enlace de cápsulas | `gate_slot0` | `gate_slot1` | `gate_slot2` |
-| Canal del compositor | 20 | 21 | 22 |
-| Canal de `sotsh_orch` | 4 | 6 | 8 |
-| Shadow Twin | sí (`twin_slot_0`, canales 3 y 4 de `mercury_shadow`, enlace `shadow_twin0`) | no | sí (`twin_slot_2`, canales 7 y 8, enlace `shadow_twin2`) |
-| Cupo de conexiones (`L_SLOT_CONNS`) | 4 | 4 | 4 |
-| Tabla de señuelos (`decoy_tables.c`) | `bombeo` | `medidor` | `subestacion` |
+| | slot 0 | slot 1 | slot 2 | slot 3 |
+|---|---|---|---|---|
+| PD | `lucas_slot_0` (+ `sotbox_0`) | `sothyper_vmm_0` (+ VM `sotbox_nanovm_0`) | `lucas_slot_2` (+ `sotbox_2`) | `lucas_slot_3` (+ `sotbox_3`) |
+| Puerto TCP (`layout.h`) | `:502` | `:5020` | `:20000` | `:6379` |
+| Protocolo (`slots[]` de `gate.c`) | Modbus/TCP | Modbus/TCP | DNP3 | RESP |
+| Anillos del gate | `mr_stream_gate_slot0_*`, `slot0_vaddr` | `mr_stream_gate_slot1_*`, `slot1_vaddr` | `mr_stream_gate_slot2_*`, `slot2_vaddr` | `mr_stream_gate_slot3_*`, `slot3_vaddr` |
+| Canal del gate | 3 | 7 | 9 | 10 |
+| Enlace de cápsulas | `gate_slot0` | `gate_slot1` | `gate_slot2` | `gate_slot3` |
+| Canal del compositor | 20 | 21 | 22 | ninguno: no tiene ventana |
+| Canal de `sotsh_orch` | 4 | 6 | 8 | 9 |
+| Shadow Twin | sí (`twin_slot_0`, canales 3 y 4 de `mercury_shadow`, enlace `shadow_twin0`) | no | sí (`twin_slot_2`, canales 7 y 8, enlace `shadow_twin2`) | sí (`twin_slot_3`, canales 9 y 10, enlace `shadow_twin3`) |
+| Cupo de conexiones (`L_SLOT_CONNS`) | 4 | 4 | 4 | 4 |
+| Tabla de señuelos (`decoy_tables.c`) | `bombeo` | `medidor` | `subestacion` | `cache-web` |
 
 ## Agregar un slot
 
 1. Copiar el bloque de un slot existente con sus regiones (`mr_stream_gate_slotN_*`,
    `mr_ctl_shell_slotN_*`, `mr_wl_slotN_*` y la memoria de su invitado).
-2. Darle un canal a `mercury_gate`, uno al compositor (id 22..29) y uno a `sotsh_orch`.
+2. Darle un canal a `mercury_gate`, uno al compositor (id 22..29; ninguno si no va a
+   tener ventana, como el slot 3) y uno a `sotsh_orch`.
 3. Agregar su fila a `slots[]` en `mercury/gate/gate.c` (con su puerto en
    `layout.h`, su protocolo, su enlace en `LINKS` del `Makefile` y su tabla de
    señuelos en `mercury/gate/decoy_tables.c`), el par en `core/orch/orch.c` y

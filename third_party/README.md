@@ -26,8 +26,9 @@ Kani 0.69.0, con el compilador de Rust que ese Kani pide, están fijadas en
 construir ni para `make test`, no se instala nada en el sistema y no cambian
 el compilador con que se arma la imagen. Las usa `make verify`.
 
-Dos de las dependencias no son infraestructura sino el **código legado que el
-sistema confina**: libmodbus 3.1.10 (el servidor Modbus de los slots 0 y 1) y
-opendnp3 2.0.1 (la estación remota DNP3 del slot 2). Valen las mismas reglas:
+Tres de las dependencias no son infraestructura sino el **código legado que el
+sistema confina**: libmodbus 3.1.10 (el servidor Modbus de los slots 0 y 1),
+opendnp3 2.0.1 (la estación remota DNP3 del slot 2) y el lector de hiredis
+0.14.1 (el almacén clave-valor RESP del slot 3). Valen las mismas reglas:
 se obtienen de acá, se compilan sin modificar y cada una entra solo en su
 programa invitado (`build/guest/*.elf`), nunca en un PD del sistema.

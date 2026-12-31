@@ -35,6 +35,10 @@ partir de third_party/pins.lock y no se modifica.
                                                    estáticamente en el otro programa invitado
                                                    (build/guest/dnp3_outstation.elf), junto con código
                                                    propio bajo MIT; no entra en ningún otro binario
+   hiredis 0.14.1                BSD-3-Clause      su lector del protocolo y sus cadenas (read.c, sds.c)
+                                                   se enlazan en el programa invitado del slot 3
+                                                   (build/guest/kv_server.elf), junto con código
+                                                   propio bajo MIT; no entra en ningún otro binario
    Linux e initrd de referencia  GPL-2.0 y otras   invitado de sotHyper, de Trustworthy Systems
    dtc                           GPL-2.0-or-later  herramienta de host
    Arm GNU Toolchain, Rust       varias            herramientas de host
@@ -45,9 +49,9 @@ partir de third_party/pins.lock y no se modifica.
 
    Una imagen de sistema (build/loader.img) combina el kernel seL4 (GPL-2.0-only)
    con programas de espacio de usuario separados. La imagen de la demo incluye
-   además un ejecutable enlazado con libmodbus (LGPL) y otro enlazado con opendnp3
+   además un ejecutable enlazado con libmodbus (LGPL), otro enlazado con opendnp3
    (Apache-2.0, que pide conservar su aviso de licencia y su archivo NOTICE al
-   redistribuir). Quien distribuya imágenes tiene que cumplir esas licencias; este
+   redistribuir) y otro con hiredis (BSD-3-Clause, que pide conservar su aviso). Quien distribuya imágenes tiene que cumplir esas licencias; este
    repositorio no distribuye ninguna.
 
 ------------------------------------------------------------------------------

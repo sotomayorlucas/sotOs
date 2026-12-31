@@ -12,7 +12,7 @@ dos arquitecturas: aarch64 y riscv64 (`make ARCH=riscv64`).
 | `arch/<arquitectura>/guest_cpu.h` | **lo único del servidor que depende de la arquitectura**: en qué registros viaja una llamada y con qué instrucción se hace. Seis funciones sobre los registros del hilo invitado; `lucas.c` no nombra ninguno |
 | `arch/<arquitectura>/guest_elf.h` | qué máquina tiene que declarar el ELF que se carga |
 | `stub.c` | la imagen vacía con la que arranca el PD hijo |
-| `guest/` | programas Linux estáticos con una libc mínima (cómo arrancan y cómo llaman al sistema, en `guest/arch/<arquitectura>/`): `modbus_server` (libmodbus sin modificar), que corre acá y también dentro de la nanoVM de sotHyper; `dnp3_outstation` (opendnp3 2.0.1 sin modificar, en C++ sin biblioteca estándar: [guest/dnp3/](guest/dnp3/README.md)), que corre en el slot 2; y `wl_demo` (un cliente Wayland), que corre solo en la nanoVM |
+| `guest/` | programas Linux estáticos con una libc mínima (cómo arrancan y cómo llaman al sistema, en `guest/arch/<arquitectura>/`): `modbus_server` (libmodbus sin modificar), que corre acá y también dentro de la nanoVM de sotHyper; `dnp3_outstation` (opendnp3 2.0.1 sin modificar, en C++ sin biblioteca estándar: [guest/dnp3/](guest/dnp3/README.md)), que corre en el slot 2; `kv_server` (el lector de hiredis 0.14.1 sin modificar, con un almacén clave-valor nuestro encima: [guest/resp/](guest/resp/)), que corre en el slot 3; y `wl_demo` (un cliente Wayland), que corre solo en la nanoVM |
 
 ## Cómo se atrapa una llamada
 
@@ -51,8 +51,7 @@ Un proceso, un hilo, ELF estático no PIE, y **17 llamadas al sistema**:
 
 Están todas en una tabla (`lucas_syscalls`, en `lucas.c`) y no hay otro camino
 por el que se atienda una llamada. `tests/check_lucas_syscalls.py` lee esa
-tabla **del binario** (`lucas_slot.elf`, `lucas_slot2.elf` y los dos gemelos,
-`twin_slot.elf` y `twin_slot2.elf`) y falla si no son exactamente esas 17.
+tabla **del binario** (los tres slots y sus tres gemelos) y falla si no son exactamente esas 17.
 Llevar un segundo programa, en otro lenguaje y con otro protocolo, no agregó
 ninguna: lo que el invitado DNP3 necesitaba se resolvió en su libc mínima. La cuenta es una decisión de alcance
 ([ROADMAP.md](../../docs/ROADMAP.md), principio 1): LucAs es para servicios
@@ -88,7 +87,7 @@ sotHyper y el andamio se borró entero: `lucas_gfx.c`, `guest_shm.[ch]`,
 
 ## Variantes
 
-El mismo `lucas.c` se compila cuatro veces (ver el `Makefile`). Entre una
+El mismo `lucas.c` se compila seis veces (ver el `Makefile`). Entre una
 variante y otra cambian la identidad con que verifica cápsulas, el contrato
 que esas cápsulas tienen que atestiguar, el tamaño de la memoria del invitado
 y el programa; el código que atiende llamadas es el mismo.
@@ -99,8 +98,10 @@ y el programa; el código que atiende llamadas es el mismo.
 | `twin_slot_0` | `twin_slot.elf` | `modbus_server` | `modbus.tcp.request` | ninguna | solo `mercury_shadow` |
 | `lucas_slot_2` | `lucas_slot2.elf` | `dnp3_outstation` | `dnp3.request` | una terminal, igual | por Mercury (slot 2, `:20000`) |
 | `twin_slot_2` | `twin_slot2.elf` | `dnp3_outstation` | `dnp3.request` | ninguna | solo `mercury_shadow` |
+| `lucas_slot_3` | `lucas_slot3.elf` | `kv_server` | `resp.request` | ninguna | por Mercury (slot 3, `:6379`) |
+| `twin_slot_3` | `twin_slot3.elf` | `kv_server` | `resp.request` | ninguna | solo `mercury_shadow` |
 
-`sotsh`: `slot 0 status|start|stop`, `slot 2 status|start|stop`.
+`sotsh`: `slot <n> status|start|stop`, con `n` 0, 2 o 3.
 
 El LucAs de sotOs (x86_64, ~250 llamadas, hilos, señales, VFS, enlazado
 dinámico) no se portó: sus traps y su manejo de memoria dependían de sotKernel.
