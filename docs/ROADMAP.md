@@ -13,7 +13,7 @@
 | **v0.6** | sotDB dentro de `sotfs`: evidencia transaccional y autenticada por hashes | hecha, con lo que quedó afuera anotado abajo |
 | **v0.7** | Verificación acotada: lo que se pueda comprobar con herramientas, dicho con su alcance | hecha, con lo que quedó afuera anotado abajo |
 | **v0.8** | Contratos con estado (P-13) y un tercer protocolo (RESP) | hecha, con lo que quedó afuera anotado abajo |
-| **v0.9** | Compatibilidad y escritorio; evidencia firmada | pendiente |
+| **v0.9** | Compatibilidad y escritorio: dAVE, programas de Linux de verdad, evidencia firmada | hecha, con lo que quedó afuera anotado abajo |
 | **v1.0 Clementina** | Cierre: contratos congelados, auditoría, distribución estable y reproducible | pendiente |
 
 ## Qué contiene cada una
@@ -217,19 +217,31 @@ con qué**: los plazos (el gate no tiene reloj). Está en
 `core/orch/`, `userland/sotsh/`, `execution/lucas/guest/`, `third_party/`, el
 `Makefile` y `tests/`.
 
+**v0.9 · compatibilidad y escritorio.** Lo que entró (v0.9.0):
+
+- *dAVE*: un ejecutable de consola de Windows ARM64 en el slot 4, con 20
+  funciones congeladas y comprobadas contra el binario.
+- *Programas de Linux de verdad en el escritorio*: una terminal y un visor de
+  Alpine sin modificar, a la vez, cada uno con su túnel y sus regiones.
+- *Evidencia firmada* que sale numerada y encadenada, y un verificador externo
+  que nota un disco vuelto atrás.
+- *Programas firmados* que entran por sotDB, para los slots 3 y 4.
+
+Lo que quedó afuera **a propósito**: ventanas de Windows, x86 y la biblioteca de C
+de Microsoft. Lo que quedó afuera **porque no hay con qué**: un ancla que
+recuerde el contador si nadie de afuera lo vio (pide un TPM o parecido). Tocó
+`execution/`, `userland/`, `core/`, `mercury/gate/`, `system/`, `tools/`,
+`third_party/`, el `Makefile` y `tests/`.
+
 **Lo que sigue, en orden.**
 
-- **v0.9 · compatibilidad y escritorio.** Software sin modificar por el camino
-  de sotHyper y `wayland_bridge` (principio 1), y evidencia firmada: la raíz
-  de sotDB con un contador, que es lo que falta para notar un disco vuelto
-  atrás, y cargar desde sotDB algo verificado por su hash.
 - **v1.0 · cierre.** Congelar contratos y formato en disco, auditar, y la
   tabla final de qué tiene prueba formal, qué verificación acotada y qué solo
   pruebas.
 
 El problema de x7 en LucAs (P-01) sigue sin versión.
 
-Fuera hasta nuevo aviso: daVE, y el perfil deception completo (personas, red
+Fuera hasta nuevo aviso: el perfil deception completo (personas, red
 sintética). Las dos cosas de las que dependía ese perfil ya están (sotHyper
 detrás de Mercury desde v0.2, sotFS desde v0.3); lo que hay hoy de deception
 son tablas de señuelos sin estado.
@@ -244,7 +256,11 @@ contradice uno de estos puntos no entra, o entra con el desvío aislado y escrit
 LucAs es para servicios chicos y estáticos, donde importa que el slot sea
 mínimo. La compatibilidad con software Linux sin modificar la da sotHyper, con
 `wayland_bridge` para lo gráfico. No se planifica llevar LucAs a cientos de
-llamadas al sistema ni retomar daVE mientras ese camino resuelva el problema.
+llamadas al sistema.
+
+Lo mismo vale para dAVE (v0.9), que es al Win32 de consola lo que LucAs a Linux:
+20 funciones congeladas, para servicios hechos a su medida. Un programa de Windows
+que pida más no es un motivo para que crezca.
 
 En la práctica: si una pieza nueva necesita muchas llamadas que LucAs no tiene
 (sockets Unix, `mmap` de archivos, hilos), se integra sobre sotHyper en lugar de
@@ -418,6 +434,6 @@ identidad de una configuración.
 
 **Lo que no está en el plan.** Parser o lenguaje de consultas, replicación,
 escritores concurrentes. Y, solo como posibilidad lejana: si alguna vez
-existiera una personalidad Windows (daVE, hoy fuera hasta nuevo aviso por el
-principio 1), su Registro es un árbol clave-valor transaccional por sesión y
+existiera una personalidad de Windows más grande que dAVE (que no tiene Registro, y
+por el principio 1 no se planifica), su Registro es un árbol clave-valor transaccional por sesión y
 este motor sería el lugar natural para respaldarlo, con un prefijo por sesión.

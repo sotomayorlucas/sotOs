@@ -2,8 +2,8 @@
 
 | Archivo | Qué es |
 |---|---|
-| `clementina.system` | el sistema en `qemu_virt_aarch64`: escritorio, red, Mercury, Shadow Twin, el disco con sotFS y cuatro slots (0: LucAs con Modbus/TCP, 1: nanoVM de sotHyper, 2: LucAs con DNP3, 3: LucAs con RESP). Es el archivo de referencia de la política |
-| `clementina_riscv64.system` | el mismo sistema en `qemu_virt_riscv64` (v0.5), sin el slot 1 |
+| `clementina.system` | el sistema en `qemu_virt_aarch64`: escritorio, red, Mercury, Shadow Twin, el disco con sotFS y cinco slots (0: LucAs con Modbus/TCP, 1: nanoVM de sotHyper, 2: LucAs con DNP3, 3: LucAs con RESP, 4: dAVE con un programa de Windows). Es el archivo de referencia de la política |
+| `clementina_riscv64.system` | el mismo sistema en `qemu_virt_riscv64` (v0.5), sin los slots 1 y 4 |
 | `clementina_nanovm.system` | el slot 1 solo, sin escritorio: red, gate, VMM y `sotsh` por puerto serie. Mismos binarios. Solo AArch64 |
 | `include/layout.h` | las direcciones y tamaños del SDF que también necesita el código C y que no dependen de la placa, y la tabla de puertos de los slots |
 | `board/<placa>/board_layout.h` | lo mismo, para lo que sí depende de la placa: dónde está cada transporte virtio, las direcciones físicas de DMA, la forma del reloj |
@@ -113,19 +113,19 @@ resto del sistema arranca igual.
 `mercury_gate` gobierna una tabla estática de slots. Lo que define a cada uno
 está en tres lugares que `tests/check_sdf.py` mantiene de acuerdo (I14):
 
-| | slot 0 | slot 1 | slot 2 | slot 3 |
-|---|---|---|---|---|
-| PD | `lucas_slot_0` (+ `sotbox_0`) | `sothyper_vmm_0` (+ VM `sotbox_nanovm_0`) | `lucas_slot_2` (+ `sotbox_2`) | `lucas_slot_3` (+ `sotbox_3`) |
-| Puerto TCP (`layout.h`) | `:502` | `:5020` | `:20000` | `:6379` |
-| Protocolo (`slots[]` de `gate.c`) | Modbus/TCP | Modbus/TCP | DNP3 | RESP |
-| Anillos del gate | `mr_stream_gate_slot0_*`, `slot0_vaddr` | `mr_stream_gate_slot1_*`, `slot1_vaddr` | `mr_stream_gate_slot2_*`, `slot2_vaddr` | `mr_stream_gate_slot3_*`, `slot3_vaddr` |
-| Canal del gate | 3 | 7 | 9 | 10 |
-| Enlace de cápsulas | `gate_slot0` | `gate_slot1` | `gate_slot2` | `gate_slot3` |
-| Canal del compositor | 20 | 21 | 22 | ninguno: no tiene ventana |
-| Canal de `sotsh_orch` | 4 | 6 | 8 | 9 |
-| Shadow Twin | sí (`twin_slot_0`, canales 3 y 4 de `mercury_shadow`, enlace `shadow_twin0`) | no | sí (`twin_slot_2`, canales 7 y 8, enlace `shadow_twin2`) | sí (`twin_slot_3`, canales 9 y 10, enlace `shadow_twin3`) |
-| Cupo de conexiones (`L_SLOT_CONNS`) | 4 | 4 | 4 | 4 |
-| Tabla de señuelos (`decoy_tables.c`) | `bombeo` | `medidor` | `subestacion` | `cache-web` |
+| | slot 0 | slot 1 | slot 2 | slot 3 | slot 4 |
+|---|---|---|---|---|---|
+| PD | `lucas_slot_0` (+ `sotbox_0`) | `sothyper_vmm_0` (+ VM `sotbox_nanovm_0`) | `lucas_slot_2` (+ `sotbox_2`) | `lucas_slot_3` (+ `sotbox_3`) | `dave_slot_4` (+ `sotbox_4`) |
+| Puerto TCP (`layout.h`) | `:502` | `:5020` | `:20000` | `:6379` | `:5030` |
+| Protocolo (`slots[]` de `gate.c`) | Modbus/TCP | Modbus/TCP | DNP3 | RESP | Modbus/TCP |
+| Anillos del gate | `mr_stream_gate_slot0_*`, `slot0_vaddr` | `mr_stream_gate_slot1_*`, `slot1_vaddr` | `mr_stream_gate_slot2_*`, `slot2_vaddr` | `mr_stream_gate_slot3_*`, `slot3_vaddr` | `mr_stream_gate_slot4_*`, `slot4_vaddr` |
+| Canal del gate | 3 | 7 | 9 | 10 | 11 |
+| Enlace de cápsulas | `gate_slot0` | `gate_slot1` | `gate_slot2` | `gate_slot3` | `gate_slot4` |
+| Canal del compositor | 20 | 21 | 22 | ninguno: no tiene ventana | ninguno: no tiene ventana |
+| Canal de `sotsh_orch` | 4 | 6 | 8 | 9 | 10 |
+| Shadow Twin | sí (`twin_slot_0`, canales 3 y 4 de `mercury_shadow`, enlace `shadow_twin0`) | no | sí (`twin_slot_2`, canales 7 y 8, enlace `shadow_twin2`) | sí (`twin_slot_3`, canales 9 y 10, enlace `shadow_twin3`) | no |
+| Cupo de conexiones (`L_SLOT_CONNS`) | 4 | 4 | 4 | 4 | 4 |
+| Tabla de señuelos (`decoy_tables.c`) | `bombeo` | `medidor` | `subestacion` | `cache-web` | `tanque` |
 
 ## Agregar un slot
 

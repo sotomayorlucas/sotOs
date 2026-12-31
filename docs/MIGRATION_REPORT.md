@@ -870,11 +870,63 @@ con ella de identidad: las cápsulas y los `.mrepro` nuevos llevan la de la v2.
   arrancado.
 - No hay marcas `TODO(clementina)` nuevas.
 
+### 7.12 v0.9.0: compatibilidad, escritorio y evidencia
+
+**Qué cambió.**
+
+| Antes (v0.8.0) | Ahora |
+|---|---|
+| solo programas de Linux | además, uno de Windows: el slot 4 corre un PE32+ ARM64 de consola sobre dAVE, con 20 funciones congeladas |
+| un cliente Wayland por nanoVM, y era nuestro | tres, y dos de ellos son programas de verdad: `havoc` y `swayimg`, de Alpine, sin modificar |
+| el programa de cada slot venía en la imagen del sistema | los slots 3 y 4 pueden cargar otro desde sotDB, firmado: `slot 3 load <blob>` |
+| la evidencia quedaba en el disco | `fs export` la saca en paquetes numerados, encadenados y firmados, y `tools/verify_evidence.py` los comprueba afuera |
+| 4 slots, 31 PDs | 5 slots, 33 PDs. En RISC-V siguen siendo 4 y 30, sin los slots 1 y 4 |
+| `check_sdf.py`: 68, 56 y 12 defectos plantados | 78, 57 y 12 |
+
+**Qué se escribió.** `execution/dave/`, `core/image/`, `core/orch/image_load.[ch]`,
+`sot/image.h`, `sot/export.h`, tres herramientas del host (`tools/sotimg.c`,
+`tools/sotfs_put.c`, `tools/verify_evidence.py`), `tools/guest_apps.py`, y sus
+pruebas. **LucAs sigue en 17 llamadas**: lo que ganó `lucas.c` es un pedido de
+control más, y solo en el slot 3.
+
+**Terceros nuevos.** 22 paquetes binarios de Alpine Linux 3.23 (aarch64), fijados
+por SHA-256 en `third_party/pins.lock`. Corren adentro de la nanoVM; ningún PD
+enlaza nada de ellos. El programa de Windows se compila con el rustc que ya
+estaba fijado.
+
+**Defectos propios que aparecieron.**
+
+- El compositor le mandaba a un cliente eventos más nuevos que la versión del
+  protocolo que había pedido. Con `wl_demo` no se veía; la libwayland de verdad
+  aborta. Lo encontró `swayimg` la primera vez que se conectó. Ahora cada objeto
+  recuerda su versión, y hay una prueba por versión.
+- `mkinitrd_overlay.py` no creaba directorios: los archivos nuevos del invitado
+  tenían que ir a uno que ya existiera.
+
+**Contratos que se extendieron**, siempre al final: `sot/ctl.h` (el pedido 10,
+en `sot/image.h`), `sot/fs_ctl.h` (38 y 39) y `sot/mercury_status.h` (los slots
+que no entran en los arreglos de v0.2 van en unos nuevos).
+
+**Decisiones que conviene conocer.**
+
+- *Un túnel por cliente, y no un multiplexor.* Repite cinco regiones por cliente
+  en el SDF. A cambio, el compositor no tuvo que aprender nada: cada cliente es un
+  canal, como siempre.
+- *La imagen viaja por el operador.* Unir `sotfs` con los slots habría sido más
+  directo y habría puesto al almacén de evidencia a una región de distancia de lo
+  que se confina.
+- *El paquete lleva la generación anterior a su propio registro.* La posterior
+  incluiría el hash del paquete, que incluye la generación.
+
+**Qué quedó a medias o sin hacer.** Lo que dice la sección 6 de
+[ARCHITECTURE.md](ARCHITECTURE.md): sin GTK, sin ancla de hardware, sin cargar
+contratos desde el disco, y dAVE con un solo programa probado.
+
 ### 7.5 Cosas que conviene saber antes de confiar en esto
 
 - **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
   2026-12-30, v0.4.0 incluida; v0.5.0 (las dos arquitecturas) entre el
-  2026-12-30 y el 2026-12-31; y v0.6.0, v0.7.0 y v0.8.0 (las dos) el 2026-12-31. No hay
+  2026-12-30 y el 2026-12-31; y v0.6.0 a v0.9.0 (las dos) el 2026-12-31. No hay
   hardware real ni otra versión de QEMU.
   Las pruebas en QEMU dependen del tiempo: con la máquina cargada por otros
   procesos algunas comprobaciones fallan y al repetirlas pasan

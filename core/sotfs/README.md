@@ -150,6 +150,16 @@ control solo entran blobs de hasta 1 KiB; el almacén admite hasta 64 KiB (la
 prueba de host registra uno de 11 KiB y uno de 64 KiB, en trozos de 1 KiB) pero
 no hay por dónde traerlos.
 
+Desde v0.9 hay dos cosas más. Una se carga: los slots 3 y 4 pueden correr un
+programa guardado acá como blob, si está firmado (`slot 3 load <blob>`,
+[sot/image.h](../ipc_contracts/include/sot/image.h)). Este PD entrega sus trozos
+verificados desde la raíz; que la imagen valga lo decide el slot. Los blobs de
+ese tamaño los pone `tools/sotfs_put.c`, con la máquina apagada. La otra sale:
+`fs export [n]` arma con un `.mrepro` un paquete numerado y firmado con la clave
+de este PD ([sot/export.h](../ipc_contracts/include/sot/export.h)), que se
+comprueba con `tools/verify_evidence.py`. El último número usado y el SHA-256 de
+su paquete están en la clave `meta/export` de sotDB.
+
 ## Si el motor de sotDB entra en pánico
 
 Un pánico de Rust es un defecto del motor (una invariante rota, un desborde

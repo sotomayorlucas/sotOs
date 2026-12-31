@@ -139,12 +139,12 @@ static void draw_summary(gfx_surf_t *s)
     bool deception = st.profile == SOT_PROFILE_DECEPTION;
     int x = gfx_text(s, 8, 6, "perfil ", COL_DIM, GFX_TRANSPARENT);
     x = gfx_text(s, x, 6, deception ? "DECEPTION" : "HARDENING", deception ? COL_DECOY : COL_REJECT, GFX_TRANSPARENT);
-    x = gfx_text(s, x, 6, "   atenuacion", COL_DIM, GFX_TRANSPARENT);
+    x = gfx_text(s, x, 6, "   atenuacion slot", COL_DIM, GFX_TRANSPARENT);
     /* Una por slot. El número de slots viene de otro PD: se acota al de la página. */
     uint32_t nslots = st.nslots < SOT_MERC_STATUS_SLOTS_MAX ? st.nslots : SOT_MERC_STATUS_SLOTS_MAX;
     for (uint32_t i = 0; i < nslots; i++) {
-        char label[] = " slot0: ";
-        label[5] = (char)('0' + i);
+        char label[] = "  0 ";             /* corto: los cinco slots entran en el renglon */
+        label[2] = (char)('0' + i);
         if (sot_merc_slot_attenuation(&st, i) == SOT_MERC_SLOT_ABSENT) continue;
         x = gfx_text(s, x, 6, label, COL_DIM, GFX_TRANSPARENT);
         x = gfx_text(s, x, 6, attenuation_name(sot_merc_slot_attenuation(&st, i)), COL_TEXT, GFX_TRANSPARENT);
@@ -159,12 +159,13 @@ static void draw_summary(gfx_surf_t *s)
 
     /* Los señuelos de deception, por clase y por slot. */
     x = 8;
-    x = put_number(s, x, 46, "senuelos: excepcion ", st.decoy_exceptions, COL_DECOY);
-    x = put_number(s, x, 46, "lectura ", st.decoy_reads, COL_DECOY);
-    x = put_number(s, x, 46, "escritura ", st.decoy_writes, COL_DECOY);
+    x = put_number(s, x, 46, "senuelos: excep. ", st.decoy_exceptions, COL_DECOY);
+    x = put_number(s, x, 46, "lect. ", st.decoy_reads, COL_DECOY);
+    x = put_number(s, x, 46, "escr. ", st.decoy_writes, COL_DECOY);
+    x = gfx_text(s, x, 46, "slot ", COL_DIM, GFX_TRANSPARENT);
     for (uint32_t i = 0; i < nslots; i++) {
-        char label[] = "slot0 ";
-        label[4] = (char)('0' + i);
+        char label[] = "0: ";
+        label[0] = (char)('0' + i);
         if (sot_merc_slot_attenuation(&st, i) == SOT_MERC_SLOT_ABSENT) continue;
         x = put_number(s, x, 46, label, sot_merc_slot_decoyed(&st, i), COL_TEXT);
     }
