@@ -197,7 +197,6 @@ SOTFS_CFLAGS := -Imercury/capsules -Icore/sotdb/ffi -I$(B)/gen/keys
 SOTFS_OBJ := $(patsubst %,$(O)/core/sotfs/%.o,sotfs_pd sotfs store crc64) $(O)/mercury/capsules/sha256.o \
              $(O)/mercury/capsules/ed25519.o
 $(O)/core/sotfs/%.o: CFLAGS += $(SOTFS_CFLAGS)
-$(O)/core/sotfs/sotfs_pd.o $(O)/core/sotfs/sotfs_pd_probe.o: $(KEY_H)
 $(B)/sotfs.elf: $(SOTFS_OBJ) $(B)/sotdb_ffi/libsotdb_ffi.a $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) --gc-sections $(filter %.o,$^) $(B)/sotdb_ffi/libsotdb_ffi.a $(LIBS) -o $@
 # La imagen de prueba del pánico: el mismo sistema, con un sotfs que al recibir `fs verify`
@@ -260,6 +259,8 @@ $(KEY_H): $(B)/mkkeys $(wildcard $(KEYS_DIR)/*.seed)
 	$(Q)$(B)/mkkeys $(B)/gen/keys $(KEYS_DIR) $(LINKS)
 	@touch $@
 $(CAPS_SEAL_OBJ) $(O)/mercury/gate/gate.o: $(CONTRACT_H) $(KEY_H)
+# sotfs firma la evidencia. La regla está acá, y no con las suyas, porque KEY_H recién existe ahora.
+$(O)/core/sotfs/sotfs_pd.o $(O)/core/sotfs/sotfs_pd_probe.o: $(KEY_H)
 $(O)/mercury/%.o: CFLAGS += -Imercury/capsules -Imercury/dnp3 -Imercury/resp -I$(B)/gen/keys
 # DNP3: la etapa de enlace escrita a mano y la tabla de funciones. Las usan el gate y Shadow Twin.
 DNP3_OBJ := $(patsubst %,$(O)/mercury/dnp3/%.o,dnp3_link dnp3_app)
