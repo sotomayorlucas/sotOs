@@ -649,7 +649,7 @@ QEMU_BASE := $(QEMU_MACHINE) $(subst @IMAGE@,$(B)/loader.img,$(QEMU_IMAGE)) \
     -device virtio-gpu-device,bus=virtio-mmio-bus.$(BUS_GPU),edid=off,blob=off,max_outputs=1,indirect_desc=off,event_idx=off \
     -device virtio-keyboard-device,bus=virtio-mmio-bus.$(BUS_KBD) \
     -device virtio-tablet-device,bus=virtio-mmio-bus.$(BUS_TABLET) \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-:6379,hostfwd=tcp:127.0.0.1:55020-:5030 \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-10.0.2.16:6379,hostfwd=tcp:127.0.0.1:55020-10.0.2.17:5030 \
     -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.$(BUS_NET) \
     -drive file=$(SOTFS_IMG),if=none,format=raw,id=sotfs0 \
     -device virtio-blk-device,drive=sotfs0,bus=virtio-mmio-bus.$(BUS_BLK)

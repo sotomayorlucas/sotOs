@@ -23,8 +23,13 @@ Y de los señuelos:
    que el slot 4 contesta las excepciones del equipo que aparenta y el slot 0,
    de producción, lo de siempre.
 
+Desde v1.3 cada slot señuelo es otro host, con su dirección IP: la prueba les
+habla a los tres (producción, el señuelo linux y el señuelo plc), comprueba que
+cada uno atiende solo lo suyo y que hasta un puerto cerrado o un ping contestan
+con el TTL de ese host.
+
 Los límites conocidos también se comprueban, para que la documentación no
-mienta: un puerto cerrado contesta igual para todos (hay una sola dirección IP).
+mienta: los tres hosts comparten la dirección MAC.
 
 Uso: net_persona_qemu.py
 """
@@ -40,7 +45,14 @@ import board
 import resp_frames as resp
 from qemu_harness import Qemu, split_pattern
 
-GUEST_IP = bytes([10, 0, 2, 15])            # L_NET_IP
+# Un host por clase de slot (system/include/layout.h, L_SLOT_IPS): los de producción comparten una
+# dirección, y cada señuelo tiene la suya.
+PROD_IP = bytes([10, 0, 2, 15])             # L_NET_IP
+LINUX_IP = bytes([10, 0, 2, 16])            # L_DECOY3_IP
+PLC_IP = bytes([10, 0, 2, 17])              # L_DECOY4_IP
+HOSTS = (PROD_IP, LINUX_IP, PLC_IP)
+HOST_OF = {502: PROD_IP, 5020: PROD_IP, 20000: PROD_IP, 6379: LINUX_IP, 5030: PLC_IP}
+dotted = lambda ip: '.'.join(str(b) for b in ip)
 MY_IP = bytes([10, 0, 2, 2])
 MY_MAC = bytes.fromhex('0200005ca77e')
 FIN, SYN, RST, PSH, ACK = 1, 2, 4, 8, 16
@@ -93,6 +105,7 @@ class Segment:
         ihl = (ip[0] & 15) * 4
         self.when = when
         self.ttl = ip[8]
+        self.src = bytes(ip[12:16])
         self.dont_fragment = bool(ip[6] & 0x40)
         tcp = ip[ihl:struct.unpack('!H', ip[2:4])[0]]
         self.sport, self.dport, self.seq, self.ack, off_flags, self.window = struct.unpack('!HHIIHH', tcp[:16])
@@ -114,7 +127,8 @@ class Wire:
         spare.bind(('127.0.0.1', 0))
         self.qemu_port = spare.getsockname()[1]
         spare.close()
-        self.guest_mac = None
+        self.macs = {}                      # la dirección MAC con que contesta cada host
+        self.pongs = []                     # respuestas a ping: (host, TTL)
         self.conns = {}
         self.bad_sums = 0
         self.segments = 0
@@ -131,29 +145,41 @@ class Wire:
         self.send((target_mac if op == 2 else b'\xff' * 6) + MY_MAC + b'\x08\x06'
                   + struct.pack('!HHBBH', 1, 0x0800, 6, 4, op) + MY_MAC + MY_IP + (target_mac if op == 2 else b'\0' * 6) + target_ip)
 
-    def send_tcp(self, sport, dport, seq, ack, flags, window, options=b'', payload=b''):
+    def send_ip(self, host, protocol, body):
+        ip = struct.pack('!BBHHHBBH', 0x45, 0, 20 + len(body), random.randrange(65536), 0x4000, 64, protocol, 0) + MY_IP + host
+        ip = ip[:10] + struct.pack('!H', csum(ip)) + ip[12:]
+        self.send(self.macs[host] + MY_MAC + b'\x08\x00' + ip + body)
+
+    def send_tcp(self, host, sport, dport, seq, ack, flags, window, options=b'', payload=b''):
         options = options.ljust((len(options) + 3) // 4 * 4, b'\x01')
         tcp = struct.pack('!HHIIHHHH', sport, dport, seq, ack, ((20 + len(options)) // 4) << 12 | flags, window, 0, 0) + options + payload
-        pseudo = MY_IP + GUEST_IP + struct.pack('!BBH', 0, 6, len(tcp))
-        tcp = tcp[:16] + struct.pack('!H', csum(pseudo + tcp)) + tcp[18:]
-        ip = struct.pack('!BBHHHBBH', 0x45, 0, 20 + len(tcp), random.randrange(65536), 0x4000, 64, 6, 0) + MY_IP + GUEST_IP
-        ip = ip[:10] + struct.pack('!H', csum(ip)) + ip[12:]
-        self.send(self.guest_mac + MY_MAC + b'\x08\x00' + ip + tcp)
+        pseudo = MY_IP + host + struct.pack('!BBH', 0, 6, len(tcp))
+        self.send_ip(host, 6, tcp[:16] + struct.pack('!H', csum(pseudo + tcp)) + tcp[18:])
+
+    def ping(self, host, seconds=3):
+        """Un eco ICMP a ese host: el TTL con que contesta, o None."""
+        have = len(self.pongs)
+        body = struct.pack('!BBHHH', 8, 0, 0, 0x5074, len(self.pongs) + 1) + b'clementina'
+        self.send_ip(host, 1, body[:2] + struct.pack('!H', csum(body)) + body[4:])
+        self.pump(seconds, lambda: len(self.pongs) > have)
+        return next((ttl for h, ttl in self.pongs[have:] if h == host), None)
 
     def on_frame(self, frame, when):
         kind = frame[12:14]
         if kind == b'\x08\x06' and len(frame) >= 42:
             op, sender_mac, sender_ip, target_ip = frame[20:22], frame[22:28], frame[28:32], frame[38:42]
-            if sender_ip == GUEST_IP:
-                self.guest_mac = sender_mac
+            if sender_ip in HOSTS:
+                self.macs[sender_ip] = sender_mac
             if op == b'\x00\x01' and target_ip == MY_IP:
                 self.arp(2, sender_mac, sender_ip)
-        elif kind == b'\x08\x00' and len(frame) >= 54 and frame[23] == 6 and frame[26:30] == GUEST_IP and frame[30:34] == MY_IP:
+        elif kind == b'\x08\x00' and len(frame) >= 42 and frame[23] == 1 and frame[26:30] in HOSTS and frame[30:34] == MY_IP and frame[34] == 0:
+            self.pongs.append((frame[26:30], frame[22]))
+        elif kind == b'\x08\x00' and len(frame) >= 54 and frame[23] == 6 and frame[26:30] in HOSTS and frame[30:34] == MY_IP:
             s = Segment(frame[14:], when)
             self.segments += 1
             self.bad_sums += not s.sums_ok
             c = self.conns.get(s.dport)
-            if c and s.sport == c.port:
+            if c and s.sport == c.port and s.src == c.host:
                 c.feed(s)
 
     def pump(self, seconds, until=lambda: False):
@@ -171,19 +197,23 @@ class Wire:
             self.on_frame(frame, time.monotonic())
         return True
 
-    def find_guest(self, seconds=20):
+    def find_hosts(self, seconds=20):
+        """Pregunta por ARP quién tiene cada dirección. Devuelve si contestaron las tres."""
         deadline = time.monotonic() + seconds
-        while not self.guest_mac and time.monotonic() < deadline:
-            self.arp(1, None, GUEST_IP)
-            self.pump(0.5, lambda: self.guest_mac)
-        return self.guest_mac is not None
+        while len(self.macs) < len(HOSTS) and time.monotonic() < deadline:
+            for host in HOSTS:
+                if host not in self.macs:
+                    self.arp(1, None, host)
+            self.pump(0.5, lambda: len(self.macs) == len(HOSTS))
+        return len(self.macs) == len(HOSTS)
 
 
 class Conn:
     """Lo mínimo de TCP para hablar con un puerto del invitado, mirando cada segmento que vuelve."""
 
-    def __init__(self, wire, port, window=64240):
+    def __init__(self, wire, port, window=64240, host=None):
         self.wire, self.port, self.window = wire, port, window
+        self.host = host or HOST_OF.get(port, PROD_IP)
         wire.next_port += 1
         self.sport = wire.next_port
         wire.conns[self.sport] = self
@@ -194,7 +224,7 @@ class Conn:
         self.data = []                      # los segmentos con datos nuevos, en orden
 
     def send(self, flags, payload=b'', options=b''):
-        self.wire.send_tcp(self.sport, self.port, self.seq, self.ack if flags & ACK else 0, flags, self.window, options, payload)
+        self.wire.send_tcp(self.host, self.sport, self.port, self.seq, self.ack if flags & ACK else 0, flags, self.window, options, payload)
         self.seq = (self.seq + len(payload) + bool(flags & SYN)) & 0xffffffff
 
     def feed(self, s):
@@ -270,9 +300,10 @@ def fingerprints(q, wire):
     serial = q.serial()
     said = lambda text: split_pattern(text).search(serial) is not None
     check('anuncia como señuelos el puerto 6379 (linux) y el 5030 (plc), con lo que van a mostrar',
-          said('net_stack: escuchando en :6379 (senuelo: huella linux, TTL 64, ventana 64240, demora 0 a 3 ms)')
-          and said('net_stack: escuchando en :5030 (senuelo: huella plc, TTL 30, ventana 8192, demora 8 a 40 ms)'))
-    check('y a los tres de produccion, no', all(said('net_stack: escuchando en :%d' % p) and (':%d (senuelo' % p) not in serial for p in (502, 5020, 20000)))
+          said('net_stack: escuchando en 10.0.2.16:6379 (senuelo: huella linux, TTL 64, ventana 64240, demora 0 a 3 ms)')
+          and said('net_stack: escuchando en 10.0.2.17:5030 (senuelo: huella plc, TTL 30, ventana 8192, demora 8 a 40 ms)'))
+    check('y a los tres de produccion, no, y en la direccion de siempre',
+          all(said('net_stack: escuchando en 10.0.2.15:%d' % p) and (':%d (senuelo' % p) not in serial for p in (502, 5020, 20000)))
 
     seen = {}
     for slot, port, want, request, good in ports():
@@ -454,13 +485,38 @@ def faithful_errors(q, wire):
     c.close()
 
 
+def separate_hosts(wire):
+    """Cada slot señuelo es otro host: su direccion, su puerto y nada mas, y todo lo que contesta
+    lleva el TTL de su perfil, tambien lo que contesta sin conexion."""
+    print('tres hosts en la red: produccion (10.0.2.15), el señuelo linux (10.0.2.16) y el señuelo plc (10.0.2.17)')
+    want_ttl = {PROD_IP: 255, LINUX_IP: 64, PLC_IP: 30}
+    pongs = {host: wire.ping(host) for host in HOSTS}
+    check('los tres contestan un ping, cada uno con el TTL de lo que aparenta: 255, 64 y 30', pongs == want_ttl,
+          {dotted(h): t for h, t in pongs.items()})
+
+    def knock(host, port):
+        """Un SYN a ese puerto de ese host: ('abre' o 'cerrado', TTL), o None si nadie contesta."""
+        c = Conn(wire, port, host=host)
+        s = c.open(SYN_LINUX, 3)
+        seen = ('abre', s.ttl) if s else ('cerrado', c.reset.ttl) if c.reset else None
+        c.close()
+        return seen
+    check('el puerto del señuelo linux (6379) esta cerrado en el host de produccion, y el RST sale con el TTL de la pila',
+          knock(PROD_IP, 6379) == ('cerrado', 255), knock(PROD_IP, 6379))
+    check('el del señuelo plc (5030), tambien', knock(PROD_IP, 5030) == ('cerrado', 255), knock(PROD_IP, 5030))
+    check('los puertos de produccion estan cerrados en los señuelos, y cada RST sale con el TTL de ese señuelo',
+          [knock(LINUX_IP, 502), knock(LINUX_IP, 20000), knock(PLC_IP, 502), knock(PLC_IP, 20000)]
+          == [('cerrado', 64), ('cerrado', 64), ('cerrado', 30), ('cerrado', 30)], [knock(LINUX_IP, 502), knock(PLC_IP, 502)])
+    check('y un señuelo no atiende el puerto del otro', (knock(LINUX_IP, 5030), knock(PLC_IP, 6379)) == (('cerrado', 64), ('cerrado', 30)),
+          (knock(LINUX_IP, 5030), knock(PLC_IP, 6379)))
+    check('un puerto que nadie atiende (81): cerrado en los tres, cada uno con su TTL',
+          [knock(h, 81) for h in HOSTS] == [('cerrado', 255), ('cerrado', 64), ('cerrado', 30)], [knock(h, 81) for h in HOSTS])
+
+
 def known_limits(wire):
     print('limites conocidos (ARCHITECTURE.md, seccion 6)')
-    c = Conn(wire, 81)
-    c.open(SYN_LINUX, 3)
-    check('un puerto cerrado contesta un RST con el TTL de la pila, no el de un señuelo: hay una sola direccion IP',
-          c.reset is not None and c.reset.ttl == 255, c.reset and c.reset.ttl)
-    c.close()
+    check('los tres hosts contestan ARP con la misma direccion MAC: son la misma placa, y se nota',
+          len(set(wire.macs.values())) == 1, {dotted(h): m.hex() for h, m in wire.macs.items()})
     c = Conn(wire, 6379)
     s = c.open(SYN_LINUX)
     check('el señuelo linux no contesta marcas de tiempo aunque se las ofrezcan, y un Linux si lo haria',
@@ -473,15 +529,16 @@ def main():
     q = Qemu(net=False, extra=wire.qemu_args())
     try:
         q.wait_serial('mercury_gate: listo', 60, split_ok=True)
-        q.wait_serial('net_stack: escuchando en :6379', 30, split_ok=True)
+        q.wait_serial('net_stack: escuchando en 10.0.2.17:5030', 30, split_ok=True)
         time.sleep(2)
-        if not check('el invitado contesta en el cable', wire.find_guest()):
+        if not check('los tres hosts contestan ARP en el cable, cada uno por su direccion', wire.find_hosts()):
             raise RuntimeError('sin ARP del invitado')
         if board.has_sothyper():
             check('el servidor del slot 1 arranca', wait_slot1(wire))
         fingerprints(q, wire)
         only_what_was_offered(wire)
         faithful_errors(q, wire)
+        separate_hosts(wire)
         known_limits(wire)
         check('la suma de verificacion de todos los segmentos que mando el invitado es correcta (%d)' % wire.segments,
               wire.bad_sums == 0 and wire.segments >= 12, wire.bad_sums)

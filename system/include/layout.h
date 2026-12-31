@@ -63,6 +63,14 @@
 #define L_PERSONA_PLC       3
 #define L_SLOT_PERSONAS     { L_PERSONA_NONE, L_PERSONA_NONE, L_PERSONA_NONE, L_PERSONA_LINUX, L_PERSONA_PLC }
 
+/* La dirección IP de cada slot (v1.3). Los de producción comparten la de siempre, L_NET_IP. Cada
+ * slot señuelo tiene la suya: desde la red es otro host, que contesta solo en su puerto y con la
+ * huella de su perfil. Todas están en la red de L_NET_IP y salen por la misma placa. */
+#define L_DECOY3_IP         "10.0.2.16"
+#define L_DECOY4_IP         "10.0.2.17"
+#define L_SLOT_IPS          { L_NET_IP, L_NET_IP, L_NET_IP, L_DECOY3_IP, L_DECOY4_IP }
+#define L_NET_MASK          "255.255.255.0"
+
 /* Cupo de conexiones: cada slot tiene L_SLOT_CONNS lugares PROPIOS, en net_stack y en
  * el gate. Quien llena los de un puerto no ocupa ninguno del otro. Entre net_stack y
  * el gate una conexión se nombra con un id global, slot * L_SLOT_CONNS + lugar, de modo
