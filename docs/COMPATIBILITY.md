@@ -7,9 +7,10 @@ lado. Lo que no figura acá no está prometido, aunque hoy funcione.
 
 | Contrato | Qué es | Cómo se comprueba que no cambió |
 |---|---|---|
-| `sot/*.h` ([core/ipc_contracts](../core/ipc_contracts/include/sot)) | los registros que cruzan de un PD a otro: tamaño de cada estructura, lugar y tamaño de cada campo, valor de cada constante | `tests/check_frozen_contracts.py` compila las cabeceras con los compiladores de las dos arquitecturas y con el del host, y compara los 476 valores con `core/ipc_contracts/contracts-1.0.txt` |
+| `sot/*.h` ([core/ipc_contracts](../core/ipc_contracts/include/sot)) | los registros que cruzan de un PD a otro: tamaño de cada estructura, lugar y tamaño de cada campo, valor de cada constante | `tests/check_frozen_contracts.py` compila las cabeceras con los compiladores de las dos arquitecturas y con el del host, y compara cada valor (476 en 1.0, 664 con lo que agregó 1.1) con `core/ipc_contracts/contracts-1.0.txt` |
 | Formato en disco de sotDB ([core/sotdb](../core/sotdb/README.md)) | páginas, superbloque dual, nodos, cadena de libres | la base que escribe el motor con una historia fija es, byte a byte, la de `core/sotdb/format-1.0.txt`; y la lee un lector que no comparte código (`tests/sotdb_image_check.py`) |
 | Imagen de programa firmada (`sot/image.h`) y paquete de evidencia (`sot/export.h`) | lo que entra y lo que sale de la máquina | están en `sot/*.h`, y `tools/verify_evidence.py` lee el segundo sin compartir código |
+| Z Server (`sot/zsurface.h`, `sot/zwm.h`), **desde 1.1** | lo que un cliente y `z_core` se dicen de píxeles, y `z_core` y `z_wm` de ventanas | están en `sot/*.h`: se agregaron en 1.1 y desde entonces tampoco cambian |
 | Superficie de LucAs | 17 llamadas de Linux | `tests/check_lucas_syscalls.py`, leyendo los binarios |
 | Superficie de dAVE | 20 funciones de Windows | `tests/check_dave_imports.py`, leyendo el binario |
 

@@ -58,6 +58,11 @@ puente manda `SOT_WL_TRANSPORT_RESET` (sot/wl.h) y el compositor cierra sus
 ventanas. Un mensaje del invitado al objeto 0 corta la conexión en el puente:
 ese pedido es del puente, no del invitado.
 
+Desde v1.1 hay una cuarta cosa: en cada `commit`, después de copiar los píxeles,
+el puente deja escrito en la página de `sot/zsurface.h` de ese cliente qué buffer
+de la región hay que mostrar (dónde quedó, cuánto mide, cuál de los que alterna
+el programa es el activo). Es lo que `z_core` copia, valida y usa para leer.
+
 ## Qué no cambia
 
 El compositor no confía en el puente más que en cualquier cliente: valida cada

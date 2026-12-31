@@ -93,7 +93,13 @@ compositor. Y desde v0.9, otro sin ventana ni gemelo: **slot 4**,
 `:5030`), solo en aarch64. El VMM del slot 1 tiene ahora tres enlaces iguales con
 el compositor, uno por cliente Wayland del invitado.
 
-33 PDs y una máquina virtual. De terceros y sin modificar: `timer_driver`,
+Desde v1.1 lo que el dibujo llama `compositor` son dos PDs, **`z_core`** (el
+mecanismo: compone, valida, entrega la entrada) y **`z_wm`** (la política de
+ventanas, que no ve un píxel), más `z_tick`, el tic del watchdog de `z_wm`: es
+Z Server, en la sección 3.15. Donde este documento dice "el compositor" en
+versiones anteriores, hoy es `z_core`.
+
+35 PDs y una máquina virtual. De terceros y sin modificar: `timer_driver`,
 `virtio_net_drv`, `net_virt_rx`, `net_virt_tx`, `net_copy`, `virtio_gpu_drv` y
 `virtio_blk_drv` (sDDF 0.7.0), lwIP dentro de `net_stack` y otra vez dentro de
 `sothyper_vmm_0`, libvmm dentro de `sothyper_vmm_0`, el kernel Linux y el
@@ -588,11 +594,48 @@ de Alpine sin modificar con la libwayland de Alpine, abren sus ventanas así:
 `SOTBOX slot1` lo dibuja el compositor, y un programa no lo puede cambiar por más
 título que se ponga.
 
+**3.15 Z Server: el mecanismo separado de la política** (v1.1,
+[userland/zserver/](../userland/zserver/README.md)). El compositor se partió en
+dos. `z_core` hace lo que solo él puede: compone el scanout, dibuja el borde de
+confianza de cada ventana, valida lo que cada cliente dice de sus buffers, y
+entrega teclas y puntero. `z_wm` decide: dónde va cada ventana, en qué orden,
+cuál tiene el foco, qué hace un arrastre, en qué escritorio está cada una. Lo
+que los separa no es una convención:
+
+- *`z_wm` no ve.* No mapea píxeles, ni la pantalla, ni la entrada; su único
+  vecino es `z_core` (`check_sdf.py`, I21). De cada ventana conoce un
+  identificador y, como dato, su dominio de confianza.
+- *`z_core` no espera.* Le escribe eventos en un anillo y lee una escena que
+  `z_wm` publica en una página, con un contador par/impar; una notificación por
+  sentido. Ninguna llamada. Se queda con la última escena válida.
+- *El dominio de confianza no se propone.* Sale de la tabla estática de
+  `z_core`, por el canal del cliente, y la escena no tiene un campo donde
+  escribirlo: 0 operador, 1 LucAs, 2 sotHyper, 3 dAVE, 4 deception.
+- *La descripción de un buffer se copia antes de creerla*
+  ([sot/zsurface.h](../core/ipc_contracts/include/sot/zsurface.h)). Cada cliente
+  la escribe en una página propia; `z_core` contesta en otra. Antes de leer un
+  píxel copia los campos, una lectura cada uno, y valida la copia: índice de
+  buffer, formato, medidas, y que entre entero en la región.
+- *Lo que es para la ventana con foco no pasa por `z_wm`.*
+
+`z_wm` es hijo de `z_core`: si falla, a `z_core` le llega la falta; si se cuelga,
+un watchdog lo nota porque deja de acusar eventos. En los dos casos lo reinicia y
+le vuelve a contar las ventanas como estaban. Mientras tanto la pantalla se
+sigue componiendo, y `Super+Esc`, que es de `z_core`, sigue devolviéndole el foco
+al operador.
+
+Dos cosas más viven en `z_core`, porque son mediación y no política. La
+**captura de pantalla**: quien no es el operador y la pide no recibe un error,
+recibe un cuadro armado para él, con sus propias ventanas y sin las de nadie
+más. Y el **portapapeles**: entre dominios distintos no pasa nada si el operador
+no lo autoriza con una tecla que atiende `z_core`; a quien se le bloquea se le
+contesta lo mismo que si estuviera vacío.
+
 ## 4. El escritorio
 
-**Identidad por canal** ([userland/compositor/main.c](../userland/compositor/main.c)).
-Cuando llega una notificación, Microkit le dice al compositor por qué canal
-llegó, y ese número lo fijó el SDF. La tabla `clients[]` asocia cada canal con
+**Identidad por canal** ([userland/zserver/core_main.c](../userland/zserver/core_main.c)).
+Cuando llega una notificación, Microkit le dice a `z_core` (hasta v1.0, "el
+compositor") por qué canal llegó, y ese número lo fijó el SDF. La tabla `clients[]` asocia cada canal con
 una clase (operador o sotBox) y una etiqueta. El marco, su color y su texto
 salen de esa tabla y de la página de estado de Mercury. El título que el
 cliente pide se muestra aparte, saneado, y para un sotBox precedido de "dice:".
@@ -703,8 +746,11 @@ cada slot, y detenerlos: es parte de la política aunque no del filtro.
 TCB *lógico* (no comparte nada con un slot ni con la red) pero dentro del
 físico: ver DMA, más abajo.
 
-Para G3 se agregan el compositor y los dos drivers de entrada y salida, y nada
-más: ni `wayland_bridge`, ni el túnel, ni el proxy del invitado.
+Para G3 se agregan `z_core` (el compositor hasta v1.0) y los dos drivers de
+entrada y salida, y nada más: ni `wayland_bridge`, ni el túnel, ni el proxy del
+invitado. `z_wm`, que desde v1.1 decide dónde va cada ventana y cuál tiene el
+foco, **no** está en el TCB de lo que G3 dice de píxeles y de marcos (no los ve
+ni los dibuja), y **sí** en el de a quién le llegan las teclas: sección 3.15.
 
 **Qué cambió en el TCB al cerrar v0.2.**
 
@@ -967,7 +1013,10 @@ Primero el resumen, y después el detalle de cada renglón.
 | Cápsulas (MCP1) | no | **CBMC**: qué se exige para aceptar una, y ningún acceso afuera; la criptografía, abstraída | vectores publicados y negativos |
 | Motor de sotDB | no | **Kani**: 26 propiedades de nodos, páginas de libres y superbloque, cada una con sus cotas; las transacciones, no | disco hostil, cortes en cada operación, modelo, fuzzing |
 | `mercury_gate` (`gate.c`), Shadow Twin | no | no | `gate_test`, slot hostil en QEMU |
-| Compositor y puente Wayland | no | no | host y QEMU, con programas de verdad |
+| Z Server: lo que `z_core` acepta de la página de un cliente (`zsurface.c`) | no | **CBMC**: toda página, cambiando en cada lectura, y toda región | host, slot hostil en QEMU |
+| Z Server: la escena de `z_wm`, a qué le pega el puntero y la copia final de píxeles | no | **CBMC**: escenas de hasta 6 superficies, vistas de 4, pantalla de 4x3 | host y QEMU |
+| Z Server: la política (`wm.c`), el reinicio de `z_wm`, captura y portapapeles | no | no | host y QEMU, con `z_wm` muerto y colgado |
+| El resto de `z_core` y el puente Wayland | no | no | host y QEMU, con programas de verdad |
 | LucAs, dAVE, el VMM de sotHyper | no | no | host y QEMU |
 | Criptografía (Ed25519, SHA-256, SHA-512) | no | no | vectores publicados, y un verificador aparte en Python |
 | Evidencia firmada e imágenes de programa | no | no | host y QEMU |
@@ -1449,6 +1498,46 @@ herramienta: lo sostienen pruebas, con defectos plantados donde se dice.
   dice [su README](../execution/sothyper/README.md) sigue: si llegan mientras el
   invitado arranca, puede quedar sin red hasta el próximo reinicio.
 - *Todo se probó en QEMU.* En ninguna placa.
+
+**Lo que agrega v1.1, y sus límites.** Z Server: verificación acotada de lo que
+`z_core` le cree a un cliente y a `z_wm`, y pruebas de lo demás.
+
+| Qué | Herramienta | Qué se comprobó | Con qué cotas |
+|---|---|---|---|
+| `zsurface.c` | CBMC | con la página del cliente devolviendo **un valor distinto en cada lectura**: si se acepta, el índice de buffer existe, `offset + stride * height` entra en la región sin que ninguna cuenta dé la vuelta, y el daño queda adentro. Con la página quieta, se acepta si y solo si es válida | toda página y toda región. "Todo píxel cae adentro" se comprueba además tal cual hasta 64 de lado; para más, sale de lo anterior por aritmética |
+| `zscene.c` | CBMC | de cualquier escena queda una vista con índices válidos, sin repetidos, rectángulos dentro de sus topes y un foco que existe | escenas de hasta **6** superficies; el sistema usa 32 |
+| `scene.c` (a qué le pega un punto) | CBMC | nada, o la ventana visible más alta que lo contiene; la barra no es de nadie; el puntero es de un cliente solo sobre el contenido con foco | vistas de **4** ventanas |
+| `decor.c` (la copia final) | CBMC | con un buffer que `zsurface.c` aceptaría, una ventana donde `zscene.c` la deja y un recorte cualquiera: toda lectura cae en la región del cliente y toda escritura en la pantalla | pantalla de hasta **4x3**, región de hasta 256 bytes |
+
+16 defectos plantados, todos detectados; entre ellos, volver a leer un campo de
+la página después de validarlo.
+
+- *El anti-TOCTOU está verificado en `zsurface.c`, no en quien lo usa.* Que
+  `core_main.c` lea píxeles solo según la copia validada es lectura del código
+  (un lugar: `describe_window`) y lo que hace el slot hostil en QEMU.
+- *Las cotas de la escena son chicas.* El código es el del sistema y las cuentas
+  no dependen del tamaño, pero que valga con 32 ventanas y 1280x800 es un
+  argumento, no un resultado.
+- *La política no está verificada.* `wm.c` tiene pruebas. Y un `z_wm`
+  comprometido puede llevar el foco a otra ventana, esconder ventanas o no
+  contestar: no lee ni dibuja nada, se ve en el borde y en la barra, y
+  `Super+Esc` lo deshace. No se impide.
+- *El contador par/impar no es una barrera de memoria.* CBMC modela la escena ya
+  copiada. Que la copia de una página que otro PD escribe salga entera lo
+  sostiene el protocolo (se relee el contador) y, en un solo núcleo, que `z_wm`
+  no corre mientras `z_core` copia.
+- *El reinicio de `z_wm` supone que `z_wm` vuelve a arrancar.* Si su imagen
+  estuviera rota fallaría de nuevo, y `z_core` lo reiniciaría sin fin, una vez
+  por falta o cada dos segundos; no hay tope ni aviso más que el del serie.
+- *La captura señuelo cubre la pantalla, no otros canales.* Un invitado puede
+  saber que está confinado por muchas otras vías. Y la piden los slots que tienen
+  región de captura (0 y 2): un programa de la nanoVM no tiene cómo.
+- *El portapapeles es de `sotos-term`.* Los programas Wayland de la nanoVM no
+  llegan a él.
+- *Los dominios 3 y 4 no tienen cliente.* Están en el contrato y en las pruebas
+  de host.
+- *Los ganchos de prueba están en la imagen*: `Super+F11` y `Super+F12` hacen
+  fallar y colgarse a `z_wm`. Solo el teclado los alcanza.
 
 ## 7. Niveles de ejecución
 
