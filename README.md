@@ -19,26 +19,27 @@ medida de un protocolo: gobierna Modbus/TCP, DNP3 y RESP (el de Redis) a la
 vez, cada uno con su contrato, su atenuación, sus señuelos y, si le hace falta,
 su máquina de sesión.
 
-![Escritorio de sotOs v0.4 en QEMU](docs/img/v04_desktop.png)
+![Escritorio de sotOs 1.2 en QEMU](docs/img/v12_desktop.png)
 
-En la captura (de v0.4), sobre seL4 en QEMU, tres slots detrás de la misma
-frontera. Desde v0.8 hay un cuarto, sin ventana, que habla RESP, y desde v0.9 un
-quinto, también sin ventana, con un programa de Windows. A
-la izquierda, la consola del operador (`sotsh`), que acaba de leer del disco
-los `.mrepro` de este arranque: lo que el contrato y el código legado juzgaron
-distinto, cada caso con los dos veredictos. Los tres primeros son de Modbus
-(slot 0); los tres últimos, de DNP3 (slot 2): dos tramas que el contrato
-rechaza y opendnp3 atiende, y una función que el contrato admite y ese legado
-no implementa. A la derecha, de arriba hacia abajo: el slot 0, un servidor
-Modbus sobre libmodbus sin modificar corriendo como proceso Linux sobre LucAs;
-el monitor de la frontera, con lo que Mercury aceptó y rechazó, los señuelos
-del perfil deception por clase y la atenuación de cada slot; una de las dos
-ventanas del slot 1 (la otra flota), de un cliente Wayland que corre dentro de
-un Linux entero, en una nanoVM de sotHyper, y llega al compositor por
-`wayland_bridge`; y el slot 2, una estación remota DNP3 sobre opendnp3 sin
-modificar, otro proceso Linux sobre LucAs. Los marcos `SOTBOX slotN | … | …`
-y el `dice:` los pone el compositor.
-([captura de v0.3](docs/img/v03_desktop.png), [de v0.2](docs/img/v02_desktop.png), [de v0.1](docs/img/v01_desktop.png))
+En la captura (v1.2, sobre seL4 en QEMU), el escritorio del operador con cinco
+slots detrás de la misma frontera. La ventana negra con borde ámbar es `havoc`,
+una terminal de Alpine sin modificar que corre dentro de un Linux entero, en la
+nanoVM del slot 1: tiene el teclado (la barra de arriba dice `foco: SOTBOX
+slot1`) y acaba de correr `uname -a` y `ls /`. Debajo está `swayimg`, un visor
+de imágenes del mismo invitado. Detrás, a la izquierda, la consola del operador
+(`sotsh`), desde donde se abrieron los dos. A la derecha, de arriba hacia abajo:
+el slot 0, un servidor Modbus sobre libmodbus sin modificar corriendo como
+proceso Linux sobre LucAs; el monitor de la frontera, con lo que Mercury aceptó
+y rechazó, los señuelos por clase y la atenuación de cada slot; una ventana de
+un cliente Wayland del slot 1; y el slot 2, una estación remota DNP3 sobre
+opendnp3 sin modificar. Los slots 3 (RESP) y 4 (un programa de Windows) no
+tienen ventana. Los marcos `SOTBOX slotN | … | …` y el `dice:` los pone
+`z_core`, no el programa: un programa elige su título, no de quién dice ser.
+(Capturas anteriores: [v0.4](docs/img/v04_desktop.png), [v0.3](docs/img/v03_desktop.png),
+[v0.2](docs/img/v02_desktop.png), [v0.1](docs/img/v01_desktop.png).)
+
+El sistema entero, con diagramas, también está en un PDF:
+[docs/architecture/sotos-arquitectura.pdf](docs/architecture/sotos-arquitectura.pdf).
 
 ## Estado
 
@@ -144,23 +145,23 @@ third_party/fetch_verify.sh && make verify    # verificación acotada con CBMC y
 ## El sistema
 
 ```
-                                                 :502   ┌► lucas_slot_0 ── sotbox_0             slot 0  Modbus/TCP
-                                                        │   (ABI Linux)    (libmodbus)
- red ── drivers sDDF ── net_stack (lwIP) ──► mercury_gate ─ :5020 ► sothyper_vmm_0 ── sotbox_nanovm_0   slot 1  Modbus/TCP
-        (no confiables)                      │   │  ▲   │   (VMM + wayland_bridge)   (VM: un Linux entero)
-                                   evidencia │   │  │   └► lucas_slot_2 ── sotbox_2             slot 2  DNP3
-                                             │   │  │ :20000 (ABI Linux)   (opendnp3)
-                                             ▼   ▼ tap  veredictos
- disco ── virtio_blk_drv ──────────────── sotfs  mercury_shadow ◄─ shadow_tick (tick del watchdog)
-                                             ▲    ├─ gemelo del slot 0 (twin_slot_0 ── twinbox_0)
-                                             │    └─ gemelo del slot 2 (twin_slot_2 ── twinbox_2)
- teclado ─► compositor ◄─ ventanas   sotos_term ◄─► sotsh_orch ◄─ sot_launcher
- puntero ─►   │                                      mercury_ui (solo lectura)
- pantalla ◄───┘
+                                              ┌─ :502 ──► lucas_slot_0 ──── sotbox_0           slot 0  Modbus/TCP  producción
+                                              ├─ :5020 ─► sothyper_vmm_0 ── sotbox_nanovm_0    slot 1  Modbus/TCP  producción
+ red ── drivers sDDF ── net_stack ──► mercury_gate ─┼─ :20000 ► lucas_slot_2 ──── sotbox_2           slot 2  DNP3        producción
+        (no confiables) (lwIP)        │   │   ▲     ├─ :6379 ─► lucas_slot_3 ──── sotbox_3           slot 3  RESP        señuelo: linux
+                                      │   │   │     └─ :5030 ─► dave_slot_4 ───── sotbox_4           slot 4  Windows     señuelo: plc
+                            evidencia │   │   │ veredictos
+                                      ▼   ▼ tap
+ disco ── virtio_blk_drv ── sotfs (sotDB)  mercury_shadow ◄─ shadow_tick (tick del watchdog)
+                                             └─ un gemelo por slot auditado: 0, 2 y 3 (twin_slot_N ── twinbox_N)
+
+ teclado, puntero ─► z_core ◄─ ventanas ── sotos_term ◄─► sotsh_orch ◄─ sot_launcher     mercury_ui (solo lectura)
+ pantalla ◄────────── │  ▲               ── los slots 0 y 2 (sus terminales) y el VMM del slot 1 (las de su invitado)
+              eventos ▼  │ escena
+                     z_wm (decide dónde va cada ventana; no ve un píxel ni una tecla)     z_tick (tic de su watchdog)
 ```
 
-35 *protection domains* y una máquina virtual (desde v1.1 el compositor del
-dibujo son dos: `z_core` y `z_wm`, [Z Server](userland/zserver/README.md)). Ni un sotBox ni la VM tienen
+35 *protection domains* y una máquina virtual. Ni un sotBox ni la VM tienen
 canales: uno solo puede hacer llamadas al sistema, que atiende su servidor de
 ABI; la otra solo puede salir a su VMM. Y ni ese servidor ni ese VMM hablan con
 la red si no es a través de `mercury_gate`, que tiene para cada slot un par de
@@ -168,23 +169,26 @@ anillos, una clave de firma, una atenuación y un protocolo propios. Ningún par
 de slots comparte nada, y un gemelo de Shadow Twin solo habla con
 `mercury_shadow`. El disco es de `sotfs` y de nadie más: lo único que llega a
 él es lo que `mercury_gate` le manda por un anillo, y `sotsh` es quien lo lee.
+La pantalla, el teclado y el puntero son de `z_core`; `z_wm`, que decide dónde
+va cada ventana, es su hijo y se puede reiniciar con el escritorio en uso
+([Z Server](userland/zserver/README.md)).
 [tests/check_sdf.py](tests/check_sdf.py) comprueba esas propiedades sobre el
 mismo archivo que Microkit usa para armar el sistema (22 invariantes), con 96
 defectos plantados que tiene que detectar (74 en RISC-V). Desde v0.5 compara
 además cada descripción con el device tree de su máquina (ocho de esos
 defectos) y la de RISC-V con la de referencia, PD por PD.
 
-El dibujo no muestra el slot 3 (`lucas_slot_3` ── `sotbox_3`, RESP, `:6379`) y
-su gemelo, que cuelgan de `mercury_gate` y de `mercury_shadow` igual que los del
-slot 2, ni el slot 4 (`dave_slot_4` ── `sotbox_4`, Windows, `:5030`), que no tiene
-gemelo. En RISC-V es el mismo sistema sin los slots 1 y 4: 32 *protection
-domains* y ninguna máquina virtual.
+Un slot de producción no hace nada para no ser reconocido; los dos marcados
+como señuelo se muestran por la red como otro equipo
+([ARCHITECTURE.md](docs/ARCHITECTURE.md), sección 3.16). En RISC-V es el mismo
+sistema sin los slots 1 y 4: 32 *protection domains* y ninguna máquina virtual.
 
 ## Por dónde entrar
 
 | Si te interesa | Empezá por |
 |---|---|
 | La idea y el modelo de amenazas | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| Lo mismo en un PDF, con diagramas | [docs/architecture/sotos-arquitectura.pdf](docs/architecture/sotos-arquitectura.pdf); se genera con [tools/arch2tex.py](tools/arch2tex.py) |
 | Un problema para un TP o una tesis | [docs/OPEN_PROBLEMS.md](docs/OPEN_PROBLEMS.md) |
 | Qué viene y en qué orden | [docs/ROADMAP.md](docs/ROADMAP.md) |
 | La topología | [system/clementina.system](system/clementina.system) |
@@ -198,6 +202,9 @@ domains* y ninguna máquina virtual.
 | Un Linux entero como slot, detrás de la frontera | [execution/sothyper/](execution/sothyper/README.md) |
 | Un escritorio sobre Microkit + sDDF | [userland/](userland/README.md), [core/ipc_contracts/include/sot/wl.h](core/ipc_contracts/include/sot/wl.h) |
 | Ventanas de un programa Linux confinado en una nanoVM | [userland/wayland_bridge/](userland/wayland_bridge/README.md) |
+| Un servidor gráfico donde el que decide no ve píxeles y se puede reiniciar | [userland/zserver/](userland/zserver/README.md) |
+| Un programa de Windows en un slot | [execution/dave/](execution/dave/README.md) |
+| Slots que por la red parecen otro equipo, y qué no imitan | [drivers/net_stack/persona.h](drivers/net_stack/persona.h); [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), secciones 3.16 y 6 |
 | Cómo se escribe código acá | [docs/CODE_STYLE.md](docs/CODE_STYLE.md) |
 
 Cada PD vive en su directorio y depende de los demás solo por los contratos de
