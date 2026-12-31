@@ -1,0 +1,68 @@
+// Pedido RESP2 (el protocolo de Redis): un comando de un subconjunto, con sus argumentos.
+// NUEVO en Clementina v0.8: el tercer protocolo de la frontera, y el primero fuera de lo industrial.
+//
+// QUE RECONOCE ESTE CONTRATO Y QUE NO. La entrada NO son los bytes del cable: es el REGISTRO que
+// arma mercury/resp/resp_wire.c despues de comprobar, a mano, los largos en decimal y los fines
+// de linea:
+//     argc | op | largo, bytes | largo, bytes | ...
+// comic no puede leer un numero en ASCII ni comparar el nombre de un comando sin distinguir
+// mayusculas. `op` es el numero del comando en la tabla de esa etapa, o 0 si no esta: que se
+// admita o no, y con que argumentos, se decide aca. La etapa no es de confianza en eso: este
+// contrato cruza argc con lo que hay y cada largo con el tamano real (eof).
+//
+// Decisiones, mas estrictas que un servidor Redis:
+//   - siete comandos: PING, GET, EXISTS, STRLEN (leen) y SET, DEL, INCR (escriben). Todo lo demas
+//     no pertenece: ni CONFIG, ni EVAL, ni SCRIPT, ni MODULE, ni DEBUG, ni SLAVEOF, que es por
+//     donde se toma un Redis; tampoco AUTH ni SELECT;
+//   - la cantidad exacta de argumentos: PING sin mensaje, EXISTS y DEL de una sola clave, SET sin
+//     opciones (EX, NX, ...);
+//   - claves de 1 a 64 bytes y valores de 0 a 200. Los bytes de una clave o de un valor son
+//     opacos: comic no restringe el contenido de un arreglo.
+// MAX_BYTES da 268: 2 + 1 + 64 + 1 + 200. En el cable, el SET mas largo mide 292.
+module resp.request v1;
+
+enum Command : u8 {
+    Ping   = 1,
+    Get    = 2,
+    Exists = 3,
+    Strlen = 4,
+    Set    = 16,
+    Del    = 17,
+    Incr   = 18,
+}
+
+entrypoint RespRequest {
+    field argc : u8;
+    field op   : Command where (op == Command::Ping && argc == 1) || (op == Command::Set && argc == 3)
+                            || (op != Command::Ping && op != Command::Set && argc == 2);
+    match op {
+        Command::Ping => { }
+        Command::Get => {
+            field get_len : u8 where get_len in 1..=64;
+            field get_key : u8[get_len; max = 64];
+        }
+        Command::Exists => {
+            field exists_len : u8 where exists_len in 1..=64;
+            field exists_key : u8[exists_len; max = 64];
+        }
+        Command::Strlen => {
+            field strlen_len : u8 where strlen_len in 1..=64;
+            field strlen_key : u8[strlen_len; max = 64];
+        }
+        Command::Set => {
+            field set_len   : u8 where set_len in 1..=64;
+            field set_key   : u8[set_len; max = 64];
+            field value_len : u8 where value_len <= 200;
+            field value     : u8[value_len; max = 200];
+        }
+        Command::Del => {
+            field del_len : u8 where del_len in 1..=64;
+            field del_key : u8[del_len; max = 64];
+        }
+        Command::Incr => {
+            field incr_len : u8 where incr_len in 1..=64;
+            field incr_key : u8[incr_len; max = 64];
+        }
+    }
+    eof;
+}

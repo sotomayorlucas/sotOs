@@ -49,6 +49,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board
 import dnp3_frames
+import resp_frames as resp
 from dnp3_guest_on_linux import CLASS_0 as DNP3_CLASS_0
 from dnp3_test_frames import FRAMES as DNP3
 from qemu_harness import Qemu
@@ -106,7 +107,7 @@ def check(name, cond, detail=''):
 
 def host_port(q, slot):
     """El puerto del host que QEMU reenvía al puerto TCP de ese slot."""
-    return (q.host_port, q.host_port1, q.host_port2)[slot]
+    return (q.host_port, q.host_port1, q.host_port2, q.host_port3)[slot]
 
 
 def exchange(q, requests, wait=3.0, slot=0):
@@ -329,12 +330,85 @@ def dnp3_slot(q, tmp):
           serial_grows('alerta TIPO-II', type_two + 1) == type_two + 1
           and 'alerta TIPO-II (fc=13, %d bytes) slot2' % len(DNP3['COLD_RESTART']) in q.serial(), q.serial()[-300:])
     found = q.serial().count('mercury_shadow: alerta')
-    r = dnp3_ask(q, [DNP3['READ_CLASS0'], DNP3['DIRECT_OPERATE'], DNP3['READ_ANALOGS'], DNP3['SELECT'], DNP3['OPERATE']])
+    r = dnp3_ask(q, [DNP3['READ_CLASS0'], DNP3['DIRECT_OPERATE'], DNP3['READ_ANALOGS'], DNP3['SELECT'], DNP3['OPERATE'],
+                     DNP3['LINK_STATUS_REQUEST']])
+    check('el sondeo del enlace (REQUEST_LINK_STATUS) pasa en hardening y la estacion lo contesta', r.pop() == DNP3['LINK_STATUS_REPLY'])
+    check('un OPERATE sin su SELECT se corta en la frontera', dnp3_ask(q, [DNP3['OPERATE']]) == [b''])
+    check('y uno sobre otro punto que el seleccionado, tambien', dnp3_ask(q, [DNP3['SELECT'], DNP3['OPERATE_OTHER_OBJECT']])[1] == b'')
     time.sleep(5.0)
     serial = q.serial()
     check('el trafico valido que el legado atiende no genera ningun hallazgo, ni desacuerdo del oraculo comic-vm',
           all(dnp3_user(x) and dnp3_user(x)[2] == 0 for x in r) and serial.count('mercury_shadow: alerta') == found
           and 'alerta ORACULO' not in serial, [l for l in serial.splitlines() if 'alerta' in l][-4:])
+
+
+def resp_ask(q, messages, wait=3.0):
+    """Una conexión nueva a :6379 (slot 3): manda cada mensaje y devuelve lo que volvió por cada uno, en
+    bytes. b'' = cerraron la conexión; None = sigue abierta y nadie contestó."""
+    out = []
+    s = socket.create_connection(('127.0.0.1', host_port(q, 3)), timeout=5)
+    s.settimeout(wait)
+    try:
+        for m in messages:
+            try:
+                s.sendall(m)
+                out.append(s.recv(600))
+            except socket.timeout:
+                out.append(None)
+            except OSError:
+                out.append(b'')
+    finally:
+        s.close()
+    return out
+
+
+def resp_slot(q):
+    """El slot 3 habla RESP: la misma frontera, un protocolo que no es industrial."""
+    def alerts_reach(count, timeout=20):
+        deadline = time.time() + timeout
+        while q.serial().count('alerta TIPO-I') < count and time.time() < deadline:
+            time.sleep(0.5)
+        return q.serial().count('alerta TIPO-I') == count
+
+    print('tercer protocolo: red -> Mercury -> slot 3 (LucAs, hiredis sin modificar), RESP por :6379')
+    r = resp_ask(q, [resp.request('PING'), resp.request('SET', 'color', 'azul'), resp.request('GET', 'color'), resp.request('INCR', 'n'),
+                     resp.request('INCR', 'n'), resp.request('EXISTS', 'color'), resp.request('STRLEN', 'color')])
+    check('siete comandos validos llegan al legado y vuelven, cada uno con una respuesta de su clase',
+          r == [resp.PONG, resp.OK, resp.bulk('azul'), resp.integer(1), resp.integer(2), resp.integer(1), resp.integer(4)], r)
+    check('CONFIG, por donde se toma un Redis, no pertenece al contrato: se corta', resp_ask(q, [resp.request('CONFIG', 'GET', 'dir')]) == [b''])
+    check('un comando en linea tampoco', resp_ask(q, [b'PING\r\n']) == [b''])
+    check('dos pedidos encadenados sin esperar la respuesta: sale la del primero o ninguna, y se corta',
+          resp_ask(q, [resp.request('PING') * 2, resp.request('PING')])[1] == b'')
+
+    print('RESP: solo lectura y deception')
+    q.type('mercury attenuate slot3 ro\n')
+    time.sleep(1.5)
+    r = resp_ask(q, [resp.request('GET', 'color'), resp.request('SET', 'color', 'rojo'), resp.request('GET', 'color')])
+    check('GET pasa; SET lo contesta el gate con un error, y NO llego al legado: el valor es el de antes',
+          r == [resp.bulk('azul'), resp.error("NOPERM this user has no permissions to run the 'set' command"), resp.bulk('azul')], r)
+    q.type('mercury profile deception\n')
+    time.sleep(1.5)
+    r = resp_ask(q, [resp.request('SET', 'color', 'rojo'), resp.request('GET', 'color'), resp.request('FLUSHALL')])
+    check('en deception el SET recibe un OK señuelo, el valor sigue siendo el de antes, y FLUSHALL un error de servidor',
+          r == [resp.OK, resp.bulk('azul'), resp.error('ERR unknown command')], r)
+    q.type('mercury profile hardening\n')
+    time.sleep(1.5)
+    q.type('mercury attenuate slot3 rw\n')
+    time.sleep(1.5)
+    r = resp_ask(q, [resp.request('SET', 'color', 'rojo'), resp.request('GET', 'color')])
+    check('control: con rw el mismo SET si llega', r == [resp.OK, resp.bulk('rojo')], r)
+
+    print('RESP: Shadow Twin audita el slot 3')
+    time.sleep(4)                               # que termine con las muestras de más arriba
+    alerts = q.serial().count('alerta TIPO-I')
+    check('un comando escrito con cadenas simples se corta en la frontera', resp_ask(q, [RESP_LOOSE]) == [b''])
+    check('y Shadow Twin encuentra que el legado lo habria atendido: Tipo I en el slot 3',
+          alerts_reach(alerts + 1) and 'bytes) slot3' in q.serial(), q.serial()[-300:])
+    found = q.serial().count('mercury_shadow: alerta')
+    r = resp_ask(q, [resp.request('PING'), resp.request('SET', 'a', 'b'), resp.request('GET', 'a'), resp.request('DEL', 'a')])
+    time.sleep(4)
+    check('el trafico valido no genera ningun hallazgo, ni desacuerdo del oraculo comic-vm',
+          r == [resp.PONG, resp.OK, resp.bulk('b'), resp.integer(1)] and q.serial().count('mercury_shadow: alerta') == found, r)
 
 
 def held_connection(q, slot):
@@ -355,6 +429,7 @@ def ask(s, request):
 
 
 MODBUS_READ_OK = '00010000000701030400000001'
+RESP_LOOSE = b'*1\r\n+PING\r\n'               # un comando que es una cadena simple, sin largo: Redis lo rechaza, hiredis no
 
 
 probes = [0]            # cuántas lecturas DNP3 de prueba se mandaron
@@ -364,6 +439,8 @@ def read_probe(slot):
     """Un pedido de lectura válido para el protocolo de ese slot, en hexadecimal. Los de DNP3
     llevan cada vez otra secuencia, como los de un maestro de verdad: una estación no contesta
     un pedido idéntico al anterior (lo toma por una retransmisión)."""
+    if slot == 3:
+        return resp.request('PING').hex()
     if slot != 2:
         return READ_0_2
     probes[0] += 1
@@ -372,6 +449,8 @@ def read_probe(slot):
 
 def read_answered(slot, reply):
     """¿`reply` (hexadecimal) es una respuesta del legado de ese slot a read_probe?"""
+    if slot == 3:
+        return reply == resp.PONG.hex()
     if slot != 2:
         return reply == MODBUS_READ_OK
     try:
@@ -385,7 +464,8 @@ def quota_isolation(q):
     """Cada puerto tiene su cupo de conexiones: llenar uno no deja sin lugar a otro."""
     quota = 4                                    # L_SLOT_CONNS de system/include/layout.h
     # (el que se satura, el que tiene que seguir atendiendo, su puerto), entre los slots que hay.
-    rounds = ((0, 1, 502), (1, 2, 5020), (2, 0, 20000)) if board.has_sothyper() else ((0, 2, 502), (2, 0, 20000))
+    rounds = (((0, 1, 502), (1, 2, 5020), (2, 3, 20000), (3, 0, 6379)) if board.has_sothyper()
+              else ((0, 2, 502), (2, 3, 20000), (3, 0, 6379)))
     for full, other, port in rounds:
         print('cupos de conexion: se satura :%d' % port)
         refusals = q.serial().count('net_stack: cupo de :%d lleno' % port)
@@ -664,6 +744,7 @@ def main():
             board.omitted('dos slots en un mismo arranque: red -> Mercury -> slot 1 (nanoVM), su atenuacion y el lanzador',
                           'la placa no tiene sotHyper')
         dnp3_slot(q, tmp)
+        resp_slot(q)
         quota_isolation(q)
 
         print('tecla de atencion segura')
@@ -691,6 +772,8 @@ def main():
               'slot=2' in shown
               and 'TIPO-I contrato=E_WHERE@11 gemelo=acepta merkle=ok entrada=' + DNP3['READ_NO_OBJECTS'].hex() in shown
               and 'TIPO-I contrato=E_WHERE@4 gemelo=acepta merkle=ok entrada=' + DNP3['FCB_SET'].hex() in shown, shown[-600:])
+        check('y el del slot 3, RESP: la etapa escrita a mano lo rechazo y hiredis lo atiende',
+              'slot=3' in shown and 'gemelo=acepta merkle=ok entrada=' + RESP_LOOSE.hex() in shown, shown[-600:])
         check('y el Tipo II: el reinicio en frio que el contrato acepta y el legado rechaza',
               'TIPO-II contrato=E_OK@0 gemelo=rechaza merkle=ok entrada=' + DNP3['COLD_RESTART'].hex() in shown, shown[-600:])
         start = len(q.serial())

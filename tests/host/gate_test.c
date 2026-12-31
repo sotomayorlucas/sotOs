@@ -44,21 +44,24 @@
 #include "gate_slot0_pk.h"
 #include "gate_slot1_pk.h"
 #include "gate_slot2_pk.h"
+#include "gate_slot3_pk.h"
 #include "modbus_tcp_request.h"
 #include "modbus_tcp_response.h"
 #include "dnp3_request.h"
 #include "dnp3_test_frames.h"
 #include "proto.h"
+#include "resp_request.h"
+#include "resp_wire.h"
 
 /* Lo que el gate exporta como PD. */
-extern uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr,
+extern uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, slot3_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr,
     shadow_events_vaddr, fs_log_vaddr, shadow_verdict_vaddr;
 void init(void);
 void notified(microkit_channel ch);
 
 /* Canales del gate en el SDF (mercury/gate/gate.c). */
 enum { CH_NET = 1, CH_SHADOW = 2, CH_SLOT0 = 3, CH_SHELL = 4, CH_COMPOSITOR = 5, CH_UI = 6, CH_SLOT1 = 7, CH_FS = 8,
-       CH_SLOT2 = 9 };
+       CH_SLOT2 = 9, CH_SLOT3 = 10 };
 
 unsigned stub_notified[STUB_MAX_CHANNELS];
 
@@ -74,7 +77,7 @@ static const uint8_t ILLEGAL_FUNCTION[] = { 0, 2, 0, 0, 0, 3, 1, 0x86, 1 };
 /* Los vecinos del gate                                                */
 /* ------------------------------------------------------------------ */
 
-#define NSLOTS 3
+#define NSLOTS 4
 static sot_duplex_t net_end, slot_end[NSLOTS], shell_end;
 static sot_ring_t tap_end;
 static sot_ring_t fs_end;           /* la prueba hace de sotfs: consume la evidencia */
@@ -145,7 +148,7 @@ static void net_data(uint16_t conn, const uint8_t *msg, uint32_t len)
     send_record(&net_end, CH_NET, SOT_STREAM_DATA, conn, msg, len);
 }
 
-static const microkit_channel slot_channel[NSLOTS] = { CH_SLOT0, CH_SLOT1, CH_SLOT2 };
+static const microkit_channel slot_channel[NSLOTS] = { CH_SLOT0, CH_SLOT1, CH_SLOT2, CH_SLOT3 };
 
 /* El id global (el que usan net_stack y el gate) del lugar `place` del cupo de `slot`. */
 static uint16_t net_id(int slot, unsigned place)
@@ -156,6 +159,7 @@ static uint16_t net_id(int slot, unsigned place)
 #define S0 net_id(0, 0)     /* la primera conexión del slot 0 */
 #define S1 net_id(1, 0)     /* la primera conexión del slot 1 */
 #define S2 net_id(2, 0)     /* la primera conexión del slot 2 (DNP3) */
+#define S3 net_id(3, 0)     /* la primera conexión del slot 3 (RESP) */
 
 static void slot_send(int slot, uint8_t type, uint16_t conn, const uint8_t *msg, uint32_t len)
 {
@@ -208,6 +212,7 @@ static void setup(bool with_others)
     void *slot0 = region(SOT_DUPLEX_SPAN(L_STREAM_RING));
     void *slot1 = region(SOT_DUPLEX_SPAN(L_STREAM_RING));
     void *slot2 = region(SOT_DUPLEX_SPAN(L_STREAM_RING));
+    void *slot3 = region(SOT_DUPLEX_SPAN(L_STREAM_RING));
     void *ctl = region(SOT_DUPLEX_SPAN(L_CTL_RING));
     void *tap = region(L_TAP_RING + SOT_RING_ACK_BYTES);
     void *fs_log = region(L_FS_LOG_RING + SOT_RING_ACK_BYTES);
@@ -216,6 +221,7 @@ static void setup(bool with_others)
     slot0_vaddr = (uintptr_t)slot0;
     slot1_vaddr = with_others ? (uintptr_t)slot1 : 0;
     slot2_vaddr = with_others ? (uintptr_t)slot2 : 0;
+    slot3_vaddr = with_others ? (uintptr_t)slot3 : 0;
     fs_log_vaddr = with_others ? (uintptr_t)fs_log : 0;
     shadow_verdict_vaddr = (uintptr_t)verdict;
     sot_ring_init(&verdict_end, verdict, L_VERDICT_RING);
@@ -230,12 +236,14 @@ static void setup(bool with_others)
     sot_duplex_open(&slot_end[0], slot0, L_STREAM_RING, 1);
     sot_duplex_open(&slot_end[1], slot1, L_STREAM_RING, 1);
     sot_duplex_open(&slot_end[2], slot2, L_STREAM_RING, 1);
+    sot_duplex_open(&slot_end[3], slot3, L_STREAM_RING, 1);
     sot_duplex_open(&shell_end, ctl, L_CTL_RING, 0);
     sot_ring_attach(&tap_end, tap, L_TAP_RING);
     sot_ring_attach(&fs_end, fs_log, L_FS_LOG_RING);
     receiver(&slot_rx[0], "sotos/slot/0", mc_gate_slot0_public, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH);
     receiver(&slot_rx[1], "sotos/slot/1", mc_gate_slot1_public, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH);
     receiver(&slot_rx[2], "sotos/slot/2", mc_gate_slot2_public, DNP3_REQUEST_V2_GRAMMAR_HASH);
+    receiver(&slot_rx[3], "sotos/slot/3", mc_gate_slot3_public, RESP_REQUEST_V1_GRAMMAR_HASH);
 }
 
 /* ------------------------------------------------------------------ */
@@ -507,7 +515,7 @@ static unsigned long slot_counter(int slot, const char *label)
     char row[] = "slot0 [";
     unsigned long value = 0;
     row[4] = (char)('0' + slot);
-    const char *at = strstr(ask_gate(SOT_CTL_STATUS, 0, 0), row);
+    const char *at = strstr(ask_gate(SOT_CTL_STATUS, (uint32_t)slot + 1, 0), row);
     at = at ? strstr(at, label) : NULL;
     if (at) {
         value = strtoul(at + strlen(label), NULL, 10);
@@ -628,9 +636,10 @@ static void test_decoy_tables(void)
     CHECK(offsetof(sot_merc_status_t, decoyed) == 40 && offsetof(sot_merc_status_t, nslots) == 64
           && offsetof(sot_merc_status_t, slot_attenuation) == 68 && offsetof(sot_merc_status_t, decoy_exceptions) == 88,
           "los campos de v0.2 de la pagina siguen en su lugar; los nuevos van detras");
-    const char *status = ask_gate(SOT_CTL_STATUS, 0, 0);
-    CHECK(strstr(status, "tabla de senuelos: bombeo") && strstr(status, "tabla de senuelos: medidor")
-          && strstr(status, "lecturas de tabla 12 | escrituras con eco 4"), "y `mercury status` nombra la tabla de cada slot");
+    CHECK(strstr(ask_gate(SOT_CTL_STATUS, 1, 0), "tabla de senuelos: bombeo")
+          && strstr(ask_gate(SOT_CTL_STATUS, 2, 0), "tabla de senuelos: medidor"), "`mercury status slot<n>` nombra la tabla de cada slot");
+    CHECK(strstr(ask_gate(SOT_CTL_STATUS, 0, 0), "lecturas de tabla 12 | escrituras con eco 4") != NULL,
+          "y el estado general cuenta los señuelos de todos");
 
     /* En hardening no hay señuelos: la atenuacion contesta la excepcion de siempre. */
     ask_gate(SOT_CTL_SET_PROFILE, SOT_PROFILE_HARDENING, 0);
@@ -660,8 +669,12 @@ static unsigned fill_quota(int slot, uint16_t port)
 
 static void drain_all(void)
 {
-    while (take_record(&net_end).got || take_record(&slot_end[0]).got || take_record(&slot_end[1]).got
-           || take_record(&slot_end[2]).got) {
+    bool any = true;
+    while (any) {
+        any = take_record(&net_end).got;
+        for (int i = 0; i < NSLOTS; i++) {
+            any = take_record(&slot_end[i]).got || any;
+        }
     }
 }
 
@@ -670,7 +683,7 @@ static void drain_all(void)
  * y después uno que miente (un id del cupo ajeno con el puerto saturado). */
 static void test_quota_isolation(void)
 {
-    static const uint16_t port[NSLOTS] = { L_SLOT0_PORT, L_SLOT1_PORT, L_SLOT2_PORT };
+    static const uint16_t port[NSLOTS] = L_SLOT_PORTS;
     for (int full = 0; full < NSLOTS; full++) {
         int other = (full + 1) % NSLOTS;
         drain_all();
@@ -683,6 +696,8 @@ static void test_quota_isolation(void)
         /* Y cada una funciona: un pedido por la última conexión del otro slot llega a ese slot. */
         if (other == 2) {
             net_data(net_id(other, L_SLOT_CONNS - 1), DNP3_READ_CLASS0, sizeof DNP3_READ_CLASS0);
+        } else if (other == 3) {
+            net_data(net_id(other, L_SLOT_CONNS - 1), (const uint8_t *)"*1\r\n$4\r\nPING\r\n", 14);
         } else {
             net_data(net_id(other, L_SLOT_CONNS - 1), READ_0_2, sizeof READ_0_2);
         }
@@ -906,13 +921,7 @@ static void test_dnp3_dispatch(void)
 /* Salida: una respuesta sale si pertenece al contrato de salida y contesta a un pedido pendiente. */
 static void test_dnp3_correlation(void)
 {
-    const char *status = ask_gate(SOT_CTL_STATUS, 0, 0);
-    unsigned long blocked_before = 0;
-    const char *at = strstr(status, "slot2");
-    at = at ? strstr(at, "bloqueadas ") : NULL;
-    if (at) {
-        sscanf(at, "bloqueadas %lu", &blocked_before);
-    }
+    unsigned long blocked_before = slot_blocked(2);
 
     reopen_slot2();
     net_data(S2, DNP3(READ_CLASS0));
@@ -939,11 +948,7 @@ static void test_dnp3_correlation(void)
         out = take_record(&net_end);
         CHECK(out.got && out.header.type == SOT_STREAM_CLOSE && last_event().kind == SOT_MEV_CONN_CLOSE, bad[i].what);
     }
-    status = ask_gate(SOT_CTL_STATUS, 0, 0);
-    unsigned long blocked = 0;
-    at = strstr(status, "slot2");
-    at = at ? strstr(at, "bloqueadas ") : NULL;
-    CHECK(at && sscanf(at, "bloqueadas %lu", &blocked) == 1 && blocked == blocked_before + 6,
+    CHECK(slot_blocked(2) == blocked_before + 6,
           "y cada una queda contada como salida bloqueada del slot 2");
 
     /* Una estación calla ante lo que no es para ella. Ese pedido sin contestar no puede dejar
@@ -1214,7 +1219,7 @@ static void test_dnp3_decoys(void)
           "la pagina de estado cuenta lecturas, controles y rechazos señuelo, tambien los que fueron callar");
     CHECK(page->slot_decoyed[2] == slot2 + 16 && page->decoyed == page->decoy_reads + page->decoy_writes + page->decoy_exceptions,
           "y por slot");
-    CHECK(strstr(ask_gate(SOT_CTL_STATUS, 0, 0), "tabla de senuelos: subestacion") != NULL
+    CHECK(strstr(ask_gate(SOT_CTL_STATUS, 3, 0), "tabla de senuelos: subestacion") != NULL
           && strstr(ask_gate(SOT_CTL_STATUS, 0, 0), "no enviables 0") != NULL,
           "`mercury status` nombra la tabla del slot 2, y ningun señuelo quedo fuera del contrato de salida");
 
@@ -1289,6 +1294,148 @@ static void test_dnp3_mrepro(void)
     drain_all();
 }
 
+/* ------------------------------------------------------------------ */
+/* RESP en el slot 3: el tercer protocolo                              */
+/* ------------------------------------------------------------------ */
+
+#define SET_CMD(k, v) "*3\r\n$3\r\nSET\r\n" k v
+#define K_COLOR "$5\r\ncolor\r\n"
+#define V_AZUL "$4\r\nazul\r\n"
+
+static void resp_net(const char *text)
+{
+    net_data(S3, (const uint8_t *)text, (uint32_t)strlen(text));
+}
+
+static void resp_slot(const char *text)
+{
+    slot_send(3, SOT_STREAM_DATA, 0, (const uint8_t *)text, (uint32_t)strlen(text));
+}
+
+static void reopen_slot3(void)
+{
+    net_open(S3, L_SLOT3_PORT);
+    drain_all();
+    sync_receiver(3);
+}
+
+/* ¿Salió exactamente `text` hacia la red? NULL: la conexión se cortó sin mandar nada. */
+static bool net_sees(const char *text)
+{
+    record_t r = take_record(&net_end);
+    if (!text) return r.got && r.header.type == SOT_STREAM_CLOSE;
+    return same_bytes(&r, (const uint8_t *)text, strlen(text));
+}
+
+static void test_resp(void)
+{
+    const uint8_t *payload;
+    size_t len;
+    static const char get_color[] = "*2\r\n$3\r\nGET\r\n" K_COLOR;
+    static const char ping[] = "*1\r\n$4\r\nPING\r\n";
+
+    reopen_slot3();
+    resp_net(SET_CMD(K_COLOR, V_AZUL));
+    record_t capsule = take_record(&slot_end[3]);
+    CHECK(capsule.got && open_as(3, &capsule, &payload, &len) == MC_CAP_OK && len == sizeof SET_CMD(K_COLOR, V_AZUL) - 1
+          && !memcmp(payload, SET_CMD(K_COLOR, V_AZUL), len), "un SET llega al slot 3 en una capsula, tal como vino");
+    CHECK(last_event().kind == SOT_MEV_ACCEPT && last_event().slot == 3 && last_event().fc == RESP_OP_SET, "y queda en la bitacora");
+    resp_slot("+OK\r\n");
+    CHECK(net_sees("+OK\r\n"), "su respuesta sale");
+
+    /* La respuesta tiene que ser de la clase que corresponde al comando. */
+    static const struct { const char *ask, *reply; bool leaves; const char *what; } replies[] = {
+        { get_color, "$4\r\nazul\r\n", true, "GET: un valor sale" },
+        { get_color, "$-1\r\n", true, "GET: el nulo sale" },
+        { get_color, "-ERR algo\r\n", true, "GET: un error sale" },
+        { get_color, ":7\r\n", false, "GET: un entero no es su respuesta y no sale" },
+        { get_color, "+OK\r\n", false, "GET: un texto tampoco" },
+        { get_color, "*1\r\n$1\r\na\r\n", false, "GET: ni un arreglo, que no pertenece al contrato" },
+        { "*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n", ":8\r\n", true, "INCR: un entero sale" },
+        { "*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n", "$1\r\n8\r\n", false, "INCR: un valor no" },
+        { ping, "+PONG\r\n", true, "PING: un texto sale" },
+        { ping, "$-1\r\n", false, "PING: el nulo no" },
+    };
+    for (unsigned i = 0; i < sizeof replies / sizeof replies[0]; i++) {
+        reopen_slot3();
+        resp_net(replies[i].ask);
+        drain_all();
+        resp_slot(replies[i].reply);
+        CHECK(net_sees(replies[i].leaves ? replies[i].reply : NULL), replies[i].what);
+    }
+    reopen_slot3();
+    resp_net(ping);
+    drain_all();
+    resp_slot("+PONG\r\n+PONG\r\n");
+    CHECK(net_sees("+PONG\r\n") && net_sees(NULL), "una respuesta de mas no tiene pedido: sale una y se corta");
+
+    /* De a un pedido. */
+    reopen_slot3();
+    resp_net(ping);
+    CHECK(got_data(3), "el primero pasa");
+    resp_net(ping);
+    CHECK(!got_data(3) && net_sees(NULL), "otro sin esperar la respuesta se corta");
+    CHECK(slot_counter(3, "fuera de secuencia ") == 1, "y se cuenta en su slot");
+
+    /* Lo que el contrato rechaza, y por qué etapa. */
+    static const struct { const char *ask; uint16_t status; uint32_t err_at; const char *what; } bad[] = {
+        { "*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n$1\r\n*\r\n", COMIC_E_ENUM, 1, "CONFIG no pertenece" },
+        { "*3\r\n$4\r\nEVAL\r\n$8\r\nreturn 1\r\n$1\r\n0\r\n", COMIC_E_ENUM, 1, "ni EVAL" },
+        { "*3\r\n$3\r\nGET\r\n$1\r\na\r\n$1\r\nb\r\n", COMIC_E_WHERE, 1, "GET con un argumento de mas" },
+        { "*2\r\n$3\r\nGET\r\n$0\r\n\r\n", COMIC_E_WHERE, 2, "una clave vacia" },
+        { "*1\r\n+PING\r\n", PROTO_E_STAGE + RESP_WIRE_E_ELEMENT, 4, "un comando sin largo: lo rechaza la etapa a mano" },
+    };
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        reopen_slot3();
+        resp_net(bad[i].ask);
+        const sot_mev_log_t *log = (const sot_mev_log_t *)events_vaddr;
+        sot_mev_t rejected = log->ev[(log->widx - 2) % log->cap];
+        CHECK(rejected.kind == SOT_MEV_REJECT && rejected.status == bad[i].status && rejected.err_at == bad[i].err_at
+              && !got_data(3) && net_sees(NULL), bad[i].what);
+    }
+    reopen_slot3();
+    resp_net("PING\r\n");
+    CHECK(!got_data(3) && net_sees(NULL), "un comando en linea no se puede delimitar: se corta");
+
+    /* Solo lectura. */
+    ask_gate(SOT_CTL_ATTENUATE, 3, SOT_ATT_READ);
+    reopen_slot3();
+    resp_net(get_color);
+    CHECK(got_data(3), "solo lectura: GET pasa");
+    resp_slot("$-1\r\n");
+    drain_all();
+    resp_net(SET_CMD(K_COLOR, V_AZUL));
+    CHECK(!got_data(3) && net_sees("-NOPERM this user has no permissions to run the 'set' command\r\n"),
+          "SET lo contesta el gate con el error de un servidor sin ese permiso, y no llega");
+    resp_net(get_color);
+    CHECK(got_data(3), "y la conexion sigue: el SET atenuado no fue un paso de la sesion");
+
+    /* Deception. */
+    ask_gate(SOT_CTL_SET_PROFILE, SOT_PROFILE_DECEPTION, 0);
+    ask_gate(SOT_CTL_ATTENUATE, 3, 0);
+    reopen_slot3();
+    static const struct { const char *ask, *decoy; } decoys[] = {
+        { "*2\r\n$3\r\nGET\r\n$11\r\napp:version\r\n", "$6\r\n4.18.2\r\n" }, { get_color, "$-1\r\n" },
+        { SET_CMD(K_COLOR, V_AZUL), "+OK\r\n" }, { ping, "+PONG\r\n" },
+        { "*2\r\n$6\r\nEXISTS\r\n$7\r\napp:env\r\n", ":1\r\n" }, { "*2\r\n$6\r\nSTRLEN\r\n$7\r\napp:env\r\n", ":10\r\n" },
+        { "*2\r\n$3\r\nDEL\r\n" K_COLOR, ":0\r\n" }, { "*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n", ":1\r\n" },
+        { "*1\r\n$8\r\nFLUSHALL\r\n", "-ERR unknown command\r\n" }, { "*1\r\n+PING\r\n", "-ERR Protocol error: expected '$'\r\n" },
+    };
+    for (unsigned i = 0; i < sizeof decoys / sizeof decoys[0]; i++) {
+        drain_all();
+        resp_net(decoys[i].ask);
+        CHECK(net_sees(decoys[i].decoy) && !got_data(3), decoys[i].ask);
+    }
+    ask_gate(SOT_CTL_ATTENUATE, 3, SOT_ATT_READ | SOT_ATT_WRITE);
+    ask_gate(SOT_CTL_SET_PROFILE, SOT_PROFILE_HARDENING, 0);
+    const char *status = ask_gate(SOT_CTL_STATUS, 0, 0);
+    CHECK(strstr(status, "contrato resp") != NULL, "`mercury status` muestra el contrato del slot 3");
+    CHECK(strstr(status, "alertas de Shadow Twin") != NULL, "y su texto todavia entra entero");
+    CHECK(strstr(ask_gate(SOT_CTL_STATUS, 4, 0), "tabla de senuelos: cache-web") != NULL, "y su detalle, la tabla de senuelos");
+    CHECK(strstr(ask_gate(SOT_CTL_STATUS, L_SLOT_COUNT + 1, 0), "no hay tal slot") != NULL, "el detalle de un slot que no existe se rechaza");
+    drain_all();
+}
+
 static void test_absent_slot(void)
 {
     net_open(S1, L_SLOT1_PORT);
@@ -1314,6 +1461,9 @@ static void test_absent_slot(void)
           "la pagina de estado lo publica como ausente y nunca se lo notifica");
     CHECK(strstr(ask_gate(SOT_CTL_STATUS, 0, 0), "slot2 [LucAs] puerto 20000 | ausente en este sistema") != NULL,
           "y `mercury status` lo dice");
+    net_open(S3, L_SLOT3_PORT);
+    refused = take_record(&net_end);
+    CHECK(refused.got && refused.header.type == SOT_STREAM_CLOSE && stub_notified[CH_SLOT3] == 0, "y lo mismo con el slot 3");
 }
 
 int main(int argc, char **argv)
@@ -1340,6 +1490,7 @@ int main(int argc, char **argv)
         test_dnp3_session();
         test_dnp3_decoys();
         test_dnp3_mrepro();
+        test_resp();
     }
     printf("gate_test%s: %s\n", without_slot1 ? " sin-slot1" : "", fails ? "FALLA" : "ok");
     return fails ? 1 : 0;

@@ -15,12 +15,18 @@
  * entradas binarias, valores de entradas analógicas y qué bits de IIN2
  * contestar a un pedido rechazado. Sus offsets son los del REGISTRO DNP3
  * (mercury/dnp3/dnp3_link.h).
+ *
+ * El slot 3 habla RESP y la suya (resp_decoy.h) son claves con su valor, y qué
+ * error contestar según por qué se rechazó un pedido.
  */
 #include "decoy.h"
 #include "dnp3_app.h"
 #include "dnp3_decoy.h"
 #include "dnp3_link.h"
 #include "modbus_tcp_request.h"
+#include "proto.h"
+#include "resp_decoy.h"
+#include "resp_wire.h"
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 
@@ -81,4 +87,23 @@ const dnp3_decoy_table_t dnp3_decoy_table_slot2 = {
     .analogs = slot2_analogs, .nanalogs = COUNT(slot2_analogs),
     .restart_delay_ms = 30000,
     .rejects = slot2_rejects, .nrejects = COUNT(slot2_rejects),
+};
+
+/* slot 3 (RESP): aparenta el caché de sesiones de una aplicación web. */
+static const resp_decoy_pair_t slot3_pairs[] = {
+    { "app:version", "4.18.2" }, { "app:env", "production" }, { "config:maintenance", "0" },
+    { "session:count", "1287" }, { "queue:mail:pending", "3" },
+};
+static const resp_decoy_error_t slot3_errors[] = {
+    { COMIC_E_ENUM, "ERR unknown command" },
+    { COMIC_E_WHERE, "ERR wrong number of arguments" },
+    { COMIC_E_TOOLONG, "ERR Protocol error: invalid bulk length" },
+    { PROTO_E_STAGE + RESP_WIRE_E_FORM, "ERR Protocol error: invalid bulk length" },
+    { PROTO_E_STAGE + RESP_WIRE_E_ELEMENT, "ERR Protocol error: expected '$'" },
+    { PROTO_E_STAGE + RESP_WIRE_E_LENGTH, "ERR Protocol error: invalid bulk length" },
+};
+const resp_decoy_table_t resp_decoy_table_slot3 = {
+    .name = "cache-web",
+    .pairs = slot3_pairs, .npairs = COUNT(slot3_pairs),
+    .errors = slot3_errors, .nerrors = COUNT(slot3_errors),
 };

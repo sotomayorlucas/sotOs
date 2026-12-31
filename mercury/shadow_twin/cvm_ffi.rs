@@ -25,9 +25,9 @@ use core::panic::PanicInfo;
 use cvm::{cvm_load, CvmSlot, VmError};
 
 /// Cuántos contratos caben: uno por gemelo de mercury_shadow.
-const CONTRACTS: usize = 2;
+const CONTRACTS: usize = 3;
 
-static mut CONTRACT: [CvmSlot; CONTRACTS] = [CvmSlot::new(), CvmSlot::new()];
+static mut CONTRACT: [CvmSlot; CONTRACTS] = [CvmSlot::new(), CvmSlot::new(), CvmSlot::new()];
 static mut LOADED: [bool; CONTRACTS] = [false; CONTRACTS];
 
 /// Carga y verifica un contenedor `.cvm1` en el lugar `contract`. Devuelve 0 si

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Verificación acotada con CBMC de los tres puntos en C de la frontera.
+"""Verificación acotada con CBMC del C escrito a mano de la frontera.
 
   dnp3      mercury/dnp3/dnp3_link.c, la etapa de enlace escrita a mano
   ring      core/ipc_contracts/include/sot/ring.h, el anillo de un solo escritor
   capsule   mercury/capsules/capsule_open.c y capsule_seal.c, con el reconocedor generado de MCP1
+  resp      mercury/resp/resp_wire.c, los largos en decimal de RESP, escritos a mano
+  session   mercury/gate/session.c y las tablas de sesión de DNP3 y de RESP
 
 Qué se comprueba y con qué cotas está en el encabezado de cada arnés (*_harness.c). Este
 programa los reparte en casos independientes, los corre a la vez y junta los resultados.
@@ -40,7 +42,7 @@ BUILD = ROOT / os.environ.get('SOTOS_BUILD', 'build')
 OUT = BUILD / 'verify' / 'cbmc'
 HARNESS = 'tests/cbmc/%s_harness.c'
 
-TIME_LIMIT = 120                # segundos por caso; los más largos tardan menos de 20
+TIME_LIMIT = 150                # segundos por caso; los más largos tardan menos de 60
 MEMORY_LIMIT = 2 * 1024 ** 3    # bytes de espacio de direcciones por caso
 MEMORY_PER_JOB = 300 * 1024 ** 2    # lo que se reserva por caso al decidir cuántos van a la vez (el mayor usa 230 MiB)
 
@@ -63,15 +65,25 @@ SOURCES = {
              ['--slice-formula', '--max-field-sensitivity-array-size', '128']),
     'capsule': (['mercury/capsules/capsule_open.c', 'mercury/capsules/capsule_seal.c'], ['mercury/capsules', '@gen'],
                 ['--paths', 'lifo']),
+    'resp': (['mercury/resp/resp_wire.c'], ['mercury/resp'],
+             ['--unsigned-overflow-check', '--slice-formula', '--sat-solver', 'cadical']),
+    # Los arneses de las tablas incluyen el .c del protocolo, con sus reconocedores generados.
+    'session': (['mercury/gate/session.c'],
+                ['mercury/gate', 'mercury/dnp3', 'mercury/resp', 'core/ipc_contracts/include', '@gen'],
+                ['--slice-formula', '--drop-unused-functions']),
 }
 FAMILIES = {
     'dnp3': 'DNP3, etapa de enlace: memoria, tamanos, y desarmar y rearmar da la misma trama',
     'ring': 'sot/ring.h: el otro extremo es hostil; memoria, cotas, quien escribe que, y FIFO',
     'capsule': 'capsulas MCP1: memoria, que se exige para aceptar, y que un rechazo no cambia nada',
+    'resp': 'RESP, largos en decimal: memoria, cotas, y que delimitar y reconocer no se contradicen',
+    'session': 'maquinas de sesion: ningun OPERATE sin su SELECT, ninguna respuesta de otra clase',
 }
 DNP3_USER_MAX = 250
 CAPSULE_PAYLOAD_MAX = 292
 RING_CAPS = (1, 4, 8, 16, 23, 32)       # bytes de datos: potencias de 2, y una que no lo es
+RESP_LEN_MAX = 20
+SESSION_STEPS = 6
 FIFO_CAPS = (1, 4, 8, 16, 23)           # dos registros simbólicos en 32 bytes ya no entran en el tiempo
 
 
@@ -92,6 +104,19 @@ def capsule_seal(n):
     return Case('capsule', 'seal len=%d' % n, ['HARNESS_SEAL', 'LEN=%d' % n], 66)
 
 
+def resp_wire(what, n):
+    # La cota de cada lazo, y no una sola para todos: con una sola el problema no entra en memoria.
+    # Las aserciones de desenrollado comprueban que ninguna se queda corta.
+    loops = {'read_number.0': 5, 'nil_size.0': 6, 'command_op.0': 8, 'command_op.1': 8,
+             'resp_frame_size.0': n // 3 + 2, 'resp_request_record.0': n // 3 + 2}
+    return Case('resp', '%s len=%d' % (what.lower(), n), ['HARNESS_' + what, 'LEN=%du' % n], max(n + 2, 10),
+                ['--unwindset', ','.join('%s:%d' % kv for kv in loops.items())])
+
+
+def session(what, unwind, steps=SESSION_STEPS):
+    return Case('session', what.lower(), ['HARNESS_' + what, 'STEPS=%d' % steps], unwind)
+
+
 CAPSULE_OPEN = Case('capsule', 'open', ['HARNESS_OPEN'], 34)
 DNP3_REFUSE = Case('dnp3', 'refuse', ['HARNESS_REFUSE'], 1)
 DNP3_FRAME_SIZE = Case('dnp3', 'frame_size', ['HARNESS_FRAME_SIZE'], 1)
@@ -105,6 +130,8 @@ def all_cases():
     cases += [ring_fifo(cap) for cap in reversed(FIFO_CAPS)] + [RING_CAPACITY, RING_DUPLEX]
     cases += [ring_op('CONSUMER', op, cap) for op in ('READ', 'PEEK', 'REC') for cap in RING_CAPS]
     cases += [ring_op('PRODUCER', op, cap) for op in ('WRITE', 'REC') for cap in RING_CAPS]
+    cases += [resp_wire(what, n) for n in range(RESP_LEN_MAX, 0, -1) for what in ('REQUEST', 'REPLY', 'FRAME')]
+    cases += [session('SELECT', 20), session('TURN', 12), session('ENGINE', 10)]
     cases += [CAPSULE_OPEN] + [capsule_seal(n) for n in range(CAPSULE_PAYLOAD_MAX + 8, -1, -1)]
     return cases
 
@@ -112,6 +139,8 @@ def all_cases():
 # (archivo, texto, reemplazo, casos que lo tienen que encontrar, qué defecto es)
 RING_H = 'core/ipc_contracts/include/sot/ring.h'
 LINK_C, OPEN_C, SEAL_C = 'mercury/dnp3/dnp3_link.c', 'mercury/capsules/capsule_open.c', 'mercury/capsules/capsule_seal.c'
+RESP_C, SESSION_C = 'mercury/resp/resp_wire.c', 'mercury/gate/session.c'
+DNP3_P, RESP_P = 'mercury/gate/proto_dnp3.c', 'mercury/gate/proto_resp.c'
 MUTANTS = [
     (LINK_C, 'return n >= total ? (int)total : 0;', 'return n + 1 >= total ? (int)total : 0;', [DNP3_FRAME_SIZE],
      'da por completa una trama a la que le falta un byte'),
@@ -152,6 +181,21 @@ MUTANTS = [
      'una capsula rechazada gasta un numero de secuencia'),
     (OPEN_C, 'if (mc_ct_diff(digest, in + payload_hash->off, 32)) return MC_CAP_E_HASH;', '', [CAPSULE_OPEN], 'no compara el hash'),
     (SEAL_C, 'cap < MC_CAPSULE_HDR + len', 'cap < len', [capsule_seal(12)], 'sella en un buffer donde no entra el encabezado'),
+    (RESP_C, 'if (digits == DIGITS_MAX || ', 'if (', [resp_wire('FRAME', 16)], 'lee numeros de cualquier largo'),
+    (RESP_C, 'if (n - *text_at < *text_len) return NOT_YET;', '', [resp_wire('FRAME', 12)], 'da por llegado un texto que todavia no esta'),
+    (RESP_C, 'cap - *at < 1 + len', 'cap - *at < len', [resp_wire('REPLY', 8)], 'olvida el byte del largo al medir el registro'),
+    (RESP_C, 'if (at != len) return RESP_WIRE_E_FORM;', '', [resp_wire('REQUEST', 16)], 'acepta un pedido con bytes de mas'),
+    (SESSION_C, 'if (e->key_len > SESSION_KEY_MAX) {', 'if (false) {', [session('ENGINE', 10)], 'recuerda una clave que no entra'),
+    (SESSION_C, '    s->state = 0;\n    return false;\n}', '    s->state = 0;\n    return true;\n}', [session('ENGINE', 10)],
+     'deja pasar lo que ninguna regla nombra'),
+    (DNP3_P, '{ SELECTED,  EV_OPERATE, SESSION_IF_SAME_TAG | SESSION_IF_SAME_KEY, IDLE,', '{ SELECTED,  EV_OPERATE, SESSION_IF_SAME_TAG, IDLE,',
+     [session('SELECT', 20)], 'opera sobre un punto que no es el seleccionado'),
+    (DNP3_P, '{ SELECTING, EV_OPERATE, 0, IDLE,      SESSION_REFUSE },', '{ SELECTING, EV_OPERATE, 0, IDLE,      SESSION_PASS },',
+     [session('SELECT', 20)], 'opera sin esperar la confirmacion'),
+    (DNP3_P, '{ SELECTED,  SESSION_ANY, 0, IDLE,     SESSION_PASS },', '{ SELECTED,  SESSION_ANY, 0, SELECTED, SESSION_PASS },',
+     [session('SELECT', 20)], 'otro pedido en el medio no anula la seleccion'),
+    (RESP_P, '{ WANTS_VALUE,  GOT_VALUE,  0, IDLE, SESSION_PASS },', '{ WANTS_VALUE,  GOT_TEXT,   0, IDLE, SESSION_PASS },',
+     [session('TURN', 12)], 'da por respuesta de un GET un texto'),
     ('@gen/mcp1_envelope.h', 'if (w > c->end - c->pos) return COMIC_E_TRUNC;', '', [CAPSULE_OPEN],
      'el reconocedor generado lee un entero sin comprobar que este entero'),
 ]

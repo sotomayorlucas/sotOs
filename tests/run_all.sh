@@ -37,6 +37,7 @@ run "anillos de un solo escritor (host)" $B/host/ring_test
 run "capsulas firmadas (host)" $B/host/capsule_test
 run "secuencia de capsulas en un slot (host)" $B/host/capsule_intake_test
 run "DNP3: CRC-16 y bloques (a mano) y contrato (generado), contra un modelo independiente (host)" $B/host/dnp3_link_test $B/host/dnp3_vectors.txt
+run "RESP: largos en decimal (a mano) y contrato (generado), contra un modelo independiente (host)" $B/host/resp_wire_test $B/host/resp_vectors.txt
 run "maquinas de sesion: el motor que interpreta la tabla de un protocolo (host)" $B/host/session_test
 run "mercury_gate: separacion entre slots y cupos de conexion (host)" $B/host/gate_test
 run "mercury_gate: un slot ausente (host)" $B/host/gate_test sin-slot1
@@ -48,6 +49,8 @@ run "cargador de invitados (host)" $B/host/loader_test $B/guest/modbus_server.el
 run "el invitado es un binario Linux: corre en la emulacion de usuario de QEMU" python3 tests/guest_on_linux.py
 run "cargador de invitados con el invitado DNP3 (host)" $B/host/loader_test $B/guest/dnp3_outstation.elf
 run "el invitado DNP3 (opendnp3 sin modificar) es un binario Linux: corre en la emulacion de usuario de QEMU, dentro de las 17 llamadas" python3 tests/dnp3_guest_on_linux.py
+run "el invitado RESP (hiredis sin modificar) es un binario Linux: corre en la emulacion de usuario de QEMU, dentro de las 17 llamadas" python3 tests/resp_guest_on_linux.py
+run "cargador de invitados con el invitado RESP (host)" $B/host/loader_test $B/guest/kv_server.elf
 run "wayland_bridge: traduccion, pools y copia de pixeles (host)" $B/host/bridge_test
 run "el mapa de teclado del puente es xkb valido (libxkbcommon del host)" skippable python3 tests/wl_keymap_check.py
 run "el cliente Wayland es un cliente Linux: socket, SCM_RIGHTS y memfd reales" python3 tests/wl_client_on_linux.py
