@@ -9,6 +9,10 @@
 set -u
 cd "$(dirname "$0")/../mercury/langsec"
 fail=0
+# Todo se compila en out/, que es uno solo para las dos arquitecturas: si `make test` corre para las
+# dos a la vez, la segunda espera acá.
+exec 9< build.sh
+if command -v flock > /dev/null; then flock 9; fi
 ./build.sh || exit 1
 echo "== oraculo dual: comic-rs contra comic.py =="; tests/dual.sh | tail -1 || fail=1
 tests/dual.sh > /dev/null || fail=1
