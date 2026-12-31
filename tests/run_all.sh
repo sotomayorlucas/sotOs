@@ -2,12 +2,28 @@
 # SPDX-License-Identifier: MIT
 # Corre todo lo que este repositorio afirma. Sale con 1 si algo falla.
 # uso: tests/run_all.sh [--quick]     (--quick omite langsec y el perfil sin escritorio)
+#
+# La arquitectura bajo prueba llega por el entorno (SOTOS_ARCH, que pone `make test`; sin
+# ella es aarch64). La lista de pruebas es UNA: lo que una placa no tiene (hoy, sotHyper en
+# RISC-V) lo dice la propia prueba y sale como OMITIDA, con el motivo, nunca como aprobada.
 set -u
 cd "$(dirname "$0")/.."
+export SOTOS_ARCH="${SOTOS_ARCH:-aarch64}"
+# Dónde están los binarios lo dice `make` (SOTOS_BUILD). Corrido a mano vale la misma regla que
+# en el Makefile y en tests/board.py: la arquitectura por defecto en build/, el resto en
+# build/<arquitectura>/.
+[ "$SOTOS_ARCH" = aarch64 ] && B=build || B="build/$SOTOS_ARCH"
+B="${SOTOS_BUILD:-$B}"
+export SOTOS_BUILD="$B"
+[ -d "$B" ] || { echo "no existe $B: correr 'make ARCH=$SOTOS_ARCH' primero" >&2; exit 1; }
+echo "### arquitectura: $SOTOS_ARCH (binarios en $B)"
 export PATH="$PWD/third_party/_cache/cargo/bin:$PATH"
 export RUSTUP_HOME="$PWD/third_party/_cache/rustup" CARGO_HOME="$PWD/third_party/_cache/cargo"
 fail=0
 skipped=0
+# Las partes que una prueba omite por dentro (tests/board.py, omitted()) se juntan acá.
+export SOTOS_OMITTED="$(mktemp)"
+trap 'rm -f "$SOTOS_OMITTED"' EXIT
 # Una prueba que sale con 77 no pudo correr en este host (falta una biblioteca): se
 # informa como OMITIDA, que no es lo mismo que pasar.
 skippable() { "$@"; rc=$?; [ $rc = 77 ] && { skipped=$((skipped + 1)); echo "### OMITIDA"; return 0; }; return $rc; }
@@ -16,31 +32,35 @@ run() { echo; echo "### $1"; shift; "$@" || { fail=1; echo "### FALLA"; }; }
 run "invariantes del SDF" python3 tests/check_sdf.py
 run "enlaces de la documentacion" python3 tests/check_links.py
 run "LucAs atiende exactamente 17 llamadas y el andamio grafico ya no existe" python3 tests/check_lucas_syscalls.py
-run "anillos de un solo escritor (host)" build/host/ring_test
-run "capsulas firmadas (host)" build/host/capsule_test
-run "secuencia de capsulas en un slot (host)" build/host/capsule_intake_test
-run "DNP3: CRC-16 y bloques (a mano) y contrato (generado), contra un modelo independiente (host)" build/host/dnp3_link_test build/host/dnp3_vectors.txt
-run "mercury_gate: separacion entre slots y cupos de conexion (host)" build/host/gate_test
-run "mercury_gate: un slot ausente (host)" build/host/gate_test sin-slot1
-run "sotFS: WAL con CRC64, cortes a mitad de escritura, bits cambiados, disco lleno y blobs con SHA-256 (host)" build/host/sotfs_test
-run "compositor: clics, arrastre, buffers y marcos (host)" build/host/compositor_test
-run "cargador de invitados (host)" build/host/loader_test build/guest/modbus_server.elf
-run "el invitado es un binario Linux: corre en qemu-aarch64" python3 tests/guest_on_linux.py
-run "cargador de invitados con el invitado DNP3 (host)" build/host/loader_test build/guest/dnp3_outstation.elf
-run "el invitado DNP3 (opendnp3 sin modificar) es un binario Linux: corre en qemu-aarch64, dentro de las 17 llamadas" python3 tests/dnp3_guest_on_linux.py
-run "wayland_bridge: traduccion, pools y copia de pixeles (host)" build/host/bridge_test
+run "anillos de un solo escritor (host)" $B/host/ring_test
+run "capsulas firmadas (host)" $B/host/capsule_test
+run "secuencia de capsulas en un slot (host)" $B/host/capsule_intake_test
+run "DNP3: CRC-16 y bloques (a mano) y contrato (generado), contra un modelo independiente (host)" $B/host/dnp3_link_test $B/host/dnp3_vectors.txt
+run "mercury_gate: separacion entre slots y cupos de conexion (host)" $B/host/gate_test
+run "mercury_gate: un slot ausente (host)" $B/host/gate_test sin-slot1
+run "sotFS: WAL con CRC64, cortes a mitad de escritura, bits cambiados, disco lleno y blobs con SHA-256 (host)" $B/host/sotfs_test
+run "compositor: clics, arrastre, buffers y marcos (host)" $B/host/compositor_test
+run "cargador de invitados (host)" $B/host/loader_test $B/guest/modbus_server.elf
+run "el invitado es un binario Linux: corre en la emulacion de usuario de QEMU" python3 tests/guest_on_linux.py
+run "cargador de invitados con el invitado DNP3 (host)" $B/host/loader_test $B/guest/dnp3_outstation.elf
+run "el invitado DNP3 (opendnp3 sin modificar) es un binario Linux: corre en la emulacion de usuario de QEMU, dentro de las 17 llamadas" python3 tests/dnp3_guest_on_linux.py
+run "wayland_bridge: traduccion, pools y copia de pixeles (host)" $B/host/bridge_test
 run "el mapa de teclado del puente es xkb valido (libxkbcommon del host)" skippable python3 tests/wl_keymap_check.py
 run "el cliente Wayland es un cliente Linux: socket, SCM_RIGHTS y memfd reales" python3 tests/wl_client_on_linux.py
 run "wayland_bridge con clientes reales en el host: wl_demo y libwayland-client" skippable python3 tests/wl_bridge_on_host.py
 run "tunel Wayland de sotHyper en el host: wl_demo -> wl_proxy -> wl_tunnel -> puente, y proxy hostil" python3 tests/wl_tunnel_on_host.py
 if [ "${1:-}" != "--quick" ]; then
   run "langsec (heredadas de MercuriOS)" tests/langsec.sh
-  run "sotHyper: filtro del tunel (host)" build/host/tunnel_filter_test
-  run "perfil sin escritorio: el slot 1 (nanoVM) solo, con sotsh por el serie, en QEMU" python3 tests/smoke_nanovm_mercury.py
+  run "sotHyper: filtro del tunel (host)" $B/host/tunnel_filter_test
+  run "perfil sin escritorio: el slot 1 (nanoVM) solo, con sotsh por el serie, en QEMU" skippable python3 tests/smoke_nanovm_mercury.py
 fi
-run "escritorio unificado en QEMU, un solo arranque: slot 0 LucAs, slot 1 nanoVM, Shadow Twin, cupos por puerto y la ventana de la nanoVM" python3 tests/smoke_qemu.py
+run "escritorio unificado en QEMU, un solo arranque: slots LucAs, slot 1 nanoVM donde la placa lo tiene, Shadow Twin, cupos por puerto y ventanas" python3 tests/smoke_qemu.py
 run "persistencia en QEMU: un .mrepro de Shadow Twin sobrevive a un reinicio con el mismo disco; watchdog del gemelo; disco dañado" python3 tests/persist_two_boots.py
 echo
 [ $skipped = 0 ] || echo "OMITIDAS: $skipped (no cuentan como aprobadas)"
-[ $fail = 0 ] && echo "TODO OK" || echo "HAY FALLAS"
+if [ -s "$SOTOS_OMITTED" ]; then
+  echo "PARTES OMITIDAS dentro de pruebas que si corrieron: $(wc -l < "$SOTOS_OMITTED") (tampoco cuentan como aprobadas)"
+  sed 's/^/  /' "$SOTOS_OMITTED"
+fi
+[ $fail = 0 ] && echo "TODO OK ($SOTOS_ARCH)" || echo "HAY FALLAS ($SOTOS_ARCH)"
 exit $fail

@@ -6,7 +6,7 @@ set -eu
 cd "$(dirname "$0")"
 mkdir -p _cache
 C="$PWD/_cache"
-grep -v '^[[:space:]]*#' pins.lock | grep -v '^[[:space:]]*$' | while read -r kind a b c _; do
+grep -v '^[[:space:]]*#' pins.lock | grep -v '^[[:space:]]*$' | while read -r kind a b c rest; do
   case "$kind" in
     tarball)
       f="$C/$(basename "$b")"
@@ -40,6 +40,10 @@ grep -v '^[[:space:]]*#' pins.lock | grep -v '^[[:space:]]*$' | while read -r ki
         sh "$C/rustup-init.sh" -y --no-modify-path --profile minimal --default-toolchain "$a" -t "$b" >/dev/null
       fi
       "$C/cargo/bin/rustc" --version | grep -q "rustc $a " || { echo "rustc no es $a" >&2; exit 1; }
+      # Los demás targets del registro se agregan al mismo toolchain (el primero ya vino con -t).
+      for target in $b $c $rest; do
+        [ -d "$C"/rustup/toolchains/"$a"-*/lib/rustlib/"$target" ] || "$C/cargo/bin/rustup" target add "$target" >/dev/null
+      done
       ;;
     *) echo "pins.lock: registro desconocido '$kind'" >&2; exit 1;;
   esac

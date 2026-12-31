@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: MIT
- * Llamadas al sistema de Linux para aarch64, crudas.
+ * Llamadas al sistema de Linux, crudas.
  *
- * Es la ABI de Linux y nada más: número en x8, argumentos en x0..x5, `svc #0`,
- * resultado en x0 (negativo = -errno). Este archivo no sabe nada de seL4: el
- * binario que lo usa corre igual sobre un kernel Linux (o `qemu-aarch64`) que
- * dentro de un sotBox, donde cada `svc` termina en LucAs.
+ * Es la ABI de Linux y nada más. Los números son los de la tabla genérica
+ * (include/uapi/asm-generic/unistd.h), que comparten aarch64 y riscv64; cómo se
+ * hace la llamada (en qué registros va cada cosa y con qué instrucción) está en
+ * arch/<arquitectura>/linux_syscall_arch.h. Este archivo no sabe nada de seL4: el
+ * binario que lo usa corre igual sobre un kernel Linux (o la emulación de usuario
+ * de QEMU) que dentro de un sotBox, donde cada llamada termina en LucAs.
  */
 #pragma once
 
@@ -33,15 +35,4 @@
 #define SYS_mmap        222
 #define SYS_memfd_create 279
 
-static inline long linux_syscall(long nr, long a0, long a1, long a2, long a3, long a4, long a5)
-{
-    register long x8 __asm__("x8") = nr;
-    register long x0 __asm__("x0") = a0;
-    register long x1 __asm__("x1") = a1;
-    register long x2 __asm__("x2") = a2;
-    register long x3 __asm__("x3") = a3;
-    register long x4 __asm__("x4") = a4;
-    register long x5 __asm__("x5") = a5;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
-    return x0;
-}
+#include "linux_syscall_arch.h"    /* linux_syscall(): una por arquitectura */

@@ -1,23 +1,29 @@
 # LucAs · ABI de Linux en espacio de usuario (Nivel 2)
 
-Corre un ejecutable Linux aarch64 sin modificar dentro de un sotBox.
+Corre un ejecutable Linux sin modificar dentro de un sotBox. Desde v0.5, de
+dos arquitecturas: aarch64 y riscv64 (`make ARCH=riscv64`).
 
 | Archivo | Qué es |
 |---|---|
 | `lucas.c` | el servidor de ABI: un PD que atiende las llamadas al sistema de su hijo |
 | `guest_loader.[ch]` | cargador ELF y pila inicial; lógica pura, probada en el host |
 | `capsule_intake.[ch]` | qué se hace con cada cápsula que llega (se abre siempre, exista o no su conexión); lógica pura, probada en el host |
-| `linux_abi.h` | los números de llamada y de error que se entienden |
+| `linux_abi.h` | los números de llamada y de error que se entienden: los de la tabla genérica de Linux, la misma para las dos arquitecturas |
+| `arch/<arquitectura>/guest_cpu.h` | **lo único del servidor que depende de la arquitectura**: en qué registros viaja una llamada y con qué instrucción se hace. Seis funciones sobre los registros del hilo invitado; `lucas.c` no nombra ninguno |
+| `arch/<arquitectura>/guest_elf.h` | qué máquina tiene que declarar el ELF que se carga |
 | `stub.c` | la imagen vacía con la que arranca el PD hijo |
-| `guest/` | programas Linux aarch64 estáticos con una libc mínima: `modbus_server` (libmodbus sin modificar), que corre acá y también dentro de la nanoVM de sotHyper; `dnp3_outstation` (opendnp3 2.0.1 sin modificar, en C++ sin biblioteca estándar: [guest/dnp3/](guest/dnp3/README.md)), que corre en el slot 2; y `wl_demo` (un cliente Wayland), que corre solo en la nanoVM |
+| `guest/` | programas Linux estáticos con una libc mínima (cómo arrancan y cómo llaman al sistema, en `guest/arch/<arquitectura>/`): `modbus_server` (libmodbus sin modificar), que corre acá y también dentro de la nanoVM de sotHyper; `dnp3_outstation` (opendnp3 2.0.1 sin modificar, en C++ sin biblioteca estándar: [guest/dnp3/](guest/dnp3/README.md)), que corre en el slot 2; y `wl_demo` (un cliente Wayland), que corre solo en la nanoVM |
 
 ## Cómo se atrapa una llamada
 
 Un slot son dos PDs. El hijo (`sotbox_0`, o `sotbox_2` en el slot 2) ejecuta el
 programa; el padre (`lucas_slot_0`, `lucas_slot_2`) es su manejador de faltas.
 
-1. El programa hace `svc #0` con el número en x8.
-2. seL4 busca el número en x7, no lo reconoce y genera `UnknownSyscall`.
+1. El programa hace su llamada: en aarch64, `svc #0` con el número en x8; en
+   riscv64, `ecall` con el número en a7.
+2. seL4 no reconoce el número y genera `UnknownSyscall`. En aarch64, porque
+   busca el suyo en x7; en riscv64 lo busca en el mismo a7, pero los suyos son
+   negativos y los de Linux no.
 3. Microkit entrega la falta en `fault()` del padre.
 4. El padre lee los registros del hijo (`seL4_TCB_ReadRegisters`), atiende la
    llamada y lo reanuda con `seL4_TCB_WriteRegisters`. Si la llamada bloquea
@@ -28,9 +34,12 @@ object already has unexecuted reply" cada vez que el padre vuelve a esperar con
 una falta sin responder; es el mismo aviso que produce el monitor de Microkit y
 no indica un error.
 
-**Limitación conocida, sin resolver (OPEN_PROBLEMS P-01):** si x7 contiene un
-número de llamada válido de seL4, el kernel la ejecuta en vez de generar la
-falta. El LucAs de sotOs dependía de un parche al kernel para evitarlo.
+**Limitación conocida, sin resolver (OPEN_PROBLEMS P-01):** en aarch64, si x7
+contiene un número de llamada válido de seL4, el kernel la ejecuta en vez de
+generar la falta. El LucAs de sotOs dependía de un parche al kernel para
+evitarlo. En riscv64 esa coincidencia accidental no puede darse (un número de
+Linux nunca es uno de seL4); queda, en las dos, que un invitado haga una
+llamada de seL4 a propósito, con las capacidades mínimas que tiene.
 
 ## Qué soporta
 
@@ -56,6 +65,15 @@ en una nanoVM de [sotHyper](../sothyper/README.md), con un Linux de verdad.
 - `stdout`/`stderr` van a una terminal que el servidor dibuja en su ventana.
 - `bind` no elige nada: el puerto lo fija el SDF.
 - Los timeouts de `select` se ignoran salvo el de valor cero.
+- Un descriptor de conexión vale para UNA conexión. Mercury reusa el lugar de
+  una conexión apenas se cierra del lado de la red, quizá antes de que el
+  invitado cierre su descriptor; desde v0.5 el servidor distingue las dos
+  (`fd_conn`, en `lucas.c`): el descriptor viejo lee un fin de flujo, no
+  puede escribir, y su `close()` no toca la conexión nueva. Por lo mismo, un
+  slot no le confirma al gate un cierre que el gate le avisó; un gemelo sí
+  se lo confirma a Shadow Twin, que lo espera (`SLOT_PEER_WAITS_FOR_CLOSE`). Queda un caso
+  sin cerrar, que pide cambiar el contrato de flujos: está en
+  [MIGRATION_REPORT.md](../../docs/MIGRATION_REPORT.md), sección 7.8.
 
 ## El slot gráfico que hubo en v0.2, y por qué ya no está
 

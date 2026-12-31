@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: MIT
 """Arnés de QEMU para las pruebas de Clementina.
 
-Arranca build/loader.img sin ventana, con el serie a un archivo y QMP en un
-socket Unix. Permite esperar texto en el serie, inyectar teclas por el
+Arranca la imagen de la placa bajo prueba (tests/board.py: aarch64 por defecto,
+o la de SOTOS_ARCH) sin ventana, con el serie a un archivo y QMP en un socket
+Unix. Qué emulador, qué máquina y en qué transporte va cada dispositivo salen
+de system/board/<placa>/board.mk; acá solo está qué dispositivos tiene el sistema. Permite esperar texto en el serie, inyectar teclas por el
 dispositivo virtio-keyboard real (QMP `send-key`, no por el serie), mover y
 apretar el puntero por el dispositivo virtio-tablet real (QMP
 `input-send-event`) y capturar la pantalla (QMP `screendump`). Solo biblioteca
@@ -11,7 +13,10 @@ estándar.
 """
 import json, os, re, socket, subprocess, sys, tempfile, time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import board
+
+ROOT = board.ROOT
 
 KEYMAP = {' ': 'spc', '\n': 'ret', '-': 'minus', '=': 'equal', '.': 'dot', ',': 'comma', '/': 'slash',
           ';': 'semicolon', "'": 'apostrophe', '[': 'bracket_left', ']': 'bracket_right',
@@ -19,6 +24,37 @@ KEYMAP = {' ': 'spc', '\n': 'ret', '-': 'minus', '=': 'equal', '.': 'dot', ',': 
 SHIFTED = {'_': 'minus', '+': 'equal', '>': 'dot', '<': 'comma', '?': 'slash', ':': 'semicolon',
            '"': 'apostrophe', '{': 'bracket_left', '}': 'bracket_right', '|': 'backslash', '~': 'grave_accent',
            '!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8', '(': '9', ')': '0'}
+
+
+# Con qué empieza una línea del serie de depuración: el nombre de un PD que escribe ahí, el
+# monitor de Microkit, o un aviso del kernel de depuración.
+SERIAL_LINE_STARTS = ('mercury_gate: ', 'mercury_shadow: ', 'net_stack: ', 'compositor: ', 'virtio_input: ', 'sotfs: ',
+                      'lucas: ', 'sothyper: ', 'MON|', '\x1b[0m\x1b[1m<<')
+
+
+def lines_of(serial, prefix):
+    """Las líneas que escribió en el serie quien las empieza con `prefix`, rearmadas.
+
+    El serie lo comparten todos y cada uno escribe de a un carácter: si a un PD se le acaba el
+    presupuesto a mitad de una línea, la de otro queda en el medio y la suya sigue en el renglón
+    siguiente. Esto deshace ese caso (un corte por línea, que es el que se ve): si adentro de una
+    línea de `prefix` empieza la de otro, lo que sigue a esa intrusa es el resto de la primera.
+    Y el caso simétrico: una línea de `prefix` que empieza adentro de la de otro se toma desde
+    donde empieza. No inventa texto: solo vuelve a juntar pedazos que ya estaban, en su orden."""
+    rows = serial.replace('\r', '').split('\n')
+    out = []
+    for i, row in enumerate(rows):
+        begins = row.find(prefix)
+        if begins < 0:
+            continue
+        row = row[begins:]
+        cut = min((k for k in (row.find(start, len(prefix)) for start in SERIAL_LINE_STARTS) if k > 0), default=-1)
+        if cut < 0:
+            out.append(row)
+            continue
+        rest = next((r for r in rows[i + 1:i + 6] if not r.startswith(SERIAL_LINE_STARTS)), '')
+        out.append(row[:cut] + rest)
+    return '\n'.join(out)
 
 
 def free_port():
@@ -41,21 +77,19 @@ def blank_disk(path, size=DISK_BYTES):
 
 
 class Qemu:
-    def __init__(self, image=None, extra=None, net=True, memory='2G', disk=None):
+    def __init__(self, image=None, extra=None, net=True, disk=None):
         """`disk`: imagen cruda del disco de sotFS. Sin ella se usa una nueva, en blanco, que
         se pierde con el directorio temporal; con ella, lo persistido queda en ese archivo."""
         self.dir = tempfile.mkdtemp(prefix='clementina-qemu-')
         self.serial_path = os.path.join(self.dir, 'serial.log')
         self.qmp_path = os.path.join(self.dir, 'qmp.sock')
-        image = image or os.path.join(ROOT, 'build', 'loader.img')
-        args = ['qemu-system-aarch64', '-machine', 'virt,virtualization=on', '-cpu', 'cortex-a53',
-                '-m', 'size=' + memory, '-display', 'none',
-                '-global', 'virtio-mmio.force-legacy=false',
-                '-device', 'loader,file=%s,addr=0x70000000,cpu-num=0' % image,
-                '-device', 'virtio-gpu-device,bus=virtio-mmio-bus.31,edid=off,blob=off,max_outputs=1,'
-                           'indirect_desc=off,event_idx=off',
-                '-device', 'virtio-keyboard-device,bus=virtio-mmio-bus.0',
-                '-device', 'virtio-tablet-device,bus=virtio-mmio-bus.1',
+        image = image or os.path.join(board.BUILD, 'loader.img')
+        args = board.qemu_system(image) + [
+                '-display', 'none',
+                '-device', 'virtio-gpu-device,bus=%s,edid=off,blob=off,max_outputs=1,'
+                           'indirect_desc=off,event_idx=off' % board.bus('GPU'),
+                '-device', 'virtio-keyboard-device,bus=' + board.bus('KBD'),
+                '-device', 'virtio-tablet-device,bus=' + board.bus('TABLET'),
                 '-serial', 'file:' + self.serial_path,
                 '-qmp', 'unix:%s,server=on,wait=off' % self.qmp_path]
         # Un puerto del host por slot: host_port llega a :502 (slot 0), host_port1 a :5020 (slot 1)
@@ -65,10 +99,10 @@ class Qemu:
             self.host_port, self.host_port1, self.host_port2 = free_port(), free_port(), free_port()
             args += ['-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:502,hostfwd=tcp:127.0.0.1:%d-:5020,'
                                 'hostfwd=tcp:127.0.0.1:%d-:20000' % (self.host_port, self.host_port1, self.host_port2),
-                     '-device', 'virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8']
+                     '-device', 'virtio-net-device,netdev=n0,bus=' + board.bus('NET')]
         self.disk_path = disk or blank_disk(os.path.join(self.dir, 'sotfs.img'))
         args += ['-drive', 'file=%s,if=none,format=raw,id=sotfs0' % self.disk_path,
-                 '-device', 'virtio-blk-device,drive=sotfs0,bus=virtio-mmio-bus.16']
+                 '-device', 'virtio-blk-device,drive=sotfs0,bus=' + board.bus('BLK')]
         args += extra or []
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         deadline = time.time() + 10

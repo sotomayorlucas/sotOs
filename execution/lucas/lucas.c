@@ -3,18 +3,25 @@
  *
  * Un slot son dos PDs: este (el servidor de ABI) y un hijo (`sotbox_N`) donde
  * corre el programa Linux sin modificar. El hijo no tiene ningún canal ni
- * región compartida salvo su propia memoria. Cuando ejecuta `svc #0`, seL4 no
- * reconoce el número de llamada (viene en x8, y seL4 mira x7), genera una
- * falta UnknownSyscall y Microkit la entrega acá, en fault(). Este PD lee los
+ * región compartida salvo su propia memoria. Cuando hace una llamada al
+ * sistema de Linux, seL4 no reconoce el número, genera una falta
+ * UnknownSyscall y Microkit la entrega acá, en fault(). Este PD lee los
  * registros del hijo, atiende la llamada con la semántica de Linux y lo
  * reanuda escribiéndole los registros con el resultado.
  *
- * Nada de esto toca el kernel. La contracara es el problema abierto P-01: si
- * x7 contiene por casualidad un número de llamada válido de seL4, el kernel
- * la ejecuta en vez de generar la falta. El hijo solo tiene las capacidades
- * mínimas que Microkit le da a cualquier PD, así que el daño posible es a sí
- * mismo, pero la emulación deja de ser fiel. sotOs resolvía esto con un parche
- * al kernel; acá no se parchea, así que queda documentado y sin resolver.
+ * En qué registros viaja una llamada y con qué instrucción se hace depende de
+ * la arquitectura, y es lo único de este servidor que depende de ella: está
+ * en arch/<arquitectura>/guest_cpu.h, detrás de seis funciones. Este archivo
+ * no nombra ningún registro.
+ *
+ * Nada de esto toca el kernel. La contracara es el problema abierto P-01, que
+ * tiene una forma distinta en cada arquitectura (guest_cpu.h la describe): en
+ * AArch64 un registro cualquiera del invitado puede contener por casualidad un
+ * número de llamada válido de seL4, y entonces el kernel la ejecuta en vez de
+ * generar la falta. El hijo solo tiene las capacidades mínimas que Microkit
+ * le da a cualquier PD, así que el daño posible es a sí mismo, pero la
+ * emulación deja de ser fiel. sotOs resolvía esto con un parche al kernel; acá
+ * no se parchea, así que queda documentado y sin resolver.
  *
  * Qué ve el invitado del mundo:
  *   stdout/stderr  -> una terminal que este PD dibuja en su ventana Wayland
@@ -55,6 +62,7 @@
 #include SLOT_CONTRACT_HEADER     /* de acá solo sale la identidad del contrato que tienen que atestiguar las cápsulas */
 #include "guest_loader.h"
 #include "linux_abi.h"
+#include "guest_cpu.h"       /* el de la arquitectura: arch/<arquitectura>/ */
 
 #define CH_GATE 1
 #define CH_COMPOSITOR 2
@@ -78,6 +86,14 @@
 #define SLOT_LABEL "slot0"              /* como lo nombran el operador y `status` */
 #define SLOT_GUEST_NAME "modbus_server" /* argv[0] del invitado y título de su ventana */
 #endif
+/* Qué espera el par cuando él cerró una conexión y después la cierra el invitado. Shadow
+ * Twin espera que el gemelo se lo confirme: así sabe que terminó con la muestra, y no vuelve
+ * a usar ese número de conexión hasta entonces. mercury_gate no espera nada: da la conexión
+ * por cerrada y reusa su lugar enseguida, así que una confirmación tardía le llegaría a la
+ * conexión siguiente (ver conn_close). */
+#ifndef SLOT_PEER_WAITS_FOR_CLOSE
+#define SLOT_PEER_WAITS_FOR_CLOSE false
+#endif
 
 /* setvar_vaddr en el SDF */
 uintptr_t guest_vaddr, gate_vaddr, wl_ctrl_vaddr, wl_shm_vaddr, ctl_vaddr;
@@ -100,6 +116,7 @@ typedef enum { FD_FREE, FD_CONSOLE, FD_SOCKET, FD_LISTENER, FD_CONN } fd_kind_t;
 typedef struct fd_entry {
     fd_kind_t kind;
     int conn;                 /* FD_CONN: índice en conns[] */
+    uint32_t epoch;           /* FD_CONN: cuál de las conexiones que pasaron por ese lugar es la suya */
 } fd_entry_t;
 
 #define INBOX_BYTES 1024u
@@ -107,6 +124,7 @@ typedef enum { CONN_FREE, CONN_PENDING, CONN_ACCEPTED } conn_state_t;
 typedef struct conn {
     conn_state_t state;
     bool peer_closed;
+    uint32_t epoch;           /* cuántas conexiones abrió Mercury en este lugar */
     uint8_t inbox[INBOX_BYTES];
     uint32_t head, tail;      /* bytes pendientes de entregar al invitado */
 } conn_t;
@@ -177,19 +195,17 @@ static bool child_read_regs(void)
     return seL4_TCB_ReadRegisters(CHILD_TCB, false, 0, REG_COUNT, &regs) == seL4_NoError;
 }
 
-/* Reanuda al invitado después de una llamada, con `result` en x0. */
+/* Reanuda al invitado después de una llamada, con `result` como su valor de retorno. */
 static void child_return(long result)
 {
-    regs.x0 = (seL4_Word)result;
+    guest_set_result(&regs, result);
     waiting = WAIT_NONE;
     seL4_TCB_WriteRegisters(CHILD_TCB, true, 0, REG_COUNT, &regs);
 }
 
 static void child_start(void)
 {
-    memset(&regs, 0, sizeof regs);
-    regs.pc = start.entry;
-    regs.sp = start.sp;
+    guest_set_entry(&regs, start.entry, start.sp);
     seL4_TCB_WriteRegisters(CHILD_TCB, true, 0, REG_COUNT, &regs);
 }
 
@@ -253,7 +269,9 @@ static void gate_receive(void)
         if (h.conn >= SOT_STREAM_MAX_CONNS || h.len > (uint32_t)n - sizeof h) continue;
         conn_t *c = &conns[h.conn];
         if (h.type == SOT_STREAM_OPEN) {
+            uint32_t epoch = c->epoch + 1;      /* otra conexión en este lugar: la anterior ya no existe */
             memset(c, 0, sizeof *c);
+            c->epoch = epoch;
             c->state = CONN_PENDING;
         } else if (h.type == SOT_STREAM_DATA) {
             deliver_capsule(c, rec + sizeof h, h.len);      /* también si la conexión ya no existe */
@@ -271,11 +289,26 @@ static int fd_alloc(fd_kind_t kind, int conn)
 {
     for (int fd = 3; fd < MAX_FDS; fd++) {
         if (fds[fd].kind == FD_FREE) {
-            fds[fd] = (fd_entry_t){ kind, conn };
+            fds[fd] = (fd_entry_t){ kind, conn, conn >= 0 ? conns[conn].epoch : 0 };
             return fd;
         }
     }
     return -LINUX_EMFILE;
+}
+
+/* La conexión que nombra un descriptor del invitado, o NULL si ya no existe.
+ *
+ * Mercury numera las conexiones de un slot por su lugar en el cupo, y reusa un lugar
+ * apenas la conexión se cierra del lado de la red. El invitado, mientras tanto, puede
+ * seguir con su descriptor abierto: todavía no leyó el fin de flujo, o lo leyó y no
+ * llegó a llamar a close(). Si en ese intervalo Mercury abre otra conexión en el mismo
+ * lugar, el descriptor viejo nombra un lugar que ahora es de otra. `epoch` las
+ * distingue: un descriptor viejo no lee los datos de la nueva, no escribe en ella y,
+ * sobre todo, no la cierra. */
+static conn_t *fd_conn(const fd_entry_t *f)
+{
+    conn_t *c = &conns[f->conn];
+    return (c->state == CONN_ACCEPTED && c->epoch == f->epoch) ? c : NULL;
 }
 
 static fd_entry_t *fd_get(long fd)
@@ -295,7 +328,10 @@ static int pending_conn(void)
 static bool fd_readable(const fd_entry_t *f)
 {
     if (f->kind == FD_LISTENER) return pending_conn() >= 0;
-    if (f->kind == FD_CONN) return inbox_used(&conns[f->conn]) > 0 || conns[f->conn].peer_closed;
+    if (f->kind == FD_CONN) {
+        const conn_t *c = fd_conn(f);
+        return !c || inbox_used(c) > 0 || c->peer_closed;      /* sin conexión: hay un fin de flujo para leer */
+    }
     return false;
 }
 
@@ -364,7 +400,8 @@ static bool sys_recvfrom(long fd, uint64_t buf, uint64_t len, long flags)
 {
     fd_entry_t *f = fd_get(fd);
     if (!f || f->kind != FD_CONN) { child_return(-LINUX_ENOTSOCK); return true; }
-    conn_t *c = &conns[f->conn];
+    conn_t *c = fd_conn(f);
+    if (!c) { child_return(0); return true; }       /* la conexión de este descriptor ya no existe: fin de flujo */
     uint32_t have = inbox_used(c);
     if (have == 0) {
         if (c->peer_closed) { child_return(0); return true; }
@@ -386,6 +423,7 @@ static bool sys_sendto(long fd, uint64_t buf, uint64_t len)
 {
     fd_entry_t *f = fd_get(fd);
     if (!f || f->kind != FD_CONN) { child_return(-LINUX_ENOTSOCK); return true; }
+    if (!fd_conn(f)) { child_return(-LINUX_EPIPE); return true; }
     if (len > SOT_STREAM_CHUNK) len = SOT_STREAM_CHUNK;
     const uint8_t *src = guest_ptr(&mem, buf, len);
     if (!src) { child_return(-LINUX_EFAULT); return true; }
@@ -426,13 +464,25 @@ static bool sys_pselect6(long nfds, uint64_t readfds, uint64_t timeout)
     return true;
 }
 
+/* El invitado cierra una conexión, o el slot se reinicia con ella abierta. Al par se le
+ * avisa si la conexión seguía abierta de su lado. Si fue él quien la cerró primero, solo si
+ * espera la confirmación (SLOT_PEER_WAITS_FOR_CLOSE): para un par que no la espera, cuando
+ * le llegue puede haber abierto otra conexión en el mismo lugar, y se la cortaría. */
+static void conn_close(conn_t *c, uint16_t place)
+{
+    if (!c) return;             /* descriptor viejo: su conexión ya no existe (fd_conn) */
+    if (!c->peer_closed || SLOT_PEER_WAITS_FOR_CLOSE) {
+        gate_send(SOT_STREAM_CLOSE, place, 0, 0);
+    }
+    c->state = CONN_FREE;
+}
+
 static bool sys_close(long fd)
 {
     fd_entry_t *f = fd_get(fd);
     if (!f || f->kind == FD_CONSOLE) { child_return(f ? 0 : -LINUX_EBADF); return true; }
     if (f->kind == FD_CONN) {
-        gate_send(SOT_STREAM_CLOSE, (uint16_t)f->conn, 0, 0);
-        conns[f->conn].state = CONN_FREE;
+        conn_close(fd_conn(f), (uint16_t)f->conn);
     }
     f->kind = FD_FREE;
     child_return(0);
@@ -453,54 +503,57 @@ static bool sys_exit(long code)
 /* La tabla de llamadas                                                */
 /* ------------------------------------------------------------------ */
 
+/* El argumento n de la llamada en curso, venga en el registro que venga. */
+#define ARG(n) guest_syscall_arg(&regs, (n))
+
 static bool on_write(void)
 {
-    return sys_write((long)regs.x0, regs.x1, regs.x2);
+    return sys_write((long)ARG(0), ARG(1), ARG(2));
 }
 
 static bool on_brk(void)
 {
-    return sys_brk(regs.x0);
+    return sys_brk(ARG(0));
 }
 
 static bool on_socket(void)
 {
-    return sys_socket((long)regs.x0, (long)regs.x1);
+    return sys_socket((long)ARG(0), (long)ARG(1));
 }
 
 static bool on_listen(void)
 {
-    return sys_listen((long)regs.x0);
+    return sys_listen((long)ARG(0));
 }
 
 static bool on_accept(void)
 {
-    return sys_accept((long)regs.x0);
+    return sys_accept((long)ARG(0));
 }
 
 static bool on_recvfrom(void)
 {
-    return sys_recvfrom((long)regs.x0, regs.x1, regs.x2, (long)regs.x3);
+    return sys_recvfrom((long)ARG(0), ARG(1), ARG(2), (long)ARG(3));
 }
 
 static bool on_sendto(void)
 {
-    return sys_sendto((long)regs.x0, regs.x1, regs.x2);
+    return sys_sendto((long)ARG(0), ARG(1), ARG(2));
 }
 
 static bool on_pselect6(void)
 {
-    return sys_pselect6((long)regs.x0, regs.x1, regs.x4);
+    return sys_pselect6((long)ARG(0), ARG(1), ARG(4));
 }
 
 static bool on_close(void)
 {
-    return sys_close((long)regs.x0);
+    return sys_close((long)ARG(0));
 }
 
 static bool on_exit(void)
 {
-    return sys_exit((long)regs.x0);
+    return sys_exit((long)ARG(0));
 }
 
 /* Se acepta y no hace nada: el puerto lo fija el SDF, no el invitado; no hay
@@ -557,10 +610,10 @@ static bool dispatch(void)
 {
     n_syscalls++;
     for (unsigned i = 0; i < LUCAS_SYSCALL_COUNT; i++) {
-        if (lucas_syscalls[i].nr == (long)regs.x8) return lucas_syscalls[i].serve();
+        if (lucas_syscalls[i].nr == guest_syscall_number(&regs)) return lucas_syscalls[i].serve();
     }
     n_enosys++;
-    last_enosys = (int)regs.x8;
+    last_enosys = (int)guest_syscall_number(&regs);
     child_return(-LINUX_ENOSYS);
     return true;
 }
@@ -581,8 +634,7 @@ static void retry_blocked_call(void)
 static void slot_reset_io(void)
 {
     for (unsigned i = 0; i < SOT_STREAM_MAX_CONNS; i++) {
-        if (conns[i].state != CONN_FREE) gate_send(SOT_STREAM_CLOSE, (uint16_t)i, 0, 0);
-        conns[i].state = CONN_FREE;
+        conn_close(conns[i].state != CONN_FREE ? &conns[i] : NULL, (uint16_t)i);
     }
     memset(fds, 0, sizeof fds);
     fds[0].kind = fds[1].kind = fds[2].kind = FD_CONSOLE;
@@ -757,15 +809,14 @@ seL4_Bool fault(microkit_child child, microkit_msginfo msginfo, microkit_msginfo
     if (state != SLOT_RUNNING || !child_read_regs()) return seL4_False;
 
     if (label == seL4_Fault_UnknownSyscall) {
-        /* El PC informado puede ser el del `svc` o el de la instrucción
+        /* El PC informado puede ser el de la instrucción de llamada o el de la
          * siguiente; se mira la instrucción para no adivinar. */
-        const uint32_t *insn = guest_ptr(&mem, regs.pc, 4);
-        if (insn && *insn == AARCH64_SVC_0) regs.pc += 4;
+        guest_skip_syscall_insn(&regs, guest_ptr(&mem, guest_pc(&regs), 4));
         dispatch();
     } else {
         state = SLOT_FAULTED;
         console_note("\n[LucAs] el proceso falto (acceso invalido o instruccion ilegal)\n");
-        sddf_dprintf("lucas: falta %lu del invitado, pc=0x%lx\n", label, regs.pc);
+        sddf_dprintf("lucas: falta %lu del invitado, pc=0x%lx\n", label, guest_pc(&regs));
         control_announce();
     }
     flush_outputs();

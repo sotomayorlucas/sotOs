@@ -38,6 +38,10 @@ partir de third_party/pins.lock y no se modifica.
    Linux e initrd de referencia  GPL-2.0 y otras   invitado de sotHyper, de Trustworthy Systems
    dtc                           GPL-2.0-or-later  herramienta de host
    Arm GNU Toolchain, Rust       varias            herramientas de host
+   xPack GNU RISC-V Embedded GCC varias            herramienta de host (GCC y binutils, GPL-3.0-or-later;
+                                                   el empaquetado de xPack, MIT). Compila la variante
+                                                   RISC-V; nada suyo se enlaza en un binario del sistema
+                                                   (ni libgcc, ni newlib, ni libstdc++)
 
    Una imagen de sistema (build/loader.img) combina el kernel seL4 (GPL-2.0-only)
    con programas de espacio de usuario separados. La imagen de la demo incluye

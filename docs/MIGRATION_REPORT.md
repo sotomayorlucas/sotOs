@@ -204,6 +204,14 @@ se midió latencia.
   repositorio bajo MIT, Copyright (c) 2026 BASE4 Security (decidido el 2026-12-30).
 - seL4 (GPL-2.0-only el kernel), Microkit, sDDF y libvmm (BSD-2-Clause) y lwIP
   (BSD-3-Clause) no se copian: se obtienen con `third_party/fetch.sh`.
+- Los compiladores cruzados son herramientas de build y tampoco se copian: el
+  de Arm (AArch64) y, desde v0.5, xPack GNU RISC-V Embedded GCC 14.2.0-3
+  (GCC y binutils, GPL-3.0-or-later; el empaquetado, MIT), con el sha256 que
+  publica el proyecto en `third_party/pins.lock`. Ningún binario del sistema
+  enlaza `libgcc`, `newlib` ni `libstdc++`, en ninguna de las dos
+  arquitecturas: no hay código GPL del compilador dentro de una imagen. El
+  target de Rust para RISC-V (`riscv64gc-unknown-none-elf`) es parte del
+  mismo toolchain 1.97.0 (MIT o Apache-2.0).
 - Los dos códigos legados que se confinan tampoco se copian ni se modifican:
   libmodbus 3.1.10 (LGPL-2.1-or-later) y, desde v0.4, opendnp3 2.0.1
   (Apache-2.0, commit `db120680` en `third_party/pins.lock`). Cada uno se
@@ -228,7 +236,7 @@ sotFS dejó esta lista en v0.3: ver 7.6.
 | Pieza | Qué falta |
 |---|---|
 | sotHyper | introspección, varios puertos y contratos, egreso gobernado, un reloj propio, endurecer la emulación de dispositivos, Shadow Twin para una nanoVM, varios vCPU, y un reinicio que sea confiable con conexiones entrando (hoy no lo es). Desde v0.2 es el slot 1 del escritorio (red por Split-TCP, consola virtio, control desde `sotsh`, ventanas por `wayland_bridge`); límites en `execution/sothyper/README.md` |
-| LucAs | todo salvo 17 llamadas de un proceso de un hilo; el problema de x7 (P-01) no está resuelto. El slot gráfico de v0.2 (9 llamadas más) se retiró |
+| LucAs | todo salvo 17 llamadas de un proceso de un hilo, en aarch64 y, desde v0.5, en riscv64; el problema de x7 (P-01) no está resuelto en aarch64 y en riscv64 tiene otra forma. El slot gráfico de v0.2 (9 llamadas más) se retiró |
 | `mercury_gate` | gobierna dos slots desde v0.2, con un solo contrato para todos; desde v0.3 con un cupo de conexiones por slot, tablas de señuelos y evidencia persistida; sin estado de sesión (P-13) |
 | `wayland_bridge` | corre sobre sotHyper desde v0.2 con un cliente Wayland de socket. Falta lo que pide un toolkit (GTK, SDL), un rootfs con esas bibliotecas y un transporte de píxeles que rinda (`userland/wayland_bridge/README.md`) |
 | Shadow Twin | audita solo el slot 0. Desde v0.3 tiene watchdog y `.mrepro` persistidos. Faltan: minimización, comparar respuestas, proyección de la dirección en lecturas, y un cuelgue real del gemelo con qué probar el watchdog (hoy se provoca con un gancho) |
@@ -238,21 +246,21 @@ sotFS dejó esta lista en v0.3: ver 7.6.
 | Teclado | solo distribución US, sin Caps Lock |
 | Perfil deception | desde v0.3, tablas de señuelos por slot (lecturas con valores estables, eco de escrituras, excepción según el motivo del rechazo), sin estado entre pedidos; nada de personas, red sintética ni señuelos de sotOs |
 | Almacenamiento | desde v0.3, sotFS: una bitácora con CRC64 para eventos, `.mrepro` y blobs. Faltan: cargar imágenes desde ahí, autenticar lo persistido, recuperar espacio (7.6) |
-| Portabilidad | solo `qemu_virt_aarch64`; rv64gc es diseño, no build |
+| Portabilidad | desde v0.5, dos placas de QEMU: `qemu_virt_aarch64` y `qemu_virt_riscv64` (rv64gc), esta sin sotHyper. Ningún hardware real (7.8) |
 | CI | `.github/workflows/ci.yml` está escrito y nunca corrió en GitHub; desde v0.3 cancela la corrida anterior de la misma rama |
 | Estilo | `docs/CODE_STYLE.md` se adoptó a mitad del trabajo. Lo cumplen `mercury/gate/`, `mercury/shadow_twin/`, `execution/lucas/`, `execution/sothyper/`, `userland/mercury-ui/`, `userland/sot-launcher/`, `userland/compositor/`, `userland/wayland_bridge/`, `userland/libsotui/wlc.c`, `drivers/virtio_input/` y `tests/`. Todavía tienen líneas con varias sentencias y funciones largas: `userland/compositor/gpu_backend.c`, `userland/libsotui/vt.c`, `userland/sotsh/main.c` (salvo lo agregado en v0.2), `core/orch/orch.c`, `core/ipc_contracts/include/sot/*.h` (salvo las cabeceras nuevas de v0.3). En v0.3 se reescribió con el estilo la tabla de conexiones de `drivers/net_stack/net_stack.c`; `core/sotfs/` y lo nuevo de `mercury/gate/` lo cumplen |
 
 ### 7.3 Marcas `TODO(clementina)` en el árbol
 
 - `core/orch/README.md:22`
-- `core/sotfs/sotfs_pd.c:28`
+- `core/sotfs/sotfs_pd.c:29`
 - `execution/dave/README.md:24`
 - `execution/lucas/guest_image.S:3`
-- `execution/lucas/guest_loader.c:56`
+- `execution/lucas/guest_loader.c:57`
 - `execution/lucas/guest_loader.h:12`
-- `execution/lucas/lucas.c:34`
-- `execution/lucas/lucas.c:399`
-- `execution/lucas/lucas.c:745`
+- `execution/lucas/lucas.c:41`
+- `execution/lucas/lucas.c:405`
+- `execution/lucas/lucas.c:754`
 - `execution/sothyper/README.md:263`
 - `execution/sothyper/README.md:279`
 - `execution/sothyper/README.md:303`
@@ -262,6 +270,7 @@ sotFS dejó esta lista en v0.3: ver 7.6.
 - `.github/workflows/ci.yml:6`
 - `mercury/shadow_twin/shadow.c:64`
 - `mercury/shadow_twin/shadow.c:66`
+- `system/board/qemu_virt_riscv64/board.mk:33`
 - `userland/compositor/wl_server.c:439`
 - `userland/libsotui/keymap.h:4`
 - `userland/wayland_bridge/bridge.h:40`
@@ -471,10 +480,136 @@ formato MCP1 no cambió); y `sotfs` muestra `gemelo=rechaza` donde antes decía
   marcada en `mercury/gate/proto.h` (`reject_answers_unchecked`).
 - No hay marcas `TODO(clementina)` nuevas: v0.4 no dejó ningún stub.
 
+### 7.8 v0.5.0: la segunda arquitectura (RISC-V)
+
+**Qué cambió.**
+
+| Antes (v0.4.0) | Ahora |
+|---|---|
+| una placa, `qemu_virt_aarch64`, nombrada en el `Makefile`, en `layout.h`, en LucAs y en las pruebas | dos: `make` y `make ARCH=riscv64` (`qemu_virt_riscv64`, rv64gc). Cada una, un directorio en `system/board/` con sus direcciones (`board_layout.h`) y con cómo se compila y se emula (`board.mk`) |
+| el `Makefile` y el arnés de las pruebas tenían la línea de QEMU, el compilador y `-mcpu=cortex-a53` | no nombran ninguna arquitectura: lo leen de `board.mk` (`tests/board.py`) |
+| `lucas.c` leía y escribía `x0`..`x8` y comparaba con `svc #0` | pide número, argumentos y resultado a `arch/<arquitectura>/guest_cpu.h` (seis funciones); no nombra un registro |
+| los invitados eran Linux aarch64 | Linux aarch64 o riscv64: cambian el arranque y la llamada (`guest/arch/<arquitectura>/`), no la libc mínima, ni libmodbus, ni opendnp3, ni `cxx_support.cpp` |
+| un SDF del escritorio | dos, el de referencia y `system/clementina_riscv64.system`, que es el mismo sistema sin el slot 1 |
+| `check_sdf.py`: 19 invariantes y 50 defectos plantados; el IRQ del disco se calculaba con tres constantes de QEMU aarch64 | 19, más B1 a B3 (cada SDF contra el device tree de su placa y la memoria del kernel) y, para RISC-V, R1 y R2. 58 defectos plantados en AArch64, 46 en RISC-V (los que no nombran al slot 1, más 4 propios), 12 en el perfil sin escritorio |
+| `smoke_qemu.py` 93 comprobaciones, `persist_two_boots.py` 38 | iguales en AArch64; en RISC-V, 61 (y tres partes omitidas, con su motivo: todo lo del slot 1) y 38 |
+| 27 PDs y una máquina virtual | 27 y una en AArch64; 26 en RISC-V |
+
+**Qué se movió y qué se escribió.** No hay código migrado de sotOs ni de
+MercuriOS en v0.5. Lo que había se partió:
+
+- `system/include/layout.h` perdió las nueve constantes que dependían de la
+  placa (direcciones de DMA, paso entre transportes); están en
+  `system/board/qemu_virt_aarch64/board_layout.h`, con los mismos valores, y
+  en su par de RISC-V. Tres constantes que nadie usaba (`L_GPU_VIRTIO_*_PADDR`,
+  `L_FB_PADDR`) se borraron.
+- `execution/lucas/guest/crt0.S` pasó a `guest/arch/aarch64/`, sin cambios, y
+  `linux_syscall()` salió de `linux_syscall.h` a `guest/arch/aarch64/`.
+- Nuevo: los pares de RISC-V de esos archivos, `guest_cpu.h` y `guest_elf.h`
+  por arquitectura, `system/board/`, `system/clementina_riscv64.system`,
+  `drivers/virtio_gpu_regs/regs_base.c`, `tests/board.py`.
+
+**Terceros nuevos**, todos fijados en `third_party/pins.lock` y sin parches:
+
+| Qué | Versión | Fijado por | Licencia | Para qué |
+|---|---|---|---|---|
+| xPack GNU RISC-V Embedded GCC | 14.2.0-3 (`riscv-none-elf`, linux-x64) | sha256 `f574415b…c83503`, el que publica el proyecto junto al tarball | GCC y binutils GPL-3.0-or-later; empaquetado MIT | compilar C, C++ y ensamblador para rv64. Herramienta: nada suyo se enlaza |
+| `rust-std` para `riscv64gc-unknown-none-elf` | el del toolchain 1.97.0 ya fijado | versión del toolchain | MIT o Apache-2.0 | comic-vm (`libmc_cvm.a`) en `mercury_shadow` |
+
+De lo que ya estaba fijado se usa, sin modificar, lo que trae para la placa
+nueva: del SDK de Microkit 2.3.0, `board/qemu_virt_riscv64`; de sDDF 0.7.0,
+el driver del RTC goldfish, la libc mínima de `riscv64`, su device tree de la
+placa y los mismos drivers virtio de red, bloques y GPU. libvmm no se usa en
+RISC-V.
+
+**Desvíos y decisiones que conviene conocer.**
+
+- **sotHyper no existe en RISC-V**, y no se inventó. libvmm 0.2.0 trae
+  `src/arch/aarch64` y `src/arch/x86_64` y nada más; el kernel del SDK para
+  `qemu_virt_riscv64` no habilita el modo hipervisor. El sistema de RISC-V no
+  tiene slot 1: `mercury_gate`, `sotsh_orch` y el compositor son los mismos
+  binarios y lo dan por ausente. No hay perfil sin escritorio en esa placa
+  (`make ARCH=riscv64 nanovm` lo dice y no construye nada).
+  `TODO(clementina)` en `system/board/qemu_virt_riscv64/board.mk`.
+- **El driver de GPU de sDDF necesitó ayuda del build**, no un parche. Suma
+  un offset fijo de `0xe00` a la dirección de sus registros, que es donde cae
+  el transporte de la GPU en QEMU `virt` AArch64; en RISC-V cada transporte
+  empieza al principio de su página y el SDF no puede expresar "la dirección
+  del mapeo menos `0xe00`". `drivers/virtio_gpu_regs/regs_base.c` define esa
+  variable con el valor corregido y se enlaza con el driver, que ahí se
+  compila con `-fcommon` para que su declaración y esa definición sean la
+  misma variable. El fuente del driver no cambia. Se va con P-07.
+- **Un cambio en `core/sotfs/`**, que el alcance de v0.5 pedía no tocar:
+  `sotfs_pd.c` ahora espera al driver de bloques al arrancar, cediendo el
+  procesador, hasta un máximo de 200 períodos (`device_wait`, quince líneas).
+  Era un defecto propio: `sotfs` miraba una sola vez si el disco estaba
+  listo, y si arrancaba antes de que el driver terminara informaba "sin
+  dispositivo" y no volvía a mirar hasta que alguien le hablara. La carrera
+  ya estaba y en AArch64 no se había visto; en RISC-V apareció en al menos 1
+  de 4 corridas de `persist_two_boots.py` con la máquina cargada, y en
+  ninguna de las siguientes después del cambio. No cambia el formato, el WAL
+  ni ningún contrato.
+- **Un arreglo en `execution/lucas/lucas.c` que no es de portabilidad.** Al
+  buscar por qué fallaban de a ratos comprobaciones de red, apareció una
+  carrera propia, anterior a v0.5 y presente en las dos arquitecturas:
+  `mercury_gate` numera las conexiones de un slot por su lugar en el cupo y
+  reusa un lugar apenas la conexión se cierra del lado de la red; el
+  invitado podía tener todavía abierto su descriptor de la conexión anterior,
+  y cuando por fin llamaba a `close()`, LucAs le mandaba al gate un cierre
+  que le llegaba a la conexión NUEVA del mismo lugar. El cliente veía su
+  conexión cortada sin respuesta. Ahora cada lugar lleva la cuenta de las
+  conexiones que pasaron por él (`epoch`): un descriptor viejo no lee, no
+  escribe ni cierra la conexión nueva, y LucAs no le contesta con un cierre
+  a un cierre que le avisó el propio gate. Los gemelos sí lo siguen
+  confirmando, porque Shadow Twin espera esa confirmación para dar una
+  muestra por terminada y no reusa el número hasta entonces: es una opción
+  de la variante (`SLOT_PEER_WAITS_FOR_CLOSE`), como su identidad de
+  cápsulas. La primera versión del arreglo no lo hacía y Shadow Twin dejó de
+  emitir veredictos; lo detectaron las dos pruebas de QEMU. La tabla de 17
+  llamadas no cambia. Medido con 240 conexiones seguidas al slot 0 en RISC-V: 1 cortada
+  antes del arreglo, ninguna después (tampoco en AArch64). **Lo que queda
+  abierto**: si el invitado cierra por su cuenta justo cuando la red cierra
+  y reabre el mismo lugar, el cierre del slot todavía puede llegarle a la
+  conexión nueva. Cerrarlo del todo pide un número de época en
+  `sot/stream.h`, que es un contrato congelado; no se tocó. El VMM de
+  sotHyper habla el mismo contrato y no se revisó.
+- **Un cambio en `drivers/virtio_input/`**: la barrera antes del aviso al
+  dispositivo era la instrucción `dmb sy`; ahora es la barrera completa del
+  compilador (`__atomic_thread_fence`), que en AArch64 genera `dmb ish` y en
+  RISC-V `fence iorw,iorw`.
+- **Los guiones de enlace de los invitados** nombran las secciones de datos
+  chicos de RISC-V (`.srodata`, `.sdata`, `.sbss`); en AArch64 no existen y el
+  binario no cambia.
+- **Las pruebas** reciben la arquitectura por el entorno (`SOTOS_ARCH`). La
+  lista de `run_all.sh` es una sola. Lo que una placa no tiene sale como
+  omitido, con el motivo, y se cuenta aparte al final. Una prueba cambió por
+  la placa nueva y no por la arquitectura: `persist_two_boots.py` espera a
+  que `sotfs` termine de decir que montó, y rearma las líneas de `sotfs` que
+  otro PD partió en el serie (`qemu_harness.lines_of`) en lugar de fallar;
+  `loader_test.c` busca el primer segmento `PT_LOAD` en vez de suponer que es
+  el primero de la tabla.
+- **`make run` no le pasaba el disco a QEMU** (la variable se usaba antes de
+  definirse; ya era así en v0.4 y las pruebas no lo veían, porque el arnés
+  arma su propia línea). Arreglado para las dos placas.
+- **Contratos.** `core/ipc_contracts/include/sot/` no cambió: ni una línea.
+  `mercury/`, `core/orch/` y `userland/` tampoco.
+
+**Qué no se hizo.**
+
+- Ningún hardware. Ni una placa RISC-V ni otra versión de QEMU.
+- El kernel de RISC-V no hereda la prueba de seL4, y no se averiguó si alguna
+  placa RISC-V del SDK puede (`ARCHITECTURE.md`, sección 6: qué se afirma y
+  qué no se pudo confirmar).
+- El reloj de la red en RISC-V es un dispositivo que solo existe en QEMU.
+- Las mediciones son de una emulación (`ARCHITECTURE.md`, sección 9).
+- El CI ganó un trabajo para RISC-V que, como el resto de ese archivo, no
+  corrió nunca en GitHub.
+
 ### 7.5 Cosas que conviene saber antes de confiar en esto
 
 - **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
-  2026-12-30, v0.4.0 incluida. No hay hardware real ni otra versión de QEMU.
+  2026-12-30, v0.4.0 incluida, y v0.5.0 (las dos arquitecturas) entre el
+  2026-12-30 y el 2026-12-31. No hay hardware real ni otra versión de QEMU.
   Las pruebas en QEMU dependen del tiempo: con la máquina cargada por otros
   procesos algunas comprobaciones fallan y al repetirlas pasan
   (`tests/README.md`).

@@ -9,7 +9,8 @@ P-04 está cerrado y P-05 lo está en su parte principal (v0.1.1); P-09 y P-10
 tienen su primera respuesta completa desde v0.2; P-06 y P-11 tienen una
 primera parte hecha desde v0.3. Los seis quedan en la lista con lo que falta.
 v0.4 (el segundo protocolo, DNP3) no cerró ninguno, pero les dio casos
-concretos a P-02, P-06 y P-13. El resto no está resuelto. Los que tienen un
+concretos a P-02, P-06 y P-13. v0.5 hizo P-08 sobre QEMU (queda el hardware
+real y sotHyper) y le cambió la forma a P-01. El resto no está resuelto. Los que tienen un
 `TODO(clementina)` en el código lo referencian. El orden en que se piensan
 encarar está en [ROADMAP.md](ROADMAP.md).
 
@@ -22,7 +23,7 @@ encarar está en [ROADMAP.md](ROADMAP.md).
 | P-05 | ~~Cápsulas con firma y claves por slot~~ **hecho en v0.1.1**; quedan rotación y custodia | Seguridad | TP |
 | P-06 | Shadow Twin: ~~timeouts~~ y `.mrepro` persistidos **hechos en v0.3**; quedan minimización, proyección completa y comparar respuestas | Testing | tesis |
 | P-07 | Driver virtio-gpu de sDDF al transporte nuevo; driver virtio-input upstream (teclado y puntero **hechos en v0.2**) | SO | TP |
-| P-08 | Clementina en RISC-V | SO | TP largo |
+| P-08 | Clementina en RISC-V: **hecho en v0.5 sobre QEMU `virt`**, sin el slot 1; quedan una placa real, sotHyper y una configuración del kernel que herede la prueba | SO | TP largo |
 | P-09 | sotHyper detrás de Mercury: **integrado al escritorio en v0.2** como slot 1; quedan reloj, egreso gobernado, gemelo y endurecer la emulación | Virtualización | tesis |
 | P-10 | `wayland_bridge`: **hecho en v0.2 sobre sotHyper** con un cliente Wayland de socket; falta lo que pide un toolkit (GTK/SDL) y un transporte de píxeles que rinda | Gráficos | TP largo |
 | P-11 | sotFS como PD: **una bitácora con WAL y CRC64 sobre virtio-blk desde v0.3**; quedan cargar imágenes desde ahí, autenticar lo persistido, recuperar espacio y el grafo | SO / FS | tesis |
@@ -43,12 +44,24 @@ nunca se entera. sotOs lo resolvía con un parche al kernel
 **Qué se sabe.** El hijo solo tiene las capacidades mínimas de un PD de
 Microkit, así que el daño es a sí mismo. La emulación deja de ser fiel.
 
+**En RISC-V el problema es otro (v0.5).** Ahí Linux y seL4 leen el número del
+mismo registro, a7, y los de seL4 son todos negativos (`sel4/syscall.h` del
+SDK) mientras que los de Linux no lo son: una llamada de Linux nunca coincide
+con una de seL4 y la colisión accidental no existe. Lo que queda, en las dos
+arquitecturas, es la deliberada: un invitado puede poner a propósito un número
+de seL4 y hacer esa llamada con sus capacidades mínimas. Caracterizar eso
+(qué puede lograr un sotBox con las capacidades que Microkit le da a un PD
+hijo, y si alguna llamada de depuración del kernel debug le sirve de algo) es
+una parte del problema que no depende de la casualidad y que v0.5 dejó a la
+vista. Está descripto en `execution/lucas/arch/riscv64/guest_cpu.h`.
+
 **Qué hay que hacer.** Caracterizar el problema (qué valores de x7, con qué
 frecuencia aparecen en binarios reales compilados con GCC y Clang) y evaluar
 salidas que no toquen el kernel: reescritura binaria de los `svc`, un vCPU por
 proceso (`svc` desde EL1 invitado), o proponer upstream un mecanismo general.
 
-**Empezar por.** `execution/lucas/lucas.c` (`fault()`), el manual de seL4
+**Empezar por.** `execution/lucas/lucas.c` (`fault()`),
+`execution/lucas/arch/` (una arquitectura por directorio), el manual de seL4
 (faltas) y, para el parche original, tag `archive/pre-clementina`: `docs/hardening.md`.
 
 **Hecho cuando.** Hay una medición sobre un corpus de binarios y un prototipo de
@@ -222,21 +235,58 @@ por enlace, la semilla solo en el emisor, aprovisionamiento en el build con
   una sola caja antes de pedirle al driver la transferencia: dos repintados
   lejanos entre sí transfieren todo lo que hay en el medio.
 
-## P-08 · Clementina en RISC-V
+## P-08 · Clementina en RISC-V (hecho en v0.5 sobre QEMU; quedan el hardware y sotHyper)
 
-La verificación de MCS está más avanzada en RISC-V que en AArch64, y MercuriOS
-nació en rv64gc. Llevar el corte vertical a `qemu_virt_riscv64`: los PDs
-nativos y Mercury no dependen de la arquitectura; LucAs sí (números de llamada,
-registros, la instrucción `ecall`), y P-01 cambia de forma. sotHyper depende de
-la extensión H.
+La pregunta era si el corte vertical se podía llevar a `rv64gc`, la
+arquitectura donde la verificación de MCS está más avanzada y donde nació
+MercuriOS, sin que el sistema se enterara.
 
-v0.4 no agregó nada atado a la arquitectura: el contrato DNP3, la etapa de
-enlace, los descriptores del gate y Shadow Twin son portables tal cual. Los
-invitados (`execution/lucas/guest/`) son ejecutables Linux aarch64, y ahí hay
-dos cosas para llevar: las opciones de compilación (`-mcpu=cortex-a53` en el
-`Makefile`) y `linux_syscall.h`. El invitado DNP3 es C++ sin biblioteca
-estándar, así que además hace falta un `g++` para rv64 y revisar
-`dnp3/cxx_support.cpp`, que nombra símbolos de la ABI de C++.
+**Lo que hay (v0.5).** `make ARCH=riscv64` construye el mismo árbol para
+`qemu_virt_riscv64`, y la misma batería de pruebas corre sobre QEMU `virt`
+RISC-V: arranque, red (driver virtio-net de sDDF y lwIP), Mercury con sus dos
+contratos y sus cápsulas, los dos slots LucAs con sus invitados `riscv64`
+dentro de las mismas 17 llamadas, Shadow Twin con sus dos gemelos y su
+watchdog, sotFS con persistencia entre arranques, el escritorio (virtio-gpu,
+teclado, puntero) y `sotsh`. Qué depende de la arquitectura y dónde quedó
+está en [ARCHITECTURE.md](ARCHITECTURE.md), sección 9: una tabla de siete
+filas. `mercury/`, `core/orch/`, `userland/` y los contratos no cambiaron.
+
+Lo que se confirmó de lo que este problema anticipaba: los PDs nativos y
+Mercury no dependían de la arquitectura (se compilaron sin tocarlos); LucAs
+sí, en los registros y en la instrucción, y nada más (los números de las
+llamadas son los mismos); P-01 cambia de forma; y `cxx_support.cpp` no hizo
+falta tocarlo, porque la ABI de C++ que nombra es la misma en las dos.
+
+**Lo que falta.**
+
+- **sotHyper.** No existe en RISC-V: libvmm 0.2.0 no tiene esa arquitectura y
+  el kernel del SDK para la placa no trae la extensión H. El sistema se arma
+  sin el slot 1 y con él faltan el cliente Wayland real y lo que se prueba a
+  través de sus ventanas. Cuando upstream lo soporte, lo que hay que hacer es
+  agregar el slot al SDF de RISC-V y ver qué de `execution/sothyper/` supone
+  un GIC (`TODO(clementina)` en `system/board/qemu_virt_riscv64/board.mk`).
+- **Una placa de verdad.** Todo se probó en QEMU. Una placa cambia el reloj
+  (el RTC goldfish es de QEMU), los dispositivos (no habrá virtio-mmio) y el
+  DMA. De las placas RISC-V del SDK, cuál elegir depende del punto siguiente.
+- **Una configuración que herede algo.** El kernel de esta placa no hereda la
+  prueba de seL4 por cuatro razones (plataforma, coma flotante, MCS, debug:
+  [ARCHITECTURE.md](ARCHITECTURE.md), sección 6). Averiguar si alguna placa
+  RISC-V del SDK de Microkit se puede construir en una configuración
+  verificada, o qué le falta, es trabajo que v0.5 no hizo y que dejó anotado
+  como "no se pudo confirmar".
+- **El driver de GPU.** En una máquina con un transporte por página el driver
+  de sDDF necesita que le fijen la dirección de sus registros desde afuera
+  (`drivers/virtio_gpu_regs/`). Se va con P-07 (portarlo al transporte nuevo).
+- **Mediciones de verdad.** Las de la sección 9 de la arquitectura son de una
+  emulación; no hay ninguna comparación entre arquitecturas que valga fuera
+  de QEMU.
+
+**Empezar por.** `system/board/` (una placa por directorio), el `Makefile`
+(no nombra ninguna arquitectura: buscar `ARCH`), `tests/board.py` y
+`tests/check_sdf.py` (R1, R2 y B1 a B3).
+
+**Hecho cuando.** El corte vertical arranca en una placa RISC-V real, y está
+escrito qué de la prueba de seL4 hereda ese kernel y qué no.
 
 ## P-09 · sotHyper detrás de Mercury (integrado al escritorio en v0.2)
 

@@ -6,13 +6,15 @@
  * también emite el SDF. Clementina mantiene el SDF escrito a mano
  * (system/clementina.system es un documento de arquitectura que se lee), así
  * que este programa cumple la otra mitad: incluye las cabeceras de sDDF sin
- * modificar y vuelca las estructuras. x86_64 y aarch64 son LP64 little-endian
- * con las mismas reglas de alineación para estos tipos, así que el layout del
- * host coincide con el del target (lo afirma el _Static_assert de abajo para
- * los tamaños que dependen de punteros).
+ * modificar y vuelca las estructuras. x86_64, aarch64 y riscv64 son LP64
+ * little-endian con las mismas reglas de alineación para estos tipos, así que
+ * el layout del host coincide con el del target (lo afirma el _Static_assert
+ * de abajo para los tamaños que dependen de punteros).
  *
  * Las direcciones virtuales, IDs de canal y tamaños que aparecen acá TIENEN
- * que coincidir con system/clementina.system. tests/check_sdf.py lo verifica.
+ * que coincidir con el SDF de la placa (system/clementina.system o
+ * system/clementina_riscv64.system); las que dependen de la placa salen de su
+ * board_layout.h. tests/check_sdf.py lo verifica.
  *
  * uso: mkcfg <dir-salida>
  */

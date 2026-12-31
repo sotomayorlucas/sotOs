@@ -33,9 +33,10 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import board
 from qemu_harness import free_port
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = board.ROOT
 
 READ_0_2 = '000100000006010300000002'        # leer 2 registros desde 0
 WRITE_100 = '000200000006010600640abc'       # escribir 0x0abc en el registro 100
@@ -62,16 +63,15 @@ class NanoQemu:
         # host_port llega a :5020, el puerto del slot 1 (la nanoVM); slot0_port a :502,
         # que en este perfil no tiene slot.
         self.host_port, self.slot0_port = free_port(), free_port()
-        image = os.path.join(ROOT, 'build', 'nanovm', 'loader.img')
+        image = os.path.join(board.BUILD, 'nanovm', 'loader.img')
         self.proc = subprocess.Popen(
-            ['qemu-system-aarch64', '-machine', 'virt,virtualization=on', '-cpu', 'cortex-a53', '-m', 'size=2G',
-             '-display', 'none', '-global', 'virtio-mmio.force-legacy=false',
+            board.qemu_system(image) + [
+             '-display', 'none',
              '-chardev', 'socket,id=ser,path=%s,server=on,wait=off,logfile=%s' % (sock_path, self.serial_path),
              '-serial', 'chardev:ser',
-             '-device', 'loader,file=%s,addr=0x70000000,cpu-num=0' % image,
              '-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:5020,hostfwd=tcp:127.0.0.1:%d-:502'
              % (self.host_port, self.slot0_port),
-             '-device', 'virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8'],
+             '-device', 'virtio-net-device,netdev=n0,bus=' + board.bus('NET')],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         deadline = time.time() + 10
         while not os.path.exists(sock_path):
@@ -373,6 +373,9 @@ def test_repeated_restarts(q, times=3):
 
 
 def main():
+    if not board.has_sothyper():
+        print('smoke_nanovm_mercury: %s no tiene sotHyper: el perfil del slot 1 solo no existe en esta placa' % board.BOARD)
+        return 77
     q = NanoQemu()
     try:
         test_boot(q)

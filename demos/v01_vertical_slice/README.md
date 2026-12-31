@@ -9,7 +9,7 @@ demos/v01_vertical_slice/run.sh        # construye y abre QEMU con ventana
 demos/v01_vertical_slice/client.py     # en otra terminal: manda el tráfico
 ```
 
-Hace falta `qemu-system-aarch64` (probado con 11.1), `gcc`, `make`, `python3`,
+Hace falta `qemu-system-aarch64` (probado con 11.1; con `make ARCH=riscv64 run`, `qemu-system-riscv64`), `gcc`, `make`, `python3`,
 `git`, `curl`, `flex` y `bison`. El resto (SDK de Microkit, compilador cruzado,
 Rust, sDDF, libvmm, libmodbus) lo baja y verifica `third_party/fetch.sh`.
 

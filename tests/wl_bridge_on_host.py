@@ -30,9 +30,12 @@ import sys
 import tempfile
 import time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOST = os.path.join(ROOT, 'build', 'host', 'bridge_host')
-CLIENT = os.path.join(ROOT, 'build', 'guest', 'wl_demo.elf')
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import board
+
+ROOT = board.ROOT
+HOST = os.path.join(board.BUILD, 'host', 'bridge_host')
+CLIENT = os.path.join(board.BUILD, 'guest', 'wl_demo.elf')
 KEYMAP = os.path.join(ROOT, 'userland', 'wayland_bridge', 'keymap.xkb')
 
 results = []
@@ -61,10 +64,10 @@ def finish_host(host):
 
 
 def wl_demo_through_bridge():
-    print('wl_demo (aarch64, qemu-aarch64) -> socket -> wayland_bridge -> servidor de protocolo')
+    print('wl_demo (binario Linux de la arquitectura del build, en su emulador de usuario) -> socket -> wayland_bridge -> servidor de protocolo')
     runtime, host = start_host('--clic')
     env = dict(os.environ, XDG_RUNTIME_DIR=runtime, WAYLAND_DISPLAY='wayland-0')
-    client = subprocess.Popen(['qemu-aarch64', CLIENT], env=env, stdout=subprocess.PIPE, text=True)
+    client = subprocess.Popen([board.qemu_user(), CLIENT], env=env, stdout=subprocess.PIPE, text=True)
     time.sleep(2.0)
     client.kill()                       # el cliente no termina solo: se lo corta, como un cierre de socket
     said = client.communicate()[0]

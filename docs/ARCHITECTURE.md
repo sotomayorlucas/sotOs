@@ -43,11 +43,17 @@ cada uno en sus slots. Es la prueba de que la tesis no estaba hecha a medida
 de un protocolo: el gate no cambió de forma, cambió una fila de una tabla
 (sección 3.9).
 
+Desde v0.5 el mismo sistema se construye para dos arquitecturas, AArch64 y
+RISC-V de 64 bits (`rv64gc`), desde el mismo árbol. Tampoco cambia la tesis:
+muestra que no dependía de una máquina. Lo que depende de la arquitectura
+quedó en pocos archivos, con nombre, y el resto no la nombra (sección 9).
+
 ## 2. El sistema como grafo
 
 Microkit arma un sistema estático: un conjunto fijo de *protection domains*
 (PDs), regiones de memoria y canales de notificación. No hay `fork`, no hay
-cargador, no hay nombres globales. Lo que sigue es todo el sistema v0.4.
+cargador, no hay nombres globales. Lo que sigue es todo el sistema, tal como
+es en AArch64 desde v0.4; en RISC-V es el mismo grafo sin el slot 1 (sección 9).
 
 ```
                     ┌──────────────── no confiable ───────────────┐
@@ -782,26 +788,66 @@ Sobre el kernel, según la documentación de seL4 consultada el 2026-12-30
 | SMP | sin verificar |
 | QEMU `virt` | no figura entre las plataformas verificadas |
 
-Y la que usa Clementina:
+Y las dos que usa Clementina desde v0.5:
 
-| Clementina v0.4 | |
-|---|---|
-| Kernel | seL4 16.0.0 binario del SDK de Microkit 2.3.0, sin modificar |
-| Configuración | `qemu_virt_aarch64`, EL2, **MCS**, un núcleo, variante **debug** |
-| ¿Hereda la prueba? | **No.** |
+| Clementina v0.5 | AArch64 | RISC-V |
+|---|---|---|
+| Kernel | seL4 16.0.0 binario del SDK de Microkit 2.3.0, sin modificar | el mismo SDK, sin modificar |
+| Configuración | `qemu_virt_aarch64`, EL2, **MCS**, un núcleo, variante **debug** | `qemu_virt_riscv64`, modo S, **MCS**, un núcleo, **con coma flotante**, sin extensión H, variante **debug** |
+| ¿Hereda la prueba? | **No.** | **No.** |
 
-No la hereda por tres razones independientes: Microkit usa siempre MCS, cuya
-prueba para AArch64 no está terminada; QEMU `virt` no es una plataforma
-verificada; y la variante debug agrega llamadas de depuración que quedan fuera
-de toda prueba. Además, las pruebas de seL4 asumen correctos el código de
-arranque, el ensamblador, el hardware y el DMA, y ninguna configuración
-verificada cubre IOMMU.
+En AArch64 no la hereda por tres razones independientes: Microkit usa siempre
+MCS, cuya prueba para AArch64 no está terminada; QEMU `virt` no es una
+plataforma verificada; y la variante debug agrega llamadas de depuración que
+quedan fuera de toda prueba. Además, las pruebas de seL4 asumen correctos el
+código de arranque, el ensamblador, el hardware y el DMA, y ninguna
+configuración verificada cubre IOMMU.
+
+**En RISC-V tampoco, y conviene decirlo con el mismo cuidado**, porque es la
+arquitectura donde la puerta está más cerca. Lo que dice la documentación de
+seL4 (las dos páginas de arriba, leídas el 2026-12-30) y lo que dice la
+configuración del kernel que trae el SDK
+(`board/qemu_virt_riscv64/debug/include/kernel/gen_config.h`):
+
+| | Configuraciones `RISCV64` verificadas | El kernel de Clementina en RISC-V |
+|---|---|---|
+| Plataforma | Ariane, Banana Pi BPI-F3, Cheshire, HiFive Premier P550, HiFive Unleashed, PolarFire Icicle, Star64, Rocketchip (dos variantes) | **QEMU `virt`**, que no está en esa lista |
+| Coma flotante | **no** | **sí** (`CONFIG_HAVE_FPU`, extensiones F y D) |
+| Modo hipervisor | no | no (coincide) |
+| Planificador | clásico; MCS figura aparte, como verificación "en curso" | **MCS** (`CONFIG_KERNEL_MCS`) |
+| Variante | sin depuración ni impresión | **debug**, con impresión por el kernel |
+| Propiedades | corrección funcional a nivel de C (sin fast path), integridad y confidencialidad | ninguna heredada |
+
+Son cuatro razones, cada una suficiente por sí sola: la plataforma, la coma
+flotante, MCS y la variante debug. Sobre MCS hay que ser preciso, porque es la
+frase que más invita a exagerar. La hoja de ruta dice "C verification
+completed for RISC-V" para las extensiones MCS; la página de configuraciones
+verificadas, el mismo día, sigue describiendo las configuraciones con MCS como
+"ongoing MCS verification" y no les atribuye integridad ni confidencialidad.
+Lo que se puede afirmar es eso y nada más: que la prueba de corrección
+funcional de MCS para RISC-V está anunciada como terminada, para una
+configuración que no es esta.
+
+**Lo que no se pudo confirmar**, y por eso no se afirma: qué versión de seL4
+y qué opciones exactas cubre esa prueba de MCS (el archivo
+`RISCV64_MCS_verified.cmake` no está en el SDK, que trae el kernel ya
+compilado); si el kernel 16.0.0 del SDK coincide con el código que se
+verificó; y si alguna de las placas RISC-V del SDK de Microkit se puede
+construir, con MCS, en una configuración verificada. La variante `release`
+del SDK para esta placa apaga la depuración y la impresión, pero sigue siendo
+QEMU `virt`, con coma flotante: tampoco hereda.
+
+Lo que cambia con v0.5 no es que algo quede verificado: es que el sistema
+**ya corre** en la arquitectura donde eso puede pasar primero, y que lo que lo
+separa de una configuración verificada está fuera de este repositorio (la
+placa y las opciones del kernel del SDK), no adentro.
 
 Lo que sí se conserva es la *elegibilidad*: el kernel es el binario de
-upstream, sin un solo parche. Cuando la prueba de MCS para AArch64 esté
-completa, un sistema Microkit sobre una placa verificada podrá apoyarse en ella
-sin que haya que cambiar este repositorio. Para RISC-V esa puerta está más
-cerca, y es el motivo para mantener el diseño portable a `rv64gc` (P-08).
+upstream, sin un solo parche, en las dos arquitecturas. Cuando la prueba de
+MCS para AArch64 esté completa, un sistema Microkit sobre una placa verificada
+podrá apoyarse en ella sin que haya que cambiar este repositorio. Para RISC-V
+esa puerta está más cerca, y fue el motivo para llevar el sistema a `rv64gc`
+(P-08, hecho en v0.5 sobre QEMU).
 
 Lo que el proyecto tiene en lugar de pruebas formales es evidencia de otro
 tipo, con su alcance a la vista:
@@ -943,23 +989,67 @@ formalmente. Lo que hay, y lo que quedó afuera a propósito:
   de reconocimiento de DNP3.
 - *Nada de v0.4 depende de la arquitectura.* El contrato, la etapa de enlace,
   los descriptores, los señuelos y Shadow Twin son C y Rust sin nada de
-  aarch64. El invitado DNP3 se compila con las mismas opciones que los demás
-  invitados (`-mcpu=cortex-a53` en el `Makefile`), que ya eran lo único de
-  `execution/lucas/guest/` atado a la placa.
+  aarch64. v0.5 lo confirmó: se compilaron para RISC-V sin tocar una línea.
+
+**Lo que agrega v0.5, y sus límites.** Una segunda arquitectura, y ninguna
+prueba formal más que antes (la tabla del principio de esta sección dice por
+qué el kernel de RISC-V tampoco hereda la suya). Lo que hay:
+
+- *El mismo sistema, comprobado como el mismo.* `tests/check_sdf.py` compara
+  el SDF de RISC-V con el de AArch64 PD por PD (R1): mismos mapeos, canales,
+  prioridades y presupuestos. Lo que puede diferir está enumerado: el slot 1,
+  dónde está cada dispositivo, los registros del reloj y quién le da al
+  driver de GPU la dirección de sus registros. Es una comparación de dos
+  archivos escritos a mano, no una derivación de uno a partir del otro.
+- *Cada SDF contra su máquina.* Dónde está cada transporte virtio, con qué
+  IRQ y con qué disparo, cuál es el reloj, y que el DMA cae en RAM que el
+  kernel no administra, se comprueba contra el device tree de la placa
+  (B1 a B3), con defectos plantados en las dos. El device tree es el que trae
+  sDDF y, si está instalado, el que genera el propio QEMU. Es un chequeo
+  contra la descripción de la máquina, no contra la máquina.
+- *LucAs en RISC-V atiende las mismas 17 llamadas*, leídas de sus cuatro
+  binarios `riscv64`, y sus dos invitados corren como procesos Linux bajo
+  `qemu-riscv64` haciendo solo esas. Eso dice que el servidor y los invitados
+  se entienden con la ABI de Linux de esa arquitectura en los casos que las
+  pruebas ejercitan; la falta `UnknownSyscall` del `ecall` se probó en QEMU,
+  no en un procesador.
+- *El corte vertical corre de punta a punta en QEMU `virt` RISC-V*: los dos
+  slots LucAs, los dos protocolos, Shadow Twin con sus dos gemelos y su
+  watchdog, los cupos, el escritorio y la persistencia entre arranques
+  (`tests/smoke_qemu.py`, `tests/persist_two_boots.py`, las mismas pruebas
+  que en AArch64, con lo del slot 1 informado como omitido).
+- *Lo que no hay en RISC-V.* **sotHyper**: libvmm 0.2.0 solo tiene AArch64 y
+  x86-64, y el kernel del SDK para esta placa no trae la extensión H. No se
+  inventó un reemplazo: el slot 1 no existe ahí, y con él faltan el cliente
+  Wayland real y todo lo que se prueba a través de sus ventanas (arrastre,
+  apilado, segunda ventana). `wayland_bridge` se sigue probando en el host,
+  con el cliente compilado para `riscv64`, pero ningún PD de esa imagen lo
+  enlaza.
+- *El reloj no es el mismo.* En AArch64 `timer_driver` usa el temporizador
+  genérico de la CPU; en RISC-V, el RTC goldfish, un dispositivo de QEMU sin
+  equivalente en hardware. Solo lo usa `net_stack` para lwIP. El tiempo de
+  Shadow Twin (`shadow_tick`) no cambió: sale de la planificación de MCS.
+- *DMA.* Sigue sin IOMMU en las dos. En RISC-V las regiones de dirección
+  fija están por encima de los 4 GiB: los drivers de red y de bloques de sDDF
+  y el de entrada, propio, trabajan con esas direcciones en QEMU, y no se
+  probó ninguna otra cosa. Las de la GPU no tienen dirección fija: Microkit
+  las toma de la RAM del kernel, por debajo de los 4 GiB, igual que antes.
+- *Se probó en QEMU 11.1.4 con emulación TCG, en una máquina.* Ningún
+  hardware RISC-V. Las mediciones de la sección 9 son de esa emulación.
 
 ## 7. Niveles de ejecución
 
-| Nivel | Qué es | Estado en v0.4 |
+| Nivel | Qué es | Estado en v0.5 |
 |---|---|---|
-| 1 | PD nativo de Microkit | todo el userland propio |
-| 2 | ABI de un sistema existente en espacio de usuario | **LucAs** (Linux aarch64): un proceso de un hilo con sockets y consola, 17 llamadas al sistema; es el slot 0 (un servidor Modbus en C), el slot 2 (una estación remota DNP3 en C++ sin biblioteca estándar) y sus dos gemelos de Shadow Twin. **daVE** (Windows): no migrado |
-| 3 | nanoVM con VMM en espacio de usuario | **sotHyper** sobre libvmm: un Linux entero como slot 1 del escritorio, detrás de Mercury (Split-TCP dentro del VMM, consola virtio, control desde `sotsh`) y con las ventanas de un cliente Wayland del invitado en el compositor (`wayland_bridge` en el VMM, túnel por una segunda consola virtio). Un vCPU, 256 MiB, sin Shadow Twin |
+| 1 | PD nativo de Microkit | todo el userland propio, en AArch64 y en RISC-V |
+| 2 | ABI de un sistema existente en espacio de usuario | **LucAs** (Linux aarch64 y, desde v0.5, Linux riscv64): un proceso de un hilo con sockets y consola, 17 llamadas al sistema; es el slot 0 (un servidor Modbus en C), el slot 2 (una estación remota DNP3 en C++ sin biblioteca estándar) y sus dos gemelos de Shadow Twin. **daVE** (Windows): no migrado |
+| 3 | nanoVM con VMM en espacio de usuario | **sotHyper** sobre libvmm: un Linux entero como slot 1 del escritorio, detrás de Mercury (Split-TCP dentro del VMM, consola virtio, control desde `sotsh`) y con las ventanas de un cliente Wayland del invitado en el compositor (`wayland_bridge` en el VMM, túnel por una segunda consola virtio). Un vCPU, 256 MiB, sin Shadow Twin. **Solo en AArch64**: en RISC-V no hay con qué (sección 9) |
 
 ## 8. Dónde está cada cosa
 
 | Directorio | Contenido |
 |---|---|
-| `system/` | el SDF, el perfil sin escritorio y `layout.h` |
+| `system/` | los SDF (uno por placa, y el perfil sin escritorio), `layout.h`, y por placa `board/<placa>/`: sus direcciones (`board_layout.h`) y cómo se compila y se emula (`board.mk`) |
 | `core/ipc_contracts/` | los contratos entre PDs: anillos, flujos, Wayland, control, eventos |
 | `core/orch/` | orquestación: qué pares alcanza `sotsh_orch` y cómo les habla |
 | `core/sotfs/` | la bitácora persistente: formato, WAL, blobs (`sotfs.c`) y el PD (`sotfs_pd.c`) |
@@ -968,8 +1058,96 @@ formalmente. Lo que hay, y lo que quedó afuera a propósito:
 | `mercury/gate/` | el PD de frontera y su tabla de slots; un descriptor por protocolo (`proto.h`, `proto_modbus.c`, `proto_dnp3.c`); señuelos (`decoy*.c`, `dnp3_decoy.c`) y armado de `.mrepro` (`mrepro.c`) |
 | `mercury/dnp3/` | lo de DNP3 que comparten el gate y Shadow Twin: la etapa de enlace escrita a mano (`dnp3_link.c`) y la tabla de funciones (`dnp3_app.c`) |
 | `mercury/shadow_twin/` | oráculo, gemelos, watchdog y su reloj (`tick.c`); cómo se lee a cada legado (`audit_*.c`) |
-| `execution/lucas/` | cargador ELF, servidor de ABI, y los programas Linux que corren en los slots (`guest/`, con el invitado DNP3 en `guest/dnp3/`) |
+| `execution/lucas/` | cargador ELF, servidor de ABI, y los programas Linux que corren en los slots (`guest/`, con el invitado DNP3 en `guest/dnp3/`). Lo que depende de la arquitectura, en `arch/<arquitectura>/` y `guest/arch/<arquitectura>/` |
 | `execution/sothyper/` | VMM sobre libvmm, Split-TCP, el túnel Wayland y el proxy del invitado |
-| `drivers/` | driver virtio-input (teclado y puntero) y `net_stack`. El driver de bloques es el de sDDF, sin copia acá |
+| `drivers/` | driver virtio-input (teclado y puntero), `net_stack` y, para las placas que lo necesitan, dónde busca sus registros el driver de GPU de sDDF (`virtio_gpu_regs/`). El driver de bloques es el de sDDF, sin copia acá |
 | `userland/` | compositor, biblioteca de UI, terminal, shell, lanzador, monitor, `wayland_bridge` |
 | `tests/`, `demos/` | pruebas y demo reproducible |
+
+## 9. Dos arquitecturas
+
+Desde v0.5 el árbol se construye para `qemu_virt_aarch64` y para
+`qemu_virt_riscv64` (`make` y `make ARCH=riscv64`; los binarios de la segunda
+van a `build/riscv64/`). Es la respuesta a P-08 y al principio 3 de
+[ROADMAP.md](ROADMAP.md): salir de una máquina sin que el sistema se entere.
+
+**La regla.** Ningún archivo fuera de `system/` y `drivers/` supone una
+arquitectura ni una máquina, con dos excepciones que no se pueden evitar y
+que están aisladas detrás de una interfaz chica:
+
+| Qué depende de la arquitectura | Dónde está | Interfaz común |
+|---|---|---|
+| Compilador, opciones, target de Rust, driver del reloj, línea de QEMU, transporte virtio de cada dispositivo, si hay sotHyper | `system/board/<placa>/board.mk` | variables que leen el `Makefile` y `tests/board.py`; ninguno de los dos nombra una arquitectura |
+| Direcciones de los dispositivos y de DMA, forma del reloj | `system/board/<placa>/board_layout.h` | los mismos nombres `L_*`; `system/include/layout.h` lo incluye |
+| La política, con las direcciones e IRQ de la máquina | `system/clementina.system` (AArch64), `system/clementina_riscv64.system` | el mismo grafo: `check_sdf.py`, R1 |
+| En qué registros viaja una llamada al sistema de Linux y con qué instrucción se hace | `execution/lucas/arch/<arquitectura>/guest_cpu.h` | seis funciones sobre `seL4_UserContext`; `lucas.c` no nombra un registro |
+| Qué ELF acepta el cargador | `execution/lucas/arch/<arquitectura>/guest_elf.h` | una constante |
+| Cómo arranca y cómo llama al sistema un programa invitado | `execution/lucas/guest/arch/<arquitectura>/` (`crt0.S`, `linux_syscall_arch.h`) | `_start` y `linux_syscall()`; la libc mínima y los dos legados no cambian |
+| Dónde busca sus registros el driver de GPU de sDDF, en una máquina con un transporte por página | `drivers/virtio_gpu_regs/regs_base.c` | una variable; el driver no se modifica |
+
+`mercury/` (el gate, los contratos, las cápsulas, Shadow Twin), `core/orch/`,
+`userland/` y los contratos de `core/ipc_contracts/` no cambiaron en v0.5: son
+los mismos fuentes en las dos arquitecturas. Los números de las llamadas al
+sistema tampoco: AArch64 y RISC-V usan la misma tabla genérica de Linux, así
+que la tabla de 17 de `lucas.c` vale tal cual para las dos.
+
+**Qué cambia de una placa a la otra.**
+
+| | `qemu_virt_aarch64` | `qemu_virt_riscv64` |
+|---|---|---|
+| Transportes virtio-mmio | 32, de 0x200 bytes, desde `0x0a000000`; se usa uno por página | 8, de una página cada uno, desde `0x10001000` |
+| Interrupciones | GICv2, SPI 16+n, por flanco | PLIC, fuente n+1, por nivel |
+| Reloj de `net_stack` | temporizador genérico de ARM (sin registros) | RTC goldfish (una página de registros) |
+| RAM que administra el kernel | 1,5 GiB desde `0x60000000` | 2 GiB menos 2 MiB desde `0x80200000` |
+| Regiones de DMA | desde `0x50000000`: RAM de QEMU por debajo de la del kernel | desde `0x100000000`: RAM de QEMU por encima (se le piden 3 GiB) |
+| Arranque | dispositivo `loader` de QEMU, kernel en EL2 | OpenSBI de QEMU y `-kernel`, kernel en modo S |
+| Slots | 0 (LucAs), 1 (sotHyper), 2 (LucAs) | 0 y 2; el 1 está ausente |
+| PDs | 27 y una máquina virtual | 26 |
+
+**La llamada al sistema del invitado, y P-01.** En las dos arquitecturas el
+mecanismo es el mismo: el invitado ejecuta su instrucción de llamada (`svc` o
+`ecall`), seL4 no reconoce el número, genera la falta `UnknownSyscall`,
+Microkit se la entrega al PD padre y LucAs lee y escribe los registros del
+hilo. Lo que cambia es el problema abierto P-01. En AArch64 Linux pone el
+número en x8 y seL4 lo busca en x7, un registro cualquiera para el invitado,
+que por casualidad puede contener un número de seL4. En RISC-V los dos usan
+a7; los números de seL4 son todos negativos (`sel4/syscall.h` del SDK) y los
+de Linux no lo son, así que una llamada de Linux nunca se confunde con una de
+seL4. La colisión accidental desaparece. Queda la deliberada, en las dos: un
+invitado puede hacer una llamada de seL4 a propósito, con las capacidades
+mínimas que tiene. Esto sale de leer las cabeceras del SDK y de ver llegar
+las faltas en QEMU; no se leyó el código del kernel para RISC-V.
+
+**sotHyper no existe en RISC-V.** No es una decisión de diseño sino un límite
+de lo que hay: libvmm 0.2.0 (fijado en `third_party/pins.lock`) trae soporte
+para AArch64 y x86-64 y nada para RISC-V, y la configuración del kernel que
+el SDK de Microkit 2.3.0 trae para `qemu_virt_riscv64` no habilita el modo
+hipervisor. No se escribió un VMM propio ni se parcheó nada. El sistema se
+arma sin el slot 1: `mercury_gate`, `sotsh_orch` y el compositor son los
+mismos binarios, ven que el SDF no les mapea los anillos de ese slot y lo dan
+por ausente, como ya hacían con los slots 0 y 2 en el perfil sin escritorio.
+Un pedido a `:5020` se corta. `check_sdf.py` comprueba la ausencia (R2, I14).
+`TODO(clementina)`: sotHyper en RISC-V, cuando libvmm y el SDK lo soporten.
+
+**Mediciones.** Las dos imágenes, el 2026-12-31, en QEMU 11.1.4 con emulación
+TCG sobre x86-64, con la máquina libre. Sirven para comparar órdenes de
+magnitud entre las dos emulaciones y para ver qué cambia de tamaño; no dicen
+nada de un procesador real.
+
+| | `qemu_virt_aarch64` | `qemu_virt_riscv64` |
+|---|---|---|
+| Imagen del sistema (`loader.img`) | 69,2 MB, de los cuales 57 MB son el VMM de sotHyper con el kernel y el initrd de su invitado | 3,3 MB (no hay VMM) |
+| Código y datos de los 23 PDs que están en las dos (`.text` + `.data`) | 1.989 KB | 1.614 KB (19% menos: instrucciones comprimidas) |
+| `mercury_gate` (`.text` + `.data`) | 60,0 KB | 49,1 KB |
+| `mercury_shadow`, con comic-vm en Rust | 57,0 KB | 47,6 KB |
+| `modbus_server` invitado, con libmodbus | 25,9 KB | 19,4 KB |
+| `dnp3_outstation` invitado, con opendnp3 | 235,1 KB | 186,1 KB |
+| De lanzar QEMU a que el gate y Shadow Twin dicen "listo" (mediana de 5) | 0,95 s | 0,35 s (incluye OpenSBI; la imagen es veinte veces más chica) |
+| Una lectura Modbus por una conexión ya abierta, ida y vuelta desde el host (200 seguidas) | mediana 97 ms, p95 128 ms | mediana 94 ms, p95 113 ms |
+
+La latencia de un pedido es casi la misma en las dos, y es alta. La
+explicación más probable, que no se verificó, es que no la domina el
+procesador emulado sino la planificación: un pedido cruza unos siete PDs con
+presupuestos de 2 a 8 ms cada 10 o 20 (el SDF), y cada uno espera su turno.
+Si es así, es un dato sobre los períodos elegidos en el SDF y no sobre la
+arquitectura. No se intentó bajarla.

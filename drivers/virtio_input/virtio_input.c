@@ -185,7 +185,9 @@ static bool drain(input_device_t *d)
         }
         provide(d, (uint16_t)e.id);
     }
-    __asm__ volatile("dmb sy");   /* avail->idx visible antes del doorbell */
+    /* avail->idx visible antes del doorbell. Es la barrera completa del compilador, no una
+     * instrucción de una arquitectura: `dmb ish` en AArch64, `fence iorw,iorw` en RISC-V. */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     virtio_transport_queue_notify(&d->dev, EVENTQ);
     return any;
 }

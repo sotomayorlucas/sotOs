@@ -33,10 +33,15 @@ import struct
 import subprocess
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-NM = glob.glob(os.path.join(ROOT, 'third_party', '_cache', 'arm-gnu-toolchain-*', 'bin', 'aarch64-none-elf-nm'))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import board
 
-# Las 17 llamadas de Linux/aarch64 (asm-generic/unistd.h) que LucAs atiende.
+ROOT = board.ROOT
+NM = board.tool('nm')       # el `nm` del compilador cruzado de la placa bajo prueba
+
+# Las 17 llamadas de Linux que LucAs atiende. Los números son los de la tabla genérica
+# (asm-generic/unistd.h), la misma para aarch64 y para riscv64: la lista vale para las dos, y
+# esta prueba se corre sobre los binarios de cada una.
 EXPECTED = {
     29: 'ioctl', 57: 'close', 64: 'write', 72: 'pselect6', 93: 'exit', 94: 'exit_group', 101: 'nanosleep',
     198: 'socket', 200: 'bind', 201: 'listen', 202: 'accept', 206: 'sendto', 207: 'recvfrom', 208: 'setsockopt',
@@ -49,13 +54,14 @@ RETIRED = {25: 'fcntl', 46: 'ftruncate', 73: 'ppoll', 203: 'connect', 211: 'send
 GRAPHICS_PREFIXES = ('wb_', 'gfx_', 'gshm_')
 GRAPHICS_NAMES = {'lucas_block', 'lucas_fd_alloc', 'lucas_guest_ptr', 'lucas_fd_get', 'lucas_return'}
 RETIRED_FILES = ('execution/lucas/lucas_gfx.c', 'execution/lucas/guest_shm.c', 'execution/lucas/guest_shm.h',
-                 'execution/lucas/lucas_priv.h', 'tests/host/guest_shm_test.c', 'build/lucas_gfx_slot.elf')
+                 'execution/lucas/lucas_priv.h', 'tests/host/guest_shm_test.c',
+                 os.path.relpath(os.path.join(board.BUILD, 'lucas_gfx_slot.elf'), ROOT))
 ENTRY = struct.Struct('<qQ')        # lucas_syscall_t: long nr; puntero a la función
 
 
 def symbols(elf):
     """nombre -> (dirección, tamaño) de cada símbolo del ELF."""
-    out = subprocess.run([NM[0], '-S', os.path.join(ROOT, 'build', elf)], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([NM, '-S', os.path.join(board.BUILD, elf)], capture_output=True, text=True, check=True).stdout
     table = {}
     for line in out.splitlines():
         parts = line.split()
@@ -68,7 +74,7 @@ def symbols(elf):
 
 def read_at(elf, vaddr, size):
     """`size` bytes de la dirección virtual `vaddr`, tomados de los segmentos PT_LOAD del ELF."""
-    with open(os.path.join(ROOT, 'build', elf), 'rb') as f:
+    with open(os.path.join(board.BUILD, elf), 'rb') as f:
         data = f.read()
     phoff, = struct.unpack_from('<Q', data, 0x20)
     phentsize, phnum = struct.unpack_from('<HH', data, 0x36)
@@ -133,7 +139,7 @@ def text_of(*relative):
 
 def main():
     if not NM:
-        print('check_lucas_syscalls: FALLA, no encuentro aarch64-none-elf-nm en third_party/_cache')
+        print('check_lucas_syscalls: FALLA, no encuentro %snm en third_party/_cache' % board.get('CROSS'))
         return 1
     ok = True
 
@@ -159,14 +165,17 @@ def main():
     makefile = text_of('Makefile')
     named = [w for w in ('lucas_gfx', 'guest_shm', 'SLOT_WINDOW_BRIDGE') if w in makefile]
     check('el Makefile no nombra el slot grafico de LucAs', not named, named)
-    sdfs = text_of('system', 'clementina.system') + text_of('system', 'clementina_nanovm.system')
+    sdfs = ''.join(text_of('system', name) for name in sorted(os.listdir(os.path.join(ROOT, 'system'))) if name.endswith('.system'))
     named = [w for w in ('lucas_gfx_slot.elf', 'lucas_slot_1', 'sotbox_1') if w in sdfs]
     check('ningun SDF tiene el PD ni el binario del slot grafico', not named, named)
     check('en execution/lucas/ no queda ninguna de las nueve llamadas retiradas', not source_mentions(), source_mentions())
 
-    vmm = symbols('sothyper_vmm.elf')
-    check('control: wayland_bridge sigue existiendo, en el VMM de sotHyper',
-          all(s in vmm for s in ('wb_write', 'wb_read', 'wb_connect')) and 'lucas_syscalls' not in vmm)
+    if board.has_sothyper():
+        vmm = symbols('sothyper_vmm.elf')
+        check('control: wayland_bridge sigue existiendo, en el VMM de sotHyper',
+              all(s in vmm for s in ('wb_write', 'wb_read', 'wb_connect')) and 'lucas_syscalls' not in vmm)
+    else:
+        board.omitted('control: wayland_bridge sigue existiendo, en el VMM de sotHyper', 'la placa no tiene sotHyper')
 
     # Defectos plantados: la misma función `verdict` tiene que rechazarlos.
     if good_table:

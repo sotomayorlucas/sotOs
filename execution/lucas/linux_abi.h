@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT
- * linux_abi.h · la parte de la ABI de Linux/aarch64 que LucAs v0.1 entiende.
+ * linux_abi.h · la parte de la ABI de Linux que LucAs v0.1 entiende.
  *
- * Los números son los de include/uapi/asm-generic/unistd.h. La lista es
+ * Los números son los de include/uapi/asm-generic/unistd.h, la tabla que usan
+ * tanto aarch64 como riscv64: este archivo vale para las dos. La lista es
  * deliberadamente corta: es lo que usa el corte vertical. Toda otra llamada
  * devuelve -ENOSYS y queda contada en `slot 0 status`. Las que el servidor
  * atiende son las de la tabla `lucas_syscalls` de lucas.c (17); un número
@@ -37,6 +38,7 @@ enum {
     LINUX_EINVAL = 22,
     LINUX_EMFILE = 24,
     LINUX_ENOTTY = 25,
+    LINUX_EPIPE = 32,
     LINUX_ENOSYS = 38,
     LINUX_ENOTSOCK = 88,
     LINUX_EAFNOSUPPORT = 97,
@@ -49,5 +51,3 @@ enum {
 #define LINUX_AT_NULL 0
 #define LINUX_AT_PAGESZ 6
 #define LINUX_AT_RANDOM 25
-
-#define AARCH64_SVC_0 0xd4000001u   /* la instrucción `svc #0` */

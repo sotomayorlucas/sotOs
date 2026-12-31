@@ -1,39 +1,29 @@
 /* SPDX-License-Identifier: MIT
- * layout.h · constantes compartidas entre system/clementina.system, tools/mkcfg
- * y los PDs. Es la única copia en C de las direcciones del SDF; tests/check_sdf.py
- * falla si divergen.
+ * layout.h · constantes compartidas entre el SDF, tools/mkcfg y los PDs. Es la
+ * única copia en C de las direcciones del SDF; tests/check_sdf.py falla si divergen.
  *
- * Plano virtio-mmio de QEMU `virt` (32 transportes de 0x200 desde 0x0a000000,
- * SPI 16+n => IRQ 48+n). Se usa un dispositivo por página de 4 KiB para que el
- * aislamiento por MMU valga también entre drivers:
- *   bus.0   0x0a000000  IRQ 48  virtio-keyboard (página 0)
- *   bus.1   0x0a000200  IRQ 49  virtio-tablet   (página 0: mismo driver, ver drivers/virtio_input)
- *   bus.8   0x0a001000  IRQ 56  virtio-net     (página 1)
- *   bus.16  0x0a002000  IRQ 64  virtio-blk     (página 2; el disco de sotFS)
- *   bus.31  0x0a003e00  IRQ 79  virtio-gpu     (página 3; el driver de sDDF fija el offset 0xe00)
+ * Lo que depende de la placa (dónde están los transportes virtio-mmio, las
+ * direcciones físicas de DMA, la forma del reloj) NO está acá: está en
+ * system/board/<placa>/board_layout.h, que se incluye más abajo. El build elige la
+ * placa con -Isystem/board/<placa>. Lo de este archivo vale para todas.
  */
 #pragma once
+#include "board_layout.h"
 
 #define L_SCREEN_W 1280
 #define L_SCREEN_H 800
 
-/* virtio_input_drv: L_INPUT_NDEV dispositivos en la misma página de MMIO, uno
- * cada L_INPUT_MMIO_STEP, y una página de DMA para cada uno. */
+/* virtio_input_drv: L_INPUT_NDEV dispositivos en un solo mapeo de MMIO, uno cada
+ * L_INPUT_MMIO_STEP (de la placa), y una página de DMA para cada uno. */
 #define L_INPUT_NDEV       2
 #define L_INPUT_MMIO_VADDR 0x20000000ull
-#define L_INPUT_MMIO_OFF   0x0ull
-#define L_INPUT_MMIO_STEP  0x200ull
 #define L_INPUT_DMA_VADDR  0x20200000ull
 #define L_INPUT_DMA_SIZE   0x1000ull          /* por dispositivo */
 #define L_INPUT_DMA_TOTAL  0x2000ull          /* = mr_input_dma.size */
-#define L_INPUT_DMA_PADDR  0x50000000ull
 #define L_INPUT_IRQ_ID_KBD 0                  /* ids de IRQ en el PD (el canal 1 es el compositor) */
 #define L_INPUT_IRQ_ID_PTR 2
 
 /* virtio_gpu_drv (símbolos setvar del driver de sDDF) */
-#define L_GPU_VIRTIO_META_PADDR 0x50200000ull
-#define L_GPU_VIRTIO_DATA_PADDR 0x50400000ull
-#define L_FB_PADDR              0x51000000ull
 #define L_FB_SIZE               0x800000ull
 #define L_GPU_QUEUE_CAP         64   /* QEMU virtio-gpu: QueueNumMax de la controlq = 64 */
 
@@ -67,12 +57,9 @@
 #define L_SLOT_CONNS        4
 #define L_NET_CONNS         (L_SLOT_COUNT * L_SLOT_CONNS)
 
-#define L_NETDRV_MMIO_VADDR 0x20000000ull    /* bus.8 cae al inicio de su página */
+#define L_NETDRV_MMIO_VADDR 0x20000000ull    /* su transporte cae al inicio de una página */
 #define L_NETDRV_HWRING_VADDR 0x20200000ull
 #define L_NETDRV_HWRING_SIZE  0x10000ull
-#define L_NETDRV_HWRING_PADDR 0x50010000ull
-#define L_NET_RXDMA_PADDR   0x50200000ull
-#define L_NET_TXDMA_PADDR   0x50400000ull
 #define L_NET_DATA_SIZE     0x200000ull
 
 /* ---- disco (driver virtio-blk de sDDF, un solo cliente: sotfs) ----
@@ -81,16 +68,14 @@
  * RAM. Acá son dos PDs: virtio_blk_drv (arma los descriptores) y sotfs (le pasa al
  * driver la dirección de cada buffer de datos, como hace un virtualizador de sDDF).
  * Las tres regiones tienen dirección física fija, fuera de la RAM que administra el
- * kernel, igual que las de red. En una placa con IOMMU esto se reemplaza por la
- * configuración de ese IOMMU; por eso está todo acá y en system/. */
-#define L_BLKDRV_MMIO_VADDR    0x20000000ull   /* bus.16 cae al inicio de su página */
+ * kernel, igual que las de red; cuáles son lo dice board_layout.h. En una placa con
+ * IOMMU esto se reemplaza por la configuración de ese IOMMU; por eso está todo en
+ * system/. */
+#define L_BLKDRV_MMIO_VADDR    0x20000000ull   /* su transporte cae al inicio de una página */
 #define L_BLKDRV_HEADERS_VADDR 0x20200000ull   /* encabezados de pedido virtio-blk */
 #define L_BLKDRV_HEADERS_SIZE  0x10000ull
-#define L_BLKDRV_HEADERS_PADDR 0x50030000ull
 #define L_BLKDRV_VIRTQ_VADDR   0x20210000ull   /* la virtqueue */
 #define L_BLKDRV_VIRTQ_SIZE    0x10000ull
-#define L_BLKDRV_VIRTQ_PADDR   0x50020000ull
-#define L_BLK_DATA_PADDR       0x50040000ull   /* buffer de datos: lo mapea solo sotfs */
 #define L_BLK_DATA_SIZE        0x10000ull      /* 16 bloques de 4 KiB */
 /* Colas de sDDF entre el driver y sotfs (su protocolo: las dos puntas las escriben). */
 #define L_BLKQ_INFO_VADDR      0x40000000ull

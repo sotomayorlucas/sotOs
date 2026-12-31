@@ -25,10 +25,13 @@ import sys
 import tempfile
 import time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOST = os.path.join(ROOT, 'build', 'host', 'tunnel_host')
-PROXY = os.path.join(ROOT, 'build', 'guest', 'wl_proxy.elf')
-CLIENT = os.path.join(ROOT, 'build', 'guest', 'wl_demo.elf')
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import board
+
+ROOT = board.ROOT
+HOST = os.path.join(board.BUILD, 'host', 'tunnel_host')
+PROXY = os.path.join(board.BUILD, 'guest', 'wl_proxy.elf')
+CLIENT = os.path.join(board.BUILD, 'guest', 'wl_demo.elf')
 
 # execution/sothyper/wl_tunnel_proto.h
 G_CONNECT, G_DISCONNECT, G_POOL_OPEN, G_POOL_DATA, G_DATA = 1, 2, 3, 4, 5
@@ -74,16 +77,16 @@ def wait_for(path, timeout=5.0):
 
 
 def wl_demo_through_tunnel():
-    print('wl_demo -> socket Unix -> wl_proxy (los dos aarch64, qemu-aarch64) -> tunel -> wayland_bridge -> servidor')
+    print('wl_demo -> socket Unix -> wl_proxy (los dos binarios Linux de la arquitectura del build, en su emulador de usuario) -> tunel -> wayland_bridge -> servidor')
     runtime = tempfile.mkdtemp(prefix='clementina-wt-')
     path = os.path.join(runtime, 'wayland-0')
     host, ours = start_host('--clic')
-    proxy = subprocess.Popen(['qemu-aarch64', PROXY, 'fd:%d' % ours.fileno(), path], stdout=subprocess.PIPE, text=True,
+    proxy = subprocess.Popen([board.qemu_user(), PROXY, 'fd:%d' % ours.fileno(), path], stdout=subprocess.PIPE, text=True,
                              pass_fds=[ours.fileno()])
     ours.close()
     check('el proxy abre el socket Wayland estandar del invitado', wait_for(path))
     env = dict(os.environ, XDG_RUNTIME_DIR=runtime, WAYLAND_DISPLAY='wayland-0')
-    client = subprocess.Popen(['qemu-aarch64', CLIENT], env=env, stdout=subprocess.PIPE, text=True)
+    client = subprocess.Popen([board.qemu_user(), CLIENT], env=env, stdout=subprocess.PIPE, text=True)
     time.sleep(3.0)
     client.kill()                       # el cliente no termina solo: se lo corta, como un cierre de socket
     said = client.communicate()[0]

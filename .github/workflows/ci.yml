@@ -13,6 +13,13 @@
 # libxkbcommon y libwayland-client son para dos pruebas del puente Wayland que, sin
 # ellas, salen con 77 y run_all.sh informa como OMITIDAS (wl_keymap_check y la parte
 # libwayland de wl_bridge_on_host).
+#
+# Desde v0.5 hay un trabajo por arquitectura (aarch64 y riscv64), con los mismos pasos:
+# la arquitectura es un parámetro de `make`. El de riscv64 se probó igual que el otro:
+# sus comandos, en la misma máquina, con QEMU 11.1.4. En riscv64 no hay sotHyper:
+# `make nanovm` no construye nada y lo dice, y las pruebas del slot 1 salen OMITIDAS.
+# qemu-system-misc es el paquete de Ubuntu que trae qemu-system-riscv64; no se probó
+# la versión de QEMU de ese paquete.
 name: ci
 on: [push, pull_request]
 # Una corrida por rama (o por pull request): un push nuevo cancela la que estaba en curso,
@@ -24,13 +31,18 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, riscv64]
+    name: test (${{ matrix.arch }})
     steps:
       - uses: actions/checkout@v4
       - name: Herramientas de host
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-arm qemu-user flex bison build-essential clang libasan8 libubsan1 \
-            libxkbcommon-dev libwayland-dev
+          sudo apt-get install -y qemu-system-arm qemu-system-misc qemu-user flex bison build-essential clang \
+            libasan8 libubsan1 libxkbcommon-dev libwayland-dev
       - name: Dependencias pinneadas (cache por pins.lock)
         uses: actions/cache@v4
         with:
@@ -38,15 +50,15 @@ jobs:
           key: third-party-${{ hashFiles('third_party/pins.lock', 'third_party/fetch.sh') }}
       - name: Materializar y verificar third_party
         run: third_party/fetch.sh
-      - name: Construir (escritorio y perfil nanoVM)
-        run: make -j4 all nanovm
+      - name: Construir (escritorio y, donde la placa lo tiene, perfil nanoVM)
+        run: make ARCH=${{ matrix.arch }} -j4 all nanovm
       - name: Pruebas
-        run: make test
+        run: make ARCH=${{ matrix.arch }} test
       - name: Guardar el serie y la captura si algo falla
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: clementina-fallo
+          name: clementina-fallo-${{ matrix.arch }}
           path: |
             /tmp/clementina-qemu-*/serial.log
             /tmp/clementina-nanovm-*/serial.log

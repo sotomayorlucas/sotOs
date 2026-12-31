@@ -40,13 +40,14 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import board
 import dnp3_frames
 from dnp3_test_frames import FRAMES as DNP3
-from qemu_harness import Qemu, blank_disk
+from qemu_harness import Qemu, blank_disk, lines_of
 import sotfs_image
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WORK = os.path.join(ROOT, 'build', 'test')
+ROOT = board.ROOT
+WORK = os.path.join(board.BUILD, 'test')
 DISK = os.path.join(WORK, 'sotfs_persist.img')
 CORRUPT = os.path.join(WORK, 'sotfs_corrupt.img')
 
@@ -86,7 +87,7 @@ def contract_hash(name):
     """La identidad de un contrato (SHA-256 de su IR canónica), calculada por comic-rs en este momento."""
     import subprocess
     grammar = os.path.join(ROOT, 'mercury', 'langsec', 'grammars', name + '.comic')
-    return bytes.fromhex(subprocess.run([os.path.join(ROOT, 'build', 'comic-rs'), 'hash', grammar], capture_output=True,
+    return bytes.fromhex(subprocess.run([os.path.join(board.BUILD, 'comic-rs'), 'hash', grammar], capture_output=True,
                                         text=True, check=True).stdout.strip())
 
 
@@ -114,9 +115,20 @@ def boot(disk):
     return q
 
 
-def mount_line(q):
-    m = MOUNT_LINE.search(q.serial())
+def mount_line(q, timeout=20):
+    """Lo que sotfs dijo al montar, o None si no lo dijo. Montar es leer el disco: se le da
+    tiempo a que la línea termine de salir, en vez de suponer cuánto tarda."""
+    def said():
+        # Tal cual salió, o rearmada si la línea de otro PD la partió en el serie.
+        return MOUNT_LINE.search(q.serial()) or MOUNT_LINE.search(lines_of(q.serial(), 'sotfs: '))
+
+    deadline = time.time() + timeout
+    m = said()
+    while not m and time.time() < deadline:
+        time.sleep(0.5)
+        m = said()
     if not m:
+        print('  (sotfs dijo: %r)' % lines_of(q.serial(), 'sotfs: ')[-400:])
         return None
     return dict(mount=int(m.group(1)), formatted=bool(m.group(2)), records=int(m.group(3)), events=int(m.group(4)),
                 mrepro=int(m.group(5)), blobs=int(m.group(6)), leftover=bool(m.group(7)))
@@ -136,7 +148,7 @@ def sotsh(q, line, expect, timeout=15):
 
 def mrepros(text):
     return [dict(fs=int(m[0]), slot=int(m[1]), tap=int(m[2]), kind=m[3], status=m[4], err_at=int(m[5]), twin=m[6], input=m[7])
-            for m in MREPRO_LINE.findall(text)]
+            for m in MREPRO_LINE.findall(lines_of(text, 'sotfs: '))]
 
 
 def first_boot():

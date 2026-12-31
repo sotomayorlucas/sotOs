@@ -31,8 +31,11 @@ import sys
 import tempfile
 import time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CLIENT = os.path.join(ROOT, 'build', 'guest', 'wl_demo.elf')
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import board
+
+ROOT = board.ROOT
+CLIENT = os.path.join(board.BUILD, 'guest', 'wl_demo.elf')
 KEYMAP = os.path.join(ROOT, 'userland', 'wayland_bridge', 'keymap.xkb')
 
 RED, GREEN, GRAY, WHITE = 0xD03030, 0x30B040, 0x505050, 0xF0F0F0
@@ -210,7 +213,7 @@ def main():
     listener.listen(1)
     listener.settimeout(10)
     env = dict(os.environ, XDG_RUNTIME_DIR=runtime, WAYLAND_DISPLAY='wayland-0')
-    client = subprocess.Popen(['qemu-aarch64', CLIENT], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    client = subprocess.Popen([board.qemu_user(), CLIENT], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
         conn, _ = listener.accept()
         check('el cliente se conecta al socket Unix de $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY', True)

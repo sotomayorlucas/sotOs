@@ -81,7 +81,12 @@
         dump("net_stack.lib_sddf_lwip_config", &l, sizeof l);
     }
     {
+        /* El reloj tiene registros o no según la placa (board_layout.h): el temporizador
+         * genérico de ARM es solo un IRQ; el RTC goldfish de RISC-V, una página y un IRQ. */
         device_resources_t d = dev();
+        for (unsigned k = 0; k < L_TIMER_NREGIONS; k++) {
+            dev_region(&d, L_TIMER_MMIO_VADDR, L_TIMER_MMIO_SIZE, 0);
+        }
         d.irqs[d.num_irqs++].id = 0;
         dump("timer_driver.device_resources", &d, sizeof d);
     }

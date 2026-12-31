@@ -1,10 +1,12 @@
 # dnp3_outstation · el invitado DNP3
 
 El programa que corre en el slot 2 y en su gemelo: una estación remota
-(*outstation*) DNP3 sobre TCP. Es un ejecutable Linux aarch64 estático, igual
-que `modbus_server`, y se puede correr fuera del sistema:
+(*outstation*) DNP3 sobre TCP. Es un ejecutable Linux estático, igual que
+`modbus_server`, de la arquitectura para la que se construya (aarch64 o, desde
+v0.5, riscv64), y se puede correr fuera del sistema:
 
     qemu-aarch64 build/guest/dnp3_outstation.elf 20001
+    qemu-riscv64 build/riscv64/guest/dnp3_outstation.elf 20001
 
 ## Qué es de quién
 
@@ -44,13 +46,17 @@ para el que existe sotOs.
 - **Un maestro por vez.**
 - **La memoria no se devuelve.** `new` usa el asignador de la libc mínima, que
   solo avanza. Alcanza porque opendnp3 2.0 reserva al construirse.
-- **`-mcpu=cortex-a53`** en las opciones de compilación de los invitados
-  (`Makefile`, `GCFLAGS`): es lo único de este directorio atado a la
-  arquitectura, y ya lo estaba para `modbus_server`.
+- **Nada de este directorio depende de la arquitectura.** Las opciones de
+  compilación de los invitados salen de la placa (`GUEST_ARCH_CFLAGS` en
+  `system/board/<placa>/board.mk`) y lo que cambia de un procesador a otro,
+  el arranque y la llamada al sistema, está en `../arch/<arquitectura>/`.
+  `cxx_support.cpp` nombra símbolos de la ABI de C++ que son los mismos en
+  aarch64 y en riscv64: v0.5 lo compiló para las dos sin tocarlo.
 
 ## Pruebas
 
-`tests/dnp3_guest_on_linux.py` lo corre bajo `qemu-aarch64`, le hace por TCP lo
+`tests/dnp3_guest_on_linux.py` lo corre bajo la emulación de usuario de QEMU
+para su arquitectura (`qemu-aarch64` o `qemu-riscv64`), le hace por TCP lo
 mismo que se le hace en el sotBox y comprueba, con `-strace`, que no usa
 ninguna llamada fuera de las 17 de LucAs. Ahí queda fijado también lo que este
 legado hace con las tramas que el contrato de Mercury rechaza, que es la línea

@@ -12,6 +12,14 @@ recupera del historial del propio repositorio pinneado, en `build/compat/`
 
 seL4 no se clona: se usa el binario que trae el SDK de Microkit.
 
+Hay un compilador cruzado por arquitectura, los dos GCC 14.2: el de Arm para
+AArch64 y, desde v0.5, el paquete de xPack para RISC-V (`riscv-none-elf`, con
+`g++` y la variante rv64imafdc/lp64d). Su sha256 es el que publica el proyecto
+junto al tarball. Son herramientas de build: los binarios del sistema se
+enlazan sin `libgcc`, sin `newlib` y sin `libstdc++` en las dos arquitecturas.
+El toolchain de Rust es uno, con un target por arquitectura
+(`aarch64-unknown-none`, `riscv64gc-unknown-none-elf`).
+
 Dos de las dependencias no son infraestructura sino el **código legado que el
 sistema confina**: libmodbus 3.1.10 (el servidor Modbus de los slots 0 y 1) y
 opendnp3 2.0.1 (la estación remota DNP3 del slot 2). Valen las mismas reglas:

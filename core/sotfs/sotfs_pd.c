@@ -23,7 +23,8 @@
  *    (`blk_data_paddr`, que fija el SDF). Es parte de lo que hay que confiar
  *    mientras no haya IOMMU (system/include/layout.h).
  *  - Sin disco conectado el driver no llega a iniciar y este PD informa "sin
- *    dispositivo" para siempre: no hay reintento ni conexión en caliente.
+ *    dispositivo" para siempre, después de esperarlo un par de segundos al
+ *    arrancar (device_wait): no hay reintento ni conexión en caliente.
  *
  * TODO(clementina): el orquestador todavía no carga nada desde acá (las
  * imágenes de los invitados y los contratos siguen embebidos en el build); los
@@ -54,6 +55,9 @@ _Static_assert(SOT_FS_PUT_MAX <= SOTFS_BLOB_CHUNK, "un blob registrado por contr
 uintptr_t blk_storage_info_vaddr, blk_req_vaddr, blk_resp_vaddr, blk_data_vaddr, blk_data_paddr;
 uintptr_t gate_log_vaddr, ctl_vaddr;
 
+/* Cuántos períodos de planificación se le dan al driver para publicar el disco al arrancar
+ * (ver device_wait). Con el período de sotfs en el SDF, 10 ms, son unos 2 segundos. */
+#define ATTACH_WAIT_PERIODS 200u
 #define LOG_LINES 12u           /* eventos que muestra `fs log` */
 #define MREPRO_LINES 6u         /* artefactos que lista `fs mrepro` */
 
@@ -180,6 +184,23 @@ static void device_attach(void)
     device_blocks = info->capacity;
     sotfs_init(&fs, (uint8_t *)blk_data_vaddr, (uint32_t)(L_BLK_DATA_SIZE / SOTFS_BLOCK), device_blocks);
     attached = true;
+}
+
+/* Le da tiempo al driver para publicar el disco. Que el disco está listo se lee de la
+ * página de información que comparten el driver y este PD; hasta v0.4 este PD la miraba
+ * una vez, al arrancar, y si todavía no estaba listo no volvía a mirar hasta que otro PD
+ * le hablara. Eso dependía de arrancar siempre después del driver, y no está garantizado:
+ * el driver tiene más prioridad, pero también un presupuesto por período, y si lo agota a
+ * mitad de su arranque corre el que sigue. Así que acá se espera, cediendo el procesador:
+ * en seL4 MCS ceder gasta el presupuesto que quedaba, y el hilo vuelve un período después.
+ * La espera está acotada: sin disco conectado el driver no publica nunca, y este PD tiene
+ * que seguir de largo e informar "sin dispositivo". */
+static void device_wait(void)
+{
+    blk_storage_info_t *info = (blk_storage_info_t *)blk_storage_info_vaddr;
+    for (unsigned waited = 0; waited < ATTACH_WAIT_PERIODS && !blk_storage_is_ready(info); waited++) {
+        seL4_Yield();
+    }
 }
 
 /* Si sotfs.c tiene una operación para hacer y no hay otra en vuelo, la manda. */
@@ -642,6 +663,7 @@ void init(void)
     if (has_gate) {
         sot_ring_attach(&gate_log, (void *)gate_log_vaddr, L_FS_LOG_RING);
     }
+    device_wait();
     device_attach();
     disk_request();
     if (!attached) {

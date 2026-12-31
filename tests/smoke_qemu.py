@@ -31,6 +31,13 @@ que pasar y lo inválido tiene que no pasar. Varias son diferenciales (el mismo
 pedido bajo dos perfiles tiene que dar resultados distintos), así que una
 frontera que no hiciera nada no las aprueba.
 
+En una placa sin sotHyper (hoy, RISC-V: tests/board.py) el slot 1 no existe. Ahí
+se corre todo lo demás, se comprueba que el puerto del slot 1 no llega a ningún
+lado, y lo que depende de la nanoVM (su red, sus ventanas, su ciclo de vida) se
+informa como OMITIDO, con el motivo. El escritorio tiene entonces tres ventanas
+en la columna derecha y no cuatro; las coordenadas que se miran valen para los
+dos casos, salvo donde se indica.
+
 uso: tests/smoke_qemu.py [--keep-screenshots DIR]
 """
 import os
@@ -39,6 +46,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import board
 import dnp3_frames
 from dnp3_guest_on_linux import CLASS_0 as DNP3_CLASS_0
 from dnp3_test_frames import FRAMES as DNP3
@@ -65,6 +73,12 @@ PURPLE = (0xB0, 0x50, 0xC8)
 # La columna derecha (desde x = 648) tiene cuatro ventanas de 194 píxeles de alto, debajo de la
 # barra de 24: slot 0 (y = 24), mercury-ui (218), wl_demo del slot 1 (412) y slot 2 (606).
 # Hasta v0.3 eran tres; el slot 2 se agregó al final y las demás se achicaron.
+# Sin slot 1 vuelven a ser tres, de 258 de alto: slot 0 (24), mercury-ui (282) y slot 2 (541).
+# Los puntos de abajo que se usan en los dos casos caen en la misma ventana en ambos: el borde
+# del slot 0 (1277, 200), SLOT2_FRAME y PARK.
+SLOT0_FRAME = (1277, 200)                # borde derecho del marco de la ventana del slot 0
+SLOT0_INSIDE = (900, 150)                # contenido de la ventana del slot 0
+OPERATOR_FRAME = (2, 400)                # borde izquierdo del marco de la terminal del operador
 # Ventana principal de wl_demo (slot 1, la nanoVM): la tercera de la columna derecha.
 DEMO_ORIGIN = (652, 432)                 # esquina de su contenido
 DEMO_CLICK_BOX = (652 + 40, 432 + 80)    # centro del cuadro que cambia con cada clic
@@ -369,7 +383,9 @@ def read_answered(slot, reply):
 def quota_isolation(q):
     """Cada puerto tiene su cupo de conexiones: llenar uno no deja sin lugar a otro."""
     quota = 4                                    # L_SLOT_CONNS de system/include/layout.h
-    for full, other, port in ((0, 1, 502), (1, 2, 5020), (2, 0, 20000)):
+    # (el que se satura, el que tiene que seguir atendiendo, su puerto), entre los slots que hay.
+    rounds = ((0, 1, 502), (1, 2, 5020), (2, 0, 20000)) if board.has_sothyper() else ((0, 2, 502), (2, 0, 20000))
+    for full, other, port in rounds:
         print('cupos de conexion: se satura :%d' % port)
         refusals = q.serial().count('net_stack: cupo de :%d lleno' % port)
         held = [held_connection(q, full) for _ in range(quota)]
@@ -421,6 +437,50 @@ def wait_pixel(q, point, color, tmp, timeout=20.0):
         time.sleep(0.5)
         seen = pixel(q, point[0], point[1], tmp)
     return seen
+
+
+def absent_slot1(q):
+    """En una placa sin sotHyper el slot 1 no existe: su puerto no lleva a ningún lado."""
+    print('slot 1 ausente: la fila de la tabla del gate esta, sus anillos y su canal no')
+    check('mercury_gate lo dijo al arrancar', 'mercury_gate: slot1 ausente en este sistema' in q.serial())
+    r = exchange(q, [READ_0_2], slot=1)
+    check('un pedido valido por :5020 no tiene a donde ir: se corta sin respuesta', r[0] == '', r[0])
+    r = exchange(q, [READ_0_2])
+    check('y el slot 0 sigue atendiendo por su puerto', r[0] == MODBUS_READ_OK, r[0])
+    q.type('mercury profile hardening\n')      # el estado en que deja al gate la parte que acá no corre
+    time.sleep(1.5)
+
+
+def desktop_without_nanovm(q, tmp, keep):
+    """Puntero, foco por clic y tecla de atención, con las ventanas que hay sin la nanoVM."""
+    def px(point):
+        return pixel(q, point[0], point[1], tmp)
+
+    print('puntero real (virtio-tablet) -> compositor')
+    q.pointer(300, 300)
+    drawn = (px((300, 300)), px((301, 303)))
+    q.pointer(*PARK)
+    check('el cursor se dibuja donde esta el puntero', drawn == ((0, 0, 0), (255, 255, 255)), str(drawn))
+    check('y al moverlo se restaura lo que tapaba', px((301, 303)) not in ((0, 0, 0), (255, 255, 255)), str(px((301, 303))))
+
+    print('foco por clic')
+    before = (px(OPERATOR_FRAME), px(SLOT0_FRAME))
+    q.click(*SLOT0_INSIDE)
+    q.pointer(*PARK)
+    time.sleep(0.6)
+    check('un clic en la ventana del slot 0 le da el foco: su marco pasa a color pleno y el del operador se atenua',
+          bright(before[0], TEAL) and dimmed(before[1], AMBER) and bright(px(SLOT0_FRAME), AMBER)
+          and dimmed(px(OPERATOR_FRAME), TEAL), '%s -> %s %s' % (before, px(OPERATOR_FRAME), px(SLOT0_FRAME)))
+    if keep:
+        os.makedirs(keep, exist_ok=True)
+        q.screenshot(os.path.join(keep, 'v05_desktop_%s.png' % board.ARCH))
+
+    print('la tecla de atencion segura sigue mandando')
+    q.key('meta_l', 'esc')
+    time.sleep(0.6)
+    check('Super+Esc devuelve el foco al operador',
+          bright(px(OPERATOR_FRAME), TEAL) and dimmed(px(SLOT0_FRAME), AMBER),
+          '%s %s' % (px(OPERATOR_FRAME), px(SLOT0_FRAME)))
 
 
 def interactive_desktop(q, tmp, keep):
@@ -596,7 +656,12 @@ def main():
         r = exchange(q, [READ_100])
         check('tras reiniciar el sotBox el estado del legado es el inicial', r[0] == '0003000000050103020064', r[0])
 
-        two_slots(q, tmp)
+        if board.has_sothyper():
+            two_slots(q, tmp)
+        else:
+            absent_slot1(q)
+            board.omitted('dos slots en un mismo arranque: red -> Mercury -> slot 1 (nanoVM), su atenuacion y el lanzador',
+                          'la placa no tiene sotHyper')
         dnp3_slot(q, tmp)
         quota_isolation(q)
 
@@ -628,8 +693,14 @@ def main():
         check('y el Tipo II: el reinicio en frio que el contrato acepta y el legado rechaza',
               'TIPO-II contrato=E_OK@0 gemelo=rechaza crc64=ok entrada=' + DNP3['COLD_RESTART'].hex() in shown, shown[-600:])
 
-        interactive_desktop(q, tmp, keep)
-        slot1_lifecycle(q, tmp)
+        if board.has_sothyper():
+            interactive_desktop(q, tmp, keep)
+            slot1_lifecycle(q, tmp)
+        else:
+            desktop_without_nanovm(q, tmp, keep)
+            board.omitted('cliente Wayland dentro de la nanoVM: tunel, segunda ventana, arrastre y apilado',
+                          'la placa no tiene sotHyper')
+            board.omitted('ciclo de vida del slot 1 (la nanoVM), con sus ventanas y su red', 'la placa no tiene sotHyper')
         serial = q.serial()
         check('ningun PD falto durante la prueba', 'MON|ERROR' not in serial and 'Failed assertion' not in serial)
     except Exception as e:

@@ -1,13 +1,31 @@
 # tests
 
 ```sh
-make test          # todo
-make test-quick    # sin langsec ni el perfil sin escritorio
+make test                  # todo, sobre aarch64
+make test-quick            # sin langsec ni el perfil sin escritorio
+make ARCH=riscv64 test     # la misma lista, sobre riscv64 (binarios en build/riscv64/)
 ```
+
+La lista de pruebas es una sola para las dos arquitecturas. Cuál se prueba
+llega por el entorno (`SOTOS_ARCH`, que pone `make`), y ninguna prueba nombra
+una arquitectura, un emulador ni un transporte virtio: lo piden a `board.py`,
+que lo lee de `system/board/<placa>/board.mk`, el mismo archivo que incluye
+el `Makefile`. Lo que una placa no tiene (hoy, sotHyper en RISC-V) lo dice
+la propia prueba: sale **omitida**, con el motivo, y `run_all.sh` lista al
+final las pruebas omitidas enteras y las partes omitidas dentro de pruebas
+que sí corrieron. Ninguna de las dos cosas cuenta como aprobada.
+
+En RISC-V, sobre QEMU 11.1.4: `smoke_qemu.py` hace 61 comprobaciones y omite
+tres partes (todo lo del slot 1); `persist_two_boots.py`, las mismas 38;
+`smoke_nanovm_mercury.py` se omite entera; `check_lucas_syscalls.py` omite el
+control sobre el VMM. Las pruebas de host y las de los invitados bajo la
+emulación de usuario (`qemu-riscv64`) corren todas. `check_sdf.py` no depende
+de `SOTOS_ARCH`: comprueba siempre los tres SDF.
 
 | Prueba | Qué comprueba | Sobre qué |
 |---|---|---|
-| `check_sdf.py` | el escritorio unificado: 19 invariantes (I1 a I14: sin gate no hay camino de la red a ningún slot; ningún par de slots tiene camino directo entre sí; nadie del lado de un slot toca la red, el reloj, el teclado, el puntero ni la pantalla; un solo escritor por región de contrato; la clase de un cliente del compositor sale de su canal; el SDF coincide con la tabla de slots del gate. Y de v0.3, I15 a I18: el disco es de `sotfs` y ningún slot, sotBox, invitado, gemelo, ni la red ni el escritorio tienen camino a `virtio_blk_drv` si no es a través de `sotfs`; `sotfs` solo habla con el driver, el gate y `sotsh_orch`; ninguna región tiene dos escritores salvo las del protocolo de sDDF y la memoria de un invitado, listadas una por una; el reloj del watchdog no ve nada y `timer_driver` sigue siendo solo de la red. Y de v0.4, I19: cada slot auditado tiene su gemelo, y un gemelo no comparte nada con su slot real, con otro gemelo, con la red ni con el escritorio: solo habla con `mercury_shadow`, por los canales que usa `shadow.c`) y coherencia con `layout.h`, `vm_layout.h` y el device tree del invitado, incluido que las regiones con dirección física fija no se superponen; 50 defectos plantados deben detectarse (14 de v0.4: el slot 2 y los gemelos). Lo mismo para el perfil sin escritorio (N1 a N9, 12 defectos plantados; N8: los slots 0 y 2 están en la tabla del gate y este SDF no les da anillos ni canal; N9: no tiene disco ni `sotfs` y el gate lo trata como ausente) | los SDF |
+| `board.py` | no es una prueba: la placa bajo prueba (arquitectura, directorio del build, línea de QEMU, emulador de usuario, herramientas del compilador cruzado), leída de `board.mk`; y `omitted()`, con la que una prueba deja dicho qué parte no corrió y por qué | — |
+| `check_sdf.py` | **desde v0.5, además de lo que sigue**: B1 a B3, cada escritorio contra su placa (cada driver virtio tiene el transporte que `board.mk` le pasa a QEMU, con el IRQ y el disparo que le da el device tree; el reloj es el del device tree; toda región de DMA es RAM de la máquina que el kernel del SDK no administra, y ningún registro cae sobre RAM), contra el device tree que sDDF trae para la placa y, si están instalados, contra el que genera el QEMU de este host; 8 defectos plantados más, que valen para las dos placas. Y el escritorio de RISC-V (`clementina_riscv64.system`): los mismos 19 invariantes con el slot 1 comprobado como ausencia, R1 (es el sistema de `clementina.system` PD por PD: mapeos, canales, prioridad, presupuesto; solo puede diferir en el slot 1 y en lo de la placa) y R2 (no hay VMM, ni VM, ni una región del slot 1), con 46 defectos plantados: los 42 de los 58 que no nombran al slot 1, y 4 propios. El escritorio unificado: 19 invariantes (I1 a I14: sin gate no hay camino de la red a ningún slot; ningún par de slots tiene camino directo entre sí; nadie del lado de un slot toca la red, el reloj, el teclado, el puntero ni la pantalla; un solo escritor por región de contrato; la clase de un cliente del compositor sale de su canal; el SDF coincide con la tabla de slots del gate. Y de v0.3, I15 a I18: el disco es de `sotfs` y ningún slot, sotBox, invitado, gemelo, ni la red ni el escritorio tienen camino a `virtio_blk_drv` si no es a través de `sotfs`; `sotfs` solo habla con el driver, el gate y `sotsh_orch`; ninguna región tiene dos escritores salvo las del protocolo de sDDF y la memoria de un invitado, listadas una por una; el reloj del watchdog no ve nada y `timer_driver` sigue siendo solo de la red. Y de v0.4, I19: cada slot auditado tiene su gemelo, y un gemelo no comparte nada con su slot real, con otro gemelo, con la red ni con el escritorio: solo habla con `mercury_shadow`, por los canales que usa `shadow.c`) y coherencia con `layout.h`, `vm_layout.h` y el device tree del invitado, incluido que las regiones con dirección física fija no se superponen; 50 defectos plantados deben detectarse (14 de v0.4: el slot 2 y los gemelos). Lo mismo para el perfil sin escritorio (N1 a N9, 12 defectos plantados; N8: los slots 0 y 2 están en la tabla del gate y este SDF no les da anillos ni canal; N9: no tiene disco ni `sotfs` y el gate lo trata como ausente) | los SDF |
 | `check_lucas_syscalls.py` | LucAs atiende exactamente las 17 llamadas de v0.1: lee la tabla `lucas_syscalls` de `lucas_slot.elf`, `twin_slot.elf` y, desde v0.4, `lucas_slot2.elf` y `twin_slot2.elf` (el slot DNP3 y su gemelo); ningún símbolo del puente ni del andamio gráfico enlazado; ni el árbol, ni el Makefile, ni los SDF lo nombran; el puente sí está en el VMM. La comprobación se prueba contra 5 defectos plantados | los binarios y el árbol |
 | `check_links.py` | todo enlace interno de los `.md` resuelve dentro del árbol; ninguno sale del repositorio | el árbol |
 | `host/ring_test.c` | anillos: cada extremo corre con los permisos de mapeo que le da el SDF (una escritura indebida mata la prueba); orden, registros, productor hostil | host |
@@ -20,7 +38,7 @@ make test-quick    # sin langsec ni el perfil sin escritorio
 | `host/loader_test.c` | carga del ELF invitado real, pila inicial, límites de `guest_ptr`, ELFs rotos | host |
 | `host/compositor_test.c` | el compositor sin Microkit: clics, foco, apilado y arrastre (`scene`); protocolo y 18 casos de `create_buffer` sobre anillos reales (`wl_server`); qué píxeles puede alterar un cliente (`decor`) | host |
 | `host/bridge_test.c` | `wayland_bridge` y el servidor de protocolo del compositor, reales, unidos por anillos: pools, copia de píxeles, mapa de teclado, cortes, contrapresión | host |
-| `guest_on_linux.py` | el programa de los slots es un binario Linux: mismas respuestas bajo `qemu-aarch64` | host |
+| `guest_on_linux.py` | el programa de los slots es un binario Linux: mismas respuestas bajo la emulación de usuario de QEMU para su arquitectura (`qemu-aarch64` o `qemu-riscv64`; vale para las cuatro filas que la nombran) | host |
 | `dnp3_guest_on_linux.py` | el programa del slot DNP3 (opendnp3 2.0.1 sin modificar) es un binario Linux: 14 comprobaciones bajo `qemu-aarch64`. Lee, opera y escribe como una estación remota; con `-strace`, no usa ninguna llamada fuera de las 17 de LucAs; y deja fijado lo que este legado hace con las tramas que el contrato rechaza, que es la línea de base de los diferenciales de Shadow Twin | host |
 | `wl_client_on_linux.py` | `wl_demo` es un cliente Wayland de Linux: bajo `qemu-aarch64` contra un servidor Wayland de socket que lee sus píxeles del `memfd` | host |
 | `wl_bridge_on_host.py` | el puente alojado en un proceso (`host/bridge_host.c`) con `wl_demo` y con la libwayland-client real del host (ctypes); se omite la segunda parte si falta la biblioteca | host |
@@ -46,7 +64,10 @@ que se le pase (así se prueba la persistencia).
 El serie de depuración lo comparten todos los PDs y cada uno escribe de a un
 carácter: una línea puede quedar partida por la de otro. Las esperas de
 arranque del arnés lo toleran (`split_ok`); lo que una prueba afirma sobre una
-línea, no.
+línea, no, con una excepción desde v0.5: `persist_two_boots.py` rearma las
+líneas de `sotfs` antes de leerlas (`qemu_harness.lines_of` vuelve a juntar
+los dos pedazos de una línea partida, sin inventar texto), porque en RISC-V
+el montaje termina justo cuando otro PD escribe.
 
 En el escritorio una prueba no puede leer lo que `sotsh` contesta (va a una
 ventana) ni la consola del invitado de la nanoVM: de ese slot se sabe por la
@@ -58,7 +79,9 @@ entrega a `sotsh`, después de releerlo del disco y verificarlo.
 
 `smoke_qemu.py --keep-screenshots docs/img` regenera la captura del README
 (`v04_desktop.png`). Las coordenadas de esa prueba dependen del mosaico de
-1280x800: desde v0.4 la columna derecha tiene cuatro ventanas, no tres.
+1280x800: desde v0.4 la columna derecha tiene cuatro ventanas, no tres. En
+una placa sin slot 1 vuelven a ser tres; los puntos que la prueba mira en los
+dos casos caen en la misma ventana en ambos.
 
 Las pruebas en QEMU dependen del tiempo: QEMU emula sin aceleración y cada
 prueba espera segundos, no eventos. En una máquina con mucha carga de otros
@@ -66,6 +89,25 @@ procesos pueden fallar comprobaciones que en una máquina libre pasan siempre
 (una línea del serie partida por la de otro PD, un invitado que tarda más en
 arrancar). Si falla algo de eso, lo primero es volver a correr esa prueba
 sola.
+
+Si la máquina está ocupada y no se puede esperar, sirve darle a la corrida
+más peso de CPU que al resto de la sesión, sin privilegios, con un *scope* de
+systemd del usuario:
+
+```sh
+systemd-run --user --scope -p CPUWeight=10000 -- make test
+```
+
+Sirvió durante v0.5, con la máquina usando todos sus núcleos en otro trabajo
+(carga de 100 en 22 núcleos). Sin eso, en esas condiciones, QEMU recibe una
+fracción de un núcleo mientras el tiempo del invitado sigue corriendo, y
+fallan por tiempo comprobaciones de todo tipo. Con eso, las fallas que
+quedaron resultaron ser defectos de verdad, que la carga hacía visibles y no
+causaba: una carrera en LucAs al cerrar conexiones, otra en `sotfs` al
+arrancar, y dos lecturas frágiles del serie en la prueba de persistencia. Se
+arreglaron los cuatro. No cambia qué se comprueba. Los resultados que se
+informan de v0.5 son de `make test` y `make ARCH=riscv64 test` corridos
+después, sin esto, con la máquina libre.
 
 Una prueba que no puede correr en este host sale con 77 y `run_all.sh` la
 informa como **omitida**, que no es lo mismo que aprobada.

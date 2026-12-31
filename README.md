@@ -38,15 +38,20 @@ y el `dice:` los pone el compositor.
 
 ## Estado
 
-**v0.4.0.** Es un prototipo de investigación; "Clementina" es el nombre de la
-futura 1.0 ([hoja de versiones](docs/ROADMAP.md)). Corre en QEMU `virt` aarch64.
+**v0.5.0.** Es un prototipo de investigación; "Clementina" es el nombre de la
+futura 1.0 ([hoja de versiones](docs/ROADMAP.md)). Corre en QEMU `virt`, en
+dos arquitecturas desde el mismo árbol: aarch64 y, desde v0.5, RISC-V de 64
+bits (`rv64gc`). La de RISC-V es el mismo sistema sin el slot 1: ahí no hay
+sotHyper, porque lo que usa para virtualizar todavía no existe para esa
+arquitectura ([dónde está cada diferencia](docs/ARCHITECTURE.md), sección 9).
 
 | | |
 |---|---|
 | Funciona y se prueba en cada corrida | arranque; escritorio con teclado y puntero reales (foco por clic, arrastre, ventanas apiladas); tres slots a la vez detrás de `mercury_gate`, cada uno con su puerto, su protocolo, su clave de firma, su atenuación y su cupo de conexiones: red → Mercury → proceso Linux sobre LucAs (Modbus/TCP), red → Mercury → Linux entero en una nanoVM de sotHyper (Modbus/TCP) y red → Mercury → otro proceso sobre LucAs (DNP3, con opendnp3 sin modificar); perfiles, con señuelos por slot en deception; Shadow Twin sobre los dos slots LucAs, con un gemelo cada uno y watchdog; la bitácora de la frontera y los `.mrepro` de Shadow Twin, de los dos protocolos, persistidos en un disco virtio-blk y leídos después de reiniciar; un cliente Wayland dentro de la nanoVM con sus ventanas en el escritorio |
 | Funciona con límites que conviene leer antes | **DNP3**: un fragmento por trama; sin reensamblado, sin secuencia seleccionar-operar, sin respuestas no solicitadas ni tramas de gestión del enlace, y los objetos son opacos para el contrato. Los CRC-16 no están en el contrato: los comprueba una etapa escrita a mano ([qué es generado y qué no](docs/ARCHITECTURE.md), sección 3.9). **sotFS**: una bitácora de solo agregar con CRC64, no un sistema de archivos; nada está firmado y el orquestador todavía no carga nada desde el disco ([límites](core/sotfs/README.md)). **Deception**: tablas de señuelos sin estado entre pedidos ([qué contesta y qué no](mercury/gate/decoy.h)). Las ventanas de la nanoVM: un cliente Wayland de socket, no GTK ni SDL, y los píxeles cruzan una consola virtio ([límites](userland/wayland_bridge/README.md)). El VMM de sotHyper se asume comprometible por su invitado y queda fuera del TCB; reiniciar la nanoVM con conexiones entrando no es confiable ([detalle](execution/sothyper/README.md)) |
+| En RISC-V (`make ARCH=riscv64`) | lo de la primera fila **menos el slot 1 y todo lo que depende de él** (la nanoVM, su cliente Wayland, arrastre y apilado de sus ventanas): arranque, escritorio con teclado y puntero, red, los dos slots LucAs con Modbus/TCP y DNP3 y sus invitados `riscv64` en las mismas 17 llamadas, Shadow Twin con sus dos gemelos y su watchdog, cupos, y la persistencia entre arranques. Se prueba con la misma batería; lo que falta sale informado como omitido. Solo en QEMU: ningún hardware |
 | No migrado | daVE (ABI de Windows), el grafo de sotFS del sotOs anterior, deception con personas y red sintética, gestión de flotas |
-| Verificación formal | **ninguna** de este código, y la configuración de seL4 que usa Microkit todavía no hereda la prueba. Ver [ARCHITECTURE.md §6](docs/ARCHITECTURE.md) |
+| Verificación formal | **ninguna** de este código, y la configuración de seL4 que usa Microkit no hereda la prueba en ninguna de las dos arquitecturas: en RISC-V, donde está más cerca, por cuatro razones que no dependen de este repositorio. Ver [ARCHITECTURE.md §6](docs/ARCHITECTURE.md) |
 
 Clementina unifica dos proyectos anteriores: el **sotOs** previo (confinamiento
 y deception sobre un kernel propio, que acá se abandona; su árbol completo está
@@ -74,6 +79,15 @@ conserva entre corridas; `make clean` lo borra).
 
 Hace falta `qemu-system-aarch64`, `qemu-aarch64`, `gcc`, `make`, `python3`,
 `git`, `curl`, `flex` y `bison`. No hace falta root.
+
+Para RISC-V, lo mismo con `ARCH=riscv64` (hace falta `qemu-system-riscv64` y
+`qemu-riscv64`; el compilador lo baja `third_party/fetch.sh`):
+
+```sh
+make ARCH=riscv64 -j"$(nproc)"        # build/riscv64/loader.img
+make ARCH=riscv64 run                 # QEMU con ventana; los mismos puertos, sin el slot 1
+make ARCH=riscv64 test                # la misma batería, sobre QEMU RISC-V
+```
 
 Teclas: **Super+Tab** cambia el foco, **Super+Space** abre el lanzador,
 **Super+Esc** vuelve al operador. Con el puntero: un clic da el foco y trae la
@@ -117,7 +131,12 @@ de slots comparte nada, y un gemelo de Shadow Twin solo habla con
 él es lo que `mercury_gate` le manda por un anillo, y `sotsh` es quien lo lee.
 [tests/check_sdf.py](tests/check_sdf.py) comprueba esas propiedades sobre el
 mismo archivo que Microkit usa para armar el sistema (19 invariantes), con 50
-defectos plantados que tiene que detectar.
+defectos plantados que tiene que detectar. Desde v0.5 compara además cada
+descripción con el device tree de su máquina (8 defectos más) y la de RISC-V
+con la de referencia, PD por PD.
+
+En RISC-V el dibujo es el mismo sin la fila del slot 1: 26 *protection
+domains* y ninguna máquina virtual.
 
 ## Por dónde entrar
 
@@ -127,6 +146,7 @@ defectos plantados que tiene que detectar.
 | Un problema para un TP o una tesis | [docs/OPEN_PROBLEMS.md](docs/OPEN_PROBLEMS.md) |
 | Qué viene y en qué orden | [docs/ROADMAP.md](docs/ROADMAP.md) |
 | La topología | [system/clementina.system](system/clementina.system) |
+| Qué cambia de una arquitectura a otra, y dónde quedó | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), sección 9; [system/board/](system/README.md) |
 | Contratos de protocolo | [mercury/langsec/](mercury/langsec/) |
 | Cómo se agrega un protocolo a la frontera | [mercury/README.md](mercury/README.md), [mercury/gate/proto.h](mercury/gate/proto.h) |
 | Un legado en C++ corriendo en un slot mínimo | [execution/lucas/guest/dnp3/](execution/lucas/guest/dnp3/README.md) |
@@ -143,7 +163,8 @@ Cada PD vive en su directorio y depende de los demás solo por los contratos de
 ## Licencia
 
 MIT, Copyright (c) 2026 BASE4 Security, incluido lo heredado de sotOs y de
-MercuriOS. seL4 es GPL-2.0-only y no se distribuye ni se modifica acá. Los dos
+MercuriOS. seL4 es GPL-2.0-only y no se distribuye ni se modifica acá. Los
+compiladores cruzados son herramientas: nada suyo se enlaza en una imagen. Los dos
 códigos legados que se confinan (libmodbus, LGPL-2.1-or-later; opendnp3,
 Apache-2.0) se bajan y se compilan sin modificar, cada uno en su programa
 invitado. Detalle

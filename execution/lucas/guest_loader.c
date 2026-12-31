@@ -2,6 +2,7 @@
 #include <string.h>
 #include "guest_loader.h"
 #include "linux_abi.h"
+#include "guest_elf.h"       /* la máquina que se acepta: arch/<arquitectura>/ */
 
 /* Solo los campos de ELF64 que se usan. */
 typedef struct {
@@ -18,7 +19,7 @@ typedef struct {
     uint64_t offset, vaddr, paddr, filesz, memsz, align;
 } elf_segment_t;
 
-enum { ET_EXEC = 2, EM_AARCH64 = 183, PT_LOAD = 1, PT_INTERP = 3 };
+enum { ET_EXEC = 2, PT_LOAD = 1, PT_INTERP = 3 };
 
 #define PAGE 4096ull
 
@@ -27,7 +28,7 @@ static int header_is_supported(const elf_header_t *h, size_t elf_len)
     static const uint8_t magic[6] = { 0x7f, 'E', 'L', 'F', 2 /* 64 bits */, 1 /* little-endian */ };
     if (elf_len < sizeof *h) return 0;
     if (memcmp(h->ident, magic, sizeof magic) != 0) return 0;
-    if (h->type != ET_EXEC || h->machine != EM_AARCH64) return 0;
+    if (h->type != ET_EXEC || h->machine != GUEST_ELF_MACHINE) return 0;
     if (h->phentsize != sizeof(elf_segment_t)) return 0;
     if (h->phoff > elf_len || (uint64_t)h->phnum * sizeof(elf_segment_t) > elf_len - h->phoff) return 0;
     return 1;

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * guest_loader · carga un ELF64 aarch64 estático en la memoria de un invitado.
+ * guest_loader · carga un ELF64 estático de la arquitectura del build en la memoria de un invitado.
  *
  * Lógica pura: no conoce Microkit ni seL4. Recibe la imagen ELF y una
  * descripción de la región de memoria del invitado, copia los segmentos, arma
@@ -7,8 +7,8 @@
  * para los sotBoxes y mercury_shadow para el dominio desechable del gemelo.
  * tests/host/loader_test.c la prueba en el host.
  *
- * Qué acepta: ET_EXEC, EM_AARCH64, little-endian, segmentos PT_LOAD enteros
- * dentro de la región. Qué no: PIE, intérprete dinámico (PT_INTERP), TLS.
+ * Qué acepta: ET_EXEC, la máquina de arch/<arquitectura>/guest_elf.h,
+ * little-endian, segmentos PT_LOAD enteros dentro de la región. Qué no: PIE, intérprete dinámico (PT_INTERP), TLS.
  * TODO(clementina): estático-PIE y enlazado dinámico (LucAs de sotOs los tenía).
  */
 #pragma once
@@ -30,7 +30,7 @@ typedef struct guest_start {
 
 enum {
     GUEST_LOAD_OK = 0,
-    GUEST_LOAD_E_FORMAT = 1,    /* no es un ELF64 aarch64 ejecutable */
+    GUEST_LOAD_E_FORMAT = 1,    /* no es un ELF64 ejecutable de esta arquitectura */
     GUEST_LOAD_E_RANGE = 2,     /* un segmento cae fuera de la región */
     GUEST_LOAD_E_DYNAMIC = 3,   /* pide intérprete: no soportado */
 };

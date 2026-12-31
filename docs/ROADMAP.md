@@ -9,7 +9,7 @@
 | **v0.2** | nanoVM gobernada por Mercury y escritorio interactivo | hecha |
 | **v0.3** | Persistencia, recuperación y auditoría reproducible | hecha, con lo que quedó afuera anotado abajo |
 | **v0.4** | Segundo protocolo detrás de Mercury (DNP3) | hecha, con lo que quedó afuera anotado abajo |
-| **v0.5** | Portabilidad RISC-V (`rv64gc`) | pendiente |
+| **v0.5** | Portabilidad RISC-V (`rv64gc`) | hecha sobre QEMU, con lo que quedó afuera anotado abajo |
 | después de v0.5 | Resultados formales iniciales y material docente | pendiente, sin número de versión todavía |
 | **v1.0 Clementina** | Distribución estable, documentada y reproducible | pendiente |
 
@@ -101,9 +101,36 @@ de más de 260 bytes; y la búsqueda de diferenciales fue a mano. Está en
 `tests/`.
 
 **v0.5 · RISC-V.** El corte vertical en `qemu_virt_riscv64` (P-08), con las
-diferencias de plataforma aisladas en `system/` y `drivers/`, y mediciones. Es
-la arquitectura donde la prueba de seL4 con MCS está más cerca
-([ARCHITECTURE.md](ARCHITECTURE.md), sección 6).
+diferencias de plataforma aisladas en `system/` y `drivers/`. Es la
+arquitectura donde la prueba de seL4 con MCS está más cerca
+([ARCHITECTURE.md](ARCHITECTURE.md), sección 6). Lo que entró (v0.5.0):
+
+- *Dos arquitecturas desde un árbol.* `make` y `make ARCH=riscv64`. Lo que
+  depende de la máquina salió del `Makefile`, de `layout.h` y de las pruebas
+  a un directorio por placa (`system/board/<placa>/`); lo que depende de la
+  arquitectura en LucAs, a un archivo por arquitectura detrás de seis
+  funciones. Está todo en una tabla ([ARCHITECTURE.md](ARCHITECTURE.md),
+  sección 9).
+- *El mismo sistema en RISC-V*: red, Mercury con sus dos contratos, los dos
+  slots LucAs con sus invitados `riscv64` en las mismas 17 llamadas, Shadow
+  Twin, sotFS con persistencia, el escritorio y `sotsh`. `mercury/`,
+  `core/orch/`, `userland/` y los contratos no cambiaron.
+- *Las mismas pruebas*, con la arquitectura como parámetro. Lo que una placa
+  no tiene sale como omitido, con el motivo.
+- *`check_sdf.py` compara cada SDF con su máquina* (device tree, memoria del
+  kernel) y los dos SDF entre sí.
+
+Lo que quedó afuera **porque no hay con qué**: sotHyper en RISC-V (libvmm
+0.2.0 no tiene esa arquitectura y el kernel del SDK no trae la extensión H),
+y con él el slot 1, el cliente Wayland real y lo que se prueba a través de
+sus ventanas. Lo que quedó afuera **sin haberlo buscado**: hardware real; una
+configuración del kernel que herede la prueba (la de esta placa no la hereda,
+por cuatro razones); y mediciones que valgan fuera de una emulación (las que
+hay son de QEMU y están dichas así). Está en
+[OPEN_PROBLEMS.md](OPEN_PROBLEMS.md), P-08. Tocó `system/`, `drivers/`,
+`execution/lucas/` (el borde de la arquitectura, y el arreglo de una carrera
+propia al cerrar conexiones), `core/sotfs/` (una espera al arrancar, por otra
+carrera propia que la placa nueva dejó a la vista), el `Makefile` y `tests/`.
 
 **Después de v0.5.** Primeros resultados formales: el reconocedor generado
 (P-02), el SDF (P-12), contratos con estado (P-13), y el problema de x7 en
@@ -151,9 +178,15 @@ escribir sin estado, no entra.
 El destino es hardware real y `rv64gc`, donde la verificación de MCS está más
 cerca (P-08). Por eso:
 
-- Lo específico de `qemu_virt_aarch64` (direcciones físicas, offsets de virtio,
-  detalles del GICv2) vive en `system/` y `drivers/`. Fuera de ahí se rechaza o
-  se aísla detrás de una constante de `layout.h`.
+- Lo específico de una máquina (direcciones físicas, offsets de virtio,
+  detalles del GICv2 o del PLIC) vive en `system/` y `drivers/`. Fuera de ahí
+  se rechaza o se aísla detrás de una constante de `layout.h`. Desde v0.5 hay
+  dos máquinas y esto se puede comprobar: cada una tiene su directorio en
+  `system/board/`, y ni el `Makefile` ni las pruebas nombran una.
+- Lo específico de una arquitectura que no se puede sacar de donde está (los
+  registros y la instrucción de una llamada al sistema, en LucAs y en sus
+  invitados) va en un archivo por arquitectura con una interfaz común chica,
+  no en `#ifdef` repartidos.
 - Todo lo que toca DMA queda aislado y documentado. Hoy no hay IOMMU: un driver
   le da direcciones físicas al dispositivo y nada lo acota. En una placa con
   IOMMU/SMMU eso cambia, y el código tiene que estar en un lugar donde se pueda

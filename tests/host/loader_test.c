@@ -43,9 +43,21 @@ static void make_dynamic(uint8_t *e)
 }
 static void far_segment(uint8_t *e)
 {
+    /* Al primer segmento PT_LOAD, que no siempre es el primero de la tabla: un ELF de
+     * RISC-V trae antes uno de atributos, que no se carga. */
     uint64_t phoff, vaddr = 0x90000000ull;
+    uint16_t phentsize, phnum;
     memcpy(&phoff, e + 32, 8);
-    memcpy(e + phoff + 16, &vaddr, 8);         /* p_vaddr fuera de la región */
+    memcpy(&phentsize, e + 54, 2);
+    memcpy(&phnum, e + 56, 2);
+    for (unsigned i = 0; i < phnum; i++) {
+        uint8_t *segment = e + phoff + (uint64_t)i * phentsize;
+        uint32_t type;
+        memcpy(&type, segment, 4);
+        if (type != 1 /* PT_LOAD */) continue;
+        memcpy(segment + 16, &vaddr, 8);       /* p_vaddr fuera de la región */
+        return;
+    }
 }
 
 int main(int argc, char **argv)

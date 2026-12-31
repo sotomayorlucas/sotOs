@@ -4,6 +4,8 @@
 # Formato (un registro por línea, '#' comenta):
 #   tarball <dir>  <url>  <sha256>
 #   git     <dir>  <url>  <commit>   # <tag de referencia>
+#   blob    <nombre>  <url>  <sha256>
+#   rust    <versión>  <target>...
 #
 # seL4 no se clona ni se compila acá: se usa el kernel binario que trae el SDK
 # de Microkit (seL4 16.0.0 según sDDF 0.7.0 CHANGES.md), sin modificar.
@@ -13,11 +15,19 @@
 tarball microkit-sdk-2.3.0 https://github.com/seL4/microkit/releases/download/2.3.0/microkit-sdk-2.3.0-linux-x86-64.tar.gz e12e507f72c87cbf5c514df9e9b0c66103b42298852f44c045d5729ea3de4f89
 tarball arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf.tar.xz eb54c4727440d03199a6af9a6d021e77f45410cad39effce4e5a1c10a88b7f04
 
+# GCC 14.2.0 para RISC-V (v0.5, `make ARCH=riscv64`): el paquete binario de xPack, la misma
+# versión de GCC que el de Arm de arriba. Trae gcc, g++ y binutils para `riscv-none-elf`, con la
+# variante rv64imafdc/lp64d que usa el SDK de Microkit. El sha256 es el que publica el proyecto
+# junto al tarball (archivo .sha del mismo release). Es herramienta de build: de él no se enlaza
+# nada en los binarios del sistema (ni libgcc ni libstdc++).
+tarball xpack-riscv-none-elf-gcc-14.2.0-3 https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases/download/v14.2.0-3/xpack-riscv-none-elf-gcc-14.2.0-3-linux-x64.tar.gz f574415b63f12b09bdd3475223ab492a465d23810646c90c13a4c3b676c83503
+
 git sddf   https://github.com/au-ts/sddf.git   650ace5dba984f5d9c7dd1a005648ff7b40655f7   # 0.7.0
 git libvmm https://github.com/au-ts/libvmm.git 7069ab99d25d3e05783b8b3fbd68fde2a1b6cf4e   # 0.2.0
 
-# Rust (comic-rs en el host y comic-vm no_std en el target): rustup, toolchain fijo.
-rust 1.97.0 aarch64-unknown-none
+# Rust (comic-rs en el host y comic-vm no_std en el target): rustup, toolchain fijo, y un
+# target por arquitectura (formato: rust <versión> <target>...).
+rust 1.97.0 aarch64-unknown-none riscv64gc-unknown-none-elf
 
 # libmodbus 3.1.10 (LGPL-2.1-or-later): el "código legado" del corte vertical. Se compila
 # desde acá sin modificar; el build compara cada archivo usado con

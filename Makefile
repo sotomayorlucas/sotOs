@@ -4,6 +4,14 @@
 #   make run        QEMU con gráficos (ventana)
 #   make test       pruebas de host + smoke en QEMU
 #
+#   make ARCH=riscv64 [run|test]   lo mismo para rv64gc (QEMU `virt` RISC-V), en build/riscv64/
+#
+# Lo que depende de la arquitectura o de la máquina (compilador, opciones, driver del
+# reloj, línea de QEMU, si hay sotHyper) no está acá: viene de
+# system/board/<placa>/board.mk, y las fuentes por arquitectura se eligen con -I. Este
+# archivo nombra una arquitectura en dos lugares y en ninguno más: la tabla de placas de
+# acá abajo, y la sección de sotHyper, que hoy solo existe para una.
+#
 # No se usa `sdfgen`: el SDF está escrito a mano y tools/mkcfg genera los blobs
 # de configuración de sDDF. Las fuentes de sDDF se compilan desde third_party
 # sin modificar.
@@ -12,32 +20,47 @@ TP        := $(CURDIR)/third_party/_cache
 SDK       ?= $(TP)/microkit-sdk-2.3.0
 SDDF      := $(TP)/sddf
 LIBVMM    := $(TP)/libvmm
-GCCBIN    := $(TP)/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf/bin
+
+# La arquitectura elige la placa; la placa trae todo lo demás. La primera de la tabla es
+# la que se construye si no se pide otra.
+BOARDS    := aarch64=qemu_virt_aarch64 riscv64=qemu_virt_riscv64
+ARCHS     := $(foreach pair,$(BOARDS),$(firstword $(subst =, ,$(pair))))
+DEFAULT_ARCH := $(firstword $(ARCHS))
+ARCH      ?= $(DEFAULT_ARCH)
+BOARD_OF  := $(patsubst $(ARCH)=%,%,$(filter $(ARCH)=%,$(BOARDS)))
+ifeq ($(BOARD_OF),)
+$(error ARCH=$(ARCH) no tiene placa: las que hay son $(BOARDS))
+endif
+BOARD_SRC := system/board/$(BOARD_OF)
+include $(BOARD_SRC)/board.mk
+GCCBIN    := $(TP)/$(TOOLCHAIN)/bin
 export RUSTUP_HOME := $(TP)/rustup
 export CARGO_HOME  := $(TP)/cargo
 RUSTC     := $(TP)/cargo/bin/rustc
 
-BOARD     := qemu_virt_aarch64
 CONFIG    ?= debug
 BOARD_DIR := $(SDK)/board/$(BOARD)/$(CONFIG)
-B         := build
+# La arquitectura por defecto conserva build/ (es donde lo buscan las pruebas y la
+# documentación de siempre); cualquier otra va a build/<arquitectura>/, con sus propios
+# objetos y pruebas.
+B         := $(if $(filter $(DEFAULT_ARCH),$(ARCH)),build,build/$(ARCH))
 O         := $(B)/obj
 
-CC      := $(GCCBIN)/aarch64-none-elf-gcc
-LD      := $(GCCBIN)/aarch64-none-elf-ld
-AR      := $(GCCBIN)/aarch64-none-elf-ar
-OBJCOPY := $(GCCBIN)/aarch64-none-elf-objcopy
+CC      := $(GCCBIN)/$(CROSS)gcc
+LD      := $(GCCBIN)/$(CROSS)ld $(ARCH_LDFLAGS)
+AR      := $(GCCBIN)/$(CROSS)ar
+OBJCOPY := $(GCCBIN)/$(CROSS)objcopy
 HOSTCC  ?= cc
 # make V=1 muestra los comandos completos
 Q := $(if $(V),,@)
 
 INC := -I$(BOARD_DIR)/include -I$(SDDF)/include -I$(SDDF)/include/microkit \
        -I$(SDDF)/include/sddf/util/custom_libc \
-       -Icore/ipc_contracts/include -Isystem/include -Iuserland/libsotui -Icore/orch -I$(B)/gen
-CFLAGS := -mcpu=cortex-a53 -mstrict-align -ffreestanding -fno-stack-protector -g -O2 \
+       -Icore/ipc_contracts/include -Isystem/include -I$(BOARD_SRC) -Iuserland/libsotui -Icore/orch -I$(B)/gen
+CFLAGS := $(ARCH_CFLAGS) -ffreestanding -fno-stack-protector -g -O2 \
           -Wall -Wextra -Wno-unused-parameter -MD $(INC)
 # Las fuentes de terceros se compilan con sus propias advertencias, no las nuestras.
-TPCFLAGS := -mcpu=cortex-a53 -mstrict-align -ffreestanding -fno-stack-protector -g -O2 -Wall \
+TPCFLAGS := $(ARCH_CFLAGS) -ffreestanding -fno-stack-protector -g -O2 -Wall \
             -Wno-unused-function -MD $(INC)
 LDFLAGS := -L$(BOARD_DIR)/lib
 LIBS    := --start-group -lmicrokit -Tmicrokit.ld $(B)/libsddf_util_debug.a --end-group
@@ -46,7 +69,7 @@ IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf compositor.elf sotos_term.elf 
           timer_driver.elf virtio_net_drv.elf net_virt_rx.elf net_virt_tx.elf net_copy.elf net_stack.elf mercury_gate.elf \
           lucas_slot.elf lucas_slot2.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf twin_slot2.elf \
           sot_launcher.elf mercury_ui.elf \
-          sothyper_vmm.elf virtio_blk_drv.elf sotfs.elf shadow_tick.elf
+          virtio_blk_drv.elf sotfs.elf shadow_tick.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf)
 ELFS   := $(addprefix $(B)/,$(IMAGES))
 
 all: $(B)/loader.img
@@ -56,18 +79,18 @@ $(SDK)/bin/microkit:
 
 # ---- libsddf_util (printf de depuración + libc mínima de sDDF) ----
 UTIL_C   := cache printf assert bitarray fsmalloc putchar_debug custom_libc/libc
-UTIL_ARCH_S := memcmp memcpy memset strcmp strcpy strlen strncmp
 UTIL_OBJ := $(patsubst %,$(O)/sddf_util/%.o,$(UTIL_C)) \
-            $(patsubst %,$(O)/sddf_util/arch/%.o,$(UTIL_ARCH_S) memmove)
+            $(patsubst %,$(O)/sddf_util/arch/%.o,$(SDDF_LIBC_ASM) $(SDDF_LIBC_C))
+SDDF_LIBC := $(SDDF)/util/custom_libc/$(ARCH)
 $(O)/sddf_util/%.o: $(SDDF)/util/%.c
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(TPCFLAGS) -c -o $@ $<
-$(O)/sddf_util/arch/%.o: $(SDDF)/util/custom_libc/aarch64/%.S
+$(O)/sddf_util/arch/%.o: $(SDDF_LIBC)/%.S
 	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(TPCFLAGS) -c -o $@ $<
-$(O)/sddf_util/arch/%.o: $(SDDF)/util/custom_libc/aarch64/%.c
+	$(Q)$(CC) $(TPCFLAGS) -I$(SDDF_LIBC) -c -o $@ $<
+$(O)/sddf_util/arch/%.o: $(SDDF_LIBC)/%.c
 	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(TPCFLAGS) -c -o $@ $<
+	$(Q)$(CC) $(TPCFLAGS) -I$(SDDF_LIBC) -c -o $@ $<
 $(B)/libsddf_util_debug.a: $(UTIL_OBJ)
 	@rm -f $@
 	$(Q)$(AR) crs $@ $^
@@ -88,7 +111,7 @@ $(B)/compat/sddf/virtio/virtio.h:
 	$(Q)echo '#include <sddf/virtio/queue.h>' > $(dir $@)virtio_queue.h
 $(O)/sddf_gpu_virtio.o: $(SDDF)/drivers/gpu/virtio/gpu.c userland/compositor/gpu_config.h $(B)/compat/sddf/virtio/virtio.h
 	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(TPCFLAGS) -I$(B)/compat -Iuserland/compositor -I$(SDDF)/drivers/gpu/virtio -c -o $@ $<
+	$(Q)$(CC) $(TPCFLAGS) $(GPU_DRV_CFLAGS) -I$(B)/compat -Iuserland/compositor -I$(SDDF)/drivers/gpu/virtio -c -o $@ $<
 
 # ---- regla genérica para fuentes propias ----
 $(O)/%.o: %.c
@@ -96,9 +119,9 @@ $(O)/%.o: %.c
 	$(Q)$(CC) $(CFLAGS) -c -o $@ $<
 
 # ---- blobs de configuración de sDDF ----
-$(B)/mkcfg: tools/mkcfg/mkcfg.c tools/mkcfg/mkcfg_net.inc system/include/layout.h
+$(B)/mkcfg: tools/mkcfg/mkcfg.c tools/mkcfg/mkcfg_net.inc system/include/layout.h $(BOARD_SRC)/board_layout.h
 	@mkdir -p $(B)/cfg
-	$(Q)$(HOSTCC) -O1 -Wall -Itools/mkcfg -I$(SDDF)/include -Isystem/include -o $@ $<
+	$(Q)$(HOSTCC) -O1 -Wall -Itools/mkcfg -I$(SDDF)/include -Isystem/include -I$(BOARD_SRC) -o $@ $<
 $(B)/cfg/.stamp: $(B)/mkcfg
 	$(B)/mkcfg $(B)/cfg && touch $@
 
@@ -107,7 +130,10 @@ $(B)/virtio_input_drv.elf: $(O)/drivers/virtio_input/virtio_input.o $(O)/virtio_
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 	$(Q)$(OBJCOPY) --update-section .device_resources=$(B)/cfg/virtio_input_drv.device_resources $@
 
-$(B)/virtio_gpu_drv.elf: $(O)/sddf_gpu_virtio.o $(B)/libsddf_util_debug.a
+# Donde el SDF no puede darle al driver la dirección de sus registros (board.mk explica
+# por qué), se enlaza con él la definición de esa variable.
+$(B)/virtio_gpu_drv.elf: $(O)/sddf_gpu_virtio.o $(if $(GPU_REGS_FROM_BUILD),$(O)/drivers/virtio_gpu_regs/regs_base.o) \
+                         $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
 COMP_OBJ := $(patsubst %,$(O)/userland/compositor/%.o,main gpu_backend scene decor wl_server)
@@ -121,7 +147,7 @@ CFG = $(Q)$(OBJCOPY) --update-section .$(2)=$(B)/cfg/$(1).$(2) $@
 $(O)/sddf/%.o: $(SDDF)/%.c
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(TPCFLAGS) -I$(SDDF)/drivers/network/virtio/common -c -o $@ $<
-$(B)/timer_driver.elf: $(O)/sddf/drivers/timer/arm/timer.o $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
+$(B)/timer_driver.elf: $(O)/sddf/drivers/timer/$(SDDF_TIMER)/timer.o $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 	$(call CFG,timer_driver,device_resources)
 $(B)/virtio_net_drv.elf: $(O)/sddf/drivers/network/virtio/common/ethernet.o $(O)/virtio_mmio.o $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
@@ -208,7 +234,7 @@ $(B)/mercury_gate.elf: $(GATE_OBJ) $(CAPS_SEAL_OBJ) $(B)/libsddf_util_debug.a
 
 # ---- Shadow Twin: oráculo (comic-vm en Rust) + gemelo (otro slot LucAs) ----
 $(B)/libmc_cvm.a: mercury/shadow_twin/cvm_ffi.rs $(wildcard mercury/langsec/cvm/*.rs)
-	$(Q)COMIC_VM=$(CURDIR)/mercury/langsec/cvm/mod.rs $(RUSTC) --edition 2021 --target aarch64-unknown-none \
+	$(Q)COMIC_VM=$(CURDIR)/mercury/langsec/cvm/mod.rs $(RUSTC) --edition 2021 --target $(RUST_TARGET) \
 	    --crate-type staticlib -C opt-level=2 -C panic=abort -D warnings $< -o $@
 $(O)/mercury/shadow_twin/contract_image.o: mercury/shadow_twin/contract_image.S $(B)/gen/modbus_tcp_request.cvm1 \
                                           $(B)/gen/dnp3_request.cvm1
@@ -226,13 +252,16 @@ $(B)/shadow_tick.elf: $(O)/mercury/shadow_twin/tick.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
 # ---- slot lucAs: programa Linux invitado + servidor de ABI ----
-# El invitado es un ejecutable Linux aarch64 estático: libmodbus sin modificar + una
-# libc mínima sobre syscalls de Linux. Antes de compilar se compara cada archivo de
-# libmodbus con la lista de hashes heredada de MercuriOS.
+# El invitado es un ejecutable Linux estático de la arquitectura del build: libmodbus sin
+# modificar + una libc mínima sobre syscalls de Linux. Lo que cambia con la arquitectura es
+# cómo se hace una llamada y cómo arranca el proceso: $(GUEST)/arch/$(ARCH)/. Antes de compilar
+# se compara cada archivo de libmodbus con la lista de hashes heredada de MercuriOS.
 GUEST   := execution/lucas/guest
 MODBUS  := $(TP)/libmodbus-3.1.10
-GCFLAGS := -mcpu=cortex-a53 -ffreestanding -fno-builtin -fno-pic -fno-stack-protector -O2 -nostdinc \
-           -isystem $(shell $(CC) -print-file-name=include) -idirafter $(GUEST)/compat -I$(GUEST)/include -I$(MODBUS)/src
+GUEST_ARCH := $(GUEST)/arch/$(ARCH)
+GCFLAGS := $(GUEST_ARCH_CFLAGS) -ffreestanding -fno-builtin -fno-pic -fno-stack-protector -O2 -nostdinc \
+           -isystem $(shell $(CC) -print-file-name=include) -idirafter $(GUEST)/compat -I$(GUEST)/include -I$(MODBUS)/src \
+           -I$(GUEST_ARCH)
 GUEST_OBJ := $(patsubst %,$(B)/guest/%.o,modbus modbus-tcp modbus-data linux_libc modbus_server crt0)
 $(B)/guest/.libmodbus-ok: $(GUEST)/libmodbus-3.1.10.sha256
 	@mkdir -p $(B)/guest
@@ -242,7 +271,7 @@ $(B)/guest/%.o: $(MODBUS)/src/%.c $(B)/guest/.libmodbus-ok
 	$(Q)$(CC) $(GCFLAGS) -w -c -o $@ $<
 $(B)/guest/%.o: $(GUEST)/%.c $(B)/guest/.libmodbus-ok
 	$(Q)$(CC) $(GCFLAGS) -Wall -Wextra -I$(GUEST) -c -o $@ $<
-$(B)/guest/crt0.o: $(GUEST)/crt0.S
+$(B)/guest/crt0.o: $(GUEST_ARCH)/crt0.S
 	@mkdir -p $(B)/guest
 	$(Q)$(CC) $(GCFLAGS) -c -o $@ $<
 $(B)/guest/modbus_server.elf: $(GUEST_OBJ) $(GUEST)/link.ld
@@ -270,7 +299,7 @@ $(B)/guest/wl_proxy.elf: $(WLPROXY_OBJ) $(GUEST)/link.ld
 # que el árbol de opendnp3 es el commit de pins.lock y no tiene cambios.
 OPENDNP3     := $(TP)/opendnp3
 OPENDNP3_PIN := $(shell awk '$$1 == "git" && $$2 == "opendnp3" { print $$4 }' third_party/pins.lock)
-CXX          := $(GCCBIN)/aarch64-none-elf-g++
+CXX          := $(GCCBIN)/$(CROSS)g++
 include $(GUEST)/dnp3/opendnp3_sources.mk
 OPENDNP3_INC := $(OPENDNP3)/cpp/libs/openpal/src $(OPENDNP3)/cpp/libs/opendnp3/src
 GCXXFLAGS    := $(GCFLAGS) -std=c++11 -fno-exceptions -fno-rtti -fno-threadsafe-statics -I$(GUEST)/dnp3/cxx
@@ -302,7 +331,7 @@ $(O)/execution/lucas/guest_image_dnp3.o: execution/lucas/guest_image.S $(B)/gues
 # aloja el VMM de sotHyper (más abajo); LucAs no lo enlaza.
 BRIDGE_OBJ := $(O)/userland/wayland_bridge/bridge.o
 $(BRIDGE_OBJ): $(B)/gen/wb_keymap.h
-LUCAS_CFLAGS := -Imercury/capsules -I$(B)/gen/keys
+LUCAS_CFLAGS := -Imercury/capsules -I$(B)/gen/keys -Iexecution/lucas/arch/$(ARCH)
 $(O)/execution/lucas/%.o: CFLAGS += $(LUCAS_CFLAGS)
 $(O)/execution/lucas/lucas.o: $(CONTRACT_H) $(KEY_H)
 # Lo que comparten las dos variantes del servidor de ABI (el slot 0 y el gemelo).
@@ -310,12 +339,13 @@ LUCAS_COMMON := $(O)/execution/lucas/guest_loader.o $(O)/execution/lucas/capsule
 $(B)/lucas_slot.elf: $(O)/execution/lucas/lucas.o $(O)/execution/lucas/guest_image.o $(LUCAS_COMMON) \
                      $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
-# El gemelo es el mismo servidor de ABI con otra identidad de cápsulas y menos memoria.
+# El gemelo es el mismo servidor de ABI con otra identidad de cápsulas y menos memoria. Lo que
+# tienen en común los gemelos es su par: mercury_shadow, que espera que le confirmen cada cierre.
+LUCAS_TWIN := -DSLOT_PEER_NAME='"sotos/pd/mercury_shadow"' -DSLOT_PEER_WAITS_FOR_CLOSE=true
 $(O)/execution/lucas/lucas_twin.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
 	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) -DSLOT_NODE_NAME='"sotos/twin/0"' \
-	    -DSLOT_PEER_NAME='"sotos/pd/mercury_shadow"' -DSLOT_GUEST_SIZE=L_TWIN_GUEST_SIZE \
-	    -DSLOT_LINK_PK_HEADER='"shadow_twin0_pk.h"' -c -o $@ $<
+	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) $(LUCAS_TWIN) -DSLOT_NODE_NAME='"sotos/twin/0"' \
+	    -DSLOT_GUEST_SIZE=L_TWIN_GUEST_SIZE -DSLOT_LINK_PK_HEADER='"shadow_twin0_pk.h"' -c -o $@ $<
 $(B)/twin_slot.elf: $(O)/execution/lucas/lucas_twin.o $(O)/execution/lucas/guest_image.o $(LUCAS_COMMON) \
                     $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -333,9 +363,8 @@ $(B)/lucas_slot2.elf: $(O)/execution/lucas/lucas_slot2.o $(O)/execution/lucas/gu
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 $(O)/execution/lucas/lucas_twin2.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
 	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) $(LUCAS_DNP3) -DSLOT_NODE_NAME='"sotos/twin/2"' \
-	    -DSLOT_PEER_NAME='"sotos/pd/mercury_shadow"' -DSLOT_GUEST_SIZE=L_TWIN_GUEST_SIZE \
-	    -DSLOT_LINK_PK_HEADER='"shadow_twin2_pk.h"' -c -o $@ $<
+	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) $(LUCAS_DNP3) $(LUCAS_TWIN) -DSLOT_NODE_NAME='"sotos/twin/2"' \
+	    -DSLOT_GUEST_SIZE=L_TWIN_GUEST_SIZE -DSLOT_LINK_PK_HEADER='"shadow_twin2_pk.h"' -c -o $@ $<
 $(B)/twin_slot2.elf: $(O)/execution/lucas/lucas_twin2.o $(O)/execution/lucas/guest_image_dnp3.o $(LUCAS_COMMON) \
                      $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -351,7 +380,7 @@ $(B)/mercury_ui.elf: $(O)/userland/mercury-ui/main.o $(UI_OBJ) $(B)/libsddf_util
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
 # El manifiesto que usa sotsh sale del mismo SDF que reparte las capacidades.
-$(B)/gen/sdf_manifest.h: system/clementina.system tools/gen_manifest.py
+$(B)/gen/sdf_manifest.h: $(SDF) tools/gen_manifest.py
 	@mkdir -p $(dir $@)
 	$(Q)python3 tools/gen_manifest.py $< $@ sotsh_orch
 SOTSH_OBJ := $(O)/userland/sotsh/main.o $(O)/userland/sotsh/history.o $(O)/core/orch/orch.o
@@ -359,14 +388,20 @@ $(SOTSH_OBJ): $(B)/gen/sdf_manifest.h
 $(B)/sotsh_orch.elf: $(SOTSH_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
-$(B)/loader.img: $(ELFS) system/clementina.system
-	$(SDK)/bin/microkit system/clementina.system --search-path $(B) --board $(BOARD) --config $(CONFIG) \
+$(B)/loader.img: $(ELFS) $(SDF)
+	$(SDK)/bin/microkit $(SDF) --search-path $(B) --board $(BOARD) --config $(CONFIG) \
 	    -o $@ -r $(B)/report.txt
 
 # ---- sotHyper: el VMM del slot 1 (escritorio) y el perfil sin escritorio (make nanovm) ----
 # Un slot nanoVM detrás de Mercury. Reusa del escritorio los ELF de red, el reloj,
 # mercury_gate y los blobs de mkcfg tal cual; compila aparte el VMM, la terminal serie
 # y sotsh con el manifiesto de este perfil.
+#
+# Solo existe donde la placa lo declara (HAS_SOTHYPER en board.mk): depende de que libvmm
+# y el kernel del SDK soporten invitados en esa arquitectura. Hoy es AArch64 y nada más, y
+# por eso esta sección, y solo esta, nombra fuentes de libvmm de una arquitectura. Donde
+# no hay sotHyper, `make nanovm` lo dice y el sistema se arma sin el slot 1.
+ifneq ($(HAS_SOTHYPER),)
 LIBVMM_SRC := src/arch/aarch64/fault.c src/arch/aarch64/linux.c src/arch/aarch64/cpuif.c src/arch/aarch64/psci.c \
               src/arch/aarch64/smc.c src/arch/aarch64/tcb.c src/arch/aarch64/vcpu.c src/arch/aarch64/virq.c \
               src/arch/aarch64/guest.c src/arch/aarch64/vgic/vgic.c src/arch/aarch64/vgic/vgic_v2.c \
@@ -445,34 +480,34 @@ NANO_ELFS := $(NANO)/sotsh_orch_nanovm.elf $(NANO)/serial_term.elf \
 $(NANO)/loader.img: $(NANO_ELFS) $(NANO_SDF)
 	$(SDK)/bin/microkit $(NANO_SDF) --search-path $(NANO) $(B) --board $(BOARD) --config $(CONFIG) \
 	    -o $@ -r $(NANO)/report.txt
-$(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
-	@mkdir -p $(dir $@)
-	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
 nanovm: $(NANO)/loader.img $(B)/host/tunnel_filter_test
 # El serie es la consola del operador (sotsh). El cliente Modbus entra por 127.0.0.1:25020
 # (el puerto del slot 1; en este perfil el slot 0 no existe y :502 no tiene a dónde ir).
 run-nanovm: $(NANO)/loader.img
-	$(QEMU) -machine virt,virtualization=on -cpu cortex-a53 -m size=2G -nographic -serial mon:stdio \
-	    -global virtio-mmio.force-legacy=false \
-	    -device loader,file=$<,addr=0x70000000,cpu-num=0 \
+	$(QEMU) $(QEMU_MACHINE) $(subst @IMAGE@,$<,$(QEMU_IMAGE)) -nographic -serial mon:stdio \
 	    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020 \
-	    -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8
-
-QEMU := qemu-system-aarch64
-QEMU_BASE := -machine virt,virtualization=on -cpu cortex-a53 -m size=2G \
-    -global virtio-mmio.force-legacy=false \
-    -device loader,file=$(B)/loader.img,addr=0x70000000,cpu-num=0 \
-    -device virtio-gpu-device,bus=virtio-mmio-bus.31,edid=off,blob=off,max_outputs=1,indirect_desc=off,event_idx=off \
-    -device virtio-keyboard-device,bus=virtio-mmio-bus.0 \
-    -device virtio-tablet-device,bus=virtio-mmio-bus.1 \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000 \
-    -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8 \
-    -drive file=$(SOTFS_IMG),if=none,format=raw,id=sotfs0 \
-    -device virtio-blk-device,drive=sotfs0,bus=virtio-mmio-bus.16
+	    -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.$(BUS_NET)
+else
+nanovm run-nanovm:
+	@echo "$(BOARD): no hay sotHyper en esta placa (system/board/$(BOARD)/board.mk); el slot 1 queda ausente"
+endif
 
 # El disco de sotFS: una imagen cruda que se crea en blanco la primera vez y después se
 # conserva entre corridas de `make run` (ahí está lo persistido). `make clean` la borra.
+# Se define antes de QEMU_BASE, que la nombra y se expande en el momento.
 SOTFS_IMG ?= $(B)/sotfs.img
+
+# La máquina, cómo se le entrega la imagen y en qué transporte virtio-mmio va cada
+# dispositivo salen de board.mk; acá solo está qué dispositivos tiene el sistema.
+QEMU_BASE := $(QEMU_MACHINE) $(subst @IMAGE@,$(B)/loader.img,$(QEMU_IMAGE)) \
+    -device virtio-gpu-device,bus=virtio-mmio-bus.$(BUS_GPU),edid=off,blob=off,max_outputs=1,indirect_desc=off,event_idx=off \
+    -device virtio-keyboard-device,bus=virtio-mmio-bus.$(BUS_KBD) \
+    -device virtio-tablet-device,bus=virtio-mmio-bus.$(BUS_TABLET) \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000 \
+    -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.$(BUS_NET) \
+    -drive file=$(SOTFS_IMG),if=none,format=raw,id=sotfs0 \
+    -device virtio-blk-device,drive=sotfs0,bus=virtio-mmio-bus.$(BUS_BLK)
+
 $(SOTFS_IMG):
 	@mkdir -p $(dir $@)
 	$(Q)truncate -s 16M $@
@@ -494,9 +529,9 @@ GATE_SRC := $(patsubst %,mercury/gate/%.c,gate mrepro proto_modbus proto_dnp3 de
 $(B)/host/gate_test: tests/host/gate_test.c $(GATE_SRC) $(wildcard mercury/gate/*.h mercury/dnp3/*.h) \
                      $(CAPS_SRC) $(CONTRACT_H) $(KEY_H) $(B)/gen/dnp3_test_frames.h \
                      $(wildcard tests/host/stubs/*.h tests/host/stubs/sddf/util/*.h core/ipc_contracts/include/sot/*.h) \
-                     system/include/layout.h
+                     system/include/layout.h $(BOARD_SRC)/board_layout.h
 	@mkdir -p $(dir $@)
-	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Itests/host/stubs -Icore/ipc_contracts/include -Isystem/include \
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Itests/host/stubs -Icore/ipc_contracts/include -Isystem/include -I$(BOARD_SRC) \
 	    -Imercury/capsules -Imercury/gate -Imercury/dnp3 -I$(B)/gen -I$(B)/gen/keys -o $@ $(filter %.c,$^)
 # DNP3: la etapa de enlace escrita a mano y los dos reconocedores generados, contra un
 # corpus cuyo veredicto esperado calcula un modelo independiente (tests/dnp3_vectors.py).
@@ -516,7 +551,7 @@ $(B)/host/capsule_test: tests/host/capsule_test.c $(CAPS_SRC) $(CONTRACT_H)
 	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Imercury/capsules -I$(B)/gen -o $@ $(filter %.c,$^)
 $(B)/host/loader_test: tests/host/loader_test.c execution/lucas/guest_loader.c
 	@mkdir -p $(dir $@)
-	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/lucas -o $@ $^
+	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/lucas -Iexecution/lucas/arch/$(ARCH) -o $@ $^
 $(B)/host/ring_test: tests/host/ring_test.c core/ipc_contracts/include/sot/ring.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Icore/ipc_contracts/include -o $@ $<
@@ -549,16 +584,26 @@ TUNNEL_HOST_CC   = $(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -
 $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST_HDR)
 	@mkdir -p $(dir $@)
 	$(Q)$(TUNNEL_HOST_CC) -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/sotfs_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
+# El filtro del túnel es lógica pura del VMM: se prueba en el host en cualquier arquitectura.
+$(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
+host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/sotfs_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf
+# Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).
+RUN_TESTS := SOTOS_ARCH=$(ARCH) SOTOS_BUILD=$(B) tests/run_all.sh
 test: all nanovm host-tests
-	tests/run_all.sh
+	$(RUN_TESTS)
 test-quick: all host-tests
-	tests/run_all.sh --quick
+	$(RUN_TESTS) --quick
 
 clean:
 	rm -rf $(B)
 
+# Una receta que falla no deja su salida a medio hacer con fecha nueva.
+.DELETE_ON_ERROR:
+
 .PHONY: all run clean nanovm run-nanovm test test-quick host-tests
--include $(shell find $(B) -name '*.d' 2>/dev/null)
+# Las dependencias de este build, sin las de los builds de otras arquitecturas que viven adentro.
+-include $(shell find $(B) -name '*.d' $(if $(filter build,$(B)),$(foreach a,$(ARCHS),-not -path 'build/$(a)/*')) 2>/dev/null)

@@ -43,6 +43,27 @@ system/clementina_nanovm.system es el perfil sin escritorio: solo el slot 1,
 con los mismos binarios (los slots 0 y 2 figuran en la tabla del gate y quedan
 ausentes). Tiene sus invariantes N1..N9.
 
+system/clementina_riscv64.system es el mismo escritorio en la placa RISC-V
+(v0.5), sin el slot 1: ahí no hay sotHyper. Se le comprueban los mismos I1..I19
+(lo que nombra al slot 1 se comprueba como AUSENCIA) y dos más:
+
+  R1   es el sistema de clementina.system: cada PD tiene los mismos mapeos, canales,
+       prioridad y presupuesto, salvo lo que depende de la placa, listado uno por uno
+  R2   no hay slot 1: ni su VMM, ni su VM, ni una región suya, y la placa lo declara
+
+Y cada escritorio se compara con SU placa (system/board/<placa>/), con el device
+tree de esa máquina y con la memoria que administra el kernel del SDK:
+
+  B1   cada dispositivo virtio está donde el device tree pone el transporte que le
+       asigna board.mk, con el IRQ y el disparo de ese transporte
+  B2   el reloj es el del device tree (su IRQ y, si los tiene, sus registros)
+  B3   toda región de DMA con dirección fija es RAM de la máquina que el kernel NO
+       administra, y ningún registro de dispositivo cae sobre RAM
+
+El device tree es el que trae sDDF para la placa (third_party, fijado). Si en este
+host están el QEMU de la placa y dtc, B1..B3 se repiten contra el device tree que
+genera ESE QEMU con las opciones de board.mk; si no están, se dice.
+
 Dos PDs están "conectados" si comparten una región de memoria o un canal, sin
 mirar permisos ni sentido: es la lectura más conservadora posible. Una
 <virtual_machine> cuenta como un nodo más del grafo.
@@ -50,18 +71,27 @@ mirar permisos ni sentido: es la lectura más conservadora posible. Una
 Cada invariante tiene al menos un defecto plantado que DEBE detectarse: si no,
 la prueba no tiene dientes.
 
-uso: tests/check_sdf.py [--mutant N | --nano-mutant N]
+uso: tests/check_sdf.py [--mutant N | --nano-mutant N | --riscv-mutant N]
 """
+import json
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import board as boards
+
 ROOT = Path(__file__).resolve().parent.parent
 SDF = ROOT / 'system' / 'clementina.system'
 NANO_SDF = ROOT / 'system' / 'clementina_nanovm.system'
+RISCV_SDF = ROOT / 'system' / 'clementina_riscv64.system'
 LAYOUT = ROOT / 'system' / 'include' / 'layout.h'
+CACHE = ROOT / 'third_party' / '_cache'
 VM_LAYOUT = ROOT / 'execution' / 'sothyper' / 'vm_layout.h'
 VM_DTS = ROOT / 'execution' / 'sothyper' / 'guest' / 'nanovm.dts'
 
@@ -137,10 +167,55 @@ MULTI_WRITER_ALLOWED = {
 }
 TICK = 'shadow_tick'
 TICK_PERIOD_US = 100000         # 100 ms: lo que mercury/shadow_twin/shadow.c cuenta como un tick
-VIRTIO_MMIO_BASE, VIRTIO_MMIO_STEP, VIRTIO_IRQ_BASE = 0x0a000000, 0x200, 48
 
-MUTANTS = tuple(range(1, 51))
+# Los defectos plantados del escritorio: 1 a 50 son del grafo (v0.1 a v0.4); 51 a 58, de la
+# placa (v0.5: device tree y memoria). En la placa sin slot 1 no se pueden plantar los que
+# nombran a su VMM, a su VM o a una región suya; ahí valen los demás, y 101 a 104 son propios.
+GRAPH_MUTANTS = tuple(range(1, 51))
+BOARD_MUTANTS = tuple(range(51, 59))
+MUTANTS = GRAPH_MUTANTS + BOARD_MUTANTS
+NEEDS_SLOT1 = {3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 35}
+RISCV_MUTANTS = tuple(m for m in MUTANTS if m not in NEEDS_SLOT1) + tuple(range(101, 105))
 NANO_MUTANTS = tuple(range(1, 13))
+
+
+# ---------------------------------------------------------------------------
+# Perfil: un escritorio en una placa
+# ---------------------------------------------------------------------------
+
+class Desktop:
+    """Lo que cambia entre los dos escritorios: el archivo, la placa y si existe el slot 1.
+    Todo lo demás (los invariantes) es común y está en check()."""
+
+    def __init__(self, name, sdf, board_name):
+        self.name, self.sdf, self.board_name = name, sdf, board_name
+        self.board = boards.read_board(board_name)
+        self.board_dir = ROOT / 'system' / 'board' / board_name
+        self.has_slot1 = bool(self.board.get('HAS_SOTHYPER'))
+        slot1 = {VMM, VM}
+        self.slot_side = SLOT_SIDE if self.has_slot1 else SLOT_SIDE - slot1
+        self.slot_groups = tuple(g for g in SLOT_GROUPS if self.has_slot1 or g[0] != VMM)
+        self.gate_slots = set(GATE_SLOTS) if self.has_slot1 else set(GATE_SLOTS) - {VMM}
+        self.sotbox_clients = SOTBOX_CLIENTS if self.has_slot1 else SOTBOX_CLIENTS - {VMM}
+        self.never_near_disk = NEVER_NEAR_DISK if self.has_slot1 else NEVER_NEAR_DISK - slot1
+        self.multi_writer = {mr for mr in MULTI_WRITER_ALLOWED if self.has_slot1 or 'slot1' not in mr}
+        # Cuántas regiones de contrato sot tiene que haber por lo menos (el control de I8): 106
+        # con los tres slots; 17 de esas son del slot 1.
+        self.contract_regions = 106 if self.has_slot1 else 89
+        self.layout_pairs = tuple(pair for pair in LAYOUT_PAIRS if self.has_slot1 or 'slot1' not in pair[1])
+
+    def layout_defs(self):
+        """Las constantes L_* de layout.h y del board_layout.h de esta placa."""
+        text = LAYOUT.read_text() + (self.board_dir / 'board_layout.h').read_text()
+        return dict(re.findall(r'#define\s+(L_\w+)\s+(0x[0-9a-fA-F]+|\d+)', text))
+
+
+def desktop_aarch64():
+    return Desktop('el escritorio (aarch64)', SDF, 'qemu_virt_aarch64')
+
+
+def desktop_riscv64():
+    return Desktop('el escritorio (riscv64)', RISCV_SDF, 'qemu_virt_riscv64')
 
 
 # ---------------------------------------------------------------------------
@@ -360,6 +435,7 @@ def check_vm_layout(expect, root, regions):
 
 
 def layout_defs():
+    """Las constantes de layout.h que no dependen de la placa (las usa el perfil nanoVM)."""
     return dict(re.findall(r'#define\s+(L_\w+)\s+(0x[0-9a-fA-F]+)', LAYOUT.read_text()))
 
 
@@ -367,8 +443,10 @@ def layout_defs():
 # El escritorio unificado (system/clementina.system)
 # ---------------------------------------------------------------------------
 
-def load(mutant=0):
-    root = ET.parse(SDF).getroot()
+def load(mutant=0, p=None):
+    p = p or desktop_aarch64()
+    root = ET.parse(p.sdf).getroot()
+    regions = {r.get('name'): r for r in root.findall('memory_region')}
     if mutant == 1:      # atajo: el slot 0 mapea el flujo crudo de net_stack
         add_map(root, LUCAS_SLOT, 'mr_stream_net_gate_a2b', 'r')
     elif mutant == 2:    # canal directo de net_stack al slot 0
@@ -445,7 +523,7 @@ def load(mutant=0):
             if 'mercury_gate' in ends and SOTFS in ends:
                 ends['mercury_gate'].set('id', '9')
     elif mutant == 34:   # el buffer de datos del disco, en la dirección física del anillo de la NIC
-        next(r for r in root.findall('memory_region') if r.get('name') == 'mr_blk_data').set('phys_addr', '0x50010000')
+        regions['mr_blk_data'].set('phys_addr', regions['mr_net_hw_ring'].get('phys_addr'))
     elif mutant == 35:   # la VM recibe el disco físico
         add_map(root, VM, 'mmio_virtio_blk', 'rw', '0x0a002000')
     elif mutant == 36:   # una región que no es de ningún contrato sot gana un segundo escritor
@@ -480,10 +558,46 @@ def load(mutant=0):
         add_map(root, 'twin_slot_2', 'mr_slot2_guest', 'rw', '0x62000000')
     elif mutant == 50:   # el gemelo del slot 2 recibe un canal hacia el compositor: tendría ventana
         add_channel(root, 'twin_slot_2', 'compositor', '2', '23')
+    # ---- v0.5: la placa. Valen para las dos; las direcciones salen del SDF de cada una. ----
+    elif mutant == 51:   # el driver de red escucha el IRQ del transporte del disco
+        irq_of(root, 'virtio_net_drv').set('irq', irq_of(root, BLK_DRV).get('irq'))
+    elif mutant == 52:   # los registros del disco, corridos una página: ahí no está el transporte que le toca
+        regions['mmio_virtio_blk'].set('phys_addr', hex(int(regions['mmio_virtio_blk'].get('phys_addr'), 16) + 0x8000))
+    elif mutant == 53:   # el IRQ de la red, con el disparo que esta máquina no usa
+        irq = irq_of(root, 'virtio_net_drv')
+        irq.set('trigger', 'level' if irq.get('trigger') == 'edge' else 'edge')
+    elif mutant == 54:   # el anillo de la NIC (DMA), dentro de la RAM que administra el kernel
+        regions['mr_net_hw_ring'].set('phys_addr', hex(kernel_memory(p)[0][0] + 0x10000000))
+    elif mutant == 55:   # el buffer de datos del disco (DMA), donde la máquina no tiene RAM
+        regions['mr_blk_data'].set('phys_addr', hex(machine_ram(p, None)[1] + 0x100000))
+    elif mutant == 56:   # el reloj de la red, con el IRQ de un dispositivo virtio
+        irq_of(root, 'timer_driver').set('irq', irq_of(root, 'virtio_net_drv').get('irq'))
+    elif mutant == 57:   # los registros de la GPU, sobre la RAM que administra el kernel
+        regions['mmio_virtio_gpu'].set('phys_addr', hex(kernel_memory(p)[0][0] + 0x20000000))
+    elif mutant == 58:   # el teclado y el puntero, en el transporte de la red: dos drivers sobre un dispositivo
+        regions['mmio_virtio_input'].set('phys_addr', regions['mmio_virtio_net'].get('phys_addr'))
+    # ---- v0.5: la placa sin slot 1 (system/clementina_riscv64.system) ----
+    elif mutant == 101:  # el gate mapea los anillos del slot 1, que acá no existe: lo daría por presente
+        for suffix in ('a2b', 'a2b_ack', 'b2a', 'b2a_ack'):
+            ET.SubElement(root, 'memory_region', name='mr_stream_gate_slot1_' + suffix, size='0x7000')
+        ET.SubElement(node(root, 'mercury_gate'), 'map', mr='mr_stream_gate_slot1_a2b', vaddr='0x40070000', perms='rw',
+                      setvar_vaddr='slot1_vaddr')
+    elif mutant == 102:  # aparece el VMM con su canal hacia el gate, sin que la placa tenga sotHyper
+        ET.SubElement(root, 'protection_domain', name=VMM, priority='100')
+        add_channel(root, 'mercury_gate', VMM, '7', '1')
+    elif mutant == 103:  # mercury_gate con otro presupuesto que en clementina.system: ya no es el mismo sistema
+        node(root, 'mercury_gate').set('budget', '9000')
+    elif mutant == 104:  # mercury_shadow mapea su bitácora en otra dirección que en clementina.system
+        next(m for m in node(root, 'mercury_shadow').findall('map') if m.get('mr') == 'mr_shadow_events').set('vaddr', '0x40110000')
     return root
 
 
-def check(root):
+def irq_of(root, pd):
+    return node(root, pd).find('irq')
+
+
+def check(root, p=None):
+    p = p or desktop_aarch64()
     maps, chans, regions = model(root)
     adj = neighbours(maps, chans)
     bad = []
@@ -499,11 +613,11 @@ def check(root):
 
     # I2. Sin mercury_gate, desde la red no se llega a ningún slot ni a su invitado...
     from_net = reachable(adj, 'virtio_net_drv', removed={'mercury_gate'})
-    for target in sorted(SLOT_SIDE):
+    for target in sorted(p.slot_side):
         expect(target not in from_net, f'I2: hay un camino de la red a {target} que no pasa por mercury_gate')
     # ... y con mercury_gate sí se llega a los dos (si no, I2 pasaría por estar todo desconectado).
     with_gate = reachable(adj, 'virtio_net_drv', removed=set())
-    for slot in sorted(GATE_SLOTS):
+    for slot in sorted(p.gate_slots):
         expect(slot in with_gate, f'I2-control: {slot} no es alcanzable ni siquiera a traves de mercury_gate')
 
     # I3. El framebuffer es solo del compositor; teclado y puntero, solo del driver y el compositor.
@@ -535,21 +649,22 @@ def check(root):
         expect(outside == allowed, f'I7: {pd} esta conectado a {sorted(outside)} fuera del pipeline de red')
 
     # I8. Un solo escritor por región de contrato.
-    check_single_writer(expect, 'I8', maps, regions, minimum=106)
+    check_single_writer(expect, 'I8', maps, regions, minimum=p.contract_regions)
 
     # I9. Los píxeles de un slot solo salen por la copia del puente: su región shm la mapean
     # exactamente quien aloja el puente (rw) y el compositor (r). El invitado no.
     expect(users(maps, 'mr_wl_slot0_shm') == {LUCAS_SLOT: 'rw', 'compositor': 'r'}, f"I9: mr_wl_slot0_shm: {users(maps, 'mr_wl_slot0_shm')}")
-    expect(users(maps, 'mr_wl_slot1_shm') == {VMM: 'rw', 'compositor': 'r'}, f"I9: mr_wl_slot1_shm: {users(maps, 'mr_wl_slot1_shm')}")
+    if p.has_slot1:
+        expect(users(maps, 'mr_wl_slot1_shm') == {VMM: 'rw', 'compositor': 'r'}, f"I9: mr_wl_slot1_shm: {users(maps, 'mr_wl_slot1_shm')}")
     expect(users(maps, 'mr_wl_slot2_shm') == {LUCAS_SLOT_2: 'rw', 'compositor': 'r'}, f"I9: mr_wl_slot2_shm: {users(maps, 'mr_wl_slot2_shm')}")
 
     # I10. Ningún par de slots tiene camino directo: ni región ni canal en común, y todo camino
     # entre ellos pasa por el gate, por el operador o por el compositor.
-    for i, (host_a, guest_a) in enumerate(SLOT_GROUPS):
+    for i, (host_a, guest_a) in enumerate(p.slot_groups):
         around = reachable(adj, host_a, removed=MEDIATORS)
         # Sin los mediadores cada slot sigue existiendo con su invitado (si no, I10 pasaría por un grafo vacío).
         expect(guest_a in around, f'I10-control: {host_a} quedo sin su invitado')
-        for host_b, guest_b in SLOT_GROUPS[i + 1:]:
+        for host_b, guest_b in p.slot_groups[i + 1:]:
             side_a, side_b = {host_a, guest_a}, {host_b, guest_b}
             for member in sorted(side_a):
                 expect(not (adj[member] & side_b), f'I10: {member} comparte memoria o canal con {sorted(adj[member] & side_b)}')
@@ -559,29 +674,33 @@ def check(root):
                    f'I10: vecinos comunes de {host_a} y {host_b}: {sorted(adj[host_a] & adj[host_b])}')
 
     # I11. Ningún slot ni invitado toca teclado, puntero ni pantalla: ni sus regiones ni sus drivers.
-    for pd in sorted(SLOT_SIDE | SOTBOXES):
+    for pd in sorted(p.slot_side | SOTBOXES):
         touched = sorted(mr for mr in maps[pd] if mr.startswith(DESKTOP_DEVICES))
         expect(not touched, f'I11: {pd} mapea {touched}')
         expect(not (adj[pd] & DESKTOP_DRIVERS), f'I11: {pd} esta conectado a {sorted(adj[pd] & DESKTOP_DRIVERS)}')
 
     # I12. La nanoVM y su VMM. El VMM no tiene reloj: timer_driver es parte del pipeline de red.
-    check_vm(expect, 'I12', root, maps, chans, regions, adj, vmm_peers=MEDIATORS)
+    # Donde no hay slot 1, lo que se comprueba es que no esté (R2, más abajo).
+    if p.has_slot1:
+        check_vm(expect, 'I12', root, maps, chans, regions, adj, vmm_peers=MEDIATORS)
+    # Cada dispositivo físico es de un solo PD. El reloj tiene registros solo en algunas placas.
     owners = {'mmio_virtio_input': {'virtio_input_drv'}, 'mmio_virtio_gpu': {'virtio_gpu_drv'},
-              'mmio_virtio_net': {'virtio_net_drv'}, 'mmio_virtio_blk': {'virtio_blk_drv'}, 'mmio_gic_vcpu': {VM}}
+              'mmio_virtio_net': {'virtio_net_drv'}, 'mmio_virtio_blk': {'virtio_blk_drv'}, 'mmio_gic_vcpu': {VM},
+              'mmio_timer': {'timer_driver'}}
     for mr in regions:
         if mr.startswith('mmio_'):
             expect(set(users(maps, mr)) == owners.get(mr), f'I12: {mr} lo mapea quien no debe: {sorted(users(maps, mr))}')
 
     # I13. La identidad de un cliente ante el compositor es su canal: operador 10..19, sotBox 20..29.
-    for client in sorted(OPERATOR_CLIENTS | SOTBOX_CLIENTS):
+    for client in sorted(OPERATOR_CLIENTS | p.sotbox_clients):
         got = channel_id(root, 'compositor', client)
         lo, hi = (10, 19) if client in OPERATOR_CLIENTS else (20, 29)
         expect(got is not None and lo <= int(got) <= hi, f'I13: {client} llega al compositor por el canal {got}, fuera de {lo}..{hi}')
     windows = {pd for pd in maps if any(mr.startswith('mr_wl_') for mr in maps[pd])} - {'compositor'}
-    expect(windows == OPERATOR_CLIENTS | SOTBOX_CLIENTS, f'I13: clientes del compositor no previstos: {sorted(windows)}')
+    expect(windows == OPERATOR_CLIENTS | p.sotbox_clients, f'I13: clientes del compositor no previstos: {sorted(windows)}')
 
     # I14. El SDF coincide con la tabla de slots de mercury_gate, y con lo que supone de sotfs.
-    check_gate_table(expect, 'I14', root, maps, slots=set(GATE_SLOTS))
+    check_gate_table(expect, 'I14', root, maps, slots=p.gate_slots)
     slot_count = re.search(r'#define\s+L_SLOT_COUNT\s+(\d+)', LAYOUT.read_text())
     expect(slot_count and int(slot_count.group(1)) == len(GATE_SLOTS),
            'I14: L_SLOT_COUNT de layout.h no es la cantidad de slots de la tabla del gate')
@@ -593,15 +712,16 @@ def check(root):
         expect(users(maps, mr) == wanted, f'I15: {mr} lo mapean {users(maps, mr)}, se esperaba {wanted}')
     expect(adj[BLK_DRV] == {SOTFS}, f'I15: {BLK_DRV} esta conectado a {sorted(adj[BLK_DRV])}')
     around_fs = reachable(adj, BLK_DRV, removed={SOTFS})
-    for pd in sorted(NEVER_NEAR_DISK):
+    for pd in sorted(p.never_near_disk):
         expect(pd not in adj[BLK_DRV], f'I15: {pd} comparte memoria o canal con {BLK_DRV}')
         expect(pd not in around_fs, f'I15: hay un camino de {pd} a {BLK_DRV} que no pasa por {SOTFS}')
         expect(not [mr for mr in maps[pd] if mr in DISK_REGIONS], f'I15: {pd} mapea una region del disco')
     # ... y a través de sotfs sí se llega (si no, I15 pasaría por un driver desconectado).
     expect('mercury_gate' in reachable(adj, BLK_DRV, removed=set()), 'I15-control: el driver del disco no esta conectado a nada')
-    irqs = [(i.get('irq'), i.get('id')) for i in node(root, BLK_DRV).findall('irq')]
-    slot = (int(regions['mmio_virtio_blk'].get('phys_addr'), 16) - VIRTIO_MMIO_BASE) // VIRTIO_MMIO_STEP
-    expect(irqs == [(str(VIRTIO_IRQ_BASE + slot), '0')], f'I15: el IRQ de {BLK_DRV} es {irqs}; su transporte es el {slot}')
+    # Qué IRQ le toca al transporte del disco lo dice el device tree de la placa (B1); acá, que
+    # el driver lo recibe con el id que usa tools/mkcfg.
+    irq_ids = [i.get('id') for i in node(root, BLK_DRV).findall('irq')]
+    expect(irq_ids == ['0'], f'I15: los ids de IRQ de {BLK_DRV} son {irq_ids}')
     expect(not node(root, SOTFS).findall('irq'), 'I15: sotfs tiene un IRQ: no es un driver')
 
     # I16. sotfs solo habla con el driver, el gate y el operador, por los canales que usa su código.
@@ -620,8 +740,8 @@ def check(root):
     for mr in sorted(regions):
         writers = sorted(pd for pd in maps if 'w' in maps[pd].get(mr, ''))
         if len(writers) > 1:
-            expect(mr in MULTI_WRITER_ALLOWED, f'I17: {mr} tiene {len(writers)} escritores ({writers}) y no esta en la lista')
-    stale = sorted(mr for mr in MULTI_WRITER_ALLOWED if mr not in regions)
+            expect(mr in p.multi_writer, f'I17: {mr} tiene {len(writers)} escritores ({writers}) y no esta en la lista')
+    stale = sorted(mr for mr in p.multi_writer if mr not in regions)
     expect(not stale, f'I17: la lista nombra regiones que no existen: {stale}')
 
     # I18. El reloj del watchdog: sin mapeos, sin IRQ, un solo vecino, y con presupuesto menor
@@ -652,20 +772,20 @@ def check(root):
         alone = reachable(adj, twin, removed={'mercury_shadow'})
         expect(alone == {twin, box}, f'I19: sin mercury_shadow, {twin} todavia alcanza {sorted(alone - {twin, box})}')
         expect(not any(mr.startswith('mr_wl_') for mr in maps[twin]), f'I19: {twin} tiene una ventana')
-        expect(slot in GATE_SLOTS, f'I19: {slot} tiene gemelo pero no es un slot del gate')
+        expect(slot in p.gate_slots, f'I19: {slot} tiene gemelo pero no es un slot del gate')
     expect(adj['mercury_shadow'] == twin_side - {box for _, box, _, _, _ in TWINS.values()}
            | {'mercury_gate', 'sotsh_orch', 'mercury_ui', TICK},
            f"I19: vecinos de mercury_shadow: {sorted(adj['mercury_shadow'])}")
     from_net_no_gate = reachable(adj, 'virtio_net_drv', removed={'mercury_gate'})
     expect(not (from_net_no_gate & twin_side), 'I19: hay un camino de la red a un gemelo que no pasa por mercury_gate')
 
-    # L. layout.h coincide con el SDF.
-    defs = layout_defs()
+    # L. layout.h y el board_layout.h de la placa coinciden con el SDF.
+    defs = p.layout_defs()
 
     def same(const, region, attr):
         expect(int(defs[const], 16) == int(regions[region].get(attr), 16), f'L: {const} != {region}.{attr}')
 
-    for const, region, attr in LAYOUT_PAIRS:
+    for const, region, attr in p.layout_pairs:
         same(const, region, attr)
     # Donde el driver del disco ve cada región es lo que tools/mkcfg le escribió en su blob.
     for const, region in (('L_BLKDRV_MMIO_VADDR', 'mmio_virtio_blk'), ('L_BLKDRV_HEADERS_VADDR', 'mr_blk_headers'),
@@ -674,8 +794,273 @@ def check(root):
         vaddr = next((m.get('vaddr') for m in node(root, BLK_DRV).findall('map') if m.get('mr') == region), '0')
         expect(int(defs[const], 16) == int(vaddr, 16), f'L: {const} != donde {BLK_DRV} mapea {region}')
     check_fixed_addresses(expect, regions)
-    check_vm_layout(expect, root, regions)
+    if p.has_slot1:
+        check_vm_layout(expect, root, regions)
+    else:
+        check_same_system(expect, root, p)
+        check_no_slot1(expect, root, maps, regions, p)
+    check_board(expect, root, regions, p, device_tree(p))
     return bad
+
+
+# ---------------------------------------------------------------------------
+# R. La placa sin slot 1 es el mismo sistema, menos el slot 1
+# ---------------------------------------------------------------------------
+
+def without_slot1(names):
+    return {n for n in names if 'slot1' not in n}
+
+
+def pd_shape(root, name):
+    """Todo lo que el SDF le da a un PD y NO depende de la placa: sus atributos, su programa,
+    sus mapeos, sus setvar, los ids de sus IRQ y los extremos de sus canales. Queda afuera lo
+    del slot 1 y las tres cosas que sí son de la placa, que comprueba B1 y B2: el número y el
+    disparo de cada IRQ, los registros del reloj, y quién le da `virtio_regs` al driver de GPU."""
+    n = node(root, name)
+    attrs = tuple(sorted((k, v) for k, v in n.attrib.items()))
+    image = n.find('program_image').get('path') if n.find('program_image') is not None else None
+    maps = []
+    for m in n.findall('map'):
+        mr, setvar = m.get('mr'), m.get('setvar_vaddr', '')
+        if 'slot1' in mr or mr == 'mmio_timer':
+            continue
+        if (name, mr) == ('virtio_gpu_drv', 'mmio_virtio_gpu'):
+            setvar = ''
+        maps.append((mr, m.get('vaddr'), m.get('perms', 'rw'), m.get('cached', ''), setvar))
+    setvars = sorted((v.get('symbol'), v.get('region_paddr', '')) for v in n.findall('setvar'))
+    irq_ids = sorted(i.get('id') for i in n.findall('irq'))
+    ends = sorted((e.get('id'), e.get('pp', ''), other.get('pd')) for ch in root.findall('channel')
+                  for e in ch.findall('end') for other in ch.findall('end')
+                  if e.get('pd') == name and other is not e and other.get('pd') != VMM)
+    return attrs, image, sorted(maps), setvars, irq_ids, ends
+
+
+def check_same_system(expect, root, p):
+    """R1. El escritorio de esta placa es el de clementina.system: mismos PDs, mismas regiones,
+    mismos canales. Solo puede diferir en el slot 1 (que acá no existe) y en lo de la placa."""
+    reference = ET.parse(SDF).getroot()
+    expect(pd_names(root) == pd_names(reference) - {VMM, VM},
+           f'R1: los PDs no son los de clementina.system menos el slot 1: {sorted(pd_names(root) ^ (pd_names(reference) - {VMM, VM}))}')
+    for name in sorted(pd_names(root) & pd_names(reference)):
+        expect(pd_shape(root, name) == pd_shape(reference, name), f'R1: {name} difiere de clementina.system en algo que no es de la placa')
+
+    def shared_regions(tree):
+        """Regiones que no son registros de un dispositivo: nombre, tamaño, página y si su dirección es fija."""
+        return {r.get('name'): (r.get('size'), r.get('page_size', ''), r.get('phys_addr') is not None)
+                for r in tree.findall('memory_region') if not r.get('name').startswith('mmio_') and 'slot1' not in r.get('name')}
+
+    mine, theirs = shared_regions(root), shared_regions(reference)
+    differ = sorted(n for n in set(mine) | set(theirs) if mine.get(n) != theirs.get(n))
+    expect(not differ, f'R1: regiones que difieren de clementina.system: {differ}')
+    devices = {r.get('name') for r in root.findall('memory_region') if r.get('name').startswith('mmio_')}
+    expect(devices == {'mmio_virtio_input', 'mmio_virtio_gpu', 'mmio_virtio_net', 'mmio_virtio_blk', 'mmio_timer'},
+           f'R1: dispositivos no previstos en esta placa: {sorted(devices)}')
+
+
+def check_no_slot1(expect, root, maps, regions, p):
+    """R2. No hay slot 1: ni su VMM, ni su VM, ni una región suya, ni nada que las mapee. Que
+    mercury_gate no tenga sus anillos ni su canal lo comprueba I14 (check_gate_table)."""
+    present = sorted(pd_names(root) & {VMM, VM})
+    expect(not present, f'R2: {p.board_name} no tiene sotHyper y el SDF declara {present}')
+    stale = sorted(set(regions) - without_slot1(regions) | {'mmio_gic_vcpu'} & set(regions))
+    expect(not stale, f'R2: regiones del slot 1 en un sistema que no lo tiene: {stale}')
+    for pd in sorted(maps):
+        mapped = sorted(set(maps[pd]) - without_slot1(maps[pd]))
+        expect(not mapped, f'R2: {pd} mapea regiones del slot 1: {mapped}')
+    # Control: el filtro por nombre mira algo. En el SDF de referencia sí hay regiones del slot 1.
+    reference = {r.get('name') for r in ET.parse(SDF).getroot().findall('memory_region')}
+    expect(len(reference - without_slot1(reference)) >= 17, 'R2-control: el SDF de referencia no tiene regiones del slot 1: el filtro no mira nada')
+
+
+# ---------------------------------------------------------------------------
+# B. El SDF contra su placa: device tree, board.mk, board_layout.h y la memoria del kernel
+# ---------------------------------------------------------------------------
+
+class DeviceTree:
+    """Lo que estas comprobaciones leen de un device tree en formato fuente: los transportes
+    virtio-mmio, cualquier nodo por su `compatible`, y la RAM. Es un lector por expresiones
+    regulares de lo que emiten QEMU y dtc, no un parser de device tree."""
+
+    def __init__(self, label, text, live=False):
+        self.label = label
+        self.live = live        # lo generó el emulador de este host, con las opciones de board.mk
+        # Nodos hoja: nombre[@dirección] { propiedades }. Los que tienen hijos no interesan acá.
+        self.nodes = [(m.group(1), m.group(2)) for m in re.finditer(r'([\w,-]+(?:@[0-9a-f]+)?) \{([^{}]*)\};', text)]
+
+    @staticmethod
+    def cells(body, prop):
+        m = re.search(r'\b%s = <([^>]*)>' % re.escape(prop), body)
+        return [int(c, 0) for c in m.group(1).split()] if m else []
+
+    @staticmethod
+    def irqs(body):
+        """[(número de IRQ para seL4, disparo)] de un nodo. Tres celdas es un GIC (SPI: +32, PPI:
+        +16; el tipo en la tercera); una celda es un PLIC, que es por nivel."""
+        cells = DeviceTree.cells(body, 'interrupts')
+        if len(cells) % 3 == 0 and cells and cells[0] in (0, 1):
+            return [((32 if kind == 0 else 16) + number, 'edge' if flags & 0x3 else 'level')
+                    for kind, number, flags in zip(cells[0::3], cells[1::3], cells[2::3])]
+        return [(number, 'level') for number in cells]
+
+    def transports(self):
+        """Los transportes virtio-mmio en orden de dirección: el índice es el N de virtio-mmio-bus.N."""
+        found = []
+        for name, body in self.nodes:
+            if name.startswith('virtio_mmio@'):
+                reg = self.cells(body, 'reg')
+                found.append((reg[1], reg[3], self.irqs(body)[0]))
+        return sorted(found)
+
+    def compatible(self, wanted):
+        """(reg, irqs) del primer nodo cuyo `compatible` nombra a alguno de `wanted`, o None."""
+        for name, body in self.nodes:
+            m = re.search(r'compatible = ([^;]*);', body)
+            if m and any('"%s"' % w in m.group(1) for w in wanted):
+                return self.cells(body, 'reg'), self.irqs(body)
+        return None
+
+    def ram(self):
+        """(base, tamaño) del nodo de memoria."""
+        for name, body in self.nodes:
+            if name.startswith('memory@'):
+                reg = self.cells(body, 'reg')
+                return (reg[0] << 32 | reg[1]), (reg[2] << 32 | reg[3])
+        return None
+
+
+_live_trees = {}
+
+
+def live_device_tree(p):
+    """El device tree que genera el QEMU de este host con las opciones de board.mk, o el motivo
+    por el que no se pudo obtener. Se pide una sola vez por placa."""
+    if p.board_name not in _live_trees:
+        qemu, dtc = shutil.which(p.board['QEMU']), CACHE / 'dtc' / 'dtc'
+        if not qemu or not dtc.exists():
+            _live_trees[p.board_name] = 'no hay %s' % (p.board['QEMU'] if not qemu else 'dtc en third_party/_cache')
+        else:
+            with tempfile.TemporaryDirectory() as tmp:
+                blob = Path(tmp) / 'machine.dtb'
+                subprocess.run([qemu] + p.board['QEMU_MACHINE'].split() + ['-machine', 'dumpdtb=%s' % blob, '-display', 'none'],
+                               capture_output=True, timeout=60)
+                source = subprocess.run([str(dtc), '-q', '-I', 'dtb', '-O', 'dts', str(blob)], capture_output=True, text=True)
+            ok = source.returncode == 0 and 'virtio_mmio@' in source.stdout
+            _live_trees[p.board_name] = (DeviceTree('el device tree del %s de este host' % p.board['QEMU'], source.stdout, live=True)
+                                         if ok else '%s no entrego un device tree' % p.board['QEMU'])
+    return _live_trees[p.board_name]
+
+
+def device_tree(p):
+    """Los device trees contra los que se compara el SDF: el que sDDF trae para la placa, siempre;
+    y el del QEMU de este host, si se pudo obtener."""
+    pinned = DeviceTree('el device tree de sDDF', (CACHE / 'sddf' / 'dts' / (p.board_name + '.dts')).read_text())
+    live = live_device_tree(p)
+    return [pinned] + ([live] if isinstance(live, DeviceTree) else [])
+
+
+def kernel_memory(p):
+    """Los rangos [inicio, fin) de RAM que administra el kernel del SDK para esta placa."""
+    sdk = next(CACHE.glob('microkit-sdk-*/board/%s/debug/platform_gen.json' % p.board_name))
+    return [(m['start'], m['end']) for m in json.loads(sdk.read_text())['memory']]
+
+
+def machine_ram(p, tree):
+    """[inicio, fin) de la RAM de la máquina. La base es la del device tree; el tamaño, el que
+    board.mk le pide a QEMU, que es el que tiene la máquina que arranca. Sin device tree (para
+    plantar un defecto) se usa el de sDDF."""
+    tree = tree or device_tree(p)[0]
+    base = tree.ram()[0]
+    size = int(re.search(r'-m size=(\d+)G', p.board['QEMU_MACHINE']).group(1)) << 30
+    return base, base + size
+
+
+def overlaps(a, b):
+    return a[0] < b[1] and b[0] < a[1]
+
+
+# Qué transportes de board.mk tiene que cubrir cada región de registros, y qué PD los atiende.
+VIRTIO_DEVICES = {'mmio_virtio_input': ('virtio_input_drv', ('KBD', 'TABLET')), 'mmio_virtio_net': ('virtio_net_drv', ('NET',)),
+                  'mmio_virtio_blk': (BLK_DRV, ('BLK',)), 'mmio_virtio_gpu': ('virtio_gpu_drv', ('GPU',))}
+
+
+def check_board(expect, root, regions, p, trees):
+    for tree in trees:
+        check_board_against(expect, root, regions, p, tree)
+
+
+def check_board_against(expect, root, regions, p, tree):
+    defs = {k: int(v, 0) for k, v in p.layout_defs().items()}
+    where = f'{p.board_name}, {tree.label}'
+    transports = tree.transports()
+
+    def span(region):
+        start = int(regions[region].get('phys_addr'), 16)
+        return start, start + int(regions[region].get('size'), 16)
+
+    # B1. Cada dispositivo virtio, en el transporte que board.mk le pasa a QEMU.
+    for region, (driver, kinds) in VIRTIO_DEVICES.items():
+        start, end = span(region)
+        declared = sorted(node(root, driver).findall('irq'), key=lambda i: int(i.get('id')))
+        expect(len(declared) == len(kinds), f'B1 ({where}): {driver} declara {len(declared)} IRQ para {len(kinds)} dispositivos')
+        for k, (kind, irq) in enumerate(zip(kinds, declared)):
+            index = int(p.board['BUS_' + kind])
+            expect(index < len(transports), f'B1 ({where}): BUS_{kind} = {index} y la maquina tiene {len(transports)} transportes')
+            if index >= len(transports):
+                continue
+            addr, size, (number, trigger) = transports[index]
+            expect(start <= addr and addr + size <= end,
+                   f'B1 ({where}): {region} (0x{start:x}) no cubre el transporte {index} (0x{addr:x}), que es el de BUS_{kind}')
+            got = (int(irq.get('irq')), irq.get('trigger', 'level'))
+            expect(got == (number, trigger), f'B1 ({where}): el IRQ de {driver} para BUS_{kind} es {got}; el del transporte {index} es {(number, trigger)}')
+            # Dónde cae el transporte dentro de la región es lo que tools/mkcfg y los drivers suponen.
+            offset = {'KBD': defs['L_INPUT_MMIO_OFF'], 'TABLET': defs['L_INPUT_MMIO_OFF'] + defs['L_INPUT_MMIO_STEP'],
+                      'GPU': defs['L_GPU_MMIO_PAGE_OFF']}.get(kind, 0)
+            expect(addr - start == offset, f'B1 ({where}): el transporte de BUS_{kind} esta en el offset 0x{addr - start:x} de {region}, no en 0x{offset:x}')
+        mine = {int(p.board['BUS_' + kind]) for kind in kinds}
+        foreign = sorted(int(p.board['BUS_' + kind]) for other, (_, others) in VIRTIO_DEVICES.items() if other != region
+                         for kind in others if int(p.board['BUS_' + kind]) < len(transports)
+                         and start <= transports[int(p.board['BUS_' + kind])][0] < end)
+        expect(not foreign, f'B1 ({where}): {region} tambien cubre los transportes {foreign}, que son de otro driver (los suyos: {sorted(mine)})')
+    # Quién le da `virtio_regs` al driver de GPU: el SDF, o el build donde la placa lo pide.
+    gpu_setvar = setvar_of(root, 'virtio_gpu_drv', 'mmio_virtio_gpu')
+    from_build = bool(p.board.get('GPU_REGS_FROM_BUILD'))
+    expect((gpu_setvar is None) == from_build,
+           f'B1 ({where}): virtio_regs lo fija {"el build" if from_build else "el SDF"} segun board.mk, y el SDF {"tambien" if gpu_setvar else "tampoco"} lo fija')
+
+    # B2. El reloj: el nodo del device tree que el driver de sDDF elegido dice atender.
+    config = json.loads((CACHE / 'sddf' / 'drivers' / 'timer' / p.board['SDDF_TIMER'] / 'config.json').read_text())
+    found = tree.compatible(config['compatible'])
+    expect(found is not None, f'B2 ({where}): no hay un nodo compatible con {config["compatible"]}')
+    if found:
+        reg, irqs = found
+        timer_irqs = [(int(i.get('irq')), i.get('trigger', 'level')) for i in node(root, 'timer_driver').findall('irq')]
+        wanted = [irqs[r['dt_index']] for r in config['resources']['irqs']]
+        expect(timer_irqs == wanted, f'B2 ({where}): los IRQ de timer_driver son {timer_irqs}; los del reloj, {wanted}')
+        n_regions = len(config['resources']['regions'])
+        expect(defs['L_TIMER_NREGIONS'] == n_regions, f'B2 ({where}): L_TIMER_NREGIONS es {defs["L_TIMER_NREGIONS"]} y el driver pide {n_regions}')
+        expect(('mmio_timer' in regions) == (n_regions == 1), f'B2 ({where}): mmio_timer {"sobra" if "mmio_timer" in regions else "falta"}')
+        if 'mmio_timer' in regions and n_regions == 1:
+            expect(span('mmio_timer') == (reg[1], reg[1] + reg[3]), f'B2 ({where}): mmio_timer no son los registros del reloj (0x{reg[1]:x})')
+            vaddr = next((m.get('vaddr') for m in node(root, 'timer_driver').findall('map') if m.get('mr') == 'mmio_timer'), '0')
+            expect(int(vaddr, 16) == defs['L_TIMER_MMIO_VADDR'] and reg[3] == defs['L_TIMER_MMIO_SIZE'],
+                   f'B2 ({where}): timer_driver no mapea mmio_timer donde dice board_layout.h')
+
+    # B3. DMA: RAM de la máquina que el kernel no administra. Y ningún registro sobre RAM.
+    ram, managed = machine_ram(p, tree), kernel_memory(p)
+    declared_ram = tree.ram()
+    if tree.live:
+        expect((declared_ram[0], declared_ram[0] + declared_ram[1]) == ram, f'B3 ({where}): la RAM de la maquina no es la que pide board.mk')
+    for name in sorted(regions):
+        if regions[name].get('phys_addr') is None:
+            continue
+        here = span(name)
+        if name.startswith('mmio_'):
+            expect(not overlaps(here, ram), f'B3 ({where}): los registros {name} (0x{here[0]:x}) caen sobre la RAM de la maquina')
+            continue
+        expect(ram[0] <= here[0] and here[1] <= ram[1], f'B3 ({where}): {name} (0x{here[0]:x}) no es RAM de la maquina (0x{ram[0]:x}..0x{ram[1]:x})')
+        expect(not any(overlaps(here, m) for m in managed), f'B3 ({where}): {name} (0x{here[0]:x}) cae en la RAM que administra el kernel')
+    expect(any(r.get('phys_addr') is not None and not n.startswith('mmio_') for n, r in regions.items()),
+           f'B3-control ({where}): no hay ninguna region de DMA con direccion fija: no se esta mirando nada')
 
 
 def check_fixed_addresses(expect, regions):
@@ -843,18 +1228,27 @@ def run(name, checker, loader, mutants, summary):
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] in ('--mutant', '--nano-mutant'):
-        nano = sys.argv[1] == '--nano-mutant'
-        bad = (nano_check(nano_load(int(sys.argv[2]))) if nano else check(load(int(sys.argv[2]))))
+    aarch64, riscv64 = desktop_aarch64(), desktop_riscv64()
+    flags = {'--mutant': (check, load, aarch64), '--riscv-mutant': (check, load, riscv64), '--nano-mutant': (nano_check, nano_load, None)}
+    if len(sys.argv) == 3 and sys.argv[1] in flags:
+        checker, loader, profile = flags[sys.argv[1]]
+        number = int(sys.argv[2])
+        bad = checker(loader(number, profile), profile) if profile else checker(loader(number))
         print('\n'.join(bad) if bad else 'MUTANTE NO DETECTADO')
         return 0 if bad else 1
-    desktop = run('el escritorio', check, load, MUTANTS,
-                  'check_sdf: ok, escritorio unificado (19 invariantes, %d constantes de layout y device tree, '
-                  % len(LAYOUT_PAIRS) + '%d de %d mutantes detectados)')
-    if desktop:
-        return desktop
-    return run('el perfil nanoVM', nano_check, nano_load, NANO_MUTANTS,
-               'check_sdf: ok, perfil nanoVM (9 invariantes, layout y device tree, %d de %d mutantes detectados)')
+    for profile in (aarch64, riscv64):
+        live = live_device_tree(profile)
+        print('check_sdf: %s: B1..B3 contra el device tree de sDDF%s' % (
+            profile.board_name, ' y contra el del %s de este host' % profile.board['QEMU'] if isinstance(live, DeviceTree)
+            else '; contra el de QEMU: OMITIDA (%s)' % live))
+    failed = run('el escritorio', lambda root: check(root, aarch64), lambda n=0: load(n, aarch64), MUTANTS,
+                 'check_sdf: ok, escritorio unificado en qemu_virt_aarch64 (19 invariantes, 3 de placa, %d constantes de layout y '
+                 'device tree, ' % len(aarch64.layout_pairs) + '%d de %d mutantes detectados)')
+    failed = failed or run('el perfil nanoVM', nano_check, nano_load, NANO_MUTANTS,
+                           'check_sdf: ok, perfil nanoVM (9 invariantes, layout y device tree, %d de %d mutantes detectados)')
+    return failed or run('el escritorio en RISC-V', lambda root: check(root, riscv64), lambda n=0: load(n, riscv64), RISCV_MUTANTS,
+                         'check_sdf: ok, escritorio sin slot 1 en qemu_virt_riscv64 (19 invariantes, R1 y R2, 3 de placa, %d constantes '
+                         'de layout y device tree, ' % len(riscv64.layout_pairs) + '%d de %d mutantes detectados)')
 
 
 if __name__ == '__main__':

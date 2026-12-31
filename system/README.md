@@ -2,9 +2,46 @@
 
 | Archivo | Qué es |
 |---|---|
-| `clementina.system` | el sistema: escritorio, red, Mercury, Shadow Twin, el disco con sotFS y tres slots (0: LucAs con Modbus/TCP, 1: nanoVM de sotHyper, 2: LucAs con DNP3) |
-| `clementina_nanovm.system` | el slot 1 solo, sin escritorio: red, gate, VMM y `sotsh` por puerto serie. Mismos binarios |
-| `include/layout.h` | las direcciones y tamaños del SDF que también necesita el código C, y la tabla de puertos de los slots |
+| `clementina.system` | el sistema en `qemu_virt_aarch64`: escritorio, red, Mercury, Shadow Twin, el disco con sotFS y tres slots (0: LucAs con Modbus/TCP, 1: nanoVM de sotHyper, 2: LucAs con DNP3). Es el archivo de referencia de la política |
+| `clementina_riscv64.system` | el mismo sistema en `qemu_virt_riscv64` (v0.5), sin el slot 1 |
+| `clementina_nanovm.system` | el slot 1 solo, sin escritorio: red, gate, VMM y `sotsh` por puerto serie. Mismos binarios. Solo AArch64 |
+| `include/layout.h` | las direcciones y tamaños del SDF que también necesita el código C y que no dependen de la placa, y la tabla de puertos de los slots |
+| `board/<placa>/board_layout.h` | lo mismo, para lo que sí depende de la placa: dónde está cada transporte virtio, las direcciones físicas de DMA, la forma del reloj |
+| `board/<placa>/board.mk` | cómo se compila y cómo se emula esa placa: compilador, opciones, driver del reloj, línea de QEMU, transporte de cada dispositivo, si hay sotHyper. Lo leen el `Makefile` y `tests/board.py` |
+
+## Dos placas
+
+`make` construye para `qemu_virt_aarch64`; `make ARCH=riscv64`, para
+`qemu_virt_riscv64`. Todo lo que depende de la máquina está en este
+directorio (más `drivers/` y el borde de LucAs: ver
+[ARCHITECTURE.md](../docs/ARCHITECTURE.md), sección 9). Fuera de acá nadie
+nombra una dirección física, un IRQ ni un emulador.
+
+| | `qemu_virt_aarch64` | `qemu_virt_riscv64` |
+|---|---|---|
+| teclado | bus.0, `0x0a000000`, IRQ 48 | bus.0, `0x10001000`, IRQ 1 |
+| puntero | bus.1, `0x0a000200`, IRQ 49 (misma página) | bus.1, `0x10002000`, IRQ 2 (página contigua) |
+| red | bus.8, `0x0a001000`, IRQ 56 | bus.2, `0x10003000`, IRQ 3 |
+| disco | bus.16, `0x0a002000`, IRQ 64 | bus.3, `0x10004000`, IRQ 4 |
+| GPU | bus.31, `0x0a003e00`, IRQ 79 | bus.4, `0x10005000`, IRQ 5 |
+| disparo de los IRQ | por flanco (GICv2) | por nivel (PLIC) |
+| reloj de la red | temporizador genérico, IRQ 30, sin registros | RTC goldfish, `0x00101000`, IRQ 11 |
+| DMA | desde `0x50000000` | desde `0x100000000` (QEMU con 3 GiB) |
+| slot 1 | sí | **no**: no hay sotHyper |
+
+El SDF de RISC-V no se genera del otro: está escrito a mano, como el de
+referencia, y `tests/check_sdf.py` comprueba que son el mismo sistema (R1:
+cada PD con los mismos mapeos, canales, prioridad y presupuesto, salvo lo de
+esta tabla) y que en el de RISC-V el slot 1 no existe (R2). Cada uno se
+compara además con el device tree de su máquina (B1 a B3): que cada driver
+tenga el transporte que `board.mk` le pasa a QEMU, con su IRQ y su disparo;
+que el reloj sea el del device tree; y que toda región de DMA sea RAM de la
+máquina que el kernel no administra.
+
+**Para agregar una placa**: un directorio en `board/` con sus dos archivos, un
+SDF, su fila en `BOARDS` del `Makefile` y en `tests/board.py`, y su perfil en
+`tests/check_sdf.py`. Si la arquitectura es nueva, además los tres archivos de
+`execution/lucas/arch/` y `execution/lucas/guest/arch/`.
 
 ## Perfiles
 
@@ -36,6 +73,10 @@ Desde v0.2 el slot de la nanoVM vive en `clementina.system`. El perfil
 
 ## El disco y su DMA
 
+Lo que sigue describe `qemu_virt_aarch64`; en `qemu_virt_riscv64` es igual con
+las direcciones de la tabla de arriba, y ahí cada transporte ya tiene su
+página.
+
 `virtio_blk_drv` (sDDF, sin modificar) usa el transporte virtio-mmio 16
 (`0x0a002000`, IRQ 64). Se eligió porque cae al principio de una página de
 4 KiB que no comparte con ningún otro driver: los transportes van de a ocho por
@@ -56,7 +97,7 @@ dirección física de su buffer del SDF (`setvar … region_paddr`) y se la pasa
 al driver en cada pedido, que es lo que haría un virtualizador de sDDF: acá no
 hay virtualizador porque el disco tiene un solo cliente. En una placa con IOMMU
 esto se reemplaza por su configuración; todo lo que habría que cambiar está en
-este directorio y en `layout.h`.
+este directorio (`board/<placa>/board_layout.h` y el SDF de la placa).
 
 `mr_blkq_*` son las colas del protocolo de sDDF entre el driver y `sotfs`: las
 escriben los dos, como las `mr_netq_*`. Son las únicas regiones nuevas de v0.3

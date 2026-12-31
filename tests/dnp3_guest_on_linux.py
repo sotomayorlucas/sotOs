@@ -12,7 +12,7 @@ Sirve para tres cosas:
    diferencial que Shadow Twin encuentra en vivo (tests/smoke_qemu.py,
    tests/persist_two_boots.py): si acá cambia, cambió el legado.
 3. Que no usa ninguna llamada al sistema fuera de las 17 que atiende LucAs. Se
-   mira con `qemu-aarch64 -strace` sobre esta misma corrida; es evidencia de las
+   mira con la traza de llamadas (`-strace`) del emulador de usuario sobre esta misma corrida; es evidencia de las
    llamadas que esta conversación ejercita, no de todas las que el binario
    podría hacer.
 
@@ -26,11 +26,11 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import board
 import dnp3_frames as d
 from dnp3_test_frames import FRAMES
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ELF = os.path.join(ROOT, 'build', 'guest', 'dnp3_outstation.elf')
+ELF = os.path.join(board.BUILD, 'guest', 'dnp3_outstation.elf')
 # Las 17 llamadas que atiende LucAs (tests/check_lucas_syscalls.py), por nombre.
 LUCAS_SYSCALLS = {'ioctl', 'close', 'write', 'pselect6', 'exit', 'exit_group', 'nanosleep', 'socket', 'bind', 'listen',
                   'accept', 'sendto', 'recvfrom', 'setsockopt', 'shutdown', 'brk', 'accept4'}
@@ -64,11 +64,14 @@ def ask(conn, frame, wait=2.0):
 
 
 def main():
+    if not board.qemu_user():
+        print('dnp3_guest_on_linux: FALLA, no hay %s en este host' % board.get('QEMU_USER'))
+        return 1
     listener = socket.socket()
     listener.bind(('127.0.0.1', 0))
     port = listener.getsockname()[1]
     listener.close()
-    guest = subprocess.Popen(['qemu-aarch64', '-strace', ELF, str(port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    guest = subprocess.Popen([board.qemu_user(), '-strace', ELF, str(port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         time.sleep(1.0)
         conn = socket.create_connection(('127.0.0.1', port), timeout=3)
