@@ -924,8 +924,9 @@ contratos desde el disco, y dAVE con un solo programa probado.
 
 ### 7.13 v1.0.0: el cierre
 
-**Qué cambió.** El sistema es el de v0.9: mismos PDs, mismos binarios. Lo que
-hay de nuevo es lo que hace falta para prometer algo sobre él.
+**Qué cambió.** El sistema es el de v0.9: los mismos PDs y la misma topología. En
+el código solo cambió `sotsh`, que ahora nombra en su ayuda los comandos de v0.9.
+Lo demás es lo que hace falta para prometer algo sobre él.
 
 | Qué | Dónde |
 |---|---|

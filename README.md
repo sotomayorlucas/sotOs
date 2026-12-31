@@ -78,8 +78,9 @@ python3 tests/dnp3_test_frames.py     # las tramas DNP3 de las pruebas, en hexad
 
 `make run` publica el puerto del slot 0 (`:502`) en `127.0.0.1:15020`, el del
 slot 1 (`:5020`) en `127.0.0.1:25020` y el del slot 2 (`:20000`, DNP3) en
-`127.0.0.1:35020`, y el del slot 3 (`:6379`, RESP) en `127.0.0.1:45020`, y el del slot 4 (`:5030`, el programa de Windows) en `127.0.0.1:55020`. La nanoVM tarda unos diez segundos en
-arrancar su Linux; hasta entonces el slot 1 corta las conexiones. El disco de
+`127.0.0.1:35020`, el del slot 3 (`:6379`, RESP) en `127.0.0.1:45020` y el del
+slot 4 (`:5030`, el programa de Windows) en `127.0.0.1:55020`. La nanoVM tarda
+unos diez segundos en arrancar su Linux; hasta entonces el slot 1 corta las conexiones. El disco de
 sotFS es `build/sotfs.img` (16 MiB, se crea en blanco la primera vez y se
 conserva entre corridas; `make clean` lo borra). Un disco escrito por v0.5 o
 anterior no se monta ni se toca: v0.6 cambió el formato
@@ -103,11 +104,37 @@ ventana al frente, y la barra de título la arrastra. En `sotsh`: `help`,
 `caps`, `pd`, `slots`, `mercury status`, `mercury attenuate slot1 ro`,
 `mercury attenuate slot2 ro` (en DNP3: solo `READ` y `CONFIRM`),
 `slot 1 console`, `shadow status`, `shadow log`, `fs status`, `fs log`,
-`fs mrepro`.
+`fs mrepro`, `fs export`, `slot 3 load <blob>`.
+
+Los dos programas de Linux de verdad se abren desde la consola de la nanoVM,
+escribiendo en `sotsh`:
+
+```
+slot 1 send root
+slot 1 send ventana terminal &
+slot 1 send ventana visor &
+```
+
+La evidencia sale por el serie, que con `make run` es la terminal, y se
+comprueba afuera:
+
+```sh
+make run | tee registro.txt          # y en sotsh: fs export
+tools/verify_evidence.py --key build/gen/keys/sotfs_pk.h --seen visto.json registro.txt
+```
+
+Un programa firmado entra con la máquina apagada, y después `slot 3 load <nombre>`:
+
+```sh
+make build/host/sotimg build/host/sotfs_put
+build/host/sotimg 3 2 <programa.elf> imagen           # slot 3, versión 2
+build/host/sotfs_put build/sotfs.img <nombre> imagen
+```
 
 ```sh
 make test          # todo: invariantes, host, langsec, las dos imágenes en QEMU y la persistencia entre arranques
 make test-quick    # sin langsec ni el perfil sin escritorio
+make stress        # fuzzing largo de DNP3, persistencia y 12 reinicios de la nanoVM
 make run-nanovm    # solo el slot 1, sin pantalla: sotsh por el serie, Modbus en 127.0.0.1:25020
 
 third_party/fetch_verify.sh && make verify    # verificación acotada con CBMC y Kani (unos 900 MiB, unos minutos)
