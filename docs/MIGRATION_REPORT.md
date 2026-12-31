@@ -952,7 +952,7 @@ defecto son públicas. Es un prototipo cuyos contratos dejan de moverse.
 | no había captura de pantalla ni portapapeles | los dos, en `z_core`, con política: captura señuelo para quien no es el operador, y portapapeles que no cruza de dominio sin el operador |
 | 33 PDs (30 en RISC-V) | 35 (32) |
 | `check_sdf.py`: 20 invariantes; 78, 57 y 12 defectos plantados | 22; 95, 73 y 12 |
-| CBMC: 595 casos, 35 defectos plantados | 603 y 51 |
+| CBMC: 655 casos, 35 defectos plantados | 663 y 51 |
 
 **Qué se movió.** `userland/compositor/` es `userland/zserver/`. `main.c` es
 `core_main.c`. La política que estaba en ese archivo (`scene_press`, el mosaico,
