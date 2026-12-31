@@ -4,7 +4,7 @@
 use sotdb::{Db, Digest, Error, PageHash, Sha256, KEY_MAX, VAL_MAX};
 
 use crate::common::*;
-use crate::simdisk::SimDisk;
+use crate::simdisk::{Crash, SimDisk};
 
 /// Un segundo hash, para probar que el identificador del superbloque se respeta.
 struct OtherHash;
@@ -209,6 +209,79 @@ fn failed_superblock_write_demands_reopen() {
     // superbloque, barrera. Se corta justo antes de la última barrera.
     let ops_now = db.device_mut().ops;
     db.device_mut().cut_at = Some(ops_now + 3);
+    assert!(!db.needs_reopen());
     assert_eq!(db.commit(), Err(Error::Io));
+    assert!(db.needs_reopen());
     assert_eq!(db.begin(), Err(Error::NeedsReopen));
+    // Vuelve la energía y el superbloque nuevo, que estaba pendiente, llegó entero:
+    // reabrir en el lugar encuentra la transacción.
+    db.device_mut().crash(Crash::KeepAll);
+    db.open_in_place(64).unwrap();
+    assert!(!db.needs_reopen());
+    assert_eq!(db.committed().gen, 2);
+    assert_eq!(get_vec(&mut db, None, b"b").unwrap().unwrap(), b"2");
+}
+
+#[test]
+fn an_unopened_handle_is_an_empty_base_that_cannot_be_written() {
+    let mut db: TestDb = Db::unopened(SimDisk::new(32));
+    assert!(db.needs_reopen());
+    assert_eq!(get_vec(&mut db, None, b"k").unwrap(), None);
+    assert_eq!(db.verify(), Ok(0));
+    assert_eq!(db.begin(), Err(Error::NeedsReopen));
+    // Sobre un disco en blanco no hay nada que abrir, y el manejador sigue sin base.
+    assert_eq!(db.open_in_place(32), Err(Error::NoSuperblock));
+    assert_eq!(db.begin(), Err(Error::NeedsReopen));
+}
+
+#[test]
+fn format_and_open_in_place_reuse_the_same_handle() {
+    let mut db: TestDb = Db::unopened(SimDisk::new(64));
+    db.format_in_place(64).unwrap();
+    db.begin().unwrap();
+    db.put(b"firme", b"si").unwrap();
+    assert_eq!(db.commit().unwrap(), 1);
+    let pinned = db.snapshot().unwrap();
+    db.begin().unwrap();
+    db.put(b"en el aire", b"no").unwrap();
+    // Reabrir en el lugar: se pierde la transacción abierta y se sueltan los snapshots.
+    db.open_in_place(64).unwrap();
+    assert_eq!(db.committed().gen, 1);
+    assert_eq!(get_vec(&mut db, None, b"firme").unwrap().unwrap(), b"si");
+    assert_eq!(get_vec(&mut db, None, b"en el aire").unwrap(), None);
+    for _ in 0..sotdb::db::MAX_SNAPSHOTS {
+        let _ = db.snapshot().unwrap();
+    }
+    assert_eq!(pinned.generation(), 1);
+    // Un tamaño que no alcanza para lo que el superbloque dice que hay: no abre y queda sin base.
+    assert_eq!(db.open_in_place(2), Err(Error::Invalid));
+    assert_eq!(db.begin(), Err(Error::NeedsReopen));
+    assert_eq!(get_vec(&mut db, None, b"firme").unwrap(), None);
+    assert_eq!(db.format_in_place(2), Err(Error::Invalid));
+}
+
+#[test]
+fn verify_counts_every_key_of_the_committed_generation_and_of_a_snapshot() {
+    let mut db = fresh_db(256);
+    assert_eq!(db.verify(), Ok(0));
+    db.begin().unwrap();
+    for i in 0..300u64 {
+        db.put(&key_of(i), &vec![i as u8; 200]).unwrap();
+    }
+    // Lo no confirmado no cuenta: verify mira la última generación confirmada.
+    assert_eq!(db.verify(), Ok(0));
+    db.commit().unwrap();
+    let before = db.entry_count();
+    assert!(before > 100 && db.committed().height >= 2);
+    assert_eq!(db.verify(), Ok(before));
+    let pinned = db.snapshot().unwrap();
+    db.begin().unwrap();
+    for i in 0..150u64 {
+        db.delete(&key_of(i)).unwrap();
+    }
+    db.commit().unwrap();
+    assert!(db.entry_count() < before);
+    assert_eq!(db.verify(), Ok(db.entry_count()));
+    assert_eq!(db.verify_at(&pinned), Ok(before));
+    db.release(pinned);
 }

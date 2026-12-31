@@ -208,17 +208,24 @@ fn check_one(fixture: &Fixture, page_no: u64, how: Damage, rng: &mut Rng, tally:
             !read_everything(&mut db, &fixture.previous, &context),
             "{context}: la generación anterior no se lee entera",
         );
+        assert_eq!(db.verify(), Ok(fixture.previous.len() as u64), "{context}: verify de la generación anterior");
         tally.fell_back += 1;
         return;
     }
     assert_eq!(db.committed().gen, fixture.newest_gen, "{context}: abrió otra generación");
     let detected = read_everything(&mut db, &fixture.newest, &context);
+    let verified = db.verify();
     if fixture.report.tree_pages.contains(&page_no) {
         assert!(detected, "{context}: se dañó una página del árbol y ninguna lectura lo notó");
+        assert!(
+            matches!(verified, Err(Error::Corrupt(_))),
+            "{context}: se dañó una página del árbol y verify no lo notó: {verified:?}",
+        );
         tally.detected_by_reads += 1;
         return;
     }
     assert!(!detected, "{context}: una página fuera del árbol afectó las lecturas");
+    assert_eq!(verified, Ok(fixture.newest.len() as u64), "{context}: verify con el árbol intacto");
     if write_through_damage(&mut db, &fixture.newest, &context) {
         tally.chain_detected += 1;
     } else {

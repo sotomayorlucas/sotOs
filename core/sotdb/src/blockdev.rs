@@ -3,8 +3,8 @@
 //!
 //! El núcleo no conoce archivos, `fsync` ni virtio. Quien lo aloja le da algo
 //! que cumpla este contrato: en el host, `adapters/file_dev.rs`; en las
-//! pruebas, el disco hostil de `tests/simdisk.rs`; más adelante, un cliente de
-//! bloques de sDDF dentro de un PD.
+//! pruebas, el disco hostil de `tests/simdisk.rs`; en el sistema, el PD
+//! `sotfs`, a través de `ffi/` (sus tres funciones `sotdb_dev_*`).
 
 use crate::format::Page;
 

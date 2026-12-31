@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! sotDB · núcleo (fase 1: motor standalone).
+//! sotDB · núcleo: el motor, sin sistema operativo y sin `unsafe`.
 //!
 //! Qué es: un almacén clave-valor ordenado sobre un B-Tree copy-on-write con
 //! punteros Merkle y un superbloque dual. Solo sabe tres cosas: gestionar

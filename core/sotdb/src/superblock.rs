@@ -34,7 +34,7 @@ pub struct Superblock {
 
 impl Superblock {
     /// La generación 0: base recién formateada, sin claves ni páginas libres.
-    pub fn empty() -> Superblock {
+    pub const fn empty() -> Superblock {
         Superblock {
             gen: 0,
             page_count: FIRST_DATA_PAGE,

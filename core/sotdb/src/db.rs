@@ -161,44 +161,23 @@ pub struct Db<D: BlockDev, H: PageHash> {
 // ---------------------------------------------------------------------- //
 
 impl<D: BlockDev, H: PageHash> Db<D, H> {
-    /// Crea una base vacía sobre `dev`, que tiene `max_pages` páginas.
+    /// Un manejador sin base: todavía no se abrió ni se formateó nada.
     ///
-    /// Destruye lo que hubiera. No es atómico: tras un corte durante el
-    /// formateo hay que volver a formatear.
-    pub fn format(mut dev: D, max_pages: u64) -> Result<Db<D, H>> {
-        if max_pages <= FIRST_DATA_PAGE {
-            return Err(Error::Invalid);
-        }
-        let empty = Superblock::empty();
-        let mut page = [0u8; PAGE_SIZE];
-        dev.write_page(1, &page).map_err(|_| Error::Io)?;
-        empty.encode::<H>(&mut page)?;
-        dev.write_page(0, &page).map_err(|_| Error::Io)?;
-        dev.barrier().map_err(|_| Error::Io)?;
-        Ok(Db::with_superblock(dev, max_pages, empty))
-    }
-
-    /// Abre una base existente. No recorre ni repara nada: lee las dos
-    /// ranuras y se queda con el superbloque válido de mayor generación.
-    pub fn open(mut dev: D, max_pages: u64) -> Result<Db<D, H>> {
-        let slot0 = read_slot::<D, H>(&mut dev, 0);
-        let slot1 = read_slot::<D, H>(&mut dev, 1);
-        let newest = pick_newest(slot0, slot1)?;
-        if newest.page_count > max_pages {
-            return Err(Error::Invalid);
-        }
-        Ok(Db::with_superblock(dev, max_pages, newest))
-    }
-
-    fn with_superblock(dev: D, max_pages: u64, sb: Superblock) -> Db<D, H> {
+    /// Es `const` para que quien aloja a sotDB sin sistema operativo pueda
+    /// tener el manejador en memoria estática (`static`), ya armado por el
+    /// compilador, y abrirlo en el lugar con `open_in_place` o
+    /// `format_in_place`: `Db` ocupa unos 33 KiB y la pila de un PD no es
+    /// lugar para eso. En este estado las lecturas ven una base vacía y
+    /// `begin` devuelve `NeedsReopen`.
+    pub const fn unopened(dev: D) -> Db<D, H> {
         Db {
             dev,
-            max_pages,
-            committed: sb,
-            work: sb,
+            max_pages: 0,
+            committed: Superblock::empty(),
+            work: Superblock::empty(),
             in_txn: false,
             poisoned: false,
-            needs_reopen: false,
+            needs_reopen: true,
             pins: [0; MAX_SNAPSHOTS],
             pin_count: 0,
             space: Space::new(),
@@ -211,6 +190,75 @@ impl<D: BlockDev, H: PageHash> Db<D, H> {
         }
     }
 
+    /// Crea una base vacía sobre `dev`, que tiene `max_pages` páginas.
+    ///
+    /// Destruye lo que hubiera. No es atómico: tras un corte durante el
+    /// formateo hay que volver a formatear.
+    pub fn format(dev: D, max_pages: u64) -> Result<Db<D, H>> {
+        let mut db = Db::unopened(dev);
+        db.format_in_place(max_pages)?;
+        Ok(db)
+    }
+
+    /// Abre una base existente. No recorre ni repara nada: lee las dos
+    /// ranuras y se queda con el superbloque válido de mayor generación.
+    pub fn open(dev: D, max_pages: u64) -> Result<Db<D, H>> {
+        let mut db = Db::unopened(dev);
+        db.open_in_place(max_pages)?;
+        Ok(db)
+    }
+
+    /// `format`, sobre este mismo manejador y sin copiarlo. Si falla, el
+    /// manejador queda sin base (como recién salido de `unopened`).
+    pub fn format_in_place(&mut self, max_pages: u64) -> Result<()> {
+        self.close();
+        if max_pages <= FIRST_DATA_PAGE {
+            return Err(Error::Invalid);
+        }
+        let empty = Superblock::empty();
+        self.out.fill(0);
+        self.dev.write_page(1, &self.out).map_err(|_| Error::Io)?;
+        empty.encode::<H>(&mut self.out)?;
+        self.dev.write_page(0, &self.out).map_err(|_| Error::Io)?;
+        self.dev.barrier().map_err(|_| Error::Io)?;
+        self.adopt(max_pages, empty);
+        Ok(())
+    }
+
+    /// `open`, sobre este mismo manejador y sin copiarlo. Sirve también para
+    /// reabrir después de `NeedsReopen`. Suelta los snapshots que hubiera. Si
+    /// falla, el manejador queda sin base.
+    pub fn open_in_place(&mut self, max_pages: u64) -> Result<()> {
+        self.close();
+        let slot0 = read_slot::<D, H>(&mut self.dev, 0, &mut self.node);
+        let slot1 = read_slot::<D, H>(&mut self.dev, 1, &mut self.node);
+        let newest = pick_newest(slot0, slot1)?;
+        if newest.page_count > max_pages {
+            return Err(Error::Invalid);
+        }
+        self.adopt(max_pages, newest);
+        Ok(())
+    }
+
+    /// Deja el manejador sin base: nada confirmado a la vista, ningún
+    /// snapshot, ninguna transacción.
+    fn close(&mut self) {
+        self.max_pages = 0;
+        self.committed = Superblock::empty();
+        self.work = self.committed;
+        self.in_txn = false;
+        self.poisoned = false;
+        self.needs_reopen = true;
+        self.pin_count = 0;
+    }
+
+    fn adopt(&mut self, max_pages: u64, sb: Superblock) {
+        self.max_pages = max_pages;
+        self.committed = sb;
+        self.work = sb;
+        self.needs_reopen = false;
+    }
+
     /// Devuelve el dispositivo. Lo no confirmado se pierde.
     pub fn into_device(self) -> D {
         self.dev
@@ -218,6 +266,13 @@ impl<D: BlockDev, H: PageHash> Db<D, H> {
 
     pub fn device_mut(&mut self) -> &mut D {
         &mut self.dev
+    }
+
+    /// Verdadero si no se puede escribir hasta volver a abrir: el manejador
+    /// todavía no tiene base, o un `commit` falló mientras cambiaba de
+    /// superbloque y ya no se sabe qué generación quedó en el disco.
+    pub fn needs_reopen(&self) -> bool {
+        self.needs_reopen
     }
 
     /// El estado de la última generación confirmada.
@@ -239,10 +294,9 @@ impl<D: BlockDev, H: PageHash> Db<D, H> {
     }
 }
 
-fn read_slot<D: BlockDev, H: PageHash>(dev: &mut D, slot: u64) -> Result<Superblock> {
-    let mut page = [0u8; PAGE_SIZE];
-    dev.read_page(slot, &mut page).map_err(|_| Error::Io)?;
-    Superblock::decode::<H>(&page, slot)
+fn read_slot<D: BlockDev, H: PageHash>(dev: &mut D, slot: u64, page: &mut Page) -> Result<Superblock> {
+    dev.read_page(slot, page).map_err(|_| Error::Io)?;
+    Superblock::decode::<H>(page, slot)
 }
 
 /// De dos ranuras, la válida de mayor generación. Si ninguna sirve, el error
@@ -436,6 +490,53 @@ impl<D: BlockDev, H: PageHash> Db<D, H> {
     ) -> Result<Option<(usize, usize)>> {
         let view = snapshot.view;
         self.seek_in(&view, key, inclusive, key_out, val_out)
+    }
+
+    /// Recorre entera la última generación confirmada y devuelve cuántas
+    /// claves tiene. Cada página del árbol se lee al menos una vez, comparada
+    /// con el hash que guarda quien la apunta (desde la raíz, que está en el
+    /// superbloque), y la cantidad de claves tiene que ser la que el
+    /// superbloque declara. Cualquier diferencia es `Corrupt`.
+    ///
+    /// Qué no mira: la cadena de libres (se verifica al usarla, al escribir)
+    /// ni las páginas que ya nadie apunta. Costo: baja desde la raíz por cada
+    /// clave, así que son `claves x niveles` lecturas de página.
+    pub fn verify(&mut self) -> Result<u64> {
+        let view = View::of(&self.committed);
+        let expected = self.committed.entry_count;
+        self.verify_in(&view, expected)
+    }
+
+    /// Como `verify`, sobre la generación que fijó `snapshot`.
+    pub fn verify_at(&mut self, snapshot: &Snapshot) -> Result<u64> {
+        let view = snapshot.view;
+        self.verify_in(&view, snapshot.entry_count)
+    }
+
+    fn verify_in(&mut self, view: &View, expected: u64) -> Result<u64> {
+        let mut cursor = [0u8; KEY_MAX];
+        let mut cursor_len = 0;
+        let mut key = [0u8; KEY_MAX];
+        let mut val = [0u8; VAL_MAX];
+        let mut seen = 0u64;
+        // A lo sumo `expected + 1` vueltas: una clave de más ya es corrupción.
+        loop {
+            let from = cursor.get(..cursor_len).ok_or(Error::Internal)?;
+            let found = self.seek_in(view, from, seen == 0, &mut key, &mut val)?;
+            let Some((key_len, _)) = found else {
+                break;
+            };
+            if seen >= expected {
+                return Err(CORRUPT_STRUCTURE);
+            }
+            seen += 1;
+            cursor = key;
+            cursor_len = key_len;
+        }
+        if seen != expected {
+            return Err(CORRUPT_STRUCTURE);
+        }
+        Ok(seen)
     }
 
     fn get_in(&mut self, view: &View, key: &[u8], out: &mut [u8]) -> Result<Option<usize>> {
