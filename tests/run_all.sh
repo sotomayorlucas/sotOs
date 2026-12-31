@@ -32,6 +32,7 @@ run() { echo; echo "### $1"; shift; "$@" || { fail=1; echo "### FALLA"; }; }
 run "invariantes del SDF" python3 tests/check_sdf.py
 run "enlaces de la documentacion" python3 tests/check_links.py
 run "LucAs atiende exactamente 17 llamadas y el andamio grafico ya no existe" python3 tests/check_lucas_syscalls.py
+run "el lector del serie que usan las pruebas del disco: lineas partidas por otros PDs" python3 tests/sotfs_serial.py
 run "anillos de un solo escritor (host)" $B/host/ring_test
 run "capsulas firmadas (host)" $B/host/capsule_test
 run "secuencia de capsulas en un slot (host)" $B/host/capsule_intake_test
