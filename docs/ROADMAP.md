@@ -8,8 +8,9 @@
 | **v0.1.1** | Track 0: contratos IPC y cápsulas | hecha |
 | **v0.2** | nanoVM gobernada por Mercury y escritorio interactivo | hecha |
 | **v0.3** | Persistencia, recuperación y auditoría reproducible | hecha, con lo que quedó afuera anotado abajo |
-| **v0.4** | Portabilidad RISC-V y consolidación experimental | pendiente |
-| **v0.5** | Resultados formales iniciales y material docente | pendiente |
+| **v0.4** | Segundo protocolo detrás de Mercury (DNP3) | pendiente |
+| **v0.5** | Portabilidad RISC-V (`rv64gc`) | pendiente |
+| después de v0.5 | Resultados formales iniciales y material docente | pendiente, sin número de versión todavía |
 | **v1.0 Clementina** | Distribución estable, documentada y reproducible | pendiente |
 
 ## Qué contiene cada una
@@ -63,10 +64,32 @@ autentique lo persistido. Está en [OPEN_PROBLEMS.md](OPEN_PROBLEMS.md), P-06 y
 P-11. Tocó `core/sotfs/`, `mercury/gate/`, `mercury/shadow_twin/`,
 `drivers/net_stack/` y `system/`.
 
-**v0.4.** El corte vertical en `qemu_virt_riscv64` (P-08) y mediciones.
+**v0.4 · segundo protocolo.** DNP3 sobre TCP detrás de Mercury, para mostrar
+que la frontera no está hecha a medida de Modbus. El plan:
 
-**v0.5.** Primeros resultados formales: el reconocedor generado (P-02), el SDF
-(P-12), contratos con estado (P-13), y el problema de x7 en LucAs (P-01).
+- Un contrato `comic` para tramas DNP3: sincronía, longitud, CRC-16 de la
+  cabecera y de cada bloque, cabecera de transporte y código de función de
+  aplicación. En esta fase, solo tramas de un fragmento.
+- Que cada slot declare su contrato en la tabla de `mercury_gate`, sin acoplar
+  el gate a un protocolo.
+- Atenuación propia de DNP3 (solo lectura deja pasar lecturas y
+  confirmaciones, y corta las operaciones de control y escritura) y señuelos
+  con sus CRC correctos.
+- Un diferencial real de Shadow Twin contra una implementación existente,
+  persistido en sotFS.
+
+Queda afuera a propósito, como insumo de P-13: el reensamblado de varios
+fragmentos y las secuencias con estado (seleccionar y después operar).
+
+**v0.5 · RISC-V.** El corte vertical en `qemu_virt_riscv64` (P-08), con las
+diferencias de plataforma aisladas en `system/` y `drivers/`, y mediciones. Es
+la arquitectura donde la prueba de seL4 con MCS está más cerca
+([ARCHITECTURE.md](ARCHITECTURE.md), sección 6).
+
+**Después de v0.5.** Primeros resultados formales: el reconocedor generado
+(P-02), el SDF (P-12), contratos con estado (P-13), y el problema de x7 en
+LucAs (P-01). Antes eran la v0.5; se corrieron para dar lugar al segundo
+protocolo y todavía no tienen número de versión.
 
 Fuera hasta nuevo aviso: daVE, y el perfil deception completo (personas, red
 sintética). Las dos cosas de las que dependía ese perfil ya están (sotHyper
