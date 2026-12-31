@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: MIT
+ * <new> mínimo para compilar opendnp3 sin libstdc++: solo la construcción en un
+ * lugar dado. Los operadores que piden memoria están en cxx_support.cpp. */
+#pragma once
+#include <stddef.h>
+inline void *operator new(size_t, void *place) noexcept { return place; }
+inline void *operator new[](size_t, void *place) noexcept { return place; }

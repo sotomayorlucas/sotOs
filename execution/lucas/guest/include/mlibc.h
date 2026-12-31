@@ -8,6 +8,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Clementina v0.4: un programa en C++ (dnp3/dnp3_outstation.cpp) usa estas mismas cabeceras. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef long ssize_t;
 typedef long time_t;
 typedef long suseconds_t;
@@ -41,6 +46,7 @@ extern FILE *stdout;
 int printf(const char *fmt, ...);
 int fprintf(FILE *f, const char *fmt, ...);
 int vfprintf(FILE *f, const char *fmt, va_list ap);
+int snprintf(char *dst, size_t cap, const char *fmt, ...);
 int puts(const char *s);
 int putchar(int c);
 void perror(const char *s);
@@ -54,8 +60,11 @@ void *memmove(void *d, const void *s, size_t n);
 void *memset(void *d, int c, size_t n);
 int memcmp(const void *a, const void *b, size_t n);
 size_t strlen(const char *s);
+char *strcpy(char *d, const char *s);
+char *strncpy(char *d, const char *s, size_t n);
 char *strerror(int e);
 void mlibc_abort(void) __attribute__((noreturn));
+void abort(void) __attribute__((noreturn));
 #define assert(x) ((x) ? (void) 0 : mlibc_abort())
 
 /* tiempo y select */
@@ -116,4 +125,7 @@ const char *inet_ntop(int af, const void *src, char *dst, socklen_t n);
 int getaddrinfo(const char *node, const char *svc, const struct addrinfo *hints, struct addrinfo **res);
 void freeaddrinfo(struct addrinfo *r);
 const char *gai_strerror(int e);
+#ifdef __cplusplus
+}
+#endif
 #endif

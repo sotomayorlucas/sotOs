@@ -4,8 +4,10 @@
  * Reemplaza al shim de MercuriOS v0.5 (kernel/user/c/libc.c). Aquel simulaba el
  * socket con un buffer que llenaba la IPC del kernel; este hace llamadas al
  * sistema de Linux de verdad, así que el mismo binario corre en Linux y en un
- * sotBox. Las cabeceras de include/ son las de MercuriOS, sin cambios: declaran
- * solo lo que libmodbus 3.1.10 nombra.
+ * sotBox. Las cabeceras de include/ son las de MercuriOS: declaran solo lo que
+ * libmodbus 3.1.10 nombra. En v0.4 mlibc.h ganó guardas `extern "C"` y cuatro
+ * declaraciones (snprintf, strcpy, strncpy, abort) para el invitado DNP3, que es
+ * C++ (dnp3/README.md); lo demás no cambió.
  *
  * No es una libc general. Lo que no está acá, no está.
  */
@@ -118,6 +120,24 @@ void free(void *p)
     (void)p;
 }
 
+char *strcpy(char *dst, const char *src)
+{
+    memcpy(dst, src, strlen(src) + 1);
+    return dst;
+}
+
+char *strncpy(char *dst, const char *src, size_t n)
+{
+    size_t i = 0;
+    for (; i < n && src[i]; i++) {
+        dst[i] = src[i];
+    }
+    for (; i < n; i++) {
+        dst[i] = 0;
+    }
+    return dst;
+}
+
 char *strdup(const char *s)
 {
     size_t n = strlen(s) + 1;
@@ -131,6 +151,11 @@ void mlibc_abort(void)
     linux_syscall(SYS_exit_group, 134, 0, 0, 0, 0, 0);
     for (;;) {
     }
+}
+
+void abort(void)
+{
+    mlibc_abort();
 }
 
 /* ------------------------------------------------------------------ */
@@ -250,6 +275,22 @@ int printf(const char *fmt, ...)
     int n = vfprintf(stdout, fmt, ap);
     va_end(ap);
     return n;
+}
+
+/* Formatea en `dst` y siempre termina la cadena; lo que no entra se corta. Devuelve
+ * lo que quedó escrito (no lo que habría hecho falta, como la de C99). */
+int snprintf(char *dst, size_t cap, const char *fmt, ...)
+{
+    struct outbuf o = { .len = 0 };
+    va_list ap;
+    va_start(ap, fmt);
+    format(&o, fmt, ap);
+    va_end(ap);
+    if (cap == 0) return 0;
+    size_t n = o.len < cap - 1 ? o.len : cap - 1;
+    memcpy(dst, o.text, n);
+    dst[n] = 0;
+    return (int)n;
 }
 
 int puts(const char *s)

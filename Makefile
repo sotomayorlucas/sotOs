@@ -257,6 +257,36 @@ $(B)/guest/wl_proxy.o: execution/sothyper/guest/wl_proxy.c execution/sothyper/wl
 $(B)/guest/wl_proxy.elf: $(WLPROXY_OBJ) $(GUEST)/link.ld
 	$(Q)$(LD) -static -T $(GUEST)/link.ld $(WLPROXY_OBJ) -o $@
 
+# Cuarto programa Linux: la estación remota DNP3 del slot 2. opendnp3 2.0.1 sin modificar (su
+# enlace, su transporte y su outstation; la lista está en dnp3/opendnp3_sources.mk) más lo que
+# le pide a la plataforma, que es nuestro (dnp3/dnp3_outstation.cpp, dnp3/cxx_support.cpp).
+# Es C++ sin excepciones, sin RTTI y sin libstdc++: lo poco de <c...> que opendnp3 incluye lo
+# dan las cabeceras de dnp3/cxx/ sobre la misma libc mínima. Antes de compilar se comprueba
+# que el árbol de opendnp3 es el commit de pins.lock y no tiene cambios.
+OPENDNP3     := $(TP)/opendnp3
+OPENDNP3_PIN := $(shell awk '$$1 == "git" && $$2 == "opendnp3" { print $$4 }' third_party/pins.lock)
+CXX          := $(GCCBIN)/aarch64-none-elf-g++
+include $(GUEST)/dnp3/opendnp3_sources.mk
+OPENDNP3_INC := $(OPENDNP3)/cpp/libs/openpal/src $(OPENDNP3)/cpp/libs/opendnp3/src
+GCXXFLAGS    := $(GCFLAGS) -std=c++11 -fno-exceptions -fno-rtti -fno-threadsafe-statics -I$(GUEST)/dnp3/cxx
+$(B)/guest/.opendnp3-ok: third_party/pins.lock
+	@mkdir -p $(B)/guest
+	$(Q)[ "$$(git -C $(OPENDNP3) rev-parse HEAD)" = "$(OPENDNP3_PIN)" ] \
+	    || { echo "opendnp3 no esta en el commit de pins.lock ($(OPENDNP3_PIN)): correr third_party/fetch.sh" >&2; exit 1; }
+	$(Q)[ -z "$$(git -C $(OPENDNP3) status --porcelain --untracked-files=no)" ] \
+	    || { echo "opendnp3 tiene cambios locales: third_party no se parchea" >&2; exit 1; }
+	$(Q)touch $@
+$(B)/guest/opendnp3/%.o: $(OPENDNP3)/cpp/libs/%.cpp $(B)/guest/.opendnp3-ok
+	@mkdir -p $(dir $@)
+	$(Q)$(CXX) $(GCXXFLAGS) $(addprefix -I,$(OPENDNP3_INC)) -w -c -o $@ $<
+$(B)/guest/dnp3/%.o: $(GUEST)/dnp3/%.cpp $(B)/guest/.opendnp3-ok
+	@mkdir -p $(dir $@)
+	$(Q)$(CXX) $(GCXXFLAGS) $(addprefix -isystem ,$(OPENDNP3_INC)) -Wall -Wextra -c -o $@ $<
+DNP3_GUEST_OBJ := $(patsubst %.cpp,$(B)/guest/opendnp3/%.o,$(OPENDNP3_SRC)) \
+                  $(patsubst %,$(B)/guest/%.o,dnp3/dnp3_outstation dnp3/cxx_support linux_libc crt0)
+$(B)/guest/dnp3_outstation.elf: $(DNP3_GUEST_OBJ) $(GUEST)/link_cxx.ld
+	$(Q)$(LD) -static -T $(GUEST)/link_cxx.ld $(DNP3_GUEST_OBJ) -o $@
+
 $(O)/execution/lucas/guest_image.o: execution/lucas/guest_image.S $(B)/guest/modbus_server.elf
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/modbus_server.elf"' -c -o $@ $<
@@ -493,7 +523,7 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 	$(Q)$(TUNNEL_HOST_CC) -o $@ $(filter %.c,$^)
 host-tests: $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/sotfs_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
-            $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf
+            $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf
 test: all nanovm host-tests
 	tests/run_all.sh
 test-quick: all host-tests

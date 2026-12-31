@@ -26,6 +26,8 @@ run "sotFS: WAL con CRC64, cortes a mitad de escritura, bits cambiados, disco ll
 run "compositor: clics, arrastre, buffers y marcos (host)" build/host/compositor_test
 run "cargador de invitados (host)" build/host/loader_test build/guest/modbus_server.elf
 run "el invitado es un binario Linux: corre en qemu-aarch64" python3 tests/guest_on_linux.py
+run "cargador de invitados con el invitado DNP3 (host)" build/host/loader_test build/guest/dnp3_outstation.elf
+run "el invitado DNP3 (opendnp3 sin modificar) es un binario Linux: corre en qemu-aarch64, dentro de las 17 llamadas" python3 tests/dnp3_guest_on_linux.py
 run "wayland_bridge: traduccion, pools y copia de pixeles (host)" build/host/bridge_test
 run "el mapa de teclado del puente es xkb valido (libxkbcommon del host)" skippable python3 tests/wl_keymap_check.py
 run "el cliente Wayland es un cliente Linux: socket, SCM_RIGHTS y memfd reales" python3 tests/wl_client_on_linux.py

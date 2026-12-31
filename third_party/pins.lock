@@ -24,6 +24,14 @@ rust 1.97.0 aarch64-unknown-none
 # execution/lucas/guest/libmodbus-3.1.10.sha256 (lista heredada de MercuriOS v0.5).
 tarball libmodbus-3.1.10 https://github.com/stephane/libmodbus/releases/download/v3.1.10/libmodbus-3.1.10.tar.gz 899be4e25ab7fe5799d43f9567510d6f063d2e8f56136dd726b6fd976f9b2253
 
+# opendnp3 2.0.1 (Apache-2.0): el "código legado" DNP3 del slot 2. Su capa de enlace, su capa de
+# transporte y su outstation se compilan sin modificar dentro del programa invitado
+# build/guest/dnp3_outstation.elf (la lista de archivos está en
+# execution/lucas/guest/dnp3/opendnp3_sources.mk). Es una versión de 2014 a propósito: la serie
+# 2.0 todavía se podía compilar sin la biblioteca estándar de C++ (trae su propio ejemplo para
+# AVR), y un slot LucAs no tiene dónde correr una.
+git opendnp3 https://github.com/dnp3/opendnp3.git db12068031a1c5e81d1eff8ce66821d20258b66e   # 2.0.1
+
 # dtc: compilador de device tree, para el DTB del invitado de sotHyper. Se compila del fuente.
 git dtc https://git.kernel.org/pub/scm/utils/dtc/dtc.git 2d10aa2afe35527728db30b35ec491ecb6959e5c   # v1.7.2
 

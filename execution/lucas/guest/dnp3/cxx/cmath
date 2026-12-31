@@ -1,0 +1,4 @@
+/* SPDX-License-Identifier: MIT
+ * Cabecera de C++ mínima para compilar opendnp3 sin libstdc++ (ver ../README.md). */
+#pragma once
+#include <math.h>
