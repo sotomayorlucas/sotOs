@@ -389,7 +389,8 @@ así que toda la batería las ejercita) se volvieron a correr las tres cosas, en
 la misma máquina: `make -C core/sotdb test`, **32 pruebas, 32 en verde**, 131
 segundos (las 29 de antes y tres nuevas; la de corrupción exige además que
 `verify` detecte cada página del árbol dañada y dé bien con las demás);
-`make -C core/sotdb mutants`, **15 de 15** detectados; y `test-long`, cuyo
+`make -C core/sotdb mutants`, **15 de 15** detectados (16 de 16 desde v0.7, que
+agregó `pedir_no_vuelca`); y `test-long`, cuyo
 resultado, con una salvedad, está más abajo.
 
 | Prueba | Números de esa corrida |
@@ -401,7 +402,7 @@ resultado, con una salvedad, está más abajo.
 | fuzz del motor sin hash | 6.000 discos dañados; 5.996 abrieron y recibieron 60 operaciones cada uno (80.804 terminaron en error); ningún pánico, cuelgue ni `Error::Internal` |
 | el núcleo sin sistema operativo | compila para `aarch64-unknown-none` (`make check-freestanding`); ahí no se ejecutó |
 
-`make -C core/sotdb mutants`: **15 de 15 defectos plantados detectados**. Cada
+`make -C core/sotdb mutants`: **16 de 16 defectos plantados detectados**. Cada
 uno se compiló aparte y se corrió contra la batería entera:
 
 | Defecto plantado | Qué archivos de prueba fallan |
@@ -444,9 +445,10 @@ corrupción (1.587 en el árbol, todos detectados); 4.000.000 de páginas de nod
 y 4.000.000 de cadena mutadas, 1.000.000 de superbloques; 60.000 discos
 dañados contra el motor sin hash.
 
-La batería, tal como quedó, no encontró ningún defecto en el motor. Eso dice
-tanto de la batería como del motor: lo que la respalda son los 15 defectos
-plantados de arriba, y el que al principio sobrevivió.
+La batería, hasta v0.6, no encontró ningún defecto en el motor. Eso decía tanto
+de la batería como del motor: en v0.7 Kani encontró uno en el asignador (más
+abajo) que ella no veía, y ahora lo busca. Lo que la respalda son los 16
+defectos plantados de arriba, y el que al principio sobrevivió.
 
 
 ### Verificación acotada
