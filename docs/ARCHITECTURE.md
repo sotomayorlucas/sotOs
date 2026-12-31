@@ -58,9 +58,9 @@ es en AArch64 desde v0.4; en RISC-V es el mismo grafo sin el slot 1 (sección 9)
 ```
                     ┌──────────────── no confiable ───────────────┐
  QEMU virtio-net ── virtio_net_drv ── net_virt_rx/tx ── net_copy ── net_stack (lwIP)
-                                                                        │ bytes TCP (:502, :5020, :20000)
+                                                                        │ bytes TCP (:502, :5020, :20000, :6379)
                                               ┌─────────────────────────▼────────┐
-                                              │           mercury_gate           │    tap (slots 0 y 2)
+                                              │           mercury_gate           │    tap (slots 0, 2 y 3)
               mercury_ui ◄── estado, eventos ─┤  delimita · contrato · atenúa    ├──────────────────► mercury_shadow ◄─ tick ─ shadow_tick
               (solo lectura)                  │  una fila por slot: protocolo,   │◄── veredictos ──────┘  │ cápsulas     │ cápsulas
        sotfs ◄── evidencia (eventos, .mrepro) ┤  anillos, clave, secuencia,      │                        ▼              ▼
@@ -85,12 +85,17 @@ es en AArch64 desde v0.4; en RISC-V es el mismo grafo sin el slot 1 (sección 9)
       └── framebuffer ── virtio_gpu_drv ── QEMU virtio-gpu
 ```
 
-27 PDs y una máquina virtual. De terceros y sin modificar: `timer_driver`,
+El dibujo es el de v0.4. Desde v0.8 hay un slot más, que no entra en él y es
+como el 2 sin su ventana: **slot 3**, `lucas_slot_3` + `sotbox_3` (RESP, por
+`:6379`), con su gemelo `twin_slot_3` + `twinbox_3`. No es vecino del
+compositor.
+
+31 PDs y una máquina virtual. De terceros y sin modificar: `timer_driver`,
 `virtio_net_drv`, `net_virt_rx`, `net_virt_tx`, `net_copy`, `virtio_gpu_drv` y
 `virtio_blk_drv` (sDDF 0.7.0), lwIP dentro de `net_stack` y otra vez dentro de
 `sothyper_vmm_0`, libvmm dentro de `sothyper_vmm_0`, el kernel Linux y el
-rootfs del invitado, libmodbus dentro de los programas Modbus y opendnp3
-dentro del programa DNP3. El resto es de este repositorio. Los cuatro PDs
+rootfs del invitado, libmodbus dentro de los programas Modbus, opendnp3
+dentro del programa DNP3 y el lector de hiredis dentro del programa RESP. El resto es de este repositorio. Los cuatro PDs
 nuevos de v0.4 son `lucas_slot_2` y `sotbox_2` (el slot DNP3) y `twin_slot_2` y
 `twinbox_2` (su gemelo); los de v0.3 fueron `virtio_blk_drv`, `sotfs` y
 `shadow_tick`.
@@ -101,7 +106,7 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    Uno es hijo de `lucas_slot_0`, la otra es la VM de `sothyper_vmm_0`; su
    única memoria es la propia y no tienen canales.
 2. **Entre `net_stack` y un slot no hay flecha.** Solo se llega pasando por
-   `mercury_gate`. Vale para los tres slots y para lo que tienen adentro.
+   `mercury_gate`. Vale para los cuatro slots y para lo que tienen adentro.
 3. **Entre dos slots no hay flecha.** Ningún par comparte una región ni un
    canal. Lo único que tienen en común son los tres PDs que los gobiernan o
    los muestran: `mercury_gate`, `sotsh_orch` y el compositor.
@@ -121,14 +126,14 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    aloja además el motor de sotDB (sección 3.8): el grafo no cambió, y como
    ahora espera al disco mirando la cola, una invariante nueva fija cómo se lo
    planifica (I20: por debajo del driver, del gate y de la red).
-7. **Un gemelo no tiene más mundo que `mercury_shadow`.** `twin_slot_0` y
-   `twin_slot_2` corren el mismo ELF que el slot que imitan, y no comparten
+7. **Un gemelo no tiene más mundo que `mercury_shadow`.** `twin_slot_0`,
+   `twin_slot_2` y `twin_slot_3` corren el mismo ELF que el slot que imitan, y no comparten
    nada con él, ni entre sí, ni con la red, ni con el escritorio. Lo que el
    gemelo "recibe de la red" es una copia que le arma Shadow Twin.
 
 No son afirmaciones de este documento: [tests/check_sdf.py](../tests/check_sdf.py)
 las comprueba sobre el SDF en cada corrida (invariantes I1 a I20), junto con
-54 defectos plantados que tiene que detectar.
+60 defectos plantados que tiene que detectar.
 
 **Los slots como tabla.** `mercury_gate` gobierna una tabla estática de slots,
 no "un slot". Cada fila tiene, por separado: su par de anillos y su canal, su
@@ -137,17 +142,18 @@ máscara de atenuación, su cupo de conexiones, su tabla de señuelos, el puerto
 TCP que se le enruta ([layout.h](../system/include/layout.h)) y, desde v0.4,
 **su protocolo** ([proto.h](../mercury/gate/proto.h)):
 
-| | slot 0 | slot 1 | slot 2 |
-|---|---|---|---|
-| Qué hay adentro | un proceso Linux sobre LucAs (Nivel 2) | un Linux entero en una nanoVM de sotHyper (Nivel 3) | otro proceso Linux sobre LucAs (Nivel 2) |
-| El código legado | libmodbus 3.1.10 | libmodbus 3.1.10, dentro del invitado | opendnp3 2.0.1 |
-| Protocolo y contratos | Modbus/TCP: `modbus.tcp.request`, `modbus.tcp.response` | los mismos | DNP3: `dnp3.request`, `dnp3.response`, detrás de la etapa de enlace |
-| PDs | `lucas_slot_0` + `sotbox_0` | `sothyper_vmm_0` + VM `sotbox_nanovm_0` | `lucas_slot_2` + `sotbox_2` |
-| Puerto | `:502` | `:5020` | `:20000` |
-| Ventana | una terminal que dibuja LucAs | las del cliente Wayland del invitado | una terminal que dibuja LucAs |
-| Shadow Twin | sí (`twin_slot_0`) | no | sí (`twin_slot_2`) |
-| Cupo de conexiones | 4, propias | 4, propias | 4, propias |
-| En deception aparenta | un controlador de bombeo | un medidor de energía | la celda de un alimentador de una subestación |
+| | slot 0 | slot 1 | slot 2 | slot 3 |
+|---|---|---|---|---|
+| Qué hay adentro | un proceso Linux sobre LucAs (Nivel 2) | un Linux entero en una nanoVM de sotHyper (Nivel 3) | otro proceso Linux sobre LucAs (Nivel 2) | otro más (Nivel 2) |
+| El código legado | libmodbus 3.1.10 | libmodbus 3.1.10, dentro del invitado | opendnp3 2.0.1 | el lector de hiredis 0.14.1 |
+| Protocolo y contratos | Modbus/TCP: `modbus.tcp.request`, `modbus.tcp.response` | los mismos | DNP3: `dnp3.request`, `dnp3.response`, detrás de la etapa de enlace | RESP: `resp.request`, `resp.reply`, detrás de la etapa de los largos |
+| PDs | `lucas_slot_0` + `sotbox_0` | `sothyper_vmm_0` + VM `sotbox_nanovm_0` | `lucas_slot_2` + `sotbox_2` | `lucas_slot_3` + `sotbox_3` |
+| Puerto | `:502` | `:5020` | `:20000` | `:6379` |
+| Ventana | una terminal que dibuja LucAs | las del cliente Wayland del invitado | una terminal que dibuja LucAs | ninguna |
+| Shadow Twin | sí (`twin_slot_0`) | no | sí (`twin_slot_2`) | sí (`twin_slot_3`) |
+| Cupo de conexiones | 4, propias | 4, propias | 4, propias | 4, propias |
+| Sesión (v0.8) | cada mensaje solo | cada mensaje solo | seleccionar antes de operar | de a un pedido, y respuesta de su clase |
+| En deception aparenta | un controlador de bombeo | un medidor de energía | la celda de un alimentador de una subestación | el caché de sesiones de una aplicación web |
 
 La conexión se enruta una sola vez, al abrirse, por el puerto local que informa
 `net_stack`. Ese dato viene del lado no confiable, y no importa: lo peor que
@@ -405,7 +411,7 @@ escrita a mano. Se eligió la segunda, y `comic` no cambió ni una línea:
 | Quitar los CRC y armar el registro que ve el reconocedor | **a mano**, `dnp3_link.c` |
 | Sincronía `05 64` | generado, [dnp3_request.comic](../mercury/langsec/grammars/dnp3_request.comic) |
 | `LEN` coherente con el tamaño real de lo que sigue | generado |
-| Control de enlace (`0xC4`: del maestro, datos de usuario sin confirmación de enlace) | generado |
+| Control de enlace (`0xC4`: del maestro, datos de usuario sin confirmación; o, desde v0.8, `0xC9`: el sondeo del enlace, que va sin datos) | generado |
 | Direcciones de destino y de origen fuera de las reservadas y de difusión | generado |
 | Cabecera de transporte: un solo segmento (`FIR=1`, `FIN=1`) | generado |
 | Control de aplicación: un solo fragmento, sin `CON` ni `UNS` | generado |
@@ -429,13 +435,14 @@ cien líneas escritas a mano: están en el TCB de G1 y de G2 para el slot 2.
 (0x01) y `CONFIRM` (0x00). Todo lo demás es control y se corta en la
 frontera: `WRITE`, `SELECT`, `OPERATE`, `DIRECT_OPERATE`, los congelamientos,
 `COLD_RESTART`, `WARM_RESTART`, `ASSIGN_CLASS`, `DELAY_MEASURE`,
-`RECORD_CURRENT_TIME` y cualquier código que no esté en la tabla. Cada pedido
-se juzga solo: un `OPERATE` se corta sin mirar si hubo un `SELECT`. En
+`RECORD_CURRENT_TIME` y cualquier código que no esté en la tabla. La
+atenuación se mira antes que la sesión: en solo lectura un `OPERATE` se corta
+haya habido o no un `SELECT`. En
 hardening la negativa es una respuesta vacía con IIN2.0 ("función no
 soportada"), con sus CRC; a un pedido de los que no llevan respuesta no se le
 contesta nada.
 
-*La correlación no usa estado de sesión.* Una respuesta sale si pertenece al
+*La correlación.* Una respuesta sale si pertenece al
 contrato de salida y repite la secuencia de aplicación de un pedido pendiente
 de esa conexión, con sus direcciones invertidas. `CONFIRM` y las variantes
 "sin respuesta" no dejan nada pendiente. Si la respuesta es la de un pedido
@@ -484,6 +491,53 @@ Una estación DNP3 guarda estado entre pedidos (opendnp3, por ejemplo, no
 contesta un pedido idéntico al anterior con la misma secuencia: lo toma por
 una retransmisión). Para que cada muestra se juzgue sola, el gemelo del slot 2
 se reinicia después de **cada** muestra, no solo de las rechazadas.
+
+**3.10 Lo que una conexión recuerda** (v0.8,
+[session.h](../mercury/gate/session.h)). Un contrato `comic` juzga un mensaje.
+Hay mensajes bien formados que solo valen después de otro, y eso no se escribió
+a mano en `gate.c`: cada protocolo declara una **tabla de reglas** ("en este
+estado, ante este evento, si es la misma clave, pasar a este otro") y un motor
+de cuarenta líneas, el mismo para todos, la interpreta. El gate le guarda a
+cada conexión lo que recuerda, que está acotado: un estado, un byte y una clave
+de hasta 256 bytes, que se compara entera. Lo que la tabla no nombra se corta.
+La sesión se mira al final: primero el contrato, después la atenuación.
+
+- *DNP3: seleccionar antes de operar.* Un `OPERATE` pasa solo si el pedido
+  anterior de esa conexión fue su `SELECT`: los mismos objetos byte a byte, las
+  mismas direcciones y la secuencia siguiente, y la estación ya lo confirmó con
+  el eco exacto, que es como dice que todo quedó seleccionado. Un sondeo del
+  enlace o un `CONFIRM` en el medio no molestan; cualquier otro pedido anula la
+  selección. En deception, a un `OPERATE` sin selección se le contesta lo que
+  contesta una estación: el eco con el estado 2, "sin selección".
+- *RESP: de a un pedido, y respuesta de su clase.* RESP no numera sus pedidos,
+  así que lo único que se puede exigir de una respuesta es que sea de la clase
+  que corresponde a ese comando: después de un `GET`, un valor, un nulo o un
+  error, y no un entero. Para que "ese comando" sea uno solo, no se admite otro
+  hasta que se conteste.
+
+Un rechazo de la sesión queda en la bitácora con su propio nombre (`E_SESION`):
+el mensaje pertenecía al contrato, pero no le tocaba. A Shadow Twin le llega, y
+comic-vm vuelve a juzgar el contrato, pero no se le da al gemelo: uno recién
+arrancado no puede opinar sobre un orden.
+
+**3.11 Un protocolo que no es industrial: RESP por el puerto 6379** (v0.8). El
+slot 3 es un almacén clave-valor que habla el protocolo de Redis. Lo que hubo
+que tocar en `gate.c` para sumarlo fue su fila de la tabla. `comic` no puede
+leer un número en decimal ni comparar un comando sin distinguir mayúsculas, así
+que esa parte está escrita a mano
+([resp_wire.c](../mercury/resp/resp_wire.c)), igual que los CRC de DNP3, y
+arma un registro que juzga el contrato. Pertenecen siete comandos: `PING`,
+`GET`, `EXISTS` y `STRLEN` leen; `SET`, `DEL` e `INCR` escriben. No pertenecen
+`CONFIG`, `EVAL`, `MODULE`, `SLAVEOF` ni ningún otro, que es por donde se suele
+tomar un Redis expuesto. En solo lectura, a los que escriben les contesta el
+gate con el error de un servidor sin ese permiso.
+
+El legado es el lector de hiredis 0.14.1, sin modificar, con un almacén nuestro
+encima. *Lo que Shadow Twin encuentra*: un comando escrito con una cadena
+simple (`*1 +PING`) en vez de una con su largo. La etapa a mano lo rechaza, y
+este legado lo atiende. hiredis es una biblioteca de cliente y no se escribió
+para leer pedidos: la diferencia es del uso, no un defecto suyo. El caso queda
+en sotDB como los demás.
 
 ## 4. El escritorio
 
@@ -555,7 +609,8 @@ el build.
 
 Acá "slot" es la unidad de confinamiento: lo que queda del otro lado de
 `mercury_gate`. En el slot 0 es `lucas_slot_0` y su sotBox; en el slot 1,
-`sothyper_vmm_0` y su VM; en el slot 2, `lucas_slot_2` y su sotBox.
+`sothyper_vmm_0` y su VM; en el slot 2, `lucas_slot_2` y su sotBox; en el slot 3, `lucas_slot_3` y su
+sotBox.
 
 **Qué se quiere garantizar.**
 
@@ -579,9 +634,11 @@ Acá "slot" es la unidad de confinamiento: lo que queda del otro lado de
 | Microkit (herramienta, cargador, inicializador, monitor) | traducen el SDF a capacidades |
 | el SDF | es la política |
 | `mercury_gate` y los reconocedores generados | son el filtro; el gate enruta cada conexión a un slot, guarda la atenuación de cada uno y firma las cápsulas de cada enlace |
+| la máquina de sesión (`mercury/gate/session.c`) y las tablas de cada protocolo | deciden si un mensaje del contrato le toca a su conexión. Verificadas con CBMC dentro de sus cotas (sección 6) |
+| la etapa de los largos de RESP (`mercury/resp/resp_wire.c`, dentro del gate) | escrita a mano: arma el registro que juzga el contrato. Si no dice lo mismo que el mensaje, G1 y G2 caen para el slot 3 |
 | la etapa de enlace de DNP3 (`mercury/dnp3/dnp3_link.c`, dentro del gate) | escrita a mano: comprueba los CRC y arma el registro que juzga el contrato. Si el registro no dice lo mismo que la trama, G1 y G2 caen para el slot 2 |
 | `comic-rs` | genera los reconocedores |
-| `lucas_slot_0`, `lucas_slot_2` | cada uno abre las cápsulas de su slot para un proceso que no tiene otra forma de recibirlas; si le entrega otra cosa, G1 cae para ese slot |
+| `lucas_slot_0`, `lucas_slot_2`, `lucas_slot_3` | cada uno abre las cápsulas de su slot para un proceso que no tiene otra forma de recibirlas; si le entrega otra cosa, G1 cae para ese slot |
 | Ed25519, SHA-256 y SHA-512 de `mercury/capsules/` | sin ellos la firma no dice nada; son propios, probados contra vectores publicados y no auditados |
 | el compilador de C | compila todo lo anterior |
 
@@ -1006,17 +1063,17 @@ formalmente. Lo que hay, y lo que quedó afuera a propósito:
     pertenece al contrato: un pedido así se corta y una respuesta así no sale.
     Una estación real con muchos puntos contesta en varios fragmentos; con
     este contrato, no pasa.
-  - **La secuencia `SELECT` → `OPERATE`.** Cada pedido se juzga solo. Con el
-    slot en lectura y escritura un `OPERATE` pasa aunque no haya habido
-    `SELECT`; que el legado lo exija es asunto del legado.
+  - **La secuencia `SELECT` → `OPERATE`.** *(Hecha en v0.8.)* Hasta v0.7 cada
+    pedido se juzgaba solo y un `OPERATE` pasaba aunque no hubiera habido
+    `SELECT`.
   - **Las respuestas no solicitadas**, su confirmación y las funciones que
     las habilitan. Una respuesta no solicitada del slot se corta y se cuenta.
   - **El modo confirmado de la capa de enlace y sus tramas de gestión**
     (`RESET_LINK_STATES`, `TEST_LINK_STATES`, `REQUEST_LINK_STATUS`, `ACK`,
-    `NACK`). Tiene una consecuencia práctica que conviene saber: un maestro
-    que sondea el enlace con `REQUEST_LINK_STATUS` para mantener viva la
-    conexión TCP, como recomienda la norma, se queda sin conexión en
-    hardening. Admitirlas es escribir la máquina de estados del enlace.
+    `NACK`). *(`REQUEST_LINK_STATUS` pertenece desde v0.8.)* Hasta v0.7 un
+    maestro que sondeaba el enlace para mantener viva la conexión TCP, como
+    recomienda la norma, se quedaba sin ella en hardening. Las demás siguen
+    afuera: admitirlas es escribir la máquina de estados del enlace.
   - **La autenticación segura** (SAv5) y las funciones de archivo.
   - **Los objetos.** Son bytes opacos: el contrato exige que haya lugar para
     un encabezado donde tiene que haberlo, y nada más. No valida grupo,
@@ -1229,6 +1286,42 @@ Los tres defectos:
   invariantes del SDF. Tampoco mide canales laterales. Con el anillo lleno sin
   parar, el pedido más lento de un vecino tardó menos de 0,2 s; es una medición
   en QEMU con la máquina libre, no una garantía de tiempo.
+
+**Lo que agrega v0.8, y sus límites.** Estado de sesión acotado, un tercer
+protocolo y verificación acotada de las dos cosas. Tampoco acá hay pruebas
+formales.
+
+| Qué | Herramienta | Qué se comprobó | Con qué cotas |
+|---|---|---|---|
+| la tabla de sesión de DNP3, con el motor que la interpreta | CBMC | un `OPERATE` pasa **si y solo si** antes hubo su `SELECT`, con la misma marca y la misma clave, después su confirmación, y ningún otro pedido en el medio | toda secuencia de 6 mensajes de cualquier clase |
+| la tabla de sesión de RESP | CBMC | ningún pedido pasa con otro sin contestar, y ninguna respuesta sale si no es de la clase del pendiente | toda secuencia de 6 mensajes |
+| el motor (`session.c`) | CBMC | ningún acceso fuera de la tabla ni de la clave; lo que ninguna regla nombra no pasa | cualquier tabla de 3 reglas; claves de hasta 6 bytes, y las que no entran |
+| `mercury/resp/resp_wire.c` | CBMC | ningún acceso fuera del mensaje ni del registro; delimitar y reconocer no se contradicen | cualquier mensaje de hasta **20 bytes**; el contrato admite hasta 292 |
+
+- *Lo que se verificó es la máquina, no el protocolo.* Que `proto_dnp3.c` arme
+  bien el evento de cada mensaje (qué es la secuencia, qué son los objetos) lo
+  sostienen 17 casos de `gate_test.c` y lo que se ve en QEMU, no una
+  herramienta.
+- *No hay tiempo.* La norma de DNP3 le pone un plazo a la selección. El gate no
+  tiene reloj: el plazo lo sigue haciendo cumplir la estación.
+- *Es más estricto que la norma en un caso.* Una estación contesta de nuevo un
+  `OPERATE` repetido, por si se perdió la respuesta. Acá el segundo no pasa,
+  porque su `SELECT` ya se usó. Sobre TCP una respuesta no se pierde sin que se
+  pierda la conexión, así que en la práctica no debería importar.
+- *RESP sin encadenar.* Un cliente que manda varios comandos sin esperar se
+  queda sin conexión. Redis lo permite y es una forma común de usarlo.
+- *RESP es un subconjunto chico*, de RESP2: sin transacciones, sin
+  suscripciones, sin arreglos en las respuestas, sin autenticación. Las claves
+  y los valores son bytes opacos: el contrato acota su largo, no su contenido.
+- *El legado de RESP es en parte nuestro.* El lector es hiredis sin modificar;
+  los comandos y el almacén los escribimos para esto. El hallazgo de Shadow
+  Twin sale de cómo el lector entrega lo que lee, no de un servidor de verdad.
+- *Las respuestas de la secuencia no se auditan con el gemelo.* Un gemelo recién
+  arrancado no sabe qué hubo antes: de lo que la sesión corta solo se vuelve a
+  juzgar el contrato.
+- *El modelo independiente es del mismo autor.* `tests/resp_vectors.py` juzga
+  6167 mensajes con otra técnica que el lector en C, y coinciden en todos. Un
+  malentendido compartido de RESP no se vería.
 
 ## 7. Niveles de ejecución
 

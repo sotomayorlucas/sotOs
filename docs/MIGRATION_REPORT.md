@@ -815,11 +815,66 @@ ese Kani pide. Pesan unos 900 MiB y se bajan aparte.
   dos están anotados en `core/sotdb/README.md`.
 - No hay marcas `TODO(clementina)` nuevas. La de Kani en sotDB se cerró.
 
+### 7.11 v0.8.0: contratos con estado y un tercer protocolo
+
+**Qué cambió.**
+
+| Antes (v0.7.0) | Ahora |
+|---|---|
+| lo único que el gate recordaba de una conexión eran los pedidos sin contestar | además, el estado de una máquina de sesión acotada que declara cada protocolo como una tabla (`mercury/gate/session.h`). `gate.c` no sabe qué significa |
+| en DNP3 un `OPERATE` pasaba sin su `SELECT` | se corta: tiene que seguir a su `SELECT` confirmado, con los mismos objetos y la secuencia siguiente |
+| un maestro que sondeaba el enlace se quedaba sin conexión en hardening | `REQUEST_LINK_STATUS` y `LINK_STATUS` pertenecen a los contratos, que pasan a `dnp3.request v2` y `dnp3.response v2`. Aceptan todo lo que aceptaban las v1 |
+| dos protocolos, los dos industriales | tres: RESP (el de Redis), en un slot nuevo, con su contrato, su sesión, sus señuelos y su gemelo |
+| 3 slots, 27 PDs | 4 slots, 31 PDs (30 en RISC-V, sin el slot 1). El slot 3 es el primero sin ventana |
+| `mercury status` decía todo de todos los slots | un resumen con un renglón por slot; `mercury status slot<n>` da el detalle. Con cuatro slots el texto ya no entraba en su mensaje |
+| `check_sdf.py`: 62, 50 y 12 defectos plantados | 68, 56 y 12. I10 distingue los slots con ventana de los que no tienen |
+| `smoke_qemu.py`: 94 comprobaciones (62 en RISC-V) | 113 (81) |
+
+**Qué se escribió.** Todo es nuevo. `mercury/gate/session.[ch]`,
+`mercury/gate/proto_resp.c` y `resp_decoy.[ch]`, `mercury/resp/`,
+`mercury/shadow_twin/audit_resp.c`, dos gramáticas, el invitado
+`execution/lucas/guest/resp/` y sus pruebas. **LucAs no cambió**: `lucas.c` es
+el mismo archivo, con dos variantes más, y sigue en 17 llamadas.
+
+**Terceros nuevos.** hiredis 0.14.1 (BSD-3-Clause), fijado por commit y sin
+modificar: se compilan `read.c` y `sds.c` dentro del programa invitado del slot
+3 y en ningún otro binario. Se eligió la serie 0.14 porque es la última que lee
+solo RESP2.
+
+**Contratos congelados que se extendieron.** `sot/mercury_events.h` ganó al
+final `SOT_MEV_STATUS_SESSION`. Los contratos de DNP3 cambiaron de versión, y
+con ella de identidad: las cápsulas y los `.mrepro` nuevos llevan la de la v2.
+
+**Decisiones que conviene conocer.**
+
+- *La sesión va en una tabla aparte y no en `comic`.* P-13 dejaba planteada la
+  pregunta. Meterla en el lenguaje agrandaba lo que hay que verificar en P-02;
+  una tabla que solo compara por igualdad se puede verificar entera, y se hizo.
+- *La confirmación de un `SELECT` es el eco exacto.* Los objetos son opacos para
+  el contrato, así que el gate no lee el estado de cada control: si la respuesta
+  no es idéntica al pedido, algo no quedó seleccionado.
+- *RESP va de a un pedido.* Fue lo que permitió exigir que cada respuesta sea de
+  la clase de su comando. La alternativa era una cola de clases pendientes, que
+  es más estado; si hace falta encadenar, es por ahí.
+- *Lo que la sesión corta no va al gemelo.* Lo contrario daba un hallazgo falso
+  en cada `OPERATE` suelto.
+
+**Qué quedó a medias o sin hacer.**
+
+- **P-13 no está cerrado.** Falta lo que pide más memoria o tiempo: reensamblar
+  fragmentos, respuestas no solicitadas, el modo confirmado del enlace y los
+  plazos.
+- **Los señuelos siguen sin estado.** Quien escribe y relee en deception ve la
+  tabla.
+- **Las secuencias no se auditan.** Cada muestra va a un gemelo recién
+  arrancado.
+- No hay marcas `TODO(clementina)` nuevas.
+
 ### 7.5 Cosas que conviene saber antes de confiar en esto
 
 - **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
   2026-12-30, v0.4.0 incluida; v0.5.0 (las dos arquitecturas) entre el
-  2026-12-30 y el 2026-12-31; y v0.6.0 y v0.7.0 (las dos) el 2026-12-31. No hay
+  2026-12-30 y el 2026-12-31; y v0.6.0, v0.7.0 y v0.8.0 (las dos) el 2026-12-31. No hay
   hardware real ni otra versión de QEMU.
   Las pruebas en QEMU dependen del tiempo: con la máquina cargada por otros
   procesos algunas comprobaciones fallan y al repetirlas pasan

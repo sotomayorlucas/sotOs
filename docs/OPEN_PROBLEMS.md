@@ -30,7 +30,7 @@ encarar está en [ROADMAP.md](ROADMAP.md).
 | P-10 | `wayland_bridge`: **hecho en v0.2 sobre sotHyper** con un cliente Wayland de socket; falta lo que pide un toolkit (GTK/SDL) y un transporte de píxeles que rinda | Gráficos | TP largo |
 | P-11 | sotFS como PD: **una bitácora con WAL y CRC64 sobre virtio-blk desde v0.3, y sotDB (transaccional, con hashes) para los artefactos desde v0.6**; quedan cargar imágenes desde ahí, autenticar lo persistido, recuperar espacio y el grafo | SO / FS | tesis |
 | P-12 | Probar las invariantes del SDF en vez de chequearlas | Métodos formales | TP |
-| P-13 | Contratos con estado. **v0.4 dejó la lista de lo que DNP3 necesita y hoy se corta** | Lenguajes | tesis |
+| P-13 | Contratos con estado: **v0.8 hizo la parte acotada** (una máquina de sesión por conexión, como tabla); quedan el reensamblado, el tiempo y lo que puede iniciar el slot | Lenguajes | tesis |
 
 ---
 
@@ -449,6 +449,14 @@ está escrita a mano en `gate.c` (`on_response()` correlaciona con el pedido
 pendiente). Extender comic, o agregar un lenguaje de sesiones al lado, para que
 también eso se genere.
 
+**Lo que hay desde v0.8.** Cada protocolo puede declarar una máquina de estados
+finita como una tabla de reglas, y un motor común la interpreta para cada
+conexión (`mercury/gate/session.h`). Lo que se recuerda está acotado: un
+estado, un byte y una clave de hasta 256 bytes. Con eso se resolvieron la
+secuencia `SELECT` → `OPERATE` de DNP3 y la clase de respuesta de RESP, y las
+dos tablas se verificaron con CBMC. Es un lenguaje de sesiones muy chico: solo
+compara por igualdad. Lo que sigue abierto es lo que pide más que eso.
+
 Un caso concreto que dejó v0.3: los señuelos del perfil deception
 (`mercury/gate/decoy.c`) son una tabla sin estado, así que quien escribe un
 registro y lo relee ve el valor de la tabla y no el que escribió. Un señuelo
@@ -464,9 +472,9 @@ protocolo real:
 | Qué necesita DNP3 | Qué estado es | Qué pasa hoy |
 |---|---|---|
 | Mensajes de varios fragmentos de aplicación, y fragmentos de varios segmentos de transporte | reensamblado: secuencias, primero y último, un buffer acotado por conexión | el contrato exige `FIR=1` y `FIN=1`: lo demás no pertenece y se corta. Una estación con muchos puntos, que contesta en varios fragmentos, no pasa |
-| `SELECT` y después `OPERATE` con el mismo objeto, dentro de un plazo | un pedido previo recordado, y tiempo | cada pedido se juzga solo. Con el slot en lectura y escritura un `OPERATE` pasa sin `SELECT`; en solo lectura se cortan los dos |
+| `SELECT` y después `OPERATE` con el mismo objeto, dentro de un plazo | un pedido previo recordado, y tiempo | **hecho en v0.8, menos el plazo**: el gate no tiene reloj |
 | Respuestas no solicitadas, su `CONFIRM` y habilitarlas o deshabilitarlas | quién puede iniciar, y qué confirmación se espera | no pertenecen a ningún contrato: se cortan y se cuentan |
-| Capa de enlace en modo confirmado y sus tramas de gestión (`RESET_LINK_STATES`, `TEST_LINK_STATES`, `REQUEST_LINK_STATUS`, `ACK`, `NACK`) | la máquina de estados del enlace, con su bit FCB | no pertenecen: un maestro que sondea el enlace para mantener la conexión se queda sin ella |
+| Capa de enlace en modo confirmado y sus tramas de gestión (`RESET_LINK_STATES`, `TEST_LINK_STATES`, `REQUEST_LINK_STATUS`, `ACK`, `NACK`) | la máquina de estados del enlace, con su bit FCB | `REQUEST_LINK_STATUS` pertenece desde v0.8; las demás, no |
 | Autenticación segura (SAv5) | desafío y respuesta, claves de sesión | las funciones de autenticación no pertenecen |
 | Que una respuesta corresponda a su pedido | hoy, lo único que se recuerda | la secuencia de aplicación y las direcciones invertidas, con sus límites (`mercury/gate/proto_dnp3.c`) |
 | Un legado que no contesta un pedido repetido | lo que el legado recuerda | el gemelo se reinicia en cada muestra (P-06) |

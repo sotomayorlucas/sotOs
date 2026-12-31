@@ -12,7 +12,7 @@
 | **v0.5** | Portabilidad RISC-V (`rv64gc`) | hecha sobre QEMU, con lo que quedó afuera anotado abajo |
 | **v0.6** | sotDB dentro de `sotfs`: evidencia transaccional y autenticada por hashes | hecha, con lo que quedó afuera anotado abajo |
 | **v0.7** | Verificación acotada: lo que se pueda comprobar con herramientas, dicho con su alcance | hecha, con lo que quedó afuera anotado abajo |
-| **v0.8** | Contratos con estado (P-13) | pendiente |
+| **v0.8** | Contratos con estado (P-13) y un tercer protocolo (RESP) | hecha, con lo que quedó afuera anotado abajo |
 | **v0.9** | Compatibilidad y escritorio; evidencia firmada | pendiente |
 | **v1.0 Clementina** | Cierre: contratos congelados, auditoría, distribución estable y reproducible | pendiente |
 
@@ -197,11 +197,28 @@ de la memoria en los anillos. Qué dice y qué no dice cada resultado está en
 (`sot/stream.h`), los cinco PDs que lo hablan, `core/sotdb/` (enganches de los
 arneses y un arreglo del asignador), `third_party/`, el `Makefile` y `tests/`.
 
+**v0.8 · contratos con estado.** Lo que entró (v0.8.0):
+
+- *Una máquina de sesión por conexión*, acotada, que cada protocolo declara como
+  una tabla y que interpreta un motor común. Sin máquinas de estado escritas a
+  mano en `gate.c`, que era la condición.
+- *DNP3*: un `OPERATE` pasa solo después de su `SELECT` confirmado, y el sondeo
+  del enlace pertenece al contrato.
+- *RESP como tercer protocolo*, en un slot nuevo sin ventana: siete comandos, de
+  a un pedido, cada respuesta de la clase de su comando, solo lectura, señuelos
+  y su gemelo. En `gate.c` cambió una fila de la tabla.
+- *Las tablas, verificadas* con CBMC para toda secuencia de seis mensajes, y el
+  lector de RESP para todo mensaje de hasta 20 bytes.
+
+Lo que quedó afuera **a propósito**: lo que pide memoria sin una cota chica
+(reensamblar), y encadenar pedidos en RESP. Lo que quedó afuera **porque no hay
+con qué**: los plazos (el gate no tiene reloj). Está en
+[OPEN_PROBLEMS.md](OPEN_PROBLEMS.md), P-13. Tocó `mercury/`, `system/`,
+`core/orch/`, `userland/sotsh/`, `execution/lucas/guest/`, `third_party/`, el
+`Makefile` y `tests/`.
+
 **Lo que sigue, en orden.**
 
-- **v0.8 · contratos con estado** (P-13): lo que DNP3 necesita y hoy se corta
-  (seleccionar y después operar, fragmentos, respuestas no solicitadas), sin
-  máquinas de estado escritas a mano en `gate.c`.
 - **v0.9 · compatibilidad y escritorio.** Software sin modificar por el camino
   de sotHyper y `wayland_bridge` (principio 1), y evidencia firmada: la raíz
   de sotDB con un contador, que es lo que falta para notar un disco vuelto
