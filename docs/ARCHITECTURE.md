@@ -287,8 +287,12 @@ Shadow Twin está fuera del camino de datos. El tiempo lo marca `shadow_tick`
 ([tick.c](../mercury/shadow_twin/tick.c)): un PD que solo avisa y cede el
 procesador, con un presupuesto mínimo y un período de 100 ms. En seL4 MCS el
 kernel no le repone el presupuesto hasta el período siguiente, así que cada
-vuelta de su lazo es un tick. Es una cota inferior de tiempo, no un reloj: el
-watchdog puede tardar de más, nunca de menos. Para probarlo hay un gancho
+vuelta de su lazo es un tick. No es un reloj: el watchdog puede tardar de más, y
+también un poco de menos. Si la máquina entera se atrasa (QEMU sin procesador, por
+ejemplo), los períodos atrasados llegan juntos y se cuentan como si acabaran de
+pasar. Hasta v1.0 este documento decía "nunca de menos"; se midió una vez 2,4
+segundos sobre un plazo de 3, con el anfitrión saturado. Lo peor que hace un
+plazo corto es reiniciar un gemelo sano y contarlo. Para probarlo hay un gancho
 explícito, `shadow inject stall`, que le retiene al gemelo el fin de flujo de
 la próxima muestra y lo deja de verdad bloqueado; solo llega por el canal de
 control del operador y queda contado.

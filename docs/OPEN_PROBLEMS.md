@@ -177,7 +177,7 @@ por enlace, la semilla solo en el emisor, aprovisionamiento en el build con
   cuenta, se anuncia (`TIMEOUT`) y se reinicia, sin que el slot real se entere.
   El tiempo no sale del timer de sDDF (lo comparte `net_stack`, del lado no
   confiable) sino de `shadow_tick`, un PD cuyo período de planificación de MCS
-  hace de reloj (`mercury/shadow_twin/tick.c`). Es una cota inferior, no un
+  hace de reloj (`mercury/shadow_twin/tick.c`). Es una cuenta de períodos, no un
   reloj. Se prueba con un cuelgue provocado (`shadow inject stall`).
 - **`.mrepro` persistidos.** Por cada hallazgo, el gate persiste en sotFS la
   entrada cruda, el veredicto del contrato, el veredicto y la respuesta del

@@ -15,8 +15,8 @@
  * canal que el de mercury_shadow.
  *
  * Qué garantiza y qué no:
- *  - Entre dos ticks pasa por lo menos un período: el watchdog puede tardar
- *    de más, nunca de menos.
+ *  - Cada tick corresponde a un período. El watchdog puede tardar de más; y si
+ *    la máquina se atrasó, los períodos atrasados llegan juntos y vence antes.
  *  - Puede atrasarse si PDs de mayor prioridad ocupan el procesador. No es un
  *    reloj de pared y no sirve para medir duraciones con precisión.
  *  - Depende de la reposición de presupuesto de MCS. En un kernel sin MCS este
