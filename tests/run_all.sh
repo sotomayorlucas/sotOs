@@ -48,6 +48,7 @@ run "mercury_gate: un slot ausente (host)" $B/host/gate_test sin-slot1
 run "sotFS: reparto del disco en dos zonas, WAL con CRC64, cortes a mitad de escritura, bits cambiados, bitacora llena y formato viejo rechazado (host)" $B/host/sotfs_test
 run "almacen de artefactos sobre sotDB: claves, troceo, falla en cada operacion del disco, bits cambiados, vuelta atras, panico y pila (host)" $B/host/store_test
 run "lector independiente de sotDB (Python) contra una base que escribio el motor, y un bit cambiado en cada pagina" python3 tests/sotdb_image_check.py
+run "Z Server: superficies, escena, politica de ventanas, reinicio de z-wm, portapapeles y captura senuelo (host)" $B/host/zserver_test
 run "compositor: clics, arrastre, buffers y marcos (host)" $B/host/compositor_test
 run "cargador de invitados (host)" $B/host/loader_test $B/guest/modbus_server.elf
 run "dAVE: el cargador de PE32+ con un ejecutable de Windows ARM64 de verdad, y roto de todas las formas (host)" $B/host/pe_test $B/guest/gauge.exe
