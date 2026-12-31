@@ -225,11 +225,12 @@ se midió latencia.
 
 ### 7.1 No migrado, con directorio pero sin código
 
-| Pieza | Dónde se explica |
-|---|---|
-| daVE | `execution/dave/README.md` |
+Hoy, nada. sotFS dejó esta lista en v0.3 (ver 7.6) y dAVE en v0.9: se escribió
+de nuevo, mucho más chico que el daVE del sotOs anterior, que no se migró
+(`execution/dave/README.md`).
 
-sotFS dejó esta lista en v0.3: ver 7.6.
+Las dos tablas de abajo se pusieron al día en v1.2. El detalle de cada versión
+está en su entrada, de 7.4 a 7.15.
 
 ### 7.2 Incompleto
 
@@ -237,15 +238,15 @@ sotFS dejó esta lista en v0.3: ver 7.6.
 |---|---|
 | sotHyper | introspección, varios puertos y contratos, egreso gobernado, un reloj propio, endurecer la emulación de dispositivos, Shadow Twin para una nanoVM, varios vCPU, y un reinicio que sea confiable con conexiones entrando (hoy no lo es). Desde v0.2 es el slot 1 del escritorio (red por Split-TCP, consola virtio, control desde `sotsh`, ventanas por `wayland_bridge`); límites en `execution/sothyper/README.md` |
 | LucAs | todo salvo 17 llamadas de un proceso de un hilo, en aarch64 y, desde v0.5, en riscv64; el problema de x7 (P-01) no está resuelto en aarch64 y en riscv64 tiene otra forma. El slot gráfico de v0.2 (9 llamadas más) se retiró |
-| `mercury_gate` | gobierna dos slots desde v0.2, con un solo contrato para todos; desde v0.3 con un cupo de conexiones por slot, tablas de señuelos y evidencia persistida; sin estado de sesión (P-13) |
-| `wayland_bridge` | corre sobre sotHyper desde v0.2 con un cliente Wayland de socket. Falta lo que pide un toolkit (GTK, SDL), un rootfs con esas bibliotecas y un transporte de píxeles que rinda (`userland/wayland_bridge/README.md`) |
-| Shadow Twin | audita solo el slot 0. Desde v0.3 tiene watchdog y `.mrepro` persistidos. Faltan: minimización, comparar respuestas, proyección de la dirección en lecturas, y un cuelgue real del gemelo con qué probar el watchdog (hoy se provoca con un gancho) |
-| Cápsulas | firmadas con Ed25519 desde v0.1.1, una clave y una secuencia por enlace (dos enlaces del gate desde v0.2). Faltan rotación y custodia de claves; las de desarrollo son públicas |
-| Compositor | puntero, varias ventanas por cliente, foco por clic, apilado y mover: hechos en v0.2. Faltan redimensionar, popups, subsuperficies, `wl_output`, daño parcial y mouse relativo |
+| `mercury_gate` | gobierna cinco slots (tres en RISC-V) y tres protocolos: Modbus/TCP, DNP3 desde v0.4 y RESP desde v0.8, cada slot con su contrato, su clave, su cupo de conexiones y su tabla de señuelos; desde v0.8 con estado de sesión acotado. Faltan: plazos (no tiene reloj), cargar los contratos desde el disco, y un perfil por slot (hoy es uno para toda la frontera) |
+| `wayland_bridge` | corre sobre sotHyper desde v0.2; desde v0.9 con dos programas de Alpine sin modificar (`havoc` y `swayimg`), hasta tres clientes por nanoVM. Falta lo que pide un toolkit (GTK, Qt, SDL) y un transporte de píxeles que rinda (`userland/wayland_bridge/README.md`) |
+| Shadow Twin | audita los slots 0, 2 y 3, con un gemelo cada uno; no el 1 ni el 4. Desde v0.3 tiene watchdog y `.mrepro` persistidos. Faltan: minimización, comparar respuestas, proyección de la dirección en lecturas, y un cuelgue real del gemelo con qué probar el watchdog (hoy se provoca con un gancho) |
+| Cápsulas | firmadas con Ed25519 desde v0.1.1, una clave y una secuencia por enlace (uno por slot). Faltan rotación y custodia de claves; las de desarrollo son públicas |
+| Compositor | puntero, varias ventanas por cliente, foco por clic, apilado y mover: hechos en v0.2. Desde v1.1 es Z Server: `z_core` compone y `z_wm` decide, y se puede reiniciar con el escritorio en uso. Faltan redimensionar con el puntero, popups, subsuperficies, `wl_output` y mouse relativo |
 | Anillos | de un solo escritor desde v0.1.1. Falta modelarlos bajo memoria débil |
 | Teclado | solo distribución US, sin Caps Lock |
-| Perfil deception | desde v0.3, tablas de señuelos por slot (lecturas con valores estables, eco de escrituras, excepción según el motivo del rechazo), sin estado entre pedidos; nada de personas, red sintética ni señuelos de sotOs |
-| Almacenamiento | desde v0.3, sotFS: una bitácora con CRC64. Desde v0.6 la bitácora guarda solo los eventos y los `.mrepro` y los blobs viven en sotDB, dentro de `sotfs`: transaccional y con un SHA-256 por página. Faltan: cargar imágenes desde ahí, firmar la raíz y notar un disco vuelto atrás, un `barrier` que el medio cumpla, recuperar espacio (7.6 y 7.9) |
+| Perfil deception | desde v0.3, tablas de señuelos por slot (lecturas con valores estables, eco de escrituras, excepción según el motivo del rechazo), sin estado entre pedidos. Desde v1.1, captura de pantalla señuelo; desde v1.2, dos slots marcados como señuelo con huella de red, demora y excepciones del equipo que aparentan (7.15). Nada de personas con estado, red sintética ni señuelos de sotOs, y una sola dirección IP |
+| Almacenamiento | desde v0.3, sotFS: una bitácora con CRC64. Desde v0.6 la bitácora guarda solo los eventos y los `.mrepro` y los blobs viven en sotDB, dentro de `sotfs`: transaccional y con un SHA-256 por página. Desde v0.9 los programas de los slots 3 y 4 se cargan desde ahí, firmados, y la evidencia sale firmada y numerada. Faltan: un ancla contra un disco vuelto atrás (el contador sirve solo si alguien afuera vio un paquete anterior), un `barrier` que el medio cumpla, recuperar espacio (7.6 y 7.9) |
 | Portabilidad | desde v0.5, dos placas de QEMU: `qemu_virt_aarch64` y `qemu_virt_riscv64` (rv64gc), esta sin sotHyper. Ningún hardware real (7.8) |
 | CI | `.github/workflows/ci.yml` está escrito y nunca corrió en GitHub; desde v0.3 cancela la corrida anterior de la misma rama |
 | Estilo | `docs/CODE_STYLE.md` se adoptó a mitad del trabajo. Lo cumplen `mercury/gate/`, `mercury/shadow_twin/`, `execution/lucas/`, `execution/sothyper/`, `userland/mercury-ui/`, `userland/sot-launcher/`, `userland/zserver/`, `userland/wayland_bridge/`, `userland/libsotui/wlc.c`, `drivers/virtio_input/` y `tests/`. Todavía tienen líneas con varias sentencias y funciones largas: `userland/zserver/gpu_backend.c`, `userland/libsotui/vt.c`, `userland/sotsh/main.c` (salvo lo agregado en v0.2), `core/orch/orch.c`, `core/ipc_contracts/include/sot/*.h` (salvo las cabeceras nuevas de v0.3). En v0.3 se reescribió con el estilo la tabla de conexiones de `drivers/net_stack/net_stack.c`; `core/sotfs/` y lo nuevo de `mercury/gate/` lo cumplen |
@@ -985,11 +986,58 @@ en 20 funciones. El escritorio se ve igual: `tests/smoke_qemu.py` no cambió sus
 **Defecto propio que apareció.** Ninguno en lo que ya había. En lo nuevo, una
 cuenta mal escrita al informar buffers rechazados, que el compilador marcó.
 
+### 7.15 v1.2.0: dos clases de slot
+
+**Qué cambió.**
+
+| Antes (v1.1.0) | Ahora |
+|---|---|
+| todos los puertos contestaban con la huella de la pila de red, la misma | los de producción, igual, byte a byte; los dos marcados como señuelo (3 y 4), con el TTL, la ventana, el MSS y las opciones TCP de su perfil |
+| toda respuesta salía apenas llegaba a `net_stack` | las de un slot señuelo se demoran un tiempo acotado que depende de su contenido |
+| un señuelo Modbus contestaba cualquier lectura con valores y cualquier escritura con su eco | la tabla puede decir qué funciones tiene el equipo y si su mapa es fijo: el slot 4 contesta las excepciones 01 y 02 donde las daría ese equipo |
+| deception estaba fuera de la hoja de versiones | la regla de qué paga cada clase de slot está escrita (`ARCHITECTURE.md`, sección 3.16) |
+| `check_sdf.py`: 95, 73 y 12 defectos plantados | 96, 74 y 12 |
+
+**Qué no cambió.** Ningún contrato: no hay regiones, canales ni PDs nuevos, y
+`contracts-1.0.txt` es el mismo. `mercury_gate` ganó trece líneas de código, en su
+módulo de señuelos, que con las tablas de los slots de producción no hacen nada. LucAs
+sigue en 17 llamadas y dAVE en 20 funciones.
+
+**Decisiones que conviene conocer.**
+
+- *La demora está en `net_stack`, no en el gate.* El pedido original la ponía
+  en el gate. El gate no tiene reloj, y dárselo agranda la frontera de todos los
+  slots por algo que usan dos; `net_stack` ya tenía temporizador y está del lado
+  no confiable. `check_sdf.py` tiene un defecto plantado para eso (el 96).
+- *Sin respuestas retenidas, `net_stack` no mira el reloj.* El temporizador de
+  siempre sigue igual. Solo desde que retiene una y hasta el tick siguiente pide
+  la hora.
+- *Los slots 3 y 4 son los señuelos de la imagen de referencia* para que las
+  pruebas tengan de las dos clases. Es una línea de `layout.h`. Sus servicios
+  siguen siendo los de antes: toda la batería anterior pasa sin cambios.
+- *El perfil del gate sigue siendo uno para toda la frontera.* Hacerlo por slot
+  cambia lo que hacen hoy los slots 3 y 4 en hardening. Quedó escrito como
+  pendiente de decidir.
+- *Acordar la escala de ventanas obliga a cumplirla.* La pila se compila sin
+  escala (así salen los slots de producción). La
+  ventana propia se escala al salir y la del par se desescala al entrar; sin lo
+  segundo, a un cliente Linux la pila le creería una ventana de 500 bytes.
+
+**Lo que apareció al medir.** Con el programa de un slot atrás, un pedido tarda
+entre 70 y 130 ms en ir y volver en QEMU, igual en v1.1 y en v1.2 para los slots
+de producción. Cuando contesta el gate (un señuelo), menos de un milisegundo:
+ahí la demora de un slot señuelo es todo lo que se ve, y sale con medio
+milisegundo de error. Por eso la prueba la mide así.
+
+**Defecto propio que apareció.** En la prueba, no en el sistema: la primera
+versión medía la demora con el programa del slot atrás y reintentaba hasta que
+diera bien. Un defecto plantado (respuestas sin demora) pasó sin que lo viera.
+
 ### 7.5 Cosas que conviene saber antes de confiar en esto
 
 - **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
   2026-12-30, v0.4.0 incluida; v0.5.0 (las dos arquitecturas) entre el
-  2026-12-30 y el 2026-12-31; y v0.6.0 a v1.1.0 (las dos) el 2026-12-31. No hay
+  2026-12-30 y el 2026-12-31; y v0.6.0 a v1.2.0 (las dos) el 2026-12-31. No hay
   hardware real ni otra versión de QEMU.
   Las pruebas en QEMU dependen del tiempo: con la máquina cargada por otros
   procesos algunas comprobaciones fallan y al repetirlas pasan

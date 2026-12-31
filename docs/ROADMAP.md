@@ -17,7 +17,7 @@
 | **v0.9** | Compatibilidad y escritorio: dAVE, programas de Linux de verdad, evidencia firmada | hecha, con lo que quedó afuera anotado abajo |
 | **v1.0 Clementina** | Cierre: contratos congelados, estrés, auditoría y la tabla de qué está verificado | hecha |
 | **v1.1** | Z Server: el mecanismo gráfico (`z_core`) separado de la política (`z_wm`) | hecha |
-| **v1.2** | Perfiles: hardening sin maquillaje, deception creíble solo en los slots señuelo | pendiente |
+| **v1.2** | Perfiles: producción sin maquillaje, realismo solo en los slots señuelo | hecha, con lo que quedó afuera anotado abajo |
 
 ## Qué contiene cada una
 
@@ -252,6 +252,30 @@ propósito**: sacar el protocolo Wayland de `z_core` (rompía un contrato
 congelado). Lo que quedó afuera **porque no hay con qué**: cotas grandes en la
 verificación de la escena.
 
+**v1.2 · Dos clases de slot.** Una regla, y lo que hizo falta para cumplirla.
+La regla:
+
+- **Producción (hardening).** Cero complejidad dedicada a no ser reconocido. La
+  seguridad descansa entera en las capacidades de seL4, las gramáticas
+  estrictas de Mercury y la atenuación `ro`/`rw`. Que un atacante detecte que
+  está confinado no es una debilidad.
+- **Señuelo (deception).** Solo los slots marcados como señuelo pagan el costo
+  del realismo: tiempos, huella de red, respuestas fieles al equipo. La TCB de
+  producción no se toca ni crece por esto.
+
+Lo que entró (v1.2.0): qué slot es señuelo, en una línea de `layout.h`; tres
+perfiles de huella TCP/IP en `net_stack` (`linux`, `windows`, `plc`); demora
+acotada de las respuestas de un señuelo, también en `net_stack`; excepciones
+Modbus del equipo que aparenta, como datos de su tabla; y una prueba que mira
+todo eso desde el otro extremo del cable. La captura de pantalla señuelo ya
+estaba (v1.1). Está en la sección 3.16 de
+[ARCHITECTURE.md](ARCHITECTURE.md). Lo que quedó afuera **a propósito**:
+disfrazar lo que se ve desde adentro de un slot (sotHyper, dAVE, LucAs), y poner
+la demora en el gate, que no tiene reloj. Lo que quedó afuera **porque no hay
+con qué**: una dirección IP por slot, que es lo que haría falta para que un
+señuelo resista una batería completa de sondas; y medir los perfiles contra
+equipos reales. Lo que quedó sin decidir: que el perfil del gate sea por slot.
+
 **Lo que sigue después de 1.0**, sin fecha y en el orden en que más cambiaría lo que
 se puede afirmar:
 
@@ -263,10 +287,9 @@ se puede afirmar:
 
 El problema de x7 en LucAs (P-01) sigue sin versión.
 
-Fuera hasta nuevo aviso: el perfil deception completo (personas, red
-sintética). Las dos cosas de las que dependía ese perfil ya están (sotHyper
-detrás de Mercury desde v0.2, sotFS desde v0.3); lo que hay hoy de deception
-son tablas de señuelos sin estado.
+Fuera hasta nuevo aviso: el perfil deception completo (personas con estado,
+red sintética). Lo que hay hoy de deception son tablas de señuelos sin estado
+y, desde v1.2, la huella de red básica y la demora de los slots señuelo.
 
 ## Principios de alcance (v0.2 en adelante)
 
