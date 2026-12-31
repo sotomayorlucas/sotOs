@@ -11,7 +11,9 @@
 #endif
 
 #define STRIDE_MAX (Z_SURFACE_SIDE_MAX * 4u)
+#ifndef COPY_TRIES
 #define COPY_TRIES 3
+#endif
 
 /* Copia los campos, una lectura cada uno. */
 static void copy_fields(const z_surface_ctrl_t *shared, z_surface_ctrl_t *mine)
@@ -42,8 +44,9 @@ static zs_status_t judge(const z_surface_ctrl_t *mine, uint32_t frame_bytes, zs_
     if (mine->width == 0 || mine->height == 0 || mine->width > Z_SURFACE_SIDE_MAX || mine->height > Z_SURFACE_SIDE_MAX) return ZS_E_SIZE;
     if (mine->stride < mine->width * 4u || mine->stride > STRIDE_MAX || (mine->stride & 3u)) return ZS_E_STRIDE;
     uint32_t offset = mine->buf_offset[mine->active_buf_idx];
-    /* En 64 bits: con los topes de arriba nada de esto puede desbordar. */
-    if ((offset & 3u) || (uint64_t)offset + (uint64_t)mine->stride * mine->height > (uint64_t)frame_bytes) return ZS_E_BOUNDS;
+    /* Con los topes de arriba el producto es menor que 2^26: no desborda. La suma va en 64 bits. */
+    uint32_t span = mine->stride * mine->height;
+    if ((offset & 3u) || (uint64_t)offset + span > (uint64_t)frame_bytes) return ZS_E_BOUNDS;
     *out = (zs_snap_t){
         .surface_id = mine->surface_id, .num_bufs = mine->num_bufs, .active_buf_idx = mine->active_buf_idx, .offset = offset,
         .width = mine->width, .height = mine->height, .stride = mine->stride, .format = mine->format,

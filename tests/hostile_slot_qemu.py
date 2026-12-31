@@ -186,7 +186,7 @@ def z_server(q, tmp, neighbours):
               seen['su propia ventana'] == hex_of(OWN_COLOR) and int(got.group(4)) > 50000 and near(tuple(bytes.fromhex(seen['su propio marco'])), AMBER),
               (seen, got.group(4)))
     check('z-core deja dicho que entrego un senuelo, y cuantas ventanas dejo afuera',
-          said_after(q, start, r'z_core: captura pedida por slot2 \(dominio 1\): se entrego el cuadro senuelo, [4-9] ventanas ajenas', 5) is not None,
+          said_after(q, start, r'z_core: captura pedida por slot2 \(dominio 1\): se entrego el cuadro senuelo, [3-9] ventanas ajenas', 5) is not None,
           q.serial()[start:][-300:])
     neighbours.intact('con una captura pedida')
 

@@ -25,7 +25,9 @@
 #pragma once
 #include <stdint.h>
 
+#ifndef Z_SCENE_MAX
 #define Z_SCENE_MAX 32u                 /* superficies en una escena */
+#endif
 #define Z_WM_RING 0x3000u               /* bytes del anillo de eventos */
 
 /* ---- eventos: z-core -> z-wm ---- */
