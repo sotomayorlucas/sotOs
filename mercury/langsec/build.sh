@@ -16,7 +16,7 @@ HAVE_CLANG=0; command -v clang >/dev/null 2>&1 && HAVE_CLANG=1
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
 echo 'int main(void){return 0;}' > out/san.c
 gcc $SAN out/san.c -o out/san 2>/dev/null || { SAN=""; echo "AVISO: sin libasan/libubsan; los drivers de C se construyen SIN sanitizadores"; }
-CONTRACTS="node_descriptor shadow_repro mcp1_envelope modbus_tcp_request modbus_tcp_response torture torture_vm"
+CONTRACTS="node_descriptor shadow_repro mcp1_envelope modbus_tcp_request modbus_tcp_response dnp3_request dnp3_response torture torture_vm"
 for n in $CONTRACTS; do
   [ -f "grammars/$n.comic" ] || continue
   $COMIC emit-c "grammars/$n.comic" > "out/$n.h"

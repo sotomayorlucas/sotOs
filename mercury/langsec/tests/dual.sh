@@ -1,5 +1,5 @@
 #!/bin/sh
-# Oraculo dual sobre los seis contratos: comic/comic.py contra out/comic-rs, orden por orden.
+# Oraculo dual sobre ocho contratos (los seis de MercuriOS y los dos de DNP3 de Clementina v0.4): comic/comic.py contra out/comic-rs, orden por orden.
 # Exige salida identica byte a byte en check (cotas y hash), canon, hash, prefix, emit-c, emit-rs,
 # emit-cvm y emit-cvm1. Imprime el SHA-256 de cada artefacto para que quede en el registro.
 # uso: tests/dual.sh [RUTA_A_COMIC_RS]    Sale con 1 si algo difiere.
@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 RS=${1:-out/comic-rs}
 D=out/dual; mkdir -p $D
 fail=0
-for n in node_descriptor mcp1_envelope shadow_repro modbus_tcp_request torture torture_vm; do
+for n in node_descriptor mcp1_envelope shadow_repro modbus_tcp_request dnp3_request dnp3_response torture torture_vm; do
   G=grammars/$n.comic
   line="$n:"
   for c in check canon hash prefix emit-c emit-rs emit-cvm emit-cvm1; do
@@ -24,5 +24,5 @@ for n in node_descriptor mcp1_envelope shadow_repro modbus_tcp_request torture t
   echo "$line"
   echo "  $(cat $D/$n.check.rs)"
 done
-[ $fail = 0 ] && echo "dual: los 6 contratos dan las 8 salidas identicas byte a byte en los dos front-ends" || echo "dual: HAY DIFERENCIAS"
+[ $fail = 0 ] && echo "dual: los 8 contratos dan las 8 salidas identicas byte a byte en los dos front-ends" || echo "dual: HAY DIFERENCIAS"
 exit $fail

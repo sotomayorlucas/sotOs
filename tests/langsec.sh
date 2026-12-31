@@ -16,12 +16,12 @@ echo "== gramaticas que deben rechazarse, contra los dos front-ends =="; python3
 echo "== fuzz dual de front-ends =="
 python3 tests/fuzz_dual.py 2000 4 | tail -1 || fail=1
 echo "== diferencial: interprete de referencia / C generado / Rust generado / interprete de comic-rs =="
-for n in node_descriptor shadow_repro modbus_tcp_request modbus_tcp_response torture torture_vm; do
+for n in node_descriptor shadow_repro modbus_tcp_request modbus_tcp_response dnp3_request dnp3_response torture torture_vm; do
   python3 tests/diff.py grammars/$n.comic out/$n.cdrv out/$n.rdrv out/comic-rs+eval+grammars/$n.comic --n 300 --maxlen 6000 | tail -1 || fail=1
 done
 echo "== verify(): bytecodes y contenedores adversarios =="; out/reject_vm | tail -1 || fail=1
 echo "== comic-vm contra el reconocedor nativo, y hashes de los contenedores =="
-for n in node_descriptor mcp1_envelope shadow_repro modbus_tcp_request modbus_tcp_response torture torture_vm; do
+for n in node_descriptor mcp1_envelope shadow_repro modbus_tcp_request modbus_tcp_response dnp3_request dnp3_response torture torture_vm; do
   python3 tests/mkcorpus.py grammars/$n.comic 300 3 6000 > out/$n.corpus
   out/$n.vmdrv < out/$n.corpus > /dev/null || fail=1
   out/$n.cvm1drv out/$n.cvm1 < out/$n.corpus > out/$n.cvm1.log || fail=1

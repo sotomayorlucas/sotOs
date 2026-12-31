@@ -1,0 +1,74 @@
+// Respuesta DNP3 (estacion remota -> maestro) de UN fragmento en UNA trama de enlace.
+// NUEVO en Clementina v0.4. Lo usa mercury_gate en la direccion de salida del slot y para
+// validar sus propios senuelos antes de mandarlos.
+//
+// Igual que dnp3_request.comic, la entrada es el REGISTRO que arma mercury/dnp3/dnp3_link.c
+// despues de comprobar y quitar los CRC-16, con un byte antepuesto (objects_len) que este
+// contrato cruza con LEN y con el tamano real. Los CRC quedan fuera del contrato.
+//
+// Fuentes: IEEE 1815-2012, clausulas 9.2.4, 8.2 y 4.2.2 (la respuesta lleva dos bytes de
+// indicaciones internas, IIN, despues del codigo de funcion).
+// Decisiones que no salen textuales de la norma:
+//   - solo datos de usuario sin confirmacion de enlace, de la estacion: CTRL == 0x44 exacto;
+//   - direcciones en 0..=0xFFEF;
+//   - un solo segmento de transporte y un solo fragmento de aplicacion (FIR=1, FIN=1);
+//   - UNS=0 y funcion RESPONSE (129) unicamente: una respuesta no solicitada (funcion 130,
+//     UNS=1) y la autenticacion segura (131) NO pertenecen a este lenguaje y no salen;
+//   - CON puede ser 0 o 1 (una respuesta con eventos pide confirmacion de aplicacion);
+//   - los dos bits reservados de IIN2 (6 y 7) en 0;
+//   - los objetos son bytes opacos.
+// MAX_BYTES da 259, como el pedido.
+module dnp3.response v1;
+
+bitfield LinkControl : u8 {
+    function : 4,
+    dfc      : 1,
+    reserved : 1,
+    prm      : 1,
+    dir      : 1,
+}
+
+bitfield TransportHeader : u8 {
+    seq : 6,
+    fir : 1,
+    fin : 1,
+}
+
+bitfield AppControl : u8 {
+    seq : 4,
+    uns : 1,
+    con : 1,
+    fin : 1,
+    fir : 1,
+}
+
+// Indicaciones internas, segundo byte (IEEE 1815, 4.2.2.5).
+bitfield Iin2 : u8 {
+    no_func_code_support : 1,
+    object_unknown       : 1,
+    parameter_error      : 1,
+    event_buffer_overflow : 1,
+    already_executing    : 1,
+    config_corrupt       : 1,
+    pad_zero             : 2,
+}
+
+enum RFunction : u8 {
+    Response = 129,
+}
+
+entrypoint Dnp3Response {
+    field objects_len : u8 where objects_len <= 245;
+    const SYNC        : u8[2] = [0x05, 0x64];
+    field length      : u8 where length == (objects_len + 10);
+    field link_ctrl   : LinkControl where link_ctrl == 0x44;
+    field dst         : u16_le where dst <= 0xFFEF;
+    field src         : u16_le where src <= 0xFFEF;
+    field transport   : TransportHeader where (transport & 0xC0) == 0xC0;
+    field app_ctrl    : AppControl where (app_ctrl & 0xD0) == 0xC0;
+    field fc          : RFunction;
+    field iin1        : u8;
+    field iin2        : Iin2;
+    field objects     : u8[objects_len; max = 245];
+    eof;
+}

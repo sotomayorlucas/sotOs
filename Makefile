@@ -171,7 +171,7 @@ $(B)/net_stack.elf: $(O)/drivers/net_stack/net_stack.o $(LWIP_OBJ) $(B)/libsddf_
 $(B)/comic-rs: $(wildcard mercury/langsec/comic-rs/src/*)
 	@mkdir -p $(B)
 	$(Q)$(RUSTC) -O --edition 2021 -D warnings mercury/langsec/comic-rs/src/main.rs -o $@
-CONTRACTS := modbus_tcp_request modbus_tcp_response mcp1_envelope
+CONTRACTS := modbus_tcp_request modbus_tcp_response mcp1_envelope dnp3_request dnp3_response
 CONTRACT_H := $(patsubst %,$(B)/gen/%.h,$(CONTRACTS))
 $(B)/gen/%.h: mercury/langsec/grammars/%.comic $(B)/comic-rs
 	@mkdir -p $(dir $@)
@@ -431,6 +431,14 @@ $(B)/host/gate_test: tests/host/gate_test.c $(patsubst %,mercury/gate/%.c,gate m
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Itests/host/stubs -Icore/ipc_contracts/include -Isystem/include \
 	    -Imercury/capsules -Imercury/gate -I$(B)/gen -I$(B)/gen/keys -o $@ $(filter %.c,$^)
+# DNP3: la etapa de enlace escrita a mano y los dos reconocedores generados, contra un
+# corpus cuyo veredicto esperado calcula un modelo independiente (tests/dnp3_vectors.py).
+$(B)/host/dnp3_vectors.txt: tests/dnp3_vectors.py tests/dnp3_frames.py
+	@mkdir -p $(dir $@)
+	$(Q)python3 tests/dnp3_vectors.py > $@ 2>/dev/null
+$(B)/host/dnp3_link_test: tests/host/dnp3_link_test.c mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_link.h $(CONTRACT_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Imercury/dnp3 -I$(B)/gen -o $@ $(filter %.c,$^)
 # sotFS: el mismo WAL del PD contra un archivo, con cortes, bits cambiados y disco lleno.
 SOTFS_SRC := core/sotfs/sotfs.c core/sotfs/crc64.c
 $(B)/host/sotfs_test: tests/host/sotfs_test.c $(SOTFS_SRC) mercury/capsules/sha256.c core/sotfs/sotfs.h core/sotfs/crc64.h
@@ -474,7 +482,7 @@ TUNNEL_HOST_CC   = $(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -
 $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST_HDR)
 	@mkdir -p $(dir $@)
 	$(Q)$(TUNNEL_HOST_CC) -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/sotfs_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/sotfs_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf
 test: all nanovm host-tests

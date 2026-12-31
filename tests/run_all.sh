@@ -19,6 +19,7 @@ run "LucAs atiende exactamente 17 llamadas y el andamio grafico ya no existe" py
 run "anillos de un solo escritor (host)" build/host/ring_test
 run "capsulas firmadas (host)" build/host/capsule_test
 run "secuencia de capsulas en un slot (host)" build/host/capsule_intake_test
+run "DNP3: CRC-16 y bloques (a mano) y contrato (generado), contra un modelo independiente (host)" build/host/dnp3_link_test build/host/dnp3_vectors.txt
 run "mercury_gate: separacion entre slots y cupos de conexion (host)" build/host/gate_test
 run "mercury_gate: un slot ausente (host)" build/host/gate_test sin-slot1
 run "sotFS: WAL con CRC64, cortes a mitad de escritura, bits cambiados, disco lleno y blobs con SHA-256 (host)" build/host/sotfs_test
