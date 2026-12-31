@@ -1,0 +1,478 @@
+# Los contratos públicos sot/*.h de sotOs 1.0, como los ve un compilador (tests/check_frozen_contracts.py).
+# Se agrega con --update. Cambiar un renglón que ya está es romper la compatibilidad de la serie 1.
+ctl.h struct sot_ctl_req_t size 24
+ctl.h struct sot_ctl_req_t .op at 0
+ctl.h struct sot_ctl_req_t .op size 2
+ctl.h struct sot_ctl_req_t ._rsvd at 2
+ctl.h struct sot_ctl_req_t ._rsvd size 2
+ctl.h struct sot_ctl_req_t .seq at 4
+ctl.h struct sot_ctl_req_t .seq size 4
+ctl.h struct sot_ctl_req_t .arg at 8
+ctl.h struct sot_ctl_req_t .arg size 16
+ctl.h struct sot_ctl_resp_t size 1512
+ctl.h struct sot_ctl_resp_t .op at 0
+ctl.h struct sot_ctl_resp_t .op size 2
+ctl.h struct sot_ctl_resp_t .status at 2
+ctl.h struct sot_ctl_resp_t .status size 2
+ctl.h struct sot_ctl_resp_t .seq at 4
+ctl.h struct sot_ctl_resp_t .seq size 4
+ctl.h struct sot_ctl_resp_t .len at 8
+ctl.h struct sot_ctl_resp_t .len size 4
+ctl.h struct sot_ctl_resp_t .text at 12
+ctl.h struct sot_ctl_resp_t .text size 1500
+ctl.h const SOT_CTL_PING 1
+ctl.h const SOT_CTL_STATUS 2
+ctl.h const SOT_CTL_SET_PROFILE 3
+ctl.h const SOT_CTL_ATTENUATE 4
+ctl.h const SOT_CTL_SLOT_START 5
+ctl.h const SOT_CTL_SLOT_STOP 6
+ctl.h const SOT_CTL_LOG 7
+ctl.h const SOT_CTL_OK 0
+ctl.h const SOT_CTL_EINVAL 1
+ctl.h const SOT_CTL_EBUSY 2
+ctl.h const SOT_CTL_ENOSYS 3
+ctl.h const SOT_SLOT_STOPPED 0
+ctl.h const SOT_SLOT_RUNNING 1
+ctl.h const SOT_SLOT_EXITED 2
+ctl.h const SOT_SLOT_FAULTED 3
+ctl.h const SOT_CTL_TEXT_MAX 1500
+ctl.h const SOT_CTL_RESP_HDR 12
+ctl.h const SOT_ATT_READ 1
+ctl.h const SOT_ATT_WRITE 2
+ctl.h const SOT_CTL_EXEC 8
+ctl.h const SOT_CTL_EVENT 9
+evidence.h struct sot_evid_hdr_t size 8
+evidence.h struct sot_evid_hdr_t .kind at 0
+evidence.h struct sot_evid_hdr_t .kind size 2
+evidence.h struct sot_evid_hdr_t ._rsvd at 2
+evidence.h struct sot_evid_hdr_t ._rsvd size 2
+evidence.h struct sot_evid_hdr_t .len at 4
+evidence.h struct sot_evid_hdr_t .len size 4
+evidence.h struct sot_mrepro_t size 64
+evidence.h struct sot_mrepro_t .magic at 0
+evidence.h struct sot_mrepro_t .magic size 4
+evidence.h struct sot_mrepro_t .slot at 4
+evidence.h struct sot_mrepro_t .slot size 1
+evidence.h struct sot_mrepro_t .differential at 5
+evidence.h struct sot_mrepro_t .differential size 1
+evidence.h struct sot_mrepro_t .conn at 6
+evidence.h struct sot_mrepro_t .conn size 2
+evidence.h struct sot_mrepro_t .tap_seq at 8
+evidence.h struct sot_mrepro_t .tap_seq size 8
+evidence.h struct sot_mrepro_t .contract_status at 16
+evidence.h struct sot_mrepro_t .contract_status size 2
+evidence.h struct sot_mrepro_t .twin_status at 18
+evidence.h struct sot_mrepro_t .twin_status size 2
+evidence.h struct sot_mrepro_t .contract_err_at at 20
+evidence.h struct sot_mrepro_t .contract_err_at size 4
+evidence.h struct sot_mrepro_t .input_len at 24
+evidence.h struct sot_mrepro_t .input_len size 4
+evidence.h struct sot_mrepro_t .reply_len at 28
+evidence.h struct sot_mrepro_t .reply_len size 4
+evidence.h struct sot_mrepro_t .grammar_hash at 32
+evidence.h struct sot_mrepro_t .grammar_hash size 32
+evidence.h const SOT_EVID_EVENT 1
+evidence.h const SOT_EVID_MREPRO 2
+evidence.h const SOT_TWIN_ACCEPTED 0
+evidence.h const SOT_TWIN_SILENT 255
+evidence.h const SOT_TWIN_TIMEOUT 256
+evidence.h const SOT_TWIN_FAULTED 257
+evidence.h const SOT_MREPRO_MAGIC 827347533
+evidence.h const SOT_MREPRO_INPUT_MAX 260
+evidence.h const SOT_MREPRO_REPLY_MAX 260
+evidence.h const SOT_MREPRO_MAX 584
+export.h struct sot_export_hdr_t size 144
+export.h struct sot_export_hdr_t .magic at 0
+export.h struct sot_export_hdr_t .magic size 8
+export.h struct sot_export_hdr_t .counter at 8
+export.h struct sot_export_hdr_t .counter size 8
+export.h struct sot_export_hdr_t .generation at 16
+export.h struct sot_export_hdr_t .generation size 8
+export.h struct sot_export_hdr_t .mrepro_seq at 24
+export.h struct sot_export_hdr_t .mrepro_seq size 8
+export.h struct sot_export_hdr_t .mrepro_count at 32
+export.h struct sot_export_hdr_t .mrepro_count size 8
+export.h struct sot_export_hdr_t .root at 40
+export.h struct sot_export_hdr_t .root size 32
+export.h struct sot_export_hdr_t .previous at 72
+export.h struct sot_export_hdr_t .previous size 32
+export.h struct sot_export_hdr_t .mrepro_sha256 at 104
+export.h struct sot_export_hdr_t .mrepro_sha256 size 32
+export.h struct sot_export_hdr_t .mrepro_len at 136
+export.h struct sot_export_hdr_t .mrepro_len size 4
+export.h struct sot_export_hdr_t ._rsvd at 140
+export.h struct sot_export_hdr_t ._rsvd size 4
+export.h const SOT_EXPORT_SIGNATURE 64
+export.h const SOT_EXPORT_MAX 792
+export.h text SOT_EXPORT_MAGIC size 8
+export.h text SOT_EXPORT_DOMAIN size 18
+fs_ctl.h const SOT_CTL_FS_MREPRO 32
+fs_ctl.h const SOT_CTL_FS_BLOBS 33
+fs_ctl.h const SOT_CTL_FS_PUT 34
+fs_ctl.h const SOT_CTL_FS_GET 35
+fs_ctl.h const SOT_CTL_FS_SNAPSHOT 36
+fs_ctl.h const SOT_CTL_FS_VERIFY 37
+fs_ctl.h const SOT_CTL_FS_CHUNK 38
+fs_ctl.h const SOT_CTL_FS_EXPORT 39
+fs_ctl.h const SOT_FS_SNAPSHOT_PIN 0
+fs_ctl.h const SOT_FS_SNAPSHOT_RELEASE 1
+fs_ctl.h const SOT_FS_NAME_MAX 32
+fs_ctl.h const SOT_FS_PUT_MAX 1024
+fs_ctl.h const SOT_FS_REQ_MAX 1081
+image.h struct sot_image_hdr_t size 120
+image.h struct sot_image_hdr_t .magic at 0
+image.h struct sot_image_hdr_t .magic size 8
+image.h struct sot_image_hdr_t .slot at 8
+image.h struct sot_image_hdr_t .slot size 4
+image.h struct sot_image_hdr_t .version at 12
+image.h struct sot_image_hdr_t .version size 4
+image.h struct sot_image_hdr_t .len at 16
+image.h struct sot_image_hdr_t .len size 4
+image.h struct sot_image_hdr_t ._rsvd at 20
+image.h struct sot_image_hdr_t ._rsvd size 4
+image.h struct sot_image_hdr_t .sha256 at 24
+image.h struct sot_image_hdr_t .sha256 size 32
+image.h struct sot_image_hdr_t .signature at 56
+image.h struct sot_image_hdr_t .signature size 64
+image.h const SOT_IMAGE_SIGNED 56
+image.h const SOT_IMAGE_MAX 65536
+image.h const SOT_CTL_SLOT_IMAGE 10
+image.h const SOT_IMAGE_CHUNK 1024
+image.h text SOT_IMAGE_MAGIC size 8
+image.h text SOT_IMAGE_DOMAIN size 15
+input.h struct sot_input_event_t size 8
+input.h struct sot_input_event_t .type at 0
+input.h struct sot_input_event_t .type size 2
+input.h struct sot_input_event_t .code at 2
+input.h struct sot_input_event_t .code size 2
+input.h struct sot_input_event_t .value at 4
+input.h struct sot_input_event_t .value size 4
+input.h const SOT_EV_SYN 0
+input.h const SOT_EV_KEY 1
+input.h const SOT_EV_REL 2
+input.h const SOT_EV_ABS 3
+input.h const SOT_REL_WHEEL 8
+input.h const SOT_ABS_X 0
+input.h const SOT_ABS_Y 1
+input.h const SOT_ABS_MAX 32767
+input.h const SOT_BTN_LEFT 272
+input.h const SOT_BTN_RIGHT 273
+input.h const SOT_BTN_MIDDLE 274
+input.h const SOT_KEY_ESC 1
+input.h const SOT_KEY_BACKSPACE 14
+input.h const SOT_KEY_TAB 15
+input.h const SOT_KEY_ENTER 28
+input.h const SOT_KEY_LEFTCTRL 29
+input.h const SOT_KEY_LEFTSHIFT 42
+input.h const SOT_KEY_RIGHTSHIFT 54
+input.h const SOT_KEY_LEFTALT 56
+input.h const SOT_KEY_SPACE 57
+input.h const SOT_KEY_CAPSLOCK 58
+input.h const SOT_KEY_F1 59
+input.h const SOT_KEY_RIGHTCTRL 97
+input.h const SOT_KEY_RIGHTALT 100
+input.h const SOT_KEY_HOME 102
+input.h const SOT_KEY_UP 103
+input.h const SOT_KEY_PAGEUP 104
+input.h const SOT_KEY_LEFT 105
+input.h const SOT_KEY_RIGHT 106
+input.h const SOT_KEY_END 107
+input.h const SOT_KEY_DOWN 108
+input.h const SOT_KEY_PAGEDOWN 109
+input.h const SOT_KEY_DELETE 111
+input.h const SOT_KEY_LEFTMETA 125
+input.h const SOT_KEY_RIGHTMETA 126
+input.h const SOT_MOD_SHIFT 1
+input.h const SOT_MOD_CTRL 4
+input.h const SOT_MOD_ALT 8
+input.h const SOT_MOD_SUPER 64
+mercury_events.h struct sot_mev_t size 64
+mercury_events.h struct sot_mev_t .seq at 0
+mercury_events.h struct sot_mev_t .seq size 8
+mercury_events.h struct sot_mev_t .kind at 8
+mercury_events.h struct sot_mev_t .kind size 1
+mercury_events.h struct sot_mev_t .slot at 9
+mercury_events.h struct sot_mev_t .slot size 1
+mercury_events.h struct sot_mev_t .conn at 10
+mercury_events.h struct sot_mev_t .conn size 2
+mercury_events.h struct sot_mev_t .status at 12
+mercury_events.h struct sot_mev_t .status size 2
+mercury_events.h struct sot_mev_t .field at 14
+mercury_events.h struct sot_mev_t .field size 2
+mercury_events.h struct sot_mev_t .err_at at 16
+mercury_events.h struct sot_mev_t .err_at size 4
+mercury_events.h struct sot_mev_t .len at 20
+mercury_events.h struct sot_mev_t .len size 4
+mercury_events.h struct sot_mev_t .fc at 24
+mercury_events.h struct sot_mev_t .fc size 1
+mercury_events.h struct sot_mev_t ._pad at 25
+mercury_events.h struct sot_mev_t ._pad size 7
+mercury_events.h struct sot_mev_t .head at 32
+mercury_events.h struct sot_mev_t .head size 32
+mercury_events.h struct sot_mev_log_t size 64
+mercury_events.h struct sot_mev_log_t .magic at 0
+mercury_events.h struct sot_mev_log_t .magic size 4
+mercury_events.h struct sot_mev_log_t .cap at 4
+mercury_events.h struct sot_mev_log_t .cap size 4
+mercury_events.h struct sot_mev_log_t .widx at 8
+mercury_events.h struct sot_mev_log_t .widx size 8
+mercury_events.h struct sot_mev_log_t .alerts at 16
+mercury_events.h struct sot_mev_log_t .alerts size 8
+mercury_events.h struct sot_mev_log_t ._rsvd at 24
+mercury_events.h struct sot_mev_log_t ._rsvd size 40
+mercury_events.h struct sot_mev_log_t .ev at 64
+mercury_events.h struct sot_mev_log_t .ev size 64
+mercury_events.h const SOT_MEV_CONN_OPEN 1
+mercury_events.h const SOT_MEV_CONN_CLOSE 2
+mercury_events.h const SOT_MEV_ACCEPT 3
+mercury_events.h const SOT_MEV_REJECT 4
+mercury_events.h const SOT_MEV_ATTENUATED 5
+mercury_events.h const SOT_MEV_DECOY 6
+mercury_events.h const SOT_MEV_FRAMING 7
+mercury_events.h const SOT_MEV_EGRESS_OK 8
+mercury_events.h const SOT_MEV_EGRESS_REJECT 9
+mercury_events.h const SOT_MEV_PROFILE 10
+mercury_events.h const SOT_MEV_DECOY_READ 11
+mercury_events.h const SOT_MEV_DECOY_WRITE 12
+mercury_events.h const SOT_MEV_SHADOW_I 16
+mercury_events.h const SOT_MEV_SHADOW_II 17
+mercury_events.h const SOT_MEV_SHADOW_III 18
+mercury_events.h const SOT_MEV_SHADOW_IV 19
+mercury_events.h const SOT_MEV_SHADOW_ORACLE 20
+mercury_events.h const SOT_MEV_SHADOW_TIMEOUT 21
+mercury_events.h const SOT_MEV_MAGIC 1447379789
+mercury_events.h const SOT_MEV_STATUS_STAGE 64
+mercury_events.h const SOT_MEV_STATUS_SESSION 96
+mercury_status.h struct sot_merc_status_t size 288
+mercury_status.h struct sot_merc_status_t .magic at 0
+mercury_status.h struct sot_merc_status_t .magic size 4
+mercury_status.h struct sot_merc_status_t .seq at 4
+mercury_status.h struct sot_merc_status_t .seq size 4
+mercury_status.h struct sot_merc_status_t .profile at 8
+mercury_status.h struct sot_merc_status_t .profile size 4
+mercury_status.h struct sot_merc_status_t .attenuation at 12
+mercury_status.h struct sot_merc_status_t .attenuation size 4
+mercury_status.h struct sot_merc_status_t .accepted at 16
+mercury_status.h struct sot_merc_status_t .accepted size 8
+mercury_status.h struct sot_merc_status_t .rejected at 24
+mercury_status.h struct sot_merc_status_t .rejected size 8
+mercury_status.h struct sot_merc_status_t .attenuated at 32
+mercury_status.h struct sot_merc_status_t .attenuated size 8
+mercury_status.h struct sot_merc_status_t .decoyed at 40
+mercury_status.h struct sot_merc_status_t .decoyed size 8
+mercury_status.h struct sot_merc_status_t .shadow_alerts at 48
+mercury_status.h struct sot_merc_status_t .shadow_alerts size 8
+mercury_status.h struct sot_merc_status_t .conns at 56
+mercury_status.h struct sot_merc_status_t .conns size 8
+mercury_status.h struct sot_merc_status_t .nslots at 64
+mercury_status.h struct sot_merc_status_t .nslots size 4
+mercury_status.h struct sot_merc_status_t .slot_attenuation at 68
+mercury_status.h struct sot_merc_status_t .slot_attenuation size 16
+mercury_status.h struct sot_merc_status_t ._pad_v03 at 84
+mercury_status.h struct sot_merc_status_t ._pad_v03 size 4
+mercury_status.h struct sot_merc_status_t .decoy_exceptions at 88
+mercury_status.h struct sot_merc_status_t .decoy_exceptions size 8
+mercury_status.h struct sot_merc_status_t .decoy_reads at 96
+mercury_status.h struct sot_merc_status_t .decoy_reads size 8
+mercury_status.h struct sot_merc_status_t .decoy_writes at 104
+mercury_status.h struct sot_merc_status_t .decoy_writes size 8
+mercury_status.h struct sot_merc_status_t .slot_decoyed at 112
+mercury_status.h struct sot_merc_status_t .slot_decoyed size 32
+mercury_status.h struct sot_merc_status_t .more_attenuation at 144
+mercury_status.h struct sot_merc_status_t .more_attenuation size 48
+mercury_status.h struct sot_merc_status_t .more_decoyed at 192
+mercury_status.h struct sot_merc_status_t .more_decoyed size 96
+mercury_status.h const SOT_PROFILE_HARDENING 0
+mercury_status.h const SOT_PROFILE_DECEPTION 1
+mercury_status.h const SOT_MERC_STATUS_MAGIC 1398031181
+mercury_status.h const SOT_MERC_STATUS_SLOTS 4
+mercury_status.h const SOT_MERC_STATUS_MORE 12
+mercury_status.h const SOT_MERC_STATUS_SLOTS_MAX 16
+mercury_status.h const SOT_MERC_SLOT_ABSENT 4294967295
+mercury_status.h const SOT_MERC_STATUS_V02_BYTES 88
+ring.h struct sot_ring_hdr_t size 64
+ring.h struct sot_ring_hdr_t .magic at 0
+ring.h struct sot_ring_hdr_t .magic size 4
+ring.h struct sot_ring_hdr_t .cap_hint at 4
+ring.h struct sot_ring_hdr_t .cap_hint size 4
+ring.h struct sot_ring_hdr_t .tail at 8
+ring.h struct sot_ring_hdr_t .tail size 4
+ring.h struct sot_ring_hdr_t .dropped at 12
+ring.h struct sot_ring_hdr_t .dropped size 4
+ring.h struct sot_ring_hdr_t ._pad at 16
+ring.h struct sot_ring_hdr_t ._pad size 48
+ring.h struct sot_ring_ack_t size 8
+ring.h struct sot_ring_ack_t .head at 0
+ring.h struct sot_ring_ack_t .head size 4
+ring.h struct sot_ring_ack_t .resyncs at 4
+ring.h struct sot_ring_ack_t .resyncs size 4
+ring.h struct sot_ring_t size 32
+ring.h struct sot_ring_t .h at 0
+ring.h struct sot_ring_t .h size 8
+ring.h struct sot_ring_t .ack at 8
+ring.h struct sot_ring_t .ack size 8
+ring.h struct sot_ring_t .data at 16
+ring.h struct sot_ring_t .data size 8
+ring.h struct sot_ring_t .cap at 24
+ring.h struct sot_ring_t .cap size 4
+ring.h struct sot_duplex_t size 64
+ring.h struct sot_duplex_t .tx at 0
+ring.h struct sot_duplex_t .tx size 32
+ring.h struct sot_duplex_t .rx at 32
+ring.h struct sot_duplex_t .rx size 32
+ring.h const SOT_RING_MAGIC 1381257043
+ring.h const SOT_RING_HDR 64
+ring.h const SOT_RING_ACK_BYTES 4096
+ring.h const SOT_REC_MAX 2048
+shadow_ctl.h const SOT_SHADOW_INJECT_STALL 1
+shadow_ctl.h const SOT_CTL_SHADOW_INJECT 40
+shadow_tap.h struct sot_tap_hdr_t size 24
+shadow_tap.h struct sot_tap_hdr_t .seq at 0
+shadow_tap.h struct sot_tap_hdr_t .seq size 8
+shadow_tap.h struct sot_tap_hdr_t .dir at 8
+shadow_tap.h struct sot_tap_hdr_t .dir size 1
+shadow_tap.h struct sot_tap_hdr_t .slot at 9
+shadow_tap.h struct sot_tap_hdr_t .slot size 1
+shadow_tap.h struct sot_tap_hdr_t .conn at 10
+shadow_tap.h struct sot_tap_hdr_t .conn size 2
+shadow_tap.h struct sot_tap_hdr_t .status at 12
+shadow_tap.h struct sot_tap_hdr_t .status size 2
+shadow_tap.h struct sot_tap_hdr_t .forwarded at 14
+shadow_tap.h struct sot_tap_hdr_t .forwarded size 2
+shadow_tap.h struct sot_tap_hdr_t .err_at at 16
+shadow_tap.h struct sot_tap_hdr_t .err_at size 4
+shadow_tap.h struct sot_tap_hdr_t .len at 20
+shadow_tap.h struct sot_tap_hdr_t .len size 4
+shadow_tap.h const SOT_TAP_REQUEST 1
+shadow_tap.h const SOT_TAP_RESPONSE 2
+stream.h struct sot_stream_hdr_t size 12
+stream.h struct sot_stream_hdr_t .type at 0
+stream.h struct sot_stream_hdr_t .type size 1
+stream.h struct sot_stream_hdr_t ._rsvd at 1
+stream.h struct sot_stream_hdr_t ._rsvd size 1
+stream.h struct sot_stream_hdr_t .conn at 2
+stream.h struct sot_stream_hdr_t .conn size 2
+stream.h struct sot_stream_hdr_t .len at 4
+stream.h struct sot_stream_hdr_t .len size 4
+stream.h struct sot_stream_hdr_t .epoch at 8
+stream.h struct sot_stream_hdr_t .epoch size 4
+stream.h struct sot_stream_open_t size 8
+stream.h struct sot_stream_open_t .peer_ip at 0
+stream.h struct sot_stream_open_t .peer_ip size 4
+stream.h struct sot_stream_open_t .peer_port at 4
+stream.h struct sot_stream_open_t .peer_port size 2
+stream.h struct sot_stream_open_t .local_port at 6
+stream.h struct sot_stream_open_t .local_port size 2
+stream.h const SOT_STREAM_OPEN 1
+stream.h const SOT_STREAM_DATA 2
+stream.h const SOT_STREAM_CLOSE 3
+stream.h const SOT_STREAM_MAX_CONNS 4
+stream.h const SOT_STREAM_CHUNK 1024
+verdict.h struct sot_verdict_t size 16
+verdict.h struct sot_verdict_t .tap_seq at 0
+verdict.h struct sot_verdict_t .tap_seq size 8
+verdict.h struct sot_verdict_t .differential at 8
+verdict.h struct sot_verdict_t .differential size 1
+verdict.h struct sot_verdict_t ._rsvd at 9
+verdict.h struct sot_verdict_t ._rsvd size 1
+verdict.h struct sot_verdict_t .twin_status at 10
+verdict.h struct sot_verdict_t .twin_status size 2
+verdict.h struct sot_verdict_t .reply_len at 12
+verdict.h struct sot_verdict_t .reply_len size 4
+verdict.h const SOT_VERDICT_REPLY_MAX 260
+wl.h struct sot_wl_msg_t size 1032
+wl.h struct sot_wl_msg_t .w at 0
+wl.h struct sot_wl_msg_t .w size 1024
+wl.h struct sot_wl_msg_t .n at 1024
+wl.h struct sot_wl_msg_t .n size 4
+wl.h struct sot_wl_msg_t .overflow at 1028
+wl.h struct sot_wl_msg_t .overflow size 4
+wl.h struct sot_wl_args_t size 16
+wl.h struct sot_wl_args_t .m at 0
+wl.h struct sot_wl_args_t .m size 8
+wl.h struct sot_wl_args_t .i at 8
+wl.h struct sot_wl_args_t .i size 4
+wl.h struct sot_wl_args_t .bad at 12
+wl.h struct sot_wl_args_t .bad size 4
+wl.h const SOT_WL_G_COMPOSITOR 1
+wl.h const SOT_WL_G_SHM 2
+wl.h const SOT_WL_G_XDG_WM_BASE 3
+wl.h const SOT_WL_G_SEAT 4
+wl.h const WL_DISPLAY_SYNC 0
+wl.h const WL_DISPLAY_GET_REGISTRY 1
+wl.h const WL_DISPLAY_EV_ERROR 0
+wl.h const WL_DISPLAY_EV_DELETE_ID 1
+wl.h const WL_REGISTRY_BIND 0
+wl.h const WL_REGISTRY_EV_GLOBAL 0
+wl.h const WL_CALLBACK_EV_DONE 0
+wl.h const WL_COMPOSITOR_CREATE_SURFACE 0
+wl.h const WL_COMPOSITOR_CREATE_REGION 1
+wl.h const WL_SHM_CREATE_POOL 0
+wl.h const WL_SHM_EV_FORMAT 0
+wl.h const WL_SHM_POOL_CREATE_BUFFER 0
+wl.h const WL_SHM_POOL_DESTROY 1
+wl.h const WL_SHM_POOL_RESIZE 2
+wl.h const WL_BUFFER_DESTROY 0
+wl.h const WL_BUFFER_EV_RELEASE 0
+wl.h const WL_SURFACE_DESTROY 0
+wl.h const WL_SURFACE_ATTACH 1
+wl.h const WL_SURFACE_DAMAGE 2
+wl.h const WL_SURFACE_FRAME 3
+wl.h const WL_SURFACE_SET_OPAQUE_REGION 4
+wl.h const WL_SURFACE_SET_INPUT_REGION 5
+wl.h const WL_SURFACE_COMMIT 6
+wl.h const WL_SURFACE_SET_BUFFER_TRANSFORM 7
+wl.h const WL_SURFACE_SET_BUFFER_SCALE 8
+wl.h const WL_SURFACE_DAMAGE_BUFFER 9
+wl.h const WL_SEAT_GET_POINTER 0
+wl.h const WL_SEAT_GET_KEYBOARD 1
+wl.h const WL_SEAT_GET_TOUCH 2
+wl.h const WL_SEAT_RELEASE 3
+wl.h const WL_SEAT_EV_CAPABILITIES 0
+wl.h const WL_SEAT_EV_NAME 1
+wl.h const WL_KEYBOARD_RELEASE 0
+wl.h const WL_KEYBOARD_EV_KEYMAP 0
+wl.h const WL_KEYBOARD_EV_ENTER 1
+wl.h const WL_KEYBOARD_EV_LEAVE 2
+wl.h const WL_KEYBOARD_EV_KEY 3
+wl.h const WL_KEYBOARD_EV_MODIFIERS 4
+wl.h const WL_KEYBOARD_EV_REPEAT_INFO 5
+wl.h const XDG_WM_BASE_DESTROY 0
+wl.h const XDG_WM_BASE_CREATE_POSITIONER 1
+wl.h const XDG_WM_BASE_GET_XDG_SURFACE 2
+wl.h const XDG_WM_BASE_PONG 3
+wl.h const XDG_SURFACE_DESTROY 0
+wl.h const XDG_SURFACE_GET_TOPLEVEL 1
+wl.h const XDG_SURFACE_GET_POPUP 2
+wl.h const XDG_SURFACE_SET_WINDOW_GEOMETRY 3
+wl.h const XDG_SURFACE_ACK_CONFIGURE 4
+wl.h const XDG_SURFACE_EV_CONFIGURE 0
+wl.h const XDG_TOPLEVEL_DESTROY 0
+wl.h const XDG_TOPLEVEL_SET_PARENT 1
+wl.h const XDG_TOPLEVEL_SET_TITLE 2
+wl.h const XDG_TOPLEVEL_SET_APP_ID 3
+wl.h const XDG_TOPLEVEL_EV_CONFIGURE 0
+wl.h const XDG_TOPLEVEL_EV_CLOSE 1
+wl.h const WL_SHM_FORMAT_ARGB8888 0
+wl.h const WL_SHM_FORMAT_XRGB8888 1
+wl.h const WL_SEAT_CAP_KEYBOARD 2
+wl.h const XDG_TOPLEVEL_STATE_ACTIVATED 4
+wl.h const SOT_WL_TRANSPORT_RESET 0
+wl.h const WL_POINTER_SET_CURSOR 0
+wl.h const WL_POINTER_RELEASE 1
+wl.h const WL_POINTER_EV_ENTER 0
+wl.h const WL_POINTER_EV_LEAVE 1
+wl.h const WL_POINTER_EV_MOTION 2
+wl.h const WL_POINTER_EV_BUTTON 3
+wl.h const WL_POINTER_EV_AXIS 4
+wl.h const WL_POINTER_EV_FRAME 5
+wl.h const WL_POINTER_BUTTON_STATE_RELEASED 0
+wl.h const WL_POINTER_BUTTON_STATE_PRESSED 1
+wl.h const WL_POINTER_AXIS_VERTICAL_SCROLL 0
+wl.h const WL_SEAT_CAP_POINTER 1
+wl.h const WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP 0
+wl.h const WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 1
+wl.h const XDG_WM_BASE_EV_PING 0
+wl.h const XDG_TOPLEVEL_SET_MINIMIZED 13
+wl.h const SOT_WL_MSG_MAX 1024
+wl.h const SOT_WL_OBJ_TRANSPORT 0
