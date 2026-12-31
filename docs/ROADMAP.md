@@ -232,3 +232,80 @@ Cada rama que agrega PDs, regiones o canales dice cómo queda el TCB en
    entran a `system/clementina.system`.
 3. Nada entra a `main` sin `make test` en verde: invariantes del SDF, pruebas
    de host, `tests/langsec.sh` y el corte vertical en QEMU.
+
+## Línea paralela: sotDB (sin número de versión todavía)
+
+Un almacén clave-valor transaccional con la filosofía del resto del sistema:
+núcleo mínimo y auditable (B-Tree copy-on-write, superbloque dual, punteros
+Merkle), que no sabe de SQL ni de red. Avanza en paralelo a v0.4 y v0.5 sin
+tocar el sistema que arranca, y **complementa a sotFS, no lo reemplaza**:
+sotFS sigue siendo la bitácora de solo agregar y el almacén de blobs; sotDB es
+para registros estructurados que hay que buscar por clave, modificar de forma
+atómica y poder volver atrás.
+
+Son tres fases, y cada una se puede romper sin que la anterior deje de andar.
+
+**Fase 1 · el motor, en el host.** Hecha en `core/sotdb/` (rama
+`sotdb-fase1`): una biblioteca Rust `no_std` sin `unsafe`, sin `alloc` y sin
+dependencias, que habla con el disco por tres primitivas (`read_page`,
+`write_page`, `barrier`). Probada contra un disco hostil simulado, un modelo
+de referencia, corrupción de cada página, fuzzing y defectos plantados. Nada
+de eso es verificación formal. El detalle, los límites y lo que no se probó
+están en [core/sotdb/README.md](../core/sotdb/README.md). Queda enganchar su
+batería a `make test`.
+
+**Fase 2 · un PD `sotdb`, como almacén frío.** Sobre seL4 no hay que
+reinventar aislamiento: `sotdb` sería un PD de Microkit con su propio espacio
+de direcciones, conectado solo por regiones compartidas y canales. El primer
+uso es guardar, indexados por clave, los eventos de `mercury_gate` y la
+evidencia de Shadow Twin, que hoy van a la bitácora de sotFS y solo se pueden
+leer en orden.
+
+- **Nunca en el camino caliente.** El gate sigue escribiendo en un anillo de
+  un solo escritor y avisando con una notificación; `sotdb` drena por lotes
+  cuando puede. Si `sotdb` se atrasa, se cuelga o no está, el anillo se llena
+  y es el gate quien descarta y cuenta, igual que hoy con sotFS. Ningún PD de
+  G1 o G2 hace una llamada protegida a `sotdb` ni espera su respuesta, y
+  `sotdb` no entra al TCB de G1 a G5.
+- **Perfil SDF propio primero** (`system/` aparte, como se hizo con la
+  nanoVM), con sus invariantes en `tests/check_sdf.py`, antes de entrar a
+  `clementina.system`.
+- **Problema abierto, sin resolver: el disco.** Hoy `sotfs` es el único
+  cliente de `virtio_blk_drv` y eso es una invariante comprobada (I15, I16).
+  Para que `sotdb` tenga dónde escribir hay, por lo menos, tres caminos: una
+  partición propia con su propio cliente de bloques (dos clientes del driver,
+  y hay que ver qué da sDDF para repartir un disco); un segundo disco
+  virtio-blk con su driver; o montarse sobre sotFS, que hoy es de solo agregar
+  y no ofrece sobrescribir un bloque, que es justo lo que el superbloque dual
+  necesita. Cada uno cambia I15 e I16 de forma distinta. Tampoco está resuelto
+  qué significa `barrier` en ese camino: sotFS hoy no le pide al dispositivo
+  que vacíe cachés, y sotDB depende de eso.
+- El borde con Microkit (el cliente de bloques, el drenado del anillo, el
+  `status`) es código nuevo fuera del núcleo, y es donde va a hacer falta
+  decidir C o Rust para el PD.
+
+**Fase 3 · estado y linaje de `orch`.** Recién cuando la fase 2 haya
+aguantado fallos reales: políticas, perfiles y tabla de slots del orquestador
+en sotDB, con vuelta atrás por generación (cada commit es una raíz; volver a
+una configuración anterior es volver a apuntar a ella) y la raíz Merkle como
+identidad de una configuración.
+
+- **La autorización la da seL4, no sotDB.** Cada cliente llega por su propio
+  canal, y la identidad del canal no se puede falsificar (por debajo es el
+  badge del endpoint). `sotdb` traduce canal a prefijo de claves y permisos
+  con una tabla fija, como la tabla de slots del gate: por ejemplo, `orch`
+  lee y escribe bajo `policy/`, el drenado del gate solo agrega bajo `ev/`.
+  Lo que sotDB tiene que demostrar por su cuenta se achica a dos cosas: que
+  esa traducción nunca cruza de un cliente a otro, y que el motor no corrompe
+  lo guardado ante cortes. La tabla tiene que coincidir con el SDF y
+  comprobarse como I14.
+- Para pedidos puntuales alcanza una llamada protegida más una página
+  compartida por cliente para lo que no entra en los registros del mensaje.
+- Es insumo de P-11 (cargar desde disco lo que hoy está embebido) y, si la
+  raíz se firma, de "autenticar lo persistido".
+
+**Lo que no está en el plan.** Parser o lenguaje de consultas, replicación,
+escritores concurrentes. Y, solo como posibilidad lejana: si alguna vez
+existiera una personalidad Windows (daVE, hoy fuera hasta nuevo aviso por el
+principio 1), su Registro es un árbol clave-valor transaccional por sesión y
+este motor sería el lugar natural para respaldarlo, con un prefijo por sesión.
