@@ -29,7 +29,7 @@ SHIFTED = {'_': 'minus', '+': 'equal', '>': 'dot', '<': 'comma', '?': 'slash', '
 # Con qué empieza una línea del serie de depuración: el nombre de un PD que escribe ahí, el
 # monitor de Microkit, o un aviso del kernel de depuración.
 SERIAL_LINE_STARTS = ('mercury_gate: ', 'mercury_shadow: ', 'net_stack: ', 'compositor: ', 'virtio_input: ', 'sotfs: ',
-                      'lucas: ', 'sothyper: ', 'MON|', '\x1b[0m\x1b[1m<<')
+                      'lucas: ', 'sothyper: ', 'sothyper_vmm_0|', 'MON|', '\x1b[0m\x1b[1m<<')
 
 
 def lines_of(serial, prefix):
