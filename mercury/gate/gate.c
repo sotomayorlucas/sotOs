@@ -7,15 +7,19 @@
  *
  * Qué hace con cada conexión:
  *   entrada  flujo de bytes de net_stack (no confiable)
- *            -> delimitación en mensajes (MBAP)
- *            -> contrato comic `modbus.tcp.request v1` (reconocedor C generado)
+ *            -> delimitación en mensajes
+ *            -> contrato comic de pedidos (reconocedor C generado)
  *            -> atenuación semántica vigente
  *            -> cápsula MCP1 hacia el slot
  *   salida   bytes del slot
  *            -> delimitación
- *            -> contrato comic `modbus.tcp.response v1`
- *            -> correlación con el pedido pendiente (tid, unidad, función)
+ *            -> contrato comic de respuestas
+ *            -> correlación con un pedido pendiente
  *            -> net_stack
+ * Cómo se delimita, qué contrato decide, qué clase de operación es cada pedido
+ * y con qué se correlaciona una respuesta lo dice el PROTOCOLO del slot de la
+ * conexión, a través de un descriptor (proto.h). Este archivo no nombra ningún
+ * protocolo salvo en la tabla de slots.
  * Cada mensaje delimitado, aceptado o no, se copia al tap de Shadow Twin.
  * Cada evento de la bitácora se copia además al anillo de sotfs, que lo
  * persiste (sot/evidence.h). Las dos copias son de "mejor esfuerzo": si el
@@ -27,7 +31,8 @@
  *   - su enlace de cápsulas: una semilla Ed25519 propia, la identidad del
  *     receptor y un contador de secuencia propio;
  *   - su máscara de atenuación, que el operador cambia por slot;
- *   - el puerto TCP de net_stack que se le enruta (system/include/layout.h).
+ *   - el puerto TCP de net_stack que se le enruta (system/include/layout.h);
+ *   - su protocolo (proto.h) y, con él, su par de contratos;
  *   - su cupo de L_SLOT_CONNS conexiones (system/include/layout.h): llenar el
  *     de un slot no ocupa ningún lugar de otro.
  * A qué slot va una conexión se decide UNA vez, al abrirla, por el puerto
@@ -40,17 +45,16 @@
  * abrir.
  *
  * Deception. En ese perfil el gate contesta él los pedidos fuera de política,
- * sin que nada llegue al slot, con un señuelo de la tabla del slot (decoy.c,
- * decoy_tables.c): una excepción elegida según por qué rechazó el contrato, o,
- * si el pedido estaba bien formado pero la atenuación no lo deja pasar, una
- * respuesta normal con valores de la tabla (lecturas) o el eco de la escritura.
- * Todo señuelo de la segunda clase pasa por el contrato de salida antes de
- * mandarse. No hay estado entre pedidos: es una tabla, no una sesión.
+ * sin que nada llegue al slot, con un señuelo que arma el protocolo del slot
+ * a partir de la tabla del slot: una negativa elegida según por qué rechazó el
+ * contrato, o, si el pedido estaba bien formado pero la atenuación no lo deja
+ * pasar, lo que contestaría un dispositivo que lo hizo. Todo señuelo de la
+ * segunda clase pasa por el contrato de salida antes de mandarse. No hay
+ * estado entre pedidos: es una tabla, no una sesión.
  *
  * Qué NO hay acá, a propósito (docs/ROADMAP.md, principio 2): estado de sesión
- * por protocolo más allá de la correlación pedido/respuesta que ya existía.
- * El contrato es el mismo para todos los slots; contratos por slot y sesiones
- * son insumo de OPEN_PROBLEMS P-13.
+ * por protocolo más allá de "este pedido espera respuesta". Cada slot declara
+ * su contrato; lo que pida sesiones es insumo de OPEN_PROBLEMS P-13.
  *
  * Shadow Twin audita solo los slots marcados `audited` (hoy, el 0: su gemelo
  * es un servidor LucAs con el mismo ELF). De los demás no se copia nada al
@@ -82,14 +86,13 @@
 #include "layout.h"
 #include "capsule.h"
 #include "mrepro.h"
+#include "proto.h"
 #include "decoy.h"
 /* Semillas de los enlaces gate -> slot: solo este PD las tiene. Cada cabecera
  * define sus arreglos con el nombre del enlace (tools/mkkeys.c). */
 #define MC_LINK_NAMED_ONLY
 #include "gate_slot0_sk.h"
 #include "gate_slot1_sk.h"
-#include "modbus_tcp_request.h"
-#include "modbus_tcp_response.h"
 
 #define CH_NET 1
 #define CH_SHADOW 2
@@ -107,23 +110,20 @@ uintptr_t shadow_verdict_vaddr; /* veredictos de Shadow Twin; 0 si el SDF no lo 
 
 #define SLOT_MAX L_SLOT_COUNT
 #define SLOT_NONE 0xffu
-#define ADU_MAX 260u
+#define MSG_MAX PROTO_MSG_MAX
 #define PEND_MAX 8u
-
-/* Un pedido aceptado que todavía espera su respuesta. */
-typedef struct pend {
-    uint16_t tid;
-    uint8_t unit, fc;
-} pend_t;
+/* Rechazo del propio gate: el flujo no se puede delimitar. Es el mismo número que
+ * COMIC_E_TOOLONG de los reconocedores generados, que es como se informaba hasta v0.3. */
+#define STATUS_UNFRAMEABLE 11
 
 typedef struct gconn {
     bool open;
     uint8_t slot;               /* a qué slot se enrutó al abrirse; no cambia */
-    uint8_t rx[ADU_MAX];        /* reensamblado de entrada (red -> slot) */
+    uint8_t rx[MSG_MAX];        /* reensamblado de entrada (red -> slot) */
     uint32_t rxn;
-    uint8_t tx[ADU_MAX];        /* reensamblado de salida (slot -> red) */
+    uint8_t tx[MSG_MAX];        /* reensamblado de salida (slot -> red) */
     uint32_t txn;
-    pend_t pend[PEND_MAX];      /* cola de pedidos pendientes */
+    uint64_t pend[PEND_MAX];    /* pedidos aceptados que esperan respuesta: lo que ella tiene que repetir */
     uint32_t ph, pn;
 } gconn_t;
 
@@ -135,12 +135,13 @@ typedef struct slot {
     const char *node_name;      /* identidad del receptor de sus cápsulas */
     microkit_channel ch;
     uint16_t port;              /* puerto TCP de net_stack que se le enruta */
+    const gate_proto_t *proto;  /* su protocolo: delimitación, contratos, clases, señuelos */
     uintptr_t *ring_vaddr;
     const uint8_t *seed;        /* semilla Ed25519 de SU enlace */
     const uint8_t *public_key;
     bool key_ephemeral;
     bool audited;               /* Shadow Twin tiene un gemelo de este slot */
-    const decoy_table_t *decoys; /* qué aparenta este slot en deception */
+    const void *decoys;         /* qué aparenta este slot en deception: la tabla que entiende su protocolo */
 
     bool present;               /* el SDF mapea sus anillos */
     sot_duplex_t io;
@@ -153,10 +154,10 @@ typedef struct slot {
 
 static slot_t slots[SLOT_MAX] = {
     { .label = "slot0", .kind = "LucAs", .node_name = "sotos/slot/0", .ch = CH_SLOT0, .port = L_SLOT0_PORT,
-      .ring_vaddr = &slot0_vaddr, .seed = mc_gate_slot0_seed, .public_key = mc_gate_slot0_public,
+      .proto = &proto_modbus_tcp, .ring_vaddr = &slot0_vaddr, .seed = mc_gate_slot0_seed, .public_key = mc_gate_slot0_public,
       .key_ephemeral = MC_GATE_SLOT0_KEY_IS_EPHEMERAL, .audited = true, .decoys = &decoy_table_slot0 },
     { .label = "slot1", .kind = "sotHyper", .node_name = "sotos/slot/1", .ch = CH_SLOT1, .port = L_SLOT1_PORT,
-      .ring_vaddr = &slot1_vaddr, .seed = mc_gate_slot1_seed, .public_key = mc_gate_slot1_public,
+      .proto = &proto_modbus_tcp, .ring_vaddr = &slot1_vaddr, .seed = mc_gate_slot1_seed, .public_key = mc_gate_slot1_public,
       .key_ephemeral = MC_GATE_SLOT1_KEY_IS_EPHEMERAL, .audited = false, .decoys = &decoy_table_slot1 },
 };
 
@@ -179,9 +180,9 @@ static uint64_t n_mrepro, n_verdict_bad, n_verdict_unknown;
 static uint64_t tap_seq, tap_lost;
 static uint32_t profile = SOT_PROFILE_HARDENING;
 static uint64_t n_accept, n_reject, n_att, n_conns, n_egress_ok, n_egress_rej;
-/* Señuelos por clase: excepción a un pedido fuera de contrato; valores de tabla a una
- * lectura atenuada; eco a una escritura atenuada. Y los que no pasaron el contrato de
- * salida (no se mandaron: se contestó la excepción de siempre). */
+/* Señuelos por clase: negativa a un pedido fuera de contrato; valores de tabla a una
+ * lectura atenuada; lo que contestaría quien la hizo a una escritura atenuada. Y los que
+ * no pasaron el contrato de salida (no se mandaron: se contestó la negativa de siempre). */
 static uint64_t n_decoy_exception, n_decoy_read, n_decoy_write, n_decoy_unsendable;
 static uint64_t n_unrouted;     /* conexiones a un puerto sin slot, o a un slot ausente */
 static bool dirty_net, dirty_tap, dirty_status, dirty_fs;
@@ -256,9 +257,7 @@ static void event(uint8_t kind, uint16_t conn, uint16_t st, uint32_t err_at, con
     e.field = 0xffff;
     if (msg) {
         memcpy(e.head, msg, len < sizeof e.head ? len : sizeof e.head);
-        if (len > 7) {
-            e.fc = msg[7];
-        }
+        e.fc = slots[e.slot].proto->peek_function(msg, len);
     }
     log_event(&e);
     publish();
@@ -268,7 +267,7 @@ static void event(uint8_t kind, uint16_t conn, uint16_t st, uint32_t err_at, con
  * tiene gemelo. De un slot sin gemelo no se muestrea nada. */
 static void tap_put(uint8_t dir, uint16_t conn, int st, uint32_t err_at, bool fwd, const uint8_t *msg, uint32_t len)
 {
-    static uint8_t rec[sizeof(sot_tap_hdr_t) + ADU_MAX];
+    static uint8_t rec[sizeof(sot_tap_hdr_t) + MSG_MAX];
     uint8_t slot = conns[conn].slot;
     if (!slots[slot].audited) return;
     sot_tap_hdr_t h = { .seq = tap_seq++, .dir = dir, .slot = slot, .conn = conn, .status = (uint16_t)st,
@@ -308,7 +307,11 @@ static void pump_verdicts(void)
             n_verdict_bad++;
             continue;
         }
-        size_t len = mrepro_build(&tapped, &v, rec + sizeof v, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, artefact, sizeof artefact);
+        /* El contrato que dio el veredicto es el del slot de la muestra. */
+        int slot = mrepro_slot_of(&tapped, v.tap_seq);
+        size_t len = slot >= 0 && slot < (int)SLOT_MAX
+                         ? mrepro_build(&tapped, &v, rec + sizeof v, slots[slot].proto->request_hash, artefact, sizeof artefact)
+                         : 0;
         if (len == 0) {
             n_verdict_unknown++;        /* la muestra ya no se recuerda (o nunca fue de este gate) */
             continue;
@@ -354,13 +357,6 @@ static void conn_drop(uint16_t id, bool tell_net, bool tell_slot)
     if (tell_net) net_put(SOT_STREAM_CLOSE, id, 0, 0);
     if (tell_slot) slot_put(SOT_STREAM_CLOSE, id, 0, 0);
     event(SOT_MEV_CONN_CLOSE, id, 0, 0, 0, 0);
-}
-
-/* Respuesta de excepción Modbus armada por el gate (atenuación y señuelo). */
-static void reply_exception(uint16_t id, const uint8_t *req, uint8_t code)
-{
-    uint8_t r[9] = { req[0], req[1], 0, 0, 0, 3, req[6], (uint8_t)(req[7] | 0x80), code };
-    net_put(SOT_STREAM_DATA, id, r, sizeof r);
 }
 
 /* El slot al que se enruta un puerto local, o SLOT_NONE. La correspondencia es
@@ -412,44 +408,51 @@ static void conn_open(uint16_t id, const uint8_t *payload, uint32_t len)
 /* Camino de un mensaje: delimitar, validar, atenuar, sellar           */
 /* ------------------------------------------------------------------ */
 
-/* Delimitación MBAP. Devuelve la longitud del mensaje completo al frente del
- * buffer, 0 si falta, o -1 si el flujo no se puede delimitar. La longitud sale
- * de un campo todavía no validado, así que solo se usa para cortar; decidir si
- * el mensaje es válido es trabajo del contrato. */
-static int frame(const uint8_t *b, uint32_t n)
+/* ¿El mensaje `answer`, armado por el gate, pertenece al contrato de salida del slot? */
+static bool answer_in_contract(const slot_t *s, const uint8_t *answer, size_t len)
 {
-    if (n < 6) return 0;
-    uint32_t total = 6u + (((uint32_t)b[4] << 8) | b[5]);
-    if (total < 8 || total > ADU_MAX) return -1;
-    return n >= total ? (int)total : 0;
+    proto_response_t fields;
+    uint32_t err_at;
+    return s->proto->response(answer, (uint32_t)len, &fields, &err_at) == 0;
 }
 
 /* El contrato rechazó el pedido: señuelo o corte, según el perfil. */
-static void on_rejected(uint16_t id, int st, uint32_t err_at, const uint8_t *adu, uint32_t len)
+static void on_rejected(uint16_t id, int st, uint32_t err_at, const uint8_t *msg, uint32_t len)
 {
     n_reject++;
-    tap_put(SOT_TAP_REQUEST, id, st, err_at, false, adu, len);
-    if (profile == SOT_PROFILE_DECEPTION) {
-        /* No se revela el rechazo: el gate contesta la excepción que la tabla del slot
-         * asigna a ese motivo y sigue escuchando. */
-        slot_t *s = &slots[conns[id].slot];
-        n_decoy_exception++;
-        s->n_decoy++;
-        reply_exception(id, adu, decoy_exception_for(s->decoys, (uint16_t)st, err_at));
-        event(SOT_MEV_DECOY, id, (uint16_t)st, err_at, adu, len);
-    } else {
-        event(SOT_MEV_REJECT, id, (uint16_t)st, err_at, adu, len);
+    tap_put(SOT_TAP_REQUEST, id, st, err_at, false, msg, len);
+    if (profile != SOT_PROFILE_DECEPTION) {
+        event(SOT_MEV_REJECT, id, (uint16_t)st, err_at, msg, len);
         conn_drop(id, true, true);
+        return;
     }
+    /* No se revela el rechazo: el gate hace lo que la tabla del slot asigna a ese motivo
+     * (una negativa, o callar como un dispositivo que descartó la trama) y sigue escuchando. */
+    slot_t *s = &slots[conns[id].slot];
+    uint8_t answer[MSG_MAX];
+    size_t n = 0;
+    proto_answer_t kind = s->proto->decoy_rejected(s->decoys, msg, len, st, err_at, answer, sizeof answer, &n);
+    if (kind == PROTO_ANSWER_MESSAGE && !s->proto->reject_answers_unchecked && !answer_in_contract(s, answer, n)) {
+        n_decoy_unsendable++;
+        kind = PROTO_ANSWER_SILENCE;
+    }
+    if (kind == PROTO_ANSWER_MESSAGE) {
+        net_put(SOT_STREAM_DATA, id, answer, (uint32_t)n);
+    }
+    n_decoy_exception++;
+    s->n_decoy++;
+    event(SOT_MEV_DECOY, id, (uint16_t)st, err_at, msg, len);
 }
 
-/* Sella el pedido aceptado con el enlace del slot de la conexión y lo entrega. */
-static bool seal_and_forward(uint16_t id, const uint8_t *adu, uint32_t len)
+/* Sella el pedido aceptado con el enlace del slot de la conexión y lo entrega.
+ * Si espera respuesta tiene que haber lugar para recordarlo. */
+static bool seal_and_forward(uint16_t id, const proto_request_t *q, const uint8_t *msg, uint32_t len)
 {
     static uint8_t capbuf[MC_CAPSULE_MAX];
     gconn_t *c = &conns[id];
     slot_t *s = &slots[c->slot];
-    size_t cl = c->pn < PEND_MAX ? mc_capsule_seal(&s->cap_tx, events->widx, adu, len, capbuf, sizeof capbuf) : 0;
+    bool room = !q->expects_response || c->pn < PEND_MAX;
+    size_t cl = room ? mc_capsule_seal(&s->cap_tx, events->widx, msg, len, capbuf, sizeof capbuf) : 0;
     if (cl && slot_put(SOT_STREAM_DATA, id, capbuf, (uint32_t)cl)) return true;
     if (cl) {
         s->cap_tx.seq--;        /* la cápsula no salió: su número de secuencia tampoco */
@@ -457,58 +460,25 @@ static bool seal_and_forward(uint16_t id, const uint8_t *adu, uint32_t len)
     return false;
 }
 
-/* Los campos de un pedido aceptado por el contrato, leídos de su cinta. Cada
- * función nombra distinto su dirección y su cantidad o valor; acá se juntan. */
-static decoy_request_t request_fields(const comic_ev *ev, size_t nev)
+/* Deception: contesta un pedido bien formado, que la atenuación no deja pasar,
+ * con el señuelo de la tabla del slot. El señuelo tiene que pasar el mismo
+ * contrato de salida que una respuesta del slot; si no pasa no se manda (y se
+ * cuenta), y quien llama contesta la negativa de siempre. Si lo que haría el
+ * dispositivo es no contestar, el señuelo es callar. */
+static bool reply_decoy(uint16_t id, slot_t *s, const proto_request_t *q, const uint8_t *msg, uint32_t len)
 {
-    decoy_request_t q = { 0 };
-    for (size_t i = 0; i < nev; i++) {
-        switch (ev[i].id) {
-        case MODBUS_TCP_REQUEST_V1_F_tid:
-            q.tid = (uint16_t)ev[i].val;
-            break;
-        case MODBUS_TCP_REQUEST_V1_F_unit:
-            q.unit = (uint8_t)ev[i].val;
-            break;
-        case MODBUS_TCP_REQUEST_V1_F_fc:
-            q.fc = (uint8_t)ev[i].val;
-            break;
-        case MODBUS_TCP_REQUEST_V1_F_rc_addr: case MODBUS_TCP_REQUEST_V1_F_di_addr:
-        case MODBUS_TCP_REQUEST_V1_F_hr_addr: case MODBUS_TCP_REQUEST_V1_F_ir_addr:
-        case MODBUS_TCP_REQUEST_V1_F_wsc_addr: case MODBUS_TCP_REQUEST_V1_F_wsr_addr:
-        case MODBUS_TCP_REQUEST_V1_F_wmc_addr: case MODBUS_TCP_REQUEST_V1_F_wmr_addr:
-            q.addr = (uint16_t)ev[i].val;
-            break;
-        case MODBUS_TCP_REQUEST_V1_F_rc_qty: case MODBUS_TCP_REQUEST_V1_F_di_qty:
-        case MODBUS_TCP_REQUEST_V1_F_hr_qty: case MODBUS_TCP_REQUEST_V1_F_ir_qty:
-        case MODBUS_TCP_REQUEST_V1_F_wsc_value: case MODBUS_TCP_REQUEST_V1_F_wsr_value:
-        case MODBUS_TCP_REQUEST_V1_F_wmc_qty: case MODBUS_TCP_REQUEST_V1_F_wmr_qty:
-            q.quantity_or_value = (uint16_t)ev[i].val;
-            break;
-        default:
-            break;
-        }
-    }
-    return q;
-}
-
-/* Contesta un pedido bien formado, que la atenuación no deja pasar, con el
- * señuelo de la tabla del slot. El señuelo tiene que pasar el mismo contrato
- * de salida que una respuesta del slot; si no pasa no se manda (y se cuenta), y
- * quien llama contesta la excepción de siempre. */
-static bool reply_decoy(uint16_t id, slot_t *s, const decoy_request_t *q)
-{
-    uint8_t answer[DECOY_ADU_MAX];
-    comic_ev ev[MODBUS_TCP_RESPONSE_V1_EV_MAX];
-    size_t nev = 0, err_at = 0;
-    size_t n = decoy_answer(s->decoys, q, answer, sizeof answer);
-    if (n == 0 || modbus_tcp_response_v1_parse(answer, n, ev, MODBUS_TCP_RESPONSE_V1_EV_MAX, &nev, &err_at) != COMIC_OK) {
+    uint8_t answer[MSG_MAX];
+    size_t n = 0;
+    proto_answer_t kind = s->proto->decoy_attenuated(s->decoys, msg, len, answer, sizeof answer, &n);
+    if (kind == PROTO_ANSWER_NONE || (kind == PROTO_ANSWER_MESSAGE && !answer_in_contract(s, answer, n))) {
         n_decoy_unsendable++;
         return false;
     }
-    net_put(SOT_STREAM_DATA, id, answer, (uint32_t)n);
+    if (kind == PROTO_ANSWER_MESSAGE) {
+        net_put(SOT_STREAM_DATA, id, answer, (uint32_t)n);
+    }
     s->n_decoy++;
-    if (q->fc <= 4) {
+    if (q->att_class == SOT_ATT_READ) {
         n_decoy_read++;
     } else {
         n_decoy_write++;
@@ -516,95 +486,102 @@ static bool reply_decoy(uint16_t id, slot_t *s, const decoy_request_t *q)
     return true;
 }
 
-static void on_request(uint16_t id, const uint8_t *adu, uint32_t len)
+/* Hardening: la negativa del protocolo a un pedido que la atenuación no deja pasar. */
+static void reply_refusal(uint16_t id, const slot_t *s, const uint8_t *msg, uint32_t len)
+{
+    uint8_t answer[MSG_MAX];
+    size_t n = 0;
+    if (s->proto->refuse(msg, len, answer, sizeof answer, &n) == PROTO_ANSWER_MESSAGE) {
+        net_put(SOT_STREAM_DATA, id, answer, (uint32_t)n);
+    }
+}
+
+static void on_request(uint16_t id, const uint8_t *msg, uint32_t len)
 {
     gconn_t *c = &conns[id];
     slot_t *s = &slots[c->slot];
-    comic_ev ev[MODBUS_TCP_REQUEST_V1_EV_MAX];
-    size_t nev = 0, err_at = 0;
-    int st = modbus_tcp_request_v1_parse(adu, len, ev, MODBUS_TCP_REQUEST_V1_EV_MAX, &nev, &err_at);
-    if (st != COMIC_OK) {
-        on_rejected(id, st, (uint32_t)err_at, adu, len);
+    proto_request_t q;
+    uint32_t err_at = 0;
+    int st = s->proto->request(msg, len, &q, &err_at);
+    if (st != 0) {
+        on_rejected(id, st, err_at, msg, len);
         return;
     }
-    /* Los campos salen de la cinta del reconocedor, nunca de offsets a mano. */
-    decoy_request_t q = request_fields(ev, nev);
-    uint8_t fc = q.fc, unit = q.unit;
-    uint16_t tid = q.tid;
-    uint32_t cls = fc <= 4 ? SOT_ATT_READ : SOT_ATT_WRITE;
-    if (!(s->att & cls)) {                                  /* la atenuación de ESTE slot */
+    if (!(s->att & q.att_class)) {                          /* la atenuación de ESTE slot */
         n_att++;
         s->n_att++;
-        tap_put(SOT_TAP_REQUEST, id, st, 0, false, adu, len);
-        if (profile == SOT_PROFILE_DECEPTION && reply_decoy(id, s, &q)) {
-            event(cls == SOT_ATT_READ ? SOT_MEV_DECOY_READ : SOT_MEV_DECOY_WRITE, id, 0, 0, adu, len);
+        tap_put(SOT_TAP_REQUEST, id, st, 0, false, msg, len);
+        if (profile == SOT_PROFILE_DECEPTION && reply_decoy(id, s, &q, msg, len)) {
+            event(q.att_class == SOT_ATT_READ ? SOT_MEV_DECOY_READ : SOT_MEV_DECOY_WRITE, id, 0, 0, msg, len);
         } else {
-            reply_exception(id, adu, 1);                   /* ILLEGAL FUNCTION */
-            event(SOT_MEV_ATTENUATED, id, 0, 0, adu, len);
+            reply_refusal(id, s, msg, len);
+            event(SOT_MEV_ATTENUATED, id, 0, 0, msg, len);
         }
         return;
     }
-    if (!seal_and_forward(id, adu, len)) {
+    if (!seal_and_forward(id, &q, msg, len)) {
         /* Sin lugar (pendientes o anillo): se corta antes que entregar a medias. */
-        tap_put(SOT_TAP_REQUEST, id, st, 0, false, adu, len);
+        tap_put(SOT_TAP_REQUEST, id, st, 0, false, msg, len);
         conn_drop(id, true, true);
         return;
     }
-    c->pend[(c->ph + c->pn++) % PEND_MAX] = (pend_t){ tid, unit, fc };
+    if (q.expects_response) {
+        c->pend[(c->ph + c->pn++) % PEND_MAX] = q.correlation;
+    }
     n_accept++;
     s->n_accept++;
-    tap_put(SOT_TAP_REQUEST, id, st, 0, true, adu, len);
-    event(SOT_MEV_ACCEPT, id, 0, 0, adu, len);
+    tap_put(SOT_TAP_REQUEST, id, st, 0, true, msg, len);
+    event(SOT_MEV_ACCEPT, id, 0, 0, msg, len);
 }
 
-static void on_response(uint16_t id, const uint8_t *adu, uint32_t len)
+/* Saca de la cola el pedido que `correlation` contesta. Tiene que ser el más
+ * viejo; si el protocolo admite pedidos que el legado nunca contesta, puede
+ * ser uno posterior, y los anteriores se dan por no contestados. */
+static bool pending_take(gconn_t *c, const gate_proto_t *proto, uint64_t correlation)
+{
+    uint32_t reach = proto->skips_unanswered ? c->pn : (c->pn ? 1 : 0);
+    for (uint32_t i = 0; i < reach; i++) {
+        if (c->pend[(c->ph + i) % PEND_MAX] == correlation) {
+            c->ph = (c->ph + i + 1) % PEND_MAX;
+            c->pn -= i + 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void on_response(uint16_t id, const uint8_t *msg, uint32_t len)
 {
     gconn_t *c = &conns[id];
     slot_t *s = &slots[c->slot];
-    comic_ev ev[MODBUS_TCP_RESPONSE_V1_EV_MAX];
-    size_t nev = 0, err_at = 0;
-    int st = modbus_tcp_response_v1_parse(adu, len, ev, MODBUS_TCP_RESPONSE_V1_EV_MAX, &nev, &err_at);
-    bool ok = st == COMIC_OK && c->pn > 0;
-    if (ok) {
-        uint8_t fc = 0, unit = 0;
-        uint16_t tid = 0;
-        for (size_t i = 0; i < nev; i++) {
-            if (ev[i].id == MODBUS_TCP_RESPONSE_V1_F_fc) {
-                fc = (uint8_t)ev[i].val;
-            } else if (ev[i].id == MODBUS_TCP_RESPONSE_V1_F_unit) {
-                unit = (uint8_t)ev[i].val;
-            } else if (ev[i].id == MODBUS_TCP_RESPONSE_V1_F_tid) {
-                tid = (uint16_t)ev[i].val;
-            }
-        }
-        /* La respuesta tiene que ser la del pedido más viejo sin contestar. */
-        pend_t p = c->pend[c->ph];
-        ok = tid == p.tid && unit == p.unit && (fc == p.fc || fc == (p.fc | 0x80));
-    }
-    tap_put(SOT_TAP_RESPONSE, id, st, (uint32_t)err_at, ok, adu, len);
+    proto_response_t r;
+    uint32_t err_at = 0;
+    int st = s->proto->response(msg, len, &r, &err_at);
+    /* La respuesta tiene que ser la de un pedido pendiente de ESTA conexión. */
+    bool ok = st == 0 && pending_take(c, s->proto, r.correlation);
+    tap_put(SOT_TAP_RESPONSE, id, st, err_at, ok, msg, len);
     if (!ok) {
         n_egress_rej++;
         s->n_egress_rej++;
-        event(SOT_MEV_EGRESS_REJECT, id, (uint16_t)st, (uint32_t)err_at, adu, len);
+        event(SOT_MEV_EGRESS_REJECT, id, (uint16_t)st, err_at, msg, len);
         conn_drop(id, true, true);
         return;
     }
-    c->ph = (c->ph + 1) % PEND_MAX;
-    c->pn--;
-    net_put(SOT_STREAM_DATA, id, adu, len);
+    net_put(SOT_STREAM_DATA, id, msg, len);
     n_egress_ok++;
     s->n_egress_ok++;
-    event(SOT_MEV_EGRESS_OK, id, 0, 0, adu, len);
+    event(SOT_MEV_EGRESS_OK, id, 0, 0, msg, len);
 }
 
 /* Acumula bytes en un buffer de reensamblado y entrega mensajes completos. */
 static void feed(uint16_t id, bool inbound, const uint8_t *d, uint32_t len)
 {
     gconn_t *c = &conns[id];
+    const gate_proto_t *proto = slots[c->slot].proto;
     uint8_t *buf = inbound ? c->rx : c->tx;
     uint32_t *n = inbound ? &c->rxn : &c->txn;
     while (len && c->open) {
-        uint32_t take = ADU_MAX - *n;
+        uint32_t take = MSG_MAX - *n;
         if (take > len) {
             take = len;
         }
@@ -613,24 +590,26 @@ static void feed(uint16_t id, bool inbound, const uint8_t *d, uint32_t len)
         d += take;
         len -= take;
         for (;;) {
-            int f = frame(buf, *n);
-            if (f == 0) break;
-            if (f < 0) {
+            /* La longitud sale de un campo todavía no validado: solo se usa para cortar;
+             * decidir si el mensaje es válido es trabajo del contrato. */
+            int f = proto->frame(buf, *n);
+            if (f == 0 && *n < MSG_MAX) break;
+            if (f <= 0) {                                   /* no delimita, o no entra en un mensaje */
                 if (inbound) {
                     n_reject++;
                 }
-                event(inbound ? SOT_MEV_FRAMING : SOT_MEV_EGRESS_REJECT, id, COMIC_E_TOOLONG, 4, buf, *n);
+                event(inbound ? SOT_MEV_FRAMING : SOT_MEV_EGRESS_REJECT, id, STATUS_UNFRAMEABLE, proto->length_offset, buf, *n);
                 conn_drop(id, true, true);
                 return;
             }
-            uint8_t adu[ADU_MAX];
-            memcpy(adu, buf, (uint32_t)f);                  /* copia privada: es la que se valida y se muestrea */
+            uint8_t msg[MSG_MAX];
+            memcpy(msg, buf, (uint32_t)f);                  /* copia privada: es la que se valida y se muestrea */
             memmove(buf, buf + f, *n - (uint32_t)f);
             *n -= (uint32_t)f;
             if (inbound) {
-                on_request(id, adu, (uint32_t)f);
+                on_request(id, msg, (uint32_t)f);
             } else {
-                on_response(id, adu, (uint32_t)f);
+                on_response(id, msg, (uint32_t)f);
             }
             if (!c->open) return;
         }
@@ -805,9 +784,26 @@ static void say_slot(const slot_t *s)
     say(" | clave ");
     say(s->key_ephemeral ? "EFIMERA PUBLICA" : "local");
     say(s->audited ? " | con gemelo" : " | sin gemelo");
-    say_field("\n  senuelos ", s->n_decoy);
+    say("\n  contrato ");
+    say(s->proto->name);
+    say_field(" | senuelos ", s->n_decoy);
     say(" | tabla de senuelos: ");
-    say(s->decoys->name);
+    say(s->proto->decoys_name(s->decoys));
+}
+
+/* Los contratos en uso: una vez cada protocolo, aunque lo declare más de un slot. */
+static void say_contracts(void)
+{
+    say("\ncontratos (comic, backend C): ");
+    for (unsigned i = 0; i < SLOT_MAX; i++) {
+        bool repeated = false;
+        for (unsigned j = 0; j < i; j++) {
+            repeated = repeated || slots[j].proto == slots[i].proto;
+        }
+        if (repeated) continue;
+        say(i ? "; " : "");
+        say(slots[i].proto->contracts);
+    }
 }
 
 static void ctl_status(void)
@@ -816,7 +812,7 @@ static void ctl_status(void)
     say(profile ? "deception" : "hardening");
     say(" | atenuacion slot0 ");
     say(attenuation_name(slots[0].att, true));
-    say("\ncontratos: modbus.tcp.request v1, modbus.tcp.response v1 (comic, backend C)");
+    say_contracts();
     say_field("\nconexiones ", n_conns);
     say_field(" | aceptados ", n_accept);
     say_field(" | rechazados ", n_reject);
@@ -950,7 +946,7 @@ static void slot_init(slot_t *s)
     sot_duplex_open(&s->io, (void *)*s->ring_vaddr, L_STREAM_RING, 0);
     mc_node_id("sotos/pd/mercury_gate", s->cap_tx.self_id);
     mc_node_id(s->node_name, s->cap_tx.peer_id);
-    memcpy(s->cap_tx.grammar_hash, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, 32);
+    memcpy(s->cap_tx.grammar_hash, s->proto->request_hash, 32);
     s->cap_tx.sign_seed = s->seed;
     s->cap_tx.link_public = s->public_key;
     sddf_dprintf("mercury_gate: %s [%s] puerto %u\n", s->label, s->kind, s->port);

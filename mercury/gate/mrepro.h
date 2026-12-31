@@ -40,6 +40,9 @@ typedef struct mrepro_cache {
 void mrepro_remember(mrepro_cache_t *cache, uint64_t tap_seq, uint8_t slot, uint16_t conn, uint16_t contract_status,
                      uint32_t contract_err_at, const uint8_t *input, uint32_t len);
 
+/* El slot de la muestra `tap_seq`, o -1 si ya no se recuerda. */
+int mrepro_slot_of(const mrepro_cache_t *cache, uint64_t tap_seq);
+
 /* Arma en `out` el artefacto del veredicto `v` (ya validado por quien llama:
  * `reply` tiene v->reply_len bytes y no más de SOT_VERDICT_REPLY_MAX). Devuelve
  * su longitud, o 0 si la muestra ya no se recuerda o no entra en `cap`. */

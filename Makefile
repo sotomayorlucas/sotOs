@@ -195,7 +195,7 @@ $(KEY_H): $(B)/mkkeys $(wildcard $(KEYS_DIR)/*.seed)
 	@touch $@
 $(CAPS_SEAL_OBJ) $(O)/mercury/gate/gate.o: $(CONTRACT_H) $(KEY_H)
 $(O)/mercury/%.o: CFLAGS += -Imercury/capsules -I$(B)/gen/keys
-GATE_OBJ := $(patsubst %,$(O)/mercury/gate/%.o,gate mrepro decoy decoy_tables)
+GATE_OBJ := $(patsubst %,$(O)/mercury/gate/%.o,gate mrepro proto_modbus decoy decoy_tables)
 $(GATE_OBJ): $(CONTRACT_H)
 $(B)/mercury_gate.elf: $(GATE_OBJ) $(CAPS_SEAL_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -423,8 +423,8 @@ $(B)/host/capsule_intake_test: tests/host/capsule_intake_test.c execution/lucas/
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Imercury/capsules -Iexecution/lucas -I$(B)/gen -o $@ $(filter %.c,$^)
 # El gate real contra un doble mínimo de Microkit: separación entre slots.
-$(B)/host/gate_test: tests/host/gate_test.c $(patsubst %,mercury/gate/%.c,gate mrepro decoy decoy_tables) \
-                     mercury/gate/mrepro.h mercury/gate/decoy.h \
+$(B)/host/gate_test: tests/host/gate_test.c $(patsubst %,mercury/gate/%.c,gate mrepro proto_modbus decoy decoy_tables) \
+                     mercury/gate/mrepro.h mercury/gate/decoy.h mercury/gate/proto.h \
                      $(CAPS_SRC) $(CONTRACT_H) $(KEY_H) \
                      $(wildcard tests/host/stubs/*.h tests/host/stubs/sddf/util/*.h core/ipc_contracts/include/sot/*.h) \
                      system/include/layout.h

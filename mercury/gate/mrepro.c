@@ -25,6 +25,12 @@ static const mrepro_sample_t *mrepro_find(const mrepro_cache_t *cache, uint64_t 
     return NULL;
 }
 
+int mrepro_slot_of(const mrepro_cache_t *cache, uint64_t tap_seq)
+{
+    const mrepro_sample_t *s = mrepro_find(cache, tap_seq);
+    return s ? s->slot : -1;
+}
+
 size_t mrepro_build(const mrepro_cache_t *cache, const sot_verdict_t *v, const uint8_t *reply,
                     const uint8_t grammar_hash[32], uint8_t *out, size_t cap)
 {
