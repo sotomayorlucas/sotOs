@@ -59,6 +59,8 @@ WRITE_100 = '000200000006010600640abc'       # escribir 0x0abc en el registro 10
 READ_100 = '000300000006010300640001'
 WRITE_200 = '000700000006010600c81234'       # escribir 0x1234 en el registro 200
 READ_200 = '000800000006010300c80001'
+WRITE_201 = '000700000006010600c904d4'       # un valor que ninguna otra parte de la prueba escribe
+READ_201 = '000800000006010300c90001'
 BAD_PROTO = '000400010006010300000002'       # Protocol ID = 1: fuera de contrato
 WRITE_300 = '0009000000060106012c5678'       # escribir 0x5678 en el registro 300
 READ_300 = '000a000000060103012c0001'
@@ -422,8 +424,12 @@ def dave_slot(q):
           r == [GAUGE_READ_OK, WRITE_200, '0008000000050103021234'], r)
     check('un pedido fuera de contrato se corta en la frontera, aunque este programa lo habria contestado',
           exchange(q, [BAD_PROTO], slot=4)[0] == '')
-    r = exchange(q, [READ_200])
-    check('lo escrito en el slot 4 no esta en el slot 0: son dos programas', r[0] != '0008000000050103021234', r)
+    before = exchange(q, [READ_201])[0]
+    wrote = exchange(q, [WRITE_201, READ_201], slot=4)
+    after = exchange(q, [READ_201])[0]
+    check('lo que se escribe en el slot 4 queda en el slot 4, y el mismo registro del slot 0 no cambia: son dos programas',
+          wrote == [WRITE_201, '00080000000501030204d4'] and before == after and before.startswith('000800000005') and before != wrote[1],
+          (before, wrote, after))
     q.type('mercury attenuate slot4 ro\n')
     time.sleep(1.5)
     r = exchange(q, [WRITE_300, READ_0_2], slot=4)
