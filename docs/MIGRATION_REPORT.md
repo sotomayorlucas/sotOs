@@ -922,11 +922,27 @@ que no entran en los arreglos de v0.2 van en unos nuevos).
 [ARCHITECTURE.md](ARCHITECTURE.md): sin GTK, sin ancla de hardware, sin cargar
 contratos desde el disco, y dAVE con un solo programa probado.
 
+### 7.13 v1.0.0: el cierre
+
+**Qué cambió.** El sistema es el de v0.9: mismos PDs, mismos binarios. Lo que
+hay de nuevo es lo que hace falta para prometer algo sobre él.
+
+| Qué | Dónde |
+|---|---|
+| Contratos congelados, con la prueba que lo comprueba | `docs/COMPATIBILITY.md`, `tests/check_frozen_contracts.py`, `core/ipc_contracts/contracts-1.0.txt`, `core/sotdb/format-1.0.txt` |
+| Fuzzing de la etapa de enlace de DNP3 en las dos arquitecturas | `tests/fuzz/dnp3_fuzz.c`, `tests/dnp3_fuzz.py` |
+| Estrés de reinicios de sotHyper | `tests/stress_restarts_qemu.py`, `make stress` |
+| La tabla de qué está probado, verificado o solo probado | `docs/ARCHITECTURE.md`, sección 6 |
+
+**Lo que v1.0 no es.** No es un sistema para producción: usa la variante debug
+del kernel, corre solo en QEMU, no tiene ancla de hardware y sus claves por
+defecto son públicas. Es un prototipo cuyos contratos dejan de moverse.
+
 ### 7.5 Cosas que conviene saber antes de confiar en esto
 
 - **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
   2026-12-30, v0.4.0 incluida; v0.5.0 (las dos arquitecturas) entre el
-  2026-12-30 y el 2026-12-31; y v0.6.0 a v0.9.0 (las dos) el 2026-12-31. No hay
+  2026-12-30 y el 2026-12-31; y v0.6.0 a v1.0.0 (las dos) el 2026-12-31. No hay
   hardware real ni otra versión de QEMU.
   Las pruebas en QEMU dependen del tiempo: con la máquina cargada por otros
   procesos algunas comprobaciones fallan y al repetirlas pasan

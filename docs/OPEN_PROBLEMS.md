@@ -12,7 +12,10 @@ v0.4 (el segundo protocolo, DNP3) no cerró ninguno, pero les dio casos
 concretos a P-02, P-06 y P-13. v0.5 hizo P-08 sobre QEMU (queda el hardware
 real y sotHyper) y le cambió la forma a P-01. v0.6 le dio a P-11 un almacén
 transaccional con hashes (sotDB dentro de `sotfs`) y dejó más precisas las
-tres cosas que le faltan. El resto no está resuelto. Los que tienen un
+tres cosas que le faltan. v0.7 le puso verificación acotada a una parte de P-02 y
+P-04; v0.8 hizo la parte acotada de P-13; v0.9 puso dos programas de Linux de
+verdad en P-10 y resolvió la mitad de P-11 (cargar un programa firmado, y sacar
+evidencia firmada). El resto no está resuelto. Los que tienen un
 `TODO(clementina)` en el código lo referencian. El orden en que se piensan
 encarar está en [ROADMAP.md](ROADMAP.md).
 
@@ -22,13 +25,13 @@ encarar está en [ROADMAP.md](ROADMAP.md).
 | P-02 | Verificar el reconocedor generado, no probarlo | Métodos formales | tesis |
 | P-03 | LucAs: de un proceso a un sistema | SO | varios TPs |
 | P-04 | ~~Anillos con índices de un solo escritor~~ **cerrado en v0.1.1**; queda modelarlos | SO / concurrencia | TP |
-| P-05 | ~~Cápsulas con firma y claves por slot~~ **hecho en v0.1.1**; quedan rotación y custodia | Seguridad | TP |
+| P-05 | ~~Cápsulas con firma y claves por slot~~ **hecho en v0.1.1**; quedan rotación y custodia, también de las dos claves de v0.9 (la que firma la evidencia y la que firma las imágenes) | Seguridad | TP |
 | P-06 | Shadow Twin: ~~timeouts~~ y `.mrepro` persistidos **hechos en v0.3**; quedan minimización, proyección completa y comparar respuestas | Testing | tesis |
 | P-07 | Driver virtio-gpu de sDDF al transporte nuevo; driver virtio-input upstream (teclado y puntero **hechos en v0.2**) | SO | TP |
 | P-08 | Clementina en RISC-V: **hecho en v0.5 sobre QEMU `virt`**, sin el slot 1; quedan una placa real, sotHyper y una configuración del kernel que herede la prueba | SO | TP largo |
 | P-09 | sotHyper detrás de Mercury: **integrado al escritorio en v0.2** como slot 1; quedan reloj, egreso gobernado, gemelo y endurecer la emulación | Virtualización | tesis |
-| P-10 | `wayland_bridge`: **hecho en v0.2 sobre sotHyper** con un cliente Wayland de socket; falta lo que pide un toolkit (GTK/SDL) y un transporte de píxeles que rinda | Gráficos | TP largo |
-| P-11 | sotFS como PD: **una bitácora con WAL y CRC64 sobre virtio-blk desde v0.3, y sotDB (transaccional, con hashes) para los artefactos desde v0.6**; quedan cargar imágenes desde ahí, autenticar lo persistido, recuperar espacio y el grafo | SO / FS | tesis |
+| P-10 | `wayland_bridge`: **hecho en v0.2 sobre sotHyper**, y desde v0.9 con dos programas de Linux sin modificar (`havoc` y `swayimg`), hasta tres a la vez; falta lo que pide un toolkit (GTK/SDL) y un transporte de píxeles que rinda | Gráficos | TP largo |
+| P-11 | sotFS como PD: **una bitácora con WAL y CRC64 sobre virtio-blk desde v0.3, y sotDB (transaccional, con hashes) para los artefactos desde v0.6**; desde v0.9 carga programas firmados de los slots 3 y 4 y saca evidencia firmada y numerada; quedan un ancla fuera del disco, cargar el resto, recuperar espacio y el grafo | SO / FS | tesis |
 | P-12 | Probar las invariantes del SDF en vez de chequearlas | Métodos formales | TP |
 | P-13 | Contratos con estado: **v0.8 hizo la parte acotada** (una máquina de sesión por conexión, como tabla); quedan el reensamblado, el tiempo y lo que puede iniciar el slot | Lenguajes | tesis |
 
@@ -362,6 +365,11 @@ del host pasa por el puente hasta el pool (en el host, no por el túnel).
 El puente se validó primero sobre un slot gráfico de LucAs, que se retiró al
 cerrar v0.2.
 
+**Hecho en v0.9.** Tres clientes por nanoVM, cada uno con su túnel, y dos
+programas de Alpine sin modificar: la terminal `havoc` y el visor `swayimg`
+(`tests/desktop_apps_qemu.py`). El primero que se conectó encontró un defecto
+nuestro: el compositor no respetaba la versión del protocolo que pedía el cliente.
+
 **Falta** para la meta original (una aplicación GTK o SDL sin modificar dentro
 de un slot), en el orden de `userland/wayland_bridge/README.md`: las interfaces
 que un toolkit exige y el compositor no tiene (`wl_output`, `wl_subcompositor`,
@@ -393,6 +401,13 @@ viven ahí; los eventos siguen en la bitácora. `fs snapshot` y `fs verify`. El
 artefactos; el "anclar en otro lado", no.
 
 **Lo que queda.**
+
+**Hecho en v0.9.** Las dos preguntas del primer punto de abajo se contestaron así:
+sin región nueva (la imagen viaja por los canales de control de `sotsh_orch`) y el
+hash bueno es el que está firmado (`sot/image.h`). Vale para los slots 3 y 4, con
+imágenes de hasta 64 KiB que se escriben con la máquina apagada. Y `fs export`
+saca un `.mrepro` con la raíz de sotDB y un contador, firmado, con lo que alguien
+de afuera puede notar un disco vuelto atrás.
 
 - **Cargar desde el disco.** La tercera cosa: la imagen del invitado de cada
   slot (y los contratos) siguen embebidos en el build. Desde v0.6 el almacén

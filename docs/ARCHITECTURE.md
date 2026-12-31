@@ -947,6 +947,31 @@ Detalle y límites en [execution/sothyper/README.md](../execution/sothyper/READM
 
 ## 6. Qué está verificado formalmente y qué no
 
+Primero el resumen, y después el detalle de cada renglón.
+
+| Pieza | Prueba formal | Verificación acotada | Solo pruebas |
+|---|---|---|---|
+| Kernel seL4 | existe para otras configuraciones; **no para las dos que usamos** (abajo) | | |
+| Microkit, sDDF, libvmm, lwIP | no | no | las nuestras, de punta a punta |
+| Topología (SDF) | no | no | `check_sdf.py`: 20 invariantes sobre el mismo archivo que usa Microkit, con 78 defectos plantados en aarch64 y 57 en RISC-V |
+| Etapa de enlace de DNP3 | no | **CBMC**: toda trama que el formato admite, en sus 251 largos y con cualquier contenido | corpus de 474 tramas contra un modelo; fuzzing igual en tres arquitecturas |
+| Lector de RESP | no | **CBMC**: todo mensaje de hasta 20 bytes | 6.167 mensajes contra un modelo |
+| Máquinas de sesión (DNP3 y RESP) | no | **CBMC**: toda secuencia de 6 mensajes | `session_test`, `gate_test`, QEMU |
+| Reconocedores generados por comic | no | no en este árbol | dos front-ends, intérprete y nativo iguales; ver P-02 |
+| Anillos (`sot/ring.h`) | no | **CBMC**: con el otro extremo hostil, en anillos de hasta 32 bytes (el sistema usa de 4 a 28 KiB); sin el orden de memoria | cada extremo con los permisos del SDF; QEMU |
+| Épocas de conexión (`sot/stream.h`) | no | no | `gate_test`, slot hostil en QEMU |
+| Cápsulas (MCP1) | no | **CBMC**: qué se exige para aceptar una, y ningún acceso afuera; la criptografía, abstraída | vectores publicados y negativos |
+| Motor de sotDB | no | **Kani**: 26 propiedades de nodos, páginas de libres y superbloque, cada una con sus cotas; las transacciones, no | disco hostil, cortes en cada operación, modelo, fuzzing |
+| `mercury_gate` (`gate.c`), Shadow Twin | no | no | `gate_test`, slot hostil en QEMU |
+| Compositor y puente Wayland | no | no | host y QEMU, con programas de verdad |
+| LucAs, dAVE, el VMM de sotHyper | no | no | host y QEMU |
+| Criptografía (Ed25519, SHA-256, SHA-512) | no | no | vectores publicados, y un verificador aparte en Python |
+| Evidencia firmada e imágenes de programa | no | no | host y QEMU |
+
+Los casos y las cotas exactas de cada columna del medio están al final de esta
+sección, por versión. "Acotada" quiere decir eso: dentro de esas cotas, todas las
+entradas; fuera de ellas, nada.
+
 **Nada del código de este repositorio está verificado formalmente.** Desde
 v0.7 una parte chica tiene *verificación acotada*, que es otra cosa: una
 herramienta recorrió todas las entradas dentro de unas cotas. Cuál, con qué
@@ -1406,6 +1431,20 @@ herramienta: lo sostienen pruebas, con defectos plantados donde se dice.
   comparan dos versiones distintas.
 - *Las imágenes no entran por la red ni por la consola*: se escriben en el disco
   con la máquina apagada (`tools/sotfs_put.c`).
+
+**Lo que agrega v1.0, y sus límites.** Nada que corra: un cierre.
+
+- *Los contratos están congelados* ([COMPATIBILITY.md](COMPATIBILITY.md)), y una
+  prueba compara lo que ven los compiladores con lo anotado. Compara tamaños,
+  lugares y valores, no significados: un campo que pasa a querer decir otra cosa
+  no se nota.
+- *El fuzzing de `dnp3_link.c` es acotado*: 12 millones de vueltas con semillas
+  fijas, con el mismo resultado en el host, aarch64 y riscv64. En las dos últimas,
+  bajo la emulación de usuario de QEMU, no sobre seL4.
+- *El estrés de reinicios de sotHyper vale sin conexiones entrando.* El límite que
+  dice [su README](../execution/sothyper/README.md) sigue: si llegan mientras el
+  invitado arranca, puede quedar sin red hasta el próximo reinicio.
+- *Todo se probó en QEMU.* En ninguna placa.
 
 ## 7. Niveles de ejecución
 

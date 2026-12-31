@@ -42,10 +42,11 @@ y el `dice:` los pone el compositor.
 
 ## Estado
 
-**v0.9.0.** Es un prototipo de investigación; "Clementina" es el nombre de la
-futura 1.0 ([hoja de versiones](docs/ROADMAP.md)). Corre en QEMU `virt`, en
+**v1.0.0.** Es un prototipo de investigación; "Clementina" es el nombre de la
+serie 1 ([hoja de versiones](docs/ROADMAP.md); qué promete no cambiar, en
+[COMPATIBILITY.md](docs/COMPATIBILITY.md)). Corre en QEMU `virt`, en
 dos arquitecturas desde el mismo árbol: aarch64 y, desde v0.5, RISC-V de 64
-bits (`rv64gc`). La de RISC-V es el mismo sistema sin el slot 1: ahí no hay
+bits (`rv64gc`). La de RISC-V es el mismo sistema sin los slots 1 y 4: ahí no hay
 sotHyper, porque lo que usa para virtualizar todavía no existe para esa
 arquitectura ([dónde está cada diferencia](docs/ARCHITECTURE.md), sección 9).
 

@@ -1,6 +1,7 @@
 # Hoja de versiones
 
-"Clementina" es el nombre en clave de la 1.0. Lo que hay hoy es anterior.
+"Clementina" es el nombre de la serie 1. Qué promete no cambiar está en
+[COMPATIBILITY.md](COMPATIBILITY.md).
 
 | Versión | Objetivo | Estado |
 |---|---|---|
@@ -14,7 +15,7 @@
 | **v0.7** | Verificación acotada: lo que se pueda comprobar con herramientas, dicho con su alcance | hecha, con lo que quedó afuera anotado abajo |
 | **v0.8** | Contratos con estado (P-13) y un tercer protocolo (RESP) | hecha, con lo que quedó afuera anotado abajo |
 | **v0.9** | Compatibilidad y escritorio: dAVE, programas de Linux de verdad, evidencia firmada | hecha, con lo que quedó afuera anotado abajo |
-| **v1.0 Clementina** | Cierre: contratos congelados, auditoría, distribución estable y reproducible | pendiente |
+| **v1.0 Clementina** | Cierre: contratos congelados, estrés, auditoría y la tabla de qué está verificado | hecha |
 
 ## Qué contiene cada una
 
@@ -233,11 +234,21 @@ recuerde el contador si nadie de afuera lo vio (pide un TPM o parecido). Tocó
 `execution/`, `userland/`, `core/`, `mercury/gate/`, `system/`, `tools/`,
 `third_party/`, el `Makefile` y `tests/`.
 
-**Lo que sigue, en orden.**
+**v1.0 · cierre.** Lo que entró (v1.0.0): los `sot/*.h` y el formato en disco de
+sotDB, congelados y comprobados por una prueba ([COMPATIBILITY.md](COMPATIBILITY.md));
+la matriz de qué corre en cada arquitectura; el estrés de reinicios de sotHyper y el
+fuzzing de la etapa de enlace de DNP3 (`make stress`); y la tabla de qué tiene prueba
+formal, qué verificación acotada y qué solo pruebas
+([ARCHITECTURE.md](ARCHITECTURE.md), sección 6).
 
-- **v1.0 · cierre.** Congelar contratos y formato en disco, auditar, y la
-  tabla final de qué tiene prueba formal, qué verificación acotada y qué solo
-  pruebas.
+**Lo que sigue después de 1.0**, sin fecha y en el orden en que más cambiaría lo que
+se puede afirmar:
+
+- una placa real, con la variante release del kernel;
+- un ancla de hardware para el contador de evidencia (un TPM o parecido);
+- una configuración del kernel con prueba, cuando la haya para MCS en AArch64;
+- cargar también los contratos desde sotDB, firmados;
+- que reiniciar la nanoVM con conexiones entrando sea confiable (P-09).
 
 El problema de x7 en LucAs (P-01) sigue sin versión.
 
