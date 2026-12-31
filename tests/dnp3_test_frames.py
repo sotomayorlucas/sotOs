@@ -42,6 +42,14 @@ FRAMES = {
     'WRITE': d.request(d.WRITE, WRITE_IIN, seq=5),
     'COLD_RESTART': d.request(d.COLD_RESTART, seq=6),
     'DIRECT_OPERATE_NR': d.request(d.DIRECT_OPERATE_NR, d.crob(3), seq=7),
+    # Los mismos controles por SELECT y OPERATE, con una diferencia por vez (SELECT va con secuencia 3).
+    'OPERATE_OTHER_OBJECT': d.request(d.OPERATE, d.crob(3), seq=4),
+    'OPERATE_OTHER_TIME': d.request(d.OPERATE, d.crob(2, on_ms=101), seq=4),
+    'OPERATE_SAME_SEQ': d.request(d.OPERATE, d.crob(2), seq=3),
+    'OPERATE_LATER': d.request(d.OPERATE, d.crob(2), seq=5),
+    'OPERATE_OTHER_STATION': d.request(d.OPERATE, d.crob(2), seq=4, dst=77),
+    'OPERATE_ANALOG': d.request(d.OPERATE, bytes([41, 2, 0x17, 1, 0, 0x10, 0x27, 0]), seq=4),
+    'LINK_STATUS_REQUEST': d.link_status_request(),
     'READ_OTHER_STATION': d.request(d.READ, d.CLASS_0, seq=10, dst=77),
     # Una trama de tamaño máximo (292 bytes): no entra en un `.mrepro`, que guarda hasta 260.
     'WRITE_LONGEST': d.request(d.WRITE, bytes((7 * i) & 0xFF for i in range(247)), seq=0),
@@ -51,10 +59,18 @@ FRAMES = {
     'FUNCTION_15': d.request(15, d.CLASS_0, seq=13),
     'BAD_HEADER_CRC': d.request(d.READ, d.CLASS_0, seq=1)[:8] + b'\x00\x00' + d.request(d.READ, d.CLASS_0, seq=1)[10:],
     'BAD_BLOCK_CRC': d.request(d.READ, d.CLASS_0, seq=1)[:-1] + b'\x00',
+    'RESET_LINK': d.link_frame(b'', ctrl=0xC0),                             # modo confirmado del enlace: afuera
+    'LINK_STATUS_WITH_DATA': d.link_frame(d.transport(1) + d.app_control(1) + bytes([d.READ]) + d.CLASS_0,
+                                          ctrl=d.CTRL_REQUEST_LINK_STATUS),
     'TWO_FRAGMENTS': d.link_frame(d.transport(14, fin=False) + d.app_control(14) + bytes([d.READ]) + d.CLASS_0),
     # ---- respuestas del slot ----
     'RESPONSE_1': d.response(G1V2[:5] + G1V2[5:], seq=1, iin=(0x80, 0)),    # contesta a READ_CLASS0
     'RESPONSE_10': d.response(seq=10, iin=(0, 0), src=77),                  # contestaría a READ_OTHER_STATION
+    'RESPONSE_SELECT': d.response(d.crob(2), seq=3, iin=(0, 0)),            # el eco exacto: seleccionado
+    'RESPONSE_SELECT_FAILED': d.response(d.crob(2, status=4), seq=3, iin=(0, 0)),   # no soportado: no quedó
+    'RESPONSE_SELECT_REFUSED': d.response(d.crob(2), seq=3, iin=(0, 0x04)),
+    'RESPONSE_OPERATE': d.response(d.crob(2), seq=4, iin=(0, 0)),
+    'LINK_STATUS_REPLY': d.link_status_reply(),
     'RESPONSE_WRONG_SEQ': d.response(seq=15, iin=(0, 0)),
     'RESPONSE_WRONG_ADDRESS': d.response(seq=1, iin=(0, 0), src=5),
     'UNSOLICITED': d.link_frame(d.transport(0) + d.app_control(0, uns=True) + bytes([d.UNSOLICITED, 0, 0]),
@@ -69,6 +85,8 @@ FRAMES = {
     'DECOY_DIRECT_OPERATE': decoy(d.crob(1), seq=2),
     'DECOY_SELECT': decoy(d.crob(2), seq=3),
     'DECOY_OPERATE': decoy(d.crob(2), seq=4),
+    'DECOY_OPERATE_NO_SELECT': decoy(d.crob(2, status=2), seq=4),           # sin selección (IEEE 1815)
+    'DECOY_OPERATE_ANALOG_NO_SELECT': decoy(seq=4, iin2=0x04),
     'DECOY_WRITE': decoy(seq=5),
     'DECOY_COLD_RESTART': decoy(bytes([52, 2, 0x07, 1]) + SLOT2_RESTART_MS.to_bytes(2, 'little'), seq=6),
     'DECOY_READ_NO_OBJECTS': decoy(seq=11, iin2=0x04),                      # error de parámetros

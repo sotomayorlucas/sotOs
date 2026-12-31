@@ -56,11 +56,11 @@ static int recognise(int is_request, const uint8_t *record, uint32_t len, size_t
     comic_ev tape[16];
     size_t events = 0;
     if (is_request) {
-        return with_tape ? dnp3_request_v1_parse(record, len, tape, 16, &events, err_at)
-                         : dnp3_request_v1_validate(record, len, err_at);
+        return with_tape ? dnp3_request_v2_parse(record, len, tape, 16, &events, err_at)
+                         : dnp3_request_v2_validate(record, len, err_at);
     }
-    return with_tape ? dnp3_response_v1_parse(record, len, tape, 16, &events, err_at)
-                     : dnp3_response_v1_validate(record, len, err_at);
+    return with_tape ? dnp3_response_v2_parse(record, len, tape, 16, &events, err_at)
+                     : dnp3_response_v2_validate(record, len, err_at);
 }
 
 static void system_verdict(int is_request, const uint8_t *frame, uint32_t len, verdict_t *v)

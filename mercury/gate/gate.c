@@ -52,9 +52,11 @@
  * segunda clase pasa por el contrato de salida antes de mandarse. No hay
  * estado entre pedidos: es una tabla, no una sesión.
  *
- * Qué NO hay acá, a propósito (docs/ROADMAP.md, principio 2): estado de sesión
- * por protocolo más allá de "este pedido espera respuesta". Cada slot declara
- * su contrato; lo que pida sesiones es insumo de OPEN_PROBLEMS P-13.
+ * Sesión (v0.8). Cada conexión guarda un estado acotado (session.h) que avanza
+ * con cada mensaje que el contrato aceptó y la atenuación dejó pasar. Las reglas
+ * son una tabla del protocolo; este archivo no sabe qué significan. Un mensaje
+ * que no le tocaba se trata como uno fuera de contrato. Lo que NO hay acá, a
+ * propósito (docs/ROADMAP.md, principio 2), son máquinas escritas a mano.
  *
  * Shadow Twin audita solo los slots marcados `audited` (hoy, el 0 y el 2: el
  * gemelo de cada uno es un servidor LucAs con el mismo ELF). De los demás no
@@ -120,7 +122,8 @@ _Static_assert(MSG_MAX <= MC_CAPSULE_MAX_PAYLOAD, "un mensaje aceptado entra en 
 /* Rechazo del propio gate: el flujo no se puede delimitar. Es el mismo número que
  * COMIC_E_TOOLONG de los reconocedores generados, que es como se informaba hasta v0.3. */
 #define STATUS_UNFRAMEABLE 11
-_Static_assert(PROTO_E_STAGE == SOT_MEV_STATUS_STAGE, "los estados de una etapa previa se nombran igual en la bitacora");
+_Static_assert(PROTO_E_STAGE == SOT_MEV_STATUS_STAGE && PROTO_E_SESSION == SOT_MEV_STATUS_SESSION,
+               "los estados que no son de comic se nombran igual en la bitacora");
 
 typedef struct gconn {
     bool open;
@@ -133,6 +136,7 @@ typedef struct gconn {
     uint32_t txn;
     uint64_t pend[PEND_MAX];    /* pedidos aceptados que esperan respuesta: lo que ella tiene que repetir */
     uint32_t ph, pn;
+    session_t session;          /* lo que recuerda la máquina de su protocolo, si tiene una (session.h) */
 } gconn_t;
 
 /* Un slot gobernado. Lo de arriba sale de esta tabla y del build; lo de abajo
@@ -158,6 +162,7 @@ typedef struct slot {
     bool dirty;
     uint64_t n_conns, n_accept, n_att, n_egress_ok, n_egress_rej;
     uint64_t n_decoy;           /* señuelos de cualquier clase contestados en nombre de este slot */
+    uint64_t n_session;         /* pedidos del contrato rechazados porque no les tocaba */
 } slot_t;
 
 static slot_t slots[SLOT_MAX] = {
@@ -537,6 +542,12 @@ static void on_request(uint16_t id, const uint8_t *msg, uint32_t len)
         }
         return;
     }
+    const session_machine_t *machine = s->proto->machine;
+    if (machine && !session_step(machine, &c->session, &q.step)) {
+        s->n_session++;
+        on_rejected(id, PROTO_E_SESSION, machine->err_at, msg, len);
+        return;
+    }
     if (!seal_and_forward(id, &q, msg, len)) {
         /* Sin lugar (pendientes o anillo): se corta antes que entregar a medias. */
         tap_put(SOT_TAP_REQUEST, id, st, 0, false, msg, len);
@@ -576,7 +587,8 @@ static void on_response(uint16_t id, const uint8_t *msg, uint32_t len)
     uint32_t err_at = 0;
     int st = s->proto->response(msg, len, &r, &err_at);
     /* La respuesta tiene que ser la de un pedido pendiente de ESTA conexión. */
-    bool ok = st == 0 && pending_take(c, s->proto, r.correlation);
+    bool ok = st == 0 && pending_take(c, s->proto, r.correlation)
+              && (!s->proto->machine || session_step(s->proto->machine, &c->session, &r.step));
     tap_put(SOT_TAP_RESPONSE, id, st, err_at, ok, msg, len);
     if (!ok) {
         n_egress_rej++;
@@ -814,6 +826,9 @@ static void say_slot(const slot_t *s)
     say(s->audited ? " | con gemelo" : " | sin gemelo");
     say("\n  contrato ");
     say(s->proto->name);
+    if (s->proto->machine) {
+        say_field(" | fuera de secuencia ", s->n_session);
+    }
     say_field(" | senuelos ", s->n_decoy);
     say(" | tabla de senuelos: ");
     say(s->proto->decoys_name(s->decoys));

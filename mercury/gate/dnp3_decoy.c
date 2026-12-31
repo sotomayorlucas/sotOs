@@ -11,12 +11,16 @@
 /* Encabezados de objeto de lo que estas respuestas llevan (grupo, variación, calificador). */
 #define GROUP_BINARY_INPUT 1u
 #define GROUP_ANALOG_INPUT 30u
+#define GROUP_RELAY_CONTROL 12u             /* variación 1: bloque de control de relé (CROB) */
 #define GROUP_TIME_DELAY 52u
 #define GROUP_CLASS_DATA 60u
 #define VARIATION_WITH_FLAGS 2u
 #define QUALIFIER_RANGE_8 0x00u             /* índices inicial y final de un byte */
 #define QUALIFIER_COUNT_8 0x07u             /* cantidad de un byte */
+#define QUALIFIER_COUNT_INDEX_8 0x17u       /* cantidad e índices de un byte */
 #define FLAG_ONLINE 0x01u
+#define CROB_BYTES 11u                      /* código, cantidad, dos tiempos de 32 bits y el estado, al final */
+#define STATUS_NO_SELECT 2u                 /* IEEE 1815, tabla de estados de un control */
 
 static void put16(uint8_t *at, uint16_t v)
 {
@@ -141,6 +145,39 @@ static size_t answer_echo(const dnp3_decoy_table_t *t, const dnp3_decoy_request_
         at[i] = q->objects[i];
     }
     return DNP3_REC_RESPONSE_OBJECTS + q->objects_len;
+}
+
+/* ¿Los objetos son controles de relé con índice de un byte, enteros y nada más? */
+static int only_relay_controls(const dnp3_decoy_request_t *q)
+{
+    const uint8_t *o = q->objects;
+    return q->objects_len > 4 && o[0] == GROUP_RELAY_CONTROL && o[1] == 1 && o[2] == QUALIFIER_COUNT_INDEX_8
+           && o[3] > 0 && q->objects_len == 4u + o[3] * (1u + CROB_BYTES);
+}
+
+size_t dnp3_no_select_answer(const dnp3_decoy_table_t *t, const dnp3_decoy_request_t *q, uint8_t *out, size_t cap)
+{
+    if (!only_relay_controls(q)) return null_response(q, t->iin1, DNP3_IIN2_PARAMETER_ERROR, out, cap);
+    size_t n = answer_echo(t, q, out, cap);
+    if (n == 0) return 0;
+    uint8_t *control = out + DNP3_REC_RESPONSE_OBJECTS + 4;
+    for (unsigned i = 0; i < q->objects[3]; i++) {
+        control[i * (1u + CROB_BYTES) + CROB_BYTES] = STATUS_NO_SELECT;
+    }
+    return n;
+}
+
+size_t dnp3_link_status(const dnp3_decoy_request_t *q, uint8_t *out, size_t cap)
+{
+    if (cap < DNP3_REC_TRANSPORT) return 0;
+    out[DNP3_REC_OBJECTS_LEN] = 0;
+    out[DNP3_REC_SYNC] = 0x05;
+    out[DNP3_REC_SYNC + 1] = 0x64;
+    out[DNP3_REC_LEN] = DNP3_LINK_LEN_MIN;
+    out[DNP3_REC_CTRL] = DNP3_CTRL_LINK_STATUS;
+    put16(out + DNP3_REC_DST, q->src);
+    put16(out + DNP3_REC_SRC, q->dst);
+    return DNP3_REC_TRANSPORT;
 }
 
 /* Reinicio o medición de demora: un objeto de demora en milisegundos. */

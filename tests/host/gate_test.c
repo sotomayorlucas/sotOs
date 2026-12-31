@@ -235,7 +235,7 @@ static void setup(bool with_others)
     sot_ring_attach(&fs_end, fs_log, L_FS_LOG_RING);
     receiver(&slot_rx[0], "sotos/slot/0", mc_gate_slot0_public, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH);
     receiver(&slot_rx[1], "sotos/slot/1", mc_gate_slot1_public, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH);
-    receiver(&slot_rx[2], "sotos/slot/2", mc_gate_slot2_public, DNP3_REQUEST_V1_GRAMMAR_HASH);
+    receiver(&slot_rx[2], "sotos/slot/2", mc_gate_slot2_public, DNP3_REQUEST_V2_GRAMMAR_HASH);
 }
 
 /* ------------------------------------------------------------------ */
@@ -898,7 +898,7 @@ static void test_dnp3_dispatch(void)
           "un LEN menor que 5 no delimita ninguna trama: la conexion se corta");
     const char *status = ask_gate(SOT_CTL_STATUS, 0, 0);
     CHECK(strstr(status, "contrato dnp3") && strstr(status, "contrato modbus-tcp")
-          && strstr(status, "modbus.tcp.request v1") && strstr(status, "dnp3.request v1"),
+          && strstr(status, "modbus.tcp.request v1") && strstr(status, "dnp3.request v2"),
           "`mercury status` dice el contrato de cada slot");
     drain_all();
 }
@@ -1005,7 +1005,7 @@ static void test_dnp3_attenuation(void)
     CHECK(same_bytes(&r, DNP3(REFUSED_WRITE)) && !take_record(&slot_end[2]).got, "WRITE tampoco");
     static const struct { const uint8_t *frame; uint32_t len; uint8_t seq; const char *what; } cut[] = {
         { DNP3(SELECT), 3, "SELECT se corta" },
-        { DNP3(OPERATE), 4, "OPERATE se corta, sin mirar si hubo un SELECT antes" },
+        { DNP3(OPERATE), 4, "OPERATE se corta: la atenuacion se mira antes que la secuencia" },
         { DNP3(COLD_RESTART), 6, "COLD_RESTART se corta" },
     };
     for (unsigned i = 0; i < sizeof cut / sizeof cut[0]; i++) {
@@ -1031,10 +1031,135 @@ static void test_dnp3_attenuation(void)
     /* Con rw todo lo que el contrato admite pasa. */
     ask_gate(SOT_CTL_ATTENUATE, 2, SOT_ATT_READ | SOT_ATT_WRITE);
     reopen_slot2();
-    CHECK(reaches_slot2(DNP3(DIRECT_OPERATE)) && reaches_slot2(DNP3(SELECT)) && reaches_slot2(DNP3(OPERATE))
-          && reaches_slot2(DNP3(WRITE)) && reaches_slot2(DNP3(COLD_RESTART)), "control: con rw los mismos pedidos llegan al slot");
+    CHECK(reaches_slot2(DNP3(DIRECT_OPERATE)) && reaches_slot2(DNP3(WRITE)) && reaches_slot2(DNP3(COLD_RESTART))
+          && reaches_slot2(DNP3(SELECT)), "control: con rw los mismos pedidos llegan al slot");
+    slot_send(2, SOT_STREAM_DATA, 0, DNP3(RESPONSE_SELECT));
+    CHECK(reaches_slot2(DNP3(OPERATE)), "y OPERATE tambien, despues de su SELECT");
     drain_all();
 }
+
+/* ------------------------------------------------------------------ */
+/* DNP3: la máquina de sesión                                          */
+/* ------------------------------------------------------------------ */
+
+typedef struct step {
+    char from;                  /* 'm' manda el maestro, 'e' contesta la estación */
+    const uint8_t *frame;
+    uint32_t len;
+} step_t;
+#define M(name) { 'm', DNP3(name) }
+#define E(name) { 'e', DNP3(name) }
+
+/* Hace los pasos por una conexión nueva del slot 2 y dice qué pasó con el último: ¿llegó al slot? */
+static bool last_step_passes(const step_t *steps)
+{
+    bool reached = false;
+    reopen_slot2();
+    for (; steps->frame; steps++) {
+        drain_all();
+        if (steps->from == 'e') {
+            slot_send(2, SOT_STREAM_DATA, 0, steps->frame, steps->len);
+        } else {
+            net_data(S2, steps->frame, steps->len);
+            reached = got_data(2);
+        }
+    }
+    return reached;
+}
+
+static void test_dnp3_session(void)
+{
+    static const struct { bool passes; const char *what; step_t steps[8]; } cases[] = {
+        { true, "SELECT, su eco, OPERATE: pasa", { M(SELECT), E(RESPONSE_SELECT), M(OPERATE) } },
+        { true, "con un sondeo del enlace y un CONFIRM en el medio tambien",
+          { M(SELECT), E(RESPONSE_SELECT), M(LINK_STATUS_REQUEST), E(LINK_STATUS_REPLY), M(CONFIRM), M(OPERATE) } },
+        { true, "y si el sondeo cae antes del eco",
+          { M(SELECT), M(LINK_STATUS_REQUEST), E(RESPONSE_SELECT), E(LINK_STATUS_REPLY), M(OPERATE) } },
+        { true, "la respuesta a una lectura anterior no confunde al SELECT",
+          { M(READ_CLASS0), M(SELECT), E(RESPONSE_1), E(RESPONSE_SELECT), M(OPERATE) } },
+        { true, "un SELECT nuevo despues de uno usado",
+          { M(SELECT), E(RESPONSE_SELECT), M(OPERATE), E(RESPONSE_OPERATE), M(SELECT), E(RESPONSE_SELECT), M(OPERATE) } },
+        { false, "un OPERATE sin SELECT se corta", { M(OPERATE) } },
+        { false, "un OPERATE que no espero la confirmacion", { M(SELECT), M(OPERATE) } },
+        { false, "la respuesta a otro pedido no es la confirmacion", { M(READ_CLASS0), M(SELECT), E(RESPONSE_1), M(OPERATE) } },
+        { false, "si la estacion dice que no lo selecciono (estado en el eco)", { M(SELECT), E(RESPONSE_SELECT_FAILED), M(OPERATE) } },
+        { false, "o lo dice en IIN2", { M(SELECT), E(RESPONSE_SELECT_REFUSED), M(OPERATE) } },
+        { false, "un OPERATE sobre otro punto", { M(SELECT), E(RESPONSE_SELECT), M(OPERATE_OTHER_OBJECT) } },
+        { false, "sobre el mismo punto con otro tiempo", { M(SELECT), E(RESPONSE_SELECT), M(OPERATE_OTHER_TIME) } },
+        { false, "con la misma secuencia que el SELECT", { M(SELECT), E(RESPONSE_SELECT), M(OPERATE_SAME_SEQ) } },
+        { false, "o salteando una", { M(SELECT), E(RESPONSE_SELECT), M(OPERATE_LATER) } },
+        { false, "hacia otra estacion", { M(SELECT), E(RESPONSE_SELECT), M(OPERATE_OTHER_STATION) } },
+        { false, "otro pedido en el medio anula la seleccion", { M(SELECT), E(RESPONSE_SELECT), M(READ_CLASS0), M(OPERATE) } },
+        { false, "una seleccion sirve una vez",
+          { M(SELECT), E(RESPONSE_SELECT), M(OPERATE), E(RESPONSE_OPERATE), M(OPERATE) } },
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        CHECK(last_step_passes(cases[i].steps) == cases[i].passes, cases[i].what);
+        if (!cases[i].passes) {
+            const sot_mev_log_t *log = (const sot_mev_log_t *)events_vaddr;
+            sot_mev_t rejected = log->ev[(log->widx - 2) % log->cap];
+            CHECK(rejected.kind == SOT_MEV_REJECT && rejected.status == PROTO_E_SESSION && rejected.err_at == 11
+                  && last_event().kind == SOT_MEV_CONN_CLOSE, "y la bitacora dice que fue por la sesion, no por el contrato");
+        }
+    }
+    CHECK(slot_counter(2, "fuera de secuencia ") == 12, "`mercury status` los cuenta en su slot");
+
+    /* La sesión es de la conexión: lo seleccionado por una no sirve en otra, ni sobrevive al cierre. */
+    const uint16_t other = net_id(2, 1);
+    reopen_slot2();
+    net_open(other, L_SLOT2_PORT);
+    net_data(S2, DNP3(SELECT));
+    slot_send(2, SOT_STREAM_DATA, 0, DNP3(RESPONSE_SELECT));
+    drain_all();
+    net_data(other, DNP3(OPERATE));
+    CHECK(!got_data(2), "un SELECT por una conexion no habilita el OPERATE de otra");
+    net_data(S2, DNP3(OPERATE));
+    CHECK(got_data(2), "y el de la suya sigue valiendo");
+    static const step_t select[] = { M(SELECT), E(RESPONSE_SELECT), { 0, NULL, 0 } };
+    static const step_t operate[] = { M(OPERATE), { 0, NULL, 0 } };
+    last_step_passes(select);
+    CHECK(!last_step_passes(operate), "ni el de la conexion anterior en el mismo lugar");
+
+    /* Una selección atenuada nunca existió. */
+    ask_gate(SOT_CTL_ATTENUATE, 2, SOT_ATT_READ);
+    reopen_slot2();
+    net_data(S2, DNP3(SELECT));
+    ask_gate(SOT_CTL_ATTENUATE, 2, SOT_ATT_READ | SOT_ATT_WRITE);
+    drain_all();
+    net_data(S2, DNP3(OPERATE));
+    CHECK(!got_data(2), "un SELECT que la atenuacion corto no habilita nada, aunque despues se la saque");
+
+    /* El sondeo del enlace: pasa en hardening, también en solo lectura, y su contestación sale. */
+    ask_gate(SOT_CTL_ATTENUATE, 2, SOT_ATT_READ);
+    reopen_slot2();
+    CHECK(reaches_slot2(DNP3(LINK_STATUS_REQUEST)), "REQUEST_LINK_STATUS llega al slot en hardening, con solo lectura");
+    slot_send(2, SOT_STREAM_DATA, 0, DNP3(LINK_STATUS_REPLY));
+    record_t r = take_record(&net_end);
+    CHECK(same_bytes(&r, DNP3(LINK_STATUS_REPLY)), "y su LINK_STATUS sale");
+    slot_send(2, SOT_STREAM_DATA, 0, DNP3(LINK_STATUS_REPLY));
+    r = take_record(&net_end);
+    CHECK(r.got && r.header.type == SOT_STREAM_CLOSE, "uno que nadie pidio, no");
+    ask_gate(SOT_CTL_ATTENUATE, 2, SOT_ATT_READ | SOT_ATT_WRITE);
+    CHECK(rejected_with(DNP3(RESET_LINK), COMIC_E_WHERE, 4), "el modo confirmado del enlace sigue afuera del contrato");
+    CHECK(rejected_with(DNP3(LINK_STATUS_WITH_DATA), COMIC_E_WHERE, 4), "y un sondeo con datos tambien");
+
+    /* Deception: a un OPERATE sin SELECT, lo que contesta una estación. */
+    ask_gate(SOT_CTL_SET_PROFILE, SOT_PROFILE_DECEPTION, 0);
+    reopen_slot2();
+    r = answer_to(S2, DNP3(OPERATE));
+    CHECK(same_bytes(&r, DNP3(DECOY_OPERATE_NO_SELECT)) && !take_record(&slot_end[2]).got,
+          "deception: el eco del control con el estado 'sin seleccion', y no llega al slot");
+    r = answer_to(S2, DNP3(OPERATE_ANALOG));
+    CHECK(same_bytes(&r, DNP3(DECOY_OPERATE_ANALOG_NO_SELECT)), "y con objetos que el gate no sabe leer, IIN2.2");
+    ask_gate(SOT_CTL_ATTENUATE, 2, 0);
+    r = answer_to(S2, DNP3(LINK_STATUS_REQUEST));
+    CHECK(same_bytes(&r, DNP3(LINK_STATUS_REPLY)), "con la atenuacion en nada, el sondeo lo contesta el gate");
+    ask_gate(SOT_CTL_ATTENUATE, 2, SOT_ATT_READ | SOT_ATT_WRITE);
+    ask_gate(SOT_CTL_SET_PROFILE, SOT_PROFILE_HARDENING, 0);
+    drain_all();
+}
+#undef M
+#undef E
 
 /* ------------------------------------------------------------------ */
 /* DNP3: señuelos                                                      */
@@ -1137,7 +1262,7 @@ static void test_dnp3_mrepro(void)
           && m.input_len == sizeof DNP3_READ_NO_OBJECTS && !memcmp(input, DNP3_READ_NO_OBJECTS, m.input_len)
           && m.reply_len == sizeof DNP3_DECOY_WRITE && !memcmp(input + m.input_len, DNP3_DECOY_WRITE, m.reply_len),
           "con el veredicto del contrato, la trama cruda y lo que contesto el gemelo");
-    CHECK(!memcmp(m.grammar_hash, DNP3_REQUEST_V1_GRAMMAR_HASH, 32)
+    CHECK(!memcmp(m.grammar_hash, DNP3_REQUEST_V2_GRAMMAR_HASH, 32)
           && memcmp(m.grammar_hash, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, 32) != 0,
           "y con la identidad del contrato DNP3, no la del de Modbus");
 
@@ -1212,6 +1337,7 @@ int main(int argc, char **argv)
         test_dnp3_dispatch();
         test_dnp3_correlation();
         test_dnp3_attenuation();
+        test_dnp3_session();
         test_dnp3_decoys();
         test_dnp3_mrepro();
     }

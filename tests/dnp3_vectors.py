@@ -15,6 +15,7 @@ El veredicto esperado sale de un modelo del contrato escrito acá, en Python, si
 importar nada del sistema: es una tercera lectura (las otras dos son el .comic
 y la etapa de enlace en C). Positivas: toda función admitida, con objetos de
 todos los largos (así los datos cruzan cada frontera de bloque de 16 bytes).
+El sondeo del enlace, que va sin datos, y su contestación.
 Negativas: una por cada campo de la cabecera de enlace, del transporte y de la
 aplicación, una por cada CRC de una trama de tamaño máximo, y tamaños que no
 coinciden con LEN. El generador es determinista.
@@ -60,11 +61,21 @@ def contract(rec, is_request):
         return E_TRUNC, 1
     if rec[1:3] != b'\x05\x64':
         return E_CONST, 1
-    checks = [(3, 1, lambda v: v == n + 5 + fixed),
-              (4, 1, lambda v: v == (0xC4 if is_request else 0x44)),
+    # Una trama sin datos de usuario (LEN = 5) solo puede ser el sondeo del enlace o su contestación.
+    user_data, link_only = (0xC4, d.CTRL_REQUEST_LINK_STATUS) if is_request else (0x44, d.CTRL_LINK_STATUS)
+    empty = len(rec) > 3 and rec[3] == 5 and n == 0
+    checks = [(3, 1, lambda v: v == n + 5 + fixed or empty),
+              (4, 1, lambda v: v == (link_only if empty else user_data)),
               (5, 2, lambda v: v <= 0xFFEF),
-              (7, 2, lambda v: v <= 0xFFEF),
-              (9, 1, lambda v: v & 0xC0 == 0xC0),
+              (7, 2, lambda v: v <= 0xFFEF)]
+    if empty:
+        for off, width, ok in checks:
+            if len(rec) < off + width:
+                return E_TRUNC, off
+            if not ok(int.from_bytes(rec[off:off + width], 'little')):
+                return E_WHERE, off
+        return (0, 0) if len(rec) == 9 else (E_TRAIL, 9)
+    checks += [(9, 1, lambda v: v & 0xC0 == 0xC0),
               (10, 1, lambda v: v & (0xF0 if is_request else 0xD0) == 0xC0)]
     for off, width, ok in checks:
         if len(rec) < off + width:
@@ -115,6 +126,22 @@ def positives(rng):
                               dst=rng.randrange(0xFFF0), src=rng.randrange(0xFFF0))
     yield 'R', d.link_frame(d.transport(3) + d.app_control(3, con=True) + bytes([129, 0, 0]),
                             ctrl=d.CTRL_OUTSTATION_UNCONFIRMED, dst=d.MASTER, src=d.OUTSTATION)
+
+
+def link_status_cases(rng):
+    """El sondeo del enlace y su contestación: con cualquier dirección admitida, y una diferencia por vez."""
+    for side, ctrl in (('Q', d.CTRL_REQUEST_LINK_STATUS), ('R', d.CTRL_LINK_STATUS)):
+        for _ in range(4):
+            yield side, d.link_frame(b'', ctrl=ctrl, dst=rng.randrange(0xFFF0), src=rng.randrange(0xFFF0))
+        for bit in range(8):
+            yield side, d.link_frame(b'', ctrl=ctrl ^ (1 << bit))
+        for address in (0xFFF0, 0xFFFC, 0xFFFF):
+            yield side, d.link_frame(b'', ctrl=ctrl, dst=address)
+            yield side, d.link_frame(b'', ctrl=ctrl, src=address)
+        yield side, d.link_frame(b'\x00', ctrl=ctrl)                                  # con un dato
+        yield side, d.link_frame(user_of(side == 'Q'), ctrl=ctrl)                     # con un pedido entero
+        yield side, d.link_frame(b'', ctrl=0xC4 if side == 'Q' else 0x44)             # datos de usuario, sin datos
+        yield side, d.link_frame(b'', ctrl=d.CTRL_LINK_STATUS if side == 'Q' else d.CTRL_REQUEST_LINK_STATUS)
 
 
 def user_of(is_request, objects=d.CLASS_0):
@@ -181,7 +208,7 @@ def link_negatives(rng):
 
 def main():
     rng = random.Random(1815)
-    cases = list(positives(rng)) + list(field_negatives()) + list(link_negatives(rng))
+    cases = list(positives(rng)) + list(field_negatives()) + list(link_negatives(rng)) + list(link_status_cases(rng))
     counts = {}
     for side, frame in cases:
         expected = verdict(frame, side == 'Q')

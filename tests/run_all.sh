@@ -37,6 +37,7 @@ run "anillos de un solo escritor (host)" $B/host/ring_test
 run "capsulas firmadas (host)" $B/host/capsule_test
 run "secuencia de capsulas en un slot (host)" $B/host/capsule_intake_test
 run "DNP3: CRC-16 y bloques (a mano) y contrato (generado), contra un modelo independiente (host)" $B/host/dnp3_link_test $B/host/dnp3_vectors.txt
+run "maquinas de sesion: el motor que interpreta la tabla de un protocolo (host)" $B/host/session_test
 run "mercury_gate: separacion entre slots y cupos de conexion (host)" $B/host/gate_test
 run "mercury_gate: un slot ausente (host)" $B/host/gate_test sin-slot1
 run "sotFS: reparto del disco en dos zonas, WAL con CRC64, cortes a mitad de escritura, bits cambiados, bitacora llena y formato viejo rechazado (host)" $B/host/sotfs_test

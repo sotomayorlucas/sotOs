@@ -258,7 +258,7 @@ $(CAPS_SEAL_OBJ) $(O)/mercury/gate/gate.o: $(CONTRACT_H) $(KEY_H)
 $(O)/mercury/%.o: CFLAGS += -Imercury/capsules -Imercury/dnp3 -I$(B)/gen/keys
 # DNP3: la etapa de enlace escrita a mano y la tabla de funciones. Las usan el gate y Shadow Twin.
 DNP3_OBJ := $(patsubst %,$(O)/mercury/dnp3/%.o,dnp3_link dnp3_app)
-GATE_OBJ := $(patsubst %,$(O)/mercury/gate/%.o,gate mrepro proto_modbus proto_dnp3 decoy dnp3_decoy decoy_tables) $(DNP3_OBJ)
+GATE_OBJ := $(patsubst %,$(O)/mercury/gate/%.o,gate mrepro session proto_modbus proto_dnp3 decoy dnp3_decoy decoy_tables) $(DNP3_OBJ)
 $(GATE_OBJ): $(CONTRACT_H) $(KEY_H)
 $(B)/mercury_gate.elf: $(GATE_OBJ) $(CAPS_SEAL_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -382,7 +382,7 @@ $(B)/twin_slot.elf: $(O)/execution/lucas/lucas_twin.o $(O)/execution/lucas/guest
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 # El slot 2 y su gemelo: el mismo lucas.c, con el invitado DNP3, el contrato DNP3 en las cápsulas
 # y sus propios enlaces. Las opciones de cada variante están juntas acá; lucas.c dice qué es cada una.
-LUCAS_DNP3 := -DSLOT_CONTRACT_HEADER='"dnp3_request.h"' -DSLOT_CONTRACT_HASH=DNP3_REQUEST_V1_GRAMMAR_HASH \
+LUCAS_DNP3 := -DSLOT_CONTRACT_HEADER='"dnp3_request.h"' -DSLOT_CONTRACT_HASH=DNP3_REQUEST_V2_GRAMMAR_HASH \
               -DSLOT_LABEL='"slot2"' -DSLOT_GUEST_NAME='"dnp3_outstation"'
 $(O)/execution/lucas/lucas_slot2.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
 	@mkdir -p $(dir $@)
@@ -568,7 +568,7 @@ $(B)/host/capsule_intake_test: tests/host/capsule_intake_test.c execution/lucas/
 $(B)/gen/dnp3_test_frames.h: tests/dnp3_test_frames.py tests/dnp3_frames.py
 	@mkdir -p $(dir $@)
 	$(Q)python3 tests/dnp3_test_frames.py --c > $@
-GATE_SRC := $(patsubst %,mercury/gate/%.c,gate mrepro proto_modbus proto_dnp3 decoy dnp3_decoy decoy_tables) \
+GATE_SRC := $(patsubst %,mercury/gate/%.c,gate mrepro session proto_modbus proto_dnp3 decoy dnp3_decoy decoy_tables) \
             mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_app.c
 $(B)/host/gate_test: tests/host/gate_test.c $(GATE_SRC) $(wildcard mercury/gate/*.h mercury/dnp3/*.h) \
                      $(CAPS_SRC) $(CONTRACT_H) $(KEY_H) $(B)/gen/dnp3_test_frames.h \
@@ -577,6 +577,10 @@ $(B)/host/gate_test: tests/host/gate_test.c $(GATE_SRC) $(wildcard mercury/gate/
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Itests/host/stubs -Icore/ipc_contracts/include -Isystem/include -I$(BOARD_SRC) \
 	    -Imercury/capsules -Imercury/gate -Imercury/dnp3 -I$(B)/gen -I$(B)/gen/keys -o $@ $(filter %.c,$^)
+# El motor de las máquinas de sesión, con una de juguete.
+$(B)/host/session_test: tests/host/session_test.c mercury/gate/session.c mercury/gate/session.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Imercury/gate -o $@ $(filter %.c,$^)
 # DNP3: la etapa de enlace escrita a mano y los dos reconocedores generados, contra un
 # corpus cuyo veredicto esperado calcula un modelo independiente (tests/dnp3_vectors.py).
 $(B)/host/dnp3_vectors.txt: tests/dnp3_vectors.py tests/dnp3_frames.py
@@ -639,7 +643,7 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf
 # Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).

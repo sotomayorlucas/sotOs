@@ -12,9 +12,9 @@
  *             reiniciar, reasignar clases, sincronizar la hora. Un código que
  *             no figura en la tabla es control.
  *
- * Sin estado: SELECT y OPERATE se juzgan cada uno por su cuenta (los dos son
- * control). Que un OPERATE corresponda a un SELECT previo es una sesión, y las
- * sesiones no se escriben a mano (OPEN_PROBLEMS P-13).
+ * Sin estado: para la atenuación, SELECT y OPERATE se juzgan cada uno por su
+ * cuenta (los dos son control). Que un OPERATE corresponda a un SELECT previo lo
+ * exige la máquina de sesión de cada conexión (mercury/gate/proto_dnp3.c).
  */
 #pragma once
 #include <stdbool.h>
