@@ -87,6 +87,21 @@
 #define SLOT_GUEST_NAME "modbus_server" /* argv[0] del invitado y título de su ventana */
 #endif
 
+/* Un slot que además puede cargar su programa desde sotDB (sot/image.h) define dos cosas: su
+ * número y la cabecera con la clave pública que firma las imágenes. Los demás, y todos los
+ * gemelos, corren solo el programa con el que se construyó el sistema. */
+#ifdef SLOT_IMAGE_NUMBER
+#define MC_LINK_NAMED_ONLY       /* MC_LINK_PUBLIC es la del enlace con el gate, y no esta */
+#include "images_pk.h"
+#include "image_intake.h"
+static image_intake_t loaded;
+#define SLOT_CTL_EXTRA SOT_IMAGE_CHUNK          /* lo que puede seguir a un pedido de control */
+#define SLOT_CTL_WITH_EXTRA SOT_CTL_SLOT_IMAGE  /* y el único pedido que lo lleva */
+#else
+#define SLOT_CTL_EXTRA 1u
+#define SLOT_CTL_WITH_EXTRA 0
+#endif
+
 /* setvar_vaddr en el SDF */
 uintptr_t guest_vaddr, gate_vaddr, wl_ctrl_vaddr, wl_shm_vaddr, ctl_vaddr;
 
@@ -124,6 +139,7 @@ typedef struct conn {
 #define MAX_FDS 16
 static slot_state_t state = SLOT_STOPPED;
 static int exit_code;
+static uint32_t image_version;    /* de la imagen que corre: 0, la del sistema (program) */
 static guest_mem_t mem;
 static guest_start_t start;
 static uint64_t brk_now;
@@ -631,10 +647,23 @@ static void slot_reset_io(void)
     waiting = WAIT_NONE;
 }
 
+/* El programa que va a correr: el que se cargó desde sotDB, si hay uno, o el del sistema. */
+static const uint8_t *program(size_t *len, uint32_t *version)
+{
+#ifdef SLOT_IMAGE_NUMBER
+    const uint8_t *from_store = image_ready(&loaded, len, version);
+    if (from_store) return from_store;
+#endif
+    *len = (size_t)(guest_image_end - guest_image);
+    *version = 0;
+    return guest_image;
+}
+
 static int slot_start(void)
 {
-    size_t image_len = (size_t)(guest_image_end - guest_image);
-    int rc = guest_load(&mem, guest_image, image_len, SLOT_GUEST_NAME, &start);
+    size_t image_len;
+    const uint8_t *image = program(&image_len, &image_version);
+    int rc = guest_load(&mem, image, image_len, SLOT_GUEST_NAME, &start);
     if (rc != GUEST_LOAD_OK) {
         console_note("[LucAs] la imagen del invitado no se pudo cargar\n");
         return rc;
@@ -692,6 +721,7 @@ static void say_status(void)
     }
     say(" | huerfanas "); say_u(n_capsules_orphan);
     say("\nheap "); say_u((brk_now - start.brk_start) / 1024); say(" KiB");
+    if (image_version) { say(" | imagen de sotDB, version "); say_u(image_version); }
 }
 
 /* Avisa a quien controla el slot que el proceso dejó de correr por su cuenta. */
@@ -703,12 +733,52 @@ static void control_announce(void)
     microkit_notify(CH_ORCH);
 }
 
+/* Arranca de nuevo, con el programa que corresponda. */
+static void control_start(void)
+{
+    if (state == SLOT_RUNNING) microkit_pd_stop(CHILD);
+    if (slot_start() == GUEST_LOAD_OK) {
+        say(SLOT_LABEL " iniciado");
+        return;
+    }
+    state = SLOT_STOPPED;
+    resp.status = SOT_CTL_EINVAL;
+    say("la imagen no se pudo cargar");
+}
+
+#ifdef SLOT_IMAGE_NUMBER
+/* Un trozo de una imagen, o el pedido de olvidar la que hay. Hasta que la imagen entera
+ * verifica, el programa que corre no se toca. */
+static void control_image(uint32_t at, uint32_t total, const uint8_t *chunk, uint32_t len)
+{
+    if (total == 0) {
+        image_forget(&loaded);
+        say(SLOT_LABEL " vuelve a la imagen del sistema: ");
+        control_start();
+        return;
+    }
+    image_status_t status = image_receive(&loaded, at, total, chunk, len);
+    if (status == IMAGE_MORE) return;
+    if (status == IMAGE_OK) {
+        say("firma y SHA-256 verificados: ");
+        control_start();
+        say(", version "); say_u(image_version);
+        sddf_dprintf("" SLOT_LABEL ": imagen de sotDB version %u, firma y SHA-256 verificados\n", image_version);
+        return;
+    }
+    resp.status = SOT_CTL_EINVAL;
+    say(image_why(status));
+    sddf_dprintf("" SLOT_LABEL ": imagen de sotDB rechazada: %s\n", image_why(status));
+}
+#endif
+
 static void control_receive(void)
 {
-    sot_ctl_req_t q;
+    static struct { sot_ctl_req_t head; uint8_t extra[SLOT_CTL_EXTRA]; } rec;
     int n;
-    while ((n = sot_ring_get_rec(&ctl.rx, &q, sizeof q)) != 0) {
-        if (n != (int)sizeof q) continue;
+    while ((n = sot_ring_get_rec(&ctl.rx, &rec, sizeof rec)) != 0) {
+        const sot_ctl_req_t q = rec.head;
+        if (n < (int)sizeof q || (n != (int)sizeof q && q.op != SLOT_CTL_WITH_EXTRA)) continue;
         resp.op = q.op; resp.seq = q.seq; resp.status = SOT_CTL_OK; resp.len = 0;
         switch (q.op) {
         case SOT_CTL_PING:
@@ -722,14 +792,13 @@ static void control_receive(void)
             say(SLOT_LABEL " detenido");
             break;
         case SOT_CTL_SLOT_START:
-            if (state == SLOT_RUNNING) microkit_pd_stop(CHILD);
-            if (slot_start() == GUEST_LOAD_OK) {
-                say(SLOT_LABEL " iniciado");
-            } else {
-                resp.status = SOT_CTL_EINVAL;
-                say("la imagen no se pudo cargar");
-            }
+            control_start();
             break;
+#ifdef SLOT_IMAGE_NUMBER
+        case SOT_CTL_SLOT_IMAGE:
+            control_image(q.arg[0], q.arg[1], rec.extra, (uint32_t)n - (uint32_t)sizeof q);
+            break;
+#endif
         default:
             resp.status = SOT_CTL_ENOSYS;
             say("operacion no soportada por el slot");
@@ -761,6 +830,9 @@ void init(void)
     mc_node_id(SLOT_PEER_NAME, capsule_rx.peer_id);
     memcpy(capsule_rx.grammar_hash, SLOT_CONTRACT_HASH, 32);
     capsule_rx.link_public = MC_LINK_PUBLIC;      /* este PD no tiene ninguna clave privada */
+#ifdef SLOT_IMAGE_NUMBER
+    image_init(&loaded, SLOT_IMAGE_NUMBER, mc_images_public);
+#endif
     vt_init(&console, 78, 20);
     console.cursor_on = false;
     has_window = wl_ctrl_vaddr != 0;

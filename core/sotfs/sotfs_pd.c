@@ -55,9 +55,14 @@
  *  - Un pánico del motor de sotDB detiene este PD entero (sotdb_host_panic):
  *    deja de persistir y de contestar. El resto del sistema sigue.
  *
- * TODO(clementina): el orquestador todavía no carga nada desde acá (las
- * imágenes de los invitados y los contratos siguen embebidos en el build); los
- * blobs se registran y se leen con verificación, y nada más.
+ *
+ * Desde v0.9 este PD firma: arma los paquetes de evidencia que salen de la
+ * máquina (sot/export.h) con su propia clave, que no tiene ningún otro PD. Y
+ * sotsh_orch lee de acá las imágenes que cargan los slots 3 y 4 (sot/image.h);
+ * que esas imágenes valgan lo decide el slot.
+ *
+ * TODO(clementina): los contratos y las imágenes de los demás slots siguen
+ * embebidos en el build.
  */
 #include <microkit.h>
 #include <string.h>
@@ -68,8 +73,13 @@
 #include <sot/ctl.h>
 #include <sot/fs_ctl.h>
 #include <sot/evidence.h>
+#include <sot/export.h>
+#include <sot/image.h>
 #include <sot/mercury_events.h>
+#include "ed25519.h"
 #include "layout.h"
+#include "sha256.h"
+#include "sotfs_sk.h"
 #include "sotfs.h"
 #include "store.h"
 
@@ -81,6 +91,9 @@ _Static_assert(SOTFS_BLOCK == BLK_TRANSFER_SIZE, "sotFS y sDDF usan la misma uni
 _Static_assert(SOTFS_BLOCK == SOTDB_PAGE_SIZE, "una página de sotDB es un bloque del disco");
 _Static_assert(SOT_MREPRO_MAX <= STORE_MREPRO_MAX, "un .mrepro entra en un valor de sotDB");
 _Static_assert(SOT_FS_PUT_MAX <= STORE_BLOB_MAX, "un blob registrado por control entra en el almacén");
+_Static_assert(SOT_IMAGE_CHUNK == STORE_CHUNK, "una imagen viaja en los mismos trozos en que se guarda");
+_Static_assert(SOT_IMAGE_MAX == STORE_BLOB_MAX, "una imagen entra en un blob");
+_Static_assert(STORE_CHUNK + 4u <= SOT_CTL_TEXT_MAX, "un trozo entra en una respuesta");
 _Static_assert(sizeof(sot_mev_t) <= SOTFS_PAYLOAD_MAX, "un evento entra en un registro");
 
 /* El buffer de DMA se reparte: el último bloque es la página de sotDB; los demás, de la bitácora. */
@@ -961,6 +974,116 @@ static void blob_get(const uint8_t *bytes, uint32_t len)
     }
 }
 
+/* Un trozo de un blob, en crudo, para quien los va a juntar: el largo del blob y los bytes. */
+static void blob_chunk(uint32_t index, const uint8_t *bytes, uint32_t len)
+{
+    char name[SOT_FS_NAME_MAX + 1];
+    store_blob_info_t info;
+    uint32_t name_len, got = 0;
+    if (!name_from(bytes, len, name, &name_len)) {
+        refuse_store(STORE_E_INVAL);
+        return;
+    }
+    store_err_t rc = store_blob_chunk(&store, name, index, (uint8_t *)resp.text + sizeof info.len, &got, &info);
+    if (rc != STORE_OK) {
+        refuse_store(rc);
+        return;
+    }
+    memcpy(resp.text, &info.len, sizeof info.len);
+    resp.len = (uint32_t)sizeof info.len + got;
+}
+
+/* ---- paquetes de evidencia (sot/export.h) ---- */
+
+/* Un paquete sale por dos lados: en la respuesta, para el operador, y por el serie, en
+ * renglones cortos y numerados que tools/verify_evidence.py sabe juntar. */
+#define EXPORT_LINE_BYTES 48u       /* 64 caracteres de base64 por renglón */
+
+static uint32_t base64(char *out, const uint8_t *in, uint32_t n)
+{
+    static const char digit[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    uint32_t len = 0;
+    for (uint32_t i = 0; i < n; i += 3) {
+        uint32_t have = n - i < 3 ? n - i : 3;
+        uint32_t v = (uint32_t)in[i] << 16 | (have > 1 ? (uint32_t)in[i + 1] << 8 : 0) | (have > 2 ? in[i + 2] : 0);
+        for (uint32_t k = 0; k < 4; k++) {
+            out[len++] = k <= have ? digit[(v >> (18 - 6 * k)) & 63] : '=';
+        }
+    }
+    out[len] = 0;
+    return len;
+}
+
+static void export_emit(uint64_t counter, const uint8_t *package, uint32_t len)
+{
+    char text[EXPORT_LINE_BYTES / 3 * 4 + 1];
+    uint32_t lines = (len + EXPORT_LINE_BYTES - 1) / EXPORT_LINE_BYTES;
+    for (uint32_t i = 0; i < lines; i++) {
+        uint32_t at = i * EXPORT_LINE_BYTES;
+        base64(text, package + at, len - at < EXPORT_LINE_BYTES ? len - at : EXPORT_LINE_BYTES);
+        sddf_dprintf("sotfs: paquete %lu %u/%u %s\n", counter, i + 1, lines, text);
+        say(text);
+        say(i + 1 < lines ? "\n" : "");
+    }
+}
+
+/* Llena la cabecera del paquete de ese `.mrepro`, salvo su número y el del anterior. */
+static void export_describe(sot_export_hdr_t *h, uint64_t seq, const uint8_t *artifact, uint32_t len)
+{
+    sotdb_info_t info;
+    store_info(&store, &info);
+    memset(h, 0, sizeof *h);
+    memcpy(h->magic, SOT_EXPORT_MAGIC, sizeof h->magic);
+    h->generation = info.generation;
+    memcpy(h->root, info.root, sizeof h->root);
+    h->mrepro_seq = seq;
+    h->mrepro_count = store_mrepro_count(&store);
+    h->mrepro_len = len;
+    mc_sha256(artifact, len, h->mrepro_sha256);
+}
+
+/* `fs export [n]`: el n-ésimo `.mrepro` más nuevo, numerado y firmado. */
+static void export_mrepro(uint32_t nth_newest)
+{
+    static struct { char domain[sizeof SOT_EXPORT_DOMAIN]; uint8_t package[SOT_EXPORT_MAX]; } message;
+    static uint8_t artifact[STORE_MREPRO_MAX];
+    sot_export_hdr_t h;
+    uint8_t previous[32], digest[32];
+    uint64_t last;
+    uint32_t len = 0, have = (uint32_t)store_mrepro_count(&store);
+    if (nth_newest == 0 || nth_newest > have) {
+        refuse(SOT_CTL_EINVAL, "no hay tantos .mrepro persistidos");
+        return;
+    }
+    store_err_t rc = store_mrepro_get(&store, have - nth_newest + 1, artifact, sizeof artifact, &len);
+    if (rc == STORE_OK) {
+        rc = store_export_last(&store, &last, previous);
+    }
+    if (rc != STORE_OK) {
+        refuse_store(rc);
+        return;
+    }
+    export_describe(&h, have - nth_newest + 1, artifact, len);
+    h.counter = last + 1;
+    memcpy(h.previous, previous, sizeof h.previous);
+    memcpy(message.domain, SOT_EXPORT_DOMAIN, sizeof message.domain);
+    memcpy(message.package, &h, sizeof h);
+    memcpy(message.package + sizeof h, artifact, len);
+    uint32_t signed_len = (uint32_t)sizeof h + len;
+    mc_sha256(message.package, signed_len, digest);
+    rc = store_export_commit(&store, h.counter, digest);        /* antes de firmar: ver store.h */
+    if (rc != STORE_OK) {
+        refuse_store(rc);
+        return;
+    }
+    mc_ed25519_sign(MC_LINK_SEED, MC_LINK_PUBLIC, &message, sizeof message.domain + signed_len, message.package + signed_len);
+    say_field("paquete ", h.counter);
+    say_field(" (mrepro ", h.mrepro_seq);
+    say_field(", generacion ", h.generation);
+    say(MC_LINK_KEY_IS_EPHEMERAL ? "), firmado con la clave PUBLICA de desarrollo:\n" : "), firmado:\n");
+    export_emit(h.counter, message.package, signed_len + SOT_EXPORT_SIGNATURE);
+}
+
 /* ---- generaciones: fijar y verificar ---- */
 
 static void snapshot_take(void)
@@ -1052,6 +1175,10 @@ static void request_start(const sot_ctl_req_t *q, const uint8_t *extra, uint32_t
         blob_put(extra, extra_len);
     } else if (q->op == SOT_CTL_FS_GET) {
         blob_get(extra, extra_len);
+    } else if (q->op == SOT_CTL_FS_CHUNK) {
+        blob_chunk(q->arg[0], extra, extra_len);
+    } else if (q->op == SOT_CTL_FS_EXPORT) {
+        export_mrepro(q->arg[0]);
     } else if (q->op == SOT_CTL_FS_SNAPSHOT && q->arg[0] == SOT_FS_SNAPSHOT_PIN) {
         snapshot_take();
     } else if (q->op == SOT_CTL_FS_SNAPSHOT && q->arg[0] == SOT_FS_SNAPSHOT_RELEASE) {

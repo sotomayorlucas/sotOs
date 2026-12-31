@@ -21,7 +21,9 @@
 #include <sot/ctl.h>
 #include <sot/mercury_status.h>
 #include <sot/fs_ctl.h>
+#include <sot/image.h>
 #include <sot/shadow_ctl.h>
+#include "image_load.h"
 #include "orch.h"
 #include "history.h"
 #include "sdf_manifest.h"
@@ -269,7 +271,7 @@ static void cmd_slots(void)
  * nanoVM: los dos hablan sot/ctl.h. */
 static void cmd_slot(char **av, int ac)
 {
-    const char *usage = "uso: slot <n> status|start|reset|stop   y, en el slot 1: console | send <texto>\r\n";
+    const char *usage = "uso: slot <n> status|start|reset|stop   en el slot 1: console | send <texto>   en los slots 3 y 4: load <blob>|builtin\r\n";
     if (ac < 2 || av[0][0] < '0' || av[0][0] > '9' || av[0][1]) {
         out(usage);
         return;
@@ -284,6 +286,11 @@ static void cmd_slot(char **av, int ac)
         ask(alias, SOT_CTL_SLOT_START, 0, 0);
     } else if (!strcmp(verb, "stop")) {
         ask(alias, SOT_CTL_SLOT_STOP, 0, 0);
+    } else if (!strcmp(verb, "load") && ac == 3 && !strcmp(av[2], "builtin")) {
+        ask(alias, SOT_CTL_SLOT_IMAGE, 0, 0);       /* que olvide la imagen cargada */
+    } else if (!strcmp(verb, "load") && ac == 3) {
+        const char *why = image_load_start(alias, av[2]);
+        if (why) { out("sotsh: "); out(why); out("\r\n"); } else waiting++;
     } else if (!strcmp(verb, "console") || !strcmp(verb, "send")) {
         if (!has_console) {
             out("sotsh: ese slot no tiene consola de invitado\r\n");
@@ -332,7 +339,7 @@ static void ask_fs_named(uint16_t op, const char *name, char **words, int nwords
         n = append_text(data, n, sizeof data, i ? " " : "");
         n = append_text(data, n, sizeof data, words[i]);
     }
-    if (!orch_request_data(p, op, 0, data, n)) {
+    if (!orch_request_data(p, op, 0, 0, data, n)) {
         out("sotsh: anillo de control lleno hacia fs\r\n");
         return;
     }
@@ -349,6 +356,8 @@ static void cmd_fs(char **av, int ac)
         ask("fs", SOT_CTL_LOG, 0, 0);
     } else if (!strcmp(sub, "mrepro")) {
         ask("fs", SOT_CTL_FS_MREPRO, ac > 1 ? parse_small(av[1]) : 0, 0);
+    } else if (!strcmp(sub, "export") && ac < 3) {
+        ask("fs", SOT_CTL_FS_EXPORT, ac > 1 ? parse_small(av[1]) : 1, 0);
     } else if (!strcmp(sub, "blobs")) {
         ask("fs", SOT_CTL_FS_BLOBS, 0, 0);
     } else if (!strcmp(sub, "put") && ac > 2) {
@@ -362,7 +371,7 @@ static void cmd_fs(char **av, int ac)
     } else if (!strcmp(sub, "verify") && ac == 1) {
         ask("fs", SOT_CTL_FS_VERIFY, 0, 0);
     } else {
-        out("uso: fs status|log|mrepro [n]|blobs|put <nombre> <texto>|get <nombre>|snapshot [release]|verify\r\n");
+        out("uso: fs status|log|mrepro [n]|export [n]|blobs|put <nombre> <texto>|get <nombre>|snapshot [release]|verify\r\n");
     }
 }
 
@@ -470,6 +479,7 @@ static void on_byte(unsigned char c)
     if (esc_state == 3) { esc_state = 0; return; }    /* la '~' final */
     if (c == 3) {                                     /* Ctrl-C: abandona la espera y la línea */
         waiting = 0; llen = lpos = 0;
+        image_load_abandon();
         out("^C\r\n"); prompt_redraw();
         return;
     }
@@ -493,6 +503,7 @@ static void on_response(orch_peer_t *p)
 {
     static sot_ctl_resp_t r;
     while (orch_poll(p, &r)) {
+        if (image_load_step(p, &r) == IMAGE_LOAD_GOING) continue;
         if (r.op == SOT_CTL_EVENT) {
             out("\r\033[K");
         }

@@ -21,6 +21,8 @@ type Handle = *mut c_void;
 type Socket = usize;
 const INVALID: Socket = usize::MAX;
 const STD_OUTPUT: u32 = 0xFFFF_FFF5;
+/// El primer registro. La imagen con la que se prueba cargar desde sotDB (Makefile) empieza en otro.
+const FIRST: u16 = if cfg!(gauge_v2) { 2000 } else { 1000 };
 const REGISTERS: usize = 256;
 
 #[link(name = "kernel32", kind = "raw-dylib")]
@@ -137,7 +139,7 @@ pub extern "C" fn mainCRTStartup() -> ! {
         }
         let regs = core::slice::from_raw_parts_mut(memory, REGISTERS);
         for (i, r) in regs.iter_mut().enumerate() {
-            *r = 1000 + i as u16;           // contenido inicial reconocible
+            *r = FIRST + i as u16;          // contenido inicial reconocible
         }
         let listener = socket(2, 1, 6);
         let address: [u8; 16] = [2, 0, 0x13, 0xA6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; // 0.0.0.0:5030

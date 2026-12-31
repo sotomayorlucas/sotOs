@@ -32,10 +32,13 @@
 #include <sot/ctl.h>
 #include "layout.h"
 #include "dave_api.h"
+#include "image_intake.h"
 #include "pe_image.h"
 #include "slot_link.h"
 #include "win_cpu.h"
 #include "gate_slot4_pk.h"
+#define MC_LINK_NAMED_ONLY       /* MC_LINK_PUBLIC es la del enlace con el gate, y no esta */
+#include "images_pk.h"
 #include "modbus_tcp_request.h"
 
 #define CH_GATE 1
@@ -75,6 +78,8 @@ static uint16_t state = SOT_SLOT_STOPPED;     /* SOT_SLOT_* de sot/ctl.h */
 static int exit_code;
 static pe_mem_t mem;
 static pe_start_t image;
+static image_intake_t loaded;      /* el ejecutable que se cargo desde sotDB, si hay uno (sot/image.h) */
+static uint32_t image_version;     /* del que corre: 0, el que trae el sistema */
 static uint64_t heap_now, last_block;
 static uint32_t last_error;             /* GetLastError y WSAGetLastError son lo mismo en Windows */
 static handle_t handles[HANDLES];
@@ -359,7 +364,14 @@ static bool slot_start(void)
     last_error = 0;
     console_len = 0;
     stopped_by = "";
-    load_status = pe_load(&mem, guest_image, (size_t)(guest_image_end - guest_image), &image, missing);
+    size_t len;
+    const uint8_t *exe = image_ready(&loaded, &len, &image_version);
+    if (!exe) {
+        exe = guest_image;
+        len = (size_t)(guest_image_end - guest_image);
+        image_version = 0;
+    }
+    load_status = pe_load(&mem, exe, len, &image, missing);
     if (load_status != PE_OK) {
         state = SOT_SLOT_STOPPED;
         sddf_dprintf("dave: el ejecutable no se carga (motivo %d) %s\n", load_status, missing);
@@ -429,6 +441,10 @@ static void say_status(void)
         say(" ");
         say(missing);
     }
+    if (image_version) {
+        say("\nimagen de sotDB, version ");
+        say_u(image_version);
+    }
     say("\nfunciones de Windows atendidas: ");
     say_u(DAVE_API_COUNT);
     say(" (lista congelada) | llamadas ");
@@ -453,12 +469,49 @@ static void control_announce(void)
     microkit_notify(CH_ORCH);
 }
 
+static void control_start(void)
+{
+    if (state == SOT_SLOT_RUNNING) microkit_pd_stop(CHILD);
+    if (slot_start()) {
+        say("slot4 iniciado");
+        return;
+    }
+    resp.status = SOT_CTL_EINVAL;
+    say("el ejecutable no se pudo cargar");
+}
+
+/* Un trozo de una imagen, o el pedido de olvidar la que hay. Hasta que la imagen entera
+ * verifica, el programa que corre no se toca. */
+static void control_image(uint32_t at, uint32_t total, const uint8_t *chunk, uint32_t len)
+{
+    if (total == 0) {
+        image_forget(&loaded);
+        say("slot4 vuelve a la imagen del sistema: ");
+        control_start();
+        return;
+    }
+    image_status_t status = image_receive(&loaded, at, total, chunk, len);
+    if (status == IMAGE_MORE) return;
+    if (status == IMAGE_OK) {
+        say("firma y SHA-256 verificados: ");
+        control_start();
+        say(", version ");
+        say_u(image_version);
+        sddf_dprintf("slot4: imagen de sotDB version %u, firma y SHA-256 verificados\n", image_version);
+        return;
+    }
+    resp.status = SOT_CTL_EINVAL;
+    say(image_why(status));
+    sddf_dprintf("slot4: imagen de sotDB rechazada: %s\n", image_why(status));
+}
+
 static void control_receive(void)
 {
-    sot_ctl_req_t q;
+    static struct { sot_ctl_req_t head; uint8_t extra[SOT_IMAGE_CHUNK]; } rec;
     int n;
-    while ((n = sot_ring_get_rec(&ctl.rx, &q, sizeof q)) != 0) {
-        if (n != (int)sizeof q) continue;
+    while ((n = sot_ring_get_rec(&ctl.rx, &rec, sizeof rec)) != 0) {
+        const sot_ctl_req_t q = rec.head;
+        if (n < (int)sizeof q || (n != (int)sizeof q && q.op != SOT_CTL_SLOT_IMAGE)) continue;
         resp.op = q.op;
         resp.seq = q.seq;
         resp.status = SOT_CTL_OK;
@@ -475,13 +528,10 @@ static void control_receive(void)
             say("slot4 detenido");
             break;
         case SOT_CTL_SLOT_START:
-            if (state == SOT_SLOT_RUNNING) microkit_pd_stop(CHILD);
-            if (slot_start()) {
-                say("slot4 iniciado");
-            } else {
-                resp.status = SOT_CTL_EINVAL;
-                say("el ejecutable no se pudo cargar");
-            }
+            control_start();
+            break;
+        case SOT_CTL_SLOT_IMAGE:
+            control_image(q.arg[0], q.arg[1], rec.extra, (uint32_t)n - (uint32_t)sizeof q);
             break;
         default:
             resp.status = SOT_CTL_ENOSYS;
@@ -507,6 +557,7 @@ void init(void)
 {
     mem = (pe_mem_t){ (uint8_t *)guest_vaddr, L_GUEST_BASE, L_SLOT4_GUEST_SIZE };
     sot_duplex_open(&ctl, (void *)ctl_vaddr, L_CTL_RING, 1);
+    image_init(&loaded, 4, mc_images_public);
     slot_link_init(&link, (void *)gate_vaddr, L_STREAM_RING, NODE_NAME, PEER_NAME, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, MC_LINK_PUBLIC);
     slot_start();
     flush_notifications();

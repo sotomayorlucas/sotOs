@@ -17,10 +17,10 @@ static orch_peer_t peers[] = {
     { .name = "mercury_shadow", .alias = "shadow",  .verbs = "status log inject" },
     { .name = "lucas_slot_0",   .alias = "slot0",   .verbs = "status start stop" },
     { .name = "sothyper_vmm_0", .alias = "slot1",   .verbs = "status start stop console send" },
-    { .name = "sotfs",          .alias = "fs",      .verbs = "status log mrepro blobs put get" },
+    { .name = "sotfs",          .alias = "fs",      .verbs = "status log mrepro blobs put get export" },
     { .name = "lucas_slot_2",   .alias = "slot2",   .verbs = "status start stop" },
-    { .name = "lucas_slot_3",   .alias = "slot3",   .verbs = "status start stop" },
-    { .name = "dave_slot_4",    .alias = "slot4",   .verbs = "status start stop" },
+    { .name = "lucas_slot_3",   .alias = "slot3",   .verbs = "status start stop load" },
+    { .name = "dave_slot_4",    .alias = "slot4",   .verbs = "status start stop load" },
 };
 #define NPEERS ((int)(sizeof peers / sizeof peers[0]))
 
@@ -65,12 +65,12 @@ bool orch_request(orch_peer_t *p, uint16_t op, uint32_t a0, uint32_t a1)
     return true;
 }
 
-/* Un pedido seguido de bytes (sot/fs_ctl.h). El registro se arma en la pila: es chico. */
-bool orch_request_data(orch_peer_t *p, uint16_t op, uint32_t a0, const void *data, uint32_t len)
+/* Un pedido seguido de bytes (sot/fs_ctl.h, sot/image.h). */
+bool orch_request_data(orch_peer_t *p, uint16_t op, uint32_t a0, uint32_t a1, const void *data, uint32_t len)
 {
-    uint8_t rec[sizeof(sot_ctl_req_t) + ORCH_DATA_MAX];
+    static uint8_t rec[sizeof(sot_ctl_req_t) + ORCH_DATA_MAX];
     if (!p || !p->present || len > ORCH_DATA_MAX) return false;
-    sot_ctl_req_t q = { .op = op, .seq = ++p->next_seq, .arg = { a0, 0, 0, 0 } };
+    sot_ctl_req_t q = { .op = op, .seq = ++p->next_seq, .arg = { a0, a1, 0, 0 } };
     memcpy(rec, &q, sizeof q);
     memcpy(rec + sizeof q, data, len);
     if (!sot_ring_put_rec(&p->io.tx, rec, (uint32_t)sizeof q + len)) return false;

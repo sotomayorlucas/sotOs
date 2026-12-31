@@ -34,6 +34,7 @@ run "enlaces de la documentacion" python3 tests/check_links.py
 run "LucAs atiende exactamente 17 llamadas y el andamio grafico ya no existe" python3 tests/check_lucas_syscalls.py
 run "el lector del serie que usan las pruebas del disco: lineas partidas por otros PDs" python3 tests/sotfs_serial.py
 run "dAVE atiende exactamente 20 funciones de Windows, y su programa no importa otra" python3 tests/check_dave_imports.py
+run "imagenes firmadas: el receptor del slot, contra imagenes cortadas, cambiadas, de otra clave y de otro slot" "$B/host/image_test"
 run "anillos de un solo escritor (host)" $B/host/ring_test
 run "capsulas firmadas (host)" $B/host/capsule_test
 run "secuencia de capsulas en un slot (host)" $B/host/capsule_intake_test
@@ -66,6 +67,7 @@ if [ "${1:-}" != "--quick" ]; then
 fi
 run "escritorio unificado en QEMU, un solo arranque: slots LucAs, slot 1 nanoVM donde la placa lo tiene, Shadow Twin, cupos por puerto y ventanas" python3 tests/smoke_qemu.py
 run "persistencia en QEMU: los .mrepro de Shadow Twin en sotDB sobreviven a un reinicio con el mismo disco; fs snapshot y fs verify; watchdog del gemelo; bitacora dañada" python3 tests/persist_two_boots.py
+run "evidencia firmada que sale de la maquina y programas firmados que entran por sotDB, en QEMU; y el disco vuelto atras" python3 tests/evidence_qemu.py
 run "slot comprometido en QEMU: un PD hostil con las capacidades del slot 2 contra la frontera, el compositor y sotsh; los demas slots siguen" python3 tests/hostile_slot_qemu.py
 run "sotDB en QEMU: QEMU cortado en medio de una escritura, un bit cambiado, vuelta atras del superbloque, disco con el formato viejo y panico del motor" python3 tests/sotdb_faults_qemu.py
 echo
