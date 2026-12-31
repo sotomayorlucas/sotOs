@@ -6,7 +6,7 @@ Si dos PDs se hablan, el formato está acá y en ningún otro lado.
 | Cabecera | Entre quiénes | Qué define |
 |---|---|---|
 | `sot/ring.h` | todos | anillo SPSC de bytes y de registros, en dos regiones con un escritor cada una; par bidireccional |
-| `sot/stream.h` | net_stack ↔ gate ↔ slot | conexiones: abrir, datos, cerrar |
+| `sot/stream.h` | net_stack ↔ gate ↔ slot, shadow ↔ gemelo | conexiones: abrir, datos, cerrar, y la época que distingue a las que pasaron por un mismo lugar |
 | `sot/ctl.h` | sotsh_orch ↔ gate, shadow, slots | pedidos y respuestas de control |
 | `sot/wl.h` | clientes ↔ compositor | Wayland sobre anillos |
 | `sot/input.h` | driver de entrada → compositor | eventos evdev |
@@ -23,7 +23,9 @@ Reglas que valen para todos:
 - **Un solo escritor por región.** Ninguna región de estos contratos está
   mapeada con escritura en dos PDs. Un anillo son dos regiones (datos del
   productor, índice del consumidor); `tests/check_sdf.py` lo comprueba en el SDF
-  y `tests/host/ring_test.c` contra la MMU del host.
+  y `tests/host/ring_test.c` contra la MMU del host. Que el código de
+  `sot/ring.h` aguante cualquier cosa que haga el otro extremo se comprueba
+  además con CBMC, para anillos chicos (`tests/cbmc/ring_harness.c`).
 - Quien lee valida longitudes e índices contra el tamaño de **su** mapeo, nunca
   contra un campo que escribió el otro, y copia antes de validar.
 - Un anillo lleno descarta y cuenta, no bloquea.
@@ -36,4 +38,8 @@ final los señuelos por clase y por slot (con un `_Static_assert` sobre el
 tamaño de v0.2); `sot/mercury_events.h` ganó tres clases de evento
 (`SOT_MEV_DECOY_READ`, `SOT_MEV_DECOY_WRITE`, `SOT_MEV_SHADOW_TIMEOUT`); y
 `sot/stream.h`, una nota sobre el rango de ids entre `net_stack` y el gate.
-`sot/ring.h` no se tocó.
+`sot/ring.h` no se tocó. En v0.7, el encabezado de `sot/stream.h` ganó al final
+la época de la conexión (de 8 a 12 bytes): es el único cambio de un formato
+que ya se usaba, y se hizo a la vez en los cinco PDs que lo hablan. Cierra una
+carrera que sin ese dato no tenía solución
+([MIGRATION_REPORT.md](../../docs/MIGRATION_REPORT.md), secciones 7.8 y 7.10).

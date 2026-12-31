@@ -370,8 +370,8 @@ $(B)/lucas_slot.elf: $(O)/execution/lucas/lucas.o $(O)/execution/lucas/guest_ima
                      $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 # El gemelo es el mismo servidor de ABI con otra identidad de cápsulas y menos memoria. Lo que
-# tienen en común los gemelos es su par: mercury_shadow, que espera que le confirmen cada cierre.
-LUCAS_TWIN := -DSLOT_PEER_NAME='"sotos/pd/mercury_shadow"' -DSLOT_PEER_WAITS_FOR_CLOSE=true
+# tienen en común los gemelos es su par: mercury_shadow.
+LUCAS_TWIN := -DSLOT_PEER_NAME='"sotos/pd/mercury_shadow"'
 $(O)/execution/lucas/lucas_twin.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) $(LUCAS_TWIN) -DSLOT_NODE_NAME='"sotos/twin/0"' \

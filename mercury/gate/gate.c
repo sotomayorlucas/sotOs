@@ -125,6 +125,8 @@ _Static_assert(PROTO_E_STAGE == SOT_MEV_STATUS_STAGE, "los estados de una etapa 
 typedef struct gconn {
     bool open;
     uint8_t slot;               /* a qué slot se enrutó al abrirse; no cambia */
+    uint32_t net_epoch;         /* la época que le puso net_stack: solo se le repite */
+    uint32_t slot_epoch;        /* la que le puso el gate ante el slot; sigue contando de una conexión a otra */
     uint8_t rx[MSG_MAX];        /* reensamblado de entrada (red -> slot) */
     uint32_t rxn;
     uint8_t tx[MSG_MAX];        /* reensamblado de salida (slot -> red) */
@@ -196,6 +198,7 @@ static uint64_t n_accept, n_reject, n_att, n_conns, n_egress_ok, n_egress_rej;
  * no pasaron el contrato de salida (no se mandaron: se contestó la negativa de siempre). */
 static uint64_t n_decoy_exception, n_decoy_read, n_decoy_write, n_decoy_unsendable;
 static uint64_t n_unrouted;     /* conexiones a un puerto sin slot, o a un slot ausente */
+static uint64_t n_stale;        /* registros de una conexión anterior en el mismo lugar: se descartan */
 static bool dirty_net, dirty_tap, dirty_status, dirty_fs;
 
 /* ------------------------------------------------------------------ */
@@ -336,10 +339,11 @@ static void pump_verdicts(void)
 /* Conexiones                                                          */
 /* ------------------------------------------------------------------ */
 
-static bool stream_put(sot_duplex_t *d, bool *dirty, uint8_t type, uint16_t conn, const void *data, uint32_t len)
+static bool stream_put(sot_duplex_t *d, bool *dirty, uint8_t type, uint16_t conn, uint32_t epoch, const void *data,
+                       uint32_t len)
 {
     static uint8_t rec[sizeof(sot_stream_hdr_t) + SOT_STREAM_CHUNK];
-    sot_stream_hdr_t h = { .type = type, .conn = conn, .len = len };
+    sot_stream_hdr_t h = { .type = type, .conn = conn, .len = len, .epoch = epoch };
     memcpy(rec, &h, sizeof h);
     if (len) memcpy(rec + sizeof h, data, len);
     if (!sot_ring_put_rec(&d->tx, rec, (uint32_t)sizeof h + len)) return false;
@@ -349,7 +353,7 @@ static bool stream_put(sot_duplex_t *d, bool *dirty, uint8_t type, uint16_t conn
 
 static bool net_put(uint8_t type, uint16_t conn, const void *data, uint32_t len)
 {
-    return stream_put(&net, &dirty_net, type, conn, data, len);
+    return stream_put(&net, &dirty_net, type, conn, conns[conn].net_epoch, data, len);
 }
 
 /* Hacia el slot de la conexión `conn`, y hacia ningún otro. El slot la ve con
@@ -357,7 +361,7 @@ static bool net_put(uint8_t type, uint16_t conn, const void *data, uint32_t len)
 static bool slot_put(uint8_t type, uint16_t conn, const void *data, uint32_t len)
 {
     slot_t *s = &slots[conns[conn].slot];
-    return stream_put(&s->io, &s->dirty, type, (uint16_t)(conn % L_SLOT_CONNS), data, len);
+    return stream_put(&s->io, &s->dirty, type, (uint16_t)(conn % L_SLOT_CONNS), conns[conn].slot_epoch, data, len);
 }
 
 static void conn_drop(uint16_t id, bool tell_net, bool tell_slot)
@@ -385,7 +389,7 @@ static uint8_t slot_for_port(uint16_t port)
  * que es lo que cualquiera hace desde la red conectándose al otro puerto. Si no
  * coinciden entre sí (el id no es del cupo del slot de ese puerto) la conexión
  * se rechaza: así un id nunca ocupa un lugar del cupo de otro slot. */
-static void conn_open(uint16_t id, const uint8_t *payload, uint32_t len)
+static void conn_open(uint16_t id, uint32_t net_epoch, const uint8_t *payload, uint32_t len)
 {
     if (id >= L_NET_CONNS) return;              /* ya lo acotó stream_get; acá queda a la vista */
     gconn_t *c = &conns[id];
@@ -403,12 +407,15 @@ static void conn_open(uint16_t id, const uint8_t *payload, uint32_t len)
     }
     if (slot == SLOT_NONE || !slots[slot].present) {
         n_unrouted++;
-        net_put(SOT_STREAM_CLOSE, id, 0, 0);
+        stream_put(&net, &dirty_net, SOT_STREAM_CLOSE, id, net_epoch, 0, 0);
         return;
     }
+    uint32_t slot_epoch = c->slot_epoch + 1;
     memset(c, 0, sizeof *c);
     c->open = true;
     c->slot = slot;
+    c->net_epoch = net_epoch;
+    c->slot_epoch = slot_epoch;
     n_conns++;
     slots[slot].n_conns++;
     slot_put(SOT_STREAM_OPEN, id, 0, 0);
@@ -655,10 +662,14 @@ static void pump_net(void)
         if (got < 0) continue;
         gconn_t *c = &conns[h.conn];
         if (h.type == SOT_STREAM_OPEN) {
-            conn_open(h.conn, payload, h.len);
-        } else if (h.type == SOT_STREAM_DATA && c->open) {
+            conn_open(h.conn, h.epoch, payload, h.len);
+        } else if (!c->open) {
+            continue;                           /* ya cerrada: llegó tarde */
+        } else if (h.epoch != c->net_epoch) {
+            n_stale++;
+        } else if (h.type == SOT_STREAM_DATA) {
             feed(h.conn, true, payload, h.len);
-        } else if (h.type == SOT_STREAM_CLOSE && c->open) {
+        } else if (h.type == SOT_STREAM_CLOSE) {
             conn_drop(h.conn, false, true);
         }
     }
@@ -666,7 +677,8 @@ static void pump_net(void)
 
 /* Lo que llega del slot `index`. El número de conexión que trae es un lugar de
  * SU cupo: se traduce al id global de ese cupo y de ningún otro, así que no
- * hay registro de un slot que alcance una conexión ajena. */
+ * hay registro de un slot que alcance una conexión ajena. Y si trae la época de
+ * una conexión que ya terminó, tampoco alcanza a la que ocupa hoy ese lugar. */
 static void pump_slot(uint8_t index)
 {
     static uint8_t rec[sizeof(sot_stream_hdr_t) + SOT_STREAM_CHUNK];
@@ -679,7 +691,9 @@ static void pump_slot(uint8_t index)
         if (got < 0) continue;
         uint16_t id = (uint16_t)(index * L_SLOT_CONNS + h.conn);
         if (!conns[id].open) continue;          /* ya cerrada: llegó tarde */
-        if (h.type == SOT_STREAM_DATA) {
+        if (h.epoch != conns[id].slot_epoch) {
+            n_stale++;
+        } else if (h.type == SOT_STREAM_DATA) {
             feed(id, false, payload, h.len);
         } else if (h.type == SOT_STREAM_CLOSE) {
             conn_drop(id, true, false);
@@ -839,6 +853,7 @@ static void ctl_status(void)
     say_field("\nsalida: ok ", n_egress_ok);
     say_field(" | bloqueadas ", n_egress_rej);
     say_field(" | sin slot ", n_unrouted);
+    say_field(" | de conexiones anteriores ", n_stale);
     for (unsigned i = 0; i < SLOT_MAX; i++) {
         say_slot(&slots[i]);
     }

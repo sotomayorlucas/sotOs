@@ -65,16 +65,17 @@ typedef struct conn {
     struct tcp_pcb *pcb;
     conn_state_t state;
     uint8_t drain_left;         /* ticks que le quedan a una conexión que drena */
+    uint32_t epoch;             /* cuántas se abrieron en este lugar (sot/stream.h); no se borra al liberarlo */
 } conn_t;
 
 static const uint16_t service_ports[L_SLOT_COUNT] = L_SLOT_PORTS;
 static conn_t conns[L_NET_CONNS];           /* el cupo del puerto p: [p * L_SLOT_CONNS, (p + 1) * L_SLOT_CONNS) */
 static uint64_t refused[L_SLOT_COUNT];      /* conexiones abortadas por cupo lleno, por puerto */
 
-static bool to_gate(uint8_t type, uint16_t conn, const void *data, uint32_t len)
+static bool to_gate(uint8_t type, const conn_t *c, const void *data, uint32_t len)
 {
     static uint8_t rec[sizeof(sot_stream_hdr_t) + SOT_STREAM_CHUNK];
-    sot_stream_hdr_t h = { .type = type, .conn = conn, .len = len };
+    sot_stream_hdr_t h = { .type = type, .conn = (uint16_t)(c - conns), .len = len, .epoch = c->epoch };
     memcpy(rec, &h, sizeof h);
     if (len) memcpy(rec + sizeof h, data, len);
     if (!sot_ring_put_rec(&gate.tx, rec, (uint32_t)sizeof h + len)) return false;
@@ -135,10 +136,9 @@ static uint32_t ring_bytes_for(const struct pbuf *p)
 static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
 {
     conn_t *c = (conn_t *)arg;
-    uint16_t id = (uint16_t)(c - conns);
     if (!p) {                                   /* el par cerró */
         if (c->state == CONN_OPEN) {
-            to_gate(SOT_STREAM_CLOSE, id, 0, 0);
+            to_gate(SOT_STREAM_CLOSE, c, 0, 0);
         }
         conn_release(c, false);
         return ERR_OK;
@@ -157,7 +157,7 @@ static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
             if (n > SOT_STREAM_CHUNK) {
                 n = SOT_STREAM_CHUNK;
             }
-            to_gate(SOT_STREAM_DATA, id, d + off, n);
+            to_gate(SOT_STREAM_DATA, c, d + off, n);
         }
     }
     tcp_recved(pcb, p->tot_len);
@@ -170,7 +170,7 @@ static void on_err(void *arg, err_t err)
     conn_t *c = (conn_t *)arg;
     if (!c) return;
     if (c->state == CONN_OPEN) {
-        to_gate(SOT_STREAM_CLOSE, (uint16_t)(c - conns), 0, 0);
+        to_gate(SOT_STREAM_CLOSE, c, 0, 0);
     }
     conn_free(c);                               /* lwIP ya liberó el bloque */
 }
@@ -198,7 +198,8 @@ static err_t on_accept(void *arg, struct tcp_pcb *pcb, err_t err)
     }
     sot_stream_open_t o = { .peer_ip = ip4_addr_get_u32(ip_2_ip4(&pcb->remote_ip)), .peer_port = pcb->remote_port,
                             .local_port = pcb->local_port };
-    if (!to_gate(SOT_STREAM_OPEN, (uint16_t)(c - conns), &o, sizeof o)) return ERR_VAL;
+    c->epoch++;                                 /* otra conexión en este lugar */
+    if (!to_gate(SOT_STREAM_OPEN, c, &o, sizeof o)) return ERR_VAL;
     c->state = CONN_OPEN;
     c->pcb = pcb;
     tcp_arg(pcb, c);
@@ -244,7 +245,7 @@ static void from_gate(void)
         memcpy(&h, rec, sizeof h);
         if (h.conn >= L_NET_CONNS || h.len > (uint32_t)n - sizeof h) continue;
         conn_t *c = &conns[h.conn];
-        if (c->state != CONN_OPEN) continue;
+        if (c->state != CONN_OPEN || h.epoch != c->epoch) continue;     /* ya no existe, o es de la anterior en ese lugar */
         if (h.type == SOT_STREAM_DATA) {
             if (tcp_write(c->pcb, rec + sizeof h, (u16_t)h.len, TCP_WRITE_FLAG_COPY) == ERR_OK) {
                 tcp_output(c->pcb);

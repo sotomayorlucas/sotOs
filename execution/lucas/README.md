@@ -69,11 +69,10 @@ en una nanoVM de [sotHyper](../sothyper/README.md), con un Linux de verdad.
   una conexión apenas se cierra del lado de la red, quizá antes de que el
   invitado cierre su descriptor; desde v0.5 el servidor distingue las dos
   (`fd_conn`, en `lucas.c`): el descriptor viejo lee un fin de flujo, no
-  puede escribir, y su `close()` no toca la conexión nueva. Por lo mismo, un
-  slot no le confirma al gate un cierre que el gate le avisó; un gemelo sí
-  se lo confirma a Shadow Twin, que lo espera (`SLOT_PEER_WAITS_FOR_CLOSE`). Queda un caso
-  sin cerrar, que pide cambiar el contrato de flujos: está en
-  [MIGRATION_REPORT.md](../../docs/MIGRATION_REPORT.md), sección 7.8.
+  puede escribir, y su `close()` no toca la conexión nueva. Desde v0.7 lo
+  que las distingue es la época que Mercury le pone a cada conexión
+  (`sot/stream.h`), y viaja en cada registro: un cierre que sale tarde lleva
+  la de la suya y el gate lo descarta, aunque en ese lugar ya haya otra.
 
 ## El slot gráfico que hubo en v0.2, y por qué ya no está
 

@@ -139,6 +139,7 @@ typedef struct twin {
     bool cvm_ready;                 /* comic-vm verificó y cargó su contrato */
     uint8_t cvm_hash[32];
     uint16_t conn;                  /* número de conexión de la muestra en curso; cambia en cada una */
+    uint32_t epoch;                 /* y su época (sot/stream.h): una por muestra */
     uint32_t waiting_ticks;         /* ticks desde que se lo espera (muestra o reinicio) */
     uint32_t ctl_seq;
     bool notify_stream, notify_ctl;
@@ -265,7 +266,7 @@ static void check_oracle(twin_t *t)
 static bool twin_stream_put(twin_t *t, uint8_t type, const void *data, uint32_t len)
 {
     static uint8_t rec[sizeof(sot_stream_hdr_t) + SOT_STREAM_CHUNK];
-    sot_stream_hdr_t h = { .type = type, .conn = t->conn, .len = len };
+    sot_stream_hdr_t h = { .type = type, .conn = t->conn, .len = len, .epoch = t->epoch };
     memcpy(rec, &h, sizeof h);
     if (len) memcpy(rec + sizeof h, data, len);
     if (!sot_ring_put_rec(&t->stream.tx, rec, (uint32_t)sizeof h + len)) return false;
@@ -285,9 +286,8 @@ static void twin_reset(twin_t *t)
 
 /* Le presenta la muestra al gemelo como una conexión completa: abrir, un
  * mensaje, cerrar. El cierre es lo que le marca el fin: el legado contesta
- * (o no) y después ve el fin de flujo y cierra su lado. Cada muestra usa otro
- * número de conexión: lo que llegue tarde de una anterior no se confunde con
- * esta. */
+ * (o no) y después ve el fin de flujo y cierra su lado. Cada muestra lleva otra
+ * época: lo que llegue tarde de una anterior no se confunde con esta. */
 static void twin_give_sample(twin_t *t)
 {
     static uint8_t capsule[MC_CAPSULE_MAX];
@@ -297,6 +297,7 @@ static void twin_give_sample(twin_t *t)
     cur.timed_out = false;
     cur.stalled_by_test = stall_armed;
     t->conn = (uint16_t)((t->conn + 1) % SOT_STREAM_MAX_CONNS);
+    t->epoch++;
     twin_stream_put(t, SOT_STREAM_OPEN, 0, 0);
     twin_stream_put(t, SOT_STREAM_DATA, capsule, (uint32_t)n);
     if (stall_armed) {
@@ -425,7 +426,7 @@ static void pump_twin_stream(twin_t *t)
         if (n < (int)sizeof(sot_stream_hdr_t)) continue;
         sot_stream_hdr_t h;
         memcpy(&h, rec, sizeof h);
-        if (h.len > (uint32_t)n - sizeof h || t->state != TWIN_BUSY || h.conn != t->conn) continue;
+        if (h.len > (uint32_t)n - sizeof h || t->state != TWIN_BUSY || h.conn != t->conn || h.epoch != t->epoch) continue;
         if (h.type == SOT_STREAM_DATA) {
             uint32_t room = (uint32_t)sizeof cur.reply - cur.reply_len;
             uint32_t take = h.len < room ? h.len : room;

@@ -80,6 +80,9 @@ static sot_ring_t tap_end;
 static sot_ring_t fs_end;           /* la prueba hace de sotfs: consume la evidencia */
 static sot_ring_t verdict_end;      /* y de mercury_shadow: produce veredictos */
 static mc_capsule_ctx_t slot_rx[NSLOTS];
+/* Las épocas (sot/stream.h), como las lleva cada vecino: net_stack le pone una a cada conexión
+ * que abre; un slot repite la que le llegó en el OPEN. */
+static uint32_t net_epoch[L_NET_CONNS + 1], slot_epoch[NSLOTS][SOT_STREAM_MAX_CONNS];
 
 typedef struct record {
     int got;                    /* 0 = no había nada */
@@ -87,17 +90,31 @@ typedef struct record {
     uint8_t payload[SOT_STREAM_CHUNK];
 } record_t;
 
-static void send_record(sot_duplex_t *end, microkit_channel gate_channel, uint8_t type, uint16_t conn,
-                        const void *data, uint32_t len)
+/* La época vigente de la conexión `conn` para quien está en el extremo `end`. */
+static uint32_t *epoch_of(const sot_duplex_t *end, uint16_t conn)
+{
+    static uint32_t none;
+    if (end == &net_end) return conn <= L_NET_CONNS ? &net_epoch[conn] : &none;
+    return conn < SOT_STREAM_MAX_CONNS ? &slot_epoch[end - slot_end][conn] : &none;
+}
+
+static void send_record_of(sot_duplex_t *end, microkit_channel gate_channel, uint8_t type, uint16_t conn, uint32_t epoch,
+                           const void *data, uint32_t len)
 {
     uint8_t rec[sizeof(sot_stream_hdr_t) + SOT_STREAM_CHUNK];
-    sot_stream_hdr_t header = { .type = type, .conn = conn, .len = len };
+    sot_stream_hdr_t header = { .type = type, .conn = conn, .len = len, .epoch = epoch };
     memcpy(rec, &header, sizeof header);
     if (len) {
         memcpy(rec + sizeof header, data, len);
     }
     sot_ring_put_rec(&end->tx, rec, (uint32_t)sizeof header + len);
     notified(gate_channel);
+}
+
+static void send_record(sot_duplex_t *end, microkit_channel gate_channel, uint8_t type, uint16_t conn,
+                        const void *data, uint32_t len)
+{
+    send_record_of(end, gate_channel, type, conn, *epoch_of(end, conn), data, len);
 }
 
 static record_t take_record(sot_duplex_t *end)
@@ -110,12 +127,16 @@ static record_t take_record(sot_duplex_t *end)
     r.got = 1;
     memcpy(&r.header, rec, sizeof r.header);
     memcpy(r.payload, rec + sizeof r.header, r.header.len);
+    if (r.header.type == SOT_STREAM_OPEN) {
+        *epoch_of(end, r.header.conn) = r.header.epoch;
+    }
     return r;
 }
 
 static void net_open(uint16_t conn, uint16_t port)
 {
     sot_stream_open_t o = { .peer_ip = 0x0100007f, .peer_port = 40000, .local_port = port };
+    ++*epoch_of(&net_end, conn);
     send_record(&net_end, CH_NET, SOT_STREAM_OPEN, conn, &o, sizeof o);
 }
 
@@ -478,6 +499,26 @@ static void test_mrepro(void)
 /* ------------------------------------------------------------------ */
 
 static void drain_all(void);        /* definida con los cupos, más abajo */
+static void sync_receiver(int slot);
+
+/* Un contador de `slot` en `mercury status`: el número que sigue a `label` en su renglón. */
+static unsigned long slot_counter(int slot, const char *label)
+{
+    char row[] = "slot0 [";
+    unsigned long value = 0;
+    row[4] = (char)('0' + slot);
+    const char *at = strstr(ask_gate(SOT_CTL_STATUS, 0, 0), row);
+    at = at ? strstr(at, label) : NULL;
+    if (at) {
+        value = strtoul(at + strlen(label), NULL, 10);
+    }
+    return value;
+}
+
+static unsigned long slot_blocked(int slot)
+{
+    return slot_counter(slot, "bloqueadas ");
+}
 
 /* Arma un pedido Modbus/TCP de 12 bytes: tid, unidad, función, dirección y cantidad o valor. */
 static void request12(uint8_t *out, uint16_t tid, uint8_t unit, uint8_t fc, uint16_t addr, uint16_t n)
@@ -672,6 +713,60 @@ static void test_quota_isolation(void)
 }
 
 
+/* Un lugar que se reusa. Hasta v0.6 un registro que llegaba tarde, de la conexión anterior,
+ * se aplicaba a la que ocupaba el lugar en ese momento: el cierre tardío de un slot le cortaba
+ * la conexión a otro cliente. Ahora lleva la época de la suya y se descarta. */
+static void test_epochs(void)
+{
+    const uint8_t *payload;
+    size_t len;
+    drain_all();
+    sync_receiver(0);
+    net_open(S0, L_SLOT0_PORT);
+    record_t first = take_record(&slot_end[0]);
+    send_record(&net_end, CH_NET, SOT_STREAM_CLOSE, S0, NULL, 0);       /* la red cierra... */
+    net_open(S0, L_SLOT0_PORT);                                         /* ...y reabre el mismo lugar */
+    take_record(&slot_end[0]);                                          /* el aviso de cierre de la primera */
+    record_t second = take_record(&slot_end[0]);
+    CHECK(second.got && second.header.type == SOT_STREAM_OPEN && second.header.conn == first.header.conn
+          && second.header.epoch != first.header.epoch, "dos conexiones seguidas en un lugar tienen epocas distintas");
+
+    /* El slot todavía no sabía: manda una respuesta y un cierre de la primera. */
+    unsigned long blocked = slot_blocked(0);
+    send_record_of(&slot_end[0], CH_SLOT0, SOT_STREAM_DATA, 0, first.header.epoch, READ_RESPONSE, sizeof READ_RESPONSE);
+    send_record_of(&slot_end[0], CH_SLOT0, SOT_STREAM_CLOSE, 0, first.header.epoch, NULL, 0);
+    CHECK(!take_record(&net_end).got, "lo que el slot manda de la conexion anterior no corta la nueva");
+    CHECK(slot_blocked(0) == blocked, "ni cuenta como una salida bloqueada: no es una falta del slot");
+    CHECK(strstr(ask_gate(SOT_CTL_STATUS, 0, 0), "de conexiones anteriores 2") != NULL, "el gate lo descarta y lo cuenta");
+    net_data(S0, READ_0_2, sizeof READ_0_2);
+    record_t request = take_record(&slot_end[0]);
+    CHECK(request.got && request.header.epoch == second.header.epoch && open_as(0, &request, &payload, &len) == MC_CAP_OK,
+          "la conexion nueva sigue: su pedido llega, con su epoca");
+    slot_send(0, SOT_STREAM_DATA, 0, READ_RESPONSE, sizeof READ_RESPONSE);
+    record_t answer = take_record(&net_end);
+    CHECK(answer.got && answer.header.type == SOT_STREAM_DATA && answer.header.epoch == net_epoch[S0],
+          "y su respuesta sale, con la epoca que le puso net_stack");
+
+    /* El otro sentido: net_stack manda tarde datos y un cierre de la anterior. */
+    send_record_of(&net_end, CH_NET, SOT_STREAM_DATA, S0, net_epoch[S0] - 1, WRITE_100, sizeof WRITE_100);
+    send_record_of(&net_end, CH_NET, SOT_STREAM_CLOSE, S0, net_epoch[S0] - 1, NULL, 0);
+    CHECK(!take_record(&slot_end[0]).got && !take_record(&net_end).got, "lo tardio de net_stack tampoco llega al slot ni corta nada");
+
+    /* El gate le contesta a net_stack con la época que recibió, también cuando rechaza. */
+    net_open(net_id(0, 1), 8080);
+    record_t refused = take_record(&net_end);
+    CHECK(refused.got && refused.header.type == SOT_STREAM_CLOSE && refused.header.epoch == net_epoch[net_id(0, 1)],
+          "el rechazo de una conexion sin slot lleva la epoca de esa conexion");
+
+    /* Control: con la época vigente, el mismo cierre si corta. */
+    slot_send(0, SOT_STREAM_CLOSE, 0, NULL, 0);
+    record_t closed = take_record(&net_end);
+    CHECK(closed.got && closed.header.type == SOT_STREAM_CLOSE && closed.header.conn == S0
+          && closed.header.epoch == net_epoch[S0], "control: un cierre de la conexion vigente si la cierra");
+    CHECK(strstr(ask_gate(SOT_CTL_STATUS, 0, 0), "alertas de Shadow Twin") != NULL, "el texto de `mercury status` entra entero");
+    drain_all();
+}
+
 /* ------------------------------------------------------------------ */
 /* DNP3 en el slot 2: despacho por protocolo                           */
 /* ------------------------------------------------------------------ */
@@ -699,15 +794,7 @@ static bool got_data(int slot)
  * la secuencia que el gate va a usar en la próxima: la que informa `mercury status`. */
 static void sync_receiver(int slot)
 {
-    char label[] = "slot0 [";
-    unsigned long sent = 0;
-    label[4] = (char)('0' + slot);
-    const char *at = strstr(ask_gate(SOT_CTL_STATUS, 0, 0), label);
-    at = at ? strstr(at, "capsulas ") : NULL;
-    if (at) {
-        sscanf(at, "capsulas %lu", &sent);
-    }
-    slot_rx[slot].seq = sent;
+    slot_rx[slot].seq = slot_counter(slot, "capsulas ");
 }
 
 /* El último evento de la bitácora de la frontera. */
@@ -1120,6 +1207,7 @@ int main(int argc, char **argv)
         test_mrepro();
         test_notifications();
         test_quota_isolation();
+        test_epochs();
         test_decoy_tables();
         test_dnp3_dispatch();
         test_dnp3_correlation();
