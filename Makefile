@@ -425,6 +425,16 @@ $(B)/probe/loader.img: $(ELFS) $(B)/probe/sotfs.elf $(SDF)
 	$(SDK)/bin/microkit $(SDF) --search-path $(B)/probe $(B) --board $(BOARD) --config $(CONFIG) \
 	    -o $@ -r $(B)/probe/report.txt
 
+# La imagen de prueba del slot comprometido: el mismo SDF y los mismos binarios, con un PD hostil
+# (tests/hostile/hostile_slot.c) en el lugar de lucas_slot_2. La usa tests/hostile_slot_qemu.py.
+$(O)/tests/hostile/%.o: CFLAGS += -Imercury/capsules -Imercury/dnp3
+$(B)/hostile/lucas_slot2.elf: $(O)/tests/hostile/hostile_slot.o $(O)/mercury/dnp3/dnp3_link.o $(UI_OBJ) $(B)/libsddf_util_debug.a
+	@mkdir -p $(dir $@)
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+$(B)/hostile/loader.img: $(ELFS) $(B)/hostile/lucas_slot2.elf $(SDF)
+	$(SDK)/bin/microkit $(SDF) --search-path $(B)/hostile $(B) --board $(BOARD) --config $(CONFIG) \
+	    -o $@ -r $(B)/hostile/report.txt
+
 # ---- sotHyper: el VMM del slot 1 (escritorio) y el perfil sin escritorio (make nanovm) ----
 # Un slot nanoVM detrás de Mercury. Reusa del escritorio los ELF de red, el reloj,
 # mercury_gate y los blobs de mkcfg tal cual; compila aparte el VMM, la terminal serie
@@ -628,7 +638,7 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf
 # Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).
