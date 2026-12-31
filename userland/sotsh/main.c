@@ -515,7 +515,7 @@ void init(void)
     if (ctl_launcher_vaddr && launcher_ch >= 0) { sot_duplex_open(&launcher, (void *)ctl_launcher_vaddr, L_CTL_RING, 1); have_launcher = true; }
     orch_init();
     if (con_slot1_vaddr && orch_peer(CON_SLOT)) { sot_duplex_open(&vmm_con, (void *)con_slot1_vaddr, L_CON_RING, 0); have_vmm_con = true; }
-    out("\033[1msotOs 1.0 \"Clementina\"\033[0m  seL4 + Microkit, sin modificar\r\n"
+    out("\033[1msotOs \"Clementina\"\033[0m  seL4 + Microkit, sin modificar\r\n"
         "Consola de operador. 'help' lista los comandos, 'caps' tu autoridad.\r\n");
     prompt_redraw();
     flush();
