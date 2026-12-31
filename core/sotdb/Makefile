@@ -3,6 +3,8 @@
 #   make -C core/sotdb test        todo lo que tiene que estar en verde (unos dos minutos)
 #   make -C core/sotdb test-long   lo mismo con 10 veces más semillas e iteraciones
 #   make -C core/sotdb mutants     defectos plantados: cada uno tiene que hacer fallar la batería
+#   make -C core/sotdb kani        verificación acotada con Kani (alrededor de un minuto)
+#   make -C core/sotdb kani-mutants         defectos plantados: Kani tiene que encontrar cada uno
 #   make -C core/sotdb check-freestanding   el motor y el borde compilan para los destinos sin SO
 #   make -C core/sotdb check-unsafe         el único `unsafe` está en ffi/raw.rs, y son ocho bloques
 #
@@ -69,7 +71,15 @@ check-unsafe:
 mutants:
 	RUSTC=$(RUSTC) python3 tests/mutants.py
 
+# Aparte de `test`: necesitan Kani, que baja third_party/fetch_verify.sh a pedido. Si no
+# está, run.py sale con 77 y lo dice.
+kani:
+	python3 tests/kani/run.py
+
+kani-mutants:
+	python3 tests/kani/run.py --mutants
+
 clean:
 	rm -rf $(B)
 
-.PHONY: all test test-long check-freestanding check-unsafe mutants clean
+.PHONY: all test test-long check-freestanding check-unsafe mutants kani kani-mutants clean

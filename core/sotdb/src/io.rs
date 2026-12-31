@@ -46,3 +46,7 @@ pub fn write_hashed<D: BlockDev, H: PageHash>(
     dev.write_page(page_no, buf).map_err(|_| Error::Io)?;
     Ok(H::hash(buf))
 }
+
+#[cfg(kani)]
+#[path = "../tests/kani/io.rs"]
+mod proofs;

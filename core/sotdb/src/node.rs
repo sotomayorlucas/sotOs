@@ -235,3 +235,7 @@ pub fn branch_child(payload: &[u8], index: usize) -> Result<ChildRef> {
     let entry = branch_entry_at(payload, off)?;
     Ok(ChildRef { index, page: entry.child, hash: entry.hash })
 }
+
+#[cfg(kani)]
+#[path = "../tests/kani/node.rs"]
+mod proofs;

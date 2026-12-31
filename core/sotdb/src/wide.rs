@@ -15,7 +15,9 @@
 //! NODE_CAPACITY + LEAF_ENTRY_MAX (5236). Entonces la izquierda entra en una
 //! página (< 3774) y la derecha queda por encima del relleno mínimo
 //! (> 884 > NODE_MIN_FILL = 816). `tests/` lo ejercita con entradas de tamaño
-//! máximo; no está demostrado mecánicamente.
+//! máximo. Kani comprueba esas cotas sobre `split_point`, para cualquier
+//! cantidad de entradas, suponiendo entradas bien formadas y el máximo de T
+//! (`tests/kani/wide.rs` dice qué queda como argumento). No es una prueba formal.
 
 use crate::error::{Error, Result};
 use crate::format::*;
@@ -153,3 +155,7 @@ impl Default for Wide {
         Wide::new()
     }
 }
+
+#[cfg(kani)]
+#[path = "../tests/kani/wide.rs"]
+mod proofs;

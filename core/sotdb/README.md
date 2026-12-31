@@ -68,9 +68,9 @@ base.format_in_place(max_pages)?;         // formatea) en el lugar, sin pasar po
 
 **Lenguaje: Rust `no_std`, con `#![forbid(unsafe_code)]`.** El árbol ya tiene C
 y Rust (1.97, con el destino `aarch64-unknown-none` instalado). Se eligió por
-lo que deja comprobar *con lo que hay en esta máquina*: no están instalados
-Kani, CBMC, Miri, clang/libFuzzer, AFL ni cargo-fuzz, y no se instaló nada. Sin
-esas herramientas, en C lo único disponible era ASan/UBSan de gcc, que
+lo que dejaba comprobar *con lo que había en la máquina* al elegir (fase 1): no
+estaban Kani, CBMC, Miri, clang/libFuzzer, AFL ni cargo-fuzz (los dos primeros
+se usan desde v0.7, ver "Verificación acotada"). Sin esas herramientas, en C lo único disponible era ASan/UBSan de gcc, que
 comprueba solo las ejecuciones que uno corre. En Rust sin `unsafe`, "nunca leer
 fuera de rango" vale para todas las ejecuciones por construcción del lenguaje:
 el peor caso de un defecto en el deserializado es un pánico, no una lectura
@@ -333,8 +333,9 @@ están listados en `docs/MIGRATION_REPORT.md` (7.3 y 7.9):
 - `TODO(clementina):` replicación.
 - `TODO(clementina):` parser y optimizador de consultas: irían fuera del
   núcleo, y no hay plan.
-- `TODO(clementina):` verificación acotada (Kani) del deserializado y de la
-  regla de partición de `wide.rs`, cuando la herramienta esté disponible.
+- `TODO(clementina):` verificación acotada de lo que quedó afuera en v0.7
+  (la lista está en "Verificación acotada"): `db.rs` entero, y volcar libres
+  con sobrante.
 - `TODO(clementina):` un `verify` que también recorra la cadena de libres y
   que no baje desde la raíz por cada clave.
 
@@ -345,6 +346,7 @@ make -C core/sotdb test         # la batería (unos 2 minutos en 22 núcleos); l
 make -C core/sotdb test-long    # lo mismo con SOTDB_SCALE=10 (unos 50 minutos)
 make -C core/sotdb mutants      # defectos plantados (unos 20 minutos)
 make -C core/sotdb test FILTER=crash    # una parte
+make -C core/sotdb kani         # verificación acotada (alrededor de un minuto; pide third_party/fetch_verify.sh)
 make -C core/sotdb check-unsafe         # dónde hay `unsafe`, contado
 make -C core/sotdb check-freestanding   # el motor y el borde compilan para los dos destinos sin SO
 ```
@@ -371,6 +373,7 @@ aritméticos y aserciones de depuración encendidas.
 | `tests/space.rs` | forma y espacio: inserción ordenada, entradas de tamaño máximo, meseta al reescribir, snapshot que retiene espacio, cadena de libres de varias páginas |
 | `tests/basic.rs`, `tests/sha256_test.rs`, `tests/file_backend.rs` | interfaz (incluido abrir y formatear en el lugar, y `verify`), SHA-256 contra vectores de FIPS 180-4 y contra `hashlib`, y el adaptador de archivo |
 | `tests/check_unsafe.py` | **dónde hay `unsafe`**: ninguno en `src/` ni en `ffi/api.rs`; ocho bloques en `ffi/raw.rs`, cada uno con su `SAFETY` |
+| `tests/kani/` | **verificación acotada** con Kani (abajo); no la corre `make test` |
 | `tests/mutants.py` | **defectos plantados**: 15 mutaciones del núcleo, una por vez; cada una tiene que hacer fallar la batería |
 
 ### Qué se corrió y qué dio
@@ -446,10 +449,76 @@ tanto de la batería como del motor: lo que la respalda son los 15 defectos
 plantados de arriba, y el que al principio sobrevivió.
 
 
+### Verificación acotada
+
+Desde v0.7, `tests/kani/` corre [Kani](https://github.com/model-checking/kani)
+0.69.0 sobre el código real de `src/`. Para **todas** las entradas dentro de una
+cota, busca un pánico, un desborde, una lectura fuera de un objeto o una
+aserción violada. **No es una prueba formal**: fuera de la cota no dice nada, y
+cada arnés mira una pieza, no el motor.
+
+```sh
+third_party/fetch_verify.sh         # una vez: baja las herramientas a third_party/_cache/
+make -C core/sotdb kani             # 26 arneses, unos 70 segundos con 5 procesos de 2 GB
+make -C core/sotdb kani-mutants     # 16 defectos plantados, uno por vez; 16 detectados
+```
+
+Un arnés que vence por tiempo o memoria es NO CONCLUYENTE y hace fallar la
+corrida. Los tiempos son de una corrida, en una máquina con otras cosas andando.
+
+| Arnés | Qué comprueba | Cotas | s |
+|---|---|---|---:|
+| `format::reads_ok_iff_in_range` | `rd_*` sin pánico; `Ok` si y solo si el rango entra | buffer <= 40, offset cualquiera | 7 |
+| `format::writes_ok_iff_in_range` | `wr_*` igual; se relee lo escrito y no cambia nada más | buffer <= 40, offset cualquiera | 7 |
+| `format::is_zero_from_is_exact` | la función real, que otros arneses reemplazan | buffer <= 16 | 5 |
+| `io::only_data_pages_reach_the_device` | al disco no llega un número de página fuera de rango | todos los valores, cualquier hash | 1 |
+| `node::leaf_entry_stays_inside`, `node::branch_entry_stays_inside` | una entrada `Ok` está entera adentro | payload <= 8192, offset cualquiera | 7, 6 |
+| `node::walks_on_any_bytes` | recorridos y búsquedas sin pánico sobre bytes sin validar | payload <= 11 (hojas de hasta 2 entradas; en internos, solo que rechazan) | 35 |
+| `node::validate_any_page` | si `validate` acepta: cabecera coherente, ceros al final, entradas revisadas | página entera cualquiera; `check_entries` abstraída | 4 |
+| `node::leaf_accepts_only_well_formed` | `check_entries` acepta solo claves crecientes y final justo | 3 entradas, payload <= 16 | 17 |
+| `node::branch_accepts_only_well_formed` | igual, y ningún hijo es un superbloque | 2 entradas, payload <= 87 | 18 |
+| `node::leaf_search_finds_the_slot` | la búsqueda en hojas es correcta | 2 entradas, payload <= 13, clave <= 2 | 16 |
+| `node::branch_search_finds_the_child` | la búsqueda en internos es correcta | 2 entradas, payload <= 86, clave <= 1 | 26 |
+| `wide::leaf_halves_are_valid`, `wide::branch_halves_are_valid` | las dos mitades entran en una página y superan el relleno mínimo | cualquier cantidad de entradas, total <= 5236 | 5, 4 |
+| `wide::leaf_page_round_trip` | armar, validar y leer una hoja devuelve lo mismo | 2 entradas de longitud fija | 31 |
+| `wide::branch_entries_round_trip` | `push_branch` y leer devuelve lo mismo | 2 entradas de longitud fija | 27 |
+| `freelist::reuse_limit_follows_both_rules` | las dos reglas de reciclado | todos los valores de 64 bits | 1 |
+| `freelist::validate_any_chain_page` | si `validate` acepta, valen los invariantes | página cualquiera con <= 3 entradas (de 504) | 18 |
+| `freelist::chain_page_round_trip` | `encode` y `validate` devuelven lo mismo | 2 entradas | 11 |
+| `freelist::next_page_keeps_invariant` | `next_page` (el cuerpo de `alloc`) entrega una página de datos, a tiempo, y conserva el invariante | cualquier estado que lo cumpla, <= 2 entradas por reciclar | 16 |
+| `freelist::alloc_without_flush`, `freelist::alloc_with_flush` | `alloc` nunca se queda sin lugar donde anotar lo liberado | 503 y 504 pendientes; `next_page` abstraído | 4, 6 |
+| `freelist::free_without_flush`, `freelist::free_with_flush` | `free` conserva el invariante y vuelca una página bien enlazada | 503 y 504 pendientes; `next_page` abstraído | 4, 7 |
+| `superblock::decode_any_page` | si `decode` acepta, valen las relaciones y el relleno es cero | página entera cualquiera, cualquier hash | 20 |
+| `superblock::encode_then_decode` | devuelve el mismo superbloque | todos los valores, hash de juguete | 14 |
+
+Varios reemplazan una función por otra que permite lo mismo o más (recorrer
+4096 bytes no entra). Que el reemplazo sea válido es un argumento escrito al
+lado de cada uno, no algo que Kani compruebe.
+
+**Lo que quedó sin verificar:**
+
+- `db.rs` entero (transacciones, commit, propagación), SHA-256 y `ffi/`.
+- Más entradas o claves más largas que las de la tabla.
+- `free` cuando al volcar sobran liberadas (505 o más): no se llega al final
+  del camino, así que el resultado es vacío y no se cuenta. `flush_all`: no se
+  escribió arnés.
+- La página interna entera (`emit` y `validate`): no entra en 2 GB.
+
+**Un defecto del motor, corregido en v0.7.** El arnés de `alloc` tenía que
+suponer que en la lista de liberadas quedaba lugar, y el motor no lo
+garantizaba: pedir una página anota ahí cada página de cadena que termina de
+pasar, pero solo `free` volcaba. Con la cadena llena de páginas de una entrada
+(520 transacciones chicas con un snapshot fijado, que después se suelta), una
+transacción que agregaba unas 1500 claves de 1 KiB recibía `Error::Internal`
+con el disco casi vacío, y había que abortarla. No entraba en pánico ni dañaba
+lo confirmado. Ahora `alloc` vuelca igual que `free`; lo comprueban
+`alloc_with_flush` y `alloc_without_flush`, y la regresión con el motor entero
+está en `tests/space.rs`.
+
 ### Lo que las pruebas no son
 
-- **No hay verificación formal ni acotada** de nada. Kani, CBMC y Miri no están
-  instalados y no se instalaron.
+- **No hay verificación formal** de nada. La acotada (arriba) cubre piezas
+  sueltas, no el motor. Miri no está instalado y no se corrió.
 - El fuzzer es propio, por mutación, con semillas fijas y **sin guía de
   cobertura**. No se midió cobertura de código.
 - El disco hostil es un modelo: no miente sobre `barrier` y no daña páginas
@@ -460,5 +529,5 @@ plantados de arriba, y el que al principio sobrevivió.
   feliz.
 - El borde con C no tiene más verificación que sus pruebas y la lectura de
   `raw.rs`: Miri no está instalado y no se corrió.
-- El argumento de partición de `wide.rs` está ejercitado con entradas de
-  tamaño máximo, no demostrado.
+- El argumento de partición de `wide.rs` lo comprueba Kani con tres supuestos
+  que no comprueba (están en `tests/kani/wide.rs`); no es una demostración.

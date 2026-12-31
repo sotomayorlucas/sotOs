@@ -215,7 +215,27 @@ pub struct Alloc<'a, D: BlockDev> {
 impl<D: BlockDev> Alloc<'_, D> {
     /// Devuelve una página donde esta transacción puede escribir: una
     /// reutilizable si hay, si no una sin estrenar.
+    ///
+    /// Pedir también puede liberar: al terminar de pasar una página de cadena,
+    /// esa página queda libre. Una transacción que solo pide (parte nodos
+    /// propios y no suelta ninguno de antes) junta así tantas liberadas como
+    /// páginas de cadena pase, y por eso acá se vuelca igual que en `free`.
     pub fn alloc<H: PageHash>(&mut self) -> Result<u64> {
+        self.make_room::<H>()?;
+        self.next_page::<H>()
+    }
+
+    /// Deja lugar en `freed` para una más, volcando una página de cadena si está llena.
+    fn make_room<H: PageHash>(&mut self) -> Result<()> {
+        if self.space.freed_len >= FL_PER_PAGE {
+            self.flush_one::<H>()?;
+        }
+        Ok(())
+    }
+
+    /// Lo que hace `alloc` sin volcar: es lo que usa el propio volcado para
+    /// pedir su página, y agrega a lo sumo una liberada (`FREED_SLACK`).
+    fn next_page<H: PageHash>(&mut self) -> Result<u64> {
         if self.space.avail_pos == self.space.avail_len && !self.space.exhausted {
             self.refill::<H>()?;
         }
@@ -227,9 +247,7 @@ impl<D: BlockDev> Alloc<'_, D> {
 
     /// Anota que `page_no` deja de usarse a partir de esta transacción.
     pub fn free<H: PageHash>(&mut self, page_no: u64) -> Result<()> {
-        if self.space.freed_len >= FL_PER_PAGE {
-            self.flush_one::<H>()?;
-        }
+        self.make_room::<H>()?;
         self.space.remember_freed(page_no)
     }
 
@@ -321,7 +339,7 @@ impl<D: BlockDev> Alloc<'_, D> {
     /// Escribe una página de cadena con hasta `FL_PER_PAGE` de las liberadas
     /// y la deja como tope nuevo.
     fn flush_one<H: PageHash>(&mut self) -> Result<()> {
-        let chain_page = self.alloc::<H>()?;
+        let chain_page = self.next_page::<H>()?;
         let n = self.space.freed_len.min(FL_PER_PAGE);
         encode(
             &mut self.space.buf,
@@ -340,3 +358,7 @@ impl<D: BlockDev> Alloc<'_, D> {
         Ok(())
     }
 }
+
+#[cfg(kani)]
+#[path = "../tests/kani/freelist.rs"]
+mod proofs;
