@@ -203,6 +203,8 @@ static void cmd_help(void)
         "  fs log                       ultimos eventos de la frontera releidos del disco\r\n"
         "  fs mrepro [n]                ultimos .mrepro persistidos; con n, el n-esimo mas nuevo entero\r\n"
         "  fs blobs | fs put <nombre> <texto> | fs get <nombre>   almacen verificado por SHA-256\r\n"
+        "  fs snapshot [release]        sotDB: fija la generacion confirmada y la informa; release suelta las fijadas\r\n"
+        "  fs verify                    sotDB: recorre y verifica el arbol entero; muestra generacion y raiz Merkle\r\n"
         "  history | clear | help\r\n"
         "Teclas del compositor: Super+Tab foco, Super+Space lanzador, Super+Esc operador.\r\n");
 }
@@ -353,8 +355,14 @@ static void cmd_fs(char **av, int ac)
         ask_fs_named(SOT_CTL_FS_PUT, av[1], av + 2, ac - 2);
     } else if (!strcmp(sub, "get") && ac == 2) {
         ask_fs_named(SOT_CTL_FS_GET, av[1], 0, 0);
+    } else if (!strcmp(sub, "snapshot") && ac == 1) {
+        ask("fs", SOT_CTL_FS_SNAPSHOT, SOT_FS_SNAPSHOT_PIN, 0);
+    } else if (!strcmp(sub, "snapshot") && ac == 2 && !strcmp(av[1], "release")) {
+        ask("fs", SOT_CTL_FS_SNAPSHOT, SOT_FS_SNAPSHOT_RELEASE, 0);
+    } else if (!strcmp(sub, "verify") && ac == 1) {
+        ask("fs", SOT_CTL_FS_VERIFY, 0, 0);
     } else {
-        out("uso: fs status|log|mrepro [n]|blobs|put <nombre> <texto>|get <nombre>\r\n");
+        out("uso: fs status|log|mrepro [n]|blobs|put <nombre> <texto>|get <nombre>|snapshot [release]|verify\r\n");
     }
 }
 

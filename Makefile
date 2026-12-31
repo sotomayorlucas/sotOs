@@ -169,10 +169,40 @@ $(B)/virtio_blk_drv.elf: $(O)/sddf/drivers/blk/virtio/block.o $(O)/virtio_mmio.o
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 	$(call CFG,virtio_blk_drv,device_resources)
 	$(call CFG,virtio_blk_drv,blk_driver_config)
-SOTFS_OBJ := $(patsubst %,$(O)/core/sotfs/%.o,sotfs_pd sotfs crc64) $(O)/mercury/capsules/sha256.o
-$(O)/core/sotfs/%.o: CFLAGS += -Imercury/capsules
-$(B)/sotfs.elf: $(SOTFS_OBJ) $(B)/libsddf_util_debug.a
-	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+# sotDB dentro de sotfs: el motor (core/sotdb/src, Rust sin `unsafe`) y su borde con C
+# (core/sotdb/ffi) salen en una biblioteca estática, con las mismas opciones con que se prueba
+# el motor en el host salvo las aserciones de depuración: los desbordes aritméticos siguen
+# siendo pánico, no vuelta al cero. Hay tres variantes: la del sistema, la del sistema con la
+# sonda de pánico (para tests/sotdb_faults_qemu.py) y la del host con la sonda (store_test).
+SOTDB_SRC     := $(wildcard core/sotdb/src/*.rs)
+SOTDB_FFI_SRC := $(wildcard core/sotdb/ffi/*.rs)
+SOTDB_RUSTC    = $(RUSTC) --edition 2021 -D warnings -C opt-level=2 -C overflow-checks=on -C panic=abort
+# $(1): directorio de salida. $(2): opciones del destino. $(3): opciones propias del borde.
+define SOTDB_FFI
+$(1)/libsotdb.rlib: $$(SOTDB_SRC)
+	@mkdir -p $(1)
+	$$(Q)$$(SOTDB_RUSTC) $(2) --crate-type rlib --crate-name sotdb core/sotdb/src/lib.rs -o $$@
+$(1)/libsotdb_ffi.a: $$(SOTDB_FFI_SRC) $(1)/libsotdb.rlib
+	$$(Q)$$(SOTDB_RUSTC) $(2) $(3) --crate-type staticlib --crate-name sotdb_ffi core/sotdb/ffi/sotdb_ffi.rs \
+	    --extern sotdb=$(1)/libsotdb.rlib -o $$@
+endef
+$(eval $(call SOTDB_FFI,$(B)/sotdb_ffi,--target $(RUST_TARGET),))
+$(eval $(call SOTDB_FFI,$(B)/probe/sotdb_ffi,--target $(RUST_TARGET),--cfg sotdb_panic_probe))
+$(eval $(call SOTDB_FFI,$(B)/host/sotdb_ffi,,--cfg sotdb_panic_probe))
+
+SOTFS_CFLAGS := -Imercury/capsules -Icore/sotdb/ffi
+SOTFS_OBJ := $(patsubst %,$(O)/core/sotfs/%.o,sotfs_pd sotfs store crc64) $(O)/mercury/capsules/sha256.o
+$(O)/core/sotfs/%.o: CFLAGS += $(SOTFS_CFLAGS)
+$(B)/sotfs.elf: $(SOTFS_OBJ) $(B)/sotdb_ffi/libsotdb_ffi.a $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) --gc-sections $(filter %.o,$^) $(B)/sotdb_ffi/libsotdb_ffi.a $(LIBS) -o $@
+# La imagen de prueba del pánico: el mismo sistema, con un sotfs que al recibir `fs verify`
+# provoca un pánico del motor de sotDB. No es la imagen que se usa ni la que se distribuye.
+$(O)/core/sotfs/sotfs_pd_probe.o: core/sotfs/sotfs_pd.c
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) $(SOTFS_CFLAGS) -DSOTFS_PANIC_PROBE -c -o $@ $<
+$(B)/probe/sotfs.elf: $(O)/core/sotfs/sotfs_pd_probe.o $(filter-out %/sotfs_pd.o,$(SOTFS_OBJ)) $(B)/probe/sotdb_ffi/libsotdb_ffi.a \
+                      $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) --gc-sections $(filter %.o,$^) $(B)/probe/sotdb_ffi/libsotdb_ffi.a $(LIBS) -o $@
 
 # lwIP (vendorizado por sDDF) + lib_sddf_lwip, solo para net_stack.
 LWIPDIR := $(SDDF)/network/ipstacks/lwip/src
@@ -391,6 +421,9 @@ $(B)/sotsh_orch.elf: $(SOTSH_OBJ) $(B)/libsddf_util_debug.a
 $(B)/loader.img: $(ELFS) $(SDF)
 	$(SDK)/bin/microkit $(SDF) --search-path $(B) --board $(BOARD) --config $(CONFIG) \
 	    -o $@ -r $(B)/report.txt
+$(B)/probe/loader.img: $(ELFS) $(B)/probe/sotfs.elf $(SDF)
+	$(SDK)/bin/microkit $(SDF) --search-path $(B)/probe $(B) --board $(BOARD) --config $(CONFIG) \
+	    -o $@ -r $(B)/probe/report.txt
 
 # ---- sotHyper: el VMM del slot 1 (escritorio) y el perfil sin escritorio (make nanovm) ----
 # Un slot nanoVM detrás de Mercury. Reusa del escritorio los ELF de red, el reloj,
@@ -543,9 +576,16 @@ $(B)/host/dnp3_link_test: tests/host/dnp3_link_test.c mercury/dnp3/dnp3_link.c m
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Imercury/dnp3 -I$(B)/gen -o $@ $(filter %.c,$^)
 # sotFS: el mismo WAL del PD contra un archivo, con cortes, bits cambiados y disco lleno.
 SOTFS_SRC := core/sotfs/sotfs.c core/sotfs/crc64.c
-$(B)/host/sotfs_test: tests/host/sotfs_test.c $(SOTFS_SRC) mercury/capsules/sha256.c core/sotfs/sotfs.h core/sotfs/crc64.h
+$(B)/host/sotfs_test: tests/host/sotfs_test.c $(SOTFS_SRC) core/sotfs/sotfs.h core/sotfs/crc64.h
 	@mkdir -p $(dir $@)
-	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/sotfs -Imercury/capsules -o $@ $(filter %.c,$^)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/sotfs -o $@ $(filter %.c,$^)
+# El almacén de artefactos del PD (store.c) sobre el sotDB de verdad, compilado para el host,
+# contra una imagen en memoria que corta la luz en cada operación y cambia bits.
+$(B)/host/store_test: tests/host/store_test.c core/sotfs/store.c core/sotfs/store.h core/sotdb/ffi/sotdb.h \
+                      mercury/capsules/sha256.c $(B)/host/sotdb_ffi/libsotdb_ffi.a
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/sotfs -Icore/sotdb/ffi -Imercury/capsules -o $@ $(filter %.c,$^) \
+	    $(B)/host/sotdb_ffi/libsotdb_ffi.a -lpthread
 $(B)/host/capsule_test: tests/host/capsule_test.c $(CAPS_SRC) $(CONTRACT_H)
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Imercury/capsules -I$(B)/gen -o $@ $(filter %.c,$^)
@@ -588,7 +628,7 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/sotfs_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf
 # Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).
