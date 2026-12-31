@@ -58,3 +58,33 @@ git dtc https://git.kernel.org/pub/scm/utils/dtc/dtc.git 2d10aa2afe35527728db30b
 # el 2026-12-30.
 blob linux-img.tar.gz  https://trustworthy.systems/Downloads/libvmm/images/8b1d3a8587c60428c79d3e1981e7b6a7c653e1f8-linux.tar.gz eaa1832a4ed8a061764350e7f361d70eff67ed0bceae1eb52503f44c6aacc6c4
 blob rootfs-img.tar.gz https://trustworthy.systems/Downloads/libvmm/images/e800d52939b73281670df8598cb9c616dfd44f10-rootfs.cpio.gz.tar.gz 2a81b8845035c821187551f6a181a8d34c716fa24e23a3ab699d49a836ea1805
+
+# Los dos programas de Linux de verdad que el slot 1 muestra en el escritorio: la terminal havoc
+# 0.7.0 (dominio público o MIT) y el visor de imágenes swayimg 4.7 (MIT), con las bibliotecas que
+# enlazan. Son los paquetes binarios de Alpine Linux 3.23 para aarch64, sin modificar: corren
+# dentro del invitado y ningún PD de sotOs enlaza nada de ellos. tools/guest_apps.py saca los
+# archivos que hacen falta. Un espejo de Alpine borra un paquete cuando lo actualiza: si una de
+# estas direcciones deja de existir, el mismo archivo tiene que salir de otro espejo (el sha256 es
+# el que manda) o hay que cambiar la versión acá.
+blob apk-havoc.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/community/aarch64/havoc-0.7.0-r0.apk dc2e3f40b50a36a271b8b214126061514f483bf9b7bedace50e0fe4f281bb7e1
+blob apk-swayimg.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/community/aarch64/swayimg-4.7-r0.apk 54f9436dfd5981cd70f2f41db68f8d3bb92d98037af53508d5fb779efac15223
+blob apk-musl.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/musl-1.2.5-r25.apk 201a82c6ed67d63f2f266a58508ad1f6735da2019f1b63fdd2e5fc26483ec030
+blob apk-libffi.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libffi-3.8.3-r0.apk 989abaa6f097726b6165949a7ee40828bb55d01bf4a701f72bcc7c0d2a356a53
+blob apk-wayland-libs-client.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/wayland-libs-client-1.24.0-r0.apk 47634dcc2befcae378f9f60681d2af1864db85e57f65e11a3557a43f77911073
+blob apk-wayland-libs-cursor.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/wayland-libs-cursor-1.24.0-r0.apk a6f8e01ec409b183693169af006d1edc8b673af801bd540820fdb7808cb5e27b
+blob apk-libxkbcommon.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libxkbcommon-1.12.2-r0.apk 82b06edd4b2afbc2871e59ad2f14e3b7198726834a734fbbf0bc0cf94fb4d86f
+blob apk-brotli-libs.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/brotli-libs-1.2.1-r0.apk bec9ee522095e9fd01113d8732119847944e3152f228034246a33e2ab82e4195
+blob apk-libbz2.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libbz2-1.0.8-r6.apk ccd478f4d5346a25911d4ee977690e2695e0ca3acf3e6b1a8c1300b2f4311e2f
+blob apk-libexif.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/community/aarch64/libexif-0.6.26-r0.apk 37ca3509b5170f30da53d0adfd7c144f771d3045c827a310028db37e9bbbb487
+blob apk-libexpat.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libexpat-2.11.0-r0.apk 9fedb90b0b9c206b0263fe3faa53860d02f2089d2edf5511406e281344d6780d
+blob apk-fontconfig.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/fontconfig-2.17.1-r0.apk 38e815b8f898482e3c8111ac158208ba0a6a9aa13dbef49ccc36b36df77c793e
+blob apk-freetype.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/freetype-2.14.3-r0.apk b1012afa50bdebe872fab255b1c6db8c2c05b0dc4fc274c48d714e1887401b4e
+blob apk-giflib.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/giflib-5.2.2-r2.apk 5648258b342017879b79fc349b619b79c87bcc27c67e977b2786c233dfa99bd6
+blob apk-libjpeg-turbo.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libjpeg-turbo-3.1.2-r0.apk 9c6856085cc9a61f737fc821170bc04976d0a0b7958a1b76fbc5c6cc8f85d430
+blob apk-json-c.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/json-c-0.18-r1.apk 8392ce4b0563f3f833334bfc58c1a3b9204978fb79fb65879d0e53dcb90d54c6
+blob apk-libpng.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libpng-1.6.59-r0.apk 087102199da459dd8985c118a67d6d6c463de6798f243424feb239d1087b1064
+blob apk-libsharpyuv.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libsharpyuv-1.6.0-r0.apk 5b5009c66c47bd7a49a1b0eb236b526a14b2ed6c0802cb82d41eb6f9ea852a59
+blob apk-tiff.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/tiff-4.7.2-r0.apk e034c81b17144ebbc4f8ec50e2b73ac60eb8ffbf16ee25d07f7ea8cd2180d20e
+blob apk-libwebp.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libwebp-1.6.0-r0.apk 808eac0eba50a5a7de86e280f4337281eace15a6b10301ee04de3d39f212cfb9
+blob apk-zlib.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/zlib-1.4-r0.apk c9bc3c75104ffba5785277b38eb83bf90ea83539e3bb26c617864fb78dcb4462
+blob apk-zstd-libs.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/zstd-libs-1.6.0-r1.apk 621c9247644e398fd3d32bba10fbf68c18f05b7941f1d055c4d48311fbfa9673

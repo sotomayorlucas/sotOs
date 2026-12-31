@@ -20,7 +20,7 @@
 #pragma once
 #include <stdbool.h>
 
-#define SCENE_MAX_WIN 24
+#define SCENE_MAX_WIN 32
 
 /* Medidas del marco de confianza. Las comparte quien dibuja (decor.c). */
 #define SCENE_BAR_H   24    /* barra superior del escritorio */
@@ -81,6 +81,8 @@ void scene_init(scene_t *s, int screen_w, int screen_h);
 
 /* Altas, bajas y visibilidad. `id` lo elige el llamador (0..SCENE_MAX_WIN-1). */
 bool scene_show(scene_t *s, int id, scene_kind_t kind);
+/* Lo mismo para una ventana flotante cuyo contenido mide w x h (recortado a la pantalla). */
+bool scene_show_floating(scene_t *s, int id, int w, int h);
 void scene_hide(scene_t *s, int id);
 void scene_set_visible(scene_t *s, int id, bool visible);
 

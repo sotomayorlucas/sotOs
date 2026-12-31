@@ -191,9 +191,11 @@ BOARD_MUTANTS = tuple(range(51, 59))
 STORAGE_MUTANTS = tuple(range(59, 63))
 SLOT3_MUTANTS = tuple(range(63, 69))
 SLOT4_MUTANTS = tuple(range(69, 75))
-MUTANTS = GRAPH_MUTANTS + BOARD_MUTANTS + STORAGE_MUTANTS + SLOT3_MUTANTS + SLOT4_MUTANTS
+DISPLAY_MUTANTS = tuple(range(75, 79))
+SLOT1_SHM = ('mr_wl_slot1_shm', 'mr_wl_slot1b_shm', 'mr_wl_slot1c_shm')
+MUTANTS = GRAPH_MUTANTS + BOARD_MUTANTS + STORAGE_MUTANTS + SLOT3_MUTANTS + SLOT4_MUTANTS + DISPLAY_MUTANTS
 NEEDS_SLOT1 = {3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 35}
-RISCV_MUTANTS = tuple(m for m in MUTANTS if m not in NEEDS_SLOT1 and m not in SLOT4_MUTANTS) + tuple(range(101, 106))
+RISCV_MUTANTS = tuple(m for m in MUTANTS if m not in NEEDS_SLOT1 and m not in SLOT4_MUTANTS + DISPLAY_MUTANTS) + tuple(range(101, 106))
 NANO_MUTANTS = tuple(range(1, 13))
 
 
@@ -223,7 +225,7 @@ class Desktop:
         self.multi_writer = {mr for mr in MULTI_WRITER_ALLOWED if not any(tag in mr for tag in absent_tags)}
         # Cuántas regiones de contrato sot tiene que haber por lo menos (el control de I8): 130
         # con los cinco slots; 17 de esas son del slot 1 y 8 del slot 4.
-        self.contract_regions = 105 + (17 if self.has_slot1 else 0) + (8 if self.has_slot4 else 0)
+        self.contract_regions = 105 + (27 if self.has_slot1 else 0) + (8 if self.has_slot4 else 0)
         self.layout_pairs = tuple(pair for pair in LAYOUT_PAIRS if not any(tag in pair[1] for tag in absent_tags))
 
     def layout_defs(self):
@@ -449,6 +451,8 @@ def check_vm_layout(expect, root, regions):
     dts_has(r'linux,initrd-start = <0x%x>' % vm['VM_INITRD_ADDR'], 'initrd')
     for dev, base, irq in (('virtio-console', vm['VM_CONSOLE_BASE'], vm['VM_CONSOLE_IRQ']),
                            ('virtio-wl-tunnel', vm['VM_WL_BASE'], vm['VM_WL_IRQ']),
+                           ('virtio-wl-tunnel', vm['VM_WL2_BASE'], vm['VM_WL2_IRQ']),
+                           ('virtio-wl-tunnel', vm['VM_WL3_BASE'], vm['VM_WL3_IRQ']),
                            ('virtio-net', vm['VM_NET_BASE'], vm['VM_NET_IRQ'])):
         dts_has(r'%s@%x\s*\{[^}]*reg = <0x00 0x%x 0x00 0x%x>;[^}]*interrupts = <0x00 %d 0x04>' % (dev, base, base, vm['VM_VIRTIO_SIZE'], irq - 32), dev)
     expect(dts.find('virtio-console@') < dts.find('virtio-wl-tunnel@'),
@@ -634,6 +638,15 @@ def load(mutant=0, p=None):
         retarget_channel(root, 'mercury_gate', DAVE_SLOT, '11', '12')
     elif mutant == 74:   # el programa de Windows ve la memoria del programa del slot 3
         add_map(root, 'sotbox_4', 'mr_slot3_guest', 'r', '0x41000000')
+    # ---- v0.9: los tres clientes Wayland del slot 1 ----
+    elif mutant == 75:   # el compositor puede escribir los pixeles del segundo cliente
+        set_perms(root, 'compositor', 'mr_wl_slot1b_shm', 'rw')
+    elif mutant == 76:   # la VM mapea los del tercero: se saltea el tunel y la copia del puente
+        add_map(root, VM, 'mr_wl_slot1c_shm', 'rw', '0x70000000')
+    elif mutant == 77:   # otro slot lee lo que muestra el segundo
+        add_map(root, LUCAS_SLOT, 'mr_wl_slot1b_shm', 'r', '0x71000000')
+    elif mutant == 78:   # el segundo y el primero escriben la misma region de pixeles
+        next(m for m in node(root, VMM).findall('map') if m.get('mr') == 'mr_wl_slot1b_shm').set('mr', 'mr_wl_slot1_shm')
     # ---- v0.5: la placa sin slot 1 (system/clementina_riscv64.system) ----
     elif mutant == 101:  # el gate mapea los anillos del slot 1, que acá no existe: lo daría por presente
         for suffix in ('a2b', 'a2b_ack', 'b2a', 'b2a_ack'):
@@ -716,7 +729,8 @@ def check(root, p=None):
     # exactamente quien aloja el puente (rw) y el compositor (r). El invitado no.
     expect(users(maps, 'mr_wl_slot0_shm') == {LUCAS_SLOT: 'rw', 'compositor': 'r'}, f"I9: mr_wl_slot0_shm: {users(maps, 'mr_wl_slot0_shm')}")
     if p.has_slot1:
-        expect(users(maps, 'mr_wl_slot1_shm') == {VMM: 'rw', 'compositor': 'r'}, f"I9: mr_wl_slot1_shm: {users(maps, 'mr_wl_slot1_shm')}")
+        for shm in SLOT1_SHM:           # una por cliente Wayland del invitado, y ninguna sirve para dos
+            expect(users(maps, shm) == {VMM: 'rw', 'compositor': 'r'}, f'I9: {shm}: {users(maps, shm)}')
     expect(users(maps, 'mr_wl_slot2_shm') == {LUCAS_SLOT_2: 'rw', 'compositor': 'r'}, f"I9: mr_wl_slot2_shm: {users(maps, 'mr_wl_slot2_shm')}")
 
     # I10. Ningún par de slots tiene camino directo: ni región ni canal en común, y todo camino
@@ -1165,6 +1179,8 @@ LAYOUT_PAIRS = (
     ('L_WL_RING', 'mr_wl_slot0_ctrl_a2b', 'size'), ('L_WL_RING', 'mr_wl_slot1_ctrl_a2b', 'size'),
     ('L_WL_RING', 'mr_wl_slot1_ctrl_b2a', 'size'), ('L_WL_SHM_SIZE', 'mr_wl_slot0_shm', 'size'),
     ('L_WL_SHM_SIZE', 'mr_wl_slot1_shm', 'size'), ('L_WL_SHM_SIZE', 'mr_wl_term_shm', 'size'),
+    ('L_WL_RING', 'mr_wl_slot1b_ctrl_a2b', 'size'), ('L_WL_RING', 'mr_wl_slot1c_ctrl_b2a', 'size'),
+    ('L_WL_SHM_SIZE', 'mr_wl_slot1b_shm', 'size'), ('L_WL_SHM_SIZE', 'mr_wl_slot1c_shm', 'size'),
     ('L_PTY_RING', 'mr_pty_term_shell_a2b', 'size'), ('L_INPUT_RING', 'mr_input_ev_ring', 'size'),
     ('L_TAP_RING', 'mr_shadow_tap', 'size'), ('L_EVENTS_SIZE', 'mr_merc_events', 'size'),
     ('L_FB_SIZE', 'mr_fb_scanout', 'size'),

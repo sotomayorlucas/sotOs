@@ -550,11 +550,18 @@ $(NANO)/vm.dtb: execution/sothyper/guest/nanovm.dts
 	$(Q)$(DTC) -q -I dts -O dtb $< > $@
 $(NANO)/rootfs.cpio.gz: $(TP)/rootfs-img.tar.gz.d/rootfs.cpio.gz $(B)/guest/modbus_server.elf \
                         $(B)/guest/wl_proxy.elf $(B)/guest/wl_demo.elf \
-                        execution/sothyper/guest/S45sotbox tools/mkinitrd_overlay.py
+                        execution/sothyper/guest/S45sotbox execution/sothyper/guest/ventana execution/sothyper/guest/havoc.cfg \
+                        tools/mkinitrd_overlay.py $(NANO)/apps/.list
 	@mkdir -p $(NANO)
 	$(Q)python3 tools/mkinitrd_overlay.py $< $@ usr/bin/modbus_server=$(B)/guest/modbus_server.elf:755 \
 	    usr/bin/wl_proxy=$(B)/guest/wl_proxy.elf:755 usr/bin/wl_demo=$(B)/guest/wl_demo.elf:755 \
-	    etc/init.d/S45sotbox=execution/sothyper/guest/S45sotbox:755
+	    etc/init.d/S45sotbox=execution/sothyper/guest/S45sotbox:755 \
+	    usr/bin/ventana=execution/sothyper/guest/ventana:755 opt/alpine/etc/havoc.cfg=execution/sothyper/guest/havoc.cfg:644 \
+	    $$(cat $(NANO)/apps/.list)
+# Los programas de Linux de verdad (paquetes de Alpine fijados en pins.lock), en /opt/alpine del invitado.
+APKS := $(wildcard $(TP)/apk-*.apk)
+$(NANO)/apps/.list: tools/guest_apps.py $(APKS) third_party/pins.lock
+	$(Q)python3 -I tools/guest_apps.py $(NANO)/apps $(APKS)
 $(NANO)/images.o: $(NANO)/vm.dtb $(NANO)/rootfs.cpio.gz
 	$(Q)$(CC) -c -x assembler-with-cpp \
 	    -DGUEST_KERNEL_IMAGE_PATH='"$(TP)/linux-img.tar.gz.d/Image"' \

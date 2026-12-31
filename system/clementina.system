@@ -127,6 +127,16 @@
   <memory_region name="mr_wl_slot1_ctrl_b2a" size="0x3000" />
   <memory_region name="mr_wl_slot1_ctrl_b2a_ack" size="0x1000" />
   <memory_region name="mr_wl_slot1_shm"    size="0x400000" page_size="0x200000" />
+  <memory_region name="mr_wl_slot1b_ctrl_a2b" size="0x3000" />
+  <memory_region name="mr_wl_slot1b_ctrl_a2b_ack" size="0x1000" />
+  <memory_region name="mr_wl_slot1b_ctrl_b2a" size="0x3000" />
+  <memory_region name="mr_wl_slot1b_ctrl_b2a_ack" size="0x1000" />
+  <memory_region name="mr_wl_slot1b_shm"   size="0x400000" page_size="0x200000" />
+  <memory_region name="mr_wl_slot1c_ctrl_a2b" size="0x3000" />
+  <memory_region name="mr_wl_slot1c_ctrl_a2b_ack" size="0x1000" />
+  <memory_region name="mr_wl_slot1c_ctrl_b2a" size="0x3000" />
+  <memory_region name="mr_wl_slot1c_ctrl_b2a_ack" size="0x1000" />
+  <memory_region name="mr_wl_slot1c_shm"   size="0x400000" page_size="0x200000" />
 
   <memory_region name="mr_slot1_guest_ram" size="0x10000000" page_size="0x200000" />
   <!-- Interfaz de CPU virtual del GICv2: el invitado la ve donde espera el GIC. -->
@@ -472,8 +482,9 @@
 
   <!-- SLOT 1 (Nivel 3, sotHyper): una nanoVM. El VMM atiende las salidas de la VM,
        verifica cápsulas, termina el TCP local hacia el invitado y aloja wayland_bridge
-       para las ventanas de su cliente Wayland: es un cliente más del compositor (canal
-       21, de sotBox) y la región de píxeles mr_wl_slot1_shm la escribe solo él.
+       para las ventanas de sus tres clientes Wayland: son tres clientes más del compositor
+       (canales 21, 23 y 24, de sotBox), cada uno con sus anillos y su región de píxeles
+       (mr_wl_slot1_shm, mr_wl_slot1b_shm y mr_wl_slot1c_shm), que escribe solo él.
        La VM, sotbox_nanovm_0, no tiene canales ni dispositivos: solo su RAM y la interfaz
        de CPU del GIC virtual. NO mapea la región de píxeles ni ve el framebuffer: lo que
        dibuja sale por un dispositivo emulado, en tramas que el VMM valida.
@@ -501,6 +512,16 @@
     <map mr="mr_wl_slot1_ctrl_b2a" vaddr="0x30034000" perms="r" />
     <map mr="mr_wl_slot1_ctrl_b2a_ack" vaddr="0x30037000" perms="rw" />
     <map mr="mr_wl_slot1_shm"      vaddr="0x30200000" perms="rw" setvar_vaddr="wl_shm_vaddr" />
+    <map mr="mr_wl_slot1b_ctrl_a2b" vaddr="0x30040000" perms="rw" setvar_vaddr="wl2_ctrl_vaddr" />
+    <map mr="mr_wl_slot1b_ctrl_a2b_ack" vaddr="0x30043000" perms="r" />
+    <map mr="mr_wl_slot1b_ctrl_b2a" vaddr="0x30044000" perms="r" />
+    <map mr="mr_wl_slot1b_ctrl_b2a_ack" vaddr="0x30047000" perms="rw" />
+    <map mr="mr_wl_slot1b_shm"     vaddr="0x30600000" perms="rw" setvar_vaddr="wl2_shm_vaddr" />
+    <map mr="mr_wl_slot1c_ctrl_a2b" vaddr="0x30050000" perms="rw" setvar_vaddr="wl3_ctrl_vaddr" />
+    <map mr="mr_wl_slot1c_ctrl_a2b_ack" vaddr="0x30053000" perms="r" />
+    <map mr="mr_wl_slot1c_ctrl_b2a" vaddr="0x30054000" perms="r" />
+    <map mr="mr_wl_slot1c_ctrl_b2a_ack" vaddr="0x30057000" perms="rw" />
+    <map mr="mr_wl_slot1c_shm"     vaddr="0x30a00000" perms="rw" setvar_vaddr="wl3_shm_vaddr" />
     <virtual_machine name="sotbox_nanovm_0" priority="90" budget="5000" period="20000">
       <vcpu id="0" />
       <map mr="mr_slot1_guest_ram" vaddr="0x40000000" perms="rwx" />
@@ -729,6 +750,16 @@
     <map mr="mr_wl_slot1_ctrl_b2a" vaddr="0x46004000" perms="rw" />
     <map mr="mr_wl_slot1_ctrl_b2a_ack" vaddr="0x46007000" perms="r" />
     <map mr="mr_wl_slot1_shm"  vaddr="0x46200000" perms="r"  setvar_vaddr="wl_slot1_shm_vaddr" />
+    <map mr="mr_wl_slot1b_ctrl_a2b" vaddr="0x48000000" perms="r" setvar_vaddr="wl_slot1b_ctrl_vaddr" />
+    <map mr="mr_wl_slot1b_ctrl_a2b_ack" vaddr="0x48003000" perms="rw" />
+    <map mr="mr_wl_slot1b_ctrl_b2a" vaddr="0x48004000" perms="rw" />
+    <map mr="mr_wl_slot1b_ctrl_b2a_ack" vaddr="0x48007000" perms="r" />
+    <map mr="mr_wl_slot1b_shm" vaddr="0x48200000" perms="r"  setvar_vaddr="wl_slot1b_shm_vaddr" />
+    <map mr="mr_wl_slot1c_ctrl_a2b" vaddr="0x49000000" perms="r" setvar_vaddr="wl_slot1c_ctrl_vaddr" />
+    <map mr="mr_wl_slot1c_ctrl_a2b_ack" vaddr="0x49003000" perms="rw" />
+    <map mr="mr_wl_slot1c_ctrl_b2a" vaddr="0x49004000" perms="rw" />
+    <map mr="mr_wl_slot1c_ctrl_b2a_ack" vaddr="0x49007000" perms="r" />
+    <map mr="mr_wl_slot1c_shm" vaddr="0x49200000" perms="r"  setvar_vaddr="wl_slot1c_shm_vaddr" />
     <map mr="mr_wl_slot2_ctrl_a2b" vaddr="0x47000000" perms="r" setvar_vaddr="wl_slot2_ctrl_vaddr" />
     <map mr="mr_wl_slot2_ctrl_a2b_ack" vaddr="0x47003000" perms="rw" />
     <map mr="mr_wl_slot2_ctrl_b2a" vaddr="0x47004000" perms="rw" />
@@ -875,6 +906,14 @@
   <channel>
     <end pd="sothyper_vmm_0" id="3" />
     <end pd="compositor"     id="21" />
+  </channel>
+  <channel>
+    <end pd="sothyper_vmm_0" id="5" />
+    <end pd="compositor"     id="23" />
+  </channel>
+  <channel>
+    <end pd="sothyper_vmm_0" id="6" />
+    <end pd="compositor"     id="24" />
   </channel>
   <channel>
     <end pd="mercury_gate" id="9" />

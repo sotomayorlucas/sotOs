@@ -158,24 +158,41 @@ const char *wls_buffer_error(uint32_t pool_size, uint32_t off, uint32_t w, uint3
 /* Manejadores, uno por interfaz                                       */
 /* ------------------------------------------------------------------ */
 
+/* Lo que se anuncia, y hasta qué versión. */
+static const struct {
+    uint32_t name;
+    const char *interface;
+    uint32_t version;
+} GLOBALS[] = {
+    { SOT_WL_G_COMPOSITOR, "wl_compositor", 4 },
+    { SOT_WL_G_SHM, "wl_shm", 1 },
+    { SOT_WL_G_XDG_WM_BASE, "xdg_wm_base", 1 },
+    { SOT_WL_G_SEAT, "wl_seat", 5 },
+};
+#define NGLOBALS (sizeof GLOBALS / sizeof GLOBALS[0])
+
+/* Desde qué versión de wl_seat existe cada evento. libwayland aborta si a un objeto le llega uno
+ * más nuevo que la versión que el cliente pidió. */
+#define WL_SEAT_NAME_SINCE 2u
+#define WL_KEYBOARD_REPEAT_SINCE 4u
+#define WL_POINTER_FRAME_SINCE 5u
+
+static uint32_t global_version(uint32_t name)
+{
+    for (unsigned i = 0; i < NGLOBALS; i++) {
+        if (GLOBALS[i].name == name) return GLOBALS[i].version;
+    }
+    return 0;
+}
+
 static void announce_globals(wls_client_t *c, uint32_t registry)
 {
-    static const struct {
-        uint32_t name;
-        const char *interface;
-        uint32_t version;
-    } globals[] = {
-        { SOT_WL_G_COMPOSITOR, "wl_compositor", 4 },
-        { SOT_WL_G_SHM, "wl_shm", 1 },
-        { SOT_WL_G_XDG_WM_BASE, "xdg_wm_base", 1 },
-        { SOT_WL_G_SEAT, "wl_seat", 5 },
-    };
-    for (unsigned i = 0; i < sizeof globals / sizeof globals[0]; i++) {
+    for (unsigned i = 0; i < NGLOBALS; i++) {
         sot_wl_msg_t m;
         sot_wl_begin(&m, registry, WL_REGISTRY_EV_GLOBAL);
-        sot_wl_u32(&m, globals[i].name);
-        sot_wl_str(&m, globals[i].interface);
-        sot_wl_u32(&m, globals[i].version);
+        sot_wl_u32(&m, GLOBALS[i].name);
+        sot_wl_str(&m, GLOBALS[i].interface);
+        sot_wl_u32(&m, GLOBALS[i].version);
         emit(c, &m);
     }
 }
@@ -209,19 +226,23 @@ static void on_registry(wls_client_t *c, wls_obj_t *o, uint32_t op, sot_wl_args_
     char interface[32];
     uint32_t name = sot_wl_get_u32(&a);
     sot_wl_get_str(&a, interface, sizeof interface);
-    (void)sot_wl_get_u32(&a);                       /* versión pedida: se acepta la que sea */
+    uint32_t version = sot_wl_get_u32(&a);
     uint32_t new_id = sot_wl_get_u32(&a);
     REQUIRE(op == WL_REGISTRY_BIND, "wl_registry: opcode");
     REQUIRE(!a.bad, "bind: mensaje corto");
     uint8_t type = global_type(name, interface);
     REQUIRE(type != T_FREE, "bind: global o interfaz desconocidos");
-    REQUIRE(obj_new(c, new_id, type, NO_SLOT), "bind: id invalido");
+    REQUIRE(version >= 1 && version <= global_version(name), "bind: version que no se anuncio");
+    wls_obj_t *bound = obj_new(c, new_id, type, NO_SLOT);
+    REQUIRE(bound, "bind: id invalido");
+    bound->version = (uint8_t)version;
     if (type == T_SHM) {
         emit_u32(c, new_id, WL_SHM_EV_FORMAT, WL_SHM_FORMAT_ARGB8888);
         emit_u32(c, new_id, WL_SHM_EV_FORMAT, WL_SHM_FORMAT_XRGB8888);
     } else if (type == T_SEAT) {
         sot_wl_msg_t m;
         emit_u32(c, new_id, WL_SEAT_EV_CAPABILITIES, WL_SEAT_CAP_KEYBOARD | WL_SEAT_CAP_POINTER);
+        if (version < WL_SEAT_NAME_SINCE) return;
         sot_wl_begin(&m, new_id, WL_SEAT_EV_NAME);
         sot_wl_str(&m, "seat0");
         emit(c, &m);
@@ -457,9 +478,16 @@ static void on_seat(wls_client_t *c, wls_obj_t *o, uint32_t op, sot_wl_args_t a)
         sot_wl_u32(&m, WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP);    /* sin fd, tamaño 0: ver sot/wl.h */
         sot_wl_u32(&m, 0);
         emit(c, &m);
+        if (o->version >= WL_KEYBOARD_REPEAT_SINCE) {
+            sot_wl_begin(&m, new_id, WL_KEYBOARD_EV_REPEAT_INFO);
+            sot_wl_u32(&m, 0);                  /* el cliente no repite: las repeticiones del teclado ya le */
+            sot_wl_u32(&m, 0);                  /* llegan como pulsaciones */
+            emit(c, &m);
+        }
     } else {
         REQUIRE(!c->pointer_id && obj_new(c, new_id, T_POINTER, NO_SLOT), "get_pointer: id invalido");
         c->pointer_id = new_id;
+        c->pointer_version = o->version;
     }
     if (c->ops->seat_changed) {
         c->ops->seat_changed(c->ctx);
@@ -676,6 +704,7 @@ void wls_keyboard_key(wls_client_t *c, uint32_t code, bool pressed)
 
 static void pointer_frame(wls_client_t *c)
 {
+    if (c->pointer_version < WL_POINTER_FRAME_SINCE) return;
     sot_wl_msg_t m;
     sot_wl_begin(&m, c->pointer_id, WL_POINTER_EV_FRAME);
     emit(c, &m);

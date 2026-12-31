@@ -69,7 +69,9 @@
 
 #define CH_GATE 1
 #define CH_ORCH 2
-#define CH_COMPOSITOR 3     /* solo en el escritorio: se usa si wl_ctrl_vaddr está mapeado */
+/* Hacia el compositor, uno por cliente Wayland del invitado. Solo en el escritorio: cada uno se usa
+ * si su región de anillos está mapeada. */
+static const microkit_channel CH_COMPOSITOR[VM_WL_CLIENTS] = { 3, 5, 6 };
 
 #define SLOT_LABEL "slot1"
 
@@ -80,6 +82,7 @@ extern char _guest_dtb_image[], _guest_dtb_image_end[];
 
 /* setvar_vaddr en el SDF. Los dos últimos quedan en 0 en un sistema sin compositor. */
 uintptr_t guest_ram_vaddr, gate_vaddr, ctl_vaddr, console_vaddr, wl_ctrl_vaddr, wl_shm_vaddr;
+uintptr_t wl2_ctrl_vaddr, wl2_shm_vaddr, wl3_ctrl_vaddr, wl3_shm_vaddr;
 
 /* ------------------------------------------------------------------ */
 /* Estado del slot                                                     */
@@ -111,8 +114,12 @@ static uint64_t counter_hz;
 
 /* Túnel Wayland: el estado del puente y los espejos de los pools del cliente
  * del invitado. Memoria privada de este PD. */
-static wlt_t wl_tunnel;
-static uint8_t wl_mirrors[WLT_ARENA_BYTES];
+typedef struct wl_client {
+    guest_wl_t device;
+    wlt_t tunnel;
+    uint8_t mirrors[WLT_ARENA_BYTES];
+} wl_client_t;
+static wl_client_t wl_clients[VM_WL_CLIENTS];
 
 /* ------------------------------------------------------------------ */
 /* Hora para lwIP                                                      */
@@ -170,8 +177,10 @@ static void guest_halt(void)
     split_tcp_abort_all();
     guest_link_reset();
     guest_console_reset();
-    wlt_reset(&wl_tunnel);              /* el compositor cierra las ventanas del invitado */
-    guest_wl_reset();
+    for (unsigned i = 0; i < VM_WL_CLIENTS; i++) {
+        wlt_reset(&wl_clients[i].tunnel);       /* el compositor cierra las ventanas de ese cliente */
+        guest_wl_reset(&wl_clients[i].device);
+    }
     state = SLOT_STOPPED;
 }
 
@@ -248,15 +257,27 @@ static void say_tunnel(void)
     say(loaded.count ? ")" : "");
 }
 
+/* El primer cliente, entero; los demás, en un renglón: `status` tiene un tope. */
 static void say_wayland(void)
 {
-    const wlt_stats_t *tunnel = &wl_tunnel.stats;
-    const guest_wl_stats_t *device = guest_wl_stats();
-    say("\nwayland: ");
-    say(wlt_state_name(&wl_tunnel));
-    say_field(" | conexiones ", tunnel->connects);
-    say_field(" | commits ", wl_tunnel.bridge.commits);
-    say_field(" | pixeles copiados KiB ", wl_tunnel.bridge.pixels_copied / 1024);
+    const wlt_stats_t *tunnel = &wl_clients[0].tunnel.stats;
+    const guest_wl_stats_t *device = &wl_clients[0].device.stats;
+    for (unsigned i = 0; i < VM_WL_CLIENTS; i++) {
+        const wlt_t *t = &wl_clients[i].tunnel;
+        say("\nwayland");
+        if (i) {
+            say_field(" ", i + 1);
+        }
+        say(": ");
+        say(wlt_state_name(t));
+        say_field(" | conexiones ", t->stats.connects);
+        say_field(" | commits ", t->bridge.commits);
+        say_field(" | pixeles copiados KiB ", t->bridge.pixels_copied / 1024);
+        if (i && t->stats.last_error) {
+            say(" | ");
+            say(t->stats.last_error);
+        }
+    }
     say_field("\ntunel wayland: tramas del invitado ", tunnel->frames_in);
     say_field(" | al invitado ", tunnel->frames_out);
     say_field(" | bytes del invitado ", device->bytes_from_guest);
@@ -376,27 +397,48 @@ static void control_receive(void)
  * esperando lugar), lo pasa por wl_tunnel y le deja lo que haya para él. */
 #define WL_ROUNDS 4
 
-static void wl_service(void)
+static void wl_service_one(wl_client_t *w, microkit_channel compositor)
 {
     for (int round = 0; round < WL_ROUNDS; round++) {
         uint8_t chunk[512];
         uint32_t n;
         uint32_t pending = 0;
         bool moved = false;
-        while ((n = guest_wl_read(chunk, sizeof chunk)) > 0) {
-            wlt_from_guest(&wl_tunnel, chunk, n);
+        while ((n = guest_wl_read(&w->device, chunk, sizeof chunk)) > 0) {
+            wlt_from_guest(&w->tunnel, chunk, n);
             moved = true;
         }
-        wlt_pump(&wl_tunnel);
-        const uint8_t *out = wlt_out_peek(&wl_tunnel, &pending);
-        uint32_t sent = pending ? guest_wl_write(out, pending) : 0;
-        wlt_out_consume(&wl_tunnel, sent);
+        wlt_pump(&w->tunnel);
+        const uint8_t *out = wlt_out_peek(&w->tunnel, &pending);
+        uint32_t sent = pending ? guest_wl_write(&w->device, out, pending) : 0;
+        wlt_out_consume(&w->tunnel, sent);
         if (!moved && sent == 0) break;
-        guest_wl_kick();                /* puede traer más del invitado: otra vuelta */
+        guest_wl_kick(&w->device);                /* puede traer más del invitado: otra vuelta */
     }
-    if (wlt_take_notify(&wl_tunnel)) {
-        microkit_notify(CH_COMPOSITOR);
+    if (wlt_take_notify(&w->tunnel)) {
+        microkit_notify(compositor);
     }
+}
+
+static void wl_service(void)
+{
+    for (unsigned i = 0; i < VM_WL_CLIENTS; i++) {
+        wl_service_one(&wl_clients[i], CH_COMPOSITOR[i]);
+    }
+}
+
+/* Registra los túneles, cada uno con lo que el SDF le haya dado hacia el compositor. */
+static bool wl_init(void)
+{
+    const uintptr_t ctrl[VM_WL_CLIENTS] = { wl_ctrl_vaddr, wl2_ctrl_vaddr, wl3_ctrl_vaddr };
+    const uintptr_t shm[VM_WL_CLIENTS] = { wl_shm_vaddr, wl2_shm_vaddr, wl3_shm_vaddr };
+    bool ok = true;
+    for (unsigned i = 0; i < VM_WL_CLIENTS; i++) {
+        wl_client_t *w = &wl_clients[i];
+        wlt_init(&w->tunnel, (void *)ctrl[i], L_WL_RING, (uint8_t *)shm[i], L_WL_SHM_SIZE, w->mirrors, sizeof w->mirrors);
+        ok = guest_wl_init(&w->device, i, CH_ORCH) && ok;
+    }
+    return ok;
 }
 
 /* Trabajo pendiente, al final de cada entrada: lo que el invitado transmitió,
@@ -432,15 +474,13 @@ void init(void)
     clock_init();
     sot_duplex_open(&ctl, (void *)ctl_vaddr, L_CTL_RING, 1);
     split_tcp_init((void *)gate_vaddr);
-    wlt_init(&wl_tunnel, (void *)wl_ctrl_vaddr, L_WL_RING, (uint8_t *)wl_shm_vaddr, L_WL_SHM_SIZE, wl_mirrors,
-             sizeof wl_mirrors);
     if (!guest_init(guest)) {
         LOG_VMM_ERR("sotHyper: no se pudo inicializar el invitado\n");
         return;
     }
     /* libvmm señala un canal cada vez que el invitado transmite por una consola.
      * Para las dos se usa el de sotsh, que existe en todos los perfiles. */
-    if (!guest_console_init((void *)console_vaddr, CH_ORCH) || !guest_wl_init(CH_ORCH) || !guest_link_init()) {
+    if (!guest_console_init((void *)console_vaddr, CH_ORCH) || !wl_init() || !guest_link_init()) {
         LOG_VMM_ERR("sotHyper: no se pudieron registrar los dispositivos virtio\n");
         return;
     }

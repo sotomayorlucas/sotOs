@@ -141,6 +141,21 @@ bool scene_show(scene_t *s, int id, scene_kind_t kind)
     return true;
 }
 
+bool scene_show_floating(scene_t *s, int id, int w, int h)
+{
+    if (!scene_show(s, id, SCENE_FLOATING)) return false;
+    scene_rect_t *outer = &s->win[id].outer;
+    int step = ((s->floats - 1) % FLOAT_SLOTS) * FLOAT_STEP;
+    outer->w = w + 2 * SCENE_BORDER;
+    outer->h = h + SCENE_TITLE_H + SCENE_BORDER;
+    if (outer->w > s->screen_w) outer->w = s->screen_w;
+    if (outer->h > s->screen_h - SCENE_BAR_H) outer->h = s->screen_h - SCENE_BAR_H;
+    int free_w = s->screen_w - outer->w, free_h = s->screen_h - SCENE_BAR_H - outer->h;
+    outer->x = free_w ? step * 3 % free_w : 0;
+    outer->y = SCENE_BAR_H + (free_h ? step * 2 % free_h : 0);
+    return true;
+}
+
 void scene_hide(scene_t *s, int id)
 {
     if (!valid(s, id)) return;

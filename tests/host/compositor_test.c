@@ -108,6 +108,14 @@ static void test_scene_stacking(void)
     CHECK(p.win == TERM && p.raise, "clickear una ventana la trae al frente");
     CHECK(scene_hit(&s, fx, fy, &zone) == TERM, "despues de subirla, es ella la que esta arriba");
 
+    scene_show_floating(&s, 30, 600, 360);
+    scene_rect_t asked = scene_content(&s.win[30]);
+    CHECK(asked.w == 600 && asked.h == 360, "una flotante con tamano propio tiene ese contenido, justo");
+    scene_show_floating(&s, 31, 5000, 5000);
+    CHECK(s.win[31].outer.w <= s.screen_w && s.win[31].outer.y + s.win[31].outer.h <= s.screen_h && s.win[31].outer.y >= SCENE_BAR_H,
+          "y una mas grande que la pantalla se recorta, sin tapar la barra");
+    scene_hide(&s, 30);
+    scene_hide(&s, 31);
     scene_show(&s, LAUNCHER, SCENE_OVERLAY);
     CHECK(!s.win[LAUNCHER].visible, "un overlay nace oculto");
     scene_set_visible(&s, LAUNCHER, true);
@@ -272,16 +280,21 @@ static void request(desk_t *d, uint32_t object, uint32_t opcode, int nargs, ...)
     wls_pump(&d->server);
 }
 
-static void bind(desk_t *d, uint32_t name, const char *interface, uint32_t id)
+static void bind_version(desk_t *d, uint32_t name, const char *interface, uint32_t version, uint32_t id)
 {
     sot_wl_msg_t m;
     sot_wl_begin(&m, 2, WL_REGISTRY_BIND);
     sot_wl_u32(&m, name);
     sot_wl_str(&m, interface);
-    sot_wl_u32(&m, 1);
+    sot_wl_u32(&m, version);
     sot_wl_u32(&m, id);
     sot_wl_send(&d->client.tx, &m);
     wls_pump(&d->server);
+}
+
+static void bind(desk_t *d, uint32_t name, const char *interface, uint32_t id)
+{
+    bind_version(d, name, interface, 1, id);
 }
 
 /* Cuenta los eventos pendientes para `object` con `opcode` y los consume todos. */
@@ -307,7 +320,7 @@ static void connect_with_pool_again(desk_t *d, uint32_t pool_size)
     bind(d, SOT_WL_G_COMPOSITOR, "wl_compositor", COMP);
     bind(d, SOT_WL_G_SHM, "wl_shm", SHMG);
     bind(d, SOT_WL_G_XDG_WM_BASE, "xdg_wm_base", WM);
-    bind(d, SOT_WL_G_SEAT, "wl_seat", SEAT);
+    bind_version(d, SOT_WL_G_SEAT, "wl_seat", 5, SEAT);
     request(d, SHMG, WL_SHM_CREATE_POOL, 2, POOL, pool_size);
 }
 
@@ -415,6 +428,32 @@ static void test_server_windows(void)
     request(&d, COMP, WL_COMPOSITOR_CREATE_SURFACE, 1, 200);
     CHECK(d.server.dead, "una superficie de mas detiene al cliente: no puede hacer crecer nada");
     desk_close(&d);
+}
+
+/* A un cliente que pidió una versión vieja no se le mandan eventos que en ella no existen:
+ * libwayland aborta. Fue lo que pasó con el primer visor de imágenes real. */
+static void test_server_versions(void)
+{
+    static const struct { uint32_t version; int name, repeat, frame; } CASES[] = {
+        { 1, 0, 0, 0 }, { 3, 1, 0, 0 }, { 4, 1, 1, 0 }, { 5, 1, 1, 1 },
+    };
+    for (unsigned i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+        desk_t d;
+        connect_with_pool(&d, SHM);
+        make_window(&d, 10, 11, 12);
+        drain_events(&d, 0, 0);
+        bind_version(&d, SOT_WL_G_SEAT, "wl_seat", CASES[i].version, 60);
+        CHECK(drain_events(&d, 60, WL_SEAT_EV_NAME) == CASES[i].name, "wl_seat.name solo desde la version 2");
+        request(&d, 60, WL_SEAT_GET_KEYBOARD, 1, 61);
+        CHECK(drain_events(&d, 61, WL_KEYBOARD_EV_REPEAT_INFO) == CASES[i].repeat, "wl_keyboard.repeat_info solo desde la 4");
+        request(&d, 60, WL_SEAT_GET_POINTER, 1, 62);
+        wls_pointer_enter(&d.server, 0, 1, 1);
+        CHECK(drain_events(&d, 62, WL_POINTER_EV_FRAME) == CASES[i].frame, "wl_pointer.frame solo desde la 5");
+    }
+    desk_t d;
+    connect_with_pool(&d, SHM);
+    bind_version(&d, SOT_WL_G_SEAT, "wl_seat", 6, 60);
+    CHECK(d.server.dead, "una version que no se anuncio detiene al cliente");
 }
 
 static void test_server_input_and_reset(void)
@@ -695,6 +734,7 @@ int main(void)
     test_server_handshake();
     test_server_buffer_bounds();
     test_server_windows();
+    test_server_versions();
     test_server_input_and_reset();
     test_server_reset_spam();
     test_decor_frame_cannot_be_forged();

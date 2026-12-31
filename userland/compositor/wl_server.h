@@ -38,6 +38,7 @@ typedef struct wls_obj {
     uint32_t id;
     uint8_t type;               /* 0 = libre */
     uint8_t slot;               /* superficie a la que pertenece, si corresponde */
+    uint8_t version;            /* wl_seat: la que pidió el cliente al hacer bind */
     uint32_t off, w, h, stride; /* buffer: geometría validada. pool: w = tamaño */
 } wls_obj_t;
 
@@ -75,6 +76,7 @@ typedef struct wls_client {
     wls_obj_t obj[WLS_MAX_OBJ];
     wls_surface_t surf[WLS_MAX_SURFACES];
     uint32_t keyboard_id, pointer_id;
+    uint8_t pointer_version;    /* la de su wl_seat: a un puntero no se le mandan eventos más nuevos */
     uint32_t serial, time;
     uint32_t resets;            /* conexiones que el cliente dio por terminadas */
 } wls_client_t;

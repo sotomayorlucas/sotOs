@@ -11,10 +11,12 @@
 # no hay a dónde ir. La salida del servidor va a la consola del invitado, que
 # es lo que el operador ve con `slot 1 console`.
 #
-# Además del servidor arranca lo gráfico: wl_proxy ofrece el socket Wayland
-# estándar ($XDG_RUNTIME_DIR/wayland-0) y reenvía lo que recibe por /dev/hvc1,
-# la segunda consola virtio, cuyo otro extremo es wayland_bridge en el VMM.
-# wl_demo es un cliente Wayland común: no sabe nada de eso.
+# Además del servidor arranca lo gráfico: tres wl_proxy ofrecen cada uno un socket
+# Wayland estándar ($XDG_RUNTIME_DIR/wayland-0, 1 y 2) y reenvían lo que reciben
+# por su consola virtio (/dev/hvc1, 2 y 3), cuyo otro extremo es wayland_bridge en
+# el VMM. Hay uno por cliente porque así cada programa es un cliente distinto para
+# el compositor del host. wl_demo, que arranca solo, y los que abre `ventana`
+# (guest/ventana) son clientes Wayland comunes: no saben nada de eso.
 RUNTIME=/run/sot
 case "$1" in
 start)
@@ -22,6 +24,8 @@ start)
     /usr/bin/modbus_server 502 > /dev/console 2>&1 &
     mkdir -p $RUNTIME
     /usr/bin/wl_proxy /dev/hvc1 $RUNTIME/wayland-0 > /dev/console 2>&1 &
+    /usr/bin/wl_proxy /dev/hvc2 $RUNTIME/wayland-1 > /dev/null 2>&1 &
+    /usr/bin/wl_proxy /dev/hvc3 $RUNTIME/wayland-2 > /dev/null 2>&1 &
     (
         tries=0
         while [ ! -S $RUNTIME/wayland-0 ] && [ $tries -lt 20 ]; do
