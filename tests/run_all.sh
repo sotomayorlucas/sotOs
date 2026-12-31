@@ -33,6 +33,7 @@ run "invariantes del SDF" python3 tests/check_sdf.py
 run "enlaces de la documentacion" python3 tests/check_links.py
 run "LucAs atiende exactamente 17 llamadas y el andamio grafico ya no existe" python3 tests/check_lucas_syscalls.py
 run "el lector del serie que usan las pruebas del disco: lineas partidas por otros PDs" python3 tests/sotfs_serial.py
+run "dAVE atiende exactamente 20 funciones de Windows, y su programa no importa otra" python3 tests/check_dave_imports.py
 run "anillos de un solo escritor (host)" $B/host/ring_test
 run "capsulas firmadas (host)" $B/host/capsule_test
 run "secuencia de capsulas en un slot (host)" $B/host/capsule_intake_test
@@ -46,6 +47,7 @@ run "almacen de artefactos sobre sotDB: claves, troceo, falla en cada operacion 
 run "lector independiente de sotDB (Python) contra una base que escribio el motor, y un bit cambiado en cada pagina" python3 tests/sotdb_image_check.py
 run "compositor: clics, arrastre, buffers y marcos (host)" $B/host/compositor_test
 run "cargador de invitados (host)" $B/host/loader_test $B/guest/modbus_server.elf
+run "dAVE: el cargador de PE32+ con un ejecutable de Windows ARM64 de verdad, y roto de todas las formas (host)" $B/host/pe_test $B/guest/gauge.exe
 run "el invitado es un binario Linux: corre en la emulacion de usuario de QEMU" python3 tests/guest_on_linux.py
 run "cargador de invitados con el invitado DNP3 (host)" $B/host/loader_test $B/guest/dnp3_outstation.elf
 run "el invitado DNP3 (opendnp3 sin modificar) es un binario Linux: corre en la emulacion de usuario de QEMU, dentro de las 17 llamadas" python3 tests/dnp3_guest_on_linux.py

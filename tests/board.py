@@ -15,6 +15,7 @@ estas pruebas probaron siempre, y así se puede correr una prueba suelta.
     board.BUILD           directorio del build de esa arquitectura
     board.get('QEMU')     una variable de board.mk
     board.has_sothyper()  ¿esta placa tiene slot 1?
+    board.has_dave()      ¿y slot 4?
     board.tool('nm')      una herramienta del compilador cruzado
 """
 import glob
@@ -51,6 +52,10 @@ def get(name):
 
 def has_sothyper():
     return bool(_vars.get('HAS_SOTHYPER'))
+
+
+def has_dave():
+    return bool(_vars.get('HAS_DAVE'))
 
 
 def sdf():

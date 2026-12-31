@@ -54,7 +54,7 @@ system/clementina_riscv64.system es el mismo escritorio en la placa RISC-V
 
   R1   es el sistema de clementina.system: cada PD tiene los mismos mapeos, canales,
        prioridad y presupuesto, salvo lo que depende de la placa, listado uno por uno
-  R2   no hay slot 1: ni su VMM, ni su VM, ni una región suya, y la placa lo declara
+  R2   no hay slot 1 ni slot 4: ni sus PDs, ni la VM, ni una región suya, y la placa lo declara
 
 Y cada escritorio se compara con SU placa (system/board/<placa>/), con el device
 tree de esa máquina y con la memoria que administra el kernel del SDK:
@@ -111,13 +111,15 @@ NET_PIPELINE = {'virtio_net_drv', 'net_virt_rx', 'net_virt_tx', 'net_copy', 'net
 LUCAS_SLOT = 'lucas_slot_0'
 LUCAS_SLOT_2 = 'lucas_slot_2'       # el slot DNP3 (v0.4)
 LUCAS_SLOT_3 = 'lucas_slot_3'       # el slot RESP (v0.8), sin ventana
+DAVE_SLOT = 'dave_slot_4'           # el slot de un programa de Windows (v0.9): solo donde la placa tiene dAVE
 VMM = 'sothyper_vmm_0'
 VM = 'sotbox_nanovm_0'
-SOTBOXES = {'sotbox_0', 'twinbox_0', 'sotbox_2', 'twinbox_2', 'sotbox_3', 'twinbox_3'}
+SOTBOXES = {'sotbox_0', 'twinbox_0', 'sotbox_2', 'twinbox_2', 'sotbox_3', 'twinbox_3', 'sotbox_4'}
 # Todo lo que corre código no confiable de un slot o lo aloja.
-SLOT_SIDE = {LUCAS_SLOT, 'sotbox_0', VMM, VM, LUCAS_SLOT_2, 'sotbox_2', LUCAS_SLOT_3, 'sotbox_3'}
+SLOT_SIDE = {LUCAS_SLOT, 'sotbox_0', VMM, VM, LUCAS_SLOT_2, 'sotbox_2', LUCAS_SLOT_3, 'sotbox_3', DAVE_SLOT, 'sotbox_4'}
 # Cada slot con lo que tiene adentro: el PD que habla con el gate y su invitado.
-SLOT_GROUPS = ((LUCAS_SLOT, 'sotbox_0'), (VMM, VM), (LUCAS_SLOT_2, 'sotbox_2'), (LUCAS_SLOT_3, 'sotbox_3'))
+SLOT_GROUPS = ((LUCAS_SLOT, 'sotbox_0'), (VMM, VM), (LUCAS_SLOT_2, 'sotbox_2'), (LUCAS_SLOT_3, 'sotbox_3'),
+               (DAVE_SLOT, 'sotbox_4'))
 # Los únicos PDs que pueden estar entre dos slots.
 MEDIATORS = {'mercury_gate', 'sotsh_orch', 'compositor'}
 OPERATOR_CLIENTS = {'sotos_term', 'sot_launcher', 'mercury_ui'}
@@ -126,7 +128,8 @@ SOTBOX_CLIENTS = {LUCAS_SLOT, VMM, LUCAS_SLOT_2}
 GATE_SLOTS = {LUCAS_SLOT: ('3', 'slot0_vaddr', 'mr_stream_gate_slot0_a2b'),
               VMM: ('7', 'slot1_vaddr', 'mr_stream_gate_slot1_a2b'),
               LUCAS_SLOT_2: ('9', 'slot2_vaddr', 'mr_stream_gate_slot2_a2b'),
-              LUCAS_SLOT_3: ('10', 'slot3_vaddr', 'mr_stream_gate_slot3_a2b')}
+              LUCAS_SLOT_3: ('10', 'slot3_vaddr', 'mr_stream_gate_slot3_a2b'),
+              DAVE_SLOT: ('11', 'slot4_vaddr', 'mr_stream_gate_slot4_a2b')}
 # Shadow Twin (mercury/shadow_twin/shadow.c): por cada slot auditado, el gemelo (su servidor de
 # ABI y su sotBox), y con qué canales y símbolos lo ve mercury_shadow: flujo y control.
 TWINS = {LUCAS_SLOT: ('twin_slot_0', 'twinbox_0', ('3', '4'), ('twin_stream_vaddr', 'twin_ctl_vaddr'), 'twin0'),
@@ -173,23 +176,24 @@ MULTI_WRITER_ALLOWED = {
     'mr_gpu_events', 'mr_gpu_req', 'mr_gpu_resp',
     'mr_blkq_req', 'mr_blkq_resp',
     'mr_slot0_guest', 'mr_twin0_guest', 'mr_slot1_guest_ram', 'mr_slot2_guest', 'mr_twin2_guest',
-    'mr_slot3_guest', 'mr_twin3_guest',
+    'mr_slot3_guest', 'mr_twin3_guest', 'mr_slot4_guest',
 }
 TICK = 'shadow_tick'
 TICK_PERIOD_US = 100000         # 100 ms: lo que mercury/shadow_twin/shadow.c cuenta como un tick
 
 # Los defectos plantados del escritorio: 1 a 50 son del grafo (v0.1 a v0.4); 51 a 58, de la
 # placa (v0.5: device tree y memoria); 59 a 62, de cómo se planifica sotfs (v0.6: sotDB adentro);
-# 63 a 68, del slot 3 y su gemelo (v0.8: un slot sin ventana).
+# 63 a 68, del slot 3 y su gemelo (v0.8: un slot sin ventana); 69 a 74, del slot 4 (v0.9: dAVE).
 # En la placa sin slot 1 no se pueden plantar los que nombran a su VMM, a su VM o a una región
 # suya; ahí valen los demás, y 101 a 104 son propios.
 GRAPH_MUTANTS = tuple(range(1, 51))
 BOARD_MUTANTS = tuple(range(51, 59))
 STORAGE_MUTANTS = tuple(range(59, 63))
 SLOT3_MUTANTS = tuple(range(63, 69))
-MUTANTS = GRAPH_MUTANTS + BOARD_MUTANTS + STORAGE_MUTANTS + SLOT3_MUTANTS
+SLOT4_MUTANTS = tuple(range(69, 75))
+MUTANTS = GRAPH_MUTANTS + BOARD_MUTANTS + STORAGE_MUTANTS + SLOT3_MUTANTS + SLOT4_MUTANTS
 NEEDS_SLOT1 = {3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 35}
-RISCV_MUTANTS = tuple(m for m in MUTANTS if m not in NEEDS_SLOT1) + tuple(range(101, 105))
+RISCV_MUTANTS = tuple(m for m in MUTANTS if m not in NEEDS_SLOT1 and m not in SLOT4_MUTANTS) + tuple(range(101, 106))
 NANO_MUTANTS = tuple(range(1, 13))
 
 
@@ -206,17 +210,21 @@ class Desktop:
         self.board = boards.read_board(board_name)
         self.board_dir = ROOT / 'system' / 'board' / board_name
         self.has_slot1 = bool(self.board.get('HAS_SOTHYPER'))
-        slot1 = {VMM, VM}
-        self.slot_side = SLOT_SIDE if self.has_slot1 else SLOT_SIDE - slot1
-        self.slot_groups = tuple(g for g in SLOT_GROUPS if self.has_slot1 or g[0] != VMM)
-        self.gate_slots = set(GATE_SLOTS) if self.has_slot1 else set(GATE_SLOTS) - {VMM}
+        self.has_slot4 = bool(self.board.get('HAS_DAVE'))
+        # Lo que esta placa no tiene: la nanoVM, el programa de Windows, o los dos.
+        self.absent = (set() if self.has_slot1 else {VMM, VM}) | (set() if self.has_slot4 else {DAVE_SLOT, 'sotbox_4'})
+        absent_tags = tuple(tag for tag, there in (('slot1', self.has_slot1), ('slot4', self.has_slot4)) if not there)
+        self.slot_side = SLOT_SIDE - self.absent
+        self.sotboxes = SOTBOXES - self.absent
+        self.slot_groups = tuple(g for g in SLOT_GROUPS if g[0] not in self.absent)
+        self.gate_slots = set(GATE_SLOTS) - self.absent
         self.sotbox_clients = SOTBOX_CLIENTS if self.has_slot1 else SOTBOX_CLIENTS - {VMM}
-        self.never_near_disk = NEVER_NEAR_DISK if self.has_slot1 else NEVER_NEAR_DISK - slot1
-        self.multi_writer = {mr for mr in MULTI_WRITER_ALLOWED if self.has_slot1 or 'slot1' not in mr}
-        # Cuántas regiones de contrato sot tiene que haber por lo menos (el control de I8): 122
-        # con los cuatro slots; 17 de esas son del slot 1.
-        self.contract_regions = 122 if self.has_slot1 else 105
-        self.layout_pairs = tuple(pair for pair in LAYOUT_PAIRS if self.has_slot1 or 'slot1' not in pair[1])
+        self.never_near_disk = NEVER_NEAR_DISK - self.absent
+        self.multi_writer = {mr for mr in MULTI_WRITER_ALLOWED if not any(tag in mr for tag in absent_tags)}
+        # Cuántas regiones de contrato sot tiene que haber por lo menos (el control de I8): 130
+        # con los cinco slots; 17 de esas son del slot 1 y 8 del slot 4.
+        self.contract_regions = 105 + (17 if self.has_slot1 else 0) + (8 if self.has_slot4 else 0)
+        self.layout_pairs = tuple(pair for pair in LAYOUT_PAIRS if not any(tag in pair[1] for tag in absent_tags))
 
     def layout_defs(self):
         """Las constantes L_* de layout.h y del board_layout.h de esta placa."""
@@ -613,6 +621,19 @@ def load(mutant=0, p=None):
         retarget_channel(root, 'mercury_shadow', 'twin_slot_3', '10', '9')
     elif mutant == 68:   # el gemelo del slot 3 comparte la memoria de su invitado con el slot real
         add_map(root, 'twin_slot_3', 'mr_slot3_guest', 'rw', '0x62000000')
+    # ---- v0.9: el slot 4 (dAVE) ----
+    elif mutant == 69:   # canal directo de net_stack al slot 4
+        add_channel(root, 'net_stack', DAVE_SLOT)
+    elif mutant == 70:   # el programa de Windows recibe un canal: ya no hace falta pasar por dAVE
+        add_channel(root, 'sotbox_4', 'mercury_gate', '1', '12')
+    elif mutant == 71:   # el slot 4 lee las cápsulas del slot 0, que habla el mismo protocolo
+        add_map(root, DAVE_SLOT, 'mr_stream_gate_slot0_a2b', 'r', '0x41000000')
+    elif mutant == 72:   # doble escritor: el slot 4 puede escribir las cápsulas que le manda el gate
+        set_perms(root, DAVE_SLOT, 'mr_stream_gate_slot4_a2b', 'rw')
+    elif mutant == 73:   # el canal del gate hacia el slot 4 no es el de su tabla
+        retarget_channel(root, 'mercury_gate', DAVE_SLOT, '11', '12')
+    elif mutant == 74:   # el programa de Windows ve la memoria del programa del slot 3
+        add_map(root, 'sotbox_4', 'mr_slot3_guest', 'r', '0x41000000')
     # ---- v0.5: la placa sin slot 1 (system/clementina_riscv64.system) ----
     elif mutant == 101:  # el gate mapea los anillos del slot 1, que acá no existe: lo daría por presente
         for suffix in ('a2b', 'a2b_ack', 'b2a', 'b2a_ack'):
@@ -626,6 +647,9 @@ def load(mutant=0, p=None):
         node(root, 'mercury_gate').set('budget', '9000')
     elif mutant == 104:  # mercury_shadow mapea su bitácora en otra dirección que en clementina.system
         next(m for m in node(root, 'mercury_shadow').findall('map') if m.get('mr') == 'mr_shadow_events').set('vaddr', '0x40110000')
+    elif mutant == 105:  # aparece el slot de Windows en una placa que no puede tener ninguno
+        ET.SubElement(root, 'protection_domain', name=DAVE_SLOT, priority='100')
+        add_channel(root, 'mercury_gate', DAVE_SLOT, '11', '1')
     return root
 
 
@@ -644,7 +668,7 @@ def check(root, p=None):
             bad.append(msg)
 
     # I1. Un sotBox no tiene canales y solo ve su propia memoria.
-    for box in SOTBOXES:
+    for box in sorted(p.sotboxes):
         expect(not any(box in ends for ends in chans), f'I1: {box} tiene un canal')
         expect(len(maps[box]) == 1, f'I1: {box} mapea {sorted(maps[box])}, se esperaba una sola region')
 
@@ -713,7 +737,7 @@ def check(root, p=None):
                    f'I10: vecinos comunes de {host_a} y {host_b}: {sorted(adj[host_a] & adj[host_b])}')
 
     # I11. Ningún slot ni invitado toca teclado, puntero ni pantalla: ni sus regiones ni sus drivers.
-    for pd in sorted(p.slot_side | SOTBOXES):
+    for pd in sorted(p.slot_side | p.sotboxes):
         touched = sorted(mr for mr in maps[pd] if mr.startswith(DESKTOP_DEVICES))
         expect(not touched, f'I11: {pd} mapea {touched}')
         expect(not (adj[pd] & DESKTOP_DRIVERS), f'I11: {pd} esta conectado a {sorted(adj[pd] & DESKTOP_DRIVERS)}')
@@ -860,14 +884,19 @@ def check(root, p=None):
 # R. La placa sin slot 1 es el mismo sistema, menos el slot 1
 # ---------------------------------------------------------------------------
 
+def not_here(region):
+    """¿La región NO es de un slot que solo tiene el escritorio de referencia (1, sotHyper; 4, dAVE)?"""
+    return 'slot1' not in region and 'slot4' not in region
+
+
 def without_slot1(names):
-    return {n for n in names if 'slot1' not in n}
+    return {n for n in names if not_here(n)}
 
 
 def pd_shape(root, name):
     """Todo lo que el SDF le da a un PD y NO depende de la placa: sus atributos, su programa,
     sus mapeos, sus setvar, los ids de sus IRQ y los extremos de sus canales. Queda afuera lo
-    del slot 1 y las tres cosas que sí son de la placa, que comprueba B1 y B2: el número y el
+    de los slots 1 y 4 y las tres cosas que sí son de la placa, que comprueba B1 y B2: el número y el
     disparo de cada IRQ, los registros del reloj, y quién le da `virtio_regs` al driver de GPU."""
     n = node(root, name)
     attrs = tuple(sorted((k, v) for k, v in n.attrib.items()))
@@ -875,7 +904,7 @@ def pd_shape(root, name):
     maps = []
     for m in n.findall('map'):
         mr, setvar = m.get('mr'), m.get('setvar_vaddr', '')
-        if 'slot1' in mr or mr == 'mmio_timer':
+        if not not_here(mr) or mr == 'mmio_timer':
             continue
         if (name, mr) == ('virtio_gpu_drv', 'mmio_virtio_gpu'):
             setvar = ''
@@ -884,23 +913,23 @@ def pd_shape(root, name):
     irq_ids = sorted(i.get('id') for i in n.findall('irq'))
     ends = sorted((e.get('id'), e.get('pp', ''), other.get('pd')) for ch in root.findall('channel')
                   for e in ch.findall('end') for other in ch.findall('end')
-                  if e.get('pd') == name and other is not e and other.get('pd') != VMM)
+                  if e.get('pd') == name and other is not e and other.get('pd') not in (VMM, DAVE_SLOT))
     return attrs, image, sorted(maps), setvars, irq_ids, ends
 
 
 def check_same_system(expect, root, p):
     """R1. El escritorio de esta placa es el de clementina.system: mismos PDs, mismas regiones,
-    mismos canales. Solo puede diferir en el slot 1 (que acá no existe) y en lo de la placa."""
+    mismos canales. Solo puede diferir en los slots que la placa no tiene (1 y 4) y en lo de la placa."""
     reference = ET.parse(SDF).getroot()
-    expect(pd_names(root) == pd_names(reference) - {VMM, VM},
-           f'R1: los PDs no son los de clementina.system menos el slot 1: {sorted(pd_names(root) ^ (pd_names(reference) - {VMM, VM}))}')
+    expect(pd_names(root) == pd_names(reference) - p.absent,
+           f'R1: los PDs no son los de clementina.system menos lo que esta placa no tiene: {sorted(pd_names(root) ^ (pd_names(reference) - p.absent))}')
     for name in sorted(pd_names(root) & pd_names(reference)):
         expect(pd_shape(root, name) == pd_shape(reference, name), f'R1: {name} difiere de clementina.system en algo que no es de la placa')
 
     def shared_regions(tree):
         """Regiones que no son registros de un dispositivo: nombre, tamaño, página y si su dirección es fija."""
         return {r.get('name'): (r.get('size'), r.get('page_size', ''), r.get('phys_addr') is not None)
-                for r in tree.findall('memory_region') if not r.get('name').startswith('mmio_') and 'slot1' not in r.get('name')}
+                for r in tree.findall('memory_region') if not r.get('name').startswith('mmio_') and not_here(r.get('name'))}
 
     mine, theirs = shared_regions(root), shared_regions(reference)
     differ = sorted(n for n in set(mine) | set(theirs) if mine.get(n) != theirs.get(n))
@@ -911,18 +940,18 @@ def check_same_system(expect, root, p):
 
 
 def check_no_slot1(expect, root, maps, regions, p):
-    """R2. No hay slot 1: ni su VMM, ni su VM, ni una región suya, ni nada que las mapee. Que
+    """R2. No hay slot 1 ni slot 4: ni sus PDs, ni la VM, ni una región suya, ni nada que las mapee. Que
     mercury_gate no tenga sus anillos ni su canal lo comprueba I14 (check_gate_table)."""
-    present = sorted(pd_names(root) & {VMM, VM})
-    expect(not present, f'R2: {p.board_name} no tiene sotHyper y el SDF declara {present}')
+    present = sorted(pd_names(root) & p.absent)
+    expect(not present, f'R2: {p.board_name} no tiene sotHyper ni dAVE y el SDF declara {present}')
     stale = sorted(set(regions) - without_slot1(regions) | {'mmio_gic_vcpu'} & set(regions))
-    expect(not stale, f'R2: regiones del slot 1 en un sistema que no lo tiene: {stale}')
+    expect(not stale, f'R2: regiones de los slots 1 o 4 en un sistema que no lo tiene: {stale}')
     for pd in sorted(maps):
         mapped = sorted(set(maps[pd]) - without_slot1(maps[pd]))
-        expect(not mapped, f'R2: {pd} mapea regiones del slot 1: {mapped}')
+        expect(not mapped, f'R2: {pd} mapea regiones de un slot que no existe: {mapped}')
     # Control: el filtro por nombre mira algo. En el SDF de referencia sí hay regiones del slot 1.
     reference = {r.get('name') for r in ET.parse(SDF).getroot().findall('memory_region')}
-    expect(len(reference - without_slot1(reference)) >= 17, 'R2-control: el SDF de referencia no tiene regiones del slot 1: el filtro no mira nada')
+    expect(len(reference - without_slot1(reference)) >= 26, 'R2-control: el SDF de referencia no tiene regiones de esos slots: el filtro no mira nada')
 
 
 # ---------------------------------------------------------------------------
@@ -1158,6 +1187,9 @@ LAYOUT_PAIRS = (
     ('L_STREAM_RING', 'mr_stream_gate_slot3_a2b', 'size'), ('L_STREAM_RING', 'mr_stream_gate_slot3_b2a', 'size'),
     ('L_STREAM_RING', 'mr_stream_shadow_twin3_a2b', 'size'), ('L_STREAM_RING', 'mr_stream_shadow_twin3_b2a', 'size'),
     ('L_CTL_RING', 'mr_ctl_shell_slot3_a2b', 'size'), ('L_CTL_RING', 'mr_ctl_shadow_twin3_a2b', 'size'),
+    # v0.9: el slot 4
+    ('L_SLOT4_GUEST_SIZE', 'mr_slot4_guest', 'size'), ('L_STREAM_RING', 'mr_stream_gate_slot4_a2b', 'size'),
+    ('L_STREAM_RING', 'mr_stream_gate_slot4_b2a', 'size'), ('L_CTL_RING', 'mr_ctl_shell_slot4_a2b', 'size'),
 )
 
 

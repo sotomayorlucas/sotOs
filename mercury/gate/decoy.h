@@ -78,4 +78,4 @@ size_t decoy_answer(const decoy_table_t *t, const decoy_request_t *q, uint8_t *o
 uint8_t decoy_exception_for(const decoy_table_t *t, uint16_t status, uint32_t err_at);
 
 /* Las tablas de cada slot (decoy_tables.c). */
-extern const decoy_table_t decoy_table_slot0, decoy_table_slot1;
+extern const decoy_table_t decoy_table_slot0, decoy_table_slot1, decoy_table_slot4;

@@ -41,15 +41,17 @@
  *   slot 1  sotHyper  (sothyper_vmm_0)   :5020    Modbus/TCP
  *   slot 2  LucAs     (lucas_slot_2)     :20000   DNP3 (el puerto que le asigna IANA)
  *   slot 3  LucAs     (lucas_slot_3)     :6379    RESP (el puerto de Redis)
+ *   slot 4  dAVE      (dave_slot_4)      :5030    Modbus/TCP (solo donde la placa tiene dAVE)
  * Qué protocolo habla cada uno lo declara la tabla de mercury_gate, no este archivo.
  * En QEMU, el Makefile publica :502 en 127.0.0.1:15020, :5020 en 127.0.0.1:25020,
- * :20000 en 127.0.0.1:35020 y :6379 en 127.0.0.1:45020. */
-#define L_SLOT_COUNT        4
+ * :20000 en 127.0.0.1:35020, :6379 en 127.0.0.1:45020 y :5030 en 127.0.0.1:55020. */
+#define L_SLOT_COUNT        5
 #define L_SLOT0_PORT        502
 #define L_SLOT1_PORT        5020
 #define L_SLOT2_PORT        20000
 #define L_SLOT3_PORT        6379
-#define L_SLOT_PORTS        { L_SLOT0_PORT, L_SLOT1_PORT, L_SLOT2_PORT, L_SLOT3_PORT }
+#define L_SLOT4_PORT        5030
+#define L_SLOT_PORTS        { L_SLOT0_PORT, L_SLOT1_PORT, L_SLOT2_PORT, L_SLOT3_PORT, L_SLOT4_PORT }
 
 /* Cupo de conexiones: cada slot tiene L_SLOT_CONNS lugares PROPIOS, en net_stack y en
  * el gate. Quien llena los de un puerto no ocupa ninguno del otro. Entre net_stack y
@@ -133,6 +135,8 @@
 #define L_GUEST_SIZE 0x2000000ull    /* 32 MiB: imagen + heap + pila */
 /* ---- slot 3 (lucAs) ---- */
 #define L_SLOT3_GUEST_SIZE 0x400000ull  /* 4 MiB: su programa no usa el heap */
+/* ---- slot 4 (dAVE) ---- */
+#define L_SLOT4_GUEST_SIZE 0x400000ull  /* 4 MiB: imagen + trampolines + heap + pila */
 
 /* ---- slot 1 (nanoVM de sotHyper) ----
  * Su disposición (RAM del invitado, dispositivos emulados, subred del túnel) está en

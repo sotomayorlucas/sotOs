@@ -71,7 +71,7 @@ IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf compositor.elf sotos_term.elf 
           lucas_slot.elf lucas_slot2.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf twin_slot2.elf \
           lucas_slot3.elf twin_slot3.elf \
           sot_launcher.elf mercury_ui.elf \
-          virtio_blk_drv.elf sotfs.elf shadow_tick.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf)
+          virtio_blk_drv.elf sotfs.elf shadow_tick.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf) $(if $(HAS_DAVE),dave_slot.elf)
 ELFS   := $(addprefix $(B)/,$(IMAGES))
 
 all: $(B)/loader.img
@@ -242,7 +242,7 @@ $(B)/gen/%.cvm1: mercury/langsec/grammars/%.comic $(B)/comic-rs
 CAPS_OPEN_OBJ := $(patsubst %,$(O)/mercury/capsules/%.o,sha256 ed25519 node_id capsule_open)
 CAPS_SEAL_OBJ := $(CAPS_OPEN_OBJ) $(O)/mercury/capsules/capsule_seal.o
 # Claves por enlace (tools/mkkeys.c): de keys/<enlace>.seed si existe; si no, efímeras públicas.
-LINKS    := gate_slot0 gate_slot1 gate_slot2 gate_slot3 shadow_twin0 shadow_twin2 shadow_twin3
+LINKS    := gate_slot0 gate_slot1 gate_slot2 gate_slot3 gate_slot4 shadow_twin0 shadow_twin2 shadow_twin3
 KEYS_DIR ?= keys
 # El nombre del sello lleva la lista de enlaces: agregar uno regenera las cabeceras.
 empty :=
@@ -452,6 +452,28 @@ $(B)/twin_slot3.elf: $(O)/execution/lucas/lucas_twin3.o
 $(B)/sotbox_stub.elf: $(O)/execution/lucas/stub.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
+# ---- slot dAVE: un programa de Windows + el servidor de su API ----
+# El programa es un PE32+ ARM64 de consola que compila el mismo rustc fijado, para el destino
+# aarch64-pc-windows-msvc y con el enlazador que trae. No hace falta nada de Microsoft: los
+# imports salen de los nombres (raw-dylib). Con /Brepro el archivo no lleva fecha. Existe donde
+# la placa lo declara (HAS_DAVE en board.mk).
+DAVE_GUEST := $(B)/guest/gauge.exe
+$(DAVE_GUEST): execution/dave/guest/gauge.rs
+	@mkdir -p $(dir $@)
+	$(Q)$(RUSTC) --edition 2021 -D warnings -A non_snake_case --target aarch64-pc-windows-msvc -C panic=abort -C opt-level=2 \
+	    -C linker=rust-lld -C link-arg=/entry:mainCRTStartup -C link-arg=/subsystem:console -C link-arg=/nodefaultlib \
+	    -C link-arg=/debug:none -C link-arg=/Brepro $< -o $@
+ifneq ($(HAS_DAVE),)
+$(O)/execution/dave/%.o: CFLAGS += -Imercury/capsules -Iexecution/lucas -I$(B)/gen/keys
+$(O)/execution/dave/dave.o: $(CONTRACT_H) $(KEY_H)
+$(O)/execution/dave/guest_image.o: execution/lucas/guest_image.S $(DAVE_GUEST)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(DAVE_GUEST)"' -c -o $@ $<
+$(B)/dave_slot.elf: $(patsubst %,$(O)/execution/dave/%.o,dave pe_image slot_link guest_image) $(O)/execution/lucas/capsule_intake.o \
+                    $(CAPS_OPEN_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+endif
+
 $(B)/sotos_term.elf: $(O)/userland/sotos-term/main.o $(UI_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
@@ -597,7 +619,7 @@ QEMU_BASE := $(QEMU_MACHINE) $(subst @IMAGE@,$(B)/loader.img,$(QEMU_IMAGE)) \
     -device virtio-gpu-device,bus=virtio-mmio-bus.$(BUS_GPU),edid=off,blob=off,max_outputs=1,indirect_desc=off,event_idx=off \
     -device virtio-keyboard-device,bus=virtio-mmio-bus.$(BUS_KBD) \
     -device virtio-tablet-device,bus=virtio-mmio-bus.$(BUS_TABLET) \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-:6379 \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-:6379,hostfwd=tcp:127.0.0.1:55020-:5030 \
     -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.$(BUS_NET) \
     -drive file=$(SOTFS_IMG),if=none,format=raw,id=sotfs0 \
     -device virtio-blk-device,drive=sotfs0,bus=virtio-mmio-bus.$(BUS_BLK)
@@ -667,6 +689,10 @@ $(B)/host/capsule_test: tests/host/capsule_test.c $(CAPS_SRC) $(CONTRACT_H)
 $(B)/host/loader_test: tests/host/loader_test.c execution/lucas/guest_loader.c
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/lucas -Iexecution/lucas/arch/$(ARCH) -o $@ $^
+# El cargador de PE32+ de dAVE, con el ejecutable de verdad: lógica pura, en cualquier arquitectura.
+$(B)/host/pe_test: tests/host/pe_test.c execution/dave/pe_image.c execution/dave/pe_image.h execution/dave/dave_api.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Iexecution/dave -o $@ $(filter %.c,$^)
 $(B)/host/ring_test: tests/host/ring_test.c core/ipc_contracts/include/sot/ring.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Icore/ipc_contracts/include -o $@ $<
@@ -703,7 +729,7 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf $(B)/guest/kv_server.elf
 # Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).

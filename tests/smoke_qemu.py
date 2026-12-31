@@ -107,7 +107,7 @@ def check(name, cond, detail=''):
 
 def host_port(q, slot):
     """El puerto del host que QEMU reenvía al puerto TCP de ese slot."""
-    return (q.host_port, q.host_port1, q.host_port2, q.host_port3)[slot]
+    return (q.host_port, q.host_port1, q.host_port2, q.host_port3, q.host_port4)[slot]
 
 
 def exchange(q, requests, wait=3.0, slot=0):
@@ -411,6 +411,42 @@ def resp_slot(q):
           r == [resp.PONG, resp.OK, resp.bulk('b'), resp.integer(1)] and q.serial().count('mercury_shadow: alerta') == found, r)
 
 
+GAUGE_READ_OK = '00010000000701030403e803e9'     # lo que contesta gauge.exe a READ_0_2: sus registros arrancan en 1000
+
+
+def dave_slot(q):
+    """El slot 4: un programa de Windows (PE32+ ARM64) sobre dAVE, detrás de la misma frontera."""
+    print('un programa de Windows: red -> Mercury -> slot 4 (dAVE), Modbus/TCP por :5030')
+    r = exchange(q, [READ_0_2, WRITE_200, READ_200], slot=4)
+    check('el ejecutable arranca, escucha por ws2_32 y contesta: una lectura, una escritura y su relectura',
+          r == [GAUGE_READ_OK, WRITE_200, '0008000000050103021234'], r)
+    check('un pedido fuera de contrato se corta en la frontera, aunque este programa lo habria contestado',
+          exchange(q, [BAD_PROTO], slot=4)[0] == '')
+    r = exchange(q, [READ_200])
+    check('lo escrito en el slot 4 no esta en el slot 0: son dos programas', r[0] != '0008000000050103021234', r)
+    q.type('mercury attenuate slot4 ro\n')
+    time.sleep(1.5)
+    r = exchange(q, [WRITE_300, READ_0_2], slot=4)
+    check('en solo lectura la escritura no llega: contesta el gate, y la lectura si pasa',
+          r == ['0009' + '00000003018601', GAUGE_READ_OK], r)
+    q.type('mercury attenuate slot4 rw\n')
+    time.sleep(1.5)
+    q.type('slot 4 stop\n')
+    time.sleep(1.0)
+    check('detenido por el operador, no hay quien conteste', exchange(q, [READ_0_2], slot=4, wait=1.5)[0] in ('', 'timeout'))
+    q.type('slot 4 start\n')
+    time.sleep(1.5)
+    r = exchange(q, [READ_200, READ_0_2], slot=4)
+    check('al reiniciarlo arranca de cero, desde la imagen', r[0] == '000800000005010302' + '%04x' % 1200 and r[1] == GAUGE_READ_OK, r)
+
+
+def absent_slot4(q):
+    """En una placa sin dAVE el slot 4 no existe: su puerto no lleva a ningún lado."""
+    print('slot 4 ausente: no hay Windows para esta arquitectura')
+    check('mercury_gate lo dijo al arrancar', 'mercury_gate: slot4 ausente en este sistema' in q.serial())
+    check('un pedido valido por :5030 se corta sin respuesta', exchange(q, [READ_0_2], slot=4)[0] == '')
+
+
 def held_connection(q, slot):
     s = socket.create_connection(('127.0.0.1', host_port(q, slot)), timeout=5)
     s.settimeout(3.0)
@@ -451,6 +487,8 @@ def read_answered(slot, reply):
     """¿`reply` (hexadecimal) es una respuesta del legado de ese slot a read_probe?"""
     if slot == 3:
         return reply == resp.PONG.hex()
+    if slot == 4:
+        return reply == GAUGE_READ_OK
     if slot != 2:
         return reply == MODBUS_READ_OK
     try:
@@ -464,8 +502,9 @@ def quota_isolation(q):
     """Cada puerto tiene su cupo de conexiones: llenar uno no deja sin lugar a otro."""
     quota = 4                                    # L_SLOT_CONNS de system/include/layout.h
     # (el que se satura, el que tiene que seguir atendiendo, su puerto), entre los slots que hay.
-    rounds = (((0, 1, 502), (1, 2, 5020), (2, 3, 20000), (3, 0, 6379)) if board.has_sothyper()
-              else ((0, 2, 502), (2, 3, 20000), (3, 0, 6379)))
+    slots = [0] + ([1] if board.has_sothyper() else []) + [2, 3] + ([4] if board.has_dave() else [])
+    port_of = {0: 502, 1: 5020, 2: 20000, 3: 6379, 4: 5030}
+    rounds = [(slot, slots[(i + 1) % len(slots)], port_of[slot]) for i, slot in enumerate(slots)]
     for full, other, port in rounds:
         print('cupos de conexion: se satura :%d' % port)
         refusals = q.serial().count('net_stack: cupo de :%d lleno' % port)
@@ -745,6 +784,11 @@ def main():
                           'la placa no tiene sotHyper')
         dnp3_slot(q, tmp)
         resp_slot(q)
+        if board.has_dave():
+            dave_slot(q)
+        else:
+            absent_slot4(q)
+            board.omitted('un programa de Windows en el slot 4 (dAVE)', 'no hay Windows para esta arquitectura')
         quota_isolation(q)
 
         print('tecla de atencion segura')

@@ -98,6 +98,7 @@
 #include "gate_slot1_sk.h"
 #include "gate_slot2_sk.h"
 #include "gate_slot3_sk.h"
+#include "gate_slot4_sk.h"
 #include "dnp3_decoy.h"
 #include "resp_decoy.h"
 
@@ -111,13 +112,15 @@
 #define CH_FS 8
 #define CH_SLOT2 9
 #define CH_SLOT3 10
+#define CH_SLOT4 11
 
 /* setvar_vaddr en el SDF. Los de un slot quedan en 0 si el SDF no lo tiene. */
-uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, slot3_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr, shadow_events_vaddr;
+uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, slot3_vaddr, slot4_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr, shadow_events_vaddr;
 uintptr_t fs_log_vaddr;         /* anillo de evidencia hacia sotfs; 0 si el SDF no tiene sotfs */
 uintptr_t shadow_verdict_vaddr; /* veredictos de Shadow Twin; 0 si el SDF no lo tiene */
 
 #define SLOT_MAX L_SLOT_COUNT
+_Static_assert(SLOT_MAX <= SOT_MERC_STATUS_SLOTS_MAX, "la pagina de estado tiene lugar para todos los slots");
 #define SLOT_NONE 0xffu
 #define MSG_MAX PROTO_MSG_MAX
 _Static_assert(MSG_MAX <= MC_CAPSULE_MAX_PAYLOAD, "un mensaje aceptado entra en una capsula");
@@ -184,6 +187,11 @@ static slot_t slots[SLOT_MAX] = {
     { .label = "slot3", .kind = "LucAs", .node_name = "sotos/slot/3", .ch = CH_SLOT3, .port = L_SLOT3_PORT,
       .proto = &proto_resp, .ring_vaddr = &slot3_vaddr, .seed = mc_gate_slot3_seed, .public_key = mc_gate_slot3_public,
       .key_ephemeral = MC_GATE_SLOT3_KEY_IS_EPHEMERAL, .audited = true, .decoys = &resp_decoy_table_slot3 },
+    /* El slot 4 no estrena protocolo sino lo que hay adentro: un programa de Windows. No tiene
+     * gemelo. Donde la placa no tiene dAVE queda ausente. */
+    { .label = "slot4", .kind = "dAVE", .node_name = "sotos/slot/4", .ch = CH_SLOT4, .port = L_SLOT4_PORT,
+      .proto = &proto_modbus_tcp, .ring_vaddr = &slot4_vaddr, .seed = mc_gate_slot4_seed, .public_key = mc_gate_slot4_public,
+      .key_ephemeral = MC_GATE_SLOT4_KEY_IS_EPHEMERAL, .audited = false, .decoys = &decoy_table_slot4 },
 };
 
 /* Conexiones, por id global: el cupo del slot s es [s * L_SLOT_CONNS, (s + 1) * L_SLOT_CONNS). */
@@ -237,8 +245,7 @@ static void publish(void)
     s->shadow_alerts = shadow_events ? shadow_events->alerts : 0;
     s->nslots = SLOT_MAX;
     for (unsigned i = 0; i < SLOT_MAX; i++) {
-        s->slot_attenuation[i] = slots[i].present ? slots[i].att : SOT_MERC_SLOT_ABSENT;
-        s->slot_decoyed[i] = slots[i].n_decoy;
+        sot_merc_slot_set(s, i, slots[i].present ? slots[i].att : SOT_MERC_SLOT_ABSENT, slots[i].n_decoy);
     }
     __atomic_store_n(&s->seq, s->seq + 1, __ATOMIC_RELEASE);
     dirty_status = true;

@@ -36,6 +36,7 @@
     slot 1  sothyper_vmm_0 + sotbox_nanovm_0   un Linux entero en una nanoVM     :5020   Modbus/TCP
     slot 2  lucas_slot_2 + sotbox_2            un proceso Linux sobre LucAs      :20000  DNP3
     slot 3  lucas_slot_3 + sotbox_3            un proceso Linux sobre LucAs      :6379   RESP (sin ventana)
+    slot 4  dave_slot_4 + sotbox_4             un programa de Windows sobre dAVE :5030   Modbus/TCP (sin ventana)
   No comparten ninguna región ni canal entre sí: todo camino de uno a otro pasa por
   mercury_gate, por sotsh_orch o por el compositor (check_sdf.py, I10). Ninguno, ni su
   invitado, comparte nada con el pipeline de red (incluido el reloj), con el teclado,
@@ -169,6 +170,17 @@
   <memory_region name="mr_ctl_shell_slot3_a2b_ack" size="0x1000" />
   <memory_region name="mr_ctl_shell_slot3_b2a" size="0x3000" />
   <memory_region name="mr_ctl_shell_slot3_b2a_ack" size="0x1000" />
+
+  <!-- slot 4 (dAVE, un programa de Windows; v0.9): sin ventana y sin gemelo -->
+  <memory_region name="mr_stream_gate_slot4_a2b" size="0x7000" />
+  <memory_region name="mr_stream_gate_slot4_a2b_ack" size="0x1000" />
+  <memory_region name="mr_stream_gate_slot4_b2a" size="0x7000" />
+  <memory_region name="mr_stream_gate_slot4_b2a_ack" size="0x1000" />
+  <memory_region name="mr_slot4_guest"     size="0x400000" page_size="0x200000" />
+  <memory_region name="mr_ctl_shell_slot4_a2b" size="0x3000" />
+  <memory_region name="mr_ctl_shell_slot4_a2b_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shell_slot4_b2a" size="0x3000" />
+  <memory_region name="mr_ctl_shell_slot4_b2a_ack" size="0x1000" />
 
   <memory_region name="mr_shadow_events"     size="0x8000" />
   <memory_region name="mr_shadow_verdict"    size="0x3000" />
@@ -325,7 +337,7 @@
   </protection_domain>
 
   <!-- MERCURY. Único PD que une la red con los slots. Tiene un par de anillos y un canal
-       por slot (slot0_vaddr / canal 3, slot1_vaddr / canal 7, slot2_vaddr / canal 9, slot3_vaddr / canal 10): son
+       por slot (slot0_vaddr / canal 3, slot1_vaddr / canal 7, slot2_vaddr / canal 9, slot3_vaddr / canal 10, slot4_vaddr / canal 11): son
        las filas de su tabla. -->
   <protection_domain name="mercury_gate" priority="220" budget="8000" period="10000" stack_size="0x10000">
     <program_image path="mercury_gate.elf" />
@@ -362,6 +374,10 @@
     <map mr="mr_stream_gate_slot3_a2b_ack" vaddr="0x400b7000" perms="r" />
     <map mr="mr_stream_gate_slot3_b2a" vaddr="0x400b8000" perms="r" />
     <map mr="mr_stream_gate_slot3_b2a_ack" vaddr="0x400bf000" perms="rw" />
+    <map mr="mr_stream_gate_slot4_a2b" vaddr="0x400c0000" perms="rw" setvar_vaddr="slot4_vaddr" />
+    <map mr="mr_stream_gate_slot4_a2b_ack" vaddr="0x400c7000" perms="r" />
+    <map mr="mr_stream_gate_slot4_b2a" vaddr="0x400c8000" perms="r" />
+    <map mr="mr_stream_gate_slot4_b2a_ack" vaddr="0x400cf000" perms="rw" />
   </protection_domain>
 
   <!-- SLOT 0 (Nivel 2, LucAs). El padre atiende las llamadas al sistema del hijo.
@@ -430,6 +446,27 @@
     <protection_domain name="sotbox_3" id="0" priority="90" budget="5000" period="20000">
       <program_image path="sotbox_stub.elf" />
       <map mr="mr_slot3_guest" vaddr="0x400000" perms="rwx" />
+    </protection_domain>
+  </protection_domain>
+
+  <!-- SLOT 4 (Nivel 2, dAVE): el hermano de LucAs para un programa de consola de Windows (un
+       PE32+ ARM64). El padre atiende las 20 funciones de su lista congelada; el hijo,
+       sotbox_4, no tiene canales y solo ve su propia memoria. Existe donde existe Windows
+       en esa arquitectura: en la placa RISC-V no está. -->
+  <protection_domain name="dave_slot_4" priority="100" budget="4000" period="20000" stack_size="0x10000">
+    <program_image path="dave_slot.elf" />
+    <map mr="mr_slot4_guest"       vaddr="0x60000000" perms="rw" setvar_vaddr="guest_vaddr" />
+    <map mr="mr_stream_gate_slot4_a2b" vaddr="0x40000000" perms="r" setvar_vaddr="gate_vaddr" />
+    <map mr="mr_stream_gate_slot4_a2b_ack" vaddr="0x40007000" perms="rw" />
+    <map mr="mr_stream_gate_slot4_b2a" vaddr="0x40008000" perms="rw" />
+    <map mr="mr_stream_gate_slot4_b2a_ack" vaddr="0x4000f000" perms="r" />
+    <map mr="mr_ctl_shell_slot4_a2b" vaddr="0x40020000" perms="r" setvar_vaddr="ctl_vaddr" />
+    <map mr="mr_ctl_shell_slot4_a2b_ack" vaddr="0x40023000" perms="rw" />
+    <map mr="mr_ctl_shell_slot4_b2a" vaddr="0x40024000" perms="rw" />
+    <map mr="mr_ctl_shell_slot4_b2a_ack" vaddr="0x40027000" perms="r" />
+    <protection_domain name="sotbox_4" id="0" priority="90" budget="5000" period="20000">
+      <program_image path="sotbox_stub.elf" />
+      <map mr="mr_slot4_guest" vaddr="0x400000" perms="rwx" />
     </protection_domain>
   </protection_domain>
 
@@ -742,6 +779,10 @@
     <map mr="mr_ctl_shell_slot3_a2b_ack" vaddr="0x40093000" perms="r" />
     <map mr="mr_ctl_shell_slot3_b2a" vaddr="0x40094000" perms="r" />
     <map mr="mr_ctl_shell_slot3_b2a_ack" vaddr="0x40097000" perms="rw" />
+    <map mr="mr_ctl_shell_slot4_a2b" vaddr="0x400a0000" perms="rw" setvar_vaddr="ctl_slot4_vaddr" />
+    <map mr="mr_ctl_shell_slot4_a2b_ack" vaddr="0x400a3000" perms="r" />
+    <map mr="mr_ctl_shell_slot4_b2a" vaddr="0x400a4000" perms="r" />
+    <map mr="mr_ctl_shell_slot4_b2a_ack" vaddr="0x400a7000" perms="rw" />
   </protection_domain>
 
   <!-- Emulador de terminal: bytes con sotsh_orch, ventana con el compositor, nada más. -->
@@ -923,5 +964,14 @@
   <channel>
     <end pd="mercury_shadow" id="10" />
     <end pd="twin_slot_3" id="3" />
+  </channel>
+  <!-- slot 4 (v0.9) -->
+  <channel>
+    <end pd="mercury_gate" id="11" />
+    <end pd="dave_slot_4" id="1" />
+  </channel>
+  <channel>
+    <end pd="dave_slot_4" id="3" />
+    <end pd="sotsh_orch" id="10" />
   </channel>
 </system>

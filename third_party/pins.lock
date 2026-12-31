@@ -26,8 +26,9 @@ git sddf   https://github.com/au-ts/sddf.git   650ace5dba984f5d9c7dd1a005648ff7b
 git libvmm https://github.com/au-ts/libvmm.git 7069ab99d25d3e05783b8b3fbd68fde2a1b6cf4e   # 0.2.0
 
 # Rust (comic-rs en el host y comic-vm no_std en el target): rustup, toolchain fijo, y un
-# target por arquitectura (formato: rust <versión> <target>...).
-rust 1.97.0 aarch64-unknown-none riscv64gc-unknown-none-elf
+# target por arquitectura (formato: rust <versión> <target>...). El de Windows (v0.9) es para el
+# programa PE del slot 4: trae solo `core` compilado para ese destino, nada de Microsoft.
+rust 1.97.0 aarch64-unknown-none riscv64gc-unknown-none-elf aarch64-pc-windows-msvc
 
 # libmodbus 3.1.10 (LGPL-2.1-or-later): el "código legado" del corte vertical. Se compila
 # desde acá sin modificar; el build compara cada archivo usado con

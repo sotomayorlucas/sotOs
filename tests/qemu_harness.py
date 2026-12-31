@@ -103,13 +103,16 @@ class Qemu:
                 '-serial', 'file:' + self.serial_path,
                 '-qmp', 'unix:%s,server=on,wait=off' % self.qmp_path]
         # Un puerto del host por slot: host_port llega a :502 (slot 0), host_port1 a :5020 (slot 1)
-        # host_port2 a :20000 (slot 2, DNP3) y host_port3 a :6379 (slot 3, RESP).
-        self.host_port = self.host_port1 = self.host_port2 = self.host_port3 = None
+        # host_port2 a :20000 (slot 2, DNP3), host_port3 a :6379 (slot 3, RESP) y host_port4 a
+        # :5030 (slot 4, dAVE).
+        self.host_port = self.host_port1 = self.host_port2 = self.host_port3 = self.host_port4 = None
         if net:
-            self.host_port, self.host_port1, self.host_port2, self.host_port3 = (free_port() for _ in range(4))
+            self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4 = (
+                free_port() for _ in range(5))
             args += ['-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:502,hostfwd=tcp:127.0.0.1:%d-:5020,'
-                                'hostfwd=tcp:127.0.0.1:%d-:20000,hostfwd=tcp:127.0.0.1:%d-:6379' % (
-                                    self.host_port, self.host_port1, self.host_port2, self.host_port3),
+                                'hostfwd=tcp:127.0.0.1:%d-:20000,hostfwd=tcp:127.0.0.1:%d-:6379,'
+                                'hostfwd=tcp:127.0.0.1:%d-:5030' % (
+                                    self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4),
                      '-device', 'virtio-net-device,netdev=n0,bus=' + board.bus('NET')]
         self.disk_path = disk or blank_disk(os.path.join(self.dir, 'sotfs.img'))
         args += ['-drive', 'file=%s,if=none,format=raw,id=sotfs0' % self.disk_path,

@@ -141,13 +141,13 @@ static void draw_summary(gfx_surf_t *s)
     x = gfx_text(s, x, 6, deception ? "DECEPTION" : "HARDENING", deception ? COL_DECOY : COL_REJECT, GFX_TRANSPARENT);
     x = gfx_text(s, x, 6, "   atenuacion", COL_DIM, GFX_TRANSPARENT);
     /* Una por slot. El número de slots viene de otro PD: se acota al de la página. */
-    uint32_t nslots = st.nslots < SOT_MERC_STATUS_SLOTS ? st.nslots : SOT_MERC_STATUS_SLOTS;
+    uint32_t nslots = st.nslots < SOT_MERC_STATUS_SLOTS_MAX ? st.nslots : SOT_MERC_STATUS_SLOTS_MAX;
     for (uint32_t i = 0; i < nslots; i++) {
         char label[] = " slot0: ";
         label[5] = (char)('0' + i);
-        if (st.slot_attenuation[i] == SOT_MERC_SLOT_ABSENT) continue;
+        if (sot_merc_slot_attenuation(&st, i) == SOT_MERC_SLOT_ABSENT) continue;
         x = gfx_text(s, x, 6, label, COL_DIM, GFX_TRANSPARENT);
-        x = gfx_text(s, x, 6, attenuation_name(st.slot_attenuation[i]), COL_TEXT, GFX_TRANSPARENT);
+        x = gfx_text(s, x, 6, attenuation_name(sot_merc_slot_attenuation(&st, i)), COL_TEXT, GFX_TRANSPARENT);
     }
 
     x = 8;
@@ -165,8 +165,8 @@ static void draw_summary(gfx_surf_t *s)
     for (uint32_t i = 0; i < nslots; i++) {
         char label[] = "slot0 ";
         label[4] = (char)('0' + i);
-        if (st.slot_attenuation[i] == SOT_MERC_SLOT_ABSENT) continue;
-        x = put_number(s, x, 46, label, st.slot_decoyed[i], COL_TEXT);
+        if (sot_merc_slot_attenuation(&st, i) == SOT_MERC_SLOT_ABSENT) continue;
+        x = put_number(s, x, 46, label, sot_merc_slot_decoyed(&st, i), COL_TEXT);
     }
 }
 

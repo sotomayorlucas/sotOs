@@ -6,7 +6,8 @@
 #include "layout.h"
 
 /* setvar_vaddr en el SDF; quedan en 0 si el SDF no mapea la región. */
-uintptr_t ctl_merc_vaddr, ctl_shadow_vaddr, ctl_slot0_vaddr, ctl_slot1_vaddr, ctl_fs_vaddr, ctl_slot2_vaddr, ctl_slot3_vaddr;
+uintptr_t ctl_merc_vaddr, ctl_shadow_vaddr, ctl_slot0_vaddr, ctl_slot1_vaddr, ctl_fs_vaddr, ctl_slot2_vaddr, ctl_slot3_vaddr,
+    ctl_slot4_vaddr;
 
 /* Los slots se nombran por su número, que es el de la tabla de mercury_gate;
  * qué hay adentro (un proceso sobre LucAs, una nanoVM sobre sotHyper) lo dice
@@ -19,6 +20,7 @@ static orch_peer_t peers[] = {
     { .name = "sotfs",          .alias = "fs",      .verbs = "status log mrepro blobs put get" },
     { .name = "lucas_slot_2",   .alias = "slot2",   .verbs = "status start stop" },
     { .name = "lucas_slot_3",   .alias = "slot3",   .verbs = "status start stop" },
+    { .name = "dave_slot_4",    .alias = "slot4",   .verbs = "status start stop" },
 };
 #define NPEERS ((int)(sizeof peers / sizeof peers[0]))
 
@@ -26,7 +28,7 @@ void orch_init(void)
 {
     /* En el mismo orden que `peers`. */
     uintptr_t base[] = { ctl_merc_vaddr, ctl_shadow_vaddr, ctl_slot0_vaddr, ctl_slot1_vaddr, ctl_fs_vaddr, ctl_slot2_vaddr,
-                         ctl_slot3_vaddr };
+                         ctl_slot3_vaddr, ctl_slot4_vaddr };
     _Static_assert(sizeof base / sizeof base[0] == sizeof peers / sizeof peers[0], "una region de control por par");
     for (int i = 0; i < NPEERS; i++) {
         peers[i].ch = -1;
