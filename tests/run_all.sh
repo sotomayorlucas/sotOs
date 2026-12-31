@@ -70,6 +70,7 @@ if [ "${1:-}" != "--quick" ]; then
 fi
 run "escritorio unificado en QEMU, un solo arranque: slots LucAs, slot 1 nanoVM donde la placa lo tiene, Shadow Twin, cupos por puerto y ventanas" python3 tests/smoke_qemu.py
 run "programas de Linux de verdad en el escritorio, en QEMU: havoc y swayimg de Alpine dentro de la nanoVM, con foco, teclado, arrastre y marco infalsificable" skippable python3 tests/desktop_apps_qemu.py
+run "Z Server en QEMU: z-wm muerto y colgado con el escritorio en uso; z-core sigue componiendo y lo reinicia sin perder ventanas, sesion ni foco" skippable python3 tests/zserver_qemu.py
 run "persistencia en QEMU: los .mrepro de Shadow Twin en sotDB sobreviven a un reinicio con el mismo disco; fs snapshot y fs verify; watchdog del gemelo; bitacora dañada" python3 tests/persist_two_boots.py
 run "evidencia firmada que sale de la maquina y programas firmados que entran por sotDB, en QEMU; y el disco vuelto atras" python3 tests/evidence_qemu.py
 run "slot comprometido en QEMU: un PD hostil con las capacidades del slot 2 contra la frontera, el compositor y sotsh; los demas slots siguen" python3 tests/hostile_slot_qemu.py

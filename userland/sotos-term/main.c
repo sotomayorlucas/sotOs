@@ -12,6 +12,7 @@
 #include <sot/ring.h>
 #include "layout.h"
 #include "wlc.h"
+#include <sot/input.h>
 #include "vt.h"
 #include "keymap.h"
 
@@ -41,6 +42,46 @@ static void pump_shell(void)
     if (any) microkit_notify(CH_SHELL);   /* hay lugar de nuevo en el anillo */
 }
 
+/* Portapapeles (v1.1). Ctrl+Shift+C copia el renglón del cursor; Ctrl+Shift+V pide pegar. Qué
+ * llega lo decide z-core: lo que copió otro dominio no pasa sin que el operador lo autorice ahí. */
+static bool clipboard_key(const wlc_key_t *k)
+{
+    const uint32_t both = SOT_MOD_CTRL | SOT_MOD_SHIFT;
+    if ((k->mods & both) != both || (k->code != SOT_KEY_C && k->code != SOT_KEY_V)) return false;
+    if (k->code == SOT_KEY_V) {
+        wlc_clip_request(&wl);
+        return true;
+    }
+    char row[VT_MAXC];
+    int n = 0;
+    for (int x = 0; x < vt.cols && x < VT_MAXC; x++) {
+        row[x] = (char)vt.g[vt.cy][x].ch;
+        if (row[x] != ' ' && row[x] != 0) {
+            n = x + 1;
+        }
+    }
+    wlc_clip_offer(&wl, row, (uint32_t)n);
+    return true;
+}
+
+/* Lo pegado se escribe como si se tipeara, sin nada que no sea imprimible: pegar nunca aprieta
+ * Enter por el operador. */
+static void paste(void)
+{
+    uint8_t data[Z_CLIP_MAX];
+    uint32_t n = wlc_clip_take(&wl, data);
+    bool sent = false;
+    for (uint32_t i = 0; i < n; i++) {
+        char c = (char)data[i];
+        if (c >= 32 && c < 127 && sot_ring_write(&pty.tx, &c, 1)) {
+            sent = true;
+        }
+    }
+    if (sent) {
+        microkit_notify(CH_SHELL);
+    }
+}
+
 void init(void)
 {
     sot_duplex_open(&pty, (void *)pty_vaddr, L_PTY_RING, 1);
@@ -62,11 +103,15 @@ void notified(microkit_channel ch)
             bool sent = false;
             while (wlc_next_key(&wl, &k)) {
                 if (!k.state) continue;
+                if (clipboard_key(&k)) continue;
                 char b[8];
                 int n = keymap_bytes(k.code, k.mods, b);
                 if (n > 0 && sot_ring_write(&pty.tx, b, (uint32_t)n)) sent = true;
             }
             if (sent) microkit_notify(CH_SHELL);
+        }
+        if (e & WLC_EV_CLIP) {
+            paste();
         }
         if (e) vt.dirty = true;
     } else if (ch == CH_SHELL) {

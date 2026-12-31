@@ -828,8 +828,9 @@ static void refresh_surface(client_t *c, int slot)
     zs_snap_t snap;
     int place = zs_find(page, c->wl.surf[slot].surface_id, SHM_SIZE, &snap);
     if (place < 0) {
-        if (c->wl.surf[slot].has_buf) {
-            c->rejected_buffers++;
+        uint64_t n = c->wl.surf[slot].has_buf ? ++c->rejected_buffers : 0;
+        if (n != 0 && (n & (n - 1)) == 0) {             /* se dice la vez 1, 2, 4, 8... */
+            sddf_dprintf("z_core: %s describio un buffer que no vale (#%lu): no se lee ni un pixel suyo\n", c->label, c->rejected_buffers);
         }
         c->snap_ok[slot] = false;
         return;

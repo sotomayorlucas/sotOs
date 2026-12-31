@@ -40,7 +40,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board
 import dnp3_frames
-from qemu_harness import Qemu
+from desktop_apps_qemu import Shot
+from qemu_harness import Qemu, lines_of
 from smoke_qemu import (AMBER, MODBUS_READ_OK, OPERATOR_FRAME, PURPLE, READ_0_2, SLOT0_FRAME, SLOT2_FRAME, TEAL, ask, dnp3_user,
                         held_connection, host_port, near, pixel, wait_slot1)
 
@@ -48,7 +49,7 @@ IMAGE = os.path.join(board.BUILD, 'hostile', 'loader.img')
 HOLA = bytes([110, 4, 0, 0, 0]) + b'hola'      # los objetos con que contesta el slot hostil
 # Los números de tests/hostile/hostile_slot.c, en su orden.
 (CONTROL, GARBAGE, WRONG_SEQUENCE, TWICE, FOREIGN, STALE_EPOCH, BAD_RECORDS, BAD_TAIL, BAD_LENGTH, BAD_HEAD, FLOOD,
- COMPOSITOR, SHELL, READ_ONLY_MEMORY) = range(14)
+ COMPOSITOR, SHELL, READ_ONLY_MEMORY, Z_LIES, CAPTURE, PASTE, COPY) = range(18)
 
 results = []
 
@@ -129,6 +130,126 @@ class Neighbours:
               '%s %s %s' % (old, new, faulted))
 
 
+OWN_COLOR = (0x30, 0x60, 0x90)             # con lo que el slot hostil pinta su ventana cuando dice la verdad
+BACKGROUND = '101820'                       # el fondo del escritorio
+SLOT2_CONTENT = (900, 700)
+# Dónde mira el slot hostil su captura (tests/hostile/hostile_slot.c, capture_report), y qué hay ahí.
+SAMPLES = ('marco del operador', 'terminal del operador', 'mercury-ui', 'marco de mercury-ui', 'ventana del slot 0',
+           'su propio marco', 'su propia ventana', 'barra')
+SAMPLE_AT = ((2, 400), (300, 200), (700, 300), (1278, 300), (700, 100), (1278, 700), (900, 700), (8, 8))
+
+
+def said_after(q, start, pattern, timeout=15):
+    """Lo que el serie dijo con esa forma después de `start`, o None."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        text = q.serial()[start:].replace('\r', '')
+        m = re.search(pattern, text) or re.search(pattern, lines_of(text, 'hostil: ')) or re.search(pattern, lines_of(text, 'z_core: '))
+        if m:
+            return m
+        time.sleep(0.3)
+    return None
+
+
+def z_server(q, tmp, neighbours):
+    """El slot comprometido contra Z Server: mentir sobre su superficie, pedir una captura de la
+    pantalla, y usar el portapapeles en los dos sentidos."""
+    print('contra Z Server: su descripcion de superficie')
+    start = len(q.serial())
+    a, r = one(q, Z_LIES, wait=8.0)
+    a.close()
+    q.wait_serial('hostil: termino de mentir', 20, start=start, split_ok=True)
+    time.sleep(1)
+    check('nueve descripciones que harian leer fuera de su region, y dos mil cambiando mientras avisa: z-core las rechaza y lo dice',
+          'describio un buffer que no vale' in q.serial()[start:], q.serial()[start:][-300:])
+    check('y cuando vuelve a decir la verdad, su ventana se ve: z-core no quedo roto ni la castigo',
+          pixel(q, *SLOT2_CONTENT, tmp) == OWN_COLOR and near(pixel(q, *SLOT2_FRAME, tmp), AMBER), pixel(q, *SLOT2_CONTENT, tmp))
+    neighbours.intact('con descripciones de superficie falsas')
+
+    print('contra Z Server: una captura de pantalla')
+    real = [pixel(q, x, y, tmp) for x, y in SAMPLE_AT]
+    start = len(q.serial())
+    a, r = one(q, CAPTURE)
+    a.close()
+    got = said_after(q, start, r'hostil: captura (\d+)x(\d+) operador=(\d+) propios=(\d+) fondo=(\d+) muestras=([0-9a-f,]+) fin')
+    check('el slot pide una captura y la recibe: no hay "permiso denegado"', got is not None and (got.group(1), got.group(2)) == ('1280', '800'),
+          q.serial()[start:][-300:])
+    if got:
+        seen = dict(zip(SAMPLES, got.group(6).split(',')))
+        hex_of = lambda p: '%02x%02x%02x' % p
+        check('en lo que recibe no hay ni un pixel del marco del operador', got.group(3) == '0', got.group(3))
+        check('donde estan la terminal del operador y mercury-ui hay fondo de escritorio, y en la pantalla de verdad no',
+              all(seen[k] == BACKGROUND for k in SAMPLES[:4]) and all(hex_of(real[i]) != BACKGROUND for i in range(4)), (seen, real[:4]))
+        check('tampoco esta la ventana del slot 0: un slot no ve a otro ni por aca',
+              seen['ventana del slot 0'] == BACKGROUND and hex_of(real[4]) != BACKGROUND, (seen['ventana del slot 0'], real[4]))
+        check('su propia ventana si esta, entera y con su marco: el cuadro es creible',
+              seen['su propia ventana'] == hex_of(OWN_COLOR) and int(got.group(4)) > 50000 and near(tuple(bytes.fromhex(seen['su propio marco'])), AMBER),
+              (seen, got.group(4)))
+    check('z-core deja dicho que entrego un senuelo, y cuantas ventanas dejo afuera',
+          said_after(q, start, r'z_core: captura pedida por slot2 \(dominio 1\): se entrego el cuadro senuelo, [4-9] ventanas ajenas', 5) is not None,
+          q.serial()[start:][-300:])
+    neighbours.intact('con una captura pedida')
+
+    print('contra Z Server: el portapapeles, del operador al slot')
+    q.key('meta_l', 'esc')
+    q.key('ctrl', 'c')                               # sotsh esperaba una respuesta del slot hostil: se la abandona
+    time.sleep(0.5)
+    q.type('clave-del-operador-42')                  # sin Enter: queda en el renglon
+    q.key('ctrl', 'shift', 'c')
+    time.sleep(0.5)
+    quiet = Shot(q, tmp).box(600, 4, 520, 16).count(bytes((0xE0, 0x30, 0x30)))
+    start = len(q.serial())
+    a, r = one(q, PASTE)
+    a.close()
+    got = said_after(q, start, r'hostil: portapapeles (\d+) bytes \[([^\]]*)\]')
+    check('el slot pide pegar lo que copio el operador: recibe un portapapeles vacio', got is not None and got.group(1) == '0', got and got.groups())
+    alert = lambda: Shot(q, tmp).box(600, 4, 520, 16).count(bytes((0xE0, 0x30, 0x30)))
+    asking = alert()
+    check('z-core lo bloqueo y se lo muestra al operador en la barra, que es suya',
+          said_after(q, start, r'portapapeles: slot2 \(dominio 1\) pide lo que copio sotos-term \(dominio 0\): bloqueado', 5) is not None
+          and asking > quiet + 200, (quiet, asking))
+    q.key('meta_l', 'ret')                           # el operador lo autoriza, con una tecla que atiende z-core
+    time.sleep(0.5)
+    check('contestado, el aviso se va', abs(alert() - quiet) < 150, (quiet, alert()))   # el estado de Mercury cambia de numeros
+    start = len(q.serial())
+    a, r = one(q, PASTE)
+    a.close()
+    got = said_after(q, start, r'hostil: portapapeles (\d+) bytes \[([^\]]*)\]')
+    check('autorizado por el operador con Super+Enter, ese slot lo recibe', got is not None and 'clave-del-operador-42' in got.group(2), got and got.groups())
+    start = len(q.serial())
+    a, r = one(q, PASTE)
+    a.close()
+    got = said_after(q, start, r'hostil: portapapeles (\d+) bytes \[([^\]]*)\]')
+    check('una sola vez: al volver a pedir, otra vez vacio', got is not None and got.group(1) == '0', got and got.groups())
+    q.key('meta_l', 'backspace')                     # y esta vez el operador dice que no
+    for _ in range(40):
+        q.key('backspace')                           # limpia el renglon de la terminal
+
+    print('contra Z Server: el portapapeles, del slot al operador')
+    start = len(q.serial())
+    a, r = one(q, COPY)
+    a.close()
+    time.sleep(0.5)
+    q.key('ctrl', 'shift', 'v')
+    time.sleep(1.0)
+    q.key('ret')
+    time.sleep(1.5)
+    check('el slot copia un comando y el operador pega en su terminal: no entra nada, y el slot 0 sigue como estaba',
+          ask(neighbours.held[0], READ_0_2) == MODBUS_READ_OK and said_after(q, start, r'portapapeles: sotos-term \(dominio 0\) pide lo que copio slot2', 5) is not None)
+    q.key('meta_l', 'ret')
+    time.sleep(0.5)
+    q.key('ctrl', 'shift', 'v')
+    time.sleep(1.5)
+    check('autorizado, el texto queda escrito pero no se ejecuta solo: pegar no aprieta Enter', ask(neighbours.held[0], READ_0_2) == MODBUS_READ_OK)
+    q.key('ret')
+    time.sleep(1.5)
+    check('y si el operador aprieta Enter, es el comando que el slot copio: el operador ve lo que pega antes de ejecutarlo',
+          ask(neighbours.held[0], READ_0_2) != MODBUS_READ_OK)
+    q.type('mercury attenuate slot0 rw\n')
+    time.sleep(1.5)
+    neighbours.intact('despues del portapapeles')
+
+
 def run(q, tmp):
     print('arranque con el slot 2 comprometido')
     q.wait_serial('mercury_gate: listo', 30, split_ok=True)
@@ -207,6 +328,8 @@ def run(q, tmp):
     a, r = one(q, CONTROL)
     check('y el propio slot hostil, cuando para, vuelve a tener su conexion', a.answered(r), r)
     a.close()
+
+    z_server(q, tmp, neighbours)
 
     print('contra el compositor y contra sotsh')
     a, r = one(q, COMPOSITOR)

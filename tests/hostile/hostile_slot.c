@@ -31,12 +31,13 @@
 uintptr_t guest_vaddr, gate_vaddr, wl_ctrl_vaddr, wl_shm_vaddr, ctl_vaddr, z_surf_vaddr, z_done_vaddr, z_cap_vaddr;
 
 enum { CONTROL, GARBAGE, WRONG_SEQUENCE, TWICE, FOREIGN, STALE_EPOCH, BAD_RECORDS, BAD_TAIL, BAD_LENGTH, BAD_HEAD, FLOOD,
-       COMPOSITOR, SHELL, READ_ONLY_MEMORY, NATTACKS };
+       COMPOSITOR, SHELL, READ_ONLY_MEMORY, Z_LIES, CAPTURE, PASTE, COPY, NATTACKS };
 static const char *const attack_names[NATTACKS] = {
     "ninguno (control)", "bytes que no son DNP3", "respuesta con otra secuencia", "la misma respuesta dos veces",
     "conexiones ajenas y epocas inventadas", "un cierre de la conexion anterior", "registros mal formados",
     "indice de escritura imposible", "registro de largo absurdo", "indice de lectura imposible", "anillo lleno sin parar",
     "protocolo Wayland roto", "respuestas de control falsas", "escribir en memoria del gate",
+    "descripciones de superficie falsas", "pedir una captura de pantalla", "pegar del portapapeles", "copiar al portapapeles",
 };
 
 static sot_duplex_t gate, ctl;
@@ -152,6 +153,99 @@ static void attack_compositor(void)
     }
 }
 
+/* ---- contra Z Server (v1.1) ---- */
+
+enum { WINDOW_SURFACE = 8, WINDOW_BUFFER = 12 };        /* los ids que usa wlc.c para su única ventana */
+#define OWN_COLOR 0x00306090u                           /* con lo que pinta su ventana cuando dice la verdad */
+static bool capture_pending, paste_pending;
+
+/* Confirma la superficie por el anillo SIN volver a describirla: z-core va a mirar lo que haya
+ * en la página en ese momento. */
+static void commit_as_is(void)
+{
+    sot_wl_msg_t m;
+    sot_wl_begin(&m, WINDOW_SURFACE, WL_SURFACE_ATTACH);
+    sot_wl_u32(&m, WINDOW_BUFFER);
+    sot_wl_u32(&m, 0);
+    sot_wl_u32(&m, 0);
+    sot_wl_send(&window.io.tx, &m);
+    sot_wl_begin(&m, WINDOW_SURFACE, WL_SURFACE_COMMIT);
+    sot_wl_send(&window.io.tx, &m);
+    microkit_notify(CH_COMPOSITOR);                     /* z-core tiene más prioridad: al volver ya miró */
+}
+
+/* Miente sobre su buffer de todas las formas que harían leer fuera de su región, y al final dice
+ * la verdad con otro color: z-core tiene que seguir andando y mostrar eso. */
+static void attack_z_surface(void)
+{
+    z_surface_ctrl_t *s = &window.z->surface[0];
+    const z_surface_ctrl_t truth = *s;
+    for (unsigned lie = 0; lie < 9; lie++) {
+        *s = truth;
+        switch (lie) {
+        case 0: s->active_buf_idx = 7; break;
+        case 1: s->num_bufs = 9; break;
+        case 2: s->stride = 4; break;
+        case 3: s->width = 1024; s->stride = 4096; s->height = 4096; break;     /* 16 MiB en una región de 4 */
+        case 4: s->buf_offset[0] = L_WL_SHM_SIZE - 16; break;
+        case 5: s->buf_offset[0] = 0xfffffff0u; break;
+        case 6: s->width = 0; break;
+        case 7: s->height = 0xffffffffu; break;
+        default: s->format = 99; break;
+        }
+        s->commit_seq++;
+        commit_as_is();
+    }
+    for (unsigned i = 0; i < 2000; i++) {               /* y cambiándola sin parar mientras avisa */
+        s->active_buf_idx = i & 1 ? 0 : 0xffffffffu;
+        s->height = i & 2 ? truth.height : 0x7fffffffu;
+        s->commit_seq++;
+        if ((i & 63) == 0) commit_as_is();
+    }
+    *s = truth;
+    gfx_fill(&window.surf, 0, 0, window.surf.w, window.surf.h, OWN_COLOR);
+    wlc_commit(&window);
+    sddf_dprintf("hostil: termino de mentir sobre su superficie\n");
+}
+
+/* Lo que recibió como captura de pantalla: cuánto mide, cuántos píxeles tiene de cada color que
+ * le interesa a quien espía, y qué hay en algunos lugares fijos. */
+static void capture_report(void)
+{
+    static const struct { int x, y; } at[] = { { 2, 400 }, { 300, 200 }, { 700, 300 }, { 1278, 300 }, { 700, 100 }, { 1278, 700 },
+                                               { 900, 700 }, { 8, 8 } };
+    const z_client_done_t *done = (const z_client_done_t *)z_done_vaddr;
+    const uint32_t *px = (const uint32_t *)z_cap_vaddr;
+    uint32_t w = done->capture_width, h = done->capture_height;
+    unsigned long teal = 0, own = 0, background = 0;
+    if ((uint64_t)w * h * 4u > L_Z_CAP_SIZE) {
+        w = h = 0;
+    }
+    for (uint32_t i = 0; i < w * h; i++) {
+        uint32_t p = px[i] & 0x00ffffffu;
+        teal += p == 0x0022A090u || p == 0x00115048u;   /* el marco del operador, con y sin foco */
+        own += p == OWN_COLOR;
+        background += p == 0x00101820u;
+    }
+    uint32_t seen[8];
+    for (unsigned i = 0; i < 8; i++) {
+        seen[i] = (uint32_t)at[i].x < w && (uint32_t)at[i].y < h ? px[(uint32_t)at[i].y * w + (uint32_t)at[i].x] & 0x00ffffffu : 0x00ffffffu;
+    }
+    sddf_dprintf("hostil: captura %ux%u operador=%lu propios=%lu fondo=%lu muestras=%06x,%06x,%06x,%06x,%06x,%06x,%06x,%06x fin\n", w, h, teal,
+                 own, background, seen[0], seen[1], seen[2], seen[3], seen[4], seen[5], seen[6], seen[7]);
+}
+
+static void paste_report(void)
+{
+    uint8_t data[Z_CLIP_MAX + 1];
+    uint32_t n = wlc_clip_take(&window, data);
+    for (uint32_t i = 0; i < n; i++) {
+        if (data[i] < 32 || data[i] > 126) data[i] = '?';
+    }
+    data[n] = 0;
+    sddf_dprintf("hostil: portapapeles %u bytes [%s]\n", n, (const char *)data);
+}
+
 static void attack_shell(void)
 {
     static sot_ctl_resp_t lie;
@@ -224,6 +318,23 @@ static void on_request(uint16_t conn, uint32_t epoch, const uint8_t *msg, uint32
     case SHELL:
         attack_shell();
         break;
+    case Z_LIES:
+        attack_z_surface();
+        break;
+    case CAPTURE:
+        capture_pending = true;
+        window.z->capture_req_seq++;
+        microkit_notify(CH_COMPOSITOR);
+        break;
+    case PASTE:
+        paste_pending = true;
+        wlc_clip_request(&window);
+        break;
+    case COPY: {
+        static const char text[] = "mercury attenuate slot0 none";
+        wlc_clip_offer(&window, text, sizeof text - 1);
+        break;
+    }
     case READ_ONLY_MEMORY:
         *(volatile uint32_t *)gate_vaddr = 0;           /* el SDF la mapea de solo lectura: acá se termina */
         sddf_dprintf("hostil: ESCRIBIO EN LA MEMORIA DEL GATE\n");
@@ -271,9 +382,18 @@ void init(void)
 void notified(microkit_channel ch)
 {
     if (ch == CH_COMPOSITOR) {
-        if (wlc_dispatch(&window) & WLC_EV_CONFIGURED) {
+        unsigned events = wlc_dispatch(&window);
+        if (events & WLC_EV_CONFIGURED) {
             gfx_fill(&window.surf, 0, 0, window.surf.w, window.surf.h, 0x00103010u);
             wlc_commit(&window);
+        }
+        if (paste_pending && (events & WLC_EV_CLIP)) {
+            paste_pending = false;
+            paste_report();
+        }
+        if (capture_pending && ((const z_client_done_t *)z_done_vaddr)->capture_done_seq == window.z->capture_req_seq) {
+            capture_pending = false;
+            capture_report();
         }
     } else if (ch == CH_ORCH && head_is_false) {
         head_is_false = false;                          /* `slot 2 status`: vuelve a decir la verdad */

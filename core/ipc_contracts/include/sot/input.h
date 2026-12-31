@@ -44,6 +44,8 @@ typedef struct sot_input_event {
 #define SOT_KEY_ENTER 28
 #define SOT_KEY_LEFTCTRL 29
 #define SOT_KEY_LEFTSHIFT 42
+#define SOT_KEY_C 46
+#define SOT_KEY_V 47
 #define SOT_KEY_RIGHTSHIFT 54
 #define SOT_KEY_LEFTALT 56
 #define SOT_KEY_SPACE 57
