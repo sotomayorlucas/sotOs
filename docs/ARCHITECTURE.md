@@ -38,47 +38,56 @@ Desde v0.3 hay una cuarta pieza, que no cambia la tesis pero la hace
 auditable después de los hechos: lo que la frontera decidió y lo que el
 auditor encontró quedan en disco (sección 3.8).
 
+Desde v0.4 la frontera gobierna dos protocolos a la vez, Modbus/TCP y DNP3,
+cada uno en sus slots. Es la prueba de que la tesis no estaba hecha a medida
+de un protocolo: el gate no cambió de forma, cambió una fila de una tabla
+(sección 3.9).
+
 ## 2. El sistema como grafo
 
 Microkit arma un sistema estático: un conjunto fijo de *protection domains*
 (PDs), regiones de memoria y canales de notificación. No hay `fork`, no hay
-cargador, no hay nombres globales. Lo que sigue es todo el sistema v0.3.
+cargador, no hay nombres globales. Lo que sigue es todo el sistema v0.4.
 
 ```
                     ┌──────────────── no confiable ───────────────┐
  QEMU virtio-net ── virtio_net_drv ── net_virt_rx/tx ── net_copy ── net_stack (lwIP)
-                                                                        │ bytes TCP (:502, :5020)
+                                                                        │ bytes TCP (:502, :5020, :20000)
                                               ┌─────────────────────────▼────────┐
-                                              │           mercury_gate           │
-              mercury_ui ◄── estado, eventos ─┤  delimita · contrato · atenúa    ├── tap (slot 0) ──► mercury_shadow ◄─ tick ─ shadow_tick
-              (solo lectura)                  │  una fila por slot: anillos,     │◄── veredictos ─────────┘  │ cápsulas
-       sotfs ◄── evidencia (eventos, .mrepro) ┤  clave, secuencia, atenuación,   │                           ▼
-         │                                    │  cupo, tabla de señuelos         │                 twin_slot_0 (LucAs)
-   virtio_blk_drv ── QEMU virtio-blk          └───────┬──────────────────┬───────┘                   └─ twinbox_0
-   (sDDF)            (el disco)    cápsulas (enlace 0) │ ▲ bytes          │ ▲ cápsulas (enlace 1)
-                                                       ▼ │                ▼ │
-                              SLOT 0   lucas_slot_0 (ABI Linux)     sothyper_vmm_0 (VMM)   SLOT 1
-                                         └─ sotbox_0                  └─ sotbox_nanovm_0
-                                            (un proceso Linux)           (VM: un Linux entero; adentro,
-                                                                          servidor Modbus, wl_proxy, wl_demo)
+                                              │           mercury_gate           │    tap (slots 0 y 2)
+              mercury_ui ◄── estado, eventos ─┤  delimita · contrato · atenúa    ├──────────────────► mercury_shadow ◄─ tick ─ shadow_tick
+              (solo lectura)                  │  una fila por slot: protocolo,   │◄── veredictos ──────┘  │ cápsulas     │ cápsulas
+       sotfs ◄── evidencia (eventos, .mrepro) ┤  anillos, clave, secuencia,      │                        ▼              ▼
+         │                                    │  atenuación, cupo, señuelos      │              twin_slot_0 (LucAs)  twin_slot_2 (LucAs)
+   virtio_blk_drv ── QEMU virtio-blk          └───┬───────────────┬───────────┬──┘              └─ twinbox_0         └─ twinbox_2
+   (sDDF)            (el disco)   cápsulas (enlace 0) ▲ bytes     │ ▲ (enlace 1)   │ ▲ (enlace 2)
+                                                  ▼ │             ▼ │            ▼ │
+                             SLOT 0   lucas_slot_0 (ABI Linux)   sothyper_vmm_0 (VMM)   lucas_slot_2 (ABI Linux)   SLOT 2
+                             Modbus     └─ sotbox_0     SLOT 1     └─ sotbox_nanovm_0     └─ sotbox_2               DNP3
+                                           (un proceso  Modbus        (VM: un Linux entero;  (un proceso Linux:
+                                            Linux)                     servidor Modbus,        opendnp3 2.0.1)
+                                                                       wl_proxy, wl_demo)
 
- sotos_term ◄─ bytes ─► sotsh_orch ── control ──► mercury_gate, mercury_shadow, lucas_slot_0, sothyper_vmm_0, sotfs
+ sotos_term ◄─ bytes ─► sotsh_orch ── control ──► mercury_gate, mercury_shadow, lucas_slot_0, sothyper_vmm_0, lucas_slot_2, sotfs
       │                     ▲  ▲                   (y la consola del invitado de la nanoVM)
       │ ventana             │  └── EXEC ── sot_launcher
       ▼                     │
   compositor ◄── ventanas ── sotos_term, mercury_ui, sot_launcher            (canales de operador, 10..19)
-      │  ▲              └─── lucas_slot_0 (su terminal), sothyper_vmm_0      (canales de sotBox, 20..29)
-      │  │                    (las ventanas del cliente Wayland del invitado, por wayland_bridge)
+      │  ▲              └─── lucas_slot_0 y lucas_slot_2 (sus terminales),   (canales de sotBox, 20..29)
+      │  │                    sothyper_vmm_0 (las ventanas del cliente Wayland del invitado, por wayland_bridge)
       │  └── teclas y puntero ── virtio_input_drv ── QEMU virtio-keyboard, virtio-tablet
       └── framebuffer ── virtio_gpu_drv ── QEMU virtio-gpu
 ```
 
-23 PDs y una máquina virtual. De terceros y sin modificar: `timer_driver`,
+27 PDs y una máquina virtual. De terceros y sin modificar: `timer_driver`,
 `virtio_net_drv`, `net_virt_rx`, `net_virt_tx`, `net_copy`, `virtio_gpu_drv` y
 `virtio_blk_drv` (sDDF 0.7.0), lwIP dentro de `net_stack` y otra vez dentro de
-`sothyper_vmm_0`, libvmm dentro de `sothyper_vmm_0`, y el kernel Linux y el
-rootfs del invitado. El resto es de este repositorio. Los tres PDs nuevos de
-v0.3 son `virtio_blk_drv`, `sotfs` y `shadow_tick`.
+`sothyper_vmm_0`, libvmm dentro de `sothyper_vmm_0`, el kernel Linux y el
+rootfs del invitado, libmodbus dentro de los programas Modbus y opendnp3
+dentro del programa DNP3. El resto es de este repositorio. Los cuatro PDs
+nuevos de v0.4 son `lucas_slot_2` y `sotbox_2` (el slot DNP3) y `twin_slot_2` y
+`twinbox_2` (su gemelo); los de v0.3 fueron `virtio_blk_drv`, `sotfs` y
+`shadow_tick`.
 
 Cosas para mirar en el dibujo, porque son las que sostienen todo:
 
@@ -86,10 +95,10 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    Uno es hijo de `lucas_slot_0`, la otra es la VM de `sothyper_vmm_0`; su
    única memoria es la propia y no tienen canales.
 2. **Entre `net_stack` y un slot no hay flecha.** Solo se llega pasando por
-   `mercury_gate`. Vale para los dos slots y para lo que tienen adentro.
-3. **Entre los dos slots no hay flecha.** No comparten ninguna región ni canal.
-   Lo único que tienen en común son los tres PDs que los gobiernan o los
-   muestran: `mercury_gate`, `sotsh_orch` y el compositor.
+   `mercury_gate`. Vale para los tres slots y para lo que tienen adentro.
+3. **Entre dos slots no hay flecha.** Ningún par comparte una región ni un
+   canal. Lo único que tienen en común son los tres PDs que los gobiernan o
+   los muestran: `mercury_gate`, `sotsh_orch` y el compositor.
 4. **El teclado, el puntero y el framebuffer solo tocan al compositor.** Ningún
    slot ni invitado los ve.
 5. **El slot 1 no tiene reloj.** El único reloj del sistema es de `net_stack`;
@@ -103,33 +112,42 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    gate escribe) y con `sotsh_orch` (que le pregunta). Ningún slot, ni su
    invitado, ni el gemelo, ni la red, ni el escritorio, ni `mercury_shadow`
    tienen camino al disco que no pase por uno de esos.
+7. **Un gemelo no tiene más mundo que `mercury_shadow`.** `twin_slot_0` y
+   `twin_slot_2` corren el mismo ELF que el slot que imitan, y no comparten
+   nada con él, ni entre sí, ni con la red, ni con el escritorio. Lo que el
+   gemelo "recibe de la red" es una copia que le arma Shadow Twin.
 
 No son afirmaciones de este documento: [tests/check_sdf.py](../tests/check_sdf.py)
-las comprueba sobre el SDF en cada corrida (invariantes I1 a I18), junto con
-36 defectos plantados que tiene que detectar.
+las comprueba sobre el SDF en cada corrida (invariantes I1 a I19), junto con
+50 defectos plantados que tiene que detectar.
 
 **Los slots como tabla.** `mercury_gate` gobierna una tabla estática de slots,
 no "un slot". Cada fila tiene, por separado: su par de anillos y su canal, su
 enlace de cápsulas (semilla Ed25519 propia y contador de secuencia propio), su
-máscara de atenuación, su cupo de conexiones, su tabla de señuelos y el puerto
-TCP que se le enruta ([layout.h](../system/include/layout.h)):
+máscara de atenuación, su cupo de conexiones, su tabla de señuelos, el puerto
+TCP que se le enruta ([layout.h](../system/include/layout.h)) y, desde v0.4,
+**su protocolo** ([proto.h](../mercury/gate/proto.h)):
 
-| | slot 0 | slot 1 |
-|---|---|---|
-| Qué hay adentro | un proceso Linux sobre LucAs (Nivel 2) | un Linux entero en una nanoVM de sotHyper (Nivel 3) |
-| PDs | `lucas_slot_0` + `sotbox_0` | `sothyper_vmm_0` + VM `sotbox_nanovm_0` |
-| Puerto | `:502` | `:5020` |
-| Ventana | una terminal que dibuja LucAs | las del cliente Wayland del invitado |
-| Shadow Twin | sí | no |
-| Cupo de conexiones | 4, propias | 4, propias |
-| En deception aparenta | un controlador de bombeo | un medidor de energía |
+| | slot 0 | slot 1 | slot 2 |
+|---|---|---|---|
+| Qué hay adentro | un proceso Linux sobre LucAs (Nivel 2) | un Linux entero en una nanoVM de sotHyper (Nivel 3) | otro proceso Linux sobre LucAs (Nivel 2) |
+| El código legado | libmodbus 3.1.10 | libmodbus 3.1.10, dentro del invitado | opendnp3 2.0.1 |
+| Protocolo y contratos | Modbus/TCP: `modbus.tcp.request`, `modbus.tcp.response` | los mismos | DNP3: `dnp3.request`, `dnp3.response`, detrás de la etapa de enlace |
+| PDs | `lucas_slot_0` + `sotbox_0` | `sothyper_vmm_0` + VM `sotbox_nanovm_0` | `lucas_slot_2` + `sotbox_2` |
+| Puerto | `:502` | `:5020` | `:20000` |
+| Ventana | una terminal que dibuja LucAs | las del cliente Wayland del invitado | una terminal que dibuja LucAs |
+| Shadow Twin | sí (`twin_slot_0`) | no | sí (`twin_slot_2`) |
+| Cupo de conexiones | 4, propias | 4, propias | 4, propias |
+| En deception aparenta | un controlador de bombeo | un medidor de energía | la celda de un alimentador de una subestación |
 
 La conexión se enruta una sola vez, al abrirse, por el puerto local que informa
 `net_stack`. Ese dato viene del lado no confiable, y no importa: lo peor que
 puede hacer `net_stack` con él es mandar una conexión al otro slot, que es lo
-que cualquiera hace desde la red conectándose al otro puerto.
+que cualquiera hace desde la red conectándose al otro puerto. Y como el puerto
+decide el slot, decide también el contrato: los mismos bytes por otro puerto
+se juzgan con otro lenguaje.
 
-**Cupos.** Hasta v0.2 los dos puertos compartían una tabla de cuatro
+**Cupos.** Hasta v0.2 los puertos compartían una tabla de cuatro
 conexiones. Desde v0.3 cada slot tiene `L_SLOT_CONNS` lugares propios, en
 `net_stack` y en el gate: entre los dos una conexión se nombra con un id que ya
 dice de qué cupo salió (slot × cupo + lugar), y el gate rechaza un id que no
@@ -158,10 +176,13 @@ de mandarle al gate un flujo de bytes arbitrario por conexión, que es lo que ya
 podía hacer desde la red. Por eso el pipeline de red y `net_stack` no están en
 el TCB del confinamiento.
 
-**3.2 El gate** ([mercury/gate/gate.c](../mercury/gate/gate.c)).
+**3.2 El gate** ([mercury/gate/gate.c](../mercury/gate/gate.c)). Desde v0.4
+`gate.c` no nombra ningún protocolo: lo que sigue lo hace a través del
+descriptor del slot de la conexión, que para este pedido es el de Modbus/TCP
+([proto_modbus.c](../mercury/gate/proto_modbus.c)).
 
-- `frame()` corta el flujo en mensajes usando la longitud MBAP. Usa un campo
-  todavía sin validar, así que solo corta: no decide nada.
+- La delimitación corta el flujo en mensajes usando la longitud MBAP. Usa un
+  campo todavía sin validar, así que solo corta: no decide nada.
 - `on_request()` le pasa la copia privada del mensaje al reconocedor que
   `comic-rs` generó desde
   [modbus_tcp_request.comic](../mercury/langsec/grammars/modbus_tcp_request.comic).
@@ -177,7 +198,7 @@ el TCB del confinamiento.
   frenó fue la atenuación); *deception* contesta él, con un señuelo, y sigue
   escuchando.
 - Aceptado o no, el mensaje se copia al tap de Shadow Twin, si el slot tiene
-  gemelo. Hoy lo tiene solo el 0.
+  gemelo. Lo tienen el 0 y el 2.
 - Cada decisión es un evento de la bitácora de la frontera, que desde v0.3 se
   copia además a `sotfs` (sección 3.8).
 
@@ -267,10 +288,13 @@ andando.
 En la demo esto encuentra algo real: libmodbus acepta pedidos con Protocol ID
 distinto de cero, que la norma Modbus/TCP no permite. MercuriOS v0.5 ya lo
 había encontrado con su arnés; acá aparece en vivo con el binario sin
-instrumentar.
+instrumentar. Lo que encuentra en DNP3 está en la sección 3.9.
 
-Shadow Twin audita el slot 0 y nada más. El gemelo es un servidor LucAs con el
-mismo ELF que ese slot; no hay un gemelo desechable de una nanoVM, así que del
+Shadow Twin audita los slots 0 y 2, cada uno con su gemelo: un servidor LucAs
+con el mismo ELF que ese slot. La muestra dice de qué slot es y con eso
+`mercury_shadow` elige el gemelo, el contrato para comic-vm y cómo leer lo
+que el legado contesta ([audit.h](../mercury/shadow_twin/audit.h)). Procesa
+una muestra por vez. No hay un gemelo desechable de una nanoVM, así que del
 tráfico del slot 1 el gate no copia nada al tap. No se simula que lo haya.
 
 **3.7 El mismo pedido por el puerto 5020**
@@ -316,6 +340,107 @@ Qué se carga desde el disco hoy, y qué no:
 El orquestador no carga nada desde `sotfs` todavía. El almacén de blobs es el
 mecanismo; conectarlo al arranque de un slot es trabajo pendiente
 (`TODO(clementina)` en [sotfs_pd.c](../core/sotfs/sotfs_pd.c)).
+
+**3.9 El mismo camino con otro protocolo: DNP3 por el puerto 20000.** Un
+maestro manda `05 64 0B C4 00 04 01 00 CA 8A | C1 C1 01 3C 01 06 1E C6` (leer
+los datos estáticos, clase 0) al puerto 20000, el del slot 2. Hasta el gate,
+todo igual. En el gate cambia el descriptor
+([proto_dnp3.c](../mercury/gate/proto_dnp3.c)), y con él cinco cosas.
+
+*El veredicto tiene dos etapas, y solo una es generada.* Una trama DNP3 lleva
+un CRC-16 después de la cabecera y otro después de cada bloque de hasta 16
+bytes de datos. `comic` no puede expresar "estos dos bytes son el CRC de los
+anteriores", ni un largo que sea una cuenta sobre otro campo, ni "todo lo que
+queda". Había dos salidas: agrandar el lenguaje, que es agrandar lo que hay
+que verificar en P-02, o poner delante del reconocedor una etapa chica,
+escrita a mano. Se eligió la segunda, y `comic` no cambió ni una línea:
+
+| | Quién lo valida |
+|---|---|
+| Que la trama mide exactamente lo que corresponde a su `LEN` | **a mano**, [dnp3_link.c](../mercury/dnp3/dnp3_link.c) |
+| CRC-16 de la cabecera y de cada bloque de datos | **a mano**, `dnp3_link.c` |
+| Quitar los CRC y armar el registro que ve el reconocedor | **a mano**, `dnp3_link.c` |
+| Sincronía `05 64` | generado, [dnp3_request.comic](../mercury/langsec/grammars/dnp3_request.comic) |
+| `LEN` coherente con el tamaño real de lo que sigue | generado |
+| Control de enlace (`0xC4`: del maestro, datos de usuario sin confirmación de enlace) | generado |
+| Direcciones de destino y de origen fuera de las reservadas y de difusión | generado |
+| Cabecera de transporte: un solo segmento (`FIR=1`, `FIN=1`) | generado |
+| Control de aplicación: un solo fragmento, sin `CON` ni `UNS` | generado |
+| Código de función dentro de la enumeración, con objetos si los lleva siempre y sin ellos si no los lleva nunca | generado |
+| En la respuesta ([dnp3_response.comic](../mercury/langsec/grammars/dnp3_response.comic)): función `RESPONSE` y los bits reservados de IIN2 en cero | generado |
+
+La etapa de enlace le entrega al reconocedor un *registro*: un byte que ella
+antepone (cuántos bytes de objetos encontró), la cabecera de enlace sin su CRC
+y los datos de usuario sin los suyos. Ese byte antepuesto no es de confianza:
+el contrato lo cruza con `LEN` y con el tamaño real, así que si la etapa lo
+calculara mal el registro se rechaza. Los objetos son bytes opacos: el
+contrato no reconoce encabezados de objeto.
+
+Conviene decir qué significa esto para G1. Al slot le llega **la trama del
+cable**, con sus CRC, porque eso es lo que espera el código legado; el
+contrato juzgó **el registro**. Que los dos digan lo mismo depende de esas
+cien líneas escritas a mano: están en el TCB de G1 y de G2 para el slot 2.
+
+*La atenuación es una tabla de funciones*
+([dnp3_app.c](../mercury/dnp3/dnp3_app.c)). En solo lectura pasan `READ`
+(0x01) y `CONFIRM` (0x00). Todo lo demás es control y se corta en la
+frontera: `WRITE`, `SELECT`, `OPERATE`, `DIRECT_OPERATE`, los congelamientos,
+`COLD_RESTART`, `WARM_RESTART`, `ASSIGN_CLASS`, `DELAY_MEASURE`,
+`RECORD_CURRENT_TIME` y cualquier código que no esté en la tabla. Cada pedido
+se juzga solo: un `OPERATE` se corta sin mirar si hubo un `SELECT`. En
+hardening la negativa es una respuesta vacía con IIN2.0 ("función no
+soportada"), con sus CRC; a un pedido de los que no llevan respuesta no se le
+contesta nada.
+
+*La correlación no usa estado de sesión.* Una respuesta sale si pertenece al
+contrato de salida y repite la secuencia de aplicación de un pedido pendiente
+de esa conexión, con sus direcciones invertidas. `CONFIRM` y las variantes
+"sin respuesta" no dejan nada pendiente. Si la respuesta es la de un pedido
+que no es el más viejo, los anteriores se dan por no contestados: una
+estación calla ante una trama que no es para ella, y eso no puede dejar la
+conexión inservible. Límites: la secuencia tiene 4 bits, así que dos pedidos
+pendientes con la misma no se distinguen; una respuesta en varios fragmentos
+y una no solicitada no pertenecen al contrato de salida, se cortan y quedan
+contadas como salida bloqueada.
+
+*Los señuelos* ([dnp3_decoy.c](../mercury/gate/dnp3_decoy.c)) salen de una
+tabla por slot, sin estado, se arman con sus CRC en el momento y pasan por el
+contrato de salida antes de mandarse. A una lectura, la telemetría de la tabla
+(entradas binarias y analógicas; si pidió otra cosa, "objeto desconocido"). A
+un control, el eco de sus objetos, que es lo que contesta una estación que lo
+hizo. A una escritura, una respuesta vacía sin errores. A un reinicio, el
+tiempo que tardaría en volver. A un pedido que el contrato rechazó de la
+función en adelante, una respuesta vacía con IIN2.0 o IIN2.2 según el motivo.
+Y donde una estación callaría (un CRC malo, un control de enlace que no
+conoce, un pedido sin respuesta), el señuelo es callar.
+
+*El código legado* es opendnp3 2.0.1 sin modificar: su capa de enlace, su
+transporte y su outstation, como proceso Linux sobre LucAs
+([execution/lucas/guest/dnp3/](../execution/lucas/guest/dnp3/README.md)).
+LucAs no cambió: atiende las mismas 17 llamadas.
+
+*Lo que Shadow Twin encuentra*, con el binario sin instrumentar, y que la
+prueba persiste y relee de sotFS entre dos arranques:
+
+- **Tipo I, de conformidad.** Un `READ` sin ningún encabezado de objeto. El
+  contrato lo rechaza; opendnp3 2.0.1 lo contesta con una respuesta vacía sin
+  marcar error. La nota AN2013-004b del DNP Users Group, sobre IEEE 1815-2012,
+  dice que `READ` lleva objetos siempre y que una estación debe contestar eso
+  con IIN2.2 (error de parámetros). Lo mismo pasa con `WRITE`, `SELECT`,
+  `OPERATE` y `DIRECT_OPERATE` sin objetos. Es una diferencia de conformidad
+  sobre un pedido que no hace nada.
+- **Tipo I, de severidad.** Una trama con el bit FCB en 1 y FCV en 0. El
+  contrato exige el control de enlace exacto (`0xC4`); opendnp3 la atiende. Acá
+  el legado está dentro de la norma, que manda ignorar FCB cuando FCV es 0: el
+  estricto es el contrato.
+- **Tipo II.** `COLD_RESTART` pertenece al contrato; este legado contesta que
+  no lo soporta (IIN2.0). Es el primer Tipo II real del proyecto: hasta v0.3
+  ese camino solo se probaba en el host.
+
+Una estación DNP3 guarda estado entre pedidos (opendnp3, por ejemplo, no
+contesta un pedido idéntico al anterior con la misma secuencia: lo toma por
+una retransmisión). Para que cada muestra se juzgue sola, el gemelo del slot 2
+se reinicia después de **cada** muestra, no solo de las rechazadas.
 
 ## 4. El escritorio
 
@@ -387,7 +512,7 @@ el build.
 
 Acá "slot" es la unidad de confinamiento: lo que queda del otro lado de
 `mercury_gate`. En el slot 0 es `lucas_slot_0` y su sotBox; en el slot 1,
-`sothyper_vmm_0` y su VM.
+`sothyper_vmm_0` y su VM; en el slot 2, `lucas_slot_2` y su sotBox.
 
 **Qué se quiere garantizar.**
 
@@ -411,8 +536,9 @@ Acá "slot" es la unidad de confinamiento: lo que queda del otro lado de
 | Microkit (herramienta, cargador, inicializador, monitor) | traducen el SDF a capacidades |
 | el SDF | es la política |
 | `mercury_gate` y los reconocedores generados | son el filtro; el gate enruta cada conexión a un slot, guarda la atenuación de cada uno y firma las cápsulas de cada enlace |
+| la etapa de enlace de DNP3 (`mercury/dnp3/dnp3_link.c`, dentro del gate) | escrita a mano: comprueba los CRC y arma el registro que juzga el contrato. Si el registro no dice lo mismo que la trama, G1 y G2 caen para el slot 2 |
 | `comic-rs` | genera los reconocedores |
-| `lucas_slot_0` | abre las cápsulas del slot 0 para un proceso que no tiene otra forma de recibirlas; si le entrega otra cosa, G1 cae para ese slot |
+| `lucas_slot_0`, `lucas_slot_2` | cada uno abre las cápsulas de su slot para un proceso que no tiene otra forma de recibirlas; si le entrega otra cosa, G1 cae para ese slot |
 | Ed25519, SHA-256 y SHA-512 de `mercury/capsules/` | sin ellos la firma no dice nada; son propios, probados contra vectores publicados y no auditados |
 | el compilador de C | compila todo lo anterior |
 
@@ -524,12 +650,68 @@ más: ni `wayland_bridge`, ni el túnel, ni el proxy del invitado.
   de los contratos ninguna región tiene dos escritores salvo las del
   protocolo de sDDF y la memoria de un invitado, listadas una por una (I17).
 
+**Qué cambió en el TCB en v0.4.**
+
+- *`comic` no cambió.* Ni el lenguaje, ni `comic-rs`, ni `comic.py`, ni
+  comic-vm: `git diff` sobre `mercury/langsec/comic*` y `cvm/` está vacío. Hay
+  dos gramáticas más, que pasan por los mismos generadores y las mismas
+  pruebas diferenciales. El costo de no tocarlo es el punto siguiente.
+- *Hay validación escrita a mano en el camino de un mensaje, por primera vez.*
+  `mercury/dnp3/dnp3_link.c` (unas cien líneas: CRC-16, corte en bloques,
+  registro) está en el TCB de G1 y G2 para el slot 2. Es lógica pura, sin
+  estado, y se prueba en el host contra un modelo independiente en Python,
+  trama por trama y offset por offset; no está verificada, y es una sola
+  implementación en el sistema: el oráculo comic-vm de Shadow Twin pasa por
+  ese mismo código, así que su segunda opinión vale para la parte generada del
+  contrato y no para los CRC. Está dicho así en `audit_dnp3.c`.
+- *`mercury_gate` cambió de forma una vez y no creció en estado.* `gate.c`
+  ya no nombra un protocolo: delimitación, contratos, clase de cada pedido,
+  correlación y respuestas propias salen de un descriptor por slot
+  (`proto.h`), con funciones puras. No hay un `if (protocolo == ...)` y no hay
+  ninguna máquina de estados de protocolo nueva: de un pedido se recuerda,
+  como antes, solo lo que su respuesta tiene que repetir. Lo nuevo que hay
+  que creerle: que usa el descriptor del slot de la conexión y de ningún otro
+  (lo prueba `gate_test.c`: los mismos bytes, otro puerto, otro veredicto).
+- *Una regla de correlación más laxa, solo para DNP3.* La respuesta puede
+  corresponder a un pedido pendiente que no es el más viejo. No amplía G2 (la
+  respuesta sigue teniendo que pertenecer al contrato y a un pedido de esa
+  conexión), pero un slot comprometido puede elegir a cuál de sus pedidos
+  pendientes contestar.
+- *Los señuelos de DNP3 se validan todos.* También las negativas a un pedido
+  fuera de contrato pasan por el contrato de salida. Para Modbus esas
+  negativas siguen sin validarse (una excepción a una función desconocida
+  lleva una función que el contrato de salida no enumera): es deuda anterior
+  a v0.4, ahora a la vista en `proto.h`.
+- *LucAs no cambió.* `lucas.c` es el mismo servidor, compilado cuatro veces
+  (slot 0, slot 2 y sus dos gemelos) con otra identidad, otro contrato en las
+  cápsulas y otra imagen de invitado. Las cuatro variantes atienden 17
+  llamadas (`tests/check_lucas_syscalls.py`). Lo que necesitaba el invitado
+  DNP3 se resolvió en su libc mínima, no en LucAs.
+- *El invitado DNP3 no entra al TCB.* opendnp3 es el código que se confina. Lo
+  que este repositorio le agrega para que corra (un ejecutor, la salida por
+  socket, lo mínimo de C++) está en el mismo proceso y vale lo mismo: nada.
+- *Shadow Twin creció y sigue fuera del TCB.* Dos gemelos, dos contratos en
+  comic-vm y un descriptor por protocolo. `twin_slot_2` no comparte nada con
+  el slot 2, con el otro gemelo, con la red ni con el escritorio
+  (`check_sdf.py`, I19, con defectos plantados).
+- *Una cápsula lleva hasta 292 bytes* (una trama DNP3 entera) en lugar de
+  260. Es una cota de la implementación: el formato MCP1 no cambió.
+- *Contratos.* `sot/mercury_events.h` ganó `SOT_MEV_STATUS_STAGE` y el nombre
+  con que se muestra un rechazo de una etapa previa al reconocedor; lo
+  anterior no se movió. `sot/evidence.h` solo ganó comentarios. `layout.h`
+  ganó el slot 2 y su puerto. `sot/ring.h` no se tocó. Las regiones nuevas
+  (flujo, control y ventana del slot 2; flujo y control de su gemelo) tienen
+  un solo escritor (I8).
+
 **El perfil sin escritorio** (`system/clementina_nanovm.system`) es el slot 1
 solo, con los mismos binarios de red, de Mercury y del VMM. Persigue G1, G2 y
 G4; G3 y G5 no aplican porque no tiene pantalla ni otro slot. `serial_term`
 ocupa el lugar de la terminal: por él pasan las órdenes del operador. No tiene
 disco, ni `sotfs`, ni Shadow Twin: el mismo `mercury_gate.elf` trata a `sotfs`
-como ausente y no persiste nada (`check_sdf.py`, N9).
+como ausente y no persiste nada (`check_sdf.py`, N9). Los slots 0 y 2 están en
+la tabla del gate y figuran ausentes, porque este SDF no mapea sus anillos
+(N8, con dos defectos plantados); `net_stack` igual escucha en sus puertos y el
+gate cierra esas conexiones.
 
 Detalle y límites en [execution/sothyper/README.md](../execution/sothyper/README.md).
 
@@ -538,10 +720,15 @@ Detalle y límites en [execution/sothyper/README.md](../execution/sothyper/READM
 - Canales encubiertos y de tiempo. Dentro del contrato un sotBox comprometido
   puede exfiltrar por los valores que devuelve y por cuándo contesta.
 - El contenido. Un mensaje válido puede ser dañino: la gramática dice qué se
-  puede decir, no si conviene.
+  puede decir, no si conviene. En DNP3 esto pesa más: los objetos son bytes
+  opacos para el contrato, así que qué punto se opera, o qué objeto se lee, no
+  lo mira nadie en la frontera. La atenuación corta por función, no por punto.
+- Las secuencias. `SELECT` seguido de `OPERATE`, un mensaje en varios
+  fragmentos, una respuesta no solicitada y su confirmación: son sesiones, y
+  la frontera juzga mensajes (sección 6 y P-13).
 - Denegación de servicio sobre el propio slot. Y, entre slots, la que pasa por
   lo que comparten. Desde v0.3 cada puerto tiene su cupo de conexiones, así
-  que llenar uno no deja sin lugar al otro; pero los dos puertos siguen
+  que llenar uno no deja sin lugar a otro; pero los puertos siguen
   compartiendo un núcleo, el PD `net_stack` y su presupuesto de CPU, los
   fondos de segmentos y de buffers de lwIP y el anillo hacia el gate. Una
   inundación sobre un puerto puede demorar al otro. Los cupos aíslan lugares,
@@ -597,7 +784,7 @@ Sobre el kernel, según la documentación de seL4 consultada el 2026-12-30
 
 Y la que usa Clementina:
 
-| Clementina v0.3 | |
+| Clementina v0.4 | |
 |---|---|
 | Kernel | seL4 16.0.0 binario del SDK de Microkit 2.3.0, sin modificar |
 | Configuración | `qemu_virt_aarch64`, EL2, **MCS**, un núcleo, variante **debug** |
@@ -620,21 +807,25 @@ Lo que el proyecto tiene en lugar de pruebas formales es evidencia de otro
 tipo, con su alcance a la vista:
 
 - Los dos front-ends de comic dan salidas idénticas byte a byte, y los cuatro
-  backends coinciden sobre corpus generados (`tests/langsec.sh`). Lo escribió
-  el mismo autor: un malentendido compartido de la especificación no se detecta.
+  backends coinciden sobre corpus generados (`tests/langsec.sh`), también
+  para los dos contratos de DNP3. Lo escribió el mismo autor: un malentendido
+  compartido de la especificación no se detecta.
 - CBMC cerraba seguridad de memoria del reconocedor C para tres contratos en
-  MercuriOS. No se volvió a correr acá, y el contrato de respuestas es nuevo.
+  MercuriOS. No se volvió a correr acá, y los contratos de respuestas y los
+  de DNP3 son nuevos.
 - Las invariantes del grafo, incluida la de un solo escritor por región de
-  contrato y la separación entre los dos slots, se comprueban sobre el SDF.
+  contrato y la separación entre slots y entre gemelos, se comprueban sobre el SDF.
   Es alcanzabilidad sobre un grafo no dirigido: conservadora, pero un chequeo,
   no una prueba (P-12).
 - La separación entre slots dentro de `mercury_gate` (ruteo, claves,
-  secuencias, atenuación, conexiones ajenas) se prueba en el host contra el
-  gate real, con casos elegidos a mano. No hay fuzzing ni modelo.
-- Que LucAs atiende 17 llamadas se lee del binario. Eso dice cuántas son, no
-  que estén bien implementadas.
-- Los dos slots, Shadow Twin y la ventana de la nanoVM se prueban de punta a
-  punta en QEMU, en un solo arranque.
+  secuencias, atenuación, conexiones ajenas, y desde v0.4 el protocolo de
+  cada uno) se prueba en el host contra el gate real, con casos elegidos a
+  mano. No hay fuzzing ni modelo.
+- Que LucAs atiende 17 llamadas se lee de sus cuatro binarios. Eso dice
+  cuántas son, no que estén bien implementadas.
+- Los tres slots, los dos protocolos, Shadow Twin sobre los dos slots LucAs y
+  la ventana de la nanoVM se prueban de punta a punta en QEMU, en un solo
+  arranque.
 
 Lo que v0.2 **no** agrega: ninguna prueba sobre libvmm, sobre el kernel
 invitado ni sobre el túnel Wayland más allá de sus pruebas de host. El diseño
@@ -687,12 +878,81 @@ formalmente. Lo que hay:
   [execution/sothyper/README.md](../execution/sothyper/README.md) y sigue
   abierto (P-09).
 
+**Lo que agrega v0.4, y sus límites.** Tampoco acá hay nada verificado
+formalmente. Lo que hay, y lo que quedó afuera a propósito:
+
+- *El contrato DNP3 es de un mensaje, y de un subconjunto.* Un fragmento de
+  aplicación en un segmento de transporte en una trama de enlace. Queda
+  afuera, como insumo de P-13 y no resuelto a mano en `gate.c`:
+  - **El reensamblado de varios fragmentos** (y de varios segmentos de
+    transporte). Un pedido o una respuesta que no entra en una trama no
+    pertenece al contrato: un pedido así se corta y una respuesta así no sale.
+    Una estación real con muchos puntos contesta en varios fragmentos; con
+    este contrato, no pasa.
+  - **La secuencia `SELECT` → `OPERATE`.** Cada pedido se juzga solo. Con el
+    slot en lectura y escritura un `OPERATE` pasa aunque no haya habido
+    `SELECT`; que el legado lo exija es asunto del legado.
+  - **Las respuestas no solicitadas**, su confirmación y las funciones que
+    las habilitan. Una respuesta no solicitada del slot se corta y se cuenta.
+  - **El modo confirmado de la capa de enlace y sus tramas de gestión**
+    (`RESET_LINK_STATES`, `TEST_LINK_STATES`, `REQUEST_LINK_STATUS`, `ACK`,
+    `NACK`). Tiene una consecuencia práctica que conviene saber: un maestro
+    que sondea el enlace con `REQUEST_LINK_STATUS` para mantener viva la
+    conexión TCP, como recomienda la norma, se queda sin conexión en
+    hardening. Admitirlas es escribir la máquina de estados del enlace.
+  - **La autenticación segura** (SAv5) y las funciones de archivo.
+  - **Los objetos.** Son bytes opacos: el contrato exige que haya lugar para
+    un encabezado donde tiene que haberlo, y nada más. No valida grupo,
+    variación, calificador ni rangos.
+- *Los CRC están escritos a mano.* Ya está dicho en la sección 5; acá va el
+  alcance de la evidencia. `tests/host/dnp3_link_test.c` corre 430 tramas
+  (202 que se aceptan, 64 que rechaza el enlace y 164 que rechaza el
+  contrato) contra el veredicto, la etapa y el offset que calcula un modelo
+  en Python que no comparte código con el sistema. Hay una negativa por cada
+  campo y por cada uno de los 17 CRC de una trama de tamaño máximo. El CRC se
+  compara con dos valores publicados. Es una lista de casos del mismo autor:
+  no es fuzzing ni una prueba.
+- *El legado es viejo y no está solo.* opendnp3 2.0.1 es de 2014. Se eligió
+  porque es la última serie que se compila sin la biblioteca estándar de C++,
+  que un slot LucAs no puede correr. Corre con un ejecutor, una salida por
+  socket y un soporte mínimo de C++ que son de este repositorio (unas 450
+  líneas) y con tiempo lógico: sus plazos no miden tiempo real. Lo que se
+  observa del legado es opendnp3 más ese entorno.
+- *Los diferenciales.* Los tres de la sección 3.9 son reales y repetibles:
+  `tests/dnp3_guest_on_linux.py` los fija contra el binario bajo
+  `qemu-aarch64`, sin el sistema, y `smoke_qemu.py` y `persist_two_boots.py`
+  los ven aparecer en vivo. Se encontraron mandándole al legado una lista de
+  tramas mal formadas pero plausibles, una diferencia por vez; no hubo
+  búsqueda automática ni minimización (P-06). De los tres, uno es una
+  diferencia de conformidad del legado; otro, severidad del contrato; y el
+  tercero, una función que el contrato admite y este legado no implementa.
+- *El gemelo del slot 2 se reinicia en cada muestra.* Así cada veredicto
+  depende de una sola trama. Lo que se pierde es auditar secuencias: un
+  `OPERATE` nunca encuentra su `SELECT` en el gemelo.
+- *Evidencia de tramas largas.* El formato de `.mrepro` guarda hasta 260
+  bytes de entrada y 260 de respuesta (`sot/evidence.h`, congelado). Una
+  trama DNP3 puede medir 292. De una más larga que 260 el gate decide y Shadow
+  Twin audita igual, pero no queda artefacto (se cuenta); de una respuesta del
+  gemelo más larga se guarda el principio.
+- *La correlación.* Se prueba en el host, con el gate real y la prueba
+  haciendo de slot: secuencia equivocada, dirección equivocada, no
+  solicitada, CRC malo y una respuesta de otro protocolo no salen. No se
+  probó contra un maestro DNP3 real ni con pedidos concurrentes.
+- *Los señuelos.* Cada uno se compara byte a byte, CRC incluidos, con la
+  trama que arma el modelo en Python. No se probaron contra una herramienta
+  de reconocimiento de DNP3.
+- *Nada de v0.4 depende de la arquitectura.* El contrato, la etapa de enlace,
+  los descriptores, los señuelos y Shadow Twin son C y Rust sin nada de
+  aarch64. El invitado DNP3 se compila con las mismas opciones que los demás
+  invitados (`-mcpu=cortex-a53` en el `Makefile`), que ya eran lo único de
+  `execution/lucas/guest/` atado a la placa.
+
 ## 7. Niveles de ejecución
 
-| Nivel | Qué es | Estado en v0.3 |
+| Nivel | Qué es | Estado en v0.4 |
 |---|---|---|
 | 1 | PD nativo de Microkit | todo el userland propio |
-| 2 | ABI de un sistema existente en espacio de usuario | **LucAs** (Linux aarch64): un proceso de un hilo con sockets y consola, 17 llamadas al sistema; es el slot 0 y el gemelo de Shadow Twin. **daVE** (Windows): no migrado |
+| 2 | ABI de un sistema existente en espacio de usuario | **LucAs** (Linux aarch64): un proceso de un hilo con sockets y consola, 17 llamadas al sistema; es el slot 0 (un servidor Modbus en C), el slot 2 (una estación remota DNP3 en C++ sin biblioteca estándar) y sus dos gemelos de Shadow Twin. **daVE** (Windows): no migrado |
 | 3 | nanoVM con VMM en espacio de usuario | **sotHyper** sobre libvmm: un Linux entero como slot 1 del escritorio, detrás de Mercury (Split-TCP dentro del VMM, consola virtio, control desde `sotsh`) y con las ventanas de un cliente Wayland del invitado en el compositor (`wayland_bridge` en el VMM, túnel por una segunda consola virtio). Un vCPU, 256 MiB, sin Shadow Twin |
 
 ## 8. Dónde está cada cosa
@@ -705,9 +965,10 @@ formalmente. Lo que hay:
 | `core/sotfs/` | la bitácora persistente: formato, WAL, blobs (`sotfs.c`) y el PD (`sotfs_pd.c`) |
 | `mercury/langsec/` | comic: compiladores, comic-vm, gramáticas, especificación y sus pruebas |
 | `mercury/capsules/` | cápsulas MCP1 firmadas, Ed25519, SHA-256, SHA-512 |
-| `mercury/gate/` | el PD de frontera y su tabla de slots; señuelos (`decoy*.c`) y armado de `.mrepro` (`mrepro.c`) |
-| `mercury/shadow_twin/` | oráculo, gemelo, watchdog y su reloj (`tick.c`) |
-| `execution/lucas/` | cargador ELF, servidor de ABI, y los programas Linux que corren en los slots |
+| `mercury/gate/` | el PD de frontera y su tabla de slots; un descriptor por protocolo (`proto.h`, `proto_modbus.c`, `proto_dnp3.c`); señuelos (`decoy*.c`, `dnp3_decoy.c`) y armado de `.mrepro` (`mrepro.c`) |
+| `mercury/dnp3/` | lo de DNP3 que comparten el gate y Shadow Twin: la etapa de enlace escrita a mano (`dnp3_link.c`) y la tabla de funciones (`dnp3_app.c`) |
+| `mercury/shadow_twin/` | oráculo, gemelos, watchdog y su reloj (`tick.c`); cómo se lee a cada legado (`audit_*.c`) |
+| `execution/lucas/` | cargador ELF, servidor de ABI, y los programas Linux que corren en los slots (`guest/`, con el invitado DNP3 en `guest/dnp3/`) |
 | `execution/sothyper/` | VMM sobre libvmm, Split-TCP, el túnel Wayland y el proxy del invitado |
 | `drivers/` | driver virtio-input (teclado y puntero) y `net_stack`. El driver de bloques es el de sDDF, sin copia acá |
 | `userland/` | compositor, biblioteca de UI, terminal, shell, lanzador, monitor, `wayland_bridge` |

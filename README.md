@@ -13,33 +13,38 @@ Combina dos cosas:
 
 Hardening de código legado, deception y auditoría diferencial son perfiles de
 esa misma arquitectura. Lo que la frontera ve y lo que el auditor encuentra
-queda en disco (sotFS) y sobrevive a un reinicio.
+queda en disco (sotFS) y sobrevive a un reinicio. La frontera no está hecha a
+medida de un protocolo: gobierna Modbus/TCP y DNP3 a la vez, cada uno con su
+contrato, su atenuación y sus señuelos.
 
-![Escritorio de sotOs v0.3 en QEMU](docs/img/v03_desktop.png)
+![Escritorio de sotOs v0.4 en QEMU](docs/img/v04_desktop.png)
 
-En la captura, sobre seL4 en QEMU, dos slots detrás de la misma frontera. A la
-izquierda, la consola del operador (`sotsh`), que acaba de leer del disco los
-`.mrepro` de este arranque: pedidos que el contrato rechazó y el código legado
-habría aceptado, cada uno con los dos veredictos. Arriba a la derecha, el slot 0: un servidor
-Modbus sobre libmodbus sin modificar corriendo como proceso Linux sobre LucAs.
-En el medio, el monitor de la frontera, con lo que Mercury aceptó y rechazó, los
-señuelos del perfil deception por clase y la atenuación de cada slot. Abajo a
-la derecha y flotando, las dos ventanas del slot 1: un cliente Wayland que
-corre dentro de un Linux entero, en una nanoVM de sotHyper, y llega al
-compositor por `wayland_bridge`; en esa misma nanoVM corre otro servidor
-Modbus, que atiende por su propio puerto. El marco `SOTBOX slot1 | sotHyper |
-…` y el `dice:` los pone el compositor.
-([captura de v0.2](docs/img/v02_desktop.png), [de v0.1](docs/img/v01_desktop.png))
+En la captura, sobre seL4 en QEMU, tres slots detrás de la misma frontera. A
+la izquierda, la consola del operador (`sotsh`), que acaba de leer del disco
+los `.mrepro` de este arranque: lo que el contrato y el código legado juzgaron
+distinto, cada caso con los dos veredictos. Los tres primeros son de Modbus
+(slot 0); los tres últimos, de DNP3 (slot 2): dos tramas que el contrato
+rechaza y opendnp3 atiende, y una función que el contrato admite y ese legado
+no implementa. A la derecha, de arriba hacia abajo: el slot 0, un servidor
+Modbus sobre libmodbus sin modificar corriendo como proceso Linux sobre LucAs;
+el monitor de la frontera, con lo que Mercury aceptó y rechazó, los señuelos
+del perfil deception por clase y la atenuación de cada slot; una de las dos
+ventanas del slot 1 (la otra flota), de un cliente Wayland que corre dentro de
+un Linux entero, en una nanoVM de sotHyper, y llega al compositor por
+`wayland_bridge`; y el slot 2, una estación remota DNP3 sobre opendnp3 sin
+modificar, otro proceso Linux sobre LucAs. Los marcos `SOTBOX slotN | … | …`
+y el `dice:` los pone el compositor.
+([captura de v0.3](docs/img/v03_desktop.png), [de v0.2](docs/img/v02_desktop.png), [de v0.1](docs/img/v01_desktop.png))
 
 ## Estado
 
-**v0.3.0.** Es un prototipo de investigación; "Clementina" es el nombre de la
+**v0.4.0.** Es un prototipo de investigación; "Clementina" es el nombre de la
 futura 1.0 ([hoja de versiones](docs/ROADMAP.md)). Corre en QEMU `virt` aarch64.
 
 | | |
 |---|---|
-| Funciona y se prueba en cada corrida | arranque; escritorio con teclado y puntero reales (foco por clic, arrastre, ventanas apiladas); dos slots a la vez detrás de `mercury_gate`, cada uno con su puerto, su clave de firma, su atenuación y su cupo de conexiones: red → Mercury → proceso Linux sobre LucAs, y red → Mercury → Linux entero en una nanoVM de sotHyper; perfiles, con señuelos por slot en deception; Shadow Twin sobre el slot 0, con watchdog del gemelo; la bitácora de la frontera y los `.mrepro` de Shadow Twin persistidos en un disco virtio-blk y leídos después de reiniciar; un cliente Wayland dentro de la nanoVM con sus ventanas en el escritorio |
-| Funciona con límites que conviene leer antes | **sotFS**: una bitácora de solo agregar con CRC64, no un sistema de archivos; nada está firmado y el orquestador todavía no carga nada desde el disco ([límites](core/sotfs/README.md)). **Deception**: tablas de señuelos sin estado entre pedidos ([qué contesta y qué no](mercury/gate/decoy.h)). Las ventanas de la nanoVM: un cliente Wayland de socket, no GTK ni SDL, y los píxeles cruzan una consola virtio ([límites](userland/wayland_bridge/README.md)). El VMM de sotHyper se asume comprometible por su invitado y queda fuera del TCB; reiniciar la nanoVM con conexiones entrando no es confiable ([detalle](execution/sothyper/README.md)) |
+| Funciona y se prueba en cada corrida | arranque; escritorio con teclado y puntero reales (foco por clic, arrastre, ventanas apiladas); tres slots a la vez detrás de `mercury_gate`, cada uno con su puerto, su protocolo, su clave de firma, su atenuación y su cupo de conexiones: red → Mercury → proceso Linux sobre LucAs (Modbus/TCP), red → Mercury → Linux entero en una nanoVM de sotHyper (Modbus/TCP) y red → Mercury → otro proceso sobre LucAs (DNP3, con opendnp3 sin modificar); perfiles, con señuelos por slot en deception; Shadow Twin sobre los dos slots LucAs, con un gemelo cada uno y watchdog; la bitácora de la frontera y los `.mrepro` de Shadow Twin, de los dos protocolos, persistidos en un disco virtio-blk y leídos después de reiniciar; un cliente Wayland dentro de la nanoVM con sus ventanas en el escritorio |
+| Funciona con límites que conviene leer antes | **DNP3**: un fragmento por trama; sin reensamblado, sin secuencia seleccionar-operar, sin respuestas no solicitadas ni tramas de gestión del enlace, y los objetos son opacos para el contrato. Los CRC-16 no están en el contrato: los comprueba una etapa escrita a mano ([qué es generado y qué no](docs/ARCHITECTURE.md), sección 3.9). **sotFS**: una bitácora de solo agregar con CRC64, no un sistema de archivos; nada está firmado y el orquestador todavía no carga nada desde el disco ([límites](core/sotfs/README.md)). **Deception**: tablas de señuelos sin estado entre pedidos ([qué contesta y qué no](mercury/gate/decoy.h)). Las ventanas de la nanoVM: un cliente Wayland de socket, no GTK ni SDL, y los píxeles cruzan una consola virtio ([límites](userland/wayland_bridge/README.md)). El VMM de sotHyper se asume comprometible por su invitado y queda fuera del TCB; reiniciar la nanoVM con conexiones entrando no es confiable ([detalle](execution/sothyper/README.md)) |
 | No migrado | daVE (ABI de Windows), el grafo de sotFS del sotOs anterior, deception con personas y red sintética, gestión de flotas |
 | Verificación formal | **ninguna** de este código, y la configuración de seL4 que usa Microkit todavía no hereda la prueba. Ver [ARCHITECTURE.md §6](docs/ARCHITECTURE.md) |
 
@@ -57,10 +62,12 @@ make -j"$(nproc)"                     # build/loader.img
 make run                              # QEMU con ventana
 demos/v01_vertical_slice/client.py    # en otra terminal: tráfico Modbus de prueba al slot 0
 demos/v01_vertical_slice/client.py 25020   # lo mismo al slot 1 (la nanoVM), unos segundos después
+python3 tests/dnp3_test_frames.py     # las tramas DNP3 de las pruebas, en hexadecimal, para mandarle al slot 2
 ```
 
-`make run` publica el puerto del slot 0 (`:502`) en `127.0.0.1:15020` y el del
-slot 1 (`:5020`) en `127.0.0.1:25020`. La nanoVM tarda unos diez segundos en
+`make run` publica el puerto del slot 0 (`:502`) en `127.0.0.1:15020`, el del
+slot 1 (`:5020`) en `127.0.0.1:25020` y el del slot 2 (`:20000`, DNP3) en
+`127.0.0.1:35020`. La nanoVM tarda unos diez segundos en
 arrancar su Linux; hasta entonces el slot 1 corta las conexiones. El disco de
 sotFS es `build/sotfs.img` (16 MiB, se crea en blanco la primera vez y se
 conserva entre corridas; `make clean` lo borra).
@@ -72,7 +79,9 @@ Teclas: **Super+Tab** cambia el foco, **Super+Space** abre el lanzador,
 **Super+Esc** vuelve al operador. Con el puntero: un clic da el foco y trae la
 ventana al frente, y la barra de título la arrastra. En `sotsh`: `help`,
 `caps`, `pd`, `slots`, `mercury status`, `mercury attenuate slot1 ro`,
-`slot 1 console`, `shadow log`, `fs status`, `fs log`, `fs mrepro`.
+`mercury attenuate slot2 ro` (en DNP3: solo `READ` y `CONFIRM`),
+`slot 1 console`, `shadow status`, `shadow log`, `fs status`, `fs log`,
+`fs mrepro`.
 
 ```sh
 make test          # todo: invariantes, host, langsec, las dos imágenes en QEMU y la persistencia entre arranques
@@ -83,27 +92,31 @@ make run-nanovm    # solo el slot 1, sin pantalla: sotsh por el serie, Modbus en
 ## El sistema
 
 ```
-                                                 :502  ┌► lucas_slot_0 ── sotbox_0            slot 0
- red ── drivers sDDF ── net_stack (lwIP) ──► mercury_gate   (ABI Linux)    (un proceso Linux)
-        (no confiables)                      │   │  ▲ :5020 └► sothyper_vmm_0 ── sotbox_nanovm_0  slot 1
-                                   evidencia │   │  │ veredictos  (VMM + wayland_bridge)  (VM: un Linux entero)
-                                             ▼   ▼ tap                  │ ventanas
+                                                 :502   ┌► lucas_slot_0 ── sotbox_0             slot 0  Modbus/TCP
+                                                        │   (ABI Linux)    (libmodbus)
+ red ── drivers sDDF ── net_stack (lwIP) ──► mercury_gate ─ :5020 ► sothyper_vmm_0 ── sotbox_nanovm_0   slot 1  Modbus/TCP
+        (no confiables)                      │   │  ▲   │   (VMM + wayland_bridge)   (VM: un Linux entero)
+                                   evidencia │   │  │   └► lucas_slot_2 ── sotbox_2             slot 2  DNP3
+                                             │   │  │ :20000 (ABI Linux)   (opendnp3)
+                                             ▼   ▼ tap  veredictos
  disco ── virtio_blk_drv ──────────────── sotfs  mercury_shadow ◄─ shadow_tick (tick del watchdog)
-                                             ▲    └─ gemelo             ▼
+                                             ▲    ├─ gemelo del slot 0 (twin_slot_0 ── twinbox_0)
+                                             │    └─ gemelo del slot 2 (twin_slot_2 ── twinbox_2)
  teclado ─► compositor ◄─ ventanas   sotos_term ◄─► sotsh_orch ◄─ sot_launcher
  puntero ─►   │                                      mercury_ui (solo lectura)
  pantalla ◄───┘
 ```
 
-23 *protection domains* y una máquina virtual. Ni un sotBox ni la VM tienen
+27 *protection domains* y una máquina virtual. Ni un sotBox ni la VM tienen
 canales: uno solo puede hacer llamadas al sistema, que atiende su servidor de
 ABI; la otra solo puede salir a su VMM. Y ni ese servidor ni ese VMM hablan con
 la red si no es a través de `mercury_gate`, que tiene para cada slot un par de
-anillos, una clave de firma y una atenuación propios. Los dos slots no comparten
-nada entre sí. El disco es de `sotfs` y de nadie más: lo único que llega a él
-es lo que `mercury_gate` le manda por un anillo, y `sotsh` es quien lo lee.
+anillos, una clave de firma, una atenuación y un protocolo propios. Ningún par
+de slots comparte nada, y un gemelo de Shadow Twin solo habla con
+`mercury_shadow`. El disco es de `sotfs` y de nadie más: lo único que llega a
+él es lo que `mercury_gate` le manda por un anillo, y `sotsh` es quien lo lee.
 [tests/check_sdf.py](tests/check_sdf.py) comprueba esas propiedades sobre el
-mismo archivo que Microkit usa para armar el sistema (18 invariantes), con 36
+mismo archivo que Microkit usa para armar el sistema (19 invariantes), con 50
 defectos plantados que tiene que detectar.
 
 ## Por dónde entrar
@@ -115,6 +128,8 @@ defectos plantados que tiene que detectar.
 | Qué viene y en qué orden | [docs/ROADMAP.md](docs/ROADMAP.md) |
 | La topología | [system/clementina.system](system/clementina.system) |
 | Contratos de protocolo | [mercury/langsec/](mercury/langsec/) |
+| Cómo se agrega un protocolo a la frontera | [mercury/README.md](mercury/README.md), [mercury/gate/proto.h](mercury/gate/proto.h) |
+| Un legado en C++ corriendo en un slot mínimo | [execution/lucas/guest/dnp3/](execution/lucas/guest/dnp3/README.md) |
 | Qué se persiste, con qué formato y con qué garantías | [core/sotfs/](core/sotfs/README.md), [core/sotfs/sotfs.h](core/sotfs/sotfs.h) |
 | Correr Linux sin Linux | [execution/lucas/](execution/lucas/) |
 | Un Linux entero como slot, detrás de la frontera | [execution/sothyper/](execution/sothyper/README.md) |
@@ -128,5 +143,8 @@ Cada PD vive en su directorio y depende de los demás solo por los contratos de
 ## Licencia
 
 MIT, Copyright (c) 2026 BASE4 Security, incluido lo heredado de sotOs y de
-MercuriOS. seL4 es GPL-2.0-only y no se distribuye ni se modifica acá. Detalle
+MercuriOS. seL4 es GPL-2.0-only y no se distribuye ni se modifica acá. Los dos
+códigos legados que se confinan (libmodbus, LGPL-2.1-or-later; opendnp3,
+Apache-2.0) se bajan y se compilan sin modificar, cada uno en su programa
+invitado. Detalle
 por componente y por dependencia en [LICENSE](LICENSE).

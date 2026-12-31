@@ -8,7 +8,7 @@
 | **v0.1.1** | Track 0: contratos IPC y cápsulas | hecha |
 | **v0.2** | nanoVM gobernada por Mercury y escritorio interactivo | hecha |
 | **v0.3** | Persistencia, recuperación y auditoría reproducible | hecha, con lo que quedó afuera anotado abajo |
-| **v0.4** | Segundo protocolo detrás de Mercury (DNP3) | pendiente |
+| **v0.4** | Segundo protocolo detrás de Mercury (DNP3) | hecha, con lo que quedó afuera anotado abajo |
 | **v0.5** | Portabilidad RISC-V (`rv64gc`) | pendiente |
 | después de v0.5 | Resultados formales iniciales y material docente | pendiente, sin número de versión todavía |
 | **v1.0 Clementina** | Distribución estable, documentada y reproducible | pendiente |
@@ -65,21 +65,40 @@ P-11. Tocó `core/sotfs/`, `mercury/gate/`, `mercury/shadow_twin/`,
 `drivers/net_stack/` y `system/`.
 
 **v0.4 · segundo protocolo.** DNP3 sobre TCP detrás de Mercury, para mostrar
-que la frontera no está hecha a medida de Modbus. El plan:
+que la frontera no está hecha a medida de Modbus. Lo que entró (v0.4.0):
 
-- Un contrato `comic` para tramas DNP3: sincronía, longitud, CRC-16 de la
-  cabecera y de cada bloque, cabecera de transporte y código de función de
-  aplicación. En esta fase, solo tramas de un fragmento.
-- Que cada slot declare su contrato en la tabla de `mercury_gate`, sin acoplar
-  el gate a un protocolo.
-- Atenuación propia de DNP3 (solo lectura deja pasar lecturas y
-  confirmaciones, y corta las operaciones de control y escritura) y señuelos
-  con sus CRC correctos.
-- Un diferencial real de Shadow Twin contra una implementación existente,
-  persistido en sotFS.
+- *Un contrato para DNP3*, de pedidos y de respuestas, de un fragmento por
+  trama: sincronía, longitud, control de enlace, direcciones, cabecera de
+  transporte, control de aplicación, código de función e IIN. **`comic` no
+  cambió**: lo que el lenguaje no puede expresar (el CRC-16 de la cabecera y
+  de cada bloque, y el corte en bloques) lo hace una etapa de unas cien
+  líneas escrita a mano, delante del reconocedor generado
+  (`mercury/dnp3/dnp3_link.c`). Qué valida cada parte está en
+  [ARCHITECTURE.md](ARCHITECTURE.md), sección 3.9.
+- *Un protocolo por slot.* `gate.c` no nombra ninguno: cada fila de su tabla
+  apunta a un descriptor (`mercury/gate/proto.h`). Hay un tercer slot, el 2,
+  que habla DNP3 por `:20000`; los otros dos siguen en Modbus/TCP.
+- *Atenuación propia de DNP3*, de una tabla de funciones: en solo lectura
+  pasan `READ` y `CONFIRM` y se corta todo lo demás. Y señuelos con sus CRC,
+  validados por el contrato de salida.
+- *Un legado real*: opendnp3 2.0.1 sin modificar, como proceso Linux sobre
+  LucAs, que sigue atendiendo 17 llamadas.
+- *Shadow Twin audita dos slots*, cada uno con su gemelo y su contrato, y
+  encuentra en DNP3 dos Tipo I y el primer Tipo II real del proyecto. Sus
+  `.mrepro` se persisten en sotFS y se releen después de reiniciar.
 
-Queda afuera a propósito, como insumo de P-13: el reensamblado de varios
-fragmentos y las secuencias con estado (seleccionar y después operar).
+Lo que quedó afuera **a propósito**, como insumo de P-13 y sin resolver a
+mano en `gate.c`: el reensamblado de varios fragmentos, la secuencia de
+seleccionar y después operar, las respuestas no solicitadas, el modo
+confirmado y las tramas de gestión de la capa de enlace, y la autenticación
+segura. Lo que quedó afuera **sin haberlo buscado**: los objetos DNP3 son
+opacos para el contrato (no hay con qué recorrer una lista de encabezados en
+`comic`); los CRC quedaron fuera del contrato; un `.mrepro` no guarda tramas
+de más de 260 bytes; y la búsqueda de diferenciales fue a mano. Está en
+[OPEN_PROBLEMS.md](OPEN_PROBLEMS.md), P-02, P-06 y P-13, y en
+[ARCHITECTURE.md](ARCHITECTURE.md), sección 6. Tocó `mercury/`,
+`execution/lucas/`, `system/`, `userland/` (una ventana y unas filas más) y
+`tests/`.
 
 **v0.5 · RISC-V.** El corte vertical en `qemu_virt_riscv64` (P-08), con las
 diferencias de plataforma aisladas en `system/` y `drivers/`, y mediciones. Es
@@ -120,6 +139,13 @@ complejidad al lenguaje `comic` sin una razón que lo justifique frente a P-02
 protocolo a mano dentro de `gate.c`. Toda necesidad nueva de estado de sesión se
 anota como insumo de P-13 (contratos con estado) en vez de resolverse ad hoc.
 
+En v0.4 este principio decidió dos cosas. Los CRC de DNP3 no entraron al
+lenguaje: van en una etapa aparte, chica, pura y declarada como escrita a
+mano, porque un predicado de suma de control y largos calculados habrían
+tocado los dos front-ends, los tres backends y la máquina virtual. Y un
+protocolo nuevo entra al gate como un descriptor sin estado; si no se puede
+escribir sin estado, no entra.
+
 ### 3. Pensar en salir de QEMU
 
 El destino es hardware real y `rv64gc`, donde la verificación de MCS está más
@@ -147,7 +173,8 @@ Cada rama que agrega PDs, regiones o canales dice cómo queda el TCB en
   G1/G2 ni puede falsificar un marco de confianza (G3).
 - **Varios slots.** Un slot nuevo no comparte nada con los que ya hay: todo
   camino entre dos slots pasa por `mercury_gate`, `sotsh_orch` o el compositor
-  (I10), y la fila que se le agrega al gate coincide con el SDF (I14).
+  (I10), y la fila que se le agrega al gate coincide con el SDF (I14). Si se
+  lo audita, su gemelo solo habla con `mercury_shadow` (I19).
 - **Persistencia.** El disco es de `sotfs` y de nadie más (I15), y `sotfs`
   habla con el driver, con `mercury_gate` y con `sotsh_orch` (I16). Quien
   quiera persistir algo nuevo lo hace llegar por uno de esos caminos, no con

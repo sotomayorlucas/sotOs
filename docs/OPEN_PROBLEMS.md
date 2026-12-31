@@ -7,7 +7,9 @@ leer, qué habría que entregar y cómo se sabría que está hecho.
 
 P-04 está cerrado y P-05 lo está en su parte principal (v0.1.1); P-09 y P-10
 tienen su primera respuesta completa desde v0.2; P-06 y P-11 tienen una
-primera parte hecha desde v0.3. Los seis quedan en la lista con lo que falta. El resto no está resuelto. Los que tienen un
+primera parte hecha desde v0.3. Los seis quedan en la lista con lo que falta.
+v0.4 (el segundo protocolo, DNP3) no cerró ninguno, pero les dio casos
+concretos a P-02, P-06 y P-13. El resto no está resuelto. Los que tienen un
 `TODO(clementina)` en el código lo referencian. El orden en que se piensan
 encarar está en [ROADMAP.md](ROADMAP.md).
 
@@ -25,7 +27,7 @@ encarar está en [ROADMAP.md](ROADMAP.md).
 | P-10 | `wayland_bridge`: **hecho en v0.2 sobre sotHyper** con un cliente Wayland de socket; falta lo que pide un toolkit (GTK/SDL) y un transporte de píxeles que rinda | Gráficos | TP largo |
 | P-11 | sotFS como PD: **una bitácora con WAL y CRC64 sobre virtio-blk desde v0.3**; quedan cargar imágenes desde ahí, autenticar lo persistido, recuperar espacio y el grafo | SO / FS | tesis |
 | P-12 | Probar las invariantes del SDF en vez de chequearlas | Métodos formales | TP |
-| P-13 | Contratos con estado | Lenguajes | tesis |
+| P-13 | Contratos con estado. **v0.4 dejó la lista de lo que DNP3 necesita y hoy se corta** | Lenguajes | tesis |
 
 ---
 
@@ -68,6 +70,28 @@ un lenguaje con extracción verificada. Comparar con EverParse y Vest.
 
 **Hecho cuando.** Hay una prueba mecanizada, para al menos un contrato, de que
 el reconocedor acepta una entrada si y solo si la especificación la acepta.
+
+**Lo que agregó v0.4: validación que no está en el contrato.** DNP3 mostró
+tres cosas que `comic` no puede decir, y hoy cada una está resuelta fuera del
+lenguaje:
+
+- *"Estos dos bytes son el CRC-16 de los N anteriores."* Lo comprueba
+  `mercury/dnp3/dnp3_link.c`, a mano.
+- *Un largo que es una cuenta sobre otro campo* (`LEN - 8`), o *"todo lo que
+  queda"*. La etapa de enlace antepone un byte con ese largo y el contrato lo
+  cruza con `LEN` y con el tamaño real. Funciona, pero el contrato ya no
+  describe la trama del cable sino un registro derivado de ella.
+- *Una lista de elementos hasta el final del mensaje* (los encabezados de
+  objeto de DNP3). No se resolvió: los objetos son bytes opacos.
+
+Son tres extensiones candidatas del lenguaje, cada una con su costo en lo que
+hay que verificar. El trabajo es decidir cuáles entran (¿un predicado de suma
+de control con el algoritmo como parámetro?, ¿largos como expresiones?,
+¿repetición hasta fin de entrada con cota?) y con qué semántica, o demostrar
+que la etapa escrita a mano y el contrato componen bien: que el registro que
+juzga el reconocedor y la trama que recibe el slot dicen lo mismo. Hoy eso lo
+sostiene una prueba de host contra un modelo en Python
+(`tests/host/dnp3_link_test.c`, `tests/dnp3_vectors.py`).
 
 ## P-03 · LucAs: de un proceso a un sistema
 
@@ -152,13 +176,34 @@ por enlace, la semilla solo en el emisor, aprovisionamiento en el build con
 - **Reproducir desde el artefacto.** Hay con qué (entrada, contrato,
   veredictos) pero no hay una herramienta que tome un `.mrepro` del disco y lo
   vuelva a correr contra el contrato y el legado.
-- **Hallazgos que no sean Tipo I.** Con este legado y este contrato solo
-  aparece el Tipo I (Protocol ID distinto de cero). Los demás caminos están
-  escritos y se prueban en el host, no con un caso real.
+- **Hallazgos que no sean Tipo I.** Con libmodbus solo aparece el Tipo I
+  (Protocol ID distinto de cero). Con opendnp3, desde v0.4, hay dos Tipo I
+  (un `READ` sin encabezados de objeto; una trama con FCB en 1 y FCV en 0) y
+  un Tipo II real (`COLD_RESTART`, que el contrato admite y ese legado
+  contesta que no soporta). Tipo III, Tipo IV y un vencimiento real siguen
+  sin un caso: esos caminos se prueban en el host.
+- **Buscar en vez de probar a mano.** Los diferenciales de DNP3 salieron de
+  mandarle al legado, uno por uno, una lista de tramas mal formadas pero
+  plausibles escrita por una persona. El contrato ya sabe generar entradas
+  (el corpus de `mercury/langsec/tests/mkcorpus.py`): falta el lazo que las
+  mande al gemelo, clasifique y minimice. Hay que cuidar una cosa: lo que ese
+  lazo encuentre puede ser más que una diferencia de conformidad, y entonces
+  no va al árbol sino, primero, a quien mantiene ese código.
+- **Auditar secuencias.** El gemelo de DNP3 se reinicia en cada muestra,
+  porque una estación guarda estado entre pedidos y una muestra repetida daba
+  un hallazgo falso. Así cada trama se juzga sola, y no se puede auditar un
+  `SELECT` seguido de su `OPERATE`. Para eso el gemelo tendría que recibir la
+  misma secuencia que el slot real, que es otra vez P-13.
 - **Proyección.** Hoy los campos que leyó el legado se infieren de su
-  respuesta, y la dirección de una lectura no se ve. Opciones: un gemelo
+  respuesta, y la dirección de una lectura no se ve. En DNP3 se compara
+  todavía menos: solo la secuencia de aplicación, que es lo único que una
+  respuesta repite siempre (`mercury/shadow_twin/audit_dnp3.c`). Opciones: un gemelo
   instrumentado, o comparar el estado del mapa después de cada pedido.
 - **Respuestas.** Comparar la respuesta del slot real con la del gemelo.
+- **Evidencia de tramas largas.** Un `.mrepro` guarda hasta 260 bytes de
+  entrada y 260 de respuesta (`sot/evidence.h`). Una trama DNP3 puede medir
+  292: de una más larga no queda artefacto. Subir esas cotas es cambiar un
+  contrato congelado y el tamaño de registro de sotFS.
 
 ## P-07 · Drivers hacia upstream
 
@@ -184,6 +229,14 @@ nació en rv64gc. Llevar el corte vertical a `qemu_virt_riscv64`: los PDs
 nativos y Mercury no dependen de la arquitectura; LucAs sí (números de llamada,
 registros, la instrucción `ecall`), y P-01 cambia de forma. sotHyper depende de
 la extensión H.
+
+v0.4 no agregó nada atado a la arquitectura: el contrato DNP3, la etapa de
+enlace, los descriptores del gate y Shadow Twin son portables tal cual. Los
+invitados (`execution/lucas/guest/`) son ejecutables Linux aarch64, y ahí hay
+dos cosas para llevar: las opciones de compilación (`-mcpu=cortex-a53` en el
+`Makefile`) y `linux_syscall.h`. El invitado DNP3 es C++ sin biblioteca
+estándar, así que además hace falta un `g++` para rv64 y revisar
+`dnp3/cxx_support.cpp`, que nombra símbolos de la ABI de C++.
 
 ## P-09 · sotHyper detrás de Mercury (integrado al escritorio en v0.2)
 
@@ -317,3 +370,27 @@ Un caso concreto que dejó v0.3: los señuelos del perfil deception
 registro y lo relee ve el valor de la tabla y no el que escribió. Un señuelo
 coherente entre pedidos necesita exactamente el estado de sesión que acá se
 decidió no escribir a mano.
+
+**Lo que dejó v0.4: DNP3 es un protocolo de sesiones, y la frontera juzga
+mensajes.** El contrato de v0.4 es de un fragmento en una trama, y cada cosa
+de esta lista se corta hoy en la frontera en lugar de resolverse a mano en
+`gate.c`. Es la lista de requisitos de un lenguaje de sesiones, sacada de un
+protocolo real:
+
+| Qué necesita DNP3 | Qué estado es | Qué pasa hoy |
+|---|---|---|
+| Mensajes de varios fragmentos de aplicación, y fragmentos de varios segmentos de transporte | reensamblado: secuencias, primero y último, un buffer acotado por conexión | el contrato exige `FIR=1` y `FIN=1`: lo demás no pertenece y se corta. Una estación con muchos puntos, que contesta en varios fragmentos, no pasa |
+| `SELECT` y después `OPERATE` con el mismo objeto, dentro de un plazo | un pedido previo recordado, y tiempo | cada pedido se juzga solo. Con el slot en lectura y escritura un `OPERATE` pasa sin `SELECT`; en solo lectura se cortan los dos |
+| Respuestas no solicitadas, su `CONFIRM` y habilitarlas o deshabilitarlas | quién puede iniciar, y qué confirmación se espera | no pertenecen a ningún contrato: se cortan y se cuentan |
+| Capa de enlace en modo confirmado y sus tramas de gestión (`RESET_LINK_STATES`, `TEST_LINK_STATES`, `REQUEST_LINK_STATUS`, `ACK`, `NACK`) | la máquina de estados del enlace, con su bit FCB | no pertenecen: un maestro que sondea el enlace para mantener la conexión se queda sin ella |
+| Autenticación segura (SAv5) | desafío y respuesta, claves de sesión | las funciones de autenticación no pertenecen |
+| Que una respuesta corresponda a su pedido | hoy, lo único que se recuerda | la secuencia de aplicación y las direcciones invertidas, con sus límites (`mercury/gate/proto_dnp3.c`) |
+| Un legado que no contesta un pedido repetido | lo que el legado recuerda | el gemelo se reinicia en cada muestra (P-06) |
+
+Dos preguntas que esta lista deja planteadas. Una de diseño: ¿el estado de
+sesión va en el mismo lenguaje que el mensaje, o en uno aparte que compone
+contratos de mensaje? La correlación de v0.4 sugiere lo segundo: el gate ya
+trata "esta respuesta contesta a aquel pedido" como una clave opaca que
+calcula cada protocolo. Y una de método: el reensamblado se puede poner antes
+del reconocedor, como se hizo con los CRC, pero entonces vuelve a ser código
+escrito a mano en el camino de un mensaje, que es lo que P-02 quiere achicar.

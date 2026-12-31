@@ -2,7 +2,7 @@
 
 | Archivo | Qué es |
 |---|---|
-| `clementina.system` | el sistema: escritorio, red, Mercury, Shadow Twin, el disco con sotFS y dos slots (0: LucAs, 1: nanoVM de sotHyper) |
+| `clementina.system` | el sistema: escritorio, red, Mercury, Shadow Twin, el disco con sotFS y tres slots (0: LucAs con Modbus/TCP, 1: nanoVM de sotHyper, 2: LucAs con DNP3) |
 | `clementina_nanovm.system` | el slot 1 solo, sin escritorio: red, gate, VMM y `sotsh` por puerto serie. Mismos binarios |
 | `include/layout.h` | las direcciones y tamaños del SDF que también necesita el código C, y la tabla de puertos de los slots |
 
@@ -21,7 +21,7 @@ Desde v0.2 el slot de la nanoVM vive en `clementina.system`. El perfil
 `clementina_nanovm.system` se conserva, reducido a lo que cuesta poco:
 
 - **No tiene binarios propios de la frontera.** Usa el mismo `mercury_gate.elf`
-  (su tabla de slots tiene el 0 ausente) y el mismo `sothyper_vmm.elf` (sin
+  (su tabla de slots tiene el 0 y el 2 ausentes) y el mismo `sothyper_vmm.elf` (sin
   anillos hacia un compositor). Lo único que se compila aparte es `sotsh` con el
   manifiesto de este SDF y la terminal serie.
 - **Sirve para lo que el escritorio no puede:** acá `sotsh` habla por el puerto
@@ -72,17 +72,19 @@ resto del sistema arranca igual.
 `mercury_gate` gobierna una tabla estática de slots. Lo que define a cada uno
 está en tres lugares que `tests/check_sdf.py` mantiene de acuerdo (I14):
 
-| | slot 0 | slot 1 |
-|---|---|---|
-| PD | `lucas_slot_0` (+ `sotbox_0`) | `sothyper_vmm_0` (+ VM `sotbox_nanovm_0`) |
-| Puerto TCP (`layout.h`) | `:502` | `:5020` |
-| Anillos del gate | `mr_stream_gate_slot0_*`, `slot0_vaddr` | `mr_stream_gate_slot1_*`, `slot1_vaddr` |
-| Canal del gate | 3 | 7 |
-| Enlace de cápsulas | `gate_slot0` | `gate_slot1` |
-| Canal del compositor | 20 | 21 |
-| Shadow Twin | sí (`twin_slot_0`) | no |
-| Cupo de conexiones (`L_SLOT_CONNS`) | 4 | 4 |
-| Tabla de señuelos (`decoy_tables.c`) | `bombeo` | `medidor` |
+| | slot 0 | slot 1 | slot 2 |
+|---|---|---|---|
+| PD | `lucas_slot_0` (+ `sotbox_0`) | `sothyper_vmm_0` (+ VM `sotbox_nanovm_0`) | `lucas_slot_2` (+ `sotbox_2`) |
+| Puerto TCP (`layout.h`) | `:502` | `:5020` | `:20000` |
+| Protocolo (`slots[]` de `gate.c`) | Modbus/TCP | Modbus/TCP | DNP3 |
+| Anillos del gate | `mr_stream_gate_slot0_*`, `slot0_vaddr` | `mr_stream_gate_slot1_*`, `slot1_vaddr` | `mr_stream_gate_slot2_*`, `slot2_vaddr` |
+| Canal del gate | 3 | 7 | 9 |
+| Enlace de cápsulas | `gate_slot0` | `gate_slot1` | `gate_slot2` |
+| Canal del compositor | 20 | 21 | 22 |
+| Canal de `sotsh_orch` | 4 | 6 | 8 |
+| Shadow Twin | sí (`twin_slot_0`, canales 3 y 4 de `mercury_shadow`, enlace `shadow_twin0`) | no | sí (`twin_slot_2`, canales 7 y 8, enlace `shadow_twin2`) |
+| Cupo de conexiones (`L_SLOT_CONNS`) | 4 | 4 | 4 |
+| Tabla de señuelos (`decoy_tables.c`) | `bombeo` | `medidor` | `subestacion` |
 
 ## Agregar un slot
 
@@ -90,14 +92,23 @@ está en tres lugares que `tests/check_sdf.py` mantiene de acuerdo (I14):
    `mr_ctl_shell_slotN_*`, `mr_wl_slotN_*` y la memoria de su invitado).
 2. Darle un canal a `mercury_gate`, uno al compositor (id 22..29) y uno a `sotsh_orch`.
 3. Agregar su fila a `slots[]` en `mercury/gate/gate.c` (con su puerto en
-   `layout.h`, su enlace en `LINKS` del `Makefile` y su tabla de señuelos en
-   `mercury/gate/decoy_tables.c`), el par en `core/orch/orch.c` y el cliente en
-   `userland/compositor/main.c`.
+   `layout.h`, su protocolo, su enlace en `LINKS` del `Makefile` y su tabla de
+   señuelos en `mercury/gate/decoy_tables.c`), el par en `core/orch/orch.c` y
+   el cliente en `userland/compositor/main.c`. Si es un slot LucAs, una
+   variante de `lucas.c` en el `Makefile` con su identidad, su contrato y su
+   imagen de invitado (como `lucas_slot2.elf`).
 4. `net_stack` escucha en los puertos de `L_SLOT_PORTS`; lwIP tiene que tener
    lugar para un socket de escucha más (`MEMP_NUM_TCP_PCB_LISTEN`). El cupo de
    conexiones del slot nuevo (`L_SLOT_CONNS` lugares propios en `net_stack` y
    en el gate) y el fondo de lwIP salen solos de `L_SLOT_COUNT`.
 5. Sumar el slot nuevo a los invariantes de `tests/check_sdf.py` y correrlo.
+6. Si lo va a auditar Shadow Twin: un gemelo (`twin_slot_N` y su sotBox, con
+   su par de anillos de flujo y de control hacia `mercury_shadow` y nada más),
+   su fila en `twins[]` de `mercury/shadow_twin/shadow.c`, su enlace
+   `shadow_twinN`, `audited = true` en la fila del gate y su entrada en
+   `TWINS` de `check_sdf.py` (I19). Una ventana más achica las de la columna
+   derecha del escritorio: las coordenadas de `tests/smoke_qemu.py` dependen
+   de eso.
 
 Los blobs de configuración de los componentes de sDDF los genera
 `tools/mkcfg` desde `layout.h`; upstream usa `sdfgen` y un SDF generado. Acá el

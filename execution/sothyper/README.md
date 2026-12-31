@@ -17,10 +17,11 @@ trajo nada de eso. Acá:
 
 ## Estado
 
-Desde v0.2 la nanoVM es el **slot 1 del escritorio**, al lado del slot LucAs:
+Desde v0.2 la nanoVM es el **slot 1 del escritorio**, al lado de los slots LucAs
+(el 0, y desde v0.4 el 2, que habla DNP3):
 
 ```sh
-make run            # el escritorio: los dos slots a la vez
+make run            # el escritorio: los tres slots a la vez
 make run-nanovm     # solo este slot, sin pantalla; el serie es sotsh
 ```
 
@@ -32,7 +33,7 @@ En el escritorio, el invitado es un Linux entero que hace dos cosas a la vez:
   con el marco `SOTBOX slot1 | sotHyper | <perfil>`.
 
 ```
-sotsh> slots                 estado de los dos slots
+sotsh> slots                 estado de todos los slots
 sotsh> slot 1 status         contadores de este
 sotsh> slot 1 console        últimas líneas de la consola del invitado
 sotsh> slot 1 send root      escribe una línea en la consola del invitado
@@ -255,9 +256,11 @@ y que el gate no tiene observadores a quienes avisar (N8).
   una salida de VM. La verificación Ed25519 se hace por mensaje. Sirve para
   Modbus; no hay ninguna cifra y no se optimizó nada.
 - **Un solo puerto y un solo contrato.** El túnel alcanza únicamente
-  `10.77.0.2:502` (`VM_TUNNEL_PORT`) dentro del invitado, y el gate conoce un
-  solo contrato de pedido para todos sus slots. Varios servicios en el mismo
-  invitado, o un contrato distinto por slot, no están hechos. TODO(clementina).
+  `10.77.0.2:502` (`VM_TUNNEL_PORT`) dentro del invitado, y este slot declara
+  un solo protocolo en la tabla del gate (Modbus/TCP). Desde v0.4 cada slot
+  puede declarar el suyo (el slot 2 habla DNP3), pero el VMM verifica cápsulas
+  del contrato de Modbus y nada más. Varios servicios en el mismo invitado, o
+  otro protocolo en este slot, no están hechos. TODO(clementina).
 - **Solo conexiones entrantes.** El invitado no puede iniciar una conexión
   hacia afuera, ni siquiera gobernada: no hay camino de egreso por Mercury que
   nazca en el slot.
@@ -300,8 +303,8 @@ y que el gate no tiene observadores a quienes avisar (N8).
   TODO(clementina).
 - **Sin Shadow Twin.** Este slot no tiene gemelo, ni en el escritorio ni en el
   perfil sin pantalla: `mercury_gate` no copia al tap nada de lo que pasa por
-  él, y Shadow Twin sigue auditando solo el slot 0. Lo que sí vale para los dos
-  es el contrato: lo rechazado no llega al invitado. Un gemelo desechable de un
+  él, y Shadow Twin audita solo los slots LucAs (el 0 y el 2). Lo que sí vale
+  para todos es el contrato: lo rechazado no llega al invitado. Un gemelo desechable de un
   kernel entero es otro problema (P-09).
 - **Ventanas: lo que hay es chico y lento, a propósito.**
   - Un cliente Wayland por slot, hasta 4 pools y 4 ventanas, y la suma de los

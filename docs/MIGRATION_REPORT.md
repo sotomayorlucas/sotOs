@@ -155,6 +155,13 @@ Y de v0.3: `core/sotfs/sotfs_pd.c`, `mercury/gate/decoy.[ch]`,
 `sot/evidence.h`, `sot/verdict.h`, `sot/fs_ctl.h` y `sot/shadow_ctl.h`, y
 `tests/persist_two_boots.py`, `tests/sotfs_image.py` y
 `tests/host/sotfs_test.c`.
+Y de v0.4: `mercury/dnp3/`, las gramáticas `dnp3_request.comic` y
+`dnp3_response.comic`, `mercury/gate/proto.h`, `proto_modbus.c` (lo que estaba
+dentro de `gate.c`), `proto_dnp3.c` y `dnp3_decoy.[ch]`,
+`mercury/shadow_twin/audit.h`, `audit_modbus.c` (lo que estaba dentro de
+`shadow.c`) y `audit_dnp3.c`, `execution/lucas/guest/dnp3/` y
+`guest/link_cxx.ld`, y `tests/dnp3_frames.py`, `dnp3_vectors.py`,
+`dnp3_test_frames.py`, `dnp3_guest_on_linux.py` y `tests/host/dnp3_link_test.c`.
 
 ### 4.4 Desvíos respecto del SDF de referencia de la misión
 
@@ -197,6 +204,14 @@ se midió latencia.
   repositorio bajo MIT, Copyright (c) 2026 BASE4 Security (decidido el 2026-12-30).
 - seL4 (GPL-2.0-only el kernel), Microkit, sDDF y libvmm (BSD-2-Clause) y lwIP
   (BSD-3-Clause) no se copian: se obtienen con `third_party/fetch.sh`.
+- Los dos códigos legados que se confinan tampoco se copian ni se modifican:
+  libmodbus 3.1.10 (LGPL-2.1-or-later) y, desde v0.4, opendnp3 2.0.1
+  (Apache-2.0, commit `db120680` en `third_party/pins.lock`). Cada uno se
+  enlaza estáticamente en su programa invitado (`build/guest/modbus_server.elf`,
+  `build/guest/dnp3_outstation.elf`) y en ningún PD del sistema. El invitado
+  DNP3 junta opendnp3 con código propio bajo MIT; quien redistribuya ese
+  binario tiene que conservar el aviso de licencia y el archivo `NOTICE` de
+  opendnp3.
 
 ## 7. Qué falta
 
@@ -236,17 +251,17 @@ sotFS dejó esta lista en v0.3: ver 7.6.
 - `execution/lucas/guest_loader.c:56`
 - `execution/lucas/guest_loader.h:12`
 - `execution/lucas/lucas.c:34`
-- `execution/lucas/lucas.c:386`
-- `execution/lucas/lucas.c:732`
-- `execution/sothyper/README.md:260`
-- `execution/sothyper/README.md:276`
+- `execution/lucas/lucas.c:399`
+- `execution/lucas/lucas.c:745`
+- `execution/sothyper/README.md:263`
+- `execution/sothyper/README.md:279`
 - `execution/sothyper/README.md:303`
 - `execution/sothyper/README.md:342`
 - `execution/sothyper/vmm.c:49`
 - `execution/sothyper/wl_tunnel.h:50`
 - `.github/workflows/ci.yml:6`
-- `mercury/shadow_twin/shadow.c:53`
-- `mercury/shadow_twin/shadow.c:55`
+- `mercury/shadow_twin/shadow.c:64`
+- `mercury/shadow_twin/shadow.c:66`
 - `userland/compositor/wl_server.c:439`
 - `userland/libsotui/keymap.h:4`
 - `userland/wayland_bridge/bridge.h:40`
@@ -365,10 +380,104 @@ nuevas; ningún campo existente se movió y `sot/ring.h` no se tocó.
 - Sin disco conectado, el driver de bloques no llega a iniciar; `sotfs` lo
   informa y el resto sigue. No hay conexión en caliente.
 
+### 7.7 v0.4.0: el segundo protocolo (DNP3)
+
+**Qué cambió.**
+
+| Antes (v0.3.0) | Ahora |
+|---|---|
+| un contrato (Modbus/TCP) para todos los slots, nombrado dentro de `gate.c` | cada slot declara su protocolo en la tabla del gate, con un descriptor (`mercury/gate/proto.h`); `gate.c` no nombra ninguno |
+| dos slots | tres: el 2 es otro proceso sobre LucAs, una estación remota DNP3 en `:20000` |
+| un código legado, libmodbus | dos: opendnp3 2.0.1 sin modificar corre en el slot 2 y en su gemelo |
+| Shadow Twin auditaba el slot 0 | audita los slots 0 y 2, cada uno con su gemelo, su contrato en comic-vm y su forma de leer al legado (`mercury/shadow_twin/audit.h`) |
+| el único diferencial real era un Tipo I (Protocol ID de Modbus) | en DNP3: dos Tipo I y el primer Tipo II real |
+| toda la validación de un mensaje era generada | la de DNP3 tiene una etapa escrita a mano, delante del reconocedor: CRC-16 y bloques (`mercury/dnp3/dnp3_link.c`) |
+| 23 PDs | 27: `lucas_slot_2`, `sotbox_2`, `twin_slot_2`, `twinbox_2` |
+| `check_sdf.py`: 18 invariantes y 36 defectos plantados; 9 y 10 en el perfil sin escritorio | 19 y 50; 9 y 12 |
+| `smoke_qemu.py` 62 comprobaciones, `persist_two_boots.py` 30 | 93 y 38 |
+
+**Qué de "validar DNP3" es generado y qué no.** Generado por `comic-rs`, de
+`dnp3_request.comic` y `dnp3_response.comic`: sincronía, `LEN` contra el
+tamaño real, control de enlace, direcciones, cabecera de transporte, control
+de aplicación, código de función, la regla de qué funciones llevan objetos, e
+IIN. Escrito a mano, en `mercury/dnp3/dnp3_link.c`: que la trama mide lo que
+dice su `LEN`, el CRC-16 de la cabecera y de cada bloque, y quitarlos.
+`comic`, sus dos front-ends, sus backends y comic-vm no se tocaron.
+
+**Contratos congelados que se extendieron.**
+
+- `sot/mercury_events.h`: `SOT_MEV_STATUS_STAGE` (64) y, en
+  `sot_comic_status()`, el nombre `PREVIA` para un estado de 64 en adelante
+  (antes devolvía `?`). Ningún valor existente cambió.
+- `sot/evidence.h`: solo comentarios (qué significa el código de rechazo del
+  gemelo en DNP3, y que una trama de más de 260 bytes no deja artefacto).
+- `system/include/layout.h`: `L_SLOT_COUNT` pasa a 3, `L_SLOT2_PORT` y el
+  tercer puerto de `L_SLOT_PORTS`.
+- `sot/ring.h`, `sot/stream.h`, `sot/verdict.h`, `sot/mercury_status.h`,
+  `sot/shadow_tap.h` y `sot/ctl.h` no se tocaron. La página de estado ya tenía
+  lugar para cuatro slots.
+
+Y fuera de `core/ipc_contracts/`, dos cotas que conviene saber que cambiaron:
+`MC_CAPSULE_MAX_PAYLOAD` (`mercury/capsules/capsule.h`) pasó de 260 a 292
+bytes, para que una trama DNP3 de tamaño máximo entre en una cápsula (el
+formato MCP1 no cambió); y `sotfs` muestra `gemelo=rechaza` donde antes decía
+`gemelo=excepcion`, que era una palabra de Modbus.
+
+**Decisiones que se apartan de lo más directo, y por qué.**
+
+- *Los CRC no están en el contrato.* Lo más directo para poder decir "el
+  contrato valida la trama entera" era agregarle a `comic` un predicado de
+  suma de control y largos calculados. Eso toca los dos front-ends, los tres
+  backends y la máquina virtual, y agranda lo que hay que verificar en P-02.
+  Se prefirió una etapa de cien líneas, pura y probada, y decir a la vista que
+  está escrita a mano. El costo: esa etapa está en el TCB, y el oráculo
+  comic-vm no le da una segunda opinión.
+- *El contrato no reconoce la trama del cable sino un registro.* La etapa de
+  enlace antepone un byte con el largo de los objetos, porque `comic` solo
+  acepta como largo un campo ya leído. El contrato lo cruza con `LEN` y con
+  el tamaño real, así que no hay que creerle a la etapa ese byte.
+- *El legado es opendnp3 2.0.1, de 2014, y no una versión actual.* Se buscó
+  una estación DNP3 en C con licencia: las que hay en C no tienen licencia o
+  son productos cerrados, y opendnp3 3.x necesita la biblioteca estándar de
+  C++, hilos y más llamadas al sistema que las que un slot LucAs atiende. La
+  serie 2.0 se compila sin biblioteca estándar (trae su propio ejemplo para
+  AVR). No se agrandó LucAs.
+- *El programa invitado es C++.* Es la primera cosa del árbol que no es C,
+  Rust o Python. Se compila con el `g++` de la misma cadena de herramientas
+  cruzada, sin excepciones, sin RTTI y sin libstdc++; lo que opendnp3 pide de
+  `<c...>` lo dan siete cabeceras de pocas líneas.
+- *Un gemelo por slot auditado*, y no un gemelo que cambia de imagen. Son dos
+  PDs más, pero `mercury_shadow` no gana ningún mecanismo: es la misma
+  máquina de estados, una vez por fila de una tabla.
+- *El gemelo de DNP3 se reinicia en cada muestra.* Apareció al probarlo: una
+  estación no contesta un pedido idéntico al anterior, y dos muestras iguales
+  seguidas daban un Tipo II falso.
+- *La ventana del lanzador creció* de 320 a 380 píxeles de alto para que
+  entren tres filas del slot 2, y `SCENE_MAX_WIN` pasó de 20 a 24.
+
+**Qué quedó a medias o sin hacer.**
+
+- Un solo fragmento por trama. El reensamblado, la secuencia seleccionar y
+  operar, las respuestas no solicitadas, las tramas de gestión del enlace y la
+  autenticación segura se cortan en la frontera (P-13). Un maestro que sondea
+  el enlace con `REQUEST_LINK_STATUS` se queda sin conexión.
+- Los objetos DNP3 son opacos para el contrato: la atenuación corta por
+  función, no por punto.
+- Un `.mrepro` no guarda tramas de más de 260 bytes (se cuenta).
+- Los diferenciales se buscaron a mano, sin minimizar.
+- El contrato DNP3 no pasó por CBMC, como tampoco el de respuestas Modbus.
+- Las negativas del gate a un pedido Modbus fuera de contrato siguen sin pasar
+  por el contrato de salida (las de DNP3 pasan). Es deuda de v0.3, ahora
+  marcada en `mercury/gate/proto.h` (`reject_answers_unchecked`).
+- No hay marcas `TODO(clementina)` nuevas: v0.4 no dejó ningún stub.
+
 ### 7.5 Cosas que conviene saber antes de confiar en esto
 
 - **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
-  2026-12-30, v0.3.0 incluida. No hay hardware real ni otra versión de QEMU.
+  2026-12-30, v0.4.0 incluida. No hay hardware real ni otra versión de QEMU.
+  Las pruebas en QEMU dependen del tiempo: con la máquina cargada por otros
+  procesos algunas comprobaciones fallan y al repetirlas pasan
+  (`tests/README.md`).
 - **Nada tiene verificación formal** y la configuración del kernel no hereda la
   de seL4 (`ARCHITECTURE.md`, sección 6).
 - **Titular y licencia**: BASE4 Security, MIT, para el código nuevo y para lo

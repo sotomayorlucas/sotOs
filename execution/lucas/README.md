@@ -9,12 +9,12 @@ Corre un ejecutable Linux aarch64 sin modificar dentro de un sotBox.
 | `capsule_intake.[ch]` | qué se hace con cada cápsula que llega (se abre siempre, exista o no su conexión); lógica pura, probada en el host |
 | `linux_abi.h` | los números de llamada y de error que se entienden |
 | `stub.c` | la imagen vacía con la que arranca el PD hijo |
-| `guest/` | programas Linux aarch64 estáticos con una libc mínima: `modbus_server` (libmodbus sin modificar), que corre acá y también dentro de la nanoVM de sotHyper, y `wl_demo` (un cliente Wayland), que corre solo en la nanoVM |
+| `guest/` | programas Linux aarch64 estáticos con una libc mínima: `modbus_server` (libmodbus sin modificar), que corre acá y también dentro de la nanoVM de sotHyper; `dnp3_outstation` (opendnp3 2.0.1 sin modificar, en C++ sin biblioteca estándar: [guest/dnp3/](guest/dnp3/README.md)), que corre en el slot 2; y `wl_demo` (un cliente Wayland), que corre solo en la nanoVM |
 
 ## Cómo se atrapa una llamada
 
-Un slot son dos PDs. El hijo (`sotbox_0`) ejecuta el programa; el padre
-(`lucas_slot_0`) es su manejador de faltas.
+Un slot son dos PDs. El hijo (`sotbox_0`, o `sotbox_2` en el slot 2) ejecuta el
+programa; el padre (`lucas_slot_0`, `lucas_slot_2`) es su manejador de faltas.
 
 1. El programa hace `svc #0` con el número en x8.
 2. seL4 busca el número en x7, no lo reconoce y genera `UnknownSyscall`.
@@ -42,8 +42,10 @@ Un proceso, un hilo, ELF estático no PIE, y **17 llamadas al sistema**:
 
 Están todas en una tabla (`lucas_syscalls`, en `lucas.c`) y no hay otro camino
 por el que se atienda una llamada. `tests/check_lucas_syscalls.py` lee esa
-tabla **del binario** (`lucas_slot.elf` y `twin_slot.elf`) y falla si no son
-exactamente esas 17. La cuenta es una decisión de alcance
+tabla **del binario** (`lucas_slot.elf`, `lucas_slot2.elf` y los dos gemelos,
+`twin_slot.elf` y `twin_slot2.elf`) y falla si no son exactamente esas 17.
+Llevar un segundo programa, en otro lenguaje y con otro protocolo, no agregó
+ninguna: lo que el invitado DNP3 necesitaba se resolvió en su libc mínima. La cuenta es una decisión de alcance
 ([ROADMAP.md](../../docs/ROADMAP.md), principio 1): LucAs es para servicios
 chicos y estáticos, donde importa que quien abre las cápsulas sea mínimo. Lo
 que pide más que esto (sockets Unix, `mmap`, hilos, una libc completa) corre
@@ -69,14 +71,19 @@ sotHyper y el andamio se borró entero: `lucas_gfx.c`, `guest_shm.[ch]`,
 
 ## Variantes
 
-El mismo `lucas.c` se compila dos veces (ver el `Makefile`):
+El mismo `lucas.c` se compila cuatro veces (ver el `Makefile`). Entre una
+variante y otra cambian la identidad con que verifica cápsulas, el contrato
+que esas cápsulas tienen que atestiguar, el tamaño de la memoria del invitado
+y el programa; el código que atiende llamadas es el mismo.
 
-| PD | Programa | Ventana | Red |
-|---|---|---|---|
-| `lucas_slot_0` | `modbus_server` | una terminal que dibuja LucAs con lo que el programa imprime | por Mercury (slot 0, `:502`) |
-| `twin_slot_0` | `modbus_server` | ninguna | solo `mercury_shadow` |
+| PD | Binario | Programa | Contrato de sus cápsulas | Ventana | Red |
+|---|---|---|---|---|---|
+| `lucas_slot_0` | `lucas_slot.elf` | `modbus_server` | `modbus.tcp.request` | una terminal que dibuja LucAs con lo que el programa imprime | por Mercury (slot 0, `:502`) |
+| `twin_slot_0` | `twin_slot.elf` | `modbus_server` | `modbus.tcp.request` | ninguna | solo `mercury_shadow` |
+| `lucas_slot_2` | `lucas_slot2.elf` | `dnp3_outstation` | `dnp3.request` | una terminal, igual | por Mercury (slot 2, `:20000`) |
+| `twin_slot_2` | `twin_slot2.elf` | `dnp3_outstation` | `dnp3.request` | ninguna | solo `mercury_shadow` |
 
-`sotsh`: `slot 0 status|start|stop`.
+`sotsh`: `slot 0 status|start|stop`, `slot 2 status|start|stop`.
 
 El LucAs de sotOs (x86_64, ~250 llamadas, hilos, señales, VFS, enlazado
 dinámico) no se portó: sus traps y su manejo de memoria dependían de sotKernel.
@@ -86,11 +93,14 @@ Lo que falta está en OPEN_PROBLEMS P-03.
 
 ```sh
 qemu-aarch64 build/guest/modbus_server.elf 1502
+qemu-aarch64 build/guest/dnp3_outstation.elf 20001
 ```
 
 `tests/guest_on_linux.py` hace ese intercambio y `tests/smoke_qemu.py` exige
 las mismas respuestas dentro del sotBox (y dentro de la nanoVM, por el otro
-puerto). `tests/wl_client_on_linux.py` corre `build/guest/wl_demo.elf` contra
+puerto). `tests/dnp3_guest_on_linux.py` hace lo mismo con la estación DNP3 y
+comprueba, con `qemu-aarch64 -strace`, que no usa ninguna llamada fuera de las
+17. `tests/wl_client_on_linux.py` corre `build/guest/wl_demo.elf` contra
 un servidor Wayland de socket; `tests/wl_bridge_on_host.py`, contra el puente
 alojado en un proceso del host; y `tests/wl_tunnel_on_host.py`, contra el
 proxy y el túnel de sotHyper.
