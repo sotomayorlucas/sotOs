@@ -93,6 +93,8 @@
 #define MC_LINK_NAMED_ONLY
 #include "gate_slot0_sk.h"
 #include "gate_slot1_sk.h"
+#include "gate_slot2_sk.h"
+#include "dnp3_decoy.h"
 
 #define CH_NET 1
 #define CH_SHADOW 2
@@ -102,9 +104,10 @@
 #define CH_UI 6
 #define CH_SLOT1 7
 #define CH_FS 8
+#define CH_SLOT2 9
 
 /* setvar_vaddr en el SDF. Los de un slot quedan en 0 si el SDF no lo tiene. */
-uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr, shadow_events_vaddr;
+uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr, shadow_events_vaddr;
 uintptr_t fs_log_vaddr;         /* anillo de evidencia hacia sotfs; 0 si el SDF no tiene sotfs */
 uintptr_t shadow_verdict_vaddr; /* veredictos de Shadow Twin; 0 si el SDF no lo tiene */
 
@@ -159,6 +162,11 @@ static slot_t slots[SLOT_MAX] = {
     { .label = "slot1", .kind = "sotHyper", .node_name = "sotos/slot/1", .ch = CH_SLOT1, .port = L_SLOT1_PORT,
       .proto = &proto_modbus_tcp, .ring_vaddr = &slot1_vaddr, .seed = mc_gate_slot1_seed, .public_key = mc_gate_slot1_public,
       .key_ephemeral = MC_GATE_SLOT1_KEY_IS_EPHEMERAL, .audited = false, .decoys = &decoy_table_slot1 },
+    /* El slot 2 habla otro protocolo. Es todo lo que cambia: su fila apunta a otro descriptor
+     * y a una tabla de señuelos que ese descriptor entiende. */
+    { .label = "slot2", .kind = "LucAs", .node_name = "sotos/slot/2", .ch = CH_SLOT2, .port = L_SLOT2_PORT,
+      .proto = &proto_dnp3, .ring_vaddr = &slot2_vaddr, .seed = mc_gate_slot2_seed, .public_key = mc_gate_slot2_public,
+      .key_ephemeral = MC_GATE_SLOT2_KEY_IS_EPHEMERAL, .audited = false, .decoys = &dnp3_decoy_table_slot2 },
 };
 
 /* Conexiones, por id global: el cupo del slot s es [s * L_SLOT_CONNS, (s + 1) * L_SLOT_CONNS). */
@@ -597,6 +605,9 @@ static void feed(uint16_t id, bool inbound, const uint8_t *d, uint32_t len)
             if (f <= 0) {                                   /* no delimita, o no entra en un mensaje */
                 if (inbound) {
                     n_reject++;
+                } else {
+                    n_egress_rej++;                         /* lo que el slot emite y no se deja salir se cuenta */
+                    slots[c->slot].n_egress_rej++;
                 }
                 event(inbound ? SOT_MEV_FRAMING : SOT_MEV_EGRESS_REJECT, id, STATUS_UNFRAMEABLE, proto->length_offset, buf, *n);
                 conn_drop(id, true, true);

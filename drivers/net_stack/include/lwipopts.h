@@ -39,7 +39,7 @@
  * a la vez, más un margen para las que están terminando de cerrarse. */
 #define TCP_LISTEN_BACKLOG              1
 #define MEMP_NUM_TCP_PCB                (L_SLOT_COUNT * 2 * L_SLOT_CONNS + 4)
-#define MEMP_NUM_TCP_PCB_LISTEN         2
+#define MEMP_NUM_TCP_PCB_LISTEN         L_SLOT_COUNT       /* un puerto por slot */
 #define MEMP_NUM_TCP_SEG                64
 #define MEMP_NUM_PBUF                   64
 #define PBUF_POOL_SIZE                  64

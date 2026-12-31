@@ -10,8 +10,16 @@
  * Los offsets de `rejects` son los del pedido Modbus/TCP: 2 el identificador de
  * protocolo, 4 la longitud, 7 la función, 10 la cantidad o el valor. Los
  * códigos de estado son los de comic (build/gen/modbus_tcp_request.h).
+ *
+ * El slot 2 habla DNP3 y su tabla es de otro tipo (dnp3_decoy.h): banderas de
+ * entradas binarias, valores de entradas analógicas y qué bits de IIN2
+ * contestar a un pedido rechazado. Sus offsets son los del REGISTRO DNP3
+ * (mercury/dnp3/dnp3_link.h).
  */
 #include "decoy.h"
+#include "dnp3_app.h"
+#include "dnp3_decoy.h"
+#include "dnp3_link.h"
 #include "modbus_tcp_request.h"
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -51,4 +59,26 @@ static const decoy_range_t slot1_ranges[] = {
 const decoy_table_t decoy_table_slot1 = {
     .name = "medidor", .ranges = slot1_ranges, .nranges = COUNT(slot1_ranges), .fill = 0xFFFF,
     .rejects = common_rejects, .nrejects = COUNT(common_rejects), .default_exception = EXC_DEVICE_FAILURE,
+};
+
+/* slot 2 (DNP3): aparenta la celda de un alimentador de una subestación. */
+static const uint8_t slot2_binaries[] = {       /* 0x81: en línea y cerrado; 0x01: en línea y abierto */
+    0x81, 0x01, 0x81, 0x81, 0x01, 0x01,
+};
+static const uint16_t slot2_analogs[] = {       /* tres tensiones, tres corrientes, una frecuencia */
+    13200, 13180, 13215, 412, 398, 405, 5000,
+};
+/* Lo que contesta una estación cuidadosa (DNP Users Group AN2013-004b, 2.4.2): función que
+ * no conoce, IIN2.0; función que pide objetos y no los trae, o que los trae sin llevarlos,
+ * IIN2.2. Lo que el contrato rechaza antes de la función no tiene fila: ahí se calla. */
+static const dnp3_decoy_reject_t slot2_rejects[] = {
+    { COMIC_E_ENUM,  DNP3_REC_FUNCTION, DNP3_IIN2_NO_FUNC_CODE_SUPPORT },
+    { COMIC_E_WHERE, DNP3_REC_FUNCTION, DNP3_IIN2_PARAMETER_ERROR },
+};
+const dnp3_decoy_table_t dnp3_decoy_table_slot2 = {
+    .name = "subestacion", .iin1 = 0x00,
+    .binaries = slot2_binaries, .nbinaries = COUNT(slot2_binaries),
+    .analogs = slot2_analogs, .nanalogs = COUNT(slot2_analogs),
+    .restart_delay_ms = 30000,
+    .rejects = slot2_rejects, .nrejects = COUNT(slot2_rejects),
 };

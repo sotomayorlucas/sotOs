@@ -183,9 +183,12 @@ $(B)/gen/%.cvm1: mercury/langsec/grammars/%.comic $(B)/comic-rs
 CAPS_OPEN_OBJ := $(patsubst %,$(O)/mercury/capsules/%.o,sha256 ed25519 node_id capsule_open)
 CAPS_SEAL_OBJ := $(CAPS_OPEN_OBJ) $(O)/mercury/capsules/capsule_seal.o
 # Claves por enlace (tools/mkkeys.c): de keys/<enlace>.seed si existe; si no, efímeras públicas.
-LINKS    := gate_slot0 gate_slot1 shadow_twin0
+LINKS    := gate_slot0 gate_slot1 gate_slot2 shadow_twin0
 KEYS_DIR ?= keys
-KEY_H    := $(B)/gen/keys/.stamp
+# El nombre del sello lleva la lista de enlaces: agregar uno regenera las cabeceras.
+empty :=
+space := $(empty) $(empty)
+KEY_H    := $(B)/gen/keys/.stamp-$(subst $(space),-,$(LINKS))
 $(B)/mkkeys: tools/mkkeys.c mercury/capsules/ed25519.c mercury/capsules/ed25519.h
 	@mkdir -p $(B)
 	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Imercury/capsules -o $@ tools/mkkeys.c mercury/capsules/ed25519.c
@@ -194,9 +197,11 @@ $(KEY_H): $(B)/mkkeys $(wildcard $(KEYS_DIR)/*.seed)
 	$(Q)$(B)/mkkeys $(B)/gen/keys $(KEYS_DIR) $(LINKS)
 	@touch $@
 $(CAPS_SEAL_OBJ) $(O)/mercury/gate/gate.o: $(CONTRACT_H) $(KEY_H)
-$(O)/mercury/%.o: CFLAGS += -Imercury/capsules -I$(B)/gen/keys
-GATE_OBJ := $(patsubst %,$(O)/mercury/gate/%.o,gate mrepro proto_modbus decoy decoy_tables)
-$(GATE_OBJ): $(CONTRACT_H)
+$(O)/mercury/%.o: CFLAGS += -Imercury/capsules -Imercury/dnp3 -I$(B)/gen/keys
+# DNP3: la etapa de enlace escrita a mano y la tabla de funciones. Las usan el gate y Shadow Twin.
+DNP3_OBJ := $(patsubst %,$(O)/mercury/dnp3/%.o,dnp3_link dnp3_app)
+GATE_OBJ := $(patsubst %,$(O)/mercury/gate/%.o,gate mrepro proto_modbus proto_dnp3 decoy dnp3_decoy decoy_tables) $(DNP3_OBJ)
+$(GATE_OBJ): $(CONTRACT_H) $(KEY_H)
 $(B)/mercury_gate.elf: $(GATE_OBJ) $(CAPS_SEAL_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
@@ -423,14 +428,18 @@ $(B)/host/capsule_intake_test: tests/host/capsule_intake_test.c execution/lucas/
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Imercury/capsules -Iexecution/lucas -I$(B)/gen -o $@ $(filter %.c,$^)
 # El gate real contra un doble mínimo de Microkit: separación entre slots.
-$(B)/host/gate_test: tests/host/gate_test.c $(patsubst %,mercury/gate/%.c,gate mrepro proto_modbus decoy decoy_tables) \
-                     mercury/gate/mrepro.h mercury/gate/decoy.h mercury/gate/proto.h \
-                     $(CAPS_SRC) $(CONTRACT_H) $(KEY_H) \
+$(B)/gen/dnp3_test_frames.h: tests/dnp3_test_frames.py tests/dnp3_frames.py
+	@mkdir -p $(dir $@)
+	$(Q)python3 tests/dnp3_test_frames.py --c > $@
+GATE_SRC := $(patsubst %,mercury/gate/%.c,gate mrepro proto_modbus proto_dnp3 decoy dnp3_decoy decoy_tables) \
+            mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_app.c
+$(B)/host/gate_test: tests/host/gate_test.c $(GATE_SRC) $(wildcard mercury/gate/*.h mercury/dnp3/*.h) \
+                     $(CAPS_SRC) $(CONTRACT_H) $(KEY_H) $(B)/gen/dnp3_test_frames.h \
                      $(wildcard tests/host/stubs/*.h tests/host/stubs/sddf/util/*.h core/ipc_contracts/include/sot/*.h) \
                      system/include/layout.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Itests/host/stubs -Icore/ipc_contracts/include -Isystem/include \
-	    -Imercury/capsules -Imercury/gate -I$(B)/gen -I$(B)/gen/keys -o $@ $(filter %.c,$^)
+	    -Imercury/capsules -Imercury/gate -Imercury/dnp3 -I$(B)/gen -I$(B)/gen/keys -o $@ $(filter %.c,$^)
 # DNP3: la etapa de enlace escrita a mano y los dos reconocedores generados, contra un
 # corpus cuyo veredicto esperado calcula un modelo independiente (tests/dnp3_vectors.py).
 $(B)/host/dnp3_vectors.txt: tests/dnp3_vectors.py tests/dnp3_frames.py

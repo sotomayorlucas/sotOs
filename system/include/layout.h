@@ -47,13 +47,17 @@
  * ruteo completa: net_stack escucha en estos puertos y el gate manda cada
  * conexión al slot de su puerto, y a ningún otro. Un puerto que no figura acá
  * no escucha.
- *   slot 0  LucAs     (lucas_slot_0)     :502
- *   slot 1  sotHyper  (sothyper_vmm_0)   :5020
- * En QEMU, el Makefile publica :502 en 127.0.0.1:15020 y :5020 en 127.0.0.1:25020. */
-#define L_SLOT_COUNT        2
+ *   slot 0  LucAs     (lucas_slot_0)     :502     Modbus/TCP
+ *   slot 1  sotHyper  (sothyper_vmm_0)   :5020    Modbus/TCP
+ *   slot 2  LucAs     (lucas_slot_2)     :20000   DNP3 (el puerto que le asigna IANA)
+ * Qué protocolo habla cada uno lo declara la tabla de mercury_gate, no este archivo.
+ * En QEMU, el Makefile publica :502 en 127.0.0.1:15020, :5020 en 127.0.0.1:25020 y
+ * :20000 en 127.0.0.1:35020. */
+#define L_SLOT_COUNT        3
 #define L_SLOT0_PORT        502
 #define L_SLOT1_PORT        5020
-#define L_SLOT_PORTS        { L_SLOT0_PORT, L_SLOT1_PORT }
+#define L_SLOT2_PORT        20000
+#define L_SLOT_PORTS        { L_SLOT0_PORT, L_SLOT1_PORT, L_SLOT2_PORT }
 
 /* Cupo de conexiones: cada slot tiene L_SLOT_CONNS lugares PROPIOS, en net_stack y en
  * el gate. Quien llena los de un puerto no ocupa ninguno del otro. Entre net_stack y

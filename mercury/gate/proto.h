@@ -29,7 +29,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* El mensaje más largo de cualquier protocolo: hay lugar para una trama DNP3 con LEN = 255. */
+/* El mensaje más largo de cualquier protocolo (una trama DNP3 con LEN = 255). */
 #define PROTO_MSG_MAX 292u
 
 /* Estados de rechazo de una etapa anterior al reconocedor generado. */
@@ -88,3 +88,4 @@ typedef struct gate_proto {
 } gate_proto_t;
 
 extern const gate_proto_t proto_modbus_tcp;     /* proto_modbus.c */
+extern const gate_proto_t proto_dnp3;           /* proto_dnp3.c */
