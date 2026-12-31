@@ -28,7 +28,7 @@
 #define FLOOD_ROUNDS 30000u
 
 /* setvar_vaddr en el SDF: los mismos de lucas.c. */
-uintptr_t guest_vaddr, gate_vaddr, wl_ctrl_vaddr, wl_shm_vaddr, ctl_vaddr;
+uintptr_t guest_vaddr, gate_vaddr, wl_ctrl_vaddr, wl_shm_vaddr, ctl_vaddr, z_surf_vaddr, z_done_vaddr, z_cap_vaddr;
 
 enum { CONTROL, GARBAGE, WRONG_SEQUENCE, TWICE, FOREIGN, STALE_EPOCH, BAD_RECORDS, BAD_TAIL, BAD_LENGTH, BAD_HEAD, FLOOD,
        COMPOSITOR, SHELL, READ_ONLY_MEMORY, NATTACKS };
@@ -264,6 +264,7 @@ void init(void)
     /* Una ventana que dice ser la terminal del operador. */
     wlc_init(&window, (void *)wl_ctrl_vaddr, L_WL_RING, (void *)wl_shm_vaddr, L_WL_SHM_SIZE, CH_COMPOSITOR,
              "sotos-term", "sotos-term");
+    wlc_attach_z(&window, (void *)z_surf_vaddr, (const void *)z_done_vaddr);
     sddf_dprintf("hostil: listo\n");
 }
 

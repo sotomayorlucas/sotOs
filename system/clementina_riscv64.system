@@ -202,6 +202,25 @@
   <memory_region name="mr_wl_term_ctrl_b2a" size="0x3000" />
   <memory_region name="mr_wl_term_ctrl_b2a_ack" size="0x1000" />
   <memory_region name="mr_wl_term_shm"  size="0x400000" page_size="0x200000" />
+  <!-- Z Server (v1.1). z-core y z-wm se hablan por un anillo de eventos (lo escribe z-core) y
+       una escena (la escribe z-wm): sot/zwm.h. Cada cliente tiene además una página donde
+       describe sus superficies (la escribe él) y otra donde z-core le contesta (la escribe
+       z-core): sot/zsurface.h. Las de captura las escribe z-core y las lee su cliente. -->
+  <memory_region name="mr_z_wm_events" size="0x3000" />
+  <memory_region name="mr_z_wm_events_ack" size="0x1000" />
+  <memory_region name="mr_z_wm_scene" size="0x1000" />
+  <memory_region name="mr_z_term_surf" size="0x1000" />
+  <memory_region name="mr_z_term_done" size="0x1000" />
+  <memory_region name="mr_z_launcher_surf" size="0x1000" />
+  <memory_region name="mr_z_launcher_done" size="0x1000" />
+  <memory_region name="mr_z_mercui_surf" size="0x1000" />
+  <memory_region name="mr_z_mercui_done" size="0x1000" />
+  <memory_region name="mr_z_slot0_surf" size="0x1000" />
+  <memory_region name="mr_z_slot0_done" size="0x1000" />
+  <memory_region name="mr_z_slot2_surf" size="0x1000" />
+  <memory_region name="mr_z_slot2_done" size="0x1000" />
+  <memory_region name="mr_z_slot0_cap" size="0x400000" page_size="0x200000" />
+  <memory_region name="mr_z_slot2_cap" size="0x400000" page_size="0x200000" />
   <memory_region name="mr_pty_term_shell_a2b" size="0x3000" />
   <memory_region name="mr_pty_term_shell_a2b_ack" size="0x1000" />
   <memory_region name="mr_pty_term_shell_b2a" size="0x3000" />
@@ -339,6 +358,9 @@
     <map mr="mr_ctl_shell_slot0_b2a" vaddr="0x40024000" perms="rw" />
     <map mr="mr_ctl_shell_slot0_b2a_ack" vaddr="0x40027000" perms="r" />
     <map mr="mr_wl_slot0_shm"      vaddr="0x40200000" perms="rw" setvar_vaddr="wl_shm_vaddr" />
+    <map mr="mr_z_slot0_surf" vaddr="0x40600000" perms="rw" setvar_vaddr="z_surf_vaddr" />
+    <map mr="mr_z_slot0_done" vaddr="0x40601000" perms="r"  setvar_vaddr="z_done_vaddr" />
+    <map mr="mr_z_slot0_cap"  vaddr="0x40800000" perms="r"  setvar_vaddr="z_cap_vaddr" />
     <protection_domain name="sotbox_0" id="0" priority="90" budget="5000" period="20000">
       <program_image path="sotbox_stub.elf" />
       <map mr="mr_slot0_guest" vaddr="0x400000" perms="rwx" />
@@ -364,6 +386,9 @@
     <map mr="mr_ctl_shell_slot2_b2a" vaddr="0x40024000" perms="rw" />
     <map mr="mr_ctl_shell_slot2_b2a_ack" vaddr="0x40027000" perms="r" />
     <map mr="mr_wl_slot2_shm"      vaddr="0x40200000" perms="rw" setvar_vaddr="wl_shm_vaddr" />
+    <map mr="mr_z_slot2_surf" vaddr="0x40600000" perms="rw" setvar_vaddr="z_surf_vaddr" />
+    <map mr="mr_z_slot2_done" vaddr="0x40601000" perms="r"  setvar_vaddr="z_done_vaddr" />
+    <map mr="mr_z_slot2_cap"  vaddr="0x40800000" perms="r"  setvar_vaddr="z_cap_vaddr" />
     <protection_domain name="sotbox_2" id="0" priority="90" budget="5000" period="20000">
       <program_image path="sotbox_stub.elf" />
       <map mr="mr_slot2_guest" vaddr="0x400000" perms="rwx" />
@@ -435,6 +460,12 @@
        usa timer_driver, que es del lado de la red. Prioridad apenas por encima de
        mercury_shadow para que el aviso no se atrase; su presupuesto es mínimo. -->
   <protection_domain name="shadow_tick" priority="151" budget="500" period="100000">
+    <program_image path="shadow_tick.elf" />
+  </protection_domain>
+
+  <!-- El tic del watchdog de z-wm: el mismo programa que shadow_tick, otro PD. Sin memoria
+       compartida ni dispositivo; un solo canal, con z-core. Período: 100 ms. -->
+  <protection_domain name="z_tick" priority="201" budget="500" period="100000">
     <program_image path="shadow_tick.elf" />
   </protection_domain>
 
@@ -542,6 +573,8 @@
     <map mr="mr_ctl_launcher_orch_b2a" vaddr="0x40014000" perms="r" />
     <map mr="mr_ctl_launcher_orch_b2a_ack" vaddr="0x40017000" perms="rw" />
     <map mr="mr_wl_launcher_shm"   vaddr="0x40200000" perms="rw" setvar_vaddr="wl_shm_vaddr" />
+    <map mr="mr_z_launcher_surf" vaddr="0x40600000" perms="rw" setvar_vaddr="z_surf_vaddr" />
+    <map mr="mr_z_launcher_done" vaddr="0x40601000" perms="r"  setvar_vaddr="z_done_vaddr" />
   </protection_domain>
 
   <!-- Monitor: todo lo que comparte con Mercury es de solo lectura. -->
@@ -555,6 +588,8 @@
     <map mr="mr_merc_events"    vaddr="0x40020000" perms="r"  setvar_vaddr="gate_events_vaddr" />
     <map mr="mr_shadow_events"  vaddr="0x40030000" perms="r"  setvar_vaddr="shadow_events_vaddr" />
     <map mr="mr_wl_mercui_shm"  vaddr="0x40200000" perms="rw" setvar_vaddr="wl_shm_vaddr" />
+    <map mr="mr_z_mercui_surf" vaddr="0x40600000" perms="rw" setvar_vaddr="z_surf_vaddr" />
+    <map mr="mr_z_mercui_done" vaddr="0x40601000" perms="r"  setvar_vaddr="z_done_vaddr" />
   </protection_domain>
 
   <!-- ESCRITORIO. El driver de GPU (sDDF) recibe la dirección física del framebuffer
@@ -575,10 +610,10 @@
     <setvar symbol="gpu_client_data_paddr" region_paddr="mr_fb_scanout" />
   </protection_domain>
 
-  <!-- Compositor: dueño del framebuffer y de las teclas. Decide el marco de cada ventana
-       por el canal por el que llegó. -->
-  <protection_domain name="compositor" priority="200" budget="6000" period="10000" stack_size="0x10000">
-    <program_image path="compositor.elf" />
+  <!-- z-core (hasta v1.0, "el compositor"): dueño del framebuffer y de las teclas. El dominio
+       de confianza de cada ventana, y con él su marco, salen del canal por el que llegó. -->
+  <protection_domain name="z_core" priority="200" budget="6000" period="10000" stack_size="0x10000">
+    <program_image path="z_core.elf" />
     <map mr="mr_gpu_events"    vaddr="0x40000000" perms="rw" setvar_vaddr="gpu_events" />
     <map mr="mr_gpu_req"       vaddr="0x40200000" perms="rw" setvar_vaddr="gpu_req_queue" />
     <map mr="mr_gpu_resp"      vaddr="0x40400000" perms="rw" setvar_vaddr="gpu_resp_queue" />
@@ -612,6 +647,31 @@
     <map mr="mr_wl_slot2_ctrl_b2a" vaddr="0x47004000" perms="rw" />
     <map mr="mr_wl_slot2_ctrl_b2a_ack" vaddr="0x47007000" perms="r" />
     <map mr="mr_wl_slot2_shm"  vaddr="0x47200000" perms="r"  setvar_vaddr="wl_slot2_shm_vaddr" />
+    <map mr="mr_z_wm_events"     vaddr="0x50100000" perms="rw" setvar_vaddr="wm_events_vaddr" />
+    <map mr="mr_z_wm_events_ack" vaddr="0x50103000" perms="r" />
+    <map mr="mr_z_wm_scene"      vaddr="0x50104000" perms="r"  setvar_vaddr="wm_scene_vaddr" />
+    <map mr="mr_z_term_surf" vaddr="0x50000000" perms="r"  setvar_vaddr="z_term_surf_vaddr" />
+    <map mr="mr_z_term_done" vaddr="0x50001000" perms="rw" setvar_vaddr="z_term_done_vaddr" />
+    <map mr="mr_z_launcher_surf" vaddr="0x50002000" perms="r"  setvar_vaddr="z_launcher_surf_vaddr" />
+    <map mr="mr_z_launcher_done" vaddr="0x50003000" perms="rw" setvar_vaddr="z_launcher_done_vaddr" />
+    <map mr="mr_z_mercui_surf" vaddr="0x50004000" perms="r"  setvar_vaddr="z_mercui_surf_vaddr" />
+    <map mr="mr_z_mercui_done" vaddr="0x50005000" perms="rw" setvar_vaddr="z_mercui_done_vaddr" />
+    <map mr="mr_z_slot0_surf" vaddr="0x50006000" perms="r"  setvar_vaddr="z_slot0_surf_vaddr" />
+    <map mr="mr_z_slot0_done" vaddr="0x50007000" perms="rw" setvar_vaddr="z_slot0_done_vaddr" />
+    <map mr="mr_z_slot2_surf" vaddr="0x50008000" perms="r"  setvar_vaddr="z_slot2_surf_vaddr" />
+    <map mr="mr_z_slot2_done" vaddr="0x50009000" perms="rw" setvar_vaddr="z_slot2_done_vaddr" />
+    <map mr="mr_z_slot0_cap"  vaddr="0x52000000" perms="rw" setvar_vaddr="z_slot0_cap_vaddr" />
+    <map mr="mr_z_slot2_cap"  vaddr="0x52400000" perms="rw" setvar_vaddr="z_slot2_cap_vaddr" />
+    <!-- z-wm, la política de ventanas. Es hijo de z-core, que por eso recibe sus faltas y lo
+         puede reiniciar. No mapea píxeles, ni la pantalla, ni la entrada: solo su anillo de
+         eventos, su escena, y un canal con z-core. Menos prioridad que z-core: aunque gire
+         sin parar no le saca el procesador. -->
+    <protection_domain name="z_wm" id="0" priority="195" budget="2000" period="10000" stack_size="0x10000">
+      <program_image path="z_wm.elf" />
+      <map mr="mr_z_wm_events"     vaddr="0x40000000" perms="r"  setvar_vaddr="events_vaddr" />
+      <map mr="mr_z_wm_events_ack" vaddr="0x40003000" perms="rw" />
+      <map mr="mr_z_wm_scene"      vaddr="0x40004000" perms="rw" setvar_vaddr="scene_vaddr" />
+    </protection_domain>
   </protection_domain>
 
   <!-- Consola del operador y orquestador. Sus canales de control son toda su autoridad. -->
@@ -659,6 +719,8 @@
     <map mr="mr_wl_term_ctrl_b2a" vaddr="0x40004000" perms="r" />
     <map mr="mr_wl_term_ctrl_b2a_ack" vaddr="0x40007000" perms="rw" />
     <map mr="mr_wl_term_shm"    vaddr="0x40200000" perms="rw" setvar_vaddr="wl_shm_vaddr" />
+    <map mr="mr_z_term_surf" vaddr="0x40600000" perms="rw" setvar_vaddr="z_surf_vaddr" />
+    <map mr="mr_z_term_done" vaddr="0x40601000" perms="r"  setvar_vaddr="z_done_vaddr" />
     <map mr="mr_pty_term_shell_a2b" vaddr="0x41000000" perms="r" setvar_vaddr="pty_vaddr" />
     <map mr="mr_pty_term_shell_a2b_ack" vaddr="0x41003000" perms="rw" />
     <map mr="mr_pty_term_shell_b2a" vaddr="0x41004000" perms="rw" />
@@ -668,15 +730,15 @@
   <!-- ==================== CANALES ==================== -->
   <channel>
     <end pd="virtio_gpu_drv" id="1" />
-    <end pd="compositor"     id="1" />
+    <end pd="z_core"     id="1" />
   </channel>
   <channel>
     <end pd="virtio_input_drv" id="1" />
-    <end pd="compositor"       id="2" />
+    <end pd="z_core"       id="2" />
   </channel>
   <channel>
     <end pd="sotos_term" id="1" />
-    <end pd="compositor" id="10" />
+    <end pd="z_core" id="10" />
   </channel>
   <channel>
     <end pd="sotos_term" id="2" />
@@ -716,7 +778,7 @@
   </channel>
   <channel>
     <end pd="mercury_gate" id="5" />
-    <end pd="compositor"   id="4" />
+    <end pd="z_core"   id="4" />
   </channel>
   <channel>
     <end pd="mercury_gate" id="3" />
@@ -724,7 +786,7 @@
   </channel>
   <channel>
     <end pd="lucas_slot_0" id="2" />
-    <end pd="compositor"   id="20" />
+    <end pd="z_core"   id="20" />
   </channel>
   <channel>
     <end pd="lucas_slot_0" id="3" />
@@ -736,7 +798,7 @@
   </channel>
   <channel>
     <end pd="lucas_slot_2" id="2" />
-    <end pd="compositor"   id="22" />
+    <end pd="z_core"   id="22" />
   </channel>
   <channel>
     <end pd="lucas_slot_2" id="3" />
@@ -772,7 +834,7 @@
   </channel>
   <channel>
     <end pd="sot_launcher" id="1" />
-    <end pd="compositor"   id="11" />
+    <end pd="z_core"   id="11" />
   </channel>
   <channel>
     <end pd="sot_launcher" id="2" />
@@ -792,7 +854,7 @@
   </channel>
   <channel>
     <end pd="mercury_ui" id="1" />
-    <end pd="compositor" id="12" />
+    <end pd="z_core" id="12" />
   </channel>
   <channel>
     <end pd="mercury_ui"   id="2" />
@@ -818,5 +880,13 @@
   <channel>
     <end pd="mercury_shadow" id="10" />
     <end pd="twin_slot_3" id="3" />
+  </channel>
+  <channel>
+    <end pd="z_core" id="5" />
+    <end pd="z_wm"   id="1" />
+  </channel>
+  <channel>
+    <end pd="z_tick" id="1" />
+    <end pd="z_core" id="6" />
   </channel>
 </system>

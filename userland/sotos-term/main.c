@@ -18,7 +18,7 @@
 #define CH_COMPOSITOR 1
 #define CH_SHELL 2
 
-uintptr_t wl_ctrl_vaddr, wl_shm_vaddr, pty_vaddr;
+uintptr_t wl_ctrl_vaddr, wl_shm_vaddr, z_surf_vaddr, z_done_vaddr, pty_vaddr;
 
 static wlc_t wl;
 static vt_t vt;
@@ -46,6 +46,7 @@ void init(void)
     sot_duplex_open(&pty, (void *)pty_vaddr, L_PTY_RING, 1);
     vt_init(&vt, 80, 24);
     wlc_init(&wl, (void *)wl_ctrl_vaddr, L_WL_RING, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR, "sotsh", "sotos-term");
+    wlc_attach_z(&wl, (void *)z_surf_vaddr, (const void *)z_done_vaddr);
 }
 
 void notified(microkit_channel ch)

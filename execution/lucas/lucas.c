@@ -104,6 +104,10 @@ static image_intake_t loaded;
 
 /* setvar_vaddr en el SDF */
 uintptr_t guest_vaddr, gate_vaddr, wl_ctrl_vaddr, wl_shm_vaddr, ctl_vaddr;
+/* Las páginas de Z Server de los slots con ventana (sot/zsurface.h). La de captura está
+ * mapeada porque el slot puede pedir una (y recibe la que z-core arma para él); este
+ * servidor no la pide ni la lee. */
+uintptr_t z_surf_vaddr, z_done_vaddr, z_cap_vaddr;
 
 extern const uint8_t guest_image[], guest_image_end[];
 
@@ -839,6 +843,7 @@ void init(void)
     if (has_window) {
         wlc_init(&window, (void *)wl_ctrl_vaddr, L_WL_RING, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR,
                  SLOT_GUEST_NAME, "lucas-console");
+        wlc_attach_z(&window, (void *)z_surf_vaddr, (const void *)z_done_vaddr);
     }
     slot_start();
     flush_outputs();

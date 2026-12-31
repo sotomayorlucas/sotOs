@@ -733,7 +733,7 @@ def main():
     tmp = os.path.join(q.dir, 'screen.ppm')
     try:
         print('arranque')
-        q.wait_serial('compositor: scanout', 30, split_ok=True)
+        q.wait_serial('z_core: scanout', 30, split_ok=True)
         q.wait_serial('mercury_gate: listo', 30, split_ok=True)
         q.wait_serial('mercury_shadow: listo', 30, split_ok=True)
         check('seL4 + Microkit arrancan hasta el compositor', True)

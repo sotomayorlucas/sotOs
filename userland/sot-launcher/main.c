@@ -23,7 +23,7 @@
 #define CH_ORCH 2
 
 /* setvar_vaddr en el SDF */
-uintptr_t wl_ctrl_vaddr, wl_shm_vaddr, ctl_vaddr;
+uintptr_t wl_ctrl_vaddr, wl_shm_vaddr, z_surf_vaddr, z_done_vaddr, ctl_vaddr;
 
 typedef struct action {
     const char *label;
@@ -137,6 +137,7 @@ void init(void)
     sot_duplex_open(&orch, (void *)ctl_vaddr, L_CTL_RING, 0);
     wlc_init(&window, (void *)wl_ctrl_vaddr, L_WL_RING, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR,
              "lanzador", "sot-launcher");
+    wlc_attach_z(&window, (void *)z_surf_vaddr, (const void *)z_done_vaddr);
 }
 
 void notified(microkit_channel ch)

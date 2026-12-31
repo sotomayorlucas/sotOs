@@ -116,6 +116,9 @@ typedef struct wlt {
  * `arena` es memoria privada de quien llama, de `arena_bytes`. */
 void wlt_init(wlt_t *t, void *wl_ctrl, uint32_t ring_bytes, uint8_t *shm, uint32_t shm_bytes, uint8_t *arena,
               uint32_t arena_bytes);
+/* La página de sot/zsurface.h de este cliente, si el sistema tiene compositor: el puente deja
+ * ahí qué buffer hay que mostrar en cada commit. */
+void wlt_attach_z(wlt_t *t, void *surf_page);
 /* El invitado se detuvo o se reinicia: se cierra su conexión y el túnel
  * vuelve al estado inicial. */
 void wlt_reset(wlt_t *t);

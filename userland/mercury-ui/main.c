@@ -20,7 +20,7 @@
 #define CH_SHADOW 3
 
 /* setvar_vaddr en el SDF */
-uintptr_t wl_ctrl_vaddr, wl_shm_vaddr, status_vaddr, gate_events_vaddr, shadow_events_vaddr;
+uintptr_t wl_ctrl_vaddr, wl_shm_vaddr, z_surf_vaddr, z_done_vaddr, status_vaddr, gate_events_vaddr, shadow_events_vaddr;
 
 #define COL_BG      0x000C1016u
 #define COL_TEXT    0x00D8D8D8u
@@ -203,6 +203,7 @@ void init(void)
     shadow_cap = gate_cap;
     wlc_init(&window, (void *)wl_ctrl_vaddr, L_WL_RING, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR,
              "frontera en vivo", "mercury-ui");
+    wlc_attach_z(&window, (void *)z_surf_vaddr, (const void *)z_done_vaddr);
 }
 
 void notified(microkit_channel ch)

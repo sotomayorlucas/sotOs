@@ -43,6 +43,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <sot/wl.h>
+#include <sot/zsurface.h>
 
 #define WB_MAX_OBJ 64
 #define WB_MAX_POOLS 4
@@ -73,6 +74,7 @@ typedef struct wb_obj {
     uint8_t type;               /* 0 = libre */
     uint8_t pool;               /* buffer: índice de su pool */
     uint32_t off, w, h, stride; /* buffer: geometría dentro del pool del cliente */
+    uint32_t format;            /* buffer: el de wl_shm */
     uint32_t attached;          /* superficie: buffer adjunto y sin confirmar */
     uint32_t committed;         /* superficie: último buffer cuyos píxeles se copiaron */
     bool attach_new;            /* superficie: el buffer cambió desde el último commit */
@@ -112,6 +114,7 @@ typedef struct wb {
     uint32_t out_len;
     int out_fds[WB_MAX_FDS];
     uint32_t out_nfds;
+    z_client_ctrl_t *z;         /* la página donde se describen las superficies para z-core, o NULL */
     uint64_t pixels_copied;     /* bytes de píxeles que salieron del invitado */
     uint32_t commits;
 } wb_t;
@@ -119,6 +122,11 @@ typedef struct wb {
 /* `ctrl` es la base del par de anillos vista desde el cliente (extremo A). */
 void wb_init(wb_t *b, void *ctrl, uint32_t ring_bytes, uint8_t *shm, uint32_t shm_size, const wb_ops_t *ops,
              void *ctx);
+
+/* La página de sot/zsurface.h de este cliente. Desde que se la da, cada commit
+ * deja ahí qué buffer de la región shm hay que mostrar: es lo que z-core valida y
+ * usa para leer píxeles. Sin ella el puente funciona igual (las pruebas de host). */
+void wb_attach_z(wb_t *b, void *surf_page);
 
 /* El cliente abrió / cerró su socket. Cerrar suelta todo y le avisa al compositor. */
 bool wb_connect(wb_t *b);

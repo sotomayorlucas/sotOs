@@ -119,6 +119,9 @@
 #define L_CTL_RING     0x3000ull    /* plano de control (sot/ctl.h) */
 #define L_WL_RING      0x3000ull    /* mensajes Wayland (sot/wl.h) */
 #define L_WL_SHM_SIZE  0x400000ull  /* región de píxeles de un cliente (mr_wl_*_shm) */
+#define L_Z_PAGE       0x1000ull    /* cada página de sot/zsurface.h (mr_z_*_surf, mr_z_*_done) */
+#define L_Z_CAP_SIZE   0x400000ull  /* región de captura de un cliente (mr_z_*_cap) */
+#define L_Z_WM_RING    0x3000ull    /* eventos de z-core a z-wm (sot/zwm.h) */
 #define L_PTY_RING     0x3000ull    /* bytes terminal <-> shell */
 #define L_INPUT_RING   0x2000ull    /* eventos de entrada (simple) */
 #define L_CON_RING     0x3000ull    /* consola de una nanoVM <-> sotsh_orch */

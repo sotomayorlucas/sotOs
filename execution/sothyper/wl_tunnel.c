@@ -437,6 +437,13 @@ void wlt_init(wlt_t *t, void *wl_ctrl, uint32_t ring_bytes, uint8_t *shm, uint32
     }
 }
 
+void wlt_attach_z(wlt_t *t, void *surf_page)
+{
+    if (t->has_bridge && surf_page) {
+        wb_attach_z(&t->bridge, surf_page);
+    }
+}
+
 void wlt_reset(wlt_t *t)
 {
     disconnect_local(t);
