@@ -62,6 +62,7 @@ uintptr_t wl_launcher_ctrl_vaddr, wl_launcher_shm_vaddr;
 uintptr_t wl_mercui_ctrl_vaddr, wl_mercui_shm_vaddr;
 uintptr_t wl_slot0_ctrl_vaddr, wl_slot0_shm_vaddr;
 uintptr_t wl_slot1_ctrl_vaddr, wl_slot1_shm_vaddr;
+uintptr_t wl_slot2_ctrl_vaddr, wl_slot2_shm_vaddr;
 
 /* ------------------------------------------------------------------ */
 /* Clientes: la tabla estática de la que sale toda identidad           */
@@ -81,7 +82,7 @@ typedef struct client {
     wls_client_t wl;
 } client_t;
 
-#define NCLIENTS 5
+#define NCLIENTS 6
 static client_t clients[NCLIENTS] = {
     { .label = "sotos-term",   .kind = "nativo", .klass = CLASS_OPERATOR, .ch = 10,
       .ctrl_p = &wl_term_ctrl_vaddr, .shm_p = &wl_term_shm_vaddr },
@@ -95,6 +96,10 @@ static client_t clients[NCLIENTS] = {
      * un cliente Wayland del invitado. Para el compositor es un sotBox más. */
     { .label = "slot1",        .kind = "sotHyper", .klass = CLASS_SOTBOX, .ch = 21, .governed = true,
       .ctrl_p = &wl_slot1_ctrl_vaddr, .shm_p = &wl_slot1_shm_vaddr },
+    /* El slot 2 es otro proceso sobre LucAs (la estación remota DNP3). Va al final de la
+     * tabla para que las ventanas que ya había conserven su número. */
+    { .label = "slot2",        .kind = "lucAs",  .klass = CLASS_SOTBOX,   .ch = 22, .governed = true,
+      .ctrl_p = &wl_slot2_ctrl_vaddr, .shm_p = &wl_slot2_shm_vaddr },
 };
 
 /* Una ventana es (cliente, superficie): su id en `scene` sale de los dos. */

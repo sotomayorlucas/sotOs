@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Prueba de humo del corte vertical v0.1 y del escritorio interactivo de v0.2,
-sobre la imagen real en QEMU.
+"""Prueba de humo del corte vertical v0.1, del escritorio interactivo de v0.2 y
+del segundo protocolo de v0.4, sobre la imagen real en QEMU.
 
 No hay dobles: el cliente Modbus corre en el host y habla por TCP con el
 dispositivo virtio-net del invitado; las teclas entran por el dispositivo
@@ -9,12 +9,18 @@ virtio-keyboard y el puntero por el dispositivo virtio-tablet; lo que se
 verifica son las respuestas que vuelven por la red, el serie de depuración y
 píxeles de la pantalla.
 
-Todo pasa en UN arranque de la imagen del escritorio, con los dos slots a la
-vez: red -> Mercury -> slot 0 (un proceso Linux sobre LucAs), red -> Mercury ->
-slot 1 (un Linux entero en una nanoVM de sotHyper), Shadow Twin, y el camino
-completo de una ventana Wayland que nace dentro de la nanoVM: wl_demo (cliente
-Wayland de socket) -> wl_proxy (en el invitado) -> tunel por una consola virtio
--> wayland_bridge en el VMM -> compositor, con puntero, foco por clic y Super+Esc.
+Todo pasa en UN arranque de la imagen del escritorio, con los tres slots a la
+vez: red -> Mercury -> slot 0 (un proceso Linux sobre LucAs, Modbus/TCP), red ->
+Mercury -> slot 1 (un Linux entero en una nanoVM de sotHyper), red -> Mercury ->
+slot 2 (otro proceso sobre LucAs: una estacion remota DNP3 sobre opendnp3 sin
+modificar), Shadow Twin auditando los dos slots LucAs, y el camino completo de
+una ventana Wayland que nace dentro de la nanoVM: wl_demo (cliente Wayland de
+socket) -> wl_proxy (en el invitado) -> tunel por una consola virtio ->
+wayland_bridge en el VMM -> compositor, con puntero, foco por clic y Super+Esc.
+
+Las tramas DNP3 que se mandan, y las que se espera que arme el gate (negativas
+y señuelos, con sus CRC), salen de tests/dnp3_test_frames.py, que no comparte
+codigo con el sistema.
 
 El invitado de la nanoVM no tiene serie: lo que se sabe de el se sabe por la
 red y por los pixeles de la pantalla. Lo que informa sotsh de ese slot lo lee
@@ -33,6 +39,9 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dnp3_frames
+from dnp3_guest_on_linux import CLASS_0 as DNP3_CLASS_0
+from dnp3_test_frames import FRAMES as DNP3
 from qemu_harness import Qemu
 
 READ_0_2 = '000100000006010300000002'        # leer 2 registros desde 0
@@ -53,17 +62,21 @@ AMBER = (0xD0, 0x8A, 0x20)
 PURPLE = (0xB0, 0x50, 0xC8)
 
 # ---- escritorio interactivo: geometría del mosaico en 1280x800 ----
-# Ventana principal de wl_demo (slot 1, la nanoVM): tercer tercio de la columna derecha.
-DEMO_ORIGIN = (652, 560)                 # esquina de su contenido
-DEMO_CLICK_BOX = (652 + 40, 560 + 80)    # centro del cuadro que cambia con cada clic
-DEMO_KEY_BOX = (652 + 104, 560 + 80)     # centro del cuadro que cambia con cada tecla
-DEMO_NEUTRAL = (1100, 760)               # contenido de wl_demo donde no hay nada
-DEMO_FRAME = (1278, 700)                 # borde derecho de su marco
+# La columna derecha (desde x = 648) tiene cuatro ventanas de 194 píxeles de alto, debajo de la
+# barra de 24: slot 0 (y = 24), mercury-ui (218), wl_demo del slot 1 (412) y slot 2 (606).
+# Hasta v0.3 eran tres; el slot 2 se agregó al final y las demás se achicaron.
+# Ventana principal de wl_demo (slot 1, la nanoVM): la tercera de la columna derecha.
+DEMO_ORIGIN = (652, 432)                 # esquina de su contenido
+DEMO_CLICK_BOX = (652 + 40, 432 + 80)    # centro del cuadro que cambia con cada clic
+DEMO_KEY_BOX = (652 + 104, 432 + 80)     # centro del cuadro que cambia con cada tecla
+DEMO_NEUTRAL = (1100, 590)               # contenido de wl_demo donde no hay nada
+DEMO_FRAME = (1278, 500)                 # borde derecho de su marco
+SLOT2_FRAME = (1278, 700)                # borde derecho del marco de la ventana del slot 2
 # Segunda ventana de wl_demo: flotante, sobre la terminal.
 FLOAT_TITLE = (300, 334)
 FLOAT_BORDER = (241, 450)                # su borde izquierdo
 FLOAT_MOVE = (200, 120)                  # cuánto se la arrastra
-PARK = (900, 420)                        # donde se deja el puntero para que no tape lo que se mide
+PARK = (900, 330)                        # donde se deja el puntero (sobre mercury-ui) para que no tape lo que se mide
 RED, GREEN, WHITE_BOX = (0xD0, 0x30, 0x30), (0x30, 0xB0, 0x40), (0xF0, 0xF0, 0xF0)
 YELLOW = (0xD0, 0xC0, 0x30)
 BAR = (0x18, 0x24, 0x30)
@@ -73,14 +86,19 @@ results = []
 
 def check(name, cond, detail=''):
     results.append((name, bool(cond)))
-    print(('  ok   ' if cond else '  FALLA ') + name + (('  [' + detail + ']') if detail and not cond else ''))
+    print(('  ok   ' if cond else '  FALLA ') + name + (('  [' + str(detail) + ']') if detail != '' and not cond else ''))
+
+
+def host_port(q, slot):
+    """El puerto del host que QEMU reenvía al puerto TCP de ese slot."""
+    return (q.host_port, q.host_port1, q.host_port2)[slot]
 
 
 def exchange(q, requests, wait=3.0, slot=0):
     """Abre una conexión al puerto del slot, manda cada pedido y devuelve lo que volvió por cada uno
     ('' = cerraron)."""
     out = []
-    s = socket.create_connection(('127.0.0.1', q.host_port1 if slot else q.host_port), timeout=5)
+    s = socket.create_connection(('127.0.0.1', host_port(q, slot)), timeout=5)
     s.settimeout(wait)
     try:
         for r in requests:
@@ -136,7 +154,7 @@ def two_slots(q, tmp):
     r1 = exchange(q, [WRITE_200, READ_200], slot=1)
     check('control: con rw la escritura al slot 1 si llega', r1[1] == '0008000000050103021234', r1)
 
-    print('sot-launcher: perfil, atenuacion y ciclo de vida de los dos slots')
+    print('sot-launcher: perfil, atenuacion y ciclo de vida de los slots')
     q.key('meta_l', 'spc')                       # Super+Space abre el lanzador
     time.sleep(0.8)
     q.key('7')                                   # "Slot 1 (nanoVM): solo lectura"
@@ -153,7 +171,7 @@ def two_slots(q, tmp):
     q.key('meta_l', 'spc')
     time.sleep(0.6)
 
-    print('el perfil vale para los dos; Shadow Twin audita solo el slot 0')
+    print('el perfil vale para todos; Shadow Twin no audita el slot 1')
     alerts = q.serial().count('alerta TIPO-I')
     r = exchange(q, [BAD_PROTO], slot=1)
     check('fuera de contrato por :5020 en deception: senuelo del gate', r[0] == '000400000003018304', r[0])
@@ -179,8 +197,133 @@ def two_slots(q, tmp):
           dimmed(pixel(q, *DEMO_FRAME, tmp), AMBER), str(pixel(q, *DEMO_FRAME, tmp)))
 
 
+def dnp3_ask(q, frames, wait=3.0):
+    """Una conexión nueva a :20000 (slot 2): manda cada trama y devuelve lo que volvió por cada una, en
+    bytes. b'' = cerraron la conexión; None = sigue abierta y nadie contestó."""
+    out = []
+    s = socket.create_connection(('127.0.0.1', host_port(q, 2)), timeout=5)
+    s.settimeout(wait)
+    try:
+        for frame in frames:
+            try:
+                s.sendall(frame)
+                out.append(s.recv(600))
+            except socket.timeout:
+                out.append(None)
+            except OSError:
+                out.append(b'')
+    finally:
+        s.close()
+    return out
+
+
+def dnp3_user(reply):
+    """(función, IIN1, IIN2, objetos) de una respuesta DNP3 bien armada, o None."""
+    parts = dnp3_frames.deblock(reply) if reply else None
+    if parts is None or len(parts[1]) < 5:
+        return None
+    user = parts[1]
+    return user[2], user[3], user[4], user[5:]
+
+
+def dnp3_slot(q, tmp):
+    """El slot 2 habla DNP3: la misma frontera, otro contrato, otra atenuación y otros señuelos."""
+    def restarted(reply):
+        """¿La estación avisa que no le borraron el bit de reinicio (IIN1.7)?"""
+        user = dnp3_user(reply)
+        return bool(user and user[1] & 0x80)
+
+    def serial_grows(text, count, timeout=20):
+        deadline = time.time() + timeout
+        while q.serial().count(text) < count and time.time() < deadline:
+            time.sleep(0.5)
+        return q.serial().count(text)
+
+    print('segundo protocolo: red -> Mercury -> slot 2 (LucAs, opendnp3 sin modificar), DNP3 por :20000')
+    check('el slot 2 tiene su ventana, con marco de sotBox', near(pixel(q, *SLOT2_FRAME, tmp), AMBER), str(pixel(q, *SLOT2_FRAME, tmp)))
+    r = dnp3_ask(q, [DNP3['READ_CLASS0'], DNP3['DIRECT_OPERATE']])
+    read = dnp3_user(r[0])
+    check('una lectura DNP3 valida llega al legado y vuelve: su telemetria, con los CRC de enlace bien',
+          read and read[0] == dnp3_frames.RESPONSE and read[2] == 0 and read[3] == DNP3_CLASS_0, r[0])
+    operated = dnp3_user(r[1])
+    check('un control valido se ejecuta: el legado contesta el eco de su objeto',
+          operated and operated[2] == 0 and operated[3] == dnp3_frames.crob(1), r[1])
+    check('los mismos bytes por el puerto de Modbus no pertenecen a ese contrato: se corta',
+          exchange(q, [DNP3['READ_CLASS0'].hex()])[0] == '')
+    check('y un pedido Modbus por :20000 tampoco pertenece al de DNP3', dnp3_ask(q, [bytes.fromhex(READ_0_2)]) == [b''])
+
+    print('DNP3: atenuacion semantica, solo lectura')
+    q.type('slot 2 start\n')                    # el legado arranca de nuevo: vuelve a avisar que reinicio
+    time.sleep(2.5)
+    q.type('mercury attenuate slot2 ro\n')
+    time.sleep(1.5)
+    # La segunda lectura es otra (y con otra secuencia): opendnp3 no contesta un pedido idéntico al anterior.
+    r = dnp3_ask(q, [DNP3['READ_CLASS0'], DNP3['WRITE'], DNP3['READ_ANALOGS'], DNP3['DIRECT_OPERATE'], DNP3['SELECT'],
+                     DNP3['OPERATE']])
+    check('READ pasa', dnp3_user(r[0]) and dnp3_user(r[0])[3] == DNP3_CLASS_0 and restarted(r[0]), r[0])
+    check('WRITE se corta en la frontera: contesta el gate, con una respuesta vacia y IIN2.0',
+          r[1] == DNP3['REFUSED_WRITE'], r[1])
+    check('y NO llego al legado: su bit de reinicio sigue encendido', restarted(r[2]), r[2])
+    check('DIRECT_OPERATE se corta', r[3] == DNP3['REFUSED_DIRECT_OPERATE'], r[3])
+    cut = [dnp3_user(x) for x in r[4:6]]
+    check('SELECT y OPERATE se cortan, cada uno por su cuenta',
+          all(u and u[0] == dnp3_frames.RESPONSE and u[2] == 0x01 and u[3] == b'' for u in cut), r[4:6])
+    r0 = exchange(q, [WRITE_100, READ_100])
+    check('la atenuacion es del slot 2: una escritura Modbus al slot 0 sigue pasando', r0[1] == '0003000000050103020abc', r0)
+    q.type('mercury attenuate slot2 rw\n')
+    time.sleep(1.5)
+    r = dnp3_ask(q, [DNP3['WRITE'], DNP3['READ_ANALOGS']])
+    check('control: con rw el mismo WRITE si llega, y apaga el bit de reinicio del legado',
+          dnp3_user(r[0]) and dnp3_user(r[0])[2] == 0 and dnp3_user(r[1]) and not restarted(r[1]), r)
+
+    print('DNP3: perfil deception')
+    q.type('mercury profile deception\n')
+    time.sleep(1.5)
+    q.type('mercury attenuate slot2 none\n')
+    time.sleep(1.5)
+    r = dnp3_ask(q, [DNP3['READ_CLASS0'], DNP3['DIRECT_OPERATE'], DNP3['FUNCTION_15'], DNP3['BAD_BLOCK_CRC'],
+                     DNP3['READ_ANALOGS']], wait=2.0)
+    check('una lectura no permitida recibe la telemetria de la tabla de señuelos del slot, con sus CRC',
+          r[0] == DNP3['DECOY_READ_CLASS0'], r[0])
+    check('un control no permitido recibe el eco de un dispositivo que lo hizo', r[1] == DNP3['DECOY_DIRECT_OPERATE'], r[1])
+    check('una funcion fuera de contrato recibe la negativa de una estacion que no la soporta (IIN2.0)',
+          r[2] == DNP3['DECOY_FUNCTION_15'], r[2])
+    check('a una trama con un CRC malo no se le contesta, como haria una estacion, y la conexion sigue',
+          r[3] is None and r[4] == DNP3['DECOY_READ_ANALOGS'], r[3:5])
+    check('el marco de la ventana del slot 2 muestra el perfil', near(pixel(q, *SLOT2_FRAME, tmp), PURPLE), str(pixel(q, *SLOT2_FRAME, tmp)))
+    q.type('mercury attenuate slot2 rw\n')
+    time.sleep(1.5)
+    q.type('mercury profile hardening\n')
+    time.sleep(1.5)
+
+    print('DNP3: Shadow Twin audita el slot 2 con su propio gemelo y su propio contrato')
+    alerts = q.serial().count('alerta TIPO-I')
+    check('un READ sin encabezados de objeto se corta en la frontera', dnp3_ask(q, [DNP3['READ_NO_OBJECTS']]) == [b''])
+    check('y Shadow Twin encuentra que el legado lo habria atendido sin marcar error: Tipo I en el slot 2',
+          serial_grows('alerta TIPO-I', alerts + 1) == alerts + 1
+          and 'alerta TIPO-I (fc=1, %d bytes) slot2' % len(DNP3['READ_NO_OBJECTS']) in q.serial(), q.serial()[-300:])
+    check('una trama con FCB en 1 se corta', dnp3_ask(q, [DNP3['FCB_SET']]) == [b''])
+    check('y el legado tambien la habria atendido: otro Tipo I', serial_grows('alerta TIPO-I', alerts + 2) == alerts + 2)
+    # El otro sentido: algo que el contrato admite y este legado no hace. opendnp3, con la aplicación
+    # de este invitado, no soporta el reinicio en frío y lo dice en IIN2.0.
+    type_two = q.serial().count('alerta TIPO-II')
+    restart = dnp3_user(dnp3_ask(q, [DNP3['COLD_RESTART']])[0])
+    check('COLD_RESTART pertenece al contrato y pasa; el legado contesta que no lo soporta (IIN2.0)',
+          restart and restart[0] == dnp3_frames.RESPONSE and restart[2] & 0x01, restart)
+    check('y Shadow Twin lo marca Tipo II: el contrato acepta y el legado rechaza',
+          serial_grows('alerta TIPO-II', type_two + 1) == type_two + 1
+          and 'alerta TIPO-II (fc=13, %d bytes) slot2' % len(DNP3['COLD_RESTART']) in q.serial(), q.serial()[-300:])
+    found = q.serial().count('mercury_shadow: alerta')
+    r = dnp3_ask(q, [DNP3['READ_CLASS0'], DNP3['DIRECT_OPERATE'], DNP3['READ_ANALOGS'], DNP3['SELECT'], DNP3['OPERATE']])
+    time.sleep(5.0)
+    serial = q.serial()
+    check('el trafico valido que el legado atiende no genera ningun hallazgo, ni desacuerdo del oraculo comic-vm',
+          all(dnp3_user(x) and dnp3_user(x)[2] == 0 for x in r) and serial.count('mercury_shadow: alerta') == found
+          and 'alerta ORACULO' not in serial, [l for l in serial.splitlines() if 'alerta' in l][-4:])
+
+
 def held_connection(q, slot):
-    s = socket.create_connection(('127.0.0.1', q.host_port1 if slot else q.host_port), timeout=5)
+    s = socket.create_connection(('127.0.0.1', host_port(q, slot)), timeout=5)
     s.settimeout(3.0)
     return s
 
@@ -196,35 +339,62 @@ def ask(s, request):
         return ''
 
 
+MODBUS_READ_OK = '00010000000701030400000001'
+
+
+probes = [0]            # cuántas lecturas DNP3 de prueba se mandaron
+
+
+def read_probe(slot):
+    """Un pedido de lectura válido para el protocolo de ese slot, en hexadecimal. Los de DNP3
+    llevan cada vez otra secuencia, como los de un maestro de verdad: una estación no contesta
+    un pedido idéntico al anterior (lo toma por una retransmisión)."""
+    if slot != 2:
+        return READ_0_2
+    probes[0] += 1
+    return dnp3_frames.request(dnp3_frames.READ, dnp3_frames.CLASS_0, seq=probes[0] % 16).hex()
+
+
+def read_answered(slot, reply):
+    """¿`reply` (hexadecimal) es una respuesta del legado de ese slot a read_probe?"""
+    if slot != 2:
+        return reply == MODBUS_READ_OK
+    try:
+        user = dnp3_user(bytes.fromhex(reply))
+    except ValueError:
+        return False
+    return bool(user and user[0] == dnp3_frames.RESPONSE and user[2] == 0 and len(user[3]) > 0)
+
+
 def quota_isolation(q):
-    """Cada puerto tiene su cupo de conexiones: llenar uno no deja sin lugar al otro (y viceversa)."""
+    """Cada puerto tiene su cupo de conexiones: llenar uno no deja sin lugar a otro."""
     quota = 4                                    # L_SLOT_CONNS de system/include/layout.h
-    for full, other, port in ((0, 1, 502), (1, 0, 5020)):
+    for full, other, port in ((0, 1, 502), (1, 2, 5020), (2, 0, 20000)):
         print('cupos de conexion: se satura :%d' % port)
         refusals = q.serial().count('net_stack: cupo de :%d lleno' % port)
         held = [held_connection(q, full) for _ in range(quota)]
         try:
-            first = ask(held[0], READ_0_2)
+            first = ask(held[0], read_probe(full))
             check('las %d conexiones del cupo de :%d se abren y la primera se atiende' % (quota, port),
-                  first == '00010000000701030400000001', first)
+                  read_answered(full, first), first)
             extra = held_connection(q, full)
-            answer = ask(extra, READ_0_2)
+            answer = ask(extra, read_probe(full))
             extra.close()
             time.sleep(0.5)
             check('una conexion de mas a :%d se corta sin respuesta, y net_stack la cuenta' % port,
                   answer == '' and q.serial().count('net_stack: cupo de :%d lleno' % port) == refusals + 1,
                   '%r %d' % (answer, q.serial().count('net_stack: cupo de :%d lleno' % port)))
-            r = [exchange(q, [READ_0_2], slot=other)[0] for _ in range(quota + 2)]
-            check('con :%d saturado, el otro puerto abre y atiende conexiones nuevas, mas que un cupo entero' % port,
-                  r == ['00010000000701030400000001'] * (quota + 2), str(r))
+            r = [exchange(q, [read_probe(other)], slot=other)[0] for _ in range(quota + 2)]
+            check('con :%d saturado, otro puerto abre y atiende conexiones nuevas, mas que un cupo entero' % port,
+                  all(read_answered(other, x) for x in r), str(r))
             check('y las conexiones que saturan siguen abiertas: la primera todavia contesta',
-                  ask(held[0], READ_0_2) == '00010000000701030400000001')
+                  read_answered(full, ask(held[0], read_probe(full))))
         finally:
             for s in held:
                 s.close()
         time.sleep(1.5)
-        r = exchange(q, [READ_0_2], slot=full)
-        check('al cerrarlas, :%d vuelve a tener lugar' % port, r[0] == '00010000000701030400000001', r[0])
+        r = exchange(q, [read_probe(full)], slot=full)
+        check('al cerrarlas, :%d vuelve a tener lugar' % port, read_answered(full, r[0]), r[0])
 
 
 def pixel(q, x, y, tmp):
@@ -307,7 +477,7 @@ def interactive_desktop(q, tmp, keep):
         os.makedirs(keep, exist_ok=True)
         q.pointer(DEMO_ORIGIN[0] + 60, DEMO_ORIGIN[1] + 96)
         time.sleep(1.5)
-        q.screenshot(os.path.join(keep, 'v03_desktop.png'))
+        q.screenshot(os.path.join(keep, 'v04_desktop.png'))
         q.pointer(*PARK)
 
     print('arrastre y orden de apilado')
@@ -427,6 +597,7 @@ def main():
         check('tras reiniciar el sotBox el estado del legado es el inicial', r[0] == '0003000000050103020064', r[0])
 
         two_slots(q, tmp)
+        dnp3_slot(q, tmp)
         quota_isolation(q)
 
         print('tecla de atencion segura')
@@ -450,6 +621,12 @@ def main():
         shown = q.serial()[start:]
         check('sotsh lee del disco los .mrepro de los Tipo I de este arranque, con su entrada y su CRC64',
               'TIPO-I contrato=E_CONST@2 gemelo=acepta crc64=ok entrada=' + BAD_PROTO in shown, shown[-300:])
+        check('tambien los del slot 2, con el veredicto del contrato DNP3: READ sin objetos y FCB en 1',
+              'slot=2' in shown
+              and 'TIPO-I contrato=E_WHERE@11 gemelo=acepta crc64=ok entrada=' + DNP3['READ_NO_OBJECTS'].hex() in shown
+              and 'TIPO-I contrato=E_WHERE@4 gemelo=acepta crc64=ok entrada=' + DNP3['FCB_SET'].hex() in shown, shown[-600:])
+        check('y el Tipo II: el reinicio en frio que el contrato acepta y el legado rechaza',
+              'TIPO-II contrato=E_OK@0 gemelo=rechaza crc64=ok entrada=' + DNP3['COLD_RESTART'].hex() in shown, shown[-600:])
 
         interactive_desktop(q, tmp, keep)
         slot1_lifecycle(q, tmp)

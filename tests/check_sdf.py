@@ -8,9 +8,10 @@ capacidades que Microkit arma a partir del SDF. Esta prueba lee ese mismo
 archivo y comprueba el grafo. Si alguien agrega un canal o un mapeo que abre un
 atajo, falla acá, antes de arrancar nada.
 
-system/clementina.system es el escritorio unificado: dos slots gobernados por
-el mismo mercury_gate, lucas_slot_0 (un proceso Linux sobre LucAs) y
-sothyper_vmm_0 (una nanoVM con un Linux entero). Lo que se comprueba:
+system/clementina.system es el escritorio unificado: tres slots gobernados por
+el mismo mercury_gate. lucas_slot_0 (un proceso Linux sobre LucAs, Modbus/TCP),
+sothyper_vmm_0 (una nanoVM con un Linux entero) y lucas_slot_2 (otro proceso
+sobre LucAs, DNP3). Lo que se comprueba:
 
   I1   un sotBox no tiene canales y solo ve su propia memoria
   I2   sin mercury_gate no hay camino de la red a ningún slot, ni a su invitado
@@ -21,7 +22,7 @@ sothyper_vmm_0 (una nanoVM con un Linux entero). Lo que se comprueba:
   I7   nadie fuera del pipeline de red comparte nada con él, salvo mercury_gate
   I8   un solo escritor por región de contrato; cada anillo, productor y consumidor distintos
   I9   los píxeles de un slot solo salen por la copia del puente
-  I10  los dos slots no tienen ningún camino directo entre sí
+  I10  ningún par de slots tiene un camino directo entre sí
   I11  ningún slot ni invitado toca el teclado, el puntero ni la pantalla
   I12  la VM no tiene canales ni dispositivos; los vecinos de su VMM son los previstos
   I13  la clase de un cliente del compositor sale de su canal (10..19 operador, 20..29 sotBox)
@@ -33,11 +34,14 @@ sothyper_vmm_0 (una nanoVM con un Linux entero). Lo que se comprueba:
        invitado, listadas una por una
   I18  el reloj del watchdog de Shadow Twin es un PD sin memoria ni dispositivo que solo conoce a
        mercury_shadow; timer_driver sigue siendo solo de la red
+  I19  cada slot auditado tiene su gemelo, y un gemelo solo habla con mercury_shadow: no comparte
+       nada con su slot real, con otro gemelo, con la red ni con el escritorio
   L    layout.h, vm_layout.h y el device tree del invitado coinciden con el SDF; las regiones
        con dirección física fija no se superponen
 
 system/clementina_nanovm.system es el perfil sin escritorio: solo el slot 1,
-con los mismos binarios. Tiene sus invariantes N1..N9.
+con los mismos binarios (los slots 0 y 2 figuran en la tabla del gate y quedan
+ausentes). Tiene sus invariantes N1..N9.
 
 Dos PDs están "conectados" si comparten una región de memoria o un canal, sin
 mirar permisos ni sentido: es la lectura más conservadora posible. Una
@@ -70,18 +74,26 @@ SOT_CONTRACT_PREFIXES = ('mr_wl_', 'mr_pty_', 'mr_ctl_', 'mr_con_', 'mr_stream_'
 
 NET_PIPELINE = {'virtio_net_drv', 'net_virt_rx', 'net_virt_tx', 'net_copy', 'net_stack', 'timer_driver'}
 LUCAS_SLOT = 'lucas_slot_0'
+LUCAS_SLOT_2 = 'lucas_slot_2'       # el slot DNP3 (v0.4)
 VMM = 'sothyper_vmm_0'
 VM = 'sotbox_nanovm_0'
-SOTBOXES = {'sotbox_0', 'twinbox_0'}
+SOTBOXES = {'sotbox_0', 'twinbox_0', 'sotbox_2', 'twinbox_2'}
 # Todo lo que corre código no confiable de un slot o lo aloja.
-SLOT_SIDE = {LUCAS_SLOT, 'sotbox_0', VMM, VM}
-# Los únicos PDs que pueden estar entre los dos slots.
+SLOT_SIDE = {LUCAS_SLOT, 'sotbox_0', VMM, VM, LUCAS_SLOT_2, 'sotbox_2'}
+# Cada slot con lo que tiene adentro: el PD que habla con el gate y su invitado.
+SLOT_GROUPS = ((LUCAS_SLOT, 'sotbox_0'), (VMM, VM), (LUCAS_SLOT_2, 'sotbox_2'))
+# Los únicos PDs que pueden estar entre dos slots.
 MEDIATORS = {'mercury_gate', 'sotsh_orch', 'compositor'}
 OPERATOR_CLIENTS = {'sotos_term', 'sot_launcher', 'mercury_ui'}
-SOTBOX_CLIENTS = {LUCAS_SLOT, VMM}
+SOTBOX_CLIENTS = {LUCAS_SLOT, VMM, LUCAS_SLOT_2}
 # Lo que mercury/gate/gate.c da por cierto del SDF: canal y símbolo de cada slot.
 GATE_SLOTS = {LUCAS_SLOT: ('3', 'slot0_vaddr', 'mr_stream_gate_slot0_a2b'),
-              VMM: ('7', 'slot1_vaddr', 'mr_stream_gate_slot1_a2b')}
+              VMM: ('7', 'slot1_vaddr', 'mr_stream_gate_slot1_a2b'),
+              LUCAS_SLOT_2: ('9', 'slot2_vaddr', 'mr_stream_gate_slot2_a2b')}
+# Shadow Twin (mercury/shadow_twin/shadow.c): por cada slot auditado, el gemelo (su servidor de
+# ABI y su sotBox), y con qué canales y símbolos lo ve mercury_shadow: flujo y control.
+TWINS = {LUCAS_SLOT: ('twin_slot_0', 'twinbox_0', ('3', '4'), ('twin_stream_vaddr', 'twin_ctl_vaddr'), 'twin0'),
+         LUCAS_SLOT_2: ('twin_slot_2', 'twinbox_2', ('7', '8'), ('twin2_stream_vaddr', 'twin2_ctl_vaddr'), 'twin2')}
 GATE_OBSERVERS = {'mercury_shadow': '2', 'compositor': '5', 'mercury_ui': '6'}
 # Canales del VMM (execution/sothyper/vmm.c).
 VMM_CHANNELS = {'mercury_gate': '1', 'sotsh_orch': '2', 'compositor': '3'}
@@ -98,7 +110,7 @@ SOTFS = 'sotfs'
 SOTFS_PEERS = {BLK_DRV, 'mercury_gate', 'sotsh_orch'}
 # Quiénes jamás pueden tener camino al driver del disco si no es a través de sotfs: todo lo
 # que corre o aloja código no confiable, el lado de la red y el escritorio.
-NEVER_NEAR_DISK = SLOT_SIDE | SOTBOXES | {'twin_slot_0', 'net_stack', 'compositor'}
+NEVER_NEAR_DISK = SLOT_SIDE | SOTBOXES | {'twin_slot_0', 'twin_slot_2', 'net_stack', 'compositor'}
 # Lo que cada PD mapea del disco, con sus permisos. Nada más puede mapear estas regiones.
 DISK_REGIONS = {
     'mmio_virtio_blk': {BLK_DRV: 'rw'},
@@ -121,14 +133,14 @@ MULTI_WRITER_ALLOWED = {
     'mr_netq_cli_tx_free', 'mr_netq_cli_tx_active', 'mr_net_cli_rx_data',
     'mr_gpu_events', 'mr_gpu_req', 'mr_gpu_resp',
     'mr_blkq_req', 'mr_blkq_resp',
-    'mr_slot0_guest', 'mr_twin0_guest', 'mr_slot1_guest_ram',
+    'mr_slot0_guest', 'mr_twin0_guest', 'mr_slot1_guest_ram', 'mr_slot2_guest', 'mr_twin2_guest',
 }
 TICK = 'shadow_tick'
 TICK_PERIOD_US = 100000         # 100 ms: lo que mercury/shadow_twin/shadow.c cuenta como un tick
 VIRTIO_MMIO_BASE, VIRTIO_MMIO_STEP, VIRTIO_IRQ_BASE = 0x0a000000, 0x200, 48
 
-MUTANTS = tuple(range(1, 37))
-NANO_MUTANTS = tuple(range(1, 11))
+MUTANTS = tuple(range(1, 51))
+NANO_MUTANTS = tuple(range(1, 13))
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +212,24 @@ def channel_id(root, pd, peer):
         if pd in ends and peer in ends:
             return ends[pd]
     return None
+
+
+def channel_ids(root, pd, peer):
+    """Todos los ids con que `pd` ve canales hacia `peer`, ordenados (puede haber más de uno)."""
+    found = []
+    for ch in root.findall('channel'):
+        ends = [(e.get('pd'), e.get('id')) for e in ch.findall('end')]
+        if {e[0] for e in ends} == {pd, peer}:
+            found += [i for name, i in ends if name == pd]
+    return tuple(sorted(found, key=int))
+
+
+def retarget_channel(root, pd, peer, old_id, new_id):
+    """Cambia el id con que `pd` ve su canal `old_id` hacia `peer` (para plantar defectos)."""
+    for ch in root.findall('channel'):
+        ends = {e.get('pd'): e for e in ch.findall('end')}
+        if pd in ends and peer in ends and ends[pd].get('id') == old_id:
+            ends[pd].set('id', new_id)
 
 
 def setvar_of(root, pd, mr):
@@ -420,6 +450,36 @@ def load(mutant=0):
         add_map(root, VM, 'mmio_virtio_blk', 'rw', '0x0a002000')
     elif mutant == 36:   # una región que no es de ningún contrato sot gana un segundo escritor
         set_perms(root, 'compositor', 'mr_gpu_drv_data', 'rw')
+    # ---- v0.4: el slot 2 (DNP3) y el gemelo de cada slot auditado ----
+    elif mutant == 37:   # el slot 2 lee las cápsulas del slot 0
+        add_map(root, LUCAS_SLOT_2, 'mr_stream_gate_slot0_a2b', 'r', '0x41000000')
+    elif mutant == 38:   # canal directo entre los dos slots LucAs
+        add_channel(root, LUCAS_SLOT, LUCAS_SLOT_2)
+    elif mutant == 39:   # canal directo de net_stack al slot 2
+        add_channel(root, 'net_stack', LUCAS_SLOT_2)
+    elif mutant == 40:   # el sotBox del slot 2 ve el framebuffer
+        add_map(root, 'sotbox_2', 'mr_fb_scanout', 'r')
+    elif mutant == 41:   # el gemelo del slot 2 lee las cápsulas del slot real
+        add_map(root, 'twin_slot_2', 'mr_stream_gate_slot2_a2b', 'r', '0x41000000')
+    elif mutant == 42:   # canal directo entre los dos gemelos
+        add_channel(root, 'twin_slot_0', 'twin_slot_2')
+    elif mutant == 43:   # el canal del gate hacia el slot 2 no es el de su tabla
+        retarget_channel(root, 'mercury_gate', LUCAS_SLOT_2, '9', '10')
+    elif mutant == 44:   # los canales de flujo y de control hacia el gemelo del slot 2, cruzados con los del slot 0
+        retarget_channel(root, 'mercury_shadow', 'twin_slot_2', '7', '3')
+        retarget_channel(root, 'mercury_shadow', 'twin_slot_0', '3', '7')
+    elif mutant == 45:   # el slot 2 llega al compositor por un canal de operador
+        retarget_channel(root, 'compositor', LUCAS_SLOT_2, '22', '14')
+    elif mutant == 46:   # doble escritor: el slot 2 puede escribir las cápsulas que le manda el gate
+        set_perms(root, LUCAS_SLOT_2, 'mr_stream_gate_slot2_a2b', 'rw')
+    elif mutant == 47:   # el sotBox del gemelo del slot 2 recibe un canal
+        add_channel(root, 'twinbox_2', 'mercury_shadow', '1', '9')
+    elif mutant == 48:   # el slot 2 recibe un canal hacia sotfs
+        add_channel(root, LUCAS_SLOT_2, SOTFS)
+    elif mutant == 49:   # el gemelo del slot 2 comparte la memoria de su invitado con el slot real
+        add_map(root, 'twin_slot_2', 'mr_slot2_guest', 'rw', '0x62000000')
+    elif mutant == 50:   # el gemelo del slot 2 recibe un canal hacia el compositor: tendría ventana
+        add_channel(root, 'twin_slot_2', 'compositor', '2', '23')
     return root
 
 
@@ -443,7 +503,7 @@ def check(root):
         expect(target not in from_net, f'I2: hay un camino de la red a {target} que no pasa por mercury_gate')
     # ... y con mercury_gate sí se llega a los dos (si no, I2 pasaría por estar todo desconectado).
     with_gate = reachable(adj, 'virtio_net_drv', removed=set())
-    for slot in (LUCAS_SLOT, VMM):
+    for slot in sorted(GATE_SLOTS):
         expect(slot in with_gate, f'I2-control: {slot} no es alcanzable ni siquiera a traves de mercury_gate')
 
     # I3. El framebuffer es solo del compositor; teclado y puntero, solo del driver y el compositor.
@@ -475,23 +535,28 @@ def check(root):
         expect(outside == allowed, f'I7: {pd} esta conectado a {sorted(outside)} fuera del pipeline de red')
 
     # I8. Un solo escritor por región de contrato.
-    check_single_writer(expect, 'I8', maps, regions, minimum=70)
+    check_single_writer(expect, 'I8', maps, regions, minimum=106)
 
     # I9. Los píxeles de un slot solo salen por la copia del puente: su región shm la mapean
     # exactamente quien aloja el puente (rw) y el compositor (r). El invitado no.
     expect(users(maps, 'mr_wl_slot0_shm') == {LUCAS_SLOT: 'rw', 'compositor': 'r'}, f"I9: mr_wl_slot0_shm: {users(maps, 'mr_wl_slot0_shm')}")
     expect(users(maps, 'mr_wl_slot1_shm') == {VMM: 'rw', 'compositor': 'r'}, f"I9: mr_wl_slot1_shm: {users(maps, 'mr_wl_slot1_shm')}")
+    expect(users(maps, 'mr_wl_slot2_shm') == {LUCAS_SLOT_2: 'rw', 'compositor': 'r'}, f"I9: mr_wl_slot2_shm: {users(maps, 'mr_wl_slot2_shm')}")
 
-    # I10. Los dos slots no tienen camino directo: ni región ni canal en común, y todo camino
+    # I10. Ningún par de slots tiene camino directo: ni región ni canal en común, y todo camino
     # entre ellos pasa por el gate, por el operador o por el compositor.
-    lucas_side, vmm_side = {LUCAS_SLOT, 'sotbox_0'}, {VMM, VM}
-    for a in sorted(lucas_side):
-        expect(not (adj[a] & vmm_side), f'I10: {a} comparte memoria o canal con {sorted(adj[a] & vmm_side)}')
-    around = reachable(adj, LUCAS_SLOT, removed=MEDIATORS)
-    expect(not (around & vmm_side), f'I10: hay un camino de {LUCAS_SLOT} a {sorted(around & vmm_side)} que no pasa por {sorted(MEDIATORS)}')
-    expect(adj[LUCAS_SLOT] & adj[VMM] == MEDIATORS, f'I10: vecinos comunes de los dos slots: {sorted(adj[LUCAS_SLOT] & adj[VMM])}')
-    # ... y sin los mediadores siguen existiendo por separado (si no, I10 pasaría por un grafo vacío).
-    expect('sotbox_0' in around and VM in reachable(adj, VMM, removed=MEDIATORS), 'I10-control: un slot quedo sin su invitado')
+    for i, (host_a, guest_a) in enumerate(SLOT_GROUPS):
+        around = reachable(adj, host_a, removed=MEDIATORS)
+        # Sin los mediadores cada slot sigue existiendo con su invitado (si no, I10 pasaría por un grafo vacío).
+        expect(guest_a in around, f'I10-control: {host_a} quedo sin su invitado')
+        for host_b, guest_b in SLOT_GROUPS[i + 1:]:
+            side_a, side_b = {host_a, guest_a}, {host_b, guest_b}
+            for member in sorted(side_a):
+                expect(not (adj[member] & side_b), f'I10: {member} comparte memoria o canal con {sorted(adj[member] & side_b)}')
+            expect(not (around & side_b),
+                   f'I10: hay un camino de {host_a} a {sorted(around & side_b)} que no pasa por {sorted(MEDIATORS)}')
+            expect(adj[host_a] & adj[host_b] == MEDIATORS,
+                   f'I10: vecinos comunes de {host_a} y {host_b}: {sorted(adj[host_a] & adj[host_b])}')
 
     # I11. Ningún slot ni invitado toca teclado, puntero ni pantalla: ni sus regiones ni sus drivers.
     for pd in sorted(SLOT_SIDE | SOTBOXES):
@@ -516,7 +581,10 @@ def check(root):
     expect(windows == OPERATOR_CLIENTS | SOTBOX_CLIENTS, f'I13: clientes del compositor no previstos: {sorted(windows)}')
 
     # I14. El SDF coincide con la tabla de slots de mercury_gate, y con lo que supone de sotfs.
-    check_gate_table(expect, 'I14', root, maps, slots={LUCAS_SLOT, VMM})
+    check_gate_table(expect, 'I14', root, maps, slots=set(GATE_SLOTS))
+    slot_count = re.search(r'#define\s+L_SLOT_COUNT\s+(\d+)', LAYOUT.read_text())
+    expect(slot_count and int(slot_count.group(1)) == len(GATE_SLOTS),
+           'I14: L_SLOT_COUNT de layout.h no es la cantidad de slots de la tabla del gate')
     check_gate_storage(expect, 'I14', root, maps)
 
     # I15. El disco. Cada región suya la mapea exactamente quien debe, con esos permisos; el
@@ -567,6 +635,30 @@ def check(root):
            f"I18: {TICK} tiene budget {tick.get('budget')} y period {tick.get('period')}")
     expect(adj['timer_driver'] == {'net_stack'}, f"I18: timer_driver esta conectado a {sorted(adj['timer_driver'])}")
 
+    # I19. Shadow Twin. Cada slot auditado tiene su gemelo; mercury_shadow lo ve por los canales
+    # y símbolos que usa shadow.c; y un gemelo no tiene más mundo que mercury_shadow y su sotBox.
+    twin_side = set()
+    for slot, (twin, box, channels, symbols, tag) in sorted(TWINS.items()):
+        twin_side |= {twin, box}
+        expect(adj[twin] == {'mercury_shadow', box}, f'I19: vecinos de {twin}: {sorted(adj[twin])}')
+        expect(adj[box] == {twin}, f'I19: vecinos de {box}: {sorted(adj[box])}')
+        expect(channel_ids(root, 'mercury_shadow', twin) == channels,
+               f'I19: los canales de mercury_shadow hacia {twin} son {channel_ids(root, "mercury_shadow", twin)}, no {channels}')
+        expect(channel_ids(root, twin, 'mercury_shadow') == ('1', '3'),
+               f'I19: los canales de {twin} hacia mercury_shadow no son los que usa lucas.c (1 flujo, 3 control)')
+        got = (setvar_of(root, 'mercury_shadow', f'mr_stream_shadow_{tag}_a2b'), setvar_of(root, 'mercury_shadow', f'mr_ctl_shadow_{tag}_a2b'))
+        expect(got == symbols, f'I19: mercury_shadow mapea los anillos de {twin} como {got}, no como {symbols}')
+        # Sin mercury_shadow, el gemelo queda solo con su sotBox: no llega al slot que imita ni a nadie.
+        alone = reachable(adj, twin, removed={'mercury_shadow'})
+        expect(alone == {twin, box}, f'I19: sin mercury_shadow, {twin} todavia alcanza {sorted(alone - {twin, box})}')
+        expect(not any(mr.startswith('mr_wl_') for mr in maps[twin]), f'I19: {twin} tiene una ventana')
+        expect(slot in GATE_SLOTS, f'I19: {slot} tiene gemelo pero no es un slot del gate')
+    expect(adj['mercury_shadow'] == twin_side - {box for _, box, _, _, _ in TWINS.values()}
+           | {'mercury_gate', 'sotsh_orch', 'mercury_ui', TICK},
+           f"I19: vecinos de mercury_shadow: {sorted(adj['mercury_shadow'])}")
+    from_net_no_gate = reachable(adj, 'virtio_net_drv', removed={'mercury_gate'})
+    expect(not (from_net_no_gate & twin_side), 'I19: hay un camino de la red a un gemelo que no pasa por mercury_gate')
+
     # L. layout.h coincide con el SDF.
     defs = layout_defs()
 
@@ -616,6 +708,13 @@ LAYOUT_PAIRS = (
     ('L_BLKQ_REGION_SIZE', 'mr_blkq_resp', 'size'), ('L_FS_LOG_RING', 'mr_fs_gate_log', 'size'),
     ('L_VERDICT_RING', 'mr_shadow_verdict', 'size'), ('L_CTL_RING', 'mr_ctl_shell_fs_a2b', 'size'),
     ('L_CTL_RING', 'mr_ctl_shell_fs_b2a', 'size'),
+    # v0.4: el slot 2 y su gemelo
+    ('L_GUEST_SIZE', 'mr_slot2_guest', 'size'), ('L_TWIN_GUEST_SIZE', 'mr_twin2_guest', 'size'),
+    ('L_STREAM_RING', 'mr_stream_gate_slot2_a2b', 'size'), ('L_STREAM_RING', 'mr_stream_gate_slot2_b2a', 'size'),
+    ('L_STREAM_RING', 'mr_stream_shadow_twin2_a2b', 'size'), ('L_STREAM_RING', 'mr_stream_shadow_twin2_b2a', 'size'),
+    ('L_CTL_RING', 'mr_ctl_shell_slot2_a2b', 'size'), ('L_CTL_RING', 'mr_ctl_shadow_twin2_a2b', 'size'),
+    ('L_WL_RING', 'mr_wl_slot2_ctrl_a2b', 'size'), ('L_WL_RING', 'mr_wl_slot2_ctrl_b2a', 'size'),
+    ('L_WL_SHM_SIZE', 'mr_wl_slot2_shm', 'size'),
 )
 
 
@@ -649,6 +748,13 @@ def nano_load(mutant=0):
     elif mutant == 10:   # aparece un disco: el VMM mapea los registros de un virtio-blk
         ET.SubElement(root, 'memory_region', name='mmio_virtio_blk', size='0x1000', phys_addr='0x0a002000')
         add_map(root, VMM, 'mmio_virtio_blk', 'rw', '0x31000000')
+    elif mutant == 11:   # el gate mapea los anillos del slot 2, que acá no existe: lo daría por presente
+        for suffix in ('a2b', 'a2b_ack', 'b2a', 'b2a_ack'):
+            ET.SubElement(root, 'memory_region', name='mr_stream_gate_slot2_' + suffix, size='0x7000')
+        add_map(root, 'mercury_gate', 'mr_stream_gate_slot2_a2b', 'rw', '0x400a0000')
+    elif mutant == 12:   # aparece un slot LucAs con canal del gate pero sin sus anillos
+        ET.SubElement(root, 'protection_domain', name=LUCAS_SLOT_2, priority='100')
+        add_channel(root, 'mercury_gate', LUCAS_SLOT_2, '9', '1')
     return root
 
 
@@ -694,8 +800,10 @@ def nano_check(root):
         skip = ('mr_wl_', 'compositor')
         expect(pd_signature(root, name, skip) == pd_signature(desktop, name, skip), f'N7: {name} difiere de clementina.system')
 
-    # N8. El gate es el del escritorio con el slot 0 ausente y sin observadores.
+    # N8. El gate es el del escritorio con los slots 0 y 2 ausentes y sin observadores: de esas
+    # dos filas de su tabla no tiene ni anillos ni canal, así que las da por ausentes.
     check_gate_table(expect, 'N8', root, maps, slots={VMM})
+    expect(not (pd_names(root) & (set(GATE_SLOTS) - {VMM})), 'N8: este perfil tiene un slot que no es el 1')
 
     # N9. Este perfil no persiste nada: no hay disco, ni driver de bloques, ni sotfs, ni reloj de
     # watchdog, y el gate no tiene anillo ni canal hacia sotfs ni veredictos que leer. El mismo
@@ -741,7 +849,7 @@ def main():
         print('\n'.join(bad) if bad else 'MUTANTE NO DETECTADO')
         return 0 if bad else 1
     desktop = run('el escritorio', check, load, MUTANTS,
-                  'check_sdf: ok, escritorio unificado (18 invariantes, %d constantes de layout y device tree, '
+                  'check_sdf: ok, escritorio unificado (19 invariantes, %d constantes de layout y device tree, '
                   % len(LAYOUT_PAIRS) + '%d de %d mutantes detectados)')
     if desktop:
         return desktop

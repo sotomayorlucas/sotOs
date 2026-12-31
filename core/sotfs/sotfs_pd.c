@@ -163,7 +163,7 @@ static const char *twin_verdict(uint16_t status)
     case SOT_TWIN_SILENT:   return "sin-respuesta";
     case SOT_TWIN_TIMEOUT:  return "timeout";
     case SOT_TWIN_FAULTED:  return "falta";
-    default:                return "excepcion";
+    default:                return "rechaza";      /* con un código propio de su protocolo */
     }
 }
 

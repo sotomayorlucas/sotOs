@@ -23,11 +23,11 @@
                                                       sotbox_nanovm_0  (VM: Linux + servidor Modbus)
 
   Qué NO tiene respecto del escritorio: GPU, teclado, compositor, lanzador,
-  monitor, Shadow Twin, ni el slot 0 (LucAs). El operador usa sotsh por el puerto
+  monitor, Shadow Twin, ni los slots 0 y 2 (LucAs). El operador usa sotsh por el puerto
   serie (serial_term ocupa el lugar de sotos-term). mercury_gate es EL MISMO
-  binario del escritorio: su tabla de slots tiene dos entradas y acá solo la del
-  slot 1 tiene anillos mapeados (`slot1_vaddr`); la otra queda ausente y lo que
-  llega a su puerto (:502) se cierra. Como no se le mapea la bitácora de Shadow
+  binario del escritorio: su tabla de slots tiene tres entradas y acá solo la del
+  slot 1 tiene anillos mapeados (`slot1_vaddr`); las otras dos quedan ausentes y lo
+  que llega a sus puertos (:502 y :20000, el de DNP3) se cierra. Como no se le mapea la bitácora de Shadow
   Twin, tampoco avisa a los PDs que acá no existen. El tap de Shadow Twin existe
   pero nadie lo consume (y del slot 1 no se muestrea nada).
 

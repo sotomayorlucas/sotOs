@@ -9,7 +9,10 @@ virtio-blk real. El disco es un archivo de build/test/, nunca del árbol.
   diferencial de Shadow Twin (Tipo I: el contrato rechaza, el legado acepta) y
   su `.mrepro` queda en sotFS. Después se cuelga al gemelo con el gancho de
   prueba `shadow inject stall`: el watchdog tiene que vencer por tiempo real,
-  contarlo y reiniciar al gemelo, mientras el slot 0 sigue atendiendo.
+  contarlo y reiniciar al gemelo, mientras el slot 0 sigue atendiendo. Y, por
+  el puerto del slot 2, una trama DNP3 que su contrato rechaza y que opendnp3
+  atiende (un READ sin encabezados de objeto): otro Tipo I, de otro slot, con
+  otro gemelo y otro contrato, y su `.mrepro` también queda en sotFS.
 
   Entre arranques, el archivo del disco se lee con tests/sotfs_image.py, que
   implementa el formato por su cuenta: los `.mrepro` están, con su CRC64.
@@ -37,6 +40,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dnp3_frames
+from dnp3_test_frames import FRAMES as DNP3
 from qemu_harness import Qemu, blank_disk
 import sotfs_image
 
@@ -53,7 +58,13 @@ BAD_STALLED = '0b5b00010006010300000001'
 BAD_AFTER = '0c5c00010006010300090003'
 NOTE = 'evidencia-del-arranque-1'
 
+# El diferencial DNP3: un READ sin encabezados de objeto. El contrato lo rechaza en la función
+# (offset 11 del registro) y opendnp3 2.0.1 lo contesta con una respuesta vacía sin error.
+DNP3_BAD = DNP3['READ_NO_OBJECTS'].hex()
+DNP3_SLOT = 2
+
 E_CONST = 3                 # COMIC_E_CONST
+E_WHERE = 7                 # COMIC_E_WHERE
 SHADOW_I = 16               # SOT_MEV_SHADOW_I
 TWIN_ACCEPTED = 0
 MEV_REJECT = 4
@@ -71,9 +82,17 @@ def check(name, cond, detail=''):
     print(('  ok   ' if cond else '  FALLA ') + name + (('  [' + str(detail) + ']') if detail != '' and not cond else ''))
 
 
-def exchange(q, request, wait=3.0):
-    """Un pedido por una conexión nueva a :502. '' si la cortaron."""
-    s = socket.create_connection(('127.0.0.1', q.host_port), timeout=5)
+def contract_hash(name):
+    """La identidad de un contrato (SHA-256 de su IR canónica), calculada por comic-rs en este momento."""
+    import subprocess
+    grammar = os.path.join(ROOT, 'mercury', 'langsec', 'grammars', name + '.comic')
+    return bytes.fromhex(subprocess.run([os.path.join(ROOT, 'build', 'comic-rs'), 'hash', grammar], capture_output=True,
+                                        text=True, check=True).stdout.strip())
+
+
+def exchange(q, request, wait=3.0, port=None):
+    """Un pedido por una conexión nueva a :502 (o al puerto del host `port`). '' si la cortaron."""
+    s = socket.create_connection(('127.0.0.1', port or q.host_port), timeout=5)
     s.settimeout(wait)
     try:
         s.sendall(bytes.fromhex(request))
@@ -159,11 +178,23 @@ def first_boot():
               q.serial().count('alerta TIPO-I') == type_one + 1, q.serial().count('alerta TIPO-I'))
         check('y el slot 0 nunca dejo de atender', exchange(q, READ_0_2) == READ_OK)
 
+        print('  el segundo protocolo: un diferencial DNP3 en el slot 2')
+        answer = dnp3_frames.deblock(bytes.fromhex(exchange(q, DNP3['READ_CLASS0'].hex(), port=q.host_port2)))
+        check('control: una lectura DNP3 valida pasa y el legado la contesta', answer is not None and answer[1][2] == dnp3_frames.RESPONSE,
+              answer)
+        type_one = q.serial().count('alerta TIPO-I')
+        check('un READ sin encabezados de objeto se corta en la frontera', exchange(q, DNP3_BAD, port=q.host_port2) == '')
+        deadline = time.time() + 30
+        while q.serial().count('alerta TIPO-I') == type_one and time.time() < deadline:
+            time.sleep(0.5)
+        check('Shadow Twin lo marca Tipo I en el slot 2: opendnp3 lo habria atendido',
+              q.serial().count('alerta TIPO-I') == type_one + 1 and ') slot2' in q.serial(), q.serial()[-300:])
+
         print('  lo persistido en este arranque')
         sotsh(q, 'fs put nota ' + NOTE, 'no-hay-eco-en-el-serie', timeout=3)
         shown = mrepros(sotsh(q, 'fs mrepro', 'sotfs: mrepro'))
-        check('sotsh lee dos .mrepro: los dos Tipo I, y ninguno por el cuelgue provocado',
-              [m['input'] for m in shown] == [BAD_FIRST, BAD_AFTER], shown)
+        check('sotsh lee tres .mrepro: los dos Tipo I de Modbus y el de DNP3, y ninguno por el cuelgue provocado',
+              [m['input'] for m in shown] == [BAD_FIRST, BAD_AFTER, DNP3_BAD], shown)
         serial = q.serial()
         bad = [w for w in ('MON|ERROR', 'Failed assertion') if w in serial]
         check('ningun PD falto en el arranque 1', not bad, bad)
@@ -179,19 +210,32 @@ def between_boots(shown):
     parsed = [r.mrepro() for r in found]
     check('la imagen tiene un superbloque valido y sus registros encadenan con CRC64, sin restos',
           len(records) > 10 and not leftover, (len(records), leftover))
-    check('hay dos .mrepro, con la entrada cruda byte a byte', [m['input'].hex() for m in parsed] == [BAD_FIRST, BAD_AFTER],
-          [m['input'].hex() for m in parsed])
-    check('cada uno con el veredicto del contrato (E_CONST en el offset 2), el del gemelo (acepta), el slot y la secuencia',
+    check('hay tres .mrepro, con la entrada cruda byte a byte',
+          [m['input'].hex() for m in parsed] == [BAD_FIRST, BAD_AFTER, DNP3_BAD], [m['input'].hex() for m in parsed])
+    modbus, dnp3 = parsed[:2], parsed[2] if len(parsed) == 3 else {}
+    check('los de Modbus con el veredicto del contrato (E_CONST en el offset 2), el del gemelo (acepta), el slot y la secuencia',
           all(m['contract_status'] == E_CONST and m['err_at'] == 2 and m['twin_status'] == TWIN_ACCEPTED
-              and m['differential'] == SHADOW_I and m['slot'] == 0 for m in parsed)
+              and m['differential'] == SHADOW_I and m['slot'] == 0 for m in modbus)
           and [m['tap_seq'] for m in parsed] == [m['tap'] for m in shown], parsed)
     check('y con lo que contesto el gemelo: una respuesta Modbus normal al mismo transaction id',
-          all(len(m['reply']) >= 9 and m['reply'][:2] == m['input'][:2] and m['reply'][7] == 3 for m in parsed),
-          [m['reply'].hex() for m in parsed])
+          all(len(m['reply']) >= 9 and m['reply'][:2] == m['input'][:2] and m['reply'][7] == 3 for m in modbus),
+          [m['reply'].hex() for m in modbus])
+    check('el de DNP3 es del slot 2, con el veredicto de SU contrato: E_WHERE en la funcion (offset 11 del registro)',
+          dnp3 and dnp3['slot'] == DNP3_SLOT and dnp3['contract_status'] == E_WHERE and dnp3['err_at'] == 11
+          and dnp3['differential'] == SHADOW_I and dnp3['twin_status'] == TWIN_ACCEPTED, dnp3)
+    reply = dnp3_frames.deblock(dnp3['reply']) if dnp3 else None
+    request = dnp3_frames.deblock(bytes.fromhex(DNP3_BAD))
+    check('y con lo que contesto su gemelo: una respuesta DNP3 con sus CRC, la misma secuencia y ningun error en IIN2',
+          reply is not None and len(reply[1]) == 5 and reply[1][2] == dnp3_frames.RESPONSE and reply[1][4] == 0
+          and reply[1][1] & 0x0F == request[1][1] & 0x0F, dnp3 and dnp3['reply'].hex())
+    check('cada .mrepro lleva la identidad del contrato que dio el veredicto: el de Modbus o el de DNP3',
+          all(m['grammar'] == contract_hash('modbus_tcp_request') for m in modbus)
+          and dnp3 and dnp3['grammar'] == contract_hash('dnp3_request') and dnp3['grammar'] != modbus[0]['grammar'],
+          [m['grammar'].hex() for m in parsed])
     rejects = [r.event() for r in records if r.kind == sotfs_image.T_EVENT]
     rejects = [e['head'].hex() for e in rejects if e['kind'] == MEV_REJECT]
-    check('la bitacora de eventos del gate esta en el disco: los tres rechazos',
-          rejects == [BAD_FIRST, BAD_STALLED, BAD_AFTER], rejects)
+    check('la bitacora de eventos del gate esta en el disco: los cuatro rechazos',
+          rejects == [BAD_FIRST, BAD_STALLED, BAD_AFTER, DNP3_BAD], rejects)
     return records, found
 
 
@@ -203,16 +247,23 @@ def second_boot(records, shown_before):
         mounted = mount_line(q)
         check('sotFS monta el disco del arranque anterior verificando CRC64: los mismos registros, sin formatear',
               mounted and not mounted['formatted'] and mounted['mount'] == 2 and mounted['records'] == len(records)
-              and mounted['mrepro'] == 2 and mounted['blobs'] == 1 and not mounted['leftover'], mounted)
+              and mounted['mrepro'] == 3 and mounted['blobs'] == 1 and not mounted['leftover'], mounted)
         shown = mrepros(sotsh(q, 'fs mrepro', 'sotfs: mrepro'))
         check('sotsh lee los .mrepro del arranque anterior, intactos y con CRC64 valido',
-              shown == shown_before and len(shown) == 2, shown)
+              shown == shown_before and len(shown) == 3, shown)
         check('con el veredicto del contrato y el del gemelo',
               all(m['kind'] == 'TIPO-I' and m['status'] == 'CONST' and m['err_at'] == 2 and m['twin'] == 'acepta'
-                  for m in shown), shown)
+                  and m['slot'] == 0 for m in shown[:2]), shown)
+        check('y el diferencial DNP3 del slot 2 sobrevivio al reinicio: la misma trama, el mismo veredicto',
+              len(shown) == 3 and shown[2]['slot'] == DNP3_SLOT and shown[2]['input'] == DNP3_BAD and shown[2]['kind'] == 'TIPO-I'
+              and shown[2]['status'] == 'WHERE' and shown[2]['err_at'] == 11 and shown[2]['twin'] == 'acepta', shown[2:])
+        check('y un pedido DNP3 valido sigue pasando en este arranque',
+              dnp3_frames.deblock(bytes.fromhex(exchange(q, DNP3['READ_CLASS0'].hex(), port=q.host_port2))) is not None)
         log = sotsh(q, 'fs log', 'sotfs: evento')
+        # `fs log` muestra los últimos eventos: los del tráfico DNP3, que fue lo último del arranque 1.
         check('y `fs log` muestra los eventos de la frontera de antes del reinicio',
-              'RECHAZA' in log and 'E_CONST@2 12b ' + BAD_AFTER in log and 'crc64=ok' in log, log[-500:])
+              'RECHAZA' in log and 'slot2' in log and 'E_WHERE@11 15b ' + DNP3_BAD[:24] in log and 'crc64=ok' in log,
+              log[-900:])
         blob = sotsh(q, 'fs get nota', 'sotfs: blob')
         want = 'sotfs: blob nota %d bytes sha256=%s verificado' % (len(NOTE), hashlib.sha256(NOTE.encode()).hexdigest())
         check('el blob registrado en el arranque 1 se entrega con su SHA-256 verificado', want in blob, blob[-300:])

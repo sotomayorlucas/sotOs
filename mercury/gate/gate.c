@@ -56,9 +56,10 @@
  * por protocolo más allá de "este pedido espera respuesta". Cada slot declara
  * su contrato; lo que pida sesiones es insumo de OPEN_PROBLEMS P-13.
  *
- * Shadow Twin audita solo los slots marcados `audited` (hoy, el 0: su gemelo
- * es un servidor LucAs con el mismo ELF). De los demás no se copia nada al
- * tap: no hay gemelo que pueda consumirlo.
+ * Shadow Twin audita solo los slots marcados `audited` (hoy, el 0 y el 2: el
+ * gemelo de cada uno es un servidor LucAs con el mismo ELF). De los demás no
+ * se copia nada al tap: no hay gemelo que pueda consumirlo. La muestra lleva
+ * su slot, y con él mercury_shadow elige el gemelo y el contrato.
  *
  * `.mrepro`. Cuando Shadow Twin encuentra un diferencial manda un veredicto
  * (sot/verdict.h). El gate lo une con la muestra que él mismo había mandado al
@@ -114,10 +115,12 @@ uintptr_t shadow_verdict_vaddr; /* veredictos de Shadow Twin; 0 si el SDF no lo 
 #define SLOT_MAX L_SLOT_COUNT
 #define SLOT_NONE 0xffu
 #define MSG_MAX PROTO_MSG_MAX
+_Static_assert(MSG_MAX <= MC_CAPSULE_MAX_PAYLOAD, "un mensaje aceptado entra en una capsula");
 #define PEND_MAX 8u
 /* Rechazo del propio gate: el flujo no se puede delimitar. Es el mismo número que
  * COMIC_E_TOOLONG de los reconocedores generados, que es como se informaba hasta v0.3. */
 #define STATUS_UNFRAMEABLE 11
+_Static_assert(PROTO_E_STAGE == SOT_MEV_STATUS_STAGE, "los estados de una etapa previa se nombran igual en la bitacora");
 
 typedef struct gconn {
     bool open;
@@ -166,7 +169,7 @@ static slot_t slots[SLOT_MAX] = {
      * y a una tabla de señuelos que ese descriptor entiende. */
     { .label = "slot2", .kind = "LucAs", .node_name = "sotos/slot/2", .ch = CH_SLOT2, .port = L_SLOT2_PORT,
       .proto = &proto_dnp3, .ring_vaddr = &slot2_vaddr, .seed = mc_gate_slot2_seed, .public_key = mc_gate_slot2_public,
-      .key_ephemeral = MC_GATE_SLOT2_KEY_IS_EPHEMERAL, .audited = false, .decoys = &dnp3_decoy_table_slot2 },
+      .key_ephemeral = MC_GATE_SLOT2_KEY_IS_EPHEMERAL, .audited = true, .decoys = &dnp3_decoy_table_slot2 },
 };
 
 /* Conexiones, por id global: el cupo del slot s es [s * L_SLOT_CONNS, (s + 1) * L_SLOT_CONNS). */

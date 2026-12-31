@@ -20,7 +20,7 @@
 #pragma once
 #include <stdbool.h>
 
-#define SCENE_MAX_WIN 20
+#define SCENE_MAX_WIN 24
 
 /* Medidas del marco de confianza. Las comparte quien dibuja (decor.c). */
 #define SCENE_BAR_H   24    /* barra superior del escritorio */

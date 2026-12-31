@@ -10,11 +10,12 @@ vuelve a crecer sin que alguien lo decida (docs/ROADMAP.md, principio 1).
 
 Mira tres cosas, en orden de fuerza:
 
-1. Los BINARIOS que arma el build. lucas_slot.elf y twin_slot.elf (los dos
-   servidores de ABI: abren cápsulas, están en el TCB de G1) traen la tabla
+1. Los BINARIOS que arma el build. lucas_slot.elf, twin_slot.elf y, desde
+   v0.4, lucas_slot2.elf y twin_slot2.elf (los servidores de ABI de los slots
+   LucAs y de sus gemelos: abren cápsulas, están en el TCB de G1) traen la tabla
    `lucas_syscalls`, que es el único camino por el que lucas.c atiende una
    llamada. Se la lee del ELF: tiene que tener 17 entradas y sus números tienen
-   que ser, exactamente, los de la lista de abajo. Y ninguno de los dos contiene
+   que ser, exactamente, los de la lista de abajo. Y ninguno contiene
    un solo símbolo del puente, del módulo gráfico ni del administrador de memfd.
 2. El ÁRBOL: los fuentes del andamio no están, y ni el Makefile ni los SDF
    nombran el binario ni el PD.
@@ -142,7 +143,8 @@ def main():
         print(('  ok   ' if cond else '  FALLA ') + name + (('  [' + str(detail) + ']') if detail and not cond else ''))
 
     good_table = None
-    for elf in ('lucas_slot.elf', 'twin_slot.elf'):
+    # Los cuatro servidores de ABI: el slot 0 y su gemelo (Modbus), el slot 2 y el suyo (DNP3, v0.4).
+    for elf in ('lucas_slot.elf', 'twin_slot.elf', 'lucas_slot2.elf', 'twin_slot2.elf'):
         syms = symbols(elf)
         table = syscall_table(elf, syms)
         problems = verdict(table, syms)

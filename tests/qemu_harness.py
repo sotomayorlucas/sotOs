@@ -58,12 +58,13 @@ class Qemu:
                 '-device', 'virtio-tablet-device,bus=virtio-mmio-bus.1',
                 '-serial', 'file:' + self.serial_path,
                 '-qmp', 'unix:%s,server=on,wait=off' % self.qmp_path]
-        # Un puerto del host por slot: host_port llega a :502 (slot 0) y host_port1 a :5020 (slot 1).
-        self.host_port = self.host_port1 = None
+        # Un puerto del host por slot: host_port llega a :502 (slot 0), host_port1 a :5020 (slot 1)
+        # y host_port2 a :20000 (slot 2, DNP3).
+        self.host_port = self.host_port1 = self.host_port2 = None
         if net:
-            self.host_port, self.host_port1 = free_port(), free_port()
-            args += ['-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:502,hostfwd=tcp:127.0.0.1:%d-:5020'
-                     % (self.host_port, self.host_port1),
+            self.host_port, self.host_port1, self.host_port2 = free_port(), free_port(), free_port()
+            args += ['-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:502,hostfwd=tcp:127.0.0.1:%d-:5020,'
+                                'hostfwd=tcp:127.0.0.1:%d-:20000' % (self.host_port, self.host_port1, self.host_port2),
                      '-device', 'virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8']
         self.disk_path = disk or blank_disk(os.path.join(self.dir, 'sotfs.img'))
         args += ['-drive', 'file=%s,if=none,format=raw,id=sotfs0' % self.disk_path,

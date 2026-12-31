@@ -1,9 +1,17 @@
 /* SPDX-License-Identifier: MIT */
-/* El contenedor .cvm1 del contrato de pedidos, embebido para comic-vm. */
+/* Los contenedores .cvm1 de los contratos de pedidos, embebidos para comic-vm: uno por
+ * protocolo auditado. Los genera comic-rs en el build (build/gen/NOMBRE.cvm1). */
     .section .rodata
-    .global request_cvm1
-    .global request_cvm1_end
+    .global modbus_request_cvm1
+    .global modbus_request_cvm1_end
     .balign 16
-request_cvm1:
-    .incbin CVM1_PATH
-request_cvm1_end:
+modbus_request_cvm1:
+    .incbin MODBUS_CVM1_PATH
+modbus_request_cvm1_end:
+
+    .global dnp3_request_cvm1
+    .global dnp3_request_cvm1_end
+    .balign 16
+dnp3_request_cvm1:
+    .incbin DNP3_CVM1_PATH
+dnp3_request_cvm1_end:

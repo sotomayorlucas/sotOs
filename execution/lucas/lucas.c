@@ -48,7 +48,11 @@
 #define SLOT_LINK_PK_HEADER "gate_slot0_pk.h"
 #endif
 #include SLOT_LINK_PK_HEADER      /* clave pública del enlace que entrega a este slot */
-#include "modbus_tcp_request.h"
+#ifndef SLOT_CONTRACT_HEADER
+#define SLOT_CONTRACT_HEADER "modbus_tcp_request.h"
+#define SLOT_CONTRACT_HASH MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH
+#endif
+#include SLOT_CONTRACT_HEADER     /* de acá solo sale la identidad del contrato que tienen que atestiguar las cápsulas */
 #include "guest_loader.h"
 #include "linux_abi.h"
 
@@ -57,13 +61,22 @@
 #define CH_ORCH 3
 #define CHILD 0
 
-/* El mismo servidor de ABI se compila dos veces: como sotBox del slot 0 y
- * como "gemelo" desechable de Shadow Twin. Lo único que cambia es la
- * identidad con la que verifica cápsulas y el tamaño de su memoria invitada. */
+/* El mismo servidor de ABI se compila una vez por slot LucAs y una vez por
+ * "gemelo" desechable de Shadow Twin (ver el Makefile). Lo único que cambia
+ * entre esas variantes es lo de acá abajo: la identidad con la que verifica
+ * cápsulas, el contrato que esas cápsulas tienen que atestiguar (el del
+ * protocolo de su slot: SLOT_CONTRACT_HASH, más arriba), el tamaño de la
+ * memoria invitada, y cómo se llaman el slot y su programa. El código que
+ * atiende llamadas al sistema es el mismo, y la imagen del invitado se enlaza
+ * aparte (guest_image.S). */
 #ifndef SLOT_NODE_NAME
 #define SLOT_NODE_NAME "sotos/slot/0"
 #define SLOT_PEER_NAME "sotos/pd/mercury_gate"
 #define SLOT_GUEST_SIZE L_GUEST_SIZE
+#endif
+#ifndef SLOT_LABEL
+#define SLOT_LABEL "slot0"              /* como lo nombran el operador y `status` */
+#define SLOT_GUEST_NAME "modbus_server" /* argv[0] del invitado y título de su ventana */
 #endif
 
 /* setvar_vaddr en el SDF */
@@ -579,7 +592,7 @@ static void slot_reset_io(void)
 static int slot_start(void)
 {
     size_t image_len = (size_t)(guest_image_end - guest_image);
-    int rc = guest_load(&mem, guest_image, image_len, "modbus_server", &start);
+    int rc = guest_load(&mem, guest_image, image_len, SLOT_GUEST_NAME, &start);
     if (rc != GUEST_LOAD_OK) {
         console_note("[LucAs] la imagen del invitado no se pudo cargar\n");
         return rc;
@@ -626,7 +639,7 @@ static void say_u(uint64_t v)
 static void say_status(void)
 {
     static const char *names[] = { "detenido", "corriendo", "termino", "FALTA" };
-    say("slot0 [lucAs] "); say(names[state]);
+    say(SLOT_LABEL " [lucAs] "); say(names[state]);
     if (state == SLOT_EXITED) { say(" con codigo "); say_u((uint64_t)exit_code); }
     if (state == SLOT_RUNNING && waiting != WAIT_NONE) say(" (bloqueado esperando a Mercury)");
     say("\nsyscalls atendidas "); say_u(n_syscalls); say(" | no soportadas "); say_u(n_enosys);
@@ -657,19 +670,19 @@ static void control_receive(void)
         resp.op = q.op; resp.seq = q.seq; resp.status = SOT_CTL_OK; resp.len = 0;
         switch (q.op) {
         case SOT_CTL_PING:
-            say("lucas_slot_0 vivo");
+            say("servidor LucAs de " SLOT_LABEL " vivo");
             break;
         case SOT_CTL_STATUS:
             say_status();
             break;
         case SOT_CTL_SLOT_STOP:
             slot_stop();
-            say("slot0 detenido");
+            say(SLOT_LABEL " detenido");
             break;
         case SOT_CTL_SLOT_START:
             if (state == SLOT_RUNNING) microkit_pd_stop(CHILD);
             if (slot_start() == GUEST_LOAD_OK) {
-                say("slot0 iniciado");
+                say(SLOT_LABEL " iniciado");
             } else {
                 resp.status = SOT_CTL_EINVAL;
                 say("la imagen no se pudo cargar");
@@ -704,14 +717,14 @@ void init(void)
     sot_duplex_open(&ctl, (void *)ctl_vaddr, L_CTL_RING, 1);
     mc_node_id(SLOT_NODE_NAME, capsule_rx.self_id);
     mc_node_id(SLOT_PEER_NAME, capsule_rx.peer_id);
-    memcpy(capsule_rx.grammar_hash, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, 32);
+    memcpy(capsule_rx.grammar_hash, SLOT_CONTRACT_HASH, 32);
     capsule_rx.link_public = MC_LINK_PUBLIC;      /* este PD no tiene ninguna clave privada */
     vt_init(&console, 78, 20);
     console.cursor_on = false;
     has_window = wl_ctrl_vaddr != 0;
     if (has_window) {
         wlc_init(&window, (void *)wl_ctrl_vaddr, L_WL_RING, (void *)wl_shm_vaddr, 0x400000, CH_COMPOSITOR,
-                 "modbus_server", "lucas-console");
+                 SLOT_GUEST_NAME, "lucas-console");
     }
     slot_start();
     flush_outputs();

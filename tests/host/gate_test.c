@@ -1015,6 +1015,68 @@ static void test_dnp3_decoys(void)
     drain_all();
 }
 
+/* El `.mrepro` de un hallazgo en el slot 2 lleva la identidad del contrato de ESE slot. */
+static void test_dnp3_mrepro(void)
+{
+    uint8_t rec[sizeof(sot_evid_hdr_t) + SOT_MREPRO_MAX];
+    sot_evid_hdr_t h;
+    sot_mrepro_t m;
+    while (sot_ring_get_rec(&tap_end, rec, sizeof rec) > 0) {
+    }
+    reopen_slot2();
+    net_data(S2, DNP3(READ_NO_OBJECTS));                    /* el contrato lo rechaza y la muestra va al tap */
+    uint8_t sample[sizeof(sot_tap_hdr_t) + 512];
+    sot_tap_hdr_t tapped = { .seq = ~0ull };
+    int n = sot_ring_get_rec(&tap_end, sample, sizeof sample);
+    if (n >= (int)sizeof tapped) {
+        memcpy(&tapped, sample, sizeof tapped);
+    }
+    CHECK(n == (int)(sizeof tapped + sizeof DNP3_READ_NO_OBJECTS) && tapped.slot == 2 && tapped.dir == SOT_TAP_REQUEST
+          && tapped.status == COMIC_E_WHERE && tapped.err_at == 11 && !tapped.forwarded
+          && !memcmp(sample + sizeof tapped, DNP3_READ_NO_OBJECTS, sizeof DNP3_READ_NO_OBJECTS),
+          "un pedido DNP3 rechazado va al tap con su slot, su veredicto y la trama del cable");
+    while (sot_ring_get_rec(&fs_end, rec, sizeof rec) > 0) {
+    }
+    /* La prueba hace de mercury_shadow: el gemelo lo aceptó y contestó una respuesta vacía. */
+    shadow_says(tapped.seq, SOT_MEV_SHADOW_I, SOT_TWIN_ACCEPTED, DNP3(DECOY_WRITE), sizeof DNP3_DECOY_WRITE);
+    n = sot_ring_get_rec(&fs_end, rec, sizeof rec);
+    memcpy(&h, rec, sizeof h);
+    memcpy(&m, rec + sizeof h, sizeof m);
+    const uint8_t *input = rec + sizeof h + sizeof m;
+    CHECK(n == (int)(sizeof h + sizeof m + sizeof DNP3_READ_NO_OBJECTS + sizeof DNP3_DECOY_WRITE) && h.kind == SOT_EVID_MREPRO
+          && m.magic == SOT_MREPRO_MAGIC && m.slot == 2 && m.conn == S2 && m.differential == SOT_MEV_SHADOW_I,
+          "el veredicto de Shadow Twin sobre esa muestra produce un .mrepro del slot 2");
+    CHECK(m.contract_status == COMIC_E_WHERE && m.contract_err_at == 11 && m.twin_status == SOT_TWIN_ACCEPTED
+          && m.input_len == sizeof DNP3_READ_NO_OBJECTS && !memcmp(input, DNP3_READ_NO_OBJECTS, m.input_len)
+          && m.reply_len == sizeof DNP3_DECOY_WRITE && !memcmp(input + m.input_len, DNP3_DECOY_WRITE, m.reply_len),
+          "con el veredicto del contrato, la trama cruda y lo que contesto el gemelo");
+    CHECK(!memcmp(m.grammar_hash, DNP3_REQUEST_V1_GRAMMAR_HASH, 32)
+          && memcmp(m.grammar_hash, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, 32) != 0,
+          "y con la identidad del contrato DNP3, no la del de Modbus");
+
+    /* El formato de evidencia guarda hasta SOT_MREPRO_INPUT_MAX bytes de entrada. Una trama DNP3
+     * más larga se juzga y se audita igual, pero no deja artefacto: queda contado. */
+    unsigned long unknown_before = 0, unknown = 0;
+    const char *at = strstr(ask_gate(SOT_CTL_STATUS, 0, 0), "sin su muestra ");
+    if (at) {
+        sscanf(at, "sin su muestra %lu", &unknown_before);
+    }
+    reopen_slot2();                                         /* el rechazo de recién cortó la conexión */
+    net_data(S2, DNP3(WRITE_LONGEST));
+    n = sot_ring_get_rec(&tap_end, sample, sizeof sample);
+    memcpy(&tapped, sample, sizeof tapped);
+    CHECK(sizeof DNP3_WRITE_LONGEST > SOT_MREPRO_INPUT_MAX && n == (int)(sizeof tapped + sizeof DNP3_WRITE_LONGEST)
+          && tapped.status == 0 && tapped.forwarded, "una trama de 292 bytes pasa el contrato y va entera al tap");
+    while (sot_ring_get_rec(&fs_end, rec, sizeof rec) > 0) {
+    }
+    shadow_says(tapped.seq, SOT_MEV_SHADOW_II, SOT_TWIN_SILENT, NULL, 0, 0);
+    at = strstr(ask_gate(SOT_CTL_STATUS, 0, 0), "sin su muestra ");
+    CHECK(sot_ring_get_rec(&fs_end, rec, sizeof rec) == 0 && at && sscanf(at, "sin su muestra %lu", &unknown) == 1
+          && unknown == unknown_before + 1,
+          "pero un hallazgo sobre ella no produce .mrepro (no entra en el formato), y el gate lo cuenta");
+    drain_all();
+}
+
 static void test_absent_slot(void)
 {
     net_open(S1, L_SLOT1_PORT);
@@ -1063,6 +1125,7 @@ int main(int argc, char **argv)
         test_dnp3_correlation();
         test_dnp3_attenuation();
         test_dnp3_decoys();
+        test_dnp3_mrepro();
     }
     printf("gate_test%s: %s\n", without_slot1 ? " sin-slot1" : "", fails ? "FALLA" : "ok");
     return fails ? 1 : 0;

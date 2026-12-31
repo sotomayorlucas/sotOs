@@ -31,11 +31,13 @@ typedef struct action {
 } action_t;
 
 /* El perfil es de toda la frontera; la atenuación y el ciclo de vida son por
- * slot: el 0 es un proceso sobre LucAs y el 1 una nanoVM de sotHyper. */
+ * slot: el 0 es un proceso sobre LucAs (Modbus), el 1 una nanoVM de sotHyper y
+ * el 2 otro proceso sobre LucAs (DNP3). Las filas del slot 2 van después de las
+ * que ya había: las teclas 1 a 9 siguen eligiendo lo mismo. */
 static const action_t actions[] = {
     { "Perfil HARDENING   (rechazar y cortar)",        "mercury profile hardening" },
     { "Perfil DECEPTION   (contestar con senuelo)",    "mercury profile deception" },
-    { "Slots: estado de los dos",                      "slots" },
+    { "Slots: estado de todos",                        "slots" },
     { "Slot 0 (LucAs): lectura y escritura",           "mercury attenuate slot0 rw" },
     { "Slot 0 (LucAs): solo lectura",                  "mercury attenuate slot0 ro" },
     { "Slot 1 (nanoVM): lectura y escritura",          "mercury attenuate slot1 rw" },
@@ -44,7 +46,10 @@ static const action_t actions[] = {
     { "Slot 1 (nanoVM): reiniciar",                    "slot 1 start" },
     { "Slot 0 (LucAs): detener",                       "slot 0 stop" },
     { "Slot 1 (nanoVM): detener",                      "slot 1 stop" },
-    { "Shadow Twin: estado (audita el slot 0)",        "shadow status" },
+    { "Slot 2 (LucAs, DNP3): lectura y control",       "mercury attenuate slot2 rw" },
+    { "Slot 2 (LucAs, DNP3): solo lectura",            "mercury attenuate slot2 ro" },
+    { "Slot 2 (LucAs, DNP3): reiniciar",               "slot 2 start" },
+    { "Shadow Twin: estado (audita los slots 0 y 2)",  "shadow status" },
 };
 #define NACTIONS ((int)(sizeof actions / sizeof actions[0]))
 #define NSHORTCUTS 9            /* las teclas 1..9 eligen las primeras; el resto, con flechas o clic */

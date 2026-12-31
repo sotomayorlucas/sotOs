@@ -208,7 +208,7 @@ static const char *dnp3_decoys_name(const void *decoys)
 
 const gate_proto_t proto_dnp3 = {
     .name = "dnp3",
-    .contracts = "dnp3.request v1, dnp3.response v1 (CRC-16 de enlace: a mano, mercury/dnp3)",
+    .contracts = "dnp3.request v1, dnp3.response v1 + CRC-16 de enlace a mano",
     .request_hash = DNP3_REQUEST_V1_GRAMMAR_HASH,
     .length_offset = 2,
     .skips_unanswered = true,

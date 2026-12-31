@@ -33,13 +33,15 @@ typedef struct sot_evid_hdr {
 } sot_evid_hdr_t;
 
 #define SOT_MREPRO_MAGIC 0x3150524Du     /* "MRP1" */
-#define SOT_MREPRO_INPUT_MAX 260u        /* un ADU Modbus/TCP */
+#define SOT_MREPRO_INPUT_MAX 260u        /* un ADU Modbus/TCP. Una trama DNP3 puede medir hasta 292:
+                                          * de una más larga que esto no se arma artefacto (v0.4) */
 #define SOT_MREPRO_REPLY_MAX 260u
 
 /* Veredicto del gemelo (twin_status). */
 enum {
     SOT_TWIN_ACCEPTED = 0,        /* contestó normalmente: actuó sobre el mensaje */
-    /* 1..0xfe: el código de excepción Modbus con que lo rechazó */
+    /* 1..0xfe: el código con que lo rechazó, propio del protocolo del slot: la excepción
+     * Modbus o, desde v0.4, los bits de negativa de IIN2 de una respuesta DNP3 */
     SOT_TWIN_SILENT = 0xff,       /* cerró sin contestar */
     SOT_TWIN_TIMEOUT = 0x100,     /* no terminó a tiempo: lo cortó el watchdog */
     SOT_TWIN_FAULTED = 0x101,     /* faltó en su dominio desechable */

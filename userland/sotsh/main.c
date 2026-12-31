@@ -195,7 +195,7 @@ static void cmd_help(void)
         "  mercury log                  ultimos eventos de la frontera\r\n"
         "  shadow status | shadow log   Shadow Twin\r\n"
         "  shadow inject stall          GANCHO DE PRUEBA: cuelga al gemelo en la proxima muestra (watchdog)\r\n"
-        "  slots                        estado de todos los slots (0: LucAs, 1: nanoVM sotHyper)\r\n"
+        "  slots                        estado de todos los slots (0: LucAs Modbus, 1: nanoVM sotHyper, 2: LucAs DNP3)\r\n"
         "  slot <n> status|start|stop   ciclo de vida de un slot (start o reset lo reinician)\r\n"
         "  slot 1 console               ultimas lineas de la consola del invitado de la nanoVM\r\n"
         "  slot 1 send <texto>          escribe una linea en la consola del invitado\r\n"

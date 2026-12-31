@@ -43,6 +43,8 @@ FRAMES = {
     'COLD_RESTART': d.request(d.COLD_RESTART, seq=6),
     'DIRECT_OPERATE_NR': d.request(d.DIRECT_OPERATE_NR, d.crob(3), seq=7),
     'READ_OTHER_STATION': d.request(d.READ, d.CLASS_0, seq=10, dst=77),
+    # Una trama de tamaño máximo (292 bytes): no entra en un `.mrepro`, que guarda hasta 260.
+    'WRITE_LONGEST': d.request(d.WRITE, bytes((7 * i) & 0xFF for i in range(247)), seq=0),
     # ---- pedidos fuera de contrato ----
     'READ_NO_OBJECTS': d.request(d.READ, seq=11),                           # AN2013-004b: READ siempre lleva objetos
     'FCB_SET': d.link_frame(d.transport(12) + d.app_control(12) + bytes([d.READ]) + d.CLASS_0, ctrl=0xE4),

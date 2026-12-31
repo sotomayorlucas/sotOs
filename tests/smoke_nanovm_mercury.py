@@ -249,10 +249,11 @@ def test_deception(q):
 
 
 def test_absent_slot(q):
-    print('el slot 0 no existe en este perfil')
+    print('los slots 0 y 2 no existen en este perfil')
     merc = q.sotsh('mercury status')
-    check('el gate es el del escritorio: su tabla tiene los dos slots y el 0 figura ausente',
-          'slot0 [LucAs] puerto 502 | ausente' in merc and 'slot1 [sotHyper] puerto 5020 | atenuacion rw' in merc, merc)
+    check('el gate es el del escritorio: su tabla tiene los tres slots y el 0 y el 2 (DNP3) figuran ausentes',
+          'slot0 [LucAs] puerto 502 | ausente' in merc and 'slot1 [sotHyper] puerto 5020 | atenuacion rw' in merc
+          and 'slot2 [LucAs] puerto 20000 | ausente' in merc, merc)
     s = socket.create_connection(('127.0.0.1', q.slot0_port), timeout=5)
     s.settimeout(4)
     try:

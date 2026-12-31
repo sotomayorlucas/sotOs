@@ -37,7 +37,10 @@
 
 #define MC_CAPSULE_HDR 224u
 #define MC_CAPSULE_SIGNED 160u          /* bytes del encabezado que cubre la firma */
-#define MC_CAPSULE_MAX_PAYLOAD 260u
+/* El mensaje más largo que lleva una cápsula: uno del protocolo de un slot. Hasta v0.3 eran
+ * 260 bytes (un ADU Modbus/TCP); desde v0.4, 292, que es una trama DNP3 con LEN = 255. Es una
+ * cota de esta implementación, no del formato MCP1, que no cambió. */
+#define MC_CAPSULE_MAX_PAYLOAD 292u
 #define MC_CAPSULE_MAX (MC_CAPSULE_HDR + MC_CAPSULE_MAX_PAYLOAD)
 
 enum {

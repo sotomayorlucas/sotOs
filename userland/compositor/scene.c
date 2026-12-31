@@ -4,7 +4,7 @@
 #include "scene.h"
 
 #define OVERLAY_W 520
-#define OVERLAY_H 320
+#define OVERLAY_H 380
 #define FLOAT_W 368
 #define FLOAT_H 264
 #define FLOAT_STEP 28

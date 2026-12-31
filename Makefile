@@ -44,7 +44,8 @@ LIBS    := --start-group -lmicrokit -Tmicrokit.ld $(B)/libsddf_util_debug.a --en
 
 IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf compositor.elf sotos_term.elf sotsh_orch.elf \
           timer_driver.elf virtio_net_drv.elf net_virt_rx.elf net_virt_tx.elf net_copy.elf net_stack.elf mercury_gate.elf \
-          lucas_slot.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf sot_launcher.elf mercury_ui.elf \
+          lucas_slot.elf lucas_slot2.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf twin_slot2.elf \
+          sot_launcher.elf mercury_ui.elf \
           sothyper_vmm.elf virtio_blk_drv.elf sotfs.elf shadow_tick.elf
 ELFS   := $(addprefix $(B)/,$(IMAGES))
 
@@ -183,7 +184,7 @@ $(B)/gen/%.cvm1: mercury/langsec/grammars/%.comic $(B)/comic-rs
 CAPS_OPEN_OBJ := $(patsubst %,$(O)/mercury/capsules/%.o,sha256 ed25519 node_id capsule_open)
 CAPS_SEAL_OBJ := $(CAPS_OPEN_OBJ) $(O)/mercury/capsules/capsule_seal.o
 # Claves por enlace (tools/mkkeys.c): de keys/<enlace>.seed si existe; si no, efímeras públicas.
-LINKS    := gate_slot0 gate_slot1 gate_slot2 shadow_twin0
+LINKS    := gate_slot0 gate_slot1 gate_slot2 shadow_twin0 shadow_twin2
 KEYS_DIR ?= keys
 # El nombre del sello lleva la lista de enlaces: agregar uno regenera las cabeceras.
 empty :=
@@ -209,11 +210,15 @@ $(B)/mercury_gate.elf: $(GATE_OBJ) $(CAPS_SEAL_OBJ) $(B)/libsddf_util_debug.a
 $(B)/libmc_cvm.a: mercury/shadow_twin/cvm_ffi.rs $(wildcard mercury/langsec/cvm/*.rs)
 	$(Q)COMIC_VM=$(CURDIR)/mercury/langsec/cvm/mod.rs $(RUSTC) --edition 2021 --target aarch64-unknown-none \
 	    --crate-type staticlib -C opt-level=2 -C panic=abort -D warnings $< -o $@
-$(O)/mercury/shadow_twin/contract_image.o: mercury/shadow_twin/contract_image.S $(B)/gen/modbus_tcp_request.cvm1
+$(O)/mercury/shadow_twin/contract_image.o: mercury/shadow_twin/contract_image.S $(B)/gen/modbus_tcp_request.cvm1 \
+                                          $(B)/gen/dnp3_request.cvm1
 	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(CFLAGS) -DCVM1_PATH='"$(B)/gen/modbus_tcp_request.cvm1"' -c -o $@ $<
-$(O)/mercury/shadow_twin/shadow.o: $(CONTRACT_H) $(KEY_H)
-$(B)/mercury_shadow.elf: $(O)/mercury/shadow_twin/shadow.o $(O)/mercury/shadow_twin/contract_image.o $(CAPS_SEAL_OBJ) \
+	$(Q)$(CC) $(CFLAGS) -DMODBUS_CVM1_PATH='"$(B)/gen/modbus_tcp_request.cvm1"' \
+	    -DDNP3_CVM1_PATH='"$(B)/gen/dnp3_request.cvm1"' -c -o $@ $<
+# Un descriptor de auditoría por protocolo (audit.h); el de DNP3 usa la misma etapa de enlace que el gate.
+SHADOW_OBJ := $(patsubst %,$(O)/mercury/shadow_twin/%.o,shadow audit_modbus audit_dnp3 contract_image) $(DNP3_OBJ)
+$(SHADOW_OBJ): $(CONTRACT_H) $(KEY_H)
+$(B)/mercury_shadow.elf: $(SHADOW_OBJ) $(CAPS_SEAL_OBJ) \
                          $(B)/libmc_cvm.a $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) --gc-sections $(filter %.o,$^) $(B)/libmc_cvm.a $(LIBS) -o $@
 # El tiempo del watchdog del gemelo: un PD cuyo período de planificación es el tick.
@@ -290,6 +295,9 @@ $(B)/guest/dnp3_outstation.elf: $(DNP3_GUEST_OBJ) $(GUEST)/link_cxx.ld
 $(O)/execution/lucas/guest_image.o: execution/lucas/guest_image.S $(B)/guest/modbus_server.elf
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/modbus_server.elf"' -c -o $@ $<
+$(O)/execution/lucas/guest_image_dnp3.o: execution/lucas/guest_image.S $(B)/guest/dnp3_outstation.elf
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/dnp3_outstation.elf"' -c -o $@ $<
 # wayland_bridge: el traductor entre un cliente Wayland de socket y el compositor. Lo
 # aloja el VMM de sotHyper (más abajo); LucAs no lo enlaza.
 BRIDGE_OBJ := $(O)/userland/wayland_bridge/bridge.o
@@ -310,6 +318,26 @@ $(O)/execution/lucas/lucas_twin.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H
 	    -DSLOT_LINK_PK_HEADER='"shadow_twin0_pk.h"' -c -o $@ $<
 $(B)/twin_slot.elf: $(O)/execution/lucas/lucas_twin.o $(O)/execution/lucas/guest_image.o $(LUCAS_COMMON) \
                     $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+# El slot 2 y su gemelo: el mismo lucas.c, con el invitado DNP3, el contrato DNP3 en las cápsulas
+# y sus propios enlaces. Las opciones de cada variante están juntas acá; lucas.c dice qué es cada una.
+LUCAS_DNP3 := -DSLOT_CONTRACT_HEADER='"dnp3_request.h"' -DSLOT_CONTRACT_HASH=DNP3_REQUEST_V1_GRAMMAR_HASH \
+              -DSLOT_LABEL='"slot2"' -DSLOT_GUEST_NAME='"dnp3_outstation"'
+$(O)/execution/lucas/lucas_slot2.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) $(LUCAS_DNP3) -DSLOT_NODE_NAME='"sotos/slot/2"' \
+	    -DSLOT_PEER_NAME='"sotos/pd/mercury_gate"' -DSLOT_GUEST_SIZE=L_GUEST_SIZE \
+	    -DSLOT_LINK_PK_HEADER='"gate_slot2_pk.h"' -c -o $@ $<
+$(B)/lucas_slot2.elf: $(O)/execution/lucas/lucas_slot2.o $(O)/execution/lucas/guest_image_dnp3.o $(LUCAS_COMMON) \
+                      $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+$(O)/execution/lucas/lucas_twin2.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) $(LUCAS_DNP3) -DSLOT_NODE_NAME='"sotos/twin/2"' \
+	    -DSLOT_PEER_NAME='"sotos/pd/mercury_shadow"' -DSLOT_GUEST_SIZE=L_TWIN_GUEST_SIZE \
+	    -DSLOT_LINK_PK_HEADER='"shadow_twin2_pk.h"' -c -o $@ $<
+$(B)/twin_slot2.elf: $(O)/execution/lucas/lucas_twin2.o $(O)/execution/lucas/guest_image_dnp3.o $(LUCAS_COMMON) \
+                     $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 $(B)/sotbox_stub.elf: $(O)/execution/lucas/stub.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -437,7 +465,7 @@ QEMU_BASE := -machine virt,virtualization=on -cpu cortex-a53 -m size=2G \
     -device virtio-gpu-device,bus=virtio-mmio-bus.31,edid=off,blob=off,max_outputs=1,indirect_desc=off,event_idx=off \
     -device virtio-keyboard-device,bus=virtio-mmio-bus.0 \
     -device virtio-tablet-device,bus=virtio-mmio-bus.1 \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020 \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000 \
     -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8 \
     -drive file=$(SOTFS_IMG),if=none,format=raw,id=sotfs0 \
     -device virtio-blk-device,drive=sotfs0,bus=virtio-mmio-bus.16

@@ -30,14 +30,21 @@
     mr_blk_*        DMA del disco (dirección física fija); mr_blkq_* colas de sDDF del disco
     Canales del compositor: 10..19 clientes de operador, 20..29 sotBoxes.
 
-  Slots. mercury_gate gobierna dos, cada uno con su par de anillos, su canal, su clave
-  de firma y su puerto TCP (include/layout.h):
-    slot 0  lucas_slot_0 + sotbox_0            un proceso Linux sobre LucAs      :502
-    slot 1  sothyper_vmm_0 + sotbox_nanovm_0   un Linux entero en una nanoVM     :5020
-  No comparten ninguna región ni canal entre sí: todo camino de uno al otro pasa por
-  mercury_gate, por sotsh_orch o por el compositor (check_sdf.py, I10). Ninguno de los
-  dos, ni su invitado, comparte nada con el pipeline de red (incluido el reloj), con
-  el teclado, el puntero ni la pantalla.
+  Slots. mercury_gate gobierna tres, cada uno con su par de anillos, su canal, su clave
+  de firma, su puerto TCP (include/layout.h) y su protocolo (la tabla de gate.c):
+    slot 0  lucas_slot_0 + sotbox_0            un proceso Linux sobre LucAs      :502    Modbus/TCP
+    slot 1  sothyper_vmm_0 + sotbox_nanovm_0   un Linux entero en una nanoVM     :5020   Modbus/TCP
+    slot 2  lucas_slot_2 + sotbox_2            un proceso Linux sobre LucAs      :20000  DNP3
+  No comparten ninguna región ni canal entre sí: todo camino de uno a otro pasa por
+  mercury_gate, por sotsh_orch o por el compositor (check_sdf.py, I10). Ninguno, ni su
+  invitado, comparte nada con el pipeline de red (incluido el reloj), con el teclado,
+  el puntero ni la pantalla.
+
+  Shadow Twin audita los dos slots LucAs. Cada uno tiene su gemelo desechable, con el
+  mismo ELF que el slot real, y los gemelos no comparten nada entre sí ni con ningún
+  slot: solo hablan con mercury_shadow (check_sdf.py, I19).
+    twin_slot_0 + twinbox_0    gemelo del slot 0 (servidor Modbus)
+    twin_slot_2 + twinbox_2    gemelo del slot 2 (estación remota DNP3)
 
   Las direcciones y tamaños que también usa el código C están en
   include/layout.h; check_sdf.py falla si divergen.
@@ -134,6 +141,22 @@
   <memory_region name="mr_con_shell_slot1_b2a" size="0x3000" />
   <memory_region name="mr_con_shell_slot1_b2a_ack" size="0x1000" />
 
+  <!-- Slot 2 (LucAs, DNP3): las mismas regiones que el slot 0, propias. -->
+  <memory_region name="mr_stream_gate_slot2_a2b" size="0x7000" />
+  <memory_region name="mr_stream_gate_slot2_a2b_ack" size="0x1000" />
+  <memory_region name="mr_stream_gate_slot2_b2a" size="0x7000" />
+  <memory_region name="mr_stream_gate_slot2_b2a_ack" size="0x1000" />
+  <memory_region name="mr_slot2_guest"     size="0x2000000" page_size="0x200000" />
+  <memory_region name="mr_wl_slot2_ctrl_a2b" size="0x3000" />
+  <memory_region name="mr_wl_slot2_ctrl_a2b_ack" size="0x1000" />
+  <memory_region name="mr_wl_slot2_ctrl_b2a" size="0x3000" />
+  <memory_region name="mr_wl_slot2_ctrl_b2a_ack" size="0x1000" />
+  <memory_region name="mr_wl_slot2_shm"    size="0x400000" page_size="0x200000" />
+  <memory_region name="mr_ctl_shell_slot2_a2b" size="0x3000" />
+  <memory_region name="mr_ctl_shell_slot2_a2b_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shell_slot2_b2a" size="0x3000" />
+  <memory_region name="mr_ctl_shell_slot2_b2a_ack" size="0x1000" />
+
   <memory_region name="mr_shadow_events"     size="0x8000" />
   <memory_region name="mr_shadow_verdict"    size="0x3000" />
   <memory_region name="mr_shadow_verdict_ack" size="0x1000" />
@@ -150,6 +173,16 @@
   <memory_region name="mr_ctl_shadow_twin0_a2b_ack" size="0x1000" />
   <memory_region name="mr_ctl_shadow_twin0_b2a" size="0x3000" />
   <memory_region name="mr_ctl_shadow_twin0_b2a_ack" size="0x1000" />
+  <!-- El gemelo del slot 2: lo mismo que el del slot 0, propio. -->
+  <memory_region name="mr_twin2_guest"       size="0x400000" page_size="0x200000" />
+  <memory_region name="mr_stream_shadow_twin2_a2b" size="0x7000" />
+  <memory_region name="mr_stream_shadow_twin2_a2b_ack" size="0x1000" />
+  <memory_region name="mr_stream_shadow_twin2_b2a" size="0x7000" />
+  <memory_region name="mr_stream_shadow_twin2_b2a_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shadow_twin2_a2b" size="0x3000" />
+  <memory_region name="mr_ctl_shadow_twin2_a2b_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shadow_twin2_b2a" size="0x3000" />
+  <memory_region name="mr_ctl_shadow_twin2_b2a_ack" size="0x1000" />
 
   <!-- Disco de sotFS (virtio-blk). Las tres regiones mr_blk_* son DMA: el dispositivo las
        lee y escribe por su dirección física, que no hay IOMMU que acote (include/layout.h).
@@ -270,7 +303,8 @@
   </protection_domain>
 
   <!-- MERCURY. Único PD que une la red con los slots. Tiene un par de anillos y un canal
-       por slot (slot0_vaddr / canal 3, slot1_vaddr / canal 7): son las filas de su tabla. -->
+       por slot (slot0_vaddr / canal 3, slot1_vaddr / canal 7, slot2_vaddr / canal 9): son
+       las filas de su tabla. -->
   <protection_domain name="mercury_gate" priority="220" budget="8000" period="10000" stack_size="0x10000">
     <program_image path="mercury_gate.elf" />
     <map mr="mr_stream_net_gate_a2b" vaddr="0x40000000" perms="r" setvar_vaddr="net_vaddr" />
@@ -298,6 +332,10 @@
     <map mr="mr_fs_gate_log_ack" vaddr="0x40087000" perms="r" />
     <map mr="mr_shadow_verdict"     vaddr="0x40090000" perms="r"  setvar_vaddr="shadow_verdict_vaddr" />
     <map mr="mr_shadow_verdict_ack" vaddr="0x40093000" perms="rw" />
+    <map mr="mr_stream_gate_slot2_a2b" vaddr="0x400a0000" perms="rw" setvar_vaddr="slot2_vaddr" />
+    <map mr="mr_stream_gate_slot2_a2b_ack" vaddr="0x400a7000" perms="r" />
+    <map mr="mr_stream_gate_slot2_b2a" vaddr="0x400a8000" perms="r" />
+    <map mr="mr_stream_gate_slot2_b2a_ack" vaddr="0x400af000" perms="rw" />
   </protection_domain>
 
   <!-- SLOT 0 (Nivel 2, LucAs). El padre atiende las llamadas al sistema del hijo.
@@ -321,6 +359,31 @@
     <protection_domain name="sotbox_0" id="0" priority="90" budget="5000" period="20000">
       <program_image path="sotbox_stub.elf" />
       <map mr="mr_slot0_guest" vaddr="0x400000" perms="rwx" />
+    </protection_domain>
+  </protection_domain>
+
+  <!-- SLOT 2 (Nivel 2, LucAs): el mismo servidor de ABI que el slot 0, con otro programa
+       adentro (una estación remota DNP3 sobre opendnp3 sin modificar) y otro enlace de
+       cápsulas. No comparte ninguna región ni canal con el slot 0. -->
+  <protection_domain name="lucas_slot_2" priority="100" budget="4000" period="20000" stack_size="0x10000">
+    <program_image path="lucas_slot2.elf" />
+    <map mr="mr_slot2_guest"       vaddr="0x60000000" perms="rw" setvar_vaddr="guest_vaddr" />
+    <map mr="mr_stream_gate_slot2_a2b" vaddr="0x40000000" perms="r" setvar_vaddr="gate_vaddr" />
+    <map mr="mr_stream_gate_slot2_a2b_ack" vaddr="0x40007000" perms="rw" />
+    <map mr="mr_stream_gate_slot2_b2a" vaddr="0x40008000" perms="rw" />
+    <map mr="mr_stream_gate_slot2_b2a_ack" vaddr="0x4000f000" perms="r" />
+    <map mr="mr_wl_slot2_ctrl_a2b" vaddr="0x40010000" perms="rw" setvar_vaddr="wl_ctrl_vaddr" />
+    <map mr="mr_wl_slot2_ctrl_a2b_ack" vaddr="0x40013000" perms="r" />
+    <map mr="mr_wl_slot2_ctrl_b2a" vaddr="0x40014000" perms="r" />
+    <map mr="mr_wl_slot2_ctrl_b2a_ack" vaddr="0x40017000" perms="rw" />
+    <map mr="mr_ctl_shell_slot2_a2b" vaddr="0x40020000" perms="r" setvar_vaddr="ctl_vaddr" />
+    <map mr="mr_ctl_shell_slot2_a2b_ack" vaddr="0x40023000" perms="rw" />
+    <map mr="mr_ctl_shell_slot2_b2a" vaddr="0x40024000" perms="rw" />
+    <map mr="mr_ctl_shell_slot2_b2a_ack" vaddr="0x40027000" perms="r" />
+    <map mr="mr_wl_slot2_shm"      vaddr="0x40200000" perms="rw" setvar_vaddr="wl_shm_vaddr" />
+    <protection_domain name="sotbox_2" id="0" priority="90" budget="5000" period="20000">
+      <program_image path="sotbox_stub.elf" />
+      <map mr="mr_slot2_guest" vaddr="0x400000" perms="rwx" />
     </protection_domain>
   </protection_domain>
 
@@ -362,9 +425,9 @@
     </virtual_machine>
   </protection_domain>
 
-  <!-- Shadow Twin: lee el tap y ejercita un gemelo desechable. Lo que encuentra se lo
-       cuenta al gate por mr_shadow_verdict (solo shadow lo escribe); no tiene camino al
-       disco. -->
+  <!-- Shadow Twin: lee el tap y ejercita un gemelo desechable por cada slot auditado (el
+       0 y el 2). Lo que encuentra se lo cuenta al gate por mr_shadow_verdict (solo shadow
+       lo escribe); no tiene camino al disco. -->
   <protection_domain name="mercury_shadow" priority="150" budget="3000" period="10000" stack_size="0x10000">
     <program_image path="mercury_shadow.elf" />
     <map mr="mr_shadow_tap" vaddr="0x40000000" perms="r" setvar_vaddr="tap_vaddr" />
@@ -384,6 +447,14 @@
     <map mr="mr_ctl_shell_shadow_b2a_ack" vaddr="0x40047000" perms="r" />
     <map mr="mr_shadow_verdict"     vaddr="0x40050000" perms="rw" setvar_vaddr="verdict_vaddr" />
     <map mr="mr_shadow_verdict_ack" vaddr="0x40053000" perms="r" />
+    <map mr="mr_stream_shadow_twin2_a2b" vaddr="0x40060000" perms="rw" setvar_vaddr="twin2_stream_vaddr" />
+    <map mr="mr_stream_shadow_twin2_a2b_ack" vaddr="0x40067000" perms="r" />
+    <map mr="mr_stream_shadow_twin2_b2a" vaddr="0x40068000" perms="r" />
+    <map mr="mr_stream_shadow_twin2_b2a_ack" vaddr="0x4006f000" perms="rw" />
+    <map mr="mr_ctl_shadow_twin2_a2b" vaddr="0x40070000" perms="rw" setvar_vaddr="twin2_ctl_vaddr" />
+    <map mr="mr_ctl_shadow_twin2_a2b_ack" vaddr="0x40073000" perms="r" />
+    <map mr="mr_ctl_shadow_twin2_b2a" vaddr="0x40074000" perms="r" />
+    <map mr="mr_ctl_shadow_twin2_b2a_ack" vaddr="0x40077000" perms="rw" />
   </protection_domain>
 
   <!-- El tiempo del watchdog de Shadow Twin (mercury/shadow_twin/tick.c). Sin memoria
@@ -410,6 +481,25 @@
     <protection_domain name="twinbox_0" id="0" priority="70" budget="2000" period="20000">
       <program_image path="sotbox_stub.elf" />
       <map mr="mr_twin0_guest" vaddr="0x400000" perms="rwx" />
+    </protection_domain>
+  </protection_domain>
+
+  <!-- El gemelo del slot 2: el mismo servidor LucAs y el mismo ELF (la estación remota
+       DNP3) que el slot 2, sin ventana. Solo habla con mercury_shadow. -->
+  <protection_domain name="twin_slot_2" priority="80" budget="2000" period="20000" stack_size="0x10000">
+    <program_image path="twin_slot2.elf" />
+    <map mr="mr_twin2_guest"         vaddr="0x60000000" perms="rw" setvar_vaddr="guest_vaddr" />
+    <map mr="mr_stream_shadow_twin2_a2b" vaddr="0x40000000" perms="r" setvar_vaddr="gate_vaddr" />
+    <map mr="mr_stream_shadow_twin2_a2b_ack" vaddr="0x40007000" perms="rw" />
+    <map mr="mr_stream_shadow_twin2_b2a" vaddr="0x40008000" perms="rw" />
+    <map mr="mr_stream_shadow_twin2_b2a_ack" vaddr="0x4000f000" perms="r" />
+    <map mr="mr_ctl_shadow_twin2_a2b" vaddr="0x40020000" perms="r" setvar_vaddr="ctl_vaddr" />
+    <map mr="mr_ctl_shadow_twin2_a2b_ack" vaddr="0x40023000" perms="rw" />
+    <map mr="mr_ctl_shadow_twin2_b2a" vaddr="0x40024000" perms="rw" />
+    <map mr="mr_ctl_shadow_twin2_b2a_ack" vaddr="0x40027000" perms="r" />
+    <protection_domain name="twinbox_2" id="0" priority="70" budget="2000" period="20000">
+      <program_image path="sotbox_stub.elf" />
+      <map mr="mr_twin2_guest" vaddr="0x400000" perms="rwx" />
     </protection_domain>
   </protection_domain>
 
@@ -527,6 +617,11 @@
     <map mr="mr_wl_slot1_ctrl_b2a" vaddr="0x46004000" perms="rw" />
     <map mr="mr_wl_slot1_ctrl_b2a_ack" vaddr="0x46007000" perms="r" />
     <map mr="mr_wl_slot1_shm"  vaddr="0x46200000" perms="r"  setvar_vaddr="wl_slot1_shm_vaddr" />
+    <map mr="mr_wl_slot2_ctrl_a2b" vaddr="0x47000000" perms="r" setvar_vaddr="wl_slot2_ctrl_vaddr" />
+    <map mr="mr_wl_slot2_ctrl_a2b_ack" vaddr="0x47003000" perms="rw" />
+    <map mr="mr_wl_slot2_ctrl_b2a" vaddr="0x47004000" perms="rw" />
+    <map mr="mr_wl_slot2_ctrl_b2a_ack" vaddr="0x47007000" perms="r" />
+    <map mr="mr_wl_slot2_shm"  vaddr="0x47200000" perms="r"  setvar_vaddr="wl_slot2_shm_vaddr" />
   </protection_domain>
 
   <!-- Consola del operador y orquestador. Sus canales de control son toda su autoridad. -->
@@ -564,6 +659,10 @@
     <map mr="mr_ctl_shell_fs_a2b_ack" vaddr="0x40073000" perms="r" />
     <map mr="mr_ctl_shell_fs_b2a" vaddr="0x40074000" perms="r" />
     <map mr="mr_ctl_shell_fs_b2a_ack" vaddr="0x40077000" perms="rw" />
+    <map mr="mr_ctl_shell_slot2_a2b" vaddr="0x40080000" perms="rw" setvar_vaddr="ctl_slot2_vaddr" />
+    <map mr="mr_ctl_shell_slot2_a2b_ack" vaddr="0x40083000" perms="r" />
+    <map mr="mr_ctl_shell_slot2_b2a" vaddr="0x40084000" perms="r" />
+    <map mr="mr_ctl_shell_slot2_b2a_ack" vaddr="0x40087000" perms="rw" />
   </protection_domain>
 
   <!-- Emulador de terminal: bytes con sotsh_orch, ventana con el compositor, nada más. -->
@@ -658,6 +757,18 @@
     <end pd="compositor"     id="21" />
   </channel>
   <channel>
+    <end pd="mercury_gate" id="9" />
+    <end pd="lucas_slot_2" id="1" />
+  </channel>
+  <channel>
+    <end pd="lucas_slot_2" id="2" />
+    <end pd="compositor"   id="22" />
+  </channel>
+  <channel>
+    <end pd="lucas_slot_2" id="3" />
+    <end pd="sotsh_orch"   id="8" />
+  </channel>
+  <channel>
     <end pd="mercury_gate"   id="2" />
     <end pd="mercury_shadow" id="1" />
   </channel>
@@ -672,6 +783,14 @@
   <channel>
     <end pd="mercury_shadow" id="4" />
     <end pd="twin_slot_0"    id="3" />
+  </channel>
+  <channel>
+    <end pd="mercury_shadow" id="7" />
+    <end pd="twin_slot_2"    id="1" />
+  </channel>
+  <channel>
+    <end pd="mercury_shadow" id="8" />
+    <end pd="twin_slot_2"    id="3" />
   </channel>
   <channel>
     <end pd="mercury_shadow" id="6" />

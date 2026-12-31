@@ -110,10 +110,18 @@ static inline const char *sot_mev_kind(uint8_t k)
     }
 }
 
+/* Agregado en v0.4 (lo anterior no cambió). Un `status` de SOT_MEV_STATUS_STAGE en adelante no
+ * es de comic: lo dio una etapa de validación anterior al reconocedor generado, y lo que sobra
+ * es el código de esa etapa. Hoy hay una sola: la capa de enlace de DNP3 (CRC-16 y bloques,
+ * mercury/dnp3/dnp3_link.h), y entonces `err_at` es un offset de la trama, no del registro.
+ * El campo `fc` de sot_mev_t es el código de función del protocolo del slot, sea cual sea. */
+#define SOT_MEV_STATUS_STAGE 64
+
 static inline const char *sot_comic_status(uint16_t s)
 {
     static const char *n[] = { "OK", "TRUNC", "TRAIL", "CONST", "ENUM", "PAD", "BOOL", "WHERE", "ARITH",
                                "MATCH", "COUNT", "TOOLONG", "CAP", "TAPE" };
+    if (s >= SOT_MEV_STATUS_STAGE) return "PREVIA";
     return s < 14 ? n[s] : "?";
 }
 
