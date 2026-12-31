@@ -6,8 +6,8 @@ Computabilidad, Seguridad, del DC-FCEN-UBA). Cada uno dice por dónde empezar a
 leer, qué habría que entregar y cómo se sabría que está hecho.
 
 P-04 está cerrado y P-05 lo está en su parte principal (v0.1.1); P-09 y P-10
-tienen su primera respuesta completa desde v0.2. Los cuatro quedan en la lista
-con lo que falta. El resto no está resuelto. Los que tienen un
+tienen su primera respuesta completa desde v0.2; P-06 y P-11 tienen una
+primera parte hecha desde v0.3. Los seis quedan en la lista con lo que falta. El resto no está resuelto. Los que tienen un
 `TODO(clementina)` en el código lo referencian. El orden en que se piensan
 encarar está en [ROADMAP.md](ROADMAP.md).
 
@@ -18,12 +18,12 @@ encarar está en [ROADMAP.md](ROADMAP.md).
 | P-03 | LucAs: de un proceso a un sistema | SO | varios TPs |
 | P-04 | ~~Anillos con índices de un solo escritor~~ **cerrado en v0.1.1**; queda modelarlos | SO / concurrencia | TP |
 | P-05 | ~~Cápsulas con firma y claves por slot~~ **hecho en v0.1.1**; quedan rotación y custodia | Seguridad | TP |
-| P-06 | Shadow Twin: timeouts, minimización y proyección completa | Testing | tesis |
+| P-06 | Shadow Twin: ~~timeouts~~ y `.mrepro` persistidos **hechos en v0.3**; quedan minimización, proyección completa y comparar respuestas | Testing | tesis |
 | P-07 | Driver virtio-gpu de sDDF al transporte nuevo; driver virtio-input upstream (teclado y puntero **hechos en v0.2**) | SO | TP |
 | P-08 | Clementina en RISC-V | SO | TP largo |
 | P-09 | sotHyper detrás de Mercury: **integrado al escritorio en v0.2** como slot 1; quedan reloj, egreso gobernado, gemelo y endurecer la emulación | Virtualización | tesis |
 | P-10 | `wayland_bridge`: **hecho en v0.2 sobre sotHyper** con un cliente Wayland de socket; falta lo que pide un toolkit (GTK/SDL) y un transporte de píxeles que rinda | Gráficos | TP largo |
-| P-11 | sotFS como PD | SO / FS | tesis |
+| P-11 | sotFS como PD: **una bitácora con WAL y CRC64 sobre virtio-blk desde v0.3**; quedan cargar imágenes desde ahí, autenticar lo persistido, recuperar espacio y el grafo | SO / FS | tesis |
 | P-12 | Probar las invariantes del SDF en vez de chequearlas | Métodos formales | TP |
 | P-13 | Contratos con estado | Lenguajes | tesis |
 
@@ -121,13 +121,40 @@ por enlace, la semilla solo en el emisor, aprovisionamiento en el build con
 
 **Empezar por.** `mercury/capsules/capsule.h` y `tools/mkkeys.c`.
 
-## P-06 · Shadow Twin completo
+## P-06 · Shadow Twin completo (watchdog y `.mrepro` hechos en v0.3)
 
-- **Timeouts.** Un gemelo que no termina deja a Shadow Twin esperando. Usar el
-  timer de sDDF o las faltas de timeout de MCS.
-- **Minimización.** El oráculo de MercuriOS reducía cada hallazgo y emitía un
-  `.mrepro`. Portarlo desde el oráculo de MercuriOS v0.5 (`kernel/user/oracle05.rs`
-  en ese proyecto, externo a este repositorio).
+**Hecho en v0.3.**
+
+- **Timeouts.** Cada muestra tiene un plazo; un gemelo que no la cierra se
+  cuenta, se anuncia (`TIMEOUT`) y se reinicia, sin que el slot real se entere.
+  El tiempo no sale del timer de sDDF (lo comparte `net_stack`, del lado no
+  confiable) sino de `shadow_tick`, un PD cuyo período de planificación de MCS
+  hace de reloj (`mercury/shadow_twin/tick.c`). Es una cota inferior, no un
+  reloj. Se prueba con un cuelgue provocado (`shadow inject stall`).
+- **`.mrepro` persistidos.** Por cada hallazgo, el gate persiste en sotFS la
+  entrada cruda, el veredicto del contrato, el veredicto y la respuesta del
+  gemelo, el slot, la secuencia y el hash del contrato. `fs mrepro` los lee.
+
+**Lo que queda.**
+
+- **Un cuelgue de verdad.** No se conoce un mensaje que cuelgue a libmodbus:
+  el watchdog se prueba reteniéndole al gemelo el fin de flujo. Un gemelo
+  instrumentado, o un legado distinto, permitiría probarlo sin gancho. Y si lo
+  que deja de contestar es `twin_slot_0` (el servidor de ABI, que es nuestro),
+  hoy solo se reintenta: nadie lo reemplaza.
+- **Un reloj mejor.** `shadow_tick` depende de la reposición de presupuesto de
+  MCS y puede atrasarse bajo carga. ¿Faltas de timeout de MCS? ¿Un segundo
+  temporizador de hardware, que en esta placa no hay?
+- **Minimización.** El oráculo de MercuriOS reducía cada hallazgo antes de
+  emitir el `.mrepro`. Acá se guarda la entrada tal cual. Portarlo desde el
+  oráculo de MercuriOS v0.5 (`kernel/user/oracle05.rs` en ese proyecto, externo
+  a este repositorio).
+- **Reproducir desde el artefacto.** Hay con qué (entrada, contrato,
+  veredictos) pero no hay una herramienta que tome un `.mrepro` del disco y lo
+  vuelva a correr contra el contrato y el legado.
+- **Hallazgos que no sean Tipo I.** Con este legado y este contrato solo
+  aparece el Tipo I (Protocol ID distinto de cero). Los demás caminos están
+  escritos y se prueban en el host, no con un caso real.
 - **Proyección.** Hoy los campos que leyó el legado se infieren de su
   respuesta, y la dirección de una lectura no se ve. Opciones: un gemelo
   instrumentado, o comparar el estado del mapa después de cada pedido.
@@ -190,11 +217,17 @@ camino completo `tests/smoke_qemu.py` y `tests/smoke_nanovm_mercury.py`.
   invitado y no está auditada; hoy se asume que el VMM es comprometible y el
   diseño no depende de él. ¿Validar antes de libvmm, o un VMM mínimo propio
   para este uso?
-- **Reinicio completo** (estado del GIC virtual) y **varios vCPU**.
+- **Reinicio completo** (estado del GIC virtual) y **varios vCPU**. Desde
+  v0.3 hay una prueba de reinicios seguidos, que pasa si nadie abre conexiones
+  mientras el invitado arranca; con conexiones entrando, el invitado nuevo
+  puede quedar sin recibir tramas y la causa no está establecida
+  (`execution/sothyper/README.md`, con cómo verlo en `slot 1 status`).
 - **Shadow Twin para una nanoVM**: ¿qué es un gemelo desechable de un kernel?
   Hoy el slot 1 no se audita.
-- **Una tabla de conexiones por slot**: hoy `net_stack` y el gate comparten
-  cuatro conexiones entre los dos puertos.
+- ~~**Una tabla de conexiones por slot.**~~ Hecho en v0.3: cada slot tiene su
+  cupo en `net_stack` y en el gate. Lo que los puertos siguen compartiendo
+  (CPU de `net_stack`, fondos de lwIP, el anillo hacia el gate) no está aislado
+  ni medido.
 - **Medir**: no hay ninguna cifra de rendimiento.
 
 **Empezar por.** `execution/sothyper/README.md` (diseño y límites) y
@@ -226,13 +259,42 @@ mensajes de 4096 bytes; y un transporte de píxeles que rinda (hoy cruzan una
 consola virtio y se copian cuatro veces: una ventana de memoria compartida
 entre el proxy y el VMM, o dmabuf). Nada de eso se midió.
 
-## P-11 · sotFS como PD
+## P-11 · sotFS como PD (una bitácora sobre virtio-blk desde v0.3)
 
-sotFS (grafo de inodos tipado, WAL con CRC, reescrituras todo-o-nada) no se
-migró: su núcleo depende del dispositivo de bloques. Desacoplarlo, ponerlo
-detrás de `virtio_blk` de sDDF como un PD, y usarlo para tres cosas que hoy son
-constantes de build: la imagen del invitado, la bitácora de Mercury y los
-hallazgos de Shadow Twin. Ver `core/sotfs/README.md`.
+**Hecho en v0.3.** Un PD `sotfs` detrás del driver `virtio_blk` de sDDF, con
+un formato mínimo: superbloque y una bitácora de solo agregar, con registros
+tipados, CRC64 encadenado y escritura verificada por relectura
+(`core/sotfs/sotfs.h`). Persiste dos de las tres cosas que antes eran RAM o
+constantes de build: la bitácora de Mercury y los hallazgos de Shadow Twin
+(`.mrepro`). Tiene además un almacén de blobs por nombre con SHA-256. El mismo
+código corre en el host contra un archivo, con cortes y daños provocados.
+
+Del sotFS del sotOs anterior se tomó la idea (WAL con secuencia y CRC64), no
+el código: aquel era un grafo de inodos tipado con reescrituras todo-o-nada,
+cuyo núcleo dependía del dispositivo de bloques.
+
+**Lo que queda.**
+
+- **Cargar desde el disco.** La tercera cosa: la imagen del invitado de cada
+  slot (y los contratos) siguen embebidos en el build. El almacén de blobs
+  verifica el hash antes de entregar; falta el camino desde ahí hasta el
+  cargador de un slot, que hoy no existe (¿una región compartida de solo
+  lectura? ¿quién decide qué hash es el bueno?), y blobs más grandes que un
+  pedido de control.
+- **Autenticar la evidencia.** El CRC64 no resiste a quien puede escribir el
+  disco. ¿Firmar los registros en el gate con una clave que `sotfs` no tenga?
+  ¿Encadenar con un hash criptográfico y anclar el último en otro lado?
+- **Durabilidad de verdad.** sotFS relee lo que escribe pero no le pide al
+  dispositivo que vacíe sus cachés, y no se probó con cortes de energía del
+  anfitrión ni con un medio que deje sectores a medio escribir.
+- **Espacio.** La bitácora no se compacta ni rota: cuando el disco se llena,
+  deja de guardar. Y si un registro del medio se daña, lo posterior no se lee.
+- **Hora.** Los registros no tienen hora: la frontera no tiene reloj.
+- **El grafo.** Si alguna vez hace falta un sistema de archivos de verdad, el
+  grafo tipado de sotOs sigue en `archive/pre-clementina`. Hoy no hace falta.
+
+**Empezar por.** `core/sotfs/sotfs.h` (formato y garantías),
+`tests/host/sotfs_test.c` (qué fallas se prueban) y `core/sotfs/sotfs_pd.c`.
 
 ## P-12 · Probar las invariantes del SDF
 
@@ -249,3 +311,9 @@ después de su pedido, un `WRITE` solo después de autenticarse. Hoy esa parte
 está escrita a mano en `gate.c` (`on_response()` correlaciona con el pedido
 pendiente). Extender comic, o agregar un lenguaje de sesiones al lado, para que
 también eso se genere.
+
+Un caso concreto que dejó v0.3: los señuelos del perfil deception
+(`mercury/gate/decoy.c`) son una tabla sin estado, así que quien escribe un
+registro y lo relee ve el valor de la tabla y no el que escribió. Un señuelo
+coherente entre pedidos necesita exactamente el estado de sesión que acá se
+decidió no escribir a mano.

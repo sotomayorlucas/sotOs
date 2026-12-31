@@ -35,3 +35,12 @@ bool guest_vtimer_park(size_t vcpu_id, uint64_t irq);
 void guest_vtimer_unpark(size_t vcpu_id);
 /* Veces que un disparo se estacionó. */
 uint64_t guest_vtimer_parked_total(void);
+
+/* Diagnóstico, para `status`: qué interrupciones tiene cargadas el invitado en este
+ * momento (inyectadas y todavía sin terminar de atender), según el GIC virtual. Solo lee. */
+#define GUEST_IRQ_DIAG_MAX 4
+typedef struct guest_irq_diag {
+    unsigned count;
+    int irq[GUEST_IRQ_DIAG_MAX];
+} guest_irq_diag_t;
+guest_irq_diag_t guest_irq_diag(size_t vcpu_id);

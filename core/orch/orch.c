@@ -6,22 +6,23 @@
 #include "layout.h"
 
 /* setvar_vaddr en el SDF; quedan en 0 si el SDF no mapea la región. */
-uintptr_t ctl_merc_vaddr, ctl_shadow_vaddr, ctl_slot0_vaddr, ctl_slot1_vaddr;
+uintptr_t ctl_merc_vaddr, ctl_shadow_vaddr, ctl_slot0_vaddr, ctl_slot1_vaddr, ctl_fs_vaddr;
 
 /* Los slots se nombran por su número, que es el de la tabla de mercury_gate;
  * qué hay adentro (un proceso sobre LucAs, una nanoVM sobre sotHyper) lo dice
  * el nombre del PD. */
 static orch_peer_t peers[] = {
     { .name = "mercury_gate",   .alias = "mercury", .verbs = "status profile attenuate log" },
-    { .name = "mercury_shadow", .alias = "shadow",  .verbs = "status log" },
+    { .name = "mercury_shadow", .alias = "shadow",  .verbs = "status log inject" },
     { .name = "lucas_slot_0",   .alias = "slot0",   .verbs = "status start stop" },
     { .name = "sothyper_vmm_0", .alias = "slot1",   .verbs = "status start stop console send" },
+    { .name = "sotfs",          .alias = "fs",      .verbs = "status log mrepro blobs put get" },
 };
 #define NPEERS ((int)(sizeof peers / sizeof peers[0]))
 
 void orch_init(void)
 {
-    uintptr_t base[] = { ctl_merc_vaddr, ctl_shadow_vaddr, ctl_slot0_vaddr, ctl_slot1_vaddr };
+    uintptr_t base[] = { ctl_merc_vaddr, ctl_shadow_vaddr, ctl_slot0_vaddr, ctl_slot1_vaddr, ctl_fs_vaddr };
     for (int i = 0; i < NPEERS; i++) {
         peers[i].ch = -1;
         for (int k = 0; sdf_chans[k].ch >= 0; k++)
@@ -52,6 +53,20 @@ bool orch_request(orch_peer_t *p, uint16_t op, uint32_t a0, uint32_t a1)
     if (!p || !p->present) return false;
     sot_ctl_req_t q = { .op = op, .seq = ++p->next_seq, .arg = { a0, a1, 0, 0 } };
     if (!sot_ring_put_rec(&p->io.tx, &q, sizeof q)) return false;
+    p->pending++;
+    microkit_notify((microkit_channel)p->ch);
+    return true;
+}
+
+/* Un pedido seguido de bytes (sot/fs_ctl.h). El registro se arma en la pila: es chico. */
+bool orch_request_data(orch_peer_t *p, uint16_t op, uint32_t a0, const void *data, uint32_t len)
+{
+    uint8_t rec[sizeof(sot_ctl_req_t) + ORCH_DATA_MAX];
+    if (!p || !p->present || len > ORCH_DATA_MAX) return false;
+    sot_ctl_req_t q = { .op = op, .seq = ++p->next_seq, .arg = { a0, 0, 0, 0 } };
+    memcpy(rec, &q, sizeof q);
+    memcpy(rec + sizeof q, data, len);
+    if (!sot_ring_put_rec(&p->io.tx, rec, (uint32_t)sizeof q + len)) return false;
     p->pending++;
     microkit_notify((microkit_channel)p->ch);
     return true;

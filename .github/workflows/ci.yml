@@ -15,6 +15,11 @@
 # libwayland de wl_bridge_on_host).
 name: ci
 on: [push, pull_request]
+# Una corrida por rama (o por pull request): un push nuevo cancela la que estaba en curso,
+# que ya no dice nada sobre la punta de la rama.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-24.04

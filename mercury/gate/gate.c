@@ -17,6 +17,9 @@
  *            -> correlación con el pedido pendiente (tid, unidad, función)
  *            -> net_stack
  * Cada mensaje delimitado, aceptado o no, se copia al tap de Shadow Twin.
+ * Cada evento de la bitácora se copia además al anillo de sotfs, que lo
+ * persiste (sot/evidence.h). Las dos copias son de "mejor esfuerzo": si el
+ * anillo está lleno se pierden y se cuentan, y el camino de datos no espera.
  *
  * Slots. El gate gobierna SLOT_MAX slots, descriptos en una tabla estática
  * (`slots[]`). Cada uno tiene, por separado y sin nada en común con los demás:
@@ -25,23 +28,39 @@
  *     receptor y un contador de secuencia propio;
  *   - su máscara de atenuación, que el operador cambia por slot;
  *   - el puerto TCP de net_stack que se le enruta (system/include/layout.h).
+ *   - su cupo de L_SLOT_CONNS conexiones (system/include/layout.h): llenar el
+ *     de un slot no ocupa ningún lugar de otro.
  * A qué slot va una conexión se decide UNA vez, al abrirla, por el puerto
- * local que informa net_stack, y no cambia. Lo que un slot manda por su anillo
- * solo puede referirse a conexiones suyas: un registro que nombra la conexión
- * de otro slot se descarta y se cuenta. Un slot cuyos anillos el SDF no mapea
- * figura como ausente y sus conexiones se rechazan al abrir.
+ * local que informa net_stack, y no cambia. Las conexiones se nombran de dos
+ * maneras: ante net_stack, con un id global (slot * L_SLOT_CONNS + lugar), que
+ * tiene que coincidir con el puerto informado; ante el slot, con el lugar
+ * dentro de SU cupo. Un slot no tiene cómo nombrar una conexión ajena: lo que
+ * manda por su anillo se traduce siempre a su propio cupo. Un slot cuyos
+ * anillos el SDF no mapea figura como ausente y sus conexiones se rechazan al
+ * abrir.
+ *
+ * Deception. En ese perfil el gate contesta él los pedidos fuera de política,
+ * sin que nada llegue al slot, con un señuelo de la tabla del slot (decoy.c,
+ * decoy_tables.c): una excepción elegida según por qué rechazó el contrato, o,
+ * si el pedido estaba bien formado pero la atenuación no lo deja pasar, una
+ * respuesta normal con valores de la tabla (lecturas) o el eco de la escritura.
+ * Todo señuelo de la segunda clase pasa por el contrato de salida antes de
+ * mandarse. No hay estado entre pedidos: es una tabla, no una sesión.
  *
  * Qué NO hay acá, a propósito (docs/ROADMAP.md, principio 2): estado de sesión
  * por protocolo más allá de la correlación pedido/respuesta que ya existía.
  * El contrato es el mismo para todos los slots; contratos por slot y sesiones
  * son insumo de OPEN_PROBLEMS P-13.
- * TODO(clementina): una tabla de conexiones por slot. Hoy las
- * SOT_STREAM_MAX_CONNS conexiones se reparten entre todos los puertos: quien
- * llena uno desde la red deja sin lugar a los demás.
  *
  * Shadow Twin audita solo los slots marcados `audited` (hoy, el 0: su gemelo
  * es un servidor LucAs con el mismo ELF). De los demás no se copia nada al
  * tap: no hay gemelo que pueda consumirlo.
+ *
+ * `.mrepro`. Cuando Shadow Twin encuentra un diferencial manda un veredicto
+ * (sot/verdict.h). El gate lo une con la muestra que él mismo había mandado al
+ * tap (mrepro.c las recuerda) y persiste el artefacto por el mismo anillo que
+ * los eventos. La entrada y el veredicto del contrato salen de acá; de Shadow
+ * Twin, solo lo que hizo el gemelo.
  *
  * Diferencia con MercuriOS v0.5: allá el reconocedor era comic-vm dentro del
  * kernel, con contratos cargados como contenedores .cvm1. Acá el gate usa el
@@ -58,8 +77,12 @@
 #include <sot/mercury_status.h>
 #include <sot/mercury_events.h>
 #include <sot/shadow_tap.h>
+#include <sot/evidence.h>
+#include <sot/verdict.h>
 #include "layout.h"
 #include "capsule.h"
+#include "mrepro.h"
+#include "decoy.h"
 /* Semillas de los enlaces gate -> slot: solo este PD las tiene. Cada cabecera
  * define sus arreglos con el nombre del enlace (tools/mkkeys.c). */
 #define MC_LINK_NAMED_ONLY
@@ -75,9 +98,12 @@
 #define CH_COMPOSITOR 5
 #define CH_UI 6
 #define CH_SLOT1 7
+#define CH_FS 8
 
 /* setvar_vaddr en el SDF. Los de un slot quedan en 0 si el SDF no lo tiene. */
 uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr, shadow_events_vaddr;
+uintptr_t fs_log_vaddr;         /* anillo de evidencia hacia sotfs; 0 si el SDF no tiene sotfs */
+uintptr_t shadow_verdict_vaddr; /* veredictos de Shadow Twin; 0 si el SDF no lo tiene */
 
 #define SLOT_MAX L_SLOT_COUNT
 #define SLOT_NONE 0xffu
@@ -114,6 +140,7 @@ typedef struct slot {
     const uint8_t *public_key;
     bool key_ephemeral;
     bool audited;               /* Shadow Twin tiene un gemelo de este slot */
+    const decoy_table_t *decoys; /* qué aparenta este slot en deception */
 
     bool present;               /* el SDF mapea sus anillos */
     sot_duplex_t io;
@@ -121,30 +148,43 @@ typedef struct slot {
     uint32_t att;               /* máscara de atenuación vigente */
     bool dirty;
     uint64_t n_conns, n_accept, n_att, n_egress_ok, n_egress_rej;
-    uint64_t n_foreign;         /* registros suyos que nombraban una conexión ajena: descartados */
+    uint64_t n_decoy;           /* señuelos de cualquier clase contestados en nombre de este slot */
 } slot_t;
 
 static slot_t slots[SLOT_MAX] = {
     { .label = "slot0", .kind = "LucAs", .node_name = "sotos/slot/0", .ch = CH_SLOT0, .port = L_SLOT0_PORT,
       .ring_vaddr = &slot0_vaddr, .seed = mc_gate_slot0_seed, .public_key = mc_gate_slot0_public,
-      .key_ephemeral = MC_GATE_SLOT0_KEY_IS_EPHEMERAL, .audited = true },
+      .key_ephemeral = MC_GATE_SLOT0_KEY_IS_EPHEMERAL, .audited = true, .decoys = &decoy_table_slot0 },
     { .label = "slot1", .kind = "sotHyper", .node_name = "sotos/slot/1", .ch = CH_SLOT1, .port = L_SLOT1_PORT,
       .ring_vaddr = &slot1_vaddr, .seed = mc_gate_slot1_seed, .public_key = mc_gate_slot1_public,
-      .key_ephemeral = MC_GATE_SLOT1_KEY_IS_EPHEMERAL, .audited = false },
+      .key_ephemeral = MC_GATE_SLOT1_KEY_IS_EPHEMERAL, .audited = false, .decoys = &decoy_table_slot1 },
 };
 
-static gconn_t conns[SOT_STREAM_MAX_CONNS];
+/* Conexiones, por id global: el cupo del slot s es [s * L_SLOT_CONNS, (s + 1) * L_SLOT_CONNS). */
+_Static_assert(L_SLOT_CONNS <= SOT_STREAM_MAX_CONNS, "el lugar dentro de un cupo es el id que ve el slot");
+static gconn_t conns[L_NET_CONNS];
 static sot_duplex_t net, ctl;
 static sot_ring_t tap;
 static sot_merc_status_t *status;
 static sot_mev_log_t *events;
 static const sot_mev_log_t *shadow_events;
 static bool has_observers;      /* el SDF tiene Shadow Twin y escritorio a quienes avisar */
+static sot_ring_t fs_log;
+static bool has_fs;             /* el SDF tiene sotfs */
+static uint64_t n_evidence, n_evidence_lost;
+static sot_ring_t verdicts;     /* lo escribe mercury_shadow */
+static bool has_verdicts;       /* el SDF mapea ese anillo */
+static mrepro_cache_t tapped;   /* las últimas muestras mandadas al tap */
+static uint64_t n_mrepro, n_verdict_bad, n_verdict_unknown;
 static uint64_t tap_seq, tap_lost;
 static uint32_t profile = SOT_PROFILE_HARDENING;
-static uint64_t n_accept, n_reject, n_att, n_decoy, n_conns, n_egress_ok, n_egress_rej;
+static uint64_t n_accept, n_reject, n_att, n_conns, n_egress_ok, n_egress_rej;
+/* Señuelos por clase: excepción a un pedido fuera de contrato; valores de tabla a una
+ * lectura atenuada; eco a una escritura atenuada. Y los que no pasaron el contrato de
+ * salida (no se mandaron: se contestó la excepción de siempre). */
+static uint64_t n_decoy_exception, n_decoy_read, n_decoy_write, n_decoy_unsendable;
 static uint64_t n_unrouted;     /* conexiones a un puerto sin slot, o a un slot ausente */
-static bool dirty_net, dirty_tap, dirty_status;
+static bool dirty_net, dirty_tap, dirty_status, dirty_fs;
 
 /* ------------------------------------------------------------------ */
 /* Lo que el resto del sistema ve de Mercury: estado, eventos, tap     */
@@ -162,15 +202,45 @@ static void publish(void)
     s->accepted = n_accept;
     s->rejected = n_reject;
     s->attenuated = n_att;
-    s->decoyed = n_decoy;
+    s->decoyed = n_decoy_exception + n_decoy_read + n_decoy_write;
+    s->decoy_exceptions = n_decoy_exception;
+    s->decoy_reads = n_decoy_read;
+    s->decoy_writes = n_decoy_write;
     s->conns = n_conns;
     s->shadow_alerts = shadow_events ? shadow_events->alerts : 0;
     s->nslots = SLOT_MAX;
     for (unsigned i = 0; i < SLOT_MAX; i++) {
         s->slot_attenuation[i] = slots[i].present ? slots[i].att : SOT_MERC_SLOT_ABSENT;
+        s->slot_decoyed[i] = slots[i].n_decoy;
     }
     __atomic_store_n(&s->seq, s->seq + 1, __ATOMIC_RELEASE);
     dirty_status = true;
+}
+
+/* Manda un registro de evidencia a sotfs. Sin sotfs en el sistema no hace
+ * nada; con el anillo lleno (disco lento, lleno o ausente) el registro se
+ * pierde y se cuenta. Nunca espera. */
+static void evidence_put(uint16_t kind, const void *payload, uint32_t len)
+{
+    static uint8_t rec[sizeof(sot_evid_hdr_t) + SOT_MREPRO_MAX];
+    sot_evid_hdr_t h = { .kind = kind, .len = len };
+    if (!has_fs || len > SOT_MREPRO_MAX) return;
+    memcpy(rec, &h, sizeof h);
+    memcpy(rec + sizeof h, payload, len);
+    if (sot_ring_put_rec(&fs_log, rec, (uint32_t)sizeof h + len)) {
+        n_evidence++;
+        dirty_fs = true;
+    } else {
+        n_evidence_lost++;
+    }
+}
+
+/* Un evento a la bitácora en memoria (la que mira mercury-ui) y a la persistente. */
+static void log_event(sot_mev_t *e)
+{
+    e->seq = events->widx;
+    sot_mev_put(events, e);
+    evidence_put(SOT_EVID_EVENT, e, sizeof *e);
 }
 
 static void event(uint8_t kind, uint16_t conn, uint16_t st, uint32_t err_at, const uint8_t *msg, uint32_t len)
@@ -190,7 +260,7 @@ static void event(uint8_t kind, uint16_t conn, uint16_t st, uint32_t err_at, con
             e.fc = msg[7];
         }
     }
-    sot_mev_put(events, &e);
+    log_event(&e);
     publish();
 }
 
@@ -207,8 +277,44 @@ static void tap_put(uint8_t dir, uint16_t conn, int st, uint32_t err_at, bool fw
     memcpy(rec + sizeof h, msg, len);
     if (sot_ring_put_rec(&tap, rec, (uint32_t)sizeof h + len)) {
         dirty_tap = true;
+        if (dir == SOT_TAP_REQUEST) {
+            mrepro_remember(&tapped, h.seq, slot, conn, (uint16_t)st, err_at, msg, len);
+        }
     } else {
         tap_lost++;         /* el tap nunca frena el camino de datos */
+    }
+}
+
+/* Veredictos de Shadow Twin. Vienen de un PD que procesa respuestas de código
+ * legado: se copian, se validan contra el registro y solo aportan la clase de
+ * hallazgo, el veredicto del gemelo y su respuesta. Lo demás del `.mrepro` sale
+ * de la muestra que este PD recuerda. */
+static void pump_verdicts(void)
+{
+    static uint8_t rec[sizeof(sot_verdict_t) + SOT_VERDICT_REPLY_MAX];
+    static uint8_t artefact[SOT_MREPRO_MAX];
+    int n;
+    if (!has_verdicts) return;
+    while ((n = sot_ring_get_rec(&verdicts, rec, sizeof rec)) != 0) {
+        sot_verdict_t v;
+        if (n < (int)sizeof v) {
+            n_verdict_bad++;
+            continue;
+        }
+        memcpy(&v, rec, sizeof v);
+        bool known_kind = v.differential >= SOT_MEV_SHADOW_I && v.differential <= SOT_MEV_SHADOW_TIMEOUT
+                          && v.differential != SOT_MEV_SHADOW_ORACLE;
+        if (!known_kind || v.reply_len > SOT_VERDICT_REPLY_MAX || v.reply_len != (uint32_t)n - sizeof v) {
+            n_verdict_bad++;
+            continue;
+        }
+        size_t len = mrepro_build(&tapped, &v, rec + sizeof v, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, artefact, sizeof artefact);
+        if (len == 0) {
+            n_verdict_unknown++;        /* la muestra ya no se recuerda (o nunca fue de este gate) */
+            continue;
+        }
+        n_mrepro++;
+        evidence_put(SOT_EVID_MREPRO, artefact, (uint32_t)len);
     }
 }
 
@@ -232,11 +338,12 @@ static bool net_put(uint8_t type, uint16_t conn, const void *data, uint32_t len)
     return stream_put(&net, &dirty_net, type, conn, data, len);
 }
 
-/* Hacia el slot de la conexión `conn`, y hacia ningún otro. */
+/* Hacia el slot de la conexión `conn`, y hacia ningún otro. El slot la ve con
+ * el número de su lugar dentro del cupo, no con el id global. */
 static bool slot_put(uint8_t type, uint16_t conn, const void *data, uint32_t len)
 {
     slot_t *s = &slots[conns[conn].slot];
-    return stream_put(&s->io, &s->dirty, type, conn, data, len);
+    return stream_put(&s->io, &s->dirty, type, (uint16_t)(conn % L_SLOT_CONNS), data, len);
 }
 
 static void conn_drop(uint16_t id, bool tell_net, bool tell_slot)
@@ -266,17 +373,23 @@ static uint8_t slot_for_port(uint16_t port)
     return SLOT_NONE;
 }
 
-/* net_stack abrió la conexión `id`. El puerto viene de net_stack, que no es
- * confiable: lo peor que puede hacer con él es elegir el otro slot, que es lo
- * que cualquiera hace desde la red conectándose al otro puerto. */
+/* net_stack abrió la conexión `id`. El puerto y el id vienen de net_stack, que
+ * no es confiable: lo peor que puede hacer con ellos es elegir el otro slot,
+ * que es lo que cualquiera hace desde la red conectándose al otro puerto. Si no
+ * coinciden entre sí (el id no es del cupo del slot de ese puerto) la conexión
+ * se rechaza: así un id nunca ocupa un lugar del cupo de otro slot. */
 static void conn_open(uint16_t id, const uint8_t *payload, uint32_t len)
 {
+    if (id >= L_NET_CONNS) return;              /* ya lo acotó stream_get; acá queda a la vista */
     gconn_t *c = &conns[id];
     sot_stream_open_t o;
     uint8_t slot = SLOT_NONE;
     if (len >= sizeof o) {
         memcpy(&o, payload, sizeof o);
         slot = slot_for_port(o.local_port);
+    }
+    if (slot != id / L_SLOT_CONNS) {
+        slot = SLOT_NONE;
     }
     if (c->open) {
         conn_drop(id, false, true);             /* net_stack reusó el índice: la anterior ya no existe */
@@ -317,9 +430,12 @@ static void on_rejected(uint16_t id, int st, uint32_t err_at, const uint8_t *adu
     n_reject++;
     tap_put(SOT_TAP_REQUEST, id, st, err_at, false, adu, len);
     if (profile == SOT_PROFILE_DECEPTION) {
-        /* No se revela el rechazo: el gate contesta algo creíble y sigue escuchando. */
-        n_decoy++;
-        reply_exception(id, adu, 4);
+        /* No se revela el rechazo: el gate contesta la excepción que la tabla del slot
+         * asigna a ese motivo y sigue escuchando. */
+        slot_t *s = &slots[conns[id].slot];
+        n_decoy_exception++;
+        s->n_decoy++;
+        reply_exception(id, adu, decoy_exception_for(s->decoys, (uint16_t)st, err_at));
         event(SOT_MEV_DECOY, id, (uint16_t)st, err_at, adu, len);
     } else {
         event(SOT_MEV_REJECT, id, (uint16_t)st, err_at, adu, len);
@@ -341,6 +457,65 @@ static bool seal_and_forward(uint16_t id, const uint8_t *adu, uint32_t len)
     return false;
 }
 
+/* Los campos de un pedido aceptado por el contrato, leídos de su cinta. Cada
+ * función nombra distinto su dirección y su cantidad o valor; acá se juntan. */
+static decoy_request_t request_fields(const comic_ev *ev, size_t nev)
+{
+    decoy_request_t q = { 0 };
+    for (size_t i = 0; i < nev; i++) {
+        switch (ev[i].id) {
+        case MODBUS_TCP_REQUEST_V1_F_tid:
+            q.tid = (uint16_t)ev[i].val;
+            break;
+        case MODBUS_TCP_REQUEST_V1_F_unit:
+            q.unit = (uint8_t)ev[i].val;
+            break;
+        case MODBUS_TCP_REQUEST_V1_F_fc:
+            q.fc = (uint8_t)ev[i].val;
+            break;
+        case MODBUS_TCP_REQUEST_V1_F_rc_addr: case MODBUS_TCP_REQUEST_V1_F_di_addr:
+        case MODBUS_TCP_REQUEST_V1_F_hr_addr: case MODBUS_TCP_REQUEST_V1_F_ir_addr:
+        case MODBUS_TCP_REQUEST_V1_F_wsc_addr: case MODBUS_TCP_REQUEST_V1_F_wsr_addr:
+        case MODBUS_TCP_REQUEST_V1_F_wmc_addr: case MODBUS_TCP_REQUEST_V1_F_wmr_addr:
+            q.addr = (uint16_t)ev[i].val;
+            break;
+        case MODBUS_TCP_REQUEST_V1_F_rc_qty: case MODBUS_TCP_REQUEST_V1_F_di_qty:
+        case MODBUS_TCP_REQUEST_V1_F_hr_qty: case MODBUS_TCP_REQUEST_V1_F_ir_qty:
+        case MODBUS_TCP_REQUEST_V1_F_wsc_value: case MODBUS_TCP_REQUEST_V1_F_wsr_value:
+        case MODBUS_TCP_REQUEST_V1_F_wmc_qty: case MODBUS_TCP_REQUEST_V1_F_wmr_qty:
+            q.quantity_or_value = (uint16_t)ev[i].val;
+            break;
+        default:
+            break;
+        }
+    }
+    return q;
+}
+
+/* Contesta un pedido bien formado, que la atenuación no deja pasar, con el
+ * señuelo de la tabla del slot. El señuelo tiene que pasar el mismo contrato
+ * de salida que una respuesta del slot; si no pasa no se manda (y se cuenta), y
+ * quien llama contesta la excepción de siempre. */
+static bool reply_decoy(uint16_t id, slot_t *s, const decoy_request_t *q)
+{
+    uint8_t answer[DECOY_ADU_MAX];
+    comic_ev ev[MODBUS_TCP_RESPONSE_V1_EV_MAX];
+    size_t nev = 0, err_at = 0;
+    size_t n = decoy_answer(s->decoys, q, answer, sizeof answer);
+    if (n == 0 || modbus_tcp_response_v1_parse(answer, n, ev, MODBUS_TCP_RESPONSE_V1_EV_MAX, &nev, &err_at) != COMIC_OK) {
+        n_decoy_unsendable++;
+        return false;
+    }
+    net_put(SOT_STREAM_DATA, id, answer, (uint32_t)n);
+    s->n_decoy++;
+    if (q->fc <= 4) {
+        n_decoy_read++;
+    } else {
+        n_decoy_write++;
+    }
+    return true;
+}
+
 static void on_request(uint16_t id, const uint8_t *adu, uint32_t len)
 {
     gconn_t *c = &conns[id];
@@ -353,24 +528,20 @@ static void on_request(uint16_t id, const uint8_t *adu, uint32_t len)
         return;
     }
     /* Los campos salen de la cinta del reconocedor, nunca de offsets a mano. */
-    uint8_t fc = 0, unit = 0;
-    uint16_t tid = 0;
-    for (size_t i = 0; i < nev; i++) {
-        if (ev[i].id == MODBUS_TCP_REQUEST_V1_F_fc) {
-            fc = (uint8_t)ev[i].val;
-        } else if (ev[i].id == MODBUS_TCP_REQUEST_V1_F_unit) {
-            unit = (uint8_t)ev[i].val;
-        } else if (ev[i].id == MODBUS_TCP_REQUEST_V1_F_tid) {
-            tid = (uint16_t)ev[i].val;
-        }
-    }
+    decoy_request_t q = request_fields(ev, nev);
+    uint8_t fc = q.fc, unit = q.unit;
+    uint16_t tid = q.tid;
     uint32_t cls = fc <= 4 ? SOT_ATT_READ : SOT_ATT_WRITE;
     if (!(s->att & cls)) {                                  /* la atenuación de ESTE slot */
         n_att++;
         s->n_att++;
         tap_put(SOT_TAP_REQUEST, id, st, 0, false, adu, len);
-        reply_exception(id, adu, 1);                       /* ILLEGAL FUNCTION */
-        event(SOT_MEV_ATTENUATED, id, 0, 0, adu, len);
+        if (profile == SOT_PROFILE_DECEPTION && reply_decoy(id, s, &q)) {
+            event(cls == SOT_ATT_READ ? SOT_MEV_DECOY_READ : SOT_MEV_DECOY_WRITE, id, 0, 0, adu, len);
+        } else {
+            reply_exception(id, adu, 1);                   /* ILLEGAL FUNCTION */
+            event(SOT_MEV_ATTENUATED, id, 0, 0, adu, len);
+        }
         return;
     }
     if (!seal_and_forward(id, adu, len)) {
@@ -468,13 +639,14 @@ static void feed(uint16_t id, bool inbound, const uint8_t *d, uint32_t len)
 
 /* Lee un registro de flujo y valida su encabezado. 0 = no hay más; -1 = hay
  * uno, mal formado, que se descarta; 1 = *h y *payload valen. */
-static int stream_get(sot_duplex_t *d, uint8_t *rec, uint32_t cap, sot_stream_hdr_t *h, const uint8_t **payload)
+static int stream_get(sot_duplex_t *d, uint8_t *rec, uint32_t cap, uint32_t max_conns, sot_stream_hdr_t *h,
+                      const uint8_t **payload)
 {
     int n = sot_ring_get_rec(&d->rx, rec, cap);
     if (n == 0) return 0;
     if (n < (int)sizeof *h) return -1;
     memcpy(h, rec, sizeof *h);
-    if (h->conn >= SOT_STREAM_MAX_CONNS || h->len > (uint32_t)n - sizeof *h) return -1;
+    if (h->conn >= max_conns || h->len > (uint32_t)n - sizeof *h) return -1;
     *payload = rec + sizeof *h;
     return 1;
 }
@@ -486,7 +658,7 @@ static void pump_net(void)
     sot_stream_hdr_t h;
     const uint8_t *payload;
     int got;
-    while ((got = stream_get(&net, rec, sizeof rec, &h, &payload)) != 0) {
+    while ((got = stream_get(&net, rec, sizeof rec, L_NET_CONNS, &h, &payload)) != 0) {
         if (got < 0) continue;
         gconn_t *c = &conns[h.conn];
         if (h.type == SOT_STREAM_OPEN) {
@@ -499,9 +671,9 @@ static void pump_net(void)
     }
 }
 
-/* Lo que llega del slot `index`. Solo vale para conexiones que se le
- * enrutaron a él: lo demás se descarta y se cuenta, sin tocar la conexión
- * nombrada (que es de otro slot, o no existe). */
+/* Lo que llega del slot `index`. El número de conexión que trae es un lugar de
+ * SU cupo: se traduce al id global de ese cupo y de ningún otro, así que no
+ * hay registro de un slot que alcance una conexión ajena. */
 static void pump_slot(uint8_t index)
 {
     static uint8_t rec[sizeof(sot_stream_hdr_t) + SOT_STREAM_CHUNK];
@@ -510,18 +682,14 @@ static void pump_slot(uint8_t index)
     const uint8_t *payload;
     int got;
     if (!s->present) return;
-    while ((got = stream_get(&s->io, rec, sizeof rec, &h, &payload)) != 0) {
+    while ((got = stream_get(&s->io, rec, sizeof rec, L_SLOT_CONNS, &h, &payload)) != 0) {
         if (got < 0) continue;
-        gconn_t *c = &conns[h.conn];
-        if (!c->open) continue;                 /* ya cerrada: llegó tarde */
-        if (c->slot != index) {
-            s->n_foreign++;
-            continue;
-        }
+        uint16_t id = (uint16_t)(index * L_SLOT_CONNS + h.conn);
+        if (!conns[id].open) continue;          /* ya cerrada: llegó tarde */
         if (h.type == SOT_STREAM_DATA) {
-            feed(h.conn, false, payload, h.len);
+            feed(id, false, payload, h.len);
         } else if (h.type == SOT_STREAM_CLOSE) {
-            conn_drop(h.conn, true, false);
+            conn_drop(id, true, false);
         }
     }
 }
@@ -580,7 +748,7 @@ static void ctl_set_profile(uint32_t wanted)
     memset(&e, 0, sizeof e);
     e.kind = SOT_MEV_PROFILE;
     e.status = (uint16_t)profile;
-    sot_mev_put(events, &e);
+    log_event(&e);
     publish();
     say("perfil activo: ");
     say(profile ? "deception" : "hardening");
@@ -602,6 +770,17 @@ static void ctl_attenuate(uint32_t slot, uint32_t mask)
     say(attenuation_name(mask, false));
 }
 
+/* Cuántos lugares de su cupo tiene ocupados un slot en este momento. */
+static unsigned slot_open_conns(const slot_t *s)
+{
+    unsigned base = (unsigned)(s - slots) * L_SLOT_CONNS;
+    unsigned open = 0;
+    for (unsigned i = 0; i < L_SLOT_CONNS; i++) {
+        open += conns[base + i].open ? 1u : 0u;
+    }
+    return open;
+}
+
 static void say_slot(const slot_t *s)
 {
     say("\n");
@@ -621,10 +800,14 @@ static void say_slot(const slot_t *s)
     say_field("\n  capsulas ", s->cap_tx.seq);
     say_field(" | salida ok ", s->n_egress_ok);
     say_field(" bloqueadas ", s->n_egress_rej);
-    say_field(" | ajenos ", s->n_foreign);
+    say_field(" | cupo ", slot_open_conns(s));
+    say_field("/", L_SLOT_CONNS);
     say(" | clave ");
     say(s->key_ephemeral ? "EFIMERA PUBLICA" : "local");
     say(s->audited ? " | con gemelo" : " | sin gemelo");
+    say_field("\n  senuelos ", s->n_decoy);
+    say(" | tabla de senuelos: ");
+    say(s->decoys->name);
 }
 
 static void ctl_status(void)
@@ -638,7 +821,11 @@ static void ctl_status(void)
     say_field(" | aceptados ", n_accept);
     say_field(" | rechazados ", n_reject);
     say_field(" | atenuados ", n_att);
-    say_field(" | senuelos ", n_decoy);
+    say_field(" | senuelos ", n_decoy_exception + n_decoy_read + n_decoy_write);
+    say_field("\nsenuelos (deception): excepciones ", n_decoy_exception);
+    say_field(" | lecturas de tabla ", n_decoy_read);
+    say_field(" | escrituras con eco ", n_decoy_write);
+    say_field(" | no enviables ", n_decoy_unsendable);
     say_field("\nsalida: ok ", n_egress_ok);
     say_field(" | bloqueadas ", n_egress_rej);
     say_field(" | sin slot ", n_unrouted);
@@ -649,6 +836,16 @@ static void ctl_status(void)
     say_field("\nmuestras al shadow ", tap_seq);
     say_field(" (perdidas ", tap_lost);
     say(")");
+    if (has_fs) {
+        say_field("\nevidencia a sotfs ", n_evidence);
+        say_field(" (perdidas ", n_evidence_lost);
+        say(")");
+    } else {
+        say("\nsin sotfs en este sistema: nada se persiste");
+    }
+    say_field("\n.mrepro armados ", n_mrepro);
+    say_field(" | veredictos mal formados ", n_verdict_bad);
+    say_field(" | sin su muestra ", n_verdict_unknown);
     say_field("\nalertas de Shadow Twin ", shadow_events ? shadow_events->alerts : 0);
 }
 
@@ -721,6 +918,10 @@ static void flush_notifications(void)
             microkit_notify(slots[i].ch);
         }
     }
+    if (dirty_fs) {
+        dirty_fs = false;
+        microkit_notify(CH_FS);
+    }
     if (!has_observers) {
         /* Sistema sin Shadow Twin ni escritorio: esos canales no existen en el SDF. */
         dirty_tap = false;
@@ -771,6 +972,15 @@ void init(void)
     /* La bitácora de Shadow Twin solo está mapeada en un sistema que tiene
      * Shadow Twin y escritorio (tests/check_sdf.py comprueba que van juntos). */
     has_observers = shadow_events_vaddr != 0;
+    has_verdicts = shadow_verdict_vaddr != 0;
+    if (has_verdicts) {
+        sot_ring_attach(&verdicts, (void *)shadow_verdict_vaddr, L_VERDICT_RING);
+    }
+    /* sotfs, lo mismo: si el SDF no lo tiene, su anillo no está mapeado y no se le avisa. */
+    has_fs = fs_log_vaddr != 0;
+    if (has_fs) {
+        sot_ring_init(&fs_log, (void *)fs_log_vaddr, L_FS_LOG_RING);
+    }
     for (unsigned i = 0; i < SLOT_MAX; i++) {
         slot_init(&slots[i]);
     }
@@ -785,7 +995,8 @@ void notified(microkit_channel ch)
     } else if (ch == CH_SHELL) {
         on_ctl();
     } else if (ch == CH_SHADOW) {
-        publish();          /* shadow avisó: hay alertas nuevas */
+        pump_verdicts();    /* shadow avisó: hay alertas nuevas y, quizá, veredictos */
+        publish();
     } else {
         for (unsigned i = 0; i < SLOT_MAX; i++) {
             if (slots[i].present && ch == slots[i].ch) {

@@ -18,7 +18,8 @@ Qué se mira, y con qué evidencia:
   - que el invitado no tiene otra salida: lo que intenta mandar por su NIC
     fuera del túnel se descarta y queda contado;
   - que el operador detiene y reinicia el slot, y el invitado vuelve a su
-    estado inicial.
+    estado inicial; y que reiniciarlo varias veces seguidas, con el invitado
+    corriendo, da cada vez un invitado nuevo sin desfasar las cápsulas.
 
 uso: tests/smoke_nanovm_mercury.py
 """
@@ -327,6 +328,49 @@ def test_lifecycle(q):
     print('  info ' + next(line for line in text.splitlines() if line.startswith('faltas atendidas')))
 
 
+def wait_guest_quiet(q, timeout=180):
+    """Espera, SIN tocar la red, a que el invitado recién arrancado termine de escribir su arranque:
+    el contador de su consola en el VMM (que vuelve a cero con cada arranque) deja de crecer."""
+    deadline = time.time() + timeout
+    last, stable = -1, 0
+    while time.time() < deadline:
+        time.sleep(3)
+        seen = status(q)[0].get('consola: del invitado', 0)
+        stable = stable + 1 if seen == last and seen > 1000 else 0
+        last = seen
+        if stable >= 2:
+            return True
+    return False
+
+
+def test_repeated_restarts(q, times=3):
+    """Reinicios seguidos con el invitado corriendo: cada uno arranca de cero y el enlace sigue en fase.
+
+    Mientras el invitado arranca la prueba NO le manda conexiones: espera mirando su consola.
+    Con conexiones entrando durante el arranque el reinicio no es confiable; está escrito como
+    límite en execution/sothyper/README.md y no se prueba acá."""
+    print('reinicios repetidos del slot')
+    s, _ = status(q)
+    starts = s.get('arranques', 0)
+    fresh, written, came_up = [], [], []
+    for _ in range(times):
+        r = exchange(q, [WRITE_100, READ_100])
+        written.append(r[1] == '0003000000050103020abc')
+        time.sleep(3)                            # que el invitado termine con esa conexión antes de reiniciarlo
+        q.sotsh('slot 1 start', timeout=60)
+        came_up.append(wait_guest_quiet(q))
+        fresh.append(exchange(q, [READ_100])[0] == '0003000000050103020064')
+    s, text = status(q)
+    check('antes de cada reinicio el invitado guardaba lo escrito', written == [True] * times, written)
+    check('%d reinicios seguidos: cada vez el invitado arranca de nuevo' % times, came_up == [True] * times, came_up)
+    check('y vuelve a su estado inicial y atiende por la red', fresh == [True] * times, (fresh, text))
+    check('el VMM conto cada arranque y ninguna capsula quedo fuera de secuencia',
+          s.get('arranques') == starts + times and s.get('rechazadas') == 0, text)
+    merc = q.sotsh('mercury status')
+    check('y el gate no quedo con lugares del cupo ocupados por conexiones de invitados anteriores',
+          'cupo 0/4' in merc.split('slot1 [sotHyper]')[1], merc)
+
+
 def main():
     q = NanoQemu()
     try:
@@ -337,6 +381,7 @@ def main():
         test_no_screen(q)
         test_no_direct_egress(q)
         test_lifecycle(q)
+        test_repeated_restarts(q)
         serial = q.serial()
         bad = [w for w in ('MON|ERROR', 'Failed assertion', 'Kernel panic', 'invalid channel', '|ERROR') if w in serial]
         check('ningun PD falto ni registro errores durante la prueba', not bad, bad)

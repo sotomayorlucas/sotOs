@@ -42,3 +42,15 @@ uint64_t guest_vtimer_parked_total(void)
 {
     return parked_total;
 }
+
+guest_irq_diag_t guest_irq_diag(size_t vcpu_id)
+{
+    guest_irq_diag_t d = { 0 };
+    for (unsigned i = 0; i < NUM_LIST_REGS && d.count < GUEST_IRQ_DIAG_MAX; i++) {
+        int irq = vgic.vgic_vcpu[vcpu_id].lr_shadow[i].virq;
+        if (irq != VIRQ_INVALID) {
+            d.irq[d.count++] = irq;
+        }
+    }
+    return d;
+}

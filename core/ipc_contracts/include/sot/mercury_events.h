@@ -22,11 +22,17 @@ enum {
     SOT_MEV_EGRESS_OK = 8,     /* respuesta del sotBox aceptada y enviada */
     SOT_MEV_EGRESS_REJECT = 9, /* respuesta del sotBox fuera de contrato o sin pedido: no sale */
     SOT_MEV_PROFILE = 10,
+    /* Agregados en v0.3. Perfil deception, pedido bien formado que la atenuación del slot
+     * no deja pasar: lo contesta el gate con un señuelo de la tabla del slot. */
+    SOT_MEV_DECOY_READ = 11,   /* una lectura, contestada con valores de la tabla */
+    SOT_MEV_DECOY_WRITE = 12,  /* una escritura, contestada como si se hubiera hecho */
     SOT_MEV_SHADOW_I = 16,     /* comic rechaza, el legado acepta */
     SOT_MEV_SHADOW_II = 17,    /* comic acepta, el legado rechaza */
     SOT_MEV_SHADOW_III = 18,   /* los dos aceptan, difiere la proyección de un campo */
     SOT_MEV_SHADOW_IV = 19,    /* el legado falta en el dominio desechable */
     SOT_MEV_SHADOW_ORACLE = 20,/* el veredicto recalculado por comic-vm difiere del del gate */
+    /* Agregados en v0.3 (los anteriores no cambiaron). */
+    SOT_MEV_SHADOW_TIMEOUT = 21,/* el gemelo no terminó la muestra a tiempo: lo cortó el watchdog */
 };
 
 typedef struct sot_mev {
@@ -92,11 +98,14 @@ static inline const char *sot_mev_kind(uint8_t k)
     case SOT_MEV_EGRESS_OK: return "SALE";
     case SOT_MEV_EGRESS_REJECT: return "NO-SALE";
     case SOT_MEV_PROFILE: return "PERFIL";
+    case SOT_MEV_DECOY_READ: return "SENUELO-LEE";
+    case SOT_MEV_DECOY_WRITE: return "SENUELO-ESCRIBE";
     case SOT_MEV_SHADOW_I: return "TIPO-I";
     case SOT_MEV_SHADOW_II: return "TIPO-II";
     case SOT_MEV_SHADOW_III: return "TIPO-III";
     case SOT_MEV_SHADOW_IV: return "TIPO-IV";
     case SOT_MEV_SHADOW_ORACLE: return "ORACULO";
+    case SOT_MEV_SHADOW_TIMEOUT: return "TIMEOUT";
     default: return "?";
     }
 }

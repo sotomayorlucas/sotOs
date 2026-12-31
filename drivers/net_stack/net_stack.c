@@ -12,6 +12,22 @@
  * reenviar bytes en ambos sentidos como registros sot/stream.h. Escucha en un
  * puerto por slot (L_SLOT_PORTS, system/include/layout.h) y le informa al gate
  * a cuál llegó cada conexión; a qué slot corresponde lo decide el gate.
+ *
+ * Cupos. Cada puerto tiene su tabla de L_SLOT_CONNS conexiones, y el id con
+ * que una conexión se nombra ante el gate sale de esa tabla (puerto *
+ * L_SLOT_CONNS + lugar). Una conexión de más a un puerto lleno se aborta sin
+ * mirar las tablas de los otros. Para que la cuenta valga también dentro de
+ * lwIP, un lugar no se libera mientras su conexión pueda seguir reteniendo un
+ * bloque que la pila no recicla sola: cuando el gate pide cerrar se cierra
+ * solo el sentido de salida, el lugar queda en `drenando`, y se libera cuando
+ * el par cierra o, si no lo hace en DRAIN_TICKS, abortando. El fondo de
+ * bloques de lwIP está dimensionado para todos los cupos a la vez
+ * (include/lwipopts.h).
+ *
+ * Lo que los cupos NO aíslan: los puertos comparten este PD, su presupuesto de
+ * CPU, los fondos de segmentos y de buffers de lwIP y el anillo hacia el gate.
+ * Una inundación sobre un puerto puede demorar al otro; no puede quitarle sus
+ * lugares.
  */
 #include <microkit.h>
 #include <string.h>
@@ -37,8 +53,23 @@ static net_queue_handle_t rx_h, tx_h;
 static sot_duplex_t gate;       /* tx: hacia mercury_gate; rx: desde mercury_gate */
 static bool gate_dirty;
 
-typedef struct conn { struct tcp_pcb *pcb; bool used; } conn_t;
-static conn_t conns[SOT_STREAM_MAX_CONNS];
+/* ------------------------------------------------------------------ */
+/* Tabla de conexiones: un cupo por puerto                             */
+/* ------------------------------------------------------------------ */
+
+#define DRAIN_TICKS 20          /* de LWIP_TICK_MS: cuánto se espera a que el par cierre */
+
+typedef enum { CONN_FREE = 0, CONN_OPEN, CONN_DRAINING } conn_state_t;
+
+typedef struct conn {
+    struct tcp_pcb *pcb;
+    conn_state_t state;
+    uint8_t drain_left;         /* ticks que le quedan a una conexión que drena */
+} conn_t;
+
+static const uint16_t service_ports[L_SLOT_COUNT] = L_SLOT_PORTS;
+static conn_t conns[L_NET_CONNS];           /* el cupo del puerto p: [p * L_SLOT_CONNS, (p + 1) * L_SLOT_CONNS) */
+static uint64_t refused[L_SLOT_COUNT];      /* conexiones abortadas por cupo lleno, por puerto */
 
 static bool to_gate(uint8_t type, uint16_t conn, const void *data, uint32_t len)
 {
@@ -51,10 +82,54 @@ static bool to_gate(uint8_t type, uint16_t conn, const void *data, uint32_t len)
     return true;
 }
 
+/* El índice del puerto en L_SLOT_PORTS, o -1. */
+static int port_index(uint16_t port)
+{
+    for (int i = 0; i < L_SLOT_COUNT; i++) {
+        if (service_ports[i] == port) return i;
+    }
+    return -1;
+}
+
+/* Un lugar libre del cupo del puerto `index`, o NULL si está lleno. */
+static conn_t *conn_alloc(int index)
+{
+    conn_t *quota = &conns[index * L_SLOT_CONNS];
+    for (unsigned i = 0; i < L_SLOT_CONNS; i++) {
+        if (quota[i].state == CONN_FREE) return &quota[i];
+    }
+    return NULL;
+}
+
 static void conn_free(conn_t *c)
 {
-    c->used = false;
+    c->state = CONN_FREE;
     c->pcb = 0;
+}
+
+/* Suelta el bloque de lwIP de una conexión cuyo par ya cerró (o que hay que
+ * tirar) y libera su lugar. Después de esto `pcb` no se vuelve a tocar. */
+static void conn_release(conn_t *c, bool abort)
+{
+    struct tcp_pcb *pcb = c->pcb;
+    tcp_arg(pcb, 0);
+    tcp_recv(pcb, 0);
+    tcp_err(pcb, 0);
+    if (abort || tcp_close(pcb) != ERR_OK) {
+        tcp_abort(pcb);
+    }
+    conn_free(c);
+}
+
+/* Bytes de anillo que hacen falta para entregar entera la cadena `p`. */
+static uint32_t ring_bytes_for(const struct pbuf *p)
+{
+    uint32_t need = 0;
+    for (const struct pbuf *q = p; q; q = q->next) {
+        uint32_t records = (q->len + SOT_STREAM_CHUNK - 1) / SOT_STREAM_CHUNK;
+        need += q->len + records * (4 + (uint32_t)sizeof(sot_stream_hdr_t));
+    }
+    return need;
 }
 
 static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
@@ -62,22 +137,26 @@ static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
     conn_t *c = (conn_t *)arg;
     uint16_t id = (uint16_t)(c - conns);
     if (!p) {                                   /* el par cerró */
-        to_gate(SOT_STREAM_CLOSE, id, 0, 0);
-        tcp_arg(pcb, 0); tcp_recv(pcb, 0); tcp_err(pcb, 0);
-        tcp_close(pcb);
-        conn_free(c);
+        if (c->state == CONN_OPEN) {
+            to_gate(SOT_STREAM_CLOSE, id, 0, 0);
+        }
+        conn_release(c, false);
+        return ERR_OK;
+    }
+    if (c->state == CONN_DRAINING) {            /* el gate ya la cerró: lo que llegue se descarta */
+        tcp_recved(pcb, p->tot_len);
+        pbuf_free(p);
         return ERR_OK;
     }
     /* Todo o nada: si no entra entero, lwIP lo retiene y lo vuelve a entregar. */
-    uint32_t need = 0;
-    for (struct pbuf *q = p; q; q = q->next)
-        need += q->len + ((q->len + SOT_STREAM_CHUNK - 1) / SOT_STREAM_CHUNK) * (4 + (uint32_t)sizeof(sot_stream_hdr_t));
-    if (need > sot_ring_space(&gate.tx)) return ERR_MEM;
+    if (ring_bytes_for(p) > sot_ring_space(&gate.tx)) return ERR_MEM;
     for (struct pbuf *q = p; q; q = q->next) {
         const uint8_t *d = (const uint8_t *)q->payload;
         for (uint32_t off = 0; off < q->len; off += SOT_STREAM_CHUNK) {
             uint32_t n = q->len - off;
-            if (n > SOT_STREAM_CHUNK) n = SOT_STREAM_CHUNK;
+            if (n > SOT_STREAM_CHUNK) {
+                n = SOT_STREAM_CHUNK;
+            }
             to_gate(SOT_STREAM_DATA, id, d + off, n);
         }
     }
@@ -90,25 +169,69 @@ static void on_err(void *arg, err_t err)
 {
     conn_t *c = (conn_t *)arg;
     if (!c) return;
-    to_gate(SOT_STREAM_CLOSE, (uint16_t)(c - conns), 0, 0);
-    conn_free(c);                               /* lwIP ya liberó el pcb */
+    if (c->state == CONN_OPEN) {
+        to_gate(SOT_STREAM_CLOSE, (uint16_t)(c - conns), 0, 0);
+    }
+    conn_free(c);                               /* lwIP ya liberó el bloque */
+}
+
+/* Cupo lleno: se cuenta y se avisa por el serie de depuración, sin inundarlo
+ * (la primera vez y después cada 64). */
+static void count_refusal(int index)
+{
+    refused[index]++;
+    if (refused[index] % 64 == 1) {
+        sddf_dprintf("net_stack: cupo de :%u lleno, conexion abortada (%lu hasta ahora)\n",
+                     service_ports[index], refused[index]);
+    }
 }
 
 static err_t on_accept(void *arg, struct tcp_pcb *pcb, err_t err)
 {
     if (err != ERR_OK || !pcb) return ERR_VAL;
-    conn_t *c = 0;
-    for (unsigned i = 0; i < SOT_STREAM_MAX_CONNS; i++) if (!conns[i].used) { c = &conns[i]; break; }
-    if (!c) { tcp_abort(pcb); return ERR_ABRT; }
+    int index = port_index(pcb->local_port);
+    if (index < 0) return ERR_VAL;              /* lwIP aborta la conexión */
+    conn_t *c = conn_alloc(index);
+    if (!c) {
+        count_refusal(index);
+        return ERR_VAL;
+    }
     sot_stream_open_t o = { .peer_ip = ip4_addr_get_u32(ip_2_ip4(&pcb->remote_ip)), .peer_port = pcb->remote_port,
                             .local_port = pcb->local_port };
-    if (!to_gate(SOT_STREAM_OPEN, (uint16_t)(c - conns), &o, sizeof o)) { tcp_abort(pcb); return ERR_ABRT; }
-    c->used = true; c->pcb = pcb;
+    if (!to_gate(SOT_STREAM_OPEN, (uint16_t)(c - conns), &o, sizeof o)) return ERR_VAL;
+    c->state = CONN_OPEN;
+    c->pcb = pcb;
     tcp_arg(pcb, c);
     tcp_recv(pcb, on_recv);
     tcp_err(pcb, on_err);
     tcp_nagle_disable(pcb);
     return ERR_OK;
+}
+
+/* El gate cerró la conexión: se cierra el sentido de salida (lo ya escrito
+ * todavía sale) y el lugar queda ocupado hasta que el par cierre o venza. */
+static void conn_drain(conn_t *c)
+{
+    if (tcp_shutdown(c->pcb, 0, 1) != ERR_OK) {
+        conn_release(c, true);
+        return;
+    }
+    c->state = CONN_DRAINING;
+    c->drain_left = DRAIN_TICKS;
+}
+
+/* Una vez por tick de lwIP: las conexiones que drenan y vencieron se abortan. */
+static void drain_tick(void)
+{
+    for (unsigned i = 0; i < L_NET_CONNS; i++) {
+        conn_t *c = &conns[i];
+        if (c->state != CONN_DRAINING) continue;
+        if (c->drain_left > 0) {
+            c->drain_left--;
+        } else {
+            conn_release(c, true);
+        }
+    }
 }
 
 static void from_gate(void)
@@ -119,9 +242,9 @@ static void from_gate(void)
         if (n < (int)sizeof(sot_stream_hdr_t)) continue;
         sot_stream_hdr_t h;
         memcpy(&h, rec, sizeof h);
-        if (h.conn >= SOT_STREAM_MAX_CONNS || h.len > (uint32_t)n - sizeof h) continue;
+        if (h.conn >= L_NET_CONNS || h.len > (uint32_t)n - sizeof h) continue;
         conn_t *c = &conns[h.conn];
-        if (!c->used) continue;
+        if (c->state != CONN_OPEN) continue;
         if (h.type == SOT_STREAM_DATA) {
             if (tcp_write(c->pcb, rec + sizeof h, (u16_t)h.len, TCP_WRITE_FLAG_COPY) == ERR_OK) {
                 tcp_output(c->pcb);
@@ -129,28 +252,23 @@ static void from_gate(void)
                 sddf_dprintf("net_stack: tcp_write falló, respuesta descartada (conn %u)\n", h.conn);
             }
         } else if (h.type == SOT_STREAM_CLOSE) {
-            struct tcp_pcb *pcb = c->pcb;
-            tcp_arg(pcb, 0); tcp_recv(pcb, 0); tcp_err(pcb, 0);
-            if (tcp_close(pcb) != ERR_OK) tcp_abort(pcb);
-            conn_free(c);
+            conn_drain(c);
         }
     }
 }
-
-static const uint16_t service_ports[L_SLOT_COUNT] = L_SLOT_PORTS;
 
 static void netif_up(char *ip)
 {
     sddf_dprintf("net_stack: interfaz arriba, %s\n", ip);
 }
 
-/* Abre un puerto de servicio. Todas las conexiones comparten la tabla conns[]. */
+/* Abre un puerto de servicio. Su cola de conexiones a medio abrir es de L_SLOT_CONNS. */
 static void listen_on(uint16_t port)
 {
     struct tcp_pcb *l = tcp_new_ip_type(IPADDR_TYPE_V4);
     err_t e = l ? tcp_bind(l, IP_ANY_TYPE, port) : ERR_MEM;
     if (e == ERR_OK) {
-        l = tcp_listen_with_backlog_and_err(l, SOT_STREAM_MAX_CONNS, &e);
+        l = tcp_listen_with_backlog_and_err(l, L_SLOT_CONNS, &e);
     }
     if (e != ERR_OK || !l) {
         sddf_dprintf("net_stack: no se pudo escuchar en %d (err %d)\n", port, e);
@@ -181,6 +299,7 @@ void notified(microkit_channel ch)
         sddf_lwip_process_rx();
     } else if (ch == timer_config.driver_id) {
         sddf_lwip_process_timeout();
+        drain_tick();
         sddf_timer_set_timeout(timer_config.driver_id, LWIP_TICK_MS * NS_IN_MS);
     } else if (ch == L_NETSTACK_CH_GATE) {
         from_gate();

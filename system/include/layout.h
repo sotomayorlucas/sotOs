@@ -9,6 +9,7 @@
  *   bus.0   0x0a000000  IRQ 48  virtio-keyboard (página 0)
  *   bus.1   0x0a000200  IRQ 49  virtio-tablet   (página 0: mismo driver, ver drivers/virtio_input)
  *   bus.8   0x0a001000  IRQ 56  virtio-net     (página 1)
+ *   bus.16  0x0a002000  IRQ 64  virtio-blk     (página 2; el disco de sotFS)
  *   bus.31  0x0a003e00  IRQ 79  virtio-gpu     (página 3; el driver de sDDF fija el offset 0xe00)
  */
 #pragma once
@@ -54,6 +55,14 @@
 #define L_SLOT1_PORT        5020
 #define L_SLOT_PORTS        { L_SLOT0_PORT, L_SLOT1_PORT }
 
+/* Cupo de conexiones: cada slot tiene L_SLOT_CONNS lugares PROPIOS, en net_stack y en
+ * el gate. Quien llena los de un puerto no ocupa ninguno del otro. Entre net_stack y
+ * el gate una conexión se nombra con un id global, slot * L_SLOT_CONNS + lugar, de modo
+ * que el id ya dice de qué cupo salió; entre el gate y un slot se nombra con su lugar
+ * (0..L_SLOT_CONNS-1, que no puede pasar de SOT_STREAM_MAX_CONNS de sot/stream.h). */
+#define L_SLOT_CONNS        4
+#define L_NET_CONNS         (L_SLOT_COUNT * L_SLOT_CONNS)
+
 #define L_NETDRV_MMIO_VADDR 0x20000000ull    /* bus.8 cae al inicio de su página */
 #define L_NETDRV_HWRING_VADDR 0x20200000ull
 #define L_NETDRV_HWRING_SIZE  0x10000ull
@@ -61,6 +70,31 @@
 #define L_NET_RXDMA_PADDR   0x50200000ull
 #define L_NET_TXDMA_PADDR   0x50400000ull
 #define L_NET_DATA_SIZE     0x200000ull
+
+/* ---- disco (driver virtio-blk de sDDF, un solo cliente: sotfs) ----
+ * DMA. El dispositivo lee y escribe memoria por su dirección FÍSICA y no hay IOMMU
+ * que lo acote: quien le da direcciones al dispositivo puede hacerle tocar cualquier
+ * RAM. Acá son dos PDs: virtio_blk_drv (arma los descriptores) y sotfs (le pasa al
+ * driver la dirección de cada buffer de datos, como hace un virtualizador de sDDF).
+ * Las tres regiones tienen dirección física fija, fuera de la RAM que administra el
+ * kernel, igual que las de red. En una placa con IOMMU esto se reemplaza por la
+ * configuración de ese IOMMU; por eso está todo acá y en system/. */
+#define L_BLKDRV_MMIO_VADDR    0x20000000ull   /* bus.16 cae al inicio de su página */
+#define L_BLKDRV_HEADERS_VADDR 0x20200000ull   /* encabezados de pedido virtio-blk */
+#define L_BLKDRV_HEADERS_SIZE  0x10000ull
+#define L_BLKDRV_HEADERS_PADDR 0x50030000ull
+#define L_BLKDRV_VIRTQ_VADDR   0x20210000ull   /* la virtqueue */
+#define L_BLKDRV_VIRTQ_SIZE    0x10000ull
+#define L_BLKDRV_VIRTQ_PADDR   0x50020000ull
+#define L_BLK_DATA_PADDR       0x50040000ull   /* buffer de datos: lo mapea solo sotfs */
+#define L_BLK_DATA_SIZE        0x10000ull      /* 16 bloques de 4 KiB */
+/* Colas de sDDF entre el driver y sotfs (su protocolo: las dos puntas las escriben). */
+#define L_BLKQ_INFO_VADDR      0x40000000ull
+#define L_BLKQ_REQ_VADDR       0x40001000ull
+#define L_BLKQ_RESP_VADDR      0x40002000ull
+#define L_BLKQ_REGION_SIZE     0x1000ull
+#define L_BLKQ_CAPACITY        16
+#define L_BLKDRV_CH_CLIENT     1               /* canal del driver hacia sotfs */
 
 /* Convención de vaddr común a los PDs de red: colas desde 0x40000000 en pasos de
  * L_NETQ_SIZE, datos desde 0x41000000 en pasos de 2 MiB. */
@@ -95,9 +129,11 @@
 #define L_PTY_RING     0x3000ull    /* bytes terminal <-> shell */
 #define L_INPUT_RING   0x2000ull    /* eventos de entrada (simple) */
 #define L_CON_RING     0x3000ull    /* consola de una nanoVM <-> sotsh_orch */
+#define L_FS_LOG_RING  0x7000ull    /* evidencia mercury_gate -> sotfs (simple, sot/evidence.h) */
 
 /* ---- Mercury ---- */
 #define L_TAP_RING     0xF000ull    /* tap de Shadow Twin (simple) */
+#define L_VERDICT_RING 0x3000ull    /* veredictos mercury_shadow -> mercury_gate (simple, sot/verdict.h) */
 #define L_EVENTS_SIZE  0x8000ull
 #define L_NETSTACK_GATE_CH_AT_GATE 1
 

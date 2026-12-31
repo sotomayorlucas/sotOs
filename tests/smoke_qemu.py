@@ -44,6 +44,9 @@ BAD_PROTO = '000400010006010300000002'       # Protocol ID = 1: fuera de contrat
 WRITE_300 = '0009000000060106012c5678'       # escribir 0x5678 en el registro 300
 READ_300 = '000a000000060103012c0001'
 WRITE_SLOT1 = '000200000006010600640bcd'     # escribir 0x0bcd en el registro 100 (se usa en el slot 1)
+READ_0_3 = '000b00000006010300000003'        # leer 3 registros desde 0
+# Lo que la tabla de señuelos del slot 0 (mercury/gate/decoy_tables.c) tiene en los registros 0 a 2.
+DECOY_0_3 = '000b0000000901030605dc05f5060e'
 
 TEAL = (0x22, 0xA0, 0x90)
 AMBER = (0xD0, 0x8A, 0x20)
@@ -124,8 +127,8 @@ def two_slots(q, tmp):
     time.sleep(1.5)
     r1 = exchange(q, [WRITE_200, READ_200], slot=1)
     r0 = exchange(q, [WRITE_200, READ_200])
-    check('con el slot 1 en solo lectura, su escritura la rechaza el gate y no llega al invitado',
-          r1[0] == '000700000003018601' and r1[1] == '00080000000501030200c8', r1)
+    check('con el slot 1 en solo lectura (deception), su escritura recibe un eco señuelo del gate y no llega al invitado',
+          r1[0] == WRITE_200 and r1[1] == '00080000000501030200c8', r1)
     check('y la misma escritura al slot 0 pasa: su atenuacion no cambio',
           r0[0] == WRITE_200 and r0[1] == '0008000000050103021234', r0)
     q.type('mercury attenuate slot1 rw\n')
@@ -141,7 +144,7 @@ def two_slots(q, tmp):
     r1 = exchange(q, [WRITE_300, READ_300], slot=1)
     r0 = exchange(q, [WRITE_300, READ_300])
     check('desde el lanzador: solo lectura para el slot 1, y solo para el',
-          r1[0] == '000900000003018601' and r1[1] == '000a00000005010302012c' and r0[1] == '000a0000000501030256' + '78',
+          r1[0] == WRITE_300 and r1[1] == '000a00000005010302012c' and r0[1] == '000a0000000501030256' + '78',
           (r1, r0))
     q.key('6')                                   # "Slot 1 (nanoVM): lectura y escritura"
     time.sleep(1.5)
@@ -158,6 +161,13 @@ def two_slots(q, tmp):
     time.sleep(1.5)
     r = exchange(q, [BAD_PROTO], slot=1)
     check('y en hardening: sin respuesta y conexion cortada', r[0] == '', r[0])
+    q.type('mercury attenuate slot1 ro\n')
+    time.sleep(1.5)
+    r = exchange(q, [WRITE_200], slot=1)
+    check('en hardening no hay señuelos: la escritura atenuada recibe la excepcion ILLEGAL FUNCTION',
+          r[0] == '000700000003018601', r[0])
+    q.type('mercury attenuate slot1 rw\n')
+    time.sleep(1.5)
     time.sleep(2)
     check('los rechazos del slot 1 no generan alertas de Shadow Twin: no tiene gemelo',
           q.serial().count('alerta TIPO-I') == alerts, q.serial().count('alerta TIPO-I'))
@@ -167,6 +177,54 @@ def two_slots(q, tmp):
           r[0] == '' and q.serial().count('alerta TIPO-I') == alerts + 1, q.serial().count('alerta TIPO-I'))
     check('al volver a hardening, el marco de la ventana de la nanoVM vuelve a su color',
           dimmed(pixel(q, *DEMO_FRAME, tmp), AMBER), str(pixel(q, *DEMO_FRAME, tmp)))
+
+
+def held_connection(q, slot):
+    s = socket.create_connection(('127.0.0.1', q.host_port1 if slot else q.host_port), timeout=5)
+    s.settimeout(3.0)
+    return s
+
+
+def ask(s, request):
+    """Un pedido por una conexión ya abierta: la respuesta, '' si la cerraron, 'timeout' si sigue abierta y muda."""
+    try:
+        s.sendall(bytes.fromhex(request))
+        return s.recv(300).hex()
+    except socket.timeout:
+        return 'timeout'
+    except OSError:
+        return ''
+
+
+def quota_isolation(q):
+    """Cada puerto tiene su cupo de conexiones: llenar uno no deja sin lugar al otro (y viceversa)."""
+    quota = 4                                    # L_SLOT_CONNS de system/include/layout.h
+    for full, other, port in ((0, 1, 502), (1, 0, 5020)):
+        print('cupos de conexion: se satura :%d' % port)
+        refusals = q.serial().count('net_stack: cupo de :%d lleno' % port)
+        held = [held_connection(q, full) for _ in range(quota)]
+        try:
+            first = ask(held[0], READ_0_2)
+            check('las %d conexiones del cupo de :%d se abren y la primera se atiende' % (quota, port),
+                  first == '00010000000701030400000001', first)
+            extra = held_connection(q, full)
+            answer = ask(extra, READ_0_2)
+            extra.close()
+            time.sleep(0.5)
+            check('una conexion de mas a :%d se corta sin respuesta, y net_stack la cuenta' % port,
+                  answer == '' and q.serial().count('net_stack: cupo de :%d lleno' % port) == refusals + 1,
+                  '%r %d' % (answer, q.serial().count('net_stack: cupo de :%d lleno' % port)))
+            r = [exchange(q, [READ_0_2], slot=other)[0] for _ in range(quota + 2)]
+            check('con :%d saturado, el otro puerto abre y atiende conexiones nuevas, mas que un cupo entero' % port,
+                  r == ['00010000000701030400000001'] * (quota + 2), str(r))
+            check('y las conexiones que saturan siguen abiertas: la primera todavia contesta',
+                  ask(held[0], READ_0_2) == '00010000000701030400000001')
+        finally:
+            for s in held:
+                s.close()
+        time.sleep(1.5)
+        r = exchange(q, [READ_0_2], slot=full)
+        check('al cerrarlas, :%d vuelve a tener lugar' % port, r[0] == '00010000000701030400000001', r[0])
 
 
 def pixel(q, x, y, tmp):
@@ -249,7 +307,7 @@ def interactive_desktop(q, tmp, keep):
         os.makedirs(keep, exist_ok=True)
         q.pointer(DEMO_ORIGIN[0] + 60, DEMO_ORIGIN[1] + 96)
         time.sleep(1.5)
-        q.screenshot(os.path.join(keep, 'v02_desktop.png'))
+        q.screenshot(os.path.join(keep, 'v03_desktop.png'))
         q.pointer(*PARK)
 
     print('arrastre y orden de apilado')
@@ -319,9 +377,9 @@ def main():
     tmp = os.path.join(q.dir, 'screen.ppm')
     try:
         print('arranque')
-        q.wait_serial('compositor: scanout', 30)
-        q.wait_serial('mercury_gate: listo', 30)
-        q.wait_serial('mercury_shadow: listo', 30)
+        q.wait_serial('compositor: scanout', 30, split_ok=True)
+        q.wait_serial('mercury_gate: listo', 30, split_ok=True)
+        q.wait_serial('mercury_shadow: listo', 30, split_ok=True)
         check('seL4 + Microkit arrancan hasta el compositor', True)
         time.sleep(3)
 
@@ -350,8 +408,13 @@ def main():
         q.type('mercury attenuate ro\n')
         time.sleep(1.5)
         r = exchange(q, [WRITE_200, READ_200])
-        check('escritura bien formada rechazada por atenuacion', r[0] == '000700000003018601', r[0])
+        check('en deception, la escritura que la atenuacion no deja pasar recibe un señuelo: su eco', r[0] == WRITE_200, r[0])
         check('la escritura atenuada NO llego al legado', r[1] == '00080000000501030200c8', r[1])
+        q.type('mercury attenuate none\n')
+        time.sleep(1.5)
+        r = exchange(q, [READ_0_3, READ_0_3])
+        check('y una lectura no permitida recibe los valores de la tabla de señuelos del slot, iguales cada vez',
+              r == [DECOY_0_3, DECOY_0_3], str(r))
         q.type('mercury attenuate rw\n')
         time.sleep(1.5)
         r = exchange(q, [WRITE_200, READ_200])
@@ -364,6 +427,7 @@ def main():
         check('tras reiniciar el sotBox el estado del legado es el inicial', r[0] == '0003000000050103020064', r[0])
 
         two_slots(q, tmp)
+        quota_isolation(q)
 
         print('tecla de atencion segura')
         q.key('meta_l', 'tab')
@@ -373,6 +437,19 @@ def main():
         q.type('pd\n')
         time.sleep(1.5)
         check('Super+Esc devuelve el foco al operador', near(pixel(q, 2, 400, tmp), TEAL, tol=12), str(pixel(q, 2, 400, tmp)))
+
+        print('sotFS: lo que este arranque dejo en el disco')
+        q.type('clear\n')
+        start = len(q.serial())
+        q.type('fs mrepro\n')
+        try:
+            q.wait_serial('sotfs: mrepro', 15, start=start)
+        except TimeoutError:
+            pass
+        time.sleep(1.0)
+        shown = q.serial()[start:]
+        check('sotsh lee del disco los .mrepro de los Tipo I de este arranque, con su entrada y su CRC64',
+              'TIPO-I contrato=E_CONST@2 gemelo=acepta crc64=ok entrada=' + BAD_PROTO in shown, shown[-300:])
 
         interactive_desktop(q, tmp, keep)
         slot1_lifecycle(q, tmp)

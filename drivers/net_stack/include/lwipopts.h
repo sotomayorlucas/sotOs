@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include <sddf/network/constants.h>
+#include "layout.h"
 
 #define NO_SYS                          1
 #define LWIP_TIMERS                     1
@@ -31,7 +32,13 @@
 #define TCP_WND                         (8 * TCP_MSS)
 #define TCP_SND_BUF                     (8 * TCP_MSS)
 #define TCP_QUEUE_OOSEQ                 1
-#define MEMP_NUM_TCP_PCB                8
+/* Cupos por puerto (net_stack.c). Con la cola de espera activada, lwIP no crea
+ * para un puerto más conexiones a medio abrir que su cola; sumadas a las de su
+ * tabla, un puerto retiene a lo sumo 2 * L_SLOT_CONNS bloques de conexión que la
+ * pila no puede reciclar por su cuenta. El fondo alcanza para todos los puertos
+ * a la vez, más un margen para las que están terminando de cerrarse. */
+#define TCP_LISTEN_BACKLOG              1
+#define MEMP_NUM_TCP_PCB                (L_SLOT_COUNT * 2 * L_SLOT_CONNS + 4)
 #define MEMP_NUM_TCP_PCB_LISTEN         2
 #define MEMP_NUM_TCP_SEG                64
 #define MEMP_NUM_PBUF                   64

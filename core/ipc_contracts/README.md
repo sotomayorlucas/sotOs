@@ -13,6 +13,10 @@ Si dos PDs se hablan, el formato está acá y en ningún otro lado.
 | `sot/mercury_status.h` | gate → compositor, mercury-ui | página de estado (seqlock) |
 | `sot/mercury_events.h` | gate, shadow → mercury-ui | bitácora de eventos |
 | `sot/shadow_tap.h` | gate → shadow | muestras del tap |
+| `sot/verdict.h` (v0.3) | shadow → gate | veredictos de Shadow Twin, para armar el `.mrepro` |
+| `sot/evidence.h` (v0.3) | gate → sotfs | evidencia para persistir: eventos y `.mrepro` |
+| `sot/fs_ctl.h` (v0.3) | sotsh_orch → sotfs | operaciones de control propias de sotfs |
+| `sot/shadow_ctl.h` (v0.3) | sotsh_orch → shadow | el gancho de prueba del watchdog del gemelo |
 
 Reglas que valen para todos:
 
@@ -25,4 +29,11 @@ Reglas que valen para todos:
 - Un anillo lleno descarta y cuenta, no bloquea.
 
 **Estos contratos están congelados desde v0.1.1.** Cambiar un formato o un
-tamaño es un cambio coordinado entre todos los PDs que lo usan.
+tamaño es un cambio coordinado entre todos los PDs que lo usan. Lo que se
+agrega va en cabeceras nuevas o al final de una estructura, sin mover lo que
+había. En v0.3: las cuatro cabeceras de arriba; `sot/mercury_status.h` ganó al
+final los señuelos por clase y por slot (con un `_Static_assert` sobre el
+tamaño de v0.2); `sot/mercury_events.h` ganó tres clases de evento
+(`SOT_MEV_DECOY_READ`, `SOT_MEV_DECOY_WRITE`, `SOT_MEV_SHADOW_TIMEOUT`); y
+`sot/stream.h`, una nota sobre el rango de ids entre `net_stack` y el gate.
+`sot/ring.h` no se tocó.

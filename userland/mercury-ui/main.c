@@ -30,6 +30,8 @@ uintptr_t wl_ctrl_vaddr, wl_shm_vaddr, status_vaddr, gate_events_vaddr, shadow_e
 #define COL_ALERT   0x00FF5050u
 #define COL_DECOY   0x00B060C8u
 
+#define SUMMARY_H 66            /* alto del resumen: tres renglones de contadores */
+
 /* ------------------------------------------------------------------ */
 /* Historial de líneas (lo último que pasó, ya formateado)             */
 /* ------------------------------------------------------------------ */
@@ -63,6 +65,8 @@ static uint32_t event_color(uint8_t kind)
     case SOT_MEV_EGRESS_REJECT:
         return COL_REJECT;
     case SOT_MEV_DECOY:
+    case SOT_MEV_DECOY_READ:
+    case SOT_MEV_DECOY_WRITE:
         return COL_DECOY;
     default:
         return COL_DIM;
@@ -152,6 +156,18 @@ static void draw_summary(gfx_surf_t *s)
     x = put_number(s, x, 26, "atenuados ", st.attenuated, COL_REJECT);
     x = put_number(s, x, 26, "senuelos ", st.decoyed, COL_DECOY);
     put_number(s, x, 26, "shadow ", st.shadow_alerts, st.shadow_alerts ? COL_ALERT : COL_DIM);
+
+    /* Los señuelos de deception, por clase y por slot. */
+    x = 8;
+    x = put_number(s, x, 46, "senuelos: excepcion ", st.decoy_exceptions, COL_DECOY);
+    x = put_number(s, x, 46, "lectura ", st.decoy_reads, COL_DECOY);
+    x = put_number(s, x, 46, "escritura ", st.decoy_writes, COL_DECOY);
+    for (uint32_t i = 0; i < nslots; i++) {
+        char label[] = "slot0 ";
+        label[4] = (char)('0' + i);
+        if (st.slot_attenuation[i] == SOT_MERC_SLOT_ABSENT) continue;
+        x = put_number(s, x, 46, label, st.slot_decoyed[i], COL_TEXT);
+    }
 }
 
 static void draw(void)
@@ -160,17 +176,17 @@ static void draw(void)
     gfx_surf_t *s = &window.surf;
     gfx_fill(s, 0, 0, s->w, s->h, COL_BG);
     draw_summary(s);
-    gfx_fill(s, 0, 46, s->w, 1, COL_DIM);
+    gfx_fill(s, 0, SUMMARY_H, s->w, 1, COL_DIM);
 
-    int rows = (s->h - 52) / GFX_CH;
+    int rows = (s->h - SUMMARY_H - 6) / GFX_CH;
     int cols = (s->w - 16) / GFX_CW;
     uint32_t shown = history_count < (uint32_t)rows ? history_count : (uint32_t)rows;
     for (uint32_t i = 0; i < shown; i++) {
         const line_t *l = &history[(history_count - shown + i) % HISTORY];
-        gfx_textn(s, 8, 52 + (int)i * GFX_CH, l->text, cols, l->color, GFX_TRANSPARENT);
+        gfx_textn(s, 8, SUMMARY_H + 6 + (int)i * GFX_CH, l->text, cols, l->color, GFX_TRANSPARENT);
     }
     if (history_count == 0) {
-        gfx_text(s, 8, 52, "(esperando trafico en la frontera)", COL_DIM, GFX_TRANSPARENT);
+        gfx_text(s, 8, SUMMARY_H + 6, "(esperando trafico en la frontera)", COL_DIM, GFX_TRANSPARENT);
     }
     dirty = false;
     wlc_commit(&window);

@@ -176,6 +176,13 @@ const guest_link_stats_t *guest_link_stats(void)
     return &stats;
 }
 
+guest_link_state_t guest_link_state(void)
+{
+    const struct virtio_device *dev = &device.virtio_device;
+    return (guest_link_state_t){ .device_status = dev->regs.Status, .interrupt_status = dev->regs.InterruptStatus,
+                                 .rx_ready = dev->vqs[0].ready, .tx_ready = dev->vqs[1].ready };
+}
+
 uint64_t guest_link_dropped_total(void)
 {
     uint64_t total = 0;

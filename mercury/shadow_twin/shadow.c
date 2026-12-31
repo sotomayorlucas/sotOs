@@ -29,14 +29,30 @@
  * cantidad de bytes de una lectura es función de la cantidad pedida. La
  * dirección de una lectura NO se puede observar así (OPEN_PROBLEMS P-06).
  *
- * Límites de v0.1:
- *  - No hay timer en este PD. Si el gemelo entra en un lazo infinito, MCS le
- *    acota la CPU y el resto del sistema sigue, pero Shadow Twin se queda
- *    esperando esa muestra. TODO(clementina): timeout con sDDF timer (P-06).
- *  - No se minimizan los casos ni se emiten `.mrepro` como hacía el oráculo
- *    de MercuriOS. TODO(clementina).
+ * Watchdog (v0.3). Cada muestra entregada al gemelo tiene un plazo. El tiempo
+ * lo marca `shadow_tick` (tick.c), un PD sin dispositivo cuyo período de
+ * planificación hace de reloj; este PD cuenta ticks. Si el gemelo no cierra la
+ * muestra en TWIN_TIMEOUT_TICKS, se cuenta el vencimiento, se emite una alerta
+ * y se lo reinicia desde la imagen, igual que después de un mensaje fuera de
+ * contrato. Mientras tanto el slot real no se entera: este PD está fuera del
+ * camino de datos, y lo que el gate no puede dejar en el tap lo descarta y lo
+ * cuenta.
+ *
+ * `.mrepro` (v0.3). Por cada hallazgo (Tipo I a IV, o un vencimiento) se le
+ * manda a mercury_gate un veredicto (sot/verdict.h): la clase, lo que hizo el
+ * gemelo y lo que contestó. El artefacto lo arma y lo persiste el gate, que
+ * tiene la entrada cruda. Este PD no tiene camino hacia el almacenamiento.
+ *
+ * Límites:
+ *  - El plazo es una cota inferior en ticks de planificación, no un reloj
+ *    (tick.c). Un gemelo lento por falta de CPU puede vencer sin estar colgado.
+ *  - Reiniciar es pedírselo a `twin_slot_0`, el servidor de ABI del gemelo, que
+ *    es código nuestro. Si ese PD dejara de contestar, se reintenta cada plazo
+ *    y se cuenta, pero no hay quien lo reemplace.
+ *  - No se minimizan los casos como hacía el oráculo de MercuriOS.
+ *    TODO(clementina).
  *  - Las respuestas del slot real (muestras SOT_TAP_RESPONSE) se cuentan pero
- *    todavía no se comparan con las del gemelo.
+ *    todavía no se comparan con las del gemelo. TODO(clementina).
  */
 #include <microkit.h>
 #include <string.h>
@@ -46,6 +62,9 @@
 #include <sot/stream.h>
 #include <sot/mercury_events.h>
 #include <sot/shadow_tap.h>
+#include <sot/shadow_ctl.h>
+#include <sot/verdict.h>
+#include <sot/evidence.h>
 #include "layout.h"
 #include "capsule.h"
 #include "shadow_twin0_sk.h"    /* semilla del enlace shadow -> gemelo */
@@ -56,9 +75,11 @@
 #define CH_TWIN_STREAM 3
 #define CH_TWIN_CTL 4
 #define CH_UI 5
+#define CH_TICK 6
 
 #define ADU_MAX 260u
-#define TWIN_CONN 0
+/* Plazo de una muestra (y de un reinicio), en ticks de shadow_tick (100 ms cada uno). */
+#define TWIN_TIMEOUT_TICKS 30u
 
 /* comic-vm (Rust, mercury/shadow_twin/cvm_ffi.rs) */
 int mc_cvm_load(const uint8_t *bytes, size_t len, uint8_t *hash_out);
@@ -66,7 +87,7 @@ int mc_cvm_accepts(const uint8_t *msg, size_t len);
 extern const uint8_t request_cvm1[], request_cvm1_end[];
 
 /* setvar_vaddr en el SDF */
-uintptr_t tap_vaddr, events_vaddr, twin_stream_vaddr, twin_ctl_vaddr, ctl_vaddr;
+uintptr_t tap_vaddr, events_vaddr, twin_stream_vaddr, twin_ctl_vaddr, ctl_vaddr, verdict_vaddr;
 
 /* ------------------------------------------------------------------ */
 /* Estado                                                              */
@@ -84,9 +105,11 @@ typedef struct sample {
     uint8_t reply[ADU_MAX];   /* lo que contestó el gemelo */
     uint32_t reply_len;
     bool twin_faulted;
+    bool timed_out;           /* el watchdog la cortó */
+    bool stalled_by_test;     /* se le retuvo el fin de flujo a propósito (sot/shadow_ctl.h) */
 } sample_t;
 
-static sot_ring_t tap;
+static sot_ring_t tap, verdicts;
 static sot_duplex_t twin_stream, twin_ctl, shell;
 static sot_mev_log_t *events;
 static mc_capsule_ctx_t capsule_tx;
@@ -96,8 +119,14 @@ static bool cvm_ready;
 static uint8_t cvm_hash[32];
 static uint32_t ctl_seq;
 
+static uint16_t twin_conn;        /* número de conexión de la muestra en curso; cambia en cada una */
+static uint32_t waiting_ticks;    /* ticks desde que se espera al gemelo (muestra o reinicio) */
+static bool stall_armed;          /* gancho de prueba: la próxima muestra va sin fin de flujo */
+
 static uint64_t n_samples, n_requests, n_responses, n_resets, n_oracle_disagree;
 static uint64_t n_type[4];        /* Tipo I..IV */
+static uint64_t n_ticks, n_timeouts, n_reset_timeouts, n_stalls_injected;
+static uint64_t n_verdicts, n_verdicts_lost;
 static bool notify_twin_stream, notify_twin_ctl, notify_alert;
 
 /* ------------------------------------------------------------------ */
@@ -123,6 +152,30 @@ static void alert(uint8_t kind, uint16_t legacy_status)
     sddf_dprintf("mercury_shadow: alerta %s (fc=%u, %u bytes)\n", sot_mev_kind(kind), e.fc, e.len);
 }
 
+/* Le cuenta a mercury_gate el hallazgo sobre la muestra en curso, para que arme
+ * el `.mrepro`. Si el anillo está lleno se pierde y se cuenta. */
+static void verdict_put(uint8_t kind, uint16_t twin_status)
+{
+    static uint8_t rec[sizeof(sot_verdict_t) + SOT_VERDICT_REPLY_MAX];
+    sot_verdict_t v = { .tap_seq = cur.hdr.seq, .differential = kind, .twin_status = twin_status,
+                        .reply_len = cur.reply_len };
+    memcpy(rec, &v, sizeof v);
+    memcpy(rec + sizeof v, cur.reply, cur.reply_len);
+    if (sot_ring_put_rec(&verdicts, rec, (uint32_t)sizeof v + cur.reply_len)) {
+        n_verdicts++;
+    } else {
+        n_verdicts_lost++;
+    }
+    notify_alert = true;
+}
+
+/* Un hallazgo: alerta para quien mira, veredicto para el `.mrepro`. */
+static void finding(uint8_t kind, uint16_t alert_status, uint16_t twin_status)
+{
+    alert(kind, alert_status);
+    verdict_put(kind, twin_status);
+}
+
 /* ------------------------------------------------------------------ */
 /* Paso 1: oráculo (comic-vm contra el veredicto del gate)             */
 /* ------------------------------------------------------------------ */
@@ -145,7 +198,7 @@ static void check_oracle(void)
 static bool twin_stream_put(uint8_t type, const void *data, uint32_t len)
 {
     static uint8_t rec[sizeof(sot_stream_hdr_t) + SOT_STREAM_CHUNK];
-    sot_stream_hdr_t h = { .type = type, .conn = TWIN_CONN, .len = len };
+    sot_stream_hdr_t h = { .type = type, .conn = twin_conn, .len = len };
     memcpy(rec, &h, sizeof h);
     if (len) memcpy(rec + sizeof h, data, len);
     if (!sot_ring_put_rec(&twin_stream.tx, rec, (uint32_t)sizeof h + len)) return false;
@@ -159,22 +212,35 @@ static void twin_reset(void)
     sot_ring_put_rec(&twin_ctl.tx, &q, sizeof q);
     notify_twin_ctl = true;
     twin = TWIN_RESETTING;
+    waiting_ticks = 0;
     n_resets++;
 }
 
 /* Le presenta la muestra al gemelo como una conexión completa: abrir, un
  * mensaje, cerrar. El cierre es lo que le marca el fin: el legado contesta
- * (o no) y después ve el fin de flujo y cierra su lado. */
+ * (o no) y después ve el fin de flujo y cierra su lado. Cada muestra usa otro
+ * número de conexión: lo que llegue tarde de una anterior no se confunde con
+ * esta. */
 static void twin_give_sample(void)
 {
     static uint8_t capsule[MC_CAPSULE_MAX];
     size_t n = mc_capsule_seal(&capsule_tx, n_samples, cur.msg, cur.hdr.len, capsule, sizeof capsule);
     cur.reply_len = 0;
     cur.twin_faulted = false;
+    cur.timed_out = false;
+    cur.stalled_by_test = stall_armed;
+    twin_conn = (uint16_t)((twin_conn + 1) % SOT_STREAM_MAX_CONNS);
     twin_stream_put(SOT_STREAM_OPEN, 0, 0);
     twin_stream_put(SOT_STREAM_DATA, capsule, (uint32_t)n);
-    twin_stream_put(SOT_STREAM_CLOSE, 0, 0);
+    if (stall_armed) {
+        /* Gancho de prueba: sin fin de flujo, el gemelo queda bloqueado esperando más. */
+        stall_armed = false;
+        n_stalls_injected++;
+    } else {
+        twin_stream_put(SOT_STREAM_CLOSE, 0, 0);
+    }
     twin = TWIN_BUSY;
+    waiting_ticks = 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -212,18 +278,27 @@ static void classify(void)
     bool legacy_accepts = cur.reply_len > 0 && !reply_is_exception();
     uint16_t legacy_status = reply_is_exception() ? cur.reply[8] : (uint16_t)(cur.reply_len ? 0 : 0xff);
 
-    if (cur.twin_faulted) {
+    /* Lo que hizo el gemelo, para el `.mrepro`: aceptó, rechazó con una excepción o calló. */
+    uint16_t twin_status = legacy_accepts ? SOT_TWIN_ACCEPTED : legacy_status;
+
+    if (cur.timed_out) {
+        n_timeouts++;
+        alert(SOT_MEV_SHADOW_TIMEOUT, 0);
+        if (!cur.stalled_by_test) {
+            verdict_put(SOT_MEV_SHADOW_TIMEOUT, SOT_TWIN_TIMEOUT);   /* un mensaje que cuelga al legado es un hallazgo */
+        }
+    } else if (cur.twin_faulted) {
         n_type[3]++;
-        alert(SOT_MEV_SHADOW_IV, 0);
+        finding(SOT_MEV_SHADOW_IV, 0, SOT_TWIN_FAULTED);
     } else if (!comic_accepts && legacy_accepts) {
         n_type[0]++;
-        alert(SOT_MEV_SHADOW_I, cur.hdr.status);
+        finding(SOT_MEV_SHADOW_I, cur.hdr.status, twin_status);
     } else if (comic_accepts && !legacy_accepts) {
         n_type[1]++;
-        alert(SOT_MEV_SHADOW_II, legacy_status);
+        finding(SOT_MEV_SHADOW_II, legacy_status, twin_status);
     } else if (comic_accepts && legacy_accepts && !projection_matches()) {
         n_type[2]++;
-        alert(SOT_MEV_SHADOW_III, 0);
+        finding(SOT_MEV_SHADOW_III, 0, twin_status);
     }
 }
 
@@ -233,7 +308,7 @@ static void twin_finished(void)
     classify();
     /* Un gemelo que procesó un mensaje fuera de contrato, o que faltó, ya no
      * está en un estado conocido: se lo descarta. */
-    bool contaminated = cur.hdr.status != COMIC_OK || cur.twin_faulted;
+    bool contaminated = cur.hdr.status != COMIC_OK || cur.twin_faulted || cur.timed_out;
     if (contaminated) {
         twin_reset();
     } else {
@@ -275,7 +350,7 @@ static void pump_twin_stream(void)
         if (n < (int)sizeof(sot_stream_hdr_t)) continue;
         sot_stream_hdr_t h;
         memcpy(&h, rec, sizeof h);
-        if (h.len > (uint32_t)n - sizeof h || twin != TWIN_BUSY) continue;
+        if (h.len > (uint32_t)n - sizeof h || twin != TWIN_BUSY || h.conn != twin_conn) continue;
         if (h.type == SOT_STREAM_DATA) {
             uint32_t room = ADU_MAX - cur.reply_len;
             uint32_t take = h.len < room ? h.len : room;
@@ -287,6 +362,36 @@ static void pump_twin_stream(void)
     }
 }
 
+/* Tira lo que haya en el anillo que viene del gemelo. */
+static void twin_stream_discard(void)
+{
+    static uint8_t rec[sizeof(sot_stream_hdr_t) + SOT_STREAM_CHUNK];
+    while (sot_ring_get_rec(&twin_stream.rx, rec, sizeof rec) != 0) {
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Watchdog                                                            */
+/* ------------------------------------------------------------------ */
+
+/* Un tick de shadow_tick. Si se está esperando al gemelo y venció el plazo:
+ * con una muestra en curso, se la da por terminada (vencida) y twin_finished
+ * lo reinicia; si lo que no llega es la confirmación de un reinicio, se lo
+ * vuelve a pedir. */
+static void on_tick(void)
+{
+    n_ticks++;
+    if (twin == TWIN_READY) return;
+    if (++waiting_ticks < TWIN_TIMEOUT_TICKS) return;
+    if (twin == TWIN_BUSY) {
+        cur.timed_out = true;
+        twin_finished();
+    } else {
+        n_reset_timeouts++;
+        twin_reset();
+    }
+}
+
 static void pump_twin_ctl(void)
 {
     static sot_ctl_resp_t r;
@@ -294,6 +399,7 @@ static void pump_twin_ctl(void)
     while ((n = sot_ring_get_rec(&twin_ctl.rx, &r, sizeof r)) != 0) {
         if (n < (int)SOT_CTL_RESP_HDR) continue;
         if (r.op == SOT_CTL_SLOT_START && twin == TWIN_RESETTING) {
+            twin_stream_discard();        /* lo que quedó en el anillo es del gemelo anterior */
             twin = TWIN_READY;
         } else if (r.op == SOT_CTL_EVENT && twin == TWIN_BUSY) {
             cur.twin_faulted = r.status == SOT_SLOT_FAULTED;
@@ -335,6 +441,11 @@ static void say_status(void)
     say(" | desacuerdos con el gate "); say_u(n_oracle_disagree);
     say("\nTipo I "); say_u(n_type[0]); say(" | Tipo II "); say_u(n_type[1]);
     say(" | Tipo III "); say_u(n_type[2]); say(" | Tipo IV "); say_u(n_type[3]);
+    say("\nwatchdog: plazo "); say_u(TWIN_TIMEOUT_TICKS); say(" ticks | ticks "); say_u(n_ticks);
+    say(" | vencimientos "); say_u(n_timeouts); say(" | reinicios sin confirmar "); say_u(n_reset_timeouts);
+    say("\ninyecciones de prueba (stall) "); say_u(n_stalls_injected);
+    say(stall_armed ? " | UNA ARMADA para la proxima muestra" : "");
+    say("\nveredictos al gate para .mrepro "); say_u(n_verdicts); say(" (perdidos "); say_u(n_verdicts_lost); say(")");
     say("\nalertas "); say_u(events->alerts);
 }
 
@@ -367,6 +478,15 @@ static void pump_shell(void)
             break;
         case SOT_CTL_LOG:
             say_log();
+            break;
+        case SOT_CTL_SHADOW_INJECT:
+            if (q.arg[0] == SOT_SHADOW_INJECT_STALL) {
+                stall_armed = true;
+                say("GANCHO DE PRUEBA armado: la proxima muestra se entrega al gemelo sin fin de flujo");
+            } else {
+                resp.status = SOT_CTL_EINVAL;
+                say("inyeccion desconocida");
+            }
             break;
         default:
             resp.status = SOT_CTL_ENOSYS;
@@ -404,6 +524,7 @@ void init(void)
     sot_duplex_open(&twin_stream, (void *)twin_stream_vaddr, L_STREAM_RING, 0);
     sot_duplex_open(&twin_ctl, (void *)twin_ctl_vaddr, L_CTL_RING, 0);
     sot_duplex_open(&shell, (void *)ctl_vaddr, L_CTL_RING, 1);
+    sot_ring_init(&verdicts, (void *)verdict_vaddr, L_VERDICT_RING);
     events = (sot_mev_log_t *)events_vaddr;
     sot_mev_init(events, L_EVENTS_SIZE);
 
@@ -433,6 +554,8 @@ void notified(microkit_channel ch)
         pump_twin_ctl();
     } else if (ch == CH_SHELL) {
         pump_shell();
+    } else if (ch == CH_TICK) {
+        on_tick();
     }
     pump_tap();       /* cualquier evento puede haber liberado al gemelo */
     flush_notifications();

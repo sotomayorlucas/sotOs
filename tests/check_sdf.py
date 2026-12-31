@@ -25,11 +25,19 @@ sothyper_vmm_0 (una nanoVM con un Linux entero). Lo que se comprueba:
   I11  ningún slot ni invitado toca el teclado, el puntero ni la pantalla
   I12  la VM no tiene canales ni dispositivos; los vecinos de su VMM son los previstos
   I13  la clase de un cliente del compositor sale de su canal (10..19 operador, 20..29 sotBox)
-  I14  el SDF y la tabla de slots de mercury_gate coinciden (canales, anillos, observadores)
-  L    layout.h, vm_layout.h y el device tree del invitado coinciden con el SDF
+  I14  el SDF y la tabla de slots de mercury_gate coinciden (canales, anillos, observadores, sotfs)
+  I15  el disco es de sotfs y de nadie más: ningún slot, sotBox, invitado, ni la red, ni el
+       escritorio tienen camino a virtio_blk_drv si no es a través de sotfs
+  I16  sotfs solo habla con virtio_blk_drv, mercury_gate y sotsh_orch, y con cada uno por lo previsto
+  I17  ninguna región tiene dos escritores, salvo las del protocolo de sDDF y la memoria de un
+       invitado, listadas una por una
+  I18  el reloj del watchdog de Shadow Twin es un PD sin memoria ni dispositivo que solo conoce a
+       mercury_shadow; timer_driver sigue siendo solo de la red
+  L    layout.h, vm_layout.h y el device tree del invitado coinciden con el SDF; las regiones
+       con dirección física fija no se superponen
 
 system/clementina_nanovm.system es el perfil sin escritorio: solo el slot 1,
-con los mismos binarios. Tiene sus invariantes N1..N8.
+con los mismos binarios. Tiene sus invariantes N1..N9.
 
 Dos PDs están "conectados" si comparten una región de memoria o un canal, sin
 mirar permisos ni sentido: es la lectura más conservadora posible. Una
@@ -58,7 +66,7 @@ VM_DTS = ROOT / 'execution' / 'sothyper' / 'guest' / 'nanovm.dts'
 # propio invitado), las colas y datos de los componentes de sDDF (su protocolo comparte
 # regiones rw y no es nuestro) y los registros y DMA de dispositivos.
 SOT_CONTRACT_PREFIXES = ('mr_wl_', 'mr_pty_', 'mr_ctl_', 'mr_con_', 'mr_stream_', 'mr_shadow_', 'mr_merc_',
-                         'mr_input_ev_ring')
+                         'mr_fs_', 'mr_input_ev_ring')
 
 NET_PIPELINE = {'virtio_net_drv', 'net_virt_rx', 'net_virt_tx', 'net_copy', 'net_stack', 'timer_driver'}
 LUCAS_SLOT = 'lucas_slot_0'
@@ -84,8 +92,43 @@ DESKTOP_DRIVERS = {'virtio_input_drv', 'virtio_gpu_drv'}
 # ack no la escribe nadie. Se listan para que un anillo nuevo sin consumidor no pase callado.
 NANO_UNCONSUMED = {'mr_shadow_tap'}
 
-MUTANTS = tuple(range(1, 21))
-NANO_MUTANTS = tuple(range(1, 9))
+# ---- persistencia (v0.3) ----
+BLK_DRV = 'virtio_blk_drv'
+SOTFS = 'sotfs'
+SOTFS_PEERS = {BLK_DRV, 'mercury_gate', 'sotsh_orch'}
+# Quiénes jamás pueden tener camino al driver del disco si no es a través de sotfs: todo lo
+# que corre o aloja código no confiable, el lado de la red y el escritorio.
+NEVER_NEAR_DISK = SLOT_SIDE | SOTBOXES | {'twin_slot_0', 'net_stack', 'compositor'}
+# Lo que cada PD mapea del disco, con sus permisos. Nada más puede mapear estas regiones.
+DISK_REGIONS = {
+    'mmio_virtio_blk': {BLK_DRV: 'rw'},
+    'mr_blk_virtq': {BLK_DRV: 'rw'},        # DMA: la virtqueue
+    'mr_blk_headers': {BLK_DRV: 'rw'},      # DMA: encabezados de pedido
+    'mr_blk_data': {SOTFS: 'rw'},           # DMA: datos. El driver NO la mapea.
+    'mr_blkq_info': {BLK_DRV: 'rw', SOTFS: 'r'},
+    'mr_blkq_req': {BLK_DRV: 'rw', SOTFS: 'rw'},
+    'mr_blkq_resp': {BLK_DRV: 'rw', SOTFS: 'rw'},
+}
+# Canales tal como los usan core/sotfs/sotfs_pd.c, mercury/gate/gate.c y tools/mkcfg.
+SOTFS_CHANNELS = {BLK_DRV: '1', 'mercury_gate': '2', 'sotsh_orch': '3'}
+GATE_FS_CHANNEL = '8'
+# Las únicas regiones que pueden tener más de un escritor: las colas y datos cuyo protocolo es
+# de sDDF (las dos puntas escriben) y la memoria de un invitado (la escriben él y su anfitrión).
+# Una región nueva con dos escritores tiene que agregarse acá, a la vista, o es un defecto.
+MULTI_WRITER_ALLOWED = {
+    'mr_netq_rx_free_drv', 'mr_netq_rx_active_drv', 'mr_netq_tx_free_drv', 'mr_netq_tx_active_drv',
+    'mr_netq_rxc_free', 'mr_netq_rxc_active', 'mr_netq_cli_rx_free', 'mr_netq_cli_rx_active',
+    'mr_netq_cli_tx_free', 'mr_netq_cli_tx_active', 'mr_net_cli_rx_data',
+    'mr_gpu_events', 'mr_gpu_req', 'mr_gpu_resp',
+    'mr_blkq_req', 'mr_blkq_resp',
+    'mr_slot0_guest', 'mr_twin0_guest', 'mr_slot1_guest_ram',
+}
+TICK = 'shadow_tick'
+TICK_PERIOD_US = 100000         # 100 ms: lo que mercury/shadow_twin/shadow.c cuenta como un tick
+VIRTIO_MMIO_BASE, VIRTIO_MMIO_STEP, VIRTIO_IRQ_BASE = 0x0a000000, 0x200, 48
+
+MUTANTS = tuple(range(1, 37))
+NANO_MUTANTS = tuple(range(1, 11))
 
 
 # ---------------------------------------------------------------------------
@@ -221,6 +264,31 @@ def check_vm(expect, tag, root, maps, chans, regions, adj, vmm_peers):
         expect(not shared, f'{tag}: {member} comparte memoria o canal con {sorted(shared)}')
 
 
+def check_gate_storage(expect, tag, root, maps):
+    """El gate le manda evidencia a sotfs si, y solo si, sotfs existe; y recibe veredictos de
+    Shadow Twin si, y solo si, tiene sus observadores. Así el mismo binario sirve en los dos SDF."""
+    has_fs = SOTFS in pd_names(root)
+    gate = maps['mercury_gate']
+    expect(('mr_fs_gate_log' in gate) == has_fs, f'{tag}: el gate {"no " if has_fs else ""}mapea mr_fs_gate_log y sotfs {"existe" if has_fs else "no existe"}')
+    expect(channel_id(root, 'mercury_gate', SOTFS) == (GATE_FS_CHANNEL if has_fs else None),
+           f'{tag}: el canal del gate hacia sotfs es {channel_id(root, "mercury_gate", SOTFS)}')
+    if has_fs:
+        expect(setvar_of(root, 'mercury_gate', 'mr_fs_gate_log') == 'fs_log_vaddr' and gate.get('mr_fs_gate_log') == 'rw',
+               f'{tag}: mr_fs_gate_log no esta mapeado en el gate como fs_log_vaddr, con escritura')
+        expect(setvar_of(root, SOTFS, 'mr_fs_gate_log') == 'gate_log_vaddr' and maps[SOTFS].get('mr_fs_gate_log') == 'r',
+               f'{tag}: sotfs no mapea mr_fs_gate_log como gate_log_vaddr, solo lectura')
+    has_log = 'mr_shadow_events' in gate
+    expect(('mr_shadow_verdict' in gate) == has_log, f'{tag}: el gate mapea la bitacora de Shadow Twin y sus veredictos por separado')
+    if has_log:
+        expect(setvar_of(root, 'mercury_gate', 'mr_shadow_verdict') == 'shadow_verdict_vaddr' and gate.get('mr_shadow_verdict') == 'r',
+               f'{tag}: mr_shadow_verdict no esta mapeado en el gate como shadow_verdict_vaddr, solo lectura')
+        expect(maps['mercury_shadow'].get('mr_shadow_verdict') == 'rw', f'{tag}: mercury_shadow no es quien escribe mr_shadow_verdict')
+
+
+def pd_names(root):
+    return {n.get('name') for n in root.iter() if n.tag in ('protection_domain', 'virtual_machine')}
+
+
 def check_gate_table(expect, tag, root, maps, slots):
     """El SDF le da a mercury_gate lo que su tabla de slots y su aviso a observadores suponen."""
     for slot, (ch, symbol, ring) in GATE_SLOTS.items():
@@ -316,6 +384,42 @@ def load(mutant=0):
                 root.remove(ch)
     elif mutant == 20:   # la VM recibe el teclado físico
         add_map(root, VM, 'mmio_virtio_input', 'rw', '0x0a000000')
+    # ---- v0.3: disco, sotfs, veredictos y reloj del watchdog ----
+    elif mutant == 21:   # el slot 0 recibe un canal hacia el driver del disco
+        add_channel(root, LUCAS_SLOT, BLK_DRV)
+    elif mutant == 22:   # el VMM mapea el buffer de datos del disco (DMA)
+        add_map(root, VMM, 'mr_blk_data', 'rw', '0x31000000')
+    elif mutant == 23:   # net_stack puede encolar pedidos de bloques
+        add_map(root, 'net_stack', 'mr_blkq_req', 'rw', '0x44000000')
+    elif mutant == 24:   # el compositor mapea los registros del disco
+        add_map(root, 'compositor', 'mmio_virtio_blk', 'rw', '0x47000000')
+    elif mutant == 25:   # el gemelo de Shadow Twin recibe un canal hacia sotfs
+        add_channel(root, 'twin_slot_0', SOTFS)
+    elif mutant == 26:   # mercury_shadow lee el anillo de evidencia: un camino propio hacia sotfs
+        add_map(root, 'mercury_shadow', 'mr_fs_gate_log', 'r', '0x40060000')
+    elif mutant == 27:   # doble escritor: sotfs puede escribir la evidencia que le manda el gate
+        set_perms(root, SOTFS, 'mr_fs_gate_log', 'rw')
+    elif mutant == 28:   # doble escritor: el gate puede escribir los veredictos de Shadow Twin
+        set_perms(root, 'mercury_gate', 'mr_shadow_verdict', 'rw')
+    elif mutant == 29:   # sotfs puede escribir la página donde el driver publica el disco
+        set_perms(root, SOTFS, 'mr_blkq_info', 'rw')
+    elif mutant == 30:   # el reloj del watchdog con presupuesto igual al período: ya no espera entre ticks
+        node(root, TICK).set('budget', str(TICK_PERIOD_US))
+    elif mutant == 31:   # Shadow Twin usa el reloj de la red
+        add_channel(root, 'mercury_shadow', 'timer_driver')
+    elif mutant == 32:   # el driver del disco mapea el buffer de datos
+        add_map(root, BLK_DRV, 'mr_blk_data', 'rw', '0x20300000')
+    elif mutant == 33:   # el canal del gate hacia sotfs no es el que usa gate.c
+        for ch in root.findall('channel'):
+            ends = {e.get('pd'): e for e in ch.findall('end')}
+            if 'mercury_gate' in ends and SOTFS in ends:
+                ends['mercury_gate'].set('id', '9')
+    elif mutant == 34:   # el buffer de datos del disco, en la dirección física del anillo de la NIC
+        next(r for r in root.findall('memory_region') if r.get('name') == 'mr_blk_data').set('phys_addr', '0x50010000')
+    elif mutant == 35:   # la VM recibe el disco físico
+        add_map(root, VM, 'mmio_virtio_blk', 'rw', '0x0a002000')
+    elif mutant == 36:   # una región que no es de ningún contrato sot gana un segundo escritor
+        set_perms(root, 'compositor', 'mr_gpu_drv_data', 'rw')
     return root
 
 
@@ -398,7 +502,7 @@ def check(root):
     # I12. La nanoVM y su VMM. El VMM no tiene reloj: timer_driver es parte del pipeline de red.
     check_vm(expect, 'I12', root, maps, chans, regions, adj, vmm_peers=MEDIATORS)
     owners = {'mmio_virtio_input': {'virtio_input_drv'}, 'mmio_virtio_gpu': {'virtio_gpu_drv'},
-              'mmio_virtio_net': {'virtio_net_drv'}, 'mmio_gic_vcpu': {VM}}
+              'mmio_virtio_net': {'virtio_net_drv'}, 'mmio_virtio_blk': {'virtio_blk_drv'}, 'mmio_gic_vcpu': {VM}}
     for mr in regions:
         if mr.startswith('mmio_'):
             expect(set(users(maps, mr)) == owners.get(mr), f'I12: {mr} lo mapea quien no debe: {sorted(users(maps, mr))}')
@@ -411,8 +515,57 @@ def check(root):
     windows = {pd for pd in maps if any(mr.startswith('mr_wl_') for mr in maps[pd])} - {'compositor'}
     expect(windows == OPERATOR_CLIENTS | SOTBOX_CLIENTS, f'I13: clientes del compositor no previstos: {sorted(windows)}')
 
-    # I14. El SDF coincide con la tabla de slots de mercury_gate.
+    # I14. El SDF coincide con la tabla de slots de mercury_gate, y con lo que supone de sotfs.
     check_gate_table(expect, 'I14', root, maps, slots={LUCAS_SLOT, VMM})
+    check_gate_storage(expect, 'I14', root, maps)
+
+    # I15. El disco. Cada región suya la mapea exactamente quien debe, con esos permisos; el
+    # driver no tiene más vecino que sotfs; y sin sotfs no se llega al driver desde ningún lado.
+    for mr, wanted in DISK_REGIONS.items():
+        expect(users(maps, mr) == wanted, f'I15: {mr} lo mapean {users(maps, mr)}, se esperaba {wanted}')
+    expect(adj[BLK_DRV] == {SOTFS}, f'I15: {BLK_DRV} esta conectado a {sorted(adj[BLK_DRV])}')
+    around_fs = reachable(adj, BLK_DRV, removed={SOTFS})
+    for pd in sorted(NEVER_NEAR_DISK):
+        expect(pd not in adj[BLK_DRV], f'I15: {pd} comparte memoria o canal con {BLK_DRV}')
+        expect(pd not in around_fs, f'I15: hay un camino de {pd} a {BLK_DRV} que no pasa por {SOTFS}')
+        expect(not [mr for mr in maps[pd] if mr in DISK_REGIONS], f'I15: {pd} mapea una region del disco')
+    # ... y a través de sotfs sí se llega (si no, I15 pasaría por un driver desconectado).
+    expect('mercury_gate' in reachable(adj, BLK_DRV, removed=set()), 'I15-control: el driver del disco no esta conectado a nada')
+    irqs = [(i.get('irq'), i.get('id')) for i in node(root, BLK_DRV).findall('irq')]
+    slot = (int(regions['mmio_virtio_blk'].get('phys_addr'), 16) - VIRTIO_MMIO_BASE) // VIRTIO_MMIO_STEP
+    expect(irqs == [(str(VIRTIO_IRQ_BASE + slot), '0')], f'I15: el IRQ de {BLK_DRV} es {irqs}; su transporte es el {slot}')
+    expect(not node(root, SOTFS).findall('irq'), 'I15: sotfs tiene un IRQ: no es un driver')
+
+    # I16. sotfs solo habla con el driver, el gate y el operador, por los canales que usa su código.
+    expect(adj[SOTFS] == SOTFS_PEERS, f'I16: vecinos de {SOTFS}: {sorted(adj[SOTFS])}')
+    for peer, wanted in SOTFS_CHANNELS.items():
+        expect(channel_id(root, SOTFS, peer) == wanted, f'I16: el canal de {SOTFS} hacia {peer} no es el {wanted}')
+    shared_with = {peer: sorted(mr for mr in maps[SOTFS] if mr in maps[peer]) for peer in sorted(SOTFS_PEERS)}
+    expect(shared_with == {BLK_DRV: ['mr_blkq_info', 'mr_blkq_req', 'mr_blkq_resp'],
+                           'mercury_gate': ['mr_fs_gate_log', 'mr_fs_gate_log_ack'],
+                           'sotsh_orch': ['mr_ctl_shell_fs_a2b', 'mr_ctl_shell_fs_a2b_ack', 'mr_ctl_shell_fs_b2a',
+                                          'mr_ctl_shell_fs_b2a_ack']},
+           f'I16: lo que {SOTFS} comparte con cada vecino: {shared_with}')
+    expect(not any(mr.startswith('mmio_') for mr in maps[SOTFS]), 'I16: sotfs mapea registros de un dispositivo')
+
+    # I17. Dos escritores, solo donde está listado.
+    for mr in sorted(regions):
+        writers = sorted(pd for pd in maps if 'w' in maps[pd].get(mr, ''))
+        if len(writers) > 1:
+            expect(mr in MULTI_WRITER_ALLOWED, f'I17: {mr} tiene {len(writers)} escritores ({writers}) y no esta en la lista')
+    stale = sorted(mr for mr in MULTI_WRITER_ALLOWED if mr not in regions)
+    expect(not stale, f'I17: la lista nombra regiones que no existen: {stale}')
+
+    # I18. El reloj del watchdog: sin mapeos, sin IRQ, un solo vecino, y con presupuesto menor
+    # que el período (si fueran iguales no esperaría entre ticks y no mediría nada).
+    tick = node(root, TICK)
+    expect(not maps[TICK] and not tick.findall('irq'), f'I18: {TICK} mapea {sorted(maps[TICK])} o tiene un IRQ')
+    expect(adj[TICK] == {'mercury_shadow'}, f'I18: vecinos de {TICK}: {sorted(adj[TICK])}')
+    expect(channel_id(root, 'mercury_shadow', TICK) == '6' and channel_id(root, TICK, 'mercury_shadow') == '1',
+           f'I18: los canales entre {TICK} y mercury_shadow no son los que usan tick.c y shadow.c')
+    expect(int(tick.get('period', '0')) == TICK_PERIOD_US and 0 < int(tick.get('budget', '0')) < TICK_PERIOD_US,
+           f"I18: {TICK} tiene budget {tick.get('budget')} y period {tick.get('period')}")
+    expect(adj['timer_driver'] == {'net_stack'}, f"I18: timer_driver esta conectado a {sorted(adj['timer_driver'])}")
 
     # L. layout.h coincide con el SDF.
     defs = layout_defs()
@@ -422,8 +575,23 @@ def check(root):
 
     for const, region, attr in LAYOUT_PAIRS:
         same(const, region, attr)
+    # Donde el driver del disco ve cada región es lo que tools/mkcfg le escribió en su blob.
+    for const, region in (('L_BLKDRV_MMIO_VADDR', 'mmio_virtio_blk'), ('L_BLKDRV_HEADERS_VADDR', 'mr_blk_headers'),
+                          ('L_BLKDRV_VIRTQ_VADDR', 'mr_blk_virtq'), ('L_BLKQ_INFO_VADDR', 'mr_blkq_info'),
+                          ('L_BLKQ_REQ_VADDR', 'mr_blkq_req'), ('L_BLKQ_RESP_VADDR', 'mr_blkq_resp')):
+        vaddr = next((m.get('vaddr') for m in node(root, BLK_DRV).findall('map') if m.get('mr') == region), '0')
+        expect(int(defs[const], 16) == int(vaddr, 16), f'L: {const} != donde {BLK_DRV} mapea {region}')
+    check_fixed_addresses(expect, regions)
     check_vm_layout(expect, root, regions)
     return bad
+
+
+def check_fixed_addresses(expect, regions):
+    """Las regiones con dirección física fija (registros y DMA) no se superponen entre sí."""
+    fixed = sorted((int(r.get('phys_addr'), 16), int(r.get('size'), 16), name) for name, r in regions.items()
+                   if r.get('phys_addr') is not None)
+    for (a, size, name), (b, _, other) in zip(fixed, fixed[1:]):
+        expect(a + size <= b, f'L: {name} (0x{a:x}, 0x{size:x} bytes) se superpone con {other} (0x{b:x})')
 
 
 LAYOUT_PAIRS = (
@@ -441,6 +609,13 @@ LAYOUT_PAIRS = (
     ('L_PTY_RING', 'mr_pty_term_shell_a2b', 'size'), ('L_INPUT_RING', 'mr_input_ev_ring', 'size'),
     ('L_TAP_RING', 'mr_shadow_tap', 'size'), ('L_EVENTS_SIZE', 'mr_merc_events', 'size'),
     ('L_FB_SIZE', 'mr_fb_scanout', 'size'),
+    ('L_BLKDRV_HEADERS_PADDR', 'mr_blk_headers', 'phys_addr'), ('L_BLKDRV_HEADERS_SIZE', 'mr_blk_headers', 'size'),
+    ('L_BLKDRV_VIRTQ_PADDR', 'mr_blk_virtq', 'phys_addr'), ('L_BLKDRV_VIRTQ_SIZE', 'mr_blk_virtq', 'size'),
+    ('L_BLK_DATA_PADDR', 'mr_blk_data', 'phys_addr'), ('L_BLK_DATA_SIZE', 'mr_blk_data', 'size'),
+    ('L_BLKQ_REGION_SIZE', 'mr_blkq_info', 'size'), ('L_BLKQ_REGION_SIZE', 'mr_blkq_req', 'size'),
+    ('L_BLKQ_REGION_SIZE', 'mr_blkq_resp', 'size'), ('L_FS_LOG_RING', 'mr_fs_gate_log', 'size'),
+    ('L_VERDICT_RING', 'mr_shadow_verdict', 'size'), ('L_CTL_RING', 'mr_ctl_shell_fs_a2b', 'size'),
+    ('L_CTL_RING', 'mr_ctl_shell_fs_b2a', 'size'),
 )
 
 
@@ -468,6 +643,12 @@ def nano_load(mutant=0):
     elif mutant == 8:    # el gate mapea una bitácora de Shadow Twin: avisaría a PDs que acá no existen
         ET.SubElement(root, 'memory_region', name='mr_shadow_events', size='0x8000')
         add_map(root, 'mercury_gate', 'mr_shadow_events', 'r', '0x40060000')
+    elif mutant == 9:    # el gate mapea un anillo de evidencia: notificaría a un sotfs que acá no existe
+        ET.SubElement(root, 'memory_region', name='mr_fs_gate_log', size='0x7000')
+        add_map(root, 'mercury_gate', 'mr_fs_gate_log', 'rw', '0x40080000')
+    elif mutant == 10:   # aparece un disco: el VMM mapea los registros de un virtio-blk
+        ET.SubElement(root, 'memory_region', name='mmio_virtio_blk', size='0x1000', phys_addr='0x0a002000')
+        add_map(root, VMM, 'mmio_virtio_blk', 'rw', '0x31000000')
     return root
 
 
@@ -516,6 +697,15 @@ def nano_check(root):
     # N8. El gate es el del escritorio con el slot 0 ausente y sin observadores.
     check_gate_table(expect, 'N8', root, maps, slots={VMM})
 
+    # N9. Este perfil no persiste nada: no hay disco, ni driver de bloques, ni sotfs, ni reloj de
+    # watchdog, y el gate no tiene anillo ni canal hacia sotfs ni veredictos que leer. El mismo
+    # mercury_gate.elf lo trata como ausente (lo prueba tests/host/gate_test.c sin-slot1).
+    check_gate_storage(expect, 'N9', root, maps)
+    absent = sorted(pd_names(root) & {SOTFS, BLK_DRV, TICK, 'mercury_shadow'})
+    expect(not absent, f'N9: este perfil tiene {absent}')
+    disk = sorted(mr for mr in regions if mr.startswith(('mr_blk', 'mmio_virtio_blk', 'mr_fs_')))
+    expect(not disk, f'N9: este perfil declara regiones de disco o de evidencia: {disk}')
+
     # L. layout.h y vm_layout.h coinciden con el SDF y con el device tree del invitado.
     defs = layout_defs()
     for const, region in (('L_STREAM_RING', 'mr_stream_net_gate_a2b'), ('L_STREAM_RING', 'mr_stream_gate_slot1_a2b'),
@@ -551,12 +741,12 @@ def main():
         print('\n'.join(bad) if bad else 'MUTANTE NO DETECTADO')
         return 0 if bad else 1
     desktop = run('el escritorio', check, load, MUTANTS,
-                  'check_sdf: ok, escritorio unificado (14 invariantes, %d constantes de layout y device tree, '
+                  'check_sdf: ok, escritorio unificado (18 invariantes, %d constantes de layout y device tree, '
                   % len(LAYOUT_PAIRS) + '%d de %d mutantes detectados)')
     if desktop:
         return desktop
     return run('el perfil nanoVM', nano_check, nano_load, NANO_MUTANTS,
-               'check_sdf: ok, perfil nanoVM (8 invariantes, layout y device tree, %d de %d mutantes detectados)')
+               'check_sdf: ok, perfil nanoVM (9 invariantes, layout y device tree, %d de %d mutantes detectados)')
 
 
 if __name__ == '__main__':

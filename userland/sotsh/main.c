@@ -20,6 +20,8 @@
 #include <sot/ring.h>
 #include <sot/ctl.h>
 #include <sot/mercury_status.h>
+#include <sot/fs_ctl.h>
+#include <sot/shadow_ctl.h>
 #include "orch.h"
 #include "history.h"
 #include "sdf_manifest.h"
@@ -192,10 +194,15 @@ static void cmd_help(void)
         "  mercury attenuate [slot<n>] <rw|ro|none>   atenuacion semantica de un slot (sin slot: el 0)\r\n"
         "  mercury log                  ultimos eventos de la frontera\r\n"
         "  shadow status | shadow log   Shadow Twin\r\n"
+        "  shadow inject stall          GANCHO DE PRUEBA: cuelga al gemelo en la proxima muestra (watchdog)\r\n"
         "  slots                        estado de todos los slots (0: LucAs, 1: nanoVM sotHyper)\r\n"
         "  slot <n> status|start|stop   ciclo de vida de un slot (start o reset lo reinician)\r\n"
         "  slot 1 console               ultimas lineas de la consola del invitado de la nanoVM\r\n"
         "  slot 1 send <texto>          escribe una linea en la consola del invitado\r\n"
+        "  fs status                    sotFS: estado del disco y de la bitacora persistente\r\n"
+        "  fs log                       ultimos eventos de la frontera releidos del disco\r\n"
+        "  fs mrepro [n]                ultimos .mrepro persistidos; con n, el n-esimo mas nuevo entero\r\n"
+        "  fs blobs | fs put <nombre> <texto> | fs get <nombre>   almacen verificado por SHA-256\r\n"
         "  history | clear | help\r\n"
         "Teclas del compositor: Super+Tab foco, Super+Space lanzador, Super+Esc operador.\r\n");
 }
@@ -288,6 +295,69 @@ static void cmd_slot(char **av, int ac)
     }
 }
 
+/* Un número chico en decimal, o 0 si no lo es. */
+static uint32_t parse_small(const char *s)
+{
+    uint32_t v = 0;
+    while (*s >= '0' && *s <= '9' && v < 1000) {
+        v = v * 10 + (uint32_t)(*s++ - '0');
+    }
+    return *s ? 0 : v;
+}
+
+/* Agrega `text` a `data` sin pasarse de `cap`. Devuelve la nueva longitud. */
+static uint32_t append_text(char *data, uint32_t n, uint32_t cap, const char *text)
+{
+    while (*text && n < cap) {
+        data[n++] = *text++;
+    }
+    return n;
+}
+
+/* Un pedido a sotfs con bytes detrás: el nombre, un 0 y, si hay, el contenido
+ * (las palabras que siguen, separadas por un espacio). */
+static void ask_fs_named(uint16_t op, const char *name, char **words, int nwords)
+{
+    char data[ORCH_DATA_MAX];
+    orch_peer_t *p = orch_peer("fs");
+    if (!p) {
+        need("fs");
+        return;
+    }
+    uint32_t n = append_text(data, 0, sizeof data - 1, name);
+    data[n++] = 0;
+    for (int i = 0; i < nwords; i++) {
+        n = append_text(data, n, sizeof data, i ? " " : "");
+        n = append_text(data, n, sizeof data, words[i]);
+    }
+    if (!orch_request_data(p, op, 0, data, n)) {
+        out("sotsh: anillo de control lleno hacia fs\r\n");
+        return;
+    }
+    waiting++;
+}
+
+/* `fs ...`: lo persistido en sotFS. sotsh no interpreta nada: pregunta y muestra. */
+static void cmd_fs(char **av, int ac)
+{
+    const char *sub = ac > 0 ? av[0] : "status";
+    if (!strcmp(sub, "status")) {
+        ask("fs", SOT_CTL_STATUS, 0, 0);
+    } else if (!strcmp(sub, "log")) {
+        ask("fs", SOT_CTL_LOG, 0, 0);
+    } else if (!strcmp(sub, "mrepro")) {
+        ask("fs", SOT_CTL_FS_MREPRO, ac > 1 ? parse_small(av[1]) : 0, 0);
+    } else if (!strcmp(sub, "blobs")) {
+        ask("fs", SOT_CTL_FS_BLOBS, 0, 0);
+    } else if (!strcmp(sub, "put") && ac > 2) {
+        ask_fs_named(SOT_CTL_FS_PUT, av[1], av + 2, ac - 2);
+    } else if (!strcmp(sub, "get") && ac == 2) {
+        ask_fs_named(SOT_CTL_FS_GET, av[1], 0, 0);
+    } else {
+        out("uso: fs status|log|mrepro [n]|blobs|put <nombre> <texto>|get <nombre>\r\n");
+    }
+}
+
 /* `mercury attenuate [slot<n>] <rw|ro|none>`: la atenuación es por slot; sin
  * nombrar uno vale para el slot 0. Qué slots existen lo decide el gate. */
 static bool cmd_attenuate(char **av, int ac)
@@ -333,11 +403,14 @@ static void execute(char *s)
         const char *sub = ac > 1 ? av[1] : "status";
         if (!strcmp(sub, "status")) ask("shadow", SOT_CTL_STATUS, 0, 0);
         else if (!strcmp(sub, "log")) ask("shadow", SOT_CTL_LOG, 0, 0);
-        else out("uso: shadow status|log\r\n");
+        else if (!strcmp(sub, "inject") && ac > 2 && !strcmp(av[2], "stall")) ask("shadow", SOT_CTL_SHADOW_INJECT, SOT_SHADOW_INJECT_STALL, 0);
+        else out("uso: shadow status|log|inject stall\r\n");
     } else if (!strcmp(av[0], "slots")) {
         cmd_slots();
     } else if (!strcmp(av[0], "slot")) {
         cmd_slot(av + 1, ac - 1);
+    } else if (!strcmp(av[0], "fs")) {
+        cmd_fs(av + 1, ac - 1);
     } else {
         out("sotsh: comando desconocido: "); out(av[0]); out(" (proba 'help')\r\n");
     }

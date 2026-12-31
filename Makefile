@@ -45,7 +45,7 @@ LIBS    := --start-group -lmicrokit -Tmicrokit.ld $(B)/libsddf_util_debug.a --en
 IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf compositor.elf sotos_term.elf sotsh_orch.elf \
           timer_driver.elf virtio_net_drv.elf net_virt_rx.elf net_virt_tx.elf net_copy.elf net_stack.elf mercury_gate.elf \
           lucas_slot.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf sot_launcher.elf mercury_ui.elf \
-          sothyper_vmm.elf
+          sothyper_vmm.elf virtio_blk_drv.elf sotfs.elf shadow_tick.elf
 ELFS   := $(addprefix $(B)/,$(IMAGES))
 
 all: $(B)/loader.img
@@ -137,6 +137,16 @@ $(B)/net_copy.elf: $(O)/sddf/network/components/copy.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 	$(call CFG,net_copy,net_copy_config)
 
+# ---- disco: driver virtio-blk de sDDF sin modificar + sotfs (core/sotfs) ----
+$(B)/virtio_blk_drv.elf: $(O)/sddf/drivers/blk/virtio/block.o $(O)/virtio_mmio.o $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+	$(call CFG,virtio_blk_drv,device_resources)
+	$(call CFG,virtio_blk_drv,blk_driver_config)
+SOTFS_OBJ := $(patsubst %,$(O)/core/sotfs/%.o,sotfs_pd sotfs crc64) $(O)/mercury/capsules/sha256.o
+$(O)/core/sotfs/%.o: CFLAGS += -Imercury/capsules
+$(B)/sotfs.elf: $(SOTFS_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+
 # lwIP (vendorizado por sDDF) + lib_sddf_lwip, solo para net_stack.
 LWIPDIR := $(SDDF)/network/ipstacks/lwip/src
 include $(LWIPDIR)/Filelists.mk
@@ -185,7 +195,9 @@ $(KEY_H): $(B)/mkkeys $(wildcard $(KEYS_DIR)/*.seed)
 	@touch $@
 $(CAPS_SEAL_OBJ) $(O)/mercury/gate/gate.o: $(CONTRACT_H) $(KEY_H)
 $(O)/mercury/%.o: CFLAGS += -Imercury/capsules -I$(B)/gen/keys
-$(B)/mercury_gate.elf: $(O)/mercury/gate/gate.o $(CAPS_SEAL_OBJ) $(B)/libsddf_util_debug.a
+GATE_OBJ := $(patsubst %,$(O)/mercury/gate/%.o,gate mrepro decoy decoy_tables)
+$(GATE_OBJ): $(CONTRACT_H)
+$(B)/mercury_gate.elf: $(GATE_OBJ) $(CAPS_SEAL_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
 # ---- Shadow Twin: oráculo (comic-vm en Rust) + gemelo (otro slot LucAs) ----
@@ -199,6 +211,9 @@ $(O)/mercury/shadow_twin/shadow.o: $(CONTRACT_H) $(KEY_H)
 $(B)/mercury_shadow.elf: $(O)/mercury/shadow_twin/shadow.o $(O)/mercury/shadow_twin/contract_image.o $(CAPS_SEAL_OBJ) \
                          $(B)/libmc_cvm.a $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) --gc-sections $(filter %.o,$^) $(B)/libmc_cvm.a $(LIBS) -o $@
+# El tiempo del watchdog del gemelo: un PD cuyo período de planificación es el tick.
+$(B)/shadow_tick.elf: $(O)/mercury/shadow_twin/tick.o $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
 # ---- slot lucAs: programa Linux invitado + servidor de ABI ----
 # El invitado es un ejecutable Linux aarch64 estático: libmodbus sin modificar + una
@@ -388,9 +403,18 @@ QEMU_BASE := -machine virt,virtualization=on -cpu cortex-a53 -m size=2G \
     -device virtio-keyboard-device,bus=virtio-mmio-bus.0 \
     -device virtio-tablet-device,bus=virtio-mmio-bus.1 \
     -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020 \
-    -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8
+    -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8 \
+    -drive file=$(SOTFS_IMG),if=none,format=raw,id=sotfs0 \
+    -device virtio-blk-device,drive=sotfs0,bus=virtio-mmio-bus.16
 
-run: $(B)/loader.img
+# El disco de sotFS: una imagen cruda que se crea en blanco la primera vez y después se
+# conserva entre corridas de `make run` (ahí está lo persistido). `make clean` la borra.
+SOTFS_IMG ?= $(B)/sotfs.img
+$(SOTFS_IMG):
+	@mkdir -p $(dir $@)
+	$(Q)truncate -s 16M $@
+
+run: $(B)/loader.img $(SOTFS_IMG)
 	$(QEMU) $(QEMU_BASE) -serial mon:stdio
 
 # ---- pruebas ----
@@ -399,12 +423,19 @@ $(B)/host/capsule_intake_test: tests/host/capsule_intake_test.c execution/lucas/
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Imercury/capsules -Iexecution/lucas -I$(B)/gen -o $@ $(filter %.c,$^)
 # El gate real contra un doble mínimo de Microkit: separación entre slots.
-$(B)/host/gate_test: tests/host/gate_test.c mercury/gate/gate.c $(CAPS_SRC) $(CONTRACT_H) $(KEY_H) \
+$(B)/host/gate_test: tests/host/gate_test.c $(patsubst %,mercury/gate/%.c,gate mrepro decoy decoy_tables) \
+                     mercury/gate/mrepro.h mercury/gate/decoy.h \
+                     $(CAPS_SRC) $(CONTRACT_H) $(KEY_H) \
                      $(wildcard tests/host/stubs/*.h tests/host/stubs/sddf/util/*.h core/ipc_contracts/include/sot/*.h) \
                      system/include/layout.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Itests/host/stubs -Icore/ipc_contracts/include -Isystem/include \
-	    -Imercury/capsules -I$(B)/gen -I$(B)/gen/keys -o $@ $(filter %.c,$^)
+	    -Imercury/capsules -Imercury/gate -I$(B)/gen -I$(B)/gen/keys -o $@ $(filter %.c,$^)
+# sotFS: el mismo WAL del PD contra un archivo, con cortes, bits cambiados y disco lleno.
+SOTFS_SRC := core/sotfs/sotfs.c core/sotfs/crc64.c
+$(B)/host/sotfs_test: tests/host/sotfs_test.c $(SOTFS_SRC) mercury/capsules/sha256.c core/sotfs/sotfs.h core/sotfs/crc64.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/sotfs -Imercury/capsules -o $@ $(filter %.c,$^)
 $(B)/host/capsule_test: tests/host/capsule_test.c $(CAPS_SRC) $(CONTRACT_H)
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Imercury/capsules -I$(B)/gen -o $@ $(filter %.c,$^)
@@ -443,7 +474,7 @@ TUNNEL_HOST_CC   = $(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -
 $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST_HDR)
 	@mkdir -p $(dir $@)
 	$(Q)$(TUNNEL_HOST_CC) -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/sotfs_test $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf
 test: all nanovm host-tests

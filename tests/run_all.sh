@@ -19,8 +19,9 @@ run "LucAs atiende exactamente 17 llamadas y el andamio grafico ya no existe" py
 run "anillos de un solo escritor (host)" build/host/ring_test
 run "capsulas firmadas (host)" build/host/capsule_test
 run "secuencia de capsulas en un slot (host)" build/host/capsule_intake_test
-run "mercury_gate: separacion entre slots (host)" build/host/gate_test
+run "mercury_gate: separacion entre slots y cupos de conexion (host)" build/host/gate_test
 run "mercury_gate: un slot ausente (host)" build/host/gate_test sin-slot1
+run "sotFS: WAL con CRC64, cortes a mitad de escritura, bits cambiados, disco lleno y blobs con SHA-256 (host)" build/host/sotfs_test
 run "compositor: clics, arrastre, buffers y marcos (host)" build/host/compositor_test
 run "cargador de invitados (host)" build/host/loader_test build/guest/modbus_server.elf
 run "el invitado es un binario Linux: corre en qemu-aarch64" python3 tests/guest_on_linux.py
@@ -34,7 +35,8 @@ if [ "${1:-}" != "--quick" ]; then
   run "sotHyper: filtro del tunel (host)" build/host/tunnel_filter_test
   run "perfil sin escritorio: el slot 1 (nanoVM) solo, con sotsh por el serie, en QEMU" python3 tests/smoke_nanovm_mercury.py
 fi
-run "escritorio unificado en QEMU, un solo arranque: slot 0 LucAs, slot 1 nanoVM, Shadow Twin y la ventana de la nanoVM" python3 tests/smoke_qemu.py
+run "escritorio unificado en QEMU, un solo arranque: slot 0 LucAs, slot 1 nanoVM, Shadow Twin, cupos por puerto y la ventana de la nanoVM" python3 tests/smoke_qemu.py
+run "persistencia en QEMU: un .mrepro de Shadow Twin sobrevive a un reinicio con el mismo disco; watchdog del gemelo; disco dañado" python3 tests/persist_two_boots.py
 echo
 [ $skipped = 0 ] || echo "OMITIDAS: $skipped (no cuentan como aprobadas)"
 [ $fail = 0 ] && echo "TODO OK" || echo "HAY FALLAS"

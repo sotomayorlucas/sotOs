@@ -40,7 +40,9 @@
  *    apaga el temporizador virtual: el kernel invitado los reprograma al
  *    arrancar, como en un reinicio en caliente (guest_vtimer.c evita que eso
  *    cuelgue al VMM). La RAM sí se pone en cero y las imágenes se vuelven a
- *    copiar.
+ *    copiar. Reiniciar con conexiones entrando mientras el invitado arranca
+ *    no es confiable (README.md); `status` muestra el estado de la NIC y las
+ *    interrupciones cargadas para poder verlo.
  *  - Un vCPU. Sin introspección todavía: fault() cuenta las salidas por tipo y
  *    nada más.
  *
@@ -230,6 +232,20 @@ static void say_tunnel(void)
     say(")");
     say_field("\ntunel: sin memoria ", link->dropped_no_memory);
     say_field(" | sin buffer hacia el invitado ", link->dropped_to_guest);
+    /* Diagnóstico: la NIC virtio tal como la dejó el invitado y las interrupciones que el
+     * VMM le tiene cargadas y todavía no terminó de atender. Sirve para ver por qué un
+     * invitado que arrancó no recibe tramas (README.md, "reinicio con conexiones entrando"). */
+    guest_link_state_t nic = guest_link_state();
+    guest_irq_diag_t loaded = guest_irq_diag(GUEST_BOOT_VCPU_ID);
+    say_field("\nnic virtio: estado ", nic.device_status);
+    say_field(" | isr ", nic.interrupt_status);
+    say_field(" | cola rx lista ", nic.rx_ready);
+    say_field(" tx ", nic.tx_ready);
+    say_field(" | interrupciones cargadas ", loaded.count);
+    for (unsigned i = 0; i < loaded.count; i++) {
+        say_field(i ? "," : " (", (uint64_t)loaded.irq[i]);
+    }
+    say(loaded.count ? ")" : "");
 }
 
 static void say_wayland(void)

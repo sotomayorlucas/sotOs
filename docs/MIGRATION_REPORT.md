@@ -69,7 +69,7 @@ La misión nombraba una carpeta `MercuriOs`; la copia de trabajo se llamaba
 | LucAs: VFS y handlers de red | `src/lucas/handlers_*`, `backends_*` | ~27.000 | blando | parcial | **Diferido** |
 | LucAs: lógica pura | `path_matcher`, `vma_table`, tablas | ~3.000 | ninguno | casi no | **Diferido** (extraíble limpio) |
 | daVE (ABI NT) | `dave/`, `src/orch/dave_*` | ~94.700 | blando | sí | **Diferido.** PE x64 no corre nativo en aarch64 |
-| sotFS núcleo (grafo, WAL) | `src/sotfs/{graph,rewrite,io,wal,blkdev,crc64}` | ~3.500 | ninguno | no | ver sección 4 |
+| sotFS núcleo (grafo, WAL) | `src/sotfs/{graph,rewrite,io,wal,blkdev,crc64}` | ~3.500 | ninguno | no | **Rediseñado en v0.3**, solo la bitácora: ver sección 4.2 y 7.6. El grafo no se migró |
 | sotFS drivers virtio PCI | `src/sotfs/storage_virtio_*`, `virtio_pci_modern.c` | 1.684 | duro | sí | **Descartado.** sDDF |
 | sotnet | `src/sotnet` | 4.797 | blando | poco | **Descartado para TCP** (lwIP vía sDDF); señuelos DNS diferidos |
 | net-synth | `src/net-synth` | 7.780 | blando | RNG/reloj | **Diferido** (perfil deception completo) |
@@ -131,7 +131,8 @@ los sanitizadores.
 | En Clementina | Idea que viene de | Qué se conserva y qué no |
 |---|---|---|
 | `mercury/gate/gate.c` | el camino de IPC validado del kernel de MercuriOS | el punto de validación y el tap PRE_GUARD; ahora es un PD y usa el backend C |
-| `mercury/shadow_twin/shadow.c` | `kernel/user/oracle05.rs`, `sandbox05.c` | la clasificación Tipo I-IV y el dominio desechable; sin minimización ni `.mrepro` |
+| `mercury/shadow_twin/shadow.c` | `kernel/user/oracle05.rs`, `sandbox05.c` | la clasificación Tipo I-IV y el dominio desechable; desde v0.3, con watchdog y `.mrepro` (que arma el gate); sin minimización |
+| `core/sotfs/` (v0.3) | sotFS de sotOs (`src/sotfs/wal.c`, `crc64.c`) | la idea de un WAL con secuencia y CRC64; el código es nuevo y es solo una bitácora: sin grafo, sin inodos, sin asignación de bloques |
 | `mercury/capsules/` | la gramática MCP1 | el formato; firma Ed25519 propia desde v0.1.1 |
 | `execution/lucas/` | LucAs de sotOs | la idea de atender faltas de syscall en espacio de usuario; 17 llamadas contra ~250, y aarch64. El número se comprueba sobre el binario |
 | `execution/lucas/guest/linux_libc.c` | `kernel/user/c/libc.c` de MercuriOS | la interfaz que espera libmodbus; ahora hace syscalls de Linux reales |
@@ -149,6 +150,11 @@ los sanitizadores.
 Y de v0.2: `userland/wayland_bridge/`, `drivers/serial_term/`, y en
 `execution/sothyper/` todo salvo el rol (Split-TCP, el túnel Wayland
 `wl_tunnel.[ch]` y `guest_wl.[ch]`, y el proxy `guest/wl_proxy.c`).
+Y de v0.3: `core/sotfs/sotfs_pd.c`, `mercury/gate/decoy.[ch]`,
+`decoy_tables.c` y `mrepro.[ch]`, `mercury/shadow_twin/tick.c`, las cabeceras
+`sot/evidence.h`, `sot/verdict.h`, `sot/fs_ctl.h` y `sot/shadow_ctl.h`, y
+`tests/persist_two_boots.py`, `tests/sotfs_image.py` y
+`tests/host/sotfs_test.c`.
 
 ### 4.4 Desvíos respecto del SDF de referencia de la misión
 
@@ -199,32 +205,32 @@ se midió latencia.
 | Pieza | Dónde se explica |
 |---|---|
 | daVE | `execution/dave/README.md` |
-| sotFS | `core/sotfs/README.md` |
+
+sotFS dejó esta lista en v0.3: ver 7.6.
 
 ### 7.2 Incompleto
 
 | Pieza | Qué falta |
 |---|---|
-| sotHyper | introspección, varios puertos y contratos, egreso gobernado, un reloj propio, endurecer la emulación de dispositivos, Shadow Twin para una nanoVM, varios vCPU. Desde v0.2 es el slot 1 del escritorio (red por Split-TCP, consola virtio, control desde `sotsh`, ventanas por `wayland_bridge`); límites en `execution/sothyper/README.md` |
+| sotHyper | introspección, varios puertos y contratos, egreso gobernado, un reloj propio, endurecer la emulación de dispositivos, Shadow Twin para una nanoVM, varios vCPU, y un reinicio que sea confiable con conexiones entrando (hoy no lo es). Desde v0.2 es el slot 1 del escritorio (red por Split-TCP, consola virtio, control desde `sotsh`, ventanas por `wayland_bridge`); límites en `execution/sothyper/README.md` |
 | LucAs | todo salvo 17 llamadas de un proceso de un hilo; el problema de x7 (P-01) no está resuelto. El slot gráfico de v0.2 (9 llamadas más) se retiró |
-| `mercury_gate` | gobierna dos slots desde v0.2, con un solo contrato para todos y una sola tabla de cuatro conexiones compartida entre los puertos; sin estado de sesión (P-13) |
+| `mercury_gate` | gobierna dos slots desde v0.2, con un solo contrato para todos; desde v0.3 con un cupo de conexiones por slot, tablas de señuelos y evidencia persistida; sin estado de sesión (P-13) |
 | `wayland_bridge` | corre sobre sotHyper desde v0.2 con un cliente Wayland de socket. Falta lo que pide un toolkit (GTK, SDL), un rootfs con esas bibliotecas y un transporte de píxeles que rinda (`userland/wayland_bridge/README.md`) |
-| Shadow Twin | audita solo el slot 0. Además: timeout del gemelo, minimización, `.mrepro`, comparar respuestas, proyección de la dirección en lecturas |
+| Shadow Twin | audita solo el slot 0. Desde v0.3 tiene watchdog y `.mrepro` persistidos. Faltan: minimización, comparar respuestas, proyección de la dirección en lecturas, y un cuelgue real del gemelo con qué probar el watchdog (hoy se provoca con un gancho) |
 | Cápsulas | firmadas con Ed25519 desde v0.1.1, una clave y una secuencia por enlace (dos enlaces del gate desde v0.2). Faltan rotación y custodia de claves; las de desarrollo son públicas |
 | Compositor | puntero, varias ventanas por cliente, foco por clic, apilado y mover: hechos en v0.2. Faltan redimensionar, popups, subsuperficies, `wl_output`, daño parcial y mouse relativo |
 | Anillos | de un solo escritor desde v0.1.1. Falta modelarlos bajo memoria débil |
 | Teclado | solo distribución US, sin Caps Lock |
-| Perfil deception | solo el señuelo de excepción Modbus; nada de personas, red sintética ni señuelos de sotOs |
-| Almacenamiento | no hay: las bitácoras viven en RAM |
+| Perfil deception | desde v0.3, tablas de señuelos por slot (lecturas con valores estables, eco de escrituras, excepción según el motivo del rechazo), sin estado entre pedidos; nada de personas, red sintética ni señuelos de sotOs |
+| Almacenamiento | desde v0.3, sotFS: una bitácora con CRC64 para eventos, `.mrepro` y blobs. Faltan: cargar imágenes desde ahí, autenticar lo persistido, recuperar espacio (7.6) |
 | Portabilidad | solo `qemu_virt_aarch64`; rv64gc es diseño, no build |
-| CI | `.github/workflows/ci.yml` está escrito y nunca corrió en GitHub |
-| Estilo | `docs/CODE_STYLE.md` se adoptó a mitad del trabajo. Lo cumplen `mercury/gate/`, `mercury/shadow_twin/`, `execution/lucas/`, `execution/sothyper/`, `userland/mercury-ui/`, `userland/sot-launcher/`, `userland/compositor/`, `userland/wayland_bridge/`, `userland/libsotui/wlc.c`, `drivers/virtio_input/` y `tests/`. Todavía tienen líneas con varias sentencias y funciones largas: `userland/compositor/gpu_backend.c`, `userland/libsotui/vt.c`, `userland/sotsh/main.c` (salvo lo agregado en v0.2), `core/orch/orch.c`, `drivers/net_stack/net_stack.c`, `core/ipc_contracts/include/sot/*.h` |
+| CI | `.github/workflows/ci.yml` está escrito y nunca corrió en GitHub; desde v0.3 cancela la corrida anterior de la misma rama |
+| Estilo | `docs/CODE_STYLE.md` se adoptó a mitad del trabajo. Lo cumplen `mercury/gate/`, `mercury/shadow_twin/`, `execution/lucas/`, `execution/sothyper/`, `userland/mercury-ui/`, `userland/sot-launcher/`, `userland/compositor/`, `userland/wayland_bridge/`, `userland/libsotui/wlc.c`, `drivers/virtio_input/` y `tests/`. Todavía tienen líneas con varias sentencias y funciones largas: `userland/compositor/gpu_backend.c`, `userland/libsotui/vt.c`, `userland/sotsh/main.c` (salvo lo agregado en v0.2), `core/orch/orch.c`, `core/ipc_contracts/include/sot/*.h` (salvo las cabeceras nuevas de v0.3). En v0.3 se reescribió con el estilo la tabla de conexiones de `drivers/net_stack/net_stack.c`; `core/sotfs/` y lo nuevo de `mercury/gate/` lo cumplen |
 
 ### 7.3 Marcas `TODO(clementina)` en el árbol
 
-- `.github/workflows/ci.yml:6`
-- `core/orch/README.md:19`
-- `core/sotfs/README.md:21`
+- `core/orch/README.md:22`
+- `core/sotfs/sotfs_pd.c:28`
 - `execution/dave/README.md:24`
 - `execution/lucas/guest_image.S:3`
 - `execution/lucas/guest_loader.c:56`
@@ -234,16 +240,17 @@ se midió latencia.
 - `execution/lucas/lucas.c:732`
 - `execution/sothyper/README.md:260`
 - `execution/sothyper/README.md:276`
-- `execution/sothyper/README.md:326`
-- `execution/sothyper/vmm.c:47`
+- `execution/sothyper/README.md:303`
+- `execution/sothyper/README.md:342`
+- `execution/sothyper/vmm.c:49`
 - `execution/sothyper/wl_tunnel.h:50`
-- `mercury/gate/gate.c:38`
-- `mercury/shadow_twin/shadow.c:35`
-- `mercury/shadow_twin/shadow.c:37`
+- `.github/workflows/ci.yml:6`
+- `mercury/shadow_twin/shadow.c:53`
+- `mercury/shadow_twin/shadow.c:55`
 - `userland/compositor/wl_server.c:439`
 - `userland/libsotui/keymap.h:4`
-- `userland/wayland_bridge/README.md:124`
 - `userland/wayland_bridge/bridge.h:40`
+- `userland/wayland_bridge/README.md:124`
 
 ### 7.4 La unión de v0.2.0: qué cambió, qué se retiró y qué quedó a medias
 
@@ -288,10 +295,80 @@ movieron (`attenuation` sigue siendo la del slot 0). `sot/ring.h` no se tocó.
   ventana): los contadores del VMM solo los lee la prueba del perfil sin
   escritorio.
 
+### 7.6 v0.3.0: persistencia, deception y Shadow Twin endurecido
+
+**Qué cambió.**
+
+| Antes (v0.2.0) | Ahora |
+|---|---|
+| las bitácoras vivían en RAM y se perdían al apagar | `mercury_gate` copia cada evento a `sotfs`, que lo agrega a una bitácora con CRC64 en un disco virtio-blk; `fs log` lo relee, también después de reiniciar |
+| Shadow Twin anunciaba un hallazgo y nada más | por cada hallazgo se persiste un `.mrepro`: entrada cruda, veredicto del contrato, veredicto y respuesta del gemelo, slot, secuencia, hash del contrato |
+| un gemelo que no terminaba dejaba a Shadow Twin esperando para siempre | watchdog por muestra: vencimiento contado, alerta `TIMEOUT`, reinicio automático del gemelo |
+| deception contestaba siempre la misma excepción | una tabla de señuelos por slot: valores estables para lecturas, eco de escrituras, excepción según el motivo del rechazo; métricas por clase y por slot |
+| una tabla de cuatro conexiones para los dos puertos | un cupo por slot en `net_stack` y en el gate |
+| 20 PDs | 23: `virtio_blk_drv` (sDDF), `sotfs`, `shadow_tick` |
+| `check_sdf.py`: 14 invariantes y 20 defectos plantados; 8 y 8 en el perfil sin escritorio | 18 y 36; 9 y 10 |
+
+**Contratos congelados que se extendieron.** Todo al final o en cabeceras
+nuevas; ningún campo existente se movió y `sot/ring.h` no se tocó.
+
+- Nuevas: `sot/evidence.h` (gate → sotfs), `sot/verdict.h` (shadow → gate),
+  `sot/fs_ctl.h` (operaciones de control de sotfs), `sot/shadow_ctl.h` (el
+  gancho de prueba del watchdog).
+- `sot/mercury_status.h`: `decoy_exceptions`, `decoy_reads`, `decoy_writes` y
+  `slot_decoyed[]` al final, con un `_Static_assert` de que lo de v0.2 ocupa
+  los mismos 88 bytes. `decoyed` pasa a ser la suma de las tres clases.
+- `sot/mercury_events.h`: `SOT_MEV_DECOY_READ` (11), `SOT_MEV_DECOY_WRITE` (12)
+  y `SOT_MEV_SHADOW_TIMEOUT` (21), con sus nombres.
+- `sot/stream.h`: solo una nota. `SOT_STREAM_MAX_CONNS` sigue siendo 4 y pasa a
+  ser el tope de UN slot; entre `net_stack` y el gate el rango de ids es
+  `L_NET_CONNS`, de `layout.h`.
+
+**Decisiones que se apartan de lo más directo, y por qué.**
+
+- *El `.mrepro` lo persiste el gate, no Shadow Twin.* Lo más corto era un canal
+  de `mercury_shadow` a `sotfs`. Se descartó para que `sotfs` hable solo con el
+  driver, el gate y el operador: Shadow Twin manda un veredicto al gate, que
+  tiene la entrada cruda, y el gate arma el artefacto.
+- *El reloj del watchdog no es `timer_driver`.* Lo comparte `net_stack`.
+  `shadow_tick` usa el período de planificación de MCS como tick. Es menos
+  preciso y depende de MCS; no agrega un PD común con el lado no confiable.
+- *El cuelgue del gemelo se provoca.* El gemelo es el mismo binario que el slot
+  0 y no se le agregó una puerta para colgarlo. `shadow inject stall`, solo
+  desde el operador, le retiene el fin de flujo de la próxima muestra: el
+  gemelo queda bloqueado de verdad y lo demás (el tiempo, el vencimiento, el
+  reinicio) es el camino real.
+- *"El gemelo acepta lo que el contrato rechaza" existe*: es el Tipo I
+  (Protocol ID distinto de cero), el que persiste la prueba de dos arranques.
+  Los demás tipos y los vencimientos reales también generan `.mrepro`, pero no
+  hay una entrada conocida que los produzca; ese camino se prueba en el host.
+- *El perfil sin escritorio no tiene sotFS.* El mismo `mercury_gate.elf` trata
+  a `sotfs` como ausente. Por eso la prueba de persistencia corre sobre el
+  escritorio y lee el serie de depuración, donde `sotfs` repite lo que le
+  entrega a `sotsh` después de releerlo y verificarlo.
+- *sotFS no es el sotFS de sotOs.* Es una bitácora; el grafo no se migró.
+
+**Qué quedó a medias o sin hacer.**
+
+- El orquestador no carga nada desde `sotfs`: las imágenes y los contratos
+  siguen embebidos. `TODO(clementina)` en `core/sotfs/sotfs_pd.c`.
+- Lo persistido no está firmado ni cifrado, y no tiene hora.
+- sotFS no pide vaciar cachés al dispositivo, no recupera espacio y no se probó
+  con un medio que deje sectores a medio escribir.
+- Shadow Twin sigue sin minimizar, sin comparar respuestas y sin auditar el
+  slot 1. `TODO(clementina)` en `mercury/shadow_twin/shadow.c`.
+- Los señuelos no tienen estado entre pedidos (P-13).
+- Los cupos aíslan lugares, no caudal: los puertos comparten `net_stack`.
+- **Reiniciar la nanoVM con conexiones entrando no es confiable.** Apareció al
+  escribir la prueba de reinicios repetidos; la prueba pasa sin conexiones
+  durante el arranque. Detalle en `execution/sothyper/README.md`.
+- Sin disco conectado, el driver de bloques no llega a iniciar; `sotfs` lo
+  informa y el resto sigue. No hay conexión en caliente.
+
 ### 7.5 Cosas que conviene saber antes de confiar en esto
 
 - **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
-  2026-12-30. No hay hardware real ni otra versión de QEMU.
+  2026-12-30, v0.3.0 incluida. No hay hardware real ni otra versión de QEMU.
 - **Nada tiene verificación formal** y la configuración del kernel no hereda la
   de seL4 (`ARCHITECTURE.md`, sección 6).
 - **Titular y licencia**: BASE4 Security, MIT, para el código nuevo y para lo

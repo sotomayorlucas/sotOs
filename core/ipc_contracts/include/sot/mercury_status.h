@@ -6,6 +6,7 @@
  * lector copia, relee `seq` y reintenta si cambió o es impar.
  */
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 #define SOT_MERC_STATUS_MAGIC 0x5354434Du /* "MCTS" */
@@ -29,7 +30,20 @@ typedef struct sot_merc_status {
     /* Agregado en v0.2 (al final: los campos anteriores no se movieron). */
     uint32_t nslots;           /* cuántas entradas de slot_attenuation valen */
     uint32_t slot_attenuation[SOT_MERC_STATUS_SLOTS];  /* máscara por slot, o SOT_MERC_SLOT_ABSENT */
+    /* Agregado en v0.3 (al final: los campos anteriores no se movieron). Los señuelos del
+     * perfil deception, por clase. `decoyed`, de más arriba, es la suma de las tres. */
+    uint32_t _pad_v03;
+    uint64_t decoy_exceptions; /* fuera de contrato: contestados con una excepción de la tabla del slot */
+    uint64_t decoy_reads;      /* lecturas no permitidas por la atenuación: contestadas con valores de la tabla */
+    uint64_t decoy_writes;     /* escrituras no permitidas: contestadas como si se hubieran hecho */
+    uint64_t slot_decoyed[SOT_MERC_STATUS_SLOTS];      /* señuelos de cualquier clase, por slot */
 } sot_merc_status_t;
+
+/* El tamaño de la página en v0.2: un lector compilado entonces copia este prefijo y lo
+ * que lee sigue valiendo. */
+#define SOT_MERC_STATUS_V02_BYTES 88u
+_Static_assert(offsetof(sot_merc_status_t, _pad_v03) + 4 == SOT_MERC_STATUS_V02_BYTES,
+               "los campos de v0.2 no se movieron");
 
 static inline int sot_merc_status_read(const sot_merc_status_t *src, sot_merc_status_t *out)
 {

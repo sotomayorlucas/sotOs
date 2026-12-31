@@ -7,6 +7,11 @@
  *
  * Cada registro (sot_ring_put_rec) es un sot_stream_hdr_t seguido de `len` bytes.
  * El receptor valida `conn < SOT_STREAM_MAX_CONNS` y `len` contra el registro.
+ *
+ * Desde v0.3 (nota agregada; el formato no cambió): SOT_STREAM_MAX_CONNS es el
+ * tope de conexiones de UN slot, que es como las numera el gate hacia él. Entre
+ * net_stack y mercury_gate cada slot tiene su propio rango de ids y el tope es
+ * L_NET_CONNS (system/include/layout.h).
  */
 #pragma once
 #include <stdint.h>

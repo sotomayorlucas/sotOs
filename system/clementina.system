@@ -26,6 +26,8 @@
                     cuatro mapeos contiguos: datos a2b, ack a2b, datos b2a, ack b2a.
     mr_wl_*_shm     píxeles de un cliente; el compositor los mapea SOLO LECTURA
     mr_con_*        consola del invitado de una nanoVM (bytes) entre su VMM y sotsh_orch
+    mr_fs_*         evidencia hacia sotfs (sot/evidence.h)
+    mr_blk_*        DMA del disco (dirección física fija); mr_blkq_* colas de sDDF del disco
     Canales del compositor: 10..19 clientes de operador, 20..29 sotBoxes.
 
   Slots. mercury_gate gobierna dos, cada uno con su par de anillos, su canal, su clave
@@ -44,6 +46,7 @@
     bus.0   0x0a000000  IRQ 48  virtio-keyboard
     bus.1   0x0a000200  IRQ 49  virtio-tablet (misma página y mismo driver que el teclado)
     bus.8   0x0a001000  IRQ 56  virtio-net
+    bus.16  0x0a002000  IRQ 64  virtio-blk (el disco de sotFS; página propia)
     bus.31  0x0a003e00  IRQ 79  virtio-gpu
 -->
 <system>
@@ -132,6 +135,8 @@
   <memory_region name="mr_con_shell_slot1_b2a_ack" size="0x1000" />
 
   <memory_region name="mr_shadow_events"     size="0x8000" />
+  <memory_region name="mr_shadow_verdict"    size="0x3000" />
+  <memory_region name="mr_shadow_verdict_ack" size="0x1000" />
   <memory_region name="mr_ctl_shell_shadow_a2b" size="0x3000" />
   <memory_region name="mr_ctl_shell_shadow_a2b_ack" size="0x1000" />
   <memory_region name="mr_ctl_shell_shadow_b2a" size="0x3000" />
@@ -145,6 +150,23 @@
   <memory_region name="mr_ctl_shadow_twin0_a2b_ack" size="0x1000" />
   <memory_region name="mr_ctl_shadow_twin0_b2a" size="0x3000" />
   <memory_region name="mr_ctl_shadow_twin0_b2a_ack" size="0x1000" />
+
+  <!-- Disco de sotFS (virtio-blk). Las tres regiones mr_blk_* son DMA: el dispositivo las
+       lee y escribe por su dirección física, que no hay IOMMU que acote (include/layout.h).
+       mr_blkq_* son las colas del protocolo de sDDF entre el driver y su único cliente. -->
+  <memory_region name="mmio_virtio_blk"    size="0x1000" phys_addr="0x0a002000" />
+  <memory_region name="mr_blk_virtq"       size="0x10000" phys_addr="0x50020000" />
+  <memory_region name="mr_blk_headers"     size="0x10000" phys_addr="0x50030000" />
+  <memory_region name="mr_blk_data"        size="0x10000" phys_addr="0x50040000" />
+  <memory_region name="mr_blkq_info"       size="0x1000" />
+  <memory_region name="mr_blkq_req"        size="0x1000" />
+  <memory_region name="mr_blkq_resp"       size="0x1000" />
+  <memory_region name="mr_fs_gate_log"     size="0x7000" />
+  <memory_region name="mr_fs_gate_log_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shell_fs_a2b" size="0x3000" />
+  <memory_region name="mr_ctl_shell_fs_a2b_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shell_fs_b2a" size="0x3000" />
+  <memory_region name="mr_ctl_shell_fs_b2a_ack" size="0x1000" />
 
   <memory_region name="mr_wl_launcher_ctrl_a2b" size="0x3000" />
   <memory_region name="mr_wl_launcher_ctrl_a2b_ack" size="0x1000" />
@@ -272,6 +294,10 @@
     <map mr="mr_stream_gate_slot1_a2b_ack" vaddr="0x40077000" perms="r" />
     <map mr="mr_stream_gate_slot1_b2a" vaddr="0x40078000" perms="r" />
     <map mr="mr_stream_gate_slot1_b2a_ack" vaddr="0x4007f000" perms="rw" />
+    <map mr="mr_fs_gate_log"     vaddr="0x40080000" perms="rw" setvar_vaddr="fs_log_vaddr" />
+    <map mr="mr_fs_gate_log_ack" vaddr="0x40087000" perms="r" />
+    <map mr="mr_shadow_verdict"     vaddr="0x40090000" perms="r"  setvar_vaddr="shadow_verdict_vaddr" />
+    <map mr="mr_shadow_verdict_ack" vaddr="0x40093000" perms="rw" />
   </protection_domain>
 
   <!-- SLOT 0 (Nivel 2, LucAs). El padre atiende las llamadas al sistema del hijo.
@@ -336,7 +362,9 @@
     </virtual_machine>
   </protection_domain>
 
-  <!-- Shadow Twin: lee el tap y ejercita un gemelo desechable. -->
+  <!-- Shadow Twin: lee el tap y ejercita un gemelo desechable. Lo que encuentra se lo
+       cuenta al gate por mr_shadow_verdict (solo shadow lo escribe); no tiene camino al
+       disco. -->
   <protection_domain name="mercury_shadow" priority="150" budget="3000" period="10000" stack_size="0x10000">
     <program_image path="mercury_shadow.elf" />
     <map mr="mr_shadow_tap" vaddr="0x40000000" perms="r" setvar_vaddr="tap_vaddr" />
@@ -354,6 +382,16 @@
     <map mr="mr_ctl_shell_shadow_a2b_ack" vaddr="0x40043000" perms="rw" />
     <map mr="mr_ctl_shell_shadow_b2a" vaddr="0x40044000" perms="rw" />
     <map mr="mr_ctl_shell_shadow_b2a_ack" vaddr="0x40047000" perms="r" />
+    <map mr="mr_shadow_verdict"     vaddr="0x40050000" perms="rw" setvar_vaddr="verdict_vaddr" />
+    <map mr="mr_shadow_verdict_ack" vaddr="0x40053000" perms="r" />
+  </protection_domain>
+
+  <!-- El tiempo del watchdog de Shadow Twin (mercury/shadow_twin/tick.c). Sin memoria
+       compartida, sin dispositivo, un solo canal. Su PERÍODO es el tick: 100 ms. No se
+       usa timer_driver, que es del lado de la red. Prioridad apenas por encima de
+       mercury_shadow para que el aviso no se atrase; su presupuesto es mínimo. -->
+  <protection_domain name="shadow_tick" priority="151" budget="500" period="100000">
+    <program_image path="shadow_tick.elf" />
   </protection_domain>
 
   <!-- El gemelo: el mismo servidor LucAs y el mismo ELF que el slot 0, sin ventana.
@@ -373,6 +411,39 @@
       <program_image path="sotbox_stub.elf" />
       <map mr="mr_twin0_guest" vaddr="0x400000" perms="rwx" />
     </protection_domain>
+  </protection_domain>
+
+  <!-- PERSISTENCIA. El driver de bloques es de sDDF sin modificar y tiene un solo cliente,
+       sotfs. Ningún slot, ni la red, ni el escritorio comparten nada con él: lo único que
+       se guarda es lo que sotfs acepta por sus anillos. El driver no mapea el buffer de
+       datos; solo le pasa al dispositivo la dirección física que le da sotfs. -->
+  <protection_domain name="virtio_blk_drv" priority="210" budget="2000" period="10000">
+    <program_image path="virtio_blk_drv.elf" />
+    <irq irq="64" id="0" trigger="edge" />
+    <map mr="mmio_virtio_blk" vaddr="0x20000000" perms="rw" cached="false" />
+    <map mr="mr_blk_headers"  vaddr="0x20200000" perms="rw" cached="false" />
+    <map mr="mr_blk_virtq"    vaddr="0x20210000" perms="rw" cached="false" />
+    <map mr="mr_blkq_info"    vaddr="0x40000000" perms="rw" />
+    <map mr="mr_blkq_req"     vaddr="0x40001000" perms="rw" />
+    <map mr="mr_blkq_resp"    vaddr="0x40002000" perms="rw" />
+  </protection_domain>
+
+  <!-- sotFS: bitácora de evidencia con WAL y CRC64 (core/sotfs). Habla con el driver de
+       bloques, con mercury_gate (que le manda evidencia por un anillo que solo el gate
+       escribe) y con sotsh_orch. Prioridad por debajo de la frontera: nunca la demora. -->
+  <protection_domain name="sotfs" priority="190" budget="2000" period="10000" stack_size="0x10000">
+    <program_image path="sotfs.elf" />
+    <map mr="mr_blkq_info"    vaddr="0x40000000" perms="r"  setvar_vaddr="blk_storage_info_vaddr" />
+    <map mr="mr_blkq_req"     vaddr="0x40001000" perms="rw" setvar_vaddr="blk_req_vaddr" />
+    <map mr="mr_blkq_resp"    vaddr="0x40002000" perms="rw" setvar_vaddr="blk_resp_vaddr" />
+    <map mr="mr_blk_data"     vaddr="0x40100000" perms="rw" setvar_vaddr="blk_data_vaddr" />
+    <setvar symbol="blk_data_paddr" region_paddr="mr_blk_data" />
+    <map mr="mr_fs_gate_log"     vaddr="0x40020000" perms="r"  setvar_vaddr="gate_log_vaddr" />
+    <map mr="mr_fs_gate_log_ack" vaddr="0x40027000" perms="rw" />
+    <map mr="mr_ctl_shell_fs_a2b" vaddr="0x40010000" perms="r" setvar_vaddr="ctl_vaddr" />
+    <map mr="mr_ctl_shell_fs_a2b_ack" vaddr="0x40013000" perms="rw" />
+    <map mr="mr_ctl_shell_fs_b2a" vaddr="0x40014000" perms="rw" />
+    <map mr="mr_ctl_shell_fs_b2a_ack" vaddr="0x40017000" perms="r" />
   </protection_domain>
 
   <!-- Lanzador: solo puede pedirle a sotsh_orch que ejecute una línea. -->
@@ -489,6 +560,10 @@
     <map mr="mr_con_shell_slot1_a2b_ack" vaddr="0x40063000" perms="r" />
     <map mr="mr_con_shell_slot1_b2a" vaddr="0x40064000" perms="r" />
     <map mr="mr_con_shell_slot1_b2a_ack" vaddr="0x40067000" perms="rw" />
+    <map mr="mr_ctl_shell_fs_a2b" vaddr="0x40070000" perms="rw" setvar_vaddr="ctl_fs_vaddr" />
+    <map mr="mr_ctl_shell_fs_a2b_ack" vaddr="0x40073000" perms="r" />
+    <map mr="mr_ctl_shell_fs_b2a" vaddr="0x40074000" perms="r" />
+    <map mr="mr_ctl_shell_fs_b2a_ack" vaddr="0x40077000" perms="rw" />
   </protection_domain>
 
   <!-- Emulador de terminal: bytes con sotsh_orch, ventana con el compositor, nada más. -->
@@ -599,12 +674,28 @@
     <end pd="twin_slot_0"    id="3" />
   </channel>
   <channel>
+    <end pd="mercury_shadow" id="6" />
+    <end pd="shadow_tick"    id="1" />
+  </channel>
+  <channel>
     <end pd="sot_launcher" id="1" />
     <end pd="compositor"   id="11" />
   </channel>
   <channel>
     <end pd="sot_launcher" id="2" />
     <end pd="sotsh_orch"   id="5" />
+  </channel>
+  <channel>
+    <end pd="virtio_blk_drv" id="1" />
+    <end pd="sotfs"          id="1" />
+  </channel>
+  <channel>
+    <end pd="mercury_gate" id="8" />
+    <end pd="sotfs"        id="2" />
+  </channel>
+  <channel>
+    <end pd="sotfs"      id="3" />
+    <end pd="sotsh_orch" id="7" />
   </channel>
   <channel>
     <end pd="mercury_ui" id="1" />

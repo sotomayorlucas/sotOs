@@ -9,7 +9,7 @@ apretar el puntero por el dispositivo virtio-tablet real (QMP
 `input-send-event`) y capturar la pantalla (QMP `screendump`). Solo biblioteca
 estándar.
 """
-import json, os, socket, subprocess, sys, tempfile, time
+import json, os, re, socket, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -30,8 +30,20 @@ def free_port():
     return port
 
 
+DISK_BYTES = 16 * 1024 * 1024
+
+
+def blank_disk(path, size=DISK_BYTES):
+    """Crea (o deja en blanco) una imagen cruda de disco para sotFS y devuelve su ruta."""
+    with open(path, 'wb') as f:
+        f.truncate(size)
+    return path
+
+
 class Qemu:
-    def __init__(self, image=None, extra=None, net=True, memory='2G'):
+    def __init__(self, image=None, extra=None, net=True, memory='2G', disk=None):
+        """`disk`: imagen cruda del disco de sotFS. Sin ella se usa una nueva, en blanco, que
+        se pierde con el directorio temporal; con ella, lo persistido queda en ese archivo."""
         self.dir = tempfile.mkdtemp(prefix='clementina-qemu-')
         self.serial_path = os.path.join(self.dir, 'serial.log')
         self.qmp_path = os.path.join(self.dir, 'qmp.sock')
@@ -53,6 +65,9 @@ class Qemu:
             args += ['-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:502,hostfwd=tcp:127.0.0.1:%d-:5020'
                      % (self.host_port, self.host_port1),
                      '-device', 'virtio-net-device,netdev=n0,bus=virtio-mmio-bus.8']
+        self.disk_path = disk or blank_disk(os.path.join(self.dir, 'sotfs.img'))
+        args += ['-drive', 'file=%s,if=none,format=raw,id=sotfs0' % self.disk_path,
+                 '-device', 'virtio-blk-device,drive=sotfs0,bus=virtio-mmio-bus.16']
         args += extra or []
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         deadline = time.time() + 10
@@ -85,11 +100,24 @@ class Qemu:
         except FileNotFoundError:
             return ''
 
-    def wait_serial(self, text, timeout=30, start=0):
+    def wait_serial(self, text, timeout=30, start=0, split_ok=False):
+        """Espera `text` en el serie de depuración.
+
+        El serie lo comparten todos los PDs y cada uno escribe de a un carácter: si a uno se
+        le acaba el presupuesto a mitad de una línea, la de otro queda intercalada. Con
+        `split_ok` se acepta el texto partido en dos por hasta 300 caracteres ajenos. Es para
+        esperar que un PD haya arrancado, no para afirmar nada sobre lo que dijo."""
+        pattern = None
+        if split_ok:
+            pattern = re.compile('|'.join(re.escape(text[:k]) + r'[\s\S]{0,300}?' + re.escape(text[k:])
+                                          for k in range(1, len(text))))
         deadline = time.time() + timeout
         while time.time() < deadline:
             s = self.serial()
             i = s.find(text, start)
+            if i < 0 and pattern:
+                m = pattern.search(s, start)
+                i = m.start() if m else -1
             if i >= 0:
                 return i
             if self.proc.poll() is not None:

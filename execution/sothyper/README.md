@@ -283,8 +283,21 @@ y que el gate no tiene observadores a quienes avisar (N8).
   reprograma al arrancar. Sin `guest_vtimer.c`, el temporizador viejo disparaba
   antes de que el kernel nuevo habilitara su interrupción y libvmm entraba en
   un ciclo sin fin; ese módulo estaciona el disparo hasta que se puede
-  entregar. La prueba reinicia una vez y verifica que el invitado vuelve a
-  servir desde su estado inicial; no hay prueba de muchos reinicios seguidos.
+  entregar. Desde v0.3 la prueba del perfil sin escritorio reinicia cuatro
+  veces en total (una con `stop` y `start`, tres seguidas con el invitado
+  corriendo) y verifica cada vez que el invitado vuelve a servir desde su
+  estado inicial, que la secuencia de cápsulas sigue en fase y que el gate no
+  queda con lugares de su cupo ocupados.
+- **Reinicio con conexiones entrando: no es confiable.** Lo anterior vale si
+  mientras el invitado arranca nadie le abre conexiones. Si se lo reinicia
+  inmediatamente después de haberlo usado y, además, llegan intentos de
+  conexión durante su arranque, el invitado nuevo arranca pero queda sin
+  recibir tramas: en esta máquina pasó las 4 veces que se probó, y no pasó con
+  unos segundos de reposo antes del reinicio ni sin intentos durante el
+  arranque (una o dos repeticiones de cada variante: es poco). La causa no está
+  establecida. No se recupera sola. `slot 1 status` muestra el estado del
+  enlace con el invitado. Es parte de "reinicio completo" en P-09.
+  TODO(clementina).
 - **Sin Shadow Twin.** Este slot no tiene gemelo, ni en el escritorio ni en el
   perfil sin pantalla: `mercury_gate` no copia al tap nada de lo que pasa por
   él, y Shadow Twin sigue auditando solo el slot 0. Lo que sí vale para los dos

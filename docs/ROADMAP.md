@@ -7,7 +7,7 @@
 | **v0.1** | Consolidación, historial, documentación y reproducibilidad | hecha |
 | **v0.1.1** | Track 0: contratos IPC y cápsulas | hecha |
 | **v0.2** | nanoVM gobernada por Mercury y escritorio interactivo | hecha |
-| **v0.3** | Persistencia, recuperación y auditoría reproducible | pendiente |
+| **v0.3** | Persistencia, recuperación y auditoría reproducible | hecha, con lo que quedó afuera anotado abajo |
 | **v0.4** | Portabilidad RISC-V y consolidación experimental | pendiente |
 | **v0.5** | Resultados formales iniciales y material docente | pendiente |
 | **v1.0 Clementina** | Distribución estable, documentada y reproducible | pendiente |
@@ -46,9 +46,22 @@ principio 1 y se conservó a sabiendas, marcado como andamio, hasta que el
 puente pudo correr sobre sotHyper. Con la unión se borró entero; LucAs atiende
 otra vez 17 llamadas (`tests/check_lucas_syscalls.py`).
 
-**v0.3 · persistencia y auditoría.** sotFS como PD sobre virtio-blk (P-11) y
-Shadow Twin completo: timeouts, comparación de respuestas, minimización y
-`.mrepro` persistidos (P-06). Toca `core/sotfs/` y `mercury/shadow_twin/`.
+**v0.3 · persistencia y auditoría.** Lo que entró (v0.3.0):
+
+- *sotFS* como PD sobre virtio-blk (P-11): una bitácora de solo agregar con
+  WAL y CRC64, donde `mercury_gate` persiste sus eventos y los `.mrepro`, y un
+  almacén de blobs verificado por SHA-256. `sotsh` la lee (`fs …`).
+- *Shadow Twin* (P-06): watchdog por muestra con reinicio automático del
+  gemelo, y un `.mrepro` persistido por cada hallazgo.
+- *Deception*: tablas de señuelos por slot y métricas por clase.
+- *Deuda de v0.2*: un cupo de conexiones por slot en `net_stack` y en el gate.
+
+Lo que el plan de v0.3 nombraba y **no** entró: comparar las respuestas del
+slot real con las del gemelo, minimizar los hallazgos, y usar sotFS para
+cargar la imagen de un slot (hoy sigue embebida). Tampoco entró nada que
+autentique lo persistido. Está en [OPEN_PROBLEMS.md](OPEN_PROBLEMS.md), P-06 y
+P-11. Tocó `core/sotfs/`, `mercury/gate/`, `mercury/shadow_twin/`,
+`drivers/net_stack/` y `system/`.
 
 **v0.4.** El corte vertical en `qemu_virt_riscv64` (P-08) y mediciones.
 
@@ -56,7 +69,9 @@ Shadow Twin completo: timeouts, comparación de respuestas, minimización y
 (P-12), contratos con estado (P-13), y el problema de x7 en LucAs (P-01).
 
 Fuera hasta nuevo aviso: daVE, y el perfil deception completo (personas, red
-sintética), que dependen de sotHyper detrás de Mercury y de sotFS.
+sintética). Las dos cosas de las que dependía ese perfil ya están (sotHyper
+detrás de Mercury desde v0.2, sotFS desde v0.3); lo que hay hoy de deception
+son tablas de señuelos sin estado.
 
 ## Principios de alcance (v0.2 en adelante)
 
@@ -110,6 +125,11 @@ Cada rama que agrega PDs, regiones o canales dice cómo queda el TCB en
 - **Varios slots.** Un slot nuevo no comparte nada con los que ya hay: todo
   camino entre dos slots pasa por `mercury_gate`, `sotsh_orch` o el compositor
   (I10), y la fila que se le agrega al gate coincide con el SDF (I14).
+- **Persistencia.** El disco es de `sotfs` y de nadie más (I15), y `sotfs`
+  habla con el driver, con `mercury_gate` y con `sotsh_orch` (I16). Quien
+  quiera persistir algo nuevo lo hace llegar por uno de esos caminos, no con
+  un canal propio: así se resolvió el `.mrepro` de Shadow Twin, que persiste
+  el gate. Y un reloj nuevo no puede ser `timer_driver` (I18).
 
 ### 5. Servir a dos comunidades
 

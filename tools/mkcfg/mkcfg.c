@@ -22,6 +22,7 @@
 #include <sddf/resources/device.h>
 #include <sddf/network/config.h>
 #include <sddf/timer/config.h>
+#include <sddf/blk/config.h>
 #include "layout.h"
 
 _Static_assert(sizeof(void *) == 8 && sizeof(region_resource_t) == 16, "LP64");
@@ -71,5 +72,24 @@ int main(int argc, char **argv)
         dump("virtio_input_drv.device_resources", &d, sizeof d);
     }
 #include "mkcfg_net.inc"
+    /* virtio_blk_drv: registros, encabezados de pedido y virtqueue (en ese orden, que es
+     * el que espera el driver), y su único cliente: sotfs. */
+    {
+        device_resources_t d = dev();
+        dev_region(&d, L_BLKDRV_MMIO_VADDR, 0x200, 0);
+        dev_region(&d, L_BLKDRV_HEADERS_VADDR, L_BLKDRV_HEADERS_SIZE, L_BLKDRV_HEADERS_PADDR);
+        dev_region(&d, L_BLKDRV_VIRTQ_VADDR, L_BLKDRV_VIRTQ_SIZE, L_BLKDRV_VIRTQ_PADDR);
+        d.irqs[d.num_irqs++].id = 0;
+        dump("virtio_blk_drv.device_resources", &d, sizeof d);
+        blk_driver_config_t c;
+        memset(&c, 0, sizeof c);
+        memcpy(c.magic, SDDF_BLK_MAGIC, SDDF_BLK_MAGIC_LEN);
+        c.virt.storage_info = (region_resource_t){ (void *)L_BLKQ_INFO_VADDR, L_BLKQ_REGION_SIZE };
+        c.virt.req_queue = (region_resource_t){ (void *)L_BLKQ_REQ_VADDR, L_BLKQ_REGION_SIZE };
+        c.virt.resp_queue = (region_resource_t){ (void *)L_BLKQ_RESP_VADDR, L_BLKQ_REGION_SIZE };
+        c.virt.num_buffers = L_BLKQ_CAPACITY;
+        c.virt.id = L_BLKDRV_CH_CLIENT;
+        dump("virtio_blk_drv.blk_driver_config", &c, sizeof c);
+    }
     return 0;
 }

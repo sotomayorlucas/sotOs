@@ -34,11 +34,15 @@ sistemas. Son la misma topología con otra decisión en un solo punto: qué hace
 el gate con un mensaje rechazado (cortar, o contestar un señuelo) y qué hace
 Shadow Twin con la muestra.
 
+Desde v0.3 hay una cuarta pieza, que no cambia la tesis pero la hace
+auditable después de los hechos: lo que la frontera decidió y lo que el
+auditor encontró quedan en disco (sección 3.8).
+
 ## 2. El sistema como grafo
 
 Microkit arma un sistema estático: un conjunto fijo de *protection domains*
 (PDs), regiones de memoria y canales de notificación. No hay `fork`, no hay
-cargador, no hay nombres globales. Lo que sigue es todo el sistema v0.2.
+cargador, no hay nombres globales. Lo que sigue es todo el sistema v0.3.
 
 ```
                     ┌──────────────── no confiable ───────────────┐
@@ -46,18 +50,19 @@ cargador, no hay nombres globales. Lo que sigue es todo el sistema v0.2.
                                                                         │ bytes TCP (:502, :5020)
                                               ┌─────────────────────────▼────────┐
                                               │           mercury_gate           │
-              mercury_ui ◄── estado, eventos ─┤  delimita · contrato · atenúa    ├── tap (slot 0) ──► mercury_shadow
-              (solo lectura)                  │  una fila por slot: anillos,     │                       │ cápsulas
-                                              │  clave, secuencia, atenuación    │                       ▼
-                                              └───────┬──────────────────┬───────┘             twin_slot_0 (LucAs)
-                                   cápsulas (enlace 0) │ ▲ bytes          │ ▲ cápsulas (enlace 1)    └─ twinbox_0
+              mercury_ui ◄── estado, eventos ─┤  delimita · contrato · atenúa    ├── tap (slot 0) ──► mercury_shadow ◄─ tick ─ shadow_tick
+              (solo lectura)                  │  una fila por slot: anillos,     │◄── veredictos ─────────┘  │ cápsulas
+       sotfs ◄── evidencia (eventos, .mrepro) ┤  clave, secuencia, atenuación,   │                           ▼
+         │                                    │  cupo, tabla de señuelos         │                 twin_slot_0 (LucAs)
+   virtio_blk_drv ── QEMU virtio-blk          └───────┬──────────────────┬───────┘                   └─ twinbox_0
+   (sDDF)            (el disco)    cápsulas (enlace 0) │ ▲ bytes          │ ▲ cápsulas (enlace 1)
                                                        ▼ │                ▼ │
                               SLOT 0   lucas_slot_0 (ABI Linux)     sothyper_vmm_0 (VMM)   SLOT 1
                                          └─ sotbox_0                  └─ sotbox_nanovm_0
                                             (un proceso Linux)           (VM: un Linux entero; adentro,
                                                                           servidor Modbus, wl_proxy, wl_demo)
 
- sotos_term ◄─ bytes ─► sotsh_orch ── control ──► mercury_gate, mercury_shadow, lucas_slot_0, sothyper_vmm_0
+ sotos_term ◄─ bytes ─► sotsh_orch ── control ──► mercury_gate, mercury_shadow, lucas_slot_0, sothyper_vmm_0, sotfs
       │                     ▲  ▲                   (y la consola del invitado de la nanoVM)
       │ ventana             │  └── EXEC ── sot_launcher
       ▼                     │
@@ -68,11 +73,12 @@ cargador, no hay nombres globales. Lo que sigue es todo el sistema v0.2.
       └── framebuffer ── virtio_gpu_drv ── QEMU virtio-gpu
 ```
 
-20 PDs y una máquina virtual. De terceros y sin modificar: `timer_driver`,
-`virtio_net_drv`, `net_virt_rx`, `net_virt_tx`, `net_copy` y `virtio_gpu_drv`
-(sDDF 0.7.0), lwIP dentro de `net_stack` y otra vez dentro de
+23 PDs y una máquina virtual. De terceros y sin modificar: `timer_driver`,
+`virtio_net_drv`, `net_virt_rx`, `net_virt_tx`, `net_copy`, `virtio_gpu_drv` y
+`virtio_blk_drv` (sDDF 0.7.0), lwIP dentro de `net_stack` y otra vez dentro de
 `sothyper_vmm_0`, libvmm dentro de `sothyper_vmm_0`, y el kernel Linux y el
-rootfs del invitado. El resto es de este repositorio.
+rootfs del invitado. El resto es de este repositorio. Los tres PDs nuevos de
+v0.3 son `virtio_blk_drv`, `sotfs` y `shadow_tick`.
 
 Cosas para mirar en el dibujo, porque son las que sostienen todo:
 
@@ -88,16 +94,25 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    slot ni invitado los ve.
 5. **El slot 1 no tiene reloj.** El único reloj del sistema es de `net_stack`;
    dárselo al VMM pondría un PD en común entre el slot y el lado no confiable.
+   Por la misma razón Shadow Twin tampoco lo usa: su watchdog cuenta los ticks
+   de `shadow_tick`, un PD sin dispositivo ni memoria compartida cuyo período
+   de planificación hace de reloj (sección 3.6).
+6. **Al disco solo llega `sotfs`, y a `sotfs` solo llegan tres PDs.**
+   `virtio_blk_drv` no tiene más vecino que `sotfs`. `sotfs` habla con el
+   driver, con `mercury_gate` (que le manda evidencia por un anillo que solo el
+   gate escribe) y con `sotsh_orch` (que le pregunta). Ningún slot, ni su
+   invitado, ni el gemelo, ni la red, ni el escritorio, ni `mercury_shadow`
+   tienen camino al disco que no pase por uno de esos.
 
 No son afirmaciones de este documento: [tests/check_sdf.py](../tests/check_sdf.py)
-las comprueba sobre el SDF en cada corrida (invariantes I1 a I14), junto con
-veinte defectos plantados que tiene que detectar.
+las comprueba sobre el SDF en cada corrida (invariantes I1 a I18), junto con
+36 defectos plantados que tiene que detectar.
 
 **Los slots como tabla.** `mercury_gate` gobierna una tabla estática de slots,
 no "un slot". Cada fila tiene, por separado: su par de anillos y su canal, su
 enlace de cápsulas (semilla Ed25519 propia y contador de secuencia propio), su
-máscara de atenuación y el puerto TCP que se le enruta
-([layout.h](../system/include/layout.h)):
+máscara de atenuación, su cupo de conexiones, su tabla de señuelos y el puerto
+TCP que se le enruta ([layout.h](../system/include/layout.h)):
 
 | | slot 0 | slot 1 |
 |---|---|---|
@@ -106,14 +121,24 @@ máscara de atenuación y el puerto TCP que se le enruta
 | Puerto | `:502` | `:5020` |
 | Ventana | una terminal que dibuja LucAs | las del cliente Wayland del invitado |
 | Shadow Twin | sí | no |
+| Cupo de conexiones | 4, propias | 4, propias |
+| En deception aparenta | un controlador de bombeo | un medidor de energía |
 
 La conexión se enruta una sola vez, al abrirse, por el puerto local que informa
 `net_stack`. Ese dato viene del lado no confiable, y no importa: lo peor que
 puede hacer `net_stack` con él es mandar una conexión al otro slot, que es lo
-que cualquiera hace desde la red conectándose al otro puerto. Lo que un slot le
-manda al gate solo puede nombrar conexiones que se le enrutaron a él; lo demás
-se descarta y se cuenta ([tests/host/gate_test.c](../tests/host/gate_test.c)
-hace de slot hostil contra el gate real).
+que cualquiera hace desde la red conectándose al otro puerto.
+
+**Cupos.** Hasta v0.2 los dos puertos compartían una tabla de cuatro
+conexiones. Desde v0.3 cada slot tiene `L_SLOT_CONNS` lugares propios, en
+`net_stack` y en el gate: entre los dos una conexión se nombra con un id que ya
+dice de qué cupo salió (slot × cupo + lugar), y el gate rechaza un id que no
+coincide con el puerto informado. Hacia el slot, la conexión se nombra con su
+lugar dentro del cupo: un slot no tiene cómo nombrar una conexión ajena. Llenar
+un puerto no ocupa ningún lugar del otro
+([tests/host/gate_test.c](../tests/host/gate_test.c) hace de slot hostil y de
+`net_stack` que miente contra el gate real; `tests/smoke_qemu.py` satura cada
+puerto por la red). Lo que los cupos no aíslan está en la sección 5.
 
 ## 3. Recorrido de un mensaje
 
@@ -148,10 +173,33 @@ el TCB del confinamiento.
   es por slot: `mercury attenuate slot1 ro` no toca al slot 0.
 - Si pasa, se sella en una cápsula con la clave del enlace de ESE slot y va a
   su anillo. Si no, depende del perfil (que es uno para toda la frontera):
-  *hardening* corta la conexión; *deception* contesta una excepción Modbus
-  creíble y sigue escuchando.
+  *hardening* corta la conexión (o contesta `ILLEGAL FUNCTION` si lo que lo
+  frenó fue la atenuación); *deception* contesta él, con un señuelo, y sigue
+  escuchando.
 - Aceptado o no, el mensaje se copia al tap de Shadow Twin, si el slot tiene
   gemelo. Hoy lo tiene solo el 0.
+- Cada decisión es un evento de la bitácora de la frontera, que desde v0.3 se
+  copia además a `sotfs` (sección 3.8).
+
+**Señuelos** ([decoy.h](../mercury/gate/decoy.h),
+[decoy_tables.c](../mercury/gate/decoy_tables.c)). En deception nada fuera de
+política llega al slot y el gate no lo revela. Lo que contesta sale de una
+tabla por slot, que es datos:
+
+- A un pedido bien formado que la atenuación no deja pasar, una respuesta
+  Modbus normal: las lecturas traen valores de la tabla (los mismos cada vez
+  que se lee la misma dirección) y las escrituras, el eco que daría un
+  dispositivo que la hizo. Los campos del pedido salen de la cinta del
+  reconocedor y la respuesta pasa por el contrato de salida antes de mandarse.
+- A un pedido que el contrato rechazó, una excepción cuyo código depende de
+  dónde y por qué lo rechazó (función desconocida, cantidad fuera de rango, o
+  la excepción por defecto de la tabla).
+
+No hay estado entre pedidos, a propósito: quien escribe un registro y lo
+vuelve a leer ve el valor de la tabla. Recordar lo escrito sería una sesión, y
+las sesiones no se escriben a mano en el gate (principio 2 del
+[ROADMAP](ROADMAP.md); es insumo de P-13). `mercury status`, la página de
+estado y `mercury-ui` cuentan los señuelos por clase y por slot.
 
 **3.3 La cápsula** ([capsule_seal.c](../mercury/capsules/capsule_seal.c) la emite,
 [capsule_open.c](../mercury/capsules/capsule_open.c) la abre).
@@ -193,6 +241,29 @@ da el mensaje a un gemelo: una segunda instancia del mismo servidor LucAs con el
 mismo ELF, en un sotBox desechable. Compara y clasifica (Tipo I a IV). Los
 mensajes rechazados también se le dan al gemelo, y después se lo reinicia.
 
+*Watchdog* (v0.3). Cada muestra entregada al gemelo tiene un plazo. Si el
+gemelo no la cierra, Shadow Twin cuenta el vencimiento, emite una alerta
+`TIMEOUT` y lo reinicia desde la imagen; el slot real no se entera, porque
+Shadow Twin está fuera del camino de datos. El tiempo lo marca `shadow_tick`
+([tick.c](../mercury/shadow_twin/tick.c)): un PD que solo avisa y cede el
+procesador, con un presupuesto mínimo y un período de 100 ms. En seL4 MCS el
+kernel no le repone el presupuesto hasta el período siguiente, así que cada
+vuelta de su lazo es un tick. Es una cota inferior de tiempo, no un reloj: el
+watchdog puede tardar de más, nunca de menos. Para probarlo hay un gancho
+explícito, `shadow inject stall`, que le retiene al gemelo el fin de flujo de
+la próxima muestra y lo deja de verdad bloqueado; solo llega por el canal de
+control del operador y queda contado.
+
+*`.mrepro`* (v0.3). Por cada hallazgo, Shadow Twin le manda al gate un
+veredicto ([sot/verdict.h](../core/ipc_contracts/include/sot/verdict.h)) y el
+gate arma y persiste el artefacto
+([sot/evidence.h](../core/ipc_contracts/include/sot/evidence.h)): la entrada
+cruda, el veredicto del contrato, el veredicto y la respuesta del gemelo, el
+slot, la secuencia y el hash del contrato. La entrada y el veredicto del
+contrato salen de la copia del gate; de Shadow Twin, solo lo que hizo el
+gemelo. Es lo que hace falta para reproducir el hallazgo sin el sistema
+andando.
+
 En la demo esto encuentra algo real: libmodbus acepta pedidos con Protocol ID
 distinto de cero, que la norma Modbus/TCP no permite. MercuriOS v0.5 ya lo
 había encontrado con su arnés; acá aparece en vivo con el binario sin
@@ -212,6 +283,39 @@ otro extremo es una segunda pila lwIP, local al VMM, que abre hacia el invitado
 una conexión por cada conexión que Mercury aceptó y solo escribe en ella el
 contenido de cápsulas que verifican. La vuelta sale cruda hacia el gate, que la
 valida en `on_response()` igual que la de LucAs.
+
+**3.8 Lo que queda escrito** ([core/sotfs/](../core/sotfs/README.md)).
+`mercury_gate` copia cada evento de su bitácora, y cada `.mrepro`, a un anillo
+hacia `sotfs`. El gate nunca espera: si el anillo está lleno (disco lento,
+lleno o ausente) descarta el registro y lo cuenta.
+
+`sotfs` es una capa fina sobre [sotfs.c](../core/sotfs/sotfs.c), que no sabe de
+Microkit: un disco entero como **una bitácora de solo agregar**. Un
+superbloque y, después, registros con tipo, longitud, número de secuencia y un
+CRC64 que incluye el del registro anterior. Al montar se recorre desde el
+principio y se frena en el primer registro que no verifica; ahí se sigue
+escribiendo. Los registros nuevos se escriben en grupos y **un grupo se da por
+persistido recién cuando se releyó del disco y coincide**: ese es el punto de
+durabilidad. Encima hay un almacén de blobs por nombre con SHA-256, que solo
+entrega un blob si el hash recalculado coincide.
+
+`sotsh` lee lo persistido con `fs status`, `fs log`, `fs mrepro` y `fs get`.
+Cada respuesta sale de releer el disco y verificar en ese momento, no de una
+copia en memoria.
+
+Qué se carga desde el disco hoy, y qué no:
+
+| | De dónde sale hoy |
+|---|---|
+| Eventos de la frontera y `.mrepro` | se escriben en el disco y se leen de ahí (`fs log`, `fs mrepro`) |
+| Blobs registrados por el operador (`fs put`) | disco, con SHA-256 verificado al leer (`fs get`) |
+| Imagen del invitado de cada slot, kernel e initrd de la nanoVM | **embebidos en el build**, como en v0.2 |
+| Contratos (`.comic` compilados, `.cvm1`) y tablas de señuelos | **embebidos en el build** |
+| Claves de firma de cápsulas | **embebidas en el build** |
+
+El orquestador no carga nada desde `sotfs` todavía. El almacén de blobs es el
+mecanismo; conectarlo al arranque de un slot es trabajo pendiente
+(`TODO(clementina)` en [sotfs_pd.c](../core/sotfs/sotfs_pd.c)).
 
 ## 4. El escritorio
 
@@ -314,9 +418,12 @@ Acá "slot" es la unidad de confinamiento: lo que queda del otro lado de
 
 Fuera del TCB de G1/G2/G5: el pipeline de red, lwIP, los drivers de GPU y de
 teclado, el compositor, la terminal, `mercury_ui`, `sot_launcher`,
-`mercury_shadow` y su gemelo, **y `sothyper_vmm_0` entero** (más abajo).
-`sotsh_orch` puede cambiar el perfil y la atenuación de cada slot, y detenerlos:
-es parte de la política aunque no del filtro.
+`mercury_shadow`, su gemelo y `shadow_tick`, `sotfs`, **y `sothyper_vmm_0`
+entero** (más abajo). `sotsh_orch` puede cambiar el perfil y la atenuación de
+cada slot, y detenerlos: es parte de la política aunque no del filtro.
+`virtio_blk_drv`, como todo driver con DMA en este sistema, queda fuera del
+TCB *lógico* (no comparte nada con un slot ni con la red) pero dentro del
+físico: ver DMA, más abajo.
 
 Para G3 se agregan el compositor y los dos drivers de entrada y salida, y nada
 más: ni `wayland_bridge`, ni el túnel, ni el proxy del invitado.
@@ -376,10 +483,53 @@ más: ni `wayland_bridge`, ni el túnel, ni el proxy del invitado.
 - El kernel invitado, su pila TCP/IP y todo lo que corre en él (incluido
   `wl_proxy`) quedan fuera del TCB, como el programa de un sotBox.
 
+**Qué cambió en el TCB en v0.3.**
+
+- *`mercury_gate` volvió a crecer, por tres lados, y sigue sin máquinas de
+  estado de protocolo.* (1) Cupos: el gate valida que el id de una conexión
+  sea del cupo del slot de su puerto y traduce ids; es aritmética sobre una
+  tabla. (2) Señuelos: `decoy.c` es una función pura de una tabla y de los
+  campos que ya entregaba el reconocedor; lo que arma pasa por el contrato de
+  salida. (3) Evidencia: el gate recuerda las últimas 16 muestras que mandó al
+  tap (`mrepro.c`, memoria acotada, no una sesión) para unirlas con el
+  veredicto de Shadow Twin. Lo nuevo que hay que creerle para G1/G2 es poco:
+  nada de esto decide si un mensaje pasa. Lo nuevo que hay que creerle para
+  la *evidencia* es todo: el `.mrepro` dice lo que el gate dice que vio.
+- *Dos entradas nuevas al gate, las dos tratadas como no confiables.* Lo que
+  manda `mercury_shadow` (veredictos) se copia, se valida contra el registro y
+  solo aporta la clase de hallazgo, el veredicto del gemelo y su respuesta,
+  acotada; lo que no cierra se descarta y se cuenta. Hacia `sotfs` el gate
+  solo escribe.
+- *`sotfs` y `virtio_blk_drv` no entran al TCB de G1 a G5.* No comparten nada
+  con un slot, con su invitado, con el gemelo, con la red ni con el
+  escritorio (`check_sdf.py`, I15 e I16, con defectos plantados). Si `sotfs`
+  se compromete, lo que se pierde es la evidencia: puede borrarla, alterarla o
+  inventarla, y puede mentirle a `sotsh` (que sanea el texto). No gana un
+  camino a un slot ni a la red. Si se compromete el driver, además tiene DMA.
+- *`mercury_shadow` no ganó un camino al disco.* El `.mrepro` lo persiste el
+  gate. Era la alternativa barata (un canal de Shadow Twin a `sotfs`) y se
+  descartó: Shadow Twin procesa lo que contesta código legado y corre un
+  intérprete; no tiene por qué poder escribir evidencia por su cuenta.
+- *`shadow_tick` no ve nada.* Sin regiones, sin dispositivo, un canal. Si se
+  compromete, Shadow Twin pierde su watchdog o ve vencimientos de más: el slot
+  real no depende de eso. `timer_driver` sigue siendo solo de la red (I18).
+- *LucAs no cambió.* 17 llamadas al sistema, en `lucas_slot.elf` y en
+  `twin_slot.elf` (`tests/check_lucas_syscalls.py`).
+- *Contratos.* Nuevos, en cabeceras nuevas: `sot/evidence.h`, `sot/verdict.h`,
+  `sot/fs_ctl.h`, `sot/shadow_ctl.h`. Extendidos al final, sin mover nada:
+  `sot/mercury_status.h` (señuelos por clase y por slot; hay un
+  `_Static_assert` sobre el tamaño de v0.2) y `sot/mercury_events.h` (tres
+  clases de evento). `sot/stream.h` solo ganó una nota. `sot/ring.h` no se
+  tocó. Toda región nueva de un contrato tiene un solo escritor (I8), y fuera
+  de los contratos ninguna región tiene dos escritores salvo las del
+  protocolo de sDDF y la memoria de un invitado, listadas una por una (I17).
+
 **El perfil sin escritorio** (`system/clementina_nanovm.system`) es el slot 1
 solo, con los mismos binarios de red, de Mercury y del VMM. Persigue G1, G2 y
 G4; G3 y G5 no aplican porque no tiene pantalla ni otro slot. `serial_term`
-ocupa el lugar de la terminal: por él pasan las órdenes del operador.
+ocupa el lugar de la terminal: por él pasan las órdenes del operador. No tiene
+disco, ni `sotfs`, ni Shadow Twin: el mismo `mercury_gate.elf` trata a `sotfs`
+como ausente y no persiste nada (`check_sdf.py`, N9).
 
 Detalle y límites en [execution/sothyper/README.md](../execution/sothyper/README.md).
 
@@ -390,10 +540,25 @@ Detalle y límites en [execution/sothyper/README.md](../execution/sothyper/READM
 - El contenido. Un mensaje válido puede ser dañino: la gramática dice qué se
   puede decir, no si conviene.
 - Denegación de servicio sobre el propio slot. Y, entre slots, la que pasa por
-  lo que comparten: hay un solo núcleo, y la tabla de conexiones de `net_stack`
-  y del gate es una sola (cuatro) para los dos puertos, así que quien llena un
-  puerto desde la red deja sin lugar al otro. Un slot que no consume su anillo
-  solo pierde sus propias conexiones.
+  lo que comparten. Desde v0.3 cada puerto tiene su cupo de conexiones, así
+  que llenar uno no deja sin lugar al otro; pero los dos puertos siguen
+  compartiendo un núcleo, el PD `net_stack` y su presupuesto de CPU, los
+  fondos de segmentos y de buffers de lwIP y el anillo hacia el gate. Una
+  inundación sobre un puerto puede demorar al otro. Los cupos aíslan lugares,
+  no caudal. Un slot que no consume su anillo solo pierde sus propias
+  conexiones.
+- La evidencia frente a quien controla el disco o `sotfs`. El CRC64 de sotFS
+  detecta cortes y daños accidentales; no es una firma. Un registro alterado
+  con su CRC recalculado se acepta (la prueba de host lo muestra a propósito).
+  Los blobs tienen además SHA-256, que dice que el contenido es el que se
+  registró, no quién lo registró. Nada de lo persistido está firmado ni
+  cifrado, y no hay hora: la frontera no tiene reloj.
+- La evidencia que no llegó a escribirse. Persistir es de mejor esfuerzo: con
+  el disco lento, lleno o ausente el gate descarta y cuenta. Y `sotfs` no
+  recupera espacio: cuando el disco se llena, deja de guardar.
+- Un deception que resista a un atacante paciente. Las tablas de señuelos no
+  tienen estado: quien escribe y relee, o compara tiempos de respuesta, puede
+  distinguir el señuelo del dispositivo.
 - Canales encubiertos entre slots. No comparten memoria ni canales, pero sí el
   procesador, el gate y el compositor: G5 habla de alcance, no de interferencia
   de tiempo.
@@ -407,7 +572,12 @@ Detalle y límites en [execution/sothyper/README.md](../execution/sothyper/READM
 - DMA: los drivers virtio le dan direcciones físicas al dispositivo y no hay
   IOMMU en esta configuración. Un driver comprometido puede pedirle al
   dispositivo que escriba donde quiera. Es una limitación seria y conocida de
-  los sistemas de drivers en espacio de usuario sin IOMMU.
+  los sistemas de drivers en espacio de usuario sin IOMMU. Desde v0.3 hay un
+  dispositivo más (el disco) y dos PDs más que manejan direcciones físicas:
+  `virtio_blk_drv`, que arma los descriptores, y `sotfs`, que le pasa al
+  driver la dirección de su buffer de datos. Las regiones de DMA del disco
+  tienen dirección fija, están en `system/` y `layout.h` y no se superponen
+  con las demás (`check_sdf.py`), que es todo lo que se puede decir sin IOMMU.
 
 ## 6. Qué está verificado formalmente y qué no
 
@@ -427,7 +597,7 @@ Sobre el kernel, según la documentación de seL4 consultada el 2026-12-30
 
 Y la que usa Clementina:
 
-| Clementina v0.2 | |
+| Clementina v0.3 | |
 |---|---|
 | Kernel | seL4 16.0.0 binario del SDK de Microkit 2.3.0, sin modificar |
 | Configuración | `qemu_virt_aarch64`, EL2, **MCS**, un núcleo, variante **debug** |
@@ -471,12 +641,58 @@ invitado ni sobre el túnel Wayland más allá de sus pruebas de host. El diseñ
 no depende de que sean correctos (sección 5), y esa independencia es lo único
 que se afirma de ellos.
 
+**Lo que agrega v0.3, y sus límites.** Tampoco acá hay nada verificado
+formalmente. Lo que hay:
+
+- *sotFS.* El formato y el WAL se prueban en el host con el mismo `sotfs.c`
+  del PD contra un archivo: corte de la escritura en cada sector posible,
+  sectores persistidos fuera de orden, bits cambiados, un dispositivo que
+  informa escrituras que no hizo, disco lleno. Es una lista de casos, no un
+  modelo de fallas: el dispositivo de la prueba escribe cada sector entero o no
+  lo escribe, y un medio que deje sectores a medio escribir no está modelado.
+  Dos lecturas independientes del formato (una en C dentro de esa prueba, otra
+  en Python en `tests/sotfs_image.py`) coinciden con la del sistema; las tres
+  las escribió el mismo autor.
+- *Punto de durabilidad.* Un registro está persistido cuando su grupo se
+  escribió, se releyó del dispositivo y coincide. sotFS no le pide al
+  dispositivo que vacíe sus cachés: que lo releído sobreviva a un corte de
+  energía depende del almacenamiento que haya debajo. En QEMU se probó
+  cerrando QEMU entre arranques, no cortándole la energía al anfitrión.
+- *Integridad.* CRC64 encadenado, no criptográfico. Si un registro del medio
+  se daña, la bitácora termina ahí y lo que seguía no se lee aunque esté sano.
+- *Persistencia de punta a punta.* `tests/persist_two_boots.py` arranca QEMU
+  tres veces: escribe un `.mrepro` real, lo lee en el segundo arranque con el
+  mismo disco, y en el tercero comprueba que un bit cambiado hace que no se
+  entregue. Lo que la prueba lee es el serie de depuración, donde `sotfs`
+  repite lo que entrega; no lee la ventana de `sotsh`.
+- *Watchdog del gemelo.* Se prueba con un cuelgue provocado por un gancho de
+  prueba (se le retiene el fin de flujo), no con un legado que se cuelga solo:
+  no se encontró un mensaje que cuelgue a libmodbus. El tiempo es una cota
+  inferior derivada de la planificación de MCS; no se midió su precisión más
+  allá de que el vencimiento no llega antes del plazo.
+- *Diferencial "el gemelo acepta lo que el contrato rechaza".* Existe y es
+  real (Tipo I, Protocol ID distinto de cero): es el que la prueba persiste.
+  Los Tipo II a IV y los vencimientos también generan `.mrepro`, pero no hay
+  una entrada conocida que los produzca con este legado, así que ese camino
+  solo se prueba en el host, con la prueba haciendo de Shadow Twin.
+- *Señuelos.* Que toda respuesta señuelo es un mensaje que el contrato de
+  salida acepta se comprueba dos veces: el gate la valida antes de mandarla y
+  `gate_test.c` recorre las ocho funciones en sus cantidades extremas. No se
+  probó contra una herramienta de reconocimiento real.
+- *Cupos.* La separación de lugares se prueba en el host y por la red. No se
+  midió qué le pasa al otro puerto bajo una inundación sostenida.
+- *Reinicios de la nanoVM.* Tres seguidos, sin conexiones entrando mientras el
+  invitado arranca. Con conexiones entrando durante el arranque el invitado
+  nuevo puede quedar sin recibir tramas; está descripto, con cómo verlo, en
+  [execution/sothyper/README.md](../execution/sothyper/README.md) y sigue
+  abierto (P-09).
+
 ## 7. Niveles de ejecución
 
-| Nivel | Qué es | Estado en v0.2 |
+| Nivel | Qué es | Estado en v0.3 |
 |---|---|---|
 | 1 | PD nativo de Microkit | todo el userland propio |
-| 2 | ABI de un sistema existente en espacio de usuario | **LucAs** (Linux aarch64): un proceso de un hilo con sockets y consola, 17 llamadas al sistema; es el slot 0. **daVE** (Windows): no migrado |
+| 2 | ABI de un sistema existente en espacio de usuario | **LucAs** (Linux aarch64): un proceso de un hilo con sockets y consola, 17 llamadas al sistema; es el slot 0 y el gemelo de Shadow Twin. **daVE** (Windows): no migrado |
 | 3 | nanoVM con VMM en espacio de usuario | **sotHyper** sobre libvmm: un Linux entero como slot 1 del escritorio, detrás de Mercury (Split-TCP dentro del VMM, consola virtio, control desde `sotsh`) y con las ventanas de un cliente Wayland del invitado en el compositor (`wayland_bridge` en el VMM, túnel por una segunda consola virtio). Un vCPU, 256 MiB, sin Shadow Twin |
 
 ## 8. Dónde está cada cosa
@@ -486,12 +702,13 @@ que se afirma de ellos.
 | `system/` | el SDF, el perfil sin escritorio y `layout.h` |
 | `core/ipc_contracts/` | los contratos entre PDs: anillos, flujos, Wayland, control, eventos |
 | `core/orch/` | orquestación: qué pares alcanza `sotsh_orch` y cómo les habla |
+| `core/sotfs/` | la bitácora persistente: formato, WAL, blobs (`sotfs.c`) y el PD (`sotfs_pd.c`) |
 | `mercury/langsec/` | comic: compiladores, comic-vm, gramáticas, especificación y sus pruebas |
 | `mercury/capsules/` | cápsulas MCP1 firmadas, Ed25519, SHA-256, SHA-512 |
-| `mercury/gate/` | el PD de frontera y su tabla de slots |
-| `mercury/shadow_twin/` | oráculo y gemelo |
+| `mercury/gate/` | el PD de frontera y su tabla de slots; señuelos (`decoy*.c`) y armado de `.mrepro` (`mrepro.c`) |
+| `mercury/shadow_twin/` | oráculo, gemelo, watchdog y su reloj (`tick.c`) |
 | `execution/lucas/` | cargador ELF, servidor de ABI, y los programas Linux que corren en los slots |
 | `execution/sothyper/` | VMM sobre libvmm, Split-TCP, el túnel Wayland y el proxy del invitado |
-| `drivers/` | driver virtio-input (teclado y puntero) y `net_stack` |
+| `drivers/` | driver virtio-input (teclado y puntero) y `net_stack`. El driver de bloques es el de sDDF, sin copia acá |
 | `userland/` | compositor, biblioteca de UI, terminal, shell, lanzador, monitor, `wayland_bridge` |
 | `tests/`, `demos/` | pruebas y demo reproducible |

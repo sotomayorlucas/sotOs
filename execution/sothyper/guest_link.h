@@ -38,6 +38,14 @@ typedef struct guest_link_stats {
     uint64_t dropped_to_guest;              /* sin buffer libre hacia el invitado */
 } guest_link_stats_t;
 
+/* Estado de la NIC virtio tal como la dejó el invitado, para `status`. */
+typedef struct guest_link_state {
+    uint32_t device_status;                 /* registro Status de virtio (0xf: el driver del invitado terminó de iniciar) */
+    uint32_t interrupt_status;
+    bool rx_ready, tx_ready;                /* el invitado configuró cada cola */
+} guest_link_state_t;
+guest_link_state_t guest_link_state(void);
+
 /* Arma las colas privadas, registra la NIC virtio-net y levanta la interfaz de lwIP. */
 bool guest_link_init(void);
 /* Vuelve la NIC y las colas al estado inicial (reinicio del invitado). */
