@@ -1,0 +1,40 @@
+// Pedido HTTP/1.1 de un subconjunto estricto: un metodo de seis, un destino en forma de origen y,
+// si el metodo lo admite, un cuerpo corto.
+// NUEVO en Clementina v1.3: el cuarto protocolo de la frontera, y el primero de texto con
+// cabeceras.
+//
+// QUE RECONOCE ESTE CONTRATO Y QUE NO. La entrada NO son los bytes del cable: es el REGISTRO que
+// arma mercury/http/http_wire.c despues de comprobar, a mano, la linea inicial, cada cabecera y
+// el largo del cuerpo:
+//     metodo | largo, destino | cabeceras | largo, cuerpo
+// comic no puede leer lineas de texto ni un numero en ASCII. Esa etapa es la que cierra la puerta
+// al contrabando de pedidos (request smuggling): no deja pasar Transfer-Encoding, ni dos
+// Content-Length, ni un largo que no sea el real. Lo que se decide ACA es que pedidos se admiten:
+//   - seis metodos: GET y HEAD (leen) y POST, PUT, DELETE y PATCH (escriben). `metodo` es el
+//     numero que le da esa etapa, o 0 si no lo conoce: CONNECT, TRACE, OPTIONS y cualquier otro no
+//     pertenecen;
+//   - un destino de 1 a 96 bytes. Que empieza con '/' y que no tiene espacios ni controles lo
+//     comprobo la etapa; aca los bytes son opacos;
+//   - de 1 a 8 cabeceras (Host es obligatoria, asi que al menos hay una);
+//   - un cuerpo de hasta 200 bytes, y ninguno en GET ni en HEAD.
+// MAX_BYTES da 300: 1 + 1 + 96 + 1 + 1 + 200. En el cable ningun mensaje pasa de 292.
+module http.request v1;
+
+enum Method : u8 {
+    Get    = 1,
+    Head   = 2,
+    Post   = 16,
+    Put    = 17,
+    Delete = 18,
+    Patch  = 19,
+}
+
+entrypoint HttpRequest {
+    field method     : Method;
+    field target_len : u8 where target_len in 1..=96;
+    field target     : u8[target_len; max = 96];
+    field headers    : u8 where headers in 1..=8;
+    field body_len   : u8 where body_len <= 200 && ((method != Method::Get && method != Method::Head) || body_len == 0);
+    field body       : u8[body_len; max = 200];
+    eof;
+}

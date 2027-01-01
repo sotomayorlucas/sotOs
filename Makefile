@@ -246,7 +246,8 @@ $(B)/net_stack.elf: $(O)/drivers/net_stack/net_stack.o $(O)/drivers/net_stack/pe
 $(B)/comic-rs: $(wildcard mercury/langsec/comic-rs/src/*)
 	@mkdir -p $(B)
 	$(Q)$(RUSTC) -O --edition 2021 -D warnings mercury/langsec/comic-rs/src/main.rs -o $@
-CONTRACTS := modbus_tcp_request modbus_tcp_response mcp1_envelope dnp3_request dnp3_response resp_request resp_reply
+CONTRACTS := modbus_tcp_request modbus_tcp_response mcp1_envelope dnp3_request dnp3_response resp_request resp_reply \
+             http_request http_response
 CONTRACT_H := $(patsubst %,$(B)/gen/%.h,$(CONTRACTS))
 $(B)/gen/%.h: mercury/langsec/grammars/%.comic $(B)/comic-rs
 	@mkdir -p $(dir $@)
@@ -282,6 +283,11 @@ DNP3_OBJ := $(patsubst %,$(O)/mercury/dnp3/%.o,dnp3_link dnp3_app)
 RESP_OBJ := $(O)/mercury/resp/resp_wire.o
 GATE_OBJ := $(patsubst %,$(O)/mercury/gate/%.o,gate mrepro session proto_modbus proto_dnp3 proto_resp decoy dnp3_decoy resp_decoy decoy_tables) \
             $(DNP3_OBJ) $(RESP_OBJ)
+# HTTP/1.1 estricto (v1.3): la etapa de las líneas y las cabeceras, escrita a mano, sus señuelos y su
+# descriptor. Se enlazan en el gate para que se compilen con sus reglas; todavía ningún slot los usa.
+HTTP_OBJ := $(O)/mercury/http/http_wire.o
+GATE_OBJ += $(patsubst %,$(O)/mercury/gate/%.o,proto_http http_decoy http_decoy_tables) $(HTTP_OBJ)
+$(O)/mercury/%.o: CFLAGS += -Imercury/http
 $(GATE_OBJ): $(CONTRACT_H) $(KEY_H)
 $(B)/mercury_gate.elf: $(GATE_OBJ) $(CAPS_SEAL_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -705,6 +711,21 @@ $(B)/host/resp_vectors.txt: tests/resp_vectors.py tests/resp_frames.py
 $(B)/host/resp_wire_test: tests/host/resp_wire_test.c mercury/resp/resp_wire.c mercury/resp/resp_wire.h $(CONTRACT_H)
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Imercury/resp -I$(B)/gen -o $@ $(filter %.c,$^)
+# HTTP (v1.3): su etapa a mano, sus dos contratos, sus señuelos y su descriptor, contra el corpus de un
+# modelo independiente (tests/http_model.py). Las dos variables son para tests/http_mutants.py, que arma la
+# prueba con una copia de http_wire.c con un defecto plantado.
+HTTP_WIRE_C ?= mercury/http/http_wire.c
+HTTP_TEST   ?= $(B)/host/http_wire_test
+$(B)/host/http_vectors.txt: tests/http_vectors.py tests/http_model.py
+	@mkdir -p $(dir $@)
+	$(Q)python3 tests/http_vectors.py > $@ 2>/dev/null
+$(HTTP_TEST): tests/host/http_wire_test.c $(HTTP_WIRE_C) mercury/http/http_wire.h mercury/gate/http_decoy.c \
+              mercury/gate/http_decoy_tables.c mercury/gate/proto_http.c mercury/gate/session.c \
+              $(wildcard mercury/gate/*.h) $(CONTRACT_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Imercury/http -Imercury/gate -Icore/ipc_contracts/include -I$(B)/gen \
+	    -o $@ $(filter %.c,$^)
+host-tests: $(B)/host/http_wire_test $(B)/host/http_vectors.txt
 # sotFS: el mismo WAL del PD contra un archivo, con cortes, bits cambiados y disco lleno.
 SOTFS_SRC := core/sotfs/sotfs.c core/sotfs/crc64.c
 $(B)/host/sotfs_test: tests/host/sotfs_test.c $(SOTFS_SRC) core/sotfs/sotfs.h core/sotfs/crc64.h

@@ -101,3 +101,4 @@ typedef struct gate_proto {
 extern const gate_proto_t proto_modbus_tcp;     /* proto_modbus.c */
 extern const gate_proto_t proto_dnp3;           /* proto_dnp3.c */
 extern const gate_proto_t proto_resp;           /* proto_resp.c */
+extern const gate_proto_t proto_http;           /* proto_http.c */

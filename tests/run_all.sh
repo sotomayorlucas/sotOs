@@ -41,6 +41,7 @@ run "capsulas firmadas (host)" $B/host/capsule_test
 run "secuencia de capsulas en un slot (host)" $B/host/capsule_intake_test
 run "DNP3: CRC-16 y bloques (a mano) y contrato (generado), contra un modelo independiente (host)" $B/host/dnp3_link_test $B/host/dnp3_vectors.txt
 run "RESP: largos en decimal (a mano) y contrato (generado), contra un modelo independiente (host)" $B/host/resp_wire_test $B/host/resp_vectors.txt
+run "HTTP/1.1 estricto: lineas, cabeceras y largo del cuerpo (a mano) y contrato (generado), contra un modelo independiente; sus senuelos y su descriptor (host)" $B/host/http_wire_test $B/host/http_vectors.txt
 run "DNP3: fuzzing acotado de la etapa de enlace, con el mismo resultado en el host, aarch64 y riscv64" python3 tests/dnp3_fuzz.py
 run "maquinas de sesion: el motor que interpreta la tabla de un protocolo (host)" $B/host/session_test
 run "mercury_gate: separacion entre slots y cupos de conexion (host)" $B/host/gate_test
