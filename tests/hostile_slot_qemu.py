@@ -272,6 +272,37 @@ def z_server(q, tmp, neighbours):
     for kind, what in ((32, 'la captura que recibio un senuelo'), (35, 'el pegado que z-core bloqueo'), (36, 'el que el operador autorizo')):
         check('sotTrace registro ' + what, ('z_core', kind) in kinds, sorted(set(kinds)))
 
+    # v1.4 (Z Server v2): el cuadro señuelo no depende de dónde esté cada ventana. Con el mosaico
+    # en cada reparto, y con la terminal del operador agrandada y fuera del mosaico, lo que recibe el
+    # slot sigue sin tener un píxel del operador.
+    print('contra Z Server v2: la captura, con el escritorio reacomodado')
+    def capture_is_clean(what):
+        start = len(q.serial())
+        a, r = one(q, CAPTURE)
+        a.close()
+        got = said_after(q, start, r'hostil: captura (\d+)x(\d+) operador=(\d+) propios=(\d+) fondo=(\d+) muestras=([0-9a-f,]+) fin')
+        # Su propia ventana no se cuenta acá: el programa hostil no se redibuja cuando le cambian el
+        # tamaño, y lo que importa es lo ajeno.
+        check('%s: el slot recibe un cuadro entero, sin un pixel del marco del operador' % what,
+              got is not None and (got.group(1), got.group(2)) == ('1280', '800') and got.group(3) == '0' and int(got.group(5)) > 100000,
+              got and got.groups()[:5])
+    q.key('meta_l', 'esc')
+    time.sleep(0.5)
+    for layout in ('en columnas', 'en grilla'):
+        q.key('meta_l', 'l')
+        time.sleep(1.0)
+        capture_is_clean(layout)
+    q.key('meta_l', 'l')                             # de vuelta al reparto de arranque
+    time.sleep(0.6)
+    for _ in range(3):
+        q.key('meta_l', 'shift', 'right')            # la terminal del operador sale del mosaico y tapa a las demas
+        time.sleep(0.3)
+    time.sleep(0.8)
+    capture_is_clean('con la terminal del operador agrandada sobre las otras ventanas')
+    q.key('meta_l', 't')                             # y vuelve a su lugar
+    time.sleep(0.8)
+    neighbours.intact('con el escritorio reacomodado')
+
 
 def run(q, tmp):
     print('arranque con el slot 2 comprometido')
