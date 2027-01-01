@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
 import board
 import verify_forensic_bundle as bundle
-from qemu_harness import Qemu, blank_disk
+from qemu_harness import SLOW, Qemu, blank_disk
 from smoke_qemu import BAD_PROTO, READ_0_2, READ_100, WRITE_100, exchange
 from sotfs_serial import no_pd_faulted
 from verify_evidence import read_key
@@ -92,7 +92,7 @@ def raw(q, data, port=None, timeout=10):
         s = socket.create_connection(('127.0.0.1', port or q.host_port_web), timeout=5)
     except OSError:
         return 0, {}, b''
-    s.settimeout(timeout)
+    s.settimeout(timeout * SLOW)            # en una máquina lenta la respuesta tarda más, no falta
     got = b''
     try:
         s.sendall(data)
@@ -120,11 +120,20 @@ def call(q, method, path, token=None, body=b''):
         head += 'X-Sot-Token: %s\r\n' % token
     if body:
         head += 'Content-Length: %d\r\n' % len(body)
-    return raw(q, head.encode() + b'\r\n' + body)
+    answer = raw(q, head.encode() + b'\r\n' + body)
+    # Una consulta que quedó sin respuesta (la conexión no llegó a abrirse, o venció) se repite una
+    # vez: leer no cambia nada. Un pedido de acción NO se repite: podría hacerse dos veces.
+    if answer[0] == 0 and method == 'GET':
+        time.sleep(1)
+        answer = raw(q, head.encode() + b'\r\n' + body)
+    return answer
 
 
 def state(q, token, since=0):
     code, _, body = call(q, 'GET', '/api/state?since=%d' % since, token)
+    if code == 503:                 # sot_trace estaba escribiendo su página: el panel dice que se pruebe de nuevo
+        time.sleep(0.5)
+        code, _, body = call(q, 'GET', '/api/state?since=%d' % since, token)
     return json.loads(body) if code == 200 else None
 
 
@@ -134,14 +143,20 @@ def act(q, token, body):
     if code != 202:
         return code
     seq = json.loads(answer)['pedido']
-    if not until(lambda: (state(q, token) or {'panel': {'atendido': 0}})['panel']['atendido'] >= seq, 20):
+    done = {}
+
+    def attended():
+        done['state'] = state(q, token)
+        return done['state'] is not None and done['state']['panel']['atendido'] >= seq
+    if not until(attended, 20 * SLOW):
         return 'sin atender'
-    return state(q, token)['panel']['resultado']
+    return done['state']['panel']['resultado']
 
 
 def feed(q, token):
     """Todos los registros de sotTrace que el panel todavía tiene, del más viejo al más nuevo."""
-    return state(q, token)['traza']['registros']
+    s = state(q, token)
+    return s['traza']['registros'] if s else []
 
 
 def seen(q, token, kind, **fields):
@@ -309,7 +324,10 @@ def with_token(q, token):
     print('   lo que no esta en la lista no se hace')
     for body in ('accion=apagar', 'accion=atenuar&slot=0&arg=wo', 'accion=reset&slot=0&slot=2', 'accion=zwm;reboot', 'accion=exec&arg=sh',
                  'accion=atenuar&slot=00&arg=ro', 'accion=6'):
-        check('`%s`: 400' % body, act(q, token, body) == 400)
+        got = act(q, token, body)
+        if got == 0:                    # quedó sin respuesta: un pedido que se rechaza se puede repetir
+            got = act(q, token, body)
+        check('`%s`: 400' % body, got == 400, got)
     check('un slot que no existe lo rechaza la consola, y queda anotado', act(q, token, 'accion=reset&slot=9') == 'rechazado'
           and until(lambda: seen(q, token, 'WEB-RECHAZADA', fuente='orch'), 10))
     check('sigue todo en su lugar: perfil hardening, slot 0 en rw', state(q, token)['frontera']['perfil'] == 'hardening'
