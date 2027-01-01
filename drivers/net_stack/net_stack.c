@@ -38,6 +38,7 @@
 #include <sddf/timer/client.h>
 #include <sddf/timer/config.h>
 #include "persona.h"
+#include "web_lane.h"
 #include <sot/ring.h>
 #include <sot/stream.h>
 #include "lwip/tcp.h"
@@ -292,23 +293,29 @@ static void on_timer(void)
     }
     sddf_lwip_process_timeout();
     drain_tick();
+    web_lane_tick();
     if (!tick_due_ns) {
         sddf_timer_set_timeout(timer_config.driver_id, LWIP_TICK_MS * NS_IN_MS);
     }
 }
 
 /* Suelta el bloque de lwIP de una conexión cuyo par ya cerró (o que hay que
- * tirar) y libera su lugar. Después de esto `pcb` no se vuelve a tocar. */
-static void conn_release(conn_t *c, bool abort)
+ * tirar) y libera su lugar. Después de esto `pcb` no se vuelve a tocar.
+ * Devuelve true si la conexión se ABORTÓ (a pedido, o porque no se pudo cerrar bien): quien llame
+ * desde un aviso de lwIP sobre ese bloque le tiene que devolver ERR_ABRT, porque ya no existe. */
+static bool conn_release(conn_t *c, bool abort)
 {
     struct tcp_pcb *pcb = c->pcb;
+    bool aborted = false;
     tcp_arg(pcb, 0);
     tcp_recv(pcb, 0);
     tcp_err(pcb, 0);
     if (abort || tcp_close(pcb) != ERR_OK) {
         tcp_abort(pcb);
+        aborted = true;
     }
     conn_free(c);
+    return aborted;
 }
 
 /* Bytes de anillo que hacen falta para entregar entera la cadena `p`. */
@@ -329,8 +336,7 @@ static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
         if (c->state == CONN_OPEN) {
             to_gate(SOT_STREAM_CLOSE, c, 0, 0);
         }
-        conn_release(c, false);
-        return ERR_OK;
+        return conn_release(c, false) ? ERR_ABRT : ERR_OK;
     }
     if (c->state == CONN_DRAINING) {            /* el gate ya la cerró: lo que llegue se descarta */
         tcp_recved(pcb, p->tot_len);
@@ -593,6 +599,7 @@ void init(void)
     for (unsigned i = 0; i < L_SLOT_COUNT; i++) {
         listen_on(i);
     }
+    web_lane_init();
     sddf_lwip_maybe_notify();
 }
 
@@ -604,11 +611,14 @@ void notified(microkit_channel ch)
         on_timer();
     } else if (ch == L_NETSTACK_CH_GATE) {
         from_gate();
+    } else if (ch == L_NETSTACK_CH_WEB) {
+        web_lane_from_peer();
     }
     if (rearm_from_ns) {
         rearm(rearm_from_ns);
         rearm_from_ns = 0;
     }
     if (gate_dirty) { gate_dirty = false; microkit_notify(L_NETSTACK_CH_GATE); }
+    web_lane_flush();
     sddf_lwip_maybe_notify();
 }

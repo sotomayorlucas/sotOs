@@ -49,10 +49,15 @@ enum {
     SOT_MEV_Z_WM_HANG = 34,         /* z_wm dejó de contestar y el watchdog lo reinició; `len` = número de reinicio */
     SOT_MEV_Z_CLIP_BLOCKED = 35,    /* un pegado entre dominios quedó bloqueado; `field` = el cliente dueño de lo copiado */
     SOT_MEV_Z_CLIP_ALLOWED = 36,    /* el operador autorizó ese pegado, una vez */
+    SOT_MEV_Z_WM_RESTART = 37,      /* el operador pidió reiniciar z_wm (`zwm restart`, o sotWeb); `len` = número de reinicio (v1.5) */
     /* Los de sotsh_orch: `slot` es el slot. */
     SOT_MEV_SLOT_START = 48,        /* el operador lo arrancó o lo reinició */
     SOT_MEV_SLOT_STOP = 49,         /* el operador lo detuvo */
     SOT_MEV_SLOT_STATE = 50,        /* el slot avisó que cambió de estado por su cuenta; `status` = SOT_SLOT_* (sot/ctl.h) */
+    SOT_MEV_WEB_ACTION = 51,        /* sotsh_orch hizo algo porque sotWeb se lo pidió (v1.5): `status` = SOT_WEB_ACT_* (sot/web.h),
+                                     * `len` = su argumento, `slot` = el slot o SOT_TRACE_NO_SLOT */
+    SOT_MEV_WEB_REFUSED = 52,       /* sotWeb pidió algo fuera de la lista, o sobre un slot que no existe: no se hizo */
+    SOT_MEV_WEB_DENIED = 53,        /* sotWeb avisó de pedidos sin token válido; `len` = cuántos van en este arranque */
     /* El de sot_trace. */
     SOT_MEV_TRACE_LOST = 63,        /* `len` eventos de esa fuente se pisaron antes de leerlos */
 };
@@ -102,6 +107,10 @@ static inline const char *sot_trace_kind(uint8_t kind)
     case SOT_MEV_Z_WM_HANG: return "WM-COLGADO";
     case SOT_MEV_Z_CLIP_BLOCKED: return "PEGADO-BLOQUEADO";
     case SOT_MEV_Z_CLIP_ALLOWED: return "PEGADO-AUTORIZADO";
+    case SOT_MEV_Z_WM_RESTART: return "WM-REINICIO";
+    case SOT_MEV_WEB_ACTION: return "WEB-ACCION";
+    case SOT_MEV_WEB_REFUSED: return "WEB-RECHAZADA";
+    case SOT_MEV_WEB_DENIED: return "WEB-SIN-TOKEN";
     case SOT_MEV_SLOT_START: return "SLOT-ARRANCA";
     case SOT_MEV_SLOT_STOP: return "SLOT-DETIENE";
     case SOT_MEV_SLOT_STATE: return "SLOT-ESTADO";

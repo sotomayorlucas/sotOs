@@ -139,6 +139,7 @@ fs_ctl.h const SOT_CTL_FS_VERIFY 37
 fs_ctl.h const SOT_CTL_FS_CHUNK 38
 fs_ctl.h const SOT_CTL_FS_EXPORT 39
 fs_ctl.h const SOT_CTL_FS_TRACE 40
+fs_ctl.h const SOT_CTL_FS_WEBTOKEN 41
 fs_ctl.h const SOT_FS_SNAPSHOT_PIN 0
 fs_ctl.h const SOT_FS_SNAPSHOT_RELEASE 1
 fs_ctl.h const SOT_FS_NAME_MAX 32
@@ -425,9 +426,13 @@ trace.h const SOT_MEV_Z_WM_FAULT 33
 trace.h const SOT_MEV_Z_WM_HANG 34
 trace.h const SOT_MEV_Z_CLIP_BLOCKED 35
 trace.h const SOT_MEV_Z_CLIP_ALLOWED 36
+trace.h const SOT_MEV_Z_WM_RESTART 37
 trace.h const SOT_MEV_SLOT_START 48
 trace.h const SOT_MEV_SLOT_STOP 49
 trace.h const SOT_MEV_SLOT_STATE 50
+trace.h const SOT_MEV_WEB_ACTION 51
+trace.h const SOT_MEV_WEB_REFUSED 52
+trace.h const SOT_MEV_WEB_DENIED 53
 trace.h const SOT_MEV_TRACE_LOST 63
 trace.h const SOT_CTL_TRACE_TAIL 48
 trace.h const SOT_CTL_TRACE_SLOT 49
@@ -445,6 +450,67 @@ verdict.h struct sot_verdict_t .twin_status size 2
 verdict.h struct sot_verdict_t .reply_len at 12
 verdict.h struct sot_verdict_t .reply_len size 4
 verdict.h const SOT_VERDICT_REPLY_MAX 260
+web.h struct sot_web_req_t size 12
+web.h struct sot_web_req_t .seq at 0
+web.h struct sot_web_req_t .seq size 4
+web.h struct sot_web_req_t .action at 4
+web.h struct sot_web_req_t .action size 2
+web.h struct sot_web_req_t .slot at 6
+web.h struct sot_web_req_t .slot size 1
+web.h struct sot_web_req_t ._pad at 7
+web.h struct sot_web_req_t ._pad size 1
+web.h struct sot_web_req_t .arg at 8
+web.h struct sot_web_req_t .arg size 4
+web.h struct sot_web_state_t size 76
+web.h struct sot_web_state_t .seq at 0
+web.h struct sot_web_state_t .seq size 4
+web.h struct sot_web_state_t .magic at 4
+web.h struct sot_web_state_t .magic size 4
+web.h struct sot_web_state_t .token_hash at 8
+web.h struct sot_web_state_t .token_hash size 32
+web.h struct sot_web_state_t .token_ready at 40
+web.h struct sot_web_state_t .token_ready size 4
+web.h struct sot_web_state_t .done_seq at 44
+web.h struct sot_web_state_t .done_seq size 4
+web.h struct sot_web_state_t .done_status at 48
+web.h struct sot_web_state_t .done_status size 4
+web.h struct sot_web_state_t .nslots at 52
+web.h struct sot_web_state_t .nslots size 4
+web.h struct sot_web_state_t .slot_state at 56
+web.h struct sot_web_state_t .slot_state size 16
+web.h struct sot_web_state_t .has_zserver at 72
+web.h struct sot_web_state_t .has_zserver size 4
+web.h struct sot_trace_tail_t size 14392
+web.h struct sot_trace_tail_t .seq at 0
+web.h struct sot_trace_tail_t .seq size 4
+web.h struct sot_trace_tail_t .magic at 4
+web.h struct sot_trace_tail_t .magic size 4
+web.h struct sot_trace_tail_t .last at 8
+web.h struct sot_trace_tail_t .last size 8
+web.h struct sot_trace_tail_t .lost at 16
+web.h struct sot_trace_tail_t .lost size 32
+web.h struct sot_trace_tail_t .wm_restarts at 48
+web.h struct sot_trace_tail_t .wm_restarts size 8
+web.h struct sot_trace_tail_t .rec at 56
+web.h struct sot_trace_tail_t .rec size 14336
+web.h const SOT_WEB_ACT_ATTENUATE 1
+web.h const SOT_WEB_ACT_PROFILE 2
+web.h const SOT_WEB_ACT_SLOT_RESET 3
+web.h const SOT_WEB_ACT_WM_RESTART 4
+web.h const SOT_WEB_ACT_BUNDLE 5
+web.h const SOT_WEB_ACT_NOTE_DENIED 6
+web.h const SOT_WEB_ATT_NONE 0
+web.h const SOT_WEB_ATT_RO 1
+web.h const SOT_WEB_ATT_RW 3
+web.h const SOT_WEB_DONE_OK 0
+web.h const SOT_WEB_DONE_REFUSED 1
+web.h const SOT_WEB_STATE_MAGIC 826426711
+web.h const SOT_WEB_SLOTS 16
+web.h const SOT_TRACE_TAIL_MAGIC 827083092
+web.h const SOT_TRACE_TAIL_RECS 128
+web.h const SOT_WEB_TOKEN_CHARS 24
+web.h text SOT_WEB_TOKEN_DOMAIN size 49
+web.h text SOT_WEB_BUNDLE_END size 6
 wl.h struct sot_wl_msg_t size 1032
 wl.h struct sot_wl_msg_t .w at 0
 wl.h struct sot_wl_msg_t .w size 1024

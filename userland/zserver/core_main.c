@@ -73,6 +73,7 @@
 #define CH_MERCURY 4
 #define CH_WM 5
 #define CH_TICK 6
+#define CH_OPERATOR 7           /* sotsh_orch: un aviso sin datos, "reiniciá z_wm" (v1.5) */
 #define WM_CHILD 0              /* el id de z-wm como hijo de este PD */
 
 #define SHM_SIZE ((uint32_t)L_WL_SHM_SIZE)
@@ -1334,6 +1335,10 @@ void notified(microkit_channel ch)
             wm_resync();                        /* z-wm acaba de arrancar, o vació el anillo */
         }
         wm_scene_poll();
+    } else if (ch == CH_OPERATOR) {
+        /* `zwm restart` en sotsh, o el panel web a través de sotsh. Es una notificación: el operador no
+         * le manda a z-core ni un byte. */
+        wm_restart("a pedido del operador", SOT_MEV_Z_WM_RESTART);
     } else if (ch == CH_TICK) {
         wm_tick();
     } else {

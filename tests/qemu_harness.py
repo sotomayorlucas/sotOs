@@ -118,14 +118,18 @@ class Qemu:
         # llega por esa dirección.
         self.host_port = self.host_port1 = self.host_port2 = self.host_port3 = self.host_port4 = self.host_port5 = None
         self.host_port6 = None                  # :8081 (slot 6, el servicio HTTP de Windows; v1.4)
+        self.host_port_web = None               # :9090 (sotWeb, el panel del operador; v1.5)
+        self.host_port_web_decoy = None         # el mismo puerto en la dirección de un señuelo: ahí no hay nadie
         if net:
             self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4, self.host_port5, self.host_port6 = (
                 free_port() for _ in range(7))
+            self.host_port_web, self.host_port_web_decoy = free_port(), free_port()
             args += ['-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:502,hostfwd=tcp:127.0.0.1:%d-:5020,'
                                 'hostfwd=tcp:127.0.0.1:%d-:20000,hostfwd=tcp:127.0.0.1:%d-10.0.2.16:6379,'
-                                'hostfwd=tcp:127.0.0.1:%d-10.0.2.17:5030,hostfwd=tcp:127.0.0.1:%d-:8080,hostfwd=tcp:127.0.0.1:%d-:8081' % (
+                                'hostfwd=tcp:127.0.0.1:%d-10.0.2.17:5030,hostfwd=tcp:127.0.0.1:%d-:8080,hostfwd=tcp:127.0.0.1:%d-:8081,'
+                                'hostfwd=tcp:127.0.0.1:%d-:9090,hostfwd=tcp:127.0.0.1:%d-10.0.2.16:9090' % (
                                     self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4,
-                                    self.host_port5, self.host_port6),
+                                    self.host_port5, self.host_port6, self.host_port_web, self.host_port_web_decoy),
                      '-device', 'virtio-net-device,netdev=n0,bus=' + board.bus('NET')]
         self.disk_path = disk or blank_disk(os.path.join(self.dir, 'sotfs.img'))
         args += ['-drive', 'file=%s,if=none,format=raw,id=sotfs0' % self.disk_path,

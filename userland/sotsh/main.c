@@ -23,6 +23,8 @@
 #include <sot/fs_ctl.h>
 #include <sot/image.h>
 #include <sot/shadow_ctl.h>
+#include <sot/web.h>
+#include "sha256.h"
 #include "image_load.h"
 #include "orch.h"
 #include "history.h"
@@ -150,6 +152,133 @@ static void prompt_redraw(void)
     for (int i = llen; i > lpos; i--) out("\b");
 }
 
+/* ---------------------------------------------------------------- sotWeb (sot/web.h, v1.5) */
+
+/* El panel web no manda comandos: manda números de una lista cerrada (SOT_WEB_ACT_*). La orden la
+ * arma este PD, la muestra en la terminal como `[sotweb] ...` (el operador ve todo lo que el panel
+ * hace) y la ejecuta por el mismo camino que si se hubiera tipeado. Lo que no está en la lista, o
+ * nombra un slot que no existe, se rechaza y queda anotado. */
+uintptr_t web_req_vaddr, web_state_vaddr;
+static sot_ring_t web_req;
+static sot_web_state_t web_mine;        /* lo que se publica: se arma acá y se copia entero */
+static int web_ch = -1, zcore_ch = -1;
+static bool have_web;
+static char web_token[SOT_WEB_TOKEN_CHARS + 1];
+
+static void web_publish(void)
+{
+    sot_web_state_t *page = (sot_web_state_t *)web_state_vaddr;
+    if (!have_web) return;
+    uint32_t odd = (__atomic_load_n(&page->seq, __ATOMIC_RELAXED) + 1u) | 1u;
+    __atomic_store_n(&page->seq, odd, __ATOMIC_RELEASE);
+    memcpy((uint8_t *)page + sizeof page->seq, (const uint8_t *)&web_mine + sizeof web_mine.seq, sizeof web_mine - sizeof web_mine.seq);
+    __atomic_store_n(&page->seq, odd + 1u, __ATOMIC_RELEASE);
+}
+
+static void web_slot_state(int slot, uint8_t state)
+{
+    if (slot < 0 || slot >= (int)SOT_WEB_SLOTS) return;
+    web_mine.slot_state[slot] = state;
+    web_publish();
+}
+
+static void ask(const char *alias, uint16_t op, uint32_t a0, uint32_t a1);
+
+/* El panel arranca CERRADO: sot_web no atiende nada de /api hasta que acá se publica el hash de un
+ * token, y eso pasa recién cuando el operador lo pide con `web token`. La respuesta de sotfs trae el
+ * token de este arranque: se guarda, se publica su SHA-256 y se muestra en esta terminal, que es el
+ * único lugar donde se ve. true si la respuesta era esa. */
+static bool web_token_reply(const orch_peer_t *p, const sot_ctl_resp_t *r)
+{
+    if (r->op != SOT_CTL_FS_WEBTOKEN || strcmp(p->alias, "fs")) return false;
+    if (r->status != SOT_CTL_OK || r->len != SOT_WEB_TOKEN_CHARS) {
+        out("todavia no hay token: sotfs no monto el disco. Sin token el panel no atiende.\r\n");
+        return true;
+    }
+    memcpy(web_token, r->text, SOT_WEB_TOKEN_CHARS);
+    web_token[SOT_WEB_TOKEN_CHARS] = 0;
+    mc_sha256(web_token, SOT_WEB_TOKEN_CHARS, web_mine.token_hash);
+    web_mine.token_ready = 1;
+    web_publish();
+    out("token de sotWeb de este arranque: \033[1m"); out(web_token); out("\033[0m\r\n"
+        "El panel (puerto 9090) queda abierto para quien lo tenga. Va por HTTP en claro: solo en una red de\r\n"
+        "administracion. `web off` lo cierra.\r\n");
+    return true;
+}
+
+static void execute(char *cmd);
+
+/* Arma la orden de un pedido del panel. false si no está en la lista o no se puede. */
+static bool web_command(const sot_web_req_t *q, char *cmd)
+{
+    char slot[] = "slot0";
+    slot[4] = (char)('0' + q->slot % 10);
+    bool has_slot = q->slot < 10 && orch_peer(slot) != NULL;
+    cmd[0] = 0;
+    if (q->action == SOT_WEB_ACT_ATTENUATE && has_slot && (q->arg == SOT_WEB_ATT_NONE || q->arg == SOT_WEB_ATT_RO || q->arg == SOT_WEB_ATT_RW)) {
+        strcpy(cmd, "mercury attenuate ");
+        strcat(cmd, slot);
+        strcat(cmd, q->arg == SOT_WEB_ATT_RW ? " rw" : q->arg == SOT_WEB_ATT_RO ? " ro" : " none");
+    } else if (q->action == SOT_WEB_ACT_PROFILE && q->arg <= 1) {
+        strcpy(cmd, q->arg ? "mercury profile deception" : "mercury profile hardening");
+    } else if (q->action == SOT_WEB_ACT_SLOT_RESET && has_slot) {
+        strcpy(cmd, "slot 0 reset");
+        cmd[5] = slot[4];
+    } else if (q->action == SOT_WEB_ACT_WM_RESTART && zcore_ch >= 0) {
+        strcpy(cmd, "zwm restart");
+    } else if (q->action == SOT_WEB_ACT_BUNDLE && orch_peer("fs")) {
+        strcpy(cmd, "trace export web");
+    }
+    return cmd[0] != 0;
+}
+
+static void on_web(void)
+{
+    sot_web_req_t q;
+    char cmd[48];
+    int n;
+    while ((n = sot_ring_get_rec(&web_req, &q, sizeof q)) > 0) {
+        if (n != (int)sizeof q) continue;
+        if (q.action == SOT_WEB_ACT_NOTE_DENIED) {       /* no pide nada: alguien probó el panel sin el token */
+            orch_trace_arg(SOT_MEV_WEB_DENIED, SOT_TRACE_NO_SLOT, 0, q.arg);
+            out("\r\033[K\033[35m[sotweb]\033[0m pedidos sin token valido hasta ahora: "); out_u(q.arg); out("\r\n");
+            continue;
+        }
+        bool ok = web_command(&q, cmd);
+        uint8_t slot = q.action == SOT_WEB_ACT_ATTENUATE || q.action == SOT_WEB_ACT_SLOT_RESET ? q.slot : SOT_TRACE_NO_SLOT;
+        orch_trace_arg(ok ? SOT_MEV_WEB_ACTION : SOT_MEV_WEB_REFUSED, slot, q.action, q.arg);
+        out("\r\033[K\033[35m[sotweb]\033[0m ");
+        out(ok ? cmd : "pedido fuera de la lista: rechazado");
+        out("\r\n");
+        if (ok) execute(cmd);
+        web_mine.done_seq = q.seq;
+        web_mine.done_status = ok ? SOT_WEB_DONE_OK : SOT_WEB_DONE_REFUSED;
+        web_publish();
+    }
+    if (!waiting) prompt_redraw();
+}
+
+static void cmd_web(char **av, int ac)
+{
+    if (!have_web) {
+        out("sotsh: este sistema no tiene sotWeb\r\n");
+    } else if (ac == 1 && !strcmp(av[0], "token")) {
+        ask("fs", SOT_CTL_FS_WEBTOKEN, 0, 0);       /* lo contesta sotfs: ver web_token_reply */
+    } else if (ac == 1 && !strcmp(av[0], "off")) {
+        memset(web_token, 0, sizeof web_token);
+        memset(web_mine.token_hash, 0, sizeof web_mine.token_hash);
+        web_mine.token_ready = 0;
+        web_publish();
+        out("sotWeb cerrado: el panel no atiende hasta el proximo `web token`\r\n");
+    } else if (ac == 0 || !strcmp(av[0], "status")) {
+        out("sotWeb: "); out(web_mine.token_ready ? "ABIERTO (hay token)" : "cerrado (sin token: no atiende)");
+        out(" | pedidos del panel atendidos: "); out_u(web_mine.done_seq); out("\r\n");
+    } else {
+        out("uso: web token | web off | web status\r\n");
+    }
+}
+
+
 static void set_line(const char *s)
 {
     llen = (int)strlen(s);
@@ -211,6 +340,8 @@ static void cmd_help(void)
         "  fs verify                    sotDB: recorre y verifica el arbol entero; muestra generacion y raiz Merkle\r\n"
         "  trace tail [n] | trace slot <n>   sotTrace: lo ultimo que paso, de todas las fuentes o de un slot\r\n"
         "  trace status | trace export [n]   cuanto se junto y se perdio; y el paquete forense firmado, por el serie\r\n"
+        "  web token | web off | web status  abre el panel web (puerto 9090) y muestra su token; lo cierra\r\n"
+        "  zwm restart                       reinicia la politica de ventanas; el escritorio sigue\r\n"
         "  history | clear | help\r\n"
         "Teclas de Z Server: Super+Tab foco, Super+Space lanzador, Super+Esc operador, Super+1..4 escritorio\r\n"
         "  (con Shift: manda la ventana), Super+Enter autoriza un pegado entre dominios.\r\n"
@@ -293,9 +424,11 @@ static void cmd_slot(char **av, int ac)
     } else if (!strcmp(verb, "start") || !strcmp(verb, "reset")) {
         ask(alias, SOT_CTL_SLOT_START, 0, 0);
         orch_trace(SOT_MEV_SLOT_START, (uint8_t)(av[0][0] - '0'), 0);
+        web_slot_state(av[0][0] - '0', SOT_SLOT_RUNNING);
     } else if (!strcmp(verb, "stop")) {
         ask(alias, SOT_CTL_SLOT_STOP, 0, 0);
         orch_trace(SOT_MEV_SLOT_STOP, (uint8_t)(av[0][0] - '0'), 0);
+        web_slot_state(av[0][0] - '0', SOT_SLOT_STOPPED);
     } else if (!strcmp(verb, "load") && ac == 3 && !strcmp(av[2], "builtin")) {
         ask(alias, SOT_CTL_SLOT_IMAGE, 0, 0);       /* que olvide la imagen cargada */
     } else if (!strcmp(verb, "load") && ac == 3) {
@@ -397,7 +530,8 @@ static void cmd_trace(char **av, int ac)
     } else if (!strcmp(sub, "status") && ac == 1) {
         ask("trace", SOT_CTL_STATUS, 0, 0);
     } else if (!strcmp(sub, "export") && ac <= 2) {
-        ask("fs", SOT_CTL_FS_TRACE, ac > 1 ? parse_small(av[1]) : 0, 0);
+        bool to_web = ac > 1 && !strcmp(av[1], "web");      /* lo pide el panel: va por el anillo hacia sot_web */
+        ask("fs", SOT_CTL_FS_TRACE, to_web ? 0 : ac > 1 ? parse_small(av[1]) : 0, to_web);
     } else {
         out("uso: trace tail [n]|slot <n>|status|export [n]\r\n");
     }
@@ -473,6 +607,15 @@ static void execute(char *s)
         cmd_fs(av + 1, ac - 1);
     } else if (!strcmp(av[0], "trace")) {
         cmd_trace(av + 1, ac - 1);
+    } else if (!strcmp(av[0], "web")) {
+        cmd_web(av + 1, ac - 1);
+    } else if (!strcmp(av[0], "zwm") && ac == 2 && !strcmp(av[1], "restart")) {
+        if (zcore_ch >= 0) {
+            microkit_notify((microkit_channel)zcore_ch);
+            out("se le pidio a z_core que reinicie z_wm: el escritorio sigue con la ultima escena\r\n");
+        } else {
+            out("sotsh: este sistema no tiene Z Server\r\n");
+        }
     } else {
         out("sotsh: comando desconocido: "); out(av[0]); out(" (proba 'help')\r\n");
     }
@@ -533,6 +676,11 @@ static void on_response(orch_peer_t *p)
 {
     static sot_ctl_resp_t r;
     while (orch_poll(p, &r)) {
+        if (web_token_reply(p, &r)) {               /* el token de sotWeb: lo muestra esa función, con su aviso */
+            if (waiting) waiting--;
+            if (waiting == 0) prompt_redraw();
+            continue;
+        }
         image_load_step_t load = image_load_step(p, &r);
         if (load == IMAGE_LOAD_GOING) continue;
         if (load == IMAGE_LOAD_NOT_MINE && r.op == SOT_CTL_FS_CHUNK) continue;   /* de una carga abandonada con Ctrl-C */
@@ -541,6 +689,7 @@ static void on_response(orch_peer_t *p)
             int slot = slot_number(p->alias);
             if (slot >= 0) {
                 orch_trace(SOT_MEV_SLOT_STATE, (uint8_t)slot, r.status);
+                web_slot_state(slot, (uint8_t)r.status);
             }
         }
         out("\033[33m["); out(p->alias); out("]\033[0m ");
@@ -584,6 +733,23 @@ void init(void)
     }
     if (ctl_launcher_vaddr && launcher_ch >= 0) { sot_duplex_open(&launcher, (void *)ctl_launcher_vaddr, L_CTL_RING, 1); have_launcher = true; }
     orch_init();
+    for (int i = 0; sdf_chans[i].ch >= 0; i++) {
+        if (!strcmp(sdf_chans[i].peer, "sot_web")) web_ch = sdf_chans[i].ch;
+        if (!strcmp(sdf_chans[i].peer, "z_core")) zcore_ch = sdf_chans[i].ch;
+    }
+    if (web_req_vaddr && web_state_vaddr && web_ch >= 0) {
+        sot_ring_attach(&web_req, (void *)web_req_vaddr, L_WEB_REQ_RING);
+        have_web = true;
+        web_mine.magic = SOT_WEB_STATE_MAGIC;
+        web_mine.nslots = L_SLOT_COUNT;
+        web_mine.has_zserver = zcore_ch >= 0;
+        for (unsigned i = 0; i < SOT_WEB_SLOTS; i++) {
+            char alias[] = "slot0";
+            alias[4] = (char)('0' + i);
+            web_mine.slot_state[i] = i < 10 && orch_peer(alias) ? SOT_SLOT_RUNNING : 0xff;     /* arrancan solos */
+        }
+        web_publish();
+    }
     if (con_slot1_vaddr && orch_peer(CON_SLOT)) { sot_duplex_open(&vmm_con, (void *)con_slot1_vaddr, L_CON_RING, 0); have_vmm_con = true; }
     out("\033[1msotOs \"Clementina\"\033[0m  seL4 + Microkit, sin modificar\r\n"
         "Consola de operador. 'help' lista los comandos, 'caps' tu autoridad.\r\n");
@@ -600,6 +766,8 @@ void notified(microkit_channel ch)
             for (uint32_t i = 0; i < n; i++) on_byte(b[i]);
     } else if (have_launcher && (int)ch == launcher_ch) {
         on_launcher();
+    } else if (have_web && (int)ch == web_ch) {
+        on_web();
     } else {
         orch_peer_t *p = orch_peer_by_ch((int)ch);
         if (p) on_response(p);

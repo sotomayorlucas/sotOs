@@ -77,6 +77,7 @@
 #include <sot/image.h>
 #include <sot/mercury_events.h>
 #include <sot/trace.h>
+#include <sot/web.h>
 #include "ed25519.h"
 #include "layout.h"
 #include "sha256.h"
@@ -88,6 +89,7 @@
 #define CH_GATE 2
 #define CH_SHELL 3
 #define CH_TRACE 4
+#define CH_WEB 5                /* sot_web: el paquete forense que pide el panel (sot/web.h, v1.5) */
 
 _Static_assert(SOTFS_BLOCK == BLK_TRANSFER_SIZE, "sotFS y sDDF usan la misma unidad de transferencia");
 _Static_assert(SOTFS_BLOCK == SOTDB_PAGE_SIZE, "una página de sotDB es un bloque del disco");
@@ -108,6 +110,7 @@ _Static_assert(L_BLK_DATA_SIZE / SOTFS_BLOCK > SOTFS_STAGE_BLOCKS, "el buffer de
 /* setvar en el SDF. gate_log_vaddr queda en 0 si el SDF no une el gate con este PD. */
 uintptr_t blk_storage_info_vaddr, blk_req_vaddr, blk_resp_vaddr, blk_data_vaddr, blk_data_paddr;
 uintptr_t gate_log_vaddr, ctl_vaddr;
+uintptr_t web_vaddr;            /* anillo de bytes hacia sot_web; 0 si el SDF no lo tiene */
 uintptr_t trace_vaddr;          /* anillo de registros de sot_trace (sot/trace.h); 0 si el SDF no lo tiene */
 
 /* Cuántos períodos de planificación se le dan al driver para publicar el disco al arrancar
@@ -1139,7 +1142,63 @@ static void export_mrepro(uint32_t nth_newest)
  * final un renglón con la generación y la raíz de sotDB y la firma (sot/fs_ctl.h dice sobre qué).
  * Cada renglón lleva el evento crudo: quien verifica recalcula la cadena con esos bytes, y los
  * campos legibles son solo para quien lee. */
-static void trace_export(uint32_t last)
+/* El token del operador para sotWeb (sot/web.h): sale de la semilla de la clave de este PD y del
+ * número de montaje, así que cambia en cada arranque y no está escrito en ningún lado. Solo se le
+ * contesta a sotsh_orch, que es quien lo muestra. Con la clave de desarrollo, que es pública, lo
+ * puede calcular cualquiera que sepa cuántas veces se montó el disco: como la firma de la evidencia,
+ * vale lo que valga la clave. */
+static void web_token(void)
+{
+    static const char digits[] = "0123456789abcdef";
+    mc_sha256_t h;
+    uint8_t mounts[8], out[32];
+    char token[SOT_WEB_TOKEN_CHARS + 1];
+    for (unsigned i = 0; i < 8; i++) {
+        mounts[i] = (uint8_t)(fs.stats.mounts >> (8 * i));
+    }
+    mc_sha256_init(&h);
+    mc_sha256_update(&h, SOT_WEB_TOKEN_DOMAIN, sizeof SOT_WEB_TOKEN_DOMAIN);
+    mc_sha256_update(&h, MC_LINK_SEED, 32);
+    mc_sha256_update(&h, mounts, sizeof mounts);
+    mc_sha256_final(&h, out);
+    for (unsigned i = 0; i < SOT_WEB_TOKEN_CHARS; i++) {
+        token[i] = digits[(out[i / 2] >> (i % 2 ? 0 : 4)) & 15];
+    }
+    token[SOT_WEB_TOKEN_CHARS] = 0;
+    say(token);
+}
+
+/* Los renglones del paquete salen por el serie de depuración (`trace export`) o, si lo pidió el panel
+ * web, por el anillo hacia sot_web: los mismos, byte por byte, así los lee la misma herramienta. Se
+ * arman enteros antes de salir. */
+static bool export_to_web;
+static sot_ring_t web_ring;
+static bool has_web;
+static char export_line[2 * SOT_PAYLOAD_MAX + 640];
+static uint32_t export_len;
+#define EXPORT(...) do { export_len += (uint32_t)sddf_sprintf(export_line + export_len, __VA_ARGS__); export_flush(); } while (0)
+
+static void export_flush(void)
+{
+    if (export_len == 0 || export_line[export_len - 1] != '\n') return;     /* el renglón todavía no terminó */
+    if (export_to_web) {
+        sot_ring_write(&web_ring, export_line, export_len);
+    } else {
+        export_line[export_len] = 0;
+        EXPORT("%s", export_line);
+    }
+    export_len = 0;
+}
+
+/* Cuántos registros entran en el anillo hacia sot_web junto con todas las cargas: cada renglón de
+ * registro mide menos de 360 bytes y cada carga, menos de 2 * su largo + 260. */
+static uint64_t web_fit(uint64_t lures)
+{
+    uint64_t space = sot_ring_space(&web_ring), need = 1024 + lures * (2 * SOT_PAYLOAD_MAX + 260);
+    return space > need ? (space - need) / 368 : 0;
+}
+
+static void trace_export_lines(uint32_t last, bool to_web)
 {
     static struct {
         char domain[sizeof SOT_TRACE_EXPORT_DOMAIN];
@@ -1163,6 +1222,19 @@ static void trace_export(uint32_t last)
         refuse(SOT_CTL_EINVAL, "no hay registros de sotTrace guardados");
         return;
     }
+    export_to_web = to_web;
+    export_len = 0;
+    if (to_web) {
+        /* Al panel van los que entran en su anillo, los más nuevos: la firma dice desde cuál. */
+        uint64_t fit = has_web ? web_fit(lures) : 0;
+        if (fit == 0) {
+            refuse(SOT_CTL_EINVAL, "el paquete no entra en el anillo hacia sot_web (o el sistema no lo tiene)");
+            return;
+        }
+        if (have - first + 1 > fit) {
+            first = have - fit + 1;
+        }
+    }
     store_info(&store, &info);
     mc_sha256_init(&hash);
     for (uint64_t at = first; at <= have; at++) {
@@ -1177,12 +1249,12 @@ static void trace_export(uint32_t last)
         mc_sha256_update(&hash, position, sizeof position);
         mc_sha256_update(&hash, &rec, sizeof rec);
         hex(text, (const uint8_t *)&rec.ev, sizeof rec.ev);
-        sddf_dprintf("sotfs: traza {\"pos\":%lu,\"montaje\":%u,\"seq\":%lu,\"fuente\":\"%s\",\"tipo\":\"%s\",\"slot\":%d,\"ev\":\"%s\",", at, rec.mount,
+        EXPORT("sotfs: traza {\"pos\":%lu,\"montaje\":%u,\"seq\":%lu,\"fuente\":\"%s\",\"tipo\":\"%s\",\"slot\":%d,\"ev\":\"%s\",", at, rec.mount,
                      rec.seq, sot_trace_source_name(rec.source), sot_trace_kind(rec.ev.kind),
                      sot_trace_slot(&rec.ev) == SOT_TRACE_NO_SLOT ? -1 : rec.ev.slot,
                      text);
         hex(text, rec.chain, sizeof rec.chain);
-        sddf_dprintf("\"src\":%u,\"cadena\":\"%s\"}\n", rec.source, text);
+        EXPORT("\"src\":%u,\"cadena\":\"%s\"}\n", rec.source, text);
     }
     /* Las cargas de los señuelos, todas: lo que mandó cada uno que recibió un señuelo. Van enteras
      * aunque se hayan pedido solo los últimos registros: son pocas, y son lo que más interesa. */
@@ -1200,7 +1272,7 @@ static void trace_export(uint32_t last)
         mc_sha256_update(&lure_hash, position, sizeof position);
         mc_sha256_update(&lure_hash, &lure, len);
         hex(lure_text, lure.bytes, lure.head.len);
-        sddf_dprintf("sotfs: traza-carga {\"pos\":%lu,\"montaje\":%u,\"evento\":%lu,\"slot\":%u,\"conn\":%u,\"tipo\":\"%s\",\"clase\":%u,"
+        EXPORT("sotfs: traza-carga {\"pos\":%lu,\"montaje\":%u,\"evento\":%lu,\"slot\":%u,\"conn\":%u,\"tipo\":\"%s\",\"clase\":%u,"
                      "\"estado\":%u,\"largo\":%u,\"bytes\":\"%s\"}\n", at, lure.head.mount, lure.head.event_seq, lure.head.slot,
                      lure.head.conn, sot_trace_kind(lure.head.kind), lure.head.kind, lure.head.status, lure.head.len, lure_text);
     }
@@ -1217,21 +1289,46 @@ static void trace_export(uint32_t last)
     mc_sha256_final(&lure_hash, message.payloads);
     mc_ed25519_sign(MC_LINK_SEED, MC_LINK_PUBLIC, &message, sizeof message, signature);
     hex(text, message.root, sizeof message.root);
-    sddf_dprintf("sotfs: traza-firma {\"registros\":%lu,\"desde\":%lu,\"hasta\":%lu,\"generacion\":%lu,\"raiz\":\"%s\",", have - first + 1, first, have,
+    EXPORT("sotfs: traza-firma {\"registros\":%lu,\"desde\":%lu,\"hasta\":%lu,\"generacion\":%lu,\"raiz\":\"%s\",", have - first + 1, first, have,
                  info.generation, text);
     hex(text, message.records, sizeof message.records);
-    sddf_dprintf("\"sha256\":\"%s\",\"cargas\":%lu,", text, lures);
+    EXPORT("\"sha256\":\"%s\",\"cargas\":%lu,", text, lures);
     hex(text, message.payloads, sizeof message.payloads);
-    sddf_dprintf("\"sha256_cargas\":\"%s\",", text);
+    EXPORT("\"sha256_cargas\":\"%s\",", text);
     hex(text, signature, sizeof signature);
-    sddf_dprintf("\"clave\":\"%s\",\"firma\":\"%s\"}\n", MC_LINK_KEY_IS_EPHEMERAL ? "desarrollo" : "propia", text);
+    EXPORT("\"clave\":\"%s\",\"firma\":\"%s\"}\n", MC_LINK_KEY_IS_EPHEMERAL ? "desarrollo" : "propia", text);
     say_field("paquete forense: ", have - first + 1);
     say_field(" registros de sotTrace (", first);
     say_field(" a ", have);
     say_field(") y ", lures);
     say_field(" cargas de senuelos, generacion ", info.generation);
     say(MC_LINK_KEY_IS_EPHEMERAL ? ", firmado con la clave PUBLICA de desarrollo.\n" : ", firmado.\n");
+    if (to_web) {
+        say("Va hacia sot_web: se descarga del panel y se comprueba con tools/verify_forensic_bundle.py");
+        return;
+    }
     say("Salio por el serie: se comprueba afuera con tools/verify_forensic_bundle.py");
+}
+
+static void web_bundle_end(void)
+{
+    if (has_web) {
+        sot_ring_write(&web_ring, SOT_WEB_BUNDLE_END, sizeof SOT_WEB_BUNDLE_END - 1);
+        microkit_notify(CH_WEB);
+    }
+}
+
+/* `trace export`. Hacia el panel, el paquete termina SIEMPRE con el renglón de fin y un aviso, haya
+ * salido entero, a medias o nada (un error del almacén, o ningún registro): sot_web espera ese
+ * renglón para saber que sotfs ya terminó, y un paquete al que le falta la firma no verifica. */
+static void trace_export(uint32_t last, bool to_web)
+{
+    trace_export_lines(last, to_web);
+    export_to_web = false;
+    export_len = 0;
+    if (to_web) {
+        web_bundle_end();
+    }
 }
 
 /* ---- generaciones: fijar y verificar ---- */
@@ -1315,6 +1412,9 @@ static void request_start(const sot_ctl_req_t *q, const uint8_t *extra, uint32_t
         say_status();
     } else if (!mounted) {
         refuse(SOT_CTL_EBUSY, state_name());
+        if (q->op == SOT_CTL_FS_TRACE && q->arg[1]) {
+            web_bundle_end();       /* el panel espera el renglón de fin: un paquete vacío no verifica */
+        }
     } else if (q->op == SOT_CTL_LOG) {
         log_start();
     } else if (q->op == SOT_CTL_FS_MREPRO) {
@@ -1331,7 +1431,9 @@ static void request_start(const sot_ctl_req_t *q, const uint8_t *extra, uint32_t
         export_mrepro(q->arg[0]);
     } else if (q->op == SOT_CTL_FS_TRACE) {
         trace_drain();                  /* lo que ya llegó entra en el paquete */
-        trace_export(q->arg[0]);
+        trace_export(q->arg[0], q->arg[1] != 0);
+    } else if (q->op == SOT_CTL_FS_WEBTOKEN) {
+        web_token();
     } else if (q->op == SOT_CTL_FS_SNAPSHOT && q->arg[0] == SOT_FS_SNAPSHOT_PIN) {
         snapshot_take();
     } else if (q->op == SOT_CTL_FS_SNAPSHOT && q->arg[0] == SOT_FS_SNAPSHOT_RELEASE) {
@@ -1389,6 +1491,10 @@ void init(void)
     has_gate = gate_log_vaddr != 0;
     if (has_gate) {
         sot_ring_attach(&gate_log, (void *)gate_log_vaddr, L_FS_LOG_RING);
+    }
+    has_web = web_vaddr != 0;
+    if (has_web) {
+        sot_ring_init(&web_ring, (void *)web_vaddr, L_WEB_BUNDLE_RING);
     }
     has_trace = trace_vaddr != 0;
     if (has_trace) {
