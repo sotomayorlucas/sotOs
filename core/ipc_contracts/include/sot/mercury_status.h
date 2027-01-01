@@ -13,7 +13,9 @@
 
 enum { SOT_PROFILE_HARDENING = 0, SOT_PROFILE_DECEPTION = 1 };
 
-#define SOT_MERC_STATUS_SLOTS 4u           /* lugar en la página; hoy el gate gobierna 2 */
+#define SOT_MERC_STATUS_SLOTS 4u           /* lugar en los dos arreglos de v0.2 y v0.3 */
+#define SOT_MERC_STATUS_MORE 12u           /* lugar en los de v0.9: los slots 4 en adelante */
+#define SOT_MERC_STATUS_SLOTS_MAX (SOT_MERC_STATUS_SLOTS + SOT_MERC_STATUS_MORE)
 #define SOT_MERC_SLOT_ABSENT 0xffffffffu   /* el slot no existe en este sistema */
 
 typedef struct sot_merc_status {
@@ -37,7 +39,31 @@ typedef struct sot_merc_status {
     uint64_t decoy_reads;      /* lecturas no permitidas por la atenuación: contestadas con valores de la tabla */
     uint64_t decoy_writes;     /* escrituras no permitidas: contestadas como si se hubieran hecho */
     uint64_t slot_decoyed[SOT_MERC_STATUS_SLOTS];      /* señuelos de cualquier clase, por slot */
+    /* Agregado en v0.9 (al final): lo mismo para los slots que no entran en los arreglos de
+     * arriba. Se leen y se escriben con las funciones de abajo, que eligen el arreglo. */
+    uint32_t more_attenuation[SOT_MERC_STATUS_MORE];
+    uint64_t more_decoyed[SOT_MERC_STATUS_MORE];
 } sot_merc_status_t;
+_Static_assert(sizeof(sot_merc_status_t) <= 0x1000, "la pagina de estado es una pagina");
+
+static inline uint32_t sot_merc_slot_attenuation(const sot_merc_status_t *s, uint32_t slot)
+{
+    return slot < SOT_MERC_STATUS_SLOTS ? s->slot_attenuation[slot] : s->more_attenuation[slot - SOT_MERC_STATUS_SLOTS];
+}
+static inline uint64_t sot_merc_slot_decoyed(const sot_merc_status_t *s, uint32_t slot)
+{
+    return slot < SOT_MERC_STATUS_SLOTS ? s->slot_decoyed[slot] : s->more_decoyed[slot - SOT_MERC_STATUS_SLOTS];
+}
+static inline void sot_merc_slot_set(sot_merc_status_t *s, uint32_t slot, uint32_t attenuation, uint64_t decoyed)
+{
+    if (slot < SOT_MERC_STATUS_SLOTS) {
+        s->slot_attenuation[slot] = attenuation;
+        s->slot_decoyed[slot] = decoyed;
+    } else {
+        s->more_attenuation[slot - SOT_MERC_STATUS_SLOTS] = attenuation;
+        s->more_decoyed[slot - SOT_MERC_STATUS_SLOTS] = decoyed;
+    }
+}
 
 /* El tamaño de la página en v0.2: un lector compilado entonces copia este prefijo y lo
  * que lee sigue valiendo. */

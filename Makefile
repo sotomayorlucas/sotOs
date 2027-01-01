@@ -71,7 +71,7 @@ IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf compositor.elf sotos_term.elf 
           lucas_slot.elf lucas_slot2.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf twin_slot2.elf \
           lucas_slot3.elf twin_slot3.elf \
           sot_launcher.elf mercury_ui.elf \
-          virtio_blk_drv.elf sotfs.elf shadow_tick.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf)
+          virtio_blk_drv.elf sotfs.elf shadow_tick.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf) $(if $(HAS_DAVE),dave_slot.elf)
 ELFS   := $(addprefix $(B)/,$(IMAGES))
 
 all: $(B)/loader.img
@@ -192,8 +192,10 @@ $(eval $(call SOTDB_FFI,$(B)/sotdb_ffi,--target $(RUST_TARGET),))
 $(eval $(call SOTDB_FFI,$(B)/probe/sotdb_ffi,--target $(RUST_TARGET),--cfg sotdb_panic_probe))
 $(eval $(call SOTDB_FFI,$(B)/host/sotdb_ffi,,--cfg sotdb_panic_probe))
 
-SOTFS_CFLAGS := -Imercury/capsules -Icore/sotdb/ffi
-SOTFS_OBJ := $(patsubst %,$(O)/core/sotfs/%.o,sotfs_pd sotfs store crc64) $(O)/mercury/capsules/sha256.o
+SOTFS_CFLAGS := -Imercury/capsules -Icore/sotdb/ffi -I$(B)/gen/keys
+# Firma los paquetes de evidencia (sot/export.h): enlaza Ed25519 y es el único con la semilla `sotfs`.
+SOTFS_OBJ := $(patsubst %,$(O)/core/sotfs/%.o,sotfs_pd sotfs store crc64) $(O)/mercury/capsules/sha256.o \
+             $(O)/mercury/capsules/ed25519.o
 $(O)/core/sotfs/%.o: CFLAGS += $(SOTFS_CFLAGS)
 $(B)/sotfs.elf: $(SOTFS_OBJ) $(B)/sotdb_ffi/libsotdb_ffi.a $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) --gc-sections $(filter %.o,$^) $(B)/sotdb_ffi/libsotdb_ffi.a $(LIBS) -o $@
@@ -242,7 +244,8 @@ $(B)/gen/%.cvm1: mercury/langsec/grammars/%.comic $(B)/comic-rs
 CAPS_OPEN_OBJ := $(patsubst %,$(O)/mercury/capsules/%.o,sha256 ed25519 node_id capsule_open)
 CAPS_SEAL_OBJ := $(CAPS_OPEN_OBJ) $(O)/mercury/capsules/capsule_seal.o
 # Claves por enlace (tools/mkkeys.c): de keys/<enlace>.seed si existe; si no, efímeras públicas.
-LINKS    := gate_slot0 gate_slot1 gate_slot2 gate_slot3 shadow_twin0 shadow_twin2 shadow_twin3
+LINKS    := gate_slot0 gate_slot1 gate_slot2 gate_slot3 gate_slot4 shadow_twin0 shadow_twin2 shadow_twin3 \
+            images sotfs
 KEYS_DIR ?= keys
 # El nombre del sello lleva la lista de enlaces: agregar uno regenera las cabeceras.
 empty :=
@@ -256,6 +259,8 @@ $(KEY_H): $(B)/mkkeys $(wildcard $(KEYS_DIR)/*.seed)
 	$(Q)$(B)/mkkeys $(B)/gen/keys $(KEYS_DIR) $(LINKS)
 	@touch $@
 $(CAPS_SEAL_OBJ) $(O)/mercury/gate/gate.o: $(CONTRACT_H) $(KEY_H)
+# sotfs firma la evidencia. La regla está acá, y no con las suyas, porque KEY_H recién existe ahora.
+$(O)/core/sotfs/sotfs_pd.o $(O)/core/sotfs/sotfs_pd_probe.o: $(KEY_H)
 $(O)/mercury/%.o: CFLAGS += -Imercury/capsules -Imercury/dnp3 -Imercury/resp -I$(B)/gen/keys
 # DNP3: la etapa de enlace escrita a mano y la tabla de funciones. Las usan el gate y Shadow Twin.
 DNP3_OBJ := $(patsubst %,$(O)/mercury/dnp3/%.o,dnp3_link dnp3_app)
@@ -440,17 +445,46 @@ $(O)/execution/lucas/guest_image_resp.o: execution/lucas/guest_image.S $(B)/gues
 $(O)/execution/lucas/lucas_slot3.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) $(LUCAS_RESP) -DSLOT_NODE_NAME='"sotos/slot/3"' \
-	    -DSLOT_PEER_NAME='"sotos/pd/mercury_gate"' -DSLOT_LINK_PK_HEADER='"gate_slot3_pk.h"' -c -o $@ $<
+	    -DSLOT_PEER_NAME='"sotos/pd/mercury_gate"' -DSLOT_LINK_PK_HEADER='"gate_slot3_pk.h"' \
+	    -DSLOT_IMAGE_NUMBER=3 -Icore/image -c -o $@ $<
 $(O)/execution/lucas/lucas_twin3.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) $(LUCAS_RESP) $(LUCAS_TWIN) -DSLOT_NODE_NAME='"sotos/twin/3"' \
 	    -DSLOT_LINK_PK_HEADER='"shadow_twin3_pk.h"' -c -o $@ $<
 $(B)/lucas_slot3.elf $(B)/twin_slot3.elf: $(O)/execution/lucas/guest_image_resp.o $(LUCAS_COMMON) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
-$(B)/lucas_slot3.elf: $(O)/execution/lucas/lucas_slot3.o
+# El slot 3 puede además cargar su programa desde sotDB (sot/image.h): recibe la imagen firmada y
+# la verifica. Su gemelo no: corre siempre el del sistema.
+IMAGE_OBJ := $(O)/core/image/image_intake.o
+$(IMAGE_OBJ): CFLAGS += -Imercury/capsules
+$(B)/lucas_slot3.elf: $(O)/execution/lucas/lucas_slot3.o $(IMAGE_OBJ)
 $(B)/twin_slot3.elf: $(O)/execution/lucas/lucas_twin3.o
 $(B)/sotbox_stub.elf: $(O)/execution/lucas/stub.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+
+# ---- slot dAVE: un programa de Windows + el servidor de su API ----
+# El programa es un PE32+ ARM64 de consola que compila el mismo rustc fijado, para el destino
+# aarch64-pc-windows-msvc y con el enlazador que trae. No hace falta nada de Microsoft: los
+# imports salen de los nombres (raw-dylib). Con /Brepro el archivo no lleva fecha. Existe donde
+# la placa lo declara (HAS_DAVE en board.mk).
+DAVE_GUEST := $(B)/guest/gauge.exe
+$(B)/guest/gauge2.exe: DAVE_CFG := --cfg gauge_v2
+$(DAVE_GUEST) $(B)/guest/gauge2.exe: execution/dave/guest/gauge.rs
+	@mkdir -p $(dir $@)
+	$(Q)$(RUSTC) --edition 2021 -D warnings -A non_snake_case --target aarch64-pc-windows-msvc -C panic=abort -C opt-level=2 \
+	    --check-cfg "cfg(gauge_v2)" $(DAVE_CFG) \
+	    -C linker=rust-lld -C link-arg=/entry:mainCRTStartup -C link-arg=/subsystem:console -C link-arg=/nodefaultlib \
+	    -C link-arg=/debug:none -C link-arg=/Brepro $< -o $@
+ifneq ($(HAS_DAVE),)
+$(O)/execution/dave/%.o: CFLAGS += -Imercury/capsules -Iexecution/lucas -Icore/image -I$(B)/gen/keys
+$(O)/execution/dave/dave.o: $(CONTRACT_H) $(KEY_H)
+$(O)/execution/dave/guest_image.o: execution/lucas/guest_image.S $(DAVE_GUEST)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(DAVE_GUEST)"' -c -o $@ $<
+$(B)/dave_slot.elf: $(patsubst %,$(O)/execution/dave/%.o,dave pe_image slot_link guest_image) $(O)/execution/lucas/capsule_intake.o \
+                    $(IMAGE_OBJ) $(CAPS_OPEN_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+endif
 
 $(B)/sotos_term.elf: $(O)/userland/sotos-term/main.o $(UI_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -464,7 +498,7 @@ $(B)/mercury_ui.elf: $(O)/userland/mercury-ui/main.o $(UI_OBJ) $(B)/libsddf_util
 $(B)/gen/sdf_manifest.h: $(SDF) tools/gen_manifest.py
 	@mkdir -p $(dir $@)
 	$(Q)python3 tools/gen_manifest.py $< $@ sotsh_orch
-SOTSH_OBJ := $(O)/userland/sotsh/main.o $(O)/userland/sotsh/history.o $(O)/core/orch/orch.o
+SOTSH_OBJ := $(O)/userland/sotsh/main.o $(O)/userland/sotsh/history.o $(O)/core/orch/orch.o $(O)/core/orch/image_load.o
 $(SOTSH_OBJ): $(B)/gen/sdf_manifest.h
 $(B)/sotsh_orch.elf: $(SOTSH_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -517,11 +551,18 @@ $(NANO)/vm.dtb: execution/sothyper/guest/nanovm.dts
 	$(Q)$(DTC) -q -I dts -O dtb $< > $@
 $(NANO)/rootfs.cpio.gz: $(TP)/rootfs-img.tar.gz.d/rootfs.cpio.gz $(B)/guest/modbus_server.elf \
                         $(B)/guest/wl_proxy.elf $(B)/guest/wl_demo.elf \
-                        execution/sothyper/guest/S45sotbox tools/mkinitrd_overlay.py
+                        execution/sothyper/guest/S45sotbox execution/sothyper/guest/ventana execution/sothyper/guest/havoc.cfg \
+                        tools/mkinitrd_overlay.py $(NANO)/apps/.list
 	@mkdir -p $(NANO)
 	$(Q)python3 tools/mkinitrd_overlay.py $< $@ usr/bin/modbus_server=$(B)/guest/modbus_server.elf:755 \
 	    usr/bin/wl_proxy=$(B)/guest/wl_proxy.elf:755 usr/bin/wl_demo=$(B)/guest/wl_demo.elf:755 \
-	    etc/init.d/S45sotbox=execution/sothyper/guest/S45sotbox:755
+	    etc/init.d/S45sotbox=execution/sothyper/guest/S45sotbox:755 \
+	    usr/bin/ventana=execution/sothyper/guest/ventana:755 opt/alpine/etc/havoc.cfg=execution/sothyper/guest/havoc.cfg:644 \
+	    $$(cat $(NANO)/apps/.list)
+# Los programas de Linux de verdad (paquetes de Alpine fijados en pins.lock), en /opt/alpine del invitado.
+APKS := $(wildcard $(TP)/apk-*.apk)
+$(NANO)/apps/.list: tools/guest_apps.py $(APKS) third_party/pins.lock
+	$(Q)python3 -I tools/guest_apps.py $(NANO)/apps $(APKS)
 $(NANO)/images.o: $(NANO)/vm.dtb $(NANO)/rootfs.cpio.gz
 	$(Q)$(CC) -c -x assembler-with-cpp \
 	    -DGUEST_KERNEL_IMAGE_PATH='"$(TP)/linux-img.tar.gz.d/Image"' \
@@ -555,10 +596,11 @@ NANO_SDF := system/clementina_nanovm.system
 $(NANO)/gen/sdf_manifest.h: $(NANO_SDF) tools/gen_manifest.py
 	@mkdir -p $(dir $@)
 	$(Q)python3 tools/gen_manifest.py $< $@ sotsh_orch
-NANO_SOTSH_OBJ := $(NANO)/obj/sotsh_main.o $(NANO)/obj/sotsh_history.o $(NANO)/obj/orch.o
+NANO_SOTSH_OBJ := $(NANO)/obj/sotsh_main.o $(NANO)/obj/sotsh_history.o $(NANO)/obj/orch.o $(NANO)/obj/image_load.o
 $(NANO)/obj/sotsh_main.o: userland/sotsh/main.c
 $(NANO)/obj/sotsh_history.o: userland/sotsh/history.c
 $(NANO)/obj/orch.o: core/orch/orch.c
+$(NANO)/obj/image_load.o: core/orch/image_load.c
 $(NANO_SOTSH_OBJ): $(NANO)/gen/sdf_manifest.h
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) -I$(NANO)/gen $(CFLAGS) -c -o $@ $(filter %.c,$^)
@@ -597,7 +639,7 @@ QEMU_BASE := $(QEMU_MACHINE) $(subst @IMAGE@,$(B)/loader.img,$(QEMU_IMAGE)) \
     -device virtio-gpu-device,bus=virtio-mmio-bus.$(BUS_GPU),edid=off,blob=off,max_outputs=1,indirect_desc=off,event_idx=off \
     -device virtio-keyboard-device,bus=virtio-mmio-bus.$(BUS_KBD) \
     -device virtio-tablet-device,bus=virtio-mmio-bus.$(BUS_TABLET) \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-:6379 \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-:6379,hostfwd=tcp:127.0.0.1:55020-:5030 \
     -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.$(BUS_NET) \
     -drive file=$(SOTFS_IMG),if=none,format=raw,id=sotfs0 \
     -device virtio-blk-device,drive=sotfs0,bus=virtio-mmio-bus.$(BUS_BLK)
@@ -661,12 +703,42 @@ $(B)/host/store_test: tests/host/store_test.c core/sotfs/store.c core/sotfs/stor
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/sotfs -Icore/sotdb/ffi -Imercury/capsules -o $@ $(filter %.c,$^) \
 	    $(B)/host/sotdb_ffi/libsotdb_ffi.a -lpthread
+# Las herramientas del host de v0.9: firmar la imagen de un programa y guardarla en un disco apagado.
+$(B)/host/sotimg: tools/sotimg.c mercury/capsules/ed25519.c mercury/capsules/sha256.c core/ipc_contracts/include/sot/image.h $(KEY_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Icore/ipc_contracts/include -Imercury/capsules -I$(B)/gen/keys -o $@ $(filter %.c,$^)
+$(B)/host/sotfs_put: tools/sotfs_put.c core/sotfs/store.c $(SOTFS_SRC) core/sotfs/store.h core/sotfs/sotfs.h \
+                     mercury/capsules/sha256.c $(B)/host/sotdb_ffi/libsotdb_ffi.a
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Icore/sotfs -Icore/sotdb/ffi -Imercury/capsules -o $@ $(filter %.c,$^) \
+	    $(B)/host/sotdb_ffi/libsotdb_ffi.a -lpthread
+# El receptor de imágenes del slot, contra imágenes bien y mal firmadas.
+$(B)/host/image_test: tests/host/image_test.c core/image/image_intake.c core/image/image_intake.h mercury/capsules/ed25519.c \
+                      mercury/capsules/sha256.c core/ipc_contracts/include/sot/image.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Icore/image -Imercury/capsules -o $@ $(filter %.c,$^)
+# Dos imágenes para tests/evidence_qemu.py: otra versión del almacén clave-valor, que arranca con
+# una clave más, y otra del programa de Windows, cuyos registros empiezan en 2000.
+$(B)/guest/resp/kv_server_v2.o: $(GUEST)/resp/kv_server.c $(B)/guest/resp/kv_server.o
+	$(Q)$(CC) $(KV_CFLAGS) -Wall -Wextra -DKV_IMAGE_VERSION='"2"' -c -o $@ $<
+$(B)/guest/kv_server_v2.elf: $(subst kv_server.o,kv_server_v2.o,$(KV_OBJ)) $(GUEST)/link.ld
+	$(Q)$(LD) -static --gc-sections -s -z max-page-size=4096 -T $(GUEST)/link.ld $(filter %.o,$^) -o $@
+$(B)/images/kv2.img: $(B)/guest/kv_server_v2.elf $(B)/host/sotimg
+	@mkdir -p $(dir $@)
+	$(Q)$(B)/host/sotimg 3 2 $< $@
+$(B)/images/gauge2.img: $(B)/guest/gauge2.exe $(B)/host/sotimg
+	@mkdir -p $(dir $@)
+	$(Q)$(B)/host/sotimg 4 2 $< $@
 $(B)/host/capsule_test: tests/host/capsule_test.c $(CAPS_SRC) $(CONTRACT_H)
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O2 -Wall -Wextra -Imercury/capsules -I$(B)/gen -o $@ $(filter %.c,$^)
 $(B)/host/loader_test: tests/host/loader_test.c execution/lucas/guest_loader.c
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/lucas -Iexecution/lucas/arch/$(ARCH) -o $@ $^
+# El cargador de PE32+ de dAVE, con el ejecutable de verdad: lógica pura, en cualquier arquitectura.
+$(B)/host/pe_test: tests/host/pe_test.c execution/dave/pe_image.c execution/dave/pe_image.h execution/dave/dave_api.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Iexecution/dave -o $@ $(filter %.c,$^)
 $(B)/host/ring_test: tests/host/ring_test.c core/ipc_contracts/include/sot/ring.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Icore/ipc_contracts/include -o $@ $<
@@ -703,7 +775,7 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(B)/host/image_test $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf $(B)/guest/kv_server.elf
 # Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).

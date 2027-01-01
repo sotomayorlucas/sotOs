@@ -25,6 +25,8 @@ GPU_REGS_FROM_BUILD :=
 GPU_DRV_CFLAGS :=
 # sotHyper (slot 1): libvmm 0.2.0 tiene soporte para esta arquitectura.
 HAS_SOTHYPER := 1
+# dAVE (slot 4): hay Windows para ARM64, y el rustc fijado sabe producir sus ejecutables.
+HAS_DAVE := 1
 
 # ---- QEMU ----
 # El cargador de Microkit entra por el dispositivo `loader`; el kernel corre en EL2.

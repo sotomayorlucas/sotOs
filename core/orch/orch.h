@@ -32,7 +32,7 @@ orch_peer_t *orch_peer_by_ch(int ch);
 /* Envía un pedido. false si no hay capacidad o el anillo está lleno. */
 bool orch_request(orch_peer_t *p, uint16_t op, uint32_t a0, uint32_t a1);
 /* Lo mismo, con hasta ORCH_DATA_MAX bytes a continuación del pedido. */
-#define ORCH_DATA_MAX 256u
-bool orch_request_data(orch_peer_t *p, uint16_t op, uint32_t a0, const void *data, uint32_t len);
+#define ORCH_DATA_MAX 1024u
+bool orch_request_data(orch_peer_t *p, uint16_t op, uint32_t a0, uint32_t a1, const void *data, uint32_t len);
 /* 1 si copió una respuesta a *r, 0 si no hay. */
 int orch_poll(orch_peer_t *p, sot_ctl_resp_t *r);

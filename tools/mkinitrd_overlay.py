@@ -9,6 +9,9 @@ archivo cpio `newc`, comprimido con gzip, con los archivos propios de sotHyper.
 Así no hace falta ser root para recrear los nodos de dispositivo del original,
 y el archivo pinneado en third_party/_cache queda intacto.
 
+Los directorios que falten en el de referencia los crea este: el kernel no lo
+hace solo. Los que ya están no se nombran, para no cambiarles los permisos.
+
 El resultado es reproducible: dueño 0:0, mtime 0, orden de los argumentos.
 
 uso: mkinitrd_overlay.py <rootfs.cpio.gz> <salida> <ruta-en-invitado>=<archivo>:<modo-octal>...
@@ -32,15 +35,45 @@ def entry(ino, name, mode, data):
     return out
 
 
+def directories(base):
+    """Los directorios que trae un cpio newc comprimido."""
+    found, at = set(), 0
+    data = gzip.decompress(base)
+    while data[at:at + 6] == b'070701':
+        field = [int(data[at + 6 + 8 * i:at + 14 + 8 * i], 16) for i in range(13)]
+        mode, size, name_size = field[1], field[6], field[11]
+        name = data[at + 110:at + 110 + name_size - 1].decode()
+        if name == 'TRAILER!!!':
+            break
+        if mode & 0o170000 == 0o040000:
+            found.add(name.lstrip('./'))
+        at = (at + 110 + name_size + 3 & ~3) + size + 3 & ~3
+    return found
+
+
+def parents(path):
+    """'a/b/c' -> ['a', 'a/b']"""
+    parts = path.split('/')[:-1]
+    return ['/'.join(parts[:i + 1]) for i in range(len(parts))]
+
+
 def main():
     if len(sys.argv) < 4:
         print(__doc__)
         return 2
     base, out_path = sys.argv[1], sys.argv[2]
-    archive = b''
-    for ino, spec in enumerate(sys.argv[3:], start=1):
+    archive, ino = b'', 0
+    with open(base, 'rb') as f:
+        known = directories(f.read())
+    for spec in sys.argv[3:]:
         guest_path, rest = spec.split('=', 1)
         host_path, mode = rest.rsplit(':', 1)
+        for directory in parents(guest_path.lstrip('/')):
+            if directory not in known:
+                known.add(directory)
+                ino += 1
+                archive += entry(ino, directory, 0o040755, b'')
+        ino += 1
         with open(host_path, 'rb') as f:
             archive += entry(ino, guest_path.lstrip('/'), 0o100000 | int(mode, 8), f.read())
     archive += entry(0, 'TRAILER!!!', 0, b'')

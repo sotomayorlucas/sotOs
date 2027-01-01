@@ -11,6 +11,7 @@
  * Desde v0.6 los `.mrepro` y los blobs viven en sotDB, dentro de sotfs: las
  * operaciones 32 a 35 no cambiaron de número, de argumentos ni de forma de
  * respuesta. Las dos de abajo (36 y 37) son nuevas y se agregaron al final.
+ * v0.9 agregó, también al final, la 38 y la 39.
  */
 #pragma once
 #include <stdint.h>
@@ -22,6 +23,8 @@ enum {
     SOT_CTL_FS_GET = 35,      /* lee un blob verificando su SHA-256. Sigue: nombre */
     SOT_CTL_FS_SNAPSHOT = 36, /* arg[0] = SOT_FS_SNAPSHOT_*: fija la generación confirmada de sotDB, o suelta las fijadas */
     SOT_CTL_FS_VERIFY = 37,   /* recorre y verifica el árbol entero de sotDB: la generación confirmada y las fijadas */
+    SOT_CTL_FS_CHUNK = 38,    /* arg[0] = índice. Sigue: nombre. Contesta el largo del blob (u32 LE) y ese trozo, en crudo */
+    SOT_CTL_FS_EXPORT = 39,   /* arg[0] = n: el n-ésimo `.mrepro` más nuevo como paquete firmado (sot/export.h), en base64 */
 };
 
 /* arg[0] de SOT_CTL_FS_SNAPSHOT. */

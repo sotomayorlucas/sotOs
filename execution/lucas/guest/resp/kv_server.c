@@ -136,6 +136,18 @@ static entry_t *find_or_add(const arg_t *key)
     return e;
 }
 
+/* La clave "version" de la imagen con la que se prueba cargar desde sotDB (Makefile). La del
+ * sistema no la define y arranca vacía. */
+static void preload(void)
+{
+#ifdef KV_IMAGE_VERSION
+    static const arg_t key = { .type = REDIS_REPLY_STRING, .len = 7, .text = "version" };
+    entry_t *e = find_or_add(&key);
+    strcpy(e->value, KV_IMAGE_VERSION);
+    e->len = (int)strlen(KV_IMAGE_VERSION);
+#endif
+}
+
 /* ------------------------------------------------------------------ */
 /* Comandos                                                            */
 /* ------------------------------------------------------------------ */
@@ -299,6 +311,7 @@ int main(int argc, char **argv)
         printf("kv_server: no pude escuchar en %d (errno %d)\n", port, errno);
         return 1;
     }
+    preload();
     printf("kv_server: hiredis 0.14.1, escuchando en :%d\n", port);
     for (;;) {
         int s = accept(listener, NULL, NULL);

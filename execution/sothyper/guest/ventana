@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# ventana: abre un programa gráfico en el escritorio de sotOs. Corre adentro de la nanoVM.
+#
+#   ventana terminal        havoc, con una consola de este Linux
+#   ventana visor [archivo] swayimg, con esa imagen (o una de muestra)
+#   ventana demo            el cliente de prueba wl_demo
+#
+# Cada programa tiene su socket Wayland y su túnel (guest/S45sotbox), y por eso los tres pueden
+# estar abiertos a la vez. Los dos primeros son binarios de Alpine sin modificar.
+export XDG_RUNTIME_DIR=/run/sot HOME=/root XDG_CONFIG_HOME=/opt/alpine/etc
+# El mapa de teclado llega por el protocolo, pero libxkbcommon no arranca si su directorio no existe.
+export XKB_CONFIG_ROOT=/opt/alpine/etc
+case "$1" in
+terminal)
+    export WAYLAND_DISPLAY=wayland-1 SHELL=/bin/sh TERM=xterm PS1='nanovm\$ '
+    exec /opt/alpine/bin/havoc -c /opt/alpine/etc/havoc.cfg
+    ;;
+visor)
+    export WAYLAND_DISPLAY=wayland-2
+    exec /opt/alpine/bin/swayimg "${2:-/opt/alpine/share/muestra.png}"
+    ;;
+demo)
+    export WAYLAND_DISPLAY=wayland-0
+    exec /usr/bin/wl_demo
+    ;;
+*)
+    echo "uso: ventana terminal | visor [archivo] | demo" >&2
+    exit 2
+    ;;
+esac

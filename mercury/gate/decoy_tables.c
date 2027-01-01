@@ -67,6 +67,16 @@ const decoy_table_t decoy_table_slot1 = {
     .rejects = common_rejects, .nrejects = COUNT(common_rejects), .default_exception = EXC_DEVICE_FAILURE,
 };
 
+/* slot 4: aparenta el nivel de un tanque en una terminal vieja. */
+static const decoy_range_t slot4_ranges[] = {
+    { DECOY_HOLDING,  0,   16, 640, 0 },        /* nivel y consignas, quietos */
+    { DECOY_INPUT,    0,   16, 1012, 1 },
+};
+const decoy_table_t decoy_table_slot4 = {
+    .name = "tanque", .ranges = slot4_ranges, .nranges = COUNT(slot4_ranges), .fill = 0,
+    .rejects = common_rejects, .nrejects = COUNT(common_rejects), .default_exception = EXC_DEVICE_FAILURE,
+};
+
 /* slot 2 (DNP3): aparenta la celda de un alimentador de una subestación. */
 static const uint8_t slot2_binaries[] = {       /* 0x81: en línea y cerrado; 0x01: en línea y abierto */
     0x81, 0x01, 0x81, 0x81, 0x01, 0x01,

@@ -9,6 +9,7 @@
 #include "sha256.h"
 
 static const char K_MREPRO[] = "mrepro/";
+static const char K_EXPORT[] = "meta/export";
 static const char K_NEXT[] = "meta/mrepro-next";
 static const char K_MANIFEST[] = "manifest/";
 static const char K_BLOB[] = "blob/";
@@ -428,6 +429,62 @@ store_err_t store_blob_get(store_t *st, const char *name, uint8_t *out, uint32_t
     }
     *out_len = info->len < cap ? info->len : cap;
     return STORE_OK;
+}
+
+store_err_t store_blob_chunk(store_t *st, const char *name, uint32_t index, uint8_t *out, uint32_t *out_len,
+                             store_blob_info_t *info)
+{
+    key_t key;
+    *out_len = 0;
+    if (!readable(st)) return STORE_E_STATE;
+    if (!name_ok(name)) return STORE_E_INVAL;
+    store_err_t found = manifest_read(st, name, info);
+    if (found != STORE_OK) return found;
+    if (index >= info->chunks) return STORE_E_NOTFOUND;
+    uint32_t off = index * STORE_CHUNK;
+    uint32_t want = info->len - off < STORE_CHUNK ? info->len - off : STORE_CHUNK;
+    key_chunk(&key, name, index);
+    int rc = sotdb_get(key.bytes, key.len, out, STORE_CHUNK, out_len);
+    if (rc == 1 && *out_len == want) return STORE_OK;
+    *out_len = 0;
+    return fail(st, rc < 0 && rc != SOTDB_E_BUFFER ? rc : SOTDB_E_CORRUPT);
+}
+
+/* ------------------------------------------------------------------ */
+/* Paquetes de evidencia                                               */
+/* ------------------------------------------------------------------ */
+
+#define EXPORT_BYTES 40u        /* número (u64 LE) y SHA-256 */
+
+store_err_t store_export_last(store_t *st, uint64_t *counter, uint8_t digest[32])
+{
+    uint8_t val[EXPORT_BYTES];
+    uint32_t len = 0;
+    *counter = 0;
+    memset(digest, 0, 32);
+    if (st->state != STORE_ST_OPEN) return STORE_E_STATE;
+    int rc = sotdb_get((const uint8_t *)K_EXPORT, sizeof K_EXPORT - 1, val, sizeof val, &len);
+    if (rc == 0) return STORE_OK;
+    if (rc < 0 || len != sizeof val) return fail(st, rc < 0 && rc != SOTDB_E_BUFFER ? rc : SOTDB_E_CORRUPT);
+    *counter = get64le(val);
+    memcpy(digest, val + 8, 32);
+    return STORE_OK;
+}
+
+store_err_t store_export_commit(store_t *st, uint64_t counter, const uint8_t digest[32])
+{
+    uint64_t last;
+    uint8_t val[EXPORT_BYTES], ignored[32];
+    store_err_t had = store_export_last(st, &last, ignored);
+    if (had != STORE_OK) return had;
+    if (counter != last + 1) return STORE_E_INVAL;
+    put64le(val, counter);
+    memcpy(val + 8, digest, 32);
+    int rc = sotdb_begin();
+    if (rc == SOTDB_OK) {
+        rc = sotdb_put((const uint8_t *)K_EXPORT, sizeof K_EXPORT - 1, val, sizeof val);
+    }
+    return rc == SOTDB_OK ? commit(st) : write_failed(st, rc);
 }
 
 /* ------------------------------------------------------------------ */

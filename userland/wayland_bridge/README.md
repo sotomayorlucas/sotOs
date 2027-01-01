@@ -99,6 +99,11 @@ le da es dibujar dentro de sus propias ventanas.
   `xdg-shell` con libwayland (sus interfaces las genera `wayland-scanner`, que
   no está en esta máquina), ni libwayland dentro del invitado, ni libwayland a
   través del túnel de sotHyper.
+- **Desde v0.9, dos programas de Linux de verdad**: la terminal `havoc` 0.7.0 y el
+  visor `swayimg` 4.7, binarios de Alpine sin modificar, con la
+  libwayland-client y la libxkbcommon de Alpine, dentro de la nanoVM y con
+  `xdg-shell` (`tests/desktop_apps_qemu.py`). Lo que dice el punto anterior sobre
+  hasta dónde se llegó con libwayland vale para la prueba del host, que no cambió.
 - **No corre GTK ni SDL.** El invitado ya es un Linux, que era lo que faltaba
   del lado del cliente; lo que falta ahora está del lado del compositor (la
   lista de abajo) y en el rootfs de referencia, que no trae esas bibliotecas.
@@ -107,8 +112,9 @@ le da es dibujar dentro de sus propias ventanas.
 ## Límites
 
 - Mensajes de hasta 1024 bytes (`SOT_WL_MSG_MAX`); Wayland admite 4096.
-- Un cliente por slot; hasta 4 pools y 64 objetos seguidos por el puente; hasta
-  4 ventanas por cliente en el compositor.
+- Un cliente por puente; hasta 4 pools y 64 objetos seguidos por él; hasta 4
+  ventanas por cliente en el compositor. En el slot 1 hay tres puentes desde v0.9,
+  uno por cliente, cada uno con su túnel, sus anillos y su región de píxeles.
 - La suma de los pools de un cliente no pasa de 4 MiB (la región shm): eso es
   una sola superficie de 1024x1024, o varias más chicas.
 - **Costo de los píxeles en sotHyper.** Cada cuadro se copia del pool del
@@ -154,14 +160,14 @@ En orden; cada uno es verificable por separado.
 2. **Lo que un toolkit pide y el compositor no tiene:** `wl_output`,
    `wl_subcompositor`, `wl_data_device_manager`, `xdg_wm_base` versión 2 o más
    con popups (`xdg_positioner`), `wl_surface.set_buffer_scale`,
-   `xdg_decoration` (para que el cliente no dibuje su propio marco), repetición
-   de teclas (`wl_keyboard.repeat_info`) y cursores (`wl_pointer.set_cursor`
+   `xdg_decoration` (para que el cliente no dibuje su propio marco), cursores (`wl_pointer.set_cursor`
    hoy se ignora). SDL con el backend `wayland` y render por software necesita
    menos que GTK: es el primer objetivo razonable.
 3. **Un rootfs con esas bibliotecas** para el invitado (el de referencia de
    libvmm es un Buildroot mínimo), y más de 4 MiB de pools.
-4. **Mensajes de 4096 bytes** (`SOT_WL_MSG_MAX`) y más de un cliente por slot
-   (hoy el segundo espera en la cola del socket del proxy).
+4. **Mensajes de 4096 bytes** (`SOT_WL_MSG_MAX`), y un número de clientes que no
+   haya que fijar en el SDF (hoy son tres; el cuarto espera en la cola del socket
+   de un proxy).
 5. **Rendimiento.** Una ventana de memoria compartida entre el proxy y el VMM
    en lugar de mandar los píxeles por la consola, daño parcial de punta a
    punta (el compositor hoy repinta la ventana entera), o dmabuf.

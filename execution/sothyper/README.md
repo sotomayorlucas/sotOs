@@ -180,6 +180,24 @@ Con el slot detenido o reiniciado, el VMM cierra la conexión y el compositor
 cierra las ventanas. En el perfil sin escritorio el VMM no tiene anillos hacia
 un compositor y le contesta al proxy que corte.
 
+**Tres clientes a la vez (v0.9).** El invitado tiene tres túneles (`/dev/hvc1`,
+`hvc2` y `hvc3`), cada uno con su `wl_proxy`, su socket (`wayland-0`, `1` y `2`),
+y del lado del host su puente, su canal, sus anillos y su región de píxeles. El
+primero lo usa `wl_demo`, que arranca solo. Los otros dos son para programas de
+Linux de verdad, que se abren desde la consola del invitado:
+
+```
+sotsh> slot 1 send root
+sotsh> slot 1 send ventana terminal &
+sotsh> slot 1 send ventana visor &
+```
+
+`terminal` es havoc 0.7.0 y `visor`, swayimg 4.7: binarios de Alpine Linux 3.23
+sin modificar, fijados en `third_party/pins.lock` y puestos en `/opt/alpine` del
+invitado por `tools/guest_apps.py`. El rootfs de referencia es glibc y ellos son
+musl; conviven porque cada uno nombra a su cargador. El initramfs quedó en 15,2
+de los 16 MiB que el device tree le reserva.
+
 ### Control
 
 `sot/ctl.h`, como un slot LucAs, con el alias `slot1`:
@@ -312,8 +330,8 @@ y que el gate no tiene observadores a quienes avisar (N8).
   para todos es el contrato: lo rechazado no llega al invitado. Un gemelo desechable de un
   kernel entero es otro problema (P-09).
 - **Ventanas: lo que hay es chico y lento, a propósito.**
-  - Un cliente Wayland por slot, hasta 4 pools y 4 ventanas, y la suma de los
-    pools no pasa de 4 MiB (la región shm del slot): eso es una sola
+  - Tres clientes Wayland, cada uno con hasta 4 pools y 4 ventanas, y la suma de
+    los pools de un cliente no pasa de 4 MiB (su región shm): eso es una sola
     superficie de 1024x1024, o varias más chicas. Un pool solo puede crecer si
     es el último que se abrió. Mensajes Wayland de hasta 1024 bytes.
   - Los píxeles se copian tres veces (pool → trama → espejo → región shm) y el
@@ -321,8 +339,8 @@ y que el gate no tiene observadores a quienes avisar (N8).
     salida de VM. El proxy recorre todos los pools en cada tanda de pedidos del
     cliente para ver qué cambió. No se midió nada. Alcanza para un cliente que
     redibuja cuando le llega un evento; no para video, juegos ni animación.
-  - Es un cliente Wayland de socket (`wl_demo`), no GTK ni SDL: al compositor
-    le faltan las interfaces que un toolkit exige
+  - Corren `wl_demo`, `havoc` y `swayimg`; no se probó nada con GTK ni SDL: al
+    compositor le faltan las interfaces que un toolkit exige
     ([lista](../../userland/wayland_bridge/README.md)), y al rootfs de
     referencia, las bibliotecas.
   - El proxy es código que corre en el invitado: no protege nada. Un invitado

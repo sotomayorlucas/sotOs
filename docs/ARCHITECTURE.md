@@ -88,9 +88,12 @@ es en AArch64 desde v0.4; en RISC-V es el mismo grafo sin el slot 1 (sección 9)
 El dibujo es el de v0.4. Desde v0.8 hay un slot más, que no entra en él y es
 como el 2 sin su ventana: **slot 3**, `lucas_slot_3` + `sotbox_3` (RESP, por
 `:6379`), con su gemelo `twin_slot_3` + `twinbox_3`. No es vecino del
-compositor.
+compositor. Y desde v0.9, otro sin ventana ni gemelo: **slot 4**,
+`dave_slot_4` + `sotbox_4`, un programa de Windows sobre dAVE (Modbus/TCP, por
+`:5030`), solo en aarch64. El VMM del slot 1 tiene ahora tres enlaces iguales con
+el compositor, uno por cliente Wayland del invitado.
 
-31 PDs y una máquina virtual. De terceros y sin modificar: `timer_driver`,
+33 PDs y una máquina virtual. De terceros y sin modificar: `timer_driver`,
 `virtio_net_drv`, `net_virt_rx`, `net_virt_tx`, `net_copy`, `virtio_gpu_drv` y
 `virtio_blk_drv` (sDDF 0.7.0), lwIP dentro de `net_stack` y otra vez dentro de
 `sothyper_vmm_0`, libvmm dentro de `sothyper_vmm_0`, el kernel Linux y el
@@ -106,7 +109,7 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    Uno es hijo de `lucas_slot_0`, la otra es la VM de `sothyper_vmm_0`; su
    única memoria es la propia y no tienen canales.
 2. **Entre `net_stack` y un slot no hay flecha.** Solo se llega pasando por
-   `mercury_gate`. Vale para los cuatro slots y para lo que tienen adentro.
+   `mercury_gate`. Vale para los cinco slots y para lo que tienen adentro.
 3. **Entre dos slots no hay flecha.** Ningún par comparte una región ni un
    canal. Lo único que tienen en común son los tres PDs que los gobiernan o
    los muestran: `mercury_gate`, `sotsh_orch` y el compositor.
@@ -539,6 +542,48 @@ este legado lo atiende. hiredis es una biblioteca de cliente y no se escribió
 para leer pedidos: la diferencia es del uso, no un defecto suyo. El caso queda
 en sotDB como los demás.
 
+**3.12 Un programa de Windows en un slot: dAVE** (v0.9,
+[execution/dave/](../execution/dave/README.md)). El slot 4 corre un ejecutable
+de consola de Windows ARM64. Un cargador mínimo de PE32+ lo pone en la memoria
+del sotBox y apunta cada función que importa a un trampolín que hace una llamada
+al sistema; esa llamada la recibe `dave_slot_4`, que atiende **20 funciones** de
+`kernel32` y `ws2_32`, una lista congelada que se comprueba leyendo el binario
+(`tests/check_dave_imports.py`). Una importación de más, y el programa no
+arranca. Para la frontera es un slot como los otros: una fila más de su tabla.
+LucAs no cambió por esto: son dos servidores de ABI que no se conocen.
+
+**3.13 Programas que entran y evidencia que sale, las dos cosas firmadas**
+(v0.9).
+
+- *Entran.* Los slots 3 y 4 pueden correr un programa guardado en sotDB en lugar
+  del que trae el sistema: `slot 3 load <blob>`. La imagen
+  ([sot/image.h](../core/ipc_contracts/include/sot/image.h)) lleva una cabecera
+  firmada con Ed25519 que dice para qué slot es, su versión y su SHA-256.
+  `sotsh_orch` la lleva de `sotfs` al slot por los canales de control que ya
+  existían, sin memoria compartida nueva, y no opina: la firma, el slot y el
+  SHA-256 los comprueba quien la va a correr, sobre su propia copia. Hasta que
+  todo eso da bien, el programa que corría no se toca. El SHA-256 solo no
+  alcanzaba: quien puede reescribir el disco entero escribe también los hashes.
+  La clave que firma no la tiene ningún PD.
+- *Sale.* `fs export` arma un paquete con un `.mrepro`, la raíz Merkle de la
+  generación de sotDB de la que se leyó, un número que no se repite y el SHA-256
+  del paquete anterior, y lo firma con la clave de `sotfs`
+  ([sot/export.h](../core/ipc_contracts/include/sot/export.h)). El número se
+  confirma en el disco **antes** de firmar.
+  [tools/verify_evidence.py](../tools/verify_evidence.py) lo comprueba afuera,
+  sin compartir código, y recuerda el último que vio. Con eso se nota lo que
+  sotDB solo no puede notar: que a la máquina le devolvieron un disco viejo.
+
+**3.14 Programas de Linux de verdad en el escritorio** (v0.9). La nanoVM del
+slot 1 admite tres clientes Wayland a la vez. Cada uno tiene su túnel, sus
+anillos y su región de píxeles, de un solo escritor, y para el compositor es un
+cliente distinto con la identidad del slot: si uno se equivoca de protocolo se lo
+detiene a él y no a los otros. La terminal `havoc` y el visor `swayimg`, binarios
+de Alpine sin modificar con la libwayland de Alpine, abren sus ventanas así:
+`ventana terminal` y `ventana visor` desde la consola del invitado. El marco
+`SOTBOX slot1` lo dibuja el compositor, y un programa no lo puede cambiar por más
+título que se ponga.
+
 ## 4. El escritorio
 
 **Identidad por canal** ([userland/compositor/main.c](../userland/compositor/main.c)).
@@ -610,7 +655,7 @@ el build.
 Acá "slot" es la unidad de confinamiento: lo que queda del otro lado de
 `mercury_gate`. En el slot 0 es `lucas_slot_0` y su sotBox; en el slot 1,
 `sothyper_vmm_0` y su VM; en el slot 2, `lucas_slot_2` y su sotBox; en el slot 3, `lucas_slot_3` y su
-sotBox.
+sotBox; en el slot 4, `dave_slot_4` y el suyo.
 
 **Qué se quiere garantizar.**
 
@@ -634,6 +679,9 @@ sotBox.
 | Microkit (herramienta, cargador, inicializador, monitor) | traducen el SDF a capacidades |
 | el SDF | es la política |
 | `mercury_gate` y los reconocedores generados | son el filtro; el gate enruta cada conexión a un slot, guarda la atenuación de cada uno y firma las cápsulas de cada enlace |
+| `dave_slot_4` (con `pe_image.c` y `slot_link.c`) | abre las cápsulas del slot 4: para ese slot es lo que LucAs para los suyos (G1). No está en el TCB de nadie más |
+| `sotfs`, por su semilla (v0.9) | firma los paquetes de evidencia: quien lo compromete puede firmar cualquier cosa en su nombre |
+| `core/image/image_intake.c`, dentro de los slots 3 y 4 | decide si una imagen guardada en sotDB se carga: firma, slot y SHA-256 |
 | la máquina de sesión (`mercury/gate/session.c`) y las tablas de cada protocolo | deciden si un mensaje del contrato le toca a su conexión. Verificadas con CBMC dentro de sus cotas (sección 6) |
 | la etapa de los largos de RESP (`mercury/resp/resp_wire.c`, dentro del gate) | escrita a mano: arma el registro que juzga el contrato. Si no dice lo mismo que el mensaje, G1 y G2 caen para el slot 3 |
 | la etapa de enlace de DNP3 (`mercury/dnp3/dnp3_link.c`, dentro del gate) | escrita a mano: comprueba los CRC y arma el registro que juzga el contrato. Si el registro no dice lo mismo que la trama, G1 y G2 caen para el slot 2 |
@@ -1322,6 +1370,42 @@ formales.
 - *El modelo independiente es del mismo autor.* `tests/resp_vectors.py` juzga
   6167 mensajes con otra técnica que el lector en C, y coinciden en todos. Un
   malentendido compartido de RESP no se vería.
+
+**Lo que agrega v0.9, y sus límites.** Nada de esto se verificó con una
+herramienta: lo sostienen pruebas, con defectos plantados donde se dice.
+
+- *dAVE cubre servicios de consola y red hechos para él, no Windows.* 20
+  funciones; ni ventanas, ni la biblioteca de C de Microsoft, ni hilos, ni
+  archivos, ni x86. El programa que corre lo escribimos para esto: no se probó
+  ningún ejecutable de terceros, y es de esperar que casi ninguno arranque. El
+  detalle está en [su README](../execution/dave/README.md).
+- *Qué programas de Linux corren en el escritorio.* Se probaron dos, `havoc` y
+  `swayimg`. No se probó ninguno hecho con GTK, Qt o SDL, y a los primeros dos les
+  faltan interfaces del compositor (popups, `wl_output`, subsuperficies).
+  Tampoco hay portapapeles entre programas, ni aceleración, ni sonido.
+- *Es lento.* Los píxeles cruzan una consola virtio. No se midió. Alcanza para una
+  terminal o una imagen; no para video.
+- *Tres clientes por nanoVM, y es un número fijo*: cada uno pide sus regiones en
+  el SDF.
+- *Los tres clientes comparten la nanoVM.* El compositor los separa entre sí; el
+  Linux de adentro, no. Quien lo compromete los tiene a los tres.
+- *El contador de evidencia no es un ancla.* Sirve si alguien afuera verificó un
+  paquete antes y se acuerda. Un disco devuelto a un estado que nadie vio no se
+  nota, y un TPM o una memoria a prueba de retroceso, que lo resolverían, no hay.
+- *Un número puede saltearse*: si la máquina se corta entre confirmarlo y
+  firmarlo, ese paquete no existe. El verificador lo dice como faltante, no como
+  retroceso.
+- *Las claves de desarrollo son públicas.* Sin un directorio `keys/` propio, las
+  semillas `sotfs` e `images` se derivan de un texto que está en este repositorio:
+  cualquiera firma. `sotfs` lo dice en cada paquete.
+- *Una imagen vieja y bien firmada se acepta.* El slot informa la versión que
+  carga y no recuerda la que hubo.
+- *Lo que se carga desde sotDB son los programas de los slots 3 y 4.* Los demás,
+  y todos los contratos, siguen dentro de la imagen del sistema. El gemelo del
+  slot 3 corre siempre el del sistema: si se carga otra versión, los diferenciales
+  comparan dos versiones distintas.
+- *Las imágenes no entran por la red ni por la consola*: se escriben en el disco
+  con la máquina apagada (`tools/sotfs_put.c`).
 
 ## 7. Niveles de ejecución
 

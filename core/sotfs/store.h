@@ -18,6 +18,8 @@
  *   "meta/mrepro-next"                    u64 LE: la secuencia del próximo `.mrepro`.
  *   "manifest/" + nombre                  el manifiesto de un blob, 40 bytes:
  *                                         longitud u32 LE, trozos u32 LE, SHA-256 del contenido.
+ *   "meta/export"                         40 bytes: u64 LE, el número del último paquete de
+ *                                         evidencia, y su SHA-256 (sot/export.h).
  *   "blob/" + nombre + "/" + índice (u32 BE)   un trozo del blob: STORE_CHUNK bytes, salvo
  *                                         el último, que tiene lo que quede (nunca 0).
  *
@@ -129,9 +131,23 @@ store_err_t store_blob_put(store_t *st, const char *name, const uint8_t *data, u
  * `out_len` en 0. `info` es su manifiesto. */
 store_err_t store_blob_get(store_t *st, const char *name, uint8_t *out, uint32_t cap, uint32_t *out_len,
                            store_blob_info_t *info);
+/* Un solo trozo, y el manifiesto de su blob. Verifica el camino de sus páginas desde la
+ * raíz, pero NO el SHA-256 del contenido completo: eso le toca a quien junta los trozos.
+ * STORE_E_NOTFOUND si el blob no está o no tiene ese trozo. `out` tiene lugar para STORE_CHUNK. */
+store_err_t store_blob_chunk(store_t *st, const char *name, uint32_t index, uint8_t *out, uint32_t *out_len,
+                             store_blob_info_t *info);
 /* El manifiesto que sigue a `after` en orden de nombre ("" para el primero).
  * STORE_OK y el manifiesto, o STORE_E_NOTFOUND si no hay más. */
 store_err_t store_blob_next(store_t *st, const char *after, store_blob_info_t *info);
+
+/* ---- paquetes de evidencia (sot/export.h) ---- */
+
+/* El último número usado (0 si ninguno) y el SHA-256 de su paquete. */
+store_err_t store_export_last(store_t *st, uint64_t *counter, uint8_t digest[32]);
+/* Confirma en el disco que `counter` se usó para el paquete con ese SHA-256. Solo acepta el
+ * que sigue al último. Hasta que esto no vuelve con STORE_OK el paquete no se firma: así un
+ * número que alguien vio firmado no se vuelve a usar en este disco. */
+store_err_t store_export_commit(store_t *st, uint64_t counter, const uint8_t digest[32]);
 
 /* ---- generaciones ---- */
 

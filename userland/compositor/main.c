@@ -62,6 +62,8 @@ uintptr_t wl_launcher_ctrl_vaddr, wl_launcher_shm_vaddr;
 uintptr_t wl_mercui_ctrl_vaddr, wl_mercui_shm_vaddr;
 uintptr_t wl_slot0_ctrl_vaddr, wl_slot0_shm_vaddr;
 uintptr_t wl_slot1_ctrl_vaddr, wl_slot1_shm_vaddr;
+uintptr_t wl_slot1b_ctrl_vaddr, wl_slot1b_shm_vaddr;
+uintptr_t wl_slot1c_ctrl_vaddr, wl_slot1c_shm_vaddr;
 uintptr_t wl_slot2_ctrl_vaddr, wl_slot2_shm_vaddr;
 
 /* ------------------------------------------------------------------ */
@@ -76,13 +78,14 @@ typedef struct client {
     bool governed;                  /* su red pasa por Mercury: el marco muestra el perfil */
     microkit_channel ch;            /* 10..19 operador, 20..29 sotBox */
     uintptr_t *ctrl_p, *shm_p;
+    int float_w, float_h;           /* 0: su primera ventana va al mosaico. Si no, flota y mide esto */
     /* dinámico */
     bool present;
     bool keyboard_inside;           /* ya se le mandó wl_keyboard.enter */
     wls_client_t wl;
 } client_t;
 
-#define NCLIENTS 6
+#define NCLIENTS 8
 static client_t clients[NCLIENTS] = {
     { .label = "sotos-term",   .kind = "nativo", .klass = CLASS_OPERATOR, .ch = 10,
       .ctrl_p = &wl_term_ctrl_vaddr, .shm_p = &wl_term_shm_vaddr },
@@ -100,6 +103,13 @@ static client_t clients[NCLIENTS] = {
      * tabla para que las ventanas que ya había conserven su número. */
     { .label = "slot2",        .kind = "lucAs",  .klass = CLASS_SOTBOX,   .ch = 22, .governed = true,
       .ctrl_p = &wl_slot2_ctrl_vaddr, .shm_p = &wl_slot2_shm_vaddr },
+    /* Los otros dos clientes Wayland de la nanoVM del slot 1. Llegan por el mismo VMM y por
+     * canales y regiones propios: para el compositor son dos clientes más, con la identidad del
+     * slot. Que uno se equivoque de protocolo no detiene a los otros. */
+    { .label = "slot1",        .kind = "sotHyper", .klass = CLASS_SOTBOX, .ch = 23, .governed = true,
+      .ctrl_p = &wl_slot1b_ctrl_vaddr, .shm_p = &wl_slot1b_shm_vaddr, .float_w = 600, .float_h = 360 },
+    { .label = "slot1",        .kind = "sotHyper", .klass = CLASS_SOTBOX, .ch = 24, .governed = true,
+      .ctrl_p = &wl_slot1c_ctrl_vaddr, .shm_p = &wl_slot1c_shm_vaddr, .float_w = 400, .float_h = 300 },
 };
 
 /* Una ventana es (cliente, superficie): su id en `scene` sale de los dos. */
@@ -489,9 +499,11 @@ static void on_toplevel_created(void *ctx, int slot)
 {
     client_t *c = ctx;
     int id = win_id(c, slot);
-    /* La primera ventana de un cliente entra al mosaico; las demás flotan. */
-    scene_kind_t kind = client_has_window(c) ? SCENE_FLOATING : SCENE_TILED;
-    if (!scene_show(&scene, id, kind)) return;
+    /* La primera ventana de un cliente entra al mosaico, salvo que su fila diga que flota; las
+     * demás flotan. */
+    bool shown = c->float_w && !client_has_window(c) ? scene_show_floating(&scene, id, c->float_w, c->float_h)
+                                                     : scene_show(&scene, id, client_has_window(c) ? SCENE_FLOATING : SCENE_TILED);
+    if (!shown) return;
     apply_layout();
     if (scene.focus < 0) {
         set_focus(id);

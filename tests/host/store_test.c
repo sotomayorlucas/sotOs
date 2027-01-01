@@ -788,6 +788,60 @@ static int dump(const char *path)
     return verifies() ? 0 : 1;
 }
 
+/* ---- un trozo suelto, y el contador de los paquetes de evidencia ---- */
+
+static void test_chunks(void)
+{
+    uint8_t piece[STORE_CHUNK];
+    store_blob_info_t info;
+    uint32_t len = 0, whole = 0;
+    fresh(ZONE_PAGES);
+    CHECK(store_blob_put(&st, "imagen", big_a, sizeof big_a) == STORE_OK, "hay un blob de varios trozos");
+    for (uint32_t i = 0; store_blob_chunk(&st, "imagen", i, piece, &len, &info) == STORE_OK; i++) {
+        CHECK(info.len == sizeof big_a && !memcmp(piece, big_a + i * STORE_CHUNK, len), "cada trozo es el suyo, con el largo del blob");
+        whole += len;
+    }
+    CHECK(whole == sizeof big_a, "y entre todos son el blob entero");
+    CHECK(store_blob_chunk(&st, "imagen", info.chunks, piece, &len, &info) == STORE_E_NOTFOUND && len == 0, "pasado el ultimo no hay mas");
+    CHECK(store_blob_chunk(&st, "otra", 0, piece, &len, &info) == STORE_E_NOTFOUND, "de un blob que no esta, tampoco");
+    CHECK(store_blob_chunk(&st, "a/b", 0, piece, &len, &info) == STORE_E_INVAL, "y el nombre se valida");
+}
+
+/* Con la luz cortada en cada operación del disco: si el numero se dio por confirmado, quedo; y al
+ * volver, el ultimo es el anterior o el nuevo, cada uno con su SHA-256. */
+static void test_export_counter(void)
+{
+    static image_t baseline;
+    uint8_t digest[32], of[8][32];
+    uint64_t last = 99;
+    unsigned kept = 0, lost = 0, wrong = 0;
+    fresh(ZONE_PAGES);
+    CHECK(store_export_last(&st, &last, digest) == STORE_OK && last == 0, "un disco nuevo no uso ninguno");
+    for (unsigned i = 0; i < 8; i++) fill(of[i], 32, 100 + i);
+    CHECK(store_export_commit(&st, 2, of[2]) == STORE_E_INVAL && store_export_commit(&st, 0, of[0]) == STORE_E_INVAL, "solo se acepta el que sigue");
+    for (uint64_t n = 1; n <= 3; n++) CHECK(store_export_commit(&st, n, of[n]) == STORE_OK, "de a uno");
+    CHECK(store_export_commit(&st, 3, of[3]) == STORE_E_INVAL, "uno usado no se repite");
+    CHECK(reboot() == STORE_OK && store_export_last(&st, &last, digest) == STORE_OK && last == 3 && !memcmp(digest, of[3], 32),
+          "y sobrevive a un reinicio");
+    memcpy(baseline, image, sizeof baseline);
+    for (long at = 0; at < 64; at++) {
+        memcpy(image, baseline, sizeof image);
+        if (reboot() != STORE_OK) { wrong++; continue; }
+        dev.ops = 0;
+        dev.fail_at = at;
+        store_err_t said = store_export_commit(&st, 4, of[4]);
+        bool cut = dev.powered_off;
+        dev_reset();
+        bool back = reboot() == STORE_OK && store_export_last(&st, &last, digest) == STORE_OK && (last == 3 || last == 4)
+                    && !memcmp(digest, of[last], 32) && !(said == STORE_OK && last != 4);
+        wrong += back ? 0u : 1u;
+        kept += last == 4;
+        lost += last == 3;
+        if (!cut) break;
+    }
+    CHECK(wrong == 0 && kept > 0 && lost > 0, "cortando la luz en cada operacion nunca vuelve atras un numero confirmado");
+}
+
 int main(int argc, char **argv)
 {
     fill(big_a, sizeof big_a, 1);
@@ -805,6 +859,8 @@ int main(int argc, char **argv)
     test_boundary();
     test_panic();
     test_stack();
+    test_chunks();
+    test_export_counter();
     printf("store_test: %s\n", fails ? "FALLA" : "ok");
     return fails ? 1 : 0;
 }

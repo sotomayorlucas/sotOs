@@ -32,3 +32,11 @@ opendnp3 2.0.1 (la estación remota DNP3 del slot 2) y el lector de hiredis
 0.14.1 (el almacén clave-valor RESP del slot 3). Valen las mismas reglas:
 se obtienen de acá, se compilan sin modificar y cada una entra solo en su
 programa invitado (`build/guest/*.elf`), nunca en un PD del sistema.
+
+## Lo que corre dentro del invitado del slot 1 y no enlaza ningún PD
+
+Además del kernel y el rootfs de referencia de libvmm, desde v0.9 van a la nanoVM
+22 paquetes binarios de Alpine Linux 3.23 (`apk-*.apk` en `pins.lock`): `havoc`
+(dominio público o MIT), `swayimg` (MIT) y las bibliotecas que enlazan, cada una
+con la licencia que declara su paquete (`tar -xzOf <paquete> .PKGINFO`). No se
+modifican y no están en el repositorio: se bajan y se comprueban por SHA-256.

@@ -19,6 +19,11 @@
 #define VM_CONSOLE_IRQ  74                /* SPI 42 */
 #define VM_WL_BASE      0x140000ull       /* segunda virtio-console: el túnel Wayland (/dev/hvc1) */
 #define VM_WL_IRQ       75                /* SPI 43 */
+#define VM_WL2_BASE     0x150000ull       /* los túneles del segundo y el tercer cliente (/dev/hvc2 y hvc3) */
+#define VM_WL2_IRQ      77                /* SPI 45 */
+#define VM_WL3_BASE     0x170000ull
+#define VM_WL3_IRQ      78                /* SPI 46 */
+#define VM_WL_CLIENTS   3                 /* clientes Wayland del invitado, cada uno con su túnel */
 #define VM_NET_BASE     0x160000ull
 #define VM_NET_IRQ      76                /* SPI 44 */
 #define VM_VIRTIO_SIZE  0x200ull

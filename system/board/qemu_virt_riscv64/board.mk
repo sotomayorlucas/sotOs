@@ -32,6 +32,8 @@ GPU_DRV_CFLAGS := -fcommon -msmall-data-limit=0
 # trae la extensión H. En esta placa el sistema se arma sin el slot 1.
 # TODO(clementina): sotHyper en RISC-V, cuando libvmm y el SDK de Microkit soporten invitados ahí.
 HAS_SOTHYPER :=
+# dAVE (slot 4): no existe Windows para RISC-V, así que no hay programa que confinar ahí.
+HAS_DAVE :=
 
 # ---- QEMU ----
 # QEMU arranca con su OpenSBI y le pasa el control al cargador de Microkit (-kernel).
