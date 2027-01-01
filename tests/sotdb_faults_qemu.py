@@ -250,10 +250,18 @@ def old_format_disk():
     digest = hashlib.sha256(open(OLD, 'rb').read()).hexdigest()
     q = boot(OLD)
     try:
-        time.sleep(2)
+        # Se espera a que sotfs lo diga, no un tiempo fijo; y como al arrancar el renglón puede salir
+        # partido por el de otro proceso, se le pide que lo repita con el sistema quieto (`fs status`).
+        why = 'NO MONTADO: el disco tiene el formato 1 de sotFS'
+        try:
+            q.wait_serial('NO MONTADO', timeout=20, split_ok=True)
+        except TimeoutError:
+            pass
+        time.sleep(1)
         said = lines_of(q.serial(), 'sotfs: ')
-        check('sotfs no lo monta y dice por que', 'NO MONTADO: el disco tiene el formato 1 de sotFS' in said and 'montado (#' not in said,
-              said[-300:])
+        if why not in said:
+            said = lines_of(sotsh(q, 'fs status', 'sotfs: ', timeout=10), 'sotfs: ')
+        check('sotfs no lo monta y dice por que', why in said and 'montado (#' not in lines_of(q.serial(), 'sotfs: '), said[-300:])
         shown = sotsh(q, 'fs mrepro', 'sotfs: mrepro', timeout=3)
         check('no entrega nada de ese disco', mrepros(shown) == [], shown[-200:])
         check('la frontera funciona sin almacen', exchange(q, READ_0_2) == READ_OK and exchange(q, bad_request(0x6601)) == '')

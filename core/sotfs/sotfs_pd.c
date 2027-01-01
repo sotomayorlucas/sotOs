@@ -578,7 +578,8 @@ static void announce_mount(void)
 {
     if (mount_announced || !attached) return;
     if (!log_started) {
-        sddf_dprintf("sotfs: %s\n", state_name());
+        sddf_sprintf(said_mount, "sotfs: %s\n", state_name());
+        sddf_dprintf("%s", said_mount);
         mount_announced = true;
     } else if (fs.state == SOTFS_ST_READY && store_started) {
         sddf_sprintf(said_mount, "sotfs: montado (#%lu)%s: %lu registros de bitacora verificados con CRC64 (%lu eventos)%s\n",
@@ -589,7 +590,8 @@ static void announce_mount(void)
         announce_store();
         mount_announced = true;
     } else if (fs.state == SOTFS_ST_UNUSABLE) {
-        sddf_dprintf("sotfs: %s\n", state_name());
+        sddf_sprintf(said_mount, "sotfs: %s\n", state_name());
+        sddf_dprintf("%s", said_mount);
         mount_announced = true;
     }
 }
