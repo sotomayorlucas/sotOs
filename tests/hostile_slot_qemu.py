@@ -264,9 +264,12 @@ def z_server(q, tmp, neighbours):
     time.sleep(1.0)
     records, seal = forensic.parse(q.serial()[start:])
     bad = forensic.judge(records, seal, read_key(KEY))[0] if seal else ['no salio el paquete']
-    if bad and os.environ.get('SOTOS_KEEP'):
-        with open(os.environ['SOTOS_KEEP'], 'w', encoding='utf-8') as f:
+    if bad:                                              # para poder mirar después qué llegó por el serie
+        kept = os.path.join(board.BUILD, 'test', 'paquete-que-no-valio.txt')
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
+        with open(kept, 'w', encoding='utf-8') as f:
             f.write(q.serial()[start:])
+        print('       (el serie de ese paquete quedo en %s)' % kept)
     check('el paquete forense de todo el ataque sale y vale: firma y cadena', not bad and len(records) > 20, (bad, len(records)))
     kinds = [(forensic.SOURCES[r['src']], bytes.fromhex(r['ev'])[8]) for r in records]
     for kind, what in ((32, 'la captura que recibio un senuelo'), (35, 'el pegado que z-core bloqueo'), (36, 'el que el operador autorizo')):

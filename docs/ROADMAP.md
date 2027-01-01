@@ -19,6 +19,7 @@
 | **v1.1** | Z Server: el mecanismo gráfico (`z_core`) separado de la política (`z_wm`) | hecha |
 | **v1.2** | Perfiles: producción sin maquillaje, realismo solo en los slots señuelo | hecha, con lo que quedó afuera anotado abajo |
 | **v1.3** | sotTrace, una dirección por señuelo y HTTP/1.1 estricto | hecha, con lo que quedó afuera anotado abajo |
+| **v1.4** | Programas de verdad: la nanoVM como puesto desechable, Z Server v2 y un servicio de Windows sobre dAVE | hecha, con lo que quedó afuera anotado abajo |
 
 ## Qué contiene cada una
 
@@ -306,6 +307,32 @@ programa del slot. Lo que quedó afuera **porque no se hizo**: rotación o cupo
 del registro en sotDB (se puede llenar), un gemelo de Shadow Twin para el slot
 HTTP, CBMC sobre la etapa de HTTP y sobre sotTrace, una MAC por señuelo, y que
 el verificador del paquete lleve memoria para avisar de un disco vuelto atrás.
+
+**v1.4 · Programas de verdad.** Que lo que corre adentro de los slots se
+parezca más a lo que alguien usaría, sin agrandar lo que hay que creer.
+
+Lo que entró (v1.4.0):
+
+- **La nanoVM como puesto desechable.** Más programas de Alpine sin modificar
+  en el Linux del slot 1 (`nano`, `htop`, `lsof`, `ip`, `ss`), y `slot 1 reset`
+  probado de punta a punta: el invitado vuelve de su imagen, sin nada de lo que
+  se hizo, y el resto del sistema no se entera.
+- **Z Server v2.** Tres repartos del mosaico, una división que se corre,
+  promover una ventana, y cambiarle el tamaño con el teclado o arrastrando un
+  borde. Todo lo decide `z_wm`, que sigue sin mapear un píxel.
+- **Un servicio de Windows sobre dAVE.** `httpd.exe`, un micro-servicio HTTP
+  PE32+ ARM64 con datos inicializados, reubicaciones, argumentos y entorno, en
+  un slot nuevo (el 6), detrás del HTTP estricto de v1.3 y con gemelo de Shadow
+  Twin. La superficie de dAVE pasó de 20 a 27 funciones, auditadas.
+
+Está en las secciones 3.12, 3.14 y 3.15 de [ARCHITECTURE.md](ARCHITECTURE.md),
+y sus límites, en la 6. Lo que quedó afuera **a propósito**: un tercer programa
+con ventana en la nanoVM (se probó `wev` y no entra sin agrandar el puente);
+aplicar los permisos de cada sección de un PE (el plano del sistema es
+estático); y la biblioteca de C de Microsoft. Lo que quedó afuera **porque no
+se hizo**: un gemelo para el slot HTTP de LucAs (el 5), minimizar y maximizar
+ventanas, y que `sotsh` acepte otro pedido mientras espera la respuesta de un
+slot.
 
 **Lo que sigue después de 1.0**, sin fecha y en el orden en que más cambiaría lo que
 se puede afirmar:

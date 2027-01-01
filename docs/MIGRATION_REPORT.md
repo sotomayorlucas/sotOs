@@ -229,8 +229,8 @@ Hoy, nada. sotFS dejó esta lista en v0.3 (ver 7.6) y dAVE en v0.9: se escribió
 de nuevo, mucho más chico que el daVE del sotOs anterior, que no se migró
 (`execution/dave/README.md`).
 
-Las dos tablas de abajo se pusieron al día en v1.3. El detalle de cada versión
-está en su entrada, de 7.4 a 7.16.
+Las dos tablas de abajo se pusieron al día en v1.4. El detalle de cada versión
+está en su entrada, de 7.4 a 7.17.
 
 ### 7.2 Incompleto
 
@@ -238,11 +238,11 @@ está en su entrada, de 7.4 a 7.16.
 |---|---|
 | sotHyper | introspección, varios puertos y contratos, egreso gobernado, un reloj propio, endurecer la emulación de dispositivos, Shadow Twin para una nanoVM, varios vCPU, y un reinicio que sea confiable con conexiones entrando (hoy no lo es). Desde v0.2 es el slot 1 del escritorio (red por Split-TCP, consola virtio, control desde `sotsh`, ventanas por `wayland_bridge`); límites en `execution/sothyper/README.md` |
 | LucAs | todo salvo 17 llamadas de un proceso de un hilo, en aarch64 y, desde v0.5, en riscv64; el problema de x7 (P-01) no está resuelto en aarch64 y en riscv64 tiene otra forma. El slot gráfico de v0.2 (9 llamadas más) se retiró |
-| `mercury_gate` | gobierna seis slots (cuatro en RISC-V) y cuatro protocolos: Modbus/TCP, DNP3 desde v0.4, RESP desde v0.8 y HTTP/1.1 desde v1.3 (un subconjunto estricto, de mensajes de hasta 292 bytes), cada slot con su contrato, su clave, su cupo de conexiones y su tabla de señuelos; desde v0.8 con estado de sesión acotado. Faltan: plazos (no tiene reloj), cargar los contratos desde el disco, y un perfil por slot (hoy es uno para toda la frontera) |
+| `mercury_gate` | gobierna siete slots (cuatro en RISC-V) y cuatro protocolos: Modbus/TCP, DNP3 desde v0.4, RESP desde v0.8 y HTTP/1.1 desde v1.3 (un subconjunto estricto, de mensajes de hasta 292 bytes), cada slot con su contrato, su clave, su cupo de conexiones y su tabla de señuelos; desde v0.8 con estado de sesión acotado. Faltan: plazos (no tiene reloj), cargar los contratos desde el disco, y un perfil por slot (hoy es uno para toda la frontera) |
 | `wayland_bridge` | corre sobre sotHyper desde v0.2; desde v0.9 con dos programas de Alpine sin modificar (`havoc` y `swayimg`), hasta tres clientes por nanoVM. Falta lo que pide un toolkit (GTK, Qt, SDL) y un transporte de píxeles que rinda (`userland/wayland_bridge/README.md`) |
-| Shadow Twin | audita los slots 0, 2 y 3, con un gemelo cada uno; no el 1, el 4 ni el 5. Desde v0.3 tiene watchdog y `.mrepro` persistidos. Faltan: minimización, comparar respuestas, proyección de la dirección en lecturas, y un cuelgue real del gemelo con qué probar el watchdog (hoy se provoca con un gancho) |
+| Shadow Twin | audita los slots 0, 2, 3 y, desde v1.4, el 6 (un gemelo dAVE), con un gemelo cada uno; no el 1, el 4 ni el 5. Desde v0.3 tiene watchdog y `.mrepro` persistidos. Faltan: minimización, comparar respuestas, proyección de la dirección en lecturas, y un cuelgue real del gemelo con qué probar el watchdog (hoy se provoca con un gancho) |
 | Cápsulas | firmadas con Ed25519 desde v0.1.1, una clave y una secuencia por enlace (uno por slot). Faltan rotación y custodia de claves; las de desarrollo son públicas |
-| Compositor | puntero, varias ventanas por cliente, foco por clic, apilado y mover: hechos en v0.2. Desde v1.1 es Z Server: `z_core` compone y `z_wm` decide, y se puede reiniciar con el escritorio en uso. Faltan redimensionar con el puntero, popups, subsuperficies, `wl_output` y mouse relativo |
+| Compositor | puntero, varias ventanas por cliente, foco por clic, apilado y mover: hechos en v0.2. Desde v1.1 es Z Server: `z_core` compone y `z_wm` decide, y se puede reiniciar con el escritorio en uso. Desde v1.4 (Z Server v2): tres repartos del mosaico y ventanas que cambian de tamaño, con el teclado o arrastrando un borde. Faltan minimizar y maximizar, popups, subsuperficies, `wl_output` y mouse relativo |
 | Anillos | de un solo escritor desde v0.1.1. Falta modelarlos bajo memoria débil |
 | Teclado | solo distribución US, sin Caps Lock |
 | Perfil deception | desde v0.3, tablas de señuelos por slot (lecturas con valores estables, eco de escrituras, excepción según el motivo del rechazo), sin estado entre pedidos. Desde v1.1, captura de pantalla señuelo; desde v1.2, dos slots marcados como señuelo con huella de red, demora y excepciones del equipo que aparentan (7.15). Nada de personas con estado, red sintética ni señuelos de sotOs, y una sola dirección IP. Desde v1.3 cada señuelo tiene su dirección IP, hay páginas señuelo de HTTP y se guarda entero lo que manda quien recibe un señuelo (7.16) |
@@ -1118,11 +1118,68 @@ y está dicho abajo.
   equivocados. Falló en la corrida de cierre (las dos arquitecturas a la vez,
   recién compiladas) y pasaba sola. Ahora espera a que esa ventana esté.
 
+### 7.17 v1.4.0: programas de verdad
+
+**Qué cambió.**
+
+| Antes (v1.3.0) | Ahora |
+|---|---|
+| en la nanoVM, una terminal y un visor de imágenes | además `nano`, `htop`, `lsof`, `ip` y `ss`, de Alpine, sin modificar. Su ramdisk pasó de una ventana de 16 MiB a una de 32 |
+| `slot 1 reset` existía como otro nombre de `start` | es lo mismo, y ahora está probado como "puesto desechable": lo escrito adentro no sobrevive |
+| un solo reparto del mosaico; las ventanas no cambiaban de tamaño | tres repartos, división móvil, promover, y tamaño con el teclado o el puntero |
+| dAVE: 20 funciones, un programa (un medidor Modbus) | 27 funciones, dos programas: se sumó un micro-servicio HTTP con datos, reubicaciones, argumentos y entorno |
+| Shadow Twin auditaba tres slots, todos LucAs | cuatro: el gemelo del slot 6 es otro dAVE |
+| 39 PDs (36 en RISC-V), 6 slots | 43 (36), 7 slots. En RISC-V no cambia la cantidad: el slot 6 es de Windows |
+| `check_sdf.py`: 112, 90 y 12 defectos plantados | 120, 91 y 12 |
+
+**Qué no cambió.** Ningún valor congelado: `contracts-1.0.txt` ganó los
+renglones de las teclas y los atajos nuevos. LucAs sigue en 17 llamadas. Las 20
+funciones de dAVE de v0.9 conservan su número. `z_wm` no mapea nada nuevo, y el
+plano de Z Server es el mismo.
+
+**Decisiones que conviene conocer.**
+
+- *Z Server v2 es solo política.* El pedido era mosaico, tamaño y atajos con
+  `z_wm` ciego a píxeles. No hizo falta darle nada: un atajo le llega como el
+  número de una tecla y un arrastre como las coordenadas que ya recibía. En
+  `z_core` cambió el pase de seis teclas.
+- *Lo que `z_wm` tiene que recordar viaja con cada ventana.* El reparto, la
+  división y el orden se guardan en las marcas que `z_core` ya le devolvía a un
+  `z_wm` reiniciado. No se tocó ningún campo de los contratos.
+- *El servicio de Windows va en un slot nuevo.* El slot 4 sigue siendo el
+  medidor Modbus con su perfil de señuelo: toda la batería anterior pasa igual.
+- *La superficie de dAVE creció, y está auditada.* Siete funciones, al final
+  de la lista. Tres son stubs que contestan algo fijo. Ninguna le da al
+  programa un canal, una región ni un reloj.
+- *Los argumentos y el entorno son constantes del armado.* No hay quien los
+  cambie en ejecución.
+- *`wev` no entró.* La consigna era sumar un tercer programa con ventana si
+  entraba limpio. Crea su ventana y falla contra el puente. Hacerlo andar era
+  agrandar `wayland_bridge`.
+- *El slot 5 sigue sin gemelo.* Se podía sumar con el mismo `audit_http.c`; se
+  dejó para no sumar dos PDs más en las dos arquitecturas en este hito.
+
+**Defectos propios que aparecieron.**
+
+- *Una suma que desbordaba en la división del mosaico*, con un corrimiento
+  enorme. La encontró la prueba de host antes del primer commit.
+- *Dos defectos plantados que ninguna prueba veía* (un puntero absurdo en el
+  arrastre, y que un `z_wm` reiniciado olvidara el reparto). Se agregaron los
+  casos.
+- *El oráculo de Shadow Twin tenía lugar para tres contratos.* Con el cuarto
+  arrancaba diciendo "oráculo AUSENTE". Lo mostró el primer arranque.
+- *`sotsh` pierde lo que se tipea mientras espera a un slot.* Toma de a un
+  pedido; durante los dos segundos que el VMM tarda en contestar un reinicio,
+  las teclas no se guardan. No se cambió: quedó anotado.
+- *La sesión de trabajo se cayó una vez* porque un `cbmc` sin tope de memoria
+  llegó a 9,8 GB. `tests/cbmc/run.py` ya limitaba cada caso a 2 GB; lo que
+  faltaba era no correrlo nunca por fuera de él.
+
 ### 7.5 Cosas que conviene saber antes de confiar en esto
 
 - **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
   2026-12-30, v0.4.0 incluida; v0.5.0 (las dos arquitecturas) entre el
-  2026-12-30 y el 2026-12-31; y v0.6.0 a v1.3.0 (las dos) el 2026-12-31. No hay
+  2026-12-30 y el 2026-12-31; y v0.6.0 a v1.3.0 (las dos) el 2026-12-31; y v1.4.0 el 2027-01-01. No hay
   hardware real ni otra versión de QEMU.
   Las pruebas en QEMU dependen del tiempo: con la máquina cargada por otros
   procesos algunas comprobaciones fallan y al repetirlas pasan

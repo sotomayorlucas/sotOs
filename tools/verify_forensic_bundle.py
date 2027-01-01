@@ -52,13 +52,19 @@ PAYLOADS = 'lista_cargas'       # donde parse() deja las cargas, dentro de la fi
 
 # Cómo empieza el renglón de otro: el nombre de un proceso y dos puntos, el monitor de Microkit, o
 # un aviso del kernel de depuración (que empieza con una secuencia de escape de color).
-INTRUDER = re.compile(r'[a-z_0-9]+: |MON\||\x1b\[')
+# Los nombres se listan: un renglón nuestro se corta en medio de dígitos hexadecimales, y "ab12" pegado
+# a un nombre cualquiera se confundiría con parte de él.
+INTRUDER = re.compile(r'(?:mercury_\w+|sot_?\w*|z_\w+|net_\w+|virtio_\w+|lucas\w*|twin\w*|dave\w*|slot\d|hostil|http_server|modbus_server'
+                      r'|dnp3_\w+|kv_server|gauge|httpd): |\w+\|(?:INFO|ERROR)|MON\||\x1b\[')
 
 
 def mended(text):
-    """Los renglones del paquete, enteros. El serie lo comparten todos los procesos del sistema:
-    un renglón largo puede venir partido por el de otro, y su resto sigue en el renglón siguiente
-    que no empieza como el de nadie. Esto vuelve a juntar esos dos pedazos; no inventa texto."""
+    """Los renglones del paquete, enteros. El serie lo comparten todos los procesos del sistema y el
+    kernel: un renglón largo puede venir cortado por el de otro, una vez o varias. Lo del otro va
+    desde donde empieza hasta el fin de ese renglón; lo nuestro sigue en el renglón siguiente que no
+    empieza como el de nadie, y ahí lo pueden volver a cortar. Esto junta los pedazos en su orden,
+    hasta la llave que cierra. No inventa texto: si no puede, el renglón queda incompleto y el
+    paquete no vale."""
     rows = text.replace('\r', '').split('\n')
     out = []
     for i, row in enumerate(rows):
@@ -66,12 +72,21 @@ def mended(text):
         if at < 0:
             continue
         row = row[at:]
-        if not row.endswith('}'):
-            cut = INTRUDER.search(row, len('sotfs: traza'))
-            head = row[:cut.start()] if cut else row
-            rest = next((r for r in rows[i + 1:i + 8] if r.endswith('}') and not INTRUDER.match(r)), '')
-            row = head + rest
-        out.append(row)
+        cut = INTRUDER.search(row, len('sotfs: traza'))
+        whole = row[:cut.start()] if cut else row
+        following = i + 1
+        for _ in range(8):                               # hasta ocho cortes en un mismo renglón
+            if whole.endswith('}') or following >= len(rows):
+                break
+            piece = rows[following]
+            following += 1
+            if INTRUDER.match(piece) or 'sotfs: traza' in piece:
+                if 'sotfs: traza' in piece:
+                    break                                # empezó el renglón siguiente: a este le falta el final
+                continue                                 # un renglón entero de otro
+            cut = INTRUDER.search(piece)
+            whole += piece[:cut.start()] if cut else piece
+        out.append(whole)
     return out
 
 

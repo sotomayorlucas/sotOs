@@ -63,7 +63,8 @@ def main():
         q.wait_serial('mercury_gate: listo', 60, split_ok=True)
         q.wait_serial('mercury_shadow: listo', 30, split_ok=True)
         time.sleep(6)
-        check('el oraculo de Shadow Twin cargo los cuatro contratos', 'oraculo cargado' in q.serial())
+        boot = lines_of(q.serial().replace('\r', ''), 'mercury_shadow: ')      # el serie lo comparten todos
+        check('el oraculo de Shadow Twin cargo los cuatro contratos', 'oraculo cargado' in boot and 'rechazo el contenedor' not in boot, boot[-200:])
 
         print('el programa, cargado')
         c = web.Client(q, port)

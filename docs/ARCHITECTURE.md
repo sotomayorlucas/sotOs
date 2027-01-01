@@ -106,7 +106,12 @@ sección 3.18), sin ventana ni gemelo, en las dos arquitecturas. Y **sotTrace**
 `mercury_gate`, `mercury_shadow`, `z_core` y `sotsh_orch` y le manda un registro
 único a `sotfs`, y `trace_tick`, el tic que lo despierta.
 
-39 PDs y una máquina virtual (36 y ninguna en RISC-V). De terceros y sin modificar: `timer_driver`,
+Desde v1.4, otros cuatro, solo en aarch64. **Slot 6**, `dave_slot_6` +
+`sotbox_6`: un micro-servicio HTTP de Windows sobre dAVE (por `:8081`, sección
+3.12), y su gemelo de Shadow Twin, `twin_slot_6` + `twinbox_6`, que es otro dAVE
+con el mismo ejecutable.
+
+43 PDs y una máquina virtual (36 y ninguna en RISC-V). De terceros y sin modificar: `timer_driver`,
 `virtio_net_drv`, `net_virt_rx`, `net_virt_tx`, `net_copy`, `virtio_gpu_drv` y
 `virtio_blk_drv` (sDDF 0.7.0), lwIP dentro de `net_stack` y otra vez dentro de
 `sothyper_vmm_0`, libvmm dentro de `sothyper_vmm_0`, el kernel Linux y el
@@ -122,7 +127,7 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    Uno es hijo de `lucas_slot_0`, la otra es la VM de `sothyper_vmm_0`; su
    única memoria es la propia y no tienen canales.
 2. **Entre `net_stack` y un slot no hay flecha.** Solo se llega pasando por
-   `mercury_gate`. Vale para los seis slots y para lo que tienen adentro.
+   `mercury_gate`. Vale para los siete slots y para lo que tienen adentro.
 3. **Entre dos slots no hay flecha.** Ningún par comparte una región ni un
    canal. Lo único que tienen en común son los tres PDs que los gobiernan o
    los muestran: `mercury_gate`, `sotsh_orch` y el compositor.
@@ -151,7 +156,7 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
 
 No son afirmaciones de este documento: [tests/check_sdf.py](../tests/check_sdf.py)
 las comprueba sobre el SDF en cada corrida (hoy son 23 invariantes, I1 a I23),
-junto con 112 defectos plantados que tiene que detectar (90 en RISC-V).
+junto con 120 defectos plantados que tiene que detectar (91 en RISC-V).
 
 **Los slots como tabla.** `mercury_gate` gobierna una tabla estática de slots,
 no "un slot". Cada fila tiene, por separado: su par de anillos y su canal, su
@@ -177,8 +182,10 @@ TCP que se le enruta ([layout.h](../system/include/layout.h)) y, desde v0.4,
 La tabla muestra cuatro. Hay dos filas más, con el mismo molde: el **slot 4**
 (un programa de Windows sobre dAVE, Modbus/TCP por `:5030`, solo en aarch64,
 señuelo con perfil `plc`; sección 3.12) y, desde v1.3, el **slot 5** (un
-servidor HTTP/1.1 sobre LucAs, por `:8080`, de producción; sección 3.18).
-Ninguno de los dos tiene ventana ni gemelo.
+servidor HTTP/1.1 sobre LucAs, por `:8080`, de producción; sección 3.18) y,
+desde v1.4, el **slot 6** (el mismo servicio escrito para Windows, sobre dAVE,
+por `:8081`, solo en aarch64). Ninguno tiene ventana. El 6 tiene gemelo; el 4 y
+el 5, no.
 
 La conexión se enruta una sola vez, al abrirse, por el puerto local que informa
 `net_stack`. Ese dato viene del lado no confiable, y no importa: lo peor que
@@ -578,6 +585,30 @@ al sistema; esa llamada la recibe `dave_slot_4`, que atiende **20 funciones** de
 arranca. Para la frontera es un slot como los otros: una fila más de su tabla.
 LucAs no cambió por esto: son dos servidores de ABI que no se conocen.
 
+**Un servicio de Windows de verdad** (v1.4). Hasta v1.3 dAVE corría un solo
+programa, chico a propósito. En el slot 6 corre `httpd.exe`
+([httpd.rs](../execution/dave/guest/httpd.rs)): el servidor de notas HTTP del
+slot 5, escrito como se escribiría para Windows. Sirve para mostrar tres cosas
+del cargador que el otro programa no ejercitaba:
+
+| Qué trae el ejecutable | Cómo se ve que se cargó bien |
+|---|---|
+| Datos inicializados que se escriben (`.data`) | la nota arranca diciendo "sin novedad": esos bytes están en el archivo |
+| Una tabla de rutas con punteros a texto y a funciones (`.rdata`) | las rutas contestan. La imagen no se carga donde el archivo prefiere, así que cada puntero pasó por una reubicación |
+| Argumentos y entorno | la página lleva el nombre de `--name`, y el estado, el `SOTOS_SLOT` del entorno |
+
+Para eso la superficie de dAVE pasó de 20 a 27 funciones. Las 20 de antes no
+cambiaron de número; las siete nuevas van al final, y tres son *stubs* que
+contestan algo fijo. Qué PE32+ carga dAVE, campo por campo, está en
+[execution/dave/README.md](../execution/dave/README.md). `dave.c` es el mismo
+archivo para el slot 4, el 6 y el gemelo del 6: el armado le dice cuál.
+
+El slot 6 habla el HTTP estricto de la sección 3.18, con su clave y su
+atenuación. Y **Shadow Twin lo audita**: su gemelo es otro dAVE con el mismo
+ejecutable. Como el programa lee HTTP con tolerancia, un pedido sin `Host` (que
+la frontera corta) el gemelo lo atiende: diferencial Tipo I, con su `.mrepro` y
+su registro en sotTrace. Para verlo: `python3 tests/dave_http_qemu.py`.
+
 **3.13 Programas que entran y evidencia que sale, las dos cosas firmadas**
 (v0.9).
 
@@ -609,6 +640,16 @@ de Alpine sin modificar con la libwayland de Alpine, abren sus ventanas así:
 `ventana terminal` y `ventana visor` desde la consola del invitado. El marco
 `SOTBOX slot1` lo dibuja el compositor, y un programa no lo puede cambiar por más
 título que se ponga.
+
+**La nanoVM como puesto desechable** (v1.4). En el Linux del slot 1 hay más
+programas de Alpine sin modificar, para usar desde su terminal: el editor
+`nano`, `htop`, `lsof`, y `ip` y `ss`. Son diez paquetes más, fijados por su
+sha256; ningún PD enlaza nada de ellos. Y `slot 1 reset` se prueba como lo que
+es: el invitado arranca de su imagen con la memoria en cero, así que **nada de
+lo que se hizo adentro sobrevive**. En QEMU vuelve en unos 16 a 20 segundos, y
+mientras tanto las ventanas del operador y los otros slots no se enteran
+(`python3 tests/nanovm_apps_qemu.py`). Se probó sumar un tercer programa con
+ventana (`wev`): falla al arrancar contra `wayland_bridge`, y no se agregó.
 
 **3.15 Z Server: el mecanismo separado de la política** (v1.1,
 [userland/zserver/](../userland/zserver/README.md)). El compositor se partió en
@@ -646,6 +687,27 @@ recibe un cuadro armado para él, con sus propias ventanas y sin las de nadie
 más. Y el **portapapeles**: entre dominios distintos no pasa nada si el operador
 no lo autoriza con una tecla que atiende `z_core`; a quien se le bloquea se le
 contesta lo mismo que si estuviera vacío.
+
+**Z Server v2: el mosaico y el tamaño** (v1.4). `z_wm` decide ahora cómo se
+reparte la pantalla y cuánto mide cada ventana, y sigue sin ver un píxel:
+
+| Atajo | Qué decide `z_wm` |
+|---|---|
+| `Super+L` | el reparto: una principal y las demás apiladas, columnas iguales, o grilla |
+| `Super+Left` / `Super+Right` | dónde está la división entre la principal y la pila |
+| `Super+M` | que la ventana con foco sea la principal |
+| `Super+T` | que la ventana con foco entre al mosaico, o salga |
+| `Super+Shift+flecha`, o arrastrar un borde | el tamaño de la ventana con foco |
+
+No hubo que darle nada nuevo para ver. Un atajo le llega como el número de una
+tecla; un arrastre, como las coordenadas del puntero que ya recibía. Lo que
+publica sigue siendo una lista de rectángulos, y `z_core` la valida igual que
+antes ([zscene.h](../userland/zserver/zscene.h)). Cuando una ventana cambia de
+medida, `z_core` le avisa a su programa, como ya hacía al cambiar el mosaico.
+Si `z_wm` se reinicia, el reparto, la división y el orden vuelven con cada
+ventana. La captura señuelo tampoco depende de esto: con el escritorio en
+cualquier reparto, lo que recibe un slot no tiene un píxel del operador
+(`tests/hostile_slot_qemu.py`). Para verlo: `python3 tests/zwm_qemu.py`.
 
 **3.16 Dos clases de slot: producción sin maquillaje, señuelos creíbles** (v1.2,
 [persona.h](../drivers/net_stack/persona.h)). Es una regla de diseño antes que
@@ -1249,7 +1311,7 @@ Primero el resumen, y después el detalle de cada renglón.
 |---|---|---|---|
 | Kernel seL4 | existe para otras configuraciones; **no para las dos que usamos** (abajo) | | |
 | Microkit, sDDF, libvmm, lwIP | no | no | las nuestras, de punta a punta |
-| Topología (SDF) | no | no | `check_sdf.py`: 23 invariantes sobre el mismo archivo que usa Microkit, con 112 defectos plantados en aarch64 y 90 en RISC-V |
+| Topología (SDF) | no | no | `check_sdf.py`: 23 invariantes sobre el mismo archivo que usa Microkit, con 120 defectos plantados en aarch64 y 91 en RISC-V |
 | Etapa de enlace de DNP3 | no | **CBMC**: toda trama que el formato admite, en sus 251 largos y con cualquier contenido | corpus de 474 tramas contra un modelo; fuzzing igual en tres arquitecturas |
 | Lector de RESP | no | **CBMC**: todo mensaje de hasta 20 bytes | 6.167 mensajes contra un modelo |
 | Máquinas de sesión (DNP3 y RESP) | no | **CBMC**: toda secuencia de 6 mensajes | `session_test`, `gate_test`, QEMU |
