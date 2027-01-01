@@ -61,6 +61,14 @@ def boot(disk, image=None):
     q.wait_serial('sotfs: ', 30, split_ok=True)
     q.wait_serial('mercury_shadow: listo', 30, split_ok=True)
     time.sleep(3)
+    # Que la red ya escuche: con más PDs arrancando, net_stack puede tardar más, y un pedido mandado
+    # antes vuelve como conexión cortada sin que nada haya fallado. Se espera su anuncio, sin mandar
+    # nada: un pedido de prueba dejaría un evento de más en la bitácora que estas pruebas cuentan.
+    try:
+        q.wait_serial('net_stack: escuchando en 10.0.2.15:502', 30, split_ok=True)
+    except TimeoutError:
+        pass
+    time.sleep(1)
     return q
 
 
@@ -117,8 +125,18 @@ def db_line(q, timeout=20):
     """Lo que sotfs dijo al abrir sotDB, o None si no la abrió."""
     m = said(q, DB_LINE, timeout)
     if not m:
+        # El renglón del arranque salió partido por más de un proceso y no se pudo rearmar. Qué
+        # generación quedó abierta se le puede preguntar a sotfs ahora, con el sistema quieto:
+        # `fs verify` dice la confirmada, con su raíz. No trae cuántos .mrepro ni blobs hay.
         print('  (sotfs dijo: %r)' % lines_of(q.serial(), 'sotfs: ')[-400:])
-        return None
+        if 'sotfs: sotDB abierta' not in lines_of(q.serial(), 'sotfs: ') or 'CORRUPTA' in q.serial():
+            return None
+        confirmed = [v for v in verify(q) if v['which'] == 'confirmada']
+        if not confirmed:
+            return None
+        print('  (el renglon del arranque no se pudo leer entero: generacion y raiz, de `fs verify`)')
+        return dict(state='abierta', formatted=False, gen=confirmed[0]['gen'], keys=confirmed[0]['keys'], mrepro=None, blobs=None,
+                    root=confirmed[0]['root'])
     return dict(state=m.group(1), formatted=bool(m.group(2)), gen=int(m.group(3)), keys=int(m.group(4)),
                 mrepro=int(m.group(5)), blobs=int(m.group(6)), root=m.group(7))
 
