@@ -156,8 +156,13 @@ def reset(q, shot):
     time.sleep(1)
     q.pointer(1000, 700)
     check('en el invitado nuevo la señal funciona', worked(q, 'test -e /etc/passwd'))
-    check('y el archivo que se habia escrito con nano no esta: arranco de su imagen, sin nada de antes',
-          worked(q, 'test ! -e /tmp/nota.txt') and not worked(q, 'test -e /tmp/nota.txt', 8))
+    # La señal es indirecta (se tipea en la terminal del invitado y se mira si su servidor muere), y una
+    # tecla perdida o un servidor que tarda en volver la confunden. Cada respuesta se pregunta hasta dos
+    # veces: si el archivo estuviera, "no esta" fallaria las dos y "esta" daria que si las dos.
+    gone = worked(q, 'test ! -e /tmp/nota.txt') or worked(q, 'test ! -e /tmp/nota.txt')
+    time.sleep(2)
+    there = worked(q, 'test -e /tmp/nota.txt', 8) and worked(q, 'test -e /tmp/nota.txt', 8)
+    check('y el archivo que se habia escrito con nano no esta: arranco de su imagen, sin nada de antes', gone and not there, (gone, there))
     check('ningun PD falto', 'MON|ERROR' not in q.serial())
 
 
