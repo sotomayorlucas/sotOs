@@ -289,7 +289,7 @@ def all_cases():
     cases += [session('SELECT', 20), session('TURN', 12), session('HTTP', 12), session('ENGINE', 10)]
     cases += http_cases()
     cases += [trace_hostile(which, turn) for which in range(4) for turn in range(4)] + [trace_order(which, turn) for which in range(4) for turn in range(4)] + [TRACE_RECENT]
-    cases += [ZS_SNAPSHOT, ZS_PIXEL, ZS_FIND, ZS_STABLE, zscene('APPLY', 12, 2400), zscene('HIT', 8, 2400), zscene('HIT', 6, 2400), zscene('APPLY', 6), zscene('APPLY', 4), zscene('HIT', 4), ZSC_BLIT]
+    cases += [ZS_SNAPSHOT, ZS_PIXEL, ZS_FIND, ZS_STABLE, zscene('APPLY', 12, 2400), zscene('HIT', 8, 2400), zscene('APPLY', 6, 600), zscene('APPLY', 4, 600), zscene('HIT', 4, 600), ZSC_BLIT]
     cases += [CAPSULE_OPEN] + [capsule_seal(n) for n in range(CAPSULE_PAYLOAD_MAX + 8, -1, -1)]
     return cases
 

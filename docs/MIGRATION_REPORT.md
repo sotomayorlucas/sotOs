@@ -1131,6 +1131,7 @@ y está dicho abajo.
 | Shadow Twin auditaba tres slots, todos LucAs | cuatro: el gemelo del slot 6 es otro dAVE |
 | 39 PDs (36 en RISC-V), 6 slots | 43 (36), 7 slots. En RISC-V no cambia la cantidad: el slot 6 es de Windows |
 | `check_sdf.py`: 112, 90 y 12 defectos plantados | 120, 91 y 12 |
+| CBMC: 663 casos y 51 defectos plantados; la etapa de HTTP y sotTrace, sin verificación acotada | 900 y 74: se sumaron HTTP, su sesión y sotTrace, y la escena de Z Server con 12 ventanas |
 
 **Qué no cambió.** Ningún valor congelado: `contracts-1.0.txt` ganó los
 renglones de las teclas y los atajos nuevos. LucAs sigue en 17 llamadas. Las 20

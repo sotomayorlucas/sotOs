@@ -1324,7 +1324,7 @@ Primero el resumen, y después el detalle de cada renglón.
 | `mercury_gate` (`gate.c`), Shadow Twin | no | no | `gate_test`, slot hostil en QEMU |
 | sotTrace: numerar, encadenar, guardar y exportar (v1.3) | no | **CBMC** (v1.4), con el hash abstraído: con la página de una fuente hostil (3 eventos, su índice cambiando hasta 12 veces por llamada) nada se lee afuera; número siguiente, fuente cierta y el filtro de recientes, como pasos de una inducción desde cualquier estado. Guardar y exportar, no | host (30 comprobaciones y 16 defectos plantados), QEMU, y el paquete verificado fuera del sistema |
 | Z Server: lo que `z_core` acepta de la página de un cliente (`zsurface.c`) | no | **CBMC**: toda página, cambiando en cada lectura, y toda región | host, slot hostil en QEMU |
-| Z Server: la escena de `z_wm`, a qué le pega el puntero y la copia final de píxeles | no | **CBMC**: escenas de hasta 6 superficies, vistas de 4, pantalla de 4x3 | host y QEMU |
+| Z Server: la escena de `z_wm`, a qué le pega el puntero y la copia final de píxeles | no | **CBMC**: escenas de hasta 12 superficies al validar y 8 al buscar a qué le pega el puntero (v1.4; antes 6 y 4), pantalla de 4x3 | host y QEMU |
 | Z Server: la política (`wm.c`), el reinicio de `z_wm`, captura y portapapeles | no | no | host y QEMU, con `z_wm` muerto y colgado |
 | El resto de `z_core` y el puente Wayland | no | no | host y QEMU, con programas de verdad |
 | LucAs, dAVE, el VMM de sotHyper | no | no | host y QEMU |
@@ -1816,7 +1816,7 @@ herramienta: lo sostienen pruebas, con defectos plantados donde se dice.
 | Qué | Herramienta | Qué se comprobó | Con qué cotas |
 |---|---|---|---|
 | `zsurface.c` | CBMC | con la página del cliente devolviendo **un valor distinto en cada lectura**: si se acepta, el índice de buffer existe, `offset + stride * height` entra en la región sin que ninguna cuenta dé la vuelta, y el daño queda adentro. Con la página quieta, se acepta si y solo si es válida | toda página y toda región. "Todo píxel cae adentro" se comprueba además tal cual hasta 64 de lado; para más, sale de lo anterior por aritmética |
-| `zscene.c` | CBMC | de cualquier escena queda una vista con índices válidos, sin repetidos, rectángulos dentro de sus topes y un foco que existe | escenas de hasta **6** superficies; el sistema usa 32 |
+| `zscene.c` | CBMC | de cualquier escena queda una vista con índices válidos, sin repetidos, rectángulos dentro de sus topes y un foco que existe | escenas de hasta **12** superficies (v1.4; antes 6), y de 8 para el puntero; el sistema usa 32 |
 | `scene.c` (a qué le pega un punto) | CBMC | nada, o la ventana visible más alta que lo contiene; la barra no es de nadie; el puntero es de un cliente solo sobre el contenido con foco | vistas de **4** ventanas |
 | `decor.c` (la copia final) | CBMC | con un buffer que `zsurface.c` aceptaría, una ventana donde `zscene.c` la deja y un recorte cualquiera: toda lectura cae en la región del cliente y toda escritura en la pantalla | pantalla de hasta **4x3**, región de hasta 256 bytes |
 
@@ -2082,8 +2082,11 @@ sobre entradas muy chicas, y hay que leerlos así:
   pasos de una inducción, no corridas largas. El lazo que saltea eventos
   pisados se corta por hipótesis a las 12 lecturas. Y una fuente puede escribir
   en su propia página un evento de clase `PERDIDOS`: el contrato no lo impide.
-- *Z Server.* La validación de la escena de `z_wm` pasa de 6 a **12 ventanas**
-  (el sistema usa hasta 32). Ese caso solo tarda unos veinte minutos.
+- *Z Server.* La validación de la escena de `z_wm` pasa de 6 a **12 ventanas**,
+  y a qué ventana le pega el puntero, de 4 a **8** (el sistema usa hasta 32).
+  Con 12, lo del puntero no terminó en veinte minutos y no se afirma. Los dos
+  casos grandes tardan unos veinte y unos diez minutos: `make verify` pasó de
+  cinco minutos a más de media hora.
 - CBMC encontró un defecto real, chico: `trace_recent` comparaba el slot pedido
   como un byte, y pedir el 258 devolvía los del 2. Nadie lo llamaba así.
 

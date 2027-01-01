@@ -250,7 +250,13 @@ def old_format_disk():
     digest = hashlib.sha256(open(OLD, 'rb').read()).hexdigest()
     q = boot(OLD)
     try:
-        time.sleep(2)
+        # Se espera a que sotfs lo diga, no un tiempo fijo: con la máquina ocupada tarda más en llegar
+        # a mirar el disco. Después, un momento más, por si además lo montara.
+        try:
+            q.wait_serial('NO MONTADO', timeout=20)
+        except TimeoutError:
+            pass
+        time.sleep(1)
         said = lines_of(q.serial(), 'sotfs: ')
         check('sotfs no lo monta y dice por que', 'NO MONTADO: el disco tiene el formato 1 de sotFS' in said and 'montado (#' not in said,
               said[-300:])

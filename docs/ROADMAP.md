@@ -324,6 +324,10 @@ Lo que entró (v1.4.0):
   PE32+ ARM64 con datos inicializados, reubicaciones, argumentos y entorno, en
   un slot nuevo (el 6), detrás del HTTP estricto de v1.3 y con gemelo de Shadow
   Twin. La superficie de dAVE pasó de 20 a 27 funciones, auditadas.
+- **Más verificación acotada.** CBMC sobre la etapa de HTTP, su sesión y la
+  lógica de sotTrace, que en v1.3 habían quedado afuera; y la escena de Z Server
+  con 12 ventanas en vez de 6. Son 900 casos y 74 defectos plantados. Encontró un
+  defecto chico en `trace_recent`, que se corrigió.
 
 Está en las secciones 3.12, 3.14 y 3.15 de [ARCHITECTURE.md](ARCHITECTURE.md),
 y sus límites, en la 6. Lo que quedó afuera **a propósito**: un tercer programa
