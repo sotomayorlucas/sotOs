@@ -793,8 +793,14 @@ $(PERSONA_TEST): tests/host/persona_test.c $(PERSONA_C) drivers/net_stack/person
 	    mercury/gate/dnp3_decoy.c mercury/gate/resp_decoy.c mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_app.c mercury/resp/resp_wire.c
 
 # Z Server (v1.1): la lógica pura de z-core y de z-wm, juntas por las estructuras que cruzan entre ellos.
-ZSERVER_PURE := $(patsubst %,userland/zserver/%.c,scene decor wm zscene zsurface zclip zcapture)
-$(B)/host/zserver_test: tests/host/zserver_test.c $(ZSERVER_PURE) $(wildcard userland/zserver/*.h core/ipc_contracts/include/sot/z*.h)
+# Las cuatro variables son para tests/zwm_mutants.py (v1.4), que arma las dos pruebas con una copia de
+# scene.c o de wm.c con un defecto plantado.
+SCENE_C ?= userland/zserver/scene.c
+WM_C ?= userland/zserver/wm.c
+ZSERVER_TEST ?= $(B)/host/zserver_test
+COMPOSITOR_TEST ?= $(B)/host/compositor_test
+ZSERVER_PURE := $(SCENE_C) $(WM_C) $(patsubst %,userland/zserver/%.c,decor zscene zsurface zclip zcapture)
+$(ZSERVER_TEST): tests/host/zserver_test.c $(ZSERVER_PURE) $(wildcard userland/zserver/*.h core/ipc_contracts/include/sot/z*.h)
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Icore/ipc_contracts/include -Iuserland/zserver -Iuserland/libsotui \
 	    -o $@ tests/host/zserver_test.c $(ZSERVER_PURE)
@@ -837,10 +843,10 @@ $(B)/host/pe_test: tests/host/pe_test.c execution/dave/pe_image.c execution/dave
 $(B)/host/ring_test: tests/host/ring_test.c core/ipc_contracts/include/sot/ring.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Icore/ipc_contracts/include -o $@ $<
-COMP_PURE := $(patsubst %,userland/zserver/%.c,scene decor wl_server)
-$(B)/host/compositor_test: tests/host/compositor_test.c $(COMP_PURE) $(wildcard userland/zserver/*.h)
+COMP_PURE := $(SCENE_C) $(patsubst %,userland/zserver/%.c,decor wl_server)
+$(COMPOSITOR_TEST): tests/host/compositor_test.c $(COMP_PURE) $(wildcard userland/zserver/*.h)
 	@mkdir -p $(dir $@)
-	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/zserver -Iuserland/libsotui \
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Icore/ipc_contracts/include -Iuserland/zserver -Iuserland/libsotui \
 	    -o $@ tests/host/compositor_test.c $(COMP_PURE)
 # El mapa de teclado del puente entra al binario como una cadena generada de su .xkb.
 $(B)/gen/wb_keymap.h: userland/wayland_bridge/keymap.xkb tools/txt2c.py

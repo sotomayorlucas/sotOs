@@ -42,10 +42,13 @@ typedef struct sot_input_event {
 #define SOT_KEY_BACKSPACE 14
 #define SOT_KEY_TAB 15
 #define SOT_KEY_ENTER 28
+#define SOT_KEY_T 20             /* T, L y M: atajos del mosaico de Z Server (v1.4) */
 #define SOT_KEY_LEFTCTRL 29
+#define SOT_KEY_L 38
 #define SOT_KEY_LEFTSHIFT 42
 #define SOT_KEY_C 46
 #define SOT_KEY_V 47
+#define SOT_KEY_M 50
 #define SOT_KEY_RIGHTSHIFT 54
 #define SOT_KEY_LEFTALT 56
 #define SOT_KEY_SPACE 57

@@ -55,7 +55,8 @@ run "slots senuelo: la huella de red de cada perfil, la demora de sus respuestas
 run "slots senuelo: 18 defectos plantados en esa logica, que la prueba anterior tiene que ver" python3 tests/persona_mutants.py
 run "sotTrace: numerar, encadenar, atender a las fuentes por turno y decir lo que se pierde (host)" $B/host/trace_test
 run "sotTrace: 15 defectos plantados en esa logica, que la prueba anterior tiene que ver" python3 tests/trace_mutants.py
-run "compositor: clics, arrastre, buffers y marcos (host)" $B/host/compositor_test
+run "compositor: clics, arrastre, buffers y marcos; desde v1.4 repartos del mosaico y tamaño (host)" $B/host/compositor_test
+run "Z Server v2: 27 defectos plantados en el mosaico y el tamaño, que las dos pruebas anteriores tienen que ver" python3 tests/zwm_mutants.py
 run "cargador de invitados (host)" $B/host/loader_test $B/guest/modbus_server.elf
 run "dAVE: el cargador de PE32+ con un ejecutable de Windows ARM64 de verdad, y roto de todas las formas (host)" $B/host/pe_test $B/guest/gauge.exe
 run "el invitado es un binario Linux: corre en la emulacion de usuario de QEMU" python3 tests/guest_on_linux.py
@@ -79,6 +80,7 @@ fi
 run "escritorio unificado en QEMU, un solo arranque: slots LucAs, slot 1 nanoVM donde la placa lo tiene, Shadow Twin, cupos por puerto y ventanas" python3 tests/smoke_qemu.py
 run "programas de Linux de verdad en el escritorio, en QEMU: havoc y swayimg de Alpine dentro de la nanoVM, con foco, teclado, arrastre y marco infalsificable" skippable python3 tests/desktop_apps_qemu.py
 run "Z Server en QEMU: z-wm muerto y colgado con el escritorio en uso; z-core sigue componiendo y lo reinicia sin perder ventanas, sesion ni foco" skippable python3 tests/zserver_qemu.py
+run "Z Server v2 en QEMU: los tres repartos, la division, promover, tamaño con teclado y con puntero, y z-wm reiniciado con todo eso en su lugar" python3 tests/zwm_qemu.py
 run "la huella de red vista desde el cable, en QEMU: produccion sale tal cual, los senuelos con su TTL, ventana, opciones, demora y excepciones" python3 tests/net_persona_qemu.py
 run "HTTP/1.1 estricto en QEMU: el slot 5 detras de la frontera; lo ambiguo no llega, solo lectura en vivo, señuelos en deception y lo que manda el atacante, guardado y firmado" python3 tests/http_qemu.py
 run "sotTrace en QEMU: eventos de las cuatro fuentes, el paquete forense firmado, su verificacion afuera, siete falsificaciones y un segundo arranque" python3 tests/trace_qemu.py

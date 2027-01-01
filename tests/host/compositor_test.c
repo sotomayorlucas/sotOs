@@ -77,7 +77,9 @@ static void test_scene_focus_by_click(void)
     CHECK(p.win == BOX && !p.focus && p.deliver, "un clic en el contenido de la ventana con foco se entrega");
 
     p = scene_press(&s, 1278, 100);                         /* borde de BOX */
-    CHECK(p.win == BOX && !p.deliver && !p.drag, "un clic en el borde no es de nadie");
+    CHECK(p.win == BOX && !p.deliver && p.drag && s.edges == SCENE_EDGE_RIGHT,
+          "un clic en el borde no se entrega al cliente: desde v1.4 empieza a cambiarle el tamaño");
+    scene_drag_end(&s);
 
     p = scene_press(&s, 100, 10);                           /* barra superior */
     CHECK(p.win == -1 && !p.focus && !p.deliver && s.focus == BOX, "un clic en la barra superior no hace nada");
@@ -165,6 +167,214 @@ static void test_scene_drag(void)
 /* Super+Esc. No importa cuántas ventanas de sotBox estén encima ni cuál se haya
  * subido último: después de la tecla, la del operador tiene el foco y está
  * arriba de todas en cada punto donde alguna la tapaba. */
+/* ---- Z Server v2 (v1.4): repartos del mosaico, división, promover, y tamaño ---- */
+
+static bool same(scene_rect_t a, scene_rect_t b)
+{
+    return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+
+static bool covers_screen(const scene_t *s, const int *ids, int n)
+{
+    /* Las ventanas del mosaico cubren la pantalla (bajo la barra) sin pisarse: las áreas suman la
+     * de la pantalla y ningún par se toca. */
+    long area = 0;
+    for (int i = 0; i < n; i++) {
+        scene_rect_t a = s->win[ids[i]].outer;
+        if (a.x < 0 || a.y < SCENE_BAR_H || a.x + a.w > s->screen_w || a.y + a.h > s->screen_h || a.w <= 0 || a.h <= 0) return false;
+        area += (long)a.w * a.h;
+        for (int j = i + 1; j < n; j++) {
+            if (scene_rect_intersect(a, s->win[ids[j]].outer, NULL)) return false;
+        }
+    }
+    return area == (long)s->screen_w * (s->screen_h - SCENE_BAR_H);
+}
+
+static void test_scene_layouts(void)
+{
+    scene_t s;
+    int ids[7] = { 0, 1, 2, 3, 4, 5, 6 };
+    scene_init(&s, 1280, 800);
+    CHECK(s.layout == SCENE_LAYOUT_MASTER && s.split == SCENE_LEFT_W, "un escritorio arranca con el reparto de siempre y su division");
+    for (int n = 1; n <= 7; n++) {
+        scene_show(&s, ids[n - 1], SCENE_TILED);
+        for (int layout = 0; layout < SCENE_LAYOUTS; layout++) {
+            scene_set_layout(&s, (scene_layout_t)layout);
+            char what[96];
+            snprintf(what, sizeof what, "reparto %d con %d ventanas: cubren la pantalla sin pisarse", layout, n);
+            CHECK(covers_screen(&s, ids, n), what);
+        }
+        scene_set_layout(&s, SCENE_LAYOUT_MASTER);
+    }
+    CHECK(!scene_set_layout(&s, SCENE_LAYOUT_MASTER) && !scene_set_layout(&s, SCENE_LAYOUTS), "pedir el reparto que ya esta, o uno que no existe, no cambia nada");
+
+    /* Columnas: todas del mismo alto y casi del mismo ancho, en su orden. */
+    scene_set_layout(&s, SCENE_LAYOUT_COLUMNS);
+    bool columns = true;
+    for (int i = 0; i < 7; i++) {
+        scene_rect_t r = s.win[i].outer;
+        columns = columns && r.y == SCENE_BAR_H && r.h == 776 && r.x == i * (1280 / 7) && (i == 6 || r.w == 1280 / 7);
+    }
+    CHECK(columns && s.win[6].outer.x + s.win[6].outer.w == 1280, "columnas: iguales, de izquierda a derecha; la ultima se queda con lo que sobra");
+
+    /* Grilla: 7 ventanas son 3 columnas y 3 filas, con una sola en la última, que ocupa todo el ancho. */
+    scene_set_layout(&s, SCENE_LAYOUT_GRID);
+    CHECK(s.win[0].outer.w == 1280 / 3 && s.win[0].outer.h == 776 / 3 && s.win[3].outer.y == SCENE_BAR_H + 776 / 3 && s.win[3].outer.x == 0
+          && s.win[6].outer.x == 0 && s.win[6].outer.w == 1280 && s.win[6].outer.y + s.win[6].outer.h == 800,
+          "grilla: filas de tres, y la que queda sola en la ultima fila ocupa todo el ancho");
+
+    /* La división. */
+    scene_set_layout(&s, SCENE_LAYOUT_MASTER);
+    CHECK(scene_split_by(&s, SCENE_SPLIT_STEP) && s.win[0].outer.w == SCENE_LEFT_W + SCENE_SPLIT_STEP
+          && s.win[1].outer.x == SCENE_LEFT_W + SCENE_SPLIT_STEP && covers_screen(&s, ids, 7), "correr la division agranda la principal y achica las demas");
+    for (int i = 0; i < 40; i++) {
+        scene_split_by(&s, SCENE_SPLIT_STEP);
+    }
+    CHECK(s.split == 1280 - SCENE_SPLIT_MIN && !scene_split_by(&s, 1) && covers_screen(&s, ids, 7), "hasta un tope: a las demas les queda un minimo");
+    for (int i = 0; i < 40; i++) {
+        scene_split_by(&s, -SCENE_SPLIT_STEP);
+    }
+    CHECK(s.split == SCENE_SPLIT_MIN && !scene_split_by(&s, -1), "y para el otro lado tambien");
+    CHECK(scene_split_by(&s, 0x7fffffff) && s.split == 1280 - SCENE_SPLIT_MIN, "un corrimiento enorme no desborda: queda en el tope");
+    scene_t tiny;
+    scene_init(&tiny, 400, 300);
+    scene_show(&tiny, 0, SCENE_TILED);
+    scene_show(&tiny, 1, SCENE_TILED);
+    CHECK(tiny.split == 200 && !scene_split_by(&tiny, 64) && tiny.win[0].outer.w == 200 && tiny.win[1].outer.x == 200,
+          "en una pantalla donde no entran dos lados minimos la division queda al medio y no se mueve");
+
+    /* Promover. */
+    scene_init(&s, 1280, 800);
+    for (int i = 0; i < 4; i++) {
+        scene_show(&s, i, SCENE_TILED);
+    }
+    scene_rect_t main_place = s.win[0].outer, second_place = s.win[1].outer;
+    CHECK(scene_promote(&s, 2) && same(s.win[2].outer, main_place) && same(s.win[0].outer, second_place),
+          "promover una ventana la pone de principal, y la que estaba pasa a ser la segunda");
+    CHECK(!scene_promote(&s, 2) && !scene_promote(&s, 9) && covers_screen(&s, ids, 4), "promover a la que ya es principal, o a una que no existe, no cambia nada");
+    scene_show(&s, 5, SCENE_FLOATING);
+    CHECK(!scene_promote(&s, 5), "una flotante no se promueve: no esta en el mosaico");
+
+    /* Entrar y salir del mosaico. */
+    scene_rect_t floating = s.win[5].outer;
+    CHECK(scene_tile(&s, 5, true) && s.win[5].kind == SCENE_TILED && !s.win[5].moved && s.win[5].outer.x == s.split
+          && s.win[5].outer.y + s.win[5].outer.h == 800, "una flotante entra al mosaico, al final");
+    int five[5] = { 0, 1, 2, 3, 5 };
+    CHECK(covers_screen(&s, five, 5) && !scene_tile(&s, 5, true), "y las demas le hacen lugar");
+    scene_rect_t tiled_place = s.win[5].outer;
+    CHECK(scene_tile(&s, 5, false) && s.win[5].moved && same(s.win[5].outer, tiled_place) && !scene_tile(&s, 5, false),
+          "sacarla la deja donde esta, y el mosaico no la toca mas");
+    scene_resize_by(&s, 5, -64, -64);
+    CHECK(scene_tile(&s, 5, true) && same(s.win[5].outer, tiled_place), "y al volver recupera su lugar");
+    (void)floating;
+    scene_show(&s, 6, SCENE_OVERLAY);
+    CHECK(!scene_tile(&s, 6, true) && !scene_resize_by(&s, 6, 32, 32), "el overlay no entra al mosaico ni cambia de tamaño");
+}
+
+static void test_scene_resize(void)
+{
+    scene_t s;
+    desktop(&s);
+    scene_show(&s, BOX_SECOND, SCENE_FLOATING);
+    scene_rect_t f = s.win[BOX_SECOND].outer;
+
+    /* Con el teclado. */
+    CHECK(scene_resize_by(&s, BOX_SECOND, SCENE_STEP, 0) && s.win[BOX_SECOND].outer.w == f.w + SCENE_STEP && s.win[BOX_SECOND].outer.x == f.x
+          && s.win[BOX_SECOND].outer.h == f.h, "agrandar a lo ancho mueve el borde derecho y nada mas");
+    CHECK(scene_resize_by(&s, BOX_SECOND, 0, -SCENE_STEP) && s.win[BOX_SECOND].outer.h == f.h - SCENE_STEP && s.win[BOX_SECOND].outer.y == f.y,
+          "achicar a lo alto mueve el borde de abajo");
+    for (int i = 0; i < 100; i++) {
+        scene_resize_by(&s, BOX_SECOND, -SCENE_STEP, -SCENE_STEP);
+    }
+    CHECK(s.win[BOX_SECOND].outer.w == SCENE_MIN_W && s.win[BOX_SECOND].outer.h == SCENE_MIN_H && !scene_resize_by(&s, BOX_SECOND, -1, -1),
+          "una ventana no se achica por debajo del minimo");
+    CHECK(scene_resize_by(&s, BOX_SECOND, 0x7fffffff, 0x7fffffff) && s.win[BOX_SECOND].outer.w == 1280 && s.win[BOX_SECOND].outer.h == 776,
+          "ni se agranda mas que la pantalla, pidan lo que pidan");
+    CHECK(scene_resize_by(&s, BOX_SECOND, (int)0x80000000, (int)0x80000000) && s.win[BOX_SECOND].outer.w == SCENE_MIN_W
+          && s.win[BOX_SECOND].outer.h == SCENE_MIN_H, "y el pedido mas negativo que existe tampoco desborda");
+    scene_rect_t box = s.win[BOX].outer, mon = s.win[MON].outer;
+    CHECK(scene_resize_by(&s, BOX, -SCENE_STEP, 0) && s.win[BOX].moved && same(s.win[MON].outer, mon) && s.win[BOX].outer.w == box.w - SCENE_STEP,
+          "cambiarle el tamaño a una del mosaico la saca de el, y las demas no saltan");
+    CHECK(!scene_resize_by(&s, 31, 32, 32), "una ventana que no existe no cambia");
+
+    /* Con el puntero: el borde derecho. */
+    desktop(&s);
+    scene_show(&s, BOX_SECOND, SCENE_FLOATING);
+    f = s.win[BOX_SECOND].outer;
+    s.focus = BOX_SECOND;
+    scene_press_t p = scene_press(&s, f.x + f.w - 2, f.y + 100);
+    CHECK(p.win == BOX_SECOND && p.drag && !p.deliver && s.edges == SCENE_EDGE_RIGHT, "apretar el borde derecho empieza a cambiar el ancho");
+    scene_rect_t old;
+    CHECK(scene_drag_to(&s, f.x + f.w - 2 + 50, f.y + 300, &old) && same(old, f) && s.win[BOX_SECOND].outer.w == f.w + 50
+          && s.win[BOX_SECOND].outer.h == f.h && s.win[BOX_SECOND].outer.x == f.x && s.win[BOX_SECOND].moved,
+          "el borde sigue al puntero a lo ancho; mover el puntero en vertical no cambia el alto");
+    CHECK(scene_drag_to(&s, f.x - 500, f.y, NULL) && s.win[BOX_SECOND].outer.w == SCENE_MIN_W && s.win[BOX_SECOND].outer.x == f.x,
+          "y no pasa del minimo aunque el puntero cruce el otro borde");
+    scene_drag_end(&s);
+    CHECK(s.drag == -1 && s.edges == 0 && !scene_drag_to(&s, 10, 10, NULL), "al soltar termina");
+
+    /* El borde izquierdo: se mueve x y cambia el ancho; el borde derecho queda quieto. */
+    s.win[BOX_SECOND].outer = f;
+    p = scene_press(&s, f.x + 1, f.y + 100);
+    CHECK(p.drag && s.edges == SCENE_EDGE_LEFT, "apretar el borde izquierdo");
+    CHECK(scene_drag_to(&s, f.x + 1 - 40, f.y + 100, NULL) && s.win[BOX_SECOND].outer.x == f.x - 40 && s.win[BOX_SECOND].outer.w == f.w + 40,
+          "el borde izquierdo sigue al puntero y el derecho queda donde estaba");
+    scene_drag_to(&s, f.x + f.w + 300, f.y, NULL);
+    CHECK(s.win[BOX_SECOND].outer.w == SCENE_MIN_W && s.win[BOX_SECOND].outer.x + s.win[BOX_SECOND].outer.w == f.x + f.w,
+          "hasta el minimo, con el borde derecho siempre quieto");
+    scene_drag_end(&s);
+
+    /* El de abajo, y la esquina. */
+    s.win[BOX_SECOND].outer = f;
+    p = scene_press(&s, f.x + f.w / 2, f.y + f.h - 2);
+    CHECK(p.drag && s.edges == SCENE_EDGE_BOTTOM, "apretar el borde de abajo");
+    CHECK(scene_drag_to(&s, f.x + 700, f.y + f.h - 2 + 30, NULL) && s.win[BOX_SECOND].outer.h == f.h + 30 && s.win[BOX_SECOND].outer.w == f.w,
+          "cambia el alto y no el ancho");
+    scene_drag_to(&s, 0, 5000, NULL);
+    CHECK(s.win[BOX_SECOND].outer.y + s.win[BOX_SECOND].outer.h <= 800 + 776 && s.win[BOX_SECOND].outer.h <= 776, "y no mide mas que la pantalla");
+    scene_drag_end(&s);
+    s.win[BOX_SECOND].outer = f;
+    p = scene_press(&s, f.x + f.w - 3, f.y + f.h - 2);
+    CHECK(p.drag && s.edges == (SCENE_EDGE_RIGHT | SCENE_EDGE_BOTTOM), "cerca de la esquina de abajo a la derecha: los dos bordes");
+    CHECK(scene_drag_to(&s, f.x + f.w - 3 + 20, f.y + f.h - 2 + 10, NULL) && s.win[BOX_SECOND].outer.w == f.w + 20 && s.win[BOX_SECOND].outer.h == f.h + 10,
+          "y cambian los dos");
+    scene_drag_end(&s);
+    s.win[BOX_SECOND].outer = f;
+    p = scene_press(&s, f.x + 2, f.y + f.h - 2);
+    CHECK(p.drag && s.edges == (SCENE_EDGE_LEFT | SCENE_EDGE_BOTTOM), "y a la izquierda");
+    scene_drag_end(&s);
+
+    /* Un puntero absurdo (viene de otro PD) no desborda ni saca la ventana de alcance. */
+    s.win[BOX_SECOND].outer = f;
+    scene_press(&s, f.x + f.w - 2, f.y + 100);
+    scene_drag_to(&s, 0x7fffffff, (int)0x80000000, NULL);
+    scene_rect_t r = s.win[BOX_SECOND].outer;
+    CHECK(r.w >= SCENE_MIN_W && r.w <= 1280 && r.h >= SCENE_MIN_H && r.h <= 776 && r.y >= SCENE_BAR_H && r.x <= 1280 - SCENE_GRIP
+          && r.x >= SCENE_GRIP - r.w, "con un puntero en cualquier lado la ventana queda dentro de sus limites");
+    scene_drag_end(&s);
+
+    /* Lo mismo desde el título y desde el borde izquierdo, con el puntero en el otro extremo. */
+    s.win[BOX_SECOND].outer = f;
+    scene_press(&s, f.x + 40, f.y + 8);
+    scene_drag_to(&s, (int)0x80000000, 0x7fffffff, NULL);
+    r = s.win[BOX_SECOND].outer;
+    CHECK(r.x == SCENE_GRIP - r.w && r.y == 800 - SCENE_TITLE_H && r.w == f.w, "arrastrada con un puntero absurdo queda en el borde, con su titulo a mano");
+    scene_drag_end(&s);
+    s.win[BOX_SECOND].outer = f;
+    scene_press(&s, f.x + 1, f.y + 100);
+    scene_drag_to(&s, (int)0x80000000, 0, NULL);
+    r = s.win[BOX_SECOND].outer;
+    CHECK(r.w == 1280 && r.x + r.w == f.x + f.w, "y por el borde izquierdo crece hasta el ancho de la pantalla, con el derecho quieto");
+    scene_drag_end(&s);
+
+    /* El título sigue moviendo, y no cambia el tamaño. */
+    s.win[BOX_SECOND].outer = f;
+    p = scene_press(&s, f.x + 40, f.y + 8);
+    CHECK(p.drag && s.edges == 0 && scene_drag_to(&s, f.x + 90, f.y + 58, NULL) && s.win[BOX_SECOND].outer.w == f.w && s.win[BOX_SECOND].outer.h == f.h
+          && s.win[BOX_SECOND].outer.x == f.x + 50, "arrastrar del titulo sigue moviendo, sin cambiar el tamaño");
+    scene_drag_end(&s);
+}
+
 static void test_scene_attention_always_wins(void)
 {
     scene_t s;
@@ -731,6 +941,8 @@ int main(void)
     test_scene_stacking();
     test_scene_attention_always_wins();
     test_scene_drag();
+    test_scene_layouts();
+    test_scene_resize();
     test_server_handshake();
     test_server_buffer_bounds();
     test_server_windows();

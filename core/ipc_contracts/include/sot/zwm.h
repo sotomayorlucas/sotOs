@@ -7,7 +7,10 @@
  *   z-core -> z-wm   un anillo de registros z_wm_event_t (sot/ring.h): qué
  *                    superficies hay, y lo que el operador hizo que le toca
  *                    decidir a la política (un clic fuera del contenido con
- *                    foco, un arrastre, un atajo).
+ *                    foco, un arrastre, un atajo). Desde v1.4 un arrastre que
+ *                    empieza en el borde de una ventana le cambia el tamaño, y
+ *                    hay atajos para el mosaico: los dos son decisiones de z-wm
+ *                    sobre rectángulos, con los mismos eventos de siempre.
  *   z-wm -> z-core   z_scene_t, publicada con un contador par/impar: dónde va
  *                    cada superficie, en qué orden, cuál tiene el foco.
  *
@@ -53,7 +56,14 @@ enum {
     Z_KEY_OVERLAY = 3,      /* Super+Space */
     Z_KEY_WORKSPACE = 4,    /* Super+1..4: b = cuál */
     Z_KEY_SEND = 5,         /* Super+Shift+1..4: la ventana con foco va a ese escritorio */
+    /* Z Server v2 (v1.4). z-core no sabe qué hace cada una: manda la tecla y la política decide. */
+    Z_KEY_LAYOUT = 6,       /* Super+L: el reparto siguiente del mosaico */
+    Z_KEY_MASTER = 7,       /* Super+M: la ventana con foco pasa a ser la principal */
+    Z_KEY_TILE = 8,         /* Super+T: la ventana con foco entra al mosaico, o sale de él */
+    Z_KEY_SPLIT = 9,        /* Super+Left / Super+Right: la división del mosaico se corre. b = Z_DIR_LEFT o Z_DIR_RIGHT */
+    Z_KEY_RESIZE = 10,      /* Super+Shift+flecha: la ventana con foco cambia de tamaño. b = Z_DIR_* */
 };
+enum { Z_DIR_LEFT = 0, Z_DIR_RIGHT = 1, Z_DIR_UP = 2, Z_DIR_DOWN = 3 };
 enum { Z_TEST_CRASH = 1, Z_TEST_HANG = 2 };
 
 /* Z_EV_SURFACE.flags */

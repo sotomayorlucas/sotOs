@@ -368,6 +368,160 @@ static void test_restart(void)
     CHECK(entry_of(&after, demo2)->x == entry_of(&before, demo2)->x - 80 && after.focus_gid == demo2, "y despues de reiniciado sigue haciendo su trabajo");
 }
 
+/* Z Server v2 (v1.4): el mosaico y el tamaño, decididos por la política con los mismos eventos. */
+static void test_policy_v2(void)
+{
+    static wm_t w, again;
+    scene_t view;
+    uint32_t flags[SCENE_MAX_WIN];
+    zsc_result_t res;
+    z_scene_t before, after;
+    desktop(&w);
+    core_view(&w, &view, flags, &res);
+    scene_rect_t term = view.win[TERM].outer, slot0 = view.win[SLOT0].outer;
+    CHECK(term.w == SCENE_LEFT_W && slot0.x == SCENE_LEFT_W, "de arranque, el reparto de siempre");
+
+    /* Super+L: columnas, grilla, y de vuelta. */
+    shortcut(&w, Z_KEY_LAYOUT, 0);
+    core_view(&w, &view, flags, &res);
+    CHECK(view.win[TERM].outer.w == W / 5 && view.win[SLOT0].outer.x == W / 5 && view.win[SLOT0].outer.h == H - SCENE_BAR_H && res.rejected == 0,
+          "Super+L: las cinco del mosaico pasan a columnas iguales, y z-core acepta la escena entera");
+    shortcut(&w, Z_KEY_LAYOUT, 0);
+    core_view(&w, &view, flags, &res);
+    CHECK(view.win[TERM].outer.w == W / 3 && view.win[TERM].outer.h == (H - SCENE_BAR_H) / 2 && view.win[SLOT2].outer.y == SCENE_BAR_H + (H - SCENE_BAR_H) / 2,
+          "otra vez: grilla de tres columnas y dos filas");
+    shortcut(&w, Z_KEY_LAYOUT, 0);
+    core_view(&w, &view, flags, &res);
+    CHECK(rect_is(&view, TERM, term.x, term.y, term.w, term.h) && rect_is(&view, SLOT0, slot0.x, slot0.y, slot0.w, slot0.h),
+          "y otra: vuelve al de arranque, con cada ventana donde estaba");
+
+    /* La división. */
+    shortcut(&w, Z_KEY_SPLIT, Z_DIR_RIGHT);
+    core_view(&w, &view, flags, &res);
+    CHECK(view.win[TERM].outer.w == SCENE_LEFT_W + SCENE_SPLIT_STEP && view.win[SLOT0].outer.x == SCENE_LEFT_W + SCENE_SPLIT_STEP
+          && view.win[SLOT0].outer.w == W - SCENE_LEFT_W - SCENE_SPLIT_STEP, "Super+Right corre la division: la principal se agranda y las demas se achican");
+    shortcut(&w, Z_KEY_SPLIT, Z_DIR_LEFT);
+    shortcut(&w, Z_KEY_SPLIT, Z_DIR_LEFT);
+    core_view(&w, &view, flags, &res);
+    CHECK(view.win[TERM].outer.w == SCENE_LEFT_W - SCENE_SPLIT_STEP, "y Super+Left, para el otro lado");
+    z_scene_t quiet, moved;
+    wm_scene(&w, &quiet);
+    shortcut(&w, Z_KEY_SPLIT, 7);
+    wm_scene(&w, &moved);
+    CHECK(!memcmp(&quiet.entry, &moved.entry, sizeof quiet.entry), "una direccion que no existe no mueve nada");
+
+    /* Promover: el foco pasa a wl_demo por su título, y Super+M la hace principal. */
+    press(&w, 1000, view.win[DEMO].outer.y + 8);
+    send(&w, event(Z_EV_RELEASE));
+    scene_rect_t demo = view.win[DEMO].outer, main_place = view.win[TERM].outer;
+    shortcut(&w, Z_KEY_MASTER, 0);
+    core_view(&w, &view, flags, &res);
+    CHECK(rect_is(&view, DEMO, main_place.x, main_place.y, main_place.w, main_place.h) && view.win[TERM].outer.x == main_place.w
+          && view.win[TERM].outer.y == SCENE_BAR_H && view.focus == DEMO, "Super+M: la ventana con foco pasa a ser la principal y la terminal, la primera de la pila");
+    (void)demo;
+
+    /* Tamaño con el teclado: sale del mosaico, y las demás no saltan. */
+    scene_rect_t others[3] = { view.win[TERM].outer, view.win[SLOT0].outer, view.win[SLOT2].outer };
+    shortcut(&w, Z_KEY_RESIZE, Z_DIR_LEFT);
+    shortcut(&w, Z_KEY_RESIZE, Z_DIR_UP);
+    core_view(&w, &view, flags, &res);
+    CHECK(view.win[DEMO].outer.w == main_place.w - SCENE_STEP && view.win[DEMO].outer.h == main_place.h - SCENE_STEP && view.win[DEMO].outer.x == main_place.x,
+          "Super+Shift+Left y Up: la ventana con foco se achica por su borde derecho y por el de abajo");
+    CHECK(rect_is(&view, TERM, others[0].x, others[0].y, others[0].w, others[0].h) && rect_is(&view, SLOT0, others[1].x, others[1].y, others[1].w, others[1].h)
+          && rect_is(&view, SLOT2, others[2].x, others[2].y, others[2].w, others[2].h), "y las demas quedan donde estaban");
+    shortcut(&w, Z_KEY_TILE, 0);
+    core_view(&w, &view, flags, &res);
+    CHECK(rect_is(&view, DEMO, main_place.x, main_place.y, main_place.w, main_place.h), "Super+T la devuelve al mosaico, a su lugar");
+    shortcut(&w, Z_KEY_TILE, 0);
+    shortcut(&w, Z_KEY_LAYOUT, 0);
+    core_view(&w, &view, flags, &res);
+    CHECK(rect_is(&view, DEMO, main_place.x, main_place.y, main_place.w, main_place.h) && view.win[TERM].outer.w == W / 5,
+          "Super+T otra vez la saca: el reparto cambia para las demas y a ella no la toca");
+    shortcut(&w, Z_KEY_LAYOUT, 0);
+    shortcut(&w, Z_KEY_LAYOUT, 0);
+    shortcut(&w, Z_KEY_TILE, 0);
+
+    /* Tamaño con el puntero: el borde derecho de la flotante. */
+    core_view(&w, &view, flags, &res);
+    scene_rect_t f = view.win[DEMO2].outer;
+    press(&w, f.x + 40, f.y + 8);                           /* primero el foco, por el título */
+    send(&w, event(Z_EV_RELEASE));
+    press(&w, f.x + f.w - 2, f.y + 120);
+    z_wm_event_t drag = event(Z_EV_MOTION);
+    drag.x = f.x + f.w - 2 + 90;
+    drag.y = f.y + 300;
+    send(&w, drag);
+    send(&w, event(Z_EV_RELEASE));
+    core_view(&w, &view, flags, &res);
+    CHECK(rect_is(&view, DEMO2, f.x, f.y, f.w + 90, f.h), "arrastrar el borde derecho de una ventana le cambia el ancho, y solo eso");
+    drag = event(Z_EV_MOTION);
+    drag.x = 10;
+    drag.y = 10;
+    send(&w, drag);
+    core_view(&w, &view, flags, &res);
+    CHECK(rect_is(&view, DEMO2, f.x, f.y, f.w + 90, f.h), "soltado el boton, mover el puntero no cambia nada");
+    press(&w, f.x + 200, f.y + f.h - 2);
+    drag = event(Z_EV_MOTION);
+    drag.x = f.x + 200;
+    drag.y = -30000;
+    send(&w, drag);
+    send(&w, event(Z_EV_RELEASE));
+    core_view(&w, &view, flags, &res);
+    CHECK(view.win[DEMO2].outer.h == SCENE_MIN_H && view.win[DEMO2].outer.y == f.y && res.rejected == 0,
+          "llevar el borde de abajo hasta afuera de la pantalla la deja en su alto minimo: z-core la acepta");
+
+    /* El overlay no entra en nada de esto. */
+    shortcut(&w, Z_KEY_OVERLAY, 0);
+    wm_scene(&w, &quiet);
+    shortcut(&w, Z_KEY_RESIZE, Z_DIR_RIGHT);
+    shortcut(&w, Z_KEY_TILE, 0);
+    shortcut(&w, Z_KEY_MASTER, 0);
+    wm_scene(&w, &moved);
+    CHECK(!memcmp(&quiet.entry, &moved.entry, sizeof quiet.entry), "con el lanzador abierto, los atajos de tamaño y de mosaico no le hacen nada al lanzador");
+    shortcut(&w, Z_KEY_OVERLAY, 0);
+
+    /* Todo eso sobrevive a un reinicio de z-wm: el reparto, la división, el orden y los tamaños. */
+    shortcut(&w, Z_KEY_LAYOUT, 0);                          /* columnas */
+    shortcut(&w, Z_KEY_LAYOUT, 0);                          /* grilla */
+    shortcut(&w, Z_KEY_LAYOUT, 0);                          /* principal y pila, con la división corrida y wl_demo de principal */
+    shortcut(&w, Z_KEY_LAYOUT, 0);                          /* y columnas otra vez: se reinicia con un reparto que no es el de arranque */
+    wm_scene(&w, &before);
+    restore_into(&again, &before, &w);
+    wm_scene(&again, &after);
+    bool same = before.count == after.count && before.focus_gid == after.focus_gid;
+    for (uint32_t i = 0; same && i < before.count; i++) {
+        const z_scene_entry_t *a = &before.entry[i];
+        const z_scene_entry_t *b = entry_of(&after, a->gid);
+        same = b && a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h && a->flags == b->flags;
+    }
+    CHECK(same, "un z-wm reiniciado publica la misma escena: cada ventana con su lugar, su tamaño y sus marcas");
+    CHECK(again.ws[0].layout == SCENE_LAYOUT_COLUMNS && again.ws[0].split == w.ws[0].split && again.ws[0].split == SCENE_LEFT_W - SCENE_SPLIT_STEP,
+          "y recuerda el reparto y la division de ese escritorio");
+    /* Y sigue decidiendo igual: el mismo atajo, en el viejo y en el nuevo, da la misma escena. */
+    shortcut(&w, Z_KEY_LAYOUT, 0);
+    z_wm_event_t key = { .seq = ++next_seq, .epoch = 2, .type = Z_EV_SHORTCUT, .a = Z_KEY_LAYOUT };
+    wm_event(&again, &key);
+    wm_scene(&w, &before);
+    wm_scene(&again, &after);
+    same = before.count == after.count;
+    for (uint32_t i = 0; same && i < before.count; i++) {
+        const z_scene_entry_t *a = &before.entry[i];
+        const z_scene_entry_t *b = entry_of(&after, a->gid);
+        same = b && a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h;
+    }
+    CHECK(same, "despues del reinicio, el mismo atajo reparte igual: el orden del mosaico tambien se conservo");
+
+    /* Marcas que no sirven (z-core se las devuelve tal cual, pero podrían venir de una escena vieja). */
+    static wm_t odd;
+    z_wm_event_t reset = { .seq = ++next_seq, .epoch = 3, .type = Z_EV_RESET, .a = W, .b = H };
+    wm_init(&odd);
+    wm_event(&odd, &reset);
+    z_wm_event_t surf = { .seq = ++next_seq, .epoch = 3, .type = Z_EV_SURFACE, .gid = 0x777, .order = 3, .x = 0, .y = SCENE_BAR_H, .w = 400, .h = 300,
+                          .flags = Z_SURF_RESTORE, .wm_flags = WM_F_SHOWN | (3u << WM_F_LAYOUT_SHIFT) | (5u << WM_F_SPLIT_SHIFT) };
+    wm_event(&odd, &surf);
+    CHECK(odd.ws[0].layout == SCENE_LAYOUT_MASTER && odd.ws[0].split == SCENE_LEFT_W, "un reparto que no existe o una division imposible en las marcas se ignoran");
+}
+
 static void test_hostile_scene(void)
 {
     static z_scene_t shared, mine;
@@ -526,6 +680,7 @@ int main(void)
     test_policy();
     test_workspaces();
     test_restart();
+    test_policy_v2();
     test_hostile_scene();
     test_clipboard();
     test_capture();

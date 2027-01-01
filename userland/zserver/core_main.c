@@ -1126,6 +1126,19 @@ static void on_super_key(uint16_t code)
         shortcut(Z_KEY_OVERLAY, 0);
     } else if (code >= SOT_KEY_1 && code < SOT_KEY_1 + 4) {
         shortcut(mods & SOT_MOD_SHIFT ? Z_KEY_SEND : Z_KEY_WORKSPACE, (uint32_t)(code - SOT_KEY_1));
+    } else if (code == SOT_KEY_L) {
+        shortcut(Z_KEY_LAYOUT, 0);          /* Z Server v2: z-core no sabe qué es un mosaico; pasa la tecla */
+    } else if (code == SOT_KEY_M) {
+        shortcut(Z_KEY_MASTER, 0);
+    } else if (code == SOT_KEY_T) {
+        shortcut(Z_KEY_TILE, 0);
+    } else if (code == SOT_KEY_LEFT || code == SOT_KEY_RIGHT || code == SOT_KEY_UP || code == SOT_KEY_DOWN) {
+        uint32_t dir = code == SOT_KEY_LEFT ? Z_DIR_LEFT : code == SOT_KEY_RIGHT ? Z_DIR_RIGHT : code == SOT_KEY_UP ? Z_DIR_UP : Z_DIR_DOWN;
+        if (mods & SOT_MOD_SHIFT) {
+            shortcut(Z_KEY_RESIZE, dir);
+        } else if (dir <= Z_DIR_RIGHT) {
+            shortcut(Z_KEY_SPLIT, dir);
+        }
     } else if (code == SOT_KEY_ENTER) {
         clipboard_answer(true);
     } else if (code == SOT_KEY_BACKSPACE) {
