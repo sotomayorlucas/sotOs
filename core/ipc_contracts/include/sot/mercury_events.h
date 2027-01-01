@@ -116,11 +116,15 @@ static inline const char *sot_mev_kind(uint8_t k)
  * mercury/dnp3/dnp3_link.h), y entonces `err_at` es un offset de la trama, no del registro.
  * El campo `fc` de sot_mev_t es el código de función del protocolo del slot, sea cual sea. */
 #define SOT_MEV_STATUS_STAGE 64
+/* Agregado en v0.8. De SOT_MEV_STATUS_SESSION en adelante el mensaje pertenece al contrato, pero
+ * no le tocaba: lo rechazó la máquina de sesión de su conexión (mercury/gate/session.h). */
+#define SOT_MEV_STATUS_SESSION 96
 
 static inline const char *sot_comic_status(uint16_t s)
 {
     static const char *n[] = { "OK", "TRUNC", "TRAIL", "CONST", "ENUM", "PAD", "BOOL", "WHERE", "ARITH",
                                "MATCH", "COUNT", "TOOLONG", "CAP", "TAPE" };
+    if (s >= SOT_MEV_STATUS_SESSION) return "SESION";
     if (s >= SOT_MEV_STATUS_STAGE) return "PREVIA";
     return s < 14 ? n[s] : "?";
 }

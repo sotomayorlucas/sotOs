@@ -11,9 +11,10 @@
  *
  * Agregar un protocolo es escribir un proto_NOMBRE.c con su descriptor y
  * ponerlo en la fila de un slot. Reglas para ese archivo:
- *   - sin estado: cada función depende solo de sus argumentos. Un protocolo
- *     que pida recordar algo entre mensajes más allá de "este pedido espera
- *     respuesta" no entra por acá: es insumo de OPEN_PROBLEMS P-13;
+ *   - sin estado propio: cada función depende solo de sus argumentos. Lo que un
+ *     protocolo tenga que recordar entre mensajes de una conexión, más allá de
+ *     "este pedido espera respuesta", lo declara como una máquina de estados
+ *     finita en forma de tabla (session.h), y el estado lo guarda el gate;
  *   - el veredicto lo da un reconocedor generado. Lo que comic no puede
  *     expresar (los CRC de DNP3) va en una etapa aparte, pura, declarada en la
  *     documentación como escrita a mano;
@@ -21,19 +22,23 @@
  *
  * Estados. `request` y `response` devuelven 0 si el mensaje pertenece al
  * contrato. Si no, un estado de comic (COMIC_E_*, 1 a 13) o, cuando lo rechazó
- * una etapa previa al reconocedor, PROTO_E_STAGE más el código de esa etapa.
+ * una etapa previa al reconocedor, PROTO_E_STAGE más el código de esa etapa. Un
+ * mensaje del contrato que no le tocaba a su conexión se rechaza con PROTO_E_SESSION.
  * El offset del rechazo acompaña al estado y solo se interpreta junto con él.
  */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "session.h"
 
 /* El mensaje más largo de cualquier protocolo (una trama DNP3 con LEN = 255). */
 #define PROTO_MSG_MAX 292u
 
 /* Estados de rechazo de una etapa anterior al reconocedor generado. */
 #define PROTO_E_STAGE 64
+/* El mensaje pertenece al contrato pero llegó cuando no correspondía. */
+#define PROTO_E_SESSION 96
 
 /* Lo que el gate usa de un pedido aceptado. */
 typedef struct proto_request {
@@ -41,12 +46,16 @@ typedef struct proto_request {
     uint32_t att_class;         /* SOT_ATT_READ o SOT_ATT_WRITE (sot/ctl.h): qué atenuación lo deja pasar */
     bool expects_response;      /* si el legado va a contestarlo */
     uint64_t correlation;       /* lo que tiene que repetir su respuesta; opaco para el gate */
+    session_event_t step;       /* qué es para la máquina de sesión; solo si el protocolo tiene una */
+    uint8_t step_key[SESSION_KEY_MAX];      /* donde va la clave de ese evento */
 } proto_request_t;
 
 /* Lo que el gate usa de una respuesta aceptada. */
 typedef struct proto_response {
     uint8_t function;
     uint64_t correlation;       /* igual al del pedido que contesta */
+    session_event_t step;
+    uint8_t step_key[SESSION_KEY_MAX];
 } proto_response_t;
 
 /* Qué hace el gate cuando contesta él en nombre del slot. */
@@ -67,6 +76,8 @@ typedef struct gate_proto {
     /* La respuesta a un pedido FUERA de contrato (deception) puede llevar una función que el
      * contrato de salida no enumera, y se manda igual. Deuda de Modbus, anterior a v0.4. */
     bool reject_answers_unchecked;
+    /* La máquina de sesión de cada conexión, o NULL si cada mensaje se juzga solo. */
+    const session_machine_t *machine;
 
     /* Delimitación: longitud del mensaje completo al frente de `b`, 0 si falta, -1 si el
      * flujo no se puede delimitar. Usa un campo sin validar: solo corta. */
@@ -89,3 +100,4 @@ typedef struct gate_proto {
 
 extern const gate_proto_t proto_modbus_tcp;     /* proto_modbus.c */
 extern const gate_proto_t proto_dnp3;           /* proto_dnp3.c */
+extern const gate_proto_t proto_resp;           /* proto_resp.c */

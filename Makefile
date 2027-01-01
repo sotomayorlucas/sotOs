@@ -69,6 +69,7 @@ LIBS    := --start-group -lmicrokit -Tmicrokit.ld $(B)/libsddf_util_debug.a --en
 IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf compositor.elf sotos_term.elf sotsh_orch.elf \
           timer_driver.elf virtio_net_drv.elf net_virt_rx.elf net_virt_tx.elf net_copy.elf net_stack.elf mercury_gate.elf \
           lucas_slot.elf lucas_slot2.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf twin_slot2.elf \
+          lucas_slot3.elf twin_slot3.elf \
           sot_launcher.elf mercury_ui.elf \
           virtio_blk_drv.elf sotfs.elf shadow_tick.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf)
 ELFS   := $(addprefix $(B)/,$(IMAGES))
@@ -229,7 +230,7 @@ $(B)/net_stack.elf: $(O)/drivers/net_stack/net_stack.o $(LWIP_OBJ) $(B)/libsddf_
 $(B)/comic-rs: $(wildcard mercury/langsec/comic-rs/src/*)
 	@mkdir -p $(B)
 	$(Q)$(RUSTC) -O --edition 2021 -D warnings mercury/langsec/comic-rs/src/main.rs -o $@
-CONTRACTS := modbus_tcp_request modbus_tcp_response mcp1_envelope dnp3_request dnp3_response
+CONTRACTS := modbus_tcp_request modbus_tcp_response mcp1_envelope dnp3_request dnp3_response resp_request resp_reply
 CONTRACT_H := $(patsubst %,$(B)/gen/%.h,$(CONTRACTS))
 $(B)/gen/%.h: mercury/langsec/grammars/%.comic $(B)/comic-rs
 	@mkdir -p $(dir $@)
@@ -241,7 +242,7 @@ $(B)/gen/%.cvm1: mercury/langsec/grammars/%.comic $(B)/comic-rs
 CAPS_OPEN_OBJ := $(patsubst %,$(O)/mercury/capsules/%.o,sha256 ed25519 node_id capsule_open)
 CAPS_SEAL_OBJ := $(CAPS_OPEN_OBJ) $(O)/mercury/capsules/capsule_seal.o
 # Claves por enlace (tools/mkkeys.c): de keys/<enlace>.seed si existe; si no, efímeras públicas.
-LINKS    := gate_slot0 gate_slot1 gate_slot2 shadow_twin0 shadow_twin2
+LINKS    := gate_slot0 gate_slot1 gate_slot2 gate_slot3 shadow_twin0 shadow_twin2 shadow_twin3
 KEYS_DIR ?= keys
 # El nombre del sello lleva la lista de enlaces: agregar uno regenera las cabeceras.
 empty :=
@@ -255,10 +256,13 @@ $(KEY_H): $(B)/mkkeys $(wildcard $(KEYS_DIR)/*.seed)
 	$(Q)$(B)/mkkeys $(B)/gen/keys $(KEYS_DIR) $(LINKS)
 	@touch $@
 $(CAPS_SEAL_OBJ) $(O)/mercury/gate/gate.o: $(CONTRACT_H) $(KEY_H)
-$(O)/mercury/%.o: CFLAGS += -Imercury/capsules -Imercury/dnp3 -I$(B)/gen/keys
+$(O)/mercury/%.o: CFLAGS += -Imercury/capsules -Imercury/dnp3 -Imercury/resp -I$(B)/gen/keys
 # DNP3: la etapa de enlace escrita a mano y la tabla de funciones. Las usan el gate y Shadow Twin.
 DNP3_OBJ := $(patsubst %,$(O)/mercury/dnp3/%.o,dnp3_link dnp3_app)
-GATE_OBJ := $(patsubst %,$(O)/mercury/gate/%.o,gate mrepro proto_modbus proto_dnp3 decoy dnp3_decoy decoy_tables) $(DNP3_OBJ)
+# RESP: la etapa de los largos en decimal, también escrita a mano y también de los dos.
+RESP_OBJ := $(O)/mercury/resp/resp_wire.o
+GATE_OBJ := $(patsubst %,$(O)/mercury/gate/%.o,gate mrepro session proto_modbus proto_dnp3 proto_resp decoy dnp3_decoy resp_decoy decoy_tables) \
+            $(DNP3_OBJ) $(RESP_OBJ)
 $(GATE_OBJ): $(CONTRACT_H) $(KEY_H)
 $(B)/mercury_gate.elf: $(GATE_OBJ) $(CAPS_SEAL_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -268,12 +272,13 @@ $(B)/libmc_cvm.a: mercury/shadow_twin/cvm_ffi.rs $(wildcard mercury/langsec/cvm/
 	$(Q)COMIC_VM=$(CURDIR)/mercury/langsec/cvm/mod.rs $(RUSTC) --edition 2021 --target $(RUST_TARGET) \
 	    --crate-type staticlib -C opt-level=2 -C panic=abort -D warnings $< -o $@
 $(O)/mercury/shadow_twin/contract_image.o: mercury/shadow_twin/contract_image.S $(B)/gen/modbus_tcp_request.cvm1 \
-                                          $(B)/gen/dnp3_request.cvm1
+                                          $(B)/gen/dnp3_request.cvm1 $(B)/gen/resp_request.cvm1
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) -DMODBUS_CVM1_PATH='"$(B)/gen/modbus_tcp_request.cvm1"' \
-	    -DDNP3_CVM1_PATH='"$(B)/gen/dnp3_request.cvm1"' -c -o $@ $<
-# Un descriptor de auditoría por protocolo (audit.h); el de DNP3 usa la misma etapa de enlace que el gate.
-SHADOW_OBJ := $(patsubst %,$(O)/mercury/shadow_twin/%.o,shadow audit_modbus audit_dnp3 contract_image) $(DNP3_OBJ)
+	    -DDNP3_CVM1_PATH='"$(B)/gen/dnp3_request.cvm1"' -DRESP_CVM1_PATH='"$(B)/gen/resp_request.cvm1"' -c -o $@ $<
+# Un descriptor de auditoría por protocolo (audit.h); los de DNP3 y RESP usan la misma etapa previa que el gate.
+SHADOW_OBJ := $(patsubst %,$(O)/mercury/shadow_twin/%.o,shadow audit_modbus audit_dnp3 audit_resp contract_image) \
+              $(DNP3_OBJ) $(RESP_OBJ)
 $(SHADOW_OBJ): $(CONTRACT_H) $(KEY_H)
 $(B)/mercury_shadow.elf: $(SHADOW_OBJ) $(CAPS_SEAL_OBJ) \
                          $(B)/libmc_cvm.a $(B)/libsddf_util_debug.a
@@ -352,6 +357,32 @@ DNP3_GUEST_OBJ := $(patsubst %.cpp,$(B)/guest/opendnp3/%.o,$(OPENDNP3_SRC)) \
 $(B)/guest/dnp3_outstation.elf: $(DNP3_GUEST_OBJ) $(GUEST)/link_cxx.ld
 	$(Q)$(LD) -static -T $(GUEST)/link_cxx.ld $(DNP3_GUEST_OBJ) -o $@
 
+# Quinto programa Linux: el almacén clave-valor del slot 3. Lee RESP con hiredis 0.14.1 sin
+# modificar (read.c y sds.c); el servidor de encima y su memoria son nuestros (resp/). Como con
+# opendnp3, antes de compilar se comprueba que el árbol es el commit de pins.lock y no tiene
+# cambios. De sds.c se usan cinco funciones: el resto lo descarta el enlazador.
+HIREDIS     := $(TP)/hiredis
+HIREDIS_PIN := $(shell awk '$$1 == "git" && $$2 == "hiredis" { print $$4 }' third_party/pins.lock)
+KV_CFLAGS   := $(GCFLAGS) -ffunction-sections -fdata-sections -I$(GUEST)/resp/include -I$(HIREDIS)
+KV_MEMORY   := -Dmalloc=kv_malloc -Dcalloc=kv_calloc -Drealloc=kv_realloc -Dfree=kv_free \
+               -include $(GUEST)/resp/include/hiredis_libc.h
+$(B)/guest/.hiredis-ok: third_party/pins.lock
+	@mkdir -p $(B)/guest
+	$(Q)[ "$$(git -C $(HIREDIS) rev-parse HEAD)" = "$(HIREDIS_PIN)" ] \
+	    || { echo "hiredis no esta en el commit de pins.lock ($(HIREDIS_PIN)): correr third_party/fetch.sh" >&2; exit 1; }
+	$(Q)[ -z "$$(git -C $(HIREDIS) status --porcelain --untracked-files=no)" ] \
+	    || { echo "hiredis tiene cambios locales: third_party no se parchea" >&2; exit 1; }
+	$(Q)touch $@
+$(B)/guest/hiredis/%.o: $(HIREDIS)/%.c $(B)/guest/.hiredis-ok
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(KV_CFLAGS) $(KV_MEMORY) -w -c -o $@ $<
+$(B)/guest/resp/%.o: $(GUEST)/resp/%.c $(GUEST)/resp/include/ctype.h $(B)/guest/.hiredis-ok
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(KV_CFLAGS) -Wall -Wextra -c -o $@ $<
+KV_OBJ := $(patsubst %,$(B)/guest/%.o,hiredis/read hiredis/sds resp/kv_server resp/hiredis_support linux_libc crt0)
+$(B)/guest/kv_server.elf: $(KV_OBJ) $(GUEST)/link.ld
+	$(Q)$(LD) -static --gc-sections -T $(GUEST)/link.ld $(KV_OBJ) -o $@
+
 $(O)/execution/lucas/guest_image.o: execution/lucas/guest_image.S $(B)/guest/modbus_server.elf
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/modbus_server.elf"' -c -o $@ $<
@@ -382,7 +413,7 @@ $(B)/twin_slot.elf: $(O)/execution/lucas/lucas_twin.o $(O)/execution/lucas/guest
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 # El slot 2 y su gemelo: el mismo lucas.c, con el invitado DNP3, el contrato DNP3 en las cápsulas
 # y sus propios enlaces. Las opciones de cada variante están juntas acá; lucas.c dice qué es cada una.
-LUCAS_DNP3 := -DSLOT_CONTRACT_HEADER='"dnp3_request.h"' -DSLOT_CONTRACT_HASH=DNP3_REQUEST_V1_GRAMMAR_HASH \
+LUCAS_DNP3 := -DSLOT_CONTRACT_HEADER='"dnp3_request.h"' -DSLOT_CONTRACT_HASH=DNP3_REQUEST_V2_GRAMMAR_HASH \
               -DSLOT_LABEL='"slot2"' -DSLOT_GUEST_NAME='"dnp3_outstation"'
 $(O)/execution/lucas/lucas_slot2.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
 	@mkdir -p $(dir $@)
@@ -399,6 +430,25 @@ $(O)/execution/lucas/lucas_twin2.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_
 $(B)/twin_slot2.elf: $(O)/execution/lucas/lucas_twin2.o $(O)/execution/lucas/guest_image_dnp3.o $(LUCAS_COMMON) \
                      $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+# El slot 3 y su gemelo: lo mismo con el almacén clave-valor, el contrato RESP y sin ventana. Su
+# programa cabe en poca memoria, así que los dos tienen la misma.
+LUCAS_RESP := -DSLOT_CONTRACT_HEADER='"resp_request.h"' -DSLOT_CONTRACT_HASH=RESP_REQUEST_V1_GRAMMAR_HASH \
+              -DSLOT_LABEL='"slot3"' -DSLOT_GUEST_NAME='"kv_server"' -DSLOT_GUEST_SIZE=L_SLOT3_GUEST_SIZE
+$(O)/execution/lucas/guest_image_resp.o: execution/lucas/guest_image.S $(B)/guest/kv_server.elf
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/kv_server.elf"' -c -o $@ $<
+$(O)/execution/lucas/lucas_slot3.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) $(LUCAS_RESP) -DSLOT_NODE_NAME='"sotos/slot/3"' \
+	    -DSLOT_PEER_NAME='"sotos/pd/mercury_gate"' -DSLOT_LINK_PK_HEADER='"gate_slot3_pk.h"' -c -o $@ $<
+$(O)/execution/lucas/lucas_twin3.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) $(LUCAS_RESP) $(LUCAS_TWIN) -DSLOT_NODE_NAME='"sotos/twin/3"' \
+	    -DSLOT_LINK_PK_HEADER='"shadow_twin3_pk.h"' -c -o $@ $<
+$(B)/lucas_slot3.elf $(B)/twin_slot3.elf: $(O)/execution/lucas/guest_image_resp.o $(LUCAS_COMMON) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+$(B)/lucas_slot3.elf: $(O)/execution/lucas/lucas_slot3.o
+$(B)/twin_slot3.elf: $(O)/execution/lucas/lucas_twin3.o
 $(B)/sotbox_stub.elf: $(O)/execution/lucas/stub.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
@@ -547,7 +597,7 @@ QEMU_BASE := $(QEMU_MACHINE) $(subst @IMAGE@,$(B)/loader.img,$(QEMU_IMAGE)) \
     -device virtio-gpu-device,bus=virtio-mmio-bus.$(BUS_GPU),edid=off,blob=off,max_outputs=1,indirect_desc=off,event_idx=off \
     -device virtio-keyboard-device,bus=virtio-mmio-bus.$(BUS_KBD) \
     -device virtio-tablet-device,bus=virtio-mmio-bus.$(BUS_TABLET) \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000 \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-:6379 \
     -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.$(BUS_NET) \
     -drive file=$(SOTFS_IMG),if=none,format=raw,id=sotfs0 \
     -device virtio-blk-device,drive=sotfs0,bus=virtio-mmio-bus.$(BUS_BLK)
@@ -560,6 +610,9 @@ run: $(B)/loader.img $(SOTFS_IMG)
 	$(QEMU) $(QEMU_BASE) -serial mon:stdio
 
 # ---- pruebas ----
+# Los sanitizadores de GCC, si este host los tiene (son bibliotecas aparte).
+HOST_SAN := $(shell printf 'int main(void){return 0;}' | $(HOSTCC) -fsanitize=address,undefined -x c - -o /dev/null 2>/dev/null \
+                    && echo -fsanitize=address,undefined -fno-sanitize-recover=all)
 CAPS_SRC := $(patsubst %,mercury/capsules/%.c,sha256 ed25519 node_id capsule_open capsule_seal)
 $(B)/host/capsule_intake_test: tests/host/capsule_intake_test.c execution/lucas/capsule_intake.c $(CAPS_SRC) $(CONTRACT_H)
 	@mkdir -p $(dir $@)
@@ -568,15 +621,19 @@ $(B)/host/capsule_intake_test: tests/host/capsule_intake_test.c execution/lucas/
 $(B)/gen/dnp3_test_frames.h: tests/dnp3_test_frames.py tests/dnp3_frames.py
 	@mkdir -p $(dir $@)
 	$(Q)python3 tests/dnp3_test_frames.py --c > $@
-GATE_SRC := $(patsubst %,mercury/gate/%.c,gate mrepro proto_modbus proto_dnp3 decoy dnp3_decoy decoy_tables) \
-            mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_app.c
-$(B)/host/gate_test: tests/host/gate_test.c $(GATE_SRC) $(wildcard mercury/gate/*.h mercury/dnp3/*.h) \
+GATE_SRC := $(patsubst %,mercury/gate/%.c,gate mrepro session proto_modbus proto_dnp3 proto_resp decoy dnp3_decoy resp_decoy decoy_tables) \
+            mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_app.c mercury/resp/resp_wire.c
+$(B)/host/gate_test: tests/host/gate_test.c $(GATE_SRC) $(wildcard mercury/gate/*.h mercury/dnp3/*.h mercury/resp/*.h) \
                      $(CAPS_SRC) $(CONTRACT_H) $(KEY_H) $(B)/gen/dnp3_test_frames.h \
                      $(wildcard tests/host/stubs/*.h tests/host/stubs/sddf/util/*.h core/ipc_contracts/include/sot/*.h) \
                      system/include/layout.h $(BOARD_SRC)/board_layout.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Itests/host/stubs -Icore/ipc_contracts/include -Isystem/include -I$(BOARD_SRC) \
-	    -Imercury/capsules -Imercury/gate -Imercury/dnp3 -I$(B)/gen -I$(B)/gen/keys -o $@ $(filter %.c,$^)
+	    -Imercury/capsules -Imercury/gate -Imercury/dnp3 -Imercury/resp -I$(B)/gen -I$(B)/gen/keys -o $@ $(filter %.c,$^)
+# El motor de las máquinas de sesión, con una de juguete.
+$(B)/host/session_test: tests/host/session_test.c mercury/gate/session.c mercury/gate/session.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Imercury/gate -o $@ $(filter %.c,$^)
 # DNP3: la etapa de enlace escrita a mano y los dos reconocedores generados, contra un
 # corpus cuyo veredicto esperado calcula un modelo independiente (tests/dnp3_vectors.py).
 $(B)/host/dnp3_vectors.txt: tests/dnp3_vectors.py tests/dnp3_frames.py
@@ -585,6 +642,13 @@ $(B)/host/dnp3_vectors.txt: tests/dnp3_vectors.py tests/dnp3_frames.py
 $(B)/host/dnp3_link_test: tests/host/dnp3_link_test.c mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_link.h $(CONTRACT_H)
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Imercury/dnp3 -I$(B)/gen -o $@ $(filter %.c,$^)
+# RESP: lo mismo, con su etapa a mano y sus dos contratos. Con sanitizadores: es un lector de texto.
+$(B)/host/resp_vectors.txt: tests/resp_vectors.py tests/resp_frames.py
+	@mkdir -p $(dir $@)
+	$(Q)python3 tests/resp_vectors.py > $@ 2>/dev/null
+$(B)/host/resp_wire_test: tests/host/resp_wire_test.c mercury/resp/resp_wire.c mercury/resp/resp_wire.h $(CONTRACT_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Imercury/resp -I$(B)/gen -o $@ $(filter %.c,$^)
 # sotFS: el mismo WAL del PD contra un archivo, con cortes, bits cambiados y disco lleno.
 SOTFS_SRC := core/sotfs/sotfs.c core/sotfs/crc64.c
 $(B)/host/sotfs_test: tests/host/sotfs_test.c $(SOTFS_SRC) core/sotfs/sotfs.h core/sotfs/crc64.h
@@ -639,9 +703,9 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
-            $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf
+            $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf $(B)/guest/kv_server.elf
 # Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).
 RUN_TESTS := SOTOS_ARCH=$(ARCH) SOTOS_BUILD=$(B) tests/run_all.sh
 test: all nanovm host-tests

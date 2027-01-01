@@ -14,6 +14,9 @@
  *    escritura, un tiempo a un reinicio.
  *  - dnp3_decoy_reject_iin2: qué bits de IIN2 contestar, en deception, a un
  *    pedido que el contrato rechazó, según dónde y por qué.
+ *  - dnp3_no_select_answer: el señuelo a un OPERATE sin su SELECT, que es lo que
+ *    dice una estación: el eco de los controles con el estado "sin selección".
+ *  - dnp3_link_status: la contestación a un sondeo del enlace.
  *
  * Qué garantiza: la respuesta repite la secuencia de aplicación del pedido,
  * invierte sus direcciones y declara los largos que tiene. El gate, además,
@@ -23,6 +26,7 @@
  * objeto de una lectura. No hay estado: es una tabla, no una sesión.
  */
 #pragma once
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -56,14 +60,18 @@ typedef struct dnp3_decoy_request {
     uint8_t function;
     const uint8_t *objects;         /* dentro del registro del pedido */
     uint8_t objects_len;
+    bool link_status;               /* es un sondeo del enlace: de lo demás solo valen las direcciones */
 } dnp3_decoy_request_t;
 
-/* Las tres devuelven la longitud del registro de respuesta armado en `out`, o 0 si no
+/* Todas devuelven la longitud del registro de respuesta armado en `out`, o 0 si no
  * hay nada que mandar: la función no lleva respuesta, o lo pedido no entra en una. */
 size_t dnp3_refusal(const dnp3_decoy_request_t *q, uint8_t *out, size_t cap);
 size_t dnp3_decoy_answer(const dnp3_decoy_table_t *t, const dnp3_decoy_request_t *q, uint8_t *out, size_t cap);
 /* Una respuesta vacía con `iin2`, para un pedido rechazado del que solo se confía en la cabecera. */
 size_t dnp3_null_response(const dnp3_decoy_table_t *t, const dnp3_decoy_request_t *q, uint8_t iin2, uint8_t *out, size_t cap);
+
+size_t dnp3_no_select_answer(const dnp3_decoy_table_t *t, const dnp3_decoy_request_t *q, uint8_t *out, size_t cap);
+size_t dnp3_link_status(const dnp3_decoy_request_t *q, uint8_t *out, size_t cap);
 
 /* Los bits de IIN2 para un pedido rechazado, o 0 si la tabla no dice nada: entonces el
  * señuelo es callar, como una estación que descartó la trama. */

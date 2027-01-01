@@ -42,6 +42,12 @@ tarball libmodbus-3.1.10 https://github.com/stephane/libmodbus/releases/download
 # AVR), y un slot LucAs no tiene dónde correr una.
 git opendnp3 https://github.com/dnp3/opendnp3.git db12068031a1c5e81d1eff8ce66821d20258b66e   # 2.0.1
 
+# hiredis 0.14.1 (BSD-3-Clause): el "código legado" RESP del slot 3. De acá se compilan, sin
+# modificar, su lector del protocolo (read.c) y sus cadenas (sds.c) dentro del programa invitado
+# build/guest/kv_server.elf; el servidor de encima es nuestro (execution/lucas/guest/resp/). La
+# serie 0.14 es la última que lee solo RESP2, que es lo que habla la frontera.
+git hiredis https://github.com/redis/hiredis.git f9717aed445547c8ab11a3a4117f648c06e62b56   # v0.14.1
+
 # dtc: compilador de device tree, para el DTB del invitado de sotHyper. Se compila del fuente.
 git dtc https://git.kernel.org/pub/scm/utils/dtc/dtc.git 2d10aa2afe35527728db30b35ec491ecb6959e5c   # v1.7.2
 

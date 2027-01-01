@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Verificación acotada con CBMC de los tres puntos en C de la frontera.
+"""Verificación acotada con CBMC del C escrito a mano de la frontera.
 
   dnp3      mercury/dnp3/dnp3_link.c, la etapa de enlace escrita a mano
   ring      core/ipc_contracts/include/sot/ring.h, el anillo de un solo escritor
   capsule   mercury/capsules/capsule_open.c y capsule_seal.c, con el reconocedor generado de MCP1
+  resp      mercury/resp/resp_wire.c, los largos en decimal de RESP, escritos a mano
+  session   mercury/gate/session.c y las tablas de sesión de DNP3 y de RESP
 
 Qué se comprueba y con qué cotas está en el encabezado de cada arnés (*_harness.c). Este
 programa los reparte en casos independientes, los corre a la vez y junta los resultados.
@@ -40,9 +42,12 @@ BUILD = ROOT / os.environ.get('SOTOS_BUILD', 'build')
 OUT = BUILD / 'verify' / 'cbmc'
 HARNESS = 'tests/cbmc/%s_harness.c'
 
-TIME_LIMIT = 120                # segundos por caso; los más largos tardan menos de 20
+TIME_LIMIT = 150                # segundos por caso; los más largos tardan menos de 60
 MEMORY_LIMIT = 2 * 1024 ** 3    # bytes de espacio de direcciones por caso
-MEMORY_PER_JOB = 300 * 1024 ** 2    # lo que se reserva por caso al decidir cuántos van a la vez (el mayor usa 230 MiB)
+# Lo que se reserva por caso al decidir cuántos van a la vez: los de RESP usan hasta 910 MiB, los
+# demás no pasan de 230.
+MEMORY_PER_JOB = {'resp': 1000 * 1024 ** 2}
+MEMORY_PER_JOB_OTHERS = 300 * 1024 ** 2
 
 CHECKS = ['--no-standard-checks', '--bounds-check', '--pointer-check', '--pointer-overflow-check',
           '--signed-overflow-check', '--undefined-shift-check', '--div-by-zero-check', '--unwinding-assertions']
@@ -63,15 +68,25 @@ SOURCES = {
              ['--slice-formula', '--max-field-sensitivity-array-size', '128']),
     'capsule': (['mercury/capsules/capsule_open.c', 'mercury/capsules/capsule_seal.c'], ['mercury/capsules', '@gen'],
                 ['--paths', 'lifo']),
+    'resp': (['mercury/resp/resp_wire.c'], ['mercury/resp'],
+             ['--unsigned-overflow-check', '--slice-formula', '--sat-solver', 'cadical']),
+    # Los arneses de las tablas incluyen el .c del protocolo, con sus reconocedores generados.
+    'session': (['mercury/gate/session.c'],
+                ['mercury/gate', 'mercury/dnp3', 'mercury/resp', 'core/ipc_contracts/include', '@gen'],
+                ['--slice-formula', '--drop-unused-functions']),
 }
 FAMILIES = {
     'dnp3': 'DNP3, etapa de enlace: memoria, tamanos, y desarmar y rearmar da la misma trama',
     'ring': 'sot/ring.h: el otro extremo es hostil; memoria, cotas, quien escribe que, y FIFO',
     'capsule': 'capsulas MCP1: memoria, que se exige para aceptar, y que un rechazo no cambia nada',
+    'resp': 'RESP, largos en decimal: memoria, cotas, y que delimitar y reconocer no se contradicen',
+    'session': 'maquinas de sesion: ningun OPERATE sin su SELECT, ninguna respuesta de otra clase',
 }
 DNP3_USER_MAX = 250
 CAPSULE_PAYLOAD_MAX = 292
 RING_CAPS = (1, 4, 8, 16, 23, 32)       # bytes de datos: potencias de 2, y una que no lo es
+RESP_LEN_MAX = 20
+SESSION_STEPS = 6
 FIFO_CAPS = (1, 4, 8, 16, 23)           # dos registros simbólicos en 32 bytes ya no entran en el tiempo
 
 
@@ -92,6 +107,19 @@ def capsule_seal(n):
     return Case('capsule', 'seal len=%d' % n, ['HARNESS_SEAL', 'LEN=%d' % n], 66)
 
 
+def resp_wire(what, n):
+    # La cota de cada lazo, y no una sola para todos: con una sola el problema no entra en memoria.
+    # Las aserciones de desenrollado comprueban que ninguna se queda corta.
+    loops = {'read_number.0': 5, 'nil_size.0': 6, 'command_op.0': 8, 'command_op.1': 8,
+             'resp_frame_size.0': n // 3 + 2, 'resp_request_record.0': n // 3 + 2}
+    return Case('resp', '%s len=%d' % (what.lower(), n), ['HARNESS_' + what, 'LEN=%du' % n], max(n + 2, 10),
+                ['--unwindset', ','.join('%s:%d' % kv for kv in loops.items())])
+
+
+def session(what, unwind, steps=SESSION_STEPS):
+    return Case('session', what.lower(), ['HARNESS_' + what, 'STEPS=%d' % steps], unwind)
+
+
 CAPSULE_OPEN = Case('capsule', 'open', ['HARNESS_OPEN'], 34)
 DNP3_REFUSE = Case('dnp3', 'refuse', ['HARNESS_REFUSE'], 1)
 DNP3_FRAME_SIZE = Case('dnp3', 'frame_size', ['HARNESS_FRAME_SIZE'], 1)
@@ -105,6 +133,8 @@ def all_cases():
     cases += [ring_fifo(cap) for cap in reversed(FIFO_CAPS)] + [RING_CAPACITY, RING_DUPLEX]
     cases += [ring_op('CONSUMER', op, cap) for op in ('READ', 'PEEK', 'REC') for cap in RING_CAPS]
     cases += [ring_op('PRODUCER', op, cap) for op in ('WRITE', 'REC') for cap in RING_CAPS]
+    cases += [resp_wire(what, n) for n in range(RESP_LEN_MAX, 0, -1) for what in ('REQUEST', 'REPLY', 'FRAME')]
+    cases += [session('SELECT', 20), session('TURN', 12), session('ENGINE', 10)]
     cases += [CAPSULE_OPEN] + [capsule_seal(n) for n in range(CAPSULE_PAYLOAD_MAX + 8, -1, -1)]
     return cases
 
@@ -112,6 +142,8 @@ def all_cases():
 # (archivo, texto, reemplazo, casos que lo tienen que encontrar, qué defecto es)
 RING_H = 'core/ipc_contracts/include/sot/ring.h'
 LINK_C, OPEN_C, SEAL_C = 'mercury/dnp3/dnp3_link.c', 'mercury/capsules/capsule_open.c', 'mercury/capsules/capsule_seal.c'
+RESP_C, SESSION_C = 'mercury/resp/resp_wire.c', 'mercury/gate/session.c'
+DNP3_P, RESP_P = 'mercury/gate/proto_dnp3.c', 'mercury/gate/proto_resp.c'
 MUTANTS = [
     (LINK_C, 'return n >= total ? (int)total : 0;', 'return n + 1 >= total ? (int)total : 0;', [DNP3_FRAME_SIZE],
      'da por completa una trama a la que le falta un byte'),
@@ -152,6 +184,21 @@ MUTANTS = [
      'una capsula rechazada gasta un numero de secuencia'),
     (OPEN_C, 'if (mc_ct_diff(digest, in + payload_hash->off, 32)) return MC_CAP_E_HASH;', '', [CAPSULE_OPEN], 'no compara el hash'),
     (SEAL_C, 'cap < MC_CAPSULE_HDR + len', 'cap < len', [capsule_seal(12)], 'sella en un buffer donde no entra el encabezado'),
+    (RESP_C, 'if (digits == DIGITS_MAX || ', 'if (', [resp_wire('FRAME', 16)], 'lee numeros de cualquier largo'),
+    (RESP_C, 'if (n - *text_at < *text_len) return NOT_YET;', '', [resp_wire('FRAME', 12)], 'da por llegado un texto que todavia no esta'),
+    (RESP_C, 'cap - *at < 1 + len', 'cap - *at < len', [resp_wire('REPLY', 8)], 'olvida el byte del largo al medir el registro'),
+    (RESP_C, 'if (at != len) return RESP_WIRE_E_FORM;', '', [resp_wire('REQUEST', 16)], 'acepta un pedido con bytes de mas'),
+    (SESSION_C, 'if (e->key_len > SESSION_KEY_MAX) {', 'if (false) {', [session('ENGINE', 10)], 'recuerda una clave que no entra'),
+    (SESSION_C, '    s->state = 0;\n    return false;\n}', '    s->state = 0;\n    return true;\n}', [session('ENGINE', 10)],
+     'deja pasar lo que ninguna regla nombra'),
+    (DNP3_P, '{ SELECTED,  EV_OPERATE, SESSION_IF_SAME_TAG | SESSION_IF_SAME_KEY, IDLE,', '{ SELECTED,  EV_OPERATE, SESSION_IF_SAME_TAG, IDLE,',
+     [session('SELECT', 20)], 'opera sobre un punto que no es el seleccionado'),
+    (DNP3_P, '{ SELECTING, EV_OPERATE, 0, IDLE,      SESSION_REFUSE },', '{ SELECTING, EV_OPERATE, 0, IDLE,      SESSION_PASS },',
+     [session('SELECT', 20)], 'opera sin esperar la confirmacion'),
+    (DNP3_P, '{ SELECTED,  SESSION_ANY, 0, IDLE,     SESSION_PASS },', '{ SELECTED,  SESSION_ANY, 0, SELECTED, SESSION_PASS },',
+     [session('SELECT', 20)], 'otro pedido en el medio no anula la seleccion'),
+    (RESP_P, '{ WANTS_VALUE,  GOT_VALUE,  0, IDLE, SESSION_PASS },', '{ WANTS_VALUE,  GOT_TEXT,   0, IDLE, SESSION_PASS },',
+     [session('TURN', 12)], 'da por respuesta de un GET un texto'),
     ('@gen/mcp1_envelope.h', 'if (w > c->end - c->pos) return COMIC_E_TRUNC;', '', [CAPSULE_OPEN],
      'el reconocedor generado lee un entero sin comprobar que este entero'),
 ]
@@ -209,18 +256,17 @@ def verdict(case, tag, overlay=None):
     return result, int(counted.group(2)) if counted else 0, time.time() - start, usage.ru_maxrss // 1024, failed
 
 
-def default_jobs():
+def default_jobs(family):
     """Cuántos casos a la vez: los que entran en la memoria libre, sin tomar todos los procesadores."""
     available = int(re.search(r'MemAvailable:\s+(\d+)', Path('/proc/meminfo').read_text()).group(1)) * 1024
-    return max(1, min((os.cpu_count() or 2) * 2 // 3, available // 2 // MEMORY_PER_JOB))
+    return max(1, min((os.cpu_count() or 2) * 2 // 3, available // 2 // MEMORY_PER_JOB.get(family, MEMORY_PER_JOB_OTHERS)))
 
 
 def run_cases(cases, jobs):
     failed = False
-    with ThreadPoolExecutor(jobs) as pool:
-        results = list(pool.map(lambda c: (c, verdict(c, c.name)), cases))
     for family in dict.fromkeys(c.family for c in cases):
-        mine = [(c, v) for c, v in results if c.family == family]
+        with ThreadPoolExecutor(jobs or default_jobs(family)) as pool:
+            mine = list(pool.map(lambda c: (c, verdict(c, c.name)), [c for c in cases if c.family == family]))
         bad = [(c, v) for c, v in mine if v[0] != 'ok']
         failed = failed or bool(bad)
         print('  %s %s: %d casos, %d propiedades; el mas largo %.0f s y %d MiB' % (
@@ -248,7 +294,7 @@ def run_mutants(families, jobs):
     shutil.rmtree(OUT / 'mutants', ignore_errors=True)
     todo = [(i, m) for i, m in enumerate(MUTANTS, 1) if m[3][0].family in families]
     planted = {i: plant(i, m) for i, m in todo}
-    with ThreadPoolExecutor(jobs) as pool:
+    with ThreadPoolExecutor(jobs or min(default_jobs(f) for f in families)) as pool:
         results = list(pool.map(lambda im: [verdict(c, 'mutant%d' % im[0], planted[im[0]]) for c in im[1][3]], todo))
     missed = 0
     for (i, m), verdicts in zip(todo, results):
@@ -277,12 +323,11 @@ def main():
         return 1
     OUT.mkdir(parents=True, exist_ok=True)
     families = args.families or list(FAMILIES)
-    jobs = args.jobs or default_jobs()
     start = time.time()
-    print('CBMC %s, %d casos a la vez%s' % (
-        subprocess.run([str(CBMC), '--version'], capture_output=True, text=True).stdout.split()[0], jobs,
+    print('CBMC %s%s' % (
+        subprocess.run([str(CBMC), '--version'], capture_output=True, text=True).stdout.split()[0],
         ', defectos plantados' if args.mutants else ''))
-    failed = run_mutants(families, jobs) if args.mutants else run_cases([c for c in all_cases() if c.family in families], jobs)
+    failed = run_mutants(families, args.jobs) if args.mutants else run_cases([c for c in all_cases() if c.family in families], args.jobs)
     print('  %.0f s' % (time.time() - start))
     return 1 if failed else 0
 

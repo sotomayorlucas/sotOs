@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 RS=${1:-out/comic-rs}
 D=out/dual; mkdir -p $D
 fail=0
-for n in node_descriptor mcp1_envelope shadow_repro modbus_tcp_request dnp3_request dnp3_response torture torture_vm; do
+for n in node_descriptor mcp1_envelope shadow_repro modbus_tcp_request dnp3_request dnp3_response resp_request resp_reply torture torture_vm; do
   G=grammars/$n.comic
   line="$n:"
   for c in check canon hash prefix emit-c emit-rs emit-cvm emit-cvm1; do

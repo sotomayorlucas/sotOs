@@ -46,3 +46,4 @@ typedef struct audit_proto {
 
 extern const audit_proto_t audit_modbus_tcp;    /* audit_modbus.c */
 extern const audit_proto_t audit_dnp3;          /* audit_dnp3.c */
+extern const audit_proto_t audit_resp;          /* audit_resp.c */

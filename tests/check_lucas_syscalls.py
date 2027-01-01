@@ -150,7 +150,7 @@ def main():
 
     good_table = None
     # Los cuatro servidores de ABI: el slot 0 y su gemelo (Modbus), el slot 2 y el suyo (DNP3, v0.4).
-    for elf in ('lucas_slot.elf', 'twin_slot.elf', 'lucas_slot2.elf', 'twin_slot2.elf'):
+    for elf in ('lucas_slot.elf', 'twin_slot.elf', 'lucas_slot2.elf', 'twin_slot2.elf', 'lucas_slot3.elf', 'twin_slot3.elf'):
         syms = symbols(elf)
         table = syscall_table(elf, syms)
         problems = verdict(table, syms)

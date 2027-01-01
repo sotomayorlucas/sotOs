@@ -16,7 +16,8 @@
  *     reinicia desde la imagen.
  *
  * Varios slots (v0.4). Se audita cada slot que tenga una fila en `twins[]`:
- * hoy el 0 (Modbus/TCP, `twin_slot_0`) y el 2 (DNP3, `twin_slot_2`). Cada fila
+ * hoy el 0 (Modbus/TCP, `twin_slot_0`), el 2 (DNP3, `twin_slot_2`) y el 3 (RESP,
+ * `twin_slot_3`). Cada fila
  * tiene su gemelo, su enlace de cápsulas, su contrato cargado en comic-vm y su
  * protocolo (audit.h), que es quien sabe leer lo que el legado contesta. La
  * muestra dice de qué slot es; una de un slot sin fila se descarta y se
@@ -34,7 +35,7 @@
  * Cómo se observa al legado. En MercuriOS el sandbox corría un arnés que
  * proyectaba los campos tal como el legado los había parseado. Acá el gemelo
  * es el binario sin instrumentar, así que todo sale de su respuesta, y cómo
- * leerla depende del protocolo: audit_modbus.c y audit_dnp3.c dicen qué se
+ * leerla depende del protocolo: audit_modbus.c, audit_dnp3.c y audit_resp.c dicen qué se
  * puede observar en cada uno y qué no (OPEN_PROBLEMS P-06).
  *
  * Watchdog (v0.3). Cada muestra entregada al gemelo tiene un plazo. El tiempo
@@ -60,6 +61,9 @@
  *  - La respuesta del gemelo que se guarda está acotada a SOT_VERDICT_REPLY_MAX
  *    (260 bytes, de sot/verdict.h): de una respuesta DNP3 más larga se conserva
  *    el principio.
+ *  - Un pedido que la frontera cortó por su sesión (un OPERATE sin su SELECT) pasa
+ *    por el oráculo pero no por el gemelo: cada muestra se le da a uno recién
+ *    arrancado, que no puede juzgar una secuencia.
  *  - No se minimizan los casos como hacía el oráculo de MercuriOS.
  *    TODO(clementina).
  *  - Las respuestas del slot real (muestras SOT_TAP_RESPONSE) se cuentan pero
@@ -84,6 +88,7 @@
 #define MC_LINK_NAMED_ONLY
 #include "shadow_twin0_sk.h"
 #include "shadow_twin2_sk.h"
+#include "shadow_twin3_sk.h"
 
 #define CH_GATE 1
 #define CH_SHELL 2
@@ -93,9 +98,12 @@
 #define CH_TICK 6
 #define CH_TWIN2_STREAM 7
 #define CH_TWIN2_CTL 8
+#define CH_TWIN3_STREAM 9
+#define CH_TWIN3_CTL 10
 
 #define MSG_MAX AUDIT_MSG_MAX
 #define STATUS_OK 0             /* el veredicto "pertenece al contrato" del gate */
+#define STATUS_SESSION SOT_MEV_STATUS_SESSION   /* pertenece, pero no le tocaba a su conexión */
 /* Plazo de una muestra (y de un reinicio), en ticks de shadow_tick (100 ms cada uno). */
 #define TWIN_TIMEOUT_TICKS 30u
 
@@ -105,10 +113,11 @@ int mc_cvm_accepts(unsigned contract, const uint8_t *msg, size_t len);
 /* Los contenedores .cvm1 embebidos (contract_image.S). */
 extern const uint8_t modbus_request_cvm1[], modbus_request_cvm1_end[];
 extern const uint8_t dnp3_request_cvm1[], dnp3_request_cvm1_end[];
+extern const uint8_t resp_request_cvm1[], resp_request_cvm1_end[];
 
 /* setvar_vaddr en el SDF. Los de un gemelo quedan en 0 si el SDF no lo tiene. */
 uintptr_t tap_vaddr, events_vaddr, twin_stream_vaddr, twin_ctl_vaddr, ctl_vaddr, verdict_vaddr;
-uintptr_t twin2_stream_vaddr, twin2_ctl_vaddr;
+uintptr_t twin2_stream_vaddr, twin2_ctl_vaddr, twin3_stream_vaddr, twin3_ctl_vaddr;
 
 /* ------------------------------------------------------------------ */
 /* Estado                                                              */
@@ -155,6 +164,10 @@ static twin_t twins[] = {
       .ch_stream = CH_TWIN2_STREAM, .ch_ctl = CH_TWIN2_CTL, .stream_vaddr = &twin2_stream_vaddr, .ctl_vaddr = &twin2_ctl_vaddr,
       .seed = mc_shadow_twin2_seed, .public_key = mc_shadow_twin2_public,
       .cvm1 = dnp3_request_cvm1, .cvm1_end = dnp3_request_cvm1_end },
+    { .slot = 3, .proto = &audit_resp, .node_name = "sotos/twin/3",
+      .ch_stream = CH_TWIN3_STREAM, .ch_ctl = CH_TWIN3_CTL, .stream_vaddr = &twin3_stream_vaddr, .ctl_vaddr = &twin3_ctl_vaddr,
+      .seed = mc_shadow_twin3_seed, .public_key = mc_shadow_twin3_public,
+      .cvm1 = resp_request_cvm1, .cvm1_end = resp_request_cvm1_end },
 };
 #define NTWINS (sizeof twins / sizeof twins[0])
 
@@ -177,7 +190,7 @@ static sample_t cur;
 static twin_t *cur_twin;
 static bool stall_armed;          /* gancho de prueba: la próxima muestra va sin fin de flujo */
 
-static uint64_t n_samples, n_requests, n_responses, n_unaudited;
+static uint64_t n_samples, n_requests, n_responses, n_unaudited, n_out_of_sequence;
 static uint64_t n_type[4];        /* Tipo I..IV */
 static uint64_t n_ticks, n_timeouts, n_stalls_injected;
 static uint64_t n_verdicts, n_verdicts_lost;
@@ -252,7 +265,7 @@ static void check_oracle(twin_t *t)
     if (t->proto->oracle_input(cur.msg, cur.hdr.len, input, sizeof input, &input_len)) {
         vm = mc_cvm_accepts(contract_of(t), input, input_len);
     }
-    bool gate_accepted = cur.hdr.status == STATUS_OK;
+    bool gate_accepted = cur.hdr.status == STATUS_OK || cur.hdr.status == STATUS_SESSION;
     if (vm < 0 || (vm == 1) != gate_accepted) {
         t->n_oracle_disagree++;
         alert(SOT_MEV_SHADOW_ORACLE, (uint16_t)(vm < 0 ? 0xffff : vm));
@@ -409,12 +422,19 @@ static twin_t *next_sample(void)
  * espera en `cur` (y las siguientes, en el anillo). */
 static void pump_tap(void)
 {
-    if (!cur_twin) {
-        cur_twin = next_sample();
+    for (;;) {
+        if (!cur_twin) {
+            cur_twin = next_sample();
+        }
+        if (!cur_twin || cur_twin->state != TWIN_READY) return;
+        cur_twin->n_requests++;
+        check_oracle(cur_twin);
+        if (cur.hdr.status != STATUS_SESSION) break;
+        /* El contrato lo acepta y lo que falló fue el orden. Un gemelo recién arrancado no sabe
+         * qué hubo antes: lo que contestara no diría nada. Se audita el contrato y se sigue. */
+        n_out_of_sequence++;
+        cur_twin = NULL;
     }
-    if (!cur_twin || cur_twin->state != TWIN_READY) return;
-    cur_twin->n_requests++;
-    check_oracle(cur_twin);
     twin_give_sample(cur_twin);
 }
 
@@ -534,7 +554,8 @@ static void say_status(void)
 {
     say("Shadow Twin | audita "); say_u(NTWINS); say(" slots, una muestra por vez");
     say("\nmuestras "); say_u(n_samples); say(" (pedidos "); say_u(n_requests);
-    say(", respuestas "); say_u(n_responses); say(", de slots sin gemelo "); say_u(n_unaudited); say(")");
+    say(", respuestas "); say_u(n_responses); say(", de slots sin gemelo "); say_u(n_unaudited);
+    say(", fuera de secuencia "); say_u(n_out_of_sequence); say(")");
     for (unsigned i = 0; i < NTWINS; i++) {
         say_twin(&twins[i]);
     }

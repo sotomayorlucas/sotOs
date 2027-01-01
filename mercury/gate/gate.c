@@ -52,11 +52,13 @@
  * segunda clase pasa por el contrato de salida antes de mandarse. No hay
  * estado entre pedidos: es una tabla, no una sesión.
  *
- * Qué NO hay acá, a propósito (docs/ROADMAP.md, principio 2): estado de sesión
- * por protocolo más allá de "este pedido espera respuesta". Cada slot declara
- * su contrato; lo que pida sesiones es insumo de OPEN_PROBLEMS P-13.
+ * Sesión (v0.8). Cada conexión guarda un estado acotado (session.h) que avanza
+ * con cada mensaje que el contrato aceptó y la atenuación dejó pasar. Las reglas
+ * son una tabla del protocolo; este archivo no sabe qué significan. Un mensaje
+ * que no le tocaba se trata como uno fuera de contrato. Lo que NO hay acá, a
+ * propósito (docs/ROADMAP.md, principio 2), son máquinas escritas a mano.
  *
- * Shadow Twin audita solo los slots marcados `audited` (hoy, el 0 y el 2: el
+ * Shadow Twin audita solo los slots marcados `audited` (hoy, el 0, el 2 y el 3: el
  * gemelo de cada uno es un servidor LucAs con el mismo ELF). De los demás no
  * se copia nada al tap: no hay gemelo que pueda consumirlo. La muestra lleva
  * su slot, y con él mercury_shadow elige el gemelo y el contrato.
@@ -95,7 +97,9 @@
 #include "gate_slot0_sk.h"
 #include "gate_slot1_sk.h"
 #include "gate_slot2_sk.h"
+#include "gate_slot3_sk.h"
 #include "dnp3_decoy.h"
+#include "resp_decoy.h"
 
 #define CH_NET 1
 #define CH_SHADOW 2
@@ -106,9 +110,10 @@
 #define CH_SLOT1 7
 #define CH_FS 8
 #define CH_SLOT2 9
+#define CH_SLOT3 10
 
 /* setvar_vaddr en el SDF. Los de un slot quedan en 0 si el SDF no lo tiene. */
-uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr, shadow_events_vaddr;
+uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, slot3_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr, shadow_events_vaddr;
 uintptr_t fs_log_vaddr;         /* anillo de evidencia hacia sotfs; 0 si el SDF no tiene sotfs */
 uintptr_t shadow_verdict_vaddr; /* veredictos de Shadow Twin; 0 si el SDF no lo tiene */
 
@@ -120,7 +125,8 @@ _Static_assert(MSG_MAX <= MC_CAPSULE_MAX_PAYLOAD, "un mensaje aceptado entra en 
 /* Rechazo del propio gate: el flujo no se puede delimitar. Es el mismo número que
  * COMIC_E_TOOLONG de los reconocedores generados, que es como se informaba hasta v0.3. */
 #define STATUS_UNFRAMEABLE 11
-_Static_assert(PROTO_E_STAGE == SOT_MEV_STATUS_STAGE, "los estados de una etapa previa se nombran igual en la bitacora");
+_Static_assert(PROTO_E_STAGE == SOT_MEV_STATUS_STAGE && PROTO_E_SESSION == SOT_MEV_STATUS_SESSION,
+               "los estados que no son de comic se nombran igual en la bitacora");
 
 typedef struct gconn {
     bool open;
@@ -133,6 +139,7 @@ typedef struct gconn {
     uint32_t txn;
     uint64_t pend[PEND_MAX];    /* pedidos aceptados que esperan respuesta: lo que ella tiene que repetir */
     uint32_t ph, pn;
+    session_t session;          /* lo que recuerda la máquina de su protocolo, si tiene una (session.h) */
 } gconn_t;
 
 /* Un slot gobernado. Lo de arriba sale de esta tabla y del build; lo de abajo
@@ -158,6 +165,7 @@ typedef struct slot {
     bool dirty;
     uint64_t n_conns, n_accept, n_att, n_egress_ok, n_egress_rej;
     uint64_t n_decoy;           /* señuelos de cualquier clase contestados en nombre de este slot */
+    uint64_t n_session;         /* pedidos del contrato rechazados porque no les tocaba */
 } slot_t;
 
 static slot_t slots[SLOT_MAX] = {
@@ -172,6 +180,10 @@ static slot_t slots[SLOT_MAX] = {
     { .label = "slot2", .kind = "LucAs", .node_name = "sotos/slot/2", .ch = CH_SLOT2, .port = L_SLOT2_PORT,
       .proto = &proto_dnp3, .ring_vaddr = &slot2_vaddr, .seed = mc_gate_slot2_seed, .public_key = mc_gate_slot2_public,
       .key_ephemeral = MC_GATE_SLOT2_KEY_IS_EPHEMERAL, .audited = true, .decoys = &dnp3_decoy_table_slot2 },
+    /* Y el slot 3, un tercero, que no es industrial. */
+    { .label = "slot3", .kind = "LucAs", .node_name = "sotos/slot/3", .ch = CH_SLOT3, .port = L_SLOT3_PORT,
+      .proto = &proto_resp, .ring_vaddr = &slot3_vaddr, .seed = mc_gate_slot3_seed, .public_key = mc_gate_slot3_public,
+      .key_ephemeral = MC_GATE_SLOT3_KEY_IS_EPHEMERAL, .audited = true, .decoys = &resp_decoy_table_slot3 },
 };
 
 /* Conexiones, por id global: el cupo del slot s es [s * L_SLOT_CONNS, (s + 1) * L_SLOT_CONNS). */
@@ -537,6 +549,12 @@ static void on_request(uint16_t id, const uint8_t *msg, uint32_t len)
         }
         return;
     }
+    const session_machine_t *machine = s->proto->machine;
+    if (machine && !session_step(machine, &c->session, &q.step)) {
+        s->n_session++;
+        on_rejected(id, PROTO_E_SESSION, machine->err_at, msg, len);
+        return;
+    }
     if (!seal_and_forward(id, &q, msg, len)) {
         /* Sin lugar (pendientes o anillo): se corta antes que entregar a medias. */
         tap_put(SOT_TAP_REQUEST, id, st, 0, false, msg, len);
@@ -576,7 +594,8 @@ static void on_response(uint16_t id, const uint8_t *msg, uint32_t len)
     uint32_t err_at = 0;
     int st = s->proto->response(msg, len, &r, &err_at);
     /* La respuesta tiene que ser la de un pedido pendiente de ESTA conexión. */
-    bool ok = st == 0 && pending_take(c, s->proto, r.correlation);
+    bool ok = st == 0 && pending_take(c, s->proto, r.correlation)
+              && (!s->proto->machine || session_step(s->proto->machine, &c->session, &r.step));
     tap_put(SOT_TAP_RESPONSE, id, st, err_at, ok, msg, len);
     if (!ok) {
         n_egress_rej++;
@@ -788,7 +807,8 @@ static unsigned slot_open_conns(const slot_t *s)
     return open;
 }
 
-static void say_slot(const slot_t *s)
+/* El renglón de un slot en el estado general. */
+static void say_slot_row(const slot_t *s)
 {
     say("\n");
     say(s->label);
@@ -801,20 +821,34 @@ static void say_slot(const slot_t *s)
     }
     say(" | atenuacion ");
     say(attenuation_name(s->att, true));
-    say_field(" | conexiones ", s->n_conns);
+    say(" | contrato ");
+    say(s->proto->name);
     say_field(" | aceptados ", s->n_accept);
-    say_field(" | atenuados ", s->n_att);
-    say_field("\n  capsulas ", s->cap_tx.seq);
-    say_field(" | salida ok ", s->n_egress_ok);
-    say_field(" bloqueadas ", s->n_egress_rej);
     say_field(" | cupo ", slot_open_conns(s));
     say_field("/", L_SLOT_CONNS);
-    say(" | clave ");
+}
+
+/* Todo lo de un slot (`mercury status slot<n>`). */
+static void ctl_slot_status(const slot_t *s)
+{
+    say_slot_row(s);
+    if (!s->present) return;
+    say_field("\nconexiones ", s->n_conns);
+    say_field(" | atenuados ", s->n_att);
+    say_field(" | capsulas ", s->cap_tx.seq);
+    say_field("\nsalida: ok ", s->n_egress_ok);
+    say_field(" | bloqueadas ", s->n_egress_rej);
+    say("\nclave ");
     say(s->key_ephemeral ? "EFIMERA PUBLICA" : "local");
     say(s->audited ? " | con gemelo" : " | sin gemelo");
-    say("\n  contrato ");
-    say(s->proto->name);
-    say_field(" | senuelos ", s->n_decoy);
+    say("\nsesion: ");
+    if (s->proto->machine) {
+        say(s->proto->machine->name);
+        say_field(" | fuera de secuencia ", s->n_session);
+    } else {
+        say("cada mensaje se juzga solo");
+    }
+    say_field("\nsenuelos ", s->n_decoy);
     say(" | tabla de senuelos: ");
     say(s->proto->decoys_name(s->decoys));
 }
@@ -834,8 +868,18 @@ static void say_contracts(void)
     }
 }
 
-static void ctl_status(void)
+/* `which`: 0, el estado general; n, el detalle del slot n - 1. */
+static void ctl_status(uint32_t which)
 {
+    if (which > SLOT_MAX) {
+        resp.status = SOT_CTL_EINVAL;
+        say("no hay tal slot");
+        return;
+    }
+    if (which > 0) {
+        ctl_slot_status(&slots[which - 1]);
+        return;
+    }
     say("perfil ");
     say(profile ? "deception" : "hardening");
     say(" | atenuacion slot0 ");
@@ -855,7 +899,7 @@ static void ctl_status(void)
     say_field(" | sin slot ", n_unrouted);
     say_field(" | de conexiones anteriores ", n_stale);
     for (unsigned i = 0; i < SLOT_MAX; i++) {
-        say_slot(&slots[i]);
+        say_slot_row(&slots[i]);
     }
     say("\nfirma de capsulas: Ed25519, una clave y una secuencia por slot");
     say_field("\nmuestras al shadow ", tap_seq);
@@ -912,7 +956,7 @@ static void on_ctl(void)
             ctl_attenuate(q.arg[0], q.arg[1]);
             break;
         case SOT_CTL_STATUS:
-            ctl_status();
+            ctl_status(q.arg[0]);
             break;
         case SOT_CTL_LOG:
             ctl_log();

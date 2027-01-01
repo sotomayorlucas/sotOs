@@ -16,6 +16,9 @@ OUTSTATION = 1024   # la que opendnp3 le da a una estación remota por defecto
 # Control de enlace: DIR | PRM | función. Datos de usuario sin confirmación de enlace.
 CTRL_MASTER_UNCONFIRMED = 0xC4
 CTRL_OUTSTATION_UNCONFIRMED = 0x44
+# El sondeo del enlace (función 9, primaria) y su contestación (función 11, secundaria): sin datos.
+CTRL_REQUEST_LINK_STATUS = 0xC9
+CTRL_LINK_STATUS = 0x0B
 
 # Códigos de función de aplicación (IEEE 1815, tabla 4-2), los que nombran las pruebas.
 CONFIRM, READ, WRITE, SELECT, OPERATE, DIRECT_OPERATE, DIRECT_OPERATE_NR = 0, 1, 2, 3, 4, 5, 6
@@ -71,6 +74,16 @@ def response(objects=b'', seq=0, iin=(0, 0), function=RESPONSE, **link):
     link.setdefault('dst', MASTER)
     link.setdefault('src', OUTSTATION)
     return link_frame(transport(seq) + app_control(seq) + bytes([function]) + bytes(iin) + bytes(objects), **link)
+
+
+def link_status_request(**link):
+    return link_frame(b'', ctrl=CTRL_REQUEST_LINK_STATUS, **link)
+
+
+def link_status_reply(**link):
+    link.setdefault('dst', MASTER)
+    link.setdefault('src', OUTSTATION)
+    return link_frame(b'', ctrl=CTRL_LINK_STATUS, **link)
 
 
 def crob(index, code=0x03, count=1, on_ms=100, off_ms=100, status=0):

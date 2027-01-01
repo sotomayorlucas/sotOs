@@ -15,3 +15,10 @@ modbus_request_cvm1_end:
 dnp3_request_cvm1:
     .incbin DNP3_CVM1_PATH
 dnp3_request_cvm1_end:
+
+    .global resp_request_cvm1
+    .global resp_request_cvm1_end
+    .balign 16
+resp_request_cvm1:
+    .incbin RESP_CVM1_PATH
+resp_request_cvm1_end:

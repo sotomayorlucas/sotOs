@@ -1,4 +1,5 @@
-// Pedido DNP3 (maestro -> estacion remota) de UN fragmento en UNA trama de enlace, sobre TCP.
+// Pedido DNP3 (maestro -> estacion remota) de UN fragmento en UNA trama de enlace, sobre TCP, o
+// un sondeo del enlace (REQUEST_LINK_STATUS), que es una trama sin datos de usuario.
 // NUEVO en Clementina v0.4: no viene de MercuriOS y no tiene su evidencia (CBMC).
 //
 // QUE RECONOCE ESTE CONTRATO Y QUE NO. La entrada NO es la trama del cable: es el REGISTRO que
@@ -17,10 +18,12 @@
 // 4.2 (cabecera de aplicacion); DNP Users Group AN2013-004b, tablas 1 y 2 (que descartar, y que
 // funciones llevan objetos siempre o nunca).
 // Decisiones de este contrato que NO salen textuales de la norma (es mas estricto que ella):
-//   - solo datos de usuario sin confirmacion de enlace, del maestro: CTRL == 0xC4 exacto
-//     (DIR=1, PRM=1, FCB=0, FCV=0, funcion 4). La norma manda ignorar FCB cuando FCV es 0;
-//     aca se exige en 0. Las tramas de gestion del enlace (RESET_LINK_STATES,
-//     REQUEST_LINK_STATUS, ...) y el modo confirmado quedan afuera (OPEN_PROBLEMS P-13);
+//   - del enlace, dos tramas y ninguna mas, las dos del maestro (DIR=1, PRM=1, FCB=0, FCV=0):
+//     datos de usuario sin confirmacion (CTRL == 0xC4, funcion 4) y REQUEST_LINK_STATUS
+//     (CTRL == 0xC9, funcion 9), que es con lo que un maestro comprueba que la conexion vive y
+//     no lleva datos (LEN == 5). La norma manda ignorar FCB cuando FCV es 0; aca se exige en 0.
+//     El modo confirmado (RESET_LINK_STATES, TEST_LINK_STATES, CONFIRMED_USER_DATA) queda
+//     afuera: es la maquina de estados del enlace (OPEN_PROBLEMS P-13);
 //   - direcciones en 0..=0xFFEF: ni reservadas, ni la propia (0xFFFC), ni difusion;
 //   - un solo segmento de transporte (FIR=1, FIN=1): sin reensamblado (P-13);
 //   - control de aplicacion: FIR=1, FIN=1, CON=0, UNS=0 (un pedido nunca pide confirmacion, y
@@ -32,7 +35,8 @@
 //     que haya lugar para uno (3 bytes) en las funciones que siempre llevan, y ninguno en las
 //     que nunca llevan (AN2013-004b, tabla 2).
 // MAX_BYTES da 259: 1 + 8 de cabecera + 250 de datos de usuario (LEN = 255).
-module dnp3.request v1;
+// v2 (Clementina v0.8): agrega REQUEST_LINK_STATUS. Todo lo que v1 aceptaba, v2 lo acepta igual.
+module dnp3.request v2;
 
 // Control de la trama de enlace (IEEE 1815, 9.2.4.1.3), del bit menos significativo al mas.
 bitfield LinkControl : u8 {
@@ -83,19 +87,26 @@ enum Function : u8 {
 entrypoint Dnp3Request {
     field objects_len : u8 where objects_len <= 247;
     const SYNC        : u8[2] = [0x05, 0x64];
-    field length      : u8 where length == (objects_len + 8);
-    field link_ctrl   : LinkControl where link_ctrl == 0xC4;
+    field length      : u8 where length == (objects_len + 8) || (length == 5 && objects_len == 0);
+    field link_ctrl   : LinkControl where (link_ctrl == 0xC4 && length != 5) || (link_ctrl == 0xC9 && length == 5);
     field dst         : u16_le where dst <= 0xFFEF;
     field src         : u16_le where src <= 0xFFEF;
-    field transport   : TransportHeader where (transport & 0xC0) == 0xC0;
-    field app_ctrl    : AppControl where (app_ctrl & 0xF0) == 0xC0;
-    field fc          : Function
-        where (objects_len == 0 && (fc == Function::Confirm || fc == Function::ColdRestart
-                                    || fc == Function::WarmRestart || fc == Function::DelayMeasure
-                                    || fc == Function::RecordCurrentTime))
-           || (objects_len >= 3 && fc != Function::Confirm && fc != Function::ColdRestart
-                                && fc != Function::WarmRestart && fc != Function::DelayMeasure
-                                && fc != Function::RecordCurrentTime);
-    field objects     : u8[objects_len; max = 247];
+    match link_ctrl {
+        // Datos de usuario: transporte y aplicacion.
+        0xC4 => {
+            field transport   : TransportHeader where (transport & 0xC0) == 0xC0;
+            field app_ctrl    : AppControl where (app_ctrl & 0xF0) == 0xC0;
+            field fc          : Function
+                where (objects_len == 0 && (fc == Function::Confirm || fc == Function::ColdRestart
+                                            || fc == Function::WarmRestart || fc == Function::DelayMeasure
+                                            || fc == Function::RecordCurrentTime))
+                   || (objects_len >= 3 && fc != Function::Confirm && fc != Function::ColdRestart
+                                        && fc != Function::WarmRestart && fc != Function::DelayMeasure
+                                        && fc != Function::RecordCurrentTime);
+            field objects     : u8[objects_len; max = 247];
+        }
+        // REQUEST_LINK_STATUS: la cabecera y nada mas.
+        0xC9 => { }
+    }
     eof;
 }

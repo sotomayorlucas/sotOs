@@ -56,6 +56,10 @@
 #define DNP3_REQUEST_FIXED 3u   /* transporte, control de aplicación, función */
 #define DNP3_RESPONSE_FIXED 5u  /* lo mismo y los dos bytes de IIN */
 
+/* Control de las dos tramas sin datos de usuario que reconocen los contratos (v0.8). */
+#define DNP3_CTRL_REQUEST_LINK_STATUS 0xC9u     /* del maestro: ¿vive el enlace? */
+#define DNP3_CTRL_LINK_STATUS 0x0Bu             /* de la estación: vive */
+
 /* Posiciones dentro del registro. Solo para quien ARMA uno (señuelos, pruebas):
  * quien lee un registro aceptado usa la cinta del reconocedor. */
 enum {

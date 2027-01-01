@@ -189,7 +189,7 @@ static void cmd_help(void)
     out("Comandos (los que actuan sobre otro PD exigen un canal de control):\r\n"
         "  caps                         capacidades de control de este shell\r\n"
         "  pd                           PDs del sistema y cuales puedo observar\r\n"
-        "  mercury status               estado de la frontera\r\n"
+        "  mercury status [slot<n>]     estado de la frontera, o el detalle de un slot\r\n"
         "  mercury profile <hardening|deception>\r\n"
         "  mercury attenuate [slot<n>] <rw|ro|none>   atenuacion semantica de un slot (sin slot: el 0)\r\n"
         "  mercury log                  ultimos eventos de la frontera\r\n"
@@ -366,13 +366,28 @@ static void cmd_fs(char **av, int ac)
     }
 }
 
+/* El número de `slot<n>`, o -1 si no tiene esa forma. Qué slots existen lo decide el gate. */
+static int slot_number(const char *s)
+{
+    return !strncmp(s, "slot", 4) && s[4] >= '0' && s[4] <= '9' && !s[5] ? s[4] - '0' : -1;
+}
+
+/* `mercury status [slot<n>]`: el estado general, o todo lo de un slot. */
+static bool cmd_mercury_status(char **av, int ac)
+{
+    int slot = ac > 0 ? slot_number(av[0]) : 0;
+    if (ac > 1 || slot < 0) return false;
+    ask("mercury", SOT_CTL_STATUS, ac > 0 ? (uint32_t)slot + 1 : 0, 0);
+    return true;
+}
+
 /* `mercury attenuate [slot<n>] <rw|ro|none>`: la atenuación es por slot; sin
- * nombrar uno vale para el slot 0. Qué slots existen lo decide el gate. */
+ * nombrar uno vale para el slot 0. */
 static bool cmd_attenuate(char **av, int ac)
 {
     uint32_t slot = 0;
-    if (ac > 0 && !strncmp(av[0], "slot", 4) && av[0][4] >= '0' && av[0][4] <= '9' && !av[0][5]) {
-        slot = (uint32_t)(av[0][4] - '0');
+    if (ac > 0 && slot_number(av[0]) >= 0) {
+        slot = (uint32_t)slot_number(av[0]);
         av++;
         ac--;
     }
@@ -401,12 +416,12 @@ static void execute(char *s)
     else if (!strcmp(av[0], "history")) out("usa las flechas arriba/abajo (32 entradas en RAM)\r\n");
     else if (!strcmp(av[0], "mercury")) {
         const char *sub = ac > 1 ? av[1] : "status";
-        if (!strcmp(sub, "status")) ask("mercury", SOT_CTL_STATUS, 0, 0);
+        if (!strcmp(sub, "status") && cmd_mercury_status(av + 2, ac > 2 ? ac - 2 : 0)) return;
         else if (!strcmp(sub, "log")) ask("mercury", SOT_CTL_LOG, 0, 0);
         else if (!strcmp(sub, "profile") && ac > 2 && !strcmp(av[2], "hardening")) ask("mercury", SOT_CTL_SET_PROFILE, SOT_PROFILE_HARDENING, 0);
         else if (!strcmp(sub, "profile") && ac > 2 && !strcmp(av[2], "deception")) ask("mercury", SOT_CTL_SET_PROFILE, SOT_PROFILE_DECEPTION, 0);
         else if (!strcmp(sub, "attenuate") && cmd_attenuate(av + 2, ac - 2)) return;
-        else out("uso: mercury status|log|profile <hardening|deception>|attenuate [slot<n>] <rw|ro|none>\r\n");
+        else out("uso: mercury status [slot<n>]|log|profile <hardening|deception>|attenuate [slot<n>] <rw|ro|none>\r\n");
     } else if (!strcmp(av[0], "shadow")) {
         const char *sub = ac > 1 ? av[1] : "status";
         if (!strcmp(sub, "status")) ask("shadow", SOT_CTL_STATUS, 0, 0);

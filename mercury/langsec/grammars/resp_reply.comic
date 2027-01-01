@@ -1,0 +1,45 @@
+// Respuesta RESP2 a un comando de resp_request.comic.
+// NUEVO en Clementina v0.8. Lo usa mercury_gate en la direccion de salida del slot y para
+// validar sus propios senuelos antes de mandarlos.
+//
+// Igual que resp_request.comic, la entrada es el REGISTRO que arma mercury/resp/resp_wire.c:
+//     clase | largo y bytes (texto, error, valor), o signo y magnitud (entero), o nada (nulo)
+// Que la respuesta sea de la clase que corresponde a SU comando no lo dice este contrato, que
+// mira un mensaje solo: lo dice la maquina de sesion de la conexion (mercury/gate/proto_resp.c).
+//
+// Decisiones: un texto de hasta 32 bytes (los comandos admitidos contestan OK o PONG), un error
+// de hasta 128, un valor de hasta 200, como el que admite SET. Los arreglos, los mapas y todo lo
+// de RESP3 no pertenecen: ningun comando admitido los devuelve.
+module resp.reply v1;
+
+enum Kind : u8 {
+    Text    = 1,
+    Error   = 2,
+    Integer = 3,
+    Value   = 4,
+    Nil     = 5,
+}
+
+entrypoint RespReply {
+    field kind : Kind;
+    match kind {
+        Kind::Text => {
+            field text_len : u8 where text_len in 1..=32;
+            field text     : u8[text_len; max = 32];
+        }
+        Kind::Error => {
+            field error_len : u8 where error_len in 1..=128;
+            field error     : u8[error_len; max = 128];
+        }
+        Kind::Integer => {
+            field negative  : bool_u8;
+            field magnitude : u64_be where magnitude <= 9_223_372_036_854_775_807;
+        }
+        Kind::Value => {
+            field value_len : u8 where value_len <= 200;
+            field value     : u8[value_len; max = 200];
+        }
+        Kind::Nil => { }
+    }
+    eof;
+}

@@ -8,10 +8,11 @@ capacidades que Microkit arma a partir del SDF. Esta prueba lee ese mismo
 archivo y comprueba el grafo. Si alguien agrega un canal o un mapeo que abre un
 atajo, falla acá, antes de arrancar nada.
 
-system/clementina.system es el escritorio unificado: tres slots gobernados por
+system/clementina.system es el escritorio unificado: cuatro slots gobernados por
 el mismo mercury_gate. lucas_slot_0 (un proceso Linux sobre LucAs, Modbus/TCP),
-sothyper_vmm_0 (una nanoVM con un Linux entero) y lucas_slot_2 (otro proceso
-sobre LucAs, DNP3). Lo que se comprueba:
+sothyper_vmm_0 (una nanoVM con un Linux entero), lucas_slot_2 (otro proceso
+sobre LucAs, DNP3) y lucas_slot_3 (otro más, RESP, sin ventana). Lo que se
+comprueba:
 
   I1   un sotBox no tiene canales y solo ve su propia memoria
   I2   sin mercury_gate no hay camino de la red a ningún slot, ni a su invitado
@@ -22,7 +23,8 @@ sobre LucAs, DNP3). Lo que se comprueba:
   I7   nadie fuera del pipeline de red comparte nada con él, salvo mercury_gate
   I8   un solo escritor por región de contrato; cada anillo, productor y consumidor distintos
   I9   los píxeles de un slot solo salen por la copia del puente
-  I10  ningún par de slots tiene un camino directo entre sí
+  I10  ningún par de slots tiene un camino directo entre sí, y solo los que tienen ventana son
+       vecinos del compositor
   I11  ningún slot ni invitado toca el teclado, el puntero ni la pantalla
   I12  la VM no tiene canales ni dispositivos; los vecinos de su VMM son los previstos
   I13  la clase de un cliente del compositor sale de su canal (10..19 operador, 20..29 sotBox)
@@ -108,13 +110,14 @@ SOT_CONTRACT_PREFIXES = ('mr_wl_', 'mr_pty_', 'mr_ctl_', 'mr_con_', 'mr_stream_'
 NET_PIPELINE = {'virtio_net_drv', 'net_virt_rx', 'net_virt_tx', 'net_copy', 'net_stack', 'timer_driver'}
 LUCAS_SLOT = 'lucas_slot_0'
 LUCAS_SLOT_2 = 'lucas_slot_2'       # el slot DNP3 (v0.4)
+LUCAS_SLOT_3 = 'lucas_slot_3'       # el slot RESP (v0.8), sin ventana
 VMM = 'sothyper_vmm_0'
 VM = 'sotbox_nanovm_0'
-SOTBOXES = {'sotbox_0', 'twinbox_0', 'sotbox_2', 'twinbox_2'}
+SOTBOXES = {'sotbox_0', 'twinbox_0', 'sotbox_2', 'twinbox_2', 'sotbox_3', 'twinbox_3'}
 # Todo lo que corre código no confiable de un slot o lo aloja.
-SLOT_SIDE = {LUCAS_SLOT, 'sotbox_0', VMM, VM, LUCAS_SLOT_2, 'sotbox_2'}
+SLOT_SIDE = {LUCAS_SLOT, 'sotbox_0', VMM, VM, LUCAS_SLOT_2, 'sotbox_2', LUCAS_SLOT_3, 'sotbox_3'}
 # Cada slot con lo que tiene adentro: el PD que habla con el gate y su invitado.
-SLOT_GROUPS = ((LUCAS_SLOT, 'sotbox_0'), (VMM, VM), (LUCAS_SLOT_2, 'sotbox_2'))
+SLOT_GROUPS = ((LUCAS_SLOT, 'sotbox_0'), (VMM, VM), (LUCAS_SLOT_2, 'sotbox_2'), (LUCAS_SLOT_3, 'sotbox_3'))
 # Los únicos PDs que pueden estar entre dos slots.
 MEDIATORS = {'mercury_gate', 'sotsh_orch', 'compositor'}
 OPERATOR_CLIENTS = {'sotos_term', 'sot_launcher', 'mercury_ui'}
@@ -122,11 +125,13 @@ SOTBOX_CLIENTS = {LUCAS_SLOT, VMM, LUCAS_SLOT_2}
 # Lo que mercury/gate/gate.c da por cierto del SDF: canal y símbolo de cada slot.
 GATE_SLOTS = {LUCAS_SLOT: ('3', 'slot0_vaddr', 'mr_stream_gate_slot0_a2b'),
               VMM: ('7', 'slot1_vaddr', 'mr_stream_gate_slot1_a2b'),
-              LUCAS_SLOT_2: ('9', 'slot2_vaddr', 'mr_stream_gate_slot2_a2b')}
+              LUCAS_SLOT_2: ('9', 'slot2_vaddr', 'mr_stream_gate_slot2_a2b'),
+              LUCAS_SLOT_3: ('10', 'slot3_vaddr', 'mr_stream_gate_slot3_a2b')}
 # Shadow Twin (mercury/shadow_twin/shadow.c): por cada slot auditado, el gemelo (su servidor de
 # ABI y su sotBox), y con qué canales y símbolos lo ve mercury_shadow: flujo y control.
 TWINS = {LUCAS_SLOT: ('twin_slot_0', 'twinbox_0', ('3', '4'), ('twin_stream_vaddr', 'twin_ctl_vaddr'), 'twin0'),
-         LUCAS_SLOT_2: ('twin_slot_2', 'twinbox_2', ('7', '8'), ('twin2_stream_vaddr', 'twin2_ctl_vaddr'), 'twin2')}
+         LUCAS_SLOT_2: ('twin_slot_2', 'twinbox_2', ('7', '8'), ('twin2_stream_vaddr', 'twin2_ctl_vaddr'), 'twin2'),
+         LUCAS_SLOT_3: ('twin_slot_3', 'twinbox_3', ('9', '10'), ('twin3_stream_vaddr', 'twin3_ctl_vaddr'), 'twin3')}
 GATE_OBSERVERS = {'mercury_shadow': '2', 'compositor': '5', 'mercury_ui': '6'}
 # Canales del VMM (execution/sothyper/vmm.c).
 VMM_CHANNELS = {'mercury_gate': '1', 'sotsh_orch': '2', 'compositor': '3'}
@@ -144,7 +149,7 @@ SOTFS_STACK = 0x10000       # PD_STACK de tests/host/store_test.c: la pila contr
 SOTFS_PEERS = {BLK_DRV, 'mercury_gate', 'sotsh_orch'}
 # Quiénes jamás pueden tener camino al driver del disco si no es a través de sotfs: todo lo
 # que corre o aloja código no confiable, el lado de la red y el escritorio.
-NEVER_NEAR_DISK = SLOT_SIDE | SOTBOXES | {'twin_slot_0', 'twin_slot_2', 'net_stack', 'compositor'}
+NEVER_NEAR_DISK = SLOT_SIDE | SOTBOXES | {'twin_slot_0', 'twin_slot_2', 'twin_slot_3', 'net_stack', 'compositor'}
 # Lo que cada PD mapea del disco, con sus permisos. Nada más puede mapear estas regiones.
 DISK_REGIONS = {
     'mmio_virtio_blk': {BLK_DRV: 'rw'},
@@ -168,18 +173,21 @@ MULTI_WRITER_ALLOWED = {
     'mr_gpu_events', 'mr_gpu_req', 'mr_gpu_resp',
     'mr_blkq_req', 'mr_blkq_resp',
     'mr_slot0_guest', 'mr_twin0_guest', 'mr_slot1_guest_ram', 'mr_slot2_guest', 'mr_twin2_guest',
+    'mr_slot3_guest', 'mr_twin3_guest',
 }
 TICK = 'shadow_tick'
 TICK_PERIOD_US = 100000         # 100 ms: lo que mercury/shadow_twin/shadow.c cuenta como un tick
 
 # Los defectos plantados del escritorio: 1 a 50 son del grafo (v0.1 a v0.4); 51 a 58, de la
-# placa (v0.5: device tree y memoria); 59 a 62, de cómo se planifica sotfs (v0.6: sotDB adentro).
+# placa (v0.5: device tree y memoria); 59 a 62, de cómo se planifica sotfs (v0.6: sotDB adentro);
+# 63 a 68, del slot 3 y su gemelo (v0.8: un slot sin ventana).
 # En la placa sin slot 1 no se pueden plantar los que nombran a su VMM, a su VM o a una región
 # suya; ahí valen los demás, y 101 a 104 son propios.
 GRAPH_MUTANTS = tuple(range(1, 51))
 BOARD_MUTANTS = tuple(range(51, 59))
 STORAGE_MUTANTS = tuple(range(59, 63))
-MUTANTS = GRAPH_MUTANTS + BOARD_MUTANTS + STORAGE_MUTANTS
+SLOT3_MUTANTS = tuple(range(63, 69))
+MUTANTS = GRAPH_MUTANTS + BOARD_MUTANTS + STORAGE_MUTANTS + SLOT3_MUTANTS
 NEEDS_SLOT1 = {3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 35}
 RISCV_MUTANTS = tuple(m for m in MUTANTS if m not in NEEDS_SLOT1) + tuple(range(101, 105))
 NANO_MUTANTS = tuple(range(1, 13))
@@ -205,9 +213,9 @@ class Desktop:
         self.sotbox_clients = SOTBOX_CLIENTS if self.has_slot1 else SOTBOX_CLIENTS - {VMM}
         self.never_near_disk = NEVER_NEAR_DISK if self.has_slot1 else NEVER_NEAR_DISK - slot1
         self.multi_writer = {mr for mr in MULTI_WRITER_ALLOWED if self.has_slot1 or 'slot1' not in mr}
-        # Cuántas regiones de contrato sot tiene que haber por lo menos (el control de I8): 106
-        # con los tres slots; 17 de esas son del slot 1.
-        self.contract_regions = 106 if self.has_slot1 else 89
+        # Cuántas regiones de contrato sot tiene que haber por lo menos (el control de I8): 122
+        # con los cuatro slots; 17 de esas son del slot 1.
+        self.contract_regions = 122 if self.has_slot1 else 105
         self.layout_pairs = tuple(pair for pair in LAYOUT_PAIRS if self.has_slot1 or 'slot1' not in pair[1])
 
     def layout_defs(self):
@@ -591,6 +599,20 @@ def load(mutant=0, p=None):
         node(root, SOTFS).set('budget', node(root, SOTFS).get('period'))
     elif mutant == 62:   # sotfs con la pila por defecto de Microkit: el motor de sotDB no entra
         del node(root, SOTFS).attrib['stack_size']
+    # ---- v0.8: el slot 3 (RESP), que no tiene ventana, y su gemelo ----
+    elif mutant == 63:   # el slot 3 recibe un canal hacia el compositor: tendría ventana sin que nadie lo haya previsto
+        add_channel(root, LUCAS_SLOT_3, 'compositor', '2', '23')
+    elif mutant == 64:   # el slot 3 lee las cápsulas del slot 2
+        add_map(root, LUCAS_SLOT_3, 'mr_stream_gate_slot2_a2b', 'r', '0x41000000')
+    elif mutant == 65:   # doble escritor: el slot 3 puede escribir las cápsulas que le manda el gate
+        set_perms(root, LUCAS_SLOT_3, 'mr_stream_gate_slot3_a2b', 'rw')
+    elif mutant == 66:   # canal directo de net_stack al slot 3
+        add_channel(root, 'net_stack', LUCAS_SLOT_3)
+    elif mutant == 67:   # el flujo y el control hacia el gemelo del slot 3, cruzados
+        retarget_channel(root, 'mercury_shadow', 'twin_slot_3', '9', '11')
+        retarget_channel(root, 'mercury_shadow', 'twin_slot_3', '10', '9')
+    elif mutant == 68:   # el gemelo del slot 3 comparte la memoria de su invitado con el slot real
+        add_map(root, 'twin_slot_3', 'mr_slot3_guest', 'rw', '0x62000000')
     # ---- v0.5: la placa sin slot 1 (system/clementina_riscv64.system) ----
     elif mutant == 101:  # el gate mapea los anillos del slot 1, que acá no existe: lo daría por presente
         for suffix in ('a2b', 'a2b_ack', 'b2a', 'b2a_ack'):
@@ -685,7 +707,9 @@ def check(root, p=None):
                 expect(not (adj[member] & side_b), f'I10: {member} comparte memoria o canal con {sorted(adj[member] & side_b)}')
             expect(not (around & side_b),
                    f'I10: hay un camino de {host_a} a {sorted(around & side_b)} que no pasa por {sorted(MEDIATORS)}')
-            expect(adj[host_a] & adj[host_b] == MEDIATORS,
+            # El compositor es vecino solo de los que tienen ventana.
+            both_windowed = {host_a, host_b} <= p.sotbox_clients
+            expect(adj[host_a] & adj[host_b] == (MEDIATORS if both_windowed else MEDIATORS - {'compositor'}),
                    f'I10: vecinos comunes de {host_a} y {host_b}: {sorted(adj[host_a] & adj[host_b])}')
 
     # I11. Ningún slot ni invitado toca teclado, puntero ni pantalla: ni sus regiones ni sus drivers.
@@ -1129,6 +1153,11 @@ LAYOUT_PAIRS = (
     ('L_CTL_RING', 'mr_ctl_shell_slot2_a2b', 'size'), ('L_CTL_RING', 'mr_ctl_shadow_twin2_a2b', 'size'),
     ('L_WL_RING', 'mr_wl_slot2_ctrl_a2b', 'size'), ('L_WL_RING', 'mr_wl_slot2_ctrl_b2a', 'size'),
     ('L_WL_SHM_SIZE', 'mr_wl_slot2_shm', 'size'),
+    # v0.8: el slot 3 y su gemelo
+    ('L_SLOT3_GUEST_SIZE', 'mr_slot3_guest', 'size'), ('L_SLOT3_GUEST_SIZE', 'mr_twin3_guest', 'size'),
+    ('L_STREAM_RING', 'mr_stream_gate_slot3_a2b', 'size'), ('L_STREAM_RING', 'mr_stream_gate_slot3_b2a', 'size'),
+    ('L_STREAM_RING', 'mr_stream_shadow_twin3_a2b', 'size'), ('L_STREAM_RING', 'mr_stream_shadow_twin3_b2a', 'size'),
+    ('L_CTL_RING', 'mr_ctl_shell_slot3_a2b', 'size'), ('L_CTL_RING', 'mr_ctl_shadow_twin3_a2b', 'size'),
 )
 
 

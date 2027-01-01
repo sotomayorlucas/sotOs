@@ -103,12 +103,13 @@ class Qemu:
                 '-serial', 'file:' + self.serial_path,
                 '-qmp', 'unix:%s,server=on,wait=off' % self.qmp_path]
         # Un puerto del host por slot: host_port llega a :502 (slot 0), host_port1 a :5020 (slot 1)
-        # y host_port2 a :20000 (slot 2, DNP3).
-        self.host_port = self.host_port1 = self.host_port2 = None
+        # host_port2 a :20000 (slot 2, DNP3) y host_port3 a :6379 (slot 3, RESP).
+        self.host_port = self.host_port1 = self.host_port2 = self.host_port3 = None
         if net:
-            self.host_port, self.host_port1, self.host_port2 = free_port(), free_port(), free_port()
+            self.host_port, self.host_port1, self.host_port2, self.host_port3 = (free_port() for _ in range(4))
             args += ['-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:502,hostfwd=tcp:127.0.0.1:%d-:5020,'
-                                'hostfwd=tcp:127.0.0.1:%d-:20000' % (self.host_port, self.host_port1, self.host_port2),
+                                'hostfwd=tcp:127.0.0.1:%d-:20000,hostfwd=tcp:127.0.0.1:%d-:6379' % (
+                                    self.host_port, self.host_port1, self.host_port2, self.host_port3),
                      '-device', 'virtio-net-device,netdev=n0,bus=' + board.bus('NET')]
         self.disk_path = disk or blank_disk(os.path.join(self.dir, 'sotfs.img'))
         args += ['-drive', 'file=%s,if=none,format=raw,id=sotfs0' % self.disk_path,
