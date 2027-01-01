@@ -12,7 +12,7 @@ lado. Lo que no figura acá no está prometido, aunque hoy funcione.
 | Imagen de programa firmada (`sot/image.h`) y paquete de evidencia (`sot/export.h`) | lo que entra y lo que sale de la máquina | están en `sot/*.h`, y `tools/verify_evidence.py` lee el segundo sin compartir código |
 | Z Server (`sot/zsurface.h`, `sot/zwm.h`), **desde 1.1** | lo que un cliente y `z_core` se dicen de píxeles, y `z_core` y `z_wm` de ventanas | están en `sot/*.h`: se agregaron en 1.1 y desde entonces tampoco cambian |
 | Superficie de LucAs | 17 llamadas de Linux | `tests/check_lucas_syscalls.py`, leyendo los binarios |
-| Superficie de dAVE | 20 funciones de Windows | `tests/check_dave_imports.py`, leyendo el binario |
+| Superficie de dAVE | 27 funciones de Windows: las 20 de 1.0 y, desde 1.4, 7 agregadas al final | `tests/check_dave_imports.py`, leyendo los binarios |
 
 Las reglas de la serie 1.x:
 
@@ -25,7 +25,15 @@ Las reglas de la serie 1.x:
 - **La identidad de un contrato de red es su hash.** `modbus_tcp.* v1`,
   `dnp3.* v2` y `resp.* v1` no se editan: una gramática distinta es otra versión,
   con otro hash, y las cápsulas y los `.mrepro` dicen cuál fue.
-- **LucAs y dAVE no crecen.** Un programa que necesita más va a sotHyper.
+- **LucAs no crece. dAVE creció una vez, y hay que decirlo.** En 1.0 esta regla
+  decía "LucAs y dAVE no crecen". En 1.4 dAVE sumó 7 funciones para poder
+  correr un servicio HTTP (línea de comandos, entorno, cuatro que contestan
+  algo fijo y una de sockets): fue un pedido explícito de ese hito, y va contra
+  la letra de la regla como estaba escrita. Lo que se mantuvo: las 20 de 1.0
+  conservan su número y su significado, las nuevas van al final, ninguna le da
+  al programa un canal, una región ni un reloj, y la lista entera está
+  auditada contra los binarios. LucAs sigue en 17 llamadas. Un programa que
+  necesita más que eso va a sotHyper.
 
 Lo que **no** está congelado: los nombres y la cantidad de PDs, la topología del
 SDF, los textos que contesta `sotsh`, lo que se imprime por el serie, y las
@@ -43,7 +51,10 @@ Las dos se probaron **solo en QEMU** (11.1.4). No se probó ninguna placa real.
 | Slot 1 · sotHyper (Linux en una nanoVM) | sí | **no**: el kernel del SDK no trae la extensión H |
 | Slot 2 · DNP3 · LucAs con opendnp3 2.0.1 | sí | sí |
 | Slot 3 · RESP · LucAs con el lector de hiredis 0.14.1 | sí | sí |
-| Slot 4 · dAVE (Windows ARM64) | sí | **no**: no hay Windows para esa arquitectura |
+| Slot 4 · dAVE (Windows ARM64), un medidor Modbus | sí | **no**: no hay Windows para esa arquitectura |
+| Slot 5 · HTTP/1.1 · LucAs con un servidor propio (desde 1.3) | sí | sí |
+| Slot 6 · HTTP/1.1 · dAVE con `httpd.exe` y gemelo de Shadow Twin (desde 1.4) | sí | **no** |
+| sotTrace y el paquete forense (desde 1.3) | sí | sí |
 | Programas gráficos de Linux en el escritorio | sí, por el slot 1 | **no** |
 | Cargar un programa firmado desde sotDB | slots 3 y 4 | slot 3 |
 | Evidencia firmada | sí | sí |
@@ -53,14 +64,14 @@ Las dos se probaron **solo en QEMU** (11.1.4). No se probó ninguna placa real.
 
 | | LucAs (Nivel 2) | dAVE (Nivel 2) | sotHyper (Nivel 3) |
 |---|---|---|---|
-| Qué es | un servidor de ABI de Linux con 17 llamadas | un servidor del Win32 de consola con 20 funciones | una máquina virtual con un Linux entero |
+| Qué es | un servidor de ABI de Linux con 17 llamadas | un servidor del Win32 de consola con 27 funciones | una máquina virtual con un Linux entero |
 | Para qué | un servicio chico y estático | un servicio chico escrito para esa superficie | todo lo demás |
 | Formato | ELF64 estático, sin PIE, hasta 64 KiB si se carga desde sotDB | PE32+ ARM64 de consola | cualquier binario que corra en ese Linux |
 | Procesos e hilos | uno y uno | uno y uno | los que quiera |
 | Red | un puerto TCP, por Mercury | un puerto TCP, por Mercury | un puerto TCP, por Mercury |
 | Archivos | no | no | en RAM: el invitado no tiene disco |
 | Ventanas | una de texto, que dibuja LucAs | no | hasta tres programas Wayland |
-| Se probó con | libmodbus, opendnp3, hiredis | un programa propio | el kernel y el rootfs de referencia de libvmm; `havoc` 0.7.0 y `swayimg` 4.7 de Alpine 3.23; libmodbus |
+| Se probó con | libmodbus, opendnp3, hiredis y un servidor HTTP propio | dos programas propios, `no_std` | el kernel y el rootfs de referencia de libvmm; `havoc` 0.7.0, `swayimg` 4.7, `nano`, `htop`, `lsof`, `ip` y `ss` de Alpine 3.23; libmodbus |
 | Se sabe que no | glibc dinámica, `epoll`, `futex`, `fork`, sockets Unix | la biblioteca de C de Microsoft, ventanas, archivos, x86 | GTK y Qt no se probaron; al compositor le faltan popups y `wl_output` |
 
 `epoll` y compañía no van a llegar a LucAs, ni las ventanas a dAVE: es una
