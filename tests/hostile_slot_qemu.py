@@ -42,6 +42,7 @@ import board
 import dnp3_frames
 from desktop_apps_qemu import Shot
 from qemu_harness import Qemu, lines_of
+from sotfs_serial import mended
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
 import verify_forensic_bundle as forensic
 from verify_evidence import read_key
@@ -153,7 +154,10 @@ def said_after(q, start, pattern, timeout=15):
         if m:
             return m
         time.sleep(0.3)
-    return None
+    # El renglón puede haber salido partido por el de otro proceso (una alerta de Shadow Twin, un aviso
+    # del kernel): se saca lo ajeno y se busca de nuevo. No inventa nada; si no alcanza, no hay renglón.
+    text = forensic.KERNEL_NOTICE.sub('', q.serial()[start:].replace('\r', ''))
+    return re.search(pattern, text) or mended(re.compile(pattern), text)
 
 
 def z_server(q, tmp, neighbours):
