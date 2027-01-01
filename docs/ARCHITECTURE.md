@@ -117,15 +117,18 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    driver, con `mercury_gate` (que le manda evidencia por un anillo que solo el
    gate escribe) y con `sotsh_orch` (que le pregunta). Ningún slot, ni su
    invitado, ni el gemelo, ni la red, ni el escritorio, ni `mercury_shadow`
-   tienen camino al disco que no pase por uno de esos.
+   tienen camino al disco que no pase por uno de esos. Desde v0.6 `sotfs`
+   aloja además el motor de sotDB (sección 3.8): el grafo no cambió, y como
+   ahora espera al disco mirando la cola, una invariante nueva fija cómo se lo
+   planifica (I20: por debajo del driver, del gate y de la red).
 7. **Un gemelo no tiene más mundo que `mercury_shadow`.** `twin_slot_0` y
    `twin_slot_2` corren el mismo ELF que el slot que imitan, y no comparten
    nada con él, ni entre sí, ni con la red, ni con el escritorio. Lo que el
    gemelo "recibe de la red" es una copia que le arma Shadow Twin.
 
 No son afirmaciones de este documento: [tests/check_sdf.py](../tests/check_sdf.py)
-las comprueba sobre el SDF en cada corrida (invariantes I1 a I19), junto con
-50 defectos plantados que tiene que detectar.
+las comprueba sobre el SDF en cada corrida (invariantes I1 a I20), junto con
+54 defectos plantados que tiene que detectar.
 
 **Los slots como tabla.** `mercury_gate` gobierna una tabla estática de slots,
 no "un slot". Cada fila tiene, por separado: su par de anillos y su canal, su
@@ -319,26 +322,60 @@ valida en `on_response()` igual que la de LucAs.
 hacia `sotfs`. El gate nunca espera: si el anillo está lleno (disco lento,
 lleno o ausente) descarta el registro y lo cuenta.
 
-`sotfs` es una capa fina sobre [sotfs.c](../core/sotfs/sotfs.c), que no sabe de
-Microkit: un disco entero como **una bitácora de solo agregar**. Un
-superbloque y, después, registros con tipo, longitud, número de secuencia y un
-CRC64 que incluye el del registro anterior. Al montar se recorre desde el
+Desde v0.6 el disco tiene **dos zonas fijas**, que reparte el superbloque de
+sotFS al dar formato, y `sotfs` es el único que toca las dos:
+
+```
+ mercury_gate ── anillo de evidencia ──► sotfs ─┬─ eventos ──► sotfs.c: bitácora, CRC64 encadenado ──► bloques 1..N
+                                                └─ .mrepro ──► store.c ──► sotDB (Rust) ──► sotdb_dev_* ──► bloques N+1..fin
+                                        fs put ────────────────┘
+```
+
+*La bitácora* ([sotfs.c](../core/sotfs/sotfs.c), que no sabe de Microkit) guarda
+los eventos de la frontera: registros con tipo, longitud, número de secuencia
+y un CRC64 que incluye el del registro anterior. Al montar se recorre desde el
 principio y se frena en el primer registro que no verifica; ahí se sigue
 escribiendo. Los registros nuevos se escriben en grupos y **un grupo se da por
-persistido recién cuando se releyó del disco y coincide**: ese es el punto de
-durabilidad. Encima hay un almacén de blobs por nombre con SHA-256, que solo
-entrega un blob si el hash recalculado coincide.
+persistido recién cuando se releyó del disco y coincide**.
 
-`sotsh` lee lo persistido con `fs status`, `fs log`, `fs mrepro` y `fs get`.
-Cada respuesta sale de releer el disco y verificar en ese momento, no de una
-copia en memoria.
+*sotDB* ([core/sotdb/](../core/sotdb/README.md)) guarda los `.mrepro` y los
+blobs: un B-Tree copy-on-write donde cada puntero lleva el SHA-256 de la página
+que apunta (un árbol de Merkle), con dos superbloques que se alternan. Una
+transacción escribe páginas nuevas en lugares que ninguna generación vigente
+alcanza y, al final, el superbloque que no es el vigente: tras un corte vale
+la generación anterior entera o la nueva entera. El motor es Rust sin
+`unsafe`; `sotfs` lo enlaza por una frontera con C de ocho bloques `unsafe`
+([core/sotdb/ffi/](../core/sotdb/ffi/sotdb.h)), y es `sotfs` quien le da
+bloques: implementa sus tres primitivas sobre la cola de sDDF, esperando cada
+respuesta, y **cada página se relee y se compara antes de darla por escrita**.
+
+Qué claves hay lo decide [store.c](../core/sotfs/store.c): `mrepro/<secuencia>`
+para cada artefacto (entra entero en un valor), `manifest/<nombre>` con la
+longitud y el SHA-256 de un blob, y `blob/<nombre>/<índice>` para sus trozos
+de 1 KiB. Guardar o reemplazar un blob es una sola transacción.
+
+El camino de un `.mrepro`, entonces: Shadow Twin le manda su veredicto al
+gate; el gate arma el artefacto con su copia de la entrada y lo pone en el
+anillo; `sotfs` lo valida, abre una transacción, escribe `mrepro/<n>` y el
+contador, y confirma. Mientras tanto no atiende otra cosa: el gate no lo nota.
+
+`sotsh` lee lo persistido con `fs status`, `fs log`, `fs mrepro` y `fs get`,
+como desde v0.3, y desde v0.6 tiene `fs snapshot` (fija una generación de
+sotDB e informa su número y su raíz) y `fs verify` (recorre el árbol entero y
+muestra generación y raíz Merkle). Cada respuesta sale de leer el disco y
+verificar en ese momento, no de una copia en memoria.
+
+Qué significa "confirmado" de verdad, y qué pasa con un disco del formato
+anterior, está en [core/sotfs/README.md](../core/sotfs/README.md) y, resumido,
+en la sección 6.
 
 Qué se carga desde el disco hoy, y qué no:
 
 | | De dónde sale hoy |
 |---|---|
-| Eventos de la frontera y `.mrepro` | se escriben en el disco y se leen de ahí (`fs log`, `fs mrepro`) |
-| Blobs registrados por el operador (`fs put`) | disco, con SHA-256 verificado al leer (`fs get`) |
+| Eventos de la frontera | la bitácora del disco (`fs log`) |
+| `.mrepro` | sotDB, en su zona del disco (`fs mrepro`) |
+| Blobs registrados por el operador (`fs put`) | sotDB, con SHA-256 verificado al leer (`fs get`) |
 | Imagen del invitado de cada slot, kernel e initrd de la nanoVM | **embebidos en el build**, como en v0.2 |
 | Contratos (`.comic` compilados, `.cvm1`) y tablas de señuelos | **embebidos en el build** |
 | Claves de firma de cápsulas | **embebidas en el build** |
@@ -709,6 +746,32 @@ más: ni `wayland_bridge`, ni el túnel, ni el proxy del invitado.
   (flujo, control y ventana del slot 2; flujo y control de su gemelo) tienen
   un solo escritor (I8).
 
+**Qué cambió en el TCB en v0.6.** Nada para G1 a G5, y bastante para la
+evidencia.
+
+- *`sotfs` sigue fuera del TCB de G1 a G5, y el SDF no cambió.* No hay PD,
+  región ni canal nuevos: sotDB es código dentro de `sotfs`. Lo que sí cambió
+  es cómo usa el procesador (espera al disco mirando la cola), y por eso hay
+  una invariante nueva, I20, con cuatro defectos plantados: el driver de
+  bloques, el gate y la red tienen más prioridad que `sotfs`, su presupuesto es
+  menor que su período, y tiene la pila que el motor necesita. Con eso, un
+  `sotfs` que espera, se cuelga o entra en pánico no demora a la frontera.
+- *La base de confianza de la evidencia creció.* Para creer que un `.mrepro`
+  o un blob que entrega `fs` es el que se guardó hay que creerle, además de a
+  lo de v0.3: al motor de sotDB (`core/sotdb/src/`, unas 2.300 líneas de Rust
+  sin `unsafe`), a su SHA-256 propio, a su frontera con C (`core/sotdb/ffi/`,
+  unas 570 líneas, ocho bloques `unsafe` en un archivo), a `store.c`, y a lo
+  que `rustc` enlaza de `core` y `compiler_builtins`. Antes era un CRC64 y
+  unas 800 líneas de C. A cambio la evidencia tiene lo que no tenía: lectura
+  por clave, reemplazo atómico y un hash criptográfico por página desde una
+  raíz que se puede anotar.
+- *Un pánico del motor detiene a `sotfs`* y nada más: no reinicia, no vuelve a
+  escribir. Es una pérdida de persistencia, no de aislamiento.
+- *Contratos.* `sot/fs_ctl.h` ganó dos operaciones al final (36 y 37, fijar y
+  verificar); las cuatro que había no cambiaron de número ni de argumentos.
+  `sot/evidence.h`, `sot/ctl.h` y `sot/ring.h` no se tocaron. Ninguna región
+  compartida nueva.
+
 **El perfil sin escritorio** (`system/clementina_nanovm.system`) es el slot 1
 solo, con los mismos binarios de red, de Mercury y del VMM. Persigue G1, G2 y
 G4; G3 y G5 no aplican porque no tiene pantalla ni otro slot. `serial_term`
@@ -740,15 +803,20 @@ Detalle y límites en [execution/sothyper/README.md](../execution/sothyper/READM
   inundación sobre un puerto puede demorar al otro. Los cupos aíslan lugares,
   no caudal. Un slot que no consume su anillo solo pierde sus propias
   conexiones.
-- La evidencia frente a quien controla el disco o `sotfs`. El CRC64 de sotFS
-  detecta cortes y daños accidentales; no es una firma. Un registro alterado
-  con su CRC recalculado se acepta (la prueba de host lo muestra a propósito).
-  Los blobs tienen además SHA-256, que dice que el contenido es el que se
-  registró, no quién lo registró. Nada de lo persistido está firmado ni
-  cifrado, y no hay hora: la frontera no tiene reloj.
+- La evidencia frente a quien controla el disco o `sotfs`. El CRC64 de la
+  bitácora detecta cortes y daños accidentales; no es una firma. Un registro
+  alterado con su CRC recalculado se acepta (la prueba de host lo muestra a
+  propósito). En sotDB (v0.6) cada página lleva el SHA-256 en quien la apunta,
+  así que un cambio parcial se detecta; pero la raíz no está firmada: quien
+  reescribe la zona entera con hashes coherentes arma una base válida. Y
+  **volver el disco, o solo el superbloque más nuevo, a un estado anterior no
+  se detecta**: no hay contador ni ancla fuera del disco. Nada de lo
+  persistido está firmado ni cifrado, y no hay hora: la frontera no tiene
+  reloj.
 - La evidencia que no llegó a escribirse. Persistir es de mejor esfuerzo: con
-  el disco lento, lleno o ausente el gate descarta y cuenta. Y `sotfs` no
-  recupera espacio: cuando el disco se llena, deja de guardar.
+  el disco lento, lleno o ausente, o con `sotfs` ocupado en una transacción o
+  detenido, el gate descarta y cuenta. Ninguna de las dos zonas recupera
+  espacio: cuando una se llena, deja de guardar lo suyo.
 - Un deception que resista a un atacante paciente. Las tablas de señuelos no
   tienen estado: quien escribe y relee, o compara tiempos de respuesta, puede
   distinguir el señuelo del dispositivo.
@@ -1037,6 +1105,65 @@ qué el kernel de RISC-V tampoco hereda la suya). Lo que hay:
 - *Se probó en QEMU 11.1.4 con emulación TCG, en una máquina.* Ningún
   hardware RISC-V. Las mediciones de la sección 9 son de esa emulación.
 
+**Lo que agrega v0.6, y sus límites.** sotDB dentro de `sotfs`. **Nada de
+esto está verificado formalmente, ni con verificación acotada**: ni el motor,
+ni su frontera con C, ni `store.c`. Lo que hay son pruebas, y esto es lo que
+cubren y lo que no.
+
+- *El motor.* Rust `no_std` con `#![forbid(unsafe_code)]`: que no lee ni
+  escribe fuera de rango lo da el lenguaje para todas las ejecuciones; todo lo
+  demás (que el commit es atómico, que no pierde ni inventa claves, que
+  detecta toda página dañada) son pruebas de host: un disco simulado que entre
+  barreras pierde, reordena o rompe escrituras, con un corte en cada operación;
+  un modelo de referencia; corrupción de cada página; fuzzing propio sin guía
+  de cobertura; y 15 defectos plantados que la batería tiene que detectar
+  ([core/sotdb/README.md](../core/sotdb/README.md)). La batería corta está en
+  `make test`; la larga y los defectos plantados se corren a mano.
+- *La frontera con C.* Ocho bloques `unsafe` en `core/sotdb/ffi/raw.rs`,
+  contados por una prueba. Que sean correctos depende de que `sotfs` cumpla el
+  contrato de `sotdb.h` (punteros, longitudes, un solo hilo), y eso se revisó
+  leyendo, no con una herramienta: Miri no está instalado.
+- *El almacén* (`store.c`) se prueba en el host con el motor de verdad: una
+  falla en cada operación del dispositivo, en tres variantes (corte con la
+  escritura perdida, corte con la escritura a medias, falla pasajera), deja el
+  estado anterior entero o el nuevo entero; un bit cambiado en cada página
+  nunca entrega un dato incorrecto.
+- *Dos lecturas independientes del formato de sotDB*: el verificador en Rust
+  de la batería del motor, y `tests/sotfs_image.py` en Python, que se prueba
+  contra una base escrita por el motor (misma raíz, y rechaza un bit cambiado
+  en cada página del árbol) y con la que las pruebas de QEMU leen el disco.
+  Las dos, y el motor, las escribió el mismo autor.
+- *`barrier` no es una promesa del medio.* sotDB supone que, cuando `barrier`
+  vuelve, lo escrito es estable. `sotfs` manda un pedido de vaciado y espera su
+  respuesta, pero no se comprobó ni se afirma que ese pedido tenga efecto en
+  el medio. La durabilidad que hay es la de v0.3, página por
+  página: el dispositivo dio la escritura por completa y al releerla devolvió
+  lo mismo. Se probó matando a QEMU con una transacción a medio escribir (al
+  reabrir está la última generación confirmada, entera, en las dos
+  arquitecturas). **No se probó, y no se afirma nada, ante un corte de energía
+  del anfitrión ni sobre hardware**: ahí puede faltar la última transacción o
+  quedar un superbloque que apunta a páginas que no llegaron, cosa que se
+  detecta al leer y no se repara.
+- *El rollback completo del disco sigue sin detectarse*, y el de un solo
+  superbloque tampoco: se abre una generación anterior coherente y `fs verify`
+  la da por buena. Lo dejan asentado una prueba de host y una de QEMU. La raíz
+  que muestra `fs verify` identifica el contenido; compararla con una anotada
+  en otro lado es la única defensa y es manual. No hay firma (queda para la
+  evidencia firmada de más adelante).
+- *`fs verify`* recorre el árbol de claves, no la cadena de páginas libres
+  (que se verifica al usarla), y cuesta una bajada desde la raíz por clave.
+- *Un disco con el formato de v0.3 a v0.5 no se migra*: no se monta y no se
+  toca (probado en el host y en QEMU: ni un byte escrito).
+- *La espera síncrona al disco* se apoya en la planificación de MCS (ceder el
+  procesador hasta el período siguiente). En QEMU cada operación de sotDB
+  esperó un período de 10 ms. No se midió en otro lado, y con un disco que no
+  contesta `sotfs` tarda unos 5 segundos en darlo por perdido.
+- *La pila.* El camino entero de sotDB usó unos 10 KiB de los 64 KiB del PD,
+  medido en el host (x86-64) con la misma biblioteca; no se midió en el
+  binario del PD.
+- *Se probó en QEMU 11.1.4 con emulación TCG, en una máquina*, en las dos
+  arquitecturas.
+
 ## 7. Niveles de ejecución
 
 | Nivel | Qué es | Estado en v0.5 |
@@ -1052,7 +1179,8 @@ qué el kernel de RISC-V tampoco hereda la suya). Lo que hay:
 | `system/` | los SDF (uno por placa, y el perfil sin escritorio), `layout.h`, y por placa `board/<placa>/`: sus direcciones (`board_layout.h`) y cómo se compila y se emula (`board.mk`) |
 | `core/ipc_contracts/` | los contratos entre PDs: anillos, flujos, Wayland, control, eventos |
 | `core/orch/` | orquestación: qué pares alcanza `sotsh_orch` y cómo les habla |
-| `core/sotfs/` | la bitácora persistente: formato, WAL, blobs (`sotfs.c`) y el PD (`sotfs_pd.c`) |
+| `core/sotfs/` | lo persistente: el reparto del disco y la bitácora (`sotfs.c`), el almacén de artefactos sobre sotDB (`store.c`) y el PD (`sotfs_pd.c`) |
+| `core/sotdb/` | sotDB: el motor (`src/`, Rust sin `unsafe`), su frontera con C (`ffi/`) y su batería de host |
 | `mercury/langsec/` | comic: compiladores, comic-vm, gramáticas, especificación y sus pruebas |
 | `mercury/capsules/` | cápsulas MCP1 firmadas, Ed25519, SHA-256, SHA-512 |
 | `mercury/gate/` | el PD de frontera y su tabla de slots; un descriptor por protocolo (`proto.h`, `proto_modbus.c`, `proto_dnp3.c`); señuelos (`decoy*.c`, `dnp3_decoy.c`) y armado de `.mrepro` (`mrepro.c`) |

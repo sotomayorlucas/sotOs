@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * Prueba de host de core/sotfs: el WAL con CRC64 y el almacén de blobs.
+ * Prueba de host de core/sotfs/sotfs.c: el reparto del disco y el WAL con CRC64.
  *
  * Corre el mismo sotfs.c del PD contra un dispositivo de bloques que es un
  * archivo, y le hace al archivo lo que un disco real puede hacerle a sotFS:
@@ -10,8 +10,13 @@
  *
  * También hace de atacante que puede escribir el disco y recalcular los CRC64
  * (con su propia lectura del formato, que no comparte código con sotfs.c):
- * muestra qué detiene el SHA-256 de un blob y qué NO detiene el CRC de un
- * registro común.
+ * muestra qué NO detiene el CRC de un registro.
+ *
+ * Y vigila el reparto: el dispositivo de la prueba cuenta toda operación que
+ * caiga fuera del superbloque y de la zona de la bitácora, y cada disco nace
+ * con la zona de sotDB llena de un patrón que al final tiene que seguir igual.
+ * Lo que vive en esa zona (los `.mrepro` y los blobs) se prueba en
+ * tests/host/store_test.c.
  *
  * Límite: el dispositivo de la prueba escribe cada sector entero o no lo
  * escribe. Un medio que deje sectores a medio escribir no está modelado acá
@@ -45,7 +50,12 @@ typedef struct disk {
     bool fail_writes;           /* el dispositivo informa error en cada escritura */
     bool lose_writes;           /* el dispositivo informa éxito y no escribe */
     unsigned writes;
+    unsigned outside_log;       /* operaciones pedidas fuera del superbloque y de la zona de la bitácora */
+    sotfs_layout_t zones;       /* el reparto que le toca a un disco de este tamaño */
+    bool has_zones;
 } disk_t;
+
+#define DB_ZONE_PATTERN 0xDBu
 
 static uint8_t io_buf[IO_BLOCKS * SOTFS_BLOCK];
 
@@ -63,6 +73,26 @@ static void disk_create(disk_t *d, uint64_t blocks)
     unlink(path);
     d->blocks = blocks;
     d->cut_after_sectors = d->only_sector = -1;
+    d->has_zones = sotfs_layout(blocks, &d->zones);
+    /* La zona de sotDB nace con un patrón: sotfs.c no la puede tocar (db_zone_untouched). */
+    for (uint64_t b = d->has_zones ? d->zones.db_first : blocks; b < blocks; b++) {
+        uint8_t pattern[SOTFS_BLOCK];
+        memset(pattern, DB_ZONE_PATTERN, sizeof pattern);
+        if (pwrite(d->fd, pattern, sizeof pattern, (off_t)(b * SOTFS_BLOCK)) != (ssize_t)sizeof pattern) exit(2);
+    }
+}
+
+/* ¿La zona de sotDB sigue como nació, y nadie pidió una operación fuera de la bitácora? */
+static bool db_zone_untouched(disk_t *d)
+{
+    for (uint64_t b = d->zones.db_first; d->has_zones && b < d->blocks; b++) {
+        uint8_t block[SOTFS_BLOCK];
+        if (pread(d->fd, block, sizeof block, (off_t)(b * SOTFS_BLOCK)) != (ssize_t)sizeof block) exit(2);
+        for (uint32_t i = 0; i < sizeof block; i++) {
+            if (block[i] != DB_ZONE_PATTERN) return false;
+        }
+    }
+    return d->outside_log == 0;
 }
 
 static void disk_power_on(disk_t *d)
@@ -95,6 +125,11 @@ static bool disk_write(disk_t *d, const sotfs_io_t *io)
 
 static bool disk_do(disk_t *d, const sotfs_io_t *io)
 {
+    uint64_t log_end = d->has_zones ? d->zones.log_first + d->zones.log_blocks : 1;
+    if (io->block + io->count > log_end) {
+        d->outside_log++;
+        return false;
+    }
     if (d->powered_off || io->block + io->count > d->blocks || io->count > IO_BLOCKS) return false;
     if (io->op == SOTFS_IO_WRITE) return disk_write(d, io);
     size_t bytes = (size_t)io->count * SOTFS_BLOCK;
@@ -194,6 +229,14 @@ static uint64_t le(const uint8_t *p, int bytes)
     return v;
 }
 
+/* Un u64 del superbloque, leído del archivo. */
+static uint64_t le_at(disk_t *d, uint64_t off)
+{
+    uint8_t raw[8];
+    disk_peek(d, off, raw, sizeof raw);
+    return le(raw, 8);
+}
+
 static void le_put64(uint8_t *p, uint64_t v)
 {
     for (int i = 0; i < 8; i++) {
@@ -223,9 +266,9 @@ typedef enum { WALK_READ, WALK_FLIP, WALK_RESEAL } walk_mode_t;
 static unsigned walk_log(disk_t *d, walk_mode_t mode, edit_fn edit, void *arg)
 {
     static uint8_t image[DISK_BLOCKS * SOTFS_BLOCK];
-    uint64_t size = d->blocks * SOTFS_BLOCK;
+    uint64_t size = (1 + le_at(d, 32)) * SOTFS_BLOCK;     /* el superbloque y la zona de la bitácora */
     disk_peek(d, 0, image, size);
-    uint64_t chain = le(image + 48, 8);         /* la cadena tal como está en el disco */
+    uint64_t chain = le(image + 64, 8);         /* la cadena tal como está en el disco */
     uint64_t resealed = chain;                  /* la cadena que va quedando al reescribir los CRC */
     uint64_t pos = SOTFS_BLOCK;
     uint64_t seq = 1;
@@ -292,6 +335,7 @@ static void test_write_and_remount(void)
     CHECK(again.stats.torn_tail == 0 && again.stats.by_type[SOTFS_T_EVENT] == 40, "sin restos sin verificar");
     CHECK(tail_is_samples(&again, &d, 24, 16), "y su contenido verifica y es el que se escribio");
     CHECK(walk_log(&d, WALK_READ, NULL, NULL) == 42, "la lectura independiente del formato encuentra los mismos registros (40 + 2 montajes)");
+    CHECK(db_zone_untouched(&d), "y nada de esto toco la zona de sotDB");
     close(d.fd);
 }
 
@@ -446,11 +490,77 @@ static void test_superblock(void)
 
     disk_t small;
     static sotfs_t tiny;
-    disk_create(&small, 4);
+    disk_create(&small, SOTFS_MIN_BLOCKS - 1);
     mount(&tiny, &small);
-    CHECK(tiny.state == SOTFS_ST_UNUSABLE && tiny.why == SOTFS_WHY_TOO_SMALL, "un disco demasiado chico no se usa");
+    CHECK(tiny.state == SOTFS_ST_UNUSABLE && tiny.why == SOTFS_WHY_TOO_SMALL && small.writes == 0,
+          "un disco demasiado chico no se usa ni se escribe");
     close(d.fd);
     close(small.fd);
+}
+
+/* El reparto del disco: dos zonas fijas, que no se pisan y lo cubren entero. */
+static void test_layout(void)
+{
+    sotfs_layout_t z;
+    bool sound = true;
+    for (uint64_t blocks = SOTFS_MIN_BLOCKS; blocks < 5000; blocks++) {
+        sound = sound && sotfs_layout(blocks, &z) && z.total == blocks && z.log_first == 1 && z.log_blocks >= 7
+                && z.db_first == z.log_first + z.log_blocks && z.db_first + z.db_blocks == blocks && z.db_blocks >= 8
+                && z.db_blocks == blocks / 2;
+    }
+    CHECK(sound, "para todo tamaño: superbloque, bitacora y sotDB contiguos, sin pisarse, hasta el final del disco");
+    CHECK(!sotfs_layout(SOTFS_MIN_BLOCKS - 1, &z) && !sotfs_layout(0, &z), "un disco demasiado chico no tiene reparto");
+
+    disk_t d;
+    static sotfs_t fs, moved;
+    uint64_t first = 0, blocks = 0;
+    disk_create(&d, DISK_BLOCKS);
+    CHECK(!sotfs_db_zone(&fs, &first, &blocks), "sin montar no se sabe donde esta la zona de sotDB");
+    mount(&fs, &d);
+    CHECK(sotfs_db_zone(&fs, &first, &blocks) && first == 32 && blocks == 32 && sotfs_capacity_bytes(&fs) == 31 * SOTFS_BLOCK,
+          "en un disco de 64 bloques: bitacora 1..31, sotDB 32..63");
+    CHECK(le_at(&d, 48) == 32 && le_at(&d, 56) == 32, "y el superbloque lo dice");
+
+    /* Quien puede escribir el disco corre la frontera entre las zonas y recalcula el CRC
+     * del superbloque: no se acepta otro reparto que el que le toca a ese tamaño. */
+    uint8_t super[SOTFS_BLOCK];
+    disk_peek(&d, 0, super, sizeof super);
+    le_put64(super + 32, 40);
+    le_put64(super + 48, 41);
+    le_put64(super + 56, 23);
+    le_put64(super + 64, sotfs_crc64(super, 64));
+    disk_poke(&d, 0, super, sizeof super);
+    mount(&moved, &d);
+    CHECK(moved.state == SOTFS_ST_UNUSABLE && moved.why == SOTFS_WHY_BAD_SUPER && db_zone_untouched(&d),
+          "un superbloque con las zonas corridas y su CRC recalculado no se monta: la bitacora no entra en la zona de sotDB");
+    close(d.fd);
+}
+
+/* Un disco escrito por v0.3 a v0.5: el formato 1, con la bitácora ocupando todo el disco. */
+static void test_old_format_is_refused(void)
+{
+    disk_t d;
+    static sotfs_t fs;
+    static uint8_t before[DISK_BLOCKS * SOTFS_BLOCK], now[DISK_BLOCKS * SOTFS_BLOCK];
+    uint8_t super[SOTFS_BLOCK];
+    disk_create(&d, DISK_BLOCKS);
+    memset(super, 0, sizeof super);
+    memcpy(super, "SOTFS\0v1", 8);
+    super[8] = 1;                               /* versión 1 */
+    super[13] = 0x10;                           /* bloques de 4096 */
+    le_put64(super + 16, DISK_BLOCKS);
+    le_put64(super + 24, 1);
+    le_put64(super + 32, DISK_BLOCKS - 1);
+    le_put64(super + 40, 1);
+    le_put64(super + 48, sotfs_crc64(super, 48));
+    disk_poke(&d, 0, super, sizeof super);
+    disk_peek(&d, 0, before, sizeof before);
+    mount(&fs, &d);
+    disk_peek(&d, 0, now, sizeof now);
+    CHECK(fs.state == SOTFS_ST_UNUSABLE && fs.why == SOTFS_WHY_OLD_FORMAT, "un disco con el formato 1 no se monta, y se dice por que");
+    CHECK(d.writes == 0 && !memcmp(before, now, sizeof now), "y no se le escribe nada: ni se migra ni se reformatea");
+    CHECK(append_sample(&fs, 1) == SOTFS_E_STATE, "agregar se rechaza");
+    close(d.fd);
 }
 
 static void test_write_failures(void)
@@ -503,71 +613,12 @@ static void test_full_disk(void)
     pump(&fs, &d);
     CHECK(rc == SOTFS_E_FULL && stored > 20 && fs.stats.dropped_full == 1, "el disco se llena: el registro que no entra se rechaza y se cuenta");
     CHECK(fs.state == SOTFS_ST_READY && sotfs_used_bytes(&fs) <= sotfs_capacity_bytes(&fs), "sin escribir fuera de la bitacora");
+    CHECK(db_zone_untouched(&d), "la bitacora llena no le pide lugar a la zona de sotDB: ni una operacion cae ahi");
     CHECK(tail_is_samples(&fs, &d, stored - 16, 16), "lo que entro esta entero");
     mount(&after, &d);
     CHECK(after.state == SOTFS_ST_READY && after.stats.by_type[SOTFS_T_EVENT] == stored && tail_is_samples(&after, &d, stored - 16, 16),
           "y un disco lleno se vuelve a montar y se lee");
     close(d.fd);
-}
-
-static uint8_t blob_bytes[11000];
-
-static void blob_fill(void)
-{
-    uint32_t x = 12345;
-    for (size_t i = 0; i < sizeof blob_bytes; i++) {
-        x = x * 1103515245u + 12345u;
-        blob_bytes[i] = (uint8_t)(x >> 16);
-    }
-}
-
-/* Registra un blob de a pedazos, con eventos intercalados, escribiendo cuando no entra. */
-static sotfs_err_t put_blob(sotfs_t *fs, disk_t *d, const char *name, const uint8_t *data, uint32_t len)
-{
-    sotfs_err_t rc = sotfs_blob_begin(fs, name);
-    uint32_t off = 0;
-    uint32_t noise = 0;
-    while (rc == SOTFS_OK && off < len) {
-        uint32_t n = len - off < 1500 ? len - off : 1500;
-        rc = sotfs_blob_data(fs, data + off, n);
-        if (rc == SOTFS_E_BUSY) {
-            pump(fs, d);
-            rc = SOTFS_OK;
-            continue;
-        }
-        off += n;
-        append_sample(fs, 500 + noise++);       /* la frontera sigue registrando eventos en el medio */
-    }
-    while (rc == SOTFS_OK && (rc = sotfs_blob_end(fs)) == SOTFS_E_BUSY) {
-        pump(fs, d);
-        rc = SOTFS_OK;
-    }
-    pump(fs, d);
-    return rc;
-}
-
-static sotfs_err_t get_blob(sotfs_t *fs, disk_t *d, const char *name, const sotfs_blob_info_t **info,
-                            const uint8_t **data, uint32_t *len)
-{
-    sotfs_err_t rc = sotfs_read_blob(fs, name);
-    if (rc != SOTFS_OK) return rc;
-    pump(fs, d);
-    return sotfs_blob_result(fs, info, data, len);
-}
-
-/* Cambia un bit del contenido del trozo de blob número `skip` (contando solo los grandes). */
-typedef struct target {
-    int skip;
-    int done;
-} target_t;
-
-static void corrupt_blob_data(uint8_t *record, uint16_t type, uint32_t len, void *arg)
-{
-    target_t *t = arg;
-    if (type != SOTFS_T_BLOB_DATA || len <= 100 || t->done) return;
-    if (t->skip-- > 0) return;
-    record[32 + 16 + 40] ^= 1;
-    t->done = 1;
 }
 
 static void corrupt_event(uint8_t *record, uint16_t type, uint32_t len, void *arg)
@@ -579,80 +630,43 @@ static void corrupt_event(uint8_t *record, uint16_t type, uint32_t len, void *ar
     }
 }
 
-static void test_blobs(void)
+static void retire_type(uint8_t *record, uint16_t type, uint32_t len, void *arg)
+{
+    int *done = arg;
+    (void)len;
+    if (type == SOTFS_T_EVENT && !*done) {
+        record[4] = 3;                          /* el tipo que tenían los `.mrepro` en el formato 1 */
+        *done = 1;
+    }
+}
+
+/* Quien puede escribir el disco y recalcula los CRC64. */
+static void test_forged_records(void)
 {
     disk_t d;
-    static sotfs_t fs, after, forged;
-    const sotfs_blob_info_t *info;
-    const uint8_t *data;
-    uint32_t len;
-    uint8_t digest[32];
-    blob_fill();
-    mc_sha256(blob_bytes, sizeof blob_bytes, digest);
+    static sotfs_t fs, after;
+    int done = 0;
     disk_create(&d, DISK_BLOCKS);
     mount(&fs, &d);
-
-    CHECK(put_blob(&fs, &d, "manifiesto.v1", blob_bytes, sizeof blob_bytes) == SOTFS_OK, "un blob de varios trozos se registra");
-    CHECK(get_blob(&fs, &d, "manifiesto.v1", &info, &data, &len) == SOTFS_OK, "y se lee con su SHA-256 verificado");
-    CHECK(info->len == sizeof blob_bytes && !memcmp(info->sha256, digest, 32), "el hash registrado es el SHA-256 del contenido");
-    CHECK(len == SOTFS_BLOB_OUT_MAX && !memcmp(data, blob_bytes, len), "y lo que se entrega es el comienzo del contenido");
-    CHECK(get_blob(&fs, &d, "no-existe", &info, &data, &len) == SOTFS_E_NOTFOUND, "un nombre que no existe no se encuentra");
-    CHECK(sotfs_blob_begin(&fs, "con espacio") == SOTFS_E_INVAL && sotfs_blob_begin(&fs, "") == SOTFS_E_INVAL,
-          "un nombre invalido se rechaza");
-
-    /* Mismo nombre otra vez: vale el último. */
-    CHECK(put_blob(&fs, &d, "manifiesto.v1", (const uint8_t *)"hola sotFS", 10) == SOTFS_OK
-          && get_blob(&fs, &d, "manifiesto.v1", &info, &data, &len) == SOTFS_OK && len == 10 && !memcmp(data, "hola sotFS", 10),
-          "registrar de nuevo el mismo nombre deja vigente el ultimo");
-    CHECK(put_blob(&fs, &d, "imagen", blob_bytes, sizeof blob_bytes) == SOTFS_OK, "otro blob");
-
-    /* Cerrado pero todavía no escrito: no se entrega hasta que esté persistido. */
-    CHECK(sotfs_blob_begin(&fs, "reciente") == SOTFS_OK && sotfs_blob_data(&fs, "abc", 3) == SOTFS_OK
-          && sotfs_blob_end(&fs) == SOTFS_OK, "un blob chico entra de una vez");
-    CHECK(sotfs_read_blob(&fs, "reciente") == SOTFS_E_NOTFOUND, "antes de escribirse en el disco, no se puede leer");
+    for (uint32_t n = 0; n < 12; n++) {
+        append_sample(&fs, n);
+    }
     pump(&fs, &d);
-    CHECK(get_blob(&fs, &d, "reciente", &info, &data, &len) == SOTFS_OK && len == 3, "una vez persistido, si");
 
-    /* Un blob que no se llegó a cerrar no existe. */
-    sotfs_blob_begin(&fs, "a-medias");
-    sotfs_blob_data(&fs, blob_bytes, 700);
-    pump(&fs, &d);
+    /* Un evento alterado con toda la cadena recalculada: acá NO hay nada que lo delate. Es
+     * el límite que documenta sotfs.h; la prueba lo fija para que no se afirme otra cosa. */
+    unsigned records = walk_log(&d, WALK_RESEAL, corrupt_event, &done);
     mount(&after, &d);
-    CHECK(sotfs_blob_count(&after) == 3, "al volver a montar estan los blobs cerrados");
-    CHECK(get_blob(&after, &d, "a-medias", &info, &data, &len) == SOTFS_E_NOTFOUND, "y no el que quedo a medias");
-    CHECK(get_blob(&after, &d, "imagen", &info, &data, &len) == SOTFS_OK && !memcmp(info->sha256, digest, 32)
-          && !memcmp(data, blob_bytes, len), "el blob se lee verificado despues del reinicio");
-
-    /* Un bit cambiado en el disco, sin tocar los CRC: lo frena el CRC64 del registro.
-     * Los trozos grandes 0 a 14 son de la primera version de "manifiesto.v1" (11000 bytes
-     * en pedazos de 1500, cada uno en trozos de hasta 1024); el 16 es el segundo de "imagen". */
-    static uint8_t saved[DISK_BLOCKS * SOTFS_BLOCK];
-    target_t flip = { .skip = 16 };
-    disk_peek(&d, 0, saved, sizeof saved);
-    walk_log(&d, WALK_FLIP, corrupt_blob_data, &flip);
-    CHECK(flip.done && get_blob(&after, &d, "imagen", &info, &data, &len) == SOTFS_E_CORRUPT && len == 0,
-          "un bit cambiado en un trozo del blob: no verifica y no se entrega nada");
-    disk_poke(&d, 0, saved, sizeof saved);
-    CHECK(get_blob(&after, &d, "imagen", &info, &data, &len) == SOTFS_OK, "restaurado el bit, vuelve a verificar");
-
-    /* Quien puede escribir el disco cambia un bit del blob Y recalcula todos los CRC64:
-     * la bitácora queda válida. Lo que lo delata es el SHA-256. */
-    flip = (target_t){ .skip = 16 };
-    unsigned records = walk_log(&d, WALK_RESEAL, corrupt_blob_data, &flip);
-    mount(&forged, &d);
-    CHECK(flip.done && forged.state == SOTFS_ST_READY && forged.stats.replayed == records,
-          "con los CRC64 recalculados la bitacora alterada se monta entera (el CRC no es una firma)");
-    CHECK(get_blob(&forged, &d, "imagen", &info, &data, &len) == SOTFS_E_HASH && len == 0,
-          "pero el blob alterado no pasa su SHA-256 y no se entrega");
-    CHECK(get_blob(&forged, &d, "manifiesto.v1", &info, &data, &len) == SOTFS_OK, "y el que no se toco sigue verificando");
-
-    /* El mismo atacante sobre un registro común: acá NO hay nada que lo delate. Es el
-     * límite que documenta sotfs.h; la prueba lo fija para que no se afirme otra cosa. */
-    int done = 0;
-    walk_log(&d, WALK_RESEAL, corrupt_event, &done);
-    mount(&after, &d);
-    CHECK(done && after.state == SOTFS_ST_READY && after.stats.replayed == forged.stats.replayed + 1 && after.stats.torn_tail == 0,
+    CHECK(done && after.state == SOTFS_ST_READY && after.stats.replayed == records && after.stats.torn_tail == 0,
           "limite conocido: un evento alterado con su CRC64 recalculado se acepta");
+
+    /* Un registro con un tipo retirado (3 a 6, del formato 1), también con su CRC al día:
+     * la bitácora termina ahí. Esos artefactos ya no viven en la bitácora. */
+    done = 0;
+    walk_log(&d, WALK_RESEAL, retire_type, &done);
+    mount(&after, &d);
+    CHECK(done && after.state == SOTFS_ST_READY && after.stats.by_type[SOTFS_T_EVENT] == 0 && after.stats.torn_tail == 1,
+          "un registro de un tipo retirado no se acepta aunque su CRC64 cierre");
     close(d.fd);
 }
 
@@ -665,9 +679,11 @@ int main(void)
     test_out_of_order_sector();
     test_bit_flip_detected();
     test_superblock();
+    test_layout();
+    test_old_format_is_refused();
     test_write_failures();
     test_full_disk();
-    test_blobs();
+    test_forged_records();
     printf("sotfs_test: %s\n", fails ? "FALLA" : "ok");
     return fails ? 1 : 0;
 }

@@ -38,7 +38,9 @@ run "secuencia de capsulas en un slot (host)" $B/host/capsule_intake_test
 run "DNP3: CRC-16 y bloques (a mano) y contrato (generado), contra un modelo independiente (host)" $B/host/dnp3_link_test $B/host/dnp3_vectors.txt
 run "mercury_gate: separacion entre slots y cupos de conexion (host)" $B/host/gate_test
 run "mercury_gate: un slot ausente (host)" $B/host/gate_test sin-slot1
-run "sotFS: WAL con CRC64, cortes a mitad de escritura, bits cambiados, disco lleno y blobs con SHA-256 (host)" $B/host/sotfs_test
+run "sotFS: reparto del disco en dos zonas, WAL con CRC64, cortes a mitad de escritura, bits cambiados, bitacora llena y formato viejo rechazado (host)" $B/host/sotfs_test
+run "almacen de artefactos sobre sotDB: claves, troceo, falla en cada operacion del disco, bits cambiados, vuelta atras, panico y pila (host)" $B/host/store_test
+run "lector independiente de sotDB (Python) contra una base que escribio el motor, y un bit cambiado en cada pagina" python3 tests/sotdb_image_check.py
 run "compositor: clics, arrastre, buffers y marcos (host)" $B/host/compositor_test
 run "cargador de invitados (host)" $B/host/loader_test $B/guest/modbus_server.elf
 run "el invitado es un binario Linux: corre en la emulacion de usuario de QEMU" python3 tests/guest_on_linux.py
@@ -51,11 +53,13 @@ run "wayland_bridge con clientes reales en el host: wl_demo y libwayland-client"
 run "tunel Wayland de sotHyper en el host: wl_demo -> wl_proxy -> wl_tunnel -> puente, y proxy hostil" python3 tests/wl_tunnel_on_host.py
 if [ "${1:-}" != "--quick" ]; then
   run "langsec (heredadas de MercuriOS)" tests/langsec.sh
+  run "sotDB: bateria del motor en el host (disco hostil, modelo, corrupcion, fuzzing), el unsafe contado y los dos destinos sin SO" make -s -C core/sotdb test
   run "sotHyper: filtro del tunel (host)" $B/host/tunnel_filter_test
   run "perfil sin escritorio: el slot 1 (nanoVM) solo, con sotsh por el serie, en QEMU" skippable python3 tests/smoke_nanovm_mercury.py
 fi
 run "escritorio unificado en QEMU, un solo arranque: slots LucAs, slot 1 nanoVM donde la placa lo tiene, Shadow Twin, cupos por puerto y ventanas" python3 tests/smoke_qemu.py
-run "persistencia en QEMU: un .mrepro de Shadow Twin sobrevive a un reinicio con el mismo disco; watchdog del gemelo; disco dañado" python3 tests/persist_two_boots.py
+run "persistencia en QEMU: los .mrepro de Shadow Twin en sotDB sobreviven a un reinicio con el mismo disco; fs snapshot y fs verify; watchdog del gemelo; bitacora dañada" python3 tests/persist_two_boots.py
+run "sotDB en QEMU: QEMU cortado en medio de una escritura, un bit cambiado, vuelta atras del superbloque, disco con el formato viejo y panico del motor" python3 tests/sotdb_faults_qemu.py
 echo
 [ $skipped = 0 ] || echo "OMITIDAS: $skipped (no cuentan como aprobadas)"
 if [ -s "$SOTOS_OMITTED" ]; then

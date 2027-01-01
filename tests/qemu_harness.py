@@ -211,7 +211,16 @@ class Qemu:
         self.cmd('screendump', filename=path, format='png')
         return path
 
+    def kill(self):
+        """Corta a QEMU en seco (SIGKILL): lo que el invitado tenía a medio escribir queda como esté."""
+        self.proc.kill()
+        self.proc.wait(timeout=5)
+        self.sock.close()               # no queda con quién hablar: close() no tiene nada que pedirle
+        self.killed = True
+
     def close(self):
+        if getattr(self, 'killed', False):
+            return
         try:
             self.cmd('quit')
         except Exception:

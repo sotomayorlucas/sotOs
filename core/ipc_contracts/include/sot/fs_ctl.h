@@ -7,6 +7,10 @@
  * Las que llevan datos viajan como lo hace SOT_CTL_EXEC: el registro es
  * sot_ctl_req_t seguido de bytes. sotfs valida el nombre y las longitudes
  * contra el registro.
+ *
+ * Desde v0.6 los `.mrepro` y los blobs viven en sotDB, dentro de sotfs: las
+ * operaciones 32 a 35 no cambiaron de número, de argumentos ni de forma de
+ * respuesta. Las dos de abajo (36 y 37) son nuevas y se agregaron al final.
  */
 #pragma once
 #include <stdint.h>
@@ -16,6 +20,14 @@ enum {
     SOT_CTL_FS_BLOBS = 33,    /* lista de blobs registrados, con su SHA-256 */
     SOT_CTL_FS_PUT = 34,      /* registra un blob. Siguen: nombre, un byte 0, contenido */
     SOT_CTL_FS_GET = 35,      /* lee un blob verificando su SHA-256. Sigue: nombre */
+    SOT_CTL_FS_SNAPSHOT = 36, /* arg[0] = SOT_FS_SNAPSHOT_*: fija la generación confirmada de sotDB, o suelta las fijadas */
+    SOT_CTL_FS_VERIFY = 37,   /* recorre y verifica el árbol entero de sotDB: la generación confirmada y las fijadas */
+};
+
+/* arg[0] de SOT_CTL_FS_SNAPSHOT. */
+enum {
+    SOT_FS_SNAPSHOT_PIN = 0,      /* fija la última generación confirmada e informa su número y su raíz */
+    SOT_FS_SNAPSHOT_RELEASE = 1,  /* suelta todas las fijadas */
 };
 
 #define SOT_FS_NAME_MAX 32u               /* [A-Za-z0-9._-]+ */

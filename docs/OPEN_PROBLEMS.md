@@ -10,7 +10,9 @@ tienen su primera respuesta completa desde v0.2; P-06 y P-11 tienen una
 primera parte hecha desde v0.3. Los seis quedan en la lista con lo que falta.
 v0.4 (el segundo protocolo, DNP3) no cerró ninguno, pero les dio casos
 concretos a P-02, P-06 y P-13. v0.5 hizo P-08 sobre QEMU (queda el hardware
-real y sotHyper) y le cambió la forma a P-01. El resto no está resuelto. Los que tienen un
+real y sotHyper) y le cambió la forma a P-01. v0.6 le dio a P-11 un almacén
+transaccional con hashes (sotDB dentro de `sotfs`) y dejó más precisas las
+tres cosas que le faltan. El resto no está resuelto. Los que tienen un
 `TODO(clementina)` en el código lo referencian. El orden en que se piensan
 encarar está en [ROADMAP.md](ROADMAP.md).
 
@@ -26,7 +28,7 @@ encarar está en [ROADMAP.md](ROADMAP.md).
 | P-08 | Clementina en RISC-V: **hecho en v0.5 sobre QEMU `virt`**, sin el slot 1; quedan una placa real, sotHyper y una configuración del kernel que herede la prueba | SO | TP largo |
 | P-09 | sotHyper detrás de Mercury: **integrado al escritorio en v0.2** como slot 1; quedan reloj, egreso gobernado, gemelo y endurecer la emulación | Virtualización | tesis |
 | P-10 | `wayland_bridge`: **hecho en v0.2 sobre sotHyper** con un cliente Wayland de socket; falta lo que pide un toolkit (GTK/SDL) y un transporte de píxeles que rinda | Gráficos | TP largo |
-| P-11 | sotFS como PD: **una bitácora con WAL y CRC64 sobre virtio-blk desde v0.3**; quedan cargar imágenes desde ahí, autenticar lo persistido, recuperar espacio y el grafo | SO / FS | tesis |
+| P-11 | sotFS como PD: **una bitácora con WAL y CRC64 sobre virtio-blk desde v0.3, y sotDB (transaccional, con hashes) para los artefactos desde v0.6**; quedan cargar imágenes desde ahí, autenticar lo persistido, recuperar espacio y el grafo | SO / FS | tesis |
 | P-12 | Probar las invariantes del SDF en vez de chequearlas | Métodos formales | TP |
 | P-13 | Contratos con estado. **v0.4 dejó la lista de lo que DNP3 necesita y hoy se corta** | Lenguajes | tesis |
 
@@ -362,7 +364,7 @@ mensajes de 4096 bytes; y un transporte de píxeles que rinda (hoy cruzan una
 consola virtio y se copian cuatro veces: una ventana de memoria compartida
 entre el proxy y el VMM, o dmabuf). Nada de eso se midió.
 
-## P-11 · sotFS como PD (una bitácora sobre virtio-blk desde v0.3)
+## P-11 · sotFS como PD (una bitácora sobre virtio-blk desde v0.3; sotDB adentro desde v0.6)
 
 **Hecho en v0.3.** Un PD `sotfs` detrás del driver `virtio_blk` de sDDF, con
 un formato mínimo: superbloque y una bitácora de solo agregar, con registros
@@ -376,28 +378,54 @@ Del sotFS del sotOs anterior se tomó la idea (WAL con secuencia y CRC64), no
 el código: aquel era un grafo de inodos tipado con reescrituras todo-o-nada,
 cuyo núcleo dependía del dispositivo de bloques.
 
+**Hecho en v0.6.** El disco se reparte en dos zonas y la segunda es de sotDB
+(`core/sotdb/`): un B-Tree copy-on-write con SHA-256 por página y superbloque
+dual, en Rust sin `unsafe`, enlazado en `sotfs` por una frontera con C de ocho
+bloques `unsafe`. Los `.mrepro` y los blobs (con su manifiesto, troceados)
+viven ahí; los eventos siguen en la bitácora. `fs snapshot` y `fs verify`. El
+"encadenar con un hash criptográfico" de abajo está hecho para esos
+artefactos; el "anclar en otro lado", no.
+
 **Lo que queda.**
 
 - **Cargar desde el disco.** La tercera cosa: la imagen del invitado de cada
-  slot (y los contratos) siguen embebidos en el build. El almacén de blobs
-  verifica el hash antes de entregar; falta el camino desde ahí hasta el
-  cargador de un slot, que hoy no existe (¿una región compartida de solo
-  lectura? ¿quién decide qué hash es el bueno?), y blobs más grandes que un
-  pedido de control.
-- **Autenticar la evidencia.** El CRC64 no resiste a quien puede escribir el
-  disco. ¿Firmar los registros en el gate con una clave que `sotfs` no tenga?
-  ¿Encadenar con un hash criptográfico y anclar el último en otro lado?
-- **Durabilidad de verdad.** sotFS relee lo que escribe pero no le pide al
-  dispositivo que vacíe sus cachés, y no se probó con cortes de energía del
-  anfitrión ni con un medio que deje sectores a medio escribir.
-- **Espacio.** La bitácora no se compacta ni rota: cuando el disco se llena,
-  deja de guardar. Y si un registro del medio se daña, lo posterior no se lee.
+  slot (y los contratos) siguen embebidos en el build. Desde v0.6 el almacén
+  guarda blobs de hasta 64 KiB con manifiesto (longitud y SHA-256); falta el
+  camino desde ahí hasta el cargador de un slot, que hoy no existe (¿una
+  región compartida de solo lectura? ¿quién decide qué hash es el bueno?), una
+  forma de traer blobs más grandes que un pedido de control, y blobs de más de
+  64 KiB (páginas de desborde en sotDB).
+- **Autenticar la evidencia, y notar un disco vuelto atrás.** El Merkle de
+  sotDB detecta un cambio parcial, pero la raíz no está firmada y no hay
+  contador fuera del disco: reescribir la zona entera con hashes coherentes, o
+  devolver el disco (o un solo superbloque) a un estado anterior, no se
+  detecta, y hay pruebas que lo dejan asentado. ¿Firmar la raíz y un contador
+  monótono con una clave que `sotfs` no tenga? ¿Dónde vive ese contador si el
+  disco entero es del atacante? Y los eventos de la bitácora siguen con CRC64.
+- **Durabilidad de verdad.** sotDB supone un `barrier` que el medio cumple, y
+  sotOs no comprobó ni afirma que su pedido de vaciado tenga efecto en el
+  medio: hoy la durabilidad es "escrito y releído igual". Hace falta un
+  vaciado comprobado de punta a punta, y probar con cortes de
+  energía de verdad (del anfitrión, o en hardware) y con un medio que deje
+  sectores a medio escribir.
+- **No bloquear el PD.** `sotfs` espera cada respuesta del driver mirando la
+  cola, y mientras dura una transacción (unas veinte operaciones, 10 ms cada
+  una en QEMU) no atiende otra cosa. ¿Un motor que devuelva "falta esta
+  página" en lugar de llamar al dispositivo? ¿Una caché de páginas sucias?
+- **Verificar el motor en vez de probarlo.** El deserializado, la regla de
+  partición y la frontera con C son candidatos chicos para verificación
+  acotada (Kani, Miri); el argumento de atomicidad del commit, para un modelo.
+- **Espacio.** La bitácora no se compacta ni rota, y la base no se achica:
+  cuando una zona se llena, deja de guardar lo suyo. Y si un registro del
+  medio de la bitácora se daña, lo posterior no se lee.
 - **Hora.** Los registros no tienen hora: la frontera no tiene reloj.
 - **El grafo.** Si alguna vez hace falta un sistema de archivos de verdad, el
   grafo tipado de sotOs sigue en `archive/pre-clementina`. Hoy no hace falta.
 
-**Empezar por.** `core/sotfs/sotfs.h` (formato y garantías),
-`tests/host/sotfs_test.c` (qué fallas se prueban) y `core/sotfs/sotfs_pd.c`.
+**Empezar por.** `core/sotfs/README.md`, `core/sotfs/sotfs.h` y `store.h`
+(formatos, claves y garantías), `core/sotdb/README.md` (el motor y su modelo
+de fallos), `tests/host/sotfs_test.c` y `tests/host/store_test.c` (qué fallas
+se prueban) y `core/sotfs/sotfs_pd.c`.
 
 ## P-12 · Probar las invariantes del SDF
 

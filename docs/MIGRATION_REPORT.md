@@ -245,22 +245,40 @@ sotFS dejó esta lista en v0.3: ver 7.6.
 | Anillos | de un solo escritor desde v0.1.1. Falta modelarlos bajo memoria débil |
 | Teclado | solo distribución US, sin Caps Lock |
 | Perfil deception | desde v0.3, tablas de señuelos por slot (lecturas con valores estables, eco de escrituras, excepción según el motivo del rechazo), sin estado entre pedidos; nada de personas, red sintética ni señuelos de sotOs |
-| Almacenamiento | desde v0.3, sotFS: una bitácora con CRC64 para eventos, `.mrepro` y blobs. Faltan: cargar imágenes desde ahí, autenticar lo persistido, recuperar espacio (7.6) |
+| Almacenamiento | desde v0.3, sotFS: una bitácora con CRC64. Desde v0.6 la bitácora guarda solo los eventos y los `.mrepro` y los blobs viven en sotDB, dentro de `sotfs`: transaccional y con un SHA-256 por página. Faltan: cargar imágenes desde ahí, firmar la raíz y notar un disco vuelto atrás, un `barrier` que el medio cumpla, recuperar espacio (7.6 y 7.9) |
 | Portabilidad | desde v0.5, dos placas de QEMU: `qemu_virt_aarch64` y `qemu_virt_riscv64` (rv64gc), esta sin sotHyper. Ningún hardware real (7.8) |
 | CI | `.github/workflows/ci.yml` está escrito y nunca corrió en GitHub; desde v0.3 cancela la corrida anterior de la misma rama |
 | Estilo | `docs/CODE_STYLE.md` se adoptó a mitad del trabajo. Lo cumplen `mercury/gate/`, `mercury/shadow_twin/`, `execution/lucas/`, `execution/sothyper/`, `userland/mercury-ui/`, `userland/sot-launcher/`, `userland/compositor/`, `userland/wayland_bridge/`, `userland/libsotui/wlc.c`, `drivers/virtio_input/` y `tests/`. Todavía tienen líneas con varias sentencias y funciones largas: `userland/compositor/gpu_backend.c`, `userland/libsotui/vt.c`, `userland/sotsh/main.c` (salvo lo agregado en v0.2), `core/orch/orch.c`, `core/ipc_contracts/include/sot/*.h` (salvo las cabeceras nuevas de v0.3). En v0.3 se reescribió con el estilo la tabla de conexiones de `drivers/net_stack/net_stack.c`; `core/sotfs/` y lo nuevo de `mercury/gate/` lo cumplen |
 
 ### 7.3 Marcas `TODO(clementina)` en el árbol
 
+Lista regenerada al integrar v0.6 (`git grep -n 'TODO(clementina)'`, sin
+`docs/` ni `tests/`). Las de `core/sotdb/README.md` son las de sotDB: qué dice
+cada una está en 7.9.
+
 - `core/orch/README.md:22`
-- `core/sotfs/sotfs_pd.c:29`
+- `core/sotdb/README.md:316`
+- `core/sotdb/README.md:319`
+- `core/sotdb/README.md:322`
+- `core/sotdb/README.md:323`
+- `core/sotdb/README.md:324`
+- `core/sotdb/README.md:326`
+- `core/sotdb/README.md:328`
+- `core/sotdb/README.md:329`
+- `core/sotdb/README.md:330`
+- `core/sotdb/README.md:332`
+- `core/sotdb/README.md:333`
+- `core/sotdb/README.md:334`
+- `core/sotdb/README.md:336`
+- `core/sotdb/README.md:338`
+- `core/sotfs/sotfs_pd.c:58`
 - `execution/dave/README.md:24`
 - `execution/lucas/guest_image.S:3`
 - `execution/lucas/guest_loader.c:57`
 - `execution/lucas/guest_loader.h:12`
 - `execution/lucas/lucas.c:41`
-- `execution/lucas/lucas.c:405`
-- `execution/lucas/lucas.c:754`
+- `execution/lucas/lucas.c:437`
+- `execution/lucas/lucas.c:797`
 - `execution/sothyper/README.md:263`
 - `execution/sothyper/README.md:279`
 - `execution/sothyper/README.md:303`
@@ -273,8 +291,8 @@ sotFS dejó esta lista en v0.3: ver 7.6.
 - `system/board/qemu_virt_riscv64/board.mk:33`
 - `userland/compositor/wl_server.c:439`
 - `userland/libsotui/keymap.h:4`
-- `userland/wayland_bridge/bridge.h:40`
 - `userland/wayland_bridge/README.md:124`
+- `userland/wayland_bridge/bridge.h:40`
 
 ### 7.4 La unión de v0.2.0: qué cambió, qué se retiró y qué quedó a medias
 
@@ -605,11 +623,139 @@ RISC-V.
 - El CI ganó un trabajo para RISC-V que, como el resto de ese archivo, no
   corrió nunca en GitHub.
 
+### 7.9 v0.6.0: sotDB dentro de `sotfs`
+
+**Qué cambió.**
+
+| Antes (v0.5.1) | Ahora |
+|---|---|
+| sotDB era una biblioteca probada en el host, fuera del sistema que arranca y de `make test` | el PD `sotfs` la enlaza (`libsotdb_ffi.a`, Rust `no_std` sin `alloc`), y su batería corta corre en `make test` |
+| el disco entero era una bitácora (formato 1 de sotFS) | dos zonas fijas (formato 2): bitácora en `1..N`, sotDB en `N+1..fin`, la mitad del disco cada una. Un disco con el formato 1 **no se monta ni se toca** |
+| eventos, `.mrepro` y blobs eran registros de la bitácora, con CRC64 | los eventos siguen en la bitácora; los `.mrepro` y los blobs (manifiesto y trozos de 1 KiB, hasta 64 KiB) están en sotDB, cada página con el SHA-256 en quien la apunta |
+| `sotfs` hacía un pedido de disco por vez y atendía la respuesta cuando llegaba | además hace pedidos síncronos para sotDB: manda, mira la cola y cede el procesador hasta que llega la respuesta, con tope |
+| `fs status`, `log`, `mrepro`, `blobs`, `put`, `get` | los mismos, más `fs snapshot [release]` y `fs verify` |
+| `check_sdf.py`: 19 invariantes; 58, 46 y 12 defectos plantados | 20 (I20: cómo se planifica `sotfs`); 62, 50 y 12. **El SDF no cambió** |
+| `smoke_qemu.py` 93 comprobaciones (61 en RISC-V), `persist_two_boots.py` 38 | 94 (62), 51; y `sotdb_faults_qemu.py`, nueva, 44, en las dos arquitecturas |
+| 27 PDs | 27: no hay PD, región ni canal nuevos |
+
+**Qué se movió y qué se escribió.** No hay código migrado de sotOs ni de
+MercuriOS en v0.6.
+
+- `core/sotdb/src/` (el motor, de la rama `sotdb-fase1`) ganó cuatro cosas y
+  no perdió ninguna: `Db::unopened` (constructor `const`), `open_in_place` y
+  `format_in_place`, `verify`/`verify_at`, y `needs_reopen`. `format` y `open`
+  pasan ahora por las variantes en el lugar. Sigue sin `unsafe`, sin `alloc` y
+  sin dependencias. Después del cambio se volvieron a correr su batería, los
+  15 defectos plantados y la batería larga (esta, con una salvedad que está en
+  `core/sotdb/README.md`).
+- Nuevo: `core/sotdb/ffi/` (la interfaz para C y la frontera, con todo el
+  `unsafe` de sotDB: ocho bloques en `raw.rs`), `core/sotfs/store.c` y
+  `store.h` (las claves y el troceo), `tests/host/store_test.c`,
+  `tests/sotdb_image_check.py`, `tests/sotdb_faults_qemu.py`,
+  `tests/sotfs_serial.py`, `core/sotdb/tests/check_unsafe.py`.
+- `core/sotfs/sotfs.c` perdió los blobs y el tipo de registro de `.mrepro`
+  (más de 200 líneas) y ganó el reparto del disco. `core/sotfs/sotfs_pd.c` se
+  reescribió en buena parte. `tests/sotfs_image.py` se reescribió: lee los dos
+  formatos nuevos, con una implementación propia de sotDB.
+
+**Terceros nuevos: ninguno.** El motor no tiene dependencias y el `rust-std`
+de los dos destinos sin sistema operativo ya estaba fijado desde v0.5. De lo
+que ya estaba, en los binarios del sistema entra por primera vez en `sotfs` lo
+que `rustc` 1.97.0 enlaza de `core` y `compiler_builtins` (MIT o Apache-2.0),
+como ya pasaba en `mercury_shadow`. Nada GPL.
+
+**Contratos congelados que se extendieron.** Solo `sot/fs_ctl.h`, y solo al
+final: `SOT_CTL_FS_SNAPSHOT` (36), `SOT_CTL_FS_VERIFY` (37) y los dos valores
+de `arg[0]` de la primera. Las operaciones 32 a 35 conservan número,
+argumentos y forma de respuesta. `sot/evidence.h`, `sot/ctl.h` y `sot/ring.h`
+no se tocaron.
+
+**Lo que cambia a la vista de quien ya usaba `fs`.** Un `.mrepro` se nombra
+por su secuencia propia (`#3`) y no por su lugar en la bitácora (`fs17`); en el
+serie de depuración su línea dice `merkle=ok` donde decía `crc64=ok`; `fs
+status` tiene una mitad nueva; y la línea de montaje son dos (bitácora y
+base). Las pruebas que leían esas líneas se actualizaron.
+
+**Decisiones que se apartan de lo más directo, y por qué.**
+
+- *sotDB no es un PD.* El plan (ROADMAP, "fase 2") era un PD `sotdb` con su
+  perfil SDF. Hubiera sido un segundo cliente del driver de bloques o un
+  segundo disco, y I15 e I16 habrían cambiado. Adentro de `sotfs` el grafo
+  queda igual. El costo: `sotfs` es más grande y se bloquea mientras escribe.
+- *E/S síncrona con espera.* El motor llama a su dispositivo y espera. En vez
+  de reescribirlo como máquina de estados, el PD espera la respuesta del
+  driver mirando la cola y cediendo el procesador (`disk_sync`), hasta 500
+  períodos. Es simple y lento (10 ms por operación en QEMU), y por eso existe
+  I20.
+- *`barrier` manda un pedido de vaciado cuyo efecto en el medio no se comprobó.* Se
+  manda igual, se cuenta, y no se depende de él: cada página se relee y se
+  compara. Está dicho en `core/sotfs/README.md` y en ARCHITECTURE, sección 6.
+- *El formato viejo se rechaza, no se migra.* La zona que hoy es de sotDB
+  podía tener registros de la bitácora vieja; convertir en el lugar sería
+  reescribir evidencia.
+- *En un disco en blanco se formatea primero sotDB y después el superbloque.*
+  Así un superbloque válido implica una base formateada, y un corte en el
+  medio deja el bloque 0 en blanco: el próximo arranque empieza de nuevo.
+- *Una base por programa, con estado en la biblioteca.* CODE_STYLE pide
+  bibliotecas sin estado global. El motor no lo tiene; lo tiene su frontera
+  con C, a propósito: es la forma de que el `Db` (33 KiB) esté armado por el
+  compilador en memoria estática y no pase nunca por la pila del PD.
+- *Una imagen de prueba para el pánico.* `build/probe/loader.img` es el mismo
+  sistema con un `sotfs` donde `fs verify` provoca un pánico del motor. La
+  biblioteca y el PD del sistema no tienen ese símbolo. Era eso o no probar
+  qué hace el sistema cuando el motor entra en pánico.
+- *El motor se compila con comprobación de desbordes también en el PD.* Un
+  desborde aritmético es un pánico (y el PD se detiene), no un valor que da la
+  vuelta. Es la configuración que prueba la batería.
+
+**Las marcas `TODO(clementina)` de sotDB** (todas en `core/sotdb/README.md`,
+sección "Fuera de alcance"; ninguna es un stub que simule algo):
+
+| Marca | Estado |
+|---|---|
+| capabilities por prefijo de clave, de la identidad que seL4 da a cada cliente | pendiente (fase 3; hoy hay un solo cliente, `sotfs`) |
+| bytecode de operaciones tipado entre clientes y núcleo | pendiente, sin plan |
+| escritores concurrentes y SSI | pendiente, sin plan |
+| lectores concurrentes de verdad | pendiente |
+| firma Ed25519 de la raíz y ancla contra el retroceso del disco | pendiente (v0.9) |
+| BLAKE3 como hash 2 | pendiente, sin plan |
+| valores largos (páginas de desborde) y compactación | pendiente; hoy un blob se trocea en `store.c` |
+| caché de páginas sucias; medir | pendiente |
+| `io_uring` / `O_DIRECT` en el adaptador de host | pendiente, sin plan |
+| replicación | fuera del plan |
+| parser y optimizador de consultas | fuera del plan |
+| verificación acotada (Kani) del deserializado y de la partición | pendiente (v0.7) |
+| un `verify` que recorra la cadena de libres y no baje por cada clave | **nueva en v0.6** |
+
+Dos marcas de la fase 1 se cerraron y ya no están: enganchar la batería a
+`make test` y listar estas marcas acá; y "el PD `sotdb` y su cliente de
+bloques", que se resolvió sin PD.
+
+**Qué quedó a medias o sin hacer.**
+
+- **Nada está verificado formalmente ni con verificación acotada.** Ni Kani ni
+  Miri ni CBMC están instalados, y no se instalaron.
+- **Volver atrás el disco o un superbloque no se detecta.** Sin firma ni
+  contador fuera del disco, no hay con qué. Dos pruebas lo dejan asentado.
+- **No hay durabilidad ante un corte de energía que se pueda afirmar.** Se
+  probó la muerte del emulador (SIGKILL), no la del anfitrión.
+- **`sotfs` se bloquea mientras escribe en sotDB**, y tarda unos 5 segundos en
+  dar por perdido un disco que no contesta.
+- **El orquestador sigue sin cargar nada desde el disco.** `TODO(clementina)`
+  en `core/sotfs/sotfs_pd.c`, el mismo de v0.3.
+- **Por control siguen entrando blobs de hasta 1 KiB**, aunque el almacén
+  admite 64 KiB.
+- **Una base dañada no se repara** y, si el daño cae en las páginas que el
+  almacén lee al abrir, deja de aceptar escrituras.
+- **Las mediciones son de QEMU**, y la de la pila, del host.
+- `clang-format` sigue sin correrse; el estilo de lo nuevo se revisó a mano
+  contra `docs/CODE_STYLE.md`.
+
 ### 7.5 Cosas que conviene saber antes de confiar en esto
 
 - **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
-  2026-12-30, v0.4.0 incluida, y v0.5.0 (las dos arquitecturas) entre el
-  2026-12-30 y el 2026-12-31. No hay hardware real ni otra versión de QEMU.
+  2026-12-30, v0.4.0 incluida; v0.5.0 (las dos arquitecturas) entre el
+  2026-12-30 y el 2026-12-31; y v0.6.0 (las dos) el 2026-12-31. No hay hardware real ni otra versión de QEMU.
   Las pruebas en QEMU dependen del tiempo: con la máquina cargada por otros
   procesos algunas comprobaciones fallan y al repetirlas pasan
   (`tests/README.md`).

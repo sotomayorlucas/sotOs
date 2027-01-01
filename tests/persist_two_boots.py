@@ -5,37 +5,39 @@
 Tres arranques de la imagen del escritorio (build/loader.img) con un disco
 virtio-blk real. El disco es un archivo de build/test/, nunca del árbol.
 
-  Arranque 1, disco en blanco. Un pedido fuera de contrato produce un
+  Arranque 1, disco en blanco. sotfs le da formato a sus dos zonas: la
+  bitácora de eventos y sotDB. Un pedido fuera de contrato produce un
   diferencial de Shadow Twin (Tipo I: el contrato rechaza, el legado acepta) y
-  su `.mrepro` queda en sotFS. Después se cuelga al gemelo con el gancho de
+  su `.mrepro` queda en sotDB. Después se cuelga al gemelo con el gancho de
   prueba `shadow inject stall`: el watchdog tiene que vencer por tiempo real,
   contarlo y reiniciar al gemelo, mientras el slot 0 sigue atendiendo. Y, por
   el puerto del slot 2, una trama DNP3 que su contrato rechaza y que opendnp3
   atiende (un READ sin encabezados de objeto): otro Tipo I, de otro slot, con
-  otro gemelo y otro contrato, y su `.mrepro` también queda en sotFS.
+  otro gemelo y otro contrato, y su `.mrepro` también queda. Al final se fija
+  la generación (`fs snapshot`) y se verifica el árbol entero (`fs verify`).
 
   Entre arranques, el archivo del disco se lee con tests/sotfs_image.py, que
-  implementa el formato por su cuenta: los `.mrepro` están, con su CRC64.
+  implementa los formatos por su cuenta: la bitácora con su CRC64 y sotDB con
+  sus hashes desde la raíz. Lo que encuentra tiene que ser lo que el sistema
+  dijo: los mismos `.mrepro`, el blob, la misma generación y la misma raíz.
 
-  Arranque 2, EL MISMO disco, sin regenerarlo. sotFS lo monta verificando
-  CRC64 y sotsh (por el teclado virtio) lee los `.mrepro`, los eventos y un
+  Arranque 2, EL MISMO disco, sin regenerarlo. sotfs monta la bitácora y abre
+  la base, y sotsh (por el teclado virtio) lee los `.mrepro`, los eventos y un
   blob: lo que entrega tiene que ser lo que se escribió en el arranque 1.
+  Después fija la generación, guarda otro `.mrepro` y verifica: la confirmada
+  avanzó y la fijada sigue entera, con su raíz de antes.
 
-  Arranque 3, una copia del disco con UN bit cambiado dentro del primer
-  `.mrepro`. Es el control: el montaje tiene que cortar la bitácora ahí y no
-  entregar ese artefacto. Si esto pasara igual, lo de arriba no probaría nada.
-
-En el escritorio lo que sotsh contesta va a una ventana; lo que la prueba lee
-es el serie de depuración, donde sotfs repite cada registro que entrega
-después de releerlo del disco y verificarlo.
+  Arranque 3, una copia del disco con UN bit cambiado dentro de un evento de
+  la bitácora. Es el control de la bitácora: el montaje tiene que cortarla ahí
+  y no entregar ese evento. La otra zona no se enteró: los `.mrepro` siguen.
+  (El control de sotDB, un bit en una de sus páginas, está en
+  tests/sotdb_faults_qemu.py.)
 
 uso: tests/persist_two_boots.py
 """
 import hashlib
 import os
-import re
 import shutil
-import socket
 import sys
 import time
 
@@ -43,20 +45,21 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board
 import dnp3_frames
 from dnp3_test_frames import FRAMES as DNP3
-from qemu_harness import Qemu, blank_disk, lines_of
+from qemu_harness import blank_disk
 import sotfs_image
+from sotfs_serial import (READ_0_2, READ_OK, SNAPSHOT_LINE, boot, db_line, exchange, mount_line, mrepros, no_pd_faulted, said,
+                          sotsh, verify, wait_type_one)
 
 ROOT = board.ROOT
 WORK = os.path.join(board.BUILD, 'test')
 DISK = os.path.join(WORK, 'sotfs_persist.img')
 CORRUPT = os.path.join(WORK, 'sotfs_corrupt.img')
 
-READ_0_2 = '000100000006010300000002'
-READ_OK = '00010000000701030400000001'
-# Tres pedidos con Protocol ID = 1 (fuera de contrato), distinguibles por su transaction id.
+# Cuatro pedidos con Protocol ID = 1 (fuera de contrato), distinguibles por su transaction id.
 BAD_FIRST = '0a5a00010006010300070002'
 BAD_STALLED = '0b5b00010006010300000001'
 BAD_AFTER = '0c5c00010006010300090003'
+BAD_SECOND_BOOT = '0d5d00010006010300050001'
 NOTE = 'evidencia-del-arranque-1'
 
 # El diferencial DNP3: un READ sin encabezados de objeto. El contrato lo rechaza en la función
@@ -71,10 +74,6 @@ TWIN_ACCEPTED = 0
 MEV_REJECT = 4
 WATCHDOG_SECONDS = 3.0      # TWIN_TIMEOUT_TICKS (30) x 100 ms, mercury/shadow_twin/shadow.c
 
-MREPRO_LINE = re.compile(r'sotfs: mrepro fs(\d+) slot=(\d+) tap=(\d+) (\S+) contrato=E_(\w+)@(\d+) gemelo=(\S+) '
-                         r'crc64=ok entrada=([0-9a-f]+)')
-MOUNT_LINE = re.compile(r'sotfs: montado \(#(\d+)\)(, disco en blanco formateado)?: (\d+) registros verificados con CRC64 '
-                        r'\((\d+) eventos, (\d+) mrepro, (\d+) blobs\)(; habia un resto sin verificar al final)?')
 results = []
 
 
@@ -91,74 +90,17 @@ def contract_hash(name):
                                         text=True, check=True).stdout.strip())
 
 
-def exchange(q, request, wait=3.0, port=None):
-    """Un pedido por una conexión nueva a :502 (o al puerto del host `port`). '' si la cortaron."""
-    s = socket.create_connection(('127.0.0.1', port or q.host_port), timeout=5)
-    s.settimeout(wait)
-    try:
-        s.sendall(bytes.fromhex(request))
-        return s.recv(300).hex()
-    except socket.timeout:
-        return 'timeout'
-    except OSError:
-        return ''
-    finally:
-        s.close()
-
-
-def boot(disk):
-    q = Qemu(disk=disk)
-    q.wait_serial('mercury_gate: listo', 30, split_ok=True)
-    q.wait_serial('sotfs: ', 30, split_ok=True)
-    q.wait_serial('mercury_shadow: listo', 30, split_ok=True)
-    time.sleep(3)
-    return q
-
-
-def mount_line(q, timeout=20):
-    """Lo que sotfs dijo al montar, o None si no lo dijo. Montar es leer el disco: se le da
-    tiempo a que la línea termine de salir, en vez de suponer cuánto tarda."""
-    def said():
-        # Tal cual salió, o rearmada si la línea de otro PD la partió en el serie.
-        return MOUNT_LINE.search(q.serial()) or MOUNT_LINE.search(lines_of(q.serial(), 'sotfs: '))
-
-    deadline = time.time() + timeout
-    m = said()
-    while not m and time.time() < deadline:
-        time.sleep(0.5)
-        m = said()
-    if not m:
-        print('  (sotfs dijo: %r)' % lines_of(q.serial(), 'sotfs: ')[-400:])
-        return None
-    return dict(mount=int(m.group(1)), formatted=bool(m.group(2)), records=int(m.group(3)), events=int(m.group(4)),
-                mrepro=int(m.group(5)), blobs=int(m.group(6)), leftover=bool(m.group(7)))
-
-
-def sotsh(q, line, expect, timeout=15):
-    """Tipea una línea en sotsh y espera que aparezca `expect` en el serie después de tipearla."""
-    start = len(q.serial())
-    q.type(line + '\n')
-    try:
-        q.wait_serial(expect, timeout, start=start)
-    except TimeoutError:
-        pass
-    time.sleep(1.0)
-    return q.serial()[start:]
-
-
-def mrepros(text):
-    return [dict(fs=int(m[0]), slot=int(m[1]), tap=int(m[2]), kind=m[3], status=m[4], err_at=int(m[5]), twin=m[6], input=m[7])
-            for m in MREPRO_LINE.findall(lines_of(text, 'sotfs: '))]
-
-
 def first_boot():
     print('arranque 1: disco en blanco, diferencial de Shadow Twin, watchdog del gemelo')
     q = boot(blank_disk(DISK))
-    shown = []
+    shown, verified = [], []
     try:
-        mounted = mount_line(q)
-        check('sotFS da formato al disco en blanco y lo monta', mounted and mounted['formatted'] and mounted['records'] == 0
+        mounted, opened = mount_line(q), db_line(q)
+        check('sotFS da formato al disco en blanco y monta la bitacora', mounted and mounted['formatted'] and mounted['records'] == 0
               and mounted['mount'] == 1, mounted)
+        check('y le da formato a la zona de sotDB: generacion 0, sin claves, raiz en cero',
+              opened and opened['formatted'] and opened['state'] == 'abierta' and (opened['gen'], opened['keys']) == (0, 0)
+              and opened['root'] == '0' * 64, opened)
         check('control: un pedido valido pasa', exchange(q, READ_0_2) == READ_OK)
         check('un pedido fuera de contrato se corta (hardening)', exchange(q, BAD_FIRST) == '')
         q.wait_serial('alerta TIPO-I', 20)
@@ -183,11 +125,8 @@ def first_boot():
               elapsed >= WATCHDOG_SECONDS - 0.4, elapsed)
         type_one = q.serial().count('alerta TIPO-I')
         check('otro pedido fuera de contrato se corta', exchange(q, BAD_AFTER) == '')
-        deadline = time.time() + 30
-        while q.serial().count('alerta TIPO-I') == type_one and time.time() < deadline:
-            time.sleep(0.5)
-        check('el gemelo fue reiniciado solo y vuelve a auditar: otro Tipo I',
-              q.serial().count('alerta TIPO-I') == type_one + 1, q.serial().count('alerta TIPO-I'))
+        check('el gemelo fue reiniciado solo y vuelve a auditar: otro Tipo I', wait_type_one(q, type_one + 1),
+              q.serial().count('alerta TIPO-I'))
         check('y el slot 0 nunca dejo de atender', exchange(q, READ_0_2) == READ_OK)
 
         print('  el segundo protocolo: un diferencial DNP3 en el slot 2')
@@ -196,33 +135,43 @@ def first_boot():
               answer)
         type_one = q.serial().count('alerta TIPO-I')
         check('un READ sin encabezados de objeto se corta en la frontera', exchange(q, DNP3_BAD, port=q.host_port2) == '')
-        deadline = time.time() + 30
-        while q.serial().count('alerta TIPO-I') == type_one and time.time() < deadline:
-            time.sleep(0.5)
         check('Shadow Twin lo marca Tipo I en el slot 2: opendnp3 lo habria atendido',
-              q.serial().count('alerta TIPO-I') == type_one + 1 and ') slot2' in q.serial(), q.serial()[-300:])
+              wait_type_one(q, type_one + 1) and ') slot2' in q.serial(), q.serial()[-300:])
 
         print('  lo persistido en este arranque')
         sotsh(q, 'fs put nota ' + NOTE, 'no-hay-eco-en-el-serie', timeout=3)
         shown = mrepros(sotsh(q, 'fs mrepro', 'sotfs: mrepro'))
-        check('sotsh lee tres .mrepro: los dos Tipo I de Modbus y el de DNP3, y ninguno por el cuelgue provocado',
-              [m['input'] for m in shown] == [BAD_FIRST, BAD_AFTER, DNP3_BAD], shown)
-        serial = q.serial()
-        bad = [w for w in ('MON|ERROR', 'Failed assertion') if w in serial]
-        check('ningun PD falto en el arranque 1', not bad, bad)
+        check('sotsh lee de sotDB tres .mrepro: los dos Tipo I de Modbus y el de DNP3, y ninguno por el cuelgue provocado',
+              [m['input'] for m in shown] == [BAD_FIRST, BAD_AFTER, DNP3_BAD] and [m['seq'] for m in shown] == [1, 2, 3], shown)
+        start = len(q.serial())
+        sotsh(q, 'fs snapshot', 'sotfs: snapshot')
+        pinned = said(q, SNAPSHOT_LINE, 5, start)
+        verified = verify(q)
+        check('`fs snapshot` fija la generacion confirmada y la informa: cuatro transacciones (tres .mrepro y el blob), seis claves',
+              pinned and (int(pinned.group(2)), int(pinned.group(3))) == (4, 6), pinned and pinned.groups())
+        check('`fs verify` recorre el arbol entero: la confirmada y la fijada verifican, con la misma raiz Merkle',
+              len(verified) == 2 and all(v['ok'] and v['gen'] == 4 and v['root'] == pinned.group(4) for v in verified)
+              and [v['which'] for v in verified] == ['confirmada', 'fijada'], verified)
+        check('ningun PD falto en el arranque 1', no_pd_faulted(q))
     finally:
         q.close()
-    return shown
+    return shown, verified
 
 
-def between_boots(shown):
-    print('entre arranques: el archivo del disco, leido por una implementacion independiente del formato')
-    _, records, leftover = sotfs_image.read_image(DISK)
-    found = [r for r in records if r.kind == sotfs_image.T_MREPRO]
-    parsed = [r.mrepro() for r in found]
-    check('la imagen tiene un superbloque valido y sus registros encadenan con CRC64, sin restos',
-          len(records) > 10 and not leftover, (len(records), leftover))
-    check('hay tres .mrepro, con la entrada cruda byte a byte',
+def between_boots(shown, verified):
+    print('entre arranques: el archivo del disco, leido por una implementacion independiente de los formatos')
+    sb, records, leftover = sotfs_image.read_image(DISK)
+    db = sotfs_image.read_db(DISK)
+    check('la imagen tiene un superbloque valido, con el disco repartido en dos zonas, y su bitacora encadena con CRC64, sin restos',
+          len(records) > 10 and not leftover and (sb['log_blocks'], sb['db_first'], sb['db_blocks']) == (2047, 2048, 2048),
+          (len(records), leftover, sb))
+    check('la zona de sotDB verifica entera: cada pagina con el SHA-256 que guarda quien la apunta, desde la raiz',
+          db.tree_pages and len(db.items) == 6, (len(db.tree_pages), sorted(db.items)))
+    check('y es la generacion y la raiz que `fs verify` mostro en el arranque 1',
+          verified and (db.gen, db.root.hex()) == (verified[0]['gen'], verified[0]['root']), (db.gen, db.root.hex()))
+    found = db.mrepros()
+    parsed = [sotfs_image.parse_mrepro(artifact) for _, artifact in found]
+    check('hay tres .mrepro, bajo mrepro/1 a mrepro/3, con la entrada cruda byte a byte',
           [m['input'].hex() for m in parsed] == [BAD_FIRST, BAD_AFTER, DNP3_BAD], [m['input'].hex() for m in parsed])
     modbus, dnp3 = parsed[:2], parsed[2] if len(parsed) == 3 else {}
     check('los de Modbus con el veredicto del contrato (E_CONST en el offset 2), el del gemelo (acepta), el slot y la secuencia',
@@ -244,24 +193,29 @@ def between_boots(shown):
           all(m['grammar'] == contract_hash('modbus_tcp_request') for m in modbus)
           and dnp3 and dnp3['grammar'] == contract_hash('dnp3_request') and dnp3['grammar'] != modbus[0]['grammar'],
           [m['grammar'].hex() for m in parsed])
+    check('el blob esta en sotDB: su manifiesto, su trozo, y su SHA-256 es el del contenido',
+          db.blobs() == {'nota': NOTE.encode()}, db.blobs())
     rejects = [r.event() for r in records if r.kind == sotfs_image.T_EVENT]
     rejects = [e['head'].hex() for e in rejects if e['kind'] == MEV_REJECT]
-    check('la bitacora de eventos del gate esta en el disco: los cuatro rechazos',
+    check('la bitacora de eventos del gate sigue en su zona del disco: los cuatro rechazos',
           rejects == [BAD_FIRST, BAD_STALLED, BAD_AFTER, DNP3_BAD], rejects)
-    return records, found
+    return records, db
 
 
-def second_boot(records, shown_before):
+def second_boot(records, db, shown_before):
     print('arranque 2: el mismo disco, sin regenerarlo')
     digest = hashlib.sha256(open(DISK, 'rb').read()).hexdigest()
     q = boot(DISK)
     try:
-        mounted = mount_line(q)
-        check('sotFS monta el disco del arranque anterior verificando CRC64: los mismos registros, sin formatear',
+        mounted, opened = mount_line(q), db_line(q)
+        check('sotFS monta la bitacora del arranque anterior verificando CRC64: los mismos registros, sin formatear',
               mounted and not mounted['formatted'] and mounted['mount'] == 2 and mounted['records'] == len(records)
-              and mounted['mrepro'] == 3 and mounted['blobs'] == 1 and not mounted['leftover'], mounted)
+              and not mounted['leftover'], mounted)
+        check('y abre la base sin formatearla: la misma generacion y la misma raiz que leyo el lector independiente',
+              opened and not opened['formatted'] and opened['state'] == 'abierta' and (opened['gen'], opened['root']) == (db.gen, db.root.hex())
+              and (opened['mrepro'], opened['blobs']) == (3, 1), opened)
         shown = mrepros(sotsh(q, 'fs mrepro', 'sotfs: mrepro'))
-        check('sotsh lee los .mrepro del arranque anterior, intactos y con CRC64 valido',
+        check('sotsh lee los .mrepro del arranque anterior, intactos, cada pagina verificada desde la raiz',
               shown == shown_before and len(shown) == 3, shown)
         check('con el veredicto del contrato y el del gemelo',
               all(m['kind'] == 'TIPO-I' and m['status'] == 'CONST' and m['err_at'] == 2 and m['twin'] == 'acepta'
@@ -280,31 +234,51 @@ def second_boot(records, shown_before):
         want = 'sotfs: blob nota %d bytes sha256=%s verificado' % (len(NOTE), hashlib.sha256(NOTE.encode()).hexdigest())
         check('el blob registrado en el arranque 1 se entrega con su SHA-256 verificado', want in blob, blob[-300:])
         check('y la frontera funciona con el disco ya escrito', exchange(q, READ_0_2) == READ_OK)
-        serial = q.serial()
-        bad = [w for w in ('MON|ERROR', 'Failed assertion') if w in serial]
-        check('ningun PD falto en el arranque 2', not bad, bad)
+
+        print('  una generacion fijada sigue entera despues de escribir')
+        sotsh(q, 'fs snapshot', 'sotfs: snapshot')
+        type_one = q.serial().count('alerta TIPO-I')
+        check('otro pedido fuera de contrato se corta', exchange(q, BAD_SECOND_BOOT) == '')
+        wait_type_one(q, type_one + 1)
+        time.sleep(2)
+        shown = mrepros(sotsh(q, 'fs mrepro', 'sotfs: mrepro'))
+        check('su .mrepro es el cuarto: la secuencia siguio donde habia quedado antes del reinicio',
+              [m['seq'] for m in shown] == [1, 2, 3, 4] and shown[-1]['input'] == BAD_SECOND_BOOT, shown)
+        verified = verify(q)
+        check('`fs verify`: la confirmada avanzo una generacion y tiene otra raiz',
+              len(verified) == 2 and verified[0]['ok'] and verified[0]['gen'] == db.gen + 1 and verified[0]['root'] != db.root.hex(), verified)
+        check('y la fijada antes de escribir sigue entera, con la generacion y la raiz del arranque 1 (copy-on-write)',
+              len(verified) == 2 and verified[1]['ok'] and (verified[1]['gen'], verified[1]['root']) == (db.gen, db.root.hex()), verified)
+        check('ningun PD falto en el arranque 2', no_pd_faulted(q))
     finally:
         q.close()
-    check('el arranque 2 escribio en ese mismo archivo (su registro de montaje): no era una copia',
+    check('el arranque 2 escribio en ese mismo archivo: no era una copia',
           hashlib.sha256(open(DISK, 'rb').read()).hexdigest() != digest)
+    after = sotfs_image.read_db(DISK)
+    check('y el lector independiente encuentra ahi los cuatro .mrepro, en la generacion que el sistema dijo',
+          len(after.mrepros()) == 4 and after.gen == db.gen + 1, (len(after.mrepros()), after.gen))
 
 
-def corrupted_boot(records, found):
-    print('arranque 3 (control): una copia del disco con un bit cambiado dentro del primer .mrepro')
+def corrupted_boot(records):
+    print('arranque 3 (control de la bitacora): una copia del disco con un bit cambiado dentro de un evento')
     shutil.copyfile(DISK, CORRUPT)
-    target = found[0]
+    target = [r for r in records if r.kind == sotfs_image.T_EVENT and r.event()['kind'] == MEV_REJECT][0]
     with open(CORRUPT, 'r+b') as f:
-        f.seek(sotfs_image.BLOCK + target.offset + sotfs_image.REC_HDR + 70)     # un byte de su entrada cruda
+        f.seek(sotfs_image.BLOCK + target.offset + sotfs_image.REC_HDR + 40)     # un byte de la trama que guarda el evento
         byte = f.read(1)[0]
         f.seek(-1, 1)
         f.write(bytes([byte ^ 0x04]))
     q = boot(CORRUPT)
     try:
-        mounted = mount_line(q)
+        mounted, opened = mount_line(q), db_line(q)
         check('el montaje corta la bitacora en el registro dañado y avisa del resto sin verificar',
-              mounted and mounted['records'] == target.seq - 1 and mounted['mrepro'] == 0 and mounted['leftover'], mounted)
-        out = sotsh(q, 'fs mrepro', 'sotfs: mrepro', timeout=4)
-        check('y sotsh no recibe ese .mrepro: no se entrega nada que no verifique', mrepros(out) == [], out[-300:])
+              mounted and mounted['records'] == target.seq - 1 and mounted['leftover'], mounted)
+        log = sotsh(q, 'fs log', 'sotfs: evento', timeout=6)
+        check('y `fs log` no entrega ese evento ni los que seguian: nada que no verifique',
+              BAD_FIRST[:24] not in log and 'RECHAZA' not in log, log[-300:])
+        shown = mrepros(sotsh(q, 'fs mrepro', 'sotfs: mrepro'))
+        check('la zona de sotDB no se entero: la base abre y los cuatro .mrepro se leen verificados',
+              opened and opened['state'] == 'abierta' and opened['mrepro'] == 4 and len(shown) == 4, (opened, shown))
         check('la frontera sigue funcionando con el disco dañado', exchange(q, READ_0_2) == READ_OK)
     finally:
         q.close()
@@ -313,10 +287,10 @@ def corrupted_boot(records, found):
 def main():
     os.makedirs(WORK, exist_ok=True)
     try:
-        shown = first_boot()
-        records, found = between_boots(shown)
-        second_boot(records, shown)
-        corrupted_boot(records, found)
+        shown, verified = first_boot()
+        records, db = between_boots(shown, verified)
+        second_boot(records, db, shown)
+        corrupted_boot(records)
     except Exception as e:
         check('la prueba termino sin excepciones', False, repr(e))
     failed = [n for n, ok in results if not ok]

@@ -41,6 +41,7 @@ dos casos, salvo donde se indica.
 uso: tests/smoke_qemu.py [--keep-screenshots DIR]
 """
 import os
+import re
 import socket
 import sys
 import time
@@ -684,14 +685,24 @@ def main():
             pass
         time.sleep(1.0)
         shown = q.serial()[start:]
-        check('sotsh lee del disco los .mrepro de los Tipo I de este arranque, con su entrada y su CRC64',
-              'TIPO-I contrato=E_CONST@2 gemelo=acepta crc64=ok entrada=' + BAD_PROTO in shown, shown[-300:])
+        check('sotsh lee de sotDB los .mrepro de los Tipo I de este arranque, con su entrada, verificados desde la raiz',
+              'TIPO-I contrato=E_CONST@2 gemelo=acepta merkle=ok entrada=' + BAD_PROTO in shown, shown[-300:])
         check('tambien los del slot 2, con el veredicto del contrato DNP3: READ sin objetos y FCB en 1',
               'slot=2' in shown
-              and 'TIPO-I contrato=E_WHERE@11 gemelo=acepta crc64=ok entrada=' + DNP3['READ_NO_OBJECTS'].hex() in shown
-              and 'TIPO-I contrato=E_WHERE@4 gemelo=acepta crc64=ok entrada=' + DNP3['FCB_SET'].hex() in shown, shown[-600:])
+              and 'TIPO-I contrato=E_WHERE@11 gemelo=acepta merkle=ok entrada=' + DNP3['READ_NO_OBJECTS'].hex() in shown
+              and 'TIPO-I contrato=E_WHERE@4 gemelo=acepta merkle=ok entrada=' + DNP3['FCB_SET'].hex() in shown, shown[-600:])
         check('y el Tipo II: el reinicio en frio que el contrato acepta y el legado rechaza',
-              'TIPO-II contrato=E_OK@0 gemelo=rechaza crc64=ok entrada=' + DNP3['COLD_RESTART'].hex() in shown, shown[-600:])
+              'TIPO-II contrato=E_OK@0 gemelo=rechaza merkle=ok entrada=' + DNP3['COLD_RESTART'].hex() in shown, shown[-600:])
+        start = len(q.serial())
+        q.type('fs verify\n')
+        try:
+            q.wait_serial('sotfs: verify confirmada', 20, start=start)
+        except TimeoutError:
+            pass
+        time.sleep(0.5)
+        verified = re.search(r'sotfs: verify confirmada generacion=(\d+) claves=(\d+) raiz=([0-9a-f]{64}) OK', q.serial()[start:])
+        check('`fs verify` recorre el arbol entero de sotDB y muestra la generacion confirmada y su raiz Merkle',
+              verified and int(verified.group(1)) >= 4 and int(verified.group(2)) >= 5, q.serial()[start:][-300:])
 
         if board.has_sothyper():
             interactive_desktop(q, tmp, keep)

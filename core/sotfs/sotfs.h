@@ -1,29 +1,48 @@
 /* SPDX-License-Identifier: MIT
- * sotfs · almacén de bitácora con WAL y CRC64, sin dependencias de Microkit.
+ * sotfs · la bitácora de eventos del disco, con WAL y CRC64, sin dependencias
+ * de Microkit. Y el reparto del disco entre esa bitácora y sotDB.
  *
- * Qué es. Un disco entero usado como UNA bitácora de solo agregar: un
- * superbloque y, después, registros tipados con longitud, número de secuencia
- * y CRC64 encadenado. No hay directorios, ni archivos que se modifiquen, ni
- * espacio que se recupere. Al montar se recorren los registros desde el
- * principio y se frena en el primero que no verifica: lo anterior es el
- * contenido, y ahí se sigue escribiendo.
+ * Qué es. Desde v0.6 el disco tiene DOS zonas fijas, que decide el superbloque
+ * al dar formato y no cambian después:
  *
- * Por qué así. Lo que sotOs necesita persistir en v0.3 es evidencia: eventos
- * de la frontera, artefactos `.mrepro` y blobs con su SHA-256. Todo eso se
- * agrega y se lee; nada se edita. Una bitácora alcanza y se puede auditar
- * leyendo este archivo y sotfs.c.
+ *   bloque 0                      superbloque de sotFS (este archivo)
+ *   bloques 1 .. db_first-1       la bitácora de solo agregar (este archivo)
+ *   bloques db_first .. total-1   las páginas de sotDB (core/sotdb/): la página
+ *                                 p de la base es el bloque db_first + p
+ *
+ * Este módulo escribe y lee el superbloque y la bitácora, y NUNCA toca un
+ * bloque de la zona de sotDB: solo dice dónde está (sotfs_db_zone). Quien une
+ * las dos cosas con el disco es el PD (sotfs_pd.c).
+ *
+ * La bitácora: registros tipados con longitud, número de secuencia y CRC64
+ * encadenado. No hay directorios, ni registros que se modifiquen, ni espacio
+ * que se recupere. Al montar se recorren desde el principio y se frena en el
+ * primero que no verifica: lo anterior es el contenido, y ahí se sigue
+ * escribiendo. Guarda dos cosas: los eventos de la frontera (mercury_gate) y
+ * un registro por montaje.
+ *
+ * Por qué los eventos siguen acá y no en sotDB. Son muchos, chicos, se agregan
+ * y se leen en orden, y llegan en ráfagas: un grupo de la bitácora cuesta dos
+ * operaciones de disco para decenas de eventos, y en sotDB cada confirmación
+ * cuesta una decena para una clave. Lo que hay que buscar por clave, reemplazar
+ * de forma atómica y autenticar con un hash (los `.mrepro` y los blobs con su
+ * manifiesto) pasó a sotDB (core/sotfs/store.h). Hasta el formato 1 (v0.3 a
+ * v0.5) también vivían acá, como registros de tipo 3 a 6: esos tipos quedaron
+ * retirados y un registro que los lleve no se acepta.
  *
  * Formato en disco (todo little-endian; bloques de 4096 bytes):
  *
  *   bloque 0, superbloque
- *      0  "SOTFS\0v1"          8 bytes
- *      8  versión (1)          u32
+ *      0  "SOTFS\0v2"          8 bytes
+ *      8  versión (2)          u32
  *     12  tamaño de bloque     u32
  *     16  bloques totales      u64
  *     24  primer bloque de la bitácora (1)   u64
  *     32  bloques de la bitácora             u64
  *     40  época                u64
- *     48  CRC64 de los bytes 0..47           u64
+ *     48  primer bloque de la zona de sotDB  u64   (1 + bloques de la bitácora)
+ *     56  bloques de la zona de sotDB        u64   (hasta el final del disco)
+ *     64  CRC64 de los bytes 0..63           u64
  *   bloques 1.., bitácora: registros uno tras otro
  *      0  "SREC"               u32
  *      4  tipo                 u16
@@ -33,6 +52,14 @@
  *     16  secuencia            u64   (1, 2, 3...)
  *     24  CRC64                u64
  *     32  contenido, con ceros hasta múltiplo de 8
+ *
+ * El reparto lo calcula sotfs_layout(): la mitad del disco, redondeada hacia
+ * abajo, es de sotDB; el resto, menos el superbloque, de la bitácora.
+ *
+ * Un disco con el formato 1 (el superbloque "SOTFS\0v1" de v0.3 a v0.5, con la
+ * bitácora ocupando todo el disco) NO se monta, no se migra y no se toca:
+ * queda como SOTFS_WHY_OLD_FORMAT. La zona que hoy es de sotDB ahí podía tener
+ * registros, y convertirlo en el lugar sería reescribir evidencia.
  *
  * El CRC de un registro se calcula sobre: el CRC del registro anterior (8
  * bytes; para el primero, el CRC del superbloque), los bytes 0..23 de su
@@ -56,17 +83,17 @@
  *    dispositivo escribe cada sector de 512 bytes entero o no lo escribe: los
  *    sectores que compartían bloque con lo nuevo se reescriben idénticos o
  *    conservan lo persistido delante de lo nuevo.
- *  - Un blob solo se entrega si su SHA-256 recalculado coincide con el que
- *    quedó registrado al cerrarlo.
+ *  - Ninguna operación que pide este módulo cae fuera del superbloque y de la
+ *    zona de la bitácora.
  * Qué NO garantiza:
  *  - Nada frente a quien puede escribir el disco: no hay firma ni clave. Un
  *    registro alterado con su CRC recalculado se acepta (la prueba de host lo
- *    muestra). Solo los blobs tienen además un hash.
+ *    muestra).
  *  - Si el dispositivo puede dejar un sector a medio escribir, un corte puede
  *    dañar registros persistidos del bloque que se estaba reescribiendo; el
  *    recorrido lo detecta y la bitácora termina ahí (lo que seguía no se lee).
- *  - No recupera espacio. Disco lleno: los registros nuevos se rechazan y se
- *    cuentan.
+ *  - No recupera espacio. Bitácora llena: los registros nuevos se rechazan y
+ *    se cuentan. El espacio libre de la zona de sotDB no se le presta.
  *
  * Cómo se usa. Este módulo no hace E/S: pide una operación de bloques por vez
  * (`sotfs_next_io`) y hay que avisarle cómo terminó (`sotfs_io_done`). Así el
@@ -77,32 +104,24 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include "sha256.h"
 
 #define SOTFS_BLOCK        4096u
-#define SOTFS_VERSION      1u
+#define SOTFS_VERSION      2u
 #define SOTFS_REC_HDR      32u
 #define SOTFS_PAYLOAD_MAX  1536u
 #define SOTFS_REC_MAX      (SOTFS_REC_HDR + SOTFS_PAYLOAD_MAX)
-#define SOTFS_MIN_BLOCKS   8u              /* un disco más chico no se usa */
+#define SOTFS_MIN_BLOCKS   16u             /* un disco más chico no se usa: no entran las dos zonas */
 #define SOTFS_STAGE_BLOCKS 8u              /* registros en memoria que esperan su turno de escritura */
 #define SOTFS_STAGE_BYTES  (SOTFS_STAGE_BLOCKS * SOTFS_BLOCK)
 #define SOTFS_RECENT       16u             /* cuántos registros de cada tipo se pueden volver a leer */
-#define SOTFS_NAME_MAX     32u
-#define SOTFS_BLOBS_MAX    16u
-#define SOTFS_BLOB_CHUNK   1024u
-#define SOTFS_BLOB_OUT_MAX 1024u           /* bytes de un blob que se entregan al que lo pide */
 
-/* Tipos de registro. El núcleo interpreta MOUNT y los de blob; EVENT y MREPRO
- * son contenido de quien los agrega (core/ipc_contracts: sot/evidence.h). */
+/* Tipos de registro. El núcleo interpreta MOUNT; EVENT es contenido de quien
+ * lo agrega (core/ipc_contracts: sot/evidence.h). Los números 3 a 6 fueron los
+ * `.mrepro` y los blobs del formato 1: retirados, no se escriben ni se aceptan. */
 enum {
     SOTFS_T_MOUNT = 1,      /* un arranque: u64 número de montaje */
     SOTFS_T_EVENT = 2,
-    SOTFS_T_MREPRO = 3,
-    SOTFS_T_BLOB_BEGIN = 4, /* nombre[32] */
-    SOTFS_T_BLOB_DATA = 5,  /* u64 secuencia del BEGIN, u32 desplazamiento, u32 0, bytes */
-    SOTFS_T_BLOB_END = 6,   /* u64 secuencia del BEGIN, u32 longitud, u32 0, sha256[32], nombre[32] */
-    SOTFS_TYPES = 8,
+    SOTFS_TYPES = 3,        /* uno más que el último tipo vigente */
 };
 
 typedef enum {
@@ -113,7 +132,6 @@ typedef enum {
     SOTFS_E_INVAL = -4,
     SOTFS_E_NOTFOUND = -5,
     SOTFS_E_CORRUPT = -6,   /* lo leído no verifica */
-    SOTFS_E_HASH = -7,      /* el SHA-256 del blob no coincide */
 } sotfs_err_t;
 
 typedef enum {
@@ -129,7 +147,15 @@ typedef enum {
     SOTFS_WHY_TOO_SMALL,
     SOTFS_WHY_BAD_SUPER,    /* el bloque 0 no está en blanco ni es un superbloque válido: no se toca */
     SOTFS_WHY_IO,
+    SOTFS_WHY_OLD_FORMAT,   /* un superbloque del formato 1 (v0.3 a v0.5): no se migra ni se toca */
 } sotfs_why_t;
+
+/* Cómo se reparte un disco de `total` bloques. */
+typedef struct sotfs_layout {
+    uint64_t total;
+    uint64_t log_first, log_blocks;
+    uint64_t db_first, db_blocks;
+} sotfs_layout_t;
 
 typedef enum { SOTFS_IO_READ = 1, SOTFS_IO_WRITE = 2 } sotfs_io_op_t;
 
@@ -156,15 +182,6 @@ typedef struct sotfs_record {
     uint8_t payload[SOTFS_PAYLOAD_MAX];
 } sotfs_record_t;
 
-typedef struct sotfs_blob_info {
-    char name[SOTFS_NAME_MAX + 1];
-    uint32_t len;
-    uint8_t sha256[32];
-    sotfs_cursor_t begin;       /* su registro BLOB_BEGIN */
-    uint64_t end_seq;
-    uint64_t end_off;           /* donde termina su registro BLOB_END */
-} sotfs_blob_info_t;
-
 typedef struct sotfs_stats {
     uint64_t replayed;          /* registros válidos encontrados al montar */
     uint64_t appended;          /* agregados desde que se montó */
@@ -186,6 +203,7 @@ typedef struct sotfs {
     uint64_t dev_blocks;
     /* superbloque */
     uint64_t log_first, log_blocks, epoch, super_crc;
+    uint64_t db_first, db_blocks;
     /* estado */
     sotfs_state_t state;
     sotfs_why_t why;
@@ -205,30 +223,23 @@ typedef struct sotfs {
     uint8_t stage[SOTFS_STAGE_BYTES];
     /* índices en memoria */
     sotfs_cursor_t recent[SOTFS_TYPES][SOTFS_RECENT];
-    sotfs_blob_info_t blobs[SOTFS_BLOBS_MAX];
-    uint32_t nblobs, blob_evict;
-    sotfs_cursor_t open_begin;  /* último BLOB_BEGIN visto sin su END */
-    char open_name[SOTFS_NAME_MAX + 1];
-    bool open_valid;
-    /* escritura de un blob en curso */
-    bool put_open;
-    uint64_t put_seq;
-    uint32_t put_len;
-    mc_sha256_t put_sha;
-    char put_name[SOTFS_NAME_MAX + 1];
     /* trabajo de lectura en curso */
-    int job;                    /* ninguno, un registro, un blob */
+    int job;                    /* ninguno, o un registro */
     bool job_done;
     sotfs_err_t job_status;
     sotfs_cursor_t job_cursor;
     sotfs_record_t job_rec;
-    sotfs_blob_info_t job_blob;
-    mc_sha256_t job_sha;
-    uint32_t job_blob_len;
-    uint8_t job_blob_out[SOTFS_BLOB_OUT_MAX];
-    uint32_t job_blob_out_len;
     sotfs_stats_t stats;
 } sotfs_t;
+
+/* ---- reparto del disco ---- */
+
+/* El reparto que se le da a un disco en blanco de `dev_blocks` bloques. false
+ * si es demasiado chico. Es una función pura: el PD la usa para saber dónde
+ * formatear sotDB ANTES de que exista el superbloque. */
+bool sotfs_layout(uint64_t dev_blocks, sotfs_layout_t *out);
+/* La zona de sotDB del disco montado. false si no está montado. */
+bool sotfs_db_zone(const sotfs_t *fs, uint64_t *first, uint64_t *blocks);
 
 /* ---- ciclo de E/S ---- */
 
@@ -248,10 +259,6 @@ uint32_t sotfs_stage_room(const sotfs_t *fs);
 /* true si no queda nada por escribir (todo lo agregado está persistido). */
 bool sotfs_settled(const sotfs_t *fs);
 
-sotfs_err_t sotfs_blob_begin(sotfs_t *fs, const char *name);
-sotfs_err_t sotfs_blob_data(sotfs_t *fs, const void *data, uint32_t len);
-sotfs_err_t sotfs_blob_end(sotfs_t *fs);
-
 /* ---- leer lo persistido ---- */
 
 /* Cuántos registros de `type` se pueden volver a leer (<= SOTFS_RECENT) y, del
@@ -262,18 +269,10 @@ bool sotfs_recent_at(const sotfs_t *fs, uint16_t type, uint32_t index, sotfs_cur
 /* Un trabajo de lectura por vez. Se lanza, se deja correr la E/S hasta que
  * sotfs_job_done() y se mira el resultado. */
 sotfs_err_t sotfs_read_record(sotfs_t *fs, const sotfs_cursor_t *at);
-sotfs_err_t sotfs_read_blob(sotfs_t *fs, const char *name);
 bool sotfs_job_busy(const sotfs_t *fs);
 bool sotfs_job_done(const sotfs_t *fs);
 /* Resultado de sotfs_read_record: SOTFS_OK y el registro, o SOTFS_E_CORRUPT. */
 sotfs_err_t sotfs_record_result(sotfs_t *fs, const sotfs_record_t **rec);
-/* Resultado de sotfs_read_blob: SOTFS_OK solo si el SHA-256 verificó. `data`
- * trae hasta SOTFS_BLOB_OUT_MAX bytes del principio del blob. */
-sotfs_err_t sotfs_blob_result(sotfs_t *fs, const sotfs_blob_info_t **info, const uint8_t **data, uint32_t *data_len);
-
-uint32_t sotfs_blob_count(const sotfs_t *fs);
-const sotfs_blob_info_t *sotfs_blob_at(const sotfs_t *fs, uint32_t index);
-
 /* Bytes de la bitácora ya persistidos y capacidad total. */
 uint64_t sotfs_used_bytes(const sotfs_t *fs);
 uint64_t sotfs_capacity_bytes(const sotfs_t *fs);

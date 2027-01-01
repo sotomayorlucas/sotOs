@@ -10,8 +10,11 @@
 | **v0.3** | Persistencia, recuperación y auditoría reproducible | hecha, con lo que quedó afuera anotado abajo |
 | **v0.4** | Segundo protocolo detrás de Mercury (DNP3) | hecha, con lo que quedó afuera anotado abajo |
 | **v0.5** | Portabilidad RISC-V (`rv64gc`) | hecha sobre QEMU, con lo que quedó afuera anotado abajo |
-| después de v0.5 | Resultados formales iniciales y material docente | pendiente, sin número de versión todavía |
-| **v1.0 Clementina** | Distribución estable, documentada y reproducible | pendiente |
+| **v0.6** | sotDB dentro de `sotfs`: evidencia transaccional y autenticada por hashes | hecha, con lo que quedó afuera anotado abajo |
+| **v0.7** | Verificación acotada: lo que se pueda comprobar con herramientas, dicho con su alcance | pendiente |
+| **v0.8** | Contratos con estado (P-13) | pendiente |
+| **v0.9** | Compatibilidad y escritorio; evidencia firmada | pendiente |
+| **v1.0 Clementina** | Cierre: contratos congelados, auditoría, distribución estable y reproducible | pendiente |
 
 ## Qué contiene cada una
 
@@ -132,10 +135,65 @@ hay son de QEMU y están dichas así). Está en
 propia al cerrar conexiones), `core/sotfs/` (una espera al arrancar, por otra
 carrera propia que la placa nueva dejó a la vista), el `Makefile` y `tests/`.
 
-**Después de v0.5.** Primeros resultados formales: el reconocedor generado
-(P-02), el SDF (P-12), contratos con estado (P-13), y el problema de x7 en
-LucAs (P-01). Antes eran la v0.5; se corrieron para dar lugar al segundo
-protocolo y todavía no tienen número de versión.
+**v0.6 · sotDB dentro de `sotfs`.** El motor de sotDB, que hasta acá era una
+biblioteca probada en el host, entra al sistema que arranca. Lo que entró
+(v0.6.0):
+
+- *Un borde mínimo entre C y Rust.* El motor se enlaza en el PD `sotfs` como
+  biblioteca estática `no_std`, sin `alloc`. `core/sotdb/src/` sigue sin
+  `unsafe`; el de la frontera está en un archivo, son ocho bloques y una
+  prueba los cuenta. El `Db` vive en memoria estática y se abre en el lugar.
+- *El disco, repartido.* `sotfs` sigue siendo el único cliente del driver de
+  bloques (I15 e I16 no cambiaron, y el SDF tampoco): parte el disco en dos
+  zonas fijas, la bitácora de eventos y las páginas de sotDB, y le da bloques
+  al motor esperando cada respuesta del driver. Una invariante nueva, I20,
+  fija cómo se planifica `sotfs` para que esa espera no demore a la frontera.
+- *Los `.mrepro` y los blobs, en sotDB.* Con claves ordenadas, un manifiesto
+  por blob y trozos de 1 KiB, en una transacción por artefacto. Los eventos de
+  la frontera siguen en la bitácora, que es la estructura que les conviene.
+- *`fs snapshot` y `fs verify`* en `sotsh`: fijar una generación, y recorrer
+  el árbol entero mostrando la generación confirmada y su raíz Merkle.
+- *Pruebas con el disco de verdad en contra.* QEMU muerto con una transacción
+  a medio escribir, un bit cambiado en una página, un superbloque vuelto
+  atrás, un disco con el formato viejo y un pánico provocado del motor, en las
+  dos arquitecturas; y un lector independiente de los formatos, en Python, que
+  verifica cada imagen por su cuenta.
+
+Lo que quedó afuera **a propósito**: un PD `sotdb` propio (era el plan de la
+"fase 2", más abajo; se resolvió sin agregar PDs), migrar discos del formato
+anterior (se rechazan sin tocarlos), y pasar los eventos a sotDB. Lo que
+quedó afuera **porque no hay con qué**: un `barrier` que el medio cumpla (no se
+comprobó que el pedido de vaciado tenga efecto en el medio;
+la durabilidad sigue siendo "escrito y releído igual"), y cualquier
+verificación que no sea una prueba (ni Kani ni Miri están instalados). Lo que
+quedó afuera **sin haberlo buscado**: detectar que el disco, o un superbloque,
+volvió a un estado anterior; firmar la raíz; cargar algo desde el disco al
+arrancar; y medir fuera de QEMU. Está en [OPEN_PROBLEMS.md](OPEN_PROBLEMS.md),
+P-11, y en [ARCHITECTURE.md](ARCHITECTURE.md), sección 6. Tocó `core/sotdb/`,
+`core/sotfs/`, `core/ipc_contracts/` (dos operaciones al final de
+`sot/fs_ctl.h`), `userland/sotsh/` (dos comandos), el `Makefile` y `tests/`.
+
+**Lo que sigue, en orden.**
+
+- **v0.7 · verificación acotada.** Lo que antes figuraba como "después de
+  v0.5": comprobar con herramientas, y decir con qué alcance, lo que hoy solo
+  tiene pruebas. Candidatos, de más chico a más grande: el deserializado y la
+  regla de partición de sotDB y su frontera con C; la etapa de enlace de DNP3
+  escrita a mano; el reconocedor generado (P-02); las invariantes del SDF
+  (P-12). Depende de poder instalar las herramientas; lo que no se pueda
+  correr se dice, no se simula.
+- **v0.8 · contratos con estado** (P-13): lo que DNP3 necesita y hoy se corta
+  (seleccionar y después operar, fragmentos, respuestas no solicitadas), sin
+  máquinas de estado escritas a mano en `gate.c`.
+- **v0.9 · compatibilidad y escritorio.** Software sin modificar por el camino
+  de sotHyper y `wayland_bridge` (principio 1), y evidencia firmada: la raíz
+  de sotDB con un contador, que es lo que falta para notar un disco vuelto
+  atrás, y cargar desde sotDB algo verificado por su hash.
+- **v1.0 · cierre.** Congelar contratos y formato en disco, auditar, y la
+  tabla final de qué tiene prueba formal, qué verificación acotada y qué solo
+  pruebas.
+
+El problema de x7 en LucAs (P-01) sigue sin versión.
 
 Fuera hasta nuevo aviso: daVE, y el perfil deception completo (personas, red
 sintética). Las dos cosas de las que dependía ese perfil ya están (sotHyper
@@ -212,7 +270,11 @@ Cada rama que agrega PDs, regiones o canales dice cómo queda el TCB en
   habla con el driver, con `mercury_gate` y con `sotsh_orch` (I16). Quien
   quiera persistir algo nuevo lo hace llegar por uno de esos caminos, no con
   un canal propio: así se resolvió el `.mrepro` de Shadow Twin, que persiste
-  el gate. Y un reloj nuevo no puede ser `timer_driver` (I18).
+  el gate. Y un reloj nuevo no puede ser `timer_driver` (I18). Desde v0.6
+  `sotfs` aloja a sotDB y espera al disco mirando la cola: se lo planifica por
+  debajo del driver de bloques, del gate y de la red, con presupuesto menor
+  que su período (I20). Quien le agregue trabajo a `sotfs` lo hace sin romper
+  eso.
 
 ### 5. Servir a dos comunidades
 
@@ -232,3 +294,96 @@ Cada rama que agrega PDs, regiones o canales dice cómo queda el TCB en
    entran a `system/clementina.system`.
 3. Nada entra a `main` sin `make test` en verde: invariantes del SDF, pruebas
    de host, `tests/langsec.sh` y el corte vertical en QEMU.
+
+## sotDB: cómo era el plan, y qué se hizo
+
+Un almacén clave-valor transaccional con la filosofía del resto del sistema:
+núcleo mínimo y auditable (B-Tree copy-on-write, superbloque dual, punteros
+Merkle), que no sabe de SQL ni de red. Avanzó en paralelo a v0.4 y v0.5 sin
+tocar el sistema que arranca, y **complementa a la bitácora de sotFS, no la
+reemplaza**: la bitácora sigue guardando los eventos; sotDB es para registros
+que hay que buscar por clave, modificar de forma atómica y poder volver atrás.
+
+Eran tres fases. La primera está hecha tal cual; la segunda se hizo en v0.6
+**de otra forma que la planeada**, y lo que sigue dice cuál era el plan y en
+qué se apartó; la tercera sigue pendiente. Los números de invariantes que cita
+esta sección (I14, I15, I16) se revisaron contra `tests/check_sdf.py` al
+integrar v0.6 y siguen siendo esos.
+
+**Fase 1 · el motor, en el host.** Hecha en `core/sotdb/` (rama
+`sotdb-fase1`): una biblioteca Rust `no_std` sin `unsafe`, sin `alloc` y sin
+dependencias, que habla con el disco por tres primitivas (`read_page`,
+`write_page`, `barrier`). Probada contra un disco hostil simulado, un modelo
+de referencia, corrupción de cada página, fuzzing y defectos plantados. Nada
+de eso es verificación formal. El detalle, los límites y lo que no se probó
+están en [core/sotdb/README.md](../core/sotdb/README.md). Su batería corre en
+`make test` desde v0.6.
+
+**Fase 2, como se hizo (v0.6).** sotDB no es un PD: es una biblioteca dentro
+de `sotfs`. De las tres salidas que el plan de abajo dejaba abiertas para "el
+disco" se tomó una cuarta: `sotfs` sigue siendo el único cliente del driver y
+reparte el dispositivo en dos zonas fijas. Así I15 e I16 quedan como estaban
+y no aparecen PDs, canales ni regiones nuevas. Se mantiene lo que el plan
+pedía: nunca en el camino caliente (el gate escribe en su anillo y no espera a
+nadie) y `sotfs` no entra al TCB de G1 a G5. Lo que el plan dejaba sin
+resolver sobre `barrier` se resolvió diciendo la verdad: no hay un vaciado
+comprobado hasta el medio, y la durabilidad es la de la relectura
+([core/sotfs/README.md](../core/sotfs/README.md)). Los eventos del gate no
+pasaron a sotDB; los `.mrepro` y los blobs, sí. No hubo perfil SDF propio
+porque el SDF no cambió.
+
+**Fase 2, como estaba planeada (no se hizo así).** Sobre seL4 no hay que
+reinventar aislamiento: `sotdb` sería un PD de Microkit con su propio espacio
+de direcciones, conectado solo por regiones compartidas y canales. El primer
+uso es guardar, indexados por clave, los eventos de `mercury_gate` y la
+evidencia de Shadow Twin, que hoy van a la bitácora de sotFS y solo se pueden
+leer en orden.
+
+- **Nunca en el camino caliente.** El gate sigue escribiendo en un anillo de
+  un solo escritor y avisando con una notificación; `sotdb` drena por lotes
+  cuando puede. Si `sotdb` se atrasa, se cuelga o no está, el anillo se llena
+  y es el gate quien descarta y cuenta, igual que hoy con sotFS. Ningún PD de
+  G1 o G2 hace una llamada protegida a `sotdb` ni espera su respuesta, y
+  `sotdb` no entra al TCB de G1 a G5.
+- **Perfil SDF propio primero** (`system/` aparte, como se hizo con la
+  nanoVM), con sus invariantes en `tests/check_sdf.py`, antes de entrar a
+  `clementina.system`.
+- **Problema abierto, sin resolver: el disco.** Hoy `sotfs` es el único
+  cliente de `virtio_blk_drv` y eso es una invariante comprobada (I15, I16).
+  Para que `sotdb` tenga dónde escribir hay, por lo menos, tres caminos: una
+  partición propia con su propio cliente de bloques (dos clientes del driver,
+  y hay que ver qué da sDDF para repartir un disco); un segundo disco
+  virtio-blk con su driver; o montarse sobre sotFS, que hoy es de solo agregar
+  y no ofrece sobrescribir un bloque, que es justo lo que el superbloque dual
+  necesita. Cada uno cambia I15 e I16 de forma distinta. Tampoco está resuelto
+  qué significa `barrier` en ese camino: sotFS hoy no le pide al dispositivo
+  que vacíe cachés, y sotDB depende de eso.
+- El borde con Microkit (el cliente de bloques, el drenado del anillo, el
+  `status`) es código nuevo fuera del núcleo, y es donde va a hacer falta
+  decidir C o Rust para el PD.
+
+**Fase 3 · estado y linaje de `orch` (pendiente).** Recién cuando la fase 2
+haya aguantado fallos reales: políticas, perfiles y tabla de slots del orquestador
+en sotDB, con vuelta atrás por generación (cada commit es una raíz; volver a
+una configuración anterior es volver a apuntar a ella) y la raíz Merkle como
+identidad de una configuración.
+
+- **La autorización la da seL4, no sotDB.** Cada cliente llega por su propio
+  canal, y la identidad del canal no se puede falsificar (por debajo es el
+  badge del endpoint). `sotdb` traduce canal a prefijo de claves y permisos
+  con una tabla fija, como la tabla de slots del gate: por ejemplo, `orch`
+  lee y escribe bajo `policy/`, el drenado del gate solo agrega bajo `ev/`.
+  Lo que sotDB tiene que demostrar por su cuenta se achica a dos cosas: que
+  esa traducción nunca cruza de un cliente a otro, y que el motor no corrompe
+  lo guardado ante cortes. La tabla tiene que coincidir con el SDF y
+  comprobarse como I14.
+- Para pedidos puntuales alcanza una llamada protegida más una página
+  compartida por cliente para lo que no entra en los registros del mensaje.
+- Es insumo de P-11 (cargar desde disco lo que hoy está embebido) y, si la
+  raíz se firma, de "autenticar lo persistido".
+
+**Lo que no está en el plan.** Parser o lenguaje de consultas, replicación,
+escritores concurrentes. Y, solo como posibilidad lejana: si alguna vez
+existiera una personalidad Windows (daVE, hoy fuera hasta nuevo aviso por el
+principio 1), su Registro es un árbol clave-valor transaccional por sesión y
+este motor sería el lugar natural para respaldarlo, con un prefijo por sesión.

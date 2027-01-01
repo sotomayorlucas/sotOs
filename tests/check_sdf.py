@@ -36,6 +36,9 @@ sobre LucAs, DNP3). Lo que se comprueba:
        mercury_shadow; timer_driver sigue siendo solo de la red
   I19  cada slot auditado tiene su gemelo, y un gemelo solo habla con mercury_shadow: no comparte
        nada con su slot real, con otro gemelo, con la red ni con el escritorio
+  I20  sotfs espera al disco sin demorar a la frontera: el driver de bloques, mercury_gate y
+       net_stack tienen más prioridad que él, su presupuesto es menor que su período, y tiene la
+       pila que necesita el motor de sotDB que aloja desde v0.6
   L    layout.h, vm_layout.h y el device tree del invitado coinciden con el SDF; las regiones
        con dirección física fija no se superponen
 
@@ -137,6 +140,7 @@ NANO_UNCONSUMED = {'mr_shadow_tap'}
 # ---- persistencia (v0.3) ----
 BLK_DRV = 'virtio_blk_drv'
 SOTFS = 'sotfs'
+SOTFS_STACK = 0x10000       # PD_STACK de tests/host/store_test.c: la pila contra la que se mide el camino de sotDB
 SOTFS_PEERS = {BLK_DRV, 'mercury_gate', 'sotsh_orch'}
 # Quiénes jamás pueden tener camino al driver del disco si no es a través de sotfs: todo lo
 # que corre o aloja código no confiable, el lado de la red y el escritorio.
@@ -169,11 +173,13 @@ TICK = 'shadow_tick'
 TICK_PERIOD_US = 100000         # 100 ms: lo que mercury/shadow_twin/shadow.c cuenta como un tick
 
 # Los defectos plantados del escritorio: 1 a 50 son del grafo (v0.1 a v0.4); 51 a 58, de la
-# placa (v0.5: device tree y memoria). En la placa sin slot 1 no se pueden plantar los que
-# nombran a su VMM, a su VM o a una región suya; ahí valen los demás, y 101 a 104 son propios.
+# placa (v0.5: device tree y memoria); 59 a 62, de cómo se planifica sotfs (v0.6: sotDB adentro).
+# En la placa sin slot 1 no se pueden plantar los que nombran a su VMM, a su VM o a una región
+# suya; ahí valen los demás, y 101 a 104 son propios.
 GRAPH_MUTANTS = tuple(range(1, 51))
 BOARD_MUTANTS = tuple(range(51, 59))
-MUTANTS = GRAPH_MUTANTS + BOARD_MUTANTS
+STORAGE_MUTANTS = tuple(range(59, 63))
+MUTANTS = GRAPH_MUTANTS + BOARD_MUTANTS + STORAGE_MUTANTS
 NEEDS_SLOT1 = {3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 35}
 RISCV_MUTANTS = tuple(m for m in MUTANTS if m not in NEEDS_SLOT1) + tuple(range(101, 105))
 NANO_MUTANTS = tuple(range(1, 13))
@@ -576,6 +582,15 @@ def load(mutant=0, p=None):
         regions['mmio_virtio_gpu'].set('phys_addr', hex(kernel_memory(p)[0][0] + 0x20000000))
     elif mutant == 58:   # el teclado y el puntero, en el transporte de la red: dos drivers sobre un dispositivo
         regions['mmio_virtio_input'].set('phys_addr', regions['mmio_virtio_net'].get('phys_addr'))
+    # ---- v0.6: sotDB dentro de sotfs, que ahora espera al disco mirando la cola ----
+    elif mutant == 59:   # sotfs con más prioridad que la frontera: su espera al disco la demoraría
+        node(root, SOTFS).set('priority', str(int(node(root, 'mercury_gate').get('priority')) + 1))
+    elif mutant == 60:   # el driver de bloques con menos prioridad que sotfs: no corre mientras sotfs lo espera
+        node(root, BLK_DRV).set('priority', str(int(node(root, SOTFS).get('priority')) - 1))
+    elif mutant == 61:   # sotfs con presupuesto igual al período: esperando al disco no le deja procesador a nadie de abajo
+        node(root, SOTFS).set('budget', node(root, SOTFS).get('period'))
+    elif mutant == 62:   # sotfs con la pila por defecto de Microkit: el motor de sotDB no entra
+        del node(root, SOTFS).attrib['stack_size']
     # ---- v0.5: la placa sin slot 1 (system/clementina_riscv64.system) ----
     elif mutant == 101:  # el gate mapea los anillos del slot 1, que acá no existe: lo daría por presente
         for suffix in ('a2b', 'a2b_ack', 'b2a', 'b2a_ack'):
@@ -754,6 +769,20 @@ def check(root, p=None):
     expect(int(tick.get('period', '0')) == TICK_PERIOD_US and 0 < int(tick.get('budget', '0')) < TICK_PERIOD_US,
            f"I18: {TICK} tiene budget {tick.get('budget')} y period {tick.get('period')}")
     expect(adj['timer_driver'] == {'net_stack'}, f"I18: timer_driver esta conectado a {sorted(adj['timer_driver'])}")
+
+    # I20. sotfs espera al disco sin demorar a la frontera (v0.6). Desde que aloja a sotDB, sotfs
+    # espera cada respuesta del driver mirando la cola y cediendo el procesador (sotfs_pd.c,
+    # disk_sync). Eso es inocuo solo si el driver tiene más prioridad (corre apenas lo avisan), si
+    # la frontera y la red también (un sotfs que espera nunca las demora) y si su presupuesto es
+    # menor que su período (no se queda con el procesador de los de abajo). Y el motor necesita
+    # la pila contra la que mide tests/host/store_test.c.
+    fs = node(root, SOTFS)
+    priority = {pd: int(node(root, pd).get('priority')) for pd in (SOTFS, BLK_DRV, 'mercury_gate', 'net_stack')}
+    for above in (BLK_DRV, 'mercury_gate', 'net_stack'):
+        expect(priority[above] > priority[SOTFS], f'I20: {above} (prioridad {priority[above]}) no esta por encima de {SOTFS} ({priority[SOTFS]})')
+    expect(0 < int(fs.get('budget', '0')) < int(fs.get('period', '0')),
+           f"I20: {SOTFS} tiene budget {fs.get('budget')} y period {fs.get('period')}")
+    expect(int(fs.get('stack_size', '0'), 16) >= SOTFS_STACK, f"I20: la pila de {SOTFS} es {fs.get('stack_size')}, menos de {SOTFS_STACK:#x}")
 
     # I19. Shadow Twin. Cada slot auditado tiene su gemelo; mercury_shadow lo ve por los canales
     # y símbolos que usa shadow.c; y un gemelo no tiene más mundo que mercury_shadow y su sotBox.
@@ -1242,12 +1271,12 @@ def main():
             profile.board_name, ' y contra el del %s de este host' % profile.board['QEMU'] if isinstance(live, DeviceTree)
             else '; contra el de QEMU: OMITIDA (%s)' % live))
     failed = run('el escritorio', lambda root: check(root, aarch64), lambda n=0: load(n, aarch64), MUTANTS,
-                 'check_sdf: ok, escritorio unificado en qemu_virt_aarch64 (19 invariantes, 3 de placa, %d constantes de layout y '
+                 'check_sdf: ok, escritorio unificado en qemu_virt_aarch64 (20 invariantes, 3 de placa, %d constantes de layout y '
                  'device tree, ' % len(aarch64.layout_pairs) + '%d de %d mutantes detectados)')
     failed = failed or run('el perfil nanoVM', nano_check, nano_load, NANO_MUTANTS,
                            'check_sdf: ok, perfil nanoVM (9 invariantes, layout y device tree, %d de %d mutantes detectados)')
     return failed or run('el escritorio en RISC-V', lambda root: check(root, riscv64), lambda n=0: load(n, riscv64), RISCV_MUTANTS,
-                         'check_sdf: ok, escritorio sin slot 1 en qemu_virt_riscv64 (19 invariantes, R1 y R2, 3 de placa, %d constantes '
+                         'check_sdf: ok, escritorio sin slot 1 en qemu_virt_riscv64 (20 invariantes, R1 y R2, 3 de placa, %d constantes '
                          'de layout y device tree, ' % len(riscv64.layout_pairs) + '%d de %d mutantes detectados)')
 
 
