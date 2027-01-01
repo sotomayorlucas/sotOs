@@ -71,7 +71,7 @@ IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf z_core.elf z_wm.elf sotos_term
           lucas_slot.elf lucas_slot2.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf twin_slot2.elf \
           lucas_slot3.elf twin_slot3.elf \
           sot_launcher.elf mercury_ui.elf \
-          virtio_blk_drv.elf sotfs.elf shadow_tick.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf) $(if $(HAS_DAVE),dave_slot.elf)
+          virtio_blk_drv.elf sotfs.elf shadow_tick.elf sot_trace.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf) $(if $(HAS_DAVE),dave_slot.elf)
 ELFS   := $(addprefix $(B)/,$(IMAGES))
 
 all: $(B)/loader.img
@@ -209,6 +209,10 @@ SOTFS_OBJ := $(patsubst %,$(O)/core/sotfs/%.o,sotfs_pd sotfs store crc64) $(O)/m
 $(O)/core/sotfs/%.o: CFLAGS += $(SOTFS_CFLAGS)
 $(B)/sotfs.elf: $(SOTFS_OBJ) $(B)/sotdb_ffi/libsotdb_ffi.a $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) --gc-sections $(filter %.o,$^) $(B)/sotdb_ffi/libsotdb_ffi.a $(LIBS) -o $@
+# sotTrace (v1.3): el PD que junta los registros de eventos en uno solo, numerado y encadenado con SHA-256.
+$(O)/core/sottrace/%.o: CFLAGS += -Imercury/capsules
+$(B)/sot_trace.elf: $(O)/core/sottrace/trace_pd.o $(O)/core/sottrace/trace.o $(O)/mercury/capsules/sha256.o $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) --gc-sections $(filter %.o,$^) $(LIBS) -o $@
 # La imagen de prueba del pánico: el mismo sistema, con un sotfs que al recibir `fs verify`
 # provoca un pánico del motor de sotDB. No es la imagen que se usa ni la que se distribuye.
 $(O)/core/sotfs/sotfs_pd_probe.o: core/sotfs/sotfs_pd.c
@@ -723,6 +727,14 @@ $(B)/guest/dnp3_fuzz.elf: tests/fuzz/dnp3_fuzz.c mercury/dnp3/dnp3_link.c mercur
 	$(Q)$(CC) $(GCFLAGS) -Imercury/dnp3 -Wall -c -o $(B)/guest/fuzz/dnp3_fuzz.o tests/fuzz/dnp3_fuzz.c
 	$(Q)$(CC) $(GCFLAGS) -Imercury/dnp3 -Wall -c -o $(B)/guest/fuzz/dnp3_link.o mercury/dnp3/dnp3_link.c
 	$(Q)$(LD) -static -T $(GUEST)/link.ld $(B)/guest/fuzz/dnp3_fuzz.o $(B)/guest/fuzz/dnp3_link.o $(B)/guest/linux_libc.o $(B)/guest/crt0.o -o $@
+# sotTrace (v1.3): juntar, numerar y encadenar. Las dos variables son para tests/trace_mutants.py.
+TRACE_C ?= core/sottrace/trace.c
+TRACE_TEST ?= $(B)/host/trace_test
+$(TRACE_TEST): tests/host/trace_test.c $(TRACE_C) core/sottrace/trace.h core/ipc_contracts/include/sot/trace.h mercury/capsules/sha256.c
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Icore/ipc_contracts/include -Icore/sottrace -Imercury/capsules \
+	    -o $@ tests/host/trace_test.c $(TRACE_C) mercury/capsules/sha256.c
+
 # Slots señuelo (v1.2): la huella de red y la demora (net_stack), y la fidelidad de los señuelos (gate).
 # Las tres variables son para tests/persona_mutants.py, que la arma con una copia de las fuentes con un
 # defecto plantado.
@@ -814,7 +826,7 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(B)/host/image_test $(B)/host/persona_test $(B)/host/zserver_test $(B)/host/dnp3_fuzz $(B)/guest/dnp3_fuzz.elf $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(B)/host/image_test $(B)/host/persona_test $(B)/host/trace_test $(B)/host/zserver_test $(B)/host/dnp3_fuzz $(B)/guest/dnp3_fuzz.elf $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf $(B)/guest/kv_server.elf
 # Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).

@@ -209,6 +209,8 @@ static void cmd_help(void)
         "  fs blobs | fs put <nombre> <texto> | fs get <nombre>   almacen verificado por SHA-256\r\n"
         "  fs snapshot [release]        sotDB: fija la generacion confirmada y la informa; release suelta las fijadas\r\n"
         "  fs verify                    sotDB: recorre y verifica el arbol entero; muestra generacion y raiz Merkle\r\n"
+        "  trace tail [n] | trace slot <n>   sotTrace: lo ultimo que paso, de todas las fuentes o de un slot\r\n"
+        "  trace status | trace export [n]   cuanto se junto y se perdio; y el paquete forense firmado, por el serie\r\n"
         "  history | clear | help\r\n"
         "Teclas de Z Server: Super+Tab foco, Super+Space lanzador, Super+Esc operador, Super+1..4 escritorio\r\n"
         "  (con Shift: manda la ventana), Super+Enter autoriza un pegado entre dominios. En la terminal:\r\n"
@@ -288,8 +290,10 @@ static void cmd_slot(char **av, int ac)
         ask(alias, SOT_CTL_STATUS, 0, 0);
     } else if (!strcmp(verb, "start") || !strcmp(verb, "reset")) {
         ask(alias, SOT_CTL_SLOT_START, 0, 0);
+        orch_trace(SOT_MEV_SLOT_START, (uint8_t)(av[0][0] - '0'), 0);
     } else if (!strcmp(verb, "stop")) {
         ask(alias, SOT_CTL_SLOT_STOP, 0, 0);
+        orch_trace(SOT_MEV_SLOT_STOP, (uint8_t)(av[0][0] - '0'), 0);
     } else if (!strcmp(verb, "load") && ac == 3 && !strcmp(av[2], "builtin")) {
         ask(alias, SOT_CTL_SLOT_IMAGE, 0, 0);       /* que olvide la imagen cargada */
     } else if (!strcmp(verb, "load") && ac == 3) {
@@ -379,6 +383,24 @@ static void cmd_fs(char **av, int ac)
     }
 }
 
+/* `trace ...`: sotTrace (sot/trace.h). Los registros recientes los contesta sot_trace, de su
+ * memoria; el paquete firmado lo arma sotfs con lo que hay guardado en sotDB. */
+static void cmd_trace(char **av, int ac)
+{
+    const char *sub = ac > 0 ? av[0] : "tail";
+    if (!strcmp(sub, "tail") && ac <= 2) {
+        ask("trace", SOT_CTL_TRACE_TAIL, ac > 1 ? parse_small(av[1]) : 0, 0);
+    } else if (!strcmp(sub, "slot") && ac == 2 && av[1][0] >= '0' && av[1][0] <= '9' && !av[1][1]) {
+        ask("trace", SOT_CTL_TRACE_SLOT, (uint32_t)(av[1][0] - '0'), 0);
+    } else if (!strcmp(sub, "status") && ac == 1) {
+        ask("trace", SOT_CTL_STATUS, 0, 0);
+    } else if (!strcmp(sub, "export") && ac <= 2) {
+        ask("fs", SOT_CTL_FS_TRACE, ac > 1 ? parse_small(av[1]) : 0, 0);
+    } else {
+        out("uso: trace tail [n]|slot <n>|status|export [n]\r\n");
+    }
+}
+
 /* El número de `slot<n>`, o -1 si no tiene esa forma. Qué slots existen lo decide el gate. */
 static int slot_number(const char *s)
 {
@@ -447,6 +469,8 @@ static void execute(char *s)
         cmd_slot(av + 1, ac - 1);
     } else if (!strcmp(av[0], "fs")) {
         cmd_fs(av + 1, ac - 1);
+    } else if (!strcmp(av[0], "trace")) {
+        cmd_trace(av + 1, ac - 1);
     } else {
         out("sotsh: comando desconocido: "); out(av[0]); out(" (proba 'help')\r\n");
     }
@@ -512,6 +536,10 @@ static void on_response(orch_peer_t *p)
         if (load == IMAGE_LOAD_NOT_MINE && r.op == SOT_CTL_FS_CHUNK) continue;   /* de una carga abandonada con Ctrl-C */
         if (r.op == SOT_CTL_EVENT) {
             out("\r\033[K");
+            int slot = slot_number(p->alias);
+            if (slot >= 0) {
+                orch_trace(SOT_MEV_SLOT_STATE, (uint8_t)slot, r.status);
+            }
         }
         out("\033[33m["); out(p->alias); out("]\033[0m ");
         if (r.status != SOT_CTL_OK) { out("\033[31mrechazado ("); out_u(r.status); out(")\033[0m "); }

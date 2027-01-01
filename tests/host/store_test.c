@@ -266,6 +266,40 @@ static void test_mrepro(void)
     CHECK(verifies(), "el arbol entero verifica");
 }
 
+/* Los registros de sotTrace (v1.3): el almacén los guarda de a lotes, sin interpretarlos. */
+static void test_trace(void)
+{
+    uint8_t batch[(STORE_TRACE_BATCH + 1) * STORE_TRACE_BYTES], out[STORE_TRACE_BYTES];
+    sotdb_info_t before, after;
+    for (uint32_t i = 0; i < sizeof batch; i++) {
+        batch[i] = (uint8_t)(i * 7 + i / STORE_TRACE_BYTES);
+    }
+    fresh(ZONE_PAGES);
+    CHECK(store_trace_count(&st) == 0 && store_trace_get(&st, 1, out) == STORE_E_NOTFOUND, "sin registros de sotTrace todavia");
+    store_info(&st, &before);
+    CHECK(store_trace_put(&st, batch, 5) == STORE_OK && store_trace_count(&st) == 5, "un lote de cinco registros se guarda");
+    store_info(&st, &after);
+    CHECK(after.generation == before.generation + 1 && after.keys == before.keys + 6,
+          "en UNA transaccion: una generacion mas, cinco claves y el contador");
+    bool same = true;
+    for (uint32_t i = 0; i < 5; i++) {
+        same = same && store_trace_get(&st, i + 1, out) == STORE_OK && !memcmp(out, batch + i * STORE_TRACE_BYTES, STORE_TRACE_BYTES);
+    }
+    CHECK(same, "y cada uno se lee por su posicion, byte a byte, en el orden en que llego");
+    CHECK(store_trace_get(&st, 6, out) == STORE_E_NOTFOUND && store_trace_get(&st, 0, out) == STORE_E_NOTFOUND, "una posicion que no existe no se encuentra");
+    CHECK(store_trace_put(&st, batch, 0) == STORE_E_INVAL && store_trace_put(&st, batch, STORE_TRACE_BATCH + 1) == STORE_E_INVAL
+          && store_trace_count(&st) == 5, "un lote vacio o mas grande que el tope se rechaza y no gasta posiciones");
+    CHECK(store_trace_put(&st, batch + 5 * STORE_TRACE_BYTES, STORE_TRACE_BATCH - 5) == STORE_OK && store_trace_count(&st) == STORE_TRACE_BATCH,
+          "el lote siguiente sigue donde quedo el anterior");
+    CHECK(keys_with_prefix("trace/") == STORE_TRACE_BATCH && keys_with_prefix("meta/") == 1, "las claves son las de store.h: bajo trace/ y su contador");
+    CHECK(put_artifacts(0, 2) && store_mrepro_count(&st) == 2 && store_trace_count(&st) == STORE_TRACE_BATCH,
+          "los .mrepro y los registros de sotTrace no se pisan: cada uno con su contador");
+    CHECK(reboot() == STORE_OK && store_trace_count(&st) == STORE_TRACE_BATCH && store_trace_get(&st, STORE_TRACE_BATCH, out) == STORE_OK
+          && !memcmp(out, batch + (STORE_TRACE_BATCH - 1) * STORE_TRACE_BYTES, STORE_TRACE_BYTES),
+          "al reabrir estan todos, y la posicion sigue donde iba");
+    CHECK(store_trace_put(&st, batch, 1) == STORE_OK && store_trace_count(&st) == STORE_TRACE_BATCH + 1 && verifies(), "y el arbol entero verifica");
+}
+
 static void test_blobs(void)
 {
     store_blob_info_t info;
@@ -849,6 +883,7 @@ int main(int argc, char **argv)
     fill(big_c, sizeof big_c, 3);
     if (argc == 3 && !strcmp(argv[1], "--dump")) return dump(argv[2]);
     test_mrepro();
+    test_trace();
     test_blobs();
     test_interrupted_writes();
     test_bit_flips();

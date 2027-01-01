@@ -177,6 +177,19 @@
   <memory_region name="mr_blkq_resp"       size="0x1000" />
   <memory_region name="mr_fs_gate_log"     size="0x7000" />
   <memory_region name="mr_fs_gate_log_ack" size="0x1000" />
+
+  <!-- sotTrace (v1.3, sot/trace.h). sot_trace lee los registros de eventos de la frontera y de
+       Shadow Twin (mr_merc_events, mr_shadow_events) y estos dos, que escriben z_core y
+       sotsh_orch: cada uno con un solo escritor, todos en solo lectura para sot_trace. Lo que
+       arma va por un anillo a sotfs, que lo guarda en sotDB. -->
+  <memory_region name="mr_trace_zcore_events" size="0x8000" />
+  <memory_region name="mr_trace_orch_events"  size="0x8000" />
+  <memory_region name="mr_trace_fs"     size="0x7000" />
+  <memory_region name="mr_trace_fs_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shell_trace_a2b" size="0x3000" />
+  <memory_region name="mr_ctl_shell_trace_a2b_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shell_trace_b2a" size="0x3000" />
+  <memory_region name="mr_ctl_shell_trace_b2a_ack" size="0x1000" />
   <memory_region name="mr_ctl_shell_fs_a2b" size="0x3000" />
   <memory_region name="mr_ctl_shell_fs_a2b_ack" size="0x1000" />
   <memory_region name="mr_ctl_shell_fs_b2a" size="0x3000" />
@@ -555,10 +568,33 @@
     <setvar symbol="blk_data_paddr" region_paddr="mr_blk_data" />
     <map mr="mr_fs_gate_log"     vaddr="0x40020000" perms="r"  setvar_vaddr="gate_log_vaddr" />
     <map mr="mr_fs_gate_log_ack" vaddr="0x40027000" perms="rw" />
+    <map mr="mr_trace_fs"     vaddr="0x40030000" perms="r"  setvar_vaddr="trace_vaddr" />
+    <map mr="mr_trace_fs_ack" vaddr="0x40037000" perms="rw" />
     <map mr="mr_ctl_shell_fs_a2b" vaddr="0x40010000" perms="r" setvar_vaddr="ctl_vaddr" />
     <map mr="mr_ctl_shell_fs_a2b_ack" vaddr="0x40013000" perms="rw" />
     <map mr="mr_ctl_shell_fs_b2a" vaddr="0x40014000" perms="rw" />
     <map mr="mr_ctl_shell_fs_b2a_ack" vaddr="0x40017000" perms="r" />
+  </protection_domain>
+
+  <!-- sotTrace (v1.3): junta en un solo registro, numerado y encadenado, lo que anotan la
+       frontera, Shadow Twin, z_core y sotsh_orch. Solo lee: no tiene canal hacia ninguna de sus
+       fuentes, ni red, ni pantalla, ni teclado (tests/check_sdf.py, I23). Lo despierta su tic,
+       diez veces por segundo, que es el mismo programa que el del watchdog de Shadow Twin. -->
+  <protection_domain name="sot_trace" priority="185" budget="1000" period="10000">
+    <program_image path="sot_trace.elf" />
+    <map mr="mr_merc_events"        vaddr="0x40000000" perms="r" setvar_vaddr="gate_events_vaddr" />
+    <map mr="mr_shadow_events"      vaddr="0x40010000" perms="r" setvar_vaddr="shadow_events_vaddr" />
+    <map mr="mr_trace_zcore_events" vaddr="0x40020000" perms="r" setvar_vaddr="zcore_events_vaddr" />
+    <map mr="mr_trace_orch_events"  vaddr="0x40030000" perms="r" setvar_vaddr="orch_events_vaddr" />
+    <map mr="mr_trace_fs"     vaddr="0x40040000" perms="rw" setvar_vaddr="fs_vaddr" />
+    <map mr="mr_trace_fs_ack" vaddr="0x40047000" perms="r" />
+    <map mr="mr_ctl_shell_trace_a2b" vaddr="0x40050000" perms="r" setvar_vaddr="ctl_vaddr" />
+    <map mr="mr_ctl_shell_trace_a2b_ack" vaddr="0x40053000" perms="rw" />
+    <map mr="mr_ctl_shell_trace_b2a" vaddr="0x40054000" perms="rw" />
+    <map mr="mr_ctl_shell_trace_b2a_ack" vaddr="0x40057000" perms="r" />
+  </protection_domain>
+  <protection_domain name="trace_tick" priority="186" budget="500" period="100000">
+    <program_image path="shadow_tick.elf" />
   </protection_domain>
 
   <!-- Lanzador: solo puede pedirle a sotsh_orch que ejecute una línea. -->
@@ -666,6 +702,7 @@
          puede reiniciar. No mapea píxeles, ni la pantalla, ni la entrada: solo su anillo de
          eventos, su escena, y un canal con z-core. Menos prioridad que z-core: aunque gire
          sin parar no le saca el procesador. -->
+    <map mr="mr_trace_zcore_events" vaddr="0x53000000" perms="rw" setvar_vaddr="trace_events_vaddr" />
     <protection_domain name="z_wm" id="0" priority="195" budget="2000" period="10000" stack_size="0x10000">
       <program_image path="z_wm.elf" />
       <map mr="mr_z_wm_events"     vaddr="0x40000000" perms="r"  setvar_vaddr="events_vaddr" />
@@ -709,6 +746,11 @@
     <map mr="mr_ctl_shell_slot3_a2b_ack" vaddr="0x40093000" perms="r" />
     <map mr="mr_ctl_shell_slot3_b2a" vaddr="0x40094000" perms="r" />
     <map mr="mr_ctl_shell_slot3_b2a_ack" vaddr="0x40097000" perms="rw" />
+    <map mr="mr_ctl_shell_trace_a2b" vaddr="0x400b0000" perms="rw" setvar_vaddr="ctl_trace_vaddr" />
+    <map mr="mr_ctl_shell_trace_a2b_ack" vaddr="0x400b3000" perms="r" />
+    <map mr="mr_ctl_shell_trace_b2a" vaddr="0x400b4000" perms="r" />
+    <map mr="mr_ctl_shell_trace_b2a_ack" vaddr="0x400b7000" perms="rw" />
+    <map mr="mr_trace_orch_events" vaddr="0x400c0000" perms="rw" setvar_vaddr="trace_events_vaddr" />
   </protection_domain>
 
   <!-- Emulador de terminal: bytes con sotsh_orch, ventana con el compositor, nada más. -->
@@ -888,5 +930,18 @@
   <channel>
     <end pd="z_tick" id="1" />
     <end pd="z_core" id="6" />
+  </channel>
+  <!-- sotTrace: su tic, el aviso a sotfs de que hay registros para guardar, y el control desde sotsh. -->
+  <channel>
+    <end pd="trace_tick" id="1" />
+    <end pd="sot_trace"  id="1" />
+  </channel>
+  <channel>
+    <end pd="sot_trace" id="2" />
+    <end pd="sotfs"     id="4" />
+  </channel>
+  <channel>
+    <end pd="sot_trace"  id="3" />
+    <end pd="sotsh_orch" id="11" />
   </channel>
 </system>

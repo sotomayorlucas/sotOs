@@ -673,6 +673,108 @@ rechazado; esto, qué slots pagan por parecer un equipo. Un señuelo completo es
 un slot con perfil de red, cerrado con `mercury attenuate slotN none`, con el
 gate en deception: ahí contesta todo el gate, desde la tabla.
 
+**Cada señuelo es otro host** (v1.3). Hasta v1.2 todos los slots compartían una
+dirección, y eso solo ya delataba al señuelo: un equipo no tiene dos pilas de
+red. Desde v1.3 cada slot señuelo tiene su dirección IP
+(`L_SLOT_IPS` en [layout.h](../system/include/layout.h)):
+
+| Dirección | Quién contesta ahí | Cómo contesta |
+|---|---|---|
+| `10.0.2.15` | los slots de producción (0, 1 y 2) | la pila tal cual: TTL 255, sin opciones |
+| `10.0.2.16` | el slot 3, y nadie más | como su perfil `linux`: TTL 64 en **todo** lo que sale de esa dirección |
+| `10.0.2.17` | el slot 4, y nadie más | como su perfil `plc`: TTL 30 en todo |
+
+Son tres interfaces de lwIP sobre la misma placa. Cada señuelo escucha solo en
+su dirección: su puerto no existe en las otras dos, y en la suya no existe
+ningún otro. El TTL del perfil ya no se pone conexión por conexión: se pone a la
+salida, a **todo** paquete cuya dirección de origen es la de un señuelo. Así
+también lo llevan el eco de un `ping`, el RST de un puerto cerrado y el de una
+conexión desconocida, que en v1.2 salían con el TTL de la pila. Sigue siendo
+`net_stack`, fuera de la frontera: el gate no sabe de direcciones, enruta por
+puerto como antes.
+
+**3.17 sotTrace: un solo registro de lo que pasó, que se puede comprobar afuera**
+(v1.3, [sot/trace.h](../core/ipc_contracts/include/sot/trace.h),
+[core/sottrace/](../core/sottrace/trace.c)). Hasta v1.2 cada PD contaba lo suyo
+en su propia página de eventos: la frontera en una, Shadow Twin en otra, y lo
+que hacían el escritorio o el operador no quedaba en ninguna. Para reconstruir
+un incidente había que juntar cuatro relatos a mano. `sot_trace` es un PD que
+los junta:
+
+```
+ mercury_gate ───┐  cada fuente escribe SU página de eventos, como antes
+ mercury_shadow ─┤  (un solo escritor); sot_trace las mapea en SOLO LECTURA
+ z_core ─────────┼──► sot_trace ──► anillo ──► sotfs ──► sotDB ("trace/")
+ sotsh_orch ─────┘    numera y                            └─► trace export: JSONL firmado
+                      encadena            trace_tick ─► (lo despierta cada 100 ms)
+```
+
+Lo que hay que mirar es lo que **no** hay. `sot_trace` no tiene canal hacia
+ninguna de sus fuentes ni escribe nada que ellas lean. El gate no sabe que
+existe: no le avisa, no lo espera, y su código no cambió una línea por esto. Lo
+despierta un tic propio, el mismo programa que le da el pulso al watchdog de
+Shadow Twin. Por eso agregar sotTrace no le suma nada a lo que hay que creerle a
+la frontera. Si `sot_trace` se cuelga o falta, se pierde el registro y nada más:
+el tráfico sigue.
+
+Qué queda registrado. Cada renglón es un `sot_trace_rec_t` de 112 bytes: el
+evento tal cual lo escribió su fuente, de quién es, un número y un hash.
+
+| Fuente | Qué anota |
+|---|---|
+| `mercury_gate` | cada mensaje aceptado, cada rechazo, cada pedido que frenó la atenuación, cada señuelo contestado, cada cambio de atenuación o de perfil; con el slot, la conexión, el largo y los primeros bytes |
+| `mercury_shadow` | cada diferencial: Tipo I (el parser y la implementación no coinciden), Tipo II (el slot y su gemelo contestaron distinto), y el gemelo reiniciado por el watchdog |
+| `z_core` | la captura señuelo que recibió un cliente que no es el operador, un pegado entre dominios bloqueado o autorizado, y cada reinicio de `z_wm`, por falta o por colgarse |
+| `sotsh_orch` | cada slot que el operador arranca, detiene o reinicia, y cada cambio de estado que avisa un slot |
+
+No se guardan las aperturas y cierres de conexión ni las respuestas que salen
+bien: son la mayoría del tráfico y no dicen nada que no diga ya el pedido.
+
+Tres propiedades, y cómo se sostienen:
+
+1. **El número no tiene saltos.** `seq` empieza en 1 en cada arranque y sube de
+   a uno. Si una fuente escribió más rápido de lo que `sot_trace` leyó y pisó
+   eventos, eso no se esconde: queda un registro `PERDIDOS` con la cantidad, y
+   es parte de la cadena.
+2. **Cada registro compromete a los anteriores.** Su hash es SHA-256 del hash
+   anterior, su número, su fuente y su evento. Sacar, cambiar o reordenar uno
+   cambia todos los que siguen.
+3. **Una fuente no puede hacerse pasar por otra.** El campo `source` no lo
+   escribe la fuente: lo pone `sot_trace` según de qué página leyó.
+
+`sotfs` guarda cada registro en sotDB, de a lotes, cada lote en una transacción
+(la misma base de la sección 3.8; las claves van bajo `trace/`). Al guardarlo le
+pone el número de montaje, que es lo que ordena entre arranques. En `sotsh`:
+
+```
+> trace tail 5          los últimos cinco, de todas las fuentes
+sot_trace: #7 gate RECHAZA slot=0 c1 st=3 12b 000100000006010300000002 9c41d07e2b1a
+sot_trace: #8 shadow TIPO-I slot=0 ...
+> trace slot 3          solo lo que pasó en el slot 3
+> trace status          cuántos registros van, y por fuente cuántos eventos leyó y cuántos se perdieron
+> trace export          el paquete forense, por el puerto serie
+```
+
+`trace export` saca un renglón JSON por registro y, al final, una firma Ed25519
+de `sotfs` sobre cinco cosas: cuántos registros son, desde qué posición, el
+SHA-256 de todos ellos tal como están guardados, y **la generación y la raíz
+Merkle de sotDB** de donde salieron. Afuera, con la clave pública y sin nada de
+sotOs:
+
+```sh
+python3 tools/verify_forensic_bundle.py --key build/gen/keys/sotfs_pk.h serie.log
+```
+
+[verify_forensic_bundle.py](../tools/verify_forensic_bundle.py) comprueba la
+firma, que estén todos, la cadena de cada arranque de punta a punta, y que lo
+que dice cada renglón en letras sea lo que dice el evento crudo. No comparte
+código con el sistema: el formato está escrito de nuevo ahí.
+
+Para verlo andar con un solo comando: `python3 tests/trace_qemu.py`. Arranca el
+sistema, provoca un evento de cada clase, exporta, verifica, falsifica el
+paquete de cinco maneras y comprueba que ninguna pasa, y arranca de nuevo con el
+mismo disco. Lo que sotTrace **no** prueba está en la sección 6.
+
 ## 4. El escritorio
 
 **Identidad por canal** ([userland/zserver/core_main.c](../userland/zserver/core_main.c)).

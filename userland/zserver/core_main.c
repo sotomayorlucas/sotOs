@@ -55,6 +55,7 @@
 #include <sot/mercury_status.h>
 #include <sot/zsurface.h>
 #include <sot/zwm.h>
+#include <sot/trace.h>
 #include "layout.h"
 #include "gfx.h"
 #include "gpu_backend.h"
@@ -87,6 +88,7 @@ uintptr_t fb_vaddr;
 uintptr_t input_ring_vaddr;
 uintptr_t mercury_status_vaddr;
 uintptr_t wm_events_vaddr, wm_scene_vaddr;
+uintptr_t trace_events_vaddr;      /* el registro de z_core para sotTrace (sot/trace.h); 0 si el SDF no lo tiene */
 uintptr_t wl_term_ctrl_vaddr, wl_term_shm_vaddr, z_term_surf_vaddr, z_term_done_vaddr;
 uintptr_t wl_launcher_ctrl_vaddr, wl_launcher_shm_vaddr, z_launcher_surf_vaddr, z_launcher_done_vaddr;
 uintptr_t wl_mercui_ctrl_vaddr, wl_mercui_shm_vaddr, z_mercui_surf_vaddr, z_mercui_done_vaddr;
@@ -153,6 +155,31 @@ static client_t clients[NCLIENTS] = {
       .ctrl_p = &wl_slot1c_ctrl_vaddr, .shm_p = &wl_slot1c_shm_vaddr, .surf_p = &z_slot1c_surf_vaddr,
       .done_p = &z_slot1c_done_vaddr, .cap_p = &no_capture, .float_w = 400, .float_h = 300 },
 };
+
+/* Lo que z_core deja anotado para sotTrace (sot/trace.h): qué hizo con un cliente que no es de
+ * confianza, y cuándo reinició a z_wm. Es una página que solo z_core escribe; sot_trace la lee.
+ * Anotar no espera a nadie: si nadie la lee, los eventos viejos se pisan. */
+static sot_mev_log_t *trace_log;
+
+static void trace_note(uint8_t kind, const client_t *c, uint32_t n, uint16_t other)
+{
+    sot_mev_t e;
+    if (!trace_log) return;
+    memset(&e, 0, sizeof e);
+    e.kind = kind;
+    e.slot = SOT_TRACE_NO_SLOT;
+    e.conn = 0xffff;
+    e.field = other;
+    e.len = n;
+    if (c) {
+        e.conn = (uint16_t)(c - clients);
+        e.status = (uint16_t)c->trust;
+        if (!strncmp(c->label, "slot", 4) && c->label[4] >= '0' && c->label[4] <= '9') {
+            e.slot = (uint8_t)(c->label[4] - '0');
+        }
+    }
+    sot_mev_put(trace_log, &e);
+}
 
 /* Una ventana es (cliente, superficie): su lugar en la vista sale de los dos. */
 _Static_assert(NCLIENTS * WLS_MAX_SURFACES <= SCENE_MAX_WIN, "la vista no tiene lugar para todas las ventanas");
@@ -682,7 +709,7 @@ static void wm_scene_poll(void)
 
 /* z-wm falló o no contesta: se lo reinicia. Las ventanas, sus buffers y la
  * pantalla son de z-core y no se tocan. */
-static void wm_restart(const char *why)
+static void wm_restart(const char *why, uint8_t kind)
 {
     microkit_pd_stop(WM_CHILD);
     microkit_pd_restart(WM_CHILD, Z_WM_ENTRY);
@@ -693,6 +720,7 @@ static void wm_restart(const char *why)
     wm.resync = true;
     wm_grab = false;
     sddf_dprintf("z_core: z_wm %s: reiniciado (#%lu); se sigue componiendo con la ultima escena valida\n", why, wm.restarts);
+    trace_note(kind, NULL, (uint32_t)wm.restarts, 0xffff);
 }
 
 static void wm_tick(void)
@@ -703,7 +731,7 @@ static void wm_tick(void)
     if (wm.sent != wm.acked) {
         if (++wm.waiting > WM_TIMEOUT_TICKS) {
             wm.hangs++;
-            wm_restart("no contesta");
+            wm_restart("no contesta", SOT_MEV_Z_WM_HANG);
         }
     } else {
         wm.waiting = 0;
@@ -722,7 +750,7 @@ seL4_Bool fault(microkit_child child, microkit_msginfo msginfo, microkit_msginfo
     (void)reply_msginfo;
     if (child == WM_CHILD) {
         wm.faults++;
-        wm_restart("falto");
+        wm_restart("falto", SOT_MEV_Z_WM_FAULT);
         gpu_backend_present(&gpu);
     }
     return seL4_False;
@@ -968,6 +996,9 @@ static void serve_capture(client_t *c, uint32_t request)
     c->captures++;
     sddf_dprintf("z_core: captura pedida por %s (dominio %u): %s, %u ventanas ajenas fuera del cuadro (#%lu)\n", c->label, c->trust,
                  !fits ? "sin region donde dejarla" : guest ? "se entrego el cuadro senuelo" : "se entrego la pantalla", hidden, c->captures);
+    if (fits && guest) {
+        trace_note(SOT_MEV_Z_DECOY_CAPTURE, c, hidden, 0xffff);
+    }
 }
 
 static void serve_paste(client_t *c, uint32_t request)
@@ -984,6 +1015,7 @@ static void serve_paste(client_t *c, uint32_t request)
                      c->trust, clients[clip.owner].label, clip.owner_domain);
         format_clipboard();
         repaint_bar();
+        trace_note(SOT_MEV_Z_CLIP_BLOCKED, c, 0, (uint16_t)clip.owner);
     }
 }
 
@@ -1030,6 +1062,9 @@ static void clipboard_answer(bool allow)
     int who = clip.pending;
     if (!(allow ? zclip_authorize(&clip) : zclip_deny(&clip))) return;
     sddf_dprintf("z_core: portapapeles: el operador %s el pedido de %s\n", allow ? "autorizo" : "nego", clients[who].label);
+    if (allow) {
+        trace_note(SOT_MEV_Z_CLIP_ALLOWED, &clients[who], 0, 0xffff);
+    }
     format_clipboard();
     repaint_bar();
 }
@@ -1247,6 +1282,10 @@ static void on_scanout_ready(void)
 
 void init(void)
 {
+    if (trace_events_vaddr) {
+        trace_log = (sot_mev_log_t *)trace_events_vaddr;
+        sot_mev_init(trace_log, L_EVENTS_SIZE);
+    }
     sot_ring_attach(&in, (void *)input_ring_vaddr, L_INPUT_RING);
     scene_init(&scene, L_SCREEN_W, L_SCREEN_H);
     zclip_init(&clip);

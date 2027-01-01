@@ -144,6 +144,7 @@
 #define L_INPUT_RING   0x2000ull    /* eventos de entrada (simple) */
 #define L_CON_RING     0x3000ull    /* consola de una nanoVM <-> sotsh_orch */
 #define L_FS_LOG_RING  0x7000ull    /* evidencia mercury_gate -> sotfs (simple, sot/evidence.h) */
+#define L_TRACE_RING   0x7000ull    /* registros sot_trace -> sotfs (simple, sot/trace.h) */
 
 /* ---- Mercury ---- */
 #define L_TAP_RING     0xF000ull    /* tap de Shadow Twin (simple) */

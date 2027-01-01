@@ -51,6 +51,8 @@ run "lector independiente de sotDB (Python) contra una base que escribio el moto
 run "Z Server: superficies, escena, politica de ventanas, reinicio de z-wm, portapapeles y captura senuelo (host)" $B/host/zserver_test
 run "slots senuelo: la huella de red de cada perfil, la demora de sus respuestas y las excepciones del equipo que aparentan (host)" $B/host/persona_test
 run "slots senuelo: 18 defectos plantados en esa logica, que la prueba anterior tiene que ver" python3 tests/persona_mutants.py
+run "sotTrace: numerar, encadenar, atender a las fuentes por turno y decir lo que se pierde (host)" $B/host/trace_test
+run "sotTrace: 15 defectos plantados en esa logica, que la prueba anterior tiene que ver" python3 tests/trace_mutants.py
 run "compositor: clics, arrastre, buffers y marcos (host)" $B/host/compositor_test
 run "cargador de invitados (host)" $B/host/loader_test $B/guest/modbus_server.elf
 run "dAVE: el cargador de PE32+ con un ejecutable de Windows ARM64 de verdad, y roto de todas las formas (host)" $B/host/pe_test $B/guest/gauge.exe
@@ -74,6 +76,7 @@ run "escritorio unificado en QEMU, un solo arranque: slots LucAs, slot 1 nanoVM 
 run "programas de Linux de verdad en el escritorio, en QEMU: havoc y swayimg de Alpine dentro de la nanoVM, con foco, teclado, arrastre y marco infalsificable" skippable python3 tests/desktop_apps_qemu.py
 run "Z Server en QEMU: z-wm muerto y colgado con el escritorio en uso; z-core sigue componiendo y lo reinicia sin perder ventanas, sesion ni foco" skippable python3 tests/zserver_qemu.py
 run "la huella de red vista desde el cable, en QEMU: produccion sale tal cual, los senuelos con su TTL, ventana, opciones, demora y excepciones" python3 tests/net_persona_qemu.py
+run "sotTrace en QEMU: eventos de las cuatro fuentes, el paquete forense firmado, su verificacion afuera, cinco falsificaciones y un segundo arranque" python3 tests/trace_qemu.py
 run "persistencia en QEMU: los .mrepro de Shadow Twin en sotDB sobreviven a un reinicio con el mismo disco; fs snapshot y fs verify; watchdog del gemelo; bitacora dañada" python3 tests/persist_two_boots.py
 run "evidencia firmada que sale de la maquina y programas firmados que entran por sotDB, en QEMU; y el disco vuelto atras" python3 tests/evidence_qemu.py
 run "slot comprometido en QEMU: un PD hostil con las capacidades del slot 2 contra la frontera, el compositor y sotsh; los demas slots siguen" python3 tests/hostile_slot_qemu.py

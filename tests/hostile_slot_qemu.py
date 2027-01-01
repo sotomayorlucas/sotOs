@@ -42,6 +42,11 @@ import board
 import dnp3_frames
 from desktop_apps_qemu import Shot
 from qemu_harness import Qemu, lines_of
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
+import verify_forensic_bundle as forensic
+from verify_evidence import read_key
+
+KEY = os.path.join(board.BUILD, 'gen', 'keys', 'sotfs_pk.h')
 from smoke_qemu import (AMBER, MODBUS_READ_OK, OPERATOR_FRAME, PURPLE, READ_0_2, SLOT0_FRAME, SLOT2_FRAME, TEAL, ask, dnp3_user,
                         held_connection, host_port, near, pixel, wait_slot1)
 
@@ -248,6 +253,24 @@ def z_server(q, tmp, neighbours):
     q.type('mercury attenuate slot0 rw\n')
     time.sleep(1.5)
     neighbours.intact('despues del portapapeles')
+
+    # v1.3: lo que z-core hizo con ese cliente quedó en sotTrace, guardado y firmado. Se mira el
+    # paquete entero y no `trace tail`: con tanto tráfico aceptado, lo del escritorio ya no está
+    # entre los últimos renglones.
+    print('contra Z Server: lo que queda en sotTrace')
+    start = len(q.serial())
+    q.type('trace export\n')
+    said_after(q, start, r'sotfs: traza-firma \{[^}]*\}', 90)
+    time.sleep(1.0)
+    records, seal = forensic.parse(q.serial()[start:])
+    bad = forensic.judge(records, seal, read_key(KEY))[0] if seal else ['no salio el paquete']
+    if bad and os.environ.get('SOTOS_KEEP'):
+        with open(os.environ['SOTOS_KEEP'], 'w', encoding='utf-8') as f:
+            f.write(q.serial()[start:])
+    check('el paquete forense de todo el ataque sale y vale: firma y cadena', not bad and len(records) > 20, (bad, len(records)))
+    kinds = [(forensic.SOURCES[r['src']], bytes.fromhex(r['ev'])[8]) for r in records]
+    for kind, what in ((32, 'la captura que recibio un senuelo'), (35, 'el pegado que z-core bloqueo'), (36, 'el que el operador autorizo')):
+        check('sotTrace registro ' + what, ('z_core', kind) in kinds, sorted(set(kinds)))
 
 
 def run(q, tmp):

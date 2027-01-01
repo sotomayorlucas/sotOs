@@ -76,6 +76,7 @@
 #include <sot/export.h>
 #include <sot/image.h>
 #include <sot/mercury_events.h>
+#include <sot/trace.h>
 #include "ed25519.h"
 #include "layout.h"
 #include "sha256.h"
@@ -86,6 +87,7 @@
 #define CH_BLK 1
 #define CH_GATE 2
 #define CH_SHELL 3
+#define CH_TRACE 4
 
 _Static_assert(SOTFS_BLOCK == BLK_TRANSFER_SIZE, "sotFS y sDDF usan la misma unidad de transferencia");
 _Static_assert(SOTFS_BLOCK == SOTDB_PAGE_SIZE, "una página de sotDB es un bloque del disco");
@@ -95,6 +97,7 @@ _Static_assert(SOT_IMAGE_CHUNK == STORE_CHUNK, "una imagen viaja en los mismos t
 _Static_assert(SOT_IMAGE_MAX == STORE_BLOB_MAX, "una imagen entra en un blob");
 _Static_assert(STORE_CHUNK + 4u <= SOT_CTL_TEXT_MAX, "un trozo entra en una respuesta");
 _Static_assert(sizeof(sot_mev_t) <= SOTFS_PAYLOAD_MAX, "un evento entra en un registro");
+_Static_assert(sizeof(sot_trace_rec_t) == STORE_TRACE_BYTES, "el almacén guarda los registros de sotTrace enteros");
 
 /* El buffer de DMA se reparte: el último bloque es la página de sotDB; los demás, de la bitácora. */
 #define DATA_BLOCKS ((uint32_t)(L_BLK_DATA_SIZE / SOTFS_BLOCK))
@@ -105,6 +108,7 @@ _Static_assert(L_BLK_DATA_SIZE / SOTFS_BLOCK > SOTFS_STAGE_BLOCKS, "el buffer de
 /* setvar en el SDF. gate_log_vaddr queda en 0 si el SDF no une el gate con este PD. */
 uintptr_t blk_storage_info_vaddr, blk_req_vaddr, blk_resp_vaddr, blk_data_vaddr, blk_data_paddr;
 uintptr_t gate_log_vaddr, ctl_vaddr;
+uintptr_t trace_vaddr;          /* anillo de registros de sot_trace (sot/trace.h); 0 si el SDF no lo tiene */
 
 /* Cuántos períodos de planificación se le dan al driver para publicar el disco al arrancar
  * (ver device_wait). Con el período de sotfs en el SDF, 10 ms, son unos 2 segundos. */
@@ -147,6 +151,9 @@ static struct {
 static uint32_t next_request_id;
 
 static sot_ring_t gate_log;
+static sot_ring_t trace_ring;    /* registros de sot_trace, para guardar en sotDB */
+static bool has_trace;
+static uint64_t n_trace_malformed, n_trace_unsaved;
 static bool has_gate;
 static sot_duplex_t shell;
 
@@ -637,6 +644,34 @@ static void gate_drain(void)
 /* Lo que se le muestra al operador                                    */
 /* ------------------------------------------------------------------ */
 
+/* Los registros de sotTrace: de a un lote por transacción, y solo con la base abierta. Si no se
+ * puede escribir quedan en el anillo, y es sot_trace el que deja de leer (sot/trace.h). */
+static void trace_drain(void)
+{
+    static uint8_t batch[STORE_TRACE_BATCH * STORE_TRACE_BYTES];
+    if (!has_trace || !store_started || store.state != STORE_ST_OPEN) return;
+    for (;;) {
+        uint32_t n = 0;
+        while (n < STORE_TRACE_BATCH) {
+            sot_trace_rec_t rec;
+            int len = sot_ring_get_rec(&trace_ring, &rec, sizeof rec);
+            if (len == 0) break;
+            if (len != (int)sizeof rec || rec.source >= SOT_TRACE_SOURCES) {
+                n_trace_malformed++;
+                continue;
+            }
+            rec.mount = (uint32_t)fs.stats.mounts;      /* en qué montaje pasó: lo sabe este PD, no sot_trace */
+            memcpy(batch + n * STORE_TRACE_BYTES, &rec, sizeof rec);
+            n++;
+        }
+        if (n == 0) return;
+        if (store_trace_put(&store, batch, n) != STORE_OK) {
+            n_trace_unsaved += n;
+            return;
+        }
+    }
+}
+
 static void say_log_status(void)
 {
     say_field("\ndisco: ", device_blocks);
@@ -1084,6 +1119,75 @@ static void export_mrepro(uint32_t nth_newest)
     export_emit(h.counter, message.package, signed_len + SOT_EXPORT_SIGNATURE);
 }
 
+/* ---- sotTrace: el paquete forense ---- */
+
+/* `trace export [n]`: los últimos n registros de sotTrace (0: todos) como JSONL por el serie, y al
+ * final un renglón con la generación y la raíz de sotDB y la firma (sot/fs_ctl.h dice sobre qué).
+ * Cada renglón lleva el evento crudo: quien verifica recalcula la cadena con esos bytes, y los
+ * campos legibles son solo para quien lee. */
+static void trace_export(uint32_t last)
+{
+    static struct {
+        char domain[sizeof SOT_TRACE_EXPORT_DOMAIN];
+        uint8_t count[8], first[8], generation[8], root[32], records[32];
+    } message;
+    sot_trace_rec_t rec;
+    sotdb_info_t info;
+    mc_sha256_t hash;
+    uint8_t signature[64], position[8];
+    char text[2 * 64 + 1];
+    uint64_t have = store_trace_count(&store);
+    uint64_t first = last == 0 || last >= have ? 1 : have - last + 1;
+    if (have == 0) {
+        refuse(SOT_CTL_EINVAL, "no hay registros de sotTrace guardados");
+        return;
+    }
+    store_info(&store, &info);
+    mc_sha256_init(&hash);
+    for (uint64_t at = first; at <= have; at++) {
+        store_err_t rc = store_trace_get(&store, at, (uint8_t *)&rec);
+        if (rc != STORE_OK) {
+            refuse_store(rc);
+            return;
+        }
+        for (unsigned i = 0; i < 8; i++) {
+            position[i] = (uint8_t)(at >> (8 * i));
+        }
+        mc_sha256_update(&hash, position, sizeof position);
+        mc_sha256_update(&hash, &rec, sizeof rec);
+        hex(text, (const uint8_t *)&rec.ev, sizeof rec.ev);
+        sddf_dprintf("sotfs: traza {\"pos\":%lu,\"montaje\":%u,\"seq\":%lu,\"fuente\":\"%s\",\"tipo\":\"%s\",\"slot\":%d,\"ev\":\"%s\",", at, rec.mount,
+                     rec.seq, sot_trace_source_name(rec.source), sot_trace_kind(rec.ev.kind),
+                     sot_trace_slot(&rec.ev) == SOT_TRACE_NO_SLOT ? -1 : rec.ev.slot,
+                     text);
+        hex(text, rec.chain, sizeof rec.chain);
+        sddf_dprintf("\"src\":%u,\"cadena\":\"%s\"}\n", rec.source, text);
+    }
+    memset(&message, 0, sizeof message);
+    memcpy(message.domain, SOT_TRACE_EXPORT_DOMAIN, sizeof message.domain);
+    for (unsigned i = 0; i < 8; i++) {
+        message.count[i] = (uint8_t)((have - first + 1) >> (8 * i));
+        message.first[i] = (uint8_t)(first >> (8 * i));
+        message.generation[i] = (uint8_t)(info.generation >> (8 * i));
+    }
+    memcpy(message.root, info.root, sizeof message.root);
+    mc_sha256_final(&hash, message.records);
+    mc_ed25519_sign(MC_LINK_SEED, MC_LINK_PUBLIC, &message, sizeof message, signature);
+    hex(text, message.root, sizeof message.root);
+    sddf_dprintf("sotfs: traza-firma {\"registros\":%lu,\"desde\":%lu,\"hasta\":%lu,\"generacion\":%lu,\"raiz\":\"%s\",", have - first + 1, first, have,
+                 info.generation, text);
+    hex(text, message.records, sizeof message.records);
+    sddf_dprintf("\"sha256\":\"%s\",", text);
+    hex(text, signature, sizeof signature);
+    sddf_dprintf("\"clave\":\"%s\",\"firma\":\"%s\"}\n", MC_LINK_KEY_IS_EPHEMERAL ? "desarrollo" : "propia", text);
+    say_field("paquete forense: ", have - first + 1);
+    say_field(" registros de sotTrace (", first);
+    say_field(" a ", have);
+    say_field("), generacion ", info.generation);
+    say(MC_LINK_KEY_IS_EPHEMERAL ? ", firmado con la clave PUBLICA de desarrollo.\n" : ", firmado.\n");
+    say("Salio por el serie: se comprueba afuera con tools/verify_forensic_bundle.py");
+}
+
 /* ---- generaciones: fijar y verificar ---- */
 
 static void snapshot_take(void)
@@ -1179,6 +1283,9 @@ static void request_start(const sot_ctl_req_t *q, const uint8_t *extra, uint32_t
         blob_chunk(q->arg[0], extra, extra_len);
     } else if (q->op == SOT_CTL_FS_EXPORT) {
         export_mrepro(q->arg[0]);
+    } else if (q->op == SOT_CTL_FS_TRACE) {
+        trace_drain();                  /* lo que ya llegó entra en el paquete */
+        trace_export(q->arg[0]);
     } else if (q->op == SOT_CTL_FS_SNAPSHOT && q->arg[0] == SOT_FS_SNAPSHOT_PIN) {
         snapshot_take();
     } else if (q->op == SOT_CTL_FS_SNAPSHOT && q->arg[0] == SOT_FS_SNAPSHOT_RELEASE) {
@@ -1225,6 +1332,7 @@ static void work(void)
     announce_mount();
     shell_pump();
     gate_drain();
+    trace_drain();
     disk_request();
 }
 
@@ -1235,6 +1343,10 @@ void init(void)
     has_gate = gate_log_vaddr != 0;
     if (has_gate) {
         sot_ring_attach(&gate_log, (void *)gate_log_vaddr, L_FS_LOG_RING);
+    }
+    has_trace = trace_vaddr != 0;
+    if (has_trace) {
+        sot_ring_attach(&trace_ring, (void *)trace_vaddr, L_TRACE_RING);
     }
     device_wait();
     device_attach();
