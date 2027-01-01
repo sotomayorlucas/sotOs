@@ -86,7 +86,8 @@ def editor(q, shot):
     q.type('nano /tmp/nota.txt\n')
     check('nano abre en la terminal: su barra de titulo, en video inverso, cruza el renglon de arriba',
           until(lambda: lit(shot(), top) > before + 3000, 20), (before, lit(shot(), top)))
-    check('y sus dos renglones de ayuda, abajo', lit(shot(), bottom) > 800, lit(shot(), bottom))
+    # nano dibuja de arriba hacia abajo: con la barra ya en pantalla, los renglones de abajo pueden faltar todavía.
+    check('y sus dos renglones de ayuda, abajo', until(lambda: lit(shot(), bottom) > 800, 10), lit(shot(), bottom))
     q.type(NOTE)
     time.sleep(1)
     q.key('ctrl', 'o')
