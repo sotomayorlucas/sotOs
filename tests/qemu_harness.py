@@ -86,6 +86,15 @@ def blank_disk(path, size=DISK_BYTES):
     return path
 
 
+# En una máquina lenta (los corredores de CI, por ejemplo) estas pruebas esperan más: SOTOS_SLOW es
+# por cuánto se multiplica cada espera fija y cada plazo para ver una línea en el serie. No cambia qué
+# se comprueba, solo cuánto se aguarda. Las pruebas que miden tiempos los miden con su propio reloj.
+SLOW = float(os.environ.get('SOTOS_SLOW', '1') or '1')
+if SLOW != 1:
+    _sleep = time.sleep
+    time.sleep = lambda seconds: _sleep(seconds * SLOW)
+
+
 class Qemu:
     def __init__(self, image=None, extra=None, net=True, disk=None):
         """`disk`: imagen cruda del disco de sotFS. Sin ella se usa una nueva, en blanco, que
@@ -158,7 +167,7 @@ class Qemu:
         `split_ok` se acepta el texto partido en dos (split_pattern). Es para esperar que un PD
         haya arrancado, no para afirmar nada sobre lo que dijo."""
         pattern = split_pattern(text) if split_ok else None
-        deadline = time.time() + timeout
+        deadline = time.time() + timeout * SLOW
         while time.time() < deadline:
             s = self.serial()
             i = s.find(text, start)
